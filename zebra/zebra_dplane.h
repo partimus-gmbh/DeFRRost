@@ -818,11 +818,13 @@ void dplane_ctx_set_intf_metric(struct zebra_dplane_ctx *ctx, uint32_t metric);
 uint32_t dplane_ctx_get_intf_pd_reason_val(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_intf_pd_reason_val(struct zebra_dplane_ctx *ctx, bool val);
 bool dplane_ctx_intf_is_protodown(const struct zebra_dplane_ctx *ctx);
+uint32_t dplane_ctx_get_intf_pd_seq(const struct zebra_dplane_ctx *ctx);
 /* Is interface addr p2p? */
 bool dplane_ctx_intf_is_connected(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_intf_set_connected(struct zebra_dplane_ctx *ctx);
 bool dplane_ctx_intf_is_secondary(const struct zebra_dplane_ctx *ctx);
 bool dplane_ctx_intf_is_nodad(const struct zebra_dplane_ctx *ctx);
+void dplane_ctx_intf_set_nodad(struct zebra_dplane_ctx *ctx);
 void dplane_ctx_intf_set_secondary(struct zebra_dplane_ctx *ctx);
 bool dplane_ctx_intf_is_noprefixroute(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_intf_set_noprefixroute(struct zebra_dplane_ctx *ctx);
@@ -1091,18 +1093,24 @@ enum zebra_dplane_result dplane_intf_addr_set(const struct interface *ifp,
 					      const struct connected *ifc);
 enum zebra_dplane_result dplane_intf_addr_unset(const struct interface *ifp,
 						const struct connected *ifc);
-/* as the two above, req_id comes back with the result */
+/*
+ * As the two above, req_id comes back with the result. nodad: an IPv6
+ * address goes in without duplicate address detection.
+ */
 enum zebra_dplane_result dplane_intf_addr_request(const struct interface *ifp,
 						  const struct connected *ifc, bool install,
-						  uint32_t req_id);
+						  bool nodad, uint32_t req_id);
 
 /*
  * Enqueue interface link changes for the dataplane.
  */
-enum zebra_dplane_result dplane_intf_add(const struct interface *ifp);
-enum zebra_dplane_result dplane_intf_update(const struct interface *ifp);
-/* as dplane_intf_update(), req_id comes back with the result */
-enum zebra_dplane_result dplane_intf_update_request(const struct interface *ifp, uint32_t req_id);
+/*
+ * Ask for the interface's protodown flag down and FRR's reason bit
+ * frr_reason. seq is the interface's identity of the request, req_id the
+ * requester's: both come back with the result.
+ */
+enum zebra_dplane_result dplane_intf_protodown(const struct interface *ifp, bool down,
+					       bool frr_reason, uint32_t seq, uint32_t req_id);
 enum zebra_dplane_result dplane_intf_speed_get(const struct interface *ifp);
 
 /*
@@ -1298,9 +1306,10 @@ enum zebra_dplane_result dplane_neigh_read_specific_ip(struct zebra_ns *zns,
 						       const struct interface *vlan_ifp);
 
 /*
- * Enqueue a traffic control qdisc read request for the dataplane.
+ * Enqueue a traffic control qdisc read request for the dataplane. startup:
+ * the read zebra starts with, whose end ends zebra's startup reads.
  */
-enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns);
+enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns, bool startup);
 /*
  * Read the ingress filters of a device: each comes as a
  * DPLANE_OP_TC_FILTER_NOTIFY with startup set, then the read itself as

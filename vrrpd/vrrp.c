@@ -755,7 +755,8 @@ static void vrrp_master_down_timer_expire(struct event *event);
  * router's interface and binds the Tx socket of the VRRP router to that
  * address.
  *
- * Also sets src field of vrrp_router.
+ * Sets the src field of vrrp_router once the socket is bound: after a
+ * failure it stays unset, the next advertisement tries again.
  *
  * r
  *    VRRP router to operate on
@@ -806,19 +807,20 @@ static int vrrp_bind_to_primary_connected(struct vrrp_router *r)
 	}
 
 	union sockunion su;
+	struct ipaddr src = {};
 
 	memset(&su, 0x00, sizeof(su));
 
 	switch (r->family) {
 	case AF_INET:
-		r->src.ipa_type = IPADDR_V4;
-		r->src.ipaddr_v4 = c->address->u.prefix4;
+		src.ipa_type = IPADDR_V4;
+		src.ipaddr_v4 = c->address->u.prefix4;
 		su.sin.sin_family = AF_INET;
 		su.sin.sin_addr = c->address->u.prefix4;
 		break;
 	case AF_INET6:
-		r->src.ipa_type = IPADDR_V6;
-		r->src.ipaddr_v6 = c->address->u.prefix6;
+		src.ipa_type = IPADDR_V6;
+		src.ipaddr_v6 = c->address->u.prefix6;
 		su.sin6.sin6_family = AF_INET6;
 		/* the packets leave through the macvlan, with its MAC */
 		su.sin6.sin6_scope_id = r->mvl_ifp->ifindex;
@@ -849,6 +851,8 @@ static int vrrp_bind_to_primary_connected(struct vrrp_router *r)
 		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
 		       "Bound Tx socket to primary IP address %pFX",
 		       r->vr->vrid, family2str(r->family), c->address);
+		/* the source only once the socket is bound to it */
+		r->src = src;
 	}
 
 	return ret;

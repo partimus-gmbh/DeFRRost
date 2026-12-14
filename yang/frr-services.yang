@@ -574,6 +574,12 @@ module frr-services {
           "The device carrying the set's MAC is in another VRF than the
            SVI, so it does not route the set's addresses for the tenant.";
       }
+      enum admin-down {
+        description
+          "redundancy-mode vrrp: a device of the set is administratively
+           down. No VRRP instance runs on it, this node serves the family
+           on no device.";
+      }
       enum no-mac {
         description
           "unique/mac is auto, but the SVI carries an anycast set
@@ -2335,6 +2341,16 @@ module frr-services {
             must "redundancy-mode != 'vrrp' or not(ipv6/address)"
                + " or ipv6/link-local[. != 'auto' and . != 'none']" {
               error-message "VRRPv3 needs an IPv6 link-local for further IPv6 addresses.";
+            }
+            must "redundancy-mode != 'vrrp' or count(ipv4) <= 255" {
+              error-message
+                "A vrrp set has at most 255 IPv4 addresses: an advertisement counts them in 8 bits.";
+            }
+            must "redundancy-mode != 'vrrp'"
+               + " or count(ipv6/address)"
+               + " + count(ipv6/link-local[. != 'auto' and . != 'none']) <= 255" {
+              error-message
+                "A vrrp set has at most 255 IPv6 addresses, the link-local included: an advertisement counts them in 8 bits.";
             }
             must "redundancy-mode != 'vrrp' or mac = 'auto'" {
               error-message
