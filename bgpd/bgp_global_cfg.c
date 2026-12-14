@@ -109,7 +109,7 @@ enum bgp_cfg_result bgp_default_instance_rule(bool usable, struct bgp_cfg_out *o
 
 enum bgp_cfg_result bgp_global_local_mac_check(const struct bgp *bgp, struct bgp_cfg_out *out)
 {
-	return bgp_default_instance_rule(bgp && !IS_BGP_INSTANCE_HIDDEN(bgp), out);
+	return bgp_default_instance_rule(bgp != NULL, out);
 }
 
 enum bgp_cfg_result bgp_global_local_mac_set(struct bgp *bgp, vni_t vni, struct ethaddr mac,

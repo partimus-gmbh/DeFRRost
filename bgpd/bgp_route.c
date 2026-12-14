@@ -4715,15 +4715,11 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 	};
 
 	/*
-	 * For default bgp instance, which is deleted i.e. marked hidden
-	 * we are skipping SAFI_MPLS_VPN route table deletion
-	 * in bgp_cleanup_routes.
-	 * So, we need to delete routes from VPNV4 table.
-	 * Here for !IS_BGP_INSTANCE_HIDDEN,
-	 * !(SAFI_MPLS_VPN && AF_IP/AF_IP6),
-	 * we ignore the event for the prefix.
+	 * An instance that ends ignores the event of a prefix, but in its
+	 * IPv4 and IPv6 VPN tables.
 	 */
-	if (BGP_INSTANCE_HIDDEN_DELETE_IN_PROGRESS(bgp, afi, safi)) {
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) &&
+	    !(safi == SAFI_MPLS_VPN && (afi == AFI_IP || afi == AFI_IP6))) {
 		if (dest) {
 			debug = bgp_debug_bestpath(dest);
 			UNSET_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED);
@@ -9269,9 +9265,6 @@ void bgp_cleanup_routes(struct bgp *bgp)
 		/*
 		 * VPN and ENCAP and EVPN tables are two-level (RD is top level)
 		 */
-		if (safi != SAFI_MPLS_VPN && IS_BGP_INSTANCE_HIDDEN(bgp) && !bm->terminating)
-			continue;
-
 		for (dest = bgp_table_top(bgp->rib[afi][safi]); dest; dest = bgp_route_next(dest)) {
 			table = bgp_dest_get_bgp_table_info(dest);
 			if (!table)
@@ -19596,8 +19589,7 @@ void bgp_distance_free(struct bgp_distance *bdistance)
 
 /*
  * Empties the distance tables of bgp. bgp_delete() calls it for the
- * instance it deletes, also for one that stays hidden: a revived
- * instance starts with none.
+ * instance it deletes.
  */
 void bgp_address_family_distance_delete(struct bgp *bgp)
 {
