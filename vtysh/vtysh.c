@@ -739,6 +739,11 @@ int vtysh_mdcli_run(const char *line, void (*callback)(void *, const char *), vo
 	return ret;
 }
 
+bool vtysh_mdcli_connected(void)
+{
+	return mdcli_client.fd >= 0;
+}
+
 int vtysh_execute_no_pager(const char *line)
 {
 	return vtysh_execute_func(line, 0);
@@ -3806,6 +3811,17 @@ DEFUN (vtysh_copy_to_running,
 {
 	int ret;
 	const char *fname = argv[1]->arg;
+
+	/*
+	 * A load holds every part of mgmtd's datastores from its start to its
+	 * end. It would wait for this vtysh's own MD-CLI session in the
+	 * exclusive mode, which cannot leave it while the copy runs.
+	 */
+	if (vtysh_mdcli_exclusive()) {
+		vty_out(vty,
+			"%% Refused, this session is in the exclusive mode of the MD-CLI, whose candidate the load would wait for: leave the mode (quit-config) first\n");
+		return CMD_WARNING;
+	}
 
 	/* Don't fork, no dry-run */
 	ret = vtysh_apply_config(fname, false, false, false);
