@@ -37,10 +37,13 @@ struct mgmt_edit_req {
 	char xpath_created[XPATH_MAXLEN];
 	struct nb_config *nb_backup;
 	bool created;
-	/* the engines (CLI_ENGINE_BIT) the edit changes, and the locks it took */
+	/*
+	 * The engines (CLI_ENGINE_BIT) the edit changes, and the locks of the
+	 * candidate an edit without commit took. Those of an edit with commit
+	 * are mgmt_owner's op's, its end frees them.
+	 */
 	unsigned int engines;
 	unsigned int unlock_candidate;
-	unsigned int unlock_running;
 };
 
 /* Initialise frontend adapter module */

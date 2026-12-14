@@ -39,8 +39,6 @@ struct mgmt_fe_session_ctx {
 	uint64_t cfg_txn_id;
 	uint8_t notify_format;
 	uint32_t periodic_interval;
-	/* the locks the session holds, per datastore and CLI engine */
-	bool ds_locked[MGMTD_DS_MAX_ID][CLI_ENGINE_COUNT];
 	const char **notify_xpaths;
 	const char **periodic_xpaths;
 	struct event *periodic_notify_timer;
@@ -424,44 +422,40 @@ int mgmt_result_to_error(enum mgmt_result result)
 /* Frontend Session Management */
 /* =========================== */
 
-static int mgmt_fe_session_write_lock_ds(enum mgmt_ds_id ds_id, enum cli_engine engine,
-					 struct mgmt_ds_ctx *ds_ctx,
-					 struct mgmt_fe_session_ctx *session)
+/* Whether the session holds the part of engine of the datastore ds_id. */
+static bool fe_session_holds(struct mgmt_fe_session_ctx *session, enum mgmt_ds_id ds_id,
+			     enum cli_engine engine)
 {
-	if (session->ds_locked[ds_id][engine])
-		zlog_warn("multiple lock taken by session-id: %" PRIu64 " on DS:%s engine %s",
-			  session->session_id, mgmt_ds_id2name(ds_id), cli_engine_name(engine));
-	else {
-		if (mgmt_ds_lock(ds_ctx, engine, session->session_id)) {
-			_log_err("Failed to lock the DS:%s engine %s for session-id: %" PRIu64
-				 " from %s!",
-				 mgmt_ds_id2name(ds_id), cli_engine_name(engine),
-				 session->session_id, session->adapter->name);
-			return -1;
-		}
-
-		session->ds_locked[ds_id][engine] = true;
-		_dbg("Write-Locked the DS:%s engine %s for session-id: %" PRIu64 " from %s",
-		     mgmt_ds_id2name(ds_id), cli_engine_name(engine), session->session_id,
-		     session->adapter->name);
-	}
-
-	return 0;
+	return mgmt_ds_holder(ds_id, engine) == session->session_id;
 }
 
-static void mgmt_fe_session_unlock_ds(enum mgmt_ds_id ds_id, enum cli_engine engine,
-				      struct mgmt_ds_ctx *ds_ctx,
-				      struct mgmt_fe_session_ctx *session)
+/* The text of a refusal every operation can get: mgmtd reads or ends. */
+static const char *fe_session_refusal(const struct mgmt_owner_answer *answer)
 {
-	if (!session->ds_locked[ds_id][engine])
-		zlog_warn("unlock unlocked by session-id: %" PRIu64 " on DS:%s engine %s",
-			  session->session_id, mgmt_ds_id2name(ds_id), cli_engine_name(engine));
+	if (answer->holder == MGMT_OWNER_HOLDER_READ)
+		return "mgmtd has not read its configuration files yet, try again";
+	if (answer->reason == MGMT_OWNER_TERMINATING)
+		return "mgmtd is shutting down";
+	return "the datastores are busy, try again";
+}
 
-	session->ds_locked[ds_id][engine] = false;
-	mgmt_ds_unlock(ds_ctx, engine, session->session_id);
-	_dbg("Unlocked DS:%s engine %s write-locked earlier by session-id: %" PRIu64 " from %s",
+/* A LOCK or an UNLOCK of the session's part of engine of ds_id: admitted? */
+static bool fe_session_lock_step(struct mgmt_fe_session_ctx *session, enum mgmt_ds_id ds_id,
+				 enum cli_engine engine, bool lock,
+				 struct mgmt_owner_answer *answer)
+{
+	struct mgmt_owner_event event = {
+		.type = lock ? MGMT_OWNER_LOCK : MGMT_OWNER_UNLOCK,
+		.session = session->session_id,
+		.ds = mgmt_ds_owner_id(ds_id),
+		.engine = (enum mgmt_owner_engine)engine,
+	};
+
+	mgmt_ds_owner_step(&event, answer);
+	_dbg("%sLOCK of DS:%s engine %s for session-id: %" PRIu64 " from %s: %s", lock ? "" : "UN",
 	     mgmt_ds_id2name(ds_id), cli_engine_name(engine), session->session_id,
-	     session->adapter->name);
+	     session->adapter->name, answer->verdict == MGMT_OWNER_ADMIT ? "done" : "refused");
+	return answer->verdict == MGMT_OWNER_ADMIT;
 }
 
 static struct mgmt_fe_session_ctx *
@@ -549,21 +543,19 @@ static uint64_t fe_session_get_next_id(void)
 
 static void fe_session_cleanup(struct mgmt_fe_session_ctx **sessionp)
 {
-	enum mgmt_ds_id ds_id;
-	enum cli_engine engine;
-	struct mgmt_ds_ctx *ds_ctx;
 	struct mgmt_fe_session_ctx *session = *sessionp;
+	struct mgmt_owner_event event = {
+		.type = MGMT_OWNER_SESSION_END,
+		.session = session->session_id,
+	};
+	struct mgmt_owner_answer answer;
 	uint64_t rm_clients;
 
 	/* XXXchopps what about RPC txns? */
 	mgmt_destroy_txn(&session->cfg_txn_id);
 	mgmt_destroy_txn(&session->txn_id);
-	for (ds_id = 0; ds_id < MGMTD_DS_MAX_ID; ds_id++) {
-		ds_ctx = mgmt_ds_get_ctx_by_id(mm, ds_id);
-		FOREACH_CLI_ENGINE (engine)
-			if (ds_ctx && session->ds_locked[ds_id][engine])
-				mgmt_fe_session_unlock_ds(ds_id, engine, ds_ctx, session);
-	}
+	/* what it holds is free now, a commit of it runs on */
+	mgmt_ds_owner_step(&event, &answer);
 
 	LIST_REMOVE(session, link);
 
@@ -745,7 +737,7 @@ void mgmt_fe_commit_put_back(enum mgmt_ds_id src_ds_id, enum mgmt_ds_id dst_ds_i
 static void fe_session_refuse_implicit(struct mgmt_fe_session_ctx *session,
 				       const struct mgmt_msg_commit *msg)
 {
-	if (msg->unlock && session->ds_locked[msg->source][msg->engine])
+	if (msg->unlock && fe_session_holds(session, msg->source, msg->engine))
 		mgmt_fe_commit_put_back(msg->source, msg->target, msg->engine);
 }
 
@@ -826,12 +818,49 @@ int mgmt_fe_send_commit_cfg_reply(uint64_t session_id, uint64_t txn_id, enum mgm
 	return ret;
 }
 
+/* The answer to a COMMIT mgmt_owner did not admit. */
+static void fe_session_refuse_commit(struct mgmt_fe_session_ctx *session,
+				     const struct mgmt_msg_commit *msg,
+				     const struct mgmt_owner_answer *answer)
+{
+	if (answer->holder == MGMT_OWNER_HOLDER_INIT)
+		fe_session_send_error(
+			session, msg->req_id, false, EBUSY,
+			"running is held by mgmtd for the initial configuration of a backend, try again");
+	else if (answer->holder == MGMT_OWNER_HOLDER_OP)
+		fe_session_send_error(session, msg->req_id, false, EBUSY,
+				      "source/target datastore is locked by another transaction txn-id: %" PRIu64,
+				      answer->holder_id);
+	else if (answer->reason == MGMT_OWNER_NOT_HELD &&
+		 !fe_session_holds(session, msg->source, msg->engine))
+		fe_session_send_error(session, msg->req_id, false, EBUSY,
+				      "source not locked by session-id: %" PRIu64 " on '%s'",
+				      session->session_id, session->adapter->name);
+	else if (answer->reason == MGMT_OWNER_NOT_HELD)
+		fe_session_send_error(session, msg->req_id, false, EBUSY,
+				      "target not locked for apply/abort by session-id: %" PRIu64
+				      " on '%s'",
+				      session->session_id, session->adapter->name);
+	else
+		fe_session_send_error(session, msg->req_id, false, EBUSY, "%s",
+				      fe_session_refusal(answer));
+}
+
 static void fe_session_handle_commit(struct mgmt_fe_session_ctx *session, void *_msg,
 				     size_t msg_len)
 {
 	struct mgmt_msg_commit *msg = _msg;
 	struct mgmt_ds_ctx *src_ds_ctx, *dst_ds_ctx;
-	enum cli_engine engine = msg->engine;
+	struct mgmt_owner_event event = {
+		.type = MGMT_OWNER_COMMIT,
+		.session = session->session_id,
+		.origin = msg->action == MGMT_MSG_COMMIT_VALIDATE ? MGMT_OWNER_NATIVE_VALIDATE
+			  : msg->action == MGMT_MSG_COMMIT_ABORT  ? MGMT_OWNER_NATIVE_ABORT
+								  : MGMT_OWNER_NATIVE_APPLY,
+		.engine = (enum mgmt_owner_engine)msg->engine,
+		.unlock = msg->unlock,
+	};
+	struct mgmt_owner_answer answer;
 	uint64_t txn_id;
 
 	_dbg("Got COMMIT for source-ds: %s target-ds: %s engine: %u action: %s on session-id %" PRIu64
@@ -862,81 +891,31 @@ static void fe_session_handle_commit(struct mgmt_fe_session_ctx *session, void *
 	dst_ds_ctx = mgmt_ds_get_ctx_by_id(mm, msg->target);
 
 	/*
-	 * Also for a validate-only commit, which needs no lock on running: the
-	 * transaction lock on running is held by a commit or by the first
-	 * configurations of backends (mgmt_txn_cfg.c, txn_init_hold()).
+	 * The commit's transaction, before mgmt_owner admits it: a commit is
+	 * mgmt_owner's op under its id. A session whose commit runs has one
+	 * already, mgmt_owner refuses the second commit then.
 	 */
-	if (mgmt_ds_is_txn_locked(src_ds_ctx, &txn_id) ||
-	    mgmt_ds_is_txn_locked(dst_ds_ctx, &txn_id)) {
+	txn_id = session->cfg_txn_id;
+	if (txn_id == MGMTD_TXN_ID_NONE)
+		txn_id = mgmt_create_txn(session->session_id, MGMTD_TXN_TYPE_CONFIG);
+	event.txn = txn_id;
+	mgmt_ds_owner_step(&event, &answer);
+	if (answer.verdict != MGMT_OWNER_ADMIT) {
+		if (txn_id != session->cfg_txn_id)
+			mgmt_destroy_txn(&txn_id);
 		fe_session_refuse_implicit(session, msg);
-		if (mgmt_txn_is_init_lock(txn_id))
-			fe_session_send_error(
-				session, msg->req_id, false, EBUSY,
-				"running is held by mgmtd for the initial configuration of a backend, try again");
-		else
-			fe_session_send_error(
-				session, msg->req_id, false, EBUSY,
-				"source/target datastore is locked by another transaction txn-id: %" PRIu64,
-				txn_id);
+		fe_session_refuse_commit(session, msg, &answer);
 		return;
 	}
-
-	/* User must always have the engine's lock on source */
-	if (!session->ds_locked[msg->source][engine]) {
-		fe_session_refuse_implicit(session, msg);
-		fe_session_send_error(session, msg->req_id, false, EBUSY,
-				      "source not locked by session-id: %" PRIu64 " on '%s'",
-				      session->session_id, session->adapter->name);
-		return;
-	}
-
-	/* For apply/abort user must also have lock on target */
-	if (msg->action != MGMT_MSG_COMMIT_VALIDATE && !session->ds_locked[msg->target][engine]) {
-		fe_session_refuse_implicit(session, msg);
-		fe_session_send_error(session, msg->req_id, false, EBUSY,
-				      "target not locked for apply/abort by session-id: %" PRIu64
-				      " on '%s'",
-				      session->session_id, session->adapter->name);
-		return;
-	}
-
-	/*
-	 * We get an existing cfg_txn_id if a check/validate was done first then
-	 * an apply/abort later.
-	 */
-	if (session->cfg_txn_id == MGMTD_TXN_ID_NONE) {
-		/*
-		 * The locks of the other engine may be held by a session whose
-		 * transaction is not deleted yet.
-		 */
-		if (mgmt_txn_config_in_progress()) {
-			fe_session_refuse_implicit(session, msg);
-			fe_session_send_error(session, msg->req_id, false, EBUSY,
-					      "Another commit is in progress, try again");
-			return;
-		}
-
-		/*
-		 * Start a CONFIG Transaction (if not started already)
-		 */
-		session->cfg_txn_id = mgmt_create_txn(session->session_id, MGMTD_TXN_TYPE_CONFIG);
-		if (session->cfg_txn_id == MGMTD_SESSION_ID_NONE) {
-			fe_session_refuse_implicit(session, msg);
-			fe_session_send_error(session, msg->req_id, false, ENOMEM,
-					      "failed to create config transaction for session-id: %" PRIu64
-					      " on '%s'",
-					      session->session_id, session->adapter->name);
-			return;
-		}
-		_dbg("created config txn-id: %" PRIu64 " for session-id %" PRIu64 " on '%s'",
-		     session->cfg_txn_id, session->session_id, session->adapter->name);
-	}
+	session->cfg_txn_id = txn_id;
+	_dbg("config txn-id: %" PRIu64 " for session-id %" PRIu64 " on '%s'", session->cfg_txn_id,
+	     session->session_id, session->adapter->name);
 
 	/*
 	 * Create COMMIT Config request under the transaction
 	 */
 	mgmt_txn_send_commit_config_req(session->cfg_txn_id, msg->req_id, msg->source, src_ds_ctx,
-					msg->target, dst_ds_ctx, CLI_ENGINE_BIT(engine),
+					msg->target, dst_ds_ctx, CLI_ENGINE_BIT(msg->engine),
 					msg->action == MGMT_MSG_COMMIT_VALIDATE,
 					msg->action == MGMT_MSG_COMMIT_ABORT, false /* implicit */,
 					msg->unlock, !msg->no_history, NULL);
@@ -973,18 +952,63 @@ static int fe_session_send_lock_reply(struct mgmt_fe_session_ctx *session, uint6
 	return ret;
 }
 
+/* The answer to a LOCK or an UNLOCK mgmt_owner did not admit. */
+static void fe_session_refuse_lock(struct mgmt_fe_session_ctx *session,
+				   const struct mgmt_msg_lock *msg,
+				   const struct mgmt_owner_answer *answer)
+{
+	bool short_circuit_ok = session->adapter->conn->is_short_circuit;
+	const char *engine = cli_engine_name(msg->engine);
+	const char *ds = mgmt_ds_id2name(msg->datastore);
+	uint64_t holder = answer->holder_id;
+
+	switch (answer->holder) {
+	case MGMT_OWNER_HOLDER_INIT:
+		if (msg->lock)
+			fe_session_send_error(session, msg->req_id, short_circuit_ok, EBUSY,
+					      "Lock of the %s on datastore %s held by mgmtd for the initial configuration of a backend",
+					      engine, ds);
+		else
+			fe_session_send_error(session, msg->req_id, short_circuit_ok, EBUSY,
+					      "Unlock of the %s on datastore %s refused: mgmtd holds it",
+					      engine, ds);
+		return;
+	case MGMT_OWNER_HOLDER_SESSION:
+	case MGMT_OWNER_HOLDER_LOAD:
+		if (msg->lock)
+			fe_session_send_error(session, msg->req_id, short_circuit_ok, EBUSY,
+					      "Lock of the %s already taken on datastore %s by session: %" PRIu64
+					      " txn-id: %" PRIu64,
+					      engine, ds, holder, mgmt_ds_owner()->op.txn);
+		else
+			fe_session_send_error(session, msg->req_id, short_circuit_ok, EBUSY,
+					      "Unlock of the %s on datastore %s refused: session %" PRIu64
+					      " holds it",
+					      engine, ds, holder);
+		return;
+	case MGMT_OWNER_HOLDER_OP:
+		/* the part is free, the commit holds every part back */
+		fe_session_send_error(
+			session, msg->req_id, short_circuit_ok, EBUSY,
+			"Lock of the %s already taken on datastore %s by session: 0 txn-id: %" PRIu64,
+			engine, ds, holder);
+		return;
+	case MGMT_OWNER_HOLDER_NONE:
+	case MGMT_OWNER_HOLDER_READ:
+		break;
+	}
+	fe_session_send_error(session, msg->req_id, short_circuit_ok, EBUSY, "%s",
+			      fe_session_refusal(answer));
+}
+
 static void fe_session_handle_lock(struct mgmt_fe_session_ctx *session, void *_msg, size_t msg_len)
 {
 	const struct mgmt_msg_lock *msg = _msg;
-	struct mgmt_ds_ctx *ds_ctx;
 	bool short_circuit_ok = session->adapter->conn->is_short_circuit;
 	uint8_t datastore = msg->datastore;
 	enum cli_engine engine = msg->engine;
-	uint64_t lock_session;
-	uint64_t txn_id;
+	struct mgmt_owner_answer answer;
 	bool lock = msg->lock;
-	bool held;
-	int ret;
 
 	_dbg("Got %sLOCK for DS:%s for session-id %" PRIu64 " from '%s'", msg->lock ? "" : "UN",
 	     mgmt_ds_id2name(datastore), msg->refer_id, session->adapter->name);
@@ -1000,55 +1024,15 @@ static void fe_session_handle_lock(struct mgmt_fe_session_ctx *session, void *_m
 		return;
 	}
 
-	ds_ctx = mgmt_ds_get_ctx_by_id(mm, datastore);
-	assert(ds_ctx);
-
-	lock_session = txn_id = 0;
-	held = lock && mgmt_ds_is_locked(ds_ctx, engine, &lock_session, &txn_id);
 	/*
-	 * An UNLOCK releases the session's own lock or a free one. The lock of
-	 * another session, or the one mgmtd holds for the first configurations
-	 * of backends (session-id 0), stays with its holder.
+	 * A LOCK of a part the session holds succeeds again, an UNLOCK of a
+	 * free part succeeds. The part of another session, or running while
+	 * mgmtd holds it for the first configurations of backends, stays with
+	 * its holder. No part is locked while a commit runs.
 	 */
-	if (!lock && mgmt_ds_engine_is_locked(ds_ctx, engine) &&
-	    mgmt_ds_is_locked(ds_ctx, engine, &lock_session, &txn_id) &&
-	    lock_session != session->session_id) {
-		if (lock_session == MGMTD_SESSION_ID_NONE)
-			fe_session_send_error(session, msg->req_id, short_circuit_ok, EBUSY,
-					      "Unlock of the %s on datastore %s refused: mgmtd holds it",
-					      cli_engine_name(engine), mgmt_ds_id2name(datastore));
-		else
-			fe_session_send_error(session, msg->req_id, short_circuit_ok, EBUSY,
-					      "Unlock of the %s on datastore %s refused: session %" PRIu64
-					      " holds it",
-					      cli_engine_name(engine), mgmt_ds_id2name(datastore),
-					      lock_session);
+	if (!fe_session_lock_step(session, datastore, engine, lock, &answer)) {
+		fe_session_refuse_lock(session, msg, &answer);
 		return;
-	}
-	if (held && lock_session == MGMTD_SESSION_ID_NONE && mgmt_txn_is_init_lock(txn_id)) {
-		fe_session_send_error(session, msg->req_id, short_circuit_ok, EBUSY,
-				      "Lock of the %s on datastore %s held by mgmtd for the initial configuration of a backend",
-				      cli_engine_name(engine), mgmt_ds_id2name(datastore));
-		return;
-	} else if (held && lock_session != session->session_id) {
-		fe_session_send_error(session, msg->req_id, short_circuit_ok, EBUSY,
-				      "Lock of the %s already taken on datastore %s by session: %" PRIu64
-				      " txn-id: %" PRIu64,
-				      cli_engine_name(engine), mgmt_ds_id2name(datastore),
-				      lock_session, txn_id);
-		return;
-	} else if (lock) {
-		ret = mgmt_fe_session_write_lock_ds(datastore, engine, ds_ctx, session);
-		if (ret) {
-			fe_session_send_error(
-				session, msg->req_id, short_circuit_ok, EBUSY,
-				"Unexpected error %d trying to lock datastore by session-id: %" PRIu64,
-				ret, session->session_id);
-			return;
-		}
-	} else {
-		/* unlock even if one or both of the lock indicators is wrong */
-		mgmt_fe_session_unlock_ds(datastore, engine, ds_ctx, session);
 	}
 
 	if (fe_session_send_lock_reply(session, msg->req_id, msg->datastore, engine, msg->lock,
@@ -1320,16 +1304,27 @@ static int fe_session_send_edit_reply(struct mgmt_fe_session_ctx *session, uint6
 }
 
 
+static void fe_session_unlock_engines(struct mgmt_fe_session_ctx *session, enum mgmt_ds_id ds_id,
+				      unsigned int engines)
+{
+	struct mgmt_owner_answer answer;
+	enum cli_engine engine;
+
+	FOREACH_CLI_ENGINE (engine)
+		if ((engines & CLI_ENGINE_BIT(engine)) &&
+		    !fe_session_lock_step(session, ds_id, engine, false, &answer))
+			_log_err("session-id %" PRIu64 " could not unlock DS:%s engine %s it took",
+				 session->session_id, mgmt_ds_id2name(ds_id),
+				 cli_engine_name(engine));
+}
+
 int mgmt_fe_adapter_send_edit_reply(uint64_t session_id, uint64_t txn_id, uint64_t req_id,
 				    struct mgmt_edit_req **edit, enum mgmt_result result,
 				    const char *errstr, const struct mgmt_commit_stats *stats)
 {
 	struct mgmt_fe_session_ctx *session;
 	const enum mgmt_ds_id can_id = MGMTD_DS_CANDIDATE;
-	const enum mgmt_ds_id run_id = MGMTD_DS_RUNNING;
 	struct mgmt_ds_ctx *can_ds = mgmt_ds_get_ctx_by_id(mm, can_id);
-	struct mgmt_ds_ctx *run_ds = mgmt_ds_get_ctx_by_id(mm, run_id);
-	enum cli_engine engine;
 	int ret;
 
 	/*
@@ -1359,13 +1354,8 @@ int mgmt_fe_adapter_send_edit_reply(uint64_t session_id, uint64_t txn_id, uint64
 	if (stats)
 		fe_session_commit_stats_put(session, stats);
 
-	FOREACH_CLI_ENGINE (engine) {
-		if ((*edit)->unlock_running & CLI_ENGINE_BIT(engine))
-			mgmt_fe_session_unlock_ds(run_id, engine, run_ds, session);
-		if ((*edit)->unlock_candidate & CLI_ENGINE_BIT(engine))
-			mgmt_fe_session_unlock_ds(can_id, engine, can_ds, session);
-	}
-
+	/* the locks an edit without commit took, those of a commit ended with it */
+	fe_session_unlock_engines(session, can_id, (*edit)->unlock_candidate);
 
 	if (result != MGMTD_SUCCESS && result != MGMTD_NO_CFG_CHANGES)
 		ret = fe_session_send_error(session, req_id, false, mgmt_result_to_error(result),
@@ -1389,35 +1379,62 @@ int mgmt_fe_adapter_send_edit_reply(uint64_t session_id, uint64_t txn_id, uint64
 static int fe_session_lock_engines(struct mgmt_fe_session_ctx *session, enum mgmt_ds_id ds_id,
 				   unsigned int engines, unsigned int *taken)
 {
-	struct mgmt_ds_ctx *ds_ctx = mgmt_ds_get_ctx_by_id(mm, ds_id);
+	struct mgmt_owner_answer answer;
 	enum cli_engine engine;
 
 	*taken = 0;
 	FOREACH_CLI_ENGINE (engine) {
-		if (!(engines & CLI_ENGINE_BIT(engine)) || session->ds_locked[ds_id][engine])
+		if (!(engines & CLI_ENGINE_BIT(engine)) || fe_session_holds(session, ds_id, engine))
 			continue;
-		if (mgmt_fe_session_write_lock_ds(ds_id, engine, ds_ctx, session) == 0) {
+		if (fe_session_lock_step(session, ds_id, engine, true, &answer)) {
 			*taken |= CLI_ENGINE_BIT(engine);
 			continue;
 		}
-		FOREACH_CLI_ENGINE (engine)
-			if (*taken & CLI_ENGINE_BIT(engine))
-				mgmt_fe_session_unlock_ds(ds_id, engine, ds_ctx, session);
+		fe_session_unlock_engines(session, ds_id, *taken);
 		*taken = 0;
 		return -1;
 	}
 	return 0;
 }
 
-static void fe_session_unlock_engines(struct mgmt_fe_session_ctx *session, enum mgmt_ds_id ds_id,
-				      unsigned int engines)
+/* The answer to an edit with commit mgmt_owner did not admit. */
+static void fe_session_refuse_edit(struct mgmt_fe_session_ctx *session, uint64_t req_id,
+				   unsigned int engines, const struct mgmt_owner_answer *answer)
 {
-	struct mgmt_ds_ctx *ds_ctx = mgmt_ds_get_ctx_by_id(mm, ds_id);
 	enum cli_engine engine;
+	uint64_t holder;
 
-	FOREACH_CLI_ENGINE (engine)
-		if (engines & CLI_ENGINE_BIT(engine))
-			mgmt_fe_session_unlock_ds(ds_id, engine, ds_ctx, session);
+	switch (answer->holder) {
+	case MGMT_OWNER_HOLDER_INIT:
+		fe_session_send_error(
+			session, req_id, false, -EBUSY,
+			"running is held by mgmtd for the initial configuration of a backend, try again");
+		return;
+	case MGMT_OWNER_HOLDER_OP:
+		fe_session_send_error(session, req_id, false, -EBUSY,
+				      "datastores are locked by another transaction txn-id: %" PRIu64,
+				      answer->holder_id);
+		return;
+	case MGMT_OWNER_HOLDER_SESSION:
+	case MGMT_OWNER_HOLDER_LOAD:
+		/* the candidate's parts are asked first */
+		FOREACH_CLI_ENGINE (engine) {
+			holder = mgmt_ds_holder(MGMTD_DS_CANDIDATE, engine);
+			if ((engines & CLI_ENGINE_BIT(engine)) && holder &&
+			    holder != session->session_id) {
+				fe_session_send_error(session, req_id, false, -EBUSY,
+						      "Candidate DS is locked by another session");
+				return;
+			}
+		}
+		fe_session_send_error(session, req_id, false, -EBUSY,
+				      "Running DS is locked by another session");
+		return;
+	case MGMT_OWNER_HOLDER_NONE:
+	case MGMT_OWNER_HOLDER_READ:
+		break;
+	}
+	fe_session_send_error(session, req_id, false, -EBUSY, "%s", fe_session_refusal(answer));
 }
 
 static void fe_session_handle_edit(struct mgmt_fe_session_ctx *session, void *_msg, size_t msg_len)
@@ -1431,7 +1448,6 @@ static void fe_session_handle_edit(struct mgmt_fe_session_ctx *session, void *_m
 	struct nb_config *nb_config;
 	uint64_t txn_id = MGMTD_TXN_ID_NONE;
 	unsigned int implicit_can_lock = 0;
-	unsigned int implicit_run_lock = 0;
 	unsigned int engines;
 	enum cli_engine engine;
 	const char *xpath, *data;
@@ -1467,32 +1483,30 @@ static void fe_session_handle_edit(struct mgmt_fe_session_ctx *session, void *_m
 	 */
 	engines = yang_xpath_engine(xpath, &engine) ? CLI_ENGINE_BIT(engine) : CLI_ENGINE_ALL;
 
-	/* If committing, make sure no other txn has locks on the datastores */
-	if (commit &&
-	    (mgmt_ds_is_txn_locked(can_ds, &txn_id) || mgmt_ds_is_txn_locked(run_ds, &txn_id))) {
-		if (mgmt_txn_is_init_lock(txn_id))
-			fe_session_send_error(
-				session, msg->req_id, false, -EBUSY,
-				"running is held by mgmtd for the initial configuration of a backend, try again");
-		else
-			fe_session_send_error(session, msg->req_id, false, -EBUSY,
-					      "datastores are locked by another transaction txn-id: %" PRIu64,
-					      txn_id);
-		return;
-	}
+	/*
+	 * An edit with its commit is admitted as one operation: no commit and
+	 * no first configuration runs, the session holds the parts of the
+	 * engines on both datastores or takes them, all or none, until the
+	 * commit ends. An edit of the candidate only takes the parts it does
+	 * not hold yet until its answer.
+	 */
+	if (commit) {
+		struct mgmt_owner_event event = {
+			.type = MGMT_OWNER_EDIT,
+			.session = session->session_id,
+			.origin = MGMT_OWNER_NATIVE_EDIT_COMMIT,
+			.engines = engines,
+		};
+		struct mgmt_owner_answer answer;
 
-	/* We always ensure the candidate DS is locked */
-	if (fe_session_lock_engines(session, can_id, engines, &implicit_can_lock)) {
+		mgmt_ds_owner_step(&event, &answer);
+		if (answer.verdict != MGMT_OWNER_ADMIT) {
+			fe_session_refuse_edit(session, msg->req_id, engines, &answer);
+			return;
+		}
+	} else if (fe_session_lock_engines(session, can_id, engines, &implicit_can_lock)) {
 		fe_session_send_error(session, msg->req_id, false, -EBUSY,
 				      "Candidate DS is locked by another session");
-		return;
-	}
-
-	/* And if modifying running, ensure it is locked too */
-	if (commit && fe_session_lock_engines(session, run_id, engines, &implicit_run_lock)) {
-		fe_session_unlock_engines(session, can_id, implicit_can_lock);
-		fe_session_send_error(session, msg->req_id, false, -EBUSY,
-				      "Running DS is locked by another session");
 		return;
 	}
 
@@ -1506,7 +1520,6 @@ static void fe_session_handle_edit(struct mgmt_fe_session_ctx *session, void *_m
 	edit = XCALLOC(MTYPE_MGMTD_TXN_REQ, sizeof(struct mgmt_edit_req));
 	edit->engines = engines;
 	edit->unlock_candidate = implicit_can_lock;
-	edit->unlock_running = implicit_run_lock;
 	edit->nb_backup = nb_config_dup(nb_config); /* keep a backup of candidate */
 
 	/* Make edits to the candidate DS */
@@ -1515,24 +1528,35 @@ static void fe_session_handle_edit(struct mgmt_fe_session_ctx *session, void *_m
 	if (ret && ret == NB_ERR_NO_CHANGES)
 		ret = NB_OK;
 	else if (ret)
-		_dbg("Edit failed for txn-id %" PRIu64 " req-id %" PRIu64
-		     ": %s: restoring candidate",
-		     txn_id, msg->req_id, errstr[0] ? errstr : "unknown reason");
-	else if (commit) {
-		if (engines == CLI_ENGINE_ALL) {
-			engines = yang_dnode_engines_differ(edit->nb_backup->dnode,
-							    nb_config->dnode);
-			edit->engines = engines;
-		}
+		_dbg("Edit failed for req-id %" PRIu64 ": %s: restoring candidate", msg->req_id,
+		     errstr[0] ? errstr : "unknown reason");
 
-		/* Get a TXN for the commit */
-		txn_id = mgmt_create_txn(session->session_id, MGMTD_TXN_TYPE_CONFIG);
-		if (txn_id == MGMTD_SESSION_ID_NONE) {
-			ret = NB_ERR_EXISTS; /* should not happen as we have the locks */
-			goto reply;
+	if (commit) {
+		struct mgmt_owner_event event = {
+			.type = MGMT_OWNER_EDIT_DONE,
+			.session = session->session_id,
+			.ok = ret == NB_OK,
+		};
+		struct mgmt_owner_answer answer;
+
+		if (ret == NB_OK) {
+			if (engines == CLI_ENGINE_ALL) {
+				engines = yang_dnode_engines_differ(edit->nb_backup->dnode,
+								    nb_config->dnode);
+				edit->engines = engines;
+			}
+			/* the transaction of the commit, mgmt_owner's op under its id */
+			txn_id = mgmt_create_txn(session->session_id, MGMTD_TXN_TYPE_CONFIG);
+			event.txn = txn_id;
 		}
+		event.changed = engines;
+		/* a failed edit frees the parts it took, a commit keeps them to its end */
+		mgmt_ds_owner_step(&event, &answer);
+		assert(answer.verdict == MGMT_OWNER_ADMIT);
+	}
+
+	if (ret == NB_OK && commit) {
 		session->cfg_txn_id = txn_id;
-
 		_dbg("Created new config txn-id: %" PRIu64 " for session-id: %" PRIu64, txn_id,
 		     session->session_id);
 
@@ -1543,7 +1567,6 @@ static void fe_session_handle_edit(struct mgmt_fe_session_ctx *session, void *_m
 						false /*unlock*/, true /*record*/, edit);
 		return;
 	}
-reply:
 	mgmt_fe_adapter_send_edit_reply(session->session_id, txn_id, msg->req_id, &edit,
 					nb_error_to_mgmt_result(ret), errstr, NULL);
 }
@@ -2336,7 +2359,9 @@ void mgmt_fe_adapter_status_write(struct vty *vty, bool detail)
 			locked = false;
 			FOREACH_MGMTD_DS_ID (ds_id) {
 				FOREACH_CLI_ENGINE (engine) {
-					if (!session->ds_locked[ds_id][engine])
+					if ((ds_id != MGMTD_DS_RUNNING &&
+					     ds_id != MGMTD_DS_CANDIDATE) ||
+					    !fe_session_holds(session, ds_id, engine))
 						continue;
 					locked = true;
 					vty_out(vty, "          %s %s\n", mgmt_ds_id2name(ds_id),

@@ -217,7 +217,9 @@ void mgmt_mdcli_session_close(struct vty *vty)
 	if (!s)
 		return;
 	if (s->mode == MDCLI_MODE_EXCLUSIVE) {
-		candidate_reset();
+		/* mgmtd ends: its datastores take no change any more */
+		if (!mgmt_ds_owner()->terminating)
+			candidate_reset();
 		unlock(vty);
 	}
 	for (pp = &sessions; *pp; pp = &(*pp)->next)
@@ -259,8 +261,9 @@ static int apply_changes(struct vty *vty, struct nb_cfg_change *changes)
  */
 bool mdcli_candidate_free(struct mdcli_session *s)
 {
-	if (s->vty->mgmt_locked_candidate_ds[CLI_ENGINE_MD] ||
-	    !mgmt_ds_engine_is_locked(mgmt_ds_get_ctx_by_id(mm, MGMTD_DS_CANDIDATE), CLI_ENGINE_MD))
+	uint64_t holder = mgmt_ds_holder(MGMTD_DS_CANDIDATE, CLI_ENGINE_MD);
+
+	if (!holder || holder == s->vty->mgmt_session_id)
 		return true;
 	vty_out(s->vty,
 		"%% Another session or a commit in progress holds the candidate, try again\n");

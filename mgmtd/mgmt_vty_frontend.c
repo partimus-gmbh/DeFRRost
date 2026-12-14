@@ -52,30 +52,25 @@ static void fe_client_set_vty_callbacks(bool connected);
 static int vty_mgmt_send_lockds_req(struct vty *vty, enum mgmt_ds_id ds_id, enum cli_engine engine,
 				    bool lock, bool scok);
 
-/* The flag that says whether vty holds the lock of engine on ds_id. */
-static bool *vty_mgmt_locked(struct vty *vty, enum mgmt_ds_id ds_id, enum cli_engine engine)
+/* Whether the session of vty holds the lock of engine on ds_id (mgmt_owner's). */
+static bool vty_mgmt_holds(struct vty *vty, enum mgmt_ds_id ds_id, enum cli_engine engine)
 {
-	assert(ds_id == MGMTD_DS_CANDIDATE || ds_id == MGMTD_DS_RUNNING);
-	return ds_id == MGMTD_DS_CANDIDATE ? &vty->mgmt_locked_candidate_ds[engine]
-					   : &vty->mgmt_locked_running_ds[engine];
+	return vty->mgmt_session_id && mgmt_ds_holder(ds_id, engine) == vty->mgmt_session_id;
 }
 
+/* The LOCK and UNLOCK are answered in the same call (short-circuit). */
 static int vty_mgmt_lock_inline(struct vty *vty, enum mgmt_ds_id ds_id, enum cli_engine engine)
 {
-	bool *locked = vty_mgmt_locked(vty, ds_id, engine);
-
-	assert(!*locked);
+	assert(!vty_mgmt_holds(vty, ds_id, engine));
 	(void)vty_mgmt_send_lockds_req(vty, ds_id, engine, true, true);
-	return *locked ? 0 : -1;
+	return vty_mgmt_holds(vty, ds_id, engine) ? 0 : -1;
 }
 
 static int vty_mgmt_unlock_inline(struct vty *vty, enum mgmt_ds_id ds_id, enum cli_engine engine)
 {
-	bool *locked = vty_mgmt_locked(vty, ds_id, engine);
-
-	assert(*locked);
+	assert(vty_mgmt_holds(vty, ds_id, engine));
 	(void)vty_mgmt_send_lockds_req(vty, ds_id, engine, false, true);
-	return *locked ? -1 : 0;
+	return vty_mgmt_holds(vty, ds_id, engine) ? -1 : 0;
 }
 
 void vty_mgmt_resume_response(struct vty *vty, int ret)
@@ -168,10 +163,11 @@ static bool mgmt_vty_read_configs(void)
 	 */
 	vty->candidate_config = vty_mgmt_candidate_config;
 
-	/* the text of the files and their YANG sections: every engine */
-	vty_mgmt_lock_for_change(vty, CLI_ENGINE_LEGACY);
-	vty_mgmt_lock_for_change(vty, CLI_ENGINE_MD);
-
+	/*
+	 * The text of the files and their YANG sections: every engine. The
+	 * read takes no lock: until it ends, mgmt_owner admits nothing else
+	 * (mgmt_config_read_in()).
+	 */
 	for (index = 0; index < array_size(mgmt_daemons); index++) {
 		snprintf(path, sizeof(path), "%s/%s.conf", frr_sysconfdir, mgmt_daemons[index]);
 		if (!mgmt_vty_read_own_file(vty, path, &count))
@@ -181,12 +177,6 @@ static bool mgmt_vty_read_configs(void)
 	snprintf(path, sizeof(path), "%s/mgmtd.conf", frr_sysconfdir);
 	if (!mgmt_vty_read_own_file(vty, path, &count))
 		complete = false;
-
-	/* Conditionally unlock as the config file may have "exit"d early which
-	 * would then have unlocked things.
-	 */
-	vty_mgmt_unlock_for_change(vty, CLI_ENGINE_LEGACY);
-	vty_mgmt_unlock_for_change(vty, CLI_ENGINE_MD);
 
 	vty->pending_allowed = false;
 
@@ -212,8 +202,15 @@ static bool mgmt_vty_read_configs(void)
  */
 static void mgmt_config_read_in(struct event *event)
 {
+	struct mgmt_owner_event read_done = { .type = MGMT_OWNER_READ_DONE };
+	struct mgmt_owner_answer answer;
+	bool complete;
+
 	if (vty_mgmt_fe_enabled()) {
-		mgmt_startup_files_read(mgmt_vty_read_configs());
+		complete = mgmt_vty_read_configs();
+		/* mgmt_owner admits others now, before the backends are let go */
+		mgmt_ds_owner_step(&read_done, &answer);
+		mgmt_startup_files_read(complete);
 	} else {
 		zlog_warn("%s: no connection to front-end server, retry in 1s", __func__);
 		event_add_timer(mm->master, mgmt_config_read_in, NULL, 1,
@@ -403,7 +400,6 @@ static void vty_mgmt_handle_lock_ds_reply(struct mgmt_fe_client *client, uintptr
 	else {
 		debug_fe_client("%socked DS %u engine %s successfully", lock_ds ? "L" : "Unl",
 				ds_id, cli_engine_name(engine));
-		*vty_mgmt_locked(vty, ds_id, engine) = lock_ds;
 	}
 
 	if (!is_short_circuit && vty->mgmt_req_pending_cmd) {
@@ -427,7 +423,7 @@ int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base, bool impl
 			return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	if (!vty->mgmt_locked_candidate_ds[CLI_ENGINE_LEGACY])
+	if (!vty_mgmt_holds(vty, MGMTD_DS_CANDIDATE, CLI_ENGINE_LEGACY))
 		vty_out(vty, "%% WARNING: changing candidate datastore without lock.\n");
 
 	nb_candidate_edit_config_changes(vty->candidate_config, vty->cfg_changes,
@@ -454,7 +450,7 @@ error:
 
 int vty_mgmt_lock_candidate(struct vty *vty, enum cli_engine engine)
 {
-	if (!vty->mgmt_locked_candidate_ds[engine] &&
+	if (!vty_mgmt_holds(vty, MGMTD_DS_CANDIDATE, engine) &&
 	    vty_mgmt_lock_inline(vty, MGMTD_DS_CANDIDATE, engine)) {
 		vty_out(vty, "%% could not lock candidate DS\n");
 		return -1;
@@ -464,11 +460,11 @@ int vty_mgmt_lock_candidate(struct vty *vty, enum cli_engine engine)
 
 int vty_mgmt_lock_for_change(struct vty *vty, enum cli_engine engine)
 {
-	bool had_candidate = vty->mgmt_locked_candidate_ds[engine];
+	bool had_candidate = vty_mgmt_holds(vty, MGMTD_DS_CANDIDATE, engine);
 
 	if (vty_mgmt_lock_candidate(vty, engine))
 		return -1;
-	if (!vty->mgmt_locked_running_ds[engine] &&
+	if (!vty_mgmt_holds(vty, MGMTD_DS_RUNNING, engine) &&
 	    vty_mgmt_lock_inline(vty, MGMTD_DS_RUNNING, engine)) {
 		vty_out(vty, "%% could not lock running DS\n");
 		if (!had_candidate)
@@ -480,7 +476,7 @@ int vty_mgmt_lock_for_change(struct vty *vty, enum cli_engine engine)
 
 void vty_mgmt_unlock_running(struct vty *vty, enum cli_engine engine)
 {
-	if (vty->mgmt_locked_running_ds[engine])
+	if (vty_mgmt_holds(vty, MGMTD_DS_RUNNING, engine))
 		vty_mgmt_unlock_inline(vty, MGMTD_DS_RUNNING, engine);
 }
 
@@ -490,7 +486,7 @@ void vty_mgmt_unlock_for_change(struct vty *vty, enum cli_engine engine)
 	if (engine == CLI_ENGINE_LEGACY && vty->mgmt_config_locked)
 		return;
 	vty_mgmt_unlock_running(vty, engine);
-	if (vty->mgmt_locked_candidate_ds[engine])
+	if (vty_mgmt_holds(vty, MGMTD_DS_CANDIDATE, engine))
 		vty_mgmt_unlock_inline(vty, MGMTD_DS_CANDIDATE, engine);
 }
 
@@ -764,7 +760,8 @@ static void vty_config_node_exit_mgmt(struct vty *vty)
 	 * end-of-file commit (end, exit, or its vtysh gone) applies none of its
 	 * lines: running goes back over the candidate, as for a refused load.
 	 */
-	if (vty->mgmt_num_pending_setcfg && vty->mgmt_locked_candidate_ds[CLI_ENGINE_LEGACY]) {
+	if (vty->mgmt_num_pending_setcfg &&
+	    vty_mgmt_holds(vty, MGMTD_DS_CANDIDATE, CLI_ENGINE_LEGACY)) {
 		mgmt_fe_commit_put_back(MGMTD_DS_CANDIDATE, MGMTD_DS_RUNNING, CLI_ENGINE_LEGACY);
 		vty->mgmt_num_pending_setcfg = 0;
 		vty->mgmt_load_failed = true;

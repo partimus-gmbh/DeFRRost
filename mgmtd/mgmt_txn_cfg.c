@@ -38,7 +38,7 @@ struct txn_req_commit {
 	uint8_t init : 1;
 	uint8_t unlock_info : 1;
 	uint8_t record : 1;
-	uint8_t txn_lock : 1;
+	uint8_t op : 1; /* the commit is mgmt_owner's op: its end is told to it */
 
 	/*
 	 * The CLI engines (CLI_ENGINE_BIT) whose modules the commit takes from
@@ -90,47 +90,56 @@ struct txn_req_commit {
 	})
 
 /*
- * The first configurations in flight (txn_cfg_be_client_connect()) hold
- * running together, the way the transaction of a commit holds it: the
- * session lock of every engine and the transaction lock, taken by the
- * first of them under its txn-id and released by the last. So a commit of
- * any kind and a first configuration exclude each other. A commit, a
- * validate-only one included, is refused as busy while running is held by
- * another transaction (mgmt_fe_adapter.c); a first configuration retries
- * while a commit holds running. No backend is sent a commit's CFG_REQ while
+ * The first configurations in flight (txn_cfg_be_client_connect()) read
+ * running together: mgmt_owner counts them (mgmt_owner.h, INIT_BEGIN and
+ * INIT_END). The first of them needs no commit to run and no session to
+ * hold a part of running, the others join it, running is free again when
+ * the last of them ends. So a commit of any kind and a first configuration
+ * exclude each other: a commit, a validate-only one included, is refused as
+ * busy while one reads running (mgmt_fe_adapter.c), a first configuration
+ * retries while a commit runs. No backend is sent a commit's CFG_REQ while
  * its first configuration is open, nor its first configuration while a
  * commit's is open: a second transaction is a fault to a backend
- * (lib/mgmt_be_client.c, mgmt_be_txn_cfg_prepare()).
+ * (lib/mgmt_be_client.c, mgmt_be_txn_cfg_prepare()). A backend that waits
+ * for its first configuration reads nothing and is not counted.
  */
-static uint txn_init_readers;
-static uint64_t txn_init_lock_id;
-
-static bool txn_init_hold(struct mgmt_ds_ctx *running, uint64_t txn_id)
+static bool txn_init_hold(void)
 {
-	if (txn_init_readers++)
-		return true;
-	if (mgmt_ds_lock_all(running, 0) != 0) {
-		txn_init_readers--;
-		return false;
-	}
-	/* cannot fail: mgmt_ds_lock() refuses a datastore a transaction holds */
-	assert(!mgmt_ds_txn_lock(running, txn_id));
-	txn_init_lock_id = txn_id;
-	return true;
+	struct mgmt_owner_event event = { .type = MGMT_OWNER_INIT_BEGIN };
+	struct mgmt_owner_answer answer;
+
+	mgmt_ds_owner_step(&event, &answer);
+	return answer.verdict == MGMT_OWNER_ADMIT;
 }
 
-bool mgmt_txn_is_init_lock(uint64_t txn_id)
+static void txn_init_release(void)
 {
-	return txn_init_readers && txn_id == txn_init_lock_id;
+	struct mgmt_owner_event event = { .type = MGMT_OWNER_INIT_END };
+	struct mgmt_owner_answer answer;
+
+	mgmt_ds_owner_step(&event, &answer);
 }
 
-static void txn_init_release(struct mgmt_ds_ctx *running)
+/*
+ * The end of the commit to mgmt_owner, once: its op ends and the parts it
+ * took are free. Before the reply to the frontend: the reply resumes a vty
+ * at once (short-circuit), and its next command may lock running.
+ */
+static void txn_cfg_op_end(struct txn_req_commit *ccreq, enum mgmt_result result)
 {
-	if (--txn_init_readers)
+	struct mgmt_owner_event event = { .type = MGMT_OWNER_END };
+	struct mgmt_owner_answer answer;
+
+	if (!ccreq->op)
 		return;
-	mgmt_ds_txn_unlock(running, txn_init_lock_id);
-	txn_init_lock_id = MGMTD_TXN_ID_NONE;
-	mgmt_ds_unlock_all(running, 0);
+	ccreq->op = false;
+	if (result == MGMTD_SUCCESS)
+		event.result = MGMT_OWNER_OK;
+	else if (result == MGMTD_NO_CFG_CHANGES)
+		event.result = MGMT_OWNER_NO_CHANGE;
+	else
+		event.result = MGMT_OWNER_FAILED;
+	mgmt_ds_owner_step(&event, &answer);
 }
 
 static void txn_cfg_timeout(struct event *event);
@@ -254,13 +263,8 @@ void txn_cfg_cleanup(struct txn_req *txn_req)
 		break;
 	}
 
-	/*
-	 * Now release the TXN locks if held.
-	 */
-	if (ccreq->txn_lock) {
-		mgmt_ds_txn_unlock(ccreq->src_ds_ctx, txn_id);
-		mgmt_ds_txn_unlock(ccreq->dst_ds_ctx, txn_id);
-	}
+	/* a commit that ends without its finish (mgmtd ends): it failed */
+	txn_cfg_op_end(ccreq, MGMTD_INTERNAL_ERROR);
 }
 
 /* =============================================== */
@@ -423,7 +427,8 @@ static uint64_t txn_cfg_msgs_add(struct txn_cfg_msgs *m, struct txn_req_commit *
  * answer counts as any other client's: a refusal refuses the commit. What
  * it prepared is never applied (txn_cfg_send_cfg_apply()). Its first
  * configuration reads running when it is sent, after this commit (which
- * holds the lock on running, see txn_init_hold()): it carries the commit.
+ * runs as mgmt_owner's op, which no first configuration meets): it carries
+ * the commit.
  *
  * What such a client has a say in is narrower than every commit:
  * - only a commit whose changed paths it subscribed to (proposed is taken
@@ -758,17 +763,7 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 		mgmt_ds_copy_engines(ccreq->src_ds_ctx, mgmt_ds_get_nb_config(ccreq->dst_ds_ctx),
 				     ccreq->engines);
 
-	/*
-	 * Release transaction datastore locks before sending replies to
-	 * front-end clients. Commit replies resume the VTY session immediately
-	 * (short-circuit) and a new CLI command can try to lock running before
-	 * txn_req_free() would otherwise clear txn_lock.
-	 */
-	if (ccreq->txn_lock) {
-		mgmt_ds_txn_unlock(ccreq->src_ds_ctx, txn->txn_id);
-		mgmt_ds_txn_unlock(ccreq->dst_ds_ctx, txn->txn_id);
-		ccreq->txn_lock = false;
-	}
+	txn_cfg_op_end(ccreq, result);
 
 	/*
 	 * For internal txns do lock cleanup, for front-end session send replies.
@@ -778,7 +773,7 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 		 * This is the backend init request. Unlock the running
 		 * datastore if we are the last reader.
 		 */
-		txn_init_release(ccreq->dst_ds_ctx);
+		txn_init_release();
 		/* the statistics to the backend, unless it went (txn_cfg_backend_lost()) */
 		FOREACH_BE_ADAPTER_BITS (id, adapter, ccreq->clients)
 			adapter->cfg_stats = ccreq->stats;
@@ -860,6 +855,13 @@ static void txn_cfg_next_phase(struct txn_req_commit *ccreq)
 
 	switch (ccreq->phase) {
 	case MGMTD_COMMIT_PHASE_APPLY_CFG:
+		if (ccreq->op) {
+			struct mgmt_owner_event event = { .type = MGMT_OWNER_PREPARED };
+			struct mgmt_owner_answer answer;
+
+			/* every backend validated it: running takes it from here */
+			mgmt_ds_owner_step(&event, &answer);
+		}
 		txn_cfg_send_cfg_apply(ccreq);
 		break;
 	case MGMTD_COMMIT_PHASE_FINISH:
@@ -1106,7 +1108,7 @@ int txn_cfg_be_client_connect(struct mgmt_be_client_adapter *adapter)
 	 * (txn_init_hold()) until it ends (txn_finish_commit()).
 	 */
 	txn = txn_create(MGMTD_TXN_TYPE_CONFIG);
-	if (!txn_init_hold(ds_ctx, txn->txn_id)) {
+	if (!txn_init_hold()) {
 		_log_warn("Unable to lock DS:%s for init config of BE client '%s' will retry",
 			  mgmt_ds_id2name(MGMTD_DS_RUNNING), adapter->name);
 		TXN_DECREF(txn);
@@ -1116,7 +1118,7 @@ int txn_cfg_be_client_connect(struct mgmt_be_client_adapter *adapter)
 	/* Get config for this single backend client */
 	adapter_cfgs = mgmt_be_adapter_get_config(adapter, mgmt_ds_get_nb_config(ds_ctx));
 	if (RB_EMPTY(nb_config_cbs, &adapter_cfgs)) {
-		txn_init_release(ds_ctx);
+		txn_init_release();
 		TXN_DECREF(txn);
 		/* nothing to wait for: the backend has its (empty) config */
 		mgmt_be_adapter_send_cfg_init_done(adapter);
@@ -1355,10 +1357,9 @@ void mgmt_txn_send_commit_config_req(uint64_t txn_id, uint64_t req_id, enum mgmt
 
 	ccreq = txn_req_commit_alloc(txn, req_id);
 
-	/* Lock the datastores for this transaction */
-	assert(!mgmt_ds_txn_lock(src_ds_ctx, txn->txn_id));
-	assert(!mgmt_ds_txn_lock(dst_ds_ctx, txn->txn_id));
-	ccreq->txn_lock = true;
+	/* the caller had mgmt_owner admit the commit as its op */
+	assert(mgmt_ds_owner()->op.txn == txn->txn_id);
+	ccreq->op = true;
 
 	ccreq->src_ds_id = src_ds_id;
 	ccreq->src_ds_ctx = src_ds_ctx;

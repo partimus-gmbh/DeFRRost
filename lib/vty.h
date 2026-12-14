@@ -239,9 +239,6 @@ struct vty {
 	 * vty user. */
 	const char *mgmt_req_pending_cmd;
 	uintptr_t mgmt_req_pending_data;
-	/* the datastore locks the vty holds, per CLI engine (mgmtd) */
-	bool mgmt_locked_candidate_ds[CLI_ENGINE_COUNT];
-	bool mgmt_locked_running_ds[CLI_ENGINE_COUNT];
 	/*
 	 * "configure terminal file-lock" took the legacy CLI's locks: they
 	 * belong to the configuration mode, a commit taken in it keeps them, a
