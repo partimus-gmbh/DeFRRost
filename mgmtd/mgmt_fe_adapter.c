@@ -451,7 +451,7 @@ static bool fe_session_lock_step(struct mgmt_fe_session_ctx *session, enum mgmt_
 		.engine = (enum mgmt_owner_engine)engine,
 	};
 
-	mgmt_ds_owner_step(&event, answer);
+	mgmt_ds_owner_step(&event, answer, NULL);
 	_dbg("%sLOCK of DS:%s engine %s for session-id: %" PRIu64 " from %s: %s", lock ? "" : "UN",
 	     mgmt_ds_id2name(ds_id), cli_engine_name(engine), session->session_id,
 	     session->adapter->name, answer->verdict == MGMT_OWNER_ADMIT ? "done" : "refused");
@@ -555,7 +555,7 @@ static void fe_session_cleanup(struct mgmt_fe_session_ctx **sessionp)
 	mgmt_destroy_txn(&session->cfg_txn_id);
 	mgmt_destroy_txn(&session->txn_id);
 	/* what it holds is free now, a commit of it runs on */
-	mgmt_ds_owner_step(&event, &answer);
+	mgmt_ds_owner_step(&event, &answer, NULL);
 
 	LIST_REMOVE(session, link);
 
@@ -719,11 +719,9 @@ static void fe_session_send_commit_reply(struct mgmt_fe_session_ctx *session, ui
 }
 
 /*
- * A failed implicit commit (one command, or the load of a file's text or
- * YANG section) puts the committing engine's modules of running back over
- * the candidate, wherever it fails: in a backend or before its transaction
- * starts (fe_session_refuse_implicit()). A file load that ends without its
- * commit does the same (vty_config_node_exit_mgmt()).
+ * A file load that ends without its end-of-file commit puts the legacy
+ * modules of running back over the candidate (vty_config_node_exit_mgmt()),
+ * as a failed commit of its text does (mgmt_owner's put-back).
  */
 void mgmt_fe_commit_put_back(enum mgmt_ds_id src_ds_id, enum mgmt_ds_id dst_ds_id,
 			     enum cli_engine engine)
@@ -731,14 +729,6 @@ void mgmt_fe_commit_put_back(enum mgmt_ds_id src_ds_id, enum mgmt_ds_id dst_ds_i
 	mgmt_ds_copy_engines(mgmt_ds_get_ctx_by_id(mm, src_ds_id),
 			     mgmt_ds_get_nb_config(mgmt_ds_get_ctx_by_id(mm, dst_ds_id)),
 			     CLI_ENGINE_BIT(engine));
-}
-
-/* An implicit commit refused before its transaction starts. */
-static void fe_session_refuse_implicit(struct mgmt_fe_session_ctx *session,
-				       const struct mgmt_msg_commit *msg)
-{
-	if (msg->unlock && fe_session_holds(session, msg->source, msg->engine))
-		mgmt_fe_commit_put_back(msg->source, msg->target, msg->engine);
 }
 
 int mgmt_fe_send_commit_cfg_reply(uint64_t session_id, uint64_t txn_id, enum mgmt_ds_id src_ds_id,
@@ -752,28 +742,9 @@ int mgmt_fe_send_commit_cfg_reply(uint64_t session_id, uint64_t txn_id, enum mgm
 	int ret = 0;
 
 	/*
-	 * When a session is deleted (e.g., disconnects) while there's an active
-	 * TXN we can get a NULL return for the session_id after the TXN
-	 * completes. A commit message never implicitly locks datastores --
-	 * those locks are managed by the client (or cleaned up on session
-	 * disconnect).
-	 *
-	 * However, for the implicit commit (legacy CLI/non-transactional) case
-	 * the intention is that each change is made to the candidate and
-	 * running at the same (i.e., as the user enters commands they take
-	 * affect). So a failure to apply the change to running means we should
-	 * back that change out of the candidate DS, and the user will be
-	 * presented with an error message.
-	 *
-	 * So, if we have a failure to apply an implicit commit, we
-	 * should restore the candidate DS, and we can do this by copying
-	 * the committing engine's modules of running back over candidate. This
-	 * doesn't work in the transactional case b/c the candidate may be made
-	 * up from multiple changes and a failure of the latest change
-	 * shouldn't invalidate all the previous valid changes which is what
-	 * would happen if we copied running back over candidate. The other
-	 * engine's modules are not touched: their changes in the candidate
-	 * belong to another session.
+	 * What the datastores became is done (the end of mgmt_owner's op, the
+	 * put-back of an implicit commit that failed before its apply
+	 * included): this only answers. A session that went is told nothing.
 	 */
 	session = fe_session_lookup(session_id);
 	if (session && session->cfg_txn_id && session->cfg_txn_id != txn_id)
@@ -783,13 +754,6 @@ int mgmt_fe_send_commit_cfg_reply(uint64_t session_id, uint64_t txn_id, enum mgm
 		action = MGMT_MSG_COMMIT_VALIDATE;
 	else
 		action = MGMT_MSG_COMMIT_APPLY;
-
-	/*
-	 * Restore the source from the dest in case of error with an implicit commit.
-	 * Currently we use the unlock feedback to identify an implicit commit.
-	 */
-	if (result != MGMTD_SUCCESS && result != MGMTD_NO_CFG_CHANGES && unlock)
-		mgmt_fe_commit_put_back(src_ds_id, dst_ds_id, engine);
 
 	if (!session)
 		return -ENOENT;
@@ -860,6 +824,7 @@ static void fe_session_handle_commit(struct mgmt_fe_session_ctx *session, void *
 		.engine = (enum mgmt_owner_engine)msg->engine,
 		.unlock = msg->unlock,
 	};
+	struct mgmt_owner_effects effects;
 	struct mgmt_owner_answer answer;
 	uint64_t txn_id;
 
@@ -899,11 +864,16 @@ static void fe_session_handle_commit(struct mgmt_fe_session_ctx *session, void *
 	if (txn_id == MGMTD_TXN_ID_NONE)
 		txn_id = mgmt_create_txn(session->session_id, MGMTD_TXN_TYPE_CONFIG);
 	event.txn = txn_id;
-	mgmt_ds_owner_step(&event, &answer);
+	mgmt_ds_owner_step(&event, &answer, &effects);
 	if (answer.verdict != MGMT_OWNER_ADMIT) {
 		if (txn_id != session->cfg_txn_id)
 			mgmt_destroy_txn(&txn_id);
-		fe_session_refuse_implicit(session, msg);
+		/*
+		 * A commit with the unlock flag puts running back over what
+		 * the session holds of its engine, but nothing the running op
+		 * writes: that waits for the op's end.
+		 */
+		mgmt_ds_owner_apply(&effects, NULL, false, NULL);
 		fe_session_refuse_commit(session, msg, &answer);
 		return;
 	}
@@ -1303,48 +1273,28 @@ static int fe_session_send_edit_reply(struct mgmt_fe_session_ctx *session, uint6
 	return ret;
 }
 
-
-static void fe_session_unlock_engines(struct mgmt_fe_session_ctx *session, enum mgmt_ds_id ds_id,
-				      unsigned int engines)
-{
-	struct mgmt_owner_answer answer;
-	enum cli_engine engine;
-
-	FOREACH_CLI_ENGINE (engine)
-		if ((engines & CLI_ENGINE_BIT(engine)) &&
-		    !fe_session_lock_step(session, ds_id, engine, false, &answer))
-			_log_err("session-id %" PRIu64 " could not unlock DS:%s engine %s it took",
-				 session->session_id, mgmt_ds_id2name(ds_id),
-				 cli_engine_name(engine));
-}
-
+/*
+ * The answer to an edit: its changes are made or undone already (the edit's
+ * end to mgmt_owner, or the end of its commit). An edit without commit
+ * (txn_id MGMTD_TXN_ID_NONE) is answered at once, also while the session's
+ * commit runs. The answer of an edit's commit ends the session's commit
+ * transaction.
+ */
 int mgmt_fe_adapter_send_edit_reply(uint64_t session_id, uint64_t txn_id, uint64_t req_id,
 				    struct mgmt_edit_req **edit, enum mgmt_result result,
 				    const char *errstr, const struct mgmt_commit_stats *stats)
 {
 	struct mgmt_fe_session_ctx *session;
-	const enum mgmt_ds_id can_id = MGMTD_DS_CANDIDATE;
-	struct mgmt_ds_ctx *can_ds = mgmt_ds_get_ctx_by_id(mm, can_id);
 	int ret;
 
 	/*
 	 * When a session is deleted (e.g., disconnects) while there's an
-	 * active TXN we can get a NULL return here when the TXN completes. We
-	 * still want to do any cleanup that the session cleanup could not
-	 * accomplish b/c of the outstanding TXN.
+	 * active TXN we can get a NULL return here when the TXN completes.
 	 */
 	session = fe_session_lookup(session_id);
-	if (session && session->cfg_txn_id && session->cfg_txn_id != txn_id)
+	if (session && txn_id && session->cfg_txn_id != txn_id)
 		session = NULL;
 
-	/*
-	 * Deal with the backup candidate config. If the edit was successful we
-	 * free the backup. If it failed we restore the modules of the engines
-	 * it changed from the backup: the candidate may hold changes of the
-	 * other engine made since.
-	 */
-	if (result != MGMTD_SUCCESS && result != MGMTD_NO_CFG_CHANGES)
-		mgmt_ds_copy_engines(can_ds, (*edit)->nb_backup, (*edit)->engines);
 	nb_config_free((*edit)->nb_backup);
 
 	if (!session) {
@@ -1353,9 +1303,6 @@ int mgmt_fe_adapter_send_edit_reply(uint64_t session_id, uint64_t txn_id, uint64
 	}
 	if (stats)
 		fe_session_commit_stats_put(session, stats);
-
-	/* the locks an edit without commit took, those of a commit ended with it */
-	fe_session_unlock_engines(session, can_id, (*edit)->unlock_candidate);
 
 	if (result != MGMTD_SUCCESS && result != MGMTD_NO_CFG_CHANGES)
 		ret = fe_session_send_error(session, req_id, false, mgmt_result_to_error(result),
@@ -1366,44 +1313,25 @@ int mgmt_fe_adapter_send_edit_reply(uint64_t session_id, uint64_t txn_id, uint64
 						 (*edit)->created, (*edit)->xpath_created, errstr);
 	XFREE(MTYPE_MGMTD_TXN_REQ, *edit);
 
-	assert(session->cfg_txn_id == txn_id);
-	mgmt_destroy_txn(&session->cfg_txn_id);
+	if (txn_id)
+		mgmt_destroy_txn(&session->cfg_txn_id);
 
 	return ret;
 }
 
-/*
- * Take the locks of the engines in the set engines on a datastore that the
- * session does not hold yet, all or none. The set of the locks taken.
- */
-static int fe_session_lock_engines(struct mgmt_fe_session_ctx *session, enum mgmt_ds_id ds_id,
-				   unsigned int engines, unsigned int *taken)
-{
-	struct mgmt_owner_answer answer;
-	enum cli_engine engine;
-
-	*taken = 0;
-	FOREACH_CLI_ENGINE (engine) {
-		if (!(engines & CLI_ENGINE_BIT(engine)) || fe_session_holds(session, ds_id, engine))
-			continue;
-		if (fe_session_lock_step(session, ds_id, engine, true, &answer)) {
-			*taken |= CLI_ENGINE_BIT(engine);
-			continue;
-		}
-		fe_session_unlock_engines(session, ds_id, *taken);
-		*taken = 0;
-		return -1;
-	}
-	return 0;
-}
-
-/* The answer to an edit with commit mgmt_owner did not admit. */
+/* The answer to an edit mgmt_owner did not admit, with or without commit. */
 static void fe_session_refuse_edit(struct mgmt_fe_session_ctx *session, uint64_t req_id,
 				   unsigned int engines, const struct mgmt_owner_answer *answer)
 {
 	enum cli_engine engine;
 	uint64_t holder;
 
+	if (answer->reason == MGMT_OWNER_DIRTY) {
+		fe_session_send_error(
+			session, req_id, false, -EBUSY,
+			"The edit replaces the whole candidate, and the candidate holds changes that are not committed");
+		return;
+	}
 	switch (answer->holder) {
 	case MGMT_OWNER_HOLDER_INIT:
 		fe_session_send_error(
@@ -1444,15 +1372,23 @@ static void fe_session_handle_edit(struct mgmt_fe_session_ctx *session, void *_m
 	const enum mgmt_ds_id run_id = MGMTD_DS_RUNNING;
 	struct mgmt_ds_ctx *can_ds = mgmt_ds_get_ctx_by_id(mm, can_id);
 	struct mgmt_ds_ctx *run_ds = mgmt_ds_get_ctx_by_id(mm, run_id);
+	struct mgmt_owner_event event = {
+		.type = MGMT_OWNER_EDIT,
+		.session = session->session_id,
+	};
+	struct mgmt_owner_event done = {
+		.type = MGMT_OWNER_EDIT_DONE,
+		.session = session->session_id,
+	};
+	struct mgmt_owner_effects effects;
+	struct mgmt_owner_answer answer;
 	struct mgmt_edit_req *edit;
 	struct nb_config *nb_config;
 	uint64_t txn_id = MGMTD_TXN_ID_NONE;
-	unsigned int implicit_can_lock = 0;
-	unsigned int engines;
 	enum cli_engine engine;
 	const char *xpath, *data;
 	char errstr[BUFSIZ];
-	bool commit;
+	bool commit, whole;
 	int ret;
 
 	/* grab the deprecated commit flag -- the lock flag isn't required at all */
@@ -1477,36 +1413,33 @@ static void fe_session_handle_edit(struct mgmt_fe_session_ctx *session, void *_m
 	}
 
 	/*
-	 * The edit locks and commits the modules of the engine that owns its
-	 * target. An edit of the root may change the modules of every engine:
-	 * it takes every lock and commits the engines it changed.
+	 * The edit is admitted for the modules of the engine that owns its
+	 * target. An edit of the root may change the modules of every engine.
+	 * A replace or a delete of the root takes everything the candidate
+	 * holds: it is refused while the candidate's model-driven part holds
+	 * changes that are not committed.
 	 */
-	engines = yang_xpath_engine(xpath, &engine) ? CLI_ENGINE_BIT(engine) : CLI_ENGINE_ALL;
+	whole = !yang_xpath_engine(xpath, &engine);
+	event.engines = whole ? CLI_ENGINE_ALL : CLI_ENGINE_BIT(engine);
+	event.destructive = whole &&
+			    (msg->operation == NB_OP_REPLACE || msg->operation == NB_OP_DELETE ||
+			     msg->operation == NB_OP_DESTROY);
+	if (event.destructive)
+		event.dirty = yang_dnode_engines_differ(mgmt_ds_get_nb_config(can_ds)->dnode,
+							mgmt_ds_get_nb_config(run_ds)->dnode);
 
 	/*
 	 * An edit with its commit is admitted as one operation: no commit and
 	 * no first configuration runs, the session holds the parts of the
 	 * engines on both datastores or takes them, all or none, until the
 	 * commit ends. An edit of the candidate only takes the parts it does
-	 * not hold yet until its answer.
+	 * not hold yet until its end. Neither is admitted on the engines of a
+	 * commit that runs: that commit's end would erase it.
 	 */
-	if (commit) {
-		struct mgmt_owner_event event = {
-			.type = MGMT_OWNER_EDIT,
-			.session = session->session_id,
-			.origin = MGMT_OWNER_NATIVE_EDIT_COMMIT,
-			.engines = engines,
-		};
-		struct mgmt_owner_answer answer;
-
-		mgmt_ds_owner_step(&event, &answer);
-		if (answer.verdict != MGMT_OWNER_ADMIT) {
-			fe_session_refuse_edit(session, msg->req_id, engines, &answer);
-			return;
-		}
-	} else if (fe_session_lock_engines(session, can_id, engines, &implicit_can_lock)) {
-		fe_session_send_error(session, msg->req_id, false, -EBUSY,
-				      "Candidate DS is locked by another session");
+	event.origin = commit ? MGMT_OWNER_NATIVE_EDIT_COMMIT : MGMT_OWNER_NATIVE_EDIT;
+	mgmt_ds_owner_step(&event, &answer, NULL);
+	if (answer.verdict != MGMT_OWNER_ADMIT) {
+		fe_session_refuse_edit(session, msg->req_id, event.engines, &answer);
 		return;
 	}
 
@@ -1518,8 +1451,6 @@ static void fe_session_handle_edit(struct mgmt_fe_session_ctx *session, void *_m
 	nb_config = mgmt_ds_get_nb_config(can_ds);
 
 	edit = XCALLOC(MTYPE_MGMTD_TXN_REQ, sizeof(struct mgmt_edit_req));
-	edit->engines = engines;
-	edit->unlock_candidate = implicit_can_lock;
 	edit->nb_backup = nb_config_dup(nb_config); /* keep a backup of candidate */
 
 	/* Make edits to the candidate DS */
@@ -1531,28 +1462,28 @@ static void fe_session_handle_edit(struct mgmt_fe_session_ctx *session, void *_m
 		_dbg("Edit failed for req-id %" PRIu64 ": %s: restoring candidate", msg->req_id,
 		     errstr[0] ? errstr : "unknown reason");
 
-	if (commit) {
-		struct mgmt_owner_event event = {
-			.type = MGMT_OWNER_EDIT_DONE,
-			.session = session->session_id,
-			.ok = ret == NB_OK,
-		};
-		struct mgmt_owner_answer answer;
-
-		if (ret == NB_OK) {
-			if (engines == CLI_ENGINE_ALL) {
-				engines = yang_dnode_engines_differ(edit->nb_backup->dnode,
-								    nb_config->dnode);
-				edit->engines = engines;
-			}
-			/* the transaction of the commit, mgmt_owner's op under its id */
-			txn_id = mgmt_create_txn(session->session_id, MGMTD_TXN_TYPE_CONFIG);
-			event.txn = txn_id;
-		}
-		event.changed = engines;
-		/* a failed edit frees the parts it took, a commit keeps them to its end */
-		mgmt_ds_owner_step(&event, &answer);
-		assert(answer.verdict == MGMT_OWNER_ADMIT);
+	/*
+	 * What the edit changed, whatever its xpath: data at a top-level xpath
+	 * merges every sibling it holds. A change beyond the engines it was
+	 * admitted for is undone at once, as a failed edit is.
+	 */
+	done.ok = ret == NB_OK;
+	done.changed = yang_dnode_engines_differ(edit->nb_backup->dnode, nb_config->dnode);
+	/* the transaction of the commit, mgmt_owner's op under its id */
+	if (commit && ret == NB_OK)
+		txn_id = mgmt_create_txn(session->session_id, MGMTD_TXN_TYPE_CONFIG);
+	done.txn = txn_id;
+	mgmt_ds_owner_step(&done, &answer, &effects);
+	mgmt_ds_owner_apply(&effects, NULL, false, edit->nb_backup);
+	if (answer.verdict != MGMT_OWNER_ADMIT) {
+		assert(answer.reason == MGMT_OWNER_OUT_OF_MASK);
+		if (txn_id)
+			mgmt_destroy_txn(&txn_id);
+		ret = NB_ERR;
+		snprintfrr(errstr, sizeof(errstr),
+			   "The data of the edit reaches modules outside the %s of its xpath, the edit is undone",
+			   whole ? "engines" : cli_engine_name(engine));
+		txn_id = MGMTD_TXN_ID_NONE;
 	}
 
 	if (ret == NB_OK && commit) {
@@ -1560,14 +1491,15 @@ static void fe_session_handle_edit(struct mgmt_fe_session_ctx *session, void *_m
 		_dbg("Created new config txn-id: %" PRIu64 " for session-id: %" PRIu64, txn_id,
 		     session->session_id);
 
-		/* And this is modifying the running */
+		/* And this is modifying the running: the engines of the op */
 		mgmt_txn_send_commit_config_req(txn_id, msg->req_id, can_id, can_ds, run_id,
-						run_ds, engines, false /*validate-only*/,
-						false /*abort*/, true /*implicit*/,
-						false /*unlock*/, true /*record*/, edit);
+						run_ds, mgmt_ds_owner()->op.engines,
+						false /*validate-only*/, false /*abort*/,
+						true /*implicit*/, false /*unlock*/,
+						true /*record*/, edit);
 		return;
 	}
-	mgmt_fe_adapter_send_edit_reply(session->session_id, txn_id, msg->req_id, &edit,
+	mgmt_fe_adapter_send_edit_reply(session->session_id, MGMTD_TXN_ID_NONE, msg->req_id, &edit,
 					nb_error_to_mgmt_result(ret), errstr, NULL);
 }
 

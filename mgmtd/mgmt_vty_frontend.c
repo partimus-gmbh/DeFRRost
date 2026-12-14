@@ -209,7 +209,7 @@ static void mgmt_config_read_in(struct event *event)
 	if (vty_mgmt_fe_enabled()) {
 		complete = mgmt_vty_read_configs();
 		/* mgmt_owner admits others now, before the backends are let go */
-		mgmt_ds_owner_step(&read_done, &answer);
+		mgmt_ds_owner_step(&read_done, &answer, NULL);
 		mgmt_startup_files_read(complete);
 	} else {
 		zlog_warn("%s: no connection to front-end server, retry in 1s", __func__);

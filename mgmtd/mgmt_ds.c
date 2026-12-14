@@ -174,24 +174,62 @@ static const char *const owner_events[MGMT_OWNER_EVENT_COUNT] = {
 	[MGMT_OWNER_TERMINATE] = "TERMINATE",
 };
 
-void mgmt_ds_owner_step(const struct mgmt_owner_event *event, struct mgmt_owner_answer *answer)
-{
-	struct mgmt_owner_effects effects;
+_Static_assert(MGMT_OWNER_ENGINE_BIT(MGMT_OWNER_LEGACY) == CLI_ENGINE_BIT(CLI_ENGINE_LEGACY) &&
+		       MGMT_OWNER_ENGINE_BIT(MGMT_OWNER_MD) == CLI_ENGINE_BIT(CLI_ENGINE_MD),
+	       "mgmt_owner's engines are the CLI engines");
 
-	mgmt_owner_step(&owner, event, answer, &effects);
+static bool owner_data_effects(const struct mgmt_owner_effects *fx)
+{
+	return fx->accept || fx->set_running || fx->discard || fx->restore_backup ||
+	       fx->restore_running;
+}
+
+void mgmt_ds_owner_step(const struct mgmt_owner_event *event, struct mgmt_owner_answer *answer,
+			struct mgmt_owner_effects *effects)
+{
+	struct mgmt_owner_effects none;
+	struct mgmt_owner_effects *fx = effects ?: &none;
+
+	mgmt_owner_step(&owner, event, answer, fx);
 	_dbg("owner %s session-id %" PRIu64 " txn-id %" PRIu64
-	     " origin %u ds %u engine %u: verdict %u holder %u id %" PRIu64
-	     " reason %u, taken 0x%x released 0x%x, readers %u",
+	     " origin %u ds %u engine %u engines 0x%x changed 0x%x: verdict %u holder %u id %" PRIu64
+	     " reason %u, taken 0x%x released 0x%x, accept 0x%x running %u discard 0x%x backup 0x%x put back 0x%x, readers %u",
 	     event->type < MGMT_OWNER_EVENT_COUNT ? owner_events[event->type] : "?",
-	     event->session, event->txn, event->origin, event->ds, event->engine, answer->verdict,
-	     answer->holder, answer->holder_id, answer->reason, effects.taken, effects.released,
-	     owner.init_readers);
+	     event->session, event->txn, event->origin, event->ds, event->engine, event->engines,
+	     event->changed, answer->verdict, answer->holder, answer->holder_id, answer->reason,
+	     fx->taken, fx->released, fx->accept, fx->set_running, fx->discard, fx->restore_backup,
+	     fx->restore_running, owner.init_readers);
 	if (answer->verdict == MGMT_OWNER_REFUSED && answer->reason == MGMT_OWNER_PROTOCOL) {
 		_log_err("owner refused %s of session-id %" PRIu64 ": the event does not fit",
 			 event->type < MGMT_OWNER_EVENT_COUNT ? owner_events[event->type] : "?",
 			 event->session);
 		assert(!"an event that does not fit mgmt_owner's state");
 	}
+	/* a caller that asks for no effects gets none on the data */
+	assert(effects || !owner_data_effects(fx));
+}
+
+void mgmt_ds_owner_apply(const struct mgmt_owner_effects *effects, struct nb_config *target,
+			 bool record, const struct nb_config *backup)
+{
+	struct nb_config *run = running.root.cfg_root;
+
+	if (effects->accept) {
+		assert(target);
+		mgmt_ds_copy_engines(&candidate, target, effects->accept);
+	}
+	if (effects->set_running) {
+		assert(target);
+		mgmt_ds_set_config(&running, target, record);
+	}
+	if (effects->discard)
+		mgmt_ds_copy_engines(&candidate, run, effects->discard);
+	if (effects->restore_backup) {
+		assert(backup);
+		mgmt_ds_copy_engines(&candidate, backup, effects->restore_backup);
+	}
+	if (effects->restore_running)
+		mgmt_ds_copy_engines(&candidate, run, effects->restore_running);
 }
 
 const struct mgmt_owner *mgmt_ds_owner(void)

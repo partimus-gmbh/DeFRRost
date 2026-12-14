@@ -108,7 +108,7 @@ static bool txn_init_hold(void)
 	struct mgmt_owner_event event = { .type = MGMT_OWNER_INIT_BEGIN };
 	struct mgmt_owner_answer answer;
 
-	mgmt_ds_owner_step(&event, &answer);
+	mgmt_ds_owner_step(&event, &answer, NULL);
 	return answer.verdict == MGMT_OWNER_ADMIT;
 }
 
@@ -117,21 +117,26 @@ static void txn_init_release(void)
 	struct mgmt_owner_event event = { .type = MGMT_OWNER_INIT_END };
 	struct mgmt_owner_answer answer;
 
-	mgmt_ds_owner_step(&event, &answer);
+	mgmt_ds_owner_step(&event, &answer, NULL);
 }
 
 /*
- * The end of the commit to mgmt_owner, once: its op ends and the parts it
- * took are free. Before the reply to the frontend: the reply resumes a vty
- * at once (short-circuit), and its next command may lock running.
+ * The end of the commit to mgmt_owner, once: its op ends, the parts it took
+ * are free, and the datastores become what the owner's answer says (struct
+ * mgmt_owner_effects): the target into the candidate and running once the
+ * apply started, running over the candidate after an abort, the origin's
+ * put-back after a failure before the apply. Before the reply to the
+ * frontend: the reply resumes a vty at once (short-circuit), and its next
+ * command may lock running. Returns whom the result goes to.
  */
-static void txn_cfg_op_end(struct txn_req_commit *ccreq, enum mgmt_result result)
+static enum mgmt_owner_tell txn_cfg_op_end(struct txn_req_commit *ccreq, enum mgmt_result result)
 {
 	struct mgmt_owner_event event = { .type = MGMT_OWNER_END };
+	struct mgmt_owner_effects effects;
 	struct mgmt_owner_answer answer;
 
 	if (!ccreq->op)
-		return;
+		return MGMT_OWNER_TELL_NONE;
 	ccreq->op = false;
 	if (result == MGMTD_SUCCESS)
 		event.result = MGMT_OWNER_OK;
@@ -139,7 +144,36 @@ static void txn_cfg_op_end(struct txn_req_commit *ccreq, enum mgmt_result result
 		event.result = MGMT_OWNER_NO_CHANGE;
 	else
 		event.result = MGMT_OWNER_FAILED;
-	mgmt_ds_owner_step(&event, &answer);
+	mgmt_ds_owner_step(&event, &answer, &effects);
+	/*
+	 * The candidate's trees of the engines become what was validated and
+	 * committed: validation resolved them (a choice keeps the case set
+	 * last) and nothing in them is new anymore.
+	 */
+	mgmt_ds_owner_apply(&effects, ccreq->target,
+			    result != MGMTD_NO_CFG_CHANGES && ccreq->record,
+			    ccreq->edit ? ccreq->edit->nb_backup : NULL);
+	return effects.tell;
+}
+
+/* The result of a commit whose session went, to the log: nobody else gets it. */
+static void txn_cfg_log_detached(struct txn_req_commit *ccreq, enum mgmt_result result,
+				 const char *error_if_any)
+{
+	struct mgmt_txn *txn = ccreq->req.txn;
+	const char *what = ccreq->validate_only ? "validate" : ccreq->abort ? "abort" : "commit";
+
+	if (result == MGMTD_SUCCESS || result == MGMTD_NO_CFG_CHANGES)
+		zlog_notice("The %s txn-id %" PRIu64 " of session-id %" PRIu64
+			    ", which is gone, succeeded%s%s",
+			    what, txn->txn_id, txn->session_id,
+			    result == MGMTD_NO_CFG_CHANGES ? " without a change" : "",
+			    error_if_any && *error_if_any ? ", with notes" : "");
+	else
+		zlog_warn("The %s txn-id %" PRIu64 " of session-id %" PRIu64
+			  ", which is gone, failed: %s",
+			  what, txn->txn_id, txn->session_id,
+			  error_if_any && *error_if_any ? error_if_any : "no reason given");
 }
 
 static void txn_cfg_timeout(struct event *event);
@@ -191,6 +225,12 @@ void txn_cfg_cleanup(struct txn_req *txn_req)
 	uint64_t clients;
 
 	_dbg("Deleting COMMITCFG req-id: %" PRIu64 " txn-id: %" PRIu64, txn_req->req_id, txn_id);
+
+	/*
+	 * A commit that ends without its finish (mgmtd ends): it failed. After
+	 * TERMINATE the owner frees what it took and changes no data.
+	 */
+	txn_cfg_op_end(ccreq, MGMTD_INTERNAL_ERROR);
 
 	/* an edit that no reply took: mgmtd ends the commit (mgmt_txn_destroy()) */
 	if (ccreq->edit)
@@ -262,9 +302,6 @@ void txn_cfg_cleanup(struct txn_req *txn_req)
 		}
 		break;
 	}
-
-	/* a commit that ends without its finish (mgmtd ends): it failed */
-	txn_cfg_op_end(ccreq, MGMTD_INTERNAL_ERROR);
 }
 
 /* =============================================== */
@@ -713,12 +750,13 @@ static void txn_cfg_send_cfg_apply(struct txn_req_commit *ccreq)
 static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result result,
 			      const char *error_if_any)
 {
-	bool success, apply_op, accept_changes, discard_changes;
 	struct txn_req *txn_req = as_txn_req(ccreq);
 	struct mgmt_txn *txn = txn_req->txn;
 	struct mgmt_be_client_adapter *adapter;
+	enum mgmt_owner_tell tell;
 	mgmt_be_client_id_t id;
 	uint64_t retry = 0;
+	bool success;
 	int ret = 0;
 
 	success = (result == MGMTD_SUCCESS || result == MGMTD_NO_CFG_CHANGES);
@@ -729,41 +767,14 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 	event_cancel(&txn_req->timeout);
 
 	/*
-	 * Decide what our datastores should now look like
-	 *
-	 * Accept changes into running (candidate->running):
-	 *
-	 *    If this is a commit and we've at least started
-	 *    telling backend clients to apply, we need to accept the changes
-	 *    into running. Any clients who have not acked the apply yet will be
-	 *    disconnected in the txn cleanup so they sync to running on
-	 *    reconnect.
-	 *
-	 * Discard candidate changes (running->candidate):
-	 *
-	 *    If this is a successful abort
-	 *
-	 * Both touch the modules of the commit's engines only.
+	 * What the datastores become comes from mgmt_owner: a commit that
+	 * started its apply is accepted into running (the clients that did not
+	 * ack the apply are disconnected in the cleanup and sync to running on
+	 * reconnect), a successful abort puts running back over the candidate,
+	 * a failure before the apply puts back what its origin says. Each
+	 * touches the modules of the commit's engines only.
 	 */
-	apply_op = !ccreq->validate_only && !ccreq->abort && !ccreq->init;
-	accept_changes = ccreq->phase >= MGMTD_COMMIT_PHASE_APPLY_CFG && apply_op;
-	discard_changes = (result == MGMTD_SUCCESS && ccreq->abort);
-	if (accept_changes) {
-		bool create_cmt_info_rec = result != MGMTD_NO_CFG_CHANGES && ccreq->record;
-
-		/*
-		 * The candidate's trees of the engines become what was
-		 * validated and committed: validation resolved them (a choice
-		 * keeps the case set last) and nothing in them is new anymore.
-		 */
-		mgmt_ds_copy_engines(ccreq->src_ds_ctx, ccreq->target, ccreq->engines);
-		mgmt_ds_set_config(ccreq->dst_ds_ctx, ccreq->target, create_cmt_info_rec);
-	}
-	if (discard_changes)
-		mgmt_ds_copy_engines(ccreq->src_ds_ctx, mgmt_ds_get_nb_config(ccreq->dst_ds_ctx),
-				     ccreq->engines);
-
-	txn_cfg_op_end(ccreq, result);
+	tell = txn_cfg_op_end(ccreq, result);
 
 	/*
 	 * For internal txns do lock cleanup, for front-end session send replies.
@@ -792,6 +803,9 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 		else
 			retry = ccreq->clients;
 		TXN_DECREF(txn);
+	} else if (tell == MGMT_OWNER_TELL_LOG) {
+		/* its session went: the edit's backup goes with the request */
+		txn_cfg_log_detached(ccreq, result, error_if_any);
 	} else if (!ccreq->edit) {
 		/*
 		 * This means we are in the mgmtd CLI vty code -- session code
@@ -860,7 +874,7 @@ static void txn_cfg_next_phase(struct txn_req_commit *ccreq)
 			struct mgmt_owner_answer answer;
 
 			/* every backend validated it: running takes it from here */
-			mgmt_ds_owner_step(&event, &answer);
+			mgmt_ds_owner_step(&event, &answer, NULL);
 		}
 		txn_cfg_send_cfg_apply(ccreq);
 		break;

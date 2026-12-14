@@ -98,7 +98,7 @@ void mgmt_terminate(void)
 	struct mgmt_owner_answer answer;
 
 	/* nothing is admitted any more, the ends that come free what they held */
-	mgmt_ds_owner_step(&event, &answer);
+	mgmt_ds_owner_step(&event, &answer, NULL);
 	mgmt_startup_terminate();
 	/*
 	 * The vtys close first, while the datastores, the frontend adapter of

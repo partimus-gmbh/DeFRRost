@@ -183,10 +183,23 @@ extern bool mgmt_ds_is_config(struct mgmt_ds_ctx *ds_ctx);
  * Who may write the candidate and running: one owner, mgmt_owner (mgmtd/mgmt_owner.h).
  * Every writer asks it before it changes them and tells it the end of what
  * it started. The step logs the event and its answer: a refusal for a fault
- * of the caller's protocol aborts.
+ * of the caller's protocol aborts. The caller does the effects of the answer
+ * on the data (mgmt_ds_owner_apply()).
  */
 extern void mgmt_ds_owner_step(const struct mgmt_owner_event *event,
-			       struct mgmt_owner_answer *answer);
+			       struct mgmt_owner_answer *answer,
+			       struct mgmt_owner_effects *effects);
+
+/*
+ * The effects of mgmt_owner's answer on the data, in their order: the op's
+ * target into the candidate and into running (a commit record if record),
+ * running over the candidate after an abort, the backup of an edit, running
+ * over the candidate after a failure. A caller that passes no effects to
+ * mgmt_ds_owner_step() expects none on the data. target and backup are
+ * what the operation has: the owner asks for no effect without them.
+ */
+extern void mgmt_ds_owner_apply(const struct mgmt_owner_effects *effects, struct nb_config *target,
+				bool record, const struct nb_config *backup);
 extern const struct mgmt_owner *mgmt_ds_owner(void);
 
 /* mgmt_owner's name of a configuration datastore. */
