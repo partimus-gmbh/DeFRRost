@@ -227,17 +227,6 @@ include vtysh/subdir.am
 include tests/subdir.am
 include tests/topotests/subdir.am
 
-if PKGSRC
-rcdir=@pkgsrcrcdir@
-rc_SCRIPTS = \
-	pkgsrc/bgpd.sh \
-	pkgsrc/ospf6d.sh \
-	pkgsrc/ospfd.sh \
-	pkgsrc/zebra.sh \
-	pkgsrc/mgmtd.sh \
-	# end
-endif
-
 DISTCLEANFILES += frr.pc tools/frr.pc
 tools_pkgconfigdir = @pkgconfigdir@
 tools_pkgconfig_DATA = frr.pc
