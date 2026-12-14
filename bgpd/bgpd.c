@@ -2368,9 +2368,6 @@ static bool bgp_ifp_derive_v4(struct interface *ifp, union sockunion *su)
 					su->sin.sin_addr.s_addr = htonl(addr + 1);
 				else if (addr % 4 == 2)
 					su->sin.sin_addr.s_addr = htonl(addr - 1);
-#ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
-				su->sin.sin_len = sizeof(struct sockaddr_in);
-#endif /* HAVE_STRUCT_SOCKADDR_IN_SIN_LEN */
 				return true;
 			} else if (p.prefixlen == 31) {
 				su->sa.sa_family = AF_INET;
@@ -2379,9 +2376,6 @@ static bool bgp_ifp_derive_v4(struct interface *ifp, union sockunion *su)
 					su->sin.sin_addr.s_addr = htonl(addr + 1);
 				else
 					su->sin.sin_addr.s_addr = htonl(addr - 1);
-#ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
-				su->sin.sin_len = sizeof(struct sockaddr_in);
-#endif /* HAVE_STRUCT_SOCKADDR_IN_SIN_LEN */
 				return true;
 			} else if (bgp_debug_neighbor_events(NULL))
 				zlog_debug("%s: IPv4 interface address is not /30 or /31, v4 session not started",
@@ -2401,9 +2395,6 @@ static bool bgp_ifp_derive_v6(struct interface *ifp, union sockunion *su)
 	    && (ifc_nbr = listnode_head(ifp->nbr_connected))) {
 		su->sa.sa_family = AF_INET6;
 		memcpy(&su->sin6.sin6_addr, &ifc_nbr->address->u.prefix, sizeof(struct in6_addr));
-#ifdef SIN6_LEN
-		su->sin6.sin6_len = sizeof(struct sockaddr_in6);
-#endif
 		su->sin6.sin6_scope_id = ifp->ifindex;
 		return true;
 	}

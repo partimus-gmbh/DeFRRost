@@ -367,10 +367,8 @@ static void pim_autorp_read_apply(struct pim_autorp *autorp)
 
 static bool pim_autorp_setup(int fd)
 {
-#if defined(HAVE_IP_PKTINFO)
 	int data;
 	socklen_t data_len = sizeof(data);
-#endif
 
 	struct sockaddr_in autorp_addr = { .sin_family = AF_INET,
 					   .sin_addr = { .s_addr = INADDR_ANY },
@@ -378,7 +376,6 @@ static bool pim_autorp_setup(int fd)
 
 	setsockopt_so_recvbuf(fd, 1024 * 1024 * 8);
 
-#if defined(HAVE_IP_PKTINFO)
 	/* Linux and Solaris IP_PKTINFO */
 	data = 1;
 	if (setsockopt(fd, PIM_IPPROTO, IP_PKTINFO, &data, data_len)) {
@@ -386,7 +383,6 @@ static bool pim_autorp_setup(int fd)
 			  fd, errno, safe_strerror(errno));
 		return false;
 	}
-#endif
 
 	if (set_nonblocking(fd) < 0) {
 		zlog_warn("%s: Could not set non blocking on socket fd=%d: errno=%d: %s", __func__,
@@ -1045,7 +1041,6 @@ static size_t autorp_build_disc_packet(struct pim_autorp *autorp, uint8_t *buf, 
 	return sz;
 }
 
-#if defined(HAVE_IP_PKTINFO)
 /*
  * Send discovery packet on a specific interface.
  * Uses sendmsg with IP_PKTINFO to set both the outgoing interface and source
@@ -1086,7 +1081,6 @@ static void autorp_send_discovery_on_intf(struct pim_autorp *autorp, struct inte
 		zlog_debug("%s: AutoRP discovery sent on %s (src=%pI4)", __func__, ifp->name,
 			   &autorp->mapping_agent_addrsel.run_addr);
 }
-#endif
 
 static void autorp_send_discovery(struct event *evt)
 {
@@ -1094,10 +1088,8 @@ static void autorp_send_discovery(struct event *evt)
 	struct sockaddr_in dst;
 	size_t disc_sz;
 	uint8_t buf[65535] = { 0 };
-#if defined(HAVE_IP_PKTINFO)
 	struct interface *ifp;
 	struct pim_interface *pim_ifp;
-#endif
 
 	if (PIM_DEBUG_AUTORP)
 		zlog_debug("%s: AutoRP sending discovery", __func__);
@@ -1123,7 +1115,6 @@ static void autorp_send_discovery(struct event *evt)
 			zlog_warn("%s: Failed to set IP_MULTICAST_TTL, errno=%d, %s", __func__,
 				  errno, safe_strerror(errno));
 
-#if defined(HAVE_IP_PKTINFO)
 		/*
 		 * Send discovery on all PIM interfaces to ensure all routers
 		 * receive it regardless of L2 topology.
@@ -1134,21 +1125,6 @@ static void autorp_send_discovery(struct event *evt)
 			    !pim_addr_is_any(pim_ifp->primary_address))
 				autorp_send_discovery_on_intf(autorp, ifp, buf, disc_sz, &dst);
 		}
-#else
-		/* Fallback: send from configured source interface only */
-		if (setsockopt(autorp->sock, IPPROTO_IP, IP_MULTICAST_IF,
-			       &(autorp->mapping_agent_addrsel.run_addr),
-			       sizeof(autorp->mapping_agent_addrsel.run_addr)) < 0) {
-			zlog_warn("%s: Failed to set IP_MULTICAST_IF, errno=%d, %s", __func__,
-				  errno, safe_strerror(errno));
-		} else if (sendto(autorp->sock, buf, disc_sz, 0, (struct sockaddr *)&dst,
-				  sizeof(dst)) <= 0) {
-			zlog_warn("%s: Failed to send AutoRP discovery, errno=%d, %s", __func__,
-				  errno, safe_strerror(errno));
-		} else if (PIM_DEBUG_AUTORP) {
-			zlog_debug("%s: AutoRP discovery sent", __func__);
-		}
-#endif
 	}
 
 reschedule:

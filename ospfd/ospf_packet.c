@@ -6,10 +6,6 @@
 
 #include <zebra.h>
 
-#ifndef __linux__
-#include <net/if_dl.h>
-#endif
-
 #include "monotime.h"
 #include "frrevent.h"
 #include "memory.h"
@@ -64,9 +60,7 @@
  * with many many interfaces active in one area, or on networks with links
  * with low MTUs.
  */
-#ifdef GNU_LINUX
 #define WANT_OSPF_WRITE_FRAGMENT
-#endif
 
 /* Packet Type String. */
 const struct message ospf_packet_type_str[] = {
@@ -971,11 +965,10 @@ static void ospf_write(struct event *event)
 #define OSPF_WRITE_IPHL_SHIFT 2
 	int pkt_count = 0;
 
-#ifdef GNU_LINUX
 	unsigned char cmsgbuf[64] = {};
 	struct cmsghdr *cm = (struct cmsghdr *)cmsgbuf;
 	struct in_pktinfo *pi;
-#endif
+
 	fd = ospf->fd;
 
 	if (fd < 0 || ospf->oi_running == 0) {
@@ -1035,9 +1028,6 @@ static void ospf_write(struct event *event)
 		memset(&sa_dst, 0, sizeof(sa_dst));
 
 		sa_dst.sin_family = AF_INET;
-#ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
-		sa_dst.sin_len = sizeof(sa_dst);
-#endif /* HAVE_STRUCT_SOCKADDR_IN_SIN_LEN */
 		sa_dst.sin_addr = op->dst;
 		sa_dst.sin_port = htons(0);
 
@@ -1058,14 +1048,6 @@ static void ospf_write(struct event *event)
 		/* RFC4222: differentiate DSCP per OSPF packet type */
 		iph.ip_tos = ospf_tos_for_type(oi, type);
 		iph.ip_len = (iph.ip_hl << OSPF_WRITE_IPHL_SHIFT) + op->length;
-
-#if defined(__DragonFly__)
-		/*
-		 * DragonFly's raw socket expects ip_len/ip_off in network byte
-		 * order.
-		 */
-		iph.ip_len = htons(iph.ip_len);
-#endif
 
 #ifdef WANT_OSPF_WRITE_FRAGMENT
 		/* XXX-MT: not event-safe at all..
@@ -1097,7 +1079,6 @@ static void ospf_write(struct event *event)
 		iov[1].iov_base = stream_pnt(op->s);
 		iov[1].iov_len = op->length;
 
-#ifdef GNU_LINUX
 		msg.msg_control = (caddr_t)cm;
 		cm->cmsg_level = SOL_IP;
 		cm->cmsg_type = IP_PKTINFO;
@@ -1106,12 +1087,11 @@ static void ospf_write(struct event *event)
 		pi->ipi_ifindex = oi->ifp->ifindex;
 
 		msg.msg_controllen = cm->cmsg_len;
-#endif
 
-/* Sadly we can not rely on kernels to fragment packets
- * because of either IP_HDRINCL and/or multicast
- * destination being set.
- */
+		/* Sadly we can not rely on kernels to fragment packets
+		 * because of either IP_HDRINCL and/or multicast
+		 * destination being set.
+		 */
 
 #ifdef WANT_OSPF_WRITE_FRAGMENT
 		if (op->length > maxdatasize)
@@ -2887,33 +2867,6 @@ static struct stream *ospf_recv_packet(struct ospf *ospf, int fd,
 	sockopt_iphdrincl_swab_systoh(iph);
 
 	ip_len = iph->ip_len;
-
-#if defined(__FreeBSD__) && (__FreeBSD_version < 1000000)
-	/*
-	 * Kernel network code touches incoming IP header parameters,
-	 * before protocol specific processing.
-	 *
-	 *   1) Convert byteorder to host representation.
-	 *      --> ip_len, ip_id, ip_off
-	 *
-	 *   2) Adjust ip_len to strip IP header size!
-	 *      --> If user process receives entire IP packet via RAW
-	 *          socket, it must consider adding IP header size to
-	 *          the "ip_len" field of "ip" structure.
-	 *
-	 * For more details, see <netinet/ip_input.c>.
-	 */
-	ip_len = ip_len + (iph->ip_hl << 2);
-#endif
-
-#if defined(__DragonFly__)
-	/*
-	 * in DragonFly's raw socket, ip_len/ip_off are read
-	 * in network byte order.
-	 * As OpenBSD < 200311 adjust ip_len to strip IP header size!
-	 */
-	ip_len = ntohs(iph->ip_len) + (iph->ip_hl << 2);
-#endif
 
 	ifindex = getsockopt_ifindex(AF_INET, &msgh);
 
