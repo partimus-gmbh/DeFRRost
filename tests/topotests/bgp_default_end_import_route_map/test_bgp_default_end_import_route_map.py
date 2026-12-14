@@ -12,8 +12,8 @@ vrf2 imports from the default instance (import-from-instance default)
 with import-route-map rm-import. Its whole vpn-leaking goes, then the BGP
 of l3vpn default goes: in one commit, and in two. vrf2 stays. Nothing
 imports through the VPN tables of the default instance any more, so it
-must end whole: bgpd runs vrf2 alone (bgpInstanceCount 1) and its log
-never says that it keeps the default instance hidden.
+must end: bgpd runs vrf2 alone (bgpInstanceCount 1) and the running
+configuration has vrf2's BGP alone.
 
 Then vrf2 goes from that import to an import from the VPN, in one commit,
 its route-map kept, while the default instance exports its loopback with
@@ -38,7 +38,6 @@ from lib.topogen import Topogen, get_topogen
 pytestmark = [pytest.mark.bgpd]
 
 AS_NUM = 65001
-HIDDEN_LOG = "Marking the deleting default bgp instance as hidden"
 
 SERVICES = "/frr-services:services"
 L3VPN = SERVICES + "/l3vpn[name='{}']"
@@ -72,12 +71,6 @@ def setup_module(mod):
 def teardown_module(mod):
     tgen = get_topogen()
     tgen.stop_topology()
-
-
-def _hidden_logged(tgen):
-    "How often bgpd's log says that it keeps the default instance hidden."
-    with open(os.path.join(tgen.logdir, "r1", "bgpd.log")) as logfile:
-        return logfile.read().count(HIDDEN_LOG)
 
 
 def _running_instances(router):
@@ -163,13 +156,9 @@ def _both_run(router):
     assert res is None, "at the start: {}".format(res)
 
 
-def _default_gone(tgen, router, label, hidden_before):
+def _default_gone(router, label):
     res = _expect(_instances, router, 1, {"vrf2": AS_NUM})
-    hidden = _hidden_logged(tgen) - hidden_before
-    assert res is None, "[{}] the default instance did not end: {} ({} hidden)".format(
-        label, res, hidden
-    )
-    assert hidden == 0, "[{}] bgpd kept the default instance hidden".format(label)
+    assert res is None, "[{}] the default instance did not end: {}".format(label, res)
 
 
 def test_default_ends_with_the_import():
@@ -182,7 +171,6 @@ def test_default_ends_with_the_import():
     _both_run(r1)
 
     step("vrf2's leaking and the default's BGP end in one commit")
-    before = _hidden_logged(tgen)
     edits_ok(
         r1,
         [
@@ -190,7 +178,7 @@ def test_default_ends_with_the_import():
             ("delete", L3VPN.format("default"), None),
         ],
     )
-    _default_gone(tgen, r1, "one commit", before)
+    _default_gone(r1, "one commit")
 
 
 def test_default_ends_after_the_import():
@@ -209,9 +197,8 @@ def test_default_ends_after_the_import():
     assert res is None, "after vrf2's leaking: {}".format(res)
 
     step("The default's BGP ends in a commit of its own")
-    before = _hidden_logged(tgen)
     edits_ok(r1, [("delete", L3VPN.format("default"), None)])
-    _default_gone(tgen, r1, "two commits", before)
+    _default_gone(r1, "two commits")
 
 
 def _imports_by_route_target(router):

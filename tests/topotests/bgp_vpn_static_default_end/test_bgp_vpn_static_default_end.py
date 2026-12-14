@@ -5,8 +5,8 @@
 #
 
 """
-Check the BGP VPN networks of a default instance that was hidden at
-deletion, then configured again.
+Check the BGP VPN networks of a default instance that ended, then was
+configured again.
 """
 
 import os
@@ -67,7 +67,7 @@ def test_bgp_vpn_network_installed():
     assert result is True, result
 
 
-def test_bgp_default_instance_hidden_reconfigured():
+def test_bgp_default_instance_ended_reconfigured():
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)

@@ -3,8 +3,9 @@
 
 
 """
-Test BGP hidden
-See https://github.com/FRRouting/frr/commit/4d0e7a49cf8d4311a485281fa50bbff6ee8ca6cc
+The default instance of pe1 ends with the instance of its VRF and comes
+back with it: pe1 has no VPN table while they are gone, and the routes
+are as at the start once they are back.
 """
 
 import os
@@ -110,9 +111,8 @@ def teardown_module(mod):
 def empty_vpn_table(router, cmd):
     """A check: router answers cmd with the VPN table of its default instance
     and the table is empty. That reply is {} alone, which is also what
-    vtysh_cmd(isjson=True) makes of output that is no JSON and what a hidden
-    default instance answers: the raw reply must be JSON, and the default
-    instance must be one bgpd shows (show bgp vrfs leaves out a hidden one)."""
+    vtysh_cmd(isjson=True) makes of output that is no JSON: the raw reply
+    must be JSON, and the default instance must be one bgpd shows."""
 
     def json_reply(command):
         reply = router.vtysh_cmd(command)
@@ -144,13 +144,13 @@ def check_bgp_convergence(step=None):
 
     FRRGIT=/path/git/frr
 
-    vtysh -c 'show bgp vrf all summary json' | jq . | egrep -v 'ersion|idType|connections|peerState|pfx|outq|inq|msg|As|rib|Count|Memory|Uptime|vrf|\"as|failedPeers|displayedPeers|dynamicPeers' | awk '/      "bestPath": {/ {c=3; next} c-- > 0 {next} 1' | sed -E 's|"totalPeers": (.+),|"totalPeers": \1|g;s|"Established",|"Established"|g' | jq . >$FRRGIT/tests/topotests/bgp_l3vpn_hidden/$HOSTNAME/show_bgp_summary.json
+    vtysh -c 'show bgp vrf all summary json' | jq . | egrep -v 'ersion|idType|connections|peerState|pfx|outq|inq|msg|As|rib|Count|Memory|Uptime|vrf|\"as|failedPeers|displayedPeers|dynamicPeers' | awk '/      "bestPath": {/ {c=3; next} c-- > 0 {next} 1' | sed -E 's|"totalPeers": (.+),|"totalPeers": \1|g;s|"Established",|"Established"|g' | jq . >$FRRGIT/tests/topotests/bgp_l3vpn_default_end/$HOSTNAME/show_bgp_summary.json
 
-    vtysh -c 'show bgp ipv4 vpn json' | jq . | egrep -v 'selectionReason|pathFrom|prefix|locPrf|ersion|weight|origin|vrfId|afi|defaultLocPrf|network|nhVrfId|announceNexthopSelf|metric|multipath|linkLocalOnly|length' | jq .   >$FRRGIT/tests/topotests/bgp_l3vpn_hidden/$HOSTNAME/show_bgp_ipv4_vpn_step1.json
-    vtysh -c 'show bgp ipv6 vpn json' | jq . | egrep -v 'selectionReason|pathFrom|prefix|locPrf|ersion|weight|origin|vrfId|afi|defaultLocPrf|network|fe80|nhVrfId|announceNexthopSelf|metric|multipath|linkLocalOnly|length' | jq .   >$FRRGIT/tests/topotests/bgp_l3vpn_hidden/$HOSTNAME/show_bgp_ipv6_vpn_step1.json
+    vtysh -c 'show bgp ipv4 vpn json' | jq . | egrep -v 'selectionReason|pathFrom|prefix|locPrf|ersion|weight|origin|vrfId|afi|defaultLocPrf|network|nhVrfId|announceNexthopSelf|metric|multipath|linkLocalOnly|length' | jq .   >$FRRGIT/tests/topotests/bgp_l3vpn_default_end/$HOSTNAME/show_bgp_ipv4_vpn_step1.json
+    vtysh -c 'show bgp ipv6 vpn json' | jq . | egrep -v 'selectionReason|pathFrom|prefix|locPrf|ersion|weight|origin|vrfId|afi|defaultLocPrf|network|fe80|nhVrfId|announceNexthopSelf|metric|multipath|linkLocalOnly|length' | jq .   >$FRRGIT/tests/topotests/bgp_l3vpn_default_end/$HOSTNAME/show_bgp_ipv6_vpn_step1.json
 
-    vtysh -c 'show bgp ipv4 unicast json' | jq . | egrep -v 'selectionReason|pathFrom|prefix|locPrf|ersion|weight|origin|vrfId|afi|defaultLocPrf|network|nhVrfId|announceNexthopSelf|metric|multipath|linkLocalOnly|length' | jq .   >$FRRGIT/tests/topotests/bgp_l3vpn_hidden/$HOSTNAME/show_bgp_ipv4_unicast.json
-    vtysh -c 'show bgp ipv6 unicast json' | jq . | egrep -v 'selectionReason|pathFrom|prefix|locPrf|ersion|weight|origin|vrfId|afi|defaultLocPrf|network|fe80|nhVrfId|announceNexthopSelf|metric|multipath|linkLocalOnly|length' | jq .   >$FRRGIT/tests/topotests/bgp_l3vpn_hidden/$HOSTNAME/show_bgp_ipv6_unicast.json
+    vtysh -c 'show bgp ipv4 unicast json' | jq . | egrep -v 'selectionReason|pathFrom|prefix|locPrf|ersion|weight|origin|vrfId|afi|defaultLocPrf|network|nhVrfId|announceNexthopSelf|metric|multipath|linkLocalOnly|length' | jq .   >$FRRGIT/tests/topotests/bgp_l3vpn_default_end/$HOSTNAME/show_bgp_ipv4_unicast.json
+    vtysh -c 'show bgp ipv6 unicast json' | jq . | egrep -v 'selectionReason|pathFrom|prefix|locPrf|ersion|weight|origin|vrfId|afi|defaultLocPrf|network|fe80|nhVrfId|announceNexthopSelf|metric|multipath|linkLocalOnly|length' | jq .   >$FRRGIT/tests/topotests/bgp_l3vpn_default_end/$HOSTNAME/show_bgp_ipv6_unicast.json
     """
     tgen = get_topogen()
 
@@ -234,12 +234,10 @@ def test_bgp_convergence():
     check_bgp_convergence()
 
 
-def test_bgp_l3vpn_hidden_step1():
+def test_bgp_l3vpn_default_end_step1():
     """
     Remove pe1 router bgp blocks
-    The Default BGP instance ends: no VRF instance imports from it any
-    more, so it is not kept hidden (hidden by its
-    importers, not by its routes); pe1 has no VPN table
+    The default BGP instance ends with the VRF's: pe1 has no VPN table
     """
 
     tgen = get_topogen()
@@ -253,7 +251,7 @@ def test_bgp_l3vpn_hidden_step1():
     check_bgp_convergence(step=1)
 
 
-def test_bgp_l3vpn_hidden_step2():
+def test_bgp_l3vpn_default_end_step2():
     """
     Restore pe1 router bgp blocks
     """
@@ -270,12 +268,10 @@ def test_bgp_l3vpn_hidden_step2():
     check_bgp_convergence(step=None)
 
 
-def test_bgp_l3vpn_hidden_step3():
+def test_bgp_l3vpn_default_end_step3():
     """
     Remove pe1 router bgp blocks
-    The Default BGP instance ends: no VRF instance imports from it any
-    more, so it is not kept hidden (hidden by its
-    importers, not by its routes); pe1 has no VPN table
+    The default BGP instance ends with the VRF's: pe1 has no VPN table
     """
 
     tgen = get_topogen()
@@ -290,7 +286,7 @@ def test_bgp_l3vpn_hidden_step3():
     check_bgp_convergence(step=1)
 
 
-def test_bgp_l3vpn_hidden_step4():
+def test_bgp_l3vpn_default_end_step4():
     """
     Restore pe1 router bgp blocks
     Reconfigure VRF block first

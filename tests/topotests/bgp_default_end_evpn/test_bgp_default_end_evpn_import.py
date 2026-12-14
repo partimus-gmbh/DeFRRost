@@ -10,8 +10,8 @@ imports from it, on a model bgpd.
 
 VRF vrf2 imports from the default (import-from-instance default) and the
 default is the EVPN instance. The model refuses to end the default's BGP
-while vrf2 still imports from it, so it never makes a hidden default
-instance: the default ends in the same commit as vrf2's import, vrf2
+while vrf2 still imports from it: the default ends in the same commit as
+vrf2's import, vrf2
 stays, and EVPN is not served. The default comes back with the import,
 with the AS changed (P1) and the same (P2), and it is the EVPN instance
 again. vrf2's routes are leaked from the default's VPN table: when the
@@ -226,7 +226,7 @@ def _end_and_revive(router, delete_as, revive_as, label):
     assert res is None, "[{0}] after the return: {1}".format(label, res)
 
 
-def test_bgp_hidden_evpn_revival_import():
+def test_bgp_default_end_evpn_import():
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)

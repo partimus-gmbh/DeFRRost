@@ -5,42 +5,15 @@
 #
 
 """
-Regression test for EVPN instance designation after reviving a hidden
-default BGP instance.
+The default instance ends and is made again, with another AS (P1) and
+with the same one (P2): it is the EVPN instance again, and the VPN export
+of vrf1 fills its MPLS-VPN RIB again.
 
-When "no router bgp" deletes the default instance while its MPLS-VPN RIB is
-non-empty, bgp_delete() keeps the instance alive as a hidden tombstone and
-clears bm->bgp_evpn. Reviving it with "router bgp <AS>" reuses the same
-struct bgp via the hidden path of bgp_create(), which skips the fresh-
-instance setup that re-designates the default as the EVPN instance. As a
-result bgp_get_evpn() stays NULL and EVPN stops working on the revived
-default ("show bgp l2vpn evpn" collapses to "{}").
-
-A non-empty MPLS-VPN RIB is guaranteed with an explicit "export vpn" vrf
-instance. EVPN uses "advertise ipv4 unicast" (not "advertise-all-vni")
-on purpose: advertise-all-vni would itself re-assign bm->bgp_evpn and hide
-the bug.
-
-Both revival control paths are exercised, since they clear the hidden
-flags in different places but share the same bgp_create(hidden=true)
-reuse:
-  - P1, AS-change revival: flags cleared inline in
-    bgp_lookup_by_as_name_type().
-  - P2, same-AS revival (the common operator flow): finalized in the
-    "router bgp" handler (bgp_vty.c).
-
-bgp_delete() does not hide the default instance because its MPLS-VPN
-tables hold a route. It hides it only while an instance of a VRF imports
-through those tables (bgp_vpn_tables_imported() in bgpd.c). Here vrf1 only
-exports and is deleted first, so nothing imports: the default instance goes
-entirely (no instance left, no "router bgp" in the running configuration) and
-"router bgp <AS>" makes a fresh one. The phases therefore expect the
-default to be gone, not hidden; that it is the EVPN instance again after
-"router bgp <AS>", with the AS changed (P1) and the same (P2), and that
-the VPN export populates its MPLS-VPN RIB again stay strict. The hidden
-revival path itself is kept by the fork (the re-designation in
-bgp_create()) and is reached by test_bgp_hidden_evpn_revival_import.py,
-where a VRF that imports from the default stays.
+vrf1 only exports and is deleted before the default instance, so the
+default instance goes entirely (no instance left, no "router bgp" in the
+running configuration) and "router bgp <AS>" makes a new one. EVPN uses
+"advertise ipv4 unicast" (not "advertise-all-vni") on purpose:
+advertise-all-vni would itself make the default the EVPN instance.
 """
 
 import os
@@ -120,10 +93,8 @@ def _vpn_populated(router):
 
 
 def _default_gone(router):
-    """The default instance went entirely, not hidden: the fork hides it
-    only while an instance of a VRF imports through its VPN tables,
-    and nothing imports here. Upstream kept it as a hidden tombstone
-    (bgpInstanceCount 1) because its MPLS-VPN RIB still held a route."""
+    """The default instance went entirely, though its MPLS-VPN RIB held a
+    route."""
     output = router.vtysh_cmd("show bgp router json", isjson=True)
     # a missing count is a failure, not a zero
     if output.get("bgpInstanceCount") != 0:
@@ -144,7 +115,7 @@ def _delete_instances(router, as_num):
 
 
 def _revive_and_check(router, delete_as, revive_as, label):
-    step("[{0}] delete AS {1}, default goes (not hidden)".format(label, delete_as))
+    step("[{0}] delete AS {1}, default goes".format(label, delete_as))
     _delete_instances(router, delete_as)
     test_func = functools.partial(_default_gone, router)
     _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
@@ -184,7 +155,7 @@ exit
     )
 
 
-def test_bgp_hidden_evpn_revival():
+def test_bgp_default_end_evpn():
     tgen = get_topogen()
 
     if tgen.routers_have_failure():
@@ -202,8 +173,7 @@ def test_bgp_hidden_evpn_revival():
     _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert res is None, "default is not the EVPN instance before delete"
 
-    # P1: revive with an AS change (65001 -> 65003); the hidden flags are
-    # cleared inline in bgp_lookup_by_as_name_type().
+    # P1: made again with an AS change (65001 -> 65003)
     _revive_and_check(r1, AS_INIT, AS_NEW, "P1 AS-change")
 
     step("Confirm VPNv4 RIB re-populated after P1 revival")
@@ -211,8 +181,7 @@ def test_bgp_hidden_evpn_revival():
     _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert res is None, "MPLS-VPN RIB not populated after P1 revival"
 
-    # P2: revive with the same AS (65003 -> 65003); finalized in the
-    # "router bgp" handler (bgp_vty.c). This is the common operator flow.
+    # P2: made again with the same AS (65003 -> 65003), the common operator flow
     _revive_and_check(r1, AS_NEW, AS_NEW, "P2 same-AS")
 
 
