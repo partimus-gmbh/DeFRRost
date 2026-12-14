@@ -81,6 +81,8 @@ DECLARE_RBTREE_UNIQ(ns_string, struct ns_string, link, ns_string_compare);
 
 static struct msg_conn *fe_adapter_create(int conn_fd, union sockunion *from);
 static void fe_session_compute_commit_timers(struct mgmt_commit_stats *cmt_stats);
+static void fe_session_commit_stats_put(struct mgmt_fe_session_ctx *session,
+					const struct mgmt_commit_stats *stats);
 static void fe_session_update_periodic_notify_timer(struct mgmt_fe_session_ctx *session);
 
 /* ---------------- */
@@ -750,7 +752,8 @@ static void fe_session_refuse_implicit(struct mgmt_fe_session_ctx *session,
 int mgmt_fe_send_commit_cfg_reply(uint64_t session_id, uint64_t txn_id, enum mgmt_ds_id src_ds_id,
 				  enum mgmt_ds_id dst_ds_id, enum cli_engine engine,
 				  uint64_t req_id, bool validate_only, bool unlock,
-				  enum mgmt_result result, const char *error_if_any)
+				  enum mgmt_result result, const char *error_if_any,
+				  const struct mgmt_commit_stats *stats)
 {
 	struct mgmt_fe_session_ctx *session;
 	uint8_t action;
@@ -799,6 +802,7 @@ int mgmt_fe_send_commit_cfg_reply(uint64_t session_id, uint64_t txn_id, enum mgm
 	if (!session)
 		return -ENOENT;
 
+	fe_session_commit_stats_put(session, stats);
 	if (mm->perf_stats_en)
 		gettimeofday(&session->adapter->cmt_stats.last_end, NULL);
 	fe_session_compute_commit_timers(&session->adapter->cmt_stats);
@@ -1298,7 +1302,7 @@ static int fe_session_send_edit_reply(struct mgmt_fe_session_ctx *session, uint6
 
 int mgmt_fe_adapter_send_edit_reply(uint64_t session_id, uint64_t txn_id, uint64_t req_id,
 				    struct mgmt_edit_req **edit, enum mgmt_result result,
-				    const char *errstr)
+				    const char *errstr, const struct mgmt_commit_stats *stats)
 {
 	struct mgmt_fe_session_ctx *session;
 	const enum mgmt_ds_id can_id = MGMTD_DS_CANDIDATE;
@@ -1332,6 +1336,8 @@ int mgmt_fe_adapter_send_edit_reply(uint64_t session_id, uint64_t txn_id, uint64
 		XFREE(MTYPE_MGMTD_TXN_REQ, *edit);
 		return -ENOENT;
 	}
+	if (stats)
+		fe_session_commit_stats_put(session, stats);
 
 	FOREACH_CLI_ENGINE (engine) {
 		if ((*edit)->unlock_running & CLI_ENGINE_BIT(engine))
@@ -1519,7 +1525,7 @@ static void fe_session_handle_edit(struct mgmt_fe_session_ctx *session, void *_m
 	}
 reply:
 	mgmt_fe_adapter_send_edit_reply(session->session_id, txn_id, msg->req_id, &edit,
-					nb_error_to_mgmt_result(ret), errstr);
+					nb_error_to_mgmt_result(ret), errstr, NULL);
 }
 
 /* --------------------- */
@@ -2163,6 +2169,26 @@ done:
 /* Frontend VTY and Statistics */
 /* =========================== */
 
+/*
+ * The statistics a commit of the session kept while it ran become the last
+ * commit's of the session's adapter. The adapter keeps the start, the end and
+ * the number of the commits (fe_session_handle_commit()).
+ */
+static void fe_session_commit_stats_put(struct mgmt_fe_session_ctx *session,
+					const struct mgmt_commit_stats *stats)
+{
+	struct mgmt_commit_stats *last = &session->adapter->cmt_stats;
+
+	last->prep_cfg_start = stats->prep_cfg_start;
+	last->txn_create_start = stats->txn_create_start;
+	last->apply_cfg_start = stats->apply_cfg_start;
+	last->apply_cfg_end = stats->apply_cfg_end;
+	last->txn_del_start = stats->txn_del_start;
+	last->last_batch_cnt = stats->last_batch_cnt;
+	last->last_num_cfgdata_reqs = stats->last_num_cfgdata_reqs;
+	last->last_num_apply_reqs = stats->last_num_apply_reqs;
+}
+
 static void fe_session_compute_commit_timers(struct mgmt_commit_stats *cmt_stats)
 {
 	cmt_stats->last_exec_tm = timeval_elapsed(cmt_stats->last_end, cmt_stats->last_start);
@@ -2175,17 +2201,6 @@ static void fe_session_compute_commit_timers(struct mgmt_commit_stats *cmt_stats
 		cmt_stats->min_tm = cmt_stats->last_exec_tm;
 		cmt_stats->min_batch_cnt = cmt_stats->last_batch_cnt;
 	}
-}
-
-struct mgmt_commit_stats *mgmt_fe_get_session_commit_stats(uint64_t session_id)
-{
-	struct mgmt_fe_session_ctx *session;
-
-	session = fe_session_lookup(session_id);
-	if (!session || !session->adapter)
-		return NULL;
-
-	return &session->adapter->cmt_stats;
 }
 
 static void _cmt_stats_write(struct vty *vty, struct mgmt_fe_client_adapter *adapter)

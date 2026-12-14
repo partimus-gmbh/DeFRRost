@@ -52,13 +52,16 @@ extern void mgmt_fe_adapter_destroy(void);
 /*
  * Send commit-config reply to the frontend client.
  *
- * This also cleans up and frees the transaction.
+ * This also cleans up and frees the transaction. The statistics of the
+ * commit, stats, become the last commit's of the session's adapter, if the
+ * session is still there.
  */
 extern int mgmt_fe_send_commit_cfg_reply(uint64_t session_id, uint64_t txn_id,
 					 enum mgmt_ds_id src_ds_id, enum mgmt_ds_id dst_ds_id,
 					 enum cli_engine engine, uint64_t req_id,
 					 bool validate_only, bool unlock, enum mgmt_result result,
-					 const char *error_if_any);
+					 const char *error_if_any,
+					 const struct mgmt_commit_stats *stats);
 
 /*
  * Put the modules of engine in running (dst_ds_id) back over the candidate
@@ -116,10 +119,14 @@ extern void mgmt_fe_adapter_send_rpc_reply(uint64_t session_id, uint64_t txn_id,
  *     edit: the edit request info created when processing the edit
  *     error: mgmt result code
  *     errstr: the error string, if error is non-zero
+ *     stats: the statistics of the edit's commit, NULL for an edit without
+ *         one. They become the last commit's of the session's adapter, if
+ *         the session is still there.
  */
 extern int mgmt_fe_adapter_send_edit_reply(uint64_t session_id, uint64_t txn_id, uint64_t req_id,
 					   struct mgmt_edit_req **edit, enum mgmt_result error,
-					   const char *errstr);
+					   const char *errstr,
+					   const struct mgmt_commit_stats *stats);
 
 /**
  * mgmt_fe_adapter_send_notify() - notify FE clients of a notification.
@@ -178,10 +185,6 @@ extern char **mgmt_fe_get_all_selectors(void);
  * Show the backend notify selectors registered with mgmtd.
  */
 extern void mgmt_fe_show_be_notify_selectors(struct vty *vty);
-
-/* Fetch frontend client session commit stats */
-extern struct mgmt_commit_stats *
-mgmt_fe_get_session_commit_stats(uint64_t session_id);
 
 extern void mgmt_fe_adapter_status_write(struct vty *vty, bool detail);
 extern void mgmt_fe_adapter_perf_measurement(struct vty *vty, bool config);
