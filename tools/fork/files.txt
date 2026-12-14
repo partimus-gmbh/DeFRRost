@@ -251,4 +251,3 @@ zebra/zebra_services_resolve.c
 zebra/zebra_services_resolve.h
 # also
 # warnings wait
-zebra/zebra_services.c

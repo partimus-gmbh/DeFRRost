@@ -1301,6 +1301,7 @@ static void zsvc_vrrp_bind(const struct zsvc_anycast *set, struct interface *svi
 
 	const struct zsvc_vpls *vpls = set->vpls;
 	const struct zsvc_vpls_domain *dom = darr_len(vpls->domains) ? &vpls->domains[0] : NULL;
+	enum zsvc_adv_state gate;
 
 	b->bound = false;
 	b->parent = b->device = b->device4 = 0;
@@ -1309,7 +1310,12 @@ static void zsvc_vrrp_bind(const struct zsvc_anycast *set, struct interface *svi
 	 * A set that cannot serve has no instance: a master would keep the
 	 * role from a node that can.
 	 */
-	switch (dom ? zsvc_vpls_gate(vpls, dom) : ZSVC_ADV_DISABLED) {
+	if (!dom) {
+		strlcpy(b->reason, "the bridge domain is in no domain", sizeof(b->reason));
+		return;
+	}
+	gate = zsvc_vpls_gate(vpls, dom);
+	switch (gate) {
 	case ZSVC_ADV_ADVERTISED:
 		/* in model mode EVPN is ready without bgpd, nothing is advertised */
 		if (!zserv_find_client(ZEBRA_ROUTE_BGP, 0)) {
@@ -1327,8 +1333,16 @@ static void zsvc_vrrp_bind(const struct zsvc_anycast *set, struct interface *svi
 	case ZSVC_ADV_EVPN_NOT_READY:
 		strlcpy(b->reason, "EVPN is not ready", sizeof(b->reason));
 		return;
-	default:
-		strlcpy(b->reason, "the bridge domain is in no domain", sizeof(b->reason));
+	case ZSVC_ADV_DISABLED:
+	case ZSVC_ADV_DEVICE_DOWN:
+	case ZSVC_ADV_STANDBY:
+	case ZSVC_ADV_NO_DEVICE:
+	case ZSVC_ADV_WRONG_VRF:
+	case ZSVC_ADV_ADMIN_DOWN:
+	case ZSVC_ADV_NO_MAC:
+	case ZSVC_ADV_ADDRESS_MISSING:
+		/* states of a set's parts, the gate of a bridge domain gives none */
+		strlcpy(b->reason, zsvc_adv_state_names[gate], sizeof(b->reason));
 		return;
 	}
 	for (uint i = 0; i < inst->n; i++) {
@@ -1802,12 +1816,6 @@ static enum zsvc_adv_state zsvc_part_eval(const struct zsvc_vpls *vpls, struct i
 	return ZSVC_ADV_ADDRESS_MISSING;
 }
 
-/* The worse of two states: a mismatch first, then anything not advertised. */
-static enum zsvc_adv_state zsvc_adv_worse(enum zsvc_adv_state a, enum zsvc_adv_state b)
-{
-	return a > b ? a : b;
-}
-
 /*
  * The MAC of the unique set and where it lives, into part. False with the
  * state if no MAC is known for it.
@@ -1971,8 +1979,8 @@ static enum zsvc_adv_state zsvc_set_eval(const struct zsvc_vpls *vpls, int idx, 
 		 * engine keeps one route per MAC.
 		 */
 		zsvc_set_part6(vpls, svi, idx, &part, &state6);
-		state = zsvc_set_eval_part6(vpls, svi, &part, cb, arg, set->has4 ? state : -1, why,
-					    whylen);
+		state = zsvc_set_eval_part6(vpls, svi, &part, cb, arg, set->has4 ? (int)state : -1,
+					    why, whylen);
 	}
 	return hold ? ZSVC_ADV_DISABLED : state;
 }
