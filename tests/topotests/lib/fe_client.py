@@ -547,6 +547,12 @@ def __parse_args():
         "--data", metavar="FILE", help="the data of --edit, read from FILE"
     )
     parser.add_argument(
+        "--validate",
+        action="store_true",
+        help="with --edit: lock the candidate, edit it and validate it with a COMMIT, "
+        "running stays",
+    )
+    parser.add_argument(
         "--format",
         choices=["json", "xml"],
         default="json",
@@ -646,12 +652,20 @@ def __main():
         data = Path(args.data).read_text(encoding="utf-8") if args.data else None
         try:
             fmt = MSG_FORMAT_XML if args.format == "xml" else MSG_FORMAT_JSON
-            changed = sess.edit(op, xpath, data, fmt=fmt)
+            if args.validate:
+                sess.lock(True, CANDIDATE_DS)
+                sess.edit(op, xpath, data, candidate=True, fmt=fmt)
+                sess.commit(COMMIT_ACTION_VALIDATE)
+            else:
+                changed = sess.edit(op, xpath, data, fmt=fmt)
         except NativeMessageError as error:
             # the refusal on stdout, for the caller to read
             print("REFUSED %s: %s" % (error.error, error.errstr.decode("utf-8")))
             sys.exit(3)
-        print("CHANGED" if changed else "UNCHANGED")
+        if args.validate:
+            print("VALID")
+        else:
+            print("CHANGED" if changed else "UNCHANGED")
         if sess.edit_notes:
             print("NOTES %s" % sess.edit_notes)
 
