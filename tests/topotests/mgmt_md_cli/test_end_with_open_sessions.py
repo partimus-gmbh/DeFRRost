@@ -5,11 +5,10 @@
 #
 """
 mgmtd ends (SIGTERM) while a vtysh session is in the exclusive mode of the
-MD-CLI and another one holds the legacy CLI's locks for a load
-(`configure terminal file-lock`). The sessions close as mgmtd ends: the
-exclusive one puts running's model-driven part back over the candidate
-and both release their locks. mgmtd must end cleanly: no report of
-AddressSanitizer, no signal.
+MD-CLI and native sessions hold the legacy CLI's locks of candidate and
+running. The sessions close as mgmtd ends: the exclusive one puts
+running's model-driven part back over the candidate and all release their
+locks. mgmtd must end cleanly: no report of AddressSanitizer, no signal.
 """
 
 import os
@@ -18,7 +17,7 @@ import subprocess
 
 import pytest
 from lib.mgmt_apply_order import wait
-from lib.mgmt_edit import lock_holder, mgmtd_asan_reports
+from lib.mgmt_edit import FE_CLIENT, lock_holder, mgmtd_asan_reports
 from lib.topogen import Topogen
 from lib.topolog import logger
 
@@ -53,15 +52,28 @@ def vtysh_session(router, lines):
     return proc
 
 
-def test_end_with_an_exclusive_and_a_load_session(tgen):
+def native_holder(router, datastore):
+    "A native session that holds the legacy CLI's lock of datastore until its input ends."
+    proc = router.net.popen(
+        [FE_CLIENT, "--hold-lock", datastore],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    return proc
+
+
+def test_end_with_an_exclusive_and_a_legacy_lock_session(tgen):
     r1 = tgen.gears["r1"]
     exclusive = vtysh_session(r1, ["/!md-cli", "edit-config exclusive"])
-    load = vtysh_session(r1, ["configure terminal file-lock"])
+    holders = [native_holder(r1, ds) for ds in ("candidate", "running")]
     try:
 
         def locked():
             held = (
                 lock_holder(r1, "candidate", "md-cli"),
+                lock_holder(r1, "candidate", "legacy-cli"),
                 lock_holder(r1, "running", "legacy-cli"),
             )
             return None if None not in held else "locks: %s" % (held,)
@@ -75,11 +87,11 @@ def test_end_with_an_exclusive_and_a_load_session(tgen):
         reports = mgmtd_asan_reports(r1)
         assert not reports, "AddressSanitizer on mgmtd:\n%s" % reports[:4000]
     finally:
-        for proc in (exclusive, load):
+        for proc in [exclusive] + holders:
             # communicate() ends the input, the session closes with it
             try:
                 out, _ = proc.communicate(timeout=30)
             except subprocess.TimeoutExpired:
                 proc.kill()
                 out, _ = proc.communicate()
-            logger.info("vtysh %s:\n%s", proc.returncode, out)
+            logger.info("session %s:\n%s", proc.returncode, out)

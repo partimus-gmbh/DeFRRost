@@ -99,6 +99,7 @@ DECLARE_DLIST(vtyservs, struct vty_serv, itm);
 static void vty_event_serv(enum vty_event event, struct vty_serv *);
 static void vty_event(enum vty_event, struct vty *);
 static int vtysh_flush(struct vty *vty);
+static void vty_prompt(struct vty *vty);
 
 /* Master of the threads. */
 static struct event_loop *vty_master;
@@ -144,9 +145,11 @@ void vty_resume_response(struct vty *vty, int ret)
 	/*
 	 * A client lost while the command ran shows here, as the answer cannot
 	 * be written: no read waits for the session, so it is closed below,
-	 * with what it holds (the locks of a load among it).
+	 * with what it holds (the locks of a load among it). A terminal whose
+	 * client went meanwhile waited for this answer to close
+	 * (vty_close_when_answered()).
 	 */
-	if (vty->type != VTY_FILE) {
+	if (vty->type == VTY_SHELL_SERV) {
 		header[3] = ret;
 		buffer_put(vty->obuf, header, 4);
 		if (!event_is_scheduled(vty->t_write) && (vtysh_flush(vty) < 0))
@@ -155,11 +158,32 @@ void vty_resume_response(struct vty *vty, int ret)
 
 	if (vty->status == VTY_CLOSE)
 		vty_close(vty);
-	else if (vty->type != VTY_FILE)
+	else if (vty->type == VTY_SHELL_SERV)
 		vty_event(VTYSH_READ, vty);
-	else
+	else if (vty->type == VTY_TERM) {
+		/* its read goes on all the time: the answer and a prompt */
+		vty_prompt(vty);
+		vty_event(VTY_WRITE, vty);
+	} else
 		/* should we assert here? */
 		zlog_err("mgmtd: unexpected resume while reading config file");
+}
+
+/*
+ * The end of a vty whose client is gone or timed out. While a request of
+ * the vty to mgmtd is outstanding it reads nothing more and closes when the
+ * answer comes (vty_resume_response()): what it holds ends after its
+ * request, as for vtysh, whose read waits for the answer.
+ */
+static void vty_close_when_answered(struct vty *vty)
+{
+	vty->status = VTY_CLOSE;
+	if (!vty->mgmt_req_pending_cmd) {
+		vty_close(vty);
+		return;
+	}
+	event_cancel(&vty->t_read);
+	event_cancel(&vty->t_timeout);
 }
 
 void vty_frame(struct vty *vty, const char *format, ...)
@@ -623,7 +647,16 @@ static int vty_command(struct vty *vty, char *buf)
 	 */
 	vty->mgmt_load_after_complete = vty->mgmt_load_complete;
 	vty->mgmt_load_complete = false;
-	ret = cmd_execute(vty, buf, NULL, 0);
+	/*
+	 * One request of a vty at a time: while one is outstanding no line
+	 * runs, whatever reads the lines (vtysh's read waits for the answer, a
+	 * terminal's does not).
+	 */
+	if (vty->mgmt_req_pending_cmd) {
+		vty_out(vty, "%% The last command waits for its answer: this one did not run\n");
+		ret = CMD_WARNING;
+	} else
+		ret = cmd_execute(vty, buf, NULL, 0);
 	vty->mgmt_load_after_complete = false;
 	/* a command that answers later tells it in vty_mgmt_resume_response() */
 	if (vty->mgmt_load && ret != CMD_SUCCESS && ret != CMD_SUSPEND)
@@ -1641,7 +1674,7 @@ static void vty_read(struct event *event)
 
 	/* Check status. */
 	if (vty->status == VTY_CLOSE)
-		vty_close(vty);
+		vty_close_when_answered(vty);
 	else {
 		vty_event(VTY_WRITE, vty);
 		vty_event(VTY_READ, vty);
@@ -1678,11 +1711,11 @@ static void vty_flush(struct event *event)
 			  vty->fd, vty->wfd);
 		buffer_reset(vty->lbuf);
 		buffer_reset(vty->obuf);
-		vty_close(vty);
+		vty_close_when_answered(vty);
 		return;
 	case BUFFER_EMPTY:
 		if (vty->status == VTY_CLOSE)
-			vty_close(vty);
+			vty_close_when_answered(vty);
 		else {
 			vty->status = VTY_NORMAL;
 			if (vty->lines == 0)
@@ -2567,7 +2600,7 @@ static void vtysh_read(struct event *event)
 		}
 		buffer_reset(vty->lbuf);
 		buffer_reset(vty->obuf);
-		vty_close(vty);
+		vty_close_when_answered(vty);
 #ifdef VTYSH_DEBUG
 		printf("close vtysh\n");
 #endif /* VTYSH_DEBUG */
@@ -2597,7 +2630,7 @@ static void vtysh_read(struct event *event)
 		return;
 
 	if (vty->status == VTY_CLOSE)
-		vty_close(vty);
+		vty_close_when_answered(vty);
 	else
 		vty_event(VTYSH_READ, vty);
 }
@@ -2751,9 +2784,7 @@ static void vty_timeout(struct event *event)
 	buffer_reset(vty->obuf);
 	vty_out(vty, "\nVty connection is timed out.\n");
 
-	/* Close connection. */
-	vty->status = VTY_CLOSE;
-	vty_close(vty);
+	vty_close_when_answered(vty);
 }
 
 /* Read up configuration file from file_name. */

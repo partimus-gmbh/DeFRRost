@@ -12,6 +12,7 @@
 #include "mgmtd/mgmt_memory.h"
 #include "mgmtd/mgmt_ds.h"
 #include "mgmtd/mgmt_history.h"
+#include "mgmtd/mgmt_startup.h"
 #include "mgmtd/mgmt_txn.h"
 #include "libyang/libyang.h"
 
@@ -21,15 +22,6 @@
 
 struct mgmt_ds_ctx {
 	enum mgmt_ds_id ds_id;
-
-	/*
-	 * The write locks, one per CLI engine: each covers the modules its
-	 * engine owns (lib/model_driven.h), so the sessions of the two engines
-	 * do not exclude each other. Session 0 is mgmtd itself.
-	 */
-	bool locked[CLI_ENGINE_COUNT];
-	uint64_t lock_session[CLI_ENGINE_COUNT];
-	uint64_t txn_locked; /* lock held by txn, for every engine */
 
 	bool config_ds;
 
@@ -56,6 +48,9 @@ _Static_assert(MGMTD_DS_OPERATIONAL == MGMT_MSG_DATASTORE_OPERATIONAL, "Datastor
 
 static struct mgmt_master *mgmt_ds_mm;
 static struct mgmt_ds_ctx running, candidate, oper;
+
+/* Who may write the candidate and running */
+static struct mgmt_owner owner;
 
 /* Dump the data tree of the specified format in the file pointed by the path */
 static int mgmt_ds_dump_in_memory(struct mgmt_ds_ctx *ds_ctx,
@@ -118,6 +113,9 @@ int mgmt_ds_init(struct mgmt_master *m)
 	oper.config_ds = false;
 	oper.ds_id = MGMTD_DS_OPERATIONAL;
 
+	/* nothing is admitted until mgmtd's own files are read */
+	mgmt_owner_init(&owner);
+
 	m->running_ds = &running;
 	m->candidate_ds = &candidate;
 	m->oper_ds = &oper;
@@ -159,139 +157,103 @@ bool mgmt_ds_is_config(struct mgmt_ds_ctx *ds_ctx)
 	return ds_ctx->config_ds;
 }
 
-bool mgmt_ds_is_locked(struct mgmt_ds_ctx *ds_ctx, enum cli_engine engine, uint64_t *session_id,
-		       uint64_t *txn_id)
+static const char *const owner_events[MGMT_OWNER_EVENT_COUNT] = {
+	[MGMT_OWNER_LOCK] = "LOCK",
+	[MGMT_OWNER_UNLOCK] = "UNLOCK",
+	[MGMT_OWNER_EDIT] = "EDIT",
+	[MGMT_OWNER_EDIT_DONE] = "EDIT_DONE",
+	[MGMT_OWNER_COMMIT] = "COMMIT",
+	[MGMT_OWNER_PREPARED] = "PREPARED",
+	[MGMT_OWNER_END] = "END",
+	[MGMT_OWNER_LOAD_BEGIN] = "LOAD_BEGIN",
+	[MGMT_OWNER_TEXT_EMPTY] = "TEXT_EMPTY",
+	[MGMT_OWNER_LOAD_EXIT] = "LOAD_EXIT",
+	[MGMT_OWNER_SESSION_END] = "SESSION_END",
+	[MGMT_OWNER_INIT_BEGIN] = "INIT_BEGIN",
+	[MGMT_OWNER_INIT_END] = "INIT_END",
+	[MGMT_OWNER_READ_DONE] = "READ_DONE",
+	[MGMT_OWNER_TERMINATE] = "TERMINATE",
+};
+
+_Static_assert(MGMT_OWNER_ENGINE_BIT(MGMT_OWNER_LEGACY) == CLI_ENGINE_BIT(CLI_ENGINE_LEGACY) &&
+		       MGMT_OWNER_ENGINE_BIT(MGMT_OWNER_MD) == CLI_ENGINE_BIT(CLI_ENGINE_MD),
+	       "mgmt_owner's engines are the CLI engines");
+
+static bool owner_data_effects(const struct mgmt_owner_effects *fx)
 {
-	if (!ds_ctx)
-		return false;
-
-	if (ds_ctx->locked[engine] && session_id)
-		*session_id = ds_ctx->lock_session[engine];
-	if (ds_ctx->txn_locked && txn_id)
-		*txn_id = ds_ctx->txn_locked;
-
-	return ds_ctx->locked[engine] || ds_ctx->txn_locked;
+	return fx->accept || fx->set_running || fx->discard || fx->restore_backup ||
+	       fx->restore_running;
 }
 
-bool mgmt_ds_engine_is_locked(struct mgmt_ds_ctx *ds_ctx, enum cli_engine engine)
+void mgmt_ds_owner_step(const struct mgmt_owner_event *event, struct mgmt_owner_answer *answer,
+			struct mgmt_owner_effects *effects)
 {
-	return ds_ctx && ds_ctx->locked[engine];
+	struct mgmt_owner_effects none;
+	struct mgmt_owner_effects *fx = effects ?: &none;
+
+	mgmt_owner_step(&owner, event, answer, fx);
+	_dbg("owner %s session-id %" PRIu64 " txn-id %" PRIu64
+	     " origin %u ds %u engine %u engines 0x%x changed 0x%x: verdict %u holder %u id %" PRIu64
+	     " reason %u, taken 0x%x released 0x%x, accept 0x%x running %u discard 0x%x backup 0x%x put back 0x%x, readers %u",
+	     event->type < MGMT_OWNER_EVENT_COUNT ? owner_events[event->type] : "?",
+	     event->session, event->txn, event->origin, event->ds, event->engine, event->engines,
+	     event->changed, answer->verdict, answer->holder, answer->holder_id, answer->reason,
+	     fx->taken, fx->released, fx->accept, fx->set_running, fx->discard, fx->restore_backup,
+	     fx->restore_running, owner.init_readers);
+	if (answer->verdict == MGMT_OWNER_REFUSED && answer->reason == MGMT_OWNER_PROTOCOL) {
+		_log_err("owner refused %s of session-id %" PRIu64 ": the event does not fit",
+			 event->type < MGMT_OWNER_EVENT_COUNT ? owner_events[event->type] : "?",
+			 event->session);
+		assert(!"an event that does not fit mgmt_owner's state");
+	}
+	/* a caller that asks for no effects gets none on the data */
+	assert(effects || !owner_data_effects(fx));
+	/*
+	 * The end of a load, wherever it comes from (its exit, the end of its
+	 * session, the end of the commit of an orphan's part, another load that
+	 * ends a failed one): the startup configuration hears it here, once.
+	 */
+	if (fx->load_ended)
+		mgmt_startup_load_end(fx->load_session, fx->load_complete);
 }
 
-int mgmt_ds_lock(struct mgmt_ds_ctx *ds_ctx, enum cli_engine engine, uint64_t session_id)
+void mgmt_ds_owner_apply(const struct mgmt_owner_effects *effects, struct nb_config *target,
+			 bool record, const struct nb_config *backup)
 {
-	assert(ds_ctx);
+	struct nb_config *run = running.root.cfg_root;
 
-	if (ds_ctx->locked[engine]) {
-		_log_err("LOCK already taken on DS:%s engine %s by session-id %" PRIu64
-			 " (requesting session-id %" PRIu64 ")",
-			 mgmt_ds_id2name(ds_ctx->ds_id), cli_engine_name(engine),
-			 ds_ctx->lock_session[engine], session_id);
-		return -EBUSY;
+	if (effects->accept) {
+		assert(target);
+		mgmt_ds_copy_engines(&candidate, target, effects->accept);
 	}
-	if (ds_ctx->txn_locked) {
-		_log_err("LOCK already taken on DS:%s by session-less txn-id %" PRIu64
-			 " (requesting session-id %" PRIu64 ")",
-			 mgmt_ds_id2name(ds_ctx->ds_id), ds_ctx->txn_locked, session_id);
-		return -EBUSY;
+	if (effects->set_running) {
+		assert(target);
+		mgmt_ds_set_config(&running, target, record);
 	}
-	_dbg("LOCK on DS:%s engine %s for session-id %" PRIu64, mgmt_ds_id2name(ds_ctx->ds_id),
-	     cli_engine_name(engine), session_id);
-
-	ds_ctx->locked[engine] = true;
-	ds_ctx->lock_session[engine] = session_id;
-	return 0;
+	if (effects->discard)
+		mgmt_ds_copy_engines(&candidate, run, effects->discard);
+	if (effects->restore_backup) {
+		assert(backup);
+		mgmt_ds_copy_engines(&candidate, backup, effects->restore_backup);
+	}
+	if (effects->restore_running)
+		mgmt_ds_copy_engines(&candidate, run, effects->restore_running);
 }
 
-void mgmt_ds_unlock(struct mgmt_ds_ctx *ds_ctx, enum cli_engine engine, uint64_t session_id)
+const struct mgmt_owner *mgmt_ds_owner(void)
 {
-	assert(ds_ctx);
-	if (!ds_ctx->locked[engine])
-		_log_err("unlock on unlocked in DS:%s engine %s last session-id %" PRIu64,
-			 mgmt_ds_id2name(ds_ctx->ds_id), cli_engine_name(engine),
-			 ds_ctx->lock_session[engine]);
-	else {
-		assert(ds_ctx->lock_session[engine] == session_id);
-		_dbg("releasing lock on DS:%s engine %s for session-id %" PRIu64,
-		     mgmt_ds_id2name(ds_ctx->ds_id), cli_engine_name(engine),
-		     ds_ctx->lock_session[engine]);
-	}
-
-	ds_ctx->locked[engine] = false;
-	ds_ctx->lock_session[engine] = MGMTD_SESSION_ID_NONE;
-
-	if (ds_ctx->txn_locked)
-		_dbg("TXN-LOCK remains on DS:%s for txn-id %" PRIu64,
-		     mgmt_ds_id2name(ds_ctx->ds_id), ds_ctx->txn_locked);
+	return &owner;
 }
 
-int mgmt_ds_lock_all(struct mgmt_ds_ctx *ds_ctx, uint64_t session_id)
+enum mgmt_owner_ds mgmt_ds_owner_id(enum mgmt_ds_id ds_id)
 {
-	enum cli_engine engine, taken;
-
-	FOREACH_CLI_ENGINE (engine) {
-		if (mgmt_ds_lock(ds_ctx, engine, session_id) == 0)
-			continue;
-		for (taken = CLI_ENGINE_LEGACY; taken < engine; taken++)
-			mgmt_ds_unlock(ds_ctx, taken, session_id);
-		return -EBUSY;
-	}
-	return 0;
+	assert(ds_id == MGMTD_DS_CANDIDATE || ds_id == MGMTD_DS_RUNNING);
+	return ds_id == MGMTD_DS_RUNNING ? MGMT_OWNER_RUNNING : MGMT_OWNER_CANDIDATE;
 }
 
-void mgmt_ds_unlock_all(struct mgmt_ds_ctx *ds_ctx, uint64_t session_id)
+uint64_t mgmt_ds_holder(enum mgmt_ds_id ds_id, enum cli_engine engine)
 {
-	enum cli_engine engine;
-
-	FOREACH_CLI_ENGINE (engine)
-		mgmt_ds_unlock(ds_ctx, engine, session_id);
-}
-
-bool mgmt_ds_is_txn_locked(struct mgmt_ds_ctx *ds_ctx, uint64_t *txn_id)
-{
-	if (ds_ctx && ds_ctx->txn_locked) {
-		*txn_id = ds_ctx->txn_locked;
-		return true;
-	}
-	return false;
-}
-
-uint64_t mgmt_ds_txn_lock(struct mgmt_ds_ctx *ds_ctx, uint64_t txn_id)
-{
-	assert(ds_ctx);
-
-	if (ds_ctx->txn_locked && ds_ctx->txn_locked != txn_id) {
-		_log_err("TXN-LOCK txn lock held on DS:%s by txn-id: %" PRIu64
-			 " not txn-id: %" PRIu64,
-			 mgmt_ds_id2name(ds_ctx->ds_id), ds_ctx->txn_locked, txn_id);
-		return ds_ctx->txn_locked;
-	}
-	if (ds_ctx->txn_locked == txn_id) {
-		_log_warn("TXN-LOCK double lock on DS:%s txn-id: %" PRIu64,
-			  mgmt_ds_id2name(ds_ctx->ds_id), ds_ctx->txn_locked);
-		return 0;
-	}
-	_dbg("TXN-LOCK on DS:%s txn-id: %" PRIu64, mgmt_ds_id2name(ds_ctx->ds_id), txn_id);
-	ds_ctx->txn_locked = txn_id;
-	return 0;
-}
-
-void mgmt_ds_txn_unlock(struct mgmt_ds_ctx *ds_ctx, uint64_t txn_id)
-{
-	assert(ds_ctx);
-	if (ds_ctx->txn_locked && ds_ctx->txn_locked != txn_id) {
-		_log_err("TXN-UNLOCK: txn lock held on DS:%s by txn-id: %" PRIu64
-			 " not txn-id: %" PRIu64,
-			 mgmt_ds_id2name(ds_ctx->ds_id), ds_ctx->txn_locked, txn_id);
-		return;
-	}
-	if (!ds_ctx->txn_locked)
-		_log_warn("TXN-UNLOCK of unlocked on DS:%s txn-id: %" PRIu64,
-			  mgmt_ds_id2name(ds_ctx->ds_id), txn_id);
-	else
-		_dbg("TXN-UNLOCK on DS:%s txn-id: %" PRIu64, mgmt_ds_id2name(ds_ctx->ds_id),
-		     txn_id);
-	ds_ctx->txn_locked = 0;
+	return owner.cell[MGMT_OWNER_CELL(mgmt_ds_owner_id(ds_id), engine)];
 }
 
 void mgmt_ds_set_config(struct mgmt_ds_ctx *ds_ctx, struct nb_config *config, bool updt_cmt_rec)
@@ -527,8 +489,7 @@ void mgmt_ds_status_write_one(struct vty *vty, struct mgmt_ds_ctx *ds_ctx)
 {
 	enum cli_engine engine;
 	uint64_t session_id;
-	uint64_t txn_id;
-	bool locked;
+	bool init;
 
 	if (!ds_ctx) {
 		vty_out(vty, "    >>>>> Datastore Not Initialized!\n");
@@ -539,13 +500,20 @@ void mgmt_ds_status_write_one(struct vty *vty, struct mgmt_ds_ctx *ds_ctx)
 	vty_out(vty, "    DS-Hndl: \t\t\t%p\n", ds_ctx);
 	vty_out(vty, "    Config: \t\t\t%s\n",
 		ds_ctx->config_ds ? "True" : "False");
+	/* mgmtd holds running for the first configurations: session 0 */
+	init = ds_ctx->ds_id == MGMTD_DS_RUNNING && owner.init_readers;
 	FOREACH_CLI_ENGINE (engine) {
-		session_id = txn_id = 0;
-		locked = mgmt_ds_is_locked(ds_ctx, engine, &session_id, &txn_id);
+		session_id = ds_ctx->config_ds ? mgmt_ds_holder(ds_ctx->ds_id, engine) : 0;
+		/* the load of a file reserves every part for its session */
+		if (ds_ctx->config_ds && !session_id && owner.load.phase != MGMT_OWNER_LOAD_NONE &&
+		    owner.load.phase != MGMT_OWNER_LOAD_FAILED)
+			session_id = owner.load.session;
 		vty_out(vty,
 			"    Locked: \t\t\t%s Session-ID: %" PRIu64 " Txn-ID: %" PRIu64
 			" Engine: %s\n",
-			locked ? "True" : "False", session_id, txn_id, cli_engine_name(engine));
+			session_id || init || (ds_ctx->config_ds && owner.op.txn) ? "True"
+										  : "False",
+			session_id, ds_ctx->config_ds ? owner.op.txn : 0, cli_engine_name(engine));
 	}
 }
 

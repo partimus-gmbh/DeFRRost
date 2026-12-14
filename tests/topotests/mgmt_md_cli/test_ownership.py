@@ -19,22 +19,24 @@ other engine commits:
   and does not reach running;
 - a legacy command that a backend refuses next to such a session: the
   legacy part of the candidate goes back to running, the MD-CLI edit stays;
-- a legacy command and a file loaded with vtysh -f next to an exclusive
-  MD-CLI session: both are applied, the exclusive session's edit is not;
-- an MD-CLI commit while a legacy file load holds its locks and has a
-  route pending: the commit takes, the pending route stays out of running
-  until the file load ends;
+- a legacy command next to an exclusive MD-CLI session: it is applied, the
+  exclusive session's edit is not; a file loaded with vtysh -f meanwhile
+  waits for the session and names it, and is applied once it left;
+- an MD-CLI commit while a legacy file load has a route pending: refused,
+  naming the load, which holds both engines from its start to its end; the
+  route is applied at the end of the load, the MD-CLI commit after it;
 - a global MD-CLI edit while another session's commit waits for zebra:
   the edit is refused or survives the commit, it is never lost;
 - a frontend's implicit legacy commit refused because an MD-CLI commit
   holds the datastores: its route leaves the candidate, a later legacy
   commit does not take it along;
-- a legacy file load whose end-of-file commit is refused, by staticd or
-  because an MD-CLI commit holds the datastores: its routes leave the
-  candidate, a later legacy commit does not take them along;
-- a file load refused before its transaction starts while its session stays
-  in the configuration mode: another session's legacy command is accepted
-  right away, the refusal released the locks;
+- a legacy file load whose end-of-file commit staticd refuses, by vtysh -f
+  and in a session that stays in the configuration mode: its routes leave
+  the candidate, a later legacy commit does not take them along, the
+  session's YANG section is refused;
+- a file load refused while its session stays in the configuration mode:
+  another session's legacy command is accepted right away, the refusal
+  ended the load's hold on the datastores;
 - a file-lock session that ends without its end-of-file commit, by `end`
   or because vtysh is killed: its lines leave the candidate, a later legacy
   commit does not take them along;
@@ -44,6 +46,7 @@ other engine commits:
   valid line is applied.
 """
 
+import base64
 import json
 import os
 import re
@@ -309,12 +312,41 @@ def test_refused_legacy_commit_keeps_md_edits(tgen):
     assert services(r1, "candidate") == {}
 
 
+def holder_of(text, engine):
+    "The session id that holds engine's lock in a show mgmt datastore output, None if free."
+    for line in text.splitlines():
+        found = re.search(r"Locked:\s+(\w+) Session-ID: (\d+) .*Engine: (\S+)", line)
+        if found and found.group(3) == engine:
+            return int(found.group(2)) if found.group(1) == "True" else None
+    raise AssertionError("no lock of %s in:\n%s" % (engine, text))
+
+
+# A shell step: the holders of the candidate's locks, as mgmtd shows them.
+HOLDERS = {"shell": "vtysh -c 'show mgmt datastore candidate'"}
+
+
 def test_exclusive_md_leaves_legacy_free(tgen):
-    """An exclusive MD-CLI session holds the locks of the MD-CLI only: a
-    legacy command and a file loaded with vtysh -f are applied meanwhile,
-    and neither takes the session's edit along."""
+    """An exclusive MD-CLI session holds the model-driven candidate only: a
+    legacy command is applied meanwhile and does not take the session's
+    edit along. A file loaded with vtysh -f meanwhile holds both engines for
+    its load: it waits for the session, names it, and is applied once the
+    session left."""
     r1 = tgen.gears["r1"]
     r1.cmd_raises("printf 'ip route 203.0.113.0/24 blackhole\\n' > /tmp/legacy.conf")
+    out = "/tmp/legacy-load.out"
+    start = (
+        "rm -f {0}; setsid sh -c 'timeout 120 vtysh -f /tmp/legacy.conf > {0} 2>&1;"
+        " echo exit=$? >> {0}' < /dev/null > /dev/null 2>&1 &".format(out)
+    )
+    # until the load ended or printed why it waits, at most 60 s
+    waiting = (
+        "for i in $(seq 120); do grep -q exit= {0} && break;"
+        " grep -q '^%' {0} && break; sleep 0.5; done; cat {0}".format(out)
+    )
+    ended = (
+        "for i in $(seq 120); do grep -q exit= {0} && break; sleep 0.5; done;"
+        " cat {0}".format(out)
+    )
     res = terminal(
         r1,
         [
@@ -322,31 +354,44 @@ def test_exclusive_md_leaves_legacy_free(tgen):
             {"send": "edit-config exclusive"},
             {"send": l3vpn("T42")},
             legacy(["ip route 198.51.100.0/24 blackhole"]),
-            {"shell": "timeout 30 vtysh -f /tmp/legacy.conf; echo exit=$?"},
+            HOLDERS,
+            {"shell": start},
+            {"shell": waiting},
             contents("running", ROOT),
             {"send": "quit-config"},
+            {"shell": ended},
         ],
     )
     assert "Exclusive mode" in res[1], res[1]
     assert not rejections(res[3]), res[3]
-    assert "exit=0" in res[4] and not rejections(res[4]), res[4]
     expect_route(r1, "198.51.100.0/24")
+    holder = holder_of(res[4], "md-cli")
+    assert holder is not None, "the exclusive session holds no lock:\n" + res[4]
+    assert "exit=" not in res[6], (
+        "the file load did not wait for the exclusive session:\n" + res[6]
+    )
+    assert str(holder) in res[6], "the load does not name the holder %s:\n%s" % (
+        holder,
+        res[6],
+    )
+    assert "T42" not in l3vpns(res[7]), res[7]
+    assert "exit=0" in res[9], res[9]
     expect_route(r1, "203.0.113.0/24")
-    assert "T42" not in l3vpns(res[5]), res[5]
     assert services(r1) == {}
     assert services(r1, "candidate") == {}
+    r1.cmd("rm -f %s /tmp/legacy.conf" % out)
     no_route(r1, "198.51.100.0/24")
     no_route(r1, "203.0.113.0/24")
 
 
 def test_md_commit_next_to_legacy_file_load(tgen):
-    """A legacy file load holds the locks of the legacy CLI with a route
-    pending: an MD-CLI commit takes meanwhile and leaves the route out of
-    running, the end of the file load applies it."""
+    """A legacy file load has a route pending: an MD-CLI commit meanwhile is
+    refused and names the load's session, the end of the file load applies
+    the route, and the MD-CLI commit takes after the load."""
     r1 = tgen.gears["r1"]
     md_commit = (
         "vtysh -c '/!md-cli' -c 'edit-config exclusive' -c '%s'"
-        " -c 'commit' -c 'quit-config'" % l3vpn("T43")
+        " -c 'commit' -c 'quit-config' 2>&1" % l3vpn("T43")
     )
     res = terminal(
         r1,
@@ -354,17 +399,28 @@ def test_md_commit_next_to_legacy_file_load(tgen):
             {"send": "configure terminal file-lock"},
             {"send": "XFRR_start_configuration"},
             {"send": "ip route 198.51.100.0/24 blackhole"},
+            HOLDERS,
             {"shell": md_commit},
             contents("running", ROUTING),
             {"send": "XFRR_end_configuration"},
             {"send": "end"},
         ],
     )
-    assert not rejections(res[3]), res[3]
-    assert [e["name"] for e in services(r1)["l3vpn"]] == ["T43"]
-    assert "198.51.100.0/24" not in res[4], "an MD-CLI commit took the pending route"
+    load = holder_of(res[3], "legacy-cli")
+    assert load is not None, "the load holds no lock:\n" + res[3]
+    assert rejections(res[4]), "the MD-CLI commit was not refused:\n" + res[4]
+    assert str(load) in res[4], "the refusal does not name the load %s:\n%s" % (
+        load,
+        res[4],
+    )
+    assert services(r1) == {}, services(r1)
+    assert "198.51.100.0/24" not in res[5], "an MD-CLI commit took the pending route"
+    assert not rejections(res[6]), res[6]
     expect_route(r1, "198.51.100.0/24")
 
+    out = r1.cmd(md_commit)
+    assert not rejections(out), out
+    assert [e["name"] for e in services(r1)["l3vpn"]] == ["T43"]
     md_ok(
         r1,
         [
@@ -380,8 +436,8 @@ def test_md_commit_next_to_legacy_file_load(tgen):
 
 def test_global_edit_during_commit(tgen):
     """A global MD-CLI session edits while another global session's commit
-    waits for zebra: the edit is refused at once or stays in the candidate
-    after the commit, the commit never takes it back out."""
+    waits for zebra: the edit is refused at once, as the commit holds the
+    candidate, and is in neither datastore after the commit."""
     r1 = tgen.gears["r1"]
     out = "/tmp/md-commit.out"
     start = "rm -f {0}; setsid sh -c '{1} > {0} 2>&1; echo rc=$? >> {0}' < /dev/null > /dev/null 2>&1 &".format(
@@ -407,10 +463,10 @@ def test_global_edit_during_commit(tgen):
     assert "rc=0" in r1.cmd("cat " + out), r1.cmd("cat " + out)
     assert "T50" in [e["name"] for e in services(r1).get("l3vpn", [])]
     candidate = [e["name"] for e in services(r1, "candidate").get("l3vpn", [])]
-    refused = "%" in res[4]
-    assert refused or "T51" in candidate, (
-        "the edit was accepted and the commit dropped it:\n" + res[4]
+    assert "holds the candidate" in res[4], (
+        "the edit during the commit was not refused at once:\n" + res[4]
     )
+    assert "T51" not in candidate, candidate
     assert "T51" not in [e["name"] for e in services(r1).get("l3vpn", [])]
 
     md_ok(
@@ -530,103 +586,78 @@ def test_refused_file_load_put_back(tgen):
     refused_load_gone(r1, refused, "198.51.100.83/32")
 
 
-def file_load_refused_early(node, refused, name, during):
-    """A file-lock session holds the locks of the legacy CLI with the routes
-    refused pending, an MD-CLI commit of l3vpn name waits for zebra
-    meanwhile: the end-of-file commit is refused before its transaction
-    starts. The steps during run next, while the session is still in the
-    configuration mode. The output of the steps."""
-    out = "/tmp/md-commit.out"
-    start = "rm -f {0}; setsid sh -c '{1} > {0} 2>&1; echo rc=$? >> {0}' < /dev/null > /dev/null 2>&1 &".format(
-        out, md_commit_cmd("exclusive", name).replace("'", "'\\''")
-    )
+def section_steps(name):
+    "The terminal steps that send a YANG section with l3vpn name and load it."
+    data = {MODULE: {"l3vpn": [{"name": name, "vrf": name.lower()}]}}
+    code = base64.b64encode(json.dumps(data).encode("utf-8")).decode("ascii")
+    return [
+        {"send": "XFRR_yang_section_data " + code},
+        {"send": "XFRR_yang_section_load replace"},
+    ]
+
+
+def file_load_refused(node, refused, name, during):
+    """A file-lock session stages the routes refused and a gateway next to
+    the blackhole of 192.0.2.0/24, which staticd refuses: the end-of-file
+    commit is refused. The session sends a YANG section with l3vpn name
+    next, which is refused, then the steps during run while the session is
+    still in the configuration mode. The output of the steps during."""
     steps = [
         {"send": "configure terminal file-lock"},
         {"send": "XFRR_start_configuration"},
     ]
     steps += [{"send": "ip route %s blackhole" % prefix} for prefix in refused]
     steps += [
-        {"signal": ["zebra", "STOP"], "shell": start},
-        {"shell": WAIT_COMMIT},
-        # mgmtd answers first, zebra once it runs again
-        {"send": "XFRR_end_configuration", "until": "locked by another"},
-        {"signal": ["zebra", "CONT"]},
+        {"send": "ip route 192.0.2.0/24 10.10.10.1"},
+        {"send": "XFRR_end_configuration"},
     ]
-    try:
-        res = terminal(node, steps + during + [{"send": "end"}])
-    finally:
-        zebra(node, "CONT")
-    first = 2 + len(refused)
-    assert "holding" in res[first + 1], (
-        "no commit held the datastores: " + res[first + 1]
-    )
-    assert "locked by another transaction" in res[first + 2], res[first + 2]
-    wait_for(lambda: finished(node, out), "the MD-CLI commit to end")
-    assert "rc=0" in node.cmd("cat " + out), node.cmd("cat " + out)
-    return res[first + 4 :]
+    steps += section_steps(name)
+    res = terminal(node, steps + during + [{"send": "end"}])
+    first = 3 + len(refused)
+    assert "blackhole and non-blackhole" in res[first], res[first]
+    assert rejections(res[first + 2]), "the section was not refused:\n" + res[first + 2]
+    assert (
+        services(node) == {} and services(node, "candidate") == {}
+    ), "the section of a refused load was loaded: %s" % services(node, "candidate")
+    return res[first + 3 :]
 
 
-def delete_services(node):
-    md_ok(
-        node,
-        [
-            "edit-config exclusive",
-            "delete /configure services",
-            "commit",
-            "quit-config",
-        ],
-    )
-    assert services(node) == {}
-
-
-def test_file_load_refused_early_put_back(tgen):
-    """A legacy file load holds the locks of the legacy CLI with two routes
-    pending, an MD-CLI commit waits for zebra meanwhile: the end-of-file
-    commit is refused before its transaction starts, and leaves candidate,
-    running and the RIB as they were before the load."""
+def test_refused_load_session_put_back(tgen):
+    """A file-lock session stages two routes and its end-of-file commit is
+    refused by staticd: candidate, running and the RIB are as they were
+    before the load, and the session's YANG section is refused."""
     r1 = tgen.gears["r1"]
     refused = ["198.51.100.84/32", "198.51.100.85/32"]
-    file_load_refused_early(r1, refused, "T55", [])
+    file_load_refused(r1, refused, "T55", [])
     refused_load_gone(r1, refused, "198.51.100.86/32")
-    delete_services(r1)
-
-
-# A shell loop that waits until no configuration transaction holds the
-# datastores.
-WAIT_NO_COMMIT = (
-    "for i in $(seq 120); do vtysh -d mgmtd -c 'show mgmt datastore running'"
-    " | grep -q 'Txn-ID: [1-9]' || break; sleep 0.5; done"
-)
 
 
 def test_refused_load_releases_locks(tgen):
-    """The end-of-file commit of a file-lock session is refused before its
-    transaction starts. While that session stays in the configuration mode,
-    another session's legacy command is accepted right away: the refusal
-    released the session's locks, as a refusal in a backend does."""
+    """The end-of-file commit of a file-lock session is refused. While that
+    session stays in the configuration mode, another session's legacy
+    command is accepted right away: the refusal ended the load's hold on
+    the datastores."""
     r1 = tgen.gears["r1"]
     refused = ["198.51.100.87/32"]
     other = "198.51.100.88/32"
-    res = file_load_refused_early(
+    res = file_load_refused(
         r1,
         refused,
         "T56",
         [
-            {"shell": WAIT_NO_COMMIT},
             {
                 "shell": "vtysh -c 'configure terminal' -c 'ip route %s blackhole';"
                 " echo status=$?" % other
             },
         ],
     )
-    assert "could not lock" not in res[1], res[1]
-    assert "status=0" in res[1], res[1]
+    assert "could not lock" not in res[0], res[0]
+    assert "status=0" in res[0], res[0]
     expect_route(r1, other)
     out = json.dumps(datastore(r1, "running", ROUTING))
     assert other in out, "the other session's route is not in running: " + out
     no_route(r1, other)
     refused_load_gone(r1, refused, "198.51.100.89/32")
-    delete_services(r1)
 
 
 def legacy_locked(node):
