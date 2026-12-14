@@ -402,6 +402,13 @@ extern void mgmt_fe_client_destroy(struct mgmt_fe_client *client);
 extern uint mgmt_fe_client_session_count(struct mgmt_fe_client *client);
 
 /*
+ * A test hook: the connection to mgmtd ends at one of its ends, as on an
+ * error of its socket. server_end: the end of mgmtd's adapter of an
+ * in-process client (nothing happens for a client in another process).
+ */
+extern void mgmt_fe_client_drop_connection(struct mgmt_fe_client *client, bool server_end);
+
+/*
  * True if the current handled message is being short-circuited
  */
 extern bool

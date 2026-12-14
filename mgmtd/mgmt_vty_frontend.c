@@ -962,6 +962,27 @@ DEFUN_NOSH(mgmt_load_complete, mgmt_load_complete_cmd, "XFRR_load_complete",
 	return CMD_SUCCESS;
 }
 
+/* A test hook: the connection of mgmtd's vtys to mgmtd ends at one end. */
+static void vty_mgmt_drop_connection(struct event *event)
+{
+	if (mgmt_fe_client)
+		mgmt_fe_client_drop_connection(mgmt_fe_client, EVENT_VAL(event));
+}
+
+DEFUN_HIDDEN(mgmt_frontend_test_drop_connection, mgmt_frontend_test_drop_connection_cmd,
+	     "mgmt frontend test drop-connection <client-end|server-end>",
+	     MGMTD_STR "Frontend client of mgmtd's vtys\n"
+		       "Test hooks\n"
+		       "End the connection of mgmtd's vtys to mgmtd after this command, as on an error of its socket\n"
+		       "At the end of the vtys\n"
+		       "At the end of mgmtd's adapter\n")
+{
+	/* after this command: its vty is one of those that end */
+	event_add_event(mm->master, vty_mgmt_drop_connection, NULL,
+			strmatch(argv[4]->text, "server-end"), NULL);
+	return CMD_SUCCESS;
+}
+
 /*
  * The end of the text of a load (XFRR_end_configuration): the lines staged
  * by vty_mgmt_send_config_data() go in the one commit of the text. A
@@ -1150,6 +1171,7 @@ void vty_mgmt_init(void)
 	assert(mgmt_fe_client);
 
 	install_element(CONFIG_NODE, &mgmt_load_complete_cmd);
+	install_element(ENABLE_NODE, &mgmt_frontend_test_drop_connection_cmd);
 
 	event_add_event(mm->master, mgmt_config_read_in, NULL, 0, &mgmt_daemon_info->read_in);
 }

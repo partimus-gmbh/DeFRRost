@@ -902,6 +902,16 @@ uint mgmt_fe_client_session_count(struct mgmt_fe_client *client)
 	return mgmt_sessions_count(&client->sessions);
 }
 
+void mgmt_fe_client_drop_connection(struct mgmt_fe_client *client, bool server_end)
+{
+	struct msg_conn *conn = &client->client.conn;
+
+	if (!server_end)
+		msg_conn_disconnect(conn, true);
+	else if (conn->remote_conn)
+		msg_conn_disconnect(conn->remote_conn, false);
+}
+
 bool mgmt_fe_client_current_msg_short_circuit(struct mgmt_fe_client *client)
 {
 	return client->client.conn.is_short_circuit;
