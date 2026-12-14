@@ -2505,12 +2505,18 @@ def exec_delete_lines(vtysh, rundir, entries):
 
 def apply_reload(vtysh, args, newconf):
     """Make running the configuration newconf: its text in two passes of
-    deletes and adds, then its YANG section. A step that fails does not
-    stop the ones after it. True when every step succeeded. A failure of
-    vtysh that no step handles, or of a file of the run, raises
-    (VtyshException, OSError)."""
-    reload_ok = True
+    deletes and adds, then its YANG section. A text stage that fails does
+    not stop the text stages after it, but the YANG section is not sent
+    after it. True when every step succeeded. A failure of vtysh that no
+    step handles, or of a file of the run, raises (VtyshException,
+    OSError)."""
+    # the text stages that failed and were not recovered, in order
+    failed = []
     lines_to_configure = []
+
+    def stage_failed(stage):
+        if stage not in failed:
+            failed.append(stage)
 
     log.debug(f"New Frr Config\n{newconf.get_lines()}")
 
@@ -2652,14 +2658,14 @@ def apply_reload(vtysh, args, newconf):
                     )
                     for ctx_keys, line in batch_lines_to_del:
                         if not delete_line_with_vtysh(vtysh, ctx_keys, line):
-                            reload_ok = False
+                            stage_failed("the deletes")
 
             # Apply the remaining deletes as one ordered vtysh -f file,
             # retrying only the lines vtysh rejected per line (see
             # exec_delete_lines). This includes "router bgp ... vrf NAME",
             # which delete_move_lines() pushes to the end of lines_to_del.
             if not exec_delete_lines(vtysh, args.rundir, lines_to_del):
-                reload_ok = False
+                stage_failed("the deletes")
 
             # "no interface NAME" and "no vrf NAME" last, as their own
             # vtysh -f file. A refused one is one transaction and must
@@ -2674,7 +2680,7 @@ def apply_reload(vtysh, args, newconf):
                     )
                     for ctx_keys, line in entry_batch:
                         if not delete_line_with_vtysh(vtysh, ctx_keys, line):
-                            reload_ok = False
+                            stage_failed("the deletes of interfaces and VRFs")
             timing_print(
                 "pass %d apply deletes (vtysh -f): %.3fs (%d commands)"
                 % (x, time.monotonic() - t0, lines_to_del_count)
@@ -2710,15 +2716,32 @@ def apply_reload(vtysh, args, newconf):
                         vtysh.exec_file(filename)
                     except VtyshException as e:
                         log.warning(f"frr-reload.py failed due to\n{e}")
-                        reload_ok = False
+                        stage_failed("the adds of pass %d" % (x + 1))
             timing_print(
                 "pass %d apply adds (vtysh -f): %.3fs (%d commands)"
                 % (x, time.monotonic() - t0, len(add_entries))
             )
 
+    # A YANG section after a text stage that failed would make half of
+    # the file running: the reload fails here, the model-driven
+    # configuration stays as it was and the section is kept next to the
+    # file.
+    if failed:
+        log.error("The reload failed in %s", ", ".join(failed))
+        if yang_section_handled(args.daemon):
+            log.error(
+                "The YANG section of %s is not sent after a failed text stage, "
+                "the model-driven configuration stays as it was",
+                args.filename,
+            )
+            if newconf.yang_section:
+                save_rejected_yang_section(args.filename, newconf.yang_section)
+        return False
+
     # The YANG section replaces the configuration of all its modules
     # in one commit when vtysh loads it (vtysh_yang_section_load()), as
     # the file has it.
+    reload_ok = True
     running = load_running(vtysh, args)
     refused = yang_section_refused(newconf, args.daemon)
     if refused:

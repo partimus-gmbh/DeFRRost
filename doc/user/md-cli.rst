@@ -350,7 +350,8 @@ Each loader treats the section as it treats the text:
    ``YANG Section To Load``. With ``--daemon`` other than ``mgmtd`` the
    section is not handled. A section that is not one JSON object is not
    loaded: the text part is, the reload fails and keeps the section in
-   ``FILE.yang-rejected``.
+   ``FILE.yang-rejected``. After a text stage that failed, the section is
+   not sent and is kept there as well (:ref:`frr-reload`).
 
 ``vtysh -f``
    Merges. The section is merged into the model-driven configuration, a file
