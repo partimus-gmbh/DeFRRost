@@ -1138,11 +1138,19 @@ static void vty_mgmt_client_session_notified(struct mgmt_fe_client *client, uint
 	if (create) {
 		assert(session_id != 0);
 		vty->mgmt_session_id = session_id;
-	} else {
+	} else if (vty->status == VTY_CLOSE) {
+		/* the end vty_close_mgmt() asked for */
 		vty->mgmt_session_id = 0;
-		/* We may come here by way of vty_close() and short-circuits */
-		if (vty->status != VTY_CLOSE)
-			vty_close(vty);
+	} else {
+		/*
+		 * The session ended under the vty (its connection ended). The
+		 * vty closes now, under the session: its load and its exclusive
+		 * mode end while mgmt_owner still knows the session, before the
+		 * adapter's end of it (lib/mgmt_msg.c ends the client's end of
+		 * the connection first). vty_close_mgmt() clears the id, and
+		 * nothing of the vty comes after.
+		 */
+		vty_close(vty);
 	}
 }
 
