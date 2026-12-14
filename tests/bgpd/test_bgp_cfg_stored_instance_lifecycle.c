@@ -107,8 +107,9 @@ int __wrap_bgp_delete(struct bgp *bgp)
 
 /*
  * Every fact of an instance of a VRF that the walk asks about: a flag, an
- * L3VNI, or a name on its export list of afi (another instance imports it
- * by name).
+ * L3VNI, a name on its export list of afi (another instance imports it by
+ * name) or on its import list of afi (it imports another instance by
+ * name).
  */
 struct fact {
 	const char *what;
@@ -119,6 +120,7 @@ struct fact {
 	/* holds only while the default instance is the EVPN instance */
 	bool evpn;
 	bool exported_by_name;
+	bool imports_by_name;
 };
 
 static const struct fact facts[] = {
@@ -140,6 +142,8 @@ static const struct fact facts[] = {
 	  false, true },
 	{ "advertises IPv6 unicast in EVPN with a gateway", AFI_L2VPN, SAFI_EVPN,
 	  BGP_L2VPN_EVPN_ADV_IPV6_UNICAST_GW_IP, false, true },
+	{ "imports IPv4 from a VRF", AFI_IP, SAFI_UNICAST, 0, false, false, false, true },
+	{ "imports IPv6 from a VRF", AFI_IP6, SAFI_UNICAST, 0, false, false, false, true },
 };
 
 static void fact_set(struct bgp *bgp, const struct fact *fact)
@@ -149,6 +153,8 @@ static void fact_set(struct bgp *bgp, const struct fact *fact)
 		bgp->l3vni = 4711;
 	if (fact->exported_by_name)
 		listnode_add(bgp->vpn_policy[fact->afi].export_vrf, (void *)"IMPORTER");
+	if (fact->imports_by_name)
+		listnode_add(bgp->vpn_policy[fact->afi].import_vrf, (void *)"SOURCE");
 }
 
 /*
