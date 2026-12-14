@@ -1945,8 +1945,10 @@ POLICY = {
 def test_frr_reload_daemon_policy_held_by_mgmtd(tgen):
     """A daemon that takes the route-maps or the lists from mgmtd, as a
     backend or through its policy client, may not reload alone a file that
-    removes them, with or without a section; ospfd is one, a daemon that
-    does not run either. staticd takes the lists and no route-map."""
+    removes them, with or without a section. mgmtd tells which daemon takes
+    what, by what each subscribed: a daemon that does not run (ospfd, isisd,
+    pimd, bfdd, pbrd here) subscribed nothing and may take any module some
+    daemon takes. staticd takes the lists and no route-map."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     policy = copy(EXPECTED)
@@ -1966,10 +1968,10 @@ def test_frr_reload_daemon_policy_held_by_mgmtd(tgen):
             refused_for(r1, fname, ("staticd",), ("frr-filter",))
         fname = topotest.get_file(with_section(text, lists))
         files.append(fname)
-        refused_for(r1, fname, ("ospfd", "isisd", "pimd"), ("frr-route-map",))
-        for daemon in ("staticd", "bfdd", "pbrd"):
-            status, out, err = reload_daemon(r1, "test", fname, daemon)
-            assert "frr-route-map" not in err, (daemon, out, err)
+        not_running = ("ospfd", "isisd", "pimd", "bfdd", "pbrd")
+        refused_for(r1, fname, not_running, ("frr-route-map",))
+        status, out, err = reload_daemon(r1, "test", fname, "staticd")
+        assert "frr-route-map" not in err, ("staticd", out, err)
         assert datastore(r1, "running", "/frr-route-map:lib")
     finally:
         fname = topotest.get_file(with_section(text, EXPECTED))
