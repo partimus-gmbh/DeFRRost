@@ -9941,10 +9941,7 @@ void bgp_evpn_cleanup(struct bgp *bgp)
 
 	list_delete(&bgp->l2vnis);
 
-	/*
-	 * bgp_evpn_init() made it: a hiding bgp_delete() skips
-	 * bgp_evpn_vrf_delete(), and the revival runs bgp_evpn_init() again.
-	 */
+	/* bgp_evpn_init() made it */
 	bgp_evpn_nh_finish(bgp);
 
 	if (bgp->evpn_info) {
@@ -9954,11 +9951,7 @@ void bgp_evpn_cleanup(struct bgp *bgp)
 		XFREE(MTYPE_BGP_EVPN_INFO, bgp->evpn_info);
 	}
 
-	/*
-	 * The configured RD goes with its text: a hiding bgp_delete() keeps
-	 * the instance, whose writer and "show bgp vrfs" print the text
-	 * while the flag is set.
-	 */
+	/* The configured RD goes with its text */
 	UNSET_FLAG(bgp->vrf_flags, BGP_VRF_RD_CFGD);
 	if (bgp->vrf_prd_pretty)
 		XFREE(MTYPE_BGP_NAME, bgp->vrf_prd_pretty);
