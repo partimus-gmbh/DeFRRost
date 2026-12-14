@@ -1444,6 +1444,17 @@ Out of scope:
   the refused step. VRRP has no acknowledgement between the two nodes, so
   the new master does not wait for the old one. Promise 9 holds where the
   kernel takes the filter.
+- A request for the MAC's bridge entry that the kernel answers late or
+  refuses while a peer's route for the MAC exists. zebra's delivery of the
+  set and its EVPN code both write the one bridge entry of the MAC, and
+  neither learns of the other's write. An add of the local entry that
+  waits more than 10 s in zebra's dataplane (a stalled dataplane thread)
+  counts as lost and the peer's route is installed behind it. If the
+  kernel then applies both, the node can report the set as served and
+  advertise it without a bridge entry for the MAC, until its role changes
+  again. A local add the kernel keeps refusing takes the peer's entry out
+  and puts it back once per retry. One owner of the bridge entry for both
+  writers is planned and not built.
 - A change made while zebra is not running, or while the set's bridge
   domain does not resolve (for example its VNI mapping removed), is
   followed once zebra runs and the bridge domain resolves again, not
@@ -1567,8 +1578,9 @@ MAC: its local entry confirmed in, its drop filter confirmed out, and its
 device up and not protodown, also not for another program's reason. A node
 that leaves withdraws them at once. A node that loses its local entry
 withdraws them until the entry is back. A node refuses the peer's routes for
-the MAC while its local entry is in and its drop filter is not: installing
-them would replace the entry. So a node whose kernel refuses the local entry
+the MAC while its local entry is in and its drop filter is not, and while an
+add of its local entry has no answer yet: installing them would replace the
+entry. So a node whose kernel refuses the local entry
 keeps the peer's route, and a node attracts no traffic it would drop. While
 zebra has not read the kernel's filters yet, a set whose MAC needs a handle
 from that read advertises nothing.
