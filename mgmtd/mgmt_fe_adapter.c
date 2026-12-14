@@ -37,6 +37,11 @@ struct mgmt_fe_session_ctx {
 	uint64_t client_id;
 	uint64_t txn_id;
 	uint64_t cfg_txn_id;
+	/*
+	 * mgmtd's vty had mgmt_owner admit its op under cfg_txn_id: the
+	 * session's next COMMIT starts it (mgmt_fe_vty_op_step()).
+	 */
+	bool vty_op;
 	uint8_t notify_format;
 	uint32_t periodic_interval;
 	const char **notify_xpaths;
@@ -840,6 +845,22 @@ static void fe_session_handle_commit(struct mgmt_fe_session_ctx *session, void *
 		gettimeofday(&session->adapter->cmt_stats.last_start, NULL);
 	session->adapter->cmt_stats.commit_cnt++;
 
+	/* the op of mgmtd's vty, admitted already (mgmt_fe_vty_op_step()) */
+	if (session->vty_op) {
+		session->vty_op = false;
+		assert(mgmt_ds_owner()->op.txn == session->cfg_txn_id &&
+		       msg->source == MGMTD_DS_CANDIDATE && msg->target == MGMTD_DS_RUNNING);
+		mgmt_txn_send_commit_config_req(session->cfg_txn_id, msg->req_id, msg->source,
+						mgmt_ds_get_ctx_by_id(mm, msg->source),
+						msg->target, mgmt_ds_get_ctx_by_id(mm, msg->target),
+						mgmt_ds_owner()->op.engines,
+						msg->action == MGMT_MSG_COMMIT_VALIDATE,
+						msg->action == MGMT_MSG_COMMIT_ABORT,
+						false /* implicit */, msg->unlock,
+						!msg->no_history, NULL);
+		return;
+	}
+
 	/* Validate source and dest DS */
 	if (msg->source != MGMTD_DS_CANDIDATE || msg->target != MGMTD_DS_RUNNING) {
 		fe_session_send_error(session, msg->req_id, false, EINVAL,
@@ -889,6 +910,48 @@ static void fe_session_handle_commit(struct mgmt_fe_session_ctx *session, void *
 					msg->action == MGMT_MSG_COMMIT_VALIDATE,
 					msg->action == MGMT_MSG_COMMIT_ABORT, false /* implicit */,
 					msg->unlock, !msg->no_history, NULL);
+}
+
+/*
+ * mgmtd's vty works on a frontend session of its own, over the in-process
+ * connection. Some of its operations have an origin only the vty knows
+ * (mgmt_owner.h): a command committed at once, the MD-CLI's commit and
+ * validate. The vty asks mgmt_owner for them itself, before it changes
+ * anything, under the session's commit transaction made here. The op
+ * mgmt_owner admits is started by the session's next COMMIT, which the vty
+ * sends at once and short-circuit (fe_session_handle_commit()).
+ */
+void mgmt_fe_vty_op_step(uint64_t session_id, struct mgmt_owner_event *event,
+			 struct mgmt_owner_answer *answer, struct mgmt_owner_effects *effects)
+{
+	struct mgmt_fe_session_ctx *session = fe_session_lookup(session_id);
+
+	assert(session && !session->cfg_txn_id && !session->vty_op);
+	event->txn = mgmt_create_txn(session_id, MGMTD_TXN_TYPE_CONFIG);
+	mgmt_ds_owner_step(event, answer, effects);
+	if (answer->verdict == MGMT_OWNER_ADMIT && mgmt_ds_owner()->op.txn == event->txn) {
+		session->cfg_txn_id = event->txn;
+		session->vty_op = true;
+		return;
+	}
+	mgmt_destroy_txn(&event->txn);
+}
+
+bool mgmt_fe_vty_op_unsent(uint64_t session_id)
+{
+	struct mgmt_fe_session_ctx *session = fe_session_lookup(session_id);
+	struct mgmt_owner_event event = { .type = MGMT_OWNER_END, .result = MGMT_OWNER_FAILED };
+	struct mgmt_owner_effects effects;
+	struct mgmt_owner_answer answer;
+
+	if (!session || !session->vty_op)
+		return false;
+	session->vty_op = false;
+	/* it failed before its apply: its origin's put-back */
+	mgmt_ds_owner_step(&event, &answer, &effects);
+	mgmt_ds_owner_apply(&effects, NULL, false, NULL);
+	mgmt_destroy_txn(&session->cfg_txn_id);
+	return true;
 }
 
 /* ------------ */

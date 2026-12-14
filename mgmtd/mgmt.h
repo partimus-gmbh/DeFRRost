@@ -110,9 +110,10 @@ enum vty_mgmt_commit {
 	VTY_MGMT_COMMIT,
 	VTY_MGMT_VALIDATE,
 	/*
-	 * Apply the changes of one command: the locks are released with the
-	 * reply, a failure puts running back over the candidate, and the commit
-	 * is not recorded in the commit history.
+	 * Apply the changes of one command: its op, admitted with its edit
+	 * (vty_mgmt_send_config_data()), holds what it took until it ends, a
+	 * failure puts running back over the candidate, and the commit is not
+	 * recorded in the commit history.
 	 */
 	VTY_MGMT_COMMIT_ONE,
 	/*
@@ -134,8 +135,17 @@ extern void vty_mgmt_resume_response(struct vty *vty, int ret);
 
 
 extern int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base, bool implicit_commit);
+
+struct mgmt_owner_answer;
+/*
+ * A refused operation of the vty on the part of engine (mgmt_owner's
+ * answer): the text of the LOCK it replaced, naming the datastore whose
+ * part could not be taken.
+ */
+extern void vty_mgmt_refuse_op(struct vty *vty, enum cli_engine engine,
+			       const struct mgmt_owner_answer *answer);
 /* Take engine's locks on both datastores unless the vty holds them. A
- * VTY_MGMT_COMMIT_ONE or _LOAD releases them again with its reply.
+ * VTY_MGMT_COMMIT_LOAD releases them again with its reply.
  */
 extern int vty_mgmt_lock_for_change(struct vty *vty, enum cli_engine engine);
 extern void vty_mgmt_unlock_for_change(struct vty *vty, enum cli_engine engine);

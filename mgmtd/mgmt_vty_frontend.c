@@ -412,19 +412,85 @@ static void vty_mgmt_handle_lock_ds_reply(struct mgmt_fe_client *client, uintptr
 /* "Send" Config Data -- actually just edits inline */
 /* ------------------------------------------------ */
 
+void vty_mgmt_refuse_op(struct vty *vty, enum cli_engine engine,
+			const struct mgmt_owner_answer *answer)
+{
+	bool running;
+
+	/*
+	 * The texts of the LOCKs the operation replaced, the candidate's first:
+	 * the part of running is held by another, or by the first configurations.
+	 */
+	running = answer->holder == MGMT_OWNER_HOLDER_INIT ||
+		  (answer->holder == MGMT_OWNER_HOLDER_SESSION &&
+		   mgmt_ds_holder(MGMTD_DS_CANDIDATE, engine) != answer->holder_id);
+	vty_out(vty, "%% could not lock %s DS\n", running ? "running" : "candidate");
+}
+
+/* A command to stage for a later commit that mgmt_owner refused. */
+static void vty_mgmt_refuse_staged(struct vty *vty, const struct mgmt_owner_answer *answer)
+{
+	switch (answer->holder) {
+	case MGMT_OWNER_HOLDER_SESSION:
+	case MGMT_OWNER_HOLDER_LOAD:
+		vty_out(vty,
+			"%% The legacy candidate is locked by session %" PRIu64
+			", the command is not staged\n",
+			answer->holder_id);
+		return;
+	case MGMT_OWNER_HOLDER_OP:
+		vty_out(vty,
+			"%% The commit txn-id %" PRIu64
+			" holds the legacy candidate, the command is not staged\n",
+			answer->holder_id);
+		return;
+	case MGMT_OWNER_HOLDER_NONE:
+	case MGMT_OWNER_HOLDER_INIT:
+	case MGMT_OWNER_HOLDER_READ:
+		break;
+	}
+	if (answer->reason == MGMT_OWNER_NOT_HELD)
+		vty_out(vty,
+			"%% The legacy candidate is not locked by this session (configure terminal file-lock locks it), the command is not staged\n");
+	else
+		vty_mgmt_refuse_op(vty, CLI_ENGINE_LEGACY, answer);
+}
+
+/*
+ * The changes of a command of the legacy CLI into the shared candidate,
+ * asked of mgmt_owner before they are made. A command committed at once
+ * (implicit_commit) takes the legacy parts of candidate and running it
+ * does not hold, until its commit ends: they are its op's. A command staged
+ * for a later commit needs the legacy part of the candidate held, the lock
+ * of the configuration mode (configure terminal file-lock): the commit that
+ * takes the command along is its holder's.
+ */
 int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base, bool implicit_commit)
 {
+	const unsigned int legacy = CLI_ENGINE_BIT(CLI_ENGINE_LEGACY);
+	struct mgmt_owner_event event = {
+		.type = MGMT_OWNER_EDIT,
+		.session = vty->mgmt_session_id,
+		.origin = implicit_commit ? MGMT_OWNER_VTY_ONE : MGMT_OWNER_VTY_BATCH_EDIT,
+		.engines = legacy,
+	};
+	struct mgmt_owner_event done = {
+		.type = MGMT_OWNER_EDIT_DONE,
+		.session = vty->mgmt_session_id,
+	};
+	struct mgmt_owner_answer answer;
 	char err_buf[BUFSIZ];
 	bool error = false;
 
-	if (implicit_commit) {
-		assert(vty->mgmt_client_id && vty->mgmt_session_id);
-		if (vty_mgmt_lock_for_change(vty, CLI_ENGINE_LEGACY))
-			return CMD_WARNING_CONFIG_FAILED;
+	assert(vty->mgmt_client_id && vty->mgmt_session_id);
+	mgmt_ds_owner_step(&event, &answer, NULL);
+	if (answer.verdict != MGMT_OWNER_ADMIT) {
+		if (implicit_commit)
+			vty_mgmt_refuse_op(vty, CLI_ENGINE_LEGACY, &answer);
+		else
+			vty_mgmt_refuse_staged(vty, &answer);
+		return CMD_WARNING_CONFIG_FAILED;
 	}
-
-	if (!vty_mgmt_holds(vty, MGMTD_DS_CANDIDATE, CLI_ENGINE_LEGACY))
-		vty_out(vty, "%% WARNING: changing candidate datastore without lock.\n");
 
 	nb_candidate_edit_config_changes(vty->candidate_config, vty->cfg_changes,
 					 vty->num_cfg_changes, xpath_base, false, err_buf,
@@ -432,18 +498,22 @@ int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base, bool impl
 	if (error) {
 		/* none of the command's edits stayed in the candidate */
 		vty_out(vty, "%% Couldn't apply changes: %s", err_buf);
-error:
-		if (implicit_commit)
-			vty_mgmt_unlock_for_change(vty, CLI_ENGINE_LEGACY);
+		mgmt_ds_owner_step(&done, &answer, NULL);
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	if (!implicit_commit)
+	done.ok = true;
+	done.changed = legacy;
+	if (!implicit_commit) {
+		mgmt_ds_owner_step(&done, &answer, NULL);
 		return CMD_SUCCESS;
+	}
 
-	assert(vty->mgmt_client_id && vty->mgmt_session_id);
+	/* the command's op, started by its COMMIT */
+	mgmt_fe_vty_op_step(vty->mgmt_session_id, &done, &answer, NULL);
+	assert(answer.verdict == MGMT_OWNER_ADMIT);
 	if (vty_mgmt_send_commit_config(vty, CLI_ENGINE_LEGACY, VTY_MGMT_COMMIT_ONE) < 0)
-		goto error;
+		return CMD_WARNING_CONFIG_FAILED;
 
 	return CMD_SUCCESS;
 }
@@ -497,22 +567,30 @@ void vty_mgmt_unlock_for_change(struct vty *vty, enum cli_engine engine)
 int vty_mgmt_send_commit_config(struct vty *vty, enum cli_engine engine, enum vty_mgmt_commit kind)
 {
 	bool unlock = kind == VTY_MGMT_COMMIT_ONE || kind == VTY_MGMT_COMMIT_LOAD;
+	/*
+	 * The op of a command committed at once is admitted already
+	 * (mgmt_fe_vty_op_step()): its COMMIT starts it, at once. The others
+	 * are admitted when mgmtd gets their COMMIT.
+	 */
+	bool admitted = kind == VTY_MGMT_COMMIT_ONE;
 
-	if (mgmt_fe_client && vty->mgmt_session_id) {
-		vty->mgmt_req_id++;
-		if (mgmt_fe_send_commit_req(mgmt_fe_client, vty->mgmt_session_id, vty->mgmt_req_id,
-					    MGMTD_DS_CANDIDATE, MGMTD_DS_RUNNING, engine,
-					    kind == VTY_MGMT_VALIDATE, false, unlock,
-					    kind == VTY_MGMT_COMMIT_ONE)) {
-			zlog_err("Failed sending COMMIT-REQ req-id %" PRIu64, vty->mgmt_req_id);
-			vty_out(vty, "Failed to send COMMIT-REQ to MGMTD!\n");
-			return -1;
-		}
+	if (!mgmt_fe_client || !vty->mgmt_session_id)
+		return 0;
 
-		vty->mgmt_req_pending_cmd = "MESSAGE_COMMCFG_REQ";
-		vty->mgmt_num_pending_setcfg = 0;
+	vty->mgmt_req_id++;
+	if (mgmt_fe_send_commit_req(mgmt_fe_client, vty->mgmt_session_id, vty->mgmt_req_id,
+				    MGMTD_DS_CANDIDATE, MGMTD_DS_RUNNING, engine,
+				    kind == VTY_MGMT_VALIDATE, false, unlock,
+				    kind == VTY_MGMT_COMMIT_ONE, admitted)) {
+		zlog_err("Failed sending COMMIT-REQ req-id %" PRIu64, vty->mgmt_req_id);
+		vty_out(vty, "Failed to send COMMIT-REQ to MGMTD!\n");
+		/* the admitted op ends failed: what it staged goes */
+		mgmt_fe_vty_op_unsent(vty->mgmt_session_id);
+		return -1;
 	}
 
+	vty->mgmt_req_pending_cmd = "MESSAGE_COMMCFG_REQ";
+	vty->mgmt_num_pending_setcfg = 0;
 	return 0;
 }
 
