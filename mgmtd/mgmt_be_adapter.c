@@ -672,7 +672,9 @@ static void be_adapter_process_msg(uint8_t version, uint8_t *data, size_t msg_le
 		be_adapter_handle_subscribe((struct mgmt_msg_subscribe *)msg, msg_len, adapter);
 		return;
 	case MGMT_MSG_CODE_TXN_REPLY:
-		assert(0);
+		/* mgmtd never asks for one */
+		_log_err("backend client '%s' sent a TXN_REPLY, disconnecting", adapter->name);
+		msg_conn_disconnect(adapter->conn, false);
 		return;
 	case MGMT_MSG_CODE_CFG_REPLY:
 		mgmt_txn_handle_cfg_reply(msg->refer_id, adapter);
