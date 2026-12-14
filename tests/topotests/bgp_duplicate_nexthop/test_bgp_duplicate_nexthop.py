@@ -42,7 +42,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.common_check import ip_check_path_selection, iproute2_check_path_selection
 from lib.common_config import step
-from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import edit_ok
 
@@ -114,18 +114,10 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for rname, router in router_list.items():
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_ISIS, os.path.join(CWD, "{}/isisd.conf".format(rname))
-        )
+        daemons = ["zebra", "isisd"]
         if rname in ("r1", "r3", "r5", "r6"):
-            router.load_config(
-                TopoRouter.RD_BGP,
-                os.path.join(CWD, "{}/bgpd.conf".format(rname)),
-                "--model",
-            )
+            daemons.append(("bgpd", "--model"))
+        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)), daemons)
 
     # Initialize all routers.
     tgen.start_router()
