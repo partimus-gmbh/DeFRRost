@@ -183,6 +183,9 @@ void txn_cfg_cleanup(struct txn_req *txn_req)
 
 	_dbg("Deleting COMMITCFG req-id: %" PRIu64 " txn-id: %" PRIu64, txn_req->req_id, txn_id);
 
+	/* an edit that no reply took: mgmtd ends the commit (mgmt_txn_destroy()) */
+	if (ccreq->edit)
+		nb_config_free(ccreq->edit->nb_backup);
 	XFREE(MTYPE_MGMTD_TXN_REQ, ccreq->edit);
 	darr_free(ccreq->info_msgs);
 
