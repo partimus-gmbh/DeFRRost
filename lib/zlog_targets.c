@@ -530,9 +530,6 @@ static void zlog_syslog_sigsafe(struct zlog_target *zt, const char *text,
 
 			sa.sun_family = AF_UNIX;
 			strlcpy(sa.sun_path, _PATH_LOG, sizeof(sa.sun_path));
-#ifdef HAVE_STRUCT_SOCKADDR_UN_SUN_LEN
-			salen = sa.sun_len = SUN_LEN(&sa);
-#endif
 			if (connect(syslog_fd, (struct sockaddr *)&sa, salen)) {
 				close(syslog_fd);
 				syslog_fd = -1;

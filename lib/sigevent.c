@@ -12,12 +12,10 @@
 #include <lib_errors.h>
 
 #ifdef HAVE_UCONTEXT_H
-#ifdef GNU_LINUX
 /* get REG_EIP from ucontext.h */
 #ifndef __USE_GNU
 #define __USE_GNU
 #endif /* __USE_GNU */
-#endif /* GNU_LINUX */
 #include <ucontext.h>
 #endif /* HAVE_UCONTEXT_H */
 
@@ -173,7 +171,6 @@ static int signal_set(int signo)
 static void *program_counter(void *context)
 {
 #ifdef HAVE_UCONTEXT_H
-#ifdef GNU_LINUX
 /* these are from GNU libc, rather than Linux, strictly speaking */
 #if defined(REG_EIP)
 #  define REG_INDEX REG_EIP
@@ -182,7 +179,6 @@ static void *program_counter(void *context)
 #elif defined(__powerpc__)
 #  define REG_INDEX 32
 #endif
-#endif		       /* GNU_LINUX */
 
 #ifdef REG_INDEX
 #ifdef HAVE_UCONTEXT_T_UC_MCONTEXT_GREGS

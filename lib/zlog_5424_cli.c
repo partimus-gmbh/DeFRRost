@@ -420,13 +420,7 @@ DEFPY(log_5424_destination_journald,
 			ZLOG_FMT_JOURNALD, SPECIAL_JOURNALD);
 }
 
-#if defined(__FreeBSD_version) && (__FreeBSD_version >= 1200061)
-#define ZLOG_FMT_DEV_LOG	ZLOG_FMT_5424
-#elif defined(__NetBSD_Version__) && (__NetBSD_Version__ >= 500000000)
-#define ZLOG_FMT_DEV_LOG	ZLOG_FMT_5424
-#else
-#define ZLOG_FMT_DEV_LOG	ZLOG_FMT_LOCAL
-#endif
+#define ZLOG_FMT_DEV_LOG ZLOG_FMT_LOCAL
 
 DEFPY(log_5424_destination_syslog,
       log_5424_destination_syslog_cmd,

@@ -2066,11 +2066,7 @@ static void vty_serv_un(const char *path)
 	memset(&serv, 0, sizeof(serv));
 	serv.sun_family = AF_UNIX;
 	strlcpy(serv.sun_path, path, sizeof(serv.sun_path));
-#ifdef HAVE_STRUCT_SOCKADDR_UN_SUN_LEN
-	len = serv.sun_len = SUN_LEN(&serv);
-#else
 	len = sizeof(serv.sun_family) + strlen(serv.sun_path);
-#endif /* HAVE_STRUCT_SOCKADDR_UN_SUN_LEN */
 
 	set_cloexec(sock);
 

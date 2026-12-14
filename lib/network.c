@@ -225,9 +225,6 @@ bool network_address_parse(const char *address_string, struct network_address *a
 			snprintfrr(address->error, sizeof(address->error), "unix path is too long");
 			return false;
 		}
-#ifdef HAVE_STRUCT_SOCKADDR_UN_SUN_LEN
-		sunp->sun_len = SUN_LEN(sunp);
-#endif /* HAVE_STRUCT_SOCKADDR_UN_SUN_LEN */
 		address->address_size = sizeof(struct sockaddr_un);
 	} else if (strcmp(type, "ipv4") == 0 || strcmp(type, "ipv4c") == 0) {
 		struct sockaddr_in *sin = (struct sockaddr_in *)&address->address;
@@ -235,9 +232,6 @@ bool network_address_parse(const char *address_string, struct network_address *a
 		address->listen = (strcmp(type, "ipv4c") != 0);
 
 		sin->sin_family = AF_INET;
-#ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
-		sin->sin_len = sizeof(*sin);
-#endif /* HAVE_STRUCT_SOCKADDR_IN_SIN_LEN */
 		sin->sin_port = htons(default_port);
 
 		address->address_size = sizeof(struct sockaddr_in);
@@ -269,9 +263,6 @@ bool network_address_parse(const char *address_string, struct network_address *a
 		address->listen = (strcmp(type, "ipv6c") != 0);
 
 		sin6->sin6_family = AF_INET6;
-#ifdef SIN6_LEN
-		sin6->sin6_len = sizeof(*sin6);
-#endif /* SIN6_LEN */
 		sin6->sin6_port = htons(default_port);
 
 		address->address_size = sizeof(struct sockaddr_in6);
