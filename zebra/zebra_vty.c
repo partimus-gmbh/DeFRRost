@@ -3783,10 +3783,8 @@ static int config_write_protocol(struct vty *vty)
 	frrscript_names_config_write(vty);
 #endif
 
-#ifdef HAVE_NETLINK
 	/* Include netlink info */
 	netlink_config_write_helper(vty);
-#endif /* HAVE_NETLINK */
 
 	return 1;
 }
@@ -3841,11 +3839,7 @@ DEFUN (show_zebra,
 	ttable_add_row(table, "Nexthop weight is 16 bits|%s",
 		       zrouter.zav.nexthop_weight_is_16bit ? "Yes" : "No");
 
-#ifdef GNU_LINUX
 	ttable_add_row(table, "VRF|l3mdev Available");
-#else
-	ttable_add_row(table, "VRF|Not Available");
-#endif
 
 	ttable_add_row(table, "v6 with v4 nexthop|%s",
 		       zrouter.zav.v6_with_v4_nexthop ? "Used" : "Unavailable");
@@ -4155,7 +4149,6 @@ DEFUN_HIDDEN (show_frr,
 	return CMD_SUCCESS;
 }
 
-#ifdef HAVE_NETLINK
 DEFUN_HIDDEN(zebra_kernel_netlink_batch_tx_buf,
 	     zebra_kernel_netlink_batch_tx_buf_cmd,
 	     "zebra kernel netlink batch-tx-buf (1-1048576) (1-1048576)",
@@ -4215,8 +4208,6 @@ DEFPY (no_zebra_protodown_bit,
 	if_netlink_unset_frr_protodown_r_bit();
 	return CMD_SUCCESS;
 }
-
-#endif /* HAVE_NETLINK */
 
 #ifdef HAVE_SCRIPTING
 
@@ -4354,12 +4345,10 @@ void zebra_vty_init(void)
 	install_element(VIEW_NODE, &zebra_test_evpn_replay_reads_fail_cmd);
 #endif
 
-#ifdef HAVE_NETLINK
 	install_element(CONFIG_NODE, &zebra_kernel_netlink_batch_tx_buf_cmd);
 	install_element(CONFIG_NODE, &no_zebra_kernel_netlink_batch_tx_buf_cmd);
 	install_element(CONFIG_NODE, &zebra_protodown_bit_cmd);
 	install_element(CONFIG_NODE, &no_zebra_protodown_bit_cmd);
-#endif /* HAVE_NETLINK */
 
 #ifdef HAVE_SCRIPTING
 	install_element(CONFIG_NODE, &zebra_on_rib_process_script_cmd);

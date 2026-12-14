@@ -38,11 +38,9 @@ uint32_t zebra_dplane_get_work_limit(void);
 
 /* Key netlink info from zebra ns */
 struct zebra_dplane_info {
-#if defined(HAVE_NETLINK)
 	int sock;
 	uint32_t seq; /* reserved for a context, 0: none (netlink_seq_reserve()) */
 	bool is_cmd;
-#endif
 };
 
 /* Utility to fill in zns info from main zns struct */
@@ -50,7 +48,6 @@ static inline void
 zebra_dplane_info_from_zns(struct zebra_dplane_info *zns_info,
 			   const struct zebra_ns *zns, bool is_cmd)
 {
-#if defined(HAVE_NETLINK)
 	zns_info->is_cmd = is_cmd;
 	if (is_cmd)
 		zns_info->sock = zns->netlink_cmd.sock;
@@ -58,7 +55,6 @@ zebra_dplane_info_from_zns(struct zebra_dplane_info *zns_info,
 		zns_info->sock = zns->netlink_dplane_in.sock;
 	/* no number reserved, a request takes its own (netlink_read_next()) */
 	zns_info->seq = 0;
-#endif /* NETLINK */
 }
 
 /*

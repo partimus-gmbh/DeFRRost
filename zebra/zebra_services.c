@@ -2017,7 +2017,6 @@ static void zsvc_warn(const struct zsvc_vpls *vpls, const char *set_name, struct
 		  zsvc_adv_state_names[state], why[0] ? why : "-");
 }
 
-#ifdef GNU_LINUX
 extern struct zebra_privs_t zserv_privs;
 
 /* Set a per-device sysctl (net.<af>.conf.<ifname>.<knob>) if it differs. */
@@ -2047,7 +2046,6 @@ static void zsvc_sysctl_set(const char *af, const char *ifname, const char *knob
 		fclose(f);
 	}
 }
-#endif
 
 /*
  * Learning from unsolicited ARP replies and NAs on the bound SVI: 2 is
@@ -2055,7 +2053,6 @@ static void zsvc_sysctl_set(const char *af, const char *ifname, const char *knob
  */
 static void zsvc_apply_learning(const struct zsvc_vpls *vpls)
 {
-#ifdef GNU_LINUX
 	struct interface *svi = zsvc_vpls_svi(vpls);
 	int value;
 
@@ -2064,7 +2061,6 @@ static void zsvc_apply_learning(const struct zsvc_vpls *vpls)
 	value = vpls->learning == ZSVC_ENABLE ? 2 : 0;
 	zsvc_sysctl_set("ipv4", svi->name, "arp_accept", value);
 	zsvc_sysctl_set("ipv6", svi->name, "accept_untracked_na", value);
-#endif
 }
 
 /* The bridge domain in a domain that VNI vni is, NULL unless exactly one. */
