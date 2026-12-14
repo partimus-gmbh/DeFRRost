@@ -153,7 +153,7 @@ struct vty {
 	/* a load of configuration began on this vty and has not ended (lib/command.h) */
 	bool config_load;
 	bool pending_commit;
-	/* a commit of pending commands failed and no command has said so yet */
+	/* a commit of pending commands failed, the end of the batch mode has not said so yet */
 	bool pending_commit_failed;
 	/*
 	 * vtysh: the line in buf waits for the first configuration from mgmtd
