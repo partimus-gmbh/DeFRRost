@@ -14,6 +14,11 @@ of l3vpn default goes: in one commit, and in two. vrf2 stays. Nothing
 imports through the VPN tables of the default instance any more, so it
 must end whole: bgpd runs vrf2 alone (bgpInstanceCount 1) and its log
 never says that it keeps the default instance hidden.
+
+Then vrf2 goes from that import to an import from the VPN, in one commit,
+its route-map kept, while the default instance exports its loopback with
+route target 65001:100: vrf2 imports by route target alone (route-leak
+shows no instance it imports from and 65001:100) and has the route.
 """
 import functools
 import os
@@ -40,6 +45,8 @@ L3VPN = SERVICES + "/l3vpn[name='{}']"
 VRF2_LEAKING = (
     L3VPN.format("vrf2") + "/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking"
 )
+VPN_RT = {"as2": [{"global-admin": AS_NUM, "local-admin": 100}]}
+LOOPBACK = "10.200.200.200/32"
 
 
 def build_topo(tgen):
@@ -205,6 +212,74 @@ def test_default_ends_after_the_import():
     before = _hidden_logged(tgen)
     edits_ok(r1, [("delete", L3VPN.format("default"), None)])
     _default_gone(tgen, r1, "two commits", before)
+
+
+def _imports_by_route_target(router):
+    "vrf2 imports 65001:100 from the VPN and from no instance by name."
+    out = router.vtysh_cmd(
+        "show bgp vrf vrf2 ipv4 unicast route-leak json", isjson=True
+    )
+    if out.get("importFromVrfs") != "none":
+        return "vrf2 imports from the instances {}".format(out.get("importFromVrfs"))
+    if out.get("importRts") != "65001:100":
+        return "vrf2 imports the route targets {}".format(out.get("importRts"))
+    return None
+
+
+def _has_loopback(router):
+    "vrf2's BGP table has the default instance's loopback."
+    out = router.vtysh_cmd(
+        "show bgp vrf vrf2 ipv4 unicast {} json".format(LOOPBACK), isjson=True
+    )
+    if not out.get("paths"):
+        return "vrf2 has no path to {}".format(LOOPBACK)
+    return None
+
+
+def _switch_edit():
+    """The default instance exports to the VPN with 65001:100, vrf2 imports
+    65001:100 from it with its route-map, in one merge."""
+
+    def leaking(name, vpn):
+        return {
+            "name": name,
+            "frr-bgp:bgp": {"address-family": {"ipv4-unicast": {"vpn-leaking": vpn}}},
+        }
+
+    export = {
+        "export-to-vpn": True,
+        "export-route-target": VPN_RT,
+        "export-label": "auto",
+    }
+    imports = {
+        "import-from-vpn": True,
+        "import-route-target": VPN_RT,
+        "import-route-map": "rm-import",
+    }
+    data = {
+        "frr-services:services": {
+            "l3vpn": [leaking("default", export), leaking("vrf2", imports)]
+        }
+    }
+    return ("merge", SERVICES, data)
+
+
+def test_import_from_vpn_after_the_import():
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+
+    step("The default instance and vrf2, which imports from it with a route-map")
+    edits_ok(r1, [_start_edit()])
+    _both_run(r1)
+
+    step("vrf2 imports from the VPN instead, the default exports to it, one commit")
+    edits_ok(r1, [("delete", VRF2_LEAKING, None), _switch_edit()])
+    res = _expect(_imports_by_route_target, r1)
+    assert res is None, "after the switch to the VPN: {}".format(res)
+    res = _expect(_has_loopback, r1)
+    assert res is None, "after the switch to the VPN: {}".format(res)
 
 
 if __name__ == "__main__":
