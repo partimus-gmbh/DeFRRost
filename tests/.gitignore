@@ -63,6 +63,7 @@ frr_northbound*
 /isisd/test_fuzz_isis_tlv
 /isisd/test_fuzz_isis_tlv_tests.h
 /isisd/test_isis_crypto_auth
+/pathd/test_srte_policy_name
 /isisd/test_isis_lspdb
 /isisd/test_isis_remove_excess_adjs
 /isisd/test_isis_spf
