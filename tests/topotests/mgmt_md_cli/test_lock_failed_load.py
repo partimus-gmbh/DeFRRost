@@ -14,7 +14,10 @@ blackhole of 192.0.2.0/24), the load has failed:
   (FILE.yang-rejected), as for a section mgmtd refuses, and fails;
 - mgmtd refuses a section sent in that session all the same;
 - mgmtd refuses a section outside a file load (from the enable mode):
-  a section belongs to the load of a file.
+  a section belongs to the load of a file;
+- a file copied to running whose text a daemon commits in batches of its
+  own (isisd) is not loaded when one of those batches fails, whatever
+  command commits it: vtysh sends no section.
 """
 
 import base64
@@ -34,7 +37,7 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from lock_lib import BASE, contents, names, names_in, reset, services_data
 
-pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
+pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd, pytest.mark.isisd]
 
 DIVIDER = "yang-config json"
 FILE = "/tmp/lock-failed.conf"
@@ -49,7 +52,7 @@ def tgen(request):
     tgen = Topogen({"s1": ("r1",)}, request.module.__name__)
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(
-        os.path.join(CWD, "r1/frr.conf"), daemons=["zebra", "staticd"]
+        os.path.join(CWD, "r1/frr.conf"), daemons=["zebra", "staticd", "isisd"]
     )
     tgen.start_router()
     yield tgen
@@ -144,6 +147,52 @@ def test_section_outside_a_file_load(tgen):
         assert rejections(res[0] + res[1]), res[0] + res[1]
         assert "T49" not in names_in(res[3]), res[3]
     finally:
+        reset(r1)
+
+
+def isis_full_batch():
+    """isisd's text of a file whose batch fails at its commit: the second
+    area address has another system ID (isisd refuses it at validation),
+    and the batch is full (lib/northbound_cli.h, NB_CMD_BATCH_SIZE 5000) at
+    its last line, whose command commits it."""
+    return (
+        [
+            "router isis T74",
+            " net 49.0001.1111.1111.1111.00",
+            " net 49.0002.2222.2222.2222.00",
+        ]
+        + [" is-type level-1"] * 4997
+        + ["exit"]
+    )
+
+
+def test_copy_skips_section_after_failed_daemon_batch(tgen):
+    """copy FILE running-config of a file whose isisd text fails in a full
+    batch and whose section adds T74: the copy fails, T74 is in neither
+    datastore, the section is kept in FILE.yang-rejected, isisd has no
+    instance T74."""
+    r1 = tgen.gears["r1"]
+    section = json.dumps(services_data("T74"), indent=2) + "\n"
+    text = "\n".join(isis_full_batch())
+    write_daemon_file(r1, FILE, "%s\n%s\n%s" % (text, DIVIDER, section))
+    r1.cmd("rm -f " + REJECTED)
+    try:
+        status, out, err = r1.net.cmd_status(
+            "timeout 300 vtysh -c 'copy %s running-config'" % FILE, warn=False
+        )
+        out += err
+        assert "System ID must not change" in out, out[-4000:]
+        loaded = names(r1)
+        assert loaded == [], (
+            "the section of a file whose daemon batch failed was loaded: running %s\n%s"
+            % (loaded, out[-4000:])
+        )
+        assert names(r1, "candidate") == []
+        assert "T74" not in r1.vtysh_cmd("show running-config", daemon="isisd")
+        kept = r1.cmd("cat " + REJECTED)
+        assert kept == DIVIDER + "\n" + section, "the section is not kept:\n" + kept
+    finally:
+        r1.cmd("rm -f %s %s" % (FILE, REJECTED))
         reset(r1)
 
 
