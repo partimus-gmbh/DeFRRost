@@ -380,8 +380,8 @@ def test_md_commit_next_to_legacy_file_load(tgen):
 
 def test_global_edit_during_commit(tgen):
     """A global MD-CLI session edits while another global session's commit
-    waits for zebra: the edit is refused at once or stays in the candidate
-    after the commit, the commit never takes it back out."""
+    waits for zebra: the edit is refused at once, as the commit holds the
+    candidate, and is in neither datastore after the commit."""
     r1 = tgen.gears["r1"]
     out = "/tmp/md-commit.out"
     start = "rm -f {0}; setsid sh -c '{1} > {0} 2>&1; echo rc=$? >> {0}' < /dev/null > /dev/null 2>&1 &".format(
@@ -407,10 +407,10 @@ def test_global_edit_during_commit(tgen):
     assert "rc=0" in r1.cmd("cat " + out), r1.cmd("cat " + out)
     assert "T50" in [e["name"] for e in services(r1).get("l3vpn", [])]
     candidate = [e["name"] for e in services(r1, "candidate").get("l3vpn", [])]
-    refused = "%" in res[4]
-    assert refused or "T51" in candidate, (
-        "the edit was accepted and the commit dropped it:\n" + res[4]
+    assert "holds the candidate" in res[4], (
+        "the edit during the commit was not refused at once:\n" + res[4]
     )
+    assert "T51" not in candidate, candidate
     assert "T51" not in [e["name"] for e in services(r1).get("l3vpn", [])]
 
     md_ok(
