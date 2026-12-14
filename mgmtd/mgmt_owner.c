@@ -431,12 +431,14 @@ static void step_edit_done(struct mgmt_owner *o, const struct mgmt_owner_event *
 
 	/*
 	 * A failed edit, and one that changed more than it was admitted for,
-	 * is undone from the backup taken right before it.
+	 * is undone from the backup taken right before it: the engines it
+	 * changed. A failed edit that undid itself changed none, its caller
+	 * needs no backup.
 	 */
 	if (!ev->ok || (ev->changed & ~edit.engines)) {
 		if (ev->ok)
 			refuse(ans, MGMT_OWNER_OUT_OF_MASK);
-		fx->restore_backup = (ev->changed | edit.engines) & MGMT_OWNER_ENGINES_ALL;
+		fx->restore_backup = ev->changed & MGMT_OWNER_ENGINES_ALL;
 		release_cells(o, edit.session, edit.take, fx);
 		if (edit.origin == MGMT_OWNER_LOAD_SECTION)
 			fail_load(o, fx);

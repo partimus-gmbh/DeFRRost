@@ -258,6 +258,7 @@ enum check {
 	CHK_RELEASE,   /* an end releases exactly its own */
 	CHK_BUSY,      /* busy names a holder there, a refusal a reason */
 	CHK_REFUSAL,   /* a refusal changes nothing but its put-back */
+	CHK_BACKUP,    /* an edit's end puts back from its backup what it changed */
 	CHK_LOAD,      /* nothing of another session during a load */
 	CHK_PROGRESS,  /* every state cleans up, nobody waits on itself */
 	CHK_COUNT,
@@ -272,6 +273,7 @@ static const char *const check_names[CHK_COUNT] = {
 	[CHK_RELEASE] = "an end releases exactly its own",
 	[CHK_BUSY] = "busy names a present holder",
 	[CHK_REFUSAL] = "a refusal changes nothing",
+	[CHK_BACKUP] = "a failed edit puts back what it changed",
 	[CHK_LOAD] = "nothing of another session during a load",
 	[CHK_PROGRESS] = "progress after cleanup",
 };
@@ -1158,6 +1160,36 @@ static void check_refusal(const struct wstate *pre, const struct mgmt_owner_even
 		     event_names[ev->type]);
 }
 
+/*
+ * Only the end of an edit and the end of an op put a backup back. The end
+ * of an edit puts back exactly the engines it changed when it failed or
+ * changed more than it was admitted for: a caller whose failed edit undid
+ * itself (it reports no engine changed) keeps no backup. An edit whose
+ * commit cannot start puts back what its origin's policy says of the
+ * engines it was to commit. The end of an op is checked by its row
+ * (check_end()).
+ */
+static void check_backup(const struct wstate *pre, const struct mgmt_owner_event *ev,
+			 const struct mgmt_owner_effects *fx, struct report *rep)
+{
+	const struct mgmt_owner_edit *edit = &pre->o.edit;
+	const struct spec *sp = &specs[edit->origin];
+	unsigned int want = 0;
+
+	if (ev->type == MGMT_OWNER_END)
+		return;
+	if (ev->type == MGMT_OWNER_EDIT_DONE && edit->session && edit->session == ev->session) {
+		if (!ev->ok || (ev->changed & ~edit->engines))
+			want = ev->changed & ENG_ALL;
+		else if (sp->kind == K_APPLY && !ev->txn && sp->fail == FP_BACKUP)
+			want = edit->engines == ENG_ALL ? ev->changed & ENG_ALL : edit->engines;
+	}
+	if (fx->restore_backup != want)
+		fail(rep, CHK_BACKUP, "%s puts back %s from the backup, the edit changed %s",
+		     event_names[ev->type], engines_names[fx->restore_backup & ENG_ALL],
+		     engines_names[want]);
+}
+
 /* From a load's begin to its end or failure nothing of another session */
 static void check_load(const struct wstate *pre, const struct mgmt_owner_event *ev,
 		       const struct mgmt_owner_answer *ans, const struct mgmt_owner_effects *fx,
@@ -1234,6 +1266,7 @@ static void walk_step(const struct wstate *pre, const struct wev *w, struct wsta
 	check_release(pre, &ev, ans, fx, post, rep);
 	check_busy(pre, &ev, ans, rep);
 	check_refusal(pre, &ev, ans, fx, post, rep);
+	check_backup(pre, &ev, fx, rep);
 	check_load(pre, &ev, ans, fx, rep);
 	check_self(pre, &ev, ans, rep);
 }
@@ -2477,6 +2510,37 @@ static bool seq_edit_out_of_mask(struct seq *q)
 	ADMIT(q, e_edit(MGMT_OWNER_NATIVE_EDIT, ENG_L, false), S1);
 	ADMIT(q, e_done(ENG_L, false, false), S1);
 	EXPECT(q, q->fx.restore_backup == ENG_L && q->ws.dirty == ENG_M);
+	/* one that undid itself puts nothing back: its caller keeps no backup */
+	ADMIT(q, e_edit(MGMT_OWNER_VTY_ONE, ENG_L, false), S1);
+	ADMIT(q, e_done(0, false, false), S1);
+	EXPECT(q, !q->fx.restore_backup && !q->fx.restore_running && !q->ws.o.op.txn);
+	EXPECT(q, !cells_naming(&q->ws.o, ids[S1]) && q->ws.dirty == ENG_M);
+	ADMIT(q, e_edit(MGMT_OWNER_MDCLI_EDIT, ENG_M, false), S2);
+	ADMIT(q, e_done(0, false, false), S2);
+	EXPECT(q, !q->fx.restore_backup && q->ws.dirty == ENG_M);
+	return !q->bad;
+}
+
+/*
+ * An implicit command whose commit request cannot be sent: its op ends
+ * failed before its apply, running goes back over the legacy candidate and
+ * the cells the command took are free.
+ */
+static bool seq_implicit_not_sent(struct seq *q)
+{
+	ready(q);
+	stage(q, S2, MGMT_OWNER_MDCLI_EDIT, ENG_M);
+	ADMIT(q, e_edit(MGMT_OWNER_VTY_ONE, ENG_L, false), S1);
+	EXPECT(q, q->fx.taken ==
+			  (CBIT(MGMT_OWNER_CELL(CAND, LEG)) | CBIT(MGMT_OWNER_CELL(RUN, LEG))));
+	ADMIT(q, e_done(ENG_L, true, true), S1);
+	EXPECT(q, q->ws.o.op.txn == TXN && q->ws.o.op.engines == ENG_L);
+	ADMIT(q, e_end(MGMT_OWNER_FAILED), NOS);
+	EXPECT(q, q->fx.restore_running == ENG_L && !q->fx.restore_backup && !q->fx.accept);
+	EXPECT(q, q->fx.tell == MGMT_OWNER_TELL_REPLY && q->fx.tell_session == ids[S1]);
+	EXPECT(q, !cells_naming(&q->ws.o, ids[S1]) && !q->ws.o.op.txn);
+	/* the model-driven change staged by another session stays */
+	EXPECT(q, q->ws.dirty == ENG_M);
 	return !q->bad;
 }
 
@@ -2603,6 +2667,7 @@ static const struct {
 	{ "a classic batch without the candidate lock", seq_batch_without_lock },
 	{ "an edit that changed another engine", seq_edit_out_of_mask },
 	{ "a commit that cannot start", seq_commit_cannot_start },
+	{ "an implicit command whose commit is not sent", seq_implicit_not_sent },
 	{ "nothing before mgmtd's files are read", seq_read_guard },
 	{ "a second lock and an unlock of a free cell", seq_lock_twice },
 	{ "a failed load gives way to another load", seq_failed_load_gives_way },

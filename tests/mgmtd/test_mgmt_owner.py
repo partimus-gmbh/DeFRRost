@@ -24,6 +24,7 @@ CHECKS = [
     "an end releases exactly its own",
     "busy names a present holder",
     "a refusal changes nothing",
+    "a failed edit puts back what it changed",
     "nothing of another session during a load",
     "progress after cleanup",
 ]
@@ -50,6 +51,7 @@ SEQUENCES = [
     "a classic batch without the candidate lock",
     "an edit that changed another engine",
     "a commit that cannot start",
+    "an implicit command whose commit is not sent",
     "nothing before mgmtd's files are read",
     "a second lock and an unlock of a free cell",
     "a failed load gives way to another load",

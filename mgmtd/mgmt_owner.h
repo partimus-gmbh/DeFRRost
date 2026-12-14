@@ -163,7 +163,12 @@ struct mgmt_owner_event {
 	enum mgmt_owner_engine engine; /* LOCK, UNLOCK, a native COMMIT */
 	unsigned int engines;	       /* EDIT: the engines it may change */
 	unsigned int dirty;	       /* EDIT: the engines whose candidate differs from running */
-	unsigned int changed; /* EDIT_DONE: the engines whose candidate the edit changed */
+	/*
+	 * EDIT_DONE: the engines whose candidate the edit changed, compared
+	 * with the backup taken right before it. A failed edit that undid
+	 * itself changed none.
+	 */
+	unsigned int changed;
 	enum mgmt_owner_result result; /* END */
 	bool destructive;	       /* EDIT: it replaces what the candidate holds */
 	bool ok;		       /* EDIT_DONE: the edit succeeded */
