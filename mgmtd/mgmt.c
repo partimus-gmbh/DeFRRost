@@ -95,6 +95,13 @@ void mgmt_init(void)
 void mgmt_terminate(void)
 {
 	mgmt_startup_terminate();
+	/*
+	 * The vtys close first, while the datastores, the frontend adapter of
+	 * their client and the transactions are there: a closing session puts
+	 * back and unlocks what it holds. A load it ends no longer completes
+	 * the startup configuration, which ended above.
+	 */
+	vty_terminate();
 	mgmt_be_client_destroy(mgmt_be_client);
 	mgmt_txn_destroy();
 	mgmt_fe_adapter_destroy();
