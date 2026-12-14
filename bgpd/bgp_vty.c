@@ -2132,8 +2132,7 @@ static void print_bgp_vrfs(struct bgp *bgp, struct vty *vty, json_object *json, 
 
 			/* Import VRF route-map info */
 			if (bgp->vpn_policy[afi].rmap_name[BGP_VPN_POLICY_DIR_FROMVPN]) {
-				if (CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
-					       BGP_CONFIG_VRF_TO_VRF_IMPORT))
+				if (vrf_import_named(bgp, afi))
 					json_object_string_add(json_addr, "importVrfRouteMap",
 							       bgp->vpn_policy[afi].rmap_name
 								       [BGP_VPN_POLICY_DIR_FROMVPN]);
@@ -2373,8 +2372,7 @@ static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp, json_ob
 					get_afi_safi_str(afi, safi, false));
 				/* Import VRF route-map info */
 				if (bgp->vpn_policy[afi].rmap_name[BGP_VPN_POLICY_DIR_FROMVPN]) {
-					if (CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
-						       BGP_CONFIG_VRF_TO_VRF_IMPORT))
+					if (vrf_import_named(bgp, afi))
 						vty_out(vty, "   Import Vrf Route-map %s\n",
 							bgp->vpn_policy[afi].rmap_name
 								[BGP_VPN_POLICY_DIR_FROMVPN]);
@@ -7780,7 +7778,7 @@ static int bgp_show_route_leak_vty(struct vty *vty, const char *name, afi_t afi,
 		json_object_string_add(json, "vrf", name ? name : "default");
 		json_object_string_add(json, "afiSafi", get_afi_safi_str(afi, safi, true));
 
-		if (!CHECK_FLAG(bgp->af_flags[afi][safi], BGP_CONFIG_VRF_TO_VRF_IMPORT)) {
+		if (!vrf_import_named(bgp, afi)) {
 			json_object_string_add(json, "importFromVrfs", "none");
 			dir = BGP_VPN_POLICY_DIR_FROMVPN;
 			if (CHECK_FLAG(bgp->af_flags[afi][safi], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT) &&
@@ -7820,7 +7818,7 @@ static int bgp_show_route_leak_vty(struct vty *vty, const char *name, afi_t afi,
 				json_object_string_add(json, "importRts", "none");
 		}
 
-		if (!CHECK_FLAG(bgp->af_flags[afi][safi], BGP_CONFIG_VRF_TO_VRF_EXPORT)) {
+		if (!vrf_export_named(bgp, afi)) {
 			json_object_string_add(json, "exportToVrfs", "none");
 			json_object_string_add(json, "routeDistinguisher", "none");
 			json_object_string_add(json, "exportRts", "none");
@@ -7859,7 +7857,7 @@ static int bgp_show_route_leak_vty(struct vty *vty, const char *name, afi_t afi,
 			return CMD_WARNING;
 		}
 
-		if (!CHECK_FLAG(bgp->af_flags[afi][safi], BGP_CONFIG_VRF_TO_VRF_IMPORT)) {
+		if (!vrf_import_named(bgp, afi)) {
 			vty_out(vty, "This VRF is not importing %s routes from any other VRF\n",
 				get_afi_safi_str(afi, safi, false));
 			dir = BGP_VPN_POLICY_DIR_FROMVPN;
@@ -7892,7 +7890,7 @@ static int bgp_show_route_leak_vty(struct vty *vty, const char *name, afi_t afi,
 				vty_out(vty, "Import RT(s):\n");
 		}
 
-		if (!CHECK_FLAG(bgp->af_flags[afi][safi], BGP_CONFIG_VRF_TO_VRF_EXPORT))
+		if (!vrf_export_named(bgp, afi))
 			vty_out(vty, "This VRF is not exporting %s routes to any other VRF\n",
 				get_afi_safi_str(afi, safi, false));
 		else {
@@ -8650,8 +8648,7 @@ static void bgp_vpn_policy_config_write_afi(struct vty *vty, struct bgp *bgp,
 	uint32_t tovpn_sid_index = 0;
 
 	if (bgp->vpn_policy[afi].rmap_name[BGP_VPN_POLICY_DIR_FROMVPN]) {
-		if (CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
-			       BGP_CONFIG_VRF_TO_VRF_IMPORT))
+		if (vrf_import_named(bgp, afi))
 			vty_out(vty, "%*simport vrf route-map %s\n", indent, "",
 				bgp->vpn_policy[afi]
 				.rmap_name[BGP_VPN_POLICY_DIR_FROMVPN]);
@@ -8660,10 +8657,7 @@ static void bgp_vpn_policy_config_write_afi(struct vty *vty, struct bgp *bgp,
 				bgp->vpn_policy[afi]
 				.rmap_name[BGP_VPN_POLICY_DIR_FROMVPN]);
 	}
-	if (CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
-		       BGP_CONFIG_VRF_TO_VRF_IMPORT)
-	    || CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
-			  BGP_CONFIG_VRF_TO_VRF_EXPORT))
+	if (vrf_import_named(bgp, afi) || vrf_export_named(bgp, afi))
 		return;
 
 	if (CHECK_FLAG(bgp->vpn_policy[afi].flags,
@@ -9706,8 +9700,7 @@ static void bgp_config_write_family(struct vty *vty, struct bgp *bgp, afi_t afi,
 
 			vty_out(vty, "  import vpn\n");
 		}
-		if (CHECK_FLAG(bgp->af_flags[afi][safi],
-			       BGP_CONFIG_VRF_TO_VRF_IMPORT)) {
+		if (vrf_import_named(bgp, afi)) {
 			char *name;
 
 			for (ALL_LIST_ELEMENTS_RO(

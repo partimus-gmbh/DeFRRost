@@ -5088,8 +5088,8 @@ static bool bgp_vpn_tables_imported(const struct bgp *bgp_default)
 			continue;
 		for (afi = AFI_IP; afi <= AFI_IP6; afi++)
 			if (CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
-				       BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT |
-					       BGP_CONFIG_VRF_TO_VRF_IMPORT))
+				       BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT) ||
+			    vrf_import_named(bgp, afi))
 				return true;
 	}
 	return false;

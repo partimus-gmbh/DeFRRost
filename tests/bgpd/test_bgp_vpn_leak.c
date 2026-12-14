@@ -491,9 +491,7 @@ static void importer_end_case(void)
 	leak[I_BLUE] = "";
 	tree_commit_recorded(NULL);
 	probe_due("after it", "GREEN's importers", listcount(policy->export_vrf), 0);
-	probe_due("after it", "GREEN's mark of a VRF-to-VRF source",
-		  CHECK_FLAG(green->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_EXPORT),
-		  0);
+	probe_due("after it", "GREEN exported by name", vrf_export_named(green, AFI_IP), false);
 	probe_due("after it", "GREEN's prevent label", policy->tovpn_label, MPLS_LABEL_NONE);
 	probe_due("after it", "GREEN's configured RD kept", rd_is(&policy->tovpn_rd, "65001:2"),
 		  true);

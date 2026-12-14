@@ -792,6 +792,10 @@ static void walk_due(const char *when, int state)
 		  !names_are(blue->vpn_policy[AFI_IP].export_vrf,
 			     walk_by_name(state) ? "RED" : NULL),
 		  false);
+	probe_due(when, "RED importing by name", vrf_import_named(red, AFI_IP),
+		  walk_by_name(state));
+	probe_due(when, "BLUE exported by name", vrf_export_named(blue, AFI_IP),
+		  walk_by_name(state));
 	probe_due(when, "RED importing from the VPN",
 		  CHECK_FLAG(red->af_flags[AFI_IP][SAFI_UNICAST],
 			     BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT) != 0,

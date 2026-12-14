@@ -923,9 +923,6 @@ struct bgp {
 /* import/export between address families */
 #define BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT (1 << 7)
 #define BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT (1 << 8)
-/* vrf-route leaking flags */
-#define BGP_CONFIG_VRF_TO_VRF_IMPORT (1 << 9)
-#define BGP_CONFIG_VRF_TO_VRF_EXPORT (1 << 10)
 /* vpnvx retain flag */
 #define BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL (1 << 11)
 #define BGP_L2VPN_EVPN_SUPPRESS_IPV4_IMPORT_FROM_EVPN (1 << 12)

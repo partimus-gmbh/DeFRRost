@@ -467,8 +467,7 @@ static bool bgp_instance_vpn_leak(const struct bgp *bgp)
 	       CHECK_FLAG(bgp->af_flags[AFI_IP6][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT) ||
 	       CHECK_FLAG(bgp->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT) ||
 	       CHECK_FLAG(bgp->af_flags[AFI_IP6][SAFI_UNICAST], BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT) ||
-	       CHECK_FLAG(bgp->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_EXPORT) ||
-	       CHECK_FLAG(bgp->af_flags[AFI_IP6][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_EXPORT);
+	       vrf_export_named(bgp, AFI_IP) || vrf_export_named(bgp, AFI_IP6);
 }
 
 /* The same about what it advertises in EVPN. */
