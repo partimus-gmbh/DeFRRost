@@ -352,6 +352,18 @@ def test_r1_ldp_hello_adjacency_table():
 
 # Memory leak test template
 # disabling memory leak
+def test_no_agentx_without_the_module():
+    "A daemon without the SNMP module accepts 'no agentx': AgentX is not on there."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    out = tgen.gears["ce1"].cmd(
+        'vtysh -c "configure terminal" -c "no agentx" 2>&1; echo rc=$?'
+    )
+    assert "rc=0" in out, "ce1 runs zebra without the SNMP module:\n" + out
+
+
 def test_memory_leak():
     "Run the memory leak test and report results."
     tgen = get_topogen()
