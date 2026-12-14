@@ -20,7 +20,9 @@ none. See :ref:`md-cli-persistence`.
 ``--reload`` applies the text in stages, each a ``vtysh -f`` of its own: the
 deletes, the deletes of interfaces and VRFs, and the adds of two passes. A
 delete that *vtysh* refuses in a batch is tried again line by line, and only
-a line that cannot be removed fails its stage. The section comes last. When a
+a line that cannot be removed fails its stage. The deletes behind the line
+where *vtysh* stopped reading a batch are applied again. The section comes
+last. When a
 text stage failed, the section is not sent: the model-driven configuration
 stays as it was, the section is kept in ``FILE.yang-rejected``, and the
 reload ends with status 1 and logs which stages failed. The stages are not
