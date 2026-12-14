@@ -825,7 +825,7 @@ static int vty_config_enter_mgmt(struct vty *vty, bool file_lock)
 	vty->mgmt_load_failed = false;
 	vty->mgmt_load_declared = false;
 	vty->mgmt_load_complete = false;
-	mgmt_startup_load_begin(vty);
+	mgmt_startup_load_begin(vty->mgmt_session_id);
 
 	return CMD_SUCCESS;
 }
@@ -855,7 +855,8 @@ static void vty_config_node_exit_mgmt(struct vty *vty)
 		 * complete only when the command that ends the session came
 		 * right after the declaration: not on a session that is lost
 		 */
-		mgmt_startup_load_end(vty, vty->mgmt_load_after_complete && !vty->mgmt_load_failed);
+		mgmt_startup_load_end(vty->mgmt_session_id,
+				      vty->mgmt_load_after_complete && !vty->mgmt_load_failed);
 		vty->mgmt_load_declared = false;
 		vty->mgmt_load_complete = false;
 	}
