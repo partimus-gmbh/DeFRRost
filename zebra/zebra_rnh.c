@@ -334,6 +334,20 @@ struct rnh *zebra_lookup_rnh(struct prefix *p, vrf_id_t vrfid, safi_t safi, stru
 	return rnh_rbtree_find(&rnhc->rnh_rbtree, &lookup);
 }
 
+/*
+ * The pseudowires that track rnh stop tracking it: it goes, and their
+ * pointer to it with it.
+ */
+static void zebra_rnh_release_pseudowires(struct rnh *rnh)
+{
+	struct listnode *node;
+	struct zebra_pw *pw;
+
+	for (ALL_LIST_ELEMENTS_RO(rnh->zebra_pseudowire_list, node, pw))
+		pw->rnh = NULL;
+	list_delete(&rnh->zebra_pseudowire_list);
+}
+
 void zebra_free_rnh(struct rnh *rnh)
 {
 	struct zebra_vrf *zvrf;
@@ -341,7 +355,7 @@ void zebra_free_rnh(struct rnh *rnh)
 
 	zebra_rnh_remove_from_routing_table(rnh);
 	rnh->flags |= ZEBRA_NHT_DELETED;
-	list_delete(&rnh->zebra_pseudowire_list);
+	zebra_rnh_release_pseudowires(rnh);
 
 	zvrf = zebra_vrf_lookup_by_id(rnh->vrf_id);
 	if (zvrf) {
@@ -493,6 +507,10 @@ void zebra_register_rnh_pseudowire(vrf_id_t vrf_id, struct zebra_pw *pw,
 	rnh = zebra_add_rnh(&nh, vrf_id, SAFI_UNICAST, NULL, &exists);
 	if (!rnh)
 		return;
+
+	/* a pseudowire tracks one nexthop: the one of its neighbor before goes */
+	if (pw->rnh && pw->rnh != rnh)
+		zebra_deregister_rnh_pseudowire(vrf_id, pw);
 
 	if (!listnode_lookup(rnh->zebra_pseudowire_list, pw)) {
 		listnode_add(rnh->zebra_pseudowire_list, pw);
@@ -1136,7 +1154,7 @@ void zebra_rnh_node_cleanup(struct route_node *node)
 		zebra_rnh_remove_from_routing_table(rnh);
 
 		/* Clean up RNH resources */
-		list_delete(&rnh->zebra_pseudowire_list);
+		zebra_rnh_release_pseudowires(rnh);
 		free_state(rnh->vrf_id, rnh->state, rnh->node);
 		XFREE(MTYPE_RNH, rnh);
 	}
