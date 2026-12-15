@@ -32,6 +32,7 @@
 #include "keychain.h"
 #include "libagentx.h"
 #include "mgmt_be_client.h"
+#include "mgmt_be_daemon.h"
 
 #include "isisd/isis_affinitymap.h"
 #include "isisd/isis_constants.h"
@@ -106,6 +107,12 @@ void sigusr1(void);
 
 static FRR_NORETURN void terminate(int i)
 {
+	/*
+	 * The client of mgmtd ends an open commit while the instances, the
+	 * circuits and the policy objects its callbacks act on still exist.
+	 */
+	mgmt_be_daemon_client_destroy();
+
 	isis_terminate();
 	isis_sr_term();
 	isis_srv6_term();
