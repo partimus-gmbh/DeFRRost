@@ -48,7 +48,7 @@ from lib.common_config import (
     delete_address_on_interface,
 )
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import config, edit_ok, edits_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -1469,6 +1469,47 @@ def test_fabric_enabled_with_removals_in_one_commit():
         {"ipv4-unicast": {"redistribute": [{"protocol": "static"}]}},
     )
     expect_exports(rr, 0, "redistribute static again")
+
+
+def r1_node_names(rr):
+    "The Node Name of each node NLRI of r1 (router-id 1.1.1.1) in rr's table."
+    data = json.loads(rr.vtysh_cmd("show bgp link-state link-state json"))
+    found = []
+    for paths in data.get("routes", {}).values():
+        for path in paths:
+            nlri = path.get("nlri", {})
+            local = nlri.get("localNodeDescriptors", {})
+            if nlri.get("nlriType") == "node" and local.get("bgpRouterId") == "1.1.1.1":
+                found.append(path.get("linkStateAttrs", {}).get("nodeName"))
+    return found
+
+
+def expect_r1_node_name(rr, name, what):
+    "Wait until rr has r1's node NLRI once, with the Node Name name."
+
+    def check():
+        found = r1_node_names(rr)
+        return None if found == [name] else "node names %s, want %s" % (found, [name])
+
+    _, result = topotest.run_and_expect(check, None, 60, 1)
+    assert result is None, "%s: %s" % (what, result)
+
+
+def test_node_name_follows_the_hostname():
+    """r1's Node Name is its hostname, which mgmtd holds: a change of it while
+    the instance and its sessions exist reaches rr, as r1 originates its node
+    again. Without the leaf the name is the system's (the router's) again."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    rr = tgen.gears["rr"]
+    r1 = tgen.gears["r1"]
+    expect_r1_node_name(rr, "r1", "start")
+    config(r1, "configure terminal\nhostname edge1\n")
+    expect_r1_node_name(rr, "edge1", "hostname edge1")
+    config(r1, "configure terminal\nno hostname\n")
+    expect_r1_node_name(rr, "r1", "no hostname")
 
 
 if __name__ == "__main__":
