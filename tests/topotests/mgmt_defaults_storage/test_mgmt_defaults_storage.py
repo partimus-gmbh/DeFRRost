@@ -12,8 +12,8 @@ frr-test-config is model-driven: configuration enters through the MD-CLI,
 as YANG JSON through its edit command, from a file through load and as a
 path line. mgmtd's view comes from "show mgmt get-data" with
 implicit defaults tagged. The backend (mgmtd_testc) prints one line per
-northbound callback and, after each transaction, its own view of
-frr-test-config with implicit defaults tagged.
+northbound callback and, after each transaction of frr-test-config, its
+own view of it with implicit defaults tagged.
 
 frr-test-config has a leaf test-default (default 10) and a leaf-list
 test-family (defaults ipv4 and ipv6).
@@ -98,8 +98,8 @@ def _read_apply(p, timeout=30):
         m = re.match(r"#CB=(\w+): \S+ (.*)$", line)
         if m:
             cbs.append((m.group(1), m.group(2)))
-        elif line.startswith("#VIEW="):
-            return cbs, json.loads(line[len("#VIEW=") :])
+        elif line.startswith("#APPLIED="):
+            return cbs, json.loads(line[len("#APPLIED=") :])
     return cbs, None
 
 
