@@ -2071,7 +2071,8 @@ Scripting
 .. clicmd:: zebra on-rib-process script SCRIPT
 
    Set a Lua script for :ref:`on-rib-process-dplane-results` hook call.
-   SCRIPT is the basename of the script, without ``.lua``.
+   SCRIPT is the basename of the script, without ``.lua``. The ``no`` form
+   removes the script: no script runs at the hook call.
 
 Data structures
 ---------------
