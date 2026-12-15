@@ -36,7 +36,8 @@ and runs vrrpd with one VRRP group on the link.
   vrrpd: with zebra gone the list holds nothing else.
 - What isisd cannot refuse once mgmtd committed it is taken: an interface
   moves to another area, a point-to-point line on a loopback stays a
-  loopback with the reason shown.
+  loopback with the reason shown, also when set while the loopback waits
+  for its area.
 - An interface moved into another area advertises the metric and the TE
   sub-TLVs that area gives it, nothing of the area it left.
 - mgmtd refuses what isisd refuses from the configuration alone, also while
@@ -687,6 +688,46 @@ def test_point_to_point_on_a_loopback_is_taken_with_a_reason(tgen):
         r1.vtysh_cmd(
             "configure terminal\ninterface lo\n no isis network point-to-point"
         )
+    assert wait_adjacency(r1, "r2") is None
+
+
+def test_point_to_point_on_a_waiting_loopback_is_taken_with_a_reason(tgen):
+    """isis network point-to-point set on a loopback while it waits for its
+    area: when the area comes the circuit is a loopback, with the reason
+    shown."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    config(r1, "configure terminal\ninterface lo\n ip router isis 3\n")
+    try:
+        config(r1, "configure terminal\ninterface lo\n isis network point-to-point\n")
+        config(
+            r1,
+            "configure terminal\nrouter isis 3\n net 49.0003.0000.0000.0001.00\n"
+            " is-type level-2-only\n",
+        )
+
+        @retry(retry_timeout=30, retry_sleep=1)
+        def loopback():
+            detail = r1.vtysh_cmd("show isis interface lo")
+            if "Area 3" not in detail:
+                return "r1's lo is not in area 3: %s" % detail
+            if "Type: loopback" not in detail:
+                return "r1's lo is no loopback in area 3: %s" % detail
+            if not re.search(
+                r"point-to-point configured, not applied: the interface is a loopback",
+                detail,
+            ):
+                return "r1's lo shows no reason: %s" % detail
+            return None
+
+        assert loopback() is None
+    finally:
+        r1.vtysh_cmd(
+            "configure terminal\ninterface lo\n no isis network point-to-point\n"
+            " ip router isis 1\nexit\nno router isis 3"
+        )
+    assert interface_area(r1, "lo") == "1", r1.vtysh_cmd("show isis interface")
     assert wait_adjacency(r1, "r2") is None
 
 
