@@ -88,12 +88,10 @@ static FRR_NORETURN void sigterm_handler(void)
 	exit(0);
 }
 
+/* bfdd's configuration is mgmtd's, it has no file of its own to read again. */
 static void sighup_handler(void)
 {
-	zlog_info("SIGHUP received");
-
-	/* Reload config file. */
-	vty_read_config(NULL, bfdd_di.config_file, config_default);
+	zlog_info("SIGHUP received and ignored");
 }
 
 static struct frr_signal_t bfd_signals[] = {
@@ -158,6 +156,9 @@ FRR_DAEMON_INFO(bfdd, BFD,
 
 	.yang_modules = bfdd_yang_modules,
 	.n_yang_modules = array_size(bfdd_yang_modules),
+
+	/* mgmtd reads bfdd's file (python/mgmt_backends.py, "owned") */
+	.flags = FRR_NO_SPLIT_CONFIG,
 
 	.mgmt_backend = &bfdd_mgmt_backend,
 );
