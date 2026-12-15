@@ -108,9 +108,9 @@ isisd_libisis_a_SOURCES = \
 	isisd/isis_nb_config.c \
 	isisd/isis_nb_notifications.c \
 	isisd/isis_nb_state.c \
-	isisd/isis_cli.c \
 	#end
 
+# isis_cli.c is built into mgmtd (mgmtd/subdir.am)
 clippy_scan += \
 	isisd/isis_cli.c \
 	# end

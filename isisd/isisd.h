@@ -61,8 +61,7 @@ static const bool fabricd = false;
 #define PROTO_REDIST_HELP FRR_REDIST_HELP_STR_ISISD
 #define PROTO_IP_REDIST_HELP FRR_IP_REDIST_HELP_STR_ISISD
 #define PROTO_IP6_REDIST_HELP FRR_IP6_REDIST_HELP_STR_ISISD
-#define ROUTER_NODE ISIS_NODE
-extern void isis_cli_init(void);
+#define ROUTER_NODE	      ISIS_NODE
 #endif
 
 

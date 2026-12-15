@@ -31,6 +31,7 @@
 #include "affinitymap.h"
 #include "keychain.h"
 #include "libagentx.h"
+#include "mgmt_be_client.h"
 
 #include "isisd/isis_affinitymap.h"
 #include "isisd/isis_constants.h"
@@ -254,6 +255,35 @@ static char *state_paths[] = {
 	NULL,
 };
 
+#ifndef FABRICD
+static const char *const isisd_config_xpaths[] = {
+	"/frr-isisd:isis",
+	"/frr-interface:lib",
+	"/ietf-key-chain:key-chains",
+	"/frr-affinity-map:lib",
+};
+
+static const char *const isisd_oper_xpaths[] = {
+	"/frr-isisd:isis",
+	"/frr-interface:lib/interface/state/frr-isisd:isis",
+};
+
+/*
+ * isisd as a backend of mgmtd, besides the policy roots (lib/mgmt_be_daemon.h):
+ * its instances, the interfaces with their IS-IS settings, and the key chains
+ * and affinity maps they use. It waits for this configuration before it reads
+ * anything else. fabricd stays a backend for the policy roots alone, with its
+ * own commands.
+ */
+static const struct mgmt_be_client_cbs isisd_mgmt_backend = {
+	.config_first = true,
+	.config_xpaths = isisd_config_xpaths,
+	.nconfig_xpaths = array_size(isisd_config_xpaths),
+	.oper_xpaths = isisd_oper_xpaths,
+	.noper_xpaths = array_size(isisd_oper_xpaths),
+};
+#endif /* ifndef FABRICD */
+
 /* clang-format off */
 FRR_DAEMON_INFO(
 #ifdef FABRICD
@@ -269,8 +299,12 @@ FRR_DAEMON_INFO(
 #endif
 	.copyright = "Copyright (c) 2001-2002 Sampo Saaristo, Ofer Wald and Hannes Gredler",
 
+#ifdef FABRICD
 	/* the route-maps and the access- and prefix-lists come from mgmtd */
 	.flags = FRR_POLICY_BACKEND,
+#else
+	.mgmt_backend = &isisd_mgmt_backend,
+#endif
 
 	.signals = isisd_signals,
 	.n_signals = array_size(isisd_signals),
@@ -360,8 +394,8 @@ int main(int argc, char **argv, char **envp)
 	isis_vty_daemon_init();
 #endif /* FABRICD */
 #ifndef FABRICD
-	keychain_init();
-	isis_cli_init();
+	/* mgmtd owns the key chains */
+	keychain_init_new(true);
 #endif /* ifndef FABRICD */
 	isis_spf_init();
 	isis_redist_init();

@@ -9,6 +9,13 @@
 
 extern const struct frr_yang_module_info frr_isisd_info;
 
+/*
+ * isis_cli.c, built into mgmtd: the configuration commands of isisd, its
+ * nodes and the text of the configuration of frr-isisd.
+ */
+extern const struct frr_yang_module_info frr_isisd_cli_info;
+void isis_cli_init(void);
+
 /* Forward declaration(s). */
 struct isis_area;
 struct isis_circuit;

@@ -3818,6 +3818,27 @@ int lib_interface_isis_bfd_monitoring_profile_destroy(struct nb_cb_destroy_args 
 }
 
 /*
+ * Periodic CSNPs turned off apply to point-to-point circuits only, where the
+ * CSNP interval is then unused. Whether a circuit is point-to-point is the
+ * interface's choice where the configuration leaves it (a loopback, a
+ * point-to-point link): say here, where the circuit is known, what of the
+ * configuration has no effect on it.
+ */
+static void isis_circuit_csnp_note(const struct isis_circuit *circuit)
+{
+	if (!circuit->disable_p2p_periodic_csnp || !circuit->interface)
+		return;
+	if (circuit->circ_type == CIRCUIT_T_BROADCAST)
+		zlog_notice("ISIS-CSNP (%s): periodic CSNPs stay on, %s is a broadcast circuit and no isis periodic-csnp applies to point-to-point circuits only",
+			    circuit->interface->name, circuit->interface->name);
+	else if (circuit->circ_type == CIRCUIT_T_P2P &&
+		 (circuit->csnp_interval[0] != DEFAULT_CSNP_INTERVAL ||
+		  circuit->csnp_interval[1] != DEFAULT_CSNP_INTERVAL))
+		zlog_notice("ISIS-CSNP (%s): isis csnp-interval is not used on the point-to-point circuit while periodic CSNPs are disabled",
+			    circuit->interface->name);
+}
+
+/*
  * XPath: /frr-interface:lib/interface/frr-isisd:isis/csnp-interval/level-1
  */
 int lib_interface_isis_csnp_interval_level_1_modify(struct nb_cb_modify_args *args)
@@ -3829,6 +3850,7 @@ int lib_interface_isis_csnp_interval_level_1_modify(struct nb_cb_modify_args *ar
 
 	circuit = nb_running_get_entry(args->dnode, NULL, true);
 	circuit->csnp_interval[0] = yang_dnode_get_uint16(args->dnode, NULL);
+	isis_circuit_csnp_note(circuit);
 
 	return NB_OK;
 }
@@ -3845,6 +3867,7 @@ int lib_interface_isis_csnp_interval_level_2_modify(struct nb_cb_modify_args *ar
 
 	circuit = nb_running_get_entry(args->dnode, NULL, true);
 	circuit->csnp_interval[1] = yang_dnode_get_uint16(args->dnode, NULL);
+	isis_circuit_csnp_note(circuit);
 
 	return NB_OK;
 }
@@ -4068,6 +4091,7 @@ int lib_interface_isis_network_type_modify(struct nb_cb_modify_args *args)
 	case NB_EV_APPLY:
 		circuit = nb_running_get_entry(args->dnode, NULL, true);
 		isis_circuit_circ_type_set(circuit, net_type);
+		isis_circuit_csnp_note(circuit);
 		break;
 	}
 
@@ -4248,6 +4272,7 @@ int lib_interface_isis_disable_p2p_periodic_csnp_modify(struct nb_cb_modify_args
 
 	circuit = nb_running_get_entry(args->dnode, NULL, true);
 	circuit->disable_p2p_periodic_csnp = yang_dnode_get_bool(args->dnode, NULL);
+	isis_circuit_csnp_note(circuit);
 
 	if (circuit->circ_type != CIRCUIT_T_P2P)
 		return NB_OK;

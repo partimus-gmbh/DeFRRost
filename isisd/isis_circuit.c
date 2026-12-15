@@ -1771,11 +1771,9 @@ void isis_circuit_init(void)
 	hook_register_prio(if_add, 0, isis_if_new_hook);
 	hook_register_prio(if_del, 0, isis_if_delete_hook);
 
-	/* Install interface node */
+	/* Install interface node: isisd's interfaces are mgmtd's */
 #ifdef FABRICD
 	if_cmd_init(isis_interface_config_write);
-#else
-	if_cmd_init_default();
 #endif
 	hook_register_prio(if_real, 0, isis_ifp_create);
 	hook_register_prio(if_up, 0, isis_ifp_up);

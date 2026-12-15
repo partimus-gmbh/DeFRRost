@@ -802,7 +802,9 @@ void isis_vrf_init(void)
 	vrf_init(isis_vrf_new, isis_vrf_enable, isis_vrf_disable,
 		 isis_vrf_delete);
 
+#ifdef FABRICD
 	vrf_cmd_init(NULL);
+#endif /* ifdef FABRICD */
 }
 
 void isis_terminate(void)
@@ -4066,59 +4068,15 @@ struct cmd_node router_node = {
 	.config_write = isis_config_write,
 };
 #endif /* ifdef FABRICD */
-#ifndef FABRICD
-/* IS-IS configuration write function */
-static int isis_config_write(struct vty *vty)
-{
-	int write = 0;
-	struct lyd_node *dnode;
-
-	dnode = yang_dnode_get(running_config->dnode, "/frr-isisd:isis");
-	if (dnode) {
-		nb_cli_show_dnode_cmds(vty, dnode, false);
-		write++;
-	}
-
-	return write;
-}
-
-struct cmd_node router_node = {
-	.name = "isis",
-	.node = ISIS_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-router)# ",
-	.config_write = isis_config_write,
-};
-
-struct cmd_node isis_flex_algo_node = {
-	.name = "isis-flex-algo",
-	.node = ISIS_FLEX_ALGO_NODE,
-	.parent_node = ISIS_NODE,
-	.prompt = "%s(config-router-flex-algo)# ",
-};
-#endif /* ifdnef FABRICD */
-
-struct cmd_node isis_srv6_node = {
-	.name = "isis-srv6",
-	.node = ISIS_SRV6_NODE,
-	.parent_node = ISIS_NODE,
-	.prompt = "%s(config-router-srv6)# ",
-};
-
-struct cmd_node isis_srv6_node_msd_node = {
-	.name = "isis-srv6-node-msd",
-	.node = ISIS_SRV6_NODE_MSD_NODE,
-	.parent_node = ISIS_SRV6_NODE,
-	.prompt = "%s(config-router-srv6-node-msd)# ",
-};
-
 void isis_init(void)
 {
 	hook_register(keychain_updated, isis_keychain_changed);
 	hook_register(keychain_removed, isis_keychain_changed);
 
-	/* Install IS-IS top node */
+#ifdef FABRICD
+	/* Install the OpenFabric top node, mgmtd has IS-IS's */
 	install_node(&router_node);
+#endif /* ifdef FABRICD */
 
 	install_element(VIEW_NODE, &show_isis_summary_cmd);
 
@@ -4207,9 +4165,9 @@ void isis_init(void)
 	install_element(CONFIG_NODE, &debug_isis_ldp_sync_cmd);
 	install_element(CONFIG_NODE, &no_debug_isis_ldp_sync_cmd);
 
+#ifdef FABRICD
 	install_default(ROUTER_NODE);
 
-#ifdef FABRICD
 	install_element(CONFIG_NODE, &router_openfabric_cmd);
 	install_element(CONFIG_NODE, &no_router_openfabric_cmd);
 
@@ -4222,16 +4180,6 @@ void isis_init(void)
 	install_element(ROUTER_NODE, &log_adj_changes_cmd);
 	install_element(ROUTER_NODE, &no_log_adj_changes_cmd);
 #endif /* ifdef FABRICD */
-#ifndef FABRICD
-	install_node(&isis_flex_algo_node);
-	install_default(ISIS_FLEX_ALGO_NODE);
-#endif /* ifdnef FABRICD */
-
-	install_node(&isis_srv6_node);
-	install_default(ISIS_SRV6_NODE);
-
-	install_node(&isis_srv6_node_msd_node);
-	install_default(ISIS_SRV6_NODE_MSD_NODE);
 
 	spf_backoff_cmd_init();
 }
