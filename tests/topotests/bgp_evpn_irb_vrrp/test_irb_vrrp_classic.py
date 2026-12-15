@@ -48,6 +48,7 @@ from vrrp_common import (
     SVI,
     VNI,
     VPLS,
+    VRRP_DEV4,
     bd,
     check_master,
     check_vteps,
@@ -56,6 +57,7 @@ from vrrp_common import (
     gateway_dataplane,
     gateway_services,
     node_dataplane,
+    protodown,
     start,
     vip,
     vrrp_set,
@@ -430,6 +432,179 @@ def test_dropped_commands_are_gone(line):
     running = gw1.vtysh_cmd("show running-config")
     assert "vrrp autoconfigure" not in running and "vrrp default" not in running
     expect(check_classic_held, gw1)
+
+
+def classic_held(gw1):
+    "The classic group on the set's VRID of gw1, held by the set."
+    if vrrpd_router(gw1, services=False) is None:
+        load(gw1, classic_text())
+    expect(check_classic_held, gw1)
+
+
+def classic_runs_inactive_first(gw1, priority):
+    """The set removed from gw1: the classic group is inactive. A commit of
+    its priority starts it."""
+    remove_set(gw1)
+    expect(check_classic_inactive, gw1)
+    group_commit(gw1, "vrrp %d priority %d" % (GROUP_ID, priority))
+    expect(check_classic_runs, gw1, priority)
+
+
+def set_back(tgen, gw1):
+    "The classic group's priority as before, the set back on gw1, master."
+    group_commit(gw1, "vrrp %d priority %d" % (GROUP_ID, CLASSIC_PRIORITY))
+    edit_ok(gw1, "merge", ROOT, services("gw1"))
+    expect(check_classic_held, gw1, count=60)
+    expect(check_master, tgen, "gw1", count=60)
+
+
+# a classic group in the default VRF, on a dummy base with its macvlan
+BASE_IF = "vrrpbase"
+MVL_IF = "vrrpmv"
+BASE_VRID = 9
+
+
+def base_macvlan(node):
+    node.cmd_raises(
+        "ip link add {m} link {b} type macvlan mode bridge && "
+        "ip link set {m} address 00:00:5e:00:01:{v:02x} && ip link set {m} up".format(
+            m=MVL_IF, b=BASE_IF, v=BASE_VRID
+        )
+    )
+
+
+def base_device(node, present):
+    "The classic group on BASE_IF uses MVL_IF (present) or no device."
+
+    def check():
+        vr = vrrpd_router(node, BASE_VRID, BASE_IF, services=False)
+        if vr is None:
+            return "%s: no classic vrrp %d on %s" % (node.name, BASE_VRID, BASE_IF)
+        got = vr.get("v4", {}).get("interface")
+        if (got == MVL_IF) != present or (not present and got):
+            return "%s: classic vrrp %d's IPv4 device %r" % (node.name, BASE_VRID, got)
+        return None
+
+    return check
+
+
+def test_macvlan_configuration_removed_after_its_device():
+    """A classic group on a base in the default VRF uses its macvlan, which
+    has an interface entry in mgmtd. The group deleted and the macvlan's
+    device deleted, lib keeps the entry as a configured object without a
+    device, with the MAC and the parent it had. The group created again
+    takes no device that is gone. The macvlan's configuration removed
+    frees that object: vrrpd lives on and show vrrp names no device. Made
+    again, the macvlan carries the group."""
+    tgen = _tgen()
+    gw1 = tgen.gears["gw1"]
+    group = "configure terminal\ninterface %s\n vrrp %d\n vrrp %d ip 192.0.2.9\n" % (
+        BASE_IF,
+        BASE_VRID,
+        BASE_VRID,
+    )
+    gw1.cmd_raises(
+        "ip link add {b} type dummy && ip link set {b} up && "
+        "ip addr add 192.0.2.1/24 dev {b}".format(b=BASE_IF)
+    )
+    try:
+        base_macvlan(gw1)
+        config(gw1, "configure terminal\ninterface %s\n description vrrp\n" % MVL_IF)
+        config(gw1, group)
+        expect(base_device(gw1, True))
+        config(
+            gw1,
+            "configure terminal\ninterface %s\n no vrrp %d\n" % (BASE_IF, BASE_VRID),
+        )
+        gw1.cmd_raises("ip link del %s" % MVL_IF)
+        config(gw1, group)
+        config(gw1, "configure terminal\nno interface %s\n" % MVL_IF)
+        expect(base_device(gw1, False))
+        base_macvlan(gw1)
+        expect(base_device(gw1, True))
+    finally:
+        config_rejections(gw1, "configure terminal\nno interface %s\n" % BASE_IF)
+        config_rejections(gw1, "configure terminal\nno interface %s\n" % MVL_IF)
+        gw1.cmd("ip link del %s; ip link del %s" % (MVL_IF, BASE_IF))
+    expect(check_no_classic, gw1, BASE_VRID, BASE_IF)
+    expect(check_master, tgen, "gw1")
+
+
+def check_vrrp_reason(node, down):
+    """vr100 is protodown in the kernel with zebra's reason vrrp (down), or
+    zebra knows no reason vrrp for it and does not hold it down."""
+    kernel, zebra, reason = protodown(node, VRRP_DEV4)
+    vrrp = "vrrp" in (reason or "").strip("()").split(",")
+    if down and not (kernel and zebra == "on" and vrrp):
+        return "%s %s: kernel %s, zebra %s %s, expected protodown for vrrp" % (
+            node.name,
+            VRRP_DEV4,
+            kernel,
+            zebra,
+            reason,
+        )
+    if not down and (vrrp or zebra == "on"):
+        return "%s %s: kernel %s, zebra %s %s, expected no protodown" % (
+            node.name,
+            VRRP_DEV4,
+            kernel,
+            zebra,
+            reason,
+        )
+    return None
+
+
+def test_classic_group_deleted_under_the_set_leaves_no_protodown():
+    """The classic group runs on gw1 as backup of gw2's set and holds vr100
+    protodown with the reason vrrp. The set configured again on gw1 takes
+    the VRID, the classic group is deleted, the set removed: zebra lets
+    vr100 go and no reason of vrrpd holds it down."""
+    tgen = _tgen()
+    gw1 = tgen.gears["gw1"]
+    classic_held(gw1)
+    classic_runs_inactive_first(gw1, 55)
+    expect(check_vrrp_reason, gw1, True)
+    edit_ok(gw1, "merge", ROOT, services("gw1"))
+    expect(check_classic_held, gw1, 55, count=60)
+    config(gw1, "configure terminal\ninterface %s\n no vrrp %d\n" % (SVI, GROUP_ID))
+    expect(check_no_classic, gw1)
+    remove_set(gw1)
+    expect(lambda: None if vrrpd_router(gw1) is None else "gw1: %s" % vrrpd_router(gw1))
+    expect(check_vrrp_reason, gw1, False)
+    edit_ok(gw1, "merge", ROOT, services("gw1"))
+    classic_held(gw1)
+    expect(check_master, tgen, "gw1", count=60)
+
+
+def test_backup_while_zebra_is_away():
+    """The classic group is master on gw1, no set runs on either gateway.
+    zebra stopped on gw1 and gw2's set configured again: gw2 takes over,
+    gw1's classic router becomes backup while it cannot tell zebra. zebra
+    started again: once it reports vr100, vr100 is protodown for vrrp."""
+    tgen = _tgen()
+    gw1, gw2 = tgen.gears["gw1"], tgen.gears["gw2"]
+    classic_held(gw1)
+    classic_runs_inactive_first(gw1, 55)
+    remove_set(gw2)
+
+    def classic_v4(status):
+        vr = vrrpd_router(gw1, services=False) or {}
+        got = vr.get("v4", {}).get("status")
+        return None if got == status else "gw1: classic IPv4 %s: %s" % (got, vr)
+
+    expect(classic_v4, "Master", count=60)
+    expect(check_vrrp_reason, gw1, False)
+    gw1.net.killRouterDaemons(["zebra"])
+    try:
+        edit_ok(gw2, "merge", ROOT, services("gw2"))
+        expect(classic_v4, "Backup", count=60)
+    finally:
+        # zebra takes its configuration from mgmtd: no file brings the set back
+        error = gw1.net.startRouterDaemons(["zebra"], replay_config=False)
+        assert error == "", error
+    expect(check_vrrp_reason, gw1, True, count=60)
+    assert vrrpd_router(gw1, services=True) is None, vrrpd_router(gw1, services=True)
+    set_back(tgen, gw1)
 
 
 if __name__ == "__main__":
