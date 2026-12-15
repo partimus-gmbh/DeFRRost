@@ -145,6 +145,9 @@ clippy-only: Makefile lib/clippy config.h
 
 EXTRA_DIST =
 EXTRA_PROGRAMS =
+# configure takes the lists of tools/frrcommon.sh from it
+CONFIG_STATUS_DEPENDENCIES = $(top_srcdir)/python/mgmt_backends.py
+
 BUILT_SOURCES =
 CLEANFILES =
 DISTCLEANFILES =

@@ -14,12 +14,14 @@ from here.
   The daemon installs no host or logging commands of its own, and its
   client subscribes to them and takes the logging RPCs and the debug
   command (lib/mgmt_be_daemon.c).
-- always: started with every configuration.
+  tools/frrcommon.sh looks for the profile of defaults in its file.
+- always: started with every configuration (tools/frrcommon.sh).
 
 The build generates lib/mgmt_backends.h from this file (--header with the
 daemons it builds), and checks the table first: a name that is no daemon
 of the source tree (vtysh_daemons in a subdir.am) or an unknown fact fails
-it.
+it. configure takes the lists of tools/frrcommon.sh from it (--always,
+--owned-files).
 """
 
 import argparse
