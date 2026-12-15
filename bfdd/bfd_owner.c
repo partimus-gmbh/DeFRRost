@@ -27,6 +27,51 @@ static const char *clients_profile(const struct bfd_client_reg *clients, size_t 
 	return first;
 }
 
+#define BIT(s) BFD_SET_BIT(BFD_SET_##s)
+
+/* The settings of which one value is more demanding than another. */
+#define ORDERED                                                                                   \
+	(BIT(DETECT_MULT) | BIT(MIN_TX) | BIT(MIN_RX) | BIT(ECHO_TX) | BIT(ECHO_RX) |             \
+	 BIT(MIN_TTL) | BIT(PASSIVE) | BIT(LOG_CHANGES))
+
+#define SMALLER(a, b) ((b) < (a) ? (b) : (a))
+#define LARGER(a, b)  ((b) > (a) ? (b) : (a))
+
+/*
+ * The layer of a session nclients (at least one) share: of each ordered
+ * setting that applies to the kind, the most demanding value a client asks
+ * for.
+ */
+static void clients_layer(enum bfd_kind kind, const struct bfd_client_reg *clients,
+			  size_t nclients, struct bfd_layer *out)
+{
+	struct bfd_settings asks;
+	size_t i;
+
+	bfd_settings_resolve(kind, &clients[0].layer, &clients[0].profile_layer, &asks);
+	memset(out, 0, sizeof(*out));
+	out->set = bfd_settings_applying(kind) & ORDERED;
+	out->detect_mult = asks.detect_mult;
+	out->min_tx = asks.min_tx;
+	out->min_rx = asks.min_rx;
+	out->echo_tx = asks.echo_tx;
+	out->echo_rx = asks.echo_rx;
+	out->min_ttl = asks.min_ttl;
+	out->passive = asks.passive;
+	out->log_changes = asks.log_changes;
+	for (i = 1; i < nclients; i++) {
+		bfd_settings_resolve(kind, &clients[i].layer, &clients[i].profile_layer, &asks);
+		out->detect_mult = SMALLER(out->detect_mult, asks.detect_mult);
+		out->min_tx = SMALLER(out->min_tx, asks.min_tx);
+		out->min_rx = SMALLER(out->min_rx, asks.min_rx);
+		out->echo_tx = SMALLER(out->echo_tx, asks.echo_tx);
+		out->echo_rx = SMALLER(out->echo_rx, asks.echo_rx);
+		out->min_ttl = LARGER(out->min_ttl, asks.min_ttl);
+		out->passive = out->passive && asks.passive;
+		out->log_changes = out->log_changes || asks.log_changes;
+	}
+}
+
 void bfd_owner_resolve(enum bfd_kind kind, const struct bfd_layer *entry,
 		       const char *entry_profile, const struct bfd_client_reg *clients,
 		       size_t nclients, struct bfd_owner *out)
@@ -50,6 +95,8 @@ void bfd_owner_resolve(enum bfd_kind kind, const struct bfd_layer *entry,
 	}
 	if (nclients > 1) {
 		out->source = BFD_OWNER_CLIENTS;
+		clients_layer(kind, clients, nclients, &out->clients);
+		out->layer = &out->clients;
 		out->profile = clients_profile(clients, nclients);
 	}
 }

@@ -3036,6 +3036,7 @@ static void _bfd_profile_update(struct hash_bucket *hb, void *arg)
 void bfd_profile_update(struct bfd_profile *bp)
 {
 	hash_iterate(bfd_key_hash, _bfd_profile_update, bp);
+	ptm_bfd_client_profile_update(bp->name);
 }
 
 /*

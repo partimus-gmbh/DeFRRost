@@ -1002,7 +1002,8 @@ void bfd_session_config_give_back(struct bfd_session *bs);
 void bfd_layer_to_profile(const struct bfd_layer *l, struct bfd_profile *bp);
 
 /**
- * Apply new profile values to sessions using it.
+ * Apply new profile values to the sessions that run with it and to the
+ * sessions a client names it for.
  *
  * \param[in] bp the BFD profile that got updated.
  */
@@ -1037,6 +1038,15 @@ int ptm_bfd_notify(struct bfd_session *bs, uint8_t notify_state);
  * \param bs the BFD session.
  */
 struct bfd_client_reg *ptm_bfd_client_regs(const struct bfd_session *bs);
+
+/**
+ * Apply again each session a client names profile name for, other than
+ * the sessions that run with that profile: what such a client asks for
+ * comes from the profile (bfd_owner_resolve()).
+ *
+ * \param name the profile's name.
+ */
+void ptm_bfd_client_profile_update(const char *name);
 
 /*
  * dplane.c

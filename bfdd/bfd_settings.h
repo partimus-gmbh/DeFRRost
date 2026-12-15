@@ -129,8 +129,19 @@ extern void bfd_settings_resolve(enum bfd_kind kind, const struct bfd_layer *ses
  *
  * - An entry: its layer. Its profile, else the clients' profile below.
  * - No entry, one client: that client's layer and profile.
- * - No entry, several clients: no layer (the session runs its profile and
- *   the defaults), and the clients' profile below.
+ * - No entry, several clients: each client asks for a value of each
+ *   setting, what bfd_settings_resolve() gives for its layer and its own
+ *   profile's (its value, else its profile's, else the default). The
+ *   session's layer sets each ordered setting that applies to the kind to
+ *   the most demanding value any client asks for:
+ *     detect-multiplier, transmit, receive, echo transmit and echo receive
+ *     interval: the smallest;
+ *     minimum-ttl: the largest;
+ *     passive: only where every client asks for it (active beats passive);
+ *     log of session changes: where any client asks for it.
+ *   The other settings (admin-down, demand, echo on or off, and the key
+ *   chain with meticulous) are not ordered: the layer leaves them unset,
+ *   they come from the clients' profile below, else the default.
  * The clients' profile: of the profile names the clients give, the first
  * in byte order, none where no client names one.
  */
@@ -160,12 +171,14 @@ struct bfd_owner {
 	const struct bfd_layer *layer;
 	/* NULL: no profile */
 	const char *profile;
+	/* BFD_OWNER_CLIENTS: the layer, the most demanding of the clients' values */
+	struct bfd_layer clients;
 };
 
 /*
  * kind is the session's. entry is NULL without a configured entry,
  * entry_profile NULL or empty where the entry names none. The answer points
- * into the arguments.
+ * into the arguments, or at out->clients.
  */
 extern void bfd_owner_resolve(enum bfd_kind kind, const struct bfd_layer *entry,
 			      const char *entry_profile, const struct bfd_client_reg *clients,

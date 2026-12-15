@@ -1052,6 +1052,25 @@ struct bfd_client_reg *ptm_bfd_client_regs(const struct bfd_session *bs)
 	return regs;
 }
 
+void ptm_bfd_client_profile_update(const char *name)
+{
+	struct ptm_client_notification *pcn;
+	struct ptm_client *pc;
+
+	TAILQ_FOREACH (pc, &pcqueue, pc_entry) {
+		TAILQ_FOREACH (pcn, &pc->pc_pcnqueue, pcn_entry) {
+			struct bfd_session *bs = pcn->pcn_bs;
+
+			if (!bs || strcmp(pcn->pcn_profile, name))
+				continue;
+			/* bfd_profile_update() applies the sessions that run with it */
+			if (bs->profile_name && !strcmp(bs->profile_name, name))
+				continue;
+			bfd_session_apply(bs);
+		}
+	}
+}
+
 static void pcn_free(struct ptm_client_notification *pcn)
 {
 	struct ptm_client *pc;
