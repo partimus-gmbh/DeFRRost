@@ -24,20 +24,6 @@
 #include "zebra/zebra_routemap.h"
 #include "zebra/label_manager.h"
 
-/* MPLS LSP configuration write function. */
-static int zebra_mpls_config(struct vty *vty)
-{
-	int write = 0;
-	struct zebra_vrf *zvrf;
-
-	zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
-
-	write += zebra_mpls_write_label_block_config(vty, zvrf);
-	write += lm_write_label_block_config_call(vty, zvrf);
-
-	return write;
-}
-
 DEFUN (show_mpls_fec,
        show_mpls_fec_cmd,
        "show mpls fec [<A.B.C.D/M|X:X::X:X/M>]",
@@ -116,93 +102,10 @@ DEFUN (show_mpls_status,
 	return CMD_SUCCESS;
 }
 
-static int zebra_mpls_global_block(struct vty *vty, int add_cmd,
-				   const char *start_label_str,
-				   const char *end_label_str)
-{
-	int ret;
-	uint32_t start_label;
-	uint32_t end_label;
-	struct zebra_vrf *zvrf;
-
-	zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
-
-	if (add_cmd) {
-		if (!start_label_str || !end_label_str) {
-			vty_out(vty, "%% Labels not specified\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-
-		start_label = atoi(start_label_str);
-		end_label = atoi(end_label_str);
-		if (!IS_MPLS_UNRESERVED_LABEL(start_label)
-		    || !IS_MPLS_UNRESERVED_LABEL(end_label)) {
-			vty_out(vty, "%% Invalid label\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-		if (end_label < start_label) {
-			vty_out(vty, "%% End label is less than Start label\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-
-		ret = zebra_mpls_label_block_add(zvrf, start_label, end_label);
-	} else
-		ret = zebra_mpls_label_block_del(zvrf);
-
-	if (ret) {
-		vty_out(vty, "%% Global label block could not be %s\n",
-			add_cmd ? "added" : "deleted");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	return CMD_SUCCESS;
-}
-
-DEFUN (mpls_label_global_block,
-       mpls_label_global_block_cmd,
-       "mpls label global-block (16-1048575) (16-1048575)",
-       MPLS_STR
-       "Label configuration\n"
-       "Configure global label block\n"
-       "Start label\n"
-       "End label\n")
-{
-	return zebra_mpls_global_block(vty, 1, argv[3]->arg, argv[4]->arg);
-}
-
-DEFUN (no_mpls_label_global_block,
-       no_mpls_label_global_block_cmd,
-       "no mpls label global-block [(16-1048575) (16-1048575)]",
-       NO_STR
-       MPLS_STR
-       "Label configuration\n"
-       "Configure global label block\n"
-       "Start label\n"
-       "End label\n")
-{
-	return zebra_mpls_global_block(vty, 0, NULL, NULL);
-}
-
-static int zebra_mpls_config(struct vty *vty);
-/* MPLS node for MPLS LSP. */
-static struct cmd_node mpls_node = {
-	.name = "mpls",
-	.node = MPLS_NODE,
-	.prompt = "",
-	.config_write = zebra_mpls_config,
-};
-
 /* MPLS VTY.  */
 void zebra_mpls_vty_init(void)
 {
 	install_element(VIEW_NODE, &show_mpls_status_cmd);
-
-	install_node(&mpls_node);
-
-
-	install_element(CONFIG_NODE, &mpls_label_global_block_cmd);
-	install_element(CONFIG_NODE, &no_mpls_label_global_block_cmd);
-
 	install_element(VIEW_NODE, &show_mpls_table_cmd);
 	install_element(VIEW_NODE, &show_mpls_table_lsp_cmd);
 	install_element(VIEW_NODE, &show_mpls_fec_cmd);

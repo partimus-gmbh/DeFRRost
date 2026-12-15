@@ -234,6 +234,46 @@ const struct frr_yang_module_info frr_zebra_info = {
 				.modify = zebra_mpls_fec_binding_label_modify,
 			}
 		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/global-label-block",
+			.cbs = {
+				.create = zebra_mpls_global_label_block_create,
+				.destroy = zebra_mpls_global_label_block_destroy,
+				.apply_finish = zebra_mpls_global_label_block_apply_finish,
+			}
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/global-label-block/start",
+			.cbs = {
+				.modify = zebra_mpls_label_block_bound_modify,
+			}
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/global-label-block/end",
+			.cbs = {
+				.modify = zebra_mpls_label_block_bound_modify,
+			}
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/dynamic-label-block",
+			.cbs = {
+				.create = zebra_mpls_dynamic_label_block_create,
+				.destroy = zebra_mpls_dynamic_label_block_destroy,
+				.apply_finish = zebra_mpls_dynamic_label_block_apply_finish,
+			}
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/dynamic-label-block/start",
+			.cbs = {
+				.modify = zebra_mpls_label_block_bound_modify,
+			}
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/dynamic-label-block/end",
+			.cbs = {
+				.modify = zebra_mpls_label_block_bound_modify,
+			}
+		},
 #if HAVE_BFDD == 0
 		{
 			.xpath = "/frr-zebra:zebra/ptm-enable",

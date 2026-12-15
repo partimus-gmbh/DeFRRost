@@ -3793,23 +3793,6 @@ int zebra_mpls_label_block_del(struct zebra_vrf *zvrf)
 }
 
 /*
- * Display MPLS global label block configuration (VTY command handler).
- */
-int zebra_mpls_write_label_block_config(struct vty *vty, struct zebra_vrf *zvrf)
-{
-	if (zvrf->mpls_srgb.start_label == 0)
-		return 0;
-
-	if ((zvrf->mpls_srgb.start_label != MPLS_DEFAULT_MIN_SRGB_LABEL)
-	    || (zvrf->mpls_srgb.end_label != MPLS_DEFAULT_MAX_SRGB_LABEL)) {
-		vty_out(vty, "mpls label global-block %u %u\n",
-			zvrf->mpls_srgb.start_label, zvrf->mpls_srgb.end_label);
-	}
-
-	return 1;
-}
-
-/*
  * Called when VRF becomes inactive, cleans up information but keeps
  * the table itself.
  */

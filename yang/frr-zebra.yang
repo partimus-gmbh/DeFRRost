@@ -3430,6 +3430,51 @@ module frr-zebra {
              label is bound to one prefix only.";
         }
       }
+      container global-label-block {
+        presence
+          "Use the block below instead of the default, 8000 to 50000.";
+        description
+          "The global label block: the labels that label indexes of
+           FECs derive from.";
+        must "end >= start" {
+          error-message "The end of the label block is below its start.";
+        }
+        leaf start {
+          type rt-types:mpls-label-general-use;
+          mandatory true;
+          description
+            "The first label of the block.";
+        }
+        leaf end {
+          type rt-types:mpls-label-general-use;
+          mandatory true;
+          description
+            "The last label of the block.";
+        }
+      }
+      container dynamic-label-block {
+        presence
+          "Give dynamic label chunks from the block below only, instead
+           of from all labels.";
+        description
+          "The block of labels the label manager gives dynamic chunks
+           from.";
+        must "end >= start" {
+          error-message "The end of the label block is below its start.";
+        }
+        leaf start {
+          type rt-types:mpls-label-general-use;
+          mandatory true;
+          description
+            "The first label of the block.";
+        }
+        leaf end {
+          type rt-types:mpls-label-general-use;
+          mandatory true;
+          description
+            "The last label of the block.";
+        }
+      }
     }
     leaf ptm-enable {
       if-feature ptm-bfd;

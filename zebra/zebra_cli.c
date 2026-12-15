@@ -6,6 +6,7 @@
 
 #include "command.h"
 #include "frrdistance.h"
+#include "mpls.h"
 #include "northbound_cli.h"
 #include "vrf.h"
 
@@ -655,6 +656,100 @@ static void zebra_mpls_fec_binding_cli_write(struct vty *vty, const struct lyd_n
 {
 	vty_out(vty, "mpls label bind %s %s\n", yang_dnode_get_string(dnode, "prefix"),
 		yang_dnode_get_string(dnode, "label"));
+}
+
+/* A label block of the CLI, start and end, at xpath: the default range deletes it */
+static int zebra_cli_label_block(struct vty *vty, const char *xpath, long start, long end,
+				 long default_start, long default_end)
+{
+	char leaf[XPATH_MAXLEN];
+	/* the change keeps a pointer to its value until the apply */
+	char start_value[16];
+	char end_value[16];
+
+	if (start == default_start && end == default_end) {
+		nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
+		return nb_cli_apply_changes(vty, NULL);
+	}
+
+	snprintfrr(leaf, sizeof(leaf), "%s/start", xpath);
+	snprintfrr(start_value, sizeof(start_value), "%ld", start);
+	nb_cli_enqueue_change(vty, leaf, NB_OP_MODIFY, start_value);
+	snprintfrr(leaf, sizeof(leaf), "%s/end", xpath);
+	snprintfrr(end_value, sizeof(end_value), "%ld", end);
+	nb_cli_enqueue_change(vty, leaf, NB_OP_MODIFY, end_value);
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+DEFPY_YANG (mpls_label_global_block,
+	    mpls_label_global_block_cmd,
+	    "mpls label global-block (16-1048575)$start (16-1048575)$end",
+	    MPLS_STR
+	    "Label configuration\n"
+	    "Configure global label block\n"
+	    "Start label\n"
+	    "End label\n")
+{
+	return zebra_cli_label_block(vty, ZEBRA_MPLS_XPATH "/global-label-block", start, end,
+				     MPLS_DEFAULT_MIN_SRGB_LABEL, MPLS_DEFAULT_MAX_SRGB_LABEL);
+}
+
+DEFPY_YANG (no_mpls_label_global_block,
+	    no_mpls_label_global_block_cmd,
+	    "no mpls label global-block [(16-1048575) (16-1048575)]",
+	    NO_STR
+	    MPLS_STR
+	    "Label configuration\n"
+	    "Configure global label block\n"
+	    "Start label\n"
+	    "End label\n")
+{
+	nb_cli_enqueue_change(vty, ZEBRA_MPLS_XPATH "/global-label-block", NB_OP_DESTROY, NULL);
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_mpls_global_label_block_cli_write(struct vty *vty, const struct lyd_node *dnode,
+						    bool show_defaults)
+{
+	vty_out(vty, "mpls label global-block %u %u\n", yang_dnode_get_uint32(dnode, "start"),
+		yang_dnode_get_uint32(dnode, "end"));
+}
+
+DEFPY_YANG (mpls_label_dynamic_block,
+	    mpls_label_dynamic_block_cmd,
+	    "mpls label dynamic-block (16-1048575)$start (16-1048575)$end",
+	    MPLS_STR
+	    "Label configuration\n"
+	    "Configure dynamic label block\n"
+	    "Start label\n"
+	    "End label\n")
+{
+	return zebra_cli_label_block(vty, ZEBRA_MPLS_XPATH "/dynamic-label-block", start, end,
+				     MPLS_LABEL_UNRESERVED_MIN, MPLS_LABEL_MAX);
+}
+
+DEFPY_YANG (no_mpls_label_dynamic_block,
+	    no_mpls_label_dynamic_block_cmd,
+	    "no mpls label dynamic-block [(16-1048575) (16-1048575)]",
+	    NO_STR
+	    MPLS_STR
+	    "Label configuration\n"
+	    "Configure dynamic label block\n"
+	    "Start label\n"
+	    "End label\n")
+{
+	nb_cli_enqueue_change(vty, ZEBRA_MPLS_XPATH "/dynamic-label-block", NB_OP_DESTROY, NULL);
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_mpls_dynamic_label_block_cli_write(struct vty *vty, const struct lyd_node *dnode,
+						     bool show_defaults)
+{
+	vty_out(vty, "mpls label dynamic-block %u %u\n", yang_dnode_get_uint32(dnode, "start"),
+		yang_dnode_get_uint32(dnode, "end"));
 }
 
 DEFPY_YANG (ip_zebra_import_table_distance,
@@ -3299,6 +3394,14 @@ const struct frr_yang_module_info frr_zebra_cli_info = {
 			.cbs.cli_show = zebra_mpls_fec_binding_cli_write,
 		},
 		{
+			.xpath = "/frr-zebra:zebra/mpls/global-label-block",
+			.cbs.cli_show = zebra_mpls_global_label_block_cli_write,
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/dynamic-label-block",
+			.cbs.cli_show = zebra_mpls_dynamic_label_block_cli_write,
+		},
+		{
 			.xpath = "/frr-zebra:zebra/zapi-packets",
 			.cbs.cli_show = zebra_zapi_packets_cli_write,
 		},
@@ -3672,6 +3775,10 @@ void zebra_cli_init(void)
 	install_element(CONFIG_NODE, &no_mpls_static_lsp_cmd);
 	install_element(CONFIG_NODE, &mpls_label_bind_cmd);
 	install_element(CONFIG_NODE, &no_mpls_label_bind_cmd);
+	install_element(CONFIG_NODE, &mpls_label_global_block_cmd);
+	install_element(CONFIG_NODE, &no_mpls_label_global_block_cmd);
+	install_element(CONFIG_NODE, &mpls_label_dynamic_block_cmd);
+	install_element(CONFIG_NODE, &no_mpls_label_dynamic_block_cmd);
 	install_element(CONFIG_NODE, &zebra_zapi_packets_cmd);
 	install_element(CONFIG_NODE, &zebra_workqueue_timer_cmd);
 	install_element(CONFIG_NODE, &ip_zebra_import_table_distance_cmd);

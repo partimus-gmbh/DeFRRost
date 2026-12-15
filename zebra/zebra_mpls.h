@@ -140,11 +140,6 @@ int zebra_mpls_label_block_add(struct zebra_vrf *zvrf, uint32_t start_label,
 int zebra_mpls_label_block_del(struct zebra_vrf *vrf);
 
 /*
- * Display MPLS global label block configuration (VTY command handler).
- */
-int zebra_mpls_write_label_block_config(struct vty *vty, struct zebra_vrf *vrf);
-
-/*
  * Install dynamic LSP entry.
  */
 void zebra_mpls_lsp_install(struct zebra_vrf *zvrf, struct route_node *rn,

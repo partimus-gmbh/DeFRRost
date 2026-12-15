@@ -82,6 +82,13 @@ int zebra_mpls_static_lsp_nexthop_out_label_modify(struct nb_cb_modify_args *arg
 int zebra_mpls_fec_binding_create(struct nb_cb_create_args *args);
 int zebra_mpls_fec_binding_destroy(struct nb_cb_destroy_args *args);
 int zebra_mpls_fec_binding_label_modify(struct nb_cb_modify_args *args);
+int zebra_mpls_global_label_block_create(struct nb_cb_create_args *args);
+int zebra_mpls_global_label_block_destroy(struct nb_cb_destroy_args *args);
+void zebra_mpls_global_label_block_apply_finish(struct nb_cb_apply_finish_args *args);
+int zebra_mpls_dynamic_label_block_create(struct nb_cb_create_args *args);
+int zebra_mpls_dynamic_label_block_destroy(struct nb_cb_destroy_args *args);
+void zebra_mpls_dynamic_label_block_apply_finish(struct nb_cb_apply_finish_args *args);
+int zebra_mpls_label_block_bound_modify(struct nb_cb_modify_args *args);
 #if HAVE_BFDD == 0
 int zebra_ptm_enable_modify(struct nb_cb_modify_args *args);
 #endif

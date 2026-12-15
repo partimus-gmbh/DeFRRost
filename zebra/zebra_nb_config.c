@@ -34,6 +34,7 @@
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_pbr.h"
 #include "zebra/zebra_mpls.h"
+#include "zebra/label_manager.h"
 #include "zebra/kernel_netlink.h"
 #include "lib/frrscript.h"
 
@@ -660,6 +661,67 @@ int zebra_mpls_fec_binding_label_modify(struct nb_cb_modify_args *args)
 				      zebra_mpls_label(args->dnode, p.family)))
 		zlog_warn("FEC %pFX: the label binding could not be added", &p);
 
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/mpls/global-label-block
+ */
+int zebra_mpls_global_label_block_create(struct nb_cb_create_args *args)
+{
+	/* apply_finish sets it */
+	return NB_OK;
+}
+
+int zebra_mpls_global_label_block_destroy(struct nb_cb_destroy_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	zebra_mpls_label_block_del(zebra_vrf_lookup_by_id(VRF_DEFAULT));
+
+	return NB_OK;
+}
+
+void zebra_mpls_global_label_block_apply_finish(struct nb_cb_apply_finish_args *args)
+{
+	zebra_mpls_label_block_add(zebra_vrf_lookup_by_id(VRF_DEFAULT),
+				   yang_dnode_get_uint32(args->dnode, "start"),
+				   yang_dnode_get_uint32(args->dnode, "end"));
+}
+
+/*
+ * XPath: /frr-zebra:zebra/mpls/dynamic-label-block
+ */
+int zebra_mpls_dynamic_label_block_create(struct nb_cb_create_args *args)
+{
+	/* apply_finish sets it */
+	return NB_OK;
+}
+
+int zebra_mpls_dynamic_label_block_destroy(struct nb_cb_destroy_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	lm_dynamic_block_set(MPLS_LABEL_UNRESERVED_MIN, MPLS_LABEL_MAX);
+
+	return NB_OK;
+}
+
+void zebra_mpls_dynamic_label_block_apply_finish(struct nb_cb_apply_finish_args *args)
+{
+	lm_dynamic_block_set(yang_dnode_get_uint32(args->dnode, "start"),
+			     yang_dnode_get_uint32(args->dnode, "end"));
+}
+
+/*
+ * XPath: /frr-zebra:zebra/mpls/global-label-block/start,
+ * /frr-zebra:zebra/mpls/global-label-block/end and the same of
+ * dynamic-label-block: the block's apply_finish applies them
+ */
+int zebra_mpls_label_block_bound_modify(struct nb_cb_modify_args *args)
+{
 	return NB_OK;
 }
 
