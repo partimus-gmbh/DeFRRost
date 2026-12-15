@@ -785,6 +785,10 @@ module frr-bfd {
           container initiator {
             presence
               "An S-BFD initiator.";
+            must "contains(address, ':') = contains(../source-address, ':')" {
+              error-message
+                "initiator address and source-address are of different families.";
+            }
             description
               "Sends to a reflector (RFC 7880 section 7.3).";
             leaf address {
