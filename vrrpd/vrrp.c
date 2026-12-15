@@ -33,8 +33,6 @@ DEFINE_MTYPE_STATIC(VRRPD, VRRP_RTR, "VRRP Router");
 
 /* statics */
 struct hash *vrrp_vrouters_hash;
-bool vrrp_autoconfig_is_on;
-int vrrp_autoconfig_version;
 
 struct vrrp_defaults vd;
 
@@ -1860,375 +1858,6 @@ int vrrp_event(struct vrrp_router *r, int event)
 }
 
 
-/* Autoconfig -------------------------------------------------------------- */
-
-/*
- * Set the configured addresses for this VRRP instance to exactly the addresses
- * present on its macvlan subinterface(s).
- *
- * vr
- *    VRRP router to act on
- */
-static void vrrp_autoconfig_autoaddrupdate(struct vrrp_router *r)
-{
-	struct connected *c = NULL;
-	bool is_v6_ll;
-
-	if (!r->mvl_ifp)
-		return;
-
-	DEBUGD(&vrrp_dbg_auto,
-	       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
-	       "Setting Virtual IP list to match IPv4 addresses on %s",
-	       r->vr->vrid, family2str(r->family), r->mvl_ifp->name);
-	frr_each (if_connected, r->mvl_ifp->connected, c) {
-		is_v6_ll = (c->address->family == AF_INET6
-			    && IN6_IS_ADDR_LINKLOCAL(&c->address->u.prefix6));
-		if (c->address->family == r->family && !is_v6_ll) {
-			DEBUGD(&vrrp_dbg_auto,
-			       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
-			       "Adding %pFX",
-			       r->vr->vrid, family2str(r->family), c->address);
-			if (r->family == AF_INET)
-				vrrp_add_ipv4(r->vr, c->address->u.prefix4);
-			else if (r->version == 3)
-				vrrp_add_ipv6(r->vr, c->address->u.prefix6);
-		}
-	}
-
-	vrrp_check_start(r->vr);
-
-	if (r->addrs->count == 0 && r->fsm.state != VRRP_STATE_INITIALIZE) {
-		DEBUGD(&vrrp_dbg_auto,
-		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
-		       "Virtual IP list is empty; shutting down",
-		       r->vr->vrid, family2str(r->family));
-		vrrp_event(r, VRRP_EVENT_SHUTDOWN);
-	}
-}
-
-static struct vrrp_vrouter *
-vrrp_autoconfig_autocreate(struct interface *mvl_ifp)
-{
-	struct interface *p;
-	struct vrrp_vrouter *vr;
-
-	p = if_lookup_by_index(mvl_ifp->link_ifindex, mvl_ifp->vrf->vrf_id);
-
-	if (!p)
-		return NULL;
-
-	uint8_t vrid = mvl_ifp->hw_addr[5];
-	uint8_t fam = mvl_ifp->hw_addr[4];
-
-	vr = vrrp_lookup(p, vrid);
-	if (vr && vr->services)
-		return NULL;
-
-	DEBUGD(&vrrp_dbg_auto,
-	       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
-	       "Autoconfiguring VRRP on %s",
-	       vrid, family2str(fam), p->name);
-
-	vr = vrrp_vrouter_create(p, vrid, vrrp_autoconfig_version);
-
-	if (!vr) {
-		zlog_warn(VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
-			  "Failed to autoconfigure VRRP on %s",
-			  vrid, family2str(fam), p->name);
-		return NULL;
-	}
-
-	vr->autoconf = true;
-
-	/*
-	 * If these interfaces are protodown on, we need to un-protodown them
-	 * in order to get Zebra to send us their addresses so we can
-	 * autoconfigure them.
-	 */
-	if (vr->v4->mvl_ifp)
-		vrrp_zclient_send_interface_protodown(vr->v4->mvl_ifp, false);
-	if (vr->v6->mvl_ifp)
-		vrrp_zclient_send_interface_protodown(vr->v6->mvl_ifp, false);
-
-	 /* If they're not, we can go ahead and add the addresses we have */
-	vrrp_autoconfig_autoaddrupdate(vr->v4);
-	vrrp_autoconfig_autoaddrupdate(vr->v6);
-
-	return vr;
-}
-
-/*
- * Callback to notify autoconfig of interface add.
- *
- * If the interface is a VRRP-compatible device, and there is no existing VRRP
- * router running on it, one is created. All addresses on the interface are
- * added to the router.
- *
- * ifp
- *    Interface to operate on
- *
- * Returns:
- *    -1 on failure
- *     0 otherwise
- */
-static int vrrp_autoconfig_if_add(struct interface *ifp)
-{
-	bool created = false;
-	struct vrrp_vrouter *vr;
-
-	if (!vrrp_autoconfig_is_on)
-		return 0;
-
-	if (!ifp || !ifp->link_ifindex || !vrrp_ifp_has_vrrp_mac(ifp))
-		return -1;
-
-	vr = vrrp_lookup_by_if_mvl(ifp);
-
-	if (!vr) {
-		vr = vrrp_autoconfig_autocreate(ifp);
-		created = true;
-	}
-
-	if (!vr || !vr->autoconf)
-		return 0;
-
-	if (!created) {
-		/*
-		 * We didn't create it, but it has already been autoconfigured.
-		 * Try to attach this interface to the existing instance.
-		 */
-		if (!vr->v4->mvl_ifp) {
-			vrrp_attach_interface(vr->v4);
-			/* If we just attached it, make sure it's turned on */
-			if (vr->v4->mvl_ifp) {
-				vrrp_zclient_send_interface_protodown(
-					vr->v4->mvl_ifp, false);
-				/*
-				 * If it's already up, we can go ahead and add
-				 * the addresses we have
-				 */
-				vrrp_autoconfig_autoaddrupdate(vr->v4);
-			}
-		}
-		if (!vr->v6->mvl_ifp) {
-			vrrp_attach_interface(vr->v6);
-			/* If we just attached it, make sure it's turned on */
-			if (vr->v6->mvl_ifp) {
-				vrrp_zclient_send_interface_protodown(
-					vr->v6->mvl_ifp, false);
-				/*
-				 * If it's already up, we can go ahead and add
-				 * the addresses we have
-				 */
-				vrrp_autoconfig_autoaddrupdate(vr->v6);
-			}
-		}
-	}
-
-	return 0;
-}
-
-/*
- * Callback to notify autoconfig of interface delete.
- *
- * If the interface is a VRRP-compatible device, and a VRRP router is running
- * on it, and that VRRP router was automatically configured, it will be
- * deleted. If that was the last router for the corresponding VRID (i.e., if
- * this interface was a v4 VRRP interface and no v6 router is configured for
- * the same VRID) then the entire virtual router is deleted.
- *
- * ifp
- *    Interface to operate on
- *
- * Returns:
- *    -1 on failure
- *     0 otherwise
- */
-static int vrrp_autoconfig_if_del(struct interface *ifp)
-{
-	if (!vrrp_autoconfig_is_on)
-		return 0;
-
-	struct vrrp_vrouter *vr;
-	struct listnode *ln;
-	struct list *vrs;
-
-	vrs = vrrp_lookup_by_if_any(ifp);
-
-	for (ALL_LIST_ELEMENTS_RO(vrs, ln, vr))
-		if (vr->autoconf
-		    && (!vr->ifp || (!vr->v4->mvl_ifp && !vr->v6->mvl_ifp))) {
-			DEBUGD(&vrrp_dbg_auto,
-			       VRRP_LOGPFX VRRP_LOGPFX_VRID
-			       "All VRRP interfaces for instance deleted; destroying autoconfigured VRRP router",
-			       vr->vrid);
-			vrrp_vrouter_destroy(vr);
-		}
-
-	list_delete(&vrs);
-
-	return 0;
-}
-
-/*
- * Callback to notify autoconfig of interface up.
- *
- * Creates VRRP instance on interface if it does not exist. Otherwise does
- * nothing.
- *
- * ifp
- *    Interface to operate on
- *
- * Returns:
- *    -1 on failure
- *     0 otherwise
- */
-static int vrrp_autoconfig_if_up(struct interface *ifp)
-{
-	if (!vrrp_autoconfig_is_on)
-		return 0;
-
-	struct vrrp_vrouter *vr = vrrp_lookup_by_if_mvl(ifp);
-
-	if (vr && !vr->autoconf)
-		return 0;
-
-	if (!vr) {
-		vrrp_autoconfig_if_add(ifp);
-		return 0;
-	}
-
-	return 0;
-}
-
-/*
- * Callback to notify autoconfig of interface down.
- *
- * Does nothing. An interface down event is accompanied by address deletion
- * events for all the addresses on the interface; if an autoconfigured VRRP
- * router exists on this interface, then it will have all its addresses deleted
- * and end up in Initialize.
- *
- * ifp
- *    Interface to operate on
- *
- * Returns:
- *    -1 on failure
- *     0 otherwise
- */
-static int vrrp_autoconfig_if_down(struct interface *ifp)
-{
-	if (!vrrp_autoconfig_is_on)
-		return 0;
-
-	return 0;
-}
-
-/*
- * Callback to notify autoconfig of a new interface address.
- *
- * If a VRRP router exists on this interface, its address list is updated to
- * match the new address list. If no addresses remain, a Shutdown event is
- * issued to the VRRP router.
- *
- * ifp
- *    Interface to operate on
- *
- * Returns:
- *    -1 on failure
- *     0 otherwise
- *
- */
-static int vrrp_autoconfig_if_address_add(struct interface *ifp)
-{
-	if (!vrrp_autoconfig_is_on)
-		return 0;
-
-	struct vrrp_vrouter *vr = vrrp_lookup_by_if_mvl(ifp);
-
-	if (vr && vr->autoconf) {
-		if (vr->v4->mvl_ifp == ifp)
-			vrrp_autoconfig_autoaddrupdate(vr->v4);
-		else if (vr->v6->mvl_ifp == ifp)
-			vrrp_autoconfig_autoaddrupdate(vr->v6);
-	}
-
-	return 0;
-}
-
-/*
- * Callback to notify autoconfig of a removed interface address.
- *
- * If a VRRP router exists on this interface, its address list is updated to
- * match the new address list. If no addresses remain, a Shutdown event is
- * issued to the VRRP router.
- *
- * ifp
- *    Interface to operate on
- *
- * Returns:
- *    -1 on failure
- *     0 otherwise
- *
- */
-static int vrrp_autoconfig_if_address_del(struct interface *ifp)
-{
-	if (!vrrp_autoconfig_is_on)
-		return 0;
-
-	struct vrrp_vrouter *vr = vrrp_lookup_by_if_mvl(ifp);
-
-	if (vr && vr->autoconf) {
-		if (vr->v4->mvl_ifp == ifp)
-			vrrp_autoconfig_autoaddrupdate(vr->v4);
-		else if (vr->v6->mvl_ifp == ifp)
-			vrrp_autoconfig_autoaddrupdate(vr->v6);
-	}
-
-	return 0;
-}
-
-int vrrp_autoconfig(void)
-{
-	if (!vrrp_autoconfig_is_on)
-		return 0;
-
-	struct vrf *vrf;
-	struct interface *ifp;
-
-	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-		FOR_ALL_INTERFACES (vrf, ifp)
-			vrrp_autoconfig_if_add(ifp);
-	}
-
-	return 0;
-}
-
-void vrrp_autoconfig_on(int version)
-{
-	vrrp_autoconfig_is_on = true;
-	vrrp_autoconfig_version = version;
-
-	vrrp_autoconfig();
-}
-
-void vrrp_autoconfig_off(void)
-{
-	vrrp_autoconfig_is_on = false;
-
-	struct list *ll = hash_to_list(vrrp_vrouters_hash);
-
-	struct listnode *ln;
-	struct vrrp_vrouter *vr;
-
-	for (ALL_LIST_ELEMENTS_RO(ll, ln, vr))
-		if (vr->autoconf)
-			vrrp_vrouter_destroy(vr);
-
-	list_delete(&ll);
-}
-
 /* Interface tracking ------------------------------------------------------ */
 
 /*
@@ -2286,8 +1915,6 @@ void vrrp_if_up(struct interface *ifp)
 	}
 
 	list_delete(&vrs);
-
-	vrrp_autoconfig_if_up(ifp);
 }
 
 void vrrp_if_down(struct interface *ifp)
@@ -2305,15 +1932,12 @@ void vrrp_if_down(struct interface *ifp)
 
 		if (vr->ifp == ifp || vr->v4->mvl_ifp == ifp
 		    || vr->v6->mvl_ifp == ifp) {
-			DEBUGD(&vrrp_dbg_auto,
-			       VRRP_LOGPFX VRRP_LOGPFX_VRID "Interface %s down",
+			DEBUGD(&vrrp_dbg_zebra, VRRP_LOGPFX VRRP_LOGPFX_VRID "Interface %s down",
 			       vr->vrid, ifp->name);
 		}
 	}
 
 	list_delete(&vrs);
-
-	vrrp_autoconfig_if_down(ifp);
 }
 
 void vrrp_if_add(struct interface *ifp)
@@ -2324,7 +1948,6 @@ void vrrp_if_add(struct interface *ifp)
 	if (CHECK_FLAG(ifp->flags, IFF_UP))
 		vrrp_if_up(ifp);
 
-	vrrp_autoconfig_if_add(ifp);
 	vrrp_services_if_change();
 }
 
@@ -2399,8 +2022,6 @@ void vrrp_if_del(struct interface *ifp)
 	}
 
 	list_delete(&vrs);
-
-	vrrp_autoconfig_if_del(ifp);
 }
 
 /* addr is an address of ifp. */
@@ -2490,88 +2111,14 @@ void vrrp_if_address_add(struct interface *ifp)
 	list_delete(&vrs);
 
 	vrrp_services_check_sources(ifp);
-	vrrp_autoconfig_if_address_add(ifp);
 }
 
 void vrrp_if_address_del(struct interface *ifp)
 {
-	/*
-	 * Zebra is stupid and sends us address deletion notifications
-	 * when any of the following condition sets are met:
-	 *
-	 * - if_is_operative && address deleted
-	 * - if_is_operative -> !if_is_operative
-	 *
-	 * Note that the second one is nonsense, because Zebra behaves as
-	 * though an interface going down means all the addresses on that
-	 * interface got deleted. Which is a problem for autoconfig because all
-	 * the addresses on an interface going away means the VRRP session goes
-	 * to Initialize. However interfaces go down whenever we transition to
-	 * Backup, so this effectively means that for autoconfigured instances
-	 * we actually end up in Initialize whenever we try to go into Backup.
-	 *
-	 * Also, Zebra does NOT send us notifications when:
-	 * - !if_is_operative && address deleted
-	 *
-	 * Which means if we're in backup and an address is deleted out from
-	 * under us, we won't even know.
-	 *
-	 * The only solution here is to only resynchronize our address list
-	 * when:
-	 *
-	 * - An interfaces comes up
-	 * - An interface address is added
-	 * - An interface address is deleted AND the interface is up
-	 *
-	 * Even though this is only a problem with autoconfig at the moment I'm
-	 * papering over Zebra's braindead semantics here. Every piece of code
-	 * in this function should be protected by a check that the interface
-	 * is up.
-	 */
 	vrrp_services_check_sources(ifp);
-	if (if_is_operative(ifp))
-		vrrp_autoconfig_if_address_del(ifp);
 }
 
 /* Other ------------------------------------------------------------------- */
-
-int vrrp_config_write_global(struct vty *vty)
-{
-	unsigned int writes = 0;
-
-	if (vrrp_autoconfig_is_on && ++writes)
-		vty_out(vty, "vrrp autoconfigure%s\n",
-			vrrp_autoconfig_version == 2 ? " version 2" : "");
-
-	/* FIXME: needs to be updated for full YANG conversion. */
-	if (vd.priority != VRRP_DEFAULT_PRIORITY && ++writes)
-		vty_out(vty, "vrrp default priority %hhu\n", vd.priority);
-
-	if (vd.advertisement_interval != VRRP_DEFAULT_ADVINT && ++writes)
-		vty_out(vty,
-			"vrrp default advertisement-interval %u\n",
-			vd.advertisement_interval * CS2MS);
-
-	if (vd.preempt_mode != VRRP_DEFAULT_PREEMPT && ++writes)
-		vty_out(vty, "%svrrp default preempt\n",
-			!vd.preempt_mode ? "no " : "");
-
-	if (vd.accept_mode != VRRP_DEFAULT_ACCEPT && ++writes)
-		vty_out(vty, "%svrrp default accept\n",
-			!vd.accept_mode ? "no " : "");
-
-	if (vd.checksum_with_ipv4_pseudoheader !=
-		    VRRP_DEFAULT_CHECKSUM_WITH_IPV4_PSEUDOHEADER &&
-	    ++writes)
-		vty_out(vty, "%svrrp default checksum-with-ipv4-pseudoheader\n",
-			!vd.checksum_with_ipv4_pseudoheader ? "no " : "");
-
-	if (vd.shutdown != VRRP_DEFAULT_SHUTDOWN && ++writes)
-		vty_out(vty, "%svrrp default shutdown\n",
-			!vd.shutdown ? "no " : "");
-
-	return writes;
-}
 
 static unsigned int vrrp_hash_key(const void *arg)
 {
@@ -2610,7 +2157,6 @@ void vrrp_init(void)
 		"%s/checksum-with-ipv4-pseudoheader", VRRP_XPATH_FULL);
 	vd.shutdown = VRRP_DEFAULT_SHUTDOWN;
 
-	vrrp_autoconfig_version = 3;
 	vrrp_vrouters_hash = hash_create(&vrrp_hash_key, vrrp_hash_cmp,
 					 "VRRP virtual router hash");
 	vrf_init(NULL, NULL, NULL, NULL);

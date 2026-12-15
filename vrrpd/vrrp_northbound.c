@@ -35,13 +35,6 @@ static int lib_interface_vrrp_vrrp_group_create(struct nb_cb_create_args *args)
 		ifp = nb_running_get_entry(args->dnode, NULL, false);
 		if (ifp) {
 			vr = vrrp_lookup(ifp, vrid);
-			if (vr && vr->autoconf) {
-				snprintf(
-					args->errmsg, args->errmsg_len,
-					"Virtual Router with ID %d already exists on interface '%s'; created by VRRP autoconfiguration",
-					vrid, ifp->name);
-				return NB_ERR_VALIDATION;
-			}
 			if (vr && vr->services) {
 				snprintfrr(args->errmsg, args->errmsg_len,
 					   "Virtual Router with ID %d already exists on interface '%s'; it runs for an anycast set of frr-services",

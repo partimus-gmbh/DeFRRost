@@ -235,9 +235,6 @@ struct vrrp_router {
 struct vrrp_svc_set;
 
 struct vrrp_vrouter {
-	/* Whether this instance was automatically configured */
-	bool autoconf;
-
 	/*
 	 * The redundancy-mode vrrp set of frr-services this virtual router
 	 * runs for, NULL for a classic one (vrrp_services.c). Its macvlans
@@ -543,45 +540,6 @@ DECLARE_HOOK(vrrp_change_state_hook, (struct vrrp_router *r, int to), (r, to));
  */
 int vrrp_event(struct vrrp_router *r, int event);
 
-/* Autoconfig -------------------------------------------------------------- */
-
-/*
- * Search for and automatically configure VRRP instances on interfaces.
- *
- * ifp
- *    Interface to autoconfig. If it is a macvlan interface and has a VRRP MAC,
- *    a VRRP instance corresponding to VMAC assigned to macvlan will be created
- *    on the parent interface and all addresses on the macvlan interface except
- *    the v6 link local will be configured as VRRP addresses. If NULL, this
- *    treatment will be applied to all existing interfaces matching the above
- *    criterion.
- *
- * Returns:
- *    -1 on failure
- *     0 otherwise
- */
-int vrrp_autoconfig(void);
-
-/*
- * Enable autoconfiguration.
- *
- * Calling this function will cause vrrpd to automatically configure VRRP
- * instances on existing compatible macvlan interfaces. These instances will
- * react to interface up/down and address add/delete events to keep themselves
- * in sync with the available interfaces.
- *
- * version
- *    VRRP version to use for autoconfigured instances. Must be 2 or 3.
- */
-void vrrp_autoconfig_on(int version);
-
-/*
- * Disable autoconfiguration.
- *
- * Calling this function will delete all existing autoconfigured VRRP instances.
- */
-void vrrp_autoconfig_off(void);
-
 /* Interface Tracking ------------------------------------------------------ */
 
 void vrrp_if_add(struct interface *ifp);
@@ -592,17 +550,6 @@ void vrrp_if_address_add(struct interface *ifp);
 void vrrp_if_address_del(struct interface *ifp);
 
 /* Other ------------------------------------------------------------------- */
-
-/*
- * Write global level configuration to vty.
- *
- * vty
- *    vty to write config to
- *
- * Returns:
- *    # of lines written
- */
-int vrrp_config_write_global(struct vty *vty);
 
 /*
  * Find VRRP Virtual Router by Virtual Router ID

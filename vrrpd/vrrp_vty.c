@@ -306,63 +306,6 @@ void cli_show_checksum_with_ipv4_pseudoheader(struct vty *vty,
 		pre ? "" : "no ", vrid);
 }
 
-/* XXX: yang conversion */
-DEFPY_YANG(vrrp_autoconfigure,
-      vrrp_autoconfigure_cmd,
-      "[no] vrrp autoconfigure [version (2-3)]",
-      NO_STR
-      VRRP_STR
-      "Automatically set up VRRP instances on VRRP-compatible interfaces\n"
-      "Version for automatically configured instances\n"
-      VRRP_VERSION_STR)
-{
-	version = version ? version : 3;
-
-	if (!no)
-		vrrp_autoconfig_on(version);
-	else
-		vrrp_autoconfig_off();
-
-	return CMD_SUCCESS;
-}
-
-/* XXX: yang conversion */
-DEFPY_YANG(vrrp_default,
-      vrrp_default_cmd,
-      "[no] vrrp default <advertisement-interval$adv (10-40950)$advint|preempt$p|priority$prio (1-254)$prioval|checksum-with-ipv4-pseudoheader$ipv4ph|shutdown$s>",
-      NO_STR
-      VRRP_STR
-      "Configure defaults for new VRRP instances\n"
-      VRRP_ADVINT_STR
-      "Advertisement interval in milliseconds\n"
-      "Preempt mode\n"
-      VRRP_PRIORITY_STR
-      "Priority value\n"
-      "Checksum mode in VRRPv3\n"
-      "Force VRRP router into administrative shutdown\n")
-{
-	if (adv) {
-		if (advint % CS2MS != 0) {
-			vty_out(vty, "%% Value must be a multiple of %u\n",
-				(unsigned int)CS2MS);
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-		/* all internal computations are in centiseconds */
-		advint /= CS2MS;
-		vd.advertisement_interval = no ? VRRP_DEFAULT_ADVINT : advint;
-	}
-	if (p)
-		vd.preempt_mode = !no;
-	if (prio)
-		vd.priority = no ? VRRP_DEFAULT_PRIORITY : prioval;
-	if (ipv4ph)
-		vd.checksum_with_ipv4_pseudoheader = !no;
-	if (s)
-		vd.shutdown = !no;
-
-	return CMD_SUCCESS;
-}
-
 /* clang-format on */
 
 /*
@@ -407,7 +350,6 @@ static struct json_object *vrrp_build_json(struct vrrp_vrouter *vr)
 		json_object_object_add(j, "servicesSet", set);
 	}
 	json_object_int_add(j, "version", vr->version);
-	json_object_boolean_add(j, "autoconfigured", vr->autoconf);
 	json_object_boolean_add(j, "shutdown", vr->shutdown);
 	json_object_boolean_add(j, "preemptMode", vr->preempt_mode);
 	json_object_boolean_add(j, "acceptMode", vr->accept_mode);
@@ -525,8 +467,6 @@ static void vrrp_show(struct vty *vty, struct vrrp_vrouter *vr)
 			       vr->v6->version);
 	else
 		ttable_add_row(tt, "%s|%hhu", "Protocol Version", vr->version);
-	ttable_add_row(tt, "%s|%s", "Autoconfigured",
-		       vr->autoconf ? "Yes" : "No");
 	ttable_add_row(tt, "%s|%s", "Shutdown", vr->shutdown ? "Yes" : "No");
 	ttable_add_row(tt, "%s|%s", "Interface", vr->ifp->name);
 	prefix_mac2str(&vr->v4->vmac, ethstr4, sizeof(ethstr4));
@@ -731,12 +671,11 @@ DEFPY_YANG(vrrp_vrid_show_summary,
 
 DEFPY_YANG(debug_vrrp,
       debug_vrrp_cmd,
-      "[no] debug vrrp [{protocol$proto|autoconfigure$ac|packets$pkt|sockets$sock|ndisc$ndisc|arp$arp|zebra$zebra}]",
+      "[no] debug vrrp [{protocol$proto|packets$pkt|sockets$sock|ndisc$ndisc|arp$arp|zebra$zebra}]",
       NO_STR
       DEBUG_STR
       VRRP_STR
       "Debug protocol state\n"
-      "Debug autoconfiguration\n"
       "Debug sent and received packets\n"
       "Debug socket creation and configuration\n"
       "Debug Neighbor Discovery\n"
@@ -745,10 +684,9 @@ DEFPY_YANG(debug_vrrp,
 {
 	/* If no specific are given on/off them all */
 	if (strmatch(argv[argc - 1]->text, "vrrp"))
-		vrrp_debug_set(NULL, 0, vty->node, !no, true, true, true, true,
-			       true, true, true);
+		vrrp_debug_set(NULL, 0, vty->node, !no, true, true, true, true, true, true);
 	else
-		vrrp_debug_set(NULL, 0, vty->node, !no, !!proto, !!ac, !!pkt,
+		vrrp_debug_set(NULL, 0, vty->node, !no, !!proto, !!pkt,
 			       !!sock, !!ndisc, !!arp, !!zebra);
 
 	return CMD_SUCCESS;
@@ -770,16 +708,8 @@ DEFUN_NOSH (show_debugging_vrrp,
 
 /* clang-format on */
 
-static struct cmd_node vrrp_node = {
-	.name = "vrrp",
-	.node = VRRP_NODE,
-	.prompt = "",
-	.config_write = vrrp_config_write_global,
-};
-
 void vrrp_vty_init(void)
 {
-	install_node(&vrrp_node);
 	vrf_cmd_init(NULL);
 	if_cmd_init_default();
 
@@ -788,8 +718,6 @@ void vrrp_vty_init(void)
 	install_element(ENABLE_NODE, &show_debugging_vrrp_cmd);
 	install_element(ENABLE_NODE, &debug_vrrp_cmd);
 	install_element(CONFIG_NODE, &debug_vrrp_cmd);
-	install_element(CONFIG_NODE, &vrrp_autoconfigure_cmd);
-	install_element(CONFIG_NODE, &vrrp_default_cmd);
 	install_element(INTERFACE_NODE, &vrrp_vrid_cmd);
 	install_element(INTERFACE_NODE, &vrrp_shutdown_cmd);
 	install_element(INTERFACE_NODE, &vrrp_priority_cmd);
