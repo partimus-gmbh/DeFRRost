@@ -33,6 +33,12 @@ session that never comes up.
 - A reflector command asks for the candidate before it reads it, also
   when it changes nothing, and refuses to compute from an entry another
   session left incomplete in the candidate.
+- A configured peer takes a session at the apply of its commit: a
+  validation of the first configuration that is aborted leaves no mark on
+  a session a client holds, a client that registers the peer between the
+  prepare and the apply shares the one session, and a first configuration
+  that replaces a peer on any interface by the same peer on one makes the
+  session of the new peer.
 - SIGHUP changes nothing in bfdd.
 """
 
@@ -42,9 +48,11 @@ import os
 import re
 import shlex
 import signal
+import subprocess
 
 import pytest
 from lib import topotest, vty_recorder
+from lib.mgmt_apply_order import HOLD, RELEASE, held, hook, wait
 from lib.mgmt_edit import (
     config,
     config_loads_ok,
@@ -65,6 +73,10 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 PEER = "10.0.1.2"
 MHOP_PEER = "10.0.9.9"
 SRC = "2001:db8:1::1"
+# r2's address that no peer entry names, for sessions of clients
+V6PEER = "2001:db8:1::2"
+# a multihop peer that r1 reaches once the test gives it a route
+MHOP_CLIENT_PEER = "10.0.8.8"
 SRC2 = "2001:db8:1::2"
 
 
@@ -74,7 +86,8 @@ def tgen(request):
     tgen.start_topology()
     for router in tgen.routers().values():
         router.load_frr_config(
-            os.path.join(CWD, "%s/frr.conf" % router.name), extra_daemons=["bfdd"]
+            os.path.join(CWD, "%s/frr.conf" % router.name),
+            extra_daemons=["bfdd", "staticd"],
         )
     tgen.start_router()
     yield tgen
@@ -325,6 +338,69 @@ def command_beside_staged(router, op, xpath, command):
     return json.loads(out.strip().splitlines()[-1])
 
 
+def sessions_to(router, peer):
+    "bfdd's sessions to peer: their JSON, one per session."
+    out = json.loads(router.vtysh_cmd("show bfd peers json"))
+    return [p for p in out if p.get("peer") == peer]
+
+
+@retry(retry_timeout=60, retry_sleep=1)
+def wait_one_session(router, peer, kind, interface=None):
+    """bfdd has exactly one session to peer, of kind ("configured" or
+    "dynamic"), on interface (None: on any)."""
+    have = sessions_to(router, peer)
+    got = [(p.get("type"), p.get("interface")) for p in have]
+    if got != [(kind, interface)]:
+        return "%s: sessions to %s %s, want one %s" % (
+            router.name,
+            peer,
+            got,
+            (kind, interface),
+        )
+    return None
+
+
+@retry(retry_timeout=60, retry_sleep=1)
+def wait_no_session(router, peer):
+    have = sessions_to(router, peer)
+    if have:
+        return "%s: sessions to %s left: %s" % (
+            router.name,
+            peer,
+            [(p.get("type"), p.get("refcount")) for p in have],
+        )
+    return None
+
+
+@retry(retry_timeout=30, retry_sleep=0.5)
+def wait_some_session(router, peer):
+    return None if sessions_to(router, peer) else "no session to %s yet" % peer
+
+
+@retry(retry_timeout=60, retry_sleep=0.5)
+def wait_waiting_for_first_config(router, daemon="bfdd"):
+    "daemon is connected to mgmtd and waits for its first configuration."
+    out = router.vtysh_cmd("show mgmt backend-adapter all json", isjson=True)
+    states = {a["name"]: a["initialConfig"] for a in out.get("adapters", [])}
+    if states.get(daemon) not in ("held", "not in sync"):
+        return "%s: %s does not wait: %s" % (router.name, daemon, states)
+    return None
+
+
+@contextlib.contextmanager
+def frr_conf_with(router, *lines):
+    "/etc/frr/frr.conf with lines appended meanwhile."
+    router.cmd_raises("cp /etc/frr/frr.conf /etc/frr/frr.conf.saved")
+    router.cmd_raises(
+        "printf '%%s\\n' %s >> /etc/frr/frr.conf"
+        % " ".join(shlex.quote(line) for line in lines)
+    )
+    try:
+        yield
+    finally:
+        router.cmd_raises("mv /etc/frr/frr.conf.saved /etc/frr/frr.conf")
+
+
 def test_started(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -458,6 +534,90 @@ def test_sbfd_initiator_without_encapsulation_source_refused_by_mgmtd(tgen):
         },
         "sbfd-init session init1 has srv6-encap-data without srv6-source-ipv6",
     )
+
+
+def test_first_configuration_replaces_a_wildcard_peer_by_an_interface_peer(tgen):
+    """bfdd holds the peer V6PEER on any interface. mgmtd restarts with a
+    frr.conf that has the same peer on r1-eth0 instead: bfdd's one session
+    to it is the configured peer on r1-eth0."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    config(r1, "configure terminal\nbfd\npeer %s\n" % V6PEER)
+    assert wait_one_session(r1, V6PEER, "configured") is None
+    with frr_conf_with(r1, "bfd", " peer %s interface r1-eth0" % V6PEER, "exit"):
+        restart_mgmtd(r1)
+    assert wait_one_session(r1, V6PEER, "configured", "r1-eth0") is None
+    config(r1, "configure terminal\nbfd\nno peer %s interface r1-eth0\n" % V6PEER)
+    assert wait_no_session(r1, V6PEER) is None
+
+
+def test_validated_first_configuration_leaves_no_mark(tgen):
+    """A static route's BFD holds a session to V6PEER that no peer entry
+    names. mgmtd restarts, and while bfdd waits for its first configuration
+    a commit adds the peer V6PEER: bfdd validates the configuration the
+    commit would give it (a prepare that is aborted), then gets the peer
+    with its first configuration. Once the peer and the route are gone, so
+    is the session."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    route = "ipv6 route 2001:db8:9::/64 %s bfd" % V6PEER
+    config(r1, "configure terminal\n%s\n" % route)
+    assert wait_one_session(r1, V6PEER, "dynamic") is None
+    with frr_conf_with(r1, route):
+        r1.net.killRouterDaemons(["mgmtd"])
+        error = r1.net.startRouterDaemons(["mgmtd"], replay_config=False)
+        assert error == "", error
+        assert wait_waiting_for_first_config(r1) is None
+        config(r1, "configure terminal\nbfd\npeer %s\n" % V6PEER)
+        status, out, _ = r1.net.cmd_status("vtysh -b", warn=False)
+        assert status == 0, "the load of frr.conf failed, exit %s\n%s" % (status, out)
+        assert wait_initial_config(r1) is None
+    assert wait_one_session(r1, V6PEER, "configured") is None
+    config(r1, "configure terminal\nbfd\nno peer %s\n" % V6PEER)
+    assert wait_one_session(r1, V6PEER, "dynamic") is None
+    config(r1, "configure terminal\nno %s\n" % route)
+    assert wait_no_session(r1, V6PEER) is None
+    assert wait_session(r1) is None
+
+
+def test_registration_between_prepare_and_apply_shares_the_session(tgen):
+    """A commit adds the multihop peer MHOP_CLIENT_PEER and bfdd keeps its
+    apply. Meanwhile a static route's BFD registers the same multihop
+    session: its source is known once a route to the peer exists. After the
+    apply bfdd has one session to the peer, configured, and once the peer
+    and the route are gone none."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    route = "ip route 192.0.2.0/24 %s bfd multi-hop" % MHOP_CLIENT_PEER
+    peer = "peer %s multihop local-address 10.0.1.1" % MHOP_CLIENT_PEER
+    config(r1, "configure terminal\n%s\n" % route)
+    assert wait_no_session(r1, MHOP_CLIENT_PEER) is None
+    hook(r1, "bfdd", HOLD)
+    commit = None
+    try:
+        commit = r1.net.popen(
+            ["vtysh", "-c", "configure terminal", "-c", "bfd", "-c", peer],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        wait(lambda: held(r1, "bfdd"), "bfdd keeps no apply of the commit")
+        r1.cmd_raises("ip route add 10.0.8.0/24 via %s" % PEER)
+        assert wait_some_session(r1, MHOP_CLIENT_PEER) is None
+    finally:
+        r1.net.cmd_status("vtysh -d bfdd -c '%s'" % RELEASE, warn=False)
+        if commit:
+            out, _ = commit.communicate(timeout=60)
+            vtysh_ok(r1, "the commit of the peer", commit.returncode, out)
+    assert wait_one_session(r1, MHOP_CLIENT_PEER, "configured") is None
+    config(r1, "configure terminal\nbfd\nno %s\n" % peer)
+    config(r1, "configure terminal\nno %s\n" % route)
+    r1.cmd_raises("ip route del 10.0.8.0/24 via %s" % PEER)
+    assert wait_no_session(r1, MHOP_CLIENT_PEER) is None
 
 
 def test_bfdd_restart_alone_keeps_peers_and_profiles(tgen):
