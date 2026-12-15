@@ -44,14 +44,14 @@ static struct json_object *_peer_json_header(struct bfd_session *bs);
 static void _display_peer_json(struct vty *vty, struct bfd_session *bs);
 static void _display_peer(struct vty *vty, struct bfd_session *bs);
 static void _display_all_peers(struct vty *vty, char *vrfname, bool use_json);
-static void _display_peer_iter(struct hash_bucket *hb, void *arg);
-static void _display_peer_json_iter(struct hash_bucket *hb, void *arg);
-static void _display_peer_brief_json_iter(struct hash_bucket *hb, void *arg);
+static void _display_peer_iter(struct bfd_session *bs, void *arg);
+static void _display_peer_json_iter(struct bfd_session *bs, void *arg);
+static void _display_peer_brief_json_iter(struct bfd_session *bs, void *arg);
 static void _display_peer_counter(struct vty *vty, struct bfd_session *bs);
 static struct json_object *__display_peer_counters_json(struct bfd_session *bs);
 static void _display_peer_counters_json(struct vty *vty, struct bfd_session *bs);
-static void _display_peer_counter_iter(struct hash_bucket *hb, void *arg);
-static void _display_peer_counter_json_iter(struct hash_bucket *hb, void *arg);
+static void _display_peer_counter_iter(struct bfd_session *bs, void *arg);
+static void _display_peer_counter_json_iter(struct bfd_session *bs, void *arg);
 static void _display_peers_counter(struct vty *vty, char *vrfname, bool use_json);
 static void _display_rtt(uint32_t *min, uint32_t *avg, uint32_t *max,
 			 struct bfd_session *bs);
@@ -61,12 +61,12 @@ _find_peer_or_error(struct vty *vty, int argc, struct cmd_token **argv,
 		    const char *label, const char *peer_str,
 		    const char *local_str, const char *ifname,
 		    const char *vrfname);
-static void _display_bfd_by_bfdname_json_iter(struct hash_bucket *hb, void *arg);
-static void _display_bfd_by_bfdname_iter(struct hash_bucket *hb, void *arg);
+static void _display_bfd_by_bfdname_json_iter(struct bfd_session *bs, void *arg);
+static void _display_bfd_by_bfdname_iter(struct bfd_session *bs, void *arg);
 static void _display_bfd_by_bfdname(struct vty *vty, const char *vrfname, const char *bfdname,
 				    bool use_json);
-static void _display_bfd_counters_by_bfdname_iter(struct hash_bucket *hb, void *arg);
-static void _display_bfd_counters_json_by_bfdname_iter(struct hash_bucket *hb, void *arg);
+static void _display_bfd_counters_by_bfdname_iter(struct bfd_session *bs, void *arg);
+static void _display_bfd_counters_json_by_bfdname_iter(struct bfd_session *bs, void *arg);
 static void _display_bfd_counters_by_bfdname(struct vty *vty, const char *vrfname,
 					     const char *bfdname, bool use_json);
 static void _clear_bfd_counters_by_bfdname(const char *vrfname, const char *bfdname);
@@ -470,11 +470,10 @@ struct bfd_vrf_tuple {
 	const char *bfdname;
 };
 
-static void _display_peer_iter(struct hash_bucket *hb, void *arg)
+static void _display_peer_iter(struct bfd_session *bs, void *arg)
 {
 	struct bfd_vrf_tuple *bvt = (struct bfd_vrf_tuple *)arg;
 	struct vty *vty;
-	struct bfd_session *bs = hb->data;
 
 	if (!bvt)
 		return;
@@ -488,11 +487,10 @@ static void _display_peer_iter(struct hash_bucket *hb, void *arg)
 	_display_peer(vty, bs);
 }
 
-static void _display_bfd_by_bfdname_iter(struct hash_bucket *hb, void *arg)
+static void _display_bfd_by_bfdname_iter(struct bfd_session *bs, void *arg)
 {
 	struct bfd_vrf_tuple *bvt = (struct bfd_vrf_tuple *)arg;
 	struct vty *vty;
-	struct bfd_session *bs = hb->data;
 
 	if (!bvt)
 		return;
@@ -512,11 +510,10 @@ static void _display_bfd_by_bfdname_iter(struct hash_bucket *hb, void *arg)
 	_display_peer(vty, bs);
 }
 
-static void _display_peer_json_iter(struct hash_bucket *hb, void *arg)
+static void _display_peer_json_iter(struct bfd_session *bs, void *arg)
 {
 	struct bfd_vrf_tuple *bvt = (struct bfd_vrf_tuple *)arg;
 	struct json_object *jo, *jon = NULL;
-	struct bfd_session *bs = hb->data;
 
 	if (!bvt)
 		return;
@@ -537,11 +534,10 @@ static void _display_peer_json_iter(struct hash_bucket *hb, void *arg)
 	json_object_array_add(jo, jon);
 }
 
-static void _display_bfd_by_bfdname_json_iter(struct hash_bucket *hb, void *arg)
+static void _display_bfd_by_bfdname_json_iter(struct bfd_session *bs, void *arg)
 {
 	struct bfd_vrf_tuple *bvt = (struct bfd_vrf_tuple *)arg;
 	struct json_object *jo, *jon = NULL;
-	struct bfd_session *bs = hb->data;
 
 	if (!bvt)
 		return;
@@ -715,11 +711,10 @@ static void _display_peer_counters_json(struct vty *vty, struct bfd_session *bs)
 	vty_json(vty, jo);
 }
 
-static void _display_peer_counter_iter(struct hash_bucket *hb, void *arg)
+static void _display_peer_counter_iter(struct bfd_session *bs, void *arg)
 {
 	struct bfd_vrf_tuple *bvt = arg;
 	struct vty *vty;
-	struct bfd_session *bs = hb->data;
 
 	if (!bvt)
 		return;
@@ -734,10 +729,9 @@ static void _display_peer_counter_iter(struct hash_bucket *hb, void *arg)
 	_display_peer_counter(vty, bs);
 }
 
-static void _display_peer_counter_json_iter(struct hash_bucket *hb, void *arg)
+static void _display_peer_counter_json_iter(struct bfd_session *bs, void *arg)
 {
 	struct json_object *jo, *jon = NULL;
-	struct bfd_session *bs = hb->data;
 	struct bfd_vrf_tuple *bvt = arg;
 
 	if (!bvt)
@@ -779,11 +773,10 @@ static void _display_peers_counter(struct vty *vty, char *vrfname, bool use_json
 	vty_json(vty, jo);
 }
 
-static void _display_bfd_counters_by_bfdname_iter(struct hash_bucket *hb, void *arg)
+static void _display_bfd_counters_by_bfdname_iter(struct bfd_session *bs, void *arg)
 {
 	struct bfd_vrf_tuple *bvt = arg;
 	struct vty *vty;
-	struct bfd_session *bs = hb->data;
 
 	if (!bvt)
 		return;
@@ -801,10 +794,9 @@ static void _display_bfd_counters_by_bfdname_iter(struct hash_bucket *hb, void *
 
 	_display_peer_counter(vty, bs);
 }
-static void _display_bfd_counters_json_by_bfdname_iter(struct hash_bucket *hb, void *arg)
+static void _display_bfd_counters_json_by_bfdname_iter(struct bfd_session *bs, void *arg)
 {
 	struct json_object *jo, *jon = NULL;
-	struct bfd_session *bs = hb->data;
 	struct bfd_vrf_tuple *bvt = arg;
 
 	if (!bvt)
@@ -851,10 +843,9 @@ static void _display_bfd_counters_by_bfdname(struct vty *vty, const char *vrfnam
 
 	vty_json(vty, jo);
 }
-static void _clear_bfd_counters_by_bfdname_iter(struct hash_bucket *hb, void *arg)
+static void _clear_bfd_counters_by_bfdname_iter(struct bfd_session *bs, void *arg)
 {
 	struct bfd_vrf_tuple *bvt = arg;
-	struct bfd_session *bs = hb->data;
 
 	if (!bvt)
 		return;
@@ -921,11 +912,10 @@ static void _display_peer_brief(struct vty *vty, struct bfd_session *bs)
 	}
 }
 
-static void _display_peer_brief_iter(struct hash_bucket *hb, void *arg)
+static void _display_peer_brief_iter(struct bfd_session *bs, void *arg)
 {
 	struct bfd_vrf_tuple *bvt = arg;
 	struct vty *vty;
-	struct bfd_session *bs = hb->data;
 
 	if (!bvt)
 		return;
@@ -994,11 +984,10 @@ static struct json_object *_display_peer_brief_json(struct bfd_session *bs)
 	return jo;
 }
 
-static void _display_peer_brief_json_iter(struct hash_bucket *hb, void *arg)
+static void _display_peer_brief_json_iter(struct bfd_session *bs, void *arg)
 {
 	struct bfd_vrf_tuple *bvt = (struct bfd_vrf_tuple *)arg;
 	struct json_object *jo;
-	struct bfd_session *bs = hb->data;
 
 	if (!bvt)
 		return;

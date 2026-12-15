@@ -393,6 +393,8 @@ extern struct bfdproflist bplist;
 /*
  * Session state information
  */
+PREDECL_RBTREE_UNIQ(bfd_discrs);
+
 struct bfd_session {
 
 	/* protocol state per RFC 5880*/
@@ -490,6 +492,8 @@ struct bfd_session {
 	bool auth_seq_known;
 	struct timeval auth_last_rx_time;
 	bool auth_meticulous;
+	/* in the sessions by local discriminator */
+	struct bfd_discrs_item discr_item;
 };
 
 struct bfd_diag_str_list {
@@ -857,8 +861,12 @@ struct bfd_session *bfd_key_delete(struct bfd_key *key);
 bool bfd_id_insert(struct bfd_session *bs);
 bool bfd_key_insert(struct bfd_session *bs);
 
+/* The session with the lowest local discriminator above id, NULL for none. */
+struct bfd_session *bfd_id_next(uint32_t id);
+
 typedef void (*hash_iter_func)(struct hash_bucket *hb, void *arg);
-void bfd_id_iterate(hash_iter_func hif, void *arg);
+/* Each session in the order of its local discriminator. func may free it. */
+void bfd_id_iterate(void (*func)(struct bfd_session *bs, void *arg), void *arg);
 void bfd_key_iterate(hash_iter_func hif, void *arg);
 void sbfd_reflector_iterate(void (*func)(const struct sbfd_reflector *sr, void *arg), void *arg);
 

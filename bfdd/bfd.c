@@ -2443,8 +2443,17 @@ void bs_to_bpc(struct bfd_session *bs, struct bfd_peer_cfg *bpc)
 /*
  * BFD hash data structures to find sessions.
  */
-static struct hash *bfd_id_hash;
 static struct hash *bfd_key_hash;
+
+/* the sessions by their local discriminator, in its order */
+static int bfd_discr_cmp(const struct bfd_session *a, const struct bfd_session *b)
+{
+	return numcmp(a->discrs.my_discr, b->discrs.my_discr);
+}
+
+DECLARE_RBTREE_UNIQ(bfd_discrs, struct bfd_session, discr_item, bfd_discr_cmp);
+
+static struct bfd_discrs_head bfd_discrs;
 
 /* sbfd reflector entries, by their first discriminator */
 static int sbfd_reflector_cmp(const struct sbfd_reflector *a, const struct sbfd_reflector *b)
@@ -2456,26 +2465,7 @@ DECLARE_RBTREE_UNIQ(sbfd_reflectors, struct sbfd_reflector, item, sbfd_reflector
 
 static struct sbfd_reflectors_head sbfd_reflectors;
 
-static unsigned int bfd_id_hash_do(const void *p);
 static unsigned int bfd_key_hash_do(const void *p);
-
-static void _bfd_free(struct hash_bucket *hb,
-		      void *arg __attribute__((__unused__)));
-
-/* BFD hash for our discriminator. */
-static unsigned int bfd_id_hash_do(const void *p)
-{
-	const struct bfd_session *bs = p;
-
-	return jhash_1word(bs->discrs.my_discr, 0);
-}
-
-static bool bfd_id_hash_cmp(const void *n1, const void *n2)
-{
-	const struct bfd_session *bs1 = n1, *bs2 = n2;
-
-	return bs1->discrs.my_discr == bs2->discrs.my_discr;
-}
 
 /* BFD hash for single hop. */
 static unsigned int bfd_key_hash_do(const void *p)
@@ -2557,7 +2547,18 @@ struct bfd_session *bfd_id_lookup(uint32_t id)
 
 	bs.discrs.my_discr = id;
 
-	return hash_lookup(bfd_id_hash, &bs);
+	return bfd_discrs_find(&bfd_discrs, &bs);
+}
+
+struct bfd_session *bfd_id_next(uint32_t id)
+{
+	struct bfd_session bs;
+
+	if (id == UINT32_MAX)
+		return NULL;
+	bs.discrs.my_discr = id + 1;
+
+	return bfd_discrs_find_gteq(&bfd_discrs, &bs);
 }
 
 struct bfd_session *bfd_key_lookup(struct bfd_key *key)
@@ -2609,11 +2610,11 @@ static struct bfd_perm_vrf *_bfd_perm_vrf_find(const char *vrf_name)
  */
 struct bfd_session *bfd_id_delete(uint32_t id)
 {
-	struct bfd_session bs;
+	struct bfd_session *bs = bfd_id_lookup(id);
 
-	bs.discrs.my_discr = id;
-
-	return hash_release(bfd_id_hash, &bs);
+	if (bs)
+		bfd_discrs_del(&bfd_discrs, bs);
+	return bs;
 }
 
 struct bfd_session *bfd_key_delete(struct bfd_key *key)
@@ -2626,9 +2627,12 @@ struct bfd_session *bfd_key_delete(struct bfd_key *key)
 }
 
 /* Iteration functions. */
-void bfd_id_iterate(hash_iter_func hif, void *arg)
+void bfd_id_iterate(void (*func)(struct bfd_session *bs, void *arg), void *arg)
 {
-	hash_iterate(bfd_id_hash, hif, arg);
+	struct bfd_session *bs;
+
+	frr_each_safe (bfd_discrs, &bfd_discrs, bs)
+		func(bs, arg);
 }
 
 void bfd_key_iterate(hash_iter_func hif, void *arg)
@@ -2652,7 +2656,7 @@ void sbfd_reflector_iterate(void (*func)(const struct sbfd_reflector *sr, void *
  */
 bool bfd_id_insert(struct bfd_session *bs)
 {
-	return (hash_get(bfd_id_hash, bs, hash_alloc_intern) == bs);
+	return bfd_discrs_add(&bfd_discrs, bs) == NULL;
 }
 
 bool bfd_key_insert(struct bfd_session *bs)
@@ -2662,19 +2666,15 @@ bool bfd_key_insert(struct bfd_session *bs)
 
 void bfd_initialize(void)
 {
-	bfd_id_hash = hash_create(bfd_id_hash_do, bfd_id_hash_cmp,
-				  "BFD session discriminator hash");
+	bfd_discrs_init(&bfd_discrs);
 	bfd_key_hash = hash_create(bfd_key_hash_do, bfd_key_hash_cmp,
 				   "BFD session hash");
 	sbfd_reflectors_init(&sbfd_reflectors);
 	TAILQ_INIT(&bplist);
 }
 
-static void _bfd_free(struct hash_bucket *hb,
-		      void *arg __attribute__((__unused__)))
+static void _bfd_free(struct bfd_session *bs, void *arg __attribute__((__unused__)))
 {
-	struct bfd_session *bs = hb->data;
-
 	bfd_session_free(bs);
 }
 
@@ -2695,7 +2695,7 @@ void bfd_shutdown(void)
 	sbfd_reflector_flush();
 
 	/* Now free the hashes themselves. */
-	hash_clean_and_free(&bfd_id_hash, NULL);
+	bfd_discrs_fini(&bfd_discrs);
 	hash_clean_and_free(&bfd_key_hash, NULL);
 	sbfd_reflectors_fini(&sbfd_reflectors);
 
@@ -2823,48 +2823,35 @@ void bfd_vrfs_listen_update(void)
 	}
 }
 
-struct __bfd_session_echo {
-	/* VRF peers must match */
-	struct vrf *vrf;
-	/* Echo enabled or not */
-	bool enabled;
-};
-
-static int __bfd_session_has_echo(struct hash_bucket *hb, void *arg)
+/* Whether bfdd sends and receives the echo packets of the session in vrf. */
+static bool bfd_session_runs_echo(const struct bfd_session *session, const struct vrf *vrf)
 {
-	const struct bfd_session *session = hb->data;
-	struct __bfd_session_echo *has_echo = arg;
-
-	if (session->vrf != has_echo->vrf)
-		return HASHWALK_CONTINUE;
-	if (!CHECK_FLAG(session->flags, BFD_SESS_FLAG_ECHO))
-		return HASHWALK_CONTINUE;
 	/* A data plane sends and receives its sessions' echo. */
-	if (session->bdc)
-		return HASHWALK_CONTINUE;
-
-	has_echo->enabled = true;
-	return HASHWALK_ABORT;
+	return session->vrf == vrf && CHECK_FLAG(session->flags, BFD_SESS_FLAG_ECHO) &&
+	       !session->bdc;
 }
 
 void bfd_vrf_toggle_echo(struct bfd_vrf_global *bfd_vrf)
 {
-	struct __bfd_session_echo has_echo = {
-		.enabled = false,
-		.vrf = bfd_vrf->vrf,
-	};
+	const struct bfd_session *bs;
+	bool has_echo = false;
 
 	/* As bfd_vrf_start_sockets. */
 	if (!bfd_vrf_listens())
 		return;
 
 	/* Check for peers using echo */
-	hash_walk(bfd_id_hash, __bfd_session_has_echo, &has_echo);
+	frr_each (bfd_discrs_const, &bfd_discrs, bs) {
+		if (bfd_session_runs_echo(bs, bfd_vrf->vrf)) {
+			has_echo = true;
+			break;
+		}
+	}
 
 	/*
 	 * No peers using echo, close all echo sockets.
 	 */
-	if (!has_echo.enabled) {
+	if (!has_echo) {
 		if (bfd_vrf->bg_echo != -1) {
 			event_cancel(&bfd_vrf->bg_ev[4]);
 			close(bfd_vrf->bg_echo);
