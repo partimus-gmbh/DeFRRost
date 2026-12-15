@@ -23,15 +23,29 @@ enum ptm_msg_result {
 	PTM_MSG_OK,
 	/* the message ends before a field */
 	PTM_MSG_TRUNCATED,
-	/* the interface name does not fit bfdd's */
-	PTM_MSG_IFNAME_LONG,
+	/* bytes after the end of the message */
+	PTM_MSG_OVERLONG,
+	/* an address of no known family */
+	PTM_MSG_FAMILY,
 	/* a local address of another family than the peer's */
 	PTM_MSG_FAMILY_MIXED,
+	/* the interface name does not fit bfdd's */
+	PTM_MSG_IFNAME_LONG,
+	/* the profile name does not fit bfdd's */
+	PTM_MSG_PROFILE_LONG,
+	/* presence flags of a version bfdd does not know */
+	PTM_MSG_FLAGS_VERSION,
+	/* a presence flag bfdd does not know */
+	PTM_MSG_FLAGS_UNKNOWN,
+	/* a set value outside bfdd's range */
+	PTM_MSG_RANGE,
 };
 
 /*
  * Read the registration in msg, from the client's pid on (the relay's
- * command already read), into pid and bpc. Not filled: bpc's VRF name.
+ * command already read) to its end, into pid and bpc. Not filled: bpc's
+ * VRF name. With presence flags a value is set where its flag is, without
+ * them where it is not bfdd's default (lib/bfd.h, BFD_REG_FLAGS_V1).
  */
 extern enum ptm_msg_result ptm_msg_decode(struct stream *msg, uint32_t *pid,
 					  struct bfd_peer_cfg *bpc);

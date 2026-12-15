@@ -19,6 +19,29 @@ extern "C" {
 #define BFD_DEF_DETECT_MULT 3
 #define BFD_DEF_STRICT_HOLD_TIME 30 /* seconds */
 
+/*
+ * The values a registration may set, bfdd's ranges: a detect multiplier of
+ * 1 to 255, intervals of 10 to 4294967 milliseconds (the largest the 32 bit
+ * microsecond fields of RFC 5880 hold).
+ */
+#define BFD_MIN_DETECT_MULT 1
+#define BFD_MAX_DETECT_MULT 255
+#define BFD_MIN_INTERVAL    10
+#define BFD_MAX_INTERVAL    4294967
+
+/*
+ * Presence flags of a registration: after the profile name the byte
+ * BFD_REG_FLAGS_V1, then one byte of BFD_REG_SET_* bits. A value whose bit
+ * is set is set, also where it equals the default. A value whose bit is
+ * clear is unset: the session takes its profile's value, else the default.
+ * A registration without them sets each value other than the default.
+ */
+#define BFD_REG_FLAGS_V1	0x01
+#define BFD_REG_SET_DETECT_MULT 0x01
+#define BFD_REG_SET_MIN_RX	0x02
+#define BFD_REG_SET_MIN_TX	0x04
+#define BFD_REG_SET_ALL		(BFD_REG_SET_DETECT_MULT | BFD_REG_SET_MIN_RX | BFD_REG_SET_MIN_TX)
+
 #define BFD_STATUS_UNKNOWN    (1 << 0) /* BFD session status never received */
 #define BFD_STATUS_DOWN       (1 << 1) /* BFD session status is down */
 #define BFD_STATUS_UP         (1 << 2) /* BFD session status is up */
