@@ -20,6 +20,7 @@
 #endif /* VTYSH_EXTRACT_PL */
 
 #include "bfd.h"
+#include "bfd_model.h"
 #include "bfdd_nb.h"
 #include "sbfd_reflector_range.h"
 
@@ -1319,48 +1320,6 @@ static bool sbfd_reflector_parse_discr(struct vty *vty, const char *arg, uint32_
 	return true;
 }
 
-/* The entries of a list sbfd-reflector as read, sorted by first. */
-struct sbfd_reflector_list {
-	struct sbfd_reflector_range *ranges;
-	/* an entry without a mandatory leaf: its first discriminator, the leaf */
-	uint32_t incomplete;
-	const char *missing;
-};
-
-static int sbfd_reflector_read_entry(const struct lyd_node *dnode, void *arg)
-{
-	struct sbfd_reflector_list *list = arg;
-	struct sbfd_reflector_range range = {};
-
-	range.first = yang_dnode_get_uint32(dnode, "first-discriminator");
-	/* the candidate of another writer may lack them until its commit */
-	if (!yang_dnode_exists(dnode, "last-discriminator"))
-		list->missing = "last-discriminator";
-	else if (!yang_dnode_exists(dnode, "source-address"))
-		list->missing = "source-address";
-	if (list->missing) {
-		list->incomplete = range.first;
-		return YANG_ITER_STOP;
-	}
-	range.last = yang_dnode_get_uint32(dnode, "last-discriminator");
-	yang_dnode_get_ipv6(&range.source, dnode, "source-address");
-	darr_push(list->ranges, range);
-	return YANG_ITER_CONTINUE;
-}
-
-/*
- * The entries of the list sbfd-reflector below bfd into list. False when an
- * entry lacks a mandatory leaf (list->missing names it): the entries are
- * then not all read.
- */
-static bool sbfd_reflector_read(const struct lyd_node *bfd, struct sbfd_reflector_list *list)
-{
-	if (bfd)
-		yang_dnode_iterate(sbfd_reflector_read_entry, list, bfd, "./sbfd-reflector");
-	sbfd_reflector_range_sort(list->ranges);
-	return list->missing == NULL;
-}
-
 /* The text of an entry's values, which the enqueued changes point to. */
 struct sbfd_reflector_values {
 	char last[SBFD_REFLECTOR_RANGE_STRLEN];
@@ -1578,34 +1537,12 @@ int bfd_cli_validate_candidate(const struct nb_config *candidate,
 			       const struct nb_config_cbs *changes, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *bfd = yang_dnode_get(candidate->dnode, "/frr-bfdd:bfdd/bfd");
-	struct sbfd_reflector_range *ranges;
-	struct sbfd_reflector_list list = {};
-	char one[SBFD_REFLECTOR_RANGE_STRLEN], two[SBFD_REFLECTOR_RANGE_STRLEN];
-	int i, ret;
+	int ret;
 
 	ret = bfd_sessions_config_check(bfd, errmsg, errmsg_len);
 	if (ret != NB_OK)
 		return ret;
-
-	if (!sbfd_reflector_read(bfd, &list)) {
-		/* the schema's check of the mandatory leaves refuses it first */
-		snprintfrr(errmsg, errmsg_len, "The sbfd reflector entry %u has no %s",
-			   list.incomplete, list.missing);
-		darr_free(list.ranges);
-		return NB_ERR_VALIDATION;
-	}
-	ranges = list.ranges;
-	i = sbfd_reflector_range_overlap(ranges);
-	if (i >= 0) {
-		snprintfrr(errmsg, errmsg_len, "The sbfd reflector entries %s and %s overlap",
-			   sbfd_reflector_range_str(ranges[i].first, ranges[i].last, one,
-						    sizeof(one)),
-			   sbfd_reflector_range_str(ranges[i + 1].first, ranges[i + 1].last, two,
-						    sizeof(two)));
-		ret = NB_ERR_VALIDATION;
-	}
-	darr_free(ranges);
-	return ret;
+	return sbfd_reflector_entries_check(bfd, errmsg, errmsg_len);
 }
 
 void bfd_cli_peer_profile_show(struct vty *vty, const struct lyd_node *dnode,
