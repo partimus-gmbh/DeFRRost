@@ -15,7 +15,8 @@ affinity map blue. r1 sets the overload bit
 and runs vrrpd with one VRRP group on the link.
 
 - With nothing changing isisd's LSP stays: a flex-algo isisd does not take
-  part in is not a reason to generate it again and again.
+  part in is not a reason to generate it again and again, neither in its
+  SPF nor in the protection calculation of TI-LFA.
 - isisd's own vty takes no line of that configuration, `mpls-te inter-as`
   is gone.
 - isisd restarted alone, with no load of frr.conf, gets its configuration
@@ -264,6 +265,27 @@ def test_own_lsp_stays_while_nothing_changes(tgen):
     assert wait_adjacency(r1, "r2") is None
     steady, seen = steady_own_lsp(r1)
     assert steady, "r1 generates its LSP with nothing changing: %s" % seen
+
+
+def test_own_lsp_stays_with_ti_lfa_on_its_link(tgen):
+    """TI-LFA protects r1's link while segment routing is off: the
+    protection calculation of flex-algo 129, in which r1 takes no part,
+    makes r1 generate its LSP no more either. r1 shows that it takes no
+    part in 129."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    lfa = "configure terminal\ninterface r1-eth0\n %sisis fast-reroute ti-lfa level-2\n"
+    config(r1, lfa % "")
+    try:
+        assert wait_adjacency(r1, "r2") is None
+        steady, seen = steady_own_lsp(r1)
+        assert steady, "r1 generates its LSP with TI-LFA on its link: %s" % seen
+        algos = r1.vtysh_cmd("show isis flex-algo 129")
+        assert "Local state: disabled" in algos, algos
+    finally:
+        config(r1, lfa % "no ")
+    assert wait_adjacency(r1, "r2") is None
 
 
 def test_isisd_vty_refuses_isis_lines(tgen):
