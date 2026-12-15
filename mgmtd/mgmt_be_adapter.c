@@ -281,6 +281,41 @@ uint64_t mgmt_be_cfg_clients(const char *xpath, const struct lysc_node *snode, c
 	return clients;
 }
 
+uint64_t mgmt_be_oper_clients(const char *xpath, const char *dbg_user)
+{
+	const struct lysc_node **snodes = NULL;
+	const struct lysc_node **snode;
+	struct mgmt_be_client_adapter *adapter;
+	mgmt_be_client_id_t id;
+	uint64_t clients;
+	bool simple, has;
+
+	clients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_OPER, dbg_user);
+	if (!clients || !strcmp(xpath, "/") || !strcmp(xpath, "/*"))
+		return clients;
+	if (yang_resolve_snode_xpath(ly_native_ctx, xpath, &snodes, &simple) != LY_SUCCESS ||
+	    !darr_len(snodes)) {
+		darr_free(snodes);
+		return clients;
+	}
+
+	FOREACH_BE_ADAPTER_BITS (id, adapter, clients) {
+		has = false;
+		darr_foreach_p (snodes, snode) {
+			if (be_adapter_has_modules_of(adapter, *snode)) {
+				has = true;
+				break;
+			}
+		}
+		if (has)
+			continue;
+		_dbg_nf("%s: xpath: '%s' is of a module client %pMBI lacks", dbg_user, xpath, &id);
+		UNSET_IDBIT(clients, id);
+	}
+	darr_free(snodes);
+	return clients;
+}
+
 /*
  * Test for interest by mgmtd in xpath.
  *
@@ -908,7 +943,7 @@ void mgmt_be_adapter_show_xpath_registries(struct vty *vty, const char *xpath)
 		cclients = mgmt_be_cfg_clients(xpath, snode, "SHOW");
 	else
 		cclients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_CFG, "SHOW");
-	oclients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_OPER, "SHOW");
+	oclients = mgmt_be_oper_clients(xpath, "SHOW");
 	nclients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_NOTIF, "SHOW");
 	rclients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_RPC, "SHOW");
 	combined = cclients | nclients | oclients | rclients;
