@@ -92,6 +92,19 @@ static int vrrp_router_id_update_zebra(int command, struct zclient *zclient,
 	return 0;
 }
 
+bool vrrp_if_known(const struct interface *ifp)
+{
+	return ifp && ifp->ifindex != IFINDEX_INTERNAL;
+}
+
+/* lib frees ifp for good: a configured object without a device included */
+static int vrrp_ifp_freed(struct interface *ifp)
+{
+	vrrp_if_freed(ifp);
+
+	return 0;
+}
+
 int vrrp_ifp_create(struct interface *ifp)
 {
 	vrrp_zebra_debug_if_state(ifp, __func__);
@@ -214,6 +227,7 @@ void vrrp_zebra_init(void)
 	hook_register_prio(if_up, 0, vrrp_ifp_up);
 	hook_register_prio(if_down, 0, vrrp_ifp_down);
 	hook_register_prio(if_unreal, 0, vrrp_ifp_destroy);
+	hook_register_prio(if_del, 0, vrrp_ifp_freed);
 
 	/* Socket for receiving updates from Zebra daemon */
 	vrrp_zclient = zclient_new(master, &zclient_options_default, vrrp_handlers,

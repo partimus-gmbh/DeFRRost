@@ -567,6 +567,8 @@ int vrrp_event(struct vrrp_router *r, int event);
 
 void vrrp_if_add(struct interface *ifp);
 void vrrp_if_del(struct interface *ifp);
+/* lib frees ifp: no router keeps a pointer to it */
+void vrrp_if_freed(struct interface *ifp);
 void vrrp_if_up(struct interface *ifp);
 void vrrp_if_down(struct interface *ifp);
 void vrrp_if_address_add(struct interface *ifp);

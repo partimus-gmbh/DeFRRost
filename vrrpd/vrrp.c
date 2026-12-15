@@ -596,8 +596,9 @@ static bool vrrp_attach_interface(struct vrrp_router *r)
 	unsigned int candidates = 0;
 	struct interface *selection = NULL;
 
+	/* an interface object whose device is gone is no candidate */
 	for (unsigned int i = 0; i < ifps_cnt; i++) {
-		if (ifps[i]->link_ifindex != r->vr->ifp->ifindex)
+		if (ifps[i]->link_ifindex != r->vr->ifp->ifindex || !vrrp_if_known(ifps[i]))
 			ifps[i] = NULL;
 		else {
 			selection = selection ? selection : ifps[i];
@@ -2128,12 +2129,14 @@ void vrrp_if_add(struct interface *ifp)
 	vrrp_services_if_change();
 }
 
-void vrrp_if_del(struct interface *ifp)
+/*
+ * No router keeps a pointer to ifp: its device went, or lib frees it. A
+ * set's router on it goes, a router whose macvlan it was stops.
+ */
+static void vrrp_if_drop(struct interface *ifp)
 {
 	struct listnode *ln;
 	struct vrrp_vrouter *vr;
-
-	vrrp_if_down(ifp);
 
 	/*
 	 * You think we'd be able use vrrp_lookup_by_if_any to find interfaces?
@@ -2154,6 +2157,7 @@ void vrrp_if_del(struct interface *ifp)
 	 */
 	vrrp_services_if_deleted(ifp);
 
+	/* the routers that wait or are inactive hold no device */
 	struct list *vrs = hash_to_list(vrrp_vrouters_hash);
 
 	for (ALL_LIST_ELEMENTS_RO(vrs, ln, vr)) {
@@ -2199,6 +2203,20 @@ void vrrp_if_del(struct interface *ifp)
 	}
 
 	list_delete(&vrs);
+}
+
+void vrrp_if_del(struct interface *ifp)
+{
+	vrrp_if_down(ifp);
+	vrrp_if_drop(ifp);
+}
+
+void vrrp_if_freed(struct interface *ifp)
+{
+	/* vrrp_fini() went before */
+	if (!vrrp_vrouters_hash)
+		return;
+	vrrp_if_drop(ifp);
 }
 
 /* addr is an address of ifp. */
