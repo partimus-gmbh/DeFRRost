@@ -35,6 +35,7 @@ noinst_HEADERS += \
 	# end
 
 clippy_scan += \
+	vrrpd/vrrp_cli.c \
 	vrrpd/vrrp_vty.c \
 	# end
 

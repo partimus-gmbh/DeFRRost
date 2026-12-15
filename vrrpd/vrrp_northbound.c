@@ -608,7 +608,6 @@ const struct frr_yang_module_info frr_vrrpd_info = {
 				.get_next = lib_interface_vrrp_vrrp_group_get_next,
 				.get_keys = lib_interface_vrrp_vrrp_group_get_keys,
 				.lookup_entry = lib_interface_vrrp_vrrp_group_lookup_entry,
-				.cli_show = cli_show_vrrp,
 			}
 		},
 		{
@@ -621,14 +620,12 @@ const struct frr_yang_module_info frr_vrrpd_info = {
 			.xpath = "/frr-interface:lib/interface/frr-vrrpd:vrrp/vrrp-group/priority",
 			.cbs = {
 				.modify = lib_interface_vrrp_vrrp_group_priority_modify,
-				.cli_show = cli_show_priority,
 			}
 		},
 		{
 			.xpath = "/frr-interface:lib/interface/frr-vrrpd:vrrp/vrrp-group/preempt",
 			.cbs = {
 				.modify = lib_interface_vrrp_vrrp_group_preempt_modify,
-				.cli_show = cli_show_preempt,
 			}
 		},
 		{
@@ -641,21 +638,18 @@ const struct frr_yang_module_info frr_vrrpd_info = {
 			.xpath = "/frr-interface:lib/interface/frr-vrrpd:vrrp/vrrp-group/checksum-with-ipv4-pseudoheader",
 			.cbs = {
 				.modify = lib_interface_vrrp_vrrp_group_checksum_with_ipv4_pseudoheader_modify,
-				.cli_show = cli_show_checksum_with_ipv4_pseudoheader,
 			}
 		},
 		{
 			.xpath = "/frr-interface:lib/interface/frr-vrrpd:vrrp/vrrp-group/advertisement-interval",
 			.cbs = {
 				.modify = lib_interface_vrrp_vrrp_group_advertisement_interval_modify,
-				.cli_show = cli_show_advertisement_interval,
 			}
 		},
 		{
 			.xpath = "/frr-interface:lib/interface/frr-vrrpd:vrrp/vrrp-group/shutdown",
 			.cbs = {
 				.modify = lib_interface_vrrp_vrrp_group_shutdown_modify,
-				.cli_show = cli_show_shutdown,
 			}
 		},
 		{
@@ -663,7 +657,6 @@ const struct frr_yang_module_info frr_vrrpd_info = {
 			.cbs = {
 				.create = lib_interface_vrrp_vrrp_group_v4_virtual_address_create,
 				.destroy = lib_interface_vrrp_vrrp_group_v4_virtual_address_destroy,
-				.cli_show = cli_show_ip,
 			}
 		},
 		{
@@ -731,7 +724,6 @@ const struct frr_yang_module_info frr_vrrpd_info = {
 			.cbs = {
 				.create = lib_interface_vrrp_vrrp_group_v6_virtual_address_create,
 				.destroy = lib_interface_vrrp_vrrp_group_v6_virtual_address_destroy,
-				.cli_show = cli_show_ipv6,
 			}
 		},
 		{
