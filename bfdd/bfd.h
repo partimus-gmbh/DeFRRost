@@ -959,14 +959,6 @@ void bfdd_vty_init(void);
 
 
 /*
- * bfdd_cli.c
- *
- * BFD daemon CLI implementation.
- */
-void bfdd_cli_init(void);
-
-
-/*
  * ptm_adapter.c
  */
 void bfdd_zclient_init(struct zebra_privs_t *bfdd_priv);

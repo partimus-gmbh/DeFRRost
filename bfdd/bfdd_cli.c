@@ -906,11 +906,6 @@ DEFPY_YANG(
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	if (!no && !bglobal.bg_use_dplane) {
-		vty_out(vty,
-			"%% Echo mode works correctly for IPv4, but only works when the peer is also FRR for IPv6.\n");
-	}
-
 	nb_cli_enqueue_change(vty, "./echo-mode", NB_OP_MODIFY,
 			      no ? "false" : "true");
 	return nb_cli_apply_changes(vty, NULL);
@@ -1510,8 +1505,8 @@ void bfd_cli_show_sbfd_reflector(struct vty *vty, const struct lyd_node *dnode, 
 }
 
 /*
- * The checks of frr-bfdd on a commit: the discriminators of two sbfd
- * reflector entries do not overlap.
+ * The checks of frr-bfdd that mgmtd runs on a commit before bfdd sees it:
+ * the discriminators of two sbfd reflector entries do not overlap.
  */
 int bfd_cli_validate_candidate(const struct nb_config *candidate,
 			       const struct nb_config_cbs *changes, char *errmsg, size_t errmsg_len)
@@ -1534,45 +1529,6 @@ int bfd_cli_validate_candidate(const struct nb_config *candidate,
 	return ret;
 }
 
-static void _sbfd_reflector_show(const struct sbfd_reflector *sr, void *arg)
-{
-	struct ttable *tt = arg;
-	char buf[INET6_ADDRSTRLEN];
-
-	if (sr->first == sr->last)
-		ttable_add_row(tt, "%u|%s|%s|%s", sr->first,
-			       inet_ntop(AF_INET6, &sr->local, buf, sizeof(buf)), "Active",
-			       "Software");
-	else
-		ttable_add_row(tt, "%u-%u|%s|%s|%s", sr->first, sr->last,
-			       inet_ntop(AF_INET6, &sr->local, buf, sizeof(buf)), "Active",
-			       "Software");
-}
-
-DEFPY(
-	sbfd_reflector_show_info, sbfd_reflector_show_info_cmd,
-	"show sbfd reflector",
-	"show\n"
-    "seamless BFD\n"
-    "sbfd reflector\n")
-{
-	struct ttable *tt;
-	char *out;
-
-	vty_out(vty, "sbfd reflector discriminator :\n");
-	tt = ttable_new(&ttable_styles[TTSTYLE_BLANK]);
-	ttable_add_row(tt, "SBFD-Discr|SourceIP|State|CreateType");
-	ttable_rowseps(tt, 0, BOTTOM, true, '-');
-
-	sbfd_reflector_iterate(_sbfd_reflector_show, tt);
-
-	out = ttable_dump(tt, "\n");
-	vty_out(vty, "%s", out);
-	XFREE(MTYPE_TMP_TTABLE, out);
-	ttable_del(tt);
-
-	return CMD_SUCCESS;
-}
 void bfd_cli_peer_profile_show(struct vty *vty, const struct lyd_node *dnode,
 			       bool show_defaults)
 {
@@ -1586,63 +1542,482 @@ struct cmd_node bfd_profile_node = {
 	.prompt = "%s(config-bfd-profile)# ",
 };
 
-static void bfd_profile_var(vector comps, struct cmd_token *token)
-{
-	struct bfd_profile *bp;
-
-	TAILQ_FOREACH (bp, &bplist, entry) {
-		vector_set(comps, XSTRDUP(MTYPE_COMPLETION, bp->name));
-	}
-}
-
+/* The configured peers of mgmtd's running configuration of the family of token. */
 struct bfd_peer_var_walk_ctx {
 	vector comps;
-	struct cmd_token *token;
+	enum cmd_token_type type;
 };
 
-static void bfd_peer_var_walker(struct hash_bucket *hb, void *arg)
+static int bfd_peer_var_walker(const struct lyd_node *dnode, void *arg)
 {
 	struct bfd_peer_var_walk_ctx *ctx = arg;
-	struct bfd_session *bs = hb->data;
-	char addr_buf[INET6_ADDRSTRLEN];
-	enum cmd_token_type match_type;
+	const char *addr = yang_dnode_get_string(dnode, "dest-addr");
+	enum cmd_token_type type = strchr(addr, ':') ? IPV6_TKN : IPV4_TKN;
 
-	if (!CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG))
-		return;
-
-	if (bs->key.family == AF_INET)
-		match_type = IPV4_TKN;
-	else if (bs->key.family == AF_INET6)
-		match_type = IPV6_TKN;
-	else
-		return;
-
-	if (ctx->token->type != match_type)
-		return;
-
-	if (inet_ntop(bs->key.family, &bs->key.peer, addr_buf, sizeof(addr_buf)))
-		vector_set(ctx->comps, XSTRDUP(MTYPE_COMPLETION, addr_buf));
+	if (type == ctx->type)
+		vector_set(ctx->comps, XSTRDUP(MTYPE_COMPLETION, addr));
+	return YANG_ITER_CONTINUE;
 }
 
 static void bfd_peer_var(vector comps, struct cmd_token *token)
 {
 	struct bfd_peer_var_walk_ctx ctx = {
 		.comps = comps,
-		.token = token,
+		.type = token->type,
 	};
 
-	bfd_key_iterate(bfd_peer_var_walker, &ctx);
+	if (!running_config->dnode)
+		return;
+	yang_dnode_iterate(bfd_peer_var_walker, &ctx, running_config->dnode,
+			   "/frr-bfdd:bfdd/bfd/sessions/single-hop");
+	yang_dnode_iterate(bfd_peer_var_walker, &ctx, running_config->dnode,
+			   "/frr-bfdd:bfdd/bfd/sessions/multi-hop");
 }
 
 static const struct cmd_variable_handler bfd_vars[] = {
 	{ .varname = "peer", .completions = bfd_peer_var },
-	{ .tokenname = "BFDPROF", .completions = bfd_profile_var },
+	{ .tokenname = "BFDPROF", .xpath = "/frr-bfdd:bfdd/bfd/profile/name" },
 	{ .completions = NULL }
+};
+
+/* The configuration text of frr-bfdd, which mgmtd writes. */
+/* clang-format off */
+const struct frr_yang_module_info frr_bfdd_cli_info = {
+	.name = "frr-bfdd",
+	.ignore_cfg_cbs = true,
+	.validate_candidate = bfd_cli_validate_candidate,
+	.nodes = {
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd",
+			.cbs = {
+				.cli_show = bfd_cli_show_header,
+				.cli_show_end = bfd_cli_show_header_end,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/profile",
+			.cbs = {
+				.cli_show = bfd_cli_show_profile,
+				.cli_show_end = bfd_cli_show_peer_end,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/profile/detection-multiplier",
+			.cbs = {
+				.cli_show = bfd_cli_show_mult,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/profile/desired-transmission-interval",
+			.cbs = {
+				.cli_show = bfd_cli_show_tx,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/profile/required-receive-interval",
+			.cbs = {
+				.cli_show = bfd_cli_show_rx,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/profile/administrative-down",
+			.cbs = {
+				.cli_show = bfd_cli_show_shutdown,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/profile/passive-mode",
+			.cbs = {
+				.cli_show = bfd_cli_show_passive,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/profile/log-session-changes",
+			.cbs = {
+				.cli_show = bfd_cli_show_log_session_changes,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/profile/minimum-ttl",
+			.cbs = {
+				.cli_show = bfd_cli_show_minimum_ttl,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/profile/echo-mode",
+			.cbs = {
+				.cli_show = bfd_cli_show_echo,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/profile/demand-mode",
+			.cbs = {
+				.cli_show = bfd_cli_show_demand,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/profile/desired-echo-transmission-interval",
+			.cbs = {
+				.cli_show = bfd_cli_show_desired_echo_transmission_interval,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/profile/required-echo-receive-interval",
+			.cbs = {
+				.cli_show = bfd_cli_show_required_echo_receive_interval,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/single-hop",
+			.cbs = {
+				.cli_show = bfd_cli_show_single_hop_peer,
+				.cli_show_end = bfd_cli_show_peer_end,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/single-hop/profile",
+			.cbs = {
+				.cli_show = bfd_cli_peer_profile_show,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/single-hop/detection-multiplier",
+			.cbs = {
+				.cli_show = bfd_cli_show_mult,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/single-hop/desired-transmission-interval",
+			.cbs = {
+				.cli_show = bfd_cli_show_tx,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/single-hop/required-receive-interval",
+			.cbs = {
+				.cli_show = bfd_cli_show_rx,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/single-hop/administrative-down",
+			.cbs = {
+				.cli_show = bfd_cli_show_shutdown,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/single-hop/passive-mode",
+			.cbs = {
+				.cli_show = bfd_cli_show_passive,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/single-hop/log-session-changes",
+			.cbs = {
+				.cli_show = bfd_cli_show_log_session_changes,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/single-hop/echo-mode",
+			.cbs = {
+				.cli_show = bfd_cli_show_echo,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/single-hop/demand-mode",
+			.cbs = {
+				.cli_show = bfd_cli_show_demand,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/multi-hop/demand-mode",
+			.cbs = {
+				.cli_show = bfd_cli_show_demand,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/single-hop/desired-echo-transmission-interval",
+			.cbs = {
+				.cli_show = bfd_cli_show_desired_echo_transmission_interval,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/single-hop/required-echo-receive-interval",
+			.cbs = {
+				.cli_show = bfd_cli_show_required_echo_receive_interval,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/multi-hop",
+			.cbs = {
+				.cli_show = bfd_cli_show_multi_hop_peer,
+				.cli_show_end = bfd_cli_show_peer_end,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/multi-hop/profile",
+			.cbs = {
+				.cli_show = bfd_cli_peer_profile_show,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/multi-hop/detection-multiplier",
+			.cbs = {
+				.cli_show = bfd_cli_show_mult,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/multi-hop/desired-transmission-interval",
+			.cbs = {
+				.cli_show = bfd_cli_show_tx,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/multi-hop/required-receive-interval",
+			.cbs = {
+				.cli_show = bfd_cli_show_rx,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/multi-hop/administrative-down",
+			.cbs = {
+				.cli_show = bfd_cli_show_shutdown,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/multi-hop/passive-mode",
+			.cbs = {
+				.cli_show = bfd_cli_show_passive,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/multi-hop/log-session-changes",
+			.cbs = {
+				.cli_show = bfd_cli_show_log_session_changes,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/multi-hop/minimum-ttl",
+			.cbs = {
+				.cli_show = bfd_cli_show_minimum_ttl,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-echo",
+			.cbs = {
+				.cli_show = bfd_cli_show_sbfd_echo_peer,
+				.cli_show_end = bfd_cli_show_peer_end,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-echo/profile",
+			.cbs = {
+				.cli_show = bfd_cli_peer_profile_show,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-echo/detection-multiplier",
+			.cbs = {
+				.cli_show = bfd_cli_show_mult,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-echo/desired-transmission-interval",
+			.cbs = {
+				.cli_show = bfd_cli_show_tx,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-echo/required-receive-interval",
+			.cbs = {
+				.cli_show = bfd_cli_show_rx,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-echo/desired-echo-transmission-interval",
+			.cbs = {
+				.cli_show = bfd_cli_show_desired_echo_transmission_interval,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-echo/required-echo-receive-interval",
+			.cbs = {
+				.cli_show = bfd_cli_show_required_echo_receive_interval,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-echo/administrative-down",
+			.cbs = {
+				.cli_show = bfd_cli_show_shutdown,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-echo/passive-mode",
+			.cbs = {
+				.cli_show = bfd_cli_show_passive,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-echo/log-session-changes",
+			.cbs = {
+				.cli_show = bfd_cli_show_log_session_changes,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-echo/minimum-ttl",
+			.cbs = {
+				.cli_show = bfd_cli_show_minimum_ttl,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-init",
+			.cbs = {
+				.cli_show = bfd_cli_show_sbfd_init_peer,
+				.cli_show_end = bfd_cli_show_peer_end,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-init/profile",
+			.cbs = {
+				.cli_show = bfd_cli_peer_profile_show,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-init/detection-multiplier",
+			.cbs = {
+				.cli_show = bfd_cli_show_mult,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-init/desired-transmission-interval",
+			.cbs = {
+				.cli_show = bfd_cli_show_tx,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-init/required-receive-interval",
+			.cbs = {
+				.cli_show = bfd_cli_show_rx,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-init/administrative-down",
+			.cbs = {
+				.cli_show = bfd_cli_show_shutdown,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-init/passive-mode",
+			.cbs = {
+				.cli_show = bfd_cli_show_passive,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-init/log-session-changes",
+			.cbs = {
+				.cli_show = bfd_cli_show_log_session_changes,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-init/minimum-ttl",
+			.cbs = {
+				.cli_show = bfd_cli_show_minimum_ttl,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/profile/profile-authentication/authentication-key-chain",
+			.cbs = {
+				.cli_show = bfd_cli_show_profile_authentication_key_chain,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/profile/profile-authentication/authentication-algorithm-meticulous",
+			.cbs = {
+				.cli_show = bfd_cli_show_profile_authentication_algorithm_meticulous,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/single-hop/authentication-key-chain",
+			.cbs = {
+				.cli_show = bfd_cli_show_auth,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/single-hop/authentication-algorithm-meticulous",
+			.cbs = {
+				.cli_show = bfd_cli_show_auth_algorithm_meticulous,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/multi-hop/authentication-key-chain",
+			.cbs = {
+				.cli_show = bfd_cli_show_auth,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/multi-hop/authentication-algorithm-meticulous",
+			.cbs = {
+				.cli_show = bfd_cli_show_auth_algorithm_meticulous,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-echo/authentication-key-chain",
+			.cbs = {
+				.cli_show = bfd_cli_show_auth,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-echo/authentication-algorithm-meticulous",
+			.cbs = {
+				.cli_show = bfd_cli_show_auth_algorithm_meticulous,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-init/authentication-key-chain",
+			.cbs = {
+				.cli_show = bfd_cli_show_auth,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sessions/sbfd-init/authentication-algorithm-meticulous",
+			.cbs = {
+				.cli_show = bfd_cli_show_auth_algorithm_meticulous,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sbfd-reflector",
+			.cbs = {
+				.cli_show = bfd_cli_show_sbfd_reflector,
+			}
+		},
+		{
+			.xpath = NULL,
+		},
+	}
+};
+/* clang-format on */
+
+static struct cmd_node bfd_node = {
+	.name = "bfd",
+	.node = BFD_NODE,
+	.parent_node = CONFIG_NODE,
+	.prompt = "%s(config-bfd)# ",
+};
+
+static struct cmd_node bfd_peer_node = {
+	.name = "bfd peer",
+	.node = BFD_PEER_NODE,
+	.parent_node = BFD_NODE,
+	.prompt = "%s(config-bfd-peer)# ",
 };
 
 void
 bfdd_cli_init(void)
 {
+	install_node(&bfd_node);
+	install_default(BFD_NODE);
+	install_node(&bfd_peer_node);
+	install_default(BFD_PEER_NODE);
+
 	install_element(CONFIG_NODE, &bfd_enter_cmd);
 	install_element(CONFIG_NODE, &bfd_config_reset_cmd);
 
@@ -1660,7 +2035,6 @@ bfdd_cli_init(void)
 	install_element(BFD_NODE, &sbfd_reflector_cmd);
 	install_element(BFD_NODE, &no_sbfd_reflector_all_cmd);
 	install_element(BFD_NODE, &no_sbfd_reflector_cmd);
-	install_element(VIEW_NODE, &sbfd_reflector_show_info_cmd);
 	install_element(BFD_PEER_NODE, &bfd_peer_shutdown_cmd);
 	install_element(BFD_PEER_NODE, &bfd_peer_mult_cmd);
 	install_element(BFD_PEER_NODE, &bfd_peer_rx_cmd);

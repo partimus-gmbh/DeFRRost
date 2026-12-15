@@ -11,6 +11,13 @@
 
 extern const struct frr_yang_module_info frr_bfdd_info;
 
+/*
+ * bfdd_cli.c, built into mgmtd: the configuration commands of bfdd, its
+ * nodes and the text of the configuration of frr-bfdd.
+ */
+extern const struct frr_yang_module_info frr_bfdd_cli_info;
+void bfdd_cli_init(void);
+
 /* Mandatory callbacks. */
 int bfdd_bfd_create(struct nb_cb_create_args *args);
 int bfdd_bfd_destroy(struct nb_cb_destroy_args *args);

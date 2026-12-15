@@ -15,13 +15,11 @@ bfdd_libbfd_a_SOURCES = \
 	bfdd/bfdd_nb_config.c \
 	bfdd/bfdd_nb_state.c \
 	bfdd/bfdd_vty.c \
-	bfdd/bfdd_cli.c \
 	bfdd/bfd_packet.c \
 	bfdd/dplane.c \
 	bfdd/event.c \
 	bfdd/ptm_adapter.c \
 	bfdd/bfd_trace.c \
-	bfdd/sbfd_reflector_range.c \
 	# end
 
 # Install headers so it can be used by external data plane

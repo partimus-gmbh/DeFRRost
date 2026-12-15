@@ -683,6 +683,22 @@ int bfdd_bfd_profile_minimum_ttl_modify(struct nb_cb_modify_args *args)
 /*
  * XPath: /frr-bfdd:bfdd/bfd/profile/echo-mode
  */
+/*
+ * Echo mode without a distributed data plane: the echo packets of an IPv6
+ * peer come back only from an FRR peer. The configuration is mgmtd's,
+ * which cannot tell how bfdd runs, so bfdd tells it in its log.
+ */
+static void bfd_echo_mode_note(const struct lyd_node *dnode)
+{
+	char xpath[XPATH_MAXLEN];
+
+	if (bglobal.bg_use_dplane)
+		return;
+	yang_dnode_get_path(lyd_parent(dnode), xpath, sizeof(xpath));
+	zlog_notice("%s: echo mode works correctly for IPv4, but only works when the peer is also FRR for IPv6",
+		    xpath);
+}
+
 int bfdd_bfd_profile_echo_mode_modify(struct nb_cb_modify_args *args)
 {
 	struct bfd_profile *bp;
@@ -697,6 +713,8 @@ int bfdd_bfd_profile_echo_mode_modify(struct nb_cb_modify_args *args)
 		return NB_OK;
 
 	bp->echo_mode = echo;
+	if (echo)
+		bfd_echo_mode_note(args->dnode);
 	bfd_profile_update(bp);
 
 	return NB_OK;
@@ -1337,6 +1355,8 @@ int bfdd_bfd_sessions_single_hop_echo_mode_modify(
 	}
 
 	bs = nb_running_get_entry(args->dnode, NULL, true);
+	if (echo && !bs->peer_profile.echo_mode)
+		bfd_echo_mode_note(args->dnode);
 	bs->peer_profile.echo_mode = echo;
 	bfd_session_apply(bs);
 
