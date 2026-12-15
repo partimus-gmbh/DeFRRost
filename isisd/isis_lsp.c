@@ -895,7 +895,7 @@ static void lsp_build_internal_reach_ipv4(struct isis_lsp *lsp,
 			for (int i = 0; i < SR_ALGORITHM_COUNT; i++) {
 #ifndef FABRICD
 				if (flex_algo_id_valid(i) &&
-				    !isis_flex_algo_elected_supported(i, area, lsp->level))
+				    !isis_flex_algo_participates(area, i, lsp->level))
 					continue;
 #endif /* ifndef FABRICD */
 				pcfgs[i] =
@@ -921,7 +921,7 @@ static void lsp_build_internal_reach_ipv6(struct isis_lsp *lsp,
 		for (int i = 0; i < SR_ALGORITHM_COUNT; i++) {
 #ifndef FABRICD
 			if (flex_algo_id_valid(i) &&
-			    !isis_flex_algo_elected_supported(i, area, lsp->level))
+			    !isis_flex_algo_participates(area, i, lsp->level))
 				continue;
 #endif /* ifndef FABRICD */
 			pcfgs[i] = isis_sr_cfg_prefix_find(area, ipv6, i);
@@ -964,7 +964,7 @@ static void lsp_build_ext_reach_ipv4(struct isis_lsp *lsp,
 				for (int i = 0; i < SR_ALGORITHM_COUNT; i++) {
 #ifndef FABRICD
 					if (flex_algo_id_valid(i) &&
-					    !isis_flex_algo_elected_supported(i, area, lsp->level))
+					    !isis_flex_algo_participates(area, i, lsp->level))
 						continue;
 #endif /* ifndef FABRICD */
 					pcfgs[i] = isis_sr_cfg_prefix_find(
@@ -1007,7 +1007,7 @@ static void lsp_build_ext_reach_ipv6(struct isis_lsp *lsp,
 				for (int i = 0; i < SR_ALGORITHM_COUNT; i++) {
 #ifndef FABRICD
 					if (flex_algo_id_valid(i) &&
-					    !isis_flex_algo_elected_supported(i, area, lsp->level))
+					    !isis_flex_algo_participates(area, i, lsp->level))
 						continue;
 #endif /* ifndef FABRICD */
 					pcfgs[i] = isis_sr_cfg_prefix_find(
