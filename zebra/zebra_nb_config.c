@@ -626,6 +626,31 @@ int zebra_mpls_static_lsp_nexthop_out_label_modify(struct nb_cb_modify_args *arg
 }
 
 /*
+ * XPath: /frr-zebra:zebra/mpls
+ *
+ * The FEC bindings and the global label block of a commit are applied
+ * together, when all of them are known: which FEC holds which label is
+ * decided from the final set, and every label a FEC gives up is retired
+ * before any FEC takes its new one.
+ */
+void zebra_mpls_apply_finish(struct nb_cb_apply_finish_args *args)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+	uint32_t start = MPLS_DEFAULT_MIN_SRGB_LABEL;
+	uint32_t end = MPLS_DEFAULT_MAX_SRGB_LABEL;
+
+	if (!zvrf)
+		return;
+
+	if (yang_dnode_exists(args->dnode, "global-label-block")) {
+		start = yang_dnode_get_uint32(args->dnode, "global-label-block/start");
+		end = yang_dnode_get_uint32(args->dnode, "global-label-block/end");
+	}
+	zebra_mpls_label_block_set(zvrf, start, end);
+	zebra_mpls_fec_settle(zvrf);
+}
+
+/*
  * XPath: /frr-zebra:zebra/mpls/fec-binding
  */
 int zebra_mpls_fec_binding_create(struct nb_cb_create_args *args)
@@ -661,6 +686,7 @@ int zebra_mpls_fec_binding_label_modify(struct nb_cb_modify_args *args)
 	if (zebra_mpls_static_fec_add(zebra_vrf_lookup_by_id(VRF_DEFAULT), &p,
 				      zebra_mpls_label(args->dnode, p.family)))
 		zlog_warn("FEC %pFX: the label binding could not be added", &p);
+	/* the apply_finish of mpls applies it with the commit's other changes */
 
 	return NB_OK;
 }
@@ -670,25 +696,14 @@ int zebra_mpls_fec_binding_label_modify(struct nb_cb_modify_args *args)
  */
 int zebra_mpls_global_label_block_create(struct nb_cb_create_args *args)
 {
-	/* apply_finish sets it */
+	/* the apply_finish of mpls sets it */
 	return NB_OK;
 }
 
 int zebra_mpls_global_label_block_destroy(struct nb_cb_destroy_args *args)
 {
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	zebra_mpls_label_block_del(zebra_vrf_lookup_by_id(VRF_DEFAULT));
-
+	/* the apply_finish of mpls sets the default */
 	return NB_OK;
-}
-
-void zebra_mpls_global_label_block_apply_finish(struct nb_cb_apply_finish_args *args)
-{
-	zebra_mpls_label_block_add(zebra_vrf_lookup_by_id(VRF_DEFAULT),
-				   yang_dnode_get_uint32(args->dnode, "start"),
-				   yang_dnode_get_uint32(args->dnode, "end"));
 }
 
 /*
@@ -718,8 +733,9 @@ void zebra_mpls_dynamic_label_block_apply_finish(struct nb_cb_apply_finish_args 
 
 /*
  * XPath: /frr-zebra:zebra/mpls/global-label-block/start,
- * /frr-zebra:zebra/mpls/global-label-block/end and the same of
- * dynamic-label-block: the block's apply_finish applies them
+ * /frr-zebra:zebra/mpls/global-label-block/end (the apply_finish of mpls
+ * applies them) and the same of dynamic-label-block (the block's
+ * apply_finish applies them)
  */
 int zebra_mpls_label_block_bound_modify(struct nb_cb_modify_args *args)
 {

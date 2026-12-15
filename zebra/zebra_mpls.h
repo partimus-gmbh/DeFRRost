@@ -19,6 +19,7 @@
 #include "zebra/rib.h"
 #include "zebra/zserv.h"
 #include "zebra/zebra_vrf.h"
+#include "zebra/zebra_fec_label.h"
 #include "hook.h"
 
 #ifdef __cplusplus
@@ -109,8 +110,13 @@ struct zebra_fec {
 	/* FEC (prefix) */
 	struct route_node *rn;
 
-	/* In-label - either statically bound or derived from label block. */
+	/* The in-label the FEC holds, the one its clients are told */
 	mpls_label_t label;
+
+	/* What it holds by: its configured binding, its clients' label */
+	mpls_label_t configured_label;
+	mpls_label_t client_label;
+	struct fec_label_owner owner;
 
 	/* Label index (into global label block), if valid */
 	uint32_t label_index;
@@ -129,15 +135,16 @@ DECLARE_DLIST(nhlfe_list, struct zebra_nhlfe, list);
 /* Function declarations. */
 
 /*
- * Add/update global label block.
+ * Set the global label block. The labels of FECs follow at the next
+ * zebra_mpls_fec_settle().
  */
-int zebra_mpls_label_block_add(struct zebra_vrf *zvrf, uint32_t start_label,
-			       uint32_t end_label);
+void zebra_mpls_label_block_set(struct zebra_vrf *zvrf, uint32_t start_label, uint32_t end_label);
 
 /*
- * Delete global label block.
+ * Apply the changes of FEC bindings and of the global label block since
+ * the last settle, all together.
  */
-int zebra_mpls_label_block_del(struct zebra_vrf *vrf);
+void zebra_mpls_fec_settle(struct zebra_vrf *zvrf);
 
 /*
  * Install dynamic LSP entry.
@@ -192,18 +199,14 @@ int zebra_mpls_fec_unregister(struct zebra_vrf *zvrf, struct prefix *p,
 			      struct zserv *client);
 
 /*
- * Add static FEC to label binding. If there are clients registered for this
- * FEC, notify them. If there are labeled routes for this FEC, install the
- * label forwarding entry.
+ * The configured binding of a FEC to a label, applied at the next
+ * zebra_mpls_fec_settle().
  */
 int zebra_mpls_static_fec_add(struct zebra_vrf *zvrf, struct prefix *p,
 			      mpls_label_t in_label);
 
 /*
- * Remove static FEC to label binding. If there are no clients registered
- * for this FEC, delete the FEC; else notify clients.
- * Note: Upon delete of static binding, if label index exists for this FEC,
- * client may need to be updated with derived label.
+ * The configured binding of a FEC goes, at the next zebra_mpls_fec_settle().
  */
 int zebra_mpls_static_fec_del(struct zebra_vrf *zvrf, struct prefix *p);
 

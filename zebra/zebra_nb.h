@@ -84,7 +84,7 @@ int zebra_mpls_fec_binding_destroy(struct nb_cb_destroy_args *args);
 int zebra_mpls_fec_binding_label_modify(struct nb_cb_modify_args *args);
 int zebra_mpls_global_label_block_create(struct nb_cb_create_args *args);
 int zebra_mpls_global_label_block_destroy(struct nb_cb_destroy_args *args);
-void zebra_mpls_global_label_block_apply_finish(struct nb_cb_apply_finish_args *args);
+void zebra_mpls_apply_finish(struct nb_cb_apply_finish_args *args);
 int zebra_mpls_dynamic_label_block_create(struct nb_cb_create_args *args);
 int zebra_mpls_dynamic_label_block_destroy(struct nb_cb_destroy_args *args);
 void zebra_mpls_dynamic_label_block_apply_finish(struct nb_cb_apply_finish_args *args);

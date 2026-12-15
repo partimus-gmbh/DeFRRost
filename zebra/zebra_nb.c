@@ -202,6 +202,12 @@ const struct frr_yang_module_info frr_zebra_info = {
 		},
 #endif
 		{
+			.xpath = "/frr-zebra:zebra/mpls",
+			.cbs = {
+				.apply_finish = zebra_mpls_apply_finish,
+			}
+		},
+		{
 			.xpath = "/frr-zebra:zebra/mpls/static-lsp",
 			.cbs = {
 				.create = zebra_mpls_static_lsp_create,
@@ -239,7 +245,6 @@ const struct frr_yang_module_info frr_zebra_info = {
 			.cbs = {
 				.create = zebra_mpls_global_label_block_create,
 				.destroy = zebra_mpls_global_label_block_destroy,
-				.apply_finish = zebra_mpls_global_label_block_apply_finish,
 			}
 		},
 		{
