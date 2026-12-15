@@ -39,6 +39,7 @@ from lib.md_cli import md_ok, terminal
 from lib.mgmt_apply_order import HOLD, RELEASE, apply_state, hook
 from lib.mgmt_edit import (
     backend_init_held,
+    config_subscribers,
     datastore,
     edit_ok,
     native_edit_refused,
@@ -1945,8 +1946,10 @@ POLICY = {
 def test_frr_reload_daemon_policy_held_by_mgmtd(tgen):
     """A daemon that takes the route-maps or the lists from mgmtd, as a
     backend or through its policy client, may not reload alone a file that
-    removes them, with or without a section; ospfd is one, a daemon that
-    does not run either. staticd takes the lists and no route-map."""
+    removes them, with or without a section. mgmtd tells which daemon takes
+    what, by what each subscribed: a daemon that does not run (ospfd, isisd,
+    pimd, bfdd, pbrd here) subscribed nothing and may take any module some
+    daemon takes. staticd takes the lists and no route-map."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     policy = copy(EXPECTED)
@@ -1966,10 +1969,10 @@ def test_frr_reload_daemon_policy_held_by_mgmtd(tgen):
             refused_for(r1, fname, ("staticd",), ("frr-filter",))
         fname = topotest.get_file(with_section(text, lists))
         files.append(fname)
-        refused_for(r1, fname, ("ospfd", "isisd", "pimd"), ("frr-route-map",))
-        for daemon in ("staticd", "bfdd", "pbrd"):
-            status, out, err = reload_daemon(r1, "test", fname, daemon)
-            assert "frr-route-map" not in err, (daemon, out, err)
+        not_running = ("ospfd", "isisd", "pimd", "bfdd", "pbrd")
+        refused_for(r1, fname, not_running, ("frr-route-map",))
+        status, out, err = reload_daemon(r1, "test", fname, "staticd")
+        assert "frr-route-map" not in err, ("staticd", out, err)
         assert datastore(r1, "running", "/frr-route-map:lib")
     finally:
         fname = topotest.get_file(with_section(text, EXPECTED))
@@ -3371,6 +3374,91 @@ def test_a_load_waits_for_the_initial_configuration_of_a_backend(tgen):
         r1.cmd("rm -f %s %s.yang-rejected" % (path, path))
         staticd_back(r1)
         configure(r1, EXPECTED)
+    assert {MODULE: services(r1)} == EXPECTED
+
+
+#
+# a reload of one daemon by what the daemon can take
+#
+
+
+def test_frr_reload_daemon_without_client(tgen):
+    """sharpd has no client of mgmtd and takes nothing of the YANG section:
+    a reload of sharpd alone is not refused for a change of a module other
+    daemons take, as preview and as reload, and leaves the section alone."""
+    r1 = tgen.gears["r1"]
+    new = copy(EXPECTED)
+    new[MODULE]["l3vpn"].append({"name": "T32", "vrf": "t32"})
+    fname = topotest.get_file(with_section(text_part(r1), new))
+    try:
+        assert any(x.startswith(ROOT) for x in config_subscribers(r1))
+        for mode in ("test", "reload"):
+            status, out, err = reload_daemon(r1, mode, fname, "sharpd")
+            assert status == 0 and "mgmtd holds" not in err, (mode, out, err)
+            assert {MODULE: services(r1)} == EXPECTED
+    finally:
+        os.unlink(fname)
+    expect(check_irb_resolved, r1)
+
+
+BGP_ROOT = "/frr-bgp:bgp"
+BGP_MODULE = "frr-bgp:bgp"
+
+
+def bgp_view(number):
+    return {BGP_MODULE: {"view": [{"name": "V1", "autonomous-system": number}]}}
+
+
+def unsubscribed(node, daemon):
+    "None when no client of daemon subscribed at mgmtd to any config path."
+    taken = [x for x, names in config_subscribers(node).items() if daemon in names]
+    return None if not taken else "%s subscribed to %s" % (daemon, taken)
+
+
+def test_frr_reload_daemon_not_subscribed(tgen):
+    """A fresh mgmtd holds BGP configuration that no bgpd subscribed to
+    yet: nothing in mgmtd's registry says bgpd takes frr-bgp. bgpd can have
+    a client, so every changed module may be its own: a reload of bgpd
+    alone that changes only frr-bgp is refused, as reload with --overwrite
+    and as preview, and running is not saved over the file."""
+    r1 = tgen.gears["r1"]
+    saved = r1.cmd_raises("cat " + CONF)
+    text = text_part(r1)
+    old = copy(EXPECTED)
+    old.update(bgp_view(65100))
+    new = copy(EXPECTED)
+    new.update(bgp_view(65101))
+    try:
+        write_daemon_file(r1, CONF, with_section(text, old))
+        r1.net.killRouterDaemons(["bgpd"])
+        r1.net.killRouterDaemons(["mgmtd"])
+        error = r1.net.startRouterDaemons(["mgmtd"])
+        assert error == "", error
+        assert datastore(r1, "running", BGP_ROOT) == bgp_view(65100)
+        assert {MODULE: services(r1)} == EXPECTED
+        assert unsubscribed(r1, "bgpd") is None
+
+        written = with_section(text, new)
+        write_daemon_file(r1, CONF, written)
+        for mode in ("reload --overwrite", "test"):
+            status, out, err = reload_daemon(r1, mode, CONF, "bgpd")
+            kept = r1.cmd_raises("cat " + CONF) == written
+            assert status == 1 and "mgmtd holds" in err and "frr-bgp" in err, (
+                mode,
+                status,
+                "file kept" if kept else "file overwritten",
+                out,
+                err,
+            )
+            assert kept, mode
+        assert datastore(r1, "running", BGP_ROOT) == bgp_view(65100)
+        assert unsubscribed(r1, "bgpd") is None
+    finally:
+        write_daemon_file(r1, CONF, saved)
+        if "bgpd" not in [name for name, _ in r1.net.listDaemons()]:
+            r1.net.startRouterDaemons(["bgpd"], replay_config=False)
+        restart(tgen)
+    assert not datastore(r1, "running", BGP_ROOT)
     assert {MODULE: services(r1)} == EXPECTED
 
 

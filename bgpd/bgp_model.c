@@ -26,6 +26,7 @@
 #include "linklist.h"
 #include "log.h"
 #include "mgmt_be_client.h"
+#include "mgmt_be_daemon.h"
 #include "monotime.h"
 /* no label */
 #include "mpls.h"
@@ -61,7 +62,6 @@
 /* the l3vpns' object is their entry */
 #define L3VPN "/frr-services:services/l3vpn"
 
-static struct mgmt_be_client *bgp_be_client;
 /*
  * The start option that keeps routes out of the RIB (-n, or -Z, which
  * implies it), NULL when bgpd was started without one. The restriction
@@ -2501,8 +2501,6 @@ const struct frr_yang_module_info frr_services_bgpd_info = {
 static const char *const bgp_config_xpaths[] = {
 	BGP_MODEL_TOP,
 	"/frr-bgp-policy:bgp-policy",
-	"/frr-filter:lib",
-	"/frr-route-map:lib",
 	L3VPN "/vrf",
 	L3VPN "/frr-bgp:bgp",
 	/*
@@ -2548,11 +2546,12 @@ static void bgp_model_connect_notify(struct mgmt_be_client *client, uintptr_t us
 }
 
 /*
- * The client (bgp_model_init) asks for the full configuration before any
- * commit: a commit with the AS alone would make the instance before the
- * snapshot sets what its creation reads (bm->ip_tos for the listener).
+ * bgpd as a backend of mgmtd, besides the policy roots (lib/mgmt_be_daemon.h).
+ * The client asks for the full configuration before any commit: a commit
+ * with the AS alone would make the instance before the snapshot sets what
+ * its creation reads (bm->ip_tos for the listener).
  */
-static struct mgmt_be_client_cbs bgp_be_client_data = {
+const struct mgmt_be_client_cbs bgp_model_backend = {
 	.client_connect_notify = bgp_model_connect_notify,
 	.config_first = true,
 	.config_xpaths = bgp_config_xpaths,
@@ -2596,7 +2595,6 @@ void bgp_model_init(struct event_loop *master, void (*end)(void))
 		no_fib_start = "-n/--no_kernel";
 	bgp_model_master = master;
 	bgp_model_end = end;
-	bgp_be_client = mgmt_be_client_create("bgpd", &bgp_be_client_data, 0, master);
 }
 
 void bgp_model_terminate(void)
@@ -2608,8 +2606,5 @@ void bgp_model_terminate(void)
 	bgp_interface_names_fini();
 	bgp_local_mac_overrides_fini();
 	bgp_model_evpn_terminate();
-	if (!bgp_be_client)
-		return;
-	mgmt_be_client_destroy(bgp_be_client);
-	bgp_be_client = NULL;
+	mgmt_be_daemon_client_destroy();
 }

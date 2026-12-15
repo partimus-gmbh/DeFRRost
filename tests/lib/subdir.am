@@ -148,6 +148,17 @@ EXTRA_DIST += \
 	# end
 
 
+check_PROGRAMS += tests/lib/northbound/test_daemon_client
+tests_lib_northbound_test_daemon_client_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_daemon_client_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_daemon_client_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_daemon_client_SOURCES = tests/lib/northbound/test_daemon_client.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_daemon_client.py \
+	tests/lib/northbound/test_daemon_client.refout \
+	# end
+
+
 check_PROGRAMS += tests/lib/northbound/test_edit_undo
 tests_lib_northbound_test_edit_undo_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_northbound_test_edit_undo_CPPFLAGS = $(TESTS_CPPFLAGS)

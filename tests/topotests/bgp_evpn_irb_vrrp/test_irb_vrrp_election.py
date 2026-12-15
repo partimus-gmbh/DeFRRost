@@ -252,6 +252,70 @@ def test_vrrpd_holds_only_the_irbs():
             assert set(v) <= {"name", "irb"}, v
 
 
+RELOAD = "/usr/lib/frr/frr-reload.py"
+DIVIDER = "yang-config json"
+
+
+def running_file(node, change):
+    """A file of node's running configuration whose YANG section change(data)
+    changed first."""
+    out = node.vtysh_cmd("show running-config no-header")
+    text, sep, section = out.partition("\n" + DIVIDER + "\n")
+    assert sep, "no YANG section in:\n" + out
+    data = json.loads(section)
+    change(data)
+    return topotest.get_file(
+        text + "\n" + DIVIDER + "\n" + json.dumps(data, indent=2) + "\n"
+    )
+
+
+def set_priority(data, priority):
+    "Every vrrp set of the section data gets priority."
+    changed = False
+    for l3vpn in data[MODULE].get("l3vpn", []):
+        for v in l3vpn.get("vpls", []):
+            for s in v.get("irb", {}).get("anycast", []):
+                if "vrrp" in s:
+                    s["vrrp"]["priority"] = priority
+                    changed = True
+    assert changed, "no vrrp set in %s" % data
+
+
+def set_router_id(data, router_id):
+    "The BGP of the l3vpn default gets router_id."
+    for l3vpn in data[MODULE].get("l3vpn", []):
+        if l3vpn["name"] == "default":
+            l3vpn["frr-bgp:bgp"]["router-id"] = router_id
+            return
+    assert False, "no l3vpn default in %s" % data
+
+
+def test_reload_of_vrrpd_names_its_sets():
+    """A reload of vrrpd alone whose file changes a vrrp set fails and
+    names mgmtd and frr-services, as preview and as reload: mgmtd holds the
+    sets, so that reload would apply none of it. A file that changes only
+    a part of frr-services vrrpd does not take (the BGP of an l3vpn)
+    previews as a reload of vrrpd without a change."""
+    tgen = _tgen()
+    gw1 = tgen.gears["gw1"]
+    fname = running_file(gw1, lambda d: set_priority(d, PRIORITY["gw1"] - 10))
+    try:
+        for mode in ("test", "reload"):
+            cmd = "%s --%s %s --daemon vrrpd" % (RELOAD, mode, fname)
+            status, out, err = gw1.net.cmd_status(cmd, warn=False)
+            assert status == 1, (cmd, out, err)
+            assert "mgmtd" in err and "frr-services" in err, (cmd, err)
+    finally:
+        os.unlink(fname)
+    expect(check_vrrpd_set, gw1, "priority", PRIORITY["gw1"])
+
+    fname = running_file(gw1, lambda d: set_router_id(d, "10.10.10.99"))
+    try:
+        gw1.cmd_raises("%s --test %s --daemon vrrpd" % (RELOAD, fname))
+    finally:
+        os.unlink(fname)
+
+
 def test_classic_and_services_edits_in_turn():
     """A classic virtual router on vlan200 and the set, edited in turn:
     each edit applies, neither touches the other."""

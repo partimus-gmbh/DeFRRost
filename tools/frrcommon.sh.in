@@ -30,6 +30,10 @@ FRR_USER="@enable_user@" # frr
 FRR_GROUP="@enable_group@" # frr
 FRR_VTY_GROUP="@enable_vty_group@" # frrvty
 FRR_CONFIG_MODE="@enable_configfile_mask@" # 0600
+# started with every configuration, and the daemons whose files mgmtd reads
+# (python/mgmt_backends.py)
+MGMT_ALWAYS_STARTED="@MGMT_ALWAYS_STARTED@" # mgmtd zebra staticd
+MGMT_OWNED_FILES="@MGMT_OWNED_FILES@" # zebra staticd
 
 # ORDER MATTERS FOR $DAEMONS!
 # - keep zebra first
@@ -100,7 +104,7 @@ daemon_list() {
 	for daemon in $DAEMONS; do
 		eval cfg=\$$daemon
 		eval inst=\$${daemon}_instances
-		[ "$daemon" = zebra -o "$daemon" = staticd -o "$daemon" = mgmtd ] && cfg=yes
+		case " $MGMT_ALWAYS_STARTED " in *" $daemon "*) cfg=yes ;; esac
 		if [ -n "$cfg" -a "$cfg" != "no" -a "$cfg" != "0" ]; then
 			if ! daemon_prep "$daemon" "$inst"; then
 				continue
@@ -144,7 +148,7 @@ daemon_list() {
 profile_chosen() {
 	local f
 
-	for f in frr mgmtd zebra staticd; do
+	for f in frr mgmtd $MGMT_OWNED_FILES; do
 		[ -r "$C_PATH/$f.conf" ] || continue
 		sed -n '/^[[:space:]]*yang-config[[:space:]][[:space:]]*json\([[:space:]][[:space:]]*replace\)\{0,1\}[[:space:]]*$/,$p' \
 			"$C_PATH/$f.conf" | tr -d ' \t\r\n' |

@@ -921,6 +921,21 @@ AS_IF([test "$host" = "$build"], [
   FRR_PYTHON
 ])
 
+#
+# The daemons mgmtd starts with and the ones whose files it reads, for
+# tools/frrcommon.sh, and the ones that can have a client of mgmtd, for
+# tools/frr-reload.py (python/mgmt_backends.py)
+#
+MGMT_ALWAYS_STARTED="`$PYTHON "$srcdir/python/mgmt_backends.py" --srcdir "$srcdir" --always`"
+MGMT_OWNED_FILES="`$PYTHON "$srcdir/python/mgmt_backends.py" --srcdir "$srcdir" --owned-files`"
+MGMT_CLIENT_DAEMONS="`$PYTHON "$srcdir/python/mgmt_backends.py" --srcdir "$srcdir" --clients`"
+if test -z "$MGMT_ALWAYS_STARTED" -o -z "$MGMT_OWNED_FILES" -o -z "$MGMT_CLIENT_DAEMONS"; then
+  AC_MSG_ERROR([python/mgmt_backends.py did not name the daemons mgmtd starts with (Python: $PYTHON)])
+fi
+AC_SUBST([MGMT_ALWAYS_STARTED])
+AC_SUBST([MGMT_OWNED_FILES])
+AC_SUBST([MGMT_CLIENT_DAEMONS])
+
 FRR_PYTHON_MODULES([pytest])
 
 if test "$enable_doc" != "no"; then
