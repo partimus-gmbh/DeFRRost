@@ -17,11 +17,14 @@
 #include <dlfcn.h>
 
 #include "command.h"
+#include "darr.h"
 #include "debug.h"
 #include "frrevent.h"
 #include "lib_vty.h"
 #include "log.h"
 #include "northbound.h"
+#include "northbound_cli.h"
+#include "printfrr.h"
 #include "vty.h"
 #include "yang.h"
 
@@ -49,6 +52,9 @@ static const char test_module[] =
 	"    }\n"
 	"  }\n"
 	"  container b {\n"
+	"    leaf-list m {\n"
+	"      type uint8;\n"
+	"    }\n"
 	"    leaf n {\n"
 	"      type uint8;\n"
 	"    }\n"
@@ -240,6 +246,23 @@ int main(int argc, char **argv)
 		run("the copy of a later root fails, the changes would succeed",
 		    "{\"frr-test-undo:a\":{\"s\":\"old\"},\"frr-test-undo:b\":{\"s\":\"pending\"}}",
 		    c, array_size(c), "b");
+	}
+
+	/*
+	 * One command's changes, enqueued on a vty (nb_cli_enqueue_change()):
+	 * more than any fixed number, all of them applied.
+	 */
+	{
+		struct vty *vty = vty_new();
+		char values[40][4];
+
+		for (int i = 0; i < 40; i++) {
+			snprintfrr(values[i], sizeof(values[i]), "%d", i);
+			nb_cli_enqueue_change(vty, "/frr-test-undo:b/m", NB_OP_CREATE, values[i]);
+		}
+		run("forty changes of one command", "{\"frr-test-undo:b\":{}}", vty->cfg_changes,
+		    darr_len(vty->cfg_changes), NULL);
+		vty_close(vty);
 	}
 
 	printf("end.\n");

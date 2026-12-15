@@ -247,15 +247,9 @@ The following commands were dynamically grouped into the same transaction and re
    candidate {"frr-test-apply:c":{"s":"next","item":[{"name":"one","v":1}]}}
    running   {"frr-test-apply:c":{"s":"next","item":[{"name":"one","v":1}]}}
 
-== more changes than a vty holds: the command is refused whole
+== a command's changes, more than sixteen: all of them applied
 > test-many 17
-% Exceeded the maximum number of changes (16) for a single command
-
-   CMD_WARNING_CONFIG_FAILED, node config, no commit pending
-   candidate {"frr-test-apply:c":{"s":"next","item":[{"name":"one","v":1}]}}
-   running   {"frr-test-apply:c":{"s":"next","item":[{"name":"one","v":1}]}}
-> test-many 16
    CMD_SUCCESS, node config, no commit pending
-   candidate {"frr-test-apply:c":{"s":"next","item":[{"name":"m0"},{"name":"m1"},{"name":"m10"},{"name":"m11"},{"name":"m12"},{"name":"m13"},{"name":"m14"},{"name":"m15"},{"name":"m2"},{"name":"m3"},{"name":"m4"},{"name":"m5"},{"name":"m6"},{"name":"m7"},{"name":"m8"},{"name":"m9"},{"name":"one","v":1}]}}
-   running   {"frr-test-apply:c":{"s":"next","item":[{"name":"m0"},{"name":"m1"},{"name":"m10"},{"name":"m11"},{"name":"m12"},{"name":"m13"},{"name":"m14"},{"name":"m15"},{"name":"m2"},{"name":"m3"},{"name":"m4"},{"name":"m5"},{"name":"m6"},{"name":"m7"},{"name":"m8"},{"name":"m9"},{"name":"one","v":1}]}}
+   candidate {"frr-test-apply:c":{"s":"next","item":[{"name":"m0"},{"name":"m1"},{"name":"m10"},{"name":"m11"},{"name":"m12"},{"name":"m13"},{"name":"m14"},{"name":"m15"},{"name":"m16"},{"name":"m2"},{"name":"m3"},{"name":"m4"},{"name":"m5"},{"name":"m6"},{"name":"m7"},{"name":"m8"},{"name":"m9"},{"name":"one","v":1}]}}
+   running   {"frr-test-apply:c":{"s":"next","item":[{"name":"m0"},{"name":"m1"},{"name":"m10"},{"name":"m11"},{"name":"m12"},{"name":"m13"},{"name":"m14"},{"name":"m15"},{"name":"m16"},{"name":"m2"},{"name":"m3"},{"name":"m4"},{"name":"m5"},{"name":"m6"},{"name":"m7"},{"name":"m8"},{"name":"m9"},{"name":"one","v":1}]}}
 end.

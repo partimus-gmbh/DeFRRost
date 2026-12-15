@@ -12,6 +12,7 @@
 
 #include <libyang/libyang.h>
 #include <libyang/version.h>
+#include "lib/darr.h"
 #include "lib/debug.h"
 #include "lib/command.h"
 #include "lib/lib_vty.h"
@@ -529,7 +530,7 @@ int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base, bool impl
 	}
 
 	nb_candidate_edit_config_changes(vty->candidate_config, vty->cfg_changes,
-					 vty->num_cfg_changes, xpath_base, false, err_buf,
+					 darr_len(vty->cfg_changes), xpath_base, false, err_buf,
 					 sizeof(err_buf), &error);
 	if (error) {
 		/* none of the command's edits stayed in the candidate */
@@ -1036,7 +1037,7 @@ static int nb_cli_apply_changes_mgmt(struct vty *vty, const char *xpath_base_abs
 	 * (i.e., end-of-config-file). This should be fine b/c all
 	 * conversions to mgmtd require full proper implementations.
 	 */
-	if (!vty->num_cfg_changes)
+	if (!darr_len(vty->cfg_changes))
 		return CMD_SUCCESS;
 
 	implicit_commit = !vty->pending_allowed;

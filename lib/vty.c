@@ -20,6 +20,7 @@
 #endif
 #endif
 
+#include "darr.h"
 #include "debug.h"
 #include "linklist.h"
 #include "frrevent.h"
@@ -2758,6 +2759,7 @@ void vty_close(struct vty *vty)
 
 	XFREE(MTYPE_NB_CMDS, vty->pending_cmds_buf);
 	XFREE(MTYPE_VTY, vty->buf);
+	darr_free(vty->cfg_changes);
 
 	if (vty->error) {
 		vty->error->del = vty_error_delete;

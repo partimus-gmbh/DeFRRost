@@ -9,6 +9,7 @@
 
 #include "libfrr.h"
 #include "lib/version.h"
+#include "darr.h"
 #include "printfrr.h"
 #include "log.h"
 #include "lib_errors.h"
@@ -173,19 +174,8 @@ static int nb_cli_schedule_command(struct vty *vty)
 void nb_cli_enqueue_change(struct vty *vty, const char *xpath,
 			   enum nb_operation operation, const char *value)
 {
-	struct nb_cfg_change *change;
+	struct nb_cfg_change *change = darr_append(vty->cfg_changes);
 
-	if (vty->num_cfg_changes == VTY_MAXCFGCHANGES) {
-		/* Not expected to happen. */
-		vty_out(vty,
-			"%% Exceeded the maximum number of changes (%u) for a single command\n\n",
-			VTY_MAXCFGCHANGES);
-		/* a part of a command is no command: it is refused whole */
-		vty->cfg_changes_overflow = true;
-		return;
-	}
-
-	change = &vty->cfg_changes[vty->num_cfg_changes++];
 	strlcpy(change->xpath, xpath, sizeof(change->xpath));
 	change->operation = operation;
 	change->value = value;
@@ -201,8 +191,8 @@ static int nb_cli_apply_changes_internal(struct vty *vty,
 	VTY_CHECK_XPATH;
 
 	nb_candidate_edit_config_changes(vty->candidate_config, vty->cfg_changes,
-					 vty->num_cfg_changes, xpath_base,
-					 false, buf, sizeof(buf), &error);
+					 darr_len(vty->cfg_changes), xpath_base, false, buf,
+					 sizeof(buf), &error);
 	if (error) {
 		/*
 		 * None of the command's changes is in the candidate (the edit
@@ -263,7 +253,7 @@ static bool nb_cli_refuse_mgmtd_owned(struct vty *vty, const char *xpath_base)
 	enum cli_engine engine;
 	const char *name, *colon;
 
-	for (uint32_t i = 0; i < vty->num_cfg_changes; i++) {
+	for (uint32_t i = 0; i < darr_len(vty->cfg_changes); i++) {
 		const char *change = vty->cfg_changes[i].xpath;
 
 		if (change[0] == '.') {
@@ -295,10 +285,6 @@ static int _nb_cli_apply_changes(struct vty *vty, const char *xpath_base, bool c
 
 	create_xpath_base_abs(vty, xpath_base_abs, sizeof(xpath_base_abs),
 			      xpath_base);
-
-	/* the message went out with the change that did not fit */
-	if (vty->cfg_changes_overflow)
-		return CMD_WARNING_CONFIG_FAILED;
 
 	if (nb_cli_refuse_mgmtd_owned(vty, xpath_base_abs))
 		return CMD_WARNING_CONFIG_FAILED;
@@ -345,11 +331,11 @@ int nb_cli_rpc_enqueue(struct vty *vty, const char *xpath, const char *value)
 {
 	struct nb_cfg_change *param;
 
-	if (vty->num_rpc_params == VTY_MAXCFGCHANGES) {
+	if (vty->num_rpc_params == VTY_MAXRPCPARAMS) {
 		/* Not expected to happen. */
 		vty_out(vty,
 			"%% Exceeded the maximum number of params (%u) for a single command\n\n",
-			VTY_MAXCFGCHANGES);
+			VTY_MAXRPCPARAMS);
 		return CMD_WARNING;
 	}
 
