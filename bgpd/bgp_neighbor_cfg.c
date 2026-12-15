@@ -1348,7 +1348,7 @@ enum bgp_cfg_result bgp_neighbor_bfd_apply(struct peer *peer, const struct bgp_n
 	else
 		peer_flag_unset(peer, PEER_FLAG_BFD_STRICT);
 
-	bgp_peer_config_apply(peer, NULL);
+	bgp_peer_config_apply(peer);
 
 	/* a connection held for strict mode waits for nothing any more */
 	if (!wanted->strict && CHECK_FLAG(peer->sflags, PEER_STATUS_BFD_STRICT_HOLD))
