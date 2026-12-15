@@ -42,6 +42,7 @@ for name in [
     "an unset value outside bfdd's ranges is read as unset",
     "hops: 0 leave the minimum TTL unset, 2 set it to 254",
     "lib's message without flags reads back",
+    "lib's message with flags reads back",
     "a profile name of 64 bytes is refused",
     "a profile name of 255 bytes is refused",
 ]:

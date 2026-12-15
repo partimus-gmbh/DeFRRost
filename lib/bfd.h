@@ -225,6 +225,17 @@ void bfd_sess_set_timers(struct bfd_session_params *bsp,
 			 uint8_t detection_multiplier, uint32_t min_rx,
 			 uint32_t min_tx);
 
+/*
+ * The timers as bfd_sess_set_timers() does (milliseconds), with what the
+ * client sets: set holds BFD_REG_SET_* of each value it sets. bfdd runs a
+ * value whose bit is set, also where it equals the default, and gives a
+ * value whose bit is clear the profile's value, else the default.
+ * bfd_sess_set_timers() goes back to the rule without them: a value equal
+ * to the default is unset.
+ */
+void bfd_sess_set_timers_set(struct bfd_session_params *bsp, uint8_t detection_multiplier,
+			     uint32_t min_rx, uint32_t min_tx, uint8_t set);
+
 /**
  * Configures the automatic source selection for the BFD session.
  *
@@ -438,12 +449,18 @@ struct bfd_session_arg {
 	 * no longer uses this interface.
 	 */
 
-	/** Minimum required receive interval (in microseconds). */
+	/** Minimum required receive interval (in milliseconds). */
 	uint32_t min_rx;
-	/** Minimum desired transmission interval (in microseconds). */
+	/** Minimum desired transmission interval (in milliseconds). */
 	uint32_t min_tx;
 	/** Detection multiplier. */
 	uint32_t detection_multiplier;
+	/*
+	 * Whether the message carries presence flags (BFD_REG_FLAGS_V1), and
+	 * BFD_REG_SET_* of the values the client sets.
+	 */
+	bool set_stated;
+	uint8_t set;
 	/* bfd session name*/
 	char bfd_name[BFD_NAME_SIZE + 1];
 };

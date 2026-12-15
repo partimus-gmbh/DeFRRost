@@ -324,6 +324,12 @@ void bfd_session_arg_encode(struct stream *s, uint32_t pid, const struct bfd_ses
 	stream_putc(s, args->profilelen);
 	if (args->profilelen)
 		stream_put(s, args->profile, args->profilelen);
+
+	/* The presence flags, where the client states what it sets. */
+	if (args->set_stated) {
+		stream_putc(s, BFD_REG_FLAGS_V1);
+		stream_putc(s, args->set);
+	}
 #else /* PTM BFD */
 	/* Encode timers if this is a registration message. */
 	if (args->command != ZEBRA_BFD_DEST_DEREGISTER) {
@@ -735,6 +741,18 @@ void bfd_sess_set_timers(struct bfd_session_params *bsp,
 	bsp->args.detection_multiplier = detection_multiplier;
 	bsp->args.min_rx = min_rx;
 	bsp->args.min_tx = min_tx;
+	bsp->args.set_stated = false;
+	bsp->args.set = 0;
+}
+
+void bfd_sess_set_timers_set(struct bfd_session_params *bsp, uint8_t detection_multiplier,
+			     uint32_t min_rx, uint32_t min_tx, uint8_t set)
+{
+	bsp->args.detection_multiplier = detection_multiplier;
+	bsp->args.min_rx = min_rx;
+	bsp->args.min_tx = min_tx;
+	bsp->args.set_stated = true;
+	bsp->args.set = set & BFD_REG_SET_ALL;
 }
 
 void bfd_sess_set_auto_source(struct bfd_session_params *bsp, bool enable)

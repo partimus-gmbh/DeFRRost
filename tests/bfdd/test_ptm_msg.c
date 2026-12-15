@@ -14,7 +14,7 @@
  *   version or with flags it does not define, names too long for bfdd,
  *   addresses of no or of mixed families, set values outside bfdd's
  *   ranges;
- * - lib's encoder against the decoder.
+ * - lib's encoder against the decoder, without and with the flags.
  *
  * The bytes are written here from the format, not by lib: a message
  * without flags ends after the profile name, a message with flags carries
@@ -609,6 +609,22 @@ static void encoder(void)
 			 BFD_SET_BIT(BFD_SET_MIN_TTL)) ||
 	       l.detect_mult != 4 || l.min_tx != 1200 * 1000;
 	report("lib's message without flags reads back", bad);
+
+	/* the default as set, another value as unset */
+	args.detection_multiplier = BFD_DEF_DETECT_MULT;
+	args.min_rx = 900;
+	args.min_tx = BFD_DEF_MIN_TX;
+	args.set_stated = true;
+	args.set = BFD_REG_SET_DETECT_MULT | BFD_REG_SET_MIN_TX;
+	stream_reset(s);
+	bfd_session_arg_encode(s, 78, &args);
+	bad = ptm_msg_decode(s, &pid, &bpc) != PTM_MSG_OK || pid != 78 ||
+	      strcmp(bpc.bpc_profile, "slow");
+	ptm_msg_layer(&bpc, &l);
+	bad |= l.set != (BFD_SET_BIT(BFD_SET_DETECT_MULT) | BFD_SET_BIT(BFD_SET_MIN_TX) |
+			 BFD_SET_BIT(BFD_SET_MIN_TTL)) ||
+	       l.detect_mult != BFD_DEF_DETECT_MULT || l.min_tx != BFD_DEF_MIN_TX * 1000;
+	report("lib's message with flags reads back", bad);
 	stream_free(s);
 }
 
