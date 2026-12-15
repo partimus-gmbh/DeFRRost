@@ -1,0 +1,470 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+frr-bfd's state of bfdd's sessions, read through mgmtd's frontend.
+
+r1 runs frr-bfd's sessions and bgpd's, r2 answers the two sessions to it
+(a classic peer and bgpd).
+
+- /frr-bfd:bfd/session holds every session of bfdd keyed by its local
+  discriminator: a configured session of each kind, one bgpd asks for
+  alone, one that an entry and bgpd both hold. Each gives its identity,
+  who holds it, its states and intervals, the authentication it runs with
+  and its counters.
+- The counters of a session that is Up move.
+- bfdd sends session-state-change at each change of a session's local
+  state, with the session's identity and the old and new state: a
+  frontend client that listens sees a session go Down and come Up again.
+- A state entry goes when its session goes.
+- A query while sessions come and go gives whole entries, each once, and
+  every session that stays.
+- The local-discriminator of each configured entry leads to the state
+  entry of its session.
+"""
+
+import json
+import os
+import threading
+from decimal import Decimal
+
+import pytest
+from lib.md_cli import md_ok
+from lib.mgmt_edit import config, config_loads_ok, edit_ok
+from lib.topogen import Topogen
+from munet.base import Timeout
+from munet.testing.util import readline, retry
+
+pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd, pytest.mark.mgmtd]
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+FE_CLIENT = CWD + "/../lib/fe_client.py"
+
+L3 = '/configure services l3vpn "default" bfd'
+SHOP_DOWN = L3 + ' single-hop 10.0.1.9 "r1-eth0"'
+SHOP_BOTH = L3 + ' single-hop 10.0.1.2 "r1-eth0"'
+MHOP = L3 + " multi-hop 10.0.9.9 10.0.1.1"
+SBFD = L3 + ' sbfd "S1"'
+SBFD_ECHO = L3 + ' sbfd "E1"'
+SESSION = "/frr-bfd:bfd/session"
+L3VPN_BFD = "/frr-services:services/l3vpn[name='default']/frr-bfd:bfd"
+NOTIFICATION = "/frr-bfd:session-state-change"
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+R2_PEER = "bfd\npeer 10.0.1.1 interface r2-eth0\n"
+
+ENTRIES = [
+    SHOP_DOWN,
+    SHOP_BOTH,
+    MHOP + ' authentication key-chain "KC"',
+    SBFD + " source-address 10.0.1.1",
+    SBFD + " initiator address 10.0.1.2",
+    SBFD + " initiator remote-discriminator 777",
+]
+
+
+@pytest.fixture(scope="module")
+def tgen(request):
+    tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
+    tgen.start_topology()
+    for name in ("r1", "r2"):
+        tgen.gears[name].load_frr_config(
+            os.path.join(CWD, "state/%s/frr.conf" % name),
+            extra_daemons=["bfdd", ("bgpd", "--model")],
+        )
+    tgen.start_router()
+    yield tgen
+    tgen.stop_topology()
+
+
+@pytest.fixture(autouse=True)
+def skip_on_failure(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+
+#
+# helpers
+#
+
+
+def configure(node, lines):
+    "Commit lines in an exclusive MD-CLI session of their own."
+    return md_ok(
+        node, ["edit-config exclusive"] + lines + ["commit", "exit all", "quit-config"]
+    )
+
+
+def get_data(node, xpath):
+    "The state and configuration below xpath through mgmtd's frontend."
+    out = node.vtysh_cmd("show mgmt get-data %s json" % xpath)
+    return json.loads(out) if out.strip() else {}
+
+
+def sessions(node):
+    return get_data(node, SESSION).get("frr-bfd:bfd", {}).get("session", [])
+
+
+def by_address(node, address):
+    """The sessions to address but S-BFD ones: an S-BFD initiator to the
+    same address is found by its name."""
+    return [
+        s
+        for s in sessions(node)
+        if s.get("address") == address and not s.get("kind", "").startswith("sbfd")
+    ]
+
+
+def same(got, want):
+    """want: a value, a Decimal for a decimal64 or a counter, a dict for a
+    container, a function that tells, or ABSENT."""
+    if want is ABSENT:
+        return got is None
+    if callable(want):
+        return got is not None and bool(want(got))
+    if isinstance(want, Decimal):
+        return got is not None and Decimal(str(got)) == want
+    if isinstance(want, dict):
+        return isinstance(got, dict) and all(
+            same(got.get(k), v) for k, v in want.items()
+        )
+    return got == want
+
+
+ABSENT = object()
+
+
+def present(value):
+    return True
+
+
+def above_zero(value):
+    return Decimal(str(value)) > 0
+
+
+@retry(retry_timeout=60, retry_sleep=1)
+def wait_entry(node, address, want):
+    "One state entry to address, with the values of want."
+    have = by_address(node, address)
+    if len(have) != 1:
+        return "state entries to %s: %s, want one" % (address, have)
+    wrong = {k: have[0].get(k) for k, v in want.items() if not same(have[0].get(k), v)}
+    return "state of %s: %s, want %s" % (address, wrong, want) if wrong else None
+
+
+def entry(node, address, want):
+    assert wait_entry(node, address, want) is None
+    return by_address(node, address)[0]
+
+
+@retry(retry_timeout=60, retry_sleep=1)
+def wait_no_entry(node, address):
+    have = by_address(node, address)
+    return "state entries to %s left: %s" % (address, have) if have else None
+
+
+class Listener:
+    "A frontend client of mgmtd that listens for session-state-change."
+
+    def __init__(self, node):
+        self.p = node.popen([FE_CLIENT, "--notify-count=0", "--listen=" + NOTIFICATION])
+        self.text = ""
+
+    def next(self, timeout=30):
+        "The next notification, None for none in time."
+        to = Timeout(timeout)
+        while not to.is_expired():
+            line = readline(self.p.stdout, timeout=max(1, int(to.remaining())))
+            if not line:
+                continue
+            self.text += line
+            try:
+                notification = json.loads(self.text)
+            except ValueError:
+                continue
+            self.text = ""
+            return notification.get("frr-bfd:session-state-change", notification)
+        return None
+
+    def wait(self, want, timeout=60):
+        "The first notification with the values of want, the ones before it."
+        seen = []
+        to = Timeout(timeout)
+        while not to.is_expired():
+            got = self.next(timeout=max(1, int(to.remaining())))
+            if got is None:
+                break
+            seen.append(got)
+            if all(same(got.get(k), v) for k, v in want.items()):
+                return got, seen
+        assert False, "no notification %s, seen %s" % (want, seen)
+
+    def close(self):
+        self.p.kill()
+        self.p.wait()
+
+
+#
+# tests
+#
+
+
+def bgp_with_bfd(local_as, remote_as, neighbors):
+    "An instance of BGP whose neighbors ask bfdd for a session each."
+    return {
+        "frr-bgp:bgp": {
+            "autonomous-system": local_as,
+            "ebgp-requires-policy": False,
+            "neighbor": [
+                {"address": a, "remote-as": remote_as, "bfd": {"enabled": True}}
+                for a in neighbors
+            ],
+        }
+    }
+
+
+def test_startup_configuration_loaded(tgen):
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+    config_loads_ok(r1)
+    config_loads_ok(r2)
+    edit_ok(r1, "merge", BGP, bgp_with_bfd(65001, 65002, ["10.0.1.2", "2001:db8:1::2"]))
+    edit_ok(r2, "merge", BGP, bgp_with_bfd(65002, 65001, ["10.0.1.1", "2001:db8:1::1"]))
+    configure(r1, ENTRIES)
+
+
+def test_state_of_each_kind(tgen):
+    """A configured session of each kind, one bgpd asks for alone and one
+    an entry and bgpd both hold: their identity, holders, states,
+    intervals and authentication."""
+    r1 = tgen.gears["r1"]
+    defaults = {
+        "vrf": "default",
+        "l3vpn": "default",
+        "detect-multiplier": 3,
+        "desired-transmit-interval": Decimal("300"),
+        "required-receive-interval": Decimal("300"),
+        "required-echo-receive-interval": Decimal("50"),
+        "passive": False,
+        "demand-mode": False,
+        "log-session-changes": False,
+        "transmit-interval": present,
+        "receive-interval": present,
+        "detection-mode": "async-without-echo",
+        "counters": {"control-packets-sent": present, "up-count": present},
+    }
+    down = dict(
+        defaults,
+        **{
+            "configured": True,
+            "client-count": 0,
+            "local-state": "down",
+            "remote-discriminator": 0,
+            "last-down-time": present,
+            "last-up-time": ABSENT,
+            "authentication": ABSENT,
+        }
+    )
+    up = dict(
+        defaults,
+        **{
+            "client-count": 1,
+            "local-state": "up",
+            "remote-state": "up",
+            "local-diagnostic": "none",
+            "remote-discriminator": above_zero,
+            "remote-desired-transmit-interval": Decimal("300"),
+            "remote-required-receive-interval": Decimal("300"),
+            "receive-interval": Decimal("300"),
+            "transmit-interval": Decimal("300"),
+            "detection-time": Decimal("900"),
+            "last-up-time": present,
+            "last-down-time": ABSENT,
+            "counters": {"up-count": above_zero},
+        }
+    )
+
+    entry(
+        r1,
+        "10.0.1.9",
+        dict(
+            down,
+            kind="single-hop",
+            interface="r1-eth0",
+            **{"multi-hop": False, "source-address": "10.0.1.1", "name": ABSENT}
+        ),
+    )
+    entry(
+        r1,
+        "10.0.9.9",
+        dict(
+            down,
+            kind="multi-hop",
+            **{
+                "multi-hop": True,
+                "source-address": "10.0.1.1",
+                "minimum-ttl": 254,
+                "authentication": {
+                    "key-chain": "KC",
+                    "active": True,
+                    "meticulous": False,
+                    "type": "simple-password",
+                },
+            }
+        ),
+    )
+    sbfd = [s for s in sessions(r1) if s.get("name") == "S1"]
+    assert len(sbfd) == 1, sessions(r1)
+    want = {
+        "kind": "sbfd-initiator",
+        "multi-hop": False,
+        "address": "10.0.1.2",
+        "source-address": "10.0.1.1",
+        "configured": True,
+        "client-count": 0,
+        "l3vpn": "default",
+    }
+    assert all(same(sbfd[0].get(k), v) for k, v in want.items()), (sbfd, want)
+    entry(r1, "10.0.1.2", dict(up, kind="single-hop", configured=True))
+    entry(r1, "2001:db8:1::2", dict(up, kind="single-hop", configured=False))
+
+
+def test_keyed_by_local_discriminator(tgen):
+    "The key of each entry is the session's local discriminator, once each."
+    r1 = tgen.gears["r1"]
+    have = sessions(r1)
+    keys = [s["local-discriminator"] for s in have]
+    assert len(keys) == len(set(keys)) == 5, have
+    shown = json.loads(r1.vtysh_cmd("show bfd peers json"))
+    assert sorted(keys) == sorted(p["id"] for p in shown), (have, shown)
+
+
+def test_counters_move(tgen):
+    "The counters of a session that is Up move."
+    r1 = tgen.gears["r1"]
+    before = entry(r1, "10.0.1.2", {"local-state": "up"})["counters"]
+    received = Decimal(before["control-packets-received"])
+    sent = Decimal(before["control-packets-sent"])
+    entry(
+        r1,
+        "10.0.1.2",
+        {
+            "counters": {
+                "control-packets-received": lambda v: Decimal(v) > received,
+                "control-packets-sent": lambda v: Decimal(v) > sent,
+            }
+        },
+    )
+
+
+def test_notification_down_and_up(tgen):
+    """A frontend client that listens sees the session go Down when r2
+    shuts it, and come Up again, with the session's identity."""
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+    discr = entry(r1, "10.0.1.2", {"local-state": "up"})["local-discriminator"]
+    probe = by_address(r1, "10.0.1.9")[0]["local-discriminator"]
+    listener = Listener(r1.net)
+    try:
+        # the listener is subscribed once it sees a change of the probe
+        @retry(retry_timeout=60, retry_sleep=0)
+        def subscribed():
+            configure(r1, [SHOP_DOWN + " admin-state disable"])
+            got = listener.next(timeout=3)
+            configure(r1, ["delete " + SHOP_DOWN + " admin-state"])
+            return None if got else "no notification of the probe yet"
+
+        assert subscribed() is None
+        listener.wait({"local-discriminator": probe, "new-state": "down"})
+
+        config(r2, "configure terminal\n" + R2_PEER + "shutdown\n")
+        got, seen = listener.wait({"local-discriminator": discr, "new-state": "down"})
+        assert same(
+            got,
+            {
+                "kind": "single-hop",
+                "vrf": "default",
+                "address": "10.0.1.2",
+                "old-state": "up",
+                "local-diagnostic": "neighbor-signaled-session-down",
+            },
+        ), got
+
+        config(r2, "configure terminal\n" + R2_PEER + "no shutdown\n")
+        got, seen = listener.wait({"local-discriminator": discr, "new-state": "up"})
+        assert same(got, {"address": "10.0.1.2", "local-diagnostic": "none"}), got
+        assert got["old-state"] in ("down", "init"), seen
+    finally:
+        listener.close()
+    entry(r1, "10.0.1.2", {"local-state": "up", "counters": {"down-count": above_zero}})
+
+
+def test_entry_goes_with_its_session(tgen):
+    r1 = tgen.gears["r1"]
+    configure(r1, ["delete " + MHOP])
+    assert wait_no_entry(r1, "10.0.9.9") is None
+    configure(r1, [MHOP + ' authentication key-chain "KC"'])
+    entry(r1, "10.0.9.9", {"kind": "multi-hop", "configured": True})
+
+
+def test_query_while_sessions_come_and_go(tgen):
+    """Queries while twenty sessions are made and freed again and again:
+    each gives whole entries, each once, and every session that stays."""
+    r1 = tgen.gears["r1"]
+    churn = [L3 + ' single-hop 10.0.1.%d "r1-eth0"' % i for i in range(100, 120)]
+    stays = {"10.0.1.9", "10.0.1.2", "2001:db8:1::2", "10.0.9.9"}
+    done = threading.Event()
+    errors = []
+
+    def come_and_go():
+        try:
+            for _ in range(10):
+                configure(r1, churn)
+                configure(r1, ["delete " + line for line in churn])
+        except Exception as error:  # noqa: BLE001
+            errors.append(error)
+        finally:
+            done.set()
+
+    thread = threading.Thread(target=come_and_go)
+    thread.start()
+    queries = 0
+    try:
+        while not done.is_set():
+            have = sessions(r1)
+            queries += 1
+            keys = [s.get("local-discriminator") for s in have]
+            assert None not in keys and len(keys) == len(set(keys)), have
+            for s in have:
+                assert s.get("kind") and s.get("local-state"), s
+            addresses = {s.get("address") for s in have}
+            assert stays <= addresses, (stays - addresses, have)
+    finally:
+        thread.join()
+    assert not errors, errors
+    assert queries > 1
+    for i in range(100, 120):
+        assert wait_no_entry(r1, "10.0.1.%d" % i) is None
+
+
+def test_local_discriminator_leads_to_the_state_entry(tgen):
+    """The local-discriminator of each configured entry of the l3vpn is the
+    key of its session's state entry."""
+    r1 = tgen.gears["r1"]
+    by_key = {s["local-discriminator"]: s for s in sessions(r1)}
+    bfd = get_data(r1, L3VPN_BFD + "/single-hop")
+    l3vpns = bfd.get("frr-services:services", {}).get("l3vpn", [])
+    assert len(l3vpns) == 1, bfd
+    entries = l3vpns[0].get("frr-bfd:bfd", {}).get("single-hop", [])
+    assert sorted(e["address"] for e in entries) == ["10.0.1.2", "10.0.1.9"], bfd
+    for e in entries:
+        state = by_key.get(e.get("local-discriminator"))
+        assert state and state["address"] == e["address"], (e, by_key)
+
+    # mgmtd marks an answer that a backend gave an error for: in XML a
+    # comment says so. Only bfdd is asked below frr-bfd's nodes, zebra
+    # registered the l3vpn list and lacks frr-bfd
+    out = r1.vtysh_cmd("show mgmt get-data %s xml" % (L3VPN_BFD + "/single-hop"))
+    assert "some errors occurred" not in out, out

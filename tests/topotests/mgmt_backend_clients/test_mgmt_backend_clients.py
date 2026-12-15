@@ -148,7 +148,7 @@ EXPECTED = {
             "/frr-bfdd:bfdd",
             "/ietf-key-chain:key-chains",
         },
-        "oper": {"/frr-bfdd:bfdd"},
+        "oper": {"/frr-bfdd:bfdd", "/frr-bfd:bfd"},
         "rpc": {"/frr-logging"},
     },
     "pbrd": {"config": {FILTER, DEFAULTS}},
