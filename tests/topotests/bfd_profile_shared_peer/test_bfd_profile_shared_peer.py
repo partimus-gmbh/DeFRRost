@@ -17,7 +17,7 @@ two BGP neighbors on r2, both with BFD:
 - 192.168.1.2, single hop, registered with profile slow;
 - 192.168.2.2, multihop (hop count 255, so minimum TTL 1), registered with
   timers 900ms and detect multiplier 4.
-One test adds a static route through 192.168.1.2 with BFD, so that staticd
+Two tests add a static route through 192.168.1.2 with BFD, so that staticd
 shares the session of bgpd. The tests add and remove 'peer' nodes on r1,
 which bfdd attaches to the sessions of the clients, and check the local
 settings of those sessions.
@@ -35,7 +35,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd]
 
@@ -178,6 +178,41 @@ def register_bgp(profile):
     )
 
 
+BFD_LEAVES = ("profile", "detect-multiplier", "receive-interval", "transmit-interval")
+
+
+def register_bgp_bfd(bfd):
+    """Make bgpd register the session to 192.168.1.2 with the bfd leaves of
+    bfd, the others it set removed, in one commit."""
+    edits = [
+        ("remove", NEIGHBOR.format(SHOP) + "/bfd/" + leaf, None)
+        for leaf in BFD_LEAVES
+        if leaf not in bfd
+    ]
+    services = {
+        "frr-services:services": {
+            "l3vpn": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [{"address": SHOP, "bfd": dict(bfd, enabled=True)}]
+                    },
+                }
+            ]
+        }
+    }
+    edits.append(("merge", "/frr-services:services", services))
+    register("bgp bfd %s" % bfd, lambda: edits_ok(get_topogen().gears["r1"], edits))
+
+
+def session_kept():
+    "r1's session to 192.168.1.2: its discriminator and how often it went down."
+    r1 = get_topogen().gears["r1"]
+    session = json.loads(r1.vtysh_cmd("show bfd peer {} json".format(SHOP)))
+    counters = json.loads(r1.vtysh_cmd("show bfd peer {} counters json".format(SHOP)))
+    return (session.get("id"), counters.get("session-down"))
+
+
 def register_static(profile):
     "Make staticd register the session to 192.168.1.2 with this profile."
     command = "ip route {} {} bfd profile {}".format(STATIC_PREFIX, SHOP, profile)
@@ -315,6 +350,73 @@ def test_bfd_two_clients():
     configure("no ip route {} {}".format(STATIC_PREFIX, SHOP))
     register_bgp("medium")
     register_bgp("slow")
+    expect_timers(2000)
+
+
+def test_bfd_two_clients_most_demanding():
+    """
+    Without a peer node, each client asks for a value of each timer: its
+    own, else its own profile's, else the default. The session runs the
+    most demanding of them.
+    """
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    step("bgpd alone asks for 1500 under profile fast: its own value runs")
+    register_bgp_bfd(
+        {"profile": "fast", "transmit-interval": 1500, "receive-interval": 1500}
+    )
+    expect_timers(1500)
+
+    step("staticd joins with profile medium: the session tightens, still up")
+    before = session_kept()
+    register_static("medium")
+    expect_timers(1200)
+    assert session_kept() == before, "the session went down or was made again"
+
+    step("bgpd asks for 900 without a profile, staticd for medium's 1200")
+    register_bgp_bfd({"transmit-interval": 900, "receive-interval": 900})
+    expect_timers(900)
+
+    step("staticd asks for slow's 2000: the slower client changes nothing")
+    register_static("slow")
+    expect_timers(900)
+
+    step("bgpd asks for medium, staticd names very-slow, which does not exist")
+    register_bgp_bfd({"profile": "medium"})
+    expect_timers(1200)
+    register_static("very-slow")
+    expect_timers(300)
+
+    step("Profile very-slow appears, then changes, then goes")
+    configure(
+        """bfd
+         profile very-slow
+          transmit-interval 2000
+          receive-interval 2000
+        """
+    )
+    expect_timers(1200)
+    configure(
+        """bfd
+         profile very-slow
+          transmit-interval 500
+          receive-interval 500
+        """
+    )
+    expect_timers(500)
+    configure("bfd\n no profile very-slow")
+    expect_timers(300)
+
+    step("staticd leaves: the session relaxes to bgpd's profile medium, still up")
+    before = session_kept()
+    configure("no ip route {} {}".format(STATIC_PREFIX, SHOP))
+    expect_timers(1200)
+    assert session_kept() == before, "the session went down or was made again"
+
+    step("bgpd registers with profile slow alone again")
+    register_bgp_bfd({"profile": "slow"})
     expect_timers(2000)
 
 
