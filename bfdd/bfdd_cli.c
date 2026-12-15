@@ -636,8 +636,17 @@ static void _bfd_cli_show_peer(struct vty *vty, const struct lyd_node *dnode,
 {
 	const char *vrf = yang_dnode_get_string(dnode, "vrf");
 	struct sidlist_show_iter iter = { 0 };
+	const char *peer;
 
-	vty_out(vty, " peer %s", yang_dnode_get_string(dnode, "./dest-addr"));
+	/*
+	 * The peer of an sbfd-echo session is its local address, the command
+	 * takes the two equal: an entry without dest-addr is written with it.
+	 */
+	if (yang_dnode_exists(dnode, "dest-addr"))
+		peer = yang_dnode_get_string(dnode, "dest-addr");
+	else
+		peer = yang_dnode_get_string(dnode, "source-addr");
+	vty_out(vty, " peer %s", peer);
 	if (bfd_mode == BFD_MODE_TYPE_BFD) {
 		if (mhop)
 			vty_out(vty, " multihop");
