@@ -1697,7 +1697,8 @@ ferr_r isis_circuit_passwd_hmac_md5_set(struct isis_circuit *circuit,
 /*
  * The configured network type. The circuit takes it where its interface
  * allows (isis_circuit_type_of()), else it keeps the type of its interface and
- * says why (isis_circuit_type_not_applied()).
+ * says why (isis_circuit_type_not_applied()), in every state: the interface
+ * decides also while the circuit waits for its area.
  */
 void isis_circuit_circ_type_set(struct isis_circuit *circuit, int circ_type)
 {
@@ -1706,16 +1707,14 @@ void isis_circuit_circ_type_set(struct isis_circuit *circuit, int circ_type)
 	int type;
 
 	circuit->circ_type_config = circ_type;
-	if (circuit->state != C_STATE_UP) {
-		/* the interface decides when the circuit comes up */
-		circuit->circ_type = circ_type;
+	type = isis_circuit_type_of(circuit, circuit->interface);
+	if (circuit->state == C_STATE_UP && circuit->circ_type != type) {
+		isis_csm_state_change(ISIS_DISABLE, circuit, area);
+		circuit->circ_type = type;
+		isis_csm_state_change(ISIS_ENABLE, circuit, area);
 	} else {
-		type = isis_circuit_type_of(circuit, circuit->interface);
-		if (circuit->circ_type != type) {
-			isis_csm_state_change(ISIS_DISABLE, circuit, area);
-			circuit->circ_type = type;
-			isis_csm_state_change(ISIS_ENABLE, circuit, area);
-		}
+		/* also a circuit that waits for its interface or its area */
+		circuit->circ_type = type;
 	}
 	why = isis_circuit_type_not_applied(circuit);
 	if (why)
