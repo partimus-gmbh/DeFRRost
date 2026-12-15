@@ -419,6 +419,15 @@ static void bfd_session_counters(const struct bfd_session_stats *s, struct bfd_s
 		s->rx_pkt_authentication_keyed_sha1_sequence_meticulous_error;
 }
 
+void bfd_session_state_set(struct bfd_session *bs, uint8_t state)
+{
+	uint8_t old = bs->ses_state;
+
+	bs->ses_state = state;
+	if (old != state)
+		bfd_model_state_changed(bs, old);
+}
+
 void bfd_session_snapshot(const struct bfd_session *bs, struct bfd_session_snapshot *st)
 {
 	struct bfd_state_facts f = {};
@@ -1152,7 +1161,7 @@ void ptm_bfd_sess_up(struct bfd_session *bfd)
 	int old_state = bfd->ses_state;
 
 	bfd->local_diag = 0;
-	bfd->ses_state = PTM_BFD_UP;
+	bfd_session_state_set(bfd, PTM_BFD_UP);
 	monotime(&bfd->uptime);
 
 	/* Connection is up, lets negotiate timers. */
@@ -1193,7 +1202,7 @@ void ptm_bfd_sess_dn(struct bfd_session *bfd, uint8_t diag, bool notify_admin_do
 
 	bfd->local_diag = diag;
 	bfd->discrs.remote_discr = 0;
-	bfd->ses_state = PTM_BFD_DOWN;
+	bfd_session_state_set(bfd, PTM_BFD_DOWN);
 	bfd->polling = 0;
 	bfd->remote_ses_state = PTM_BFD_ADM_DOWN;
 	bfd->remote_demand_mode = 0;
@@ -1267,7 +1276,7 @@ void ptm_sbfd_sess_up(struct bfd_session *bfd)
 	int old_state = bfd->ses_state;
 
 	bfd->local_diag = 0;
-	bfd->ses_state = PTM_BFD_UP;
+	bfd_session_state_set(bfd, PTM_BFD_UP);
 	monotime(&bfd->uptime);
 
 	/*notify session up*/
@@ -1290,7 +1299,7 @@ void ptm_sbfd_init_sess_dn(struct bfd_session *bfd, uint8_t diag)
 	int old_state = bfd->ses_state;
 
 	bfd->local_diag = diag;
-	bfd->ses_state = PTM_BFD_DOWN;
+	bfd_session_state_set(bfd, PTM_BFD_DOWN);
 	bfd->polling = 0;
 	bfd->remote_ses_state = PTM_BFD_ADM_DOWN;
 	bfd->remote_demand_mode = 0;
@@ -1341,7 +1350,7 @@ void ptm_sbfd_echo_sess_dn(struct bfd_session *bfd, uint8_t diag)
 
 	bfd->local_diag = diag;
 	bfd->discrs.remote_discr = 0;
-	bfd->ses_state = PTM_BFD_DOWN;
+	bfd_session_state_set(bfd, PTM_BFD_DOWN);
 	bfd->polling = 0;
 	bfd->remote_ses_state = PTM_BFD_ADM_DOWN;
 	bfd->remote_demand_mode = 0;
@@ -1779,7 +1788,7 @@ static void bs_down_handler(struct bfd_session *bs, int nstate)
 		 * Remote peer agreed that the path is down, lets try to
 		 * bring it up.
 		 */
-		bs->ses_state = PTM_BFD_INIT;
+		bfd_session_state_set(bs, PTM_BFD_INIT);
 
 		/*
 		 * RFC 5880, Section 6.1.
@@ -2173,7 +2182,7 @@ void bfd_set_shutdown(struct bfd_session *bs, bool shutdown)
 
 		/* Offloaded sessions must also keep sending AdminDown. */
 		if (bs->bdc) {
-			bs->ses_state = PTM_BFD_ADM_DOWN;
+			bfd_session_state_set(bs, PTM_BFD_ADM_DOWN);
 			bfd_dplane_update_session(bs);
 			ptm_bfd_notify(bs, bs->ses_state);
 			return;
@@ -2185,7 +2194,7 @@ void bfd_set_shutdown(struct bfd_session *bs, bool shutdown)
 		bfd_echo_xmttimer_delete(bs);
 
 		/* Change and notify state change. */
-		bs->ses_state = PTM_BFD_ADM_DOWN;
+		bfd_session_state_set(bs, PTM_BFD_ADM_DOWN);
 		ptm_bfd_notify(bs, bs->ses_state);
 
 		/*
@@ -2229,14 +2238,14 @@ void bfd_set_shutdown(struct bfd_session *bs, bool shutdown)
 
 		/* Handle data plane shutdown case. */
 		if (bs->bdc) {
-			bs->ses_state = PTM_BFD_DOWN;
+			bfd_session_state_set(bs, PTM_BFD_DOWN);
 			bfd_dplane_update_session(bs);
 			ptm_bfd_notify(bs, bs->ses_state);
 			return;
 		}
 
 		/* Change and notify state change. */
-		bs->ses_state = PTM_BFD_DOWN;
+		bfd_session_state_set(bs, PTM_BFD_DOWN);
 		ptm_bfd_notify(bs, bs->ses_state);
 
 		/* Enable timers if non passive, otherwise stop them. */

@@ -399,6 +399,7 @@ PREDECL_RBTREE_UNIQ(bfd_discrs);
 struct bfd_session {
 
 	/* protocol state per RFC 5880*/
+	/* changed by bfd_session_state_set() alone, once the session is made */
 	uint8_t ses_state;
 	struct bfd_discrs discrs;
 	uint8_t local_diag;
@@ -944,6 +945,12 @@ struct bfd_session_snapshot {
 	char key_chain[MAXKEYCHAINNAMELEN + 1];
 	struct bfd_state_entry entry;
 };
+
+/*
+ * The local state of bs becomes state. The one place it changes once the
+ * session is made: a change sends session-state-change.
+ */
+void bfd_session_state_set(struct bfd_session *bs, uint8_t state);
 
 /* The state of bs now into st. */
 void bfd_session_snapshot(const struct bfd_session *bs, struct bfd_session_snapshot *st);

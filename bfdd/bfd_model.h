@@ -41,8 +41,11 @@ extern void bfd_model_terminate(void);
  */
 extern const char *bfd_model_l3vpn_of_vrf(const char *vrf);
 
-/* The session of a session entry of the configuration, NULL while it has none. */
+/* The local state of bs changed from old: session-state-change is sent. */
 struct bfd_session;
+extern void bfd_model_state_changed(const struct bfd_session *bs, uint8_t old);
+
+/* The session of a session entry of the configuration, NULL while it has none. */
 extern const struct bfd_session *bfd_model_entry_session(const struct lyd_node *entry);
 
 /*

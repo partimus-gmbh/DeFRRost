@@ -410,7 +410,7 @@ bfd_dplane_session_state_change(struct bfd_dplane_ctx *bdc,
 	old_state = bs->ses_state;
 
 	/* Update session state. */
-	bs->ses_state = state->state;
+	bfd_session_state_set(bs, state->state);
 	bs->remote_diag = state->diagnostics;
 	bs->discrs.remote_discr = ntohl(state->rid);
 	bs->remote_cbit = !!(flags & RBIT_CPI);
@@ -1091,7 +1091,7 @@ static int _bfd_dplane_add_session(struct bfd_dplane_ctx *bdc,
 	/* Reset previous state. */
 	bs->remote_diag = 0;
 	bs->local_diag = 0;
-	bs->ses_state = PTM_BFD_DOWN;
+	bfd_session_state_set(bs, PTM_BFD_DOWN);
 
 	/* Enqueue message to data plane client. */
 	rv = _bfd_dplane_update_session(bs, false);

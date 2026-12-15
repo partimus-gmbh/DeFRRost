@@ -165,8 +165,8 @@ static void _ptm_bfd_session_del(struct bfd_session *bs, uint8_t diag)
 	}
 
 	/* Change state and notify peer before the session goes away. */
-	bs->ses_state = PTM_BFD_DOWN;
 	bs->local_diag = diag;
+	bfd_session_state_set(bs, PTM_BFD_DOWN);
 
 	if (bs->bfd_mode == BFD_MODE_TYPE_BFD)
 		ptm_bfd_snd(bs, 0);

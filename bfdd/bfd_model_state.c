@@ -325,3 +325,57 @@ struct yang_data *bfd_model_entry_discr_get_elem(struct nb_cb_get_elem_args *arg
 
 	return bs ? yang_data_new_uint32(args->xpath, bs->discrs.my_discr) : NULL;
 }
+
+#define STATE_CHANGE "/frr-bfd:session-state-change"
+
+/* The notification of a change from old to the state of the session in st. */
+static struct lyd_node *state_change_tree(const struct bfd_session_snapshot *st, uint8_t old)
+{
+	const struct bfd_state_entry *e = &st->entry;
+	char discr[16], xpath[XPATH_MAXLEN];
+	const struct {
+		const char *leaf;
+		const char *value;
+	} fields[] = {
+		{ "local-discriminator", discr },
+		{ "kind", bfd_state_kind_name(e->kind) },
+		{ "vrf", e->vrf },
+		{ "address", e->peer },
+		{ "interface", e->ifname },
+		{ "name", e->name },
+		{ "old-state", bfd_state_state_name(old) },
+		{ "new-state", bfd_state_state_name(e->local_state) },
+		{ "local-diagnostic", bfd_state_diag_name(e->local_diag) },
+	};
+	struct lyd_node *root = NULL;
+	size_t i;
+
+	snprintfrr(discr, sizeof(discr), "%u", e->local_discr);
+	if (lyd_new_path(NULL, ly_native_ctx, STATE_CHANGE, NULL, 0, &root)) /* dflt-ok */
+		return NULL;
+	for (i = 0; i < array_size(fields); i++) {
+		if (!fields[i].value)
+			continue;
+		snprintfrr(xpath, sizeof(xpath), STATE_CHANGE "/%s", fields[i].leaf);
+		if (lyd_new_path(root, ly_native_ctx, xpath, fields[i].value, 0, NULL)) /* dflt-ok */
+			zlog_err("frr-bfd: %s: %s not set", STATE_CHANGE, fields[i].leaf);
+	}
+	return root;
+}
+
+void bfd_model_state_changed(const struct bfd_session *bs, uint8_t old)
+{
+	struct bfd_session_snapshot st;
+	struct lyd_node *root;
+
+	if (!hook_have_hooks(nb_notification_tree_send))
+		return;
+	bfd_session_snapshot(bs, &st);
+	root = state_change_tree(&st, old);
+	if (!root) {
+		zlog_err("frr-bfd: %s: no notification", STATE_CHANGE);
+		return;
+	}
+	nb_notification_tree_send(STATE_CHANGE, root);
+	lyd_free_all(root);
+}
