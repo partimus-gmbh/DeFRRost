@@ -33,8 +33,6 @@
 
 DEFINE_MGROUP(VRRPD, "vrrpd");
 
-char backup_config_file[256];
-
 zebra_capabilities_t _caps_p[] = {
 	ZCAP_NET_RAW,
 };
@@ -58,12 +56,10 @@ struct event_loop *master;
 
 static struct frr_daemon_info vrrpd_di;
 
-/* SIGHUP handler. */
+/* vrrpd's configuration is mgmtd's, it has no file of its own to read again. */
 static void sighup(void)
 {
-	zlog_info("SIGHUP received");
-
-	vty_read_config(NULL, vrrpd_di.config_file, config_default);
+	zlog_info("SIGHUP received and ignored");
 }
 
 /* SIGINT / SIGTERM handler. */
@@ -147,6 +143,9 @@ FRR_DAEMON_INFO(vrrpd, VRRP,
 	.yang_modules = vrrp_yang_modules,
 	.n_yang_modules = array_size(vrrp_yang_modules),
 
+	/* mgmtd reads vrrpd's file (python/mgmt_backends.py, "owned") */
+	.flags = FRR_NO_SPLIT_CONFIG,
+
 	/* the access- and prefix-lists, the classic groups and the vrrp sets come from mgmtd */
 	.mgmt_backend = &vrrp_mgmt_backend,
 );
@@ -186,10 +185,6 @@ int main(int argc, char **argv, char **envp)
 	vrrp_zebra_init();
 	vrrp_vty_init();
 	vrrp_init();
-
-	snprintf(backup_config_file, sizeof(backup_config_file),
-		 "%s/vrrpd.conf", frr_sysconfdir);
-	vrrpd_di.backup_config_file = backup_config_file;
 
 	frr_config_fork();
 	frr_run(master);
