@@ -96,9 +96,14 @@ DEFUN (show_mpls_status,
        "MPLS information\n"
        "MPLS status\n")
 {
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+
 	vty_out(vty, "MPLS support enabled: %s\n",
 		(mpls_enabled) ? "yes"
 			       : "no (mpls kernel extensions not detected)");
+	if (zvrf)
+		vty_out(vty, "Global label block: lower-bound %u, upper-bound %u\n",
+			zvrf->mpls_srgb.start_label, zvrf->mpls_srgb.end_label);
 	return CMD_SUCCESS;
 }
 

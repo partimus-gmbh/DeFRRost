@@ -608,6 +608,8 @@ static void vty_show_mpls_pseudowire_detail(struct vty *vty)
 			vty_out(vty, "  Remote Label: %s\n", "-");
 		vty_out(vty, "  Protocol: %s\n",
 			zebra_route_string(pw->protocol));
+		vty_out(vty, "  Control Word: %s\n",
+			CHECK_FLAG(pw->flags, F_PSEUDOWIRE_CWORD) ? "include" : "exclude");
 		if (pw->protocol == ZEBRA_ROUTE_LDP)
 			vty_out(vty, "  VC-ID: %u\n", pw->data.ldp.pwid);
 		vty_out(vty, "  Status: %s \n",
@@ -665,6 +667,7 @@ static void vty_show_mpls_pseudowire(struct zebra_pw *pw, json_object *json_pws)
 		json_object_string_add(json_pw, "remoteLabel", "-");
 	json_object_string_add(json_pw, "protocol",
 			       zebra_route_string(pw->protocol));
+	json_object_boolean_add(json_pw, "controlWord", CHECK_FLAG(pw->flags, F_PSEUDOWIRE_CWORD));
 	if (pw->protocol == ZEBRA_ROUTE_LDP)
 		json_object_int_add(json_pw, "vcId", pw->data.ldp.pwid);
 	json_object_string_add(
