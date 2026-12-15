@@ -125,6 +125,7 @@ tests/bfdd/test_bfd_model_rules.c
 tests/bfdd/test_bfd_owner.c
 tests/bfdd/test_bfd_settings.c
 tests/bfdd/test_bfd_state.c
+tests/bfdd/test_ptm_msg.c
 tests/bfdd/test_sbfd_reflector_range.c
 tests/bgpd/test_bgp_af_cfg_rules.c
 tests/bgpd/test_bgp_af_cfg_rules.h
