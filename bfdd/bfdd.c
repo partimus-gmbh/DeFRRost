@@ -13,6 +13,7 @@
 #include "filter.h"
 #include "if.h"
 #include "mgmt_be_client.h"
+#include "mgmt_be_daemon.h"
 #include "vrf.h"
 
 #include "bfd.h"
@@ -69,6 +70,12 @@ static FRR_NORETURN void sigterm_handler(void)
 
 	/* Signalize shutdown. */
 	frr_early_fini();
+
+	/*
+	 * The client of mgmtd ends an open commit while the sessions and the
+	 * tables its callbacks act on still exist.
+	 */
+	mgmt_be_daemon_client_destroy();
 
 	/* Stop receiving message from zebra. */
 	bfdd_zclient_stop();
