@@ -274,6 +274,46 @@ const struct frr_yang_module_info frr_zebra_info = {
 				.modify = zebra_mpls_label_block_bound_modify,
 			}
 		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/pseudowire",
+			.cbs = {
+				.create = zebra_mpls_pseudowire_create,
+				.destroy = zebra_mpls_pseudowire_destroy,
+				.apply_finish = zebra_mpls_pseudowire_apply_finish,
+			}
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/pseudowire/labels",
+			.cbs = {
+				.create = zebra_mpls_pseudowire_labels_create,
+				.destroy = zebra_mpls_pseudowire_part_destroy,
+			}
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/pseudowire/labels/local",
+			.cbs = {
+				.modify = zebra_mpls_pseudowire_part_modify,
+			}
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/pseudowire/labels/remote",
+			.cbs = {
+				.modify = zebra_mpls_pseudowire_part_modify,
+			}
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/pseudowire/neighbor",
+			.cbs = {
+				.modify = zebra_mpls_pseudowire_part_modify,
+				.destroy = zebra_mpls_pseudowire_part_destroy,
+			}
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/pseudowire/control-word",
+			.cbs = {
+				.modify = zebra_mpls_pseudowire_part_modify,
+			}
+		},
 #if HAVE_BFDD == 0
 		{
 			.xpath = "/frr-zebra:zebra/ptm-enable",

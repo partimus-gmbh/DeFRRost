@@ -119,7 +119,6 @@ struct zebra_vrf {
 
 	/* Pseudowires. */
 	struct zebra_pw_head pseudowires;
-	struct zebra_static_pw_head static_pseudowires;
 
 	struct zebra_rmap proto_rm[AFI_MAX][ZEBRA_ROUTE_MAX + 1];
 	struct zebra_rmap nht_rm[AFI_MAX][ZEBRA_ROUTE_MAX + 1];

@@ -752,6 +752,141 @@ static void zebra_mpls_dynamic_label_block_cli_write(struct vty *vty, const stru
 		yang_dnode_get_uint32(dnode, "end"));
 }
 
+DEFPY_YANG_NOSH (pseudowire_if,
+		 pseudowire_if_cmd,
+		 "pseudowire IFNAME$ifname",
+		 "Static pseudowire configuration\n"
+		 "Pseudowire name\n")
+{
+	char xpath[XPATH_MAXLEN];
+	int ret;
+
+	snprintfrr(xpath, sizeof(xpath), ZEBRA_MPLS_XPATH "/pseudowire[name='%s']", ifname);
+	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
+	ret = nb_cli_apply_changes(vty, NULL);
+	if (ret == CMD_SUCCESS)
+		VTY_PUSH_XPATH(PW_NODE, xpath);
+
+	return ret;
+}
+
+DEFPY_YANG (no_pseudowire_if,
+	    no_pseudowire_if_cmd,
+	    "no pseudowire IFNAME$ifname",
+	    NO_STR
+	    "Static pseudowire configuration\n"
+	    "Pseudowire name\n")
+{
+	char xpath[XPATH_MAXLEN];
+
+	snprintfrr(xpath, sizeof(xpath), ZEBRA_MPLS_XPATH "/pseudowire[name='%s']", ifname);
+	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_mpls_pseudowire_cli_write(struct vty *vty, const struct lyd_node *dnode,
+					    bool show_defaults)
+{
+	vty_out(vty, "pseudowire %s\n", yang_dnode_get_string(dnode, "name"));
+}
+
+static void zebra_mpls_pseudowire_cli_write_end(struct vty *vty, const struct lyd_node *dnode)
+{
+	vty_out(vty, "exit\n!\n");
+}
+
+DEFPY_YANG (pseudowire_labels,
+	    pseudowire_labels_cmd,
+	    "[no] mpls label local (16-1048575)$local remote (16-1048575)$remote",
+	    NO_STR
+	    "MPLS L2VPN PW command\n"
+	    "MPLS L2VPN static labels\n"
+	    "Local pseudowire label\n"
+	    "Local pseudowire label\n"
+	    "Remote pseudowire label\n"
+	    "Remote pseudowire label\n")
+{
+	if (no) {
+		nb_cli_enqueue_change(vty, "./labels", NB_OP_DESTROY, NULL);
+	} else {
+		nb_cli_enqueue_change(vty, "./labels/local", NB_OP_MODIFY, local_str);
+		nb_cli_enqueue_change(vty, "./labels/remote", NB_OP_MODIFY, remote_str);
+	}
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_mpls_pseudowire_labels_cli_write(struct vty *vty, const struct lyd_node *dnode,
+						   bool show_defaults)
+{
+	vty_out(vty, " mpls label local %u remote %u\n", yang_dnode_get_uint32(dnode, "local"),
+		yang_dnode_get_uint32(dnode, "remote"));
+}
+
+DEFPY_YANG (pseudowire_neighbor,
+	    pseudowire_neighbor_cmd,
+	    "[no] neighbor <A.B.C.D|X:X::X:X>$address",
+	    NO_STR
+	    "Specify the IPv4 or IPv6 address of the remote endpoint\n"
+	    "IPv4 address\n"
+	    "IPv6 address\n")
+{
+	char text[INET6_ADDRSTRLEN];
+
+	if (no) {
+		nb_cli_enqueue_change(vty, "./neighbor", NB_OP_DESTROY, NULL);
+	} else {
+		if (!zebra_cli_address(vty, address_str, text, sizeof(text)))
+			return CMD_WARNING_CONFIG_FAILED;
+		nb_cli_enqueue_change(vty, "./neighbor", NB_OP_MODIFY, text);
+	}
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_mpls_pseudowire_neighbor_cli_write(struct vty *vty, const struct lyd_node *dnode,
+						     bool show_defaults)
+{
+	vty_out(vty, " neighbor %s\n", yang_dnode_get_string(dnode, NULL));
+}
+
+DEFPY_YANG (pseudowire_control_word,
+	    pseudowire_control_word_cmd,
+	    "control-word <exclude|include>$cword",
+	    "Control-word options\n"
+	    "Exclude control-word in pseudowire packets\n"
+	    "Include control-word in pseudowire packets\n")
+{
+	nb_cli_enqueue_change(vty, "./control-word", NB_OP_MODIFY,
+			      strmatch(cword, "include") ? "true" : "false");
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+DEFPY_YANG (no_pseudowire_control_word,
+	    no_pseudowire_control_word_cmd,
+	    "no control-word [<exclude|include>]",
+	    NO_STR
+	    "Control-word options\n"
+	    "Exclude control-word in pseudowire packets\n"
+	    "Include control-word in pseudowire packets\n")
+{
+	nb_cli_enqueue_change(vty, "./control-word", NB_OP_DESTROY, NULL);
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_mpls_pseudowire_control_word_cli_write(struct vty *vty,
+							 const struct lyd_node *dnode,
+							 bool show_defaults)
+{
+	if (!yang_dnode_get_bool(dnode, NULL))
+		vty_out(vty, " control-word exclude\n");
+	else if (show_defaults)
+		vty_out(vty, " control-word include\n");
+}
+
 DEFPY_YANG (ip_zebra_import_table_distance,
 	    ip_zebra_import_table_distance_cmd,
 	    "ip import-table (1-252)$table_id [mrib]$mrib [distance (1-255)$distance] [route-map RMAP_NAME$rmap]",
@@ -3402,6 +3537,23 @@ const struct frr_yang_module_info frr_zebra_cli_info = {
 			.cbs.cli_show = zebra_mpls_dynamic_label_block_cli_write,
 		},
 		{
+			.xpath = "/frr-zebra:zebra/mpls/pseudowire",
+			.cbs.cli_show = zebra_mpls_pseudowire_cli_write,
+			.cbs.cli_show_end = zebra_mpls_pseudowire_cli_write_end,
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/pseudowire/labels",
+			.cbs.cli_show = zebra_mpls_pseudowire_labels_cli_write,
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/pseudowire/neighbor",
+			.cbs.cli_show = zebra_mpls_pseudowire_neighbor_cli_write,
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/pseudowire/control-word",
+			.cbs.cli_show = zebra_mpls_pseudowire_control_word_cli_write,
+		},
+		{
 			.xpath = "/frr-zebra:zebra/zapi-packets",
 			.cbs.cli_show = zebra_zapi_packets_cli_write,
 		},
@@ -3662,6 +3814,13 @@ const struct frr_yang_module_info frr_zebra_cli_info = {
 	}
 };
 
+static struct cmd_node pw_node = {
+	.name = "pw",
+	.node = PW_NODE,
+	.parent_node = CONFIG_NODE,
+	.prompt = "%s(config-pw)# ",
+};
+
 struct cmd_node link_params_node = {
 	.name = "link-params",
 	.node = LINK_PARAMS_NODE,
@@ -3779,6 +3938,14 @@ void zebra_cli_init(void)
 	install_element(CONFIG_NODE, &no_mpls_label_global_block_cmd);
 	install_element(CONFIG_NODE, &mpls_label_dynamic_block_cmd);
 	install_element(CONFIG_NODE, &no_mpls_label_dynamic_block_cmd);
+	install_node(&pw_node);
+	install_default(PW_NODE);
+	install_element(CONFIG_NODE, &pseudowire_if_cmd);
+	install_element(CONFIG_NODE, &no_pseudowire_if_cmd);
+	install_element(PW_NODE, &pseudowire_labels_cmd);
+	install_element(PW_NODE, &pseudowire_neighbor_cmd);
+	install_element(PW_NODE, &pseudowire_control_word_cmd);
+	install_element(PW_NODE, &no_pseudowire_control_word_cmd);
 	install_element(CONFIG_NODE, &zebra_zapi_packets_cmd);
 	install_element(CONFIG_NODE, &zebra_workqueue_timer_cmd);
 	install_element(CONFIG_NODE, &ip_zebra_import_table_distance_cmd);

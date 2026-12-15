@@ -3475,6 +3475,49 @@ module frr-zebra {
             "The last label of the block.";
         }
       }
+      list pseudowire {
+        key "name";
+        description
+          "A static pseudowire. It is enabled when it has its labels and
+           a neighbor. While another protocol, LDP, holds a pseudowire of
+           the name, the static one waits for the name.";
+        leaf name {
+          type string {
+            length "1..15";
+          }
+          description
+            "The name of the pseudowire's interface.";
+        }
+        container labels {
+          presence
+            "The pseudowire has its labels.";
+          description
+            "The pseudowire's labels.";
+          leaf local {
+            type rt-types:mpls-label-general-use;
+            mandatory true;
+            description
+              "The local label: the label the neighbor sends with.";
+          }
+          leaf remote {
+            type rt-types:mpls-label-general-use;
+            mandatory true;
+            description
+              "The remote label: the label sent to the neighbor.";
+          }
+        }
+        leaf neighbor {
+          type inet:ip-address;
+          description
+            "The address of the remote end of the pseudowire.";
+        }
+        leaf control-word {
+          type boolean;
+          default "true";
+          description
+            "Include the control word in the pseudowire's packets.";
+        }
+      }
     }
     leaf ptm-enable {
       if-feature ptm-bfd;

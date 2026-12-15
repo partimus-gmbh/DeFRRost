@@ -35,6 +35,7 @@
 #include "zebra/zebra_pbr.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/label_manager.h"
+#include "zebra/zebra_pw.h"
 #include "zebra/kernel_netlink.h"
 #include "lib/frrscript.h"
 
@@ -721,6 +722,49 @@ void zebra_mpls_dynamic_label_block_apply_finish(struct nb_cb_apply_finish_args 
  * dynamic-label-block: the block's apply_finish applies them
  */
 int zebra_mpls_label_block_bound_modify(struct nb_cb_modify_args *args)
+{
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/mpls/pseudowire
+ */
+int zebra_mpls_pseudowire_create(struct nb_cb_create_args *args)
+{
+	/* apply_finish creates it */
+	return NB_OK;
+}
+
+int zebra_mpls_pseudowire_destroy(struct nb_cb_destroy_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	zebra_pw_static_del(yang_dnode_get_string(args->dnode, "name"));
+
+	return NB_OK;
+}
+
+void zebra_mpls_pseudowire_apply_finish(struct nb_cb_apply_finish_args *args)
+{
+	zebra_pw_static_apply(args->dnode);
+}
+
+/*
+ * XPath: /frr-zebra:zebra/mpls/pseudowire/labels and the leaves below a
+ * pseudowire: the pseudowire's apply_finish applies them
+ */
+int zebra_mpls_pseudowire_labels_create(struct nb_cb_create_args *args)
+{
+	return NB_OK;
+}
+
+int zebra_mpls_pseudowire_part_destroy(struct nb_cb_destroy_args *args)
+{
+	return NB_OK;
+}
+
+int zebra_mpls_pseudowire_part_modify(struct nb_cb_modify_args *args)
 {
 	return NB_OK;
 }
