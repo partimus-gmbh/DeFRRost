@@ -16,6 +16,8 @@ frr-bfd with bfdd: the sessions bfdd runs from frr-bfd's configuration.
 - A client (staticd) and an entry of frr-bfd share one session in both
   orders: the entry's settings run it while the entry exists, the session
   goes when the last of them does.
+- A client that sends no presence flags (staticd) sends the defaults:
+  they are unset, its session runs its profile's values.
 - bfdd restarted alone, and mgmtd restarted alone, leave the session with
   the same settings, mgmtd's restart without making it again.
 - A first configuration after mgmtd's restart that replaces an entry by
@@ -375,6 +377,34 @@ def test_client_and_entry_share_the_session(tgen, entry_first):
     session(r1, PEER, client)
     config(r1, "configure terminal\nno %s\n" % ROUTE)
     assert wait_no_session(r1, PEER) is None
+
+
+def test_client_without_flags_takes_the_profile(tgen):
+    """staticd sends bfdd's default timers without presence flags: each
+    reads as unset, so the session runs the values of the profile it
+    names."""
+    r1 = tgen.gears["r1"]
+    clear(r1)
+    configure(
+        r1,
+        [
+            PROFILE + " detect-multiplier 5",
+            PROFILE + " receive-interval 700",
+            PROFILE + " transmit-interval 800",
+        ],
+    )
+    config(r1, "configure terminal\n%s profile P\n" % ROUTE)
+    want = {
+        "type": "dynamic",
+        "profile": "P",
+        "detect-multiplier": 5,
+        "receive-interval": 700,
+        "transmit-interval": 800,
+    }
+    session(r1, PEER, want)
+    config(r1, "configure terminal\nno ip route 10.9.9.0/24 %s\n" % PEER)
+    assert wait_no_session(r1, PEER) is None
+    clear(r1)
 
 
 def test_bfdd_restarted_alone(tgen):
