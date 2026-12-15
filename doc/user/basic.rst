@@ -39,7 +39,8 @@ Basic Config Commands
    for the daemons whose host configuration it owns, the other daemons take
    it from ``vtysh`` as well. Without it a daemon uses the system's name. A
    BGP speaker advertises it in its FQDN capability, a session's peer learns
-   a change from the next OPEN.
+   a change from the next OPEN. The prompt of ``vtysh`` shows the name mgmtd
+   holds.
 
 .. clicmd:: domainname DOMAINNAME
 
