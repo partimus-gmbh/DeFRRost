@@ -563,7 +563,8 @@ static void fpm_reconnect(struct fpm_nl_ctx *fnc)
 		&fpm_cleaning_up, &cleaning_p, false, memory_order_seq_cst,
 		memory_order_seq_cst);
 
-	/* FPM is disabled, don't attempt to connect. */
+	/* the attempt of the server before goes, and none while FPM is disabled */
+	event_cancel(&fnc->t_connect);
 	if (fnc->disabled)
 		return;
 
@@ -878,6 +879,10 @@ static void fpm_connect(struct event *t)
 	socklen_t slen;
 	int rv, sock;
 	char addrstr[INET6_ADDRSTRLEN];
+
+	/* no server: no attempt */
+	if (fnc->disabled)
+		return;
 
 	sock = socket(fnc->addr.ss_family, SOCK_STREAM, 0);
 	if (sock == -1) {
