@@ -4094,10 +4094,29 @@ struct cmd_node router_node = {
 	.config_write = isis_config_write,
 };
 #endif /* ifdef FABRICD */
+/* The host name changed: the LSPs that carry it as the dynamic hostname
+ * (RFC 5301) say the new one.
+ */
+static int isis_host_identity_changed(void)
+{
+	struct isis_area *area;
+	struct isis *isis;
+
+	frr_each (isis_instance_list, &im->isis, isis) {
+		frr_each (isis_area_list, &isis->area_list, area) {
+			if (area->dynhostname)
+				lsp_regenerate_schedule(area, area->is_type, 0);
+		}
+	}
+
+	return 0;
+}
+
 void isis_init(void)
 {
 	hook_register(keychain_updated, isis_keychain_changed);
 	hook_register(keychain_removed, isis_keychain_changed);
+	hook_register(cmd_host_identity_changed, isis_host_identity_changed);
 
 #ifdef FABRICD
 	/* Install the OpenFabric top node, mgmtd has IS-IS's */

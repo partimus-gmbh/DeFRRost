@@ -34,7 +34,7 @@ applied, and not again when it is given unchanged (*mgmtd* restarted with the
 same configuration). *isisd* reads no configuration file itself, ignores
 SIGHUP, and keeps its own ``show``, ``clear`` and ``debug`` commands. Its own
 vty takes no configuration line. The dynamic hostname *isisd* advertises is
-the system's node name: a ``hostname`` line does not reach it.
+the ``hostname`` mgmtd holds: a change of it is advertised at once.
 
 *fabricd* is configured as before, in its own vty and file.
 
