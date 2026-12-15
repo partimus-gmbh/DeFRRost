@@ -240,6 +240,58 @@ def test_sbfd_change_transmit_interval():
     assert success is True, "sbfd not deleted as unexpected"
 
 
+def sbfd_init_modes(router):
+    "The demand bit and the echo transmission of the initiator 2-44, None while absent."
+    text = router.cmd("vtysh -c 'show bfd peers'")
+    if "bfd-name 2-44" not in text:
+        return None
+    peers = json.loads(router.cmd("vtysh -c 'show bfd peers json'"))
+    demand = [p.get("demand-mode") for p in peers if p.get("bfd-name") == "2-44"]
+    echo = re.search(
+        r"Echo transmission interval: (\S+)", text.split("bfd-name 2-44")[1]
+    )
+    return {
+        "demand-mode": demand[0] if demand else None,
+        "echo-transmission": echo.group(1) if echo else None,
+    }
+
+
+# step 3b: a profile's demand mode and echo do not reach an sbfd initiator
+def test_sbfd_profile_demand_and_echo_not_applied():
+    "Assert that demand mode and echo of a profile leave an sbfd initiator alone."
+    result = required_linux_kernel_version("4.5")
+    if result is not True:
+        pytest.skip("Kernel requirements are not met")
+
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.net["r1"]
+    peer = "peer 2001::20 bfd-mode sbfd-init bfd-name 2-44 local-address 2001::10 remote-discr 1234"
+
+    step("A profile with demand mode and echo names an sbfd initiator")
+    r1.cmd(
+        "vtysh -c 'config t' -c 'bfd' -c 'profile sbfd-modes' -c 'demand-mode' -c 'echo-mode'"
+    )
+    r1.cmd("vtysh -c 'config t' -c 'bfd' -c '{}' -c 'profile sbfd-modes'".format(peer))
+    want = {"demand-mode": False, "echo-transmission": "disabled"}
+    _, got = topotest.run_and_expect(
+        partial(sbfd_init_modes, r1), want, count=15, wait=1
+    )
+    assert got == want, "the sbfd initiator runs the profile's modes: {}".format(got)
+
+    check_func = partial(show_bfd_check, r1, "up", type="sbfd initiator")
+    success, _ = topotest.run_and_expect(check_func, True, count=15, wait=1)
+    assert success is True, "sbfd not up in 15 seconds with the profile"
+
+    r1.cmd("vtysh -c 'config t' -c 'bfd' -c 'no {}'".format(peer))
+    r1.cmd("vtysh -c 'config t' -c 'bfd' -c 'no profile sbfd-modes'")
+    check_func = partial(show_bfd_check, r1, "up", type="sbfd initiator")
+    success, _ = topotest.run_and_expect(check_func, False, count=15, wait=1)
+    assert success is True, "sbfd not deleted as unexpected"
+
+
 # step 4: an sbfd echo back with the hop limit it was sent with stays up
 def test_sbfd_echo_returned_with_hop_limit_255():
     """

@@ -12,8 +12,8 @@ session as well (a static route through r2 with bfd), so that two clients
 hold it.
 
 - bgpd's detect multiplier 5 while staticd holds the session too: the
-  shared session keeps its values (a client changes nothing but the
-  profile there).
+  shared session runs the defaults, not the settings of either client
+  (a client changes nothing but the profile there).
 - staticd's route removed: bgpd is the session's only client, and r2 sees
   r1's multiplier 5 on the same session.
 """
@@ -164,8 +164,13 @@ def test_staticd_shares_the_session_bgp_changes_its_multiplier():
         "bgpd's multiplier 5",
         lambda r1: bfd_timers(r1, R2, 5, 1000, 1000),
     )
-    got = bfd_peer(tgen.gears["r1"], R2).get("detect-multiplier")
-    assert got == 3, "r1's shared session took bgpd's multiplier: %s" % got
+    peer = bfd_peer(tgen.gears["r1"], R2)
+    got = {
+        key: peer.get(key)
+        for key in ("detect-multiplier", "transmit-interval", "receive-interval")
+    }
+    want = {"detect-multiplier": 3, "transmit-interval": 300, "receive-interval": 300}
+    assert got == want, "r1's shared session runs a client's settings: %s" % got
 
 
 def test_staticd_leaves_bgp_s_multiplier_runs():

@@ -265,7 +265,10 @@ def test_bfd_peer_profile_precedence():
 
 
 def test_bfd_two_clients():
-    "Without the peer profile, the session takes the last client profile."
+    """
+    Without the peer profile, the session takes the first profile its clients
+    name, in byte order of the names, whichever client registered last.
+    """
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -274,8 +277,8 @@ def test_bfd_two_clients():
     register_static("medium")
     expect_timers(1200)
 
-    # bfdd orders its clients by their first message, which comes from
-    # each daemon at startup: register them in both orders.
+    # The profile does not depend on the order the clients register in:
+    # register them in both orders.
     step("Add peer 192.168.1.2 with profile fast")
     configure("bfd\n peer 192.168.1.2\n  profile fast")
     expect_timers(700)
@@ -302,6 +305,12 @@ def test_bfd_two_clients():
     configure("bfd\n no peer 192.168.1.2")
     expect_timers(1200)
 
+    step("bgpd registers with fast, then slow: medium, the first name, stays")
+    register_bgp("fast")
+    expect_timers(700)
+    register_bgp("slow")
+    expect_timers(1200)
+
     step("Remove the static route, bgpd registers with profile slow")
     configure("no ip route {} {}".format(STATIC_PREFIX, SHOP))
     register_bgp("medium")
@@ -324,7 +333,11 @@ def test_bfd_client_peer_settings():
     configure("bfd\n no peer " + MHOP)
     expect_session(MHOP, MHOP_CLIENT)
 
-    step("Add peer 192.168.2.2 with its own timers and minimum TTL")
+    step(
+        "Add peer 192.168.2.2 with its own timers and minimum TTL: the "
+        "multiplier it does not set is the default, not the one of bgpd, "
+        "as for a peer added before the client"
+    )
     configure(
         """bfd
          peer {}
@@ -338,7 +351,7 @@ def test_bfd_client_peer_settings():
     expected = {
         "receive-interval": 1500,
         "transmit-interval": 1500,
-        "detect-multiplier": 4,
+        "detect-multiplier": 3,
         "minimum-ttl": 10,
     }
     expect_session(MHOP, expected)
