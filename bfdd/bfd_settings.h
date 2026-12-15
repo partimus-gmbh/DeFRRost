@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The settings of a BFD session from its layers. Pure, no I/O.
+ * The settings of a BFD session from its layers, and who gives a session
+ * its own layer. Pure, no I/O.
  *
  * A layer holds the settings one source sets: a session's configuration,
  * a client's registration or a profile. A setting a layer does not set is
@@ -117,6 +118,52 @@ extern uint32_t bfd_settings_applying(enum bfd_kind kind);
  */
 extern void bfd_settings_resolve(enum bfd_kind kind, const struct bfd_layer *session,
 				 const struct bfd_layer *profile, struct bfd_settings *out);
+
+/*
+ * Who gives a session its own layer and the name of its profile.
+ *
+ * The facts: the configured entry of the session, if any, and the
+ * registrations of the clients (daemons) that hold it, each with the layer
+ * of what it sent and the profile it names. They are in no order: the
+ * answer depends on them alone, not on the order they came in.
+ *
+ * - An entry: its layer. Its profile, else the clients' profile below.
+ * - No entry, one client: that client's layer and profile.
+ * - No entry, several clients: no layer (the session runs its profile and
+ *   the defaults), and the clients' profile below.
+ * The clients' profile: of the profile names the clients give, the first
+ * in byte order, none where no client names one.
+ */
+struct bfd_client_reg {
+	/* the client, unique among the registrations of one session */
+	uint64_t id;
+	struct bfd_layer layer;
+	/* empty: none */
+	const char *profile;
+};
+
+enum bfd_owner_source {
+	BFD_OWNER_NONE,
+	BFD_OWNER_ENTRY,
+	BFD_OWNER_CLIENT,
+	BFD_OWNER_CLIENTS,
+};
+
+struct bfd_owner {
+	enum bfd_owner_source source;
+	/* NULL: no layer of its own */
+	const struct bfd_layer *layer;
+	/* NULL: no profile */
+	const char *profile;
+};
+
+/*
+ * entry is NULL without a configured entry, entry_profile NULL or empty
+ * where the entry names none. The answer points into the arguments.
+ */
+extern void bfd_owner_resolve(const struct bfd_layer *entry, const char *entry_profile,
+			      const struct bfd_client_reg *clients, size_t nclients,
+			      struct bfd_owner *out);
 
 #ifdef __cplusplus
 }
