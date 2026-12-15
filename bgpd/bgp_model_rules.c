@@ -3095,7 +3095,7 @@ static int shared_addresses_validate(const struct lyd_node *base, const struct l
 
 const char *bgp_model_tenant_vrf(const struct lyd_node *l3vpn)
 {
-	return yang_dnode_get_string(l3vpn, yang_dnode_exists(l3vpn, "vrf") ? "vrf" : "name");
+	return vrf_of_l3vpn(l3vpn, NULL);
 }
 
 /* Whether l3vpn is the one of the default VRF. */
