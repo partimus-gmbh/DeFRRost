@@ -29,6 +29,11 @@ affinity map blue. r1 sets the overload bit.
 - A query of the interface list takes the interfaces and their state from
   zebra and only the IS-IS subtree from isisd: with zebra gone the list
   holds no interface state of lib.
+- What isisd cannot refuse once mgmtd committed it is taken: an interface
+  moves to another area, a point-to-point line on a loopback stays a
+  loopback with the reason shown.
+- mgmtd refuses what isisd refuses from the configuration alone, also while
+  isisd is down.
 """
 import json
 import os
@@ -191,6 +196,33 @@ def isis_adjacencies(iface):
         a.get("neighbor-sysid")
         for a in isis.get("adjacencies", {}).get("adjacency", [])
     }
+
+
+def interface_area(router, ifname):
+    "The area tag of the circuit on ifname, None when it has none."
+    area = None
+    for line in router.vtysh_cmd("show isis interface").splitlines():
+        found = re.match(r"Area (\S+):", line)
+        if found:
+            area = found.group(1)
+            continue
+        fields = line.split()
+        if fields and fields[0] == ifname:
+            return area
+    return None
+
+
+def interface_running(router, ifname):
+    "The lines of ifname's section in the running configuration."
+    lines, inside = [], False
+    for line in router.vtysh_cmd("show running-config").splitlines():
+        if line == "interface %s" % ifname:
+            inside = True
+        elif inside and line.startswith("exit"):
+            break
+        elif inside:
+            lines.append(line.strip())
+    return lines
 
 
 def test_started(tgen):
@@ -443,6 +475,90 @@ def test_oper_query_of_the_interfaces_takes_isisd_subtree_only(tgen):
         assert error == "", error
         assert wait_backend(r1, "zebra") is None
         assert wait_adjacency(r1, "r2") is None
+
+
+def test_area_tag_change_moves_the_interface(tgen):
+    """An interface whose area tag changes moves to the other area: isisd
+    takes the change it cannot refuse once mgmtd committed it."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    r1.vtysh_cmd(
+        "configure terminal\nrouter isis 2\n net 49.0002.0000.0000.0001.00\n"
+        " is-type level-2-only\nexit\ninterface lo\n ip router isis 2"
+    )
+    try:
+
+        @retry(retry_timeout=30, retry_sleep=1)
+        def moved():
+            have = interface_area(r1, "lo")
+            if have != "2":
+                return "r1's lo is in area %s, want 2" % have
+            return None
+
+        assert moved() is None
+    finally:
+        r1.vtysh_cmd(
+            "configure terminal\ninterface lo\n ip router isis 1\nexit\n"
+            "no router isis 2"
+        )
+    assert interface_area(r1, "lo") == "1", r1.vtysh_cmd("show isis interface")
+    assert wait_adjacency(r1, "r2") is None
+
+
+def test_point_to_point_on_a_loopback_is_taken_with_a_reason(tgen):
+    """isis network point-to-point on a loopback is taken: the circuit stays
+    a loopback and the detail of the interface says why."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    out = r1.vtysh_cmd("configure terminal\ninterface lo\n isis network point-to-point")
+    try:
+        lines = interface_running(r1, "lo")
+        assert "isis network point-to-point" in lines, "not taken: %s %s" % (
+            out,
+            lines,
+        )
+        detail = r1.vtysh_cmd("show isis interface lo")
+        assert "Type: loopback" in detail, detail
+        assert re.search(
+            r"point-to-point configured, not applied: the interface is a loopback",
+            detail,
+        ), detail
+    finally:
+        r1.vtysh_cmd(
+            "configure terminal\ninterface lo\n no isis network point-to-point"
+        )
+    assert wait_adjacency(r1, "r2") is None
+
+
+def test_mgmtd_checks_the_rules_of_the_configuration_alone(tgen):
+    """With isisd down mgmtd refuses what isisd would refuse from the
+    configuration alone, so running never holds what isisd cannot take."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r2 = tgen.gears["r2"]
+    r2.net.killRouterDaemons(["isisd"])
+    try:
+        for line, why in (
+            (" net 49.0001.0000.0000.0002.01", "nsel byte"),
+            (
+                " flex-algo 130\n  dataplane srv6",
+                "SRv6 Flex-algo dataplane is not yet supported",
+            ),
+        ):
+            out = r2.vtysh_cmd("configure terminal\nrouter isis 1\n" + line)
+            assert why in out, "mgmtd took %r with isisd down: %r" % (line, out)
+        # flex-algo 130 itself is valid and taken, its data plane is not
+        running = r2.vtysh_cmd("show running-config")
+        assert "0000.0000.0002.01" not in running, running
+        assert "dataplane srv6" not in running, running
+        r2.vtysh_cmd("configure terminal\nrouter isis 1\nno flex-algo 130")
+    finally:
+        error = r2.net.startRouterDaemons(["isisd"], replay_config=False)
+        assert error == "", error
+    assert wait_backend(r2, "isisd") is None
+    assert wait_adjacency(tgen.gears["r1"], "r2") is None
 
 
 def test_memory_leak(tgen):
