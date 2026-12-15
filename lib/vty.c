@@ -81,6 +81,8 @@ void (*vty_close_mgmt_cb)(struct vty *vty);
 int (*vty_config_enter_mgmt_cb)(struct vty *vty, bool file_lock);
 void (*vty_config_node_exit_mgmt_cb)(struct vty *vty);
 int (*nb_cli_apply_changes_mgmt_cb)(struct vty *vty, const char *xpath_base_abs);
+int (*nb_cli_apply_computed_mgmt_cb)(struct vty *vty, const char *xpath_base_abs,
+				     int (*compute)(struct vty *vty, void *arg), void *arg);
 int (*nb_cli_rpc_mgmt_cb)(struct vty *vty, const char *xpath, const struct lyd_node *input);
 
 

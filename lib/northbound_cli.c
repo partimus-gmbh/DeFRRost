@@ -247,7 +247,7 @@ static void create_xpath_base_abs(struct vty *vty, char *xpath_base_abs,
  * change that reaches one is refused whole, on every vty, files included.
  * True when it was refused.
  */
-static bool nb_cli_refuse_mgmtd_owned(struct vty *vty, const char *xpath_base)
+bool nb_cli_refuse_mgmtd_owned(struct vty *vty, const char *xpath_base)
 {
 	char xpath[XPATH_MAXLEN];
 	enum cli_engine engine;
@@ -293,6 +293,27 @@ static int _nb_cli_apply_changes(struct vty *vty, const char *xpath_base, bool c
 		return nb_cli_apply_changes_mgmt_cb(vty, xpath_base_abs);
 
 	return nb_cli_apply_changes_internal(vty, xpath_base_abs, clear_pending);
+}
+
+int nb_cli_apply_computed_changes(struct vty *vty, const char *xpath_base,
+				  nb_cli_compute_cb compute, void *arg)
+{
+	char xpath_base_abs[XPATH_MAXLEN] = {};
+	int ret;
+
+	create_xpath_base_abs(vty, xpath_base_abs, sizeof(xpath_base_abs),
+			      xpath_base ? xpath_base : "");
+
+	if (vty->type != VTY_FILE && nb_cli_apply_computed_mgmt_cb)
+		return nb_cli_apply_computed_mgmt_cb(vty, xpath_base_abs, compute, arg);
+
+	/* no other writer shares this candidate while the command runs */
+	ret = compute(vty, arg);
+	if (ret != CMD_SUCCESS)
+		return ret;
+	if (nb_cli_refuse_mgmtd_owned(vty, xpath_base_abs))
+		return CMD_WARNING_CONFIG_FAILED;
+	return nb_cli_apply_changes_internal(vty, xpath_base_abs, false);
 }
 
 int nb_cli_apply_changes(struct vty *vty, const char *xpath_base_fmt, ...)
