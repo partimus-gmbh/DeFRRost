@@ -252,6 +252,8 @@ vrrpd/vrrp_services.c
 vrrpd/vrrp_services.h
 vtysh/vtysh_mdcli.c
 vtysh/vtysh_mdcli.h
+zebra/dplane_fpm_nl_cli.c
+zebra/dplane_fpm_nl_cli.h
 zebra/netlink_reply.c
 zebra/zebra_evpn_adv.c
 zebra/zebra_evpn_adv.h

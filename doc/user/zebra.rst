@@ -1388,10 +1388,17 @@ section.
 FPM Commands
 ============
 
+The FPM settings are configuration of mgmtd, in the YANG module
+``frr-zebra-fpm`` (``/frr-zebra:zebra/frr-zebra-fpm:fpm``). mgmtd always
+takes them. A ``zebra`` started with the module takes them from mgmtd, a
+``zebra`` started without it gets none of them and mgmtd keeps them for
+its next start with the module.
+
 .. clicmd:: fpm address <A.B.C.D|X:X::X:X> [port (1-65535)]
 
    Configures the FPM server address. Once configured ``zebra`` will attempt
-   to connect to it immediately.
+   to connect to it immediately. A changed address or port makes ``zebra``
+   connect again and send the whole table.
 
    The ``no`` form disables FPM entirely. ``zebra`` will close any current
    connections and will not attempt to connect to it anymore.
@@ -1404,11 +1411,16 @@ FPM Commands
    The ``no`` form uses the old known FPM behavior of including next hop
    information in the route (e.g. ``RTM_NEWROUTE``) messages.
 
+   A change makes ``zebra`` connect again and send the whole table. On by
+   default.
+
 .. clicmd:: fpm use-route-replace
 
    Use the netlink ``NLM_F_REPLACE`` flag for updating routes instead of
    two different messages to update a route
    (``RTM_DELROUTE`` + ``RTM_NEWROUTE``).
+
+   A change applies to the route updates after it. On by default.
 
 .. clicmd:: show fpm counters [json]
 

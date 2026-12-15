@@ -82,6 +82,17 @@ The ``frr_late_init`` hook will be called after the daemon has finished
 its other startup and is about to enter the main event loop; this is the
 best place for most initialisation.
 
+A module whose configuration is a YANG module of its own names it in
+``.yang_modules`` and ``.n_yang_modules`` of ``FRR_MODULE_SETUP``
+(an array of ``struct frr_yang_module_info`` pointers, like
+``frr_daemon_info.yang_modules``). ``frr_init()`` loads them together with
+the daemon's own, so the daemon implements them exactly while the module
+is loaded. mgmtd sends the configuration of a YANG module only to the
+backends that implement it: the YANG module must be one mgmtd always
+loads, and a daemon started without the module never sees its
+configuration while mgmtd keeps it. ``dplane_fpm_nl`` (``frr-zebra-fpm``)
+does so.
+
 Compiler & Linker magic
 -----------------------
 

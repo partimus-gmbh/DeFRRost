@@ -207,6 +207,7 @@ nodist_zebra_zebra_SOURCES = \
 module_LTLIBRARIES += zebra/dplane_fpm_nl.la
 
 zebra_dplane_fpm_nl_la_SOURCES = zebra/dplane_fpm_nl.c
+nodist_zebra_dplane_fpm_nl_la_SOURCES = yang/frr-zebra-fpm.yang.c
 zebra_dplane_fpm_nl_la_LDFLAGS = $(MODULE_LDFLAGS)
 zebra_dplane_fpm_nl_la_LIBADD  =
 
