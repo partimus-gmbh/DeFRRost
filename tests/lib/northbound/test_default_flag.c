@@ -300,11 +300,39 @@ static void check(const struct want *w)
 }
 
 /*
- * Commit the configuration json, as a vty or a backend does. ok tells
- * whether the commit must succeed; a commit refused as having no changes
- * never may.
+ * A commit made of copies of the diff's entries, as mgmtd makes the
+ * transaction of its own modules: only prepare and apply, no validate.
  */
-static void run(const char *name, const char *json, bool ok, const struct want *wants,
+static int commit_copied(struct nb_config *candidate, char *errmsg, size_t errmsg_len)
+{
+	struct nb_context context = { .client = NB_CLIENT_CLI };
+	struct nb_transaction *transaction = NULL;
+	struct nb_config_cbs changes = {}, copies = {};
+	struct nb_config_cb *cb;
+	int ret;
+
+	nb_config_diff(running_config, candidate, &changes);
+	RB_FOREACH (cb, nb_config_cbs, &changes)
+		nb_config_diff_copy_change(&copies, cb);
+	nb_config_diff_del_changes(&changes);
+	if (RB_EMPTY(nb_config_cbs, &copies))
+		return NB_ERR_NO_CHANGES;
+
+	ret = nb_changes_commit_prepare(context, copies, candidate, &transaction, errmsg,
+					errmsg_len);
+	if (ret == NB_OK)
+		nb_candidate_commit_apply(transaction, errmsg, errmsg_len);
+	else if (transaction)
+		nb_candidate_commit_abort(transaction, errmsg, errmsg_len);
+	return ret;
+}
+
+/*
+ * Commit the configuration json, as a vty or a backend does, or as
+ * mgmtd does (copied). ok tells whether the commit must succeed; a commit
+ * refused as having no changes never may.
+ */
+static void run(const char *name, const char *json, bool copied, bool ok, const struct want *wants,
 		size_t nwants)
 {
 	struct nb_context context = { .client = NB_CLIENT_CLI };
@@ -313,7 +341,7 @@ static void run(const char *name, const char *json, bool ok, const struct want *
 	size_t i;
 	int ret;
 
-	printf("== %s\n   to %s\n", name, json);
+	printf("== %s%s\n   to %s\n", name, copied ? ", copied as mgmtd does" : "", json);
 	for (i = 0; i < nwants; i++)
 		if (wants[i].entry != NO_ENTRY &&
 		    !diff_has_entry(candidate, wants[i].xpath, wants[i].entry))
@@ -322,7 +350,10 @@ static void run(const char *name, const char *json, bool ok, const struct want *
 
 	memset(seen, 0, sizeof(seen));
 	nseen = 0;
-	ret = nb_candidate_commit(context, candidate, errmsg, sizeof(errmsg));
+	if (copied)
+		ret = commit_copied(candidate, errmsg, sizeof(errmsg));
+	else
+		ret = nb_candidate_commit(context, candidate, errmsg, sizeof(errmsg));
 	printf("   commit: %s%s%s\n", nb_err_name(ret), errmsg[0] ? ": " : "", errmsg);
 	if (ret == NB_ERR_NO_CHANGES)
 		fail("the commit is refused as having no changes");
@@ -334,11 +365,13 @@ static void run(const char *name, const char *json, bool ok, const struct want *
 	nb_config_free(candidate);
 }
 
-#define CASE(name, json, ok, ...)                                                                 \
+#define CASE_HOW(name, json, copied, ok, ...)                                                     \
 	do {                                                                                      \
 		const struct want _w[] = { __VA_ARGS__ };                                         \
-		run(name, json, ok, _w, array_size(_w));                                          \
+		run(name, json, copied, ok, _w, array_size(_w));                                  \
 	} while (0)
+#define CASE(name, json, ok, ...)	 CASE_HOW(name, json, false, ok, __VA_ARGS__)
+#define CASE_COPIED(name, json, ok, ...) CASE_HOW(name, json, true, ok, __VA_ARGS__)
 
 #define C(body)	   "{\"frr-test-dflt:c\":{" body "}}"
 #define NONE	   { 0, 0, 0, 0, 0 }
@@ -399,6 +432,12 @@ int main(int argc, char **argv)
 	     { R, NB_CB_MODIFY, CHANGED, 1 });
 	CASE("the entry goes with the leaf at another value", C("\"e\":2"), true,
 	     { ENTRY, NB_CB_DESTROY, CHANGED, -1 }, { R, NB_CB_MODIFY, CHANGED, -1 });
+
+	CASE_COPIED("a leaf set explicitly to its default", C("\"d\":10,\"e\":2"), true,
+		    { D, NB_CB_MODIFY, NONE, 1 }, { TOP, NO_ENTRY, NONE, -1 });
+	CASE_COPIED("the leaf made implicit beside a change of another leaf", C("\"e\":4"), true,
+		    { D, NB_CB_MODIFY, NONE, 0 }, { E, NB_CB_MODIFY, { 0, 1, 0, 1, 0 }, 1 },
+		    { TOP, NO_ENTRY, FINISH_ONE, -1 });
 
 	printf("end: %d failures.\n", failures);
 

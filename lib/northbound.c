@@ -501,6 +501,20 @@ void nb_config_diff_add_change(struct nb_config_cbs *changes, enum nb_cb_operati
 	RB_INSERT(nb_config_cbs, changes, &change->cb);
 }
 
+void nb_config_diff_copy_change(struct nb_config_cbs *changes, const struct nb_config_cb *cb)
+{
+	struct nb_config_change *change;
+	uint32_t seq = cb->seq;
+
+	if (!cb->dnode->schema->priv)
+		return;
+
+	change = nb_config_change_new(cb->operation, &seq, cb->dnode);
+	change->cb.deleted = cb->deleted;
+	change->cb.same_value = cb->same_value;
+	RB_INSERT(nb_config_cbs, changes, &change->cb);
+}
+
 void nb_config_diff_del_changes(struct nb_config_cbs *changes)
 {
 	while (!RB_EMPTY(nb_config_cbs, changes)) {
@@ -521,10 +535,8 @@ void nb_config_diff_del_changes(struct nb_config_cbs *changes)
  */
 /*
  * A leaf-list instance became effective without being created explicitly:
- * either it switched between explicitly configured and implicit default
- * with the same value, or the schema defaults came back because the last
- * explicit instance was removed. Report it like a newly created instance,
- * the same way a leaf with an unchanged value gets a modify.
+ * the schema defaults came back because the last explicit instance was
+ * removed. Report it like a newly created instance.
  */
 static void nb_config_diff_leaflist_effective(const struct lyd_node *dnode, uint32_t *seq,
 					      struct nb_config_cbs *changes)
@@ -549,17 +561,9 @@ void nb_config_diff_created(const struct lyd_node *dnode, uint32_t *seq,
 	case LYS_LEAF:
 	case LYS_LEAFLIST:
 		/*
-		 * Skip implicit defaults only. A leaf explicitly set to its
-		 * default value is real config: it must be committed so the
-		 * datastore records it as explicit, and its callback is
-		 * invoked even though the value is unchanged. This keeps
-		 * create/destroy callbacks paired (its later removal is a
-		 * real change too), matches the legacy CLI where entering a
-		 * command always ran the handler, and forces convergence if
-		 * a daemon's built-in initial value drifts from the YANG
-		 * default. Cost: same-value side effects of non-idempotent
-		 * callbacks become observable on implicit-to-explicit
-		 * transitions.
+		 * Skip implicit defaults only. A node explicitly set to its
+		 * default value is a value of the new parent: it gets its
+		 * callback like any other value there.
 		 */
 		if (CHECK_FLAG(dnode->flags, LYD_DEFAULT))
 			break;
@@ -592,9 +596,11 @@ void nb_config_diff_created(const struct lyd_node *dnode, uint32_t *seq,
 /*
  * A leaf that goes with its entry and has a schema default: deleted alone,
  * it would get its modify with the default value (nb_config_diff(), a
- * replace or a default-only change). It gets the same when its entry goes,
- * so an object that outlives its entry (an interface the kernel still has)
- * keeps nothing of it. A leaf that was never set has nothing to undo.
+ * replace), or a change without callbacks when it held the default value
+ * already (a change of the default flag only). It gets the same when its
+ * entry goes, so an object that outlives its entry (an interface the kernel
+ * still has) keeps nothing of it. A leaf that was never set has nothing to
+ * undo.
  */
 static bool nb_config_diff_leaf_to_reset(const struct lyd_node *dnode)
 {
@@ -638,6 +644,7 @@ static void nb_config_diff_resets(const struct lyd_node *entry, const struct lyd
 			continue;
 		change = nb_config_change_new(NB_CB_MODIFY, seq, dflt);
 		change->cb.deleted = *leaf;
+		change->cb.same_value = lyd_compare_single(*leaf, dflt, 0) == LY_SUCCESS;
 		if (!owner) {
 			owner = change;
 			owner->owned = top;
@@ -742,6 +749,29 @@ static bool nb_lyd_diff_is_dflt_only_change(const struct lyd_node *dnode)
 		return true;
 	}
 	return false;
+}
+
+/*
+ * A change of the default flag only, of a leaf or of a leaf-list instance
+ * that is in both configurations with the same value. Its entry takes the
+ * change to the datastores and to mgmtd's backends: the commit is not
+ * refused as having no changes, and running records the node as explicit
+ * or implicit. The value is what the daemon has already, so no callback
+ * runs for it (struct nb_config_cb.same_value).
+ */
+static void nb_config_diff_same_value(const struct lyd_node *dnode, uint32_t *seq,
+				      struct nb_config_cbs *changes)
+{
+	struct nb_config_change *change;
+	enum nb_cb_operation operation;
+
+	operation = dnode->schema->nodetype == LYS_LEAFLIST ? NB_CB_CREATE : NB_CB_MODIFY;
+	if (!dnode->schema->priv || !nb_cb_operation_is_valid(operation, dnode->schema))
+		return;
+
+	change = nb_config_change_new(operation, seq, dnode);
+	change->cb.same_value = true;
+	RB_INSERT(nb_config_cbs, changes, &change->cb);
 }
 
 #if 0 /* Used below in nb_config_diff inside normally disabled code */
@@ -997,32 +1027,12 @@ void nb_config_diff(const struct nb_config *config1,
 							  &seq, target);
 				break;
 			case 'n': /* none */
-				/*
-				 * A default-flag-only change: the value is
-				 * unchanged but the leaf switched between
-				 * implicitly-default and explicitly
-				 * configured. The datastores differ, so the
-				 * commit must go through (otherwise the
-				 * explicitness would be lost with "no
-				 * changes"), and the modify callback fires
-				 * with the unchanged value, which is what the
-				 * legacy CLI did when a command was re-entered
-				 * or negated back to its default. A leaf-list
-				 * instance gets a create instead.
-				 */
-				if (!nb_lyd_diff_is_dflt_only_change(dnode) || !dnode->schema->priv)
+				/* only the default flag of a leaf or instance changed */
+				if (!nb_lyd_diff_is_dflt_only_change(dnode))
 					break;
-				if (dnode->schema->nodetype == LYS_LEAF &&
-				    nb_cb_operation_is_valid(NB_CB_MODIFY, dnode->schema)) {
-					target = yang_dnode_get(config2->dnode, path);
-					assert(target);
-					nb_config_diff_add_change(changes, NB_CB_MODIFY, &seq,
-								  target);
-				} else if (dnode->schema->nodetype == LYS_LEAFLIST) {
-					target = yang_dnode_get(config2->dnode, path);
-					assert(target);
-					nb_config_diff_leaflist_effective(target, &seq, changes);
-				}
+				target = yang_dnode_get(config2->dnode, path);
+				assert(target);
+				nb_config_diff_same_value(target, &seq, changes);
 				break;
 			default:
 				break;
@@ -2576,6 +2586,10 @@ static int nb_callback_configuration(struct nb_context *context,
 	if (CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS))
 		return NB_OK;
 
+	/* the daemon has the value already, in every phase */
+	if (change->cb.same_value)
+		return NB_OK;
+
 	if (event == NB_EV_VALIDATE)
 		resource = NULL;
 	else
@@ -2833,6 +2847,10 @@ static void nb_transaction_apply_finish(struct nb_transaction *transaction,
 		/* a leaf that gets its default because its entry goes, goes too */
 		bool gone = change->cb.operation == NB_CB_DESTROY || change->cb.deleted;
 		const struct lyd_node *dnode = change->cb.deleted ?: change->cb.dnode;
+
+		/* nothing to finish for a value the daemon has already */
+		if (change->cb.same_value)
+			continue;
 
 		/*
 		 * A deletion below an object, or of the object itself, is

@@ -542,9 +542,7 @@ static int txn_cfg_make_and_send_cfg_req(struct txn_req_commit *ccreq,
 		if (!init_client_mask && mgmt_is_mgmtd_interested(xpath) &&
 		    /* We send tree changes to BEs that we don't need callbacks for */
 		    nb_cb_operation_is_valid(cb->operation, cb->dnode->schema)) {
-			uint32_t seq = cb->seq;
-
-			nb_config_diff_add_change(&mgmtd_changes, cb->operation, &seq, cb->dnode);
+			nb_config_diff_copy_change(&mgmtd_changes, cb);
 			mgmtd_interest = true;
 		}
 		if (init_client_mask)

@@ -108,4 +108,13 @@
    apply destroy /frr-test-dflt:c/entry[name='u']
    finish finish /frr-test-dflt:c
    commit: ok
+== a leaf set explicitly to its default, copied as mgmtd does
+   to {"frr-test-dflt:c":{"d":10,"e":2}}
+   commit: ok
+== the leaf made implicit beside a change of another leaf, copied as mgmtd does
+   to {"frr-test-dflt:c":{"e":4}}
+   prepare modify /frr-test-dflt:c/e 4
+   apply modify /frr-test-dflt:c/e 4
+   finish finish /frr-test-dflt:c
+   commit: ok
 end: 0 failures.
