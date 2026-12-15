@@ -244,6 +244,7 @@ EXTRA_DIST += \
 	python/clippy/uidhash.py \
 	python/makevars.py \
 	python/makefile.py \
+	python/mgmt_backends.py \
 	python/tiabwarfo.py \
 	python/xrelfo.py \
 	python/xref2vtysh.py \
