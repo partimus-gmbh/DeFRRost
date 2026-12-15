@@ -4,11 +4,16 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The ranges of a neighbor's BFD values are frr-bfd's: detect-multiplier 1
+The types of a neighbor's BFD leaves are frr-bfd's: detect-multiplier 1
 to 255, receive-interval and transmit-interval 10 to 4294967 ms. The
 lowest and the highest value of each reach r1's bfdd unchanged (show bfd
 peers json of its session to r2), a value outside is refused. r2 runs BGP
 without BFD: r1's BFD session stays down and keeps its values.
+
+A profile name is one of frr-bfd's: 1 to 63 characters of ASCII letters,
+digits, '.', '_' and '-', the first a letter or a digit. A name with any
+other character, or of 64 characters, is refused by the schema, from the
+neighbor and from its group, also while BFD is not enabled.
 """
 
 import json
@@ -44,6 +49,12 @@ HIGHEST = {
     "receive-interval": 4294967,
     "transmit-interval": 4294967,
 }
+NAMES = [
+    ("neighbor", "é" * 32, "Unsatisfied pattern"),
+    ("neighbor", "p" * 64, "Unsatisfied length"),
+    ("group", "-p", "Unsatisfied pattern"),
+    ("group", "p" * 64, "Unsatisfied length"),
+]
 OUTSIDE = [
     ("detect-multiplier", 0),
     ("receive-interval", 9),
@@ -141,3 +152,19 @@ def test_outside_refused(tgen, leaf, value):
         BGP,
         unchanged=runs(r1, HIGHEST),
     )
+
+
+@pytest.mark.parametrize(
+    "where,name,message",
+    NAMES,
+    ids=["%s-%s" % (where, message.split()[1]) for where, _, message in NAMES],
+)
+def test_profile_name_refused(tgen, where, name, message):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    if where == "neighbor":
+        data = neighbor_bfd({"profile": name})
+    else:
+        data = {MODULE: {"group": [{"name": "G", "bfd": {"profile": name}}]}}
+    edit_refused(r1, "merge", BGP, data, message, BGP, unchanged=runs(r1, HIGHEST))
