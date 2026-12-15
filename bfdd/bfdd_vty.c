@@ -53,8 +53,6 @@ static void _display_peer_counters_json(struct vty *vty, struct bfd_session *bs)
 static void _display_peer_counter_iter(struct bfd_session *bs, void *arg);
 static void _display_peer_counter_json_iter(struct bfd_session *bs, void *arg);
 static void _display_peers_counter(struct vty *vty, char *vrfname, bool use_json);
-static void _display_rtt(uint32_t *min, uint32_t *avg, uint32_t *max,
-			 struct bfd_session *bs);
 
 static struct bfd_session *
 _find_peer_or_error(struct vty *vty, int argc, struct cmd_token **argv,
@@ -151,73 +149,50 @@ static void _display_peer_header(struct vty *vty, struct bfd_session *bs)
 	vty_out(vty, "\n");
 }
 
-/*
- * The key chain of a session's authentication: the one it runs with, else
- * the one its configuration names that does not exist (yet). NULL: none.
- */
-static const char *auth_key_chain_named(const struct bfd_session *bs)
-{
-	if (bs->kc)
-		return bs->kc->name;
-	if (bs->peer_profile.auth_config.key_chain_name[0] != '\0')
-		return bs->peer_profile.auth_config.key_chain_name;
-	if (bs->profile && bs->profile->auth_config.key_chain_name[0] != '\0')
-		return bs->profile->auth_config.key_chain_name;
-	return NULL;
-}
-
 static void _display_peer(struct vty *vty, struct bfd_session *bs)
 {
+	struct bfd_session_snapshot st;
+	const struct bfd_state_entry *e = &st.entry;
 	char buf[256];
-	time_t now;
-	uint32_t min = 0;
-	uint32_t avg = 0;
-	uint32_t max = 0;
-	struct key *key = NULL;
-	enum bfd_auth_type auth_type;
 
+	bfd_session_snapshot(bs, &st);
 	_display_peer_header(vty, bs);
 
-	if (bs->kc)
-		key = bfd_keychain_key_find_active(bs->kc, bs->auth_meticulous);
-	if (key) {
-		auth_type = map_keychain_algo_to_bfd_auth_type(key->hash_algo, bs->auth_meticulous);
-
-		vty_out(vty, "\t\tAuthentication is enabled");
-		vty_out(vty, " (key-chain-name %s, crypto-used %s%s)\n", bs->kc->name,
-			bfd_auth_type_get_description(auth_type),
-			bs->auth_meticulous ? ", algo meticulous" : "");
-	} else if (auth_key_chain_named(bs))
+	if (e->auth_active)
+		vty_out(vty,
+			"\t\tAuthentication is enabled (key-chain-name %s, crypto-used %s%s)\n",
+			e->key_chain, bfd_auth_type_get_description(e->auth_type),
+			e->meticulous ? ", algo meticulous" : "");
+	else if (e->key_chain)
 		vty_out(vty, "\t\tAuthentication is configured (key-chain-name %s%s)\n",
-			auth_key_chain_named(bs), bs->auth_meticulous ? ", algo meticulous" : "");
+			e->key_chain, e->meticulous ? ", algo meticulous" : "");
 
-	vty_out(vty, "\t\tID: %u\n", bs->discrs.my_discr);
-	vty_out(vty, "\t\tRemote ID: %u\n", bs->discrs.remote_discr);
-	if (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_PASSIVE))
+	vty_out(vty, "\t\tID: %u\n", e->local_discr);
+	vty_out(vty, "\t\tRemote ID: %u\n", e->remote_discr);
+	if (e->passive)
 		vty_out(vty, "\t\tPassive mode\n");
 	else
 		vty_out(vty, "\t\tActive mode\n");
-	if (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_LOG_SESSION_CHANGES))
+	if (e->log_changes)
 		vty_out(vty, "\t\tLog session changes\n");
-	if (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_DEMAND))
+	if (e->demand)
 		vty_out(vty, "\t\tDemand mode: %s\n",
-			bs->ses_state == PTM_BFD_UP && bs->remote_ses_state == PTM_BFD_UP
+			e->detection == BFD_DETECTION_DEMAND_WITH_ECHO ||
+					e->detection == BFD_DETECTION_DEMAND_WITHOUT_ECHO
 				? "active"
 				: "configured");
-	if (bs->remote_demand_mode)
+	if (e->remote_demand)
 		vty_out(vty, "\t\tPeer is in demand mode\n");
-	if (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_MH))
-		vty_out(vty, "\t\tMinimum TTL: %d\n", bs->mh_ttl);
+	if (e->has_min_ttl)
+		vty_out(vty, "\t\tMinimum TTL: %d\n", e->min_ttl);
 	vty_out(vty, "\t\tStatus: ");
-	switch (bs->ses_state) {
+	switch (e->local_state) {
 	case PTM_BFD_ADM_DOWN:
 		vty_out(vty, "shutdown\n");
 		break;
 	case PTM_BFD_DOWN:
 		vty_out(vty, "down\n");
-
-		now = monotime(NULL);
-		integer2timestr(now - bs->downtime.tv_sec, buf, sizeof(buf));
+		integer2timestr(e->down_seconds, buf, sizeof(buf));
 		vty_out(vty, "\t\tDowntime: %s\n", buf);
 		break;
 	case PTM_BFD_INIT:
@@ -225,9 +200,7 @@ static void _display_peer(struct vty *vty, struct bfd_session *bs)
 		break;
 	case PTM_BFD_UP:
 		vty_out(vty, "up\n");
-
-		now = monotime(NULL);
-		integer2timestr(now - bs->uptime.tv_sec, buf, sizeof(buf));
+		integer2timestr(e->up_seconds, buf, sizeof(buf));
 		vty_out(vty, "\t\tUptime: %s\n", buf);
 		break;
 
@@ -236,42 +209,35 @@ static void _display_peer(struct vty *vty, struct bfd_session *bs)
 		break;
 	}
 
-	vty_out(vty, "\t\tDiagnostics: %s\n", diag2str(bs->local_diag));
-	vty_out(vty, "\t\tRemote diagnostics: %s\n", diag2str(bs->remote_diag));
+	vty_out(vty, "\t\tDiagnostics: %s\n", diag2str(e->local_diag));
+	vty_out(vty, "\t\tRemote diagnostics: %s\n", diag2str(e->remote_diag));
 	if (bs->bfd_mode == BFD_MODE_TYPE_SBFD_INIT) {
 		vty_out(vty, "\t\tPeer Type: sbfd initiator\n");
 	} else if (bs->bfd_mode == BFD_MODE_TYPE_SBFD_ECHO) {
 		vty_out(vty, "\t\tPeer Type: echo\n");
 	} else {
-		vty_out(vty, "\t\tPeer Type: %s\n",
-			CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG) ? "configured" : "dynamic");
-		_display_rtt(&min, &avg, &max, bs);
-		vty_out(vty, "\t\tRTT min/avg/max: %u/%u/%u usec\n", min, avg, max);
+		vty_out(vty, "\t\tPeer Type: %s\n", e->configured ? "configured" : "dynamic");
+		vty_out(vty, "\t\tRTT min/avg/max: %" PRIu64 "/%" PRIu64 "/%" PRIu64 " usec\n",
+			e->rtt_min, e->rtt_avg, e->rtt_max);
 	}
-	if (bs->profile_name)
-		vty_out(vty, "\t\tProfile: %s\n", bs->profile_name);
+	if (e->profile)
+		vty_out(vty, "\t\tProfile: %s\n", e->profile);
 
 	vty_out(vty, "\t\tLocal timers:\n");
-	vty_out(vty, "\t\t\tDetect-multiplier: %u\n",
-		bs->detect_mult);
-	vty_out(vty, "\t\t\tReceive interval: %ums\n",
-		bs->timers.required_min_rx / 1000);
-	vty_out(vty, "\t\t\tTransmission interval: %ums\n",
-		bs->timers.desired_min_tx / 1000);
-	if (bs->xmt_TO_actual > 0)
+	vty_out(vty, "\t\t\tDetect-multiplier: %u\n", e->detect_mult);
+	vty_out(vty, "\t\t\tReceive interval: %ums\n", e->required_rx / 1000);
+	vty_out(vty, "\t\t\tTransmission interval: %ums\n", e->desired_tx / 1000);
+	if (e->has_jittered_transmit)
 		vty_out(vty, "\t\t\tTransmission interval (actual with jitter): %" PRIu64 "ms\n",
-			bs->xmt_TO_actual / 1000);
-	if (bs->detect_TO > 0)
-		vty_out(vty, "\t\t\tDetection timeout: %" PRIu64 "ms\n",
-			bs->detect_TO / 1000);
-	if (bs->timers.required_min_echo_rx != 0)
-		vty_out(vty, "\t\t\tEcho receive interval: %ums\n",
-			bs->timers.required_min_echo_rx / 1000);
+			e->jittered_transmit / 1000);
+	if (e->has_detection_time)
+		vty_out(vty, "\t\t\tDetection timeout: %" PRIu64 "ms\n", e->detection_time / 1000);
+	if (e->required_echo_rx != 0)
+		vty_out(vty, "\t\t\tEcho receive interval: %ums\n", e->required_echo_rx / 1000);
 	else
 		vty_out(vty, "\t\t\tEcho receive interval: disabled\n");
-	if (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_ECHO) || bs->bfd_mode == BFD_MODE_TYPE_SBFD_ECHO) {
-		vty_out(vty, "\t\t\tEcho transmission interval: %ums\n",
-			bs->timers.desired_min_echo_tx / 1000);
+	if (e->has_desired_echo_tx) {
+		vty_out(vty, "\t\t\tEcho transmission interval: %ums\n", e->desired_echo_tx / 1000);
 		if (bs->echo_xmt_TO_actual > 0)
 			vty_out(vty,
 				"\t\t\tEcho transmission interval (actual with jitter): %" PRIu64
@@ -289,14 +255,12 @@ static void _display_peer(struct vty *vty, struct bfd_session *bs)
 		vty_out(vty, "\t\t\tEcho receive interval: -\n");
 	} else {
 		vty_out(vty, "\t\tRemote timers:\n");
-		vty_out(vty, "\t\t\tDetect-multiplier: %u\n", bs->remote_detect_mult);
-		vty_out(vty, "\t\t\tReceive interval: %ums\n",
-			bs->remote_timers.required_min_rx / 1000);
-		vty_out(vty, "\t\t\tTransmission interval: %ums\n",
-			bs->remote_timers.desired_min_tx / 1000);
-		if (bs->remote_timers.required_min_echo != 0)
+		vty_out(vty, "\t\t\tDetect-multiplier: %u\n", e->remote_detect_mult);
+		vty_out(vty, "\t\t\tReceive interval: %ums\n", e->remote_required_rx / 1000);
+		vty_out(vty, "\t\t\tTransmission interval: %ums\n", e->remote_desired_tx / 1000);
+		if (e->remote_required_echo_rx != 0)
 			vty_out(vty, "\t\t\tEcho receive interval: %ums\n",
-				bs->remote_timers.required_min_echo / 1000);
+				e->remote_required_echo_rx / 1000);
 		else
 			vty_out(vty, "\t\t\tEcho receive interval: disabled\n");
 	}
@@ -332,69 +296,52 @@ static struct json_object *_peer_json_header(struct bfd_session *bs)
 
 static struct json_object *__display_peer_json(struct bfd_session *bs)
 {
+	struct bfd_session_snapshot st;
+	const struct bfd_state_entry *e = &st.entry;
 	struct json_object *jo = _peer_json_header(bs);
-	uint32_t min = 0;
-	uint32_t avg = 0;
-	uint32_t max = 0;
 	struct json_object *auth_jo = json_object_new_object();
-	struct key *key = NULL;
-	enum bfd_auth_type auth_type;
 
-	if (bs->key.ifname[0])
-		json_object_string_add(jo, "interface", bs->key.ifname);
+	bfd_session_snapshot(bs, &st);
+	if (e->ifname)
+		json_object_string_add(jo, "interface", e->ifname);
 
-	if (bs->kc)
-		key = bfd_keychain_key_find_active(bs->kc, bs->auth_meticulous);
-
-	if (key) {
-		auth_type = map_keychain_algo_to_bfd_auth_type(key->hash_algo, bs->auth_meticulous);
-		json_object_boolean_add(auth_jo, "enabled", true);
-		json_object_boolean_add(auth_jo, "configured", true);
-		json_object_string_add(auth_jo, "key-chain-name", bs->kc->name);
-		json_object_boolean_add(auth_jo, "key-algorithm-meticulous", bs->auth_meticulous);
-		json_object_string_add(auth_jo, "cryptoName",
-				       bfd_auth_type_get_description(auth_type));
-	} else {
-		json_object_boolean_add(auth_jo, "enabled", false);
-		json_object_boolean_add(auth_jo, "configured", auth_key_chain_named(bs) != NULL);
-		if (auth_key_chain_named(bs)) {
-			json_object_string_add(auth_jo, "key-chain-name", auth_key_chain_named(bs));
-			json_object_boolean_add(auth_jo, "key-algorithm-meticulous",
-						bs->auth_meticulous);
-		}
+	json_object_boolean_add(auth_jo, "enabled", e->auth_active);
+	json_object_boolean_add(auth_jo, "configured", e->key_chain != NULL);
+	if (e->key_chain) {
+		json_object_string_add(auth_jo, "key-chain-name", e->key_chain);
+		json_object_boolean_add(auth_jo, "key-algorithm-meticulous", e->meticulous);
 	}
+	if (e->auth_active)
+		json_object_string_add(auth_jo, "cryptoName",
+				       bfd_auth_type_get_description(e->auth_type));
 	json_object_object_add(jo, "authentication", auth_jo);
 
-	json_object_int_add(jo, "id", bs->discrs.my_discr);
-	json_object_int_add(jo, "remote-id", bs->discrs.remote_discr);
-	json_object_boolean_add(jo, "passive-mode",
-				CHECK_FLAG(bs->flags, BFD_SESS_FLAG_PASSIVE));
-	json_object_boolean_add(jo, "log-session-changes",
-				CHECK_FLAG(bs->flags, BFD_SESS_FLAG_LOG_SESSION_CHANGES));
-	json_object_boolean_add(jo, "demand-mode", CHECK_FLAG(bs->flags, BFD_SESS_FLAG_DEMAND));
-	json_object_boolean_add(jo, "remote-demand-mode", bs->remote_demand_mode);
-	if (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_MH))
-		json_object_int_add(jo, "minimum-ttl", bs->mh_ttl);
+	json_object_int_add(jo, "id", e->local_discr);
+	json_object_int_add(jo, "remote-id", e->remote_discr);
+	json_object_boolean_add(jo, "passive-mode", e->passive);
+	json_object_boolean_add(jo, "log-session-changes", e->log_changes);
+	json_object_boolean_add(jo, "demand-mode", e->demand);
+	json_object_boolean_add(jo, "remote-demand-mode", e->remote_demand);
+	if (e->has_min_ttl)
+		json_object_int_add(jo, "minimum-ttl", e->min_ttl);
 
 	if (bs->bfd_mode != BFD_MODE_TYPE_BFD)
-		json_object_string_add(jo, "bfd-name", bs->bfd_name);
+		json_object_string_add(jo, "bfd-name", e->name ? e->name : "");
 
-	switch (bs->ses_state) {
+	switch (e->local_state) {
 	case PTM_BFD_ADM_DOWN:
 		json_object_string_add(jo, "status", "shutdown");
 		break;
 	case PTM_BFD_DOWN:
 		json_object_string_add(jo, "status", "down");
-		json_object_int_add(jo, "downtime",
-				    monotime(NULL) - bs->downtime.tv_sec);
+		json_object_int_add(jo, "downtime", e->down_seconds);
 		break;
 	case PTM_BFD_INIT:
 		json_object_string_add(jo, "status", "init");
 		break;
 	case PTM_BFD_UP:
 		json_object_string_add(jo, "status", "up");
-		json_object_int_add(jo, "uptime",
-				    monotime(NULL) - bs->uptime.tv_sec);
+		json_object_int_add(jo, "uptime", e->up_seconds);
 		break;
 
 	default:
@@ -402,56 +349,39 @@ static struct json_object *__display_peer_json(struct bfd_session *bs)
 		break;
 	}
 
-	json_object_string_add(jo, "diagnostic", diag2str(bs->local_diag));
-	json_object_string_add(jo, "remote-diagnostic",
-			       diag2str(bs->remote_diag));
-	if (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG))
-		json_object_string_add(jo, "type", "configured");
-	else
-		json_object_string_add(jo, "type", "dynamic");
+	json_object_string_add(jo, "diagnostic", diag2str(e->local_diag));
+	json_object_string_add(jo, "remote-diagnostic", diag2str(e->remote_diag));
+	json_object_string_add(jo, "type", e->configured ? "configured" : "dynamic");
 
-	if (bs->profile_name)
-		json_object_string_add(jo, "profile", bs->profile_name);
+	if (e->profile)
+		json_object_string_add(jo, "profile", e->profile);
 
-	json_object_int_add(jo, "receive-interval",
-			    bs->timers.required_min_rx / 1000);
-	json_object_int_add(jo, "transmit-interval",
-			    bs->timers.desired_min_tx / 1000);
-	if (bs->xmt_TO_actual > 0)
-		json_object_int_add(jo, "transmit-interval-actual",
-				    bs->xmt_TO_actual / 1000);
-	if (bs->detect_TO > 0)
-		json_object_int_add(jo, "detection-timeout",
-				    bs->detect_TO / 1000);
-	json_object_int_add(jo, "echo-receive-interval",
-			    bs->timers.required_min_echo_rx / 1000);
+	json_object_int_add(jo, "receive-interval", e->required_rx / 1000);
+	json_object_int_add(jo, "transmit-interval", e->desired_tx / 1000);
+	if (e->has_jittered_transmit)
+		json_object_int_add(jo, "transmit-interval-actual", e->jittered_transmit / 1000);
+	if (e->has_detection_time)
+		json_object_int_add(jo, "detection-timeout", e->detection_time / 1000);
+	json_object_int_add(jo, "echo-receive-interval", e->required_echo_rx / 1000);
 	if (bs->bfd_mode == BFD_MODE_TYPE_SBFD_INIT || bs->bfd_mode == BFD_MODE_TYPE_SBFD_ECHO) {
 		json_object_int_add(jo, "configured-echo-transmit-interval",
-				    bs->timers.desired_min_echo_tx / 1000);
-		json_object_int_add(jo, "current-echo-transmit-interval", bs->echo_xmt_TO / 1000);
+				    e->desired_echo_tx / 1000);
+		json_object_int_add(jo, "current-echo-transmit-interval", e->echo_transmit / 1000);
 		json_object_int_add(jo, "current-detect-echo-receive-interval",
-				    bs->echo_detect_TO / 1000);
-	} else if (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_ECHO))
-		json_object_int_add(jo, "echo-transmit-interval",
-				    bs->timers.desired_min_echo_tx / 1000);
-	else
-		json_object_int_add(jo, "echo-transmit-interval", 0);
+				    e->echo_detection_time / 1000);
+	} else
+		json_object_int_add(jo, "echo-transmit-interval", e->desired_echo_tx / 1000);
 
-	json_object_int_add(jo, "detect-multiplier", bs->detect_mult);
+	json_object_int_add(jo, "detect-multiplier", e->detect_mult);
 
-	json_object_int_add(jo, "remote-receive-interval",
-			    bs->remote_timers.required_min_rx / 1000);
-	json_object_int_add(jo, "remote-transmit-interval",
-			    bs->remote_timers.desired_min_tx / 1000);
-	json_object_int_add(jo, "remote-echo-receive-interval",
-			    bs->remote_timers.required_min_echo / 1000);
-	json_object_int_add(jo, "remote-detect-multiplier",
-			    bs->remote_detect_mult);
+	json_object_int_add(jo, "remote-receive-interval", e->remote_required_rx / 1000);
+	json_object_int_add(jo, "remote-transmit-interval", e->remote_desired_tx / 1000);
+	json_object_int_add(jo, "remote-echo-receive-interval", e->remote_required_echo_rx / 1000);
+	json_object_int_add(jo, "remote-detect-multiplier", e->remote_detect_mult);
 
-	_display_rtt(&min, &avg, &max, bs);
-	json_object_int_add(jo, "rtt-min", min);
-	json_object_int_add(jo, "rtt-avg", avg);
-	json_object_int_add(jo, "rtt-max", max);
+	json_object_int_add(jo, "rtt-min", e->rtt_min);
+	json_object_int_add(jo, "rtt-avg", e->rtt_avg);
+	json_object_int_add(jo, "rtt-max", e->rtt_max);
 
 	return jo;
 }
@@ -608,6 +538,9 @@ static void _display_all_peers(struct vty *vty, char *vrfname, bool use_json)
 
 static void _display_peer_counter(struct vty *vty, struct bfd_session *bs)
 {
+	struct bfd_session_snapshot st;
+	const struct bfd_state_counters *c = &st.entry.counters;
+
 	_display_peer_header(vty, bs);
 
 	/* Ask data plane for updated counters. */
@@ -616,51 +549,46 @@ static void _display_peer_counter(struct vty *vty, struct bfd_session *bs)
 			   __func__, bs_to_string(bs));
 		frrtrace(3, frr_bfd, stats_error, 1, bs->discrs.my_discr, -1);
 	}
+	bfd_session_snapshot(bs, &st);
 
-	vty_out(vty, "\t\tID: %u\n", bs->discrs.my_discr);
-	vty_out(vty, "\t\tControl packet input: %" PRIu64 " packets\n",
-		bs->stats.rx_ctrl_pkt);
-	vty_out(vty, "\t\tControl packet output: %" PRIu64 " packets\n",
-		bs->stats.tx_ctrl_pkt);
-	vty_out(vty, "\t\tEcho packet input: %" PRIu64 " packets\n",
-		bs->stats.rx_echo_pkt);
-	vty_out(vty, "\t\tEcho packet output: %" PRIu64 " packets\n",
-		bs->stats.tx_echo_pkt);
-	vty_out(vty, "\t\tSession up events: %" PRIu64 "\n",
-		bs->stats.session_up);
-	vty_out(vty, "\t\tSession down events: %" PRIu64 "\n",
-		bs->stats.session_down);
-	vty_out(vty, "\t\tZebra notifications: %" PRIu64 "\n",
-		bs->stats.znotification);
+	vty_out(vty, "\t\tID: %u\n", st.entry.local_discr);
+	vty_out(vty, "\t\tControl packet input: %" PRIu64 " packets\n", c->control_rx);
+	vty_out(vty, "\t\tControl packet output: %" PRIu64 " packets\n", c->control_tx);
+	vty_out(vty, "\t\tEcho packet input: %" PRIu64 " packets\n", c->echo_rx);
+	vty_out(vty, "\t\tEcho packet output: %" PRIu64 " packets\n", c->echo_tx);
+	vty_out(vty, "\t\tSession up events: %" PRIu64 "\n", c->up);
+	vty_out(vty, "\t\tSession down events: %" PRIu64 "\n", c->down);
+	vty_out(vty, "\t\tZebra notifications: %" PRIu64 "\n", c->client_notifications);
 	if (bs->bfd_mode == BFD_MODE_TYPE_SBFD_INIT || bs->bfd_mode == BFD_MODE_TYPE_SBFD_ECHO)
-		vty_out(vty, "\t\tTx fail packet: %" PRIu64 "\n", bs->stats.tx_fail_pkt);
-	vty_out(vty, "\t\tRX fail packet: %" PRIu64 "\n", bs->stats.rx_bad_ctrl_pkt);
-	if (bs->stats.rx_pkt_authentication_failure)
-		vty_out(vty, "\t\tRx Authentication failure: %" PRIu64 "\n",
-			bs->stats.rx_pkt_authentication_failure);
-	if (bs->stats.rx_pkt_authentication_type_mismatch)
+		vty_out(vty, "\t\tTx fail packet: %" PRIu64 "\n", c->send_failures);
+	vty_out(vty, "\t\tRX fail packet: %" PRIu64 "\n", c->control_rx_invalid);
+	if (c->auth_failures)
+		vty_out(vty, "\t\tRx Authentication failure: %" PRIu64 "\n", c->auth_failures);
+	if (c->auth_type_mismatches)
 		vty_out(vty, "\t\tRx Authentication type mismatch: %" PRIu64 "\n",
-			bs->stats.rx_pkt_authentication_type_mismatch);
-	if (bs->stats.rx_pkt_authentication_simple_password_mismatch)
+			c->auth_type_mismatches);
+	if (c->auth_password_mismatches)
 		vty_out(vty, "\t\tRx Authentication type simple password mismatch: %" PRIu64 "\n",
-			bs->stats.rx_pkt_authentication_simple_password_mismatch);
-	if (bs->stats.rx_pkt_authentication_keyed_sha1_mismatch)
+			c->auth_password_mismatches);
+	if (c->auth_digest_mismatches)
 		vty_out(vty, "\t\tRx Authentication type keyed sha-1 mismatch: %" PRIu64 "\n",
-			bs->stats.rx_pkt_authentication_keyed_sha1_mismatch);
-	if (bs->stats.rx_pkt_authentication_keyed_sha1_sequence_error)
+			c->auth_digest_mismatches);
+	if (c->auth_sequence_errors)
 		vty_out(vty, "\t\tRx Authentication type keyed sha-1 sequence error: %" PRIu64 "\n",
-			bs->stats.rx_pkt_authentication_keyed_sha1_sequence_error);
-	if (bs->stats.rx_pkt_authentication_keyed_sha1_sequence_meticulous_error)
+			c->auth_sequence_errors);
+	if (c->auth_meticulous_sequence_errors)
 		vty_out(vty,
 			"\t\tRx Authentication type keyed sha-1 meticulous sequence error: %" PRIu64
 			"\n",
-			bs->stats.rx_pkt_authentication_keyed_sha1_sequence_meticulous_error);
+			c->auth_meticulous_sequence_errors);
 	vty_out(vty, "\n");
 }
 
 static struct json_object *__display_peer_counters_json(struct bfd_session *bs)
 {
 	struct json_object *jo = _peer_json_header(bs);
+	struct bfd_session_snapshot st;
+	const struct bfd_state_counters *c = &st.entry.counters;
 
 	/* Ask data plane for updated counters. */
 	if (bfd_dplane_update_session_counters(bs) == -1) {
@@ -668,38 +596,38 @@ static struct json_object *__display_peer_counters_json(struct bfd_session *bs)
 			   __func__, bs_to_string(bs));
 		frrtrace(3, frr_bfd, stats_error, 1, bs->discrs.my_discr, -1);
 	}
+	bfd_session_snapshot(bs, &st);
 
-	json_object_int_add(jo, "id", bs->discrs.my_discr);
-	json_object_int_add(jo, "control-packet-input", bs->stats.rx_ctrl_pkt);
-	json_object_int_add(jo, "controlPacketBadInput", bs->stats.rx_bad_ctrl_pkt);
-	json_object_int_add(jo, "control-packet-output", bs->stats.tx_ctrl_pkt);
-	json_object_int_add(jo, "echo-packet-input", bs->stats.rx_echo_pkt);
-	json_object_int_add(jo, "echo-packet-output", bs->stats.tx_echo_pkt);
-	json_object_int_add(jo, "session-up", bs->stats.session_up);
-	json_object_int_add(jo, "session-down", bs->stats.session_down);
-	json_object_int_add(jo, "zebra-notifications", bs->stats.znotification);
-	if (bs->stats.rx_pkt_authentication_failure)
-		json_object_int_add(jo, "rx-pkt-authentication-failure",
-				    bs->stats.rx_pkt_authentication_failure);
-	if (bs->stats.rx_pkt_authentication_type_mismatch)
+	json_object_int_add(jo, "id", st.entry.local_discr);
+	json_object_int_add(jo, "control-packet-input", c->control_rx);
+	json_object_int_add(jo, "controlPacketBadInput", c->control_rx_invalid);
+	json_object_int_add(jo, "control-packet-output", c->control_tx);
+	json_object_int_add(jo, "echo-packet-input", c->echo_rx);
+	json_object_int_add(jo, "echo-packet-output", c->echo_tx);
+	json_object_int_add(jo, "session-up", c->up);
+	json_object_int_add(jo, "session-down", c->down);
+	json_object_int_add(jo, "zebra-notifications", c->client_notifications);
+	if (c->auth_failures)
+		json_object_int_add(jo, "rx-pkt-authentication-failure", c->auth_failures);
+	if (c->auth_type_mismatches)
 		json_object_int_add(jo, "rx-pkt-authentication-type-mismatch",
-				    bs->stats.rx_pkt_authentication_type_mismatch);
-	if (bs->stats.rx_pkt_authentication_simple_password_mismatch)
+				    c->auth_type_mismatches);
+	if (c->auth_password_mismatches)
 		json_object_int_add(jo, "rx-pkt-authentication-simple-password-mismatch",
-				    bs->stats.rx_pkt_authentication_simple_password_mismatch);
-	if (bs->stats.rx_pkt_authentication_keyed_sha1_mismatch)
+				    c->auth_password_mismatches);
+	if (c->auth_digest_mismatches)
 		json_object_int_add(jo, "rx-pkt-authentication-keyed-sha1-mismatch",
-				    bs->stats.rx_pkt_authentication_keyed_sha1_mismatch);
-	if (bs->stats.rx_pkt_authentication_keyed_sha1_sequence_error)
+				    c->auth_digest_mismatches);
+	if (c->auth_sequence_errors)
 		json_object_int_add(jo, "rx-pkt-authentication-keyed-sha1-sequence-error",
-				    bs->stats.rx_pkt_authentication_keyed_sha1_sequence_error);
-	if (bs->stats.rx_pkt_authentication_keyed_sha1_sequence_meticulous_error)
+				    c->auth_sequence_errors);
+	if (c->auth_meticulous_sequence_errors)
 		json_object_int_add(jo,
 				    "rx-pkt-authentication-keyed-sha1-sequence-meticulous-error",
-				    bs->stats.rx_pkt_authentication_keyed_sha1_sequence_meticulous_error);
+				    c->auth_meticulous_sequence_errors);
 
 	if (bs->bfd_mode == BFD_MODE_TYPE_SBFD_INIT || bs->bfd_mode == BFD_MODE_TYPE_SBFD_ECHO)
-		json_object_int_add(jo, "tx-fail-packet", bs->stats.tx_fail_pkt);
+		json_object_int_add(jo, "tx-fail-packet", c->send_failures);
 
 	return jo;
 }
@@ -1101,29 +1029,6 @@ _find_peer_or_error(struct vty *vty, int argc, struct cmd_token **argv,
 	}
 
 	return bs;
-}
-
-void _display_rtt(uint32_t *min, uint32_t *avg, uint32_t *max,
-		  struct bfd_session *bs)
-{
-	uint8_t i;
-	uint32_t average = 0;
-
-	if (bs->rtt_valid == 0)
-		return;
-
-	*max = bs->rtt[0];
-	*min = 1000;
-	*avg = 0;
-
-	for (i = 0; i < bs->rtt_valid; i++) {
-		if (bs->rtt[i] < *min)
-			*min = bs->rtt[i];
-		if (bs->rtt[i] > *max)
-			*max = bs->rtt[i];
-		average += bs->rtt[i];
-	}
-	*avg = average / bs->rtt_valid;
 }
 
 /*
