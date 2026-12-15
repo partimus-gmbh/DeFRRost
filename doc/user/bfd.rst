@@ -321,6 +321,23 @@ BFD Peer Specific Commands
      peers with the profile without interruptions.
 
 
+.. _bfd-client-values:
+
+Values of the Sessions Other Daemons Ask For
+--------------------------------------------
+
+A daemon that asks ``bfdd`` for a session (BGP, IS-IS, OSPF, PIM, static
+routes) sends its detect multiplier, receive interval and transmit
+interval with it. A value the daemon sets runs the session. A value it
+leaves unset takes the value of the profile the daemon names, else the
+default.
+
+``bgpd --model`` says of each value whether a neighbor, its group
+or another layer sets it: ``detect-multiplier 3`` under a profile of 5
+runs 3. The other daemons do not say it, and a value equal to the
+default counts as unset for them: their sessions take the profile's
+value there.
+
 .. _bfd-isis-peer-config:
 
 IS-IS BFD Configuration
