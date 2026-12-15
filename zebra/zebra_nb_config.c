@@ -34,6 +34,7 @@
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_pbr.h"
 #include "zebra/kernel_netlink.h"
+#include "lib/frrscript.h"
 
 /*
  * XPath: /frr-zebra:zebra/ip-forwarding
@@ -491,6 +492,32 @@ int zebra_protodown_reason_bit_modify(struct nb_cb_modify_args *args)
 
 	return NB_OK;
 }
+
+#ifdef HAVE_SCRIPTING
+/*
+ * XPath: /frr-zebra:zebra/on-rib-process-script
+ */
+int zebra_on_rib_process_script_modify(struct nb_cb_modify_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	frrscript_names_set_script_name(ZEBRA_ON_RIB_PROCESS_HOOK_CALL,
+					yang_dnode_get_string(args->dnode, NULL));
+
+	return NB_OK;
+}
+
+int zebra_on_rib_process_script_destroy(struct nb_cb_destroy_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	frrscript_names_set_script_name(ZEBRA_ON_RIB_PROCESS_HOOK_CALL, "");
+
+	return NB_OK;
+}
+#endif
 
 /*
  * XPath: /frr-zebra:zebra/debugs/debug-events

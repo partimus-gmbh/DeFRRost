@@ -485,6 +485,33 @@ static void zebra_protodown_reason_bit_cli_write(struct vty *vty, const struct l
 	vty_out(vty, "zebra protodown reason-bit %u\n", yang_dnode_get_uint8(dnode, NULL));
 }
 
+#ifdef HAVE_SCRIPTING
+DEFPY_YANG (zebra_on_rib_process_script,
+	    zebra_on_rib_process_script_cmd,
+	    "[no] zebra on-rib-process script ![SCRIPT$script]",
+	    NO_STR
+	    ZEBRA_STR
+	    "on_rib_process_dplane_results hook call\n"
+	    "Set a script\n"
+	    "Script name (same as filename in /etc/frr/scripts/, without .lua)\n")
+{
+	if (!no)
+		nb_cli_enqueue_change(vty, "/frr-zebra:zebra/on-rib-process-script", NB_OP_MODIFY,
+				      script);
+	else
+		nb_cli_enqueue_change(vty, "/frr-zebra:zebra/on-rib-process-script", NB_OP_DESTROY,
+				      NULL);
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_on_rib_process_script_cli_write(struct vty *vty, const struct lyd_node *dnode,
+						  bool show_defaults)
+{
+	vty_out(vty, "zebra on-rib-process script %s\n", yang_dnode_get_string(dnode, NULL));
+}
+#endif
+
 DEFPY_YANG (ip_zebra_import_table_distance,
 	    ip_zebra_import_table_distance_cmd,
 	    "ip import-table (1-252)$table_id [mrib]$mrib [distance (1-255)$distance] [route-map RMAP_NAME$rmap]",
@@ -3042,6 +3069,9 @@ const char *features[] = {
 	"ptm-bfd",
 #endif
 	"ipv6-router-advertisements",
+#ifdef HAVE_SCRIPTING
+	"scripting",
+#endif
 	NULL
 };
 
@@ -3109,6 +3139,12 @@ const struct frr_yang_module_info frr_zebra_cli_info = {
 			.xpath = "/frr-zebra:zebra/protodown-reason-bit",
 			.cbs.cli_show = zebra_protodown_reason_bit_cli_write,
 		},
+#ifdef HAVE_SCRIPTING
+		{
+			.xpath = "/frr-zebra:zebra/on-rib-process-script",
+			.cbs.cli_show = zebra_on_rib_process_script_cli_write,
+		},
+#endif
 		{
 			.xpath = "/frr-zebra:zebra/zapi-packets",
 			.cbs.cli_show = zebra_zapi_packets_cli_write,
@@ -3476,6 +3512,9 @@ void zebra_cli_init(void)
 	install_element(CONFIG_NODE, &zebra_kernel_netlink_batch_tx_buf_cmd);
 	install_element(CONFIG_NODE, &no_zebra_kernel_netlink_batch_tx_buf_cmd);
 	install_element(CONFIG_NODE, &zebra_protodown_reason_bit_cmd);
+#ifdef HAVE_SCRIPTING
+	install_element(CONFIG_NODE, &zebra_on_rib_process_script_cmd);
+#endif
 	install_element(CONFIG_NODE, &zebra_zapi_packets_cmd);
 	install_element(CONFIG_NODE, &zebra_workqueue_timer_cmd);
 	install_element(CONFIG_NODE, &ip_zebra_import_table_distance_cmd);

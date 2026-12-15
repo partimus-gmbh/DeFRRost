@@ -70,6 +70,10 @@ void zebra_netlink_batch_tx_buffer_apply_finish(struct nb_cb_apply_finish_args *
 int zebra_netlink_batch_tx_buffer_size_modify(struct nb_cb_modify_args *args);
 int zebra_netlink_batch_tx_buffer_send_threshold_modify(struct nb_cb_modify_args *args);
 int zebra_protodown_reason_bit_modify(struct nb_cb_modify_args *args);
+#ifdef HAVE_SCRIPTING
+int zebra_on_rib_process_script_modify(struct nb_cb_modify_args *args);
+int zebra_on_rib_process_script_destroy(struct nb_cb_destroy_args *args);
+#endif
 #if HAVE_BFDD == 0
 int zebra_ptm_enable_modify(struct nb_cb_modify_args *args);
 #endif

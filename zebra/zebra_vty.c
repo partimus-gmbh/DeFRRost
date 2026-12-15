@@ -3700,10 +3700,6 @@ static int config_write_protocol(struct vty *vty)
 
 	zebra_evpn_mh_config_write(vty);
 
-#ifdef HAVE_SCRIPTING
-	frrscript_names_config_write(vty);
-#endif
-
 	return 1;
 }
 
@@ -4094,30 +4090,6 @@ DEFUN_HIDDEN (show_frr,
 	return CMD_SUCCESS;
 }
 
-#ifdef HAVE_SCRIPTING
-
-DEFUN(zebra_on_rib_process_script, zebra_on_rib_process_script_cmd,
-      "zebra on-rib-process script SCRIPT",
-      ZEBRA_STR
-      "on_rib_process_dplane_results hook call\n"
-      "Set a script\n"
-      "Script name (same as filename in /etc/frr/scripts/, without .lua)\n")
-{
-
-	if (frrscript_names_set_script_name(ZEBRA_ON_RIB_PROCESS_HOOK_CALL,
-					    argv[3]->arg)
-	    == 0) {
-		vty_out(vty, "Successfully added script %s for hook call %s\n",
-			argv[3]->arg, ZEBRA_ON_RIB_PROCESS_HOOK_CALL);
-	} else {
-		vty_out(vty, "Failed to add script %s for hook call %s\n",
-			argv[3]->arg, ZEBRA_ON_RIB_PROCESS_HOOK_CALL);
-	}
-	return CMD_SUCCESS;
-}
-
-#endif /* HAVE_SCRIPTING */
-
 /* IP node for static routes. */
 static int zebra_ip_config(struct vty *vty);
 static struct cmd_node ip_node = {
@@ -4223,10 +4195,6 @@ void zebra_vty_init(void)
 	install_element(VIEW_NODE, &zebra_test_dplane_install_plug_cmd);
 	install_element(VIEW_NODE, &zebra_test_evpn_replay_reads_fail_cmd);
 #endif
-
-#ifdef HAVE_SCRIPTING
-	install_element(CONFIG_NODE, &zebra_on_rib_process_script_cmd);
-#endif /* HAVE_SCRIPTING */
 
 	install_element(VIEW_NODE, &zebra_show_routing_tables_summary_cmd);
 }

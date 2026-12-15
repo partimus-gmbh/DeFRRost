@@ -99,6 +99,11 @@ module frr-zebra {
       "Using an external PTM daemon that implements BFD.";
   }
 
+  feature scripting {
+    description
+      "Lua scripts that run at hook calls of zebra.";
+  }
+
   identity zebra-interface-type {
     description
       "zebra interface type.";
@@ -3343,6 +3348,16 @@ module frr-zebra {
       description
         "The bit of an interface's protodown reason that FRR sets, and that
          marks a protodown as FRR's.";
+    }
+    leaf on-rib-process-script {
+      if-feature scripting;
+      type string {
+        length "1..251";
+      }
+      description
+        "The Lua script that runs when zebra processes the results of the
+         dataplane (the hook call on_rib_process_dplane_results), named
+         by its file name in the script directory without .lua.";
     }
     leaf ptm-enable {
       if-feature ptm-bfd;

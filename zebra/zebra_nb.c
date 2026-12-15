@@ -15,6 +15,9 @@ const char *features[] = {
 	"ptm-bfd",
 #endif
 	"ipv6-router-advertisements",
+#ifdef HAVE_SCRIPTING
+	"scripting",
+#endif
 	NULL
 };
 
@@ -189,6 +192,15 @@ const struct frr_yang_module_info frr_zebra_info = {
 				.modify = zebra_protodown_reason_bit_modify,
 			}
 		},
+#ifdef HAVE_SCRIPTING
+		{
+			.xpath = "/frr-zebra:zebra/on-rib-process-script",
+			.cbs = {
+				.modify = zebra_on_rib_process_script_modify,
+				.destroy = zebra_on_rib_process_script_destroy,
+			}
+		},
+#endif
 #if HAVE_BFDD == 0
 		{
 			.xpath = "/frr-zebra:zebra/ptm-enable",
