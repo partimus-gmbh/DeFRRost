@@ -778,7 +778,12 @@ struct vrrp_vrouter *vrrp_vrouter_create(struct interface *ifp, uint8_t vrid, ui
 	struct vrrp_vrid_actions a;
 	struct vrrp_vrouter *vr;
 
-	/* one classic group per VRID and interface name (frr-vrrpd's keys) */
+	/*
+	 * One classic group per VRID and interface name (frr-vrrpd's keys):
+	 * lib refuses a name the interface object cannot hold, and one name
+	 * is one interface object in every VRF, so no configuration reaches
+	 * a second group here.
+	 */
 	assert(!h.classic);
 	a = vrrp_vrid_step(&h, VRRP_VRID_CLASSIC_ADD);
 	vr = vrrp_vrouter_new(ifp, vrid, version, NULL);
