@@ -70,8 +70,6 @@ override_dh_auto_configure:
 		--enable-doc \
 		--enable-doc-html \
 		--enable-snmp \
-		--enable-fpm \
-		--disable-protobuf \
 		--disable-zeromq \
 		--enable-ospfapi \
 		--enable-multipath=256 \

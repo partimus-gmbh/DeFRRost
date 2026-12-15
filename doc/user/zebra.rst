@@ -1360,30 +1360,19 @@ these cases, the FIB needs to be maintained reliably in the fast path
 as well. We refer to the component that programs the forwarding plane
 (directly or indirectly) as the Forwarding Plane Manager or FPM.
 
-.. program:: configure
+The relevant zebra code kicks in when zebra is started with the module
+``dplane_fpm_nl`` (``-M dplane_fpm_nl``). It attempts to connect to a
+server only once one is configured (``fpm address``).
 
-The relevant zebra code kicks in when zebra is configured with the
-:option:`--enable-fpm` flag and started with the module (``-M fpm``
-or ``-M dplane_fpm_nl``).
-
-.. note::
-
-   The ``fpm`` implementation attempts to connect to ``127.0.0.1`` port ``2620``
-   by default without configurations. The ``dplane_fpm_nl`` only attempts to
-   connect to a server if configured.
-
-Zebra periodically attempts to connect to the well-known FPM port (``2620``).
+Zebra periodically attempts to connect to the configured FPM server, by
+default on the well-known FPM port (``2620``).
 Once the connection is up, zebra starts sending messages containing routes
 over the socket to the FPM. Zebra sends a complete copy of the forwarding
 table to the FPM, including routes that it may have picked up from the kernel.
 The existing interaction of zebra with the kernel remains unchanged -- that
 is, the kernel continues to receive FIB updates as before.
 
-The default FPM message format is netlink, however it can be controlled
-with the module load-time option. The modules accept the following options:
-
-- ``fpm``: ``netlink`` and ``protobuf``.
-- ``dplane_fpm_nl``: none, it only implements netlink.
+The FPM messages are netlink messages.
 
 The zebra FPM interface uses replace semantics. That is, if a 'route
 add' message for a prefix is followed by another 'route add' message,
@@ -1399,62 +1388,17 @@ section.
 FPM Commands
 ============
 
-``fpm`` implementation
-----------------------
-
-.. clicmd:: fpm connection ip A.B.C.D port (1-65535)
-
-   Configure ``zebra`` to connect to a different FPM server than the default of
-   ``127.0.0.1:2620``
-
-.. clicmd:: show zebra fpm stats
-
-   Shows the FPM statistics.
-
-   Sample output:
-
-   ::
-
-       Counter                                       Total     Last 10 secs
-
-       connect_calls                                     3                2
-       connect_no_sock                                   0                0
-       read_cb_calls                                     2                2
-       write_cb_calls                                    2                0
-       write_calls                                       1                0
-       partial_writes                                    0                0
-       max_writes_hit                                    0                0
-       t_write_yields                                    0                0
-       nop_deletes_skipped                               6                0
-       route_adds                                        5                0
-       route_dels                                        0                0
-       updates_triggered                                11                0
-       redundant_triggers                                0                0
-       dests_del_after_update                            0                0
-       t_conn_down_starts                                0                0
-       t_conn_down_dests_processed                       0                0
-       t_conn_down_yields                                0                0
-       t_conn_down_finishes                              0                0
-       t_conn_up_starts                                  1                0
-       t_conn_up_dests_processed                        11                0
-       t_conn_up_yields                                  0                0
-       t_conn_up_aborts                                  0                0
-       t_conn_up_finishes                                1                0
-
-
-.. clicmd:: clear zebra fpm stats
-
-   Reset statistics related to the zebra code that interacts with the
-   optional Forwarding Plane Manager (FPM) component.
-
-
-``dplane_fpm_nl`` implementation
---------------------------------
+The FPM settings are configuration of mgmtd, in the YANG module
+``frr-zebra-fpm`` (``/frr-zebra:zebra/frr-zebra-fpm:fpm``). mgmtd always
+takes them. A ``zebra`` started with the module takes them from mgmtd, a
+``zebra`` started without it gets none of them and mgmtd keeps them for
+its next start with the module.
 
 .. clicmd:: fpm address <A.B.C.D|X:X::X:X> [port (1-65535)]
 
    Configures the FPM server address. Once configured ``zebra`` will attempt
-   to connect to it immediately.
+   to connect to it immediately. A changed address or port makes ``zebra``
+   connect again and send the whole table.
 
    The ``no`` form disables FPM entirely. ``zebra`` will close any current
    connections and will not attempt to connect to it anymore.
@@ -1467,11 +1411,16 @@ FPM Commands
    The ``no`` form uses the old known FPM behavior of including next hop
    information in the route (e.g. ``RTM_NEWROUTE``) messages.
 
+   A change makes ``zebra`` connect again and send the whole table. On by
+   default.
+
 .. clicmd:: fpm use-route-replace
 
    Use the netlink ``NLM_F_REPLACE`` flag for updating routes instead of
    two different messages to update a route
    (``RTM_DELROUTE`` + ``RTM_NEWROUTE``).
+
+   A change applies to the route updates after it. On by default.
 
 .. clicmd:: show fpm counters [json]
 

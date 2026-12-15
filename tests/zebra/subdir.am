@@ -49,6 +49,17 @@ tests_zebra_test_label_chunks_SOURCES = tests/zebra/test_label_chunks.c
 EXTRA_DIST += \
 	tests/zebra/test_label_chunks.py \
 	# end
+# the numbers of zebra's error codes
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_errors
+endif
+tests_zebra_test_zebra_errors_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_errors_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_errors_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_errors_SOURCES = tests/zebra/test_zebra_errors.c
+EXTRA_DIST += \
+	tests/zebra/test_zebra_errors.py \
+	# end
 # the rules of frr-services as mgmtd and zebra check them
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_services_rules

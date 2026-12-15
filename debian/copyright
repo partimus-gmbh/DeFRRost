@@ -313,10 +313,6 @@ Copyright:
  Copyright (c) 2006, 2007 Pierre-Yves Ritschard <pyr@openbsd.org>
  Copyright (c) 2006, 2007, 2008 Reyk Floeter <reyk@openbsd.org>
 
-Files: qpb/qpb.proto fpm/fpm.proto
-License: ISC
-Copyright: Copyright (C) 2016 Sproute Networks, Inc.
-
 Files: doc/extra/frrlexer.py
 License: ISC
 Copyright: Copyright (c) 2017 Vincent Bernat <bernat@luffy.cx>

@@ -121,12 +121,6 @@ static struct log_ref ferr_zebra_err[] = {
 		.suggestion = "Recompile FRR with Netlink, or install a package that supports this feature.",
 	},
 	{
-		.code = EC_ZEBRA_PROTOBUF_NOT_AVAILABLE,
-		.title = "Protocol Buffers backend not available",
-		.description = "FRR was not compiled with support for Protocol Buffers. Any operations that require Protobuf will fail.",
-		.suggestion = "Recompile FRR with Protobuf support, or install a package that supports this feature.",
-	},
-	{
 		.code = EC_ZEBRA_TM_EXHAUSTED_IDS,
 		.title = "Table manager used all available IDs",
 		.description = "Zebra's table manager used up all IDs available to it and can't assign any more.",
@@ -391,15 +385,6 @@ static struct log_ref ferr_zebra_err[] = {
 		.description =
 			"Zebra attempted to add a next hop but could not find the appropriate table to install it in.",
 		.suggestion = "Please report this bug.",
-	},
-	{
-		.code = EC_ZEBRA_FPM_FORMAT_UNKNOWN,
-		.title =
-			"Unknown message format for Zebra's FPM module",
-		.description =
-			"Zebra's FPM module takes an argument which specifies the message format to use, but the format was either not provided or was not a valid format. The FPM interface will be disabled.",
-		.suggestion =
-			"Provide or correct the module argument to provide a valid format. See documentation for further information.",
 	},
 	{
 		.code = EC_ZEBRA_CLIENT_IO_ERROR,
