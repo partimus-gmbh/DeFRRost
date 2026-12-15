@@ -37,7 +37,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest, vty_recorder
-from lib.mgmt_edit import config, config_loads_ok, rejections
+from lib.mgmt_edit import config, config_loads_ok, config_rejections, rejections
 from lib.topogen import get_topogen
 
 from vrrp_common import (
@@ -377,6 +377,36 @@ def test_vrrpd_restart_keeps_the_classic_groups():
     expect(other)
     expect(check_master, tgen, "gw1", count=60)
     expect(check_classic_held, gw1)
+
+
+def test_interface_name_the_kernel_cannot_take():
+    """An interface name of 15 characters takes a classic group. One of 16
+    characters is refused with the bound in the message: the interface
+    object holds 15, so the 16 would become the first name with its last
+    character cut. vrrpd lives on with the first group."""
+    tgen = _tgen()
+    gw1 = tgen.gears["gw1"]
+    name15 = "abcdefghijklmno"
+    vrid = 7
+    config(gw1, "configure terminal\ninterface %s\n vrrp %d\n" % (name15, vrid))
+    status, out, err = gw1.net.cmd_status(
+        "vtysh -c 'configure terminal' -c 'interface %s' -c 'vrrp %d'"
+        % (name15 + "p", vrid),
+        warn=False,
+    )
+    try:
+        assert rejections(out + err), "a name of 16 characters taken: %s" % (out + err)
+        assert "Maximum interface name length is 15 characters" in out + err, (
+            status,
+            out,
+            err,
+        )
+        assert vrrpd_router(gw1, vrid, name15, services=False) is not None
+        assert vrrpd_router(gw1, vrid, name15 + "p") is None
+    finally:
+        for name in (name15, name15 + "p"):
+            config_rejections(gw1, "configure terminal\nno interface %s\n" % name)
+    expect(check_no_classic, gw1, vrid, name15)
 
 
 @pytest.mark.parametrize(
