@@ -1790,6 +1790,13 @@ static int lsp_regenerate(struct isis_area *area, int level)
 	if ((area == NULL) || (area->is_type & level) != level)
 		return ISIS_ERROR;
 
+	/*
+	 * Held while configuration comes in, as a first generation is: the end
+	 * of the hold generates the LSPs of every area again.
+	 */
+	if (!isis_cfg_hold_event(ISIS_CFG_HOLD_GENERATE))
+		return ISIS_OK;
+
 	head = &area->lspdb[level - 1];
 	memset(lspid, 0, ISIS_SYS_ID_LEN + 2);
 	memcpy(lspid, area->isis->sysid, ISIS_SYS_ID_LEN);
