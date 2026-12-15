@@ -22,6 +22,7 @@
 #include "lib/queue.h"
 
 #include "bfdd/bfd_hold.h"
+#include "bfdd/bfd_settings.h"
 #include "lib/vrf.h"
 #include "lib/keychain.h"
 #include "lib/bfd.h"
@@ -278,7 +279,6 @@ enum bfd_session_flags {
 	BFD_SESS_FLAG_PASSIVE = 1 << 10,	     /* Passive mode */
 	BFD_SESS_FLAG_MAC_SET = 1 << 11,	     /* MAC of peer known */
 	BFD_SESS_FLAG_LOG_SESSION_CHANGES = 1 << 12, /* Log session changes */
-	BFD_SESS_FLAG_CONFIG_PROFILE = 1 << 13,	     /* Profile set with bfd NB API */
 };
 
 enum bfd_mode_type {
@@ -399,19 +399,14 @@ struct bfd_session {
 	uint8_t remote_ses_state;
 	uint8_t remote_demand_mode;
 
-	/** BFD profile name. */
+	/** The profile in use (bfd_session_apply()), also one that does not exist. */
 	char *profile_name;
-	/** BFD pre configured profile. */
+	/** The profile in use, NULL where none or where it does not exist. */
 	struct bfd_profile *profile;
-	/** BFD peer configuration (without profile). */
+	/** The configured entry's settings, the defaults without an entry. */
 	struct bfd_profile peer_profile;
-	/**
-	 * Peer configuration the first client of the session asked for, or
-	 * its sole client's last registration where one client holds it
-	 * (ptm_adapter.c), restored when a `peer` node stops configuring the
-	 * session.
-	 */
-	struct bfd_profile client_peer_profile;
+	/** The profile the configured entry names, NULL for none. */
+	char *config_profile;
 
 	/* Timers */
 	struct bfd_config_timers timers;
@@ -810,14 +805,22 @@ void bfd_set_demand(struct bfd_session *bs, bool demand);
 void bfd_set_log_session_changes(struct bfd_session *bs, bool log_session);
 
 /**
- * Picks the BFD session configuration from the appropriated source:
- * if using the default peer configuration prefer profile (if it exists),
- * otherwise use session.
+ * Run the session with the settings its facts give: the configured entry's
+ * settings, the registrations of its clients (ptm_bfd_client_regs()) and
+ * the profile in use (bfd_owner_resolve(), then bfd_settings_resolve()).
+ * Called after every change of one of them.
  *
  * \param bs the BFD session.
  */
 void bfd_session_apply(struct bfd_session *bs);
-bool bfd_session_auth_config_takes_precedence_over_profile(struct bfd_session *bs);
+
+/**
+ * The configured entry names profname (NULL: none) as its profile.
+ *
+ * \param bs the BFD session.
+ * \param profname the profile name.
+ */
+void bfd_session_config_profile(struct bfd_session *bs, const char *profname);
 
 /* BFD hash data structures interface */
 void bfd_initialize(void);
@@ -880,44 +883,16 @@ struct bfd_profile *bfd_profile_new(const char *name);
 struct bfd_profile *bfd_profile_lookup(const char *name);
 
 /**
- * Removes profile from list and free memory.
+ * Removes profile from list and free memory. The sessions that use it keep
+ * its name and run without it until a profile of that name exists again.
  *
  * \param bp the BFD profile.
  */
-void bfd_profile_free(struct bfd_profile *bp, bool suppress_profile);
-
-/**
- * Apply a profile configuration to an existing BFD session. The non default
- * values will not be overridden.
- *
- * NOTE: if the profile doesn't exist yet, then the profile will be applied
- * once it begins to exist.
- *
- * \param profile_name the BFD profile name.
- * \param bs the BFD session.
- */
-void bfd_profile_apply(const char *profname, struct bfd_session *bs);
-
-/**
- * Remove any applied profile from session and revert the session
- * configuration.
- *
- * \param bs the BFD session.
- */
-void bfd_profile_remove(struct bfd_session *bs);
-
-/**
- * Give the session back the profile one of its clients registered it with,
- * or no profile if they gave none.
- *
- * \param bs the BFD session.
- */
-void bfd_profile_apply_client(struct bfd_session *bs);
+void bfd_profile_free(struct bfd_profile *bp);
 
 /**
  * Remove the configuration a `peer` node set on a session that clients still
- * use: give it back the peer settings of its first client (of its sole client
- * where one holds it), and the profile of its clients.
+ * use: the session runs with what its clients give.
  *
  * \param bs the BFD session.
  */
@@ -933,28 +908,6 @@ struct bfd_hold bfd_session_hold(const struct bfd_session *bs);
  * any BFD_HOLD_FREE is returned and the caller frees it.
  */
 enum bfd_hold_action bfd_session_config_release(struct bfd_session *bs);
-
-/**
- * Save the peer settings a client registered the session with, which the
- * session gets back when a `peer` node stops configuring it.
- *
- * \param bs the BFD session.
- * \param bpc the peer configuration of the client.
- */
-void bfd_session_save_client_config(struct bfd_session *bs, const struct bfd_peer_cfg *bpc);
-
-/**
- * Apply the peer settings of a client's new registration to the running
- * session it alone holds (no `peer` node, no other client): detection
- * multiplier, intervals, minimum TTL and the control plane independent
- * bit. The profile is the caller's (bfd_profile_apply_client()), which
- * also applies the settings to the session. Timers change by a poll
- * sequence, the session does not go down.
- *
- * \param bs the BFD session.
- * \param bpc the peer configuration of the client.
- */
-void bfd_session_update_client_config(struct bfd_session *bs, const struct bfd_peer_cfg *bpc);
 
 /**
  * Apply new profile values to sessions using it.
@@ -985,14 +938,13 @@ void bfdd_sessions_disable_vrf(struct vrf *vrf);
 int ptm_bfd_notify(struct bfd_session *bs, uint8_t notify_state);
 
 /**
- * Look up the profile a client registered the session with.
+ * The registrations of the clients that hold bs, as facts of
+ * bfd_owner_resolve(): a darr the caller frees with darr_free(). Its
+ * profile names point into the registrations.
  *
  * \param bs the BFD session.
- *
- * \returns the profile name of the most recent registration that gave one,
- * among those of the clients still using the session, or NULL.
  */
-const char *ptm_bfd_client_profile(const struct bfd_session *bs);
+struct bfd_client_reg *ptm_bfd_client_regs(const struct bfd_session *bs);
 
 /*
  * dplane.c

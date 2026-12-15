@@ -17,6 +17,8 @@
 #include "lib/jhash.h"
 #include "lib/network.h"
 
+#include "lib/darr.h"
+
 #include "bfd.h"
 #include "bfd_trace.h"
 
@@ -50,7 +52,6 @@ static bool bfd_vrf_is_perm(const char *vrf_name);
  * Remove BFD profile from all BFD sessions so we don't leave dangling
  * pointers.
  */
-static void bfd_profile_detach(struct bfd_profile *bp, bool suppress_profile);
 
 /* Zeroed array with the size of an IPv6 address. */
 struct in6_addr zero_addr;
@@ -125,159 +126,169 @@ struct bfd_profile *bfd_profile_new(const char *name)
 	return bp;
 }
 
-void bfd_profile_free(struct bfd_profile *bp, bool suppress_profile)
+void bfd_profile_free(struct bfd_profile *bp)
 {
-	/* Detach from any session. */
-	if (bglobal.bg_shutdown == false)
-		bfd_profile_detach(bp, suppress_profile);
-
-	/* Remove from global list. */
+	/* Remove from global list, then the sessions that use it run without it. */
 	TAILQ_REMOVE(&bplist, bp, entry);
+	if (bglobal.bg_shutdown == false)
+		bfd_profile_update(bp);
 
 	XFREE(MTYPE_BFDD_PROFILE, bp);
 }
 
-void bfd_profile_apply(const char *profname, struct bfd_session *bs)
+/*
+ * A profile or a session's own settings as a layer: a value equal to the
+ * default is unset, the meaning the configuration of frr-bfdd gives it, a
+ * key chain makes the authentication.
+ */
+static void bfd_profile_layer(const struct bfd_profile *bp, struct bfd_layer *l)
 {
-	struct bfd_profile *bp;
-
-	/* Remove previous profile if any. */
-	if (bs->profile_name) {
-		/* We are changing profiles. */
-		if (strcmp(bs->profile_name, profname)) {
-			XFREE(MTYPE_BFDD_PROFILE, bs->profile_name);
-			bs->profile_name =
-				XSTRDUP(MTYPE_BFDD_PROFILE, profname);
-		}
-	} else /* Save the current profile name (in case it doesn't exist). */
-		bs->profile_name = XSTRDUP(MTYPE_BFDD_PROFILE, profname);
-
-	/* Look up new profile to apply. */
-	bp = bfd_profile_lookup(profname);
-
-	/* Point to profile if it exists. */
-	bs->profile = bp;
-
-	if (bp)
-		frrtrace(2, frr_bfd, profile_apply, bs, profname);
-
-	/* Apply configuration. */
-	bfd_session_apply(bs);
+	memset(l, 0, sizeof(*l));
+	if (bp->admin_shutdown) {
+		l->set |= BFD_SET_BIT(BFD_SET_ADMIN_DOWN);
+		l->admin_down = true;
+	}
+	if (bp->log_session_changes) {
+		l->set |= BFD_SET_BIT(BFD_SET_LOG_CHANGES);
+		l->log_changes = true;
+	}
+	if (bp->detection_multiplier != BFD_DEFDETECTMULT) {
+		l->set |= BFD_SET_BIT(BFD_SET_DETECT_MULT);
+		l->detect_mult = bp->detection_multiplier;
+	}
+	if (bp->min_tx != BFD_DEFDESIREDMINTX) {
+		l->set |= BFD_SET_BIT(BFD_SET_MIN_TX);
+		l->min_tx = bp->min_tx;
+	}
+	if (bp->min_rx != BFD_DEFREQUIREDMINRX) {
+		l->set |= BFD_SET_BIT(BFD_SET_MIN_RX);
+		l->min_rx = bp->min_rx;
+	}
+	if (bp->passive) {
+		l->set |= BFD_SET_BIT(BFD_SET_PASSIVE);
+		l->passive = true;
+	}
+	if (bp->demand_mode) {
+		l->set |= BFD_SET_BIT(BFD_SET_DEMAND);
+		l->demand = true;
+	}
+	if (bp->echo_mode) {
+		l->set |= BFD_SET_BIT(BFD_SET_ECHO);
+		l->echo = true;
+	}
+	if (bp->min_echo_tx != BFD_DEF_DES_MIN_ECHO_TX) {
+		l->set |= BFD_SET_BIT(BFD_SET_ECHO_TX);
+		l->echo_tx = bp->min_echo_tx;
+	}
+	if (bp->min_echo_rx != BFD_DEF_REQ_MIN_ECHO_RX) {
+		l->set |= BFD_SET_BIT(BFD_SET_ECHO_RX);
+		l->echo_rx = bp->min_echo_rx;
+	}
+	if (bp->minimum_ttl != BFD_DEF_MHOP_TTL) {
+		l->set |= BFD_SET_BIT(BFD_SET_MIN_TTL);
+		l->min_ttl = bp->minimum_ttl;
+	}
+	if (bp->auth_config.key_chain_name[0] != '\0') {
+		l->set |= BFD_SET_BIT(BFD_SET_AUTH);
+		strlcpy(l->key_chain, bp->auth_config.key_chain_name, sizeof(l->key_chain));
+		l->meticulous = bp->auth_config.meticulous;
+	}
 }
 
-bool bfd_session_auth_config_takes_precedence_over_profile(struct bfd_session *bs)
+static enum bfd_kind bfd_session_kind(const struct bfd_session *bs)
 {
-	struct keychain *kc = NULL; /* Currently active keychain for this session */
+	bool mh = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_MH);
 
-	if (bs->peer_profile.auth_config.key_chain_name[0] != '\0')
-		kc = keychain_lookup(bs->peer_profile.auth_config.key_chain_name);
-	if (kc)
-		return true;
-	return false;
+	switch (bs->bfd_mode) {
+	case BFD_MODE_TYPE_SBFD_ECHO:
+		return mh ? BFD_KIND_SBFD_ECHO_MULTI_HOP : BFD_KIND_SBFD_ECHO;
+	case BFD_MODE_TYPE_SBFD_INIT:
+		return mh ? BFD_KIND_SBFD_INIT_MULTI_HOP : BFD_KIND_SBFD_INIT;
+	case BFD_MODE_TYPE_BFD:
+		break;
+	}
+	return mh ? BFD_KIND_MULTI_HOP : BFD_KIND_SINGLE_HOP;
+}
+
+/* The profile in use: its name, kept also while no profile of that name exists. */
+static void bfd_session_profile_set(struct bfd_session *bs, const char *profname)
+{
+	if (!profname) {
+		XFREE(MTYPE_BFDD_PROFILE, bs->profile_name);
+	} else if (!bs->profile_name || strcmp(bs->profile_name, profname)) {
+		XFREE(MTYPE_BFDD_PROFILE, bs->profile_name);
+		bs->profile_name = XSTRDUP(MTYPE_BFDD_PROFILE, profname);
+	}
+	bs->profile = bs->profile_name ? bfd_profile_lookup(bs->profile_name) : NULL;
+	if (bs->profile)
+		frrtrace(2, frr_bfd, profile_apply, bs, bs->profile_name);
+}
+
+void bfd_session_config_profile(struct bfd_session *bs, const char *profname)
+{
+	XFREE(MTYPE_BFDD_PROFILE, bs->config_profile);
+	if (profname)
+		bs->config_profile = XSTRDUP(MTYPE_BFDD_PROFILE, profname);
+	bfd_session_apply(bs);
 }
 
 void bfd_session_apply(struct bfd_session *bs)
 {
-	struct bfd_profile *bp;
+	bool config = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG);
+	struct bfd_client_reg *regs = ptm_bfd_client_regs(bs);
+	struct bfd_layer entry, own = {}, profile;
+	struct bfd_settings set;
+	struct bfd_owner owner;
 	uint32_t min_tx = bs->timers.desired_min_tx;
 	uint32_t min_rx = bs->timers.required_min_rx;
 
-	/* Pick the source of configuration. */
-	bp = bs->profile ? bs->profile : &bs->peer_profile;
+	if (config)
+		bfd_profile_layer(&bs->peer_profile, &entry);
+	bfd_owner_resolve(config ? &entry : NULL, bs->config_profile, regs, darr_len(regs), &owner);
+	bfd_session_profile_set(bs, owner.profile);
+	if (owner.layer)
+		own = *owner.layer;
+	darr_free(regs);
+	if (bs->profile)
+		bfd_profile_layer(bs->profile, &profile);
 
-	/* Set multiplier if not the default. */
-	if (bs->peer_profile.detection_multiplier == BFD_DEFDETECTMULT)
-		bs->detect_mult = bp->detection_multiplier;
-	else
-		bs->detect_mult = bs->peer_profile.detection_multiplier;
-
-	/* Set timers if not the default. */
-	if (bs->peer_profile.min_tx == BFD_DEFDESIREDMINTX)
-		bs->timers.desired_min_tx = bp->min_tx;
-	else
-		bs->timers.desired_min_tx = bs->peer_profile.min_tx;
-
-	if (bs->peer_profile.min_rx == BFD_DEFREQUIREDMINRX)
-		bs->timers.required_min_rx = bp->min_rx;
-	else
-		bs->timers.required_min_rx = bs->peer_profile.min_rx;
-
-	/* We can only apply echo options on single hop sessions. */
-	if (!CHECK_FLAG(bs->flags, BFD_SESS_FLAG_MH)) {
-		/* Configure echo timers if they were default. */
-		if (bs->peer_profile.min_echo_rx == BFD_DEF_REQ_MIN_ECHO_RX)
-			bs->timers.required_min_echo_rx = bp->min_echo_rx;
-		else
-			bs->timers.required_min_echo_rx =
-				bs->peer_profile.min_echo_rx;
-
-		if (bs->peer_profile.min_echo_tx == BFD_DEF_DES_MIN_ECHO_TX)
-			bs->timers.desired_min_echo_tx = bp->min_echo_tx;
-		else
-			bs->timers.desired_min_echo_tx =
-				bs->peer_profile.min_echo_tx;
-
-		/* Toggle echo if default value. */
-		if (bs->peer_profile.echo_mode == false)
-			bfd_set_echo(bs, bp->echo_mode);
-		else
-			bfd_set_echo(bs, bs->peer_profile.echo_mode);
-	} else {
-		/* Configure the TTL packet filter. */
-		if (bs->peer_profile.minimum_ttl == BFD_DEF_MHOP_TTL)
-			bs->mh_ttl = bp->minimum_ttl;
-		else
-			bs->mh_ttl = bs->peer_profile.minimum_ttl;
-	}
-
-	/* Toggle 'demand-mode' if default value. */
-	if (bs->peer_profile.demand_mode == false)
-		bfd_set_demand(bs, bp->demand_mode);
-	else
-		bfd_set_demand(bs, bs->peer_profile.demand_mode);
-
-	/* Toggle 'passive-mode' if default value. */
-	if (bs->bfd_mode == BFD_MODE_TYPE_BFD) {
-		if (bs->peer_profile.passive == false)
-			bfd_set_passive_mode(bs, bp->passive);
-		else
-			bfd_set_passive_mode(bs, bs->peer_profile.passive);
-	}
-
-	/* Toggle 'no shutdown' if default value. */
-	if (bs->peer_profile.admin_shutdown == false)
-		bfd_set_shutdown(bs, bp->admin_shutdown);
-	else
-		bfd_set_shutdown(bs, bs->peer_profile.admin_shutdown);
-
-	/* Toggle 'no log-session-changes' if default value. */
-	if (bs->peer_profile.log_session_changes == false)
-		bfd_set_log_session_changes(bs, bp->log_session_changes);
-	else
-		bfd_set_log_session_changes(bs, bs->peer_profile.log_session_changes);
-
-	/* Determine effective authentication settings */
-	bs->kc = NULL;
-
-	/* Peer-specific config takes precedence */
-	if (bfd_session_auth_config_takes_precedence_over_profile(bs))
-		bs->kc = keychain_lookup(bs->peer_profile.auth_config.key_chain_name);
-	else if (bs->profile && bs->profile->auth_config.key_chain_name[0] != '\0')
-		bs->kc = keychain_lookup(bs->profile->auth_config.key_chain_name);
-
-	bs->auth_meticulous = bs->peer_profile.auth_config.meticulous ||
-			      (bs->profile && bs->profile->auth_config.meticulous);
-
-	if (bs->peer_profile.auth_config.key_chain_name[0] != '\0' &&
-	    !bfd_session_auth_config_takes_precedence_over_profile(bs)) {
-		if (bs->kc)
+	/*
+	 * The key chain of the session counts where it exists, else the
+	 * profile's does, and meticulous of either layer holds.
+	 */
+	if ((own.set & BFD_SET_BIT(BFD_SET_AUTH)) && !keychain_lookup(own.key_chain)) {
+		own.set &= ~BFD_SET_BIT(BFD_SET_AUTH);
+		if (bs->profile && bs->profile->auth_config.key_chain_name[0] != '\0')
 			zlog_warn("BFD: session [%s] keychain %s does not exist; using keychain %s of profile %s",
-				  bs_to_string(bs), bs->peer_profile.auth_config.key_chain_name,
-				  bs->kc->name, bs->profile->name);
+				  bs_to_string(bs), own.key_chain,
+				  bs->profile->auth_config.key_chain_name, bs->profile->name);
 		else
 			zlog_warn("BFD: session [%s] keychain %s does not exist; the session will not authenticate",
-				  bs_to_string(bs), bs->peer_profile.auth_config.key_chain_name);
+				  bs_to_string(bs), own.key_chain);
 	}
+	bfd_settings_resolve(bfd_session_kind(bs), &own, bs->profile ? &profile : NULL, &set);
+	set.meticulous = own.meticulous || (bs->profile && bs->profile->auth_config.meticulous);
+
+	bs->detect_mult = set.detect_mult;
+	bs->timers.desired_min_tx = set.min_tx;
+	bs->timers.required_min_rx = set.min_rx;
+	if (set.applies & BFD_SET_BIT(BFD_SET_ECHO_RX))
+		bs->timers.required_min_echo_rx = set.echo_rx;
+	if (set.applies & BFD_SET_BIT(BFD_SET_ECHO_TX))
+		bs->timers.desired_min_echo_tx = set.echo_tx;
+	if (set.applies & BFD_SET_BIT(BFD_SET_ECHO))
+		bfd_set_echo(bs, set.echo);
+	if (set.applies & BFD_SET_BIT(BFD_SET_MIN_TTL))
+		bs->mh_ttl = set.min_ttl;
+	if (set.applies & BFD_SET_BIT(BFD_SET_DEMAND))
+		bfd_set_demand(bs, set.demand);
+	if (set.applies & BFD_SET_BIT(BFD_SET_PASSIVE))
+		bfd_set_passive_mode(bs, set.passive);
+	bfd_set_shutdown(bs, set.admin_down);
+	bfd_set_log_session_changes(bs, set.log_changes);
+
+	bs->kc = set.key_chain[0] != '\0' ? keychain_lookup(set.key_chain) : NULL;
+	bs->auth_meticulous = set.meticulous;
 
 	/*
 	 * Warn here rather than per packet. A keychain that holds nothing
@@ -304,35 +315,11 @@ void bfd_session_apply(struct bfd_session *bs)
 	bfd_dplane_update_session(bs);
 }
 
-static void bfd_profile_remove_reference(struct bfd_session *bs)
-{
-	bs->profile = NULL;
-
-	bfd_session_apply(bs);
-}
-
-void bfd_profile_remove(struct bfd_session *bs)
-{
-	/* Remove any previous set profile name. */
-	XFREE(MTYPE_BFDD_PROFILE, bs->profile_name);
-	bfd_profile_remove_reference(bs);
-}
-
-void bfd_profile_apply_client(struct bfd_session *bs)
-{
-	const char *profname = ptm_bfd_client_profile(bs);
-
-	if (profname)
-		bfd_profile_apply(profname, bs);
-	else
-		bfd_profile_remove(bs);
-}
-
 void bfd_session_unconfigure(struct bfd_session *bs)
 {
-	bs->peer_profile = bs->client_peer_profile;
-	UNSET_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG_PROFILE);
-	bfd_profile_apply_client(bs);
+	bfd_profile_set_default(&bs->peer_profile);
+	XFREE(MTYPE_BFDD_PROFILE, bs->config_profile);
+	bfd_session_apply(bs);
 }
 
 struct bfd_hold bfd_session_hold(const struct bfd_session *bs)
@@ -1226,7 +1213,6 @@ struct bfd_session *bfd_session_new(enum bfd_mode_type mode)
 
 	/* Set peer session defaults. */
 	bfd_profile_set_default(&bs->peer_profile);
-	bfd_profile_set_default(&bs->client_peer_profile);
 
 	bs->timers.desired_min_tx = BFD_DEFDESIREDMINTX;
 	bs->timers.required_min_rx = BFD_DEFREQUIREDMINRX;
@@ -1255,122 +1241,17 @@ struct bfd_session *bfd_session_new(enum bfd_mode_type mode)
 	return bs;
 }
 
-static void _bfd_session_update(struct bfd_session *bs,
-				struct bfd_peer_cfg *bpc)
+/*
+ * A client's registration: the settings are its registration's, which
+ * bfd_session_apply() reads among the facts of the session.
+ */
+static void _bfd_session_update(struct bfd_session *bs, struct bfd_peer_cfg *bpc)
 {
-	if (bpc->bpc_has_txinterval) {
-		bs->timers.desired_min_tx = bpc->bpc_txinterval * 1000;
-		bs->peer_profile.min_tx = bs->timers.desired_min_tx;
-	}
-
-	if (bpc->bpc_has_recvinterval) {
-		bs->timers.required_min_rx = bpc->bpc_recvinterval * 1000;
-		bs->peer_profile.min_rx = bs->timers.required_min_rx;
-	}
-
-	if (bpc->bpc_has_detectmultiplier) {
-		bs->detect_mult = bpc->bpc_detectmultiplier;
-		bs->peer_profile.detection_multiplier = bs->detect_mult;
-	}
-
-	if (bpc->bpc_has_echorecvinterval) {
-		bs->timers.required_min_echo_rx = bpc->bpc_echorecvinterval * 1000;
-		bs->peer_profile.min_echo_rx = bs->timers.required_min_echo_rx;
-	}
-
-	if (bpc->bpc_has_echotxinterval) {
-		bs->timers.desired_min_echo_tx = bpc->bpc_echotxinterval * 1000;
-		bs->peer_profile.min_echo_tx = bs->timers.desired_min_echo_tx;
-	}
-
 	if (bpc->bpc_cbit)
 		SET_FLAG(bs->flags, BFD_SESS_FLAG_CBIT);
 	else
 		UNSET_FLAG(bs->flags, BFD_SESS_FLAG_CBIT);
-
-	if (bpc->bpc_has_minimum_ttl) {
-		bs->mh_ttl = bpc->bpc_minimum_ttl;
-		bs->peer_profile.minimum_ttl = bpc->bpc_minimum_ttl;
-	}
-
-	bs->peer_profile.echo_mode = bpc->bpc_echo;
-	bfd_set_echo(bs, bpc->bpc_echo);
-
-	if (bpc->bpc_log_session_changes)
-		SET_FLAG(bs->flags, BFD_SESS_FLAG_LOG_SESSION_CHANGES);
-	else
-		UNSET_FLAG(bs->flags, BFD_SESS_FLAG_LOG_SESSION_CHANGES);
-
-	/*
-	 * Shutdown needs to be the last in order to avoid timers enable when
-	 * the session is disabled.
-	 */
-	bs->peer_profile.admin_shutdown = bpc->bpc_shutdown;
-	bfd_set_passive_mode(bs, bpc->bpc_passive);
-	bfd_set_shutdown(bs, bpc->bpc_shutdown);
-
-	/*
-	 * Apply profile last: it also calls `bfd_set_shutdown`.
-	 *
-	 * There is no problem calling `shutdown` twice if the value doesn't
-	 * change or if it is overridden by peer specific configuration.
-	 */
-	if (bpc->bpc_has_profile)
-		bfd_profile_apply(bpc->bpc_profile, bs);
-}
-
-void bfd_session_save_client_config(struct bfd_session *bs, const struct bfd_peer_cfg *bpc)
-{
-	struct bfd_profile *bp = &bs->client_peer_profile;
-
-	/* The peer settings _bfd_session_update() applies. */
-	bfd_profile_set_default(bp);
-
-	if (bpc->bpc_has_txinterval)
-		bp->min_tx = bpc->bpc_txinterval * 1000;
-
-	if (bpc->bpc_has_recvinterval)
-		bp->min_rx = bpc->bpc_recvinterval * 1000;
-
-	if (bpc->bpc_has_detectmultiplier)
-		bp->detection_multiplier = bpc->bpc_detectmultiplier;
-
-	if (bpc->bpc_has_echorecvinterval)
-		bp->min_echo_rx = bpc->bpc_echorecvinterval * 1000;
-
-	if (bpc->bpc_has_echotxinterval)
-		bp->min_echo_tx = bpc->bpc_echotxinterval * 1000;
-
-	if (bpc->bpc_has_minimum_ttl)
-		bp->minimum_ttl = bpc->bpc_minimum_ttl;
-
-	bp->echo_mode = bpc->bpc_echo;
-	bp->admin_shutdown = bpc->bpc_shutdown;
-	strlcpy(bp->auth_config.key_chain_name, bpc->auth_config.key_chain_name,
-		sizeof(bp->auth_config.key_chain_name));
-}
-
-void bfd_session_update_client_config(struct bfd_session *bs, const struct bfd_peer_cfg *bpc)
-{
-	const struct bfd_profile *cp = &bs->client_peer_profile;
-
-	bfd_session_save_client_config(bs, bpc);
-
-	/*
-	 * Only what a client sends (_ptm_msg_read()): a value it leaves at
-	 * its default goes back to the default, so the profile's counts
-	 * again (bfd_session_apply()). Echo, passive, shutdown and the key
-	 * chain are not in a client's message: they stay as they are.
-	 */
-	bs->peer_profile.detection_multiplier = cp->detection_multiplier;
-	bs->peer_profile.min_rx = cp->min_rx;
-	bs->peer_profile.min_tx = cp->min_tx;
-	bs->peer_profile.minimum_ttl = cp->minimum_ttl;
-
-	if (bpc->bpc_cbit)
-		SET_FLAG(bs->flags, BFD_SESS_FLAG_CBIT);
-	else
-		UNSET_FLAG(bs->flags, BFD_SESS_FLAG_CBIT);
+	bfd_session_apply(bs);
 }
 
 int bfd_session_update(struct bfd_session *bs, struct bfd_peer_cfg *bpc)
@@ -1409,6 +1290,7 @@ void bfd_session_free(struct bfd_session *bs)
 		bs_observer_del(bso);
 
 	XFREE(MTYPE_BFDD_PROFILE, bs->profile_name);
+	XFREE(MTYPE_BFDD_PROFILE, bs->config_profile);
 	XFREE(MTYPE_BFDD_CONFIG, bs);
 }
 
@@ -1472,12 +1354,6 @@ struct bfd_session *ptm_bfd_sess_new(struct bfd_peer_cfg *bpc)
 	if (bpc->bpc_mhop)
 		SET_FLAG(bfd->flags, BFD_SESS_FLAG_MH);
 
-	if (bpc->auth_config.key_chain_name[0]) {
-		strlcpy(bfd->peer_profile.auth_config.key_chain_name,
-			bpc->auth_config.key_chain_name,
-			sizeof(bfd->peer_profile.auth_config.key_chain_name));
-	}
-
 	bfd->key.mhop = bpc->bpc_mhop;
 
 	if (bs_registrate(bfd) == NULL)
@@ -1485,7 +1361,6 @@ struct bfd_session *ptm_bfd_sess_new(struct bfd_peer_cfg *bpc)
 
 	/* Apply other configurations. */
 	_bfd_session_update(bfd, bpc);
-	bfd_session_save_client_config(bfd, bpc);
 
 	return bfd;
 }
@@ -2644,7 +2519,7 @@ void bfd_shutdown(void)
 
 	/* Free all profile allocations. */
 	while ((bp = TAILQ_FIRST(&bplist)) != NULL)
-		bfd_profile_free(bp, true);
+		bfd_profile_free(bp);
 }
 
 struct bfd_session_iterator {
@@ -2731,7 +2606,7 @@ void bfd_profiles_remove(void)
 	struct bfd_profile *bp;
 
 	while ((bp = TAILQ_FIRST(&bplist)) != NULL)
-		bfd_profile_free(bp, true);
+		bfd_profile_free(bp);
 }
 
 /*
@@ -2848,44 +2723,12 @@ static void _bfd_profile_update(struct hash_bucket *hb, void *arg)
 	if (bs->profile_name == NULL || strcmp(bs->profile_name, bp->name) != 0)
 		return;
 
-	bfd_profile_apply(bp->name, bs);
+	bfd_session_apply(bs);
 }
 
 void bfd_profile_update(struct bfd_profile *bp)
 {
 	hash_iterate(bfd_key_hash, _bfd_profile_update, bp);
-}
-
-struct bfd_profile_detach_info {
-	struct bfd_profile *bp;
-	bool suppress_config;
-};
-
-static void _bfd_profile_detach(struct hash_bucket *hb, void *arg)
-{
-	struct bfd_profile_detach_info *prof_info = arg;
-	struct bfd_profile *bp;
-	struct bfd_session *bs = hb->data;
-
-	bp = prof_info->bp;
-
-	/* This session is not using the profile. */
-	if (bs->profile_name == NULL || strcmp(bs->profile_name, bp->name) != 0)
-		return;
-
-	if (prof_info->suppress_config)
-		bfd_profile_remove(bs);
-	else
-		bfd_profile_remove_reference(bs);
-}
-
-static void bfd_profile_detach(struct bfd_profile *bp, bool suppress_profile)
-{
-	struct bfd_profile_detach_info prof_info = {};
-
-	prof_info.bp = bp;
-	prof_info.suppress_config = suppress_profile;
-	hash_iterate(bfd_key_hash, _bfd_profile_detach, &prof_info);
 }
 
 /*

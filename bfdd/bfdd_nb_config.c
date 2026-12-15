@@ -238,6 +238,8 @@ static int bfd_session_create(struct nb_cb_create_args *args, bool mhop, uint32_
 		}
 
 		nb_running_set_entry(args->dnode, bs);
+		/* the entry's settings run the session, also where it set none */
+		bfd_session_apply(bs);
 		break;
 	}
 
@@ -395,6 +397,8 @@ int bfdd_bfd_profile_create(struct nb_cb_create_args *args)
 	name = yang_dnode_get_string(args->dnode, "name");
 	bp = bfd_profile_new(name);
 	nb_running_set_entry(args->dnode, bp);
+	/* the sessions that name it run with it now */
+	bfd_profile_update(bp);
 
 	return NB_OK;
 }
@@ -407,7 +411,7 @@ int bfdd_bfd_profile_destroy(struct nb_cb_destroy_args *args)
 		return NB_OK;
 
 	bp = nb_running_unset_entry(args->dnode);
-	bfd_profile_free(bp, false);
+	bfd_profile_free(bp);
 
 	return NB_OK;
 }
@@ -912,8 +916,7 @@ int bfdd_bfd_sessions_single_hop_profile_modify(struct nb_cb_modify_args *args)
 		return NB_OK;
 
 	bs = nb_running_get_entry(args->dnode, NULL, true);
-	SET_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG_PROFILE);
-	bfd_profile_apply(yang_dnode_get_string(args->dnode, NULL), bs);
+	bfd_session_config_profile(bs, yang_dnode_get_string(args->dnode, NULL));
 
 	return NB_OK;
 }
@@ -927,9 +930,8 @@ int bfdd_bfd_sessions_single_hop_profile_destroy(
 		return NB_OK;
 
 	bs = nb_running_get_entry(args->dnode, NULL, true);
-	UNSET_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG_PROFILE);
-	/* Fall back on the profile of the clients, if any. */
-	bfd_profile_apply_client(bs);
+	/* the clients' profile, if any */
+	bfd_session_config_profile(bs, NULL);
 
 	return NB_OK;
 }
