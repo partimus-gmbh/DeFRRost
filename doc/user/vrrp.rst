@@ -83,8 +83,19 @@ interface, but is implemented as a state flag.
 Configuring VRRP
 ================
 
-VRRP is configured on a per-interface basis, with some global defaults
-accessible outside the interface context.
+VRRP is configured on a per-interface basis. The configuration is mgmtd's:
+the commands below go to mgmtd, which holds them in its running
+configuration and gives them to vrrpd as its backend. A restart of vrrpd
+alone keeps them, and vrrpd's own vty takes none of them. mgmtd also holds
+vrrpd's host and logging settings and reads ``vrrpd.conf`` when it starts,
+vrrpd reads no file of its own.
+
+There is no ``vrrp default`` command: a group created after it took the
+values it set, which were state of vrrpd outside the model, while a new
+group now has the defaults of frr-vrrpd (version 3, priority 100, preempt,
+advertisement interval 100 centiseconds, not shut down), so a configuration
+that relied on ``vrrp default shutdown`` says ``vrrp (1-255) shutdown`` in
+each group.
 
 .. _vrrp-services:
 
@@ -98,11 +109,34 @@ vrrpd takes it from mgmtd as a backend, and zebra tells it the SVI and the
 macvlans of the instance. It has a version per address family, sends its IPv6
 advertisements from the SVI's link-local, and leaves the protodown of its
 macvlans and the router advertisements to zebra. ``show vrrp`` lists it with
-the set it runs for (``Services Set``, ``servicesSet`` in JSON), and a
-``vrrp`` command for its VRID on the SVI is refused while the set runs. IPv4
+the set it runs for (``Services Set``, ``servicesSet`` in JSON). IPv4
 addresses over an IPv6 instance (``vrrp ipv4 advertisement-family ipv6``)
 exist only for such instances: the interface configuration below has no such
 option.
+
+A set and a classic ``vrrp`` group with the same VRID on the set's SVI follow
+one rule, whatever came first: the set holds the VRID. The classic group is
+taken and kept, its router stops and waits in Initialize without a device,
+and ``show vrrp`` gives the reason (``Inactive``, ``inactiveReason`` in JSON:
+``held by the vrrp set l3vpn L vpls V anycast S``). The stopped router
+withdraws its own protodown request for its macvlans: from the take on the
+devices are the set's. Once the set no longer runs there (deleted, or not
+bound by zebra) the classic router does not start by itself: zebra has
+changed what is on the devices meanwhile. It stays in Initialize with the
+reason ``the vrrp set that held the VRID is gone, the group starts when it
+is applied again``, and starts at the next commit that changes the group:
+``vrrp (1-255) shutdown`` and then ``no vrrp (1-255) shutdown``, any other
+changed setting of the group, or the group deleted and created again. A
+commit that changes nothing of the group, a restart of mgmtd with the same
+configuration and a reconnect of zebra start nothing. A classic group no set
+took runs as usual. A set is bound only once zebra tells vrrpd where it
+runs: at a start of vrrpd the classic router runs until then, zebra keeps
+the set's devices meanwhile.
+
+vrrpd starts a router, and asks zebra for protodown or router
+advertisements, only on devices the zebra of the current session has
+reported. After a reconnect of zebra a running classic router sends what its
+state asks for again once zebra reports its macvlan.
 
 .. _vrrp-system-configuration:
 
@@ -429,7 +463,7 @@ All interface configuration commands are documented below.
 Global Configuration
 --------------------
 
-Show commands, global defaults and debugging configuration commands.
+Show commands and debugging configuration commands.
 
 .. clicmd:: show vrrp [interface INTERFACE] [(1-255)] [json]
 
@@ -438,7 +472,7 @@ Show commands, global defaults and debugging configuration commands.
    VRID will only show routers with that VRID. Specifying ``json`` will dump
    each router state in a JSON array.
 
-.. clicmd:: debug vrrp [{protocol|autoconfigure|packets|sockets|ndisc|arp|zebra}]
+.. clicmd:: debug vrrp [{protocol|packets|sockets|ndisc|arp|zebra}]
 
    Toggle debugging logs for VRRP components.
    If no component is specified, debugging for all components are turned on/off.
@@ -446,10 +480,6 @@ Show commands, global defaults and debugging configuration commands.
    protocol
       Logs state changes, election protocol decisions, and interface status
       changes.
-
-   autoconfigure
-      Logs actions taken by the autoconfiguration procedures. See
-      :ref:`vrrp-autoconfiguration`.
 
    packets
       Logs details of ingress and egress packets. Includes packet decodes and
@@ -466,57 +496,6 @@ Show commands, global defaults and debugging configuration commands.
 
    zebra
       Logs communications with Zebra.
-
-.. clicmd:: vrrp default <advertisement-interval (1-4096)|preempt|priority (1-254)|checksum-with-ipv4-pseudoheader|shutdown>
-
-   Configure defaults for new VRRP routers. These values will not affect
-   already configured VRRP routers, but will be applied to newly configured
-   ones.
-
-.. _vrrp-autoconfiguration:
-
-Autoconfiguration
------------------
-
-In light of the complicated configuration required on the base system before
-VRRP can be enabled, FRR has the ability to automatically configure VRRP
-sessions by inspecting the interfaces present on the system. Since it is quite
-unlikely that macvlan devices with VRRP virtual MACs will exist on systems not
-using VRRP, this can be a convenient shortcut to automatically generate FRR
-configuration.
-
-After configuring the interfaces as described in
-:ref:`vrrp-system-configuration`, and configuring any defaults you may want,
-execute the following command:
-
-.. clicmd:: vrrp autoconfigure [version (2-3)]
-
-   Generates VRRP configuration based on the interface configuration on the
-   base system. If the protocol version is not specified, the default is VRRPv3.
-   Any existing interfaces that are configured properly for VRRP -
-   i.e. have the correct MAC address, link local address (when required), IPv4
-   and IPv6 addresses - are used to create a VRRP router on their parent
-   interfaces, with VRRP IPvX addresses taken from the addresses assigned to
-   the macvlan devices. The generated configuration appears in the output of
-   ``show run``, which can then be modified as needed and written to the config
-   file. The ``version`` parameter controls the protocol version; if using
-   VRRPv2, keep in mind that IPv6 is not supported and will not be configured.
-
-The following configuration is then generated for you:
-
-.. code-block:: frr
-
-   interface eth0
-    vrrp 5
-    vrrp 5 ip 10.0.2.16
-    vrrp 5 ipv6 2001:db8::370:7334
-
-
-VRRP is automatically activated. Global defaults, if set, are applied.
-
-You can then edit this configuration with **vtysh** as needed, and commit it by
-writing to the configuration file.
-
 
 Troubleshooting
 ---------------

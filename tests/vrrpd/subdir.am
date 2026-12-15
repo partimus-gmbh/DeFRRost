@@ -1,0 +1,18 @@
+if !VRRPD
+PYTEST_IGNORE += --ignore=vrrpd/
+endif
+
+# who holds the virtual router of a VRID, a classic group or a vrrp set
+if VRRPD
+check_PROGRAMS += tests/vrrpd/test_vrrp_vrid
+endif
+tests_vrrpd_test_vrrp_vrid_CFLAGS = $(TESTS_CFLAGS)
+tests_vrrpd_test_vrrp_vrid_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_vrrpd_test_vrrp_vrid_LDADD = $(ALL_TESTS_LDADD)
+tests_vrrpd_test_vrrp_vrid_SOURCES = \
+	tests/vrrpd/test_vrrp_vrid.c \
+	vrrpd/vrrp_vrid.c \
+	# end
+EXTRA_DIST += \
+	tests/vrrpd/test_vrrp_vrid.py \
+	# end

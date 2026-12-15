@@ -27,6 +27,7 @@
 #include "zebra/zebra_cli.h"
 #include "bfdd/bfdd_nb.h"
 #include "zebra/dplane_fpm_nl_cli.h"
+#include "vrrpd/vrrp_vty.h"
 #include "zebra/zebra_services.h"
 
 /* mgmt options, we use GNU getopt library. */
@@ -216,6 +217,7 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&frr_bfdd_cli_info,
 	/* the FPM of zebra, which zebra takes with its dplane_fpm_nl module */
 	&frr_zebra_fpm_cli_info,
+	&frr_vrrpd_cli_info,
 	&frr_services_cli_info,
 	&frr_bgp_cli_info,
 	&frr_bgp_policy_cli_info,

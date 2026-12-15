@@ -33,8 +33,6 @@
 
 DEFINE_MGROUP(VRRPD, "vrrpd");
 
-char backup_config_file[256];
-
 zebra_capabilities_t _caps_p[] = {
 	ZCAP_NET_RAW,
 };
@@ -58,12 +56,10 @@ struct event_loop *master;
 
 static struct frr_daemon_info vrrpd_di;
 
-/* SIGHUP handler. */
+/* vrrpd's configuration is mgmtd's, it has no file of its own to read again. */
 static void sighup(void)
 {
-	zlog_info("SIGHUP received");
-
-	vty_read_config(NULL, vrrpd_di.config_file, config_default);
+	zlog_info("SIGHUP received and ignored");
 }
 
 /* SIGINT / SIGTERM handler. */
@@ -113,17 +109,25 @@ static const struct frr_yang_module_info *const vrrp_yang_modules[] = {
 	&frr_services_vrrpd_info,
 };
 
-/* the sets of redundancy-mode vrrp, besides the policy roots */
+/*
+ * Besides the policy roots: the classic groups of frr-vrrpd with the
+ * interface entries they live under, and the sets of redundancy-mode vrrp.
+ */
 static const char *const vrrp_mgmt_config_xpaths[] = {
+	"/frr-interface:lib",
 	VRRP_SERVICES_CONFIG_XPATHS,
 };
 
+/* the state of the classic groups */
+static const char *const vrrp_mgmt_oper_xpaths[] = {
+	"/frr-interface:lib/interface/frr-vrrpd:vrrp",
+};
+
 static const struct mgmt_be_client_cbs vrrp_mgmt_backend = {
-	.config_first = true,
 	.config_xpaths = vrrp_mgmt_config_xpaths,
 	.nconfig_xpaths = array_size(vrrp_mgmt_config_xpaths),
-	/* frr-vrrpd is not in mgmtd's schema */
-	.no_notifications = true,
+	.oper_xpaths = vrrp_mgmt_oper_xpaths,
+	.noper_xpaths = array_size(vrrp_mgmt_oper_xpaths),
 };
 
 /* clang-format off */
@@ -139,7 +143,10 @@ FRR_DAEMON_INFO(vrrpd, VRRP,
 	.yang_modules = vrrp_yang_modules,
 	.n_yang_modules = array_size(vrrp_yang_modules),
 
-	/* the access- and prefix-lists and the vrrp sets come from mgmtd */
+	/* mgmtd reads vrrpd's file (python/mgmt_backends.py, "owned") */
+	.flags = FRR_NO_SPLIT_CONFIG,
+
+	/* the access- and prefix-lists, the classic groups and the vrrp sets come from mgmtd */
 	.mgmt_backend = &vrrp_mgmt_backend,
 );
 /* clang-format on */
@@ -178,10 +185,6 @@ int main(int argc, char **argv, char **envp)
 	vrrp_zebra_init();
 	vrrp_vty_init();
 	vrrp_init();
-
-	snprintf(backup_config_file, sizeof(backup_config_file),
-		 "%s/vrrpd.conf", frr_sysconfdir);
-	vrrpd_di.backup_config_file = backup_config_file;
 
 	frr_config_fork();
 	frr_run(master);
