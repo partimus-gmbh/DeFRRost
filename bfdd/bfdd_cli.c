@@ -1319,33 +1319,46 @@ static bool sbfd_reflector_parse_discr(struct vty *vty, const char *arg, uint32_
 	return true;
 }
 
+/* The entries of a list sbfd-reflector as read, sorted by first. */
+struct sbfd_reflector_list {
+	struct sbfd_reflector_range *ranges;
+	/* an entry without a mandatory leaf: its first discriminator, the leaf */
+	uint32_t incomplete;
+	const char *missing;
+};
+
 static int sbfd_reflector_read_entry(const struct lyd_node *dnode, void *arg)
 {
-	struct sbfd_reflector_range **ranges = arg;
+	struct sbfd_reflector_list *list = arg;
 	struct sbfd_reflector_range range = {};
 
 	range.first = yang_dnode_get_uint32(dnode, "first-discriminator");
+	/* the candidate of another writer may lack them until its commit */
+	if (!yang_dnode_exists(dnode, "last-discriminator"))
+		list->missing = "last-discriminator";
+	else if (!yang_dnode_exists(dnode, "source-address"))
+		list->missing = "source-address";
+	if (list->missing) {
+		list->incomplete = range.first;
+		return YANG_ITER_STOP;
+	}
 	range.last = yang_dnode_get_uint32(dnode, "last-discriminator");
 	yang_dnode_get_ipv6(&range.source, dnode, "source-address");
-	darr_push(*ranges, range);
+	darr_push(list->ranges, range);
 	return YANG_ITER_CONTINUE;
 }
 
-/* The entries of the list sbfd-reflector below bfd, sorted by first. */
-static struct sbfd_reflector_range *sbfd_reflector_read(const struct lyd_node *bfd)
+/*
+ * The entries of the list sbfd-reflector below bfd into list. False when an
+ * entry lacks a mandatory leaf (list->missing names it): the entries are
+ * then not all read.
+ */
+static bool sbfd_reflector_read(const struct lyd_node *bfd, struct sbfd_reflector_list *list)
 {
-	struct sbfd_reflector_range *ranges = NULL;
-
 	if (bfd)
-		yang_dnode_iterate(sbfd_reflector_read_entry, &ranges, bfd, "./sbfd-reflector");
-	sbfd_reflector_range_sort(ranges);
-	return ranges;
-}
-
-/* The entries of the candidate's bfd node the command runs in. */
-static struct sbfd_reflector_range *sbfd_reflector_candidate(struct vty *vty)
-{
-	return sbfd_reflector_read(yang_dnode_get(vty->candidate_config->dnode, VTY_CURR_XPATH));
+		yang_dnode_iterate(sbfd_reflector_read_entry, list, bfd, "./sbfd-reflector");
+	sbfd_reflector_range_sort(list->ranges);
+	return list->missing == NULL;
 }
 
 /* The text of an entry's values, which the enqueued changes point to. */
@@ -1355,18 +1368,19 @@ struct sbfd_reflector_values {
 };
 
 /*
- * Change the candidate's list from the entries before to the entries after,
- * both sorted by first: an entry that is gone is destroyed, a new or changed
- * one written. Frees both.
+ * Enqueue the changes of the candidate's list from the entries before to
+ * the entries after, both sorted by first: an entry that is gone is
+ * destroyed, a new or changed one written. Frees both. Returns the values
+ * the changes point to, for the caller to free after the changes applied.
  */
-static int sbfd_reflector_apply(struct vty *vty, struct sbfd_reflector_range *before,
-				struct sbfd_reflector_range *after)
+static struct sbfd_reflector_values *sbfd_reflector_enqueue(struct vty *vty,
+							    struct sbfd_reflector_range *before,
+							    struct sbfd_reflector_range *after)
 {
 	struct sbfd_reflector_values *values;
 	const struct sbfd_reflector_range *old, *new;
 	char xpath[XPATH_MAXLEN];
 	unsigned int i = 0, j = 0;
-	int ret;
 
 	values = XCALLOC(MTYPE_TMP, sizeof(*values) * (darr_len(after) + 1));
 	while (i < darr_len(before) || j < darr_len(after)) {
@@ -1399,11 +1413,9 @@ static int sbfd_reflector_apply(struct vty *vty, struct sbfd_reflector_range *be
 		j++;
 	}
 
-	ret = nb_cli_apply_changes(vty, NULL);
-	XFREE(MTYPE_TMP, values);
 	darr_free(before);
 	darr_free(after);
-	return ret;
+	return values;
 }
 
 /* A copy of the darr ranges. */
@@ -1417,6 +1429,66 @@ static struct sbfd_reflector_range *sbfd_reflector_copy(const struct sbfd_reflec
 	return copy;
 }
 
+/*
+ * What a reflector command does to the list: add the discriminators of its
+ * arguments argv[first_arg..argc) with source, or remove from..to, the
+ * single discriminator from only when an entry holds it (must_exist).
+ */
+struct sbfd_reflector_edit {
+	struct cmd_token **argv;
+	int first_arg, argc;
+	const struct in6_addr *source;
+	uint32_t from, to;
+	bool must_exist;
+	struct sbfd_reflector_values *values;
+};
+
+/* The changes of the edit, from the list of the candidate's bfd node. */
+static int sbfd_reflector_compute(struct vty *vty, void *arg)
+{
+	struct sbfd_reflector_edit *edit = arg;
+	struct sbfd_reflector_list list = {};
+	struct sbfd_reflector_range *after;
+	uint32_t from, to;
+	int i;
+
+	if (!sbfd_reflector_read(yang_dnode_get(vty->candidate_config->dnode, VTY_CURR_XPATH),
+				 &list)) {
+		vty_out(vty,
+			"%% The sbfd reflector entry %u of the candidate has no %s, commit or discard the change that removed it\n",
+			list.incomplete, list.missing);
+		darr_free(list.ranges);
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+	if (edit->must_exist && !sbfd_reflector_range_find(list.ranges, edit->from)) {
+		vty_out(vty, "%% input reflector discriminator does not exist.\n");
+		darr_free(list.ranges);
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+
+	after = sbfd_reflector_copy(list.ranges);
+	if (edit->argv) {
+		for (i = edit->first_arg; i < edit->argc; i++) {
+			(void)sbfd_reflector_parse_discr(vty, edit->argv[i]->arg, &from, &to);
+			sbfd_reflector_range_add(&after, from, to, edit->source);
+		}
+	} else {
+		sbfd_reflector_range_remove(&after, edit->from, edit->to);
+	}
+	edit->values = sbfd_reflector_enqueue(vty, list.ranges, after);
+	return CMD_SUCCESS;
+}
+
+/* Apply the edit to the candidate: computed once the candidate is ours. */
+static int sbfd_reflector_edit(struct vty *vty, struct sbfd_reflector_edit *edit)
+{
+	int ret;
+
+	ret = nb_cli_apply_computed_changes(vty, NULL, sbfd_reflector_compute, edit);
+	XFREE(MTYPE_TMP, edit->values);
+	return ret;
+}
+
 DEFPY_YANG(
 	sbfd_reflector, sbfd_reflector_cmd,
 	"sbfd reflector source-address X:X::X:X$srcip discriminator WORD...",
@@ -1427,33 +1499,21 @@ DEFPY_YANG(
 	"discriminator\n"
 	"discriminator value or range (e.g. 100 or 100 200 300 or 100-300)\n")
 {
-	struct sbfd_reflector_range *before, *after;
-	int idx_discr = 5;
-	int i;
+	struct sbfd_reflector_edit edit = {
+		.argv = argv,
+		.first_arg = 5,
+		.argc = argc,
+		.source = &srcip,
+	};
 	uint32_t from, to;
+	int i;
 
 	/* Check every argument before the first change. */
-	for (i = idx_discr; i < argc; i++)
+	for (i = edit.first_arg; i < argc; i++)
 		if (!sbfd_reflector_parse_discr(vty, argv[i]->arg, &from, &to))
 			return CMD_WARNING_CONFIG_FAILED;
 
-	before = sbfd_reflector_candidate(vty);
-	after = sbfd_reflector_copy(before);
-	for (i = idx_discr; i < argc; i++) {
-		(void)sbfd_reflector_parse_discr(vty, argv[i]->arg, &from, &to);
-		sbfd_reflector_range_add(&after, from, to, &srcip);
-	}
-	return sbfd_reflector_apply(vty, before, after);
-}
-
-static int sbfd_reflector_remove(struct vty *vty, uint32_t from, uint32_t to)
-{
-	struct sbfd_reflector_range *before, *after;
-
-	before = sbfd_reflector_candidate(vty);
-	after = sbfd_reflector_copy(before);
-	sbfd_reflector_range_remove(&after, from, to);
-	return sbfd_reflector_apply(vty, before, after);
+	return sbfd_reflector_edit(vty, &edit);
 }
 
 DEFPY_YANG(
@@ -1464,7 +1524,9 @@ DEFPY_YANG(
 	"sbfd reflector\n"
 	"all\n")
 {
-	return sbfd_reflector_remove(vty, 0, UINT32_MAX);
+	struct sbfd_reflector_edit edit = { .from = 0, .to = UINT32_MAX };
+
+	return sbfd_reflector_edit(vty, &edit);
 }
 
 DEFPY_YANG(
@@ -1476,15 +1538,15 @@ DEFPY_YANG(
 	"start discriminator\n"
 	"end discriminator\n")
 {
-	struct sbfd_reflector_range *ranges;
-	bool found;
+	struct sbfd_reflector_edit edit = { .from = start_discr, .to = start_discr };
 
 	if (end_discr_str) {
 		if (end_discr <= start_discr) {
 			vty_out(vty, "%% input reflector discriminator is illegal.\n");
 			return CMD_WARNING_CONFIG_FAILED;
 		}
-		return sbfd_reflector_remove(vty, start_discr, end_discr);
+		edit.to = end_discr;
+		return sbfd_reflector_edit(vty, &edit);
 	}
 
 	if (start_discr == 0) {
@@ -1492,14 +1554,8 @@ DEFPY_YANG(
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	ranges = sbfd_reflector_candidate(vty);
-	found = sbfd_reflector_range_find(ranges, start_discr) != NULL;
-	darr_free(ranges);
-	if (!found) {
-		vty_out(vty, "%% input reflector discriminator does not exist.\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	return sbfd_reflector_remove(vty, start_discr, start_discr);
+	edit.must_exist = true;
+	return sbfd_reflector_edit(vty, &edit);
 }
 
 void bfd_cli_show_sbfd_reflector(struct vty *vty, const struct lyd_node *dnode, bool show_defaults)
@@ -1523,6 +1579,7 @@ int bfd_cli_validate_candidate(const struct nb_config *candidate,
 {
 	const struct lyd_node *bfd = yang_dnode_get(candidate->dnode, "/frr-bfdd:bfdd/bfd");
 	struct sbfd_reflector_range *ranges;
+	struct sbfd_reflector_list list = {};
 	char one[SBFD_REFLECTOR_RANGE_STRLEN], two[SBFD_REFLECTOR_RANGE_STRLEN];
 	int i, ret;
 
@@ -1530,7 +1587,14 @@ int bfd_cli_validate_candidate(const struct nb_config *candidate,
 	if (ret != NB_OK)
 		return ret;
 
-	ranges = sbfd_reflector_read(bfd);
+	if (!sbfd_reflector_read(bfd, &list)) {
+		/* the schema's check of the mandatory leaves refuses it first */
+		snprintfrr(errmsg, errmsg_len, "The sbfd reflector entry %u has no %s",
+			   list.incomplete, list.missing);
+		darr_free(list.ranges);
+		return NB_ERR_VALIDATION;
+	}
+	ranges = list.ranges;
 	i = sbfd_reflector_range_overlap(ranges);
 	if (i >= 0) {
 		snprintfrr(errmsg, errmsg_len, "The sbfd reflector entries %s and %s overlap",
