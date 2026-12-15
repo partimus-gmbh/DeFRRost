@@ -364,6 +364,13 @@ struct bfd_profile {
 		bool meticulous;
 	} auth_config;
 
+	/*
+	 * A profile of frr-bfd: layer holds what it sets, the fields above
+	 * are those settings with the defaults where it sets none.
+	 */
+	bool model;
+	struct bfd_layer layer;
+
 	/** Profile list entry. */
 	TAILQ_ENTRY(bfd_profile) entry;
 };
@@ -407,6 +414,11 @@ struct bfd_session {
 	struct bfd_profile peer_profile;
 	/** The profile the configured entry names, NULL for none. */
 	char *config_profile;
+	/*
+	 * The settings of the frr-bfd entry that configures the session, NULL
+	 * where none does. peer_profile then holds them with the defaults.
+	 */
+	const struct bfd_layer *model_layer;
 
 	/* Timers */
 	struct bfd_config_timers timers;
@@ -509,6 +521,8 @@ struct sbfd_reflector {
 	uint32_t first;
 	uint32_t last;
 	struct in6_addr local;
+	/* an entry of frr-bfd, else of frr-bfdd */
+	bool model;
 	struct sbfd_reflectors_item item;
 };
 
@@ -749,8 +763,9 @@ struct bfd_session *bs_registrate(struct bfd_session *bs);
 void bfd_session_free(struct bfd_session *bs);
 const struct bfd_session *bfd_session_next(const struct bfd_session *bs, bool mhop,
 					   uint32_t bfd_mode);
-void bfd_sessions_remove_manual(void);
-void bfd_profiles_remove(void);
+/* The sessions, profiles of one model's configuration go (frr-bfd's or frr-bfdd's). */
+void bfd_sessions_remove_manual(bool model);
+void bfd_profiles_remove(bool model);
 /*
  * Key chain algorithms that give keyed SHA1. "sha-1" is the construction of
  * RFC 5880 Section 6.7.4; "hmac-sha-1" is an HMAC-SHA1 over the packet,
@@ -909,6 +924,46 @@ struct bfd_hold bfd_session_hold(const struct bfd_session *bs);
  */
 enum bfd_hold_action bfd_session_config_release(struct bfd_session *bs);
 
+/*
+ * The key of a configured BFD session (not S-BFD) to peer from local, NULL
+ * for none: then a single hop session on ifname takes that interface's first
+ * address of the family that is not link-local.
+ */
+void bfd_config_key(struct bfd_key *bk, bool mhop, const char *peer, const char *local,
+		    const char *ifname, const char *vrf);
+
+/* What a configured entry makes a session of, read from either model. */
+struct bfd_session_spec {
+	enum bfd_mode_type mode;
+	struct bfd_key key;
+	/* S-BFD: the name, the initiator's remote discriminator, SRv6 */
+	char bfd_name[BFD_NAME_SIZE + 1];
+	uint32_t remote_discr;
+	uint8_t segnum;
+	struct in6_addr out_sip6;
+	struct in6_addr seg_list[SRV6_MAX_SEGS];
+};
+
+/*
+ * The session of a configured entry, at the apply of its creation: the one
+ * the clients hold with its key taken, else one made from spec
+ * (bfd_hold_step(), BFD_HOLD_CREATE_APPLY). NULL when a new one could not
+ * be enabled. The caller applies the entry's settings.
+ */
+struct bfd_session *bfd_session_config_take(const struct bfd_session_spec *spec);
+
+/*
+ * The configuration gives bs back at the apply of its entry's deletion:
+ * the clients keep it, or it goes.
+ */
+void bfd_session_config_give_back(struct bfd_session *bs);
+
+/*
+ * frr-bfd's layer l as the fields of a profile of frr-bfdd, the defaults
+ * where l sets nothing: what the shows and the key chain hooks read.
+ */
+void bfd_layer_to_profile(const struct bfd_layer *l, struct bfd_profile *bp);
+
 /**
  * Apply new profile values to sessions using it.
  *
@@ -1002,10 +1057,12 @@ int bfd_dplane_update_session_counters(struct bfd_session *bs);
 
 void bfd_dplane_show_counters(struct vty *vty);
 
-/* sbfd reflector entries: a new one, or new values of the one at first */
-void sbfd_reflector_new(uint32_t first, uint32_t last, const struct in6_addr *sip);
+/* sbfd reflector entries: a new one, or new values of the one at first, of frr-bfd (model) or frr-bfdd */
+void sbfd_reflector_new(uint32_t first, uint32_t last, const struct in6_addr *sip, bool model);
 void sbfd_reflector_free(uint32_t first);
 void sbfd_reflector_flush(void);
+/* The reflector entries of one model's configuration go. */
+void sbfd_reflectors_remove(bool model);
 
 /*sbfd*/
 void ptm_sbfd_echo_sess_dn(struct bfd_session *bfd, uint8_t diag);

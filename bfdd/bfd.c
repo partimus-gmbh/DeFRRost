@@ -195,6 +195,47 @@ static void bfd_profile_layer(const struct bfd_profile *bp, struct bfd_layer *l)
 	}
 }
 
+void bfd_layer_to_profile(const struct bfd_layer *l, struct bfd_profile *bp)
+{
+	bfd_profile_set_default(bp);
+	if (l->set & BFD_SET_BIT(BFD_SET_ADMIN_DOWN))
+		bp->admin_shutdown = l->admin_down;
+	if (l->set & BFD_SET_BIT(BFD_SET_LOG_CHANGES))
+		bp->log_session_changes = l->log_changes;
+	if (l->set & BFD_SET_BIT(BFD_SET_DETECT_MULT))
+		bp->detection_multiplier = l->detect_mult;
+	if (l->set & BFD_SET_BIT(BFD_SET_MIN_TX))
+		bp->min_tx = l->min_tx;
+	if (l->set & BFD_SET_BIT(BFD_SET_MIN_RX))
+		bp->min_rx = l->min_rx;
+	if (l->set & BFD_SET_BIT(BFD_SET_PASSIVE))
+		bp->passive = l->passive;
+	if (l->set & BFD_SET_BIT(BFD_SET_DEMAND))
+		bp->demand_mode = l->demand;
+	if (l->set & BFD_SET_BIT(BFD_SET_ECHO))
+		bp->echo_mode = l->echo;
+	if (l->set & BFD_SET_BIT(BFD_SET_ECHO_TX))
+		bp->min_echo_tx = l->echo_tx;
+	if (l->set & BFD_SET_BIT(BFD_SET_ECHO_RX))
+		bp->min_echo_rx = l->echo_rx;
+	if (l->set & BFD_SET_BIT(BFD_SET_MIN_TTL))
+		bp->minimum_ttl = l->min_ttl;
+	if (l->set & BFD_SET_BIT(BFD_SET_AUTH)) {
+		strlcpy(bp->auth_config.key_chain_name, l->key_chain,
+			sizeof(bp->auth_config.key_chain_name));
+		bp->auth_config.meticulous = l->meticulous;
+	}
+}
+
+/* The layer of a profile: frr-bfd's as it is set, frr-bfdd's through its values. */
+static void bfd_profile_layer_of(const struct bfd_profile *bp, struct bfd_layer *l)
+{
+	if (bp->model)
+		*l = bp->layer;
+	else
+		bfd_profile_layer(bp, l);
+}
+
 static enum bfd_kind bfd_session_kind(const struct bfd_session *bs)
 {
 	bool mh = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_MH);
@@ -239,24 +280,30 @@ void bfd_session_apply(struct bfd_session *bs)
 	struct bfd_layer entry, own = {}, profile;
 	struct bfd_settings set;
 	struct bfd_owner owner;
+	bool legacy_auth;
 	uint32_t min_tx = bs->timers.desired_min_tx;
 	uint32_t min_rx = bs->timers.required_min_rx;
 
-	if (config)
+	if (config && bs->model_layer)
+		entry = *bs->model_layer;
+	else if (config)
 		bfd_profile_layer(&bs->peer_profile, &entry);
 	bfd_owner_resolve(config ? &entry : NULL, bs->config_profile, regs, darr_len(regs), &owner);
 	bfd_session_profile_set(bs, owner.profile);
 	if (owner.layer)
 		own = *owner.layer;
 	darr_free(regs);
+	legacy_auth = !bs->model_layer && !(bs->profile && bs->profile->model);
 	if (bs->profile)
-		bfd_profile_layer(bs->profile, &profile);
+		bfd_profile_layer_of(bs->profile, &profile);
 
 	/*
-	 * The key chain of the session counts where it exists, else the
-	 * profile's does, and meticulous of either layer holds.
+	 * frr-bfdd: the key chain of the session counts where it exists, else
+	 * the profile's does, and meticulous of either layer holds. frr-bfd
+	 * names only key chains that exist, its unit is the nearest layer's.
 	 */
-	if ((own.set & BFD_SET_BIT(BFD_SET_AUTH)) && !keychain_lookup(own.key_chain)) {
+	if (legacy_auth && (own.set & BFD_SET_BIT(BFD_SET_AUTH)) &&
+	    !keychain_lookup(own.key_chain)) {
 		own.set &= ~BFD_SET_BIT(BFD_SET_AUTH);
 		if (bs->profile && bs->profile->auth_config.key_chain_name[0] != '\0')
 			zlog_warn("BFD: session [%s] keychain %s does not exist; using keychain %s of profile %s",
@@ -267,7 +314,9 @@ void bfd_session_apply(struct bfd_session *bs)
 				  bs_to_string(bs), own.key_chain);
 	}
 	bfd_settings_resolve(bfd_session_kind(bs), &own, bs->profile ? &profile : NULL, &set);
-	set.meticulous = own.meticulous || (bs->profile && bs->profile->auth_config.meticulous);
+	if (legacy_auth)
+		set.meticulous = own.meticulous ||
+				 (bs->profile && bs->profile->auth_config.meticulous);
 
 	bs->detect_mult = set.detect_mult;
 	bs->timers.desired_min_tx = set.min_tx;
@@ -317,6 +366,7 @@ void bfd_session_apply(struct bfd_session *bs)
 
 void bfd_session_unconfigure(struct bfd_session *bs)
 {
+	bs->model_layer = NULL;
 	bfd_profile_set_default(&bs->peer_profile);
 	XFREE(MTYPE_BFDD_PROFILE, bs->config_profile);
 	bfd_session_apply(bs);
@@ -360,6 +410,140 @@ enum bfd_hold_action bfd_session_config_release(struct bfd_session *bs)
 		break;
 	}
 	return action;
+}
+
+static void get_ip_by_interface(const char *ifname, const char *vrfname, int family, char *ifip)
+{
+	char intfip[INET6_ADDRSTRLEN];
+	const struct interface *interface;
+	const struct connected *connected;
+	struct vrf *vrf;
+
+	vrf = vrf_lookup_by_name(vrfname ? vrfname : VRF_DEFAULT_NAME);
+	if (!vrf)
+		return;
+
+	interface = if_lookup_by_name_vrf(ifname, vrf);
+	if (interface == NULL)
+		return;
+
+	frr_each (if_connected_const, interface->connected, connected) {
+		if (!connected->address)
+			continue;
+
+		if (family != connected->address->family)
+			continue;
+
+		if (family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&connected->address->u.prefix6))
+			continue;
+
+		inet_ntop(family,
+			  family == AF_INET ? (void *)(&connected->address->u.prefix4)
+					    : (void *)(&connected->address->u.prefix6),
+			  intfip, INET6_ADDRSTRLEN);
+		strlcpy(ifip, intfip, INET6_ADDRSTRLEN - 1);
+		break;
+	}
+}
+
+void bfd_config_key(struct bfd_key *bk, bool mhop, const char *peer, const char *local,
+		    const char *ifname, const char *vrf)
+{
+	char ifip[INET6_ADDRSTRLEN] = { 0 };
+	struct sockaddr_any psa, lsa;
+
+	strtosa(peer, &psa);
+	memset(&lsa, 0, sizeof(lsa));
+	if (local)
+		strtosa(local, &lsa);
+	else if (!mhop && ifname && psa.sa_sin.sin_family != 0) {
+		get_ip_by_interface(ifname, vrf, psa.sa_sin.sin_family, ifip);
+		strtosa(ifip, &lsa);
+	}
+	gen_bfd_key(bk, &psa, &lsa, mhop, mhop ? NULL : ifname, vrf, NULL);
+}
+
+/* A new session for spec, held by the configuration, registered. NULL when it could not be enabled. */
+static struct bfd_session *bfd_session_config_make(const struct bfd_session_spec *spec)
+{
+	struct bfd_session *bs = bfd_session_new(spec->mode);
+
+	bs->key = spec->key;
+	if (spec->mode != BFD_MODE_TYPE_BFD) {
+		strlcpy(bs->bfd_name, spec->bfd_name, sizeof(bs->bfd_name));
+		bs->segnum = spec->segnum;
+		memcpy(bs->seg_list, spec->seg_list, sizeof(bs->seg_list));
+		bs->out_sip6 = spec->out_sip6;
+		if (spec->mode == BFD_MODE_TYPE_SBFD_INIT)
+			bs->discrs.remote_discr = spec->remote_discr;
+	}
+
+	bs->refcount = 1;
+	SET_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG);
+	if (bs->key.mhop)
+		SET_FLAG(bs->flags, BFD_SESS_FLAG_MH);
+	if (bs->key.family == AF_INET6)
+		SET_FLAG(bs->flags, BFD_SESS_FLAG_IPV6);
+
+	if (spec->mode == BFD_MODE_TYPE_SBFD_ECHO) {
+		memcpy(&bs->key.peer, &bs->key.local, sizeof(struct in6_addr));
+	} else if (spec->mode == BFD_MODE_TYPE_SBFD_INIT) {
+		bs->xmt_TO = bs->timers.desired_min_tx;
+		bs->detect_TO = bs->detect_mult * bs->xmt_TO;
+	}
+
+	return bs_registrate(bs);
+}
+
+struct bfd_session *bfd_session_config_take(const struct bfd_session_spec *spec)
+{
+	struct bfd_key key = spec->key;
+	struct bfd_session *bs = bfd_key_lookup(&key);
+	struct bfd_hold hold = bfd_session_hold(bs);
+
+	switch (bfd_hold_step(&hold, BFD_HOLD_CREATE_APPLY)) {
+	case BFD_HOLD_MAKE:
+		return bfd_session_config_make(spec);
+	case BFD_HOLD_TAKE:
+		/* the clients' session is configured now as well */
+		SET_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG);
+		bs->refcount++;
+		return bs;
+	case BFD_HOLD_CONFLICT:
+		/*
+		 * Another entry holds it, which validation refuses. A reference
+		 * of its own keeps the session alive as long as this entry
+		 * points to it.
+		 */
+		zlog_err("session-new: %s is configured by another entry already",
+			 bs_to_string(bs));
+		bs->refcount++;
+		return bs;
+	case BFD_HOLD_NOTHING:
+	case BFD_HOLD_ADD_CLIENT:
+	case BFD_HOLD_RELEASE:
+	case BFD_HOLD_DROP_CLIENT:
+	case BFD_HOLD_FREE:
+	case BFD_HOLD_UNEXPECTED:
+		break;
+	}
+	return NULL;
+}
+
+void bfd_session_config_give_back(struct bfd_session *bs)
+{
+	bs->model_layer = NULL;
+	/* clients still holding it keep it, unconfigured */
+	if (bfd_session_config_release(bs) != BFD_HOLD_FREE)
+		return;
+
+	if (bglobal.debug_peer_event)
+		zlog_info("session destroy: %s", bs_to_string(bs));
+
+	if (bs->bfd_mode == BFD_MODE_TYPE_SBFD_ECHO || bs->bfd_mode == BFD_MODE_TYPE_SBFD_INIT)
+		ptm_bfd_notify(bs, PTM_BFD_DOWN);
+
+	bfd_session_free(bs);
 }
 
 void gen_bfd_key(struct bfd_key *key, struct sockaddr_any *peer, struct sockaddr_any *local,
@@ -2581,32 +2765,30 @@ const struct bfd_session *bfd_session_next(const struct bfd_session *bs, bool mh
 	return bsi.bsi_bs;
 }
 
-static void _bfd_session_remove_manual(struct hash_bucket *hb,
-				       void *arg __attribute__((__unused__)))
+static void _bfd_session_remove_manual(struct hash_bucket *hb, void *arg)
 {
 	struct bfd_session *bs = hb->data;
+	const bool *model = arg;
 
+	if (!CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG) || !!bs->model_layer != *model)
+		return;
 	/* Free only what the configuration alone held. */
 	if (bfd_session_config_release(bs) == BFD_HOLD_FREE)
 		bfd_session_free(bs);
 }
 
-/*
- * bfd_sessions_remove_manual: remove all manually configured sessions.
- *
- * NOTE: this function doesn't remove automatically created sessions.
- */
-void bfd_sessions_remove_manual(void)
+void bfd_sessions_remove_manual(bool model)
 {
-	hash_iterate(bfd_key_hash, _bfd_session_remove_manual, NULL);
+	hash_iterate(bfd_key_hash, _bfd_session_remove_manual, &model);
 }
 
-void bfd_profiles_remove(void)
+void bfd_profiles_remove(bool model)
 {
-	struct bfd_profile *bp;
+	struct bfd_profile *bp, *next;
 
-	while ((bp = TAILQ_FIRST(&bplist)) != NULL)
-		bfd_profile_free(bp);
+	TAILQ_FOREACH_SAFE (bp, &bplist, entry, next)
+		if (bp->model == model)
+			bfd_profile_free(bp);
 }
 
 /*
@@ -2898,7 +3080,7 @@ unsigned long bfd_get_session_count(void)
 	return bfd_key_hash->count;
 }
 
-void sbfd_reflector_new(uint32_t first, uint32_t last, const struct in6_addr *sip)
+void sbfd_reflector_new(uint32_t first, uint32_t last, const struct in6_addr *sip, bool model)
 {
 	struct sbfd_reflector *sr;
 	struct vrf *vrf;
@@ -2908,6 +3090,7 @@ void sbfd_reflector_new(uint32_t first, uint32_t last, const struct in6_addr *si
 	if (sr) {
 		sr->last = last;
 		sr->local = *sip;
+		sr->model = model;
 		return;
 	}
 
@@ -2915,6 +3098,7 @@ void sbfd_reflector_new(uint32_t first, uint32_t last, const struct in6_addr *si
 	sr->first = first;
 	sr->last = last;
 	sr->local = *sip;
+	sr->model = model;
 	sbfd_reflectors_add(&sbfd_reflectors, sr);
 
 	vrf = vrf_lookup_by_id(VRF_DEFAULT);
@@ -2963,6 +3147,15 @@ void sbfd_reflector_flush(void)
 
 	while ((sr = sbfd_reflectors_first(&sbfd_reflectors)) != NULL)
 		sbfd_reflector_del(sr);
+}
+
+void sbfd_reflectors_remove(bool model)
+{
+	struct sbfd_reflector *sr, *next;
+
+	frr_each_safe (sbfd_reflectors, &sbfd_reflectors, sr)
+		if (sr->model == model)
+			sbfd_reflector_del(sr);
 }
 
 struct bfd_session_name_match_unique {

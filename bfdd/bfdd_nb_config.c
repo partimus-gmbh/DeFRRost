@@ -18,71 +18,20 @@
 /*
  * Helpers.
  */
-static void get_ip_by_interface(const char *ifname, const char *vrfname, int family, char *ifip)
+static void bfd_session_get_key(bool mhop, const struct lyd_node *dnode, struct bfd_key *bk)
 {
-	char intfip[INET6_ADDRSTRLEN];
-	const struct interface *interface;
-	const struct connected *connected;
-	struct vrf *vrf;
-
-	vrf = vrf_lookup_by_name(vrfname ? vrfname : VRF_DEFAULT_NAME);
-	if (!vrf)
-		return;
-
-	interface = if_lookup_by_name_vrf(ifname, vrf);
-	if (interface == NULL)
-		return;
-
-	frr_each (if_connected_const, interface->connected, connected) {
-		if (!connected->address)
-			continue;
-
-		if (family != connected->address->family)
-			continue;
-
-		if (family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&connected->address->u.prefix6))
-			continue;
-
-		inet_ntop(family,
-			  family == AF_INET ? (void *)(&connected->address->u.prefix4)
-					    : (void *)(&connected->address->u.prefix6),
-			  intfip, INET6_ADDRSTRLEN);
-		strlcpy(ifip, intfip, INET6_ADDRSTRLEN - 1);
-		break;
-	}
-}
-
-static void bfd_session_get_key(bool mhop, const struct lyd_node *dnode,
-				struct bfd_key *bk)
-{
-	const char *ifname = NULL, *vrfname = NULL;
-	char ifip[INET6_ADDRSTRLEN] = { 0 };
-	struct sockaddr_any psa, lsa;
-
-	/* Required destination parameter. */
-	strtosa(yang_dnode_get_string(dnode, "dest-addr"), &psa);
-
-	/* Get optional source address. */
-	memset(&lsa, 0, sizeof(lsa));
-	if (yang_dnode_exists(dnode, "source-addr"))
-		strtosa(yang_dnode_get_string(dnode, "source-addr"), &lsa);
-
-	vrfname = yang_dnode_get_string(dnode, "vrf");
+	const char *ifname = NULL;
 
 	if (!mhop) {
 		ifname = yang_dnode_get_string(dnode, "interface");
 		if (strcmp(ifname, "*") == 0)
 			ifname = NULL;
-
-		if (ifname != NULL && !yang_dnode_exists(dnode, "source-addr") &&
-		    psa.sa_sin.sin_family != 0) {
-			get_ip_by_interface(ifname, vrfname, psa.sa_sin.sin_family, ifip);
-			strtosa(ifip, &lsa);
-		}
 	}
-
-	/* Generate the corresponding key. */
-	gen_bfd_key(bk, &psa, &lsa, mhop, ifname, vrfname, NULL);
+	bfd_config_key(bk, mhop, yang_dnode_get_string(dnode, "dest-addr"),
+		       yang_dnode_exists(dnode, "source-addr")
+			       ? yang_dnode_get_string(dnode, "source-addr")
+			       : NULL,
+		       ifname, yang_dnode_get_string(dnode, "vrf"));
 }
 
 static void sbfd_session_get_key(bool mhop, const struct lyd_node *dnode, struct bfd_key *bk)
@@ -107,65 +56,44 @@ static void sbfd_session_get_key(bool mhop, const struct lyd_node *dnode, struct
 
 static int segment_list_iter_cb(const struct lyd_node *dnode, void *arg)
 {
-	struct bfd_session *bs = arg;
-	uint8_t segnum = bs->segnum;
+	struct bfd_session_spec *spec = arg;
 	const char *addr;
 	struct sockaddr_any sa;
 
 	addr = yang_dnode_get_string(dnode, NULL);
 
-	if (strtosa(addr, &sa) < 0 || sa.sa_sin6.sin6_family != AF_INET6)
+	if (spec->segnum >= SRV6_MAX_SEGS || strtosa(addr, &sa) < 0 ||
+	    sa.sa_sin6.sin6_family != AF_INET6)
 		return YANG_ITER_STOP;
 
-	memcpy(&bs->seg_list[segnum], &sa.sa_sin6.sin6_addr, sizeof(struct in6_addr));
-	bs->segnum = segnum + 1;
+	spec->seg_list[spec->segnum++] = sa.sa_sin6.sin6_addr;
 
 	return YANG_ITER_CONTINUE;
 }
 
-/*
- * A new session for the entry dnode, held by the configuration, registered.
- * NULL when it could not be enabled (bs_registrate() freed it).
- */
-static struct bfd_session *bfd_session_make(const struct lyd_node *dnode, bool mhop,
-					    uint32_t bfd_mode)
+/* What the entry dnode makes a session of. */
+static void bfd_session_spec_read(const struct lyd_node *dnode, bool mhop, uint32_t bfd_mode,
+				  struct bfd_session_spec *spec)
 {
 	struct sockaddr_any out_sip6;
-	struct bfd_session *bs;
 
-	bs = bfd_session_new(bfd_mode);
+	memset(spec, 0, sizeof(*spec));
+	spec->mode = bfd_mode;
 	if (bfd_mode == BFD_MODE_TYPE_BFD) {
-		bfd_session_get_key(mhop, dnode, &bs->key);
-	} else {
-		sbfd_session_get_key(mhop, dnode, &bs->key);
-		strlcpy(bs->bfd_name, yang_dnode_get_string(dnode, "bfd-name"), BFD_NAME_SIZE);
+		bfd_session_get_key(mhop, dnode, &spec->key);
+		return;
+	}
+	sbfd_session_get_key(mhop, dnode, &spec->key);
+	strlcpy(spec->bfd_name, yang_dnode_get_string(dnode, "bfd-name"), sizeof(spec->bfd_name));
 
-		if (yang_dnode_exists(dnode, "srv6-encap-data")) {
-			yang_dnode_iterate(segment_list_iter_cb, bs, dnode, "./srv6-encap-data");
-			strtosa(yang_dnode_get_string(dnode, "./srv6-source-ipv6"), &out_sip6);
-			memcpy(&bs->out_sip6, &out_sip6.sa_sin6.sin6_addr, sizeof(struct in6_addr));
-		}
-
-		if (bfd_mode == BFD_MODE_TYPE_SBFD_INIT)
-			bs->discrs.remote_discr = yang_dnode_get_uint32(dnode, "./remote-discr");
+	if (yang_dnode_exists(dnode, "srv6-encap-data")) {
+		yang_dnode_iterate(segment_list_iter_cb, spec, dnode, "./srv6-encap-data");
+		strtosa(yang_dnode_get_string(dnode, "./srv6-source-ipv6"), &out_sip6);
+		spec->out_sip6 = out_sip6.sa_sin6.sin6_addr;
 	}
 
-	/* Set configuration flags. */
-	bs->refcount = 1;
-	SET_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG);
-	if (mhop)
-		SET_FLAG(bs->flags, BFD_SESS_FLAG_MH);
-	if (bs->key.family == AF_INET6)
-		SET_FLAG(bs->flags, BFD_SESS_FLAG_IPV6);
-
-	if (bfd_mode == BFD_MODE_TYPE_SBFD_ECHO) {
-		memcpy(&bs->key.peer, &bs->key.local, sizeof(struct in6_addr));
-	} else if (bfd_mode == BFD_MODE_TYPE_SBFD_INIT) {
-		bs->xmt_TO = bs->timers.desired_min_tx;
-		bs->detect_TO = bs->detect_mult * bs->xmt_TO;
-	}
-
-	return bs_registrate(bs);
+	if (bfd_mode == BFD_MODE_TYPE_SBFD_INIT)
+		spec->remote_discr = yang_dnode_get_uint32(dnode, "./remote-discr");
 }
 
 /*
@@ -175,9 +103,8 @@ static struct bfd_session *bfd_session_make(const struct lyd_node *dnode, bool m
  */
 static int bfd_session_create(struct nb_cb_create_args *args, bool mhop, uint32_t bfd_mode)
 {
+	struct bfd_session_spec spec;
 	struct bfd_session *bs;
-	struct bfd_hold hold;
-	struct bfd_key bk;
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
@@ -197,44 +124,12 @@ static int bfd_session_create(struct nb_cb_create_args *args, bool mhop, uint32_
 		break;
 
 	case NB_EV_APPLY:
-		if (bfd_mode == BFD_MODE_TYPE_BFD)
-			bfd_session_get_key(mhop, args->dnode, &bk);
-		else
-			sbfd_session_get_key(mhop, args->dnode, &bk);
-		bs = bfd_key_lookup(&bk);
-		hold = bfd_session_hold(bs);
-
-		switch (bfd_hold_step(&hold, BFD_HOLD_CREATE_APPLY)) {
-		case BFD_HOLD_MAKE:
-			bs = bfd_session_make(args->dnode, mhop, bfd_mode);
-			if (bs == NULL) {
-				snprintfrr(args->errmsg, args->errmsg_len,
-					   "session-new: the session could not be enabled");
-				return NB_ERR_RESOURCE;
-			}
-			break;
-		case BFD_HOLD_TAKE:
-			/* the clients' session is configured now as well */
-			SET_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG);
-			bs->refcount++;
-			break;
-		case BFD_HOLD_CONFLICT:
-			/*
-			 * Another entry holds it, which validation refuses. A
-			 * reference of its own keeps the session alive as long as
-			 * this entry points to it.
-			 */
-			zlog_err("session-new: %s is configured by another entry already",
-				 bs_to_string(bs));
-			bs->refcount++;
-			break;
-		case BFD_HOLD_NOTHING:
-		case BFD_HOLD_ADD_CLIENT:
-		case BFD_HOLD_RELEASE:
-		case BFD_HOLD_DROP_CLIENT:
-		case BFD_HOLD_FREE:
-		case BFD_HOLD_UNEXPECTED:
-			return NB_ERR_INCONSISTENCY;
+		bfd_session_spec_read(args->dnode, mhop, bfd_mode, &spec);
+		bs = bfd_session_config_take(&spec);
+		if (bs == NULL) {
+			snprintfrr(args->errmsg, args->errmsg_len,
+				   "session-new: the session could not be enabled");
+			return NB_ERR_RESOURCE;
 		}
 
 		nb_running_set_entry(args->dnode, bs);
@@ -269,17 +164,7 @@ static int bfd_session_destroy(enum nb_event event, const struct lyd_node *dnode
 
 	case NB_EV_APPLY:
 		bs = nb_running_unset_entry(dnode);
-		/* clients still holding it keep it, unconfigured */
-		if (bfd_session_config_release(bs) != BFD_HOLD_FREE)
-			break;
-
-		if (bglobal.debug_peer_event)
-			zlog_info("session destroy: %s", bs_to_string(bs));
-
-		if (bfd_mode == BFD_MODE_TYPE_SBFD_ECHO || bfd_mode == BFD_MODE_TYPE_SBFD_INIT)
-			ptm_bfd_notify(bs, PTM_BFD_DOWN);
-
-		bfd_session_free(bs);
+		bfd_session_config_give_back(bs);
 		break;
 
 	case NB_EV_ABORT:
@@ -325,9 +210,9 @@ int bfdd_bfd_destroy(struct nb_cb_destroy_args *args)
 		 */
 		nb_running_unset_entry(args->dnode);
 
-		bfd_sessions_remove_manual();
-		bfd_profiles_remove();
-		sbfd_reflector_flush();
+		bfd_sessions_remove_manual(false);
+		bfd_profiles_remove(false);
+		sbfd_reflectors_remove(false);
 		break;
 
 	case NB_EV_ABORT:
@@ -349,7 +234,7 @@ static void sbfd_reflector_apply(const struct lyd_node *entry)
 
 	yang_dnode_get_ipv6(&source, entry, "source-address");
 	sbfd_reflector_new(yang_dnode_get_uint32(entry, "first-discriminator"),
-			   yang_dnode_get_uint32(entry, "last-discriminator"), &source);
+			   yang_dnode_get_uint32(entry, "last-discriminator"), &source, false);
 }
 
 int bfdd_bfd_sbfd_reflector_create(struct nb_cb_create_args *args)
