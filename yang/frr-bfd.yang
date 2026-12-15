@@ -434,20 +434,105 @@ module frr-bfd {
       description
         "Multiplier the peer reports.";
     }
+    leaf passive {
+      type boolean;
+      description
+        "This system waits for a packet of the peer before it sends
+         (passive mode).";
+    }
+    leaf demand-mode {
+      type boolean;
+      description
+        "This system asks for Demand mode (RFC 5880 section 6.6).";
+    }
+    leaf remote-demand-mode {
+      type boolean;
+      description
+        "The peer asks for Demand mode.";
+    }
+    leaf log-session-changes {
+      type boolean;
+      description
+        "Changes of the local state are logged.";
+    }
+    leaf minimum-ttl {
+      type uint8;
+      description
+        "Lowest TTL or hop limit of a packet the session accepts. Multi
+         hop sessions only.";
+    }
+    leaf desired-transmit-interval {
+      type state-interval;
+      description
+        "Desired Min TX Interval this system sends.";
+    }
+    leaf required-receive-interval {
+      type state-interval;
+      description
+        "Required Min RX Interval this system sends.";
+    }
+    leaf required-echo-receive-interval {
+      type state-interval;
+      description
+        "Required Min Echo RX Interval this system sends. 0: it does not
+         receive echo packets.";
+    }
+    leaf desired-echo-transmit-interval {
+      type state-interval;
+      description
+        "Interval at which this system wants to send echo packets.
+         Absent where echo is not enabled.";
+    }
+    leaf remote-desired-transmit-interval {
+      type state-interval;
+      description
+        "Desired Min TX Interval the peer sends.";
+    }
+    leaf remote-required-receive-interval {
+      type state-interval;
+      description
+        "Required Min RX Interval the peer sends.";
+    }
+    leaf remote-required-echo-receive-interval {
+      type state-interval;
+      description
+        "Required Min Echo RX Interval the peer sends.";
+    }
     leaf transmit-interval {
       type state-interval;
       description
-        "Negotiated transmit interval.";
+        "Interval at which control packets are sent, before jitter
+         (RFC 5880 section 6.8.7).";
+    }
+    leaf jittered-transmit-interval {
+      type state-interval;
+      description
+        "The last interval at which a control packet was sent, with
+         jitter. Absent before the first.";
     }
     leaf receive-interval {
       type state-interval;
       description
-        "Negotiated receive interval.";
+        "Negotiated receive interval: the slower of this system's
+         Required Min RX Interval in force and the peer's Desired Min TX
+         Interval (RFC 5880 section 6.8.4).";
+    }
+    leaf detection-time {
+      type state-interval;
+      description
+        "Time without a control packet of the peer after which the
+         session goes Down. Absent while not timed.";
     }
     leaf echo-transmit-interval {
       type state-interval;
       description
-        "Echo transmit interval in use, absent without echo.";
+        "Interval at which echo packets are sent, absent without echo.";
+    }
+    leaf echo-detection-time {
+      type state-interval;
+      description
+        "Time without an echo packet back after which the session goes
+         Down, absent without echo.";
     }
     leaf detection-mode {
       type enumeration {
@@ -469,21 +554,92 @@ module frr-bfd {
         }
       }
       description
-        "Detection mode in use.";
+        "Detection mode in use: Demand while this system asked for it,
+         both systems are Up and no Poll Sequence runs.";
+    }
+    container round-trip-time {
+      description
+        "Round trip time of the last echo packets that came back. Absent
+         without such packets.";
+      leaf minimum {
+        type state-interval;
+        description
+          "Shortest.";
+      }
+      leaf average {
+        type state-interval;
+        description
+          "Average.";
+      }
+      leaf maximum {
+        type state-interval;
+        description
+          "Longest.";
+      }
     }
     leaf last-up-time {
       type yang:date-and-time;
       description
-        "Last change into Up.";
+        "While Up: when the session came Up.";
     }
     leaf last-down-time {
       type yang:date-and-time;
       description
-        "Last change out of Up.";
+        "While Down: when the session went Down, or was made if it was
+         never Up.";
+    }
+    container authentication {
+      description
+        "Authentication the session runs with. Absent without a key
+         chain.";
+      leaf key-chain {
+        type string;
+        description
+          "The key chain, also one that does not exist.";
+      }
+      leaf meticulous {
+        type boolean;
+        description
+          "Meticulous keyed authentication.";
+      }
+      leaf active {
+        type boolean;
+        description
+          "A key of the key chain is usable now: the session sends and
+           checks its packets with it.";
+      }
+      leaf type {
+        type enumeration {
+          enum simple-password {
+            description
+              "Simple password.";
+          }
+          enum keyed-md5 {
+            description
+              "Keyed MD5.";
+          }
+          enum meticulous-keyed-md5 {
+            description
+              "Meticulous keyed MD5.";
+          }
+          enum keyed-sha1 {
+            description
+              "Keyed SHA1.";
+          }
+          enum meticulous-keyed-sha1 {
+            description
+              "Meticulous keyed SHA1.";
+          }
+        }
+        description
+          "Authentication type of the key in use (RFC 5880 section 4.1).
+           Absent while not active.";
+      }
     }
     container counters {
       description
-        "Counters since the session was made.";
+        "Counters since the session was made or its counters were
+         cleared.";
       leaf up-count {
         type yang:counter64;
         description
@@ -534,6 +690,18 @@ module frr-bfd {
         type yang:counter64;
         description
           "Packets dropped by authentication, every reason.";
+      }
+      leaf authentication-type-mismatches {
+        type yang:counter64;
+        description
+          "Packets dropped by authentication because their
+           authentication type is not the session's.";
+      }
+      leaf simple-password-mismatches {
+        type yang:counter64;
+        description
+          "Packets dropped by authentication because their simple
+           password is not the session's.";
       }
     }
   }
@@ -643,6 +811,12 @@ module frr-bfd {
         type string;
         description
           "Name of an S-BFD session.";
+      }
+      leaf multi-hop {
+        type boolean;
+        description
+          "The session crosses routers: a multi hop session or a multi
+           hop S-BFD session.";
       }
       leaf configured {
         type boolean;
