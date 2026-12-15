@@ -27,6 +27,8 @@ and runs vrrpd with one VRRP group on the link.
 - A change of a key chain made in mgmtd alone reaches isisd.
 - A notification of isisd reaches a frontend of mgmtd.
 - isisd's dynamic hostname follows the hostname mgmtd holds.
+- A load of configuration on isisd's vty holds back the regeneration of an
+  existing LSP until its end.
 - A query below isisd's augment of the interface state is answered by
   isisd alone and without an error.
 - A query below vrrpd's augment of the interface is answered by vrrpd
@@ -48,6 +50,7 @@ and runs vrrpd with one VRRP group on the link.
 import json
 import os
 import re
+import subprocess
 import threading
 import time
 
@@ -465,6 +468,64 @@ def test_dynamic_hostname_follows_mgmtd(tgen):
     finally:
         r1.vtysh_cmd("configure terminal\nhostname r1")
     assert advertised("r1") is None
+
+
+LOAD_SESSION = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from vty_recorder import Session
+session = Session.connect("isisd")
+for line in ("enable", "configure terminal", "XFRR_start_configuration"):
+    session.run(line)
+print("BEGUN", flush=True)
+sys.stdin.read()
+session.run("XFRR_end_configuration")
+session.close()
+"""
+
+
+def test_lsp_regeneration_waits_for_the_end_of_a_load(tgen):
+    """A load of configuration on isisd's vty holds back the regeneration of
+    r1's existing LSP that a change asks for: r1's LSP stays while the load
+    runs and carries the change once it ended."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    before, seen = steady_own_lsp(r1)
+    assert before, "r1's LSP does not settle: %s" % seen
+    assert before[1].endswith("/1"), before
+    load = r1.net.popen(
+        ["python3", "-c", LOAD_SESSION, os.path.join(CWD, "../lib")],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert load.stdout.readline().strip() == "BEGUN", load.stderr.read()
+        config(r1, "configure terminal\nrouter isis 1\n no set-overload-bit\n")
+        for _ in range(8):
+            assert own_lsp(r1) == before, "r1's LSP %s, before %s: made in the load" % (
+                own_lsp(r1),
+                before,
+            )
+            time.sleep(0.5)
+    finally:
+        load.stdin.close()
+        load.wait(timeout=30)
+    try:
+
+        @retry(retry_timeout=30, retry_sleep=1)
+        def regenerated():
+            have = own_lsp(r1)
+            if not have or have[0] <= before[0] or not have[1].endswith("/0"):
+                return "r1's LSP %s after the load, before %s" % (have, before)
+            return None
+
+        assert regenerated() is None
+    finally:
+        config(r1, "configure terminal\nrouter isis 1\n set-overload-bit\n")
+    assert wait_adjacency(r1, "r2") is None
 
 
 def test_oper_query_below_the_isis_augment_is_isisd_alone(tgen):
