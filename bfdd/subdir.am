@@ -12,6 +12,8 @@ endif
 bfdd_libbfd_a_SOURCES = \
 	bfdd/bfd.c \
 	bfdd/bfd_hold.c \
+	bfdd/bfd_model.c \
+	bfdd/bfd_model_rules.c \
 	bfdd/bfd_owner.c \
 	bfdd/bfd_settings.c \
 	bfdd/bfdd_nb.c \
@@ -24,6 +26,7 @@ bfdd_libbfd_a_SOURCES = \
 	bfdd/event.c \
 	bfdd/ptm_adapter.c \
 	bfdd/bfd_trace.c \
+	bfdd/sbfd_reflector_range.c \
 	# end
 
 # Install headers so it can be used by external data plane
@@ -50,7 +53,9 @@ noinst_HEADERS += \
 	# end
 
 nodist_bfdd_bfdd_SOURCES = \
+	yang/frr-bfd.yang.c \
 	yang/frr-bfdd.yang.c \
+	yang/frr-services.yang.c \
 	# end
 
 bfdd_bfdd_SOURCES = bfdd/bfdd.c

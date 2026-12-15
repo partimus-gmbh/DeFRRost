@@ -17,6 +17,7 @@
 #include "vrf.h"
 
 #include "bfd.h"
+#include "bfd_model.h"
 #include "bfd_trace.h"
 #include "bfdd_nb.h"
 #include "bfddp_packet.h"
@@ -82,6 +83,8 @@ static FRR_NORETURN void sigterm_handler(void)
 
 	keychain_terminate();
 
+	bfd_model_terminate();
+
 	/* Shutdown and free all protocol related memory. */
 	bfd_shutdown();
 
@@ -125,13 +128,22 @@ static struct frr_signal_t bfd_signals[] = {
 static const struct frr_yang_module_info *const bfdd_yang_modules[] = {
 	&frr_filter_info,
 	&frr_interface_info,
+	&frr_bfd_info,
 	&frr_bfdd_info,
+	&frr_services_bfdd_info,
 	&frr_vrf_info,
 	&ietf_key_chain_info,
 	&ietf_key_chain_deviation_info,
 };
 
+/*
+ * Of an l3vpn entry bfdd takes the vrf leaf and frr-bfd's sessions: mgmtd
+ * sends the entry itself with them, not its other nodes.
+ */
 static const char *const bfdd_config_xpaths[] = {
+	BFD_MODEL_TOP,
+	BFD_MODEL_L3VPN "/vrf",
+	BFD_MODEL_SESSIONS,
 	"/frr-bfdd:bfdd",
 	"/ietf-key-chain:key-chains",
 };

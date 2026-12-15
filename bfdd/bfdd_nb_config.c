@@ -12,6 +12,7 @@
 #include "lib/northbound.h"
 
 #include "bfd.h"
+#include "bfd_model.h"
 #include "bfdd_nb.h"
 #include <ifaddrs.h>
 
@@ -124,6 +125,8 @@ static int bfd_session_create(struct nb_cb_create_args *args, bool mhop, uint32_
 		break;
 
 	case NB_EV_APPLY:
+		/* one model at a time: what frr-bfd holds goes first */
+		bfd_model_yield();
 		bfd_session_spec_read(args->dnode, mhop, bfd_mode, &spec);
 		bs = bfd_session_config_take(&spec);
 		if (bs == NULL) {
@@ -233,6 +236,8 @@ static void sbfd_reflector_apply(const struct lyd_node *entry)
 	struct in6_addr source;
 
 	yang_dnode_get_ipv6(&source, entry, "source-address");
+	/* one model at a time: what frr-bfd holds goes first */
+	bfd_model_yield();
 	sbfd_reflector_new(yang_dnode_get_uint32(entry, "first-discriminator"),
 			   yang_dnode_get_uint32(entry, "last-discriminator"), &source, false);
 }
@@ -279,6 +284,8 @@ int bfdd_bfd_profile_create(struct nb_cb_create_args *args)
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
+	/* one model at a time: what frr-bfd holds goes first */
+	bfd_model_yield();
 	name = yang_dnode_get_string(args->dnode, "name");
 	bp = bfd_profile_new(name);
 	nb_running_set_entry(args->dnode, bp);

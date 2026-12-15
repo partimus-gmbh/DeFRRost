@@ -25,6 +25,15 @@ struct sbfd_reflector_range;
 /* frr-bfd in mgmtd: the module without callbacks, with the rules below. */
 extern const struct frr_yang_module_info frr_bfd_cli_info;
 
+/* frr-bfd in bfdd (bfd_model.c), and the l3vpn entries of frr-services that hold its sessions. */
+extern const struct frr_yang_module_info frr_bfd_info;
+extern const struct frr_yang_module_info frr_services_bfdd_info;
+
+/* frr-bfdd's configuration takes over: what frr-bfd holds in bfdd goes. */
+extern void bfd_model_yield(void);
+/* bfdd ends: frr-bfd's records go, the sessions go with bfd_shutdown(). */
+extern void bfd_model_terminate(void);
+
 /*
  * The rules of frr-bfd that read the configuration alone
  * (bfd_model_rules.c), and the nodes of other modules whose changes run

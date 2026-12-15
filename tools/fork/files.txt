@@ -14,6 +14,7 @@
 # source checks hold them to the rules all the same.
 bfdd/bfd_hold.c
 bfdd/bfd_hold.h
+bfdd/bfd_model.c
 bfdd/bfd_model.h
 bfdd/bfd_model_rules.c
 bfdd/bfd_owner.c
