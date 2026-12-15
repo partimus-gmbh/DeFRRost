@@ -18,9 +18,10 @@ extern void vrrp_zclient_send_interface_protodown(struct interface *ifp,
 						  bool down);
 
 /*
- * Whether vrrpd may use ifp's device and name it to zebra: zebra reported
- * the device and did not delete it. An interface object that only the
- * configuration keeps has no device.
+ * Whether vrrpd may use ifp's device and name it to zebra: the zebra of
+ * the current session reported the device and did not delete it. An
+ * interface object that only the configuration keeps has no device, one
+ * an earlier zebra reported may name a device that is gone.
  */
 extern bool vrrp_if_known(const struct interface *ifp);
 

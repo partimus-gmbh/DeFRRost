@@ -282,6 +282,8 @@ static struct list *vrrp_lookup_by_if_any(struct interface *ifp)
 
 /* Configuration controllers ----------------------------------------------- */
 
+#define VRRP_NOT_REPORTED "An interface zebra has not reported since it connected"
+
 void vrrp_check_start(struct vrrp_vrouter *vr)
 {
 	struct vrrp_router *r;
@@ -319,6 +321,9 @@ void vrrp_check_start(struct vrrp_vrouter *vr)
 	start = start && CHECK_FLAG(r->mvl_ifp->flags, IFF_UP);
 	start = (!start && !whynot) ? "Macvlan device admin down" : whynot;
 #endif
+	/* The devices must be ones the current zebra reported */
+	start = start && vrrp_if_known(vr->ifp) && vrrp_if_known(r->mvl_ifp);
+	whynot = (!start && !whynot) ? VRRP_NOT_REPORTED : whynot;
 	/* Must have at least one VIP configured */
 	start = start && r->addrs->count > 0;
 	whynot = (!start && !whynot) ? "No Virtual IP address configured"
@@ -373,6 +378,10 @@ void vrrp_check_start(struct vrrp_vrouter *vr)
 	/* The IPv4 addresses it elects for need their macvlan */
 	start = start && (!vr->v4_on_v6 || r->mvl_ifp4 != NULL);
 	whynot = (!start && !whynot) ? "No VRRP interface for the IPv4 addresses" : whynot;
+	/* The devices must be ones the current zebra reported */
+	start = start && vrrp_if_known(vr->ifp) && vrrp_if_known(r->mvl_ifp) &&
+		(!vr->v4_on_v6 || vrrp_if_known(r->mvl_ifp4));
+	whynot = (!start && !whynot) ? VRRP_NOT_REPORTED : whynot;
 	/* Must have at least one VIP configured, of either family */
 	start = start && (r->addrs->count > 0 || (vr->v4_on_v6 && vr->v4->addrs->count > 0));
 	whynot =
@@ -2128,13 +2137,52 @@ void vrrp_if_down(struct interface *ifp)
 	list_delete(&vrs);
 }
 
+/*
+ * What the running classic router r asks zebra for its macvlan in its
+ * state, once more: a request while zebra was away, or before it reported
+ * the device, did not go out.
+ */
+static void vrrp_zebra_state_again(struct vrrp_router *r)
+{
+	if (r->vr->services || !r->is_active)
+		return;
+	switch (r->fsm.state) {
+	case VRRP_STATE_MASTER:
+		if (r->family == AF_INET6)
+			vrrp_zebra_radv_set(r, true);
+		vrrp_zclient_send_interface_protodown(r->mvl_ifp, false);
+		break;
+	case VRRP_STATE_BACKUP:
+		if (r->family == AF_INET6)
+			vrrp_zebra_radv_set(r, false);
+		vrrp_zclient_send_interface_protodown(r->mvl_ifp, true);
+		break;
+	case VRRP_STATE_INITIALIZE:
+		break;
+	}
+}
+
 void vrrp_if_add(struct interface *ifp)
 {
+	struct listnode *ln;
+	struct vrrp_vrouter *vr;
+	struct list *vrs;
+
 	vrrp_bind_pending(ifp);
 
 	/* thanks, zebra */
 	if (CHECK_FLAG(ifp->flags, IFF_UP))
 		vrrp_if_up(ifp);
+
+	/* zebra reported the device anew: the routers on it say their state */
+	vrs = hash_to_list(vrrp_vrouters_hash);
+	for (ALL_LIST_ELEMENTS_RO(vrs, ln, vr)) {
+		if (vr->v4->mvl_ifp == ifp)
+			vrrp_zebra_state_again(vr->v4);
+		if (vr->v6->mvl_ifp == ifp)
+			vrrp_zebra_state_again(vr->v6);
+	}
+	list_delete(&vrs);
 
 	vrrp_services_if_change();
 }
