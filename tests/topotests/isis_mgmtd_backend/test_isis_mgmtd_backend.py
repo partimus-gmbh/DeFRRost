@@ -13,6 +13,8 @@ r1 and r2 share one link and form a level-2 adjacency over it, authenticated
 with the key chain hello. Each has a flex-algo whose definition names the
 affinity map blue. r1 sets the overload bit.
 
+- With nothing changing isisd's LSP stays: a flex-algo isisd does not take
+  part in is not a reason to generate it again and again.
 - isisd's own vty takes no line of that configuration, `mpls-te inter-as`
   is gone.
 - isisd restarted alone, with no load of frr.conf, gets its configuration
@@ -233,6 +235,20 @@ def test_started(tgen):
         assert wait_backend(router, "isisd") is None
     r1 = tgen.gears["r1"]
     assert wait_adjacency(r1, "r2") is None
+
+
+def test_own_lsp_stays_while_nothing_changes(tgen):
+    """With nothing changing r1 generates its LSP no more: its sequence
+    number stays over several generation intervals. r1's flex-algo asks for
+    the SR-MPLS data plane while segment routing is off, so r1 does not take
+    part in it, and that is settled by one generation, not by one per
+    interval."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    assert wait_adjacency(r1, "r2") is None
+    steady, seen = steady_own_lsp(r1)
+    assert steady, "r1 generates its LSP with nothing changing: %s" % seen
 
 
 def test_isisd_vty_refuses_isis_lines(tgen):
