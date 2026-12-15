@@ -99,15 +99,14 @@ Modules
 ----------
 The `frr.set` allows to turn FPM module ond the RPKI module on or off.
 
-    frr.set fpm {disable|protobuf|netlink}
+    frr.set fpm {disable|enable}
     
-    Disables FPM or enables FPM with selected mode (default: disabled)
+    Disables FPM or enables it (default: disabled)
 
-By default, the FPM module is disabled, but installed with netlink and
-protobuf support. To enable the FPM module, use the `frr.set fpm protobuf`
-or `frr.set fpm netlink` command. The command will only enable the mode
+By default, the FPM module (dplane_fpm_nl) is disabled. To enable it, use
+the `frr.set fpm enable` command. The command will only enable the module
 for the next restart of zebra. Please reboot or restart zebra after
-changing the mode to become effective.
+changing it to become effective.
 
     frr.set rpki {enable|disable}
    

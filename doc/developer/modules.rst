@@ -33,9 +33,9 @@ tries to find "zebra\_snmp" first when used in zebra. This is just to
 make it nicer for the user, with the snmp module having the same name
 everywhere.
 
-Modules can be packaged separately from FRR. The SNMP and FPM modules
-are good candidates for this because they have dependencies (net-snmp /
-protobuf) that are not FRR dependencies. However, any distro packages
+Modules can be packaged separately from FRR. The SNMP module is a good
+candidate for this because it has a dependency (net-snmp) that is not an
+FRR dependency. However, any distro packages
 should have an "exact-match" dependency onto the FRR package. Using a
 module from a different FRR version will probably blow up nicely.
 
@@ -116,8 +116,7 @@ Command line parameters
 Command line parameters can be passed directly to a module by appending a
 colon to the module name when loading it, e.g. ``-M mymodule:myparameter``.
 The text after the colon will be accessible in the module's code through
-``THIS_MODULE->load_args``. For example, see how the format parameter is
-configured in the ``zfpm_init()`` function inside ``zebra_fpm.c``.
+``THIS_MODULE->load_args``.
 
 Hooks
 -----
