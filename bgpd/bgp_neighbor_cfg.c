@@ -1338,6 +1338,7 @@ enum bgp_cfg_result bgp_neighbor_bfd_apply(struct peer *peer, const struct bgp_n
 	peer->bfd_config->detection_multiplier = wanted->detect_multiplier;
 	peer->bfd_config->min_rx = wanted->min_rx;
 	peer->bfd_config->min_tx = wanted->min_tx;
+	peer->bfd_config->set = wanted->set;
 	peer->bfd_config->cbit = wanted->cbit;
 	peer->bfd_config->hold_time = wanted->hold_time;
 	strlcpy(peer->bfd_config->profile, wanted->profile, sizeof(peer->bfd_config->profile));

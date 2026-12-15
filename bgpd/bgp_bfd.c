@@ -309,10 +309,9 @@ void bgp_peer_config_apply(struct peer *p, struct peer_group *pg)
 
 	/* No group, just use current configuration. */
 	if (pg == NULL || pg->conf->bfd_config == NULL) {
-		bfd_sess_set_timers(p->bfd_config->session,
-				    p->bfd_config->detection_multiplier,
-				    p->bfd_config->min_rx,
-				    p->bfd_config->min_tx);
+		bfd_sess_set_timers_set(p->bfd_config->session,
+					p->bfd_config->detection_multiplier, p->bfd_config->min_rx,
+					p->bfd_config->min_tx, p->bfd_config->set);
 		bfd_sess_set_cbit(p->bfd_config->session, p->bfd_config->cbit);
 		bfd_sess_set_profile(p->bfd_config->session,
 				     p->bfd_config->profile);
@@ -553,6 +552,7 @@ static void bgp_peer_bfd_reset(struct peer *p)
 	p->bfd_config->detection_multiplier = BFD_DEF_DETECT_MULT;
 	p->bfd_config->min_rx = BFD_DEF_MIN_RX;
 	p->bfd_config->min_tx = BFD_DEF_MIN_TX;
+	p->bfd_config->set = 0;
 	p->bfd_config->hold_time = BFD_DEF_STRICT_HOLD_TIME;
 	p->bfd_config->cbit = false;
 	p->bfd_config->profile[0] = 0;
