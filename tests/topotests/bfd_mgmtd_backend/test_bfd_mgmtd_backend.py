@@ -26,9 +26,17 @@ session that never comes up.
   mgmtd and in bfdd, read back from the running configuration, kept over a
   restart of either, and dropped when mgmtd starts with a configuration
   without them.
+- The operational state of the sessions reads through mgmtd.
+- A peer or an sbfd session that bfdd would refuse from the configuration
+  alone is refused by mgmtd, also while bfdd is down: running never holds
+  what bfdd refuses.
+- A reflector command asks for the candidate before it reads it, also
+  when it changes nothing, and refuses to compute from an entry another
+  session left incomplete in the candidate.
 - SIGHUP changes nothing in bfdd.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -36,7 +44,7 @@ import shlex
 import signal
 
 import pytest
-from lib import vty_recorder
+from lib import topotest, vty_recorder
 from lib.mgmt_edit import (
     config,
     config_loads_ok,
@@ -47,7 +55,7 @@ from lib.mgmt_edit import (
     vtysh_ok,
 )
 from lib.topogen import Topogen
-from lib.vty_recorder import CMD_SUCCESS
+from lib.vty_recorder import CMD_SUCCESS, CMD_WARNING_CONFIG_FAILED
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.mgmtd]
@@ -227,6 +235,96 @@ def fresh_reflectors(router, *lines):
     reflector_config(router, "no sbfd reflector all", *lines)
 
 
+@contextlib.contextmanager
+def bfdd_down(router):
+    """bfdd is stopped meanwhile, then started alone: it takes what mgmtd
+    holds as its first configuration. A failure inside leaves bfdd down, so
+    that the failure is the test's."""
+    router.net.killRouterDaemons(["bfdd"])
+    yield
+    error = router.net.startRouterDaemons(["bfdd"], replay_config=False)
+    assert error == "", error
+    assert wait_initial_config(router) is None
+
+
+def refused_without_bfdd(router, sessions, message):
+    """mgmtd refuses sessions (the data of /frr-bfdd:bfdd/bfd/sessions),
+    merged at the root, with message while bfdd is down: running never
+    holds what bfdd would refuse. bfdd then gets its configuration and its
+    session to PEER comes up again."""
+    with bfdd_down(router):
+        native_edit_refused(
+            router,
+            "merge",
+            "/",
+            {"frr-bfdd:bfdd": {"bfd": {"sessions": sessions}}},
+            message,
+            [BFDD],
+        )
+    assert wait_session(router) is None
+
+
+# One process: a vty session of mgmtd enters the bfd node, a native session
+# stages an edit of the candidate (no lock, no commit), the vty session runs
+# a command, and the native session merges what running holds back into the
+# candidate. Prints the command's reply [output, code] as JSON, null when
+# mgmtd answered nothing.
+BESIDE_STAGED = r"""
+import json, socket, sys
+
+sys.path.insert(0, sys.argv[1])
+from lib import fe_client as fe
+from lib import vty_recorder as vr
+
+op, xpath, command, restore = sys.argv[2:6]
+vty = vr.Session.connect("mgmtd")
+for line in ("enable", "configure terminal", "bfd"):
+    assert vty.run(line).code == vr.CMD_SUCCESS, line
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.connect("/var/run/frr/mgmtd_fe.sock")
+sess = fe.Session(sock)
+sess.edit(op, xpath, None, candidate=True)
+try:
+    reply = vty.run(command)
+    out = [vr.text(reply.output), reply.code]
+except Exception:
+    out = None
+try:
+    with open(restore, encoding="utf-8") as f:
+        sess.edit("merge", "/", f.read(), candidate=True)
+    sess.close()
+    vty.close()
+except Exception:
+    pass
+print(json.dumps(out))
+"""
+
+
+def command_beside_staged(router, op, xpath, command):
+    """command in mgmtd's bfd node while a native session has op at xpath
+    staged in the candidate: its reply [output, code], None when mgmtd
+    answered nothing. The candidate holds what running holds afterwards."""
+    restore = os.path.join(router.gearlogdir, "bfdd-running.json")
+    with open(restore, "w", encoding="utf-8") as out:
+        json.dump(datastore(router, "running", BFDD), out)
+    script = topotest.get_file(BESIDE_STAGED)
+    out = router.cmd_raises(
+        " ".join(
+            shlex.quote(arg)
+            for arg in (
+                "python3",
+                script,
+                os.path.dirname(CWD),
+                op,
+                xpath,
+                command,
+                restore,
+            )
+        )
+    )
+    return json.loads(out.strip().splitlines()[-1])
+
+
 def test_started(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -253,6 +351,113 @@ def test_bfdd_vty_refuses_bfd_lines(tgen):
         assert codes[2] != CMD_SUCCESS, "bfdd's vty took %r: %s" % (line, replies)
     assert "kc9" not in r1.vtysh_cmd("show running-config")
     assert wait_session(r1) is None
+
+
+def test_sessions_read_through_mgmtd(tgen):
+    """The operational state of bfdd's sessions, read through mgmtd, lists
+    the single-hop and the multi-hop session with their keys."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    out = json.loads(
+        r1.vtysh_cmd("show mgmt get-data %s/bfd/sessions json" % BFDD) or "{}"
+    )
+    sessions = out.get("frr-bfdd:bfdd", {}).get("bfd", {}).get("sessions", {})
+    single = {
+        (s.get("dest-addr"), s.get("interface"), s.get("vrf"))
+        for s in sessions.get("single-hop", [])
+    }
+    multi = {
+        (s.get("source-addr"), s.get("dest-addr"), s.get("vrf"))
+        for s in sessions.get("multi-hop", [])
+    }
+    want_single = (PEER, "r1-eth0", "default")
+    want_multi = ("10.0.1.1", MHOP_PEER, "default")
+    assert (
+        want_single in single and want_multi in multi
+    ), "sessions read through mgmtd: single-hop %s, multi-hop %s, want %s and %s" % (
+        single,
+        multi,
+        want_single,
+        want_multi,
+    )
+    assert MHOP_PEER in peers(r1)
+
+
+def test_link_local_peer_without_interface_refused_by_mgmtd(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    refused_without_bfdd(
+        tgen.gears["r1"],
+        {"single-hop": [{"dest-addr": "fe80::1", "interface": "*", "vrf": "default"}]},
+        "When using link-local you must specify an interface",
+    )
+
+
+def test_link_local_multihop_peer_refused_by_mgmtd(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    refused_without_bfdd(
+        tgen.gears["r1"],
+        {
+            "multi-hop": [
+                {"source-addr": "fe80::2", "dest-addr": "fe80::1", "vrf": "default"}
+            ]
+        },
+        "Cannot use link-local address for multihop sessions",
+    )
+
+
+def test_wildcard_peer_beside_a_specific_one_refused_by_mgmtd(tgen):
+    "r1 has the peer PEER on r1-eth0: the same peer on any interface is refused."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    refused_without_bfdd(
+        tgen.gears["r1"],
+        {"single-hop": [{"dest-addr": PEER, "interface": "*", "vrf": "default"}]},
+        "It is not allowed to configure the same peer with and without ifname",
+    )
+
+
+def test_sbfd_echo_without_destination_refused_by_mgmtd(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    refused_without_bfdd(
+        tgen.gears["r1"],
+        {
+            "sbfd-echo": [
+                {
+                    "source-addr": SRC,
+                    "bfd-name": "echo1",
+                    "vrf": "default",
+                    "srv6-source-ipv6": SRC,
+                    "srv6-encap-data": ["2001:db8:9::1"],
+                }
+            ]
+        },
+        "sbfd-echo session echo1 has no dest-addr",
+    )
+
+
+def test_sbfd_initiator_without_encapsulation_source_refused_by_mgmtd(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    refused_without_bfdd(
+        tgen.gears["r1"],
+        {
+            "sbfd-init": [
+                {
+                    "source-addr": SRC,
+                    "dest-addr": SRC2,
+                    "bfd-name": "init1",
+                    "vrf": "default",
+                    "remote-discr": 100,
+                    "srv6-encap-data": ["2001:db8:9::1"],
+                }
+            ]
+        },
+        "sbfd-init session init1 has srv6-encap-data without srv6-source-ipv6",
+    )
 
 
 def test_bfdd_restart_alone_keeps_peers_and_profiles(tgen):
@@ -486,6 +691,58 @@ def test_sbfd_reflector_delete_all(tgen):
         assert wait_reflectors(r1, want) is None
         reflector_config(r1, command)
         assert wait_reflectors(r1, {}) is None
+
+
+def test_sbfd_reflector_command_beside_an_incomplete_candidate_entry(tgen):
+    """Another session removed the last discriminator of an entry from the
+    candidate and did not commit: a reflector command refuses to compute
+    from that entry, mgmtd answers and nothing changes."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    fresh_reflectors(r1, "sbfd reflector source-address %s discriminator 100-199" % SRC)
+    assert wait_reflectors(r1, {(100, 199): SRC}) is None
+    reply = command_beside_staged(
+        r1,
+        "delete",
+        BFDD + "/bfd/sbfd-reflector[first-discriminator='100']/last-discriminator",
+        "sbfd reflector source-address %s discriminator 300" % SRC,
+    )
+    want = "The sbfd reflector entry 100 of the candidate has no last-discriminator"
+    assert (
+        reply is not None and reply[1] == CMD_WARNING_CONFIG_FAILED and want in reply[0]
+    ), "the command beside the incomplete entry answered %r, want %r" % (reply, want)
+    assert wait_reflectors(r1, {(100, 199): SRC}) is None
+
+
+def test_sbfd_reflector_command_asks_for_the_candidate_also_without_a_change(tgen):
+    """While a load (configure terminal file-lock) of another session holds
+    the candidate, a reflector command is refused, also one that would
+    change nothing."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    line = "sbfd reflector source-address %s discriminator 100-199" % SRC
+    fresh_reflectors(r1, line)
+    assert wait_reflectors(r1, {(100, 199): SRC}) is None
+    steps = [
+        ["a", "mgmtd", "enable", CMD_SUCCESS],
+        ["a", "mgmtd", "configure terminal", CMD_SUCCESS],
+        ["a", "mgmtd", "bfd", CMD_SUCCESS],
+        ["b", "mgmtd", "enable", CMD_SUCCESS],
+        ["b", "mgmtd", "configure terminal file-lock", CMD_SUCCESS],
+        ["a", "mgmtd", line],
+    ]
+    replies = vty_recorder.run_steps(r1, steps)
+    assert len(replies) == len(steps), "a setup step failed: %s" % replies
+    reply = replies[-1]
+    assert (
+        reply.code != CMD_SUCCESS and b"could not lock candidate DS" in reply.output
+    ), (
+        "the command that changes nothing answered %r while the load held the candidate"
+        % (reply,)
+    )
+    assert wait_reflectors(r1, {(100, 199): SRC}) is None
 
 
 def test_sbfd_reflector_running_config_read_back(tgen):
