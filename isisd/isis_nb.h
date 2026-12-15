@@ -25,7 +25,6 @@ void isis_cli_init(void);
 int isis_area_address_check(const struct lyd_node *dnode, char *errmsg, size_t errmsg_len);
 int isis_key_chain_name_check(const struct lyd_node *dnode, char *errmsg, size_t errmsg_len);
 int isis_label_bound_check(const struct lyd_node *dnode, char *errmsg, size_t errmsg_len);
-int isis_flex_algo_affinity_check(const struct lyd_node *dnode, char *errmsg, size_t errmsg_len);
 int isis_flex_algo_dplane_check(const struct lyd_node *dnode, char *errmsg, size_t errmsg_len);
 int isis_ldp_sync_check(const struct lyd_node *dnode, char *errmsg, size_t errmsg_len);
 int isis_config_check(const struct lyd_node *tree, const struct nb_config_cbs *changes,

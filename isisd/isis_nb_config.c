@@ -2858,7 +2858,6 @@ static int isis_instance_flex_algo_affinity_set(struct nb_cb_create_args *args, 
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		return isis_flex_algo_affinity_check(args->dnode, args->errmsg, args->errmsg_len);
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		break;
@@ -2898,7 +2897,6 @@ static int isis_instance_flex_algo_affinity_set(struct nb_cb_create_args *args, 
 
 static int isis_instance_flex_algo_affinity_unset(struct nb_cb_destroy_args *args, int type)
 {
-	const struct lyd_node *old;
 	uint16_t bit_position;
 	struct affinity_map *map;
 	struct isis_area *area;
@@ -2923,22 +2921,18 @@ static int isis_instance_flex_algo_affinity_unset(struct nb_cb_destroy_args *arg
 			return NB_ERR_RESOURCE;
 		}
 		/*
-		 * The map goes in the same commit (its bit position is in the
-		 * configuration the commit replaces) or went before.
+		 * A named map stays (the name is a reference to it), so the
+		 * configuration the commit replaces holds it: the map may go in
+		 * the same commit, before this callback.
 		 */
 		map = affinity_map_get(val);
-		old = yang_dnode_getf(args->dnode,
-				      "/frr-affinity-map:lib/affinity-maps/affinity-map[name=%pSX]/value",
-				      val);
 		if (map)
 			bit_position = map->bit_position;
-		else if (old)
-			bit_position = yang_dnode_get_uint16(old, NULL);
-		else {
-			zlog_warn("ISIS-FlexAlgo (%s): flex-algo %u keeps the bit of affinity %s, whose affinity map is gone",
-				  area->area_tag, algorithm, val);
-			break;
-		}
+		else
+			bit_position = yang_dnode_get_uint16(
+				args->dnode,
+				"/frr-affinity-map:lib/affinity-maps/affinity-map[name='%s']/value",
+				val);
 		if (type == AFFINITY_INCLUDE_ANY)
 			ag = &fa->admin_group_include_any;
 		else if (type == AFFINITY_INCLUDE_ALL)

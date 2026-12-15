@@ -136,19 +136,6 @@ int isis_label_bound_check(const struct lyd_node *dnode, char *errmsg, size_t er
 	return NB_OK;
 }
 
-int isis_flex_algo_affinity_check(const struct lyd_node *dnode, char *errmsg, size_t errmsg_len)
-{
-	const char *name = yang_dnode_get_string(dnode, NULL);
-
-	if (!yang_dnode_getf(dnode,
-			     "/frr-affinity-map:lib/affinity-maps/affinity-map[name=%pSX]/value",
-			     name)) {
-		snprintfrr(errmsg, errmsg_len, "affinity map %s isn't found", name);
-		return NB_ERR_VALIDATION;
-	}
-	return NB_OK;
-}
-
 int isis_flex_algo_dplane_check(const struct lyd_node *dnode, char *errmsg, size_t errmsg_len)
 {
 	const char *leaf = dnode->schema->name;
@@ -192,12 +179,6 @@ static const struct {
 	  isis_label_bound_check },
 	{ "/frr-isisd:isis/instance/segment-routing/label-blocks/srlb/upper-bound",
 	  isis_label_bound_check },
-	{ "/frr-isisd:isis/instance/flex-algos/flex-algo/affinity-include-alls/affinity-include-all",
-	  isis_flex_algo_affinity_check },
-	{ "/frr-isisd:isis/instance/flex-algos/flex-algo/affinity-include-anies/affinity-include-any",
-	  isis_flex_algo_affinity_check },
-	{ "/frr-isisd:isis/instance/flex-algos/flex-algo/affinity-exclude-anies/affinity-exclude-any",
-	  isis_flex_algo_affinity_check },
 	{ "/frr-isisd:isis/instance/flex-algos/flex-algo/dplane-srv6",
 	  isis_flex_algo_dplane_check },
 	{ "/frr-isisd:isis/instance/flex-algos/flex-algo/dplane-ip", isis_flex_algo_dplane_check },

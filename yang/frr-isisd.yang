@@ -20,6 +20,10 @@ module frr-isisd {
     prefix frr-route-map;
   }
 
+  import frr-affinity-map {
+    prefix frr-affinity-map;
+  }
+
   import frr-route-types {
     prefix frr-route-types;
   }
@@ -1897,7 +1901,7 @@ module frr-isisd {
             description
               "Set the include-all affinity";
             leaf-list affinity-include-all {
-              type string;
+              type frr-affinity-map:affinity-map-ref;
               max-elements "256";
               description
                 "Array of Attribute Names";
@@ -1907,7 +1911,7 @@ module frr-isisd {
             description
               "Set the include-any affinity";
             leaf-list affinity-include-any {
-              type string;
+              type frr-affinity-map:affinity-map-ref;
               max-elements "256";
               description
                 "Array of Attribute Names";
@@ -1917,7 +1921,7 @@ module frr-isisd {
             description
               "Set the exclude-any affinity";
             leaf-list affinity-exclude-any {
-              type string;
+              type frr-affinity-map:affinity-map-ref;
               max-elements "256";
               description
                 "Array of Attribute Names";
