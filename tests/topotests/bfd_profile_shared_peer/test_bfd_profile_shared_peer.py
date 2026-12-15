@@ -48,6 +48,13 @@ MHOP_CLIENT = {
     "detect-multiplier": 4,
     "minimum-ttl": 1,
 }
+# what a peer node that sets nothing runs the session with, whoever shares it
+MHOP_DEFAULTS = {
+    "receive-interval": 300,
+    "transmit-interval": 300,
+    "detect-multiplier": 3,
+    "minimum-ttl": 254,
+}
 
 
 def build_topo(tgen):
@@ -308,9 +315,12 @@ def test_bfd_client_peer_settings():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    step("Add, then remove, peer 192.168.2.2 without settings: nothing changes")
+    step(
+        "Add peer 192.168.2.2 without settings: it runs the session with the "
+        "defaults, removed the settings of bgpd come back"
+    )
     configure("bfd\n peer " + MHOP)
-    expect_session(MHOP, MHOP_CLIENT)
+    expect_session(MHOP, MHOP_DEFAULTS)
     configure("bfd\n no peer " + MHOP)
     expect_session(MHOP, MHOP_CLIENT)
 
