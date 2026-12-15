@@ -3492,8 +3492,13 @@ void isis_area_is_type_set(struct isis_area *area, int is_type)
 void isis_area_metricstyle_set(struct isis_area *area, bool old_metric,
 			       bool new_metric)
 {
+	struct isis_circuit *circuit;
+
 	area->oldmetric = old_metric;
 	area->newmetric = new_metric;
+	/* the high metric and the infinite one depend on the style */
+	frr_each (isis_circuit_list, &area->circuit_list, circuit)
+		isis_circuit_metric_update(circuit);
 	lsp_regenerate_schedule(area, IS_LEVEL_1 | IS_LEVEL_2, 1);
 }
 
@@ -3568,55 +3573,26 @@ bool isis_cfg_hold_event(enum isis_cfg_hold_event event)
 	return act & ISIS_CFG_HOLD_GO;
 }
 
-void isis_area_advertise_high_metrics_set(struct isis_area *area,
-					  bool advertise_high_metrics)
+/* The metric a link advertises in an area with advertise-high-metrics. */
+uint32_t isis_area_high_metric(const struct isis_area *area)
+{
+	if (area->oldmetric && area->newmetric)
+		return ISIS_NARROW_METRIC_INFINITY;
+	if (area->newmetric)
+		return MAX_WIDE_LINK_METRIC;
+	return MAX_NARROW_LINK_METRIC;
+}
+
+void isis_area_advertise_high_metrics_set(struct isis_area *area, bool advertise_high_metrics)
 {
 	struct isis_circuit *circuit;
-	int max_metric;
-	char xpath[XPATH_MAXLEN];
-	struct lyd_node *dnode;
-	int configured_metric_l1;
-	int configured_metric_l2;
 
 	if (area->advertise_high_metrics == advertise_high_metrics)
 		return;
 
-	if (advertise_high_metrics) {
-		if (area->oldmetric && area->newmetric)
-			max_metric = ISIS_NARROW_METRIC_INFINITY;
-		else if (area->newmetric)
-			max_metric = MAX_WIDE_LINK_METRIC;
-		else
-			max_metric = MAX_NARROW_LINK_METRIC;
-
-		frr_each (isis_circuit_list, &area->circuit_list, circuit) {
-			isis_circuit_metric_set(circuit, IS_LEVEL_1,
-						max_metric);
-			isis_circuit_metric_set(circuit, IS_LEVEL_2,
-						max_metric);
-		}
-
-		area->advertise_high_metrics = true;
-	} else {
-		area->advertise_high_metrics = false;
-		frr_each (isis_circuit_list, &area->circuit_list, circuit) {
-			/* Get configured metric */
-			snprintf(xpath, XPATH_MAXLEN,
-				 "/frr-interface:lib/interface[name='%s']",
-				 circuit->interface->name);
-			dnode = yang_dnode_get(running_config->dnode, xpath);
-
-			configured_metric_l1 = yang_dnode_get_uint32(
-				dnode, "./frr-isisd:isis/metric/level-1");
-			configured_metric_l2 = yang_dnode_get_uint32(
-				dnode, "./frr-isisd:isis/metric/level-2");
-
-			isis_circuit_metric_set(circuit, IS_LEVEL_1,
-						configured_metric_l1);
-			isis_circuit_metric_set(circuit, IS_LEVEL_2,
-						configured_metric_l2);
-		}
-	}
+	area->advertise_high_metrics = advertise_high_metrics;
+	frr_each (isis_circuit_list, &area->circuit_list, circuit)
+		isis_circuit_metric_update(circuit);
 }
 
 /*

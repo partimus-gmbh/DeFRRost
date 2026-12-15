@@ -139,8 +139,11 @@ struct isis_circuit {
 	uint16_t hello_multiplier[ISIS_LEVELS]; /* hello-multiplier */
 	uint16_t csnp_interval[ISIS_LEVELS];	/* csnp-interval in seconds */
 	uint16_t psnp_interval[ISIS_LEVELS];	/* psnp-interval in seconds */
+	/* the metrics advertised, isis_circuit_metric_update() sets them */
 	uint8_t metric[ISIS_LEVELS];
 	uint32_t te_metric[ISIS_LEVELS];
+	/* the metrics configured */
+	uint32_t configured_metric[ISIS_LEVELS];
 	struct isis_ext_subtlvs *ext; /* Extended parameters (TE + Adj SID */
 	int ip_router;		      /* Route IP ? */
 	int is_passive;		      /* Is Passive ? */
@@ -239,6 +242,7 @@ const char *isis_circuit_type_not_applied(const struct isis_circuit *circuit);
 void isis_circuit_area_tag_set(struct isis_circuit *circuit, const char *tag);
 
 ferr_r isis_circuit_metric_set(struct isis_circuit *circuit, int level, int metric);
+void isis_circuit_metric_update(struct isis_circuit *circuit);
 
 ferr_r isis_circuit_passwd_unset(struct isis_circuit *circuit);
 ferr_r isis_circuit_passwd_set(struct isis_circuit *circuit, uint8_t passwd_type,

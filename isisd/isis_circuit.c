@@ -130,13 +130,9 @@ struct isis_circuit *isis_circuit_new(struct interface *ifp, const char *tag)
 		"/frr-interface:lib/interface/frr-isisd:isis/priority/level-1");
 	circuit->priority[1] = yang_get_default_uint8(
 		"/frr-interface:lib/interface/frr-isisd:isis/priority/level-2");
-	circuit->metric[0] = yang_get_default_uint32(
+	circuit->configured_metric[0] = yang_get_default_uint32(
 		"/frr-interface:lib/interface/frr-isisd:isis/metric/level-1");
-	circuit->metric[1] = yang_get_default_uint32(
-		"/frr-interface:lib/interface/frr-isisd:isis/metric/level-2");
-	circuit->te_metric[0] = yang_get_default_uint32(
-		"/frr-interface:lib/interface/frr-isisd:isis/metric/level-1");
-	circuit->te_metric[1] = yang_get_default_uint32(
+	circuit->configured_metric[1] = yang_get_default_uint32(
 		"/frr-interface:lib/interface/frr-isisd:isis/metric/level-2");
 
 	for (i = 0; i < 2; i++) {
@@ -153,14 +149,14 @@ struct isis_circuit *isis_circuit_new(struct interface *ifp, const char *tag)
 		circuit->csnp_interval[i] = DEFAULT_CSNP_INTERVAL;
 		circuit->psnp_interval[i] = DEFAULT_PSNP_INTERVAL;
 		circuit->priority[i] = DEFAULT_PRIORITY;
-		circuit->metric[i] = DEFAULT_CIRCUIT_METRIC;
-		circuit->te_metric[i] = DEFAULT_CIRCUIT_METRIC;
+		circuit->configured_metric[i] = DEFAULT_CIRCUIT_METRIC;
 		circuit->level_arg[i].level = i + 1;
 		circuit->level_arg[i].circuit = circuit;
 	}
 #endif /* ifndef FABRICD */
 
 	circuit->is_type = circuit->is_type_config;
+	isis_circuit_metric_update(circuit);
 
 	circuit_mt_init(circuit);
 	isis_lfa_excluded_ifaces_init(circuit, ISIS_LEVEL1);
@@ -264,6 +260,10 @@ void isis_circuit_configure(struct isis_circuit *circuit,
 
 	circuit->idx = flags_get_index(&area->flags);
 
+	/* what the area gives the circuit, the same however it got here */
+	isis_circuit_metric_update(circuit);
+	isis_link_params_update(circuit, circuit->interface);
+
 	hook_call(isis_circuit_new_hook, circuit);
 
 	return;
@@ -286,6 +286,10 @@ void isis_circuit_deconfigure(struct isis_circuit *circuit,
 	isis_circuit_list_del(&area->circuit_list, circuit);
 	circuit->area = NULL;
 	circuit->isis = NULL;
+
+	/* nothing the area gave the circuit stays */
+	isis_circuit_metric_update(circuit);
+	isis_link_params_update(circuit, circuit->interface);
 
 	return;
 }
@@ -1605,21 +1609,39 @@ ferr_r isis_circuit_metric_set(struct isis_circuit *circuit, int level,
 		return ferr_cfg_invalid("metric %d too large for narrow metric",
 					metric);
 
-	/* Don't modify metric if advertise high metrics is configured */
-	if (circuit->area && circuit->area->advertise_high_metrics)
-		return ferr_ok();
-
-	/* inform ldp-sync of metric change
-         *   if ldp-sync is running need to save metric
-         *   and restore new values after ldp-sync completion.
-	 */
-	if (isis_ldp_sync_if_metric_config(circuit, level, metric)) {
-		circuit->te_metric[level - 1] = metric;
-		circuit->metric[level - 1] = metric;
-		if (circuit->area)
-			lsp_regenerate_schedule(circuit->area, level, 0);
-	}
+	circuit->configured_metric[level - 1] = metric;
+	isis_circuit_metric_update(circuit);
 	return ferr_ok();
+}
+
+/*
+ * The metrics the circuit advertises: the configured ones, unless
+ * LDP-IGP synchronization keeps the link out of use (RFC 5443) or the area
+ * advertises high metrics. Called whenever one of these changes, the area
+ * of the circuit included, so that nothing an area gave stays when it no
+ * longer applies.
+ */
+void isis_circuit_metric_update(struct isis_circuit *circuit)
+{
+	struct isis_area *area = circuit->area;
+	bool changed = false;
+	uint32_t wide, narrow;
+
+	for (int i = 0; i < ISIS_LEVELS; i++) {
+		wide = narrow = circuit->configured_metric[i];
+		if (area && isis_ldp_sync_holds_metric(circuit)) {
+			wide = ISIS_WIDE_METRIC_INFINITY;
+			narrow = ISIS_NARROW_METRIC_INFINITY;
+		} else if (area && area->advertise_high_metrics) {
+			wide = narrow = isis_area_high_metric(area);
+		}
+		if (circuit->te_metric[i] != wide || circuit->metric[i] != (uint8_t)narrow)
+			changed = true;
+		circuit->te_metric[i] = wide;
+		circuit->metric[i] = narrow;
+	}
+	if (changed && area)
+		lsp_regenerate_schedule(area, IS_LEVEL_1 | IS_LEVEL_2, 0);
 }
 
 ferr_r isis_circuit_passwd_unset(struct isis_circuit *circuit)
