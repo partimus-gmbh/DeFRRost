@@ -188,7 +188,7 @@ def test_batch_refused_before_the_end(tgen):
         " ipv6 nd ra-interval 600\n"
         " ipv6 nd ra-lifetime 10\n"
         "exit\n"
-        "hostname r1\n"
+        "service advanced-vty\n"
     )
     try:
         write_daemon_file(r1, MGMTD_CONF, OTHER + refused + "!\n")
