@@ -749,6 +749,16 @@ static void vrrp_vrouter_hold(struct vrrp_vrouter *vr)
 		  vr->vrid, vr->ifp->name);
 	vrrp_event(vr->v4, VRRP_EVENT_SHUTDOWN);
 	vrrp_event(vr->v6, VRRP_EVENT_SHUTDOWN);
+	/*
+	 * From the take on the devices are the set's: zebra keeps a client's
+	 * protodown reason while the set holds a device and puts it back when
+	 * the set lets the device go. The protodown a backup or the shutdown
+	 * asked for is withdrawn, so no reason of this router outlives it.
+	 */
+	if (vr->v4->mvl_ifp)
+		vrrp_zclient_send_interface_protodown(vr->v4->mvl_ifp, false);
+	if (vr->v6->mvl_ifp)
+		vrrp_zclient_send_interface_protodown(vr->v6->mvl_ifp, false);
 	vr->v4->mvl_ifp = NULL;
 	vr->v6->mvl_ifp = NULL;
 	hash_release(vrrp_vrouters_hash, vr);
