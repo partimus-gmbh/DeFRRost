@@ -26,7 +26,8 @@ and runs vrrpd with one VRRP group on the link.
   down and makes isisd generate nothing.
 - A change of a key chain made in mgmtd alone reaches isisd.
 - A notification of isisd reaches a frontend of mgmtd.
-- isisd's dynamic hostname follows the hostname mgmtd holds.
+- isisd's dynamic hostname follows the hostname mgmtd holds. A change of
+  the domain name alone generates nothing.
 - A load of configuration on isisd's vty holds back the regeneration of an
   existing LSP until its end.
 - A query below isisd's augment of the interface state is answered by
@@ -526,6 +527,26 @@ def test_lsp_regeneration_waits_for_the_end_of_a_load(tgen):
     finally:
         config(r1, "configure terminal\nrouter isis 1\n set-overload-bit\n")
     assert wait_adjacency(r1, "r2") is None
+
+
+def test_domain_name_change_generates_nothing(tgen):
+    """The domain name is not advertised: a change of it alone makes r1
+    generate its LSP no more."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    before, seen = steady_own_lsp(r1)
+    assert before, "r1's LSP does not settle: %s" % seen
+    config(r1, "configure terminal\ndomainname example.net\n")
+    try:
+        for _ in range(8):
+            assert own_lsp(r1) == before, "r1's LSP %s, before %s: generated again" % (
+                own_lsp(r1),
+                before,
+            )
+            time.sleep(0.5)
+    finally:
+        config(r1, "configure terminal\nno domainname\n")
 
 
 def test_oper_query_below_the_isis_augment_is_isisd_alone(tgen):
