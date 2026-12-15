@@ -78,6 +78,7 @@ DEFINE_MGROUP(ISISD, "isisd");
 
 DEFINE_MTYPE_STATIC(ISISD, ISIS,      "ISIS process");
 DEFINE_MTYPE_STATIC(ISISD, ISIS_NAME, "ISIS process name");
+DEFINE_MTYPE_STATIC(ISISD, ISIS_HOSTNAME, "ISIS dynamic hostname");
 DEFINE_MTYPE_STATIC(ISISD, ISIS_AREA, "ISIS area");
 DEFINE_MTYPE(ISISD, ISIS_AREA_ADDR,   "ISIS area address");
 DEFINE_MTYPE(ISISD, ISIS_ACL_NAME,    "ISIS access-list name");
@@ -805,11 +806,22 @@ void isis_vrf_init(void)
 #endif /* ifdef FABRICD */
 }
 
+#ifndef FABRICD
+/* The host name the LSPs carry as the dynamic hostname (RFC 5301). */
+static char *isis_hostname;
+static int isis_host_identity_changed(void);
+#endif /* ifndef FABRICD */
+
 void isis_terminate(void)
 {
 	struct isis *isis;
 
 	bfd_protocol_integration_set_shutdown(true);
+
+#ifndef FABRICD
+	hook_unregister(cmd_host_identity_changed, isis_host_identity_changed);
+	XFREE(MTYPE_ISIS_HOSTNAME, isis_hostname);
+#endif /* ifndef FABRICD */
 
 	if (isis_instance_list_count(&im->isis) == 0)
 		return;
@@ -4070,13 +4082,21 @@ struct cmd_node router_node = {
 	.config_write = isis_config_write,
 };
 #endif /* ifdef FABRICD */
-/* The host name changed: the LSPs that carry it as the dynamic hostname
- * (RFC 5301) say the new one.
+#ifndef FABRICD
+/*
+ * The host or the domain name changed: when the host name is another one,
+ * the LSPs that carry it say the new one. The domain name is not in them.
  */
 static int isis_host_identity_changed(void)
 {
+	const char *name = cmd_hostname_get();
 	struct isis_area *area;
 	struct isis *isis;
+
+	if (isis_hostname ? name && strmatch(name, isis_hostname) : !name)
+		return 0;
+	XFREE(MTYPE_ISIS_HOSTNAME, isis_hostname);
+	isis_hostname = name ? XSTRDUP(MTYPE_ISIS_HOSTNAME, name) : NULL;
 
 	frr_each (isis_instance_list, &im->isis, isis) {
 		frr_each (isis_area_list, &isis->area_list, area) {
@@ -4087,12 +4107,18 @@ static int isis_host_identity_changed(void)
 
 	return 0;
 }
+#endif /* ifndef FABRICD */
 
 void isis_init(void)
 {
 	hook_register(keychain_updated, isis_keychain_changed);
 	hook_register(keychain_removed, isis_keychain_changed);
+#ifndef FABRICD
+	/* fabricd's host name is its own configuration's, it regenerates nothing */
+	isis_hostname = cmd_hostname_get() ? XSTRDUP(MTYPE_ISIS_HOSTNAME, cmd_hostname_get())
+					   : NULL;
 	hook_register(cmd_host_identity_changed, isis_host_identity_changed);
+#endif /* ifndef FABRICD */
 
 #ifdef FABRICD
 	/* Install the OpenFabric top node, mgmtd has IS-IS's */
