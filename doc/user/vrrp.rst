@@ -90,6 +90,13 @@ alone keeps them, and vrrpd's own vty takes none of them. mgmtd also holds
 vrrpd's host and logging settings and reads ``vrrpd.conf`` when it starts,
 vrrpd reads no file of its own.
 
+There is no ``vrrp default`` command: a group created after it took the
+values it set, which were state of vrrpd outside the model, while a new
+group now has the defaults of frr-vrrpd (version 3, priority 100, preempt,
+advertisement interval 100 centiseconds, not shut down), so a configuration
+that relied on ``vrrp default shutdown`` says ``vrrp (1-255) shutdown`` in
+each group.
+
 .. _vrrp-services:
 
 VRRP for anycast sets of frr-services
@@ -111,11 +118,25 @@ A set and a classic ``vrrp`` group with the same VRID on the set's SVI follow
 one rule, whatever came first: the set holds the VRID. The classic group is
 taken and kept, its router stops and waits in Initialize without a device,
 and ``show vrrp`` gives the reason (``Inactive``, ``inactiveReason`` in JSON:
-``held by the vrrp set l3vpn L vpls V anycast S``). Once the set no longer
-runs there (deleted, or not bound by zebra) the classic router runs. A set is
-bound only once zebra tells vrrpd where it runs: at a start of vrrpd or
-zebra the classic router runs until then, zebra keeps the set's devices
-meanwhile.
+``held by the vrrp set l3vpn L vpls V anycast S``). The stopped router
+withdraws its own protodown request for its macvlans: from the take on the
+devices are the set's. Once the set no longer runs there (deleted, or not
+bound by zebra) the classic router does not start by itself: zebra has
+changed what is on the devices meanwhile. It stays in Initialize with the
+reason ``the vrrp set that held the VRID is gone, the group starts when it
+is applied again``, and starts at the next commit that changes the group:
+``vrrp (1-255) shutdown`` and then ``no vrrp (1-255) shutdown``, any other
+changed setting of the group, or the group deleted and created again. A
+commit that changes nothing of the group, a restart of mgmtd with the same
+configuration and a reconnect of zebra start nothing. A classic group no set
+took runs as usual. A set is bound only once zebra tells vrrpd where it
+runs: at a start of vrrpd the classic router runs until then, zebra keeps
+the set's devices meanwhile.
+
+vrrpd starts a router, and asks zebra for protodown or router
+advertisements, only on devices the zebra of the current session has
+reported. After a reconnect of zebra a running classic router sends what its
+state asks for again once zebra reports its macvlan.
 
 .. _vrrp-system-configuration:
 
