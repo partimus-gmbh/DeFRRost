@@ -1018,21 +1018,8 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
  */
 void vtysh_config_write(void)
 {
-	const char *name;
 	char line[512];
 	uint32_t ival;
-
-	name = cmd_hostname_get();
-	if (name && name[0] != '\0') {
-		snprintf(line, sizeof(line), "hostname %s", name);
-		vtysh_config_parse_line(NULL, line);
-	}
-
-	name = cmd_domainname_get();
-	if (name && name[0] != '\0') {
-		snprintf(line, sizeof(line), "domainname %s", name);
-		vtysh_config_parse_line(NULL, line);
-	}
 
 	if (vtysh_write_integrated == WRITE_INTEGRATED_NO)
 		vtysh_config_parse_line(NULL,

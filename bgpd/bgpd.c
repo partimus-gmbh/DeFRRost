@@ -4410,6 +4410,41 @@ static void bgp_vrf_string_name_delete(void *data)
 	XFREE(MTYPE_TMP, vname);
 }
 
+/* The hostname and domainname of the instance's own peer, the host's. */
+static void bgp_peer_self_identity_set(struct bgp *bgp)
+{
+	XFREE(MTYPE_BGP_PEER_HOST, bgp->peer_self->hostname);
+	if (cmd_hostname_get())
+		bgp->peer_self->hostname = XSTRDUP(MTYPE_BGP_PEER_HOST, cmd_hostname_get());
+
+	XFREE(MTYPE_BGP_PEER_HOST, bgp->peer_self->domainname);
+	if (cmd_domainname_get())
+		bgp->peer_self->domainname = XSTRDUP(MTYPE_BGP_PEER_HOST, cmd_domainname_get());
+}
+
+/*
+ * The host's hostname or domainname changed. Each instance's own peer
+ * takes them, which the neighbor output and the paths the instance
+ * originates show, and an instance that distributes its topology over
+ * BGP-LS originates its node again for the Node Name. An OPEN and a
+ * dynamic FQDN capability read the host's names when they are sent: the
+ * peer of a session learns the change from the next of them, the change
+ * itself sends nothing.
+ */
+static int bgp_host_identity_changed(void)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		bgp_peer_self_identity_set(bgp);
+		if (bgp->ls_info && bgp->ls_info->enable_distribution)
+			bgp_ls_originate_bgp_node(bgp);
+	}
+
+	return 0;
+}
+
 /* BGP instance creation by `router bgp' commands. */
 static struct bgp *bgp_create(as_t *as, const char *name, enum bgp_instance_type inst_type,
 			      const char *as_pretty, enum asnotation_mode asnotation)
@@ -4473,15 +4508,7 @@ static struct bgp *bgp_create(as_t *as, const char *name, enum bgp_instance_type
 	XFREE(MTYPE_BGP_PEER_HOST, bgp->peer_self->host);
 	bgp->peer_self->host =
 		XSTRDUP(MTYPE_BGP_PEER_HOST, "Static announcement");
-	XFREE(MTYPE_BGP_PEER_HOST, bgp->peer_self->hostname);
-	if (cmd_hostname_get())
-		bgp->peer_self->hostname =
-			XSTRDUP(MTYPE_BGP_PEER_HOST, cmd_hostname_get());
-
-	XFREE(MTYPE_BGP_PEER_HOST, bgp->peer_self->domainname);
-	if (cmd_domainname_get())
-		bgp->peer_self->domainname =
-			XSTRDUP(MTYPE_BGP_PEER_HOST, cmd_domainname_get());
+	bgp_peer_self_identity_set(bgp);
 	/* for BMP LOC-RIB */
 	/* copy bgp as to peer as */
 	bgp->peer_self->local_as = bgp->as;
@@ -10014,6 +10041,7 @@ static int peer_unshut_after_cfg(struct bgp *bgp)
 void bgp_init(void)
 {
 	hook_register(bgp_config_end, peer_unshut_after_cfg);
+	hook_register(cmd_host_identity_changed, bgp_host_identity_changed);
 
 	/* allocates some vital data structures used by peer commands in
 	 * vty_init */

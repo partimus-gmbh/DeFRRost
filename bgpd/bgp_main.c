@@ -125,7 +125,7 @@ struct zebra_privs_t bgpd_privs = {
 
 static struct frr_daemon_info bgpd_di;
 
-/* SIGHUP handler. */
+/* SIGHUP handler: bgpd's configuration is mgmtd's, it has no file to read again. */
 void sighup(void)
 {
 	zlog_info("SIGHUP received, ignoring");
@@ -454,6 +454,9 @@ FRR_DAEMON_INFO(bgpd, BGP,
 	.yang_modules = bgpd_yang_modules,
 	.n_yang_modules = array_size(bgpd_yang_modules),
 
+	/* mgmtd reads bgpd's file (python/mgmt_backends.py, "owned") */
+	.flags = FRR_NO_SPLIT_CONFIG,
+
 	.mgmt_backend = &bgp_model_backend,
 );
 /* clang-format on */
@@ -562,11 +565,11 @@ CPP_NOTICE("Remove `--no_zebra` option as that it is deprecated")
 		}
 	}
 	/*
-	 * A backend of mgmtd for the BGP model, the route-maps and the
-	 * access- and prefix-lists, through the client libfrr builds from
-	 * bgp_model_backend. The host and logging commands stay here: vtysh
-	 * sends them to bgpd, and bgpd does not subscribe to frr-host or
-	 * frr-logging: mgmtd does not own them (python/mgmt_backends.py).
+	 * A backend of mgmtd for the BGP model, the route-maps, the access-
+	 * and prefix-lists, the host and the logging, through the client
+	 * libfrr builds from bgp_model_backend. mgmtd owns bgpd's host and
+	 * logging and reads its file (python/mgmt_backends.py, "owned"):
+	 * bgpd has neither command and reads no file.
 	 */
 	if (skip_runas)
 		memset(&bgpd_privs, 0, sizeof(bgpd_privs));
