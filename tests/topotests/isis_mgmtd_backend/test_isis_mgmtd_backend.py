@@ -4,26 +4,43 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-isisd and zebra as two providers of the operational state under
-/frr-interface:lib/interface, read through mgmtd.
+isisd as a backend of mgmtd: mgmtd holds isisd's configuration (the IS-IS
+instances, the IS-IS part of the interfaces, the key chains and the affinity
+maps they use) and gives it to isisd whenever isisd connects. isisd gives
+mgmtd its operational state and its notifications.
 
 r1 and r2 share one link and form a level-2 adjacency over it, authenticated
 with the key chain hello. Each has a flex-algo whose definition names the
-affinity map blue.
+affinity map blue. r1 sets the overload bit.
 
+- isisd's own vty takes no line of that configuration, `mpls-te inter-as`
+  is gone.
+- isisd restarted alone, with no load of frr.conf, gets its configuration
+  back from mgmtd and generates its LSP from all of it: the first LSP it
+  makes carries the overload bit.
+- mgmtd restarted with the same configuration does not take the adjacency
+  down and makes isisd generate nothing.
+- A change of a key chain made in mgmtd alone reaches isisd.
+- A notification of isisd reaches a frontend of mgmtd.
+- isisd's dynamic hostname is the node's name: a hostname line is
+  mgmtd's.
 - A query below isisd's augment of the interface state is answered by
   isisd alone and without an error.
 - A query of the interface list takes the interfaces and their state from
   zebra and only the IS-IS subtree from isisd: with zebra gone the list
   holds no interface state of lib.
 """
-
 import json
 import os
+import re
+import threading
+import time
 
 import pytest
+from lib import vty_recorder
 from lib.mgmt_edit import config_loads_ok
 from lib.topogen import Topogen
+from lib.vty_recorder import CMD_SUCCESS
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.isisd, pytest.mark.mgmtd]
@@ -81,6 +98,14 @@ def wait_adjacency(router, neighbor, state="Up"):
     return None
 
 
+@retry(retry_timeout=60, retry_sleep=1)
+def wait_not_up(router, neighbor):
+    have = neighbors(router).get(neighbor)
+    if have == "Up":
+        return "%s: adjacency to %s is still up" % (router.name, neighbor)
+    return None
+
+
 @retry(retry_timeout=30, retry_sleep=1)
 def wait_backend(router, daemon):
     "daemon is connected to mgmtd and has its first configuration."
@@ -88,6 +113,74 @@ def wait_backend(router, daemon):
     states = {a["name"]: a["initialConfig"] for a in out.get("adapters", [])}
     if states.get(daemon) != "sent":
         return "%s: %s has no first configuration: %s" % (router.name, daemon, states)
+    return None
+
+
+def restart_isisd(router):
+    "isisd restarted alone, frr.conf is not loaded: what it holds is mgmtd's."
+    router.net.killRouterDaemons(["isisd"])
+    error = router.net.startRouterDaemons(["isisd"], replay_config=False)
+    assert error == "", error
+
+
+def restart_mgmtd(router):
+    "mgmtd restarted alone, it loads frr.conf as the service script does."
+    router.net.killRouterDaemons(["mgmtd"])
+    error = router.net.startRouterDaemons(["mgmtd"])
+    assert error == "", error
+    config_loads_ok(router)
+    assert wait_backend(router, "isisd") is None
+
+
+def own_lsp(router):
+    """The router's own level-2 LSP (fragment 0) in its database:
+    (sequence number, the att/p/ol flags), None when it has none."""
+    try:
+        out = json.loads(router.vtysh_cmd("show isis database json") or "{}")
+    except ValueError:
+        # isisd is not up yet
+        return None
+    found = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            lsp = node.get("lsp")
+            if (
+                isinstance(lsp, dict)
+                and lsp.get("ownLSP")
+                and lsp.get("id", "").endswith(".00-00")
+            ):
+                found.append((int(node["seqNumber"], 16), node.get("attPOl")))
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(out)
+    return found[0] if found else None
+
+
+def steady_own_lsp(router):
+    """router's own LSP once it stayed the same over six samples one second
+    apart, within 40 s: (that LSP, None), or (None, the sequence numbers
+    seen) when it never did."""
+    seen = []
+    for _ in range(40):
+        have = own_lsp(router)
+        seen.append(have)
+        if have and len(seen) >= 6 and len(set(seen[-6:])) == 1:
+            return have, None
+        time.sleep(1)
+    return None, [lsp[0] if lsp else None for lsp in seen]
+
+
+def dynamic_hostname(router, sysid):
+    "The dynamic hostname router knows for the system id sysid."
+    for line in router.vtysh_cmd("show isis hostname").splitlines():
+        fields = line.replace("*", " ").split()
+        if len(fields) >= 2 and fields[-2] == sysid:
+            return fields[-1]
     return None
 
 
@@ -108,6 +201,191 @@ def test_started(tgen):
         assert wait_backend(router, "isisd") is None
     r1 = tgen.gears["r1"]
     assert wait_adjacency(r1, "r2") is None
+
+
+def test_isisd_vty_refuses_isis_lines(tgen):
+    """isisd's own vty takes no line of an IS-IS instance, an interface, a
+    key chain or an affinity map: they are mgmtd's."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    recorder = vty_recorder.Recorder(r1, daemon="isisd")
+    for line in (
+        "router isis 9",
+        "interface r1-eth0",
+        "key chain kc9",
+        "affinity-map red bit-position 3",
+    ):
+        replies = recorder.run(["enable", "configure terminal", line])
+        codes = [reply.code for reply in replies]
+        assert codes[:2] == [CMD_SUCCESS, CMD_SUCCESS], replies
+        assert codes[2] != CMD_SUCCESS, "isisd's vty took %r: %s" % (line, replies)
+    running = r1.vtysh_cmd("show running-config")
+    for name in ("router isis 9", "kc9", "affinity-map red"):
+        assert name not in running, "%r in the running configuration" % name
+    assert wait_adjacency(r1, "r2") is None
+
+
+def test_mpls_te_inter_as_is_gone(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    out = r1.vtysh_cmd("configure terminal\nrouter isis 1\nmpls-te inter-as")
+    assert "Unknown command" in out, "mpls-te inter-as answered: %r" % out
+
+
+def test_isisd_restart_alone_generates_its_lsp_from_all_of_it(tgen):
+    """isisd restarted alone gets its instance, its interfaces, the key
+    chain and the affinity map back from mgmtd. Its first LSP is made from
+    all of that configuration: it carries the overload bit, which mgmtd
+    gives in the same transaction after the area's address.
+
+    r1's link is down meanwhile: r2's copy of r1's earlier LSP would make
+    r1 raise the sequence number of its first one."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    r1.cmd_raises("ip link set r1-eth0 down")
+    try:
+        restart_isisd(r1)
+        first = None
+        deadline = time.time() + 60
+        while first is None and time.time() < deadline:
+            first = own_lsp(r1)
+            if first is None:
+                time.sleep(0.1)
+        assert first is not None, "r1 generated no LSP after its restart"
+        seq, flags = first
+        assert seq == 1, "r1's first LSP after the restart has sequence %#x" % seq
+        assert flags and flags.endswith("/1"), (
+            "r1's first LSP after the restart lacks the overload bit (att/p/ol %s): "
+            "made before its configuration was complete" % flags
+        )
+        assert wait_backend(r1, "isisd") is None
+    finally:
+        r1.cmd_raises("ip link set r1-eth0 up")
+    assert wait_adjacency(r1, "r2") is None
+    # blue is bit position 0: the local definition names it through the
+    # affinity map mgmtd gave
+    algos = r1.vtysh_cmd("show isis flex-algo")
+    assert re.search(r"Algorithm 129", algos), algos
+    assert "Equal to local: yes" in algos, algos
+    assert re.search(r"Include-any admin-group: 0x0*1\b", algos), algos
+
+
+def test_mgmtd_restart_with_the_same_tree_keeps_the_adjacency(tgen):
+    """mgmtd restarted with the same configuration: the adjacency stays up
+    on both sides and isisd generates no LSP for it."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    assert wait_adjacency(r1, "r2") is None
+    # the adjacency of the test before may still regenerate it
+    before, seen = steady_own_lsp(r1)
+    assert before, "r1's LSP does not settle: %s" % seen
+
+    restart_mgmtd(r1)
+
+    for _ in range(6):
+        assert neighbors(r1).get("r2") == "Up", neighbors(r1)
+        assert neighbors(r2).get("r1") == "Up", neighbors(r2)
+        r1.cmd_raises("sleep 0.5")
+    assert own_lsp(r1) == before, "r1's LSP %s, before %s: generated again" % (
+        own_lsp(r1),
+        before,
+    )
+
+
+def test_key_chain_change_in_mgmtd_reaches_isisd(tgen):
+    """r1's key of the key chain hello changed in mgmtd alone: the
+    adjacency goes down. Back to r2's key: it comes up again."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    assert wait_adjacency(r1, "r2") is None
+    key = "configure terminal\nkey chain hello\nkey 1\nkey-string %s\n"
+    r1.vtysh_cmd(key % "another-key-1", daemon="mgmtd")
+    assert wait_not_up(r1, "r2") is None
+    r1.vtysh_cmd(key % "hello-key-1", daemon="mgmtd")
+    assert wait_adjacency(r1, "r2") is None
+
+
+def test_isisd_notification_reaches_a_frontend(tgen):
+    """A frontend of mgmtd that listens for isisd's adjacency changes gets
+    one when the adjacency goes down with its link."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    rc, _, _ = r1.net.cmd_status(CWD + "/../lib/fe_client.py --help")
+    if rc:
+        pytest.skip("no fe_client.py")
+    assert wait_adjacency(r1, "r2") is None
+    out = []
+    listener = threading.Thread(
+        target=lambda: out.append(
+            r1.net.cmd_status(
+                "timeout 60 "
+                + CWD
+                + "/../lib/fe_client.py --notify-count 1 --listen "
+                + "/frr-isisd:adjacency-state-change",
+                warn=False,
+            )
+        )
+    )
+    listener.start()
+    try:
+        for _ in range(20):
+            if listener.is_alive():
+                r1.cmd_raises("ip link set r1-eth0 down")
+                assert wait_not_up(r1, "r2") is None
+                r1.cmd_raises("ip link set r1-eth0 up")
+                assert wait_adjacency(r1, "r2") is None
+            listener.join(timeout=2)
+            if not listener.is_alive():
+                break
+    finally:
+        listener.join()
+    rc, stdout, stderr = out[0]
+    assert (
+        rc == 0 and "adjacency-state-change" in stdout
+    ), "no adjacency change of isisd reached the frontend: rc %s %s %s" % (
+        rc,
+        stdout,
+        stderr,
+    )
+
+
+def test_dynamic_hostname_is_the_node_name(tgen):
+    """isisd takes no hostname line, mgmtd does: the dynamic hostname r1
+    advertises stays the node's name."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    node = r1.net.cmd_raises("uname -n").strip()
+    seq = own_lsp(r1)[0]
+    r1.vtysh_cmd("configure terminal\nhostname r1-configured")
+    try:
+        r1.vtysh_cmd("configure terminal\ninterface lo\nisis metric 20")
+
+        @retry(retry_timeout=60, retry_sleep=1)
+        def regenerated():
+            have = own_lsp(r1)
+            if not have or have[0] <= seq:
+                return "r1's LSP not regenerated: %s, before %#x" % (have, seq)
+            return None
+
+        assert regenerated() is None
+
+        @retry(retry_timeout=30, retry_sleep=1)
+        def advertised():
+            have = dynamic_hostname(r2, "0000.0000.0001")
+            if have != node:
+                return "r2 knows r1 as %r, want the node name %r" % (have, node)
+            return None
+
+        assert advertised() is None
+    finally:
+        r1.vtysh_cmd("configure terminal\nhostname r1\ninterface lo\nno isis metric")
 
 
 def test_oper_query_below_the_isis_augment_is_isisd_alone(tgen):
