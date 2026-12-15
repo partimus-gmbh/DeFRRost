@@ -37,6 +37,8 @@ struct vrrp_vrid_actions vrrp_vrid_step(struct vrrp_vrid_holders *h, enum vrrp_v
 			return a;
 		h->set = false;
 		break;
+	case VRRP_VRID_CLASSIC_APPLY:
+		return a;
 	}
 
 	a.classic_stop = ran && !vrrp_vrid_classic_runs(h);

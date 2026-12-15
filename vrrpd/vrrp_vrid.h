@@ -36,6 +36,8 @@ enum vrrp_vrid_event {
 	VRRP_VRID_SET_FAIL,
 	/* the set's virtual router goes */
 	VRRP_VRID_SET_GO,
+	/* a commit changed the classic group's configuration */
+	VRRP_VRID_CLASSIC_APPLY,
 };
 
 /*
