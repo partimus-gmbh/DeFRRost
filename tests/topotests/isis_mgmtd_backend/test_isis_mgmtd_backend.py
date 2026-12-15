@@ -25,8 +25,7 @@ and runs vrrpd with one VRRP group on the link.
   down and makes isisd generate nothing.
 - A change of a key chain made in mgmtd alone reaches isisd.
 - A notification of isisd reaches a frontend of mgmtd.
-- isisd's dynamic hostname is the node's name: a hostname line is
-  mgmtd's.
+- isisd's dynamic hostname follows the hostname mgmtd holds.
 - A query below isisd's augment of the interface state is answered by
   isisd alone and without an error.
 - A query below vrrpd's augment of the interface is answered by vrrpd
@@ -415,37 +414,30 @@ def test_isisd_notification_reaches_a_frontend(tgen):
     )
 
 
-def test_dynamic_hostname_is_the_node_name(tgen):
-    """isisd takes no hostname line, mgmtd does: the dynamic hostname r1
-    advertises stays the node's name."""
+def test_dynamic_hostname_follows_mgmtd(tgen):
+    """The hostname is mgmtd's and isisd gets it: a change of it alone makes
+    r1 advertise the new dynamic hostname, back again after."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    node = r1.net.cmd_raises("uname -n").strip()
-    seq = own_lsp(r1)[0]
+
+    def advertised(want):
+        @retry(retry_timeout=30, retry_sleep=1)
+        def check():
+            have = dynamic_hostname(r2, "0000.0000.0001")
+            if have != want:
+                return "r2 knows r1 as %r, want %r" % (have, want)
+            return None
+
+        return check()
+
+    assert advertised("r1") is None
     r1.vtysh_cmd("configure terminal\nhostname r1-configured")
     try:
-        r1.vtysh_cmd("configure terminal\ninterface lo\nisis metric 20")
-
-        @retry(retry_timeout=60, retry_sleep=1)
-        def regenerated():
-            have = own_lsp(r1)
-            if not have or have[0] <= seq:
-                return "r1's LSP not regenerated: %s, before %#x" % (have, seq)
-            return None
-
-        assert regenerated() is None
-
-        @retry(retry_timeout=30, retry_sleep=1)
-        def advertised():
-            have = dynamic_hostname(r2, "0000.0000.0001")
-            if have != node:
-                return "r2 knows r1 as %r, want the node name %r" % (have, node)
-            return None
-
-        assert advertised() is None
+        assert advertised("r1-configured") is None
     finally:
-        r1.vtysh_cmd("configure terminal\nhostname r1\ninterface lo\nno isis metric")
+        r1.vtysh_cmd("configure terminal\nhostname r1")
+    assert advertised("r1") is None
 
 
 def test_oper_query_below_the_isis_augment_is_isisd_alone(tgen):
