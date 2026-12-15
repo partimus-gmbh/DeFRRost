@@ -12,6 +12,7 @@
 
 #include <libyang/libyang.h>
 #include <libyang/version.h>
+#include "lib/darr.h"
 #include "lib/debug.h"
 #include "lib/command.h"
 #include "lib/lib_vty.h"
@@ -500,8 +501,14 @@ static void vty_mgmt_refuse_staged(struct vty *vty, const struct mgmt_owner_answ
  * for a later commit needs the legacy part of the candidate held, the lock
  * of the configuration mode (configure terminal file-lock): the commit that
  * takes the command along is its holder's.
+ *
+ * compute, when given, enqueues the command's changes from what the
+ * candidate holds (nb_cli_apply_computed_changes()): it runs once the edit
+ * is admitted, so it reads a candidate no other writer holds. A command it
+ * refuses ends the edit with no change.
  */
-int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base, bool implicit_commit)
+int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base, bool implicit_commit,
+			      nb_cli_compute_cb compute, void *arg)
 {
 	const unsigned int legacy = CLI_ENGINE_BIT(CLI_ENGINE_LEGACY);
 	struct mgmt_owner_event event = {
@@ -528,8 +535,19 @@ int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base, bool impl
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
+	if (compute) {
+		int ret = compute(vty, arg);
+
+		if (ret == CMD_SUCCESS && nb_cli_refuse_mgmtd_owned(vty, xpath_base))
+			ret = CMD_WARNING_CONFIG_FAILED;
+		if (ret != CMD_SUCCESS) {
+			mgmt_ds_owner_step(&done, &answer, NULL);
+			return ret;
+		}
+	}
+
 	nb_candidate_edit_config_changes(vty->candidate_config, vty->cfg_changes,
-					 vty->num_cfg_changes, xpath_base, false, err_buf,
+					 darr_len(vty->cfg_changes), xpath_base, false, err_buf,
 					 sizeof(err_buf), &error);
 	if (error) {
 		/* none of the command's edits stayed in the candidate */
@@ -1036,15 +1054,37 @@ static int nb_cli_apply_changes_mgmt(struct vty *vty, const char *xpath_base_abs
 	 * (i.e., end-of-config-file). This should be fine b/c all
 	 * conversions to mgmtd require full proper implementations.
 	 */
-	if (!vty->num_cfg_changes)
+	if (!darr_len(vty->cfg_changes))
 		return CMD_SUCCESS;
 
 	implicit_commit = !vty->pending_allowed;
-	if (vty_mgmt_send_config_data(vty, xpath_base_abs,
-			implicit_commit) != CMD_SUCCESS) {
+	if (vty_mgmt_send_config_data(vty, xpath_base_abs, implicit_commit, NULL, NULL) !=
+	    CMD_SUCCESS) {
 		vty_out(vty, "%% Failed to apply configuration data.\n");
 		return CMD_WARNING_CONFIG_FAILED;
 	}
+	if (!implicit_commit)
+		++vty->mgmt_num_pending_setcfg;
+	return CMD_SUCCESS;
+}
+
+/*
+ * A command that computes its changes from the candidate: admitted before
+ * compute reads it, also when it computes no change (an empty edit, and
+ * committed at once, a commit that changes nothing).
+ */
+static int nb_cli_apply_computed_mgmt(struct vty *vty, const char *xpath_base_abs,
+				      nb_cli_compute_cb compute, void *arg)
+{
+	bool implicit_commit = !vty->pending_allowed;
+	int ret;
+
+	VTY_CHECK_XPATH;
+
+	assert(vty->type != VTY_FILE && vty_mgmt_fe_enabled());
+	ret = vty_mgmt_send_config_data(vty, xpath_base_abs, implicit_commit, compute, arg);
+	if (ret != CMD_SUCCESS)
+		return ret;
 	if (!implicit_commit)
 		++vty->mgmt_num_pending_setcfg;
 	return CMD_SUCCESS;
@@ -1075,12 +1115,14 @@ static void fe_client_set_vty_callbacks(bool connected)
 		vty_config_node_exit_mgmt_cb = vty_config_node_exit_mgmt;
 		cmd_init_config_callbacks(NULL, vty_end_config_mgmt, NULL);
 		nb_cli_apply_changes_mgmt_cb = nb_cli_apply_changes_mgmt;
+		nb_cli_apply_computed_mgmt_cb = nb_cli_apply_computed_mgmt;
 		nb_cli_rpc_mgmt_cb = nb_cli_rpc_mgmt;
 	} else {
 		vty_config_enter_mgmt_cb = NULL;
 		vty_config_node_exit_mgmt_cb = NULL;
 		cmd_init_config_callbacks(NULL, NULL, NULL);
 		nb_cli_apply_changes_mgmt_cb = NULL;
+		nb_cli_apply_computed_mgmt_cb = NULL;
 		nb_cli_rpc_mgmt_cb = NULL;
 	}
 }

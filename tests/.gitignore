@@ -4,6 +4,8 @@
 frr-northbound.proto
 frr_northbound*
 .pytest_cache
+/bfdd/test_bfd_hold
+/bfdd/test_sbfd_reflector_range
 /bgpd/test_allowas_rmap
 /bgpd/test_aspath
 /bgpd/test_attr_parse
