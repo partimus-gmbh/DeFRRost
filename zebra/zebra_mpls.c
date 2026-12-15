@@ -43,22 +43,16 @@ bool mpls_pw_reach_strict; /* Strict reachability checking */
 
 /* static function declarations */
 
-static void fec_evaluate(struct zebra_vrf *zvrf);
-static uint32_t fec_derive_label_from_index(struct zebra_vrf *vrf,
-					    struct zebra_fec *fec);
 static int lsp_install(struct zebra_vrf *zvrf, mpls_label_t label,
 		       struct route_node *rn, struct route_entry *re);
 static int lsp_uninstall(struct zebra_vrf *zvrf, mpls_label_t label);
-static int fec_change_update_lsp(struct zebra_vrf *zvrf, struct zebra_fec *fec,
-				 mpls_label_t old_label, bool uninstall);
+static int fec_install(struct zebra_vrf *zvrf, struct zebra_fec *fec);
 static int fec_send(struct zebra_fec *fec, struct zserv *client);
 static void fec_update_clients(struct zebra_fec *fec);
 static void fec_print(struct zebra_fec *fec, struct vty *vty,
 		      struct zebra_vrf *zvrf);
 static struct zebra_fec *fec_find(struct route_table *table, struct prefix *p);
-static struct zebra_fec *fec_add(struct route_table *table, struct prefix *p,
-				 mpls_label_t label, uint32_t flags,
-				 uint32_t label_index);
+static struct zebra_fec *fec_add(struct route_table *table, struct prefix *p);
 static int fec_del(struct zebra_fec *fec);
 
 static unsigned int label_hash(const void *p);
@@ -85,8 +79,6 @@ static void lsp_check_free(struct hash *lsp_table, struct zebra_lsp **plsp);
 static void lsp_free(struct hash *lsp_table, struct zebra_lsp **plsp);
 
 static char *nhlfe2str(const struct zebra_nhlfe *nhlfe, char *buf, int size);
-static char *nhlfe_config_str(const struct zebra_nhlfe *nhlfe, char *buf,
-			      int size);
 static int nhlfe_nhop_match(struct zebra_nhlfe *nhlfe,
 			    enum nexthop_types_t gtype,
 			    const union g_addr *gate, ifindex_t ifindex);
@@ -339,85 +331,105 @@ static int lsp_uninstall(struct zebra_vrf *zvrf, mpls_label_t label)
 }
 
 /*
- * This function is invoked upon change to label block configuration; it
- * will walk all registered FECs with label-index and appropriately update
- * their local labels and trigger client updates.
+ * The label a label index derives from the global label block,
+ * MPLS_INVALID_LABEL when the index is outside the block.
  */
-static void fec_evaluate(struct zebra_vrf *zvrf)
-{
-	struct route_node *rn;
-	struct zebra_fec *fec;
-	uint32_t old_label, new_label;
-	int af;
-
-	for (af = AFI_IP; af < AFI_MAX; af++) {
-		if (zvrf->fec_table[af] == NULL)
-			continue;
-
-		for (rn = route_top(zvrf->fec_table[af]); rn;
-		     rn = route_next(rn)) {
-			if ((fec = rn->info) == NULL)
-				continue;
-
-			/* Skip configured FECs and those without a label index.
-			 */
-			if (CHECK_FLAG(fec->flags, FEC_FLAG_CONFIGURED)
-			    || fec->label_index == MPLS_INVALID_LABEL_INDEX)
-				continue;
-
-			/* Save old label, determine new label. */
-			old_label = fec->label;
-			new_label =
-				zvrf->mpls_srgb.start_label + fec->label_index;
-			if (new_label >= zvrf->mpls_srgb.end_label)
-				new_label = MPLS_INVALID_LABEL;
-
-			/* If label has changed, update FEC and clients. */
-			if (new_label == old_label)
-				continue;
-
-			if (IS_ZEBRA_DEBUG_MPLS)
-				zlog_debug(
-					"Update fec (%s:%u:%u)%pRN new label %u upon label block",
-					zvrf_name(zvrf), zvrf_id(zvrf), zvrf->table_id, rn,
-					new_label);
-
-			fec->label = new_label;
-			fec_update_clients(fec);
-
-			/* Update label forwarding entries appropriately */
-			fec_change_update_lsp(zvrf, fec, old_label, false);
-		}
-	}
-}
-
-/*
- * Derive (if possible) and update the local label for the FEC based on
- * its label index. The index is "acceptable" if it falls within the
- * globally configured label block (SRGB).
- */
-static uint32_t fec_derive_label_from_index(struct zebra_vrf *zvrf,
-					    struct zebra_fec *fec)
+static mpls_label_t fec_index_label(struct zebra_vrf *zvrf, uint32_t label_index)
 {
 	uint32_t label;
 
-	if (fec->label_index != MPLS_INVALID_LABEL_INDEX
-	    && zvrf->mpls_srgb.start_label
-	    && ((label = zvrf->mpls_srgb.start_label + fec->label_index)
-		< zvrf->mpls_srgb.end_label))
-		fec->label = label;
-	else
-		fec->label = MPLS_INVALID_LABEL;
-
-	return fec->label;
+	if (label_index != MPLS_INVALID_LABEL_INDEX && zvrf->mpls_srgb.start_label &&
+	    ((label = zvrf->mpls_srgb.start_label + label_index) < zvrf->mpls_srgb.end_label))
+		return label;
+	return MPLS_INVALID_LABEL;
 }
 
 /*
- * There is a change for this FEC. Install or uninstall label forwarding
- * entries, as appropriate.
+ * Tell the book what fec wants now: its configured binding, and the label
+ * of its clients (the one registered, or the one its index derives). A FEC
+ * with neither a binding nor a client goes at the next settle.
  */
-static int fec_change_update_lsp(struct zebra_vrf *zvrf, struct zebra_fec *fec,
-				 mpls_label_t old_label, bool uninstall)
+static void fec_want(struct zebra_vrf *zvrf, struct zebra_fec *fec)
+{
+	struct fec_label_want want = {
+		.configured = MPLS_INVALID_LABEL,
+		.client = MPLS_INVALID_LABEL,
+	};
+	bool configured = CHECK_FLAG(fec->flags, FEC_FLAG_CONFIGURED);
+
+	if (!configured && list_isempty(fec->client_list)) {
+		fec_label_drop(&zvrf->fec_labels, &fec->owner);
+		return;
+	}
+	if (configured)
+		want.configured = fec->configured_label;
+	if (!list_isempty(fec->client_list))
+		want.client = fec->label_index != MPLS_INVALID_LABEL_INDEX
+				      ? fec_index_label(zvrf, fec->label_index)
+				      : fec->client_label;
+	fec_label_want(&zvrf->fec_labels, &fec->owner, &want);
+}
+
+static struct zebra_fec *fec_of(const struct fec_label_owner *owner)
+{
+	return container_of(owner, struct zebra_fec, owner);
+}
+
+/* A label the FEC no longer holds: the forwarding entries at it go */
+static void fec_label_retire(struct fec_label_owner *owner, mpls_label_t label, void *arg)
+{
+	if (label != MPLS_LABEL_IMPLICIT_NULL)
+		lsp_uninstall(arg, label);
+}
+
+/* The FEC holds label now: its clients are told, its forwarding goes there */
+static void fec_label_take(struct fec_label_owner *owner, mpls_label_t before, mpls_label_t label,
+			   void *arg)
+{
+	struct zebra_fec *fec = fec_of(owner);
+
+	if (IS_ZEBRA_DEBUG_MPLS)
+		zlog_debug("FEC %pRN label %u, was %u%s", fec->rn, label, before,
+			   fec_label_waits(&((struct zebra_vrf *)arg)->fec_labels, owner)
+				   ? ", its configured label waits"
+				   : "");
+	fec->label = label;
+	fec_update_clients(fec);
+	fec_install(arg, fec);
+}
+
+/* The FEC still holds label, which another FEC gave up: forwarding again */
+static void fec_label_reinstall(struct fec_label_owner *owner, mpls_label_t label, void *arg)
+{
+	fec_install(arg, fec_of(owner));
+}
+
+static void fec_label_dropped(struct fec_label_owner *owner, void *arg)
+{
+	fec_del(fec_of(owner));
+}
+
+static const struct fec_label_ops fec_label_ops = {
+	.retire = fec_label_retire,
+	.take = fec_label_take,
+	.reinstall = fec_label_reinstall,
+	.dropped = fec_label_dropped,
+};
+
+/*
+ * Apply what the FECs of zvrf want since the last settle: every label a FEC
+ * gives up is retired before any FEC takes its new one.
+ */
+void zebra_mpls_fec_settle(struct zebra_vrf *zvrf)
+{
+	fec_label_settle(&zvrf->fec_labels, &fec_label_ops, zvrf);
+}
+
+/*
+ * Install the label forwarding entry of the FEC's label from its selected
+ * labeled route, if it has one.
+ */
+static int fec_install(struct zebra_vrf *zvrf, struct zebra_fec *fec)
 {
 	struct route_table *table;
 	struct route_node *rn;
@@ -425,14 +437,7 @@ static int fec_change_update_lsp(struct zebra_vrf *zvrf, struct zebra_fec *fec,
 	afi_t afi;
 	int ret = 0;
 
-	/* Uninstall label forwarding entry, if previously installed. */
-	if (old_label != MPLS_INVALID_LABEL
-	    && old_label != MPLS_LABEL_IMPLICIT_NULL)
-		lsp_uninstall(zvrf, old_label);
-
-	/* Install label forwarding entry corr. to new label, if needed. */
-	if (fec->label == MPLS_INVALID_LABEL
-	    || fec->label == MPLS_LABEL_IMPLICIT_NULL)
+	if (fec->label == MPLS_INVALID_LABEL || fec->label == MPLS_LABEL_IMPLICIT_NULL)
 		return 0;
 
 	afi = family2afi(PREFIX_FAMILY(&fec->rn->p));
@@ -450,14 +455,6 @@ static int fec_change_update_lsp(struct zebra_vrf *zvrf, struct zebra_fec *fec,
 			break;
 	}
 
-	/*
-	 * A reevaluation (uninstall) makes the entry what qualifies now: the
-	 * nexthops that no longer qualify go, those that do are installed
-	 * again unchanged (lsp_install() clears their delete mark), as a
-	 * route update does (rib_process_update_fib()).
-	 */
-	if (uninstall)
-		lsp_uninstall(zvrf, fec->label);
 	if (re && zebra_rib_labeled_unicast(re) && lsp_install(zvrf, fec->label, rn, re))
 		ret = -1;
 
@@ -502,16 +499,27 @@ void zebra_mpls_fec_nexthop_resolution_update(struct zebra_vrf *zvrf)
 		zlog_debug("VRF %s: FEC nexthop resolution %s, reevaluate FECs", zvrf_name(zvrf),
 			   zvrf->zebra_mpls_fec_nexthop_resolution ? "on" : "off");
 
-	for (af = AFI_IP; af < AFI_MAX; af++) {
-		if (zvrf->fec_table[af] == NULL)
-			continue;
-		for (rn = route_top(zvrf->fec_table[af]); rn;
-		     rn = route_next(rn)) {
-			if (!rn->info)
+	/*
+	 * The entries become what qualifies now: every FEC's entry is taken
+	 * away before any is installed again, so a label two FECs hold keeps
+	 * the nexthops of both. Those that still qualify are installed again
+	 * unchanged (lsp_install() clears their delete mark), as a route
+	 * update does (rib_process_update_fib()).
+	 */
+	for (int install = 0; install < 2; install++) {
+		for (af = AFI_IP; af < AFI_MAX; af++) {
+			if (zvrf->fec_table[af] == NULL)
 				continue;
-			fec = rn->info;
-			fec_change_update_lsp(zvrf, fec, MPLS_INVALID_LABEL,
-					      true);
+			for (rn = route_top(zvrf->fec_table[af]); rn; rn = route_next(rn)) {
+				fec = rn->info;
+				if (!fec || fec->label == MPLS_INVALID_LABEL ||
+				    fec->label == MPLS_LABEL_IMPLICIT_NULL)
+					continue;
+				if (install)
+					fec_install(zvrf, fec);
+				else
+					lsp_uninstall(zvrf, fec->label);
+			}
 		}
 	}
 }
@@ -551,6 +559,16 @@ static void fec_print(struct zebra_fec *fec, struct vty *vty,
 	if (fec->label_index != MPLS_INVALID_LABEL_INDEX)
 		vty_out(vty, ", Label Index: %u", fec->label_index);
 	vty_out(vty, "\n");
+	if (fec_label_waits(&zvrf->fec_labels, &fec->owner)) {
+		const struct fec_label_owner *holder;
+
+		holder = fec_label_holder(&zvrf->fec_labels, fec->owner.want.configured);
+		vty_out(vty, "  Configured label %s waits",
+			label2str(fec->owner.want.configured, 0, buf, BUFSIZ));
+		if (holder)
+			vty_out(vty, " for %pRN", fec_of(holder)->rn);
+		vty_out(vty, "\n");
+	}
 	if (!list_isempty(fec->client_list)) {
 		vty_out(vty, "  Client list:");
 		for (ALL_LIST_ELEMENTS_RO(fec->client_list, node, client))
@@ -578,12 +596,10 @@ static struct zebra_fec *fec_find(struct route_table *table, struct prefix *p)
 }
 
 /*
- * Add a FEC. This may be upon a client registering for a binding
- * or when a binding is configured.
+ * The FEC of a prefix, added if there is none. A new FEC holds no label
+ * and wants none.
  */
-static struct zebra_fec *fec_add(struct route_table *table, struct prefix *p,
-				 mpls_label_t label, uint32_t flags,
-				 uint32_t label_index)
+static struct zebra_fec *fec_add(struct route_table *table, struct prefix *p)
 {
 	struct route_node *rn;
 	struct zebra_fec *fec;
@@ -596,27 +612,27 @@ static struct zebra_fec *fec_add(struct route_table *table, struct prefix *p,
 		return NULL;
 
 	fec = rn->info;
-
-	if (!fec) {
-		fec = XCALLOC(MTYPE_FEC, sizeof(struct zebra_fec));
-
-		rn->info = fec;
-		fec->rn = rn;
-		fec->label = label;
-		fec->client_list = list_new();
-	} else
+	if (fec) {
 		route_unlock_node(rn); /* for the route_node_get */
+		return fec;
+	}
 
-	fec->label_index = label_index;
-	fec->flags = flags;
+	fec = XCALLOC(MTYPE_FEC, sizeof(struct zebra_fec));
+	rn->info = fec;
+	fec->rn = rn;
+	fec->label = MPLS_INVALID_LABEL;
+	fec->configured_label = MPLS_INVALID_LABEL;
+	fec->client_label = MPLS_INVALID_LABEL;
+	fec->label_index = MPLS_INVALID_LABEL_INDEX;
+	fec->client_list = list_new();
+	fec_label_owner_init(&fec->owner);
 
 	return fec;
 }
 
 /*
- * Delete a FEC. This may be upon the last client deregistering for
- * a FEC and no binding exists or when the binding is deleted and there
- * are no registered clients.
+ * Delete a FEC. The book dropped it: it has neither a binding nor a
+ * registered client.
  */
 static int fec_del(struct zebra_fec *fec)
 {
@@ -1142,6 +1158,10 @@ static int lsp_processq_add(struct zebra_lsp *lsp)
 {
 	/* If already scheduled, exit. */
 	if (CHECK_FLAG(lsp->flags, LSP_FLAG_SCHEDULED))
+		return 0;
+
+	/* The kernel has no MPLS yet: zebra_mpls_turned_on() schedules it */
+	if (!mpls_enabled)
 		return 0;
 
 	if (zrouter.lsp_process_q == NULL) {
@@ -2304,13 +2324,12 @@ void zebra_mpls_nhlfe_free(struct zebra_nhlfe *nhlfe)
 }
 
 /*
- * Registration from a client for the label binding for a FEC. If a binding
- * already exists, it is informed to the client.
- * NOTE: If there is a manually configured label binding, that is used.
- * Otherwise, if a label index is specified, it means we have to allocate the
- * label from a locally configured label block (SRGB), if one exists and index
- * is acceptable. If no label index then just register the specified label.
- * NOTE2: Either label or label_index is expected to be set to MPLS_INVALID_*
+ * Registration from a client for the label binding for a FEC: with a label,
+ * or with a label index the label derives from the global label block.
+ * Which label the FEC holds the book decides (zebra_fec_label.h): the
+ * configured binding's while it holds its label, else the client's. The
+ * client is told the label the FEC holds.
+ * NOTE: Either label or label_index is expected to be set to MPLS_INVALID_*
  * by the calling function. Register requests with both will be rejected.
  */
 int zebra_mpls_fec_register(struct zebra_vrf *zvrf, struct prefix *p,
@@ -2320,10 +2339,8 @@ int zebra_mpls_fec_register(struct zebra_vrf *zvrf, struct prefix *p,
 	struct route_table *table;
 	struct zebra_fec *fec;
 	bool new_client;
-	bool label_change = false;
-	uint32_t old_label;
+	mpls_label_t before;
 	bool have_label_index = (label_index != MPLS_INVALID_LABEL_INDEX);
-	bool is_configured_fec = false; /* indicate statically configured FEC */
 
 	table = zvrf->fec_table[family2afi(PREFIX_FAMILY(p))];
 	if (!table)
@@ -2341,7 +2358,7 @@ int zebra_mpls_fec_register(struct zebra_vrf *zvrf, struct prefix *p,
 	/* Locate FEC */
 	fec = fec_find(table, p);
 	if (!fec) {
-		fec = fec_add(table, p, label, 0, label_index);
+		fec = fec_add(table, p);
 		if (!fec) {
 			flog_err(
 				EC_ZEBRA_FEC_ADD_FAILED,
@@ -2349,63 +2366,37 @@ int zebra_mpls_fec_register(struct zebra_vrf *zvrf, struct prefix *p,
 				p, zebra_route_string(client->proto));
 			return -1;
 		}
-
-		old_label = MPLS_INVALID_LABEL;
 		new_client = true;
 	} else {
-		/* Check if the FEC has been statically defined in the config */
-		is_configured_fec = CHECK_FLAG(fec->flags, FEC_FLAG_CONFIGURED);
 		/* Client may register same FEC with different label index. */
 		new_client =
 			(listnode_lookup(fec->client_list, client) == NULL);
-		if (!new_client && fec->label_index == label_index
-		    && fec->label == label)
+		if (!new_client && fec->label_index == label_index && fec->client_label == label)
 			/* Duplicate register */
 			return 0;
-
-		/* Save current label, update the FEC */
-		old_label = fec->label;
-		fec->label_index = label_index;
 	}
 
 	if (new_client)
 		listnode_add(fec->client_list, client);
+	fec->label_index = label_index;
+	fec->client_label = label;
 
 	if (IS_ZEBRA_DEBUG_MPLS)
 		zlog_debug("FEC (%s:%u:%u)%pFX label%s %u %s by client %s%s", zvrf_name(zvrf),
 			   zvrf_id(zvrf), zvrf->table_id, p, have_label_index ? " index" : "",
 			   have_label_index ? label_index : label,
 			   new_client ? "registered" : "updated", zebra_route_string(client->proto),
-			   is_configured_fec ? ", but using statically configured label" : "");
+			   CHECK_FLAG(fec->flags, FEC_FLAG_CONFIGURED)
+				   ? ", but using statically configured label"
+				   : "");
 
-	/* If not a statically configured FEC, derive the local label
-	 * from label index or use the provided label
-	 */
-	if (!is_configured_fec) {
-		if (have_label_index)
-			fec_derive_label_from_index(zvrf, fec);
-		else
-			fec->label = label;
+	before = fec->label;
+	fec_want(zvrf, fec);
+	zebra_mpls_fec_settle(zvrf);
 
-		/* If no label change, exit. */
-		if (fec->label == old_label)
-			return 0;
-
-		label_change = true;
-	}
-
-	/* If new client or label change, update client and install or uninstall
-	 * label forwarding entry as needed.
-	 */
-	/* Inform client of label, if needed. */
-	if ((new_client && fec->label != MPLS_INVALID_LABEL) || label_change) {
-		if (IS_ZEBRA_DEBUG_MPLS)
-			zlog_debug("Update client label %u", fec->label);
+	/* a new client learns the label the FEC holds, if the settle told none */
+	if (new_client && fec->label == before && fec->label != MPLS_INVALID_LABEL)
 		fec_send(fec, client);
-	}
-
-	if (new_client || label_change)
-		return fec_change_update_lsp(zvrf, fec, old_label, false);
 
 	return 0;
 }
@@ -2439,16 +2430,8 @@ int zebra_mpls_fec_unregister(struct zebra_vrf *zvrf, struct prefix *p,
 		zlog_debug("FEC (%s:%u:%u)%pFX unregistered by client %s", zvrf_name(zvrf),
 			   zvrf_id(zvrf), zvrf->table_id, p, zebra_route_string(client->proto));
 
-	/* If not a configured entry, delete the FEC if no other clients. Before
-	 * deleting, see if any LSP needs to be uninstalled.
-	 */
-	if (!CHECK_FLAG(fec->flags, FEC_FLAG_CONFIGURED) &&
-	    list_isempty(fec->client_list)) {
-		mpls_label_t old_label = fec->label;
-		fec->label = MPLS_INVALID_LABEL; /* reset */
-		fec_change_update_lsp(zvrf, fec, old_label, false);
-		fec_del(fec);
-	}
+	fec_want(zvrf, fec);
+	zebra_mpls_fec_settle(zvrf);
 
 	return 0;
 }
@@ -2480,14 +2463,20 @@ static int zebra_mpls_cleanup_fecs_for_client(struct zserv *client)
 				if (fec_client == client) {
 					listnode_delete(fec->client_list,
 							fec_client);
-					if (!CHECK_FLAG(fec->flags, FEC_FLAG_CONFIGURED)
-					    && list_isempty(fec->client_list))
-						fec_del(fec);
+					/*
+					 * While zebra shuts down no binding
+					 * takes a label: the FECs go with
+					 * the tables.
+					 */
+					if (!zebra_router_in_shutdown())
+						fec_want(zvrf, fec);
 					break;
 				}
 			}
 		}
 	}
+	if (!zebra_router_in_shutdown())
+		zebra_mpls_fec_settle(zvrf);
 
 	return 0;
 }
@@ -2538,112 +2527,44 @@ static int zebra_mpls_cleanup_zclient_labels(struct zserv *client)
 }
 
 /*
- * Return FEC (if any) to which this label is bound.
- * Note: Only works for per-prefix binding and when the label is not
- * implicit-null.
- * TODO: Currently walks entire table, can optimize later with another
- * hash..
+ * The configured binding of a FEC to a label. It takes effect at the next
+ * zebra_mpls_fec_settle(), together with the other changes of the commit.
  */
-struct zebra_fec *zebra_mpls_fec_for_label(struct zebra_vrf *zvrf,
-					   struct prefix *p, mpls_label_t label)
-{
-	struct route_node *rn;
-	struct zebra_fec *fec;
-	int af;
-
-	for (af = AFI_IP; af < AFI_MAX; af++) {
-		if (zvrf->fec_table[af] == NULL)
-			continue;
-
-		for (rn = route_top(zvrf->fec_table[af]); rn;
-		     rn = route_next(rn)) {
-			if (!rn->info)
-				continue;
-			fec = rn->info;
-			if (fec->label == label) {
-				if (p && prefix_same(p, &rn->p))
-					return NULL;
-				return fec;
-			}
-		}
-	}
-
-	return NULL;
-}
-
-/*
- * Inform if specified label is currently bound to a FEC or not.
- */
-int zebra_mpls_label_already_bound(struct zebra_vrf *zvrf, struct prefix *p,
-				   mpls_label_t label)
-{
-	return (zebra_mpls_fec_for_label(zvrf, p, label) ? 1 : 0);
-}
-
-/*
- * Add static FEC to label binding. If there are clients registered for this
- * FEC, notify them. If there are labeled routes for this FEC, install the
- * label forwarding entry.
-*/
 int zebra_mpls_static_fec_add(struct zebra_vrf *zvrf, struct prefix *p,
 			      mpls_label_t in_label)
 {
 	struct route_table *table;
 	struct zebra_fec *fec;
-	mpls_label_t old_label;
-	int ret = 0;
 
 	table = zvrf->fec_table[family2afi(PREFIX_FAMILY(p))];
 	if (!table)
 		return -1;
 
-	/* Update existing FEC or create a new one. */
-	fec = fec_find(table, p);
+	fec = fec_add(table, p);
 	if (!fec) {
-		fec = fec_add(table, p, in_label, FEC_FLAG_CONFIGURED,
-			      MPLS_INVALID_LABEL_INDEX);
-		if (!fec) {
-			flog_err(EC_ZEBRA_FEC_ADD_FAILED,
-				 "Failed to add FEC %pFX upon config", p);
-			return -1;
-		}
-
-		if (IS_ZEBRA_DEBUG_MPLS)
-			zlog_debug("Add fec (%s:%u:%u)%pFX label %u", zvrf_name(zvrf),
-				   zvrf_id(zvrf), zvrf->table_id, p, in_label);
-	} else {
-		SET_FLAG(fec->flags, FEC_FLAG_CONFIGURED);
-		if (fec->label == in_label)
-			/* Duplicate config */
-			return 0;
-
-		/* Label change, update clients. */
-		old_label = fec->label;
-		if (IS_ZEBRA_DEBUG_MPLS)
-			zlog_debug("Update fec (%s:%u:%u)%pFX new label %u", zvrf_name(zvrf),
-				   zvrf_id(zvrf), zvrf->table_id, p, in_label);
-
-		fec->label = in_label;
-		fec_update_clients(fec);
-
-		/* Update label forwarding entries appropriately */
-		ret = fec_change_update_lsp(zvrf, fec, old_label, false);
+		flog_err(EC_ZEBRA_FEC_ADD_FAILED, "Failed to add FEC %pFX upon config", p);
+		return -1;
 	}
 
-	return ret;
+	if (IS_ZEBRA_DEBUG_MPLS)
+		zlog_debug("Bind fec (%s:%u:%u)%pFX label %u", zvrf_name(zvrf), zvrf_id(zvrf),
+			   zvrf->table_id, p, in_label);
+
+	SET_FLAG(fec->flags, FEC_FLAG_CONFIGURED);
+	fec->configured_label = in_label;
+	fec_want(zvrf, fec);
+
+	return 0;
 }
 
 /*
- * Remove static FEC to label binding. If there are no clients registered
- * for this FEC, delete the FEC; else notify clients
- * Note: Upon delete of static binding, if label index exists for this FEC,
- * client may need to be updated with derived label.
+ * The configured binding of a FEC goes. The FEC holds its clients' label
+ * then, or goes when it has no client, at the next zebra_mpls_fec_settle().
  */
 int zebra_mpls_static_fec_del(struct zebra_vrf *zvrf, struct prefix *p)
 {
 	struct route_table *table;
 	struct zebra_fec *fec;
-	mpls_label_t old_label;
 
 	table = zvrf->fec_table[family2afi(PREFIX_FAMILY(p))];
 	if (!table)
@@ -2656,73 +2577,15 @@ int zebra_mpls_static_fec_del(struct zebra_vrf *zvrf, struct prefix *p)
 		return -1;
 	}
 
-	if (IS_ZEBRA_DEBUG_MPLS) {
-		zlog_debug("Delete fec (%s:%u:%u)%pFX label %u label index %u", zvrf_name(zvrf),
+	if (IS_ZEBRA_DEBUG_MPLS)
+		zlog_debug("Unbind fec (%s:%u:%u)%pFX label %u label index %u", zvrf_name(zvrf),
 			   zvrf_id(zvrf), zvrf->table_id, p, fec->label, fec->label_index);
-	}
 
-	old_label = fec->label;
 	UNSET_FLAG(fec->flags, FEC_FLAG_CONFIGURED);
-	fec->label = MPLS_INVALID_LABEL;
+	fec->configured_label = MPLS_INVALID_LABEL;
+	fec_want(zvrf, fec);
 
-	/* If no client exists, just delete the FEC. */
-	if (list_isempty(fec->client_list)) {
-		fec_del(fec);
-		return 0;
-	}
-
-	/* Derive the local label (from label index) or reset it. */
-	fec_derive_label_from_index(zvrf, fec);
-
-	/* If there is a label change, update clients. */
-	if (fec->label == old_label)
-		return 0;
-	fec_update_clients(fec);
-
-	/* Update label forwarding entries appropriately */
-	return fec_change_update_lsp(zvrf, fec, old_label, false);
-}
-
-/*
- * Display MPLS FEC to label binding configuration (VTY command handler).
- */
-int zebra_mpls_write_fec_config(struct vty *vty, struct zebra_vrf *zvrf)
-{
-	struct route_node *rn;
-	int af;
-	struct zebra_fec *fec;
-	int write = 0;
-
-	for (af = AFI_IP; af < AFI_MAX; af++) {
-		if (zvrf->fec_table[af] == NULL)
-			continue;
-
-		for (rn = route_top(zvrf->fec_table[af]); rn;
-		     rn = route_next(rn)) {
-			if (!rn->info)
-				continue;
-
-			char lstr[BUFSIZ];
-			fec = rn->info;
-
-			if (!CHECK_FLAG(fec->flags, FEC_FLAG_CONFIGURED))
-				continue;
-
-			write = 1;
-
-			if (fec->label == MPLS_LABEL_IPV4_EXPLICIT_NULL ||
-			    fec->label == MPLS_LABEL_IPV6_EXPLICIT_NULL)
-				strlcpy(lstr, "explicit-null", sizeof(lstr));
-			else if (fec->label == MPLS_LABEL_IMPLICIT_NULL)
-				strlcpy(lstr, "implicit-null", sizeof(lstr));
-			else
-				snprintf(lstr, sizeof(lstr), "%d", fec->label);
-
-			vty_out(vty, "mpls label bind %pFX %s\n", &rn->p, lstr);
-		}
-	}
-
-	return write;
+	return 0;
 }
 
 /*
@@ -3550,74 +3413,6 @@ static void mpls_ftn_uninstall_all(struct zebra_vrf *zvrf,
 	}
 }
 
-#if defined(HAVE_CUMULUS)
-/*
- * Check that the label values used in LSP creation are consistent. The
- * main criteria is that if there is ECMP, the label operation must still
- * be consistent - i.e., all paths either do a swap or do PHP. This is due
- * to current HW restrictions.
- */
-int zebra_mpls_lsp_label_consistent(struct zebra_vrf *zvrf,
-				    mpls_label_t in_label,
-				    mpls_label_t out_label,
-				    enum nexthop_types_t gtype,
-				    union g_addr *gate, ifindex_t ifindex)
-{
-	struct hash *slsp_table;
-	struct zebra_ile tmp_ile;
-	struct zebra_lsp *lsp;
-	struct zebra_nhlfe *nhlfe;
-	const struct nexthop *nh;
-
-	/* Lookup table. */
-	slsp_table = zvrf->slsp_table;
-	if (!slsp_table)
-		return 0;
-
-	/* If entry is not present, exit. */
-	tmp_ile.in_label = in_label;
-	lsp = hash_lookup(slsp_table, &tmp_ile);
-	if (!lsp)
-		return 1;
-
-	nhlfe = nhlfe_find(&lsp->nhlfe_list, ZEBRA_LSP_STATIC,
-			   gtype, gate, ifindex);
-	if (nhlfe) {
-		nh = nhlfe->nexthop;
-
-		if (nh == NULL || nh->nh_label == NULL)
-			return 0;
-
-		if (nh->nh_label->label[0] == out_label)
-			return 1;
-
-		/* If not only NHLFE, cannot allow label change. */
-		if (nhlfe != nhlfe_list_first(&lsp->nhlfe_list) ||
-		    nhlfe_list_next(&lsp->nhlfe_list, nhlfe) != NULL)
-			return 0;
-	} else {
-		/* If other NHLFEs exist, label operation must match. */
-		nhlfe = nhlfe_list_first(&lsp->nhlfe_list);
-		if (nhlfe != NULL) {
-			int cur_op, new_op;
-
-			nh = nhlfe->nexthop;
-
-			if (nh == NULL || nh->nh_label == NULL)
-				return 0;
-
-			cur_op = (nh->nh_label->label[0] ==
-				  MPLS_LABEL_IMPLICIT_NULL);
-			new_op = (out_label == MPLS_LABEL_IMPLICIT_NULL);
-			if (cur_op != new_op)
-				return 0;
-		}
-	}
-
-	/* Label values are good. */
-	return 1;
-}
-#endif /* HAVE_CUMULUS */
 
 /*
  * Add static LSP entry. This may be the first entry for this incoming label
@@ -3916,131 +3711,31 @@ void zebra_mpls_print_lsp_table(struct vty *vty, struct zebra_vrf *zvrf,
 /*
  * Create printable string for static LSP configuration.
  */
-static char *nhlfe_config_str(const struct zebra_nhlfe *nhlfe, char *buf,
-			      int size)
-{
-	const struct nexthop *nh;
-
-	nh = nhlfe->nexthop;
-
-	buf[0] = '\0';
-	switch (nh->type) {
-	case NEXTHOP_TYPE_IPV4:
-	case NEXTHOP_TYPE_IPV4_IFINDEX:
-		inet_ntop(AF_INET, &nh->gate.ipv4, buf, size);
-		if (nh->ifindex)
-			strlcat(buf, ifindex2ifname(nh->ifindex, VRF_DEFAULT),
-				size);
-		break;
-	case NEXTHOP_TYPE_IPV6:
-	case NEXTHOP_TYPE_IPV6_IFINDEX:
-		inet_ntop(AF_INET6, &nh->gate.ipv6, buf, size);
-		if (nh->ifindex)
-			strlcat(buf,
-				ifindex2ifname(nh->ifindex, VRF_DEFAULT),
-				size);
-		break;
-	case NEXTHOP_TYPE_IFINDEX:
-		if (nh->ifindex)
-			strlcat(buf,
-				ifindex2ifname(nh->ifindex, VRF_DEFAULT),
-				size);
-		break;
-	case NEXTHOP_TYPE_BLACKHOLE:
-		break;
-	}
-
-	return buf;
-}
-
 /*
- * Display MPLS LSP configuration of all static LSPs (VTY command handler).
+ * The global label block. The labels of FECs with a label index follow at
+ * the next zebra_mpls_fec_settle().
  */
-int zebra_mpls_write_lsp_config(struct vty *vty, struct zebra_vrf *zvrf)
+void zebra_mpls_label_block_set(struct zebra_vrf *zvrf, uint32_t start_label, uint32_t end_label)
 {
-	struct zebra_lsp *lsp;
-	struct zebra_nhlfe *nhlfe;
-	struct nexthop *nh;
-	struct listnode *node;
-	struct list *slsp_list =
-		hash_get_sorted_list(zvrf->slsp_table, lsp_cmp);
+	struct route_node *rn;
+	struct zebra_fec *fec;
+	int af;
 
-	for (ALL_LIST_ELEMENTS_RO(slsp_list, node, lsp)) {
-		frr_each(nhlfe_list, &lsp->nhlfe_list, nhlfe) {
-			char buf[BUFSIZ];
-			char lstr[30];
+	if (zvrf->mpls_srgb.start_label == start_label && zvrf->mpls_srgb.end_label == end_label)
+		return;
 
-			nh = nhlfe->nexthop;
-			if (nh == NULL || nh->nh_label == NULL)
-				continue;
-
-			nhlfe_config_str(nhlfe, buf, sizeof(buf));
-
-			switch (nh->nh_label->label[0]) {
-			case MPLS_LABEL_IPV4_EXPLICIT_NULL:
-			case MPLS_LABEL_IPV6_EXPLICIT_NULL:
-				strlcpy(lstr, "explicit-null", sizeof(lstr));
-				break;
-			case MPLS_LABEL_IMPLICIT_NULL:
-				strlcpy(lstr, "implicit-null", sizeof(lstr));
-				break;
-			default:
-				snprintf(lstr, sizeof(lstr), "%u",
-					 nh->nh_label->label[0]);
-				break;
-			}
-
-			vty_out(vty, "mpls lsp %u %s %s\n", lsp->ile.in_label,
-				buf, lstr);
-		}
-	}
-
-	list_delete(&slsp_list);
-	return (zvrf->slsp_table->count ? 1 : 0);
-}
-
-/*
- * Add/update global label block.
- */
-int zebra_mpls_label_block_add(struct zebra_vrf *zvrf, uint32_t start_label,
-			       uint32_t end_label)
-{
 	zvrf->mpls_srgb.start_label = start_label;
 	zvrf->mpls_srgb.end_label = end_label;
 
-	/* Evaluate registered FECs to see if any get a label or not. */
-	fec_evaluate(zvrf);
-	return 0;
-}
-
-/*
- * Delete global label block.
- */
-int zebra_mpls_label_block_del(struct zebra_vrf *zvrf)
-{
-	zvrf->mpls_srgb.start_label = MPLS_DEFAULT_MIN_SRGB_LABEL;
-	zvrf->mpls_srgb.end_label = MPLS_DEFAULT_MAX_SRGB_LABEL;
-
-	/* Process registered FECs to clear their local label, if needed. */
-	fec_evaluate(zvrf);
-	return 0;
-}
-
-/*
- * Display MPLS global label block configuration (VTY command handler).
- */
-int zebra_mpls_write_label_block_config(struct vty *vty, struct zebra_vrf *zvrf)
-{
-	if (zvrf->mpls_srgb.start_label == 0)
-		return 0;
-
-	if ((zvrf->mpls_srgb.start_label != MPLS_DEFAULT_MIN_SRGB_LABEL)
-	    || (zvrf->mpls_srgb.end_label != MPLS_DEFAULT_MAX_SRGB_LABEL)) {
-		vty_out(vty, "mpls label global-block %u %u\n",
-			zvrf->mpls_srgb.start_label, zvrf->mpls_srgb.end_label);
+	for (af = AFI_IP; af < AFI_MAX; af++) {
+		if (zvrf->fec_table[af] == NULL)
+			continue;
+		for (rn = route_top(zvrf->fec_table[af]); rn; rn = route_next(rn)) {
+			fec = rn->info;
+			if (fec && fec->label_index != MPLS_INVALID_LABEL_INDEX)
+				fec_want(zvrf, fec);
+		}
 	}
-
-	return 1;
 }
 
 /*
@@ -4136,6 +3831,7 @@ void zebra_mpls_close_tables(struct zebra_vrf *zvrf)
 	hash_iterate(zvrf->lsp_table, lsp_uninstall_from_kernel, NULL);
 	hash_clean_and_free(&zvrf->lsp_table, lsp_table_free);
 	hash_clean_and_free(&zvrf->slsp_table, lsp_table_free);
+	fec_label_book_fini(&zvrf->fec_labels);
 	route_table_finish(zvrf->fec_table[AFI_IP]);
 	route_table_finish(zvrf->fec_table[AFI_IP6]);
 }
@@ -4160,6 +3856,7 @@ void zebra_mpls_init_tables(struct zebra_vrf *zvrf)
 	zvrf->lsp_table = hash_create_size(8, label_hash, label_cmp, buffer);
 	zvrf->fec_table[AFI_IP] = route_table_init();
 	zvrf->fec_table[AFI_IP6] = route_table_init();
+	fec_label_book_init(&zvrf->fec_labels);
 	zvrf->fec_table[AFI_IP]->cleanup = zebra_mpls_fec_node_cleanup;
 	zvrf->fec_table[AFI_IP6]->cleanup = zebra_mpls_fec_node_cleanup;
 	zvrf->mpls_flags = 0;
@@ -4169,6 +3866,8 @@ void zebra_mpls_init_tables(struct zebra_vrf *zvrf)
 
 void zebra_mpls_turned_on(void)
 {
+	struct zebra_vrf *zvrf;
+
 	if (!mpls_enabled) {
 		mpls_processq_init();
 		mpls_enabled = true;
@@ -4177,6 +3876,11 @@ void zebra_mpls_turned_on(void)
 			      zebra_mpls_cleanup_fecs_for_client);
 		hook_register(zserv_client_close,
 			      zebra_mpls_cleanup_zclient_labels);
+
+		/* the LSPs configured while the kernel had no MPLS */
+		zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+		if (zvrf && zvrf->lsp_table)
+			hash_iterate(zvrf->lsp_table, lsp_schedule, zvrf);
 	}
 }
 
