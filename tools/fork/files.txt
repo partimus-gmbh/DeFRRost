@@ -16,6 +16,8 @@ bfdd/bfd_hold.c
 bfdd/bfd_hold.h
 bfdd/bfd_model.h
 bfdd/bfd_model_rules.c
+bfdd/bfd_settings.c
+bfdd/bfd_settings.h
 bfdd/bfdd_nb_check.c
 bfdd/sbfd_reflector_range.c
 bfdd/sbfd_reflector_range.h
@@ -113,6 +115,7 @@ mgmtd/mgmt_startup.h
 mgmtd/mgmt_yang_section.c
 tests/bfdd/test_bfd_hold.c
 tests/bfdd/test_bfd_model_rules.c
+tests/bfdd/test_bfd_settings.c
 tests/bfdd/test_sbfd_reflector_range.c
 tests/bgpd/test_bgp_af_cfg_rules.c
 tests/bgpd/test_bgp_af_cfg_rules.h

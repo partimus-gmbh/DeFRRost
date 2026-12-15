@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The settings of a BFD session from its layers. Pure, no I/O.
+ *
+ * A layer holds the settings one source sets: a session's configuration,
+ * a client's registration or a profile. A setting a layer does not set is
+ * unset there, also when another layer would give it the value of the
+ * default: unset and set to the default are two states.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#ifndef _FRR_BFD_SETTINGS_H_
+#define _FRR_BFD_SETTINGS_H_
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The kind of a session: which settings apply to it. */
+enum bfd_kind {
+	BFD_KIND_SINGLE_HOP,
+	BFD_KIND_MULTI_HOP,
+	BFD_KIND_SBFD_INIT,
+	BFD_KIND_SBFD_ECHO,
+	BFD_KIND_SBFD_INIT_MULTI_HOP,
+	BFD_KIND_SBFD_ECHO_MULTI_HOP,
+	BFD_KIND_COUNT,
+};
+
+/* The settings, each one bit of a layer's set. */
+enum bfd_setting {
+	BFD_SET_ADMIN_DOWN,
+	BFD_SET_LOG_CHANGES,
+	BFD_SET_DETECT_MULT,
+	BFD_SET_MIN_TX,
+	BFD_SET_MIN_RX,
+	BFD_SET_PASSIVE,
+	BFD_SET_DEMAND,
+	BFD_SET_ECHO,
+	BFD_SET_ECHO_TX,
+	BFD_SET_ECHO_RX,
+	BFD_SET_MIN_TTL,
+	/* the key chain and meticulous, one unit */
+	BFD_SET_AUTH,
+	BFD_SET_COUNT,
+};
+
+#define BFD_SET_BIT(s) (1u << (s))
+
+#define BFD_KEY_CHAIN_LEN 33
+
+struct bfd_layer {
+	/* BFD_SET_BIT() of each setting the layer sets */
+	uint32_t set;
+	bool admin_down;
+	bool log_changes;
+	uint8_t detect_mult;
+	/* intervals in microseconds */
+	uint32_t min_tx;
+	uint32_t min_rx;
+	bool passive;
+	bool demand;
+	bool echo;
+	uint32_t echo_tx;
+	uint32_t echo_rx;
+	uint8_t min_ttl;
+	/* BFD_SET_AUTH: the key chain is set, meticulous belongs to it */
+	char key_chain[BFD_KEY_CHAIN_LEN];
+	bool meticulous;
+};
+
+/* The settings a session runs with: every setting has a value. */
+struct bfd_settings {
+	/* BFD_SET_BIT() of each setting that applies to the session's kind */
+	uint32_t applies;
+	bool admin_down;
+	bool log_changes;
+	uint8_t detect_mult;
+	uint32_t min_tx;
+	uint32_t min_rx;
+	bool passive;
+	bool demand;
+	bool echo;
+	uint32_t echo_tx;
+	uint32_t echo_rx;
+	uint8_t min_ttl;
+	/* empty: no authentication */
+	char key_chain[BFD_KEY_CHAIN_LEN];
+	bool meticulous;
+};
+
+/* The values of a setting no layer sets. */
+#define BFD_SETTINGS_DETECT_MULT 3
+#define BFD_SETTINGS_MIN_TX	 (300 * 1000)
+#define BFD_SETTINGS_MIN_RX	 (300 * 1000)
+#define BFD_SETTINGS_ECHO_TX	 (50 * 1000)
+#define BFD_SETTINGS_ECHO_RX	 (50 * 1000)
+#define BFD_SETTINGS_MIN_TTL	 254
+
+/* The settings that apply to a kind of session. */
+extern uint32_t bfd_settings_applying(enum bfd_kind kind);
+
+/*
+ * The settings of a session of kind from its own layer and the layer of its
+ * profile (NULL without one, or when the profile it names does not exist).
+ * Each setting that applies to the kind takes the value of the nearest
+ * layer that sets it, the session's first, else the default. The key chain
+ * and meticulous are one unit: both come from the nearest layer that sets
+ * the key chain, meticulous is false where that layer does not set it. A
+ * setting that does not apply to the kind has its default, whatever the
+ * layers set.
+ */
+extern void bfd_settings_resolve(enum bfd_kind kind, const struct bfd_layer *session,
+				 const struct bfd_layer *profile, struct bfd_settings *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _FRR_BFD_SETTINGS_H_ */

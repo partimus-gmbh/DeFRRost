@@ -12,6 +12,7 @@ endif
 bfdd_libbfd_a_SOURCES = \
 	bfdd/bfd.c \
 	bfdd/bfd_hold.c \
+	bfdd/bfd_settings.c \
 	bfdd/bfdd_nb.c \
 	bfdd/bfdd_nb_check.c \
 	bfdd/bfdd_nb_config.c \
@@ -38,6 +39,7 @@ clippy_scan += \
 
 noinst_HEADERS += \
 	bfdd/bfd_model.h \
+	bfdd/bfd_settings.h \
 	bfdd/bfdd_nb.h \
 	bfdd/bfd.h \
 	bfdd/bfd_hold.h \
