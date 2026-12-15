@@ -39,6 +39,7 @@
 
 #include "lib/keychain.h"
 #include "bfd.h"
+#include "bfd_state.h"
 #include "bfd_trace.h"
 #define BUF_SIZ		   1024
 #define SOCK_OPT_PRIO_HIGH 6
@@ -1480,8 +1481,8 @@ void bfd_recv_cb(struct event *t)
 	 *
 	 * RFC 5880, Section 6.6.
 	 */
-	if (!(CHECK_FLAG(bfd->flags, BFD_SESS_FLAG_DEMAND) && bfd->ses_state == PTM_BFD_UP &&
-	      bfd->remote_ses_state == PTM_BFD_UP && !bfd->polling))
+	if (!bfd_state_demand_active(CHECK_FLAG(bfd->flags, BFD_SESS_FLAG_DEMAND), bfd->ses_state,
+				     bfd->remote_ses_state, bfd->polling))
 		bfd_recvtimer_update(bfd);
 	else
 		bfd_recvtimer_delete(bfd);

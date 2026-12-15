@@ -16,6 +16,7 @@ bfdd_libbfd_a_SOURCES = \
 	bfdd/bfd_model_rules.c \
 	bfdd/bfd_owner.c \
 	bfdd/bfd_settings.c \
+	bfdd/bfd_state.c \
 	bfdd/bfdd_nb.c \
 	bfdd/bfdd_nb_check.c \
 	bfdd/bfdd_nb_config.c \
@@ -44,6 +45,7 @@ clippy_scan += \
 noinst_HEADERS += \
 	bfdd/bfd_model.h \
 	bfdd/bfd_settings.h \
+	bfdd/bfd_state.h \
 	bfdd/bfdd_nb.h \
 	bfdd/bfd.h \
 	bfdd/bfd_hold.h \
