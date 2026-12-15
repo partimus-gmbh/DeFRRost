@@ -24,156 +24,6 @@
 #include "zebra/zebra_routemap.h"
 #include "zebra/label_manager.h"
 
-static int zebra_mpls_transit_lsp(struct vty *vty, int add_cmd,
-				  const char *inlabel_str, const char *gate_str,
-				  const char *outlabel_str,
-				  const char *flag_str)
-{
-	struct zebra_vrf *zvrf;
-	int ret;
-	enum nexthop_types_t gtype;
-	union g_addr gate;
-	mpls_label_t label;
-	mpls_label_t in_label, out_label;
-
-	if (!mpls_enabled) {
-		vty_out(vty,
-			"%% MPLS not turned on in kernel, ignoring command\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
-
-	if (!inlabel_str) {
-		vty_out(vty, "%% No Label Information\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	out_label = MPLS_LABEL_IMPLICIT_NULL; /* as initialization */
-	label = atoi(inlabel_str);
-	if (!IS_MPLS_UNRESERVED_LABEL(label)) {
-		vty_out(vty, "%% Invalid label\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	if (add_cmd) {
-		if (!gate_str) {
-			vty_out(vty, "%% No Nexthop Information\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-		if (!outlabel_str) {
-			vty_out(vty, "%% No Outgoing label Information\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-	}
-
-	in_label = label;
-	gtype = NEXTHOP_TYPE_BLACKHOLE; /* as initialization */
-
-	if (gate_str) {
-		/* Gateway is a IPv4 or IPv6 nexthop. */
-		ret = inet_pton(AF_INET6, gate_str, &gate.ipv6);
-		if (ret == 1)
-			gtype = NEXTHOP_TYPE_IPV6;
-		else {
-			ret = inet_pton(AF_INET, gate_str, &gate.ipv4);
-			if (ret == 1)
-				gtype = NEXTHOP_TYPE_IPV4;
-			else {
-				vty_out(vty, "%% Invalid nexthop\n");
-				return CMD_WARNING_CONFIG_FAILED;
-			}
-		}
-	}
-
-	if (outlabel_str) {
-		if (outlabel_str[0] == 'i')
-			out_label = MPLS_LABEL_IMPLICIT_NULL;
-		else if (outlabel_str[0] == 'e' && gtype == NEXTHOP_TYPE_IPV4)
-			out_label = MPLS_LABEL_IPV4_EXPLICIT_NULL;
-		else if (outlabel_str[0] == 'e' && gtype == NEXTHOP_TYPE_IPV6)
-			out_label = MPLS_LABEL_IPV6_EXPLICIT_NULL;
-		else
-			out_label = atoi(outlabel_str);
-	}
-
-	if (add_cmd) {
-#if defined(HAVE_CUMULUS)
-		/* Check that label value is consistent. */
-		if (!zebra_mpls_lsp_label_consistent(zvrf, in_label, out_label,
-						     gtype, &gate, 0)) {
-			vty_out(vty, "%% Label value not consistent\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-#endif /* HAVE_CUMULUS */
-
-		ret = zebra_mpls_static_lsp_add(zvrf, in_label, out_label,
-						gtype, &gate, 0);
-	} else
-		ret = zebra_mpls_static_lsp_del(zvrf, in_label, gtype, &gate,
-						0);
-
-	if (ret != 0) {
-		vty_out(vty, "%% LSP cannot be %s\n",
-			add_cmd ? "added" : "deleted");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	return CMD_SUCCESS;
-}
-
-DEFUN (mpls_transit_lsp,
-       mpls_transit_lsp_cmd,
-       "mpls lsp (16-1048575) <A.B.C.D|X:X::X:X> <(16-1048575)|explicit-null|implicit-null>",
-       MPLS_STR
-       "Establish label switched path\n"
-       "Incoming MPLS label\n"
-       "IPv4 gateway address\n"
-       "IPv6 gateway address\n"
-       "Outgoing MPLS label\n"
-       "Use Explicit-Null label\n"
-       "Use Implicit-Null label\n")
-{
-	return zebra_mpls_transit_lsp(vty, 1, argv[2]->arg, argv[3]->arg,
-				      argv[4]->arg, NULL);
-}
-
-DEFUN (no_mpls_transit_lsp,
-       no_mpls_transit_lsp_cmd,
-       "no mpls lsp (16-1048575) <A.B.C.D|X:X::X:X>",
-       NO_STR
-       MPLS_STR
-       "Establish label switched path\n"
-       "Incoming MPLS label\n"
-       "IPv4 gateway address\n"
-       "IPv6 gateway address\n")
-{
-	return zebra_mpls_transit_lsp(vty, 0, argv[3]->arg, argv[4]->arg, NULL,
-				      NULL);
-}
-
-ALIAS(no_mpls_transit_lsp, no_mpls_transit_lsp_out_label_cmd,
-      "no mpls lsp (16-1048575) <A.B.C.D|X:X::X:X> <(16-1048575)|explicit-null|implicit-null>",
-      NO_STR MPLS_STR
-      "Establish label switched path\n"
-      "Incoming MPLS label\n"
-      "IPv4 gateway address\n"
-      "IPv6 gateway address\n"
-      "Outgoing MPLS label\n"
-      "Use Explicit-Null label\n"
-      "Use Implicit-Null label\n")
-
-DEFUN (no_mpls_transit_lsp_all,
-       no_mpls_transit_lsp_all_cmd,
-       "no mpls lsp (16-1048575)",
-       NO_STR
-       MPLS_STR
-       "Establish label switched path\n"
-       "Incoming MPLS label\n")
-{
-	return zebra_mpls_transit_lsp(vty, 0, argv[3]->arg, NULL, NULL, NULL);
-}
-
 static int zebra_mpls_bind(struct vty *vty, int add_cmd, const char *prefix,
 			   const char *label_str)
 {
@@ -269,7 +119,6 @@ static int zebra_mpls_config(struct vty *vty)
 
 	zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
 
-	write += zebra_mpls_write_lsp_config(vty, zvrf);
 	write += zebra_mpls_write_fec_config(vty, zvrf);
 	write += zebra_mpls_write_label_block_config(vty, zvrf);
 	write += lm_write_label_block_config_call(vty, zvrf);
@@ -438,10 +287,6 @@ void zebra_mpls_vty_init(void)
 
 	install_node(&mpls_node);
 
-	install_element(CONFIG_NODE, &mpls_transit_lsp_cmd);
-	install_element(CONFIG_NODE, &no_mpls_transit_lsp_cmd);
-	install_element(CONFIG_NODE, &no_mpls_transit_lsp_out_label_cmd);
-	install_element(CONFIG_NODE, &no_mpls_transit_lsp_all_cmd);
 
 	install_element(CONFIG_NODE, &mpls_label_bind_cmd);
 	install_element(CONFIG_NODE, &no_mpls_label_bind_cmd);

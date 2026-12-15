@@ -309,19 +309,6 @@ int mpls_lsp_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type,
 int mpls_lsp_uninstall_all_vrf(struct zebra_vrf *zvrf, enum lsp_types_t type,
 			       mpls_label_t in_label);
 
-#if defined(HAVE_CUMULUS)
-/*
- * Check that the label values used in LSP creation are consistent. The
- * main criteria is that if there is ECMP, the label operation must still
- * be consistent - i.e., all paths either do a swap or do PHP. This is due
- * to current HW restrictions.
- */
-int zebra_mpls_lsp_label_consistent(struct zebra_vrf *zvrf,
-				    mpls_label_t in_label,
-				    mpls_label_t out_label,
-				    enum nexthop_types_t gtype,
-				    union g_addr *gate, ifindex_t ifindex);
-#endif /* HAVE_CUMULUS */
 
 /*
  * Add static LSP entry. This may be the first entry for this incoming label
@@ -376,11 +363,6 @@ void zebra_mpls_print_lsp(struct vty *vty, struct zebra_vrf *zvrf,
  */
 void zebra_mpls_print_lsp_table(struct vty *vty, struct zebra_vrf *zvrf,
 				bool use_json);
-
-/*
- * Display MPLS LSP configuration of all static LSPs (VTY command handler).
- */
-int zebra_mpls_write_lsp_config(struct vty *vty, struct zebra_vrf *zvrf);
 
 /*
  * Called when VRF becomes inactive, cleans up information but keeps

@@ -201,6 +201,26 @@ const struct frr_yang_module_info frr_zebra_info = {
 			}
 		},
 #endif
+		{
+			.xpath = "/frr-zebra:zebra/mpls/static-lsp",
+			.cbs = {
+				.create = zebra_mpls_static_lsp_create,
+				.destroy = zebra_mpls_static_lsp_destroy,
+			}
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/static-lsp/nexthop",
+			.cbs = {
+				.create = zebra_mpls_static_lsp_nexthop_create,
+				.destroy = zebra_mpls_static_lsp_nexthop_destroy,
+			}
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/static-lsp/nexthop/out-label",
+			.cbs = {
+				.modify = zebra_mpls_static_lsp_nexthop_out_label_modify,
+			}
+		},
 #if HAVE_BFDD == 0
 		{
 			.xpath = "/frr-zebra:zebra/ptm-enable",

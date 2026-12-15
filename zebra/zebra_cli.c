@@ -512,6 +512,97 @@ static void zebra_on_rib_process_script_cli_write(struct vty *vty, const struct 
 }
 #endif
 
+#define ZEBRA_MPLS_XPATH "/frr-zebra:zebra/mpls"
+
+/* An address of the CLI in the form the datastore keeps it */
+static bool zebra_cli_address(struct vty *vty, const char *text, char *buf, size_t size)
+{
+	struct ipaddr addr;
+
+	if (str2ipaddr(text, &addr)) {
+		vty_out(vty, "%% Malformed address %s\n", text);
+		return false;
+	}
+	ipaddr2str(&addr, buf, size);
+	return true;
+}
+
+DEFPY_YANG (mpls_static_lsp,
+	    mpls_static_lsp_cmd,
+	    "mpls lsp (16-1048575)$in_label <A.B.C.D|X:X::X:X>$nexthop <(16-1048575)|explicit-null|implicit-null>$out_label",
+	    MPLS_STR
+	    "Establish label switched path\n"
+	    "Incoming MPLS label\n"
+	    "IPv4 gateway address\n"
+	    "IPv6 gateway address\n"
+	    "Outgoing MPLS label\n"
+	    "Use Explicit-Null label\n"
+	    "Use Implicit-Null label\n")
+{
+	char address[INET6_ADDRSTRLEN];
+	char xpath[XPATH_MAXLEN];
+
+	if (!zebra_cli_address(vty, nexthop_str, address, sizeof(address)))
+		return CMD_WARNING_CONFIG_FAILED;
+
+	snprintfrr(xpath, sizeof(xpath),
+		   ZEBRA_MPLS_XPATH "/static-lsp[in-label='%s']/nexthop[address='%s']/out-label",
+		   in_label_str, address);
+	nb_cli_enqueue_change(vty, xpath, NB_OP_MODIFY, out_label);
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+DEFPY_YANG (no_mpls_static_lsp,
+	    no_mpls_static_lsp_cmd,
+	    "no mpls lsp (16-1048575)$in_label [<A.B.C.D|X:X::X:X>$nexthop [<(16-1048575)|explicit-null|implicit-null>]]",
+	    NO_STR
+	    MPLS_STR
+	    "Establish label switched path\n"
+	    "Incoming MPLS label\n"
+	    "IPv4 gateway address\n"
+	    "IPv6 gateway address\n"
+	    "Outgoing MPLS label\n"
+	    "Use Explicit-Null label\n"
+	    "Use Implicit-Null label\n")
+{
+	char address[INET6_ADDRSTRLEN];
+	char lsp[XPATH_MAXLEN];
+	char xpath[XPATH_MAXLEN];
+	const struct lyd_node *dnode;
+
+	snprintfrr(lsp, sizeof(lsp), ZEBRA_MPLS_XPATH "/static-lsp[in-label='%s']", in_label_str);
+	if (!nexthop_str) {
+		nb_cli_enqueue_change(vty, lsp, NB_OP_DESTROY, NULL);
+		return nb_cli_apply_changes(vty, NULL);
+	}
+
+	if (!zebra_cli_address(vty, nexthop_str, address, sizeof(address)))
+		return CMD_WARNING_CONFIG_FAILED;
+
+	/* the last nexthop of a path takes the path with it */
+	dnode = yang_dnode_get(vty->candidate_config->dnode, lsp);
+	if (dnode && yang_dnode_count(dnode, "nexthop") == 1 &&
+	    yang_dnode_existsf(dnode, "nexthop[address='%s']", address)) {
+		nb_cli_enqueue_change(vty, lsp, NB_OP_DESTROY, NULL);
+		return nb_cli_apply_changes(vty, NULL);
+	}
+
+	snprintfrr(xpath, sizeof(xpath),
+		   ZEBRA_MPLS_XPATH "/static-lsp[in-label='%s']/nexthop[address='%s']",
+		   in_label_str, address);
+	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_mpls_static_lsp_nexthop_cli_write(struct vty *vty, const struct lyd_node *dnode,
+						    bool show_defaults)
+{
+	vty_out(vty, "mpls lsp %u %s %s\n", yang_dnode_get_uint32(dnode, "../in-label"),
+		yang_dnode_get_string(dnode, "address"), yang_dnode_get_string(dnode, "out-label"));
+}
+
 DEFPY_YANG (ip_zebra_import_table_distance,
 	    ip_zebra_import_table_distance_cmd,
 	    "ip import-table (1-252)$table_id [mrib]$mrib [distance (1-255)$distance] [route-map RMAP_NAME$rmap]",
@@ -3146,6 +3237,10 @@ const struct frr_yang_module_info frr_zebra_cli_info = {
 		},
 #endif
 		{
+			.xpath = "/frr-zebra:zebra/mpls/static-lsp/nexthop",
+			.cbs.cli_show = zebra_mpls_static_lsp_nexthop_cli_write,
+		},
+		{
 			.xpath = "/frr-zebra:zebra/zapi-packets",
 			.cbs.cli_show = zebra_zapi_packets_cli_write,
 		},
@@ -3515,6 +3610,8 @@ void zebra_cli_init(void)
 #ifdef HAVE_SCRIPTING
 	install_element(CONFIG_NODE, &zebra_on_rib_process_script_cmd);
 #endif
+	install_element(CONFIG_NODE, &mpls_static_lsp_cmd);
+	install_element(CONFIG_NODE, &no_mpls_static_lsp_cmd);
 	install_element(CONFIG_NODE, &zebra_zapi_packets_cmd);
 	install_element(CONFIG_NODE, &zebra_workqueue_timer_cmd);
 	install_element(CONFIG_NODE, &ip_zebra_import_table_distance_cmd);

@@ -221,6 +221,25 @@ module frr-zebra {
       "Type for VTEP flood type.";
   }
 
+  typedef static-mpls-label {
+    type union {
+      type rt-types:mpls-label-general-use;
+      type enumeration {
+        enum "explicit-null" {
+          description
+            "The explicit null label of the address family: 0 for IPv4,
+             2 for IPv6.";
+        }
+        enum "implicit-null" {
+          description
+            "The implicit null label: the label is popped.";
+        }
+      }
+    }
+    description
+      "A label of zebra's static MPLS configuration.";
+  }
+
   /* PREF64 only accepts specific prefix lengths */
   typedef pref64-prefix {
     type inet:ipv6-prefix {
@@ -3358,6 +3377,37 @@ module frr-zebra {
         "The Lua script that runs when zebra processes the results of the
          dataplane (the hook call on_rib_process_dplane_results), named
          by its file name in the script directory without .lua.";
+    }
+    container mpls {
+      description
+        "Static MPLS configuration of the default VRF.";
+      list static-lsp {
+        key "in-label";
+        description
+          "A static label switched path: the label it takes in, and the
+           nexthops it forwards to.";
+        leaf in-label {
+          type rt-types:mpls-label-general-use;
+          description
+            "The incoming label.";
+        }
+        list nexthop {
+          key "address";
+          description
+            "A nexthop of the label switched path.";
+          leaf address {
+            type inet:ip-address;
+            description
+              "The gateway address of the nexthop.";
+          }
+          leaf out-label {
+            type static-mpls-label;
+            mandatory true;
+            description
+              "The outgoing label.";
+          }
+        }
+      }
     }
     leaf ptm-enable {
       if-feature ptm-bfd;

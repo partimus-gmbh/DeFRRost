@@ -85,8 +85,6 @@ static void lsp_check_free(struct hash *lsp_table, struct zebra_lsp **plsp);
 static void lsp_free(struct hash *lsp_table, struct zebra_lsp **plsp);
 
 static char *nhlfe2str(const struct zebra_nhlfe *nhlfe, char *buf, int size);
-static char *nhlfe_config_str(const struct zebra_nhlfe *nhlfe, char *buf,
-			      int size);
 static int nhlfe_nhop_match(struct zebra_nhlfe *nhlfe,
 			    enum nexthop_types_t gtype,
 			    const union g_addr *gate, ifindex_t ifindex);
@@ -1142,6 +1140,10 @@ static int lsp_processq_add(struct zebra_lsp *lsp)
 {
 	/* If already scheduled, exit. */
 	if (CHECK_FLAG(lsp->flags, LSP_FLAG_SCHEDULED))
+		return 0;
+
+	/* The kernel has no MPLS yet: zebra_mpls_turned_on() schedules it */
+	if (!mpls_enabled)
 		return 0;
 
 	if (zrouter.lsp_process_q == NULL) {
@@ -3550,74 +3552,6 @@ static void mpls_ftn_uninstall_all(struct zebra_vrf *zvrf,
 	}
 }
 
-#if defined(HAVE_CUMULUS)
-/*
- * Check that the label values used in LSP creation are consistent. The
- * main criteria is that if there is ECMP, the label operation must still
- * be consistent - i.e., all paths either do a swap or do PHP. This is due
- * to current HW restrictions.
- */
-int zebra_mpls_lsp_label_consistent(struct zebra_vrf *zvrf,
-				    mpls_label_t in_label,
-				    mpls_label_t out_label,
-				    enum nexthop_types_t gtype,
-				    union g_addr *gate, ifindex_t ifindex)
-{
-	struct hash *slsp_table;
-	struct zebra_ile tmp_ile;
-	struct zebra_lsp *lsp;
-	struct zebra_nhlfe *nhlfe;
-	const struct nexthop *nh;
-
-	/* Lookup table. */
-	slsp_table = zvrf->slsp_table;
-	if (!slsp_table)
-		return 0;
-
-	/* If entry is not present, exit. */
-	tmp_ile.in_label = in_label;
-	lsp = hash_lookup(slsp_table, &tmp_ile);
-	if (!lsp)
-		return 1;
-
-	nhlfe = nhlfe_find(&lsp->nhlfe_list, ZEBRA_LSP_STATIC,
-			   gtype, gate, ifindex);
-	if (nhlfe) {
-		nh = nhlfe->nexthop;
-
-		if (nh == NULL || nh->nh_label == NULL)
-			return 0;
-
-		if (nh->nh_label->label[0] == out_label)
-			return 1;
-
-		/* If not only NHLFE, cannot allow label change. */
-		if (nhlfe != nhlfe_list_first(&lsp->nhlfe_list) ||
-		    nhlfe_list_next(&lsp->nhlfe_list, nhlfe) != NULL)
-			return 0;
-	} else {
-		/* If other NHLFEs exist, label operation must match. */
-		nhlfe = nhlfe_list_first(&lsp->nhlfe_list);
-		if (nhlfe != NULL) {
-			int cur_op, new_op;
-
-			nh = nhlfe->nexthop;
-
-			if (nh == NULL || nh->nh_label == NULL)
-				return 0;
-
-			cur_op = (nh->nh_label->label[0] ==
-				  MPLS_LABEL_IMPLICIT_NULL);
-			new_op = (out_label == MPLS_LABEL_IMPLICIT_NULL);
-			if (cur_op != new_op)
-				return 0;
-		}
-	}
-
-	/* Label values are good. */
-	return 1;
-}
-#endif /* HAVE_CUMULUS */
 
 /*
  * Add static LSP entry. This may be the first entry for this incoming label
@@ -3916,89 +3850,6 @@ void zebra_mpls_print_lsp_table(struct vty *vty, struct zebra_vrf *zvrf,
 /*
  * Create printable string for static LSP configuration.
  */
-static char *nhlfe_config_str(const struct zebra_nhlfe *nhlfe, char *buf,
-			      int size)
-{
-	const struct nexthop *nh;
-
-	nh = nhlfe->nexthop;
-
-	buf[0] = '\0';
-	switch (nh->type) {
-	case NEXTHOP_TYPE_IPV4:
-	case NEXTHOP_TYPE_IPV4_IFINDEX:
-		inet_ntop(AF_INET, &nh->gate.ipv4, buf, size);
-		if (nh->ifindex)
-			strlcat(buf, ifindex2ifname(nh->ifindex, VRF_DEFAULT),
-				size);
-		break;
-	case NEXTHOP_TYPE_IPV6:
-	case NEXTHOP_TYPE_IPV6_IFINDEX:
-		inet_ntop(AF_INET6, &nh->gate.ipv6, buf, size);
-		if (nh->ifindex)
-			strlcat(buf,
-				ifindex2ifname(nh->ifindex, VRF_DEFAULT),
-				size);
-		break;
-	case NEXTHOP_TYPE_IFINDEX:
-		if (nh->ifindex)
-			strlcat(buf,
-				ifindex2ifname(nh->ifindex, VRF_DEFAULT),
-				size);
-		break;
-	case NEXTHOP_TYPE_BLACKHOLE:
-		break;
-	}
-
-	return buf;
-}
-
-/*
- * Display MPLS LSP configuration of all static LSPs (VTY command handler).
- */
-int zebra_mpls_write_lsp_config(struct vty *vty, struct zebra_vrf *zvrf)
-{
-	struct zebra_lsp *lsp;
-	struct zebra_nhlfe *nhlfe;
-	struct nexthop *nh;
-	struct listnode *node;
-	struct list *slsp_list =
-		hash_get_sorted_list(zvrf->slsp_table, lsp_cmp);
-
-	for (ALL_LIST_ELEMENTS_RO(slsp_list, node, lsp)) {
-		frr_each(nhlfe_list, &lsp->nhlfe_list, nhlfe) {
-			char buf[BUFSIZ];
-			char lstr[30];
-
-			nh = nhlfe->nexthop;
-			if (nh == NULL || nh->nh_label == NULL)
-				continue;
-
-			nhlfe_config_str(nhlfe, buf, sizeof(buf));
-
-			switch (nh->nh_label->label[0]) {
-			case MPLS_LABEL_IPV4_EXPLICIT_NULL:
-			case MPLS_LABEL_IPV6_EXPLICIT_NULL:
-				strlcpy(lstr, "explicit-null", sizeof(lstr));
-				break;
-			case MPLS_LABEL_IMPLICIT_NULL:
-				strlcpy(lstr, "implicit-null", sizeof(lstr));
-				break;
-			default:
-				snprintf(lstr, sizeof(lstr), "%u",
-					 nh->nh_label->label[0]);
-				break;
-			}
-
-			vty_out(vty, "mpls lsp %u %s %s\n", lsp->ile.in_label,
-				buf, lstr);
-		}
-	}
-
-	list_delete(&slsp_list);
-	return (zvrf->slsp_table->count ? 1 : 0);
-}
-
 /*
  * Add/update global label block.
  */
@@ -4169,6 +4020,8 @@ void zebra_mpls_init_tables(struct zebra_vrf *zvrf)
 
 void zebra_mpls_turned_on(void)
 {
+	struct zebra_vrf *zvrf;
+
 	if (!mpls_enabled) {
 		mpls_processq_init();
 		mpls_enabled = true;
@@ -4177,6 +4030,11 @@ void zebra_mpls_turned_on(void)
 			      zebra_mpls_cleanup_fecs_for_client);
 		hook_register(zserv_client_close,
 			      zebra_mpls_cleanup_zclient_labels);
+
+		/* the LSPs configured while the kernel had no MPLS */
+		zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+		if (zvrf && zvrf->lsp_table)
+			hash_iterate(zvrf->lsp_table, lsp_schedule, zvrf);
 	}
 }
 
