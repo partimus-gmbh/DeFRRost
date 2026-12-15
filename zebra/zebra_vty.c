@@ -3704,9 +3704,6 @@ static int config_write_protocol(struct vty *vty)
 	frrscript_names_config_write(vty);
 #endif
 
-	/* Include netlink info */
-	netlink_config_write_helper(vty);
-
 	return 1;
 }
 
@@ -4097,66 +4094,6 @@ DEFUN_HIDDEN (show_frr,
 	return CMD_SUCCESS;
 }
 
-DEFUN_HIDDEN(zebra_kernel_netlink_batch_tx_buf,
-	     zebra_kernel_netlink_batch_tx_buf_cmd,
-	     "zebra kernel netlink batch-tx-buf (1-1048576) (1-1048576)",
-	     ZEBRA_STR
-	     "Zebra kernel interface\n"
-	     "Set Netlink parameters\n"
-	     "Set batch buffer size and send threshold\n"
-	     "Size of the buffer\n"
-	     "Send threshold\n")
-{
-	uint32_t bufsize = 0, threshold = 0;
-
-	bufsize = strtoul(argv[4]->arg, NULL, 10);
-	threshold = strtoul(argv[5]->arg, NULL, 10);
-
-	netlink_set_batch_buffer_size(bufsize, threshold, true);
-
-	return CMD_SUCCESS;
-}
-
-DEFUN_HIDDEN(no_zebra_kernel_netlink_batch_tx_buf,
-	     no_zebra_kernel_netlink_batch_tx_buf_cmd,
-	     "no zebra kernel netlink batch-tx-buf [(0-1048576)] [(0-1048576)]",
-	     NO_STR ZEBRA_STR
-	     "Zebra kernel interface\n"
-	     "Set Netlink parameters\n"
-	     "Set batch buffer size and send threshold\n"
-	     "Size of the buffer\n"
-	     "Send threshold\n")
-{
-	netlink_set_batch_buffer_size(0, 0, false);
-
-	return CMD_SUCCESS;
-}
-
-DEFPY (zebra_protodown_bit,
-       zebra_protodown_bit_cmd,
-       "zebra protodown reason-bit (0-31)$bit",
-       ZEBRA_STR
-       "Protodown Configuration\n"
-       "Reason Bit used in the kernel for application\n"
-       "Reason Bit range\n")
-{
-	if_netlink_set_frr_protodown_r_bit(bit);
-	return CMD_SUCCESS;
-}
-
-DEFPY (no_zebra_protodown_bit,
-       no_zebra_protodown_bit_cmd,
-       "no zebra protodown reason-bit [(0-31)$bit]",
-       NO_STR
-       ZEBRA_STR
-       "Protodown Configuration\n"
-       "Reason Bit used in the kernel for setting protodown\n"
-       "Reason Bit Range\n")
-{
-	if_netlink_unset_frr_protodown_r_bit();
-	return CMD_SUCCESS;
-}
-
 #ifdef HAVE_SCRIPTING
 
 DEFUN(zebra_on_rib_process_script, zebra_on_rib_process_script_cmd,
@@ -4286,11 +4223,6 @@ void zebra_vty_init(void)
 	install_element(VIEW_NODE, &zebra_test_dplane_install_plug_cmd);
 	install_element(VIEW_NODE, &zebra_test_evpn_replay_reads_fail_cmd);
 #endif
-
-	install_element(CONFIG_NODE, &zebra_kernel_netlink_batch_tx_buf_cmd);
-	install_element(CONFIG_NODE, &no_zebra_kernel_netlink_batch_tx_buf_cmd);
-	install_element(CONFIG_NODE, &zebra_protodown_bit_cmd);
-	install_element(CONFIG_NODE, &no_zebra_protodown_bit_cmd);
 
 #ifdef HAVE_SCRIPTING
 	install_element(CONFIG_NODE, &zebra_on_rib_process_script_cmd);

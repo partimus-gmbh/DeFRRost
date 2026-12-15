@@ -163,6 +163,32 @@ const struct frr_yang_module_info frr_zebra_info = {
 				.modify = zebra_pbr_nexthop_resolve_modify,
 			}
 		},
+		{
+			.xpath = "/frr-zebra:zebra/netlink-batch-tx-buffer",
+			.cbs = {
+				.create = zebra_netlink_batch_tx_buffer_create,
+				.destroy = zebra_netlink_batch_tx_buffer_destroy,
+				.apply_finish = zebra_netlink_batch_tx_buffer_apply_finish,
+			}
+		},
+		{
+			.xpath = "/frr-zebra:zebra/netlink-batch-tx-buffer/size",
+			.cbs = {
+				.modify = zebra_netlink_batch_tx_buffer_size_modify,
+			}
+		},
+		{
+			.xpath = "/frr-zebra:zebra/netlink-batch-tx-buffer/send-threshold",
+			.cbs = {
+				.modify = zebra_netlink_batch_tx_buffer_send_threshold_modify,
+			}
+		},
+		{
+			.xpath = "/frr-zebra:zebra/protodown-reason-bit",
+			.cbs = {
+				.modify = zebra_protodown_reason_bit_modify,
+			}
+		},
 #if HAVE_BFDD == 0
 		{
 			.xpath = "/frr-zebra:zebra/ptm-enable",

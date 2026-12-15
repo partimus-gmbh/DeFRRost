@@ -3310,6 +3310,40 @@ module frr-zebra {
         "Resolve the nexthop of a policy-based routing rule's table into
          the rule's action for the dataplane.";
     }
+    container netlink-batch-tx-buffer {
+      presence
+        "Batch the netlink messages to the kernel in a buffer of the size
+         and with the send threshold below instead of the defaults.";
+      description
+        "The buffer that batches the netlink messages to the kernel.";
+      leaf size {
+        type uint32 {
+          range "1..1048576";
+        }
+        units "bytes";
+        mandatory true;
+        description
+          "The size of the buffer.";
+      }
+      leaf send-threshold {
+        type uint32 {
+          range "1..1048576";
+        }
+        units "bytes";
+        mandatory true;
+        description
+          "The fill level of the buffer at which it is sent.";
+      }
+    }
+    leaf protodown-reason-bit {
+      type uint8 {
+        range "0..31";
+      }
+      default "7";
+      description
+        "The bit of an interface's protodown reason that FRR sets, and that
+         marks a protodown as FRR's.";
+    }
     leaf ptm-enable {
       if-feature ptm-bfd;
       type boolean;
