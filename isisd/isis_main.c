@@ -148,13 +148,10 @@ void sighup(void)
 	return;
 }
 #else
-static struct frr_daemon_info isisd_di;
+/* isisd's configuration is mgmtd's, it has no file of its own to read again. */
 void sighup(void)
 {
-	zlog_info("SIGHUP received");
-
-	/* Reload config file. */
-	vty_read_config(NULL, isisd_di.config_file, config_default);
+	zlog_info("SIGHUP received and ignored");
 }
 
 #endif
@@ -310,6 +307,9 @@ FRR_DAEMON_INFO(
 	/* the route-maps and the access- and prefix-lists come from mgmtd */
 	.flags = FRR_POLICY_BACKEND,
 #else
+	/* mgmtd reads isisd's file (python/mgmt_backends.py, "owned") */
+	.flags = FRR_NO_SPLIT_CONFIG,
+
 	.mgmt_backend = &isisd_mgmt_backend,
 #endif
 

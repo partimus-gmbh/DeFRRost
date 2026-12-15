@@ -123,6 +123,8 @@ EXPECTED = {
             FILTER,
             ROUTE_MAP,
             DEFAULTS,
+            "/frr-host:host",
+            "/frr-logging:logging",
             "/frr-isisd:isis",
             "/frr-interface:lib",
             "/ietf-key-chain:key-chains",
@@ -132,6 +134,7 @@ EXPECTED = {
             "/frr-isisd:isis",
             "/frr-interface:lib/interface/state/frr-isisd:isis",
         },
+        "rpc": {"/frr-logging"},
     },
     "bfdd": {
         "config": {
