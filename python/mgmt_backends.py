@@ -11,6 +11,9 @@ from here.
   the daemon's file DAEMON.conf when it starts (mgmtd/mgmt_vty_frontend.c).
   vtysh sends the host and logging commands to mgmtd and the debug command
   of the client of mgmtd to the daemon (VTYSH_MGMT_BACKEND).
+  The daemon installs no host or logging commands of its own, and its
+  client subscribes to them and takes the logging RPCs and the debug
+  command (lib/mgmt_be_daemon.c).
 - always: started with every configuration.
 
 The build generates lib/mgmt_backends.h from this file (--header with the

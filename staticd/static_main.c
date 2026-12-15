@@ -123,8 +123,6 @@ static const struct frr_yang_module_info *const staticd_yang_modules[] = {
 };
 
 static const char *const staticd_config_xpaths[] = {
-	"/frr-host:host",
-	"/frr-logging:logging",
 	"/frr-vrf:lib",
 	"/frr-interface:lib",
 	"/frr-routing:routing/control-plane-protocols/control-plane-protocol/frr-staticd:staticd",
@@ -134,18 +132,12 @@ static const char *const staticd_oper_xpaths[] = {
 	"/frr-backend:clients",
 };
 
-static const char *const staticd_rpc_xpaths[] = {
-	"/frr-logging",
-};
-
 /* staticd as a backend of mgmtd, besides the policy roots (lib/mgmt_be_daemon.h) */
 static const struct mgmt_be_client_cbs staticd_mgmt_backend = {
 	.config_xpaths = staticd_config_xpaths,
 	.nconfig_xpaths = array_size(staticd_config_xpaths),
 	.oper_xpaths = staticd_oper_xpaths,
 	.noper_xpaths = array_size(staticd_oper_xpaths),
-	.rpc_xpaths = staticd_rpc_xpaths,
-	.nrpc_xpaths = array_size(staticd_rpc_xpaths),
 };
 
 /*
@@ -164,7 +156,7 @@ FRR_DAEMON_INFO(staticd, STATIC,
 	.yang_modules = staticd_yang_modules,
 	.n_yang_modules = array_size(staticd_yang_modules),
 
-	.flags = FRR_NO_SPLIT_CONFIG | FRR_MGMTD_BACKEND,
+	.flags = FRR_NO_SPLIT_CONFIG,
 
 	.mgmt_backend = &staticd_mgmt_backend,
 );

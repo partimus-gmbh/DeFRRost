@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The client of mgmtd that libfrr builds for a daemon from its description
- * (lib/mgmt_be_daemon.h), in three processes: a daemon with paths of its
+ * (lib/mgmt_be_daemon.h), in four processes: a daemon with paths of its
  * own whose process loads no policy module, a daemon with no paths of its
- * own whose process loads the lists and the route-maps, and a daemon with
- * both whose process loads the lists only and names their root itself.
+ * own whose process loads the lists and the route-maps, a daemon with
+ * both whose process loads the lists only and names their root itself, and
+ * a daemon whose host and logging mgmtd owns (zebra, python/mgmt_backends.py)
+ * with paths of its own.
  *
  * Each prints what the client subscribes to (the policy roots that are
  * loaded first, then the daemon's own paths, the profile of defaults
@@ -150,9 +152,22 @@ static void print_client(struct mgmt_be_client *client)
 	owns("/frr-defaults:defaults/profile");
 }
 
-/* One process: load modules, build the client of description own. */
-static void process(const char *what, const struct frr_yang_module_info *const modules[],
-		    size_t nmodules, const struct mgmt_be_client_cbs *own)
+/* Whether the process has the command line in ENABLE_NODE. */
+static bool installed(const char *line)
+{
+	struct vty *vty = vty_new();
+	int ret;
+
+	vty->node = ENABLE_NODE;
+	ret = cmd_execute(vty, line, NULL, 0);
+	vty_close(vty);
+	return ret != CMD_ERR_NO_MATCH;
+}
+
+/* One process: load modules, build the client of daemon from description own. */
+static void process(const char *what, const char *daemon,
+		    const struct frr_yang_module_info *const modules[], size_t nmodules,
+		    const struct mgmt_be_client_cbs *own)
 {
 	struct event_loop *master;
 	struct mgmt_be_client *client;
@@ -169,14 +184,18 @@ static void process(const char *what, const struct frr_yang_module_info *const m
 	yang_module_embed(&test_embed);
 	nb_init(master, modules, nmodules, false);
 
+	printf("   %s, host and logging owned by mgmtd: %s\n", daemon,
+	       mgmt_be_daemon_owned(daemon) ? "yes" : "no");
 	printf("   before the client, first configuration awaited: %s\n",
 	       mgmt_be_client_config_awaited(NULL) ? "yes" : "no");
 	/* it never connects: the event loop does not run */
-	client = mgmt_be_daemon_client_create(master, "testd", 0, own);
+	client = mgmt_be_daemon_client_create(master, daemon, 0, own);
 	assert(client);
 	print_client(client);
+	printf("   the client's debug command: %s\n",
+	       installed("debug mgmt client backend") ? "installed" : "not installed");
 	printf("   a second client: %s\n",
-	       mgmt_be_daemon_client_create(master, "testd", 0, own) ? "created" : "refused");
+	       mgmt_be_daemon_client_create(master, daemon, 0, own) ? "created" : "refused");
 
 	mgmt_be_daemon_client_destroy();
 	printf("   destroyed, first configuration awaited: %s\n",
@@ -206,8 +225,9 @@ static const struct frr_yang_module_info *const both_modules[] = {
 };
 
 /* Each case in a process of its own: a process loads its modules once. */
-static void in_child(const char *what, const struct frr_yang_module_info *const modules[],
-		     size_t nmodules, const struct mgmt_be_client_cbs *own)
+static void in_child(const char *what, const char *daemon,
+		     const struct frr_yang_module_info *const modules[], size_t nmodules,
+		     const struct mgmt_be_client_cbs *own)
 {
 	int status;
 	pid_t pid;
@@ -216,7 +236,7 @@ static void in_child(const char *what, const struct frr_yang_module_info *const 
 	pid = fork();
 	assert(pid >= 0);
 	if (pid == 0) {
-		process(what, modules, nmodules, own);
+		process(what, daemon, modules, nmodules, own);
 		exit(0);
 	}
 	assert(waitpid(pid, &status, 0) == pid);
@@ -226,12 +246,14 @@ static void in_child(const char *what, const struct frr_yang_module_info *const 
 
 int main(int argc, char **argv)
 {
-	in_child("paths of its own, no policy module loaded", own_modules, array_size(own_modules),
-		 &own_paths);
-	in_child("no paths of its own, the lists and the route-maps loaded", policy_modules,
-		 array_size(policy_modules), NULL);
-	in_child("both, the lists loaded and named by the daemon too", both_modules,
+	in_child("paths of its own, no policy module loaded", "testd", own_modules,
+		 array_size(own_modules), &own_paths);
+	in_child("no paths of its own, the lists and the route-maps loaded", "testd",
+		 policy_modules, array_size(policy_modules), NULL);
+	in_child("both, the lists loaded and named by the daemon too", "testd", both_modules,
 		 array_size(both_modules), &both);
+	in_child("host and logging owned by mgmtd, paths of its own", "zebra", own_modules,
+		 array_size(own_modules), &own_paths);
 	printf("end.\n");
 	return 0;
 }

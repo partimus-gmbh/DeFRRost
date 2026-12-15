@@ -59,6 +59,14 @@ extern struct mgmt_be_client *mgmt_be_daemon_client_create(struct event_loop *lo
 							   const struct mgmt_be_client_cbs *own);
 
 /*
+ * Whether mgmtd owns the host and logging configuration of daemon
+ * (python/mgmt_backends.py, "owned"). The daemon then installs no host or
+ * logging commands (frr_init()), and its client subscribes to them, takes
+ * the logging RPCs and installs the client's debug command.
+ */
+extern bool mgmt_be_daemon_owned(const char *daemon);
+
+/*
  * Destroy it, if there is one. A daemon that must close it before its
  * other state ends calls it from its own end, frr_fini() calls it in any
  * case.

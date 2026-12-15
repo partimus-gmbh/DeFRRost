@@ -295,8 +295,6 @@ static const struct frr_yang_module_info *const zebra_yang_modules[] = {
 
 static const char *const zebra_config_xpaths[] = {
 	"/frr-affinity-map:lib",
-	"/frr-host:host",
-	"/frr-logging:logging",
 	"/frr-zebra:zebra",
 	"/frr-interface:lib",
 	"/frr-vrf:lib",
@@ -319,10 +317,6 @@ static void zebra_mgmt_config_init_done(struct mgmt_be_client *client, uintptr_t
 	zebra_services_config_ready();
 }
 
-static const char *const zebra_rpc_xpaths[] = {
-	"/frr-logging",
-};
-
 /* zebra as a backend of mgmtd, besides the policy roots (lib/mgmt_be_daemon.h) */
 static const struct mgmt_be_client_cbs zebra_mgmt_backend = {
 	.config_init_done = zebra_mgmt_config_init_done,
@@ -330,8 +324,6 @@ static const struct mgmt_be_client_cbs zebra_mgmt_backend = {
 	.nconfig_xpaths = array_size(zebra_config_xpaths),
 	.oper_xpaths = zebra_oper_xpaths,
 	.noper_xpaths = array_size(zebra_oper_xpaths),
-	.rpc_xpaths = zebra_rpc_xpaths,
-	.nrpc_xpaths = array_size(zebra_rpc_xpaths),
 };
 
 FRR_DAEMON_INFO(zebra, ZEBRA,
@@ -339,7 +331,7 @@ FRR_DAEMON_INFO(zebra, ZEBRA,
 	.proghelp =
 		"Daemon which manages kernel routing table management and\nredistribution between different routing protocols.",
 
-	.flags = FRR_NO_ZCLIENT | FRR_MGMTD_BACKEND,
+	.flags = FRR_NO_ZCLIENT,
 
 	.signals = zebra_signals,
 	.n_signals = array_size(zebra_signals),

@@ -566,7 +566,7 @@ CPP_NOTICE("Remove `--no_zebra` option as that it is deprecated")
 	 * access- and prefix-lists, through the client libfrr builds from
 	 * bgp_model_backend. The host and logging commands stay here: vtysh
 	 * sends them to bgpd, and bgpd does not subscribe to frr-host or
-	 * frr-logging. So not FRR_MGMTD_BACKEND (lib/libfrr.h).
+	 * frr-logging: mgmtd does not own them (python/mgmt_backends.py).
 	 */
 	if (skip_runas)
 		memset(&bgpd_privs, 0, sizeof(bgpd_privs));

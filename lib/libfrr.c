@@ -733,7 +733,7 @@ struct event_loop *frr_init(void)
 		cmd_init(-1);
 	else {
 		cmd_init(1);
-		if (!(di->flags & FRR_MGMTD_BACKEND)) {
+		if (!mgmt_be_daemon_owned(di->name)) {
 			host_cli_init();
 			log_cli_init();
 		}
