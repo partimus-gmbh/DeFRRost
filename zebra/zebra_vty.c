@@ -3685,19 +3685,6 @@ static int zebra_ip_config(struct vty *vty)
 
 static int config_write_protocol(struct vty *vty)
 {
-	if (zrouter.allow_delete)
-		vty_out(vty, "allow-external-route-update\n");
-
-	if (zrouter.ribq->spec.hold != ZEBRA_RIB_PROCESS_HOLD_TIME)
-		vty_out(vty, "zebra work-queue %u\n", zrouter.ribq->spec.hold);
-
-	if (zrouter.packets_to_process != ZEBRA_ZAPI_PACKETS_TO_PROCESS)
-		vty_out(vty, "zebra zapi-packets %u\n",
-			zrouter.packets_to_process);
-
-	/* Include dataplane info */
-	dplane_config_write_helper(vty);
-
 	zebra_evpn_mh_config_write(vty);
 
 	return 1;
