@@ -23,6 +23,7 @@
 
 #include "bfdd/bfd_hold.h"
 #include "bfdd/bfd_settings.h"
+#include "bfdd/bfd_state.h"
 #include "lib/vrf.h"
 #include "lib/keychain.h"
 #include "lib/bfd.h"
@@ -925,6 +926,27 @@ void bfd_session_unconfigure(struct bfd_session *bs);
  * flag and its references: none for no session.
  */
 struct bfd_hold bfd_session_hold(const struct bfd_session *bs);
+
+/*
+ * A session's state entry and the texts it points to: what frr-bfd's list
+ * session and the classic show commands give of the session, read at one
+ * instant (bfd_session_snapshot()). Not to be copied: the entry points into
+ * the texts.
+ */
+struct bfd_session_snapshot {
+	char vrf[VRF_NAMSIZ];
+	char l3vpn[65];
+	char peer[INET6_ADDRSTRLEN];
+	char local[INET6_ADDRSTRLEN];
+	char ifname[IFNAMSIZ];
+	char name[BFD_NAME_SIZE + 1];
+	char profile[64];
+	char key_chain[MAXKEYCHAINNAMELEN + 1];
+	struct bfd_state_entry entry;
+};
+
+/* The state of bs now into st. */
+void bfd_session_snapshot(const struct bfd_session *bs, struct bfd_session_snapshot *st);
 /*
  * The configuration gives bs up (bfd_hold_step(), BFD_HOLD_DESTROY_APPLY):
  * with clients left the session is theirs again (unconfigured), without

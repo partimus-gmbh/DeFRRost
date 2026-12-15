@@ -20,6 +20,7 @@
 #include "lib/darr.h"
 
 #include "bfd.h"
+#include "bfd_model.h"
 #include "bfd_trace.h"
 
 DEFINE_MTYPE_STATIC(BFDD, BFDD_CONFIG, "long-lived configuration memory");
@@ -381,6 +382,123 @@ struct bfd_hold bfd_session_hold(const struct bfd_session *bs)
 	hold.config = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG);
 	hold.clients = bs->refcount - (hold.config ? 1 : 0);
 	return hold;
+}
+
+/*
+ * The key chain of a session's authentication: the one it runs with, else
+ * the one its configuration names that does not exist (yet). NULL: none.
+ */
+static const char *bfd_session_key_chain(const struct bfd_session *bs)
+{
+	if (bs->kc)
+		return bs->kc->name;
+	if (bs->peer_profile.auth_config.key_chain_name[0] != '\0')
+		return bs->peer_profile.auth_config.key_chain_name;
+	if (bs->profile && bs->profile->auth_config.key_chain_name[0] != '\0')
+		return bs->profile->auth_config.key_chain_name;
+	return NULL;
+}
+
+static void bfd_session_counters(const struct bfd_session_stats *s, struct bfd_state_counters *c)
+{
+	c->up = s->session_up;
+	c->down = s->session_down;
+	c->control_rx = s->rx_ctrl_pkt;
+	c->control_rx_invalid = s->rx_bad_ctrl_pkt;
+	c->control_tx = s->tx_ctrl_pkt;
+	c->send_failures = s->tx_fail_pkt;
+	c->echo_rx = s->rx_echo_pkt;
+	c->echo_tx = s->tx_echo_pkt;
+	c->client_notifications = s->znotification;
+	c->auth_failures = s->rx_pkt_authentication_failure;
+	c->auth_type_mismatches = s->rx_pkt_authentication_type_mismatch;
+	c->auth_password_mismatches = s->rx_pkt_authentication_simple_password_mismatch;
+	c->auth_digest_mismatches = s->rx_pkt_authentication_keyed_sha1_mismatch;
+	c->auth_sequence_errors = s->rx_pkt_authentication_keyed_sha1_sequence_error;
+	c->auth_meticulous_sequence_errors =
+		s->rx_pkt_authentication_keyed_sha1_sequence_meticulous_error;
+}
+
+void bfd_session_snapshot(const struct bfd_session *bs, struct bfd_session_snapshot *st)
+{
+	struct bfd_state_facts f = {};
+	const char *chain = bfd_session_key_chain(bs);
+	const char *l3vpn = bfd_model_l3vpn_of_vrf(bs->key.vrfname);
+	struct key *key = bs->kc ? bfd_keychain_key_find_active(bs->kc, bs->auth_meticulous) : NULL;
+	uint8_t i;
+
+	memset(st, 0, sizeof(*st));
+	strlcpy(st->vrf, bs->key.vrfname, sizeof(st->vrf));
+	inet_ntop(bs->key.family, &bs->key.peer, st->peer, sizeof(st->peer));
+	if (memcmp(&bs->key.local, &zero_addr, sizeof(bs->key.local)))
+		inet_ntop(bs->key.family, &bs->key.local, st->local, sizeof(st->local));
+	strlcpy(st->ifname, bs->key.ifname, sizeof(st->ifname));
+	strlcpy(st->name, bs->bfd_name, sizeof(st->name));
+	if (l3vpn)
+		strlcpy(st->l3vpn, l3vpn, sizeof(st->l3vpn));
+	if (bs->profile_name)
+		strlcpy(st->profile, bs->profile_name, sizeof(st->profile));
+	if (chain)
+		strlcpy(st->key_chain, chain, sizeof(st->key_chain));
+
+	f.kind = bfd_session_kind(bs);
+	f.vrf = st->vrf;
+	f.l3vpn = l3vpn ? st->l3vpn : NULL;
+	f.peer = st->peer;
+	f.local = st->local[0] ? st->local : NULL;
+	f.ifname = st->ifname;
+	f.name = st->name;
+	f.configured = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG);
+	f.clients = bfd_session_hold(bs).clients;
+	f.profile = bs->profile_name ? st->profile : NULL;
+
+	f.local_discr = bs->discrs.my_discr;
+	f.remote_discr = bs->discrs.remote_discr;
+	f.local_state = bs->ses_state;
+	f.remote_state = bs->remote_ses_state;
+	f.local_diag = bs->local_diag;
+	f.remote_diag = bs->remote_diag;
+	f.detect_mult = bs->detect_mult;
+	f.remote_detect_mult = bs->remote_detect_mult;
+
+	f.passive = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_PASSIVE);
+	f.demand = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_DEMAND);
+	f.log_changes = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_LOG_SESSION_CHANGES);
+	f.echo = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_ECHO);
+	f.min_ttl = bs->mh_ttl;
+	f.remote_demand = bs->remote_demand_mode;
+	f.echo_active = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_ECHO_ACTIVE);
+	f.polling = bs->polling;
+
+	f.desired_min_tx = bs->timers.desired_min_tx;
+	f.required_min_rx = bs->timers.required_min_rx;
+	f.cur_required_min_rx = bs->cur_timers.required_min_rx;
+	f.desired_min_echo_tx = bs->timers.desired_min_echo_tx;
+	f.required_min_echo_rx = bs->timers.required_min_echo_rx;
+	f.remote_desired_min_tx = bs->remote_timers.desired_min_tx;
+	f.remote_required_min_rx = bs->remote_timers.required_min_rx;
+	f.remote_required_min_echo_rx = bs->remote_timers.required_min_echo;
+	f.xmt_to = bs->xmt_TO;
+	f.xmt_to_jittered = bs->xmt_TO_actual;
+	f.detect_to = bs->detect_TO;
+	f.echo_xmt_to = bs->echo_xmt_TO;
+	f.echo_detect_to = bs->echo_detect_TO;
+	for (i = 0; i < BFD_STATE_RTT_SAMPLES && i < BFD_RTT_SAMPLE; i++)
+		f.rtt[i] = bs->rtt[i];
+	f.rtt_count = bs->rtt_valid;
+
+	f.up_at = bs->uptime.tv_sec;
+	f.down_at = bs->downtime.tv_sec;
+	f.now_mono = monotime(NULL);
+	f.now_real = time(NULL);
+
+	f.key_chain = chain ? st->key_chain : NULL;
+	f.meticulous = bs->auth_meticulous;
+	f.auth_type = key ? map_keychain_algo_to_bfd_auth_type(key->hash_algo, bs->auth_meticulous)
+			  : 0;
+	bfd_session_counters(&bs->stats, &f.counters);
+
+	bfd_state_map(&f, &st->entry);
 }
 
 enum bfd_hold_action bfd_session_config_release(struct bfd_session *bs)

@@ -13,6 +13,7 @@ bfdd_libbfd_a_SOURCES = \
 	bfdd/bfd.c \
 	bfdd/bfd_hold.c \
 	bfdd/bfd_model.c \
+	bfdd/bfd_model_state.c \
 	bfdd/bfd_model_rules.c \
 	bfdd/bfd_owner.c \
 	bfdd/bfd_settings.c \

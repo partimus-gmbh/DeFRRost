@@ -16,6 +16,7 @@ extern "C" {
 #define BFD_MODEL_TOP	   "/frr-bfd:bfd"
 #define BFD_MODEL_L3VPN	   "/frr-services:services/l3vpn"
 #define BFD_MODEL_SESSIONS BFD_MODEL_L3VPN "/frr-bfd:bfd"
+#define BFD_MODEL_SESSION  BFD_MODEL_TOP "/session"
 
 struct lyd_node;
 struct nb_config;
@@ -33,6 +34,39 @@ extern const struct frr_yang_module_info frr_services_bfdd_info;
 extern void bfd_model_yield(void);
 /* bfdd ends: frr-bfd's records go, the sessions go with bfd_shutdown(). */
 extern void bfd_model_terminate(void);
+
+/*
+ * The l3vpn of frr-services whose VRF is vrf (its vrf leaf, else its name),
+ * NULL where none is. Valid until the next commit.
+ */
+extern const char *bfd_model_l3vpn_of_vrf(const char *vrf);
+
+/* The session of a session entry of the configuration, NULL while it has none. */
+struct bfd_session;
+extern const struct bfd_session *bfd_model_entry_session(const struct lyd_node *entry);
+
+/*
+ * The state of the sessions (bfd_model_state.c): the list session, keyed
+ * and walked by local discriminator, and the local discriminator of each
+ * session entry of the configuration.
+ */
+struct nb_cb_get_next_args;
+struct nb_cb_get_keys_args;
+struct nb_cb_lookup_entry_args;
+struct nb_cb_get_elem_args;
+extern const void *bfd_model_session_get_next(struct nb_cb_get_next_args *args);
+extern int bfd_model_session_get_keys(struct nb_cb_get_keys_args *args);
+extern const void *bfd_model_session_lookup_entry(struct nb_cb_lookup_entry_args *args);
+extern const void *bfd_model_session_lookup_next(struct nb_cb_lookup_entry_args *args);
+extern struct yang_data *bfd_model_session_leaf_get_elem(struct nb_cb_get_elem_args *args);
+extern const void *bfd_model_entry_get_next_single_hop(struct nb_cb_get_next_args *args);
+extern const void *bfd_model_entry_get_next_multi_hop(struct nb_cb_get_next_args *args);
+extern const void *bfd_model_entry_get_next_sbfd(struct nb_cb_get_next_args *args);
+extern const void *bfd_model_entry_lookup_single_hop(struct nb_cb_lookup_entry_args *args);
+extern const void *bfd_model_entry_lookup_multi_hop(struct nb_cb_lookup_entry_args *args);
+extern const void *bfd_model_entry_lookup_sbfd(struct nb_cb_lookup_entry_args *args);
+extern int bfd_model_entry_get_keys(struct nb_cb_get_keys_args *args);
+extern struct yang_data *bfd_model_entry_discr_get_elem(struct nb_cb_get_elem_args *args);
 
 /*
  * The rules of frr-bfd that read the configuration alone

@@ -70,6 +70,15 @@ struct bfd_model_want {
 /* the session entries frr-bfd holds, in no order */
 static struct bfd_model_entry **held;
 
+/* An l3vpn of frr-services: its name and its VRF. */
+struct bfd_model_l3vpn {
+	char name[65];
+	char vrf[VRF_NAMSIZ];
+};
+
+/* the l3vpns of the configuration */
+static struct bfd_model_l3vpn *l3vpns;
+
 static void layer_ms(const struct lyd_node *e, const char *leaf, enum bfd_setting setting,
 		     struct bfd_layer *l, uint32_t *value)
 {
@@ -224,9 +233,12 @@ static int bfd_model_l3vpn_read(const struct lyd_node *l3vpn, void *arg)
 	struct want_walk *walk = arg;
 	static const char *const lists[] = { "frr-bfd:bfd/single-hop", "frr-bfd:bfd/multi-hop",
 					     "frr-bfd:bfd/sbfd" };
+	struct bfd_model_l3vpn *known = darr_append(l3vpns);
 	size_t i;
 
 	walk->vrf = vrf_of_l3vpn(l3vpn, NULL);
+	strlcpy(known->name, yang_dnode_get_string(l3vpn, "name"), sizeof(known->name));
+	strlcpy(known->vrf, walk->vrf, sizeof(known->vrf));
 	for (i = 0; i < array_size(lists); i++)
 		yang_dnode_iterate(bfd_model_entry_read, walk, l3vpn, "%s", lists[i]);
 	return YANG_ITER_CONTINUE;
@@ -434,6 +446,7 @@ static void bfd_model_apply(const struct lyd_node *tree)
 {
 	struct want_walk walk = {};
 
+	darr_reset(l3vpns);
 	if (tree)
 		yang_dnode_iterate(bfd_model_l3vpn_read, &walk, tree, BFD_MODEL_L3VPN);
 	bfd_model_give_back(walk.wants);
@@ -476,21 +489,38 @@ void bfd_model_terminate(void)
 	darr_foreach_p (held, e)
 		bfd_model_entry_free(*e);
 	darr_free(held);
+	darr_free(l3vpns);
 }
 
-/*
- * frr-bfd's state (the session list, the local discriminator of each entry)
- * is not served yet: bfdd does not offer it to mgmtd (bfdd_oper_xpaths),
- * so nothing asks bfdd for it.
- */
-static const struct lyd_node *bfd_model_state(void **lock)
+const char *bfd_model_l3vpn_of_vrf(const char *vrf)
 {
+	struct bfd_model_l3vpn *l3vpn;
+
+	darr_foreach_p (l3vpns, l3vpn)
+		if (strmatch(l3vpn->vrf, vrf))
+			return l3vpn->name;
 	return NULL;
 }
 
+/* The session of a session entry of the configuration, NULL while it has none. */
+const struct bfd_session *bfd_model_entry_session(const struct lyd_node *entry)
+{
+	char path[XPATH_MAXLEN];
+	struct bfd_model_entry *held_entry;
+
+	yang_dnode_get_path(entry, path, sizeof(path));
+	held_entry = held_find(path);
+	return held_entry ? held_entry->bs : NULL;
+}
+
+#define SESSION_LEAF(path)                                                                        \
+	{                                                                                         \
+		.xpath = BFD_MODEL_SESSION "/" path,                                              \
+		.cbs.get_elem = bfd_model_session_leaf_get_elem,                                  \
+	}
+
 const struct frr_yang_module_info frr_bfd_info = {
 	.name = "frr-bfd",
-	.get_tree_locked = bfd_model_state,
 	.validate_candidate = bfd_model_validate_candidate,
 	.validate_on = bfd_model_validate_on,
 	.nodes = {
@@ -503,6 +533,110 @@ const struct frr_yang_module_info frr_bfd_info = {
 			.xpath = BFD_MODEL_TOP "/sbfd-reflector",
 			.cbs.apply_finish = bfd_model_finish,
 			.cbs.flags = F_NB_CB_FINISH_OBJECT,
+		},
+		{
+			.xpath = BFD_MODEL_SESSION,
+			.cbs = {
+				.get_next = bfd_model_session_get_next,
+				.get_keys = bfd_model_session_get_keys,
+				.lookup_entry = bfd_model_session_lookup_entry,
+				.lookup_next = bfd_model_session_lookup_next,
+			},
+		},
+		SESSION_LEAF("local-discriminator"),
+		SESSION_LEAF("kind"),
+		SESSION_LEAF("l3vpn"),
+		SESSION_LEAF("vrf"),
+		SESSION_LEAF("address"),
+		SESSION_LEAF("source-address"),
+		SESSION_LEAF("interface"),
+		SESSION_LEAF("name"),
+		SESSION_LEAF("multi-hop"),
+		SESSION_LEAF("configured"),
+		SESSION_LEAF("client-count"),
+		SESSION_LEAF("profile"),
+		SESSION_LEAF("remote-discriminator"),
+		SESSION_LEAF("local-state"),
+		SESSION_LEAF("remote-state"),
+		SESSION_LEAF("local-diagnostic"),
+		SESSION_LEAF("remote-diagnostic"),
+		SESSION_LEAF("detect-multiplier"),
+		SESSION_LEAF("remote-detect-multiplier"),
+		SESSION_LEAF("passive"),
+		SESSION_LEAF("demand-mode"),
+		SESSION_LEAF("remote-demand-mode"),
+		SESSION_LEAF("log-session-changes"),
+		SESSION_LEAF("minimum-ttl"),
+		SESSION_LEAF("desired-transmit-interval"),
+		SESSION_LEAF("required-receive-interval"),
+		SESSION_LEAF("required-echo-receive-interval"),
+		SESSION_LEAF("desired-echo-transmit-interval"),
+		SESSION_LEAF("remote-desired-transmit-interval"),
+		SESSION_LEAF("remote-required-receive-interval"),
+		SESSION_LEAF("remote-required-echo-receive-interval"),
+		SESSION_LEAF("transmit-interval"),
+		SESSION_LEAF("jittered-transmit-interval"),
+		SESSION_LEAF("receive-interval"),
+		SESSION_LEAF("detection-time"),
+		SESSION_LEAF("echo-transmit-interval"),
+		SESSION_LEAF("echo-detection-time"),
+		SESSION_LEAF("detection-mode"),
+		SESSION_LEAF("round-trip-time/minimum"),
+		SESSION_LEAF("round-trip-time/average"),
+		SESSION_LEAF("round-trip-time/maximum"),
+		SESSION_LEAF("last-up-time"),
+		SESSION_LEAF("last-down-time"),
+		SESSION_LEAF("authentication/key-chain"),
+		SESSION_LEAF("authentication/meticulous"),
+		SESSION_LEAF("authentication/active"),
+		SESSION_LEAF("authentication/type"),
+		SESSION_LEAF("counters/up-count"),
+		SESSION_LEAF("counters/down-count"),
+		SESSION_LEAF("counters/control-packets-received"),
+		SESSION_LEAF("counters/control-packets-received-invalid"),
+		SESSION_LEAF("counters/control-packets-sent"),
+		SESSION_LEAF("counters/send-failures"),
+		SESSION_LEAF("counters/echo-packets-received"),
+		SESSION_LEAF("counters/echo-packets-sent"),
+		SESSION_LEAF("counters/client-notifications"),
+		SESSION_LEAF("counters/authentication-failures"),
+		SESSION_LEAF("counters/authentication-type-mismatches"),
+		SESSION_LEAF("counters/simple-password-mismatches"),
+		{
+			.xpath = BFD_MODEL_SESSIONS "/single-hop",
+			.cbs = {
+				.get_next = bfd_model_entry_get_next_single_hop,
+				.get_keys = bfd_model_entry_get_keys,
+				.lookup_entry = bfd_model_entry_lookup_single_hop,
+			},
+		},
+		{
+			.xpath = BFD_MODEL_SESSIONS "/single-hop/local-discriminator",
+			.cbs.get_elem = bfd_model_entry_discr_get_elem,
+		},
+		{
+			.xpath = BFD_MODEL_SESSIONS "/multi-hop",
+			.cbs = {
+				.get_next = bfd_model_entry_get_next_multi_hop,
+				.get_keys = bfd_model_entry_get_keys,
+				.lookup_entry = bfd_model_entry_lookup_multi_hop,
+			},
+		},
+		{
+			.xpath = BFD_MODEL_SESSIONS "/multi-hop/local-discriminator",
+			.cbs.get_elem = bfd_model_entry_discr_get_elem,
+		},
+		{
+			.xpath = BFD_MODEL_SESSIONS "/sbfd",
+			.cbs = {
+				.get_next = bfd_model_entry_get_next_sbfd,
+				.get_keys = bfd_model_entry_get_keys,
+				.lookup_entry = bfd_model_entry_lookup_sbfd,
+			},
+		},
+		{
+			.xpath = BFD_MODEL_SESSIONS "/sbfd/local-discriminator",
+			.cbs.get_elem = bfd_model_entry_discr_get_elem,
 		},
 		{
 			.xpath = NULL,
