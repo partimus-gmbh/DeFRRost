@@ -1279,18 +1279,6 @@ void cli_show_isis_mpls_te_router_addr_ipv6(struct vty *vty, const struct lyd_no
 	vty_out(vty, " mpls-te router-address ipv6 %s\n", yang_dnode_get_string(dnode, NULL));
 }
 
-DEFPY_YANG(isis_mpls_te_inter_as, isis_mpls_te_inter_as_cmd,
-      "[no] mpls-te inter-as [level-1|level-1-2|level-2-only]",
-      NO_STR MPLS_TE_STR
-      "Configure MPLS-TE Inter-AS support\n"
-      "AREA native mode self originate INTER-AS LSP with L1 only flooding scope\n"
-      "AREA native mode self originate INTER-AS LSP with L1 and L2 flooding scope\n"
-      "AS native mode self originate INTER-AS LSP with L2 only flooding scope\n")
-{
-	vty_out(vty, "MPLS-TE Inter-AS is not yet supported\n");
-	return CMD_SUCCESS;
-}
-
 /*
  * XPath: /frr-isisd:isis/instance/mpls-te/export
  */
@@ -3928,7 +3916,6 @@ void isis_cli_init(void)
 	install_element(ISIS_NODE, &no_isis_mpls_te_router_addr_cmd);
 	install_element(ISIS_NODE, &isis_mpls_te_router_addr_v6_cmd);
 	install_element(ISIS_NODE, &no_isis_mpls_te_router_addr_v6_cmd);
-	install_element(ISIS_NODE, &isis_mpls_te_inter_as_cmd);
 	install_element(ISIS_NODE, &isis_mpls_te_export_cmd);
 	install_element(ISIS_NODE, &no_isis_mpls_te_export_cmd);
 	install_element(ISIS_NODE, &isis_distribute_link_state_cmd);
