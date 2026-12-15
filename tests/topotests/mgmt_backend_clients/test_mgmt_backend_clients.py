@@ -148,7 +148,7 @@ EXPECTED = {
             "/frr-bfdd:bfdd",
             "/ietf-key-chain:key-chains",
         },
-        "oper": {"/frr-bfdd:bfdd", "/frr-bfd:bfd"},
+        "oper": {"/frr-bfdd:bfdd", "/frr-bfd:bfd", L3VPN + "/frr-bfd:bfd"},
         "rpc": {"/frr-logging"},
     },
     "pbrd": {"config": {FILTER, DEFAULTS}},
