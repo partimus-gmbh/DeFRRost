@@ -15,13 +15,15 @@ from here.
   client subscribes to them and takes the logging RPCs and the debug
   command (lib/mgmt_be_daemon.c).
   tools/frrcommon.sh looks for the profile of defaults in its file.
-- always: started with every configuration (tools/frrcommon.sh).
+  A topotest waits for its connection to mgmtd.
+- always: started with every configuration (tools/frrcommon.sh), and with
+  zebra in a topotest.
 
 The build generates lib/mgmt_backends.h from this file (--header with the
 daemons it builds), and checks the table first: a name that is no daemon
 of the source tree (vtysh_daemons in a subdir.am) or an unknown fact fails
 it. configure takes the lists of tools/frrcommon.sh from it (--always,
---owned-files).
+--owned-files). The topotests read it (tests/topotests/lib/topotest.py).
 """
 
 import argparse
