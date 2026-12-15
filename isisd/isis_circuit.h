@@ -234,6 +234,9 @@ void isis_circuit_af_set(struct isis_circuit *circuit, bool ip_router, bool ipv6
 ferr_r isis_circuit_passive_set(struct isis_circuit *circuit, bool passive);
 void isis_circuit_is_type_set(struct isis_circuit *circuit, int is_type);
 void isis_circuit_circ_type_set(struct isis_circuit *circuit, int circ_type);
+/* Why the configured network type is not the circuit's, NULL when it is. */
+const char *isis_circuit_type_not_applied(const struct isis_circuit *circuit);
+void isis_circuit_area_tag_set(struct isis_circuit *circuit, const char *tag);
 
 ferr_r isis_circuit_metric_set(struct isis_circuit *circuit, int level, int metric);
 

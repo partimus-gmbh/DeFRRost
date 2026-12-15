@@ -2898,6 +2898,8 @@ static int isis_instance_flex_algo_affinity_set(struct nb_cb_create_args *args, 
 
 static int isis_instance_flex_algo_affinity_unset(struct nb_cb_destroy_args *args, int type)
 {
+	const struct lyd_node *old;
+	uint16_t bit_position;
 	struct affinity_map *map;
 	struct isis_area *area;
 	struct admin_group *ag;
@@ -2909,13 +2911,6 @@ static int isis_instance_flex_algo_affinity_unset(struct nb_cb_destroy_args *arg
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		map = affinity_map_get(val);
-		if (!map) {
-			snprintf(args->errmsg, args->errmsg_len, "affinity map %s isn't found",
-				 val);
-			return NB_ERR_VALIDATION;
-		}
-		break;
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		break;
@@ -2927,11 +2922,22 @@ static int isis_instance_flex_algo_affinity_unset(struct nb_cb_destroy_args *arg
 			snprintf(args->errmsg, args->errmsg_len, "flex-algo object not found");
 			return NB_ERR_RESOURCE;
 		}
+		/*
+		 * The map goes in the same commit (its bit position is in the
+		 * configuration the commit replaces) or went before.
+		 */
 		map = affinity_map_get(val);
-		if (!map) {
-			snprintf(args->errmsg, args->errmsg_len, "affinity map %s isn't found",
-				 val);
-			return NB_ERR_RESOURCE;
+		old = yang_dnode_getf(args->dnode,
+				      "/frr-affinity-map:lib/affinity-maps/affinity-map[name=%pSX]/value",
+				      val);
+		if (map)
+			bit_position = map->bit_position;
+		else if (old)
+			bit_position = yang_dnode_get_uint16(old, NULL);
+		else {
+			zlog_warn("ISIS-FlexAlgo (%s): flex-algo %u keeps the bit of affinity %s, whose affinity map is gone",
+				  area->area_tag, algorithm, val);
+			break;
 		}
 		if (type == AFFINITY_INCLUDE_ANY)
 			ag = &fa->admin_group_include_any;
@@ -2942,7 +2948,7 @@ static int isis_instance_flex_algo_affinity_unset(struct nb_cb_destroy_args *arg
 		else
 			break;
 
-		admin_group_unset(ag, map->bit_position);
+		admin_group_unset(ag, bit_position);
 		if (area->admin_group_send_zero)
 			admin_group_allow_explicit_zero(ag);
 		lsp_regenerate_schedule(area, area->is_type, 0);
@@ -3578,14 +3584,13 @@ int lib_interface_isis_area_tag_modify(struct nb_cb_modify_args *args)
 {
 	struct isis_circuit *circuit;
 
-	if (args->event == NB_EV_VALIDATE) {
-		circuit = nb_running_get_entry_non_rec(lyd_parent(args->dnode), NULL, false);
-		if (circuit) {
-			snprintf(args->errmsg, args->errmsg_len,
-				 "Changing area tag is not allowed");
-			return NB_ERR_VALIDATION;
-		}
-	}
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	/* a new circuit took its tag when it was made */
+	circuit = nb_running_get_entry_non_rec(lyd_parent(args->dnode), NULL, false);
+	if (circuit)
+		isis_circuit_area_tag_set(circuit, yang_dnode_get_string(args->dnode, NULL));
 
 	return NB_OK;
 }
@@ -3963,21 +3968,6 @@ int lib_interface_isis_network_type_modify(struct nb_cb_modify_args *args)
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		circuit = nb_running_get_entry(args->dnode, NULL, false);
-		if (!circuit)
-			break;
-		if (circuit->circ_type == CIRCUIT_T_LOOPBACK) {
-			snprintf(args->errmsg, args->errmsg_len,
-				 "Cannot change network type on loopback interface");
-			return NB_ERR_VALIDATION;
-		}
-		if (net_type == CIRCUIT_T_BROADCAST && circuit->state == C_STATE_UP &&
-		    !if_is_broadcast(circuit->interface)) {
-			snprintf(args->errmsg, args->errmsg_len,
-				 "Cannot configure non-broadcast interface for broadcast operation");
-			return NB_ERR_VALIDATION;
-		}
-		break;
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		break;

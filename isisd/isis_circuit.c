@@ -183,6 +183,26 @@ struct isis_circuit *isis_circuit_new(struct interface *ifp, const char *tag)
 	return circuit;
 }
 
+/*
+ * Move the circuit to the area of tag: out of its area, then into the one
+ * with the new tag, if it exists (else when the area is made).
+ */
+void isis_circuit_area_tag_set(struct isis_circuit *circuit, const char *tag)
+{
+	bool enabled = circuit->interface->ifindex != IFINDEX_INTERNAL;
+
+	if (strmatch(circuit->tag, tag))
+		return;
+	zlog_info("ISIS-If (%s): moves from area %s to area %s", circuit->interface->name,
+		  circuit->tag, tag);
+	if (enabled)
+		isis_circuit_disable(circuit);
+	XFREE(MTYPE_ISIS_CIRCUIT, circuit->tag);
+	circuit->tag = XSTRDUP(MTYPE_ISIS_CIRCUIT, tag);
+	if (enabled)
+		isis_circuit_enable(circuit);
+}
+
 void isis_circuit_del(struct isis_circuit *circuit)
 {
 	if (!circuit)
@@ -506,27 +526,48 @@ static uint8_t isis_circuit_id_gen(struct isis *isis, struct interface *ifp)
 	return id;
 }
 
+/*
+ * The type of the circuit on ifp: the interface decides, the configured
+ * network type only chooses point-to-point on a broadcast interface.
+ */
+static int isis_circuit_type_of(const struct isis_circuit *circuit, const struct interface *ifp)
+{
+	if (if_is_loopback(ifp) || (isis_option_check(ISIS_OPT_DUMMY_AS_LOOPBACK) &&
+				    CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_DUMMY)))
+		return CIRCUIT_T_LOOPBACK;
+	if (if_is_broadcast(ifp)) {
+		if (fabricd || circuit->circ_type_config == CIRCUIT_T_P2P)
+			return CIRCUIT_T_P2P;
+		return CIRCUIT_T_BROADCAST;
+	}
+	if (if_is_pointopoint(ifp))
+		return CIRCUIT_T_P2P;
+	return CIRCUIT_T_UNKNOWN;
+}
+
+/* The configured network type as the configuration names it. */
+static const char *isis_network_type_name(int circ_type)
+{
+	return circ_type == CIRCUIT_T_P2P ? "point-to-point" : "broadcast";
+}
+
+const char *isis_circuit_type_not_applied(const struct isis_circuit *circuit)
+{
+	if (circuit->circ_type_config == CIRCUIT_T_P2P && circuit->circ_type == CIRCUIT_T_LOOPBACK)
+		return "the interface is a loopback";
+	return NULL;
+}
+
 void isis_circuit_if_add(struct isis_circuit *circuit, struct interface *ifp)
 {
 	struct connected *conn;
 
-	if (if_is_loopback(ifp) || (isis_option_check(ISIS_OPT_DUMMY_AS_LOOPBACK) &&
-				    CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_DUMMY))) {
-		circuit->circ_type = CIRCUIT_T_LOOPBACK;
+	circuit->circ_type = isis_circuit_type_of(circuit, ifp);
+	if (circuit->circ_type == CIRCUIT_T_LOOPBACK)
 		circuit->is_passive = 1;
-	} else if (if_is_broadcast(ifp)) {
-		if (fabricd || circuit->circ_type_config == CIRCUIT_T_P2P)
-			circuit->circ_type = CIRCUIT_T_P2P;
-		else
-			circuit->circ_type = CIRCUIT_T_BROADCAST;
-	} else if (if_is_pointopoint(ifp)) {
-		circuit->circ_type = CIRCUIT_T_P2P;
-	} else {
+	else if (circuit->circ_type == CIRCUIT_T_UNKNOWN && IS_DEBUG_EVENTS)
 		/* It's normal in case of loopback etc. */
-		if (IS_DEBUG_EVENTS)
-			zlog_debug("%s: unsupported media", __func__);
-		circuit->circ_type = CIRCUIT_T_UNKNOWN;
-	}
+		zlog_debug("%s: unsupported media", __func__);
 
 	frr_each (if_connected, ifp->connected, conn)
 		isis_circuit_add_addr(circuit, conn);
@@ -1018,6 +1059,12 @@ void isis_circuit_print_json(struct isis_circuit *circuit,
 		json_object_string_add(iface_json, "circuit-id", buf);
 		json_object_string_add(iface_json, "type",
 				       circuit_type2string(circuit->circ_type));
+		if (isis_circuit_type_not_applied(circuit)) {
+			json_object_string_add(iface_json, "network-type-configured",
+					       isis_network_type_name(circuit->circ_type_config));
+			json_object_string_add(iface_json, "network-type-not-applied",
+					       isis_circuit_type_not_applied(circuit));
+		}
 		json_object_string_add(iface_json, "level",
 				       circuit_t2string(circuit->is_type));
 		if (circuit->circ_type == CIRCUIT_T_BROADCAST)
@@ -1142,6 +1189,7 @@ void isis_circuit_print_vty(struct isis_circuit *circuit, struct vty *vty,
 	if (detail == ISIS_UI_LEVEL_DETAIL) {
 		struct listnode *node;
 		struct prefix *ip_addr;
+		const char *why;
 
 		vty_out(vty, "  Interface: %s", circuit->interface->name);
 		vty_out(vty, ", State: %s",
@@ -1158,6 +1206,10 @@ void isis_circuit_print_vty(struct isis_circuit *circuit, struct vty *vty,
 		if (circuit->circ_type == CIRCUIT_T_BROADCAST)
 			vty_out(vty, ", SNPA: %-10pSY", circuit->u.bc.snpa);
 		vty_out(vty, "\n");
+		why = isis_circuit_type_not_applied(circuit);
+		if (why)
+			vty_out(vty, "    Network type %s configured, not applied: %s\n",
+				isis_network_type_name(circuit->circ_type_config), why);
 		if (circuit->is_type & IS_LEVEL_1) {
 			vty_out(vty, "    Level-1 Information:\n");
 			if (circuit->area->newmetric)
@@ -1620,22 +1672,33 @@ ferr_r isis_circuit_passwd_hmac_md5_set(struct isis_circuit *circuit,
 				       passwd);
 }
 
+/*
+ * The configured network type. The circuit takes it where its interface
+ * allows (isis_circuit_type_of()), else it keeps the type of its interface and
+ * says why (isis_circuit_type_not_applied()).
+ */
 void isis_circuit_circ_type_set(struct isis_circuit *circuit, int circ_type)
 {
-	if (circuit->circ_type == circ_type)
-		return;
+	struct isis_area *area = circuit->area;
+	const char *why;
+	int type;
 
+	circuit->circ_type_config = circ_type;
 	if (circuit->state != C_STATE_UP) {
+		/* the interface decides when the circuit comes up */
 		circuit->circ_type = circ_type;
-		circuit->circ_type_config = circ_type;
 	} else {
-		struct isis_area *area = circuit->area;
-
-		isis_csm_state_change(ISIS_DISABLE, circuit, area);
-		circuit->circ_type = circ_type;
-		circuit->circ_type_config = circ_type;
-		isis_csm_state_change(ISIS_ENABLE, circuit, area);
+		type = isis_circuit_type_of(circuit, circuit->interface);
+		if (circuit->circ_type != type) {
+			isis_csm_state_change(ISIS_DISABLE, circuit, area);
+			circuit->circ_type = type;
+			isis_csm_state_change(ISIS_ENABLE, circuit, area);
+		}
 	}
+	why = isis_circuit_type_not_applied(circuit);
+	if (why)
+		zlog_info("ISIS-If (%s): network type %s configured, not applied: %s",
+			  circuit->interface->name, isis_network_type_name(circ_type), why);
 }
 
 int isis_circuit_mt_enabled_set(struct isis_circuit *circuit, uint16_t mtid,
