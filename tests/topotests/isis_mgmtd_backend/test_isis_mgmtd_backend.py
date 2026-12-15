@@ -36,6 +36,8 @@ and runs vrrpd with one VRRP group on the link.
 - What isisd cannot refuse once mgmtd committed it is taken: an interface
   moves to another area, a point-to-point line on a loopback stays a
   loopback with the reason shown.
+- An interface moved into another area advertises the metric and the TE
+  sub-TLVs that area gives it, nothing of the area it left.
 - mgmtd refuses what isisd refuses from the configuration alone, also while
   isisd is down.
 - An affinity map a flex-algo names cannot be deleted, with isisd up or
@@ -555,6 +557,88 @@ def test_area_tag_change_moves_the_interface(tgen):
             "no router isis 2"
         )
     assert interface_area(r1, "lo") == "1", r1.vtysh_cmd("show isis interface")
+    assert wait_adjacency(r1, "r2") is None
+
+
+def own_reach(router, tag):
+    """The IS reachability entries of router's own LSP (fragment 0) in area
+    tag, as 'show isis database detail json' gives them: [] when it has
+    none."""
+    out = json.loads(router.vtysh_cmd("show isis database detail json") or "{}")
+    found = []
+
+    def walk(node, inside):
+        if isinstance(node, dict):
+            lsp = node.get("lsp")
+            if (
+                isinstance(lsp, dict)
+                and lsp.get("ownLSP")
+                and lsp.get("id", "").endswith(".00-00")
+            ):
+                inside = True
+            if inside and isinstance(node.get("extReach"), list):
+                found.extend(node["extReach"])
+            for value in node.values():
+                walk(value, inside)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value, inside)
+
+    for area in out.get("areas", []):
+        if area.get("area", {}).get("name") == tag:
+            walk(area, False)
+    return found
+
+
+# the metric advertise-high-metrics gives a link with wide metrics
+HIGH_METRIC = 0xFFFFFF
+
+
+def test_area_move_takes_what_the_new_area_gives(tgen):
+    """An interface moved into another area advertises what that area
+    gives it, nothing of the area it left: moved into an area with
+    advertise-high-metrics its link has the high metric, moved back it has
+    its configured one. Its TE sub-TLVs (an admin group) are advertised in
+    the area with TE, not in the area without."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    config(
+        r1,
+        "configure terminal\ninterface r1-eth0\n link-params\n  enable\n"
+        "  admin-grp 0x1\n exit-link-params\nexit\nrouter isis 1\n mpls-te on\n"
+        " mpls-te router-address 10.255.0.1\nexit\nrouter isis 2\n"
+        " net 49.0002.0000.0000.0001.00\n is-type level-2-only\n"
+        " advertise-high-metrics\n",
+    )
+
+    @retry(retry_timeout=40, retry_sleep=1)
+    def reach(tag, metric, te):
+        "r1's LSP in area tag reaches r2 with metric, with TE sub-TLVs or not."
+        have = own_reach(r1, tag)
+        if len(have) != 1:
+            return "r1's LSP in area %s reaches %s, want r2 alone" % (tag, have)
+        wrong = []
+        if have[0].get("metric") != metric:
+            wrong.append("metric %s, want %d" % (have[0].get("metric"), metric))
+        if ("admGroup" in have[0]) != te:
+            wrong.append("admin group %s, want %s" % (have[0].get("admGroup"), te))
+        if wrong:
+            return "r1's LSP in area %s: %s (%s)" % (tag, ", ".join(wrong), have[0])
+        return None
+
+    try:
+        assert reach("1", 10, True) is None
+        config(r1, "configure terminal\ninterface r1-eth0\n ip router isis 2\n")
+        assert reach("2", HIGH_METRIC, False) is None
+        config(r1, "configure terminal\ninterface r1-eth0\n ip router isis 1\n")
+        assert reach("1", 10, True) is None
+    finally:
+        r1.vtysh_cmd(
+            "configure terminal\ninterface r1-eth0\n ip router isis 1\n"
+            " no link-params\nexit\nrouter isis 1\n no mpls-te router-address\n"
+            " no mpls-te on\nexit\nno router isis 2"
+        )
     assert wait_adjacency(r1, "r2") is None
 
 
