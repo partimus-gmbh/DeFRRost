@@ -11,7 +11,8 @@ mgmtd its operational state and its notifications.
 
 r1 and r2 share one link and form a level-2 adjacency over it, authenticated
 with the key chain hello. Each has a flex-algo whose definition names the
-affinity map blue. r1 sets the overload bit.
+affinity map blue. r1 sets the overload bit
+and runs vrrpd with one VRRP group on the link.
 
 - With nothing changing isisd's LSP stays: a flex-algo isisd does not take
   part in is not a reason to generate it again and again.
@@ -28,9 +29,11 @@ affinity map blue. r1 sets the overload bit.
   mgmtd's.
 - A query below isisd's augment of the interface state is answered by
   isisd alone and without an error.
+- A query below vrrpd's augment of the interface is answered by vrrpd
+  alone and without an error.
 - A query of the interface list takes the interfaces and their state from
-  zebra and only the IS-IS subtree from isisd: with zebra gone the list
-  holds no interface state of lib.
+  zebra, only the IS-IS subtree from isisd and only the VRRP groups from
+  vrrpd: with zebra gone the list holds nothing else.
 - What isisd cannot refuse once mgmtd committed it is taken: an interface
   moves to another area, a point-to-point line on a loopback stays a
   loopback with the reason shown.
@@ -59,6 +62,7 @@ IFACE = "/frr-interface:lib/interface"
 LIB_STATE = {"if-index", "mtu", "mtu6", "speed", "metric", "phy-address"}
 # what mgmtd's XML says when a provider failed to answer
 PARTIAL = "some errors occurred gathering results"
+VRRP = "frr-vrrpd:vrrp"
 
 
 @pytest.fixture(scope="module")
@@ -66,8 +70,9 @@ def tgen(request):
     tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
     tgen.start_topology()
     for router in tgen.routers().values():
+        extra = ["isisd", "vrrpd"] if router.name == "r1" else ["isisd"]
         router.load_frr_config(
-            os.path.join(CWD, "%s/frr.conf" % router.name), extra_daemons=["isisd"]
+            os.path.join(CWD, "%s/frr.conf" % router.name), extra_daemons=extra
         )
     tgen.start_router()
     yield tgen
@@ -197,6 +202,13 @@ def isis_adjacencies(iface):
     return {
         a.get("neighbor-sysid")
         for a in isis.get("adjacencies", {}).get("adjacency", [])
+    }
+
+
+def vrrp_groups(iface):
+    "The virtual router ids of the VRRP groups in an interface entry."
+    return {
+        g.get("virtual-router-id") for g in iface.get(VRRP, {}).get("vrrp-group", [])
     }
 
 
@@ -451,10 +463,27 @@ def test_oper_query_below_the_isis_augment_is_isisd_alone(tgen):
     assert "0000.0000.0002" in sysids, "%s: no adjacency to r2: %s" % (xpath, data)
 
 
+def test_oper_query_below_the_vrrp_augment_is_vrrpd_alone(tgen):
+    """The VRRP state of one interface is vrrpd's alone: zebra and isisd,
+    which give state of the same interface, lack frr-vrrpd and are not
+    asked."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    xpath = "%s[name='r1-eth0']/%s" % (IFACE, VRRP)
+    out = get_data(r1, xpath, "xml")
+    assert PARTIAL not in out, "%s: an error in the answer:\n%s" % (xpath, out)
+    data = json.loads(get_data(r1, xpath) or "{}")
+    entries = data.get("frr-interface:lib", {}).get("interface", [])
+    vrids = set().union(*(vrrp_groups(i) for i in entries))
+    assert 5 in vrids, "%s: no VRRP group 5: %s" % (xpath, data)
+
+
 def test_oper_query_of_the_interfaces_takes_isisd_subtree_only(tgen):
     """The interface list read through mgmtd: zebra's interfaces with their
-    state, isisd adds its adjacencies. With zebra gone no entry carries
-    lib's interface state: isisd answers its own subtree only."""
+    state, isisd adds its adjacencies, vrrpd its groups. With zebra gone no
+    entry carries lib's interface state: isisd and vrrpd answer their own
+    subtrees only."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
@@ -472,6 +501,9 @@ def test_oper_query_of_the_interfaces_takes_isisd_subtree_only(tgen):
     ]
     have = entries["r1-eth0"].get("state", {}).get("if-index")
     assert have == ifindex, "r1-eth0's if-index %s, zebra's %s" % (have, ifindex)
+    assert 5 in vrrp_groups(entries["r1-eth0"]), (
+        "r1-eth0 without its VRRP group: %s" % entries["r1-eth0"]
+    )
 
     r1.net.killRouterDaemons(["zebra"])
     try:
@@ -486,6 +518,16 @@ def test_oper_query_of_the_interfaces_takes_isisd_subtree_only(tgen):
             "with zebra gone mgmtd answers lib's interface state from another "
             "provider: %s" % lib_state
         )
+        # isisd and vrrpd give only the subtrees they registered
+        beyond = {
+            i["name"]: sorted(
+                (set(i) - {"name", "state", VRRP})
+                | (set(i.get("state", {})) - {"frr-isisd:isis"})
+            )
+            for i in entries
+        }
+        beyond = {name: keys for name, keys in beyond.items() if keys}
+        assert not beyond, "with zebra gone the interfaces hold more: %s" % beyond
     finally:
         error = r1.net.startRouterDaemons(["zebra"], replay_config=False)
         assert error == "", error
