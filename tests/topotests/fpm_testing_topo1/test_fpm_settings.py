@@ -26,6 +26,7 @@ The tests run in order and each starts from the state the one before left.
 import json
 import os
 import re
+import time
 
 import pytest
 from lib.mgmt_edit import config, config_loads_ok, datastore
@@ -284,6 +285,40 @@ def test_server_delete(r1):
     configure(r1, "no fpm address")
     state_ok(r1, dict(START["r1"], server=None))
     assert counters(r1)["user-disables"] == before + 1
+    configure(r1, "fpm address 127.0.0.1")
+    state_ok(r1, START["r1"])
+
+
+# zebra's log lines of a connect attempt that failed
+CONNECT_FAILED = ("fpm socket failed", "fpm connection failed")
+
+
+@retry(retry_timeout=15)
+def no_connect_attempt(router, since, start, seconds):
+    """zebra's log has no line of a failed connect attempt after since, and
+    seconds have passed since start: two of zebra's 3 second connect
+    retries, observed. A connect attempt is not something zebra reports
+    otherwise."""
+    log = zebra_log(router)[since:]
+    for line in CONNECT_FAILED:
+        if line in log:
+            return "zebra tried to connect: %s" % line
+    if time.monotonic() - start < seconds:
+        return "watching"
+    return None
+
+
+def test_server_delete_before_connect(r1):
+    """A server configured and deleted before zebra's first connect attempt
+    to it: zebra makes no attempt afterwards."""
+    since = len(zebra_log(r1))
+    configure(r1, "fpm address 127.0.0.1 port 2799")
+    configure(r1, "no fpm address")
+    start = time.monotonic()
+    state_ok(r1, dict(START["r1"], server=None))
+    wrong = no_connect_attempt(r1, since, start, 7)
+    assert wrong is None, "%s: %s" % (r1.name, wrong)
+
     configure(r1, "fpm address 127.0.0.1")
     state_ok(r1, START["r1"])
 
