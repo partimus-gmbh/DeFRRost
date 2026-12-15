@@ -712,11 +712,23 @@ static struct vrrp_vrouter *vrrp_held_find(const struct interface *ifp, uint8_t 
 static struct vrrp_vrid_holders vrrp_vrid_holders(const struct interface *ifp, uint8_t vrid)
 {
 	struct vrrp_vrouter *vr = vrrp_lookup(ifp, vrid);
+	struct vrrp_vrouter *classic = vrrp_lookup_classic(ifp, vrid);
 
 	return (struct vrrp_vrid_holders){
-		.classic = (vr && !vr->services) || vrrp_held_find(ifp, vrid),
+		.classic = classic != NULL,
 		.set = vr && vr->services,
+		.taken = classic && classic->taken,
 	};
+}
+
+/* The classic router of ifp's vrid keeps what vrrp_vrid_step() left in h. */
+static void vrrp_vrid_keep(const struct interface *ifp, uint8_t vrid,
+			   const struct vrrp_vrid_holders *h)
+{
+	struct vrrp_vrouter *classic = vrrp_lookup_classic(ifp, vrid);
+
+	if (classic)
+		classic->taken = h->taken;
 }
 
 /* vr holds its VRID: it is in the table and takes its devices. */
@@ -743,7 +755,7 @@ static void vrrp_vrouter_hold(struct vrrp_vrouter *vr)
 	*darr_append(vrrp_held_vrouters) = vr;
 }
 
-/* The classic router vr that waited holds its VRID again and may start. */
+/* The classic router vr that was inactive holds its VRID again and may start. */
 static void vrrp_vrouter_unhold(struct vrrp_vrouter *vr)
 {
 	struct vrrp_vrouter **i;
@@ -754,7 +766,7 @@ static void vrrp_vrouter_unhold(struct vrrp_vrouter *vr)
 			break;
 		}
 	zlog_info(VRRP_LOGPFX VRRP_LOGPFX_VRID
-		  "No vrrp set holds the VRID on %s, the classic router runs",
+		  "A commit of the classic group on %s, its router holds the VRID again",
 		  vr->vrid, vr->ifp->name);
 	vrrp_vrouter_take(vr);
 	vrrp_check_start(vr);
@@ -772,6 +784,7 @@ struct vrrp_vrouter *vrrp_vrouter_create(struct interface *ifp, uint8_t vrid, ui
 	vr = vrrp_vrouter_new(ifp, vrid, version, NULL);
 	if (!vr)
 		return NULL;
+	vr->taken = h.taken;
 	if (a.classic_start)
 		vrrp_vrouter_take(vr);
 	else {
@@ -785,19 +798,21 @@ struct vrrp_vrouter *vrrp_vrouter_create_services(struct interface *ifp, uint8_t
 						  uint8_t version, struct vrrp_svc_set *set)
 {
 	struct vrrp_vrid_holders h = vrrp_vrid_holders(ifp, vrid);
-	struct vrrp_vrouter *classic = vrrp_lookup(ifp, vrid);
+	struct vrrp_vrouter *classic = vrrp_lookup_classic(ifp, vrid);
 	struct vrrp_vrid_actions a = vrrp_vrid_step(&h, VRRP_VRID_SET_TAKE);
 	struct vrrp_vrouter *vr;
 
 	if (!a.set_make)
 		return NULL;
+	vrrp_vrid_keep(ifp, vrid, &h);
 	if (a.classic_stop)
 		vrrp_vrouter_hold(classic);
 	vr = vrrp_vrouter_new(ifp, vrid, version, set);
 	if (!vr) {
 		a = vrrp_vrid_step(&h, VRRP_VRID_SET_FAIL);
+		vrrp_vrid_keep(ifp, vrid, &h);
 		if (a.classic_start)
-			vrrp_vrouter_unhold(vrrp_held_find(ifp, vrid));
+			vrrp_vrouter_unhold(classic);
 		return NULL;
 	}
 	/* version is the IPv4 instance's: VRRP for IPv6 exists as version 3 only */
@@ -828,10 +843,25 @@ void vrrp_vrouter_destroy(struct vrrp_vrouter *vr)
 	XFREE(MTYPE_VRRP_RTR, vr);
 
 	a = vrrp_vrid_step(&h, set ? VRRP_VRID_SET_GO : VRRP_VRID_CLASSIC_DEL);
+	vrrp_vrid_keep(ifp, vrid, &h);
+	if (vrrp_vrid_classic_inactive(&h))
+		zlog_info(VRRP_LOGPFX VRRP_LOGPFX_VRID
+			  "The vrrp set that held the VRID on %s went, the classic router stays inactive until a commit of its group",
+			  vrid, ifp->name);
 	if (a.classic_start)
 		vrrp_vrouter_unhold(vrrp_held_find(ifp, vrid));
 	/* a set may wait for the VRID */
 	vrrp_services_vrid_released();
+}
+
+void vrrp_vrouter_apply(struct vrrp_vrouter *vr)
+{
+	struct vrrp_vrid_holders h = vrrp_vrid_holders(vr->ifp, vr->vrid);
+	struct vrrp_vrid_actions a = vrrp_vrid_step(&h, VRRP_VRID_CLASSIC_APPLY);
+
+	vr->taken = h.taken;
+	if (a.classic_start)
+		vrrp_vrouter_unhold(vr);
 }
 
 struct vrrp_vrouter *vrrp_lookup(const struct interface *ifp, uint8_t vrid)
@@ -879,7 +909,7 @@ const char *vrrp_vrouter_held_reason(const struct vrrp_vrouter *vr, char *buf, s
 		snprintfrr(buf, size, "held by the vrrp set l3vpn %s vpls %s anycast %s",
 			   key->l3vpn, key->vpls, key->set);
 	else
-		strlcpy(buf, "held by a vrrp set", size);
+		strlcpy(buf, VRRP_INACTIVE_REASON, size);
 	return buf;
 }
 

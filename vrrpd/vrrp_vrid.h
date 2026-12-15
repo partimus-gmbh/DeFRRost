@@ -4,10 +4,11 @@
  * group of frr-vrrpd or a redundancy-mode vrrp set of frr-services.
  *
  * The set that zebra bound to the interface holds it, a classic group with
- * the same VRID there waits. Without such a set the classic group runs.
- * The rule is the same in every order of the events below: the facts
- * decide (is a classic group configured, does a set run there), never
- * which came first.
+ * the same VRID there waits. A classic group that a set took (it ran and
+ * was stopped, or it was configured while a set held the VRID) does not
+ * start by itself when the set goes: it stays inactive until a commit
+ * changes the group. A classic group no set took runs. The rule is the
+ * same in every order of the events below.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -23,6 +24,11 @@ struct vrrp_vrid_holders {
 	bool classic;
 	/* a set's virtual router runs there */
 	bool set;
+	/*
+	 * a set held the VRID while the classic group was configured, and no
+	 * commit changed the group since at a moment no set held it
+	 */
+	bool taken;
 };
 
 enum vrrp_vrid_event {
@@ -50,7 +56,10 @@ struct vrrp_vrid_actions {
 	bool classic_stop;
 	/* the set makes its virtual router, else it waits for the VRID */
 	bool set_make;
-	/* the classic router takes its devices and may start */
+	/*
+	 * the classic router takes its devices and may start: only at its
+	 * group's creation or at a commit of it
+	 */
 	bool classic_start;
 };
 
@@ -62,10 +71,16 @@ struct vrrp_vrid_actions {
 extern struct vrrp_vrid_actions vrrp_vrid_step(struct vrrp_vrid_holders *h,
 					       enum vrrp_vrid_event ev);
 
-/* The classic group runs: configured, and no set holds the VRID. */
+/* The classic group runs: configured, and no set took it. */
 static inline bool vrrp_vrid_classic_runs(const struct vrrp_vrid_holders *h)
 {
-	return h->classic && !h->set;
+	return h->classic && !h->taken;
+}
+
+/* The classic group is inactive: a set took it and went, no commit since. */
+static inline bool vrrp_vrid_classic_inactive(const struct vrrp_vrid_holders *h)
+{
+	return h->classic && h->taken && !h->set;
 }
 
 #endif /* __VRRP_VRID_H__ */

@@ -58,6 +58,18 @@ lib_interface_vrrp_vrrp_group_destroy(struct nb_cb_destroy_args *args)
 	return NB_OK;
 }
 
+/*
+ * A commit changed the group (created it, or changed or removed a node of
+ * it): a classic router that is inactive since the set that held its VRID
+ * went runs again.
+ */
+static void lib_interface_vrrp_vrrp_group_apply_finish(struct nb_cb_apply_finish_args *args)
+{
+	struct vrrp_vrouter *vr = nb_running_get_entry(args->dnode, NULL, true);
+
+	vrrp_vrouter_apply(vr);
+}
+
 static const void *
 lib_interface_vrrp_vrrp_group_get_next(struct nb_cb_get_next_args *args)
 {
@@ -605,6 +617,7 @@ const struct frr_yang_module_info frr_vrrpd_info = {
 			.cbs = {
 				.create = lib_interface_vrrp_vrrp_group_create,
 				.destroy = lib_interface_vrrp_vrrp_group_destroy,
+				.apply_finish = lib_interface_vrrp_vrrp_group_apply_finish,
 				.get_next = lib_interface_vrrp_vrrp_group_get_next,
 				.get_keys = lib_interface_vrrp_vrrp_group_get_keys,
 				.lookup_entry = lib_interface_vrrp_vrrp_group_lookup_entry,

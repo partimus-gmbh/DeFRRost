@@ -17,28 +17,37 @@ struct vrrp_vrid_actions vrrp_vrid_step(struct vrrp_vrid_holders *h, enum vrrp_v
 		if (h->classic)
 			return a;
 		h->classic = true;
+		/* configured where a set holds the VRID: taken from the start */
+		h->taken = h->set;
 		break;
 	case VRRP_VRID_CLASSIC_DEL:
 		if (!h->classic)
 			return a;
-		/* the caller destroys the router, running or waiting */
+		/* the caller destroys the router, running, waiting or inactive */
 		h->classic = false;
+		h->taken = false;
 		return a;
 	case VRRP_VRID_SET_TAKE:
 		/* a set that runs there keeps the VRID, a second one waits */
 		if (h->set)
 			return a;
 		h->set = true;
+		h->taken = h->classic;
 		a.set_make = true;
 		break;
 	case VRRP_VRID_SET_FAIL:
 	case VRRP_VRID_SET_GO:
+		/* the classic group a set took stays inactive */
 		if (!h->set)
 			return a;
 		h->set = false;
 		break;
 	case VRRP_VRID_CLASSIC_APPLY:
-		return a;
+		/* a commit while a set holds the VRID changes nothing of who holds it */
+		if (!h->classic || h->set)
+			return a;
+		h->taken = false;
+		break;
 	}
 
 	a.classic_stop = ran && !vrrp_vrid_classic_runs(h);

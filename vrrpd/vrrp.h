@@ -244,11 +244,17 @@ struct vrrp_vrouter {
 	struct vrrp_svc_set *services;
 
 	/*
-	 * A classic one that waits: a set holds its VRID on its interface
-	 * (vrrp_vrid.h). It is not in vrrp_vrouters_hash, has no devices and
-	 * does not start.
+	 * A classic one that waits while a set holds its VRID on its
+	 * interface, or is inactive after that set went (vrrp_vrid.h). It is
+	 * not in vrrp_vrouters_hash, has no devices and does not start.
 	 */
 	bool held;
+
+	/*
+	 * A classic one that a set took and that no commit of its group
+	 * changed since the set went (struct vrrp_vrid_holders).
+	 */
+	bool taken;
 
 	/* Whether this VRRP router is in administrative shutdown */
 	bool shutdown;
@@ -337,10 +343,16 @@ struct vrrp_vrouter *vrrp_vrouter_create(struct interface *ifp, uint8_t vrid,
  * Destroy a VRRP Virtual Router, freeing all its resources.
  *
  * If there are any running VRRP instances, these are stopped and destroyed.
- * The end of a set's router lets a classic one that waited for its VRID
- * run.
+ * A classic one that waited for a set's router stays inactive after the
+ * set's router goes.
  */
 void vrrp_vrouter_destroy(struct vrrp_vrouter *vr);
+
+/*
+ * A commit changed the classic group of vr: an inactive router holds its
+ * VRID again and may start, one that waits for a set waits on.
+ */
+void vrrp_vrouter_apply(struct vrrp_vrouter *vr);
 
 /*
  * Create the virtual router of a vrrp set of frr-services on ifp (the
@@ -574,9 +586,14 @@ struct vrrp_vrouter *vrrp_lookup_classic(const struct interface *ifp, uint8_t vr
 /* Every Virtual Router, those that wait included: a list the caller deletes */
 struct list *vrrp_vrouters_list(void);
 
+/* Why a classic router is inactive after the set that held its VRID went */
+#define VRRP_INACTIVE_REASON                                                                      \
+	"the vrrp set that held the VRID is gone, the group starts when it is applied again"
+
 /*
- * Why the classic router vr waits ("held by the vrrp set ..."), in buf.
- * Returns buf, NULL when vr does not wait.
+ * Why the classic router vr waits ("held by the vrrp set ...") or is
+ * inactive (VRRP_INACTIVE_REASON), in buf. Returns buf, NULL when vr does
+ * neither.
  */
 const char *vrrp_vrouter_held_reason(const struct vrrp_vrouter *vr, char *buf, size_t size);
 
