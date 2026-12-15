@@ -33,9 +33,18 @@ The tests run in order and each starts from the state the one before left.
 import json
 import os
 import re
+import signal
 
 import pytest
-from lib.mgmt_edit import _config, config, config_loads_ok, datastore, rejections
+from lib.mgmt_edit import (
+    _config,
+    config,
+    config_loads_ok,
+    datastore,
+    native_edit_ok,
+    native_edit_refused,
+    rejections,
+)
 from lib.topogen import Topogen
 from lib.topotest import write_daemon_file
 from munet.testing.util import retry
@@ -628,6 +637,104 @@ def test_pseudowire_name_held_by_ldp(r1):
     state_ok(r1, state)
 
 
+def mpls_tree(**lists):
+    "An edit's data below /frr-zebra:zebra/mpls."
+    return {"frr-zebra:mpls": lists}
+
+
+def test_static_lsp_has_a_nexthop(r1):
+    """mgmtd refuses a static LSP without a nexthop: one created so, and one
+    left so by the removal of its last nexthop."""
+    state = current()
+    configure(r1, "mpls lsp 150 192.0.2.2 250")
+    state["lsp"][150] = {"192.0.2.2": "250"}
+    state_ok(r1, state)
+
+    native_edit_refused(
+        r1,
+        "merge",
+        MPLS,
+        mpls_tree(**{"static-lsp": [{"in-label": 151}]}),
+        "Too few",
+        [MPLS],
+    )
+    native_edit_refused(
+        r1,
+        "remove",
+        "%s/static-lsp[in-label='150']/nexthop[address='192.0.2.2']" % MPLS,
+        None,
+        "Too few",
+        [MPLS],
+    )
+    state_ok(r1, state)
+
+    configure(r1, "no mpls lsp 150")
+    del state["lsp"][150]
+    state_ok(r1, state)
+
+
+# an address with a zone
+ZONED = "fe80::1%2"
+
+
+def test_addresses_have_no_zone(r1):
+    "mgmtd refuses a zoned nexthop of a static LSP and a zoned pseudowire neighbor."
+    state = current()
+    native_edit_refused(
+        r1,
+        "merge",
+        MPLS,
+        mpls_tree(
+            **{
+                "static-lsp": [
+                    {
+                        "in-label": 152,
+                        "nexthop": [{"address": ZONED, "out-label": 252}],
+                    }
+                ]
+            }
+        ),
+        ZONED,
+        [MPLS],
+    )
+    native_edit_refused(
+        r1,
+        "merge",
+        MPLS,
+        mpls_tree(pseudowire=[{"name": "mpw0", "neighbor": ZONED}]),
+        ZONED,
+        [MPLS],
+    )
+    state_ok(r1, state)
+
+
+def test_pseudowire_name_fits_an_interface(r1):
+    """mgmtd refuses a pseudowire name of fifteen characters and sixteen
+    bytes, one with a character the kernel refuses in an interface name,
+    and "..". A name of fifteen bytes of the characters a name may have is
+    taken."""
+    state = current()
+    for name in ("mpw-abcdefghi\u00e9x", "mpw/3", "mpw:3", ".."):
+        native_edit_refused(
+            r1,
+            "merge",
+            MPLS,
+            mpls_tree(pseudowire=[{"name": name}]),
+            "Unsatisfied pattern",
+            [MPLS],
+        )
+    state_ok(r1, state)
+
+    name = "pw_A-9.x+y@z=,1"
+    native_edit_ok(r1, "merge", MPLS, mpls_tree(pseudowire=[{"name": name}]))
+    state["pw"][name] = pw()
+    state_ok(r1, state)
+
+    configure(r1, "no pseudowire %s" % name)
+    del state["pw"][name]
+    state_ok(r1, state)
+
+
 def restart_mgmtd_with(router, state):
     """mgmtd restarts alone with a frr.conf of the interface lines and
     state's lines. Its first configuration of zebra replaces the entries
@@ -701,6 +808,42 @@ def test_restart_mgmtd_changes_entries(r1):
     }
     restart_mgmtd_with(r1, changed)
     state_ok(r1, changed)
+
+
+@retry(retry_timeout=30)
+def zebra_exited(proc):
+    return None if not proc.running() else "zebra runs"
+
+
+def test_shutdown_hands_no_name_over(r1):
+    """LDP holds mpw2 and a static mpw2 waits for the name. zebra shuts
+    down: LDP's session goes with it, and the static pseudowire does not
+    take the name on the way out."""
+    state = current()
+    if "mpw2" in state["pw"]:
+        configure(r1, "no pseudowire mpw2")
+        del state["pw"]["mpw2"]
+        state_ok(r1, state)
+    configure(r1, "debug zebra pseudowires")
+    ldp_member(r1, True)
+    configure(
+        r1, *pw_lines("mpw2", "mpls label local 1200 remote 2200", "neighbor 192.0.2.4")
+    )
+    state["pw"]["mpw2"] = pw((1200, 2200), "192.0.2.4")
+    state_ok(r1, state, ldp_names=("mpw2",))
+
+    since = len(zebra_log(r1))
+    zebra = dict(r1.net.listDaemons())["zebra"]
+    zebra.signal(signal.SIGTERM)
+    assert zebra_exited(zebra) is None, "%s: zebra did not exit" % r1.name
+    log = zebra_log(r1)[since:]
+    assert "Terminating on signal" in log, "%s: zebra did not shut down" % r1.name
+    assert "adding pseudowire mpw2 protocol static" not in log, (
+        "%s: the waiting static mpw2 took the name while zebra shut down" % r1.name
+    )
+
+    error = r1.net.startRouterDaemons(["zebra"], replay_config=False)
+    assert error == "", "starting zebra: %s" % error
 
 
 if __name__ == "__main__":
