@@ -754,9 +754,15 @@ struct frr_yang_module_info {
 	 * An F_NB_CB_FINISH_OBJECT node that the list below gives is the
 	 * exception: its 'apply_finish' callback runs. So a daemon implements
 	 * objects of a module that another daemon owns (bgpd the l3vpn entries
-	 * of frr-services) without callbacks for the rest of the module. Other
-	 * callbacks of the module, those of the object's own nodes included,
-	 * are not called and not required.
+	 * of frr-services) without callbacks for the rest of the module. Its
+	 * other configuration callbacks, those of the object's own nodes
+	 * included, are not called and not required.
+	 *
+	 * The operational callbacks the list gives (get_next, get_keys,
+	 * lookup_entry, lookup_next, get_elem) run: a daemon gives state below
+	 * the lists of another daemon's module (bfdd its sessions' local
+	 * discriminators below the l3vpn entries) with callbacks for those
+	 * lists alone. A list without them gives nothing.
 	 */
 	bool ignore_cfg_cbs;
 

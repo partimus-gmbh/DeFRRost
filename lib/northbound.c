@@ -2410,9 +2410,6 @@ struct yang_data *nb_callback_get_elem(const struct nb_node *nb_node,
 {
 	struct nb_cb_get_elem_args args = {};
 
-	if (CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS))
-		return NULL;
-
 	DEBUGD(&nb_dbg_cbs_state,
 	       "northbound callback (get_elem): xpath [%s] list_entry [%p]",
 	       xpath, list_entry);
@@ -2431,9 +2428,6 @@ const void *nb_callback_get_next(const struct nb_node *nb_node,
 {
 	struct nb_cb_get_next_args args = {};
 
-	if (CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS))
-		return NULL;
-
 	DEBUGD(&nb_dbg_cbs_state,
 	       "northbound callback (get_next): node [%s] parent_list_entry [%p] list_entry [%p]",
 	       nb_node->xpath, parent_list_entry, list_entry);
@@ -2451,8 +2445,8 @@ int nb_callback_get_keys(const struct nb_node *nb_node, const void *list_entry,
 {
 	struct nb_cb_get_keys_args args = {};
 
-	if (CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS))
-		return 0;
+	if (!nb_node->cbs.get_keys)
+		return NB_ERR;
 
 	DEBUGD(&nb_dbg_cbs_state,
 	       "northbound callback (get_keys): node [%s] list_entry [%p]",
@@ -2466,7 +2460,7 @@ int nb_callback_get_keys(const struct nb_node *nb_node, const void *list_entry,
 void nb_callback_list_entry_done(const struct nb_node *nb_node, const void *parent_list_entry,
 				 const void *list_entry)
 {
-	if (CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS) || !nb_node->cbs.list_entry_done)
+	if (!nb_node->cbs.list_entry_done)
 		return;
 
 	DEBUGD(&nb_dbg_cbs_state,
@@ -2482,7 +2476,7 @@ const void *nb_callback_lookup_entry(const struct nb_node *nb_node,
 {
 	struct nb_cb_lookup_entry_args args = {};
 
-	if (CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS))
+	if (!nb_node->cbs.lookup_entry)
 		return NULL;
 
 	DEBUGD(&nb_dbg_cbs_state,
@@ -2501,7 +2495,7 @@ const void *nb_callback_lookup_node_entry(struct lyd_node *node,
 	struct nb_cb_lookup_entry_args args = {};
 	const struct nb_node *nb_node = node->schema->priv;
 
-	if (CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS))
+	if (!nb_node->cbs.lookup_entry)
 		return NULL;
 
 	if (yang_get_node_keys(node, &keys)) {
@@ -2526,7 +2520,7 @@ const void *nb_callback_lookup_next(const struct nb_node *nb_node,
 {
 	struct nb_cb_lookup_entry_args args = {};
 
-	if (CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS))
+	if (!nb_node->cbs.lookup_next)
 		return NULL;
 
 	DEBUGD(&nb_dbg_cbs_state,
