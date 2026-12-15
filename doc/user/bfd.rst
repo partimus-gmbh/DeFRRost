@@ -36,9 +36,14 @@ Starting BFD
 
 .. include:: config-include.rst
 
-*bfdd* default configuration file is :file:`bfdd.conf`. *bfdd* searches
-the current directory first then |INSTALL_PREFIX_ETC|/bfdd.conf. All of
-*bfdd*'s command must be configured in :file:`bfdd.conf`.
+*bfdd* is a backend of *mgmtd*. *mgmtd* holds the configuration of
+*bfdd*: the ``bfd`` node with its peers, profiles and sbfd reflectors, the
+key chains the peers and profiles use, and the host and logging settings.
+*mgmtd* reads it from :file:`frr.conf` (or :file:`bfdd.conf`) and gives it
+to *bfdd* every time *bfdd* connects, so *bfdd* restarted alone gets its
+sessions back. *bfdd* reads no configuration file itself, ignores SIGHUP,
+and keeps its own ``show``, ``clear`` and ``debug`` commands. Its own vty
+takes no configuration line.
 
 *bfdd* specific invocation options are described below. Common options
 may also be specified (:ref:`common-invocation-options`).
