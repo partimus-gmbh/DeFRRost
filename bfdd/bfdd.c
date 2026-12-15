@@ -150,6 +150,7 @@ static const char *const bfdd_config_xpaths[] = {
 
 static const char *const bfdd_oper_xpaths[] = {
 	BFD_MODEL_TOP,
+	BFD_MODEL_SESSIONS,
 	"/frr-bfdd:bfdd",
 };
 

@@ -69,6 +69,8 @@ extern const void *bfd_model_entry_lookup_single_hop(struct nb_cb_lookup_entry_a
 extern const void *bfd_model_entry_lookup_multi_hop(struct nb_cb_lookup_entry_args *args);
 extern const void *bfd_model_entry_lookup_sbfd(struct nb_cb_lookup_entry_args *args);
 extern int bfd_model_entry_get_keys(struct nb_cb_get_keys_args *args);
+extern const void *bfd_model_l3vpn_get_next(struct nb_cb_get_next_args *args);
+extern const void *bfd_model_l3vpn_lookup_entry(struct nb_cb_lookup_entry_args *args);
 extern struct yang_data *bfd_model_entry_discr_get_elem(struct nb_cb_get_elem_args *args);
 
 /*

@@ -646,7 +646,8 @@ const struct frr_yang_module_info frr_bfd_info = {
 
 /*
  * frr-services is zebra's module: bfdd implements only the l3vpn entries,
- * as objects. Of an entry bfdd takes its vrf leaf and its frr-bfd:bfd.
+ * as objects. Of an entry bfdd takes its vrf leaf and its frr-bfd:bfd, and
+ * walks the entries for the local discriminators of their sessions.
  */
 const struct frr_yang_module_info frr_services_bfdd_info = {
 	.name = "frr-services",
@@ -654,8 +655,13 @@ const struct frr_yang_module_info frr_services_bfdd_info = {
 	.nodes = {
 		{
 			.xpath = BFD_MODEL_L3VPN,
-			.cbs.apply_finish = bfd_model_finish,
-			.cbs.flags = F_NB_CB_FINISH_OBJECT,
+			.cbs = {
+				.apply_finish = bfd_model_finish,
+				.flags = F_NB_CB_FINISH_OBJECT,
+				.get_next = bfd_model_l3vpn_get_next,
+				.get_keys = bfd_model_entry_get_keys,
+				.lookup_entry = bfd_model_l3vpn_lookup_entry,
+			},
 		},
 		{
 			.xpath = NULL,

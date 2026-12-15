@@ -379,3 +379,41 @@ void bfd_model_state_changed(const struct bfd_session *bs, uint8_t old)
 	nb_notification_tree_send(STATE_CHANGE, root);
 	lyd_free_all(root);
 }
+
+/*
+ * The l3vpn entries of frr-services (zebra's module) in bfdd's running
+ * configuration: the parents of the session entries, walked for their
+ * local discriminators alone.
+ */
+static const struct lyd_node *l3vpn_next(const struct lyd_node *last)
+{
+	const struct lyd_node *e = NULL;
+
+	if (last) {
+		e = last->next;
+	} else if (running_config->dnode) {
+		const struct lyd_node *services = yang_dnode_get(running_config->dnode,
+								 "/frr-services:services");
+
+		e = services ? lyd_child(services) : NULL;
+	}
+	for (; e; e = e->next)
+		if (strmatch(e->schema->name, "l3vpn"))
+			return e;
+	return NULL;
+}
+
+const void *bfd_model_l3vpn_get_next(struct nb_cb_get_next_args *args)
+{
+	return l3vpn_next(args->list_entry);
+}
+
+const void *bfd_model_l3vpn_lookup_entry(struct nb_cb_lookup_entry_args *args)
+{
+	const struct lyd_node *e;
+
+	for (e = l3vpn_next(NULL); e; e = l3vpn_next(e))
+		if (strmatch(yang_dnode_get_string(e, "name"), args->keys->key[0]))
+			return e;
+	return NULL;
+}
