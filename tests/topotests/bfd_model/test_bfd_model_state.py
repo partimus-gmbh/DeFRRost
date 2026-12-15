@@ -22,6 +22,9 @@ r1 runs frr-bfd's sessions and bgpd's, r2 answers the two sessions to it
 - A state entry goes when its session goes.
 - A query while sessions come and go gives whole entries, each once, and
   every session that stays.
+- Queries of a thousand sessions take several parts. Sessions that go
+  between two parts are given up to there and not after, and every
+  session that stays is given once.
 - The local-discriminator of each configured entry leads to the state
   entry of its session.
 """
@@ -29,12 +32,14 @@ r1 runs frr-bfd's sessions and bgpd's, r2 answers the two sessions to it
 import json
 import os
 import threading
+import time
 from decimal import Decimal
 
 import pytest
 from lib.md_cli import md_ok
 from lib.mgmt_edit import config, config_loads_ok, edit_ok
 from lib.topogen import Topogen
+from lib.topolog import logger
 from munet.base import Timeout
 from munet.testing.util import readline, retry
 
@@ -447,6 +452,94 @@ def test_query_while_sessions_come_and_go(tgen):
     assert queries > 1
     for i in range(100, 120):
         assert wait_no_entry(r1, "10.0.1.%d" % i) is None
+
+
+# Enough sessions that a query of them takes several parts: the walk of
+# the list yields after each 50 ms of work. Queries at the same time each
+# get their part in turn, so they take longer together.
+BULK = 1000
+QUERIES = 4
+BULK_PREFIX = "10.200."
+
+
+def bulk_address(i):
+    return BULK_PREFIX + "%d.%d" % (i // 250, i % 250 + 1)
+
+
+@retry(retry_timeout=120, retry_sleep=1)
+def wait_count(node, count):
+    have = [s for s in sessions(node) if s.get("address", "").startswith(BULK_PREFIX)]
+    return (
+        None
+        if len(have) == count
+        else "%d state entries to %s*, want %d" % (len(have), BULK_PREFIX, count)
+    )
+
+
+def query_sessions(node):
+    "A query of the list session that runs while the test goes on."
+    return node.net.popen(["vtysh", "-c", "show mgmt get-data %s json" % SESSION])
+
+
+def whole_sessions(query, stays):
+    """The addresses a query gave: each entry once and whole, every address
+    of stays among them."""
+    out, err = query.communicate(timeout=300)
+    assert query.returncode == 0, (out, err)
+    have = json.loads(out).get("frr-bfd:bfd", {}).get("session", [])
+    keys = [s.get("local-discriminator") for s in have]
+    assert None not in keys and len(keys) == len(set(keys)), keys
+    for s in have:
+        assert s.get("kind") and s.get("local-state"), s
+        assert s.get("address") or s.get("name"), s
+    addresses = {s.get("address") for s in have}
+    assert stays <= addresses, (stays - addresses, have)
+    return addresses
+
+
+def test_query_yields_while_sessions_go(tgen):
+    """Queries of many sessions take several parts, and every configured
+    session goes between two of them: a query gives the sessions it read
+    before they went and none it would have read after, each whole and
+    once, and the sessions bgpd holds."""
+    r1 = tgen.gears["r1"]
+    stays = {"10.0.1.2", "2001:db8:1::2"}
+    bulk = {bulk_address(i) for i in range(BULK)}
+    bulk_lines = [
+        L3 + " multi-hop %s 10.0.1.1 admin-state disable" % a for a in sorted(bulk)
+    ]
+    delete = ["/!md-cli", "edit-config exclusive", "delete " + L3, "commit"]
+    split = None
+    attempts = []
+    try:
+        for attempt in range(3):
+            configure(r1, bulk_lines)
+            assert wait_count(r1, BULK) is None
+
+            # queries in flight from before the deletion until after it
+            running = [query_sessions(r1) for _ in range(QUERIES)]
+            args = ["vtysh"]
+            for line in delete + ["quit-config"]:
+                args += ["-c", line]
+            deleting = r1.net.popen(args)
+            given = []
+            while running:
+                given.append(len(bulk & whole_sessions(running.pop(0), stays)))
+                if deleting.poll() is None:
+                    running.append(query_sessions(r1))
+            out, err = deleting.communicate(timeout=120)
+            assert deleting.returncode == 0, (out, err)
+            attempts.append("gave %s of %d" % (given, BULK))
+            assert wait_count(r1, 0) is None
+            configure(r1, ENTRIES)
+            if any(0 < n < BULK for n in given):
+                split = attempt
+                break
+    finally:
+        logger.info("queries while the sessions went: %s", attempts)
+    assert split is not None, "the sessions never went during a query: %s" % attempts
+    entry(r1, "10.0.9.9", {"kind": "multi-hop", "configured": True})
+    entry(r1, "10.0.1.2", {"local-state": "up", "configured": True})
 
 
 def test_local_discriminator_leads_to_the_state_entry(tgen):
