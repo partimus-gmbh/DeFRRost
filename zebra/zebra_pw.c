@@ -191,7 +191,8 @@ void zebra_pw_static_del(const char *ifname)
 
 /*
  * A client's pseudowire goes. A static pseudowire of the configuration that
- * waited for the name takes it.
+ * waited for the name takes it, unless zebra shuts down: then nothing new
+ * is set up for the dataplane.
  */
 void zebra_pw_client_del(struct zebra_vrf *zvrf, struct zebra_pw *pw)
 {
@@ -201,7 +202,7 @@ void zebra_pw_client_del(struct zebra_vrf *zvrf, struct zebra_pw *pw)
 	strlcpy(ifname, pw->ifname, sizeof(ifname));
 	zebra_pw_del(zvrf, pw);
 
-	if (zvrf_id(zvrf) != VRF_DEFAULT || !running_config->dnode)
+	if (zebra_router_in_shutdown() || zvrf_id(zvrf) != VRF_DEFAULT || !running_config->dnode)
 		return;
 	dnode = yang_dnode_getf(running_config->dnode,
 				"/frr-zebra:zebra/mpls/pseudowire[name='%s']", ifname);
