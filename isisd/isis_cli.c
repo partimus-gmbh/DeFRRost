@@ -4066,11 +4066,20 @@ void isis_cli_init(void)
 }
 
 
+/* The checks of frr-isisd that mgmtd runs on a commit before isisd sees it. */
+static int isis_cli_validate_candidate(const struct nb_config *candidate,
+				       const struct nb_config_cbs *changes, char *errmsg,
+				       size_t errmsg_len)
+{
+	return isis_config_check(candidate->dnode, changes, errmsg, errmsg_len);
+}
+
 /* The configuration text of frr-isisd, which mgmtd writes. */
 /* clang-format off */
 const struct frr_yang_module_info frr_isisd_cli_info = {
 	.name = "frr-isisd",
 	.ignore_cfg_cbs = true,
+	.validate_candidate = isis_cli_validate_candidate,
 	.nodes = {
 		{
 			.xpath = "/frr-isisd:isis/instance",

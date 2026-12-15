@@ -113,60 +113,19 @@ int isis_instance_is_type_modify(struct nb_cb_modify_args *args)
 	return NB_OK;
 }
 
-struct sysid_iter {
-	struct iso_address *addr;
-	bool same;
-};
-
-static int sysid_iter_cb(const struct lyd_node *dnode, void *arg)
-{
-	struct sysid_iter *iter = arg;
-	struct iso_address addr;
-	const char *net;
-
-	net = yang_dnode_get_string(dnode, NULL);
-	addr.addr_len = dotformat2buff(addr.area_addr, net);
-
-	if (memcmp(GETSYSID(iter->addr), GETSYSID((&addr)), ISIS_SYS_ID_LEN)) {
-		iter->same = false;
-		return YANG_ITER_STOP;
-	}
-
-	return YANG_ITER_CONTINUE;
-}
-
 /*
  * XPath: /frr-isisd:isis/instance/area-address
  */
 int isis_instance_area_address_create(struct nb_cb_create_args *args)
 {
 	struct isis_area *area;
-	struct iso_address addr, *addrr = NULL, *addrp = NULL;
-	struct sysid_iter iter;
+	struct iso_address *addrr = NULL, *addrp = NULL;
 	uint8_t buff[255];
 	const char *net_title = yang_dnode_get_string(args->dnode, NULL);
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		addr.addr_len = dotformat2buff(buff, net_title);
-		memcpy(addr.area_addr, buff, addr.addr_len);
-		if (addr.area_addr[addr.addr_len - 1] != 0) {
-			snprintf(args->errmsg, args->errmsg_len,
-				 "nsel byte (last byte) in area address must be 0");
-			return NB_ERR_VALIDATION;
-		}
-
-		iter.addr = &addr;
-		iter.same = true;
-
-		yang_dnode_iterate(sysid_iter_cb, &iter, args->dnode, "../area-address");
-
-		if (!iter.same) {
-			snprintf(args->errmsg, args->errmsg_len,
-				 "System ID must not change when defining additional area addresses");
-			return NB_ERR_VALIDATION;
-		}
-		break;
+		return isis_area_address_check(args->dnode, args->errmsg, args->errmsg_len);
 	case NB_EV_PREPARE:
 		addrr = XMALLOC(MTYPE_ISIS_AREA_ADDR, sizeof(struct iso_address));
 		addrr->addr_len = dotformat2buff(buff, net_title);
@@ -924,15 +883,7 @@ int isis_instance_spf_prefix_priorities_medium_access_list_name_destroy(
 /* A key chain name has to fit isis_passwd, which also holds passwords */
 static int isis_password_key_chain_validate(struct nb_cb_modify_args *args)
 {
-	const char *name = yang_dnode_get_string(args->dnode, NULL);
-
-	if (strlen(name) > 254) {
-		snprintfrr(args->errmsg, args->errmsg_len,
-			   "key chain name too long (max 254 chars)");
-		return NB_ERR_VALIDATION;
-	}
-
-	return NB_OK;
+	return isis_key_chain_name_check(args->dnode, args->errmsg, args->errmsg_len);
 }
 
 static void isis_area_password_apply(const struct lyd_node *dnode, int level)
@@ -2260,16 +2211,9 @@ void isis_instance_segment_routing_srgb_apply_finish(struct nb_cb_apply_finish_a
  */
 int isis_instance_segment_routing_srgb_lower_bound_modify(struct nb_cb_modify_args *args)
 {
-	uint32_t lower_bound = yang_dnode_get_uint32(args->dnode, NULL);
-
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		if (!IS_MPLS_UNRESERVED_LABEL(lower_bound)) {
-			snprintf(args->errmsg, args->errmsg_len, "Invalid SRGB lower bound: %u",
-				 lower_bound);
-			return NB_ERR_VALIDATION;
-		}
-		break;
+		return isis_label_bound_check(args->dnode, args->errmsg, args->errmsg_len);
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 	case NB_EV_APPLY:
@@ -2284,16 +2228,9 @@ int isis_instance_segment_routing_srgb_lower_bound_modify(struct nb_cb_modify_ar
  */
 int isis_instance_segment_routing_srgb_upper_bound_modify(struct nb_cb_modify_args *args)
 {
-	uint32_t upper_bound = yang_dnode_get_uint32(args->dnode, NULL);
-
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		if (!IS_MPLS_UNRESERVED_LABEL(upper_bound)) {
-			snprintf(args->errmsg, args->errmsg_len, "Invalid SRGB upper bound: %u",
-				 upper_bound);
-			return NB_ERR_VALIDATION;
-		}
-		break;
+		return isis_label_bound_check(args->dnode, args->errmsg, args->errmsg_len);
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 	case NB_EV_APPLY:
@@ -2323,16 +2260,9 @@ void isis_instance_segment_routing_srlb_apply_finish(struct nb_cb_apply_finish_a
  */
 int isis_instance_segment_routing_srlb_lower_bound_modify(struct nb_cb_modify_args *args)
 {
-	uint32_t lower_bound = yang_dnode_get_uint32(args->dnode, NULL);
-
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		if (!IS_MPLS_UNRESERVED_LABEL(lower_bound)) {
-			snprintf(args->errmsg, args->errmsg_len, "Invalid SRLB lower bound: %u",
-				 lower_bound);
-			return NB_ERR_VALIDATION;
-		}
-		break;
+		return isis_label_bound_check(args->dnode, args->errmsg, args->errmsg_len);
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 	case NB_EV_APPLY:
@@ -2347,16 +2277,9 @@ int isis_instance_segment_routing_srlb_lower_bound_modify(struct nb_cb_modify_ar
  */
 int isis_instance_segment_routing_srlb_upper_bound_modify(struct nb_cb_modify_args *args)
 {
-	uint32_t upper_bound = yang_dnode_get_uint32(args->dnode, NULL);
-
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		if (!IS_MPLS_UNRESERVED_LABEL(upper_bound)) {
-			snprintf(args->errmsg, args->errmsg_len, "Invalid SRLB upper bound: %u",
-				 upper_bound);
-			return NB_ERR_VALIDATION;
-		}
-		break;
+		return isis_label_bound_check(args->dnode, args->errmsg, args->errmsg_len);
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 	case NB_EV_APPLY:
@@ -2935,14 +2858,7 @@ static int isis_instance_flex_algo_affinity_set(struct nb_cb_create_args *args, 
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		snprintf(xpathr, sizeof(xpathr),
-			 "/frr-affinity-map:lib/affinity-maps/affinity-map[name='%s']/value", val);
-		if (!yang_dnode_get(args->dnode, xpathr)) {
-			snprintf(args->errmsg, args->errmsg_len, "affinity map %s isn't found",
-				 val);
-			return NB_ERR_VALIDATION;
-		}
-		break;
+		return isis_flex_algo_affinity_check(args->dnode, args->errmsg, args->errmsg_len);
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		break;
@@ -3166,13 +3082,7 @@ static int isis_instance_flex_algo_dplane_set(struct nb_cb_create_args *args, in
 		lsp_regenerate_schedule(area, area->is_type, 0);
 		break;
 	case NB_EV_VALIDATE:
-		if (type == FLEX_ALGO_SRV6 || type == FLEX_ALGO_IP) {
-			snprintf(args->errmsg, args->errmsg_len,
-				 "%s Flex-algo dataplane is not yet supported.",
-				 type == FLEX_ALGO_SRV6 ? "SRv6" : "IP");
-			return NB_ERR_VALIDATION;
-		}
-		break;
+		return isis_flex_algo_dplane_check(args->dnode, args->errmsg, args->errmsg_len);
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		break;
@@ -3572,18 +3482,10 @@ int isis_instance_segment_routing_srv6_interface_modify(struct nb_cb_modify_args
 int isis_instance_mpls_ldp_sync_create(struct nb_cb_create_args *args)
 {
 	struct isis_area *area;
-	const char *vrfname;
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		vrfname = yang_dnode_get_string(lyd_parent(lyd_parent(args->dnode)), "./vrf");
-
-		if (strcmp(vrfname, VRF_DEFAULT_NAME)) {
-			snprintf(args->errmsg, args->errmsg_len,
-				 "LDP-Sync only runs on Default VRF");
-			return NB_ERR_VALIDATION;
-		}
-		break;
+		return isis_ldp_sync_check(args->dnode, args->errmsg, args->errmsg_len);
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		break;
@@ -3615,19 +3517,10 @@ int isis_instance_mpls_ldp_sync_holddown_modify(struct nb_cb_modify_args *args)
 {
 	struct isis_area *area;
 	uint16_t holddown;
-	const char *vrfname;
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		vrfname = yang_dnode_get_string(lyd_parent(lyd_parent(lyd_parent(args->dnode))),
-						"./vrf");
-
-		if (strcmp(vrfname, VRF_DEFAULT_NAME)) {
-			snprintf(args->errmsg, args->errmsg_len,
-				 "LDP-Sync only runs on Default VRF");
-			return NB_ERR_VALIDATION;
-		}
-		break;
+		return isis_ldp_sync_check(args->dnode, args->errmsg, args->errmsg_len);
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		break;
