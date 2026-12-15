@@ -539,17 +539,26 @@ def zebra_log(node):
 
 
 HELD = "held by the vrrp set l3vpn T10 vpls %s anycast gw" % bd(VNI)
+INACTIVE = (
+    "the vrrp set that held the VRID is gone, the group starts when it is applied again"
+)
 
 
 def check_classic_on_svi(node, held):
     """The classic vrrp GROUP_ID on the SVI waits with the reason of the
-    set that holds the VRID (held), or runs its IPv4 instance."""
+    set that holds the VRID (held True), is inactive with its reason after
+    the set went (held INACTIVE), or runs its IPv4 instance."""
     vr = vrrpd_router(node, services=False)
     if vr is None:
         return "%s: no classic vrrp %d on %s" % (node.name, GROUP_ID, SVI)
-    if held and vr.get("inactiveReason") != HELD:
+    if held is True and vr.get("inactiveReason") != HELD:
         return "%s: classic router not held: %s" % (node.name, vr)
-    if not held and (
+    if held == INACTIVE and (
+        vr.get("inactiveReason") != INACTIVE
+        or vr.get("v4", {}).get("status") != "Initialize"
+    ):
+        return "%s: classic router not inactive: %s" % (node.name, vr)
+    if held is False and (
         "inactiveReason" in vr
         or vr.get("v4", {}).get("status") not in ("Backup", "Master")
     ):
@@ -560,7 +569,8 @@ def check_classic_on_svi(node, held):
 def test_classic_router_on_the_set_vrid():
     """A classic vrrp 2 on vlan100 beside the running set is taken and
     waits: gw1 stays master of the set. With the set gone from gw1 the
-    classic router runs. The set configured again holds the VRID: the
+    classic router is inactive, a commit of its group starts it. The set
+    configured again holds the VRID: the
     classic router waits again, gw1 is master of the set, and zebra never
     asks the kernel for protodown off while a reason holds one of the
     set's devices. The classic router gone, the set runs on."""
@@ -575,6 +585,11 @@ def test_classic_router_on_the_set_vrid():
     expect(check_master, tgen, "gw1")
     edit_ok(gw1, "remove", VPLS.format(bd(VNI)) + "/irb/anycast[name='gw']")
     expect(check_vrrpd_set, gw1, present=False)
+    expect(check_classic_on_svi, gw1, INACTIVE)
+    config(
+        gw1,
+        "configure terminal\ninterface %s\n vrrp %d priority 90\n" % (SVI, GROUP_ID),
+    )
     expect(check_classic_on_svi, gw1, False)
     offset = len(zebra_log(gw1))
     edit_ok(gw1, "merge", ROOT, services("gw1"))

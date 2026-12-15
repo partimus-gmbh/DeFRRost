@@ -18,7 +18,9 @@ the vrrp set ..." in show vrrp. The checks after each order are the same:
 - the classic group first, then the set,
 - a restart of mgmtd with both in its file.
 
-Without the set the classic group runs. Deleted, it leaves the set as it
+A classic group the set took does not start by itself when the set goes:
+it stays inactive with its reason in show vrrp until a commit changes the
+group. A classic group no set took runs. Deleted, it leaves the set as it
 was. A restart of vrrpd alone keeps the classic groups. vrrpd's own vty
 takes no vrrp line, and the commands vrrp autoconfigure and vrrp default
 are gone.
@@ -65,6 +67,9 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 PRIORITY = {"gw1": 150, "gw2": 100}
 CLASSIC_PRIORITY = 50
 HELD = "held by the vrrp set l3vpn T10 vpls %s anycast gw" % bd(VNI)
+INACTIVE = (
+    "the vrrp set that held the VRID is gone, the group starts when it is applied again"
+)
 # a classic group beside the set, on the SVI of VNI 200
 OTHER_IF = "vlan%d" % ROUTED_VNI
 OTHER_VRID = 5
@@ -153,6 +158,33 @@ def check_classic_held(node, priority=CLASSIC_PRIORITY):
     return None
 
 
+def check_classic_inactive(node, priority=CLASSIC_PRIORITY):
+    """The set that held the VRID on the SVI is gone, no commit changed the
+    classic group since: its router stays in initialize with no device and
+    says why in show vrrp. No set's router is left on the SVI."""
+    vr = vrrpd_router(node, services=False)
+    if vr is None:
+        return "%s: no classic vrrp %d on %s" % (node.name, GROUP_ID, SVI)
+    if vr.get("inactiveReason") != INACTIVE or vr.get("priority") != priority:
+        return "%s: classic router, expected inactive: %s" % (node.name, vr)
+    for fam in ("v4", "v6"):
+        inst = vr.get(fam, {})
+        if inst.get("status") != "Initialize" or inst.get("interface"):
+            return "%s: inactive classic router's %s: %s" % (node.name, fam, inst)
+    if vrrpd_router(node, services=True) is not None:
+        return "%s: a set's router on %s" % (node.name, SVI)
+    return None
+
+
+def group_commit(node, *lines):
+    "One commit of lines under the classic group's interface entry."
+    config(
+        node,
+        "configure terminal\ninterface %s\n%s\n"
+        % (SVI, "\n".join(" " + line for line in lines)),
+    )
+
+
 def check_classic_runs(node, priority=CLASSIC_PRIORITY):
     """No set holds the VRID on the SVI: the classic group's router runs
     its IPv4 instance and has no reason to stand by."""
@@ -233,15 +265,50 @@ def test_one_load_on_the_set_vrid():
     assert HELD in text, text
 
 
-def test_classic_first_then_the_set():
-    """Without the set on gw1 the classic group runs, gw2 serves the set.
-    The set configured again holds the VRID: the classic group waits, gw1
-    is master of the set again."""
+def test_the_set_goes_the_classic_group_stays_inactive():
+    """The set removed from gw1, gw2 serves it: the classic group the set
+    held stays inactive with its reason. A commit that changes nothing of
+    the group (its priority as it is) leaves it so. A commit of shutdown
+    applies the group: no reason any more, the router is down. no shutdown
+    starts it."""
     tgen = _tgen()
     gw1 = tgen.gears["gw1"]
     remove_set(gw1)
-    if vrrpd_router(gw1, services=False) is None:
-        load(gw1, classic_text())
+    expect(check_classic_inactive, gw1)
+    group_commit(gw1, "vrrp %d priority %d" % (GROUP_ID, CLASSIC_PRIORITY))
+    assert check_classic_inactive(gw1) is None, vrrpd_router(gw1, services=False)
+    group_commit(gw1, "vrrp %d shutdown" % GROUP_ID)
+
+    def down():
+        vr = vrrpd_router(gw1, services=False)
+        if vr is None or "inactiveReason" in vr:
+            return "gw1: classic router: %s" % vr
+        if vr.get("v4", {}).get("status") != "Initialize":
+            return "gw1: classic router in shutdown runs: %s" % vr
+        return None
+
+    expect(down)
+    group_commit(gw1, "no vrrp %d shutdown" % GROUP_ID)
+    expect(check_classic_runs, gw1)
+
+
+def test_classic_first_then_the_set():
+    """The classic group runs on gw1, gw2 serves the set. The set
+    configured again holds the VRID: the classic group waits, gw1 is master
+    of the set again. The set removed once more, the classic group is
+    inactive. Deleted and created again, it runs, and the set configured
+    again holds the VRID."""
+    tgen = _tgen()
+    gw1 = tgen.gears["gw1"]
+    expect(check_classic_runs, gw1)
+    edit_ok(gw1, "merge", ROOT, services("gw1"))
+    expect(check_classic_held, gw1, count=60)
+    expect(check_master, tgen, "gw1", count=60)
+    remove_set(gw1)
+    expect(check_classic_inactive, gw1)
+    config(gw1, "configure terminal\ninterface %s\n no vrrp %d\n" % (SVI, GROUP_ID))
+    expect(check_no_classic, gw1)
+    load(gw1, classic_text())
     expect(check_classic_runs, gw1)
     edit_ok(gw1, "merge", ROOT, services("gw1"))
     expect(check_classic_held, gw1, count=60)
