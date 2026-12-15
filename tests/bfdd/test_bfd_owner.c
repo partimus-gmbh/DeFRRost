@@ -188,7 +188,7 @@ static void store_answer(const struct store *st, struct answer *a)
 {
 	struct bfd_owner owner;
 
-	bfd_owner_resolve(st->facts.entry == NO_ENTRY ? NULL : &entry_layer,
+	bfd_owner_resolve(BFD_KIND_SINGLE_HOP, st->facts.entry == NO_ENTRY ? NULL : &entry_layer,
 			  st->facts.entry == ENTRY_WITH ? "pe" : NULL, st->regs, st->nregs, &owner);
 	settle(a, &st->facts, owner.source, owner.layer, owner.profile);
 }
@@ -284,21 +284,21 @@ static int named_cases(void)
 	regs[0].profile = "slow";
 	regs[1].id = 2;
 	regs[1].profile = "medium";
-	bfd_owner_resolve(NULL, NULL, regs, 2, &o);
+	bfd_owner_resolve(BFD_KIND_SINGLE_HOP, NULL, NULL, regs, 2, &o);
 	bad += o.source != BFD_OWNER_CLIENTS || o.layer || strcmp(o.profile, "medium");
-	bfd_owner_resolve(NULL, NULL, &regs[1], 1, &o);
+	bfd_owner_resolve(BFD_KIND_SINGLE_HOP, NULL, NULL, &regs[1], 1, &o);
 	bad += o.source != BFD_OWNER_CLIENT || o.layer != &regs[1].layer ||
 	       strcmp(o.profile, "medium");
-	bfd_owner_resolve(&entry_layer, "", regs, 2, &o);
+	bfd_owner_resolve(BFD_KIND_SINGLE_HOP, &entry_layer, "", regs, 2, &o);
 	bad += o.source != BFD_OWNER_ENTRY || o.layer != &entry_layer ||
 	       strcmp(o.profile, "medium");
-	bfd_owner_resolve(&entry_layer, "fast", regs, 2, &o);
+	bfd_owner_resolve(BFD_KIND_SINGLE_HOP, &entry_layer, "fast", regs, 2, &o);
 	bad += o.source != BFD_OWNER_ENTRY || strcmp(o.profile, "fast");
 	regs[0].profile = "";
 	regs[1].profile = "";
-	bfd_owner_resolve(NULL, NULL, regs, 2, &o);
+	bfd_owner_resolve(BFD_KIND_SINGLE_HOP, NULL, NULL, regs, 2, &o);
 	bad += o.source != BFD_OWNER_CLIENTS || o.layer || o.profile;
-	bfd_owner_resolve(NULL, NULL, regs, 0, &o);
+	bfd_owner_resolve(BFD_KIND_SINGLE_HOP, NULL, NULL, regs, 0, &o);
 	bad += o.source != BFD_OWNER_NONE || o.layer || o.profile;
 	return bad;
 }

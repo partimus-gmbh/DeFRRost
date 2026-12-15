@@ -140,6 +140,11 @@ struct bfd_client_reg {
 	struct bfd_layer layer;
 	/* empty: none */
 	const char *profile;
+	/*
+	 * the layer of the profile it names: sets nothing where it names none
+	 * or no profile of that name exists
+	 */
+	struct bfd_layer profile_layer;
 };
 
 enum bfd_owner_source {
@@ -158,12 +163,13 @@ struct bfd_owner {
 };
 
 /*
- * entry is NULL without a configured entry, entry_profile NULL or empty
- * where the entry names none. The answer points into the arguments.
+ * kind is the session's. entry is NULL without a configured entry,
+ * entry_profile NULL or empty where the entry names none. The answer points
+ * into the arguments.
  */
-extern void bfd_owner_resolve(const struct bfd_layer *entry, const char *entry_profile,
-			      const struct bfd_client_reg *clients, size_t nclients,
-			      struct bfd_owner *out);
+extern void bfd_owner_resolve(enum bfd_kind kind, const struct bfd_layer *entry,
+			      const char *entry_profile, const struct bfd_client_reg *clients,
+			      size_t nclients, struct bfd_owner *out);
 
 #ifdef __cplusplus
 }

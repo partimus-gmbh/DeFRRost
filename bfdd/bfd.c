@@ -284,12 +284,23 @@ void bfd_session_apply(struct bfd_session *bs)
 	bool legacy_auth;
 	uint32_t min_tx = bs->timers.desired_min_tx;
 	uint32_t min_rx = bs->timers.required_min_rx;
+	struct bfd_client_reg *reg;
 
+	/* the facts: the entry's layer, and the layer of each client's own profile */
 	if (config && bs->model_layer)
 		entry = *bs->model_layer;
 	else if (config)
 		bfd_profile_layer(&bs->peer_profile, &entry);
-	bfd_owner_resolve(config ? &entry : NULL, bs->config_profile, regs, darr_len(regs), &owner);
+	darr_foreach_p (regs, reg) {
+		struct bfd_profile *bp = reg->profile[0] ? bfd_profile_lookup(reg->profile) : NULL;
+
+		if (bp)
+			bfd_profile_layer_of(bp, &reg->profile_layer);
+		else
+			memset(&reg->profile_layer, 0, sizeof(reg->profile_layer));
+	}
+	bfd_owner_resolve(bfd_session_kind(bs), config ? &entry : NULL, bs->config_profile, regs,
+			  darr_len(regs), &owner);
 	bfd_session_profile_set(bs, owner.profile);
 	if (owner.layer)
 		own = *owner.layer;
