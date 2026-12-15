@@ -335,6 +335,46 @@ void bfd_session_unconfigure(struct bfd_session *bs)
 	bfd_profile_apply_client(bs);
 }
 
+struct bfd_hold bfd_session_hold(const struct bfd_session *bs)
+{
+	struct bfd_hold hold = {};
+
+	if (!bs)
+		return hold;
+	hold.config = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG);
+	hold.clients = bs->refcount - (hold.config ? 1 : 0);
+	return hold;
+}
+
+enum bfd_hold_action bfd_session_config_release(struct bfd_session *bs)
+{
+	struct bfd_hold hold = bfd_session_hold(bs);
+	enum bfd_hold_action action = bfd_hold_step(&hold, BFD_HOLD_DESTROY_APPLY);
+
+	switch (action) {
+	case BFD_HOLD_RELEASE:
+		UNSET_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG);
+		bs->refcount--;
+		/* the clients keep it: drop what the `peer` node configured */
+		bfd_session_unconfigure(bs);
+		break;
+	case BFD_HOLD_FREE:
+		UNSET_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG);
+		bs->refcount--;
+		break;
+	case BFD_HOLD_NOTHING:
+	case BFD_HOLD_MAKE:
+	case BFD_HOLD_TAKE:
+	case BFD_HOLD_ADD_CLIENT:
+	case BFD_HOLD_DROP_CLIENT:
+	case BFD_HOLD_CONFLICT:
+	case BFD_HOLD_UNEXPECTED:
+		/* the configuration does not hold it */
+		break;
+	}
+	return action;
+}
+
 void gen_bfd_key(struct bfd_key *key, struct sockaddr_any *peer, struct sockaddr_any *local,
 		 bool mhop, const char *ifname, const char *vrfname, const char *bfdname)
 {
@@ -2671,23 +2711,9 @@ static void _bfd_session_remove_manual(struct hash_bucket *hb,
 {
 	struct bfd_session *bs = hb->data;
 
-	/* Delete only manually configured sessions. */
-	if (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG) == 0)
-		return;
-
-	bs->refcount--;
-	UNSET_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG);
-
-	/*
-	 * Don't delete sessions still in use, but drop what the `peer` node
-	 * configured.
-	 */
-	if (bs->refcount != 0) {
-		bfd_session_unconfigure(bs);
-		return;
-	}
-
-	bfd_session_free(bs);
+	/* Free only what the configuration alone held. */
+	if (bfd_session_config_release(bs) == BFD_HOLD_FREE)
+		bfd_session_free(bs);
 }
 
 /*

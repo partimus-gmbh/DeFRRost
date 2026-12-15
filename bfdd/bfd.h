@@ -20,6 +20,8 @@
 #include "lib/frrstr.h"
 #include "lib/qobj.h"
 #include "lib/queue.h"
+
+#include "bfdd/bfd_hold.h"
 #include "lib/vrf.h"
 #include "lib/keychain.h"
 #include "lib/bfd.h"
@@ -920,6 +922,17 @@ void bfd_profile_apply_client(struct bfd_session *bs);
  * \param bs the BFD session.
  */
 void bfd_session_unconfigure(struct bfd_session *bs);
+/*
+ * The holders of bs as bfd_hold_step() takes them, from its configuration
+ * flag and its references: none for no session.
+ */
+struct bfd_hold bfd_session_hold(const struct bfd_session *bs);
+/*
+ * The configuration gives bs up (bfd_hold_step(), BFD_HOLD_DESTROY_APPLY):
+ * with clients left the session is theirs again (unconfigured), without
+ * any BFD_HOLD_FREE is returned and the caller frees it.
+ */
+enum bfd_hold_action bfd_session_config_release(struct bfd_session *bs);
 
 /**
  * Save the peer settings a client registered the session with, which the
