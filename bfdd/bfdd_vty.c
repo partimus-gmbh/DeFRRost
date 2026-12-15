@@ -151,6 +151,21 @@ static void _display_peer_header(struct vty *vty, struct bfd_session *bs)
 	vty_out(vty, "\n");
 }
 
+/*
+ * The key chain of a session's authentication: the one it runs with, else
+ * the one its configuration names that does not exist (yet). NULL: none.
+ */
+static const char *auth_key_chain_named(const struct bfd_session *bs)
+{
+	if (bs->kc)
+		return bs->kc->name;
+	if (bs->peer_profile.auth_config.key_chain_name[0] != '\0')
+		return bs->peer_profile.auth_config.key_chain_name;
+	if (bs->profile && bs->profile->auth_config.key_chain_name[0] != '\0')
+		return bs->profile->auth_config.key_chain_name;
+	return NULL;
+}
+
 static void _display_peer(struct vty *vty, struct bfd_session *bs)
 {
 	char buf[256];
@@ -172,12 +187,9 @@ static void _display_peer(struct vty *vty, struct bfd_session *bs)
 		vty_out(vty, " (key-chain-name %s, crypto-used %s%s)\n", bs->kc->name,
 			bfd_auth_type_get_description(auth_type),
 			bs->auth_meticulous ? ", algo meticulous" : "");
-	} else if (bs->peer_profile.auth_config.key_chain_name[0] != '\0')
-		vty_out(vty, "\t\tAuthentication is configured (key-chain-name %s)\n",
-			bs->peer_profile.auth_config.key_chain_name);
-	else if (bs->profile && bs->profile->auth_config.key_chain_name[0] != '\0')
-		vty_out(vty, "\t\tAuthentication is configured (key-chain-name %s)\n",
-			bs->profile->auth_config.key_chain_name);
+	} else if (auth_key_chain_named(bs))
+		vty_out(vty, "\t\tAuthentication is configured (key-chain-name %s%s)\n",
+			auth_key_chain_named(bs), bs->auth_meticulous ? ", algo meticulous" : "");
 
 	vty_out(vty, "\t\tID: %u\n", bs->discrs.my_discr);
 	vty_out(vty, "\t\tRemote ID: %u\n", bs->discrs.remote_discr);
@@ -344,16 +356,12 @@ static struct json_object *__display_peer_json(struct bfd_session *bs)
 				       bfd_auth_type_get_description(auth_type));
 	} else {
 		json_object_boolean_add(auth_jo, "enabled", false);
-		if (bs->peer_profile.auth_config.key_chain_name[0] != '\0') {
-			json_object_boolean_add(auth_jo, "configured", true);
-			json_object_string_add(auth_jo, "key-chain-name",
-					       bs->peer_profile.auth_config.key_chain_name);
-		} else if (bs->profile && bs->profile->auth_config.key_chain_name[0] != '\0') {
-			json_object_boolean_add(auth_jo, "configured", true);
-			json_object_string_add(auth_jo, "key-chain-name",
-					       bs->profile->auth_config.key_chain_name);
-		} else
-			json_object_boolean_add(auth_jo, "configured", false);
+		json_object_boolean_add(auth_jo, "configured", auth_key_chain_named(bs) != NULL);
+		if (auth_key_chain_named(bs)) {
+			json_object_string_add(auth_jo, "key-chain-name", auth_key_chain_named(bs));
+			json_object_boolean_add(auth_jo, "key-algorithm-meticulous",
+						bs->auth_meticulous);
+		}
 	}
 	json_object_object_add(jo, "authentication", auth_jo);
 
