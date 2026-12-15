@@ -13,6 +13,7 @@
 #include "lib/northbound_cli.h"
 #include "lib/termtable.h"
 #include "lib/ipaddr.h"
+#include "lib/darr.h"
 
 #ifndef VTYSH_EXTRACT_PL
 #include "bfdd/bfdd_cli_clippy.c"
@@ -20,6 +21,7 @@
 
 #include "bfd.h"
 #include "bfdd_nb.h"
+#include "sbfd_reflector_range.h"
 
 /*
  * Definitions.
@@ -1258,12 +1260,7 @@ DEFPY_YANG(bfd_peer_profile, bfd_peer_profile_cmd,
 	return nb_cli_apply_changes(vty, NULL);
 }
 
-/*
- * One "sbfd reflector" command adds at most this many discriminators. Each
- * one is a separate reflector, so this bounds how long the command keeps
- * bfdd busy and how much memory it takes.
- */
-#define SBFD_REFLECTOR_DISCR_MAX 65536
+#define SBFD_REFLECTOR_XPATH "./sbfd-reflector[first-discriminator='%u']"
 
 static bool sbfd_reflector_parse_value(const char *str, const char **end, uint32_t *discr)
 {
@@ -1292,17 +1289,21 @@ static bool sbfd_reflector_parse_discr(struct vty *vty, const char *arg, uint32_
 				       uint32_t *to)
 {
 	const char *end;
+	bool ok;
 
-	if (!sbfd_reflector_parse_value(arg, &end, from))
-		goto illegal;
-
-	if (*end == '\0') {
+	ok = sbfd_reflector_parse_value(arg, &end, from);
+	if (ok && *end == '\0') {
 		*to = *from;
 		return true;
 	}
-
-	if (*end != '-' || !sbfd_reflector_parse_value(end + 1, &end, to) || *end != '\0')
-		goto illegal;
+	if (ok)
+		ok = *end == '-' && sbfd_reflector_parse_value(end + 1, &end, to) && *end == '\0';
+	if (!ok) {
+		vty_out(vty,
+			"%% Discriminator %s is illegal, use a value or a range of values in 1-4294967295\n",
+			arg);
+		return false;
+	}
 
 	if (*from >= *to) {
 		vty_out(vty,
@@ -1312,146 +1313,240 @@ static bool sbfd_reflector_parse_discr(struct vty *vty, const char *arg, uint32_
 	}
 
 	return true;
-
-illegal:
-	vty_out(vty,
-		"%% Discriminator %s is illegal, use a value or a range of values in 1-4294967295\n",
-		arg);
-	return false;
 }
 
-DEFPY(
+static int sbfd_reflector_read_entry(const struct lyd_node *dnode, void *arg)
+{
+	struct sbfd_reflector_range **ranges = arg;
+	struct sbfd_reflector_range range = {};
+
+	range.first = yang_dnode_get_uint32(dnode, "first-discriminator");
+	range.last = yang_dnode_get_uint32(dnode, "last-discriminator");
+	yang_dnode_get_ipv6(&range.source, dnode, "source-address");
+	darr_push(*ranges, range);
+	return YANG_ITER_CONTINUE;
+}
+
+/* The entries of the list sbfd-reflector below bfd, sorted by first. */
+static struct sbfd_reflector_range *sbfd_reflector_read(const struct lyd_node *bfd)
+{
+	struct sbfd_reflector_range *ranges = NULL;
+
+	if (bfd)
+		yang_dnode_iterate(sbfd_reflector_read_entry, &ranges, bfd, "./sbfd-reflector");
+	sbfd_reflector_range_sort(ranges);
+	return ranges;
+}
+
+/* The entries of the candidate's bfd node the command runs in. */
+static struct sbfd_reflector_range *sbfd_reflector_candidate(struct vty *vty)
+{
+	return sbfd_reflector_read(yang_dnode_get(vty->candidate_config->dnode, VTY_CURR_XPATH));
+}
+
+/* The text of an entry's values, which the enqueued changes point to. */
+struct sbfd_reflector_values {
+	char last[SBFD_REFLECTOR_RANGE_STRLEN];
+	char source[INET6_ADDRSTRLEN];
+};
+
+/*
+ * Change the candidate's list from the entries before to the entries after,
+ * both sorted by first: an entry that is gone is destroyed, a new or changed
+ * one written. Frees both.
+ */
+static int sbfd_reflector_apply(struct vty *vty, struct sbfd_reflector_range *before,
+				struct sbfd_reflector_range *after)
+{
+	struct sbfd_reflector_values *values;
+	const struct sbfd_reflector_range *old, *new;
+	char xpath[XPATH_MAXLEN];
+	unsigned int i = 0, j = 0;
+	int ret;
+
+	values = XCALLOC(MTYPE_TMP, sizeof(*values) * (darr_len(after) + 1));
+	while (i < darr_len(before) || j < darr_len(after)) {
+		old = i < darr_len(before) ? &before[i] : NULL;
+		new = j < darr_len(after) ? &after[j] : NULL;
+		if (old && (!new || old->first < new->first)) {
+			snprintfrr(xpath, sizeof(xpath), SBFD_REFLECTOR_XPATH, old->first);
+			nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
+			i++;
+			continue;
+		}
+		if (old && old->first == new->first)
+			i++;
+		else
+			old = NULL;
+
+		if (!old || old->last != new->last) {
+			snprintfrr(values[j].last, sizeof(values[j].last), "%u", new->last);
+			snprintfrr(xpath, sizeof(xpath),
+				   SBFD_REFLECTOR_XPATH "/last-discriminator", new->first);
+			nb_cli_enqueue_change(vty, xpath, NB_OP_MODIFY, values[j].last);
+		}
+		if (!old || memcmp(&old->source, &new->source, sizeof(new->source))) {
+			inet_ntop(AF_INET6, &new->source, values[j].source,
+				  sizeof(values[j].source));
+			snprintfrr(xpath, sizeof(xpath), SBFD_REFLECTOR_XPATH "/source-address",
+				   new->first);
+			nb_cli_enqueue_change(vty, xpath, NB_OP_MODIFY, values[j].source);
+		}
+		j++;
+	}
+
+	ret = nb_cli_apply_changes(vty, NULL);
+	XFREE(MTYPE_TMP, values);
+	darr_free(before);
+	darr_free(after);
+	return ret;
+}
+
+/* A copy of the darr ranges. */
+static struct sbfd_reflector_range *sbfd_reflector_copy(const struct sbfd_reflector_range *ranges)
+{
+	struct sbfd_reflector_range *copy = NULL;
+	unsigned int i;
+
+	darr_foreach_i (ranges, i)
+		darr_push(copy, ranges[i]);
+	return copy;
+}
+
+DEFPY_YANG(
 	sbfd_reflector, sbfd_reflector_cmd,
 	"sbfd reflector source-address X:X::X:X$srcip discriminator WORD...",
-    "seamless BFD\n"
-    "sbfd reflector\n"
+	"seamless BFD\n"
+	"sbfd reflector\n"
 	"binding source ip address\n"
 	IPV6_STR
 	"discriminator\n"
 	"discriminator value or range (e.g. 100 or 100 200 300 or 100-300)\n")
 {
+	struct sbfd_reflector_range *before, *after;
 	int idx_discr = 5;
 	int i;
 	uint32_t from, to;
-	uint64_t discr, count = 0;
 
-	/*
-	 * Check every argument before adding anything, so that a bad one
-	 * leaves the configuration unchanged.
-	 */
-	for (i = idx_discr; i < argc; i++) {
+	/* Check every argument before the first change. */
+	for (i = idx_discr; i < argc; i++)
 		if (!sbfd_reflector_parse_discr(vty, argv[i]->arg, &from, &to))
 			return CMD_WARNING_CONFIG_FAILED;
 
-		count += (uint64_t)to - from + 1;
-	}
-
-	if (count > SBFD_REFLECTOR_DISCR_MAX) {
-		vty_out(vty, "%% Too many discriminators (%" PRIu64 "), the limit is %u\n", count,
-			SBFD_REFLECTOR_DISCR_MAX);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
+	before = sbfd_reflector_candidate(vty);
+	after = sbfd_reflector_copy(before);
 	for (i = idx_discr; i < argc; i++) {
 		(void)sbfd_reflector_parse_discr(vty, argv[i]->arg, &from, &to);
-
-		/* 64 bits wide, so that a range that ends at UINT32_MAX ends. */
-		for (discr = from; discr <= to; discr++)
-			sbfd_reflector_new((uint32_t)discr, &srcip);
+		sbfd_reflector_range_add(&after, from, to, &srcip);
 	}
-
-	return CMD_SUCCESS;
+	return sbfd_reflector_apply(vty, before, after);
 }
 
-DEFPY(
+static int sbfd_reflector_remove(struct vty *vty, uint32_t from, uint32_t to)
+{
+	struct sbfd_reflector_range *before, *after;
+
+	before = sbfd_reflector_candidate(vty);
+	after = sbfd_reflector_copy(before);
+	sbfd_reflector_range_remove(&after, from, to);
+	return sbfd_reflector_apply(vty, before, after);
+}
+
+DEFPY_YANG(
 	no_sbfd_reflector_all, no_sbfd_reflector_all_cmd,
 	"no sbfd reflector [all]",
 	NO_STR
-    "seamless BFD\n"
-    "sbfd reflector\n"
+	"seamless BFD\n"
+	"sbfd reflector\n"
 	"all\n")
 {
-	sbfd_reflector_flush();
-
-	if (sbfd_discr_get_count()) {
-		vty_out(vty, "delete all reflector discriminator failed.\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	return CMD_SUCCESS;
+	return sbfd_reflector_remove(vty, 0, UINT32_MAX);
 }
 
-struct sbfd_reflector_range {
-	uint32_t from;
-	uint32_t to;
-};
-
-static void _sbfd_reflector_free_range(struct hash_bucket *hb, void *arg)
-{
-	struct sbfd_reflector *sr = hb->data;
-	struct sbfd_reflector_range *range = arg;
-
-	if (sr->discr < range->from || sr->discr > range->to)
-		return;
-
-	// notify bfdsyncd
-	//bfd_fpm_sbfd_reflector_sendmsg(sr, false);
-	sbfd_reflector_free(sr->discr);
-}
-
-DEFPY(
+DEFPY_YANG(
 	no_sbfd_reflector, no_sbfd_reflector_cmd,
 	"no sbfd reflector (0-4294967295)$start_discr [(0-4294967295)$end_discr]",
 	NO_STR
-    "seamless BFD\n"
-    "sbfd reflector\n"
+	"seamless BFD\n"
+	"sbfd reflector\n"
 	"start discriminator\n"
 	"end discriminator\n")
 {
-	struct sbfd_reflector *sr;
-	struct sbfd_reflector_range range;
+	struct sbfd_reflector_range *ranges;
+	bool found;
 
-	if (end_discr == 0) {
-		if (start_discr == 0) {
-			vty_out(vty, "input reflector discriminator is illegal.\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-
-		sr = sbfd_discr_lookup(start_discr);
-		if (!sr) {
-			vty_out(vty, "input reflector discriminator does not exist.\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-
-		// notify bfdsyncd
-		//bfd_fpm_sbfd_reflector_sendmsg(sr, false);
-		sbfd_reflector_free(start_discr);
-
-	} else {
+	if (end_discr_str) {
 		if (end_discr <= start_discr) {
-			vty_out(vty, "input reflector discriminator is illegal.\n");
+			vty_out(vty, "%% input reflector discriminator is illegal.\n");
 			return CMD_WARNING_CONFIG_FAILED;
 		}
-
-		/* Walk the reflectors, not the range, which can span 2^32 values. */
-		range.from = start_discr;
-		range.to = end_discr;
-		sbfd_discr_iterate(_sbfd_reflector_free_range, &range);
+		return sbfd_reflector_remove(vty, start_discr, end_discr);
 	}
 
-	return CMD_SUCCESS;
+	if (start_discr == 0) {
+		vty_out(vty, "%% input reflector discriminator is illegal.\n");
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+
+	ranges = sbfd_reflector_candidate(vty);
+	found = sbfd_reflector_range_find(ranges, start_discr) != NULL;
+	darr_free(ranges);
+	if (!found) {
+		vty_out(vty, "%% input reflector discriminator does not exist.\n");
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+	return sbfd_reflector_remove(vty, start_discr, start_discr);
 }
 
-static void _sbfd_reflector_show(struct hash_bucket *hb, void *arg)
+void bfd_cli_show_sbfd_reflector(struct vty *vty, const struct lyd_node *dnode, bool show_defaults)
 {
-	struct sbfd_reflector *sr = hb->data;
-	struct ttable *tt;
+	char buf[SBFD_REFLECTOR_RANGE_STRLEN];
+
+	vty_out(vty, " sbfd reflector source-address %s discriminator %s\n",
+		yang_dnode_get_string(dnode, "source-address"),
+		sbfd_reflector_range_str(yang_dnode_get_uint32(dnode, "first-discriminator"),
+					 yang_dnode_get_uint32(dnode, "last-discriminator"), buf,
+					 sizeof(buf)));
+}
+
+/*
+ * The checks of frr-bfdd on a commit: the discriminators of two sbfd
+ * reflector entries do not overlap.
+ */
+int bfd_cli_validate_candidate(const struct nb_config *candidate,
+			       const struct nb_config_cbs *changes, char *errmsg, size_t errmsg_len)
+{
+	struct sbfd_reflector_range *ranges;
+	char one[SBFD_REFLECTOR_RANGE_STRLEN], two[SBFD_REFLECTOR_RANGE_STRLEN];
+	int i, ret = NB_OK;
+
+	ranges = sbfd_reflector_read(yang_dnode_get(candidate->dnode, "/frr-bfdd:bfdd/bfd"));
+	i = sbfd_reflector_range_overlap(ranges);
+	if (i >= 0) {
+		snprintfrr(errmsg, errmsg_len, "The sbfd reflector entries %s and %s overlap",
+			   sbfd_reflector_range_str(ranges[i].first, ranges[i].last, one,
+						    sizeof(one)),
+			   sbfd_reflector_range_str(ranges[i + 1].first, ranges[i + 1].last, two,
+						    sizeof(two)));
+		ret = NB_ERR_VALIDATION;
+	}
+	darr_free(ranges);
+	return ret;
+}
+
+static void _sbfd_reflector_show(const struct sbfd_reflector *sr, void *arg)
+{
+	struct ttable *tt = arg;
 	char buf[INET6_ADDRSTRLEN];
 
-	tt = (struct ttable *)arg;
-
-	ttable_add_row(tt, "%u|%s|%s|%s", sr->discr,
-		       inet_ntop(AF_INET6, &sr->local, buf, sizeof(buf)), "Active", "Software");
+	if (sr->first == sr->last)
+		ttable_add_row(tt, "%u|%s|%s|%s", sr->first,
+			       inet_ntop(AF_INET6, &sr->local, buf, sizeof(buf)), "Active",
+			       "Software");
+	else
+		ttable_add_row(tt, "%u-%u|%s|%s|%s", sr->first, sr->last,
+			       inet_ntop(AF_INET6, &sr->local, buf, sizeof(buf)), "Active",
+			       "Software");
 }
 
 DEFPY(
@@ -1469,7 +1564,7 @@ DEFPY(
 	ttable_add_row(tt, "SBFD-Discr|SourceIP|State|CreateType");
 	ttable_rowseps(tt, 0, BOTTOM, true, '-');
 
-	sbfd_discr_iterate(_sbfd_reflector_show, tt);
+	sbfd_reflector_iterate(_sbfd_reflector_show, tt);
 
 	out = ttable_dump(tt, "\n");
 	vty_out(vty, "%s", out);

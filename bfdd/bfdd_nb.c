@@ -16,6 +16,7 @@
 /* clang-format off */
 const struct frr_yang_module_info frr_bfdd_info = {
 	.name = "frr-bfdd",
+	.validate_candidate = bfd_cli_validate_candidate,
 	.nodes = {
 		{
 			.xpath = "/frr-bfdd:bfdd/bfd",
@@ -1094,6 +1095,26 @@ const struct frr_yang_module_info frr_bfdd_info = {
 				.modify = bfdd_bfd_sessions_common_authentication_algorithm_meticulous_modify,
 				.destroy = bfdd_bfd_sessions_common_authentication_algorithm_meticulous_destroy,
 				.cli_show = bfd_cli_show_auth_algorithm_meticulous,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sbfd-reflector",
+			.cbs = {
+				.create = bfdd_bfd_sbfd_reflector_create,
+				.destroy = bfdd_bfd_sbfd_reflector_destroy,
+				.cli_show = bfd_cli_show_sbfd_reflector,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sbfd-reflector/last-discriminator",
+			.cbs = {
+				.modify = bfdd_bfd_sbfd_reflector_value_modify,
+			}
+		},
+		{
+			.xpath = "/frr-bfdd:bfdd/bfd/sbfd-reflector/source-address",
+			.cbs = {
+				.modify = bfdd_bfd_sbfd_reflector_value_modify,
 			}
 		},
 		{

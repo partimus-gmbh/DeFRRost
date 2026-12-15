@@ -448,6 +448,7 @@ int bfdd_bfd_destroy(struct nb_cb_destroy_args *args)
 
 		bfd_sessions_remove_manual();
 		bfd_profiles_remove();
+		sbfd_reflector_flush();
 		break;
 
 	case NB_EV_ABORT:
@@ -455,6 +456,51 @@ int bfdd_bfd_destroy(struct nb_cb_destroy_args *args)
 		return NB_OK;
 	}
 
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-bfdd:bfdd/bfd/sbfd-reflector
+ */
+
+/* The reflector of the list entry, made or brought to the entry's values. */
+static void sbfd_reflector_apply(const struct lyd_node *entry)
+{
+	struct in6_addr source;
+
+	yang_dnode_get_ipv6(&source, entry, "source-address");
+	sbfd_reflector_new(yang_dnode_get_uint32(entry, "first-discriminator"),
+			   yang_dnode_get_uint32(entry, "last-discriminator"), &source);
+}
+
+int bfdd_bfd_sbfd_reflector_create(struct nb_cb_create_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	sbfd_reflector_apply(args->dnode);
+	return NB_OK;
+}
+
+int bfdd_bfd_sbfd_reflector_destroy(struct nb_cb_destroy_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	sbfd_reflector_free(yang_dnode_get_uint32(args->dnode, "first-discriminator"));
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-bfdd:bfdd/bfd/sbfd-reflector/last-discriminator
+ * XPath: /frr-bfdd:bfdd/bfd/sbfd-reflector/source-address
+ */
+int bfdd_bfd_sbfd_reflector_value_modify(struct nb_cb_modify_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	sbfd_reflector_apply(lyd_parent(args->dnode));
 	return NB_OK;
 }
 

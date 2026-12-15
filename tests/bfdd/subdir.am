@@ -1,0 +1,17 @@
+if !BFDD
+PYTEST_IGNORE += --ignore=bfdd/
+endif
+# the sbfd reflector ranges of the configuration commands of bfdd
+if BFDD
+check_PROGRAMS += tests/bfdd/test_sbfd_reflector_range
+endif
+tests_bfdd_test_sbfd_reflector_range_CFLAGS = $(TESTS_CFLAGS)
+tests_bfdd_test_sbfd_reflector_range_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bfdd_test_sbfd_reflector_range_LDADD = $(ALL_TESTS_LDADD)
+tests_bfdd_test_sbfd_reflector_range_SOURCES = \
+	tests/bfdd/test_sbfd_reflector_range.c \
+	bfdd/sbfd_reflector_range.c \
+	# end
+EXTRA_DIST += \
+	tests/bfdd/test_sbfd_reflector_range.py \
+	# end

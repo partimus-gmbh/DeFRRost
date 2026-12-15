@@ -213,6 +213,10 @@ struct yang_data *
 bfdd_bfd_sessions_multi_hop_stats_echo_packet_output_count_get_elem(
 	struct nb_cb_get_elem_args *args);
 
+int bfdd_bfd_sbfd_reflector_create(struct nb_cb_create_args *args);
+int bfdd_bfd_sbfd_reflector_destroy(struct nb_cb_destroy_args *args);
+int bfdd_bfd_sbfd_reflector_value_modify(struct nb_cb_modify_args *args);
+
 /* Optional 'cli_show' callbacks. */
 void bfd_cli_show_header(struct vty *vty, const struct lyd_node *dnode,
 			 bool show_defaults);
@@ -245,6 +249,10 @@ void bfd_cli_show_profile(struct vty *vty, const struct lyd_node *dnode,
 void bfd_cli_show_auth(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
 void bfd_cli_show_auth_algorithm_meticulous(struct vty *vty, const struct lyd_node *dnode,
 					    bool show_defaults);
+void bfd_cli_show_sbfd_reflector(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
+int bfd_cli_validate_candidate(const struct nb_config *candidate,
+			       const struct nb_config_cbs *changes, char *errmsg,
+			       size_t errmsg_len);
 void bfd_cli_peer_profile_show(struct vty *vty, const struct lyd_node *dnode,
 			       bool show_defaults);
 void bfd_cli_show_passive(struct vty *vty, const struct lyd_node *dnode,

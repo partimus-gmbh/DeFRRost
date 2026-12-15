@@ -15,6 +15,7 @@
 #include <stdint.h>
 
 #include "lib/hash.h"
+#include "lib/typesafe.h"
 #include "lib/libfrr.h"
 #include "lib/frrstr.h"
 #include "lib/qobj.h"
@@ -501,10 +502,17 @@ struct bfd_session_observer {
 };
 TAILQ_HEAD(obslist, bfd_session_observer);
 
-/*sbfd reflector struct*/
+PREDECL_RBTREE_UNIQ(sbfd_reflectors);
+
+/*
+ * An sbfd reflector entry: it answers for the discriminators first to last
+ * from the source address local.
+ */
 struct sbfd_reflector {
-	uint32_t discr;
+	uint32_t first;
+	uint32_t last;
 	struct in6_addr local;
+	struct sbfd_reflectors_item item;
 };
 
 /* States defined per 4.1 */
@@ -819,22 +827,22 @@ void bfd_vrf_stop_sockets(struct bfd_vrf_global *bvrf);
 struct bfd_vrf_global *bfd_vrf_look_by_session(struct bfd_session *bfd);
 struct bfd_session *bfd_id_lookup(uint32_t id);
 struct bfd_session *bfd_key_lookup(struct bfd_key *key);
+/* The sbfd reflector entry that answers for discr. */
 struct sbfd_reflector *sbfd_discr_lookup(uint32_t discr);
+/* The sbfd reflector entry that starts at first. */
+struct sbfd_reflector *sbfd_reflector_get(uint32_t first);
 struct bfd_session *bfd_id_delete(uint32_t id);
 struct bfd_session *bfd_key_delete(struct bfd_key *key);
-struct sbfd_reflector *sbfd_discr_delete(uint32_t discr);
 
 bool bfd_id_insert(struct bfd_session *bs);
 bool bfd_key_insert(struct bfd_session *bs);
-bool sbfd_discr_insert(struct sbfd_reflector *sr);
 
 typedef void (*hash_iter_func)(struct hash_bucket *hb, void *arg);
 void bfd_id_iterate(hash_iter_func hif, void *arg);
 void bfd_key_iterate(hash_iter_func hif, void *arg);
-void sbfd_discr_iterate(hash_iter_func hif, void *arg);
+void sbfd_reflector_iterate(void (*func)(const struct sbfd_reflector *sr, void *arg), void *arg);
 
 unsigned long bfd_get_session_count(void);
-unsigned long sbfd_discr_get_count(void);
 
 /* Export callback functions for `event.c`. */
 extern struct event_loop *master;
@@ -1037,9 +1045,9 @@ int bfd_dplane_update_session_counters(struct bfd_session *bs);
 
 void bfd_dplane_show_counters(struct vty *vty);
 
-/*sbfd relfector*/
-void sbfd_reflector_new(const uint32_t discr, struct in6_addr *sip);
-void sbfd_reflector_free(const uint32_t discr);
+/* sbfd reflector entries: a new one, or new values of the one at first */
+void sbfd_reflector_new(uint32_t first, uint32_t last, const struct in6_addr *sip);
+void sbfd_reflector_free(uint32_t first);
 void sbfd_reflector_flush(void);
 
 /*sbfd*/

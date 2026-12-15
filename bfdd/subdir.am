@@ -21,6 +21,7 @@ bfdd_libbfd_a_SOURCES = \
 	bfdd/event.c \
 	bfdd/ptm_adapter.c \
 	bfdd/bfd_trace.c \
+	bfdd/sbfd_reflector_range.c \
 	# end
 
 # Install headers so it can be used by external data plane
@@ -40,6 +41,7 @@ noinst_HEADERS += \
 	bfdd/bfd.h \
 	bfdd/bfd_timer.h \
 	bfdd/bfd_trace.h \
+	bfdd/sbfd_reflector_range.h \
 	# end
 
 nodist_bfdd_bfdd_SOURCES = \
