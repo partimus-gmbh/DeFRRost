@@ -316,6 +316,87 @@ uint64_t mgmt_be_oper_clients(const char *xpath, const char *dbg_user)
 	return clients;
 }
 
+/* Whether the schema node above is node or one of its schema ancestors. */
+static bool be_snode_at_or_above(const struct lysc_node *above, const struct lysc_node *node)
+{
+	for (; node; node = node->parent)
+		if (node == above)
+			return true;
+	return false;
+}
+
+/* Whether a list entry or container holds a node besides its keys. */
+static bool be_dnode_has_non_key_child(const struct lyd_node *dnode)
+{
+	const struct lyd_node *child;
+
+	LY_LIST_FOR (lyd_child(dnode), child)
+		if (!child->schema || !lysc_is_key(child->schema))
+			return true;
+	return false;
+}
+
+/*
+ * Prune the siblings starting at *first to the schema nodes in bounds, see
+ * mgmt_be_oper_bound(). *first follows when the first sibling goes.
+ */
+static void be_oper_prune_siblings(struct lyd_node **first, const struct lysc_node **bounds)
+{
+	const struct lysc_node **bound;
+	struct lyd_node *dnode, *next;
+	bool inside, above;
+
+	for (dnode = *first; dnode; dnode = next) {
+		next = dnode->next;
+		inside = above = false;
+		if (dnode->schema && lysc_is_key(dnode->schema))
+			continue;
+		darr_foreach_p (bounds, bound) {
+			if (!dnode->schema)
+				break;
+			if (be_snode_at_or_above(*bound, dnode->schema)) {
+				inside = true;
+				break;
+			}
+			if (be_snode_at_or_above(dnode->schema, *bound))
+				above = true;
+		}
+		if (inside)
+			continue;
+		if (above) {
+			struct lyd_node *child = lyd_child(dnode);
+
+			be_oper_prune_siblings(&child, bounds);
+			if (be_dnode_has_non_key_child(dnode))
+				continue;
+		}
+		if (dnode == *first)
+			*first = next;
+		lyd_free_tree(dnode);
+	}
+}
+
+void mgmt_be_oper_bound(const struct mgmt_be_client_adapter *adapter, struct lyd_node **tree)
+{
+	const struct lysc_node **bounds = NULL;
+	const struct lysc_node *snode;
+	struct mgmt_be_xpath_map *map;
+
+	darr_foreach_p (be_oper_xpath_map, map) {
+		if (IS_IDBIT_UNSET(map->clients, adapter->id))
+			continue;
+		if (!strcmp(map->xpath_prefix, "/")) {
+			darr_free(bounds);
+			return;
+		}
+		snode = lys_find_path(ly_native_ctx, NULL, map->xpath_prefix, 0);
+		if (snode)
+			*darr_append(bounds) = snode;
+	}
+	be_oper_prune_siblings(tree, bounds);
+	darr_free(bounds);
+}
+
 /*
  * Test for interest by mgmtd in xpath.
  *
