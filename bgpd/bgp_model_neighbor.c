@@ -602,11 +602,9 @@ static bool admin_disabled(const struct peer *peer)
 	return CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN);
 }
 
-/* The byte rules of the shared rules count what bgpd holds. */
+/* The byte rule of the shared rules counts what bgpd holds. */
 _Static_assert(BGP_MODEL_PASSWORD_MAX == PEER_PASSWORD_MAXLEN,
 	       "the rules count the bytes of a password as bgpd does");
-_Static_assert(BGP_MODEL_BFD_PROFILE_MAX == BFD_PROFILE_NAME_LEN - 1,
-	       "the rules count the bytes of a BFD profile as bgpd holds them");
 
 /* shutdown-on-high-rtt/count where no layer writes it (the YANG's "Unset: 5") */
 #define RTT_COUNT_DFLT 5
@@ -639,7 +637,7 @@ static void bfd_resolve(const struct bgp_model_layers *layers, struct bgp_neighb
 				 ? bgp_model_inherited_number(layers, "bfd/wait-for-bfd-up-time",
 							      BFD_DEF_STRICT_HOLD_TIME)
 				 : BFD_DEF_STRICT_HOLD_TIME;
-	/* the rules refuse a longer name: nothing is cut here */
+	/* the type admits at most 63 ASCII characters: nothing is cut here */
 	strlcpy(bfd->profile, bgp_model_inherited_string(layers, "bfd/profile", ""),
 		sizeof(bfd->profile));
 }

@@ -1151,16 +1151,12 @@ extern bool bgp_model_external_only_refused(const char *leaf, enum bgp_model_ses
 					    char *text, size_t size);
 /*
  * The most bytes of a TCP MD5 key (PEER_PASSWORD_MAXLEN, the kernel's
- * TCP_MD5SIG_MAXKEYLEN) and of a BFD profile name (BFD_PROFILE_NAME_LEN
- * holds the NUL too). The YANG counts characters: these count bytes.
- * bgpd/bgp_model_neighbor.c asserts both against bgpd's constants.
+ * TCP_MD5SIG_MAXKEYLEN). The YANG counts characters: this counts bytes.
+ * bgpd/bgp_model_neighbor.c asserts it against bgpd's constant.
  */
-#define BGP_MODEL_PASSWORD_MAX	  80
-#define BGP_MODEL_BFD_PROFILE_MAX 63
+#define BGP_MODEL_PASSWORD_MAX 80
 /* len: the bytes of the resolved tcp-md5-password. */
 extern bool bgp_model_password_refused(size_t len, char *text, size_t size);
-/* len: the bytes of the resolved bfd/profile, whether bfd/enabled resolves true or not. */
-extern bool bgp_model_bfd_profile_refused(size_t len, char *text, size_t size);
 /*
  * ip_transparent: transport/ip-transparent resolves true; source: the unit
  * of transport/source-address and transport/source-interface resolves to a
