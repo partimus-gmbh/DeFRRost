@@ -1798,10 +1798,9 @@ const struct frr_yang_module_info frr_backend_info = {
 /*
  * The commands of the test hook (apply_hold above). In ENABLE_NODE of every
  * backend, installed when the process becomes one (mgmt_be_client_create()),
- * so also in a bgpd --model, which does not call
- * mgmt_be_client_lib_vty_init(). vtysh sends them to the backends and to
- * bgpd (python/xref2vtysh.py, the names mgmt_be_client_test_*): a test
- * names the daemon (vtysh -d).
+ * also where mgmt_be_client_lib_vty_init() is not called. vtysh sends them
+ * to every daemon (python/xref2vtysh.py, the names mgmt_be_client_test_*):
+ * a test names the daemon (vtysh -d).
  */
 DEFUN_HIDDEN(mgmt_be_client_test_hold_apply, mgmt_be_client_test_hold_apply_cmd,
 	     "mgmt backend test hold-apply",
