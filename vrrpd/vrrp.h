@@ -243,6 +243,13 @@ struct vrrp_vrouter {
 	 */
 	struct vrrp_svc_set *services;
 
+	/*
+	 * A classic one that waits: a set holds its VRID on its interface
+	 * (vrrp_vrid.h). It is not in vrrp_vrouters_hash, has no devices and
+	 * does not start.
+	 */
+	bool held;
+
 	/* Whether this VRRP router is in administrative shutdown */
 	bool shutdown;
 
@@ -314,7 +321,8 @@ void vrrp_fini(void);
 /* Creation and destruction ------------------------------------------------ */
 
 /*
- * Create and register a new VRRP Virtual Router.
+ * Create and register the Virtual Router of a classic group. It waits
+ * (vr->held) while a vrrp set holds vrid on ifp.
  *
  * ifp
  *    Base interface to configure VRRP on
@@ -329,13 +337,16 @@ struct vrrp_vrouter *vrrp_vrouter_create(struct interface *ifp, uint8_t vrid,
  * Destroy a VRRP Virtual Router, freeing all its resources.
  *
  * If there are any running VRRP instances, these are stopped and destroyed.
+ * The end of a set's router lets a classic one that waited for its VRID
+ * run.
  */
 void vrrp_vrouter_destroy(struct vrrp_vrouter *vr);
 
 /*
  * Create the virtual router of a vrrp set of frr-services on ifp (the
- * SVI). version is the IPv4 instance's, the IPv6 instance speaks 3. NULL
- * if version is not 2 or 3, or ifp has a virtual router with vrid already.
+ * SVI). version is the IPv4 instance's, the IPv6 instance speaks 3. The
+ * set holds vrid on ifp: a classic router there stops and waits. NULL if
+ * version is not 2 or 3, or another set's router holds vrid on ifp.
  */
 struct vrrp_vrouter *vrrp_vrouter_create_services(struct interface *ifp, uint8_t vrid,
 						  uint8_t version, struct vrrp_svc_set *set);
@@ -552,8 +563,21 @@ void vrrp_if_address_del(struct interface *ifp);
 /* Other ------------------------------------------------------------------- */
 
 /*
- * Find VRRP Virtual Router by Virtual Router ID
+ * Find the VRRP Virtual Router that holds vrid on the interface named as
+ * ifp: a set's, or a classic one that does not wait.
  */
 struct vrrp_vrouter *vrrp_lookup(const struct interface *ifp, uint8_t vrid);
+
+/* The classic Virtual Router of vrid on ifp, waiting or not, NULL without one */
+struct vrrp_vrouter *vrrp_lookup_classic(const struct interface *ifp, uint8_t vrid);
+
+/* Every Virtual Router, those that wait included: a list the caller deletes */
+struct list *vrrp_vrouters_list(void);
+
+/*
+ * Why the classic router vr waits ("held by the vrrp set ..."), in buf.
+ * Returns buf, NULL when vr does not wait.
+ */
+const char *vrrp_vrouter_held_reason(const struct vrrp_vrouter *vr, char *buf, size_t size);
 
 #endif /* __VRRP_H__ */

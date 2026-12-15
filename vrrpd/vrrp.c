@@ -6,6 +6,7 @@
  */
 #include <zebra.h>
 
+#include "lib/darr.h"
 #include "lib/hash.h"
 #include "lib/hook.h"
 #include "lib/if.h"
@@ -17,11 +18,13 @@
 #include "lib/sockunion.h"
 #include "lib/vrf.h"
 #include "lib/vty.h"
+#include "lib/zclient.h"
 
 #include "vrrp.h"
 #include "vrrp_arp.h"
 #include "vrrp_debug.h"
 #include "vrrp_services.h"
+#include "vrrp_vrid.h"
 #include "vrrp_ndisc.h"
 #include "vrrp_packet.h"
 #include "vrrp_zebra.h"
@@ -33,6 +36,8 @@ DEFINE_MTYPE_STATIC(VRRPD, VRRP_RTR, "VRRP Router");
 
 /* statics */
 struct hash *vrrp_vrouters_hash;
+/* the classic virtual routers that wait while a set holds their VRID */
+static struct vrrp_vrouter **vrrp_held_vrouters; /* darr */
 
 struct vrrp_defaults vd;
 
@@ -283,7 +288,7 @@ void vrrp_check_start(struct vrrp_vrouter *vr)
 	bool start;
 	const char *whynot = NULL;
 
-	if (vr->shutdown || vr->ifp == NULL)
+	if (vr->shutdown || vr->ifp == NULL || vr->held)
 		return;
 
 	r = vr->v4;
@@ -644,8 +649,6 @@ static struct vrrp_router *vrrp_router_create(struct vrrp_vrouter *vr,
 	r->fsm.state = VRRP_STATE_INITIALIZE;
 	vrrp_mac_set(&r->vmac, family == AF_INET6, vr->vrid);
 
-	vrrp_attach_interface(r);
-
 	return r;
 }
 
@@ -664,6 +667,7 @@ static void vrrp_router_destroy(struct vrrp_router *r)
 	XFREE(MTYPE_VRRP_RTR, r);
 }
 
+/* A virtual router with its two instances, in no table and with no device. */
 static struct vrrp_vrouter *vrrp_vrouter_new(struct interface *ifp, uint8_t vrid, uint8_t version,
 					     struct vrrp_svc_set *set)
 {
@@ -690,40 +694,142 @@ static struct vrrp_vrouter *vrrp_vrouter_new(struct interface *ifp, uint8_t vrid
 
 	vrrp_set_advertisement_interval(vr, vd.advertisement_interval);
 
-	(void)hash_get(vrrp_vrouters_hash, vr, hash_alloc_intern);
-
 	return vr;
+}
+
+/* The classic router of ifp's vrid that waits, NULL without one. */
+static struct vrrp_vrouter *vrrp_held_find(const struct interface *ifp, uint8_t vrid)
+{
+	struct vrrp_vrouter **i;
+
+	darr_foreach_p (vrrp_held_vrouters, i)
+		if ((*i)->vrid == vrid && strmatch((*i)->ifp->name, ifp->name))
+			return *i;
+	return NULL;
+}
+
+/* What holds ifp's vrid, for vrrp_vrid_step(). */
+static struct vrrp_vrid_holders vrrp_vrid_holders(const struct interface *ifp, uint8_t vrid)
+{
+	struct vrrp_vrouter *vr = vrrp_lookup(ifp, vrid);
+
+	return (struct vrrp_vrid_holders){
+		.classic = (vr && !vr->services) || vrrp_held_find(ifp, vrid),
+		.set = vr && vr->services,
+	};
+}
+
+/* vr holds its VRID: it is in the table and takes its devices. */
+static void vrrp_vrouter_take(struct vrrp_vrouter *vr)
+{
+	vr->held = false;
+	(void)hash_get(vrrp_vrouters_hash, vr, hash_alloc_intern);
+	vrrp_attach_interface(vr->v4);
+	vrrp_attach_interface(vr->v6);
+}
+
+/* The classic router vr waits: it stops, lets go of its devices and leaves the table. */
+static void vrrp_vrouter_hold(struct vrrp_vrouter *vr)
+{
+	zlog_info(VRRP_LOGPFX VRRP_LOGPFX_VRID
+		  "A vrrp set holds the VRID on %s, the classic router waits",
+		  vr->vrid, vr->ifp->name);
+	vrrp_event(vr->v4, VRRP_EVENT_SHUTDOWN);
+	vrrp_event(vr->v6, VRRP_EVENT_SHUTDOWN);
+	vr->v4->mvl_ifp = NULL;
+	vr->v6->mvl_ifp = NULL;
+	hash_release(vrrp_vrouters_hash, vr);
+	vr->held = true;
+	*darr_append(vrrp_held_vrouters) = vr;
+}
+
+/* The classic router vr that waited holds its VRID again and may start. */
+static void vrrp_vrouter_unhold(struct vrrp_vrouter *vr)
+{
+	struct vrrp_vrouter **i;
+
+	darr_foreach_p (vrrp_held_vrouters, i)
+		if (*i == vr) {
+			darr_remove(vrrp_held_vrouters, i - vrrp_held_vrouters);
+			break;
+		}
+	zlog_info(VRRP_LOGPFX VRRP_LOGPFX_VRID
+		  "No vrrp set holds the VRID on %s, the classic router runs",
+		  vr->vrid, vr->ifp->name);
+	vrrp_vrouter_take(vr);
+	vrrp_check_start(vr);
 }
 
 struct vrrp_vrouter *vrrp_vrouter_create(struct interface *ifp, uint8_t vrid, uint8_t version)
 {
-	struct vrrp_vrouter *vr = vrrp_lookup(ifp, vrid);
+	struct vrrp_vrid_holders h = vrrp_vrid_holders(ifp, vrid);
+	struct vrrp_vrid_actions a;
+	struct vrrp_vrouter *vr;
 
-	if (vr)
-		return vr;
-	return vrrp_vrouter_new(ifp, vrid, version, NULL);
+	/* one classic group per VRID and interface name (frr-vrrpd's keys) */
+	assert(!h.classic);
+	a = vrrp_vrid_step(&h, VRRP_VRID_CLASSIC_ADD);
+	vr = vrrp_vrouter_new(ifp, vrid, version, NULL);
+	if (!vr)
+		return NULL;
+	if (a.classic_start)
+		vrrp_vrouter_take(vr);
+	else {
+		vr->held = true;
+		*darr_append(vrrp_held_vrouters) = vr;
+	}
+	return vr;
 }
 
 struct vrrp_vrouter *vrrp_vrouter_create_services(struct interface *ifp, uint8_t vrid,
 						  uint8_t version, struct vrrp_svc_set *set)
 {
+	struct vrrp_vrid_holders h = vrrp_vrid_holders(ifp, vrid);
+	struct vrrp_vrouter *classic = vrrp_lookup(ifp, vrid);
+	struct vrrp_vrid_actions a = vrrp_vrid_step(&h, VRRP_VRID_SET_TAKE);
 	struct vrrp_vrouter *vr;
 
-	if (vrrp_lookup(ifp, vrid))
+	if (!a.set_make)
 		return NULL;
+	if (a.classic_stop)
+		vrrp_vrouter_hold(classic);
 	vr = vrrp_vrouter_new(ifp, vrid, version, set);
+	if (!vr) {
+		a = vrrp_vrid_step(&h, VRRP_VRID_SET_FAIL);
+		if (a.classic_start)
+			vrrp_vrouter_unhold(vrrp_held_find(ifp, vrid));
+		return NULL;
+	}
 	/* version is the IPv4 instance's: VRRP for IPv6 exists as version 3 only */
-	if (vr)
-		vr->v6->version = 3;
+	vr->v6->version = 3;
+	vrrp_vrouter_take(vr);
 	return vr;
 }
 
 void vrrp_vrouter_destroy(struct vrrp_vrouter *vr)
 {
+	struct interface *ifp = vr->ifp;
+	uint8_t vrid = vr->vrid;
+	bool set = vr->services != NULL;
+	struct vrrp_vrid_holders h = vrrp_vrid_holders(ifp, vrid);
+	struct vrrp_vrid_actions a;
+	struct vrrp_vrouter **i;
+
 	vrrp_router_destroy(vr->v4);
 	vrrp_router_destroy(vr->v6);
-	hash_release(vrrp_vrouters_hash, vr);
+	if (vr->held) {
+		darr_foreach_p (vrrp_held_vrouters, i)
+			if (*i == vr) {
+				darr_remove(vrrp_held_vrouters, i - vrrp_held_vrouters);
+				break;
+			}
+	} else
+		hash_release(vrrp_vrouters_hash, vr);
 	XFREE(MTYPE_VRRP_RTR, vr);
+
+	a = vrrp_vrid_step(&h, set ? VRRP_VRID_SET_GO : VRRP_VRID_CLASSIC_DEL);
+	if (a.classic_start)
+		vrrp_vrouter_unhold(vrrp_held_find(ifp, vrid));
 	/* a set may wait for the VRID */
 	vrrp_services_vrid_released();
 }
@@ -739,6 +845,42 @@ struct vrrp_vrouter *vrrp_lookup(const struct interface *ifp, uint8_t vrid)
 	vr.ifp = (struct interface *)ifp;
 
 	return hash_lookup(vrrp_vrouters_hash, &vr);
+}
+
+struct vrrp_vrouter *vrrp_lookup_classic(const struct interface *ifp, uint8_t vrid)
+{
+	struct vrrp_vrouter *vr = vrrp_lookup(ifp, vrid);
+
+	if (vr && !vr->services)
+		return vr;
+	return ifp ? vrrp_held_find(ifp, vrid) : NULL;
+}
+
+struct list *vrrp_vrouters_list(void)
+{
+	struct list *l = hash_to_list(vrrp_vrouters_hash);
+	struct vrrp_vrouter **i;
+
+	darr_foreach_p (vrrp_held_vrouters, i)
+		listnode_add(l, *i);
+	return l;
+}
+
+const char *vrrp_vrouter_held_reason(const struct vrrp_vrouter *vr, char *buf, size_t size)
+{
+	const struct vrrp_vrouter *holder;
+	const struct zapi_svc_vrrp_key *key;
+
+	if (!vr->held)
+		return NULL;
+	holder = vrrp_lookup(vr->ifp, vr->vrid);
+	key = holder ? vrrp_services_key(holder) : NULL;
+	if (key)
+		snprintfrr(buf, size, "held by the vrrp set l3vpn %s vpls %s anycast %s",
+			   key->l3vpn, key->vpls, key->set);
+	else
+		strlcpy(buf, "held by a vrrp set", size);
+	return buf;
 }
 
 /* Network ----------------------------------------------------------------- */
@@ -2135,9 +2277,10 @@ static bool vrrp_hash_cmp(const void *arg1, const void *arg2)
 	const struct vrrp_vrouter *vr1 = arg1;
 	const struct vrrp_vrouter *vr2 = arg2;
 
-	if (vr1->ifp != vr2->ifp)
-		return false;
+	/* the VRID of an interface name, as frr-vrrpd keys a classic group */
 	if (vr1->vrid != vr2->vrid)
+		return false;
+	if (!strmatch(vr1->ifp->name, vr2->ifp->name))
 		return false;
 
 	return true;
@@ -2164,6 +2307,11 @@ void vrrp_init(void)
 
 void vrrp_fini(void)
 {
+	/* the classic routers that wait go first: the end of a set starts none */
+	while (darr_len(vrrp_held_vrouters))
+		vrrp_vrouter_destroy(vrrp_held_vrouters[0]);
+	darr_free(vrrp_held_vrouters);
+
 	vrrp_services_fini();
 
 	/* Destroy all instances */

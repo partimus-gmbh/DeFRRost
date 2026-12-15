@@ -319,6 +319,7 @@ void cli_show_checksum_with_ipv4_pseudoheader(struct vty *vty,
  */
 static struct json_object *vrrp_build_json(struct vrrp_vrouter *vr)
 {
+	char why[256];
 	char ethstr4[ETHER_ADDR_STRLEN];
 	char ethstr6[ETHER_ADDR_STRLEN];
 	char ipstr[INET6_ADDRSTRLEN];
@@ -349,6 +350,8 @@ static struct json_object *vrrp_build_json(struct vrrp_vrouter *vr)
 		json_object_string_add(set, "anycast", key->set);
 		json_object_object_add(j, "servicesSet", set);
 	}
+	if (vrrp_vrouter_held_reason(vr, why, sizeof(why)))
+		json_object_string_add(j, "inactiveReason", why);
 	json_object_int_add(j, "version", vr->version);
 	json_object_boolean_add(j, "shutdown", vr->shutdown);
 	json_object_boolean_add(j, "preemptMode", vr->preempt_mode);
@@ -443,6 +446,7 @@ static struct json_object *vrrp_build_json(struct vrrp_vrouter *vr)
  */
 static void vrrp_show(struct vty *vty, struct vrrp_vrouter *vr)
 {
+	char why[256];
 	char ethstr4[ETHER_ADDR_STRLEN];
 	char ethstr6[ETHER_ADDR_STRLEN];
 	char ipstr[INET6_ADDRSTRLEN];
@@ -462,6 +466,8 @@ static void vrrp_show(struct vty *vty, struct vrrp_vrouter *vr)
 		ttable_add_row(tt, "%s|l3vpn %s vpls %s anycast %s", "Services Set", key->l3vpn,
 			       key->vpls, key->set);
 	}
+	if (vrrp_vrouter_held_reason(vr, why, sizeof(why)))
+		ttable_add_row(tt, "%s|%s", "Inactive", why);
 	if (vr->services)
 		ttable_add_row(tt, "%s|IPv4 %hhu, IPv6 %hhu", "Protocol Version", vr->v4->version,
 			       vr->v6->version);
@@ -590,7 +596,7 @@ DEFPY_YANG(vrrp_vrid_show,
 {
 	struct vrrp_vrouter *vr;
 	struct listnode *ln;
-	struct list *ll = hash_to_list(vrrp_vrouters_hash);
+	struct list *ll = vrrp_vrouters_list();
 	struct json_object *j = json_object_new_array();
 
 	list_sort(ll, vrrp_instance_display_sort_cmp);
@@ -631,7 +637,7 @@ DEFPY_YANG(vrrp_vrid_show_summary,
 {
 	struct vrrp_vrouter *vr;
 	struct listnode *ln;
-	struct list *ll = hash_to_list(vrrp_vrouters_hash);
+	struct list *ll = vrrp_vrouters_list();
 
 	list_sort(ll, vrrp_instance_display_sort_cmp);
 
