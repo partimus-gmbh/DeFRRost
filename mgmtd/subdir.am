@@ -18,6 +18,7 @@ clippy_scan += \
 lib_LTLIBRARIES += mgmtd/libmgmt_be_nb.la
 mgmtd_libmgmt_be_nb_la_SOURCES = \
 	mgmtd/mgmt_be_nb.c \
+	bfdd/bfd_model_rules.c \
 	bfdd/bfdd_cli.c \
 	bfdd/bfdd_nb_check.c \
 	bfdd/sbfd_reflector_range.c \
@@ -95,6 +96,7 @@ mgmtd_mgmtd_SOURCES = \
 	# end
 nodist_mgmtd_mgmtd_SOURCES = \
 	yang/frr-zebra.yang.c \
+	yang/frr-bfd.yang.c \
 	yang/frr-bfdd.yang.c \
 	yang/frr-zebra-fpm.yang.c \
 	yang/frr-vrrpd.yang.c \

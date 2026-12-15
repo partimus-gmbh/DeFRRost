@@ -14,6 +14,8 @@
 # source checks hold them to the rules all the same.
 bfdd/bfd_hold.c
 bfdd/bfd_hold.h
+bfdd/bfd_model.h
+bfdd/bfd_model_rules.c
 bfdd/bfdd_nb_check.c
 bfdd/sbfd_reflector_range.c
 bfdd/sbfd_reflector_range.h

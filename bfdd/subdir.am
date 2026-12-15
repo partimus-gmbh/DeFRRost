@@ -37,6 +37,7 @@ clippy_scan += \
 	# end
 
 noinst_HEADERS += \
+	bfdd/bfd_model.h \
 	bfdd/bfdd_nb.h \
 	bfdd/bfd.h \
 	bfdd/bfd_hold.h \
