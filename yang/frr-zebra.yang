@@ -3269,6 +3269,46 @@ module frr-zebra {
              unbalanced, in seconds.";
         }
       }
+      leaf kernel-install {
+        type boolean;
+        default "true";
+        description
+          "Install nexthop groups in the kernel as nexthop objects when
+           the kernel has them. When false, every route the kernel gets
+           carries its nexthops itself.";
+      }
+      leaf kernel-install-protocol-only {
+        type boolean;
+        default "false";
+        description
+          "Install in the kernel only the nexthop groups that a routing
+           protocol created. A route over a nexthop group zebra created
+           carries its nexthops itself.";
+      }
+      leaf keep-time {
+        type uint16 {
+          range "1..3600";
+        }
+        units "seconds";
+        default "180";
+        description
+          "How long a nexthop group that no route uses any more is kept
+           before it is removed.";
+      }
+    }
+    leaf resolve-via-backup {
+      type boolean;
+      default "true";
+      description
+        "Use the backup nexthops of a route that resolves a recursive
+         nexthop.";
+    }
+    leaf pbr-nexthop-resolve {
+      type boolean;
+      default "false";
+      description
+        "Resolve the nexthop of a policy-based routing rule's table into
+         the rule's action for the dataplane.";
     }
     leaf ptm-enable {
       if-feature ptm-bfd;

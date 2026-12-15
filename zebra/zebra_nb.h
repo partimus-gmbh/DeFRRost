@@ -59,6 +59,11 @@ int zebra_nexthop_group_resilience_idle_timer_modify(
 	struct nb_cb_modify_args *args);
 int zebra_nexthop_group_resilience_unbalanced_timer_modify(
 	struct nb_cb_modify_args *args);
+int zebra_nexthop_group_kernel_install_modify(struct nb_cb_modify_args *args);
+int zebra_nexthop_group_kernel_install_protocol_only_modify(struct nb_cb_modify_args *args);
+int zebra_nexthop_group_keep_time_modify(struct nb_cb_modify_args *args);
+int zebra_resolve_via_backup_modify(struct nb_cb_modify_args *args);
+int zebra_pbr_nexthop_resolve_modify(struct nb_cb_modify_args *args);
 #if HAVE_BFDD == 0
 int zebra_ptm_enable_modify(struct nb_cb_modify_args *args);
 #endif

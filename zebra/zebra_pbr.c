@@ -614,12 +614,6 @@ void zebra_pbr_show_rule(struct vty *vty)
 	hash_walk(zrouter.rules_hash, zebra_pbr_show_rules_walkcb, &env);
 }
 
-void zebra_pbr_config_write(struct vty *vty)
-{
-	if (zebra_pbr_expand_action)
-		vty_out(vty, "pbr nexthop-resolve\n");
-}
-
 void zebra_pbr_expand_action_update(bool enable)
 {
 	zebra_pbr_expand_action = enable;

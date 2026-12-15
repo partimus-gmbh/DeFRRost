@@ -133,6 +133,36 @@ const struct frr_yang_module_info frr_zebra_info = {
 				.modify = zebra_nexthop_group_resilience_unbalanced_timer_modify,
 			}
 		},
+		{
+			.xpath = "/frr-zebra:zebra/nexthop-group/kernel-install",
+			.cbs = {
+				.modify = zebra_nexthop_group_kernel_install_modify,
+			}
+		},
+		{
+			.xpath = "/frr-zebra:zebra/nexthop-group/kernel-install-protocol-only",
+			.cbs = {
+				.modify = zebra_nexthop_group_kernel_install_protocol_only_modify,
+			}
+		},
+		{
+			.xpath = "/frr-zebra:zebra/nexthop-group/keep-time",
+			.cbs = {
+				.modify = zebra_nexthop_group_keep_time_modify,
+			}
+		},
+		{
+			.xpath = "/frr-zebra:zebra/resolve-via-backup",
+			.cbs = {
+				.modify = zebra_resolve_via_backup_modify,
+			}
+		},
+		{
+			.xpath = "/frr-zebra:zebra/pbr-nexthop-resolve",
+			.cbs = {
+				.modify = zebra_pbr_nexthop_resolve_modify,
+			}
+		},
 #if HAVE_BFDD == 0
 		{
 			.xpath = "/frr-zebra:zebra/ptm-enable",

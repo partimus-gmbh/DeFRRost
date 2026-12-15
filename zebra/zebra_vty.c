@@ -1641,42 +1641,6 @@ DEFPY(show_nexthop_group, show_nexthop_group_cmd,
 	return CMD_SUCCESS;
 }
 
-DEFPY_HIDDEN(nexthop_group_use_enable,
-	     nexthop_group_use_enable_cmd,
-	     "[no] zebra nexthop kernel enable",
-	     NO_STR
-	     ZEBRA_STR
-	     "Nexthop configuration \n"
-	     "Configure use of kernel nexthops\n"
-	     "Enable kernel nexthops\n")
-{
-	zebra_nhg_enable_kernel_nexthops(!no);
-	return CMD_SUCCESS;
-}
-
-DEFPY_HIDDEN(proto_nexthop_group_only, proto_nexthop_group_only_cmd,
-	     "[no] zebra nexthop proto only",
-	     NO_STR ZEBRA_STR
-	     "Nexthop configuration\n"
-	     "Configure exclusive use of proto nexthops\n"
-	     "Only use proto nexthops\n")
-{
-	zebra_nhg_set_proto_nexthops_only(!no);
-	return CMD_SUCCESS;
-}
-
-DEFPY_HIDDEN(backup_nexthop_recursive_use_enable,
-	     backup_nexthop_recursive_use_enable_cmd,
-	     "[no] zebra nexthop resolve-via-backup",
-	     NO_STR
-	     ZEBRA_STR
-	     "Nexthop configuration \n"
-	     "Configure use of backup nexthops in recursive resolution\n")
-{
-	zebra_nhg_set_recursive_use_backups(!no);
-	return CMD_SUCCESS;
-}
-
 DEFPY (show_route,
        show_route_cmd,
        "show\
@@ -3685,17 +3649,6 @@ DEFPY (show_pbr_rule,
 	return CMD_SUCCESS;
 }
 
-DEFPY (pbr_nexthop_resolve,
-       pbr_nexthop_resolve_cmd,
-       "[no$no] pbr nexthop-resolve",
-       NO_STR
-       "Policy Based Routing\n"
-       "Resolve nexthop for dataplane programming\n")
-{
-	zebra_pbr_expand_action_update(!no);
-	return CMD_SUCCESS;
-}
-
 DEFPY (clear_evpn_dup_addr,
        clear_evpn_dup_addr_cmd,
        "clear evpn dup-addr vni <all$vni_all |" CMD_VNI_RANGE"$vni [mac X:X:X:X:X:X | ip <A.B.C.D|X:X::X:X>]>",
@@ -3730,30 +3683,10 @@ static int zebra_ip_config(struct vty *vty)
 	return 0;
 }
 
-DEFPY (zebra_nexthop_group_keep,
-       zebra_nexthop_group_keep_cmd,
-       "[no] zebra nexthop-group keep (1-3600)",
-       NO_STR
-       ZEBRA_STR
-       "Nexthop-Group\n"
-       "How long to keep\n"
-       "Time in seconds from 1-3600\n")
-{
-	if (no)
-		zrouter.nhg_keep = ZEBRA_DEFAULT_NHG_KEEP_TIMER;
-	else
-		zrouter.nhg_keep = keep;
-
-	return CMD_SUCCESS;
-}
-
 static int config_write_protocol(struct vty *vty)
 {
 	if (zrouter.allow_delete)
 		vty_out(vty, "allow-external-route-update\n");
-
-	if (zrouter.nhg_keep != ZEBRA_DEFAULT_NHG_KEEP_TIMER)
-		vty_out(vty, "zebra nexthop-group keep %u\n", zrouter.nhg_keep);
 
 	if (zrouter.ribq->spec.hold != ZEBRA_RIB_PROCESS_HOLD_TIME)
 		vty_out(vty, "zebra work-queue %u\n", zrouter.ribq->spec.hold);
@@ -3766,18 +3699,6 @@ static int config_write_protocol(struct vty *vty)
 	dplane_config_write_helper(vty);
 
 	zebra_evpn_mh_config_write(vty);
-
-	zebra_pbr_config_write(vty);
-
-	/* Include nexthop-group config */
-	if (!zebra_nhg_kernel_nexthops_enabled())
-		vty_out(vty, "no zebra nexthop kernel enable\n");
-
-	if (zebra_nhg_proto_nexthops_only())
-		vty_out(vty, "zebra nexthop proto only\n");
-
-	if (!zebra_nhg_recursive_use_backups())
-		vty_out(vty, "no zebra nexthop resolve-via-backup\n");
 
 #ifdef HAVE_SCRIPTING
 	frrscript_names_config_write(vty);
@@ -4294,11 +4215,6 @@ void zebra_vty_init(void)
 	install_node(&ip_node);
 	install_node(&protocol_node);
 
-	install_element(CONFIG_NODE, &zebra_nexthop_group_keep_cmd);
-	install_element(CONFIG_NODE, &nexthop_group_use_enable_cmd);
-	install_element(CONFIG_NODE, &proto_nexthop_group_only_cmd);
-	install_element(CONFIG_NODE, &backup_nexthop_recursive_use_enable_cmd);
-
 	install_element(VIEW_NODE, &show_nexthop_group_cmd);
 	install_element(VIEW_NODE, &show_interface_nexthop_group_cmd);
 
@@ -4354,7 +4270,6 @@ void zebra_vty_init(void)
 	install_element(VIEW_NODE, &show_pbr_ipset_cmd);
 	install_element(VIEW_NODE, &show_pbr_iptable_cmd);
 	install_element(VIEW_NODE, &show_pbr_rule_cmd);
-	install_element(CONFIG_NODE, &pbr_nexthop_resolve_cmd);
 	install_element(VIEW_NODE, &show_route_zebra_dump_cmd);
 
 	install_element(CONFIG_NODE, &evpn_mh_mac_holdtime_cmd);

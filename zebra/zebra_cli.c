@@ -298,6 +298,126 @@ DEFPY_YANG (zebra_nexthop_group_resilience,
 	return nb_cli_apply_changes(vty, NULL);
 }
 
+DEFPY_YANG_HIDDEN (zebra_nexthop_kernel_install,
+		   zebra_nexthop_kernel_install_cmd,
+		   "[no] zebra nexthop kernel enable",
+		   NO_STR
+		   ZEBRA_STR
+		   "Nexthop configuration\n"
+		   "Configure use of kernel nexthops\n"
+		   "Enable kernel nexthops\n")
+{
+	nb_cli_enqueue_change(vty, "/frr-zebra:zebra/nexthop-group/kernel-install", NB_OP_MODIFY,
+			      no ? "false" : "true");
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_nexthop_group_kernel_install_cli_write(struct vty *vty,
+							 const struct lyd_node *dnode,
+							 bool show_defaults)
+{
+	if (!yang_dnode_get_bool(dnode, NULL))
+		vty_out(vty, "no zebra nexthop kernel enable\n");
+	else if (show_defaults)
+		vty_out(vty, "zebra nexthop kernel enable\n");
+}
+
+DEFPY_YANG_HIDDEN (zebra_nexthop_kernel_install_protocol_only,
+		   zebra_nexthop_kernel_install_protocol_only_cmd,
+		   "[no] zebra nexthop proto only",
+		   NO_STR
+		   ZEBRA_STR
+		   "Nexthop configuration\n"
+		   "Configure exclusive use of proto nexthops\n"
+		   "Only use proto nexthops\n")
+{
+	nb_cli_enqueue_change(vty, "/frr-zebra:zebra/nexthop-group/kernel-install-protocol-only",
+			      NB_OP_MODIFY, no ? "false" : "true");
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_nexthop_group_kernel_install_protocol_only_cli_write(struct vty *vty,
+								       const struct lyd_node *dnode,
+								       bool show_defaults)
+{
+	if (yang_dnode_get_bool(dnode, NULL))
+		vty_out(vty, "zebra nexthop proto only\n");
+	else if (show_defaults)
+		vty_out(vty, "no zebra nexthop proto only\n");
+}
+
+DEFPY_YANG_HIDDEN (zebra_nexthop_resolve_via_backup,
+		   zebra_nexthop_resolve_via_backup_cmd,
+		   "[no] zebra nexthop resolve-via-backup",
+		   NO_STR
+		   ZEBRA_STR
+		   "Nexthop configuration\n"
+		   "Configure use of backup nexthops in recursive resolution\n")
+{
+	nb_cli_enqueue_change(vty, "/frr-zebra:zebra/resolve-via-backup", NB_OP_MODIFY,
+			      no ? "false" : "true");
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_resolve_via_backup_cli_write(struct vty *vty, const struct lyd_node *dnode,
+					       bool show_defaults)
+{
+	if (!yang_dnode_get_bool(dnode, NULL))
+		vty_out(vty, "no zebra nexthop resolve-via-backup\n");
+	else if (show_defaults)
+		vty_out(vty, "zebra nexthop resolve-via-backup\n");
+}
+
+DEFPY_YANG (pbr_nexthop_resolve,
+	    pbr_nexthop_resolve_cmd,
+	    "[no] pbr nexthop-resolve",
+	    NO_STR
+	    "Policy Based Routing\n"
+	    "Resolve nexthop for dataplane programming\n")
+{
+	nb_cli_enqueue_change(vty, "/frr-zebra:zebra/pbr-nexthop-resolve", NB_OP_MODIFY,
+			      no ? "false" : "true");
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_pbr_nexthop_resolve_cli_write(struct vty *vty, const struct lyd_node *dnode,
+						bool show_defaults)
+{
+	if (yang_dnode_get_bool(dnode, NULL))
+		vty_out(vty, "pbr nexthop-resolve\n");
+	else if (show_defaults)
+		vty_out(vty, "no pbr nexthop-resolve\n");
+}
+
+DEFPY_YANG (zebra_nexthop_group_keep,
+	    zebra_nexthop_group_keep_cmd,
+	    "[no] zebra nexthop-group keep ![(1-3600)$keep]",
+	    NO_STR
+	    ZEBRA_STR
+	    "Nexthop-Group\n"
+	    "How long to keep\n"
+	    "Time in seconds from 1-3600\n")
+{
+	if (!no)
+		nb_cli_enqueue_change(vty, "/frr-zebra:zebra/nexthop-group/keep-time",
+				      NB_OP_MODIFY, keep_str);
+	else
+		nb_cli_enqueue_change(vty, "/frr-zebra:zebra/nexthop-group/keep-time",
+				      NB_OP_DESTROY, NULL);
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_nexthop_group_keep_time_cli_write(struct vty *vty, const struct lyd_node *dnode,
+						    bool show_defaults)
+{
+	vty_out(vty, "zebra nexthop-group keep %u\n", yang_dnode_get_uint16(dnode, NULL));
+}
+
 DEFPY_YANG (ip_zebra_import_table_distance,
 	    ip_zebra_import_table_distance_cmd,
 	    "ip import-table (1-252)$table_id [mrib]$mrib [distance (1-255)$distance] [route-map RMAP_NAME$rmap]",
@@ -2895,6 +3015,26 @@ const struct frr_yang_module_info frr_zebra_cli_info = {
 			.cbs.cli_show = zebra_nexthop_group_resilience_cli_write,
 		},
 		{
+			.xpath = "/frr-zebra:zebra/nexthop-group/kernel-install",
+			.cbs.cli_show = zebra_nexthop_group_kernel_install_cli_write,
+		},
+		{
+			.xpath = "/frr-zebra:zebra/nexthop-group/kernel-install-protocol-only",
+			.cbs.cli_show = zebra_nexthop_group_kernel_install_protocol_only_cli_write,
+		},
+		{
+			.xpath = "/frr-zebra:zebra/nexthop-group/keep-time",
+			.cbs.cli_show = zebra_nexthop_group_keep_time_cli_write,
+		},
+		{
+			.xpath = "/frr-zebra:zebra/resolve-via-backup",
+			.cbs.cli_show = zebra_resolve_via_backup_cli_write,
+		},
+		{
+			.xpath = "/frr-zebra:zebra/pbr-nexthop-resolve",
+			.cbs.cli_show = zebra_pbr_nexthop_resolve_cli_write,
+		},
+		{
 			.xpath = "/frr-zebra:zebra/zapi-packets",
 			.cbs.cli_show = zebra_zapi_packets_cli_write,
 		},
@@ -3253,6 +3393,11 @@ void zebra_cli_init(void)
 	install_element(CONFIG_NODE, &allow_external_route_update_cmd);
 	install_element(CONFIG_NODE, &zebra_dplane_queue_limit_cmd);
 	install_element(CONFIG_NODE, &zebra_nexthop_group_resilience_cmd);
+	install_element(CONFIG_NODE, &zebra_nexthop_kernel_install_cmd);
+	install_element(CONFIG_NODE, &zebra_nexthop_kernel_install_protocol_only_cmd);
+	install_element(CONFIG_NODE, &zebra_nexthop_resolve_via_backup_cmd);
+	install_element(CONFIG_NODE, &zebra_nexthop_group_keep_cmd);
+	install_element(CONFIG_NODE, &pbr_nexthop_resolve_cmd);
 	install_element(CONFIG_NODE, &zebra_zapi_packets_cmd);
 	install_element(CONFIG_NODE, &zebra_workqueue_timer_cmd);
 	install_element(CONFIG_NODE, &ip_zebra_import_table_distance_cmd);

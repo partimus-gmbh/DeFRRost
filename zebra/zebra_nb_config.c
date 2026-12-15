@@ -32,6 +32,7 @@
 #include "zebra/table_manager.h"
 #include "zebra/ipforward.h"
 #include "zebra/zebra_nhg.h"
+#include "zebra/zebra_pbr.h"
 
 /*
  * XPath: /frr-zebra:zebra/ip-forwarding
@@ -365,6 +366,71 @@ int zebra_route_map_delay_modify(struct nb_cb_modify_args *args)
 		return NB_OK;
 
 	zebra_route_map_set_delay_timer(delay);
+
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/nexthop-group/kernel-install
+ */
+int zebra_nexthop_group_kernel_install_modify(struct nb_cb_modify_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	zebra_nhg_enable_kernel_nexthops(yang_dnode_get_bool(args->dnode, NULL));
+
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/nexthop-group/kernel-install-protocol-only
+ */
+int zebra_nexthop_group_kernel_install_protocol_only_modify(struct nb_cb_modify_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	zebra_nhg_set_proto_nexthops_only(yang_dnode_get_bool(args->dnode, NULL));
+
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/nexthop-group/keep-time
+ */
+int zebra_nexthop_group_keep_time_modify(struct nb_cb_modify_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	zrouter.nhg_keep = yang_dnode_get_uint16(args->dnode, NULL);
+
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/resolve-via-backup
+ */
+int zebra_resolve_via_backup_modify(struct nb_cb_modify_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	zebra_nhg_set_recursive_use_backups(yang_dnode_get_bool(args->dnode, NULL));
+
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/pbr-nexthop-resolve
+ */
+int zebra_pbr_nexthop_resolve_modify(struct nb_cb_modify_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	zebra_pbr_expand_action_update(yang_dnode_get_bool(args->dnode, NULL));
 
 	return NB_OK;
 }
