@@ -359,6 +359,8 @@ extern int netlink_config_write_helper(struct vty *vty);
  */
 extern void netlink_set_batch_buffer_size(uint32_t size, uint32_t threshold,
 					  bool set);
+/* The size of the batch buffer and the sending threshold in use. */
+extern void netlink_get_batch_buffer_size(uint32_t *size, uint32_t *threshold);
 
 extern struct nlsock *kernel_netlink_nlsock_lookup(int sock);
 /* Make nls found by its socket (kernel_init(), tests/zebra/test_netlink_dplane). */

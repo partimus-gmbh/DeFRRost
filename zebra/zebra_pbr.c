@@ -625,6 +625,11 @@ void zebra_pbr_expand_action_update(bool enable)
 	zebra_pbr_expand_action = enable;
 }
 
+bool zebra_pbr_expand_action_enabled(void)
+{
+	return zebra_pbr_expand_action;
+}
+
 /*
  * PBR currently only works in the default vrf/namespace
  * if we ever change this we will need to change how we get the table

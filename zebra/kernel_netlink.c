@@ -241,6 +241,12 @@ void netlink_set_batch_buffer_size(uint32_t size, uint32_t threshold, bool set)
 			      memory_order_relaxed);
 }
 
+void netlink_get_batch_buffer_size(uint32_t *size, uint32_t *threshold)
+{
+	*size = atomic_load_explicit(&nl_batch_bufsize, memory_order_relaxed);
+	*threshold = atomic_load_explicit(&nl_batch_send_threshold, memory_order_relaxed);
+}
+
 int netlink_talk_filter(struct nlmsghdr *h, int startup, void *arg)
 {
 	/*

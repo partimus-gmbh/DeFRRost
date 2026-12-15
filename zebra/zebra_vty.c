@@ -3800,6 +3800,31 @@ static inline bool zebra_vty_v6_rr_semantics_used(void)
 	return false;
 }
 
+/* The global knobs of /frr-zebra:zebra as zebra applies them */
+static void show_zebra_knobs(struct ttable *table)
+{
+	uint32_t size, threshold;
+#ifdef HAVE_SCRIPTING
+	const char *script = frrscript_names_get_script_name(ZEBRA_ON_RIB_PROCESS_HOOK_CALL);
+#endif
+
+	ttable_add_row(table, "Kernel NHG use|%s",
+		       zebra_nhg_kernel_nexthops_enabled() ? "On" : "Off");
+	ttable_add_row(table, "Kernel NHG for protocol NHGs only|%s",
+		       zebra_nhg_proto_nexthops_only() ? "On" : "Off");
+	ttable_add_row(table, "Resolve via backup nexthops|%s",
+		       zebra_nhg_recursive_use_backups() ? "On" : "Off");
+	ttable_add_row(table, "NHG keep time|%u seconds", zrouter.nhg_keep);
+	ttable_add_row(table, "PBR nexthop resolve|%s",
+		       zebra_pbr_expand_action_enabled() ? "On" : "Off");
+	netlink_get_batch_buffer_size(&size, &threshold);
+	ttable_add_row(table, "Netlink batch buffer|%u bytes, send threshold %u", size, threshold);
+	ttable_add_row(table, "Protodown reason bit|%u", if_netlink_get_frr_protodown_r_bit());
+#ifdef HAVE_SCRIPTING
+	ttable_add_row(table, "On-rib-process script|%s", script ? script : "none");
+#endif
+}
+
 DEFUN (show_zebra,
        show_zebra_cmd,
        "show zebra",
@@ -3878,6 +3903,8 @@ DEFUN (show_zebra,
 		       zrouter.default_mc_forwardingv6 ? "On" : "Off");
 	ttable_add_row(table, "Backup Nexthops Installed|%s",
 		       zrouter.backup_nhs_installed ? "Yes" : "No");
+
+	show_zebra_knobs(table);
 
 	out = ttable_dump(table, "\n");
 	vty_out(vty, "%s\n", out);
