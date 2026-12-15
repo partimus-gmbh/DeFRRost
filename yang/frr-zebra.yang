@@ -3393,10 +3393,12 @@ module frr-zebra {
         }
         list nexthop {
           key "address";
+          min-elements 1;
           description
-            "A nexthop of the label switched path.";
+            "A nexthop of the label switched path. A path has one at
+             least.";
           leaf address {
-            type inet:ip-address;
+            type inet:ip-address-no-zone;
             description
               "The gateway address of the nexthop.";
           }
@@ -3484,9 +3486,16 @@ module frr-zebra {
         leaf name {
           type string {
             length "1..15";
+            pattern '[!-.0-9;->@-~]+';
+            pattern '\.\.?' {
+              modifier invert-match;
+            }
           }
           description
-            "The name of the pseudowire's interface.";
+            "The name of the pseudowire's interface: printable ASCII
+             without white space, '/', ':' and '?', and not '.' or
+             '..', so that it is an interface name the kernel takes
+             (its characters are its bytes) and one word of the CLI.";
         }
         container labels {
           presence
@@ -3507,7 +3516,7 @@ module frr-zebra {
           }
         }
         leaf neighbor {
-          type inet:ip-address;
+          type inet:ip-address-no-zone;
           description
             "The address of the remote end of the pseudowire.";
         }
