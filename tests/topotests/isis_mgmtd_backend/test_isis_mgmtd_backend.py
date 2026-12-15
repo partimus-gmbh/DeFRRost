@@ -38,6 +38,8 @@ and runs vrrpd with one VRRP group on the link.
   loopback with the reason shown.
 - mgmtd refuses what isisd refuses from the configuration alone, also while
   isisd is down.
+- An affinity map a flex-algo names cannot be deleted, with isisd up or
+  down. The name and the map deleted in one load are taken.
 """
 import json
 import os
@@ -47,7 +49,7 @@ import time
 
 import pytest
 from lib import vty_recorder
-from lib.mgmt_edit import config_loads_ok
+from lib.mgmt_edit import config, config_loads_ok
 from lib.topogen import Topogen
 from lib.vty_recorder import CMD_SUCCESS
 from munet.testing.util import retry
@@ -608,6 +610,81 @@ def test_mgmtd_checks_the_rules_of_the_configuration_alone(tgen):
         error = r2.net.startRouterDaemons(["isisd"], replay_config=False)
         assert error == "", error
     assert wait_backend(r2, "isisd") is None
+    assert wait_adjacency(tgen.gears["r1"], "r2") is None
+
+
+def test_affinity_map_named_by_a_flex_algo_stays(tgen):
+    """An affinity map a flex-algo names cannot be deleted, with isisd up
+    and with isisd down: running never holds a name without its map. The
+    name and its map deleted in one commit (a load of both lines) are
+    taken, and isisd restarted alone afterwards takes its whole
+    configuration."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r2 = tgen.gears["r2"]
+    config(
+        r2,
+        "configure terminal\naffinity-map green bit-position 5\nrouter isis 1\n"
+        " flex-algo 131\n  dataplane sr-mpls\n  advertise-definition\n"
+        "  affinity exclude-any green\n",
+    )
+
+    @retry(retry_timeout=30, retry_sleep=1)
+    def excluded(want):
+        "The elected definition of 131 excludes the admin groups want (a mask)."
+        out = r2.vtysh_cmd("show isis flex-algo 131")
+        have = re.search(r"Exclude-any admin-group: (\S+)", out)
+        have = have.group(1) if have else None
+        mask = int(have, 16) if have and have.startswith("0x") else 0
+        if have is None or mask != want:
+            return "r2's flex-algo 131 excludes %s, want %#x: %s" % (have, want, out)
+        return None
+
+    def delete_refused(why):
+        out = r2.vtysh_cmd("configure terminal\nno affinity-map green")
+        assert "leafref" in out, "mgmtd took the delete of green %s: %r" % (why, out)
+        running = r2.vtysh_cmd("show running-config")
+        assert "affinity-map green bit-position 5" in running, running
+
+    try:
+        assert excluded(1 << 5) is None
+        delete_refused("with isisd up")
+        r2.net.killRouterDaemons(["isisd"])
+        try:
+            delete_refused("with isisd down")
+        finally:
+            error = r2.net.startRouterDaemons(["isisd"], replay_config=False)
+            assert error == "", error
+        assert wait_backend(r2, "isisd") is None
+        assert excluded(1 << 5) is None
+        steps = [
+            ["a", "mgmtd", line, CMD_SUCCESS]
+            for line in (
+                "enable",
+                "configure terminal file-lock",
+                "XFRR_start_configuration",
+                "router isis 1",
+                "flex-algo 131",
+                "no affinity exclude-any green",
+                "exit",
+                "exit",
+                "no affinity-map green",
+                "XFRR_end_configuration",
+            )
+        ] + [["a", "mgmtd", None]]
+        replies = vty_recorder.run_steps(r2, steps)
+        assert len(replies) == len(steps), "the load stopped early: %s" % replies
+        running = r2.vtysh_cmd("show running-config")
+        assert "green" not in running, running
+        assert excluded(0) is None
+        restart_isisd(r2)
+        assert wait_backend(r2, "isisd") is None
+        assert excluded(0) is None
+    finally:
+        r2.vtysh_cmd(
+            "configure terminal\nrouter isis 1\nno flex-algo 131\nexit\n"
+            "no affinity-map green"
+        )
     assert wait_adjacency(tgen.gears["r1"], "r2") is None
 
 
