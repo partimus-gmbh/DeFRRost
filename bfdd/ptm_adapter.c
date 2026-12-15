@@ -17,6 +17,7 @@
 
 #include "bfd.h"
 #include "bfd_trace.h"
+#include "ptm_msg.h"
 
 /*
  * Data structures
@@ -53,7 +54,6 @@ static struct zclient *bfd_zclient;
  */
 static int _ptm_msg_address(struct stream *msg, int family, const void *addr);
 
-static void _ptm_msg_read_address(struct stream *msg, struct sockaddr_any *sa);
 static int _ptm_msg_read(struct stream *msg, int command, vrf_id_t vrf_id,
 			 struct bfd_peer_cfg *bpc, struct ptm_client **pc);
 
@@ -286,155 +286,24 @@ int ptm_bfd_notify(struct bfd_session *bs, uint8_t notify_state)
 	return zclient_send_message(bfd_zclient);
 }
 
-static void _ptm_msg_read_address(struct stream *msg, struct sockaddr_any *sa)
-{
-	uint16_t family;
-
-	STREAM_GETW(msg, family);
-
-	switch (family) {
-	case AF_INET:
-		sa->sa_sin.sin_family = family;
-		STREAM_GET(&sa->sa_sin.sin_addr, msg, sizeof(sa->sa_sin.sin_addr));
-		return;
-
-	case AF_INET6:
-		sa->sa_sin6.sin6_family = family;
-		STREAM_GET(&sa->sa_sin6.sin6_addr, msg, sizeof(sa->sa_sin6.sin6_addr));
-		return;
-
-	default:
-		zlog_warn("ptm-read-address: invalid family: %d", family);
-		break;
-	}
-
-stream_failure:
-	memset(sa, 0, sizeof(*sa));
-}
-
 static int _ptm_msg_read(struct stream *msg, int command, vrf_id_t vrf_id,
 			 struct bfd_peer_cfg *bpc, struct ptm_client **pc)
 {
+	enum ptm_msg_result result;
 	uint32_t pid;
-	size_t ifnamelen;
 
-	/*
-	 * Register/Deregister/Update Message format:
-	 *
-	 * Old format (being used by PTM BFD).
-	 * - header: Command, VRF
-	 * - l: pid
-	 * - w: family
-	 *   - AF_INET:
-	 *     - l: destination ipv4
-	 *   - AF_INET6:
-	 *     - 16 bytes: destination IPv6
-	 * - command != ZEBRA_BFD_DEST_DEREGISTER
-	 *   - l: min_rx
-	 *   - l: min_tx
-	 *   - c: detect multiplier
-	 * - c: is_multihop?
-	 *   - multihop:
-	 *     - w: family
-	 *       - AF_INET:
-	 *         - l: source IPv4 address
-	 *       - AF_INET6:
-	 *         - 16 bytes: source IPv6 address
-	 *     - c: ttl
-	 *   - no multihop
-	 *     - AF_INET6:
-	 *       - w: family
-	 *       - 16 bytes: source IPv6 address
-	 *     - c: ifname length
-	 *     - X bytes: interface name
-	 *
-	 * New format:
-	 * - header: Command, VRF
-	 * - l: pid
-	 * - w: family
-	 *   - AF_INET:
-	 *     - l: destination IPv4 address
-	 *   - AF_INET6:
-	 *     - 16 bytes: destination IPv6 address
-	 * - l: min_rx
-	 * - l: min_tx
-	 * - c: detect multiplier
-	 * - c: is_multihop?
-	 * - w: family
-	 *   - AF_INET:
-	 *     - l: source IPv4 address
-	 *   - AF_INET6:
-	 *     - 16 bytes: source IPv6 address
-	 * - c: ttl
-	 * - c: ifname length
-	 * - X bytes: interface name
-	 * - c: bfd_cbit
-	 * - c: profile name length.
-	 * - X bytes: profile name.
-	 *
-	 * q(64), l(32), w(16), c(8)
-	 */
-
-	/* Initialize parameters return values. */
-	memset(bpc, 0, sizeof(*bpc));
 	*pc = NULL;
 
-	/* Find or allocate process context data. */
-	STREAM_GETL(msg, pid);
-
-	*pc = pc_new(pid);
-
-	/* Register/update peer information. */
-	_ptm_msg_read_address(msg, &bpc->bpc_peer);
-
-	/* Determine IP type from peer destination. */
-	bpc->bpc_ipv4 = (bpc->bpc_peer.sa_sin.sin_family == AF_INET);
-
-	/* Get peer configuration. */
-	STREAM_GETL(msg, bpc->bpc_recvinterval);
-	bpc->bpc_has_recvinterval =
-		(bpc->bpc_recvinterval != BPC_DEF_RECEIVEINTERVAL);
-
-	STREAM_GETL(msg, bpc->bpc_txinterval);
-	bpc->bpc_has_txinterval =
-		(bpc->bpc_txinterval != BPC_DEF_TRANSMITINTERVAL);
-
-	STREAM_GETC(msg, bpc->bpc_detectmultiplier);
-	bpc->bpc_has_detectmultiplier =
-		(bpc->bpc_detectmultiplier != BPC_DEF_DETECTMULTIPLIER);
-
-	/* Read (single|multi)hop and its options. */
-	STREAM_GETC(msg, bpc->bpc_mhop);
-
-	/* Read multihop source address and TTL. */
-	_ptm_msg_read_address(msg, &bpc->bpc_local);
-
-	/* Read the minimum TTL (0 means unset or invalid). */
-	STREAM_GETC(msg, bpc->bpc_minimum_ttl);
-	if (bpc->bpc_minimum_ttl == 0) {
-		bpc->bpc_minimum_ttl = BFD_DEF_MHOP_TTL;
-		bpc->bpc_has_minimum_ttl = false;
-	} else {
-		bpc->bpc_minimum_ttl = (BFD_TTL_VAL + 1) - bpc->bpc_minimum_ttl;
-		bpc->bpc_has_minimum_ttl = true;
-	}
-
-	/*
-	 * Read interface name and make sure it fits our data
-	 * structure, otherwise fail.
-	 */
-	STREAM_GETC(msg, ifnamelen);
-	if (ifnamelen >= sizeof(bpc->bpc_localif)) {
-		frrtrace(2, frr_bfd, ptm_error, 1, ifnamelen);
-		zlog_err("ptm-read: interface name is too big");
+	/* The registration, see ptm_msg.c for its format. */
+	result = ptm_msg_decode(msg, &pid, bpc);
+	if (result != PTM_MSG_OK) {
+		frrtrace(2, frr_bfd, ptm_error, 1, result);
+		zlog_err("ptm-read: %s", ptm_msg_result_str(result));
 		return -1;
 	}
 
-	bpc->bpc_has_localif = ifnamelen > 0;
-	if (bpc->bpc_has_localif) {
-		STREAM_GET(bpc->bpc_localif, msg, ifnamelen);
-		bpc->bpc_localif[ifnamelen] = 0;
-	}
+	/* Find or allocate process context data. */
+	*pc = pc_new(pid);
 
 	if (vrf_id != VRF_DEFAULT) {
 		struct vrf *vrf;
@@ -454,29 +323,7 @@ static int _ptm_msg_read(struct stream *msg, int command, vrf_id_t vrf_id,
 		strlcpy(bpc->bpc_vrfname, VRF_DEFAULT_NAME, sizeof(bpc->bpc_vrfname));
 	}
 
-	/* Read control plane independent configuration. */
-	STREAM_GETC(msg, bpc->bpc_cbit);
-
-	/* Handle profile names. */
-	STREAM_GETC(msg, ifnamelen);
-	bpc->bpc_has_profile = ifnamelen > 0;
-	if (bpc->bpc_has_profile) {
-		STREAM_GET(bpc->bpc_profile, msg, ifnamelen);
-		bpc->bpc_profile[ifnamelen] = 0;
-	}
-
-	/* Sanity check: peer and local address must match IP types. */
-	if (bpc->bpc_local.sa_sin.sin_family != AF_UNSPEC
-	    && (bpc->bpc_local.sa_sin.sin_family
-		!= bpc->bpc_peer.sa_sin.sin_family)) {
-		zlog_warn("ptm-read: peer family doesn't match local type");
-		return -1;
-	}
-
 	return 0;
-
-stream_failure:
-	return -1;
 }
 
 static void bfdd_dest_register(struct stream *msg, vrf_id_t vrf_id)
@@ -1001,36 +848,6 @@ static struct ptm_client_notification *pcn_lookup(struct ptm_client *pc,
 	return pcn;
 }
 
-/* What a client's registration sets: the values it sends other than the defaults. */
-static void ptm_bfd_client_layer(const struct bfd_peer_cfg *bpc, struct bfd_layer *l)
-{
-	memset(l, 0, sizeof(*l));
-	if (bpc->bpc_has_detectmultiplier) {
-		l->set |= BFD_SET_BIT(BFD_SET_DETECT_MULT);
-		l->detect_mult = bpc->bpc_detectmultiplier;
-	}
-	if (bpc->bpc_has_txinterval) {
-		l->set |= BFD_SET_BIT(BFD_SET_MIN_TX);
-		l->min_tx = bpc->bpc_txinterval * 1000;
-	}
-	if (bpc->bpc_has_recvinterval) {
-		l->set |= BFD_SET_BIT(BFD_SET_MIN_RX);
-		l->min_rx = bpc->bpc_recvinterval * 1000;
-	}
-	if (bpc->bpc_has_echotxinterval) {
-		l->set |= BFD_SET_BIT(BFD_SET_ECHO_TX);
-		l->echo_tx = bpc->bpc_echotxinterval * 1000;
-	}
-	if (bpc->bpc_has_echorecvinterval) {
-		l->set |= BFD_SET_BIT(BFD_SET_ECHO_RX);
-		l->echo_rx = bpc->bpc_echorecvinterval * 1000;
-	}
-	if (bpc->bpc_has_minimum_ttl) {
-		l->set |= BFD_SET_BIT(BFD_SET_MIN_TTL);
-		l->min_ttl = bpc->bpc_minimum_ttl;
-	}
-}
-
 struct bfd_client_reg *ptm_bfd_client_regs(const struct bfd_session *bs)
 {
 	struct ptm_client_notification *pcn;
@@ -1045,7 +862,7 @@ struct bfd_client_reg *ptm_bfd_client_regs(const struct bfd_session *bs)
 				continue;
 			reg = darr_append(regs);
 			reg->id = pc->pc_pid;
-			ptm_bfd_client_layer(&pcn->pcn_bpc, &reg->layer);
+			ptm_msg_layer(&pcn->pcn_bpc, &reg->layer);
 			reg->profile = pcn->pcn_profile;
 		}
 	}

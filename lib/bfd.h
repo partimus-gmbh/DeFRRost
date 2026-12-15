@@ -437,6 +437,14 @@ struct bfd_session_arg {
  */
 extern int zclient_bfd_command(struct zclient *zc, struct bfd_session_arg *arg);
 
+/*
+ * Write the registration args of the client pid into s, after the ZAPI
+ * header: what zclient_bfd_command() sends. bfdd reads it in
+ * bfdd/ptm_msg.c.
+ */
+extern void bfd_session_arg_encode(struct stream *s, uint32_t pid,
+				   const struct bfd_session_arg *args);
+
 /**
  * Enables or disables BFD protocol integration API debugging.
  *
