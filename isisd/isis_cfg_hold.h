@@ -12,13 +12,18 @@
  *   A connection that closes before keeps it awaited: the next connection
  *   brings it.
  *
- * A generation asked for while held is remembered, and the LSPs of every
- * area are generated once when the last hold ends. A generation nobody
- * asked for during the hold is not made: a first configuration that
- * changes nothing (mgmtd restarted with the same tree) generates nothing.
- * A bound ends every hold after ISIS_CFG_HOLD_BOUND seconds: a first
- * configuration that never comes (isisd started without mgmtd, refused
- * every time) does not hold the LSPs back for ever.
+ * Loads are counted: the end of one leaves another's in place. Both
+ * reasons together make one hold.
+ *
+ * A generation asked for while held, a first one or a regeneration, is
+ * remembered, and the LSPs of every area are generated once when the hold
+ * ends. A generation nobody asked for during the hold is not made: a first
+ * configuration that changes nothing (mgmtd restarted with the same tree)
+ * generates nothing. A bound ends the hold ISIS_CFG_HOLD_BOUND seconds
+ * after it began, whatever reasons begin in it (a reconnect, a load): a
+ * first configuration that never comes (isisd started without mgmtd,
+ * refused every time) does not hold the LSPs back for ever. The reasons
+ * still there stay counted, the next reason to begin starts a new hold.
  *
  * isis_cfg_hold_step() is the decision: no I/O, no global state. Its caller
  * acts as the returned bits say.
@@ -39,12 +44,13 @@ extern "C" {
 /* The longest a hold lasts, in seconds. */
 #define ISIS_CFG_HOLD_BOUND 600
 
-/* What holds the generation back: none, one or both. */
-#define ISIS_CFG_HOLD_LOAD  0x01 /* a load on a vty */
-#define ISIS_CFG_HOLD_FIRST 0x02 /* the first configuration from mgmtd */
-
 struct isis_cfg_hold {
-	uint8_t reasons;
+	/* the first configuration from mgmtd is awaited */
+	bool first;
+	/* the loads on vtys that began and did not end */
+	uint16_t loads;
+	/* the bound ended the hold: the reasons above hold nothing */
+	bool expired;
 	/* a generation was asked for while held */
 	bool wanted;
 };
@@ -81,15 +87,14 @@ enum isis_cfg_hold_event {
 
 /*
  * The hold after event, and what the caller does. hold is updated in
- * place. A new reason starts the bound again, the end of the last stops
- * it.
+ * place. The begin of a hold starts the bound, its end stops it.
  */
 uint8_t isis_cfg_hold_step(struct isis_cfg_hold *hold, enum isis_cfg_hold_event event);
 
 /* Whether the generation of LSPs is held back now. */
 static inline bool isis_cfg_held(const struct isis_cfg_hold *hold)
 {
-	return hold->reasons != 0;
+	return (hold->first || hold->loads) && !hold->expired;
 }
 
 #ifdef __cplusplus
