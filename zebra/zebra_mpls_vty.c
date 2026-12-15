@@ -24,93 +24,6 @@
 #include "zebra/zebra_routemap.h"
 #include "zebra/label_manager.h"
 
-static int zebra_mpls_bind(struct vty *vty, int add_cmd, const char *prefix,
-			   const char *label_str)
-{
-	struct zebra_vrf *zvrf;
-	struct prefix p;
-	uint32_t label;
-	int ret;
-
-	zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
-
-	memset(&p, 0, sizeof(p));
-	ret = str2prefix(prefix, &p);
-	if (ret <= 0) {
-		vty_out(vty, "%% Malformed address\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	if (add_cmd) {
-		if (!label_str) {
-			vty_out(vty, "%% No label binding specified\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-
-		if (!strcmp(label_str, "implicit-null"))
-			label = MPLS_LABEL_IMPLICIT_NULL;
-		else if (!strcmp(label_str, "explicit-null")) {
-			if (p.family == AF_INET)
-				label = MPLS_LABEL_IPV4_EXPLICIT_NULL;
-			else
-				label = MPLS_LABEL_IPV6_EXPLICIT_NULL;
-		} else {
-			label = atoi(label_str);
-			if (!IS_MPLS_UNRESERVED_LABEL(label)) {
-				vty_out(vty, "%% Invalid label\n");
-				return CMD_WARNING_CONFIG_FAILED;
-			}
-			if (zebra_mpls_label_already_bound(zvrf, &p, label)) {
-				vty_out(vty,
-					"%% Label already bound to a FEC\n");
-				return CMD_WARNING_CONFIG_FAILED;
-			}
-		}
-
-		ret = zebra_mpls_static_fec_add(zvrf, &p, label);
-	} else
-		ret = zebra_mpls_static_fec_del(zvrf, &p);
-
-	if (ret) {
-		vty_out(vty, "%% FEC to label binding cannot be %s\n",
-			add_cmd ? "added" : "deleted");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	return CMD_SUCCESS;
-}
-
-DEFUN (mpls_label_bind,
-       mpls_label_bind_cmd,
-       "mpls label bind <A.B.C.D/M|X:X::X:X/M> <(16-1048575)|implicit-null|explicit-null>",
-       MPLS_STR
-       "Label configuration\n"
-       "Establish FEC to label binding\n"
-       "IPv4 prefix\n"
-       "IPv6 prefix\n"
-       "MPLS Label to bind\n"
-       "Use Implicit-Null Label\n"
-       "Use Explicit-Null Label\n")
-{
-	return zebra_mpls_bind(vty, 1, argv[3]->arg, argv[4]->arg);
-}
-
-DEFUN (no_mpls_label_bind,
-       no_mpls_label_bind_cmd,
-       "no mpls label bind <A.B.C.D/M|X:X::X:X/M> [<(16-1048575)|implicit-null|explicit-null>]",
-       NO_STR
-       MPLS_STR
-       "Label configuration\n"
-       "Establish FEC to label binding\n"
-       "IPv4 prefix\n"
-       "IPv6 prefix\n"
-       "MPLS Label to bind\n"
-       "Use Implicit-Null Label\n"
-       "Use Explicit-Null Label\n")
-{
-	return zebra_mpls_bind(vty, 0, argv[4]->arg, NULL);
-}
-
 /* MPLS LSP configuration write function. */
 static int zebra_mpls_config(struct vty *vty)
 {
@@ -119,7 +32,6 @@ static int zebra_mpls_config(struct vty *vty)
 
 	zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
 
-	write += zebra_mpls_write_fec_config(vty, zvrf);
 	write += zebra_mpls_write_label_block_config(vty, zvrf);
 	write += lm_write_label_block_config_call(vty, zvrf);
 
@@ -287,9 +199,6 @@ void zebra_mpls_vty_init(void)
 
 	install_node(&mpls_node);
 
-
-	install_element(CONFIG_NODE, &mpls_label_bind_cmd);
-	install_element(CONFIG_NODE, &no_mpls_label_bind_cmd);
 
 	install_element(CONFIG_NODE, &mpls_label_global_block_cmd);
 	install_element(CONFIG_NODE, &no_mpls_label_global_block_cmd);

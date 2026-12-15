@@ -624,6 +624,46 @@ int zebra_mpls_static_lsp_nexthop_out_label_modify(struct nb_cb_modify_args *arg
 }
 
 /*
+ * XPath: /frr-zebra:zebra/mpls/fec-binding
+ */
+int zebra_mpls_fec_binding_create(struct nb_cb_create_args *args)
+{
+	/* its label binds it */
+	return NB_OK;
+}
+
+int zebra_mpls_fec_binding_destroy(struct nb_cb_destroy_args *args)
+{
+	struct prefix p;
+
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	yang_dnode_get_prefix(&p, args->dnode, "prefix");
+	zebra_mpls_static_fec_del(zebra_vrf_lookup_by_id(VRF_DEFAULT), &p);
+
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/mpls/fec-binding/label
+ */
+int zebra_mpls_fec_binding_label_modify(struct nb_cb_modify_args *args)
+{
+	struct prefix p;
+
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	yang_dnode_get_prefix(&p, args->dnode, "../prefix");
+	if (zebra_mpls_static_fec_add(zebra_vrf_lookup_by_id(VRF_DEFAULT), &p,
+				      zebra_mpls_label(args->dnode, p.family)))
+		zlog_warn("FEC %pFX: the label binding could not be added", &p);
+
+	return NB_OK;
+}
+
+/*
  * XPath: /frr-zebra:zebra/debugs/debug-events
  */
 int zebra_debugs_debug_events_modify(struct nb_cb_modify_args *args)

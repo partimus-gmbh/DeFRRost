@@ -79,6 +79,9 @@ int zebra_mpls_static_lsp_destroy(struct nb_cb_destroy_args *args);
 int zebra_mpls_static_lsp_nexthop_create(struct nb_cb_create_args *args);
 int zebra_mpls_static_lsp_nexthop_destroy(struct nb_cb_destroy_args *args);
 int zebra_mpls_static_lsp_nexthop_out_label_modify(struct nb_cb_modify_args *args);
+int zebra_mpls_fec_binding_create(struct nb_cb_create_args *args);
+int zebra_mpls_fec_binding_destroy(struct nb_cb_destroy_args *args);
+int zebra_mpls_fec_binding_label_modify(struct nb_cb_modify_args *args);
 #if HAVE_BFDD == 0
 int zebra_ptm_enable_modify(struct nb_cb_modify_args *args);
 #endif

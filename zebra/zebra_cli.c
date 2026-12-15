@@ -603,6 +603,60 @@ static void zebra_mpls_static_lsp_nexthop_cli_write(struct vty *vty, const struc
 		yang_dnode_get_string(dnode, "address"), yang_dnode_get_string(dnode, "out-label"));
 }
 
+DEFPY_YANG (mpls_label_bind,
+	    mpls_label_bind_cmd,
+	    "mpls label bind <A.B.C.D/M|X:X::X:X/M>$prefix <(16-1048575)|implicit-null|explicit-null>$label",
+	    MPLS_STR
+	    "Label configuration\n"
+	    "Establish FEC to label binding\n"
+	    "IPv4 prefix\n"
+	    "IPv6 prefix\n"
+	    "MPLS Label to bind\n"
+	    "Use Implicit-Null Label\n"
+	    "Use Explicit-Null Label\n")
+{
+	char xpath[XPATH_MAXLEN];
+	struct prefix p;
+
+	prefix_copy(&p, prefix);
+	apply_mask(&p);
+	snprintfrr(xpath, sizeof(xpath), ZEBRA_MPLS_XPATH "/fec-binding[prefix='%pFX']/label", &p);
+	nb_cli_enqueue_change(vty, xpath, NB_OP_MODIFY, label);
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+DEFPY_YANG (no_mpls_label_bind,
+	    no_mpls_label_bind_cmd,
+	    "no mpls label bind <A.B.C.D/M|X:X::X:X/M>$prefix [<(16-1048575)|implicit-null|explicit-null>]",
+	    NO_STR
+	    MPLS_STR
+	    "Label configuration\n"
+	    "Establish FEC to label binding\n"
+	    "IPv4 prefix\n"
+	    "IPv6 prefix\n"
+	    "MPLS Label to bind\n"
+	    "Use Implicit-Null Label\n"
+	    "Use Explicit-Null Label\n")
+{
+	char xpath[XPATH_MAXLEN];
+	struct prefix p;
+
+	prefix_copy(&p, prefix);
+	apply_mask(&p);
+	snprintfrr(xpath, sizeof(xpath), ZEBRA_MPLS_XPATH "/fec-binding[prefix='%pFX']", &p);
+	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_mpls_fec_binding_cli_write(struct vty *vty, const struct lyd_node *dnode,
+					     bool show_defaults)
+{
+	vty_out(vty, "mpls label bind %s %s\n", yang_dnode_get_string(dnode, "prefix"),
+		yang_dnode_get_string(dnode, "label"));
+}
+
 DEFPY_YANG (ip_zebra_import_table_distance,
 	    ip_zebra_import_table_distance_cmd,
 	    "ip import-table (1-252)$table_id [mrib]$mrib [distance (1-255)$distance] [route-map RMAP_NAME$rmap]",
@@ -3241,6 +3295,10 @@ const struct frr_yang_module_info frr_zebra_cli_info = {
 			.cbs.cli_show = zebra_mpls_static_lsp_nexthop_cli_write,
 		},
 		{
+			.xpath = "/frr-zebra:zebra/mpls/fec-binding",
+			.cbs.cli_show = zebra_mpls_fec_binding_cli_write,
+		},
+		{
 			.xpath = "/frr-zebra:zebra/zapi-packets",
 			.cbs.cli_show = zebra_zapi_packets_cli_write,
 		},
@@ -3612,6 +3670,8 @@ void zebra_cli_init(void)
 #endif
 	install_element(CONFIG_NODE, &mpls_static_lsp_cmd);
 	install_element(CONFIG_NODE, &no_mpls_static_lsp_cmd);
+	install_element(CONFIG_NODE, &mpls_label_bind_cmd);
+	install_element(CONFIG_NODE, &no_mpls_label_bind_cmd);
 	install_element(CONFIG_NODE, &zebra_zapi_packets_cmd);
 	install_element(CONFIG_NODE, &zebra_workqueue_timer_cmd);
 	install_element(CONFIG_NODE, &ip_zebra_import_table_distance_cmd);

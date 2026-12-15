@@ -2540,49 +2540,6 @@ static int zebra_mpls_cleanup_zclient_labels(struct zserv *client)
 }
 
 /*
- * Return FEC (if any) to which this label is bound.
- * Note: Only works for per-prefix binding and when the label is not
- * implicit-null.
- * TODO: Currently walks entire table, can optimize later with another
- * hash..
- */
-struct zebra_fec *zebra_mpls_fec_for_label(struct zebra_vrf *zvrf,
-					   struct prefix *p, mpls_label_t label)
-{
-	struct route_node *rn;
-	struct zebra_fec *fec;
-	int af;
-
-	for (af = AFI_IP; af < AFI_MAX; af++) {
-		if (zvrf->fec_table[af] == NULL)
-			continue;
-
-		for (rn = route_top(zvrf->fec_table[af]); rn;
-		     rn = route_next(rn)) {
-			if (!rn->info)
-				continue;
-			fec = rn->info;
-			if (fec->label == label) {
-				if (p && prefix_same(p, &rn->p))
-					return NULL;
-				return fec;
-			}
-		}
-	}
-
-	return NULL;
-}
-
-/*
- * Inform if specified label is currently bound to a FEC or not.
- */
-int zebra_mpls_label_already_bound(struct zebra_vrf *zvrf, struct prefix *p,
-				   mpls_label_t label)
-{
-	return (zebra_mpls_fec_for_label(zvrf, p, label) ? 1 : 0);
-}
-
-/*
  * Add static FEC to label binding. If there are clients registered for this
  * FEC, notify them. If there are labeled routes for this FEC, install the
  * label forwarding entry.
@@ -2683,48 +2640,6 @@ int zebra_mpls_static_fec_del(struct zebra_vrf *zvrf, struct prefix *p)
 
 	/* Update label forwarding entries appropriately */
 	return fec_change_update_lsp(zvrf, fec, old_label, false);
-}
-
-/*
- * Display MPLS FEC to label binding configuration (VTY command handler).
- */
-int zebra_mpls_write_fec_config(struct vty *vty, struct zebra_vrf *zvrf)
-{
-	struct route_node *rn;
-	int af;
-	struct zebra_fec *fec;
-	int write = 0;
-
-	for (af = AFI_IP; af < AFI_MAX; af++) {
-		if (zvrf->fec_table[af] == NULL)
-			continue;
-
-		for (rn = route_top(zvrf->fec_table[af]); rn;
-		     rn = route_next(rn)) {
-			if (!rn->info)
-				continue;
-
-			char lstr[BUFSIZ];
-			fec = rn->info;
-
-			if (!CHECK_FLAG(fec->flags, FEC_FLAG_CONFIGURED))
-				continue;
-
-			write = 1;
-
-			if (fec->label == MPLS_LABEL_IPV4_EXPLICIT_NULL ||
-			    fec->label == MPLS_LABEL_IPV6_EXPLICIT_NULL)
-				strlcpy(lstr, "explicit-null", sizeof(lstr));
-			else if (fec->label == MPLS_LABEL_IMPLICIT_NULL)
-				strlcpy(lstr, "implicit-null", sizeof(lstr));
-			else
-				snprintf(lstr, sizeof(lstr), "%d", fec->label);
-
-			vty_out(vty, "mpls label bind %pFX %s\n", &rn->p, lstr);
-		}
-	}
-
-	return write;
 }
 
 /*

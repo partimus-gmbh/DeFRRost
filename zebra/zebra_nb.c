@@ -221,6 +221,19 @@ const struct frr_yang_module_info frr_zebra_info = {
 				.modify = zebra_mpls_static_lsp_nexthop_out_label_modify,
 			}
 		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/fec-binding",
+			.cbs = {
+				.create = zebra_mpls_fec_binding_create,
+				.destroy = zebra_mpls_fec_binding_destroy,
+			}
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/fec-binding/label",
+			.cbs = {
+				.modify = zebra_mpls_fec_binding_label_modify,
+			}
+		},
 #if HAVE_BFDD == 0
 		{
 			.xpath = "/frr-zebra:zebra/ptm-enable",

@@ -197,22 +197,6 @@ int zebra_mpls_fec_unregister(struct zebra_vrf *zvrf, struct prefix *p,
 			      struct zserv *client);
 
 /*
- * Return FEC (if any) to which this label is bound.
- * Note: Only works for per-prefix binding and when the label is not
- * implicit-null.
- * TODO: Currently walks entire table, can optimize later with another
- * hash..
- */
-struct zebra_fec *zebra_mpls_fec_for_label(struct zebra_vrf *zvrf,
-					   struct prefix *p, mpls_label_t label);
-
-/*
- * Inform if specified label is currently bound to a FEC or not.
- */
-int zebra_mpls_label_already_bound(struct zebra_vrf *zvrf, struct prefix *p,
-				   mpls_label_t label);
-
-/*
  * Add static FEC to label binding. If there are clients registered for this
  * FEC, notify them. If there are labeled routes for this FEC, install the
  * label forwarding entry.
@@ -227,11 +211,6 @@ int zebra_mpls_static_fec_add(struct zebra_vrf *zvrf, struct prefix *p,
  * client may need to be updated with derived label.
  */
 int zebra_mpls_static_fec_del(struct zebra_vrf *zvrf, struct prefix *p);
-
-/*
- * Display MPLS FEC to label binding configuration (VTY command handler).
- */
-int zebra_mpls_write_fec_config(struct vty *vty, struct zebra_vrf *zvrf);
 
 /*
  * Display MPLS FEC to label binding (VTY command handler).

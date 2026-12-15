@@ -3408,6 +3408,28 @@ module frr-zebra {
           }
         }
       }
+      list fec-binding {
+        key "prefix";
+        description
+          "A static binding of a label to a FEC, a prefix. zebra tells the
+           label to the clients that register the FEC.";
+        leaf prefix {
+          type inet:ip-prefix;
+          description
+            "The prefix of the FEC.";
+        }
+        leaf label {
+          type static-mpls-label;
+          mandatory true;
+          must ". = 'explicit-null' or . = 'implicit-null' or "
+             + "count(../../fec-binding[label = current()]) = 1" {
+            error-message "The label is bound to another prefix already.";
+          }
+          description
+            "The label bound to the prefix. A label other than a null
+             label is bound to one prefix only.";
+        }
+      }
     }
     leaf ptm-enable {
       if-feature ptm-bfd;
