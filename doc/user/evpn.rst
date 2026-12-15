@@ -1276,8 +1276,9 @@ that elects for the family, as zebra knows it from vrrpd:
    - "no device with MAC 00:00:5e:00:01:02 is stacked on vlan100", "vr100 is
      in VRF ..., vlan100 in t10", and the macvlan mode above: the device of
      the family is missing or wrong.
-   - "group-id 2 in use on vlan100": a classic ``vrrp 2`` on the SVI holds
-     the VRID.
+   - "group-id 2 in use on vlan100": another set's instance holds the VRID
+     on the SVI. A classic ``vrrp 2`` there does not: it waits for the set
+     (:ref:`vrrp-services`).
    - "No primary IPv4 address", "No IPv6 link-local on the base interface":
      the SVI lacks the source address of the instance. An instance runs
      only while the address it sends from is on the SVI: when that address
