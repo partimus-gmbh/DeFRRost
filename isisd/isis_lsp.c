@@ -1218,6 +1218,32 @@ static struct isis_lsp *lsp_next_frag(uint8_t frag_num, struct isis_lsp *lsp0,
  * Builds the LSP data part. This func creates a new frag whenever
  * area->lsp_frag_threshold is exceeded.
  */
+bool isis_lsp_router_capability(const struct isis_area *area, uint32_t *router_id)
+{
+	*router_id = 0;
+	if (area->newmetric && IS_MPLS_TE(area->mta) && area->mta->router_id.s_addr != INADDR_ANY) {
+		/* RFC7981: The Router ID SHOULD be identical to the value advertised
+		 * in the Traffic Engineering Router ID TLV (134)
+		 */
+		*router_id = area->mta->router_id.s_addr;
+		return true;
+	}
+	if (area->isis->router_id != 0) {
+		/* RFC7981: If no Traffic Engineering Router ID is assigned, the Router ID
+		 * SHOULD be identical to an IP Interface Address [RFC1195]
+		 * advertised by the originating IS.
+		 */
+		*router_id = area->isis->router_id;
+		return true;
+	}
+	/* RFC7981: If the originating node does not support IPv4, then the
+	 * reserved value 0.0.0.0 MUST be used in the Router ID field,
+	 * and the IPv6 TE Router ID sub-TLV [RFC5316] MUST be present in the TLV.
+	 */
+	return area->newmetric && IS_MPLS_TE(area->mta) &&
+	       !IN6_IS_ADDR_UNSPECIFIED(&area->mta->router_id_ipv6);
+}
+
 static void lsp_build(struct isis_lsp *lsp, struct isis_area *area)
 {
 	int level = lsp->level;
@@ -1291,26 +1317,19 @@ static void lsp_build(struct isis_lsp *lsp, struct isis_area *area)
 	}
 
 	/* Add Router Capability TLV. */
-	if (area->newmetric && IS_MPLS_TE(area->mta) && area->mta->router_id.s_addr != INADDR_ANY) {
-		/* RFC7981: The Router ID SHOULD be identical to the value advertised
-		 * in the Traffic Engineering Router ID TLV (134)
-		 */
-		router_id = area->mta->router_id.s_addr;
-		router_capability_authorized = true;
-	} else if (area->isis->router_id != 0) {
-		/* RFC7981: If no Traffic Engineering Router ID is assigned, the Router ID
-		 * SHOULD be identical to an IP Interface Address [RFC1195]
-		 * advertised by the originating IS.
-		 */
-		router_id = area->isis->router_id;
-		router_capability_authorized = true;
-	} else if (area->newmetric && IS_MPLS_TE(area->mta) &&
-		   !IN6_IS_ADDR_UNSPECIFIED(&area->mta->router_id_ipv6))
-		/* RFC7981: If the originating node does not support IPv4, then the
-		 * reserved value 0.0.0.0 MUST be used in the Router ID field,
-		 * and the IPv6 TE Router ID sub-TLV [RFC5316] MUST be present in the TLV.
-		 */
-		router_capability_authorized = true;
+	router_capability_authorized = isis_lsp_router_capability(area, &router_id);
+
+#ifndef FABRICD
+	/* The LSP takes part in no algorithm unless the router capability
+	 * below says so: isis_flex_algo_participates() is the same rule.
+	 */
+	{
+		struct flex_algo *fa;
+
+		for (ALL_LIST_ELEMENTS_RO(area->flex_algos->flex_algos, node, fa))
+			((struct isis_flex_algo_data *)fa->data)->state[level - 1] = false;
+	}
+#endif /* ifndef FABRICD */
 
 	if (router_capability_authorized) {
 		struct isis_router_cap *rcap;

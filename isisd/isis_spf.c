@@ -1906,8 +1906,8 @@ void isis_run_spf(struct isis_spftree *spftree)
 	 * Flexible-Algorithm.
 	 */
 	if (flex_algo_id_valid(spftree->algorithm)) {
-		flex_algo_enabled = isis_flex_algo_elected_supported(spftree->algorithm,
-								     spftree->area, spftree->level);
+		flex_algo_enabled = isis_flex_algo_participates(spftree->area, spftree->algorithm,
+								spftree->level);
 		if (flex_algo_enabled !=
 		    isis_flex_algo_state(spftree->area, spftree->algorithm, spftree->level)) {
 			/* actual state is inconsistent with local LSP */
