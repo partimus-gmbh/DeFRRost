@@ -12,8 +12,8 @@ frr-test-config is model-driven: configuration enters through the MD-CLI,
 as YANG JSON through its edit command, from a file through load and as a
 path line. mgmtd's view comes from "show mgmt get-data" with
 implicit defaults tagged. The backend (mgmtd_testc) prints one line per
-northbound callback and, after each transaction, its own view of
-frr-test-config with implicit defaults tagged.
+northbound callback and, after each transaction of frr-test-config, its
+own view of it with implicit defaults tagged.
 
 frr-test-config has a leaf test-default (default 10) and a leaf-list
 test-family (defaults ipv4 and ipv6).
@@ -98,8 +98,8 @@ def _read_apply(p, timeout=30):
         m = re.match(r"#CB=(\w+): \S+ (.*)$", line)
         if m:
             cbs.append((m.group(1), m.group(2)))
-        elif line.startswith("#VIEW="):
-            return cbs, json.loads(line[len("#VIEW=") :])
+        elif line.startswith("#APPLIED="):
+            return cbs, json.loads(line[len("#APPLIED=") :])
     return cbs, None
 
 
@@ -179,19 +179,20 @@ def test_initial_implicit(tgen, be):
 
 def test_leaf_set_to_default_is_explicit(tgen, be):
     """Setting a leaf to its default value is a real change. mgmtd and the
-    backend both record it as explicitly configured."""
+    backend both record it as explicitly configured. The value stays, so
+    no callback runs."""
     r1 = tgen.gears["r1"]
     _step(r1, be, "merge", ROOT, {MODULE: {"test-default": 10}})
     state = dict(IMPLICIT, **{"test-default": (10, False)})
-    _expect(r1, be["p"], state, state, [("modify", "10")])
+    _expect(r1, be["p"], state, state, [])
 
 
 def test_leaf_reset_to_default(tgen, be):
-    """Removing the leaf returns it to an implicit default on both sides,
-    and the backend's modify callback fires with the default value."""
+    """Removing the leaf returns it to an implicit default on both sides.
+    The value stays, so no callback runs."""
     r1 = tgen.gears["r1"]
     _step(r1, be, "remove", ROOT + "/test-default")
-    _expect(r1, be["p"], IMPLICIT, IMPLICIT, [("modify", "10")])
+    _expect(r1, be["p"], IMPLICIT, IMPLICIT, [])
 
 
 def test_leaf_value_then_reset(tgen, be):
@@ -211,16 +212,16 @@ def test_leaflist_subset_of_defaults(tgen, be):
     r1 = tgen.gears["r1"]
     _step(r1, be, "merge", ROOT, {MODULE: {"test-family": ["ipv4"]}})
     state = dict(IMPLICIT, **{"test-family": {"ipv4": False}})
-    _expect(r1, be["p"], state, state, [("create", "ipv4"), ("destroy", "ipv6")])
+    _expect(r1, be["p"], state, state, [("destroy", "ipv6")])
 
 
 def test_leaflist_reset_to_defaults(tgen, be):
     """Removing the explicit instances brings back the implicit defaults
-    on both sides. Every instance that is effective afterwards gets a create
-    callback, including the one whose value did not change."""
+    on both sides. The instance that comes back gets a create callback, the
+    one that stays gets none."""
     r1 = tgen.gears["r1"]
     _step(r1, be, "replace", ROOT, {MODULE: {"test-value": "reset"}})
-    _expect(r1, be["p"], IMPLICIT, IMPLICIT, [("create", "ipv4"), ("create", "ipv6")])
+    _expect(r1, be["p"], IMPLICIT, IMPLICIT, [("create", "ipv6")])
 
 
 def test_leaflist_set_to_defaults_is_explicit(tgen, be):
@@ -229,7 +230,7 @@ def test_leaflist_set_to_defaults_is_explicit(tgen, be):
     r1 = tgen.gears["r1"]
     _step(r1, be, "merge", ROOT, {MODULE: {"test-family": ["ipv4", "ipv6"]}})
     state = dict(IMPLICIT, **{"test-family": {"ipv4": False, "ipv6": False}})
-    _expect(r1, be["p"], state, state, [("create", "ipv4"), ("create", "ipv6")])
+    _expect(r1, be["p"], state, state, [])
 
 
 def test_full_sync_keeps_implicit_defaults(tgen, be):
@@ -269,7 +270,7 @@ def test_load_config_merge_keeps_explicit(tgen, be):
     )
     assert "error" not in out.lower() and "fail" not in out.lower(), out
     state = dict(IMPLICIT, **{"test-family": {"ipv4": False}})
-    _expect(r1, be["p"], state, state, [("create", "ipv4"), ("destroy", "ipv6")])
+    _expect(r1, be["p"], state, state, [("destroy", "ipv6")])
 
 
 @pytest.mark.parametrize(
@@ -293,4 +294,4 @@ def test_set_config_leaflist_value(tgen, be, line):
     out = md_ok(r1, ["edit-config exclusive", line, "commit", "quit-config"])
     assert "error" not in out.lower() and "fail" not in out.lower(), out
     state = dict(IMPLICIT, **{"test-family": {"ipv4": False}})
-    _expect(r1, be["p"], state, state, [("create", "ipv4"), ("destroy", "ipv6")])
+    _expect(r1, be["p"], state, state, [("destroy", "ipv6")])

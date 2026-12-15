@@ -206,6 +206,7 @@ tests/bgpd/test_rmap_set_words.c
 tests/lib/northbound/test_cli_apply.c
 tests/lib/northbound/test_config_diff.c
 tests/lib/northbound/test_daemon_client.c
+tests/lib/northbound/test_default_flag.c
 tests/lib/northbound/test_edit_undo.c
 tests/lib/northbound/test_finish_object.c
 tests/lib/northbound/test_owned_paths.c
