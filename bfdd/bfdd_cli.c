@@ -1506,16 +1506,22 @@ void bfd_cli_show_sbfd_reflector(struct vty *vty, const struct lyd_node *dnode, 
 
 /*
  * The checks of frr-bfdd that mgmtd runs on a commit before bfdd sees it:
- * the discriminators of two sbfd reflector entries do not overlap.
+ * every session passes the checks bfdd makes from the configuration alone,
+ * and the discriminators of two sbfd reflector entries do not overlap.
  */
 int bfd_cli_validate_candidate(const struct nb_config *candidate,
 			       const struct nb_config_cbs *changes, char *errmsg, size_t errmsg_len)
 {
+	const struct lyd_node *bfd = yang_dnode_get(candidate->dnode, "/frr-bfdd:bfdd/bfd");
 	struct sbfd_reflector_range *ranges;
 	char one[SBFD_REFLECTOR_RANGE_STRLEN], two[SBFD_REFLECTOR_RANGE_STRLEN];
-	int i, ret = NB_OK;
+	int i, ret;
 
-	ranges = sbfd_reflector_read(yang_dnode_get(candidate->dnode, "/frr-bfdd:bfdd/bfd"));
+	ret = bfd_sessions_config_check(bfd, errmsg, errmsg_len);
+	if (ret != NB_OK)
+		return ret;
+
+	ranges = sbfd_reflector_read(bfd);
 	i = sbfd_reflector_range_overlap(ranges);
 	if (i >= 0) {
 		snprintfrr(errmsg, errmsg_len, "The sbfd reflector entries %s and %s overlap",

@@ -257,6 +257,14 @@ void bfd_cli_show_auth(struct vty *vty, const struct lyd_node *dnode, bool show_
 void bfd_cli_show_auth_algorithm_meticulous(struct vty *vty, const struct lyd_node *dnode,
 					    bool show_defaults);
 void bfd_cli_show_sbfd_reflector(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
+/*
+ * The checks of a configured session from the configuration alone
+ * (bfdd/bfdd_nb_check.c): of one entry of the sessions' lists, and of every
+ * entry below the bfd node.
+ */
+int bfd_session_config_check(const struct lyd_node *dnode, bool mhop, uint32_t bfd_mode,
+			     char *errmsg, size_t errmsg_len);
+int bfd_sessions_config_check(const struct lyd_node *bfd, char *errmsg, size_t errmsg_len);
 int bfd_cli_validate_candidate(const struct nb_config *candidate,
 			       const struct nb_config_cbs *changes, char *errmsg,
 			       size_t errmsg_len);

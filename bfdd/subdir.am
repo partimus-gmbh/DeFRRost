@@ -12,6 +12,7 @@ endif
 bfdd_libbfd_a_SOURCES = \
 	bfdd/bfd.c \
 	bfdd/bfdd_nb.c \
+	bfdd/bfdd_nb_check.c \
 	bfdd/bfdd_nb_config.c \
 	bfdd/bfdd_nb_state.c \
 	bfdd/bfdd_vty.c \

@@ -105,26 +105,6 @@ static void sbfd_session_get_key(bool mhop, const struct lyd_node *dnode, struct
 	gen_bfd_key(bk, &psa, &lsa, mhop, ifname, vrfname, bfdname);
 }
 
-struct session_iter {
-	int count;
-	bool wildcard;
-};
-
-static int session_iter_cb(const struct lyd_node *dnode, void *arg)
-{
-	struct session_iter *iter = arg;
-	const char *ifname;
-
-	ifname = yang_dnode_get_string(dnode, "interface");
-
-	if (strmatch(ifname, "*"))
-		iter->wildcard = true;
-
-	iter->count++;
-
-	return YANG_ITER_CONTINUE;
-}
-
 static int segment_list_iter_cb(const struct lyd_node *dnode, void *arg)
 {
 	struct bfd_session *bs = arg;
@@ -145,75 +125,21 @@ static int segment_list_iter_cb(const struct lyd_node *dnode, void *arg)
 
 static int bfd_session_create(struct nb_cb_create_args *args, bool mhop, uint32_t bfd_mode)
 {
-	const struct lyd_node *sess_dnode;
-	struct session_iter iter;
 	struct bfd_session *bs;
-	const char *dest;
-	const char *ifname;
-	const char *vrfname;
 	struct bfd_key bk;
-	struct prefix p;
 	const char *bfd_name = NULL;
 	struct sockaddr_any out_sip6;
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
+		if (bfd_session_config_check(args->dnode, mhop, bfd_mode, args->errmsg,
+					     args->errmsg_len) != NB_OK)
+			return NB_ERR_VALIDATION;
 		if ((bfd_mode == BFD_MODE_TYPE_SBFD_ECHO) || (bfd_mode == BFD_MODE_TYPE_SBFD_INIT)) {
 			if (bfd_session_get_by_name(yang_dnode_get_string(args->dnode, "bfd-name"))) {
 				snprintf(args->errmsg, args->errmsg_len, "bfd name already exist.");
 				return NB_ERR_VALIDATION;
 			}
-			return NB_OK;
-		}
-
-		yang_dnode_get_prefix(&p, args->dnode, "./dest-addr");
-
-		if (mhop) {
-			/*
-			 * Do not allow IPv6 link-local address for multihop.
-			 */
-			if (p.family == AF_INET6
-			    && IN6_IS_ADDR_LINKLOCAL(&p.u.prefix6)) {
-				snprintf(
-					args->errmsg, args->errmsg_len,
-					"Cannot use link-local address for multihop sessions");
-				return NB_ERR_VALIDATION;
-			}
-			return NB_OK;
-		}
-
-		/*
-		 * When `dest-addr` is IPv6 and link-local we must
-		 * require interface name, otherwise we can't figure
-		 * which interface to use to send the packets.
-		 */
-		ifname = yang_dnode_get_string(args->dnode, "interface");
-
-		if (p.family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&p.u.prefix6)
-		    && strcmp(ifname, "*") == 0) {
-			snprintf(
-				args->errmsg, args->errmsg_len,
-				"When using link-local you must specify an interface");
-			return NB_ERR_VALIDATION;
-		}
-
-		iter.count = 0;
-		iter.wildcard = false;
-
-		sess_dnode = yang_dnode_get_parent(args->dnode, "sessions");
-
-		dest = yang_dnode_get_string(args->dnode, "dest-addr");
-		vrfname = yang_dnode_get_string(args->dnode, "vrf");
-
-		yang_dnode_iterate(session_iter_cb, &iter, sess_dnode,
-				   "./single-hop[dest-addr='%s'][vrf='%s']",
-				   dest, vrfname);
-
-		if (iter.wildcard && iter.count > 1) {
-			snprintf(
-				args->errmsg, args->errmsg_len,
-				"It is not allowed to configure the same peer with and without ifname");
-			return NB_ERR_VALIDATION;
 		}
 		break;
 
@@ -259,29 +185,6 @@ static int bfd_session_create(struct nb_cb_create_args *args, bool mhop, uint32_
 
 				args->resource->ptr = bs;
 				break;
-			}
-
-			if (bfd_mode == BFD_MODE_TYPE_SBFD_ECHO &&
-			    !yang_dnode_exists(args->dnode, "srv6-encap-data")) {
-				//srv6-encap-data should not be null for sbfd echo
-				snprintf(args->errmsg, args->errmsg_len,
-					 "srv6-encap-data should not be null");
-				return NB_ERR_RESOURCE;
-			}
-
-			if (bfd_mode == BFD_MODE_TYPE_SBFD_ECHO &&
-			    !yang_dnode_exists(args->dnode, "srv6-source-ipv6")) {
-				snprintf(args->errmsg, args->errmsg_len,
-					 "source_ipv6 should not be null");
-				return NB_ERR_RESOURCE;
-			}
-
-			if (bfd_mode == BFD_MODE_TYPE_SBFD_INIT) {
-				if (!yang_dnode_exists(args->dnode, "remote-discr")) {
-					snprintf(args->errmsg, args->errmsg_len,
-						 "remote-discr should not be null");
-					return NB_ERR_RESOURCE;
-				}
 			}
 
 			bfd_name = yang_dnode_get_string(args->dnode, "bfd-name");
