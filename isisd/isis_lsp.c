@@ -1684,8 +1684,8 @@ int lsp_generate(struct isis_area *area, int level)
 	if ((area == NULL) || (area->is_type & level) != level)
 		return ISIS_ERROR;
 
-	/* Check if config is still being processed */
-	if (event_is_scheduled(t_isis_cfg))
+	/* held while configuration comes in, generated when it ends */
+	if (!isis_cfg_hold_event(ISIS_CFG_HOLD_GENERATE))
 		return ISIS_OK;
 
 	memset(&lspid, 0, ISIS_SYS_ID_LEN + 2);

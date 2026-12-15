@@ -28,6 +28,7 @@
 #include "qobj.h"
 #include "ldp_sync.h"
 #include "iso.h"
+#include "isisd/isis_cfg_hold.h"
 
 DECLARE_MGROUP(ISISD);
 
@@ -118,7 +119,12 @@ DECLARE_DLIST(isis_instance_list, struct isis, instance_list_item);
 
 extern struct isis_master *im;
 
-extern struct event *t_isis_cfg;
+/*
+ * Step the hold of the LSPs' generation (isis_cfg_hold.h) with event and
+ * act as it says. True when a generation asked for (ISIS_CFG_HOLD_GENERATE)
+ * goes ahead now.
+ */
+extern bool isis_cfg_hold_event(enum isis_cfg_hold_event event);
 
 enum spf_tree_id {
 	SPFTREE_IPV4 = 0,

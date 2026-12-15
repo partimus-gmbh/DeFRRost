@@ -92,8 +92,6 @@ static struct isis_master isis_master;
 /* ISIS process wide configuration pointer to export. */
 struct isis_master *im;
 
-/* ISIS config processing thread */
-struct event *t_isis_cfg;
 
 #ifndef FABRICD
 DEFINE_HOOK(isis_hook_db_overload, (const struct isis_area *area), (area));
@@ -3540,6 +3538,34 @@ void config_end_lsp_generate(struct isis_area *area)
 		if (CHECK_FLAG(area->is_type, IS_LEVEL_2))
 			lsp_generate(area, IS_LEVEL_2);
 	}
+}
+
+/* The hold of the generation of LSPs while configuration comes in. */
+static struct isis_cfg_hold cfg_hold;
+static struct event *t_cfg_hold_bound;
+
+static void isis_cfg_hold_bound_expired(struct event *t)
+{
+	zlog_err("IS-IS configuration end timer expired after %d seconds.", ISIS_CFG_HOLD_BOUND);
+	isis_cfg_hold_event(ISIS_CFG_HOLD_BOUND_EXPIRED);
+}
+
+bool isis_cfg_hold_event(enum isis_cfg_hold_event event)
+{
+	uint8_t act = isis_cfg_hold_step(&cfg_hold, event);
+	struct isis_area *area;
+	struct isis *isis;
+
+	if (act & (ISIS_CFG_HOLD_CANCEL_BOUND | ISIS_CFG_HOLD_ARM_BOUND))
+		event_cancel(&t_cfg_hold_bound);
+	if (act & ISIS_CFG_HOLD_ARM_BOUND)
+		event_add_timer(im->master, isis_cfg_hold_bound_expired, NULL, ISIS_CFG_HOLD_BOUND,
+				&t_cfg_hold_bound);
+	if (act & ISIS_CFG_HOLD_GENERATE_ALL)
+		frr_each (isis_instance_list, &im->isis, isis)
+			frr_each (isis_area_list, &isis->area_list, area)
+				config_end_lsp_generate(area);
+	return act & ISIS_CFG_HOLD_GO;
 }
 
 void isis_area_advertise_high_metrics_set(struct isis_area *area,
