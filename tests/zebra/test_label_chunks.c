@@ -150,6 +150,89 @@ static void done(const char *name, bool ok)
 	check(name, ok && !broken_step);
 }
 
+/* the label space of the search's own cases: labels FIRST to FIRST + SPACE - 1 */
+#define FIRST 16
+#define SPACE 8
+
+/* The first free range of size in [lo, hi] of a layout, label by label. */
+static bool free_range_by_label(const uint8_t *layout, uint32_t lo, uint32_t hi, uint32_t size,
+				uint32_t *start)
+{
+	uint32_t first, label;
+
+	for (first = lo; first + size - 1 <= hi; first++) {
+		for (label = first; label < first + size; label++)
+			if (label >= FIRST && label < FIRST + SPACE && layout[label - FIRST])
+				break;
+		if (label == first + size) {
+			*start = first;
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * lm_free_range() over every layout of chunks in a small label space (each
+ * label free, the first of a chunk or in the chunk before it), every range
+ * [lo, hi] around and inside it and sizes 1 to 4, against the search label
+ * by label.
+ */
+static bool free_range_every_layout(void)
+{
+	uint8_t layout[SPACE];
+	uint32_t code, codes = 1, i, lo, hi, size, want, got;
+	struct list *chunks;
+	struct label_manager_chunk *lmc;
+	bool ok = true;
+
+	for (i = 0; i < SPACE; i++)
+		codes *= 3;
+	for (code = 0; code < codes && ok; code++) {
+		uint32_t c = code;
+		bool valid = true;
+
+		chunks = list_new();
+		chunks->del = delete_label_chunk;
+		lmc = NULL;
+		for (i = 0; i < SPACE; i++, c /= 3) {
+			layout[i] = c % 3;
+			if (layout[i] == 1) {
+				lmc = create_label_chunk(PROTO, INSTANCE, 0, 1, FIRST + i,
+							 FIRST + i, true);
+				listnode_add(chunks, lmc);
+			} else if (layout[i] == 2) {
+				if (!i || !layout[i - 1]) {
+					valid = false;
+					break;
+				}
+				lmc->end = FIRST + i;
+			}
+		}
+		for (lo = FIRST - 2; valid && lo <= FIRST + SPACE + 1 && ok; lo++) {
+			for (hi = lo; hi <= FIRST + SPACE + 1 && ok; hi++) {
+				for (size = 1; size <= 4 && ok; size++) {
+					bool want_ok = free_range_by_label(layout, lo, hi, size,
+									   &want);
+					bool got_ok = lm_free_range(chunks, lo, hi, size, &got);
+
+					if (want_ok != got_ok || (want_ok && want != got)) {
+						fprintf(stderr,
+							"  layout %u, [%u-%u], size %u: %s %u, wanted %s %u\n",
+							code, lo, hi, size,
+							got_ok ? "found" : "none", got_ok ? got : 0,
+							want_ok ? "found" : "none",
+							want_ok ? want : 0);
+						ok = false;
+					}
+				}
+			}
+		}
+		list_delete(&chunks);
+	}
+	return ok;
+}
+
 int main(int argc, char **argv)
 {
 	bool ok;
@@ -240,6 +323,9 @@ int main(int argc, char **argv)
 	ok = specific(200, 10) && !specific(195, 10) && !specific(205, 10) && !specific(202, 2) &&
 	     specific(210, 5) && specific(190, 10);
 	done("a specific chunk over a held one is refused", ok);
+
+	check("the free range search over every layout of a small label space",
+	      free_range_every_layout());
 
 	label_manager_terminate();
 	hook_call(zserv_client_close, NULL);

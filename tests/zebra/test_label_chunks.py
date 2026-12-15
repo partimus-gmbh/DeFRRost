@@ -22,6 +22,7 @@ CASES = [
     "a release in the middle of the block",
     "a specific chunk over a dynamic one given after a higher chunk is refused",
     "a specific chunk over a held one is refused",
+    "the free range search over every layout of a small label space",
 ]
 
 for case in CASES:

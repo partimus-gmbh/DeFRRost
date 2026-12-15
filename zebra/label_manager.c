@@ -274,24 +274,73 @@ create_label_chunk(uint8_t proto, unsigned short instance, uint32_t session_id,
 	return lmc;
 }
 
-/* attempt to get a specific label chunk */
+/*
+ * The first label of the first range of size labels in [lo, hi] that no
+ * chunk of chunks holds, in *start. chunks are in ascending order of their
+ * first label and do not overlap. Returns false when there is no such range.
+ *
+ * Ranges are inclusive, and every chunk that intersects a candidate range
+ * moves it past its end, a chunk across lo or hi too.
+ */
+bool lm_free_range(const struct list *chunks, uint32_t lo, uint32_t hi, uint32_t size,
+		   uint32_t *start)
+{
+	const struct listnode *node;
+	const struct label_manager_chunk *lmc;
+	uint64_t first = lo;
+
+	if (!size || lo > hi)
+		return false;
+
+	for (ALL_LIST_ELEMENTS_RO(chunks, node, lmc)) {
+		if (first + size - 1 > hi)
+			return false;
+		if (lmc->end < first)
+			continue;
+		if (lmc->start > first + size - 1)
+			break;
+		first = (uint64_t)lmc->end + 1;
+	}
+	if (first + size - 1 > hi)
+		return false;
+
+	*start = first;
+	return true;
+}
+
+/* Put a chunk into the list in the order of the chunks' first labels. */
+static void lm_chunk_insert(struct label_manager_chunk *lmc)
+{
+	struct listnode *node;
+	struct label_manager_chunk *other;
+
+	for (ALL_LIST_ELEMENTS_RO(lbl_mgr.lc_list, node, other)) {
+		if (other->start > lmc->start) {
+			listnode_add_before(lbl_mgr.lc_list, node, lmc);
+			return;
+		}
+	}
+	listnode_add(lbl_mgr.lc_list, lmc);
+}
+
+/*
+ * Attempt to get a specific label chunk. Every chunk of the list is held by
+ * a client (a released chunk goes from the list): the chunk is given when
+ * none of them intersects it.
+ */
 static struct label_manager_chunk *
 assign_specific_label_chunk(uint8_t proto, unsigned short instance,
 			    uint32_t session_id, uint8_t keep, uint32_t size,
 			    uint32_t base)
 {
 	struct label_manager_chunk *lmc;
-	struct listnode *node, *next = NULL;
-	struct listnode *first_node = NULL;
-	struct listnode *last_node = NULL;
-	struct listnode *insert_node = NULL;
+	uint32_t start;
 
 	/* precompute last label from base and size */
 	uint32_t end = base + size - 1;
 
 	/* sanities */
-	if ((base < MPLS_LABEL_UNRESERVED_MIN)
-	    || (end > MPLS_LABEL_UNRESERVED_MAX)) {
+	if (!size || (base < MPLS_LABEL_UNRESERVED_MIN) || (end > MPLS_LABEL_UNRESERVED_MAX)) {
 		flog_err(EC_ZEBRA_LM_INVALID_REQUEST,
 			 "Invalid LM request arguments: base: %u, size: %u", base, size);
 		return NULL;
@@ -306,82 +355,18 @@ assign_specific_label_chunk(uint8_t proto, unsigned short instance,
 		return NULL;
 	}
 
-	/* Scan the existing chunks to see if the requested range of labels
-	 * falls inside any of such chunks */
-	for (ALL_LIST_ELEMENTS_RO(lbl_mgr.lc_list, node, lmc)) {
+	if (!lm_free_range(lbl_mgr.lc_list, base, end, size, &start))
+		return NULL;
 
-		/* skip chunks for labels < base */
-		if (base > lmc->end)
-			continue;
-
-		/* requested range is not covered by any existing, free chunk.
-		 * Therefore, need to insert a chunk */
-		if ((end < lmc->start) && !first_node) {
-			insert_node = node;
-			break;
-		}
-
-		if (!first_node)
-			first_node = node;
-
-		/* if chunk is used, cannot honor request */
-		if (lmc->proto != NO_PROTO)
-			return NULL;
-
-		if (end <= lmc->end) {
-			last_node = node;
-			break;
-		}
-	}
-
-	/* insert chunk between existing chunks */
-	if (insert_node) {
-		lmc = create_label_chunk(proto, instance, session_id, keep,
-					 base, end, false);
-		listnode_add_before(lbl_mgr.lc_list, insert_node, lmc);
-		return lmc;
-	}
-
-	if (first_node) {
-		/* get node past the last one, if there */
-		if (last_node)
-			last_node = listnextnode(last_node);
-
-		/* delete node coming after the above chunk whose labels are
-		 * included in the previous one */
-		for (node = first_node; node && (node != last_node);
-		     node = next) {
-			struct label_manager_chunk *death;
-
-			next = listnextnode(node);
-			death = listgetdata(node);
-			list_delete_node(lbl_mgr.lc_list, node);
-			delete_label_chunk(death);
-		}
-
-		lmc = create_label_chunk(proto, instance, session_id, keep,
-					 base, end, false);
-		if (last_node)
-			listnode_add_before(lbl_mgr.lc_list, last_node, lmc);
-		else
-			listnode_add(lbl_mgr.lc_list, lmc);
-
-		return lmc;
-	} else {
-		/* create a new chunk past all the existing ones and link at
-		 * tail */
-		lmc = create_label_chunk(proto, instance, session_id, keep,
-					 base, end, false);
-		listnode_add(lbl_mgr.lc_list, lmc);
-		return lmc;
-	}
+	lmc = create_label_chunk(proto, instance, session_id, keep, base, end, false);
+	lm_chunk_insert(lmc);
+	return lmc;
 }
 
 /**
  * Core function, assigns label chunks
  *
- * It first searches through the list to check if there's one available
- * (previously released). Otherwise it creates and assigns a new one
+ * A dynamic chunk is the first free range of the dynamic block.
  *
  * @param proto Daemon protocol of client, to identify the owner
  * @param instance Instance, to identify the owner
@@ -395,9 +380,7 @@ assign_label_chunk(uint8_t proto, unsigned short instance, uint32_t session_id,
 		   uint8_t keep, uint32_t size, uint32_t base)
 {
 	struct label_manager_chunk *lmc;
-	struct listnode *node;
-	uint32_t prev_end = lbl_mgr.dynamic_block_start - 1;
-	struct label_manager_chunk *lmc_block_last = NULL;
+	uint32_t start;
 
 	/* handle chunks request with a specific base label
 	 * - static label requests: BGP hardset value, Pathd
@@ -410,56 +393,15 @@ assign_label_chunk(uint8_t proto, unsigned short instance, uint32_t session_id,
 	/* appease scan-build, who gets confused by the use of macros */
 	assert(lbl_mgr.lc_list);
 
-	/* first check if there's one available */
-	for (ALL_LIST_ELEMENTS_RO(lbl_mgr.lc_list, node, lmc)) {
-		if (lmc->start <= prev_end)
-			continue;
-		if (lmc->proto == NO_PROTO &&
-		    lmc->end - lmc->start + 1 == size &&
-		    lmc->end <= lbl_mgr.dynamic_block_end) {
-			lmc->proto = proto;
-			lmc->instance = instance;
-			lmc->session_id = session_id;
-			lmc->keep = keep;
-			lmc->is_dynamic = true;
-			return lmc;
-		}
-		/* check if we hadve a "hole" behind us that we can squeeze into
-		 */
-		if (lmc->start - prev_end > size &&
-		    prev_end + 1 + size <= lbl_mgr.dynamic_block_end) {
-			lmc = create_label_chunk(proto, instance, session_id,
-						 keep, prev_end + 1,
-						 prev_end + size, true);
-			listnode_add_before(lbl_mgr.lc_list, node, lmc);
-			return lmc;
-		}
-		prev_end = lmc->end;
-
-		/* check if we have a chunk that goes over the end block */
-		if (lmc->end > lbl_mgr.dynamic_block_end)
-			continue;
-		lmc_block_last = lmc;
-	}
-	/* otherwise create a new one */
-	uint32_t start_free;
-
-	if (lmc_block_last == NULL)
-		start_free = lbl_mgr.dynamic_block_start;
-	else
-		start_free = lmc_block_last->end + 1;
-
-	if (start_free > lbl_mgr.dynamic_block_end - size + 1) {
-		flog_err(EC_ZEBRA_LM_EXHAUSTED_LABELS,
-			 "Reached max labels. Start: %u, size: %u", start_free,
-			 size);
+	if (!lm_free_range(lbl_mgr.lc_list, lbl_mgr.dynamic_block_start, lbl_mgr.dynamic_block_end,
+			   size, &start)) {
+		flog_err(EC_ZEBRA_LM_EXHAUSTED_LABELS, "Reached max labels. Block: %u-%u, size: %u",
+			 lbl_mgr.dynamic_block_start, lbl_mgr.dynamic_block_end, size);
 		return NULL;
 	}
 
-	/* create chunk and link at tail */
-	lmc = create_label_chunk(proto, instance, session_id, keep, start_free,
-				 start_free + size - 1, true);
-	listnode_add(lbl_mgr.lc_list, lmc);
+	lmc = create_label_chunk(proto, instance, session_id, keep, start, start + size - 1, true);
+	lm_chunk_insert(lmc);
 	return lmc;
 }
 

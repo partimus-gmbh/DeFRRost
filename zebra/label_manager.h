@@ -103,6 +103,8 @@ assign_label_chunk(uint8_t proto, unsigned short instance, uint32_t session_id,
 		   uint8_t keep, uint32_t size, uint32_t base);
 int release_label_chunk(uint8_t proto, unsigned short instance,
 			uint32_t session_id, uint32_t start, uint32_t end);
+bool lm_free_range(const struct list *chunks, uint32_t lo, uint32_t hi, uint32_t size,
+		   uint32_t *start);
 int lm_client_disconnect_cb(struct zserv *client);
 int release_daemon_label_chunks(struct zserv *client);
 
