@@ -127,6 +127,7 @@ tests/bfdd/test_bfd_discr.c
 tests/bfdd/test_bfd_hold.c
 tests/bfdd/test_bfd_model_rules.c
 tests/bfdd/test_bfd_owner.c
+tests/bfdd/test_bfd_plan.c
 tests/bfdd/test_bfd_settings.c
 tests/bfdd/test_bfd_state.c
 tests/bfdd/test_ptm_msg.c

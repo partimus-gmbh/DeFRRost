@@ -96,11 +96,24 @@ tests_bfdd_test_bfd_discr_SOURCES = \
 	tests/bfdd/test_bfd_discr.c \
 	bfdd/bfd_discr.c \
 	# end
+# what resolving a BFD session does, in its order, over every fact
+if BFDD
+check_PROGRAMS += tests/bfdd/test_bfd_plan
+endif
+tests_bfdd_test_bfd_plan_CFLAGS = $(TESTS_CFLAGS)
+tests_bfdd_test_bfd_plan_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bfdd_test_bfd_plan_LDADD = $(ALL_TESTS_LDADD)
+tests_bfdd_test_bfd_plan_SOURCES = \
+	tests/bfdd/test_bfd_plan.c \
+	bfdd/bfd_plan.c \
+	bfdd/bfd_settings.c \
+	# end
 EXTRA_DIST += \
 	tests/bfdd/test_bfd_discr.py \
 	tests/bfdd/test_bfd_hold.py \
 	tests/bfdd/test_bfd_model_rules.py \
 	tests/bfdd/test_bfd_owner.py \
+	tests/bfdd/test_bfd_plan.py \
 	tests/bfdd/test_bfd_settings.py \
 	tests/bfdd/test_bfd_state.py \
 	tests/bfdd/test_ptm_msg.py \
