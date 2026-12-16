@@ -237,13 +237,9 @@ enum bgp_cfg_result bgp_af_network_unset(struct bgp *bgp, afi_t afi, safi_t safi
 			return ret;
 		}
 
-		/* Update BGP RIB. */
-		if (!bgp_static->backdoor) {
-			if (safi == SAFI_MPLS_VPN || safi == SAFI_EVPN)
-				bgp_static_withdraw(bgp, p, afi, safi, prd);
-			else
-				bgp_static_withdraw(bgp, p, afi, safi, NULL);
-		}
+		/* Update BGP RIB, under the RD the lookup took in a table per RD. */
+		if (!bgp_static->backdoor)
+			bgp_static_withdraw(bgp, p, afi, safi, prd);
 
 		/* Clear configuration. */
 		bgp_static_free(bgp_static);

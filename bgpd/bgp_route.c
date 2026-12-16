@@ -15234,20 +15234,19 @@ static int bgp_show(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t safi,
 		safi = SAFI_UNICAST;
 
 	table = bgp->rib[afi][safi];
-	/* use MPLS and ENCAP specific shows until they are merged */
-	if (safi == SAFI_MPLS_VPN) {
-		return bgp_show_table_rd(vty, bgp, afi, safi, table, NULL, type,
-					 output_arg, show_flags);
-	}
+	if (safi == SAFI_EVPN)
+		return bgp_show_evpn(vty, bgp, type, output_arg, show_flags);
+
+	/* a RIB with a table per RD (VPN, ENCAP) is shown RD by RD */
+	if (bgp_table_rd_root(table))
+		return bgp_show_table_rd(vty, bgp, afi, safi, table, NULL, type, output_arg,
+					 show_flags);
 
 	if (safi == SAFI_FLOWSPEC && type == bgp_show_type_detail) {
 		return bgp_show_table_flowspec(vty, bgp, afi, table, type,
 					       output_arg, use_json,
 					       1, NULL, NULL);
 	}
-
-	if (safi == SAFI_EVPN)
-		return bgp_show_evpn(vty, bgp, type, output_arg, show_flags);
 
 	if (safi == SAFI_UNREACH) {
 		bool detail = (type == bgp_show_type_detail);
