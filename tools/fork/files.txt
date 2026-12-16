@@ -275,6 +275,7 @@ tests/lib/test_profile_show.c
 tests/lib/test_routemap_clauses.c
 tests/lib/test_routemap_deps.c
 tests/lib/test_routemap_runtime.c
+tests/lib/test_system_rules.c
 tests/lib/test_vty_backup.c
 tests/lib/test_yang_enum.c
 tests/lib/test_zapi_nexthop_cmp.c
