@@ -58,6 +58,7 @@ lib_libfrr_la_SOURCES = \
 	lib/keychain_cli.c \
 	lib/keychain_nb.c \
 	lib/keychain_model.c \
+	lib/keychain_time.c \
 	lib/ldp_sync.c \
 	lib/lib_errors.c \
 	lib/lib_vty.c \
@@ -256,6 +257,7 @@ nobase_pkginclude_HEADERS += \
 	lib/jhash.h \
 	lib/json.h \
 	lib/keychain.h \
+	lib/keychain_time.h \
 	lib/ldp_sync.h \
 	lib/lib_errors.h \
 	lib/lib_vty.h \
