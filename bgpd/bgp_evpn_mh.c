@@ -630,12 +630,18 @@ static int bgp_evpn_mh_route_delete(struct bgp *bgp, struct bgp_evpn_es *es, str
 	}
 
 	/*
-	 * Delete route entry in the ESI or VNI routing table.
-	 * This can just be removed.
+	 * Delete route entry in the ESI or VNI routing table by the selection
+	 * of its owner, which reaps the local path: a route received with the
+	 * same key (another router's route of this ES and originator) stays
+	 * and is selected.
 	 */
 	pi = delete_evpn_route_entry(bgp, afi, safi, dest, publisher);
-	if (pi)
-		dest = bgp_path_info_reap(dest, pi);
+	if (pi) {
+		if (vpn)
+			evpn_route_select_install(bgp, vpn, dest, pi);
+		else
+			bgp_evpn_es_route_select_install(bgp, es, dest, pi);
+	}
 
 	assert(dest);
 	bgp_dest_unlock_node(dest);
