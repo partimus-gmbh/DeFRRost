@@ -780,8 +780,7 @@ static int mgmt_be_send_apply_reply(struct mgmt_be_client *client_ctx, uint64_t 
 /*
  * running_config has two writers in a daemon that is a backend and keeps
  * commands of the classic CLI that edit its own datastore (bgpd --model:
- * the interface and VRF lines, a daemon whose host and logging mgmtd does
- * not own: those commands too): this client, and the vty. The vty commits from
+ * the interface and VRF lines): this client, and the vty. The vty commits from
  * vty_shared_candidate_config and makes running what that candidate holds, so
  * a candidate without what mgmtd sent would take it all away at the next
  * local command. After every commit of mgmtd the client's subtrees (its drop

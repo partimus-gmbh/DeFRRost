@@ -8,16 +8,21 @@
  * its callbacks, and creates it when the daemon has a description or sets
  * FRR_POLICY_BACKEND (lib/libfrr.h). A daemon creates no client of its own.
  *
- * Every such client subscribes to the policy roots: the route-maps and
- * the access- and prefix-lists (/frr-route-map:lib, /frr-filter:lib) and
- * the profile of defaults, each where the process loaded its module. Then
- * to the daemon's own configuration paths that are not among them. mgmtd
- * owns these subtrees: the daemon installs no commands for the policy
- * objects (route_map_init_new() and access_list_init_new() in a backend).
+ * Every such client subscribes to the roots of the table of
+ * python/mgmt_backends.py, each where the process loaded its module: the
+ * route-maps and the access- and prefix-lists (/frr-route-map:lib,
+ * /frr-filter:lib), the profile of defaults, the host (/frr-host:host),
+ * the logging (/frr-logging:logging) and the key chains
+ * (/ietf-key-chain:key-chains). Then to the daemon's own configuration
+ * paths that are not among them. It takes the logging RPCs and installs
+ * the client's debug command. mgmtd owns these subtrees: the daemon
+ * installs no commands for them (frr_init() for host and logging,
+ * keychain_init(), route_map_init_new() and access_list_init_new() in a
+ * backend), and vtysh sends those commands to mgmtd alone.
  *
  * A daemon without a description has no paths of its own: it takes the
- * policy roots alone, asks for its full configuration first and forwards
- * none of its YANG notifications, whose modules are not in mgmtd's schema.
+ * roots alone, asks for its full configuration first and forwards none of
+ * its YANG notifications, whose modules are not in mgmtd's schema.
  *
  * As with every client of mgmtd, mgmtd's configuration replaces what it
  * holds under what it subscribed on every connection (lib/mgmt_be_client.h,
@@ -57,14 +62,6 @@ extern struct mgmt_be_client *mgmt_be_daemon_client_create(struct event_loop *lo
 							   const char *daemon,
 							   unsigned short instance,
 							   const struct mgmt_be_client_cbs *own);
-
-/*
- * Whether mgmtd owns the host and logging configuration of daemon
- * (python/mgmt_backends.py, "owned"). The daemon then installs no host or
- * logging commands (frr_init()), and its client subscribes to them, takes
- * the logging RPCs and installs the client's debug command.
- */
-extern bool mgmt_be_daemon_owned(const char *daemon);
 
 /*
  * Destroy it, if there is one. A daemon that must close it before its

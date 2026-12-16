@@ -279,10 +279,12 @@ The First Configuration of a Backend
 
 A backend that connects gets its configuration from MGMTd as a whole, and
 replaces what it holds of the profile of defaults, the access- and
-prefix-lists and the route-maps by it. MGMTd sends it only once its startup
-configuration is complete, so that a backend never runs on part of it, and
-one that outlived a restart of MGMTd alone keeps its lists, route-maps and
-profile instead of losing them until the configuration is loaded again:
+prefix-lists, the route-maps, the host and logging settings and the key
+chains by it. MGMTd sends it only once its startup configuration is
+complete, so that a backend never runs on part of it, and one that outlived
+a restart of MGMTd alone keeps its lists, route-maps, profile, host and
+logging settings and key chains instead of losing them until the
+configuration is loaded again:
 
 - MGMTd has read its own configuration files, and
 - when the integrated configuration file (:file:`frr.conf`) exists at

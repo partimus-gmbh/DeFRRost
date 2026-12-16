@@ -508,7 +508,8 @@ int ospf_auth_make_digest(struct ospf_interface *oi, struct ospf_packet *op)
 		return 0;
 	}
 
-	keychain = oi->keychain;
+	/* the chain and the key as they are now, the header's key by its id */
+	keychain = keychain_lookup(OSPF_IF_PARAM(oi, keychain_name));
 	if (!keychain) {
 		if (IS_DEBUG_OSPF_PACKET(ospfh->type - 1, SEND))
 			flog_warn(EC_OSPF_AUTH,
@@ -518,7 +519,7 @@ int ospf_auth_make_digest(struct ospf_interface *oi, struct ospf_packet *op)
 		return 0;
 	}
 
-	key = oi->key;
+	key = key_lookup(keychain, key_id);
 	if (!key) {
 		if (IS_DEBUG_OSPF_PACKET(ospfh->type - 1, SEND))
 			flog_warn(EC_OSPF_AUTH,
@@ -528,7 +529,9 @@ int ospf_auth_make_digest(struct ospf_interface *oi, struct ospf_packet *op)
 		return 0;
 	}
 
-	if (key->string == NULL || !ospf_auth_algo_usable(key->hash_algo)) {
+	/* a key changed since the header was made has no digest of its length */
+	if (key->string == NULL || !ospf_auth_algo_usable(key->hash_algo) ||
+	    keychain_get_hash_len(key->hash_algo) != ospfh->u.crypt.auth_data_len) {
 		if (IS_DEBUG_OSPF_PACKET(ospfh->type - 1, SEND))
 			flog_warn(EC_OSPF_AUTH,
 				  "interface %s: Key ID %d in keychain %s is incomplete, Router-ID %pI4",
@@ -768,15 +771,23 @@ int ospf_auth_make_data(struct ospf_interface *oi, struct ospf_header *ospfh)
 		break;
 	case OSPF_AUTH_CRYPTOGRAPHIC:
 		if (OSPF_IF_PARAM(oi, keychain_name)) {
-			oi->keychain = keychain_lookup(OSPF_IF_PARAM(oi, keychain_name));
-			if (oi->keychain)
-				oi->key = key_lookup_for_send(oi->keychain);
-			if (oi->key) {
+			struct keychain *keychain;
+			struct key *key = NULL;
+
+			/*
+			 * The digest is made when the packet is written, after
+			 * a change of the chain may have come: the header names
+			 * the key by its id alone (ospf_auth_make_digest()).
+			 */
+			keychain = keychain_lookup(OSPF_IF_PARAM(oi, keychain_name));
+			if (keychain)
+				key = key_lookup_for_send(keychain);
+			if (key) {
 				ospfh->u.crypt.zero = 0;
-				ospfh->u.crypt.key_id = oi->key->index;
+				ospfh->u.crypt.key_id = key->index;
 				ospfh->u.crypt.auth_data_len =
-					ospf_auth_algo_usable(oi->key->hash_algo)
-						? keychain_get_hash_len(oi->key->hash_algo)
+					ospf_auth_algo_usable(key->hash_algo)
+						? keychain_get_hash_len(key->hash_algo)
 						: 0;
 			} else {
 				/* If key is not set, then set 0. */

@@ -3756,8 +3756,6 @@ static void ospf_fill_header(struct ospf_interface *oi, struct stream *s,
 		ospfh->checksum = 0;
 
 	/* Add Authentication Data. */
-	oi->keychain = NULL;
-	oi->key = NULL;
 	ospf_auth_make_data(oi, ospfh);
 }
 

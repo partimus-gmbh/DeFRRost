@@ -601,7 +601,7 @@ int main(int argc, char **argv)
 	master = frr_init();
 
 	/* the key chains of lib/keychain.c, served as a daemon serves them */
-	keychain_init_new(true);
+	keychain_init();
 	mgmt_be_client_lib_vty_init();
 	mgmt_dbg_be_client.flags = DEBUG_MODE_ALL;
 	hook_register(nb_transaction_applied, test_transaction_applied);

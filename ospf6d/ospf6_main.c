@@ -260,9 +260,9 @@ int main(int argc, char *argv[], char *envp[])
 	master = om6->master;
 
 	libagentx_init();
-	keychain_init();
 	ospf6_vrf_init();
-	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
+	/* mgmtd owns the lists and the key chains: no commands of their own */
+	keychain_init();
 	access_list_init_new(true);
 	prefix_list_init();
 

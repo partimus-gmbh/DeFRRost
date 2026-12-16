@@ -7,13 +7,15 @@
 """
 Each daemon is a backend of mgmtd through one client, and mgmtd's xpath
 registry shows what it subscribes to: its configuration, operational
-state and RPC paths, each daemon with exactly the paths below. A daemon
-with no paths of its own subscribes to the access- and prefix-lists, the
-route-maps where it loads their module, and the profile of defaults.
-Every client gets its first configuration.
+state and RPC paths, each daemon with exactly the paths below. Every
+client subscribes to the access- and prefix-lists, the route-maps and the
+key chains where its process loads their module, the profile of defaults,
+host and logging, and takes the logging RPCs, also a daemon with no paths
+of its own and one whose file mgmtd does not read. Every client gets its
+first configuration.
 
-r1 runs mgmtd, zebra, staticd, bgpd --model, vrrpd, ospfd, isisd, bfdd and
-pbrd.
+r1 runs mgmtd, zebra, staticd, bgpd --model, vrrpd, ospfd, ospf6d, isisd,
+bfdd, pbrd and sharpd.
 """
 
 import os
@@ -28,19 +30,33 @@ pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.isisd,
     pytest.mark.mgmtd,
+    pytest.mark.ospf6d,
     pytest.mark.ospfd,
     pytest.mark.pbrd,
+    pytest.mark.sharpd,
     pytest.mark.staticd,
     pytest.mark.vrrpd,
 ]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-EXTRA = [("bgpd", "--model"), "vrrpd", "ospfd", "isisd", "bfdd", "pbrd"]
+EXTRA = [
+    ("bgpd", "--model"),
+    "vrrpd",
+    "ospfd",
+    "ospf6d",
+    "isisd",
+    "bfdd",
+    "pbrd",
+    "sharpd",
+]
 
 DEFAULTS = "/frr-defaults:defaults"
 FILTER = "/frr-filter:lib"
 ROUTE_MAP = "/frr-route-map:lib"
+HOST = "/frr-host:host"
+LOGGING = "/frr-logging:logging"
+KEY_CHAINS = "/ietf-key-chain:key-chains"
 SERVICES = "/frr-services:services"
 L3VPN = SERVICES + "/l3vpn"
 STATICD = (
@@ -119,7 +135,14 @@ EXPECTED = {
         "oper": {"/frr-interface:lib/interface/frr-vrrpd:vrrp"},
         "rpc": {"/frr-logging"},
     },
-    "ospfd": {"config": {FILTER, ROUTE_MAP, DEFAULTS}},
+    "ospfd": {
+        "config": {FILTER, ROUTE_MAP, DEFAULTS, HOST, LOGGING, KEY_CHAINS},
+        "rpc": {"/frr-logging"},
+    },
+    "ospf6d": {
+        "config": {FILTER, ROUTE_MAP, DEFAULTS, HOST, LOGGING, KEY_CHAINS},
+        "rpc": {"/frr-logging"},
+    },
     "isisd": {
         "config": {
             FILTER,
@@ -152,7 +175,8 @@ EXPECTED = {
         "oper": {"/frr-bfd:bfd", L3VPN + "/frr-bfd:bfd"},
         "rpc": {"/frr-logging"},
     },
-    "pbrd": {"config": {FILTER, DEFAULTS}},
+    "pbrd": {"config": {FILTER, DEFAULTS, HOST, LOGGING}, "rpc": {"/frr-logging"}},
+    "sharpd": {"config": {FILTER, DEFAULTS, HOST, LOGGING}, "rpc": {"/frr-logging"}},
 }
 
 
