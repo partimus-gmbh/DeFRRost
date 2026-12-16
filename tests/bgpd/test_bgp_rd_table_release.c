@@ -245,7 +245,8 @@ static void case_emptied_and_released(void)
 	bgp_dest_unlock_node(dest);
 	due("the RD after its last destination, before the event", rd_present(1), 1);
 	due("the tables on the list", listed(), 1);
-	due("the table's locks on the list", rd_table_locks(1), 2);
+	/* the list owns nothing: the RIB's hold is the table's only lock */
+	due("the table's locks on the list", rd_table_locks(1), 1);
 	due("the events run", run_release(), 1);
 	due("the RD after the event", rd_present(1), 0);
 	nothing_left();
@@ -280,7 +281,8 @@ static void case_rd_node_held(void)
 	dest = dest_under(3, "10.3.1.0/24");
 	holder = rd_lookup(3);
 	bgp_dest_unlock_node(dest);
-	due("the events run", run_release(), 1);
+	/* a held table is not listed */
+	due("the events run", run_release(), 0);
 	due("the RD whose node is held", rd_present(3), 1);
 	due("the table's locks after the event", rd_table_locks(3), 1);
 	bgp_dest_unlock_node(holder);
@@ -304,11 +306,12 @@ static void case_detached_on_the_list(void)
 	due("the tables on the list", listed(), 1);
 	bgp_cleanup_routes(&bgp);
 	due("the RD after the cleanup", rd_present(4), 0);
-	due("the tables allocated while the list holds the detached table",
-	    MTYPE_BGP_TABLE->n_alloc, tables_before + 1);
-	due("the events run", run_release(), 1);
+	/* a detach takes the table off the list first: it goes at once */
+	due("the tables on the list after the cleanup", listed(), 0);
+	due("the tables allocated after the cleanup", MTYPE_BGP_TABLE->n_alloc, tables_before);
+	run_release();
 	nothing_left();
-	end("a table detached while on the list goes with the list's lock");
+	end("a table detached while on the list leaves the list and goes at once");
 }
 
 static void case_two_in_one_turn(void)
@@ -339,7 +342,7 @@ static void case_emptied_twice(void)
 	dest = dest_under(7, "10.7.0.0/16");
 	bgp_dest_unlock_node(dest);
 	due("the tables on the list", listed(), 1);
-	due("the table's locks on the list", rd_table_locks(7), 2);
+	due("the table's locks on the list", rd_table_locks(7), 1);
 	due("the events run", run_release(), 1);
 	due("the RD", rd_present(7), 0);
 	nothing_left();
@@ -382,7 +385,7 @@ static void case_holder_lets_go(void)
 	dest = dest_under(60, "10.60.1.0/24");
 	holder = rd_lookup(60);
 	bgp_dest_unlock_node(dest);
-	due("the events run", run_release(), 1);
+	due("the events run", run_release(), 0);
 	due("the RD whose node is held", rd_present(60), 1);
 	due("the tables on the list after the event", listed(), 0);
 	bgp_rd_dest_unlock_node(holder);
@@ -392,6 +395,26 @@ static void case_holder_lets_go(void)
 	due("the RD after the holder let go", rd_present(60), 0);
 	nothing_left();
 	end("a table whose RD's node a holder lets go goes in the next event");
+}
+
+static void case_late_give_back(void)
+{
+	struct bgp_dest *dest, *holder;
+
+	begin();
+	dest = dest_under(61, "10.61.1.0/24");
+	holder = rd_lookup(61);
+	bgp_dest_unlock_node(dest);
+	due("the events run", run_release(), 0);
+	/* the end of the instance detaches the table its holder still holds */
+	bgp_cleanup_routes(&bgp);
+	due("the RD's table after the cleanup", rd_table_locks(61), -1);
+	bgp_rd_dest_unlock_node(holder);
+	due("the RD after the late give back", rd_present(61), 0);
+	due("the tables on the list after the late give back", listed(), 0);
+	due("the release scheduled after the late give back", scheduled(), 0);
+	nothing_left();
+	end("a give back after the detach lists nothing and frees the RD's node");
 }
 
 static void case_more_than_one_event_takes(void)
@@ -426,10 +449,10 @@ static void case_budget_counts_passed_over(void)
 	begin();
 	for (number = 0; number <= BGP_RD_TABLES_RELEASE_MAX; number++) {
 		dest = dest_under(2000 + number, "10.9.1.0/24");
-		if (!number)
-			holder = rd_lookup(2000);
 		bgp_dest_unlock_node(dest);
 	}
+	/* held after it was listed: the event passes over it */
+	holder = rd_lookup(2000);
 	due("the tables on the list", listed(), BGP_RD_TABLES_RELEASE_MAX + 1);
 	due("the events run", run_release(), 1);
 	due("the tables on the list after the first event", listed(), 1);
@@ -602,6 +625,7 @@ int main(void)
 		case_emptied_twice();
 		case_deletion();
 		case_holder_lets_go();
+		case_late_give_back();
 		case_more_than_one_event_takes();
 		case_budget_counts_passed_over();
 		case_clearing_resumes();
