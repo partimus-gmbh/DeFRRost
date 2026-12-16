@@ -140,28 +140,21 @@ int isis_instance_area_address_create(struct nb_cb_create_args *args)
 		addrr = args->resource->ptr;
 		assert(area);
 
-		if (area->isis->sysid_set == 0) {
-			/*
-			 * First area address - get the SystemID for this router
-			 */
-			memcpy(area->isis->sysid, GETSYSID(addrr), ISIS_SYS_ID_LEN);
-			area->isis->sysid_set = 1;
-		} else {
-			/* check that we don't already have this address */
-			frr_each (iso_address_list, &area->area_addrs, addrp) {
-				if ((addrp->addr_len + ISIS_SYS_ID_LEN + ISIS_NSEL_LEN) !=
-				    (addrr->addr_len))
-					continue;
-				if (!memcmp(addrp->area_addr, addrr->area_addr, addrr->addr_len)) {
-					XFREE(MTYPE_ISIS_AREA_ADDR, addrr);
-					return NB_OK; /* silent fail */
-				}
+		/* check that we don't already have this address */
+		frr_each (iso_address_list, &area->area_addrs, addrp) {
+			if ((addrp->addr_len + ISIS_SYS_ID_LEN + ISIS_NSEL_LEN) !=
+			    (addrr->addr_len))
+				continue;
+			if (!memcmp(addrp->area_addr, addrr->area_addr, addrr->addr_len)) {
+				XFREE(MTYPE_ISIS_AREA_ADDR, addrr);
+				return NB_OK; /* silent fail */
 			}
 		}
 
 		/*Forget the systemID part of the address */
 		addrr->addr_len -= (ISIS_SYS_ID_LEN + ISIS_NSEL_LEN);
 		iso_address_list_add_tail(&area->area_addrs, addrr);
+		isis_sysid_update(area->isis);
 
 		/* only now we can safely generate our LSPs for this area */
 		if (iso_address_list_count(&area->area_addrs) > 0) {
@@ -182,8 +175,6 @@ int isis_instance_area_address_destroy(struct nb_cb_destroy_args *args)
 	uint8_t buff[255];
 	struct isis_area *area;
 	const char *net_title;
-	struct isis_circuit *circuit;
-	int lvl;
 
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -202,23 +193,8 @@ int isis_instance_area_address_destroy(struct nb_cb_destroy_args *args)
 		return NB_ERR_INCONSISTENCY;
 
 	iso_address_list_del(&area->area_addrs, addrp);
-	/*
-	 * Last area address - reset the SystemID for this router
-	 */
-	if (!memcmp(addrp->area_addr + addrp->addr_len, area->isis->sysid, ISIS_SYS_ID_LEN) &&
-	    iso_address_list_count(&area->area_addrs) == 0) {
-		frr_each (isis_circuit_list, &area->circuit_list, circuit)
-			for (lvl = IS_LEVEL_1; lvl <= IS_LEVEL_2; ++lvl) {
-				if (circuit->u.bc.is_dr[lvl - 1])
-					isis_dr_resign(circuit, lvl);
-			}
-		memset(area->isis->sysid, 0, ISIS_SYS_ID_LEN);
-		area->isis->sysid_set = 0;
-		if (IS_DEBUG_EVENTS)
-			zlog_debug("Router has no SystemID");
-	}
-
 	XFREE(MTYPE_ISIS_AREA_ADDR, addrp);
+	isis_sysid_update(area->isis);
 
 	return NB_OK;
 }

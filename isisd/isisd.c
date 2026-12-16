@@ -38,6 +38,7 @@
 #include "isisd/isis_flags.h"
 #include "isisd/isis_circuit.h"
 #include "isisd/isis_csm.h"
+#include "isisd/isis_dr.h"
 #include "isisd/isisd.h"
 #include "isisd/isis_dynhn.h"
 #include "isisd/isis_adjacency.h"
@@ -608,15 +609,6 @@ void isis_area_destroy(struct isis_area *area)
 	if (!CHECK_FLAG(im->options, F_ISIS_UNIT_TEST))
 		isis_redist_area_finish(area);
 
-	addr = iso_address_list_first(&area->area_addrs);
-	if (addr != NULL) {
-		if (!memcmp(addr->area_addr + addr->addr_len, area->isis->sysid,
-			    ISIS_SYS_ID_LEN)) {
-			memset(area->isis->sysid, 0, ISIS_SYS_ID_LEN);
-			area->isis->sysid_set = 0;
-		}
-	}
-
 	while ((addr = iso_address_list_pop(&area->area_addrs)))
 		XFREE(MTYPE_ISIS_AREA_ADDR, addr);
 	iso_address_list_fini(&area->area_addrs);
@@ -640,6 +632,7 @@ void isis_area_destroy(struct isis_area *area)
 	event_cancel_event(master, area);
 
 	isis_area_list_del(&area->isis->area_list, area);
+	isis_sysid_update(area->isis);
 
 	free(area->area_tag);
 
@@ -907,6 +900,57 @@ static void area_set_mt_overload(struct isis_area *area, uint16_t mtid,
 }
 #endif /* ifdef FABRICD */
 
+/*
+ * The System ID of an instance, which its areas share, is that of the NETs of
+ * its areas: it stays while a NET of one of them carries it, else it is that
+ * of the first NET left, none when no area has a NET. Called whenever a NET
+ * comes or goes and when an area goes, so that no area takes the System ID of
+ * the areas that stay with it. The System ID of a NET stays in the octets
+ * after its area address, which addr_len counts alone.
+ */
+void isis_sysid_update(struct isis *isis)
+{
+	const uint8_t *first = NULL;
+	struct isis_area *area;
+	struct isis_circuit *circuit;
+	struct iso_address *addr;
+	int lvl;
+
+	frr_each (isis_area_list, &isis->area_list, area)
+		frr_each (iso_address_list, &area->area_addrs, addr) {
+			const uint8_t *sysid = addr->area_addr + addr->addr_len;
+
+			if (isis->sysid_set && !memcmp(sysid, isis->sysid, ISIS_SYS_ID_LEN))
+				return;
+			if (!first)
+				first = sysid;
+		}
+
+	if (first) {
+		memcpy(isis->sysid, first, ISIS_SYS_ID_LEN);
+		isis->sysid_set = 1;
+		if (IS_DEBUG_EVENTS)
+			zlog_debug("Router has SystemID %pSY", isis->sysid);
+		return;
+	}
+	if (!isis->sysid_set)
+		return;
+
+	/* without a System ID no pseudonode LSP: a designated IS resigns */
+	frr_each (isis_area_list, &isis->area_list, area)
+		frr_each (isis_circuit_list, &area->circuit_list, circuit) {
+			if (circuit->circ_type != CIRCUIT_T_BROADCAST)
+				continue;
+			for (lvl = IS_LEVEL_1; lvl <= IS_LEVEL_2; ++lvl)
+				if (circuit->u.bc.is_dr[lvl - 1])
+					isis_dr_resign(circuit, lvl);
+		}
+	memset(isis->sysid, 0, ISIS_SYS_ID_LEN);
+	isis->sysid_set = 0;
+	if (IS_DEBUG_EVENTS)
+		zlog_debug("Router has no SystemID");
+}
+
 int area_net_title(struct vty *vty, const char *net_title)
 {
 	VTY_DECLVAR_CONTEXT(isis_area, area);
@@ -945,37 +989,20 @@ int area_net_title(struct vty *vty, const char *net_title)
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	if (area->isis->sysid_set == 0) {
-		/*
-		 * First area address - get the SystemID for this router
-		 */
-		memcpy(area->isis->sysid, GETSYSID(addr), ISIS_SYS_ID_LEN);
-		area->isis->sysid_set = 1;
-		if (IS_DEBUG_EVENTS)
-			zlog_debug("Router has SystemID %pSY",
-				   area->isis->sysid);
-	} else {
-		/*
-		 * Check that the SystemID portions match
-		 */
-		if (memcmp(area->isis->sysid, GETSYSID(addr),
-			   ISIS_SYS_ID_LEN)) {
-			vty_out(vty,
-				"System ID must not change when defining additional area addresses\n");
-			XFREE(MTYPE_ISIS_AREA_ADDR, addr);
-			return CMD_WARNING_CONFIG_FAILED;
-		}
+	/* the System ID is the instance's, every NET carries the same */
+	if (area->isis->sysid_set && memcmp(area->isis->sysid, GETSYSID(addr), ISIS_SYS_ID_LEN)) {
+		vty_out(vty, "System ID must not change when defining additional area addresses\n");
+		XFREE(MTYPE_ISIS_AREA_ADDR, addr);
+		return CMD_WARNING_CONFIG_FAILED;
+	}
 
-		/* now we see that we don't already have this address */
-		frr_each (iso_address_list, &area->area_addrs, addrp) {
-			if ((addrp->addr_len + ISIS_SYS_ID_LEN + ISIS_NSEL_LEN)
-			    != (addr->addr_len))
-				continue;
-			if (!memcmp(addrp->area_addr, addr->area_addr,
-				    addr->addr_len)) {
-				XFREE(MTYPE_ISIS_AREA_ADDR, addr);
-				return CMD_SUCCESS; /* silent fail */
-			}
+	/* now we see that we don't already have this address */
+	frr_each (iso_address_list, &area->area_addrs, addrp) {
+		if ((addrp->addr_len + ISIS_SYS_ID_LEN + ISIS_NSEL_LEN) != (addr->addr_len))
+			continue;
+		if (!memcmp(addrp->area_addr, addr->area_addr, addr->addr_len)) {
+			XFREE(MTYPE_ISIS_AREA_ADDR, addr);
+			return CMD_SUCCESS; /* silent fail */
 		}
 	}
 
@@ -984,6 +1011,7 @@ int area_net_title(struct vty *vty, const char *net_title)
 	 */
 	addr->addr_len -= (ISIS_SYS_ID_LEN + ISIS_NSEL_LEN);
 	iso_address_list_add_tail(&area->area_addrs, addr);
+	isis_sysid_update(area->isis);
 
 	/* only now we can safely generate our LSPs for this area */
 	if (iso_address_list_count(&area->area_addrs) > 0) {
@@ -1025,16 +1053,7 @@ int area_clear_net_title(struct vty *vty, const char *net_title)
 
 	iso_address_list_del(&area->area_addrs, addrp);
 	XFREE(MTYPE_ISIS_AREA_ADDR, addrp);
-
-	/*
-	 * Last area address - reset the SystemID for this router
-	 */
-	if (iso_address_list_count(&area->area_addrs) == 0) {
-		memset(area->isis->sysid, 0, ISIS_SYS_ID_LEN);
-		area->isis->sysid_set = 0;
-		if (IS_DEBUG_EVENTS)
-			zlog_debug("Router has no SystemID");
-	}
+	isis_sysid_update(area->isis);
 
 	return CMD_SUCCESS;
 }

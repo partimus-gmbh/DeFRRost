@@ -353,6 +353,7 @@ struct isis_area *isis_area_lookup_by_vrf(const char *area_tag,
 struct isis_area *isis_area_lookup_by_sysid(const uint8_t *sysid);
 int isis_area_get(struct vty *vty, const char *area_tag);
 void isis_area_destroy(struct isis_area *area);
+void isis_sysid_update(struct isis *isis);
 void isis_filter_update(struct access_list *access);
 void isis_prefix_list_update(struct prefix_list *plist);
 void print_debug_line(struct vty *vty, const char *config, int onoff, bool indent);
