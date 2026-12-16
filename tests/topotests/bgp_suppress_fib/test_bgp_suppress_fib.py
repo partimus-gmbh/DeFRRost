@@ -231,8 +231,7 @@ def test_bgp_allow_as_in():
             }
         },
     )
-    config_file = "{}/r2/bgpd.allowas_in.conf".format(CWD)
-    r2.run("vtysh -f {}".format(config_file))
+    static_model.lines_ok(r2, ["ip route 192.168.1.1/32 10.0.0.10"])
     bgp_merge(
         r2,
         {
