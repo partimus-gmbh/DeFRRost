@@ -362,12 +362,12 @@ static void bfd_dplane_write(struct event *t)
  * performs the negotiation on its behalf and pushes the result down
  * whenever it changes.
  */
-void bfd_dplane_echo_negotiate(struct bfd_session *bs)
+bool bfd_dplane_echo_interval(struct bfd_session *bs)
 {
 	uint32_t negotiated;
 
 	if (bs->bdc == NULL || !CHECK_FLAG(bs->flags, BFD_SESS_FLAG_ECHO))
-		return;
+		return false;
 
 	/*
 	 * A peer advertising zero does not accept echo packets at all, which
@@ -381,10 +381,16 @@ void bfd_dplane_echo_negotiate(struct bfd_session *bs)
 		negotiated = bs->timers.desired_min_echo_tx;
 
 	if (bs->echo_xmt_TO == negotiated)
-		return;
+		return false;
 
 	bs->echo_xmt_TO = negotiated;
-	bfd_dplane_update_session(bs);
+	return true;
+}
+
+void bfd_dplane_echo_negotiate(struct bfd_session *bs)
+{
+	if (bfd_dplane_echo_interval(bs))
+		bfd_dplane_update_session(bs);
 }
 
 static void

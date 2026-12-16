@@ -815,31 +815,6 @@ extern void bfd_vrf_toggle_echo(struct bfd_vrf_global *bfd_vrf);
 void bfd_set_echo(struct bfd_session *bs, bool echo);
 
 /**
- * Set the BFD session functional state.
- *
- * \param bs the BFD session.
- * \param shutdown the operational value.
- */
-void bfd_set_shutdown(struct bfd_session *bs, bool shutdown);
-
-/**
- * Set the BFD session passive mode.
- *
- * \param bs the BFD session.
- * \param passive the passive mode.
- */
-void bfd_set_passive_mode(struct bfd_session *bs, bool passive);
-void bfd_set_demand(struct bfd_session *bs, bool demand);
-
-/**
- * Set the BFD session to log or not log session changes.
- *
- * \param bs the BFD session.
- * \param log_session indicates whether or not to log session changes.
- */
-void bfd_set_log_session_changes(struct bfd_session *bs, bool log_session);
-
-/**
  * Run the session with the settings its facts give: the configured entry's
  * settings, the registrations of its clients (ptm_bfd_client_regs()) and
  * the profile in use (bfd_owner_resolve(), then bfd_settings_resolve()).
@@ -1122,6 +1097,11 @@ void bfd_vrfs_listen_update(void);
  * \param bs the BFD session to update.
  */
 int bfd_dplane_update_session(struct bfd_session *bs);
+/*
+ * An offloaded session's echo interval, negotiated by bfdd for the data
+ * plane: set without I/O, whether it changed. The negotiate sends it.
+ */
+bool bfd_dplane_echo_interval(struct bfd_session *bs);
 void bfd_dplane_echo_negotiate(struct bfd_session *bs);
 
 /**

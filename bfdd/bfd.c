@@ -21,6 +21,7 @@
 
 #include "bfd.h"
 #include "bfd_model.h"
+#include "bfd_plan.h"
 #include "bfd_trace.h"
 
 DEFINE_MTYPE_STATIC(BFDD, BFDD_CONFIG, "long-lived configuration memory");
@@ -312,7 +313,200 @@ void bfd_session_config_profile(struct bfd_session *bs, const char *profname)
 	bfd_session_apply(bs);
 }
 
-/* The session runs with the settings its facts give now. */
+static void bfd_session_flag(struct bfd_session *bs, uint32_t flag, bool on)
+{
+	if (on)
+		SET_FLAG(bs->flags, flag);
+	else
+		UNSET_FLAG(bs->flags, flag);
+}
+
+/* The session holds its settings, administrative down included, nothing goes out. */
+static void bfd_session_take_settings(struct bfd_session *bs, const struct bfd_settings *set)
+{
+	bs->detect_mult = set->detect_mult;
+	bs->timers.desired_min_tx = set->min_tx;
+	bs->timers.required_min_rx = set->min_rx;
+	if (set->applies & BFD_SET_BIT(BFD_SET_ECHO_RX))
+		bs->timers.required_min_echo_rx = set->echo_rx;
+	if (set->applies & BFD_SET_BIT(BFD_SET_ECHO_TX))
+		bs->timers.desired_min_echo_tx = set->echo_tx;
+	if (set->applies & BFD_SET_BIT(BFD_SET_MIN_TTL))
+		bs->mh_ttl = set->min_ttl;
+	if (set->applies & BFD_SET_BIT(BFD_SET_ECHO))
+		bfd_session_flag(bs, BFD_SESS_FLAG_ECHO, set->echo);
+	if (set->applies & BFD_SET_BIT(BFD_SET_DEMAND))
+		bfd_session_flag(bs, BFD_SESS_FLAG_DEMAND, set->demand);
+	if (set->applies & BFD_SET_BIT(BFD_SET_PASSIVE))
+		bfd_session_flag(bs, BFD_SESS_FLAG_PASSIVE, set->passive);
+	bfd_session_flag(bs, BFD_SESS_FLAG_LOG_SESSION_CHANGES, set->log_changes);
+
+	if (set->admin_down && !CHECK_FLAG(bs->flags, BFD_SESS_FLAG_SHUTDOWN)) {
+		SET_FLAG(bs->flags, BFD_SESS_FLAG_SHUTDOWN);
+		bs->local_diag = BD_ADMIN_DOWN;
+	} else if (!set->admin_down && CHECK_FLAG(bs->flags, BFD_SESS_FLAG_SHUTDOWN)) {
+		UNSET_FLAG(bs->flags, BFD_SESS_FLAG_SHUTDOWN);
+		/* no AdminDown left to send from an earlier shutdown */
+		bs->admindown_tx_left = 0;
+	}
+
+	/* the data plane runs echo at the interval bfdd negotiates, in its message */
+	bfd_dplane_echo_interval(bs);
+}
+
+static void bfd_session_take_keys(struct bfd_session *bs, const struct bfd_settings *set)
+{
+	bs->kc = set->key_chain && set->key_chain[0] ? keychain_lookup(set->key_chain) : NULL;
+	bs->auth_meticulous = set->meticulous;
+
+	/*
+	 * Warn here rather than per packet. A keychain that holds nothing
+	 * this session can use now keeps the session down instead of
+	 * quietly running it unauthenticated, so say which keychain it was.
+	 */
+	if (bs->kc && !bfd_keychain_key_find_active(bs->kc, bs->auth_meticulous))
+		zlog_warn("BFD: session [%s] has keychain %s but no key it can use; the session will not authenticate",
+			  bs_to_string(bs), bs->kc->name);
+}
+
+/* A new session starts with the settings it holds: socket, timers, data plane. */
+static void bfd_session_start(struct bfd_session *bs)
+{
+	bs->started = true;
+	if (bfd_session_enable(bs) == -1)
+		zlog_err("session-new: %s could not be started", bs_to_string(bs));
+
+	/* Add observer if we have moving parts. */
+	if (bs->key.ifname[0] || bs->key.vrfname[0] || bs->sock == -1)
+		bs_observer_add(bs);
+
+	frrtrace(2, frr_bfd, session_lifecycle, true, bs);
+
+	if (bglobal.debug_peer_event)
+		zlog_debug("session-new: %s", bs_to_string(bs));
+}
+
+static void bfd_session_admin_up(struct bfd_session *bs)
+{
+	bfd_session_state_set(bs, PTM_BFD_DOWN);
+	ptm_bfd_notify(bs, bs->ses_state);
+	if (bs->bdc)
+		return;
+
+	/* Enable timers if non passive, otherwise stop them. */
+	if (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_PASSIVE)) {
+		bfd_recvtimer_delete(bs);
+		bfd_xmttimer_delete(bs);
+	} else {
+		bfd_recvtimer_update(bs);
+		bfd_xmttimer_update(bs, bs->xmt_TO);
+	}
+}
+
+/*
+ * The session goes administratively down: notified, and a session that
+ * ran in bfdd tells its peer with AdminDown at slow rate for a bounded
+ * burst. A data plane got the shutdown in the session's message.
+ */
+static void bfd_session_admin_down(struct bfd_session *bs, bool is_new)
+{
+	uint64_t pre_slow_detect_TO;
+	uint32_t detect_pkts;
+
+	if (!bs->bdc) {
+		/* Stop receive/echo timers, but keep transmitting AdminDown. */
+		bfd_recvtimer_delete(bs);
+		bfd_echo_recvtimer_delete(bs);
+		bfd_echo_xmttimer_delete(bs);
+	}
+	bfd_session_state_set(bs, PTM_BFD_ADM_DOWN);
+	ptm_bfd_notify(bs, bs->ses_state);
+	if (bs->bdc || bs->sock == -1 || is_new)
+		return;
+
+	/*
+	 * The burst is max(BFD_ADMIN_DOWN_TX_MIN, ceil(pre-slow detect_TO /
+	 * BFD_DEF_SLOWTX)) packets, so RFC 5880 6.8.16 ("SHOULD be transmitted
+	 * for at least a Detection Time") holds for any negotiated timers, and
+	 * aggressive-timer sessions still get the min-floor as a loss-tolerance
+	 * margin. detect_TO is sampled BEFORE moving to slow timers, since
+	 * bs_set_slow_timers() resets it. The first packet goes out
+	 * immediately, the timer is re-armed only while budget remains.
+	 */
+	pre_slow_detect_TO = bs->detect_TO;
+	bs_set_slow_timers(bs);
+	detect_pkts = (pre_slow_detect_TO + BFD_DEF_SLOWTX - 1) / BFD_DEF_SLOWTX;
+	bs->admindown_tx_left = MAX(BFD_ADMIN_DOWN_TX_MIN, detect_pkts);
+	ptm_bfd_snd(bs, 0);
+	bs->admindown_tx_left--;
+	if (bs->admindown_tx_left > 0)
+		ptm_bfd_start_xmt_timer(bs, false);
+}
+
+/* One effect of a resolve (bfd_plan_make()). */
+static void bfd_session_effect(struct bfd_session *bs, enum bfd_effect effect,
+			       const struct bfd_settings *set, const struct bfd_plan_facts *facts)
+{
+	if (bglobal.debug_peer_event)
+		zlog_debug("session-resolve: %s: %s", bs_to_string(bs), bfd_effect_name(effect));
+
+	switch (effect) {
+	case BFD_EFFECT_KEYS:
+		bfd_session_take_keys(bs, set);
+		break;
+	case BFD_EFFECT_SETTINGS:
+		bfd_session_take_settings(bs, set);
+		break;
+	case BFD_EFFECT_START:
+		bfd_session_start(bs);
+		break;
+	case BFD_EFFECT_PUBLISH:
+		bfd_dplane_update_session(bs);
+		break;
+	case BFD_EFFECT_POLL:
+		if (bglobal.debug_peer_event)
+			zlog_debug("[%s] Starting poll sequence to negotiate new timers",
+				   bs_to_string(bs));
+		bfd_set_polling(bs);
+		break;
+	case BFD_EFFECT_ECHO_OFF:
+		if (!bs->bdc)
+			ptm_bfd_echo_stop(bs);
+		if (bs->vrf && bs->vrf->info)
+			bfd_vrf_toggle_echo(bs->vrf->info);
+		break;
+	case BFD_EFFECT_ECHO_ON:
+		if (!bs->bdc)
+			bs_echo_timer_handler(bs);
+		if (bs->vrf && bs->vrf->info)
+			bfd_vrf_toggle_echo(bs->vrf->info);
+		break;
+	case BFD_EFFECT_DETECT:
+		bfd_recvtimer_update(bs);
+		break;
+	case BFD_EFFECT_PASSIVE_ON:
+		bfd_recvtimer_delete(bs);
+		bfd_xmttimer_delete(bs);
+		break;
+	case BFD_EFFECT_PASSIVE_OFF:
+		bfd_xmttimer_update(bs, bs->xmt_TO);
+		bfd_recvtimer_update(bs);
+		break;
+	case BFD_EFFECT_ADMIN_UP:
+		bfd_session_admin_up(bs);
+		break;
+	case BFD_EFFECT_ADMIN_DOWN:
+		bfd_session_admin_down(bs, facts->is_new);
+		break;
+	case BFD_EFFECT_COUNT:
+		break;
+	}
+}
+
+/*
+ * The session runs with the settings its facts give now: the effects that
+ * carry it over from what it ran with come in the order of its plan.
+ */
 static void bfd_session_resolve(struct bfd_session *bs)
 {
 	bool config = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG);
@@ -321,10 +515,12 @@ static void bfd_session_resolve(struct bfd_session *bs)
 	struct bfd_settings set;
 	struct bfd_owner owner;
 	bool legacy_auth;
-	uint32_t min_tx = bs->timers.desired_min_tx;
-	uint32_t min_rx = bs->timers.required_min_rx;
 	struct bfd_client_reg *reg;
+	struct bfd_plan_facts facts = {};
+	struct bfd_plan plan;
+	unsigned int i;
 
+	facts.keys = CHECK_FLAG(bs->marks, BFD_MARK_KEYS);
 	bs->marks = 0;
 
 	/* the facts: the entry's layer, and the layer of each client's own profile */
@@ -371,50 +567,18 @@ static void bfd_session_resolve(struct bfd_session *bs)
 		set.meticulous = own.meticulous ||
 				 (bs->profile && bs->profile->auth_config.meticulous);
 
-	bs->detect_mult = set.detect_mult;
-	bs->timers.desired_min_tx = set.min_tx;
-	bs->timers.required_min_rx = set.min_rx;
-	if (set.applies & BFD_SET_BIT(BFD_SET_ECHO_RX))
-		bs->timers.required_min_echo_rx = set.echo_rx;
-	if (set.applies & BFD_SET_BIT(BFD_SET_ECHO_TX))
-		bs->timers.desired_min_echo_tx = set.echo_tx;
-	if (set.applies & BFD_SET_BIT(BFD_SET_ECHO))
-		bfd_set_echo(bs, set.echo);
-	if (set.applies & BFD_SET_BIT(BFD_SET_MIN_TTL))
-		bs->mh_ttl = set.min_ttl;
-	if (set.applies & BFD_SET_BIT(BFD_SET_DEMAND))
-		bfd_set_demand(bs, set.demand);
-	if (set.applies & BFD_SET_BIT(BFD_SET_PASSIVE))
-		bfd_set_passive_mode(bs, set.passive);
-	bfd_set_shutdown(bs, set.admin_down);
-	bfd_set_log_session_changes(bs, set.log_changes);
-
-	bs->kc = set.key_chain[0] != '\0' ? keychain_lookup(set.key_chain) : NULL;
-	bs->auth_meticulous = set.meticulous;
-
-	/*
-	 * Warn here rather than per packet. A keychain that holds nothing
-	 * this session can use now keeps the session down instead of
-	 * quietly running it unauthenticated, so say which keychain it was.
-	 */
-	if (bs->kc && !bfd_keychain_key_find_active(bs->kc, bs->auth_meticulous))
-		zlog_warn("BFD: session [%s] has keychain %s but no key it can use; the session will not authenticate",
-			  bs_to_string(bs), bs->kc->name);
-
-	/* If session interval changed negotiate new timers. */
-	if (bs->ses_state == PTM_BFD_UP &&
-	    (bs->timers.desired_min_tx != min_tx || bs->timers.required_min_rx != min_rx)) {
-		if (bglobal.debug_peer_event) {
-			zlog_debug("[%s] Timer changed while UP: old_tx=%u new_tx=%u, old_rx=%u new_rx=%u",
-				   bs_to_string(bs), min_tx, bs->timers.desired_min_tx, min_rx,
-				   bs->timers.required_min_rx);
-			zlog_debug("Starting poll sequence to negotiate new timers");
-		}
-		bfd_set_polling(bs);
-	}
-
-	/* Send updated information to data plane. */
-	bfd_dplane_update_session(bs);
+	facts.is_new = !bs->started;
+	facts.state = bs->ses_state;
+	facts.remote_up = bs->remote_ses_state == PTM_BFD_UP;
+	facts.old = bs->run;
+	facts.old_cbit = bs->run_cbit;
+	facts.now = set;
+	facts.cbit = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CBIT);
+	bfd_plan_make(&facts, &plan);
+	for (i = 0; i < plan.count; i++)
+		bfd_session_effect(bs, plan.effects[i], &set, &facts);
+	bs->run = set;
+	bs->run_cbit = facts.cbit;
 }
 
 /*
@@ -698,7 +862,7 @@ void bfd_config_key(struct bfd_key *bk, bool mhop, const char *peer, const char 
 	gen_bfd_key(bk, &psa, &lsa, mhop, mhop ? NULL : ifname, vrf, NULL);
 }
 
-/* A new session for spec, held by the configuration, registered. NULL when it could not be enabled. */
+/* A new session for spec, held by the configuration, registered: its first resolve starts it. */
 static struct bfd_session *bfd_session_config_make(const struct bfd_session_spec *spec)
 {
 	struct bfd_session *bs = bfd_session_new(spec->mode);
@@ -1797,21 +1961,11 @@ struct bfd_session *bs_registrate(struct bfd_session *bfd)
 	bfd->discrs.my_discr = ptm_bfd_gen_ID();
 	bfd_id_insert(bfd);
 
-	/* Try to enable session and schedule for packet receive/send. */
-	if (bfd_session_enable(bfd) == -1) {
-		/* Unrecoverable failure, remove the session/peer. */
-		bfd_session_free(bfd);
-		return NULL;
-	}
-
-	/* Add observer if we have moving parts. */
-	if (bfd->key.ifname[0] || bfd->key.vrfname[0] || bfd->sock == -1)
-		bs_observer_add(bfd);
-
-	frrtrace(2, frr_bfd, session_lifecycle, true, bfd);
-
-	if (bglobal.debug_peer_event)
-		zlog_debug("session-new: %s", bs_to_string(bfd));
+	/*
+	 * Its first resolve starts it with the settings it holds then: in a
+	 * batch at its end, after its entry or registration is attached.
+	 */
+	bfd_session_apply(bfd);
 
 	return bfd;
 }
@@ -2270,183 +2424,6 @@ void bfd_set_echo(struct bfd_session *bs, bool echo)
 
 	if (bs->vrf && bs->vrf->info)
 		bfd_vrf_toggle_echo(bs->vrf->info);
-}
-
-void bfd_set_shutdown(struct bfd_session *bs, bool shutdown)
-{
-	bool is_shutdown;
-
-	/*
-	 * Special case: we are batching changes and the previous state was
-	 * not shutdown. Instead of potentially disconnect a running peer,
-	 * we'll get the current status to validate we were really down.
-	 */
-	if (bs->ses_state == PTM_BFD_UP)
-		is_shutdown = false;
-	else
-		is_shutdown = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_SHUTDOWN);
-
-	if (shutdown) {
-		/* Already shutdown. */
-		if (is_shutdown)
-			return;
-
-		SET_FLAG(bs->flags, BFD_SESS_FLAG_SHUTDOWN);
-		bs->local_diag = BD_ADMIN_DOWN;
-
-		/* Offloaded sessions must also keep sending AdminDown. */
-		if (bs->bdc) {
-			bfd_session_state_set(bs, PTM_BFD_ADM_DOWN);
-			bfd_dplane_update_session(bs);
-			ptm_bfd_notify(bs, bs->ses_state);
-			return;
-		}
-
-		/* Stop receive/echo timers, but keep transmitting AdminDown. */
-		bfd_recvtimer_delete(bs);
-		bfd_echo_recvtimer_delete(bs);
-		bfd_echo_xmttimer_delete(bs);
-
-		/* Change and notify state change. */
-		bfd_session_state_set(bs, PTM_BFD_ADM_DOWN);
-		ptm_bfd_notify(bs, bs->ses_state);
-
-		/*
-		 * Advertise AdminDown at slow rate for a bounded burst:
-		 *   max(BFD_ADMIN_DOWN_TX_MIN,
-		 *       ceil(pre-slow detect_TO / BFD_DEF_SLOWTX))
-		 * so RFC 5880 6.8.16 ("SHOULD be transmitted for at least a
-		 * Detection Time") holds for any negotiated timers, and
-		 * aggressive-timer sessions still get the min-floor as a
-		 * loss-tolerance margin. Sample detect_TO BEFORE moving to
-		 * slow timers, since bs_set_slow_timers() resets it.
-		 * The first packet goes out immediately; the timer is
-		 * re-armed only while budget remains.
-		 */
-		if (bs->sock != -1) {
-			uint64_t pre_slow_detect_TO = bs->detect_TO;
-			uint32_t detect_pkts;
-
-			bs_set_slow_timers(bs);
-			detect_pkts = (pre_slow_detect_TO + BFD_DEF_SLOWTX - 1) / BFD_DEF_SLOWTX;
-			bs->admindown_tx_left = MAX(BFD_ADMIN_DOWN_TX_MIN, detect_pkts);
-			ptm_bfd_snd(bs, 0);
-			bs->admindown_tx_left--;
-			if (bs->admindown_tx_left > 0)
-				ptm_bfd_start_xmt_timer(bs, false);
-		}
-	} else {
-		/* Already working. */
-		if (!is_shutdown)
-			return;
-
-		UNSET_FLAG(bs->flags, BFD_SESS_FLAG_SHUTDOWN);
-
-		/*
-		 * Clear any pending AdminDown transmit budget so a rapid
-		 * shut/no-shut cannot leak stale state into the recovered
-		 * session; the timer restart below replaces any pending
-		 * slow-rate AdminDown slot.
-		 */
-		bs->admindown_tx_left = 0;
-
-		/* Handle data plane shutdown case. */
-		if (bs->bdc) {
-			bfd_session_state_set(bs, PTM_BFD_DOWN);
-			bfd_dplane_update_session(bs);
-			ptm_bfd_notify(bs, bs->ses_state);
-			return;
-		}
-
-		/* Change and notify state change. */
-		bfd_session_state_set(bs, PTM_BFD_DOWN);
-		ptm_bfd_notify(bs, bs->ses_state);
-
-		/* Enable timers if non passive, otherwise stop them. */
-		if (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_PASSIVE)) {
-			bfd_recvtimer_delete(bs);
-			bfd_xmttimer_delete(bs);
-		} else {
-			bfd_recvtimer_update(bs);
-			bfd_xmttimer_update(bs, bs->xmt_TO);
-		}
-	}
-}
-
-void bfd_set_demand(struct bfd_session *bs, bool demand)
-{
-	if (demand) {
-		if (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_DEMAND))
-			return;
-
-		SET_FLAG(bs->flags, BFD_SESS_FLAG_DEMAND);
-
-		/*
-		 * The Demand bit changes only when both ends are Up. Poll
-		 * with the change, retaining detection until Final arrives.
-		 * The receive path stops detection after completing the poll.
-		 * RFC 5880, Section 6.6.
-		 */
-		if (bs->ses_state == PTM_BFD_UP && bs->remote_ses_state == PTM_BFD_UP)
-			bfd_set_polling(bs);
-
-		return;
-	}
-
-	if (!CHECK_FLAG(bs->flags, BFD_SESS_FLAG_DEMAND))
-		return;
-
-	UNSET_FLAG(bs->flags, BFD_SESS_FLAG_DEMAND);
-
-	if (bs->ses_state != PTM_BFD_UP)
-		return;
-
-	/*
-	 * Leaving demand mode must restore failure detection without
-	 * waiting for the peer. The detection timer was removed while
-	 * demand mode was active, and if the path is already down no
-	 * packet will arrive to re-arm it.
-	 *
-	 * The peer may still be demanding, in which case our own
-	 * transmission is suppressed and it would never learn that our
-	 * Demand bit is gone. A Poll Sequence is exempt from that
-	 * suppression, so it is what carries the change across.
-	 */
-	bfd_set_polling(bs);
-	bfd_recvtimer_update(bs);
-}
-
-void bfd_set_passive_mode(struct bfd_session *bs, bool passive)
-{
-	if (passive) {
-		SET_FLAG(bs->flags, BFD_SESS_FLAG_PASSIVE);
-
-		/* Session is already up and running, nothing to do now. */
-		if (bs->ses_state != PTM_BFD_DOWN)
-			return;
-
-		/* Lets disable the timers since we are now passive. */
-		bfd_recvtimer_delete(bs);
-		bfd_xmttimer_delete(bs);
-	} else {
-		UNSET_FLAG(bs->flags, BFD_SESS_FLAG_PASSIVE);
-
-		/* Session is already up and running, nothing to do now. */
-		if (bs->ses_state != PTM_BFD_DOWN)
-			return;
-
-		/* Session is down, let it attempt to start the connection. */
-		bfd_xmttimer_update(bs, bs->xmt_TO);
-		bfd_recvtimer_update(bs);
-	}
-}
-
-void bfd_set_log_session_changes(struct bfd_session *bs, bool log_session_changes)
-{
-	if (log_session_changes)
-		SET_FLAG(bs->flags, BFD_SESS_FLAG_LOG_SESSION_CHANGES);
-	else
-		UNSET_FLAG(bs->flags, BFD_SESS_FLAG_LOG_SESSION_CHANGES);
 }
 
 /*
