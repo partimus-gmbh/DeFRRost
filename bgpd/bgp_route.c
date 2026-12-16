@@ -5989,20 +5989,17 @@ static bool bgp_maximum_prefix_overflow_recount(struct peer *peer, afi_t afi, sa
 void bgp_rib_remove(struct bgp_dest *dest, struct bgp_path_info *pi,
 		    struct peer *peer, afi_t afi, safi_t safi)
 {
-	/* the aggregates and counts are of the instance that owns the table, not the peer's */
+	/* the counts are of the instance that owns the table, not the peer's */
 	struct bgp *bgp = bgp_dest_bgp(dest);
 	bool delete_route = false;
 
-	/* Skip for HISTORY routes: bgp_rib_withdraw already decremented before
-	 * bgp_damp_withdraw set BGP_PATH_HISTORY; bgp_damp_info_free handles
-	 * the eventual RIB cleanup.
-	 */
+	/* Skip for HISTORY routes: bgp_damp_info_free handles the eventual RIB cleanup. */
 	if (!CHECK_FLAG(pi->flags, BGP_PATH_HISTORY)) {
-		bgp_aggregate_decrement(bgp, bgp_dest_get_prefix(dest), pi, afi, safi);
-		bgp_path_info_mark_for_delete(dest, pi); /* keep historical info */
-
-		/* If the selected path is removed, reset BGP_NODE_SELECT_DEFER
-		 * flag
+		/*
+		 * If the selected path is removed, reset BGP_NODE_SELECT_DEFER
+		 * flag. The deferral of graceful restart is decided before the
+		 * removal queues dest (it reads neither BGP_PATH_REMOVED nor
+		 * BGP_PATH_VALID).
 		 */
 		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
 			delete_route = true;
@@ -6014,6 +6011,7 @@ void bgp_rib_remove(struct bgp_dest *dest, struct bgp_path_info *pi,
 				bgp->gr_info[afi][safi].gr_deferred--;
 			}
 		}
+		bgp_path_info_mark_for_delete(dest, pi); /* keep historical info */
 	}
 
 	hook_call(bgp_process, peer->bgp, afi, safi, dest, peer, true);
@@ -6028,12 +6026,6 @@ static void bgp_rib_withdraw(const struct prefix *p, struct bgp_dest *dest, stru
 	 */
 	if (peer->sort == BGP_PEER_EBGP) {
 		if (get_active_bdc_from_pi(pi, afi, safi)) {
-			/* Decrement BEFORE bgp_damp_withdraw sets
-			 * BGP_PATH_HISTORY, which is part of BGP_PATH_UNUSEABLE
-			 * and would cause bgp_aggregate_decrement to skip the
-			 * decrement via the BGP_PATH_HOLDDOWN check.
-			 */
-			bgp_aggregate_decrement(peer->bgp, p, pi, afi, safi);
 			if (bgp_damp_withdraw(pi, dest, afi, safi, 0) == BGP_DAMP_SUPPRESSED) {
 				/* kept as history: no source of a type-5 route */
 				if (advertise_type5_routes_multipath(peer->bgp, afi, safi) &&
@@ -6929,12 +6921,8 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 						   pfx_buf);
 				}
 
-				if (bgp_damp_update(pi, dest, afi, safi)
-				    != BGP_DAMP_SUPPRESSED) {
-					bgp_aggregate_increment(bgp, p, pi, afi,
-								safi);
+				if (bgp_damp_update(pi, dest, afi, safi) != BGP_DAMP_SUPPRESSED)
 					bgp_process(bgp, dest, pi, afi, safi);
-				}
 				/* out of history: a source of its type-5 route again */
 				if (advertise_type5_routes_multipath(bgp, afi, safi) &&
 				    bgp_evpn_type5_path_exported(bgp, afi, safi, pi))
@@ -6982,6 +6970,16 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 			return;
 		}
 
+		/*
+		 * graceful restart STALE flag unset. The deferral of graceful
+		 * restart reads it, and is decided before a change of the path
+		 * queues dest.
+		 */
+		if (CHECK_FLAG(pi->flags, BGP_PATH_STALE)) {
+			bgp_path_info_unset_flag(dest, pi, BGP_PATH_STALE);
+			bgp_dest_set_defer_flag(dest, false);
+		}
+
 		/* Withdraw/Announce before we fully processed the withdraw */
 		if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED)) {
 			if (unlikely(bgp_debug_update(peer, p, NULL, 1))) {
@@ -7003,12 +7001,6 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 			 * need to be imported again, so flag accordingly.
 			 */
 			force_evpn_import = true;
-		} else {
-			/* implicit withdraw, decrement aggregate and pcount
-			 * here. only if update is accepted, they'll increment
-			 * below.
-			 */
-			bgp_aggregate_decrement(bgp, p, pi, afi, safi);
 		}
 
 		/* Received Logging. */
@@ -7018,12 +7010,6 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 						addpath_id, evpn, pfx_buf,
 						sizeof(pfx_buf));
 			zlog_debug("%pBP rcvd %s", peer, pfx_buf);
-		}
-
-		/* graceful restart STALE flag unset. */
-		if (CHECK_FLAG(pi->flags, BGP_PATH_STALE)) {
-			bgp_path_info_unset_flag(dest, pi, BGP_PATH_STALE);
-			bgp_dest_set_defer_flag(dest, false);
 		}
 
 		/* The attribute is changed. */
@@ -7107,7 +7093,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 
 		/* Update to new attribute.  */
 		bgp_attr_intern_reuse_clear(attr, pi->attr);
-		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_AGGREGATE_HELD);
+		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 
 		/* Update MPLS label */
 		bgp_path_labels_set(dest, pi, &bgp_labels);
@@ -7203,9 +7189,6 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 				bgp_evpn_unimport_route(bgp, afi, safi, p, pi);
 			}
 		}
-
-		/* Process change. */
-		bgp_aggregate_increment(bgp, p, pi, afi, safi);
 
 		/* The path may have been counted again above
 		 * (bgp_path_info_restore() or bgp_damp_update()).
@@ -7344,9 +7327,6 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 
 	/* Register new BGP information. */
 	bgp_path_info_add(dest, new);
-
-	/* Increment prefix */
-	bgp_aggregate_increment(bgp, p, new, afi, safi);
 
 	/* route_node_get lock */
 	bgp_dest_unlock_node(dest);
@@ -9204,9 +9184,7 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 			/* Rewrite BGP route information. */
 			if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
 				bgp_path_info_restore(dest, pi);
-			else
-				bgp_aggregate_decrement(bgp, p, pi, afi, safi);
-			bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_AGGREGATE_HELD);
+			bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 			if (!labels_same)
 				bgp_path_labels_set(dest, pi, &labels);
 			bgp_path_info_extra_propagate(pi, &rmap_path);
@@ -9217,7 +9195,6 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 						       bgp, bgp_nexthop);
 
 			/* Process change. */
-			bgp_aggregate_increment(bgp, p, pi, afi, safi);
 			bgp_process(bgp, dest, pi, afi, safi);
 
 			if (SAFI_MPLS_VPN == safi &&
@@ -9260,9 +9237,6 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 
 	/* Register new BGP information. */
 	bgp_path_info_add(dest, new);
-
-	/* Aggregate address increment. */
-	bgp_aggregate_increment(bgp, p, new, afi, safi);
 
 	/* Process change. */
 	bgp_process(bgp, dest, new, afi, safi);
@@ -9321,7 +9295,6 @@ void bgp_static_withdraw(struct bgp *bgp, const struct prefix *p, afi_t afi, saf
 
 		bgp_ls_withdraw_bgp_prefix(bgp, afi, safi, dest, pi);
 
-		bgp_aggregate_decrement(bgp, p, pi, afi, safi);
 		bgp_unlink_nexthop(pi);
 		bgp_path_info_mark_for_delete(dest, pi);
 		bgp_process(bgp, dest, pi, afi, safi);
@@ -9445,15 +9418,10 @@ static void bgp_purge_af_static_redist_routes(struct bgp *bgp, afi_t afi,
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
 		for (pi = bgp_dest_get_bgp_path_info(dest); (pi != NULL) && (next = pi->next, 1);
 		     pi = next) {
-			if (pi->peer == bgp->peer_self
-			    && ((pi->type == ZEBRA_ROUTE_BGP
-				 && pi->sub_type == BGP_ROUTE_STATIC)
-				|| (pi->type != ZEBRA_ROUTE_BGP
-				    && pi->sub_type
-					       == BGP_ROUTE_REDISTRIBUTE))) {
-				bgp_aggregate_decrement(
-					bgp, bgp_dest_get_prefix(dest), pi, afi,
-					safi);
+			if (pi->peer == bgp->peer_self &&
+			    ((pi->type == ZEBRA_ROUTE_BGP && pi->sub_type == BGP_ROUTE_STATIC) ||
+			     (pi->type != ZEBRA_ROUTE_BGP &&
+			      pi->sub_type == BGP_ROUTE_REDISTRIBUTE))) {
 				bgp_unlink_nexthop(pi);
 				bgp_path_info_mark_for_delete(dest, pi);
 				bgp_process(bgp, dest, pi, afi, safi);
@@ -10401,6 +10369,18 @@ static bool bgp_aggregate_med_match(struct bgp_aggregate *aggregate,
  *
  * \returns `true` if all MEDs are the same otherwise `false`.
  */
+/*
+ * The aggregates of bgp count pi: a usable path that is neither an
+ * aggregate's own route nor a route this node originates for a prefix of
+ * an aggregate that became unreachable (bgp_upa_self_path_sync()).
+ */
+static bool bgp_aggregate_counts(const struct bgp *bgp, const struct bgp_path_info *pi)
+{
+	if (BGP_PATH_HOLDDOWN(pi) || pi->sub_type == BGP_ROUTE_AGGREGATE)
+		return false;
+	return !(CHECK_FLAG(pi->flags, BGP_PATH_UPA) && pi->peer == bgp->peer_self);
+}
+
 static bool bgp_aggregate_test_all_med(struct bgp_aggregate *aggregate,
 				       struct bgp *bgp, const struct prefix *p,
 				       afi_t afi, safi_t safi)
@@ -10589,7 +10569,7 @@ bool bgp_aggregate_route(struct bgp *bgp, const struct prefix *p, afi_t afi,
 			if (bgp_attr_exists(pi->attr, BGP_ATTR_ATOMIC_AGGREGATE))
 				atomic_aggregate = 1;
 
-			if (pi->sub_type == BGP_ROUTE_AGGREGATE)
+			if (!bgp_aggregate_counts(bgp, pi))
 				continue;
 
 			/*
@@ -10762,10 +10742,7 @@ void bgp_aggregate_delete(struct bgp *bgp, const struct prefix *p, afi_t afi,
 
 		for (pi = bgp_dest_get_bgp_path_info(dest); (pi != NULL) && (next = pi->next, 1);
 		     pi = next) {
-			if (BGP_PATH_HOLDDOWN(pi))
-				continue;
-
-			if (pi->sub_type == BGP_ROUTE_AGGREGATE)
+			if (!bgp_aggregate_counts(bgp, pi))
 				continue;
 
 			/*
@@ -11138,10 +11115,7 @@ static void bgp_aggregate_adjust_count(struct bgp *bgp, const struct prefix *p,
 	if (p->prefixlen == 0)
 		return;
 
-	if (BGP_PATH_HOLDDOWN(pi))
-		return;
-
-	if (pi->sub_type == BGP_ROUTE_AGGREGATE)
+	if (!bgp_aggregate_counts(bgp, pi))
 		return;
 
 	/* Note: do NOT guard this with bgp_check_advertise() / FIB state.
@@ -11502,16 +11476,10 @@ void bgp_redistribute_add(struct bgp *bgp, struct prefix *p, const union g_addr 
 				/* Rewrite BGP route information. */
 				if (CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED))
 					bgp_path_info_restore(bn, bpi);
-				else
-					bgp_aggregate_decrement(
-						bgp, p, bpi, afi, SAFI_UNICAST);
-				bgp_path_attr_set(bn, bpi, new_attr,
-						  BGP_PATH_ATTR_SET_AGGREGATE_HELD);
+				bgp_path_attr_set(bn, bpi, new_attr, BGP_PATH_ATTR_SET_ROUTE);
 				bgp_path_info_extra_propagate(bpi, &rmap_path);
 
 				/* Process change. */
-				bgp_aggregate_increment(bgp, p, bpi, afi,
-							SAFI_UNICAST);
 				bgp_process(bgp, bn, bpi, afi, SAFI_UNICAST);
 				aspath_unintern(&attr.aspath);
 
@@ -11537,7 +11505,6 @@ void bgp_redistribute_add(struct bgp *bgp, struct prefix *p, const union g_addr 
 		bgp_path_info_extra_propagate(new, &rmap_path);
 
 		bgp_path_info_add(bn, new);
-		bgp_aggregate_increment(bgp, p, new, afi, SAFI_UNICAST);
 		SET_FLAG(bn->flags, BGP_NODE_FIB_INSTALLED);
 		bgp_process(bgp, bn, new, afi, SAFI_UNICAST);
 
@@ -11586,7 +11553,6 @@ void bgp_redistribute_delete(struct bgp *bgp, struct prefix *p, uint8_t type,
 				bgp_evpn_unexport_type5_route(bgp, dest, pi, afi, SAFI_UNICAST);
 
 			bgp_ls_withdraw_bgp_prefix(bgp, afi, SAFI_UNICAST, dest, pi);
-			bgp_aggregate_decrement(bgp, p, pi, afi, SAFI_UNICAST);
 			bgp_path_info_mark_for_delete(dest, pi);
 			bgp_process(bgp, dest, pi, afi, SAFI_UNICAST);
 		}
@@ -11691,8 +11657,6 @@ void bgp_redistribute_withdraw(struct bgp *bgp, afi_t afi, int type,
 				bgp_evpn_unexport_type5_route(bgp, dest, pi, afi, SAFI_UNICAST);
 
 			bgp_ls_withdraw_bgp_prefix(bgp, afi, SAFI_UNICAST, dest, pi);
-			bgp_aggregate_decrement(bgp, bgp_dest_get_prefix(dest),
-						pi, afi, SAFI_UNICAST);
 			bgp_path_info_mark_for_delete(dest, pi);
 			if (!CHECK_FLAG(bgp->flags,
 					BGP_FLAG_DELETE_IN_PROGRESS))
@@ -19170,8 +19134,6 @@ static int bgp_clear_damp_route(struct vty *vty, const char *view_name, const ch
 			continue;
 		}
 
-		bgp_aggregate_increment(bgp, bgp_dest_get_prefix(bdi->dest), bdi->path, bdi->afi,
-					bdi->safi);
 		bgp_process(bgp, bdi->dest, bdi->path, bdi->afi, bdi->safi);
 
 		bgp_damp_info_free(pi->extra->damp_info, NULL, 1);

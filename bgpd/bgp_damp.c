@@ -200,11 +200,7 @@ static void bgp_reuse_timer(struct event *t)
 			bdi->suppress_time = 0;
 
 			if (bdi->lastrecord == BGP_RECORD_UPDATE) {
-				bgp_path_info_unset_flag(bdi->dest, bdi->path,
-							 BGP_PATH_HISTORY);
-				bgp_aggregate_increment(
-					bgp, bgp_dest_get_prefix(bdi->dest),
-					bdi->path, bdi->afi, bdi->safi);
+				bgp_path_info_unset_flag(bdi->dest, bdi->path, BGP_PATH_HISTORY);
 				bgp_process(bgp, bdi->dest, bdi->path, bdi->afi,
 					    bdi->safi);
 			}
@@ -376,11 +372,12 @@ void bgp_damp_info_free(struct bgp_damp_info *bdi, struct reuselist *list,
 	bgp_damp_info_unclaim(bdi, list);
 
 	bpi->extra->damp_info = NULL;
-	bgp_path_info_unset_flag(dest, bpi, BGP_PATH_HISTORY | BGP_PATH_DAMPED);
+	/* a withdrawn path goes before its history ends: it never becomes usable on the way */
 	if (bdi->lastrecord == BGP_RECORD_WITHDRAW && withdraw) {
 		bgp_path_info_mark_for_delete(dest, bpi);
 		bgp_process(bgp, dest, bpi, afi, safi);
 	}
+	bgp_path_info_unset_flag(dest, bpi, BGP_PATH_HISTORY | BGP_PATH_DAMPED);
 
 	XFREE(MTYPE_BGP_DAMP_INFO, bdi);
 }
@@ -490,11 +487,6 @@ void bgp_damp_info_clean(struct bgp *bgp, struct bgp_damp_config *bdc,
 			if (bdi->lastrecord == BGP_RECORD_UPDATE) {
 				bgp_path_info_unset_flag(bdi->dest, bdi->path,
 							 BGP_PATH_HISTORY | BGP_PATH_DAMPED);
-				bgp_aggregate_increment(bgp,
-							bgp_dest_get_prefix(
-								bdi->dest),
-							bdi->path, bdi->afi,
-							bdi->safi);
 				bgp_process(bgp, bdi->dest, bdi->path, bdi->afi,
 					    bdi->safi);
 			}

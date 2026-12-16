@@ -20,8 +20,37 @@ extern void bgp_path_info_add_with_caller(const char *caller, struct bgp_dest *d
 extern struct bgp_dest *bgp_path_info_reap(struct bgp_dest *dest, struct bgp_path_info *pi);
 extern struct bgp_dest *bgp_path_info_reap_unsorted(struct bgp_dest *dest,
 						    struct bgp_path_info *pi);
+/*
+ * The flags of a path that its events write, through the setters below
+ * only: whether the path is usable (and so counted by the aggregates and
+ * the prefix count) and what the selection compares, the stale mark of
+ * graceful restart, and the notes of the path's owner that neither counts
+ * nor selection read. A change of the stale mark does not queue the
+ * destination: the deferral of graceful restart reads the mark and decides
+ * when the destination is selected (bgp_dest_set_defer_flag()).
+ */
+#define BGP_PATH_SELECTION_INPUTS                                                                 \
+	(BGP_PATH_VALID | BGP_PATH_REMOVED | BGP_PATH_HISTORY | BGP_PATH_DAMPED |                 \
+	 BGP_PATH_IGP_CHANGED | BGP_PATH_ATTR_CHANGED | BGP_PATH_UPA | BGP_PATH_UPA_DROP)
+#define BGP_PATH_OWNER_NOTES                                                                      \
+	(BGP_PATH_ACCEPT_OWN | BGP_PATH_ANNC_NH_SELF | BGP_PATH_MPLSVPN_LABEL_NH |                \
+	 BGP_PATH_MPLSVPN_NH_LABEL_BIND | BGP_PATH_EVPN_TYPE5_SKIP_IMPORTED |                     \
+	 BGP_PATH_REDIST_UNCONFIRMED)
+#define BGP_PATH_EVENT_FLAGS (BGP_PATH_SELECTION_INPUTS | BGP_PATH_STALE | BGP_PATH_OWNER_NOTES)
+
+/*
+ * A path is withdrawn (BGP_PATH_REMOVED, no longer BGP_PATH_VALID) and
+ * kept for its history until its selection reaps it, or brought back. As
+ * the setters below: the counts follow, the destination is marked.
+ */
 extern void bgp_path_info_mark_for_delete(struct bgp_dest *dest, struct bgp_path_info *pi);
 extern void bgp_path_info_restore(struct bgp_dest *dest, struct bgp_path_info *path);
+/*
+ * Set or unset flag (of BGP_PATH_EVENT_FLAGS) of path, a path of dest:
+ * the prefix count and the aggregates of the instance that owns the table
+ * follow whether the path is usable, and a change of a flag of
+ * BGP_PATH_SELECTION_INPUTS marks dest for selection (bgp_path_dest_mark()).
+ */
 extern void bgp_path_info_set_flag(struct bgp_dest *dest, struct bgp_path_info *path,
 				   uint32_t flag);
 extern void bgp_path_info_unset_flag(struct bgp_dest *dest, struct bgp_path_info *path,
@@ -50,18 +79,10 @@ extern void bgp_path_dest_mark(struct bgp_dest *dest, struct bgp_path_info *pi);
 enum bgp_path_attr_set_how {
 	BGP_PATH_ATTR_SET_ROUTE = 0,
 	/*
-	 * The caller took the path out of the aggregates before it changed
-	 * the path's flags and puts it back after them
-	 * (bgp_aggregate_decrement(), bgp_aggregate_increment()): the
-	 * aggregates' count follows the path's flags, which only the caller
-	 * sees in their final state.
-	 */
-	BGP_PATH_ATTR_SET_AGGREGATE_HELD = 1 << 0,
-	/*
 	 * Only state of this node carried in the attribute changes, nothing
 	 * that is sent or selected on: no change of the route, no selection.
 	 */
-	BGP_PATH_ATTR_SET_LOCAL = 1 << 1,
+	BGP_PATH_ATTR_SET_LOCAL = 1 << 0,
 };
 
 /*

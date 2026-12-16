@@ -3865,15 +3865,12 @@ static int install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf,
 		/* Add (or update) attribute to hash. */
 		attr_new = bgp_attr_intern(&attr);
 
-		/*
-		 * Restore route, if needed. A path in place leaves the
-		 * aggregates with its old attributes, the increment below
-		 * counts it again.
-		 */
+		/* the deferral of graceful restart is decided before a change queues dest */
+		bgp_dest_set_defer_flag(dest, false);
+
+		/* Restore route, if needed. */
 		if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
 			bgp_path_info_restore(dest, pi);
-		else
-			bgp_aggregate_decrement(bgp_vrf, bgp_dest_get_prefix(dest), pi, afi, safi);
 
 		/* Mark if nexthop has changed. */
 		if (afi == AFI_IP) {
@@ -3889,9 +3886,7 @@ static int install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf,
 							     &attr_new->mp_nexthop_global))
 			SET_FLAG(pi->flags, BGP_PATH_IGP_CHANGED);
 
-		/* the deferral of graceful restart is decided before the change queues dest */
-		bgp_dest_set_defer_flag(dest, false);
-		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_AGGREGATE_HELD);
+		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 		bgp_path_info_extra_propagate(pi, parent_pi);
 	}
 
@@ -3915,9 +3910,6 @@ static int install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf,
 
 	/* Link path to evpn nexthop */
 	bgp_evpn_path_nh_add(bgp_vrf, pi);
-
-	bgp_aggregate_increment(bgp_vrf, bgp_dest_get_prefix(dest), pi, afi,
-				safi);
 
 	/* Perform route selection and update zebra, if required. */
 	bgp_process(bgp_vrf, dest, pi, afi, safi);
@@ -4282,9 +4274,6 @@ int uninstall_evpn_route_entry_in_vrf(struct bgp *bgp_vrf, const struct prefix_e
 
 	/* Process for route leaking. */
 	vpn_leak_from_vrf_withdraw(bgp_get_default(), bgp_vrf, pi);
-
-	bgp_aggregate_decrement(bgp_vrf, bgp_dest_get_prefix(dest), pi, afi,
-				safi);
 
 	/*
 	 * Force a zebra reinstall only when this path is the selected path
@@ -5164,17 +5153,13 @@ static int install_uninstall_type5_route_in_vpn_rib(struct bgp *bgp, struct pref
 
 		if (CHECK_FLAG(vpn_pi->flags, BGP_PATH_REMOVED))
 			bgp_path_info_restore(dest, vpn_pi);
-		else
-			bgp_aggregate_decrement(bgp_vpn, bgp_dest_get_prefix(dest), vpn_pi, afi,
-						SAFI_MPLS_VPN);
 
-		bgp_path_attr_set(dest, vpn_pi, attr_new, BGP_PATH_ATTR_SET_AGGREGATE_HELD);
+		bgp_path_attr_set(dest, vpn_pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 
 		if (!bgp_path_info_labels_same(vpn_pi, labels, num_labels))
 			bgp_path_labels_set(dest, vpn_pi, num_labels ? pi->extra->labels : NULL);
 	}
 
-	bgp_aggregate_increment(bgp_vpn, bgp_dest_get_prefix(dest), vpn_pi, afi, SAFI_MPLS_VPN);
 	bgp_process(bgp_vpn, dest, vpn_pi, afi, SAFI_MPLS_VPN);
 	vpn_leak_to_vrf_update(bgp_vpn, vpn_pi, prd, vpn_pi->peer);
 	bgp_attr_flush(&attr);

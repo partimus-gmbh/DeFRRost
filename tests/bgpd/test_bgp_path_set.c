@@ -246,7 +246,7 @@ static struct bgp_path_info *path_new(enum table_kind kind, unsigned int state, 
 	/*
 	 * each through the setters before the add, as an update readies a
 	 * new path: the prefix count takes it as the code does, the
-	 * aggregates take it after its add
+	 * aggregates at its add
 	 */
 	for (i = 0; i < array_size(input_flags); i++)
 		if (CHECK_FLAG(state, 1 << i))
@@ -254,9 +254,6 @@ static struct bgp_path_info *path_new(enum table_kind kind, unsigned int state, 
 		else
 			bgp_path_info_unset_flag(dest, pi, input_flags[i]);
 	bgp_path_info_add(dest, pi);
-	if (eligible(pi))
-		bgp_aggregate_increment(bgp, bgp_dest_get_prefix(dest), pi, table_of(kind)->afi,
-					table_of(kind)->safi);
 	pi->uptime = 1;
 	*destp = dest;
 	return pi;
@@ -305,14 +302,8 @@ static void attr_change(enum table_kind kind, unsigned int state, unsigned int h
 	old_refs = old->refcnt;
 	new_refs = new->refcnt;
 
-	if (CHECK_FLAG(how, BGP_PATH_ATTR_SET_AGGREGATE_HELD) && eligible(pi))
-		bgp_aggregate_decrement(bgp, bgp_dest_get_prefix(dest), pi, table_of(kind)->afi,
-					table_of(kind)->safi);
 	/* the setter takes this reference */
 	bgp_path_attr_set(dest, pi, bgp_attr_intern(new), how);
-	if (CHECK_FLAG(how, BGP_PATH_ATTR_SET_AGGREGATE_HELD) && eligible(pi))
-		bgp_aggregate_increment(bgp, bgp_dest_get_prefix(dest), pi, table_of(kind)->afi,
-					table_of(kind)->safi);
 
 	due(where, "the path holds the new attribute", pi->attr == new, 1);
 	due(where, "the references of the old attribute", old->refcnt, old_refs - 1);
@@ -568,9 +559,8 @@ static void owner_case(void)
 	str2prefix("10.1.0.0/16", &p);
 	dest = bgp_node_get(table, &p);
 	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, peer, bgp_attr_intern(attr), dest);
-	bgp_path_info_add(dest, pi);
 	bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
-	bgp_aggregate_increment(red, &p, pi, AFI_IP, SAFI_UNICAST);
+	bgp_path_info_add(dest, pi);
 	bgp_path_info_set_flag(dest, pi, BGP_PATH_SELECTED);
 	/* as bgp_dest_set_defer_flag() defers it, on the table's instance */
 	SET_FLAG(dest->flags, BGP_NODE_SELECT_DEFER);
@@ -634,7 +624,6 @@ int main(void)
 	es_table->owner_selects = true;
 
 	attr_case(BGP_PATH_ATTR_SET_ROUTE, "of the route");
-	attr_case(BGP_PATH_ATTR_SET_AGGREGATE_HELD, "of the route, aggregates held by the caller");
 	attr_case(BGP_PATH_ATTR_SET_LOCAL, "of local state");
 	labels_case();
 	flag_case();

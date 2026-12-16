@@ -23,6 +23,26 @@ DEFINE_HOOK(bgp_snmp_update_stats,
 	    (rn, pi, added));
 
 
+/*
+ * The aggregates of the instance that owns the table of dest take pi in
+ * (in) or give it up, where pi is usable: at its add, its reap, and where
+ * its flags or its attribute change. A table whose owner selects at once
+ * (the tables of EVPN's VNIs and ESes) has no aggregates.
+ */
+static void bgp_path_aggregates_take(struct bgp_dest *dest, struct bgp_path_info *pi, bool in)
+{
+	struct bgp_table *table = bgp_dest_table(dest);
+
+	if (!table || table->owner_selects || BGP_PATH_HOLDDOWN(pi))
+		return;
+	if (in)
+		bgp_aggregate_increment(table->bgp, bgp_dest_get_prefix(dest), pi, table->afi,
+					table->safi);
+	else
+		bgp_aggregate_decrement(table->bgp, bgp_dest_get_prefix(dest), pi, table->afi,
+					table->safi);
+}
+
 void bgp_path_info_add_with_caller(const char *name, struct bgp_dest *dest,
 				   struct bgp_path_info *pi)
 {
@@ -51,6 +71,7 @@ void bgp_path_info_add_with_caller(const char *name, struct bgp_dest *dest,
 	if (pi->peer)
 		pi->peer->stat_pfx_loc_rib++;
 	hook_call(bgp_snmp_update_stats, dest, pi, true);
+	bgp_path_aggregates_take(dest, pi, true);
 }
 
 /*
@@ -61,6 +82,7 @@ struct bgp_dest *bgp_path_info_reap(struct bgp_dest *dest, struct bgp_path_info 
 {
 	struct bgp_table *table;
 
+	bgp_path_aggregates_take(dest, pi, false);
 	if (pi->next)
 		pi->next->prev = pi->prev;
 	if (pi->prev)
@@ -88,6 +110,7 @@ struct bgp_dest *bgp_path_info_reap_unsorted(struct bgp_dest *dest, struct bgp_p
 {
 	struct bgp_table *table;
 
+	bgp_path_aggregates_take(dest, pi, false);
 	pi->next = NULL;
 	pi->prev = NULL;
 
@@ -104,23 +127,16 @@ struct bgp_dest *bgp_path_info_reap_unsorted(struct bgp_dest *dest, struct bgp_p
 	return bgp_dest_unlock_node(dest);
 }
 
-void bgp_path_info_mark_for_delete(struct bgp_dest *dest, struct bgp_path_info *pi)
+/* pi is in the list of paths of dest: from its add to its reap. */
+static bool bgp_path_in_table(struct bgp_dest *dest, const struct bgp_path_info *pi)
 {
-	bgp_path_info_set_flag(dest, pi, BGP_PATH_REMOVED);
-	/* set of previous already took care of pcount */
-	UNSET_FLAG(pi->flags, BGP_PATH_VALID);
+	return pi->prev || bgp_dest_get_bgp_path_info(dest) == pi;
 }
 
-/*
- * undo the effects of a previous call to bgp_path_info_mark_for_delete; typically
- * called when a route is deleted and then quickly re-added before the
- * deletion has been processed
- */
-void bgp_path_info_restore(struct bgp_dest *dest, struct bgp_path_info *pi)
+/* A path with flags is in holddown (BGP_PATH_HOLDDOWN()). */
+static bool bgp_path_flags_holddown(uint32_t flags)
 {
-	bgp_path_info_unset_flag(dest, pi, BGP_PATH_REMOVED);
-	/* unset of previous already took care of pcount */
-	SET_FLAG(pi->flags, BGP_PATH_VALID);
+	return !CHECK_FLAG(flags, BGP_PATH_VALID) || CHECK_FLAG(flags, BGP_PATH_UNUSEABLE);
 }
 
 /* Adjust pcount as required */
@@ -150,31 +166,61 @@ static void bgp_pcount_adjust(struct bgp_dest *dest, struct bgp_path_info *pi)
 	}
 }
 
-/* Set/unset bgp_path_info flags, adjusting any other state as needed.
- * This is here primarily to keep prefix-count in check.
+/*
+ * The one write of the flags of pi that its events decide (set, unset):
+ * the prefix count follows, the aggregates of the instance that owns the
+ * table take the path in or out where it starts or stops being usable, and
+ * a change of a flag the selection reads marks the destination. A path
+ * between its make and its add takes its flags here as well: its prefix
+ * count goes with it into the table, the aggregates and the selection see
+ * it from its add on.
  */
+static void bgp_path_flags_write(struct bgp_dest *dest, struct bgp_path_info *pi, uint32_t set,
+				 uint32_t unset)
+{
+	bool in_table = bgp_path_in_table(dest, pi);
+	uint32_t before = pi->flags;
+	uint32_t after = (before | set) & ~unset;
+	bool usable_before = !bgp_path_flags_holddown(before);
+	bool usable_after = !bgp_path_flags_holddown(after);
+
+	/* out of the aggregates while the path still counts under its old flags */
+	if (in_table && usable_before && !usable_after)
+		bgp_path_aggregates_take(dest, pi, false);
+	pi->flags = after;
+	if (CHECK_FLAG(set | unset, BGP_PATH_VALID | BGP_PATH_HISTORY | BGP_PATH_REMOVED))
+		bgp_pcount_adjust(dest, pi);
+	if (in_table && !usable_before && usable_after)
+		bgp_path_aggregates_take(dest, pi, true);
+
+	if (in_table && CHECK_FLAG(before ^ after, BGP_PATH_SELECTION_INPUTS))
+		bgp_path_dest_mark(dest, pi);
+}
+
+void bgp_path_info_mark_for_delete(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	/* kept for its history until the selection reaps it */
+	bgp_path_flags_write(dest, pi, BGP_PATH_REMOVED, BGP_PATH_VALID);
+}
+
+/*
+ * undo the effects of a previous call to bgp_path_info_mark_for_delete; typically
+ * called when a route is deleted and then quickly re-added before the
+ * deletion has been processed
+ */
+void bgp_path_info_restore(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	bgp_path_flags_write(dest, pi, BGP_PATH_VALID, BGP_PATH_REMOVED);
+}
+
 void bgp_path_info_set_flag(struct bgp_dest *dest, struct bgp_path_info *pi, uint32_t flag)
 {
-	SET_FLAG(pi->flags, flag);
-
-	/* early bath if we know it's not a flag that changes countability state
-	 */
-	if (!CHECK_FLAG(flag, BGP_PATH_VALID | BGP_PATH_HISTORY | BGP_PATH_REMOVED))
-		return;
-
-	bgp_pcount_adjust(dest, pi);
+	bgp_path_flags_write(dest, pi, flag, 0);
 }
 
 void bgp_path_info_unset_flag(struct bgp_dest *dest, struct bgp_path_info *pi, uint32_t flag)
 {
-	UNSET_FLAG(pi->flags, flag);
-
-	/* early bath if we know it's not a flag that changes countability state
-	 */
-	if (!CHECK_FLAG(flag, BGP_PATH_VALID | BGP_PATH_HISTORY | BGP_PATH_REMOVED))
-		return;
-
-	bgp_pcount_adjust(dest, pi);
+	bgp_path_flags_write(dest, pi, 0, flag);
 }
 
 struct bgp *bgp_dest_bgp(struct bgp_dest *dest)
@@ -195,6 +241,9 @@ void bgp_path_dest_mark(struct bgp_dest *dest, struct bgp_path_info *pi)
 		SET_FLAG(dest->flags, BGP_NODE_SELECT_PENDING);
 		return;
 	}
+	/* an instance being deleted selects nothing anymore */
+	if (CHECK_FLAG(table->bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+		return;
 	bgp_process(table->bgp, dest, pi, table->afi, table->safi);
 }
 
@@ -209,18 +258,11 @@ static void bgp_path_route_changed(struct bgp_dest *dest, struct bgp_path_info *
 void bgp_path_attr_set(struct bgp_dest *dest, struct bgp_path_info *pi, struct attr *attr,
 		       unsigned int how)
 {
-	struct bgp_table *table = bgp_dest_table(dest);
-	struct bgp *bgp = table->bgp;
-	const struct prefix *p = bgp_dest_get_prefix(dest);
-	bool count = !CHECK_FLAG(how, BGP_PATH_ATTR_SET_AGGREGATE_HELD);
-
 	/* the aggregates count what a path carries: out under the old attribute, in under the new */
-	if (count)
-		bgp_aggregate_decrement(bgp, p, pi, table->afi, table->safi);
+	bgp_path_aggregates_take(dest, pi, false);
 	bgp_attr_unintern(&pi->attr_w);
 	pi->attr_w = attr;
-	if (count)
-		bgp_aggregate_increment(bgp, p, pi, table->afi, table->safi);
+	bgp_path_aggregates_take(dest, pi, true);
 
 	if (!CHECK_FLAG(how, BGP_PATH_ATTR_SET_LOCAL))
 		bgp_path_route_changed(dest, pi);

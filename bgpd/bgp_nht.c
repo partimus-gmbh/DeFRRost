@@ -1689,8 +1689,6 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 				/* No longer valid, clear flag; also for EVPN
 				 * routes, unimport from VRFs if needed.
 				 */
-				bgp_aggregate_decrement(bgp_path, p, path, afi,
-							safi);
 				bgp_path_info_unset_flag(dest, path,
 							 BGP_PATH_VALID);
 				if (safi == SAFI_EVPN &&
@@ -1707,10 +1705,7 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 				/* Path becomes valid, set flag; also for EVPN
 				 * routes, import from VRFs if needed.
 				 */
-				bgp_path_info_set_flag(dest, path,
-						       BGP_PATH_VALID);
-				bgp_aggregate_increment(bgp_path, p, path, afi,
-							safi);
+				bgp_path_info_set_flag(dest, path, BGP_PATH_VALID);
 				if (safi == SAFI_EVPN &&
 				    bgp_evpn_is_prefix_nht_supported(bgp_dest_get_prefix(dest)))
 					bgp_evpn_import_route(bgp_path,

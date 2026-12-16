@@ -1496,8 +1496,6 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 			if (!ecommunity_cmp(bgp_attr_get_ecommunity(bpi->attr),
 					    bgp_attr_get_ecommunity(static_attr))) {
 				vpn_leak_to_vrf_withdraw(bpi);
-				bgp_aggregate_decrement(to_bgp, p, bpi, afi,
-							safi);
 				bgp_path_info_mark_for_delete(bn, bpi);
 			}
 		}
@@ -1505,10 +1503,8 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 		/* Rewrite BGP route information. */
 		if (CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED))
 			bgp_path_info_restore(bn, bpi);
-		else
-			bgp_aggregate_decrement(to_bgp, p, bpi, afi, safi);
 		new_attr = bgp_attr_intern(static_attr);
-		bgp_path_attr_set(bn, bpi, new_attr, BGP_PATH_ATTR_SET_AGGREGATE_HELD);
+		bgp_path_attr_set(bn, bpi, new_attr, BGP_PATH_ATTR_SET_ROUTE);
 		bgp_path_labels_set(bn, bpi, &bgp_labels);
 
 		/*
@@ -1543,7 +1539,6 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 			bgp_path_info_unset_flag(bn, bpi, BGP_PATH_VALID);
 
 		/* Process change. */
-		bgp_aggregate_increment(to_bgp, p, bpi, afi, safi);
 		bgp_process(to_bgp, bn, bpi, afi, safi);
 		leak_type5_follow(to_bgp, bn, bpi, afi, safi);
 
@@ -1620,7 +1615,6 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 	bgp_path_info_attr_init(new, bgp_attr_intern(static_attr));
 
 	bgp_path_info_add(bn, new);
-	bgp_aggregate_increment(to_bgp, p, new, afi, safi);
 
 	bgp_process(to_bgp, bn, new, afi, safi);
 	leak_type5_follow(to_bgp, bn, new, afi, safi);
@@ -2566,7 +2560,6 @@ static void vpn_leak_from_vrf_withdraw_vpn_path(struct bgp *to_bgp, struct bgp *
 		/* withdraw from looped vrfs as well */
 		vpn_leak_to_vrf_withdraw(bpi);
 
-		bgp_aggregate_decrement(to_bgp, p, bpi, afi, safi);
 		bgp_path_info_mark_for_delete(bn, bpi);
 		bgp_process(to_bgp, bn, bpi, afi, safi);
 	}
@@ -2657,9 +2650,6 @@ void vpn_leak_from_vrf_withdraw_all(struct bgp *to_bgp, struct bgp *from_bgp,
 							   __func__);
 					/* withdraw from leak-to vrfs as well */
 					vpn_leak_to_vrf_withdraw(bpi);
-					bgp_aggregate_decrement(
-						to_bgp, bgp_dest_get_prefix(bn),
-						bpi, afi, safi);
 					bgp_path_info_mark_for_delete(bn, bpi);
 					bgp_process(to_bgp, bn, bpi, afi, safi);
 					bgp_mplsvpn_path_nh_label_unlink(
@@ -2793,9 +2783,10 @@ static void vpn_leak_to_vrf_withdraw_imports(struct bgp *to_bgp, struct bgp_dest
 					     safi_t safi, int debug)
 {
 	const struct prefix *p = bgp_dest_get_prefix(bn);
-	struct bgp_path_info *bpi;
+	struct bgp_path_info *bpi, *next;
 
-	for (bpi = bgp_dest_get_bgp_path_info(bn); bpi; bpi = bpi->next) {
+	/* a withdrawn path moves to the head of the list: the walk keeps its next */
+	for (bpi = bgp_dest_get_bgp_path_info(bn); bpi && (next = bpi->next, 1); bpi = next) {
 		if (!bpi->extra || !bpi->extra->vrfleak || bpi->extra->vrfleak->parent != path_vpn)
 			continue;
 		if (CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED))
@@ -2803,7 +2794,6 @@ static void vpn_leak_to_vrf_withdraw_imports(struct bgp *to_bgp, struct bgp_dest
 		if (debug)
 			zlog_debug("%s: deleting bpi %p from %s", __func__, bpi,
 				   to_bgp->name_pretty);
-		bgp_aggregate_decrement(to_bgp, p, bpi, afi, safi);
 		bgp_path_info_mark_for_delete(bn, bpi);
 		leak_type5_follow(to_bgp, bn, bpi, afi, safi);
 		bgp_process(to_bgp, bn, bpi, afi, safi);
@@ -3428,9 +3418,6 @@ void vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi)
 			if (bpi->extra && bpi->extra->vrfleak && bpi->extra->vrfleak->parent &&
 			    is_pi_family_vpn(bpi->extra->vrfleak->parent)) {
 				/* delete route */
-				bgp_aggregate_decrement(to_bgp,
-							bgp_dest_get_prefix(bn),
-							bpi, afi, safi);
 				bgp_path_info_mark_for_delete(bn, bpi);
 				leak_type5_follow(to_bgp, bn, bpi, afi, safi);
 				bgp_process(to_bgp, bn, bpi, afi, safi);

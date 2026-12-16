@@ -2560,7 +2560,7 @@ static bool bgp_redistribute_metric_set_core(struct bgp *bgp, struct bgp_redist 
 					     int type, uint32_t metric, bool set)
 {
 	struct bgp_dest *dest;
-	struct bgp_path_info *pi;
+	struct bgp_path_info *pi, *next;
 
 	if (set) {
 		if (red->redist_metric_flag && red->redist_metric == metric)
@@ -2576,7 +2576,8 @@ static bool bgp_redistribute_metric_set_core(struct bgp *bgp, struct bgp_redist 
 
 	for (dest = bgp_table_top(bgp->rib[afi][SAFI_UNICAST]); dest;
 	     dest = bgp_route_next(dest)) {
-		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+		/* a changed path moves to the head of the list: the walk keeps its next */
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi && (next = pi->next, 1); pi = next) {
 			if (pi->sub_type == BGP_ROUTE_REDISTRIBUTE && pi->type == type &&
 			    pi->instance == red->instance) {
 				struct attr new_attr;
@@ -3132,8 +3133,8 @@ static int bgp_zebra_route_notify_owner(int command, struct zclient *zclient,
 		}
 		/* Advertise the route.
 		 * Note: do NOT call bgp_aggregate_increment() here.
-		 * The increment already happened in bgp_update() before
-		 * bgp_process() was queued; calling it again here would
+		 * The aggregates took the path at its add and follow its
+		 * flags (bgp_path.c); calling it again here would
 		 * double-count the route in aggregate->count.
 		 */
 		if (new_select)
@@ -3190,7 +3191,7 @@ static int bgp_zebra_route_notify_owner(int command, struct zclient *zclient,
 		 * only the FIB lost to a better admin-distance route.
 		 * Aggregate counting tracks BGP RIB presence, not FIB state.
 		 * Decrementing here would underflow the count when the route is
-		 * later properly withdrawn via bgp_rib_remove().
+		 * later properly withdrawn (bgp_path_info_mark_for_delete()).
 		 */
 		break;
 	case ZAPI_ROUTE_REMOVE_FAIL:
