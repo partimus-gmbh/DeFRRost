@@ -32,6 +32,8 @@ in frr-key-chain.
   another file: no daemon logs to the staged one, mgmtd neither.
 - A BFD profile that names a chain: bgpd takes both, connected and started
   again.
+- An address of 127.0.0.0/8 with allow-reserved-ranges on, in one commit
+  and in two, and zebra started again on the stored tree.
 
     r1 --- s1 --- r2
 """
@@ -49,6 +51,7 @@ from lib.mgmt_edit import (
     config_loads_ok,
     config_rejections,
     datastore,
+    native_edit_ok,
     refused,
     vtysh_lines,
 )
@@ -776,6 +779,59 @@ def test_bfd_profile_chain_with_bgpd(tgen):
                 "quit-config",
             ],
         )
+
+
+def zebra_addresses(router):
+    "The addresses zebra holds on r1-eth0."
+    out = router.vtysh_cmd("show interface r1-eth0 json", isjson=True)
+    return {a.get("address") for a in out.get("r1-eth0", {}).get("ipAddresses", [])}
+
+
+def reserved_address(address):
+    "frr-zebra's address on r1-eth0, for a native edit of the root."
+    return {
+        "frr-interface:lib": {
+            "interface": [
+                {
+                    "name": "r1-eth0",
+                    "frr-zebra:zebra": {
+                        "ipv4-addrs": [{"ip": address, "prefix-length": 32}]
+                    },
+                }
+            ]
+        }
+    }
+
+
+def test_reserved_address_whole_tree(tgen):
+    """An interface address of 127.0.0.0/8 with allow-reserved-ranges on is
+    taken whatever the commits brought them in: both in one commit, one
+    after the other, and zebra started again takes the stored tree with
+    them, as mgmtd validated it."""
+    r1 = tgen.gears["r1"]
+    one, two = "127.2.0.1", "127.2.0.2"
+    data = reserved_address(one)
+    data["frr-system:system"] = {"allow-reserved-ranges": True}
+    try:
+        native_edit_ok(r1, "merge", "/", data)
+        assert one + "/32" in zebra_addresses(r1)
+        r1.vtysh_cmd("configure terminal\ninterface r1-eth0\nno ip address %s/32" % one)
+        configure(r1, ["delete " + SYSTEM + " allow-reserved-ranges"])
+        configure(r1, [SYSTEM + " allow-reserved-ranges true"])
+        r1.vtysh_cmd("configure terminal\ninterface r1-eth0\nip address %s/32" % two)
+        assert two + "/32" in zebra_addresses(r1)
+        r1.net.killRouterDaemons(["zebra"])
+        start(r1, ["zebra"])
+        assert wait_config_taken(r1, "zebra") is None
+        assert two + "/32" in zebra_addresses(r1)
+    finally:
+        if daemon_pid(r1, "zebra") is None:
+            start(r1, ["zebra"])
+        for address in (one, two):
+            r1.vtysh_cmd(
+                "configure terminal\ninterface r1-eth0\nno ip address %s/32" % address
+            )
+        unset_system(r1, ["allow-reserved-ranges"])
 
 
 def test_memory_leak():
