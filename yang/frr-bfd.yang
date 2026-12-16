@@ -866,6 +866,10 @@ module frr-bfd {
             error-message
               "The unspecified address names no system.";
           }
+          must "not(starts-with(., '::ffff:'))" {
+            error-message
+              "An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
+          }
           description
             "Address of the peer. A link-local IPv6 address is valid:
              the interface scopes it.";
@@ -880,6 +884,10 @@ module frr-bfd {
           must ". != '0.0.0.0' and . != '::'" {
             error-message
               "The unspecified address names no system.";
+          }
+          must "not(starts-with(., '::ffff:'))" {
+            error-message
+              "An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
           }
           description
             "Local address. Unset: an address of the interface.";
@@ -920,6 +928,10 @@ module frr-bfd {
             error-message
               "The unspecified address names no system.";
           }
+          must "not(starts-with(., '::ffff:'))" {
+            error-message
+              "An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
+          }
           description
             "Address of the peer. Not link-local, IPv4 or IPv6
              (refused).";
@@ -929,6 +941,10 @@ module frr-bfd {
           must ". != '0.0.0.0' and . != '::'" {
             error-message
               "The unspecified address names no system.";
+          }
+          must "not(starts-with(., '::ffff:'))" {
+            error-message
+              "An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
           }
           description
             "Local address. Not link-local, IPv4 or IPv6 (refused).";
@@ -976,6 +992,10 @@ module frr-bfd {
             error-message
               "The unspecified address names no system.";
           }
+          must "not(starts-with(., '::ffff:'))" {
+            error-message
+              "An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
+          }
           mandatory true;
           description
             "Local address.";
@@ -1005,6 +1025,10 @@ module frr-bfd {
               must ". != '0.0.0.0' and . != '::'" {
                 error-message
                   "The unspecified address names no system.";
+              }
+              must "not(starts-with(., '::ffff:'))" {
+                error-message
+                  "An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
               }
               mandatory true;
               description
@@ -1042,6 +1066,10 @@ module frr-bfd {
             must ". != '::'" {
               error-message
                 "The unspecified address names no system.";
+            }
+            must "not(starts-with(., '::ffff:'))" {
+              error-message
+                "An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
             }
             mandatory true;
             description
