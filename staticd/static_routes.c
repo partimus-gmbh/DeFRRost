@@ -72,9 +72,8 @@ static void static_uninstall_path(struct static_path *pn)
 	static_zebra_route_add(pn, true);
 }
 
-struct route_node *static_add_route(afi_t afi, safi_t safi, struct prefix *p,
-				    struct prefix_ipv6 *src_p,
-				    struct static_vrf *svrf)
+struct route_node *static_route_get(afi_t afi, safi_t safi, const struct prefix *p,
+				    const struct prefix_ipv6 *src_p, struct static_vrf *svrf)
 {
 	struct route_node *rn;
 	struct static_route_info *si;
@@ -82,18 +81,42 @@ struct route_node *static_add_route(afi_t afi, safi_t safi, struct prefix *p,
 
 	assert(stable);
 
-	/* Lookup static route prefix. */
+	/* the lock of the lookup is the one the info holds */
 	rn = srcdest_rnode_get(stable, p, src_p);
-	assert(!rn->info);
+	if (rn->info) {
+		route_unlock_node(rn);
+		return rn;
+	}
 
 	si = XCALLOC(MTYPE_STATIC_ROUTE, sizeof(struct static_route_info));
-
 	si->svrf = svrf;
+	static_vrf_hold(svrf);
 	si->safi = safi;
 	static_path_list_init(&(si->path_list));
-
 	rn->info = si;
+	return rn;
+}
 
+void static_route_release(struct route_node *rn)
+{
+	struct static_route_info *si = rn->info;
+	struct static_vrf *svrf = si->svrf;
+
+	if (si->classic || static_path_list_count(&si->path_list))
+		return;
+	XFREE(MTYPE_STATIC_ROUTE, rn->info);
+	route_unlock_node(rn);
+	static_vrf_put(svrf);
+}
+
+struct route_node *static_add_route(afi_t afi, safi_t safi, struct prefix *p,
+				    struct prefix_ipv6 *src_p, struct static_vrf *svrf)
+{
+	struct route_node *rn = static_route_get(afi, safi, p, src_p, svrf);
+	struct static_route_info *si = rn->info;
+
+	assert(!si->classic);
+	si->classic = true;
 	return rn;
 }
 
@@ -108,8 +131,8 @@ void static_del_route(struct route_node *rn)
 		static_del_path(pn);
 	}
 
-	XFREE(MTYPE_STATIC_ROUTE, rn->info);
-	route_unlock_node(rn);
+	si->classic = false;
+	static_route_release(rn);
 }
 
 bool static_add_nexthop_validate(const char *nh_vrf_name,

@@ -122,7 +122,14 @@ PREDECL_DLIST(static_nexthop_list);
 
 /* Static route information */
 struct static_route_info {
+	/* the VRF, held while the info lives */
 	struct static_vrf *svrf;
+	/*
+	 * A route-list entry of frr-staticd holds the info. Without it the
+	 * info lives while it has a path (frr-static's routes, of which a
+	 * prefix can have several: one per kernel table).
+	 */
+	bool classic;
 	safi_t safi;
 	/* path list */
 	struct static_path_list_head path_list;
@@ -279,6 +286,16 @@ extern struct route_node *static_add_route(afi_t afi, safi_t safi,
 					   struct prefix_ipv6 *src_p,
 					   struct static_vrf *svrf);
 extern void static_del_route(struct route_node *rn);
+
+/*
+ * The node of prefix p (src_p) in the table afi safi of svrf, with its
+ * info, created when missing (holding svrf). static_route_release() frees
+ * the info of a node that has no path and no route-list entry.
+ */
+extern struct route_node *static_route_get(afi_t afi, safi_t safi, const struct prefix *p,
+					   const struct prefix_ipv6 *src_p,
+					   struct static_vrf *svrf);
+extern void static_route_release(struct route_node *rn);
 
 extern struct static_path *static_add_path(struct route_node *rn, uint32_t table_id,
 					   uint8_t distance, uint32_t metric);

@@ -36,7 +36,7 @@ static struct static_vrf *static_vrf_lookup_by_name(const char *name)
 	return RB_FIND(svrf_name_head, &svrfs, &svrf);
 }
 
-struct static_vrf *static_vrf_alloc(const char *name)
+struct static_vrf *static_vrf_get(const char *name)
 {
 	struct route_table *table;
 	struct static_vrf *svrf;
@@ -45,7 +45,13 @@ struct static_vrf *static_vrf_alloc(const char *name)
 	safi_t safi;
 	afi_t afi;
 
+	svrf = static_vrf_lookup_by_name(name);
+	if (svrf) {
+		svrf->refs++;
+		return svrf;
+	}
 	svrf = XCALLOC(MTYPE_STATIC_RTABLE_INFO, sizeof(struct static_vrf));
+	svrf->refs = 1;
 
 	strlcpy(svrf->name, name, sizeof(svrf->name));
 
@@ -76,7 +82,7 @@ struct static_vrf *static_vrf_alloc(const char *name)
 	return svrf;
 }
 
-void static_vrf_free(struct static_vrf *svrf)
+static void static_vrf_free(struct static_vrf *svrf)
 {
 	struct route_table *table;
 	struct vrf *vrf;
@@ -143,6 +149,18 @@ static int static_vrf_delete(struct vrf *vrf)
 	}
 
 	return 0;
+}
+
+void static_vrf_hold(struct static_vrf *svrf)
+{
+	svrf->refs++;
+}
+
+void static_vrf_put(struct static_vrf *svrf)
+{
+	assert(svrf->refs);
+	if (!--svrf->refs)
+		static_vrf_free(svrf);
 }
 
 /* Lookup the static routing table in a VRF. */

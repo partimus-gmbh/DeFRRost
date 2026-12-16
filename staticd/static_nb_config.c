@@ -863,7 +863,7 @@ int routing_control_plane_protocols_staticd_create(struct nb_cb_create_args *arg
 	const char *vrf;
 
 	vrf = yang_dnode_get_string(args->dnode, "vrf");
-	svrf = static_vrf_alloc(vrf);
+	svrf = static_vrf_get(vrf);
 	nb_running_set_entry(args->dnode, svrf);
 
 	return NB_OK;
@@ -879,7 +879,7 @@ int routing_control_plane_protocols_staticd_destroy(
 	struct static_vrf *svrf;
 
 	svrf = nb_running_unset_entry(args->dnode);
-	static_vrf_free(svrf);
+	static_vrf_put(svrf);
 
 	return NB_OK;
 }
