@@ -304,7 +304,7 @@ static void play(const struct play *pl)
 		if (side.route[key])
 			rib_route_remove(&side, key);
 	rib_run_release();
-	rule(ALL_GIVEN_BACK, bgp_table_count(rib) == 0, what);
+	rule(ALL_GIVEN_BACK, bgp_rd_tables_count(rib) == 0, what);
 	rule(ALL_GIVEN_BACK, !rib_release_due(), what);
 	rule(ALL_GIVEN_BACK, MTYPE_BGP_TABLE->n_alloc == tables_before, what);
 	rule(ALL_GIVEN_BACK, MTYPE_BGP_NODE->n_alloc == nodes_before, what);

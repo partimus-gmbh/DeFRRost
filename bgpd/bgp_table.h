@@ -210,6 +210,8 @@ extern struct bgp_table *bgp_rd_table_get(struct bgp_table *root, const struct p
 extern void bgp_rd_table_hold(struct bgp_table *table);
 /* Give back a hold: the table may go, in the release event or at once. */
 extern void bgp_rd_table_release(struct bgp_table *table);
+/* The tables of the RDs in root, an RD root, emptied ones not yet released included. */
+extern unsigned long bgp_rd_tables_count(const struct bgp_table *root);
 
 /*
  * A walk over the destinations of a table: a one-level table, or the RD

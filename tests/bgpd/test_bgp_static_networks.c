@@ -142,22 +142,12 @@ static void network_unset(uint16_t number, const char *text)
 	    BGP_CFG_OK);
 }
 
-/* The RD's node in the static networks, with a lock the caller gives back; NULL if none. */
-static struct bgp_dest *rd_lookup(uint16_t number)
+/* Whether the static networks hold a table of the RD. */
+static long rd_present(uint16_t number)
 {
 	struct prefix_rd prd = rd_of(number);
 
-	return bgp_node_lookup(statics(), (struct prefix *)&prd);
-}
-
-static long rd_present(uint16_t number)
-{
-	struct bgp_dest *pdest = rd_lookup(number);
-
-	if (!pdest)
-		return 0;
-	bgp_dest_unlock_node(pdest);
-	return 1;
+	return !!bgp_rd_table_lookup(statics(), &prd);
 }
 
 /* The node of the network under the RD number, with a lock the caller gives back. */
@@ -194,7 +184,7 @@ static long run_release(void)
 /* What a case leaves: no RD, nothing listed, the tables and nodes of the start. */
 static void nothing_left(void)
 {
-	due("the RDs of the static networks", bgp_table_count(statics()), 0);
+	due("the RDs of the static networks", bgp_rd_tables_count(statics()), 0);
 	due("the tables on the list", listed(), 0);
 	due("the release scheduled", event_is_scheduled(bgp.t_emptied_rd_tables), 0);
 	due("the tables allocated", MTYPE_BGP_TABLE->n_alloc, tables_before);
@@ -282,7 +272,7 @@ static void case_set_again(void)
 	network_set(3, "10.3.1.0/24");
 	network_unset(3, "10.3.1.0/24");
 	network_set(3, "10.3.2.0/24");
-	due("the RDs after a network under the RD again", bgp_table_count(statics()), 1);
+	due("the RDs after a network under the RD again", bgp_rd_tables_count(statics()), 1);
 	due("the events run", run_release(), 1);
 	due("the RD with its new network after the event", rd_present(3), 1);
 	network_unset(3, "10.3.2.0/24");
@@ -344,9 +334,9 @@ static void case_deletion_withdraws_each_family(void)
 	due("the IPv6 VPN route withdrawn", CHECK_FLAG(pi6->flags, BGP_PATH_REMOVED) ? 1 : 0, 1);
 	due("the EVPN route withdrawn", CHECK_FLAG(pie->flags, BGP_PATH_REMOVED) ? 1 : 0, 1);
 	due("the RDs of the IPv6 VPN networks",
-	    bgp_table_count(bgp.static_routes[AFI_IP6][SAFI_MPLS_VPN]), 0);
+	    bgp_rd_tables_count(bgp.static_routes[AFI_IP6][SAFI_MPLS_VPN]), 0);
 	due("the RDs of the EVPN networks",
-	    bgp_table_count(bgp.static_routes[AFI_L2VPN][SAFI_EVPN]), 0);
+	    bgp_rd_tables_count(bgp.static_routes[AFI_L2VPN][SAFI_EVPN]), 0);
 	end("the end of the instance withdraws an IPv6 VPN and an EVPN network in their RIBs");
 }
 

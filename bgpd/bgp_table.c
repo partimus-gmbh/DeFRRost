@@ -364,6 +364,18 @@ void bgp_rd_table_release(struct bgp_table *table)
 	bgp_table_unlock(table);
 }
 
+unsigned long bgp_rd_tables_count(const struct bgp_table *root)
+{
+	struct route_node *rn;
+	unsigned long count = 0;
+
+	assert(bgp_table_rd_root(root));
+	for (rn = route_top(root->route_table); rn; rn = route_next(rn))
+		if (rn->info && bgp_dest_get_bgp_table_info(rn->info))
+			count++;
+	return count;
+}
+
 /*
  * The destination after dest in its table, locked, NULL at the end. The
  * caller's lock of dest is given back after the successor is taken, with
