@@ -473,11 +473,12 @@ struct bfd_session {
 	struct bfd_discrs_item discr_item;
 
 	/*
-	 * What the session runs with, as its last resolve left it: the old
-	 * facts of the next resolve, held by value.
+	 * the key chain it took, by its held name (bfd_key_chain_name()), ""
+	 * for none: kept also while no key chain of that name exists
 	 */
-	struct bfd_settings run;
-	bool run_cbit;
+	const char *key_chain;
+	/* a data plane runs it and did not take its last message */
+	bool dplane_behind;
 	/* its first resolve started it: socket, timers, the data plane */
 	bool started;
 	/* BFD_MARK_* while it waits in a batch for its resolve */

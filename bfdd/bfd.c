@@ -253,9 +253,15 @@ static void bfd_session_flag(struct bfd_session *bs, uint32_t flag, bool on)
 		UNSET_FLAG(bs->flags, flag);
 }
 
-/* The session holds its settings, administrative down included, nothing goes out. */
-static void bfd_session_take_settings(struct bfd_session *bs, const struct bfd_settings *set)
+/*
+ * The session holds its settings, administrative down and the C bit
+ * included, nothing goes out.
+ */
+static void bfd_session_take_settings(struct bfd_session *bs, const struct bfd_settings *set,
+				      bool cbit)
 {
+	bool echo = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_ECHO);
+
 	bs->detect_mult = set->detect_mult;
 	bs->timers.desired_min_tx = set->min_tx;
 	bs->timers.required_min_rx = set->min_rx;
@@ -272,15 +278,19 @@ static void bfd_session_take_settings(struct bfd_session *bs, const struct bfd_s
 	if (set->applies & BFD_SET_BIT(BFD_SET_PASSIVE))
 		bfd_session_flag(bs, BFD_SESS_FLAG_PASSIVE, set->passive);
 	bfd_session_flag(bs, BFD_SESS_FLAG_LOG_SESSION_CHANGES, set->log_changes);
+	bfd_session_flag(bs, BFD_SESS_FLAG_CBIT, cbit);
 
 	if (set->admin_down && !CHECK_FLAG(bs->flags, BFD_SESS_FLAG_SHUTDOWN)) {
 		SET_FLAG(bs->flags, BFD_SESS_FLAG_SHUTDOWN);
-		bs->local_diag = BD_ADMIN_DOWN;
 	} else if (!set->admin_down && CHECK_FLAG(bs->flags, BFD_SESS_FLAG_SHUTDOWN)) {
 		UNSET_FLAG(bs->flags, BFD_SESS_FLAG_SHUTDOWN);
 		/* no AdminDown left to send from an earlier shutdown */
 		bs->admindown_tx_left = 0;
 	}
+
+	/* the VRF's echo socket is open while a session there runs echo */
+	if (echo != CHECK_FLAG(bs->flags, BFD_SESS_FLAG_ECHO) && bs->vrf && bs->vrf->info)
+		bfd_vrf_toggle_echo(bs->vrf->info);
 
 	/* the data plane runs echo at the interval bfdd negotiates, in its message */
 	bfd_dplane_echo_interval(bs);
@@ -288,7 +298,8 @@ static void bfd_session_take_settings(struct bfd_session *bs, const struct bfd_s
 
 static void bfd_session_take_keys(struct bfd_session *bs, const struct bfd_settings *set)
 {
-	bs->kc = set->key_chain && set->key_chain[0] ? keychain_lookup(set->key_chain) : NULL;
+	bs->key_chain = set->key_chain ? set->key_chain : "";
+	bs->kc = bs->key_chain[0] ? keychain_lookup(bs->key_chain) : NULL;
 	bs->auth_meticulous = set->meticulous;
 
 	/*
@@ -336,15 +347,17 @@ static void bfd_session_admin_up(struct bfd_session *bs)
 }
 
 /*
- * The session goes administratively down: notified, and a session that
- * ran in bfdd tells its peer with AdminDown at slow rate for a bounded
- * burst. A data plane got the shutdown in the session's message.
+ * The session goes administratively down: diagnostic AdminDown, notified,
+ * and a session that ran in bfdd tells its peer with AdminDown at slow
+ * rate for a bounded burst. A data plane got the shutdown in the session's
+ * message.
  */
 static void bfd_session_admin_down(struct bfd_session *bs, bool is_new)
 {
 	uint64_t pre_slow_detect_TO;
 	uint32_t detect_pkts;
 
+	bs->local_diag = BD_ADMIN_DOWN;
 	if (!bs->bdc) {
 		/* Stop receive/echo timers, but keep transmitting AdminDown. */
 		bfd_recvtimer_delete(bs);
@@ -377,17 +390,17 @@ static void bfd_session_admin_down(struct bfd_session *bs, bool is_new)
 
 /* One effect of a resolve (bfd_plan_make()). */
 static void bfd_session_effect(struct bfd_session *bs, enum bfd_effect effect,
-			       const struct bfd_settings *set, const struct bfd_plan_facts *facts)
+			       const struct bfd_plan_facts *facts)
 {
 	if (bglobal.debug_peer_event)
 		zlog_debug("session-resolve: %s: %s", bs_to_string(bs), bfd_effect_name(effect));
 
 	switch (effect) {
 	case BFD_EFFECT_KEYS:
-		bfd_session_take_keys(bs, set);
+		bfd_session_take_keys(bs, &facts->now);
 		break;
 	case BFD_EFFECT_SETTINGS:
-		bfd_session_take_settings(bs, set);
+		bfd_session_take_settings(bs, &facts->now, facts->cbit);
 		break;
 	case BFD_EFFECT_START:
 		bfd_session_start(bs);
@@ -402,16 +415,10 @@ static void bfd_session_effect(struct bfd_session *bs, enum bfd_effect effect,
 		bfd_set_polling(bs);
 		break;
 	case BFD_EFFECT_ECHO_OFF:
-		if (!bs->bdc)
-			ptm_bfd_echo_stop(bs);
-		if (bs->vrf && bs->vrf->info)
-			bfd_vrf_toggle_echo(bs->vrf->info);
+		ptm_bfd_echo_stop(bs);
 		break;
 	case BFD_EFFECT_ECHO_ON:
-		if (!bs->bdc)
-			bs_echo_timer_handler(bs);
-		if (bs->vrf && bs->vrf->info)
-			bfd_vrf_toggle_echo(bs->vrf->info);
+		bs_echo_timer_handler(bs);
 		break;
 	case BFD_EFFECT_DETECT:
 		bfd_recvtimer_update(bs);
@@ -436,8 +443,61 @@ static void bfd_session_effect(struct bfd_session *bs, enum bfd_effect effect,
 }
 
 /*
+ * The session as it is, for its plan: read from the session itself. The
+ * settings it holds are read from the fields the packets and timers use,
+ * each that applies to its kind, the default for the others as
+ * bfd_settings_resolve() gives them. An S-BFD echo session's echo is its
+ * control: its transmit timer is the echo one, and it runs no echo
+ * function besides.
+ */
+static void bfd_session_live(const struct bfd_session *bs, struct bfd_plan_facts *f)
+{
+	struct bfd_settings *h = &f->old;
+	bool sbfd_echo = bs->bfd_mode == BFD_MODE_TYPE_SBFD_ECHO;
+
+	f->is_new = !bs->started;
+	f->state = bs->ses_state;
+	f->diag_admin_down = bs->local_diag == BD_ADMIN_DOWN;
+	f->remote_up = bs->remote_ses_state == PTM_BFD_UP;
+	f->peer_echo = bs->remote_timers.required_min_echo != 0;
+	f->in_bfdd = !bs->bdc && bs->sock != -1;
+	f->dplane_behind = bs->bdc && bs->dplane_behind;
+	f->tx_timer = sbfd_echo ? bs->echo_xmttimer_ev != NULL : bs->xmttimer_ev != NULL;
+	if (!sbfd_echo) {
+		f->echo_active = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_ECHO_ACTIVE);
+		f->echo_timers = bs->echo_xmttimer_ev || bs->echo_recvtimer_ev;
+	}
+
+	memset(h, 0, sizeof(*h));
+	h->applies = bfd_settings_applying(bfd_session_kind(bs));
+	h->admin_down = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_SHUTDOWN);
+	h->log_changes = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_LOG_SESSION_CHANGES);
+	h->detect_mult = bs->detect_mult;
+	h->min_tx = bs->timers.desired_min_tx;
+	h->min_rx = bs->timers.required_min_rx;
+	h->echo_tx = BFD_SETTINGS_ECHO_TX;
+	h->echo_rx = BFD_SETTINGS_ECHO_RX;
+	h->min_ttl = BFD_SETTINGS_MIN_TTL;
+	if (h->applies & BFD_SET_BIT(BFD_SET_PASSIVE))
+		h->passive = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_PASSIVE);
+	if (h->applies & BFD_SET_BIT(BFD_SET_DEMAND))
+		h->demand = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_DEMAND);
+	if (h->applies & BFD_SET_BIT(BFD_SET_ECHO))
+		h->echo = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_ECHO);
+	if (h->applies & BFD_SET_BIT(BFD_SET_ECHO_TX))
+		h->echo_tx = bs->timers.desired_min_echo_tx;
+	if (h->applies & BFD_SET_BIT(BFD_SET_ECHO_RX))
+		h->echo_rx = bs->timers.required_min_echo_rx;
+	if (h->applies & BFD_SET_BIT(BFD_SET_MIN_TTL))
+		h->min_ttl = bs->mh_ttl;
+	h->key_chain = bs->key_chain ? bs->key_chain : "";
+	h->meticulous = bs->auth_meticulous;
+	f->old_cbit = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CBIT);
+}
+
+/*
  * The session runs with the settings its facts give now: the effects that
- * carry it over from what it ran with come in the order of its plan.
+ * carry it over from what it is come in the order of its plan.
  */
 static void bfd_session_resolve(struct bfd_session *bs)
 {
@@ -468,28 +528,18 @@ static void bfd_session_resolve(struct bfd_session *bs)
 	bfd_owner_resolve(bfd_session_kind(bs), config ? &entry : NULL, bs->config_profile, regs,
 			  darr_len(regs), &owner);
 	bfd_session_profile_set(bs, owner.profile);
-	if (owner.cbit)
-		SET_FLAG(bs->flags, BFD_SESS_FLAG_CBIT);
-	else
-		UNSET_FLAG(bs->flags, BFD_SESS_FLAG_CBIT);
 	if (owner.layer)
 		own = *owner.layer;
 	darr_free(regs);
 	bfd_settings_resolve(bfd_session_kind(bs), &own, bs->profile ? &bs->profile->layer : NULL,
 			     &set);
 
-	facts.is_new = !bs->started;
-	facts.state = bs->ses_state;
-	facts.remote_up = bs->remote_ses_state == PTM_BFD_UP;
-	facts.old = bs->run;
-	facts.old_cbit = bs->run_cbit;
+	bfd_session_live(bs, &facts);
 	facts.now = set;
-	facts.cbit = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CBIT);
+	facts.cbit = owner.cbit;
 	bfd_plan_make(&facts, &plan);
 	for (i = 0; i < plan.count; i++)
-		bfd_session_effect(bs, plan.effects[i], &set, &facts);
-	bs->run = set;
-	bs->run_cbit = facts.cbit;
+		bfd_session_effect(bs, plan.effects[i], &facts);
 }
 
 /*

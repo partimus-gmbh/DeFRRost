@@ -238,7 +238,7 @@ distributed_bfd_init(const char *arg)
 static bool bfd_session_uses_keychain(const struct bfd_session *bs, const char *name)
 {
 	return (bs->kc && strmatch(bs->kc->name, name)) ||
-	       (bs->run.key_chain && strmatch(bs->run.key_chain, name)) ||
+	       (bs->key_chain && strmatch(bs->key_chain, name)) ||
 	       strmatch(bs->peer_profile.auth_config.key_chain_name, name);
 }
 

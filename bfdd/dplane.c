@@ -1716,8 +1716,9 @@ static int _bfd_dplane_update_session(struct bfd_session *bs, bool detach)
 	frrtrace(5, frr_bfd, dplane_session_update, true, bs->discrs.my_discr,
 		 ntohl(msg.data.session.flags), msg.data.session.detect_mult, msg.data.session.ttl);
 
-	/* Enqueue message to data plane client. */
+	/* Enqueue message to data plane client: one the queue refuses goes at the next resolve. */
 	rv = bfd_dplane_enqueue(bs->bdc, &msg, ntohs(msg.header.length));
+	bs->dplane_behind = rv != 0;
 	if (rv != 0)
 		return rv;
 
@@ -1809,6 +1810,7 @@ int bfd_dplane_delete_session(struct bfd_session *bs)
 
 	/* Remove association. */
 	bs->bdc = NULL;
+	bs->dplane_behind = false;
 
 	return rv;
 }

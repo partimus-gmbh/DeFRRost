@@ -49,18 +49,24 @@ static bool name_differs(const char *a, const char *b)
  *   out;
  * - a new session starts with them, its start is the data plane's first
  *   message; a running one tells the data plane once, where what it runs
- *   changed;
- * - then what runs in bfdd itself: the Poll Sequence, echo, detection,
- *   passive timers, unless the session ends administratively down;
- * - the administrative state last, so AdminDown goes out with the final
- *   key chain and is the last thing sent and notified.
+ *   changed or the data plane did not take its last message;
+ * - the end of administrative down, then what runs in bfdd itself and
+ *   needs the session out of it: the Poll Sequence, echo, detection, the
+ *   timers of a Down session, unless the session ends administratively
+ *   down;
+ * - administrative down last, so AdminDown goes out with the final key
+ *   chain and is the last thing sent and notified.
+ * Each effect is where the session as it is differs from what is wanted,
+ * also where the settings it holds did not change: nothing where it
+ * already is what is wanted.
  */
 void bfd_plan_make(const struct bfd_plan_facts *f, struct bfd_plan *plan)
 {
 	const struct bfd_settings *o = &f->old, *n = &f->now;
-	bool running = !f->is_new, shut = n->admin_down, was_shut = running && o->admin_down;
+	bool running = !f->is_new, shut = n->admin_down;
 	bool up = running && f->state == BFD_PLAN_UP;
 	bool down = running && f->state == BFD_PLAN_DOWN;
+	bool admin = running && f->state == BFD_PLAN_ADMIN_DOWN;
 	bool intervals = n->min_tx != o->min_tx || n->min_rx != o->min_rx;
 	bool echo_intervals = n->echo_tx != o->echo_tx || n->echo_rx != o->echo_rx;
 	bool keys = f->keys || name_differs(o->key_chain, n->key_chain) ||
@@ -70,6 +76,10 @@ void bfd_plan_make(const struct bfd_plan_facts *f, struct bfd_plan *plan)
 		    n->passive != o->passive || n->admin_down != o->admin_down ||
 		    f->cbit != f->old_cbit;
 	bool settings = sent || n->log_changes != o->log_changes;
+	/* echo runs in bfdd where it is wanted, the session Up and the peer takes it */
+	bool echo_runs = running && f->in_bfdd && !shut && n->echo && up && f->peer_echo;
+	bool echo_any = f->echo_active || f->echo_timers;
+	bool timed = down && f->in_bfdd && !shut;
 
 	plan->count = 0;
 	if (f->is_new) {
@@ -86,21 +96,23 @@ void bfd_plan_make(const struct bfd_plan_facts *f, struct bfd_plan *plan)
 		add(plan, BFD_EFFECT_KEYS);
 	if (settings)
 		add(plan, BFD_EFFECT_SETTINGS);
-	if (keys || sent)
+	if (keys || sent || f->dplane_behind)
 		add(plan, BFD_EFFECT_PUBLISH);
+	if (admin && !shut)
+		add(plan, BFD_EFFECT_ADMIN_UP);
 	if (!shut && up &&
 	    (intervals || (n->demand && !o->demand && f->remote_up) || (!n->demand && o->demand)))
 		add(plan, BFD_EFFECT_POLL);
-	if (o->echo && !n->echo)
+	if (echo_any && (!echo_runs || f->echo_active != f->echo_timers))
 		add(plan, BFD_EFFECT_ECHO_OFF);
-	if (!shut && n->echo && (!o->echo || echo_intervals || was_shut))
+	if (echo_runs && (!f->echo_active || !f->echo_timers || echo_intervals))
 		add(plan, BFD_EFFECT_ECHO_ON);
 	if (!shut && up && o->demand && !n->demand)
 		add(plan, BFD_EFFECT_DETECT);
-	if (!shut && !was_shut && down && n->passive != o->passive)
-		add(plan, n->passive ? BFD_EFFECT_PASSIVE_ON : BFD_EFFECT_PASSIVE_OFF);
-	if (was_shut && !shut)
-		add(plan, BFD_EFFECT_ADMIN_UP);
-	if (shut && !was_shut)
+	if (timed && n->passive && f->tx_timer)
+		add(plan, BFD_EFFECT_PASSIVE_ON);
+	if (timed && !n->passive && !f->tx_timer)
+		add(plan, BFD_EFFECT_PASSIVE_OFF);
+	if (shut && (!admin || !f->diag_admin_down))
 		add(plan, BFD_EFFECT_ADMIN_DOWN);
 }
