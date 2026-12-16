@@ -200,6 +200,16 @@ EXTRA_DIST += \
 	tests/lib/northbound/test_runtime_check.refout \
 	# end
 
+check_PROGRAMS += tests/lib/northbound/test_local_apply
+tests_lib_northbound_test_local_apply_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_local_apply_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_local_apply_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_local_apply_SOURCES = tests/lib/northbound/test_local_apply.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_local_apply.py \
+	tests/lib/northbound/test_local_apply.refout \
+	# end
+
 check_PROGRAMS += tests/lib/northbound/test_validate_on
 tests_lib_northbound_test_validate_on_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_northbound_test_validate_on_CPPFLAGS = $(TESTS_CPPFLAGS)

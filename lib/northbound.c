@@ -60,10 +60,14 @@ static int nb_callback_configuration(struct nb_context *context,
 				     struct nb_config_change *change,
 				     char *errmsg, size_t errmsg_len);
 static struct nb_transaction *nb_transaction_new(struct nb_context context,
-						 struct nb_config *config,
+						 struct nb_config *config, bool replaces_running,
 						 struct nb_config_cbs *changes, char *errmsg,
 						 size_t errmsg_len);
 static void nb_transaction_free(struct nb_transaction *transaction);
+static int nb_transaction_prepare(struct nb_context context, struct nb_config_cbs changes,
+				  struct nb_config *target, bool replaces_running,
+				  struct nb_transaction **transaction, char *errmsg,
+				  size_t errmsg_len);
 static int nb_transaction_process(enum nb_event event,
 				  struct nb_transaction *transaction,
 				  char *errmsg, size_t errmsg_len);
@@ -2062,19 +2066,30 @@ int nb_candidate_commit_prepare(struct nb_context context, struct nb_config *can
 		return NB_ERR_VALIDATION;
 	}
 
-	return nb_changes_commit_prepare(context, changes, candidate, transaction, errmsg,
-					 errmsg_len);
+	return nb_transaction_prepare(context, changes, candidate, true, transaction, errmsg,
+				      errmsg_len);
 }
 
 int nb_changes_commit_prepare(struct nb_context context, struct nb_config_cbs changes,
-			      struct nb_config *candidate, struct nb_transaction **transaction,
+			      struct nb_config *target, struct nb_transaction **transaction,
 			      char *errmsg, size_t errmsg_len)
+{
+	assert(target);
+	return nb_transaction_prepare(context, changes, target, false, transaction, errmsg,
+				      errmsg_len);
+}
+
+static int nb_transaction_prepare(struct nb_context context, struct nb_config_cbs changes,
+				  struct nb_config *target, bool replaces_running,
+				  struct nb_transaction **transaction, char *errmsg,
+				  size_t errmsg_len)
 {
 	/*
 	 * Re-use an existing transaction if provided. Else allocate a new one.
 	 */
 	if (!*transaction)
-		*transaction = nb_transaction_new(context, candidate, &changes, errmsg, errmsg_len);
+		*transaction = nb_transaction_new(context, target, replaces_running, &changes,
+						  errmsg, errmsg_len);
 	if (*transaction == NULL) {
 		flog_warn(EC_LIB_NB_TRANSACTION_CREATION_FAILED,
 			  "%s: failed to create transaction: %s", __func__,
@@ -2116,16 +2131,13 @@ void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg,
 
 	args.context = &transaction->context;
 	args.old_tree = running_config->dnode;
-	if (transaction->config)
-		args.new_tree = transaction->config->dnode;
-	else if (vty_mgmt_candidate_config)
-		args.new_tree = vty_mgmt_candidate_config->dnode;
+	args.new_tree = transaction->config->dnode;
 	args.changes = &transaction->changes;
 	hook_call(nb_transaction_applied, &args);
 	hook_call(nb_transaction_apply_end);
 	policy_hold_end(&transaction->changes, running_config->dnode);
 
-	if (transaction->config) {
+	if (transaction->replaces_running) {
 		/* Replace running by candidate. */
 		transaction->config->version++;
 		nb_config_replace(running_config, transaction->config, true);
@@ -2709,7 +2721,7 @@ static int nb_callback_configuration(struct nb_context *context,
 }
 
 static struct nb_transaction *nb_transaction_new(struct nb_context context,
-						 struct nb_config *config,
+						 struct nb_config *config, bool replaces_running,
 						 struct nb_config_cbs *changes, char *errmsg,
 						 size_t errmsg_len)
 {
@@ -2727,6 +2739,7 @@ static struct nb_transaction *nb_transaction_new(struct nb_context context,
 	transaction = XCALLOC(MTYPE_NB_TRANS, sizeof(*transaction));
 	transaction->context = context;
 	transaction->config = config;
+	transaction->replaces_running = replaces_running;
 	transaction->changes = *changes;
 
 	return transaction;
@@ -2862,18 +2875,6 @@ static void nb_transaction_apply_finish(struct nb_transaction *transaction,
 	struct nb_config *candidate_config = transaction->config;
 	struct nb_config_cbs cbs;
 	struct nb_config_cb *cb;
-
-	/*
-	 * When mgmtd is processing its local config changes transaction->config
-	 * will be NULL (so that running DS is not replaced using it early when
-	 * local apply is done -- running is updated after backends client
-	 * processing is done). We do need its candidate config though for the
-	 * destroy case below.
-	 */
-	if (!candidate_config) {
-		assert(vty_mgmt_candidate_config);
-		candidate_config = vty_mgmt_candidate_config;
-	}
 
 	/* Initialize tree of 'apply_finish' callbacks. */
 	RB_INIT(nb_config_cbs, &cbs);
