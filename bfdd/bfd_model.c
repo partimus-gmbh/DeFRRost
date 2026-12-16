@@ -314,7 +314,7 @@ static int bfd_model_reflector_set(const struct lyd_node *e, void *arg)
 {
 	/* the entry sets no source of the answers */
 	sbfd_reflector_new(yang_dnode_get_uint32(e, "first-discriminator"),
-			   yang_dnode_get_uint32(e, "last-discriminator"), &in6addr_any, true);
+			   yang_dnode_get_uint32(e, "last-discriminator"), &in6addr_any);
 	return YANG_ITER_CONTINUE;
 }
 
@@ -322,8 +322,7 @@ static void bfd_model_reflector_collect(const struct sbfd_reflector *sr, void *a
 {
 	uint32_t **gone = arg;
 
-	if (sr->model)
-		*darr_append(*gone) = sr->first;
+	*darr_append(*gone) = sr->first;
 }
 
 /* 2. the reflector entries that went */
@@ -354,17 +353,10 @@ static int bfd_model_profile_read(const struct lyd_node *e, void *arg)
 	struct bfd_layer layer;
 
 	bfd_model_layer_read(e, &layer);
-	if (bp && !bp->model) {
-		/* frr-bfdd's, which validation refuses beside frr-bfd's */
-		zlog_err("frr-bfd: profile %s is one of frr-bfdd, not applied", name);
-		return YANG_ITER_CONTINUE;
-	}
 	if (bp && !memcmp(&bp->layer, &layer, sizeof(layer)))
 		return YANG_ITER_CONTINUE;
-	if (!bp) {
+	if (!bp)
 		bp = bfd_profile_new(name);
-		bp->model = true;
-	}
 	bp->layer = layer;
 	bfd_layer_to_profile(&layer, bp);
 	/* the sessions that use it run with it */
@@ -379,8 +371,6 @@ static void bfd_model_profiles_apply(const struct lyd_node *tree)
 	char xpath[XPATH_MAXLEN];
 
 	TAILQ_FOREACH_SAFE (bp, &bplist, entry, next) {
-		if (!bp->model)
-			continue;
 		snprintfrr(xpath, sizeof(xpath), BFD_MODEL_TOP "/profile[name=%pSX]", bp->name);
 		if (!tree || !yang_dnode_get(tree, xpath))
 			bfd_profile_free(bp);

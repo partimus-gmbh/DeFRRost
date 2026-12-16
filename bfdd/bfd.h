@@ -341,10 +341,9 @@ struct bfd_profile {
 	} auth_config;
 
 	/*
-	 * A profile of frr-bfd: layer holds what it sets, the fields above
-	 * are those settings with the defaults where it sets none.
+	 * layer holds what the profile sets, the fields above are those
+	 * settings with the defaults where it sets none.
 	 */
-	bool model;
 	struct bfd_layer layer;
 
 	/** Profile list entry. */
@@ -520,8 +519,6 @@ struct sbfd_reflector {
 	uint32_t first;
 	uint32_t last;
 	struct in6_addr local;
-	/* an entry of frr-bfd, else of frr-bfdd */
-	bool model;
 	struct sbfd_reflectors_item item;
 };
 
@@ -946,7 +943,7 @@ enum bfd_hold_action bfd_session_config_release(struct bfd_session *bs);
 /* key's local address: the first address of its interface that is not link-local, if any. */
 void bfd_key_local_of_interface(struct bfd_key *key);
 
-/* What a configured entry makes a session of, read from either model. */
+/* What a configured entry makes a session of. */
 struct bfd_session_spec {
 	enum bfd_mode_type mode;
 	struct bfd_key key;
@@ -982,8 +979,8 @@ const char *bfd_key_chain_name(const char *name);
 void bfd_key_chain_names_fini(void);
 
 /*
- * frr-bfd's layer l as the fields of a profile of frr-bfdd, the defaults
- * where l sets nothing: what the shows and the key chain hooks read.
+ * The layer l as the fields of a profile, the defaults where l sets
+ * nothing: what the shows and the key chain hooks read.
  */
 void bfd_layer_to_profile(const struct bfd_layer *l, struct bfd_profile *bp);
 
@@ -1095,8 +1092,8 @@ int bfd_dplane_update_session_counters(struct bfd_session *bs);
 
 void bfd_dplane_show_counters(struct vty *vty);
 
-/* sbfd reflector entries: a new one, or new values of the one at first, of frr-bfd (model) or frr-bfdd */
-void sbfd_reflector_new(uint32_t first, uint32_t last, const struct in6_addr *sip, bool model);
+/* sbfd reflector entries: a new one, or new values of the one at first */
+void sbfd_reflector_new(uint32_t first, uint32_t last, const struct in6_addr *sip);
 void sbfd_reflector_free(uint32_t first);
 void sbfd_reflector_flush(void);
 

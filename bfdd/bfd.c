@@ -177,65 +177,6 @@ void bfd_profile_free(struct bfd_profile *bp)
 	XFREE(MTYPE_BFDD_PROFILE, bp);
 }
 
-/*
- * A profile or a session's own settings as a layer: a value equal to the
- * default is unset, the meaning the configuration of frr-bfdd gives it, a
- * key chain makes the authentication.
- */
-static void bfd_profile_layer(const struct bfd_profile *bp, struct bfd_layer *l)
-{
-	memset(l, 0, sizeof(*l));
-	if (bp->admin_shutdown) {
-		l->set |= BFD_SET_BIT(BFD_SET_ADMIN_DOWN);
-		l->admin_down = true;
-	}
-	if (bp->log_session_changes) {
-		l->set |= BFD_SET_BIT(BFD_SET_LOG_CHANGES);
-		l->log_changes = true;
-	}
-	if (bp->detection_multiplier != BFD_DEFDETECTMULT) {
-		l->set |= BFD_SET_BIT(BFD_SET_DETECT_MULT);
-		l->detect_mult = bp->detection_multiplier;
-	}
-	if (bp->min_tx != BFD_DEFDESIREDMINTX) {
-		l->set |= BFD_SET_BIT(BFD_SET_MIN_TX);
-		l->min_tx = bp->min_tx;
-	}
-	if (bp->min_rx != BFD_DEFREQUIREDMINRX) {
-		l->set |= BFD_SET_BIT(BFD_SET_MIN_RX);
-		l->min_rx = bp->min_rx;
-	}
-	if (bp->passive) {
-		l->set |= BFD_SET_BIT(BFD_SET_PASSIVE);
-		l->passive = true;
-	}
-	if (bp->demand_mode) {
-		l->set |= BFD_SET_BIT(BFD_SET_DEMAND);
-		l->demand = true;
-	}
-	if (bp->echo_mode) {
-		l->set |= BFD_SET_BIT(BFD_SET_ECHO);
-		l->echo = true;
-	}
-	if (bp->min_echo_tx != BFD_DEF_DES_MIN_ECHO_TX) {
-		l->set |= BFD_SET_BIT(BFD_SET_ECHO_TX);
-		l->echo_tx = bp->min_echo_tx;
-	}
-	if (bp->min_echo_rx != BFD_DEF_REQ_MIN_ECHO_RX) {
-		l->set |= BFD_SET_BIT(BFD_SET_ECHO_RX);
-		l->echo_rx = bp->min_echo_rx;
-	}
-	if (bp->minimum_ttl != BFD_DEF_MHOP_TTL) {
-		l->set |= BFD_SET_BIT(BFD_SET_MIN_TTL);
-		l->min_ttl = bp->minimum_ttl;
-	}
-	if (bp->auth_config.key_chain_name[0] != '\0') {
-		l->set |= BFD_SET_BIT(BFD_SET_AUTH);
-		l->key_chain = bp->auth_config.key_chain_name;
-		l->meticulous = bp->auth_config.meticulous;
-	}
-}
-
 void bfd_layer_to_profile(const struct bfd_layer *l, struct bfd_profile *bp)
 {
 	bfd_profile_set_default(bp);
@@ -265,15 +206,6 @@ void bfd_layer_to_profile(const struct bfd_layer *l, struct bfd_profile *bp)
 		bp->auth_config.key_chain_name = l->key_chain;
 		bp->auth_config.meticulous = l->meticulous;
 	}
-}
-
-/* The layer of a profile: frr-bfd's as it is set, frr-bfdd's through its values. */
-static void bfd_profile_layer_of(const struct bfd_profile *bp, struct bfd_layer *l)
-{
-	if (bp->model)
-		*l = bp->layer;
-	else
-		bfd_profile_layer(bp, l);
 }
 
 static enum bfd_kind bfd_session_kind(const struct bfd_session *bs)
@@ -511,10 +443,9 @@ static void bfd_session_resolve(struct bfd_session *bs)
 {
 	bool config = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG);
 	struct bfd_client_reg *regs = ptm_bfd_client_regs(bs);
-	struct bfd_layer entry, own = {}, profile;
+	struct bfd_layer entry = {}, own = {};
 	struct bfd_settings set;
 	struct bfd_owner owner;
-	bool legacy_auth;
 	struct bfd_client_reg *reg;
 	struct bfd_plan_facts facts = {};
 	struct bfd_plan plan;
@@ -526,13 +457,11 @@ static void bfd_session_resolve(struct bfd_session *bs)
 	/* the facts: the entry's layer, and the layer of each client's own profile */
 	if (config && bs->model_layer)
 		entry = *bs->model_layer;
-	else if (config)
-		bfd_profile_layer(&bs->peer_profile, &entry);
 	darr_foreach_p (regs, reg) {
 		struct bfd_profile *bp = reg->profile[0] ? bfd_profile_lookup(reg->profile) : NULL;
 
 		if (bp)
-			bfd_profile_layer_of(bp, &reg->profile_layer);
+			reg->profile_layer = bp->layer;
 		else
 			memset(&reg->profile_layer, 0, sizeof(reg->profile_layer));
 	}
@@ -546,30 +475,8 @@ static void bfd_session_resolve(struct bfd_session *bs)
 	if (owner.layer)
 		own = *owner.layer;
 	darr_free(regs);
-	legacy_auth = !bs->model_layer && !(bs->profile && bs->profile->model);
-	if (bs->profile)
-		bfd_profile_layer_of(bs->profile, &profile);
-
-	/*
-	 * frr-bfdd: the key chain of the session counts where it exists, else
-	 * the profile's does, and meticulous of either layer holds. frr-bfd
-	 * names only key chains that exist, its unit is the nearest layer's.
-	 */
-	if (legacy_auth && (own.set & BFD_SET_BIT(BFD_SET_AUTH)) &&
-	    !keychain_lookup(own.key_chain)) {
-		own.set &= ~BFD_SET_BIT(BFD_SET_AUTH);
-		if (bs->profile && bs->profile->auth_config.key_chain_name[0] != '\0')
-			zlog_warn("BFD: session [%s] keychain %s does not exist; using keychain %s of profile %s",
-				  bs_to_string(bs), own.key_chain,
-				  bs->profile->auth_config.key_chain_name, bs->profile->name);
-		else
-			zlog_warn("BFD: session [%s] keychain %s does not exist; the session will not authenticate",
-				  bs_to_string(bs), own.key_chain);
-	}
-	bfd_settings_resolve(bfd_session_kind(bs), &own, bs->profile ? &profile : NULL, &set);
-	if (legacy_auth)
-		set.meticulous = own.meticulous ||
-				 (bs->profile && bs->profile->auth_config.meticulous);
+	bfd_settings_resolve(bfd_session_kind(bs), &own, bs->profile ? &bs->profile->layer : NULL,
+			     &set);
 
 	facts.is_new = !bs->started;
 	facts.state = bs->ses_state;
@@ -3096,7 +3003,7 @@ unsigned long bfd_get_session_count(void)
 	return bfd_key_hash->count;
 }
 
-void sbfd_reflector_new(uint32_t first, uint32_t last, const struct in6_addr *sip, bool model)
+void sbfd_reflector_new(uint32_t first, uint32_t last, const struct in6_addr *sip)
 {
 	struct sbfd_reflector *sr;
 	struct vrf *vrf;
@@ -3106,7 +3013,6 @@ void sbfd_reflector_new(uint32_t first, uint32_t last, const struct in6_addr *si
 	if (sr) {
 		sr->last = last;
 		sr->local = *sip;
-		sr->model = model;
 		return;
 	}
 
@@ -3114,7 +3020,6 @@ void sbfd_reflector_new(uint32_t first, uint32_t last, const struct in6_addr *si
 	sr->first = first;
 	sr->last = last;
 	sr->local = *sip;
-	sr->model = model;
 	sbfd_reflectors_add(&sbfd_reflectors, sr);
 
 	vrf = vrf_lookup_by_id(VRF_DEFAULT);

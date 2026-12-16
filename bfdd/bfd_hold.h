@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Who holds a BFD session: the configuration (one `peer` entry of
- * frr-bfdd) and the clients that registered it over zebra.
+ * Who holds a BFD session: the configuration (one session entry of
+ * frr-bfd) and the clients that registered it over zebra.
  *
  * A commit of the configuration acquires nothing before its apply: the
  * prepare of a created entry only checks it, the apply looks the session up
@@ -31,7 +31,7 @@ extern "C" {
 
 /* The holders of the session of one key: no session when both are none. */
 struct bfd_hold {
-	bool config;	  /* a `peer` entry holds it */
+	bool config;	  /* a configured entry holds it */
 	uint64_t clients; /* the registrations of clients that hold it */
 };
 
