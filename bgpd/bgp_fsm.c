@@ -804,7 +804,6 @@ static void bgp_set_llgr_stale(struct peer *peer, afi_t afi, safi_t safi)
 	struct bgp_rib_iter it;
 	struct bgp_dest *dest;
 	struct attr attr;
-	struct attr *old_attr;
 
 	for (dest = bgp_rib_first(&it, bgp->rib[afi][safi]); dest; dest = bgp_rib_next(&it))
 		for (pi = bgp_dest_get_bgp_path_info(dest); (pi != NULL) && (next = pi->next, 1);
@@ -827,10 +826,8 @@ static void bgp_set_llgr_stale(struct peer *peer, afi_t afi, safi_t safi)
 
 			bgp_attr_dup_into(&attr, pi->attr);
 			bgp_attr_add_llgr_community(&attr);
-			old_attr = pi->attr;
-			pi->attr = bgp_attr_intern(&attr);
-			bgp_attr_unintern(&old_attr);
-			bgp_process(bgp, dest, pi, afi, safi);
+			bgp_path_attr_set(bgp, dest, pi, bgp_attr_intern(&attr),
+					  BGP_PATH_ATTR_SET_ROUTE);
 		}
 }
 

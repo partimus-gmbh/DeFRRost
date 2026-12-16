@@ -311,9 +311,7 @@ static int bgp_evpn_es_route_install(struct bgp *bgp,
 			SET_FLAG(pi->flags, BGP_PATH_IGP_CHANGED);
 
 		/* Unintern existing, set to new. */
-		bgp_attr_unintern(&pi->attr);
-		pi->attr = attr_new;
-		pi->uptime = monotime(NULL);
+		bgp_path_attr_set(bgp, dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 	}
 
 	/* Perform route selection and update zebra, if required. */
@@ -514,17 +512,11 @@ int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es, struct evp
 			 * Add (or update) attribute to hash.
 			 */
 			attr_new = bgp_attr_intern(attr);
-			bgp_path_info_set_flag(dest, tmp_pi,
-					       BGP_PATH_ATTR_CHANGED);
-
 			/* Restore route, if needed. */
 			if (CHECK_FLAG(tmp_pi->flags, BGP_PATH_REMOVED))
 				bgp_path_info_restore(dest, tmp_pi);
 
-			/* Unintern existing, set to new. */
-			bgp_attr_unintern(&tmp_pi->attr);
-			tmp_pi->attr = attr_new;
-			tmp_pi->uptime = monotime(NULL);
+			bgp_path_attr_set(bgp, dest, tmp_pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 		}
 	}
 
@@ -537,16 +529,8 @@ int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es, struct evp
 		bgp_labels.num_labels = 1;
 		if (vpn)
 			vni2label(vpn->vni, &bgp_labels.label[0]);
-		if (!bgp_path_info_labels_same(tmp_pi, &bgp_labels.label[0],
-					       bgp_labels.num_labels)) {
-			bgp_path_info_extra_get(tmp_pi);
-			bgp_labels_unintern(&tmp_pi->extra->labels);
-			tmp_pi->extra->labels = bgp_labels_intern(&bgp_labels);
-			if (!*route_changed) {
-				bgp_path_info_set_flag(dest, tmp_pi, BGP_PATH_ATTR_CHANGED);
-				*route_changed = 1;
-			}
-		}
+		if (bgp_path_labels_set(bgp, dest, tmp_pi, &bgp_labels))
+			*route_changed = 1;
 	}
 
 	if (*route_changed) {
@@ -2494,8 +2478,8 @@ static void bgp_evpn_mac_update_on_es_local_chg(struct bgp_evpn_es *es,
 			UNSET_FLAG(es_flags, ATTR_ES_IS_LOCAL);
 		bgp_attr_set_es_flags(&attr_tmp, es_flags);
 		attr_new = bgp_attr_intern(&attr_tmp);
-		bgp_attr_unintern(&pi->attr);
-		pi->attr = attr_new;
+		bgp_path_attr_set(bgp_dest_table(pi->net)->bgp, pi->net, pi, attr_new,
+				  BGP_PATH_ATTR_SET_LOCAL);
 		bgp_evpn_import_type2_route(pi, 1);
 	}
 }

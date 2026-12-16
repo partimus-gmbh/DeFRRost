@@ -2161,17 +2161,13 @@ static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_v
 			tmp_pi->uptime = monotime(NULL);
 			tmp_pi->addpath_rx_id = addpath_id;
 		}
-		if (attr_changed) {
-			/* Unintern existing, set to new. */
-			bgp_attr_unintern(&tmp_pi->attr);
-			tmp_pi->attr = attr_new;
-		} else {
+		if (attr_changed)
+			bgp_path_attr_set(bgp_evpn, dest, tmp_pi, attr_new,
+					  BGP_PATH_ATTR_SET_ROUTE);
+		else
 			bgp_attr_unintern(&attr_new);
-		}
-		if (labels_changed) {
-			bgp_labels_unintern(&tmp_pi->extra->labels);
-			tmp_pi->extra->labels = bgp_labels_intern(labels);
-		}
+		if (labels_changed)
+			bgp_path_labels_set(bgp_evpn, dest, tmp_pi, labels);
 		*entry = local_pi;
 	}
 	return 0;
@@ -2580,13 +2576,7 @@ static int update_evpn_route_entry(struct bgp *bgp, struct evpn_bd *vpn, afi_t a
 					bgp_labels.num_labels++;
 				}
 			}
-			if (!bgp_path_info_labels_same(tmp_pi,
-						       &bgp_labels.label[0],
-						       bgp_labels.num_labels)) {
-				bgp_labels_unintern(&tmp_pi->extra->labels);
-				tmp_pi->extra->labels =
-					bgp_labels_intern(&bgp_labels);
-			}
+			bgp_path_labels_set(bgp, dest, tmp_pi, &bgp_labels);
 
 			if (evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE) {
 				if (mac)
@@ -2613,10 +2603,7 @@ static int update_evpn_route_entry(struct bgp *bgp, struct evpn_bd *vpn, afi_t a
 			if (CHECK_FLAG(tmp_pi->flags, BGP_PATH_REMOVED))
 				bgp_path_info_restore(dest, tmp_pi);
 
-			/* Unintern existing, set to new. */
-			bgp_attr_unintern(&tmp_pi->attr);
-			tmp_pi->attr = attr_new;
-			tmp_pi->uptime = monotime(NULL);
+			bgp_path_attr_set(bgp, dest, tmp_pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 		}
 	}
 
@@ -3903,15 +3890,11 @@ static int install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf,
 							     &attr_new->mp_nexthop_global))
 			SET_FLAG(pi->flags, BGP_PATH_IGP_CHANGED);
 
-		bgp_path_info_set_flag(dest, pi, BGP_PATH_ATTR_CHANGED);
-		/* Unintern existing, set to new. */
-		bgp_attr_unintern(&pi->attr);
-		pi->attr = attr_new;
-		pi->uptime = monotime(NULL);
+		/* the deferral of graceful restart is decided before the change queues dest */
+		bgp_dest_set_defer_flag(dest, false);
+		bgp_path_attr_set(bgp_vrf, dest, pi, attr_new, BGP_PATH_ATTR_SET_AGGREGATE_HELD);
 		bgp_path_info_extra_propagate(pi, parent_pi);
 	}
-
-	bgp_dest_set_defer_flag(dest, false);
 
 	/* Gateway IP nexthop should be resolved */
 	if (bre && bre->type == OVERLAY_INDEX_GATEWAY_IP) {
@@ -4049,26 +4032,14 @@ static int install_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn_b
 
 		old_local_es = bgp_evpn_attr_is_local_es(pi->attr);
 		new_local_es = bgp_evpn_attr_is_local_es(attr_new);
-		/* If ESI is different or if its type has changed we
-		 * need to reinstall the path in zebra
-		 */
-		if ((old_local_es != new_local_es) ||
-		    memcmp(bgp_attr_get_esi(pi->attr), bgp_attr_get_esi(attr_new), sizeof(esi_t))) {
-			if (BGP_DEBUG(evpn_mh, EVPN_MH_RT))
-				zlog_debug("VNI %d path %pFX chg to %s es",
-					   vpn->vni, &pi->net->rn->p,
-					   new_local_es ? "local" : "non-local");
-			bgp_path_info_set_flag(dest, pi, BGP_PATH_ATTR_CHANGED);
-		}
-		/* IMET PMSI changes update the remote VTEP flood mode in zebra. */
-		if (p->prefix.route_type == BGP_EVPN_IMET_ROUTE &&
-		    bgp_attr_get_pmsi_tnl_type(pi->attr) != bgp_attr_get_pmsi_tnl_type(attr_new))
-			bgp_path_info_set_flag(dest, pi, BGP_PATH_ATTR_CHANGED);
+		/* the change of the attribute installs the path in zebra again */
+		if (BGP_DEBUG(evpn_mh, EVPN_MH_RT) &&
+		    ((old_local_es != new_local_es) ||
+		     memcmp(bgp_attr_get_esi(pi->attr), bgp_attr_get_esi(attr_new), sizeof(esi_t))))
+			zlog_debug("VNI %d path %pFX chg to %s es", vpn->vni, &pi->net->rn->p,
+				   new_local_es ? "local" : "non-local");
 
-		/* Unintern existing, set to new. */
-		bgp_attr_unintern(&pi->attr);
-		pi->attr = attr_new;
-		pi->uptime = monotime(NULL);
+		bgp_path_attr_set(bgp, dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 	}
 
 	bgp_dest_set_defer_flag(dest, false);
@@ -5198,16 +5169,12 @@ static int install_uninstall_type5_route_in_vpn_rib(struct bgp *bgp, struct pref
 			bgp_aggregate_decrement(bgp_vpn, bgp_dest_get_prefix(dest), vpn_pi, afi,
 						SAFI_MPLS_VPN);
 
-		bgp_path_info_set_flag(dest, vpn_pi, BGP_PATH_ATTR_CHANGED);
-		bgp_attr_unintern(&vpn_pi->attr);
-		vpn_pi->attr = attr_new;
-		vpn_pi->uptime = monotime(NULL);
+		bgp_path_attr_set(bgp_vpn, dest, vpn_pi, attr_new,
+				  BGP_PATH_ATTR_SET_AGGREGATE_HELD);
 
 		if (!bgp_path_info_labels_same(vpn_pi, labels, num_labels)) {
-			bgp_path_info_extra_get(vpn_pi);
-			bgp_labels_unintern(&vpn_pi->extra->labels);
-			if (num_labels)
-				vpn_pi->extra->labels = bgp_labels_intern(pi->extra->labels);
+			bgp_path_labels_set(bgp_vpn, dest, vpn_pi,
+					    num_labels ? pi->extra->labels : NULL);
 		}
 	}
 

@@ -2579,21 +2579,14 @@ static bool bgp_redistribute_metric_set_core(struct bgp *bgp, struct bgp_redist 
 	for (dest = bgp_table_top(bgp->rib[afi][SAFI_UNICAST]); dest;
 	     dest = bgp_route_next(dest)) {
 		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-			if (pi->sub_type == BGP_ROUTE_REDISTRIBUTE
-			    && pi->type == type
-			    && pi->instance == red->instance) {
-				struct attr *old_attr;
+			if (pi->sub_type == BGP_ROUTE_REDISTRIBUTE && pi->type == type &&
+			    pi->instance == red->instance) {
 				struct attr new_attr;
 
 				bgp_attr_dup_into(&new_attr, pi->attr);
 				new_attr.med = red->redist_metric;
-				old_attr = pi->attr;
-				pi->attr = bgp_attr_intern(&new_attr);
-				bgp_attr_unintern(&old_attr);
-
-				bgp_path_info_set_flag(dest, pi,
-						       BGP_PATH_ATTR_CHANGED);
-				bgp_process(bgp, dest, pi, afi, SAFI_UNICAST);
+				bgp_path_attr_set(bgp, dest, pi, bgp_attr_intern(&new_attr),
+						  BGP_PATH_ATTR_SET_ROUTE);
 			}
 		}
 	}

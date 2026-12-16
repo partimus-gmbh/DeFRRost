@@ -7107,16 +7107,11 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		}
 
 		/* Update to new attribute.  */
-		bgp_attr_unintern_clear_reuse(attr, &pi->attr);
-		pi->attr = attr_new;
+		bgp_attr_intern_reuse_clear(attr, pi->attr);
+		bgp_path_attr_set(bgp, dest, pi, attr_new, BGP_PATH_ATTR_SET_AGGREGATE_HELD);
 
 		/* Update MPLS label */
-		if (!bgp_path_info_labels_same(pi, &bgp_labels.label[0],
-					       bgp_labels.num_labels)) {
-			bgp_path_info_extra_get(pi);
-			bgp_labels_unintern(&pi->extra->labels);
-			pi->extra->labels = bgp_labels_intern(&bgp_labels);
-		}
+		bgp_path_labels_set(bgp, dest, pi, &bgp_labels);
 
 		/* Propagate fields written to the rmap-transient extra
 		 * (e.g. "set sr-te color") onto the real path.
@@ -9207,23 +9202,15 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 			aspath_unintern(&attr.aspath);
 			return;
 		} else {
-			/* The attribute is changed. */
-			bgp_path_info_set_flag(dest, pi, BGP_PATH_ATTR_CHANGED);
-
 			/* Rewrite BGP route information. */
 			if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
 				bgp_path_info_restore(dest, pi);
 			else
 				bgp_aggregate_decrement(bgp, p, pi, afi, safi);
-			bgp_attr_unintern(&pi->attr);
-			pi->attr = attr_new;
-			pi->uptime = monotime(NULL);
-			if (!labels_same) {
-				bgp_path_info_extra_get(pi);
-				bgp_labels_unintern(&pi->extra->labels);
-				pi->extra->labels = labels.num_labels ? bgp_labels_intern(&labels)
-								      : NULL;
-			}
+			bgp_path_attr_set(bgp, dest, pi, attr_new,
+					  BGP_PATH_ATTR_SET_AGGREGATE_HELD);
+			if (!labels_same)
+				bgp_path_labels_set(bgp, dest, pi, &labels);
 			bgp_path_info_extra_propagate(pi, &rmap_path);
 			if (pi->extra && pi->extra->vrfleak && pi->extra->vrfleak->bgp_orig)
 				bgp_nexthop = pi->extra->vrfleak->bgp_orig;
@@ -11514,19 +11501,14 @@ void bgp_redistribute_add(struct bgp *bgp, struct prefix *p, const union g_addr 
 				aspath_unintern(&attr.aspath);
 				return;
 			} else {
-				/* The attribute is changed. */
-				bgp_path_info_set_flag(bn, bpi,
-						       BGP_PATH_ATTR_CHANGED);
-
 				/* Rewrite BGP route information. */
 				if (CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED))
 					bgp_path_info_restore(bn, bpi);
 				else
 					bgp_aggregate_decrement(
 						bgp, p, bpi, afi, SAFI_UNICAST);
-				bgp_attr_unintern(&bpi->attr);
-				bpi->attr = new_attr;
-				bpi->uptime = monotime(NULL);
+				bgp_path_attr_set(bgp, bn, bpi, new_attr,
+						  BGP_PATH_ATTR_SET_AGGREGATE_HELD);
 				bgp_path_info_extra_propagate(bpi, &rmap_path);
 
 				/* Process change. */

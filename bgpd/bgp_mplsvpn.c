@@ -1502,27 +1502,14 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 			}
 		}
 
-		/* attr is changed */
-		bgp_path_info_set_flag(bn, bpi, BGP_PATH_ATTR_CHANGED);
-
 		/* Rewrite BGP route information. */
 		if (CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED))
 			bgp_path_info_restore(bn, bpi);
 		else
 			bgp_aggregate_decrement(to_bgp, p, bpi, afi, safi);
-		bgp_attr_unintern(&bpi->attr);
 		new_attr = bgp_attr_intern(static_attr);
-		bpi->attr = new_attr;
-		bpi->uptime = monotime(NULL);
-
-		/*
-		 * update labels
-		 */
-		if (!labelssame) {
-			bgp_path_info_extra_get(bpi);
-			bgp_labels_unintern(&bpi->extra->labels);
-			bpi->extra->labels = bgp_labels_intern(&bgp_labels);
-		}
+		bgp_path_attr_set(to_bgp, bn, bpi, new_attr, BGP_PATH_ATTR_SET_AGGREGATE_HELD);
+		bgp_path_labels_set(to_bgp, bn, bpi, &bgp_labels);
 
 		/*
 		 * set and cleared: a flag that is only set would keep the next
