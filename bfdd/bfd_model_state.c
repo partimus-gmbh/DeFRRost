@@ -336,6 +336,17 @@ struct yang_data *bfd_model_entry_discr_get_elem(struct nb_cb_get_elem_args *arg
 	return bs ? yang_data_new_uint32(args->xpath, bs->discrs.my_discr) : NULL;
 }
 
+struct yang_data *bfd_model_entry_no_session_get_elem(struct nb_cb_get_elem_args *args)
+{
+	switch (bfd_model_entry_no_session(args->list_entry)) {
+	case BFD_NO_SESSION_ANOTHER_ENTRY:
+		return yang_data_new_string(args->xpath, "another-entry-holds-it");
+	case BFD_NO_SESSION_NONE:
+		break;
+	}
+	return NULL;
+}
+
 #define STATE_CHANGE "/frr-bfd:session-state-change"
 
 /* The notification of a change from old to the state of the session in st. */

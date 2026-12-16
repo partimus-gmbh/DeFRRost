@@ -9,6 +9,8 @@
 #ifndef _FRR_BFD_MODEL_H_
 #define _FRR_BFD_MODEL_H_
 
+#include "bfdd/bfd_hold.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -45,6 +47,18 @@ extern void bfd_model_state_changed(const struct bfd_session *bs, uint8_t old);
 /* The session of a session entry of the configuration, NULL while it has none. */
 extern const struct bfd_session *bfd_model_entry_session(const struct lyd_node *entry);
 
+/* Why a session entry of the configuration holds no session, as its last apply found. */
+extern enum bfd_no_session bfd_model_entry_no_session(const struct lyd_node *entry);
+
+/*
+ * fn with the path of each session entry of the configuration in the VRF
+ * vrf (NULL: in any) that holds no session, and why.
+ */
+extern void bfd_model_unheld_iterate(const char *vrf,
+				     void (*fn)(const char *path, enum bfd_no_session why,
+						void *arg),
+				     void *arg);
+
 /*
  * The key of the session entry e of frr-bfd (in the list single-hop,
  * multi-hop or sbfd) in the VRF vrf. A single-hop entry without a source
@@ -77,6 +91,7 @@ extern int bfd_model_entry_get_keys(struct nb_cb_get_keys_args *args);
 extern const void *bfd_model_l3vpn_get_next(struct nb_cb_get_next_args *args);
 extern const void *bfd_model_l3vpn_lookup_entry(struct nb_cb_lookup_entry_args *args);
 extern struct yang_data *bfd_model_entry_discr_get_elem(struct nb_cb_get_elem_args *args);
+extern struct yang_data *bfd_model_entry_no_session_get_elem(struct nb_cb_get_elem_args *args);
 
 /* The rules of frr-bfd that read the configuration alone (bfd_model_rules.c). */
 extern int bfd_model_validate_candidate(const struct nb_config *candidate,

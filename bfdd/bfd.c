@@ -880,12 +880,14 @@ static struct bfd_session *bfd_session_config_make(const struct bfd_session_spec
 	return bs_registrate(bs);
 }
 
-struct bfd_session *bfd_session_config_take(const struct bfd_session_spec *spec)
+struct bfd_session *bfd_session_config_take(const struct bfd_session_spec *spec,
+					    enum bfd_no_session *why)
 {
 	struct bfd_key key = spec->key;
 	struct bfd_session *bs = bfd_key_lookup(&key);
 	struct bfd_hold hold = bfd_session_hold(bs);
 
+	*why = BFD_NO_SESSION_NONE;
 	switch (bfd_hold_step(&hold, BFD_HOLD_CREATE_APPLY)) {
 	case BFD_HOLD_MAKE:
 		return bfd_session_config_make(spec);
@@ -901,6 +903,7 @@ struct bfd_session *bfd_session_config_take(const struct bfd_session_spec *spec)
 		 */
 		zlog_err("session-new: %s is configured by another entry already, this entry holds no session",
 			 bs_to_string(bs));
+		*why = BFD_NO_SESSION_ANOTHER_ENTRY;
 		return NULL;
 	case BFD_HOLD_NOTHING:
 	case BFD_HOLD_ADD_CLIENT:

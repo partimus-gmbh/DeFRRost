@@ -15,6 +15,7 @@
 
 #include "bfd.h"
 #include "bfd_trace.h"
+#include "bfd_model.h"
 
 #include "bfdd/bfdd_vty_clippy.c"
 
@@ -517,6 +518,23 @@ static void _display_bfd_by_bfdname(struct vty *vty, const char *vrfname, const 
 	vty_json(vty, jo);
 }
 
+/* A configured entry that holds no session, and why in words. */
+static void _display_unheld(const char *path, enum bfd_no_session why, void *arg)
+{
+	struct vty *vty = arg;
+
+	switch (why) {
+	case BFD_NO_SESSION_ANOTHER_ENTRY:
+		vty_out(vty,
+			"\tEntry %s: holds no session, another entry holds the session it would use\n",
+			path);
+		break;
+	case BFD_NO_SESSION_NONE:
+		vty_out(vty, "\tEntry %s: holds no session\n", path);
+		break;
+	}
+}
+
 static void _display_all_peers(struct vty *vty, char *vrfname, bool use_json)
 {
 	struct json_object *jo;
@@ -528,6 +546,7 @@ static void _display_all_peers(struct vty *vty, char *vrfname, bool use_json)
 		bvt.vty = vty;
 		vty_out(vty, "BFD Peers:\n");
 		bfd_id_iterate(_display_peer_iter, &bvt);
+		bfd_model_unheld_iterate(vrfname, _display_unheld, vty);
 		return;
 	}
 

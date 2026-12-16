@@ -158,6 +158,17 @@ A session entry is one BFD session, keyed as the session itself is:
 An address is never the unspecified address nor an IPv4-mapped IPv6
 address: give the IPv4 address.
 
+A session entry and a client (BGP, a static route, IS-IS, OSPF, PIM) that
+ask for the same session share it. A client that names no interface (a
+static route's gateway, for one) or no source address asks for a session
+that matches every entry to that peer in the VRF. One peer address on two
+interfaces of one VRF is then a limit: of two single hop entries to it,
+one on each interface, the first takes the client's session and the
+second holds no session. The second entry's state says so in
+``no-session-reason`` (``another-entry-holds-it``) and has no
+``local-discriminator``, and ``show bfd peers`` names the entry. It takes
+a session of its own in the commit that removes the first entry.
+
 ``profile NAME`` names a profile of ``/configure bfd``. A session entry or
 a BGP neighbor can name only a profile that exists, and a profile they
 name cannot be deleted. The BFD of a static route, IS-IS, OSPF and PIM

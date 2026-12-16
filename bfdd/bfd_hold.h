@@ -48,6 +48,17 @@ enum bfd_hold_event {
 	BFD_HOLD_EVENT_COUNT,
 };
 
+/* Why a configured entry holds no session. */
+enum bfd_no_session {
+	/* it holds one, or no other reason is known (logged) */
+	BFD_NO_SESSION_NONE,
+	/*
+	 * another entry holds the session it would use: one a client asked
+	 * for without an interface or a source address matches both
+	 */
+	BFD_NO_SESSION_ANOTHER_ENTRY,
+};
+
 enum bfd_hold_action {
 	BFD_HOLD_NOTHING,
 	/* a new session, held by the entry (create) or the client (register) */

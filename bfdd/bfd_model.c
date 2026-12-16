@@ -64,6 +64,26 @@ struct bfd_model_want {
 /* the session entries frr-bfd holds, in no order */
 static struct bfd_model_entry **held;
 
+/* A session entry of frr-bfd that holds no session, and why. */
+struct bfd_model_unheld {
+	char *path;
+	char vrf[VRF_NAMSIZ];
+	enum bfd_no_session why;
+};
+
+/* the entries of the last apply that hold no session */
+static struct bfd_model_unheld *unheld;
+
+static void bfd_model_unheld_free(void)
+{
+	struct bfd_model_unheld *u;
+
+	darr_foreach_p (unheld, u) {
+		XFREE(MTYPE_BFDD_MODEL_ENTRY, u->path);
+	}
+	darr_reset(unheld);
+}
+
 /* An l3vpn of frr-services: its name and its VRF. */
 struct bfd_model_l3vpn {
 	char name[65];
@@ -383,8 +403,11 @@ static void bfd_model_sessions_apply(struct bfd_model_want *wants)
 {
 	struct bfd_model_want *w;
 
+	bfd_model_unheld_free();
 	darr_foreach_p (wants, w) {
 		struct bfd_model_entry *entry = held_find(w->path);
+		struct bfd_model_unheld *u;
+		enum bfd_no_session why;
 		struct bfd_session *bs;
 
 		if (entry) {
@@ -402,13 +425,17 @@ static void bfd_model_sessions_apply(struct bfd_model_want *wants)
 			continue;
 		}
 
-		bs = bfd_session_config_take(&w->spec);
+		bs = bfd_session_config_take(&w->spec, &why);
 		if (!bs) {
 			/*
 			 * Held by no session: every apply tries again, the one of
 			 * the commit that removes another entry holding it too.
 			 */
 			zlog_err("frr-bfd: %s holds no session", w->path);
+			u = darr_append(unheld);
+			u->path = XSTRDUP(MTYPE_BFDD_MODEL_ENTRY, w->path);
+			strlcpy(u->vrf, w->spec.key.vrfname, sizeof(u->vrf));
+			u->why = why;
 			continue;
 		}
 		entry = XCALLOC(MTYPE_BFDD_MODEL_ENTRY, sizeof(*entry));
@@ -461,6 +488,8 @@ void bfd_model_terminate(void)
 	darr_foreach_p (held, e)
 		bfd_model_entry_free(*e);
 	darr_free(held);
+	bfd_model_unheld_free();
+	darr_free(unheld);
 	darr_free(l3vpns);
 }
 
@@ -472,6 +501,29 @@ const char *bfd_model_l3vpn_of_vrf(const char *vrf)
 		if (strmatch(l3vpn->vrf, vrf))
 			return l3vpn->name;
 	return NULL;
+}
+
+enum bfd_no_session bfd_model_entry_no_session(const struct lyd_node *entry)
+{
+	char path[XPATH_MAXLEN];
+	struct bfd_model_unheld *u;
+
+	yang_dnode_get_path(entry, path, sizeof(path));
+	darr_foreach_p (unheld, u)
+		if (strmatch(u->path, path))
+			return u->why;
+	return BFD_NO_SESSION_NONE;
+}
+
+void bfd_model_unheld_iterate(const char *vrf,
+			      void (*fn)(const char *path, enum bfd_no_session why, void *arg),
+			      void *arg)
+{
+	struct bfd_model_unheld *u;
+
+	darr_foreach_p (unheld, u)
+		if (!vrf || strmatch(u->vrf, vrf))
+			fn(u->path, u->why, arg);
 }
 
 /* The session of a session entry of the configuration, NULL while it has none. */
@@ -588,6 +640,10 @@ const struct frr_yang_module_info frr_bfd_info = {
 			.cbs.get_elem = bfd_model_entry_discr_get_elem,
 		},
 		{
+			.xpath = BFD_MODEL_SESSIONS "/single-hop/no-session-reason",
+			.cbs.get_elem = bfd_model_entry_no_session_get_elem,
+		},
+		{
 			.xpath = BFD_MODEL_SESSIONS "/multi-hop",
 			.cbs = {
 				.get_next = bfd_model_entry_get_next_multi_hop,
@@ -598,6 +654,10 @@ const struct frr_yang_module_info frr_bfd_info = {
 		{
 			.xpath = BFD_MODEL_SESSIONS "/multi-hop/local-discriminator",
 			.cbs.get_elem = bfd_model_entry_discr_get_elem,
+		},
+		{
+			.xpath = BFD_MODEL_SESSIONS "/multi-hop/no-session-reason",
+			.cbs.get_elem = bfd_model_entry_no_session_get_elem,
 		},
 		{
 			.xpath = BFD_MODEL_SESSIONS "/sbfd",

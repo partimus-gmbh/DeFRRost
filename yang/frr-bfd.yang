@@ -385,6 +385,28 @@ module frr-bfd {
    * State.
    */
 
+  grouping no-session-reason {
+    leaf no-session-reason {
+      config false;
+      type enumeration {
+        enum another-entry-holds-it {
+          description
+            "Another entry holds the session this entry would use. A
+             session a client (a routing daemon) asked for without an
+             interface or a source address is the session of every
+             entry to its peer in the VRF that it does not tell apart:
+             the first of them takes it, the others hold none. Such
+             an entry takes a session of its own in the commit that
+             removes the other one.";
+        }
+      }
+      description
+        "Why the entry holds no session. Absent while it holds one,
+         and where the session could not be enabled (logged as an
+         error).";
+    }
+  }
+
   grouping session-state {
     description
       "State and counters of a session.";
@@ -907,6 +929,7 @@ module frr-bfd {
              (both logged as errors). The entry is tried again at
              every commit of frr-bfd.";
         }
+        uses no-session-reason;
       }
 
       list multi-hop {
@@ -964,6 +987,7 @@ module frr-bfd {
              (both logged as errors). The entry is tried again at
              every commit of frr-bfd.";
         }
+        uses no-session-reason;
       }
 
       list sbfd {
