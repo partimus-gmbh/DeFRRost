@@ -5433,6 +5433,8 @@ void bgp_free(struct bgp *bgp)
 	safi_t safi;
 	struct bgp_rmap *rmap;
 
+	/* a hold on a table of its RDs would give back to a freed instance */
+	assert(!bgp->rd_table_holds);
 	hook_call(bgp_inst_free, bgp);
 
 	QOBJ_UNREG(bgp);

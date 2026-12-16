@@ -189,6 +189,7 @@ static void nothing_left(void)
 	due("the RDs of the EVPN table", bgp_rd_tables_count(evpn()), 0);
 	due("the tables on the list", listed(), 0);
 	due("the release scheduled", scheduled(), 0);
+	due("the holds the instance counts", bgp.rd_table_holds, 0);
 	due("the tables allocated", MTYPE_BGP_TABLE->n_alloc, tables_before);
 	due("the nodes allocated", MTYPE_BGP_NODE->n_alloc, nodes_before);
 }
@@ -386,6 +387,7 @@ static void case_holder_lets_go(void)
 	dest = dest_under(60, "10.60.1.0/24");
 	held = rd_table(60);
 	bgp_rd_table_hold(held);
+	due("the holds the instance counts", bgp.rd_table_holds, 1);
 	bgp_dest_unlock_node(dest);
 	due("the events run", run_release(), 0);
 	due("the RD whose table is held", rd_present(60), 1);
@@ -772,6 +774,7 @@ static void case_named_holder_and_queue(void)
 	queue_take(dest);
 	bgp_dest_unlock_node(dest);
 	instance_end();
+	due("the holds the instance counts at its end", bgp.rd_table_holds, 2);
 	bgp_rd_table_release(table);
 	due("the holds after the last named holder let go", table->rd_holds, 1);
 	due("the tables allocated after the last named holder let go", MTYPE_BGP_TABLE->n_alloc,

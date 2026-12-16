@@ -742,11 +742,16 @@ struct bgp {
 
 	/*
 	 * The tables of RDs of the two-level RIBs that lost their last node,
-	 * each with a lock of the list, and the event that releases them
+	 * listed without a reference, and the event that releases them
 	 * (bgp_table.c).
 	 */
 	struct bgp_emptied_rd_tables_head emptied_rd_tables;
 	struct event *t_emptied_rd_tables;
+	/*
+	 * The holds on the tables of its RDs: every holder gives its hold
+	 * back while the instance is there (bgp_rd_table_hold()).
+	 */
+	uint32_t rd_table_holds;
 
 	uint32_t v_maxmed_onstartup; /* Duration of max-med on start-up */
 #define BGP_MAXMED_ONSTARTUP_UNCONFIGURED  0 /* 0 means off, its the default */

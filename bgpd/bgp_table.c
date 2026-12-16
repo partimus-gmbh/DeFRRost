@@ -257,6 +257,11 @@ static void bgp_rd_entry_act(struct bgp_table *table, const struct bgp_rd_entry_
 	struct bgp *bgp = table->bgp;
 
 	assert(!(actions & BGP_RD_ENTRY_INVALID));
+	/* the instance counts the holds on the tables of its RDs */
+	if (bgp && state->holds >= table->rd_holds)
+		bgp->rd_table_holds += state->holds - table->rd_holds;
+	else if (bgp)
+		bgp->rd_table_holds -= table->rd_holds - state->holds;
 	table->rd_holds = state->holds;
 	if (actions & BGP_RD_ENTRY_UNLIST)
 		bgp_emptied_rd_tables_del(&bgp->emptied_rd_tables, table);

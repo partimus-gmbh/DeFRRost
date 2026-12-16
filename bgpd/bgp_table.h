@@ -233,7 +233,16 @@ extern struct bgp_table *bgp_rd_table_get(struct bgp_table *root, const struct p
 /*
  * A hold on the table of an RD in its root, across events: the table
  * stays in its root while held, and stays readable, its RD too, after the
- * end of the instance took it out.
+ * end of the instance took it out. bgp_table_lock() on such a table is
+ * the same hold.
+ *
+ * A hold keeps the table, not its instance: the give back and the end of
+ * the table read the instance (its state, its Add-Path and BGP-LS data).
+ * So a holder gives its hold back while the instance is there: a walker
+ * within its call, queued work before the end of the instance cancels it,
+ * and a holder that can outlive the instance's end holds the instance too,
+ * as a leaked path's parent does (bgp_path_info_leak_parent_set()). The
+ * instance counts the holds and refuses to be freed with one left.
  */
 extern void bgp_rd_table_hold(struct bgp_table *table);
 /* Give back a hold: the table may go, in the release event or at once. */
