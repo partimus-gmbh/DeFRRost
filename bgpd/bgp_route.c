@@ -5868,6 +5868,13 @@ static void bgp_process_internal(struct bgp *bgp, struct bgp_dest *dest,
 		}
 	}
 
+	/*
+	 * The work is the instance's that owns the table of dest, whatever
+	 * instance the caller names (a path's peer may be another instance's):
+	 * its queue holds it, its end takes it back, its worker selects with it.
+	 */
+	bgp = bgp_dest_table(dest)->bgp;
+
 	/* already scheduled for processing? */
 	if (CHECK_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED)) {
 		bgp->node_already_on_queue++;

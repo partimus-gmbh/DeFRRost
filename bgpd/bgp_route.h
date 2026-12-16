@@ -1036,6 +1036,9 @@ extern void bgp_update_check_valid_flags(struct bgp *bgp, struct peer *peer, str
  *
  * bgp_process_early adds the route for processing at the beginning
  * of the current queue for processing.
+ *
+ * The route is queued on the instance that owns the table of dest, not
+ * on bgp.
  */
 extern void bgp_process(struct bgp *bgp, struct bgp_dest *dest,
 			struct bgp_path_info *pi, afi_t afi, safi_t safi);
