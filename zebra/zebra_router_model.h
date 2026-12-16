@@ -14,9 +14,24 @@ extern "C" {
 #endif
 
 #define ROUTER_MODEL_TOP "/frr-router:router"
+/* the container of frr-zebra that holds the classic router wide settings */
+#define ROUTER_MODEL_ZEBRA "/frr-zebra:zebra"
 
-/* frr-router in mgmtd: the module without callbacks. */
+struct nb_config;
+struct nb_config_cbs;
+
+/* frr-router in mgmtd: the module without callbacks, with the rules below. */
 extern const struct frr_yang_module_info frr_router_cli_info;
+
+/*
+ * The rules of frr-router that read the configuration alone
+ * (zebra_router_model.c), and the nodes of other modules whose changes run
+ * them.
+ */
+extern int zebra_router_validate_candidate(const struct nb_config *candidate,
+					   const struct nb_config_cbs *changes, char *errmsg,
+					   size_t errmsg_len);
+extern const char *const zebra_router_validate_on[];
 
 #ifdef __cplusplus
 }
