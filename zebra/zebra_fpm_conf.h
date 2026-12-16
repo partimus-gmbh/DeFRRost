@@ -17,8 +17,6 @@
 extern "C" {
 #endif
 
-struct lyd_node;
-
 struct zebra_fpm_conf {
 	/* a server is configured: addr holds it, else addr is zeroed */
 	bool server;
@@ -27,11 +25,6 @@ struct zebra_fpm_conf {
 	bool use_route_replace;
 };
 
-/*
- * The settings of fpm, a container fpm of a model (its server, address,
- * port, use-next-hop-groups and use-route-replace), into conf.
- */
-extern void zebra_fpm_conf_read(const struct lyd_node *fpm, struct zebra_fpm_conf *conf);
 
 /* The module's consumer of the settings, NULL when it unloads. */
 extern void zebra_fpm_conf_consumer_set(void (*apply)(const struct zebra_fpm_conf *conf));

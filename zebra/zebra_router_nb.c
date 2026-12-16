@@ -20,6 +20,7 @@
 #include <zebra.h>
 
 #include "lib/darr.h"
+#include "lib/libfrr.h"
 #include "lib/frrevent.h"
 #include "lib/northbound.h"
 #include "lib/printfrr.h"
@@ -152,6 +153,34 @@ static int router_leaf_destroy(struct nb_cb_destroy_args *args)
 	return NB_OK;
 }
 
+/* The settings of the static pseudowire dnode, an entry of mpls/pseudowire. */
+static void router_pseudowire_read(const struct lyd_node *dnode, struct zebra_pw_static_conf *conf)
+{
+	struct ipaddr addr;
+
+	memset(conf, 0, sizeof(*conf));
+	strlcpy(conf->ifname, yang_dnode_get_string(dnode, "interface"), sizeof(conf->ifname));
+	conf->af = AF_UNSPEC;
+	conf->local_label = MPLS_INVALID_LABEL;
+	conf->remote_label = MPLS_INVALID_LABEL;
+	if (yang_dnode_exists(dnode, "local-label")) {
+		conf->local_label = yang_dnode_get_uint32(dnode, "local-label");
+		conf->remote_label = yang_dnode_get_uint32(dnode, "remote-label");
+	}
+	if (yang_dnode_exists(dnode, "neighbor")) {
+		yang_dnode_get_ip(&addr, dnode, "neighbor");
+		if (IS_IPADDR_V4(&addr)) {
+			conf->af = AF_INET;
+			conf->nexthop.ipv4 = addr.ipaddr_v4;
+		} else {
+			conf->af = AF_INET6;
+			conf->nexthop.ipv6 = addr.ipaddr_v6;
+		}
+	}
+	if (yang_dnode_get_bool(dnode, "control-word"))
+		SET_FLAG(conf->flags, F_PSEUDOWIRE_CWORD);
+}
+
 /*
  * XPath: /frr-router:router/mpls/pseudowire
  */
@@ -166,7 +195,7 @@ static void router_pseudowire_apply_finish(struct nb_cb_apply_finish_args *args)
 {
 	struct zebra_pw_static_conf conf;
 
-	zebra_pw_static_conf_read(args->dnode, "interface", "local-label", "remote-label", &conf);
+	router_pseudowire_read(args->dnode, &conf);
 	zebra_pw_static_set(&conf);
 }
 
@@ -188,6 +217,53 @@ static int router_fpm_validate(enum nb_event event, const struct lyd_node *dnode
 	return NB_ERR_VALIDATION;
 }
 
+/* the value of the boolean leaf name of fpm, its default (true) when absent */
+static bool router_fpm_flag(const struct lyd_node *fpm, const char *name)
+{
+	if (!yang_dnode_exists(fpm, name))
+		return true;
+	return yang_dnode_get_bool(fpm, "%s", name);
+}
+
+/* The settings of the container fpm. */
+static void router_fpm_read(const struct lyd_node *fpm, struct zebra_fpm_conf *conf)
+{
+	const struct lyd_node *server = yang_dnode_get(fpm, "server");
+	struct sockaddr_in *sin;
+	struct sockaddr_in6 *sin6;
+	struct ipaddr address;
+	uint16_t port = FPM_DEFAULT_PORT;
+
+	memset(conf, 0, sizeof(*conf));
+	conf->use_nhg = router_fpm_flag(fpm, "use-next-hop-groups");
+	conf->use_route_replace = router_fpm_flag(fpm, "use-route-replace");
+	if (!server)
+		return;
+
+	yang_dnode_get_ip(&address, server, "address");
+	if (yang_dnode_exists(server, "port"))
+		port = yang_dnode_get_uint16(server, "port");
+
+	switch (address.ipa_type) {
+	case IPADDR_V4:
+		sin = (struct sockaddr_in *)&conf->addr;
+		sin->sin_family = AF_INET;
+		sin->sin_port = htons(port);
+		sin->sin_addr = address.ipaddr_v4;
+		conf->server = true;
+		break;
+	case IPADDR_V6:
+		sin6 = (struct sockaddr_in6 *)&conf->addr;
+		sin6->sin6_family = AF_INET6;
+		sin6->sin6_port = htons(port);
+		sin6->sin6_addr = address.ipaddr_v6;
+		conf->server = true;
+		break;
+	case IPADDR_NONE:
+		break;
+	}
+}
+
 /*
  * XPath: /frr-router:router/fpm
  */
@@ -195,7 +271,7 @@ static void router_fpm_apply_finish(struct nb_cb_apply_finish_args *args)
 {
 	struct zebra_fpm_conf conf;
 
-	zebra_fpm_conf_read(args->dnode, &conf);
+	router_fpm_read(args->dnode, &conf);
 	zebra_fpm_conf_apply(&conf);
 }
 
