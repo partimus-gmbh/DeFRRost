@@ -108,6 +108,7 @@ lib/defaults_yang.c
 lib/defaults_yang.h
 lib/filter_rules.c
 lib/filter_rules.h
+lib/keychain_model.c
 lib/mgmt_be_daemon.c
 lib/mgmt_be_daemon.h
 lib/model_driven.c
@@ -117,6 +118,8 @@ lib/policy_hold.h
 lib/policy_hold_engines.h
 lib/routemap_clauses.c
 lib/routemap_clauses.h
+lib/system_model.c
+lib/system_model.h
 lib/yang_enum.c
 lib/yang_enum.h
 mgmtd/mgmt_mdcli.c

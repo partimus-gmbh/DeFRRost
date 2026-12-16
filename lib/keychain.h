@@ -51,6 +51,8 @@ struct keychain_algo_info {
 extern const struct frr_yang_module_info ietf_key_chain_info;
 extern const struct frr_yang_module_info ietf_key_chain_cli_info;
 extern const struct frr_yang_module_info ietf_key_chain_deviation_info;
+/* frr-key-chain, the key chains of the MD-CLI (keychain_model.c) */
+extern const struct frr_yang_module_info frr_key_chain_nb_info;
 
 extern const struct keychain_algo_info algo_info[];
 uint16_t keychain_get_block_size(enum keychain_hash_algo key);
