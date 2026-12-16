@@ -25,6 +25,7 @@ from lib.md_cli import md_ok
 from lib.mgmt_edit import (
     PARSER_REJECTION,
     datastore,
+    edit_refused,
     native_edit_refused,
     refused,
     rejections,
@@ -299,6 +300,19 @@ def test_classic_command_gone(tgen, line):
 def test_classic_vrf_command_gone(tgen, line):
     "vtysh knows no classic command of zebra's settings of a VRF."
     unknown(tgen.gears["r1"], ["vrf red", line])
+
+
+def test_fpm_port_zero_refused(tgen):
+    """The FPM server's port is 1 to 65535: mgmtd's schema refuses 0, for
+    a zebra with or without dplane_fpm_nl alike."""
+    edit_refused(
+        tgen.gears["r1"],
+        "merge",
+        TOP,
+        {"frr-router:router": {"fpm": {"server": {"address": "127.0.0.1", "port": 0}}}},
+        "Unsatisfied range",
+        TOP,
+    )
 
 
 def test_frr_zebra_container_gone(tgen):
