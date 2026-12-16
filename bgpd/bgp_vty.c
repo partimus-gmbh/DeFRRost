@@ -568,59 +568,6 @@ int bgp_vty_find_and_parse_afi_safi_bgp(struct vty *vty,
 	return *idx;
 }
 
-/* Utility function for looking up peer from VTY.  */
-
-/* Utility function for looking up peer or peer group.  */
-/* This is used only for configuration, so disallow if attempted on
- * a dynamic neighbor.
- */
-struct peer *peer_and_group_lookup_vty(struct vty *vty, const char *peer_str)
-{
-	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
-	int ret;
-	union sockunion su;
-	struct peer *peer = NULL;
-	struct peer_group *group = NULL;
-
-	if (!bgp) {
-		return NULL;
-	}
-
-	ret = str2sockunion(peer_str, &su);
-	if (ret == 0) {
-		/* IP address, locate peer: never one on an interface. */
-		peer = peer_lookup_address(bgp, &su);
-	} else {
-		/* Not IP, could match either peer configured on interface or a
-		 * group. */
-		peer = peer_lookup_by_conf_if(bgp, peer_str);
-		if (!peer)
-			group = peer_group_lookup(bgp, peer_str);
-	}
-
-	if (peer) {
-		if (peer_dynamic_neighbor(peer)) {
-			zlog_warn(
-				"%pBP: Operation not allowed on a dynamic neighbor",
-				peer);
-			vty_out(vty,
-				"%% Operation not allowed on a dynamic neighbor\n");
-			return NULL;
-		}
-
-		return peer;
-	}
-
-	if (group)
-		return group->conf;
-
-	zlog_warn("Specify remote-as or peer-group commands first before: %s",
-		  vty->buf);
-	vty_out(vty, "%% Specify remote-as or peer-group commands first\n");
-
-	return NULL;
-}
-
 /* BGP clear sort. */
 enum clear_sort {
 	clear_all,
@@ -1297,6 +1244,7 @@ DEFPY (show_ip_bgp_neighbor_damp_param,
 	afi_t afi = AFI_IP;
 	safi_t safi = SAFI_UNICAST;
 	struct peer *peer;
+	struct bgp *bgp;
 
 	if (argv_find(argv, argc, "ip", &idx))
 		afi = AFI_IP;
@@ -1304,7 +1252,13 @@ DEFPY (show_ip_bgp_neighbor_damp_param,
 		afi = AFI_IP;
 	if (argv_find(argv, argc, "ipv6", &idx))
 		afi = AFI_IP6;
-	peer = peer_and_group_lookup_vty(vty, neighbor);
+	/* an operational command: the default instance, no configuration context */
+	bgp = bgp_get_default();
+	if (!bgp) {
+		vty_out(vty, "%% No BGP process is configured\n");
+		return CMD_WARNING;
+	}
+	peer = peer_lookup_in_view(vty, bgp, neighbor, !!json);
 	if (!peer)
 		return CMD_WARNING;
 	if (json)

@@ -19015,6 +19015,27 @@ void bgp_distance_access_list_update(struct bgp *bgp, const char *name)
 
 
 /* Display specified route of BGP table. */
+/*
+ * The instance an operational command names, the default one without a
+ * name. These commands run at the enable node: no configuration context
+ * names an instance there.
+ */
+static struct bgp *bgp_clear_damp_instance(struct vty *vty, const char *view_name)
+{
+	struct bgp *bgp;
+
+	if (view_name) {
+		bgp = bgp_lookup_by_name(view_name);
+		if (bgp == NULL)
+			vty_out(vty, "%% Can't find BGP instance %s\n", view_name);
+		return bgp;
+	}
+	bgp = bgp_get_default();
+	if (bgp == NULL)
+		vty_out(vty, "%% No BGP process is configured\n");
+	return bgp;
+}
+
 static int bgp_clear_damp_route(struct vty *vty, const char *view_name, const char *ip_str,
 				afi_t afi, safi_t safi, int prefix_check)
 {
@@ -19023,23 +19044,10 @@ static int bgp_clear_damp_route(struct vty *vty, const char *view_name, const ch
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
 	struct bgp_path_info *pi_temp;
-	struct bgp *bgp;
+	struct bgp *bgp = bgp_clear_damp_instance(vty, view_name);
 
-	/* BGP structure lookup. */
-	if (view_name) {
-		bgp = bgp_lookup_by_name(view_name);
-		if (bgp == NULL) {
-			vty_out(vty, "%% Can't find BGP instance %s\n",
-				view_name);
-			return CMD_WARNING;
-		}
-	} else {
-		bgp = bgp_get_default();
-		if (bgp == NULL) {
-			vty_out(vty, "%% No BGP process is configured\n");
-			return CMD_WARNING;
-		}
-	}
+	if (bgp == NULL)
+		return CMD_WARNING;
 
 	/* Check IP address argument. */
 	ret = str2prefix(ip_str, &match);
@@ -19093,7 +19101,10 @@ DEFUN (clear_ip_bgp_dampening,
        BGP_STR
        "Clear route flap dampening information\n")
 {
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp *bgp = bgp_clear_damp_instance(vty, NULL);
+
+	if (bgp == NULL)
+		return CMD_WARNING;
 	bgp_damp_info_clear(bgp, &bgp->damp[AFI_IP][SAFI_UNICAST], AFI_IP, SAFI_UNICAST);
 	return CMD_SUCCESS;
 }
