@@ -1259,7 +1259,7 @@ static struct route_entry *rib_choose_best(struct route_entry *current,
 }
 
 /*
- * Withdraw the main-table copy that `ip import-table` made of a kernel
+ * Withdraw the main-table copy that a kernel table import made of a kernel
  * route that the kernel has removed.  Other routes are withdrawn once the
  * dataplane delete completes (rib_process_result_import_table_del()), but
  * zebra sends no delete for a kernel route.

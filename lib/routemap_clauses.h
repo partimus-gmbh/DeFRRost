@@ -276,7 +276,7 @@ enum routemap_context {
 	 */
 	ROUTEMAP_CTX_BGP_LEAK,
 	ROUTEMAP_CTX_BGP_EVPN_EXPORT,
-	/* zebra: ip protocol, ip import-table, ip nht (decides only) */
+	/* zebra: the install filter, the kernel table import, the nht filter (decides only) */
 	ROUTEMAP_CTX_ZEBRA_PROTOCOL,
 	ROUTEMAP_CTX_ZEBRA_IMPORT_TABLE,
 	ROUTEMAP_CTX_ZEBRA_NHT,

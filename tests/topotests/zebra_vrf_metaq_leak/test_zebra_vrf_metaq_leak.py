@@ -26,7 +26,7 @@ inactive until the daemon was restarted.
 Reproduction strategy (deterministic)
 -------------------------------------
 1. Put kernel routes in user-VRF RED and let them install.
-2. Freeze meta-queue processing with `zebra work-queue 10000` so anything we
+2. Freeze meta-queue processing with rib work-queue-hold-time 10000 so anything we
    enqueue from here on just sits on its sub-queue.
 3. Flap an interface: if_up() -> rib_update_handle_vrf_all(RIB_UPDATE_KERNEL)
    sets ROUTE_ENTRY_CHANGED and calls rib_queue_add() *directly* on RED's kernel

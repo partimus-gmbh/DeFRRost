@@ -535,7 +535,7 @@ static void zserv_client_event(struct zserv *client,
  * items from the socked buffer. This way we ensure
  *  - Client IO thread always tries to read the socket buffer and add more
  *    items to the ibuf_fifo (until max limit)
- *  - the hidden config change (zebra zapi-packets <>) is taken into account.
+ *  - a change of the setting rib zapi-packets is taken into account.
  */
 static void zserv_process_messages(struct event *event)
 {

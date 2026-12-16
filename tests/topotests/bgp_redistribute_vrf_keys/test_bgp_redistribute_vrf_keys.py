@@ -9,7 +9,7 @@ every kind, in a
 bgpd. r1 runs zebra, staticd and bgpd with the default instance
 and the VRF instances RED and BLUE.
 
-- `redistribute table 100` (zebra's `ip import-table 100` makes
+- `redistribute table 100` (zebra's kernel-table-import of table 100 makes
   10.100.0.1/32 a route of the kind table, instance 100, in the default
   VRF): RED registers it first, then the default instance; the default
   instance gets the route that is already there. RED's removal leaves the

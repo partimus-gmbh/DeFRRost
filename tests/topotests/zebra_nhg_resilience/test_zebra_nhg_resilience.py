@@ -7,7 +7,7 @@
 #
 
 """
-Test that 'zebra nexthop-group resilience ...' causes every zebra-created
+Test that frr-router's nexthop-group resilience causes every zebra-created
 multipath nexthop group to be installed as a resilient nexthop group using
 the configured parameters, while singleton groups are left alone and the
 configuration can be removed again.
