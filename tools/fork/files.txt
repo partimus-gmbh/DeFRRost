@@ -109,6 +109,8 @@ lib/defaults_yang.h
 lib/filter_rules.c
 lib/filter_rules.h
 lib/keychain_model.c
+lib/log_plan.c
+lib/log_plan.h
 lib/mgmt_be_daemon.c
 lib/mgmt_be_daemon.h
 lib/model_driven.c

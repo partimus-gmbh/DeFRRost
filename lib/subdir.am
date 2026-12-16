@@ -70,6 +70,7 @@ lib_libfrr_la_SOURCES = \
 	lib/log_cli.c \
 	lib/log_filter.c \
 	lib/log_nb.c \
+	lib/log_plan.c \
 	lib/log_vty.c \
 	lib/md5.c \
 	lib/memory.c \
@@ -265,6 +266,7 @@ nobase_pkginclude_HEADERS += \
 	lib/linklist.h \
 	lib/link_state.h \
 	lib/log.h \
+	lib/log_plan.h \
 	lib/log_vty.h \
 	lib/md5.h \
 	lib/memory.h \
