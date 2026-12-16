@@ -299,7 +299,6 @@ static const struct frr_yang_module_info *const zebra_yang_modules[] = {
 
 static const char *const zebra_config_xpaths[] = {
 	"/frr-affinity-map:lib",
-	"/frr-zebra:zebra",
 	"/frr-router:router",
 	"/frr-interface:lib",
 	"/frr-vrf:lib",
@@ -310,7 +309,6 @@ static const char *const zebra_oper_xpaths[] = {
 	"/frr-backend:clients",
 	"/frr-interface:lib/interface",
 	"/frr-vrf:lib/vrf",
-	"/frr-zebra:zebra",
 	"/frr-router:router",
 	"/frr-services:services",
 };

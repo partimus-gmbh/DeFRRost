@@ -290,16 +290,14 @@ static void router_vrf_setting(const struct zvs_setting *s, bool set)
 
 void zebra_router_vrf_reconcile(const struct lyd_node *tree)
 {
-	struct zvs_setting *wanted = NULL, *classic = NULL;
+	struct zvs_setting *wanted = NULL;
 	struct zvs_vrf *vrfs = router_vrfs();
 	struct zvs_op *ops = NULL;
 	const struct zvs_op *op;
 
-	if (tree) {
+	if (tree)
 		zebra_router_wanted(tree, &wanted);
-		zebra_router_classic(tree, &classic);
-	}
-	zvs_plan(wanted, classic, vrfs, router_vrf_applied, &ops);
+	zvs_plan(wanted, NULL, vrfs, router_vrf_applied, &ops);
 	darr_foreach_p (ops, op) {
 		switch (op->kind) {
 		case ZVS_OP_SET:
@@ -316,7 +314,6 @@ void zebra_router_vrf_reconcile(const struct lyd_node *tree)
 	darr_free(ops);
 	darr_free(vrfs);
 	darr_free(wanted);
-	darr_free(classic);
 }
 
 static void router_vrf_reconcile_event(struct event *event)
@@ -349,9 +346,6 @@ static void router_l3vpn_finish(struct nb_cb_apply_finish_args *args)
 const struct frr_yang_module_info frr_router_info = {
 	.name = "frr-router",
 	.features = (const char **)router_model_features,
-	/* also for commits made in zebra directly */
-	.validate_candidate = zebra_router_validate_candidate,
-	.validate_on = zebra_router_validate_on,
 	.nodes = {
 		{
 			.xpath = ROUTER_MODEL_TOP "/forwarding/ipv4",

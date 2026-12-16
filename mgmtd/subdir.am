@@ -12,7 +12,6 @@ vtysh_daemons += mgmtd
 
 clippy_scan += \
 	mgmtd/mgmt_vty.c \
-	zebra/dplane_fpm_nl_cli.c \
 	# end
 
 lib_LTLIBRARIES += mgmtd/libmgmt_be_nb.la
@@ -25,7 +24,6 @@ mgmtd_libmgmt_be_nb_la_SOURCES = \
 	isisd/isis_cli.c \
 	isisd/isis_nb_check.c \
 	zebra/zebra_cli.c \
-	zebra/dplane_fpm_nl_cli.c \
 	zebra/zebra_router_model.c \
 	zebra/zebra_services_model.c \
 	zebra/zebra_services_resolve.c \
@@ -77,7 +75,6 @@ noinst_HEADERS += \
 	mgmtd/mgmt_txn.h \
 	mgmtd/mgmt_txn_priv.h \
 	zebra/zebra_cli.h \
-	zebra/dplane_fpm_nl_cli.h \
 	# end
 
 sbin_PROGRAMS += mgmtd/mgmtd
@@ -99,7 +96,6 @@ nodist_mgmtd_mgmtd_SOURCES = \
 	yang/frr-router.yang.c \
 	yang/frr-zebra.yang.c \
 	yang/frr-bfd.yang.c \
-	yang/frr-zebra-fpm.yang.c \
 	yang/frr-vrrpd.yang.c \
 	yang/frr-isisd.yang.c \
 	yang/frr-services.yang.c \

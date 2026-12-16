@@ -40,7 +40,7 @@
 #include "lib/frrscript.h"
 
 /*
- * XPath: /frr-zebra:zebra/ip-forwarding
+ * XPath: /frr-router:router/forwarding/ipv4
  */
 int zebra_ip_forwarding_modify(struct nb_cb_modify_args *args)
 {
@@ -79,7 +79,7 @@ int zebra_ip_forwarding_destroy(struct nb_cb_destroy_args *args)
 }
 
 /*
- * XPath: /frr-zebra:zebra/ipv6-forwarding
+ * XPath: /frr-router:router/forwarding/ipv6
  */
 int zebra_ipv6_forwarding_modify(struct nb_cb_modify_args *args)
 {
@@ -118,7 +118,7 @@ int zebra_ipv6_forwarding_destroy(struct nb_cb_destroy_args *args)
 }
 
 /*
- * XPath: /frr-zebra:zebra/workqueue-hold-timer
+ * XPath: /frr-router:router/rib/work-queue-hold-time
  */
 int zebra_workqueue_hold_timer_modify(struct nb_cb_modify_args *args)
 {
@@ -133,7 +133,7 @@ int zebra_workqueue_hold_timer_modify(struct nb_cb_modify_args *args)
 }
 
 /*
- * XPath: /frr-zebra:zebra/zapi-packets
+ * XPath: /frr-router:router/rib/zapi-packets
  */
 int zebra_zapi_packets_modify(struct nb_cb_modify_args *args)
 {
@@ -168,103 +168,7 @@ static int zebra_import_kernel_table_apply(const struct lyd_node *dnode, bool ad
 }
 
 /*
- * XPath: /frr-zebra:zebra/import-kernel-table
- */
-int zebra_import_kernel_table_create(struct nb_cb_create_args *args)
-{
-	uint32_t table_id;
-
-	/* apply_finish handles creation */
-	if (args->event != NB_EV_VALIDATE)
-		return NB_OK;
-
-	table_id = yang_dnode_get_uint32(args->dnode, "table-id");
-
-	if (!is_zebra_valid_kernel_table(table_id) || is_zebra_main_routing_table(table_id)) {
-		snprintfrr(args->errmsg, args->errmsg_len,
-			   "invalid routing table ID %u: must be a valid non-main table", table_id);
-		return NB_ERR_VALIDATION;
-	}
-
-	return NB_OK;
-}
-
-int zebra_import_kernel_table_destroy(struct nb_cb_destroy_args *args)
-{
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	if (zebra_import_kernel_table_apply(args->dnode, false) < 0)
-		return NB_ERR;
-
-	return NB_OK;
-}
-
-void zebra_import_kernel_table_apply_finish(struct nb_cb_apply_finish_args *args)
-{
-	if (zebra_import_kernel_table_apply(args->dnode, true) < 0)
-		zlog_err("Failed to import kernel table");
-}
-
-/*
- * XPath: /frr-zebra:zebra/import-kernel-table/distance
- */
-int zebra_import_kernel_table_distance_modify(struct nb_cb_modify_args *args)
-{
-	/* handled in apply_finish callback of the parent node */
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-zebra:zebra/import-kernel-table/route-map
- */
-int zebra_import_kernel_table_route_map_modify(struct nb_cb_modify_args *args)
-{
-	/* handled in apply_finish callback of the parent node */
-	return NB_OK;
-}
-
-int zebra_import_kernel_table_route_map_destroy(struct nb_cb_destroy_args *args)
-{
-	/* handled in apply_finish callback of the parent node */
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-zebra:zebra/allow-external-route-update
- */
-int zebra_allow_external_route_update_create(struct nb_cb_create_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-		break;
-	case NB_EV_APPLY:
-		zebra_router_allow_delete_set(true);
-		break;
-	}
-
-	return NB_OK;
-}
-
-int zebra_allow_external_route_update_destroy(struct nb_cb_destroy_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-		break;
-	case NB_EV_APPLY:
-		zebra_router_allow_delete_set(false);
-		break;
-	}
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-zebra:zebra/dplane-queue-limit
+ * XPath: /frr-router:router/rib/dataplane-queue-limit
  */
 int zebra_dplane_queue_limit_modify(struct nb_cb_modify_args *args)
 {
@@ -279,7 +183,7 @@ int zebra_dplane_queue_limit_modify(struct nb_cb_modify_args *args)
 }
 
 /*
- * XPath: /frr-zebra:zebra/nexthop-group/resilience
+ * XPath: /frr-router:router/nexthop-group/resilience
  */
 int zebra_nexthop_group_resilience_create(struct nb_cb_create_args *args)
 {
@@ -309,7 +213,7 @@ void zebra_nexthop_group_resilience_apply_finish(
 }
 
 /*
- * XPath: /frr-zebra:zebra/nexthop-group/resilience/buckets
+ * XPath: /frr-router:router/nexthop-group/resilience/buckets
  */
 int zebra_nexthop_group_resilience_buckets_modify(
 	struct nb_cb_modify_args *args)
@@ -319,7 +223,7 @@ int zebra_nexthop_group_resilience_buckets_modify(
 }
 
 /*
- * XPath: /frr-zebra:zebra/nexthop-group/resilience/idle-timer
+ * XPath: /frr-router:router/nexthop-group/resilience/idle-timer
  */
 int zebra_nexthop_group_resilience_idle_timer_modify(
 	struct nb_cb_modify_args *args)
@@ -329,7 +233,7 @@ int zebra_nexthop_group_resilience_idle_timer_modify(
 }
 
 /*
- * XPath: /frr-zebra:zebra/nexthop-group/resilience/unbalanced-timer
+ * XPath: /frr-router:router/nexthop-group/resilience/unbalanced-timer
  */
 int zebra_nexthop_group_resilience_unbalanced_timer_modify(
 	struct nb_cb_modify_args *args)
@@ -339,29 +243,10 @@ int zebra_nexthop_group_resilience_unbalanced_timer_modify(
 }
 
 #if HAVE_BFDD == 0
-/*
- * XPath: /frr-zebra:zebra/ptm-enable
- */
-int zebra_ptm_enable_modify(struct nb_cb_modify_args *args)
-{
-	bool ptm;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	ptm = yang_dnode_get_bool(args->dnode, NULL);
-
-	if (ptm)
-		zebra_global_ptm_enable();
-	else
-		zebra_global_ptm_disable();
-
-	return NB_OK;
-}
 #endif
 
 /*
- * XPath: /frr-zebra:zebra/route-map-delay
+ * XPath: /frr-router:router/rib/route-map-delay
  */
 int zebra_route_map_delay_modify(struct nb_cb_modify_args *args)
 {
@@ -376,7 +261,7 @@ int zebra_route_map_delay_modify(struct nb_cb_modify_args *args)
 }
 
 /*
- * XPath: /frr-zebra:zebra/nexthop-group/kernel-install
+ * XPath: /frr-router:router/nexthop-group/kernel-install
  */
 int zebra_nexthop_group_kernel_install_modify(struct nb_cb_modify_args *args)
 {
@@ -389,7 +274,7 @@ int zebra_nexthop_group_kernel_install_modify(struct nb_cb_modify_args *args)
 }
 
 /*
- * XPath: /frr-zebra:zebra/nexthop-group/kernel-install-protocol-only
+ * XPath: /frr-router:router/nexthop-group/protocol-only
  */
 int zebra_nexthop_group_kernel_install_protocol_only_modify(struct nb_cb_modify_args *args)
 {
@@ -402,7 +287,7 @@ int zebra_nexthop_group_kernel_install_protocol_only_modify(struct nb_cb_modify_
 }
 
 /*
- * XPath: /frr-zebra:zebra/nexthop-group/keep-time
+ * XPath: /frr-router:router/nexthop-group/keep-time
  */
 int zebra_nexthop_group_keep_time_modify(struct nb_cb_modify_args *args)
 {
@@ -415,7 +300,7 @@ int zebra_nexthop_group_keep_time_modify(struct nb_cb_modify_args *args)
 }
 
 /*
- * XPath: /frr-zebra:zebra/resolve-via-backup
+ * XPath: /frr-router:router/rib/resolve-via-backup
  */
 int zebra_resolve_via_backup_modify(struct nb_cb_modify_args *args)
 {
@@ -428,7 +313,7 @@ int zebra_resolve_via_backup_modify(struct nb_cb_modify_args *args)
 }
 
 /*
- * XPath: /frr-zebra:zebra/pbr-nexthop-resolve
+ * XPath: /frr-router:router/rib/pbr-nexthop-resolve
  */
 int zebra_pbr_nexthop_resolve_modify(struct nb_cb_modify_args *args)
 {
@@ -441,7 +326,7 @@ int zebra_pbr_nexthop_resolve_modify(struct nb_cb_modify_args *args)
 }
 
 /*
- * XPath: /frr-zebra:zebra/netlink-batch-tx-buffer
+ * XPath: /frr-router:router/kernel/netlink-batch
  */
 int zebra_netlink_batch_tx_buffer_create(struct nb_cb_create_args *args)
 {
@@ -466,7 +351,7 @@ void zebra_netlink_batch_tx_buffer_apply_finish(struct nb_cb_apply_finish_args *
 }
 
 /*
- * XPath: /frr-zebra:zebra/netlink-batch-tx-buffer/size
+ * XPath: /frr-router:router/kernel/netlink-batch/size
  */
 int zebra_netlink_batch_tx_buffer_size_modify(struct nb_cb_modify_args *args)
 {
@@ -475,7 +360,7 @@ int zebra_netlink_batch_tx_buffer_size_modify(struct nb_cb_modify_args *args)
 }
 
 /*
- * XPath: /frr-zebra:zebra/netlink-batch-tx-buffer/send-threshold
+ * XPath: /frr-router:router/kernel/netlink-batch/send-threshold
  */
 int zebra_netlink_batch_tx_buffer_send_threshold_modify(struct nb_cb_modify_args *args)
 {
@@ -484,7 +369,7 @@ int zebra_netlink_batch_tx_buffer_send_threshold_modify(struct nb_cb_modify_args
 }
 
 /*
- * XPath: /frr-zebra:zebra/protodown-reason-bit
+ * XPath: /frr-router:router/kernel/protodown-reason-bit
  */
 int zebra_protodown_reason_bit_modify(struct nb_cb_modify_args *args)
 {
@@ -498,7 +383,7 @@ int zebra_protodown_reason_bit_modify(struct nb_cb_modify_args *args)
 
 #ifdef HAVE_SCRIPTING
 /*
- * XPath: /frr-zebra:zebra/on-rib-process-script
+ * XPath: /frr-router:router/rib/on-rib-process-script
  */
 int zebra_on_rib_process_script_modify(struct nb_cb_modify_args *args)
 {
@@ -558,7 +443,7 @@ static mpls_label_t zebra_mpls_label(const struct lyd_node *dnode, int family)
 }
 
 /*
- * XPath: /frr-zebra:zebra/mpls/static-lsp
+ * XPath: /frr-router:router/mpls/static-lsp
  */
 int zebra_mpls_static_lsp_create(struct nb_cb_create_args *args)
 {
@@ -579,7 +464,7 @@ int zebra_mpls_static_lsp_destroy(struct nb_cb_destroy_args *args)
 }
 
 /*
- * XPath: /frr-zebra:zebra/mpls/static-lsp/nexthop
+ * XPath: /frr-router:router/mpls/static-lsp/next-hop
  */
 int zebra_mpls_static_lsp_nexthop_create(struct nb_cb_create_args *args)
 {
@@ -604,7 +489,7 @@ int zebra_mpls_static_lsp_nexthop_destroy(struct nb_cb_destroy_args *args)
 }
 
 /*
- * XPath: /frr-zebra:zebra/mpls/static-lsp/nexthop/out-label
+ * XPath: /frr-router:router/mpls/static-lsp/next-hop/out-label
  */
 int zebra_mpls_static_lsp_nexthop_out_label_modify(struct nb_cb_modify_args *args)
 {
@@ -626,7 +511,7 @@ int zebra_mpls_static_lsp_nexthop_out_label_modify(struct nb_cb_modify_args *arg
 }
 
 /*
- * XPath: /frr-zebra:zebra/mpls
+ * XPath: /frr-router:router/mpls
  *
  * The FEC bindings and the global label block of a commit are applied
  * together, when all of them are known: which FEC holds which label is
@@ -651,7 +536,7 @@ void zebra_mpls_apply_finish(struct nb_cb_apply_finish_args *args)
 }
 
 /*
- * XPath: /frr-zebra:zebra/mpls/fec-binding
+ * XPath: /frr-router:router/mpls/fec-binding
  */
 int zebra_mpls_fec_binding_create(struct nb_cb_create_args *args)
 {
@@ -673,7 +558,7 @@ int zebra_mpls_fec_binding_destroy(struct nb_cb_destroy_args *args)
 }
 
 /*
- * XPath: /frr-zebra:zebra/mpls/fec-binding/label
+ * XPath: /frr-router:router/mpls/fec-binding/label
  */
 int zebra_mpls_fec_binding_label_modify(struct nb_cb_modify_args *args)
 {
@@ -692,7 +577,7 @@ int zebra_mpls_fec_binding_label_modify(struct nb_cb_modify_args *args)
 }
 
 /*
- * XPath: /frr-zebra:zebra/mpls/global-label-block
+ * XPath: /frr-router:router/mpls/global-label-block
  */
 int zebra_mpls_global_label_block_create(struct nb_cb_create_args *args)
 {
@@ -707,7 +592,7 @@ int zebra_mpls_global_label_block_destroy(struct nb_cb_destroy_args *args)
 }
 
 /*
- * XPath: /frr-zebra:zebra/mpls/dynamic-label-block
+ * XPath: /frr-router:router/mpls/dynamic-label-block
  */
 int zebra_mpls_dynamic_label_block_create(struct nb_cb_create_args *args)
 {
@@ -732,8 +617,8 @@ void zebra_mpls_dynamic_label_block_apply_finish(struct nb_cb_apply_finish_args 
 }
 
 /*
- * XPath: /frr-zebra:zebra/mpls/global-label-block/start,
- * /frr-zebra:zebra/mpls/global-label-block/end (the apply_finish of mpls
+ * XPath: /frr-router:router/mpls/global-label-block/start,
+ * /frr-router:router/mpls/global-label-block/end (the apply_finish of mpls
  * applies them) and the same of dynamic-label-block (the block's
  * apply_finish applies them)
  */
@@ -743,21 +628,11 @@ int zebra_mpls_label_block_bound_modify(struct nb_cb_modify_args *args)
 }
 
 /*
- * XPath: /frr-zebra:zebra/mpls/pseudowire
+ * XPath: /frr-router:router/mpls/pseudowire
  */
 int zebra_mpls_pseudowire_create(struct nb_cb_create_args *args)
 {
 	/* apply_finish creates it */
-	return NB_OK;
-}
-
-int zebra_mpls_pseudowire_destroy(struct nb_cb_destroy_args *args)
-{
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	zebra_pw_static_unset(yang_dnode_get_string(args->dnode, "name"));
-
 	return NB_OK;
 }
 
@@ -789,23 +664,6 @@ void zebra_pw_static_conf_read(const struct lyd_node *dnode, const char *name, c
 		SET_FLAG(conf->flags, F_PSEUDOWIRE_CWORD);
 }
 
-void zebra_mpls_pseudowire_apply_finish(struct nb_cb_apply_finish_args *args)
-{
-	struct zebra_pw_static_conf conf;
-
-	zebra_pw_static_conf_read(args->dnode, "name", "labels/local", "labels/remote", &conf);
-	zebra_pw_static_set(&conf);
-}
-
-/*
- * XPath: /frr-zebra:zebra/mpls/pseudowire/labels and the leaves below a
- * pseudowire: the pseudowire's apply_finish applies them
- */
-int zebra_mpls_pseudowire_labels_create(struct nb_cb_create_args *args)
-{
-	return NB_OK;
-}
-
 int zebra_mpls_pseudowire_part_destroy(struct nb_cb_destroy_args *args)
 {
 	return NB_OK;
@@ -813,533 +671,6 @@ int zebra_mpls_pseudowire_part_destroy(struct nb_cb_destroy_args *args)
 
 int zebra_mpls_pseudowire_part_modify(struct nb_cb_modify_args *args)
 {
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-zebra:zebra/debugs/debug-events
- */
-int zebra_debugs_debug_events_modify(struct nb_cb_modify_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-int zebra_debugs_debug_events_destroy(struct nb_cb_destroy_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-zebra:zebra/debugs/debug-zapi-send
- */
-int zebra_debugs_debug_zapi_send_modify(struct nb_cb_modify_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-int zebra_debugs_debug_zapi_send_destroy(struct nb_cb_destroy_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-zebra:zebra/debugs/debug-zapi-recv
- */
-int zebra_debugs_debug_zapi_recv_modify(struct nb_cb_modify_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-int zebra_debugs_debug_zapi_recv_destroy(struct nb_cb_destroy_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-zebra:zebra/debugs/debug-zapi-detail
- */
-int zebra_debugs_debug_zapi_detail_modify(struct nb_cb_modify_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-int zebra_debugs_debug_zapi_detail_destroy(struct nb_cb_destroy_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-zebra:zebra/debugs/debug-kernel
- */
-int zebra_debugs_debug_kernel_modify(struct nb_cb_modify_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-int zebra_debugs_debug_kernel_destroy(struct nb_cb_destroy_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-zebra:zebra/debugs/debug-kernel-msg-send
- */
-int zebra_debugs_debug_kernel_msg_send_modify(struct nb_cb_modify_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-int zebra_debugs_debug_kernel_msg_send_destroy(struct nb_cb_destroy_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-zebra:zebra/debugs/debug-kernel-msg-recv
- */
-int zebra_debugs_debug_kernel_msg_recv_modify(struct nb_cb_modify_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-int zebra_debugs_debug_kernel_msg_recv_destroy(struct nb_cb_destroy_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-zebra:zebra/debugs/debug-rib
- */
-int zebra_debugs_debug_rib_modify(struct nb_cb_modify_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-int zebra_debugs_debug_rib_destroy(struct nb_cb_destroy_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-zebra:zebra/debugs/debug-rib-detail
- */
-int zebra_debugs_debug_rib_detail_modify(struct nb_cb_modify_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-int zebra_debugs_debug_rib_detail_destroy(struct nb_cb_destroy_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-zebra:zebra/debugs/debug-fpm
- */
-int zebra_debugs_debug_fpm_modify(struct nb_cb_modify_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-int zebra_debugs_debug_fpm_destroy(struct nb_cb_destroy_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-zebra:zebra/debugs/debug-nht
- */
-int zebra_debugs_debug_nht_modify(struct nb_cb_modify_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-int zebra_debugs_debug_nht_destroy(struct nb_cb_destroy_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-zebra:zebra/debugs/debug-nht-detail
- */
-int zebra_debugs_debug_nht_detail_modify(struct nb_cb_modify_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-int zebra_debugs_debug_nht_detail_destroy(struct nb_cb_destroy_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-zebra:zebra/debugs/debug-mpls
- */
-int zebra_debugs_debug_mpls_modify(struct nb_cb_modify_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-int zebra_debugs_debug_mpls_destroy(struct nb_cb_destroy_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-zebra:zebra/debugs/debug-vxlan
- */
-int zebra_debugs_debug_vxlan_modify(struct nb_cb_modify_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-int zebra_debugs_debug_vxlan_destroy(struct nb_cb_destroy_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-zebra:zebra/debugs/debug-pw
- */
-int zebra_debugs_debug_pw_modify(struct nb_cb_modify_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-int zebra_debugs_debug_pw_destroy(struct nb_cb_destroy_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-zebra:zebra/debugs/debug-dplane
- */
-int zebra_debugs_debug_dplane_modify(struct nb_cb_modify_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-int zebra_debugs_debug_dplane_destroy(struct nb_cb_destroy_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-zebra:zebra/debugs/debug-dplane-detail
- */
-int zebra_debugs_debug_dplane_detail_modify(struct nb_cb_modify_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
-	return NB_OK;
-}
-
-int zebra_debugs_debug_dplane_detail_destroy(struct nb_cb_destroy_args *args)
-{
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		/* TODO: implement me. */
-		break;
-	}
-
 	return NB_OK;
 }
 
@@ -1490,8 +821,7 @@ int lib_interface_zebra_ipv4_p2p_addrs_create(struct nb_cb_create_args *args)
 	switch (args->event) {
 	case NB_EV_VALIDATE:
 		if (ipv4_martian(&p.u.prefix4)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "invalid address %pFX", &p);
+			snprintfrr(args->errmsg, args->errmsg_len, "invalid address %pFX", &p);
 			return NB_ERR_VALIDATION;
 		}
 		break;
@@ -4058,265 +3388,6 @@ int lib_interface_zebra_ptm_enable_modify(struct nb_cb_modify_args *args)
 #endif
 
 /*
- * XPath: /frr-vrf:lib/vrf/frr-zebra:zebra/router-id
- */
-int lib_vrf_zebra_router_id_modify(struct nb_cb_modify_args *args)
-{
-	struct vrf *vrf;
-	struct prefix p;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	vrf = nb_running_get_entry(args->dnode, NULL, true);
-
-	yang_dnode_get_ipv4p(&p, args->dnode, NULL);
-
-	router_id_set(AFI_IP, &p, vrf->info);
-
-	return NB_OK;
-}
-
-int lib_vrf_zebra_router_id_destroy(struct nb_cb_destroy_args *args)
-{
-	struct vrf *vrf;
-	struct prefix p;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	vrf = nb_running_get_entry(args->dnode, NULL, true);
-
-	memset(&p, 0, sizeof(p));
-	p.family = AF_INET;
-
-	router_id_set(AFI_IP, &p, vrf->info);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-vrf:lib/vrf/frr-zebra:zebra/ipv6-router-id
- */
-int lib_vrf_zebra_ipv6_router_id_modify(struct nb_cb_modify_args *args)
-{
-	struct vrf *vrf;
-	struct prefix p;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	vrf = nb_running_get_entry(args->dnode, NULL, true);
-
-	yang_dnode_get_ipv6p(&p, args->dnode, NULL);
-
-	router_id_set(AFI_IP6, &p, vrf->info);
-
-	return NB_OK;
-}
-
-int lib_vrf_zebra_ipv6_router_id_destroy(struct nb_cb_destroy_args *args)
-{
-	struct vrf *vrf;
-	struct prefix p;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	vrf = nb_running_get_entry(args->dnode, NULL, true);
-
-	memset(&p, 0, sizeof(p));
-	p.family = AF_INET6;
-
-	router_id_set(AFI_IP6, &p, vrf->info);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-vrf:lib/vrf/frr-zebra:zebra/filter-protocol
- */
-int lib_vrf_zebra_filter_protocol_create(struct nb_cb_create_args *args)
-{
-	const char *proto = yang_dnode_get_string(args->dnode, "protocol");
-	int rtype;
-
-	rtype = proto_name2num(proto);
-
-	if (args->event == NB_EV_VALIDATE)
-		if (rtype < 0) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "invalid protocol name \"%s\"", proto);
-			return NB_ERR_VALIDATION;
-		}
-
-	/* the creation finishes in the apply_finish callback */
-
-	return NB_OK;
-}
-
-int lib_vrf_zebra_filter_protocol_destroy(struct nb_cb_destroy_args *args)
-{
-	struct vrf *vrf;
-	const char *afi_safi = yang_dnode_get_string(args->dnode, "afi-safi");
-	const char *proto = yang_dnode_get_string(args->dnode, "protocol");
-	const char *rmap = yang_dnode_get_string(args->dnode, "route-map");
-	afi_t afi;
-	safi_t safi;
-	int rtype;
-
-	yang_afi_safi_identity2value(afi_safi, &afi, &safi);
-
-	rtype = proto_name2num(proto);
-
-	/* deleting an existing entry, it can't be invalid */
-	assert(rtype >= 0);
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	vrf = nb_running_get_entry(args->dnode, NULL, true);
-
-	ip_protocol_rm_del(vrf->info, rmap, rtype, afi, safi);
-
-	return NB_OK;
-}
-
-void lib_vrf_zebra_filter_protocol_apply_finish(
-	struct nb_cb_apply_finish_args *args)
-{
-	struct vrf *vrf;
-	const char *afi_safi = yang_dnode_get_string(args->dnode, "afi-safi");
-	const char *proto = yang_dnode_get_string(args->dnode, "protocol");
-	const char *rmap = yang_dnode_get_string(args->dnode, "route-map");
-	afi_t afi;
-	safi_t safi;
-	int rtype;
-
-	yang_afi_safi_identity2value(afi_safi, &afi, &safi);
-
-	rtype = proto_name2num(proto);
-
-	/* finishing apply for a validated entry, it can't be invalid */
-	assert(rtype >= 0);
-
-	vrf = nb_running_get_entry(args->dnode, NULL, true);
-
-	ip_protocol_rm_add(vrf->info, rmap, rtype, afi, safi);
-}
-
-/*
- * XPath: /frr-vrf:lib/vrf/frr-zebra:zebra/filter-protocol/route-map
- */
-int lib_vrf_zebra_filter_protocol_route_map_modify(struct nb_cb_modify_args *args)
-{
-	/* the update is done in the apply_finish callback */
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-vrf:lib/vrf/frr-zebra:zebra/filter-nht
- */
-int lib_vrf_zebra_filter_nht_create(struct nb_cb_create_args *args)
-{
-	const char *afi_safi = yang_dnode_get_string(args->dnode, "afi-safi");
-	const char *proto = yang_dnode_get_string(args->dnode, "protocol");
-	afi_t afi;
-	safi_t safi;
-	int rtype;
-
-	yang_afi_safi_identity2value(afi_safi, &afi, &safi);
-
-	if (strcasecmp(proto, "any") == 0)
-		rtype = ZEBRA_ROUTE_MAX;
-	else
-		rtype = proto_name2num(proto);
-
-	if (args->event == NB_EV_VALIDATE) {
-		if (rtype < 0) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "invalid protocol name \"%s\"", proto);
-			return NB_ERR_VALIDATION;
-		}
-		if (safi != SAFI_UNICAST) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "only SAFI unicast is supported");
-			return NB_ERR_VALIDATION;
-		}
-	}
-
-	/* the creation finishes in the apply_finish callback */
-
-	return NB_OK;
-}
-
-int lib_vrf_zebra_filter_nht_destroy(struct nb_cb_destroy_args *args)
-{
-	struct vrf *vrf;
-	const char *afi_safi = yang_dnode_get_string(args->dnode, "afi-safi");
-	const char *proto = yang_dnode_get_string(args->dnode, "protocol");
-	const char *rmap = yang_dnode_get_string(args->dnode, "route-map");
-	afi_t afi;
-	safi_t safi;
-	int rtype;
-
-	yang_afi_safi_identity2value(afi_safi, &afi, &safi);
-
-	if (strcasecmp(proto, "any") == 0)
-		rtype = ZEBRA_ROUTE_MAX;
-	else
-		rtype = proto_name2num(proto);
-
-	/* deleting an existing entry, it can't be invalid */
-	assert(rtype >= 0);
-	assert(safi == SAFI_UNICAST);
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	vrf = nb_running_get_entry(args->dnode, NULL, true);
-
-	ip_nht_rm_del(vrf->info, rmap, rtype, afi);
-
-	return NB_OK;
-}
-
-void lib_vrf_zebra_filter_nht_apply_finish(struct nb_cb_apply_finish_args *args)
-{
-	struct vrf *vrf;
-	const char *afi_safi = yang_dnode_get_string(args->dnode, "afi-safi");
-	const char *proto = yang_dnode_get_string(args->dnode, "protocol");
-	const char *rmap = yang_dnode_get_string(args->dnode, "route-map");
-	afi_t afi;
-	safi_t safi;
-	int rtype;
-
-	yang_afi_safi_identity2value(afi_safi, &afi, &safi);
-
-	if (strcasecmp(proto, "any") == 0)
-		rtype = ZEBRA_ROUTE_MAX;
-	else
-		rtype = proto_name2num(proto);
-
-	/* finishing apply for an existing entry, it can't be invalid */
-	assert(rtype >= 0);
-	assert(safi == SAFI_UNICAST);
-
-	vrf = nb_running_get_entry(args->dnode, NULL, true);
-
-	ip_nht_rm_add(vrf->info, rmap, rtype, afi);
-}
-
-/*
- * XPath: /frr-vrf:lib/vrf/frr-zebra:zebra/filter-nht/route-map
- */
-int lib_vrf_zebra_filter_nht_route_map_modify(struct nb_cb_modify_args *args)
-{
-	/* the update is done in the apply_finish callback */
-	return NB_OK;
-}
-
-/*
  * XPath: /frr-vrf:lib/vrf/frr-zebra:zebra/resolve-via-default
  * XPath: /frr-vrf:lib/vrf/frr-zebra:zebra/ipv6-resolve-via-default
  *
@@ -4332,34 +3403,6 @@ static void resolve_via_default_apply(const struct lyd_node *dnode, afi_t afi, b
 		setting = yang_dnode_get_bool(dnode, NULL) ? ZEBRA_RNH_DEFAULT_ROUTE_ON
 							   : ZEBRA_RNH_DEFAULT_ROUTE_OFF;
 	rnh_resolve_via_default_set(vrf->info, afi, setting);
-}
-
-int lib_vrf_zebra_resolve_via_default_modify(struct nb_cb_modify_args *args)
-{
-	if (args->event == NB_EV_APPLY)
-		resolve_via_default_apply(args->dnode, AFI_IP, true);
-	return NB_OK;
-}
-
-int lib_vrf_zebra_resolve_via_default_destroy(struct nb_cb_destroy_args *args)
-{
-	if (args->event == NB_EV_APPLY)
-		resolve_via_default_apply(args->dnode, AFI_IP, false);
-	return NB_OK;
-}
-
-int lib_vrf_zebra_ipv6_resolve_via_default_modify(struct nb_cb_modify_args *args)
-{
-	if (args->event == NB_EV_APPLY)
-		resolve_via_default_apply(args->dnode, AFI_IP6, true);
-	return NB_OK;
-}
-
-int lib_vrf_zebra_ipv6_resolve_via_default_destroy(struct nb_cb_destroy_args *args)
-{
-	if (args->event == NB_EV_APPLY)
-		resolve_via_default_apply(args->dnode, AFI_IP6, false);
-	return NB_OK;
 }
 
 /*
@@ -4381,130 +3424,6 @@ static int table_range_validate(uint32_t start, uint32_t end, char *errmsg,
 			   RT_TABLE_ID_COMPAT, RT_TABLE_ID_LOCAL);
 		return NB_ERR_VALIDATION;
 	}
-	return NB_OK;
-}
-
-int lib_vrf_zebra_table_range_create(struct nb_cb_create_args *args)
-{
-	struct vrf *vrf;
-	uint32_t start, end;
-	const char *vrf_name;
-
-	start = yang_dnode_get_uint32(args->dnode, "start");
-	end = yang_dnode_get_uint32(args->dnode, "end");
-
-	if (args->event == NB_EV_VALIDATE) {
-		vrf_name = yang_dnode_get_string(args->dnode, "../../name");
-		if (strcmp(vrf_name, VRF_DEFAULT_NAME)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "Configuration is not available in non-default VRFs.");
-			return NB_ERR_VALIDATION;
-		}
-		return table_range_validate(start, end, args->errmsg,
-					    args->errmsg_len);
-	}
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	vrf = nb_running_get_entry(args->dnode, NULL, true);
-
-	table_manager_range(true, vrf->info, start, end);
-
-	return NB_OK;
-}
-
-int lib_vrf_zebra_table_range_destroy(struct nb_cb_destroy_args *args)
-{
-	struct vrf *vrf;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	vrf = nb_running_get_entry(args->dnode, NULL, true);
-
-	table_manager_range(false, vrf->info, 0, 0);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-vrf:lib/vrf/frr-zebra:zebra/table-range/start
- */
-int lib_vrf_zebra_table_range_start_modify(struct nb_cb_modify_args *args)
-{
-	struct vrf *vrf;
-	uint32_t start, end;
-
-	start = yang_dnode_get_uint32(args->dnode, NULL);
-	end = yang_dnode_get_uint32(args->dnode, "../end");
-
-	if (args->event == NB_EV_VALIDATE)
-		return table_range_validate(start, end, args->errmsg,
-					    args->errmsg_len);
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	vrf = nb_running_get_entry(args->dnode, NULL, true);
-
-	table_manager_range(true, vrf->info, start, end);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-vrf:lib/vrf/frr-zebra:zebra/table-range/end
- */
-int lib_vrf_zebra_table_range_end_modify(struct nb_cb_modify_args *args)
-{
-	struct vrf *vrf;
-	uint32_t start, end;
-
-	start = yang_dnode_get_uint32(args->dnode, "../start");
-	end = yang_dnode_get_uint32(args->dnode, NULL);
-
-	if (args->event == NB_EV_VALIDATE)
-		return table_range_validate(start, end, args->errmsg,
-					    args->errmsg_len);
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	vrf = nb_running_get_entry(args->dnode, NULL, true);
-
-	table_manager_range(true, vrf->info, start, end);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-vrf:lib/vrf/frr-zebra:zebra/mpls/fec-nexthop-resolution
- */
-int lib_vrf_zebra_mpls_fec_nexthop_resolution_modify(struct nb_cb_modify_args *args)
-{
-	struct vrf *vrf;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	vrf = nb_running_get_entry(args->dnode, NULL, true);
-	zebra_mpls_fec_nexthop_resolution_set(vrf->info, yang_dnode_get_bool(args->dnode, NULL));
-
-	return NB_OK;
-}
-
-int lib_vrf_zebra_mpls_fec_nexthop_resolution_destroy(struct nb_cb_destroy_args *args)
-{
-	struct vrf *vrf;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	vrf = nb_running_get_entry(args->dnode, NULL, true);
-	/* the leaf has no default: absent, as in a new VRF, resolution is off */
-	zebra_mpls_fec_nexthop_resolution_set(vrf->info, false);
-
 	return NB_OK;
 }
 

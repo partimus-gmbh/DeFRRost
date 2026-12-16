@@ -89,10 +89,12 @@ static int rnh_rbtree_cmp(const struct rnh *rnh1, const struct rnh *rnh2)
 /* Declare the hash implementation - this stays private to zebra_rnh.c */
 DECLARE_RBTREE_UNIQ(rnh_rbtree, struct rnh, rnh_rbtree_item, rnh_rbtree_cmp);
 
-FRR_PROFILE_KEY(resolve_via_default_ipv4, FRR_PROFILE_BOOL,
-		"/frr-vrf:lib/vrf/frr-zebra:zebra/resolve-via-default");
-FRR_PROFILE_KEY(resolve_via_default_ipv6, FRR_PROFILE_BOOL,
-		"/frr-vrf:lib/vrf/frr-zebra:zebra/ipv6-resolve-via-default");
+FRR_PROFILE_KEY(
+	resolve_via_default_ipv4, FRR_PROFILE_BOOL,
+	"/frr-services:services/l3vpn/frr-router:router/next-hop-tracking/ipv4-resolve-via-default");
+FRR_PROFILE_KEY(
+	resolve_via_default_ipv6, FRR_PROFILE_BOOL,
+	"/frr-services:services/l3vpn/frr-router:router/next-hop-tracking/ipv6-resolve-via-default");
 
 /*
  * Next hops and routes follow the resolve-via-default value of each VRF and

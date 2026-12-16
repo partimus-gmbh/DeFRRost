@@ -47,13 +47,6 @@ module frr-router {
      leaf means. A change takes effect at once unless its description
      says otherwise.
 
-     These settings and those of the container zebra of frr-zebra (the
-     classic commands such as 'ip forwarding') are one model at a time:
-     a configuration that holds settings in both is refused. So is a
-     setting of a VRF that an l3vpn's router and frr-zebra's settings of
-     the same VRF (the classic commands such as 'ip router-id') both
-     hold.
-
      Copyright (c) 2026 Robin Christ for partimus GmbH
 
      Redistribution and use in source and binary forms, with or without
@@ -147,13 +140,12 @@ module frr-router {
       type route-map-ref;
       description
         "Route-map for the routes of every protocol that has no entry
-         in the list (classic 'ip protocol any'). Unset: none.";
+         in the list. Unset: none.";
     }
     list protocol {
       key "name";
       description
-        "The route-map of a protocol's routes (classic 'ip protocol
-         PROTOCOL route-map').";
+        "The route-map of a protocol's routes.";
       leaf name {
         type frr-route-types:frr-route-types-v4 {
           enum static;
@@ -183,13 +175,12 @@ module frr-router {
       type route-map-ref;
       description
         "Route-map for the routes of every protocol that has no entry
-         in the list (classic 'ipv6 protocol any'). Unset: none.";
+         in the list. Unset: none.";
     }
     list protocol {
       key "name";
       description
-        "The route-map of a protocol's routes (classic 'ipv6 protocol
-         PROTOCOL route-map').";
+        "The route-map of a protocol's routes.";
       leaf name {
         type frr-route-types:frr-route-types-v6 {
           enum static;
@@ -219,13 +210,12 @@ module frr-router {
       type route-map-ref;
       description
         "Route-map for the nexthops of every protocol that has no entry
-         in the list (classic 'ip nht any'). Unset: none.";
+         in the list. Unset: none.";
     }
     list protocol {
       key "name";
       description
-        "The route-map for a protocol's nexthops (classic 'ip nht
-         PROTOCOL route-map').";
+        "The route-map for a protocol's nexthops.";
       leaf name {
         type frr-route-types:frr-route-types-v4 {
           enum static;
@@ -256,13 +246,12 @@ module frr-router {
       type route-map-ref;
       description
         "Route-map for the nexthops of every protocol that has no entry
-         in the list (classic 'ipv6 nht any'). Unset: none.";
+         in the list. Unset: none.";
     }
     list protocol {
       key "name";
       description
-        "The route-map for a protocol's nexthops (classic 'ipv6 nht
-         PROTOCOL route-map').";
+        "The route-map for a protocol's nexthops.";
       leaf name {
         type frr-route-types:frr-route-types-v6 {
           enum static;
@@ -313,7 +302,7 @@ module frr-router {
     container forwarding {
       description
         "Forwarding in the kernel, of the default VRF and of every VRF
-         device (classic 'ip forwarding', 'ipv6 forwarding').";
+         device.";
       leaf ipv4 {
         type boolean;
         description
@@ -340,8 +329,7 @@ module frr-router {
         units "milliseconds";
         default "10";
         description
-          "Time the RIB work queue waits before it runs (classic
-           'zebra work-queue').";
+          "Time the RIB work queue waits before it runs.";
       }
       leaf zapi-packets {
         type uint32 {
@@ -350,7 +338,7 @@ module frr-router {
         default "1000";
         description
           "ZAPI messages zebra reads from a client before it does other
-           work (classic 'zebra zapi-packets').";
+           work.";
       }
       leaf dataplane-queue-limit {
         type uint32 {
@@ -358,8 +346,7 @@ module frr-router {
         }
         default "200";
         description
-          "Limit of the queue of updates toward the dataplane (classic
-           'zebra dplane limit').";
+          "Limit of the queue of updates toward the dataplane.";
       }
       leaf route-map-delay {
         type uint32 {
@@ -369,7 +356,7 @@ module frr-router {
         default "5";
         description
           "Delay before a changed route-map is applied to the RIB, 0
-           applies it at once (classic 'zebra route-map delay-timer').";
+           applies it at once.";
       }
       leaf allow-external-route-update {
         type boolean;
@@ -377,7 +364,7 @@ module frr-router {
         description
           "Accept that another program changes or deletes in the kernel
            a route FRR installed, instead of installing FRR's route
-           again (classic 'allow-external-route-update'). zebra's start
+           again. zebra's start
            option -a turns it on as well: zebra accepts such changes when
            the option or this leaf asks for it, so false does not turn
            off what -a turned on.";
@@ -406,8 +393,7 @@ module frr-router {
       list kernel-table-import {
         key "afi-safi table-id";
         description
-          "Routes of a kernel table imported into a RIB (classic 'ip
-           import-table', 'ipv6 import-table').";
+          "Routes of a kernel table imported into a RIB.";
         leaf afi-safi {
           type afi-safi;
           description
@@ -473,8 +459,7 @@ module frr-router {
         presence
           "Resilient nexthop groups.";
         description
-          "Resilient nexthop groups (classic 'zebra nexthop-group
-           resilience').";
+          "Resilient nexthop groups.";
         leaf buckets {
           type uint16 {
             range "1..256";
@@ -511,8 +496,7 @@ module frr-router {
         presence
           "A batch buffer of its own size.";
         description
-          "Netlink batching of messages to the kernel (classic 'zebra
-           kernel netlink batch-tx-buf'). A change takes effect with the
+          "Netlink batching of messages to the kernel. A change takes effect with the
            next batch zebra sends. Absent: zebra's own sizes.";
         leaf size {
           type uint32 {
@@ -539,8 +523,7 @@ module frr-router {
         }
         default "7";
         description
-          "The protodown reason bit FRR sets on a device it holds down
-           (classic 'zebra protodown reason-bit'). A change takes effect
+          "The protodown reason bit FRR sets on a device it holds down. A change takes effect
            for the protodown zebra sets or clears after it: a device
            held down with the bit before keeps that bit, which zebra then
            reads as the reason of another program.";
@@ -554,8 +537,7 @@ module frr-router {
         presence
           "A range of its own.";
         description
-          "The range of tables the table manager hands out (classic 'ip
-           table range'). The kernel's reserved tables 252 to 255 are
+          "The range of tables the table manager hands out. The kernel's reserved tables 252 to 255 are
            not in a range. A change takes effect for the tables handed
            out after it: a client keeps the tables it holds. Absent:
            tables 1 to 251 and from 256 on.";
@@ -595,7 +577,7 @@ module frr-router {
           "A block of its own.";
         description
           "The global label block: the labels that label indexes of FECs
-           derive from (classic 'mpls label global-block'). Absent: 8000
+           derive from. Absent: 8000
            to 50000.";
         uses label-block;
       }
@@ -603,15 +585,14 @@ module frr-router {
         presence
           "A block of its own.";
         description
-          "The block the label manager gives dynamic label chunks from
-           (classic 'mpls label dynamic-block'). Absent: all labels from
+          "The block the label manager gives dynamic label chunks from. Absent: all labels from
            16, the first that is not reserved.";
         uses label-block;
       }
       list static-lsp {
         key "in-label";
         description
-          "Static label switched paths (classic 'mpls lsp').";
+          "Static label switched paths.";
         leaf in-label {
           type rt-types:mpls-label-general-use;
           description
@@ -638,8 +619,7 @@ module frr-router {
       list fec-binding {
         key "prefix";
         description
-          "Static bindings of a label to a FEC, a prefix (classic 'mpls
-           label bind'). zebra tells the label to the clients that
+          "Static bindings of a label to a FEC, a prefix. zebra tells the label to the clients that
            register the FEC.";
         leaf prefix {
           type inet:ip-prefix;
@@ -662,7 +642,7 @@ module frr-router {
       list pseudowire {
         key "interface";
         description
-          "Static pseudowires, without LDP (classic 'pseudowire'). One
+          "Static pseudowires, without LDP. One
            is set up when it has its labels and a neighbor. While LDP
            holds a pseudowire of the device, the static one waits for
            it.";
@@ -714,7 +694,7 @@ module frr-router {
         presence
           "Connect to an FPM server.";
         description
-          "The FPM server (classic 'fpm address'). Absent: zebra connects
+          "The FPM server. Absent: zebra connects
            to no server.";
         leaf address {
           type inet:ip-address-no-zone;
@@ -733,15 +713,13 @@ module frr-router {
         type boolean;
         default "true";
         description
-          "Send nexthop groups to the server (classic 'fpm
-           use-next-hop-groups').";
+          "Send nexthop groups to the server.";
       }
       leaf use-route-replace {
         type boolean;
         default "true";
         description
-          "Send a route replace instead of a delete and an add (classic
-           'fpm use-route-replace').";
+          "Send a route replace instead of a delete and an add.";
       }
     }
 
@@ -787,7 +765,7 @@ module frr-router {
           error-message "A router ID is not 0.0.0.0.";
         }
         description
-          "Router ID of the VRF (classic 'ip router-id'), announced to
+          "Router ID of the VRF, announced to
            the routing protocols of the VRF. Unset: zebra chooses the
            highest address of a loopback device of the VRF, else the
            highest address of the VRF.";
@@ -798,7 +776,7 @@ module frr-router {
           error-message "An IPv6 router ID is not '::'.";
         }
         description
-          "IPv6 router ID of the VRF (classic 'ipv6 router-id'). Unset:
+          "IPv6 router ID of the VRF. Unset:
            zebra chooses as for router-id, from the IPv6 addresses.";
       }
       container next-hop-tracking {
@@ -814,8 +792,7 @@ module frr-router {
           }
           description
             "Tracked IPv4 nexthops and recursive routes may resolve
-             through the default route (classic 'ip nht
-             resolve-via-default'). Unset: the active profile decides,
+             through the default route. Unset: the active profile decides,
              traditional true, datacenter false, also when the profile
              changes.";
         }
@@ -828,8 +805,7 @@ module frr-router {
             frr-def:value "false";
           }
           description
-            "As ipv4-resolve-via-default, for IPv6 nexthops (classic
-             'ipv6 nht resolve-via-default').";
+            "As ipv4-resolve-via-default, for IPv6 nexthops.";
         }
         container ipv4-filter {
           description
@@ -863,8 +839,7 @@ module frr-router {
         type boolean;
         description
           "The LSP of a BGP labeled route may resolve its nexthop
-           recursively, as an IP route does (classic 'mpls fec
-           nexthop-resolution'). Unset: false, the LSP is installed only
+           recursively, as an IP route does. Unset: false, the LSP is installed only
            with a directly connected nexthop.";
       }
     }

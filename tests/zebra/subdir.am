@@ -99,12 +99,10 @@ tests_zebra_test_zebra_router_rules_SOURCES = \
 	zebra/zebra_services_model.c \
 	zebra/zebra_vrf_settings.c \
 	# end
-# the schemas the rules read, as mgmtd embeds them
+# the schemas, as mgmtd embeds them
 nodist_tests_zebra_test_zebra_router_rules_SOURCES = \
 	yang/frr-router.yang.c \
 	yang/frr-services.yang.c \
-	yang/frr-zebra.yang.c \
-	yang/frr-zebra-fpm.yang.c \
 	# end
 # who holds zebra's settings of a VRF, an l3vpn's router or frr-zebra
 if ZEBRA

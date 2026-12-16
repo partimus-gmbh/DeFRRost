@@ -77,7 +77,7 @@ static const char *prov_name = "dplane_fpm_nl";
 static atomic_bool fpm_cleaning_up;
 
 /*
- * What the configuration (frr-zebra-fpm) asks for: the server (a zeroed
+ * What the configuration (frr-router's fpm) asks for: the server (a zeroed
  * address for none) and the two kinds of messages.
  */
 struct fpm_nl_ctx {
@@ -207,16 +207,10 @@ static void fpm_rmac_reset(struct event *t);
 #define FPM_STR "Forwarding Plane Manager configuration\n"
 
 /*
- * The configuration, /frr-zebra:zebra/frr-zebra-fpm:fpm. mgmtd sends it to
- * a zebra that loaded this module only: the module brings the YANG module
- * (FRR_MODULE_SETUP below). The callbacks run in the main pthread: they
- * record what the configuration asks for and leave it to the FPM pthread,
- * which compares it with what it runs (fpm_config_apply()).
- */
-
-/*
- * Record config and have the FPM pthread apply it once it runs. The FPM
- * settings of every model come here.
+ * The configuration, /frr-router:router/fpm: zebra reads it and hands it
+ * here (zebra_fpm_conf.h), in the main pthread. Record config and have the
+ * FPM pthread apply it once it runs: it compares it with what it runs
+ * (fpm_config_apply()).
  */
 static void fpm_config_set(const struct zebra_fpm_conf *config)
 {
@@ -232,85 +226,6 @@ static void fpm_config_set(const struct zebra_fpm_conf *config)
 		event_add_event(gfnc->fthread->master, fpm_process_event, gfnc, FNE_CONFIG,
 				&gfnc->t_config);
 }
-
-static int fpm_config_server_create(struct nb_cb_create_args *args)
-{
-	return NB_OK;
-}
-
-/*
- * The server goes. The container fpm's finish reads it as well where the
- * container is in the new configuration.
- */
-static int fpm_config_server_destroy(struct nb_cb_destroy_args *args)
-{
-	struct zebra_fpm_conf config;
-
-	if (args->event != NB_EV_APPLY || !gfnc)
-		return NB_OK;
-
-	frr_with_mutex (&gfnc->config_mutex) {
-		config = gfnc->config;
-	}
-	config.server = false;
-	memset(&config.addr, 0, sizeof(config.addr));
-	fpm_config_set(&config);
-	return NB_OK;
-}
-
-/* the leaves below fpm: its finish reads them all */
-static int fpm_config_leaf_modify(struct nb_cb_modify_args *args)
-{
-	return NB_OK;
-}
-
-/* Any change below fpm: the whole container is what the FPM is to run. */
-static void fpm_config_apply_finish(struct nb_cb_apply_finish_args *args)
-{
-	struct zebra_fpm_conf config;
-
-	if (!gfnc)
-		return;
-
-	zebra_fpm_conf_read(args->dnode, &config);
-	fpm_config_set(&config);
-}
-
-#define FPM_XPATH "/frr-zebra:zebra/frr-zebra-fpm:fpm"
-
-static const struct frr_yang_module_info frr_zebra_fpm_info = {
-	.name = "frr-zebra-fpm",
-	.nodes = {
-		{
-			.xpath = FPM_XPATH,
-			.cbs.apply_finish = fpm_config_apply_finish,
-		},
-		{
-			.xpath = FPM_XPATH "/server",
-			.cbs.create = fpm_config_server_create,
-			.cbs.destroy = fpm_config_server_destroy,
-		},
-		{
-			.xpath = FPM_XPATH "/server/address",
-			.cbs.modify = fpm_config_leaf_modify,
-		},
-		{
-			.xpath = FPM_XPATH "/server/port",
-			.cbs.modify = fpm_config_leaf_modify,
-		},
-		{
-			.xpath = FPM_XPATH "/use-next-hop-groups",
-			.cbs.modify = fpm_config_leaf_modify,
-		},
-		{
-			.xpath = FPM_XPATH "/use-route-replace",
-			.cbs.modify = fpm_config_leaf_modify,
-		},
-		{
-			.xpath = NULL,
-		},
-	},
-};
 
 DEFUN(fpm_reset_counters, fpm_reset_counters_cmd,
       "clear fpm counters",
@@ -1853,12 +1768,5 @@ static int fpm_nl_init(void)
 	return 0;
 }
 
-/* zebra implements frr-zebra-fpm, and so takes its configuration, with the module */
-static const struct frr_yang_module_info *const fpm_nl_yang_modules[] = {
-	&frr_zebra_fpm_info,
-};
-
 FRR_MODULE_SETUP(.name = "dplane_fpm_nl", .version = "0.0.1",
-		 .description = "Data plane plugin for FPM using netlink.", .init = fpm_nl_init,
-		 .yang_modules = fpm_nl_yang_modules,
-		 .n_yang_modules = array_size(fpm_nl_yang_modules));
+		 .description = "Data plane plugin for FPM using netlink.", .init = fpm_nl_init);
