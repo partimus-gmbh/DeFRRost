@@ -47,8 +47,6 @@
 #define BPC_DEF_ECHORECEIVEINTERVAL  50	 /* milliseconds */
 #define BPC_DEF_ECHOTRANSMITINTERVAL 50	 /* milliseconds */
 
-#define MAXKEYCHAINNAMELEN 32
-
 #define BFD_AUTH_SIMPLE_PASSWD_MIN_LEN 1
 #define BFD_AUTH_SIMPLE_PASSWD_MAX_LEN 16
 /* RFC 5880 Section 6.7.4: the keyed SHA1 key is up to 20 bytes. */
@@ -109,12 +107,6 @@ struct bfd_peer_cfg {
 	vrf_id_t vrf_id;
 	char bfd_name[BFD_NAME_SIZE + 1];
 	uint8_t bfd_name_len;
-
-	struct {
-		/* Keychain name for authentication */
-		char key_chain_name[MAXKEYCHAINNAMELEN + 1];
-		bool meticulous;
-	} auth_config;
 };
 
 /* BFD Authentication Types from RFC 5880 */
@@ -360,8 +352,8 @@ struct bfd_profile {
 
 	struct keychain *kc; /* Currently active keychain for this session */
 	struct {
-		/* Keychain name for authentication */
-		char key_chain_name[MAXKEYCHAINNAMELEN + 1];
+		/* the key chain's name, whole (bfd_key_chain_name()), "" for none */
+		const char *key_chain_name;
 		bool meticulous;
 	} auth_config;
 
@@ -942,7 +934,8 @@ struct bfd_session_snapshot {
 	char ifname[IFNAMSIZ];
 	char name[BFD_NAME_SIZE + 1];
 	char profile[64];
-	char key_chain[MAXKEYCHAINNAMELEN + 1];
+	/* held by bfd_key_chain_name(), NULL for none */
+	const char *key_chain;
 	struct bfd_state_entry entry;
 };
 
@@ -994,6 +987,14 @@ struct bfd_session *bfd_session_config_take(const struct bfd_session_spec *spec)
  * the clients keep it, or it goes.
  */
 void bfd_session_config_give_back(struct bfd_session *bs);
+
+/*
+ * The one copy bfdd holds of the key chain called name, whole: the same
+ * pointer for the same name, "" for NULL or "". The copies stay until
+ * bfd_key_chain_names_fini().
+ */
+const char *bfd_key_chain_name(const char *name);
+void bfd_key_chain_names_fini(void);
 
 /*
  * frr-bfd's layer l as the fields of a profile of frr-bfdd, the defaults

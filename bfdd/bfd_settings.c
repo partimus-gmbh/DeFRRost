@@ -68,6 +68,7 @@ void bfd_settings_resolve(enum bfd_kind kind, const struct bfd_layer *session,
 	out->echo_tx = BFD_SETTINGS_ECHO_TX;
 	out->echo_rx = BFD_SETTINGS_ECHO_RX;
 	out->min_ttl = BFD_SETTINGS_MIN_TTL;
+	out->key_chain = "";
 
 	from = source_of(BFD_SET_ADMIN_DOWN, applies, session, profile);
 	if (from)
@@ -104,8 +105,7 @@ void bfd_settings_resolve(enum bfd_kind kind, const struct bfd_layer *session,
 		out->min_ttl = from->min_ttl;
 	from = source_of(BFD_SET_AUTH, applies, session, profile);
 	if (from) {
-		memcpy(out->key_chain, from->key_chain, sizeof(out->key_chain));
-		out->key_chain[sizeof(out->key_chain) - 1] = '\0';
+		out->key_chain = from->key_chain ? from->key_chain : "";
 		out->meticulous = from->meticulous;
 	}
 }

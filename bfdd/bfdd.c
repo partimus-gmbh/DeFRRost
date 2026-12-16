@@ -90,6 +90,9 @@ static FRR_NORETURN void sigterm_handler(void)
 
 	bfd_vrf_terminate();
 
+	/* the sessions and profiles that named a key chain are gone */
+	bfd_key_chain_names_fini();
+
 	bfdd_zclient_terminate();
 
 	/* Terminate and free() FRR related memory. */

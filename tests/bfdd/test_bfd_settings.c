@@ -283,7 +283,7 @@ static void auth_set(struct bfd_layer *l, enum auth a, const char *name)
 {
 	if (a == KEY_CHAIN || a == KEY_CHAIN_METICULOUS) {
 		l->set |= BFD_SET_BIT(BFD_SET_AUTH);
-		snprintfrr(l->key_chain, sizeof(l->key_chain), "%s", name);
+		l->key_chain = name;
 	}
 	l->meticulous = a == KEY_CHAIN_METICULOUS || a == METICULOUS_ALONE;
 }

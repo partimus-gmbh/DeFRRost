@@ -29,6 +29,7 @@ DEFINE_MTYPE_STATIC(BFDD, BFDD_SESSION_OBSERVER, "Session observer");
 DEFINE_MTYPE_STATIC(BFDD, BFDD_VRF, "BFD VRF");
 DEFINE_MTYPE_STATIC(BFDD, SBFD_REFLECTOR, "SBFD REFLECTOR");
 DEFINE_MTYPE_STATIC(BFDD, BFD_PERM_VRF, "BFD perm vrf data");
+DEFINE_MTYPE_STATIC(BFDD, BFDD_KEY_CHAIN_NAME, "BFD key chain name");
 
 /*
  * Prototypes
@@ -104,8 +105,33 @@ static void bfd_profile_set_default(struct bfd_profile *bp)
 	bp->min_rx = BFD_DEFREQUIREDMINRX;
 	bp->min_tx = BFD_DEFDESIREDMINTX;
 	/* Keychain authentication parameters */
-	memset(bp->auth_config.key_chain_name, 0, sizeof(bp->auth_config.key_chain_name));
+	bp->auth_config.key_chain_name = "";
 	bp->auth_config.meticulous = false;
+}
+
+/* the key chain names bfdd holds, each once */
+static char **key_chain_names;
+
+const char *bfd_key_chain_name(const char *name)
+{
+	char **held;
+
+	if (!name || !name[0])
+		return "";
+	darr_foreach_p (key_chain_names, held)
+		if (strmatch(*held, name))
+			return *held;
+	*darr_append(key_chain_names) = XSTRDUP(MTYPE_BFDD_KEY_CHAIN_NAME, name);
+	return *darr_last(key_chain_names);
+}
+
+void bfd_key_chain_names_fini(void)
+{
+	char **held;
+
+	darr_foreach_p (key_chain_names, held)
+		XFREE(MTYPE_BFDD_KEY_CHAIN_NAME, *held);
+	darr_free(key_chain_names);
 }
 
 struct bfd_profile *bfd_profile_new(const char *name)
@@ -191,7 +217,7 @@ static void bfd_profile_layer(const struct bfd_profile *bp, struct bfd_layer *l)
 	}
 	if (bp->auth_config.key_chain_name[0] != '\0') {
 		l->set |= BFD_SET_BIT(BFD_SET_AUTH);
-		strlcpy(l->key_chain, bp->auth_config.key_chain_name, sizeof(l->key_chain));
+		l->key_chain = bp->auth_config.key_chain_name;
 		l->meticulous = bp->auth_config.meticulous;
 	}
 }
@@ -222,8 +248,7 @@ void bfd_layer_to_profile(const struct bfd_layer *l, struct bfd_profile *bp)
 	if (l->set & BFD_SET_BIT(BFD_SET_MIN_TTL))
 		bp->minimum_ttl = l->min_ttl;
 	if (l->set & BFD_SET_BIT(BFD_SET_AUTH)) {
-		strlcpy(bp->auth_config.key_chain_name, l->key_chain,
-			sizeof(bp->auth_config.key_chain_name));
+		bp->auth_config.key_chain_name = l->key_chain;
 		bp->auth_config.meticulous = l->meticulous;
 	}
 }
@@ -402,7 +427,7 @@ struct bfd_hold bfd_session_hold(const struct bfd_session *bs)
 static const char *bfd_session_key_chain(const struct bfd_session *bs)
 {
 	if (bs->kc)
-		return bs->kc->name;
+		return bfd_key_chain_name(bs->kc->name);
 	if (bs->peer_profile.auth_config.key_chain_name[0] != '\0')
 		return bs->peer_profile.auth_config.key_chain_name;
 	if (bs->profile && bs->profile->auth_config.key_chain_name[0] != '\0')
@@ -458,8 +483,7 @@ void bfd_session_snapshot(const struct bfd_session *bs, struct bfd_session_snaps
 		strlcpy(st->l3vpn, l3vpn, sizeof(st->l3vpn));
 	if (bs->profile_name)
 		strlcpy(st->profile, bs->profile_name, sizeof(st->profile));
-	if (chain)
-		strlcpy(st->key_chain, chain, sizeof(st->key_chain));
+	st->key_chain = chain;
 
 	f.kind = bfd_session_kind(bs);
 	f.vrf = st->vrf;

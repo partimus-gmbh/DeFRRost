@@ -129,8 +129,8 @@ static void bfd_model_layer_read(const struct lyd_node *e, struct bfd_layer *l)
 	layer_u8(e, "minimum-ttl", BFD_SET_MIN_TTL, l, &l->min_ttl);
 	if (yang_dnode_exists(e, "authentication/key-chain")) {
 		l->set |= BFD_SET_BIT(BFD_SET_AUTH);
-		strlcpy(l->key_chain, yang_dnode_get_string(e, "authentication/key-chain"),
-			sizeof(l->key_chain));
+		l->key_chain =
+			bfd_key_chain_name(yang_dnode_get_string(e, "authentication/key-chain"));
 		l->meticulous = yang_dnode_exists(e, "authentication/meticulous") &&
 				yang_dnode_get_bool(e, "authentication/meticulous");
 	}

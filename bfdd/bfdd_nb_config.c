@@ -581,7 +581,7 @@ int bfdd_bfd_profile_required_echo_receive_interval_modify(
 int bfdd_bfd_profile_authentication_key_chain_modify(struct nb_cb_modify_args *args)
 {
 	struct bfd_profile *bp;
-	char key_chain_name[MAXKEYCHAINNAMELEN + 1];
+	const char *key_chain_name;
 
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -590,14 +590,12 @@ int bfdd_bfd_profile_authentication_key_chain_modify(struct nb_cb_modify_args *a
 	if (!bp)
 		return NB_ERR_NOT_FOUND;
 
-	strlcpy(key_chain_name, yang_dnode_get_string(args->dnode, NULL), sizeof(key_chain_name));
-
+	key_chain_name = yang_dnode_get_string(args->dnode, NULL);
 	if (strlen(key_chain_name) == 0)
 		/* ignoring request. should not happen */
 		return NB_OK;
 
-	strlcpy(bp->auth_config.key_chain_name, key_chain_name,
-		sizeof(bp->auth_config.key_chain_name));
+	bp->auth_config.key_chain_name = bfd_key_chain_name(key_chain_name);
 	bp->kc = keychain_lookup(bp->auth_config.key_chain_name);
 	bfd_profile_update(bp);
 
@@ -615,7 +613,7 @@ int bfdd_bfd_profile_authentication_key_chain_destroy(struct nb_cb_destroy_args 
 	if (!bp)
 		return NB_ERR_NOT_FOUND;
 
-	memset(bp->auth_config.key_chain_name, 0, sizeof(bp->auth_config.key_chain_name));
+	bp->auth_config.key_chain_name = "";
 	bp->kc = NULL;
 
 	bfd_profile_update(bp);
@@ -695,8 +693,7 @@ int bfdd_bfd_sessions_common_authentication_key_chain_modify(struct nb_cb_modify
 	if (strlen(key_chain_name) == 0)
 		/* ignoring request. should not happen */
 		return NB_OK;
-	strlcpy(bs->peer_profile.auth_config.key_chain_name, key_chain_name,
-		sizeof(bs->peer_profile.auth_config.key_chain_name));
+	bs->peer_profile.auth_config.key_chain_name = bfd_key_chain_name(key_chain_name);
 	bfd_session_apply(bs);
 	return NB_OK;
 }
@@ -708,8 +705,7 @@ int bfdd_bfd_sessions_common_authentication_key_chain_destroy(struct nb_cb_destr
 	if (args->event != NB_EV_APPLY || !bs)
 		return NB_OK;
 
-	memset(bs->peer_profile.auth_config.key_chain_name, 0,
-	       sizeof(bs->peer_profile.auth_config.key_chain_name));
+	bs->peer_profile.auth_config.key_chain_name = "";
 	bfd_session_apply(bs);
 	return NB_OK;
 }

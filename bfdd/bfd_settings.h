@@ -53,8 +53,6 @@ enum bfd_setting {
 
 #define BFD_SET_BIT(s) (1u << (s))
 
-#define BFD_KEY_CHAIN_LEN 33
-
 struct bfd_layer {
 	/* BFD_SET_BIT() of each setting the layer sets */
 	uint32_t set;
@@ -70,8 +68,12 @@ struct bfd_layer {
 	uint32_t echo_tx;
 	uint32_t echo_rx;
 	uint8_t min_ttl;
-	/* BFD_SET_AUTH: the key chain is set, meticulous belongs to it */
-	char key_chain[BFD_KEY_CHAIN_LEN];
+	/*
+	 * BFD_SET_AUTH: the key chain is set, meticulous belongs to it. The
+	 * name is whole and held once per name (bfd_key_chain_name()): equal
+	 * names are equal pointers, so a layer compares by its bytes.
+	 */
+	const char *key_chain;
 	bool meticulous;
 };
 
@@ -90,8 +92,8 @@ struct bfd_settings {
 	uint32_t echo_tx;
 	uint32_t echo_rx;
 	uint8_t min_ttl;
-	/* empty: no authentication */
-	char key_chain[BFD_KEY_CHAIN_LEN];
+	/* a layer's key chain, "" for no authentication */
+	const char *key_chain;
 	bool meticulous;
 };
 

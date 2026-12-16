@@ -52,6 +52,16 @@
 
 /* in byte order */
 static const char *const profile_names[PROFILES] = { "fast", "medium", "pe", "slow" };
+
+/* The key chain "kcN": one pointer per name, as bfdd holds key chain names. */
+static const char *chain_name(unsigned int n)
+{
+	static char names[32][8];
+
+	assert(n < array_size(names));
+	snprintfrr(names[n], sizeof(names[n]), "kc%u", n);
+	return names[n];
+}
 /* the profile each client's content A names (content B names none) */
 static const char *const client_profiles[CLIENTS] = { "slow", "medium", "fast" };
 
@@ -164,7 +174,7 @@ static void layer_put(struct bfd_layer *l, enum bfd_setting s, uint32_t v)
 		l->echo = v;
 		return;
 	case BFD_SET_AUTH:
-		snprintfrr(l->key_chain, sizeof(l->key_chain), "kc%u", v);
+		l->key_chain = chain_name(v);
 		return;
 	case BFD_SET_COUNT:
 		break;
@@ -304,7 +314,7 @@ static void layer_of(struct bfd_layer *l, uint32_t mask, unsigned int seed)
 	l->admin_down = seed % 2;
 	l->demand = seed % 5 >= 2;
 	l->echo = seed % 3 == 1;
-	snprintfrr(l->key_chain, sizeof(l->key_chain), "kc%u", seed);
+	l->key_chain = chain_name(seed);
 	l->meticulous = seed % 4 == 1;
 }
 
