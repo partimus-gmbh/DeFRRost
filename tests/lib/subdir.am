@@ -460,6 +460,14 @@ tests_lib_test_keychain_time_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_keychain_time_SOURCES = tests/lib/test_keychain_time.c
 EXTRA_DIST += tests/lib/test_keychain_time.py
 
+# frr-key-chain applied by lib, commit by commit
+check_PROGRAMS += tests/lib/test_keychain_model
+tests_lib_test_keychain_model_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_keychain_model_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_keychain_model_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_keychain_model_SOURCES = tests/lib/test_keychain_model.c
+EXTRA_DIST += tests/lib/test_keychain_model.py
+
 # frr-system's and frr-key-chain's schemas and their rules of one model at a time
 check_PROGRAMS += tests/lib/test_system_rules
 tests_lib_test_system_rules_CFLAGS = $(TESTS_CFLAGS)

@@ -269,6 +269,7 @@ tests/lib/northbound/test_validate_on.c
 tests/lib/northbound/test_yang_xpathf.c
 tests/lib/test_filter_rules.c
 tests/lib/test_frrstr_xpath.c
+tests/lib/test_keychain_model.c
 tests/lib/test_keychain_time.c
 tests/lib/test_log_plan.c
 tests/lib/test_nb_first_node.c
