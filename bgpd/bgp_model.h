@@ -55,6 +55,8 @@ extern void bgp_model_all_instances_shown(struct bgp_model_all_instances_shown *
 extern const struct frr_yang_module_info frr_bgp_info;
 /* The l3vpn entries of frr-services, the tenants, as bgpd's objects (bgp_model.c). */
 extern const struct frr_yang_module_info frr_services_bgpd_info;
+/* The BFD profiles a neighbor names, held for validation (bgp_model.c). */
+extern const struct frr_yang_module_info frr_bfd_bgpd_info;
 /* The match lists and aliases of BGP (frr-bgp-policy), bgpd/bgp_model_policy.c. */
 extern const struct frr_yang_module_info frr_bgp_policy_info;
 

@@ -100,6 +100,8 @@ EXPECTED = {
             L3VPN + "/evpn",
             L3VPN + "/domain",
             L3VPN + "/vpls/domain",
+            "/frr-bfd:bfd/profile",
+            "/ietf-key-chain:key-chains",
             DEFAULTS,
         },
         "rpc": {"/frr-logging"},

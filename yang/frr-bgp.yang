@@ -219,13 +219,9 @@ module frr-bgp {
   }
 
   typedef bfd-profile-name {
-    type frr-bfd:profile-ref {
-      require-instance false;
-    }
+    type frr-bfd:profile-ref;
     description
-      "Name of a BFD profile of frr-bfd. A name without such a profile
-       is valid: the session takes the profile of that name when one is
-       configured, also by the classic bfd commands.";
+      "An existing BFD profile of frr-bfd.";
   }
 
   typedef srv6-sid-allocation {
