@@ -161,8 +161,8 @@ def services(
 
 
 def put(r1, tree):
-    "The services tree becomes tree."
-    edit_ok(r1, "replace", ROOT, tree)
+    "The services tree becomes tree, r1's static routes kept."
+    edit_ok(r1, "replace", ROOT, static_model.with_routes(r1, tree))
 
 
 def add_bridge_vni(router, vni, vrf=None, address=None):
