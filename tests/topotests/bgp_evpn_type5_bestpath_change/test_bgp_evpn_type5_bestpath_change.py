@@ -47,6 +47,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.common_config import step
 from lib.topogen import Topogen, get_topogen
@@ -182,9 +183,13 @@ def _set_network(present):
 
 
 def _set_static(present):
-    _config(
-        "vrf {}\n"
-        "{}ip route {} blackhole".format(VRF, "" if present else "no ", PREFIX)
+    static_model.lines_ok(
+        get_topogen().gears["r1"],
+        [
+            "{}ip route {} blackhole vrf {}".format(
+                "" if present else "no ", PREFIX, VRF
+            )
+        ],
     )
 
 

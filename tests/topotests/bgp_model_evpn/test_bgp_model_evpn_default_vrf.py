@@ -33,7 +33,7 @@ import sys
 import pytest
 from lib import static_model
 from lib import topotest
-from lib.mgmt_edit import config, edit_ok, edits_ok
+from lib.mgmt_edit import edit_ok, edits_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -897,7 +897,7 @@ VIA_GW_NET = "10.30.9.0/24"
 
 def r2_static(r2, net, present):
     "r2's static route of net over GW_IP, or none."
-    config(
+    static_model.config(
         r2,
         "configure terminal\n%sip route %s %s\n"
         % ("" if present else "no ", net, GW_IP),

@@ -72,7 +72,8 @@ sys.path.append(os.path.join(CWD, "../bgp_model_af"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import config, edit_ok
+from lib import static_model
+from lib.mgmt_edit import edit_ok
 from scalars_lib import same_tree
 from tenant_af_lib import (
     NAMES,
@@ -183,7 +184,7 @@ def table_direct():
 
 def static_later(router, add=True):
     "The static route DIRECT_LATER in table 2000 of r1, added or removed."
-    config(
+    static_model.config(
         router,
         "configure terminal\n%sip route %s lo table %d\n"
         % ("" if add else "no ", DIRECT_LATER, DIRECT_TABLE),
@@ -364,7 +365,7 @@ def test_a_tenant_registers_when_its_vrf_appears(tgen):
 
 def shared_route(router, table, add=True):
     "The static route SHARED in table table of r1, added or removed."
-    config(
+    static_model.config(
         router,
         "configure terminal\n%sip route %s lo table %d\n"
         % ("" if add else "no ", SHARED, table),
@@ -454,7 +455,7 @@ def test_a_vrf_table_is_no_table_direct_source(tgen):
 
 def foreign_route(router, add=True):
     "The static route FOREIGN of the default VRF in table 20, BLUE's, added or removed."
-    config(
+    static_model.config(
         router,
         "configure terminal\n%sip route %s blackhole table 20\n"
         % ("" if add else "no ", FOREIGN),
@@ -463,7 +464,7 @@ def foreign_route(router, add=True):
 
 def blue_static(router, add=True):
     "The static route BLUE_STATIC of BLUE, added or removed."
-    config(
+    static_model.config(
         router,
         "configure terminal\nvrf blue\n%sip route %s blackhole\nexit-vrf\n"
         % ("" if add else "no ", BLUE_STATIC),
@@ -575,7 +576,7 @@ def test_a_default_vrf_route_in_a_vrf_table(tgen):
 
 def red_static(router, prefix, add=True):
     "The static route prefix of RED, added or removed."
-    config(
+    static_model.config(
         router,
         "configure terminal\nvrf red\n%sip route %s blackhole\nexit-vrf\n"
         % ("" if add else "no ", prefix),
@@ -791,7 +792,7 @@ def test_a_table_gets_an_owner_and_loses_it(tgen):
 
 def base_statics(router, lines, add=True):
     "The static routes of the default VRF of lines, added or removed."
-    config(
+    static_model.config(
         router,
         "configure terminal\n"
         + "".join("%s%s\n" % ("" if add else "no ", line) for line in lines),
