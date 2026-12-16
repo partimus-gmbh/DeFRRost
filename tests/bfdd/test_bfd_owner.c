@@ -9,7 +9,8 @@
  * with one of two contents: client 0 with values of its own and profile
  * "slow", or other values and no profile; client 1 with profile "medium"
  * alone, or values alone; client 2 with a value or two and profile
- * "fast", or with nothing (it asks for the defaults). Four profiles
+ * "fast", or with nothing (it asks for the defaults). Client 0 asks for
+ * the C bit with its first content, client 1 with its second. Four profiles
  * ("fast", "medium", "pe", "slow"), each absent or with one of two sets
  * of values. That is 3 * 3^3 * 3^4 = 6561 fact states. The values lie on
  * both sides of the defaults, and the settings each layer sets differ, so
@@ -29,7 +30,7 @@
  * that leave the same store have the same answer. The walk visits each
  * store reachable from the empty one once (breadth first, so the sequence
  * it prints for a failure is a shortest one). The answer (who, the
- * profile, the settings of every kind) must be the same for every store
+ * profile, the C bit, the settings of every kind) must be the same for every store
  * with the same facts, and be the rule's answer for them (the rule written
  * out below, from the facts alone). Every fact state must be reached.
  *
@@ -64,6 +65,8 @@ static const char *chain_name(unsigned int n)
 }
 /* the profile each client's content A names (content B names none) */
 static const char *const client_profiles[CLIENTS] = { "slow", "medium", "fast" };
+/* whether each client's content A and B asks for the C bit */
+static const bool client_cbits[CLIENTS][2] = { { true, false }, { false, true }, { false, false } };
 
 /* The facts. */
 enum entry_fact { NO_ENTRY, ENTRY_WITHOUT, ENTRY_WITH };
@@ -419,10 +422,11 @@ static void store_event(struct store *st, const struct event *ev)
 		st->order[st->nregs++] = ev->which;
 }
 
-/* The answer: who, the profile's name, the settings of every kind. */
+/* The answer: who, the profile's name, the C bit, the settings of every kind. */
 struct answer {
 	enum bfd_owner_source source;
 	char profile[16];
+	bool cbit;
 	struct bfd_settings settings[BFD_KIND_COUNT];
 };
 
@@ -440,6 +444,7 @@ static void store_answer(const struct store *st, struct answer *a)
 
 		regs[i].id = c;
 		regs[i].layer = client_layers[c][f->reg[c] - 1];
+		regs[i].cbit = client_cbits[c][f->reg[c] - 1];
 		regs[i].profile = f->reg[c] == REG_A ? client_profiles[c] : "";
 		profile = profile_lookup(f, regs[i].profile);
 		if (profile)
@@ -450,6 +455,7 @@ static void store_answer(const struct store *st, struct answer *a)
 		bfd_owner_resolve(kind, f->entry == NO_ENTRY ? NULL : &entry_layer,
 				  f->entry == ENTRY_WITH ? "pe" : NULL, regs, st->nregs, &owner);
 		a->source = owner.source;
+		a->cbit = owner.cbit;
 		snprintfrr(a->profile, sizeof(a->profile), "%s",
 			   owner.profile ? owner.profile : "");
 		if (owner.source == BFD_OWNER_NONE)
@@ -473,6 +479,8 @@ static void rule_answer(const struct facts *f, struct answer *a)
 			continue;
 		n++;
 		only = c;
+		/* set beats clear, an entry has no say */
+		a->cbit = a->cbit || client_cbits[c][f->reg[c] - 1];
 		if (f->reg[c] == REG_A &&
 		    (!clients_profile || strcmp(client_profiles[c], clients_profile) < 0))
 			clients_profile = client_profiles[c];
@@ -581,8 +589,8 @@ static void check_store(int index)
 	store_answer(st, &got);
 	rule_answer(&st->facts, &want);
 	if (memcmp(&got, &want, sizeof(got)) && rule_failures++ < 5) {
-		printf("not the rule's answer (source %d '%s' where %d '%s', got/want) after:",
-		       got.source, got.profile, want.source, want.profile);
+		printf("not the rule's answer (source %d '%s' cbit %d where %d '%s' cbit %d, got/want) after:",
+		       got.source, got.profile, got.cbit, want.source, want.profile, want.cbit);
 		describe(index);
 		first_difference(&got, &want);
 	}
@@ -926,6 +934,41 @@ static bool an_entry_without_a_profile_runs_with_none(void)
 	return bad == 0;
 }
 
+/*
+ * The C bit of a shared session: set where any client asks for it, in
+ * whatever order they registered, an entry has no say. It comes back when
+ * a client that does not ask leaves, and goes with the last client that
+ * asks.
+ */
+static bool the_c_bit_where_any_client_asks_for_it(void)
+{
+	struct bfd_client_reg r[2], ask;
+	struct bfd_layer entry = {};
+	struct bfd_owner o;
+	int i;
+
+	bad = 0;
+	for (i = 0; i < 2; i++) {
+		reg_init(&r[i], 1, "");
+		r[i].cbit = true;
+		reg_init(&r[1 - i], 2, "");
+		bfd_owner_resolve(BFD_KIND_SINGLE_HOP, NULL, NULL, r, 2, &o);
+		expect(i ? "asks second: set" : "asks first: set", o.cbit, true);
+		bfd_owner_resolve(BFD_KIND_SINGLE_HOP, &entry, NULL, r, 2, &o);
+		expect("an entry has no say: set", o.cbit, true);
+	}
+	ask = r[1];
+	bfd_owner_resolve(BFD_KIND_SINGLE_HOP, NULL, NULL, &r[0], 1, &o);
+	expect("the one that asks leaves: clear", o.cbit, false);
+	bfd_owner_resolve(BFD_KIND_SINGLE_HOP, &entry, NULL, &r[0], 1, &o);
+	expect("an entry and a client that does not ask: clear", o.cbit, false);
+	bfd_owner_resolve(BFD_KIND_SINGLE_HOP, NULL, NULL, &ask, 1, &o);
+	expect("the other one leaves: set", o.cbit, true);
+	bfd_owner_resolve(BFD_KIND_SINGLE_HOP, &entry, NULL, NULL, 0, &o);
+	expect("an entry alone: clear", o.cbit, false);
+	return bad == 0;
+}
+
 static int failures;
 
 static void report(const char *name, bool ok)
@@ -968,6 +1011,7 @@ int main(int argc, char **argv)
 	report("an entry or one client as before", an_entry_or_one_client_as_before());
 	report("an entry without a profile runs with none, whatever its clients name",
 	       an_entry_without_a_profile_runs_with_none());
+	report("the C bit where any client asks for it", the_c_bit_where_any_client_asks_for_it());
 
 	queue = calloc(STORE_KEYS, sizeof(*queue));
 	visited = calloc(STORE_KEYS, sizeof(*visited));

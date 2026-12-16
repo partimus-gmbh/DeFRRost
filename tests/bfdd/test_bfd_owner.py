@@ -24,6 +24,7 @@ TestBfdOwner.okfail("an entry or one client as before")
 TestBfdOwner.okfail(
     "an entry without a profile runs with none, whatever its clients name"
 )
+TestBfdOwner.okfail("the C bit where any client asks for it")
 TestBfdOwner.okfail("every sequence of events ends in the rule's answer for its facts")
 TestBfdOwner.okfail(
     "every order of events that ends in the same facts gives the same answer"
