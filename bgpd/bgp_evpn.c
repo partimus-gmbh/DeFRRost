@@ -1840,6 +1840,9 @@ int evpn_route_select_install(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_d
 		return ret;
 	}
 
+	/* the selection a change of a path asked for runs now */
+	UNSET_FLAG(dest->flags, BGP_NODE_SELECT_PENDING);
+
 	first = bgp_dest_get_bgp_path_info(dest);
 	SET_FLAG(pi->flags, BGP_PATH_UNSORTED);
 	if (pi != first) {
@@ -8296,7 +8299,9 @@ struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originato
 
 	/* Initialize EVPN route tables. */
 	vpn->ip_table = bgp_table_init(bgp, AFI_L2VPN, SAFI_EVPN);
+	vpn->ip_table->owner_selects = true;
 	vpn->mac_table = bgp_table_init(bgp, AFI_L2VPN, SAFI_EVPN);
+	vpn->mac_table->owner_selects = true;
 	bgp_evpn_irb_init(vpn);
 
 	/* Add to hash */

@@ -170,6 +170,8 @@ static int bgp_evpn_es_route_select_install(struct bgp *bgp,
 	struct bgp_path_info_pair old_and_new;
 
 	SET_FLAG(pi->flags, BGP_PATH_UNSORTED);
+	/* the selection a change of a path asked for runs now */
+	UNSET_FLAG(dest->flags, BGP_NODE_SELECT_PENDING);
 
 	/* Compute the best path. */
 	bgp_best_selection(bgp, dest, &bgp->maxpaths[afi][safi], &old_and_new,
@@ -2193,6 +2195,7 @@ static struct bgp_evpn_es *bgp_evpn_es_new(struct bgp *bgp, const esi_t *esi)
 
 	/* Initialize the ES routing table */
 	es->route_table = bgp_table_init(bgp, AFI_L2VPN, SAFI_EVPN);
+	es->route_table->owner_selects = true;
 
 	/* Add to rb_tree */
 	RB_INSERT(bgp_es_rb_head, &bgp_mh_info->es_rb_tree, es);

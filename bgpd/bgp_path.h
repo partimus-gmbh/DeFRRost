@@ -28,6 +28,13 @@ extern void bgp_path_info_unset_flag(struct bgp_dest *dest, struct bgp_path_info
 				     uint32_t flag);
 
 /*
+ * Mark dest for its selection after a change of pi: queued on the
+ * selection of bgp for a RIB, BGP_NODE_SELECT_PENDING for a table whose
+ * owner selects at once (struct bgp_table's owner_selects).
+ */
+extern void bgp_path_dest_mark(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi);
+
+/*
  * How bgp_path_attr_set() takes a change of the attribute. The default
  * is the whole of it: the aggregates count the path under its new
  * attribute, it is a change of the route (uptime, BGP_PATH_ATTR_CHANGED)
