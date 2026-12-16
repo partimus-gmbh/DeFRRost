@@ -13,6 +13,8 @@ frr-bfd with bfdd: the sessions bfdd runs from frr-bfd's configuration.
   and meticulous come from one layer.
 - A profile or a key chain that a session uses cannot be deleted, and the
   session keeps running with it.
+- A key chain name longer than 32 bytes is kept whole: the session runs
+  the chain it names, not one named by the name's first bytes.
 - A client (staticd) and an entry of frr-bfd share one session in both
   orders: the entry's settings run it while the entry exists, the session
   goes when the last of them does.
@@ -55,6 +57,9 @@ L3VPNS = "/frr-services:services/l3vpn"
 BFDD = "/frr-bfdd:bfdd"
 KEY_CHAINS = "/ietf-key-chain:key-chains"
 ROUTE = "ip route 10.9.9.0/24 %s bfd" % PEER
+# A key chain name of 33 bytes, and one of its first 32 bytes.
+LONG_KC = "KC-a-key-chain-name-of-33-bytes-1"
+SHORT_KC = LONG_KC[:32]
 
 
 @pytest.fixture(scope="module")
@@ -353,6 +358,45 @@ def test_key_chain_in_use_not_deleted(tgen):
     refused(r1, "no key chain KC", status, out, 'Invalid leafref value "KC"')
     session(r1, PEER, want)
     clear(r1)
+
+
+@pytest.mark.parametrize("layer", ["session", "profile"])
+def test_key_chain_name_kept_whole(tgen, layer):
+    """A key chain whose name is longer than 32 bytes, beside one named by
+    its first 32 bytes: the session authenticates with the chain it names
+    (a password it can send, the other chain's is longer than a simple
+    password may be), from its own entry and from its profile."""
+    r1 = tgen.gears["r1"]
+    clear(r1)
+    config(
+        r1,
+        "configure terminal\n"
+        "key chain %s\n key 1\n  key-string seventeen-bytes-3\n"
+        "  cryptographic-algorithm cleartext\n exit\nexit\n"
+        "key chain %s\n key 1\n  key-string fourteenbytes4\n"
+        "  cryptographic-algorithm cleartext\n exit\nexit\n" % (SHORT_KC, LONG_KC),
+    )
+    if layer == "session":
+        lines = [SHOP + ' authentication key-chain "%s"' % LONG_KC]
+    else:
+        lines = [
+            PROFILE + ' authentication key-chain "%s"' % LONG_KC,
+            SHOP + ' profile "P"',
+        ]
+    configure(r1, lines)
+    want = {
+        "authentication": {
+            "enabled": True,
+            "key-chain-name": LONG_KC,
+            "cryptoName": "simple-password",
+        }
+    }
+    session(r1, PEER, want)
+    clear(r1)
+    config(
+        r1,
+        "configure terminal\nno key chain %s\nno key chain %s\n" % (SHORT_KC, LONG_KC),
+    )
 
 
 @pytest.mark.parametrize("entry_first", [False, True], ids=["client", "entry"])

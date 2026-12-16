@@ -273,6 +273,12 @@ enum auth { NO_AUTH, KEY_CHAIN, KEY_CHAIN_METICULOUS, METICULOUS_ALONE, AUTH_ABS
 static const char *const auth_names[] = { "none", "a key chain", "a key chain and meticulous",
 					  "meticulous alone", "absent" };
 
+/* Names longer than 32 bytes: the key chain module bounds none. */
+#define SESSION_CHAIN "SK-a-key-chain-name-of-33-bytes-1"
+#define PROFILE_CHAIN                                                                              \
+	"PK-a-key-chain-name-of-100-bytes-0123456789012345678901234567890123456789012345678901234" \
+	"567890123456"
+
 static void auth_set(struct bfd_layer *l, enum auth a, const char *name)
 {
 	if (a == KEY_CHAIN || a == KEY_CHAIN_METICULOUS) {
@@ -293,15 +299,15 @@ static int auth_cells(enum bfd_kind kind)
 			const char *want_kc = "";
 			bool want_met = false;
 
-			auth_set(&session, sa, "SK");
-			auth_set(&profile, pa, "PK");
+			auth_set(&session, sa, SESSION_CHAIN);
+			auth_set(&profile, pa, PROFILE_CHAIN);
 			bfd_settings_resolve(kind, &session, pa == AUTH_ABSENT ? NULL : &profile,
 					     &out);
 			if (sa == KEY_CHAIN || sa == KEY_CHAIN_METICULOUS) {
-				want_kc = "SK";
+				want_kc = SESSION_CHAIN;
 				want_met = sa == KEY_CHAIN_METICULOUS;
 			} else if (pa == KEY_CHAIN || pa == KEY_CHAIN_METICULOUS) {
-				want_kc = "PK";
+				want_kc = PROFILE_CHAIN;
 				want_met = pa == KEY_CHAIN_METICULOUS;
 			}
 			if (strcmp(out.key_chain, want_kc) || out.meticulous != want_met) {
