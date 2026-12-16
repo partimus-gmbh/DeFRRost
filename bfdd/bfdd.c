@@ -44,6 +44,7 @@ static zebra_capabilities_t _caps_p[] = {ZCAP_BIND, ZCAP_SYS_ADMIN, ZCAP_NET_RAW
 /* BFD daemon information. */
 static struct frr_daemon_info bfdd_di;
 static int bfd_process_keychain_remove(const char *keychain_name);
+static int bfd_process_keychain_update(const char *keychain_name);
 
 void socket_close(int *s)
 {
@@ -80,12 +81,20 @@ static FRR_NORETURN void sigterm_handler(void)
 	/* Stop receiving message from zebra. */
 	bfdd_zclient_stop();
 
-	keychain_terminate();
-
 	bfd_model_terminate();
 
 	/* Shutdown and free all protocol related memory. */
 	bfd_shutdown();
+
+	/*
+	 * The key chains end after the sessions: a key chain's end resolves
+	 * the sessions that name it, which would tell a data plane once more
+	 * of each such session, without its keys, before it goes. No session
+	 * or profile is left to tell of it.
+	 */
+	hook_unregister(keychain_removed, bfd_process_keychain_remove);
+	hook_unregister(keychain_updated, bfd_process_keychain_update);
+	keychain_terminate();
 
 	bfd_vrf_terminate();
 
