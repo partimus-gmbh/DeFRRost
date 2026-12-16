@@ -20,6 +20,8 @@ bfdd/bfd_model.h
 bfdd/bfd_model_rules.c
 bfdd/bfd_model_state.c
 bfdd/bfd_owner.c
+bfdd/bfd_plan.c
+bfdd/bfd_plan.h
 bfdd/bfd_settings.c
 bfdd/bfd_settings.h
 bfdd/bfd_state.c
