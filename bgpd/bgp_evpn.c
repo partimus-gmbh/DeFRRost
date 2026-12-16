@@ -1841,7 +1841,7 @@ int evpn_route_select_install(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_d
 	}
 
 	/* the selection a change of a path asked for runs now */
-	UNSET_FLAG(dest->flags, BGP_NODE_SELECT_PENDING);
+	bgp_path_dest_selection_taken(dest);
 
 	bgp_path_info_unsorted(dest, pi);
 
@@ -8294,7 +8294,10 @@ static void evpn_bd_hash_free(struct evpn_bd *vpn)
 int bgp_evpn_import_route(struct bgp *bgp, afi_t afi, safi_t safi,
 			  const struct prefix *p, struct bgp_path_info *pi)
 {
-	return install_uninstall_evpn_route(bgp, afi, safi, p, pi, 1);
+	int ret = install_uninstall_evpn_route(bgp, afi, safi, p, pi, 1);
+
+	bgp_path_dest_selections_check();
+	return ret;
 }
 
 /*
@@ -8303,7 +8306,10 @@ int bgp_evpn_import_route(struct bgp *bgp, afi_t afi, safi_t safi,
 int bgp_evpn_unimport_route(struct bgp *bgp, afi_t afi, safi_t safi,
 			    const struct prefix *p, struct bgp_path_info *pi)
 {
-	return install_uninstall_evpn_route(bgp, afi, safi, p, pi, 0);
+	int ret = install_uninstall_evpn_route(bgp, afi, safi, p, pi, 0);
+
+	bgp_path_dest_selections_check();
+	return ret;
 }
 
 /*

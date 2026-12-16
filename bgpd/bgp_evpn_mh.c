@@ -171,7 +171,7 @@ static int bgp_evpn_es_route_select_install(struct bgp *bgp,
 
 	bgp_path_info_unsorted(dest, pi);
 	/* the selection a change of a path asked for runs now */
-	UNSET_FLAG(dest->flags, BGP_NODE_SELECT_PENDING);
+	bgp_path_dest_selection_taken(dest);
 
 	/* Compute the best path. */
 	bgp_best_selection(bgp, dest, &bgp->maxpaths[afi][safi], &old_and_new,

@@ -22,6 +22,8 @@
  * tables of a VNI or an ES), a change of local state does none of it, and
  * the aggregate's counts equal a count of its contributors made from
  * scratch. Each case ends with the path gone and the aggregate empty.
+ * A destination of the table of a VNI or an ES waits for its selection
+ * until the owner's selection takes it, or until its last path is reaped.
  *
  * The same path in each of those states has each flag its events write set
  * and unset, and is marked for delete and restored. Due after each: the
@@ -316,7 +318,16 @@ static void attr_change(enum table_kind kind, unsigned int state, unsigned int h
 		aggregate_recounted(where);
 	pcount_recounted(where, kind);
 
+	if (route && (kind == T_VNI || kind == T_ES)) {
+		due(where, "selections pending", bgp_path_dest_selections_pending(), 1);
+		/* as the owner's selection takes it */
+		bgp_path_dest_selection_taken(dest);
+		due(where, "the mark cleared", marked(kind, dest), 0);
+		bgp_path_attr_set(dest, pi, bgp_attr_intern(old), how);
+	}
+	/* the reap of the last path takes a pending selection */
 	path_gone(kind, dest, pi);
+	due(where, "selections pending at the end", bgp_path_dest_selections_pending(), 0);
 	if (kind == T_V4)
 		aggregate_recounted(where);
 	due(where, "the references of the old attribute at the end", old->refcnt, 1);

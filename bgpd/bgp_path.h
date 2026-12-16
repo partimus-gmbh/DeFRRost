@@ -110,6 +110,23 @@ extern void bgp_path_info_flags_init(struct bgp_path_info *pi, uint32_t flags);
 extern void bgp_path_dest_mark(struct bgp_dest *dest, struct bgp_path_info *pi);
 
 /*
+ * The selection of dest, of a table whose owner selects at once, runs now:
+ * its BGP_NODE_SELECT_PENDING is cleared (the reap of its last path clears
+ * it as well, nothing is left to select).
+ */
+extern void bgp_path_dest_selection_taken(struct bgp_dest *dest);
+
+/* The destinations marked by bgp_path_dest_mark() whose selection has not run. */
+extern unsigned int bgp_path_dest_selections_pending(void);
+
+/*
+ * In development builds: assert that no destination waits for the
+ * selection its owner runs at once, where an event that changes paths of
+ * such tables ends.
+ */
+extern void bgp_path_dest_selections_check(void);
+
+/*
  * How bgp_path_attr_set() takes a change of the attribute. The default
  * is the whole of it: the aggregates count the path under its new
  * attribute, it is a change of the route (uptime, BGP_PATH_ATTR_CHANGED)

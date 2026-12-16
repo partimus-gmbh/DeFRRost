@@ -102,6 +102,9 @@ struct bgp_dest *bgp_path_info_reap(struct bgp_dest *dest, struct bgp_path_info 
 		pi->peer->stat_pfx_loc_rib--;
 	hook_call(bgp_snmp_update_stats, dest, pi, false);
 
+	/* a destination without paths has nothing left to select */
+	if (!bgp_dest_get_bgp_path_info(dest))
+		bgp_path_dest_selection_taken(dest);
 	bgp_path_info_unlock(pi);
 	return bgp_dest_unlock_node(dest);
 }
@@ -273,6 +276,30 @@ void bgp_path_info_flags_init(struct bgp_path_info *pi, uint32_t flags)
 	SET_FLAG(pi->flags_w, flags);
 }
 
+/* Destinations of tables whose owner selects at once, marked and not selected yet. */
+static unsigned int bgp_path_selections_pending;
+
+void bgp_path_dest_selection_taken(struct bgp_dest *dest)
+{
+	if (!CHECK_FLAG(dest->flags, BGP_NODE_SELECT_PENDING))
+		return;
+	UNSET_FLAG(dest->flags, BGP_NODE_SELECT_PENDING);
+	assert(bgp_path_selections_pending);
+	bgp_path_selections_pending--;
+}
+
+unsigned int bgp_path_dest_selections_pending(void)
+{
+	return bgp_path_selections_pending;
+}
+
+void bgp_path_dest_selections_check(void)
+{
+#ifdef DEV_BUILD
+	assert(!bgp_path_selections_pending);
+#endif
+}
+
 struct bgp *bgp_dest_bgp(struct bgp_dest *dest)
 {
 	return bgp_dest_table(dest)->bgp;
@@ -288,6 +315,8 @@ void bgp_path_dest_mark(struct bgp_dest *dest, struct bgp_path_info *pi)
 	struct bgp_table *table = bgp_dest_table(dest);
 
 	if (table->owner_selects) {
+		if (!CHECK_FLAG(dest->flags, BGP_NODE_SELECT_PENDING))
+			bgp_path_selections_pending++;
 		SET_FLAG(dest->flags, BGP_NODE_SELECT_PENDING);
 		return;
 	}
