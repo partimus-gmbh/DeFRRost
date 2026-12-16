@@ -261,14 +261,15 @@ def test_zebra_stale_nhg_not_reinstalled_after_vrf_change():
         r1.run("ip address add 192.0.2.1/24 dev {}".format(interface))
         r1.run("ip link set dev {} up".format(interface))
 
-        r1.vtysh_cmd(
+        static_model.vtysh_cmd(
+            r1,
             """
 configure terminal
  vrf {}
   {}
 """.format(
                 vrf, route_command
-            )
+            ),
         )
 
         def static_route_installed():
@@ -292,14 +293,15 @@ configure terminal
         )
         assert result is True, "{} is not installed in {}".format(static_prefix, vrf)
 
-        r1.vtysh_cmd(
+        static_model.vtysh_cmd(
+            r1,
             """
 configure terminal
  vrf {}
   no {}
 """.format(
                 vrf, route_command
-            )
+            ),
         )
 
         r1.run("ip link set dev {} nomaster".format(interface))
@@ -326,14 +328,15 @@ configure terminal
         ).format(nhg_id, interface, vrf, result)
 
     finally:
-        r1.vtysh_cmd(
+        static_model.vtysh_cmd(
+            r1,
             """
 configure terminal
  vrf {}
   no {}
 """.format(
                 vrf, route_command
-            )
+            ),
         )
         r1.run("ip link del dev {}".format(interface))
         r1.run("ip link del dev {}".format(vrf))

@@ -584,7 +584,8 @@ def test_recursive_route():
         pytest.skip(tgen.errors)
 
     logger.info("Enabling recursive static route")
-    tgen.gears["r1"].vtysh_cmd(
+    static_model.vtysh_cmd(
+        tgen.gears["r1"],
         "configure terminal\nvrf vrf1\nipv6 route 172:31::30/128 172:31::20\n",
         isjson=False,
     )
@@ -622,7 +623,8 @@ def test_recursive_route():
     tgen.gears["r1"].vtysh_cmd("show bgp vrf vrf1 nexthop detail", isjson=False)
 
     logger.info("Disabling recursive static route")
-    tgen.gears["r1"].vtysh_cmd(
+    static_model.vtysh_cmd(
+        tgen.gears["r1"],
         "configure terminal\nvrf vrf1\nno ipv6 route 172:31::30/128 172:31::20\n",
         isjson=False,
     )

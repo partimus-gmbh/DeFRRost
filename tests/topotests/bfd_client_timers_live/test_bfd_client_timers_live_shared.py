@@ -337,8 +337,9 @@ def bgp_bfd(bfd):
 def static_route(add):
     "Add or remove staticd's route through r2 with BFD on r1."
     command = "ip route %s %s bfd" % (STATIC_PREFIX, R2)
-    get_topogen().gears["r1"].vtysh_cmd(
-        "configure terminal\n" + (command if add else "no " + command)
+    static_model.vtysh_cmd(
+        get_topogen().gears["r1"],
+        "configure terminal\n" + (command if add else "no " + command),
     )
 
 

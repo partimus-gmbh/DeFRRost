@@ -43,6 +43,7 @@ import json
 import os
 
 import pytest
+from lib import static_model
 from lib.mgmt_edit import config, datastore, edit_ok, edits_ok
 from lib.router_model import (
     SERVICES,
@@ -227,7 +228,9 @@ def add_late(router):
     "A VRF made now, its leaves unset."
     name = "late%d" % (len(_late) + 1)
     add_vrf(router, name, 1010 + len(_late))
-    config(router, "configure terminal\nvrf %s\n%sexit-vrf\n" % (name, ROUTES))
+    static_model.config(
+        router, "configure terminal\nvrf %s\n%sexit-vrf\n" % (name, ROUTES)
+    )
     _late.append(name)
 
 
@@ -332,7 +335,7 @@ def test_mrib_tracking(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    config(r1, "configure terminal\nip mroute 0.0.0.0/0 192.0.2.2\n")
+    static_model.config(r1, "configure terminal\nip mroute 0.0.0.0/0 192.0.2.2\n")
     r1.vtysh_cmd("sharp watch nexthop %s mrib" % MRIB_NEXTHOP)
     assert wait_mrib(r1, "datacenter") is None
     for profile in ("traditional", "datacenter"):

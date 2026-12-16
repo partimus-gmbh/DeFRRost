@@ -22,6 +22,7 @@ import json
 import os
 
 import pytest
+from lib import static_model
 from lib import topotest
 from lib.mgmt_edit import config
 from lib.topogen import Topogen
@@ -139,7 +140,7 @@ def test_device_at_startup_ignored(tgen):
     ifindex = int(r1.cmd_raises("cat /sys/class/net/default/ifindex").strip())
     expect(check_default_vrf, r1, "10.97.0.0/24")
     assert ERROR % ifindex in zebra_log(r1)
-    config(r1, "configure terminal\nip route 10.96.0.0/24 blackhole\n")
+    static_model.config(r1, "configure terminal\nip route 10.96.0.0/24 blackhole\n")
     expect(check_default_vrf, r1, "10.96.0.0/24")
 
 
@@ -147,7 +148,7 @@ def test_device_removed_changes_nothing(tgen):
     "The device removed: the default VRF stays whole."
     r1 = tgen.gears["r1"]
     r1.cmd_raises("ip link del dev default")
-    config(r1, "configure terminal\nip route 10.95.0.0/24 blackhole\n")
+    static_model.config(r1, "configure terminal\nip route 10.95.0.0/24 blackhole\n")
     expect(check_default_vrf, r1, "10.95.0.0/24")
     expect(check_default_vrf, r1, "10.97.0.0/24")
 
@@ -160,7 +161,7 @@ def test_device_added_while_running_ignored(tgen):
     expect(
         lambda: None if ERROR % ifindex in zebra_log(r1) else "no error logged",
     )
-    config(r1, "configure terminal\nip route 10.94.0.0/24 blackhole\n")
+    static_model.config(r1, "configure terminal\nip route 10.94.0.0/24 blackhole\n")
     expect(check_default_vrf, r1, "10.94.0.0/24")
     expect(check_default_vrf, r1, "10.97.0.0/24")
     r1.cmd_raises("ip link del dev default")

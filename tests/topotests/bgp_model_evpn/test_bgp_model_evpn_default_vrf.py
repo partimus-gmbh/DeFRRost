@@ -31,6 +31,7 @@ import re
 import sys
 
 import pytest
+from lib import static_model
 from lib import topotest
 from lib.mgmt_edit import config, edit_ok, edits_ok
 from lib.topogen import Topogen
@@ -1398,7 +1399,9 @@ def anycast_vtep(tgen, on):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     if on:
         r1.cmd_raises("ip addr add %s/32 dev lo" % ANYCAST)
-        config(r2, "configure terminal\nip route %s/32 192.168.1.1\n" % ANYCAST)
+        static_model.config(
+            r2, "configure terminal\nip route %s/32 192.168.1.1\n" % ANYCAST
+        )
         tunnel_source(r1, ANYCAST)
         r1.cmd_raises(
             "ip link add link br4000 name br4000-v0 type macvlan mode private"
@@ -1411,7 +1414,7 @@ def anycast_vtep(tgen, on):
     r1.cmd("ip addr del %s/32 dev lo" % ANYCAST)
     route = "ip route %s/32 192.168.1.1" % ANYCAST
     if route in r2.vtysh_cmd("show running-config"):
-        config(r2, "configure terminal\nno %s\n" % route)
+        static_model.config(r2, "configure terminal\nno %s\n" % route)
 
 
 def svi_mac(r1):
