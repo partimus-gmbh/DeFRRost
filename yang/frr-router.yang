@@ -415,10 +415,11 @@ module frr-router {
         }
         leaf table-id {
           type uint32 {
-            range "1..252";
+            range "1..251";
           }
           description
-            "The kernel table.";
+            "The kernel table. The kernel reserves 252 to 255 (compat,
+             default, main, local).";
         }
         leaf distance {
           type uint8 {

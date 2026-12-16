@@ -82,7 +82,19 @@ static int router_kernel_table_import(const struct lyd_node *dnode, bool add)
  */
 static int router_kernel_table_import_create(struct nb_cb_create_args *args)
 {
+	uint32_t table_id;
+
 	/* apply_finish imports it */
+	if (args->event != NB_EV_VALIDATE)
+		return NB_OK;
+
+	/* the schema leaves out the reserved tables, the main one may be another */
+	table_id = yang_dnode_get_uint32(args->dnode, "table-id");
+	if (!is_zebra_valid_kernel_table(table_id) || is_zebra_main_routing_table(table_id)) {
+		snprintfrr(args->errmsg, args->errmsg_len,
+			   "invalid routing table ID %u: must be a valid non-main table", table_id);
+		return NB_ERR_VALIDATION;
+	}
 	return NB_OK;
 }
 
