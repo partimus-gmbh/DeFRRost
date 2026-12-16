@@ -36,12 +36,12 @@ static unsigned int bgp_rd_entry_step_new(struct bgp_rd_entry_state *state,
 {
 	switch (event) {
 	case BGP_RD_ENTRY_EV_MADE:
-		if (state->holds || state->nodes || state->listed || owner != BGP_RD_OWNER_LIVE)
+		if (state->holds || state->nodes || state->listed || owner == BGP_RD_OWNER_ENDED)
 			return BGP_RD_ENTRY_INVALID;
 		state->holds = 1;
 		return 0;
 	case BGP_RD_ENTRY_EV_LINK:
-		if (!state->holds || owner != BGP_RD_OWNER_LIVE)
+		if (!state->holds || owner == BGP_RD_OWNER_ENDED)
 			return BGP_RD_ENTRY_INVALID;
 		state->phase = BGP_RD_ENTRY_ATTACHED;
 		return 0;

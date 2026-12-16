@@ -38,7 +38,10 @@ enum bgp_rd_entry_phase {
 
 enum bgp_rd_owner_phase {
 	BGP_RD_OWNER_LIVE = 0,
-	/* the instance is deleted: nothing is listed, the teardown detaches */
+	/*
+	 * the instance is deleted: nothing is listed, the teardown detaches,
+	 * a get still makes the entry it does not find
+	 */
 	BGP_RD_OWNER_ENDING,
 	/* the roots are gone */
 	BGP_RD_OWNER_ENDED,
