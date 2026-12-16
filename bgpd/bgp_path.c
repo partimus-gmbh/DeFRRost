@@ -215,12 +215,63 @@ void bgp_path_info_restore(struct bgp_dest *dest, struct bgp_path_info *pi)
 
 void bgp_path_info_set_flag(struct bgp_dest *dest, struct bgp_path_info *pi, uint32_t flag)
 {
+	assert(!CHECK_FLAG(flag, ~(BGP_PATH_SELECTION_INPUTS | BGP_PATH_STALE)));
 	bgp_path_flags_write(dest, pi, flag, 0);
 }
 
 void bgp_path_info_unset_flag(struct bgp_dest *dest, struct bgp_path_info *pi, uint32_t flag)
 {
+	assert(!CHECK_FLAG(flag, ~(BGP_PATH_SELECTION_INPUTS | BGP_PATH_STALE)));
 	bgp_path_flags_write(dest, pi, 0, flag);
+}
+
+void bgp_path_info_note_set(struct bgp_path_info *pi, uint32_t flags)
+{
+	assert(!CHECK_FLAG(flags, ~BGP_PATH_OWNER_NOTES));
+	SET_FLAG(pi->flags, flags);
+}
+
+void bgp_path_info_note_unset(struct bgp_path_info *pi, uint32_t flags)
+{
+	assert(!CHECK_FLAG(flags, ~BGP_PATH_OWNER_NOTES));
+	UNSET_FLAG(pi->flags, flags);
+}
+
+void bgp_path_select_flags_set(struct bgp_path_info *pi, uint32_t flags)
+{
+	assert(!CHECK_FLAG(flags, ~BGP_PATH_SELECTION_WRITES));
+	SET_FLAG(pi->flags, flags);
+}
+
+void bgp_path_select_flags_unset(struct bgp_path_info *pi, uint32_t flags)
+{
+	assert(!CHECK_FLAG(flags, ~BGP_PATH_SELECTION_WRITES));
+	UNSET_FLAG(pi->flags, flags);
+}
+
+void bgp_path_info_unsorted(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	struct bgp_path_info *first = bgp_dest_get_bgp_path_info(dest);
+
+	SET_FLAG(pi->flags, BGP_PATH_UNSORTED);
+	if (pi == first)
+		return;
+	if (pi->next)
+		pi->next->prev = pi->prev;
+	if (pi->prev)
+		pi->prev->next = pi->next;
+	if (first)
+		first->prev = pi;
+	pi->next = first;
+	pi->prev = NULL;
+	bgp_dest_set_bgp_path_info(dest, pi);
+}
+
+void bgp_path_info_flags_init(struct bgp_path_info *pi, uint32_t flags)
+{
+	assert(!pi->prev && (!pi->net || bgp_dest_get_bgp_path_info(pi->net) != pi));
+	assert(!CHECK_FLAG(flags, ~BGP_PATH_SELECTION_INPUTS));
+	SET_FLAG(pi->flags, flags);
 }
 
 struct bgp *bgp_dest_bgp(struct bgp_dest *dest)

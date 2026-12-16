@@ -1657,7 +1657,7 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		if (CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED) ||
 		    CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED) ||
 		    bgp_path_info_get_srte_color(path))
-			SET_FLAG(path->flags, BGP_PATH_IGP_CHANGED);
+			bgp_path_info_set_flag(path->net, path, BGP_PATH_IGP_CHANGED);
 
 		old_path_valid = CHECK_FLAG(path->flags, BGP_PATH_VALID);
 		exported_again = false;

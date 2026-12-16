@@ -447,7 +447,7 @@ void bgp_path_info_mpath_update(struct bgp *bgp, struct bgp_dest *dest,
 		 * as multipath.
 		 */
 		if (new_best && old_mpath_count == 1)
-			SET_FLAG(old_best->flags, BGP_PATH_MULTIPATH);
+			bgp_path_select_flags_set(old_best, BGP_PATH_MULTIPATH);
 		old_cum_bw = bgp_path_info_mpath_cumbw(dest);
 		bgp_path_info_mpath_count_set(dest, 0);
 		bgp_path_info_mpath_lb_update(dest, false, false, 0);
@@ -488,7 +488,7 @@ void bgp_path_info_mpath_update(struct bgp *bgp, struct bgp_dest *dest,
 		old_mpath = CHECK_FLAG(cur_iterator->flags, BGP_PATH_MULTIPATH);
 		new_mpath = CHECK_FLAG(cur_iterator->flags, BGP_PATH_MULTIPATH_NEW);
 
-		UNSET_FLAG(cur_iterator->flags, BGP_PATH_MULTIPATH_NEW);
+		bgp_path_select_flags_unset(cur_iterator, BGP_PATH_MULTIPATH_NEW);
 		/*
 		 * If the current mpath count is equal to the number of
 		 * maxpaths that can be used then we can bail, after
@@ -497,8 +497,8 @@ void bgp_path_info_mpath_update(struct bgp *bgp, struct bgp_dest *dest,
 		 */
 		if (mpath_count >= maxpaths) {
 			while (cur_iterator) {
-				UNSET_FLAG(cur_iterator->flags, BGP_PATH_MULTIPATH);
-				UNSET_FLAG(cur_iterator->flags, BGP_PATH_MULTIPATH_NEW);
+				bgp_path_select_flags_unset(cur_iterator, BGP_PATH_MULTIPATH);
+				bgp_path_select_flags_unset(cur_iterator, BGP_PATH_MULTIPATH_NEW);
 
 				cur_iterator = cur_iterator->next;
 			}
@@ -519,7 +519,7 @@ void bgp_path_info_mpath_update(struct bgp *bgp, struct bgp_dest *dest,
 		 * or a new path
 		 */
 		if (!old_mpath && !new_mpath) {
-			UNSET_FLAG(cur_iterator->flags, BGP_PATH_MULTIPATH);
+			bgp_path_select_flags_unset(cur_iterator, BGP_PATH_MULTIPATH);
 			cur_iterator = cur_iterator->next;
 			continue;
 		}
@@ -528,7 +528,7 @@ void bgp_path_info_mpath_update(struct bgp *bgp, struct bgp_dest *dest,
 			mpath_count++;
 
 			if (cur_iterator != new_best)
-				SET_FLAG(cur_iterator->flags, BGP_PATH_MULTIPATH);
+				bgp_path_select_flags_set(cur_iterator, BGP_PATH_MULTIPATH);
 
 			/* A kept bestpath may lack BGP_PATH_MULTIPATH; it is not new. */
 			if (!old_mpath && !(cur_iterator == new_best && old_best == new_best))
@@ -557,7 +557,7 @@ void bgp_path_info_mpath_update(struct bgp *bgp, struct bgp_dest *dest,
 			 * We know that old_mpath is true and new_mpath is false in this path
 			 */
 			mpath_changed = true;
-			UNSET_FLAG(cur_iterator->flags, BGP_PATH_MULTIPATH);
+			bgp_path_select_flags_unset(cur_iterator, BGP_PATH_MULTIPATH);
 		}
 
 		cur_iterator = cur_iterator->next;
@@ -587,14 +587,14 @@ void bgp_path_info_mpath_update(struct bgp *bgp, struct bgp_dest *dest,
 				   cum_bw);
 
 		if (mpath_count == 1) {
-			UNSET_FLAG(new_best->flags, BGP_PATH_MULTIPATH);
+			bgp_path_select_flags_unset(new_best, BGP_PATH_MULTIPATH);
 			if (dest->mpath)
 				bgp_path_info_mpath_free(&dest->mpath);
 		}
 		if (mpath_changed || (bgp_path_info_mpath_count(dest) != old_mpath_count))
-			SET_FLAG(new_best->flags, BGP_PATH_MULTIPATH_CHG);
+			bgp_path_select_flags_set(new_best, BGP_PATH_MULTIPATH_CHG);
 		if ((mpath_count) != old_mpath_count || old_cum_bw != cum_bw)
-			SET_FLAG(new_best->flags, BGP_PATH_LINK_BW_CHG);
+			bgp_path_select_flags_set(new_best, BGP_PATH_LINK_BW_CHG);
 	}
 }
 
@@ -637,7 +637,7 @@ void bgp_path_info_mpath_aggregate_update(struct bgp_path_info *new_best,
 		if ((new_attr = bgp_path_info_mpath_attr(new_best->net))) {
 			bgp_attr_unintern(&new_attr);
 			bgp_path_info_mpath_attr_set(new_best->net, NULL);
-			SET_FLAG(new_best->flags, BGP_PATH_ATTR_CHANGED);
+			bgp_path_select_flags_set(new_best, BGP_PATH_ATTR_CHANGED);
 		}
 		return;
 	}
@@ -740,7 +740,7 @@ void bgp_path_info_mpath_aggregate_update(struct bgp_path_info *new_best,
 		if ((old_attr = bgp_path_info_mpath_attr(new_best->net)))
 			bgp_attr_unintern(&old_attr);
 		bgp_path_info_mpath_attr_set(new_best->net, new_attr);
-		SET_FLAG(new_best->flags, BGP_PATH_ATTR_CHANGED);
+		bgp_path_select_flags_set(new_best, BGP_PATH_ATTR_CHANGED);
 	} else
 		bgp_attr_unintern(&new_attr);
 }

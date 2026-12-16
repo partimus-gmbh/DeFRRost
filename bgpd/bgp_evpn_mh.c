@@ -169,7 +169,7 @@ static int bgp_evpn_es_route_select_install(struct bgp *bgp,
 	struct bgp_path_info *new_select; /* new best */
 	struct bgp_path_info_pair old_and_new;
 
-	SET_FLAG(pi->flags, BGP_PATH_UNSORTED);
+	bgp_path_info_unsorted(dest, pi);
 	/* the selection a change of a path asked for runs now */
 	UNSET_FLAG(dest->flags, BGP_NODE_SELECT_PENDING);
 
@@ -197,7 +197,7 @@ static int bgp_evpn_es_route_select_install(struct bgp *bgp,
 					     bgp_attr_get_df_alg(old_select->attr),
 					     bgp_attr_get_df_pref(old_select->attr), &zret);
 		}
-		UNSET_FLAG(old_select->flags, BGP_PATH_MULTIPATH_CHG);
+		bgp_path_select_flags_unset(old_select, BGP_PATH_MULTIPATH_CHG);
 		bgp_zebra_clear_route_change_flags(dest);
 		return ret;
 	}
@@ -212,12 +212,11 @@ static int bgp_evpn_es_route_select_install(struct bgp *bgp,
 		bgp_bump_version(dest);
 
 	if (old_select)
-		bgp_path_info_unset_flag(dest, old_select, BGP_PATH_SELECTED);
+		bgp_path_select_flags_unset(old_select, BGP_PATH_SELECTED);
 	if (new_select) {
-		bgp_path_info_set_flag(dest, new_select, BGP_PATH_SELECTED);
-		bgp_path_info_unset_flag(dest, new_select,
-					 BGP_PATH_ATTR_CHANGED);
-		UNSET_FLAG(new_select->flags, BGP_PATH_MULTIPATH_CHG);
+		bgp_path_select_flags_set(new_select, BGP_PATH_SELECTED);
+		bgp_path_select_flags_unset(new_select, BGP_PATH_ATTR_CHANGED);
+		bgp_path_select_flags_unset(new_select, BGP_PATH_MULTIPATH_CHG);
 	}
 
 	if (new_select && new_select->type == ZEBRA_ROUTE_BGP
@@ -285,7 +284,7 @@ static int bgp_evpn_es_route_install(struct bgp *bgp,
 		/* Create new route with its attribute. */
 		pi = info_make(parent_pi->type, BGP_ROUTE_IMPORTED, 0,
 			       parent_pi->peer, attr_new, dest);
-		SET_FLAG(pi->flags, BGP_PATH_VALID);
+		bgp_path_info_flags_init(pi, BGP_PATH_VALID);
 		bgp_path_info_extra_get(pi);
 		if (!pi->extra->vrfleak)
 			pi->extra->vrfleak =
@@ -308,7 +307,7 @@ static int bgp_evpn_es_route_install(struct bgp *bgp,
 
 		/* Mark if nexthop has changed. */
 		if (!IPV4_ADDR_SAME(&pi->attr->nexthop, &attr_new->nexthop))
-			SET_FLAG(pi->flags, BGP_PATH_IGP_CHANGED);
+			bgp_path_info_set_flag(pi->net, pi, BGP_PATH_IGP_CHANGED);
 
 		/* Unintern existing, set to new. */
 		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
@@ -498,7 +497,7 @@ int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es, struct evp
 		/* Create new route with its attribute. */
 		tmp_pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_STATIC, 0,
 				   bgp->peer_self, attr_new, dest);
-		SET_FLAG(tmp_pi->flags, BGP_PATH_VALID);
+		bgp_path_info_flags_init(tmp_pi, BGP_PATH_VALID);
 		bgp_evpn_path_publisher_set(tmp_pi, publisher);
 
 		/* add the newly created path to the route-node */

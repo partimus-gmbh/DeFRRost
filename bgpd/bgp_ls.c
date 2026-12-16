@@ -751,7 +751,7 @@ int bgp_ls_update(struct bgp *bgp, struct bgp_ls_nlri *nlri, struct bgp_ls_attr 
 
 	/* Make new BGP info. */
 	new = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_REDISTRIBUTE, 0, bgp->peer_self, attr_new, dest);
-	SET_FLAG(new->flags, BGP_PATH_VALID);
+	bgp_path_info_flags_init(new, BGP_PATH_VALID);
 
 	/* Register new BGP information. */
 	bgp_path_info_add(dest, new);

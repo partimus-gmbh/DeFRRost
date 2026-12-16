@@ -3618,9 +3618,8 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 		/* Clear BGP_PATH_DMED_SELECTED for all paths */
 		for (pi1 = bgp_dest_get_bgp_path_info(dest); pi1;
 		     pi1 = pi1->next) {
-			bgp_path_info_unset_flag(dest, pi1,
-						 BGP_PATH_DMED_SELECTED);
-			UNSET_FLAG(pi1->flags, BGP_PATH_DMED_CHECK);
+			bgp_path_select_flags_unset(pi1, BGP_PATH_DMED_SELECTED);
+			bgp_path_select_flags_unset(pi1, BGP_PATH_DMED_CHECK);
 		}
 
 		for (pi1 = bgp_dest_get_bgp_path_info(dest); pi1;
@@ -3658,19 +3657,15 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 						      &paths_eq, mpath_cfg,
 						      debug, pfx_buf, afi, safi,
 						      &dest->reason)) {
-					bgp_path_info_unset_flag(dest,
-								 new_select,
-								 BGP_PATH_DMED_SELECTED);
+					bgp_path_select_flags_unset(new_select,
+								    BGP_PATH_DMED_SELECTED);
 					new_select = pi2;
 				}
 
-				bgp_path_info_set_flag(dest, pi2,
-						       BGP_PATH_DMED_CHECK);
+				bgp_path_select_flags_set(pi2, BGP_PATH_DMED_CHECK);
 			}
-			bgp_path_info_set_flag(dest, new_select,
-					       BGP_PATH_DMED_CHECK);
-			bgp_path_info_set_flag(dest, new_select,
-					       BGP_PATH_DMED_SELECTED);
+			bgp_path_select_flags_set(new_select, BGP_PATH_DMED_CHECK);
+			bgp_path_select_flags_set(new_select, BGP_PATH_DMED_SELECTED);
 
 			if (debug) {
 				bgp_path_info_path_with_addpath_rx_str(
@@ -3785,7 +3780,7 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 				} else
 					unsorted_holddown = first;
 
-				UNSET_FLAG(first->flags, BGP_PATH_UNSORTED);
+				bgp_path_select_flags_unset(first, BGP_PATH_UNSORTED);
 			}
 			continue;
 		}
@@ -3809,12 +3804,12 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 			} else
 				unsorted_holddown = first;
 
-			UNSET_FLAG(first->flags, BGP_PATH_UNSORTED);
+			bgp_path_select_flags_unset(first, BGP_PATH_UNSORTED);
 
 			continue;
 		}
 
-		bgp_path_info_unset_flag(dest, first, BGP_PATH_DMED_CHECK);
+		bgp_path_select_flags_unset(first, BGP_PATH_DMED_CHECK);
 
 		worse = NULL;
 
@@ -3868,8 +3863,7 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 			if (!look_thru->peer)
 				continue;
 
-			bgp_path_info_unset_flag(dest, look_thru,
-						 BGP_PATH_DMED_CHECK);
+			bgp_path_select_flags_unset(look_thru, BGP_PATH_DMED_CHECK);
 			reason = dest->reason;
 			any_comparisons = true;
 			if (bgp_path_info_cmp(bgp, first, look_thru, &paths_eq,
@@ -3931,7 +3925,7 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 				dest->reason = first->reason;
 			}
 		}
-		UNSET_FLAG(first->flags, BGP_PATH_UNSORTED);
+		bgp_path_select_flags_unset(first, BGP_PATH_UNSORTED);
 	}
 
 	if (!unsorted_items) {
@@ -3989,7 +3983,7 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 		if (debug)
 			zlog_debug("(%s:%u:%u)%pBD: %s is the bestpath, add to the multipath list",
 				   dv.name, dv.id, dv.table_id, dest, path_buf);
-		SET_FLAG(new_select->flags, BGP_PATH_MULTIPATH_NEW);
+		bgp_path_select_flags_set(new_select, BGP_PATH_MULTIPATH_NEW);
 		num_candidates++;
 	}
 
@@ -4028,7 +4022,7 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 						"(%s:%u:%u)%pBD: %s is equivalent to the bestpath, add to the multipath list",
 						dv.name, dv.id, dv.table_id, dest,
 						path_buf);
-				SET_FLAG(pi->flags, BGP_PATH_MULTIPATH_NEW);
+				bgp_path_select_flags_set(pi, BGP_PATH_MULTIPATH_NEW);
 				num_candidates++;
 			}
 		}
@@ -4151,8 +4145,8 @@ void bgp_zebra_clear_route_change_flags(struct bgp_dest *dest)
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
 		if (BGP_PATH_HOLDDOWN(pi))
 			continue;
-		UNSET_FLAG(pi->flags, BGP_PATH_IGP_CHANGED);
-		UNSET_FLAG(pi->flags, BGP_PATH_ATTR_CHANGED);
+		bgp_path_select_flags_unset(pi, BGP_PATH_IGP_CHANGED);
+		bgp_path_select_flags_unset(pi, BGP_PATH_ATTR_CHANGED);
 	}
 }
 
@@ -4645,7 +4639,7 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 			/* to every receiver family of the RIB, labeled unicast too */
 			group_announce_dest(bgp, afi, safi, dest, new_select);
 
-			UNSET_FLAG(old_select->flags, BGP_PATH_ATTR_CHANGED);
+			bgp_path_select_flags_unset(old_select, BGP_PATH_ATTR_CHANGED);
 			UNSET_FLAG(dest->flags, BGP_NODE_LABEL_CHANGED);
 		}
 
@@ -4655,8 +4649,8 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 			bgp_process_evpn_route_injection(
 				bgp, afi, safi, dest, old_select, old_select);
 
-		UNSET_FLAG(old_select->flags, BGP_PATH_MULTIPATH_CHG);
-		UNSET_FLAG(old_select->flags, BGP_PATH_LINK_BW_CHG);
+		bgp_path_select_flags_unset(old_select, BGP_PATH_MULTIPATH_CHG);
+		bgp_path_select_flags_unset(old_select, BGP_PATH_LINK_BW_CHG);
 		bgp_zebra_clear_route_change_flags(dest);
 		UNSET_FLAG(dest->flags, BGP_NODE_ZEBRA_ANNOUNCE_EARLY);
 		UNSET_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED);
@@ -4686,16 +4680,15 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 
 	/* TODO BMP insert rib update hook */
 	if (old_select)
-		bgp_path_info_unset_flag(dest, old_select, BGP_PATH_SELECTED);
+		bgp_path_select_flags_unset(old_select, BGP_PATH_SELECTED);
 	if (new_select) {
 		if (debug)
 			zlog_debug("%s: (%s:%u:%u)%pBD setting SELECTED flag", __func__,
 				   dv.name, dv.id, dv.table_id, dest);
-		bgp_path_info_set_flag(dest, new_select, BGP_PATH_SELECTED);
-		bgp_path_info_unset_flag(dest, new_select,
-					 BGP_PATH_ATTR_CHANGED);
-		UNSET_FLAG(new_select->flags, BGP_PATH_MULTIPATH_CHG);
-		UNSET_FLAG(new_select->flags, BGP_PATH_LINK_BW_CHG);
+		bgp_path_select_flags_set(new_select, BGP_PATH_SELECTED);
+		bgp_path_select_flags_unset(new_select, BGP_PATH_ATTR_CHANGED);
+		bgp_path_select_flags_unset(new_select, BGP_PATH_MULTIPATH_CHG);
+		bgp_path_select_flags_unset(new_select, BGP_PATH_LINK_BW_CHG);
 	} else {
 		/*
 		 * Ensure that on uninstall that the INSTALL_PENDING
@@ -5641,24 +5634,8 @@ static void bgp_process_internal(struct bgp *bgp, struct bgp_dest *dest,
 	 * situation, even if the node is already
 	 * scheduled.
 	 */
-	if (pi) {
-		struct bgp_path_info *first = bgp_dest_get_bgp_path_info(dest);
-
-		SET_FLAG(pi->flags, BGP_PATH_UNSORTED);
-
-		if (pi != first) {
-			if (pi->next)
-				pi->next->prev = pi->prev;
-			if (pi->prev)
-				pi->prev->next = pi->next;
-
-			if (first)
-				first->prev = pi;
-			pi->next = first;
-			pi->prev = NULL;
-			bgp_dest_set_bgp_path_info(dest, pi);
-		}
-	}
+	if (pi)
+		bgp_path_info_unsorted(dest, pi);
 
 	/*
 	 * The work is the instance's that owns the table of dest, whatever
@@ -6337,7 +6314,7 @@ void bgp_update_check_valid_flags(struct bgp *bgp, struct peer *peer, struct bgp
 		if (bgp_find_or_add_nexthop(bgp, bgp_nexthop, nh_afi, safi, pi, NULL, connected,
 					    bgp_nht_param_prefix, bpi_ultimate)) {
 			if (accept_own)
-				bgp_path_info_set_flag(dest, pi, BGP_PATH_ACCEPT_OWN);
+				bgp_path_info_note_set(pi, BGP_PATH_ACCEPT_OWN);
 			if (safi == SAFI_MPLS_VPN && pi->peer &&
 			    pi->peer->bgp->peer_self != pi->peer) {
 				if (bgp_attr_get_srv6_l3service(pi->attr) ||
@@ -6391,7 +6368,7 @@ void bgp_update_check_valid_flags(struct bgp *bgp, struct peer *peer, struct bgp
 		 * case other afi/safi not supporting nexthop tracking
 		 */
 		if (accept_own)
-			bgp_path_info_set_flag(dest, pi, BGP_PATH_ACCEPT_OWN);
+			bgp_path_info_note_set(pi, BGP_PATH_ACCEPT_OWN);
 		bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
 	}
 }
@@ -7265,10 +7242,10 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 					continue;
 				}
 
-				SET_FLAG(new->flags, BGP_PATH_UPA);
+				bgp_path_info_flags_init(new, BGP_PATH_UPA);
 				if (CHECK_FLAG(ptr[BGP_UPA_EXTCOM_OFF_FLAGS], BGP_UPA_FLAG_DROP)) {
 					if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_UPA))
-						SET_FLAG(new->flags, BGP_PATH_UPA_DROP);
+						bgp_path_info_flags_init(new, BGP_PATH_UPA_DROP);
 					else if (BGP_DEBUG(upa, UPA))
 						zlog_debug("%s: not honoring UPA D-bit for %pFX from %pBP (neighbor UPA not enabled)",
 							   __func__, p, peer);
@@ -9225,7 +9202,7 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 			attr_new, dest);
 
 	if (safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP || safi == SAFI_EVPN) {
-		SET_FLAG(new->flags, BGP_PATH_VALID);
+		bgp_path_info_flags_init(new, BGP_PATH_VALID);
 		bgp_path_info_extra_get(new);
 		if (num_labels)
 			new->extra->labels = bgp_labels_intern(&labels);
@@ -9278,7 +9255,6 @@ void bgp_static_withdraw(struct bgp *bgp, const struct prefix *p, afi_t afi, saf
 
 	/* Withdraw static BGP route from routing table. */
 	if (pi) {
-		SET_FLAG(pi->flags, BGP_PATH_UNSORTED);
 		if (SAFI_UNICAST == safi &&
 		    (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
 		     bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)) {
@@ -9715,10 +9691,10 @@ static void bgp_upa_self_path_sync(struct bgp *bgp, struct bgp_dest *dest, afi_t
 	}
 
 	new = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, bgp->peer_self, new_attr, dest);
-	SET_FLAG(new->flags, BGP_PATH_VALID);
-	SET_FLAG(new->flags, BGP_PATH_UPA);
+	bgp_path_info_flags_init(new, BGP_PATH_VALID);
+	bgp_path_info_flags_init(new, BGP_PATH_UPA);
 	if (drop)
-		SET_FLAG(new->flags, BGP_PATH_UPA_DROP);
+		bgp_path_info_flags_init(new, BGP_PATH_UPA_DROP);
 
 	bgp_path_info_add(dest, new);
 	bgp_process(bgp, dest, new, afi, safi);
@@ -10316,7 +10292,7 @@ void bgp_aggregate_install(struct bgp *bgp, afi_t afi, safi_t safi, const struct
 		new = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_AGGREGATE, 0,
 				bgp->peer_self, attr, dest);
 
-		SET_FLAG(new->flags, BGP_PATH_VALID);
+		bgp_path_info_flags_init(new, BGP_PATH_VALID);
 
 		bgp_path_info_add(dest, new);
 		bgp_process(bgp, dest, new, afi, safi);
@@ -11413,7 +11389,7 @@ void bgp_redistribute_add(struct bgp *bgp, struct prefix *p, const union g_addr 
 	bpi = bgp_find_redistributed_route(bgp, bn, type, instance);
 	/* the source has it in this session of zebra */
 	if (bpi)
-		UNSET_FLAG(bpi->flags, BGP_PATH_REDIST_UNCONFIRMED);
+		bgp_path_info_note_unset(bpi, BGP_PATH_REDIST_UNCONFIRMED);
 
 	/* Handle BGP-LS concerns including SRv6 localsid updates */
 	bgp_ls_handle_route_add(bgp, p, afi, type, instance, seg6local_action, seg6local_ctx);
@@ -11501,7 +11477,7 @@ void bgp_redistribute_add(struct bgp *bgp, struct prefix *p, const union g_addr 
 
 		new = info_make(type, BGP_ROUTE_REDISTRIBUTE, instance,
 				bgp->peer_self, new_attr, bn);
-		SET_FLAG(new->flags, BGP_PATH_VALID);
+		bgp_path_info_flags_init(new, BGP_PATH_VALID);
 		bgp_path_info_extra_propagate(new, &rmap_path);
 
 		bgp_path_info_add(bn, new);
@@ -11593,7 +11569,7 @@ void bgp_redistribute_unconfirm(struct bgp *bgp)
 				if (pi->peer == bgp->peer_self &&
 				    pi->sub_type == BGP_ROUTE_REDISTRIBUTE &&
 				    !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED)) {
-					SET_FLAG(pi->flags, BGP_PATH_REDIST_UNCONFIRMED);
+					bgp_path_info_note_set(pi, BGP_PATH_REDIST_UNCONFIRMED);
 					bgp->redist_unconfirmed[afi] = true;
 				}
 	}

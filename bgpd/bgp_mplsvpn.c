@@ -1513,9 +1513,9 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 		 * and a peer would get this router's address where the policy
 		 * names another (a cold start sends the policy's)
 		 */
-		bgp_path_info_unset_flag(bn, bpi, LEAK_DERIVED_FLAGS & ~derived);
+		bgp_path_info_note_unset(bpi, LEAK_DERIVED_FLAGS & ~derived);
 		if (derived)
-			bgp_path_info_set_flag(bn, bpi, derived);
+			bgp_path_info_note_set(bpi, derived);
 
 		/* Carry srte_color from the leaked source path (or the
 		 * rmap-modified copy when a vpn-policy route-map ran).
@@ -1586,10 +1586,10 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 	}
 
 	if (nexthop_self_flag)
-		bgp_path_info_set_flag(bn, new, BGP_PATH_ANNC_NH_SELF);
+		bgp_path_info_note_set(new, BGP_PATH_ANNC_NH_SELF);
 
 	if (CHECK_FLAG(source_bpi->flags, BGP_PATH_ACCEPT_OWN))
-		bgp_path_info_set_flag(bn, new, BGP_PATH_ACCEPT_OWN);
+		bgp_path_info_note_set(new, BGP_PATH_ACCEPT_OWN);
 
 	if (bgp_labels.num_labels)
 		new->extra->labels = bgp_labels_intern(&bgp_labels);
@@ -1646,7 +1646,7 @@ void bgp_mplsvpn_path_nh_label_unlink(struct bgp_path_info *pi)
 	LIST_REMOVE(pi, mplsvpn.blnc.label_nh_thread);
 	pi->mplsvpn.blnc.label_nexthop_cache->path_count--;
 	pi->mplsvpn.blnc.label_nexthop_cache = NULL;
-	UNSET_FLAG(pi->flags, BGP_PATH_MPLSVPN_LABEL_NH);
+	bgp_path_info_note_unset(pi, BGP_PATH_MPLSVPN_LABEL_NH);
 
 	if (LIST_EMPTY(&(blnc->paths)))
 		bgp_label_per_nexthop_free(blnc);
@@ -1921,7 +1921,7 @@ _vpn_leak_from_vrf_get_per_nexthop_label(struct bgp_path_info *pi,
 	LIST_INSERT_HEAD(&(blnc->paths), pi, mplsvpn.blnc.label_nh_thread);
 	pi->mplsvpn.blnc.label_nexthop_cache = blnc;
 	pi->mplsvpn.blnc.label_nexthop_cache->path_count++;
-	SET_FLAG(pi->flags, BGP_PATH_MPLSVPN_LABEL_NH);
+	bgp_path_info_note_set(pi, BGP_PATH_MPLSVPN_LABEL_NH);
 	blnc->last_update = monotime(NULL);
 
 	/*
@@ -5340,7 +5340,7 @@ void bgp_mplsvpn_path_nh_label_bind_unlink(struct bgp_path_info *pi)
 	 * would keep the local label whose swap the free below takes out of
 	 * zebra.
 	 */
-	UNSET_FLAG(pi->flags, BGP_PATH_MPLSVPN_NH_LABEL_BIND);
+	bgp_path_info_note_unset(pi, BGP_PATH_MPLSVPN_NH_LABEL_BIND);
 	if (pi->net)
 		SET_FLAG(pi->net->flags, BGP_NODE_LABEL_CHANGED);
 
@@ -5389,7 +5389,7 @@ void bgp_mplsvpn_nh_label_bind_register_local_label(struct bgp *bgp,
 	LIST_INSERT_HEAD(&(bmnc->paths), pi, mplsvpn.bmnc.nh_label_bind_thread);
 	pi->mplsvpn.bmnc.nh_label_bind_cache = bmnc;
 	pi->mplsvpn.bmnc.nh_label_bind_cache->path_count++;
-	SET_FLAG(pi->flags, BGP_PATH_MPLSVPN_NH_LABEL_BIND);
+	bgp_path_info_note_set(pi, BGP_PATH_MPLSVPN_NH_LABEL_BIND);
 	/*
 	 * The label the path is advertised with
 	 * changes: an entry that has its local label already gives no

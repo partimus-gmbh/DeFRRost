@@ -39,6 +39,21 @@ extern struct bgp_dest *bgp_path_info_reap_unsorted(struct bgp_dest *dest,
 #define BGP_PATH_EVENT_FLAGS (BGP_PATH_SELECTION_INPUTS | BGP_PATH_STALE | BGP_PATH_OWNER_NOTES)
 
 /*
+ * The flags the selection writes (bgp_best_selection(), bgp_process_main_one(),
+ * bgp_mpath.c and the two selections of EVPN), through
+ * bgp_path_select_flags_set() and _unset() only: its outputs, the unsorted
+ * mark of its sort, and the changes of a path it takes when it announces them
+ * (BGP_PATH_ATTR_CHANGED, BGP_PATH_IGP_CHANGED), or raises for an aggregated
+ * multipath attribute.
+ */
+#define BGP_PATH_SELECTION_OUTPUTS                                                                \
+	(BGP_PATH_SELECTED | BGP_PATH_MULTIPATH | BGP_PATH_MULTIPATH_CHG |                        \
+	 BGP_PATH_MULTIPATH_NEW | BGP_PATH_LINK_BW_CHG | BGP_PATH_DMED_CHECK |                    \
+	 BGP_PATH_DMED_SELECTED | BGP_PATH_UNSORTED)
+#define BGP_PATH_SELECTION_WRITES                                                                 \
+	(BGP_PATH_SELECTION_OUTPUTS | BGP_PATH_ATTR_CHANGED | BGP_PATH_IGP_CHANGED)
+
+/*
  * A path is withdrawn (BGP_PATH_REMOVED, no longer BGP_PATH_VALID) and
  * kept for its history until its selection reaps it, or brought back. As
  * the setters below: the counts follow, the destination is marked.
@@ -62,6 +77,30 @@ extern void bgp_path_info_unset_flag(struct bgp_dest *dest, struct bgp_path_info
  * the peer of a path belongs to.
  */
 extern struct bgp *bgp_dest_bgp(struct bgp_dest *dest);
+
+/*
+ * Set or unset flags (of BGP_PATH_OWNER_NOTES) of pi, in a table or not:
+ * nothing follows, neither counts nor selection read them.
+ */
+extern void bgp_path_info_note_set(struct bgp_path_info *pi, uint32_t flags);
+extern void bgp_path_info_note_unset(struct bgp_path_info *pi, uint32_t flags);
+
+/* Set or unset flags (of BGP_PATH_SELECTION_WRITES) of pi, for the selection only. */
+extern void bgp_path_select_flags_set(struct bgp_path_info *pi, uint32_t flags);
+extern void bgp_path_select_flags_unset(struct bgp_path_info *pi, uint32_t flags);
+
+/*
+ * pi, a path of dest, is unsorted: at the head of the list of paths of
+ * dest, where the sort of the next selection takes it.
+ */
+extern void bgp_path_info_unsorted(struct bgp_dest *dest, struct bgp_path_info *pi);
+
+/*
+ * Give pi, a path in no table, flags (of BGP_PATH_SELECTION_INPUTS): a path
+ * being built before its add, or a path on the stack that a route map reads.
+ * Its add counts it.
+ */
+extern void bgp_path_info_flags_init(struct bgp_path_info *pi, uint32_t flags);
 
 /*
  * Mark dest for its selection after a change of pi: queued on the

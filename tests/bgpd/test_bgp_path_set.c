@@ -386,7 +386,12 @@ static void flag_change(enum table_kind kind, unsigned int state, size_t which, 
 	pi = path_new(kind, state, attr, &dest);
 	changed = !CHECK_FLAG(pi->flags, flag) == set;
 
-	if (set)
+	/* the notes of a path's owner have writers of their own */
+	if (CHECK_FLAG(flag, BGP_PATH_OWNER_NOTES) && set)
+		bgp_path_info_note_set(pi, flag);
+	else if (CHECK_FLAG(flag, BGP_PATH_OWNER_NOTES))
+		bgp_path_info_note_unset(pi, flag);
+	else if (set)
 		bgp_path_info_set_flag(dest, pi, flag);
 	else
 		bgp_path_info_unset_flag(dest, pi, flag);
@@ -561,7 +566,7 @@ static void owner_case(void)
 	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, peer, bgp_attr_intern(attr), dest);
 	bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
 	bgp_path_info_add(dest, pi);
-	bgp_path_info_set_flag(dest, pi, BGP_PATH_SELECTED);
+	bgp_path_select_flags_set(pi, BGP_PATH_SELECTED);
 	/* as bgp_dest_set_defer_flag() defers it, on the table's instance */
 	SET_FLAG(dest->flags, BGP_NODE_SELECT_DEFER);
 	(*deferred_red)++;
