@@ -24,7 +24,8 @@ outbound policy, so they belong to one update group. r3 starts shut down.
   is sent one prefix of the two.
 - r1 originates a second network under 65000:1: the summary of r2's IPv4
   VPN RIB counts its three routes, not its two RDs, and r1 shows the three
-  routes it advertises to its update group.
+  routes it advertises to its update group. The statistics of r2's IPv4 VPN
+  RIB count its two RDs and three destinations.
 """
 
 import functools
@@ -293,6 +294,45 @@ def test_update_groups_show_vpn_routes():
 
     # the routes r1 advertises to its update group, under both RDs
     expect(shown, "r1's update groups show no VPN route", count=30)
+
+
+def stats_of(out):
+    "The statistics object of a statistics show: the dict that counts destinations."
+    if isinstance(out, dict):
+        if "destinationCount" in out or "totalPrefixes" in out:
+            return out
+        items = out.values()
+    elif isinstance(out, list):
+        items = out
+    else:
+        return None
+    for item in items:
+        found = stats_of(item)
+        if found is not None:
+            return found
+    return None
+
+
+def test_statistics_count_rds_and_destinations():
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r2 = tgen.gears["r2"]
+    want = {"rdTableCount": 2, "destinationCount": 3}
+
+    def counted():
+        try:
+            out = json.loads(r2.vtysh_cmd("show bgp ipv4 vpn statistics json"))
+        except ValueError:
+            return "r2 answered no JSON"
+        stats = stats_of(out) or {}
+        got = {key: stats.get(key) for key in want}
+        # two RDs, one with two networks of r1 and one with one
+        return None if got == want else "counts {}, not {}".format(got, want)
+
+    expect(
+        counted, "r2's statistics do not count the RDs and destinations of its VPN RIB"
+    )
 
 
 def test_memory_leaks():
