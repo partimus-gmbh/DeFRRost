@@ -35,10 +35,10 @@ frr-bfd with bfdd: the sessions bfdd runs from frr-bfd's configuration.
 import contextlib
 import json
 import os
-import shlex
 
 import pytest
 from lib.md_cli import md_ok
+from lib import key_chain_config
 from lib.mgmt_edit import config, config_loads_ok, datastore, refused, vtysh_lines
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -56,7 +56,7 @@ MHOP_PEER = "10.0.9.9"
 MHOP = L3 + " multi-hop %s 10.0.1.1" % MHOP_PEER
 TOP = "/frr-bfd:bfd"
 L3VPNS = "/frr-services:services/l3vpn"
-KEY_CHAINS = "/ietf-key-chain:key-chains"
+KEY_CHAINS = "/frr-key-chain:key-chains"
 ROUTE = "ip route 10.9.9.0/24 %s bfd" % PEER
 # A key chain name of 33 bytes, and one of its first 32 bytes.
 LONG_KC = "KC-a-key-chain-name-of-33-bytes-1"
@@ -170,15 +170,22 @@ def restart_mgmtd(node):
 
 @contextlib.contextmanager
 def frr_conf_with(node, lines=(), yang=None):
-    "/etc/frr/frr.conf with lines and a YANG section of yang appended meanwhile."
-    text = list(lines)
-    if yang:
-        text += ["yang-config json", json.dumps(yang)]
+    """/etc/frr/frr.conf meanwhile with lines before its YANG section, and
+    the modules of yang added to the section's tree (the file holds one
+    section, to its end)."""
+    text = node.cmd_raises("cat /etc/frr/frr.conf")
+    head, divider, section = text.partition("yang-config json\n")
+    tree = json.loads(section) if divider else {}
+    for module in yang or {}:
+        assert module not in tree, "frr.conf already holds %s" % module
+        tree[module] = yang[module]
+    new = os.path.join(node.gearlogdir, "frr.conf.new")
+    with open(new, "w", encoding="utf-8") as out:
+        out.write(head + "".join(line + "\n" for line in lines))
+        if tree:
+            out.write("yang-config json\n" + json.dumps(tree, indent=2) + "\n")
     node.cmd_raises("cp /etc/frr/frr.conf /etc/frr/frr.conf.saved")
-    node.cmd_raises(
-        "printf '%%s\\n' %s >> /etc/frr/frr.conf"
-        % " ".join(shlex.quote(line) for line in text)
-    )
+    node.cmd_raises("cp %s /etc/frr/frr.conf" % new)
     try:
         yield
     finally:
@@ -311,7 +318,7 @@ def test_startup_configuration_loaded(tgen):
     config_loads_ok(r1)
     wait_initial_config(r1)
     data = datastore(r1, "running", KEY_CHAINS)
-    chains = data.get("ietf-key-chain:key-chains", {}).get("key-chain", [])
+    chains = data.get("frr-key-chain:key-chains", {}).get("key-chain", [])
     assert sorted(c["name"] for c in chains) == ["KC", "KC2"]
 
 
@@ -346,15 +353,16 @@ def test_profile_in_use_not_deleted(tgen):
 
 
 def test_key_chain_in_use_not_deleted(tgen):
-    """A key chain that a session's profile names cannot be deleted by the
-    classic CLI, the session keeps authenticating with it."""
+    """A key chain that a session's profile names cannot be deleted, the
+    session keeps authenticating with it."""
     r1 = tgen.gears["r1"]
     clear(r1)
     configure(r1, [PROFILE + ' authentication key-chain "KC"', SHOP + ' profile "P"'])
     want = {"authentication": {"enabled": True, "key-chain-name": "KC"}}
     session(r1, PEER, want)
-    status, out = vtysh_lines(r1, ["configure terminal", "no key chain KC"])
-    refused(r1, "no key chain KC", status, out, 'Invalid leafref value "KC"')
+    key_chain_config.commit_refused(
+        r1, [key_chain_config.delete("KC")], 'Invalid leafref value "KC"'
+    )
     session(r1, PEER, want)
     clear(r1)
 
@@ -367,13 +375,10 @@ def test_key_chain_name_kept_whole(tgen, layer):
     password may be), from its own entry and from its profile."""
     r1 = tgen.gears["r1"]
     clear(r1)
-    config(
+    key_chain_config.commit(
         r1,
-        "configure terminal\n"
-        "key chain %s\n key 1\n  key-string seventeen-bytes-3\n"
-        "  cryptographic-algorithm cleartext\n exit\nexit\n"
-        "key chain %s\n key 1\n  key-string fourteenbytes4\n"
-        "  cryptographic-algorithm cleartext\n exit\nexit\n" % (SHORT_KC, LONG_KC),
+        key_chain_config.key(SHORT_KC, 1, "cleartext", "seventeen-bytes-3")
+        + key_chain_config.key(LONG_KC, 1, "cleartext", "fourteenbytes4"),
     )
     if layer == "session":
         lines = [SHOP + ' authentication key-chain "%s"' % LONG_KC]
@@ -392,9 +397,8 @@ def test_key_chain_name_kept_whole(tgen, layer):
     }
     session(r1, PEER, want)
     clear(r1)
-    config(
-        r1,
-        "configure terminal\nno key chain %s\nno key chain %s\n" % (SHORT_KC, LONG_KC),
+    key_chain_config.commit(
+        r1, [key_chain_config.delete(SHORT_KC), key_chain_config.delete(LONG_KC)]
     )
 
 

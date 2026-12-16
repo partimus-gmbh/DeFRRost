@@ -28,8 +28,8 @@ module frr-isisd {
     prefix frr-route-types;
   }
 
-  import ietf-key-chain {
-    prefix kc;
+  import frr-key-chain {
+    prefix frr-kc;
   }
 
   import frr-routing {
@@ -375,10 +375,15 @@ module frr-isisd {
       }
       case key-chain {
         leaf key-chain {
-          type kc:key-chain-ref;
+          type frr-kc:key-chain-ref {
+            require-instance false;
+          }
           mandatory true;
           description
-            "Key chain for generic cryptographic authentication (RFC 5310).
+            "Key chain for generic cryptographic authentication (RFC 5310),
+             by its name: the chain need not exist, and one that is named
+             can be deleted. While it has no key to sign with, the PDUs
+             that need one go unsigned or are not sent.
              The Key ID of each PDU selects the key that verifies it; PDUs
              are signed with the first key valid for sending that has a key
              string and an HMAC-SHA algorithm.";

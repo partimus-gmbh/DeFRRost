@@ -42,11 +42,14 @@ def key(name, key_id, algorithm=None, string=None, send=None, accept=None):
     return lines
 
 
-def delete(name, key_id=None):
-    "The line that deletes a chain, or one key of it."
+def delete(name, key_id=None, leaf=None):
+    """The line that deletes a chain, one key of it, or a leaf of that key
+    (words of its path, as "accept-lifetime duration")."""
     if key_id is None:
         return "delete " + chain(name)
-    return "delete %s key %d" % (chain(name), key_id)
+    if leaf is None:
+        return "delete %s key %d" % (chain(name), key_id)
+    return "delete %s key %d %s" % (chain(name), key_id, leaf)
 
 
 def commit(node, lines):

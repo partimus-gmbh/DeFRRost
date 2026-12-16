@@ -34,7 +34,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
-from lib import bfd_config, topotest
+from lib import bfd_config, key_chain_config, topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -164,16 +164,8 @@ def test_bfd_authentication_simple_password_auth_direct_down():
     tgen = get_topogen()
 
     # Configure BFD session is with sha1 authentication
-    tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-        key chain abcd
-        key 0
-        key-string mysecret12345
-        cryptographic-algorithm cleartext
-        exit
-        exit
-        """
+    key_chain_config.commit(
+        tgen.gears["rt1"], key_chain_config.key("abcd", 0, "cleartext", "mysecret12345")
     )
     bfd_config.commit(
         tgen.gears["rt1"],
@@ -195,16 +187,8 @@ def test_bfd_authentication_simple_password_auth_direct_up():
 
     tgen = get_topogen()
 
-    tgen.gears["rt2"].vtysh_cmd(
-        """
-        configure terminal
-        key chain efgh
-        key 0
-        key-string mysecret12345
-        cryptographic-algorithm cleartext
-        exit
-        exit
-        """
+    key_chain_config.commit(
+        tgen.gears["rt2"], key_chain_config.key("efgh", 0, "cleartext", "mysecret12345")
     )
     bfd_config.commit(
         tgen.gears["rt2"],
@@ -229,16 +213,9 @@ def test_bfd_authentication_sha1_auth_direct_down():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
     # Configure BFD session is with sha1 authentication
-    tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-        key chain abcd
-        key 0
-        key-string mysecret12345
-        cryptographic-algorithm hmac-sha-1
-        exit
-        exit
-        """
+    key_chain_config.commit(
+        tgen.gears["rt1"],
+        key_chain_config.key("abcd", 0, "hmac-sha-1", "mysecret12345"),
     )
 
     # Verify BFD session is down with authentication
@@ -255,16 +232,9 @@ def test_bfd_authentication_sha1_auth_direct_up():
     if not tgen.gears["rt1"].has_crypto_openssl():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
-    tgen.gears["rt2"].vtysh_cmd(
-        """
-        configure terminal
-        key chain efgh
-        key 0
-        key-string mysecret12345
-        cryptographic-algorithm hmac-sha-1
-        exit
-        exit
-        """
+    key_chain_config.commit(
+        tgen.gears["rt2"],
+        key_chain_config.key("efgh", 0, "hmac-sha-1", "mysecret12345"),
     )
 
     # Verify BFD session is up with authentication
@@ -468,13 +438,8 @@ def test_bfd_authentication_sha1_to_cleartext_switch_down():
     if not tgen.gears["rt1"].has_crypto_openssl():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
-    tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-        key chain abcd
-        key 0
-        cryptographic-algorithm cleartext
-        """
+    key_chain_config.commit(
+        tgen.gears["rt1"], key_chain_config.key("abcd", 0, "cleartext")
     )
 
     # Verify BFD session is down with authentication
@@ -493,13 +458,8 @@ def test_bfd_authentication_sha1_to_cleartext_switch_up():
     if not tgen.gears["rt1"].has_crypto_openssl():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
-    tgen.gears["rt2"].vtysh_cmd(
-        """
-        configure terminal
-        key chain efgh
-        key 0
-        cryptographic-algorithm cleartext
-        """
+    key_chain_config.commit(
+        tgen.gears["rt2"], key_chain_config.key("efgh", 0, "cleartext")
     )
     # Verify BFD session is up with authentication
     router_compare_json_output(
@@ -517,26 +477,12 @@ def test_bfd_authentication_cleartext_to_sha1_switch_up():
     if not tgen.gears["rt1"].has_crypto_openssl():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
-    tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-        key chain abcd
-        key 0
-        cryptographic-algorithm hmac-sha-1
-        exit
-        exit
-        """
+    key_chain_config.commit(
+        tgen.gears["rt1"], key_chain_config.key("abcd", 0, "hmac-sha-1")
     )
 
-    tgen.gears["rt2"].vtysh_cmd(
-        """
-        configure terminal
-        key chain efgh
-        key 0
-        cryptographic-algorithm hmac-sha-1
-        exit
-        exit
-        """
+    key_chain_config.commit(
+        tgen.gears["rt2"], key_chain_config.key("efgh", 0, "hmac-sha-1")
     )
 
     # Verify BFD session is up with authentication
@@ -557,16 +503,8 @@ def test_bfd_authentication_sha1_auth_keychain1_direct_different_keystring_down(
 
     # Configure BFD session is with sha1 authentication
 
-    tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-        key chain kc1
-        key 0
-        key-string mysecret123
-        cryptographic-algorithm hmac-sha-1
-        exit
-        exit
-        """
+    key_chain_config.commit(
+        tgen.gears["rt1"], key_chain_config.key("kc1", 0, "hmac-sha-1", "mysecret123")
     )
     bfd_config.commit(
         tgen.gears["rt1"],
@@ -589,16 +527,8 @@ def test_bfd_authentication_sha1_auth_keychain1_direct_up():
     if not tgen.gears["rt1"].has_crypto_openssl():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
-    tgen.gears["rt2"].vtysh_cmd(
-        """
-        configure terminal
-        key chain kc1
-        key 0
-        key-string mysecret123
-        cryptographic-algorithm hmac-sha-1
-        exit
-        exit
-        """
+    key_chain_config.commit(
+        tgen.gears["rt2"], key_chain_config.key("kc1", 0, "hmac-sha-1", "mysecret123")
     )
     bfd_config.commit(
         tgen.gears["rt2"],
@@ -624,17 +554,10 @@ def test_bfd_authentication_sha1_auth_keychain1_direct_different_key_id_down():
 
     # Configure BFD session is with sha1 authentication
 
-    tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-        key chain kc1
-        no key 0
-        key 40
-        key-string mysecret123
-        cryptographic-algorithm hmac-sha-1
-        exit
-        exit
-        """
+    key_chain_config.commit(
+        tgen.gears["rt1"],
+        [key_chain_config.delete("kc1", 0)]
+        + key_chain_config.key("kc1", 40, "hmac-sha-1", "mysecret123"),
     )
     bfd_config.commit(
         tgen.gears["rt1"],
@@ -659,17 +582,10 @@ def test_bfd_authentication_sha1_auth_keychain1_direct_with_same_key_id_up():
     if not tgen.gears["rt1"].has_crypto_openssl():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
-    tgen.gears["rt2"].vtysh_cmd(
-        """
-        configure terminal
-        key chain kc1
-        no key 0
-        key 40
-        key-string mysecret123
-        cryptographic-algorithm hmac-sha-1
-        exit
-        exit
-        """
+    key_chain_config.commit(
+        tgen.gears["rt2"],
+        [key_chain_config.delete("kc1", 0)]
+        + key_chain_config.key("kc1", 40, "hmac-sha-1", "mysecret123"),
     )
 
     # Verify BFD session is up with authentication
@@ -741,14 +657,8 @@ def test_bfd_authentication_peer_keychain_configured():
     if not tgen.gears["rt1"].has_crypto_openssl():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
-    tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-        key chain kc2
-        key 40
-        key-string mysecret123
-        cryptographic-algorithm hmac-sha-1
-        """
+    key_chain_config.commit(
+        tgen.gears["rt1"], key_chain_config.key("kc2", 40, "hmac-sha-1", "mysecret123")
     )
     bfd_config.commit(tgen.gears["rt1"], [RT1_PEER + ' authentication key-chain "kc2"'])
 
@@ -767,23 +677,15 @@ def test_bfd_authentication_peer_keychain_removed():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
     # a key chain the session names cannot be deleted
-    output = tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-        no key chain kc2
-        """
+    key_chain_config.commit_refused(
+        tgen.gears["rt1"],
+        [key_chain_config.delete("kc2")],
+        'Invalid leafref value "kc2"',
     )
-    assert "key chain kc2" in tgen.gears["rt1"].vtysh_cmd("show running-config"), (
-        "rt1 deleted the key chain the session names:\n" + output
-    )
+    assert "kc2" in key_chain_config.names(tgen.gears["rt1"])
 
     bfd_config.setting(tgen.gears["rt1"], RT1_PEER, "authentication key-chain")
-    tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-        no key chain kc2
-        """
-    )
+    key_chain_config.commit(tgen.gears["rt1"], [key_chain_config.delete("kc2")])
 
     # Verify BFD session is up with the profile keychain
     router_compare_json_output(
@@ -806,14 +708,7 @@ def test_bfd_authentication_rfc_sha1_against_hmac_sha1_down():
 
     # sha-1 and hmac-sha-1 put different digests on the wire for the same
     # key, so a session between them must not come up.
-    tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-        key chain kc1
-        key 40
-        cryptographic-algorithm sha-1
-        """
-    )
+    key_chain_config.commit(tgen.gears["rt1"], key_chain_config.key("kc1", 40, "sha-1"))
 
     router_compare_json_output(
         "rt1",
@@ -832,14 +727,7 @@ def test_bfd_authentication_rfc_sha1_up():
     if not tgen.gears["rt1"].has_crypto_openssl():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
-    tgen.gears["rt2"].vtysh_cmd(
-        """
-        configure terminal
-        key chain kc1
-        key 40
-        cryptographic-algorithm sha-1
-        """
-    )
+    key_chain_config.commit(tgen.gears["rt2"], key_chain_config.key("kc1", 40, "sha-1"))
 
     router_compare_json_output(
         "rt1",

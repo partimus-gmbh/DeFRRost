@@ -44,7 +44,7 @@ import threading
 from decimal import Decimal
 
 import pytest
-from lib import bfd_config
+from lib import bfd_config, key_chain_config
 from lib.md_cli import md_ok
 from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topogen import Topogen
@@ -586,15 +586,6 @@ def test_one_commit_leaves_an_up_session_up(tgen):
     entry(r1, "10.0.1.2", {"local-state": "up"})
 
 
-def load(node, text):
-    """Configure node with text as vtysh -f loads a file: in one commit."""
-    path = os.path.join(node.gearlogdir, "load.conf")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
-    status, out, err = node.net.cmd_status("vtysh -f %s" % path, warn=False)
-    assert status == 0, (out, err)
-
-
 def test_key_chain_change_alone_resolves_once(tgen):
     """A commit that changes key chain KC alone, its key replaced by another
     with the same secret: the session that authenticates with KC is
@@ -603,10 +594,10 @@ def test_key_chain_change_alone_resolves_once(tgen):
     r1.vtysh_cmd("debug bfd peer")
     for old, new in ((1, 2), (2, 1)):
         since = log_end(r1)
-        load(
+        key_chain_config.commit(
             r1,
-            "key chain KC\n no key %d\n key %d\n  key-string fourteenbytes1\n"
-            "  cryptographic-algorithm cleartext\n exit\nexit\n" % (old, new),
+            [key_chain_config.delete("KC", old)]
+            + key_chain_config.key("KC", new, "cleartext", "fourteenbytes1"),
         )
         assert wait_resolves(r1, since, "10.0.9.9", ["keys", "publish"]) is None
         with open(os.path.join(r1.gearlogdir, "bfdd.log")) as f:

@@ -40,7 +40,7 @@ import signal
 import subprocess
 
 import pytest
-from lib import bfd_config, vty_recorder
+from lib import bfd_config, key_chain_config, vty_recorder
 from lib.mgmt_apply_order import HOLD, RELEASE, held, hook, wait
 from lib.mgmt_edit import (
     config,
@@ -549,10 +549,9 @@ def test_key_chain_change_in_mgmtd_reaches_the_profile(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert wait_session(r1) is None
-    key = "configure terminal\nkey chain kc1\nkey 1\nkey-string %s\n"
-    r1.vtysh_cmd(key % "otherbytes1234", daemon="mgmtd")
+    key_chain_config.commit(r1, key_chain_config.key("kc1", 1, string="otherbytes1234"))
     assert wait_not_up(r1) is None
-    r1.vtysh_cmd(key % "fourteenbytes1", daemon="mgmtd")
+    key_chain_config.commit(r1, key_chain_config.key("kc1", 1, string="fourteenbytes1"))
     assert wait_session(r1) is None
 
 

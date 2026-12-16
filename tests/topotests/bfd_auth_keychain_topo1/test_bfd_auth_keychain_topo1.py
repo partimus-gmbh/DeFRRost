@@ -32,7 +32,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import bfd_config, topotest
+from lib import bfd_config, key_chain_config, topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -64,18 +64,9 @@ def set_key(keystring, algorithm):
     "Put the same key on both routers."
     logger.info('setting key-string "%s" algorithm %s', keystring, algorithm)
     for rname in ROUTERS:
-        get_topogen().gears[rname].vtysh_cmd(
-            """
-            configure terminal
-            key chain kc1
-            key 1
-            key-string {}
-            cryptographic-algorithm {}
-            exit
-            exit
-            """.format(
-                keystring, algorithm
-            )
+        key_chain_config.commit(
+            get_topogen().gears[rname],
+            key_chain_config.key("kc1", 1, algorithm, keystring),
         )
 
 
@@ -184,12 +175,9 @@ def test_bfd_auth_cleartext_over_16_bytes():
     expect_status("down")
 
 
-def test_bfd_auth_without_algorithm():
-    """A key with no cryptographic-algorithm is unusable.
-
-    A key defaults to no algorithm, so this is what configuring
-    key-string alone leaves behind.
-    """
+def test_bfd_auth_algorithm_not_for_bfd():
+    """A key whose algorithm BFD has no authentication type for
+    (hmac-sha-256, the key of kc2) is unusable."""
     skip_on_failure()
     # Start from a key that does work, so what is observed is the switch
     # to an unusable one rather than whatever the previous case left.
