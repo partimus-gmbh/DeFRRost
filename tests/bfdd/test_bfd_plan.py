@@ -11,3 +11,4 @@ class TestBfdPlan(frrtest.TestMultiOut):
 
 TestBfdPlan.okfail("every fact")
 TestBfdPlan.okfail("named commits")
+TestBfdPlan.okfail("named sequences")

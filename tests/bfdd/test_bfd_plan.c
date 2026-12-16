@@ -1,17 +1,26 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * What resolving a BFD session does, in its order, over every fact:
- * - each setting the same or changed (a flag both ways), the key chain
- *   none, the same, another, gone or new, meticulous changed, the keys of
- *   the same key chain changed, the C bit, in every local state, the peer
- *   Up or not, the session new or running. The list holds the rules:
- *   a fixed order, the key chain before anything goes out, one message to
- *   the data plane with every final setting, administrative down the last
- *   effect, nothing while nothing changed, nothing a final administrative
- *   down undoes.
+ * - the session as it is: new, or running in every local state, its
+ *   diagnostic AdminDown or not, the peer Up or not and taking echo or
+ *   not, run by bfdd, by a data plane that holds its last message or not,
+ *   or by neither, its transmit timer running or not, echo active or not
+ *   and its timers running or not; each setting it holds the same as the
+ *   wanted one or changed (a flag both ways), the key chain none, new or
+ *   the same, meticulous changed, the keys of the same key chain changed,
+ *   the C bit. The list holds the rules: a fixed order, the key chain
+ *   before anything goes out, one message to the data plane with every
+ *   final setting, the end of administrative down before what needs it,
+ *   administrative down the last effect. Run on a model of what each
+ *   effect does, the plan leaves the session what is wanted, and a second
+ *   resolve does nothing.
  * - named commits, their final settings from the layers by
  *   bfd_settings_resolve(): what the session runs with after the commit
  *   decides alone.
+ * - named sequences, resolves with what happens between them: a data
+ *   plane's late Up report after administrative down, a first answer that
+ *   clears the diagnostic, shutdown and enable with echo, shutdown and
+ *   enable of each S-BFD kind.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -52,12 +61,15 @@ static void facts_print(const struct bfd_plan_facts *f)
 {
 	const struct bfd_settings *o = &f->old, *n = &f->now;
 
-	printf("  facts: %s, %s, peer %s, keys %d, cbit %d>%d\n", f->is_new ? "new" : "running",
-	       states[f->state], f->remote_up ? "up" : "not up", f->keys, f->old_cbit, f->cbit);
-	printf("  flags old>now: echo %d>%d demand %d>%d passive %d>%d admin-down %d>%d log %d>%d\n",
+	printf("  facts: %s, %s, diag admin-down %d, peer %s, peer echo %d, keys %d, cbit %d>%d\n",
+	       f->is_new ? "new" : "running", states[f->state], f->diag_admin_down,
+	       f->remote_up ? "up" : "not up", f->peer_echo, f->keys, f->old_cbit, f->cbit);
+	printf("  runs: in bfdd %d, data plane behind %d, tx timer %d, echo active %d, echo timers %d\n",
+	       f->in_bfdd, f->dplane_behind, f->tx_timer, f->echo_active, f->echo_timers);
+	printf("  flags held>wanted: echo %d>%d demand %d>%d passive %d>%d admin-down %d>%d log %d>%d\n",
 	       o->echo, n->echo, o->demand, n->demand, o->passive, n->passive, o->admin_down,
 	       n->admin_down, o->log_changes, n->log_changes);
-	printf("  values old>now: mult %u>%u tx %u>%u rx %u>%u echo-tx %u>%u echo-rx %u>%u ttl %u>%u key-chain '%s'>'%s' meticulous %d>%d\n",
+	printf("  values held>wanted: mult %u>%u tx %u>%u rx %u>%u echo-tx %u>%u echo-rx %u>%u ttl %u>%u key-chain '%s'>'%s' meticulous %d>%d\n",
 	       o->detect_mult, n->detect_mult, o->min_tx, n->min_tx, o->min_rx, n->min_rx,
 	       o->echo_tx, n->echo_tx, o->echo_rx, n->echo_rx, o->min_ttl, n->min_ttl,
 	       o->key_chain, n->key_chain, o->meticulous, n->meticulous);
@@ -88,12 +100,132 @@ static bool name_differs(const char *a, const char *b)
 	return strcmp(a ? a : "", b ? b : "") != 0;
 }
 
+static bool settings_differ(const struct bfd_settings *a, const struct bfd_settings *b)
+{
+	return a->admin_down != b->admin_down || a->log_changes != b->log_changes ||
+	       a->detect_mult != b->detect_mult || a->min_tx != b->min_tx ||
+	       a->min_rx != b->min_rx || a->passive != b->passive || a->demand != b->demand ||
+	       a->echo != b->echo || a->echo_tx != b->echo_tx || a->echo_rx != b->echo_rx ||
+	       a->min_ttl != b->min_ttl || name_differs(a->key_chain, b->key_chain) ||
+	       a->meticulous != b->meticulous;
+}
+
+/*
+ * What each effect does to the session as the facts describe it: the
+ * session after the plan ran.
+ */
+static void run_effect(struct bfd_plan_facts *e, const struct bfd_plan_facts *f,
+		       enum bfd_effect effect)
+{
+	const char *kc;
+	bool met;
+
+	switch (effect) {
+	case BFD_EFFECT_KEYS:
+		e->keys = false;
+		e->old.key_chain = f->now.key_chain;
+		e->old.meticulous = f->now.meticulous;
+		break;
+	case BFD_EFFECT_SETTINGS:
+		kc = e->old.key_chain;
+		met = e->old.meticulous;
+		e->old = f->now;
+		e->old.key_chain = kc;
+		e->old.meticulous = met;
+		e->old_cbit = f->cbit;
+		break;
+	case BFD_EFFECT_START:
+		/* the start sends all it holds; a data plane's first answer can clear the diagnostic */
+		e->is_new = false;
+		e->keys = false;
+		e->state = BFD_PLAN_DOWN;
+		e->diag_admin_down = false;
+		e->in_bfdd = true;
+		e->tx_timer = !e->old.passive && !e->old.admin_down;
+		break;
+	case BFD_EFFECT_PUBLISH:
+		e->dplane_behind = false;
+		break;
+	case BFD_EFFECT_ADMIN_UP:
+		e->state = BFD_PLAN_DOWN;
+		e->tx_timer = e->in_bfdd && !e->old.passive;
+		break;
+	case BFD_EFFECT_ECHO_OFF:
+		e->echo_active = false;
+		e->echo_timers = false;
+		break;
+	case BFD_EFFECT_ECHO_ON:
+		/* echo starts where it may run and is not active or its interval changed */
+		if (e->in_bfdd && e->old.echo && e->state == BFD_PLAN_UP && e->peer_echo &&
+		    (!e->echo_active || f->old.echo_tx != f->now.echo_tx)) {
+			e->echo_active = true;
+			e->echo_timers = true;
+		}
+		break;
+	case BFD_EFFECT_PASSIVE_ON:
+		e->tx_timer = false;
+		break;
+	case BFD_EFFECT_PASSIVE_OFF:
+		e->tx_timer = e->in_bfdd;
+		break;
+	case BFD_EFFECT_ADMIN_DOWN:
+		e->state = BFD_PLAN_ADMIN_DOWN;
+		e->diag_admin_down = true;
+		e->echo_active = false;
+		e->echo_timers = false;
+		break;
+	case BFD_EFFECT_POLL:
+	case BFD_EFFECT_DETECT:
+	case BFD_EFFECT_COUNT:
+		break;
+	}
+}
+
+static void run_plan(const struct bfd_plan_facts *f, const struct bfd_plan *p,
+		     struct bfd_plan_facts *e)
+{
+	*e = *f;
+	for (unsigned int i = 0; i < p->count; i++)
+		run_effect(e, f, p->effects[i]);
+}
+
+/*
+ * Whether a running session already is what its wanted settings ask for,
+ * the rule broken where it is not.
+ */
+static const char *unwanted(const struct bfd_plan_facts *e, const struct bfd_plan_facts *f)
+{
+	bool shut = f->now.admin_down;
+	bool echo_runs = e->in_bfdd && !shut && f->now.echo && e->state == BFD_PLAN_UP &&
+			 e->peer_echo;
+
+	if (e->is_new)
+		return "the session started";
+	if (settings_differ(&e->old, &f->now) || e->old_cbit != f->cbit || e->keys)
+		return "the session holds its wanted settings and keys";
+	if (shut && (e->state != BFD_PLAN_ADMIN_DOWN || !e->diag_admin_down))
+		return "a session wanted down is in AdminDown with diagnostic AdminDown";
+	if (!shut && e->state == BFD_PLAN_ADMIN_DOWN)
+		return "a session wanted up is not in AdminDown";
+	if (e->dplane_behind)
+		return "the data plane holds the session's last message";
+	if (e->echo_active != e->echo_timers)
+		return "echo is active exactly while its timers run";
+	if (echo_runs != e->echo_active)
+		return "echo runs where it may: in bfdd, wanted, Up, the peer takes it";
+	if (e->in_bfdd && !shut && e->state == BFD_PLAN_DOWN && e->tx_timer == f->now.passive)
+		return "a Down session transmits unless it is passive";
+	return NULL;
+}
+
 /* The rules every plan holds, checked against the facts it was made from. */
 static void check(const struct bfd_plan_facts *f, const struct bfd_plan *p)
 {
 	const struct bfd_settings *o = &f->old, *n = &f->now;
-	bool existing = !f->is_new, shut = n->admin_down, was_shut = existing && o->admin_down;
+	bool existing = !f->is_new, shut = n->admin_down;
 	bool up = existing && f->state == BFD_PLAN_UP;
+	bool down = existing && f->state == BFD_PLAN_DOWN;
+	bool admin = existing && f->state == BFD_PLAN_ADMIN_DOWN;
 	bool intervals = n->min_tx != o->min_tx || n->min_rx != o->min_rx;
 	bool echo_intervals = n->echo_tx != o->echo_tx || n->echo_rx != o->echo_rx;
 	bool auth = f->keys || name_differs(o->key_chain, n->key_chain) ||
@@ -103,8 +235,12 @@ static void check(const struct bfd_plan_facts *f, const struct bfd_plan *p)
 	bool flags = n->echo != o->echo || n->demand != o->demand || n->passive != o->passive ||
 		     n->admin_down != o->admin_down || f->cbit != f->old_cbit;
 	bool logs = n->log_changes != o->log_changes;
-	int down = at(p, BFD_EFFECT_ADMIN_DOWN), admin_up = at(p, BFD_EFFECT_ADMIN_UP);
+	bool echo_runs = existing && f->in_bfdd && !shut && n->echo && up && f->peer_echo;
+	int down_at = at(p, BFD_EFFECT_ADMIN_DOWN), admin_up = at(p, BFD_EFFECT_ADMIN_UP);
 	int publish = at(p, BFD_EFFECT_PUBLISH), start = at(p, BFD_EFFECT_START);
+	struct bfd_plan_facts e;
+	struct bfd_plan again;
+	const char *broken;
 	bool poll;
 
 	cases++;
@@ -114,8 +250,8 @@ static void check(const struct bfd_plan_facts *f, const struct bfd_plan *p)
 			return;
 
 	if (existing) {
-		if (!rule(f, p, p->count == 0 || auth || values || flags || logs,
-			  "nothing while nothing changed"))
+		if (!rule(f, p, p->count == 0 || auth || values || flags || logs || unwanted(f, f),
+			  "nothing where the session already is what is wanted"))
 			return;
 		if (!rule(f, p, !auth || has(p, BFD_EFFECT_KEYS),
 			  "a changed key chain or its keys are taken"))
@@ -125,8 +261,8 @@ static void check(const struct bfd_plan_facts *f, const struct bfd_plan *p)
 			return;
 		if (!rule(f, p, start < 0, "a running session does not start again"))
 			return;
-		if (!rule(f, p, (publish >= 0) == (auth || values || flags),
-			  "the data plane is told once, where what it runs changed"))
+		if (!rule(f, p, (publish >= 0) == (auth || values || flags || f->dplane_behind),
+			  "the data plane is told once, where what it runs or holds differs"))
 			return;
 	} else {
 		if (!rule(f, p, start >= 0 && publish < 0,
@@ -152,18 +288,20 @@ static void check(const struct bfd_plan_facts *f, const struct bfd_plan *p)
 			return;
 	}
 
-	if (!rule(f, p, (down >= 0) == (shut && (f->is_new || !was_shut)),
-		  "administrative down where it begins"))
+	if (!rule(f, p, (down_at >= 0) == (shut && (f->is_new || !admin || !f->diag_admin_down)),
+		  "administrative down where the session is not in it, also with no change"))
 		return;
-	if (!rule(f, p, down < 0 || down == (int)p->count - 1,
+	if (!rule(f, p, down_at < 0 || down_at == (int)p->count - 1,
 		  "administrative down is the last effect"))
 		return;
-	if (!rule(f, p, (admin_up >= 0) == (was_shut && !shut),
-		  "administrative down ends where it ends"))
+	if (!rule(f, p, (admin_up >= 0) == (!shut && admin),
+		  "administrative down ends where a session wanted up is in it"))
 		return;
-	if (!rule(f, p, admin_up < 0 || admin_up == (int)p->count - 1,
-		  "its end is the last effect"))
-		return;
+	if (admin_up >= 0)
+		for (unsigned int i = 0; i < p->count; i++)
+			if (!rule(f, p, p->effects[i] < BFD_EFFECT_POLL || (int)i > admin_up,
+				  "what needs the session out of AdminDown comes after its end"))
+				return;
 	if (shut || f->is_new)
 		if (!rule(f, p,
 			  !has(p, BFD_EFFECT_POLL) && !has(p, BFD_EFFECT_ECHO_ON) &&
@@ -181,30 +319,41 @@ static void check(const struct bfd_plan_facts *f, const struct bfd_plan *p)
 	if (!rule(f, p, has(p, BFD_EFFECT_DETECT) == (up && !shut && o->demand && !n->demand),
 		  "detection again where demand ends while Up"))
 		return;
-	if (!rule(f, p, has(p, BFD_EFFECT_ECHO_OFF) == (existing && o->echo && !n->echo),
-		  "echo stops"))
+	if (!rule(f, p,
+		  has(p, BFD_EFFECT_ECHO_OFF) == (existing && (f->echo_active || f->echo_timers) &&
+						  (!echo_runs || f->echo_active != f->echo_timers)),
+		  "echo stops where it may not run, or runs half"))
 		return;
 	if (!rule(f, p,
-		  has(p, BFD_EFFECT_ECHO_ON) == (existing && !shut && n->echo &&
-						 (!o->echo || echo_intervals || was_shut)),
-		  "echo runs with its intervals"))
+		  has(p, BFD_EFFECT_ECHO_ON) ==
+			  (echo_runs && (!f->echo_active || !f->echo_timers || echo_intervals)),
+		  "echo runs with its intervals where it may and does not"))
 		return;
 	if (!rule(f, p,
 		  has(p, BFD_EFFECT_PASSIVE_ON) ==
-			  (existing && !shut && !was_shut && f->state == BFD_PLAN_DOWN &&
-			   n->passive && !o->passive),
-		  "a Down session waits where it becomes passive"))
+			  (down && f->in_bfdd && !shut && n->passive && f->tx_timer),
+		  "a Down session waits where it is passive and transmits"))
 		return;
 	if (!rule(f, p,
 		  has(p, BFD_EFFECT_PASSIVE_OFF) ==
-			  (existing && !shut && !was_shut && f->state == BFD_PLAN_DOWN &&
-			   !n->passive && o->passive),
-		  "a Down session starts where it stops being passive"))
+			  (down && f->in_bfdd && !shut && !n->passive && !f->tx_timer),
+		  "a Down session transmits where it is not passive and does not"))
+		return;
+
+	/* the session the plan leaves is what is wanted, a second resolve does nothing */
+	run_plan(f, p, &e);
+	broken = unwanted(&e, f);
+	if (!rule(f, p, broken == NULL, broken ? broken : ""))
+		return;
+	e.now = f->now;
+	e.cbit = f->cbit;
+	bfd_plan_make(&e, &again);
+	if (!rule(f, p, again.count == 0, "a second resolve does nothing"))
 		return;
 }
 
 /* the key chains: interned names, equal names are equal pointers */
-static const char *const KC_NONE = "", *const KC_A = "A", *const KC_B = "B";
+static const char *const KC_NONE = "", *const KC_A = "A";
 
 static void base(struct bfd_settings *s)
 {
@@ -225,39 +374,62 @@ static void flag(unsigned int pair, bool *old, bool *now)
 	*now = pair & 2;
 }
 
-/* the key chain old>now: none>none, none>A, A>none, A>A, A>B, A>A meticulous */
+/*
+ * the key chain held>wanted: none>none, none>A, A>A, A>A meticulous (another
+ * name is the same change as none>A)
+ */
 static const struct {
 	const char *old, *now;
 	bool met_old, met_now;
 } auths[] = {
-	{ KC_NONE, KC_NONE }, { KC_NONE, KC_A }, { KC_A, KC_NONE },
-	{ KC_A, KC_A },	      { KC_A, KC_B },	 { KC_A, KC_A, false, true },
+	{ KC_NONE, KC_NONE },
+	{ KC_NONE, KC_A },
+	{ KC_A, KC_A },
+	{ KC_A, KC_A, false, true },
 };
 
-/* the session: new, or running in a state with the peer Up or not */
-static const struct {
-	bool is_new;
-	enum bfd_plan_state state;
-	bool remote_up;
-} sessions[] = {
-	{ true, BFD_PLAN_DOWN, false },	 { false, BFD_PLAN_ADMIN_DOWN, false },
-	{ false, BFD_PLAN_DOWN, false }, { false, BFD_PLAN_INIT, false },
-	{ false, BFD_PLAN_UP, false },	 { false, BFD_PLAN_UP, true },
-};
+static const enum bfd_plan_state plan_states[] = { BFD_PLAN_ADMIN_DOWN, BFD_PLAN_DOWN,
+						   BFD_PLAN_INIT, BFD_PLAN_UP };
+
+/* The session as it is: 0 new, else 1 + ten bits of what is live. */
+#define LIVE_COUNT (1u + (1u << 10))
+
+static void live_of(struct bfd_plan_facts *f, unsigned int live)
+{
+	unsigned int where;
+
+	if (live == 0) {
+		f->is_new = true;
+		f->state = BFD_PLAN_DOWN;
+		return;
+	}
+	live--;
+	f->state = plan_states[live & 3];
+	f->remote_up = live & 4;
+	f->diag_admin_down = live & 8;
+	f->peer_echo = live & 16;
+	/* where it runs: bfdd, a data plane, a data plane behind, neither (no socket) */
+	where = (live >> 5) & 3;
+	f->in_bfdd = where == 0;
+	f->dplane_behind = where == 2;
+	f->tx_timer = live & 128;
+	f->echo_active = live & 256;
+	f->echo_timers = live & 512;
+}
 
 /*
- * The facts of one case: the session s, the flag pairs in flags (two bits
- * each: echo, demand, passive, administrative down, log, C bit), the key
- * chain a, the values that change in values (a bit each: multiplier,
- * transmit, receive, echo transmit, echo receive, TTL), keys.
+ * The facts of one case: the session as it is (live_of()), the flag pairs
+ * in flags (two bits each, held and wanted: echo, demand, passive,
+ * administrative down, then a bit each for a change of log and of the C
+ * bit), the key chain a, the values that change in values (a bit each:
+ * transmit, echo transmit; another value that goes out is the same change
+ * as the C bit), keys.
  */
-static void facts_of(struct bfd_plan_facts *f, unsigned int s, unsigned int flags, unsigned int a,
-		     unsigned int values, bool keys)
+static void facts_of(struct bfd_plan_facts *f, unsigned int live, unsigned int flags,
+		     unsigned int a, unsigned int values, bool keys)
 {
 	memset(f, 0, sizeof(*f));
-	f->is_new = sessions[s].is_new;
-	f->state = sessions[s].state;
-	f->remote_up = sessions[s].remote_up;
+	live_of(f, live);
 	f->keys = keys;
 	base(&f->old);
 	base(&f->now);
@@ -265,51 +437,44 @@ static void facts_of(struct bfd_plan_facts *f, unsigned int s, unsigned int flag
 	flag(flags >> 2, &f->old.demand, &f->now.demand);
 	flag(flags >> 4, &f->old.passive, &f->now.passive);
 	flag(flags >> 6, &f->old.admin_down, &f->now.admin_down);
-	flag(flags >> 8, &f->old.log_changes, &f->now.log_changes);
-	flag(flags >> 10, &f->old_cbit, &f->cbit);
+	f->now.log_changes = flags & 256;
+	f->cbit = flags & 512;
 	f->old.key_chain = auths[a].old;
 	f->now.key_chain = auths[a].now;
 	f->old.meticulous = auths[a].met_old;
 	f->now.meticulous = auths[a].met_now;
 	if (values & 1)
-		f->now.detect_mult = 5;
-	if (values & 2)
 		f->now.min_tx = 100000;
-	if (values & 4)
-		f->now.min_rx = 100000;
-	if (values & 8)
+	if (values & 2)
 		f->now.echo_tx = 20000;
-	if (values & 16)
-		f->now.echo_rx = 20000;
-	if (values & 32)
-		f->now.min_ttl = 250;
 }
 
 static bool every_fact(void)
 {
 	struct bfd_plan_facts f;
 	struct bfd_plan p;
-	unsigned int n = array_size(sessions) * (1u << 12) * array_size(auths) * (1u << 6) * 2;
+	unsigned long n = (unsigned long)LIVE_COUNT * (1u << 10) * array_size(auths) * (1u << 2) *
+			  2;
 
 	/* one index over the product of the facts */
-	for (unsigned int i = 0; i < n; i++) {
-		unsigned int rest = i;
+	for (unsigned long i = 0; i < n; i++) {
+		unsigned long rest = i;
 		bool keys = rest % 2;
 		unsigned int values, a, flags;
 
 		rest /= 2;
-		values = rest % (1u << 6);
-		rest /= 1u << 6;
+		values = rest % (1u << 2);
+		rest /= 1u << 2;
 		a = rest % array_size(auths);
 		rest /= array_size(auths);
-		flags = rest % (1u << 12);
-		rest /= 1u << 12;
+		flags = rest % (1u << 10);
+		rest /= 1u << 10;
 		facts_of(&f, rest, flags, a, values, keys);
 		bfd_plan_make(&f, &p);
 		check(&f, &p);
 	}
 	printf("  %lu cases, %lu failed\n", cases, failures);
-	return failures == 0 && cases > 0;
+	return failures == 0 && cases == n;
 }
 
 /*
@@ -322,11 +487,16 @@ static void resolve(const struct bfd_layer *session, const struct bfd_layer *pro
 	bfd_settings_resolve(BFD_KIND_SINGLE_HOP, session, profile, out);
 }
 
+/* A session bfdd runs, in state, its live state what its state has. */
 static void running(struct bfd_plan_facts *f, enum bfd_plan_state state)
 {
 	memset(f, 0, sizeof(*f));
 	f->state = state;
 	f->remote_up = state == BFD_PLAN_UP;
+	f->diag_admin_down = state == BFD_PLAN_ADMIN_DOWN;
+	f->peer_echo = true;
+	f->in_bfdd = true;
+	f->tx_timer = state != BFD_PLAN_ADMIN_DOWN;
 }
 
 static bool plan_is(const char *name, const struct bfd_plan_facts *f, const enum bfd_effect *want,
@@ -450,9 +620,144 @@ static bool commits(void)
 	return ok;
 }
 
+/*
+ * Named sequences: resolves with events between them. Each resolve holds
+ * the rules, and leaves the session what is wanted.
+ */
+static bool step(const char *name, struct bfd_plan_facts *s, const struct bfd_settings *want)
+{
+	struct bfd_plan_facts e;
+	struct bfd_plan p;
+	bool ok;
+
+	s->now = *want;
+	bfd_plan_make(s, &p);
+	failures = 0;
+	check(s, &p);
+	ok = failures == 0;
+	if (!ok) {
+		printf("  %s:\n", name);
+		facts_print(s);
+		plan_print(&p);
+	}
+	run_plan(s, &p, &e);
+	*s = e;
+	failures = 0;
+	return ok;
+}
+
+static bool is(const char *name, bool cond)
+{
+	if (!cond)
+		printf("  %s\n", name);
+	return cond;
+}
+
+/* a session of kind with what its entry sets, down where down */
+static void kind_settings(enum bfd_kind kind, bool down, struct bfd_settings *out)
+{
+	struct bfd_layer entry = {};
+
+	entry.set = BFD_SET_BIT(BFD_SET_ADMIN_DOWN) | BFD_SET_BIT(BFD_SET_ECHO);
+	entry.admin_down = down;
+	entry.echo = true;
+	bfd_settings_resolve(kind, &entry, NULL, out);
+}
+
+static bool sequences(void)
+{
+	struct bfd_settings up, shut;
+	struct bfd_plan_facts s;
+	bool ok = true;
+
+	kind_settings(BFD_KIND_SINGLE_HOP, false, &up);
+	kind_settings(BFD_KIND_SINGLE_HOP, true, &shut);
+
+	/* a data plane's Up report that comes after administrative down, then any resolve */
+	running(&s, BFD_PLAN_UP);
+	s.in_bfdd = false;
+	s.tx_timer = false;
+	s.old = up;
+	ok = step("offloaded, shut", &s, &shut) && ok;
+	s.state = BFD_PLAN_UP;
+	s.diag_admin_down = false;
+	ok = step("late Up report, then a resolve", &s, &shut) && ok;
+	ok = is("a late Up report leaves the session in AdminDown after a resolve",
+		s.state == BFD_PLAN_ADMIN_DOWN && s.diag_admin_down) &&
+	     ok;
+
+	/* a first add whose answer clears the diagnostic, or reports Up */
+	memset(&s, 0, sizeof(s));
+	s.is_new = true;
+	s.state = BFD_PLAN_DOWN;
+	ok = step("made shut", &s, &shut) && ok;
+	s.in_bfdd = false;
+	s.tx_timer = false;
+	s.diag_admin_down = false;
+	ok = step("first answer clears the diagnostic, then a resolve", &s, &shut) && ok;
+	s.state = BFD_PLAN_UP;
+	ok = step("first answer reports Up, then a resolve", &s, &shut) && ok;
+	ok = is("the first answer leaves the session in AdminDown after a resolve",
+		s.state == BFD_PLAN_ADMIN_DOWN && s.diag_admin_down) &&
+	     ok;
+
+	/* shutdown then enable with echo: echo runs again once the peer is back */
+	running(&s, BFD_PLAN_UP);
+	s.old = up;
+	s.echo_active = true;
+	s.echo_timers = true;
+	ok = step("echo, shut", &s, &shut) && ok;
+	ok = is("a shut session holds no echo", !s.echo_active && !s.echo_timers) && ok;
+	ok = step("echo, enabled", &s, &up) && ok;
+	ok = is("an enabled session is Down and transmits",
+		s.state == BFD_PLAN_DOWN && s.tx_timer) &&
+	     ok;
+	/* the peer comes back: its packets run echo as the effect does */
+	s.state = BFD_PLAN_UP;
+	s.remote_up = true;
+	run_effect(&s, &s, BFD_EFFECT_ECHO_ON);
+	ok = is("echo runs again once the peer is Up", s.echo_active && s.echo_timers) && ok;
+	ok = step("echo, Up again, a resolve", &s, &up) && ok;
+
+	/* each S-BFD kind: shut while running, and made shut, then enabled */
+	for (enum bfd_kind k = BFD_KIND_SBFD_INIT; k <= BFD_KIND_SBFD_ECHO_MULTI_HOP; k++) {
+		struct bfd_settings kup, kshut;
+
+		kind_settings(k, false, &kup);
+		kind_settings(k, true, &kshut);
+		running(&s, BFD_PLAN_UP);
+		s.old = kup;
+		ok = step("S-BFD running, shut", &s, &kshut) && ok;
+		ok = step("S-BFD enabled", &s, &kup) && ok;
+		ok = is("an enabled S-BFD session is Down and transmits",
+			s.state == BFD_PLAN_DOWN && s.tx_timer) &&
+		     ok;
+
+		memset(&s, 0, sizeof(s));
+		s.is_new = true;
+		s.state = BFD_PLAN_DOWN;
+		ok = step("S-BFD made shut", &s, &kshut) && ok;
+		ok = step("S-BFD made shut, enabled", &s, &kup) && ok;
+		ok = is("an S-BFD session made shut and enabled is Down and transmits",
+			s.state == BFD_PLAN_DOWN && s.tx_timer) &&
+		     ok;
+
+		/* a value changed under the session is taken again */
+		s.old.min_tx = 2000000;
+		ok = step("S-BFD value changed under it", &s, &kup) && ok;
+		ok = is("the value the session holds is the wanted one",
+			s.old.min_tx == kup.min_tx) &&
+		     ok;
+	}
+
+	failures = 0;
+	return ok;
+}
+
 int main(int argc, char **argv)
 {
 	report("every fact", every_fact());
 	report("named commits", commits());
+	report("named sequences", sequences());
 	return 0;
 }
