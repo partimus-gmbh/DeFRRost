@@ -25,6 +25,9 @@ The profiles are frr-bfd's.
   session runs what the clients ask for again.
 - staticd's route removed: bgpd is the session's only client, its own
   values run (r2 sees r1's multiplier 5 on the same session).
+- the control plane independent bit is sent while any client asks for it,
+  in either order of registration, also when a client that does not ask
+  leaves or joins again.
 """
 
 import json
@@ -308,6 +311,107 @@ def test_staticd_leaves_bgp_s_settings_run():
         r1_runs(want, since),
         "the session left to bgpd alone does not relax to bgpd's own values",
     )
+
+
+def bgp_bfd(bfd):
+    "Merge bfd into r1's BFD settings of its BGP neighbor r2."
+    edit_ok(
+        get_topogen().gears["r1"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {"neighbor": [{"address": R2, "bfd": bfd}]},
+                    }
+                ]
+            }
+        },
+    )
+
+
+def static_route(add):
+    "Add or remove staticd's route through r2 with BFD on r1."
+    command = "ip route %s %s bfd" % (STATIC_PREFIX, R2)
+    get_topogen().gears["r1"].vtysh_cmd(
+        "configure terminal\n" + (command if add else "no " + command)
+    )
+
+
+def bfd_state(router, address):
+    "router's entry of the frr-bfd session list to address, {} if none."
+    out = router.vtysh_cmd("show mgmt get-data /frr-bfd:bfd/session json")
+    tree = json.loads(out) if out.strip() else {}
+    for session in tree.get("frr-bfd:bfd", {}).get("session", []):
+        if session.get("address") == address:
+            return session
+    return {}
+
+
+def cbit(want, clients, what):
+    """Wait until r1's session to r2 has clients clients and sends the C bit
+    as want says, and r2 sees that bit from r1."""
+    tgen = get_topogen()
+
+    def check():
+        session = bfd_state(tgen.gears["r1"], R2)
+        if session.get("local-state") != "up":
+            return "r1's BFD session to r2 is %s" % session.get("local-state")
+        got = (session.get("client-count"), session.get("control-plane-independent"))
+        if got != (clients, want):
+            return "r1's session has clients and C bit %s, not %s" % (
+                got,
+                (clients, want),
+            )
+        remote = bfd_state(tgen.gears["r2"], R1).get("remote-control-plane-independent")
+        if remote != want:
+            return "r2 sees the C bit %s from r1, not %s" % (remote, want)
+        return None
+
+    wait_for(check, what)
+
+
+def test_the_c_bit_where_any_client_asks_for_it():
+    """
+    The control plane independent bit of the shared session is set while
+    any client asks for it, whichever registered last, and a client that
+    stays gets its bit back when another leaves.
+    """
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    registered(
+        "bgpd asks for the C bit",
+        lambda r1: bgp_bfd({"check-control-plane-failure": True}),
+    )
+    cbit(True, 1, "bgpd alone asks for the C bit, the session does not send it")
+
+    registered("staticd joins without it", lambda r1: static_route(True))
+    cbit(True, 2, "staticd registered after bgpd: the C bit is not sent")
+
+    bgp_bfd({"enabled": False})
+    cbit(False, 1, "bgpd left: staticd alone does not ask for the C bit")
+
+    registered(
+        "bgpd comes back asking for the C bit",
+        lambda r1: bgp_bfd({"enabled": True}),
+    )
+    cbit(True, 2, "bgpd registered after staticd: the C bit is not sent")
+
+    static_route(False)
+    cbit(True, 1, "staticd left: bgpd's C bit is not sent")
+
+    registered("staticd joins again", lambda r1: static_route(True))
+    cbit(True, 2, "staticd registered again: the C bit is not sent")
+
+    registered(
+        "bgpd stops asking for the C bit",
+        lambda r1: bgp_bfd({"check-control-plane-failure": False}),
+    )
+    cbit(False, 2, "no client asks for the C bit, the session sends it")
 
 
 def test_memory_leak():
