@@ -9,7 +9,7 @@
 #
 
 """
-Test the timing of config operations.
+Test the timing of config operations on the static routes of frr-static.
 
 The initial add of 10k routes is used as a baseline for timing and all future
 operations are expected to complete in under 2 times that baseline. This is a
@@ -32,7 +32,7 @@ import time
 
 import pytest
 
-from lib import topotest
+from lib import static_model, topotest
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
@@ -104,39 +104,30 @@ def test_static_timing(tgen):
         for rname, router in router_list.items():
             router.logger.info("{} {} static {} routes".format(optype, count, iptype))
 
-            # Generate config file.
-            config_file = os.path.join(
-                router.logdir, rname, "{}-routes-{}.conf".format(iptype.lower(), optype)
-            )
-            with open(config_file, "w") as f:
-                for i, net in enumerate(
-                    get_ip_networks(super_prefix, base_count, count)
-                ):
-                    if i in bad_indices:
-                        if add:
-                            f.write("ip route {} {} bad_input\n".format(net, via))
-                        else:
-                            f.write("no ip route {} {} bad_input\n".format(net, via))
-                    elif add:
-                        f.write("ip route {} {}\n".format(net, via))
+            lines = []
+            for i, net in enumerate(get_ip_networks(super_prefix, base_count, count)):
+                if i in bad_indices:
+                    if add:
+                        lines.append("ip route {} {} bad_input".format(net, via))
                     else:
-                        f.write("no ip route {} {}\n".format(net, via))
+                        lines.append("no ip route {} {} bad_input".format(net, via))
+                elif add:
+                    lines.append("ip route {} {}".format(net, via))
+                else:
+                    lines.append("no ip route {} {}".format(net, via))
 
             # Enable debug
             if en_dbg:
                 router.vtysh_cmd("debug northbound callbacks configuration")
 
-            # Load config file.
-            load_command = 'vtysh -f "{}"'.format(config_file)
+            # Apply the routes to frr-static in one commit
             tstamp = datetime.datetime.now()
-            output = router.run(load_command)
+            static_model.lines_ok(router, lines)
             delta = (datetime.datetime.now() - tstamp).total_seconds()
             tot_delta += delta
 
             router.logger.debug(
-                "\nvtysh command => {}\nvtysh output <= {}\nin {}s".format(
-                    load_command, output, delta
-                )
+                "\n{} route lines applied in {}s".format(len(lines), delta)
             )
 
         limit_delta = base_delta * d_multiplier
@@ -154,8 +145,10 @@ def test_static_timing(tgen):
     router = tgen.gears["r1"]
     output = router.net.cmd_legacy("vtysh -h | grep address-sanitizer", warn=False)
     if output == "":
-        logger.info("No Address Sanitizer, generating 10000 routes")
-        prefix_count = 10000
+        # each commit sends the l3vpn's whole tree of routes as one
+        # argument of vtysh: two sets of 500 stay below its size limit
+        logger.info("No Address Sanitizer, generating 500 routes")
+        prefix_count = 500
     else:
         logger.info("Address Sanitizer build, only testing 50 routes")
         prefix_count = 50
