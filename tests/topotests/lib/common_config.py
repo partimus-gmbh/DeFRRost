@@ -29,7 +29,7 @@ from lib.topolog import get_logger, logger
 from lib.topotest import frr_unicode, interface_set_status, version_cmp
 from munet.testing.util import pause_test
 
-from lib import topotest
+from lib import system_config, topotest
 
 FRRCFG_FILE = "frr_json.conf"
 FRRCFG_BKUP_FILE = "frr_json_initial.conf"
@@ -1411,8 +1411,12 @@ def create_debug_log_config(tgen, input_dict, build=False):
                 log_file = debug_dict.setdefault("log_file", None)
 
                 if log_file:
+                    # the logging is the router's, one MD-CLI commit
                     _log_file = os.path.join(tgen.logdir, log_file)
-                    debug_config.append("log file {} \n".format(_log_file))
+                    system_config.commit(
+                        tgen.gears[router],
+                        system_config.destination("file", path=_log_file),
+                    )
 
                 if isinstance(enable_logs, list):
                     for daemon in enable_logs:

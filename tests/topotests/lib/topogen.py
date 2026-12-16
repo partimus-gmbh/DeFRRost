@@ -730,33 +730,27 @@ class TopoGear(object):
         return self.tgen.net[self.name]
 
     def _log_commands(self, daemons):
-        """Turn on command logging with microsecond timestamps in each of
-        daemons that runs. Nothing here names a log target: every daemon logs
-        to the file it was started with (--log file:), and the logging model
-        is one for the whole router. A "log file" or "clear log
-        cmdline-targets" sent to mgmtd reaches every daemon that subscribes
-        to /frr-logging, so it would move their logs into mgmtd's file."""
+        """Turn on command logging with microsecond timestamps for the whole
+        router, in one MD-CLI commit of frr-system's logging, when mgmtd is
+        among daemons and runs: every daemon takes the logging from mgmtd,
+        and mgmtd started again has lost it. Nothing here names a log
+        target: every daemon logs to the file it was started with (--log
+        file:). A log file set in frr-system reaches every daemon, so it
+        would move their logs into one file."""
         nrouter = self.net
-        if nrouter.unified_config:
+        if nrouter.unified_config or "mgmtd" not in daemons:
             return
-        for daemon in daemons:
-            if not nrouter.daemons.get(daemon) or daemon in (
-                "snmpd",
-                "snmptrapd",
-                "fpm_listener",
-                "bfd_dplane_listener",
-            ):
-                continue
-            self.vtysh_cmd(
-                "\n".join(
-                    [
-                        "conf t",
-                        "log commands",
-                        "log timestamp precision 6",
-                    ]
-                ),
-                daemon=daemon,
-            )
+        if not nrouter.daemons.get("mgmtd"):
+            return
+        from lib import system_config
+
+        system_config.commit_at_start(
+            self,
+            [
+                system_config.logging("commands", "true"),
+                system_config.logging("timestamp-precision", 6),
+            ],
+        )
 
     def start(self):
         "Basic start function that just reports equipment start"
