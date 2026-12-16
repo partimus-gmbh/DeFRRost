@@ -8,6 +8,7 @@
 #include "lib_errors.h"
 #include "northbound.h"
 #include "keychain.h"
+#include "keychain_time.h"
 
 DEFINE_HOOK(keychain_updated, (const char *keychain_name), (keychain_name));
 
@@ -714,16 +715,8 @@ static struct yang_data *key_chains_key_chain_key_send_lifetime_active_get_elem(
 {
 	const struct listnode *node = args->list_entry;
 	const struct key *key = node->data;
-	time_t now = time(NULL);
-	bool active = false;
 
-	if (key->send.start == 0)
-		active = true;
-	else if (key->send.start <= now)
-		if (key->send.end >= now || key->send.end == -1)
-			active = true;
-
-	return yang_data_new_bool(args->xpath, active);
+	return yang_data_new_bool(args->xpath, key_range_holds(&key->send, time(NULL)));
 }
 
 /*
@@ -733,16 +726,8 @@ static struct yang_data *key_chains_key_chain_key_accept_lifetime_active_get_ele
 {
 	const struct listnode *node = args->list_entry;
 	const struct key *key = node->data;
-	time_t now = time(NULL);
-	bool active = false;
 
-	if (key->accept.start == 0)
-		active = true;
-	else if (key->accept.start <= now)
-		if (key->accept.end >= now || key->accept.end == -1)
-			active = true;
-
-	return yang_data_new_bool(args->xpath, active);
+	return yang_data_new_bool(args->xpath, key_range_holds(&key->accept, time(NULL)));
 }
 
 /* clang-format off */

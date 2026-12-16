@@ -20,6 +20,7 @@
 
 #include "lib/hook.h"
 #include "lib/keychain.h"
+#include "lib/keychain_time.h"
 #include "lib/network.h"
 #include "lib/printfrr.h"
 #include "lib/stream.h"
@@ -1597,25 +1598,11 @@ static enum bfd_dplane_key_class bfd_dplane_classify_key(const struct bfd_sessio
 		return BFD_DPLANE_KEY_UNUSABLE;
 	}
 
-	if (key->accept.start == 0)
+	if (key_range_holds(&key->accept, now))
 		return BFD_DPLANE_KEY_LIVE;
 	if (key->accept.start > now)
 		return BFD_DPLANE_KEY_FUTURE;
-	if (key->accept.end != -1 && key->accept.end < now)
-		return BFD_DPLANE_KEY_CLOSED;
-
-	return BFD_DPLANE_KEY_LIVE;
-}
-
-/*
- * The end of a period as the protocol spells it. The key chain stores a key
- * never given a period zeroed and reads a zero start as always valid,
- * whatever the end says; bfddp_packet.h promises a data plane a zero start
- * with an end of -1 instead, so it need not know the key chain's convention.
- */
-static int64_t bfd_dplane_key_end(const struct key_range *range)
-{
-	return range->start == 0 ? -1 : (int64_t)range->end;
+	return BFD_DPLANE_KEY_CLOSED;
 }
 
 /*
@@ -1688,10 +1675,9 @@ static int bfd_dplane_send_session_auth(const struct bfd_session *bs)
 			keys[count].key_id = (uint8_t)key->index;
 			keys[count].key_len = (uint8_t)keylen;
 			keys[count].send.start = htobe64((uint64_t)key->send.start);
-			keys[count].send.end = htobe64((uint64_t)bfd_dplane_key_end(&key->send));
+			keys[count].send.end = htobe64((uint64_t)(int64_t)key->send.end);
 			keys[count].accept.start = htobe64((uint64_t)key->accept.start);
-			keys[count].accept.end =
-				htobe64((uint64_t)bfd_dplane_key_end(&key->accept));
+			keys[count].accept.end = htobe64((uint64_t)(int64_t)key->accept.end);
 			memcpy(keys[count].key, key->string, keylen);
 			count++;
 		}
