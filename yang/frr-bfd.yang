@@ -803,7 +803,7 @@ module frr-bfd {
           "Local address.";
       }
       leaf interface {
-        type string;
+        type interface-name-ref;
         description
           "Interface of a single hop session, absent where a requesting
            daemon named none.";
