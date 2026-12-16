@@ -38,7 +38,6 @@ tests_bfdd_test_bfd_model_rules_SOURCES = \
 	# end
 nodist_tests_bfdd_test_bfd_model_rules_SOURCES = \
 	yang/frr-bfd.yang.c \
-	yang/frr-bfdd.yang.c \
 	yang/frr-services.yang.c \
 	# end
 # the settings of a BFD session from its own layer and its profile's

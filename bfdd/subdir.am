@@ -21,10 +21,6 @@ bfdd_libbfd_a_SOURCES = \
 	bfdd/bfd_plan.c \
 	bfdd/bfd_settings.c \
 	bfdd/bfd_state.c \
-	bfdd/bfdd_nb.c \
-	bfdd/bfdd_nb_check.c \
-	bfdd/bfdd_nb_config.c \
-	bfdd/bfdd_nb_state.c \
 	bfdd/bfdd_vty.c \
 	bfdd/bfd_packet.c \
 	bfdd/dplane.c \
@@ -43,7 +39,6 @@ bfdd_headers_HEADERS = \
 	# end
 
 clippy_scan += \
-	bfdd/bfdd_cli.c \
 	bfdd/bfdd_vty.c \
 	# end
 
@@ -52,7 +47,6 @@ noinst_HEADERS += \
 	bfdd/bfd_plan.h \
 	bfdd/bfd_settings.h \
 	bfdd/bfd_state.h \
-	bfdd/bfdd_nb.h \
 	bfdd/bfd.h \
 	bfdd/bfd_hold.h \
 	bfdd/bfd_key.h \
@@ -64,7 +58,6 @@ noinst_HEADERS += \
 
 nodist_bfdd_bfdd_SOURCES = \
 	yang/frr-bfd.yang.c \
-	yang/frr-bfdd.yang.c \
 	yang/frr-services.yang.c \
 	# end
 

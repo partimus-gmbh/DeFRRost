@@ -19,7 +19,6 @@
 #include "bfd.h"
 #include "bfd_model.h"
 #include "bfd_trace.h"
-#include "bfdd_nb.h"
 #include "bfddp_packet.h"
 #include "lib/version.h"
 #include "lib/command.h"
@@ -132,7 +131,6 @@ static const struct frr_yang_module_info *const bfdd_yang_modules[] = {
 	&frr_filter_info,
 	&frr_interface_info,
 	&frr_bfd_info,
-	&frr_bfdd_info,
 	&frr_services_bfdd_info,
 	&frr_vrf_info,
 	&ietf_key_chain_info,
@@ -147,14 +145,12 @@ static const char *const bfdd_config_xpaths[] = {
 	BFD_MODEL_TOP,
 	BFD_MODEL_L3VPN "/vrf",
 	BFD_MODEL_SESSIONS,
-	"/frr-bfdd:bfdd",
 	"/ietf-key-chain:key-chains",
 };
 
 static const char *const bfdd_oper_xpaths[] = {
 	BFD_MODEL_TOP,
 	BFD_MODEL_SESSIONS,
-	"/frr-bfdd:bfdd",
 };
 
 /*

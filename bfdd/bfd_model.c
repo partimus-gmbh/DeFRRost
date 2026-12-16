@@ -24,12 +24,6 @@
  * back, and the apply looks each session up itself, so a client that
  * registered one meanwhile has its session taken, not a second one made.
  *
- * One model at a time: the validation refuses a tree where frr-bfd and
- * frr-bfdd both hold a session, a profile or a reflector entry. A commit
- * that moves from frr-bfd to frr-bfdd applies frr-bfdd's creations before
- * the finishes, so they give back first what frr-bfd holds
- * (bfd_model_yield()).
- *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -470,17 +464,6 @@ static void bfd_model_finish(struct nb_cb_apply_finish_args *args)
 	bfd_model_apply(args->tree);
 }
 
-void bfd_model_yield(void)
-{
-	struct bfd_model_entry **e;
-
-	darr_foreach_p (held, e)
-		bfd_model_entry_give_back(*e);
-	darr_free(held);
-	bfd_profiles_remove(true);
-	sbfd_reflectors_remove(true);
-}
-
 void bfd_model_terminate(void)
 {
 	struct bfd_model_entry **e;
@@ -522,7 +505,6 @@ const struct bfd_session *bfd_model_entry_session(const struct lyd_node *entry)
 const struct frr_yang_module_info frr_bfd_info = {
 	.name = "frr-bfd",
 	.validate_candidate = bfd_model_validate_candidate,
-	.validate_on = bfd_model_validate_on,
 	.nodes = {
 		{
 			.xpath = BFD_MODEL_TOP "/profile",

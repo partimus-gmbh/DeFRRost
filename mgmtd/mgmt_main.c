@@ -26,7 +26,6 @@
 #include "bgpd/bgp_model_rpki.h"
 #include "zebra/zebra_cli.h"
 #include "bfdd/bfd_model.h"
-#include "bfdd/bfdd_nb.h"
 #include "zebra/dplane_fpm_nl_cli.h"
 #include "vrrpd/vrrp_vty.h"
 #include "isisd/isis_nb.h"
@@ -217,7 +216,6 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 
 	&frr_zebra_cli_info,
 	&frr_bfd_cli_info,
-	&frr_bfdd_cli_info,
 	/* the FPM of zebra, which zebra takes with its dplane_fpm_nl module */
 	&frr_zebra_fpm_cli_info,
 	&frr_vrrpd_cli_info,

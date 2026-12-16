@@ -760,11 +760,6 @@ void gen_bfd_key(struct bfd_key *key, struct sockaddr_any *peer, struct sockaddr
 struct bfd_session *bfd_session_new(enum bfd_mode_type mode);
 struct bfd_session *bs_registrate(struct bfd_session *bs);
 void bfd_session_free(struct bfd_session *bs);
-const struct bfd_session *bfd_session_next(const struct bfd_session *bs, bool mhop,
-					   uint32_t bfd_mode);
-/* The sessions, profiles of one model's configuration go (frr-bfd's or frr-bfdd's). */
-void bfd_sessions_remove_manual(bool model);
-void bfd_profiles_remove(bool model);
 /*
  * Key chain algorithms that give keyed SHA1. "sha-1" is the construction of
  * RFC 5880 Section 6.7.4; "hmac-sha-1" is an HMAC-SHA1 over the packet,
@@ -948,15 +943,8 @@ void bfd_session_snapshot(const struct bfd_session *bs, struct bfd_session_snaps
  */
 enum bfd_hold_action bfd_session_config_release(struct bfd_session *bs);
 
-/*
- * The key of a configured BFD session (not S-BFD) to peer from local, NULL
- * for none: then a single hop session on ifname takes that interface's first
- * address of the family that is not link-local.
- */
 /* key's local address: the first address of its interface that is not link-local, if any. */
 void bfd_key_local_of_interface(struct bfd_key *key);
-void bfd_config_key(struct bfd_key *bk, bool mhop, const char *peer, const char *local,
-		    const char *ifname, const char *vrf);
 
 /* What a configured entry makes a session of, read from either model. */
 struct bfd_session_spec {
@@ -1111,8 +1099,6 @@ void bfd_dplane_show_counters(struct vty *vty);
 void sbfd_reflector_new(uint32_t first, uint32_t last, const struct in6_addr *sip, bool model);
 void sbfd_reflector_free(uint32_t first);
 void sbfd_reflector_flush(void);
-/* The reflector entries of one model's configuration go. */
-void sbfd_reflectors_remove(bool model);
 
 /*sbfd*/
 void ptm_sbfd_echo_sess_dn(struct bfd_session *bfd, uint8_t diag);
@@ -1120,8 +1106,6 @@ void ptm_sbfd_init_sess_dn(struct bfd_session *bfd, uint8_t diag);
 void ptm_sbfd_sess_up(struct bfd_session *bfd);
 void sbfd_echo_state_handler(struct bfd_session *bs, int nstate);
 void sbfd_initiator_state_handler(struct bfd_session *bs, int nstate);
-
-struct bfd_session *bfd_session_get_by_name(const char *name);
 
 /*
  * Permitted VRF Configuration for BFD Sessions.

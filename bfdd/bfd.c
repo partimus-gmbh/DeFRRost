@@ -860,23 +860,6 @@ void bfd_key_local_of_interface(struct bfd_key *key)
 		inet_pton(key->family, ifip, &key->local);
 }
 
-void bfd_config_key(struct bfd_key *bk, bool mhop, const char *peer, const char *local,
-		    const char *ifname, const char *vrf)
-{
-	char ifip[INET6_ADDRSTRLEN] = { 0 };
-	struct sockaddr_any psa, lsa;
-
-	strtosa(peer, &psa);
-	memset(&lsa, 0, sizeof(lsa));
-	if (local)
-		strtosa(local, &lsa);
-	else if (!mhop && ifname && psa.sa_sin.sin_family != 0) {
-		get_ip_by_interface(ifname, vrf, psa.sa_sin.sin_family, ifip);
-		strtosa(ifip, &lsa);
-	}
-	gen_bfd_key(bk, &psa, &lsa, mhop, mhop ? NULL : ifname, vrf, NULL);
-}
-
 /* A new session for spec, held by the configuration, registered: its first resolve starts it. */
 static struct bfd_session *bfd_session_config_make(const struct bfd_session_spec *spec)
 {
@@ -2836,91 +2819,6 @@ void bfd_shutdown(void)
 	destroy_bfd_perm_vrfs_data();
 }
 
-struct bfd_session_iterator {
-	int bsi_stop;
-	bool bsi_mhop;
-	uint32_t bsi_bfdmode;
-	const struct bfd_session *bsi_bs;
-};
-
-static int _bfd_session_next(struct hash_bucket *hb, void *arg)
-{
-	struct bfd_session_iterator *bsi = arg;
-	struct bfd_session *bs = hb->data;
-
-	/* Previous entry signaled stop. */
-	if (bsi->bsi_stop == 1) {
-		/* Match the single/multi hop sessions. */
-		if ((bs->key.mhop != bsi->bsi_mhop) || (bs->bfd_mode != bsi->bsi_bfdmode))
-			return HASHWALK_CONTINUE;
-
-		bsi->bsi_bs = bs;
-		return HASHWALK_ABORT;
-	}
-
-	/* We found the current item, stop in the next one. */
-	if (bsi->bsi_bs == hb->data) {
-		bsi->bsi_stop = 1;
-		/* Set entry to NULL to signal end of list. */
-		bsi->bsi_bs = NULL;
-	} else if (bsi->bsi_bs == NULL && bsi->bsi_mhop == bs->key.mhop &&
-		   bsi->bsi_bfdmode == bs->bfd_mode) {
-		/* We want the first list item. */
-		bsi->bsi_stop = 1;
-		bsi->bsi_bs = hb->data;
-		return HASHWALK_ABORT;
-	}
-
-	return HASHWALK_CONTINUE;
-}
-
-/*
- * bfd_session_next: uses the current session to find the next.
- *
- * `bs` might point to NULL to get the first item of the data structure.
- */
-const struct bfd_session *bfd_session_next(const struct bfd_session *bs, bool mhop,
-					   uint32_t bfd_mode)
-{
-	struct bfd_session_iterator bsi;
-
-	bsi.bsi_stop = 0;
-	bsi.bsi_bs = bs;
-	bsi.bsi_mhop = mhop;
-	bsi.bsi_bfdmode = bfd_mode;
-	hash_walk(bfd_key_hash, _bfd_session_next, &bsi);
-	if (bsi.bsi_stop == 0)
-		return NULL;
-
-	return bsi.bsi_bs;
-}
-
-static void _bfd_session_remove_manual(struct hash_bucket *hb, void *arg)
-{
-	struct bfd_session *bs = hb->data;
-	const bool *model = arg;
-
-	if (!CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG) || !!bs->model_layer != *model)
-		return;
-	/* Free only what the configuration alone held. */
-	if (bfd_session_config_release(bs) == BFD_HOLD_FREE)
-		bfd_session_free(bs);
-}
-
-void bfd_sessions_remove_manual(bool model)
-{
-	hash_iterate(bfd_key_hash, _bfd_session_remove_manual, &model);
-}
-
-void bfd_profiles_remove(bool model)
-{
-	struct bfd_profile *bp, *next;
-
-	TAILQ_FOREACH_SAFE (bp, &bplist, entry, next)
-		if (bp->model == model)
-			bfd_profile_free(bp);
-}
-
 /*
  * Whether bfdd listens for the sessions it runs. With a data plane
  * configured, only once one is connected and has declared what it supports:
@@ -3265,50 +3163,6 @@ void sbfd_reflector_flush(void)
 
 	while ((sr = sbfd_reflectors_first(&sbfd_reflectors)) != NULL)
 		sbfd_reflector_del(sr);
-}
-
-void sbfd_reflectors_remove(bool model)
-{
-	struct sbfd_reflector *sr, *next;
-
-	frr_each_safe (sbfd_reflectors, &sbfd_reflectors, sr)
-		if (sr->model == model)
-			sbfd_reflector_del(sr);
-}
-
-struct bfd_session_name_match_unique {
-	const char *bfd_name;
-	struct bfd_session *bfd_found;
-};
-
-static int _bfd_session_name_cmp(struct hash_bucket *hb, void *arg)
-{
-	struct bfd_session *bs = hb->data;
-	struct bfd_session_name_match_unique *match = (struct bfd_session_name_match_unique *)arg;
-
-	if (strlen(bs->bfd_name) != strlen(match->bfd_name)) {
-		return HASHWALK_CONTINUE;
-	}
-
-	if (!strncmp(bs->bfd_name, match->bfd_name, strlen(bs->bfd_name))) {
-		match->bfd_found = bs;
-		return HASHWALK_ABORT;
-	}
-	return HASHWALK_CONTINUE;
-}
-
-struct bfd_session *bfd_session_get_by_name(const char *name)
-{
-	if (!name || name[0] == '\0')
-		return NULL;
-
-	struct bfd_session_name_match_unique match;
-	match.bfd_name = name;
-	match.bfd_found = NULL;
-
-	hash_walk(bfd_key_hash, _bfd_session_name_cmp, &match);
-
-	return match.bfd_found;
 }
 
 void bfd_rtt_init(struct bfd_session *bfd)

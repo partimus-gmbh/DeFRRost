@@ -12,9 +12,8 @@
  *   patterns, mandatory nodes and the S-BFD mode choice) with libyang's
  *   text;
  * - the rules: a link-local address on a multi-hop session (both lists,
- *   address and source address), an S-BFD name used in two l3vpns,
- *   reflector entries that overlap, and one model at a time beside
- *   frr-bfdd, from either side of the change;
+ *   address and source address), an S-BFD name used in two l3vpns and
+ *   reflector entries that overlap;
  * - the identity of sessions: of every two entries of a small set of
  *   every kind in two l3vpns, the tree with both is refused, or the keys
  *   bfdd makes for its entries (bfd_model_entry_key()) are not one session
@@ -43,12 +42,6 @@
 static struct event_loop *master;
 
 /* the modules frr-bfd imports or sits beside, without rules of their own */
-static const struct frr_yang_module_info frr_bfdd_plain = {
-	.name = "frr-bfdd",
-	.ignore_cfg_cbs = true,
-	.nodes = { { .xpath = NULL } },
-};
-
 static const struct frr_yang_module_info frr_services_plain = {
 	.name = "frr-services",
 	.ignore_cfg_cbs = true,
@@ -56,10 +49,8 @@ static const struct frr_yang_module_info frr_services_plain = {
 };
 
 static const struct frr_yang_module_info *const modules[] = {
-	&frr_interface_cli_info,  &frr_vrf_cli_info,
-	&ietf_key_chain_cli_info, &ietf_key_chain_deviation_info,
-	&frr_services_plain,	  &frr_bfdd_plain,
-	&frr_bfd_cli_info,
+	&frr_interface_cli_info,	&frr_vrf_cli_info,   &ietf_key_chain_cli_info,
+	&ietf_key_chain_deviation_info, &frr_services_plain, &frr_bfd_cli_info,
 };
 
 static int failed;
@@ -97,8 +88,6 @@ struct edit {
 #define ECHO1	    SBFD(DEF, "echo1")
 #define MH1	    SBFD(DEF, "mh1")
 
-#define BFDD	  "/frr-bfdd:bfdd/bfd"
-#define BFDD_PEER BFDD "/sessions/single-hop[dest-addr='192.0.2.9'][interface='*'][vrf='default']"
 
 /*
  * A profile with a key chain, a link-local single-hop peer, an IPv4 one
@@ -256,24 +245,6 @@ static void refused(const char *name, const struct edit *before, const struct ed
 
 	if (!ok)
 		printf("got %d '%s' where '%s' was due\n", ret, errmsg, want);
-	check(name, ok);
-}
-
-/* The rules refuse the change with a text that holds each of parts. */
-static void refused_with(const char *name, const struct edit *before, const struct edit *extra,
-			 const char *const *parts)
-{
-	char errmsg[1024];
-	int ret = rules_on(before, extra, errmsg, sizeof(errmsg));
-	bool ok = ret == NB_ERR_VALIDATION;
-
-	if (!ok)
-		printf("got %d '%s' where a refusal was due\n", ret, errmsg);
-	for (; ok && *parts; parts++)
-		if (!strstr(errmsg, *parts)) {
-			printf("got '%s' without '%s'\n", errmsg, *parts);
-			ok = false;
-		}
 	check(name, ok);
 }
 
@@ -1075,56 +1046,6 @@ static void identity_walk(void)
 	      same == 0 && accepted > 0);
 }
 
-static void exclusive_cases(void)
-{
-	static const struct edit bfdd_peer[] = { MAKE(BFDD_PEER), END };
-	static const struct edit bfdd_profile[] = { MAKE(BFDD "/profile[name='Q']"), END };
-	static const struct edit bfdd_reflector[] = {
-		SET(BFDD "/sbfd-reflector[first-discriminator='5']/last-discriminator", "5"),
-		SET(BFDD "/sbfd-reflector[first-discriminator='5']/source-address", "2001:db8::1"),
-		END,
-	};
-	static const struct edit bfdd_empty[] = { MAKE(BFDD), END };
-	static const struct edit profile[] = { MAKE(PROF), END };
-	static const struct edit reflector[] = {
-		SET(REFL "[first-discriminator='100']/last-discriminator", "199"),
-		END,
-	};
-	static const struct edit session[] = { MAKE(SH_V4), END };
-	static const struct edit l3vpn_only[] = {
-		MAKE("/frr-services:services/l3vpn[name='default']"),
-		MAKE(BFDD_PEER),
-		END,
-	};
-	static const struct edit move[] = { DEL(BFDD_PEER), MAKE(SH_V4), END };
-	const char *const both[] = { "frr-bfd and frr-bfdd both hold BFD configuration", NULL };
-	const char *const by_profile[] = { both[0], "/frr-bfdd:bfdd/bfd/profile[name='Q']", NULL };
-	const char *const by_peer[] = { both[0], "/frr-bfdd:bfdd/bfd/sessions/single-hop", NULL };
-	const char *const by_reflector[] = { both[0], "/frr-bfdd:bfdd/bfd/sbfd-reflector", NULL };
-	const char *const of_profile[] = { both[0], "/frr-bfd:bfd/profile[name='P1']", NULL };
-	const char *const of_reflector[] = { both[0], "/frr-bfd:bfd/sbfd-reflector", NULL };
-	const char *const of_session[] = { both[0], "/frr-bfd:bfd/single-hop", NULL };
-
-	/* a change of frr-bfdd alone beside frr-bfd */
-	refused_with("one model: a frr-bfdd profile beside frr-bfd", base, bfdd_profile,
-		     by_profile);
-	refused_with("one model: a frr-bfdd peer beside frr-bfd", base, bfdd_peer, by_peer);
-	refused_with("one model: a frr-bfdd reflector entry beside frr-bfd", base, bfdd_reflector,
-		     by_reflector);
-	/* a change of frr-bfd alone beside frr-bfdd */
-	refused_with("one model: a frr-bfd profile beside frr-bfdd", bfdd_peer, profile,
-		     of_profile);
-	refused_with("one model: a frr-bfd reflector entry beside frr-bfdd", bfdd_peer, reflector,
-		     of_reflector);
-	refused_with("one model: a frr-bfd session beside frr-bfdd", bfdd_profile, session,
-		     of_session);
-	/* what is not configuration of a model */
-	accepted("one model: frr-bfdd's empty bfd node beside frr-bfd", base, bfdd_empty);
-	accepted("one model: frr-bfd's empty node of an l3vpn beside frr-bfdd", none, l3vpn_only);
-	accepted("one model: frr-bfdd alone", none, bfdd_peer);
-	accepted("one model: one commit moves a peer from frr-bfdd to frr-bfd", bfdd_peer, move);
-}
-
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -1140,7 +1061,6 @@ int main(int argc, char **argv)
 	multi_hop_cases();
 	sbfd_name_cases();
 	reflector_cases();
-	exclusive_cases();
 	unspecified_cases();
 	mapped_cases();
 	sbfd_cases();

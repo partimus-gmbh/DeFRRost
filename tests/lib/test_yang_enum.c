@@ -144,7 +144,6 @@ static const char *const models[] = {
 	"frr-affinity-map",
 	"frr-backend",
 	"frr-bfd",
-	"frr-bfdd",
 	"frr-bgp",
 	"frr-bgp-bmp",
 	"frr-bgp-filter",

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The rules of frr-bfd that read the configuration alone. mgmtd runs them
- * on every commit that changes frr-bfd or frr-bfdd, before any backend
- * sees it, and so does bfdd on what it is sent.
+ * on every commit that changes frr-bfd, before any backend sees it, and so
+ * does bfdd on what it is sent.
  *
  * What the schema cannot say:
  * - a multi-hop session (the list multi-hop, an S-BFD session with
@@ -11,10 +11,7 @@
  * - the name of an S-BFD session is unique on the router, over all
  *   l3vpns;
  * - the reflector entries do not overlap (the arithmetic of
- *   sbfd_reflector_range.c, shared with frr-bfdd's entries);
- * - one model at a time: a tree where frr-bfd and frr-bfdd both hold a
- *   profile, a session or a reflector entry is refused, whichever of the
- *   two the change touched.
+ *   sbfd_reflector_range.c).
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -32,31 +29,37 @@
 #include "bfd_model.h"
 #include "sbfd_reflector_range.h"
 
+/* The entries of a list sbfd-reflector as read, sorted by first. */
+struct sbfd_reflector_list {
+	struct sbfd_reflector_range *ranges;
+	/* an entry without its last discriminator: its first discriminator */
+	uint32_t incomplete;
+	const char *missing;
+};
+
 static int sbfd_reflector_read_entry(const struct lyd_node *dnode, void *arg)
 {
 	struct sbfd_reflector_list *list = arg;
 	struct sbfd_reflector_range range = {};
-	/* an entry of frr-bfdd names the source of the answers, one of frr-bfd none */
-	bool sourced = strmatch(dnode->schema->module->name, "frr-bfdd");
 
 	range.first = yang_dnode_get_uint32(dnode, "first-discriminator");
 	/* the candidate of another writer may lack them until its commit */
-	if (!yang_dnode_exists(dnode, "last-discriminator"))
+	if (!yang_dnode_exists(dnode, "last-discriminator")) {
 		list->missing = "last-discriminator";
-	else if (sourced && !yang_dnode_exists(dnode, "source-address"))
-		list->missing = "source-address";
-	if (list->missing) {
 		list->incomplete = range.first;
 		return YANG_ITER_STOP;
 	}
 	range.last = yang_dnode_get_uint32(dnode, "last-discriminator");
-	if (sourced)
-		yang_dnode_get_ipv6(&range.source, dnode, "source-address");
 	darr_push(list->ranges, range);
 	return YANG_ITER_CONTINUE;
 }
 
-bool sbfd_reflector_read(const struct lyd_node *parent, struct sbfd_reflector_list *list)
+/*
+ * The entries of the list sbfd-reflector below parent into list. False
+ * when an entry lacks its last discriminator (list->missing names it): the
+ * entries are then not all read.
+ */
+static bool sbfd_reflector_read(const struct lyd_node *parent, struct sbfd_reflector_list *list)
 {
 	if (parent)
 		yang_dnode_iterate(sbfd_reflector_read_entry, list, parent, "./sbfd-reflector");
@@ -265,62 +268,6 @@ static int sbfd_name_check(const struct lyd_node *root, char *errmsg, size_t err
 	return ret;
 }
 
-/*
- * One model at a time.
- */
-
-static int first_found(const struct lyd_node *dnode, void *arg)
-{
-	*(const struct lyd_node **)arg = dnode;
-	return YANG_ITER_STOP;
-}
-
-/* The first node of root on one of paths, NULL if none is there. */
-static const struct lyd_node *first_of(const struct lyd_node *root, const char *const *paths)
-{
-	const struct lyd_node *found = NULL;
-
-	for (; *paths && !found; paths++)
-		yang_dnode_iterate(first_found, &found, root, "%s", *paths);
-	return found;
-}
-
-static int one_model_check(const struct lyd_node *root, char *errmsg, size_t errmsg_len)
-{
-	static const char *const bfd[] = {
-		BFD_MODEL_TOP "/profile",	  BFD_MODEL_TOP "/sbfd-reflector",
-		BFD_MODEL_SESSIONS "/single-hop", BFD_MODEL_SESSIONS "/multi-hop",
-		BFD_MODEL_SESSIONS "/sbfd",	  NULL,
-	};
-	static const char *const bfdd[] = {
-		"/frr-bfdd:bfdd/bfd/profile",
-		"/frr-bfdd:bfdd/bfd/sessions/single-hop",
-		"/frr-bfdd:bfdd/bfd/sessions/multi-hop",
-		"/frr-bfdd:bfdd/bfd/sessions/sbfd-echo",
-		"/frr-bfdd:bfdd/bfd/sessions/sbfd-init",
-		"/frr-bfdd:bfdd/bfd/sbfd-reflector",
-		NULL,
-	};
-	const struct lyd_node *of_bfd, *of_bfdd;
-	char one[XPATH_MAXLEN], two[XPATH_MAXLEN];
-
-	/* a process without frr-bfdd has only one model */
-	if (!ly_ctx_get_module_implemented(ly_native_ctx, "frr-bfdd"))
-		return NB_OK;
-	of_bfd = first_of(root, bfd);
-	if (!of_bfd)
-		return NB_OK;
-	of_bfdd = first_of(root, bfdd);
-	if (!of_bfdd)
-		return NB_OK;
-	yang_dnode_get_path(of_bfd, one, sizeof(one));
-	yang_dnode_get_path(of_bfdd, two, sizeof(two));
-	snprintfrr(errmsg, errmsg_len,
-		   "frr-bfd and frr-bfdd both hold BFD configuration (%s and %s): configure BFD in one of them",
-		   one, two);
-	return NB_ERR_VALIDATION;
-}
-
 int bfd_model_validate_candidate(const struct nb_config *candidate,
 				 const struct nb_config_cbs *changes, char *errmsg,
 				 size_t errmsg_len)
@@ -328,9 +275,7 @@ int bfd_model_validate_candidate(const struct nb_config *candidate,
 	const struct lyd_node *root = candidate->dnode;
 	int ret;
 
-	ret = one_model_check(root, errmsg, errmsg_len);
-	if (ret == NB_OK)
-		ret = multi_hop_check(root, errmsg, errmsg_len);
+	ret = multi_hop_check(root, errmsg, errmsg_len);
 	if (ret == NB_OK)
 		ret = sbfd_name_check(root, errmsg, errmsg_len);
 	if (ret == NB_OK)
@@ -339,16 +284,9 @@ int bfd_model_validate_candidate(const struct nb_config *candidate,
 	return ret;
 }
 
-/* frr-bfdd's nodes: a change of them alone runs the rule of one model at a time */
-const char *const bfd_model_validate_on[] = {
-	"/frr-bfdd:bfdd",
-	NULL,
-};
-
 const struct frr_yang_module_info frr_bfd_cli_info = {
 	.name = "frr-bfd",
 	.ignore_cfg_cbs = true,
 	.validate_candidate = bfd_model_validate_candidate,
-	.validate_on = bfd_model_validate_on,
 	.nodes = { { .xpath = NULL } },
 };
