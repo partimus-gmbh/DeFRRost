@@ -974,7 +974,8 @@ struct bfd_session_spec {
  * The session of a configured entry, at the apply of its creation: the one
  * the clients hold with its key taken, else one made from spec
  * (bfd_hold_step(), BFD_HOLD_CREATE_APPLY). NULL when a new one could not
- * be enabled. The caller applies the entry's settings.
+ * be enabled, or another entry holds the session: the entry then holds
+ * none and takes nothing. The caller applies the entry's settings.
  */
 struct bfd_session *bfd_session_config_take(const struct bfd_session_spec *spec);
 

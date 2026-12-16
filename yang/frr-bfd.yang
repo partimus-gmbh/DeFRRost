@@ -899,7 +899,10 @@ module frr-bfd {
           type uint32;
           description
             "Local discriminator: the session's entry in the list
-             session.";
+             session. Absent while the entry holds no session: the
+             session could not be enabled, or another entry holds it
+             (both logged as errors). The entry is tried again at
+             every commit of frr-bfd.";
         }
       }
 
@@ -945,7 +948,10 @@ module frr-bfd {
           type uint32;
           description
             "Local discriminator: the session's entry in the list
-             session.";
+             session. Absent while the entry holds no session: the
+             session could not be enabled, or another entry holds it
+             (both logged as errors). The entry is tried again at
+             every commit of frr-bfd.";
         }
       }
 
@@ -1071,7 +1077,10 @@ module frr-bfd {
           type uint32;
           description
             "Local discriminator: the session's entry in the list
-             session.";
+             session. Absent while the entry holds no session: the
+             session could not be enabled, or another entry holds it
+             (both logged as errors). The entry is tried again at
+             every commit of frr-bfd.";
         }
       }
     }

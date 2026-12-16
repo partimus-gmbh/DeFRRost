@@ -925,14 +925,12 @@ struct bfd_session *bfd_session_config_take(const struct bfd_session_spec *spec)
 		return bs;
 	case BFD_HOLD_CONFLICT:
 		/*
-		 * Another entry holds it, which validation refuses. A reference
-		 * of its own keeps the session alive as long as this entry
-		 * points to it.
+		 * Another entry holds it, which validation refuses. This entry
+		 * takes nothing and holds no session until that one goes.
 		 */
-		zlog_err("session-new: %s is configured by another entry already",
+		zlog_err("session-new: %s is configured by another entry already, this entry holds no session",
 			 bs_to_string(bs));
-		bs->refcount++;
-		return bs;
+		return NULL;
 	case BFD_HOLD_NOTHING:
 	case BFD_HOLD_ADD_CLIENT:
 	case BFD_HOLD_RELEASE:

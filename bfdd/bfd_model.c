@@ -423,8 +423,11 @@ static void bfd_model_sessions_apply(struct bfd_model_want *wants)
 
 		bs = bfd_session_config_take(&w->spec);
 		if (!bs) {
-			/* the next commit tries again */
-			zlog_err("frr-bfd: %s: the session could not be enabled", w->path);
+			/*
+			 * Held by no session: every apply tries again, the one of
+			 * the commit that removes another entry holding it too.
+			 */
+			zlog_err("frr-bfd: %s holds no session", w->path);
 			continue;
 		}
 		entry = XCALLOC(MTYPE_BFDD_MODEL_ENTRY, sizeof(*entry));

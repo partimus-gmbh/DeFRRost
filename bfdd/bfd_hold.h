@@ -65,7 +65,8 @@ enum bfd_hold_action {
 	/*
 	 * A second entry for a session an entry holds already. Validation
 	 * refuses two entries that match one session, so it does not happen:
-	 * the caller keeps the session and logs it, the state is unchanged.
+	 * the caller logs it, the second entry holds no session, the state is
+	 * unchanged.
 	 */
 	BFD_HOLD_CONFLICT,
 	/* the event does not fit the state (an end without a holder) */
