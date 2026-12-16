@@ -92,6 +92,36 @@ struct isis_lsp *lsp_search(struct lspdb_head *head, const uint8_t *id)
 	return lspdb_find(head, &searchfor);
 }
 
+/*
+ * The dynamic hostname of a system is the instance's, which its areas share:
+ * that of an LSP of the system in any area that carries one, other than
+ * gone. Called when an LSP of the system goes or comes in without a
+ * hostname, so that no area takes the hostname of a system with it while
+ * another area still has it.
+ */
+static void lsp_dynhn_update(struct isis *isis, const uint8_t *lsp_id, const struct isis_lsp *gone)
+{
+	struct isis_area *area;
+	struct isis_lsp *lsp;
+
+	frr_each (isis_area_list, &isis->area_list, area) {
+		if (!area->dynhostname)
+			continue;
+		for (int level = IS_LEVEL_1; level <= IS_LEVEL_2; level++) {
+			lsp = lsp_search(&area->lspdb[level - 1], lsp_id);
+			if (!lsp || lsp == gone || !lsp->tlvs || !lsp->tlvs->hostname ||
+			    !lsp->hdr.rem_lifetime)
+				continue;
+			isis_dynhn_insert(isis, lsp_id, lsp->tlvs->hostname,
+					  (lsp->hdr.lsp_bits & LSPBIT_IST) == IS_LEVEL_1_AND_2
+						  ? IS_LEVEL_2
+						  : IS_LEVEL_1);
+			return;
+		}
+	}
+	isis_dynhn_remove(isis, lsp_id);
+}
+
 static void lsp_clear_data(struct isis_lsp *lsp)
 {
 	if (!lsp)
@@ -122,7 +152,7 @@ static void lsp_destroy(struct isis_lsp *lsp)
 	if (!LSP_FRAGMENT(lsp->hdr.lsp_id)) {
 		/* Only non-pseudo nodes and non-fragment LSPs can delete nodes. */
 		if (!LSP_PSEUDO_ID(lsp->hdr.lsp_id))
-			isis_dynhn_remove(lsp->area->isis, lsp->hdr.lsp_id);
+			lsp_dynhn_update(lsp->area->isis, lsp->hdr.lsp_id, lsp);
 
 		if (lsp->lspu.frags)
 			lsp_remove_frags(&lsp->area->lspdb[lsp->level - 1], lsp->lspu.frags);
@@ -509,7 +539,7 @@ static void lsp_update_data(struct isis_lsp *lsp, struct isis_lsp_hdr *hdr,
 		} else {
 			if (!LSP_PSEUDO_ID(lsp->hdr.lsp_id) &&
 			    !LSP_FRAGMENT(lsp->hdr.lsp_id))
-				isis_dynhn_remove(area->isis, lsp->hdr.lsp_id);
+				lsp_dynhn_update(area->isis, lsp->hdr.lsp_id, lsp);
 		}
 	}
 
@@ -895,7 +925,7 @@ static void lsp_build_internal_reach_ipv4(struct isis_lsp *lsp,
 			for (int i = 0; i < SR_ALGORITHM_COUNT; i++) {
 #ifndef FABRICD
 				if (flex_algo_id_valid(i) &&
-				    !isis_flex_algo_elected_supported(i, area, lsp->level))
+				    !isis_flex_algo_participates(area, i, lsp->level))
 					continue;
 #endif /* ifndef FABRICD */
 				pcfgs[i] =
@@ -921,7 +951,7 @@ static void lsp_build_internal_reach_ipv6(struct isis_lsp *lsp,
 		for (int i = 0; i < SR_ALGORITHM_COUNT; i++) {
 #ifndef FABRICD
 			if (flex_algo_id_valid(i) &&
-			    !isis_flex_algo_elected_supported(i, area, lsp->level))
+			    !isis_flex_algo_participates(area, i, lsp->level))
 				continue;
 #endif /* ifndef FABRICD */
 			pcfgs[i] = isis_sr_cfg_prefix_find(area, ipv6, i);
@@ -964,7 +994,7 @@ static void lsp_build_ext_reach_ipv4(struct isis_lsp *lsp,
 				for (int i = 0; i < SR_ALGORITHM_COUNT; i++) {
 #ifndef FABRICD
 					if (flex_algo_id_valid(i) &&
-					    !isis_flex_algo_elected_supported(i, area, lsp->level))
+					    !isis_flex_algo_participates(area, i, lsp->level))
 						continue;
 #endif /* ifndef FABRICD */
 					pcfgs[i] = isis_sr_cfg_prefix_find(
@@ -1007,7 +1037,7 @@ static void lsp_build_ext_reach_ipv6(struct isis_lsp *lsp,
 				for (int i = 0; i < SR_ALGORITHM_COUNT; i++) {
 #ifndef FABRICD
 					if (flex_algo_id_valid(i) &&
-					    !isis_flex_algo_elected_supported(i, area, lsp->level))
+					    !isis_flex_algo_participates(area, i, lsp->level))
 						continue;
 #endif /* ifndef FABRICD */
 					pcfgs[i] = isis_sr_cfg_prefix_find(
@@ -1218,6 +1248,32 @@ static struct isis_lsp *lsp_next_frag(uint8_t frag_num, struct isis_lsp *lsp0,
  * Builds the LSP data part. This func creates a new frag whenever
  * area->lsp_frag_threshold is exceeded.
  */
+bool isis_lsp_router_capability(const struct isis_area *area, uint32_t *router_id)
+{
+	*router_id = 0;
+	if (area->newmetric && IS_MPLS_TE(area->mta) && area->mta->router_id.s_addr != INADDR_ANY) {
+		/* RFC7981: The Router ID SHOULD be identical to the value advertised
+		 * in the Traffic Engineering Router ID TLV (134)
+		 */
+		*router_id = area->mta->router_id.s_addr;
+		return true;
+	}
+	if (area->isis->router_id != 0) {
+		/* RFC7981: If no Traffic Engineering Router ID is assigned, the Router ID
+		 * SHOULD be identical to an IP Interface Address [RFC1195]
+		 * advertised by the originating IS.
+		 */
+		*router_id = area->isis->router_id;
+		return true;
+	}
+	/* RFC7981: If the originating node does not support IPv4, then the
+	 * reserved value 0.0.0.0 MUST be used in the Router ID field,
+	 * and the IPv6 TE Router ID sub-TLV [RFC5316] MUST be present in the TLV.
+	 */
+	return area->newmetric && IS_MPLS_TE(area->mta) &&
+	       !IN6_IS_ADDR_UNSPECIFIED(&area->mta->router_id_ipv6);
+}
+
 static void lsp_build(struct isis_lsp *lsp, struct isis_area *area)
 {
 	int level = lsp->level;
@@ -1291,26 +1347,19 @@ static void lsp_build(struct isis_lsp *lsp, struct isis_area *area)
 	}
 
 	/* Add Router Capability TLV. */
-	if (area->newmetric && IS_MPLS_TE(area->mta) && area->mta->router_id.s_addr != INADDR_ANY) {
-		/* RFC7981: The Router ID SHOULD be identical to the value advertised
-		 * in the Traffic Engineering Router ID TLV (134)
-		 */
-		router_id = area->mta->router_id.s_addr;
-		router_capability_authorized = true;
-	} else if (area->isis->router_id != 0) {
-		/* RFC7981: If no Traffic Engineering Router ID is assigned, the Router ID
-		 * SHOULD be identical to an IP Interface Address [RFC1195]
-		 * advertised by the originating IS.
-		 */
-		router_id = area->isis->router_id;
-		router_capability_authorized = true;
-	} else if (area->newmetric && IS_MPLS_TE(area->mta) &&
-		   !IN6_IS_ADDR_UNSPECIFIED(&area->mta->router_id_ipv6))
-		/* RFC7981: If the originating node does not support IPv4, then the
-		 * reserved value 0.0.0.0 MUST be used in the Router ID field,
-		 * and the IPv6 TE Router ID sub-TLV [RFC5316] MUST be present in the TLV.
-		 */
-		router_capability_authorized = true;
+	router_capability_authorized = isis_lsp_router_capability(area, &router_id);
+
+#ifndef FABRICD
+	/* The LSP takes part in no algorithm unless the router capability
+	 * below says so: isis_flex_algo_participates() is the same rule.
+	 */
+	{
+		struct flex_algo *fa;
+
+		for (ALL_LIST_ELEMENTS_RO(area->flex_algos->flex_algos, node, fa))
+			((struct isis_flex_algo_data *)fa->data)->state[level - 1] = false;
+	}
+#endif /* ifndef FABRICD */
 
 	if (router_capability_authorized) {
 		struct isis_router_cap *rcap;
@@ -1684,8 +1733,8 @@ int lsp_generate(struct isis_area *area, int level)
 	if ((area == NULL) || (area->is_type & level) != level)
 		return ISIS_ERROR;
 
-	/* Check if config is still being processed */
-	if (event_is_scheduled(t_isis_cfg))
+	/* held while configuration comes in, generated when it ends */
+	if (!isis_cfg_hold_event(ISIS_CFG_HOLD_GENERATE))
 		return ISIS_OK;
 
 	memset(&lspid, 0, ISIS_SYS_ID_LEN + 2);
@@ -1770,6 +1819,13 @@ static int lsp_regenerate(struct isis_area *area, int level)
 
 	if ((area == NULL) || (area->is_type & level) != level)
 		return ISIS_ERROR;
+
+	/*
+	 * Held while configuration comes in, as a first generation is: the end
+	 * of the hold generates the LSPs of every area again.
+	 */
+	if (!isis_cfg_hold_event(ISIS_CFG_HOLD_GENERATE))
+		return ISIS_OK;
 
 	head = &area->lspdb[level - 1];
 	memset(lspid, 0, ISIS_SYS_ID_LEN + 2);

@@ -28,6 +28,7 @@
 #include "qobj.h"
 #include "ldp_sync.h"
 #include "iso.h"
+#include "isisd/isis_cfg_hold.h"
 
 DECLARE_MGROUP(ISISD);
 
@@ -61,8 +62,7 @@ static const bool fabricd = false;
 #define PROTO_REDIST_HELP FRR_REDIST_HELP_STR_ISISD
 #define PROTO_IP_REDIST_HELP FRR_IP_REDIST_HELP_STR_ISISD
 #define PROTO_IP6_REDIST_HELP FRR_IP6_REDIST_HELP_STR_ISISD
-#define ROUTER_NODE ISIS_NODE
-extern void isis_cli_init(void);
+#define ROUTER_NODE	      ISIS_NODE
 #endif
 
 
@@ -119,7 +119,12 @@ DECLARE_DLIST(isis_instance_list, struct isis, instance_list_item);
 
 extern struct isis_master *im;
 
-extern struct event *t_isis_cfg;
+/*
+ * Step the hold of the LSPs' generation (isis_cfg_hold.h) with event and
+ * act as it says. True when a generation asked for (ISIS_CFG_HOLD_GENERATE)
+ * goes ahead now.
+ */
+extern bool isis_cfg_hold_event(enum isis_cfg_hold_event event);
 
 enum spf_tree_id {
 	SPFTREE_IPV4 = 0,
@@ -348,6 +353,7 @@ struct isis_area *isis_area_lookup_by_vrf(const char *area_tag,
 struct isis_area *isis_area_lookup_by_sysid(const uint8_t *sysid);
 int isis_area_get(struct vty *vty, const char *area_tag);
 void isis_area_destroy(struct isis_area *area);
+void isis_sysid_update(struct isis *isis);
 void isis_filter_update(struct access_list *access);
 void isis_prefix_list_update(struct prefix_list *plist);
 void print_debug_line(struct vty *vty, const char *config, int onoff, bool indent);
@@ -365,6 +371,7 @@ void isis_area_switchover_routes(struct isis_area *area, int family,
 void isis_area_overload_bit_set(struct isis_area *area, bool overload_bit);
 void isis_area_overload_on_startup_set(struct isis_area *area,
 				       uint32_t startup_time);
+uint32_t isis_area_high_metric(const struct isis_area *area);
 void isis_area_advertise_high_metrics_set(struct isis_area *area,
 					  bool advertise_high_metrics);
 void isis_area_attached_bit_send_set(struct isis_area *area, bool attached_bit);

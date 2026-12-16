@@ -77,6 +77,9 @@ bgpd/bgp_vpn_cfg.c
 bgpd/bgp_vpn_cfg.h
 bgpd/bgp_vpn_label.c
 bgpd/bgp_vpn_label.h
+isisd/isis_cfg_hold.c
+isisd/isis_cfg_hold.h
+isisd/isis_nb_check.c
 lib/defaults_nb.c
 lib/defaults_nb.h
 lib/defaults_show.c
@@ -210,6 +213,7 @@ tests/bgpd/test_bgp_vpn_policy.h
 tests/bgpd/test_bgp_vty_return.c
 tests/bgpd/test_bmp_fanq.c
 tests/bgpd/test_rmap_set_words.c
+tests/isisd/test_isis_cfg_hold.c
 tests/lib/northbound/test_cli_apply.c
 tests/lib/northbound/test_config_diff.c
 tests/lib/northbound/test_daemon_client.c

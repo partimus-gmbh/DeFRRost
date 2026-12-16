@@ -118,7 +118,24 @@ EXPECTED = {
         "rpc": {"/frr-logging"},
     },
     "ospfd": {"config": {FILTER, ROUTE_MAP, DEFAULTS}},
-    "isisd": {"config": {FILTER, ROUTE_MAP, DEFAULTS}},
+    "isisd": {
+        "config": {
+            FILTER,
+            ROUTE_MAP,
+            DEFAULTS,
+            "/frr-host:host",
+            "/frr-logging:logging",
+            "/frr-isisd:isis",
+            "/frr-interface:lib",
+            "/ietf-key-chain:key-chains",
+            "/frr-affinity-map:lib",
+        },
+        "oper": {
+            "/frr-isisd:isis",
+            "/frr-interface:lib/interface/state/frr-isisd:isis",
+        },
+        "rpc": {"/frr-logging"},
+    },
     "bfdd": {
         "config": {
             FILTER,

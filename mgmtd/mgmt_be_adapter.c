@@ -281,6 +281,122 @@ uint64_t mgmt_be_cfg_clients(const char *xpath, const struct lysc_node *snode, c
 	return clients;
 }
 
+uint64_t mgmt_be_oper_clients(const char *xpath, const char *dbg_user)
+{
+	const struct lysc_node **snodes = NULL;
+	const struct lysc_node **snode;
+	struct mgmt_be_client_adapter *adapter;
+	mgmt_be_client_id_t id;
+	uint64_t clients;
+	bool simple, has;
+
+	clients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_OPER, dbg_user);
+	if (!clients || !strcmp(xpath, "/") || !strcmp(xpath, "/*"))
+		return clients;
+	if (yang_resolve_snode_xpath(ly_native_ctx, xpath, &snodes, &simple) != LY_SUCCESS ||
+	    !darr_len(snodes)) {
+		darr_free(snodes);
+		return clients;
+	}
+
+	FOREACH_BE_ADAPTER_BITS (id, adapter, clients) {
+		has = false;
+		darr_foreach_p (snodes, snode) {
+			if (be_adapter_has_modules_of(adapter, *snode)) {
+				has = true;
+				break;
+			}
+		}
+		if (has)
+			continue;
+		_dbg_nf("%s: xpath: '%s' is of a module client %pMBI lacks", dbg_user, xpath, &id);
+		UNSET_IDBIT(clients, id);
+	}
+	darr_free(snodes);
+	return clients;
+}
+
+/* Whether the schema node above is node or one of its schema ancestors. */
+static bool be_snode_at_or_above(const struct lysc_node *above, const struct lysc_node *node)
+{
+	for (; node; node = node->parent)
+		if (node == above)
+			return true;
+	return false;
+}
+
+/* Whether a list entry or container holds a node besides its keys. */
+static bool be_dnode_has_non_key_child(const struct lyd_node *dnode)
+{
+	const struct lyd_node *child;
+
+	LY_LIST_FOR (lyd_child(dnode), child)
+		if (!child->schema || !lysc_is_key(child->schema))
+			return true;
+	return false;
+}
+
+/*
+ * Prune the siblings starting at *first to the schema nodes in bounds, see
+ * mgmt_be_oper_bound(). *first follows when the first sibling goes.
+ */
+static void be_oper_prune_siblings(struct lyd_node **first, const struct lysc_node **bounds)
+{
+	const struct lysc_node **bound;
+	struct lyd_node *dnode, *next;
+	bool inside, above;
+
+	for (dnode = *first; dnode; dnode = next) {
+		next = dnode->next;
+		inside = above = false;
+		if (dnode->schema && lysc_is_key(dnode->schema))
+			continue;
+		darr_foreach_p (bounds, bound) {
+			if (!dnode->schema)
+				break;
+			if (be_snode_at_or_above(*bound, dnode->schema)) {
+				inside = true;
+				break;
+			}
+			if (be_snode_at_or_above(dnode->schema, *bound))
+				above = true;
+		}
+		if (inside)
+			continue;
+		if (above) {
+			struct lyd_node *child = lyd_child(dnode);
+
+			be_oper_prune_siblings(&child, bounds);
+			if (be_dnode_has_non_key_child(dnode))
+				continue;
+		}
+		if (dnode == *first)
+			*first = next;
+		lyd_free_tree(dnode);
+	}
+}
+
+void mgmt_be_oper_bound(const struct mgmt_be_client_adapter *adapter, struct lyd_node **tree)
+{
+	const struct lysc_node **bounds = NULL;
+	const struct lysc_node *snode;
+	struct mgmt_be_xpath_map *map;
+
+	darr_foreach_p (be_oper_xpath_map, map) {
+		if (IS_IDBIT_UNSET(map->clients, adapter->id))
+			continue;
+		if (!strcmp(map->xpath_prefix, "/")) {
+			darr_free(bounds);
+			return;
+		}
+		snode = lys_find_path(ly_native_ctx, NULL, map->xpath_prefix, 0);
+		if (snode)
+			*darr_append(bounds) = snode;
+	}
+	be_oper_prune_siblings(tree, bounds);
+	darr_free(bounds);
+}
+
 /*
  * Test for interest by mgmtd in xpath.
  *
@@ -908,7 +1024,7 @@ void mgmt_be_adapter_show_xpath_registries(struct vty *vty, const char *xpath)
 		cclients = mgmt_be_cfg_clients(xpath, snode, "SHOW");
 	else
 		cclients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_CFG, "SHOW");
-	oclients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_OPER, "SHOW");
+	oclients = mgmt_be_oper_clients(xpath, "SHOW");
 	nclients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_NOTIF, "SHOW");
 	rclients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_RPC, "SHOW");
 	combined = cclients | nclients | oclients | rclients;

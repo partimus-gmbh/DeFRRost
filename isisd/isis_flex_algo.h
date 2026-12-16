@@ -41,6 +41,7 @@ struct isis_router_cap_fad *isis_flex_algo_elected(int algorithm, const struct i
 						   int level);
 bool isis_flex_algo_supported(struct flex_algo *fad);
 bool isis_flex_algo_state(const struct isis_area *area, int algorithm, int level);
+bool isis_flex_algo_participates(const struct isis_area *area, int algorithm, int level);
 struct isis_router_cap_fad *
 isis_flex_algo_elected_supported(int algorithm, const struct isis_area *area, int level);
 struct isis_router_cap_fad *

@@ -43,57 +43,6 @@ char datestring[20];
 char nlpidstring[30];
 
 /*
- * Returns 0 on error, length of buff on ok
- * extract dot from the dotted str, and insert all the number in a buff
- */
-int dotformat2buff(uint8_t *buff, const char *dotted)
-{
-	int dotlen, len = 0;
-	const char *pos = dotted;
-	uint8_t number[3];
-	int nextdotpos = 2;
-
-	number[2] = '\0';
-	dotlen = strlen(dotted);
-	if (dotlen > 50) {
-		/* this can't be an iso net, its too long */
-		return 0;
-	}
-
-	while ((pos - dotted) < dotlen && len < 20) {
-		if (*pos == '.') {
-			/* we expect the . at 2, and than every 5 */
-			if ((pos - dotted) != nextdotpos) {
-				len = 0;
-				break;
-			}
-			nextdotpos += 5;
-			pos++;
-			continue;
-		}
-		/* we must have at least two chars left here */
-		if (dotlen - (pos - dotted) < 2) {
-			len = 0;
-			break;
-		}
-
-		if ((isxdigit((unsigned char)*pos)) &&
-		    (isxdigit((unsigned char)*(pos + 1)))) {
-			memcpy(number, pos, 2);
-			pos += 2;
-		} else {
-			len = 0;
-			break;
-		}
-
-		*(buff + len) = (char)strtol((char *)number, NULL, 16);
-		len++;
-	}
-
-	return len;
-}
-
-/*
  * conversion of XXXX.XXXX.XXXX to memory
  */
 int sysid2buff(uint8_t *buff, const char *dotted)
