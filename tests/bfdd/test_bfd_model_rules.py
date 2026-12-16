@@ -81,6 +81,11 @@ TestBfdModelRules.okfail("yang: a mapped single-hop source")
 TestBfdModelRules.okfail("yang: a mapped S-BFD source")
 TestBfdModelRules.okfail("yang: a mapped S-BFD initiator peer")
 TestBfdModelRules.okfail("yang: a mapped SRv6 source")
+TestBfdModelRules.okfail("yang: an unmapped multi-hop peer that starts with ::ffff:")
+TestBfdModelRules.okfail("yang: an unmapped single-hop source that starts with ::ffff:")
+TestBfdModelRules.okfail(
+    "yang: an unmapped S-BFD initiator peer that starts with ::ffff:"
+)
 TestBfdModelRules.okfail("yang: authentication on an S-BFD initiator")
 TestBfdModelRules.okfail("yang: authentication on an S-BFD echo session")
 TestBfdModelRules.okfail("yang: receive-interval on an S-BFD initiator")

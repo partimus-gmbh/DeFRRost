@@ -833,10 +833,25 @@ static void mapped_cases(void)
 		{ "yang: a mapped SRv6 source",
 		  { SET(ECHO1 "/srv6/source-address", "::ffff:10.0.0.1"), END } },
 	};
+	/* addresses that start as a mapped one does and are not in its prefix */
+	static const struct {
+		const char *name;
+		struct edit e[3];
+	} others[] = {
+		{ "yang: an unmapped multi-hop peer that starts with ::ffff:",
+		  { MAKE(DEF "/multi-hop[address='::ffff:1:2:3'][source-address='2001:db8::1']"),
+		    END } },
+		{ "yang: an unmapped single-hop source that starts with ::ffff:",
+		  { SET(SH_LL "/source-address", "0:0:0:ffff:1:2:3:4"), END } },
+		{ "yang: an unmapped S-BFD initiator peer that starts with ::ffff:",
+		  { SET(INIT1 "/initiator/address", "::ffff:0:a00:1"), END } },
+	};
 	size_t i;
 
 	for (i = 0; i < array_size(cases); i++)
 		yang_refused(cases[i].name, base, cases[i].e, want);
+	for (i = 0; i < array_size(others); i++)
+		accepted(others[i].name, base, others[i].e);
 }
 
 /* An entry of the identity walk: its edits. */
