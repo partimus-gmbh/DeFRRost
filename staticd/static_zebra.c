@@ -444,6 +444,33 @@ void static_zebra_nht_register(struct static_nexthop *nh, bool reg)
 		nhtd->registered = true;
 }
 
+/*
+ * Ask zebra again for the resolution of nh's gateway, which zebra answers
+ * at once with what it knows. lib's BFD source cache takes the automatic
+ * source of a session only from answers that come after the session asked
+ * for one (bfd_nht_update()). Nothing while the gateway is not registered
+ * with zebra: its registration brings the answer.
+ */
+void static_zebra_nht_ask_again(struct static_nexthop *nh)
+{
+	struct static_route_info *si = static_route_info_from_rnode(nh->pn->rn);
+	struct static_nht_data *nhtd, lookup = {};
+
+	if (!nh->nh_registered || nh->nh_vrf_id == VRF_UNKNOWN ||
+	    !static_zebra_nht_get_prefix(nh, &lookup.nh))
+		return;
+
+	lookup.nh_vrf_id = nh->nh_vrf_id;
+	lookup.safi = si->safi;
+	nhtd = static_nht_hash_find(static_nht_hash, &lookup);
+	if (!nhtd || !nhtd->registered)
+		return;
+
+	if (zclient_send_rnh(static_zclient, ZEBRA_NEXTHOP_REGISTER, &lookup.nh, si->safi, false,
+			     false, nh->nh_vrf_id) == ZCLIENT_SEND_FAILURE)
+		zlog_warn("%s: Failure to send nexthop %pFX to zebra", __func__, &lookup.nh);
+}
+
 extern void static_zebra_route_add(struct static_path *pn, bool install)
 {
 	struct route_node *rn = pn->rn;

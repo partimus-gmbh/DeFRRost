@@ -263,6 +263,10 @@ void static_next_hop_bfd_monitor_enable(struct static_nexthop *sn,
 	/* Install or update the session. */
 	bfd_sess_install(sn->bsp);
 
+	/* an automatic source comes from the gateway's resolution: zebra gives it again */
+	if (bfd_sess_auto_source(sn->bsp))
+		static_zebra_nht_ask_again(sn);
+
 	/* Update current path status. */
 	sn->path_down = (bfd_sess_status(sn->bsp) != BSS_UP);
 }

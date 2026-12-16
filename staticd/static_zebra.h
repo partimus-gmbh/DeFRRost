@@ -16,6 +16,8 @@ extern "C" {
 extern struct event_loop *master;
 
 extern void static_zebra_nht_register(struct static_nexthop *nh, bool reg);
+/* zebra answers the resolution of nh's gateway again */
+extern void static_zebra_nht_ask_again(struct static_nexthop *nh);
 
 extern void static_zebra_route_add(struct static_path *pn, bool install);
 extern void static_zebra_init(void);
