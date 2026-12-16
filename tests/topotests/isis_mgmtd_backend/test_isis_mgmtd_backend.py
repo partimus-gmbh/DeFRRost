@@ -721,6 +721,66 @@ def test_area_removed_leaves_the_system_id_to_the_others(tgen):
     assert wait_adjacency(r1, "r2") is None
 
 
+def lsp_ids(router, tag):
+    "The ids of the LSPs in router's database of area tag."
+    out = json.loads(router.vtysh_cmd("show isis database json") or "{}")
+    found = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            lsp = node.get("lsp")
+            if isinstance(lsp, dict) and "id" in lsp:
+                found.append(lsp["id"])
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    for area in out.get("areas", []):
+        if area.get("area", {}).get("name") == tag:
+            walk(area)
+    return found
+
+
+def test_area_removed_leaves_the_hostnames_to_the_others(tgen):
+    """The dynamic hostnames belong to the instance, its areas share them:
+    an area removed with the LSP of a neighbor leaves its hostname to the
+    area that keeps an LSP of it."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    config(
+        r1,
+        "configure terminal\nrouter isis 2\n net 49.0002.0000.0000.0001.00\n"
+        " is-type level-2-only\nexit\ninterface r1-eth0\n ip router isis 2\n",
+    )
+    try:
+
+        @retry(retry_timeout=40, retry_sleep=1)
+        def learned():
+            have = lsp_ids(r1, "2")
+            if not {"r2.00-00", "0000.0000.0002.00-00"} & set(have):
+                return "r1's LSPs in area 2: %s, want r2's" % have
+            return None
+
+        assert learned() is None
+    finally:
+        config(r1, "configure terminal\ninterface r1-eth0\n ip router isis 1\n")
+    assert wait_adjacency(r1, "r2") is None
+    config(r1, "configure terminal\nno router isis 2\n")
+
+    @retry(retry_timeout=10, retry_sleep=1)
+    def known():
+        have = dynamic_hostname(r1, "0000.0000.0002")
+        if have != "r2":
+            return "r1 knows 0000.0000.0002 as %r after area 2 went, want 'r2'" % have
+        return None
+
+    assert known() is None
+    assert wait_adjacency(r1, "r2") is None
+
+
 def own_reach(router, tag):
     """The IS reachability entries of router's own LSP (fragment 0) in area
     tag, as 'show isis database detail json' gives them: [] when it has
