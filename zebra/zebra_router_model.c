@@ -20,9 +20,9 @@
 #include "zebra/zebra_router_model.h"
 #include "zebra/zebra_vrf_settings.h"
 
-/* A setting of vrf of kind, family and protocol that holder holds, value. */
+/* A setting of vrf of kind, family and protocol, value. */
 static void setting_add(struct zvs_setting **list, const char *vrf, enum zvs_kind kind, bool ipv6,
-			const char *protocol, const struct lyd_node *holder, const char *value)
+			const char *protocol, const char *value)
 {
 	struct zvs_setting *s = darr_append(*list);
 
@@ -32,7 +32,6 @@ static void setting_add(struct zvs_setting **list, const char *vrf, enum zvs_kin
 	s->ipv6 = ipv6;
 	strlcpy(s->protocol, protocol ?: "", sizeof(s->protocol));
 	s->value = value;
-	s->holder = holder;
 }
 
 /* The leaf at path below parent as a setting, if it is set. */
@@ -42,7 +41,7 @@ static void setting_leaf(struct zvs_setting **list, const char *vrf, enum zvs_ki
 	const struct lyd_node *leaf = yang_dnode_get(parent, path);
 
 	if (leaf)
-		setting_add(list, vrf, kind, ipv6, NULL, leaf, yang_dnode_get_string(leaf, NULL));
+		setting_add(list, vrf, kind, ipv6, NULL, yang_dnode_get_string(leaf, NULL));
 }
 
 /* The route-maps of a filter of the l3vpn's router (its container filter). */
@@ -53,11 +52,11 @@ static void l3vpn_filter(struct zvs_setting **list, const char *vrf, enum zvs_ki
 
 	LY_LIST_FOR (filter ? lyd_child(filter) : NULL, child) {
 		if (!strcmp(child->schema->name, "all-protocols"))
-			setting_add(list, vrf, kind, ipv6, ZVS_ALL_PROTOCOLS, child,
+			setting_add(list, vrf, kind, ipv6, ZVS_ALL_PROTOCOLS,
 				    yang_dnode_get_string(child, NULL));
 		else if (!strcmp(child->schema->name, "protocol"))
 			setting_add(list, vrf, kind, ipv6, yang_dnode_get_string(child, "name"),
-				    child, yang_dnode_get_string(child, "route-map"));
+				    yang_dnode_get_string(child, "route-map"));
 	}
 }
 

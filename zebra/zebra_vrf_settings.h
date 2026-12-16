@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Who holds zebra's settings of a VRF, an l3vpn's router (frr-router) or
- * frr-zebra's settings of the VRF (the classic commands), and what zebra
- * must change to make a VRF hold what the configuration wants. Without
- * I/O: the callers read the configuration and zebra's VRFs, and carry out
- * the changes.
+ * What zebra must change to make each VRF hold the settings the router of
+ * its l3vpn (frr-router) wants. Without I/O: the callers read the
+ * configuration and zebra's VRFs, and carry out the changes.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -51,8 +49,6 @@ struct zvs_setting {
 	const char *value;
 	/* where zebra applied it: the generation of the VRF, see zvs_vrf */
 	uint64_t generation;
-	/* the caller's, for messages: the node that holds the setting */
-	const void *holder;
 };
 
 /*
@@ -89,20 +85,16 @@ extern const struct zvs_setting *zvs_find(const struct zvs_setting *list,
  * What zebra must change (appended to the darr *ops: every UNSET and
  * FORGET, then every SET) so that each VRF holds what the l3vpns want:
  * - wanted: the settings of the l3vpns' routers, each on its l3vpn's VRF;
- * - classic: the settings frr-zebra holds for a VRF, which its own
- *   callbacks apply. A setting goes to the classic side when the
- *   l3vpn's goes and the classic one comes in the same commit: then it is
- *   only forgotten, never taken back over the classic value;
  * - vrfs: the VRFs zebra has, a wanted setting of another VRF is held
  *   until its VRF appears;
  * - applied: what zebra applied of wanted before, with the generation of
  *   the VRF, so what went with its VRF is applied again to the next one.
- * All lists are darrs. wanted and classic share no setting (the rule of one
- * model at a time). Where they do, the classic one is kept.
+ * A setting that goes with its VRF, or whose new value is set over it, is
+ * forgotten. One that is no longer wanted is taken back. All lists are
+ * darrs.
  */
-extern void zvs_plan(const struct zvs_setting *wanted, const struct zvs_setting *classic,
-		     const struct zvs_vrf *vrfs, const struct zvs_setting *applied,
-		     struct zvs_op **ops);
+extern void zvs_plan(const struct zvs_setting *wanted, const struct zvs_vrf *vrfs,
+		     const struct zvs_setting *applied, struct zvs_op **ops);
 
 /*
  * applied after zebra carried out ops, which zvs_plan() made from the same
@@ -114,14 +106,6 @@ extern void zvs_applied_update(struct zvs_setting **applied, const struct zvs_se
 
 /* Free applied and the values it holds. */
 extern void zvs_applied_free(struct zvs_setting **applied);
-
-/*
- * The first setting of wanted that classic holds too, NULL if none is, and
- * the classic one in *other.
- */
-extern const struct zvs_setting *zvs_first_shared(const struct zvs_setting *wanted,
-						  const struct zvs_setting *classic,
-						  const struct zvs_setting **other);
 
 #ifdef __cplusplus
 }

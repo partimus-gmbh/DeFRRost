@@ -297,7 +297,7 @@ void zebra_router_vrf_reconcile(const struct lyd_node *tree)
 
 	if (tree)
 		zebra_router_wanted(tree, &wanted);
-	zvs_plan(wanted, NULL, vrfs, router_vrf_applied, &ops);
+	zvs_plan(wanted, vrfs, router_vrf_applied, &ops);
 	darr_foreach_p (ops, op) {
 		switch (op->kind) {
 		case ZVS_OP_SET:

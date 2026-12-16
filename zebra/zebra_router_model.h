@@ -38,7 +38,7 @@ extern void zebra_router_vrf_terminate(void);
 
 /*
  * zebra's settings of a VRF in a tree, appended to the darr *list, each
- * with the node that holds it and its value in the tree: those of the
+ * with its value in the tree: those of the
  * node router of an l3vpn for the l3vpn's VRF vrf, and those of every
  * l3vpn's router of root.
  */

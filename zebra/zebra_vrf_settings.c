@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Who holds zebra's settings of a VRF and what zebra must change: see
- * zebra_vrf_settings.h.
+ * What zebra must change to make a VRF hold the settings of its l3vpn's
+ * router: see zebra_vrf_settings.h.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -56,8 +56,8 @@ static bool zvs_applied_lives(const struct zvs_setting *applied, const struct zv
 	return vrf && vrf->generation == applied->generation;
 }
 
-void zvs_plan(const struct zvs_setting *wanted, const struct zvs_setting *classic,
-	      const struct zvs_vrf *vrfs, const struct zvs_setting *applied, struct zvs_op **ops)
+void zvs_plan(const struct zvs_setting *wanted, const struct zvs_vrf *vrfs,
+	      const struct zvs_setting *applied, struct zvs_op **ops)
 {
 	const struct zvs_setting *at, *want, *have;
 
@@ -70,18 +70,15 @@ void zvs_plan(const struct zvs_setting *wanted, const struct zvs_setting *classi
 			continue;
 		}
 		want = zvs_find(wanted, at);
-		if (want && !zvs_find(classic, at)) {
+		if (!want)
+			zvs_op_add(ops, ZVS_OP_UNSET, index);
+		else if (strcmp(want->value, at->value))
 			/* a new value replaces the old one in one step */
-			if (strcmp(want->value, at->value))
-				zvs_op_add(ops, ZVS_OP_FORGET, index);
-			continue;
-		}
-		/* a classic value in its place is the classic callbacks' */
-		zvs_op_add(ops, zvs_find(classic, at) ? ZVS_OP_FORGET : ZVS_OP_UNSET, index);
+			zvs_op_add(ops, ZVS_OP_FORGET, index);
 	}
 
 	darr_foreach_p (wanted, want) {
-		if (!zvs_vrf_find(vrfs, want->vrf) || zvs_find(classic, want))
+		if (!zvs_vrf_find(vrfs, want->vrf))
 			continue;
 		have = zvs_find(applied, want);
 		if (have && zvs_applied_lives(have, vrfs) && !strcmp(have->value, want->value))
@@ -129,7 +126,6 @@ void zvs_applied_update(struct zvs_setting **applied, const struct zvs_setting *
 		*at = *want;
 		at->value = darr_strdup(want->value);
 		at->generation = zvs_vrf_find(vrfs, want->vrf)->generation;
-		at->holder = NULL;
 	}
 }
 
@@ -140,19 +136,4 @@ void zvs_applied_free(struct zvs_setting **applied)
 	darr_foreach_p (*applied, at)
 		zvs_value_free(at);
 	darr_free(*applied);
-}
-
-const struct zvs_setting *zvs_first_shared(const struct zvs_setting *wanted,
-					   const struct zvs_setting *classic,
-					   const struct zvs_setting **other)
-{
-	const struct zvs_setting *at;
-
-	darr_foreach_p (wanted, at) {
-		*other = zvs_find(classic, at);
-		if (*other)
-			return at;
-	}
-	*other = NULL;
-	return NULL;
 }
