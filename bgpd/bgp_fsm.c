@@ -826,7 +826,7 @@ static void bgp_set_llgr_stale(struct peer *peer, afi_t afi, safi_t safi)
 
 			bgp_attr_dup_into(&attr, pi->attr);
 			bgp_attr_add_llgr_community(&attr);
-			bgp_path_attr_set(bgp, dest, pi, bgp_attr_intern(&attr),
+			bgp_path_attr_set(dest, pi, bgp_attr_intern(&attr),
 					  BGP_PATH_ATTR_SET_ROUTE);
 		}
 }

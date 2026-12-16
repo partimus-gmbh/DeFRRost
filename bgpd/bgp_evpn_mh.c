@@ -311,7 +311,7 @@ static int bgp_evpn_es_route_install(struct bgp *bgp,
 			SET_FLAG(pi->flags, BGP_PATH_IGP_CHANGED);
 
 		/* Unintern existing, set to new. */
-		bgp_path_attr_set(bgp, dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
+		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 	}
 
 	/* Perform route selection and update zebra, if required. */
@@ -516,7 +516,7 @@ int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es, struct evp
 			if (CHECK_FLAG(tmp_pi->flags, BGP_PATH_REMOVED))
 				bgp_path_info_restore(dest, tmp_pi);
 
-			bgp_path_attr_set(bgp, dest, tmp_pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
+			bgp_path_attr_set(dest, tmp_pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 		}
 	}
 
@@ -529,7 +529,7 @@ int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es, struct evp
 		bgp_labels.num_labels = 1;
 		if (vpn)
 			vni2label(vpn->vni, &bgp_labels.label[0]);
-		if (bgp_path_labels_set(bgp, dest, tmp_pi, &bgp_labels))
+		if (bgp_path_labels_set(dest, tmp_pi, &bgp_labels))
 			*route_changed = 1;
 	}
 
@@ -2478,8 +2478,7 @@ static void bgp_evpn_mac_update_on_es_local_chg(struct bgp_evpn_es *es,
 			UNSET_FLAG(es_flags, ATTR_ES_IS_LOCAL);
 		bgp_attr_set_es_flags(&attr_tmp, es_flags);
 		attr_new = bgp_attr_intern(&attr_tmp);
-		bgp_path_attr_set(bgp_dest_table(pi->net)->bgp, pi->net, pi, attr_new,
-				  BGP_PATH_ATTR_SET_LOCAL);
+		bgp_path_attr_set(pi->net, pi, attr_new, BGP_PATH_ATTR_SET_LOCAL);
 		bgp_evpn_import_type2_route(pi, 1);
 	}
 }

@@ -177,13 +177,17 @@ void bgp_path_info_unset_flag(struct bgp_dest *dest, struct bgp_path_info *pi, u
 	bgp_pcount_adjust(dest, pi);
 }
 
+struct bgp *bgp_dest_bgp(struct bgp_dest *dest)
+{
+	return bgp_dest_table(dest)->bgp;
+}
+
 /*
- * Mark dest for its selection after a change of pi: queued on bgp's
- * selection for a RIB, BGP_NODE_SELECT_PENDING where the table's owner
- * selects at once. bgp is the instance each caller names: the one place
- * that decides on which instance's queue a destination goes.
+ * Mark dest for its selection after a change of pi: queued on the
+ * selection of the instance that owns its table for a RIB,
+ * BGP_NODE_SELECT_PENDING where the table's owner selects at once.
  */
-void bgp_path_dest_mark(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi)
+void bgp_path_dest_mark(struct bgp_dest *dest, struct bgp_path_info *pi)
 {
 	struct bgp_table *table = bgp_dest_table(dest);
 
@@ -191,21 +195,22 @@ void bgp_path_dest_mark(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_
 		SET_FLAG(dest->flags, BGP_NODE_SELECT_PENDING);
 		return;
 	}
-	bgp_process(bgp, dest, pi, table->afi, table->safi);
+	bgp_process(table->bgp, dest, pi, table->afi, table->safi);
 }
 
 /* A change of the route that pi carries: its uptime, the flag, the selection. */
-static void bgp_path_route_changed(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi)
+static void bgp_path_route_changed(struct bgp_dest *dest, struct bgp_path_info *pi)
 {
 	pi->uptime = monotime(NULL);
 	bgp_path_info_set_flag(dest, pi, BGP_PATH_ATTR_CHANGED);
-	bgp_path_dest_mark(bgp, dest, pi);
+	bgp_path_dest_mark(dest, pi);
 }
 
-void bgp_path_attr_set(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi,
-		       struct attr *attr, unsigned int how)
+void bgp_path_attr_set(struct bgp_dest *dest, struct bgp_path_info *pi, struct attr *attr,
+		       unsigned int how)
 {
 	struct bgp_table *table = bgp_dest_table(dest);
+	struct bgp *bgp = table->bgp;
 	const struct prefix *p = bgp_dest_get_prefix(dest);
 	bool count = !CHECK_FLAG(how, BGP_PATH_ATTR_SET_AGGREGATE_HELD);
 
@@ -218,10 +223,10 @@ void bgp_path_attr_set(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_i
 		bgp_aggregate_increment(bgp, p, pi, table->afi, table->safi);
 
 	if (!CHECK_FLAG(how, BGP_PATH_ATTR_SET_LOCAL))
-		bgp_path_route_changed(bgp, dest, pi);
+		bgp_path_route_changed(dest, pi);
 }
 
-bool bgp_path_labels_set(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi,
+bool bgp_path_labels_set(struct bgp_dest *dest, struct bgp_path_info *pi,
 			 const struct bgp_labels *labels)
 {
 	struct bgp_labels copy = {};
@@ -238,7 +243,7 @@ bool bgp_path_labels_set(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path
 		copy.num_labels = num;
 		pi->extra->labels = bgp_labels_intern(&copy);
 	}
-	bgp_path_route_changed(bgp, dest, pi);
+	bgp_path_route_changed(dest, pi);
 	return true;
 }
 

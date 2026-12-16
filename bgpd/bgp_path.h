@@ -28,11 +28,18 @@ extern void bgp_path_info_unset_flag(struct bgp_dest *dest, struct bgp_path_info
 				     uint32_t flag);
 
 /*
- * Mark dest for its selection after a change of pi: queued on the
- * selection of bgp for a RIB, BGP_NODE_SELECT_PENDING for a table whose
- * owner selects at once (struct bgp_table's owner_selects).
+ * The instance that owns the table of dest: its selection takes dest, its
+ * aggregates and its counts follow the paths of dest, whatever instance
+ * the peer of a path belongs to.
  */
-extern void bgp_path_dest_mark(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi);
+extern struct bgp *bgp_dest_bgp(struct bgp_dest *dest);
+
+/*
+ * Mark dest for its selection after a change of pi: queued on the
+ * selection of its instance for a RIB, BGP_NODE_SELECT_PENDING for a
+ * table whose owner selects at once (struct bgp_table's owner_selects).
+ */
+extern void bgp_path_dest_mark(struct bgp_dest *dest, struct bgp_path_info *pi);
 
 /*
  * How bgp_path_attr_set() takes a change of the attribute. The default
@@ -60,19 +67,18 @@ enum bgp_path_attr_set_how {
 /*
  * Replace the attribute of pi, a path in the table of dest, by attr. Takes
  * the caller's reference of attr (interned) and gives back the path's one
- * of the old attribute. bgp is the instance whose selection the
- * destination is queued on (bgp_path_dest_mark()). how: a value of enum
- * bgp_path_attr_set_how or a combination of them.
+ * of the old attribute. how: a value of enum bgp_path_attr_set_how or a
+ * combination of them.
  */
-extern void bgp_path_attr_set(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi,
-			      struct attr *attr, unsigned int how);
+extern void bgp_path_attr_set(struct bgp_dest *dest, struct bgp_path_info *pi, struct attr *attr,
+			      unsigned int how);
 
 /*
  * Replace the labels of pi, a path in the table of dest, by labels (NULL
  * or none: no labels), as a change of the route. false and nothing done
  * where pi carries these labels already.
  */
-extern bool bgp_path_labels_set(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi,
+extern bool bgp_path_labels_set(struct bgp_dest *dest, struct bgp_path_info *pi,
 				const struct bgp_labels *labels);
 
 /*

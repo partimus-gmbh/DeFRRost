@@ -739,7 +739,7 @@ int bgp_ls_update(struct bgp *bgp, struct bgp_ls_nlri *nlri, struct bgp_ls_attr 
 
 			if (CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED))
 				bgp_path_info_restore(dest, bpi);
-			bgp_path_attr_set(bgp, dest, bpi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
+			bgp_path_attr_set(dest, bpi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 
 			/* Process change. */
 			bgp_process(bgp, dest, bpi, AFI_BGP_LS, SAFI_BGP_LS);

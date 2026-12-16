@@ -2583,7 +2583,7 @@ static bool bgp_redistribute_metric_set_core(struct bgp *bgp, struct bgp_redist 
 
 				bgp_attr_dup_into(&new_attr, pi->attr);
 				new_attr.med = red->redist_metric;
-				bgp_path_attr_set(bgp, dest, pi, bgp_attr_intern(&new_attr),
+				bgp_path_attr_set(dest, pi, bgp_attr_intern(&new_attr),
 						  BGP_PATH_ATTR_SET_ROUTE);
 			}
 		}

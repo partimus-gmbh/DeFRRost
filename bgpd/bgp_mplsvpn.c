@@ -1508,8 +1508,8 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 		else
 			bgp_aggregate_decrement(to_bgp, p, bpi, afi, safi);
 		new_attr = bgp_attr_intern(static_attr);
-		bgp_path_attr_set(to_bgp, bn, bpi, new_attr, BGP_PATH_ATTR_SET_AGGREGATE_HELD);
-		bgp_path_labels_set(to_bgp, bn, bpi, &bgp_labels);
+		bgp_path_attr_set(bn, bpi, new_attr, BGP_PATH_ATTR_SET_AGGREGATE_HELD);
+		bgp_path_labels_set(bn, bpi, &bgp_labels);
 
 		/*
 		 * set and cleared: a flag that is only set would keep the next
@@ -1843,7 +1843,7 @@ void bgp_mplsvpn_path_nh_resolution_changed(struct bgp_path_info *path)
 {
 	if (!bgp_mplsvpn_nh_label_source_exports(path))
 		return;
-	vpn_leak_from_vrf_update(bgp_get_default(), bgp_dest_table(path->net)->bgp, path);
+	vpn_leak_from_vrf_update(bgp_get_default(), bgp_dest_bgp(path->net), path);
 }
 
 /* Get a per label nexthop value:

@@ -2162,12 +2162,11 @@ static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_v
 			tmp_pi->addpath_rx_id = addpath_id;
 		}
 		if (attr_changed)
-			bgp_path_attr_set(bgp_evpn, dest, tmp_pi, attr_new,
-					  BGP_PATH_ATTR_SET_ROUTE);
+			bgp_path_attr_set(dest, tmp_pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 		else
 			bgp_attr_unintern(&attr_new);
 		if (labels_changed)
-			bgp_path_labels_set(bgp_evpn, dest, tmp_pi, labels);
+			bgp_path_labels_set(dest, tmp_pi, labels);
 		*entry = local_pi;
 	}
 	return 0;
@@ -2576,7 +2575,7 @@ static int update_evpn_route_entry(struct bgp *bgp, struct evpn_bd *vpn, afi_t a
 					bgp_labels.num_labels++;
 				}
 			}
-			bgp_path_labels_set(bgp, dest, tmp_pi, &bgp_labels);
+			bgp_path_labels_set(dest, tmp_pi, &bgp_labels);
 
 			if (evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE) {
 				if (mac)
@@ -2603,7 +2602,7 @@ static int update_evpn_route_entry(struct bgp *bgp, struct evpn_bd *vpn, afi_t a
 			if (CHECK_FLAG(tmp_pi->flags, BGP_PATH_REMOVED))
 				bgp_path_info_restore(dest, tmp_pi);
 
-			bgp_path_attr_set(bgp, dest, tmp_pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
+			bgp_path_attr_set(dest, tmp_pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 		}
 	}
 
@@ -3892,7 +3891,7 @@ static int install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf,
 
 		/* the deferral of graceful restart is decided before the change queues dest */
 		bgp_dest_set_defer_flag(dest, false);
-		bgp_path_attr_set(bgp_vrf, dest, pi, attr_new, BGP_PATH_ATTR_SET_AGGREGATE_HELD);
+		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_AGGREGATE_HELD);
 		bgp_path_info_extra_propagate(pi, parent_pi);
 	}
 
@@ -4039,7 +4038,7 @@ static int install_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn_b
 			zlog_debug("VNI %d path %pFX chg to %s es", vpn->vni, &pi->net->rn->p,
 				   new_local_es ? "local" : "non-local");
 
-		bgp_path_attr_set(bgp, dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
+		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 	}
 
 	bgp_dest_set_defer_flag(dest, false);
@@ -5169,13 +5168,10 @@ static int install_uninstall_type5_route_in_vpn_rib(struct bgp *bgp, struct pref
 			bgp_aggregate_decrement(bgp_vpn, bgp_dest_get_prefix(dest), vpn_pi, afi,
 						SAFI_MPLS_VPN);
 
-		bgp_path_attr_set(bgp_vpn, dest, vpn_pi, attr_new,
-				  BGP_PATH_ATTR_SET_AGGREGATE_HELD);
+		bgp_path_attr_set(dest, vpn_pi, attr_new, BGP_PATH_ATTR_SET_AGGREGATE_HELD);
 
-		if (!bgp_path_info_labels_same(vpn_pi, labels, num_labels)) {
-			bgp_path_labels_set(bgp_vpn, dest, vpn_pi,
-					    num_labels ? pi->extra->labels : NULL);
-		}
+		if (!bgp_path_info_labels_same(vpn_pi, labels, num_labels))
+			bgp_path_labels_set(dest, vpn_pi, num_labels ? pi->extra->labels : NULL);
 	}
 
 	bgp_aggregate_increment(bgp_vpn, bgp_dest_get_prefix(dest), vpn_pi, afi, SAFI_MPLS_VPN);
@@ -6248,7 +6244,7 @@ void bgp_zebra_evpn_pop_items_from_announce_fifo(struct evpn_bd *vpn)
 		dest = inode->ptr;
 		if (dest->za_vpn == vpn) {
 			zebra_announce_del(&bm->zebra_announce_early_head, inode);
-			bgp_dest_table(dest)->bgp->zebra_announce_queue_cnt--;
+			bgp_dest_bgp(dest)->zebra_announce_queue_cnt--;
 			bgp_path_info_unlock(dest->za_bgp_pi);
 			dest->za_inode = NULL;
 			bgp_dest_unlock_node(dest);
@@ -6262,7 +6258,7 @@ void bgp_zebra_evpn_pop_items_from_announce_fifo(struct evpn_bd *vpn)
 		dest = inode->ptr;
 		if (dest->za_vpn == vpn) {
 			zebra_announce_del(&bm->zebra_announce_head, inode);
-			bgp_dest_table(dest)->bgp->zebra_announce_queue_cnt--;
+			bgp_dest_bgp(dest)->zebra_announce_queue_cnt--;
 			bgp_path_info_unlock(dest->za_bgp_pi);
 			dest->za_inode = NULL;
 			bgp_dest_unlock_node(dest);

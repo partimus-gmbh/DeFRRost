@@ -295,7 +295,7 @@ static void attr_change(enum table_kind kind, unsigned int state, unsigned int h
 		bgp_aggregate_decrement(bgp, bgp_dest_get_prefix(dest), pi, table_of(kind)->afi,
 					table_of(kind)->safi);
 	/* the setter takes this reference */
-	bgp_path_attr_set(bgp, dest, pi, bgp_attr_intern(new), how);
+	bgp_path_attr_set(dest, pi, bgp_attr_intern(new), how);
 	if (CHECK_FLAG(how, BGP_PATH_ATTR_SET_AGGREGATE_HELD) && eligible(pi))
 		bgp_aggregate_increment(bgp, bgp_dest_get_prefix(dest), pi, table_of(kind)->afi,
 					table_of(kind)->safi);
@@ -370,8 +370,7 @@ static void labels_change(enum table_kind kind, uint8_t from, uint8_t to)
 	if (new)
 		new_refs = new->refcnt;
 
-	due(where, "a change reported", bgp_path_labels_set(bgp, dest, pi, change ? new : old),
-	    change);
+	due(where, "a change reported", bgp_path_labels_set(dest, pi, change ? new : old), change);
 
 	due(where, "the path's labels", BGP_PATH_INFO_NUM_LABELS(pi), to);
 	if (old && change)

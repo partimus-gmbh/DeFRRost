@@ -5665,7 +5665,7 @@ static void bgp_process_internal(struct bgp *bgp, struct bgp_dest *dest,
 	 * instance the caller names (a path's peer may be another instance's):
 	 * its queue holds it, its end takes it back, its worker selects with it.
 	 */
-	bgp = bgp_dest_table(dest)->bgp;
+	bgp = bgp_dest_bgp(dest);
 
 	/* already scheduled for processing? */
 	if (CHECK_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED)) {
@@ -5989,8 +5989,8 @@ static bool bgp_maximum_prefix_overflow_recount(struct peer *peer, afi_t afi, sa
 void bgp_rib_remove(struct bgp_dest *dest, struct bgp_path_info *pi,
 		    struct peer *peer, afi_t afi, safi_t safi)
 {
-
-	struct bgp *bgp = NULL;
+	/* the aggregates and counts are of the instance that owns the table, not the peer's */
+	struct bgp *bgp = bgp_dest_bgp(dest);
 	bool delete_route = false;
 
 	/* Skip for HISTORY routes: bgp_rib_withdraw already decremented before
@@ -5998,7 +5998,7 @@ void bgp_rib_remove(struct bgp_dest *dest, struct bgp_path_info *pi,
 	 * the eventual RIB cleanup.
 	 */
 	if (!CHECK_FLAG(pi->flags, BGP_PATH_HISTORY)) {
-		bgp_aggregate_decrement(peer->bgp, bgp_dest_get_prefix(dest), pi, afi, safi);
+		bgp_aggregate_decrement(bgp, bgp_dest_get_prefix(dest), pi, afi, safi);
 		bgp_path_info_mark_for_delete(dest, pi); /* keep historical info */
 
 		/* If the selected path is removed, reset BGP_NODE_SELECT_DEFER
@@ -6011,14 +6011,13 @@ void bgp_rib_remove(struct bgp_dest *dest, struct bgp_path_info *pi,
 		if (delete_route) {
 			if (CHECK_FLAG(dest->flags, BGP_NODE_SELECT_DEFER)) {
 				UNSET_FLAG(dest->flags, BGP_NODE_SELECT_DEFER);
-				bgp = pi->peer->bgp;
 				bgp->gr_info[afi][safi].gr_deferred--;
 			}
 		}
 	}
 
 	hook_call(bgp_process, peer->bgp, afi, safi, dest, peer, true);
-	bgp_process(peer->bgp, dest, pi, afi, safi);
+	bgp_process(bgp, dest, pi, afi, safi);
 }
 
 static void bgp_rib_withdraw(const struct prefix *p, struct bgp_dest *dest, struct bgp_path_info *pi,
@@ -7108,10 +7107,10 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 
 		/* Update to new attribute.  */
 		bgp_attr_intern_reuse_clear(attr, pi->attr);
-		bgp_path_attr_set(bgp, dest, pi, attr_new, BGP_PATH_ATTR_SET_AGGREGATE_HELD);
+		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_AGGREGATE_HELD);
 
 		/* Update MPLS label */
-		bgp_path_labels_set(bgp, dest, pi, &bgp_labels);
+		bgp_path_labels_set(dest, pi, &bgp_labels);
 
 		/* Propagate fields written to the rmap-transient extra
 		 * (e.g. "set sr-te color") onto the real path.
@@ -9207,10 +9206,9 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 				bgp_path_info_restore(dest, pi);
 			else
 				bgp_aggregate_decrement(bgp, p, pi, afi, safi);
-			bgp_path_attr_set(bgp, dest, pi, attr_new,
-					  BGP_PATH_ATTR_SET_AGGREGATE_HELD);
+			bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_AGGREGATE_HELD);
 			if (!labels_same)
-				bgp_path_labels_set(bgp, dest, pi, &labels);
+				bgp_path_labels_set(dest, pi, &labels);
 			bgp_path_info_extra_propagate(pi, &rmap_path);
 			if (pi->extra && pi->extra->vrfleak && pi->extra->vrfleak->bgp_orig)
 				bgp_nexthop = pi->extra->vrfleak->bgp_orig;
@@ -11507,7 +11505,7 @@ void bgp_redistribute_add(struct bgp *bgp, struct prefix *p, const union g_addr 
 				else
 					bgp_aggregate_decrement(
 						bgp, p, bpi, afi, SAFI_UNICAST);
-				bgp_path_attr_set(bgp, bn, bpi, new_attr,
+				bgp_path_attr_set(bn, bpi, new_attr,
 						  BGP_PATH_ATTR_SET_AGGREGATE_HELD);
 				bgp_path_info_extra_propagate(bpi, &rmap_path);
 
