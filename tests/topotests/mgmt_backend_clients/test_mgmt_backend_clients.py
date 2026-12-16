@@ -123,6 +123,7 @@ EXPECTED = {
             L3VPN + "/vpls/domain",
             "/frr-bfd:bfd/profile",
             "/ietf-key-chain:key-chains",
+            FRR_KEY_CHAINS,
             DEFAULTS,
         },
         "rpc": {"/frr-logging"},

@@ -30,6 +30,8 @@ in frr-key-chain.
   configuration's.
 - A log file staged in a global MD-CLI session beside a classic commit of
   another file: no daemon logs to the staged one, mgmtd neither.
+- A BFD profile that names a chain: bgpd takes both, connected and started
+  again.
 
     r1 --- s1 --- r2
 """
@@ -42,7 +44,7 @@ import shlex
 import time
 
 import pytest
-from lib.md_cli import md_ok, terminal
+from lib.md_cli import md, md_ok, terminal
 from lib.mgmt_edit import (
     config_loads_ok,
     config_rejections,
@@ -718,6 +720,62 @@ def test_staged_logging_stays_out(tgen):
         assert not lines_with(staged, "mark-"), "a daemon logged to the staged file"
     finally:
         r1.vtysh_cmd("configure terminal\nno log file")
+
+
+BK = '/configure key-chains key-chain "BK"'
+BK_LINES = [BK + " key 1 algorithm hmac-sha-256", BK + " key 1 key-string bfd"]
+
+
+@retry(retry_timeout=60, retry_sleep=1)
+def wait_config_taken(router, daemon):
+    "daemon is connected to mgmtd and took its first configuration."
+    out = router.vtysh_cmd("show mgmt backend-adapter all json", isjson=True)
+    states = {a["name"]: a["initialConfig"] for a in out.get("adapters", [])}
+    if states.get(daemon) == "sent":
+        return None
+    return "%s: first configuration %s" % (daemon, states.get(daemon))
+
+
+@retry(retry_timeout=60, retry_sleep=1)
+def wait_bgp_up(router):
+    state = neighbor(router, R2).get("bgpState")
+    return None if state == "Established" else "BGP session %s" % state
+
+
+def test_bfd_profile_chain_with_bgpd(tgen):
+    """A BFD profile that names a chain of frr-key-chain: bgpd, which takes
+    the profiles to validate the profile a neighbor names, takes the chain
+    with them. The commit is taken with bgpd connected, and bgpd started
+    again after a profile came while it was gone takes its configuration
+    and peers."""
+    r1 = tgen.gears["r1"]
+    try:
+        configure(
+            r1,
+            BK_LINES + ['/configure bfd profile "BP1" authentication key-chain "BK"'],
+        )
+        assert wait_bgp_up(r1) is None
+        r1.net.killRouterDaemons(["bgpd"])
+        configure(
+            r1,
+            BK_LINES + ['/configure bfd profile "BP2" authentication key-chain "BK"'],
+        )
+        start(r1, ["bgpd"])
+        assert wait_config_taken(r1, "bgpd") is None
+        assert wait_bgp_up(r1) is None
+    finally:
+        if daemon_pid(r1, "bgpd") is None:
+            start(r1, ["bgpd"])
+        md(
+            r1,
+            [
+                "edit-config exclusive",
+                "delete /configure bfd",
+                "delete " + BK,
+                "commit",
+                "quit-config",
+            ],
+        )
 
 
 def test_memory_leak():
