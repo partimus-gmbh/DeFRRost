@@ -97,6 +97,35 @@ def with_routes(node, tree):
     return tree
 
 
+def route_entry(services, prefix, l3vpn="default"):
+    """The entry of prefix in the static routes of l3vpn in services (the
+    content of frr-services:services), or None."""
+    for entry in services.get("l3vpn", []):
+        if entry["name"] != l3vpn:
+            continue
+        for route in entry.get(tool.TOP, {}).get("route", []):
+            if route["prefix"] == prefix:
+                return route
+    return None
+
+
+def _sorted(data):
+    "data with the entries of every list in one order."
+    if isinstance(data, dict):
+        return {k: _sorted(v) for k, v in data.items()}
+    if isinstance(data, list):
+        return sorted((_sorted(v) for v in data), key=json.dumps)
+    return data
+
+
+def route_is(node, prefix, lines, l3vpn="default"):
+    """None when node runs the route of prefix as the classic lines alone
+    set it (no route for no line of prefix), else the entry node runs."""
+    got = route_entry(running(node), prefix, l3vpn)
+    want = route_entry(changed({}, lines), prefix, l3vpn)
+    return None if _sorted(got) == _sorted(want) else got
+
+
 def changed(services, lines):
     "services after lines; Refused for a line frr-static cannot take."
     new = copy.deepcopy(services)
