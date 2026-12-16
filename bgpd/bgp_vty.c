@@ -3664,20 +3664,16 @@ static void bgp_show_summary_instance_header(struct vty *vty, struct bgp *bgp, j
 static unsigned long bgp_show_summary_rib_count(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	struct bgp_table *table = bgp->rib[afi][safi];
-	struct bgp_dest *rd_dest;
+	struct bgp_table *rd_table;
+	struct bgp_rd_iter it;
 	unsigned long count = 0;
 
-	if (safi != SAFI_EVPN)
+	if (!bgp_table_rd_root(table))
 		return bgp_table_count(table);
 
-	/* Global EVPN prefixes are stored in per-RD tables. */
-	for (rd_dest = bgp_table_top(table); rd_dest; rd_dest = bgp_route_next(rd_dest)) {
-		struct bgp_table *rd_table;
-
-		rd_table = bgp_dest_get_bgp_table_info(rd_dest);
-		if (rd_table)
-			count += bgp_table_count(rd_table);
-	}
+	/* the routes of a two-level RIB are in the tables of its RDs */
+	for (rd_table = bgp_rd_first(&it, table); rd_table; rd_table = bgp_rd_next(&it))
+		count += bgp_table_count(rd_table);
 
 	return count;
 }
