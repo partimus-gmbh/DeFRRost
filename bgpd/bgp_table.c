@@ -268,15 +268,15 @@ static void bgp_rd_table_emptied(struct bgp_table *table)
 
 /*
  * The table of the RD whose node is pdest, if pdest is the node of an RD
- * in the RIB of a two-level family with its table attached; else NULL.
+ * under an RD root (a two-level RIB or its static networks) with its
+ * table attached; else NULL.
  */
 static struct bgp_table *bgp_rd_dest_table(struct bgp_dest *pdest)
 {
 	struct bgp_table *top = bgp_dest_table(pdest);
 	struct bgp_table *table;
 
-	if (!bgp_table_rd_root(top) || !top->bgp || top->afi >= AFI_MAX || top->safi >= SAFI_MAX ||
-	    top->bgp->rib[top->afi][top->safi] != top)
+	if (!bgp_table_rd_root(top))
 		return NULL;
 	table = bgp_dest_get_bgp_table_info(pdest);
 	return table && table->rd_dest == pdest ? table : NULL;

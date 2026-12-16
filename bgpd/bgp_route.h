@@ -923,9 +923,8 @@ extern void bgp_set_stale_route(struct peer *peer, afi_t afi, safi_t safi);
 extern bool bgp_outbound_policy_exists(struct peer *peer, struct bgp_filter *filter);
 extern bool bgp_inbound_policy_exists(struct peer *peer, struct bgp_filter *filter);
 
-extern struct bgp_dest *bgp_afi_node_get(struct bgp_table *table, afi_t afi,
-					 safi_t safi, const struct prefix *p,
-					 struct prefix_rd *prd);
+extern struct bgp_dest *bgp_afi_node_get(struct bgp_table *table, afi_t afi, safi_t safi,
+					 const struct prefix *p, const struct prefix_rd *prd);
 extern struct bgp_path_info *bgp_path_info_lock(struct bgp_path_info *path);
 extern struct bgp_path_info *bgp_path_info_unlock(struct bgp_path_info *path);
 extern bool bgp_path_info_nexthop_changed(struct bgp_path_info *pi,

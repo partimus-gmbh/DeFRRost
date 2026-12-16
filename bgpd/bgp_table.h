@@ -565,9 +565,9 @@ static inline const struct prefix *bgp_dest_get_prefix(const struct bgp_dest *de
 }
 
 /*
- * The RD of the table that holds dest: in a two-level RIB the RD of the
- * destination, NULL for a destination of any other table (a one-level RIB,
- * the per-VNI and per-ES tables of EVPN, the static networks).
+ * The RD of the table that holds dest: in a two-level RIB or its static
+ * networks the RD of the destination, NULL for a destination of any other
+ * table (a one-level RIB, the per-VNI and per-ES tables of EVPN).
  */
 static inline const struct prefix_rd *bgp_dest_rd(const struct bgp_dest *dest)
 {

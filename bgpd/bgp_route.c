@@ -317,14 +317,13 @@ bool bgp_path_suppressed(struct bgp_path_info *pi)
 }
 
 /* Return (creating if needed) the destination node for the given prefix.
- * SAFI_MPLS_VPN, SAFI_ENCAP and SAFI_EVPN use a two-level table: the top
- * level is keyed by the Route Distinguisher and each of its nodes holds
- * another table containing the actual prefixes, whose nodes point back
- * to the RD node via dest->pdest.
+ * An RD root (the RIB or the static networks of SAFI_MPLS_VPN, SAFI_ENCAP
+ * and SAFI_EVPN) is two-level: its top level is keyed by the Route
+ * Distinguisher and each of its nodes holds another table containing the
+ * actual prefixes, whose nodes point back to the RD node via dest->pdest.
  */
-struct bgp_dest *bgp_afi_node_get(struct bgp_table *table, afi_t afi,
-				  safi_t safi, const struct prefix *p,
-				  struct prefix_rd *prd)
+struct bgp_dest *bgp_afi_node_get(struct bgp_table *table, afi_t afi, safi_t safi,
+				  const struct prefix *p, const struct prefix_rd *prd)
 {
 	struct bgp_dest *dest;
 	struct bgp_dest *pdest = NULL;
@@ -332,7 +331,7 @@ struct bgp_dest *bgp_afi_node_get(struct bgp_table *table, afi_t afi,
 	assert(table);
 
 	if (bgp_table_rd_root(table)) {
-		pdest = bgp_node_get(table, (struct prefix *)prd);
+		pdest = bgp_node_get(table, (const struct prefix *)prd);
 
 		if (!bgp_dest_has_bgp_path_info_data(pdest)) {
 			/* the lock of the get is the table's hold on its RD's node */
