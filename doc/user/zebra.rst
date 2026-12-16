@@ -1388,6 +1388,27 @@ the FPM a complete copy of the forwarding table(s) when it reconnects.
 For more details on the implementation, please read the developer's manual FPM
 section.
 
+.. _zebra-router-model:
+
+Router wide settings in the MD-CLI
+==================================
+
+zebra's router wide settings are the model-driven module ``frr-router``
+(``/configure router``, see :ref:`md-cli`): forwarding, the RIB, nexthop
+groups, the kernel interface, the table manager's range, MPLS label blocks,
+static LSPs, FEC bindings, static pseudowires and the FPM. A leaf with a
+default is a setting of one layer. ``forwarding ipv4`` and ``forwarding
+ipv6`` have none: unset, ``zebra`` leaves the kernel's setting as it finds
+it. Each leaf's description says when a change takes effect.
+
+The classic commands of this chapter that set the same things (``ip
+forwarding``, ``zebra nexthop-group keep``, ``mpls lsp``, ``pseudowire``,
+``ip table range`` and the others) write the module ``frr-zebra``. Only one
+of the two may hold settings: a configuration where both do is refused,
+whichever side the change came from, and the refusal names a setting of
+each. ``debug zebra`` and the settings of a VRF (``ip router-id``, ``ip
+protocol``, ``ip nht``) are not part of it and stay classic.
+
 FPM Commands
 ============
 
@@ -1396,6 +1417,12 @@ The FPM settings are configuration of mgmtd, in the YANG module
 takes them. A ``zebra`` started with the module takes them from mgmtd, a
 ``zebra`` started without it gets none of them and mgmtd keeps them for
 its next start with the module.
+
+In the MD-CLI the same settings are ``/configure router fpm`` of the module
+``frr-router`` (:ref:`zebra-router-model`). There a ``zebra`` started
+without the module refuses a commit that gives one of them another value
+than its default, naming the module, instead of keeping settings nothing
+applies.
 
 .. clicmd:: fpm address <A.B.C.D|X:X::X:X> [port (1-65535)]
 
