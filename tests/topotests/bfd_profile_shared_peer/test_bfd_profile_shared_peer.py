@@ -288,21 +288,24 @@ def test_bfd_peer_profile_precedence():
     register_bgp("medium")
     expect_timers(700)
 
-    step("Remove the profile of the peer: the session takes profile medium")
+    step("Remove the profile of the peer: the peer runs without a profile")
     configure("bfd\n peer 192.168.1.2\n  no profile fast")
-    expect_timers(1200)
+    expect_timers(300)
 
-    step("bgpd registers the session with profile slow, then the peer goes")
+    step("bgpd registers the session with profile slow: the peer has none")
     register_bgp("slow")
-    expect_timers(2000)
+    expect_timers(300)
+
+    step("The peer goes: bgpd's profile slow runs the session")
     configure("bfd\n no peer 192.168.1.2")
     expect_timers(2000)
 
 
 def test_bfd_two_clients():
     """
-    Without the peer profile, the session takes the first profile its clients
-    name, in byte order of the names, whichever client registered last.
+    Without a peer, the session takes the first profile its clients name, in
+    byte order of the names, whichever client registered last. A peer that
+    names no profile runs with none.
     """
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -323,9 +326,9 @@ def test_bfd_two_clients():
     register_bgp("medium")
     expect_timers(700)
 
-    step("Remove the profile of the peer: the session takes profile medium")
+    step("Remove the profile of the peer: the peer runs without a profile")
     configure("bfd\n peer 192.168.1.2\n  no profile fast")
-    expect_timers(1200)
+    expect_timers(300)
 
     step("Add profile fast to the peer again")
     configure("bfd\n peer 192.168.1.2\n  profile fast")

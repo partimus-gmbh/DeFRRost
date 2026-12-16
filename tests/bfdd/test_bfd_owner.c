@@ -480,7 +480,8 @@ static void rule_answer(const struct facts *f, struct answer *a)
 	if (f->entry != NO_ENTRY) {
 		a->source = BFD_OWNER_ENTRY;
 		layer = &entry_layer;
-		profile = f->entry == ENTRY_WITH ? "pe" : clients_profile;
+		/* the entry's profile, none where it names none */
+		profile = f->entry == ENTRY_WITH ? "pe" : NULL;
 	} else if (n == 1) {
 		a->source = BFD_OWNER_CLIENT;
 		layer = &client_layers[only][f->reg[only] - 1];
@@ -873,7 +874,6 @@ static bool an_entry_or_one_client_as_before(void)
 	expect("one client: its profile", strcmp(o.profile, "medium"), 0);
 	bfd_owner_resolve(BFD_KIND_SINGLE_HOP, &entry_layer, "", r, 2, &o);
 	expect("entry: its layer", o.source == BFD_OWNER_ENTRY && o.layer == &entry_layer, true);
-	expect("entry: the clients' profile", strcmp(o.profile, "medium"), 0);
 	bfd_owner_resolve(BFD_KIND_SINGLE_HOP, &entry_layer, "fast", r, 2, &o);
 	expect("entry: its profile", strcmp(o.profile, "fast"), 0);
 	bfd_owner_resolve(BFD_KIND_SINGLE_HOP, NULL, NULL, r, 2, &o);
@@ -885,6 +885,44 @@ static bool an_entry_or_one_client_as_before(void)
 	expect("clients without profiles: none", o.profile == NULL, true);
 	bfd_owner_resolve(BFD_KIND_SINGLE_HOP, NULL, NULL, r, 0, &o);
 	expect("nobody", o.source == BFD_OWNER_NONE && !o.layer && !o.profile, true);
+	return bad == 0;
+}
+
+/*
+ * A configured entry that names no profile runs with none: the profile a
+ * client names does not reach it, while the client comes, stays and goes.
+ * Once the entry goes, the client's profile runs the session again.
+ */
+static bool an_entry_without_a_profile_runs_with_none(void)
+{
+	struct bfd_client_reg r;
+	struct bfd_settings st;
+	struct bfd_layer entry = {};
+	struct bfd_owner o;
+
+	bad = 0;
+	reg_init(&r, 1, "slow");
+	layer_put(&r.profile_layer, BFD_SET_MIN_TX, 900000);
+	layer_put(&r.profile_layer, BFD_SET_ADMIN_DOWN, true);
+	layer_put(&r.profile_layer, BFD_SET_AUTH, 3);
+
+	bfd_owner_resolve(BFD_KIND_SINGLE_HOP, &entry, NULL, NULL, 0, &o);
+	expect("entry alone: no profile", o.profile == NULL, true);
+	bfd_owner_resolve(BFD_KIND_SINGLE_HOP, &entry, NULL, &r, 1, &o);
+	expect("a client with a profile joins: no profile", o.profile == NULL, true);
+	bfd_owner_resolve(BFD_KIND_SINGLE_HOP, &entry, "", &r, 1, &o);
+	expect("an empty profile name is none", o.profile == NULL, true);
+	bfd_settings_resolve(BFD_KIND_SINGLE_HOP, o.layer, NULL, &st);
+	expect("the defaults run: transmit", st.min_tx, 300000);
+	expect("the defaults run: admin up", st.admin_down, false);
+	expect("the defaults run: no key chain", st.key_chain[0], 0);
+	bfd_owner_resolve(BFD_KIND_SINGLE_HOP, &entry, NULL, NULL, 0, &o);
+	expect("the client leaves: no profile", o.profile == NULL, true);
+	bfd_owner_resolve(BFD_KIND_SINGLE_HOP, NULL, NULL, &r, 1, &o);
+	expect("the entry goes: the client's profile",
+	       o.source == BFD_OWNER_CLIENT && o.profile && !strcmp(o.profile, "slow"), true);
+	bfd_settings_resolve(BFD_KIND_SINGLE_HOP, o.layer, &r.profile_layer, &st);
+	expect("the entry goes: the profile's transmit", st.min_tx, 900000);
 	return bad == 0;
 }
 
@@ -928,6 +966,8 @@ int main(int argc, char **argv)
 	report("admin-down, demand, echo and authentication from the first profile",
 	       the_others_from_the_first_profile_in_byte_order());
 	report("an entry or one client as before", an_entry_or_one_client_as_before());
+	report("an entry without a profile runs with none, whatever its clients name",
+	       an_entry_without_a_profile_runs_with_none());
 
 	queue = calloc(STORE_KEYS, sizeof(*queue));
 	visited = calloc(STORE_KEYS, sizeof(*visited));

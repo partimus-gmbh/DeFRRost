@@ -20,6 +20,9 @@ The profiles are frr-bfd's.
 - bgpd names profile slow and keeps its own values, staticd names profile
   fast: the session runs fast's multiplier and receive interval and
   bgpd's transmit interval.
+- a configured entry without a profile takes the session: it runs the
+  defaults, the clients' profiles do not reach it. The entry deleted, the
+  session runs what the clients ask for again.
 - staticd's route removed: bgpd is the session's only client, its own
   values run (r2 sees r1's multiplier 5 on the same session).
 """
@@ -254,6 +257,36 @@ def test_each_client_asks_through_its_own_profile():
     wait_for(
         r1_runs(want, before),
         "the shared session does not run what each client asks for through its profile",
+    )
+
+
+def test_a_configured_entry_runs_with_its_own_profile_or_none():
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    entry = '/configure services l3vpn "default" bfd single-hop %s "r1-eth0"' % R2
+    since = r1_session()
+    md_ok(r1, ["edit-config exclusive", entry, "commit", "exit all", "quit-config"])
+    want = {"detect-multiplier": 3, "transmit-interval": 300, "receive-interval": 300}
+    wait_for(
+        r1_runs(want, since),
+        "an entry without a profile does not run the defaults beside the clients' profiles",
+    )
+    md_ok(
+        r1,
+        [
+            "edit-config exclusive",
+            "delete " + entry,
+            "commit",
+            "exit all",
+            "quit-config",
+        ],
+    )
+    want = {"detect-multiplier": 4, "transmit-interval": 200, "receive-interval": 250}
+    wait_for(
+        r1_runs(want, since),
+        "the session of the deleted entry does not run what its clients ask for",
     )
 
 
