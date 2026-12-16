@@ -686,6 +686,68 @@ static void selected_case(void)
 	end("the selected path of a destination, through selections and reaps");
 }
 
+/*
+ * A destination of n paths of this node, sorted by a selection, whose
+ * selected path is then the one of sel (wherever it is in the list) or
+ * none, with or without the reap of that path: the old selection that
+ * bgp_best_selection() gives back is the selected path the destination
+ * names, and the selected path stays one truth after it.
+ */
+static void best_old_steps(unsigned int n, int sel, bool reap_selected)
+{
+	struct attr *attr = attr_with_origin(BGP_ORIGIN_IGP);
+	struct bgp_dest *dest = dest_new(T_V4);
+	struct bgp_path_info *paths[4], *want, *pi, *next;
+	struct bgp_path_info_pair pair = {};
+	char where[128];
+	unsigned int i;
+
+	snprintfrr(where, sizeof(where), "%u paths, selected %d, %s", n, sel,
+		   reap_selected ? "selected reaped" : "selected kept");
+	for (i = 0; i < n; i++) {
+		paths[i] = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_STATIC, 0, bgp->peer_self,
+				     bgp_attr_intern(attr), dest);
+		bgp_path_info_set_flag(dest, paths[i], BGP_PATH_VALID);
+		bgp_path_info_add(dest, paths[i]);
+	}
+	bgp_best_selection(bgp, dest, &bgp->maxpaths[AFI_IP][SAFI_UNICAST], &pair, AFI_IP,
+			   SAFI_UNICAST);
+	bgp_dest_select(dest, pair.new);
+
+	want = sel < 0 ? NULL : paths[sel];
+	bgp_dest_select(dest, want);
+	if (reap_selected && want) {
+		bgp_path_info_reap(dest, want);
+		want = NULL;
+	}
+	bgp_best_selection(bgp, dest, &bgp->maxpaths[AFI_IP][SAFI_UNICAST], &pair, AFI_IP,
+			   SAFI_UNICAST);
+	due(where, "the old selection is the destination's selected path", pair.old == want, 1);
+	bgp_dest_select(dest, pair.new);
+	due(where, "one truth after the selection", bgp_dest_selected_consistent(dest), 1);
+
+	bgp_dest_select(dest, NULL);
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = next) {
+		next = pi->next;
+		bgp_path_info_reap(dest, pi);
+	}
+	bgp_dest_unlock_node(dest);
+	bgp_attr_unintern(&attr);
+}
+
+static void best_old_case(void)
+{
+	unsigned int n;
+	int sel;
+
+	for (n = 1; n <= 4; n++)
+		for (sel = -1; sel < (int)n; sel++) {
+			best_old_steps(n, sel, false);
+			best_old_steps(n, sel, true);
+		}
+	end("the old selection of a destination is the path it names, wherever it is");
+}
+
 static struct peer *lookup(const char *address)
 {
 	union sockunion su;
@@ -734,6 +796,7 @@ int main(void)
 	flag_case();
 	owner_case();
 	selected_case();
+	best_old_case();
 
 	bgp_table_unlock(vni_table);
 	bgp_table_unlock(es_table);
