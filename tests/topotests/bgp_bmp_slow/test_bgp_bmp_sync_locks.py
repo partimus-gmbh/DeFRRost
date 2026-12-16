@@ -63,6 +63,7 @@ from lib.topolog import logger
 from lib.mgmt_edit import config_loads_ok
 from lib.mgmt_edit import edit_ok
 from .slowmodel import (
+    bound_send_buffer,
     BGPD_MODEL,
     connect,
     networks,
@@ -136,6 +137,7 @@ def _stop_collector(tgen, name):
 def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
+    bound_send_buffer(tgen.gears["r1"])
 
     tgen.gears["r1"].load_frr_config(
         os.path.join(CWD, "sync_locks/r1/frr.conf"),
