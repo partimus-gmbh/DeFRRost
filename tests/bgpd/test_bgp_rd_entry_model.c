@@ -346,7 +346,8 @@ static bool apply(struct world *w, unsigned int k, const char **what)
 			return true;
 		case 7:
 			*what = "a maker finds the entry";
-			if (!attached || e->maker || w->owner != BGP_RD_OWNER_LIVE)
+			/* also while the owner ends: its deletion still looks routes up */
+			if (!attached || e->maker || w->owner == BGP_RD_OWNER_ENDED)
 				return false;
 			e->maker = 1;
 			step(w, s, BGP_RD_ENTRY_EV_HOLD, *what);
@@ -361,8 +362,12 @@ static bool apply(struct world *w, unsigned int k, const char **what)
 
 		*what = abandon ? "a get made an entry and gave up before its root"
 				: "a get made an entry";
-		/* a get finds the entry in the root, empty or not */
-		if (w->owner != BGP_RD_OWNER_LIVE || find_attached(w, root, rd) >= 0)
+		/*
+		 * a get finds the entry in the root, empty or not, and makes one
+		 * while the owner ends too: its deletion withdraws routes through
+		 * the get
+		 */
+		if (w->owner == BGP_RD_OWNER_ENDED || find_attached(w, root, rd) >= 0)
 			return false;
 		for (s = 0; s < SLOTS && w->e[s].used; s++)
 			;
