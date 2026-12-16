@@ -170,40 +170,30 @@ DECLARE_SORTLIST_UNIQ(bmp_imported_bgps, struct bmp_imported_bgp, bib, bmp_impor
 
 DECLARE_LIST(bmp_session, struct bmp, bsi);
 
+/*
+ * A queue item is the route of a family, the RD of its table where the
+ * family has a table per RD (zero in a one-level table: the item is zeroed
+ * before it is filled), the prefix and the peer. RDs compare by value, as
+ * the tables of the RDs do.
+ */
 static int bmp_rbtree_cmp(const struct bmp_queue_entry *a,
 			  const struct bmp_queue_entry *b)
 {
 	int ret;
-	if (a->afi == AFI_L2VPN && a->safi == SAFI_EVPN && b->afi == AFI_L2VPN
-	    && b->safi == SAFI_EVPN) {
-		ret = prefix_cmp(&a->rd, &b->rd);
-		if (ret)
-			return ret;
-	} else if (a->afi == AFI_L2VPN && a->safi == SAFI_EVPN)
-		return 1;
-	else if (b->afi == AFI_L2VPN && b->safi == SAFI_EVPN)
-		return -1;
 
-	if (a->afi == b->afi && a->safi == SAFI_MPLS_VPN &&
-	    b->safi == SAFI_MPLS_VPN) {
-		ret = prefix_cmp(&a->rd, &b->rd);
-		if (ret)
-			return ret;
-	} else if (a->safi == SAFI_MPLS_VPN)
-		return 1;
-	else if (b->safi == SAFI_MPLS_VPN)
-		return -1;
-
-	ret = prefix_cmp(&a->p, &b->p);
-	if (ret)
-		return ret;
-	ret = numcmp(a->peerid, b->peerid);
-	if (ret)
-		return ret;
 	ret = numcmp(a->afi, b->afi);
 	if (ret)
 		return ret;
-	return numcmp(a->safi, b->safi);
+	ret = numcmp(a->safi, b->safi);
+	if (ret)
+		return ret;
+	ret = bgp_rd_cmp(&a->rd, &b->rd);
+	if (ret)
+		return ret;
+	ret = prefix_cmp(&a->p, &b->p);
+	if (ret)
+		return ret;
+	return numcmp(a->peerid, b->peerid);
 }
 
 DECLARE_RBTREE_UNIQ(bmp_rbtree, struct bmp_queue_entry, bhi, bmp_rbtree_cmp);
@@ -1936,7 +1926,7 @@ static bool bmp_left_to_sync(bool there, bool walk_reaches)
 /* Whether the walk stands at the destination of the session's last message. */
 static bool bmp_sync_at_key(const struct bmp *bmp, const struct bgp_rib_iter *it)
 {
-	if (it->rd_table && memcmp(&it->rd_table->rd, &bmp->synckey.rd, sizeof(bmp->synckey.rd)))
+	if (it->rd_table && bgp_rd_cmp(&it->rd_table->rd, &bmp->synckey.rd))
 		return false;
 	return prefix_same(bgp_dest_get_prefix(it->dest), &bmp->synckey.p);
 }
