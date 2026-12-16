@@ -350,8 +350,13 @@ struct bgp_table *bgp_table_init(struct bgp *bgp, afi_t afi, safi_t safi)
 
 	rt->route_table = route_table_init_with_delegate(&bgp_table_delegate);
 
-	/* For EVPN, use a direct-lookup table mode, not an IP-oriented trie */
-	if (safi == SAFI_EVPN)
+	/*
+	 * The routes of EVPN, FlowSpec and BGP-LS are found by their whole key
+	 * only, never by a longest match: a table ordered by prefix_cmp(), not
+	 * an IP-oriented trie. A FlowSpec key is a pointer to its NLRI, which
+	 * a trie cannot take apart into bits.
+	 */
+	if (safi == SAFI_EVPN || safi == SAFI_FLOWSPEC || safi == SAFI_BGP_LS)
 		route_table_set_unique_mode(rt->route_table);
 
 	/*
