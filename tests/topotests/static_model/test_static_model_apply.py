@@ -589,8 +589,20 @@ def test_table_source_specific_multicast(tgen):
     )
     expect("multicast RIB", lambda: len(rib(r1, "10.24.0.0/16", mrib=True)), 1)
     assert rib(r1, "10.24.0.0/16") == []
-    clear(r1)
+    # the table entry goes with its route, the l3vpn stays
+    edit_ok(
+        r1,
+        "delete",
+        SERVICES + "/l3vpn[name='default']/frr-static:static-routes/table[id='100']",
+    )
     expect("table route removed", lambda: kernel(r1, "10.22.0.0/16", table=100), [])
+    clear(r1)
+    expect("multicast route removed", lambda: rib(r1, "10.24.0.0/16", mrib=True), [])
+    expect(
+        "source-specific route removed",
+        lambda: kernel(r1, "2001:db8:22::/48", extra="from 2001:db8:23::/48"),
+        [],
+    )
 
 
 def make_vrf(node, name, table):
