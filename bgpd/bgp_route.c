@@ -5727,55 +5727,63 @@ static struct meta_queue *meta_queue_new(void)
 	return new;
 }
 
-/* Clean up the early meta-queue list */
-static void early_meta_queue_free(struct meta_queue *mq, struct bgp_dest_queue *l)
+/*
+ * Take back a destination queued for selection: give back the lock on it
+ * and the lock on its table that queueing took (bgp_process()) and clear
+ * the marks of the queueing, so that a later mark queues it again.
+ */
+static void bgp_process_dest_cancel(struct bgp_dest *dest)
 {
+	struct bgp_table *table = bgp_dest_table(dest);
+
+	UNSET_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED);
+	UNSET_FLAG(dest->flags, BGP_NODE_ZEBRA_ANNOUNCE_EARLY);
+	bgp_dest_unlock_node(dest);
+	bgp_table_unlock(table);
+}
+
+/* An end-of-update marker owns itself and nothing else. */
+static void bgp_process_marker_cancel(struct bgp_dest *dest)
+{
+	XFREE(MTYPE_BGP_EOIU_MARKER_INFO, dest->info);
+	XFREE(MTYPE_BGP_NODE, dest);
+}
+
+/* Take back every item of one sub-queue of mq. */
+static void meta_subqueue_cancel(struct meta_queue *mq, enum meta_queue_indexes qindex)
+{
+	struct bgp_dest_queue *l = mq->subq[qindex];
 	struct bgp_dest *dest;
 
 	while (!STAILQ_EMPTY(l)) {
-		struct bgp_table *table;
-
 		dest = STAILQ_FIRST(l);
 		STAILQ_REMOVE_HEAD(l, pq);
 		STAILQ_NEXT(dest, pq) = NULL; /* complete unlink */
-
-		table = bgp_dest_table(dest);
-		bgp_table_unlock(table);
 		mq->size--;
+		switch (qindex) {
+		case META_QUEUE_EARLY_ROUTE:
+		case META_QUEUE_OTHER_ROUTE:
+			bgp_process_dest_cancel(dest);
+			break;
+		case META_QUEUE_EOIU_MARKER:
+			bgp_process_marker_cancel(dest);
+			break;
+		}
 	}
 }
 
-/* Clean up the other meta-queue list */
-static void other_meta_queue_free(struct meta_queue *mq, struct bgp_dest_queue *l)
+/*
+ * The end of an instance takes back all the selection work still queued
+ * on it: every item gives back what queueing took.
+ */
+void bgp_process_queue_cancel(struct bgp *bgp)
 {
-	struct bgp_dest *dest;
+	enum meta_queue_indexes i;
 
-	while (!STAILQ_EMPTY(l)) {
-		struct bgp_table *table;
-
-		dest = STAILQ_FIRST(l);
-		STAILQ_REMOVE_HEAD(l, pq);
-		STAILQ_NEXT(dest, pq) = NULL; /* complete unlink */
-
-		table = bgp_dest_table(dest);
-		bgp_table_unlock(table);
-		mq->size--;
-	}
-}
-
-/* Clean up the eoiu marker meta-queue list */
-static void eoiu_marker_queue_free(struct meta_queue *mq, struct bgp_dest_queue *l)
-{
-	struct bgp_dest *dest;
-
-	while (!STAILQ_EMPTY(l)) {
-		dest = STAILQ_FIRST(l);
-		XFREE(MTYPE_BGP_EOIU_MARKER_INFO, dest->info);
-		STAILQ_REMOVE_HEAD(l, pq);
-		STAILQ_NEXT(dest, pq) = NULL; /* complete unlink */
-		XFREE(MTYPE_BGP_NODE, dest);
-		mq->size--;
-	}
+	if (!bgp->mq)
+		return;
+	for (i = 0; i < MQ_SIZE; i++)
+		meta_subqueue_cancel(bgp->mq, i);
 }
 
 void bgp_meta_queue_free(struct meta_queue *mq)
@@ -5783,18 +5791,7 @@ void bgp_meta_queue_free(struct meta_queue *mq)
 	enum meta_queue_indexes i;
 
 	for (i = 0; i < MQ_SIZE; i++) {
-		switch (i) {
-		case META_QUEUE_EARLY_ROUTE:
-			early_meta_queue_free(mq, mq->subq[i]);
-			break;
-		case META_QUEUE_OTHER_ROUTE:
-			other_meta_queue_free(mq, mq->subq[i]);
-			break;
-		case META_QUEUE_EOIU_MARKER:
-			eoiu_marker_queue_free(mq, mq->subq[i]);
-			break;
-		}
-
+		meta_subqueue_cancel(mq, i);
 		XFREE(MTYPE_BGP_METAQ, mq->subq[i]);
 	}
 

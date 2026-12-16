@@ -5429,6 +5429,11 @@ int bgp_delete(struct bgp *bgp)
 			bgp_set_evpn(bgp_get_default());
 	}
 
+	/*
+	 * The work still queued goes with the queue, each item giving back
+	 * what it holds: from here on nothing is queued on the instance.
+	 */
+	bgp_process_queue_cancel(bgp);
 	if (bgp->process_queue)
 		work_queue_free_and_null(&bgp->process_queue);
 	bgp_unlock(bgp); /* initial reference */
