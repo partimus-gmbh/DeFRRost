@@ -45,6 +45,11 @@ FAMILY_ORDER = [
 ]
 
 
+def l3vpn_vrf(entry):
+    "The VRF of an l3vpn entry of frr-services: its vrf, else its name."
+    return entry.get("vrf", entry["name"])
+
+
 def place_instance(doc, kind, name, tree):
     """Put an instance's subtree into the document. The only place that
     knows where an instance lives in the model: the base instance is the
