@@ -1934,6 +1934,22 @@ int nb_candidate_validate_modules(const struct nb_context *context,
 	return ret;
 }
 
+int nb_one_model_check(const struct lyd_node *one, const char *one_model,
+		       const struct lyd_node *two, const char *two_model, const char *area,
+		       char *errmsg, size_t errmsg_len)
+{
+	char one_path[XPATH_MAXLEN], two_path[XPATH_MAXLEN];
+
+	if (!one || !two)
+		return NB_OK;
+	yang_dnode_get_path(one, one_path, sizeof(one_path));
+	yang_dnode_get_path(two, two_path, sizeof(two_path));
+	snprintfrr(errmsg, errmsg_len,
+		   "%s and %s both hold %s (%s and %s): configure them in one model", one_model,
+		   two_model, area, one_path, two_path);
+	return NB_ERR_VALIDATION;
+}
+
 int nb_candidate_validate_code(struct nb_context *context,
 			       struct nb_config *candidate,
 			       struct nb_config_cbs *changes, char *errmsg,
