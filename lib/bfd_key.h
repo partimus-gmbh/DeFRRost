@@ -56,6 +56,16 @@ extern void bfd_key_make(struct bfd_key *key, int family, const void *peer, cons
 			 bool mhop, const char *ifname, const char *vrf, const char *name);
 
 /*
+ * The key of the session bfdd finds for a client's registration of the
+ * session to peer (lib/bfd.c sends it, bfdd/ptm_msg.c reads it), with the
+ * values the client set: a multi-hop registration carries no interface,
+ * and none carries an S-BFD name. Arguments as for bfd_key_make(), vrf
+ * the name of the VRF the registration is sent in.
+ */
+extern void bfd_key_of_client(struct bfd_key *key, int family, const void *peer, const void *local,
+			      bool mhop, const char *ifname, const char *vrf);
+
+/*
  * Two keys are one session: the family, the hops, the peer, the VRF and
  * the S-BFD name are equal, and so are the local address and the interface
  * where both keys have one. A key without a local address (all zero) or

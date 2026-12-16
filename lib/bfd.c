@@ -507,15 +507,11 @@ static bool _bfd_sess_valid(const struct bfd_session_params *bsp)
 	return true;
 }
 
-/*
- * The key of the session bfdd finds for a registration of args: what bfdd
- * reads from the message (bfdd/ptm_msg.c) and the name of the message's
- * VRF. A registration carries no S-BFD name.
- */
+/* The key of the session bfdd finds for a registration of args. */
 static void bfd_session_arg_key(const struct bfd_session_arg *args, struct bfd_key *key)
 {
-	bfd_key_make(key, args->family, &args->dst, &args->src, args->mhop,
-		     args->ifnamelen ? args->ifname : NULL, vrf_id_to_name(args->vrf_id), NULL);
+	bfd_key_of_client(key, args->family, &args->dst, &args->src, args->mhop,
+			  args->ifnamelen ? args->ifname : NULL, vrf_id_to_name(args->vrf_id));
 }
 
 /*

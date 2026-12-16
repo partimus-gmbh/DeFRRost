@@ -27,6 +27,12 @@ void bfd_key_make(struct bfd_key *key, int family, const void *peer, const void 
 		strlcpy(key->bfdname, name, sizeof(key->bfdname));
 }
 
+void bfd_key_of_client(struct bfd_key *key, int family, const void *peer, const void *local,
+		       bool mhop, const char *ifname, const char *vrf)
+{
+	bfd_key_make(key, family, peer, local, mhop, mhop ? NULL : ifname, vrf, NULL);
+}
+
 static bool local_set(const struct bfd_key *key)
 {
 	static const struct in6_addr none;
