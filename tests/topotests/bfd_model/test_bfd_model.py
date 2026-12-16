@@ -20,6 +20,9 @@ frr-bfd with bfdd: the sessions bfdd runs from frr-bfd's configuration.
   goes when the last of them does.
 - A client that sends no presence flags (staticd) sends the defaults:
   they are unset, its session runs its profile's values.
+- A static route's BFD may name a profile that frr-bfd does not hold: the
+  session runs on the defaults meanwhile. A name that no profile of
+  frr-bfd can have is refused.
 - bfdd restarted alone, and mgmtd restarted alone, leave the session with
   the same settings, mgmtd's restart without making it again.
 - A first configuration after mgmtd's restart that replaces an entry by
@@ -440,6 +443,37 @@ def test_client_without_flags_takes_the_profile(tgen):
     }
     session(r1, PEER, want)
     config(r1, "configure terminal\nno ip route 10.9.9.0/24 %s\n" % PEER)
+    assert wait_no_session(r1, PEER) is None
+    clear(r1)
+
+
+def test_static_route_names_a_profile_of_frr_bfd(tgen):
+    """A static route's BFD names a profile that frr-bfd does not hold: it
+    is taken, and the session runs on the defaults until the profile
+    exists, then on its values, and on the defaults again once the profile
+    is deleted. A name that no profile of frr-bfd can have is refused."""
+    r1 = tgen.gears["r1"]
+    clear(r1)
+    config(r1, "configure terminal\n%s profile P\n" % ROUTE)
+    defaults = {
+        "type": "dynamic",
+        "detect-multiplier": 3,
+        "receive-interval": 300,
+        "transmit-interval": 300,
+    }
+    session(r1, PEER, defaults)
+    configure(r1, [PROFILE + " detect-multiplier 5"])
+    session(r1, PEER, dict(defaults, profile="P", **{"detect-multiplier": 5}))
+    configure(r1, ["delete " + PROFILE])
+    session(r1, PEER, defaults)
+    config(r1, "configure terminal\nno ip route 10.9.9.0/24 %s\n" % PEER)
+    assert wait_no_session(r1, PEER) is None
+
+    # 64 bytes: one more than a profile name of frr-bfd has
+    status, out = vtysh_lines(
+        r1, ["configure terminal", "%s profile %s" % (ROUTE, "P" * 64)]
+    )
+    refused(r1, "a profile name of 64 bytes", status, out, "length")
     assert wait_no_session(r1, PEER) is None
     clear(r1)
 
