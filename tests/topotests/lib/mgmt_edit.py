@@ -259,6 +259,16 @@ def edits_ok(node, edits):
     return out
 
 
+def _edits_result(node, edits):
+    """Apply edits as edits_ok() does, for a library helper that reports a
+    refusal as its return value: None when the commit succeeded, else the
+    output."""
+    status, out = vtysh_lines(node, _session(edits))
+    if status != 0 or rejections(out) or "error" in out.lower():
+        return out
+    return None
+
+
 def datastore(node, name, xpath):
     """The configuration below xpath in mgmtd's datastore name (running,
     candidate), {} where nothing is there: mgmtd shows that as (null)."""
