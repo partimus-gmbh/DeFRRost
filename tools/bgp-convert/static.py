@@ -775,7 +775,11 @@ def apply_line(services, line):
     if delete:
         if route is not None:
             if hop.kind == "blackhole":
-                route.pop("blackhole", None)
+                # the classic command removes only a blackhole of the
+                # action the line names
+                action = route.get("blackhole", {}).get("action")
+                if action == hop.key.get("action"):
+                    route.pop("blackhole", None)
             else:
                 nhs = [n for n in route.get(hop.kind, []) if not _same_next_hop(hop, n)]
                 if nhs:
