@@ -977,7 +977,16 @@ module frr-bfd {
           "S-BFD sessions (RFC 7880). The name is unique on the router,
            over all l3vpns. A change of any leaf that is not a setting
            (source-address, multi-hop, the mode, srv6) makes a new
-           session.";
+           session. An S-BFD session does not authenticate: a profile's
+           authentication does not reach it.";
+        must "not(authentication/key-chain)" {
+          error-message
+            "authentication does not apply to S-BFD sessions.";
+        }
+        must "not(initiator) or not(receive-interval)" {
+          error-message
+            "receive-interval does not apply to an S-BFD initiator.";
+        }
         leaf name {
           type string {
             length "1..127";
@@ -1018,8 +1027,16 @@ module frr-bfd {
               error-message
                 "initiator address and source-address are of different families.";
             }
+            must "contains(address, ':') or ../srv6" {
+              error-message
+                "An IPv4 S-BFD initiator needs srv6.";
+            }
             description
-              "Sends to a reflector (RFC 7880 section 7.3).";
+              "Sends to a reflector (RFC 7880 section 7.3). It asks for
+               no control packets of the reflector (Required Min RX
+               Interval 0, RFC 7880 section 7.3.2): a profile's
+               receive-interval does not reach it. An IPv4 initiator
+               sends over SRv6.";
             leaf address {
               type inet:ip-address-no-zone;
               must ". != '0.0.0.0' and . != '::'" {
@@ -1052,7 +1069,9 @@ module frr-bfd {
                 "An S-BFD echo session needs srv6.";
             }
             description
-              "Echo packets looped back to this router.";
+              "Echo packets looped back to this router. The TTL of
+               what comes back is not checked: a profile's minimum-ttl
+               does not reach it.";
             uses echo-intervals;
           }
         }
@@ -1097,6 +1116,10 @@ module frr-bfd {
             must "../multi-hop = 'true'" {
               error-message
                 "minimum-ttl applies to multi hop S-BFD sessions only.";
+            }
+            must "not(../echo)" {
+              error-message
+                "minimum-ttl does not apply to S-BFD echo sessions.";
             }
           }
         }

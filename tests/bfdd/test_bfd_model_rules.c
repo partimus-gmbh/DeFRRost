@@ -657,6 +657,8 @@ static void multi_hop_cases(void)
 			SET(SBFD(DEF, "mh5") "/multi-hop", "true"),
 			SET(SBFD(DEF, "mh5") "/initiator/address", "169.254.9.9"),
 			SET(SBFD(DEF, "mh5") "/initiator/remote-discriminator", "9"),
+			SET(SBFD(DEF, "mh5") "/srv6/source-address", "2001:db8:1::1"),
+			SET(SBFD(DEF, "mh5") "/srv6/segment", "2001:db8:c::1"),
 			END,
 		};
 
