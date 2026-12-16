@@ -71,6 +71,8 @@ struct bfd_plan_facts {
 	bool diag_admin_down;
 	/* the peer's last state is Up */
 	bool remote_up;
+	/* the peer's last packet asked for demand mode */
+	bool remote_demand;
 	/* the peer takes echo packets: its Required Min Echo RX is not zero */
 	bool peer_echo;
 	/* bfdd runs it: no data plane runs it and its socket is open */

@@ -2,8 +2,8 @@
 /*
  * What resolving a BFD session does, in its order, over every fact:
  * - the session as it is: new, or running in every local state, its
- *   diagnostic AdminDown or not, the peer Up or not and taking echo or
- *   not, run by bfdd, by a data plane that holds its last message or not,
+ *   diagnostic AdminDown or not, the peer Up or not, asking for demand
+ *   or not and taking echo or not, run by bfdd, by a data plane that holds its last message or not,
  *   or by neither, its transmit timer running or not, echo active or not
  *   and its timers running or not; each setting it holds the same as the
  *   wanted one or changed (a flag both ways), the key chain none, new or
@@ -61,9 +61,10 @@ static void facts_print(const struct bfd_plan_facts *f)
 {
 	const struct bfd_settings *o = &f->old, *n = &f->now;
 
-	printf("  facts: %s, %s, diag admin-down %d, peer %s, peer echo %d, keys %d, cbit %d>%d\n",
+	printf("  facts: %s, %s, diag admin-down %d, peer %s, peer demand %d, peer echo %d, keys %d, cbit %d>%d\n",
 	       f->is_new ? "new" : "running", states[f->state], f->diag_admin_down,
-	       f->remote_up ? "up" : "not up", f->peer_echo, f->keys, f->old_cbit, f->cbit);
+	       f->remote_up ? "up" : "not up", f->remote_demand, f->peer_echo, f->keys,
+	       f->old_cbit, f->cbit);
 	printf("  runs: in bfdd %d, data plane behind %d, tx timer %d, echo active %d, echo timers %d\n",
 	       f->in_bfdd, f->dplane_behind, f->tx_timer, f->echo_active, f->echo_timers);
 	printf("  flags held>wanted: echo %d>%d demand %d>%d passive %d>%d admin-down %d>%d log %d>%d\n",
@@ -236,6 +237,10 @@ static void check(const struct bfd_plan_facts *f, const struct bfd_plan *p)
 		     n->admin_down != o->admin_down || f->cbit != f->old_cbit;
 	bool logs = n->log_changes != o->log_changes;
 	bool echo_runs = existing && f->in_bfdd && !shut && n->echo && up && f->peer_echo;
+	/* RFC 5880 section 6.6: in demand mode a changed packet goes in a Poll Sequence */
+	bool packet = n->detect_mult != o->detect_mult || n->echo_rx != o->echo_rx ||
+		      f->cbit != f->old_cbit;
+	bool demand_active = f->remote_up && (o->demand || f->remote_demand);
 	int down_at = at(p, BFD_EFFECT_ADMIN_DOWN), admin_up = at(p, BFD_EFFECT_ADMIN_UP);
 	int publish = at(p, BFD_EFFECT_PUBLISH), start = at(p, BFD_EFFECT_START);
 	struct bfd_plan_facts e;
@@ -312,9 +317,9 @@ static void check(const struct bfd_plan_facts *f, const struct bfd_plan *p)
 
 	poll = up && !shut &&
 	       (intervals || (n->demand && !o->demand && f->remote_up) ||
-		(!n->demand && o->demand));
+		(!n->demand && o->demand) || (packet && demand_active));
 	if (!rule(f, p, has(p, BFD_EFFECT_POLL) == poll,
-		  "a Poll Sequence where Up intervals or demand change"))
+		  "a Poll Sequence for intervals, demand, or any packet change in demand mode"))
 		return;
 	if (!rule(f, p, has(p, BFD_EFFECT_DETECT) == (up && !shut && o->demand && !n->demand),
 		  "detection again where demand ends while Up"))
@@ -391,8 +396,11 @@ static const struct {
 static const enum bfd_plan_state plan_states[] = { BFD_PLAN_ADMIN_DOWN, BFD_PLAN_DOWN,
 						   BFD_PLAN_INIT, BFD_PLAN_UP };
 
-/* The session as it is: 0 new, else 1 + ten bits of what is live. */
-#define LIVE_COUNT (1u + (1u << 10))
+/*
+ * The session as it is: 0 new, else 1 + its local state (4), the peer (3:
+ * not Up, Up, Up asking for demand) and seven bits of what is live.
+ */
+#define LIVE_COUNT (1u + 4u * 3u * (1u << 7))
 
 static void live_of(struct bfd_plan_facts *f, unsigned int live)
 {
@@ -404,17 +412,20 @@ static void live_of(struct bfd_plan_facts *f, unsigned int live)
 		return;
 	}
 	live--;
-	f->state = plan_states[live & 3];
-	f->remote_up = live & 4;
-	f->diag_admin_down = live & 8;
-	f->peer_echo = live & 16;
+	f->state = plan_states[live % 4];
+	live /= 4;
+	f->remote_up = live % 3 != 0;
+	f->remote_demand = live % 3 == 2;
+	live /= 3;
+	f->diag_admin_down = live & 1;
+	f->peer_echo = live & 2;
 	/* where it runs: bfdd, a data plane, a data plane behind, neither (no socket) */
-	where = (live >> 5) & 3;
+	where = (live >> 2) & 3;
 	f->in_bfdd = where == 0;
 	f->dplane_behind = where == 2;
-	f->tx_timer = live & 128;
-	f->echo_active = live & 256;
-	f->echo_timers = live & 512;
+	f->tx_timer = live & 16;
+	f->echo_active = live & 32;
+	f->echo_timers = live & 64;
 }
 
 /*
@@ -422,8 +433,8 @@ static void live_of(struct bfd_plan_facts *f, unsigned int live)
  * in flags (two bits each, held and wanted: echo, demand, passive,
  * administrative down, then a bit each for a change of log and of the C
  * bit), the key chain a, the values that change in values (a bit each:
- * transmit, echo transmit; another value that goes out is the same change
- * as the C bit), keys.
+ * transmit, echo transmit; another value the next packet carries is the
+ * same change as the C bit), keys.
  */
 static void facts_of(struct bfd_plan_facts *f, unsigned int live, unsigned int flags,
 		     unsigned int a, unsigned int values, bool keys)
