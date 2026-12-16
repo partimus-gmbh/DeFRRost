@@ -28,6 +28,8 @@
 #include "static_debug.h"
 #include "static_nb.h"
 #include "static_srv6.h"
+#include "static_model.h"
+#include "static_model_rules.h"
 
 #include "mgmt_be_client.h"
 #include "mgmt_be_daemon.h"
@@ -120,12 +122,17 @@ static const struct frr_yang_module_info *const staticd_yang_modules[] = {
 	&frr_routing_info,
 	&frr_staticd_info,
 	&ietf_srv6_types_info,
+	&frr_services_staticd_info,
+	&frr_static_info,
 };
 
 static const char *const staticd_config_xpaths[] = {
 	"/frr-vrf:lib",
 	"/frr-interface:lib",
 	"/frr-routing:routing/control-plane-protocols/control-plane-protocol/frr-staticd:staticd",
+	/* the l3vpn entries with their VRF, and their routes */
+	STATIC_MODEL_L3VPN "/vrf",
+	STATIC_MODEL_ROUTES,
 };
 
 static const char *const staticd_oper_xpaths[] = {

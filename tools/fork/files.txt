@@ -142,6 +142,8 @@ mgmtd/mgmt_owner.h
 mgmtd/mgmt_startup.c
 mgmtd/mgmt_startup.h
 mgmtd/mgmt_yang_section.c
+staticd/static_model.c
+staticd/static_model.h
 staticd/static_model_plan.c
 staticd/static_model_plan.h
 staticd/static_model_rules.c
