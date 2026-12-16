@@ -8,6 +8,7 @@
 
 #include "darr.h"
 #include "host_nb.h"
+#include "system_model.h"
 #include "libfrr.h"
 #include "log.h"
 #include "lib_errors.h"
@@ -3643,7 +3644,7 @@ static void nb_enum_unknown(const struct lysc_node *leaf, const struct lysc_type
 void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const modules[],
 	     size_t nmodules, bool load_library)
 {
-	struct yang_module *loaded[nmodules + 3 + array_size(nb_policy_augments)];
+	struct yang_module *loaded[nmodules + 4 + array_size(nb_policy_augments)];
 	size_t nloaded = 0;
 
 	/*
@@ -3687,6 +3688,13 @@ void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const mod
 		nmodules++;
 	}
 	frr_defaults_nb_init();
+
+	/* Load the module of this router as a whole if it is not already. */
+	if (!yang_module_find("frr-system")) {
+		loaded[nmodules] = yang_module_load("frr-system", NULL);
+		loaded[nmodules]->frr_info = &frr_system_nb_info;
+		nmodules++;
+	}
 
 	/* Load the logging module if it is not already. */
 	if (!yang_module_find("frr-logging")) {

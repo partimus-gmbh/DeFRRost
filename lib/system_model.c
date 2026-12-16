@@ -18,6 +18,8 @@
 
 #include <zebra.h>
 
+#include "host_nb.h"
+#include "log_vty.h"
 #include "northbound.h"
 #include "system_model.h"
 #include "yang.h"
@@ -40,6 +42,11 @@ static const struct lyd_node *system_host_first_set(const struct lyd_node *root)
 	return NULL;
 }
 
+bool system_model_holds_host(const struct lyd_node *root)
+{
+	return root && system_host_first_set(root);
+}
+
 static int system_validate_candidate(const struct nb_config *candidate,
 				     const struct nb_config_cbs *changes, char *errmsg,
 				     size_t errmsg_len)
@@ -56,6 +63,17 @@ static int system_validate_candidate(const struct nb_config *candidate,
 				  "frr-logging", "the logging settings", errmsg, errmsg_len);
 }
 
+/*
+ * XPath: /frr-system:system/logging
+ *
+ * The logging is one object: the destinations are made from the whole
+ * tree, as frr-logging's are (log_settings_apply_tree()).
+ */
+static void system_logging_apply_finish(struct nb_cb_apply_finish_args *args)
+{
+	log_settings_apply_tree(args->tree, args->errmsg, args->errmsg_len);
+}
+
 /* The old models' trees: a change of them alone runs the rule */
 static const char *const system_validate_on[] = {
 	"/frr-host:host",
@@ -63,10 +81,45 @@ static const char *const system_validate_on[] = {
 	NULL,
 };
 
+/*
+ * The host settings take frr-host's callbacks and apply before the objects
+ * of the same commit, which may copy them (a BGP instance its hostname).
+ */
 const struct frr_yang_module_info frr_system_nb_info = {
 	.name = "frr-system",
-	.ignore_cfg_cbs = true,
 	.validate_candidate = system_validate_candidate,
 	.validate_on = system_validate_on,
-	.nodes = { { .xpath = NULL } },
+	.nodes = {
+		{
+			.xpath = "/frr-system:system/name",
+			.cbs = {
+				.modify = host_hostname_modify,
+				.destroy = host_hostname_destroy,
+			},
+			.priority = NB_DFLT_PRIORITY - 3,
+		},
+		{
+			.xpath = "/frr-system:system/domain-name",
+			.cbs = {
+				.modify = host_domainname_modify,
+				.destroy = host_domainname_destroy,
+			},
+			.priority = NB_DFLT_PRIORITY - 3,
+		},
+		{
+			.xpath = "/frr-system:system/allow-reserved-ranges",
+			.cbs.modify = host_allow_reserved_ranges_modify,
+			.priority = NB_DFLT_PRIORITY - 3,
+		},
+		{
+			.xpath = "/frr-system:system/logging",
+			.cbs = {
+				.flags = F_NB_CB_FINISH_OBJECT,
+				.apply_finish = system_logging_apply_finish,
+			},
+		},
+		{
+			.xpath = NULL,
+		},
+	},
 };

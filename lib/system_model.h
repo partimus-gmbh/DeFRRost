@@ -20,6 +20,14 @@ extern "C" {
 
 extern const struct frr_yang_module_info frr_system_nb_info;
 
+/*
+ * Whether frr-system holds this router's host settings (name, domain,
+ * reserved ranges) in the configuration root, NULL for none. Its tree
+ * then prints them, the values the process runs with are not printed
+ * again as commands of the other model.
+ */
+extern bool system_model_holds_host(const struct lyd_node *root);
+
 #ifdef __cplusplus
 }
 #endif

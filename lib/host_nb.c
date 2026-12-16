@@ -13,7 +13,7 @@
 /*
  * XPath: /frr-host:host/allow-reserved-ranges
  */
-static int host_allow_reserved_ranges_modify(struct nb_cb_modify_args *args)
+int host_allow_reserved_ranges_modify(struct nb_cb_modify_args *args)
 {
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -26,7 +26,7 @@ static int host_allow_reserved_ranges_modify(struct nb_cb_modify_args *args)
 /*
  * XPath: /frr-host:host/hostname
  */
-static int host_hostname_modify(struct nb_cb_modify_args *args)
+int host_hostname_modify(struct nb_cb_modify_args *args)
 {
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -36,7 +36,7 @@ static int host_hostname_modify(struct nb_cb_modify_args *args)
 	return NB_OK;
 }
 
-static int host_hostname_destroy(struct nb_cb_destroy_args *args)
+int host_hostname_destroy(struct nb_cb_destroy_args *args)
 {
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -49,7 +49,7 @@ static int host_hostname_destroy(struct nb_cb_destroy_args *args)
 /*
  * XPath: /frr-host:host/domainname
  */
-static int host_domainname_modify(struct nb_cb_modify_args *args)
+int host_domainname_modify(struct nb_cb_modify_args *args)
 {
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -59,7 +59,7 @@ static int host_domainname_modify(struct nb_cb_modify_args *args)
 	return NB_OK;
 }
 
-static int host_domainname_destroy(struct nb_cb_destroy_args *args)
+int host_domainname_destroy(struct nb_cb_destroy_args *args)
 {
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;

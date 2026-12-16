@@ -94,6 +94,8 @@ static const char *const mgmtd_config_xpaths[] = {
 	/* mgmtd's own hostname and domainname too */
 	"/frr-host:host",
 	"/frr-logging:logging",
+	/* this router's name, domain and logging */
+	"/frr-system:system",
 	/* the key chains of frr-key-chain, for the state of their keys */
 	"/frr-key-chain:key-chains",
 	/* the profile of defaults, also mgmtd's (defaults_nb.h) */

@@ -77,6 +77,7 @@ CLIENT_CONFIG = [
     ("frr-defaults", "/frr-defaults:defaults"),
     ("frr-host", "/frr-host:host"),
     ("frr-logging", "/frr-logging:logging"),
+    ("frr-system", "/frr-system:system"),
     ("ietf-key-chain", "/ietf-key-chain:key-chains"),
     ("frr-key-chain", "/frr-key-chain:key-chains"),
 ]

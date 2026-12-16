@@ -49,6 +49,7 @@
 #include "northbound_cli.h"
 #include "network.h"
 #include "routemap.h"
+#include "system_model.h"
 #include "frregex_real.h"
 #include "json.h"
 
@@ -447,7 +448,8 @@ static bool full_cli;
 
 /*
  * Whether the configuration of the process prints the leaf of frr-host
- * from its datastore (mgmtd): this host's value then is not printed again.
+ * from its datastore (mgmtd), or frr-system holds the host settings and
+ * its tree prints them: this host's value then is not printed again.
  */
 static bool host_leaf_shown_by_model(const char *xpath)
 {
@@ -455,6 +457,8 @@ static bool host_leaf_shown_by_model(const char *xpath)
 
 	if (!ly_native_ctx)
 		return false;
+	if (running_config && system_model_holds_host(running_config->dnode))
+		return true;
 	nb_node = nb_node_find(xpath);
 	return nb_node && nb_node->cbs.cli_show;
 }

@@ -9,4 +9,14 @@
 #include "command.h"
 
 extern struct frr_yang_module_info frr_host_nb_info;
+
+/*
+ * The callbacks of the host settings, which frr-host and frr-system share:
+ * the name, the domain and whether reserved address ranges are valid.
+ */
+extern int host_allow_reserved_ranges_modify(struct nb_cb_modify_args *args);
+extern int host_hostname_modify(struct nb_cb_modify_args *args);
+extern int host_hostname_destroy(struct nb_cb_destroy_args *args);
+extern int host_domainname_modify(struct nb_cb_modify_args *args);
+extern int host_domainname_destroy(struct nb_cb_destroy_args *args);
 extern struct host host;

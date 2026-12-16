@@ -1,6 +1,6 @@
 == paths of its own, no policy module loaded
    before the client, first configuration awaited: no
-   config: /frr-defaults:defaults /frr-host:host /frr-logging:logging /frr-test-daemon:own/item/v
+   config: /frr-defaults:defaults /frr-host:host /frr-logging:logging /frr-system:system /frr-test-daemon:own/item/v
    oper: /frr-test-daemon:own
    notify: /frr-test-daemon:own/item
    rpc: /frr-logging /frr-test-daemon:reset
@@ -21,7 +21,7 @@
 
 == no paths of its own, the lists and the route-maps loaded
    before the client, first configuration awaited: no
-   config: /frr-filter:lib /frr-route-map:lib /frr-defaults:defaults /frr-host:host /frr-logging:logging
+   config: /frr-filter:lib /frr-route-map:lib /frr-defaults:defaults /frr-host:host /frr-logging:logging /frr-system:system
    oper: none
    notify: none
    rpc: /frr-logging
@@ -42,7 +42,7 @@
 
 == both, the lists loaded and named by the daemon too
    before the client, first configuration awaited: no
-   config: /frr-filter:lib /frr-defaults:defaults /frr-host:host /frr-logging:logging /frr-test-daemon:own/item/v
+   config: /frr-filter:lib /frr-defaults:defaults /frr-host:host /frr-logging:logging /frr-system:system /frr-test-daemon:own/item/v
    oper: none
    notify: none
    rpc: /frr-logging
@@ -63,7 +63,7 @@
 
 == its file read by mgmtd, paths of its own
    before the client, first configuration awaited: no
-   config: /frr-defaults:defaults /frr-host:host /frr-logging:logging /frr-test-daemon:own/item/v
+   config: /frr-defaults:defaults /frr-host:host /frr-logging:logging /frr-system:system /frr-test-daemon:own/item/v
    oper: /frr-test-daemon:own
    notify: /frr-test-daemon:own/item
    rpc: /frr-logging /frr-test-daemon:reset
@@ -84,7 +84,7 @@
 
 == no paths of its own, the lists and the key chains loaded
    before the client, first configuration awaited: no
-   config: /frr-filter:lib /frr-defaults:defaults /frr-host:host /frr-logging:logging /ietf-key-chain:key-chains
+   config: /frr-filter:lib /frr-defaults:defaults /frr-host:host /frr-logging:logging /frr-system:system /ietf-key-chain:key-chains
    oper: none
    notify: none
    rpc: /frr-logging
