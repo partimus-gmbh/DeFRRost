@@ -80,6 +80,42 @@ const char *bgp_dest_get_prefix_str(struct bgp_dest *dest)
 }
 
 /*
+ * The end of dest, whichever way its last lock goes: given back with
+ * bgp_dest_unlock_node(), or by a walk's raw step or the end of its table
+ * (bgp_node_destroy()). Everything a destination holds besides its paths
+ * is given back here, the destination is freed and its node forgets it.
+ */
+static void bgp_dest_free(struct bgp_table *rt, struct route_node *rn, struct bgp_dest *dest)
+{
+	if (rt && rt->bgp)
+		bgp_addpath_free_node_data(&rt->bgp->tx_addpath, &dest->tx_addpath, rt->afi,
+					   rt->safi);
+
+	/* Free mpath if exists */
+	if (dest->mpath)
+		bgp_path_info_mpath_free(&dest->mpath);
+
+	if (dest->ls_nlri) {
+		if (rt && rt->bgp && rt->bgp->ls_info)
+			bgp_ls_nlri_hash_del(&rt->bgp->ls_info->nlri_hash, dest->ls_nlri);
+		bgp_ls_nlri_free(dest->ls_nlri);
+	}
+
+	/*
+	 * Release any SRv6 unicast prefix-sid descriptor still attached to
+	 * this dest before the dest itself is freed: a dest can be freed
+	 * mid-run when its last path is reaped (e.g. peer flap, route
+	 * withdrawal) or when its table is force-finished at the end of an
+	 * instance, which bypasses the cleanup walk.
+	 */
+	if (dest->srv6_unicast)
+		bgp_srv6_unicast_unregister_route(dest);
+
+	XFREE(MTYPE_BGP_NODE, dest);
+	route_node_set_info(rn, NULL);
+}
+
+/*
  * bgp_dest_unlock_node
  */
 inline struct bgp_dest *bgp_dest_unlock_node(struct bgp_dest *dest)
@@ -89,39 +125,8 @@ inline struct bgp_dest *bgp_dest_unlock_node(struct bgp_dest *dest)
 	struct route_node *rn = bgp_dest_to_rnode(dest);
 
 	if (rn->lock == 1) {
-		struct bgp_table *rt = bgp_dest_table(dest);
-
-
-		if (rt->bgp) {
-			bgp_addpath_free_node_data(&rt->bgp->tx_addpath,
-						   &dest->tx_addpath, rt->afi,
-						   rt->safi);
-		}
-
-		/* Free mpath if exists */
-		if (dest->mpath)
-			bgp_path_info_mpath_free(&dest->mpath);
-
-		if (dest->ls_nlri) {
-			if (rt->bgp && rt->bgp->ls_info)
-				bgp_ls_nlri_hash_del(&rt->bgp->ls_info->nlri_hash, dest->ls_nlri);
-			bgp_ls_nlri_free(dest->ls_nlri);
-		}
-
-		/*
-		 * Release any SRv6 unicast prefix-sid descriptor still
-		 * attached to this dest before the dest itself is freed.
-		 * Normally bgp_cleanup_table() reaps these at instance
-		 * teardown, but a dest can also be freed mid-run when its
-		 * last path is reaped (e.g. peer flap, route withdrawal),
-		 * which bypasses the cleanup walk and leaks the descriptor.
-		 */
-		if (dest->srv6_unicast)
-			bgp_srv6_unicast_unregister_route(dest);
-
-		XFREE(MTYPE_BGP_NODE, dest);
+		bgp_dest_free(bgp_dest_table(dest), rn, dest);
 		dest = NULL;
-		route_node_set_info(rn, NULL);
 	}
 	route_unlock_node(rn);
 
@@ -140,32 +145,8 @@ static void bgp_node_destroy(route_table_delegate_t *delegate,
 	struct bgp_table *rt;
 	dest = bgp_dest_from_rnode(node);
 	rt = table->info;
-	if (dest) {
-		if (rt->bgp) {
-			bgp_addpath_free_node_data(&rt->bgp->tx_addpath,
-						   &dest->tx_addpath,
-						   rt->afi, rt->safi);
-		}
-
-		/* Free mpath if exists */
-		if (dest->mpath)
-			bgp_path_info_mpath_free(&dest->mpath);
-
-		/*
-		 * As in bgp_dest_unlock_node_debug(), make sure any
-		 * lingering SRv6 unicast descriptor is released before
-		 * the dest itself goes away.  This path is hit when a
-		 * route_table is force-finished (e.g. via
-		 * bgp_table_finish() during instance teardown) while
-		 * one or more dests still carry their dest->srv6_unicast
-		 * pointer.
-		 */
-		if (dest->srv6_unicast)
-			bgp_srv6_unicast_unregister_route(dest);
-
-		XFREE(MTYPE_BGP_NODE, dest);
-		route_node_set_info(node, NULL);
-	}
+	if (dest)
+		bgp_dest_free(rt, node, dest);
 
 	if (node->p.family == AF_FLOWSPEC)
 		prefix_flowspec_ptr_free(&node->p);
