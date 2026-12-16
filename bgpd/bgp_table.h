@@ -64,6 +64,12 @@ struct bgp_table {
 	 */
 	struct bgp_dest *rd_dest;
 
+	/*
+	 * Of the table of one RD: the RD, from the table's making to its end,
+	 * also once it is detached.
+	 */
+	struct prefix_rd rd;
+
 	/* on the instance's list of emptied RD tables (bgp->emptied_rd_tables) */
 	struct bgp_emptied_rd_tables_item emptied_item;
 };
@@ -168,8 +174,9 @@ typedef struct bgp_table_iter_t_ {
 extern struct bgp_table *bgp_table_init(struct bgp *bgp, afi_t afi, safi_t safi);
 /* The top table of a two-level RIB or of its static networks. */
 extern struct bgp_table *bgp_rd_root_init(struct bgp *bgp, afi_t afi, safi_t safi);
-/* The table of one RD under root. */
-extern struct bgp_table *bgp_rd_child_init(const struct bgp_table *root);
+/* The table of the RD prd under root. */
+extern struct bgp_table *bgp_rd_child_init(const struct bgp_table *root,
+					   const struct prefix_rd *prd);
 extern struct bgp_dest *bgp_dest_table_detach(struct bgp_dest *pdest);
 /* the most emptied RD tables that one event of their release takes */
 #define BGP_RD_TABLES_RELEASE_MAX BGP_RD_ENTRY_RELEASE_BUDGET
@@ -572,9 +579,12 @@ static inline const struct prefix *bgp_dest_get_prefix(const struct bgp_dest *de
  */
 static inline const struct prefix_rd *bgp_dest_rd(const struct bgp_dest *dest)
 {
-	if (!dest || !dest->pdest)
+	const struct bgp_table *table;
+
+	if (!dest)
 		return NULL;
-	return (const struct prefix_rd *)bgp_dest_get_prefix(dest->pdest);
+	table = route_table_get_info(dest->rn->table);
+	return table->role == BGP_TABLE_RD_CHILD ? &table->rd : NULL;
 }
 
 static inline unsigned int bgp_dest_get_lock_count(const struct bgp_dest *dest)

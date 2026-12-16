@@ -385,9 +385,13 @@ struct bgp_table *bgp_rd_root_init(struct bgp *bgp, afi_t afi, safi_t safi)
 	return bgp_table_make(bgp, afi, safi, BGP_TABLE_RD_ROOT);
 }
 
-struct bgp_table *bgp_rd_child_init(const struct bgp_table *root)
+struct bgp_table *bgp_rd_child_init(const struct bgp_table *root, const struct prefix_rd *prd)
 {
-	return bgp_table_make(root->bgp, root->afi, root->safi, BGP_TABLE_RD_CHILD);
+	struct bgp_table *table = bgp_table_make(root->bgp, root->afi, root->safi,
+						 BGP_TABLE_RD_CHILD);
+
+	table->rd = *prd;
+	return table;
 }
 
 static struct bgp_table *bgp_table_make(struct bgp *bgp, afi_t afi, safi_t safi,

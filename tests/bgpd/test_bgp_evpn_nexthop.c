@@ -206,7 +206,7 @@ static void run_case(const struct evpn_nh_case *c)
 	prd.val[7] = 7;
 	rd_table = bgp_rd_root_init(&bgp, AFI_L2VPN, SAFI_EVPN);
 	rd_dest = bgp_node_get(rd_table, (struct prefix *)&prd);
-	table = bgp_rd_child_init(rd_table);
+	table = bgp_rd_child_init(rd_table, &prd);
 	prefix.family = AF_EVPN;
 	prefix.prefixlen = EVPN_ROUTE_PREFIXLEN;
 	prefix.prefix.route_type = BGP_EVPN_IP_PREFIX_ROUTE;

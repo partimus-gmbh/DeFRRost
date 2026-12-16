@@ -335,7 +335,7 @@ struct bgp_dest *bgp_afi_node_get(struct bgp_table *table, afi_t afi, safi_t saf
 
 		if (!bgp_dest_has_bgp_path_info_data(pdest)) {
 			/* the lock of the get is the table's hold on its RD's node */
-			struct bgp_table *rd_table = bgp_rd_child_init(table);
+			struct bgp_table *rd_table = bgp_rd_child_init(table, prd);
 
 			rd_table->rd_dest = pdest;
 			bgp_dest_set_bgp_table_info(pdest, rd_table);
