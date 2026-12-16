@@ -565,6 +565,8 @@ const struct frr_yang_module_info frr_bfd_info = {
 		SESSION_LEAF("passive"),
 		SESSION_LEAF("demand-mode"),
 		SESSION_LEAF("remote-demand-mode"),
+		SESSION_LEAF("control-plane-independent"),
+		SESSION_LEAF("remote-control-plane-independent"),
 		SESSION_LEAF("log-session-changes"),
 		SESSION_LEAF("minimum-ttl"),
 		SESSION_LEAF("desired-transmit-interval"),

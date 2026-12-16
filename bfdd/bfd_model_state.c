@@ -128,6 +128,8 @@ NUMBER(remote_detect_mult, true, e->remote_detect_mult)
 BOOL(passive, true, e->passive)
 BOOL(demand, true, e->demand)
 BOOL(remote_demand, true, e->remote_demand)
+BOOL(cbit, true, e->cbit)
+BOOL(remote_cbit, true, e->remote_cbit)
 BOOL(log_changes, true, e->log_changes)
 NUMBER(min_ttl, e->has_min_ttl, e->min_ttl)
 INTERVAL(desired_tx, true, e->desired_tx)
@@ -192,6 +194,8 @@ static const struct {
 	{ "passive", passive },
 	{ "demand-mode", demand },
 	{ "remote-demand-mode", remote_demand },
+	{ "control-plane-independent", cbit },
+	{ "remote-control-plane-independent", remote_cbit },
 	{ "log-session-changes", log_changes },
 	{ "minimum-ttl", min_ttl },
 	{ "desired-transmit-interval", desired_tx },

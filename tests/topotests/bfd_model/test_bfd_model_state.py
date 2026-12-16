@@ -262,6 +262,7 @@ def test_state_of_each_kind(tgen):
         "required-echo-receive-interval": Decimal("50"),
         "passive": False,
         "demand-mode": False,
+        "control-plane-independent": False,
         "log-session-changes": False,
         "transmit-interval": present,
         "receive-interval": present,

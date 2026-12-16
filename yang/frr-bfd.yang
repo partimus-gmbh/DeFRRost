@@ -444,6 +444,18 @@ module frr-bfd {
       description
         "The peer asks for Demand mode.";
     }
+    leaf control-plane-independent {
+      type boolean;
+      description
+        "This system sends the Control Plane Independent bit (RFC 5880
+         section 4.1): set while any client of the session asks for
+         it. A configured entry does not set or clear it.";
+    }
+    leaf remote-control-plane-independent {
+      type boolean;
+      description
+        "The peer sends the Control Plane Independent bit.";
+    }
     leaf log-session-changes {
       type boolean;
       description

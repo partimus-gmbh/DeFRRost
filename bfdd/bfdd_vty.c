@@ -322,6 +322,8 @@ static struct json_object *__display_peer_json(struct bfd_session *bs)
 	json_object_boolean_add(jo, "log-session-changes", e->log_changes);
 	json_object_boolean_add(jo, "demand-mode", e->demand);
 	json_object_boolean_add(jo, "remote-demand-mode", e->remote_demand);
+	json_object_boolean_add(jo, "control-plane-independent", e->cbit);
+	json_object_boolean_add(jo, "remote-control-plane-independent", e->remote_cbit);
 	if (e->has_min_ttl)
 		json_object_int_add(jo, "minimum-ttl", e->min_ttl);
 

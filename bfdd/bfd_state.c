@@ -100,6 +100,8 @@ void bfd_state_map(const struct bfd_state_facts *f, struct bfd_state_entry *e)
 	e->passive = f->passive;
 	e->demand = f->demand;
 	e->remote_demand = f->remote_demand;
+	e->cbit = f->cbit;
+	e->remote_cbit = f->remote_cbit;
 	e->log_changes = f->log_changes;
 	e->has_min_ttl = e->multi_hop;
 	e->min_ttl = e->has_min_ttl ? f->min_ttl : 0;

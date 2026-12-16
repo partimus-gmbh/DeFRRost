@@ -91,6 +91,9 @@ struct bfd_state_facts {
 
 	/* the run of the protocol */
 	bool remote_demand;
+	/* the control plane independent bit this system sends, and its peer's */
+	bool cbit;
+	bool remote_cbit;
 	bool echo_active;
 	bool polling;
 
@@ -170,6 +173,8 @@ struct bfd_state_entry {
 	bool passive;
 	bool demand;
 	bool remote_demand;
+	bool cbit;
+	bool remote_cbit;
 	bool log_changes;
 	bool has_min_ttl;
 	uint8_t min_ttl;

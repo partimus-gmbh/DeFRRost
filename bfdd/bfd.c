@@ -745,6 +745,8 @@ void bfd_session_snapshot(const struct bfd_session *bs, struct bfd_session_snaps
 	f.echo = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_ECHO);
 	f.min_ttl = bs->mh_ttl;
 	f.remote_demand = bs->remote_demand_mode;
+	f.cbit = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CBIT);
+	f.remote_cbit = bs->remote_cbit;
 	f.echo_active = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_ECHO_ACTIVE);
 	f.polling = bs->polling;
 
