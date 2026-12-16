@@ -974,6 +974,16 @@ DECLARE_HOOK(nb_notification_tree_send,
 /* A transaction ended (nb_transaction_open()). */
 DECLARE_HOOK(nb_transaction_end, (), ());
 
+/*
+ * The apply of a transaction (nb_candidate_commit_apply()) begins: before
+ * its first APPLY callback. nb_transaction_apply_end follows once after
+ * its last finish callback and nb_transaction_applied, and also where its
+ * APPLY failed. Between the two the daemon's configuration is in flux: a
+ * daemon that acts on the whole of its configuration waits for the end.
+ */
+DECLARE_HOOK(nb_transaction_apply_begin, (), ());
+DECLARE_HOOK(nb_transaction_apply_end, (), ());
+
 /* What nb_transaction_applied hands its functions. */
 struct nb_transaction_applied_args {
 	const struct nb_context *context;

@@ -46,6 +46,8 @@ static bool transaction_in_progress;
 static uint64_t transaction_seq;
 
 DEFINE_HOOK(nb_transaction_end, (), ());
+DEFINE_HOOK(nb_transaction_apply_begin, (), ());
+DEFINE_HOOK(nb_transaction_apply_end, (), ());
 DEFINE_HOOK(nb_transaction_applied, (const struct nb_transaction_applied_args *args), (args));
 
 static int nb_callback_pre_validate(struct nb_context *context,
@@ -2062,10 +2064,12 @@ void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg,
 
 	/* the hooks of route-maps and lists wait for the whole transaction */
 	policy_hold_begin();
+	hook_call(nb_transaction_apply_begin);
 	err = nb_transaction_process(NB_EV_APPLY, transaction, errmsg, errmsg_len);
 	if (err != NB_OK) {
 		flog_warn(EC_LIB_NB_CB_CONFIG_APPLY, "%s: failed to apply transaction: %s",
 			  __func__, errmsg);
+		hook_call(nb_transaction_apply_end);
 		policy_hold_end(&transaction->changes, running_config->dnode);
 		return;
 	}
@@ -2080,6 +2084,7 @@ void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg,
 		args.new_tree = vty_mgmt_candidate_config->dnode;
 	args.changes = &transaction->changes;
 	hook_call(nb_transaction_applied, &args);
+	hook_call(nb_transaction_apply_end);
 	policy_hold_end(&transaction->changes, running_config->dnode);
 
 	if (transaction->config) {
