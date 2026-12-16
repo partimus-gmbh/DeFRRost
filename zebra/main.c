@@ -417,7 +417,7 @@ int main(int argc, char **argv)
 			// batch_mode = 1;
 			break;
 		case 'a':
-			zrouter.allow_delete = true;
+			zrouter.allow_delete_option = true;
 			break;
 		case 'e': {
 			unsigned long int parsed_multipath =

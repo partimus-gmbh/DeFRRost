@@ -33,7 +33,10 @@ Besides the common invocation options (:ref:`common-invocation-options`), the
 .. option:: -a, --allow_delete
 
    Allow other processes to delete zebra routes. This option enables zebra to
-   accept route deletion requests from external processes.
+   accept route deletion requests from external processes. The setting
+   ``allow-external-route-update`` does the same: zebra accepts such changes
+   when the option or the setting asks for it, so the setting cannot turn off
+   what the option turned on.
 
 .. option:: -r, --retain
 

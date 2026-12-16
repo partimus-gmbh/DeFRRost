@@ -3038,7 +3038,7 @@ static void process_subq_early_route_delete(struct zebra_early_route *ere)
 					"rn %p, re %p (%s) was deleted from kernel, adding",
 					rn, fib, zebra_route_string(fib->type));
 			}
-			if (zrouter.allow_delete ||
+			if (zebra_router_allow_delete() ||
 			    CHECK_FLAG(dest->flags, RIB_ROUTE_ANY_QUEUED)) {
 				UNSET_FLAG(fib->status, ROUTE_ENTRY_INSTALLED);
 				/* Unset flags. */
@@ -3086,9 +3086,8 @@ static void process_subq_early_route_delete(struct zebra_early_route *ere)
 	} else {
 		struct nexthop *tmp_nh;
 
-		if (ere->fromkernel &&
-		    CHECK_FLAG(ere->re->flags, ZEBRA_FLAG_SELFROUTE) &&
-		    !zrouter.allow_delete) {
+		if (ere->fromkernel && CHECK_FLAG(ere->re->flags, ZEBRA_FLAG_SELFROUTE) &&
+		    !zebra_router_allow_delete()) {
 			UNSET_FLAG(same->status, ROUTE_ENTRY_INSTALLED);
 			SET_FLAG(same->status, ROUTE_ENTRY_SEND_NHT_REMOVAL);
 			rib_install_kernel(rn, same, NULL);
