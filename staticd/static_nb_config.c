@@ -184,11 +184,7 @@ static int static_path_list_create(struct nb_cb_create_args *args)
 		if (strmatch(ifname, "(null)"))
 			ifname = "";
 
-		if (!static_add_nexthop_validate(nh_vrf, nh_type, &ipaddr))
-			flog_warn(EC_LIB_NB_CB_CONFIG_VALIDATE,
-				  "Warning!! Local connected address is configured as Gateway IP((%s))",
-				  yang_dnode_get_string(args->dnode, "./gateway"));
-		nh = static_add_nexthop(pn, nh_type, &ipaddr, ifname, nh_vrf, 0);
+		nh = static_nexthop_new(pn, nh_type, &ipaddr, ifname, nh_vrf, 0);
 		nb_running_set_entry(args->dnode, nh);
 		break;
 	}
@@ -199,7 +195,6 @@ static int static_path_list_create(struct nb_cb_create_args *args)
 static int static_path_list_destroy(struct nb_cb_destroy_args *args)
 {
 	struct static_nexthop *nh;
-	struct static_path *pn;
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
@@ -208,10 +203,7 @@ static int static_path_list_destroy(struct nb_cb_destroy_args *args)
 		break;
 	case NB_EV_APPLY:
 		nh = nb_running_unset_entry(args->dnode);
-		pn = nh->pn;
-		static_delete_nexthop(nh);
-		if (static_nexthop_list_count(&pn->nexthop_list) == 0)
-			static_del_path(pn);
+		static_nexthop_remove(nh);
 		break;
 	}
 
@@ -263,58 +255,6 @@ static int static_path_list_tag_modify(struct nb_cb_modify_args *args)
 	return NB_OK;
 }
 
-/*
- * Move nexthop nh from its current path to the path keyed by (table_id,
- * distance, metric).  Called by distance_modify and metric_modify when
- * the value actually changes.
- *
- * Old-path: remove nh from old_pn->nexthop_list, recalculate old_pn->tag
- * if nh carried the max tag (so remaining ECMP peers get the correct tag
- * in the route-UPDATE), uninstall via static_uninstall_nexthop(), and free
- * old_pn when it is now empty.
- *
- * New-path: find or create the target static_path, attach nh, propagate the
- * tag, and mark the nexthop for install via apply_finish().
- */
-static void static_nexthop_move_path(struct static_nexthop *nh, uint8_t distance, uint32_t metric)
-{
-	struct static_path *old_pn = nh->pn;
-	struct route_node *rn = old_pn->rn;
-	uint32_t table_id = old_pn->table_id;
-	struct static_path *new_pn;
-
-	/*
-	 * Remove nh from old_pn before uninstalling so that
-	 * static_uninstall_nexthop() sees the correct nexthop count
-	 * (sends a route delete, not an update, when nh was the last
-	 * nexthop on the old path).  Recalculate old_pn->tag first:
-	 * if nh carried the max tag, any remaining ECMP nexthops must
-	 * get the correct tag in the route-update sent to zebra.
-	 */
-	static_nexthop_list_del(&old_pn->nexthop_list, nh);
-	if (old_pn->tag == nh->tag)
-		static_path_recalc_tag(old_pn);
-	static_uninstall_nexthop(nh);
-	if (static_nexthop_list_count(&old_pn->nexthop_list) == 0)
-		static_del_path(old_pn);
-
-	new_pn = static_add_path(rn, table_id, distance, metric);
-	nh->pn = new_pn;
-	static_nexthop_list_add_tail(&new_pn->nexthop_list, nh);
-	/*
-	 * Propagate the tag to the new path.  tag_modify does not
-	 * re-fire, so recalculate from the nexthops now on new_pn.
-	 */
-	static_path_recalc_tag(new_pn);
-	/*
-	 * static_uninstall_nexthop() does not reset nh->state, so it
-	 * can remain STATIC_INSTALLED after the old path is torn down.
-	 * Reset to STATIC_START so apply_finish() → static_install_nexthop()
-	 * → static_nht_update_path() issues a route ADD on the new path.
-	 */
-	nh->state = STATIC_START;
-}
-
 static int static_path_list_distance_modify(struct nb_cb_modify_args *args)
 {
 	struct static_nexthop *nh;
@@ -337,7 +277,7 @@ static int static_path_list_distance_modify(struct nb_cb_modify_args *args)
 		 * path-move when the value has not actually changed.
 		 */
 		if (distance != nh->pn->distance)
-			static_nexthop_move_path(nh, distance, nh->pn->metric);
+			static_nexthop_move(nh, distance, nh->pn->metric);
 		break;
 	}
 
@@ -361,7 +301,7 @@ static int static_path_list_metric_modify(struct nb_cb_modify_args *args)
 		nh = nb_running_get_entry(args->dnode, NULL, true);
 		metric = yang_dnode_get_uint32(args->dnode, NULL);
 		if (metric != nh->pn->metric)
-			static_nexthop_move_path(nh, nh->pn->distance, metric);
+			static_nexthop_move(nh, nh->pn->distance, metric);
 		break;
 	}
 

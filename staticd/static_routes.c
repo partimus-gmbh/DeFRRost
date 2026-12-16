@@ -14,6 +14,7 @@
 #include <lib/vrf.h>
 #include <lib/memory.h>
 
+#include "lib_errors.h"
 #include "printfrr.h"
 
 #include "static_vrf.h"
@@ -309,6 +310,17 @@ static_add_nexthop(struct static_path *pn, enum static_nh_type type,
 	return nh;
 }
 
+struct static_nexthop *static_nexthop_new(struct static_path *pn, enum static_nh_type type,
+					  struct ipaddr *ipaddr, const char *ifname,
+					  const char *nh_vrf, uint32_t color)
+{
+	if (!static_add_nexthop_validate(nh_vrf, type, ipaddr))
+		flog_warn(EC_LIB_NB_CB_CONFIG_VALIDATE,
+			  "Warning!! Local connected address is configured as Gateway IP((%pIA))",
+			  ipaddr);
+	return static_add_nexthop(pn, type, ipaddr, ifname, nh_vrf, color);
+}
+
 void static_install_nexthop(struct static_nexthop *nh)
 {
 	struct static_path *pn = nh->pn;
@@ -401,6 +413,41 @@ void static_delete_nexthop(struct static_nexthop *nh)
 	route_unlock_node(rn);
 	/* Free static route configuration. */
 	XFREE(MTYPE_STATIC_NEXTHOP, nh);
+}
+
+void static_nexthop_remove(struct static_nexthop *nh)
+{
+	struct static_path *pn = nh->pn;
+
+	static_delete_nexthop(nh);
+	if (static_nexthop_list_count(&pn->nexthop_list) == 0)
+		static_del_path(pn);
+}
+
+void static_nexthop_move(struct static_nexthop *nh, uint8_t distance, uint32_t metric)
+{
+	struct static_path *old_pn = nh->pn;
+	struct static_path *new_pn = static_add_path(old_pn->rn, old_pn->table_id, distance,
+						     metric);
+
+	static_nexthop_list_del(&old_pn->nexthop_list, nh);
+	if (old_pn->tag == nh->tag)
+		static_path_recalc_tag(old_pn);
+	nh->pn = new_pn;
+	static_nexthop_list_add_tail(&new_pn->nexthop_list, nh);
+	static_path_recalc_tag(new_pn);
+
+	/*
+	 * Into the new set first: the RIB has the next hop in a route of the
+	 * new distance and metric before the old route is sent without it,
+	 * so a route of one next hop is replaced, never withdrawn. The next
+	 * hop stays registered for its tracking, nothing changed there.
+	 */
+	nh->state = STATIC_START;
+	static_install_nexthop(nh);
+	static_uninstall_path(old_pn);
+	if (static_nexthop_list_count(&old_pn->nexthop_list) == 0)
+		static_del_path(old_pn);
 }
 
 static void static_ifindex_update_nh(struct interface *ifp, bool up, struct static_path *pn,

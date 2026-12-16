@@ -271,6 +271,17 @@ extern struct static_nexthop *
 static_add_nexthop(struct static_path *pn, enum static_nh_type type,
 		   struct ipaddr *ipaddr, const char *ifname,
 		   const char *nh_vrf, uint32_t color);
+/* static_add_nexthop(), with a warning for a gateway that is a local address */
+extern struct static_nexthop *static_nexthop_new(struct static_path *pn, enum static_nh_type type,
+						 struct ipaddr *ipaddr, const char *ifname,
+						 const char *nh_vrf, uint32_t color);
+/* Delete nh, and its path when it was the last next hop there. */
+extern void static_nexthop_remove(struct static_nexthop *nh);
+/*
+ * Move nh into the path of distance and metric of its table, installed
+ * there before its old path is sent without it.
+ */
+extern void static_nexthop_move(struct static_nexthop *nh, uint8_t distance, uint32_t metric);
 extern void static_install_nexthop(struct static_nexthop *nh);
 extern void static_uninstall_nexthop(struct static_nexthop *nh);
 
