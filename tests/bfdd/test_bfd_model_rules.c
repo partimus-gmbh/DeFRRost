@@ -617,6 +617,46 @@ static void multi_hop_cases(void)
 		refused("rules: a link-local multi-hop session in another l3vpn", base, e,
 			"l3vpn RED: bfd multi-hop fe80::5 fe80::1: a multi-hop session takes no link-local address (fe80::5)");
 	}
+	{
+		const struct edit e[] = {
+			MAKE(DEF "/multi-hop[address='169.254.0.5'][source-address='10.0.0.1']"),
+			END,
+		};
+
+		refused("rules: an IPv4 link-local address on a multi-hop session", base, e,
+			"l3vpn default: bfd multi-hop 169.254.0.5 10.0.0.1: a multi-hop session takes no link-local address (169.254.0.5)");
+	}
+	{
+		const struct edit e[] = {
+			MAKE(DEF "/multi-hop[address='10.0.0.5'][source-address='169.254.255.1']"),
+			END,
+		};
+
+		refused("rules: an IPv4 link-local source on a multi-hop session", base, e,
+			"l3vpn default: bfd multi-hop 10.0.0.5 169.254.255.1: a multi-hop session takes no link-local address (169.254.255.1)");
+	}
+	{
+		const struct edit e[] = {
+			MAKE(DEF "/multi-hop[address='169.255.0.5'][source-address='169.253.0.1']"),
+			END,
+		};
+
+		accepted("rules: IPv4 addresses beside the link-local range on a multi-hop session",
+			 base, e);
+	}
+	{
+		const struct edit e[] = {
+			SET(SBFD(DEF, "mh5") "/source-address", "10.0.0.1"),
+			SET(SBFD(DEF, "mh5") "/multi-hop", "true"),
+			SET(SBFD(DEF, "mh5") "/initiator/address", "169.254.9.9"),
+			SET(SBFD(DEF, "mh5") "/initiator/remote-discriminator", "9"),
+			END,
+		};
+
+		refused("rules: an IPv4 link-local initiator address on a multi-hop S-BFD session",
+			base, e,
+			"l3vpn default: bfd sbfd mh5: a multi-hop session takes no link-local address (169.254.9.9)");
+	}
 }
 
 static void sbfd_name_cases(void)
