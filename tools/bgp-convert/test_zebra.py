@@ -122,6 +122,43 @@ def test_command(line, path, value):
     assert node == value
 
 
+@pytest.mark.parametrize(
+    "line,path,value",
+    [
+        (
+            "ip import 20",
+            ["rib", "kernel-table-import"],
+            [{"afi-safi": "ipv4-unicast", "table-id": 20}],
+        ),
+        (
+            "ipv6 import 11 distance 30",
+            ["rib", "kernel-table-import"],
+            [{"afi-safi": "ipv6-unicast", "table-id": 11, "distance": 30}],
+        ),
+    ],
+)
+def test_command_written_short(line, path, value):
+    """vtysh took a keyword written as its start where no other keyword at
+    its place starts so: a line of the configurations written so is its
+    command."""
+    head, section = converted("hostname r1\n%s\n!\n" % line)
+    assert line not in head
+    assert node_at(section[zebra.TOP], path) == value
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "router ospf",
+        "ip route 10.0.0.0/8 blackhole",
+        "ip import-check",
+    ],
+)
+def test_other_commands_stay(line):
+    "Another command whose keywords start a converted one's stays."
+    assert zebra.convert_text("hostname r1\n%s\n!\n" % line) == (None, [])
+
+
 def test_pseudowire_block():
     "A pseudowire block is an entry, its lines its leaves."
     head, section = converted(
