@@ -1,0 +1,25 @@
+if !STATICD
+PYTEST_IGNORE += --ignore=staticd/
+endif
+
+# frr-static's schema and the rules mgmtd runs on it
+if STATICD
+check_PROGRAMS += tests/staticd/test_static_model_rules
+endif
+tests_staticd_test_static_model_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_staticd_test_static_model_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_staticd_test_static_model_rules_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_staticd_test_static_model_rules_SOURCES = \
+	tests/staticd/test_static_model_rules.c \
+	staticd/static_model_rules.c \
+	# end
+# the schemas the rules read, as mgmtd embeds them
+nodist_tests_staticd_test_static_model_rules_SOURCES = \
+	yang/frr-bfd.yang.c \
+	yang/frr-services.yang.c \
+	yang/frr-static.yang.c \
+	yang/frr-staticd.yang.c \
+	# end
+EXTRA_DIST += \
+	tests/staticd/test_static_model_rules.py \
+	# end

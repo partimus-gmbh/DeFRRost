@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestStaticModelRules(frrtest.TestMultiOut):
+    program = "./test_static_model_rules"
+
+
+CASES = [
+    "schema: every kind of route and next hop",
+    "schema: a gateway on an interface by an upper case link-local address",
+    "schema: a route without next hop",
+    "schema: a multicast route without next hop",
+    "schema: a source-specific route without next hop",
+    "schema: a route of a table without next hop",
+    "schema: a link-local gateway without its interface",
+    "schema: an upper case link-local gateway without its interface",
+    "schema: an IPv6 route over an IPv4 gateway",
+    "schema: an IPv6 route over an IPv4 gateway on an interface",
+    "schema: a source-specific route over an IPv4 gateway",
+    "schema: an IPv6 multicast route over an IPv4 gateway",
+    "schema: an IPv4 source-specific route",
+    "schema: a leak into an l3vpn that does not exist",
+    "schema: a zoned gateway",
+    "schema: 17 labels",
+    "schema: a reserved label",
+    "schema: one label twice in the stack",
+    "schema: distance 0",
+    "schema: tag 0",
+    "schema: weight 0",
+    "schema: color 0",
+    "schema: a color on an interface",
+    "schema: onlink on a gateway without interface",
+    "schema: SRv6 without segment",
+    "schema: 17 SRv6 segments",
+    "schema: a kernel table in an l3vpn other than default",
+    "schema: kernel table 0",
+    "schema: an interface name of 16 characters",
+    "schema: an interface name with a slash",
+    "schema: an empty interface name",
+    "schema: a blackhole action null",
+    "schema: a blackhole that leaks",
+    "prefix: 10.0.0.1/8 is the route of 10.0.0.0/8",
+    "prefix: 2001:db8::1/32 is the route of 2001:db8::/32",
+    "prefix: 0.0.0.1/0 is the route of 0.0.0.0/0",
+    "prefix: a route of a table",
+    "prefix: a multicast route",
+    "prefix: both prefixes of a source-specific route",
+    "prefix: 192.0.2.1/32 stays",
+    "prefix: 10.0.0.1/8 beside 10.0.0.0/8",
+    "encap-source: 2001:db8:dead::1",
+    "encap-source: fe80::1",
+    "encap-source: ::",
+    "encap-source: ::1",
+    "encap-source: 0:0::1",
+    "encap-source: ff02::1",
+    "encap-source: FF05::2",
+    "one model: frr-static alone",
+    "one model: frr-staticd alone",
+    "one model: frr-static in default, frr-staticd in red",
+    "one model: frr-static in l3vpn T1 of VRF blue, frr-staticd in red",
+    "one model: both in one commit",
+    "one model: frr-static beside frr-staticd",
+    "one model: frr-staticd beside frr-static",
+    "one model: an l3vpn named as the VRF of frr-staticd",
+    "one model: frr-static of l3vpn T1 in VRF red beside frr-staticd",
+    "one model: frr-staticd beside frr-static of l3vpn T1 in VRF red",
+    "one model: the vrf of an l3vpn set to the VRF of frr-staticd",
+    "one model: the vrf of an l3vpn removed, its name the VRF of frr-staticd",
+    "one model: the vrf of an l3vpn moved away from frr-staticd's VRF",
+    "one model: frr-static beside the static SIDs of frr-staticd",
+    "one model: frr-staticd's SIDs added beside frr-static",
+    "one model: frr-static beside an instance of frr-staticd without routes",
+    "one model: an l3vpn without routes in frr-staticd's VRF",
+    "one model: frr-static's routes replaced by frr-staticd's in one commit",
+    "one model: a kernel table's route beside frr-staticd",
+    "one model: a multicast route beside frr-staticd",
+    "one model: a source-specific route beside frr-staticd",
+]
+
+for case in CASES:
+    TestStaticModelRules.okfail(case)
