@@ -175,7 +175,8 @@ def expect_counter_above(name, floor, count=40, wait=0.5):
 
 
 def skip_unless_ready():
-    """Keyed SHA1 needs a build with crypto-openssl.
+    """Keyed SHA1 needs a build with crypto-openssl, then the key chain
+    takes it.
 
     Sequence numbers only exist in the cryptographic authentication
     types, so there is nothing here that a build without them can run.
@@ -185,6 +186,11 @@ def skip_unless_ready():
         pytest.skip(tgen.errors)
     if not tgen.gears["rt1"].has_crypto_openssl():
         pytest.skip("crypto-openssl disabled, skipping keyed SHA1 test")
+    # frr.conf starts with clear text, which every build loads
+    tgen.gears["rt1"].vtysh_cmd(
+        "configure terminal\nkey chain kc1\nkey 1\n"
+        "cryptographic-algorithm hmac-sha-1\nend"
+    )
 
 
 def test_bfd_auth_session_comes_up():
