@@ -52,16 +52,20 @@ static void log_plan_file(struct log_target *target, const struct log_file_dest 
 	target->format = *format;
 }
 
+void log_settings_format(const struct log_settings *settings, struct log_format *format)
+{
+	format->ts_subsec = settings->ts_subsec;
+	format->record_priority = settings->record_priority;
+	format->record_severity = settings->record_severity;
+}
+
 void log_plan_make(const struct log_settings *settings, const struct log_start *start,
 		   struct log_plan *plan)
 {
-	struct log_format format = {
-		.ts_subsec = settings->ts_subsec,
-		.record_priority = settings->record_priority,
-		.record_severity = settings->record_severity,
-	};
+	struct log_format format;
 	struct log_target *target;
 
+	log_settings_format(settings, &format);
 	memset(plan, 0, sizeof(*plan));
 
 	/* a higher priority value is a less severe message: the one that takes more */

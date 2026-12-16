@@ -116,6 +116,13 @@ extern void log_start_init(struct log_start *start);
 extern void log_start_clear(struct log_start *start);
 
 /*
+ * The record format of settings: how every file and the standard output
+ * write a message, whichever of them is on, and what 'show logging' and
+ * the live monitor report.
+ */
+extern void log_settings_format(const struct log_settings *settings, struct log_format *format);
+
+/*
  * The plan of settings and start: the standard output and syslog take
  * every message either of the two asks for, the configuration's files and
  * the start option's file each on its own, every file and the standard
