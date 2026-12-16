@@ -85,7 +85,19 @@ tests_bfdd_test_ptm_msg_SOURCES = \
 	tests/bfdd/test_ptm_msg.c \
 	bfdd/ptm_msg.c \
 	# end
+# the walk of the sessions by their local discriminator while they come and go
+if BFDD
+check_PROGRAMS += tests/bfdd/test_bfd_discr
+endif
+tests_bfdd_test_bfd_discr_CFLAGS = $(TESTS_CFLAGS)
+tests_bfdd_test_bfd_discr_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bfdd_test_bfd_discr_LDADD = $(ALL_TESTS_LDADD)
+tests_bfdd_test_bfd_discr_SOURCES = \
+	tests/bfdd/test_bfd_discr.c \
+	bfdd/bfd_discr.c \
+	# end
 EXTRA_DIST += \
+	tests/bfdd/test_bfd_discr.py \
 	tests/bfdd/test_bfd_hold.py \
 	tests/bfdd/test_bfd_model_rules.py \
 	tests/bfdd/test_bfd_owner.py \
