@@ -33,7 +33,8 @@ in frr-key-chain.
 - A BFD profile that names a chain: bgpd takes both, connected and started
   again.
 - An address of 127.0.0.0/8 with allow-reserved-ranges on, in one commit
-  and in two, and zebra started again on the stored tree.
+  and in two, and zebra started again on the stored tree. The same with
+  the classic allow-reserved-ranges of frr-host.
 
     r1 --- s1 --- r2
 """
@@ -832,6 +833,45 @@ def test_reserved_address_whole_tree(tgen):
                 "configure terminal\ninterface r1-eth0\nno ip address %s/32" % address
             )
         unset_system(r1, ["allow-reserved-ranges"])
+
+
+def test_reserved_address_classic_permission(tgen):
+    """An interface address of 127.0.0.0/8 with the classic
+    allow-reserved-ranges (frr-host) is taken, and zebra started again
+    takes the stored tree with it. frr-system's host settings an earlier
+    test left are taken away for it, in the written file too: frr-host's
+    beside them are refused, and a daemon's start loads the file."""
+    r1 = tgen.gears["r1"]
+    address = "127.2.0.3"
+    held = system_config(r1).get("frr-system:system", {})
+    host = [leaf for leaf in ("name", "domain-name") if leaf in held]
+    before = datastore(r1, "running", "/frr-host:host").get("frr-host:host", {})
+    if host:
+        configure(r1, ["delete %s %s" % (SYSTEM, leaf) for leaf in host])
+    try:
+        text = "configure terminal\nallow-reserved-ranges\ninterface r1-eth0\n"
+        text += " ip address %s/32\nexit\n" % address
+        assert config_rejections(r1, text) == []
+        assert address + "/32" in zebra_addresses(r1)
+        assert "[OK]" in r1.vtysh_cmd("write memory")
+        r1.net.killRouterDaemons(["zebra"])
+        start(r1, ["zebra"])
+        assert wait_config_taken(r1, "zebra") is None
+        assert address + "/32" in zebra_addresses(r1)
+    finally:
+        if daemon_pid(r1, "zebra") is None:
+            start(r1, ["zebra"])
+        r1.vtysh_cmd(
+            "configure terminal\ninterface r1-eth0\nno ip address %s/32" % address
+        )
+        # the file written meanwhile names the host classic: the start loaded it
+        classic = datastore(r1, "running", "/frr-host:host").get("frr-host:host", {})
+        for leaf in classic:
+            if leaf not in before:
+                native_edit_ok(r1, "remove", "/frr-host:host/" + leaf)
+        if host:
+            configure(r1, ["%s %s %s" % (SYSTEM, leaf, held[leaf]) for leaf in host])
+        r1.vtysh_cmd("write memory")
 
 
 def test_memory_leak():
