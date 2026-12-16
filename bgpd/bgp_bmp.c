@@ -1840,21 +1840,11 @@ static bool bmp_sync_peer_ahead(const struct bmp *bmp, uint64_t peerid)
  * still there then. 0 or below: the walk sent it or went past it and does
  * not come back.
  */
-/* An RD as the key of the top table of a two-level RIB. */
-static void bmp_rd_prefix(struct prefix *p, const struct prefix_rd *rd)
-{
-	memset(p, 0, sizeof(*p));
-	p->family = rd->family;
-	p->prefixlen = rd->prefixlen;
-	memcpy(&p->u.val, rd->val, sizeof(rd->val));
-}
-
 static int bmp_sync_cmp(struct bmp *bmp, afi_t afi, safi_t safi, const struct bmp_sync_key *key)
 {
 	struct bmp_targets *bt = bmp->targets;
 	const struct bmp_imported_bgp *bib = NULL;
 	struct bgp_table *table;
-	struct prefix rdp, syncrdp;
 	int cmp;
 
 	if (bmp->afistate[afi][safi] != BMP_AFI_SYNC || bmp->syncafi != afi ||
@@ -1886,9 +1876,7 @@ static int bmp_sync_cmp(struct bmp *bmp, afi_t afi, safi_t safi, const struct bm
 	if (bgp_table_rd_root(table)) {
 		if (!key->rd)
 			return -1;
-		bmp_rd_prefix(&rdp, key->rd);
-		bmp_rd_prefix(&syncrdp, &bmp->synckey.rd);
-		cmp = route_table_order_cmp(table->route_table, &rdp, &syncrdp);
+		cmp = bgp_rd_cmp(key->rd, &bmp->synckey.rd);
 		if (cmp)
 			return cmp;
 		/*

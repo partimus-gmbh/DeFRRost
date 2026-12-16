@@ -293,6 +293,12 @@ static inline bool bgp_table_rd_child(const struct bgp_table *table)
 	return table && table->role == BGP_TABLE_RD_CHILD;
 }
 
+/* The order of the RDs under an RD root: the order of its walks. */
+static inline int bgp_rd_cmp(const struct prefix_rd *a, const struct prefix_rd *b)
+{
+	return memcmp(a->val, b->val, sizeof(a->val));
+}
+
 /*
  * The tables of the routes a receiver of the wire family afi/safi of bgp
  * is sent, each with the SAFI of the RIB it is part of: the RIB of the
