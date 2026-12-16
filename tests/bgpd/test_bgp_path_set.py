@@ -27,6 +27,14 @@ for case in [
     "a change of the labels, IPv6 unicast without one",
     "a change of the labels, the table of a VNI",
     "a change of the labels, the table of an ES",
+    "a write of an event's flag, IPv4 unicast with an aggregate",
+    "mark for delete and restore, IPv4 unicast with an aggregate",
+    "a write of an event's flag, IPv6 unicast without one",
+    "mark for delete and restore, IPv6 unicast without one",
+    "a write of an event's flag, the table of a VNI",
+    "mark for delete and restore, the table of a VNI",
+    "a write of an event's flag, the table of an ES",
+    "mark for delete and restore, the table of an ES",
     "the removal of a path counts in the instance that owns its table",
 ]:
     TestBgpPathSet.okfail("path set, %s" % case)

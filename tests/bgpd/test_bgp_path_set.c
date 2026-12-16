@@ -23,6 +23,12 @@
  * the aggregate's counts equal a count of its contributors made from
  * scratch. Each case ends with the path gone and the aggregate empty.
  *
+ * The same path in each of those states has each flag its events write set
+ * and unset, and is marked for delete and restored. Due after each: the
+ * counts equal a recount (the prefix count, the aggregate's), and the
+ * destination is marked for selection exactly when the write changed a
+ * flag the selection reads, but for the stale mark of graceful restart.
+ *
  * The instance RED (the same aggregate in its IPv4 unicast) owns a table
  * that holds a path of the default instance's peer, as a leak or an import
  * puts it there: its removal takes the path out of the aggregates and the
@@ -237,13 +243,17 @@ static struct bgp_path_info *path_new(enum table_kind kind, unsigned int state, 
 	size_t i;
 
 	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, peer, bgp_attr_intern(attr), dest);
-	bgp_path_info_add(dest, pi);
-	/* each through the setters, so that the prefix count takes the path as the code does */
+	/*
+	 * each through the setters before the add, as an update readies a
+	 * new path: the prefix count takes it as the code does, the
+	 * aggregates take it after its add
+	 */
 	for (i = 0; i < array_size(input_flags); i++)
 		if (CHECK_FLAG(state, 1 << i))
 			bgp_path_info_set_flag(dest, pi, input_flags[i]);
 		else
 			bgp_path_info_unset_flag(dest, pi, input_flags[i]);
+	bgp_path_info_add(dest, pi);
 	if (eligible(pi))
 		bgp_aggregate_increment(bgp, bgp_dest_get_prefix(dest), pi, table_of(kind)->afi,
 					table_of(kind)->safi);
@@ -252,13 +262,17 @@ static struct bgp_path_info *path_new(enum table_kind kind, unsigned int state, 
 	return pi;
 }
 
-/* The path goes as a withdrawal takes it, and with it the case's destination. */
+/*
+ * The path goes as the end of its session takes it (bgp_rib_remove()) in a
+ * RIB, as EVPN takes it in the table of a VNI or an ES, and with it the
+ * case's destination.
+ */
 static void path_gone(enum table_kind kind, struct bgp_dest *dest, struct bgp_path_info *pi)
 {
-	if (eligible(pi))
-		bgp_aggregate_decrement(bgp, bgp_dest_get_prefix(dest), pi, table_of(kind)->afi,
-					table_of(kind)->safi);
-	bgp_path_info_mark_for_delete(dest, pi);
+	if (kind == T_V4 || kind == T_V6)
+		bgp_rib_remove(dest, pi, peer, table_of(kind)->afi, table_of(kind)->safi);
+	else
+		bgp_path_info_mark_for_delete(dest, pi);
 	bgp_path_info_reap(dest, pi);
 	bgp_dest_unlock_node(dest);
 }
@@ -331,6 +345,129 @@ static void attr_case(unsigned int how, const char *how_name)
 			attr_change(kind, state, how);
 		snprintfrr(name, sizeof(name), "an attribute change %s, %s", how_name,
 			   kind_names[kind]);
+		end(name);
+	}
+}
+
+/*
+ * The flags a path's events write, and whether a change marks the
+ * destination: the selection reads it (the stale mark of graceful restart
+ * is read by the deferral of the selection, which decides when).
+ */
+static const struct {
+	uint32_t flag;
+	const char *name;
+	bool marks;
+} event_flags[] = {
+	{ BGP_PATH_VALID, "valid", true },
+	{ BGP_PATH_REMOVED, "removed", true },
+	{ BGP_PATH_HISTORY, "history", true },
+	{ BGP_PATH_DAMPED, "damped", true },
+	{ BGP_PATH_STALE, "stale", false },
+	{ BGP_PATH_IGP_CHANGED, "IGP changed", true },
+	{ BGP_PATH_ATTR_CHANGED, "attribute changed", true },
+	{ BGP_PATH_ACCEPT_OWN, "accept own", false },
+	{ BGP_PATH_ANNC_NH_SELF, "announce next hop self", false },
+	{ BGP_PATH_MPLSVPN_LABEL_NH, "label per next hop", false },
+	{ BGP_PATH_MPLSVPN_NH_LABEL_BIND, "bound to a next hop label", false },
+	{ BGP_PATH_EVPN_TYPE5_SKIP_IMPORTED, "type-5 export skipped", false },
+	{ BGP_PATH_REDIST_UNCONFIRMED, "redistribution unconfirmed", false },
+};
+
+/*
+ * One write of flag on a path in state: the flag as asked, the counts
+ * equal to a recount, the destination marked where the write changed a
+ * flag that marks it, not marked otherwise.
+ */
+static void flag_change(enum table_kind kind, unsigned int state, size_t which, bool set)
+{
+	struct attr *attr = attr_with_origin(BGP_ORIGIN_IGP);
+	uint32_t flag = event_flags[which].flag;
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+	bool changed;
+	char where[192];
+	size_t len;
+
+	len = snprintfrr(where, sizeof(where), "%s %s from ", set ? "set" : "unset",
+			 event_flags[which].name);
+	state_name(where + len, sizeof(where) - len, kind, state);
+	pi = path_new(kind, state, attr, &dest);
+	changed = !CHECK_FLAG(pi->flags, flag) == set;
+
+	if (set)
+		bgp_path_info_set_flag(dest, pi, flag);
+	else
+		bgp_path_info_unset_flag(dest, pi, flag);
+
+	due(where, "the flag", CHECK_FLAG(pi->flags, flag) != 0, set);
+	due(where, "the destination marked", marked(kind, dest),
+	    changed && event_flags[which].marks);
+	if (kind == T_V4)
+		aggregate_recounted(where);
+	pcount_recounted(where, kind);
+
+	path_gone(kind, dest, pi);
+	if (kind == T_V4)
+		aggregate_recounted(where);
+	pcount_recounted(where, kind);
+	bgp_attr_unintern(&attr);
+}
+
+/* The two primitives that take a path out of its table and bring it back. */
+static void delete_restore(enum table_kind kind, unsigned int state, bool restore)
+{
+	struct attr *attr = attr_with_origin(BGP_ORIGIN_IGP);
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+	char where[192];
+	size_t len;
+
+	len = snprintfrr(where, sizeof(where), "%s from ", restore ? "restore" : "mark for delete");
+	state_name(where + len, sizeof(where) - len, kind, state);
+	pi = path_new(kind, state, attr, &dest);
+
+	if (restore)
+		bgp_path_info_restore(dest, pi);
+	else
+		bgp_path_info_mark_for_delete(dest, pi);
+
+	due(where, "removed", CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) != 0, !restore);
+	due(where, "valid", CHECK_FLAG(pi->flags, BGP_PATH_VALID) != 0, restore);
+	due(where, "the destination marked", marked(kind, dest),
+	    restore ? !CHECK_FLAG(state, 1) || CHECK_FLAG(state, 2)
+		    : CHECK_FLAG(state, 1) || !CHECK_FLAG(state, 2));
+	if (kind == T_V4)
+		aggregate_recounted(where);
+	pcount_recounted(where, kind);
+
+	path_gone(kind, dest, pi);
+	if (kind == T_V4)
+		aggregate_recounted(where);
+	pcount_recounted(where, kind);
+	bgp_attr_unintern(&attr);
+}
+
+static void flag_case(void)
+{
+	enum table_kind kind;
+	unsigned int state;
+	size_t which;
+	char name[160];
+
+	for (kind = 0; kind < T_COUNT; kind++) {
+		for (which = 0; which < array_size(event_flags); which++)
+			for (state = 0; state < STATES; state++) {
+				flag_change(kind, state, which, true);
+				flag_change(kind, state, which, false);
+			}
+		snprintfrr(name, sizeof(name), "a write of an event's flag, %s", kind_names[kind]);
+		end(name);
+		for (state = 0; state < STATES; state++) {
+			delete_restore(kind, state, false);
+			delete_restore(kind, state, true);
+		}
+		snprintfrr(name, sizeof(name), "mark for delete and restore, %s", kind_names[kind]);
 		end(name);
 	}
 }
@@ -500,6 +637,7 @@ int main(void)
 	attr_case(BGP_PATH_ATTR_SET_AGGREGATE_HELD, "of the route, aggregates held by the caller");
 	attr_case(BGP_PATH_ATTR_SET_LOCAL, "of local state");
 	labels_case();
+	flag_case();
 	owner_case();
 
 	bgp_table_unlock(vni_table);
