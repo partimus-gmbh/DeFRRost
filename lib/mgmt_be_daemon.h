@@ -17,7 +17,7 @@
  * paths that are not among them. It takes the logging RPCs and installs
  * the client's debug command. mgmtd owns these subtrees: the daemon
  * installs no commands for them (frr_init() for host and logging,
- * keychain_init_new(), route_map_init_new() and access_list_init_new() in a
+ * keychain_init(), route_map_init_new() and access_list_init_new() in a
  * backend), and vtysh sends those commands to mgmtd alone.
  *
  * A daemon without a description has no paths of its own: it takes the

@@ -279,7 +279,7 @@ int main(int argc, char **argv)
 	/* mgmtd owns the lists and the key chains: no commands of their own */
 	access_list_init_new(true);
 	prefix_list_init();
-	keychain_init_new(true);
+	keychain_init();
 
 	/* Configuration processing callback initialization. */
 	cmd_init_config_callbacks(ospf_config_start, ospf_config_end, ospf_config_end);

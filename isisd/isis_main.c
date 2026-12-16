@@ -390,7 +390,7 @@ int main(int argc, char **argv, char **envp)
 #endif /* FABRICD */
 #ifndef FABRICD
 	/* mgmtd owns the key chains */
-	keychain_init_new(true);
+	keychain_init();
 #endif /* ifndef FABRICD */
 	isis_spf_init();
 	isis_redist_init();

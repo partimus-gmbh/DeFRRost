@@ -385,7 +385,7 @@ int main(int argc, char *argv[])
 	prefix_list_init();
 
 	/* mgmtd owns the key chains */
-	keychain_init_new(true);
+	keychain_init();
 
 	/* Initialize BFD data structures. */
 	bfd_initialize();
