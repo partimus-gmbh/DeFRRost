@@ -393,7 +393,8 @@ module frr-router {
       list kernel-table-import {
         key "afi-safi table-id";
         description
-          "Routes of a kernel table imported into a RIB.";
+          "Routes of a kernel table imported into a RIB. zebra refuses a
+           commit that imports its main table (state main-table).";
         leaf afi-safi {
           type afi-safi;
           description
@@ -688,8 +689,10 @@ module frr-router {
     container fpm {
       description
         "The Forwarding Plane Manager, of zebra's module dplane_fpm_nl.
-         While zebra runs without the module, it refuses a configuration
-         that gives a leaf here another value than its default.";
+         While zebra runs without the module, it refuses a commit that
+         gives a leaf here another value than its default. Such settings
+         that zebra finds committed when it starts without the module
+         are kept and not applied (state fpm-module).";
       container server {
         presence
           "Connect to an FPM server.";
@@ -731,6 +734,20 @@ module frr-router {
         type uint16;
         description
           "Largest number of ECMP nexthops (zebra's start option -e).";
+      }
+      leaf main-table {
+        type uint32;
+        description
+          "The kernel table zebra takes as the main one (zebra's start
+           option -R). A kernel table import of it that zebra finds
+           committed when it starts is kept and not applied.";
+      }
+      leaf fpm-module {
+        type boolean;
+        description
+          "Whether zebra runs with its module dplane_fpm_nl, which takes
+           the settings of fpm. Without it, the settings there are not
+           applied.";
       }
       leaf ipv4-forwarding {
         type boolean;

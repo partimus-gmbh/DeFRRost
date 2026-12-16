@@ -79,6 +79,15 @@ static int router_kernel_table_import(const struct lyd_node *dnode, bool add)
 }
 
 /*
+ * Whether zebra can import the kernel table table_id: the schema leaves
+ * out the reserved tables, the main one is zebra's start option -R.
+ */
+static bool router_kernel_table_importable(uint32_t table_id)
+{
+	return is_zebra_valid_kernel_table(table_id) && !is_zebra_main_routing_table(table_id);
+}
+
+/*
  * XPath: /frr-router:router/rib/kernel-table-import
  */
 static int router_kernel_table_import_create(struct nb_cb_create_args *args)
@@ -89,14 +98,13 @@ static int router_kernel_table_import_create(struct nb_cb_create_args *args)
 	if (args->event != NB_EV_VALIDATE)
 		return NB_OK;
 
-	/* the schema leaves out the reserved tables, the main one may be another */
 	table_id = yang_dnode_get_uint32(args->dnode, "table-id");
-	if (!is_zebra_valid_kernel_table(table_id) || is_zebra_main_routing_table(table_id)) {
-		snprintfrr(args->errmsg, args->errmsg_len,
-			   "invalid routing table ID %u: must be a valid non-main table", table_id);
-		return NB_ERR_VALIDATION;
-	}
-	return NB_OK;
+	if (nb_runtime_check(args->context, router_kernel_table_importable(table_id)) !=
+	    NB_RUNTIME_REFUSE)
+		return NB_OK;
+	snprintfrr(args->errmsg, args->errmsg_len,
+		   "invalid routing table ID %u: must be a valid non-main table", table_id);
+	return NB_ERR_VALIDATION;
 }
 
 static int router_kernel_table_import_destroy(struct nb_cb_destroy_args *args)
@@ -110,9 +118,16 @@ static int router_kernel_table_import_destroy(struct nb_cb_destroy_args *args)
 
 static void router_kernel_table_import_apply_finish(struct nb_cb_apply_finish_args *args)
 {
+	uint32_t table_id = yang_dnode_get_uint32(args->dnode, "table-id");
+
+	/* a configuration committed before zebra ran with this main table */
+	if (!router_kernel_table_importable(table_id)) {
+		zlog_err("Kernel table %u not imported: zebra runs with it as its main table (-R)",
+			 table_id);
+		return;
+	}
 	if (router_kernel_table_import(args->dnode, true) < 0)
-		zlog_err("Failed to import kernel table %u",
-			 yang_dnode_get_uint32(args->dnode, "table-id"));
+		zlog_err("Failed to import kernel table %u", table_id);
 }
 
 /*
@@ -201,14 +216,18 @@ static void router_pseudowire_apply_finish(struct nb_cb_apply_finish_args *args)
 
 /*
  * The FPM: dplane_fpm_nl takes the settings. Without the module, a leaf
- * that is set is refused: a leaf at its implicit default is not.
+ * that is set is refused in a commit: a leaf at its implicit default is
+ * not, nor one of a configuration committed before, which
+ * zebra_fpm_conf_apply() does not apply.
  */
-static int router_fpm_validate(enum nb_event event, const struct lyd_node *dnode, char *errmsg,
-			       size_t errmsg_len)
+static int router_fpm_validate(const struct nb_context *context, enum nb_event event,
+			       const struct lyd_node *dnode, char *errmsg, size_t errmsg_len)
 {
 	char xpath[XPATH_MAXLEN];
 
-	if (event != NB_EV_VALIDATE || zebra_fpm_conf_consumed() || (dnode->flags & LYD_DEFAULT))
+	if (event != NB_EV_VALIDATE ||
+	    nb_runtime_check(context, zebra_fpm_conf_consumed() || (dnode->flags & LYD_DEFAULT)) !=
+		    NB_RUNTIME_REFUSE)
 		return NB_OK;
 	yang_dnode_get_path(dnode, xpath, sizeof(xpath));
 	snprintfrr(errmsg, errmsg_len,
@@ -280,13 +299,31 @@ static void router_fpm_apply_finish(struct nb_cb_apply_finish_args *args)
  */
 static int router_fpm_server_create(struct nb_cb_create_args *args)
 {
-	return router_fpm_validate(args->event, args->dnode, args->errmsg, args->errmsg_len);
+	return router_fpm_validate(args->context, args->event, args->dnode, args->errmsg,
+				   args->errmsg_len);
 }
 
 /* the leaves below fpm: the container's apply_finish reads them */
 static int router_fpm_leaf_modify(struct nb_cb_modify_args *args)
 {
-	return router_fpm_validate(args->event, args->dnode, args->errmsg, args->errmsg_len);
+	return router_fpm_validate(args->context, args->event, args->dnode, args->errmsg,
+				   args->errmsg_len);
+}
+
+/*
+ * XPath: /frr-router:router/state/main-table
+ */
+static struct yang_data *router_state_main_table_get_elem(struct nb_cb_get_elem_args *args)
+{
+	return yang_data_new_uint32(args->xpath, rt_table_main_id);
+}
+
+/*
+ * XPath: /frr-router:router/state/fpm-module
+ */
+static struct yang_data *router_state_fpm_module_get_elem(struct nb_cb_get_elem_args *args)
+{
+	return yang_data_new_bool(args->xpath, zebra_fpm_conf_consumed());
 }
 
 /*
@@ -704,6 +741,14 @@ const struct frr_yang_module_info frr_router_info = {
 		{
 			.xpath = ROUTER_MODEL_TOP "/state/mpls-forwarding",
 			.cbs.get_elem = zebra_state_mpls_forwarding_get_elem,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/state/main-table",
+			.cbs.get_elem = router_state_main_table_get_elem,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/state/fpm-module",
+			.cbs.get_elem = router_state_fpm_module_get_elem,
 		},
 		{
 			.xpath = "/frr-services:services/l3vpn/frr-router:router",

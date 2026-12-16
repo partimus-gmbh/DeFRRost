@@ -2,7 +2,9 @@
 /*
  * The FPM settings of the configuration, as zebra hands them to the module
  * dplane_fpm_nl. The module registers itself as their consumer when it
- * loads. Without it, zebra refuses a configuration that sets an FPM leaf.
+ * loads. Without it, zebra refuses a commit that sets an FPM leaf, and
+ * keeps the settings of a configuration committed before without
+ * applying them (nb_runtime_check()).
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -32,7 +34,10 @@ extern void zebra_fpm_conf_consumer_set(void (*apply)(const struct zebra_fpm_con
 /* Whether a consumer of the FPM settings runs. */
 extern bool zebra_fpm_conf_consumed(void);
 
-/* Hand conf to the consumer, if one runs. */
+/*
+ * Hand conf to the consumer, if one runs. Without one, a conf that sets
+ * something is not applied, and zebra says so once.
+ */
 extern void zebra_fpm_conf_apply(const struct zebra_fpm_conf *conf);
 
 #ifdef __cplusplus

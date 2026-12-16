@@ -1300,6 +1300,11 @@ and the kernel table, imports that table: ``ipv4-unicast`` or
 distance of the imported routes. ``route-map`` filters the routes that are
 imported, without it every route of the table is. The table is one of 1
 to 251: the kernel reserves 252 to 255. ``distance`` is 15 by default.
+A commit that imports the main table ``zebra`` runs with (its start option
+``-R``, the state leaf ``main-table`` of ``frr-router``) is refused. An
+import of it that ``zebra`` finds committed when it starts, made while it
+ran with another main table, is kept and not imported, and ``zebra`` logs
+it.
 
 ::
 
@@ -1476,7 +1481,11 @@ The FPM settings are ``/configure router fpm`` of the module
 ``frr-router`` (:ref:`zebra-router-model`). They are taken by the module
 ``dplane_fpm_nl``: a ``zebra`` started without it refuses a commit that
 gives one of them another value than its default, naming the module,
-instead of keeping settings nothing applies.
+instead of keeping settings nothing applies. Such settings that ``zebra``
+finds committed when it starts without the module, made while it ran
+with it or while it did not run, are kept and not applied: ``zebra``
+logs this once, and the state leaf ``fpm-module`` of ``frr-router`` is
+false.
 
 ``fpm server address ADDRESS [port (1-65535)]``
    The FPM server, port 2620 by default. Once configured ``zebra`` will
