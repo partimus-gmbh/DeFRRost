@@ -939,6 +939,19 @@ def test_ip_prefix_route_for_the_vpn_table_without_default_bgp():
     tgen = _routers_have_failure()
 
     pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
+    _send_vpn_route(pe1)
+    _expect_static_route(pe1, True)
+    _expect_static_route(pe2, True)
+    assert not tgen.routers_have_failure(), tgen.errors
+    assert _underlay_instance_runs(pe2), "pe2: the underlay instance does not answer"
+    _stop_vpn_route(pe1)
+    _expect_static_route(pe2, False)
+    assert not tgen.routers_have_failure(), tgen.errors
+
+
+def _send_vpn_route(pe1):
+    """pe1's underlay sends the static route with a label and a route target
+    and without a tunnel encapsulation: a route for the VPN table."""
     edit_ok(pe1, "merge", RT_MAP_PATH, RT_MAP_TREE)
     binding = {
         "frr-bgp:bgp": {
@@ -957,10 +970,10 @@ def test_ip_prefix_route_for_the_vpn_table_without_default_bgp():
             ("merge", UNDERLAY_BGP, binding),
         ],
     )
-    _expect_static_route(pe1, True)
-    _expect_static_route(pe2, True)
-    assert not tgen.routers_have_failure(), tgen.errors
-    assert _underlay_instance_runs(pe2), "pe2: the underlay instance does not answer"
+
+
+def _stop_vpn_route(pe1):
+    """pe1 withdraws the route of _send_vpn_route() and drops its route map."""
     edits_ok(
         pe1,
         [
@@ -968,9 +981,15 @@ def test_ip_prefix_route_for_the_vpn_table_without_default_bgp():
             ("delete", _export_map_path(pe1), None),
         ],
     )
-    _expect_static_route(pe2, False)
     edit_ok(pe1, "delete", RT_MAP_PATH + f"/route-map[name='{RT_MAP}']")
-    assert not tgen.routers_have_failure(), tgen.errors
+
+
+def _vpn_route_paths(router):
+    """The paths of the static route's prefix under its RD in the VPN table
+    of router's default instance, [] where it has none."""
+    out = _show_json(router, "show bgp ipv4 vpn json") or {}
+    rds = out.get("routes", {}).get("routeDistinguishers", {})
+    return rds.get(STATIC_RD, {}).get(STATIC_PREFIX, [])
 
 
 def test_evpn_off_gives_the_role_back():
@@ -1010,6 +1029,42 @@ def test_default_bgp_back():
     pe2 = tgen.gears["pe2"]
     edit_ok(pe2, "merge", DEFAULT_BGP, {"frr-bgp:bgp": _default_bgp_entry("pe2")})
     _expect_underlay_works(tgen)
+
+
+def test_vpn_route_goes_with_the_evpn_instance():
+    """pe2's EVPN instance, the BGP of the underlay, receives an IP prefix
+    route for the VPN table and puts it into the VPN table of pe2's default
+    instance with the peer of the EVPN instance. The BGP of the underlay
+    deleted first: the default instance selects the destination again and
+    the route leaves its VPN table."""
+    tgen = _routers_have_failure()
+
+    pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
+    _send_vpn_route(pe1)
+    _expect_static_route(pe2, True)
+    found, _ = topotest.run_and_expect(
+        lambda: bool(_vpn_route_paths(pe2)), True, count=60, wait=1
+    )
+    assert found, "pe2: the route of the EVPN instance is not in the VPN table"
+
+    edit_ok(pe2, "delete", UNDERLAY_BGP)
+    _, paths = topotest.run_and_expect(
+        lambda: _vpn_route_paths(pe2), [], count=30, wait=1
+    )
+    assert (
+        paths == []
+    ), f"pe2: the VPN table keeps the route of the deleted EVPN instance: {paths}"
+    assert not tgen.routers_have_failure(), tgen.errors
+
+    edit_ok(
+        pe2,
+        "merge",
+        SVC,
+        {"frr-services:services": {"l3vpn": [_underlay_entry("pe2")]}},
+    )
+    _expect_underlay_works(tgen)
+    _stop_vpn_route(pe1)
+    _expect_static_route(pe2, False)
 
 
 if __name__ == "__main__":
