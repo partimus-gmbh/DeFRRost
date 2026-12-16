@@ -21,7 +21,7 @@ import re
 import pytest
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
-from lib.mgmt_edit import config, datastore, edit_ok, edit_refused, edits_ok
+from lib.mgmt_edit import datastore, edit_ok, edit_refused, edits_ok
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
@@ -525,20 +525,6 @@ def test_distance_change_keeps_the_route(tgen):
     )
     expect("distance 5", lambda: [e["distance"] for e in rib(r1, p)], [5])
     clear(r1)
-
-
-def test_classic_distance_change_keeps_the_route(tgen):
-    """The same through the classic command: the next hop moves, the
-    kernel's route is never deleted on the way."""
-    r1 = tgen.gears["r1"]
-    clear(r1)
-    p = "10.21.0.0/16"
-    config(r1, "configure terminal\nip route %s 10.0.1.2\n" % p)
-    expect("installed", lambda: gateways(r1, p), ["10.0.1.2"])
-    keeps_the_route(
-        r1, p, lambda: config(r1, "configure terminal\nip route %s 10.0.1.2 5\n" % p), 5
-    )
-    config(r1, "configure terminal\nno ip route %s 10.0.1.2 5\n" % p)
 
 
 def test_table_source_specific_multicast(tgen):

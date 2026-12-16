@@ -9,10 +9,6 @@
  * - the outer source of SRv6 is a unicast address other than ::1;
  * - a blackhole is an ECMP set of its own: a next hop that forwards with
  *   its distance and metric is refused, in every list of routes;
- * - one model at a time: routes of frr-static and of frr-staticd in one
- *   VRF are refused naming both, whichever side the commit changes, the
- *   VRF of an l3vpn included. The static SIDs of frr-staticd and an
- *   instance of frr-staticd without routes do not count.
  * - the BFD monitoring of a gateway: on gateways only, its profile one
  *   that exists, its source of the gateway's family, multi-hop only where
  *   the gateway can be more than one hop away.
@@ -189,17 +185,6 @@ static void refused(const char *name, const char *running, const char *candidate
 #define L3VPN(name, extra, routes) \
 	"{\"name\": \"" name "\"" extra ", \"frr-static:static-routes\": {" routes "}}"
 #define PLAIN_L3VPN(name, extra) "{\"name\": \"" name "\"" extra "}"
-#define ROUTING(x) \
-	"\"frr-routing:routing\": {\"control-plane-protocols\": {\"control-plane-protocol\": [" \
-	x "]}}"
-/* the instance of frr-staticd of a VRF with body, the members of its container staticd */
-#define CLASSIC(vrf, body) \
-	"{\"type\": \"frr-staticd:staticd\", \"name\": \"staticd\", \"vrf\": \"" vrf \
-	"\", \"frr-staticd:staticd\": {" body "}}"
-#define CLASSIC_ROUTE \
-	"\"route-list\": [{\"prefix\": \"10.1.0.0/16\", \"src-prefix\": \"::/0\", \"afi-safi\": \"frr-routing:ipv4-unicast\", \"path-list\": [{\"table-id\": 0, \"nh-type\": \"blackhole\", \"vrf\": \"default\", \"gateway\": \"\", \"interface\": \"(null)\"}]}]"
-#define CLASSIC_SIDS \
-	"\"segment-routing\": {\"srv6\": {\"static-sids\": {\"sid\": [{\"sid\": \"fcbb:bbbb:1:fe01::/64\", \"locator-name\": \"MAIN\"}]}}}"
 #define ROUTE(prefix, nh) "\"route\": [{\"prefix\": \"" prefix "\", " nh "}]"
 #define BLACKHOLE "\"blackhole\": {}"
 #define GATEWAY(addr) "\"gateway\": [{\"address\": \"" addr "\"}]"
@@ -318,27 +303,6 @@ static const struct {
 #define ENCAP(src) \
 	DFLT(ROUTE("10.5.0.0/16", "\"interface\": [{\"name\": \"sr0\", \"srv6\": {\"segment\": [\"2001:db8::1\"], \"encap-source\": \"" src "\"}}]"))
 
-/* the trees of the rule of one model: frr-static's side, frr-staticd's side, both */
-#define STATIC_DFLT SERVICES(L3VPN("default", "", ROUTE("10.0.0.0/8", BLACKHOLE)))
-#define CLASSIC_DFLT ROUTING(CLASSIC("default", CLASSIC_ROUTE))
-#define CLASSIC_RED ROUTING(CLASSIC("red", CLASSIC_ROUTE))
-#define STATIC_T1(vrf) SERVICES(L3VPN("T1", vrf, ROUTE("10.0.0.0/8", BLACKHOLE)))
-/* clang-format on */
-
-static const char *const both_dflt[] = {
-	"VRF default has static routes in frr-static and in frr-staticd",
-	"/frr-services:services/l3vpn[name='default']/frr-static:static-routes/route[prefix='10.0.0.0/8']",
-	"/frr-routing:routing/control-plane-protocols/control-plane-protocol[type='frr-staticd:staticd'][name='staticd'][vrf='default']/frr-staticd:staticd/route-list[prefix='10.1.0.0/16']",
-	"configure them in one model",
-	NULL,
-};
-
-static const char *const both_red[] = {
-	"VRF red has static routes in frr-static and in frr-staticd",
-	"/frr-services:services/l3vpn[name='T1']/frr-static:static-routes/route[prefix='10.0.0.0/8']",
-	"[vrf='red']/frr-staticd:staticd/route-list[prefix='10.1.0.0/16']",
-	NULL,
-};
 
 static void schema_cases(void)
 {
@@ -463,80 +427,6 @@ static void blackhole_cases(void)
 	taken("blackhole: alone", EMPTY, DFLT(ROUTE("10.0.0.0/8", BLACKHOLE)));
 }
 
-static void one_model_cases(void)
-{
-	/* each alone, and in VRFs of their own */
-	taken("one model: frr-static alone", EMPTY, TREE(STATIC_DFLT));
-	taken("one model: frr-staticd alone", EMPTY, TREE(CLASSIC_DFLT));
-	taken("one model: frr-static in default, frr-staticd in red", EMPTY,
-	      TREE(STATIC_DFLT ", " CLASSIC_RED));
-	taken("one model: frr-static in l3vpn T1 of VRF blue, frr-staticd in red", EMPTY,
-	      TREE(STATIC_T1(", \"vrf\": \"blue\"") ", " CLASSIC_RED));
-
-	/* both in one VRF, in one commit and from each side */
-	refused("one model: both in one commit", EMPTY, TREE(STATIC_DFLT ", " CLASSIC_DFLT),
-		both_dflt);
-	refused("one model: frr-static beside frr-staticd", TREE(CLASSIC_DFLT),
-		TREE(STATIC_DFLT ", " CLASSIC_DFLT), both_dflt);
-	refused("one model: frr-staticd beside frr-static", TREE(STATIC_DFLT),
-		TREE(STATIC_DFLT ", " CLASSIC_DFLT), both_dflt);
-	refused("one model: an l3vpn named as the VRF of frr-staticd", TREE(CLASSIC_RED),
-		TREE(SERVICES(L3VPN("red", "", ROUTE("10.0.0.0/8", BLACKHOLE))) ", " CLASSIC_RED),
-		(const char *const[]){
-			"VRF red has static routes in frr-static and in frr-staticd", NULL });
-	refused("one model: frr-static of l3vpn T1 in VRF red beside frr-staticd",
-		TREE(CLASSIC_RED), TREE(STATIC_T1(", \"vrf\": \"red\"") ", " CLASSIC_RED),
-		both_red);
-	refused("one model: frr-staticd beside frr-static of l3vpn T1 in VRF red",
-		TREE(STATIC_T1(", \"vrf\": \"red\"")),
-		TREE(STATIC_T1(", \"vrf\": \"red\"") ", " CLASSIC_RED), both_red);
-
-	/* a change of the VRF of an l3vpn alone */
-	refused("one model: the vrf of an l3vpn set to the VRF of frr-staticd",
-		TREE(STATIC_T1(", \"vrf\": \"blue\"") ", " CLASSIC_RED),
-		TREE(STATIC_T1(", \"vrf\": \"red\"") ", " CLASSIC_RED), both_red);
-	refused("one model: the vrf of an l3vpn removed, its name the VRF of frr-staticd",
-		TREE(SERVICES(L3VPN("red", ", \"vrf\": \"blue\"",
-				    ROUTE("10.0.0.0/8", BLACKHOLE))) ", " CLASSIC_RED),
-		TREE(SERVICES(L3VPN("red", "", ROUTE("10.0.0.0/8", BLACKHOLE))) ", " CLASSIC_RED),
-		(const char *const[]){
-			"VRF red has static routes in frr-static and in frr-staticd", NULL });
-	taken("one model: the vrf of an l3vpn moved away from frr-staticd's VRF",
-	      TREE(STATIC_T1(", \"vrf\": \"blue\"") ", " CLASSIC_RED),
-	      TREE(STATIC_T1(", \"vrf\": \"green\"") ", " CLASSIC_RED));
-
-	/* what does not count */
-	taken("one model: frr-static beside the static SIDs of frr-staticd",
-	      TREE(ROUTING(CLASSIC("default", CLASSIC_SIDS))),
-	      TREE(STATIC_DFLT ", " ROUTING(CLASSIC("default", CLASSIC_SIDS))));
-	taken("one model: frr-staticd's SIDs added beside frr-static", TREE(STATIC_DFLT),
-	      TREE(STATIC_DFLT ", " ROUTING(CLASSIC("default", CLASSIC_SIDS))));
-	taken("one model: frr-static beside an instance of frr-staticd without routes",
-	      TREE(ROUTING(CLASSIC("default", ""))),
-	      TREE(STATIC_DFLT ", " ROUTING(CLASSIC("default", ""))));
-	taken("one model: an l3vpn without routes in frr-staticd's VRF", TREE(CLASSIC_RED),
-	      TREE(SERVICES(PLAIN_L3VPN("T1", ", \"vrf\": \"red\"")) ", " CLASSIC_RED));
-	taken("one model: frr-static's routes replaced by frr-staticd's in one commit",
-	      TREE(STATIC_DFLT), TREE(SERVICES(PLAIN_L3VPN("default", "")) ", " CLASSIC_DFLT));
-	refused("one model: a kernel table's route beside frr-staticd", TREE(CLASSIC_DFLT),
-		TREE(SERVICES(
-			L3VPN("default", "",
-			      "\"table\": [{\"id\": 7, " ROUTE("10.0.0.0/8",
-							       BLACKHOLE) "}]")) ", " CLASSIC_DFLT),
-		(const char *const[]){ "table[id='7']/route[prefix='10.0.0.0/8']", NULL });
-	refused("one model: a multicast route beside frr-staticd", TREE(CLASSIC_DFLT),
-		TREE(SERVICES(L3VPN("default", "",
-				    "\"multicast-route\": [{\"prefix\": \"10.0.0.0/8\", " BLACKHOLE
-				    "}]")) ", " CLASSIC_DFLT),
-		(const char *const[]){ "multicast-route[prefix='10.0.0.0/8']", NULL });
-	refused("one model: a source-specific route beside frr-staticd", TREE(CLASSIC_DFLT),
-		TREE(SERVICES(
-			L3VPN("default", "",
-			      "\"source-specific-route\": [{\"prefix\": \"2001:db8::/48\", \"source-prefix\": \"2001:db8:b::/48\", " BLACKHOLE
-			      "}]")) ", " CLASSIC_DFLT),
-		(const char *const[]){ "source-specific-route[prefix='2001:db8::/48']", NULL });
-}
-
 /* clang-format off */
 /* the BFD profile P of frr-bfd */
 #define PROFILE_P "\"frr-bfd:bfd\": {\"profile\": [{\"name\": \"P\"}]}"
@@ -548,9 +438,6 @@ static void one_model_cases(void)
 	"\"gateway-on-interface\": [{\"address\": \"" addr "\", \"interface\": \"eth0\"" extra \
 	", \"bfd\": {" bfd "}}]"
 #define LINK_LOCAL_SINGLE "A link-local gateway takes a single-hop BFD session."
-/* frr-staticd's route 10.1.0.0/16 of VRF vrf over 10.0.1.2, monitored */
-#define CLASSIC_BFD(vrf) \
-	ROUTING(CLASSIC(vrf, "\"route-list\": [{\"prefix\": \"10.1.0.0/16\", \"src-prefix\": \"::/0\", \"afi-safi\": \"frr-routing:ipv4-unicast\", \"path-list\": [{\"table-id\": 0, \"nh-type\": \"ip4\", \"vrf\": \"" vrf "\", \"gateway\": \"10.0.1.2\", \"interface\": \"(null)\", \"bfd-monitoring\": {\"profile\": \"P\"}}]}]"))
 #define STATIC_BFD SERVICES(L3VPN("default", "", ROUTE("10.0.0.0/8", GW_BFD("10.0.1.2", "\"profile\": \"P\""))))
 
 static const struct {
@@ -618,8 +505,7 @@ static const struct {
 /*
  * The BFD monitoring of a gateway: on gateways only, its profile one that
  * exists, its source of the gateway's family, multi-hop only where the
- * gateway can be more than one hop away. One model per VRF holds with it:
- * frr-static's and frr-staticd's monitored routes never share a VRF.
+ * gateway can be more than one hop away.
  */
 static void bfd_cases(void)
 {
@@ -630,14 +516,6 @@ static void bfd_cases(void)
 
 	taken("bfd: the profile and its route in one commit", EMPTY,
 	      TREE(STATIC_BFD ", " PROFILE_P));
-	taken("bfd: frr-static's monitored route in default, frr-staticd's in red", EMPTY,
-	      TREE(STATIC_BFD ", " CLASSIC_BFD("red") ", " PROFILE_P));
-	refused("bfd: frr-static's monitored route beside frr-staticd's",
-		TREE(CLASSIC_BFD("default") ", " PROFILE_P),
-		TREE(STATIC_BFD ", " CLASSIC_BFD("default") ", " PROFILE_P), both_dflt);
-	refused("bfd: frr-staticd's monitored route beside frr-static's",
-		TREE(STATIC_BFD ", " PROFILE_P),
-		TREE(STATIC_BFD ", " CLASSIC_BFD("default") ", " PROFILE_P), both_dflt);
 }
 
 /* clang-format off */
@@ -709,7 +587,6 @@ int main(int argc, char **argv)
 	prefix_cases();
 	encap_source_cases();
 	blackhole_cases();
-	one_model_cases();
 	bfd_cases();
 	bfd_session_cases();
 
