@@ -13,6 +13,7 @@ frr-static in mgmtd: what mgmtd refuses beside the schema.
   in a VRF where frr-static has routes, and a change of the VRF of an
   l3vpn alone that brings its routes into such a VRF. Running stays as
   it was.
+- staticd refuses an ECMP set larger than zebra takes.
 - A blackhole is an ECMP set of its own: a next hop that forwards with
   its distance and metric is refused.
 - The outer source of SRv6 of a next hop is a unicast address other than
@@ -47,7 +48,7 @@ def tgen(request):
     tgen = Topogen({"s1": ("r1",)}, request.module.__name__)
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(
-        os.path.join(CWD, "r1/frr.conf"), daemons=["zebra", "staticd"]
+        os.path.join(CWD, "r1/frr.conf"), daemons=[("zebra", "-e 2"), "staticd"]
     )
     tgen.start_router()
     yield tgen
@@ -224,6 +225,30 @@ def test_blackhole_beside_forwarding_refused(tgen, blackhole, gateway, shared):
     )
     route["blackhole"] = {"distance": 250}
     edit_ok(r1, "merge", SERVICES, l3vpn("default", [route]))
+    clear(r1)
+
+
+def test_ecmp_over_zebra_refused(tgen):
+    """zebra takes two next hops in one route (-e 2): staticd refuses a set
+    of three, and takes them at two distances."""
+    r1 = tgen.gears["r1"]
+    clear(r1)
+    gws = [{"address": "10.0.1.%d" % n} for n in (2, 3, 4)]
+    edit_refused(
+        r1,
+        "merge",
+        SERVICES,
+        l3vpn("default", [{"prefix": "10.0.0.0/8", "gateway": gws}]),
+        "3 next hops share distance 1 and metric 0, zebra takes 2 in one route",
+        SERVICES,
+    )
+    gws[2]["distance"] = 2
+    edit_ok(
+        r1,
+        "merge",
+        SERVICES,
+        l3vpn("default", [{"prefix": "10.0.0.0/8", "gateway": gws}]),
+    )
     clear(r1)
 
 

@@ -1715,8 +1715,8 @@ def test_frr_reload_c_locale_text(tgen):
 
 def test_frr_reload(tgen):
     """frr-reload.py compares the YANG section as data and loads a changed
-    one, an object the file no longer has is removed, and a reload of one
-    other daemon never touches it. frr-reload replaces the configuration
+    one, an object the file no longer has is removed, and a reload of a
+    daemon that reads the change is refused and never touches it. frr-reload replaces the configuration
     with the file's, so a file without a section means no model-driven
     configuration: the reload removes frr-services."""
     r1 = tgen.gears["r1"]
@@ -1740,9 +1740,13 @@ def test_frr_reload(tgen):
     assert "YANG Section To Load" in out, out
     assert {MODULE: services(r1)} == EXPECTED
 
-    out = reload("test", with_section(text, new), daemon="staticd")
-    assert "YANG Section To Load" not in out, out
-    reload("reload", with_section(text, new), daemon="staticd")
+    # staticd reads the vrf of every l3vpn: a reload of staticd alone cannot
+    # add one, it is refused and leaves the section as it was
+    fname = topotest.get_file(with_section(text, new))
+    try:
+        refused_for(r1, fname, ("staticd",), ("frr-services",))
+    finally:
+        os.unlink(fname)
     assert {MODULE: services(r1)} == EXPECTED
 
     reload("reload", with_section(text, new))
@@ -1852,14 +1856,15 @@ def test_frr_reload_daemon_held_by_mgmtd(tgen):
     """A reload of one daemon whose configuration in the file's YANG section
     changed fails and names mgmtd, as preview and as reload: the section is
     mgmtd's, so that reload would apply none of it. A daemon whose
-    configuration the change leaves alone reloads."""
+    configuration the change leaves alone reloads: staticd takes nothing of
+    a bridge domain."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     new = copy(EXPECTED)
     new[MODULE]["l3vpn"].append({"name": "T31", "vrf": "t31"})
     fname = topotest.get_file(with_section(text, new))
     try:
-        for daemon in ("bgpd", "zebra"):
+        for daemon in ("bgpd", "zebra", "staticd"):
             for mode in ("test", "reload"):
                 cmd = "%s --%s %s --daemon %s" % (RELOAD, mode, fname, daemon)
                 status, out, err = r1.net.cmd_status(cmd, warn=False)
@@ -1868,7 +1873,13 @@ def test_frr_reload_daemon_held_by_mgmtd(tgen):
                 assert "YANG Section To Load" not in out, (cmd, out)
                 assert {MODULE: services(r1)} == EXPECTED
 
-        r1.cmd_raises("%s --reload %s --daemon staticd" % (RELOAD, fname))
+        vni = copy(EXPECTED)
+        vni[MODULE]["l3vpn"][0]["vpls"][0]["domain"][0]["evpn"]["vni"] = 101
+        other = topotest.get_file(with_section(text, vni))
+        try:
+            r1.cmd_raises("%s --reload %s --daemon staticd" % (RELOAD, other))
+        finally:
+            os.unlink(other)
         assert {MODULE: services(r1)} == EXPECTED
 
         r1.cmd_raises("%s --reload %s" % (RELOAD, fname))
@@ -1895,7 +1906,7 @@ def test_frr_reload_daemon_file_without_section(tgen):
     r1 = tgen.gears["r1"]
     fname = topotest.get_file(text_part(r1) + "\n")
     try:
-        for daemon in ("bgpd", "zebra"):
+        for daemon in ("bgpd", "zebra", "staticd"):
             for mode in ("test", "reload"):
                 cmd = "%s --%s %s --daemon %s" % (RELOAD, mode, fname, daemon)
                 status, out, err = r1.net.cmd_status(cmd, warn=False)
