@@ -525,6 +525,9 @@ void bfd_session_snapshot(const struct bfd_session *bs, struct bfd_session_snaps
 	f.xmt_to = bs->xmt_TO;
 	f.xmt_to_jittered = bs->xmt_TO_actual;
 	f.detect_to = bs->detect_TO;
+	/* an offloaded session's data plane times it while it is not shut down */
+	f.detection_timed = bs->bdc ? !CHECK_FLAG(bs->flags, BFD_SESS_FLAG_SHUTDOWN)
+				    : bs->recvtimer_ev != NULL;
 	f.echo_xmt_to = bs->echo_xmt_TO;
 	f.echo_detect_to = bs->echo_detect_TO;
 	for (i = 0; i < BFD_STATE_RTT_SAMPLES && i < BFD_RTT_SAMPLE; i++)

@@ -106,7 +106,7 @@ void bfd_state_map(const struct bfd_state_facts *f, struct bfd_state_entry *e)
 
 	e->transmit = f->xmt_to;
 	e->receive = bfd_negotiated_rx_us(f->cur_required_min_rx, f->remote_desired_min_tx);
-	e->has_detection_time = f->detect_to > 0;
+	e->has_detection_time = f->detection_timed && f->detect_to > 0;
 	e->detection_time = f->detect_to;
 	e->has_jittered_transmit = f->xmt_to_jittered > 0;
 	e->jittered_transmit = f->xmt_to_jittered;

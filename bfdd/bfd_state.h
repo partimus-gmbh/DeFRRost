@@ -107,6 +107,12 @@ struct bfd_state_facts {
 	uint64_t xmt_to;
 	uint64_t xmt_to_jittered;
 	uint64_t detect_to;
+	/*
+	 * the session times its peer's control packets now: its detection
+	 * timer runs (not while down without packets of the peer, shut down,
+	 * in demand mode)
+	 */
+	bool detection_timed;
 	uint64_t echo_xmt_to;
 	uint64_t echo_detect_to;
 	uint64_t rtt[BFD_STATE_RTT_SAMPLES];
@@ -172,6 +178,7 @@ struct bfd_state_entry {
 	/* negotiated: the interval of sending, of receiving, the detection time */
 	uint64_t transmit;
 	uint64_t receive;
+	/* while the session times its peer's control packets */
 	bool has_detection_time;
 	uint64_t detection_time;
 	bool has_jittered_transmit;

@@ -185,6 +185,7 @@ static void facts_of(struct bfd_state_facts *f, size_t k, size_t h, size_t s, si
 	f->xmt_to = 400000;
 	f->xmt_to_jittered = 350000;
 	f->detect_to = 1000000;
+	f->detection_timed = true;
 	f->echo_xmt_to = 50000;
 	f->echo_detect_to = 250000;
 	f->up_at = UP_AT;
@@ -371,6 +372,7 @@ static bool negotiated(void)
 		ok = number_is("receive-interval", e.receive, cases[i].receive) && ok;
 	}
 	f.detect_to = 0;
+	f.detection_timed = true;
 	f.xmt_to_jittered = 0;
 	bfd_state_map(&f, &e);
 	ok = number_is("detection-time given", e.has_detection_time, false) && ok;
@@ -379,6 +381,10 @@ static bool negotiated(void)
 	bfd_state_map(&f, &e);
 	ok = number_is("detection-time given", e.has_detection_time, true) && ok;
 	ok = number_is("detection-time", e.detection_time, (uint64_t)255 * UINT32_MAX) && ok;
+	/* not timed now: down without the peer's packets, shut down, demand */
+	f.detection_timed = false;
+	bfd_state_map(&f, &e);
+	ok = number_is("detection-time given while untimed", e.has_detection_time, false) && ok;
 	return ok;
 }
 
