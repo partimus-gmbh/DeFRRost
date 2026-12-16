@@ -797,3 +797,62 @@ def apply_line(services, line):
     if not tree:
         del entry[TOP]
     return services
+
+
+# lines that open another block than a vrf's
+OPENERS = ("router ", "interface ", "route-map ", "segment-routing", "mpls ", "bfd")
+CONFIG_MODE = re.compile(r"(conf|configure)( t| terminal)?$|c t$")
+VTY_ROUTE = re.compile(r"(no )?(ip route|ipv6 route|ip mroute) (\S+)")
+
+
+def _route_command(line):
+    "line is a classic static route command (with its no form)."
+    m = VTY_ROUTE.match(line)
+    if not m:
+        return False
+    # pimd's ip mroute of an interface names the interface first
+    return m.group(2) != "ip mroute" or "/" in m.group(3)
+
+
+def split_config(text):
+    """The lines of vtysh input text in order, as segments: ("routes",
+    [route lines]) for the static route commands, each with the vrf of
+    its vrf block, ("cli", [lines]) for the rest, which enters the
+    configuration mode again and the vrf block it was in. The lines that
+    enter or leave the configuration mode go."""
+    segments = []
+    config = None
+    vrf = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line == "end":
+            continue
+        if CONFIG_MODE.match(line) and config is None:
+            config = line
+            continue
+        if _route_command(line):
+            if vrf is not None and " vrf " not in " %s " % line:
+                line = "%s vrf %s" % (line, vrf)
+            if not segments or segments[-1][0] != "routes":
+                segments.append(("routes", []))
+            segments[-1][1].append(line)
+            continue
+        if VRF_BLOCK.match(line):
+            # the block's line goes with the first line of it that stays
+            vrf = VRF_BLOCK.match(line).group(1)
+            continue
+        if line in ("exit", "exit-vrf"):
+            # it leaves the block the open part of the input is in
+            if segments and segments[-1][0] == "cli":
+                segments[-1][1].append(raw)
+            vrf = None
+            continue
+        if line.startswith(OPENERS):
+            vrf = None
+        if not segments or segments[-1][0] != "cli":
+            head = [config] if config else []
+            if vrf is not None:
+                head.append("vrf %s" % vrf)
+            segments.append(("cli", head))
+        segments[-1][1].append(raw)
+    return [s for s in segments if s[0] == "routes" or s[1]]
