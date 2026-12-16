@@ -626,3 +626,99 @@ def test_static_sids_stay():
 def test_bfd_session_pairs(lines, pairs):
     found = static.bfd_conflicts(static.read("\n".join(lines) + "\n"))
     assert len(found) == pairs
+
+
+def by_name(services, name="default"):
+    return next(e for e in services["l3vpn"] if e["name"] == name)
+
+
+def applied(services, *lines):
+    for line in lines:
+        static.apply_line(services, line)
+    return services
+
+
+def test_apply_adds_into_the_l3vpn_of_the_vrf():
+    services = {"l3vpn": [{"name": "t1", "vrf": "blue"}]}
+    applied(
+        services,
+        "ip route 10.0.0.0/24 192.0.2.1",
+        "ip route 10.0.0.0/24 192.0.2.2 20",
+        "ip route 10.1.0.0/24 Null0 vrf blue",
+    )
+    assert by_name(services, "t1") == {
+        "name": "t1",
+        "vrf": "blue",
+        SR: {"route": [{"prefix": "10.1.0.0/24", "blackhole": {}}]},
+    }
+    assert by_name(services) == {
+        "name": "default",
+        SR: {
+            "route": [
+                {
+                    "prefix": "10.0.0.0/24",
+                    "gateway": [
+                        {"address": "192.0.2.1"},
+                        {"address": "192.0.2.2", "distance": 20},
+                    ],
+                }
+            ]
+        },
+    }
+
+
+def test_apply_replaces_a_next_hop_given_again():
+    services = applied(
+        {}, "ip route 10.0.0.0/24 192.0.2.1 tag 5", "ip route 10.0.0.0/24 192.0.2.1 30"
+    )
+    assert by_name(services)[SR]["route"][0]["gateway"] == [
+        {"address": "192.0.2.1", "distance": 30}
+    ]
+
+
+def test_apply_removes():
+    services = applied(
+        {},
+        "ip route 10.0.0.0/24 192.0.2.1",
+        "ip route 10.0.0.0/24 192.0.2.2",
+        "ip route 10.1.0.0/24 192.0.2.1 table 10",
+        "no ip route 10.0.0.0/24 192.0.2.1 20",
+    )
+    tree = by_name(services)[SR]
+    assert tree["route"] == [
+        {"prefix": "10.0.0.0/24", "gateway": [{"address": "192.0.2.2"}]}
+    ]
+    applied(
+        services,
+        "no ip route 10.0.0.0/24 192.0.2.2",
+        "no ip route 10.1.0.0/24 192.0.2.1 table 10",
+    )
+    assert by_name(services) == {"name": "default"}
+
+
+def test_apply_removes_the_blackhole():
+    services = applied(
+        {}, "ip route 10.0.0.0/24 blackhole", "no ip route 10.0.0.0/24 Null0"
+    )
+    assert by_name(services) == {"name": "default"}
+
+
+def test_apply_removes_what_is_not_there():
+    services = {"l3vpn": [{"name": "default"}]}
+    applied(
+        services,
+        "no ip route 10.0.0.0/24 192.0.2.1",
+        "no ip route 10.1.0.0/24 r1-eth0 vrf red",
+    )
+    assert services == {"l3vpn": [{"name": "default"}]}
+
+
+def test_apply_leak_makes_the_l3vpn():
+    services = applied({}, "ip route 10.0.0.0/24 192.0.2.1 nexthop-vrf red")
+    assert by_name(services, "red") == {"name": "red"}
+    assert by_name(services)[SR]["route"][0]["gateway"][0]["l3vpn"] == "red"
+
+
+def test_apply_refuses():
+    with pytest.raises(static.Refused):
+        static.apply_line({}, "ip route 2001:db8::/64 2001:db8::1")
