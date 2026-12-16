@@ -24,6 +24,27 @@ nodist_tests_staticd_test_static_model_rules_SOURCES = \
 EXTRA_DIST += \
 	tests/staticd/test_static_model_rules.py \
 	# end
+# the routes that are one BFD session agree on its settings, exhaustively over pairs
+if STATICD
+check_PROGRAMS += tests/staticd/test_static_model_bfd_session
+endif
+tests_staticd_test_static_model_bfd_session_CFLAGS = $(TESTS_CFLAGS)
+tests_staticd_test_static_model_bfd_session_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_staticd_test_static_model_bfd_session_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_staticd_test_static_model_bfd_session_SOURCES = \
+	tests/staticd/test_static_model_bfd_session.c \
+	staticd/static_model_plan.c \
+	staticd/static_model_rules.c \
+	# end
+nodist_tests_staticd_test_static_model_bfd_session_SOURCES = \
+	yang/frr-bfd.yang.c \
+	yang/frr-services.yang.c \
+	yang/frr-static.yang.c \
+	yang/frr-staticd.yang.c \
+	# end
+EXTRA_DIST += \
+	tests/staticd/test_static_model_bfd_session.py \
+	# end
 # the plan of a route entry, exhaustively over small domains
 if STATICD
 check_PROGRAMS += tests/staticd/test_static_model_plan

@@ -111,6 +111,16 @@ CASES = [
     "bfd: frr-static's monitored route in default, frr-staticd's in red",
     "bfd: frr-static's monitored route beside frr-staticd's",
     "bfd: frr-staticd's monitored route beside frr-static's",
+    "bfd session: two routes with two profiles in one commit",
+    "bfd session: the second route with another profile in a later commit",
+    "bfd session: one route's profile changed away from the other's",
+    "bfd session: both routes' profile changed in one commit",
+    "bfd session: a route and a route of a kernel table",
+    "bfd session: a route and a multicast route",
+    "bfd session: a route of another l3vpn leaking into the VRF",
+    "bfd session: a route of another l3vpn in its own VRF",
+    "bfd session: one gateway on two interfaces with two profiles",
+    "bfd session: one gateway on two interfaces and without interface",
 ]
 
 for case in CASES:

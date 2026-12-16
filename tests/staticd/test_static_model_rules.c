@@ -640,6 +640,61 @@ static void bfd_cases(void)
 		TREE(STATIC_BFD ", " CLASSIC_BFD("default") ", " PROFILE_P), both_dflt);
 }
 
+/* clang-format off */
+/* the BFD profiles P and Q of frr-bfd */
+#define PROFILES_PQ "\"frr-bfd:bfd\": {\"profile\": [{\"name\": \"P\"}, {\"name\": \"Q\"}]}"
+/* the default l3vpn with routes, the l3vpn T1 (VRF t1) with routes t1, the profiles P and Q */
+#define DFLT_T1_PQ(routes, t1) \
+	TREE(SERVICES(L3VPN("default", "", routes) ", " L3VPN("T1", ", \"vrf\": \"t1\"", t1)) ", " PROFILES_PQ)
+#define DFLT_PQ(routes) TREE(SERVICES(L3VPN("default", "", routes)) ", " PROFILES_PQ)
+/* a route of prefix over 10.0.1.2, monitored with profile prof, with the members extra */
+#define MON(prefix, extra, prof) \
+	"{\"prefix\": \"" prefix "\", \"gateway\": [{\"address\": \"10.0.1.2\"" extra ", \"bfd\": {\"profile\": \"" prof "\"}}]}"
+/* a route of prefix over 10.0.1.2 on ifname, monitored with profile prof */
+#define MON_IF(prefix, ifname, prof) \
+	"{\"prefix\": \"" prefix "\", \"gateway-on-interface\": [{\"address\": \"10.0.1.2\", \"interface\": \"" ifname "\", \"bfd\": {\"profile\": \"" prof "\"}}]}"
+/* the routes 10.7.0.0/16 and 10.8.0.0/16 over 10.0.1.2, monitored with the profiles a and b */
+#define TWO(a, b) DFLT_PQ("\"route\": [" MON("10.7.0.0/16", "", a) ", " MON("10.8.0.0/16", "", b) "]")
+#define ONE_P DFLT_PQ("\"route\": [" MON("10.7.0.0/16", "", "P") "]")
+#define WITH_TABLE DFLT_PQ("\"route\": [" MON("10.7.0.0/16", "", "P") "], \"table\": [{\"id\": 100, \"route\": [" MON("10.8.0.0/16", "", "Q") "]}]")
+#define WITH_MULTICAST DFLT_PQ("\"route\": [" MON("10.7.0.0/16", "", "P") "], \"multicast-route\": [" MON("10.8.0.0/16", "", "Q") "]")
+#define T1_EMPTY DFLT_T1_PQ("\"route\": [" MON("10.7.0.0/16", "", "P") "]", "")
+#define T1_LEAK DFLT_T1_PQ("\"route\": [" MON("10.7.0.0/16", "", "P") "]", "\"route\": [" MON("10.8.0.0/16", ", \"l3vpn\": \"default\"", "Q") "]")
+#define T1_OWN DFLT_T1_PQ("\"route\": [" MON("10.7.0.0/16", "", "P") "]", "\"route\": [" MON("10.8.0.0/16", "", "Q") "]")
+#define TWO_IF DFLT_PQ("\"route\": [" MON_IF("10.7.0.0/16", "eth0", "P") ", " MON_IF("10.8.0.0/16", "eth1", "Q") "]")
+#define TWO_IF_AND_NONE DFLT_PQ("\"route\": [" MON_IF("10.7.0.0/16", "eth0", "P") ", " MON_IF("10.8.0.0/16", "eth1", "Q") ", " MON("10.9.0.0/16", "", "P") "]")
+/* clang-format on */
+
+static const char *const session_p_q[] = { "one BFD session", "10.7.0.0/16", "10.8.0.0/16", NULL };
+static const char *const session_if_none[] = { "one BFD session", "10.8.0.0/16", "10.9.0.0/16",
+					       NULL };
+
+/*
+ * The routes whose monitored gateways are one BFD session agree on its
+ * settings, whichever routes, prefixes, lists of routes and l3vpns they
+ * are in and whichever side the commit changes. The refusal names both.
+ */
+static void bfd_session_cases(void)
+{
+	refused("bfd session: two routes with two profiles in one commit", EMPTY, TWO("P", "Q"),
+		session_p_q);
+	refused("bfd session: the second route with another profile in a later commit", ONE_P,
+		TWO("P", "Q"), session_p_q);
+	refused("bfd session: one route's profile changed away from the other's", TWO("P", "P"),
+		TWO("P", "Q"), session_p_q);
+	taken("bfd session: both routes' profile changed in one commit", TWO("P", "P"),
+	      TWO("Q", "Q"));
+	refused("bfd session: a route and a route of a kernel table", EMPTY, WITH_TABLE,
+		session_p_q);
+	refused("bfd session: a route and a multicast route", EMPTY, WITH_MULTICAST, session_p_q);
+	refused("bfd session: a route of another l3vpn leaking into the VRF", T1_EMPTY, T1_LEAK,
+		session_p_q);
+	taken("bfd session: a route of another l3vpn in its own VRF", EMPTY, T1_OWN);
+	taken("bfd session: one gateway on two interfaces with two profiles", EMPTY, TWO_IF);
+	refused("bfd session: one gateway on two interfaces and without interface", TWO_IF,
+		TWO_IF_AND_NONE, session_if_none);
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -656,6 +711,7 @@ int main(int argc, char **argv)
 	blackhole_cases();
 	one_model_cases();
 	bfd_cases();
+	bfd_session_cases();
 
 	printf("end.\n");
 

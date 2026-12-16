@@ -21,6 +21,12 @@ another distance on its session. A route or its l3vpn deleted ends the
 session. staticd, bfdd and mgmtd restart with the monitoring in place.
 A configured single-hop entry beside a monitored gateway, and a gateway
 whose VRF is made after its route.
+
+Routes whose gateways are one session agree on its settings: a commit
+that would give one session two is refused and leaves the sessions as
+they were, whichever route or l3vpn it changes. One link-local gateway
+on two interfaces, and single hop beside multi-hop, are two sessions
+and may differ.
 """
 
 import contextlib
@@ -30,7 +36,7 @@ import shlex
 
 import pytest
 from lib.common_config import kill_router_daemons, start_router_daemons
-from lib.mgmt_edit import config_loads_ok, datastore, edit_ok, edits_ok
+from lib.mgmt_edit import config_loads_ok, datastore, edit_ok, edits_ok, edits_refused
 from lib.topogen import Topogen
 from lib.topolog import logger
 from lib.topotest import run_and_expect
@@ -44,6 +50,7 @@ BFD = "/frr-bfd:bfd"
 GW = "10.0.1.2"
 GW2 = "10.0.2.2"
 GW6 = "2001:db8:1::2"
+LL = "fe80::2"
 FAR = "10.0.3.3"
 P1 = "192.0.2.0/24"
 P2 = "198.51.100.0/24"
@@ -51,6 +58,7 @@ P3 = "203.0.113.0/24"
 P6 = "2001:db8:9::/48"
 # r1 reaches r3 through r2
 TO_R3 = {"prefix": "10.0.3.0/24", "gateway": [{"address": GW}]}
+ONE_SESSION = "one BFD session"
 
 
 @pytest.fixture(scope="module")
@@ -547,6 +555,180 @@ def test_single_hop_entry_beside_a_monitored_gateway(tgen):
     )
     logger.info("sessions to %s without the entry: %s", GW, sessions_to(r1, GW))
     monitoring_works(tgen, P1, GW)
+    reset(tgen)
+
+
+def same_session(node, first, mult):
+    """The check after a refused commit: bfdd of node still runs the
+    session first to GW, up, with detect-multiplier mult."""
+
+    def check():
+        session(node, GW, status="up", id=first["id"], **{"detect-multiplier": mult})
+
+    return check
+
+
+def test_one_session_two_settings_in_one_commit(tgen):
+    """Two routes over one gateway with two profiles in one commit are
+    refused: no session starts."""
+    r1 = tgen.gears["r1"]
+    reset(tgen)
+    set_profiles(r1, P={"detect-multiplier": 4}, Q={"detect-multiplier": 6})
+    edits_refused(
+        r1,
+        [
+            (
+                "merge",
+                SERVICES,
+                routes_of(via(P1, GW, {"profile": "P"}), via(P3, GW, {"profile": "Q"})),
+            )
+        ],
+        ONE_SESSION,
+        [SERVICES],
+        lambda: sessions_to(r1, GW) == [],
+    )
+    reset(tgen)
+
+
+def test_one_session_second_route_later(tgen):
+    """A second route over a monitored gateway with another profile, in a
+    later commit, is refused: the session runs on as before, the first
+    route installed, the second absent."""
+    r1 = tgen.gears["r1"]
+    reset(tgen)
+    set_profiles(r1, P={"detect-multiplier": 4}, Q={"detect-multiplier": 6})
+    set_routes(r1, via(P1, GW, {"profile": "P"}))
+    first = session(r1, GW, status="up", **{"detect-multiplier": 4})
+    expect_installed(r1, P1, [GW])
+    edits_refused(
+        r1,
+        [("merge", SERVICES, routes_of(via(P3, GW, {"profile": "Q"})))],
+        ONE_SESSION,
+        [SERVICES],
+        same_session(r1, first, 4),
+    )
+    expect_installed(r1, P1, [GW])
+    expect_installed(r1, P3, [])
+    reset(tgen)
+
+
+def test_one_session_setting_changed_away(tgen):
+    """Two routes share a session. The profile, then the source of one of
+    them changed away from the other's is refused: the session runs on as
+    before, both routes installed."""
+    r1 = tgen.gears["r1"]
+    reset(tgen)
+    set_profiles(r1, P={"detect-multiplier": 4}, Q={"detect-multiplier": 6})
+    set_routes(r1, via(P1, GW, {"profile": "P"}), via(P3, GW, {"profile": "P"}))
+    first = session(r1, GW, status="up", **{"detect-multiplier": 4})
+    for bfd in ({"profile": "Q"}, {"profile": "P", "source-address": "10.0.1.1"}):
+        edits_refused(
+            r1,
+            [("merge", SERVICES, routes_of(via(P3, GW, bfd)))],
+            ONE_SESSION,
+            [SERVICES],
+            same_session(r1, first, 4),
+        )
+        expect_installed(r1, P1, [GW])
+        expect_installed(r1, P3, [GW])
+    reset(tgen)
+
+
+def test_one_session_both_changed_in_one_commit(tgen):
+    """Both routes of a session change their profile in one commit: taken,
+    the session takes the new profile and stays the same session."""
+    r1 = tgen.gears["r1"]
+    reset(tgen)
+    set_profiles(r1, P={"detect-multiplier": 4}, Q={"detect-multiplier": 6})
+    set_routes(r1, via(P1, GW, {"profile": "P"}), via(P3, GW, {"profile": "P"}))
+    first = session(r1, GW, status="up", **{"detect-multiplier": 4})
+    set_routes(r1, via(P1, GW, {"profile": "Q"}), via(P3, GW, {"profile": "Q"}))
+    session(r1, GW, status="up", id=first["id"], **{"detect-multiplier": 6})
+    expect_installed(r1, P1, [GW])
+    expect_installed(r1, P3, [GW])
+    reset(tgen)
+
+
+def test_one_session_leak_from_another_l3vpn(tgen):
+    """A route of another l3vpn whose gateway leaks into the VRF of a
+    monitored gateway, with another profile, is refused: the session runs
+    on as before."""
+    r1 = tgen.gears["r1"]
+    reset(tgen)
+    set_profiles(r1, P={"detect-multiplier": 4}, Q={"detect-multiplier": 6})
+    set_routes(r1, via(P1, GW, {"profile": "P"}))
+    first = session(r1, GW, status="up", **{"detect-multiplier": 4})
+    leak = routes_of(
+        via(P3, GW, {"profile": "Q"}, l3vpn="default"), name="T1", vrf="t1"
+    )
+    edits_refused(
+        r1,
+        [("merge", SERVICES, leak)],
+        ONE_SESSION,
+        [SERVICES],
+        same_session(r1, first, 4),
+    )
+    expect_installed(r1, P1, [GW])
+    reset(tgen)
+
+
+def test_link_local_on_two_interfaces_two_settings(tgen):
+    """One link-local gateway on two interfaces with two profiles: two
+    sessions, each on its interface with its profile's values."""
+    r1 = tgen.gears["r1"]
+    reset(tgen)
+    set_profiles(r1, P={"detect-multiplier": 4}, Q={"detect-multiplier": 6})
+    set_routes(
+        r1,
+        {
+            "prefix": P6,
+            "gateway-on-interface": [
+                {"address": LL, "interface": "r1-eth0", "bfd": {"profile": "P"}},
+                {"address": LL, "interface": "r1-eth1", "bfd": {"profile": "Q"}},
+            ],
+        },
+    )
+
+    def check():
+        have = sorted(
+            (p.get("interface"), p.get("detect-multiplier"))
+            for p in sessions_to(r1, LL)
+        )
+        want = [("r1-eth0", 4), ("r1-eth1", 6)]
+        return (
+            None if have == want else "sessions to %s: %s, want %s" % (LL, have, want)
+        )
+
+    expect("r1: sessions to %s" % LL, check)
+    reset(tgen)
+    no_session(r1, LL)
+
+
+def test_single_hop_beside_multi_hop_two_settings(tgen):
+    """Single hop and multi-hop to one gateway with two profiles: two
+    sessions, each with its profile's values, the single-hop one up."""
+    r1 = tgen.gears["r1"]
+    reset(tgen)
+    set_profiles(r1, P={"detect-multiplier": 4}, Q={"detect-multiplier": 6})
+    set_routes(
+        r1,
+        via(P1, GW, {"profile": "P"}),
+        via(P3, GW, {"profile": "Q", "multi-hop": True}),
+    )
+
+    def check():
+        have = sorted(
+            (p.get("multihop"), p.get("detect-multiplier"), p.get("status") == "up")
+            for p in sessions_to(r1, GW)
+        )
+        # r2 answers single hop only
+        want = [(False, 4, True), (True, 6, False)]
+        return (
+            None if have == want else "sessions to %s: %s, want %s" % (GW, have, want)
+        )
+
+    expect("r1: sessions to %s" % GW, check)
+    expect_installed(r1, P1, [GW])
     reset(tgen)
 
 
