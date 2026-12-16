@@ -1,0 +1,449 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * What one change of a path's attribute or labels leaves behind
+ * (bgp_path_attr_set(), bgp_path_labels_set()), on the default instance of
+ * a model bgpd: BGP 65001 with the router-id 192.0.2.1, the neighbor
+ * 192.0.2.2 and the aggregate 10.0.0.0/8 in IPv4 unicast. The tables: the
+ * IPv4 unicast RIB (a family whose aggregates count its paths), the IPv6
+ * unicast RIB (none configured), and two tables made by hand as EVPN makes
+ * the table of a VNI and the one of an ES (their owner selects at once).
+ *
+ * A path of 192.0.2.2 starts in every combination of the input flags that
+ * decide its counts (VALID, REMOVED, HISTORY, DAMPED), counted as the code
+ * counts a path in that state. Then its attribute changes from origin IGP
+ * to origin incomplete, in each way the setter takes a change. Due after
+ * it: the path holds the new attribute once and the old one not anymore,
+ * a change of the route sets BGP_PATH_ATTR_CHANGED and the uptime and marks
+ * the destination (queued for a RIB, BGP_NODE_SELECT_PENDING for the
+ * tables of a VNI or an ES), a change of local state does none of it, and
+ * the aggregate's counts equal a count of its contributors made from
+ * scratch. Each case ends with the path gone and the aggregate empty.
+ */
+
+#include <zebra.h>
+
+#include "memory.h"
+#include "prefix.h"
+#include "printfrr.h"
+#include "sockunion.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_label.h"
+#include "bgpd/bgp_path.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_table.h"
+
+#include "tests/bgpd/test_bgp_model_process.h"
+
+static struct bgp *bgp;
+static struct peer *peer;
+static struct bgp_table *vni_table, *es_table;
+static uint32_t serial;
+
+static char case_bad[4096];
+static int failed;
+
+static void due(const char *where, const char *what, long got, long want)
+{
+	size_t len = strlen(case_bad);
+
+	if (got == want || len > sizeof(case_bad) - 200)
+		return;
+	snprintfrr(case_bad + len, sizeof(case_bad) - len, "  %s: %s: %ld, not %ld\n", where, what,
+		   got, want);
+}
+
+static void end(const char *name)
+{
+	if (!case_bad[0])
+		printf("path set, %s: OK\n", name);
+	else {
+		printf("path set, %s: failed\n%s", name, case_bad);
+		failed = 1;
+	}
+	case_bad[0] = '\0';
+}
+
+enum table_kind { T_V4, T_V6, T_VNI, T_ES, T_COUNT };
+
+static const char *const kind_names[T_COUNT] = {
+	"IPv4 unicast with an aggregate",
+	"IPv6 unicast without one",
+	"the table of a VNI",
+	"the table of an ES",
+};
+
+static struct bgp_table *table_of(enum table_kind kind)
+{
+	switch (kind) {
+	case T_V4:
+		return bgp->rib[AFI_IP][SAFI_UNICAST];
+	case T_V6:
+		return bgp->rib[AFI_IP6][SAFI_UNICAST];
+	case T_VNI:
+		return vni_table;
+	case T_ES:
+		return es_table;
+	case T_COUNT:
+		break;
+	}
+	assert(!"no such table");
+	return NULL;
+}
+
+/* A destination nothing else uses, locked once for the case. */
+static struct bgp_dest *dest_new(enum table_kind kind)
+{
+	struct bgp_table *table = table_of(kind);
+	struct prefix p = {};
+	struct prefix_evpn evp = {};
+
+	serial++;
+	switch (kind) {
+	case T_V4:
+		p.family = AF_INET;
+		p.prefixlen = 24;
+		p.u.prefix4.s_addr = htonl(0x0a000000 | (serial << 8));
+		break;
+	case T_V6:
+		p.family = AF_INET6;
+		p.prefixlen = 64;
+		p.u.prefix6.s6_addr[0] = 0x20;
+		p.u.prefix6.s6_addr[1] = 0x01;
+		p.u.prefix6.s6_addr[2] = 0x0d;
+		p.u.prefix6.s6_addr[3] = 0xb8;
+		p.u.prefix6.s6_addr[6] = serial >> 8;
+		p.u.prefix6.s6_addr[7] = serial & 0xff;
+		break;
+	case T_VNI:
+	case T_ES:
+		evp.family = AF_EVPN;
+		evp.prefixlen = sizeof(struct evpn_addr) * 8;
+		evp.prefix.route_type = BGP_EVPN_MAC_IP_ROUTE;
+		evp.prefix.macip_addr.mac.octet[0] = 0x02;
+		evp.prefix.macip_addr.mac.octet[4] = serial >> 8;
+		evp.prefix.macip_addr.mac.octet[5] = serial & 0xff;
+		memcpy(&p, &evp, sizeof(evp));
+		break;
+	case T_COUNT:
+		break;
+	}
+	return bgp_node_get(table, &p);
+}
+
+static struct attr *attr_with_origin(uint8_t origin)
+{
+	struct attr attr = {};
+
+	bgp_attr_default_set(&attr, bgp, origin);
+	return bgp_attr_intern(&attr);
+}
+
+static bool eligible(const struct bgp_path_info *pi)
+{
+	return !BGP_PATH_HOLDDOWN(pi);
+}
+
+static struct bgp_aggregate *aggregate(void)
+{
+	struct prefix p;
+	struct bgp_dest *dest;
+	struct bgp_aggregate *aggr;
+
+	str2prefix("10.0.0.0/8", &p);
+	dest = bgp_node_lookup(bgp->aggregate[AFI_IP][SAFI_UNICAST], &p);
+	assert(dest);
+	aggr = bgp_dest_get_bgp_aggregate_info(dest);
+	bgp_dest_unlock_node(dest);
+	assert(aggr);
+	return aggr;
+}
+
+/* The aggregate's counts against its contributors in the IPv4 RIB, counted now. */
+static void aggregate_recounted(const char *where)
+{
+	struct bgp_aggregate *aggr = aggregate();
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+	long count = 0, incomplete = 0;
+
+	for (dest = bgp_table_top(bgp->rib[AFI_IP][SAFI_UNICAST]); dest;
+	     dest = bgp_route_next(dest))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+			if (pi->sub_type == BGP_ROUTE_AGGREGATE || !eligible(pi))
+				continue;
+			count++;
+			if (pi->attr->origin == BGP_ORIGIN_INCOMPLETE)
+				incomplete++;
+		}
+	due(where, "the aggregate's count", aggr->count, count);
+	due(where, "the aggregate's count of origin incomplete", aggr->incomplete_origin_count,
+	    incomplete);
+}
+
+/* The prefix count of the peer against its counted paths in table, counted now. */
+static void pcount_recounted(const char *where, enum table_kind kind)
+{
+	struct bgp_table *table = table_of(kind);
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+	long count = 0;
+
+	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			if (pi->peer == peer && BGP_PATH_COUNTABLE(pi))
+				count++;
+	due(where, "the prefix count", peer->pcount[table->afi][table->safi], count);
+}
+
+static bool marked(enum table_kind kind, const struct bgp_dest *dest)
+{
+	if (kind == T_VNI || kind == T_ES)
+		return CHECK_FLAG(dest->flags, BGP_NODE_SELECT_PENDING);
+	return CHECK_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED);
+}
+
+static const uint32_t input_flags[] = {
+	BGP_PATH_VALID,
+	BGP_PATH_REMOVED,
+	BGP_PATH_HISTORY,
+	BGP_PATH_DAMPED,
+};
+
+#define STATES (1 << array_size(input_flags))
+
+/* A path of the peer in a new destination, in state (a set of input_flags), counted. */
+static struct bgp_path_info *path_new(enum table_kind kind, unsigned int state, struct attr *attr,
+				      struct bgp_dest **destp)
+{
+	struct bgp_dest *dest = dest_new(kind);
+	struct bgp_path_info *pi;
+	size_t i;
+
+	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, peer, bgp_attr_intern(attr), dest);
+	bgp_path_info_add(dest, pi);
+	/* each through the setters, so that the prefix count takes the path as the code does */
+	for (i = 0; i < array_size(input_flags); i++)
+		if (CHECK_FLAG(state, 1 << i))
+			bgp_path_info_set_flag(dest, pi, input_flags[i]);
+		else
+			bgp_path_info_unset_flag(dest, pi, input_flags[i]);
+	if (eligible(pi))
+		bgp_aggregate_increment(bgp, bgp_dest_get_prefix(dest), pi, table_of(kind)->afi,
+					table_of(kind)->safi);
+	pi->uptime = 1;
+	*destp = dest;
+	return pi;
+}
+
+/* The path goes as a withdrawal takes it, and with it the case's destination. */
+static void path_gone(enum table_kind kind, struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	if (eligible(pi))
+		bgp_aggregate_decrement(bgp, bgp_dest_get_prefix(dest), pi, table_of(kind)->afi,
+					table_of(kind)->safi);
+	bgp_path_info_mark_for_delete(dest, pi);
+	bgp_path_info_reap(dest, pi);
+	bgp_dest_unlock_node(dest);
+}
+
+static void state_name(char *buf, size_t size, enum table_kind kind, unsigned int state)
+{
+	static const char *const names[] = { "valid", "removed", "history", "damped" };
+	size_t i, len;
+
+	len = snprintfrr(buf, size, "%s, flags", kind_names[kind]);
+	for (i = 0; i < array_size(names); i++)
+		if (CHECK_FLAG(state, 1 << i))
+			len += snprintfrr(buf + len, size - len, " %s", names[i]);
+	if (!state)
+		snprintfrr(buf + len, size - len, " none");
+}
+
+static void attr_change(enum table_kind kind, unsigned int state, unsigned int how)
+{
+	struct attr *old = attr_with_origin(BGP_ORIGIN_IGP);
+	struct attr *new = attr_with_origin(BGP_ORIGIN_INCOMPLETE);
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+	bool route = !CHECK_FLAG(how, BGP_PATH_ATTR_SET_LOCAL);
+	char where[128];
+	unsigned long old_refs, new_refs;
+
+	state_name(where, sizeof(where), kind, state);
+	pi = path_new(kind, state, old, &dest);
+	old_refs = old->refcnt;
+	new_refs = new->refcnt;
+
+	if (CHECK_FLAG(how, BGP_PATH_ATTR_SET_AGGREGATE_HELD) && eligible(pi))
+		bgp_aggregate_decrement(bgp, bgp_dest_get_prefix(dest), pi, table_of(kind)->afi,
+					table_of(kind)->safi);
+	/* the setter takes this reference */
+	bgp_path_attr_set(bgp, dest, pi, bgp_attr_intern(new), how);
+	if (CHECK_FLAG(how, BGP_PATH_ATTR_SET_AGGREGATE_HELD) && eligible(pi))
+		bgp_aggregate_increment(bgp, bgp_dest_get_prefix(dest), pi, table_of(kind)->afi,
+					table_of(kind)->safi);
+
+	due(where, "the path holds the new attribute", pi->attr == new, 1);
+	due(where, "the references of the old attribute", old->refcnt, old_refs - 1);
+	due(where, "the references of the new attribute", new->refcnt, new_refs + 1);
+	due(where, "BGP_PATH_ATTR_CHANGED", CHECK_FLAG(pi->flags, BGP_PATH_ATTR_CHANGED) != 0,
+	    route);
+	due(where, "the uptime set", pi->uptime != 1, route);
+	due(where, "the destination marked", marked(kind, dest), route);
+	if (kind == T_V4)
+		aggregate_recounted(where);
+	pcount_recounted(where, kind);
+
+	path_gone(kind, dest, pi);
+	if (kind == T_V4)
+		aggregate_recounted(where);
+	due(where, "the references of the old attribute at the end", old->refcnt, 1);
+	due(where, "the references of the new attribute at the end", new->refcnt, 1);
+	bgp_attr_unintern(&old);
+	bgp_attr_unintern(&new);
+}
+
+static void attr_case(unsigned int how, const char *how_name)
+{
+	enum table_kind kind;
+	unsigned int state;
+	char name[160];
+
+	for (kind = 0; kind < T_COUNT; kind++) {
+		for (state = 0; state < STATES; state++)
+			attr_change(kind, state, how);
+		snprintfrr(name, sizeof(name), "an attribute change %s, %s", how_name,
+			   kind_names[kind]);
+		end(name);
+	}
+}
+
+static struct bgp_labels *labels_of(uint8_t num)
+{
+	struct bgp_labels labels = {};
+	uint8_t i;
+
+	labels.num_labels = num;
+	for (i = 0; i < num; i++)
+		labels.label[i] = (100 + i) << 4;
+	return bgp_labels_intern(&labels);
+}
+
+/* From labels from (count) to labels to (count) on a valid path. */
+static void labels_change(enum table_kind kind, uint8_t from, uint8_t to)
+{
+	struct attr *attr = attr_with_origin(BGP_ORIGIN_IGP);
+	struct bgp_labels *old = from ? labels_of(from) : NULL;
+	/* the same labels are one interned object: the test holds it once */
+	struct bgp_labels *new = from == to ? NULL : to ? labels_of(to) : NULL;
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+	bool change = from != to;
+	unsigned long old_refs = 0, new_refs = 0;
+	char where[128];
+
+	snprintfrr(where, sizeof(where), "%s, %u labels to %u", kind_names[kind], from, to);
+	pi = path_new(kind, 1 /* valid */, attr, &dest);
+	if (old) {
+		bgp_path_info_extra_get(pi);
+		pi->extra->labels = bgp_labels_intern(old);
+	}
+	if (old)
+		old_refs = old->refcnt;
+	if (new)
+		new_refs = new->refcnt;
+
+	due(where, "a change reported", bgp_path_labels_set(bgp, dest, pi, change ? new : old),
+	    change);
+
+	due(where, "the path's labels", BGP_PATH_INFO_NUM_LABELS(pi), to);
+	if (old && change)
+		due(where, "the references of the old labels", old->refcnt, old_refs - 1);
+	if (new && change)
+		due(where, "the references of the new labels", new->refcnt, new_refs + 1);
+	due(where, "BGP_PATH_ATTR_CHANGED", CHECK_FLAG(pi->flags, BGP_PATH_ATTR_CHANGED) != 0,
+	    change);
+	due(where, "the uptime set", pi->uptime != 1, change);
+	due(where, "the destination marked", marked(kind, dest), change);
+
+	path_gone(kind, dest, pi);
+	if (old) {
+		due(where, "the references of the old labels at the end", old->refcnt, 1);
+		bgp_labels_unintern(&old);
+	}
+	if (new) {
+		due(where, "the references of the new labels at the end", new->refcnt, 1);
+		bgp_labels_unintern(&new);
+	}
+	bgp_attr_unintern(&attr);
+}
+
+static void labels_case(void)
+{
+	static const uint8_t steps[][2] = { { 0, 1 }, { 1, 2 }, { 2, 1 },
+					    { 1, 1 }, { 1, 0 }, { 0, 0 } };
+	enum table_kind kind;
+	size_t i;
+	char name[160];
+
+	for (kind = 0; kind < T_COUNT; kind++) {
+		for (i = 0; i < array_size(steps); i++)
+			labels_change(kind, steps[i][0], steps[i][1]);
+		snprintfrr(name, sizeof(name), "a change of the labels, %s", kind_names[kind]);
+		end(name);
+	}
+}
+
+static struct peer *lookup(const char *address)
+{
+	union sockunion su;
+
+	assert(str2sockunion(address, &su) == 0);
+	return peer_lookup(bgp, &su);
+}
+
+int main(void)
+{
+	static const char *const tree[] = {
+		"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",",
+		"\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\",",
+		"\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65001,",
+		"\"address-family\":{\"ipv4-unicast\":{\"admin-state\":\"enable\"}}}],",
+		"\"address-family\":{\"ipv4-unicast\":{\"aggregate\":[{\"prefix\":",
+		"\"10.0.0.0/8\"}]}}}}]}}",
+	};
+	char text[1024] = "";
+	size_t i;
+
+	for (i = 0; i < array_size(tree); i++)
+		strlcat(text, tree[i], sizeof(text));
+	model_process_startup();
+	if (!model_committed(text)) {
+		printf("the commit refused: %s\n", model_refusal());
+		return 2;
+	}
+	bgp = bgp_get_default();
+	assert(bgp);
+	peer = lookup("192.0.2.2");
+	assert(peer);
+	vni_table = bgp_table_init(bgp, AFI_L2VPN, SAFI_EVPN);
+	vni_table->owner_selects = true;
+	es_table = bgp_table_init(bgp, AFI_L2VPN, SAFI_EVPN);
+	es_table->owner_selects = true;
+
+	attr_case(BGP_PATH_ATTR_SET_ROUTE, "of the route");
+	attr_case(BGP_PATH_ATTR_SET_AGGREGATE_HELD, "of the route, aggregates held by the caller");
+	attr_case(BGP_PATH_ATTR_SET_LOCAL, "of local state");
+	labels_case();
+
+	bgp_table_unlock(vni_table);
+	bgp_table_unlock(es_table);
+	model_process_shutdown();
+	return failed;
+}

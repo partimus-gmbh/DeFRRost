@@ -8,7 +8,10 @@
 #ifndef _FRR_BGP_PATH_H
 #define _FRR_BGP_PATH_H
 
+struct attr;
+struct bgp;
 struct bgp_dest;
+struct bgp_labels;
 struct bgp_path_info;
 
 extern void bgp_path_info_add_with_caller(const char *caller, struct bgp_dest *dest,
@@ -23,5 +26,46 @@ extern void bgp_path_info_set_flag(struct bgp_dest *dest, struct bgp_path_info *
 				   uint32_t flag);
 extern void bgp_path_info_unset_flag(struct bgp_dest *dest, struct bgp_path_info *path,
 				     uint32_t flag);
+
+/*
+ * How bgp_path_attr_set() takes a change of the attribute. The default
+ * is the whole of it: the aggregates count the path under its new
+ * attribute, it is a change of the route (uptime, BGP_PATH_ATTR_CHANGED)
+ * and its destination is marked for selection.
+ */
+enum bgp_path_attr_set_how {
+	BGP_PATH_ATTR_SET_ROUTE = 0,
+	/*
+	 * The caller took the path out of the aggregates before it changed
+	 * the path's flags and puts it back after them
+	 * (bgp_aggregate_decrement(), bgp_aggregate_increment()): the
+	 * aggregates' count follows the path's flags, which only the caller
+	 * sees in their final state.
+	 */
+	BGP_PATH_ATTR_SET_AGGREGATE_HELD = 1 << 0,
+	/*
+	 * Only state of this node carried in the attribute changes, nothing
+	 * that is sent or selected on: no change of the route, no selection.
+	 */
+	BGP_PATH_ATTR_SET_LOCAL = 1 << 1,
+};
+
+/*
+ * Replace the attribute of pi, a path in the table of dest, by attr. Takes
+ * the caller's reference of attr (interned) and gives back the path's one
+ * of the old attribute. bgp is the instance whose selection the
+ * destination is queued on (bgp_path_dest_mark()). how: a value of enum
+ * bgp_path_attr_set_how or a combination of them.
+ */
+extern void bgp_path_attr_set(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi,
+			      struct attr *attr, unsigned int how);
+
+/*
+ * Replace the labels of pi, a path in the table of dest, by labels (NULL
+ * or none: no labels), as a change of the route. false and nothing done
+ * where pi carries these labels already.
+ */
+extern bool bgp_path_labels_set(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi,
+				const struct bgp_labels *labels);
 
 #endif /* _FRR_BGP_PATH_H */

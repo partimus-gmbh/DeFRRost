@@ -11,6 +11,8 @@
 #include "lib_errors.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_label.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_path.h"
@@ -173,4 +175,32 @@ void bgp_path_info_unset_flag(struct bgp_dest *dest, struct bgp_path_info *pi, u
 		return;
 
 	bgp_pcount_adjust(dest, pi);
+}
+
+void bgp_path_attr_set(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi,
+		       struct attr *attr, unsigned int how)
+{
+	bgp_attr_unintern(&pi->attr);
+	pi->attr = attr;
+	pi->uptime = monotime(NULL);
+}
+
+bool bgp_path_labels_set(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi,
+			 const struct bgp_labels *labels)
+{
+	struct bgp_labels copy = {};
+	uint8_t num = labels ? labels->num_labels : 0;
+
+	if (bgp_path_info_labels_same(pi, num ? labels->label : NULL, num))
+		return false;
+
+	bgp_path_info_extra_get(pi);
+	bgp_labels_unintern(&pi->extra->labels);
+	pi->extra->labels = NULL;
+	if (num) {
+		memcpy(copy.label, labels->label, sizeof(copy.label));
+		copy.num_labels = num;
+		pi->extra->labels = bgp_labels_intern(&copy);
+	}
+	return true;
 }

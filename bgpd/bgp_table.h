@@ -90,6 +90,13 @@ struct bgp_table {
 
 	/* on the instance's list of emptied RD tables (bgp->emptied_rd_tables) */
 	struct bgp_emptied_rd_tables_item emptied_item;
+	/*
+	 * The table's owner selects a changed destination itself, at once
+	 * (EVPN's tables of a VNI and of an ES): a change of a path marks the
+	 * destination with BGP_NODE_SELECT_PENDING, the selection clears it.
+	 * Every other table queues the destination (bgp_process()).
+	 */
+	bool owner_selects;
 };
 
 DECLARE_LIST(bgp_emptied_rd_tables, struct bgp_table, emptied_item);
@@ -164,6 +171,7 @@ struct bgp_dest {
 #define BGP_NODE_SCHEDULE_FOR_DELETE	(1 << 11)
 #define BGP_NODE_NHT_RESOLVED_NODE	(1 << 12)
 #define BGP_NODE_ZEBRA_ANNOUNCE_EARLY	(1 << 13)
+#define BGP_NODE_SELECT_PENDING		(1 << 14)
 
 	struct bgp_addpath_node_data tx_addpath;
 
