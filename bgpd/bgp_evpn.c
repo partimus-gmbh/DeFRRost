@@ -4703,7 +4703,7 @@ static int install_evpn_remote_route_per_l2vni(struct bgp *bgp, struct bgp_path_
  * Install or uninstall routes of specified type that are appropriate for this
  * particular VNI.
  */
-int install_uninstall_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn, bool install)
+static int install_uninstall_routes_for_vni_walk(struct bgp *bgp, struct evpn_bd *vpn, bool install)
 {
 	struct bgp_rd_iter rd_it;
 	afi_t afi;
@@ -4821,6 +4821,14 @@ int install_uninstall_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn, bool 
 	}
 
 	return 0;
+}
+
+int install_uninstall_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn, bool install)
+{
+	int ret = install_uninstall_routes_for_vni_walk(bgp, vpn, install);
+
+	bgp_path_dest_selections_check();
+	return ret;
 }
 
 /* Install any existing remote routes applicable for this VRF into VRF RIB. This
@@ -5308,12 +5316,18 @@ static int bgp_evpn_install_uninstall_table(struct bgp *bgp, afi_t afi, safi_t s
 /*
  * Install or uninstall route for appropriate VNIs/ESIs.
  */
+/*
+ * Every import and unimport of one route goes through here: the selections
+ * it marked in the tables whose owner selects at once are done when it ends.
+ */
 static int install_uninstall_evpn_route(struct bgp *bgp, afi_t afi, safi_t safi,
 					const struct prefix *p,
 					struct bgp_path_info *pi, int import)
 {
-	return bgp_evpn_install_uninstall_table(bgp, afi, safi, p, pi, import,
-						true, true);
+	int ret = bgp_evpn_install_uninstall_table(bgp, afi, safi, p, pi, import, true, true);
+
+	bgp_path_dest_selections_check();
+	return ret;
 }
 
 void bgp_evpn_import_type2_route(struct bgp_path_info *pi, int import)
@@ -8297,10 +8311,7 @@ static void evpn_bd_hash_free(struct evpn_bd *vpn)
 int bgp_evpn_import_route(struct bgp *bgp, afi_t afi, safi_t safi,
 			  const struct prefix *p, struct bgp_path_info *pi)
 {
-	int ret = install_uninstall_evpn_route(bgp, afi, safi, p, pi, 1);
-
-	bgp_path_dest_selections_check();
-	return ret;
+	return install_uninstall_evpn_route(bgp, afi, safi, p, pi, 1);
 }
 
 /*
@@ -8309,10 +8320,7 @@ int bgp_evpn_import_route(struct bgp *bgp, afi_t afi, safi_t safi,
 int bgp_evpn_unimport_route(struct bgp *bgp, afi_t afi, safi_t safi,
 			    const struct prefix *p, struct bgp_path_info *pi)
 {
-	int ret = install_uninstall_evpn_route(bgp, afi, safi, p, pi, 0);
-
-	bgp_path_dest_selections_check();
-	return ret;
+	return install_uninstall_evpn_route(bgp, afi, safi, p, pi, 0);
 }
 
 /*

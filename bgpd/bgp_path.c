@@ -43,6 +43,17 @@ static void bgp_path_aggregates_take(struct bgp_dest *dest, struct bgp_path_info
 					table->safi);
 }
 
+/* Destinations of tables whose owner selects at once, marked and not selected yet. */
+static unsigned int bgp_path_selections_pending;
+
+/* dest of a table whose owner selects at once waits for that selection */
+static void bgp_path_dest_select_pending(struct bgp_dest *dest)
+{
+	if (!CHECK_FLAG(dest->flags, BGP_NODE_SELECT_PENDING))
+		bgp_path_selections_pending++;
+	SET_FLAG(dest->flags, BGP_NODE_SELECT_PENDING);
+}
+
 void bgp_path_info_add_with_caller(const char *name, struct bgp_dest *dest,
 				   struct bgp_path_info *pi)
 {
@@ -64,6 +75,9 @@ void bgp_path_info_add_with_caller(const char *name, struct bgp_dest *dest,
 		bgp_pi_hash_add(&table->pi_hash, pi);
 
 	SET_FLAG(pi->flags_w, BGP_PATH_UNSORTED);
+	/* a new path is a change to select, where the owner selects at once */
+	if (table && table->owner_selects)
+		bgp_path_dest_select_pending(dest);
 	bgp_path_info_lock(pi);
 	bgp_dest_lock_node(dest);
 	peer_lock(pi->peer); /* bgp_path_info peer reference */
@@ -317,8 +331,6 @@ void bgp_path_info_flags_copy(struct bgp_path_info *dst, const struct bgp_path_i
 	bgp_path_info_flags_init(dst, bgp_path_flags_for_copy(src));
 }
 
-/* Destinations of tables whose owner selects at once, marked and not selected yet. */
-static unsigned int bgp_path_selections_pending;
 
 void bgp_path_dest_selection_taken(struct bgp_dest *dest)
 {
@@ -356,9 +368,7 @@ void bgp_path_dest_mark(struct bgp_dest *dest, struct bgp_path_info *pi)
 	struct bgp_table *table = bgp_dest_table(dest);
 
 	if (table->owner_selects) {
-		if (!CHECK_FLAG(dest->flags, BGP_NODE_SELECT_PENDING))
-			bgp_path_selections_pending++;
-		SET_FLAG(dest->flags, BGP_NODE_SELECT_PENDING);
+		bgp_path_dest_select_pending(dest);
 		return;
 	}
 	/* an instance being deleted selects nothing anymore */
