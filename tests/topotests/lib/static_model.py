@@ -187,3 +187,18 @@ def raw_routes(lines):
     for kind, part in tool.split_config("\n".join(lines)):
         (routes if kind == "routes" else rest).extend(part)
     return rest, routes
+
+
+def config(node, text):
+    """mgmt_edit.config() for text with static route commands: the route
+    commands become frr-static data, the rest goes through vtysh, each
+    part must succeed."""
+    from lib import mgmt_edit
+
+    out = []
+    for kind, lines in tool.split_config(text):
+        if kind == "routes":
+            lines_ok(node, lines)
+        else:
+            out.append(mgmt_edit.config(node, "\n".join(lines)))
+    return "".join(out)
