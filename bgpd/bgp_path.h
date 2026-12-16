@@ -95,8 +95,9 @@ extern void bgp_dest_select(struct bgp_dest *dest, struct bgp_path_info *new_sel
 
 /*
  * The selected path of dest is one truth: no path or exactly the path
- * dest->selected names carries BGP_PATH_SELECTED, and that path is in the
- * list of dest. Pure, for the checks and the unit programs.
+ * dest->selected names carries BGP_PATH_SELECTED, that path is in the
+ * list of dest and names dest as its own, and no path of the list is a
+ * copy for evaluation. Pure, for the checks and the unit programs.
  */
 extern bool bgp_dest_selected_consistent(struct bgp_dest *dest);
 
@@ -116,6 +117,12 @@ extern void bgp_path_info_unsorted(struct bgp_dest *dest, struct bgp_path_info *
  * Its add counts it.
  */
 extern void bgp_path_info_flags_init(struct bgp_path_info *pi, uint32_t flags);
+
+/*
+ * Give dst, a copy for evaluation in no table, the flags of src: whether
+ * src is selected becomes BGP_PATH_COPY_OF_SELECTED of dst.
+ */
+extern void bgp_path_info_flags_copy(struct bgp_path_info *dst, const struct bgp_path_info *src);
 
 /*
  * Mark dest for its selection after a change of pi: queued on the

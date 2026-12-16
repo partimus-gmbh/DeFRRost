@@ -267,8 +267,12 @@ bool bgp_dest_selected_consistent(struct bgp_dest *dest)
 			named = true;
 		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED) != 0 && pi != dest->selected)
 			return false;
+		/* a copy for evaluation is never a path of a table */
+		if (CHECK_FLAG(pi->flags, BGP_PATH_COPY_OF_SELECTED))
+			return false;
 	}
-	return named && (!dest->selected || CHECK_FLAG(dest->selected->flags, BGP_PATH_SELECTED));
+	return named && (!dest->selected || (dest->selected->net == dest &&
+					     CHECK_FLAG(dest->selected->flags, BGP_PATH_SELECTED)));
 }
 
 void bgp_dest_select(struct bgp_dest *dest, struct bgp_path_info *new_select)
@@ -305,6 +309,21 @@ void bgp_path_info_flags_init(struct bgp_path_info *pi, uint32_t flags)
 {
 	assert(!pi->prev && (!pi->net || bgp_dest_get_bgp_path_info(pi->net) != pi));
 	SET_FLAG(pi->flags_w, flags);
+}
+
+/* The flags of src for a copy of it: whether src is selected, from its destination. */
+static uint32_t bgp_path_flags_for_copy(const struct bgp_path_info *src)
+{
+	uint32_t flags = src->flags & ~BGP_PATH_COPY_OF_SELECTED;
+
+	if (bgp_path_is_selected(src))
+		SET_FLAG(flags, BGP_PATH_COPY_OF_SELECTED);
+	return flags;
+}
+
+void bgp_path_info_flags_copy(struct bgp_path_info *dst, const struct bgp_path_info *src)
+{
+	bgp_path_info_flags_init(dst, bgp_path_flags_for_copy(src));
 }
 
 /* Destinations of tables whose owner selects at once, marked and not selected yet. */
@@ -416,5 +435,6 @@ void bgp_path_info_copy_for_eval(struct bgp_path_info *dst, const struct bgp_pat
 	memcpy(dst, src, sizeof(*dst));
 	dst->next = NULL;
 	dst->prev = NULL;
+	dst->flags_w = bgp_path_flags_for_copy(src);
 	bgp_path_info_attr_init(dst, attr);
 }

@@ -858,7 +858,7 @@ static uint8_t *bgp4v2PathAttrTable(struct variable *v, oid name[],
 	case BGP4V2_NLRI_PREFIX_LEN:
 		return SNMP_INTEGER(prefix->prefixlen);
 	case BGP4V2_NLRI_BEST:
-		if (CHECK_FLAG(path->flags, BGP_PATH_SELECTED))
+		if (bgp_path_is_selected(path))
 			return SNMP_INTEGER(1);
 		else
 			return SNMP_INTEGER(0);

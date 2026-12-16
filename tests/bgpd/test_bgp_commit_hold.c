@@ -341,8 +341,12 @@ static void path_init(struct bgp_path_info *pi, struct bgp_dest *dest, uint32_t 
 	bgp_path_info_flags_init(pi, flags);
 }
 
-/* The paths a, b, c of p in RED's unicast table, in this order, with their flags. */
-static struct bgp_dest *paths_make(const struct prefix *p, uint32_t fa, uint32_t fb, uint32_t fc)
+/*
+ * The paths a, b, c of p in RED's unicast table, in this order, with their
+ * flags, selected the selected one of them or NULL.
+ */
+static struct bgp_dest *paths_make(const struct prefix *p, uint32_t fa, uint32_t fb, uint32_t fc,
+				   struct bgp_path_info *selected)
 {
 	struct bgp_dest *dest = bgp_node_get(red.rib[AFI_IP][SAFI_UNICAST], p);
 
@@ -354,11 +358,13 @@ static struct bgp_dest *paths_make(const struct prefix *p, uint32_t fa, uint32_t
 	path_b.next = &path_c;
 	path_c.prev = &path_b;
 	bgp_dest_set_bgp_path_info(dest, &path_a);
+	bgp_dest_select(dest, selected);
 	return dest;
 }
 
 static void paths_free(struct bgp_dest *dest)
 {
+	bgp_dest_select(dest, NULL);
 	bgp_dest_set_bgp_path_info(dest, NULL);
 	bgp_dest_unlock_node(dest);
 }
@@ -492,7 +498,7 @@ static void addpath_case(void)
 	 * it, selected or not (c, a valid path of a less preferred peer)
 	 */
 	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP);
-	dest = paths_make(&p, BGP_PATH_SELECTED, BGP_PATH_MULTIPATH, BGP_PATH_VALID);
+	dest = paths_make(&p, 0, BGP_PATH_MULTIPATH, BGP_PATH_VALID, &path_a);
 	case_start();
 	bgp_commit_hold_take();
 	bgp_evpn_advertise_type5_route(&red, &path_a, &p, path_a.attr, AFI_IP, SAFI_UNICAST, 1);
@@ -520,8 +526,8 @@ static void history_case(void)
 
 	prefix_of(&p, "10.2.0.0/24");
 	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP);
-	dest = paths_make(&p, BGP_PATH_SELECTED | BGP_PATH_VALID,
-			  BGP_PATH_VALID | BGP_PATH_HISTORY, BGP_PATH_VALID | BGP_PATH_REMOVED);
+	dest = paths_make(&p, BGP_PATH_VALID, BGP_PATH_VALID | BGP_PATH_HISTORY,
+			  BGP_PATH_VALID | BGP_PATH_REMOVED, &path_a);
 	case_start();
 	due("a history path is exported",
 	    bgp_evpn_type5_path_exported(&red, AFI_IP, SAFI_UNICAST, &path_b), false);
@@ -548,7 +554,7 @@ static void bestpath_case(void)
 
 	prefix_of(&p, "10.2.0.0/24");
 	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
-	dest = paths_make(&p, BGP_PATH_SELECTED, BGP_PATH_MULTIPATH, 0);
+	dest = paths_make(&p, 0, BGP_PATH_MULTIPATH, 0, &path_a);
 	case_start();
 	bgp_commit_hold_take();
 	bgp_evpn_advertise_type5_route(&red, &path_a, &p, path_a.attr, AFI_IP, SAFI_UNICAST, 0);
@@ -575,7 +581,7 @@ static void bestpath_multipath_first_case(void)
 
 	prefix_of(&p, "10.2.0.0/24");
 	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
-	dest = paths_make(&p, BGP_PATH_MULTIPATH, BGP_PATH_SELECTED, 0);
+	dest = paths_make(&p, BGP_PATH_MULTIPATH, 0, 0, &path_b);
 	case_start();
 	bgp_commit_hold_take();
 	bgp_evpn_advertise_type5_route(&red, &path_b, &p, path_b.attr, AFI_IP, SAFI_UNICAST, 0);
@@ -597,7 +603,7 @@ static void moved_case(void)
 	prefix_of(&p, "10.2.0.0/24");
 	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
 	/* a was published; inside the hold the best path moves to b */
-	dest = paths_make(&p, 0, BGP_PATH_SELECTED, BGP_PATH_REMOVED | BGP_PATH_SELECTED);
+	dest = paths_make(&p, 0, 0, BGP_PATH_REMOVED, &path_b);
 	case_start();
 	bgp_commit_hold_take();
 	bgp_evpn_advertise_type5_route(&red, &path_b, &p, path_b.attr, AFI_IP, SAFI_UNICAST, 0);
@@ -618,7 +624,7 @@ static void advertise_off_case(void)
 
 	prefix_of(&p, "10.2.0.0/24");
 	/* advertise is off at the release: every source's route goes */
-	dest = paths_make(&p, BGP_PATH_SELECTED, BGP_PATH_MULTIPATH, 0);
+	dest = paths_make(&p, 0, BGP_PATH_MULTIPATH, 0, &path_a);
 	case_start();
 	bgp_commit_hold_take();
 	bgp_evpn_advertise_type5_route(&red, &path_a, &p, path_a.attr, AFI_IP, SAFI_UNICAST, 0);

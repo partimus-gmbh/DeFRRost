@@ -1259,7 +1259,7 @@ static int bgp_show_ethernet_vpn(struct vty *vty, struct prefix_rd *prd, enum bg
 				add_rd_to_json = true;
 				if (CHECK_FLAG(pi->flags, BGP_PATH_MULTIPATH))
 					multi_path_count++;
-				if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+				if (bgp_path_is_selected(pi))
 					best_path_selected = true;
 			}
 
@@ -2426,7 +2426,7 @@ static void evpn_show_route_rd(struct vty *vty, struct bgp *bgp, struct prefix_r
 			prefix_path_count++;
 			if (CHECK_FLAG(pi->flags, BGP_PATH_MULTIPATH))
 				multi_path_count++;
-			if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+			if (bgp_path_is_selected(pi))
 				best_path_selected = true;
 		}
 
@@ -2769,7 +2769,7 @@ static void evpn_show_all_routes(struct vty *vty, struct bgp *bgp, int type, uin
 				}
 
 				prefix_path_count++;
-				if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+				if (bgp_path_is_selected(pi))
 					best_path_selected = true;
 			}
 

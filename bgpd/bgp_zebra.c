@@ -1856,26 +1856,24 @@ enum zclient_send_status bgp_zebra_announce_actual(struct bgp_dest *dest,
 /* The selected path of dest to zebra again, where zebra takes it. */
 static void bgp_zebra_announce_dest(struct bgp *bgp, afi_t afi, safi_t safi, struct bgp_dest *dest)
 {
-	struct bgp_path_info *pi;
+	struct bgp_path_info *pi = bgp_dest_selected(dest);
+	bool is_add = true;
 
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED) && bgp_zebra_announce_eligible(pi)) {
-			bool is_add = true;
+	if (!pi || !bgp_zebra_announce_eligible(pi))
+		return;
 
-			if (bgp->table_map[afi][safi].name) {
-				struct attr local_attr;
-				struct bgp_path_info local_info;
+	if (bgp->table_map[afi][safi].name) {
+		struct attr local_attr;
+		struct bgp_path_info local_info;
 
-				bgp_attr_dup_into(&local_attr, pi->attr);
-				bgp_path_info_copy_for_eval(&local_info, pi, &local_attr);
+		bgp_attr_dup_into(&local_attr, pi->attr);
+		bgp_path_info_copy_for_eval(&local_info, pi, &local_attr);
 
-				is_add = bgp_table_map_apply(bgp->table_map[afi][safi].map,
-							     bgp_dest_get_prefix(dest),
-							     &local_info);
-			}
+		is_add = bgp_table_map_apply(bgp->table_map[afi][safi].map,
+					     bgp_dest_get_prefix(dest), &local_info);
+	}
 
-			bgp_zebra_route_install(dest, pi, bgp, is_add, NULL, false);
-		}
+	bgp_zebra_route_install(dest, pi, bgp, is_add, NULL, false);
 }
 
 /* Announce all routes of a table to zebra */
@@ -1932,12 +1930,11 @@ void bgp_zebra_announce_table_all_subtypes(struct bgp *bgp, afi_t afi,
 	if (!table)
 		return;
 
-	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))
-		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-			if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED) &&
-			    pi->type == ZEBRA_ROUTE_BGP)
-				bgp_zebra_route_install(dest, pi, bgp, true,
-							NULL, false);
+	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
+		pi = bgp_dest_selected(dest);
+		if (pi && pi->type == ZEBRA_ROUTE_BGP)
+			bgp_zebra_route_install(dest, pi, bgp, true, NULL, false);
+	}
 }
 
 enum zclient_send_status bgp_zebra_withdraw_actual(struct bgp_dest *dest,
@@ -2297,12 +2294,9 @@ void bgp_zebra_withdraw_table_all_subtypes(struct bgp *bgp, afi_t afi, safi_t sa
 		return;
 
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
-		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-			if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED)
-			    && (pi->type == ZEBRA_ROUTE_BGP))
-				bgp_zebra_route_install(dest, pi, bgp, false,
-							NULL, false);
-		}
+		pi = bgp_dest_selected(dest);
+		if (pi && pi->type == ZEBRA_ROUTE_BGP)
+			bgp_zebra_route_install(dest, pi, bgp, false, NULL, false);
 	}
 }
 
@@ -3081,7 +3075,7 @@ static int bgp_zebra_route_notify_owner(int command, struct zclient *zclient,
 	safi_t safi;
 	struct bgp_dest *dest BGP_DEST_AUTOUNLOCK = NULL;
 	struct bgp *bgp;
-	struct bgp_path_info *pi, *new_select;
+	struct bgp_path_info *new_select;
 	struct bgp_debug_vrf dv = {
 		.name = "Unknown",
 		.id = VRF_UNKNOWN,
@@ -3127,10 +3121,7 @@ static int bgp_zebra_route_notify_owner(int command, struct zclient *zclient,
 			zlog_debug("route (%s:%u:%u)%pBD : INSTALLED", dv.name, dv.id,
 				   dv.table_id, dest);
 		/* Find the best route */
-		for (pi = dest->info; pi; pi = pi->next) {
-			if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
-				new_select = pi;
-		}
+		new_select = bgp_dest_selected(dest);
 		/* Advertise the route.
 		 * Note: do NOT call bgp_aggregate_increment() here.
 		 * The aggregates took the path at its add and follow its
@@ -3164,10 +3155,7 @@ static int bgp_zebra_route_notify_owner(int command, struct zclient *zclient,
 		bgp_dest_decrement_gr_fib_install_pending_count(dest);
 		UNSET_FLAG(dest->flags, BGP_NODE_FIB_INSTALL_PENDING);
 		UNSET_FLAG(dest->flags, BGP_NODE_FIB_INSTALLED);
-		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-			if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
-				new_select = pi;
-		}
+		new_select = bgp_dest_selected(dest);
 		if (new_select)
 			group_announce_dest(bgp, afi, safi, dest, new_select);
 		/* Error will be logged by zebra module */
@@ -3180,10 +3168,7 @@ static int bgp_zebra_route_notify_owner(int command, struct zclient *zclient,
 		bgp_dest_decrement_gr_fib_install_pending_count(dest);
 		UNSET_FLAG(dest->flags, BGP_NODE_FIB_INSTALL_PENDING);
 		UNSET_FLAG(dest->flags, BGP_NODE_FIB_INSTALLED);
-		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-			if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
-				new_select = pi;
-		}
+		new_select = bgp_dest_selected(dest);
 		if (new_select)
 			group_announce_dest(bgp, afi, safi, dest, new_select);
 		/* Note: do NOT call bgp_aggregate_decrement() here.  The BGP

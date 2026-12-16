@@ -1802,10 +1802,7 @@ static bool bgp_evpn_local_static_route_kept(struct bgp_dest *dest, struct bgp_p
 {
 	struct bgp_path_info *best;
 
-	for (best = bgp_dest_get_bgp_path_info(dest); best; best = best->next)
-		if (CHECK_FLAG(best->flags, BGP_PATH_SELECTED))
-			break;
-
+	best = bgp_dest_selected(dest);
 	if (!best || best == local_pi || best->sub_type != BGP_ROUTE_IMPORTED)
 		return false;
 
@@ -2604,16 +2601,9 @@ static int update_evpn_route_entry(struct bgp *bgp, struct evpn_bd *vpn, afi_t a
 static void evpn_zebra_reinstall_best_route(struct bgp *bgp, struct evpn_bd *vpn,
 					    struct bgp_dest *dest)
 {
-	struct bgp_path_info *tmp_ri;
 	struct bgp_path_info *curr_select = NULL;
 
-	for (tmp_ri = bgp_dest_get_bgp_path_info(dest); tmp_ri;
-	     tmp_ri = tmp_ri->next) {
-		if (CHECK_FLAG(tmp_ri->flags, BGP_PATH_SELECTED)) {
-			curr_select = tmp_ri;
-			break;
-		}
-	}
+	curr_select = bgp_dest_selected(dest);
 
 	if (curr_select && curr_select->type == ZEBRA_ROUTE_BGP &&
 	    (curr_select->sub_type == BGP_ROUTE_IMPORTED ||
@@ -2827,7 +2817,7 @@ static int update_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 	if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED)) {
 		route_change = 0;
 	} else {
-		if (!CHECK_FLAG(pi->flags, BGP_PATH_SELECTED)) {
+		if (!bgp_path_is_selected(pi)) {
 			if (bgp_evpn_local_static_route_kept(dest, pi)) {
 				/* a peer's static path won the dest, keep the
 				 * local static route and its global route
@@ -3159,7 +3149,7 @@ void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct evpn_bd *vpn, str
 	if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED)) {
 		route_change = 0;
 	} else {
-		if (!CHECK_FLAG(pi->flags, BGP_PATH_SELECTED)) {
+		if (!bgp_path_is_selected(pi)) {
 			if (bgp_evpn_local_static_route_kept(dest, pi)) {
 				if (bgp_debug_zebra(NULL))
 					zlog_debug("keeping local static evpn prefix %pBD alongside the peer's",
@@ -4263,7 +4253,7 @@ int uninstall_evpn_route_entry_in_vrf(struct bgp *bgp_vrf, const struct prefix_e
 	 * Withdrawing any other import still runs best-path selection, but
 	 * must not bump the version and reinstall an unchanged best path.
 	 */
-	if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED) || CHECK_FLAG(pi->flags, BGP_PATH_MULTIPATH))
+	if (bgp_path_is_selected(pi) || CHECK_FLAG(pi->flags, BGP_PATH_MULTIPATH))
 		SET_FLAG(dest->flags, BGP_NODE_PROCESS_CLEAR);
 
 	/* Mark entry for deletion */
@@ -6790,8 +6780,7 @@ bool bgp_evpn_type5_path_exported(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
 	/* gateway-ip: every path, each its own AddPath route */
 	if (advertise_type5_routes_multipath(bgp_vrf, afi, safi))
 		return true;
-	return advertise_type5_routes_bestpath(bgp_vrf, afi, safi) &&
-	       CHECK_FLAG(pi->flags, BGP_PATH_SELECTED);
+	return advertise_type5_routes_bestpath(bgp_vrf, afi, safi) && bgp_path_is_selected(pi);
 }
 
 /* Inject all IPv4/IPv6 prefixes into EVPN as type-5 routes: the paths

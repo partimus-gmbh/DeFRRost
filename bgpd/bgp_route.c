@@ -242,13 +242,11 @@ static inline char *bgp_route_dump_path_info_flags(struct bgp_path_info *pi,
 		   CHECK_FLAG(flags, BGP_PATH_IGP_CHANGED) ? "IGP Changed " : "",
 		   CHECK_FLAG(flags, BGP_PATH_DAMPED) ? "Damped" : "",
 		   CHECK_FLAG(flags, BGP_PATH_HISTORY) ? "History " : "",
-		   CHECK_FLAG(flags, BGP_PATH_SELECTED) ? "Selected " : "",
+		   bgp_path_is_selected(pi) ? "Selected " : "",
 		   CHECK_FLAG(flags, BGP_PATH_VALID) ? "Valid " : "",
-		   CHECK_FLAG(flags, BGP_PATH_ATTR_CHANGED) ? "Attr Changed "
-							    : "",
+		   CHECK_FLAG(flags, BGP_PATH_ATTR_CHANGED) ? "Attr Changed " : "",
 		   CHECK_FLAG(flags, BGP_PATH_DMED_CHECK) ? "Dmed Check " : "",
-		   CHECK_FLAG(flags, BGP_PATH_DMED_SELECTED) ? "Dmed Selected "
-							     : "",
+		   CHECK_FLAG(flags, BGP_PATH_DMED_SELECTED) ? "Dmed Selected " : "",
 		   CHECK_FLAG(flags, BGP_PATH_STALE) ? "Stale " : "",
 		   CHECK_FLAG(flags, BGP_PATH_REMOVED) ? "Removed " : "",
 		   CHECK_FLAG(flags, BGP_PATH_COUNTED) ? "Counted " : "",
@@ -258,11 +256,8 @@ static inline char *bgp_route_dump_path_info_flags(struct bgp_path_info *pi,
 		   CHECK_FLAG(flags, BGP_PATH_ANNC_NH_SELF) ? "NH Self " : "",
 		   CHECK_FLAG(flags, BGP_PATH_LINK_BW_CHG) ? "LinkBW Chg " : "",
 		   CHECK_FLAG(flags, BGP_PATH_ACCEPT_OWN) ? "Accept Own " : "",
-		   CHECK_FLAG(flags, BGP_PATH_MPLSVPN_LABEL_NH) ? "MPLS Label "
-								: "",
-		   CHECK_FLAG(flags, BGP_PATH_MPLSVPN_NH_LABEL_BIND)
-			   ? "MPLS Label Bind "
-			   : "",
+		   CHECK_FLAG(flags, BGP_PATH_MPLSVPN_LABEL_NH) ? "MPLS Label " : "",
+		   CHECK_FLAG(flags, BGP_PATH_MPLSVPN_NH_LABEL_BIND) ? "MPLS Label Bind " : "",
 		   CHECK_FLAG(flags, BGP_PATH_UNSORTED) ? "Unsorted " : "");
 
 	return buf;
@@ -699,7 +694,7 @@ int bgp_dest_set_defer_flag(struct bgp_dest *dest, bool delete)
 
 	for (old_pi = bgp_dest_get_bgp_path_info(dest);
 	     (old_pi != NULL) && (nextpi = old_pi->next, 1); old_pi = nextpi) {
-		if (CHECK_FLAG(old_pi->flags, BGP_PATH_SELECTED))
+		if (bgp_path_is_selected(old_pi))
 			continue;
 
 
@@ -1749,7 +1744,7 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 	   preferred route based on the additional decision criteria below.  */
 	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_COMPARE_ROUTER_ID)
 	    && new_sort == BGP_PEER_EBGP && exist_sort == BGP_PEER_EBGP) {
-		if (CHECK_FLAG(new->flags, BGP_PATH_SELECTED)) {
+		if (bgp_path_is_selected(new)) {
 			*reason = bgp_path_selection_older;
 			if (debug)
 				zlog_debug(
@@ -1758,7 +1753,7 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 			return 1;
 		}
 
-		if (CHECK_FLAG(exist->flags, BGP_PATH_SELECTED)) {
+		if (bgp_path_is_selected(exist)) {
 			*reason = bgp_path_selection_older;
 			if (debug)
 				zlog_debug(
@@ -2538,8 +2533,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	from = pi->peer;
 	filter = &peer->filter[afi][safi];
 	bgp = SUBGRP_INST(subgrp);
-	piattr = (bgp_path_info_mpath_count(pi->net) > 1 &&
-		  CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+	piattr = (bgp_path_info_mpath_count(pi->net) > 1 && bgp_path_is_selected(pi))
 			 ? bgp_path_info_mpath_attr(pi->net)
 			 : pi->attr;
 
@@ -2597,7 +2591,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	/* If this is not the bestpath then check to see if there is an enabled
 	 * addpath
 	 * feature that requires us to advertise it */
-	if (!CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+	if (!bgp_path_is_selected(pi))
 		if (!bgp_addpath_capable(pi, peer, afi, safi))
 			return false;
 
@@ -3694,7 +3688,7 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 		       !peer_established(pi->peer->connection)))) {
 		struct bgp_path_info *next = pi->next;
 
-		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+		if (bgp_path_is_selected(pi))
 			old_select = pi;
 
 		/*
@@ -3727,8 +3721,7 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 
 	if (!old_select) {
 		old_select = bgp_dest_get_bgp_path_info(dest);
-		if (old_select &&
-		    !CHECK_FLAG(old_select->flags, BGP_PATH_SELECTED))
+		if (old_select && !bgp_path_is_selected(old_select))
 			old_select = NULL;
 	}
 
@@ -4370,9 +4363,7 @@ void bgp_lu_labels_update(struct bgp *bgp, afi_t afi)
 			continue;
 		for (dest = bgp_table_top(bgp->rib[afi][safis[i]]); dest;
 		     dest = bgp_route_next(dest)) {
-			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-				if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
-					break;
+			pi = bgp_dest_selected(dest);
 			if (pi && bgp_lu_label_stale(bgp, dest, pi, afi))
 				bgp_process(bgp, dest, pi, afi, safis[i]);
 		}
@@ -4468,7 +4459,7 @@ void bgp_mplsvpn_nh_label_bind_ifp_changed(struct interface *ifp)
 				     dest = bgp_route_next(dest)) {
 					for (pi = bgp_dest_get_bgp_path_info(dest); pi;
 					     pi = pi->next) {
-						if (!CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+						if (!bgp_path_is_selected(pi))
 							continue;
 						if (bgp_label_get_resolved_nh_iface(pi) == ifp)
 							bgp_process(bgp, dest, pi, afi,
@@ -5976,7 +5967,7 @@ void bgp_rib_remove(struct bgp_dest *dest, struct bgp_path_info *pi,
 		 * removal queues dest (it reads neither BGP_PATH_REMOVED nor
 		 * BGP_PATH_VALID).
 		 */
-		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+		if (bgp_path_is_selected(pi))
 			delete_route = true;
 		else if (bgp_dest_set_defer_flag(dest, true) < 0)
 			delete_route = true;
@@ -6752,7 +6743,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		SET_FLAG(new_attr.nh_flags, BGP_ATTR_NH_MP_PREFER_GLOBAL);
 
 	if (pi && pi->attr->rmap_table_id != new_attr.rmap_table_id) {
-		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+		if (bgp_path_is_selected(pi))
 			/* remove from RIB previous entry */
 			bgp_zebra_route_install(dest, pi, bgp, false, NULL,
 						false);
@@ -8726,8 +8717,7 @@ static void bgp_cleanup_table(struct bgp *bgp, struct bgp_table *table, afi_t af
 
 			bgp_ls_withdraw_bgp_prefix(bgp, afi, safi, dest, pi);
 
-			if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED) &&
-			    bgp_zebra_announce_eligible(pi)) {
+			if (bgp_path_is_selected(pi) && bgp_zebra_announce_eligible(pi)) {
 				if (bgp_fibupd_safi(safi)) {
 					bgp_zebra_update_fib_install_pending(dest, bgp, false);
 					bgp_zebra_withdraw_actual(dest, pi, bgp);
@@ -9489,7 +9479,7 @@ static bool bgp_upa_is_prefix_unreachable(struct bgp_dest *dest)
 		 */
 		if (BGP_PATH_HOLDDOWN(pi) || CHECK_FLAG(pi->flags, BGP_PATH_STALE))
 			continue;
-		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+		if (bgp_path_is_selected(pi))
 			return false;
 	}
 	return true;
@@ -11821,7 +11811,7 @@ static void route_vty_short_status_out(struct vty *vty,
 		if (CHECK_FLAG(path->flags, BGP_PATH_DAMPED))
 			json_object_boolean_true_add(json_path, "damped");
 
-		if (CHECK_FLAG(path->flags, BGP_PATH_SELECTED)) {
+		if (bgp_path_is_selected(path)) {
 			json_object_boolean_true_add(json_path, "bestpath");
 			json_object_string_add(json_path, "selectionReason",
 					       bgp_path_selection_reason2str(
@@ -11872,7 +11862,7 @@ static void route_vty_short_status_out(struct vty *vty,
 		vty_out(vty, "u");
 	else if (CHECK_FLAG(path->flags, BGP_PATH_DAMPED))
 		vty_out(vty, "d");
-	else if (CHECK_FLAG(path->flags, BGP_PATH_SELECTED))
+	else if (bgp_path_is_selected(path))
 		vty_out(vty, ">");
 	else if (CHECK_FLAG(path->flags, BGP_PATH_MULTIPATH))
 		vty_out(vty, "=");
@@ -13882,8 +13872,7 @@ skip_nexthop:
 	}
 
 	if (CHECK_FLAG(path->flags, BGP_PATH_MULTIPATH) ||
-	    (CHECK_FLAG(path->flags, BGP_PATH_SELECTED) &&
-	     bgp_path_info_mpath_count(path->net) > 1)) {
+	    (bgp_path_is_selected(path) && bgp_path_info_mpath_count(path->net) > 1)) {
 		if (json_paths)
 			json_object_boolean_true_add(json_path, "multipath");
 		else
@@ -13907,7 +13896,7 @@ skip_nexthop:
 		}
 	}
 
-	if (CHECK_FLAG(path->flags, BGP_PATH_SELECTED)) {
+	if (bgp_path_is_selected(path)) {
 		if (json_paths) {
 			if (!json_bestpath)
 				json_bestpath = json_object_new_object();
@@ -14200,10 +14189,8 @@ skip_nexthop:
 				bgp_addpath_id_for_peer(peer, afi, safi,
 							&path->tx_addpath));
 
-			if ((addpath_capable && has_adj)
-			    || (!addpath_capable && has_adj
-				&& CHECK_FLAG(path->flags,
-					      BGP_PATH_SELECTED))) {
+			if ((addpath_capable && has_adj) ||
+			    (!addpath_capable && has_adj && bgp_path_is_selected(path))) {
 				if (json_path && !json_adv_to)
 					json_adv_to = json_object_new_object();
 
@@ -14962,7 +14949,7 @@ static int bgp_show_table(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t sa
 			}
 			display++;
 			prefix_path_count++;
-			if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+			if (bgp_path_is_selected(pi))
 				best_path_selected = true;
 		}
 
@@ -15476,7 +15463,7 @@ void route_vty_out_detail_header(struct vty *vty, struct bgp *bgp,
 		picomm = bgp_attr_get_community(pi->attr);
 
 		count++;
-		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED)) {
+		if (bgp_path_is_selected(pi)) {
 			best = count;
 			if (bgp_path_suppressed(pi))
 				suppress = 1;
@@ -15659,15 +15646,13 @@ static void bgp_show_path_info(const struct prefix_rd *pfx_rd, struct bgp_dest *
 		}
 		(*display)++;
 
-		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+		if (bgp_path_is_selected(pi))
 			best_path_selected = true;
 
-		if (pathtype == BGP_PATH_SHOW_ALL
-		    || (pathtype == BGP_PATH_SHOW_BESTPATH
-			&& CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
-		    || (pathtype == BGP_PATH_SHOW_MULTIPATH
-			&& (CHECK_FLAG(pi->flags, BGP_PATH_MULTIPATH)
-			    || CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))))
+		if (pathtype == BGP_PATH_SHOW_ALL ||
+		    (pathtype == BGP_PATH_SHOW_BESTPATH && bgp_path_is_selected(pi)) ||
+		    (pathtype == BGP_PATH_SHOW_MULTIPATH &&
+		     (CHECK_FLAG(pi->flags, BGP_PATH_MULTIPATH) || bgp_path_is_selected(pi))))
 			route_vty_out_detail(vty, bgp, bgp_node, bgp_dest_get_prefix(bgp_node), pi,
 					     afi, safi, rpki_curr_state, json_paths, attr,
 					     show_opts);
@@ -15675,7 +15660,7 @@ static void bgp_show_path_info(const struct prefix_rd *pfx_rd, struct bgp_dest *
 		prefix_path_count++;
 		if (CHECK_FLAG(pi->flags, BGP_PATH_MULTIPATH))
 			multi_path_count++;
-		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+		if (bgp_path_is_selected(pi))
 			best_path_selected = true;
 	}
 
@@ -17399,7 +17384,7 @@ static void bgp_peer_count_proc(struct bgp_dest *rn, struct peer_pcounts *pc)
 			pc->count[PCOUNT_VALID]++;
 		if (!CHECK_FLAG(pi->flags, BGP_PATH_UNUSEABLE))
 			pc->count[PCOUNT_PFCNT]++;
-		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+		if (bgp_path_is_selected(pi))
 			pc->count[PCOUNT_BPATH_SELECTED]++;
 		if (CHECK_FLAG(pi->flags, BGP_PATH_UNSORTED))
 			pc->count[PCOUNT_UNSORTED]++;
@@ -18022,8 +18007,7 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 							     bpi; bpi = bpi->next) {
 								if (peer->addpath_type[afi][safi] ==
 									    BGP_ADDPATH_NONE &&
-								    !CHECK_FLAG(bpi->flags,
-										BGP_PATH_SELECTED))
+								    !bgp_path_is_selected(bpi))
 									continue;
 								(*paths_count)++;
 							}
@@ -18035,8 +18019,7 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 							     bpi; bpi = bpi->next) {
 								if (peer->addpath_type[afi][safi] ==
 									    BGP_ADDPATH_NONE &&
-								    !CHECK_FLAG(bpi->flags,
-										BGP_PATH_SELECTED))
+								    !bgp_path_is_selected(bpi))
 									continue;
 								(*paths_count)++;
 								route_vty_out(vty, rn_p, bpi, 0,
@@ -18062,7 +18045,7 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 				if (pi->peer != peer)
 					continue;
 
-				if (!CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+				if (!bgp_path_is_selected(pi))
 					continue;
 
 				if (detail) {
@@ -18134,7 +18117,7 @@ static unsigned long peer_adj_brief_table(struct peer *peer, struct bgp_table *t
 			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
 				if (CHECK_FLAG(pi->flags, BGP_PATH_MULTIPATH))
 					multi_path_count++;
-				if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+				if (bgp_path_is_selected(pi))
 					best_path_selected = true;
 				prefix_path_count++;
 			}
@@ -18172,8 +18155,7 @@ static unsigned long peer_adj_brief_table(struct peer *peer, struct bgp_table *t
 			pi = bgp_dest_get_bgp_path_info(dest);
 			for (; pi; pi = pi->next) {
 				multi_path_count += !!CHECK_FLAG(pi->flags, BGP_PATH_MULTIPATH);
-				best_path_selected = best_path_selected ||
-						     CHECK_FLAG(pi->flags, BGP_PATH_SELECTED);
+				best_path_selected = best_path_selected || bgp_path_is_selected(pi);
 				prefix_path_count++;
 			}
 

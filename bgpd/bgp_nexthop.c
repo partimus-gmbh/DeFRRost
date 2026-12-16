@@ -765,9 +765,10 @@ bool bgp_subgrp_multiaccess_check_v4(struct in_addr nexthop, struct update_subgr
 	return bgp_multiaccess_check(SUBGRP_INST(subgrp), &nh, NULL, subgrp, exclude);
 }
 
-static void bgp_show_bgp_path_info_flags(uint32_t flags, json_object *json)
+static void bgp_show_bgp_path_info_flags(const struct bgp_path_info *path, json_object *json)
 {
 	json_object *json_flags = NULL;
+	uint32_t flags = path->flags;
 
 	if (!json)
 		return;
@@ -779,8 +780,7 @@ static void bgp_show_bgp_path_info_flags(uint32_t flags, json_object *json)
 				CHECK_FLAG(flags, BGP_PATH_DAMPED));
 	json_object_boolean_add(json_flags, "history",
 				CHECK_FLAG(flags, BGP_PATH_HISTORY));
-	json_object_boolean_add(json_flags, "bestpath",
-				CHECK_FLAG(flags, BGP_PATH_SELECTED));
+	json_object_boolean_add(json_flags, "bestpath", bgp_path_is_selected(path));
 	json_object_boolean_add(json_flags, "valid",
 				CHECK_FLAG(flags, BGP_PATH_VALID));
 	json_object_boolean_add(json_flags, "attrChanged",
@@ -850,7 +850,7 @@ static void bgp_show_nexthop_paths(struct vty *vty, struct bgp *bgp,
 			json_object_string_add(
 				json_path, "vrf",
 				vrf_id_to_name(bgp_path->vrf_id));
-			bgp_show_bgp_path_info_flags(path->flags, json_path);
+			bgp_show_bgp_path_info_flags(path, json_path);
 			json_object_array_add(paths, json_path);
 			continue;
 		}

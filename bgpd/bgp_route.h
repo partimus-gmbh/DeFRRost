@@ -395,6 +395,12 @@ struct bgp_path_info {
  * the actual ecmp path.
  */
 #define BGP_PATH_MULTIPATH_NEW (1 << 20)
+/*
+ * A copy for evaluation (bgp_path_info_copy_for_eval(), prep_for_rmap_apply())
+ * of the path that was selected when it was made: never a path in a table,
+ * bgp_path_is_selected() reads it.
+ */
+#define BGP_PATH_COPY_OF_SELECTED (1 << 21)
 #define BGP_PATH_UPA                                                                              \
 	(1 << 22) /* Route has UPA marking (locally originated or received with UPA ExtCom) */
 #define BGP_PATH_UPA_DROP (1 << 23) /* UPA route has D-bit set (drop/blackhole) */
@@ -432,6 +438,16 @@ struct bgp_path_info {
 		struct bgp_mplsvpn_nh_label_bind bmnc;
 	} mplsvpn;
 };
+
+/*
+ * pi is the selected path of its destination (bgp_dest_selected()), or a
+ * copy for evaluation of the path that was selected when it was made.
+ */
+static inline bool bgp_path_is_selected(const struct bgp_path_info *pi)
+{
+	return (pi->net && pi->net->selected == pi) ||
+	       CHECK_FLAG(pi->flags, BGP_PATH_COPY_OF_SELECTED);
+}
 
 /* Structure used in BGP path selection */
 struct bgp_path_info_pair {
@@ -748,7 +764,7 @@ static inline void prep_for_rmap_apply(struct bgp_path_info *dst_pi,
 	dst_pi->net = dest;
 	dst_pi->extra = dst_pie;
 	if (src_pi) {
-		bgp_path_info_flags_init(dst_pi, src_pi->flags);
+		bgp_path_info_flags_copy(dst_pi, src_pi);
 		dst_pi->type = src_pi->type;
 		dst_pi->sub_type = src_pi->sub_type;
 		if (src_pi->extra)
@@ -804,7 +820,7 @@ static inline bool bgp_check_withdrawal(struct bgp *bgp, struct bgp_dest *dest,
 		return false;
 
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED)) {
+		if (bgp_path_is_selected(pi)) {
 			selected = pi;
 			continue;
 		}

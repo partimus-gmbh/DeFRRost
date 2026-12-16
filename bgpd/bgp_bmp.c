@@ -2003,10 +2003,8 @@ afibreak:
 			       BMP_MON_LOC_RIB)) {
 			for (bpiter = bgp_dest_get_bgp_path_info(bn); bpiter;
 			     bpiter = bpiter->next) {
-				if (!CHECK_FLAG(bpiter->flags,
-						BGP_PATH_VALID) &&
-				    !CHECK_FLAG(bpiter->flags,
-						BGP_PATH_SELECTED))
+				if (!CHECK_FLAG(bpiter->flags, BGP_PATH_VALID) &&
+				    !bgp_path_is_selected(bpiter))
 					continue;
 				if (!bmp_sync_peer_ahead(bmp, bpiter->peer->qobj_node.nid))
 					continue;
@@ -2058,7 +2056,7 @@ afibreak:
 
 	bpi_num_labels = BGP_PATH_INFO_NUM_LABELS(bpi);
 
-	if (bpi && CHECK_FLAG(bpi->flags, BGP_PATH_SELECTED) &&
+	if (bpi && bgp_path_is_selected(bpi) &&
 	    CHECK_FLAG(bmp->targets->afimon[afi][safi], BMP_MON_LOC_RIB)) {
 		bmp_monitor(bmp, bpi->peer, 0, BMP_PEER_TYPE_LOC_RIB_INSTANCE,
 			    bn_p, prd, bpi->attr, bpi, afi, safi,
@@ -2175,10 +2173,7 @@ static bool bmp_wrqueue_locrib(struct bmp *bmp, struct pullwr *pullwr)
 
 	struct bgp_path_info *bpi;
 
-	for (bpi = bgp_dest_get_bgp_path_info(bn); bpi; bpi = bpi->next) {
-		if (CHECK_FLAG(bpi->flags, BGP_PATH_SELECTED))
-			break;
-	}
+	bpi = bgp_dest_selected(bn);
 
 	bpi_num_labels = BGP_PATH_INFO_NUM_LABELS(bpi);
 

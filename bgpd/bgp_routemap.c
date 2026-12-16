@@ -3684,7 +3684,7 @@ route_set_ecommunity_lb(void *rule, const struct prefix *prefix, void *object)
 		bw_bytes = (rels->bw * 1000 * 1000) / 8;
 	} else if (rels->lb_type == RMAP_ECOMM_LB_SET_CUMUL) {
 		/* process this only for the best path. */
-		if (!CHECK_FLAG(path->flags, BGP_PATH_SELECTED))
+		if (!bgp_path_is_selected(path))
 			return RMAP_OKAY;
 
 		bw_bytes = bgp_path_info_mpath_cumbw(path->net);
@@ -3694,7 +3694,7 @@ route_set_ecommunity_lb(void *rule, const struct prefix *prefix, void *object)
 	} else if (rels->lb_type == RMAP_ECOMM_LB_SET_NUM_MPATH) {
 
 		/* process this only for the best path. */
-		if (!CHECK_FLAG(path->flags, BGP_PATH_SELECTED))
+		if (!bgp_path_is_selected(path))
 			return RMAP_OKAY;
 
 		bw_bytes = (peer->bgp->lb_ref_bw * 1000 * 1000) / 8;

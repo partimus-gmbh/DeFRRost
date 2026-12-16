@@ -598,6 +598,34 @@ static void owner_case(void)
 }
 
 /*
+ * A copy for evaluation of each of the n paths of dest, and a copy of that
+ * copy, reads as selected exactly where its path is the selected one (sel).
+ */
+static void copies_read_selected(const char *where, struct bgp_dest *dest,
+				 struct bgp_path_info **paths, unsigned int n, int sel)
+{
+	struct bgp_path_info copy, rmap_copy, copy_of_copy;
+	struct bgp_path_info_extra extra;
+	unsigned int i;
+
+	for (i = 0; i < n; i++) {
+		bgp_path_info_copy_for_eval(&copy, paths[i], paths[i]->attr);
+		prep_for_rmap_apply(&rmap_copy, &extra, dest, paths[i], peer, NULL, paths[i]->attr);
+		bgp_path_info_copy_for_eval(&copy_of_copy, &rmap_copy, paths[i]->attr);
+		due(where, "a copy reads as selected where its path is",
+		    bgp_path_is_selected(&copy), (int)i == sel);
+		due(where, "a copy for a route map reads as selected where its path is",
+		    bgp_path_is_selected(&rmap_copy), (int)i == sel);
+		due(where, "a copy of a copy reads as selected where the path is",
+		    bgp_path_is_selected(&copy_of_copy), (int)i == sel);
+		due(where, "the path reads as selected where it is",
+		    bgp_path_is_selected(paths[i]), (int)i == sel);
+	}
+	due(where, "the destination names its selected path",
+	    bgp_dest_selected(dest) == (sel < 0 ? NULL : paths[sel]), 1);
+}
+
+/*
  * A destination of n paths, one of them or none selected, the paths of
  * reaped (a set) reaped in their order, then a selection of the first
  * path left (again) or none: the selected path is one truth after every
@@ -620,6 +648,7 @@ static void selected_steps(unsigned int n, int sel, unsigned int reaped, bool se
 	}
 	bgp_dest_select(dest, sel < 0 ? NULL : paths[sel]);
 	due(where, "one truth after the selection", bgp_dest_selected_consistent(dest), 1);
+	copies_read_selected(where, dest, paths, n, sel);
 	for (i = 0; i < n; i++) {
 		if (!CHECK_FLAG(reaped, 1 << i)) {
 			left = left ? left : paths[i];

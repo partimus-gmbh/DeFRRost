@@ -707,6 +707,12 @@ static inline void bgp_dest_set_bgp_path_info(struct bgp_dest *dest,
 	dest->info = bi;
 }
 
+/* The selected path of dest, NULL where it has none. */
+static inline struct bgp_path_info *bgp_dest_selected(const struct bgp_dest *dest)
+{
+	return dest ? dest->selected : NULL;
+}
+
 static inline struct bgp_eoiu_info *bgp_dest_get_bgp_eoiu_info(struct bgp_dest *dest)
 {
 	return dest ? dest->info : NULL;
