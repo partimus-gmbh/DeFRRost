@@ -16,6 +16,8 @@ extern "C" {
 extern const struct frr_yang_module_info frr_static_info;
 /* the l3vpn entries of frr-services, whose VRF holds their routes */
 extern const struct frr_yang_module_info frr_services_staticd_info;
+/* frr-bfd in staticd: the profiles, held for the validation of the leafref of a gateway's */
+extern const struct frr_yang_module_info frr_bfd_staticd_info;
 
 #ifdef __cplusplus
 }

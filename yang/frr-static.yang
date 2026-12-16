@@ -16,6 +16,9 @@ module frr-static {
   import frr-services {
     prefix frr-svc;
   }
+  import frr-bfd {
+    prefix frr-bfd;
+  }
 
   frr-cli:model-driven;
 
@@ -185,6 +188,37 @@ module frr-static {
         "SR-TE color: the gateway is resolved over the SR policy of
          this color and the gateway as endpoint. Unset: none.";
     }
+    container bfd {
+      presence
+        "The next hop counts only while a BFD session to the gateway
+         is up.";
+      description
+        "BFD monitoring of the gateway (classic 'bfd'): the next hop
+         is installed only while bfdd reports its session up.";
+      leaf profile {
+        type frr-bfd:profile-ref;
+        description
+          "The BFD profile whose settings the session takes. A profile
+           named here cannot be deleted. Unset: none.";
+      }
+      leaf multi-hop {
+        type boolean;
+        description
+          "A multi-hop session (RFC 5883) instead of a single-hop one
+           (RFC 5881). Unset: false.";
+      }
+      leaf source-address {
+        type inet:ip-address-no-zone;
+        must "contains(., ':') = contains(../../address, ':')" {
+          error-message
+            "The source address of a BFD session is of the gateway's address family.";
+        }
+        description
+          "Local address of the session. Unset: for a multi-hop
+           session the address of the route to the gateway, for a
+           single-hop session none.";
+      }
+    }
   }
 
   grouping next-hops {
@@ -233,6 +267,18 @@ module frr-static {
     }
     list gateway-on-interface {
       key "address interface";
+      must "not(onlink = 'true' and bfd/multi-hop = 'true')" {
+        error-message
+          "An onlink gateway takes a single-hop BFD session.";
+      }
+      must "not(bfd/multi-hop = 'true' and "
+         + "(starts-with(translate(address, 'ABCDEF', 'abcdef'), 'fe8') or "
+         + "starts-with(translate(address, 'ABCDEF', 'abcdef'), 'fe9') or "
+         + "starts-with(translate(address, 'ABCDEF', 'abcdef'), 'fea') or "
+         + "starts-with(translate(address, 'ABCDEF', 'abcdef'), 'feb')))" {
+        error-message
+          "A link-local gateway takes a single-hop BFD session.";
+      }
       description
         "A gateway reached through a named interface.";
       leaf address {

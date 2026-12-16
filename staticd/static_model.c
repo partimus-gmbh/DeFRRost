@@ -449,4 +449,18 @@ const struct frr_yang_module_info frr_services_staticd_info = {
 		},
 	}
 };
+
+/*
+ * frr-bfd in staticd: the profiles are held for the validation of the
+ * leafref of a gateway's BFD profile, bfdd applies them.
+ */
+const struct frr_yang_module_info frr_bfd_staticd_info = {
+	.name = "frr-bfd",
+	.ignore_cfg_cbs = true,
+	.nodes = {
+		{
+			.xpath = NULL,
+		},
+	}
+};
 /* clang-format on */

@@ -98,6 +98,8 @@ EXPECTED = {
             STATICD,
             L3VPN + "/vrf",
             L3VPN + "/frr-static:static-routes",
+            "/frr-bfd:bfd/profile",
+            FRR_KEY_CHAINS,
             DEFAULTS,
         },
         "oper": {"/frr-backend:clients"},
