@@ -266,6 +266,20 @@ PW_LINES = [
 ]
 BLOCK_END = {"exit", "!", "end"}
 
+# Keywords written short in the configurations converted (see
+# classic.SHORT_KEYWORDS): a line written so is its command.
+SHORT_KEYWORDS = [
+    (["ip"], "import", "import-table"),
+    (["ipv6"], "import", "import-table"),
+]
+
+
+def _written_out(line):
+    "line with the keywords of SHORT_KEYWORDS written out."
+    words = line.split()
+    full = classic.full_keywords(words, SHORT_KEYWORDS)
+    return line if full == words else " ".join(full)
+
 
 class Result:
     """A file read: the document, the documents of the routers of the
@@ -316,6 +330,7 @@ def read(text):
         i += 1
         if not line or line.startswith("!") or raw[0] in " \t" or line in BLOCK_END:
             continue
+        line = _written_out(line)
         block = VRF_BLOCK.match(line)
         if block:
             # the block's lines are indented, its end is its first line that is not

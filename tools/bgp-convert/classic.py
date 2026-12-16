@@ -342,10 +342,11 @@ SHORT_KEYWORDS = [
 ]
 
 
-def full_keywords(words):
-    """words with the keywords of SHORT_KEYWORDS written out."""
+def full_keywords(words, short_keywords=SHORT_KEYWORDS):
+    """words with the keywords of short_keywords (as SHORT_KEYWORDS)
+    written out."""
     words = list(words)
-    for before, short, keyword in SHORT_KEYWORDS:
+    for before, short, keyword in short_keywords:
         at = len(before)
         if (
             len(words) > at
