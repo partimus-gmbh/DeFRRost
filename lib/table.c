@@ -833,6 +833,18 @@ route_table_get_next_internal(struct route_table *table,
 	return NULL;
 }
 
+/*
+ * Whether node comes after p in the order of a walk of table: the order of
+ * prefix_cmp() in a unique-mode table, the order of the trie in any other.
+ */
+static bool route_table_follows(const struct route_table *table, const struct route_node *node,
+				const struct prefix *p)
+{
+	if (table->unique_mode)
+		return prefix_cmp(&node->p, p) > 0;
+	return route_table_prefix_iter_cmp(&node->p, p) > 0;
+}
+
 /**
  * route_table_get_next
  *
@@ -847,7 +859,7 @@ struct route_node *route_table_get_next(struct route_table *table,
 
 	node = route_table_get_next_internal(table, p);
 	if (node) {
-		assert(route_table_prefix_iter_cmp(&node->p, p) > 0);
+		assert(route_table_follows(table, node, p));
 		route_lock_node(node);
 	}
 	return node;
