@@ -1188,7 +1188,7 @@ struct bgp {
 	struct bgp_evpn_effective_fq_rt_slu_head effective_fq_import_rts;
 	struct bgp_evpn_effective_fq_rt_slu_head effective_fq_export_rts;
 
-	/* list of corresponding l2vnis (struct bgpevpn) */
+	/* list of corresponding l2vnis (struct evpn_bd) */
 	struct list *l2vnis;
 
 	/* route map for advertise ipv4/ipv6 unicast (type-5 routes) */

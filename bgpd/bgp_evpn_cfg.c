@@ -110,7 +110,7 @@ static void vni_want_init(struct bgp_evpn_vni_want *want)
 	bgp_evpn_cfgd_rt_slu_init(&want->rt.cfgd_export);
 }
 
-void bgp_evpn_vni_want_get(struct bgpevpn *vpn, struct bgp_evpn_vni_want *want)
+void bgp_evpn_vni_want_get(struct evpn_bd *vpn, struct bgp_evpn_vni_want *want)
 {
 	vni_want_init(want);
 	want->configured = !!is_vni_configured(vpn);
@@ -146,7 +146,7 @@ void bgp_evpn_vni_want_fini(struct bgp_evpn_vni_want *want)
 }
 
 /* The RD value of the want: the configured one, or the VNI's auto RD. */
-static void vni_want_rd(const struct bgp *bgp, const struct bgpevpn *vpn,
+static void vni_want_rd(const struct bgp *bgp, const struct evpn_bd *vpn,
 			const struct bgp_evpn_vni_want *want, struct prefix_rd *prd)
 {
 	if (want->rd_cfgd)
@@ -155,7 +155,7 @@ static void vni_want_rd(const struct bgp *bgp, const struct bgpevpn *vpn,
 		form_auto_rd(bgp->router_id, vpn->rd_id, prd);
 }
 
-void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct bgpevpn *vpn, struct bgp_evpn_vni_want *want)
+void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_evpn_vni_want *want)
 {
 	struct bgp_evpn_rt_config *rt_config = vpn->rt_config;
 	struct prefix_rd new_prd;
@@ -310,7 +310,7 @@ static void pip_publish(struct bgp *bgp_vrf)
 {
 	struct bgp *bgp_evpn = bgp_get_evpn();
 	struct listnode *node = NULL;
-	struct bgpevpn *vpn = NULL;
+	struct evpn_bd *vpn = NULL;
 
 	if (!is_evpn_enabled())
 		return;
@@ -892,9 +892,9 @@ enum bgp_cfg_result bgp_evpn_ead_es_rt_unset(struct bgp *bgp, struct ecommunity 
 /*
  * Create VNI, if not already present. Mark as configured.
  */
-static struct bgpevpn *evpn_create_update_vni(struct bgp *bgp, vni_t vni)
+static struct evpn_bd *evpn_create_update_vni(struct bgp *bgp, vni_t vni)
 {
-	struct bgpevpn *vpn;
+	struct evpn_bd *vpn;
 	struct in_addr mcast_grp = { INADDR_ANY };
 	struct ipaddr orignator_ip = {};
 
@@ -927,7 +927,7 @@ static struct bgpevpn *evpn_create_update_vni(struct bgp *bgp, vni_t vni)
  * mark of a configured VNI included; the VNI will continue to exist,
  * purely as a "learnt" entity.
  */
-static void evpn_delete_vni(struct bgp *bgp, struct bgpevpn *vpn)
+static void evpn_delete_vni(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	struct bgp_evpn_vni_want want;
 
@@ -943,7 +943,7 @@ static void evpn_delete_vni(struct bgp *bgp, struct bgpevpn *vpn)
 
 /* Classic adapters and setters of the VNI node. */
 
-enum bgp_cfg_result bgp_evpn_vni_set(struct bgp *bgp, vni_t vni, struct bgpevpn **vpnp,
+enum bgp_cfg_result bgp_evpn_vni_set(struct bgp *bgp, vni_t vni, struct evpn_bd **vpnp,
 				     struct bgp_cfg_out *out)
 {
 	bgp_commit_hold_scope(); /* one command, one transaction */
@@ -957,7 +957,7 @@ enum bgp_cfg_result bgp_evpn_vni_set(struct bgp *bgp, vni_t vni, struct bgpevpn 
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_evpn_vni_unset(struct bgp *bgp, struct bgpevpn *vpn)
+enum bgp_cfg_result bgp_evpn_vni_unset(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	bgp_commit_hold_scope(); /* one command, one transaction */
 	evpn_delete_vni(bgp, vpn);

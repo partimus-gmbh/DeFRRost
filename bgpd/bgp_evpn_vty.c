@@ -180,7 +180,7 @@ static void display_import_rt_l2vnis(struct vty *vty, struct list *vnis, const c
 				     json_object *json)
 {
 	struct listnode *node, *nnode;
-	struct bgpevpn *tmp_vpn;
+	struct evpn_bd *tmp_vpn;
 	json_object *json_rt = NULL;
 	json_object *json_vnis = NULL;
 
@@ -400,7 +400,7 @@ static void evpn_l3vni_fill_json(json_object *json_vni, struct bgp *bgp_vrf)
 /* Emit the JSON fields common to the L2VNI (EVI) detailed view and the
  * table-row view.
  */
-static void evpn_l2vni_fill_json(json_object *json_vni, struct bgpevpn *vpn,
+static void evpn_l2vni_fill_json(json_object *json_vni, struct evpn_bd *vpn,
 				 enum asnotation_mode asnotation)
 {
 	char none[160];
@@ -423,7 +423,7 @@ static void display_l3vni(struct vty *vty, struct bgp *bgp_vrf, json_object *jso
 	char *soo_str = NULL;
 	struct bgp *bgp_evpn = NULL;
 	struct listnode *node = NULL;
-	struct bgpevpn *vpn = NULL;
+	struct evpn_bd *vpn = NULL;
 	const char *vni_filter = CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY)
 					 ? "prefix-routes-only"
 					 : "none";
@@ -487,7 +487,7 @@ static void display_l3vni(struct vty *vty, struct bgp *bgp_vrf, json_object *jso
 }
 
 /* Display information about an L2VNI (EVI) */
-static void display_l2vni(struct vty *vty, struct bgpevpn *vpn, json_object *json)
+static void display_l2vni(struct vty *vty, struct evpn_bd *vpn, json_object *json)
 {
 	char rd[RD_ADDRSTRLEN + 160], none[160];
 	char *soo_str = NULL;
@@ -713,10 +713,8 @@ static void bgp_evpn_show_routes_mac_ip_global_es(struct vty *vty, esi_t *esi,
 	bgp_evpn_show_routes_mac_ip_es(vty, esi, json, detail, true);
 }
 
-static void show_vni_routes(struct bgp *bgp, struct bgpevpn *vpn,
-			    struct vty *vty, int type, bool mac_table,
-			    struct ipaddr *vtep_ip, json_object *json,
-			    int detail)
+static void show_vni_routes(struct bgp *bgp, struct evpn_bd *vpn, struct vty *vty, int type,
+			    bool mac_table, struct ipaddr *vtep_ip, json_object *json, int detail)
 {
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
@@ -858,7 +856,7 @@ static void show_vni_routes(struct bgp *bgp, struct bgpevpn *vpn,
 
 static void show_vni_routes_hash(struct hash_bucket *bucket, void *arg)
 {
-	struct bgpevpn *vpn = (struct bgpevpn *)bucket->data;
+	struct evpn_bd *vpn = (struct evpn_bd *)bucket->data;
 	struct vni_walk_ctx *wctx = arg;
 	struct vty *vty = wctx->vty;
 	json_object *json = wctx->json;
@@ -882,7 +880,7 @@ static void show_vni_routes_hash(struct hash_bucket *bucket, void *arg)
 
 static void show_vni_routes_all_hash(struct hash_bucket *bucket, void *arg)
 {
-	struct bgpevpn *vpn = (struct bgpevpn *)bucket->data;
+	struct evpn_bd *vpn = (struct evpn_bd *)bucket->data;
 	struct vni_walk_ctx *wctx = arg;
 	struct vty *vty = wctx->vty;
 	json_object *json = wctx->json;
@@ -1070,7 +1068,7 @@ static void show_l2vni_entry(struct hash_bucket *bucket, void *args[])
 	struct vty *vty;
 	json_object *json;
 	json_object *json_vni = NULL;
-	struct bgpevpn *vpn = (struct bgpevpn *)bucket->data;
+	struct evpn_bd *vpn = (struct evpn_bd *)bucket->data;
 	char buf1[10];
 	struct bgp *bgp_evpn;
 	enum asnotation_mode asnotation;
@@ -1873,7 +1871,7 @@ static void evpn_show_route_vni_multicast(struct vty *vty, struct bgp *bgp,
 					  vni_t vni, struct ipaddr *orig_ip,
 					  json_object *json)
 {
-	struct bgpevpn *vpn;
+	struct evpn_bd *vpn;
 	struct prefix_evpn p;
 	struct bgp_dest *dest BGP_DEST_AUTOUNLOCK = NULL;
 	struct bgp_path_info *pi;
@@ -1945,7 +1943,7 @@ static void evpn_show_route_vni_macip(struct vty *vty, struct bgp *bgp,
 				      vni_t vni, struct ethaddr *mac,
 				      struct ipaddr *ip, json_object *json)
 {
-	struct bgpevpn *vpn;
+	struct evpn_bd *vpn;
 	struct prefix_evpn p;
 	struct prefix_evpn tmp_p;
 	struct bgp_dest *dest BGP_DEST_AUTOUNLOCK = NULL;
@@ -2085,7 +2083,7 @@ static void evpn_show_routes_vni(struct vty *vty, struct bgp *bgp, vni_t vni,
 				 int type, bool mac_table,
 				 const union sockunion *_vtep_ip, json_object *json)
 {
-	struct bgpevpn *vpn;
+	struct evpn_bd *vpn;
 	struct ipaddr vtep_ip;
 
 	/* Locate VNI. */
@@ -2921,7 +2919,7 @@ static void evpn_show_vni(struct vty *vty, struct bgp *bgp, vni_t vni,
 			  json_object *json)
 {
 	uint8_t found = 0;
-	struct bgpevpn *vpn;
+	struct evpn_bd *vpn;
 
 	vpn = bgp_evpn_lookup_vni(bgp, vni);
 	if (vpn) {
@@ -2991,7 +2989,7 @@ static const char *bgp_evpn_autort_mode_str(enum bgp_evpn_autort_cfgd autort)
 	return NULL;
 }
 
-static void write_vni_config(struct vty *vty, struct bgpevpn *vpn)
+static void write_vni_config(struct vty *vty, struct evpn_bd *vpn)
 {
 	struct bgp_evpn_rt_config *rt_config = vpn->rt_config;
 	struct bgp_evpn_cfgd_rt *cfgd_rt;
@@ -4765,7 +4763,7 @@ DEFUN (show_bgp_vrf_l3vni_info,
 	const char *name = NULL;
 	struct bgp *bgp = NULL;
 	struct listnode *node = NULL;
-	struct bgpevpn *vpn = NULL;
+	struct evpn_bd *vpn = NULL;
 	struct bgp_evpn_effective_wildcard_rt *wildcard_rt;
 	struct bgp_evpn_effective_fq_rt *fq_rt;
 	json_object *json = NULL;
@@ -4840,8 +4838,8 @@ DEFUN (show_bgp_vrf_l3vni_info,
 
 static int vni_cmp(const void **a, const void **b)
 {
-	const struct bgpevpn *first = *a;
-	const struct bgpevpn *secnd = *b;
+	const struct evpn_bd *first = *a;
+	const struct evpn_bd *secnd = *b;
 
 	return secnd->vni - first->vni;
 }
@@ -4863,7 +4861,7 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 	if (hashcount(bgp->vnihash)) {
 		struct list *vnilist = hash_to_list(bgp->vnihash);
 		struct listnode *ln;
-		struct bgpevpn *data;
+		struct evpn_bd *data;
 
 		list_sort(vnilist, vni_cmp);
 		for (ALL_LIST_ELEMENTS_RO(vnilist, ln, data))

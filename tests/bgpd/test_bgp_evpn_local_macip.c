@@ -91,7 +91,7 @@ static void addresses(const char *mac_text, const char *ip_text, struct ethaddr 
 }
 
 /* vpn's route of mac and ip in the global table is advertised. */
-static bool global_route(struct bgpevpn *vpn, const char *mac_text, const char *ip_text)
+static bool global_route(struct evpn_bd *vpn, const char *mac_text, const char *ip_text)
 {
 	struct ethaddr mac;
 	struct ipaddr ip;
@@ -113,7 +113,7 @@ static bool global_route(struct bgpevpn *vpn, const char *mac_text, const char *
 }
 
 /* The VNI's local path of ip, NULL where it has none or it is removed. */
-static struct bgp_path_info *vni_path(struct bgpevpn *vpn, const char *ip_text)
+static struct bgp_path_info *vni_path(struct evpn_bd *vpn, const char *ip_text)
 {
 	struct ethaddr mac = {};
 	struct ipaddr ip;
@@ -133,7 +133,7 @@ static struct bgp_path_info *vni_path(struct bgpevpn *vpn, const char *ip_text)
 	return pi;
 }
 
-static bool vni_path_is_svi(struct bgpevpn *vpn, const char *ip_text)
+static bool vni_path_is_svi(struct evpn_bd *vpn, const char *ip_text)
 {
 	struct bgp_path_info *pi = vni_path(vpn, ip_text);
 
@@ -163,7 +163,7 @@ static int del(const char *mac_text, const char *ip_text)
 #define M1 "00:00:5e:00:53:01"
 #define M2 "00:00:5e:00:53:02"
 
-static void delete_cases(struct bgpevpn *vpn)
+static void delete_cases(struct evpn_bd *vpn)
 {
 	check("an IP added with the first MAC is advertised",
 	      add(M1, "10.10.100.50", 0) == 0 && global_route(vpn, M1, "10.10.100.50") &&
@@ -174,7 +174,7 @@ static void delete_cases(struct bgpevpn *vpn)
 	      !global_route(vpn, M1, "10.10.100.50"));
 }
 
-static void svi_cases(struct bgpevpn *vpn)
+static void svi_cases(struct evpn_bd *vpn)
 {
 	check("an IP added with a host MAC is no SVI address",
 	      add(M1, "10.10.100.60", 0) == 0 && vni_path(vpn, "10.10.100.60") &&
@@ -194,7 +194,7 @@ int main(int argc, char **argv)
 	struct in_addr router_id;
 	struct in_addr mcast = {};
 	struct ipaddr vtep;
-	struct bgpevpn *vpn;
+	struct evpn_bd *vpn;
 
 	setvbuf(stdout, NULL, _IONBF, 0);
 	qobj_init();

@@ -168,7 +168,7 @@ static void commit_ipv4_auto(unsigned int number, unsigned int b)
  */
 static bool vni_is(vni_t vni, uint16_t index, const char *reason)
 {
-	struct bgpevpn *vpn = bgp_evpn_lookup_vni(base, vni);
+	struct evpn_bd *vpn = bgp_evpn_lookup_vni(base, vni);
 	const struct bgp_rd_index_holder *holder = bgp_rd_index_holder(index);
 	json_object *json = json_object_new_object();
 	json_object *field;
@@ -253,7 +253,7 @@ static void claim_cases(void)
  */
 static bool configured_is(vni_t vni, const char *reason)
 {
-	struct bgpevpn *vpn = bgp_evpn_lookup_vni(base, vni);
+	struct evpn_bd *vpn = bgp_evpn_lookup_vni(base, vni);
 	const struct bgp_rd_index_holder *holder = bgp_rd_index_holder(300);
 	json_object *json = json_object_new_object();
 	json_object *field;

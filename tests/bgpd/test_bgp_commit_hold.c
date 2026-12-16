@@ -58,9 +58,9 @@ static struct bgp evpn, red, blue;
 /* the EVPN instance's own peer: its local routes carry it */
 static struct peer evpn_self;
 static struct bgp_evpn_info red_info;
-static struct bgpevpn vni100;
+static struct evpn_bd vni100;
 /* what bgp_evpn_lookup_vni() answers for VNI 100 (NULL: the VNI ended) */
-static struct bgpevpn *vni100_answer;
+static struct evpn_bd *vni100_answer;
 
 static struct attr attr0;
 static struct bgp_path_info path_a, path_b, path_c;
@@ -181,7 +181,7 @@ void __wrap_vpn_leak_hold_release(void)
 	log_line("leak release");
 }
 
-int __wrap_update_routes_for_vni(struct bgp *bgp, struct bgpevpn *vpn)
+int __wrap_update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	if (bgp_evpn_held())
 		return __real_update_routes_for_vni(bgp, vpn);
@@ -198,7 +198,7 @@ void __wrap_update_advertise_vrf_routes(struct bgp *bgp_vrf)
 	log_line("advertise vrf %s", name_of(bgp_vrf));
 }
 
-int __wrap_bgp_evpn_install_routes(struct bgp *bgp, struct bgpevpn *vpn)
+int __wrap_bgp_evpn_install_routes(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	if (bgp_evpn_held())
 		return __real_bgp_evpn_install_routes(bgp, vpn);
@@ -206,7 +206,7 @@ int __wrap_bgp_evpn_install_routes(struct bgp *bgp, struct bgpevpn *vpn)
 	return 0;
 }
 
-void __wrap_bgp_evpn_vni_advertise_global(struct bgp *bgp, struct bgpevpn *vpn)
+void __wrap_bgp_evpn_vni_advertise_global(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	if (bgp_evpn_held()) {
 		__real_bgp_evpn_vni_advertise_global(bgp, vpn);
@@ -243,7 +243,7 @@ void __wrap_bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
 	log_line("router-id %s%s", name_of(bgp), withdraw ? " withdraw" : "");
 }
 
-struct bgpevpn *__wrap_bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni)
+struct evpn_bd *__wrap_bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni)
 {
 	return vni == 100 ? vni100_answer : NULL;
 }
@@ -278,14 +278,14 @@ void __wrap_bgp_evpn_withdraw_type5_route(struct bgp *bgp_vrf,
 
 static unsigned int vni_key(const void *data)
 {
-	const struct bgpevpn *vpn = data;
+	const struct evpn_bd *vpn = data;
 
 	return vpn->vni;
 }
 
 static bool vni_same(const void *a, const void *b)
 {
-	const struct bgpevpn *va = a, *vb = b;
+	const struct evpn_bd *va = a, *vb = b;
 
 	return va->vni == vb->vni;
 }

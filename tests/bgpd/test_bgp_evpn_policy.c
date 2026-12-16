@@ -48,7 +48,7 @@
 #include "tests/bgpd/test_bgp_evpn_policy.h"
 
 static struct bgp *def, *red;
-static struct bgpevpn *vni100;
+static struct evpn_bd *vni100;
 
 /* The kinds of calls, counted per command. */
 enum callee {
@@ -105,24 +105,24 @@ static void counts_reset(void)
 
 /* The stand-ins. */
 
-void __wrap_bgp_evpn_handle_rd_change(struct bgp *bgp, struct bgpevpn *vpn, int withdraw)
+void __wrap_bgp_evpn_handle_rd_change(struct bgp *bgp, struct evpn_bd *vpn, int withdraw)
 {
 	count(withdraw ? C_RD_WITHDRAW : C_RD_ADVERTISE, bgp);
 }
 
-int __wrap_bgp_evpn_install_routes(struct bgp *bgp, struct bgpevpn *vpn)
+int __wrap_bgp_evpn_install_routes(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	count(C_INSTALL, bgp);
 	return 0;
 }
 
-int __wrap_bgp_evpn_uninstall_routes(struct bgp *bgp, struct bgpevpn *vpn)
+int __wrap_bgp_evpn_uninstall_routes(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	count(C_UNINSTALL, bgp);
 	return 0;
 }
 
-int __wrap_bgp_evpn_handle_export_rt_change(struct bgp *bgp, struct bgpevpn *vpn)
+int __wrap_bgp_evpn_handle_export_rt_change(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	count(C_EXPORT, bgp);
 	return 0;
@@ -143,7 +143,7 @@ void __wrap_update_advertise_vrf_routes(struct bgp *bgp_vrf)
 	count(C_VRF_ROUTES, bgp_vrf);
 }
 
-int __wrap_update_routes_for_vni(struct bgp *bgp, struct bgpevpn *vpn)
+int __wrap_update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	count(C_VNI_ROUTES, bgp);
 	return 0;
@@ -181,7 +181,7 @@ void __wrap_bgp_evpn_mh_evi_per_es_frag_change(uint32_t limit)
 
 
 /* Counted nowhere: the real function. */
-struct bgpevpn *__wrap_bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni)
+struct evpn_bd *__wrap_bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni)
 {
 	return __real_bgp_evpn_lookup_vni(bgp, vni);
 }
@@ -215,7 +215,7 @@ static void direct_counts_due(const int *due)
 		probe_due("after it", callee_name[c], counted[c], due[c]);
 }
 
-static void live(struct bgpevpn *vpn, bool on)
+static void live(struct evpn_bd *vpn, bool on)
 {
 	if (on)
 		SET_FLAG(vpn->flags, VNI_FLAG_LIVE);

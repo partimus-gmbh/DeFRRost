@@ -355,7 +355,7 @@ static struct mevpn_bd *mevpn_find(vni_t vni)
 }
 
 /* The VNI of the EVPN instance that bd's object publishes through, NULL if none. */
-static struct bgpevpn *mevpn_vpn(const struct mevpn_bd *bd, struct bgp **bgpp)
+static struct evpn_bd *mevpn_vpn(const struct mevpn_bd *bd, struct bgp **bgpp)
 {
 	struct bgp *bgp = mevpn_base();
 
@@ -366,7 +366,7 @@ static struct bgpevpn *mevpn_vpn(const struct mevpn_bd *bd, struct bgp **bgpp)
 static bool mevpn_live(const struct mevpn_bd *bd)
 {
 	struct bgp *bgp;
-	struct bgpevpn *vpn = mevpn_vpn(bd, &bgp);
+	struct evpn_bd *vpn = mevpn_vpn(bd, &bgp);
 
 	return vpn && is_vni_live(vpn);
 }
@@ -380,7 +380,7 @@ static bool mevpn_live(const struct mevpn_bd *bd)
 static void mevpn_unpublish(struct mevpn_bd *bd)
 {
 	struct bgp *bgp;
-	struct bgpevpn *vpn = mevpn_vpn(bd, &bgp);
+	struct evpn_bd *vpn = mevpn_vpn(bd, &bgp);
 
 	bd->dropped = true;
 	/* a configured VNI stays (bgp_evpn_local_vni_del()) */
@@ -540,7 +540,7 @@ static const char *mevpn_holder_text(const struct bgp_rd_index_holder *h, char *
 			   ((const struct bgp *)h->object)->name_pretty);
 		break;
 	case BGP_RD_INDEX_VNI:
-		snprintfrr(buf, size, "VNI %u", ((const struct bgpevpn *)h->object)->vni);
+		snprintfrr(buf, size, "VNI %u", ((const struct evpn_bd *)h->object)->vni);
 		break;
 	case BGP_RD_INDEX_ES_FRAG:
 		snprintfrr(buf, size, "an ES fragment");
@@ -788,7 +788,7 @@ static void mevpn_claims(struct bgp *base)
  * tables. Then an auto RD's VNI takes the claim as its index. prd_was is
  * the VNI's RD before, for mevpn_rd_enter().
  */
-static void mevpn_rd_leave(struct bgp *base, struct mevpn_bd *bd, struct bgpevpn *vpn,
+static void mevpn_rd_leave(struct bgp *base, struct mevpn_bd *bd, struct evpn_bd *vpn,
 			   struct prefix_rd *prd_was)
 {
 	*prd_was = vpn->prd;
@@ -803,7 +803,7 @@ static void mevpn_rd_leave(struct bgp *base, struct mevpn_bd *bd, struct bgpevpn
  * moves the routes of a live VNI to a changed RD): a live VNI that gets
  * its RD back under the same value advertises its local routes under it.
  */
-static void mevpn_rd_enter(struct bgp *base, struct mevpn_bd *bd, struct bgpevpn *vpn,
+static void mevpn_rd_enter(struct bgp *base, struct mevpn_bd *bd, struct evpn_bd *vpn,
 			   const struct prefix_rd *prd_was)
 {
 	bool holds = mevpn_rd_holds(bd);
@@ -821,7 +821,7 @@ static void mevpn_rd_enter(struct bgp *base, struct mevpn_bd *bd, struct bgpevpn
  */
 static void mevpn_rd_bind(struct bgp *base, struct mevpn_bd *bd)
 {
-	struct bgpevpn *vpn = bgp_evpn_lookup_vni(base, bd->vni);
+	struct evpn_bd *vpn = bgp_evpn_lookup_vni(base, bd->vni);
 	struct bgp_evpn_vni_want want;
 	struct prefix_rd prd_was;
 
@@ -1493,7 +1493,7 @@ static void mevpn_vrf_rt2_apply(struct bgp *bgp_vrf, bool asymmetric)
 {
 	struct bgp *bgp_evpn = bgp_get_evpn();
 	struct listnode *node;
-	struct bgpevpn *vpn;
+	struct evpn_bd *vpn;
 
 	if (!bgp_vrf->l3vni ||
 	    !!CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY) == asymmetric)
@@ -1910,7 +1910,7 @@ void bgp_model_evpn_reserve(const struct lyd_node *new)
 static void mevpn_retire(struct mevpn_bd *bd)
 {
 	struct bgp *bgp;
-	struct bgpevpn *vpn = mevpn_vpn(bd, &bgp);
+	struct evpn_bd *vpn = mevpn_vpn(bd, &bgp);
 
 	if (vpn) {
 		mevpn_unpublish(bd);
@@ -1978,7 +1978,7 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 	struct mevpn_ipvrf *ip;
 	struct prefix_rd prd_was;
 	struct bgp *bgp_vrf;
-	struct bgpevpn *vpn;
+	struct evpn_bd *vpn;
 	struct mevpn_bd *bd;
 	bool made;
 
@@ -2132,7 +2132,7 @@ void bgp_model_evpn_router_id_changed(struct bgp *bgp)
 	 * claims and originates what holds one.
 	 */
 	frr_each (mevpn_bds, &mevpn.bds, bd) {
-		struct bgpevpn *vpn = bgp_evpn_lookup_vni(bgp, bd->vni);
+		struct evpn_bd *vpn = bgp_evpn_lookup_vni(bgp, bd->vni);
 
 		if (vpn)
 			mevpn_rd_leave(bgp, bd, vpn, &prd_was);
@@ -2533,7 +2533,7 @@ void bgp_model_evpn_vrf_known(const struct vrf *vrf)
 bool bgp_model_evpn_vni_rd_held(vni_t vni)
 {
 	struct mevpn_bd *bd = mevpn_find(vni);
-	struct bgpevpn *vpn;
+	struct evpn_bd *vpn;
 	struct bgp *bgp;
 
 	/* a VNI no bridge domain declares has nothing claimed to lose */

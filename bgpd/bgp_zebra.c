@@ -2176,9 +2176,8 @@ void bgp_zebra_update_fib_install_pending(struct bgp_dest *dest, struct bgp *bgp
  *                                     save new pi, mark as going to be
  *                                     withdrawn.
  */
-void bgp_zebra_route_install(struct bgp_dest *dest, struct bgp_path_info *info,
-			     struct bgp *bgp, bool install, struct bgpevpn *vpn,
-			     bool is_sync)
+void bgp_zebra_route_install(struct bgp_dest *dest, struct bgp_path_info *info, struct bgp *bgp,
+			     bool install, struct evpn_bd *vpn, bool is_sync)
 {
 	bool is_evpn = false;
 	struct bgp_bp_install_node *inode = NULL;
@@ -3636,7 +3635,7 @@ static int bgp_zebra_process_evpn_irb_hold(ZAPI_CALLBACK_ARGS)
 	struct stream *s = zclient->ibuf;
 	struct ipaddr *ips = NULL;
 	struct bgp *bgp = bgp_get_evpn();
-	struct bgpevpn *vpn;
+	struct evpn_bd *vpn;
 	struct ethaddr mac;
 	uint16_t count;
 	uint8_t flags;
