@@ -9,7 +9,8 @@
 """
 Test that a session's authentication keys reach the data plane with the
 lifetimes that say when each may be used, and with the keyed SHA1 digest
-each one uses.
+each one uses. A session administratively down stays so whatever the
+data plane reports.
 
 The data plane picks the key, not the daemon: it has the packets, so it is
 the only side that can tell which key applies to one. That only works if
@@ -20,6 +21,7 @@ The listener stands in for a data plane. It runs no BFD state machine, it
 records what it was sent.
 """
 
+import json
 import os
 import re
 import signal
@@ -402,6 +404,53 @@ def test_a_new_session_is_first_sent_whole():
     assert first & SESSION_AUTH, "first sent without authentication: 0x%x" % first
     assert first & SESSION_SHUTDOWN, "first sent as up: 0x%x" % first
     bfd_config.commit(r1, ["delete " + NEW_PEER])
+
+
+SHUT_PEER = bfd_config.single_hop("192.168.1.4", "r1-eth0")
+
+
+def _shut_peer():
+    "status and diagnostic of the session of SHUT_PEER."
+    out = json.loads(
+        get_topogen()
+        .gears["r1"]
+        .vtysh_cmd("show bfd peer 192.168.1.4 interface r1-eth0 json")
+    )
+    return out.get("status"), out.get("diagnostic")
+
+
+def _shut_peer_stays_down(what):
+    "The session of SHUT_PEER is administratively down at each of a few samples."
+    for _ in range(3):
+        status, diag = _shut_peer()
+        assert (status, diag) == (
+            "shutdown",
+            "administratively down",
+        ), "%s: the session is %s, diagnostic %s" % (what, status, diag)
+        topotest.sleep(1)
+
+
+def test_a_data_plane_report_keeps_administrative_down():
+    """The listener reports Up when it gets a session, also one sent
+    administratively down. The report does not take the session out of
+    AdminDown, nor does a resolve after it."""
+    _skip_on_failure()
+    r1 = get_topogen().gears["r1"]
+    before = _dump_value(_listener_dump(), "State changes sent")
+    bfd_config.commit(r1, [SHUT_PEER + " admin-state disable"])
+
+    _, sent = topotest.run_and_expect(
+        lambda: _dump_value(_listener_dump(), "State changes sent") > before,
+        True,
+        count=30,
+        wait=1,
+    )
+    assert sent, "the listener reported nothing for the new session"
+    _shut_peer_stays_down("after the data plane reported Up")
+
+    bfd_config.setting(r1, SHUT_PEER, "detect-multiplier", "5")
+    _shut_peer_stays_down("after a resolve")
+    bfd_config.commit(r1, ["delete " + SHUT_PEER])
 
 
 def test_memory_leak():
