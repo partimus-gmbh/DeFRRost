@@ -6,7 +6,7 @@
 """
 zebra's global knobs of nexthop groups, recursive resolution, PBR, the
 netlink batch, the protodown reason bit and the on-rib-process script,
-held by mgmtd under /frr-zebra:zebra.
+held by mgmtd under /frr-router:router.
 
 Each knob is set, changed and deleted, and its state reaches zebra:
 
@@ -21,10 +21,10 @@ Each knob is set, changed and deleted, and its state reaches zebra:
   visible on one router), the batch also by routes installed through it.
 
 frr.conf sets the keep time, the reason bit, PBR nexthop resolution and the
-batch at the start. A mgmtd restarted alone with a changed frr.conf
-replaces zebra's knobs: a knob the file no longer has returns to its
-default, a changed one takes the file's value, in both directions for each
-knob.
+batch at the start. A mgmtd restarted alone with a frr.conf whose
+frr-router holds other knobs replaces zebra's knobs: a knob the file no
+longer has returns to its default, a changed one takes the file's value,
+in both directions for each knob.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -34,7 +34,7 @@ import os
 import re
 
 import pytest
-from lib.mgmt_edit import config, config_loads_ok, datastore
+from lib.mgmt_edit import config_loads_ok, datastore, edit_ok
 from lib.topogen import Topogen
 from lib.topotest import write_daemon_file
 from munet.testing.util import retry
@@ -43,8 +43,9 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.sharpd]
 
-ZEBRA = "/frr-zebra:zebra"
+TOP = "/frr-router:router"
 FRR_CONF = "/etc/frr/frr.conf"
+YANG_SECTION = "yang-config json\n"
 SCRIPTS = "/etc/frr/scripts"
 MACVLAN = "r1-mv"
 
@@ -58,33 +59,6 @@ ROWS = {
     "batch": ("Netlink batch buffer", "131072 bytes, send threshold 122880"),
     "bit": ("Protodown reason bit", "7"),
     "script": ("On-rib-process script", "none"),
-}
-
-# the configuration line of each knob for a value (None: the line of the
-# default, which the running configuration does not write)
-LINES = {
-    "kernel": lambda on: None if on else "no zebra nexthop kernel enable",
-    "proto-only": lambda on: "zebra nexthop proto only" if on else None,
-    "backup": lambda on: None if on else "no zebra nexthop resolve-via-backup",
-    "pbr": lambda on: "pbr nexthop-resolve" if on else None,
-    "keep": lambda secs: None if secs == 180 else "zebra nexthop-group keep %d" % secs,
-    "batch": lambda sizes: (
-        "zebra kernel netlink batch-tx-buf %d %d" % sizes if sizes else None
-    ),
-    "bit": lambda bit: None if bit == 7 else "zebra protodown reason-bit %d" % bit,
-    "script": lambda name: "zebra on-rib-process script %s" % name if name else None,
-}
-
-# the `no` form of each knob
-NO = {
-    "kernel": "zebra nexthop kernel enable",
-    "proto-only": "no zebra nexthop proto only",
-    "backup": "zebra nexthop resolve-via-backup",
-    "pbr": "no pbr nexthop-resolve",
-    "keep": "no zebra nexthop-group keep",
-    "batch": "no zebra kernel netlink batch-tx-buf",
-    "bit": "no zebra protodown reason-bit",
-    "script": "no zebra on-rib-process script",
 }
 
 DEFAULTS = {
@@ -174,26 +148,25 @@ def leaf_value(key, value):
     return value
 
 
+# the container and the leaf of each knob below /frr-router:router
 LEAVES = {
     "kernel": ("nexthop-group", "kernel-install"),
-    "proto-only": ("nexthop-group", "kernel-install-protocol-only"),
-    "backup": (None, "resolve-via-backup"),
-    "pbr": (None, "pbr-nexthop-resolve"),
+    "proto-only": ("nexthop-group", "protocol-only"),
+    "backup": ("rib", "resolve-via-backup"),
+    "pbr": ("rib", "pbr-nexthop-resolve"),
     "keep": ("nexthop-group", "keep-time"),
-    "batch": (None, "netlink-batch-tx-buffer"),
-    "bit": (None, "protodown-reason-bit"),
-    "script": (None, "on-rib-process-script"),
+    "batch": ("kernel", "netlink-batch"),
+    "bit": ("kernel", "protodown-reason-bit"),
+    "script": ("rib", "on-rib-process-script"),
 }
 
 
 def running_leaves(router):
     "The knobs' leaves in mgmtd's running datastore: {key: value or None}."
-    data = datastore(router, "running", ZEBRA).get("frr-zebra:zebra", {})
-    got = {}
-    for key, (parent, leaf) in LEAVES.items():
-        node = data.get(parent, {}) if parent else data
-        got[key] = node.get(leaf)
-    return got
+    data = datastore(router, "running", TOP).get("frr-router:router", {})
+    return {
+        key: data.get(parent, {}).get(leaf) for key, (parent, leaf) in LEAVES.items()
+    }
 
 
 def leaves_match(router, state):
@@ -212,46 +185,11 @@ def leaves_match(router, state):
     return wrong
 
 
-def written(router):
-    "The lines of the running configuration."
-    return [
-        line.strip() for line in router.vtysh_cmd("show running-config").splitlines()
-    ]
-
-
-def written_match(router, state):
-    lines = written(router)
-    wrong = []
-    for key, value in state.items():
-        want = LINES[key](value)
-        knob_lines = [line for line in lines if line_of(key, line)]
-        expect = [want] if want else []
-        if knob_lines != expect:
-            wrong.append("%s: %s, not %s" % (key, knob_lines, expect))
-    return wrong
-
-
-def line_of(key, line):
-    "Whether line is a configuration line of knob key."
-    prefixes = {
-        "kernel": "zebra nexthop kernel",
-        "proto-only": "zebra nexthop proto",
-        "backup": "zebra nexthop resolve-via-backup",
-        "pbr": "pbr nexthop-resolve",
-        "keep": "zebra nexthop-group keep",
-        "batch": "zebra kernel netlink batch-tx-buf",
-        "bit": "zebra protodown reason-bit",
-        "script": "zebra on-rib-process script",
-    }
-    stripped = line[3:] if line.startswith("no ") else line
-    return stripped.startswith(prefixes[key])
-
-
 @retry(retry_timeout=30)
 def wait_state(router, state):
-    """mgmtd's running datastore, the running configuration and zebra's rows
-    hold state ({key: value} of the knobs named)."""
-    wrong = leaves_match(router, state) + written_match(router, state)
+    """mgmtd's running datastore and zebra's rows hold state ({key: value}
+    of the knobs named)."""
+    wrong = leaves_match(router, state)
     rows = zebra_rows(router)
     for key, value in state.items():
         if key == "script" and not scripting(router):
@@ -305,14 +243,15 @@ def install_and_check_nhid(router, nexthop, want_nhid):
         router.vtysh_cmd("sharp remove routes %s 1" % prefix)
 
 
-def configure(router, *lines):
-    config(router, "configure terminal\n%s\nend\n" % "\n".join(lines))
-
-
 def set_knob(router, key, value):
-    "Configure knob key to value through vtysh (the `no` form for a default)."
-    line = LINES[key](value)
-    configure(router, line if line else NO[key])
+    """Configure knob key to value in the MD-CLI: a boolean is set, any
+    other knob at its default is deleted."""
+    parent, leaf = LEAVES[key]
+    want = leaf_value(key, value)
+    if want is None:
+        edit_ok(router, "delete", "%s/%s/%s" % (TOP, parent, leaf))
+    else:
+        edit_ok(router, "merge", TOP, {"frr-router:router": {parent: {leaf: want}}})
 
 
 def test_start(r1):
@@ -542,7 +481,7 @@ def test_on_rib_process_script(r1):
 
 
 def set_state(router, state):
-    "Configure every knob of state through vtysh."
+    "Configure every knob of state in the MD-CLI."
     for key, value in state.items():
         if key == "script" and not scripting(router):
             continue
@@ -550,25 +489,32 @@ def set_state(router, state):
     state_ok(router, state)
 
 
+def router_tree(router, state):
+    "frr-router holding the knobs of state that are not at their default."
+    tree = {}
+    for key, value in state.items():
+        if key == "script" and not scripting(router):
+            continue
+        want = leaf_value(key, value)
+        if want is not None and value != DEFAULTS[key]:
+            parent, leaf = LEAVES[key]
+            tree.setdefault(parent, {})[leaf] = want
+    return tree
+
+
 def restart_mgmtd_with(router, state):
-    """mgmtd restarts alone with a frr.conf whose knob lines are state's
-    (the saved file's other lines kept). Its first configuration of zebra
-    replaces the knobs zebra holds."""
+    """mgmtd restarts alone with a frr.conf whose frr-router holds the knobs
+    of state (the saved file's YANG section otherwise kept). Its first
+    configuration of zebra replaces the knobs zebra holds."""
     router.vtysh_cmd("write memory")
     saved = router.cmd_raises("cat " + FRR_CONF)
-    keys = [key for key in state if key != "script" or scripting(router)]
-    lines = [
-        line
-        for line in saved.splitlines()
-        if not any(line_of(key, line.strip()) for key in LINES)
-    ]
-    knob_lines = [LINES[key](state[key]) for key in keys if LINES[key](state[key])]
-    # the knob lines before the first line of a section (interface, end)
-    at = next(
-        (i for i, line in enumerate(lines) if line.startswith(("interface ", "end"))),
-        len(lines),
-    )
-    conf = "\n".join(lines[:at] + knob_lines + lines[at:]) + "\n"
+    head, _, section = saved.partition(YANG_SECTION)
+    data = json.loads(section) if section.strip() else {}
+    data.pop("frr-router:router", None)
+    tree = router_tree(router, state)
+    if tree:
+        data["frr-router:router"] = tree
+    conf = head + YANG_SECTION + json.dumps(data, indent=2) + "\n"
     write_daemon_file(router, FRR_CONF, conf)
     router.net.killRouterDaemons(["mgmtd"])
     error = router.net.startRouterDaemons(["mgmtd"])
