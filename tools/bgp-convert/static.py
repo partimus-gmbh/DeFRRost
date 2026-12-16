@@ -689,3 +689,97 @@ def bfd_conflicts(res):
             if a.bfd != b.bfd:
                 out.append((a, b))
     return out
+
+
+def _route_list(tree, hop, make):
+    "The list of routes hop's route goes into, None where it is missing."
+    if hop.lst != "table":
+        if make:
+            return tree.setdefault(hop.lst, [])
+        return tree.get(hop.lst)
+    tables = tree.setdefault("table", []) if make else tree.get("table", [])
+    for table in tables:
+        if table["id"] == hop.table:
+            return table["route"]
+    if not make:
+        return None
+    table = {"id": hop.table, "route": []}
+    tables.append(table)
+    return table["route"]
+
+
+def _same_next_hop(hop, nh):
+    "nh, the model data of a next hop of hop's kind, is hop's next hop."
+    return all(nh.get(k) == v for k, v in hop.key.items() if k != "onlink")
+
+
+def _drop_empty(tree):
+    "tree without the routes and tables that are left empty."
+    for table in tree.get("table", []):
+        _drop_empty(table)
+    if "table" in tree:
+        tree["table"] = [t for t in tree["table"] if t.get("route")]
+    for lst in LISTS:
+        if lst in tree and not tree[lst]:
+            del tree[lst]
+
+
+def apply_line(services, line):
+    """services, the content of frr-services:services, changed by one
+    classic route line as the classic command changes its routes: a line
+    adds its next hop, or replaces the one it names again, a "no" line
+    removes the next hop it names. A route without next hops goes, an
+    l3vpn without routes loses its static-routes. Refused for a line
+    frr-static cannot take."""
+    words = line.split()
+    delete = words[:1] == ["no"]
+    if delete:
+        words = words[1:]
+    hop = parse(0, " ".join(words))
+    l3vpns = services.setdefault("l3vpn", [])
+    if delete:
+        entry = next((e for e in l3vpns if model.l3vpn_vrf(e) == hop.vrf), None)
+        if entry is None or TOP not in entry:
+            return services
+    else:
+        entry = _l3vpn(l3vpns, hop.vrf)
+    tree = entry.setdefault(TOP, {})
+    routes = _route_list(tree, hop, not delete)
+    route = None
+    for item in routes or []:
+        if item["prefix"] == hop.prefix and item.get("source-prefix") == hop.source:
+            route = item
+    if delete:
+        if route is not None:
+            if hop.kind == "blackhole":
+                route.pop("blackhole", None)
+            else:
+                nhs = [n for n in route.get(hop.kind, []) if not _same_next_hop(hop, n)]
+                if nhs:
+                    route[hop.kind] = nhs
+                else:
+                    route.pop(hop.kind, None)
+            if not set(route) - {"prefix", "source-prefix"}:
+                routes.remove(route)
+    else:
+        if route is None:
+            route = {"prefix": hop.prefix}
+            if hop.source is not None:
+                route["source-prefix"] = hop.source
+            routes.append(route)
+        nh = _next_hop(hop, l3vpns)
+        if hop.kind == "blackhole":
+            route["blackhole"] = nh
+        else:
+            nhs = route.setdefault(hop.kind, [])
+            for i, old in enumerate(nhs):
+                if _same_next_hop(hop, old):
+                    nhs[i] = nh
+                    break
+            else:
+                nhs.append(nh)
+        _order(route)
+    _drop_empty(tree)
+    if not tree:
+        del entry[TOP]
+    return services
