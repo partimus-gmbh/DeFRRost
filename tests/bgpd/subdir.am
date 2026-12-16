@@ -1330,3 +1330,13 @@ tests_bgpd_test_bgp_exact_match_tables_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_exact_match_tables_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_exact_match_tables_SOURCES = tests/bgpd/test_bgp_exact_match_tables.c
 EXTRA_DIST += tests/bgpd/test_bgp_exact_match_tables.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_rd_entry_model
+endif
+tests_bgpd_test_bgp_rd_entry_model_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_rd_entry_model_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_rd_entry_model_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_rd_entry_model_SOURCES = tests/bgpd/test_bgp_rd_entry_model.c
+EXTRA_DIST += tests/bgpd/test_bgp_rd_entry_model.py
