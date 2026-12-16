@@ -23,7 +23,8 @@ outbound policy, so they belong to one update group. r3 starts shut down.
   network under each of the RDs 65000:1 and 65000:2. r3, brought up then,
   is sent one prefix of the two.
 - r1 originates a second network under 65000:1: the summary of r2's IPv4
-  VPN RIB counts its three routes, not its two RDs.
+  VPN RIB counts its three routes, not its two RDs, and r1 shows the three
+  routes it advertises to its update group.
 """
 
 import functools
@@ -277,6 +278,21 @@ def test_summary_counts_routes_of_every_rd():
         )
 
     expect(rib_count, "r2's summary does not count the routes of its VPN RIB")
+
+
+def test_update_groups_show_vpn_routes():
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+
+    def shown():
+        out = r1.vtysh_cmd("show bgp ipv4 vpn update-groups advertised-routes")
+        missing = [p for p in (BACK, FOURTH, OTHER) if p not in out]
+        return "r1 does not show {}:\n{}".format(missing, out) if missing else None
+
+    # the routes r1 advertises to its update group, under both RDs
+    expect(shown, "r1's update groups show no VPN route", count=30)
 
 
 def test_memory_leaks():
