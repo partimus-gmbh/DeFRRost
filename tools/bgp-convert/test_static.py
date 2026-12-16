@@ -370,6 +370,25 @@ def test_other_lines_stay():
     )
 
 
+def test_short_family_keyword():
+    "ipv is the CLI's abbreviation of ipv6, the only keyword it starts."
+    assert one_route("ipv route 2001:db8::/64 Null0") == {
+        "prefix": "2001:db8::/64",
+        "blackhole": {},
+    }
+    services = {}
+    static.apply_line(services, "ipv route 2001:db8::/64 2001:db8:1::1")
+    assert by_name(services)[SR]["route"][0]["prefix"] == "2001:db8::/64"
+
+
+def test_ambiguous_short_route_keyword_stays():
+    """route and mroute are not the only keywords after ip that start ro or
+    mr (router-id, multicast): the CLI refuses the short line, so it is no
+    route and stays as it is."""
+    new, res = static.convert_text("ip ro 10.0.0.0/24 Null0\n")
+    assert new is None and res.refusals == [] and res.kept == []
+
+
 def test_no_route_lines():
     new, res = static.convert_text("hostname r1\n!\nrouter ospf\nexit\n")
     assert new is None and res.refusals == [] and res.kept == []
