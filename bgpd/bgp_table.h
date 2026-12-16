@@ -8,6 +8,7 @@
 
 #include "mpls.h"
 #include "table.h"
+#include "bgpd/bgp_rd_entry.h"
 #include "queue.h"
 #include "linklist.h"
 #include "typesafe.h"
@@ -171,7 +172,7 @@ extern struct bgp_table *bgp_rd_root_init(struct bgp *bgp, afi_t afi, safi_t saf
 extern struct bgp_table *bgp_rd_child_init(const struct bgp_table *root);
 extern struct bgp_dest *bgp_dest_table_detach(struct bgp_dest *pdest);
 /* the most emptied RD tables that one event of their release takes */
-#define BGP_RD_TABLES_RELEASE_MAX 100
+#define BGP_RD_TABLES_RELEASE_MAX BGP_RD_ENTRY_RELEASE_BUDGET
 extern void bgp_rd_tables_release_stop(struct bgp *bgp);
 extern void bgp_rd_tables_release_fini(struct bgp *bgp);
 extern struct bgp_dest *bgp_rd_dest_unlock_node(struct bgp_dest *pdest);

@@ -16,6 +16,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_table.h"
+#include "bgpd/bgp_rd_entry.h"
 #include "bgp_addpath.h"
 #include "bgp_trace.h"
 #include "bgp_mpath.h"
@@ -133,7 +134,7 @@ inline struct bgp_dest *bgp_dest_unlock_node(struct bgp_dest *dest)
 	return dest;
 }
 
-static void bgp_rd_table_emptied(struct bgp_table *table);
+static void bgp_rd_table_node_gone(struct bgp_table *table);
 
 /*
  * bgp_node_destroy
@@ -154,14 +155,13 @@ static void bgp_node_destroy(route_table_delegate_t *delegate,
 	XFREE(MTYPE_ROUTE_NODE, node);
 
 	/*
-	 * The table of an RD lost its last node: the table and the RD's node
-	 * may go. route_node_delete() counts the node out before it calls
+	 * A node of the table of an RD went: the table may be listed for the
+	 * release. route_node_delete() counts the node out before it calls
 	 * this; route_table_free() runs on a table without a lock. Nothing is
-	 * freed here and the route table is not changed: the table only goes
-	 * on a list.
+	 * freed here and the route table is not changed.
 	 */
-	if (rt && rt->rd_dest && rt->lock > 0 && !route_table_count(table))
-		bgp_rd_table_emptied(rt);
+	if (rt && rt->rd_dest && rt->lock > 0)
+		bgp_rd_table_node_gone(rt);
 }
 
 /*
@@ -176,6 +176,9 @@ struct bgp_dest *bgp_dest_table_detach(struct bgp_dest *pdest)
 {
 	struct bgp_table *table = bgp_dest_get_bgp_table_info(pdest);
 
+	/* the list owns nothing: a listed table is attached, it leaves the list first */
+	if (bgp_emptied_rd_tables_anywhere(table))
+		bgp_emptied_rd_tables_del(&table->bgp->emptied_rd_tables, table);
 	table->rd_dest = NULL;
 	bgp_dest_set_bgp_table_info(pdest, NULL);
 	bgp_table_finish(&table);
@@ -193,58 +196,100 @@ static bool bgp_rd_tables_end(const struct bgp *bgp)
 }
 
 /*
- * Release the emptied tables of RDs of bgp, with their RDs' nodes, the way
- * bgp_cleanup_routes() releases them at the end of the instance. A table
- * goes when it is still attached, still has no node and its RD's node is
- * locked by the table's hold alone. Any other table only loses the list's
- * lock: it filled again, it was detached meanwhile, or someone else holds
- * its RD's node (a BMP sync position, the parent of a leaked path). Such a
- * holder gives its lock back with bgp_rd_dest_unlock_node(), which puts
- * the table on the list again. An event of its own: a walker of an RD's
- * table may empty it and still read the table or the RD's node before it
- * moves on. One event takes at most BGP_RD_TABLES_RELEASE_MAX tables and
+ * The table of an RD as bgp_rd_entry_step() sees it, on the representation
+ * of today: in its root while its RD's node holds it, a hold is a lock of
+ * its RD's node beyond the one the table holds, nodes are its route nodes.
+ */
+static struct bgp_rd_entry_state bgp_rd_entry_of(const struct bgp_table *table, uint32_t nodes)
+{
+	struct bgp_rd_entry_state state = {
+		.phase = BGP_RD_ENTRY_DETACHED,
+		.listed = bgp_emptied_rd_tables_anywhere(table),
+		.nodes = nodes,
+	};
+
+	if (table->rd_dest) {
+		state.phase = BGP_RD_ENTRY_ATTACHED;
+		state.holds = bgp_dest_get_lock_count(table->rd_dest) - 1;
+	}
+	return state;
+}
+
+static enum bgp_rd_owner_phase bgp_rd_owner_of(const struct bgp_table *table)
+{
+	if (!table->bgp || bgp_rd_tables_end(table->bgp))
+		return BGP_RD_OWNER_ENDING;
+	return BGP_RD_OWNER_LIVE;
+}
+
+static void bgp_rd_tables_release(struct event *event);
+static void bgp_rd_tables_drop(struct bgp *bgp);
+
+/* Do what bgp_rd_entry_step() decided for table. */
+static void bgp_rd_entry_act(struct bgp_table *table, unsigned int actions)
+{
+	struct bgp *bgp = table->bgp;
+
+	assert(!(actions & BGP_RD_ENTRY_INVALID));
+	if (actions & BGP_RD_ENTRY_UNLIST)
+		bgp_emptied_rd_tables_del(&bgp->emptied_rd_tables, table);
+	if (actions & BGP_RD_ENTRY_LIST) {
+		bgp_emptied_rd_tables_add_tail(&bgp->emptied_rd_tables, table);
+		event_add_event(bm->master, bgp_rd_tables_release, bgp, 0,
+				&bgp->t_emptied_rd_tables);
+	}
+	/* the root's hold goes with the detach, the table with its last lock */
+	if (actions & BGP_RD_ENTRY_DETACH)
+		bgp_dest_table_detach(table->rd_dest);
+}
+
+/*
+ * The release event of bgp's emptied RD tables. It pops at most
+ * BGP_RD_ENTRY_RELEASE_BUDGET of them, the ones that stay counted too, and
  * schedules itself again for the rest, so that a bulk withdrawal does not
- * hold up the events behind it.
+ * hold up the events behind it. A popped table goes if it is still in its
+ * root with no node and no hold (bgp_rd_entry_step()). One filled again
+ * stays, one held is listed again by its last holder's give back
+ * (bgp_rd_dest_unlock_node()). An event of its own: a walker of an RD's
+ * table may empty it and still read the table or the RD's node before it
+ * moves on.
  */
 static void bgp_rd_tables_release(struct event *event)
 {
 	struct bgp *bgp = EVENT_ARG(event);
+	struct bgp_rd_entry_state state;
 	struct bgp_table *table;
-	struct bgp_dest *pdest;
-	unsigned int taken;
+	unsigned int popped;
 
-	for (taken = 0; taken < BGP_RD_TABLES_RELEASE_MAX; taken++) {
-		table = bgp_emptied_rd_tables_pop(&bgp->emptied_rd_tables);
+	/* the process ends: the end of the instance takes the rest */
+	if (bgp_rd_tables_end(bgp)) {
+		bgp_rd_tables_drop(bgp);
+		return;
+	}
+	for (popped = 0; bgp_rd_entry_release_may_pop(popped, BGP_RD_ENTRY_RELEASE_BUDGET);
+	     popped++) {
+		table = bgp_emptied_rd_tables_first(&bgp->emptied_rd_tables);
 		if (!table)
 			return;
-		pdest = table->rd_dest;
-		if (pdest && !route_table_count(table->route_table) &&
-		    bgp_dest_get_lock_count(pdest) == 1)
-			bgp_dest_table_detach(pdest);
-		bgp_table_unlock(table);
+		state = bgp_rd_entry_of(table, route_table_count(table->route_table));
+		bgp_emptied_rd_tables_del(&bgp->emptied_rd_tables, table);
+		bgp_rd_entry_act(table, bgp_rd_entry_step(&state, bgp_rd_owner_of(table),
+							  BGP_RD_ENTRY_EV_POP));
 	}
 	if (bgp_emptied_rd_tables_count(&bgp->emptied_rd_tables))
 		event_add_event(bm->master, bgp_rd_tables_release, bgp, 0,
 				&bgp->t_emptied_rd_tables);
 }
 
-/*
- * The table of an RD lost its last node: it goes on bgp's list (once, with
- * a lock of the list, so that it outlives its place there whatever happens
- * to its RD's node) and the release is scheduled. Not once the instance
- * ends (bgp_rd_tables_end()).
- */
-static void bgp_rd_table_emptied(struct bgp_table *table)
+/* A route node of the table of an RD went: the one decision may list it. */
+static void bgp_rd_table_node_gone(struct bgp_table *table)
 {
-	struct bgp *bgp = table->bgp;
+	/* the node is counted out already */
+	struct bgp_rd_entry_state state =
+		bgp_rd_entry_of(table, route_table_count(table->route_table) + 1);
 
-	if (!bgp || bgp_rd_tables_end(bgp))
-		return;
-	if (!bgp_emptied_rd_tables_anywhere(table)) {
-		bgp_table_lock(table);
-		bgp_emptied_rd_tables_add_tail(&bgp->emptied_rd_tables, table);
-	}
-	event_add_event(bm->master, bgp_rd_tables_release, bgp, 0, &bgp->t_emptied_rd_tables);
+	bgp_rd_entry_act(table, bgp_rd_entry_step(&state, bgp_rd_owner_of(table),
+						  BGP_RD_ENTRY_EV_NODE_GONE));
 }
 
 /*
@@ -264,38 +309,47 @@ static struct bgp_table *bgp_rd_dest_table(struct bgp_dest *pdest)
 }
 
 /*
- * Give back a lock on pdest that a holder kept beyond the event it took it
- * in, and, where pdest is the node of an RD whose table has no node, put
- * the table on the list again: the release may have passed it over while
- * the lock was held. The table's own hold keeps pdest through the unlock.
- * For the holders only, not for every unlock of a node. Returns what
+ * Give back a hold on the table of an RD: a lock on its RD's node pdest
+ * that a holder kept beyond the event it took it in (a leaked path's
+ * parent, a sync position of BMP). The one decision may list the table:
+ * the release may have passed it over while it was held. A give back
+ * after the end of the instance detached the table is a plain unlock. For
+ * the holders only, not for every unlock of a node. Returns what
  * bgp_dest_unlock_node() returns.
  */
 struct bgp_dest *bgp_rd_dest_unlock_node(struct bgp_dest *pdest)
 {
 	struct bgp_table *table = bgp_rd_dest_table(pdest);
+	struct bgp_rd_entry_state state;
+	unsigned int actions;
 
 	if (!table)
 		return bgp_dest_unlock_node(pdest);
+	state = bgp_rd_entry_of(table, route_table_count(table->route_table));
+	actions = bgp_rd_entry_step(&state, bgp_rd_owner_of(table), BGP_RD_ENTRY_EV_RELEASE);
+	/* the table's own hold keeps pdest through the unlock */
 	bgp_dest_unlock_node(pdest);
-	if (!route_table_count(table->route_table))
-		bgp_rd_table_emptied(table);
+	bgp_rd_entry_act(table, actions);
 	return pdest;
 }
 
-/* The event is cancelled and each table on bgp's list loses the list's lock. */
+/* The event is cancelled and bgp's list emptied: it owns nothing to give back. */
 static void bgp_rd_tables_drop(struct bgp *bgp)
 {
+	struct bgp_rd_entry_state state;
 	struct bgp_table *table;
 
 	event_cancel(&bgp->t_emptied_rd_tables);
-	while ((table = bgp_emptied_rd_tables_pop(&bgp->emptied_rd_tables)))
-		bgp_table_unlock(table);
+	while ((table = bgp_emptied_rd_tables_first(&bgp->emptied_rd_tables))) {
+		state = bgp_rd_entry_of(table, route_table_count(table->route_table));
+		bgp_rd_entry_act(table, bgp_rd_entry_step(&state, BGP_RD_OWNER_ENDING,
+							  BGP_RD_ENTRY_EV_UNLIST));
+	}
 }
 
 /*
  * For bgp_delete(): an instance that ends releases no emptied RD table
- * from here on and the list takes none (bgp_rd_table_emptied()),
+ * from here on and the list takes none (bgp_rd_entry_step()),
  * bgp_cleanup_routes() releases them all.
  */
 void bgp_rd_tables_release_stop(struct bgp *bgp)
