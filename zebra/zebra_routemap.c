@@ -1189,6 +1189,11 @@ static void zebra_route_map_update_timer(struct event *event)
 	 */
 }
 
+uint32_t zebra_route_map_get_delay_timer(void)
+{
+	return zebra_rmap_update_timer;
+}
+
 void zebra_route_map_set_delay_timer(uint32_t value)
 {
 	zebra_rmap_update_timer = value;

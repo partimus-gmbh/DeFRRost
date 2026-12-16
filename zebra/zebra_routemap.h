@@ -34,6 +34,7 @@ extern route_map_result_t zebra_nht_route_map_check(afi_t afi, int client_proto,
 						    struct nexthop *nexthop);
 
 extern void zebra_route_map_set_delay_timer(uint32_t value);
+extern uint32_t zebra_route_map_get_delay_timer(void);
 extern int ip_protocol_rm_add(struct zebra_vrf *zvrf, const char *rmap,
 			      int rtype, afi_t afi, safi_t safi);
 extern int ip_protocol_rm_del(struct zebra_vrf *zvrf, const char *rmap,
