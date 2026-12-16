@@ -956,41 +956,26 @@ void gen_bfd_key(struct bfd_key *key, struct sockaddr_any *peer, struct sockaddr
 {
 	struct vrf *vrf = NULL;
 
-	memset(key, 0, sizeof(*key));
+	if (vrfname && vrfname[0] && strcmp(vrfname, VRF_DEFAULT_NAME) != 0) {
+		vrf = vrf_lookup_by_name(vrfname);
+		if (vrf)
+			vrfname = vrf->name;
+	}
 
 	switch (peer->sa_sin.sin_family) {
 	case AF_INET:
-		key->family = AF_INET;
-		memcpy(&key->peer, &peer->sa_sin.sin_addr,
-		       sizeof(peer->sa_sin.sin_addr));
-		memcpy(&key->local, &local->sa_sin.sin_addr,
-		       sizeof(local->sa_sin.sin_addr));
+		bfd_key_make(key, AF_INET, &peer->sa_sin.sin_addr, &local->sa_sin.sin_addr, mhop,
+			     ifname, vrfname, bfdname);
 		break;
 	case AF_INET6:
-		key->family = AF_INET6;
-		memcpy(&key->peer, &peer->sa_sin6.sin6_addr,
-		       sizeof(peer->sa_sin6.sin6_addr));
-		memcpy(&key->local, &local->sa_sin6.sin6_addr,
-		       sizeof(local->sa_sin6.sin6_addr));
+		bfd_key_make(key, AF_INET6, &peer->sa_sin6.sin6_addr, &local->sa_sin6.sin6_addr,
+			     mhop, ifname, vrfname, bfdname);
 		break;
-	}
-
-	key->mhop = mhop;
-	if (ifname && ifname[0])
-		strlcpy(key->ifname, ifname, sizeof(key->ifname));
-	if (vrfname && vrfname[0] && strcmp(vrfname, VRF_DEFAULT_NAME) != 0) {
-		vrf = vrf_lookup_by_name(vrfname);
-		if (vrf) {
-			strlcpy(key->vrfname, vrf->name, sizeof(key->vrfname));
-		} else {
-			strlcpy(key->vrfname, vrfname, sizeof(key->vrfname));
-		}
-	} else {
-		strlcpy(key->vrfname, VRF_DEFAULT_NAME, sizeof(key->vrfname));
-	}
-
-	if (bfdname && bfdname[0]) {
-		strlcpy(key->bfdname, bfdname, sizeof(key->bfdname));
+	default:
+		/* no address: the other fields of the key, family 0 */
+		bfd_key_make(key, AF_INET6, &zero_addr, NULL, mhop, ifname, vrfname, bfdname);
+		key->family = 0;
+		break;
 	}
 }
 
@@ -2698,39 +2683,7 @@ static bool bfd_key_hash_cmp(const void *n1, const void *n2)
 {
 	const struct bfd_session *bs1 = n1, *bs2 = n2;
 
-	if (bs1->key.family != bs2->key.family)
-		return false;
-	if (bs1->key.mhop != bs2->key.mhop)
-		return false;
-	if (memcmp(&bs1->key.peer, &bs2->key.peer, sizeof(bs1->key.peer)))
-		return false;
-	if (memcmp(bs1->key.vrfname, bs2->key.vrfname,
-		   sizeof(bs1->key.vrfname)))
-		return false;
-	if (memcmp(bs1->key.bfdname, bs2->key.bfdname, sizeof(bs1->key.bfdname)))
-		return false;
-
-	/*
-	 * Local address is optional and can be empty.
-	 * If both addresses are not empty and different,
-	 * then the keys are different.
-	 */
-	if (memcmp(&bs1->key.local, &zero_addr, sizeof(bs1->key.local))
-	    && memcmp(&bs2->key.local, &zero_addr, sizeof(bs2->key.local))
-	    && memcmp(&bs1->key.local, &bs2->key.local, sizeof(bs1->key.local)))
-		return false;
-
-	/*
-	 * Interface name is optional and can be empty.
-	 * If both names are not empty and different,
-	 * then the keys are different.
-	 */
-	if (bs1->key.ifname[0] && bs2->key.ifname[0]
-	    && memcmp(bs1->key.ifname, bs2->key.ifname,
-		      sizeof(bs1->key.ifname)))
-		return false;
-
-	return true;
+	return bfd_key_same(&bs1->key, &bs2->key);
 }
 
 /*

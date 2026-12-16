@@ -15,6 +15,8 @@
 bfdd/bfd_discr.c
 bfdd/bfd_hold.c
 bfdd/bfd_hold.h
+bfdd/bfd_key.c
+bfdd/bfd_key.h
 bfdd/bfd_model.c
 bfdd/bfd_model.h
 bfdd/bfd_model_rules.c

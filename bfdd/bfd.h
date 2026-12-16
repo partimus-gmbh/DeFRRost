@@ -22,6 +22,7 @@
 #include "lib/queue.h"
 
 #include "bfdd/bfd_hold.h"
+#include "bfdd/bfd_key.h"
 #include "bfdd/bfd_settings.h"
 #include "bfdd/bfd_state.h"
 #include "lib/vrf.h"
@@ -280,28 +281,6 @@ enum bfd_mode_type {
 	BFD_MODE_TYPE_SBFD_ECHO = 1,
 	BFD_MODE_TYPE_SBFD_INIT = 2,
 };
-
-/*
- * BFD session hash key.
- *
- * This structure must not have any padding bytes because their value is
- * unspecified after the struct assignment. Even when all fields of two keys
- * are the same, if the padding bytes are different, then the calculated hash
- * value is different, and the hash lookup will fail.
- *
- * Currently, the structure fields are correctly aligned, and the "packed"
- * attribute is added as a precaution. "family" and "mhop" fields are two-bytes
- * to eliminate unaligned memory access to "peer" and "local".
- */
-struct bfd_key {
-	uint16_t family;
-	uint16_t mhop;
-	struct in6_addr peer;
-	struct in6_addr local;
-	char ifname[IFNAMSIZ];
-	char vrfname[VRF_NAMSIZ];
-	char bfdname[BFD_NAME_SIZE + 1];
-} __attribute__((packed));
 
 struct bfd_session_stats {
 	uint64_t rx_bad_ctrl_pkt;
