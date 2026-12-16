@@ -689,7 +689,7 @@ int delete_global_ead_evi_routes(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	afi_t afi;
 	safi_t safi;
-	struct bgp_dest *rdrn, *bd;
+	struct bgp_dest *bd;
 	struct bgp_table *table;
 	struct bgp_path_info *pi;
 
@@ -699,11 +699,9 @@ int delete_global_ead_evi_routes(struct bgp *bgp, struct evpn_bd *vpn)
 	afi = AFI_L2VPN;
 	safi = SAFI_EVPN;
 
-	/* Find the RD node for the VNI in the global table */
-	rdrn = bgp_node_lookup(bgp->rib[afi][safi], (struct prefix *)&vpn->prd);
-	if (rdrn && bgp_dest_has_bgp_path_info_data(rdrn)) {
-		table = bgp_dest_get_bgp_table_info(rdrn);
-
+	/* Find the table of the VNI's RD in the global table */
+	table = bgp_rd_table_lookup(bgp->rib[afi][safi], &vpn->prd);
+	if (table) {
 		/*
 		 * Iterate over all the routes in this table and delete EAD/EVI
 		 * routes
@@ -719,10 +717,6 @@ int delete_global_ead_evi_routes(struct bgp *bgp, struct evpn_bd *vpn)
 				bgp_process(bgp, bd, pi, afi, safi);
 		}
 	}
-
-	/* Unlock RD node. */
-	if (rdrn)
-		bgp_dest_unlock_node(rdrn);
 
 	return 0;
 }

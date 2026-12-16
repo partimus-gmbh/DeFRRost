@@ -4071,15 +4071,12 @@ const char *bgp_vpn_import_evpn_next_hop_str(const struct bgp *to_bgp, afi_t afi
 static void vpn_leak_rd_paths_redecide(struct bgp *bgp_vpn, afi_t afi, const struct prefix_rd *rd)
 {
 	struct prefix_rd prd = *rd;
-	struct bgp_dest *pdest, *bn;
 	struct bgp_path_info *bpi;
 	struct bgp_table *table;
+	struct bgp_dest *bn;
 	bool noted;
 
-	pdest = bgp_node_lookup(bgp_vpn->rib[afi][SAFI_MPLS_VPN], (struct prefix *)&prd);
-	if (!pdest)
-		return;
-	table = bgp_dest_get_bgp_table_info(pdest);
+	table = bgp_rd_table_lookup(bgp_vpn->rib[afi][SAFI_MPLS_VPN], &prd);
 	for (bn = table ? bgp_table_top(table) : NULL; bn; bn = bgp_route_next(bn)) {
 		noted = false;
 		for (bpi = bgp_dest_get_bgp_path_info(bn); bpi; bpi = bpi->next) {
@@ -4093,7 +4090,6 @@ static void vpn_leak_rd_paths_redecide(struct bgp *bgp_vpn, afi_t afi, const str
 			noted = true;
 		}
 	}
-	bgp_dest_unlock_node(pdest);
 }
 
 void vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *old_rd, const struct prefix_rd *new_rd)

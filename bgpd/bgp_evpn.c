@@ -3293,17 +3293,15 @@ static void delete_global_type2_routes(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	afi_t afi;
 	safi_t safi;
-	struct bgp_dest *rddest, *dest;
+	struct bgp_dest *dest;
 	struct bgp_table *table;
 	struct bgp_path_info *pi;
 
 	afi = AFI_L2VPN;
 	safi = SAFI_EVPN;
 
-	rddest = bgp_node_lookup(bgp->rib[afi][safi],
-				 (struct prefix *)&vpn->prd);
-	if (rddest) {
-		table = bgp_dest_get_bgp_table_info(rddest);
+	table = bgp_rd_table_lookup(bgp->rib[afi][safi], &vpn->prd);
+	if (table) {
 		for (dest = bgp_table_top(table); dest;
 		     dest = bgp_route_next(dest)) {
 			const struct prefix_evpn *evp =
@@ -3317,9 +3315,6 @@ static void delete_global_type2_routes(struct bgp *bgp, struct evpn_bd *vpn)
 			if (pi)
 				bgp_process(bgp, dest, pi, afi, safi);
 		}
-
-		/* Unlock RD node. */
-		bgp_dest_unlock_node(rddest);
 	}
 }
 

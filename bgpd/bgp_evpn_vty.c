@@ -2337,7 +2337,6 @@ static void evpn_show_route_rd_prefix(struct vty *vty, struct bgp *bgp, struct p
 static void evpn_show_route_rd(struct vty *vty, struct bgp *bgp, struct prefix_rd *prd, int type,
 			       json_object *json, bool brief)
 {
-	struct bgp_dest *rd_dest;
 	struct bgp_table *table;
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
@@ -2355,15 +2354,9 @@ static void evpn_show_route_rd(struct vty *vty, struct bgp *bgp, struct prefix_r
 	safi = SAFI_EVPN;
 	prefix_cnt = path_cnt = rd_prefix_cnt = 0;
 
-	rd_dest = bgp_node_lookup(bgp->rib[afi][safi], (struct prefix *)prd);
-	if (!rd_dest)
+	table = bgp_rd_table_lookup(bgp->rib[afi][safi], prd);
+	if (!table)
 		return;
-
-	table = bgp_dest_get_bgp_table_info(rd_dest);
-	if (table == NULL) {
-		bgp_dest_unlock_node(rd_dest);
-		return;
-	}
 
 	if (json) {
 		json_rd = json_object_new_object();
@@ -2380,8 +2373,6 @@ static void evpn_show_route_rd(struct vty *vty, struct bgp *bgp, struct prefix_r
 						prd);
 		}
 	}
-
-	bgp_dest_unlock_node(rd_dest);
 
 	/* Display all prefixes with this RD. */
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
