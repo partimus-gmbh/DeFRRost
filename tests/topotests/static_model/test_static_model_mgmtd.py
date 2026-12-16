@@ -18,6 +18,11 @@ frr-static in mgmtd: what mgmtd refuses beside the schema.
   its distance and metric is refused.
 - The outer source of SRv6 of a next hop is a unicast address other than
   ::1, also where it is not written in its shortest form.
+- The BFD monitoring of a gateway: its profile exists, in the commit that
+  names it and in every later one (a profile in use is not deleted), and
+  staticd takes a profile whose key chain it validates. No interface and
+  no blackhole is monitored. One model per VRF holds with monitored routes
+  of both models.
 """
 
 import json
@@ -29,6 +34,8 @@ from lib.mgmt_edit import (
     datastore,
     edit_ok,
     edit_refused,
+    edits_ok,
+    edits_refused,
     refused,
     vtysh_lines,
 )
@@ -40,6 +47,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 
 SERVICES = "/frr-services:services"
 ROUTING = "/frr-routing:routing"
+BFD = "/frr-bfd:bfd"
 BOTH = "has static routes in frr-static and in frr-staticd"
 
 
@@ -281,6 +289,188 @@ def test_encap_source_refused(tgen, source, shown):
         "the outer source of SRv6 is a unicast address other than ::1, not " + shown,
         SERVICES,
     )
+
+
+#
+# BFD of a gateway
+#
+
+
+def profiles(*names, **settings):
+    "frr-bfd with the profiles names, each with settings."
+    return {"frr-bfd:bfd": {"profile": [dict(name=n, **settings) for n in names]}}
+
+
+def monitored(prefix, gateway, **bfd):
+    "A route over gateway with BFD monitoring, the leaves of bfd."
+    return {"prefix": prefix, "gateway": [{"address": gateway, "bfd": bfd}]}
+
+
+def route_path(prefix, l3vpn_name="default"):
+    return (
+        SERVICES
+        + "/l3vpn[name='%s']/frr-static:static-routes/route[prefix='%s']"
+        % (
+            l3vpn_name,
+            prefix,
+        )
+    )
+
+
+def bfd_clear(node):
+    "No l3vpn and no frr-bfd."
+    clear(node)
+    if datastore(node, "running", BFD):
+        edit_ok(node, "delete", BFD)
+    assert datastore(node, "running", BFD) == {}
+
+
+def test_bfd_profile_must_exist(tgen):
+    """A route whose BFD names a profile that does not exist is refused.
+    With the profile in the same commit it is taken."""
+    r1 = tgen.gears["r1"]
+    bfd_clear(r1)
+    edit_refused(
+        r1,
+        "merge",
+        SERVICES,
+        l3vpn("default", [monitored("10.0.0.0/8", "10.0.1.2", profile="P")]),
+        'Invalid leafref value "P"',
+        SERVICES,
+    )
+    edits_ok(
+        r1,
+        [
+            ("merge", BFD, profiles("P")),
+            (
+                "merge",
+                SERVICES,
+                l3vpn("default", [monitored("10.0.0.0/8", "10.0.1.2", profile="P")]),
+            ),
+        ],
+    )
+    bfd_clear(r1)
+
+
+def test_bfd_profile_in_use_not_deleted(tgen):
+    """A profile a route names is not deleted: not in a later commit, and not
+    in the commit that makes a route name it. Once no route names it, it is
+    deleted, also in the commit that takes the name away."""
+    r1 = tgen.gears["r1"]
+    bfd_clear(r1)
+    edit_ok(r1, "merge", BFD, profiles("P", "Q"))
+    edit_ok(
+        r1,
+        "merge",
+        SERVICES,
+        l3vpn("default", [monitored("10.0.0.0/8", "10.0.1.2", profile="P")]),
+    )
+    # across two commits
+    edit_refused(
+        r1,
+        "delete",
+        BFD + "/profile[name='P']",
+        None,
+        'Invalid leafref value "P"',
+        BFD,
+    )
+    # in one commit: a route names Q and Q goes
+    edits_refused(
+        r1,
+        [
+            (
+                "merge",
+                SERVICES,
+                l3vpn("default", [monitored("10.9.0.0/16", "10.0.1.2", profile="Q")]),
+            ),
+            ("delete", BFD + "/profile[name='Q']", None),
+        ],
+        'Invalid leafref value "Q"',
+        [SERVICES, BFD],
+    )
+    # the name and the profile go in one commit
+    edits_ok(
+        r1,
+        [
+            (
+                "delete",
+                route_path("10.0.0.0/8") + "/gateway[address='10.0.1.2']/bfd/profile",
+                None,
+            ),
+            ("delete", BFD + "/profile[name='P']", None),
+        ],
+    )
+    names = [p["name"] for p in datastore(r1, "running", BFD)["frr-bfd:bfd"]["profile"]]
+    assert names == ["Q"]
+    bfd_clear(r1)
+
+
+def test_bfd_profile_with_a_key_chain(tgen):
+    """A profile with a key chain is taken for a route: staticd validates
+    the key chain the profile names. The key chain is then in use."""
+    r1 = tgen.gears["r1"]
+    bfd_clear(r1)
+    edits_ok(
+        r1,
+        [
+            ("merge", BFD, profiles("P", authentication={"key-chain": "KC"})),
+            (
+                "merge",
+                SERVICES,
+                l3vpn("default", [monitored("10.0.0.0/8", "10.0.1.2", profile="P")]),
+            ),
+        ],
+    )
+    assert datastore(r1, "running", route_path("10.0.0.0/8"))
+    bfd_clear(r1)
+
+
+@pytest.mark.parametrize(
+    "kind,next_hop",
+    [
+        ("interface", {"interface": [{"name": "r1-eth0", "bfd": {}}]}),
+        ("blackhole", {"blackhole": {"bfd": {}}}),
+    ],
+)
+def test_bfd_on_gateways_only(tgen, kind, next_hop):
+    "BFD on an interface or a blackhole is not in the schema."
+    r1 = tgen.gears["r1"]
+    bfd_clear(r1)
+    edit_refused(
+        r1,
+        "merge",
+        SERVICES,
+        l3vpn("default", [dict(prefix="10.0.0.0/8", **next_hop)]),
+        'Node "bfd" not found as a child of "%s" node' % kind,
+        SERVICES,
+    )
+
+
+def test_bfd_one_model_per_vrf(tgen):
+    """frr-static's monitored route beside a classic monitored route of one
+    VRF is refused naming both, and so is the classic one beside frr-static's:
+    the BFD settings of the two models never meet on one next hop."""
+    r1 = tgen.gears["r1"]
+    bfd_clear(r1)
+    classic = "ip route 10.1.0.0/16 10.0.1.2 bfd"
+    config(r1, "configure terminal\n%s\n" % classic)
+    edit_refused(
+        r1,
+        "merge",
+        SERVICES,
+        l3vpn("default", [monitored("10.0.0.0/8", "10.0.1.2")]),
+        "VRF default " + BOTH,
+        SERVICES,
+    )
+    clear(r1, [classic])
+
+    edit_ok(
+        r1, "merge", SERVICES, l3vpn("default", [monitored("10.0.0.0/8", "10.0.1.2")])
+    )
+    before = classic_routes(r1)
+    legacy_refused(r1, "ip route bfd", [classic], "VRF default " + BOTH)
+    assert classic_routes(r1) == before
+    bfd_clear(r1)
 
 
 if __name__ == "__main__":

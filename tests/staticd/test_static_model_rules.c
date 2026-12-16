@@ -13,6 +13,9 @@
  *   VRF are refused naming both, whichever side the commit changes, the
  *   VRF of an l3vpn included. The static SIDs of frr-staticd and an
  *   instance of frr-staticd without routes do not count.
+ * - the BFD monitoring of a gateway: on gateways only, its profile one
+ *   that exists, its source of the gateway's family, multi-hop only where
+ *   the gateway can be more than one hop away.
  * The rules run as a commit runs them: on the changes from running to the
  * candidate, through the modules' validation and the nodes of other
  * modules that run it.
@@ -534,6 +537,109 @@ static void one_model_cases(void)
 		(const char *const[]){ "source-specific-route[prefix='2001:db8::/48']", NULL });
 }
 
+/* clang-format off */
+/* the BFD profile P of frr-bfd */
+#define PROFILE_P "\"frr-bfd:bfd\": {\"profile\": [{\"name\": \"P\"}]}"
+/* the default l3vpn with routes beside the profile P */
+#define DFLT_P(routes) TREE(SERVICES(L3VPN("default", "", routes)) ", " PROFILE_P)
+/* a gateway, and a gateway on eth0 with the members extra, monitored with the members bfd */
+#define GW_BFD(addr, bfd) "\"gateway\": [{\"address\": \"" addr "\", \"bfd\": {" bfd "}}]"
+#define GWIF_BFD(addr, extra, bfd) \
+	"\"gateway-on-interface\": [{\"address\": \"" addr "\", \"interface\": \"eth0\"" extra \
+	", \"bfd\": {" bfd "}}]"
+#define LINK_LOCAL_SINGLE "A link-local gateway takes a single-hop BFD session."
+/* frr-staticd's route 10.1.0.0/16 of VRF vrf over 10.0.1.2, monitored */
+#define CLASSIC_BFD(vrf) \
+	ROUTING(CLASSIC(vrf, "\"route-list\": [{\"prefix\": \"10.1.0.0/16\", \"src-prefix\": \"::/0\", \"afi-safi\": \"frr-routing:ipv4-unicast\", \"path-list\": [{\"table-id\": 0, \"nh-type\": \"ip4\", \"vrf\": \"" vrf "\", \"gateway\": \"10.0.1.2\", \"interface\": \"(null)\", \"bfd-monitoring\": {\"profile\": \"P\"}}]}]"))
+#define STATIC_BFD SERVICES(L3VPN("default", "", ROUTE("10.0.0.0/8", GW_BFD("10.0.1.2", "\"profile\": \"P\""))))
+
+static const struct {
+	const char *name;
+	const char *json;
+} bfd_taken[] = {
+	{ "bfd: a gateway with every leaf",
+	  DFLT_P(ROUTE("10.7.0.0/16", GW_BFD("192.0.2.1", "\"profile\": \"P\", \"multi-hop\": true, \"source-address\": \"192.0.2.100\""))) },
+	{ "bfd: a gateway without a leaf",
+	  DFLT(ROUTE("10.7.0.0/16", GW_BFD("192.0.2.1", ""))) },
+	{ "bfd: multi-hop false, an IPv6 source on an IPv6 gateway",
+	  DFLT(ROUTE("2001:db8:7::/48", GW_BFD("2001:db8::1", "\"multi-hop\": false, \"source-address\": \"2001:db8::100\""))) },
+	{ "bfd: an IPv4 route over an IPv6 gateway with an IPv6 source",
+	  DFLT(ROUTE("10.7.0.0/16", GW_BFD("2001:db8::1", "\"source-address\": \"2001:db8::100\""))) },
+	{ "bfd: a gateway on an interface with every leaf",
+	  DFLT_P(ROUTE("10.7.0.0/16", GWIF_BFD("192.0.2.1", "", "\"profile\": \"P\", \"multi-hop\": true, \"source-address\": \"192.0.2.100\""))) },
+	{ "bfd: a link-local gateway, single hop",
+	  DFLT(ROUTE("2001:db8:7::/48", GWIF_BFD("fe80::1", "", "\"multi-hop\": false"))) },
+	{ "bfd: an onlink gateway, single hop",
+	  DFLT(ROUTE("10.7.0.0/16", GWIF_BFD("192.0.2.1", ", \"onlink\": true", ""))) },
+	{ "bfd: an onlink gateway, multi-hop false",
+	  DFLT(ROUTE("10.7.0.0/16", GWIF_BFD("192.0.2.1", ", \"onlink\": true", "\"multi-hop\": false"))) },
+	{ "bfd: multi-hop to a gateway on an interface that is not onlink",
+	  DFLT(ROUTE("10.7.0.0/16", GWIF_BFD("192.0.2.1", ", \"onlink\": false", "\"multi-hop\": true"))) },
+};
+
+static const struct {
+	const char *name;
+	const char *json;
+	const char *want;
+} bfd_refusals[] = {
+	{ "bfd: on an interface",
+	  DFLT(ROUTE("10.7.0.0/16", "\"interface\": [{\"name\": \"eth0\", \"bfd\": {}}]")),
+	  "Node \"bfd\" not found as a child of \"interface\" node." },
+	{ "bfd: on a blackhole",
+	  DFLT(ROUTE("10.7.0.0/16", "\"blackhole\": {\"bfd\": {}}")),
+	  "Node \"bfd\" not found as a child of \"blackhole\" node." },
+	{ "bfd: a profile that does not exist",
+	  DFLT(ROUTE("10.7.0.0/16", GW_BFD("192.0.2.1", "\"profile\": \"P\""))),
+	  "Invalid leafref value \"P\"" },
+	{ "bfd: a profile other than the one that exists",
+	  DFLT_P(ROUTE("10.7.0.0/16", GW_BFD("192.0.2.1", "\"profile\": \"Q\""))),
+	  "Invalid leafref value \"Q\"" },
+	{ "bfd: an IPv6 source on an IPv4 gateway",
+	  DFLT(ROUTE("10.7.0.0/16", GW_BFD("192.0.2.1", "\"source-address\": \"2001:db8::100\""))),
+	  "The source address of a BFD session is of the gateway's address family." },
+	{ "bfd: an IPv4 source on an IPv6 gateway on an interface",
+	  DFLT(ROUTE("2001:db8:7::/48", GWIF_BFD("2001:db8::1", "", "\"source-address\": \"192.0.2.100\""))),
+	  "The source address of a BFD session is of the gateway's address family." },
+	{ "bfd: a zoned source",
+	  DFLT(ROUTE("2001:db8:7::/48", GW_BFD("2001:db8::1", "\"source-address\": \"2001:db8::100%eth0\""))),
+	  "2001:db8::100%eth0" },
+	{ "bfd: multi-hop to an onlink gateway",
+	  DFLT(ROUTE("10.7.0.0/16", GWIF_BFD("192.0.2.1", ", \"onlink\": true", "\"multi-hop\": true"))),
+	  "An onlink gateway takes a single-hop BFD session." },
+	{ "bfd: multi-hop to a link-local gateway",
+	  DFLT(ROUTE("2001:db8:7::/48", GWIF_BFD("fe80::1", "", "\"multi-hop\": true"))),
+	  LINK_LOCAL_SINGLE },
+	{ "bfd: multi-hop to an upper case link-local gateway",
+	  DFLT(ROUTE("2001:db8:7::/48", GWIF_BFD("FEBF::1", "", "\"multi-hop\": true"))),
+	  LINK_LOCAL_SINGLE },
+};
+/* clang-format on */
+
+/*
+ * The BFD monitoring of a gateway: on gateways only, its profile one that
+ * exists, its source of the gateway's family, multi-hop only where the
+ * gateway can be more than one hop away. One model per VRF holds with it:
+ * frr-static's and frr-staticd's monitored routes never share a VRF.
+ */
+static void bfd_cases(void)
+{
+	for (size_t i = 0; i < array_size(bfd_taken); i++)
+		schema_ok(bfd_taken[i].name, bfd_taken[i].json);
+	for (size_t i = 0; i < array_size(bfd_refusals); i++)
+		schema_refused(bfd_refusals[i].name, bfd_refusals[i].json, bfd_refusals[i].want);
+
+	taken("bfd: the profile and its route in one commit", EMPTY,
+	      TREE(STATIC_BFD ", " PROFILE_P));
+	taken("bfd: frr-static's monitored route in default, frr-staticd's in red", EMPTY,
+	      TREE(STATIC_BFD ", " CLASSIC_BFD("red") ", " PROFILE_P));
+	refused("bfd: frr-static's monitored route beside frr-staticd's",
+		TREE(CLASSIC_BFD("default") ", " PROFILE_P),
+		TREE(STATIC_BFD ", " CLASSIC_BFD("default") ", " PROFILE_P), both_dflt);
+	refused("bfd: frr-staticd's monitored route beside frr-static's",
+		TREE(STATIC_BFD ", " PROFILE_P),
+		TREE(STATIC_BFD ", " CLASSIC_BFD("default") ", " PROFILE_P), both_dflt);
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -549,6 +655,7 @@ int main(int argc, char **argv)
 	encap_source_cases();
 	blackhole_cases();
 	one_model_cases();
+	bfd_cases();
 
 	printf("end.\n");
 
