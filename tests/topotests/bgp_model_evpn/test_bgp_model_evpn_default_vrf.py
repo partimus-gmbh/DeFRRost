@@ -1413,8 +1413,7 @@ def anycast_vtep(tgen, on):
     tunnel_source(r1, LO["r1"])
     r1.cmd("ip addr del %s/32 dev lo" % ANYCAST)
     route = "ip route %s/32 192.168.1.1" % ANYCAST
-    if route in r2.vtysh_cmd("show running-config"):
-        static_model.config(r2, "configure terminal\nno %s\n" % route)
+    static_model.config(r2, "configure terminal\nno %s\n" % route)
 
 
 def svi_mac(r1):
