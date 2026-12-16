@@ -49,6 +49,14 @@ extern void bfd_model_state_changed(const struct bfd_session *bs, uint8_t old);
 extern const struct bfd_session *bfd_model_entry_session(const struct lyd_node *entry);
 
 /*
+ * The key of the session entry e of frr-bfd (in the list single-hop,
+ * multi-hop or sbfd) in the VRF vrf. A single-hop entry without a source
+ * has no local address in it: bfdd takes one of the interface's.
+ */
+struct bfd_key;
+extern void bfd_model_entry_key(const struct lyd_node *e, const char *vrf, struct bfd_key *key);
+
+/*
  * The state of the sessions (bfd_model_state.c): the list session, keyed
  * and walked by local discriminator, and the local discriminator of each
  * session entry of the configuration.

@@ -171,13 +171,10 @@ static void bfd_model_sbfd_read(const struct lyd_node *e, const char *vrf, struc
 	bool initiator = yang_dnode_exists(e, "initiator");
 	const char *peer = initiator ? yang_dnode_get_string(e, "initiator/address") : source;
 	char srv6[XPATH_MAXLEN / 2] = "";
-	struct sockaddr_any psa, lsa;
 	struct segments seg = { .spec = &w->spec, .text = srv6, .len = sizeof(srv6) };
 
 	w->spec.mode = initiator ? BFD_MODE_TYPE_SBFD_INIT : BFD_MODE_TYPE_SBFD_ECHO;
-	strtosa(peer, &psa);
-	strtosa(source, &lsa);
-	gen_bfd_key(&w->spec.key, &psa, &lsa, mhop, NULL, vrf, name);
+	bfd_model_entry_key(e, vrf, &w->spec.key);
 	strlcpy(w->spec.bfd_name, name, sizeof(w->spec.bfd_name));
 	if (initiator)
 		w->spec.remote_discr = yang_dnode_get_uint32(e, "initiator/remote-discriminator");
@@ -214,14 +211,16 @@ static int bfd_model_entry_read(const struct lyd_node *e, void *arg)
 	address = yang_dnode_get_string(e, "address");
 	source = leaf_or(e, "source-address", NULL);
 	w->spec.mode = BFD_MODE_TYPE_BFD;
+	bfd_model_entry_key(e, walk->vrf, &w->spec.key);
 	if (strmatch(kind, "single-hop")) {
 		const char *ifname = yang_dnode_get_string(e, "interface");
 
-		bfd_config_key(&w->spec.key, false, address, source, ifname, walk->vrf);
+		/* without a source: an address of the interface now */
+		if (!source)
+			bfd_key_local_of_interface(&w->spec.key);
 		snprintfrr(w->identity, sizeof(w->identity), "single-hop %s %s %s %s", walk->vrf,
 			   address, ifname, source ?: "-");
 	} else {
-		bfd_config_key(&w->spec.key, true, address, source, NULL, walk->vrf);
 		snprintfrr(w->identity, sizeof(w->identity), "multi-hop %s %s %s", walk->vrf,
 			   address, source);
 	}

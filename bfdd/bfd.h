@@ -953,6 +953,8 @@ enum bfd_hold_action bfd_session_config_release(struct bfd_session *bs);
  * for none: then a single hop session on ifname takes that interface's first
  * address of the family that is not link-local.
  */
+/* key's local address: the first address of its interface that is not link-local, if any. */
+void bfd_key_local_of_interface(struct bfd_key *key);
 void bfd_config_key(struct bfd_key *bk, bool mhop, const char *peer, const char *local,
 		    const char *ifname, const char *vrf);
 

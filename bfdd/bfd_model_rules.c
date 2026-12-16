@@ -28,6 +28,7 @@
 #include "lib/printfrr.h"
 #include "lib/yang.h"
 
+#include "bfd_key.h"
 #include "bfd_model.h"
 #include "sbfd_reflector_range.h"
 
@@ -84,6 +85,49 @@ int sbfd_reflector_entries_check(const struct lyd_node *parent, char *errmsg, si
 	}
 	darr_free(list.ranges);
 	return ret;
+}
+
+/*
+ * The key of an entry.
+ */
+
+/* The address of leaf of e: *family and the bytes of the address. */
+static const void *entry_address(const struct lyd_node *e, const char *leaf, struct ipaddr *addr,
+				 int *family)
+{
+	yang_dnode_get_ip(addr, e, "%s", leaf);
+	*family = IS_IPADDR_V4(addr) ? AF_INET : AF_INET6;
+	return addr->ip.addrbytes;
+}
+
+void bfd_model_entry_key(const struct lyd_node *e, const char *vrf, struct bfd_key *key)
+{
+	const char *kind = e->schema->name;
+	struct ipaddr peer, local;
+	const void *local_bytes = NULL;
+	const char *ifname = NULL, *name = NULL;
+	const void *peer_bytes;
+	bool mhop;
+	int family, local_family;
+
+	if (strmatch(kind, "sbfd")) {
+		bool initiator = yang_dnode_exists(e, "initiator");
+
+		name = yang_dnode_get_string(e, "name");
+		mhop = yang_dnode_exists(e, "multi-hop") && yang_dnode_get_bool(e, "multi-hop");
+		/* an echo session's packets come back to its source */
+		peer_bytes = entry_address(e, initiator ? "initiator/address" : "source-address",
+					   &peer, &family);
+		local_bytes = entry_address(e, "source-address", &local, &local_family);
+	} else {
+		mhop = strmatch(kind, "multi-hop");
+		if (!mhop)
+			ifname = yang_dnode_get_string(e, "interface");
+		peer_bytes = entry_address(e, "address", &peer, &family);
+		if (yang_dnode_exists(e, "source-address"))
+			local_bytes = entry_address(e, "source-address", &local, &local_family);
+	}
+	bfd_key_make(key, family, peer_bytes, local_bytes, mhop, ifname, vrf, name);
 }
 
 /*

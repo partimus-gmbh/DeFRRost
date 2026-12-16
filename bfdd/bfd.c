@@ -851,6 +851,15 @@ static void get_ip_by_interface(const char *ifname, const char *vrfname, int fam
 	}
 }
 
+void bfd_key_local_of_interface(struct bfd_key *key)
+{
+	char ifip[INET6_ADDRSTRLEN] = { 0 };
+
+	get_ip_by_interface(key->ifname, key->vrfname, key->family, ifip);
+	if (ifip[0])
+		inet_pton(key->family, ifip, &key->local);
+}
+
 void bfd_config_key(struct bfd_key *bk, bool mhop, const char *peer, const char *local,
 		    const char *ifname, const char *vrf)
 {
