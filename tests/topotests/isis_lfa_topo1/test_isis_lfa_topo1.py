@@ -990,11 +990,6 @@ def test_rib_ipv6_step23():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    logger.info("Setup BFD on rt1 and rt2")
-    for rname in ["rt1", "rt2"]:
-        conf_file = os.path.join(CWD, "{}/bfdd.conf.after".format(rname))
-        tgen.net[rname].cmd("vtysh -f {}".format(conf_file))
-
     logger.info("Set ISIS BFD")
     tgen.net["rt1"].cmd('vtysh -c "conf t" -c "int eth-rt2" -c "isis bfd"')
     tgen.net["rt2"].cmd('vtysh -c "conf t" -c "int eth-rt1" -c "isis bfd"')

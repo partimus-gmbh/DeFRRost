@@ -4068,11 +4068,6 @@ static void peer_group2peer_config_copy(struct peer_group *group,
 	PEER_ATTR_INHERIT(peer, group, peer_gr_new_status_flag);
 	bgp_peer_gr_flags_update(peer);
 
-	/* Apply BFD settings from group to peer if it exists. */
-	if (conf->bfd_config) {
-		bgp_peer_configure_bfd(peer, false);
-		bgp_peer_config_apply(peer, group);
-	}
 	/* peer tcp-mss */
 	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_TCP_MSS))
 		PEER_ATTR_INHERIT(peer, group, tcp_mss);
@@ -4196,9 +4191,6 @@ int peer_group_delete(struct peer_group *group)
 
 	XFREE(MTYPE_PEER_GROUP_HOST, group->name);
 	group->name = NULL;
-
-	if (group->conf->bfd_config)
-		bgp_peer_remove_bfd_config(group->conf);
 
 	group->conf->group = NULL;
 	peer_delete(group->conf);

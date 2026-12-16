@@ -937,7 +937,7 @@ extern int yang_get_key_pred_strlen(const struct lysc_node *snode,
 				    const struct yang_list_keys *keys);
 
 /* Get YANG keys from an existing dnode */
-extern int yang_get_node_keys(struct lyd_node *node, struct yang_list_keys *keys);
+extern int yang_get_node_keys(const struct lyd_node *node, struct yang_list_keys *keys);
 
 /**
  * yang_xpath_pop_node() - remove the last node from xpath string

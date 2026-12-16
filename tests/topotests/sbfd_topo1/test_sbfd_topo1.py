@@ -41,7 +41,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
-from lib import topotest
+from lib import bfd_config, topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import required_linux_kernel_version, step
@@ -59,6 +59,14 @@ test_sbfd_topo1.py: test simple sbfd with IPv6 encap. RT1 is sbfd Initiator, RT2
 
 """
 pytestmark = [pytest.mark.bfdd]
+
+SBFD = bfd_config.sbfd("2-44")
+INITIATOR = [
+    SBFD + " source-address 2001::10",
+    SBFD + " initiator address 2001::20",
+    SBFD + " initiator remote-discriminator 1234",
+]
+REFLECTOR = bfd_config.reflector(1234) + " last-discriminator 1234"
 
 
 def show_bfd_check(router, status, type="echo", encap=None):
@@ -155,14 +163,8 @@ def test_sbfd_config_check():
     # config sbfd
     r1 = tgen.net["r1"]
     check_ping("r1", "2001::20", True, 10, 1)
-    r1.cmd(
-        "vtysh -c 'config t' -c 'bfd' -c 'peer 2001::20 bfd-mode sbfd-init bfd-name 2-44 local-address 2001::10 remote-discr 1234'"
-    )
-
-    r2 = tgen.net["r2"]
-    r2.cmd(
-        "vtysh -c 'config t' -c 'bfd' -c 'sbfd reflector source-address 2001::20 discriminator 1234'"
-    )
+    bfd_config.commit(tgen.gears["r1"], INITIATOR)
+    bfd_config.commit(tgen.gears["r2"], [REFLECTOR])
 
     check_func = partial(show_bfd_check, r1, "up", type="sbfd initiator")
     success, _ = topotest.run_and_expect(check_func, True, count=15, wait=1)
@@ -213,9 +215,7 @@ def test_sbfd_change_transmit_interval():
     r1 = tgen.net["r1"]
     r2 = tgen.net["r2"]
 
-    r1.cmd(
-        "vtysh -c 'config t' -c 'bfd' -c 'peer 2001::20 bfd-mode sbfd-init bfd-name 2-44 local-address 2001::10 remote-discr 1234' -c 'transmit-interval 3000'"
-    )
+    bfd_config.setting(tgen.gears["r1"], SBFD, "transmit-interval", "3000")
     # wait sometime for polling finish
     time.sleep(1)
 
@@ -232,8 +232,61 @@ def test_sbfd_change_transmit_interval():
     success, _ = topotest.run_and_expect(check_func, True, count=15, wait=1)
     assert success is True, "sbfd not up in 15 seconds after no shut"
 
-    r1.cmd(
-        "vtysh -c 'config t' -c 'bfd' -c 'no peer 2001::20 bfd-mode sbfd-init bfd-name 2-44 local-address 2001::10 remote-discr 1234'"
+    bfd_config.commit(tgen.gears["r1"], [bfd_config.remove(SBFD)])
+    check_func = partial(show_bfd_check, r1, "up", type="sbfd initiator")
+    success, _ = topotest.run_and_expect(check_func, False, count=15, wait=1)
+    assert success is True, "sbfd not deleted as unexpected"
+
+
+def sbfd_init_modes(router):
+    "The demand bit and the echo transmission of the initiator 2-44, None while absent."
+    text = router.cmd("vtysh -c 'show bfd peers'")
+    if "bfd-name 2-44" not in text:
+        return None
+    peers = json.loads(router.cmd("vtysh -c 'show bfd peers json'"))
+    demand = [p.get("demand-mode") for p in peers if p.get("bfd-name") == "2-44"]
+    echo = re.search(
+        r"Echo transmission interval: (\S+)", text.split("bfd-name 2-44")[1]
+    )
+    return {
+        "demand-mode": demand[0] if demand else None,
+        "echo-transmission": echo.group(1) if echo else None,
+    }
+
+
+# step 3b: a profile's demand mode and echo do not reach an sbfd initiator
+def test_sbfd_profile_demand_and_echo_not_applied():
+    "Assert that demand mode and echo of a profile leave an sbfd initiator alone."
+    result = required_linux_kernel_version("4.5")
+    if result is not True:
+        pytest.skip("Kernel requirements are not met")
+
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.net["r1"]
+    profile = bfd_config.profile("sbfd-modes")
+
+    step("A profile with demand mode and echo names an sbfd initiator")
+    bfd_config.commit(
+        tgen.gears["r1"],
+        [profile + " demand-mode true", profile + " echo enabled true"]
+        + INITIATOR
+        + [SBFD + ' profile "sbfd-modes"'],
+    )
+    want = {"demand-mode": False, "echo-transmission": "disabled"}
+    _, got = topotest.run_and_expect(
+        partial(sbfd_init_modes, r1), want, count=15, wait=1
+    )
+    assert got == want, "the sbfd initiator runs the profile's modes: {}".format(got)
+
+    check_func = partial(show_bfd_check, r1, "up", type="sbfd initiator")
+    success, _ = topotest.run_and_expect(check_func, True, count=15, wait=1)
+    assert success is True, "sbfd not up in 15 seconds with the profile"
+
+    bfd_config.commit(
+        tgen.gears["r1"], [bfd_config.remove(SBFD), bfd_config.remove(profile)]
     )
     check_func = partial(show_bfd_check, r1, "up", type="sbfd initiator")
     success, _ = topotest.run_and_expect(check_func, False, count=15, wait=1)
@@ -259,8 +312,15 @@ def test_sbfd_echo_returned_with_hop_limit_255():
     if r2.cmd("ip -6 route add {} && echo ok".format(dt6)).strip() != "ok":
         pytest.skip("seg6local End.DT6 not supported by the kernel")
     r1.cmd("ip -6 route add fc00:20::/128 via 2001::20")
-    r1.cmd(
-        "vtysh -c 'config t' -c 'bfd' -c 'peer 2001::10 bfd-mode sbfd-echo bfd-name echo-r2 local-address 2001::10 srv6-source-ipv6 2001::10 srv6-encap-data fc00:20::'"
+    echo = bfd_config.sbfd("echo-r2")
+    bfd_config.commit(
+        tgen.gears["r1"],
+        [
+            echo + " source-address 2001::10",
+            echo + " echo",
+            echo + " srv6 source-address 2001::10",
+            echo + " srv6 segment fc00:20::",
+        ],
     )
     check_func = partial(show_bfd_check, r1, "up", type="echo", encap="fc00:20::")
     success, _ = topotest.run_and_expect(check_func, True, count=15, wait=1)
@@ -280,9 +340,7 @@ def test_sbfd_echo_returned_with_hop_limit_255():
         time.sleep(1)
 
     r2.cmd("ip6tables -t mangle -D {}".format(rule))
-    r1.cmd(
-        "vtysh -c 'config t' -c 'bfd' -c 'no peer 2001::10 bfd-mode sbfd-echo bfd-name echo-r2 local-address 2001::10 srv6-source-ipv6 2001::10 srv6-encap-data fc00:20::'"
-    )
+    bfd_config.commit(tgen.gears["r1"], [bfd_config.remove(echo)])
 
 
 # A command that never returns would hang vtysh, and the test, forever.
@@ -308,9 +366,9 @@ def bfdd_vtysh(router, *commands):
     return rc, output
 
 
-def sbfd_reflector_config(router, command):
-    "Run command in the bfd node. Return vtysh's exit code and output."
-    return bfdd_vtysh(router, "configure terminal", "bfd", command)
+def reflector_lines(first, last):
+    "The lines of the reflector entry first..last."
+    return [bfd_config.reflector(first) + " last-discriminator %d" % last]
 
 
 def sbfd_reflector_entries(router):
@@ -326,6 +384,55 @@ def sbfd_reflector_entries(router):
     return entries
 
 
+# step 4b: an sbfd session of each kind comes up again after an administrative enable
+def _sbfd_status(router, status, type, encap, what):
+    check_func = partial(show_bfd_check, router, status, type=type, encap=encap)
+    success, _ = topotest.run_and_expect(check_func, True, count=15, wait=1)
+    assert success is True, what
+
+
+def test_sbfd_up_again_after_administrative_enable():
+    """An sbfd initiator and an sbfd echo session, made disabled or disabled
+    while running, come up again once enabled."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.net["r1"]
+    r2 = tgen.net["r2"]
+    echo = bfd_config.sbfd("echo-again")
+    kinds = [("sbfd initiator", None, SBFD, INITIATOR)]
+    # the route back that step 4 set up for an sbfd echo
+    if r2.cmd("ip -6 route show fc00:20::/128").strip():
+        kinds.append(
+            (
+                "echo",
+                "fc00:20::",
+                echo,
+                [
+                    echo + " source-address 2001::10",
+                    echo + " echo",
+                    echo + " srv6 source-address 2001::10",
+                    echo + " srv6 segment fc00:20::",
+                ],
+            )
+        )
+
+    for kind, encap, path, lines in kinds:
+        step("A {} made disabled comes up once enabled".format(kind))
+        bfd_config.commit(tgen.gears["r1"], lines + [path + " admin-state disable"])
+        _sbfd_status(r1, "shutdown", kind, encap, "{} not shut".format(kind))
+        bfd_config.setting(tgen.gears["r1"], path, "admin-state", "enable")
+        _sbfd_status(r1, "up", kind, encap, "{} made disabled not up".format(kind))
+
+        step("A {} disabled while up comes up again once enabled".format(kind))
+        bfd_config.setting(tgen.gears["r1"], path, "admin-state", "disable")
+        _sbfd_status(r1, "shutdown", kind, encap, "{} not shut".format(kind))
+        bfd_config.setting(tgen.gears["r1"], path, "admin-state", "enable")
+        _sbfd_status(r1, "up", kind, encap, "{} not up again".format(kind))
+        bfd_config.commit(tgen.gears["r1"], [bfd_config.remove(path)])
+
+
 # step 5: discriminator ranges
 def test_sbfd_reflector_discriminator_range():
     "Assert that a discriminator range, up to 4294967295, is one reflector entry."
@@ -338,51 +445,35 @@ def test_sbfd_reflector_discriminator_range():
     top = {(4294967293, 4294967295)}
 
     step("Add a range that ends at 4294967295")
-    rc, output = sbfd_reflector_config(
-        r2, "sbfd reflector source-address 2001::20 discriminator 4294967293-4294967295"
-    )
-    assert rc == 0, "range 4294967293-4294967295 rejected: {}".format(output)
+    bfd_config.commit(tgen.gears["r2"], reflector_lines(4294967293, 4294967295))
     assert sbfd_reflector_entries(r2) == before | top
 
-    step("Reject illegal discriminators without adding any reflector")
-    for discr in [
-        "4294967295-4294967295",
-        "200-100",
-        "0",
-        "4294967296",
-        "100-102 -50",
-        "7 abc",
+    step("Refuse illegal discriminators without adding any reflector")
+    for first, last, message in [
+        (200, 100, "last-discriminator is lower than first-discriminator."),
+        (0, 5, "Failed to edit configuration"),
+        (5, 0, "Failed to edit configuration"),
     ]:
-        rc, output = sbfd_reflector_config(
-            r2, "sbfd reflector source-address 2001::20 discriminator " + discr
+        bfd_config.commit_refused(
+            tgen.gears["r2"], reflector_lines(first, last), message
         )
-        assert rc != 0, "discriminator {} accepted".format(discr)
         assert (
-            "is illegal" in output
-        ), "discriminator {}: expected 'is illegal' in: {}".format(discr, output)
-        assert sbfd_reflector_entries(r2) == before | top, "discriminator {}".format(
-            discr
-        )
+            sbfd_reflector_entries(r2) == before | top
+        ), "discriminators {}-{}".format(first, last)
 
     for first, last in [(1000001, 1065536), (2000000, 4294967292)]:
         step("Add and delete the range {}-{}".format(first, last))
-        rc, output = sbfd_reflector_config(
-            r2,
-            "sbfd reflector source-address 2001::20 discriminator {}-{}".format(
-                first, last
-            ),
-        )
-        assert rc == 0, "range {}-{} rejected: {}".format(first, last, output)
+        bfd_config.commit(tgen.gears["r2"], reflector_lines(first, last))
         assert sbfd_reflector_entries(r2) == before | top | {(first, last)}
-        rc, output = sbfd_reflector_config(
-            r2, "no sbfd reflector {} {}".format(first, last)
+        bfd_config.commit(
+            tgen.gears["r2"], [bfd_config.remove(bfd_config.reflector(first))]
         )
-        assert rc == 0, "no sbfd reflector {} {} failed: {}".format(first, last, output)
         assert sbfd_reflector_entries(r2) == before | top
 
     step("Delete a range that ends at 4294967295")
-    rc, output = sbfd_reflector_config(r2, "no sbfd reflector 4294967293 4294967295")
-    assert rc == 0, "no sbfd reflector 4294967293 4294967295 failed: {}".format(output)
+    bfd_config.commit(
+        tgen.gears["r2"], [bfd_config.remove(bfd_config.reflector(4294967293))]
+    )
     assert sbfd_reflector_entries(r2) == before
 
 

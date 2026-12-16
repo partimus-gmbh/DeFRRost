@@ -143,7 +143,7 @@ static const char *const models[] = {
 	"ietf-syslog-types",
 	"frr-affinity-map",
 	"frr-backend",
-	"frr-bfdd",
+	"frr-bfd",
 	"frr-bgp",
 	"frr-bgp-bmp",
 	"frr-bgp-filter",

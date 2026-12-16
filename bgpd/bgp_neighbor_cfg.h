@@ -782,6 +782,8 @@ struct bgp_neighbor_bfd {
 	uint8_t detect_multiplier;
 	uint32_t min_rx;
 	uint32_t min_tx;
+	/* BFD_REG_SET_* of the three values above that a layer sets */
+	uint8_t set;
 	bool cbit;
 	bool strict;
 	uint32_t hold_time;

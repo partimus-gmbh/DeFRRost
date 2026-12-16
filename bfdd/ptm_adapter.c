@@ -11,11 +11,13 @@
 #include "lib/stream.h"
 #include "lib/zclient.h"
 #include "lib/printfrr.h"
+#include "lib/darr.h"
 
 #include "lib/bfd.h"
 
 #include "bfd.h"
 #include "bfd_trace.h"
+#include "ptm_msg.h"
 
 /*
  * Data structures
@@ -25,12 +27,9 @@ struct ptm_client_notification {
 	struct ptm_client *pcn_pc;
 	/* Profile the client registered the session with, empty if none. */
 	char pcn_profile[BFD_PROFILE_NAME_LEN];
-	/* Order of the registration that set the profile. */
-	uint64_t pcn_seq;
 	/*
-	 * The peer settings of the client's last registration: the session
-	 * runs with them again when this client becomes its sole one
-	 * (ptm_bfd_sole_client()).
+	 * The peer settings of the client's last registration, a fact of the
+	 * session (ptm_bfd_client_regs()).
 	 */
 	struct bfd_peer_cfg pcn_bpc;
 
@@ -48,8 +47,6 @@ TAILQ_HEAD(pcqueue, ptm_client);
 
 static struct pcqueue pcqueue;
 static struct zclient *bfd_zclient;
-/* Number of client registrations, to order their profiles. */
-static uint64_t pcn_seq;
 
 
 /*
@@ -57,7 +54,6 @@ static uint64_t pcn_seq;
  */
 static int _ptm_msg_address(struct stream *msg, int family, const void *addr);
 
-static void _ptm_msg_read_address(struct stream *msg, struct sockaddr_any *sa);
 static int _ptm_msg_read(struct stream *msg, int command, vrf_id_t vrf_id,
 			 struct bfd_peer_cfg *bpc, struct ptm_client **pc);
 
@@ -70,10 +66,9 @@ static struct ptm_client_notification *pcn_new(struct ptm_client *pc,
 static struct ptm_client_notification *pcn_lookup(struct ptm_client *pc,
 						  struct bfd_session *bs);
 static void pcn_free(struct ptm_client_notification *pcn);
-static void ptm_bfd_sole_client(struct bfd_session *bs);
 
 
-static void bfdd_dest_register(struct stream *msg, vrf_id_t vrf_id);
+static struct bfd_session *bfdd_dest_register(struct stream *msg, vrf_id_t vrf_id);
 static void bfdd_dest_deregister(struct stream *msg, vrf_id_t vrf_id);
 static void bfdd_client_register(struct stream *msg);
 static void bfdd_client_deregister(struct stream *msg);
@@ -170,8 +165,8 @@ static void _ptm_bfd_session_del(struct bfd_session *bs, uint8_t diag)
 	}
 
 	/* Change state and notify peer before the session goes away. */
-	bs->ses_state = PTM_BFD_DOWN;
 	bs->local_diag = diag;
+	bfd_session_state_set(bs, PTM_BFD_DOWN);
 
 	if (bs->bfd_mode == BFD_MODE_TYPE_BFD)
 		ptm_bfd_snd(bs, 0);
@@ -291,155 +286,24 @@ int ptm_bfd_notify(struct bfd_session *bs, uint8_t notify_state)
 	return zclient_send_message(bfd_zclient);
 }
 
-static void _ptm_msg_read_address(struct stream *msg, struct sockaddr_any *sa)
-{
-	uint16_t family;
-
-	STREAM_GETW(msg, family);
-
-	switch (family) {
-	case AF_INET:
-		sa->sa_sin.sin_family = family;
-		STREAM_GET(&sa->sa_sin.sin_addr, msg, sizeof(sa->sa_sin.sin_addr));
-		return;
-
-	case AF_INET6:
-		sa->sa_sin6.sin6_family = family;
-		STREAM_GET(&sa->sa_sin6.sin6_addr, msg, sizeof(sa->sa_sin6.sin6_addr));
-		return;
-
-	default:
-		zlog_warn("ptm-read-address: invalid family: %d", family);
-		break;
-	}
-
-stream_failure:
-	memset(sa, 0, sizeof(*sa));
-}
-
 static int _ptm_msg_read(struct stream *msg, int command, vrf_id_t vrf_id,
 			 struct bfd_peer_cfg *bpc, struct ptm_client **pc)
 {
+	enum ptm_msg_result result;
 	uint32_t pid;
-	size_t ifnamelen;
 
-	/*
-	 * Register/Deregister/Update Message format:
-	 *
-	 * Old format (being used by PTM BFD).
-	 * - header: Command, VRF
-	 * - l: pid
-	 * - w: family
-	 *   - AF_INET:
-	 *     - l: destination ipv4
-	 *   - AF_INET6:
-	 *     - 16 bytes: destination IPv6
-	 * - command != ZEBRA_BFD_DEST_DEREGISTER
-	 *   - l: min_rx
-	 *   - l: min_tx
-	 *   - c: detect multiplier
-	 * - c: is_multihop?
-	 *   - multihop:
-	 *     - w: family
-	 *       - AF_INET:
-	 *         - l: source IPv4 address
-	 *       - AF_INET6:
-	 *         - 16 bytes: source IPv6 address
-	 *     - c: ttl
-	 *   - no multihop
-	 *     - AF_INET6:
-	 *       - w: family
-	 *       - 16 bytes: source IPv6 address
-	 *     - c: ifname length
-	 *     - X bytes: interface name
-	 *
-	 * New format:
-	 * - header: Command, VRF
-	 * - l: pid
-	 * - w: family
-	 *   - AF_INET:
-	 *     - l: destination IPv4 address
-	 *   - AF_INET6:
-	 *     - 16 bytes: destination IPv6 address
-	 * - l: min_rx
-	 * - l: min_tx
-	 * - c: detect multiplier
-	 * - c: is_multihop?
-	 * - w: family
-	 *   - AF_INET:
-	 *     - l: source IPv4 address
-	 *   - AF_INET6:
-	 *     - 16 bytes: source IPv6 address
-	 * - c: ttl
-	 * - c: ifname length
-	 * - X bytes: interface name
-	 * - c: bfd_cbit
-	 * - c: profile name length.
-	 * - X bytes: profile name.
-	 *
-	 * q(64), l(32), w(16), c(8)
-	 */
-
-	/* Initialize parameters return values. */
-	memset(bpc, 0, sizeof(*bpc));
 	*pc = NULL;
 
-	/* Find or allocate process context data. */
-	STREAM_GETL(msg, pid);
-
-	*pc = pc_new(pid);
-
-	/* Register/update peer information. */
-	_ptm_msg_read_address(msg, &bpc->bpc_peer);
-
-	/* Determine IP type from peer destination. */
-	bpc->bpc_ipv4 = (bpc->bpc_peer.sa_sin.sin_family == AF_INET);
-
-	/* Get peer configuration. */
-	STREAM_GETL(msg, bpc->bpc_recvinterval);
-	bpc->bpc_has_recvinterval =
-		(bpc->bpc_recvinterval != BPC_DEF_RECEIVEINTERVAL);
-
-	STREAM_GETL(msg, bpc->bpc_txinterval);
-	bpc->bpc_has_txinterval =
-		(bpc->bpc_txinterval != BPC_DEF_TRANSMITINTERVAL);
-
-	STREAM_GETC(msg, bpc->bpc_detectmultiplier);
-	bpc->bpc_has_detectmultiplier =
-		(bpc->bpc_detectmultiplier != BPC_DEF_DETECTMULTIPLIER);
-
-	/* Read (single|multi)hop and its options. */
-	STREAM_GETC(msg, bpc->bpc_mhop);
-
-	/* Read multihop source address and TTL. */
-	_ptm_msg_read_address(msg, &bpc->bpc_local);
-
-	/* Read the minimum TTL (0 means unset or invalid). */
-	STREAM_GETC(msg, bpc->bpc_minimum_ttl);
-	if (bpc->bpc_minimum_ttl == 0) {
-		bpc->bpc_minimum_ttl = BFD_DEF_MHOP_TTL;
-		bpc->bpc_has_minimum_ttl = false;
-	} else {
-		bpc->bpc_minimum_ttl = (BFD_TTL_VAL + 1) - bpc->bpc_minimum_ttl;
-		bpc->bpc_has_minimum_ttl = true;
-	}
-
-	/*
-	 * Read interface name and make sure it fits our data
-	 * structure, otherwise fail.
-	 */
-	STREAM_GETC(msg, ifnamelen);
-	if (ifnamelen >= sizeof(bpc->bpc_localif)) {
-		frrtrace(2, frr_bfd, ptm_error, 1, ifnamelen);
-		zlog_err("ptm-read: interface name is too big");
+	/* The registration, see ptm_msg.c for its format. */
+	result = ptm_msg_decode(msg, &pid, bpc);
+	if (result != PTM_MSG_OK) {
+		frrtrace(2, frr_bfd, ptm_error, 1, result);
+		zlog_err("ptm-read: %s", ptm_msg_result_str(result));
 		return -1;
 	}
 
-	bpc->bpc_has_localif = ifnamelen > 0;
-	if (bpc->bpc_has_localif) {
-		STREAM_GET(bpc->bpc_localif, msg, ifnamelen);
-		bpc->bpc_localif[ifnamelen] = 0;
-	}
+	/* Find or allocate process context data. */
+	*pc = pc_new(pid);
 
 	if (vrf_id != VRF_DEFAULT) {
 		struct vrf *vrf;
@@ -459,43 +323,20 @@ static int _ptm_msg_read(struct stream *msg, int command, vrf_id_t vrf_id,
 		strlcpy(bpc->bpc_vrfname, VRF_DEFAULT_NAME, sizeof(bpc->bpc_vrfname));
 	}
 
-	/* Read control plane independent configuration. */
-	STREAM_GETC(msg, bpc->bpc_cbit);
-
-	/* Handle profile names. */
-	STREAM_GETC(msg, ifnamelen);
-	bpc->bpc_has_profile = ifnamelen > 0;
-	if (bpc->bpc_has_profile) {
-		STREAM_GET(bpc->bpc_profile, msg, ifnamelen);
-		bpc->bpc_profile[ifnamelen] = 0;
-	}
-
-	/* Sanity check: peer and local address must match IP types. */
-	if (bpc->bpc_local.sa_sin.sin_family != AF_UNSPEC
-	    && (bpc->bpc_local.sa_sin.sin_family
-		!= bpc->bpc_peer.sa_sin.sin_family)) {
-		zlog_warn("ptm-read: peer family doesn't match local type");
-		return -1;
-	}
-
 	return 0;
-
-stream_failure:
-	return -1;
 }
 
-static void bfdd_dest_register(struct stream *msg, vrf_id_t vrf_id)
+/* A client's registration of a session: the session, NULL for none. */
+static struct bfd_session *bfdd_dest_register(struct stream *msg, vrf_id_t vrf_id)
 {
 	struct ptm_client_notification *pcn;
 	struct ptm_client *pc;
 	struct bfd_session *bs;
 	struct bfd_peer_cfg bpc;
-	bool existed = false;
-	bool sole;
 
 	/* Read the client context and peer data. */
 	if (_ptm_msg_read(msg, ZEBRA_BFD_DEST_REGISTER, vrf_id, &bpc, &pc) == -1)
-		return;
+		return NULL;
 
 	debug_printbpc(&bpc, "ptm-add-dest: register peer");
 
@@ -508,47 +349,19 @@ static void bfdd_dest_register(struct stream *msg, vrf_id_t vrf_id)
 				zlog_debug(
 					"ptm-add-dest: failed to create BFD session");
 			frrtrace(2, frr_bfd, ptm_error, 6, 0);
-			return;
+			return NULL;
 		}
-	} else {
-		/*
-		 * BFD session was already created, we are just updating the
-		 * current peer.
-		 *
-		 * A session that only this client holds (no `peer` node, no
-		 * other client) takes the client's peer settings and profile
-		 * as they are now, while it runs (ptm_bfd_sole_client()
-		 * below): the client is the only source of its configuration.
-		 * Otherwise the `peer` node or the clients together own it,
-		 * and a client changes nothing but the profile; a profile
-		 * configured in the `peer` node takes precedence.
-		 */
-		existed = true;
-		sole = !CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG) && bs->refcount == 1 &&
-		       pcn_lookup(pc, bs) != NULL;
-		if (!sole && bpc.bpc_has_profile &&
-		    !CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG_PROFILE))
-			bfd_profile_apply(bpc.bpc_profile, bs);
 	}
 
 	/* Create client peer notification register. */
 	pcn = pcn_new(pc, bs);
 
-	/*
-	 * Remember the client's profile and peer settings, to give them back
-	 * to the session when the `peer` node configuration goes away or the
-	 * other clients leave.
-	 */
+	/* The registration is a fact of the session: its settings and its profile. */
 	strlcpy(pcn->pcn_profile, bpc.bpc_has_profile ? bpc.bpc_profile : "",
 		sizeof(pcn->pcn_profile));
-	pcn->pcn_seq = ++pcn_seq;
 	pcn->pcn_bpc = bpc;
-
-	/* The sole client's settings: saved, and running without a `peer` node. */
-	if (existed)
-		ptm_bfd_sole_client(bs);
-
-	ptm_bfd_notify(bs, bs->ses_state);
+	bfd_session_apply(bs);
+	return bs;
 }
 
 static void bfdd_dest_deregister(struct stream *msg, vrf_id_t vrf_id)
@@ -650,23 +463,37 @@ stream_failure:
 static int bfdd_replay(ZAPI_CALLBACK_ARGS)
 {
 	struct stream *msg = bfd_zclient->ibuf;
+	struct bfd_session *bs;
 	uint32_t rcmd;
 
 	STREAM_GETL(msg, rcmd);
 
+	/*
+	 * A registration, its end and a client's end are one batch each: a
+	 * session they touch is resolved once, from all of their facts, and
+	 * the client learns the state it ends in.
+	 */
 	switch (rcmd) {
 	case ZEBRA_BFD_DEST_REGISTER:
 	case ZEBRA_BFD_DEST_UPDATE:
-		bfdd_dest_register(msg, vrf_id);
+		bfd_batch_open();
+		bs = bfdd_dest_register(msg, vrf_id);
+		bfd_batch_close();
+		if (bs)
+			ptm_bfd_notify(bs, bs->ses_state);
 		break;
 	case ZEBRA_BFD_DEST_DEREGISTER:
+		bfd_batch_open();
 		bfdd_dest_deregister(msg, vrf_id);
+		bfd_batch_close();
 		break;
 	case ZEBRA_BFD_CLIENT_REGISTER:
 		bfdd_client_register(msg);
 		break;
 	case ZEBRA_BFD_CLIENT_DEREGISTER:
+		bfd_batch_open();
 		bfdd_client_deregister(msg);
+		bfd_batch_close();
 		break;
 
 	default:
@@ -985,14 +812,20 @@ static void pc_free(struct ptm_client *pc)
 	XFREE(MTYPE_BFDD_CLIENT, pc);
 }
 
+/*
+ * The end of every client is one batch: a session several clients hold
+ * is resolved once, from the registrations that are left.
+ */
 static void pc_free_all(void)
 {
 	struct ptm_client *pc;
 
+	bfd_batch_open();
 	while (!TAILQ_EMPTY(&pcqueue)) {
 		pc = TAILQ_FIRST(&pcqueue);
 		pc_free(pc);
 	}
+	bfd_batch_close();
 }
 
 static struct ptm_client_notification *pcn_new(struct ptm_client *pc,
@@ -1031,69 +864,45 @@ static struct ptm_client_notification *pcn_lookup(struct ptm_client *pc,
 	return pcn;
 }
 
-const char *ptm_bfd_client_profile(const struct bfd_session *bs)
+struct bfd_client_reg *ptm_bfd_client_regs(const struct bfd_session *bs)
 {
-	struct ptm_client_notification *pcn, *last = NULL;
-	struct ptm_client *pc;
-
-	/*
-	 * The lists are ordered by first registration, not by the last one:
-	 * compare the registrations.
-	 */
-	TAILQ_FOREACH (pc, &pcqueue, pc_entry) {
-		TAILQ_FOREACH (pcn, &pc->pc_pcnqueue, pcn_entry) {
-			if (pcn->pcn_bs != bs || !pcn->pcn_profile[0])
-				continue;
-			if (last == NULL || pcn->pcn_seq > last->pcn_seq)
-				last = pcn;
-		}
-	}
-
-	return last ? last->pcn_profile : NULL;
-}
-
-/* The one client that holds bs, NULL where none or several hold it. */
-static struct ptm_client_notification *pcn_sole(const struct bfd_session *bs)
-{
-	struct ptm_client_notification *pcn, *found = NULL;
+	struct ptm_client_notification *pcn;
+	struct bfd_client_reg *regs = NULL;
 	struct ptm_client *pc;
 
 	TAILQ_FOREACH (pc, &pcqueue, pc_entry) {
 		TAILQ_FOREACH (pcn, &pc->pc_pcnqueue, pcn_entry) {
+			struct bfd_client_reg *reg;
+
 			if (pcn->pcn_bs != bs)
 				continue;
-			if (found)
-				return NULL;
-			found = pcn;
+			reg = darr_append(regs);
+			reg->id = pc->pc_pid;
+			ptm_msg_layer(&pcn->pcn_bpc, &reg->layer);
+			reg->cbit = pcn->pcn_bpc.bpc_cbit;
+			reg->profile = pcn->pcn_profile;
 		}
 	}
-
-	return found;
+	return regs;
 }
 
-/*
- * The session bs is held by one client, perhaps besides a `peer` node:
- * that client's last registration is the configuration of the session's
- * clients. It is saved for the end of the `peer` node
- * (bfd_session_unconfigure()) and, without a `peer` node, runs the session
- * now: its peer settings and its profile, also a removed one
- * (bfd_session_apply(): new timers by a poll sequence). Nothing where
- * several clients or none hold the session. Called after every change of
- * the session's clients: a registration of an existing session and the
- * end of one client's registration.
- */
-static void ptm_bfd_sole_client(struct bfd_session *bs)
+void ptm_bfd_client_profile_update(const char *name)
 {
-	struct ptm_client_notification *pcn = pcn_sole(bs);
+	struct ptm_client_notification *pcn;
+	struct ptm_client *pc;
 
-	if (pcn == NULL)
-		return;
-	if (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG)) {
-		bfd_session_save_client_config(bs, &pcn->pcn_bpc);
-		return;
+	TAILQ_FOREACH (pc, &pcqueue, pc_entry) {
+		TAILQ_FOREACH (pcn, &pc->pc_pcnqueue, pcn_entry) {
+			struct bfd_session *bs = pcn->pcn_bs;
+
+			if (!bs || strcmp(pcn->pcn_profile, name))
+				continue;
+			/* bfd_profile_update() applies the sessions that run with it */
+			if (bs->profile_name && !strcmp(bs->profile_name, name))
+				continue;
+			bfd_session_apply(bs);
+		}
 	}
-	bfd_session_update_client_config(bs, &pcn->pcn_bpc);
-	bfd_profile_apply_client(bs);
 }
 
 static void pcn_free(struct ptm_client_notification *pcn)
@@ -1114,9 +923,9 @@ static void pcn_free(struct ptm_client_notification *pcn)
 	frrtrace(7, frr_bfd, ptm_session_event, 2, bs->discrs.my_discr, BD_NEIGHBOR_DOWN,
 		 bs->key.family, (uint8_t *)&bs->key.local, (uint8_t *)&bs->key.peer, bs->refcount);
 
-	/* A session that falls back to one client takes that client's settings. */
+	/* The registration is gone from the facts of the session. */
 	if (bs->refcount > 0)
-		ptm_bfd_sole_client(bs);
+		bfd_session_apply(bs);
 
 	/* Set session down. */
 	_ptm_bfd_session_del(bs, BD_NEIGHBOR_DOWN);

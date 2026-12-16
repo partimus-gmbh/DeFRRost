@@ -824,7 +824,6 @@ ctx_keywords = {
     "nexthop-group ": {},
     "route-map ": {},
     "pbr-map ": {},
-    "bfd": {"peer ": {}, "profile ": {}},
     "line vty": {},
 }
 
