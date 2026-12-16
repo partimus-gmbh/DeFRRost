@@ -1357,8 +1357,8 @@ static int bfd_configure_peer(struct bfd_peer_cfg *bpc, bool mhop,
 	/* Handle interface specification configuration. */
 	if (ifname) {
 		bpc->bpc_has_localif = true;
-		if (strlcpy(bpc->bpc_localif, ifname, sizeof(bpc->bpc_localif))
-		    > sizeof(bpc->bpc_localif)) {
+		if (strlcpy(bpc->bpc_localif, ifname, sizeof(bpc->bpc_localif)) >=
+		    sizeof(bpc->bpc_localif)) {
 			snprintf(ebuf, ebuflen, "interface name too long");
 			return -1;
 		}

@@ -16,9 +16,6 @@ module frr-bfd {
   import frr-cli {
     prefix frr-cli;
   }
-  import frr-interface {
-    prefix frr-interface;
-  }
   import frr-services {
     prefix frr-svc;
   }
@@ -243,14 +240,11 @@ module frr-bfd {
   }
 
   typedef interface-name-ref {
-    type leafref {
-      path "/frr-interface:lib/frr-interface:interface/frr-interface:name";
-      require-instance false;
-    }
+    type frr-svc:linux-ifname;
     description
-      "An interface name. Not checked against the interface
-       configuration: kernel interfaces without configuration are
-       valid.";
+      "An interface name as the kernel holds it. Not checked against the
+       interface configuration: kernel interfaces without configuration
+       are valid.";
   }
 
   /*

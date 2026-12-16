@@ -70,7 +70,8 @@ struct bfd_peer_cfg {
 	struct sockaddr_any bpc_local;
 
 	bool bpc_has_localif;
-	char bpc_localif[MAXNAMELEN + 1];
+	/* as the kernel holds an interface name */
+	char bpc_localif[IFNAMSIZ];
 
 	bool bpc_has_vrfname;
 	char bpc_vrfname[MAXNAMELEN + 1];
