@@ -862,6 +862,10 @@ module frr-bfd {
         }
         leaf address {
           type inet:ip-address-no-zone;
+          must ". != '0.0.0.0' and . != '::'" {
+            error-message
+              "The unspecified address names no system.";
+          }
           description
             "Address of the peer. A link-local IPv6 address is valid:
              the interface scopes it.";
@@ -873,6 +877,10 @@ module frr-bfd {
         }
         leaf source-address {
           type inet:ip-address-no-zone;
+          must ". != '0.0.0.0' and . != '::'" {
+            error-message
+              "The unspecified address names no system.";
+          }
           description
             "Local address. Unset: an address of the interface.";
         }
@@ -905,12 +913,20 @@ module frr-bfd {
         }
         leaf address {
           type inet:ip-address-no-zone;
+          must ". != '0.0.0.0' and . != '::'" {
+            error-message
+              "The unspecified address names no system.";
+          }
           description
             "Address of the peer. Not link-local, IPv4 or IPv6
              (refused).";
         }
         leaf source-address {
           type inet:ip-address-no-zone;
+          must ". != '0.0.0.0' and . != '::'" {
+            error-message
+              "The unspecified address names no system.";
+          }
           description
             "Local address. Not link-local, IPv4 or IPv6 (refused).";
         }
@@ -950,6 +966,10 @@ module frr-bfd {
         }
         leaf source-address {
           type inet:ip-address-no-zone;
+          must ". != '0.0.0.0' and . != '::'" {
+            error-message
+              "The unspecified address names no system.";
+          }
           mandatory true;
           description
             "Local address.";
@@ -976,6 +996,10 @@ module frr-bfd {
               "Sends to a reflector (RFC 7880 section 7.3).";
             leaf address {
               type inet:ip-address-no-zone;
+              must ". != '0.0.0.0' and . != '::'" {
+                error-message
+                  "The unspecified address names no system.";
+              }
               mandatory true;
               description
                 "Address of the reflector.";
@@ -1009,6 +1033,10 @@ module frr-bfd {
             "SRv6 encapsulation.";
           leaf source-address {
             type inet:ipv6-address-no-zone;
+            must ". != '::'" {
+              error-message
+                "The unspecified address names no system.";
+            }
             mandatory true;
             description
               "Source address of the outer IPv6 header.";
