@@ -85,3 +85,65 @@ def check_table_imports(node, present=None, absent=None):
                 have[(afi_safi, table)],
             )
     return None
+
+
+SERVICES = "/frr-services:services"
+
+
+def l3vpn_router_xpath(l3vpn, path=""):
+    "The xpath of path (empty: the router itself) below the router of l3vpn."
+    return "%s/l3vpn[name='%s']/frr-router:router%s" % (SERVICES, l3vpn, path)
+
+
+def l3vpn_router_merge(node, l3vpn, tree):
+    """Merge tree into the router of the l3vpn of that name, made when
+    missing, one commit."""
+    edit_ok(
+        node,
+        "merge",
+        SERVICES,
+        {
+            "frr-services:services": {
+                "l3vpn": [{"name": l3vpn, "frr-router:router": tree}]
+            }
+        },
+    )
+
+
+def l3vpn_router_delete(node, l3vpn, path):
+    'Delete path ("/next-hop-tracking", say) below the router of l3vpn.'
+    edit_ok(node, "delete", l3vpn_router_xpath(l3vpn, path))
+
+
+def install_filter(protocol, route_map, family=4):
+    "The router's tree of an install filter: protocol's route-map."
+    return {
+        "install-filter": {
+            "ipv%d" % family: {"protocol": [{"name": protocol, "route-map": route_map}]}
+        }
+    }
+
+
+def install_filter_xpath(protocol, family=4):
+    "The path below an l3vpn's router of protocol's install filter."
+    return "/install-filter/ipv%d/protocol[name='%s']" % (family, protocol)
+
+
+def router_config(node, l3vpn):
+    "The router of the l3vpn of that name in running, {} when it holds nothing."
+    data = datastore(node, "running", SERVICES).get("frr-services:services", {})
+    for entry in data.get("l3vpn", []):
+        if entry["name"] == l3vpn:
+            return entry.get("frr-router:router", {})
+    return {}
+
+
+def fec_nexthop_resolution(node, on, l3vpn="default"):
+    """mpls-fec-nexthop-resolution of the router of l3vpn: true when on,
+    else removed (unset is off), one commit."""
+    if on:
+        l3vpn_router_merge(node, l3vpn, {"mpls-fec-nexthop-resolution": True})
+    else:
+        edit_ok(
+            node, "remove", l3vpn_router_xpath(l3vpn, "/mpls-fec-nexthop-resolution")
+        )
