@@ -39,7 +39,6 @@ def node(section, path):
     [
         ("hostname edge1", ["name"], "edge1"),
         ("domainname example.net", ["domain-name"], "example.net"),
-        ("allow-reserved-ranges", ["allow-reserved-ranges"], True),
         ("log commands", ["logging", "commands"], True),
         ("log stdout", ["logging", "stdout"], {}),
         ("log stdout debugging", ["logging", "stdout"], {"severity": "debug"}),
@@ -133,6 +132,42 @@ def test_own_name_of_any_given():
     new, refusals = system.convert_text("hostname rt1\n!\n", ("r1", "rt1"), None)
     assert refusals == []
     assert new == "!\n"
+
+
+@pytest.mark.parametrize("line", ["allow-reserved-ranges", "no allow-reserved-ranges"])
+def test_allow_reserved_ranges_stays(line):
+    """allow-reserved-ranges stays a classic line where it is: the text of
+    a file is committed before its YANG section, and the interface
+    addresses of the text may be in a reserved range."""
+    text = "frr defaults traditional\n%s\nlog syslog informational\n!\n" % line
+    head, section = converted(text)
+    assert head.splitlines()[:2] == ["frr defaults traditional", line]
+    assert section[system.SYSTEM] == {"logging": {"syslog": {"severity": "info"}}}
+
+
+def test_allow_reserved_ranges_alone():
+    "A file whose only such line is allow-reserved-ranges is left as it is."
+    text = "allow-reserved-ranges\ninterface lo\n ip address 0.1.2.3/32\nexit\n!\n"
+    assert system.convert_text(text, ("r1",), None) == (None, [])
+
+
+@pytest.mark.parametrize("line", ["hostname edge1", "domainname example.net"])
+def test_allow_reserved_ranges_beside_host_settings(line):
+    """A file that sets the host's name or domain beside allow-reserved-ranges
+    is refused: frr-system's host settings beside frr-host's are refused."""
+    new, refusals = system.convert_text(
+        "%s\nallow-reserved-ranges\n" % line, ("r1",), None
+    )
+    assert new is None
+    assert [r[2] for r in refusals] == [system.HOST_BESIDE_CLASSIC]
+
+
+def test_allow_reserved_ranges_beside_own_name():
+    "The router's own name leaves the file beside allow-reserved-ranges."
+    text = "hostname r1\nallow-reserved-ranges\nlog commands\n"
+    head, section = converted(text)
+    assert head.splitlines()[0] == "allow-reserved-ranges"
+    assert section[system.SYSTEM] == {"logging": {"commands": True}}
 
 
 def test_nothing_to_convert():
