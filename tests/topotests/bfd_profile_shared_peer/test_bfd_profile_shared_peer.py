@@ -32,7 +32,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import topotest
+from lib import bfd_config, topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.mgmt_edit import edit_ok, edits_ok
@@ -41,6 +41,8 @@ pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd]
 
 SHOP = "192.168.1.2"
 MHOP = "192.168.2.2 multihop local-address 192.168.2.1"
+SHOP_ENTRY = bfd_config.single_hop(SHOP, "r1-eth0")
+MHOP_ENTRY = bfd_config.multi_hop("192.168.2.2", "192.168.2.1")
 STATIC_PREFIX = "10.9.9.0/24"
 MHOP_CLIENT = {
     "receive-interval": 900,
@@ -123,6 +125,11 @@ def expect_timers(interval, count=10):
 
 def configure(commands):
     get_topogen().gears["r1"].vtysh_cmd("configure terminal\n" + commands)
+
+
+def bfd(lines):
+    "Commit frr-bfd lines on r1."
+    bfd_config.commit(get_topogen().gears["r1"], lines)
 
 
 NEIGHBOR = (
@@ -239,17 +246,11 @@ def test_bfd_peer_timers_removed():
         pytest.skip(tgen.errors)
 
     step("Add peer 192.168.1.2 with its own timers, which take precedence")
-    configure(
-        """bfd
-         peer 192.168.1.2
-          transmit-interval 1500
-          receive-interval 1500
-        """
-    )
+    bfd([SHOP_ENTRY + " transmit-interval 1500", SHOP_ENTRY + " receive-interval 1500"])
     expect_timers(1500)
 
     step("Remove the peer: the session goes back to profile slow")
-    configure("bfd\n no peer 192.168.1.2")
+    bfd([bfd_config.remove(SHOP_ENTRY)])
     expect_timers(2000)
 
     step("bgpd registers the session again with profile medium, then slow")
@@ -266,11 +267,11 @@ def test_bfd_peer_profile_removed():
         pytest.skip(tgen.errors)
 
     step("Add peer 192.168.1.2 with profile fast, which takes precedence")
-    configure("bfd\n peer 192.168.1.2\n  profile fast")
+    bfd([SHOP_ENTRY + ' profile "fast"'])
     expect_timers(700)
 
     step("Remove the peer: the session goes back to profile slow")
-    configure("bfd\n no peer 192.168.1.2")
+    bfd([bfd_config.remove(SHOP_ENTRY)])
     expect_timers(2000)
 
 
@@ -281,7 +282,7 @@ def test_bfd_peer_profile_precedence():
         pytest.skip(tgen.errors)
 
     step("Add peer 192.168.1.2 with profile fast")
-    configure("bfd\n peer 192.168.1.2\n  profile fast")
+    bfd([SHOP_ENTRY + ' profile "fast"'])
     expect_timers(700)
 
     step("bgpd registers the session with profile medium: profile fast stays")
@@ -289,7 +290,7 @@ def test_bfd_peer_profile_precedence():
     expect_timers(700)
 
     step("Remove the profile of the peer: the peer runs without a profile")
-    configure("bfd\n peer 192.168.1.2\n  no profile fast")
+    bfd([bfd_config.remove(SHOP_ENTRY, "profile")])
     expect_timers(300)
 
     step("bgpd registers the session with profile slow: the peer has none")
@@ -297,7 +298,7 @@ def test_bfd_peer_profile_precedence():
     expect_timers(300)
 
     step("The peer goes: bgpd's profile slow runs the session")
-    configure("bfd\n no peer 192.168.1.2")
+    bfd([bfd_config.remove(SHOP_ENTRY)])
     expect_timers(2000)
 
 
@@ -318,7 +319,7 @@ def test_bfd_two_clients():
     # The profile does not depend on the order the clients register in:
     # register them in both orders.
     step("Add peer 192.168.1.2 with profile fast")
-    configure("bfd\n peer 192.168.1.2\n  profile fast")
+    bfd([SHOP_ENTRY + ' profile "fast"'])
     expect_timers(700)
 
     step("staticd registers with profile slow, then bgpd with medium")
@@ -327,11 +328,11 @@ def test_bfd_two_clients():
     expect_timers(700)
 
     step("Remove the profile of the peer: the peer runs without a profile")
-    configure("bfd\n peer 192.168.1.2\n  no profile fast")
+    bfd([bfd_config.remove(SHOP_ENTRY, "profile")])
     expect_timers(300)
 
     step("Add profile fast to the peer again")
-    configure("bfd\n peer 192.168.1.2\n  profile fast")
+    bfd([SHOP_ENTRY + ' profile "fast"'])
     expect_timers(700)
 
     step("bgpd registers with profile slow, then staticd with medium")
@@ -340,7 +341,7 @@ def test_bfd_two_clients():
     expect_timers(700)
 
     step("Remove the peer: the session takes profile medium")
-    configure("bfd\n no peer 192.168.1.2")
+    bfd([bfd_config.remove(SHOP_ENTRY)])
     expect_timers(1200)
 
     step("bgpd registers with fast, then slow: medium, the first name, stays")
@@ -393,23 +394,12 @@ def test_bfd_two_clients_most_demanding():
     expect_timers(300)
 
     step("Profile very-slow appears, then changes, then goes")
-    configure(
-        """bfd
-         profile very-slow
-          transmit-interval 2000
-          receive-interval 2000
-        """
-    )
+    very_slow = bfd_config.profile("very-slow")
+    bfd([very_slow + " transmit-interval 2000", very_slow + " receive-interval 2000"])
     expect_timers(1200)
-    configure(
-        """bfd
-         profile very-slow
-          transmit-interval 500
-          receive-interval 500
-        """
-    )
+    bfd([very_slow + " transmit-interval 500", very_slow + " receive-interval 500"])
     expect_timers(500)
-    configure("bfd\n no profile very-slow")
+    bfd([bfd_config.remove(very_slow)])
     expect_timers(300)
 
     step("staticd leaves: the session relaxes to bgpd's profile medium, still up")
@@ -433,9 +423,9 @@ def test_bfd_client_peer_settings():
         "Add peer 192.168.2.2 without settings: it runs the session with the "
         "defaults, removed the settings of bgpd come back"
     )
-    configure("bfd\n peer " + MHOP)
+    bfd([MHOP_ENTRY])
     expect_session(MHOP, MHOP_DEFAULTS)
-    configure("bfd\n no peer " + MHOP)
+    bfd([bfd_config.remove(MHOP_ENTRY)])
     expect_session(MHOP, MHOP_CLIENT)
 
     step(
@@ -443,15 +433,12 @@ def test_bfd_client_peer_settings():
         "multiplier it does not set is the default, not the one of bgpd, "
         "as for a peer added before the client"
     )
-    configure(
-        """bfd
-         peer {}
-          transmit-interval 1500
-          receive-interval 1500
-          minimum-ttl 10
-        """.format(
-            MHOP
-        )
+    bfd(
+        [
+            MHOP_ENTRY + " transmit-interval 1500",
+            MHOP_ENTRY + " receive-interval 1500",
+            MHOP_ENTRY + " minimum-ttl 10",
+        ]
     )
     expected = {
         "receive-interval": 1500,
@@ -462,7 +449,7 @@ def test_bfd_client_peer_settings():
     expect_session(MHOP, expected)
 
     step("Remove the peer: the session goes back to the settings of bgpd")
-    configure("bfd\n no peer " + MHOP)
+    bfd([bfd_config.remove(MHOP_ENTRY)])
     expect_session(MHOP, MHOP_CLIENT)
 
 
@@ -479,7 +466,7 @@ def test_bfd_peer_before_client():
     expect_no_session("192.168.2.2")
 
     step("Add peer 192.168.2.2 with minimum TTL 1, then bgpd registers it")
-    configure("bfd\n peer {}\n  minimum-ttl 1".format(MHOP))
+    bfd([MHOP_ENTRY + " minimum-ttl 1"])
     expected = {
         "receive-interval": 300,
         "transmit-interval": 300,
@@ -505,69 +492,44 @@ def test_bfd_peer_before_client():
     expect_session(MHOP, expected)
 
     step("Remove the peer: the session takes the settings of bgpd")
-    configure("bfd\n no peer " + MHOP)
+    bfd([bfd_config.remove(MHOP_ENTRY)])
     expect_session(MHOP, MHOP_CLIENT)
 
 
 def test_bfd_peer_unspecified_source_refused():
     """
-    A peer from the unspecified source would match the session from every
+    An entry from the unspecified source would match the session from every
     other source to that peer: it is refused.
     """
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    r1 = tgen.gears["r1"]
-    output = r1.vtysh_cmd(
-        "configure terminal\nbfd\n peer 192.168.2.2 multihop local-address 0.0.0.0"
+    bfd_config.commit_refused(
+        tgen.gears["r1"],
+        [bfd_config.multi_hop("192.168.2.2", "0.0.0.0")],
+        "The unspecified address names no system.",
     )
-    assert "the unspecified address names no system" in output, output
-    running = r1.vtysh_cmd("show running-config")
-    assert "local-address 0.0.0.0" not in running, running
 
 
-def test_bfd_no_bfd():
-    "'no bfd' does not leave the peer node settings on the session."
+def test_bfd_entries_deleted():
+    "Deleting all entries does not leave an entry's settings on the session."
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    step("Add peer 192.168.1.2 with profile fast and its own timers")
-    configure(
-        """bfd
-         peer 192.168.1.2
-          profile fast
-          transmit-interval 1500
-          receive-interval 1500
-        """
+    step("Add entry 192.168.1.2 with profile fast and its own timers")
+    bfd(
+        [
+            SHOP_ENTRY + ' profile "fast"',
+            SHOP_ENTRY + " transmit-interval 1500",
+            SHOP_ENTRY + " receive-interval 1500",
+        ]
     )
     expect_timers(1500)
 
-    step("Remove the whole bfd node, profiles included: bfdd default timers")
-    configure("no bfd")
-    expect_timers(300)
-
-    step("Add the profiles again: bgpd registers the session with them")
-    configure(
-        """bfd
-         profile slow
-          transmit-interval 2000
-          receive-interval 2000
-         exit
-         profile fast
-          transmit-interval 700
-          receive-interval 700
-         exit
-         profile medium
-          transmit-interval 1200
-          receive-interval 1200
-         exit
-        """
-    )
-    register_bgp("medium")
-    expect_timers(1200)
-    register_bgp("slow")
+    step("Delete the entries of the l3vpn: bgpd's profile slow runs the session")
+    bfd([bfd_config.remove(bfd_config.l3vpn())])
     expect_timers(2000)
 
 
