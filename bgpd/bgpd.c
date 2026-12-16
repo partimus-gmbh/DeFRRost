@@ -1712,7 +1712,7 @@ static void peer_free(struct peer *peer)
 	/* Safety-net: clean up any surviving damp config pointers */
 	FOREACH_AFI_SAFI (afi, safi) {
 		if (peer->damp[afi][safi]) {
-			bgp_damp_info_clean(peer->bgp, peer->damp[afi][safi], afi, safi);
+			bgp_damp_end(peer->bgp, peer->damp[afi][safi], afi, safi);
 			XFREE(MTYPE_BGP_DAMP_CONFIG, peer->damp[afi][safi]);
 		}
 	}
