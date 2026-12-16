@@ -665,6 +665,62 @@ def test_area_tag_change_moves_the_interface(tgen):
     assert wait_adjacency(r1, "r2") is None
 
 
+def system_ids(router):
+    "The system IDs 'show isis summary json' gives for router's instances."
+    out = json.loads(router.vtysh_cmd("show isis summary json") or "{}")
+    found = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if "system-id" in node:
+                found.append(node["system-id"])
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(out)
+    return found
+
+
+def test_area_removed_leaves_the_system_id_to_the_others(tgen):
+    """The system ID belongs to the instance, its areas share it: an area
+    removed with its NET leaves it to the area that stays, which goes on
+    advertising its changes."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    config(
+        r1,
+        "configure terminal\nrouter isis 2\n net 49.0002.0000.0000.0001.00\n"
+        " is-type level-2-only\n",
+    )
+    config(r1, "configure terminal\nno router isis 2\n")
+    have = system_ids(r1)
+    assert have == ["0000.0000.0001"], "r1's system IDs after area 2 went: %s" % have
+    before, seen = steady_own_lsp(r1)
+    assert before, "r1's LSP does not settle: %s" % seen
+    assert before[1].endswith("/1"), before
+    config(r1, "configure terminal\nrouter isis 1\n no set-overload-bit\n")
+    try:
+
+        @retry(retry_timeout=30, retry_sleep=1)
+        def regenerated():
+            have = own_lsp(r1)
+            if not have or have[0] <= before[0] or not have[1].endswith("/0"):
+                return "r1's LSP %s without the overload bit, before %s" % (
+                    have,
+                    before,
+                )
+            return None
+
+        assert regenerated() is None
+    finally:
+        config(r1, "configure terminal\nrouter isis 1\n set-overload-bit\n")
+    assert wait_adjacency(r1, "r2") is None
+
+
 def own_reach(router, tag):
     """The IS reachability entries of router's own LSP (fragment 0) in area
     tag, as 'show isis database detail json' gives them: [] when it has
