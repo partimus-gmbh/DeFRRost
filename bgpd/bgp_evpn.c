@@ -882,7 +882,7 @@ static void bgp_evpn_get_rmac_nexthop(struct evpn_bd *vpn, const struct prefix_e
 
 	bgp_attr_set_rmac(attr, &(struct ethaddr){ 0 });
 	/* an IP-VRF without its L3VNI gives a route none of its attributes */
-	if (!bgpevpn_get_l3vni(vpn))
+	if (!evpn_bd_get_l3vni(vpn))
 		return;
 
 	if (p->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE)
@@ -1113,8 +1113,8 @@ bgp_evpn_vni_mac_node_lookup(const struct bgp_table *const table,
 /*
  * Wrapper for node get in both VNI tables.
  */
-struct bgp_dest *bgp_evpn_vni_node_get(struct evpn_bd *vpn, const struct prefix_evpn *p,
-				       const struct bgp_path_info *parent_pi)
+struct bgp_dest *evpn_bd_node_get(struct evpn_bd *vpn, const struct prefix_evpn *p,
+				  const struct bgp_path_info *parent_pi)
 {
 	if ((p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE) &&
 	    (is_evpn_prefix_ipaddr_none(p) == true))
@@ -1126,8 +1126,8 @@ struct bgp_dest *bgp_evpn_vni_node_get(struct evpn_bd *vpn, const struct prefix_
 /*
  * Wrapper for node lookup in both VNI tables.
  */
-struct bgp_dest *bgp_evpn_vni_node_lookup(const struct evpn_bd *vpn, const struct prefix_evpn *p,
-					  const struct bgp_path_info *parent_pi)
+struct bgp_dest *evpn_bd_node_lookup(const struct evpn_bd *vpn, const struct prefix_evpn *p,
+				     const struct bgp_path_info *parent_pi)
 {
 	if ((p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE) &&
 	    (is_evpn_prefix_ipaddr_none(p) == true))
@@ -1394,7 +1394,7 @@ static void build_evpn_route_extcomm(struct evpn_bd *vpn, struct attr *attr, int
 	 * when this should be done.
 	 */
 	if (add_l3_ecomm) {
-		vrf_export_rtl = bgpevpn_get_vrf_export_rtl(vpn);
+		vrf_export_rtl = evpn_bd_get_vrf_export_rtl(vpn);
 		if (vrf_export_rtl)
 			frr_each (bgp_evpn_effective_fq_rt_slu, vrf_export_rtl, fq_rt)
 				ecommunity_append_val_unchecked(ecom, &fq_rt->ecom_val);
@@ -2431,7 +2431,7 @@ static inline bool bgp_evpn_is_macip_with_l3vni(struct evpn_bd *vpn, const struc
 	       (is_evpn_prefix_ipaddr_v4(p) ||
 		(is_evpn_prefix_ipaddr_v6(p) &&
 		 !IN6_IS_ADDR_LINKLOCAL(&p->prefix.macip_addr.ip.ipaddr_v6))) &&
-	       bgpevpn_macip_carries_l3vni(vpn);
+	       evpn_bd_macip_carries_l3vni(vpn);
 }
 
 /*
@@ -2514,7 +2514,7 @@ static int update_evpn_route_entry(struct bgp *bgp, struct evpn_bd *vpn, afi_t a
 		if (bgp_evpn_is_macip_with_l3vni(vpn, evp)) {
 			vni_t l3vni;
 
-			l3vni = bgpevpn_get_l3vni(vpn);
+			l3vni = evpn_bd_get_l3vni(vpn);
 			if (l3vni) {
 				vni2label(l3vni, &bgp_labels.label[1]);
 				bgp_labels.num_labels++;
@@ -2571,7 +2571,7 @@ static int update_evpn_route_entry(struct bgp *bgp, struct evpn_bd *vpn, afi_t a
 			if (bgp_evpn_is_macip_with_l3vni(vpn, evp)) {
 				vni_t l3vni;
 
-				l3vni = bgpevpn_get_l3vni(vpn);
+				l3vni = evpn_bd_get_l3vni(vpn);
 				if (l3vni) {
 					vni2label(l3vni, &bgp_labels.label[1]);
 					bgp_labels.num_labels++;
@@ -2804,7 +2804,7 @@ static int update_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 	/* First, create (or fetch) route node within the VNI.
 	 * NOTE: There is no RD here.
 	 */
-	dest = bgp_evpn_vni_node_get(vpn, p, NULL);
+	dest = evpn_bd_node_get(vpn, p, NULL);
 
 	if ((p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE) &&
 	    (is_evpn_prefix_ipaddr_none(p) == true))
@@ -2904,7 +2904,7 @@ static int update_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 	 * Prefix-level) similar to L3VPN routes. A VNI without an RD keeps
 	 * the route in its own table: it goes out when the VNI gets its RD.
 	 */
-	global_rd = bgp_evpn_vni_held_rd(vpn);
+	global_rd = evpn_bd_held_rd(vpn);
 	if (route_change && global_rd) {
 		struct bgp_path_info *global_pi;
 
@@ -3031,7 +3031,7 @@ static int delete_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 	 * is nothing further to do.
 	 * NOTE: There is no RD here.
 	 */
-	dest = bgp_evpn_vni_node_lookup(vpn, p, NULL);
+	dest = evpn_bd_node_lookup(vpn, p, NULL);
 	if (!dest)
 		return 0;
 
@@ -3226,10 +3226,10 @@ void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct evpn_bd *vpn, str
 	bgp_path_info_unlock(pi);
 
 	/* in the global table under the VNI's RD, while it has one */
-	if (route_change && bgp_evpn_vni_held_rd(vpn)) {
+	if (route_change && evpn_bd_held_rd(vpn)) {
 		/* Update route in global routing table. */
 		global_dest = bgp_evpn_global_node_get(bgp->rib[afi][safi], afi, safi, &evp,
-						       bgp_evpn_vni_held_rd(vpn), NULL);
+						       evpn_bd_held_rd(vpn), NULL);
 		assert(global_dest);
 		update_evpn_route_entry(bgp, vpn, afi, safi, global_dest, attr_new, NULL /* mac */,
 					NULL /* ip */, 0, &global_pi, 0,
@@ -3460,7 +3460,7 @@ int update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 	int ret;
 	struct prefix_evpn p;
 
-	if (!is_vni_live(vpn))
+	if (!evpn_bd_is_live(vpn))
 		return 0;
 
 	/* held, the release regenerates them (bgp_evpn_hold.h) */
@@ -3561,7 +3561,7 @@ static int bgp_evpn_mcast_grp_change(struct bgp *bgp, struct evpn_bd *vpn, struc
 
 	vpn->mcast_grp = mcast_grp;
 
-	if (is_vni_live(vpn)) {
+	if (evpn_bd_is_live(vpn)) {
 		build_evpn_type3_prefix(&p, &vpn->originator_ip);
 		delete_evpn_route(bgp, vpn, &p);
 	}
@@ -3606,7 +3606,7 @@ static void handle_tunnel_ip_change(struct bgp *bgp_vrf, struct bgp *bgp_evpn, s
 		return;
 
 	/* an L2VNI that is not live holds no reference */
-	if (!bgp_vrf && !is_vni_live(vpn)) {
+	if (!bgp_vrf && !evpn_bd_is_live(vpn)) {
 		vpn->originator_ip = *originator_ip;
 		return;
 	}
@@ -5044,7 +5044,7 @@ static int install_uninstall_route_in_vnis(struct bgp *bgp, afi_t afi,
 	for (ALL_LIST_ELEMENTS(vnis, node, nnode, vpn)) {
 		int ret;
 
-		if (!is_vni_live(vpn))
+		if (!evpn_bd_is_live(vpn))
 			continue;
 
 		if (install)
@@ -5570,7 +5570,7 @@ static void update_advertise_vni_route(struct bgp *bgp, struct evpn_bd *vpn, str
 	 */
 	attr = pi->attr;
 	global_dest = bgp_evpn_global_node_get(bgp->rib[afi][safi], afi, safi, &tmp_evp,
-					       bgp_evpn_vni_held_rd(vpn), NULL);
+					       evpn_bd_held_rd(vpn), NULL);
 	assert(global_dest);
 
 	if (evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE) {
@@ -5620,7 +5620,7 @@ static void update_advertise_vni_routes(struct bgp *bgp, struct evpn_bd *vpn)
 		return;
 
 	/* no RD: the local routes stay in the VNI's tables until it has one */
-	if (!bgp_evpn_vni_held_rd(vpn))
+	if (!evpn_bd_held_rd(vpn))
 		return;
 
 	/* Locate type-3 route for VNI in the per-VNI table and use its
@@ -5632,13 +5632,13 @@ static void update_advertise_vni_routes(struct bgp *bgp, struct evpn_bd *vpn)
 	if (bgp_evpn_vni_flood_mode_get(bgp, vpn)
 				== VXLAN_FLOOD_HEAD_END_REPL) {
 		build_evpn_type3_prefix(&p, &vpn->originator_ip);
-		dest = bgp_evpn_vni_node_lookup(vpn, &p, NULL);
+		dest = evpn_bd_node_lookup(vpn, &p, NULL);
 		pi = dest ? bgp_evpn_route_get_local_path(bgp, dest, 0) : NULL;
 		if (pi) {
 			attr = pi->attr;
 
 			global_dest = bgp_evpn_global_node_get(bgp->rib[afi][safi], afi, safi, &p,
-							       bgp_evpn_vni_held_rd(vpn), NULL);
+							       evpn_bd_held_rd(vpn), NULL);
 			update_evpn_route_entry(bgp, vpn, afi, safi, global_dest, attr,
 						NULL /* mac */, NULL /* ip */, 1, &pi, 0,
 						bgp_attr_get_mm_seqnum(attr),
@@ -5716,7 +5716,7 @@ static void derive_router_id_rd_vni(struct hash_bucket *bucket, struct bgp *bgp)
 {
 	struct evpn_bd *vpn = (struct evpn_bd *)bucket->data;
 
-	if (!is_rd_configured(vpn))
+	if (!evpn_bd_is_rd_configured(vpn))
 		bgp_evpn_derive_auto_rd(bgp, vpn);
 }
 
@@ -5748,7 +5748,7 @@ static void withdraw_router_id_vni(struct hash_bucket *bucket, struct bgp *bgp)
 	struct evpn_bd *vpn = (struct evpn_bd *)bucket->data;
 
 	/* Skip VNIs with configured RD. */
-	if (is_rd_configured(vpn))
+	if (evpn_bd_is_rd_configured(vpn))
 		return;
 
 	delete_withdraw_vni_routes(bgp, vpn);
@@ -5763,7 +5763,8 @@ void bgp_evpn_vni_type3_originate(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	struct prefix_evpn p;
 
-	if (!is_vni_live(vpn) || bgp_evpn_vni_flood_mode_get(bgp, vpn) != VXLAN_FLOOD_HEAD_END_REPL)
+	if (!evpn_bd_is_live(vpn) ||
+	    bgp_evpn_vni_flood_mode_get(bgp, vpn) != VXLAN_FLOOD_HEAD_END_REPL)
 		return;
 	build_evpn_type3_prefix(&p, &vpn->originator_ip);
 	if (update_evpn_route(bgp, vpn, &p, 0, 0, 0, NULL))
@@ -5778,7 +5779,7 @@ static void advertise_withdraw_type3(struct hash_bucket *bucket, void *data)
 	struct prefix_evpn p;
 	int flood_control;
 
-	if (!vpn || !is_vni_live(vpn))
+	if (!vpn || !evpn_bd_is_live(vpn))
 		return;
 
 	zlog_info("L2VPN EVPN BUM handling for VNI %u is %s", vpn->vni,
@@ -6336,7 +6337,7 @@ static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct evpn_bd *vpn)
 	vpn->svi_ifindex = 0;
 
 	/* the reference bgp_evpn_local_vni_add() took going live */
-	if (is_vni_live(vpn))
+	if (evpn_bd_is_live(vpn))
 		bgp_tip_del(bgp, &vpn->originator_ip);
 	UNSET_FLAG(vpn->flags, VNI_FLAG_LIVE);
 	/* a configured VNI stays: its link follows what zebra no longer binds */
@@ -6344,7 +6345,7 @@ static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct evpn_bd *vpn)
 
 	/* Pop items from bgp_zebra_announce FIFO for any VPN routes pending*/
 	bgp_zebra_evpn_pop_items_from_announce_fifo(vpn);
-	if (!is_vni_configured(vpn))
+	if (!evpn_bd_is_configured(vpn))
 		evpn_bd_free(bgp, vpn);
 }
 
@@ -8118,7 +8119,7 @@ void bgp_evpn_derive_auto_rd(struct bgp *bgp, struct evpn_bd *vpn)
 	 * One derivation of an auto RD (form_auto_rd()):
 	 * a VNI without an index (none left, or a model object whose index
 	 * another holder has) derives no RD, not router-id:0, and originates
-	 * nothing (bgp_evpn_vni_held_rd()).
+	 * nothing (evpn_bd_held_rd()).
 	 */
 	form_auto_rd(bgp->router_id, vpn->rd_id, &vpn->prd);
 	if (vpn->prd_pretty)
@@ -8131,11 +8132,11 @@ void bgp_evpn_derive_auto_rd(struct bgp *bgp, struct evpn_bd *vpn)
  * index. The object of the VNI is asked first: its RD's index may be
  * another holder's (an RD conflict), configured or not.
  */
-struct prefix_rd *bgp_evpn_vni_held_rd(struct evpn_bd *vpn)
+struct prefix_rd *evpn_bd_held_rd(struct evpn_bd *vpn)
 {
 	if (!bgp_model_evpn_vni_rd_held(vpn->vni))
 		return NULL;
-	if (!is_rd_configured(vpn) && !vpn->rd_id)
+	if (!evpn_bd_is_rd_configured(vpn) && !vpn->rd_id)
 		return NULL;
 	return &vpn->prd;
 }
@@ -8158,9 +8159,9 @@ struct prefix_rd *bgp_evpn_vrf_held_rd(struct bgp *bgp_vrf)
 /* why an object that gives no reason of its own has no RD */
 #define EVPN_RD_NONE_NO_INDEX "no free RD index"
 
-const char *bgp_evpn_vni_rd_none(struct evpn_bd *vpn, char *buf, size_t size)
+const char *evpn_bd_rd_none(struct evpn_bd *vpn, char *buf, size_t size)
 {
-	if (bgp_evpn_vni_held_rd(vpn))
+	if (evpn_bd_held_rd(vpn))
 		return NULL;
 	if (bgp_model_evpn_vni_rd_none(vpn->vni, buf, size))
 		return buf;
@@ -8210,11 +8211,11 @@ static void bgp_evpn_vni_rd_index_granted(void *object, uint16_t index)
 	struct bgp *bgp = bgp_get_evpn();
 
 	vpn->rd_id = index;
-	if (!bgp || evpn_bd_lookup(bgp, vpn->vni) != vpn || is_rd_configured(vpn))
+	if (!bgp || evpn_bd_lookup(bgp, vpn->vni) != vpn || evpn_bd_is_rd_configured(vpn))
 		return;
 	bgp_evpn_derive_auto_rd(bgp, vpn);
 	zlog_info("VNI %u got its RD %pRDP", vpn->vni, &vpn->prd);
-	if (is_vni_live(vpn))
+	if (evpn_bd_is_live(vpn))
 		bgp_evpn_handle_rd_change(bgp, vpn, 0);
 }
 
@@ -8819,7 +8820,7 @@ int bgp_evpn_local_macip_del(struct bgp *bgp, vni_t vni, struct ethaddr *mac,
 
 	/* Lookup VNI hash - should exist. */
 	vpn = evpn_bd_lookup(bgp, vni);
-	if (!vpn || !is_vni_live(vpn)) {
+	if (!vpn || !evpn_bd_is_live(vpn)) {
 		flog_warn(EC_BGP_EVPN_VPN_VNI,
 			  "%u: VNI hash entry for VNI %u %s at MACIP DEL",
 			  bgp->vrf_id, vni, vpn ? "not live" : "not found");
@@ -8832,7 +8833,7 @@ int bgp_evpn_local_macip_del(struct bgp *bgp, vni_t vni, struct ethaddr *mac,
 		delete_evpn_route(bgp, vpn, &p);
 	} else {
 		/* Re-instate the current remote best path if any */
-		dest = bgp_evpn_vni_node_lookup(vpn, &p, NULL);
+		dest = evpn_bd_node_lookup(vpn, &p, NULL);
 		if (dest) {
 			evpn_zebra_reinstall_best_route(bgp, vpn, dest);
 			bgp_dest_unlock_node(dest);
@@ -8853,7 +8854,7 @@ int bgp_evpn_local_macip_add(struct bgp *bgp, vni_t vni, struct ethaddr *mac, st
 
 	/* Lookup VNI hash - should exist. */
 	vpn = evpn_bd_lookup(bgp, vni);
-	if (!vpn || !is_vni_live(vpn)) {
+	if (!vpn || !evpn_bd_is_live(vpn)) {
 		flog_warn(EC_BGP_EVPN_VPN_VNI,
 			  "%u: VNI hash entry for VNI %u %s at MACIP ADD",
 			  bgp->vrf_id, vni, vpn ? "not live" : "not found");
@@ -8863,7 +8864,7 @@ int bgp_evpn_local_macip_add(struct bgp *bgp, vni_t vni, struct ethaddr *mac, st
 	/* Create EVPN type-2 route and schedule for processing. */
 	build_evpn_type2_prefix(&p, mac, ip);
 	if (update_evpn_route(bgp, vpn, &p, flags, arp_nd, seq, esi) == 0) {
-		struct bgp_dest *dest = bgp_evpn_vni_node_lookup(vpn, &p, NULL);
+		struct bgp_dest *dest = evpn_bd_node_lookup(vpn, &p, NULL);
 		struct bgp_path_info *pi = dest ? bgp_evpn_local_type2_path(bgp, dest) : NULL;
 
 		/* zebra has it: not stale (bgp_evpn_zebra_replay_synced) */
@@ -9616,14 +9617,14 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 		struct evpn_bd *vpn = *vpnp;
 
 		if (!CHECK_FLAG(vpn->flags, VNI_FLAG_ZEBRA_LOST)) {
-			if (is_vni_live(vpn)) {
+			if (evpn_bd_is_live(vpn)) {
 				bgp_evpn_local_type2_sweep(bgp, vpn, complete);
 				bgp_evpn_irb_sweep_stale(bgp, vpn);
 			}
 			continue;
 		}
 		UNSET_FLAG(vpn->flags, VNI_FLAG_ZEBRA_LOST);
-		if (is_vni_live(vpn)) {
+		if (evpn_bd_is_live(vpn)) {
 			if (bgp_debug_zebra(NULL))
 				zlog_debug("VNI %u gone with the old zebra", vpn->vni);
 			/* may free vpn; the object ends zebra's binding with it */
@@ -9678,16 +9679,13 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 	vpn = evpn_bd_lookup(bgp, vni);
 	if (vpn && CHECK_FLAG(vpn->flags, VNI_FLAG_ZEBRA_LOST)) {
 		UNSET_FLAG(vpn->flags, VNI_FLAG_ZEBRA_LOST);
-		if (is_vni_live(vpn))
+		if (evpn_bd_is_live(vpn))
 			bgp_evpn_vni_zebra_replay(bgp, vpn);
 	}
 	if (vpn) {
-
-		if (is_vni_live(vpn)
-		    && ipaddr_is_same(&vpn->originator_ip, originator_ip)
-		    && IPV4_ADDR_SAME(&vpn->mcast_grp, &mcast_grp)
-		    && vpn->tenant_vrf_id == tenant_vrf_id
-		    && vpn->svi_ifindex == svi_ifindex)
+		if (evpn_bd_is_live(vpn) && ipaddr_is_same(&vpn->originator_ip, originator_ip) &&
+		    IPV4_ADDR_SAME(&vpn->mcast_grp, &mcast_grp) &&
+		    vpn->tenant_vrf_id == tenant_vrf_id && vpn->svi_ifindex == svi_ifindex)
 			/* Probably some other param has changed that we don't
 			 * care about.
 			 */
@@ -9756,7 +9754,7 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 		/* Update all routes with new endpoint IP and/or export RT
 		 * for VRFs
 		 */
-		if (is_vni_live(vpn))
+		if (evpn_bd_is_live(vpn))
 			update_routes_for_vni(bgp, vpn);
 	} else {
 		/* Create or update as appropriate. */
@@ -9764,23 +9762,23 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 	}
 
 	/* if the VNI is live already, there is nothing more to do */
-	if (is_vni_live(vpn))
+	if (evpn_bd_is_live(vpn))
 		return 0;
 
 	/* A configured VNI that was not live kept its auto RD through router
 	 * ID changes that came while EVPN was off. It has no local routes
 	 * yet: derive the RD from the current router ID before it gets any.
 	 */
-	if (!is_rd_configured(vpn))
+	if (!evpn_bd_is_rd_configured(vpn))
 		bgp_evpn_derive_auto_rd(bgp, vpn);
 
 	/*
-	 * A VNI without an RD (bgp_evpn_vni_held_rd()) goes live as any: it
+	 * A VNI without an RD (evpn_bd_held_rd()) goes live as any: it
 	 * imports, and its local routes stay in its own tables, none in the
 	 * global one. They go out when it gets its RD (the grant of its
 	 * index, bgp_evpn_vni_rd_index_granted(), or the model's claim).
 	 */
-	if (!bgp_evpn_vni_held_rd(vpn))
+	if (!evpn_bd_held_rd(vpn))
 		zlog_warn("VNI %u has no RD: it originates no route until it gets one", vni);
 
 	/* Mark as "live" */

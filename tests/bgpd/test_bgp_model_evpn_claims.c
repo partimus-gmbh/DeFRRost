@@ -267,11 +267,11 @@ static bool configured_is(vni_t vni, const char *reason)
 	rd[0] = '\0';
 	if (vpn)
 		prefix_rd2str(&vpn->prd, rd, sizeof(rd), ASNOTATION_PLAIN);
-	ok = vpn && is_rd_configured(vpn) && !strcmp(rd, "10.0.0.1:300") &&
+	ok = vpn && evpn_bd_is_rd_configured(vpn) && !strcmp(rd, "10.0.0.1:300") &&
 	     !strcmp(got_reason, reason) && holder && holder->kind == BGP_RD_INDEX_TREE;
 	if (!ok)
 		printf("VNI %u: RD %s, configured %d, holder kind %d, reason %s\n", vni, rd,
-		       vpn ? !!is_rd_configured(vpn) : 0, holder ? (int)holder->kind : 0,
+		       vpn ? !!evpn_bd_is_rd_configured(vpn) : 0, holder ? (int)holder->kind : 0,
 		       got_reason);
 	json_object_free(json);
 	return ok;

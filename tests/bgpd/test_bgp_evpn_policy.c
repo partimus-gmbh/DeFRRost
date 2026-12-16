@@ -314,8 +314,8 @@ static void vni_rd_cases(void)
 		    DUE([C_RD_WITHDRAW] = 1, [C_RD_ADVERTISE] = 1));
 	vni_evpn = rd_text(&vni100->prd);
 	commit_case("rd <the auto RD>", "the value of the auto RD, live", NONE);
-	probe_due("rd <the auto RD>", "the RD not stored as configured", !is_rd_configured(vni100),
-		  false);
+	probe_due("rd <the auto RD>", "the RD not stored as configured",
+		  !evpn_bd_is_rd_configured(vni100), false);
 	probe_end_case("rd <the auto RD>", "stored as configured");
 	vni_evpn = "";
 	commit_case("rd removed", "configured with the auto value, live", NONE);

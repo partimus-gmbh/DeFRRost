@@ -1117,9 +1117,9 @@ static int bgp_evpn_type1_route_update(struct bgp *bgp, struct bgp_evpn_es *es, 
 	 * An EAD per ES route goes under its fragment's RD and its key holds
 	 * the fragment's index: a fragment without one has no route at all.
 	 * An EAD per EVI route stays in the VNI's table while the VNI has no
-	 * RD (bgp_evpn_vni_held_rd()): it goes out when the VNI gets one.
+	 * RD (evpn_bd_held_rd()): it goes out when the VNI gets one.
 	 */
-	global_rd = vpn ? bgp_evpn_vni_held_rd(vpn) : bgp_evpn_es_frag_rd(es_frag);
+	global_rd = vpn ? evpn_bd_held_rd(vpn) : bgp_evpn_es_frag_rd(es_frag);
 	if (!vpn && !global_rd)
 		return 0;
 
@@ -1261,7 +1261,7 @@ static void bgp_evpn_ead_evi_route_originate(struct bgp *bgp, struct bgp_evpn_es
 	struct prefix_evpn p;
 
 	if (!CHECK_FLAG(es->flags, BGP_EVPNES_ADV_EVI) ||
-	    !CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL) || !is_vni_live(es_evi->vpn))
+	    !CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL) || !evpn_bd_is_live(es_evi->vpn))
 		return;
 
 	build_evpn_type1_prefix(&p, BGP_EVPN_AD_EVI_ETH_TAG, &es->esi, es->originator_ip);

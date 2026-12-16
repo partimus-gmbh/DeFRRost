@@ -56,7 +56,7 @@ enum mevpn_reason {
 	MEVPN_WRONG_VRF,
 	/*
 	 * another holder has the index of the object's RD: the object is
-	 * live and imports, and originates nothing (bgp_evpn_vni_held_rd(),
+	 * live and imports, and originates nothing (evpn_bd_held_rd(),
 	 * bgp_evpn_vrf_held_rd()) until it claims the index
 	 */
 	MEVPN_RD_CONFLICT,
@@ -368,7 +368,7 @@ static bool mevpn_live(const struct mevpn_bd *bd)
 	struct bgp *bgp;
 	struct evpn_bd *vpn = mevpn_vpn(bd, &bgp);
 
-	return vpn && is_vni_live(vpn);
+	return vpn && evpn_bd_is_live(vpn);
 }
 
 /*
@@ -384,7 +384,7 @@ static void mevpn_unpublish(struct mevpn_bd *bd)
 
 	bd->dropped = true;
 	/* a configured VNI stays (bgp_evpn_local_vni_del()) */
-	if (vpn && is_vni_live(vpn))
+	if (vpn && evpn_bd_is_live(vpn))
 		bgp_evpn_local_vni_del(bgp, bd->vni);
 }
 
@@ -792,7 +792,7 @@ static void mevpn_rd_leave(struct bgp *base, struct mevpn_bd *bd, struct evpn_bd
 			   struct prefix_rd *prd_was)
 {
 	*prd_was = vpn->prd;
-	if (bd->rd_held && !mevpn_rd_holds(bd) && is_vni_live(vpn))
+	if (bd->rd_held && !mevpn_rd_holds(bd) && evpn_bd_is_live(vpn))
 		bgp_evpn_handle_rd_change(base, vpn, 1);
 	if (bd->rd_auto)
 		vpn->rd_id = bd->claim;
@@ -808,7 +808,7 @@ static void mevpn_rd_enter(struct bgp *base, struct mevpn_bd *bd, struct evpn_bd
 {
 	bool holds = mevpn_rd_holds(bd);
 
-	if (!bd->rd_held && holds && is_vni_live(vpn) &&
+	if (!bd->rd_held && holds && evpn_bd_is_live(vpn) &&
 	    !memcmp(prd_was->val, vpn->prd.val, sizeof(prd_was->val)))
 		bgp_evpn_handle_rd_change(base, vpn, 0);
 	bd->rd_held = holds;

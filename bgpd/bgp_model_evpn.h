@@ -132,7 +132,7 @@ extern uint16_t bgp_model_evpn_vrf_rd_index(const struct bgp *bgp_vrf);
  * RD conflict, and an auto RD derived from that index (an index granted
  * is held at once, the VNI takes it at the retry that follows). A VNI
  * without an object answers true, its own fields decide.
- * bgp_evpn_vni_held_rd() asks it for every local route of the VNI.
+ * evpn_bd_held_rd() asks it for every local route of the VNI.
  */
 extern bool bgp_model_evpn_vni_rd_held(vni_t vni);
 

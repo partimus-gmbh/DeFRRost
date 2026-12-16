@@ -113,8 +113,8 @@ static void vni_want_init(struct bgp_evpn_vni_want *want)
 void bgp_evpn_vni_want_get(struct evpn_bd *vpn, struct bgp_evpn_vni_want *want)
 {
 	vni_want_init(want);
-	want->configured = !!is_vni_configured(vpn);
-	want->rd_cfgd = is_rd_configured(vpn);
+	want->configured = !!evpn_bd_is_configured(vpn);
+	want->rd_cfgd = evpn_bd_is_rd_configured(vpn);
 	want->prd = vpn->prd;
 	want->rd_pretty = vpn->prd_pretty;
 	want->rt.autort_cfgd_import = vpn->rt_config->autort_cfgd_import;
@@ -159,15 +159,15 @@ void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_
 {
 	struct bgp_evpn_rt_config *rt_config = vpn->rt_config;
 	struct prefix_rd new_prd;
-	bool live = is_vni_live(vpn);
+	bool live = evpn_bd_is_live(vpn);
 	bool rd_mark, rd_value, import, export, flood, subnet, configured;
 	bool import_moves, export_moves;
 
 	/* the configured mark is part of the want */
-	configured = want->configured != !!is_vni_configured(vpn);
+	configured = want->configured != !!evpn_bd_is_configured(vpn);
 	vni_want_rd(bgp, vpn, want, &new_prd);
 	rd_value = memcmp(vpn->prd.val, new_prd.val, sizeof(new_prd.val)) != 0;
-	rd_mark = want->rd_cfgd != !!is_rd_configured(vpn) ||
+	rd_mark = want->rd_cfgd != !!evpn_bd_is_rd_configured(vpn) ||
 		  (want->rd_cfgd && (!vpn->prd_pretty || !want->rd_pretty ||
 				     strcmp(vpn->prd_pretty, want->rd_pretty) != 0));
 	import = want->rt.autort_cfgd_import != rt_config->autort_cfgd_import ||
@@ -931,7 +931,7 @@ static void evpn_delete_vni(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	struct bgp_evpn_vni_want want;
 
-	if (!is_vni_live(vpn)) {
+	if (!evpn_bd_is_live(vpn)) {
 		evpn_bd_free(bgp, vpn);
 		return;
 	}

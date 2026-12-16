@@ -74,7 +74,7 @@ struct evpn_bd {
  * rt_config structure.
  */
 /* Bit 0x20 is unused: whether a MAC/IP route carries two labels is what
- * bgpevpn_macip_carries_l3vni() says.
+ * evpn_bd_macip_carries_l3vni() says.
  */
 #define VNI_FLAG_ADD		0x40 /* L2VNI Add */
 #define VNI_FLAG_ZEBRA_LOST	0x80 /* zebra lost its state, replay on add */
@@ -562,7 +562,7 @@ static inline int bgp_evpn_vrf_rd_matches_existing(struct bgp *bgp_vrf,
 	return (memcmp(&bgp_vrf->vrf_prd.val, prd->val, ECOMMUNITY_SIZE) == 0);
 }
 
-static inline vni_t bgpevpn_get_l3vni(struct evpn_bd *vpn)
+static inline vni_t evpn_bd_get_l3vni(struct evpn_bd *vpn)
 {
 	return vpn->bgp_vrf ? vpn->bgp_vrf->l3vni : 0;
 }
@@ -571,13 +571,13 @@ static inline vni_t bgpevpn_get_l3vni(struct evpn_bd *vpn)
  * IP-VRF's communities: vpn is linked to an L3VNI that is not for prefix
  * routes only.
  */
-static inline bool bgpevpn_macip_carries_l3vni(struct evpn_bd *vpn)
+static inline bool evpn_bd_macip_carries_l3vni(struct evpn_bd *vpn)
 {
-	return bgpevpn_get_l3vni(vpn) &&
+	return evpn_bd_get_l3vni(vpn) &&
 	       !CHECK_FLAG(vpn->bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY);
 }
 
-static inline void bgpevpn_get_rmac(struct evpn_bd *vpn, struct ethaddr *rmac)
+static inline void evpn_bd_get_rmac(struct evpn_bd *vpn, struct ethaddr *rmac)
 {
 	memset(rmac, 0, sizeof(struct ethaddr));
 	if (!vpn->bgp_vrf)
@@ -586,7 +586,7 @@ static inline void bgpevpn_get_rmac(struct evpn_bd *vpn, struct ethaddr *rmac)
 }
 
 static inline struct bgp_evpn_effective_fq_rt_slu_head *
-bgpevpn_get_vrf_export_rtl(struct evpn_bd *vpn)
+evpn_bd_get_vrf_export_rtl(struct evpn_bd *vpn)
 {
 	if (!vpn->bgp_vrf)
 		return NULL;
@@ -595,7 +595,7 @@ bgpevpn_get_vrf_export_rtl(struct evpn_bd *vpn)
 }
 
 static inline struct bgp_evpn_effective_fq_rt_slu_head *
-bgpevpn_get_vrf_import_rtl(struct evpn_bd *vpn)
+evpn_bd_get_vrf_import_rtl(struct evpn_bd *vpn)
 {
 	if (!vpn->bgp_vrf)
 		return NULL;
@@ -667,12 +667,12 @@ static inline void evpn_bd_unlink_from_l3vni(struct evpn_bd *vpn)
 	vpn->bgp_vrf = NULL;
 }
 
-static inline int is_vni_configured(struct evpn_bd *vpn)
+static inline int evpn_bd_is_configured(struct evpn_bd *vpn)
 {
 	return (CHECK_FLAG(vpn->flags, VNI_FLAG_CFGD));
 }
 
-static inline int is_vni_live(struct evpn_bd *vpn)
+static inline int evpn_bd_is_live(struct evpn_bd *vpn)
 {
 	return (CHECK_FLAG(vpn->flags, VNI_FLAG_LIVE));
 }
@@ -682,7 +682,7 @@ static inline int is_l3vni_live(struct bgp *bgp_vrf)
 	return (bgp_vrf->l3vni && bgp_vrf->l3vni_svi_ifindex);
 }
 
-static inline int is_rd_configured(struct evpn_bd *vpn)
+static inline int evpn_bd_is_rd_configured(struct evpn_bd *vpn)
 {
 	return (CHECK_FLAG(vpn->flags, VNI_FLAG_RD_CFGD));
 }
@@ -1122,13 +1122,13 @@ extern void bgp_evpn_derive_auto_rd_for_vrf(struct bgp *bgp);
  * (its IP prefix routes). Every local route of the holder enters the
  * global table under this RD and only while there is one.
  */
-extern struct prefix_rd *bgp_evpn_vni_held_rd(struct evpn_bd *vpn);
+extern struct prefix_rd *evpn_bd_held_rd(struct evpn_bd *vpn);
 extern struct prefix_rd *bgp_evpn_vrf_held_rd(struct bgp *bgp_vrf);
 /*
  * Why an object has no RD, as the shows say it (NULL: it has one, the
  * gate above gives it): an L2VNI, an IP-VRF. buf holds the text.
  */
-extern const char *bgp_evpn_vni_rd_none(struct evpn_bd *vpn, char *buf, size_t size);
+extern const char *evpn_bd_rd_none(struct evpn_bd *vpn, char *buf, size_t size);
 extern const char *bgp_evpn_vrf_rd_none(struct bgp *bgp_vrf, char *buf, size_t size);
 
 /*
@@ -1200,11 +1200,10 @@ extern struct bgp_dest *
 bgp_evpn_vni_mac_node_lookup(const struct bgp_table *const table,
 			     const struct prefix_evpn *evp,
 			     const struct bgp_path_info *parent_pi);
-extern struct bgp_dest *bgp_evpn_vni_node_get(struct evpn_bd *vpn, const struct prefix_evpn *p,
-					      const struct bgp_path_info *parent_pi);
-extern struct bgp_dest *bgp_evpn_vni_node_lookup(const struct evpn_bd *vpn,
-						 const struct prefix_evpn *p,
-						 const struct bgp_path_info *parent_pi);
+extern struct bgp_dest *evpn_bd_node_get(struct evpn_bd *vpn, const struct prefix_evpn *p,
+					 const struct bgp_path_info *parent_pi);
+extern struct bgp_dest *evpn_bd_node_lookup(const struct evpn_bd *vpn, const struct prefix_evpn *p,
+					    const struct bgp_path_info *parent_pi);
 
 extern void bgp_evpn_import_route_in_vrfs(struct bgp_path_info *pi, int import);
 extern void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct evpn_bd *vpn,

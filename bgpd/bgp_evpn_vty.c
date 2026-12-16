@@ -407,9 +407,9 @@ static void evpn_l2vni_fill_json(json_object *json_vni, struct evpn_bd *vpn,
 
 	json_object_string_addf(json_vni, "vni", "%u", vpn->vni);
 	json_object_string_add(json_vni, "type", "L2");
-	json_object_string_add(json_vni, "inKernel", is_vni_live(vpn) ? "True" : "False");
-	bgp_evpn_rd_json(json_vni, "rd", "rdNone", bgp_evpn_vni_held_rd(vpn), asnotation,
-			 bgp_evpn_vni_rd_none(vpn, none, sizeof(none)));
+	json_object_string_add(json_vni, "inKernel", evpn_bd_is_live(vpn) ? "True" : "False");
+	bgp_evpn_rd_json(json_vni, "rd", "rdNone", evpn_bd_held_rd(vpn), asnotation,
+			 evpn_bd_rd_none(vpn, none, sizeof(none)));
 	json_object_string_addf(json_vni, "originatorIp", "%pIA", &vpn->originator_ip);
 	json_object_string_addf(json_vni, "mcastGroup", "%pI4", &vpn->mcast_grp);
 	/* why the VNI is not live, its RD conflict */
@@ -509,15 +509,15 @@ static void display_l2vni(struct vty *vty, struct evpn_bd *vpn, json_object *jso
 				       ifindex2ifname(vpn->svi_ifindex, vpn->tenant_vrf_id));
 	} else {
 		vty_out(vty, "VNI: %u", vpn->vni);
-		if (is_vni_live(vpn))
+		if (evpn_bd_is_live(vpn))
 			vty_out(vty, " (known to the kernel)");
 		vty_out(vty, "\n");
 
 		vty_out(vty, "  Type: %s\n", "L2");
 		vty_out(vty, "  Tenant-Vrf: %s\n", vrf_id_to_name(vpn->tenant_vrf_id));
 		vty_out(vty, "  RD: %s\n",
-			bgp_evpn_rd_text(rd, sizeof(rd), bgp_evpn_vni_held_rd(vpn), asnotation,
-					 bgp_evpn_vni_rd_none(vpn, none, sizeof(none))));
+			bgp_evpn_rd_text(rd, sizeof(rd), evpn_bd_held_rd(vpn), asnotation,
+					 evpn_bd_rd_none(vpn, none, sizeof(none))));
 		vty_out(vty, "  Originator IP: %pIA\n", &vpn->originator_ip);
 		vty_out(vty, "  Mcast group: %pI4\n", &vpn->mcast_grp);
 		if (soo_str)
@@ -1083,7 +1083,7 @@ static void show_l2vni_entry(struct hash_bucket *bucket, void *args[])
 		json_vni = json_object_new_object();
 
 	buf1[0] = '\0';
-	if (is_vni_live(vpn))
+	if (evpn_bd_is_live(vpn))
 		snprintf(buf1, sizeof(buf1), "*");
 
 	if (json) {
@@ -1093,8 +1093,8 @@ static void show_l2vni_entry(struct hash_bucket *bucket, void *args[])
 
 		vty_out(vty, "%-1s %-10u %-4s ", buf1, vpn->vni, "L2");
 		vty_out(vty, "%-21s",
-			bgp_evpn_rd_text(rd, sizeof(rd), bgp_evpn_vni_held_rd(vpn), asnotation,
-					 bgp_evpn_vni_rd_none(vpn, none, sizeof(none))));
+			bgp_evpn_rd_text(rd, sizeof(rd), evpn_bd_held_rd(vpn), asnotation,
+					 evpn_bd_rd_none(vpn, none, sizeof(none))));
 	}
 
 	show_vni_entry_rt_cols(vty, json, json_vni, vpn->vni, &vpn->effective_wildcard_import_rts,
@@ -1890,7 +1890,7 @@ static void evpn_show_route_vni_multicast(struct vty *vty, struct bgp *bgp,
 
 	/* See if route exists. */
 	build_evpn_type3_prefix(&p, orig_ip);
-	dest = bgp_evpn_vni_node_lookup(vpn, &p, NULL);
+	dest = evpn_bd_node_lookup(vpn, &p, NULL);
 	if (!dest || !bgp_dest_has_bgp_path_info_data(dest)) {
 		if (!json)
 			vty_out(vty, "%% Network not in table\n");
@@ -1968,7 +1968,7 @@ static void evpn_show_route_vni_macip(struct vty *vty, struct bgp *bgp,
 				ip ? ip : &empty_ip);
 
 	/* See if route exists. Look for both non-sticky and sticky. */
-	dest = bgp_evpn_vni_node_lookup(vpn, &p, NULL);
+	dest = evpn_bd_node_lookup(vpn, &p, NULL);
 	if (!dest || !bgp_dest_has_bgp_path_info_data(dest)) {
 		if (!json)
 			vty_out(vty, "%% Network not in table\n");
@@ -2994,9 +2994,9 @@ static void write_vni_config(struct vty *vty, struct evpn_bd *vpn)
 	const char *autort_mode_str;
 	char rt_buf[RT_ADDRSTRLEN];
 
-	if (is_vni_configured(vpn)) {
+	if (evpn_bd_is_configured(vpn)) {
 		vty_out(vty, "  vni %u\n", vpn->vni);
-		if (is_rd_configured(vpn))
+		if (evpn_bd_is_rd_configured(vpn))
 			vty_out(vty, "   rd %s\n", vpn->prd_pretty);
 
 		/* The mode of the VNI as configured: it applies whatever the

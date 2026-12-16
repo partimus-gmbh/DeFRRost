@@ -123,7 +123,7 @@ static struct bgp_path_info *vni_path(struct evpn_bd *vpn, const char *ip_text)
 
 	str2ipaddr(ip_text, &ip);
 	build_evpn_type2_prefix(&p, &mac, &ip);
-	dest = bgp_evpn_vni_node_lookup(vpn, &p, NULL);
+	dest = evpn_bd_node_lookup(vpn, &p, NULL);
 	if (!dest)
 		return NULL;
 	pi = bgp_evpn_published_path(base, dest, vpn);
@@ -225,8 +225,8 @@ int main(int argc, char **argv)
 	vpn = NULL;
 	if (commit() && bgp_evpn_local_vni_add(base, 100, &vtep, VRF_DEFAULT, mcast, 0) == 0)
 		vpn = evpn_bd_lookup(base, 100);
-	check("bd100 is live with its RD", vpn && is_vni_live(vpn) && bgp_evpn_vni_held_rd(vpn));
-	if (vpn && is_vni_live(vpn) && bgp_evpn_vni_held_rd(vpn)) {
+	check("bd100 is live with its RD", vpn && evpn_bd_is_live(vpn) && evpn_bd_held_rd(vpn));
+	if (vpn && evpn_bd_is_live(vpn) && evpn_bd_held_rd(vpn)) {
 		delete_cases(vpn);
 		svi_cases(vpn);
 	}
