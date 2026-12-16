@@ -310,10 +310,13 @@ zebra/zebra_evpn_rcv.c
 zebra/zebra_evpn_rcv.h
 zebra/zebra_fec_label.c
 zebra/zebra_fec_label.h
+zebra/zebra_fpm_conf.c
+zebra/zebra_fpm_conf.h
 zebra/zebra_pw_name.c
 zebra/zebra_pw_name.h
 zebra/zebra_router_model.c
 zebra/zebra_router_model.h
+zebra/zebra_router_nb.c
 zebra/zebra_services.c
 zebra/zebra_services.h
 zebra/zebra_services_model.c

@@ -241,7 +241,7 @@ int zebra_allow_external_route_update_create(struct nb_cb_create_args *args)
 	case NB_EV_ABORT:
 		break;
 	case NB_EV_APPLY:
-		zrouter.allow_delete_config = true;
+		zebra_router_allow_delete_set(true);
 		break;
 	}
 
@@ -256,7 +256,7 @@ int zebra_allow_external_route_update_destroy(struct nb_cb_destroy_args *args)
 	case NB_EV_ABORT:
 		break;
 	case NB_EV_APPLY:
-		zrouter.allow_delete_config = false;
+		zebra_router_allow_delete_set(false);
 		break;
 	}
 

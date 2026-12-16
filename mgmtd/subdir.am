@@ -77,7 +77,6 @@ noinst_HEADERS += \
 	mgmtd/mgmt_txn_priv.h \
 	zebra/zebra_cli.h \
 	zebra/dplane_fpm_nl_cli.h \
-	zebra/zebra_router_model.h \
 	# end
 
 sbin_PROGRAMS += mgmtd/mgmtd

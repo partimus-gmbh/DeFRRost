@@ -112,7 +112,7 @@ const char *const zebra_router_validate_on[] = {
 	NULL,
 };
 
-static const char *const router_model_features[] = {
+const char *const router_model_features[] = {
 #ifdef HAVE_SCRIPTING
 	"scripting",
 #endif

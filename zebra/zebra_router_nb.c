@@ -1,0 +1,483 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * zebra applies frr-router, the router wide settings of the MD-CLI. Each
+ * node calls the setter that frr-zebra's node of the same setting calls,
+ * most through the same callback: the callbacks read their own node and
+ * the names below it, which both models share. Where the models differ
+ * (the RIB of a kernel table import, the key and labels of a pseudowire,
+ * allow-external-route-update, the table range, the FPM), a callback of
+ * its own reads frr-router's node and calls the same setter.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "lib/northbound.h"
+#include "lib/printfrr.h"
+#include "lib/yang.h"
+
+#include "zebra/redistribute.h"
+#include "zebra/table_manager.h"
+#include "zebra/zebra_fpm_conf.h"
+#include "zebra/zebra_nb.h"
+#include "zebra/zebra_pw.h"
+#include "zebra/zebra_router.h"
+#include "zebra/zebra_router_model.h"
+#include "zebra/zebra_vrf.h"
+
+/*
+ * XPath: /frr-router:router/rib/allow-external-route-update
+ */
+static int router_allow_external_route_update_modify(struct nb_cb_modify_args *args)
+{
+	if (args->event == NB_EV_APPLY)
+		zebra_router_allow_delete_set(yang_dnode_get_bool(args->dnode, NULL));
+	return NB_OK;
+}
+
+/* The RIB of an afi-safi of frr-router */
+static void router_afi_safi(const char *name, afi_t *afi, safi_t *safi)
+{
+	*afi = strmatch(name, "ipv4-unicast") || strmatch(name, "ipv4-multicast") ? AFI_IP
+										  : AFI_IP6;
+	*safi = strmatch(name, "ipv4-multicast") || strmatch(name, "ipv6-multicast")
+			? SAFI_MULTICAST
+			: SAFI_UNICAST;
+}
+
+/* The import of the kernel table of dnode, an entry of kernel-table-import */
+static int router_kernel_table_import(const struct lyd_node *dnode, bool add)
+{
+	uint32_t table_id = yang_dnode_get_uint32(dnode, "table-id");
+	const char *rmap = NULL;
+	uint32_t distance = 0;
+	afi_t afi;
+	safi_t safi;
+
+	router_afi_safi(yang_dnode_get_string(dnode, "afi-safi"), &afi, &safi);
+	if (add) {
+		distance = yang_dnode_get_uint8(dnode, "distance");
+		if (yang_dnode_exists(dnode, "route-map"))
+			rmap = yang_dnode_get_string(dnode, "route-map");
+	}
+	return zebra_import_table(afi, safi, VRF_DEFAULT, table_id, distance, rmap, add);
+}
+
+/*
+ * XPath: /frr-router:router/rib/kernel-table-import
+ */
+static int router_kernel_table_import_create(struct nb_cb_create_args *args)
+{
+	/* apply_finish imports it */
+	return NB_OK;
+}
+
+static int router_kernel_table_import_destroy(struct nb_cb_destroy_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+	if (router_kernel_table_import(args->dnode, false) < 0)
+		return NB_ERR;
+	return NB_OK;
+}
+
+static void router_kernel_table_import_apply_finish(struct nb_cb_apply_finish_args *args)
+{
+	if (router_kernel_table_import(args->dnode, true) < 0)
+		zlog_err("Failed to import kernel table %u",
+			 yang_dnode_get_uint32(args->dnode, "table-id"));
+}
+
+/*
+ * XPath: /frr-router:router/table-manager/range
+ */
+static int router_table_range_create(struct nb_cb_create_args *args)
+{
+	/* apply_finish sets it */
+	return NB_OK;
+}
+
+static int router_table_range_destroy(struct nb_cb_destroy_args *args)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+
+	if (args->event == NB_EV_APPLY && zvrf)
+		table_manager_range(false, zvrf, 0, 0);
+	return NB_OK;
+}
+
+static void router_table_range_apply_finish(struct nb_cb_apply_finish_args *args)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+
+	if (zvrf)
+		table_manager_range(true, zvrf, yang_dnode_get_uint32(args->dnode, "start"),
+				    yang_dnode_get_uint32(args->dnode, "end"));
+}
+
+/* a leaf below a node whose apply_finish reads it */
+static int router_leaf_modify(struct nb_cb_modify_args *args)
+{
+	return NB_OK;
+}
+
+static int router_leaf_destroy(struct nb_cb_destroy_args *args)
+{
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-router:router/mpls/pseudowire
+ */
+static int router_pseudowire_destroy(struct nb_cb_destroy_args *args)
+{
+	if (args->event == NB_EV_APPLY)
+		zebra_pw_static_unset(yang_dnode_get_string(args->dnode, "interface"));
+	return NB_OK;
+}
+
+static void router_pseudowire_apply_finish(struct nb_cb_apply_finish_args *args)
+{
+	struct zebra_pw_static_conf conf;
+
+	zebra_pw_static_conf_read(args->dnode, "interface", "local-label", "remote-label", &conf);
+	zebra_pw_static_set(&conf);
+}
+
+/*
+ * The FPM: dplane_fpm_nl takes the settings. Without the module, a leaf
+ * that is set is refused: a leaf at its implicit default is not.
+ */
+static int router_fpm_validate(enum nb_event event, const struct lyd_node *dnode, char *errmsg,
+			       size_t errmsg_len)
+{
+	char xpath[XPATH_MAXLEN];
+
+	if (event != NB_EV_VALIDATE || zebra_fpm_conf_consumed() || (dnode->flags & LYD_DEFAULT))
+		return NB_OK;
+	yang_dnode_get_path(dnode, xpath, sizeof(xpath));
+	snprintfrr(errmsg, errmsg_len,
+		   "%s: zebra runs without the module dplane_fpm_nl, which takes the FPM settings",
+		   xpath);
+	return NB_ERR_VALIDATION;
+}
+
+/*
+ * XPath: /frr-router:router/fpm
+ */
+static void router_fpm_apply_finish(struct nb_cb_apply_finish_args *args)
+{
+	struct zebra_fpm_conf conf;
+
+	zebra_fpm_conf_read(args->dnode, &conf);
+	zebra_fpm_conf_apply(&conf);
+}
+
+/*
+ * XPath: /frr-router:router/fpm/server
+ */
+static int router_fpm_server_create(struct nb_cb_create_args *args)
+{
+	return router_fpm_validate(args->event, args->dnode, args->errmsg, args->errmsg_len);
+}
+
+/* the leaves below fpm: the container's apply_finish reads them */
+static int router_fpm_leaf_modify(struct nb_cb_modify_args *args)
+{
+	return router_fpm_validate(args->event, args->dnode, args->errmsg, args->errmsg_len);
+}
+
+/* clang-format off */
+const struct frr_yang_module_info frr_router_info = {
+	.name = "frr-router",
+	.features = (const char **)router_model_features,
+	/* also for commits made in zebra directly */
+	.validate_candidate = zebra_router_validate_candidate,
+	.validate_on = zebra_router_validate_on,
+	.nodes = {
+		{
+			.xpath = ROUTER_MODEL_TOP "/forwarding/ipv4",
+			.cbs = {
+				.modify = zebra_ip_forwarding_modify,
+				.destroy = zebra_ip_forwarding_destroy,
+			},
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/forwarding/ipv6",
+			.cbs = {
+				.modify = zebra_ipv6_forwarding_modify,
+				.destroy = zebra_ipv6_forwarding_destroy,
+			},
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/rib/work-queue-hold-time",
+			.cbs.modify = zebra_workqueue_hold_timer_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/rib/zapi-packets",
+			.cbs.modify = zebra_zapi_packets_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/rib/dataplane-queue-limit",
+			.cbs.modify = zebra_dplane_queue_limit_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/rib/route-map-delay",
+			.cbs.modify = zebra_route_map_delay_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/rib/allow-external-route-update",
+			.cbs.modify = router_allow_external_route_update_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/rib/resolve-via-backup",
+			.cbs.modify = zebra_resolve_via_backup_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/rib/pbr-nexthop-resolve",
+			.cbs.modify = zebra_pbr_nexthop_resolve_modify,
+		},
+#ifdef HAVE_SCRIPTING
+		{
+			.xpath = ROUTER_MODEL_TOP "/rib/on-rib-process-script",
+			.cbs = {
+				.modify = zebra_on_rib_process_script_modify,
+				.destroy = zebra_on_rib_process_script_destroy,
+			},
+		},
+#endif
+		{
+			.xpath = ROUTER_MODEL_TOP "/rib/kernel-table-import",
+			.cbs = {
+				.create = router_kernel_table_import_create,
+				.destroy = router_kernel_table_import_destroy,
+				.apply_finish = router_kernel_table_import_apply_finish,
+			},
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/rib/kernel-table-import/distance",
+			.cbs.modify = router_leaf_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/rib/kernel-table-import/route-map",
+			.cbs = {
+				.modify = router_leaf_modify,
+				.destroy = router_leaf_destroy,
+			},
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/nexthop-group/kernel-install",
+			.cbs.modify = zebra_nexthop_group_kernel_install_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/nexthop-group/protocol-only",
+			.cbs.modify = zebra_nexthop_group_kernel_install_protocol_only_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/nexthop-group/keep-time",
+			.cbs.modify = zebra_nexthop_group_keep_time_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/nexthop-group/resilience",
+			.cbs = {
+				.create = zebra_nexthop_group_resilience_create,
+				.destroy = zebra_nexthop_group_resilience_destroy,
+				.apply_finish = zebra_nexthop_group_resilience_apply_finish,
+			},
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/nexthop-group/resilience/buckets",
+			.cbs.modify = zebra_nexthop_group_resilience_buckets_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/nexthop-group/resilience/idle-timer",
+			.cbs.modify = zebra_nexthop_group_resilience_idle_timer_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/nexthop-group/resilience/unbalanced-timer",
+			.cbs.modify = zebra_nexthop_group_resilience_unbalanced_timer_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/kernel/netlink-batch",
+			.cbs = {
+				.create = zebra_netlink_batch_tx_buffer_create,
+				.destroy = zebra_netlink_batch_tx_buffer_destroy,
+				.apply_finish = zebra_netlink_batch_tx_buffer_apply_finish,
+			},
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/kernel/netlink-batch/size",
+			.cbs.modify = zebra_netlink_batch_tx_buffer_size_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/kernel/netlink-batch/send-threshold",
+			.cbs.modify = zebra_netlink_batch_tx_buffer_send_threshold_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/kernel/protodown-reason-bit",
+			.cbs.modify = zebra_protodown_reason_bit_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/table-manager/range",
+			.cbs = {
+				.create = router_table_range_create,
+				.destroy = router_table_range_destroy,
+				.apply_finish = router_table_range_apply_finish,
+			},
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/table-manager/range/start",
+			.cbs.modify = router_leaf_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/table-manager/range/end",
+			.cbs.modify = router_leaf_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/mpls",
+			.cbs.apply_finish = zebra_mpls_apply_finish,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/mpls/global-label-block",
+			.cbs = {
+				.create = zebra_mpls_global_label_block_create,
+				.destroy = zebra_mpls_global_label_block_destroy,
+			},
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/mpls/global-label-block/start",
+			.cbs.modify = zebra_mpls_label_block_bound_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/mpls/global-label-block/end",
+			.cbs.modify = zebra_mpls_label_block_bound_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/mpls/dynamic-label-block",
+			.cbs = {
+				.create = zebra_mpls_dynamic_label_block_create,
+				.destroy = zebra_mpls_dynamic_label_block_destroy,
+				.apply_finish = zebra_mpls_dynamic_label_block_apply_finish,
+			},
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/mpls/dynamic-label-block/start",
+			.cbs.modify = zebra_mpls_label_block_bound_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/mpls/dynamic-label-block/end",
+			.cbs.modify = zebra_mpls_label_block_bound_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/mpls/static-lsp",
+			.cbs = {
+				.create = zebra_mpls_static_lsp_create,
+				.destroy = zebra_mpls_static_lsp_destroy,
+			},
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/mpls/static-lsp/next-hop",
+			.cbs = {
+				.create = zebra_mpls_static_lsp_nexthop_create,
+				.destroy = zebra_mpls_static_lsp_nexthop_destroy,
+			},
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/mpls/static-lsp/next-hop/out-label",
+			.cbs.modify = zebra_mpls_static_lsp_nexthop_out_label_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/mpls/fec-binding",
+			.cbs = {
+				.create = zebra_mpls_fec_binding_create,
+				.destroy = zebra_mpls_fec_binding_destroy,
+			},
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/mpls/fec-binding/label",
+			.cbs.modify = zebra_mpls_fec_binding_label_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/mpls/pseudowire",
+			.cbs = {
+				.create = zebra_mpls_pseudowire_create,
+				.destroy = router_pseudowire_destroy,
+				.apply_finish = router_pseudowire_apply_finish,
+			},
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/mpls/pseudowire/neighbor",
+			.cbs = {
+				.modify = zebra_mpls_pseudowire_part_modify,
+				.destroy = zebra_mpls_pseudowire_part_destroy,
+			},
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/mpls/pseudowire/local-label",
+			.cbs = {
+				.modify = zebra_mpls_pseudowire_part_modify,
+				.destroy = zebra_mpls_pseudowire_part_destroy,
+			},
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/mpls/pseudowire/remote-label",
+			.cbs = {
+				.modify = zebra_mpls_pseudowire_part_modify,
+				.destroy = zebra_mpls_pseudowire_part_destroy,
+			},
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/mpls/pseudowire/control-word",
+			.cbs.modify = zebra_mpls_pseudowire_part_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/fpm",
+			.cbs.apply_finish = router_fpm_apply_finish,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/fpm/server",
+			.cbs = {
+				.create = router_fpm_server_create,
+				/* the container's apply_finish applies what is left */
+				.destroy = router_leaf_destroy,
+			},
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/fpm/server/address",
+			.cbs.modify = router_fpm_leaf_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/fpm/server/port",
+			.cbs.modify = router_fpm_leaf_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/fpm/use-next-hop-groups",
+			.cbs.modify = router_fpm_leaf_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/fpm/use-route-replace",
+			.cbs.modify = router_fpm_leaf_modify,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/state/max-multipath",
+			.cbs.get_elem = zebra_max_multipath_get_elem,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/state/ipv4-forwarding",
+			.cbs.get_elem = zebra_ip_forwarding_get_elem,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/state/ipv6-forwarding",
+			.cbs.get_elem = zebra_ipv6_forwarding_get_elem,
+		},
+		{
+			.xpath = ROUTER_MODEL_TOP "/state/mpls-forwarding",
+			.cbs.get_elem = zebra_state_mpls_forwarding_get_elem,
+		},
+		{
+			.xpath = NULL,
+		},
+	}
+};
+/* clang-format on */

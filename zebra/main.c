@@ -49,6 +49,7 @@
 #include "zebra/zebra_srv6.h"
 #include "zebra/zebra_srv6_vty.h"
 #include "zebra/zebra_services.h"
+#include "zebra/zebra_router_model.h"
 #include "zebra/zebra_evpn_adv.h"
 
 #define ZEBRA_PTM_SUPPORT
@@ -286,6 +287,7 @@ static const struct frr_yang_module_info *const zebra_yang_modules[] = {
 	&frr_interface_info,
 	&frr_route_map_info,
 	&frr_zebra_info,
+	&frr_router_info,
 	&frr_vrf_info,
 	&frr_routing_info,
 	&frr_affinity_map_info,
@@ -296,6 +298,7 @@ static const struct frr_yang_module_info *const zebra_yang_modules[] = {
 static const char *const zebra_config_xpaths[] = {
 	"/frr-affinity-map:lib",
 	"/frr-zebra:zebra",
+	"/frr-router:router",
 	"/frr-interface:lib",
 	"/frr-vrf:lib",
 	"/frr-services:services",
@@ -306,6 +309,7 @@ static const char *const zebra_oper_xpaths[] = {
 	"/frr-interface:lib/interface",
 	"/frr-vrf:lib/vrf",
 	"/frr-zebra:zebra",
+	"/frr-router:router",
 	"/frr-services:services",
 };
 

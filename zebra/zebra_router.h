@@ -262,6 +262,8 @@ static inline struct zebra_vrf *zebra_vrf_get_evpn(void)
 extern bool zebra_router_notify_on_ack(void);
 /* Another program may change or delete a route FRR installed. */
 extern bool zebra_router_allow_delete(void);
+/* The configuration asks for it or not: the start option -a still does. */
+extern void zebra_router_allow_delete_set(bool allow);
 
 static inline void zebra_router_set_supports_nhgs(bool support)
 {

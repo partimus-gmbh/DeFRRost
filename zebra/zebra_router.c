@@ -251,6 +251,11 @@ void zebra_router_terminate(void)
 	kernel_router_terminate();
 }
 
+void zebra_router_allow_delete_set(bool allow)
+{
+	zrouter.allow_delete_config = allow;
+}
+
 bool zebra_router_allow_delete(void)
 {
 	return zrouter.allow_delete_option || zrouter.allow_delete_config;

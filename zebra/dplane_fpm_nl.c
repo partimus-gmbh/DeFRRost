@@ -39,6 +39,7 @@
 #include "zebra/debug.h"
 #include "zebra/interface.h"
 #include "zebra/zebra_dplane.h"
+#include "zebra/zebra_fpm_conf.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vxlan_private.h"
@@ -79,13 +80,6 @@ static atomic_bool fpm_cleaning_up;
  * What the configuration (frr-zebra-fpm) asks for: the server (a zeroed
  * address for none) and the two kinds of messages.
  */
-struct fpm_nl_config {
-	bool server;
-	struct sockaddr_storage addr;
-	bool use_nhg;
-	bool use_route_replace;
-};
-
 struct fpm_nl_ctx {
 	/* data plane connection. */
 	int socket;
@@ -99,7 +93,7 @@ struct fpm_nl_ctx {
 	 * The configuration: the main pthread's callbacks write it, the FPM
 	 * pthread applies it (FNE_CONFIG, fpm_config_apply()).
 	 */
-	struct fpm_nl_config config;
+	struct zebra_fpm_conf config;
 	pthread_mutex_t config_mutex;
 	struct event *t_config;
 
@@ -220,54 +214,15 @@ static void fpm_rmac_reset(struct event *t);
  * which compares it with what it runs (fpm_config_apply()).
  */
 
-/* the value of the boolean leaf name of fpm, its default (true) when absent */
-static bool fpm_config_flag(const struct lyd_node *fpm, const char *name)
+/*
+ * Record config and have the FPM pthread apply it once it runs. The FPM
+ * settings of every model come here.
+ */
+static void fpm_config_set(const struct zebra_fpm_conf *config)
 {
-	if (!yang_dnode_exists(fpm, name))
-		return true;
-	return yang_dnode_get_bool(fpm, name);
-}
-
-/* The server of the container fpm into config, a zeroed address for none. */
-static void fpm_config_read_server(struct fpm_nl_config *config, const struct lyd_node *fpm)
-{
-	const struct lyd_node *server = yang_dnode_get(fpm, "server");
-	struct sockaddr_in *sin;
-	struct sockaddr_in6 *sin6;
-	struct ipaddr address;
-	uint16_t port = FPM_DEFAULT_PORT;
-
-	memset(&config->addr, 0, sizeof(config->addr));
-	config->server = server != NULL;
-	if (!server)
+	if (!gfnc)
 		return;
 
-	yang_dnode_get_ip(&address, server, "address");
-	if (yang_dnode_exists(server, "port"))
-		port = yang_dnode_get_uint16(server, "port");
-
-	switch (address.ipa_type) {
-	case IPADDR_V4:
-		sin = (struct sockaddr_in *)&config->addr;
-		sin->sin_family = AF_INET;
-		sin->sin_port = htons(port);
-		sin->sin_addr = address.ipaddr_v4;
-		break;
-	case IPADDR_V6:
-		sin6 = (struct sockaddr_in6 *)&config->addr;
-		sin6->sin6_family = AF_INET6;
-		sin6->sin6_port = htons(port);
-		sin6->sin6_addr = address.ipaddr_v6;
-		break;
-	case IPADDR_NONE:
-		config->server = false;
-		break;
-	}
-}
-
-/* Record config and have the FPM pthread apply it once it runs. */
-static void fpm_config_set(const struct fpm_nl_config *config)
-{
 	frr_with_mutex (&gfnc->config_mutex) {
 		gfnc->config = *config;
 	}
@@ -289,7 +244,7 @@ static int fpm_config_server_create(struct nb_cb_create_args *args)
  */
 static int fpm_config_server_destroy(struct nb_cb_destroy_args *args)
 {
-	struct fpm_nl_config config;
+	struct zebra_fpm_conf config;
 
 	if (args->event != NB_EV_APPLY || !gfnc)
 		return NB_OK;
@@ -312,14 +267,12 @@ static int fpm_config_leaf_modify(struct nb_cb_modify_args *args)
 /* Any change below fpm: the whole container is what the FPM is to run. */
 static void fpm_config_apply_finish(struct nb_cb_apply_finish_args *args)
 {
-	struct fpm_nl_config config = {};
+	struct zebra_fpm_conf config;
 
 	if (!gfnc)
 		return;
 
-	fpm_config_read_server(&config, args->dnode);
-	config.use_nhg = fpm_config_flag(args->dnode, "use-next-hop-groups");
-	config.use_route_replace = fpm_config_flag(args->dnode, "use-route-replace");
+	zebra_fpm_conf_read(args->dnode, &config);
 	fpm_config_set(&config);
 }
 
@@ -1603,7 +1556,7 @@ static void fpm_process_queue(struct event *t)
  */
 static void fpm_config_apply(struct fpm_nl_ctx *fnc)
 {
-	struct fpm_nl_config config;
+	struct zebra_fpm_conf config;
 	bool reconnect = false;
 
 	frr_with_mutex (&fnc->config_mutex) {
@@ -1760,6 +1713,7 @@ static int fpm_nl_finish_late(struct fpm_nl_ctx *fnc)
 	pthread_mutex_destroy(&fnc->config_mutex);
 	stream_free(fnc->ibuf);
 	stream_free(fnc->obuf);
+	zebra_fpm_conf_consumer_set(NULL);
 	free(gfnc);
 	gfnc = NULL;
 
@@ -1892,6 +1846,7 @@ static int fpm_nl_new(struct event_loop *tm)
 
 static int fpm_nl_init(void)
 {
+	zebra_fpm_conf_consumer_set(fpm_config_set);
 	hook_register(frr_late_init, fpm_nl_new);
 	hook_register(nos_initialize_data, fpm_nl_nos_initialize_data);
 

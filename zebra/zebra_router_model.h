@@ -22,6 +22,10 @@ struct nb_config_cbs;
 
 /* frr-router in mgmtd: the module without callbacks, with the rules below. */
 extern const struct frr_yang_module_info frr_router_cli_info;
+/* frr-router in zebra, which applies it (zebra_router_nb.c) */
+extern const struct frr_yang_module_info frr_router_info;
+/* the features of frr-router this build has */
+extern const char *const router_model_features[];
 
 /*
  * The rules of frr-router that read the configuration alone
