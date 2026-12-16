@@ -32,10 +32,16 @@
 /* the entry the walk holds */
 static struct bfd_session_snapshot walk_entry;
 
-static const struct bfd_session_snapshot *walk_read(const struct bfd_session *bs)
+/*
+ * The entry of bs, NULL for none. An offloaded session's counters are
+ * the data plane's: asked for first, as the show of the counters does.
+ */
+static const struct bfd_session_snapshot *walk_read(struct bfd_session *bs)
 {
 	if (!bs)
 		return NULL;
+	if (bfd_dplane_update_session_counters(bs) == -1)
+		zlog_debug("frr-bfd: %s: the data plane gave no counters", bs_to_string(bs));
 	bfd_session_snapshot(bs, &walk_entry);
 	return &walk_entry;
 }
