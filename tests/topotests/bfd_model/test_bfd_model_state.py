@@ -23,6 +23,11 @@ r1 runs frr-bfd's sessions and bgpd's, r2 answers the two sessions to it
 - bfdd sends session-state-change at each change of a session's local
   state, with the session's identity and the old and new state: a
   frontend client that listens sees a session go Down and come Up again.
+- One commit runs a session once, from the settings it ends with: a
+  profile disabled while the session's entry enables it, or a session
+  moved off a profile that is disabled, leaves an Up session Up. A commit
+  that changes a key chain alone resolves its session once. A resolve
+  takes the key chain first and ends with the administrative state.
 - A state entry goes when its session goes.
 - A query while sessions come and go gives whole entries, each once, and
   every session that stays.
@@ -464,6 +469,178 @@ def test_notification_down_and_up(tgen):
     finally:
         listener.close()
     entry(r1, "10.0.1.2", {"local-state": "up", "counters": {"down-count": above_zero}})
+
+
+PROFILE_1 = '/configure bfd profile "P1"'
+PROFILE_2 = '/configure bfd profile "P2"'
+
+
+def listen(node):
+    """A listener for session-state-change, once it is subscribed: it has
+    seen a change of the probe 10.0.1.9."""
+    listener = Listener(node.net)
+
+    @retry(retry_timeout=60, retry_sleep=0)
+    def subscribed():
+        configure(node, [SHOP_DOWN + " admin-state disable"])
+        got = listener.next(timeout=3)
+        configure(node, ["delete " + SHOP_DOWN + " admin-state"])
+        return None if got else "no notification of the probe yet"
+
+    assert subscribed() is None
+    listener.wait({"address": "10.0.1.9", "new-state": "down"})
+    return listener
+
+
+def changes_of(listener, discr, seconds=5):
+    "The notifications of session discr the listener gets within seconds."
+    seen = []
+    to = Timeout(seconds)
+    while not to.is_expired():
+        got = listener.next(timeout=max(1, int(to.remaining())))
+        if got is None:
+            break
+        if str(got.get("local-discriminator")) == str(discr):
+            seen.append(got)
+    return seen
+
+
+def peer_downs(node):
+    "How often r2's session to r1 went down."
+    out = node.vtysh_cmd("show bfd peer 10.0.1.1 interface r2-eth0 counters json")
+    return json.loads(out)["session-down"]
+
+
+def log_end(node):
+    return os.path.getsize(os.path.join(node.gearlogdir, "bfdd.log"))
+
+
+def resolves(node, since, peer):
+    """The effects bfdd ran on the session to peer since offset since of
+    its log, in their order (debug bfd peer)."""
+    with open(os.path.join(node.gearlogdir, "bfdd.log")) as f:
+        f.seek(since)
+        text = f.read()
+    tag = " peer:%s " % peer
+    return [
+        line.rsplit(": ", 1)[1].strip()
+        for line in text.splitlines()
+        if "session-resolve:" in line and tag in line
+    ]
+
+
+@retry(retry_timeout=30, retry_sleep=1)
+def wait_resolves(node, since, peer, want):
+    got = resolves(node, since, peer)
+    return None if got == want else "resolves of %s: %s, want %s" % (peer, got, want)
+
+
+def test_one_commit_leaves_an_up_session_up(tgen):
+    """A profile disabled while the session that uses it is enabled on its
+    own entry, the profile enabled again while the entry's setting goes,
+    and the session moved to another profile while the old one is
+    disabled, each in one commit: the session runs with the final settings
+    alone. It stays Up, no notification of it, neither end counts it down."""
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+    configure(
+        r1,
+        [
+            PROFILE_1 + " admin-state enable",
+            PROFILE_2 + " admin-state enable",
+            SHOP_BOTH + ' profile "P1"',
+        ],
+    )
+    st = entry(r1, "10.0.1.2", {"local-state": "up"})
+    discr = st["local-discriminator"]
+    downs = st["counters"]["down-count"]
+    r2_downs = peer_downs(r2)
+    listener = listen(r1)
+    try:
+        for lines in (
+            [PROFILE_1 + " admin-state disable", SHOP_BOTH + " admin-state enable"],
+            [PROFILE_1 + " admin-state enable", "delete " + SHOP_BOTH + " admin-state"],
+            [PROFILE_1 + " admin-state disable", SHOP_BOTH + ' profile "P2"'],
+        ):
+            configure(r1, lines)
+            seen = changes_of(listener, discr)
+            assert not seen, (lines, seen)
+            entry(
+                r1, "10.0.1.2", {"local-state": "up", "counters": {"down-count": downs}}
+            )
+            assert peer_downs(r2) == r2_downs, lines
+    finally:
+        listener.close()
+    configure(
+        r1,
+        [
+            "delete " + SHOP_BOTH + " profile",
+            "delete " + PROFILE_1,
+            "delete " + PROFILE_2,
+        ],
+    )
+    entry(r1, "10.0.1.2", {"local-state": "up"})
+
+
+def load(node, text):
+    """Configure node with text as vtysh -f loads a file: in one commit."""
+    path = os.path.join(node.gearlogdir, "load.conf")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    status, out, err = node.net.cmd_status("vtysh -f %s" % path, warn=False)
+    assert status == 0, (out, err)
+
+
+def test_key_chain_change_alone_resolves_once(tgen):
+    """A commit that changes key chain KC alone, its key replaced by another
+    with the same secret: the session that authenticates with KC is
+    resolved once, with the new key, never with the chain half changed."""
+    r1 = tgen.gears["r1"]
+    r1.vtysh_cmd("debug bfd peer")
+    for old, new in ((1, 2), (2, 1)):
+        since = log_end(r1)
+        load(
+            r1,
+            "key chain KC\n no key %d\n key %d\n  key-string fourteenbytes1\n"
+            "  cryptographic-algorithm cleartext\n exit\nexit\n" % (old, new),
+        )
+        assert wait_resolves(r1, since, "10.0.9.9", ["keys", "publish"]) is None
+        with open(os.path.join(r1.gearlogdir, "bfdd.log")) as f:
+            f.seek(since)
+            text = f.read()
+        assert "no key it can use" not in text, text
+    entry(r1, "10.0.9.9", {"authentication": {"key-chain": "KC", "active": True}})
+
+
+def test_resolve_runs_in_its_order(tgen):
+    """A key chain and administrative down in one commit: the session takes
+    the key chain first, tells the data plane once, administrative down is
+    the last effect. Their removal ends administrative down last."""
+    r1 = tgen.gears["r1"]
+    r1.vtysh_cmd("debug bfd peer")
+    since = log_end(r1)
+    configure(
+        r1,
+        [
+            SHOP_DOWN + ' authentication key-chain "KC"',
+            SHOP_DOWN + " admin-state disable",
+        ],
+    )
+    want = ["keys", "settings", "publish", "admin-down"]
+    assert wait_resolves(r1, since, "10.0.1.9", want) is None
+    entry(r1, "10.0.1.9", {"local-state": "admin-down"})
+
+    since = log_end(r1)
+    configure(
+        r1,
+        [
+            "delete " + SHOP_DOWN + " authentication",
+            "delete " + SHOP_DOWN + " admin-state",
+        ],
+    )
+    want = ["keys", "settings", "publish", "admin-up"]
+    assert wait_resolves(r1, since, "10.0.1.9", want) is None
+    entry(r1, "10.0.1.9", {"local-state": "down"})
 
 
 def test_entry_goes_with_its_session(tgen):
