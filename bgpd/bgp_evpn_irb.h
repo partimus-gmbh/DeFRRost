@@ -29,28 +29,28 @@ extern "C" {
  */
 
 struct bgp;
-struct bgpevpn;
+struct evpn_bd;
 
 /*
  * zebra's IRB sets hold mac with ips (a darr bgpd takes over), exported or
  * not (ZEBRA_EVPN_IRB_HOLD, flags ZEBRA_EVPN_IRB_HOLD_*): one part of the
  * list, applied with its last part. Not held drops the MAC.
  */
-extern void bgp_evpn_irb_hold(struct bgp *bgp, struct bgpevpn *vpn, const struct ethaddr *mac,
+extern void bgp_evpn_irb_hold(struct bgp *bgp, struct evpn_bd *vpn, const struct ethaddr *mac,
 			      struct ipaddr *ips, uint8_t flags);
 /* A new zebra: what the old one held stays until the new one's replay is done. */
-extern void bgp_evpn_irb_mark_stale(struct bgpevpn *vpn);
-extern void bgp_evpn_irb_sweep_stale(struct bgp *bgp, struct bgpevpn *vpn);
+extern void bgp_evpn_irb_mark_stale(struct evpn_bd *vpn);
+extern void bgp_evpn_irb_sweep_stale(struct bgp *bgp, struct evpn_bd *vpn);
 /* A peer's path for the MAC came, changed or went away. */
-extern void bgp_evpn_irb_peers_changed(struct bgp *bgp, struct bgpevpn *vpn,
+extern void bgp_evpn_irb_peers_changed(struct bgp *bgp, struct evpn_bd *vpn,
 				       const struct ethaddr *mac);
 /* A peer's path for the address came, changed or went away. */
-extern void bgp_evpn_irb_ip_changed(struct bgp *bgp, struct bgpevpn *vpn, const struct ipaddr *ip);
+extern void bgp_evpn_irb_ip_changed(struct bgp *bgp, struct evpn_bd *vpn, const struct ipaddr *ip);
 /* The VNI went away in zebra, and its local routes with it. */
-extern void bgp_evpn_irb_flush(struct bgpevpn *vpn);
+extern void bgp_evpn_irb_flush(struct evpn_bd *vpn);
 
-extern void bgp_evpn_irb_init(struct bgpevpn *vpn);
-extern void bgp_evpn_irb_fini(struct bgpevpn *vpn);
+extern void bgp_evpn_irb_init(struct evpn_bd *vpn);
+extern void bgp_evpn_irb_fini(struct evpn_bd *vpn);
 
 #ifdef __cplusplus
 }

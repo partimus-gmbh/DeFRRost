@@ -29,7 +29,7 @@
  * nothing of RED in the EVPN table of the fixture, where a case may have
  * put a route of another VRF, and, held, records the prefix).
  *
- * Answers what the case chose, writes no line: bgp_evpn_lookup_vni.
+ * Answers what the case chose, writes no line: evpn_bd_lookup.
  */
 
 #ifndef _TEST_BGP_COMMIT_HOLD_H
@@ -49,21 +49,21 @@ extern void __wrap_bgp_session_release(void);
 extern void __wrap_vpn_leak_hold_take(void);
 extern void __wrap_vpn_leak_hold_release(void);
 
-extern int __wrap_update_routes_for_vni(struct bgp *bgp, struct bgpevpn *vpn);
-extern int __real_update_routes_for_vni(struct bgp *bgp, struct bgpevpn *vpn);
+extern int __wrap_update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn);
+extern int __real_update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn);
 extern void __wrap_update_advertise_vrf_routes(struct bgp *bgp_vrf);
 extern void __real_update_advertise_vrf_routes(struct bgp *bgp_vrf);
-extern int __wrap_bgp_evpn_install_routes(struct bgp *bgp, struct bgpevpn *vpn);
-extern int __real_bgp_evpn_install_routes(struct bgp *bgp, struct bgpevpn *vpn);
-extern void __wrap_bgp_evpn_vni_advertise_global(struct bgp *bgp, struct bgpevpn *vpn);
-extern void __real_bgp_evpn_vni_advertise_global(struct bgp *bgp, struct bgpevpn *vpn);
+extern int __wrap_bgp_evpn_install_routes(struct bgp *bgp, struct evpn_bd *vpn);
+extern int __real_bgp_evpn_install_routes(struct bgp *bgp, struct evpn_bd *vpn);
+extern void __wrap_bgp_evpn_vni_advertise_global(struct bgp *bgp, struct evpn_bd *vpn);
+extern void __real_bgp_evpn_vni_advertise_global(struct bgp *bgp, struct evpn_bd *vpn);
 extern void __wrap_bgp_evpn_flood_control_change(struct bgp *bgp);
 extern void __real_bgp_evpn_flood_control_change(struct bgp *bgp);
 extern void __wrap_bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf);
 extern void __real_bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf);
 extern void __wrap_bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw);
 extern void __real_bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw);
-extern struct bgpevpn *__wrap_bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni);
+extern struct evpn_bd *__wrap_evpn_bd_lookup(struct bgp *bgp, vni_t vni);
 
 extern void __wrap_bgp_evpn_export_type5_route(struct bgp *bgp, struct bgp_dest *dest,
 					       struct bgp_path_info *pi, afi_t afi, safi_t safi);

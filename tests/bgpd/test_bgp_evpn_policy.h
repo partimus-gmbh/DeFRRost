@@ -37,14 +37,14 @@
 
 struct ecommunity;
 
-extern void __wrap_bgp_evpn_handle_rd_change(struct bgp *bgp, struct bgpevpn *vpn, int withdraw);
-extern int __wrap_bgp_evpn_install_routes(struct bgp *bgp, struct bgpevpn *vpn);
-extern int __wrap_bgp_evpn_uninstall_routes(struct bgp *bgp, struct bgpevpn *vpn);
-extern int __wrap_bgp_evpn_handle_export_rt_change(struct bgp *bgp, struct bgpevpn *vpn);
+extern void __wrap_bgp_evpn_handle_rd_change(struct bgp *bgp, struct evpn_bd *vpn, int withdraw);
+extern int __wrap_bgp_evpn_install_routes(struct bgp *bgp, struct evpn_bd *vpn);
+extern int __wrap_bgp_evpn_uninstall_routes(struct bgp *bgp, struct evpn_bd *vpn);
+extern int __wrap_bgp_evpn_handle_export_rt_change(struct bgp *bgp, struct evpn_bd *vpn);
 extern void __wrap_bgp_evpn_flood_control_change(struct bgp *bgp);
 extern void __wrap_bgp_evpn_handle_vrf_rd_change(struct bgp *bgp_vrf, int withdraw);
 extern void __wrap_update_advertise_vrf_routes(struct bgp *bgp_vrf);
-extern int __wrap_update_routes_for_vni(struct bgp *bgp, struct bgpevpn *vpn);
+extern int __wrap_update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn);
 extern void __wrap_bgp_evpn_switch_ead_evi_rx(void);
 extern void __wrap_bgp_evpn_switch_ead_evi_tx(void);
 extern void __wrap_bgp_evpn_handle_global_macvrf_soo_change(struct bgp *bgp,
@@ -54,8 +54,8 @@ extern void __real_bgp_evpn_mh_use_l3nhg_change(bool use);
 extern void __wrap_bgp_evpn_mh_evi_per_es_frag_change(uint32_t limit);
 extern void __real_bgp_evpn_mh_evi_per_es_frag_change(uint32_t limit);
 
-/* Neither counted nor told to the frame, the real function runs: bgp_evpn_lookup_vni. */
-extern struct bgpevpn *__wrap_bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni);
-extern struct bgpevpn *__real_bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni);
+/* Neither counted nor told to the frame, the real function runs: evpn_bd_lookup. */
+extern struct evpn_bd *__wrap_evpn_bd_lookup(struct bgp *bgp, vni_t vni);
+extern struct evpn_bd *__real_evpn_bd_lookup(struct bgp *bgp, vni_t vni);
 
 #endif /* _FRR_TEST_BGP_EVPN_POLICY_H */
