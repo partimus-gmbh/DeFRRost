@@ -15,7 +15,11 @@ r1 runs frr-bfd's sessions and bgpd's, r2 answers the two sessions to it
   alone, one that an entry and bgpd both hold. Each gives its identity,
   who holds it, its states and intervals, the authentication it runs with
   and its counters.
-- The counters of a session that is Up move.
+- The counters of a session that is Up move. send-failures counts the
+  control packets that do not go out.
+- detection-time is given while the session times its peer's packets
+  only: not in demand mode, not down without word of the peer, not shut
+  down.
 - bfdd sends session-state-change at each change of a session's local
   state, with the session's identity and the old and new state: a
   frontend client that listens sees a session go Down and come Up again.
@@ -362,6 +366,63 @@ def test_counters_move(tgen):
             }
         },
     )
+
+
+def test_send_failures_counted(tgen):
+    """r1 has no route to the multi-hop peer 10.0.9.9: every control packet
+    fails to go out, and send-failures counts each."""
+    r1 = tgen.gears["r1"]
+    first = entry(r1, "10.0.9.9", {"counters": {"send-failures": above_zero}})
+    failures = Decimal(first["counters"]["send-failures"])
+    entry(
+        r1,
+        "10.0.9.9",
+        {"counters": {"send-failures": lambda v: Decimal(v) > failures}},
+    )
+
+
+def test_detection_time_only_while_timed(tgen):
+    """detection-time is given while the session times its peer's control
+    packets: on an Up session, not in demand mode, not on a session that is
+    down and hears nothing (its detection time passed once, or it is
+    passive), not on one that is shut down."""
+    r1 = tgen.gears["r1"]
+    entry(
+        r1,
+        "10.0.1.2",
+        {"local-state": "up", "detection-time": Decimal("900")},
+    )
+    configure(r1, [SHOP_BOTH + " demand-mode true"])
+    entry(
+        r1,
+        "10.0.1.2",
+        {
+            "local-state": "up",
+            "detection-mode": "demand-without-echo",
+            "detection-time": ABSENT,
+        },
+    )
+    configure(r1, ["delete " + SHOP_BOTH + " demand-mode"])
+    entry(
+        r1,
+        "10.0.1.2",
+        {
+            "local-state": "up",
+            "detection-mode": "async-without-echo",
+            "detection-time": Decimal("900"),
+        },
+    )
+
+    # 10.0.1.9 never answers
+    entry(r1, "10.0.1.9", {"local-state": "down", "detection-time": ABSENT})
+    configure(r1, [SHOP_DOWN + " passive true"])
+    entry(r1, "10.0.1.9", {"passive": True, "detection-time": ABSENT})
+    configure(
+        r1, ["delete " + SHOP_DOWN + " passive", SHOP_DOWN + " admin-state disable"]
+    )
+    entry(r1, "10.0.1.9", {"local-state": "admin-down", "detection-time": ABSENT})
+    configure(r1, ["delete " + SHOP_DOWN + " admin-state"])
+    entry(r1, "10.0.1.9", {"local-state": "down"})
 
 
 def test_notification_down_and_up(tgen):
