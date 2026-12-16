@@ -104,6 +104,17 @@ nodist_tests_zebra_test_zebra_router_rules_SOURCES = \
 	yang/frr-zebra.yang.c \
 	yang/frr-zebra-fpm.yang.c \
 	# end
+# who holds zebra's settings of a VRF, an l3vpn's router or frr-zebra
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_vrf_settings
+endif
+tests_zebra_test_zebra_vrf_settings_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_vrf_settings_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_vrf_settings_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_vrf_settings_SOURCES = \
+	tests/zebra/test_zebra_vrf_settings.c \
+	zebra/zebra_vrf_settings.c \
+	# end
 # the resolver of the EVPN service settings over the levels of the tree
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_services_resolve
@@ -152,6 +163,7 @@ EXTRA_DIST += \
 	tests/zebra/test_zebra_pw_name.py \
 	tests/zebra/test_zebra_router_rules.py \
 	tests/zebra/test_zebra_services_rules.py \
+	tests/zebra/test_zebra_vrf_settings.py \
 	tests/zebra/test_lm_plugin.py \
 	tests/zebra/test_netlink_dump.py \
 	tests/zebra/test_netlink_dplane.py \
