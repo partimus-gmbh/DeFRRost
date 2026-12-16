@@ -22,6 +22,11 @@
  *   restarts, or zebra restarts and the client connects again: both make
  *   bfdd drop the client's registrations and send it a replay).
  *
+ * The users monitor single hop without interface, and again multi-hop
+ * from one source, each user on an interface of its own: a multi-hop
+ * registration carries no interface, so the users of a gateway are still
+ * one session in bfdd.
+ *
  * Whenever nothing is scheduled, bfdd holds a registration exactly for each
  * gateway some user monitors, the registration of a gateway stays the
  * same while a user that held it at the last check stays on it untouched,
@@ -56,6 +61,9 @@ static struct zclient *zc;
 static int bfdd_end;
 
 static struct in_addr gateway[GATEWAYS];
+/* the users monitor multi-hop from source, each on an interface of its own */
+static bool multi_hop;
+static struct in_addr source;
 
 /* bfdd's registrations of this client, each with the number it got at its start */
 static struct {
@@ -99,7 +107,8 @@ static void fail(const char *what)
 
 static void gateway_key(struct bfd_key *key, int gw)
 {
-	bfd_key_make(key, AF_INET, &gateway[gw], NULL, false, NULL, VRF_DEFAULT_NAME, NULL);
+	bfd_key_make(key, AF_INET, &gateway[gw], multi_hop ? &source : NULL, multi_hop, NULL,
+		     VRF_DEFAULT_NAME, NULL);
 }
 
 static int reg_find(const struct bfd_key *key)
@@ -273,7 +282,14 @@ static void user_new(int u)
 
 static void monitor(int u, int gw)
 {
-	bfd_sess_set_ipv4_addrs(users[u].bsp, NULL, &gateway[gw]);
+	char ifname[IFNAMSIZ];
+
+	if (multi_hop) {
+		snprintfrr(ifname, sizeof(ifname), "eth%d", u);
+		bfd_sess_set_interface(users[u].bsp, ifname);
+		bfd_sess_set_hop_count(users[u].bsp, 254);
+	}
+	bfd_sess_set_ipv4_addrs(users[u].bsp, multi_hop ? &source : NULL, &gateway[gw]);
 	bfd_sess_install(users[u].bsp);
 	if (users[u].gw != gw)
 		users[u].steady = false;
@@ -424,6 +440,7 @@ int main(int argc, char **argv)
 
 	inet_pton(AF_INET, "10.0.1.2", &gateway[0]);
 	inet_pton(AF_INET, "10.0.2.2", &gateway[1]);
+	inet_pton(AF_INET, "10.0.9.1", &source);
 
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
 		printf("socketpair: %s\n", safe_strerror(errno));
@@ -441,6 +458,11 @@ int main(int argc, char **argv)
 
 	result("two users of one session: bfdd holds what they monitor", space(2, 5));
 	result("three users of one session: bfdd holds what they monitor", space(3, 4));
+	multi_hop = true;
+	result("two users of one multi-hop session on two interfaces: bfdd holds what they monitor",
+	       space(2, 5));
+	result("three users of one multi-hop session on three interfaces: bfdd holds what they monitor",
+	       space(3, 4));
 
 	zc->sock = -1;
 	zclient_free(zc);
