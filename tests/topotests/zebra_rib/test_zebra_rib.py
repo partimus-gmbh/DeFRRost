@@ -527,17 +527,29 @@ def test_route_map_usage():
             }
         },
     )
-    r1.vtysh_cmd(
-        """
-        conf
-        ip protocol static route-map static
-        """
-    )
-    r1.vtysh_cmd(
-        """
-        conf
-        ip protocol sharp route-map sharp
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-router:router": {
+                            "install-filter": {
+                                "ipv4": {
+                                    "protocol": [
+                                        {"name": "static", "route-map": "static"},
+                                        {"name": "sharp", "route-map": "sharp"},
+                                    ]
+                                }
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
     sleep(4)
     r1.vtysh_cmd(
