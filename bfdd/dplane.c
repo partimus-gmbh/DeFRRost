@@ -30,6 +30,7 @@
 #include "bfd.h"
 #include "bfddp_packet.h"
 #include "bfd_trace.h"
+#include "dplane_keys.h"
 
 #include "lib/openbsd-queue.h"
 
@@ -1537,36 +1538,22 @@ static bool bfd_dplane_transport_is_confined(const struct bfd_dplane_ctx *bdc)
 	return bfd_dplane_addr_is_confined(&peer.sa);
 }
 
-/* How a key stands relative to the moment it is being offloaded. */
-enum bfd_dplane_key_class {
-	/* Cannot go on the wire at all. */
-	BFD_DPLANE_KEY_UNUSABLE,
-	/* Its accept period has closed; it can never verify anything again. */
-	BFD_DPLANE_KEY_CLOSED,
-	/* Acceptable now, so the data plane needs it now. */
-	BFD_DPLANE_KEY_LIVE,
-	/* Its accept period has not opened yet; it is a future rollover. */
-	BFD_DPLANE_KEY_FUTURE,
+/* A key of the chain with what the message takes of it. */
+struct bfd_dplane_key_wire {
+	struct key *key;
+	enum bfd_auth_type type;
+	size_t len;
 };
 
 /*
- * Decide whether a key can be offloaded and, if so, whether it is needed
- * now or is one the chain has yet to roll on to.
- *
- * The periods are read the way `key_valid` reads them: a key is stored
- * zeroed, so a zero start means no lifetime was configured and the key is
- * always acceptable. Only a key that was given a period can be outside one.
- *
- * `warn` is set on the pass that visits every key once, so a key is only
- * ever complained about once per message.
+ * Whether a key can be offloaded at all, with its BFD type and its length.
+ * `warn` complains about one that cannot.
  */
-static enum bfd_dplane_key_class bfd_dplane_classify_key(const struct bfd_session *bs,
-							 const struct key *key, time_t now,
-							 enum bfd_auth_type *type, size_t *keylen,
-							 bool warn)
+static bool bfd_dplane_key_usable(const struct bfd_session *bs, const struct key *key,
+				  enum bfd_auth_type *type, size_t *keylen, bool warn)
 {
 	if (key->string == NULL)
-		return BFD_DPLANE_KEY_UNUSABLE;
+		return false;
 
 	/* A key whose algorithm has no BFD equivalent is unusable. */
 	*type = map_keychain_algo_to_bfd_auth_type(key->hash_algo, bs->auth_meticulous);
@@ -1574,7 +1561,7 @@ static enum bfd_dplane_key_class bfd_dplane_classify_key(const struct bfd_sessio
 		if (warn)
 			zlog_warn("%s: %s: key id %u has no BFD authentication type, not offloaded",
 				  __func__, bs->kc->name, key->index);
-		return BFD_DPLANE_KEY_UNUSABLE;
+		return false;
 	}
 
 	*keylen = strlen(key->string);
@@ -1582,7 +1569,7 @@ static enum bfd_dplane_key_class bfd_dplane_classify_key(const struct bfd_sessio
 		if (warn)
 			zlog_warn("%s: %s: key id %u is %zu bytes, outside 1..%u, not offloaded",
 				  __func__, bs->kc->name, key->index, *keylen, BFDDP_AUTH_KEY_MAX);
-		return BFD_DPLANE_KEY_UNUSABLE;
+		return false;
 	}
 
 	/*
@@ -1595,14 +1582,9 @@ static enum bfd_dplane_key_class bfd_dplane_classify_key(const struct bfd_sessio
 		if (warn)
 			zlog_warn("%s: %s: key id %u does not fit the eight bit Auth Key ID, not offloaded",
 				  __func__, bs->kc->name, key->index);
-		return BFD_DPLANE_KEY_UNUSABLE;
+		return false;
 	}
-
-	if (key_range_holds(&key->accept, now))
-		return BFD_DPLANE_KEY_LIVE;
-	if (key->accept.start > now)
-		return BFD_DPLANE_KEY_FUTURE;
-	return BFD_DPLANE_KEY_CLOSED;
+	return true;
 }
 
 /*
@@ -1623,12 +1605,15 @@ static int bfd_dplane_send_session_auth(const struct bfd_session *bs)
 	struct bfddp_message msg = {};
 	struct bfddp_auth_key *keys = msg.data.session_auth.keys;
 	struct listnode *node;
-	struct key *key;
-	uint16_t count = 0;
+	struct key *key, *signs;
+	struct bfd_dplane_key_view *views;
+	struct bfd_dplane_key_wire *wire;
+	size_t chosen[BFDDP_AUTH_KEY_COUNT_MAX];
+	size_t nkeys, i, count;
+	size_t signing = BFD_DPLANE_NO_SIGNING;
 	uint16_t msglen;
 	time_t now = time(NULL);
-	bool truncated = false;
-	int pass;
+	bool truncated;
 
 	if (!bfd_dplane_transport_is_confined(bs->bdc)) {
 		zlog_err("%s: [%s] refusing to send authentication keys over an unprotected data plane connection; use a UNIX socket or a loopback address",
@@ -1637,51 +1622,44 @@ static int bfd_dplane_send_session_auth(const struct bfd_session *bs)
 	}
 
 	/*
-	 * Two passes, because the message holds fewer keys than a chain may.
-	 *
-	 * A key that is acceptable now is one the data plane needs to verify
-	 * the packets arriving at it, so those go in first and cannot be
-	 * displaced. Whatever room is left goes to the keys the chain has yet
-	 * to roll on to, in chain order, so the next handover is covered
-	 * before a distant one. Taking the list as it comes would let key ids
-	 * that sorted early spend every slot on rollovers years away.
-	 *
-	 * Only the first pass warns, so each key is complained about once.
+	 * Which keys go into the message is bfd_dplane_keys_choose()'s: the
+	 * chain as an array, each key with whether it can go on the wire.
 	 */
-	for (pass = 0; pass < 2; pass++) {
-		enum bfd_dplane_key_class want = pass == 0 ? BFD_DPLANE_KEY_LIVE
-							   : BFD_DPLANE_KEY_FUTURE;
-
-		for (ALL_LIST_ELEMENTS_RO(bs->kc->key, node, key)) {
-			enum bfd_auth_type type;
-			size_t keylen;
-
-			if (bfd_dplane_classify_key(bs, key, now, &type, &keylen, pass == 0) !=
-			    want)
-				continue;
-
-			if (count == BFDDP_AUTH_KEY_COUNT_MAX) {
-				if (!truncated) {
-					truncated = true;
-					zlog_warn("%s: %s: more keys are usable than the %u a message holds, the rest are not offloaded",
-						  __func__, bs->kc->name, BFDDP_AUTH_KEY_COUNT_MAX);
-				}
-				break;
-			}
-
-			keys[count].type = type;
-			if (key->hash_algo == KEYCHAIN_ALGO_SHA1)
-				keys[count].flags = BFDDP_AUTH_KEY_RFC_SHA1;
-			keys[count].key_id = (uint8_t)key->index;
-			keys[count].key_len = (uint8_t)keylen;
-			keys[count].send.start = htobe64((uint64_t)key->send.start);
-			keys[count].send.end = htobe64((uint64_t)(int64_t)key->send.end);
-			keys[count].accept.start = htobe64((uint64_t)key->accept.start);
-			keys[count].accept.end = htobe64((uint64_t)(int64_t)key->accept.end);
-			memcpy(keys[count].key, key->string, keylen);
-			count++;
-		}
+	nkeys = listcount(bs->kc->key);
+	views = XCALLOC(MTYPE_TMP, nkeys * sizeof(*views));
+	wire = XCALLOC(MTYPE_TMP, nkeys * sizeof(*wire));
+	signs = bfd_keychain_key_find_active(bs->kc, bs->auth_meticulous);
+	i = 0;
+	for (ALL_LIST_ELEMENTS_RO(bs->kc->key, node, key)) {
+		wire[i].key = key;
+		views[i].usable = bfd_dplane_key_usable(bs, key, &wire[i].type, &wire[i].len, true);
+		views[i].send = key->send;
+		views[i].accept = key->accept;
+		if (key == signs)
+			signing = i;
+		i++;
 	}
+	count = bfd_dplane_keys_choose(views, nkeys, signing, now, BFDDP_AUTH_KEY_COUNT_MAX,
+				       chosen, &truncated);
+	if (truncated)
+		zlog_warn("%s: %s: more keys are usable than the %u a message holds, the rest are not offloaded",
+			  __func__, bs->kc->name, BFDDP_AUTH_KEY_COUNT_MAX);
+	for (size_t c = 0; c < count; c++) {
+		i = chosen[c];
+		key = wire[i].key;
+		keys[c].type = wire[i].type;
+		if (key->hash_algo == KEYCHAIN_ALGO_SHA1)
+			keys[c].flags = BFDDP_AUTH_KEY_RFC_SHA1;
+		keys[c].key_id = (uint8_t)key->index;
+		keys[c].key_len = (uint8_t)wire[i].len;
+		keys[c].send.start = htobe64((uint64_t)key->send.start);
+		keys[c].send.end = htobe64((uint64_t)(int64_t)key->send.end);
+		keys[c].accept.start = htobe64((uint64_t)key->accept.start);
+		keys[c].accept.end = htobe64((uint64_t)(int64_t)key->accept.end);
+		memcpy(keys[c].key, key->string, wire[i].len);
+	}
+	XFREE(MTYPE_TMP, views);
+	XFREE(MTYPE_TMP, wire);
 
 	/*
 	 * Only the keys that are present go on the wire, so the message is
