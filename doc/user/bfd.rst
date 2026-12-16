@@ -441,6 +441,27 @@ session runs on the defaults until the profile exists. A name no profile
 can have (longer than 63 characters, or not of letters, digits, ``.``,
 ``_`` and ``-`` starting with a letter or digit) is refused.
 
+In the MD-CLI (``frr-static``) the monitoring is the container ``bfd`` of a
+gateway. Monitored gateways that are one BFD session agree on its
+settings: a commit that gives one session two values of ``profile``,
+``multi-hop`` or ``source-address`` is refused, naming both routes. Two
+gateways are one session where their next hops are in one VRF (an
+l3vpn's routes that leak into another l3vpn's VRF count there), their
+address is the same, both are single hop or both multi-hop, and their
+source address and their interface are the same or unset on one of them
+(the interface does not count for multi-hop). One link-local gateway on
+two interfaces is two sessions and may have two settings, and so is a
+single-hop session beside a multi-hop one. A gateway without interface
+is one session with the same gateway on each interface, so all of them
+agree.
+
+The rule does not see two cases. A route of ``frr-staticd`` in another
+VRF whose next hop is in a VRF of ``frr-static`` can name the same
+session: the session then runs with the settings of the route that
+registered last. A session that another daemon or a configured entry of
+``frr-bfd`` shares runs with the entry's settings, or with the most
+demanding of its clients' values.
+
 The static routes when uninstalled will no longer show up in the output of
 the command ``show ip route`` or ``show ipv6 route``, instead we must use the
 BFD static route show command to see these monitored route status.

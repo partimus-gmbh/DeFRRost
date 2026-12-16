@@ -8,6 +8,8 @@
 
 #include <zebra.h>
 
+#include "lib/bfd_key.h"
+
 #include "staticd/static_model_plan.h"
 
 static bool same_set(const struct static_plan_nh *a, const struct static_plan_nh *b)
@@ -74,6 +76,31 @@ bool static_plan_same_bfd(const struct static_plan_bfd *a, const struct static_p
 	return a->multi_hop == b->multi_hop && a->has_source == b->has_source &&
 	       (!a->has_source || !ipaddr_cmp(&a->source, &b->source)) &&
 	       !strcmp(a->profile, b->profile);
+}
+
+void static_plan_bfd_key(const struct static_plan_nh *nh, struct bfd_key *key)
+{
+	const struct static_plan_bfd *bfd = &nh->bfd;
+
+	/* multi-hop is refused on an onlink gateway, which staticd runs single hop */
+	bfd_key_of_client(key, IS_IPADDR_V4(&nh->addr) ? AF_INET : AF_INET6, &nh->addr.ip,
+			  bfd->has_source ? &bfd->source.ip : NULL, bfd->multi_hop,
+			  nh->kind == STATIC_PLAN_GATEWAY_IF ? nh->ifname : NULL, nh->vrf);
+}
+
+enum static_plan_bfd_pair static_plan_bfd_pair(const struct static_plan_nh *a,
+					       const struct static_plan_nh *b)
+{
+	struct bfd_key ka, kb;
+
+	if (!a->bfd.on || !b->bfd.on)
+		return STATIC_PLAN_BFD_APART;
+	static_plan_bfd_key(a, &ka);
+	static_plan_bfd_key(b, &kb);
+	if (!bfd_key_same(&ka, &kb))
+		return STATIC_PLAN_BFD_APART;
+	return static_plan_same_bfd(&a->bfd, &b->bfd) ? STATIC_PLAN_BFD_AGREE
+						      : STATIC_PLAN_BFD_DIFFER;
 }
 
 enum static_plan_bfd_op static_plan_bfd_op(const struct static_plan_bfd *held,

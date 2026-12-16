@@ -15,12 +15,16 @@
  *   control-plane-protocol of a VRF. The static SIDs of frr-staticd
  *   (segment-routing) do not count, and neither does an instance of
  *   frr-staticd without routes.
+ * - The routes whose monitored gateways are one BFD session agree on its
+ *   settings (static_plan_bfd_pair()), across the routes of every l3vpn
+ *   whose next hops are in the same VRF.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
 #include <zebra.h>
 
+#include "lib/bfd_key.h"
 #include "lib/vrf.h"
 #include "lib/memory.h"
 #include "lib/northbound.h"
@@ -240,30 +244,50 @@ size_t static_model_read(const struct lyd_node *route, struct static_plan_nh *nh
 	return n;
 }
 
-/* A blackhole is an ECMP set of its own: a set with a forwarding next hop beside it is refused. */
-static int blackhole_check(const struct lyd_node *route, char *errmsg, size_t errmsg_len)
+/* The next hops of a route as staticd plans them, with room for their sets. */
+struct route_nhs {
+	struct static_plan_nh *nhs;
+	struct static_plan_path *paths;
+	size_t *idx;
+	size_t size, count;
+};
+
+/* The next hops of route into r. */
+static void route_read(struct route_nhs *r, const struct lyd_node *route)
 {
 	size_t n = static_model_nh_count(route);
-	struct static_plan_nh *nhs = XCALLOC(MTYPE_TMP, n * sizeof(*nhs) + 1);
-	struct static_plan_path *paths = XCALLOC(MTYPE_TMP, n * sizeof(*paths) + 1);
-	size_t *idx = XCALLOC(MTYPE_TMP, n * sizeof(*idx) + 1);
+
+	if (n > r->size) {
+		r->size = n;
+		r->nhs = XREALLOC(MTYPE_TMP, r->nhs, n * sizeof(*r->nhs));
+		r->paths = XREALLOC(MTYPE_TMP, r->paths, n * sizeof(*r->paths));
+		r->idx = XREALLOC(MTYPE_TMP, r->idx, n * sizeof(*r->idx));
+	}
+	r->count = static_model_read(route, r->nhs);
+}
+
+static void route_nhs_free(struct route_nhs *r)
+{
+	XFREE(MTYPE_TMP, r->nhs);
+	XFREE(MTYPE_TMP, r->paths);
+	XFREE(MTYPE_TMP, r->idx);
+}
+
+/* A blackhole is an ECMP set of its own: a set with a forwarding next hop beside it is refused. */
+static int blackhole_check(const struct lyd_node *route, struct route_nhs *r, char *errmsg,
+			   size_t errmsg_len)
+{
 	const struct static_plan_path *mixed;
 	char path[XPATH_MAXLEN];
-	int ret = NB_OK;
 
-	n = static_model_read(route, nhs);
-	mixed = static_plan_mixed(paths, static_plan_paths(nhs, n, paths, idx));
-	if (mixed) {
-		yang_dnode_get_path(route, path, sizeof(path));
-		snprintfrr(errmsg, errmsg_len,
-			   "%s: the blackhole and a next hop that forwards share distance %u and metric %u: a blackhole is an ECMP set of its own",
-			   path, mixed->distance, mixed->metric);
-		ret = NB_ERR_VALIDATION;
-	}
-	XFREE(MTYPE_TMP, nhs);
-	XFREE(MTYPE_TMP, paths);
-	XFREE(MTYPE_TMP, idx);
-	return ret;
+	mixed = static_plan_mixed(r->paths, static_plan_paths(r->nhs, r->count, r->paths, r->idx));
+	if (!mixed)
+		return NB_OK;
+	yang_dnode_get_path(route, path, sizeof(path));
+	snprintfrr(errmsg, errmsg_len,
+		   "%s: the blackhole and a next hop that forwards share distance %u and metric %u: a blackhole is an ECMP set of its own",
+		   path, mixed->distance, mixed->metric);
+	return NB_ERR_VALIDATION;
 }
 
 /* The first route of frr-staticd in VRF vrf, NULL if it has none. */
@@ -302,24 +326,157 @@ static int one_model_check(const struct lyd_node *root, const struct lyd_node *l
 	return NB_ERR_VALIDATION;
 }
 
+/* A monitored gateway of frr-static: its next hop, its route and its key. */
+struct monitored {
+	struct static_plan_nh nh;
+	const struct lyd_node *route;
+	struct bfd_key key;
+};
+
+struct monitored_list {
+	struct monitored *items;
+	size_t count, size;
+};
+
+/* The monitored gateways of route, its next hops r, into list. */
+static void monitored_add(struct monitored_list *list, const struct lyd_node *route,
+			  const struct route_nhs *r)
+{
+	for (size_t i = 0; i < r->count; i++) {
+		struct monitored *m;
+
+		if (!r->nhs[i].bfd.on)
+			continue;
+		if (list->count == list->size) {
+			list->size = list->size ? list->size * 2 : 64;
+			list->items = XREALLOC(MTYPE_TMP, list->items,
+					       list->size * sizeof(*list->items));
+		}
+		m = &list->items[list->count++];
+		m->nh = r->nhs[i];
+		m->route = route;
+		static_plan_bfd_key(&m->nh, &m->key);
+	}
+}
+
+/* Whether a and b can be one session: one VRF, one gateway. */
+static bool candidates(const struct bfd_key *a, const struct bfd_key *b)
+{
+	return !strcmp(a->vrfname, b->vrfname) && a->family == b->family &&
+	       !memcmp(&a->peer, &b->peer, sizeof(a->peer));
+}
+
+/* The candidates next to each other, and within them equal keys. */
+static int monitored_cmp(const void *pa, const void *pb)
+{
+	const struct bfd_key *a = &(*(const struct monitored *const *)pa)->key;
+	const struct bfd_key *b = &(*(const struct monitored *const *)pb)->key;
+	int r = strcmp(a->vrfname, b->vrfname);
+
+	if (r)
+		return r;
+	if (a->family != b->family)
+		return a->family < b->family ? -1 : 1;
+	r = memcmp(&a->peer, &b->peer, sizeof(a->peer));
+	return r ? r : memcmp(a, b, sizeof(*a));
+}
+
+/* The refusal of a and b, one session with two settings. */
+static int bfd_session_refused(const struct monitored *a, const struct monitored *b, char *errmsg,
+			       size_t errmsg_len)
+{
+	char one[XPATH_MAXLEN], two[XPATH_MAXLEN];
+	const char *what = strcmp(a->nh.bfd.profile, b->nh.bfd.profile) ? "profile"
+			   : a->nh.bfd.multi_hop != b->nh.bfd.multi_hop ? "multi-hop"
+									: "source-address";
+
+	yang_dnode_get_path(a->route, one, sizeof(one));
+	yang_dnode_get_path(b->route, two, sizeof(two));
+	snprintfrr(errmsg, errmsg_len,
+		   "%s and %s are one BFD session to %pIA in VRF %s with a different %s: give their gateways the same BFD settings",
+		   one, two, &a->nh.addr, a->nh.vrf, what);
+	return NB_ERR_VALIDATION;
+}
+
+/*
+ * The monitored gateways of every l3vpn that are one BFD session agree on
+ * its settings. Only gateways of one VRF and address can be one session:
+ * sorted, they are next to each other, and so are equal keys. A gateway is
+ * compared with the first of its equal keys, and the first of each key
+ * with the first of every other key of its VRF and address.
+ */
+static int bfd_session_check(const struct monitored_list *list, char *errmsg, size_t errmsg_len)
+{
+	struct monitored **sorted, **firsts;
+	int ret = NB_OK;
+
+	sorted = XCALLOC(MTYPE_TMP, list->count * sizeof(*sorted) + 1);
+	firsts = XCALLOC(MTYPE_TMP, list->count * sizeof(*firsts) + 1);
+	for (size_t i = 0; i < list->count; i++)
+		sorted[i] = &list->items[i];
+	qsort(sorted, list->count, sizeof(*sorted), monitored_cmp);
+
+	for (size_t start = 0, end; start < list->count && ret == NB_OK; start = end) {
+		size_t nfirsts = 0;
+
+		for (end = start; end < list->count && ret == NB_OK &&
+				  candidates(&sorted[start]->key, &sorted[end]->key);
+		     end++) {
+			struct monitored *first = nfirsts ? firsts[nfirsts - 1] : NULL;
+
+			if (!first || memcmp(&first->key, &sorted[end]->key, sizeof(first->key)))
+				firsts[nfirsts++] = sorted[end];
+			else if (static_plan_bfd_pair(&first->nh, &sorted[end]->nh) ==
+				 STATIC_PLAN_BFD_DIFFER)
+				ret = bfd_session_refused(first, sorted[end], errmsg, errmsg_len);
+		}
+		/* the keys are the pair's own: two that are not one session need no more */
+		for (size_t i = 0; i < nfirsts && ret == NB_OK; i++)
+			for (size_t j = i + 1; j < nfirsts && ret == NB_OK; j++)
+				if (bfd_key_same(&firsts[i]->key, &firsts[j]->key) &&
+				    static_plan_bfd_pair(&firsts[i]->nh, &firsts[j]->nh) ==
+					    STATIC_PLAN_BFD_DIFFER)
+					ret = bfd_session_refused(firsts[i], firsts[j], errmsg,
+								  errmsg_len);
+	}
+	XFREE(MTYPE_TMP, firsts);
+	XFREE(MTYPE_TMP, sorted);
+	return ret;
+}
+
 int static_model_check(const struct lyd_node *root, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *services = yang_dnode_get(root, "/frr-services:services");
 	const struct lyd_node *l3vpn, *routes, *route, *first;
+	struct monitored_list monitored = {};
+	struct route_nhs r = {};
+	int ret = NB_OK;
 
 	LY_LIST_FOR (services ? lyd_child(services) : NULL, l3vpn) {
 		if (!schema_is(l3vpn, "l3vpn"))
 			continue;
 		routes = static_model_routes(l3vpn);
 		first = static_model_route_next(routes, NULL);
-		for (route = first; route; route = static_model_route_next(routes, route))
+		for (route = first; route && ret == NB_OK;
+		     route = static_model_route_next(routes, route)) {
+			route_read(&r, route);
 			if (encap_source_check(route, errmsg, errmsg_len) != NB_OK ||
-			    blackhole_check(route, errmsg, errmsg_len) != NB_OK)
-				return NB_ERR_VALIDATION;
-		if (first && one_model_check(root, l3vpn, first, errmsg, errmsg_len) != NB_OK)
-			return NB_ERR_VALIDATION;
+			    blackhole_check(route, &r, errmsg, errmsg_len) != NB_OK)
+				ret = NB_ERR_VALIDATION;
+			else
+				monitored_add(&monitored, route, &r);
+		}
+		if (ret == NB_OK && first &&
+		    one_model_check(root, l3vpn, first, errmsg, errmsg_len) != NB_OK)
+			ret = NB_ERR_VALIDATION;
+		if (ret != NB_OK)
+			break;
 	}
-	return NB_OK;
+	if (ret == NB_OK)
+		ret = bfd_session_check(&monitored, errmsg, errmsg_len);
+	route_nhs_free(&r);
+	XFREE(MTYPE_TMP, monitored.items);
+	return ret;
 }
 
 int static_model_validate_candidate(const struct nb_config *candidate,

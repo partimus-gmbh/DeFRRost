@@ -156,6 +156,44 @@ extern enum static_plan_bfd_op static_plan_bfd_op(const struct static_plan_bfd *
 /* Whether a and b are the same monitoring: off both, or on with the same settings. */
 extern bool static_plan_same_bfd(const struct static_plan_bfd *a, const struct static_plan_bfd *b);
 
+struct bfd_key;
+
+/*
+ * The key bfdd finds for staticd's registration of the BFD session of nh,
+ * a monitored gateway, from the configuration alone (bfd_key_of_client()):
+ * its next hop's VRF, the gateway, the source (none where unset, also
+ * where a multi-hop session takes the address of the route to the
+ * gateway), multi-hop and the interface of a gateway on an interface.
+ */
+extern void static_plan_bfd_key(const struct static_plan_nh *nh, struct bfd_key *key);
+
+/* What two gateways are to bfdd. */
+enum static_plan_bfd_pair {
+	/* two sessions, or a gateway that is not monitored */
+	STATIC_PLAN_BFD_APART,
+	/* one session, with the same settings */
+	STATIC_PLAN_BFD_AGREE,
+	/* one session with two settings: bfdd runs the last registration's */
+	STATIC_PLAN_BFD_DIFFER,
+};
+
+/*
+ * What the gateways a and b are to bfdd: one session where their keys are
+ * (static_plan_bfd_key(), bfd_key_same()), with the same settings where
+ * their profile, multi-hop and source agree (static_plan_same_bfd()).
+ *
+ * The relation holds for pairs only: a key without interface or source is
+ * one session with keys of two interfaces or two sources, which are two
+ * sessions between themselves. An unset source against a set one is a
+ * difference of the settings, so the source never joins two sessions. An
+ * interface does: a gateway without interface and the same gateway on
+ * eth0 and on eth1, three routes. Where every pair that is one session
+ * agrees, all three have the settings of the first, also the two that are
+ * two sessions: bfdd takes the first into either one.
+ */
+extern enum static_plan_bfd_pair static_plan_bfd_pair(const struct static_plan_nh *a,
+						      const struct static_plan_nh *b);
+
 struct static_plan_op {
 	enum static_plan_op_kind kind;
 	/* index into the held next hops, -1 for an add */

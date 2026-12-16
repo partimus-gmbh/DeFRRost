@@ -194,7 +194,26 @@ module frr-static {
          is up.";
       description
         "BFD monitoring of the gateway (classic 'bfd'): the next hop
-         is installed only while bfdd reports its session up.";
+         is installed only while bfdd reports its session up.
+
+         Monitored gateways that are one session agree on profile,
+         multi-hop and source-address: a commit that gives one session
+         two settings is refused, whichever routes, prefixes and l3vpns
+         the gateways are in. Two gateways are one session where their
+         next hops are in one VRF, their address is the same, both are
+         single hop or both multi-hop, their source address is the same
+         or unset on one of them, and their interface is the same or
+         unset on one of them (multi-hop: the interface does not count).
+         A pair is compared at a time: a gateway without interface is
+         one session with the same gateway on eth0 and on eth1, so all
+         three agree.
+
+         Not covered: a route of frr-staticd in another VRF whose next
+         hop is in this VRF (one model per VRF holds for the routes' own
+         VRF only), which joins the session and gives it its settings
+         when it registers last, and a session that another daemon or a
+         configured entry of frr-bfd shares, which runs with the entry's
+         settings or with the most demanding of its clients'.";
       leaf profile {
         type frr-bfd:profile-ref;
         description
