@@ -578,6 +578,29 @@ nodist_tests_bgpd_test_bgp_rd_table_release_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_rd_table_release.py
 
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_static_networks
+endif
+tests_bgpd_test_bgp_static_networks_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_static_networks_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_static_networks_LDADD = $(BGP_TEST_LDADD)
+# bgp_static_update() makes no route: the cases look at the static networks
+tests_bgpd_test_bgp_static_networks_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=bgp_static_update
+tests_bgpd_test_bgp_static_networks_SOURCES = \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	tests/bgpd/test_bgp_static_networks.c \
+	tests/bgpd/test_bgp_static_networks.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_static_networks_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_static_networks.py
+
 
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_instance_life
