@@ -226,6 +226,7 @@ tests/bgpd/test_bgp_profile_defaults.c
 tests/bgpd/test_bgp_rd_entry_model.c
 tests/bgpd/test_bgp_rd_index.c
 tests/bgpd/test_bgp_rd_table_release.c
+tests/bgpd/test_bgp_rib_iter.c
 tests/bgpd/test_bgp_rib_walk_model.c
 tests/bgpd/test_bgp_rib_walk_world.h
 tests/bgpd/test_bgp_routemap_clauses.c

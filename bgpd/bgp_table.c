@@ -364,6 +364,217 @@ void bgp_rd_table_release(struct bgp_table *table)
 	bgp_table_unlock(table);
 }
 
+/*
+ * The destination after dest in its table, locked, NULL at the end. The
+ * caller's lock of dest is given back after the successor is taken, with
+ * the last unlock of a destination, so that a destination it ends goes
+ * as with any other.
+ */
+static struct bgp_dest *bgp_dest_step(struct bgp_dest *dest)
+{
+	struct bgp_dest *next;
+
+	bgp_dest_lock_node(dest);
+	next = bgp_route_next(dest);
+	bgp_dest_unlock_node(dest);
+	return next;
+}
+
+/*
+ * The first table of an RD at or after the root's node pdest, locked by the
+ * caller and given back here, that has a route node, with a hold; NULL at
+ * the end of the root.
+ */
+static struct bgp_table *bgp_rd_table_from(struct bgp_dest *pdest)
+{
+	struct bgp_table *table;
+
+	for (; pdest; pdest = bgp_dest_step(pdest)) {
+		table = bgp_dest_get_bgp_table_info(pdest);
+		if (table && route_table_count(table->route_table)) {
+			bgp_rd_table_hold(table);
+			bgp_dest_unlock_node(pdest);
+			return table;
+		}
+	}
+	return NULL;
+}
+
+/* The next table of an RD after table, which the caller holds, with a hold. */
+static struct bgp_table *bgp_rd_table_after(struct bgp_table *table)
+{
+	/* held, the table is in its root: its node stays */
+	return bgp_rd_table_from(bgp_dest_step(bgp_dest_lock_node(table->rd_dest)));
+}
+
+/*
+ * The walk goes on at the first destination of rd_table, held by the
+ * caller and taken over by the walk, or of the tables of the RDs after it.
+ */
+static void bgp_rib_enter(struct bgp_rib_iter *it, struct bgp_table *rd_table)
+{
+	struct bgp_table *next;
+
+	it->dest = NULL;
+	while (rd_table) {
+		/* locked by the top */
+		it->dest = bgp_table_top(rd_table);
+		if (it->dest) {
+			it->rd_table = rd_table;
+			return;
+		}
+		next = bgp_rd_table_after(rd_table);
+		bgp_rd_table_release(rd_table);
+		rd_table = next;
+	}
+}
+
+struct bgp_dest *bgp_rib_first(struct bgp_rib_iter *it, struct bgp_table *table)
+{
+	memset(it, 0, sizeof(*it));
+	it->table = table;
+	if (!bgp_table_rd_root(table)) {
+		it->dest = bgp_table_top(table);
+		return it->dest;
+	}
+	bgp_rib_enter(it, bgp_rd_table_from(bgp_table_top(table)));
+	return it->dest;
+}
+
+struct bgp_dest *bgp_rib_next(struct bgp_rib_iter *it)
+{
+	struct bgp_table *left = it->rd_table;
+
+	if (!it->dest)
+		return NULL;
+	it->dest = bgp_dest_step(it->dest);
+	if (it->dest || !left)
+		return it->dest;
+	/* the end of the table of an RD: on at the next RD, held before left goes */
+	it->rd_table = NULL;
+	bgp_rib_enter(it, bgp_rd_table_after(left));
+	bgp_rd_table_release(left);
+	return it->dest;
+}
+
+void bgp_rib_iter_done(struct bgp_rib_iter *it)
+{
+	if (it->dest)
+		bgp_dest_unlock_node(it->dest);
+	if (it->rd_table)
+		bgp_rd_table_release(it->rd_table);
+	it->dest = NULL;
+	it->rd_table = NULL;
+}
+
+void bgp_rib_iter_save(const struct bgp_rib_iter *it, struct bgp_rib_key *key)
+{
+	bgp_rib_key_free(key);
+	memset(key, 0, sizeof(*key));
+	if (!it->dest)
+		return;
+	key->set = true;
+	if (it->rd_table)
+		key->rd = it->rd_table->rd;
+	prefix_copy(&key->p, bgp_dest_get_prefix(it->dest));
+}
+
+void bgp_rib_key_free(struct bgp_rib_key *key)
+{
+	prefix_flowspec_ptr_free(&key->p);
+}
+
+/* The first destination of table that a walk going on from p in mode takes, locked. */
+static struct bgp_dest *bgp_rib_seek(struct bgp_table *table, const struct prefix *p,
+				     enum bgp_rib_resume mode)
+{
+	struct bgp_dest *dest = bgp_node_lookup(table, p);
+
+	if (dest && bgp_rib_resume_takes(mode, 0))
+		return dest;
+	if (dest)
+		bgp_dest_unlock_node(dest);
+	return bgp_table_get_next(table, p);
+}
+
+struct bgp_dest *bgp_rib_resume(struct bgp_rib_iter *it, struct bgp_table *table,
+				const struct bgp_rib_key *key, enum bgp_rib_resume mode)
+{
+	struct bgp_table *rd_table;
+
+	memset(it, 0, sizeof(*it));
+	it->table = table;
+	if (!key->set)
+		return NULL;
+	if (!bgp_table_rd_root(table)) {
+		it->dest = bgp_rib_seek(table, &key->p, mode);
+		return it->dest;
+	}
+	rd_table = bgp_rd_table_lookup(table, &key->rd);
+	if (!rd_table) {
+		/* the RD went: on at the first RD after it */
+		bgp_rib_enter(it,
+			      bgp_rd_table_from(
+				      bgp_table_get_next(table, (const struct prefix *)&key->rd)));
+		return it->dest;
+	}
+	bgp_rd_table_hold(rd_table);
+	it->dest = bgp_rib_seek(rd_table, &key->p, mode);
+	if (it->dest) {
+		it->rd_table = rd_table;
+		return it->dest;
+	}
+	bgp_rib_enter(it, bgp_rd_table_after(rd_table));
+	bgp_rd_table_release(rd_table);
+	return it->dest;
+}
+
+struct bgp_table *bgp_rd_first(struct bgp_rd_iter *it, struct bgp_table *root)
+{
+	it->rd_table = bgp_rd_table_from(bgp_table_top(root));
+	return it->rd_table;
+}
+
+struct bgp_table *bgp_rd_next(struct bgp_rd_iter *it)
+{
+	struct bgp_table *left = it->rd_table;
+
+	if (!left)
+		return NULL;
+	it->rd_table = bgp_rd_table_after(left);
+	bgp_rd_table_release(left);
+	return it->rd_table;
+}
+
+void bgp_rd_iter_done(struct bgp_rd_iter *it)
+{
+	if (it->rd_table)
+		bgp_rd_table_release(it->rd_table);
+	it->rd_table = NULL;
+}
+
+void bgp_rd_tables_teardown(struct bgp_table *root,
+			    void (*fn)(struct bgp_table *rd_table, void *arg), void *arg)
+{
+	struct bgp_rd_entry_state state;
+	struct bgp_table *table;
+	struct bgp_dest *pdest;
+	unsigned int actions;
+
+	/* the walk's lock keeps each node while its table goes */
+	for (pdest = bgp_table_top(root); pdest; pdest = bgp_dest_step(pdest)) {
+		table = bgp_dest_get_bgp_table_info(pdest);
+		if (!table)
+			continue;
+		if (fn)
+			fn(table, arg);
+		state = bgp_rd_entry_of(table, route_table_count(table->route_table));
+		actions = bgp_rd_entry_step(&state, bgp_rd_owner_of(table),
+					    BGP_RD_ENTRY_EV_TEARDOWN);
+		bgp_rd_entry_act(table, &state, actions);
+	}
+}
+
 /* The event is cancelled and bgp's list emptied: it owns nothing to give back. */
 static void bgp_rd_tables_drop(struct bgp *bgp)
 {

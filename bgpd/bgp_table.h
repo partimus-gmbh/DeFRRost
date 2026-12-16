@@ -211,6 +211,79 @@ extern void bgp_rd_table_hold(struct bgp_table *table);
 extern void bgp_rd_table_release(struct bgp_table *table);
 
 /*
+ * A walk over the destinations of a table: a one-level table, or the RD
+ * root of a two-level RIB, in RD order and then in the order of the table
+ * of each RD. It holds its current destination with a lock and, under an
+ * RD root, the table of its current RD with a hold: the caller borrows
+ * both. The successor is found from the held current when the walk moves
+ * on: a destination or an RD added after it is visited, one added before
+ * it is not, and removing any other leaves it no dangling step. The table
+ * of an RD without a route node is stepped over. bgp_rib_iter_done()
+ * gives back what it holds, after an early exit too, and may be called
+ * again. A walk never spans the end of its instance: across events it
+ * keeps what it holds, or saves its key (bgp_rib_iter_save()) and goes on
+ * with bgp_rib_resume().
+ *
+ *	struct bgp_rib_iter it;
+ *
+ *	for (dest = bgp_rib_first(&it, table); dest; dest = bgp_rib_next(&it))
+ *		...
+ *	bgp_rib_iter_done(&it);
+ */
+struct bgp_rib_iter {
+	struct bgp_table *table;
+	struct bgp_table *rd_table;
+	struct bgp_dest *dest;
+};
+
+/*
+ * Where a walk stood, by value: it holds nothing. A FlowSpec key owns a
+ * copy of its rule, bgp_rib_key_free() gives it back.
+ */
+struct bgp_rib_key {
+	/* the walk had a current destination */
+	bool set;
+	/* under an RD root: the RD of the destination */
+	struct prefix_rd rd;
+	struct prefix p;
+};
+
+extern struct bgp_dest *bgp_rib_first(struct bgp_rib_iter *it, struct bgp_table *table);
+extern struct bgp_dest *bgp_rib_next(struct bgp_rib_iter *it);
+extern void bgp_rib_iter_done(struct bgp_rib_iter *it);
+/* The key of the walk's current destination, unset at the end of the walk. */
+extern void bgp_rib_iter_save(const struct bgp_rib_iter *it, struct bgp_rib_key *key);
+extern void bgp_rib_key_free(struct bgp_rib_key *key);
+/*
+ * Go on with a walk of table from key: at the key's destination if it is
+ * still there and mode is BGP_RIB_RESUME_AT, else at the first one after
+ * it. NULL for an unset key.
+ */
+extern struct bgp_dest *bgp_rib_resume(struct bgp_rib_iter *it, struct bgp_table *table,
+				       const struct bgp_rib_key *key, enum bgp_rib_resume mode);
+
+/*
+ * A walk over the tables of the RDs of an RD root that have a route node,
+ * in RD order. It holds its current table, the caller borrows it, with
+ * the rules of struct bgp_rib_iter.
+ */
+struct bgp_rd_iter {
+	struct bgp_table *rd_table;
+};
+
+extern struct bgp_table *bgp_rd_first(struct bgp_rd_iter *it, struct bgp_table *root);
+extern struct bgp_table *bgp_rd_next(struct bgp_rd_iter *it);
+extern void bgp_rd_iter_done(struct bgp_rd_iter *it);
+
+/*
+ * For the end of an instance only: every table of an RD in root, empty
+ * ones too, given to fn (if not NULL) and then taken out of root. A table
+ * still held stays readable to its holders and goes with the last hold.
+ */
+extern void bgp_rd_tables_teardown(struct bgp_table *root,
+				   void (*fn)(struct bgp_table *rd_table, void *arg), void *arg);
+
+/*
  * A RIB of safi has a table per RD under its top table. Read where the
  * tables of an instance are made: a table tells its role itself after.
  */
