@@ -1,0 +1,24 @@
+== the verdicts
+   no context, can apply: apply
+   no context, cannot apply: refuse
+   proposed, can apply: apply
+   proposed, cannot apply: refuse
+   snapshot, can apply: apply
+   snapshot, cannot apply: inactive
+== the node callback, proposed
+   node callback: refuse
+   commit: validation: by-node: the process cannot apply it
+   hook context after: none
+== the node callback, mgmtd's snapshot
+   node callback: inactive
+   commit: ok
+   hook context after: none
+== the module hook, proposed
+   module hook: refuse
+   commit: validation: by-module: the process cannot apply it
+   hook context after: none
+== the module hook, mgmtd's snapshot
+   module hook: inactive
+   commit: ok
+   hook context after: none
+end.

@@ -257,6 +257,7 @@ tests/lib/northbound/test_default_flag.c
 tests/lib/northbound/test_edit_undo.c
 tests/lib/northbound/test_finish_object.c
 tests/lib/northbound/test_owned_paths.c
+tests/lib/northbound/test_runtime_check.c
 tests/lib/northbound/test_validate_on.c
 tests/lib/northbound/test_yang_xpathf.c
 tests/lib/test_filter_rules.c
