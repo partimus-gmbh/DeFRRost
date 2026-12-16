@@ -521,6 +521,10 @@ def test_query_while_sessions_come_and_go(tgen):
 BULK = 1000
 QUERIES = 4
 BULK_PREFIX = "10.200."
+# Whether the deletion lands between two parts of a query is a matter of
+# timing: the sessions are made and deleted again, up to this many times,
+# until a query gives a part of them.
+ROUNDS = 5
 
 
 def bulk_address(i):
@@ -562,7 +566,9 @@ def test_query_yields_while_sessions_go(tgen):
     """Queries of many sessions take several parts, and every configured
     session goes between two of them: a query gives the sessions it read
     before they went and none it would have read after, each whole and
-    once, and the sessions bgpd holds."""
+    once, and the sessions bgpd holds. Every query of every round is
+    checked, the rounds end at the first query that gives a part of the
+    sessions, and the test fails only where no round had one."""
     r1 = tgen.gears["r1"]
     stays = {"10.0.1.2", "2001:db8:1::2"}
     bulk = {bulk_address(i) for i in range(BULK)}
@@ -573,7 +579,7 @@ def test_query_yields_while_sessions_go(tgen):
     split = None
     attempts = []
     try:
-        for attempt in range(3):
+        for attempt in range(ROUNDS):
             configure(r1, bulk_lines)
             assert wait_count(r1, BULK) is None
 
@@ -598,7 +604,8 @@ def test_query_yields_while_sessions_go(tgen):
                 break
     finally:
         logger.info("queries while the sessions went: %s", attempts)
-    assert split is not None, "the sessions never went during a query: %s" % attempts
+    why = "in %d rounds the sessions never went during a query" % ROUNDS
+    assert split is not None, "%s: %s" % (why, attempts)
     entry(r1, "10.0.9.9", {"kind": "multi-hop", "configured": True})
     entry(r1, "10.0.1.2", {"local-state": "up", "configured": True})
 
