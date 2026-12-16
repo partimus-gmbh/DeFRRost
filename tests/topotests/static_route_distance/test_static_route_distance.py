@@ -86,7 +86,7 @@ import sys
 
 import pytest
 
-from lib import topotest
+from lib import static_model, topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -132,6 +132,7 @@ def teardown_module(mod):
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _route_distances(router, prefix, ipv6=False):
     """Return the set of administrative distances present in the RIB for prefix."""
@@ -190,25 +191,27 @@ def _expect_route(router, prefix, expected, ipv6=False):
     return result
 
 
-def _running_config_routes(router, prefix, ipv6=False):
-    """Return the list of static-route lines for prefix in 'show running-config'."""
-    ip_ver = "v6" if ipv6 else ""
-    output = router.vtysh_cmd("show running-config")
-    keyword = f"ip{ip_ver} route {prefix}"
-    return [l.strip() for l in output.splitlines() if keyword in l]
+def _running_route(router, prefix):
+    """The route of prefix in frr-static's running data, {} for none."""
+    return static_model.route_entry(static_model.running(router), prefix) or {}
+
+
+def _gateway(route, address):
+    "The gateway entry of address in route, {} for none."
+    for gateway in route.get("gateway", []):
+        if gateway["address"] == address:
+            return gateway
+    return {}
 
 
 def _check_running(router, prefix, expected_lines, ipv6=False):
-    """Return None when running-config lines match expected_lines (as a set), else actual."""
-    actual = set(_running_config_routes(router, prefix, ipv6))
-    expected = set(expected_lines)
-    return None if actual == expected else actual
+    """None when frr-static holds the route of prefix as expected_lines
+    alone set it, else the entry it holds."""
+    return static_model.route_is(router, prefix, expected_lines)
 
 
 def _expect_running(router, prefix, expected_lines, ipv6=False):
-    test_func = functools.partial(
-        _check_running, router, prefix, expected_lines, ipv6
-    )
+    test_func = functools.partial(_check_running, router, prefix, expected_lines, ipv6)
     _, result = topotest.run_and_expect(test_func, None, count=15, wait=1)
     return result
 
@@ -216,6 +219,7 @@ def _expect_running(router, prefix, expected_lines, ipv6=False):
 # ---------------------------------------------------------------------------
 # Test: AD replacement
 # ---------------------------------------------------------------------------
+
 
 def run_ad_replacement(ipv6=False):
     """
@@ -239,32 +243,30 @@ def run_ad_replacement(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: install at AD 10
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} 10\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 10\n")
     result = _expect_distances(r1, prefix, {10}, ipv6)
     assert result is None, f"AD replacement [1]: expected {{10}}, got {result}"
 
     # Step 2: same nexthop, new AD — must replace, not duplicate
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} 20\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 20\n")
     result = _expect_distances(r1, prefix, {20}, ipv6)
-    assert result is None, (
-        f"AD replacement [2]: stale AD 10 present or AD 20 missing; got {result}"
-    )
+    assert (
+        result is None
+    ), f"AD replacement [2]: stale AD 10 present or AD 20 missing; got {result}"
 
     # Step 3: running-config must show exactly one entry at AD 20, not AD 10
     expected_line = f"ip{ip_ver} route {prefix} {nh1} 20"
     result = _expect_running(r1, prefix, [expected_line], ipv6)
-    assert result is None, (
-        f"AD replacement [3]: running-config mismatch; got {result}"
-    )
+    assert result is None, f"AD replacement [3]: running-config mismatch; got {result}"
 
     # Step 4: clean up
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh1} 20\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1} 20\n")
     result = _expect_distances(r1, prefix, set(), ipv6)
     assert result is None, f"AD replacement [cleanup]: route not removed; got {result}"
     result = _expect_running(r1, prefix, [], ipv6)
-    assert result is None, (
-        f"AD replacement [cleanup]: stale running-config entry; got {result}"
-    )
+    assert (
+        result is None
+    ), f"AD replacement [cleanup]: stale running-config entry; got {result}"
 
 
 def test_ad_replacement_ipv4():
@@ -280,6 +282,7 @@ def test_ad_replacement_ipv6():
 # ---------------------------------------------------------------------------
 # Test: floating static route (two different nexthops, different ADs)
 # ---------------------------------------------------------------------------
+
 
 def run_floating_static(ipv6=False):
     """
@@ -302,10 +305,9 @@ def run_floating_static(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: primary + standby
-    r1.vtysh_multicmd(
-        f"configure\n"
-        f"ip{ip_ver} route {prefix} {nh1} 10\n"
-        f"ip{ip_ver} route {prefix} {nh2} 20\n"
+    static_model.lines_ok(
+        r1,
+        f"ip{ip_ver} route {prefix} {nh1} 10\n" f"ip{ip_ver} route {prefix} {nh2} 20\n",
     )
     result = _expect_distances(r1, prefix, {10, 20}, ipv6)
     assert result is None, f"Floating static [1]: expected {{10,20}}, got {result}"
@@ -315,14 +317,14 @@ def run_floating_static(ipv6=False):
     assert result is None, f"Floating static [2]: expected {nh1} active, got {result}"
 
     # Step 3: remove primary → standby promoted
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh1} 10\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1} 10\n")
     result = _expect_route(r1, prefix, {nh2}, ipv6)
-    assert result is None, (
-        f"Floating static [3]: expected {nh2} active after primary removed, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Floating static [3]: expected {nh2} active after primary removed, got {result}"
 
     # Step 4: clean up
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh2} 20\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh2} 20\n")
     result = _expect_distances(r1, prefix, set(), ipv6)
     assert result is None, f"Floating static [cleanup]: route not removed; got {result}"
 
@@ -340,6 +342,7 @@ def test_floating_static_ipv6():
 # ---------------------------------------------------------------------------
 # Test: ECMP (multiple nexthops at the same AD)
 # ---------------------------------------------------------------------------
+
 
 def run_ecmp(ipv6=False):
     """
@@ -363,10 +366,9 @@ def run_ecmp(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: two nexthops at same AD
-    r1.vtysh_multicmd(
-        f"configure\n"
-        f"ip{ip_ver} route {prefix} {nh1} 10\n"
-        f"ip{ip_ver} route {prefix} {nh2} 10\n"
+    static_model.lines_ok(
+        r1,
+        f"ip{ip_ver} route {prefix} {nh1} 10\n" f"ip{ip_ver} route {prefix} {nh2} 10\n",
     )
     result = _expect_distances(r1, prefix, {10}, ipv6)
     assert result is None, f"ECMP [1]: expected single AD {{10}}, got {result}"
@@ -376,16 +378,16 @@ def run_ecmp(ipv6=False):
     assert result is None, f"ECMP [2]: expected both {nh1},{nh2} active, got {result}"
 
     # Step 3: remove one ECMP member
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh1} 10\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1} 10\n")
     result = _expect_route(r1, prefix, {nh2}, ipv6)
-    assert result is None, (
-        f"ECMP [3]: expected only {nh2} active after {nh1} removed, got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP [3]: expected only {nh2} active after {nh1} removed, got {result}"
     result = _expect_distances(r1, prefix, {10}, ipv6)
     assert result is None, f"ECMP [3]: AD should still be {{10}}, got {result}"
 
     # Step 4: clean up
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh2} 10\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh2} 10\n")
     result = _expect_distances(r1, prefix, set(), ipv6)
     assert result is None, f"ECMP [cleanup]: route not removed; got {result}"
 
@@ -403,6 +405,7 @@ def test_ecmp_ipv6():
 # ---------------------------------------------------------------------------
 # Test: ECMP with floating standby
 # ---------------------------------------------------------------------------
+
 
 def run_ecmp_with_standby(ipv6=False):
     """
@@ -428,41 +431,39 @@ def run_ecmp_with_standby(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: ECMP primary + standby
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"ip{ip_ver} route {prefix} {nh1} 10\n"
         f"ip{ip_ver} route {prefix} {nh2} 10\n"
-        f"ip{ip_ver} route {prefix} {nh3} 20\n"
+        f"ip{ip_ver} route {prefix} {nh3} 20\n",
     )
     result = _expect_distances(r1, prefix, {10, 20}, ipv6)
     assert result is None, f"ECMP+standby [1]: expected {{10,20}}, got {result}"
 
     # Step 2: NH1+NH2 active (ECMP), NH3 standby (not in FIB)
     result = _expect_route(r1, prefix, {nh1, nh2}, ipv6)
-    assert result is None, (
-        f"ECMP+standby [2]: expected {nh1},{nh2} active (ECMP), got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP+standby [2]: expected {nh1},{nh2} active (ECMP), got {result}"
 
     # Step 3: remove NH1 — NH2 sole primary, NH3 still standby
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh1} 10\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1} 10\n")
     result = _expect_route(r1, prefix, {nh2}, ipv6)
-    assert result is None, (
-        f"ECMP+standby [3]: expected only {nh2} active, NH3 still standby, got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP+standby [3]: expected only {nh2} active, NH3 still standby, got {result}"
     result = _expect_distances(r1, prefix, {10, 20}, ipv6)
-    assert result is None, (
-        f"ECMP+standby [3]: expected {{10,20}} in RIB, got {result}"
-    )
+    assert result is None, f"ECMP+standby [3]: expected {{10,20}} in RIB, got {result}"
 
     # Step 4: remove last primary NH2 — standby NH3 promoted
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh2} 10\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh2} 10\n")
     result = _expect_route(r1, prefix, {nh3}, ipv6)
-    assert result is None, (
-        f"ECMP+standby [4]: expected {nh3} promoted after all primaries removed, got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP+standby [4]: expected {nh3} promoted after all primaries removed, got {result}"
 
     # Step 5: clean up
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh3} 20\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh3} 20\n")
     result = _expect_distances(r1, prefix, set(), ipv6)
     assert result is None, f"ECMP+standby [cleanup]: route not removed; got {result}"
 
@@ -480,6 +481,7 @@ def test_ecmp_with_standby_ipv6():
 # ---------------------------------------------------------------------------
 # Test: promote/demote nexthops by changing AD
 # ---------------------------------------------------------------------------
+
 
 def run_ecmp_ad_change(ipv6=False):
     """
@@ -507,91 +509,94 @@ def run_ecmp_ad_change(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: NH1 primary at AD 10, NH2 standby at AD 20
-    r1.vtysh_multicmd(
-        f"configure\n"
-        f"ip{ip_ver} route {prefix} {nh1} 10\n"
-        f"ip{ip_ver} route {prefix} {nh2} 20\n"
+    static_model.lines_ok(
+        r1,
+        f"ip{ip_ver} route {prefix} {nh1} 10\n" f"ip{ip_ver} route {prefix} {nh2} 20\n",
     )
     result = _expect_route(r1, prefix, {nh1}, ipv6)
-    assert result is None, f"ECMP AD change [1]: expected only {nh1} active, got {result}"
+    assert (
+        result is None
+    ), f"ECMP AD change [1]: expected only {nh1} active, got {result}"
     result = _expect_distances(r1, prefix, {10, 20}, ipv6)
-    assert result is None, f"ECMP AD change [1]: expected {{10,20}} in RIB, got {result}"
+    assert (
+        result is None
+    ), f"ECMP AD change [1]: expected {{10,20}} in RIB, got {result}"
 
     # Step 2: promote NH2 into ECMP group (AD 20 → 10)
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh2} 10\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh2} 10\n")
     result = _expect_route(r1, prefix, {nh1, nh2}, ipv6)
-    assert result is None, (
-        f"ECMP AD change [2]: expected both {nh1},{nh2} active after NH2 promoted, got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP AD change [2]: expected both {nh1},{nh2} active after NH2 promoted, got {result}"
     result = _expect_distances(r1, prefix, {10}, ipv6)
-    assert result is None, (
-        f"ECMP AD change [2]: stale AD 20 still present after NH2 promoted, got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP AD change [2]: stale AD 20 still present after NH2 promoted, got {result}"
     # running-config: both nexthops at AD 10, no stale AD 20 entry
     result = _expect_running(
-        r1, prefix,
-        [f"ip{ip_ver} route {prefix} {nh1} 10",
-         f"ip{ip_ver} route {prefix} {nh2} 10"],
+        r1,
+        prefix,
+        [f"ip{ip_ver} route {prefix} {nh1} 10", f"ip{ip_ver} route {prefix} {nh2} 10"],
         ipv6,
     )
-    assert result is None, (
-        f"ECMP AD change [2]: running-config mismatch after NH2 promoted; got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP AD change [2]: running-config mismatch after NH2 promoted; got {result}"
 
     # Step 3: demote NH1 to standby (AD 10 → 20)
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} 20\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 20\n")
     result = _expect_route(r1, prefix, {nh2}, ipv6)
-    assert result is None, (
-        f"ECMP AD change [3]: expected only {nh2} active after NH1 demoted, got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP AD change [3]: expected only {nh2} active after NH1 demoted, got {result}"
     result = _expect_distances(r1, prefix, {10, 20}, ipv6)
-    assert result is None, (
-        f"ECMP AD change [3]: expected {{10,20}} in RIB after NH1 demoted, got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP AD change [3]: expected {{10,20}} in RIB after NH1 demoted, got {result}"
     # running-config: NH2 at AD 10 (primary), NH1 at AD 20 (standby), no duplicate
     result = _expect_running(
-        r1, prefix,
-        [f"ip{ip_ver} route {prefix} {nh2} 10",
-         f"ip{ip_ver} route {prefix} {nh1} 20"],
+        r1,
+        prefix,
+        [f"ip{ip_ver} route {prefix} {nh2} 10", f"ip{ip_ver} route {prefix} {nh1} 20"],
         ipv6,
     )
-    assert result is None, (
-        f"ECMP AD change [3]: running-config mismatch after NH1 demoted; got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP AD change [3]: running-config mismatch after NH1 demoted; got {result}"
 
     # Step 4: NH1 rejoins ECMP group (AD 20 → 10)
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} 10\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 10\n")
     result = _expect_route(r1, prefix, {nh1, nh2}, ipv6)
-    assert result is None, (
-        f"ECMP AD change [4]: expected both {nh1},{nh2} active after NH1 rejoined, got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP AD change [4]: expected both {nh1},{nh2} active after NH1 rejoined, got {result}"
     result = _expect_distances(r1, prefix, {10}, ipv6)
-    assert result is None, (
-        f"ECMP AD change [4]: stale AD 20 still present after NH1 rejoined, got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP AD change [4]: stale AD 20 still present after NH1 rejoined, got {result}"
     # running-config: both nexthops at AD 10, no stale AD 20 entry
     result = _expect_running(
-        r1, prefix,
-        [f"ip{ip_ver} route {prefix} {nh1} 10",
-         f"ip{ip_ver} route {prefix} {nh2} 10"],
+        r1,
+        prefix,
+        [f"ip{ip_ver} route {prefix} {nh1} 10", f"ip{ip_ver} route {prefix} {nh2} 10"],
         ipv6,
     )
-    assert result is None, (
-        f"ECMP AD change [4]: running-config mismatch after NH1 rejoined; got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP AD change [4]: running-config mismatch after NH1 rejoined; got {result}"
 
     # Step 5: clean up
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"no ip{ip_ver} route {prefix} {nh1} 10\n"
-        f"no ip{ip_ver} route {prefix} {nh2} 10\n"
+        f"no ip{ip_ver} route {prefix} {nh2} 10\n",
     )
     result = _expect_distances(r1, prefix, set(), ipv6)
     assert result is None, f"ECMP AD change [cleanup]: route not removed; got {result}"
     result = _expect_running(r1, prefix, [], ipv6)
-    assert result is None, (
-        f"ECMP AD change [cleanup]: stale running-config entry; got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP AD change [cleanup]: stale running-config entry; got {result}"
 
 
 def test_ecmp_ad_change_ipv4():
@@ -607,6 +612,7 @@ def test_ecmp_ad_change_ipv6():
 # ---------------------------------------------------------------------------
 # Test: targeted deletion scenarios
 # ---------------------------------------------------------------------------
+
 
 def run_delete_standby(ipv6=False):
     """
@@ -629,31 +635,32 @@ def run_delete_standby(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: primary + standby
-    r1.vtysh_multicmd(
-        f"configure\n"
-        f"ip{ip_ver} route {prefix} {nh1} 10\n"
-        f"ip{ip_ver} route {prefix} {nh2} 20\n"
+    static_model.lines_ok(
+        r1,
+        f"ip{ip_ver} route {prefix} {nh1} 10\n" f"ip{ip_ver} route {prefix} {nh2} 20\n",
     )
     result = _expect_distances(r1, prefix, {10, 20}, ipv6)
     assert result is None, f"Delete standby [1]: expected {{10,20}}, got {result}"
 
     # Step 2: delete standby only
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh2} 20\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh2} 20\n")
 
     # Step 3: primary unaffected; standby RIB entry completely withdrawn
     result = _expect_distances(r1, prefix, {10}, ipv6)
-    assert result is None, (
-        f"Delete standby [3]: expected only {{10}} in RIB after standby deleted, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Delete standby [3]: expected only {{10}} in RIB after standby deleted, got {result}"
     result = _expect_route(r1, prefix, {nh1}, ipv6)
-    assert result is None, (
-        f"Delete standby [3]: primary {nh1} should still be active, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Delete standby [3]: primary {nh1} should still be active, got {result}"
 
     # Step 4: clean up
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh1} 10\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1} 10\n")
     result = _expect_distances(r1, prefix, set(), ipv6)
-    assert result is None, f"Delete standby [cleanup]: route not fully removed, got {result}"
+    assert (
+        result is None
+    ), f"Delete standby [cleanup]: route not fully removed, got {result}"
 
 
 def run_delete_primary_then_standby(ipv6=False):
@@ -677,35 +684,36 @@ def run_delete_primary_then_standby(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: primary + standby
-    r1.vtysh_multicmd(
-        f"configure\n"
-        f"ip{ip_ver} route {prefix} {nh1} 10\n"
-        f"ip{ip_ver} route {prefix} {nh2} 20\n"
+    static_model.lines_ok(
+        r1,
+        f"ip{ip_ver} route {prefix} {nh1} 10\n" f"ip{ip_ver} route {prefix} {nh2} 20\n",
     )
     result = _expect_distances(r1, prefix, {10, 20}, ipv6)
-    assert result is None, f"Delete primary+standby [1]: expected {{10,20}}, got {result}"
+    assert (
+        result is None
+    ), f"Delete primary+standby [1]: expected {{10,20}}, got {result}"
 
     # Step 2: delete primary — standby promoted, AD 10 entry gone
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh1} 10\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1} 10\n")
     result = _expect_distances(r1, prefix, {20}, ipv6)
-    assert result is None, (
-        f"Delete primary+standby [2]: expected only {{20}} after primary deleted, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Delete primary+standby [2]: expected only {{20}} after primary deleted, got {result}"
     result = _expect_route(r1, prefix, {nh2}, ipv6)
-    assert result is None, (
-        f"Delete primary+standby [2]: expected {nh2} promoted to active, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Delete primary+standby [2]: expected {nh2} promoted to active, got {result}"
 
     # Step 3: delete standby — route fully withdrawn
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh2} 20\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh2} 20\n")
     result = _expect_distances(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"Delete primary+standby [3]: route should be fully gone, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Delete primary+standby [3]: route should be fully gone, got {result}"
     result = _expect_route(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"Delete primary+standby [3]: FIB entry should be gone, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Delete primary+standby [3]: FIB entry should be gone, got {result}"
 
 
 def test_delete_standby_ipv4():
@@ -732,6 +740,7 @@ def test_delete_primary_then_standby_ipv6():
 # Test: deletion without specifying distance
 # ---------------------------------------------------------------------------
 
+
 def run_delete_without_distance(ipv6=False):
     """
     Deletion always uses a lazy search keyed on nexthop identity; distance and
@@ -753,22 +762,22 @@ def run_delete_without_distance(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: install at non-default AD 50
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} 50\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 50\n")
     result = _expect_distances(r1, prefix, {50}, ipv6)
     assert result is None, f"Delete without distance [1]: expected {{50}}, got {result}"
 
     # Step 2: delete without specifying distance
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh1}\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1}\n")
 
     # Step 3: route must be gone from RIB and running-config
     result = _expect_distances(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"Delete without distance [3]: AD 50 route not removed without distance; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Delete without distance [3]: AD 50 route not removed without distance; got {result}"
     result = _expect_running(r1, prefix, [], ipv6)
-    assert result is None, (
-        f"Delete without distance [3]: stale running-config entry after delete; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Delete without distance [3]: stale running-config entry after delete; got {result}"
 
 
 def test_delete_without_distance_ipv4():
@@ -785,6 +794,7 @@ def test_delete_without_distance_ipv6():
 # Test: ECMP validation — blackhole/non-blackhole mixing
 # ---------------------------------------------------------------------------
 
+
 def run_ecmp_blackhole_mixing(ipv6=False):
     """
     Adding a blackhole nexthop to a route that already has a non-blackhole
@@ -795,7 +805,7 @@ def run_ecmp_blackhole_mixing(ipv6=False):
       1. Install a regular route via NH1.
       2. Attempt to add a Null0 (blackhole) nexthop for the same prefix at
          the same implicit (distance=1, metric=0).  The commit must fail.
-      3. Verify that "% Configuration failed" appears in the VTY output.
+      3. Verify that the commit is refused.
       4. Verify that the Null0 nexthop is absent from running-config.
       5. Verify that the original NH1 route is still active.
       6. Clean up.
@@ -810,40 +820,36 @@ def run_ecmp_blackhole_mixing(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: install a regular route via NH1 (distance=1, metric=0)
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1}\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1}\n")
     result = _expect_route(r1, prefix, {nh1}, ipv6)
-    assert result is None, (
-        f"Blackhole mixing [1]: expected {nh1} active, got {result}"
-    )
+    assert result is None, f"Blackhole mixing [1]: expected {nh1} active, got {result}"
 
     # Step 2: attempt to add a Null0 nexthop — must be rejected
-    output = r1.vtysh_cmd(
-        f"configure terminal\nip{ip_ver} route {prefix} Null0\n"
-    )
+    output = static_model.configure(r1, [f"ip{ip_ver} route {prefix} Null0"])
 
-    # Step 3: VTY must report a configuration failure
-    assert "% Configuration failed" in output, (
-        f"Blackhole mixing [3]: expected config failure, got: {output!r}"
-    )
+    # Step 3: the commit must be refused
+    assert (
+        output is not True
+    ), f"Blackhole mixing [3]: expected config failure, got: {output!r}"
 
     # Step 4: Null0 must not appear in running-config
-    running = _running_config_routes(r1, prefix, ipv6)
-    assert not any("Null0" in line for line in running), (
-        f"Blackhole mixing [4]: Null0 unexpectedly in running-config: {running}"
-    )
+    running = _running_route(r1, prefix)
+    assert (
+        "blackhole" not in running
+    ), f"Blackhole mixing [4]: Null0 unexpectedly in running-config: {running}"
 
     # Step 5: original NH1 route must still be active
     result = _expect_route(r1, prefix, {nh1}, ipv6)
-    assert result is None, (
-        f"Blackhole mixing [5]: expected {nh1} still active, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Blackhole mixing [5]: expected {nh1} still active, got {result}"
 
     # Step 6: clean up
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh1}\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1}\n")
     result = _expect_distances(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"Blackhole mixing [cleanup]: route not removed; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Blackhole mixing [cleanup]: route not removed; got {result}"
 
 
 def test_ecmp_blackhole_mixing_ipv4():
@@ -860,6 +866,7 @@ def test_ecmp_blackhole_mixing_ipv6():
 # Test: ECMP validation — count limit (zebra started with -e 2)
 # ---------------------------------------------------------------------------
 
+
 def run_ecmp_count_limit(ipv6=False):
     """
     With zebra_ecmp_count=2 (zebra -e 2), a third nexthop at the same
@@ -871,7 +878,7 @@ def run_ecmp_count_limit(ipv6=False):
          Both must succeed (count=2 == limit).
       2. Attempt to add NH3 at the same (distance, metric).
          The commit must fail (count would be 3 > 2).
-      3. Verify "% Configuration failed" is in the VTY output.
+      3. Verify that the commit is refused.
       4. Verify NH3 is absent from running-config.
       5. Verify both NH1 and NH2 are still active (ECMP group intact).
       6. Clean up.
@@ -888,48 +895,43 @@ def run_ecmp_count_limit(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: two nexthops — must succeed (fills the ECMP group exactly)
-    r1.vtysh_multicmd(
-        f"configure\n"
-        f"ip{ip_ver} route {prefix} {nh1}\n"
-        f"ip{ip_ver} route {prefix} {nh2}\n"
+    static_model.lines_ok(
+        r1, f"ip{ip_ver} route {prefix} {nh1}\n" f"ip{ip_ver} route {prefix} {nh2}\n"
     )
     result = _expect_route(r1, prefix, {nh1, nh2}, ipv6)
-    assert result is None, (
-        f"ECMP count limit [1]: expected {nh1},{nh2} active, got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP count limit [1]: expected {nh1},{nh2} active, got {result}"
 
     # Step 2: third nexthop — must be rejected (would exceed the limit of 2)
-    output = r1.vtysh_cmd(
-        f"configure terminal\nip{ip_ver} route {prefix} {nh3}\n"
-    )
+    output = static_model.configure(r1, [f"ip{ip_ver} route {prefix} {nh3}"])
 
-    # Step 3: VTY must report a configuration failure
-    assert "% Configuration failed" in output, (
-        f"ECMP count limit [3]: expected config failure, got: {output!r}"
-    )
+    # Step 3: the commit must be refused
+    assert (
+        output is not True
+    ), f"ECMP count limit [3]: expected config failure, got: {output!r}"
 
     # Step 4: NH3 must not appear in running-config
-    running = _running_config_routes(r1, prefix, ipv6)
-    assert not any(nh3 in line for line in running), (
-        f"ECMP count limit [4]: {nh3} unexpectedly in running-config: {running}"
-    )
+    running = _running_route(r1, prefix)
+    assert not _gateway(
+        running, nh3
+    ), f"ECMP count limit [4]: {nh3} unexpectedly in running-config: {running}"
 
     # Step 5: original ECMP group (NH1+NH2) must still be active
     result = _expect_route(r1, prefix, {nh1, nh2}, ipv6)
-    assert result is None, (
-        f"ECMP count limit [5]: expected {nh1},{nh2} still active, got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP count limit [5]: expected {nh1},{nh2} still active, got {result}"
 
     # Step 6: clean up
-    r1.vtysh_multicmd(
-        f"configure\n"
-        f"no ip{ip_ver} route {prefix} {nh1}\n"
-        f"no ip{ip_ver} route {prefix} {nh2}\n"
+    static_model.lines_ok(
+        r1,
+        f"no ip{ip_ver} route {prefix} {nh1}\n" f"no ip{ip_ver} route {prefix} {nh2}\n",
     )
     result = _expect_distances(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"ECMP count limit [cleanup]: route not removed; got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP count limit [cleanup]: route not removed; got {result}"
 
 
 def test_ecmp_count_limit_ipv4():
@@ -946,6 +948,7 @@ def test_ecmp_count_limit_ipv6():
 # Test: ECMP count limit enforced when distance is modified
 # ---------------------------------------------------------------------------
 
+
 def run_ecmp_count_limit_distance_modify(ipv6=False):
     """
     Moving a nexthop into a full ECMP group by changing its distance must
@@ -957,7 +960,7 @@ def run_ecmp_count_limit_distance_modify(ipv6=False):
       2. Install NH3 at AD=20 (a separate group; succeeds).
       3. Attempt to change NH3's distance to AD=10.  The commit must fail
          because the target group already has 2 nexthops.
-      4. Verify "% Configuration failed" in VTY output.
+      4. Verify that the commit is refused.
       5. Verify NH3 is still present at AD=20 in running-config.
       6. Verify NH1 and NH2 are still active at AD=10.
       7. Clean up.
@@ -974,58 +977,52 @@ def run_ecmp_count_limit_distance_modify(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1+2: fill AD=10 group, add NH3 at AD=20
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"ip{ip_ver} route {prefix} {nh1} 10\n"
         f"ip{ip_ver} route {prefix} {nh2} 10\n"
-        f"ip{ip_ver} route {prefix} {nh3} 20\n"
+        f"ip{ip_ver} route {prefix} {nh3} 20\n",
     )
     result = _expect_route(r1, prefix, {nh1, nh2}, ipv6)
-    assert result is None, (
-        f"Count limit distance modify [1]: expected {nh1},{nh2} active, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Count limit distance modify [1]: expected {nh1},{nh2} active, got {result}"
     result = _expect_distances(r1, prefix, {10, 20}, ipv6)
-    assert result is None, (
-        f"Count limit distance modify [2]: expected distances {{10,20}}, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Count limit distance modify [2]: expected distances {{10,20}}, got {result}"
 
     # Step 3: try to move NH3 into the full AD=10 group
-    output = r1.vtysh_cmd(
-        f"configure terminal\nip{ip_ver} route {prefix} {nh3} 10\n"
-    )
+    output = static_model.configure(r1, [f"ip{ip_ver} route {prefix} {nh3} 10"])
 
     # Step 4: must fail
-    assert "% Configuration failed" in output, (
-        f"Count limit distance modify [4]: expected config failure, got: {output!r}"
-    )
+    assert (
+        output is not True
+    ), f"Count limit distance modify [4]: expected config failure, got: {output!r}"
 
     # Step 5: NH3 must still be at AD=20 in running-config
-    running = _running_config_routes(r1, prefix, ipv6)
-    nh3_lines = [l for l in running if nh3 in l]
-    assert any(f"{nh3} 20" in l for l in nh3_lines), (
-        f"Count limit distance modify [5]: NH3 not at AD=20 in running-config: {running}"
-    )
-    assert not any(f"{nh3} 10" in l for l in nh3_lines), (
-        f"Count limit distance modify [5]: NH3 unexpectedly at AD=10: {running}"
-    )
+    running = _running_route(r1, prefix)
+    assert (
+        _gateway(running, nh3).get("distance") == 20
+    ), f"Count limit distance modify [5]: NH3 not at AD=20 in running-config: {running}"
 
     # Step 6: ECMP group at AD=10 intact
     result = _expect_route(r1, prefix, {nh1, nh2}, ipv6)
-    assert result is None, (
-        f"Count limit distance modify [6]: expected {nh1},{nh2} still active, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Count limit distance modify [6]: expected {nh1},{nh2} still active, got {result}"
 
     # Step 7: clean up
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"no ip{ip_ver} route {prefix} {nh1} 10\n"
         f"no ip{ip_ver} route {prefix} {nh2} 10\n"
-        f"no ip{ip_ver} route {prefix} {nh3} 20\n"
+        f"no ip{ip_ver} route {prefix} {nh3} 20\n",
     )
     result = _expect_distances(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"Count limit distance modify [cleanup]: route not removed; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Count limit distance modify [cleanup]: route not removed; got {result}"
 
 
 def test_ecmp_count_limit_distance_modify_ipv4():
@@ -1042,6 +1039,7 @@ def test_ecmp_count_limit_distance_modify_ipv6():
 # Test: ECMP count limit enforced when metric is modified
 # ---------------------------------------------------------------------------
 
+
 def run_ecmp_count_limit_metric_modify(ipv6=False):
     """
     Moving a nexthop into a full ECMP group by changing its metric must
@@ -1051,7 +1049,7 @@ def run_ecmp_count_limit_metric_modify(ipv6=False):
       1. Install NH1 and NH2 at metric=0 (fills the group; count=2=limit).
       2. Install NH3 at metric=100 (a separate group; succeeds).
       3. Attempt to change NH3's metric to 0.  The commit must fail.
-      4. Verify "% Configuration failed" in VTY output.
+      4. Verify that the commit is refused.
       5. Verify NH3 is still at metric=100 in running-config.
       6. Verify NH1 and NH2 are still active.
       7. Clean up.
@@ -1068,51 +1066,48 @@ def run_ecmp_count_limit_metric_modify(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1+2: fill metric=0 group, add NH3 at metric=100
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"ip{ip_ver} route {prefix} {nh1}\n"
         f"ip{ip_ver} route {prefix} {nh2}\n"
-        f"ip{ip_ver} route {prefix} {nh3} metric 100\n"
+        f"ip{ip_ver} route {prefix} {nh3} metric 100\n",
     )
     result = _expect_route(r1, prefix, {nh1, nh2}, ipv6)
-    assert result is None, (
-        f"Count limit metric modify [1]: expected {nh1},{nh2} active, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Count limit metric modify [1]: expected {nh1},{nh2} active, got {result}"
 
     # Step 3: try to move NH3 into the full metric=0 group
-    output = r1.vtysh_cmd(
-        f"configure terminal\nip{ip_ver} route {prefix} {nh3}\n"
-    )
+    output = static_model.configure(r1, [f"ip{ip_ver} route {prefix} {nh3}"])
 
     # Step 4: must fail
-    assert "% Configuration failed" in output, (
-        f"Count limit metric modify [4]: expected config failure, got: {output!r}"
-    )
+    assert (
+        output is not True
+    ), f"Count limit metric modify [4]: expected config failure, got: {output!r}"
 
     # Step 5: NH3 must still show metric=100 in running-config
-    running = _running_config_routes(r1, prefix, ipv6)
-    nh3_lines = [l for l in running if nh3 in l]
-    assert any("metric 100" in l for l in nh3_lines), (
-        f"Count limit metric modify [5]: NH3 not at metric=100 in running-config: {running}"
-    )
+    running = _running_route(r1, prefix)
+    assert (
+        _gateway(running, nh3).get("metric") == 100
+    ), f"Count limit metric modify [5]: NH3 not at metric=100 in running-config: {running}"
 
     # Step 6: ECMP group at metric=0 intact
     result = _expect_route(r1, prefix, {nh1, nh2}, ipv6)
-    assert result is None, (
-        f"Count limit metric modify [6]: expected {nh1},{nh2} still active, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Count limit metric modify [6]: expected {nh1},{nh2} still active, got {result}"
 
     # Step 7: clean up
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"no ip{ip_ver} route {prefix} {nh1}\n"
         f"no ip{ip_ver} route {prefix} {nh2}\n"
-        f"no ip{ip_ver} route {prefix} {nh3} metric 100\n"
+        f"no ip{ip_ver} route {prefix} {nh3} metric 100\n",
     )
     result = _expect_distances(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"Count limit metric modify [cleanup]: route not removed; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Count limit metric modify [cleanup]: route not removed; got {result}"
 
 
 def test_ecmp_count_limit_metric_modify_ipv4():
@@ -1129,6 +1124,7 @@ def test_ecmp_count_limit_metric_modify_ipv6():
 # Test: blackhole mixing enforced when distance is modified
 # ---------------------------------------------------------------------------
 
+
 def run_ecmp_blackhole_mixing_distance_modify(ipv6=False):
     """
     Moving a blackhole nexthop into a group with non-blackhole nexthops
@@ -1138,7 +1134,7 @@ def run_ecmp_blackhole_mixing_distance_modify(ipv6=False):
       1. Install NH1 (non-blackhole) at AD=10.
       2. Install Null0 at AD=20.
       3. Attempt to change Null0's distance to AD=10.  Must fail.
-      4. Verify "% Configuration failed" in VTY output.
+      4. Verify that the commit is refused.
       5. Verify Null0 is still at AD=20 in running-config.
       6. Verify NH1 is still active at AD=10.
       7. Clean up.
@@ -1153,52 +1149,45 @@ def run_ecmp_blackhole_mixing_distance_modify(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1+2
-    r1.vtysh_multicmd(
-        f"configure\n"
-        f"ip{ip_ver} route {prefix} {nh1} 10\n"
-        f"ip{ip_ver} route {prefix} Null0 20\n"
+    static_model.lines_ok(
+        r1,
+        f"ip{ip_ver} route {prefix} {nh1} 10\n" f"ip{ip_ver} route {prefix} Null0 20\n",
     )
     result = _expect_route(r1, prefix, {nh1}, ipv6)
-    assert result is None, (
-        f"Blackhole mixing distance modify [1]: expected {nh1} active, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Blackhole mixing distance modify [1]: expected {nh1} active, got {result}"
 
     # Step 3: try to move Null0 into the non-blackhole AD=10 group
-    output = r1.vtysh_cmd(
-        f"configure terminal\nip{ip_ver} route {prefix} Null0 10\n"
-    )
+    output = static_model.configure(r1, [f"ip{ip_ver} route {prefix} Null0 10"])
 
     # Step 4: must fail
-    assert "% Configuration failed" in output, (
-        f"Blackhole mixing distance modify [4]: expected config failure, got: {output!r}"
-    )
+    assert (
+        output is not True
+    ), f"Blackhole mixing distance modify [4]: expected config failure, got: {output!r}"
 
     # Step 5: Null0 must still be at AD=20
-    running = _running_config_routes(r1, prefix, ipv6)
-    null0_lines = [l for l in running if "Null0" in l]
-    assert any("Null0 20" in l for l in null0_lines), (
-        f"Blackhole mixing distance modify [5]: Null0 not at AD=20: {running}"
-    )
-    assert not any("Null0 10" in l for l in null0_lines), (
-        f"Blackhole mixing distance modify [5]: Null0 moved to AD=10: {running}"
-    )
+    running = _running_route(r1, prefix)
+    assert (
+        running.get("blackhole", {}).get("distance") == 20
+    ), f"Blackhole mixing distance modify [5]: Null0 not at AD=20: {running}"
 
     # Step 6: NH1 still active
     result = _expect_route(r1, prefix, {nh1}, ipv6)
-    assert result is None, (
-        f"Blackhole mixing distance modify [6]: expected {nh1} active, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Blackhole mixing distance modify [6]: expected {nh1} active, got {result}"
 
     # Step 7: clean up
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"no ip{ip_ver} route {prefix} {nh1} 10\n"
-        f"no ip{ip_ver} route {prefix} Null0 20\n"
+        f"no ip{ip_ver} route {prefix} Null0 20\n",
     )
     result = _expect_distances(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"Blackhole mixing distance modify [cleanup]: route not removed; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Blackhole mixing distance modify [cleanup]: route not removed; got {result}"
 
 
 def test_ecmp_blackhole_mixing_distance_modify_ipv4():
@@ -1215,6 +1204,7 @@ def test_ecmp_blackhole_mixing_distance_modify_ipv6():
 # Test: blackhole mixing enforced when metric is modified
 # ---------------------------------------------------------------------------
 
+
 def run_ecmp_blackhole_mixing_metric_modify(ipv6=False):
     """
     Moving a blackhole nexthop into a group with non-blackhole nexthops
@@ -1224,7 +1214,7 @@ def run_ecmp_blackhole_mixing_metric_modify(ipv6=False):
       1. Install NH1 (non-blackhole) at metric=0.
       2. Install Null0 at metric=100.
       3. Attempt to change Null0's metric to 0.  Must fail.
-      4. Verify "% Configuration failed" in VTY output.
+      4. Verify that the commit is refused.
       5. Verify Null0 is still at metric=100 in running-config.
       6. Verify NH1 is still active.
       7. Clean up.
@@ -1239,49 +1229,46 @@ def run_ecmp_blackhole_mixing_metric_modify(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1+2
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"ip{ip_ver} route {prefix} {nh1}\n"
-        f"ip{ip_ver} route {prefix} Null0 metric 100\n"
+        f"ip{ip_ver} route {prefix} Null0 metric 100\n",
     )
     result = _expect_route(r1, prefix, {nh1}, ipv6)
-    assert result is None, (
-        f"Blackhole mixing metric modify [1]: expected {nh1} active, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Blackhole mixing metric modify [1]: expected {nh1} active, got {result}"
 
     # Step 3: try to move Null0 into the non-blackhole metric=0 group
-    output = r1.vtysh_cmd(
-        f"configure terminal\nip{ip_ver} route {prefix} Null0\n"
-    )
+    output = static_model.configure(r1, [f"ip{ip_ver} route {prefix} Null0"])
 
     # Step 4: must fail
-    assert "% Configuration failed" in output, (
-        f"Blackhole mixing metric modify [4]: expected config failure, got: {output!r}"
-    )
+    assert (
+        output is not True
+    ), f"Blackhole mixing metric modify [4]: expected config failure, got: {output!r}"
 
     # Step 5: Null0 must still be at metric=100
-    running = _running_config_routes(r1, prefix, ipv6)
-    null0_lines = [l for l in running if "Null0" in l]
-    assert any("metric 100" in l for l in null0_lines), (
-        f"Blackhole mixing metric modify [5]: Null0 not at metric=100: {running}"
-    )
+    running = _running_route(r1, prefix)
+    assert (
+        running.get("blackhole", {}).get("metric") == 100
+    ), f"Blackhole mixing metric modify [5]: Null0 not at metric=100: {running}"
 
     # Step 6: NH1 still active
     result = _expect_route(r1, prefix, {nh1}, ipv6)
-    assert result is None, (
-        f"Blackhole mixing metric modify [6]: expected {nh1} active, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Blackhole mixing metric modify [6]: expected {nh1} active, got {result}"
 
     # Step 7: clean up
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"no ip{ip_ver} route {prefix} {nh1}\n"
-        f"no ip{ip_ver} route {prefix} Null0 metric 100\n"
+        f"no ip{ip_ver} route {prefix} Null0 metric 100\n",
     )
     result = _expect_distances(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"Blackhole mixing metric modify [cleanup]: route not removed; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Blackhole mixing metric modify [cleanup]: route not removed; got {result}"
 
 
 def test_ecmp_blackhole_mixing_metric_modify_ipv4():

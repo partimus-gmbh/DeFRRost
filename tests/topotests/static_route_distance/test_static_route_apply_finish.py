@@ -47,7 +47,7 @@ import sys
 
 import pytest
 
-from lib import topotest
+from lib import static_model, topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -118,14 +118,6 @@ def _active_nexthop_ips(router, prefix, ipv6=False):
     return result
 
 
-def _running_config_routes(router, prefix, ipv6=False):
-    """Return static-route lines for prefix from 'show running-config'."""
-    ip_ver = "v6" if ipv6 else ""
-    output = router.vtysh_cmd("show running-config")
-    keyword = f"ip{ip_ver} route {prefix}"
-    return [line.strip() for line in output.splitlines() if keyword in line]
-
-
 def _check_attrs(router, prefix, expected, ipv6=False):
     actual = _route_attr_set(router, prefix, ipv6)
     return None if actual == expected else actual
@@ -142,8 +134,9 @@ def _check_nhs(router, prefix, expected, ipv6=False):
 
 
 def _check_running(router, prefix, expected_lines, ipv6=False):
-    actual = set(_running_config_routes(router, prefix, ipv6))
-    return None if actual == set(expected_lines) else actual
+    """None when frr-static holds the route of prefix as expected_lines
+    alone set it, else the entry it holds."""
+    return static_model.route_is(router, prefix, expected_lines)
 
 
 def _expect_attrs(router, prefix, expected, ipv6=False):
@@ -198,42 +191,40 @@ def run_tag_metric_combined(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1
-    r1.vtysh_multicmd(
-        f"configure\nip{ip_ver} route {prefix} {nh1} 10 metric 100 tag 100\n"
+    static_model.lines_ok(
+        r1, f"ip{ip_ver} route {prefix} {nh1} 10 metric 100 tag 100\n"
     )
 
     # Step 2
     result = _expect_attrs(r1, prefix, {(10, 100, 100)}, ipv6)
-    assert result is None, (
-        f"tag+metric combined [2]: expected {{(10,100,100)}}, got {result}"
-    )
+    assert (
+        result is None
+    ), f"tag+metric combined [2]: expected {{(10,100,100)}}, got {result}"
 
     # Step 3: change both tag and metric in one command
-    r1.vtysh_multicmd(
-        f"configure\nip{ip_ver} route {prefix} {nh1} 10 metric 200 tag 200\n"
+    static_model.lines_ok(
+        r1, f"ip{ip_ver} route {prefix} {nh1} 10 metric 200 tag 200\n"
     )
 
     # Step 4: new attrs present, old metric=100 entry gone
     result = _expect_attrs(r1, prefix, {(10, 200, 200)}, ipv6)
-    assert result is None, (
-        f"tag+metric combined [4]: expected {{(10,200,200)}}, got {result}"
-    )
+    assert (
+        result is None
+    ), f"tag+metric combined [4]: expected {{(10,200,200)}}, got {result}"
 
     # Step 5: running-config
     expected_line = f"ip{ip_ver} route {prefix} {nh1} tag 200 10 metric 200"
     result = _expect_running(r1, prefix, [expected_line], ipv6)
-    assert result is None, (
-        f"tag+metric combined [5]: running-config mismatch; got {result}"
-    )
+    assert (
+        result is None
+    ), f"tag+metric combined [5]: running-config mismatch; got {result}"
 
     # Step 6: clean up
-    r1.vtysh_multicmd(
-        f"configure\nno ip{ip_ver} route {prefix} {nh1} 10 metric 200 tag 200\n"
+    static_model.lines_ok(
+        r1, f"no ip{ip_ver} route {prefix} {nh1} 10 metric 200 tag 200\n"
     )
     result = _expect_attrs(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"tag+metric combined [cleanup]: RIB not empty; got {result}"
-    )
+    assert result is None, f"tag+metric combined [cleanup]: RIB not empty; got {result}"
 
 
 def test_tag_metric_combined_ipv4():
@@ -274,36 +265,36 @@ def run_distance_metric_combined(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} 10 metric 100\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 10 metric 100\n")
 
     # Step 2
     result = _expect_attrs(r1, prefix, {(10, 100, 0)}, ipv6)
-    assert result is None, (
-        f"dist+metric combined [2]: expected {{(10,100,0)}}, got {result}"
-    )
+    assert (
+        result is None
+    ), f"dist+metric combined [2]: expected {{(10,100,0)}}, got {result}"
 
     # Step 3: change distance and metric together
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} 20 metric 200\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 20 metric 200\n")
 
     # Step 4: new attrs present, old (dist=10, metric=100) entry gone
     result = _expect_attrs(r1, prefix, {(20, 200, 0)}, ipv6)
-    assert result is None, (
-        f"dist+metric combined [4]: expected {{(20,200,0)}}, got {result}"
-    )
+    assert (
+        result is None
+    ), f"dist+metric combined [4]: expected {{(20,200,0)}}, got {result}"
 
     # Step 5: running-config
     expected_line = f"ip{ip_ver} route {prefix} {nh1} 20 metric 200"
     result = _expect_running(r1, prefix, [expected_line], ipv6)
-    assert result is None, (
-        f"dist+metric combined [5]: running-config mismatch; got {result}"
-    )
+    assert (
+        result is None
+    ), f"dist+metric combined [5]: running-config mismatch; got {result}"
 
     # Step 6: clean up
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh1} 20 metric 200\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1} 20 metric 200\n")
     result = _expect_attrs(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"dist+metric combined [cleanup]: RIB not empty; got {result}"
-    )
+    assert (
+        result is None
+    ), f"dist+metric combined [cleanup]: RIB not empty; got {result}"
 
 
 def test_distance_metric_combined_ipv4():
@@ -344,42 +335,38 @@ def run_tag_distance_metric_combined(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1
-    r1.vtysh_multicmd(
-        f"configure\nip{ip_ver} route {prefix} {nh1} 10 metric 100 tag 100\n"
+    static_model.lines_ok(
+        r1, f"ip{ip_ver} route {prefix} {nh1} 10 metric 100 tag 100\n"
     )
 
     # Step 2
     result = _expect_attrs(r1, prefix, {(10, 100, 100)}, ipv6)
-    assert result is None, (
-        f"tag+dist+metric [2]: expected {{(10,100,100)}}, got {result}"
-    )
+    assert (
+        result is None
+    ), f"tag+dist+metric [2]: expected {{(10,100,100)}}, got {result}"
 
     # Step 3: change all three in one command
-    r1.vtysh_multicmd(
-        f"configure\nip{ip_ver} route {prefix} {nh1} 20 metric 200 tag 200\n"
+    static_model.lines_ok(
+        r1, f"ip{ip_ver} route {prefix} {nh1} 20 metric 200 tag 200\n"
     )
 
     # Step 4: new attrs present, old (dist=10, metric=100, tag=100) entry gone
     result = _expect_attrs(r1, prefix, {(20, 200, 200)}, ipv6)
-    assert result is None, (
-        f"tag+dist+metric [4]: expected {{(20,200,200)}}, got {result}"
-    )
+    assert (
+        result is None
+    ), f"tag+dist+metric [4]: expected {{(20,200,200)}}, got {result}"
 
     # Step 5: running-config
     expected_line = f"ip{ip_ver} route {prefix} {nh1} tag 200 20 metric 200"
     result = _expect_running(r1, prefix, [expected_line], ipv6)
-    assert result is None, (
-        f"tag+dist+metric [5]: running-config mismatch; got {result}"
-    )
+    assert result is None, f"tag+dist+metric [5]: running-config mismatch; got {result}"
 
     # Step 6: clean up
-    r1.vtysh_multicmd(
-        f"configure\nno ip{ip_ver} route {prefix} {nh1} 20 metric 200 tag 200\n"
+    static_model.lines_ok(
+        r1, f"no ip{ip_ver} route {prefix} {nh1} 20 metric 200 tag 200\n"
     )
     result = _expect_attrs(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"tag+dist+metric [cleanup]: RIB not empty; got {result}"
-    )
+    assert result is None, f"tag+dist+metric [cleanup]: RIB not empty; got {result}"
 
 
 def test_tag_distance_metric_combined_ipv4():
@@ -430,35 +417,33 @@ def run_tag_noop_apply_finish(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: NH1 at distance 10 with tag 50
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} 10 tag 50\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 10 tag 50\n")
 
     # Step 2: NH2 at distance 10 with tag 100; max-wins → pn->tag = 100
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh2} 10 tag 100\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh2} 10 tag 100\n")
 
     # Step 3: both NH1 and NH2 active; path tag = 100
     result = _expect_nhs(r1, prefix, {nh1, nh2}, ipv6)
-    assert result is None, (
-        f"tag no-op [3]: expected both nexthops active, got {result}"
-    )
+    assert result is None, f"tag no-op [3]: expected both nexthops active, got {result}"
     result = _expect_tag(r1, prefix, 100, ipv6)
     assert result is None, f"tag no-op [3]: expected tag 100, got {result}"
 
     # Step 4: raise NH1's tag to 100 (matches current max → no-op in tag_modify)
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} 10 tag 100\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 10 tag 100\n")
 
     # Step 5: both NH1 and NH2 still active with tag 100
     result = _expect_nhs(r1, prefix, {nh1, nh2}, ipv6)
-    assert result is None, (
-        f"tag no-op [5]: expected both nexthops active after no-op, got {result}"
-    )
+    assert (
+        result is None
+    ), f"tag no-op [5]: expected both nexthops active after no-op, got {result}"
     result = _expect_tag(r1, prefix, 100, ipv6)
     assert result is None, f"tag no-op [5]: expected tag 100 after no-op, got {result}"
 
     # Step 6: clean up
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"no ip{ip_ver} route {prefix} {nh1} 10 tag 100\n"
-        f"no ip{ip_ver} route {prefix} {nh2} 10 tag 100\n"
+        f"no ip{ip_ver} route {prefix} {nh2} 10 tag 100\n",
     )
     result = _expect_attrs(r1, prefix, set(), ipv6)
     assert result is None, f"tag no-op [cleanup]: RIB not empty; got {result}"
