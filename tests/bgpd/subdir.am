@@ -1350,3 +1350,13 @@ tests_bgpd_test_bgp_rib_walk_model_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_rib_walk_model_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_rib_walk_model_SOURCES = tests/bgpd/test_bgp_rib_walk_model.c
 EXTRA_DIST += tests/bgpd/test_bgp_rib_walk_model.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_process_queue
+endif
+tests_bgpd_test_bgp_process_queue_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_process_queue_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_process_queue_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_process_queue_SOURCES = tests/bgpd/test_bgp_process_queue.c
+EXTRA_DIST += tests/bgpd/test_bgp_process_queue.py
