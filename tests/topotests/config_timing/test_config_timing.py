@@ -32,7 +32,7 @@ import time
 
 import pytest
 
-from lib import static_model, topotest
+from lib import mgmt_edit, static_model, topotest
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
@@ -64,6 +64,27 @@ def tgen(request):
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
+
+
+ROUTE = (
+    static_model.L3VPN % "default"
+) + "/frr-static:static-routes/route[prefix='%s']"
+
+
+def route_tree(net):
+    "The services tree of one route to net through lo, for a merge."
+    return {
+        static_model.SERVICES: {
+            "l3vpn": [
+                {
+                    "name": "default",
+                    "frr-static:static-routes": {
+                        "route": [{"prefix": str(net), "interface": [{"name": "lo"}]}]
+                    },
+                }
+            ]
+        }
+    }
 
 
 def get_ip_networks(super_prefix, base_count, count):
@@ -98,23 +119,19 @@ def test_static_timing(tgen):
         iptype = "IPv6" if do_ipv6 else "IPv4"
         if super_prefix is None:
             super_prefix = "2001::/48" if do_ipv6 else "10.0.0.0/8"
-        via = "lo"
         optyped = "added" if add else "removed"
 
         for rname, router in router_list.items():
             router.logger.info("{} {} static {} routes".format(optype, count, iptype))
 
-            lines = []
-            for i, net in enumerate(get_ip_networks(super_prefix, base_count, count)):
-                if i in bad_indices:
-                    if add:
-                        lines.append("ip route {} {} bad_input".format(net, via))
-                    else:
-                        lines.append("no ip route {} {} bad_input".format(net, via))
-                elif add:
-                    lines.append("ip route {} {}".format(net, via))
+            edits = []
+            for net in get_ip_networks(super_prefix, base_count, count):
+                if add:
+                    edits.append(
+                        ("merge", "/" + static_model.SERVICES, route_tree(net))
+                    )
                 else:
-                    lines.append("no ip route {} {}".format(net, via))
+                    edits.append(("remove", ROUTE % net, None))
 
             # Enable debug
             if en_dbg:
@@ -122,12 +139,12 @@ def test_static_timing(tgen):
 
             # Apply the routes to frr-static in one commit
             tstamp = datetime.datetime.now()
-            static_model.lines_ok(router, lines)
+            mgmt_edit.edits_input_ok(router, edits)
             delta = (datetime.datetime.now() - tstamp).total_seconds()
             tot_delta += delta
 
             router.logger.debug(
-                "\n{} route lines applied in {}s".format(len(lines), delta)
+                "\n{} route edits applied in {}s".format(len(edits), delta)
             )
 
         limit_delta = base_delta * d_multiplier
@@ -145,8 +162,8 @@ def test_static_timing(tgen):
     router = tgen.gears["r1"]
     output = router.net.cmd_legacy("vtysh -h | grep address-sanitizer", warn=False)
     if output == "":
-        # each commit sends the l3vpn's whole tree of routes as one
-        # argument of vtysh: two sets of 500 stay below its size limit
+        # one MD-CLI line per route: 10k of them take longer than a
+        # client of mgmtd may
         logger.info("No Address Sanitizer, generating 500 routes")
         prefix_count = 500
     else:

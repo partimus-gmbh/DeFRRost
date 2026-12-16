@@ -220,6 +220,22 @@ def vtysh_lines(node, lines):
     return _client(node, "vtysh " + args)
 
 
+def vtysh_input(node, lines):
+    """Run lines in one vtysh as its standard input: exit status and output.
+    No limit on the number of lines, unlike vtysh_lines(). vtysh goes on
+    after a line that fails: check the output with rejections()."""
+    return _config(node, "\n".join(lines) + "\n")
+
+
+def edits_input_ok(node, edits):
+    """edits_ok() for many edits: the session goes to vtysh as its input,
+    each edit a line of its own. mgmtd takes one line of at most 8 KiB, so
+    each edit stays small, and the commit is still one."""
+    status, out = vtysh_input(node, _session(edits))
+    vtysh_ok(node, "%d edits" % len(edits), status, out)
+    assert "error" not in out.lower(), "%s: edits failed\n%s" % (node.name, out)
+
+
 def _edit_status(node, op, xpath, data=None):
     """An edit of the MD-CLI, committed in an exclusive session of its own:
     vtysh's exit status and output. Not for a test: nothing is checked
