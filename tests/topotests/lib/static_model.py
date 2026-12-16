@@ -24,6 +24,7 @@ import shlex
 import sys
 
 from lib.mgmt_edit import _edits_result
+from lib.topogen import get_topogen
 
 SERVICES = "frr-services:services"
 L3VPN = "/frr-services:services/l3vpn[name='%s']"
@@ -73,6 +74,27 @@ def running(node):
     if out in ("", "(null)", "{}"):
         return {}
     return json.loads(out).get(SERVICES, {})
+
+
+def with_routes(node, tree):
+    """tree, the content of a replace of the services ({SERVICES: {...}}),
+    with the static routes node runs: each l3vpn keeps its routes, an l3vpn
+    that tree does not hold comes with its routes only, routes that tree
+    sets for an l3vpn stay as they are. A test that puts the whole
+    services so changes every service but the static routes, which
+    classic lines kept beside the services."""
+    tree = copy.deepcopy(tree)
+    l3vpns = tree.setdefault(SERVICES, {}).setdefault("l3vpn", [])
+    entries = {entry["name"]: entry for entry in l3vpns}
+    for entry in running(node).get("l3vpn", []):
+        if tool.TOP not in entry:
+            continue
+        mine = entries.get(entry["name"])
+        if mine is None:
+            mine = {k: entry[k] for k in ("name", "vrf") if k in entry}
+            l3vpns.append(mine)
+        mine.setdefault(tool.TOP, copy.deepcopy(entry[tool.TOP]))
+    return tree
 
 
 def changed(services, lines):
@@ -173,7 +195,10 @@ def vtysh_cmd(node, text, **kwargs):
 
 def vtysh_args(node, cmdline):
     """vtysh_cmd() for a shell command line "vtysh -c LINE -c LINE ...",
-    as a test sends it with node.cmd() or node.run()."""
+    as a test sends it with node.cmd() or node.run(). node is a router of
+    the topology or the net's node of one (tgen.net[name])."""
+    if not hasattr(node, "vtysh_cmd"):
+        node = get_topogen().gears[node.name]
     words = shlex.split(cmdline)
     assert words and words[0] == "vtysh", cmdline
     lines = [words[i + 1] for i, w in enumerate(words[:-1]) if w == "-c"]
