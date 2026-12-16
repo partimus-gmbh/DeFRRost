@@ -82,6 +82,8 @@ bgpd/bgp_neighbor_cfg.c
 bgpd/bgp_neighbor_cfg.h
 bgpd/bgp_profile.c
 bgpd/bgp_profile.h
+bgpd/bgp_rd_entry.c
+bgpd/bgp_rd_entry.h
 bgpd/bgp_rd_index.c
 bgpd/bgp_rd_index.h
 bgpd/bgp_rpki_cfg.h

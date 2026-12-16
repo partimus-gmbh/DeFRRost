@@ -71,6 +71,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_packet.c \
 	bgpd/bgp_pbr.c \
 	bgpd/bgp_rd.c \
+	bgpd/bgp_rd_entry.c \
 	bgpd/bgp_regex.c \
 	bgpd/bgp_route.c \
 	bgpd/bgp_routemap.c \
@@ -176,6 +177,7 @@ noinst_HEADERS += \
 	bgpd/bgp_packet.h \
 	bgpd/bgp_pbr.h \
 	bgpd/bgp_rd.h \
+	bgpd/bgp_rd_entry.h \
 	bgpd/bgp_regex.h \
 	bgpd/bgp_rpki.h \
 	bgpd/bgp_rpki_cfg.h \
