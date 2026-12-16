@@ -28,6 +28,15 @@ extern const struct frr_yang_module_info frr_system_nb_info;
  */
 extern bool system_model_holds_host(const struct lyd_node *root);
 
+/*
+ * Whether the configuration tree of dnode (any node of it) allows the
+ * reserved address ranges (0.0.0.0/8, 127.0.0.0/8): what a validator
+ * reads, so a tree is judged the same in any commit and at a start. The
+ * value the process applied (cmd_allow_reserved_ranges_get()) is for the
+ * checks at run time.
+ */
+extern bool system_allow_reserved_ranges(const struct lyd_node *dnode);
+
 #ifdef __cplusplus
 }
 #endif

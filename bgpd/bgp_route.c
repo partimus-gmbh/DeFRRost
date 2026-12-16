@@ -6053,7 +6053,7 @@ bool bgp_update_martian_nexthop(struct bgp *bgp, afi_t afi, safi_t safi,
 	 */
 	if (bgp_attr_exists(attr, BGP_ATTR_NEXT_HOP))
 		nh_invalid = (attr->nexthop.s_addr == INADDR_ANY ||
-			      !ipv4_unicast_valid(&attr->nexthop) ||
+			      !ipv4_unicast_valid(&attr->nexthop, cmd_allow_reserved_ranges_get()) ||
 			      bgp_nexthop_self(bgp, afi, type, stype, attr, dest));
 
 	/* If MP_NEXTHOP is present, validate it. */
@@ -6070,7 +6070,8 @@ bool bgp_update_martian_nexthop(struct bgp *bgp, afi_t afi, safi_t safi,
 		case BGP_ATTR_NHLEN_IPV4:
 		case BGP_ATTR_NHLEN_VPNV4:
 			nh_invalid = (attr->mp_nexthop_global_in.s_addr == INADDR_ANY ||
-				      !ipv4_unicast_valid(&attr->mp_nexthop_global_in) ||
+				      !ipv4_unicast_valid(&attr->mp_nexthop_global_in,
+							  cmd_allow_reserved_ranges_get()) ||
 				      bgp_nexthop_self(bgp, afi, type, stype, attr, dest));
 			break;
 

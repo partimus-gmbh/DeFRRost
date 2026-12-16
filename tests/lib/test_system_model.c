@@ -13,7 +13,10 @@
  * - 'clear log cmdline-targets' removes the start option's file and
  *   leaves the configuration's;
  * - the record format that 'show logging' prints and the live monitor
- *   sends is the configuration's also without a log file.
+ *   sends is the configuration's also without a log file;
+ * - allow-reserved-ranges as a validator reads it from a tree, for each
+ *   state of the leaf of either model (unset, false, true): frr-system's
+ *   when set, else frr-host's, never the value the process applied.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -120,6 +123,52 @@ static void host_cases(void)
 	check("host: from frr-host to frr-system in one commit", host_name_is("r3"));
 	commit("{}");
 	check("host: name removed gives back the system's", host_name_is(names.nodename));
+}
+
+/* The tree of json, validated (its defaults made), not committed. */
+static struct lyd_node *tree(const char *json)
+{
+	struct lyd_node *dnode = NULL;
+
+	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,
+			       LYD_VALIDATE_NO_STATE, &dnode) ||
+	    !dnode) {
+		printf("   libyang refuses %s: %s\n", json, ly_last_errmsg());
+		exit(1);
+	}
+	return dnode;
+}
+
+static void reserved_cases(void)
+{
+	static const char *const states[] = { NULL, "false", "true" };
+	char json[256], name[128];
+	struct lyd_node *dnode;
+	bool want;
+
+	for (size_t sys = 0; sys < array_size(states); sys++)
+		for (size_t old = 0; old < array_size(states); old++) {
+			snprintfrr(json, sizeof(json), "{%s%s%s%s%s%s%s}",
+				   states[sys]
+					   ? "\"frr-system:system\": {\"allow-reserved-ranges\": "
+					   : "",
+				   states[sys] ?: "", states[sys] ? "}" : "",
+				   states[sys] && states[old] ? ", " : "",
+				   states[old] ? "\"frr-host:host\": {\"allow-reserved-ranges\": "
+					       : "",
+				   states[old] ?: "", states[old] ? "}" : "");
+			want = states[sys] ? !strcmp(states[sys], "true")
+					   : states[old] && !strcmp(states[old], "true");
+			dnode = tree(json);
+			snprintfrr(name, sizeof(name),
+				   "reserved ranges: frr-system %s, frr-host %s",
+				   states[sys] ?: "unset", states[old] ?: "unset");
+			/* the value the process applied is the opposite: not read */
+			host.allow_reserved_ranges = !want;
+			check(name, system_allow_reserved_ranges(dnode) == want);
+			lyd_free_all(dnode);
+		}
+	host.allow_reserved_ranges = false;
 }
 
 #define SYS_LOGGING(body) "{\"frr-system:system\": {\"logging\": {" body "}}}"
@@ -290,6 +339,7 @@ int main(int argc, char **argv)
 	host_cases();
 	logging_cases();
 	record_format_cases();
+	reserved_cases();
 
 	printf("end.\n");
 

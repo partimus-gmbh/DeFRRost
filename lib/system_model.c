@@ -47,6 +47,18 @@ bool system_model_holds_host(const struct lyd_node *root)
 	return root && system_host_first_set(root);
 }
 
+bool system_allow_reserved_ranges(const struct lyd_node *dnode)
+{
+	const struct lyd_node *leaf;
+
+	leaf = yang_dnode_get(dnode, SYSTEM_MODEL_TOP "/allow-reserved-ranges");
+	if (leaf && !CHECK_FLAG(leaf->flags, LYD_DEFAULT))
+		return yang_dnode_get_bool(leaf, NULL);
+	/* frr-host's leaf, the older model's */
+	leaf = yang_dnode_get(dnode, "/frr-host:host/allow-reserved-ranges");
+	return leaf && yang_dnode_get_bool(leaf, NULL);
+}
+
 static int system_validate_candidate(const struct nb_config *candidate,
 				     const struct nb_config_cbs *changes, char *errmsg,
 				     size_t errmsg_len)

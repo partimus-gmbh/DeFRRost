@@ -33,6 +33,10 @@ CASES = [
     "record format: frr-system's without a log file, the start option's file",
     "record format: frr-logging's without a log file, shown",
     "record format: frr-logging's without a log file, the live monitor's",
+] + [
+    "reserved ranges: frr-system %s, frr-host %s" % (sys, old)
+    for sys in ("unset", "false", "true")
+    for old in ("unset", "false", "true")
 ]
 
 for case in CASES:
