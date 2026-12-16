@@ -509,6 +509,24 @@ def test_bfd_peer_before_client():
     expect_session(MHOP, MHOP_CLIENT)
 
 
+def test_bfd_peer_unspecified_source_refused():
+    """
+    A peer from the unspecified source would match the session from every
+    other source to that peer: it is refused.
+    """
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+    output = r1.vtysh_cmd(
+        "configure terminal\nbfd\n peer 192.168.2.2 multihop local-address 0.0.0.0"
+    )
+    assert "the unspecified address names no system" in output, output
+    running = r1.vtysh_cmd("show running-config")
+    assert "local-address 0.0.0.0" not in running, running
+
+
 def test_bfd_no_bfd():
     "'no bfd' does not leave the peer node settings on the session."
     tgen = get_topogen()
