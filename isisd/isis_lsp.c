@@ -92,6 +92,36 @@ struct isis_lsp *lsp_search(struct lspdb_head *head, const uint8_t *id)
 	return lspdb_find(head, &searchfor);
 }
 
+/*
+ * The dynamic hostname of a system is the instance's, which its areas share:
+ * that of an LSP of the system in any area that carries one, other than
+ * gone. Called when an LSP of the system goes or comes in without a
+ * hostname, so that no area takes the hostname of a system with it while
+ * another area still has it.
+ */
+static void lsp_dynhn_update(struct isis *isis, const uint8_t *lsp_id, const struct isis_lsp *gone)
+{
+	struct isis_area *area;
+	struct isis_lsp *lsp;
+
+	frr_each (isis_area_list, &isis->area_list, area) {
+		if (!area->dynhostname)
+			continue;
+		for (int level = IS_LEVEL_1; level <= IS_LEVEL_2; level++) {
+			lsp = lsp_search(&area->lspdb[level - 1], lsp_id);
+			if (!lsp || lsp == gone || !lsp->tlvs || !lsp->tlvs->hostname ||
+			    !lsp->hdr.rem_lifetime)
+				continue;
+			isis_dynhn_insert(isis, lsp_id, lsp->tlvs->hostname,
+					  (lsp->hdr.lsp_bits & LSPBIT_IST) == IS_LEVEL_1_AND_2
+						  ? IS_LEVEL_2
+						  : IS_LEVEL_1);
+			return;
+		}
+	}
+	isis_dynhn_remove(isis, lsp_id);
+}
+
 static void lsp_clear_data(struct isis_lsp *lsp)
 {
 	if (!lsp)
@@ -122,7 +152,7 @@ static void lsp_destroy(struct isis_lsp *lsp)
 	if (!LSP_FRAGMENT(lsp->hdr.lsp_id)) {
 		/* Only non-pseudo nodes and non-fragment LSPs can delete nodes. */
 		if (!LSP_PSEUDO_ID(lsp->hdr.lsp_id))
-			isis_dynhn_remove(lsp->area->isis, lsp->hdr.lsp_id);
+			lsp_dynhn_update(lsp->area->isis, lsp->hdr.lsp_id, lsp);
 
 		if (lsp->lspu.frags)
 			lsp_remove_frags(&lsp->area->lspdb[lsp->level - 1], lsp->lspu.frags);
@@ -509,7 +539,7 @@ static void lsp_update_data(struct isis_lsp *lsp, struct isis_lsp_hdr *hdr,
 		} else {
 			if (!LSP_PSEUDO_ID(lsp->hdr.lsp_id) &&
 			    !LSP_FRAGMENT(lsp->hdr.lsp_id))
-				isis_dynhn_remove(area->isis, lsp->hdr.lsp_id);
+				lsp_dynhn_update(area->isis, lsp->hdr.lsp_id, lsp);
 		}
 	}
 
