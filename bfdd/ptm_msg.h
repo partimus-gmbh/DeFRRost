@@ -23,8 +23,6 @@ enum ptm_msg_result {
 	PTM_MSG_OK,
 	/* the message ends before a field */
 	PTM_MSG_TRUNCATED,
-	/* bytes after the end of the message */
-	PTM_MSG_OVERLONG,
 	/* an address of no known family */
 	PTM_MSG_FAMILY,
 	/* a local address of another family than the peer's */
@@ -33,11 +31,7 @@ enum ptm_msg_result {
 	PTM_MSG_IFNAME_LONG,
 	/* the profile name does not fit bfdd's */
 	PTM_MSG_PROFILE_LONG,
-	/* presence flags of a version bfdd does not know */
-	PTM_MSG_FLAGS_VERSION,
-	/* a presence flag bfdd does not know */
-	PTM_MSG_FLAGS_UNKNOWN,
-	/* a set value outside bfdd's range */
+	/* a set value outside the range of the message's kind */
 	PTM_MSG_RANGE,
 };
 
@@ -46,6 +40,10 @@ enum ptm_msg_result {
  * command already read) to its end, into pid and bpc. Not filled: bpc's
  * VRF name. With presence flags a value is set where its flag is, without
  * them where it is not bfdd's default (lib/bfd.h, BFD_REG_FLAGS_V1).
+ *
+ * With presence flags the set values are in frr-bfd's ranges. Without
+ * them a value is refused only where no session can run it: what a
+ * classic client sends, a reader before the flags took.
  */
 extern enum ptm_msg_result ptm_msg_decode(struct stream *msg, uint32_t *pid,
 					  struct bfd_peer_cfg *bpc);

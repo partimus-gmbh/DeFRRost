@@ -16,10 +16,11 @@
  * - c: profile name length, then the name
  * - optional, the presence flags: c: their version (1), c: the flags
  *
- * The end of the message is the end of the ZAPI packet zebra relays: a
- * message ends after the profile name or after the flags, nothing else is
- * read. A reader that knows no flags reads the values of a message with
- * them by the rule without them.
+ * The end of the message is the end of the ZAPI packet zebra relays. The
+ * flags are read where exactly a trailer of a known version and known
+ * flags follows the profile name. Other bytes there are ignored and the
+ * message is read without flags, as a reader that knows no flags reads
+ * every message.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -66,29 +67,24 @@ static enum ptm_msg_result read_name(struct stream *msg, char *buf, size_t size,
 }
 
 /*
- * The presence flags after the profile name into flags, *stated false
- * where the message ends there. The flags end the message.
+ * The presence flags after the profile name into flags, *stated true where
+ * the message ends with a trailer bfdd knows. Else *stated is false and
+ * the bytes there are ignored.
  */
-static enum ptm_msg_result read_flags(struct stream *msg, bool *stated, uint8_t *flags)
+static void read_flags(struct stream *msg, bool *stated, uint8_t *flags)
 {
-	uint8_t version;
+	uint8_t version, read;
 
 	*stated = false;
 	*flags = 0;
-	if (STREAM_READABLE(msg) == 0)
-		return PTM_MSG_OK;
-	if (!stream_getc2(msg, &version))
-		return PTM_MSG_TRUNCATED;
-	if (version != BFD_REG_FLAGS_V1)
-		return PTM_MSG_FLAGS_VERSION;
-	if (!stream_getc2(msg, flags))
-		return PTM_MSG_TRUNCATED;
-	if (*flags & ~BFD_REG_SET_ALL)
-		return PTM_MSG_FLAGS_UNKNOWN;
-	if (STREAM_READABLE(msg) != 0)
-		return PTM_MSG_OVERLONG;
+	if (STREAM_READABLE(msg) != 2)
+		return;
+	version = stream_getc(msg);
+	read = stream_getc(msg);
+	if (version != BFD_REG_FLAGS_V1 || (read & ~BFD_REG_SET_ALL))
+		return;
+	*flags = read;
 	*stated = true;
-	return PTM_MSG_OK;
 }
 
 /* Whether a value is set: by its flag, else by differing from the default. */
@@ -97,9 +93,28 @@ static bool value_set(bool stated, uint8_t flags, uint8_t flag, uint32_t value, 
 	return stated ? (flags & flag) : value != dflt;
 }
 
-static bool interval_in_range(uint64_t ms)
+/*
+ * Whether the set values of bpc are in the range of the message's kind:
+ * frr-bfd's with presence flags. Without them, as a reader before the
+ * flags, all a session can run: a multiplier of 0 makes every peer drop
+ * the packets (RFC 5880 section 6.8.6), a transmit interval of 0 is
+ * reserved (section 4.1), and an interval past BFD_MAX_INTERVAL does not
+ * fit the microseconds of 32 bits.
+ */
+static bool values_in_range(const struct bfd_peer_cfg *bpc, bool stated)
 {
-	return ms >= BFD_MIN_INTERVAL && ms <= BFD_MAX_INTERVAL;
+	uint32_t min_interval = stated ? BFD_MIN_INTERVAL : 0;
+	uint32_t min_tx = stated ? BFD_MIN_INTERVAL : 1;
+
+	if (bpc->bpc_has_detectmultiplier && bpc->bpc_detectmultiplier < BFD_MIN_DETECT_MULT)
+		return false;
+	if (bpc->bpc_has_recvinterval &&
+	    (bpc->bpc_recvinterval < min_interval || bpc->bpc_recvinterval > BFD_MAX_INTERVAL))
+		return false;
+	if (bpc->bpc_has_txinterval &&
+	    (bpc->bpc_txinterval < min_tx || bpc->bpc_txinterval > BFD_MAX_INTERVAL))
+		return false;
+	return true;
 }
 
 enum ptm_msg_result ptm_msg_decode(struct stream *msg, uint32_t *pid, struct bfd_peer_cfg *bpc)
@@ -137,9 +152,7 @@ enum ptm_msg_result ptm_msg_decode(struct stream *msg, uint32_t *pid, struct bfd
 	if (r != PTM_MSG_OK)
 		return r;
 	bpc->bpc_has_profile = len > 0;
-	r = read_flags(msg, &stated, &flags);
-	if (r != PTM_MSG_OK)
-		return r;
+	read_flags(msg, &stated, &flags);
 
 	if (bpc->bpc_local.sa_sin.sin_family != bpc->bpc_peer.sa_sin.sin_family)
 		return PTM_MSG_FAMILY_MIXED;
@@ -153,9 +166,7 @@ enum ptm_msg_result ptm_msg_decode(struct stream *msg, uint32_t *pid, struct bfd
 	bpc->bpc_detectmultiplier = mult;
 	bpc->bpc_has_detectmultiplier = value_set(stated, flags, BFD_REG_SET_DETECT_MULT, mult,
 						  BPC_DEF_DETECTMULTIPLIER);
-	if ((bpc->bpc_has_recvinterval && !interval_in_range(rx)) ||
-	    (bpc->bpc_has_txinterval && !interval_in_range(tx)) ||
-	    (bpc->bpc_has_detectmultiplier && mult < BFD_MIN_DETECT_MULT))
+	if (!values_in_range(bpc, stated))
 		return PTM_MSG_RANGE;
 
 	bpc->bpc_mhop = mhop;
@@ -180,8 +191,6 @@ const char *ptm_msg_result_str(enum ptm_msg_result result)
 		return "ok";
 	case PTM_MSG_TRUNCATED:
 		return "the message ends early";
-	case PTM_MSG_OVERLONG:
-		return "bytes after the end of the message";
 	case PTM_MSG_FAMILY:
 		return "an address of no known family";
 	case PTM_MSG_FAMILY_MIXED:
@@ -190,10 +199,6 @@ const char *ptm_msg_result_str(enum ptm_msg_result result)
 		return "interface name is too big";
 	case PTM_MSG_PROFILE_LONG:
 		return "profile name is too big";
-	case PTM_MSG_FLAGS_VERSION:
-		return "presence flags of an unknown version";
-	case PTM_MSG_FLAGS_UNKNOWN:
-		return "an unknown presence flag";
 	case PTM_MSG_RANGE:
 		return "a set value outside bfdd's range";
 	}
