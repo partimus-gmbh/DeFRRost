@@ -108,6 +108,12 @@ def one_route(line, name="default"):
             "ipv6 route 2001:DB8:0::1/64 2001:DB8:1:0::1",
             {"prefix": "2001:db8::/64", "gateway": [{"address": "2001:db8:1::1"}]},
         ),
+        # the CLI takes "ip" as an abbreviation of "ipv6" where only the
+        # ipv6 route command reads the line
+        (
+            "ip route fc00:0:9::1/128 2001:db8:10::2",
+            {"prefix": "fc00:0:9::1/128", "gateway": [{"address": "2001:db8:10::2"}]},
+        ),
     ],
 )
 def test_kind(line, route):
@@ -444,7 +450,7 @@ def test_section_with_static_routes_refused():
 @pytest.mark.parametrize(
     "line,reason",
     [
-        ("ip route 2001:db8::/64 2001:db8::1", static.INVALID),
+        ("ip route 2001:db8::1 2001:db8::2", static.INVALID),
         ("ip route 10.0.0.0/24 192.0.2.1 bfd profile nowhere", static.NO_PROFILE),
         (
             "ip route 10.0.0.0/24 192.0.2.1 r1-eth0 onlink bfd multi-hop",
@@ -721,4 +727,12 @@ def test_apply_leak_makes_the_l3vpn():
 
 def test_apply_refuses():
     with pytest.raises(static.Refused):
-        static.apply_line({}, "ip route 2001:db8::/64 2001:db8::1")
+        static.apply_line({}, "ip route 2001:db8::1 2001:db8::2")
+
+
+def test_apply_takes_an_ipv6_prefix_under_ip_route():
+    services = {}
+    static.apply_line(services, "ip route 2001:db8::/64 2001:db8:1::1")
+    assert by_name(services)[SR]["route"] == [
+        {"prefix": "2001:db8::/64", "gateway": [{"address": "2001:db8:1::1"}]}
+    ]
