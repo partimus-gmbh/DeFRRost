@@ -231,6 +231,11 @@ REFUSALS = [
         "The unspecified address names no system.",
     ),
     (
+        "multi-hop-mapped-peer",
+        [L3 + " multi-hop ::ffff:10.0.9.9 2001:db8:1::1"],
+        "An IPv4-mapped IPv6 address is refused: give the IPv4 address.",
+    ),
+    (
         "reflector-overlap",
         [
             BFD + " sbfd-reflector 150 last-discriminator 250",

@@ -758,6 +758,38 @@ static void unspecified_cases(void)
 		yang_refused(cases[i].name, base, cases[i].e, want);
 }
 
+static void mapped_cases(void)
+{
+	static const char *const want =
+		"An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
+	static const struct {
+		const char *name;
+		struct edit e[3];
+	} cases[] = {
+		{ "yang: a mapped multi-hop peer",
+		  { MAKE(DEF "/multi-hop[address='::ffff:192.0.2.9'][source-address='2001:db8::1']"),
+		    END } },
+		{ "yang: a mapped multi-hop source written in hexadecimal",
+		  { MAKE(DEF
+			 "/multi-hop[address='2001:db8:9::9'][source-address='::ffff:c000:201']"),
+		    END } },
+		{ "yang: a mapped single-hop peer",
+		  { MAKE(DEF "/single-hop[address='::ffff:192.0.2.2'][interface='eth3']"), END } },
+		{ "yang: a mapped single-hop source",
+		  { SET(SH_LL "/source-address", "::ffff:192.0.2.1"), END } },
+		{ "yang: a mapped S-BFD source",
+		  { SET(INIT1 "/source-address", "::ffff:10.0.0.1"), END } },
+		{ "yang: a mapped S-BFD initiator peer",
+		  { SET(INIT1 "/initiator/address", "::ffff:10.9.9.9"), END } },
+		{ "yang: a mapped SRv6 source",
+		  { SET(ECHO1 "/srv6/source-address", "::ffff:10.0.0.1"), END } },
+	};
+	size_t i;
+
+	for (i = 0; i < array_size(cases); i++)
+		yang_refused(cases[i].name, base, cases[i].e, want);
+}
+
 /* An entry of the identity walk: its edits. */
 #define WALK_EDITS 5
 struct walk_entry {
@@ -1033,6 +1065,7 @@ int main(int argc, char **argv)
 	reflector_cases();
 	exclusive_cases();
 	unspecified_cases();
+	mapped_cases();
 	identity_walk();
 
 	printf("end.\n");

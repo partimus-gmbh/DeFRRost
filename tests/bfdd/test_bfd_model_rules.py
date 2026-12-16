@@ -84,6 +84,13 @@ TestBfdModelRules.okfail("yang: an S-BFD initiator's source ::")
 TestBfdModelRules.okfail("yang: an S-BFD initiator's peer ::")
 TestBfdModelRules.okfail("yang: an S-BFD echo source ::")
 TestBfdModelRules.okfail("yang: an SRv6 source ::")
+TestBfdModelRules.okfail("yang: a mapped multi-hop peer")
+TestBfdModelRules.okfail("yang: a mapped multi-hop source written in hexadecimal")
+TestBfdModelRules.okfail("yang: a mapped single-hop peer")
+TestBfdModelRules.okfail("yang: a mapped single-hop source")
+TestBfdModelRules.okfail("yang: a mapped S-BFD source")
+TestBfdModelRules.okfail("yang: a mapped S-BFD initiator peer")
+TestBfdModelRules.okfail("yang: a mapped SRv6 source")
 TestBfdModelRules.okfail(
     "rules: no two entries the rules accept are one session at run time"
 )
