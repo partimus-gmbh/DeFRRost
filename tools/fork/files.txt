@@ -142,6 +142,8 @@ mgmtd/mgmt_owner.h
 mgmtd/mgmt_startup.c
 mgmtd/mgmt_startup.h
 mgmtd/mgmt_yang_section.c
+staticd/static_model_plan.c
+staticd/static_model_plan.h
 staticd/static_model_rules.c
 staticd/static_model_rules.h
 tests/bfdd/test_bfd_discr.c
@@ -308,6 +310,7 @@ tests/mgmtd/test_mgmt_be_reply.c
 tests/mgmtd/test_mgmt_edit_way.c
 tests/mgmtd/test_mgmt_owner.c
 tests/pathd/test_srte_policy_name.c
+tests/staticd/test_static_model_plan.c
 tests/staticd/test_static_model_rules.c
 tests/vrrpd/test_vrrp_vrid.c
 tests/zebra/test_fec_label.c

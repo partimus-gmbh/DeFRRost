@@ -23,3 +23,17 @@ nodist_tests_staticd_test_static_model_rules_SOURCES = \
 EXTRA_DIST += \
 	tests/staticd/test_static_model_rules.py \
 	# end
+# the plan of a route entry, exhaustively over small domains
+if STATICD
+check_PROGRAMS += tests/staticd/test_static_model_plan
+endif
+tests_staticd_test_static_model_plan_CFLAGS = $(TESTS_CFLAGS)
+tests_staticd_test_static_model_plan_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_staticd_test_static_model_plan_LDADD = $(ALL_TESTS_LDADD)
+tests_staticd_test_static_model_plan_SOURCES = \
+	tests/staticd/test_static_model_plan.c \
+	staticd/static_model_plan.c \
+	# end
+EXTRA_DIST += \
+	tests/staticd/test_static_model_plan.py \
+	# end

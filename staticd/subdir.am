@@ -33,6 +33,7 @@ noinst_HEADERS += \
 	staticd/static_vrf.h \
 	staticd/static_nb.h \
 	staticd/static_srv6.h \
+	staticd/static_model_plan.h \
 	staticd/static_model_rules.h \
 	# end
 
