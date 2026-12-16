@@ -812,14 +812,20 @@ static void pc_free(struct ptm_client *pc)
 	XFREE(MTYPE_BFDD_CLIENT, pc);
 }
 
+/*
+ * The end of every client is one batch: a session several clients hold
+ * is resolved once, from the registrations that are left.
+ */
 static void pc_free_all(void)
 {
 	struct ptm_client *pc;
 
+	bfd_batch_open();
 	while (!TAILQ_EMPTY(&pcqueue)) {
 		pc = TAILQ_FIRST(&pcqueue);
 		pc_free(pc);
 	}
+	bfd_batch_close();
 }
 
 static struct ptm_client_notification *pcn_new(struct ptm_client *pc,
