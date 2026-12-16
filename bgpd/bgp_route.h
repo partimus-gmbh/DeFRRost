@@ -351,7 +351,16 @@ struct bgp_path_info {
 	int lock;
 
 	/* BGP information status.  */
-	uint32_t flags;
+	/*
+	 * BGP information status. Read through flags. A path in a table
+	 * changes them through the writers of bgp_path.h by their kind, a
+	 * path in no table gets them from bgp_path_info_flags_init():
+	 * flags_w is bgp_path.c's own.
+	 */
+	union {
+		const uint32_t flags;
+		uint32_t flags_w;
+	};
 #define BGP_PATH_IGP_CHANGED (1 << 0)
 #define BGP_PATH_DAMPED (1 << 1)
 #define BGP_PATH_HISTORY (1 << 2)
@@ -739,7 +748,7 @@ static inline void prep_for_rmap_apply(struct bgp_path_info *dst_pi,
 	dst_pi->net = dest;
 	dst_pi->extra = dst_pie;
 	if (src_pi) {
-		dst_pi->flags = src_pi->flags;
+		bgp_path_info_flags_init(dst_pi, src_pi->flags);
 		dst_pi->type = src_pi->type;
 		dst_pi->sub_type = src_pi->sub_type;
 		if (src_pi->extra)

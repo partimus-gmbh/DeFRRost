@@ -338,7 +338,7 @@ static void path_init(struct bgp_path_info *pi, struct bgp_dest *dest, uint32_t 
 	pi->net = dest;
 	bgp_path_info_attr_init(pi, &attr0);
 	pi->sub_type = BGP_ROUTE_NORMAL;
-	pi->flags = flags;
+	bgp_path_info_flags_init(pi, flags);
 }
 
 /* The paths a, b, c of p in RED's unicast table, in this order, with their flags. */
@@ -697,7 +697,7 @@ static void owner_case(void)
 	blue_pi.peer = &evpn_self;
 	blue_pi.type = ZEBRA_ROUTE_BGP;
 	blue_pi.sub_type = BGP_ROUTE_STATIC;
-	blue_pi.flags = BGP_PATH_VALID;
+	bgp_path_info_flags_init(&blue_pi, BGP_PATH_VALID);
 	blue_pi.net = dest;
 	bgp_path_info_attr_init(&blue_pi, &attr0);
 	blue_pi.extra = &blue_extra;

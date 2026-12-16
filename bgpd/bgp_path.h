@@ -96,8 +96,8 @@ extern void bgp_path_select_flags_unset(struct bgp_path_info *pi, uint32_t flags
 extern void bgp_path_info_unsorted(struct bgp_dest *dest, struct bgp_path_info *pi);
 
 /*
- * Give pi, a path in no table, flags (of BGP_PATH_SELECTION_INPUTS): a path
- * being built before its add, or a path on the stack that a route map reads.
+ * Give pi, a path in no table, flags of any kind: a path being built
+ * before its add, or a path on the stack that a route map or zebra reads.
  * Its add counts it.
  */
 extern void bgp_path_info_flags_init(struct bgp_path_info *pi, uint32_t flags);

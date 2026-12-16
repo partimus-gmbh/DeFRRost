@@ -6,7 +6,10 @@
 # Refuse a write of a path of bgpd outside its writers (bgpd/bgp_path.c):
 # the writable twins attr_w and flags_w, the labels of a path
 # (extra->labels =) and its place in the list of its destination
-# (bgp_dest_set_bgp_path_info(), ->next or ->prev of a path). The build
+# (bgp_dest_set_bgp_path_info(), ->next or ->prev of a path), and the
+# writers of the selection's flags (bgp_path_select_flags_set() and
+# _unset()) outside the selection's files (bgp_route.c, bgp_mpath.c,
+# bgp_evpn.c, bgp_evpn_mh.c). The build
 # refuses a write of attr and flags itself (they are const), this check
 # the ways around it and what has no const view. Its scope is bgpd's own
 # sources, not the fork's list: the writers of a path are in upstream
@@ -69,6 +72,7 @@ fi
 hits=$(printf '%s\n' "$lines" | awk '{
 	match($0, /^[^:]*:[0-9]+:/)
 	code = substr($0, RLENGTH + 1)
+	file = substr($0, 1, index($0, ":") - 1)
 	gsub(/"([^"\\]|\\.)*"/, "\"\"", code)
 	# the declaration of a twin in struct bgp_path_info is none
 	if (code ~ /^[[:space:]]*(struct[[:space:]]+attr[[:space:]]*\*|uint32_t[[:space:]]+)(attr_w|flags_w);/)
@@ -78,8 +82,11 @@ hits=$(printf '%s\n' "$lines" | awk '{
 	    code ~ /(^|[^A-Za-z0-9_])bgp_dest_set_bgp_path_info[[:space:]]*\(/ ||
 	    code ~ /(^|[^A-Za-z0-9_])[A-Za-z0-9_]*(pi|path|info|select)[A-Za-z0-9_]*->(next|prev)[[:space:]]*=[^=]/)
 		print
+	else if (code ~ /(^|[^A-Za-z0-9_])bgp_path_select_flags_(un)?set[[:space:]]*\(/ &&
+		 file !~ /^bgpd\/bgp_(route|mpath|evpn|evpn_mh)\.c$/ && file != "bgpd/bgp_path.h")
+		print
 }')
 [ -n "$hits" ] || exit 0
 printf '%s\n' "$hits" | sed -E 's#^([^:]*:[0-9]+:)#\1 path write: #'
-echo "A path of bgpd is written by bgpd/bgp_path.c: use its setters (bgp_path_attr_set(), bgp_path_labels_set(), the flag setters) or its builders for a path in no table." >&2
+echo "A path of bgpd is written by bgpd/bgp_path.c: use its setters (bgp_path_attr_set(), bgp_path_labels_set(), the flag setters by kind) or its builders for a path in no table. The selection's flags are written by the selection." >&2
 exit 1

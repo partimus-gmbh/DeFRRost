@@ -63,7 +63,7 @@ void bgp_path_info_add_with_caller(const char *name, struct bgp_dest *dest,
 	if (table)
 		bgp_pi_hash_add(&table->pi_hash, pi);
 
-	SET_FLAG(pi->flags, BGP_PATH_UNSORTED);
+	SET_FLAG(pi->flags_w, BGP_PATH_UNSORTED);
 	bgp_path_info_lock(pi);
 	bgp_dest_lock_node(dest);
 	peer_lock(pi->peer); /* bgp_path_info peer reference */
@@ -153,7 +153,7 @@ static void bgp_pcount_adjust(struct bgp_dest *dest, struct bgp_path_info *pi)
 		return;
 
 	if (!BGP_PATH_COUNTABLE(pi) && CHECK_FLAG(pi->flags, BGP_PATH_COUNTED)) {
-		UNSET_FLAG(pi->flags, BGP_PATH_COUNTED);
+		UNSET_FLAG(pi->flags_w, BGP_PATH_COUNTED);
 
 		/* slight hack, but more robust against errors. */
 		if (pi->peer->pcount[table->afi][table->safi])
@@ -161,7 +161,7 @@ static void bgp_pcount_adjust(struct bgp_dest *dest, struct bgp_path_info *pi)
 		else
 			flog_err(EC_LIB_DEVELOPMENT, "Asked to decrement 0 prefix count for peer");
 	} else if (BGP_PATH_COUNTABLE(pi) && !CHECK_FLAG(pi->flags, BGP_PATH_COUNTED)) {
-		SET_FLAG(pi->flags, BGP_PATH_COUNTED);
+		SET_FLAG(pi->flags_w, BGP_PATH_COUNTED);
 		pi->peer->pcount[table->afi][table->safi]++;
 	}
 }
@@ -187,7 +187,7 @@ static void bgp_path_flags_write(struct bgp_dest *dest, struct bgp_path_info *pi
 	/* out of the aggregates while the path still counts under its old flags */
 	if (in_table && usable_before && !usable_after)
 		bgp_path_aggregates_take(dest, pi, false);
-	pi->flags = after;
+	pi->flags_w = after;
 	if (CHECK_FLAG(set | unset, BGP_PATH_VALID | BGP_PATH_HISTORY | BGP_PATH_REMOVED))
 		bgp_pcount_adjust(dest, pi);
 	if (in_table && !usable_before && usable_after)
@@ -228,32 +228,32 @@ void bgp_path_info_unset_flag(struct bgp_dest *dest, struct bgp_path_info *pi, u
 void bgp_path_info_note_set(struct bgp_path_info *pi, uint32_t flags)
 {
 	assert(!CHECK_FLAG(flags, ~BGP_PATH_OWNER_NOTES));
-	SET_FLAG(pi->flags, flags);
+	SET_FLAG(pi->flags_w, flags);
 }
 
 void bgp_path_info_note_unset(struct bgp_path_info *pi, uint32_t flags)
 {
 	assert(!CHECK_FLAG(flags, ~BGP_PATH_OWNER_NOTES));
-	UNSET_FLAG(pi->flags, flags);
+	UNSET_FLAG(pi->flags_w, flags);
 }
 
 void bgp_path_select_flags_set(struct bgp_path_info *pi, uint32_t flags)
 {
 	assert(!CHECK_FLAG(flags, ~BGP_PATH_SELECTION_WRITES));
-	SET_FLAG(pi->flags, flags);
+	SET_FLAG(pi->flags_w, flags);
 }
 
 void bgp_path_select_flags_unset(struct bgp_path_info *pi, uint32_t flags)
 {
 	assert(!CHECK_FLAG(flags, ~BGP_PATH_SELECTION_WRITES));
-	UNSET_FLAG(pi->flags, flags);
+	UNSET_FLAG(pi->flags_w, flags);
 }
 
 void bgp_path_info_unsorted(struct bgp_dest *dest, struct bgp_path_info *pi)
 {
 	struct bgp_path_info *first = bgp_dest_get_bgp_path_info(dest);
 
-	SET_FLAG(pi->flags, BGP_PATH_UNSORTED);
+	SET_FLAG(pi->flags_w, BGP_PATH_UNSORTED);
 	if (pi == first)
 		return;
 	if (pi->next)
@@ -270,8 +270,7 @@ void bgp_path_info_unsorted(struct bgp_dest *dest, struct bgp_path_info *pi)
 void bgp_path_info_flags_init(struct bgp_path_info *pi, uint32_t flags)
 {
 	assert(!pi->prev && (!pi->net || bgp_dest_get_bgp_path_info(pi->net) != pi));
-	assert(!CHECK_FLAG(flags, ~BGP_PATH_SELECTION_INPUTS));
-	SET_FLAG(pi->flags, flags);
+	SET_FLAG(pi->flags_w, flags);
 }
 
 struct bgp *bgp_dest_bgp(struct bgp_dest *dest)

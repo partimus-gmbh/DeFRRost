@@ -226,7 +226,7 @@ static void run_case(const struct evpn_nh_case *c)
 	path.net = dest;
 	path.type = ZEBRA_ROUTE_BGP;
 	path.sub_type = c->kind == STATIC ? BGP_ROUTE_STATIC : BGP_ROUTE_NORMAL;
-	SET_FLAG(path.flags, BGP_PATH_VALID | BGP_PATH_SELECTED);
+	bgp_path_info_flags_init(&path, BGP_PATH_VALID | BGP_PATH_SELECTED);
 	if (c->kind == RECEIVED_SELF) {
 		SET_FLAG(conf.af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_NEXTHOP_SELF);
 		SET_FLAG(receiver.af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_NEXTHOP_SELF);
