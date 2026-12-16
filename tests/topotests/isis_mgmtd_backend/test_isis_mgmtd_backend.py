@@ -56,7 +56,7 @@ import threading
 import time
 
 import pytest
-from lib import vty_recorder
+from lib import key_chain_config, system_config, vty_recorder
 from lib.mgmt_edit import config, config_loads_ok
 from lib.topogen import Topogen
 from lib.vty_recorder import CMD_SUCCESS
@@ -393,10 +393,11 @@ def test_key_chain_change_in_mgmtd_reaches_isisd(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert wait_adjacency(r1, "r2") is None
-    key = "configure terminal\nkey chain hello\nkey 1\nkey-string %s\n"
-    r1.vtysh_cmd(key % "another-key-1", daemon="mgmtd")
+    key_chain_config.commit(
+        r1, key_chain_config.key("hello", 1, string="another-key-1")
+    )
     assert wait_not_up(r1, "r2") is None
-    r1.vtysh_cmd(key % "hello-key-1", daemon="mgmtd")
+    key_chain_config.commit(r1, key_chain_config.key("hello", 1, string="hello-key-1"))
     assert wait_adjacency(r1, "r2") is None
 
 
@@ -463,11 +464,11 @@ def test_dynamic_hostname_follows_mgmtd(tgen):
         return check()
 
     assert advertised("r1") is None
-    r1.vtysh_cmd("configure terminal\nhostname r1-configured")
+    system_config.commit(r1, [system_config.name("r1-configured")])
     try:
         assert advertised("r1-configured") is None
     finally:
-        r1.vtysh_cmd("configure terminal\nhostname r1")
+        system_config.commit(r1, [system_config.delete("name")])
     assert advertised("r1") is None
 
 
@@ -537,7 +538,7 @@ def test_domain_name_change_generates_nothing(tgen):
     r1 = tgen.gears["r1"]
     before, seen = steady_own_lsp(r1)
     assert before, "r1's LSP does not settle: %s" % seen
-    config(r1, "configure terminal\ndomainname example.net\n")
+    system_config.commit(r1, [system_config.domain_name("example.net")])
     try:
         for _ in range(8):
             assert own_lsp(r1) == before, "r1's LSP %s, before %s: generated again" % (
@@ -546,7 +547,7 @@ def test_domain_name_change_generates_nothing(tgen):
             )
             time.sleep(0.5)
     finally:
-        config(r1, "configure terminal\nno domainname\n")
+        system_config.commit(r1, [system_config.delete("domain-name")])
 
 
 def test_oper_query_below_the_isis_augment_is_isisd_alone(tgen):
