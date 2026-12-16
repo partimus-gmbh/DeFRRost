@@ -1267,7 +1267,7 @@ lib_vrf_zebra_ribs_rib_route_route_entry_nexthop_group_nexthop_weight_get_elem(
 
 /*
  * XPath:
- * /frr-zebra:zebra/state/max-multipath
+ * /frr-router:router/state/max-multipath
  */
 struct yang_data *zebra_max_multipath_get_elem(struct nb_cb_get_elem_args *args)
 {
@@ -1276,7 +1276,7 @@ struct yang_data *zebra_max_multipath_get_elem(struct nb_cb_get_elem_args *args)
 
 /*
  * XPath:
- * /frr-zebra:zebra/ip_forwarding
+ * /frr-router:router/state/ipv4-forwarding
  */
 struct yang_data *zebra_ip_forwarding_get_elem(struct nb_cb_get_elem_args *args)
 {
@@ -1286,7 +1286,7 @@ struct yang_data *zebra_ip_forwarding_get_elem(struct nb_cb_get_elem_args *args)
 
 /*
  * XPath:
- *  /frr-zebra:zebra/ipv6_forwarding
+ *  /frr-router:router/state/ipv6-forwarding
  */
 struct yang_data *zebra_ipv6_forwarding_get_elem(struct nb_cb_get_elem_args *args)
 {
@@ -1294,7 +1294,7 @@ struct yang_data *zebra_ipv6_forwarding_get_elem(struct nb_cb_get_elem_args *arg
 }
 
 /*
- * XPath: /frr-zebra:zebra/state/mpls-forwarding
+ * XPath: /frr-router:router/state/mpls-forwarding
  */
 struct yang_data *zebra_state_mpls_forwarding_get_elem(struct nb_cb_get_elem_args *args)
 {

@@ -5,20 +5,19 @@
 #
 """
 The settings of zebra's FPM (module dplane_fpm_nl) held by mgmtd under
-/frr-zebra:zebra/frr-zebra-fpm:fpm: the server (address and port), the next
-hop groups and the route replace semantics.
+/frr-router:router/fpm: the server (address and port), the next hop groups
+and the route replace semantics.
 
 r1's zebra runs with the module and an FPM listener on 127.0.0.1:2620. Each
-setting is set, changed and deleted, and each state is checked three ways:
-mgmtd's running datastore, the running configuration and the module's own
-"show fpm status". A change of the server makes zebra connect again once
+setting is set, changed and deleted in the MD-CLI, and each state is
+checked two ways: mgmtd's running datastore and the module's own "show fpm
+status". A change of the server makes zebra connect again once
 ("user-configures" of "show fpm counters"), a deleted server disconnects it.
-A mgmtd restarted alone with a changed frr.conf replaces the settings zebra
-holds, in both directions.
+A mgmtd restarted alone with a frr.conf whose frr-router holds other
+settings replaces the settings zebra holds, in both directions.
 
-r2's zebra runs without the module. mgmtd holds r2's settings and sends
-them to no daemon: r2's zebra never sees a node of frr-zebra-fpm, also
-across a restart of its own, and starts clean.
+A zebra without the module refuses the settings: the suite router_model
+tests it.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -29,7 +28,7 @@ import re
 import time
 
 import pytest
-from lib.mgmt_edit import config, config_loads_ok, datastore
+from lib.mgmt_edit import config_loads_ok, datastore, edit_ok
 from lib.topogen import Topogen
 from lib.topotest import write_daemon_file
 from munet.testing.util import retry
@@ -38,31 +37,28 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 
 pytestmark = [pytest.mark.fpm, pytest.mark.mgmtd]
 
-FPM = "/frr-zebra:zebra/frr-zebra-fpm:fpm"
+FPM = "/frr-router:router/fpm"
 FRR_CONF = "/etc/frr/frr.conf"
+YANG_SECTION = "yang-config json\n"
 DEFAULT_PORT = 2620
 
 # the state of the settings: the server as (address, port) or None, the
 # next hop groups and the route replace semantics
 DEFAULTS = {"server": None, "nhg": True, "replace": True}
 
-# the states the routers' frr.conf start with
-START = {
-    "r1": {"server": ("127.0.0.1", DEFAULT_PORT), "nhg": True, "replace": False},
-    "r2": {"server": ("127.0.0.1", 2700), "nhg": False, "replace": True},
-}
+# the state r1's frr.conf starts with
+START = {"r1": {"server": ("127.0.0.1", DEFAULT_PORT), "nhg": True, "replace": False}}
 
 
 @pytest.fixture(scope="module")
 def tgen(request):
     "Setup/Teardown the environment and provide tgen argument to tests"
-    tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
+    tgen = Topogen({"s1": ("r1",)}, request.module.__name__)
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(
         os.path.join(CWD, "settings/r1/frr.conf"),
         extra_daemons=[("zebra", "-M dplane_fpm_nl"), ("fpm_listener", "")],
     )
-    tgen.gears["r2"].load_frr_config(os.path.join(CWD, "settings/r2/frr.conf"))
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -73,17 +69,12 @@ def r1(tgen):
     return tgen.gears["r1"]
 
 
-@pytest.fixture(scope="module")
-def r2(tgen):
-    return tgen.gears["r2"]
-
-
 def held(router):
     """The settings in mgmtd's running datastore, as a state. ValueError
     when mgmtd shows no tree for them."""
     data = datastore(router, "running", FPM)
     # mgmtd shows the tree from the node the path selects
-    fpm = data.get("frr-zebra-fpm:fpm", {})
+    fpm = data.get("frr-router:fpm", {})
     server = fpm.get("server")
     if server is not None:
         server = (server.get("address"), server.get("port", DEFAULT_PORT))
@@ -94,29 +85,19 @@ def held(router):
     }
 
 
-def lines_of(state):
-    "The lines of the running configuration for state."
-    lines = []
+def fpm_data(state):
+    "frr-router's fpm holding state."
+    data = {}
     if state["server"]:
         address, port = state["server"]
-        line = "fpm address %s" % address
+        data["server"] = {"address": address}
         if port != DEFAULT_PORT:
-            line += " port %d" % port
-        lines.append(line)
+            data["server"]["port"] = port
     if not state["nhg"]:
-        lines.append("no fpm use-next-hop-groups")
+        data["use-next-hop-groups"] = False
     if not state["replace"]:
-        lines.append("no fpm use-route-replace")
-    return lines
-
-
-def written(router):
-    "The FPM lines of the running configuration."
-    return [
-        line.strip()
-        for line in router.vtysh_cmd("show running-config").splitlines()
-        if re.match(r"(no )?fpm ", line.strip())
-    ]
+        data["use-route-replace"] = False
+    return data
 
 
 def fpm_status(router):
@@ -146,7 +127,7 @@ def status_wrong(router, state):
 
 
 def held_wrong(router, state):
-    "What mgmtd holds and writes against state: a list of texts."
+    "What mgmtd holds against state: a list of texts."
     wrong = []
     try:
         have = held(router)
@@ -155,16 +136,13 @@ def held_wrong(router, state):
     for key in DEFAULTS:
         if have[key] != state[key]:
             wrong.append("datastore %s: %s, not %s" % (key, have[key], state[key]))
-    lines = written(router)
-    if lines != lines_of(state):
-        wrong.append("running configuration: %s, not %s" % (lines, lines_of(state)))
     return wrong
 
 
 @retry(retry_timeout=30)
 def wait_state(router, state, module=True):
-    """mgmtd's running datastore and the running configuration hold state,
-    and so does the module's status where zebra runs with the module."""
+    """mgmtd's running datastore holds state, and so does the module's
+    status where zebra runs with the module."""
     wrong = held_wrong(router, state)
     if module:
         wrong += status_wrong(router, state)
@@ -180,20 +158,20 @@ def counters(router):
     return json.loads(router.vtysh_cmd("show fpm counters json"))
 
 
-def configure(router, *lines):
-    config(router, "configure terminal\n%s\nend\n" % "\n".join(lines))
+def set_server(router, address, port=DEFAULT_PORT):
+    "The FPM server address at port, one commit."
+    server = {"address": address}
+    if port != DEFAULT_PORT:
+        server["port"] = port
+    edit_ok(router, "replace", FPM + "/server", {"frr-router:server": server})
 
 
-def set_state(router, state):
-    "Configure state through vtysh."
-    lines = []
-    if state["server"]:
-        lines += lines_of({"server": state["server"], "nhg": True, "replace": True})
-    else:
-        lines.append("no fpm address")
-    lines.append(("" if state["nhg"] else "no ") + "fpm use-next-hop-groups")
-    lines.append(("" if state["replace"] else "no ") + "fpm use-route-replace")
-    configure(router, *lines)
+def delete_server(router):
+    edit_ok(router, "delete", FPM + "/server")
+
+
+def set_flag(router, leaf, value):
+    edit_ok(router, "merge", FPM, {"frr-router:fpm": {leaf: value}})
 
 
 def config_subscribed(router):
@@ -211,29 +189,12 @@ def zebra_log(router):
         return log.read()
 
 
-def zebra_ignores(router):
-    """router's zebra, without the module, takes no FPM setting: mgmtd sends
-    it none and its log names no node of frr-zebra-fpm."""
-    assert not config_subscribed(
-        router
-    ), "%s: mgmtd sends the FPM settings to zebra" % (router.name)
-    log = zebra_log(router)
-    assert "frr-zebra-fpm" not in log, "%s: zebra's log names frr-zebra-fpm:\n%s" % (
-        router.name,
-        "\n".join(line for line in log.splitlines() if "frr-zebra-fpm" in line),
-    )
-
-
-def test_start(r1, r2):
+def test_start(r1):
     """frr.conf's settings hold at the start. r1's zebra takes them and
-    connects to the listener, r2's zebra (without the module) takes none and
-    mgmtd holds them."""
+    connects to the listener."""
     state_ok(r1, START["r1"])
-    state_ok(r2, START["r2"], module=False)
     assert config_subscribed(r1), "r1: mgmtd does not send the FPM settings to zebra"
-    zebra_ignores(r2)
     config_loads_ok(r1)
-    config_loads_ok(r2)
 
 
 def test_server_port(r1):
@@ -241,11 +202,11 @@ def test_server_port(r1):
     listener there). The default port again: connected."""
     before = counters(r1)["user-configures"]
     state = dict(START["r1"], server=("127.0.0.1", 2621))
-    configure(r1, "fpm address 127.0.0.1 port 2621")
+    set_server(r1, "127.0.0.1", 2621)
     state_ok(r1, state)
     assert counters(r1)["user-configures"] == before + 1
     state = dict(START["r1"])
-    configure(r1, "fpm address 127.0.0.1")
+    set_server(r1, "127.0.0.1")
     state_ok(r1, state)
     assert counters(r1)["user-configures"] == before + 2
 
@@ -253,9 +214,9 @@ def test_server_port(r1):
 def test_server_ipv6(r1):
     "An IPv6 server, and back to the listener."
     state = dict(START["r1"], server=("::1", 2622))
-    configure(r1, "fpm address ::1 port 2622")
+    set_server(r1, "::1", 2622)
     state_ok(r1, state)
-    configure(r1, "fpm address 127.0.0.1")
+    set_server(r1, "127.0.0.1")
     state_ok(r1, START["r1"])
 
 
@@ -263,18 +224,18 @@ def test_next_hop_groups(r1):
     """Off and on again: zebra connects again with each change, the server
     is not configured again."""
     before = counters(r1)["user-configures"]
-    configure(r1, "no fpm use-next-hop-groups")
+    set_flag(r1, "use-next-hop-groups", False)
     state_ok(r1, dict(START["r1"], nhg=False))
-    configure(r1, "fpm use-next-hop-groups")
+    set_flag(r1, "use-next-hop-groups", True)
     state_ok(r1, START["r1"])
     assert counters(r1)["user-configures"] == before
 
 
 def test_route_replace(r1):
     "On and off again."
-    configure(r1, "fpm use-route-replace")
+    set_flag(r1, "use-route-replace", True)
     state_ok(r1, dict(START["r1"], replace=True))
-    configure(r1, "no fpm use-route-replace")
+    set_flag(r1, "use-route-replace", False)
     state_ok(r1, START["r1"])
 
 
@@ -282,10 +243,10 @@ def test_server_delete(r1):
     """No server: zebra disconnects and connects to none. The server again:
     connected."""
     before = counters(r1)["user-disables"]
-    configure(r1, "no fpm address")
+    delete_server(r1)
     state_ok(r1, dict(START["r1"], server=None))
     assert counters(r1)["user-disables"] == before + 1
-    configure(r1, "fpm address 127.0.0.1")
+    set_server(r1, "127.0.0.1")
     state_ok(r1, START["r1"])
 
 
@@ -312,26 +273,32 @@ def test_server_delete_before_connect(r1):
     """A server configured and deleted before zebra's first connect attempt
     to it: zebra makes no attempt afterwards."""
     since = len(zebra_log(r1))
-    configure(r1, "fpm address 127.0.0.1 port 2799")
-    configure(r1, "no fpm address")
+    set_server(r1, "127.0.0.1", 2799)
+    delete_server(r1)
     start = time.monotonic()
     state_ok(r1, dict(START["r1"], server=None))
     wrong = no_connect_attempt(r1, since, start, 7)
     assert wrong is None, "%s: %s" % (r1.name, wrong)
 
-    configure(r1, "fpm address 127.0.0.1")
+    set_server(r1, "127.0.0.1")
     state_ok(r1, START["r1"])
 
 
 def restart_mgmtd_with(router, state):
-    """mgmtd restarts alone with a frr.conf whose FPM lines are state's (the
-    saved file's other lines kept). Its first configuration of zebra
-    replaces the settings zebra holds."""
+    """mgmtd restarts alone with a frr.conf whose frr-router holds state's
+    settings (the saved file's YANG section otherwise kept). Its first
+    configuration of zebra replaces the settings zebra holds."""
     router.vtysh_cmd("write memory")
     saved = router.cmd_raises("cat " + FRR_CONF)
-    lines = [line for line in saved.splitlines() if not re.match(r"(no )?fpm ", line)]
-    at = next((i for i, line in enumerate(lines) if line == "end"), len(lines))
-    conf = "\n".join(lines[:at] + lines_of(state) + lines[at:]) + "\n"
+    head, _, section = saved.partition(YANG_SECTION)
+    data = json.loads(section) if section.strip() else {}
+    router_tree = data.setdefault("frr-router:router", {})
+    router_tree.pop("fpm", None)
+    if fpm_data(state):
+        router_tree["fpm"] = fpm_data(state)
+    if not router_tree:
+        del data["frr-router:router"]
+    conf = head + YANG_SECTION + json.dumps(data, indent=2) + "\n"
     write_daemon_file(router, FRR_CONF, conf)
     router.net.killRouterDaemons(["mgmtd"])
     error = router.net.startRouterDaemons(["mgmtd"])
@@ -361,48 +328,6 @@ def test_restart_mgmtd_changes_settings(r1):
     state = {"server": ("127.0.0.1", DEFAULT_PORT), "nhg": True, "replace": False}
     restart_mgmtd_with(r1, state)
     state_ok(r1, state)
-
-
-def test_without_module_changes(r2):
-    """Changes of r2's settings: mgmtd holds them, r2's zebra takes none."""
-    state = {"server": ("::1", 2701), "nhg": True, "replace": False}
-    set_state(r2, state)
-    state_ok(r2, state, module=False)
-    zebra_ignores(r2)
-    set_state(r2, DEFAULTS)
-    state_ok(r2, DEFAULTS, module=False)
-    set_state(r2, START["r2"])
-    state_ok(r2, START["r2"], module=False)
-    zebra_ignores(r2)
-
-
-@retry(retry_timeout=30)
-def wait_zebra_ready(router, address):
-    """zebra is a backend of mgmtd again, has its first configuration and
-    holds the address of its interface."""
-    out = router.vtysh_cmd("show mgmt backend-adapter all json", isjson=True)
-    states = {a["name"]: a["initialConfig"] for a in out.get("adapters", [])}
-    if states.get("zebra") != "sent":
-        return "zebra's first configuration: %s" % states.get("zebra")
-    ifname = "%s-eth0" % router.name
-    out = json.loads(router.vtysh_cmd("show interface %s json" % ifname))
-    addresses = [a.get("address") for a in out.get(ifname, {}).get("ipAddresses", [])]
-    if address not in addresses:
-        return "%s has %s, not %s" % (ifname, addresses, address)
-    return None
-
-
-def test_without_module_zebra_restart(r2):
-    """r2's zebra restarts while mgmtd holds FPM settings: it starts clean,
-    takes its other configuration and none of the FPM settings."""
-    r2.net.killRouterDaemons(["zebra"])
-    error = r2.net.startRouterDaemons(["zebra"])
-    assert error == "", error
-    config_loads_ok(r2)
-    wrong = wait_zebra_ready(r2, "192.0.2.2/24")
-    assert wrong is None, "r2: %s" % wrong
-    state_ok(r2, START["r2"], module=False)
-    zebra_ignores(r2)
 
 
 if __name__ == "__main__":

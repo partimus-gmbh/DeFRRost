@@ -67,6 +67,7 @@ from lib.pim import (
     get_pim_interface_traffic,
     McastTesterHelper,
 )
+from lib.router_model import l3vpn_router_merge
 from lib.topolog import logger
 from lib.topojson import build_config_from_json
 from time import sleep
@@ -239,6 +240,16 @@ def verify_state_incremented(state_before, state_after):
             )
 
     return True
+
+
+def resolve_via_default(tgen, names):
+    "The routers of names resolve IPv4 next hops over the default route."
+    for name in names:
+        l3vpn_router_merge(
+            tgen.gears[name],
+            "default",
+            {"next-hop-tracking": {"ipv4-resolve-via-default": True}},
+        )
 
 
 def test_mroute_when_RP_reachable_default_route_p2(request):
@@ -470,10 +481,7 @@ def test_mroute_when_RP_reachable_default_route_p2(request):
 
     step("applying ip nht config  on c2")
 
-    raw_config = {"c2": {"raw_config": ["ip nht resolve-via-default"]}}
-
-    result = apply_raw_config(tgen, raw_config)
-    assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
+    resolve_via_default(tgen, ["c2"])
 
     step("Verify RP info is NOT unknown after removing static route from c2 ")
     result = verify_pim_rp_info(
@@ -740,16 +748,7 @@ def test_mroute_with_RP_default_route_all_nodes_p2(request):
 
     step("applying ip nht config  on c2")
 
-    raw_config = {
-        "c1": {"raw_config": ["ip nht resolve-via-default"]},
-        "c2": {"raw_config": ["ip nht resolve-via-default"]},
-        "r2": {"raw_config": ["ip nht resolve-via-default"]},
-        "f1": {"raw_config": ["ip nht resolve-via-default"]},
-        "l1": {"raw_config": ["ip nht resolve-via-default"]},
-    }
-
-    result = apply_raw_config(tgen, raw_config)
-    assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
+    resolve_via_default(tgen, ["c1", "c2", "r2", "f1", "l1"])
 
     step("Verify RP info Not unknown after removing static route from c2 ")
     dut = "c2"

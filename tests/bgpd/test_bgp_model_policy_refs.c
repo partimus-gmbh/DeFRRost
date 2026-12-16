@@ -232,7 +232,7 @@ static int commit_on(const struct parts *before, const struct parts *after, char
 	RB_INIT(nb_config_cbs, &changes);
 	nb_config_diff(running, candidate, &changes);
 	errmsg[0] = '\0';
-	ret = nb_candidate_validate_modules(candidate, &changes, errmsg, size);
+	ret = nb_candidate_validate_modules(NULL, candidate, &changes, errmsg, size);
 	nb_config_diff_del_changes(&changes);
 	nb_config_free(candidate);
 	nb_config_free(running);

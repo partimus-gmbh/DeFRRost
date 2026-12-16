@@ -41,7 +41,6 @@ digraph climodes {
 	CONFIG_NODE -> LDP_NODE [ label="mpls ldp" ];
 	CONFIG_NODE -> ISIS_NODE [ label="router isis WORD [vrf NAME]" ];
 	CONFIG_NODE -> RMAP_NODE [ label="route-map WORD <deny|permit> (1-65535)" ];
-	CONFIG_NODE -> PW_NODE [ label="pseudowire IFNAME" ];
 	CONFIG_NODE -> VTY_NODE [ label="line vty" ];
 	CONFIG_NODE -> KEYCHAIN_NODE [ label="key chain WORD" ];
 	CONFIG_NODE -> KEYCHAIN_KEY_NODE [ label="key (0-2147483647)" ];

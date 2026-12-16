@@ -57,8 +57,13 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_evpn.c \
 	zebra/zebra_evpn_full.c \
 	zebra/zebra_services.c \
+	zebra/zebra_fpm_conf.c \
+	zebra/zebra_pw_name.c \
+	zebra/zebra_router_model.c \
+	zebra/zebra_router_nb.c \
 	zebra/zebra_services_model.c \
 	zebra/zebra_services_resolve.c \
+	zebra/zebra_vrf_settings.c \
 	zebra/zebra_evpn_adv.c \
 	zebra/zebra_evpn_rcv.c \
 	zebra/zebra_evpn_mac.c \
@@ -142,8 +147,12 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_evpn.h \
 	zebra/zebra_evpn_full.h \
 	zebra/zebra_fec_label.h \
+	zebra/zebra_fpm_conf.h \
+	zebra/zebra_pw_name.h \
+	zebra/zebra_router_model.h \
 	zebra/zebra_services.h \
 	zebra/zebra_services_resolve.h \
+	zebra/zebra_vrf_settings.h \
 	zebra/zebra_evpn_base.h \
 	zebra/zebra_evpn_adv.h \
 	zebra/zebra_evpn_rcv.h \
@@ -200,6 +209,7 @@ zebra_dplane_sample_plugin_la_LDFLAGS = $(MODULE_LDFLAGS)
 endif
 
 nodist_zebra_zebra_SOURCES = \
+	yang/frr-router.yang.c \
 	yang/frr-services.yang.c \
 	yang/frr-zebra.yang.c \
 	# end
@@ -207,7 +217,6 @@ nodist_zebra_zebra_SOURCES = \
 module_LTLIBRARIES += zebra/dplane_fpm_nl.la
 
 zebra_dplane_fpm_nl_la_SOURCES = zebra/dplane_fpm_nl.c
-nodist_zebra_dplane_fpm_nl_la_SOURCES = yang/frr-zebra-fpm.yang.c
 zebra_dplane_fpm_nl_la_LDFLAGS = $(MODULE_LDFLAGS)
 zebra_dplane_fpm_nl_la_LIBADD  =
 
