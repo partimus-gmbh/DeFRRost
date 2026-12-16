@@ -216,24 +216,15 @@ static_next_hop_type_to_family(const struct static_nexthop *sn)
 }
 
 void static_next_hop_bfd_monitor_enable(struct static_nexthop *sn,
-					const struct lyd_node *dnode)
+					const struct static_bfd_settings *bfd)
 {
 	bool use_interface;
-	bool use_profile;
-	bool use_source;
-	bool onlink;
-	bool mhop;
+	bool use_source = bfd->has_source;
+	bool onlink = sn->onlink;
+	bool mhop = bfd->multi_hop;
 	int family;
-	struct ipaddr source;
-	struct vrf *vrf = NULL;
 
 	use_interface = false;
-	use_source = yang_dnode_exists(dnode, "source");
-	use_profile = yang_dnode_exists(dnode, "profile");
-	onlink = yang_dnode_exists(dnode, "../onlink") &&
-		 yang_dnode_get_bool(dnode, "../onlink");
-	mhop = yang_dnode_get_bool(dnode, "multi-hop");
-	vrf = vrf_lookup_by_name(yang_dnode_get_string(dnode, "../vrf"));
 
 	family = static_next_hop_type_to_family(sn);
 	if (family == AF_UNSPEC)
@@ -246,10 +237,7 @@ void static_next_hop_bfd_monitor_enable(struct static_nexthop *sn,
 	/* Reconfigure or allocate new memory. */
 	if (sn->bsp == NULL)
 		sn->bsp = bfd_sess_new(static_next_hop_bfd_updatecb, sn);
-
-	/* Configure the session. */
-	if (use_source)
-		yang_dnode_get_ip(&source, dnode, "source");
+	sn->bfd = *bfd;
 
 	if (onlink || mhop == false)
 		bfd_sess_set_auto_source(sn->bsp, false);
@@ -258,21 +246,17 @@ void static_next_hop_bfd_monitor_enable(struct static_nexthop *sn,
 
 	/* Configure the session.*/
 	if (family == AF_INET)
-		bfd_sess_set_ipv4_addrs(sn->bsp,
-					use_source ? &source.ip._v4_addr : NULL,
+		bfd_sess_set_ipv4_addrs(sn->bsp, use_source ? &bfd->source.ip._v4_addr : NULL,
 					&sn->addr.ipv4);
 	else if (family == AF_INET6)
-		bfd_sess_set_ipv6_addrs(sn->bsp,
-					use_source ? &source.ip._v6_addr : NULL,
+		bfd_sess_set_ipv6_addrs(sn->bsp, use_source ? &bfd->source.ip._v6_addr : NULL,
 					&sn->addr.ipv6);
 
 	bfd_sess_set_interface(sn->bsp, use_interface ? sn->ifname : NULL);
 
-	bfd_sess_set_profile(sn->bsp, use_profile ? yang_dnode_get_string(
-							    dnode, "./profile")
-						  : NULL);
-	if (vrf && vrf->vrf_id != VRF_UNKNOWN)
-		bfd_sess_set_vrf(sn->bsp, vrf->vrf_id);
+	bfd_sess_set_profile(sn->bsp, bfd->profile[0] ? bfd->profile : NULL);
+	/* the next hop's VRF: an unknown one holds the session back until it exists */
+	bfd_sess_set_vrf(sn->bsp, sn->nh_vrf_id);
 
 	bfd_sess_set_hop_count(sn->bsp, (onlink || mhop == false) ? 1 : 254);
 
@@ -287,9 +271,20 @@ void static_next_hop_bfd_monitor_disable(struct static_nexthop *sn)
 {
 	static_bfd_holddown_timer_cancel(sn, STATIC_BFD_HLDN_CANCEL_MONITOR_OFF);
 	bfd_sess_free(&sn->bsp);
+	memset(&sn->bfd, 0, sizeof(sn->bfd));
 
 	/* Reset path status. */
 	sn->path_down = false;
+}
+
+void static_next_hop_bfd_vrf(struct static_nexthop *sn)
+{
+	if (sn->bsp == NULL)
+		return;
+
+	/* a session of an unknown VRF is held back until the VRF exists */
+	bfd_sess_set_vrf(sn->bsp, sn->nh_vrf_id);
+	bfd_sess_install(sn->bsp);
 }
 
 void static_next_hop_bfd_source(struct static_nexthop *sn,
@@ -304,6 +299,8 @@ void static_next_hop_bfd_source(struct static_nexthop *sn,
 	if (family == AF_UNSPEC)
 		return;
 
+	sn->bfd.has_source = true;
+	sn->bfd.source = *source;
 	bfd_sess_set_auto_source(sn->bsp, false);
 	if (family == AF_INET)
 		bfd_sess_set_ipv4_addrs(sn->bsp, &source->ip._v4_addr,
@@ -320,6 +317,8 @@ void static_next_hop_bfd_auto_source(struct static_nexthop *sn)
 	if (sn->bsp == NULL)
 		return;
 
+	sn->bfd.has_source = false;
+	memset(&sn->bfd.source, 0, sizeof(sn->bfd.source));
 	bfd_sess_set_auto_source(sn->bsp, true);
 	bfd_sess_install(sn->bsp);
 }
@@ -329,6 +328,7 @@ void static_next_hop_bfd_multi_hop(struct static_nexthop *sn, bool mhop)
 	if (sn->bsp == NULL)
 		return;
 
+	sn->bfd.multi_hop = mhop;
 	bfd_sess_set_hop_count(sn->bsp, mhop ? 254 : 1);
 	bfd_sess_install(sn->bsp);
 }
@@ -338,6 +338,7 @@ void static_next_hop_bfd_profile(struct static_nexthop *sn, const char *name)
 	if (sn->bsp == NULL)
 		return;
 
+	strlcpy(sn->bfd.profile, name ? name : "", sizeof(sn->bfd.profile));
 	bfd_sess_set_profile(sn->bsp, name);
 	bfd_sess_install(sn->bsp);
 }

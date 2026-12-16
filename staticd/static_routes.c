@@ -570,6 +570,7 @@ static void static_fixup_vrf(struct vrf *vrf, struct route_table *stable,
 					continue;
 
 				nh->nh_vrf_id = vrf->vrf_id;
+				static_next_hop_bfd_vrf(nh);
 				if (nh->ifname[0]) {
 					ifp = if_lookup_by_name(nh->ifname,
 								nh->nh_vrf_id);
@@ -675,6 +676,7 @@ static void static_cleanup_vrf(struct vrf *vrf, struct route_table *stable,
 				 */
 				static_zebra_nht_register(nh, false);
 				nh->nh_vrf_id = VRF_UNKNOWN;
+				static_next_hop_bfd_vrf(nh);
 				nh->ifindex = IFINDEX_INTERNAL;
 				changed = true;
 			}

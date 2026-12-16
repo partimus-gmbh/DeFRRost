@@ -155,6 +155,15 @@ struct static_path {
 
 DECLARE_DLIST(static_path_list, struct static_path, list);
 
+/* The settings of the BFD session that monitors a gateway, as configured. */
+struct static_bfd_settings {
+	bool multi_hop;
+	bool has_source;
+	struct ipaddr source;
+	/* empty for none */
+	char profile[BFD_PROFILE_NAME_LEN];
+};
+
 /* Static route information. */
 struct static_nexthop {
 	/* Path back pointer. */
@@ -214,6 +223,8 @@ struct static_nexthop {
 
 	/** BFD integration data. */
 	struct bfd_session_params *bsp;
+	/** The settings of bsp, as configured (bsp NULL: not monitored). */
+	struct static_bfd_settings bfd;
 	/** Hold-down timer for admin-down to down transition. */
 	struct event *t_bfd_admin_holddown;
 	/** Back pointer for route node. */
@@ -339,9 +350,12 @@ extern void static_get_nh_str(struct static_nexthop *nh, char *nexthop,
 extern void static_next_hop_bfd_source(struct static_nexthop *sn,
 				       const struct ipaddr *source);
 extern void static_next_hop_bfd_auto_source(struct static_nexthop *sn);
+/* Monitor sn with the settings bfd, or give its session these settings. */
 extern void static_next_hop_bfd_monitor_enable(struct static_nexthop *sn,
-					       const struct lyd_node *dnode);
+					       const struct static_bfd_settings *bfd);
 extern void static_next_hop_bfd_monitor_disable(struct static_nexthop *sn);
+/* The VRF of sn came or went: its session follows it. */
+extern void static_next_hop_bfd_vrf(struct static_nexthop *sn);
 extern void static_next_hop_bfd_profile(struct static_nexthop *sn,
 					const char *name);
 extern void static_next_hop_bfd_multi_hop(struct static_nexthop *sn, bool mhop);

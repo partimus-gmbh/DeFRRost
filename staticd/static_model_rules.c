@@ -173,6 +173,25 @@ static void read_forwarding(const struct lyd_node *node, const char *vrf, struct
 		yang_dnode_get_ipv6(&nh->encap_source, srv6, "encap-source");
 }
 
+/* The BFD monitoring of gw, a gateway entry, into bfd. */
+static void read_bfd(const struct lyd_node *gw, struct static_plan_bfd *bfd)
+{
+	const struct lyd_node *node = yang_dnode_get(gw, "bfd");
+
+	memset(bfd, 0, sizeof(*bfd));
+	if (!node)
+		return;
+	bfd->on = true;
+	bfd->multi_hop = yang_dnode_exists(node, "multi-hop") &&
+			 yang_dnode_get_bool(node, "multi-hop");
+	if (yang_dnode_exists(node, "source-address")) {
+		bfd->has_source = true;
+		yang_dnode_get_ip(&bfd->source, node, "source-address");
+	}
+	if (yang_dnode_exists(node, "profile"))
+		strlcpy(bfd->profile, yang_dnode_get_string(node, "profile"), sizeof(bfd->profile));
+}
+
 size_t static_model_read(const struct lyd_node *route, struct static_plan_nh *nhs)
 {
 	const struct lyd_node *parent = lyd_parent(route), *child;
@@ -198,6 +217,7 @@ size_t static_model_read(const struct lyd_node *route, struct static_plan_nh *nh
 			nh->kind = STATIC_PLAN_GATEWAY;
 			yang_dnode_get_ip(&nh->addr, child, "address");
 			read_forwarding(child, vrf, nh);
+			read_bfd(child, &nh->bfd);
 		} else if (schema_is(child, "gateway-on-interface")) {
 			nh->kind = STATIC_PLAN_GATEWAY_IF;
 			yang_dnode_get_ip(&nh->addr, child, "address");
@@ -206,6 +226,7 @@ size_t static_model_read(const struct lyd_node *route, struct static_plan_nh *nh
 			nh->onlink = yang_dnode_exists(child, "onlink") &&
 				     yang_dnode_get_bool(child, "onlink");
 			read_forwarding(child, vrf, nh);
+			read_bfd(child, &nh->bfd);
 		} else if (schema_is(child, "interface")) {
 			nh->kind = STATIC_PLAN_INTERFACE;
 			strlcpy(nh->ifname, yang_dnode_get_string(child, "name"),

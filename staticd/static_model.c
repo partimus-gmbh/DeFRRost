@@ -151,6 +151,13 @@ static void plan_of(const struct static_nexthop *nh, struct static_plan_nh *out)
 	memcpy(out->segs, nh->snh_seg.seg, sizeof(out->segs));
 	out->encap_behavior = nh->snh_seg.encap_behavior;
 	out->encap_source = nh->snh_seg.encap_source;
+	if (nh->bsp) {
+		out->bfd.on = true;
+		out->bfd.multi_hop = nh->bfd.multi_hop;
+		out->bfd.has_source = nh->bfd.has_source;
+		out->bfd.source = nh->bfd.source;
+		strlcpy(out->bfd.profile, nh->bfd.profile, sizeof(out->bfd.profile));
+	}
 }
 
 /* What a configured next hop carries, onto the held one. */
@@ -171,6 +178,30 @@ static void settings_set(struct static_nexthop *nh, const struct static_plan_nh 
 	nh->state = STATIC_START;
 }
 
+/* The BFD part of an operation on nh, monitored as want says. */
+static void bfd_apply(struct static_nexthop *nh, enum static_plan_bfd_op op,
+		      const struct static_plan_nh *want)
+{
+	struct static_bfd_settings bfd = {
+		.multi_hop = want->bfd.multi_hop,
+		.has_source = want->bfd.has_source,
+		.source = want->bfd.source,
+	};
+
+	switch (op) {
+	case STATIC_PLAN_BFD_KEEP:
+		break;
+	case STATIC_PLAN_BFD_START:
+	case STATIC_PLAN_BFD_CHANGE:
+		strlcpy(bfd.profile, want->bfd.profile, sizeof(bfd.profile));
+		static_next_hop_bfd_monitor_enable(nh, &bfd);
+		break;
+	case STATIC_PLAN_BFD_STOP:
+		static_next_hop_bfd_monitor_disable(nh);
+		break;
+	}
+}
+
 /* One operation of the plan on the node rn. */
 static void op_apply(struct route_node *rn, const struct static_plan_op *op,
 		     struct static_nexthop **held, const struct static_plan_nh *want)
@@ -187,15 +218,18 @@ static void op_apply(struct route_node *rn, const struct static_plan_op *op,
 		nh = static_nexthop_new(pn, nh_type(w), &addr, w->ifname[0] ? w->ifname : NULL,
 					w->vrf, w->color);
 		settings_set(nh, w);
+		bfd_apply(nh, op->bfd, w);
 		static_path_recalc_tag(pn);
 		static_install_nexthop(nh);
 		break;
 	case STATIC_PLAN_MOVE:
 		settings_set(nh, w);
+		bfd_apply(nh, op->bfd, w);
 		static_nexthop_move(nh, w->distance, w->metric);
 		break;
 	case STATIC_PLAN_UPDATE:
 		settings_set(nh, w);
+		bfd_apply(nh, op->bfd, w);
 		static_path_recalc_tag(nh->pn);
 		static_install_nexthop(nh);
 		break;

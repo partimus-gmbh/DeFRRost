@@ -1261,13 +1261,23 @@ int routing_control_plane_protocols_control_plane_protocol_staticd_route_list_pa
  */
 int route_next_hop_bfd_create(struct nb_cb_create_args *args)
 {
+	struct static_bfd_settings bfd;
 	struct static_nexthop *sn;
 
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
 	sn = nb_running_get_entry(args->dnode, NULL, true);
-	static_next_hop_bfd_monitor_enable(sn, args->dnode);
+	memset(&bfd, 0, sizeof(bfd));
+	bfd.multi_hop = yang_dnode_get_bool(args->dnode, "multi-hop");
+	if (yang_dnode_exists(args->dnode, "source")) {
+		bfd.has_source = true;
+		yang_dnode_get_ip(&bfd.source, args->dnode, "source");
+	}
+	if (yang_dnode_exists(args->dnode, "profile"))
+		strlcpy(bfd.profile, yang_dnode_get_string(args->dnode, "profile"),
+			sizeof(bfd.profile));
+	static_next_hop_bfd_monitor_enable(sn, &bfd);
 	return NB_OK;
 }
 
