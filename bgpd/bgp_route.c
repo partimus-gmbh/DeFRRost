@@ -13853,21 +13853,19 @@ void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
 
 	if (path->extra && path->extra->vrfleak && path->extra->vrfleak->parent) {
 		struct bgp_path_info *parent_ri;
-		struct bgp_dest *dest, *pdest;
+		struct bgp_dest *dest;
+		const struct prefix_rd *parent_rd;
 
 		parent_ri =
 			(struct bgp_path_info *)path->extra->vrfleak->parent;
 		dest = parent_ri->net;
-		if (dest && dest->pdest) {
-			pdest = dest->pdest;
+		parent_rd = bgp_dest_rd(dest);
+		if (parent_rd) {
 			if (is_pi_family_evpn(parent_ri)) {
 				if (json_paths) {
-					json_object_string_addf(
-						json_path, "importedFrom",
-						BGP_RD_AS_FORMAT(bgp->asnotation),
-						(struct prefix_rd *)
-							bgp_dest_get_prefix(
-								pdest));
+					json_object_string_addf(json_path, "importedFrom",
+								BGP_RD_AS_FORMAT(bgp->asnotation),
+								parent_rd);
 					if (safi != SAFI_EVPN)
 						json_object_string_add(json_path,
 								       has_srv6_service ? "label"
@@ -13875,11 +13873,7 @@ void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
 								       evpn_label_buf);
 				} else {
 					vty_out(vty, "  Imported from ");
-					vty_out(vty,
-						BGP_RD_AS_FORMAT(bgp->asnotation),
-						(struct prefix_rd *)
-							bgp_dest_get_prefix(
-								pdest));
+					vty_out(vty, BGP_RD_AS_FORMAT(bgp->asnotation), parent_rd);
 					vty_out(vty, ":%pFX, %s %s",
 						(struct prefix_evpn *)bgp_dest_get_prefix(dest),
 						has_srv6_service ? "Label" : "VNI", evpn_label_buf);
@@ -13910,22 +13904,15 @@ void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
 				bool vni = bgp_path_forwards_by_evpn(path) && evpn_label_buf[0];
 
 				if (json_paths) {
-					json_object_string_addf(
-						json_path, "importedFrom",
-						BGP_RD_AS_FORMAT(bgp->asnotation),
-						(struct prefix_rd *)
-							bgp_dest_get_prefix(
-								pdest));
+					json_object_string_addf(json_path, "importedFrom",
+								BGP_RD_AS_FORMAT(bgp->asnotation),
+								parent_rd);
 					if (vni)
 						json_object_string_add(json_path, "vni",
 								       evpn_label_buf);
 				} else {
 					vty_out(vty, "  Imported from ");
-					vty_out(vty,
-						BGP_RD_AS_FORMAT(bgp->asnotation),
-						(struct prefix_rd *)
-							bgp_dest_get_prefix(
-								pdest));
+					vty_out(vty, BGP_RD_AS_FORMAT(bgp->asnotation), parent_rd);
 					vty_out(vty, ":%pFX",
 						(struct prefix_evpn *)bgp_dest_get_prefix(dest));
 					if (vni)
@@ -15554,8 +15541,7 @@ static int bgp_show_table(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t sa
 				else if (detail_routes || detail_json) {
 					const struct prefix_rd *prd = NULL;
 
-					if (dest->pdest)
-						prd = bgp_rd_from_dest(dest->pdest, safi);
+					prd = bgp_dest_rd(dest);
 
 					if (!use_json)
 						route_vty_out_detail_header(vty, bgp, dest,

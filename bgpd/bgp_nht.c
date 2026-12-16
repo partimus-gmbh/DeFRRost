@@ -1624,14 +1624,11 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		if (BGP_DEBUG(nht, NHT)) {
 			struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
 
-			if (dest->pdest) {
+			if (bgp_dest_rd(dest)) {
 				char rd_buf[RD_ADDRSTRLEN];
 
-				prefix_rd2str(
-					(struct prefix_rd *)bgp_dest_get_prefix(
-						dest->pdest),
-					rd_buf, sizeof(rd_buf),
-					bgp_get_asnotation(bnc->bgp));
+				prefix_rd2str(bgp_dest_rd(dest), rd_buf, sizeof(rd_buf),
+					      bgp_get_asnotation(bnc->bgp));
 				zlog_debug(
 					"... eval path %d/%d (%s:%u:%u)%pBD RD %s %s flags 0x%x",
 					afi, safi, dv.name, dv.id, dv.table_id, dest, rd_buf,

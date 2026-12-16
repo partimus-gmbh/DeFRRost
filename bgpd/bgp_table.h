@@ -538,6 +538,18 @@ static inline const struct prefix *bgp_dest_get_prefix(const struct bgp_dest *de
 	return dest ? &dest->rn->p : NULL;
 }
 
+/*
+ * The RD of the table that holds dest: in a two-level RIB the RD of the
+ * destination, NULL for a destination of any other table (a one-level RIB,
+ * the per-VNI and per-ES tables of EVPN, the static networks).
+ */
+static inline const struct prefix_rd *bgp_dest_rd(const struct bgp_dest *dest)
+{
+	if (!dest || !dest->pdest)
+		return NULL;
+	return (const struct prefix_rd *)bgp_dest_get_prefix(dest->pdest);
+}
+
 static inline unsigned int bgp_dest_get_lock_count(const struct bgp_dest *dest)
 {
 	return dest ? dest->rn->lock : 0;

@@ -1208,10 +1208,10 @@ route_match_rd(void *rule, const struct prefix *prefix, void *object)
 	prd_rule = (struct prefix_rd *)rule;
 	path = (struct bgp_path_info *)object;
 
-	if (path->net == NULL || path->net->pdest == NULL)
+	prd_route = path->net ? bgp_dest_rd(path->net) : NULL;
+	if (!prd_route)
 		return RMAP_NOMATCH;
 
-	prd_route = (struct prefix_rd *)bgp_dest_get_prefix(path->net->pdest);
 	if (memcmp(prd_route->val, prd_rule->val, ECOMMUNITY_SIZE) == 0)
 		return RMAP_MATCH;
 

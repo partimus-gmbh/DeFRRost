@@ -2231,7 +2231,7 @@ static int update_evpn_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *or
 		 * carries the forwarding information.
 		 */
 		tnl_type = BGP_ENCAP_TYPE_RESERVED;
-		prd = (struct prefix_rd *)bgp_dest_get_prefix(originator->net->pdest);
+		prd = (struct prefix_rd *)bgp_dest_rd(originator->net);
 	} else if (src_afi == AFI_IP6 && CHECK_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN],
 						    BGP_L2VPN_EVPN_ADV_IPV6_UNICAST_GW_IP)) {
 		if (src_attr &&
@@ -2973,7 +2973,7 @@ static int delete_evpn_type5_route(struct bgp *bgp_vrf, const struct bgp_path_in
 		return 0;
 
 	if (originator && is_pi_family_vpn(originator))
-		prd = (struct prefix_rd *)bgp_dest_get_prefix(originator->net->pdest);
+		prd = (struct prefix_rd *)bgp_dest_rd(originator->net);
 
 	/* locate the global route entry for this type-5 prefix */
 	dest = bgp_evpn_global_node_lookup(bgp_evpn->rib[afi][safi], safi, evp, prd, NULL);
@@ -5129,7 +5129,7 @@ static int install_uninstall_type5_route_in_vpn_rib(struct bgp *bgp, struct pref
 	if (bgp_evpn_is_path_local(bgp, pi))
 		return 0;
 
-	if (!pi->net || !pi->net->pdest)
+	if (!pi->net || !bgp_dest_rd(pi->net))
 		return -1;
 
 	ip_prefix_from_evpn_prefix(evp, &p);
@@ -5146,7 +5146,7 @@ static int install_uninstall_type5_route_in_vpn_rib(struct bgp *bgp, struct pref
 	    vpn_leak_to_vrf_no_retain_filter_check(bgp_vpn, pi->attr, afi))
 		return 0;
 
-	prd = (struct prefix_rd *)bgp_dest_get_prefix(pi->net->pdest);
+	prd = (struct prefix_rd *)bgp_dest_rd(pi->net);
 	if (install) {
 		dest = bgp_afi_node_get(bgp_vpn->rib[afi][SAFI_MPLS_VPN], afi, SAFI_MPLS_VPN, &p,
 					prd);

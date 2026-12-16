@@ -2318,10 +2318,8 @@ bmp_process_one(struct bmp_targets *bt, struct bmp_rbtree_head *updhash, struct 
 	bqeref.afi = afi;
 	bqeref.safi = safi;
 
-	if ((afi == AFI_L2VPN && safi == SAFI_EVPN && bn->pdest) ||
-	    (safi == SAFI_MPLS_VPN))
-		prefix_copy(&bqeref.rd,
-			    (struct prefix_rd *)bgp_dest_get_prefix(bn->pdest));
+	if (((afi == AFI_L2VPN && safi == SAFI_EVPN) || safi == SAFI_MPLS_VPN) && bgp_dest_rd(bn))
+		prefix_copy(&bqeref.rd, bgp_dest_rd(bn));
 
 	bqe = bmp_rbtree_find(updhash, &bqeref);
 	if (bqe) {

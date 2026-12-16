@@ -3345,9 +3345,8 @@ void vpn_leak_to_vrf_update(struct bgp *from_bgp, struct bgp_path_info *path_vpn
 	 * table. The RD is the receipt's, else the one of the path's table.
 	 */
 	if (vpn_leak_held()) {
-		if (!prd && path_vpn->net->pdest)
-			prd = (struct prefix_rd *)bgp_rd_from_dest(path_vpn->net->pdest,
-								   SAFI_MPLS_VPN);
+		if (!prd)
+			prd = (struct prefix_rd *)bgp_dest_rd(path_vpn->net);
 		vpn_leak_hold_note_vpn_route(family2afi(p->family), prd, p);
 		return;
 	}
