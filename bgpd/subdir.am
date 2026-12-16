@@ -178,6 +178,7 @@ noinst_HEADERS += \
 	bgpd/bgp_pbr.h \
 	bgpd/bgp_rd.h \
 	bgpd/bgp_rd_entry.h \
+	bgpd/bgp_rib_key.h \
 	bgpd/bgp_regex.h \
 	bgpd/bgp_rpki.h \
 	bgpd/bgp_rpki_cfg.h \

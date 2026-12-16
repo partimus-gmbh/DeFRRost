@@ -9,6 +9,7 @@
 #include "mpls.h"
 #include "table.h"
 #include "bgpd/bgp_rd_entry.h"
+#include "bgpd/bgp_rib_key.h"
 #include "queue.h"
 #include "linklist.h"
 #include "typesafe.h"
@@ -234,18 +235,6 @@ struct bgp_rib_iter {
 	struct bgp_table *table;
 	struct bgp_table *rd_table;
 	struct bgp_dest *dest;
-};
-
-/*
- * Where a walk stood, by value: it holds nothing. A FlowSpec key owns a
- * copy of its rule, bgp_rib_key_free() gives it back.
- */
-struct bgp_rib_key {
-	/* the walk had a current destination */
-	bool set;
-	/* under an RD root: the RD of the destination */
-	struct prefix_rd rd;
-	struct prefix p;
 };
 
 extern struct bgp_dest *bgp_rib_first(struct bgp_rib_iter *it, struct bgp_table *table);

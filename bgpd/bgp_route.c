@@ -8486,130 +8486,6 @@ static void clearing_clear_one_pi(struct bgp_table *table, struct bgp_dest *dest
 }
 
 /*
- * Helper to capture interrupt/resume context info for clearing processing. We
- * may be iterating at two levels, so we may need to capture two levels of context
- * or keying data. The context owns its copies of the prefixes (a FlowSpec
- * prefix points to an allocation of its own): each copy replaces the one
- * before, bgp_clearing_batch_free() frees the last.
- */
-static void set_clearing_resume_info(struct bgp_clearing_info *cinfo,
-				     const struct bgp_table *table,
-				     const struct prefix *p, bool inner_p)
-{
-	if (BGP_DEBUG(neighbor_events, NEIGHBOR_EVENTS_DETAIL))
-		zlog_debug("%s: %sinfo for %s/%s %pFX", __func__,
-			   inner_p ? "inner " : "", afi2str(table->afi),
-			   safi2str(table->safi), p);
-
-	SET_FLAG(cinfo->flags, BGP_CLEARING_INFO_FLAG_RESUME);
-
-	if (inner_p) {
-		cinfo->inner_afi = table->afi;
-		cinfo->inner_safi = table->safi;
-		prefix_flowspec_ptr_free(&cinfo->inner_pfx);
-		prefix_copy(&cinfo->inner_pfx, p);
-		SET_FLAG(cinfo->flags, BGP_CLEARING_INFO_FLAG_INNER);
-	} else {
-		cinfo->last_afi = table->afi;
-		cinfo->last_safi = table->safi;
-		prefix_flowspec_ptr_free(&cinfo->last_pfx);
-		prefix_copy(&cinfo->last_pfx, p);
-	}
-}
-
-/*
- * Helper to establish position in a table, possibly using "resume" info stored
- * during an iteration. Special logic helps navigate the outer/inner tables used
- * for the VPN safis.
- */
-static struct bgp_dest *clearing_dest_helper(struct bgp_table *table,
-					     struct bgp_clearing_info *cinfo,
-					     bool inner_p)
-{
-	struct bgp_dest *dest = NULL;
-	const struct prefix *pfx;
-	bool outer_level_p;
-	char buf[PREFIX_STRLEN];
-
-	/* Is this a call for the outer/RD table of a VPN safi? */
-	outer_level_p = (CHECK_FLAG(cinfo->flags, BGP_CLEARING_INFO_FLAG_INNER) && !inner_p);
-
-	/*
-	 * Iterate at start of table, or resume using "inner" or "outer" (RD)
-	 * prefix. Only the dest returned holds a lock: a lock kept on the top
-	 * would keep it, and an RD's table with it, for good.
-	 */
-	if (!CHECK_FLAG(cinfo->flags, BGP_CLEARING_INFO_FLAG_RESUME)) {
-		dest = bgp_table_top(table);
-	} else {
-		/* We're resuming an in-progress iteration. There are a couple of cases:
-		 * 1. we're resuming in an non-VPN afi/safi; we'll look to locate the
-		 *    closest prefix _after_ the prefix we saved.
-		 * 2. if we're in a VPN safi this will be called twice: first to locate
-		 *    the RD in the "outer" table, and then a second time to locate
-		 *    the closest prefix _after_ the "inner" prefix within the RD table.
-		 */
-		if (inner_p && CHECK_FLAG(cinfo->flags, BGP_CLEARING_INFO_FLAG_INNER))
-			pfx = &(cinfo->inner_pfx);
-		else
-			pfx = &(cinfo->last_pfx);
-
-		if (pfx) {
-			if (outer_level_p) {
-				/* Outer/RD table: use current RD if possible, advance
-				 * otherwise
-				 */
-				if (BGP_DEBUG(neighbor_events, NEIGHBOR_EVENTS_DETAIL)) {
-					prefix_rd2str((struct prefix_rd *)pfx, buf, sizeof(buf),
-						      ASNOTATION_PLAIN);
-					zlog_debug("%s: using RESUME%s prefix %s", __func__,
-						   inner_p ? " inner" : "", buf);
-				}
-
-				dest = bgp_node_lookup(table, pfx);
-				if (!dest) {
-					dest = bgp_table_get_next(table, pfx);
-					/* Moving to a new RD: the inner
-					 * resume info is stale, clear it
-					 * so we start from the top of
-					 * the new RD's inner table.
-					 */
-					UNSET_FLAG(cinfo->flags, (BGP_CLEARING_INFO_FLAG_INNER |
-								  BGP_CLEARING_INFO_FLAG_RESUME));
-				}
-			} else {
-				/* Normal prefix: look for next prefix */
-				if (BGP_DEBUG(neighbor_events, NEIGHBOR_EVENTS_DETAIL))
-					zlog_debug("%s: using RESUME%s prefix %pFX", __func__,
-						   inner_p ? " inner" : "", pfx);
-
-				dest = bgp_table_get_next(table, pfx);
-			}
-		}
-	}
-
-	if (BGP_DEBUG(neighbor_events, NEIGHBOR_EVENTS_DETAIL)) {
-		if (outer_level_p) {
-			if (dest)
-				prefix_rd2str((struct prefix_rd *)(&dest->rn->p), buf, sizeof(buf),
-					      ASNOTATION_PLAIN);
-			else
-				strlcpy(buf, "NULL", sizeof(buf));
-
-			zlog_debug("%s: returns RD dest %s (%p)", __func__, buf, dest);
-		} else {
-			struct bgp_debug_vrf dv = dest ? bgp_dest_debug_vrf(dest)
-							     : bgp_debug_vrf_get(table->bgp);
-
-			zlog_debug("%s: returns dest (%s:%u:%u)%pBD", __func__, dv.name, dv.id,
-				   dv.table_id, dest);
-		}
-	}
-
-	return dest;
-}
-
-/*
  * Callback to begin or resume the rib-walk for peer clearing, with info carried in
  * a clearing context.
  */
@@ -8638,24 +8514,24 @@ static void clear_dests_callback(struct event *event)
 }
 
 /*
- * Walk a single table for batch peer clearing processing. Limit the number of dests
- * examined, and return when reaching the limit. Capture "last" info about the
- * last dest we process so we can resume later.
+ * Walk a single table for batch peer clearing processing: from its start,
+ * or strictly after the key saved in cinfo if resume. Limit the number of
+ * dests examined, and return -1 when reaching the limit, with the key of
+ * the last dest examined saved in cinfo.
  */
-static int walk_batch_table_helper(struct bgp_clearing_info *cinfo,
-				   struct bgp_table *table, bool inner_p)
+static int walk_batch_table_helper(struct bgp_clearing_info *cinfo, struct bgp_table *table,
+				   bool resume)
 {
 	int ret = 0;
+	struct bgp_rib_iter it;
 	struct bgp_dest *dest;
 	bool force = (cinfo->bgp->process_queue == NULL);
 	uint32_t examined = 0, processed = 0;
 
-	/* Locate starting dest, possibly using "resume" info */
-	dest = clearing_dest_helper(table, cinfo, inner_p);
-
-	/* Reset flags, now that we've used the "resume" info */
-	UNSET_FLAG(cinfo->flags, (BGP_CLEARING_INFO_FLAG_RESUME |
-				  BGP_CLEARING_INFO_FLAG_INNER));
+	if (resume)
+		dest = bgp_rib_resume(&it, table, &cinfo->last_key, BGP_RIB_RESUME_AFTER);
+	else
+		dest = bgp_rib_first(&it, table);
 
 	if (BGP_DEBUG(neighbor_events, NEIGHBOR_EVENTS_DETAIL)) {
 		struct bgp_debug_vrf dv = bgp_debug_vrf_get(table->bgp);
@@ -8664,12 +8540,7 @@ static int walk_batch_table_helper(struct bgp_clearing_info *cinfo,
 			   safi2str(table->safi), dv.name, dv.id, dv.table_id, dest);
 	}
 
-	if (dest == NULL) {
-		/* Nothing more to do for this table? */
-		return 0;
-	}
-
-	for ( ; dest; dest = bgp_route_next(dest)) {
+	for (; dest; dest = bgp_rib_next(&it)) {
 		struct bgp_path_info *pi, *next;
 		struct bgp_adj_in *ain;
 		struct bgp_adj_in *ain_next;
@@ -8678,6 +8549,7 @@ static int walk_batch_table_helper(struct bgp_clearing_info *cinfo,
 		cinfo->curr_counter++;
 		cinfo->total_counter++;
 
+		/* the walk's lock keeps dest through the removals */
 		ain = dest->adj_in;
 		while (ain) {
 			ain_next = ain->next;
@@ -8707,23 +8579,15 @@ static int walk_batch_table_helper(struct bgp_clearing_info *cinfo,
 		}
 
 		if (cinfo->curr_counter >= bm->peer_clearing_batch_max_dests) {
-			/*
-			 * Capture info about last dest seen and break: the
-			 * walk's lock keeps dest and its prefix until the
-			 * unlock below.
-			 */
 			if (BGP_DEBUG(neighbor_events, NEIGHBOR_EVENTS_DETAIL))
 				zlog_debug("%s: %s/%s: pfx %pFX reached limit %u", __func__,
 					   afi2str(table->afi), safi2str(table->safi),
 					   bgp_dest_get_prefix(dest), cinfo->curr_counter);
 
-			/* Reset the counter */
+			/* Reset the counter, go on strictly after dest later */
 			cinfo->curr_counter = 0;
-			set_clearing_resume_info(cinfo, table, bgp_dest_get_prefix(dest), inner_p);
-
-			/* Unref, since we're breaking the iteration */
-			bgp_dest_unlock_node(dest);
-
+			bgp_rib_iter_save(&it, &cinfo->last_key);
+			bgp_rib_iter_done(&it);
 			ret = -1;
 			break;
 		}
@@ -8742,136 +8606,41 @@ static int walk_batch_table_helper(struct bgp_clearing_info *cinfo,
 /*
  * RIB-walking helper for batch clearing work: walk all tables, identify
  * dests that are affected by the peers in the batch, enqueue the dests for
- * async processing.
+ * async processing. A walk that reaches the limit saves its afi/safi and
+ * its key, the next call goes on strictly after the key.
  */
 static int clear_batch_rib_helper(struct bgp_clearing_info *cinfo)
 {
-	int ret = 0;
-	afi_t afi;
-	safi_t safi;
-	struct bgp_dest *dest;
-	struct bgp_table *table, *outer_table;
-	const char *resume_str = "starting";
-	char pbuf[PREFIX_STRLEN];
+	afi_t afi = AFI_IP;
+	safi_t safi = SAFI_UNICAST;
+	struct bgp_table *table;
+	bool resume = CHECK_FLAG(cinfo->flags, BGP_CLEARING_INFO_FLAG_RESUME);
 
-	/* Maybe resume afi/safi iteration */
-	if (CHECK_FLAG(cinfo->flags, BGP_CLEARING_INFO_FLAG_RESUME)) {
+	if (resume) {
 		afi = cinfo->last_afi;
 		safi = cinfo->last_safi;
-		resume_str = "resuming";
-	} else {
-		afi = AFI_IP;
-		safi = SAFI_UNICAST;
 	}
+	UNSET_FLAG(cinfo->flags, BGP_CLEARING_INFO_FLAG_RESUME);
 
 	if (BGP_DEBUG(neighbor_events, NEIGHBOR_EVENTS_DETAIL))
-		zlog_debug("%s: %s: AFI/SAFI %s/%s", __func__, resume_str, afi2str(afi),
-			   safi2str(safi));
+		zlog_debug("%s: %s: AFI/SAFI %s/%s", __func__, resume ? "resuming" : "starting",
+			   afi2str(afi), safi2str(safi));
 
-	/* Iterate through afi/safi combos */
-	for (; afi < AFI_MAX; afi++) {
-		for (; safi < SAFI_MAX; safi++) {
-			/* Identify table to be examined: special handling
-			 * for some SAFIs
-			 */
-			if (BGP_DEBUG(neighbor_events, NEIGHBOR_EVENTS_DETAIL))
-				zlog_debug("%s: examining AFI/SAFI %s/%s", __func__, afi2str(afi),
-					   safi2str(safi));
-
-			if (safi != SAFI_MPLS_VPN && safi != SAFI_ENCAP && safi != SAFI_EVPN) {
-				table = cinfo->bgp->rib[afi][safi];
-				if (!table) {
-					/* Invalid table: don't use 'resume' info */
-					UNSET_FLAG(cinfo->flags, BGP_CLEARING_INFO_FLAG_RESUME);
-					continue;
-				}
-
-				ret = walk_batch_table_helper(cinfo, table, false /*inner*/);
-				if (ret != 0)
-					break;
-			} else {
-				/* Process "inner" table for these SAFIs */
-				outer_table = cinfo->bgp->rib[afi][safi];
-				if (!outer_table) {
-					UNSET_FLAG(cinfo->flags, BGP_CLEARING_INFO_FLAG_RESUME);
-					continue;
-				}
-
-				/* Begin or resume iteration in "outer" table */
-				dest = clearing_dest_helper(outer_table, cinfo, false);
-
-				if (dest)
-					prefix_rd2str((struct prefix_rd *)(&dest->rn->p), pbuf,
-						      sizeof(pbuf), ASNOTATION_PLAIN);
-				else
-					strlcpy(pbuf, "NULL", sizeof(pbuf));
-
-				if (BGP_DEBUG(neighbor_events, NEIGHBOR_EVENTS_DETAIL))
-					zlog_debug("%s: outer table %s/%s starting dest %s",
-						   __func__, afi2str(outer_table->afi),
-						   safi2str(outer_table->safi), pbuf);
-
-				for (; dest; dest = bgp_route_next(dest)) {
-					table = bgp_dest_get_bgp_table_info(dest);
-					if (!table) {
-						/* If we resumed to an inner table but
-						 * it's no longer valid, reset resume info.
-						 */
-						UNSET_FLAG(cinfo->flags,
-							   BGP_CLEARING_INFO_FLAG_RESUME);
-						continue;
-					}
-
-					prefix_rd2str((struct prefix_rd *)(&dest->rn->p), pbuf,
-						      sizeof(pbuf), ASNOTATION_PLAIN);
-
-					if (BGP_DEBUG(neighbor_events, NEIGHBOR_EVENTS_DETAIL))
-						zlog_debug("%s: outer table %s/%s, dest %s",
-							   __func__, afi2str(outer_table->afi),
-							   safi2str(outer_table->safi), pbuf);
-
-					/* This will resume the "inner" walk if necessary */
-					ret = walk_batch_table_helper(cinfo, table, true /*inner*/);
-					if (ret != 0) {
-						/* The "inner" resume info will be set;
-						 * capture the resume info we need
-						 * from the outer afi/safi and dest,
-						 * which the walk's lock keeps
-						 */
-						set_clearing_resume_info(cinfo, outer_table,
-									 bgp_dest_get_prefix(dest),
-									 false);
-
-						/* Unref, since we're breaking the iteration */
-						bgp_dest_unlock_node(dest);
-						break;
-					}
-				}
-
-				if (ret != 0)
-					break;
-			}
-
-			/* We've finished with a table: ensure we don't try to use stale
-			 * resume info.
-			 */
-			UNSET_FLAG(cinfo->flags, BGP_CLEARING_INFO_FLAG_RESUME);
+	for (; afi < AFI_MAX; afi++, safi = SAFI_UNICAST) {
+		for (; safi < SAFI_MAX; safi++, resume = false) {
+			table = cinfo->bgp->rib[afi][safi];
+			if (!table)
+				continue;
+			if (walk_batch_table_helper(cinfo, table, resume) == 0)
+				continue;
+			cinfo->last_afi = afi;
+			cinfo->last_safi = safi;
+			SET_FLAG(cinfo->flags, BGP_CLEARING_INFO_FLAG_RESUME);
+			return -1;
 		}
-
-		/* Return immediately, otherwise the 'ret' state will be overwritten
-		 * by next afi/safi. Also resume state stored for current afi/safi
-		 * in walk_batch_table_helper, will be overwritten. This may cause to
-		 * skip the nets to be walked again, so they won't be marked for deletion
-		 * from BGP table
-		 */
-		if (ret != 0)
-			return ret;
-
-		/* Reset SAFI for next AFI iteration */
-		safi = SAFI_UNICAST;
 	}
 
-	return ret;
+	return 0;
 }
 
 /*
@@ -8899,8 +8668,8 @@ void bgp_clear_route_batch(struct bgp_clearing_info *cinfo)
 		 */
 		if (BGP_DEBUG(neighbor_events, NEIGHBOR_EVENTS_DETAIL))
 			zlog_debug("%s: reschedule cinfo at %s/%s, %pFX", __func__,
-				   afi2str(cinfo->last_afi),
-				   safi2str(cinfo->last_safi), &(cinfo->last_pfx));
+				   afi2str(cinfo->last_afi), safi2str(cinfo->last_safi),
+				   &cinfo->last_key.p);
 		event_add_event(bm->master, clear_dests_callback, cinfo, 0,
 				&cinfo->t_sched);
 	}
