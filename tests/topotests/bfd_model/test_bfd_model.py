@@ -462,7 +462,7 @@ def test_static_route_names_a_profile_of_frr_bfd(tgen):
     is deleted. A name that no profile of frr-bfd can have is refused."""
     r1 = tgen.gears["r1"]
     clear(r1)
-    static_model.config(r1, "configure terminal\n%s profile P\n" % ROUTE)
+    config(r1, "configure terminal\n%s profile P\n" % ROUTE)
     defaults = {
         "type": "dynamic",
         "detect-multiplier": 3,
@@ -474,7 +474,7 @@ def test_static_route_names_a_profile_of_frr_bfd(tgen):
     session(r1, PEER, dict(defaults, profile="P", **{"detect-multiplier": 5}))
     configure(r1, ["delete " + PROFILE])
     session(r1, PEER, defaults)
-    static_model.config(r1, "configure terminal\nno ip route 10.9.9.0/24 %s\n" % PEER)
+    config(r1, "configure terminal\nno ip route 10.9.9.0/24 %s\n" % PEER)
     assert wait_no_session(r1, PEER) is None
 
     # 64 bytes: one more than a profile name of frr-bfd has
