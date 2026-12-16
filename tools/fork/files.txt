@@ -148,6 +148,7 @@ staticd/static_model_plan.c
 staticd/static_model_plan.h
 staticd/static_model_rules.c
 staticd/static_model_rules.h
+tests/bfdd/test_bfd_client_regs.c
 tests/bfdd/test_bfd_discr.c
 tests/bfdd/test_bfd_hold.c
 tests/bfdd/test_bfd_model_rules.c
