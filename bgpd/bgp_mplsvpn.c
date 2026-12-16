@@ -1617,7 +1617,7 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 		bgp_path_info_set_flag(bn, new, BGP_PATH_VALID);
 	else
 		bgp_path_info_unset_flag(bn, new, BGP_PATH_VALID);
-	new->attr = bgp_attr_intern(static_attr);
+	bgp_path_info_attr_init(new, bgp_attr_intern(static_attr));
 
 	bgp_path_info_add(bn, new);
 	bgp_aggregate_increment(to_bgp, p, new, afi, safi);

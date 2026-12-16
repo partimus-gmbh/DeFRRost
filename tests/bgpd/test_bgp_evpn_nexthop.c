@@ -242,7 +242,7 @@ static void run_case(const struct evpn_nh_case *c)
 		assert(inet_pton(AF_INET6, c->nexthop, &attr.mp_nexthop_global) == 1);
 	attr.mp_nexthop_len = c->mp_nexthop_len;
 	stored = bgp_attr_intern(&attr);
-	path.attr = stored;
+	bgp_path_info_attr_init(&path, stored);
 
 	/* the attribute as the update group announces the path */
 	if (c->kind == UNSPECIFIED) {

@@ -336,7 +336,7 @@ static void path_init(struct bgp_path_info *pi, struct bgp_dest *dest, uint32_t 
 {
 	memset(pi, 0, sizeof(*pi));
 	pi->net = dest;
-	pi->attr = &attr0;
+	bgp_path_info_attr_init(pi, &attr0);
 	pi->sub_type = BGP_ROUTE_NORMAL;
 	pi->flags = flags;
 }
@@ -699,7 +699,7 @@ static void owner_case(void)
 	blue_pi.sub_type = BGP_ROUTE_STATIC;
 	blue_pi.flags = BGP_PATH_VALID;
 	blue_pi.net = dest;
-	blue_pi.attr = &attr0;
+	bgp_path_info_attr_init(&blue_pi, &attr0);
 	blue_pi.extra = &blue_extra;
 	blue_extra.evpn = &blue_evpn;
 	blue_evpn.publisher = &blue;

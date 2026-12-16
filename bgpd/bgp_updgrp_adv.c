@@ -1012,7 +1012,7 @@ static route_map_result_t bgp_route_map_setting_only(struct bgp *bgp, struct rou
 	struct bgp_path_info rmap_path = { 0 };
 	route_map_result_t ret;
 
-	rmap_path.attr = attr;
+	bgp_path_info_attr_init(&rmap_path, attr);
 	rmap_path.peer = bgp->peer_self;
 
 	SET_FLAG(bgp->peer_self->rmap_type, rmap_type);
@@ -1351,7 +1351,7 @@ void subgroup_default_originate(struct update_subgroup *subgrp)
 				struct attr tmp_attr;
 
 				bgp_attr_dup_into(&tmp_attr, &attr);
-				tmp_pi.attr = &tmp_attr;
+				bgp_path_info_attr_init(&tmp_pi, &tmp_attr);
 
 				new_ret = route_map_apply_ext(
 					peer->default_rmap[afi][safi].map,

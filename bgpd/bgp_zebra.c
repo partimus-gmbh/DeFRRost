@@ -1031,9 +1031,8 @@ static bool bgp_zebra_nhg_table_map_permits(struct bgp *bgp, afi_t afi, safi_t s
 	if (!bgp->table_map[afi][safi].name)
 		return true;
 
-	local_info = *path;
 	bgp_attr_dup_into(&local_attr, path->attr);
-	local_info.attr = &local_attr;
+	bgp_path_info_copy_for_eval(&local_info, path, &local_attr);
 	if (!bgp_table_map_apply(bgp->table_map[afi][safi].map, p, &local_info))
 		return false;
 
@@ -1389,7 +1388,7 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 		if (*valid_nh_count >= multipath_num)
 			break;
 
-		*mpinfo_cp = *mpinfo;
+		bgp_path_info_copy_for_eval(mpinfo_cp, mpinfo, mpinfo->attr);
 		nh_weight = 0;
 
 		/* Get nexthop address-family */
@@ -1436,7 +1435,7 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 			/* Copy info and attributes, so the route-map
 			   apply doesn't modify the BGP route info. */
 			bgp_attr_dup_into(&local_attr, mpinfo->attr);
-			mpinfo_cp->attr = &local_attr;
+			bgp_path_info_attr_init(mpinfo_cp, &local_attr);
 			if (!bgp_table_map_apply(bgp->table_map[afi][safi].map,
 						 p, mpinfo_cp))
 				continue;
@@ -1865,11 +1864,10 @@ static void bgp_zebra_announce_dest(struct bgp *bgp, afi_t afi, safi_t safi, str
 
 			if (bgp->table_map[afi][safi].name) {
 				struct attr local_attr;
-				struct bgp_path_info local_info = *pi;
+				struct bgp_path_info local_info;
 
 				bgp_attr_dup_into(&local_attr, pi->attr);
-
-				local_info.attr = &local_attr;
+				bgp_path_info_copy_for_eval(&local_info, pi, &local_attr);
 
 				is_add = bgp_table_map_apply(bgp->table_map[afi][safi].map,
 							     bgp_dest_get_prefix(dest),

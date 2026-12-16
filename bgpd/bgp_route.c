@@ -562,7 +562,7 @@ void bgp_path_info_free_with_caller(const char *name,
 				    struct bgp_path_info *path)
 {
 	frrtrace(2, frr_bgp, bgp_path_info_free, path, name);
-	bgp_attr_unintern(&path->attr);
+	bgp_path_info_attr_release(path);
 
 	bgp_unlink_nexthop(path);
 	bgp_path_info_extra_free(&path->extra);
@@ -2236,7 +2236,7 @@ static int bgp_output_modifier(struct peer *peer, const struct prefix *p,
 	/* Route map apply. */
 	/* Duplicate current value to new structure for modification. */
 	rmap_path.peer = peer;
-	rmap_path.attr = attr;
+	bgp_path_info_attr_init(&rmap_path, attr);
 
 	rmap_type = peer->rmap_type;
 	SET_FLAG(peer->rmap_type, PEER_RMAP_TYPE_OUT);
@@ -2985,7 +2985,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 		    && !CHECK_FLAG(bgp->flags,
 				   BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY)) {
 			bgp_attr_dup_into(&dummy_attr, attr);
-			rmap_path.attr = &dummy_attr;
+			bgp_path_info_attr_init(&rmap_path, &dummy_attr);
 		}
 
 		SET_FLAG(peer->rmap_type, PEER_RMAP_TYPE_OUT);
@@ -6071,7 +6071,7 @@ struct bgp_path_info *info_make(int type, int sub_type, unsigned short instance,
 	new->instance = instance;
 	new->sub_type = sub_type;
 	new->peer = peer;
-	new->attr = attr;
+	bgp_path_info_attr_init(new, attr);
 	new->uptime = monotime(NULL);
 	new->net = dest;
 	return new;
@@ -7391,7 +7391,7 @@ filtered:
 	if (new) {
 		bgp_unlink_nexthop(new);
 		bgp_path_info_mark_for_delete(dest, new);
-		bgp_attr_unintern(&new->attr);
+		bgp_path_info_attr_release(new);
 		bgp_path_info_extra_free(&new->extra);
 		XFREE(MTYPE_BGP_ROUTE, new);
 	}
@@ -9150,7 +9150,7 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 		bgp_attr_dup_into(&attr_tmp, &attr);
 
 		rmap_path.peer = bgp->peer_self;
-		rmap_path.attr = &attr_tmp;
+		bgp_path_info_attr_init(&rmap_path, &attr_tmp);
 
 		SET_FLAG(bgp->peer_self->rmap_type, PEER_RMAP_TYPE_NETWORK);
 
@@ -11467,7 +11467,7 @@ void bgp_redistribute_add(struct bgp *bgp, struct prefix *p, const union g_addr 
 		/* Apply route-map. */
 		if (red->rmap.name) {
 			rmap_path.peer = bgp->peer_self;
-			rmap_path.attr = &attr_new;
+			bgp_path_info_attr_init(&rmap_path, &attr_new);
 			rmap_path.type = type;
 
 			SET_FLAG(bgp->peer_self->rmap_type,
@@ -18007,7 +18007,7 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 
 					if (route_filtered ||
 					    ret == RMAP_DENY) {
-						pathi.attr = &attr;
+						bgp_path_info_attr_init(&pathi, &attr);
 						pathi.peer = peer;
 						buildit.info = &pathi;
 

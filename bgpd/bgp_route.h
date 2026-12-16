@@ -15,6 +15,7 @@
 #include "bgp_table.h"
 #include "bgp_addpath_types.h"
 #include "bgp_rpki.h"
+#include "bgp_path.h"
 
 struct bgp_nexthop_cache;
 struct bgp_route_evpn;
@@ -330,8 +331,15 @@ struct bgp_path_info {
 	/* From peer structure */
 	struct peer *from;
 
-	/* Attribute structure.  */
-	struct attr *attr;
+	/*
+	 * Attribute structure. Read through attr. A path in a table changes it
+	 * through bgp_path_attr_set(), a path in no table gets it from
+	 * bgp_path_info_attr_init(): attr_w is bgp_path.c's own.
+	 */
+	union {
+		struct attr *const attr;
+		struct attr *attr_w;
+	};
 
 	/* Extra information */
 	struct bgp_path_info_extra *extra;
@@ -727,7 +735,7 @@ static inline void prep_for_rmap_apply(struct bgp_path_info *dst_pi,
 	memset(dst_pie, 0, sizeof(struct bgp_path_info_extra));
 	dst_pi->peer = peer;
 	dst_pi->from = from;
-	dst_pi->attr = attr;
+	bgp_path_info_attr_init(dst_pi, attr);
 	dst_pi->net = dest;
 	dst_pi->extra = dst_pie;
 	if (src_pi) {
@@ -948,9 +956,7 @@ extern void bgp_path_adv_labels(struct bgp_dest *dest, struct bgp_path_info *pi,
  */
 struct interface;
 extern void bgp_mplsvpn_nh_label_bind_ifp_changed(struct interface *ifp);
-extern struct bgp_path_info *
-bgp_get_imported_bpi_ultimate(struct bgp_path_info *info);
-extern void bgp_path_info_add(struct bgp_dest *dest, struct bgp_path_info *pi);
+extern struct bgp_path_info *bgp_get_imported_bpi_ultimate(struct bgp_path_info *info);
 extern void bgp_path_info_extra_free(struct bgp_path_info_extra **extra);
 /* pi (its extra->vrfleak made) leaked from parent; bgp_path_info_extra_free() releases it */
 extern void bgp_path_info_leak_parent_set(struct bgp_path_info *pi, struct bgp_path_info *parent);
@@ -1224,6 +1230,4 @@ extern int bgp_dest_set_defer_flag(struct bgp_dest *dest, bool delete);
 extern void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, safi_t safi);
 extern uint32_t bgp_path_info_get_srte_color(struct bgp_path_info *bpi);
 extern uint64_t bgp_path_info_get_link_bw(struct bgp_path_info *bpi);
-#include "bgpd/bgp_path.h"
-
 #endif /* _QUAGGA_BGP_ROUTE_H */

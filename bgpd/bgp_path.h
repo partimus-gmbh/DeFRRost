@@ -75,4 +75,20 @@ extern void bgp_path_attr_set(struct bgp *bgp, struct bgp_dest *dest, struct bgp
 extern bool bgp_path_labels_set(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi,
 				const struct bgp_labels *labels);
 
+/*
+ * Give pi, a path in no table, its attribute: a path being built before
+ * its add, or a path on the stack that a route map or zebra reads.
+ */
+extern void bgp_path_info_attr_init(struct bgp_path_info *pi, struct attr *attr);
+
+/* Give back the attribute of pi at its end (bgp_path_info_free()). */
+extern void bgp_path_info_attr_release(struct bgp_path_info *pi);
+
+/*
+ * dst becomes a copy of src that is in no table, with attr as its
+ * attribute: the one way to copy a path, for a route map or zebra.
+ */
+extern void bgp_path_info_copy_for_eval(struct bgp_path_info *dst, const struct bgp_path_info *src,
+					struct attr *attr);
+
 #endif /* _FRR_BGP_PATH_H */

@@ -1849,7 +1849,7 @@ struct attr *bgp_attr_aggregate_intern(
 
 		memset(&rmap_path, 0, sizeof(rmap_path));
 		rmap_path.peer = bgp->peer_self;
-		rmap_path.attr = &attr_tmp;
+		bgp_path_info_attr_init(&rmap_path, &attr_tmp);
 
 		SET_FLAG(bgp->peer_self->rmap_type, PEER_RMAP_TYPE_AGGREGATE);
 

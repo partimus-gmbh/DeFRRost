@@ -212,8 +212,8 @@ void bgp_path_attr_set(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_i
 	/* the aggregates count what a path carries: out under the old attribute, in under the new */
 	if (count)
 		bgp_aggregate_decrement(bgp, p, pi, table->afi, table->safi);
-	bgp_attr_unintern(&pi->attr);
-	pi->attr = attr;
+	bgp_attr_unintern(&pi->attr_w);
+	pi->attr_w = attr;
 	if (count)
 		bgp_aggregate_increment(bgp, p, pi, table->afi, table->safi);
 
@@ -240,4 +240,24 @@ bool bgp_path_labels_set(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path
 	}
 	bgp_path_route_changed(bgp, dest, pi);
 	return true;
+}
+
+void bgp_path_info_attr_init(struct bgp_path_info *pi, struct attr *attr)
+{
+	assert(!pi->prev && (!pi->net || bgp_dest_get_bgp_path_info(pi->net) != pi));
+	pi->attr_w = attr;
+}
+
+void bgp_path_info_attr_release(struct bgp_path_info *pi)
+{
+	bgp_attr_unintern(&pi->attr_w);
+}
+
+void bgp_path_info_copy_for_eval(struct bgp_path_info *dst, const struct bgp_path_info *src,
+				 struct attr *attr)
+{
+	memcpy(dst, src, sizeof(*dst));
+	dst->next = NULL;
+	dst->prev = NULL;
+	bgp_path_info_attr_init(dst, attr);
 }
