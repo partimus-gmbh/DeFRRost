@@ -280,9 +280,7 @@ def convert_text(text):
     section = classic.section_data(body, lineno) if body is not None else None
     if section and TOP in section:
         return None, [(lineno, conffile.DIVIDER, IN_SECTION)]
-    lines = head.splitlines()
-    kept = [raw for n, raw in enumerate(lines, 1) if n not in res.taken]
-    kept_text = conffile._kept_text(list(enumerate(kept, 1)))
+    kept_text = _kept(head, res.taken)
     if body is None:
         if kept_text and not kept_text.endswith("\n"):
             kept_text += "\n"
@@ -311,6 +309,27 @@ def convert_text(text):
         _indented(res.doc),
     )
     return kept_text + note_and_divider + before + member + sec[end:], []
+
+
+def _kept(head, taken):
+    """head without the lines taken, the other lines byte for byte. A "!"
+    line at the top level goes only when lines taken lay between it and
+    the "!" line kept before it, and trailing empty lines go."""
+    out = []
+    removed = False
+    for n, raw in enumerate(head.splitlines(), 1):
+        if n in taken:
+            removed = True
+            continue
+        if raw == "!" and removed and out and out[-1] == "!":
+            removed = False
+            continue
+        if raw.strip():
+            removed = False
+        out.append(raw)
+    while out and not out[-1].strip():
+        out.pop()
+    return "\n".join(out) + "\n" if out else ""
 
 
 def _indented(doc):
