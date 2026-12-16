@@ -12,6 +12,7 @@
 # After "# warnings wait": fork files listed above that the development
 # build compiles without -Werror until their warnings are fixed. The
 # source checks hold them to the rules all the same.
+bfdd/bfd_discr.c
 bfdd/bfd_hold.c
 bfdd/bfd_hold.h
 bfdd/bfd_model.c

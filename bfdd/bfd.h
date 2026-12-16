@@ -847,6 +847,9 @@ void bfd_vrf_terminate(void);
 int bfd_vrf_start_sockets(struct bfd_vrf_global *bvrf);
 void bfd_vrf_stop_sockets(struct bfd_vrf_global *bvrf);
 struct bfd_vrf_global *bfd_vrf_look_by_session(struct bfd_session *bfd);
+/* The index of the sessions by their local discriminator (bfd_discr.c). */
+void bfd_id_init(void);
+void bfd_id_fini(void);
 struct bfd_session *bfd_id_lookup(uint32_t id);
 struct bfd_session *bfd_key_lookup(struct bfd_key *key);
 /* The sbfd reflector entry that answers for discr. */
