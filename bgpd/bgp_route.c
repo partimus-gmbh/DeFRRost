@@ -319,8 +319,8 @@ bool bgp_path_suppressed(struct bgp_path_info *pi)
 /* Return (creating if needed) the destination node for the given prefix.
  * An RD root (the RIB or the static networks of SAFI_MPLS_VPN, SAFI_ENCAP
  * and SAFI_EVPN) is two-level: its top level is keyed by the Route
- * Distinguisher and each of its nodes holds another table containing the
- * actual prefixes (bgp_rd_table_get()).
+ * Distinguisher and holds a table per RD containing the actual prefixes
+ * (bgp_rd_table_get()).
  */
 struct bgp_dest *bgp_afi_node_get(struct bgp_table *table, afi_t afi, safi_t safi,
 				  const struct prefix *p, const struct prefix_rd *prd)

@@ -5090,8 +5090,8 @@ static void bgp_route_map_process_static(struct bgp *bgp, const char *rmap_name,
 /*
  * Every network of bgp that names rmap_name follows it, in every family.
  * The networks of a VPN, ENCAP or EVPN family sit one level down, in a
- * table per RD below the node of the RD (bgp_static_add() walks them the
- * same way); each holds its own RD for bgp_static_update(). A walk that
+ * table per RD in an RD root (bgp_static_add() walks them the same
+ * way); each holds its own RD for bgp_static_update(). A walk that
  * read only the one-level tables of the families that update the FIB
  * would leave a VPN or EVPN network with the map it had when it was
  * configured (none, if the map came later: denied for good), never

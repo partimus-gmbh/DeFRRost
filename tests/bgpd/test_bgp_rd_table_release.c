@@ -4,7 +4,7 @@
  */
 
 /*
- * The release of the table of an RD of a two-level RIB with its RD's node
+ * The release of the table of an RD of a two-level RIB from its root
  * once the table has no node left (bgpd/bgp_table.c), on the IPv4 VPN and
  * the EVPN RIB of a default instance made by hand: every RIB of the
  * instance is an empty table, the destinations are made with
@@ -13,9 +13,6 @@
  * release event runs on a real event loop, one event at a time. The counts
  * of the memory types "BGP table" and "BGP node" show what is freed.
  */
-
-/* the program reads the RDs' nodes of the top table and their locks */
-#define BGP_TABLE_RD_ROOT_NODES
 
 #include <zebra.h>
 
@@ -119,35 +116,22 @@ static struct bgp_dest *dest_under(uint16_t number, const char *prefix)
 	return dest_in(rib(), number, prefix);
 }
 
-/* The RD's node in table, with a lock the caller gives back; NULL if there is none. */
-static struct bgp_dest *rd_lookup_in(struct bgp_table *table, uint16_t number)
+/* The RD's table in table, borrowed; NULL if there is none. */
+static struct bgp_table *rd_table_in(struct bgp_table *table, uint16_t number)
 {
 	struct prefix_rd prd = rd_of(number);
 
-	return bgp_node_lookup(table, (struct prefix *)&prd);
+	return bgp_rd_table_lookup(table, &prd);
 }
 
-static struct bgp_dest *rd_lookup(uint16_t number)
-{
-	return rd_lookup_in(rib(), number);
-}
-
-/* The RD's table, borrowed; NULL if there is none. */
 static struct bgp_table *rd_table(uint16_t number)
 {
-	struct prefix_rd prd = rd_of(number);
-
-	return bgp_rd_table_lookup(rib(), &prd);
+	return rd_table_in(rib(), number);
 }
 
 static bool rd_present_in(struct bgp_table *table, uint16_t number)
 {
-	struct bgp_dest *pdest = rd_lookup_in(table, number);
-
-	if (!pdest)
-		return false;
-	bgp_dest_unlock_node(pdest);
-	return true;
+	return !!rd_table_in(table, number);
 }
 
 static bool rd_present(uint16_t number)
@@ -155,27 +139,20 @@ static bool rd_present(uint16_t number)
 	return rd_present_in(rib(), number);
 }
 
-/* The locks of the RD's table (-1: no RD), the lookup's own excepted. */
+/* The locks of the RD's table (-1: no RD). */
 static long rd_table_locks(uint16_t number)
 {
-	struct bgp_dest *pdest = rd_lookup(number);
-	struct bgp_table *table = bgp_dest_get_bgp_table_info(pdest);
-	long locks = table ? table->lock : -1;
+	struct bgp_table *table = rd_table(number);
 
-	if (pdest)
-		bgp_dest_unlock_node(pdest);
-	return locks;
+	return table ? table->lock : -1;
 }
 
-/* The locks of the RD's node (-1: no RD), the lookup's own excepted. */
-static long rd_node_locks(uint16_t number)
+/* The holds on the RD's table beyond its root's (-1: no RD). */
+static long rd_holds(uint16_t number)
 {
-	struct bgp_dest *pdest = rd_lookup(number);
-	long locks = pdest ? (long)bgp_dest_get_lock_count(pdest) - 1 : -1;
+	struct bgp_table *table = rd_table(number);
 
-	if (pdest)
-		bgp_dest_unlock_node(pdest);
-	return locks;
+	return table ? (long)table->rd_holds : -1;
 }
 
 static long listed(void)
@@ -208,8 +185,8 @@ static long run_release(void)
 /* What a case leaves: no RD, nothing listed, the tables and nodes of the start. */
 static void nothing_left(void)
 {
-	due("the RDs of the VPN table", bgp_table_count(vpn()), 0);
-	due("the RDs of the EVPN table", bgp_table_count(evpn()), 0);
+	due("the RDs of the VPN table", bgp_rd_tables_count(vpn()), 0);
+	due("the RDs of the EVPN table", bgp_rd_tables_count(evpn()), 0);
 	due("the tables on the list", listed(), 0);
 	due("the release scheduled", scheduled(), 0);
 	due("the tables allocated", MTYPE_BGP_TABLE->n_alloc, tables_before);
@@ -264,7 +241,7 @@ static void case_emptied_and_released(void)
 	begin();
 	dest = dest_under(1, "10.1.1.0/24");
 	due("the table's locks with a destination", rd_table_locks(1), 1);
-	due("the RD node's locks with a destination", rd_node_locks(1), 1);
+	due("the RD's holds with a destination", rd_holds(1), 0);
 	bgp_dest_unlock_node(dest);
 	due("the RD after its last destination, before the event", rd_present(1), 1);
 	due("the tables on the list", listed(), 1);
@@ -273,7 +250,7 @@ static void case_emptied_and_released(void)
 	due("the events run", run_release(), 1);
 	due("the RD after the event", rd_present(1), 0);
 	nothing_left();
-	end("an emptied table goes with its RD's node in the event");
+	end("an emptied table goes out of its root in the event");
 }
 
 static void case_filled_again(void)
@@ -287,7 +264,7 @@ static void case_filled_again(void)
 	due("the events run", run_release(), 1);
 	due("the RD filled again before the event", rd_present(2), 1);
 	due("the table's locks after the event", rd_table_locks(2), 1);
-	due("the RD node's locks after the event", rd_node_locks(2), 1);
+	due("the RD's holds after the event", rd_holds(2), 0);
 	due("the tables on the list", listed(), 0);
 	bgp_dest_unlock_node(dest);
 	due("the events run at the second emptying", run_release(), 1);
@@ -297,24 +274,26 @@ static void case_filled_again(void)
 }
 
 /*
- * A walk of the RIB stands on an RD's node, with a lock of the node, when a
- * change it makes empties the RD's table, and steps on with a plain unlock.
- * Such a lock keeps the node for the walk, it is no hold on the table.
+ * A walk of the RIB stands in an RD's table, with a hold of the table, when
+ * a change it makes empties the table, and steps on, giving the hold back.
  */
 static void case_walk_on_the_rd_node(void)
 {
-	struct bgp_dest *dest, *walk;
+	struct bgp_table *walk;
+	struct bgp_dest *dest;
 
 	begin();
 	dest = dest_under(3, "10.3.1.0/24");
-	walk = rd_lookup(3);
+	walk = rd_table(3);
+	bgp_rd_table_hold(walk);
 	bgp_dest_unlock_node(dest);
-	bgp_dest_unlock_node(walk);
+	due("the tables on the list while the walk holds the table", listed(), 0);
+	bgp_rd_table_release(walk);
 	due("the tables on the list after the walk", listed(), 1);
 	due("the events run", run_release(), 1);
 	due("the RD after the event", rd_present(3), 0);
 	nothing_left();
-	end("a table emptied under a walk on its RD's node goes in the event");
+	end("a table emptied under a walk that holds it goes in the event");
 }
 
 static void case_detached_on_the_list(void)
@@ -435,7 +414,7 @@ static void case_late_give_back(void)
 	/* the end of the instance detaches the table its holder still holds */
 	instance_end();
 	due("the RD's table after the cleanup", rd_table_locks(61), -1);
-	due("the RD's node after the cleanup", rd_present(61), 0);
+	due("the RD after the cleanup", rd_present(61), 0);
 	due("the RD of the detached table", !memcmp(&held->rd, &prd, sizeof(prd)), 1);
 	due("the tables allocated before the late give back", MTYPE_BGP_TABLE->n_alloc,
 	    tables_before + 1);
@@ -502,7 +481,7 @@ static void case_more_than_one_event_takes(void)
 	due("the events run", run_release(), 1);
 	due("the tables on the list after the first event", listed(), 1);
 	due("the release scheduled after the first event", scheduled(), 1);
-	due("the RDs after the first event", bgp_table_count(rib()), 1);
+	due("the RDs after the first event", bgp_rd_tables_count(rib()), 1);
 	due("the events run for the rest", run_release(), 1);
 	nothing_left();
 	end("more tables than one event takes go in the next event");
@@ -529,7 +508,8 @@ static void case_budget_counts_passed_over(void)
 	due("the tables on the list", listed(), BGP_RD_TABLES_RELEASE_MAX + 1);
 	due("the events run", run_release(), 1);
 	due("the tables on the list after the first event", listed(), 1);
-	due("the RDs after the first event, the held one among them", bgp_table_count(rib()), 2);
+	due("the RDs after the first event, the held one among them", bgp_rd_tables_count(rib()),
+	    2);
 	due("the held RD after the first event", rd_present(2000), 1);
 	bgp_rd_table_release(held);
 	due("the events run for the rest", run_release(), 1);
@@ -605,7 +585,7 @@ static void case_clearing_resumes(void)
 	bm->peer_clearing_batch_max_dests = max_dests;
 	bgp_clear_route_batch(cinfo);
 	due("the batches when the walk is done", bgp_clearing_info_count(&bgp.clearing_list), 0);
-	due("the first RD node's locks after the walks", rd_node_locks(50), 1);
+	due("the first RD's holds after the walks", rd_holds(50), 0);
 	due("the first destination's locks after the walks", bgp_dest_get_lock_count(first), 1);
 	bgp_dest_unlock_node(first);
 	bgp_dest_unlock_node(second);
@@ -648,7 +628,7 @@ static void case_clearing_resumes_after_its_rd_went(void)
 	bm->peer_clearing_batch_max_dests = max_dests;
 	bgp_clear_route_batch(cinfo);
 	due("the batches when the walk is done", bgp_clearing_info_count(&bgp.clearing_list), 0);
-	due("the RD node's locks of the next RD after the walk", rd_node_locks(54), 1);
+	due("the holds of the next RD after the walk", rd_holds(54), 0);
 	bgp_dest_unlock_node(other);
 	bgp_dest_unlock_node(earlier);
 	due("the events run", run_release(), 1);

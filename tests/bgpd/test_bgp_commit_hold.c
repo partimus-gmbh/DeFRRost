@@ -679,7 +679,7 @@ static void owner_case(void)
 	struct bgp_path_info_extra_evpn blue_evpn = {};
 	struct bgp_path_info_extra blue_extra = {};
 	struct bgp_path_info blue_pi = {};
-	struct bgp_dest *dest, *pdest;
+	struct bgp_dest *dest;
 	struct bgp_table *rd_table;
 	struct prefix_evpn evp;
 	struct prefix_rd prd;
@@ -721,14 +721,14 @@ static void owner_case(void)
 	bgp_dest_set_bgp_path_info(dest, NULL);
 	UNSET_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED);
 	rd_table = bgp_dest_table(dest);
-	pdest = rd_table->rd_dest;
 	/*
-	 * the table is no RD's while its last node goes: an emptied RD table
-	 * is released by an event, and the program has no event loop
+	 * the table is out of its root while its last node goes: an emptied
+	 * RD table is released by an event, and the program has no event loop
 	 */
-	rd_table->rd_dest = NULL;
+	bgp_rd_table_hold(rd_table);
+	bgp_rd_table_detach(rd_table);
 	bgp_dest_unlock_node(dest);
-	bgp_dest_table_detach(pdest);
+	bgp_rd_table_release(rd_table);
 	memset(&red.vrf_prd, 0, sizeof(red.vrf_prd));
 	memset(&blue.vrf_prd, 0, sizeof(blue.vrf_prd));
 	case_end("a withdrawal of one VRF takes no route another VRF published under its RD");

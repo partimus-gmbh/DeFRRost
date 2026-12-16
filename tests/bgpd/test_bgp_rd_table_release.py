@@ -11,9 +11,9 @@ class TestBgpRdTableRelease(frrtest.TestMultiOut):
 
 # The cases in the order the program prints them.
 cases = [
-    "an emptied table goes with its RD's node in the event",
+    "an emptied table goes out of its root in the event",
     "a table filled again before the event stays",
-    "a table emptied under a walk on its RD's node goes in the event",
+    "a table emptied under a walk that holds it goes in the event",
     "a table detached while on the list leaves the list and goes at once",
     "two tables emptied in one turn go in one event",
     "a table emptied twice in one turn is on the list once",

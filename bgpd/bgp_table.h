@@ -19,6 +19,8 @@
 
 /* Typesafe hash for bgp_path_info lookup */
 PREDECL_HASH(bgp_pi_hash);
+/* The tables of the RDs of an RD root, by RD */
+PREDECL_RBTREE_UNIQ(bgp_rd_children);
 
 /* What a table is in its instance, set when it is made and never again. */
 enum bgp_table_role {
@@ -57,14 +59,21 @@ struct bgp_table {
 	uint64_t version;
 
 	/*
-	 * Of the table of one RD in a two-level RIB (VPN, ENCAP, EVPN) or its
-	 * static networks: the RD's node in the top table, which holds the
-	 * table with one lock of its own (bgp_rd_table_get()), the root's. A
-	 * lock of the node is no hold on the table: it keeps the node only.
-	 * NULL for every other table and from the moment the table is
-	 * detached from its node (bgp_dest_table_detach()).
+	 * Of the top table of a two-level RIB (VPN, ENCAP, EVPN) or of its
+	 * static networks, an RD root: the tables of its RDs in RD order
+	 * (bgp_rd_cmp()), each with one lock of the root's. An RD root has no
+	 * route table and no destination.
 	 */
-	struct bgp_dest *rd_dest;
+	struct bgp_rd_children_head rd_children;
+
+	/*
+	 * Of the table of one RD: its place in its root's tree and the root,
+	 * borrowed, while the table is in it. NULL from the moment the table
+	 * is taken out (bgp_rd_table_detach()): a detached table reaches no
+	 * root.
+	 */
+	struct bgp_rd_children_item rd_item;
+	struct bgp_table *rd_root;
 
 	/*
 	 * Of the table of one RD: the holds on it beyond its root's, each with
@@ -184,7 +193,11 @@ extern struct bgp_table *bgp_rd_root_init(struct bgp *bgp, afi_t afi, safi_t saf
 /* The table of the RD prd under root. */
 extern struct bgp_table *bgp_rd_child_init(const struct bgp_table *root,
 					   const struct prefix_rd *prd);
-extern struct bgp_dest *bgp_dest_table_detach(struct bgp_dest *pdest);
+/*
+ * Take the table of an RD out of its root and give back the root's lock:
+ * the one end of the attachment (bgp_rd_entry_step() decides it).
+ */
+extern void bgp_rd_table_detach(struct bgp_table *table);
 /* the most emptied RD tables that one event of their release takes */
 #define BGP_RD_TABLES_RELEASE_MAX BGP_RD_ENTRY_RELEASE_BUDGET
 extern void bgp_rd_tables_release_stop(struct bgp *bgp);
@@ -301,17 +314,19 @@ static inline int bgp_rd_cmp(const struct prefix_rd *a, const struct prefix_rd *
 	return memcmp(a->val, b->val, sizeof(a->val));
 }
 
+static inline int bgp_rd_children_cmp(const struct bgp_table *a, const struct bgp_table *b)
+{
+	return bgp_rd_cmp(&a->rd, &b->rd);
+}
+
+DECLARE_RBTREE_UNIQ(bgp_rd_children, struct bgp_table, rd_item, bgp_rd_children_cmp);
+
 /*
  * An RD root holds the tables of its RDs, no destination: it is read
  * through the accessors and walks of the RD tables above, never as a table
- * of destinations. bgp_table.c, which implements them, sets
- * BGP_TABLE_RD_ROOT_NODES.
+ * of destinations.
  */
-#ifdef BGP_TABLE_RD_ROOT_NODES
-#define bgp_table_dest_guard(table) ((void)(table))
-#else
 #define bgp_table_dest_guard(table) assert(!bgp_table_rd_root(table))
-#endif
 
 /*
  * The tables of the routes a receiver of the wire family afi/safi of bgp
@@ -564,13 +579,13 @@ static inline struct bgp_dest *bgp_table_get_next(const struct bgp_table *table,
  * all its RDs: a subgroup's version is the highest number it has handled
  * in the whole RIB, and the table of an RD goes and is made again with its
  * routes, while the numbers of the RIB must only grow. Every other table,
- * and the table of an RD once it is detached from its node, numbers its
- * own destinations.
+ * and the table of an RD once it is out of its root, numbers its own
+ * destinations.
  */
 static inline struct bgp_table *bgp_table_version_owner(struct bgp_table *table)
 {
-	if (table->rd_dest)
-		return bgp_dest_table(table->rd_dest);
+	if (table->rd_root)
+		return table->rd_root;
 	return table;
 }
 

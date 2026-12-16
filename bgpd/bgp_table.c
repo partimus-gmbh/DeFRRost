@@ -3,9 +3,6 @@
  * Copyright (C) 1998, 2001 Kunihiro Ishiguro
  */
 
-/* the accessors of the RD roots are implemented here */
-#define BGP_TABLE_RD_ROOT_NODES
-
 #include <zebra.h>
 
 #include "prefix.h"
@@ -43,8 +40,14 @@ void bgp_table_unlock(struct bgp_table *rt)
 	/* Cleanup pi_hash in bgp_table */
 	bgp_pi_hash_fini(&rt->pi_hash);
 
-	route_table_finish(rt->route_table);
-	rt->route_table = NULL;
+	if (rt->role == BGP_TABLE_RD_ROOT) {
+		/* the end of the instance took every table of an RD out */
+		assert(!bgp_rd_children_count(&rt->rd_children));
+		bgp_rd_children_fini(&rt->rd_children);
+	} else {
+		route_table_finish(rt->route_table);
+		rt->route_table = NULL;
+	}
 
 	XFREE(MTYPE_BGP_TABLE, rt);
 }
@@ -163,29 +166,18 @@ static void bgp_node_destroy(route_table_delegate_t *delegate,
 	 * this; route_table_free() runs on a table without a lock. Nothing is
 	 * freed here and the route table is not changed.
 	 */
-	if (rt && rt->rd_dest && rt->lock > 0)
+	if (rt && rt->rd_root && rt->lock > 0)
 		bgp_rd_table_node_gone(rt);
 }
 
-/*
- * Detach the table that a node of a two-level table holds (the table of an
- * RD) from the node and give back the node's lock that the table held: the
- * one place that ends the attachment, so that the table's pointer to its
- * node ends with it. The table goes with the hold unless someone else
- * holds a lock on it. Returns what bgp_dest_unlock_node() returns for the
- * node.
- */
-struct bgp_dest *bgp_dest_table_detach(struct bgp_dest *pdest)
+void bgp_rd_table_detach(struct bgp_table *table)
 {
-	struct bgp_table *table = bgp_dest_get_bgp_table_info(pdest);
-
-	/* the list owns nothing: a listed table is attached, it leaves the list first */
+	/* the list owns nothing: a listed table is in its root, it leaves the list first */
 	if (bgp_emptied_rd_tables_anywhere(table))
 		bgp_emptied_rd_tables_del(&table->bgp->emptied_rd_tables, table);
-	table->rd_dest = NULL;
-	bgp_dest_set_bgp_table_info(pdest, NULL);
+	bgp_rd_children_del(&table->rd_root->rd_children, table);
+	table->rd_root = NULL;
 	bgp_table_finish(&table);
-	return bgp_dest_unlock_node(pdest);
 }
 
 /*
@@ -199,13 +191,13 @@ static bool bgp_rd_tables_end(const struct bgp *bgp)
 }
 
 /*
- * The table of an RD as bgp_rd_entry_step() sees it: in its root while its
- * RD's node holds it, its holds counted in it, nodes are its route nodes.
+ * The table of an RD as bgp_rd_entry_step() sees it: in its root while the
+ * root's tree holds it, its holds counted in it, nodes are its route nodes.
  */
 static struct bgp_rd_entry_state bgp_rd_entry_of(const struct bgp_table *table, uint32_t nodes)
 {
 	struct bgp_rd_entry_state state = {
-		.phase = table->rd_dest ? BGP_RD_ENTRY_ATTACHED : BGP_RD_ENTRY_DETACHED,
+		.phase = table->rd_root ? BGP_RD_ENTRY_ATTACHED : BGP_RD_ENTRY_DETACHED,
 		.listed = bgp_emptied_rd_tables_anywhere(table),
 		.nodes = nodes,
 		.holds = table->rd_holds,
@@ -245,7 +237,7 @@ static void bgp_rd_entry_act(struct bgp_table *table, const struct bgp_rd_entry_
 				&bgp->t_emptied_rd_tables);
 	}
 	if (actions & BGP_RD_ENTRY_DETACH)
-		bgp_dest_table_detach(table->rd_dest);
+		bgp_rd_table_detach(table);
 }
 
 /*
@@ -256,8 +248,7 @@ static void bgp_rd_entry_act(struct bgp_table *table, const struct bgp_rd_entry_
  * root with no node and no hold (bgp_rd_entry_step()). One filled again
  * stays, one held is listed again by its last holder's give back
  * (bgp_rd_table_release()). An event of its own: a walker of an RD's
- * table may empty it and still read the table or the RD's node before it
- * moves on.
+ * table may empty it and still read the table before it moves on.
  */
 static void bgp_rd_tables_release(struct event *event)
 {
@@ -300,40 +291,32 @@ static void bgp_rd_table_node_gone(struct bgp_table *table)
 
 struct bgp_table *bgp_rd_table_lookup(struct bgp_table *root, const struct prefix_rd *prd)
 {
-	struct bgp_dest *pdest = bgp_node_lookup(root, (const struct prefix *)prd);
-	struct bgp_table *table;
+	struct bgp_table key = { .rd = *prd };
 
-	if (!pdest)
-		return NULL;
-	table = bgp_dest_get_bgp_table_info(pdest);
-	bgp_dest_unlock_node(pdest);
-	return table;
+	assert(bgp_table_rd_root(root));
+	return bgp_rd_children_find(&root->rd_children, &key);
 }
 
 struct bgp_table *bgp_rd_table_get(struct bgp_table *root, const struct prefix_rd *prd)
 {
 	struct bgp_rd_entry_state state = {};
 	enum bgp_rd_owner_phase owner;
-	struct bgp_dest *pdest;
 	struct bgp_table *table;
 	unsigned int actions;
 
-	assert(bgp_table_rd_root(root));
-	pdest = bgp_node_get(root, (const struct prefix *)prd);
-	table = bgp_dest_get_bgp_table_info(pdest);
+	table = bgp_rd_table_lookup(root, prd);
 	if (table) {
-		bgp_dest_unlock_node(pdest);
 		bgp_rd_table_hold(table);
 		return table;
 	}
 
-	/* the lock of the get is the root's on the RD's node */
+	/* the lock of the making is the root's */
 	table = bgp_rd_child_init(root, prd);
 	owner = bgp_rd_owner_of(table);
 	actions = bgp_rd_entry_step(&state, owner, BGP_RD_ENTRY_EV_MADE);
 	actions |= bgp_rd_entry_step(&state, owner, BGP_RD_ENTRY_EV_LINK);
-	table->rd_dest = pdest;
-	bgp_dest_set_bgp_table_info(pdest, table);
+	bgp_rd_children_add(&root->rd_children, table);
+	table->rd_root = root;
 	/* the maker's hold, with its lock of the table */
 	bgp_table_lock(table);
 	bgp_rd_entry_act(table, &state, actions);
@@ -369,14 +352,8 @@ void bgp_rd_table_release(struct bgp_table *table)
 
 unsigned long bgp_rd_tables_count(const struct bgp_table *root)
 {
-	struct route_node *rn;
-	unsigned long count = 0;
-
 	assert(bgp_table_rd_root(root));
-	for (rn = route_top(root->route_table); rn; rn = route_next(rn))
-		if (rn->info && bgp_dest_get_bgp_table_info(rn->info))
-			count++;
-	return count;
+	return bgp_rd_children_count(&root->rd_children);
 }
 
 /*
@@ -396,30 +373,30 @@ static struct bgp_dest *bgp_dest_step(struct bgp_dest *dest)
 }
 
 /*
- * The first table of an RD at or after the root's node pdest, locked by the
- * caller and given back here, that has a route node, with a hold; NULL at
- * the end of the root.
+ * The first table of an RD at or after table in root (NULL: none) that has
+ * a route node, with a hold; NULL at the end of the root.
  */
-static struct bgp_table *bgp_rd_table_from(struct bgp_dest *pdest)
+static struct bgp_table *bgp_rd_table_from(struct bgp_table *root, struct bgp_table *table)
 {
-	struct bgp_table *table;
-
-	for (; pdest; pdest = bgp_dest_step(pdest)) {
-		table = bgp_dest_get_bgp_table_info(pdest);
-		if (table && route_table_count(table->route_table)) {
+	for (; table; table = bgp_rd_children_next(&root->rd_children, table))
+		if (route_table_count(table->route_table)) {
 			bgp_rd_table_hold(table);
-			bgp_dest_unlock_node(pdest);
 			return table;
 		}
-	}
 	return NULL;
 }
 
-/* The next table of an RD after table, which the caller holds, with a hold. */
+/*
+ * The next table of an RD after table, which the caller holds, with a hold;
+ * NULL at the end of its root or once it is out of its root.
+ */
 static struct bgp_table *bgp_rd_table_after(struct bgp_table *table)
 {
-	/* held, the table is in its root: its node stays */
-	return bgp_rd_table_from(bgp_dest_step(bgp_dest_lock_node(table->rd_dest)));
+	struct bgp_table *root = table->rd_root;
+
+	if (!root)
+		return NULL;
+	return bgp_rd_table_from(root, bgp_rd_children_next(&root->rd_children, table));
 }
 
 /*
@@ -452,7 +429,7 @@ struct bgp_dest *bgp_rib_first(struct bgp_rib_iter *it, struct bgp_table *table)
 		it->dest = bgp_table_top(table);
 		return it->dest;
 	}
-	bgp_rib_enter(it, bgp_rd_table_from(bgp_table_top(table)));
+	bgp_rib_enter(it, bgp_rd_table_from(table, bgp_rd_children_first(&table->rd_children)));
 	return it->dest;
 }
 
@@ -527,10 +504,12 @@ struct bgp_dest *bgp_rib_resume(struct bgp_rib_iter *it, struct bgp_table *table
 	}
 	rd_table = bgp_rd_table_lookup(table, &key->rd);
 	if (!rd_table) {
+		struct bgp_table after = { .rd = key->rd };
+
 		/* the RD went: on at the first RD after it */
-		bgp_rib_enter(it,
-			      bgp_rd_table_from(
-				      bgp_table_get_next(table, (const struct prefix *)&key->rd)));
+		bgp_rib_enter(it, bgp_rd_table_from(table,
+						    bgp_rd_children_find_gteq(&table->rd_children,
+									      &after)));
 		return it->dest;
 	}
 	bgp_rd_table_hold(rd_table);
@@ -546,7 +525,7 @@ struct bgp_dest *bgp_rib_resume(struct bgp_rib_iter *it, struct bgp_table *table
 
 struct bgp_table *bgp_rd_first(struct bgp_rd_iter *it, struct bgp_table *root)
 {
-	it->rd_table = bgp_rd_table_from(bgp_table_top(root));
+	it->rd_table = bgp_rd_table_from(root, bgp_rd_children_first(&root->rd_children));
 	return it->rd_table;
 }
 
@@ -573,19 +552,16 @@ void bgp_rd_tables_teardown(struct bgp_table *root,
 {
 	struct bgp_rd_entry_state state;
 	struct bgp_table *table;
-	struct bgp_dest *pdest;
 	unsigned int actions;
 
-	/* the walk's lock keeps each node while its table goes */
-	for (pdest = bgp_table_top(root); pdest; pdest = bgp_dest_step(pdest)) {
-		table = bgp_dest_get_bgp_table_info(pdest);
-		if (!table)
-			continue;
+	/* each table leaves the root here, one that fn makes too */
+	while ((table = bgp_rd_children_first(&root->rd_children))) {
 		if (fn)
 			fn(table, arg);
 		state = bgp_rd_entry_of(table, route_table_count(table->route_table));
 		actions = bgp_rd_entry_step(&state, bgp_rd_owner_of(table),
 					    BGP_RD_ENTRY_EV_TEARDOWN);
+		assert(actions & BGP_RD_ENTRY_DETACH);
 		bgp_rd_entry_act(table, &state, actions);
 	}
 }
@@ -659,21 +635,26 @@ static struct bgp_table *bgp_table_make(struct bgp *bgp, afi_t afi, safi_t safi,
 
 	rt = XCALLOC(MTYPE_BGP_TABLE, sizeof(struct bgp_table));
 
-	rt->route_table = route_table_init_with_delegate(&bgp_table_delegate);
+	if (role == BGP_TABLE_RD_ROOT) {
+		bgp_rd_children_init(&rt->rd_children);
+	} else {
+		rt->route_table = route_table_init_with_delegate(&bgp_table_delegate);
 
-	/*
-	 * The routes of EVPN, FlowSpec and BGP-LS are found by their whole key
-	 * only, never by a longest match: a table ordered by prefix_cmp(), not
-	 * an IP-oriented trie. A FlowSpec key is a pointer to its NLRI, which
-	 * a trie cannot take apart into bits.
-	 */
-	if (safi == SAFI_EVPN || safi == SAFI_FLOWSPEC || safi == SAFI_BGP_LS)
-		route_table_set_unique_mode(rt->route_table);
+		/*
+		 * The routes of EVPN, FlowSpec and BGP-LS are found by their
+		 * whole key only, never by a longest match: a table ordered by
+		 * prefix_cmp(), not an IP-oriented trie. A FlowSpec key is a
+		 * pointer to its NLRI, which a trie cannot take apart into
+		 * bits.
+		 */
+		if (safi == SAFI_EVPN || safi == SAFI_FLOWSPEC || safi == SAFI_BGP_LS)
+			route_table_set_unique_mode(rt->route_table);
 
-	/*
-	 * Set up back pointer to bgp_table.
-	 */
-	route_table_set_info(rt->route_table, rt);
+		/*
+		 * Set up back pointer to bgp_table.
+		 */
+		route_table_set_info(rt->route_table, rt);
+	}
 
 	/*
 	 * pointer to bgp instance allows working back from bgp_path_info to bgp
