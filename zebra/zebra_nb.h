@@ -91,6 +91,13 @@ void zebra_mpls_dynamic_label_block_apply_finish(struct nb_cb_apply_finish_args 
 int zebra_mpls_label_block_bound_modify(struct nb_cb_modify_args *args);
 int zebra_mpls_pseudowire_create(struct nb_cb_create_args *args);
 int zebra_mpls_pseudowire_destroy(struct nb_cb_destroy_args *args);
+/*
+ * The settings of the static pseudowire of dnode, an entry of a list of
+ * pseudowires: its key leaf name, its labels at local and remote.
+ */
+struct zebra_pw_static_conf;
+void zebra_pw_static_conf_read(const struct lyd_node *dnode, const char *name, const char *local,
+			       const char *remote, struct zebra_pw_static_conf *conf);
 void zebra_mpls_pseudowire_apply_finish(struct nb_cb_apply_finish_args *args);
 int zebra_mpls_pseudowire_labels_create(struct nb_cb_create_args *args);
 int zebra_mpls_pseudowire_part_destroy(struct nb_cb_destroy_args *args);

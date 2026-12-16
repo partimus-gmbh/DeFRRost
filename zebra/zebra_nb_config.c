@@ -756,14 +756,45 @@ int zebra_mpls_pseudowire_destroy(struct nb_cb_destroy_args *args)
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
-	zebra_pw_static_del(yang_dnode_get_string(args->dnode, "name"));
+	zebra_pw_static_unset(yang_dnode_get_string(args->dnode, "name"));
 
 	return NB_OK;
 }
 
+void zebra_pw_static_conf_read(const struct lyd_node *dnode, const char *name, const char *local,
+			       const char *remote, struct zebra_pw_static_conf *conf)
+{
+	struct ipaddr addr;
+
+	memset(conf, 0, sizeof(*conf));
+	strlcpy(conf->ifname, yang_dnode_get_string(dnode, "%s", name), sizeof(conf->ifname));
+	conf->af = AF_UNSPEC;
+	conf->local_label = MPLS_INVALID_LABEL;
+	conf->remote_label = MPLS_INVALID_LABEL;
+	if (yang_dnode_exists(dnode, local)) {
+		conf->local_label = yang_dnode_get_uint32(dnode, "%s", local);
+		conf->remote_label = yang_dnode_get_uint32(dnode, "%s", remote);
+	}
+	if (yang_dnode_exists(dnode, "neighbor")) {
+		yang_dnode_get_ip(&addr, dnode, "neighbor");
+		if (IS_IPADDR_V4(&addr)) {
+			conf->af = AF_INET;
+			conf->nexthop.ipv4 = addr.ipaddr_v4;
+		} else {
+			conf->af = AF_INET6;
+			conf->nexthop.ipv6 = addr.ipaddr_v6;
+		}
+	}
+	if (yang_dnode_get_bool(dnode, "control-word"))
+		SET_FLAG(conf->flags, F_PSEUDOWIRE_CWORD);
+}
+
 void zebra_mpls_pseudowire_apply_finish(struct nb_cb_apply_finish_args *args)
 {
-	zebra_pw_static_apply(args->dnode);
+	struct zebra_pw_static_conf conf;
+
+	zebra_pw_static_conf_read(args->dnode, "name", "labels/local", "labels/remote", &conf);
+	zebra_pw_static_set(&conf);
 }
 
 /*
