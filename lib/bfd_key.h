@@ -2,8 +2,9 @@
 /*
  * The key of a BFD session in bfdd's session table, and the relation that
  * makes two keys one session. Pure, no I/O: bfdd's table compares with it,
- * and the rules of the configuration can show with it that the entries
- * they accept are distinct sessions.
+ * the rules of the configuration can show with it that the entries they
+ * accept are distinct sessions, and a client's library knows with it which
+ * of its users bfdd holds under one registration.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */

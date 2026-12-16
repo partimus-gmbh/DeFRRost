@@ -19,6 +19,7 @@
 #include "vty.h"
 #include "lib/json.h"
 #include "bfd.h"
+#include "bfd_key.h"
 #include "bfdd/bfd.h"
 #include "libfrr_trace.h"
 
@@ -506,6 +507,42 @@ static bool _bfd_sess_valid(const struct bfd_session_params *bsp)
 	return true;
 }
 
+/*
+ * The key of the session bfdd finds for a registration of args: what bfdd
+ * reads from the message (bfdd/ptm_msg.c) and the name of the message's
+ * VRF. A registration carries no S-BFD name.
+ */
+static void bfd_session_arg_key(const struct bfd_session_arg *args, struct bfd_key *key)
+{
+	bfd_key_make(key, args->family, &args->dst, &args->src, args->mhop,
+		     args->ifnamelen ? args->ifname : NULL, vrf_id_to_name(args->vrf_id), NULL);
+}
+
+/*
+ * bfdd holds one registration of the client per session, whatever number
+ * of the client's users name the session: whether another user of the
+ * session of bsp is installed, so that the registration is still held.
+ */
+static bool _bfd_sess_held_by_other(const struct bfd_session_params *bsp)
+{
+	const struct bfd_session_params *other;
+	struct bfd_key key, other_key;
+
+	bfd_session_arg_key(&bsp->args, &key);
+	TAILQ_FOREACH (other, &bsglobal.bsplist, entry) {
+		if (other == bsp || !other->installed)
+			continue;
+		/* only a user of the same peer can be on the session: cheap to rule out */
+		if (other->args.family != bsp->args.family ||
+		    memcmp(&other->args.dst, &bsp->args.dst, sizeof(bsp->args.dst)))
+			continue;
+		bfd_session_arg_key(&other->args, &other_key);
+		if (bfd_key_same(&key, &other_key))
+			return true;
+	}
+	return false;
+}
+
 static void _bfd_sess_send(struct event *t)
 {
 	struct bfd_session_params *bsp = EVENT_ARG(t);
@@ -524,6 +561,12 @@ static void _bfd_sess_send(struct event *t)
 	/* If not installed and asked for uninstall, do nothing. */
 	if (!bsp->installed && bsp->args.command == ZEBRA_BFD_DEST_DEREGISTER)
 		return;
+
+	/* The registration is the client's: it ends with its last user. */
+	if (bsp->args.command == ZEBRA_BFD_DEST_DEREGISTER && _bfd_sess_held_by_other(bsp)) {
+		bsp->installed = false;
+		return;
+	}
 
 	rv = zclient_bfd_command(bsglobal.zc, &bsp->args);
 	/* Command was sent successfully. */
