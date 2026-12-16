@@ -15,8 +15,6 @@
 bfdd/bfd_discr.c
 bfdd/bfd_hold.c
 bfdd/bfd_hold.h
-bfdd/bfd_key.c
-bfdd/bfd_key.h
 bfdd/bfd_model.c
 bfdd/bfd_model.h
 bfdd/bfd_model_rules.c
@@ -102,6 +100,8 @@ bgpd/bgp_vpn_label.h
 isisd/isis_cfg_hold.c
 isisd/isis_cfg_hold.h
 isisd/isis_nb_check.c
+lib/bfd_key.c
+lib/bfd_key.h
 lib/defaults_nb.c
 lib/defaults_nb.h
 lib/defaults_show.c

@@ -7,7 +7,7 @@
 
 #include <zebra.h>
 
-#include "bfdd/bfd_key.h"
+#include "lib/bfd_key.h"
 
 void bfd_key_make(struct bfd_key *key, int family, const void *peer, const void *local, bool mhop,
 		  const char *ifname, const char *vrf, const char *name)
