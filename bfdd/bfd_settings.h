@@ -129,7 +129,8 @@ extern void bfd_settings_resolve(enum bfd_kind kind, const struct bfd_layer *ses
  * of what it sent and the profile it names. They are in no order: the
  * answer depends on them alone, not on the order they came in.
  *
- * - An entry: its layer. Its profile, else the clients' profile below.
+ * - An entry: its layer and its profile, none where it names none. What
+ *   the clients send and the profiles they name do not reach it.
  * - No entry, one client: that client's layer and profile.
  * - No entry, several clients: each client asks for a value of each
  *   setting, what bfd_settings_resolve() gives for its layer and its own

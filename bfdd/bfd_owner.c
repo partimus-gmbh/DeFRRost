@@ -80,10 +80,9 @@ void bfd_owner_resolve(enum bfd_kind kind, const struct bfd_layer *entry,
 	if (entry) {
 		out->source = BFD_OWNER_ENTRY;
 		out->layer = entry;
+		/* the entry is the whole owner: a client's profile does not reach it */
 		if (entry_profile && entry_profile[0])
 			out->profile = entry_profile;
-		else
-			out->profile = clients_profile(clients, nclients);
 		return;
 	}
 	if (nclients == 1) {
