@@ -384,6 +384,55 @@ def sbfd_reflector_entries(router):
     return entries
 
 
+# step 4b: an sbfd session of each kind comes up again after an administrative enable
+def _sbfd_status(router, status, type, encap, what):
+    check_func = partial(show_bfd_check, router, status, type=type, encap=encap)
+    success, _ = topotest.run_and_expect(check_func, True, count=15, wait=1)
+    assert success is True, what
+
+
+def test_sbfd_up_again_after_administrative_enable():
+    """An sbfd initiator and an sbfd echo session, made disabled or disabled
+    while running, come up again once enabled."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.net["r1"]
+    r2 = tgen.net["r2"]
+    echo = bfd_config.sbfd("echo-again")
+    kinds = [("sbfd initiator", None, SBFD, INITIATOR)]
+    # the route back that step 4 set up for an sbfd echo
+    if r2.cmd("ip -6 route show fc00:20::/128").strip():
+        kinds.append(
+            (
+                "echo",
+                "fc00:20::",
+                echo,
+                [
+                    echo + " source-address 2001::10",
+                    echo + " echo",
+                    echo + " srv6 source-address 2001::10",
+                    echo + " srv6 segment fc00:20::",
+                ],
+            )
+        )
+
+    for kind, encap, path, lines in kinds:
+        step("A {} made disabled comes up once enabled".format(kind))
+        bfd_config.commit(tgen.gears["r1"], lines + [path + " admin-state disable"])
+        _sbfd_status(r1, "shutdown", kind, encap, "{} not shut".format(kind))
+        bfd_config.setting(tgen.gears["r1"], path, "admin-state", "enable")
+        _sbfd_status(r1, "up", kind, encap, "{} made disabled not up".format(kind))
+
+        step("A {} disabled while up comes up again once enabled".format(kind))
+        bfd_config.setting(tgen.gears["r1"], path, "admin-state", "disable")
+        _sbfd_status(r1, "shutdown", kind, encap, "{} not shut".format(kind))
+        bfd_config.setting(tgen.gears["r1"], path, "admin-state", "enable")
+        _sbfd_status(r1, "up", kind, encap, "{} not up again".format(kind))
+        bfd_config.commit(tgen.gears["r1"], [bfd_config.remove(path)])
+
+
 # step 5: discriminator ranges
 def test_sbfd_reflector_discriminator_range():
     "Assert that a discriminator range, up to 4294967295, is one reflector entry."
