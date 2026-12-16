@@ -14,6 +14,9 @@
  * of the memory types "BGP table" and "BGP node" show what is freed.
  */
 
+/* the program reads the RDs' nodes of the top table and their locks */
+#define BGP_TABLE_RD_ROOT_NODES
+
 #include <zebra.h>
 
 #include "frrevent.h"

@@ -302,6 +302,18 @@ static inline int bgp_rd_cmp(const struct prefix_rd *a, const struct prefix_rd *
 }
 
 /*
+ * An RD root holds the tables of its RDs, no destination: it is read
+ * through the accessors and walks of the RD tables above, never as a table
+ * of destinations. bgp_table.c, which implements them, sets
+ * BGP_TABLE_RD_ROOT_NODES.
+ */
+#ifdef BGP_TABLE_RD_ROOT_NODES
+#define bgp_table_dest_guard(table) ((void)(table))
+#else
+#define bgp_table_dest_guard(table) assert(!bgp_table_rd_root(table))
+#endif
+
+/*
  * The tables of the routes a receiver of the wire family afi/safi of bgp
  * is sent, each with the SAFI of the RIB it is part of: the RIB of the
  * family (bgp_rib_safi()), of a two-level RIB the table of each RD (none
@@ -410,7 +422,10 @@ static inline struct bgp_dest *
 bgp_table_top_nolock(const struct bgp_table *const table)
 {
 	struct route_node *top;
-	struct route_node *rn = top = route_top_nolock(table->route_table);
+	struct route_node *rn;
+
+	bgp_table_dest_guard(table);
+	rn = top = route_top_nolock(table->route_table);
 
 	while (rn && !rn->info) {
 		if (rn == top)
@@ -428,7 +443,10 @@ bgp_table_top_nolock(const struct bgp_table *const table)
 static inline struct bgp_dest *
 bgp_table_top(const struct bgp_table *const table)
 {
-	struct route_node *rn = route_top(table->route_table);
+	struct route_node *rn;
+
+	bgp_table_dest_guard(table);
+	rn = route_top(table->route_table);
 
 	while (rn && !rn->info)
 		rn = route_next(rn);
@@ -440,7 +458,10 @@ bgp_table_top(const struct bgp_table *const table)
  */
 static inline struct bgp_dest *bgp_route_next(struct bgp_dest *dest)
 {
-	struct route_node *rn = route_next(bgp_dest_to_rnode(dest));
+	struct route_node *rn;
+
+	bgp_table_dest_guard(bgp_dest_table(dest));
+	rn = route_next(bgp_dest_to_rnode(dest));
 
 	while (rn && !rn->info)
 		rn = route_next(rn);
@@ -455,6 +476,7 @@ static inline struct bgp_dest *bgp_route_next_until(struct bgp_dest *dest,
 {
 	struct route_node *rnode;
 
+	bgp_table_dest_guard(bgp_dest_table(dest));
 	rnode = route_next_until(bgp_dest_to_rnode(dest),
 			bgp_dest_to_rnode(limit));
 
@@ -470,7 +492,10 @@ static inline struct bgp_dest *bgp_route_next_until(struct bgp_dest *dest,
 static inline struct bgp_dest *bgp_node_get(struct bgp_table *const table,
 					    const struct prefix *p)
 {
-	struct route_node *rn = route_node_get(table->route_table, p);
+	struct route_node *rn;
+
+	bgp_table_dest_guard(table);
+	rn = route_node_get(table->route_table, p);
 
 	if (!rn->info) {
 		struct bgp_dest *dest = XCALLOC(MTYPE_BGP_NODE,
@@ -489,7 +514,10 @@ static inline struct bgp_dest *bgp_node_get(struct bgp_table *const table,
 static inline struct bgp_dest *
 bgp_node_lookup(const struct bgp_table *const table, const struct prefix *p)
 {
-	struct route_node *rn = route_node_lookup(table->route_table, p);
+	struct route_node *rn;
+
+	bgp_table_dest_guard(table);
+	rn = route_node_lookup(table->route_table, p);
 
 	return bgp_dest_from_rnode(rn);
 }
@@ -500,13 +528,17 @@ bgp_node_lookup(const struct bgp_table *const table, const struct prefix *p)
 static inline struct bgp_dest *bgp_node_match(const struct bgp_table *table,
 					      const struct prefix *p)
 {
-	struct route_node *rn = route_node_match(table->route_table, p);
+	struct route_node *rn;
+
+	bgp_table_dest_guard(table);
+	rn = route_node_match(table->route_table, p);
 
 	return bgp_dest_from_rnode(rn);
 }
 
 static inline unsigned long bgp_table_count(const struct bgp_table *const table)
 {
+	bgp_table_dest_guard(table);
 	return route_table_info_count(table->route_table);
 }
 
@@ -516,7 +548,10 @@ static inline unsigned long bgp_table_count(const struct bgp_table *const table)
 static inline struct bgp_dest *bgp_table_get_next(const struct bgp_table *table,
 						  const struct prefix *p)
 {
-	struct route_node *rn = route_table_get_next(table->route_table, p);
+	struct route_node *rn;
+
+	bgp_table_dest_guard(table);
+	rn = route_table_get_next(table->route_table, p);
 
 	while (rn && !rn->info)
 		rn = route_next(rn);

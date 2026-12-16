@@ -3,6 +3,9 @@
  * Copyright (C) 1998, 2001 Kunihiro Ishiguro
  */
 
+/* the accessors of the RD roots are implemented here */
+#define BGP_TABLE_RD_ROOT_NODES
+
 #include <zebra.h>
 
 #include "prefix.h"
@@ -737,6 +740,8 @@ static struct bgp_dest *bgp_subtree_dest(struct route_node *rn, const struct pre
 struct bgp_dest *bgp_table_subtree_first(const struct bgp_table *table, const struct prefix *p)
 {
 	struct route_node *rn;
+
+	assert(!bgp_table_rd_root(table));
 
 	if (route_table_is_unique_mode(table->route_table))
 		return bgp_node_lookup(table, p);
