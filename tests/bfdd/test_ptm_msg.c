@@ -336,6 +336,7 @@ static void values(void)
  * Every message m cut short is refused as truncated, but at the length ok
  * (SIZE_MAX: none), which is read. Then m whole is read.
  */
+/* Every part of m shorter than ok is refused as truncated, the longer ones are read. */
 static bool prefixes_bad(const struct spec *m, size_t ok, const char *name)
 {
 	size_t size = spec_size(m);
@@ -344,7 +345,7 @@ static bool prefixes_bad(const struct spec *m, size_t ok, const char *name)
 	bool bad = false;
 
 	for (size_t len = 0; len < size; len++) {
-		enum ptm_msg_result want = len == ok ? PTM_MSG_OK : PTM_MSG_TRUNCATED;
+		enum ptm_msg_result want = len >= ok ? PTM_MSG_OK : PTM_MSG_TRUNCATED;
 		enum ptm_msg_result got = decode(m, len, &pid, &bpc);
 
 		if (got != want) {
@@ -378,8 +379,11 @@ static void truncated(void)
 	m.ifnamelen = m.profilelen = 0;
 	report(name, prefixes_bad(&m, SIZE_MAX, name));
 
-	/* the part that ends at the profile name is a message without flags */
-	name = "every part of a message with flags is refused but the one without them";
+	/*
+	 * the part that ends at the profile name is a message without flags,
+	 * a part of the trailer is read as a reader without flags reads it
+	 */
+	name = "every part of a message with flags is refused up to the profile name";
 	spec_base(&m);
 	classic = spec_size(&m);
 	spec_flags(&m, FLAG_DETECT_MULT);
@@ -401,27 +405,61 @@ static bool refused_bad(const struct spec *m, const char *name)
 	return true;
 }
 
+/*
+ * m, whose bytes after the profile name are no trailer bfdd knows, is read
+ * as a reader without flags reads it: a value at bfdd's default is unset,
+ * another one set, the flags do not count.
+ */
+static bool old_rule_bad(struct spec *m, const char *name)
+{
+	struct bfd_layer l;
+	bool bad = false;
+
+	/* the flags state the multiplier set, it holds the default */
+	m->mult = BPC_DEF_DETECTMULTIPLIER;
+	m->rx = 5;
+	if (!layer_of(m, &l)) {
+		printf("%s: refused\n", name);
+		return true;
+	}
+	if (l.set & BFD_SET_BIT(BFD_SET_DETECT_MULT)) {
+		printf("%s: the multiplier at its default read as set\n", name);
+		bad = true;
+	}
+	if (!(l.set & BFD_SET_BIT(BFD_SET_MIN_RX)) || l.min_rx != 5000) {
+		printf("%s: receive interval 5 ms not read as set\n", name);
+		bad = true;
+	}
+	return bad;
+}
+
 static void trailers(void)
 {
 	struct spec m;
 	const char *name;
 
-	name = "a trailer of another version is refused";
+	name = "a trailer of another version is read without flags";
 	spec_base(&m);
 	spec_flags(&m, FLAG_DETECT_MULT);
 	m.extra[0] = TRAILER_V1 + 1;
-	report(name, refused_bad(&m, name));
+	report(name, old_rule_bad(&m, name));
 
-	name = "a trailer with a flag it does not define is refused";
+	name = "a trailer with a flag it does not define is read without flags";
 	spec_base(&m);
 	spec_flags(&m, FLAG_DETECT_MULT | 0x08);
-	report(name, refused_bad(&m, name));
+	report(name, old_rule_bad(&m, name));
 
-	name = "a byte after the trailer is refused";
+	name = "a trailer with a byte after it is read without flags";
 	spec_base(&m);
 	spec_flags(&m, FLAG_DETECT_MULT);
 	m.extra[m.extra_len++] = 0;
-	report(name, refused_bad(&m, name));
+	report(name, old_rule_bad(&m, name));
+
+	name = "the version byte alone is read without flags";
+	spec_base(&m);
+	spec_flags(&m, FLAG_DETECT_MULT);
+	m.extra_len = 1;
+	report(name, old_rule_bad(&m, name));
 }
 
 static void names(void)
@@ -520,25 +558,47 @@ static bool range_bad(enum value v, uint32_t value, bool flags, bool want_refuse
 	return true;
 }
 
+struct range_case {
+	enum value v;
+	uint32_t value;
+	bool refused;
+};
+
 static void value_ranges(void)
 {
-	/* frr-bfd's ranges: detect multiplier 1..255, intervals 10..4294967 ms */
-	static const struct {
-		enum value v;
-		uint32_t value;
-		bool refused;
-	} cases[] = {
+	/* with flags, frr-bfd's ranges: detect multiplier 1..255, intervals 10..4294967 ms */
+	static const struct range_case with_flags[] = {
 		{ V_MULT, 0, true },	  { V_MULT, 1, false },	   { V_MULT, 255, false },
 		{ V_RX, 9, true },	  { V_RX, 10, false },	   { V_RX, 4294967, false },
 		{ V_RX, 4294968, true },  { V_TX, 9, true },	   { V_TX, 10, false },
 		{ V_TX, 4294967, false }, { V_TX, 4294968, true },
 	};
+	/*
+	 * Without flags, what a classic client sends (pimd: intervals from
+	 * 1 ms). Refused only what no session can run: a multiplier of 0
+	 * (RFC 5880 section 6.8.6), a transmit interval of 0 (reserved,
+	 * section 4.1), an interval past the microseconds of 32 bits.
+	 */
+	static const struct range_case without_flags[] = {
+		{ V_MULT, 0, true },	  { V_MULT, 1, false },	   { V_MULT, 255, false },
+		{ V_RX, 0, false },	  { V_RX, 1, false },	   { V_RX, 9, false },
+		{ V_RX, 4294967, false }, { V_RX, 4294968, true }, { V_TX, 0, true },
+		{ V_TX, 1, false },	  { V_TX, 9, false },	   { V_TX, 4294967, false },
+		{ V_TX, 4294968, true },
+	};
 	const char *name = "a set value outside bfdd's ranges is refused";
 	bool bad = false;
 
-	for (int flags = 0; flags <= 1; flags++)
-		for (size_t i = 0; i < array_size(cases); i++)
-			bad |= range_bad(cases[i].v, cases[i].value, flags, cases[i].refused, name);
+	for (size_t i = 0; i < array_size(with_flags); i++)
+		bad |= range_bad(with_flags[i].v, with_flags[i].value, true, with_flags[i].refused,
+				 name);
+	report(name, bad);
+
+	name = "a message without flags is refused only for a value no session runs";
+	bad = false;
+	for (size_t i = 0; i < array_size(without_flags); i++)
+		bad |= range_bad(without_flags[i].v, without_flags[i].value, false,
+				 without_flags[i].refused, name);
 	report(name, bad);
 
 	/* a value whose flag is clear is not read: whatever it holds */
