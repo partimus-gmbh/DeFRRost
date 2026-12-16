@@ -718,26 +718,36 @@ def test_area_move_takes_what_the_new_area_gives(tgen):
     )
 
     @retry(retry_timeout=40, retry_sleep=1)
-    def reach(tag, metric, te):
-        "r1's LSP in area tag reaches r2 with metric, with TE sub-TLVs or not."
+    def reach(step, tag, metric, te):
+        """r1's LSP in area tag reaches r2 with metric, with TE sub-TLVs or
+        not, at step."""
         have = own_reach(r1, tag)
         if len(have) != 1:
-            return "r1's LSP in area %s reaches %s, want r2 alone" % (tag, have)
+            return "%s: r1's LSP in area %s reaches %s, want r2 alone" % (
+                step,
+                tag,
+                have,
+            )
         wrong = []
         if have[0].get("metric") != metric:
             wrong.append("metric %s, want %d" % (have[0].get("metric"), metric))
         if ("admGroup" in have[0]) != te:
             wrong.append("admin group %s, want %s" % (have[0].get("admGroup"), te))
         if wrong:
-            return "r1's LSP in area %s: %s (%s)" % (tag, ", ".join(wrong), have[0])
+            return "%s: r1's LSP in area %s: %s (%s)" % (
+                step,
+                tag,
+                ", ".join(wrong),
+                have[0],
+            )
         return None
 
     try:
-        assert reach("1", 10, True) is None
+        assert reach("before the move", "1", 10, True) is None
         config(r1, "configure terminal\ninterface r1-eth0\n ip router isis 2\n")
-        assert reach("2", HIGH_METRIC, False) is None
+        assert reach("moved to area 2", "2", HIGH_METRIC, False) is None
         config(r1, "configure terminal\ninterface r1-eth0\n ip router isis 1\n")
-        assert reach("1", 10, True) is None
+        assert reach("moved back to area 1", "1", 10, True) is None
     finally:
         r1.vtysh_cmd(
             "configure terminal\ninterface r1-eth0\n ip router isis 1\n"
