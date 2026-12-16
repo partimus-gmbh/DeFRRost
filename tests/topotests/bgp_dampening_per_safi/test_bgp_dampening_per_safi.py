@@ -21,6 +21,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
+from lib.common_config import step
 
 
 def setup_module(mod):
@@ -198,6 +199,103 @@ def test_bgp_dampening_per_peer():
     )
     _, result = topotest.run_and_expect(test_func, None, count=120, wait=10)
     assert result is None, "10.10.10.10/32 is flagged as history/dampened"
+
+
+def test_bgp_dampening_clear_counts_in_aggregate():
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+
+    def _route(expected_path, aggregated):
+        output = json.loads(r1.vtysh_cmd("show bgp ipv4 unicast json"))
+        expected = {
+            "routes": {
+                "10.10.10.10/32": [expected_path],
+                "10.10.10.0/24": [{"valid": True}] if aggregated else None,
+            }
+        }
+        return topotest.json_cmp(output, expected)
+
+    def _expect(expected_path, aggregated, message):
+        test_func = functools.partial(_route, expected_path, aggregated)
+        _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
+        assert result is None, message
+
+    step("Aggregate 10.10.10.0/24 on r1: 10.10.10.10/32 counts")
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {
+                                    "aggregate": [{"prefix": "10.10.10.0/24"}]
+                                }
+                            }
+                        },
+                    }
+                ]
+            }
+        },
+    )
+    _expect({"valid": True}, True, "10.10.10.0/24 is not aggregated")
+
+    step("Withdraw 10.10.10.10/32: a history entry, the aggregate goes")
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
+    )
+    _expect(
+        {"history": True},
+        False,
+        "10.10.10.10/32 is no history entry or still aggregated",
+    )
+
+    step("Announce 10.10.10.10/32 again: suppressed, not aggregated")
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {
+                                    "redistribute": [{"protocol": "connected"}]
+                                }
+                            }
+                        },
+                    }
+                ]
+            }
+        },
+    )
+    _expect(
+        {"valid": True, "damped": True},
+        False,
+        "10.10.10.10/32 is not suppressed or still aggregated",
+    )
+
+    step("Clear the dampening of 10.10.10.10/32: selected and aggregated")
+    r1.vtysh_cmd("clear ip bgp dampening 10.10.10.10/32")
+    _expect(
+        {"valid": True, "bestpath": True, "damped": None},
+        True,
+        "10.10.10.10/32 is not selected and aggregated after its dampening was cleared",
+    )
 
 
 if __name__ == "__main__":
