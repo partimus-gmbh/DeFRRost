@@ -23,11 +23,7 @@ frr-bfd with bfdd: the sessions bfdd runs from frr-bfd's configuration.
 - bfdd restarted alone, and mgmtd restarted alone, leave the session with
   the same settings, mgmtd's restart without making it again.
 - A first configuration after mgmtd's restart that replaces an entry by
-  another on the same session, or the entries of one model by those of
-  the other, ends with the new entry's session alone.
-- One model at a time, seen from bfdd: a classic peer beside frr-bfd's
-  session is refused, and the classic bfd node alone, added and removed,
-  leaves frr-bfd's session as it is.
+  another on the same session ends with the new entry's session alone.
 """
 
 import contextlib
@@ -54,7 +50,6 @@ MHOP_PEER = "10.0.9.9"
 MHOP = L3 + " multi-hop %s 10.0.1.1" % MHOP_PEER
 TOP = "/frr-bfd:bfd"
 L3VPNS = "/frr-services:services/l3vpn"
-BFDD = "/frr-bfdd:bfdd"
 KEY_CHAINS = "/ietf-key-chain:key-chains"
 ROUTE = "ip route 10.9.9.0/24 %s bfd" % PEER
 # A key chain name of 33 bytes, and one of its first 32 bytes.
@@ -101,7 +96,7 @@ def md_refused(node, what, lines, message):
 
 
 def clear(node):
-    "No frr-bfd configuration, no l3vpn, no classic bfd node."
+    "No frr-bfd configuration, no l3vpn."
     lines = []
     if datastore(node, "running", TOP).get("frr-bfd:bfd"):
         lines.append("delete " + BFD)
@@ -109,8 +104,6 @@ def clear(node):
         lines.append('delete /configure services l3vpn "%s"' % l3vpn["name"])
     if lines:
         configure(node, lines)
-    if datastore(node, "running", BFDD):
-        config(node, "configure terminal\nno bfd\n")
     assert wait_no_session(node, PEER) is None
     assert wait_no_session(node, MHOP_PEER) is None
 
@@ -499,57 +492,4 @@ def test_first_configuration_replaces_an_entry_on_the_session(tgen):
     with frr_conf_with(r1, yang=sessions_tree(entry)):
         restart_mgmtd(r1)
     session(r1, PEER, {"type": "configured", "detect-multiplier": 4})
-    clear(r1)
-
-
-def test_first_configuration_moves_to_frr_bfdd(tgen):
-    """bfdd runs frr-bfd's entry. mgmtd restarts with a classic peer on the
-    same session instead: the classic peer's session runs alone."""
-    r1 = tgen.gears["r1"]
-    clear(r1)
-    configure(r1, [PROFILE + " transmit-interval 400", SHOP + ' profile "P"'])
-    session(r1, PEER, {"type": "configured", "transmit-interval": 400})
-    lines = ["bfd", " peer %s interface r1-eth0" % PEER, "  detect-multiplier 4"]
-    with frr_conf_with(r1, lines=lines + [" exit", "exit"]):
-        restart_mgmtd(r1)
-    want = {"type": "configured", "detect-multiplier": 4, "transmit-interval": 300}
-    session(r1, PEER, dict(want, profile=None))
-    clear(r1)
-
-
-def test_first_configuration_moves_to_frr_bfd(tgen):
-    """bfdd runs a classic peer. mgmtd restarts with frr-bfd's entry on the
-    same session instead: the entry's session runs alone."""
-    r1 = tgen.gears["r1"]
-    clear(r1)
-    config(
-        r1,
-        "configure terminal\nbfd\npeer %s interface r1-eth0\ndetect-multiplier 4\n"
-        % PEER,
-    )
-    session(r1, PEER, {"type": "configured", "detect-multiplier": 4})
-    entry = {"address": PEER, "interface": "r1-eth0", "detect-multiplier": 6}
-    with frr_conf_with(r1, yang=sessions_tree(entry)):
-        restart_mgmtd(r1)
-    session(r1, PEER, {"type": "configured", "detect-multiplier": 6})
-    assert datastore(r1, "running", BFDD) == {}
-    clear(r1)
-
-
-def test_one_model_at_a_time_seen_from_bfdd(tgen):
-    """A classic peer beside frr-bfd's session is refused and bfdd runs the
-    session as before. The classic bfd node alone, added and removed,
-    leaves frr-bfd's session as it is."""
-    r1 = tgen.gears["r1"]
-    clear(r1)
-    configure(r1, [SHOP + " detect-multiplier 6"])
-    want = {"type": "configured", "detect-multiplier": 6}
-    session(r1, PEER, want)
-    discriminator = sessions_to(r1, PEER)[0]["id"]
-    status, out = vtysh_lines(r1, ["configure terminal", "bfd", "peer 10.0.1.3"])
-    refused(r1, "peer 10.0.1.3", status, out, "frr-bfd and frr-bfdd both hold BFD")
-    assert wait_no_session(r1, "10.0.1.3") is None
-    config(r1, "configure terminal\nbfd\n")
-    config(r1, "configure terminal\nno bfd\n")
-    session(r1, PEER, dict(want, id=discriminator))
     clear(r1)

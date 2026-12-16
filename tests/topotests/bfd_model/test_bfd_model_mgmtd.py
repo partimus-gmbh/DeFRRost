@@ -14,8 +14,8 @@ alone.
   empty candidate give the same tree.
 - Every refusal of the schema and of frr-bfd's rules comes back from a
   commit of the MD-CLI with its text, and running stays as it was.
-- One model at a time: a classic bfd peer beside frr-bfd is refused, and
-  frr-bfd beside a classic bfd peer is refused.
+- BFD has no configuration but frr-bfd's: the classic bfd node is not a
+  command.
 - A key chain that frr-bfd names cannot be deleted by the classic CLI,
   one that nothing names can.
 """
@@ -25,7 +25,7 @@ import os
 
 import pytest
 from lib.md_cli import body, md_ok
-from lib.mgmt_edit import config, datastore, refused, vtysh_lines
+from lib.mgmt_edit import config, datastore, refused, rejections, vtysh_lines
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.mgmtd]
@@ -38,7 +38,6 @@ RED = '/configure services l3vpn "RED" bfd'
 TOP = "/frr-bfd:bfd"
 L3VPNS = "/frr-services:services/l3vpn"
 KEY_CHAINS = "/ietf-key-chain:key-chains"
-BFDD = "/frr-bfdd:bfdd"
 
 # Every kind of session, a profile that names a key chain, a reflector entry.
 TREE = [
@@ -277,8 +276,6 @@ REFUSALS = [
     ),
 ]
 
-BOTH = "frr-bfd and frr-bfdd both hold BFD configuration"
-
 
 @pytest.fixture(scope="module")
 def tgen(request):
@@ -344,7 +341,7 @@ def configure(node, lines):
 
 
 def clear(node):
-    "No frr-bfd configuration, no l3vpn, no classic bfd node."
+    "No frr-bfd configuration, no l3vpn."
     lines = []
     if datastore(node, "running", TOP).get("frr-bfd:bfd"):
         lines.append("delete " + BFD)
@@ -352,10 +349,7 @@ def clear(node):
         lines.append('delete /configure services l3vpn "%s"' % l3vpn["name"])
     if lines:
         configure(node, lines)
-    if datastore(node, "running", BFDD):
-        config(node, "configure terminal\nno bfd\n")
     assert bfd_config(node) == ({}, {})
-    assert datastore(node, "running", BFDD) == {}
 
 
 def with_tree(node):
@@ -455,54 +449,15 @@ def test_refusal(tgen, lines, message):
     md_refused(r1, lines[0], lines, message)
 
 
-def test_classic_peer_beside_frr_bfd_refused(tgen):
-    """A classic bfd peer beside frr-bfd's tree is refused, naming what
-    each model holds. The classic bfd node alone holds nothing and is
-    taken."""
+def test_classic_bfd_node_is_no_command(tgen):
+    """The classic bfd node is no command of the configuration, and leaves
+    frr-bfd's configuration as it is."""
     r1 = tgen.gears["r1"]
     with_tree(r1)
-    config(r1, "configure terminal\nbfd\n")
-    for lines, held in (
-        (["bfd", "peer 192.0.2.9"], "/frr-bfdd:bfdd/bfd/sessions/single-hop"),
-        (["bfd", "profile Q"], "/frr-bfdd:bfdd/bfd/profile[name='Q']"),
-        (
-            ["bfd", "sbfd reflector source-address 2001:db8::7 discriminator 5"],
-            "/frr-bfdd:bfdd/bfd/sbfd-reflector",
-        ),
-    ):
-        out = legacy_refused(r1, lines[-1], lines, BOTH)
-        assert held in out, (held, out)
-    bfdd = datastore(r1, "running", BFDD)
-    assert bfdd == {"frr-bfdd:bfdd": {"bfd": {}}}, bfdd
+    status, out = vtysh_lines(r1, ["configure terminal", "bfd"])
+    bad = rejections(out)
+    assert bad and bad[0].lstrip().startswith("% Unknown command"), (status, out)
     assert bfd_config(r1) == want()
-    clear(r1)
-
-
-def test_frr_bfd_beside_classic_peer_refused(tgen):
-    """frr-bfd's profile, reflector entry or session beside a classic bfd
-    peer is refused through the MD-CLI. Once the classic peer is gone, the
-    same commit is taken."""
-    r1 = tgen.gears["r1"]
-    clear(r1)
-    config(r1, "configure terminal\nbfd\npeer 192.0.2.9\n")
-    for lines, held in (
-        (
-            [BFD + ' profile "P3" detect-multiplier 4'],
-            "/frr-bfd:bfd/profile[name='P3']",
-        ),
-        (
-            [
-                BFD + " sbfd-reflector 5 last-discriminator 5",
-            ],
-            "/frr-bfd:bfd/sbfd-reflector",
-        ),
-        ([L3 + ' single-hop 192.0.2.2 "r1-eth1"'], "/frr-bfd:bfd/single-hop"),
-    ):
-        out = md_refused(r1, lines[0], lines, BOTH)
-        assert held in out, (held, out)
-        assert "/frr-bfdd:bfdd/bfd/sessions/single-hop" in out, out
-    config(r1, "configure terminal\nno bfd\n")
-    configure(r1, [BFD + ' profile "P3" detect-multiplier 4'])
     clear(r1)
 
 
