@@ -23,12 +23,18 @@
 #include "bgp_ls.h"
 #include "bgp_srv6.h"
 
-void bgp_table_lock(struct bgp_table *rt)
+/*
+ * The count of the table's references. On the table of an RD it is the
+ * root's reference while in its root plus the holds the RD's lifetime
+ * decision counts: only that decision's accessors and the root take and
+ * drop them there.
+ */
+static void bgp_table_ref(struct bgp_table *rt)
 {
 	rt->lock++;
 }
 
-void bgp_table_unlock(struct bgp_table *rt)
+static void bgp_table_unref(struct bgp_table *rt)
 {
 	assert(rt->lock > 0);
 	rt->lock--;
@@ -52,6 +58,28 @@ void bgp_table_unlock(struct bgp_table *rt)
 	XFREE(MTYPE_BGP_TABLE, rt);
 }
 
+/*
+ * A reference beyond the owner's. The table of an RD counts it as a hold
+ * (bgp_rd_table_hold()), whoever takes it, so that its lifetime decision
+ * sees every reference.
+ */
+void bgp_table_lock(struct bgp_table *rt)
+{
+	if (bgp_table_rd_child(rt))
+		bgp_rd_table_hold(rt);
+	else
+		bgp_table_ref(rt);
+}
+
+void bgp_table_unlock(struct bgp_table *rt)
+{
+	if (bgp_table_rd_child(rt))
+		bgp_rd_table_release(rt);
+	else
+		bgp_table_unref(rt);
+}
+
+/* The owner's reference: a root's, or a plain table's. */
 void bgp_table_finish(struct bgp_table **rt)
 {
 	if (*rt != NULL) {
@@ -177,7 +205,8 @@ void bgp_rd_table_detach(struct bgp_table *table)
 		bgp_emptied_rd_tables_del(&table->bgp->emptied_rd_tables, table);
 	bgp_rd_children_del(&table->rd_root->rd_children, table);
 	table->rd_root = NULL;
-	bgp_table_finish(&table);
+	/* the root's reference */
+	bgp_table_unref(table);
 }
 
 /*
@@ -317,8 +346,8 @@ struct bgp_table *bgp_rd_table_get(struct bgp_table *root, const struct prefix_r
 	actions |= bgp_rd_entry_step(&state, owner, BGP_RD_ENTRY_EV_LINK);
 	bgp_rd_children_add(&root->rd_children, table);
 	table->rd_root = root;
-	/* the maker's hold, with its lock of the table */
-	bgp_table_lock(table);
+	/* the maker's hold, with its reference to the table */
+	bgp_table_ref(table);
 	bgp_rd_entry_act(table, &state, actions);
 	return table;
 }
@@ -330,7 +359,7 @@ void bgp_rd_table_hold(struct bgp_table *table)
 	unsigned int actions = bgp_rd_entry_step(&state, bgp_rd_owner_of(table),
 						 BGP_RD_ENTRY_EV_HOLD);
 
-	bgp_table_lock(table);
+	bgp_table_ref(table);
 	bgp_rd_entry_act(table, &state, actions);
 }
 
@@ -347,7 +376,7 @@ void bgp_rd_table_release(struct bgp_table *table)
 						 BGP_RD_ENTRY_EV_RELEASE);
 
 	bgp_rd_entry_act(table, &state, actions);
-	bgp_table_unlock(table);
+	bgp_table_unref(table);
 }
 
 unsigned long bgp_rd_tables_count(const struct bgp_table *root)
@@ -662,7 +691,7 @@ static struct bgp_table *bgp_table_make(struct bgp *bgp, afi_t afi, safi_t safi,
 	rt->bgp = bgp;
 	rt->role = role;
 
-	bgp_table_lock(rt);
+	bgp_table_ref(rt);
 	rt->afi = afi;
 	rt->safi = safi;
 	bgp_pi_hash_init(&rt->pi_hash);

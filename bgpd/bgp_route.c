@@ -375,10 +375,7 @@ void bgp_path_info_leak_parent_set(struct bgp_path_info *pi, struct bgp_path_inf
 
 	pi->extra->vrfleak->parent = bgp_path_info_lock(parent);
 	bgp_dest_lock_node(dest);
-	if (bgp_table_rd_child(table))
-		bgp_rd_table_hold(table);
-	else
-		bgp_table_lock(table);
+	bgp_table_lock(table);
 	if (table->bgp)
 		bgp_lock(table->bgp);
 }
@@ -406,10 +403,7 @@ static void bgp_path_info_leak_parent_release(struct bgp_path_info *parent)
 	if (!refcount)
 		parent->net = NULL;
 	bgp_path_info_unlock(parent);
-	if (bgp_table_rd_child(table))
-		bgp_rd_table_release(table);
-	else
-		bgp_table_unlock(table);
+	bgp_table_unlock(table);
 	if (owner)
 		bgp_unlock(owner);
 }
