@@ -15259,7 +15259,7 @@ static int bgp_show_table(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t sa
 				/* Start per-prefix dictionary */
 				vty_out(vty, "{\n");
 
-				prd = bgp_rd_from_dest(dest, safi);
+				prd = bgp_dest_rd(dest);
 
 				route_vty_out_detail_header(vty, bgp, dest,
 							    bgp_dest_get_prefix(dest), prd,
@@ -15942,32 +15942,6 @@ static void bgp_show_path_info(const struct prefix_rd *pfx_rd, struct bgp_dest *
 				json, json_header,
 				BGP_RD_AS_FORMAT(bgp->asnotation), pfx_rd);
 	}
-}
-
-/*
- * Return rd based on safi
- */
-const struct prefix_rd *bgp_rd_from_dest(const struct bgp_dest *dest,
-					 safi_t safi)
-{
-	switch (safi) {
-	case SAFI_MPLS_VPN:
-	case SAFI_ENCAP:
-	case SAFI_EVPN:
-		return (struct prefix_rd *)(bgp_dest_get_prefix(dest));
-	case SAFI_BGP_LS:
-	case SAFI_UNSPEC:
-	case SAFI_UNICAST:
-	case SAFI_MULTICAST:
-	case SAFI_LABELED_UNICAST:
-	case SAFI_FLOWSPEC:
-	case SAFI_UNREACH:
-	case SAFI_MAX:
-		return NULL;
-	}
-
-	assert(!"Reached end of function when we were not expecting it");
-	return NULL;
 }
 
 /* Display specified route of BGP table. */
