@@ -115,17 +115,13 @@ def test_multi_instance_default_origination():
     step("Verify the R1 configuration and install of 'ip route 0.0.0.0/0 Null0'")
 
     def check_default_route_config():
-        return (
-            tgen.net["r1"]
-            .cmd('vtysh -c "show running" | grep "^ip route 0.0.0.0/0 Null0"')
-            .rstrip()
-        )
+        return static_model.holds(r1, "ip route 0.0.0.0/0 Null0")
 
-    _, prefix_suppression_cfg = topotest.run_and_expect(
-        check_default_route_config, "ip route 0.0.0.0/0 Null0", count=30, wait=1
+    _, held = topotest.run_and_expect(
+        check_default_route_config, True, count=30, wait=1
     )
     assertmsg = "'ip route 0.0.0.0/0 Null0' applied, but not present in configuration"
-    assert prefix_suppression_cfg == "ip route 0.0.0.0/0 Null0", assertmsg
+    assert held, assertmsg
 
     input_dict = {
         "0.0.0.0/0": [

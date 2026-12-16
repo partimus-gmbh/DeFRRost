@@ -147,6 +147,13 @@ def configure(node, lines):
     return True
 
 
+def holds(node, line):
+    """True when node's static routes hold the route of the classic line
+    as the line sets it: applied again, it would change nothing."""
+    old = running(node)
+    return not edits(old, changed(old, [line]))
+
+
 def lines_ok(node, lines):
     "configure() that must succeed, for a test."
     if isinstance(lines, str):
