@@ -496,6 +496,166 @@ static void case_cull_both(void)
 	case_end("the size limit with every session behind");
 }
 
+/*
+ * One session against its table sync, every interleaving: SYNC_KEYS routes
+ * in the walk's order, each there or not, the collector's copy of each, an
+ * entry queued per route (one per route: the session reads the route's
+ * state when it reads the entry), and the walk: the key of its last message
+ * (-1 before the first) or done. The events: a route comes or goes and is
+ * queued, the walk sends its next route that is there (or ends), the
+ * session reads a queued entry, the sync starts over (another instance
+ * asked for, a monitoring added; also after the walk ended). The session
+ * starts with an empty collector and its walk not started. Wherever
+ * nothing is left to send, the collector must hold exactly the routes that
+ * are there.
+ */
+#define SYNC_KEYS     3
+#define SYNC_CHANGES  4
+#define SYNC_RESTARTS 2
+
+struct sync_world {
+	bool there[SYNC_KEYS];
+	bool held[SYNC_KEYS];
+	bool queued[SYNC_KEYS];
+	/* the key of the walk's last message, -1 before its first, SYNC_KEYS done */
+	int walk;
+	int changes;
+	int restarts;
+};
+
+/* every state a model of 3 keys with these budgets can take, once */
+#define SYNC_STATE_BITS	  17
+#define SYNC_QUIET_STATES 120
+
+static unsigned long sync_quiet_states, sync_stale;
+static char sync_first_stale[256];
+static uint8_t sync_seen[(1U << SYNC_STATE_BITS) / 8];
+
+static bool sync_seen_before(const struct sync_world *w)
+{
+	unsigned int code = 0;
+	int k;
+
+	for (k = 0; k < SYNC_KEYS; k++)
+		code = code << 3 | w->there[k] << 2 | w->held[k] << 1 | w->queued[k];
+	code = ((code << 3 | (unsigned int)(w->walk + 1)) << 3 | (unsigned int)w->changes) << 2 |
+	       (unsigned int)w->restarts;
+	assert(code < (1U << SYNC_STATE_BITS));
+	if (sync_seen[code / 8] & (1U << (code % 8)))
+		return true;
+	sync_seen[code / 8] |= 1U << (code % 8);
+	return false;
+}
+
+static void sync_trace_add(char *trace, size_t len, const char *what, int key)
+{
+	size_t used = strlen(trace);
+
+	if (used < len)
+		snprintfrr(trace + used, len - used, key < 0 ? " %s" : " %s%d", what, key);
+}
+
+static void sync_explore(const struct sync_world *w, const char *trace)
+{
+	struct sync_world n;
+	char next[192];
+	bool busy = false;
+	int k;
+
+	if (sync_seen_before(w))
+		return;
+
+	/* the walk's next message: its next route that is there, or its end */
+	if (w->walk < SYNC_KEYS) {
+		busy = true;
+		n = *w;
+		for (k = w->walk + 1; k < SYNC_KEYS && !n.there[k]; k++)
+			;
+		n.walk = k;
+		if (k < SYNC_KEYS)
+			n.held[k] = true;
+		strlcpy(next, trace, sizeof(next));
+		sync_trace_add(next, sizeof(next), k < SYNC_KEYS ? "walk" : "walk-end", k);
+		sync_explore(&n, next);
+	}
+
+	for (k = 0; k < SYNC_KEYS; k++) {
+		enum bmp_fanq_route_state state;
+
+		if (!w->queued[k])
+			continue;
+		busy = true;
+		n = *w;
+		n.queued[k] = false;
+		state = n.there[k] ? BMP_FANQ_ROUTE_THERE : BMP_FANQ_ROUTE_GONE;
+		if (!bmp_fanq_left_to_sync(state, n.walk < k))
+			n.held[k] = n.there[k];
+		strlcpy(next, trace, sizeof(next));
+		sync_trace_add(next, sizeof(next), "read", k);
+		sync_explore(&n, next);
+	}
+
+	if (!busy) {
+		sync_quiet_states++;
+		for (k = 0; k < SYNC_KEYS; k++)
+			if (w->held[k] != w->there[k])
+				break;
+		if (k < SYNC_KEYS && !sync_stale++)
+			snprintfrr(sync_first_stale, sizeof(sync_first_stale),
+				   "route %d there %d, held %d, after%s", k, w->there[k],
+				   w->held[k], trace);
+	}
+
+	for (k = 0; k < SYNC_KEYS && w->changes; k++) {
+		n = *w;
+		n.changes--;
+		n.there[k] = !n.there[k];
+		n.queued[k] = true;
+		strlcpy(next, trace, sizeof(next));
+		sync_trace_add(next, sizeof(next), n.there[k] ? "add" : "del", k);
+		sync_explore(&n, next);
+	}
+
+	if (w->restarts) {
+		n = *w;
+		n.restarts--;
+		n.walk = -1;
+		strlcpy(next, trace, sizeof(next));
+		sync_trace_add(next, sizeof(next), "restart", -1);
+		sync_explore(&n, next);
+	}
+}
+
+static void case_sync_restarts(void)
+{
+	struct sync_world w;
+	unsigned int there;
+	int k;
+
+	sync_quiet_states = sync_stale = 0;
+	sync_first_stale[0] = '\0';
+	memset(sync_seen, 0, sizeof(sync_seen));
+	for (there = 0; there < (1U << SYNC_KEYS); there++) {
+		memset(&w, 0, sizeof(w));
+		for (k = 0; k < SYNC_KEYS; k++)
+			w.there[k] = !!(there & (1U << k));
+		w.walk = -1;
+		w.changes = SYNC_CHANGES;
+		w.restarts = SYNC_RESTARTS;
+		sync_explore(&w, "");
+	}
+
+	due("states with nothing left to send", sync_quiet_states, SYNC_QUIET_STATES);
+	due("of them, with the collector's copy wrong", sync_stale, 0);
+	if (sync_stale) {
+		size_t len = strlen(case_bad);
+
+		snprintfrr(case_bad + len, sizeof(case_bad) - len, "  first: %s\n",
+			   sync_first_stale);
+	}
+	case_end("queued routes against a sync that starts over");
+}
+
 int main(int argc, char **argv)
 {
 	case_two_sessions();
@@ -508,6 +668,7 @@ int main(int argc, char **argv)
 	case_two_targets();
 	case_cull();
 	case_cull_both();
+	case_sync_restarts();
 
 	return failed;
 }
