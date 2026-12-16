@@ -20,6 +20,7 @@ import copy
 import importlib.util
 import json
 import os
+import shlex
 import sys
 
 from lib.mgmt_edit import _edits_result
@@ -155,3 +156,34 @@ def flush(tgen, routers):
         if result is not True:
             return result
     return True
+
+
+def vtysh_cmd(node, text, **kwargs):
+    """node.vtysh_cmd(text) for vtysh input with static route commands:
+    the route commands become frr-static data (lines_ok()), the rest of
+    the input goes to vtysh in its order. Returns vtysh's output."""
+    out = []
+    for kind, lines in tool.split_config(text):
+        if kind == "routes":
+            lines_ok(node, lines)
+        else:
+            out.append(node.vtysh_cmd("\n".join(lines), **kwargs))
+    return "".join(o for o in out if isinstance(o, str))
+
+
+def vtysh_args(node, cmdline):
+    """vtysh_cmd() for a shell command line "vtysh -c LINE -c LINE ...",
+    as a test sends it with node.cmd() or node.run()."""
+    words = shlex.split(cmdline)
+    assert words and words[0] == "vtysh", cmdline
+    lines = [words[i + 1] for i, w in enumerate(words[:-1]) if w == "-c"]
+    return vtysh_cmd(node, "\n".join(lines))
+
+
+def raw_routes(lines):
+    """(the lines of an apply_raw_config() input without its static route
+    commands, the route commands)."""
+    rest, routes = [], []
+    for kind, part in tool.split_config("\n".join(lines)):
+        (routes if kind == "routes" else rest).extend(part)
+    return rest, routes

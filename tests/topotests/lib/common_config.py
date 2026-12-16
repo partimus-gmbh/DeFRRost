@@ -270,6 +270,15 @@ def apply_raw_config(tgen, input_dict):
         if not isinstance(config_cmd, list):
             config_cmd = [config_cmd]
 
+        # the static route commands are frr-static data
+        from lib import static_model
+
+        config_cmd, routes = static_model.raw_routes(config_cmd)
+        if routes:
+            result = static_model.configure(tgen.routers()[router_name], routes)
+            if result is not True:
+                return result
+
         frr_cfg_file = "{}/{}/{}".format(tgen.logdir, router_name, FRRCFG_FILE)
         with open(frr_cfg_file, "w") as cfg:
             for cmd in config_cmd:
