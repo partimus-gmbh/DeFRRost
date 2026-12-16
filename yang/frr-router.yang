@@ -49,7 +49,10 @@ module frr-router {
 
      These settings and those of the container zebra of frr-zebra (the
      classic commands such as 'ip forwarding') are one model at a time:
-     a configuration that holds settings in both is refused.
+     a configuration that holds settings in both is refused. So is a
+     setting of a VRF that an l3vpn's router and frr-zebra's settings of
+     the same VRF (the classic commands such as 'ip router-id') both
+     hold.
 
      Copyright (c) 2026 Robin Christ for partimus GmbH
 

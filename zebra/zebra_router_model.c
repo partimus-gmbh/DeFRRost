@@ -15,6 +15,14 @@
  * A node holds something when it is set: a leaf at its implicit default
  * holds nothing, one set to its default does.
  *
+ * Per VRF and per setting: a setting of a VRF that an l3vpn's router holds
+ * (the l3vpn's vrf, else its name) and frr-zebra's settings of the same
+ * VRF hold too is refused. Each setting is one of zebra: a router ID or
+ * the resolution over the default route of a family, the route-map of a
+ * protocol (or of all protocols) for tracked nexthops or for the routes
+ * zebra installs, the recursive resolution of labeled routes. The other
+ * settings of the VRF and those of other VRFs may be in either model.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -226,17 +234,54 @@ void zebra_router_classic(const struct lyd_node *root, struct zvs_setting **list
 	}
 }
 
+/*
+ * A tree where an l3vpn's router and frr-zebra's settings of the same VRF
+ * hold the same setting is refused.
+ */
+static int vrf_one_model_check(const struct lyd_node *root, char *errmsg, size_t errmsg_len)
+{
+	struct zvs_setting *wanted = NULL, *classic = NULL;
+	const struct zvs_setting *of_l3vpn, *of_zebra;
+	char one[XPATH_MAXLEN], two[XPATH_MAXLEN];
+	int ret = NB_OK;
+
+	zebra_router_wanted(root, &wanted);
+	if (wanted)
+		zebra_router_classic(root, &classic);
+	of_l3vpn = zvs_first_shared(wanted, classic, &of_zebra);
+	if (of_l3vpn) {
+		yang_dnode_get_path(of_l3vpn->holder, one, sizeof(one));
+		yang_dnode_get_path(of_zebra->holder, two, sizeof(two));
+		snprintfrr(errmsg, errmsg_len,
+			   "an l3vpn's router and frr-zebra both hold a setting of VRF %s (%s and %s): configure it in one model",
+			   of_l3vpn->vrf, one, two);
+		ret = NB_ERR_VALIDATION;
+	}
+	darr_free(wanted);
+	darr_free(classic);
+	return ret;
+}
+
 int zebra_router_validate_candidate(const struct nb_config *candidate,
 				    const struct nb_config_cbs *changes, char *errmsg,
 				    size_t errmsg_len)
 {
-	return one_model_check(candidate->dnode, errmsg, errmsg_len);
+	int ret = one_model_check(candidate->dnode, errmsg, errmsg_len);
+
+	if (ret == NB_OK)
+		ret = vrf_one_model_check(candidate->dnode, errmsg, errmsg_len);
+	return ret;
 }
 
-/* frr-zebra's nodes: a change of them alone runs the rule of one model at a time */
+/*
+ * The nodes of other modules whose change alone runs the rules: frr-zebra's
+ * router wide settings, its settings of a VRF (the table range among them),
+ * and the vrf of an l3vpn, which names the VRF its router's settings are of.
+ */
 const char *const zebra_router_validate_on[] = {
 	ROUTER_MODEL_ZEBRA,
-	"/frr-vrf:lib/vrf/frr-zebra:zebra/table-range",
+	"/frr-vrf:lib/vrf/frr-zebra:zebra",
+	"/frr-services:services/l3vpn/vrf",
 	NULL,
 };
 
