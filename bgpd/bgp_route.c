@@ -19308,18 +19308,15 @@ void bgp_distance_access_list_update(struct bgp *bgp, const char *name)
 
 
 /* Display specified route of BGP table. */
-static int bgp_clear_damp_route(struct vty *vty, const char *view_name,
-				const char *ip_str, afi_t afi, safi_t safi,
-				struct prefix_rd *prd, int prefix_check)
+static int bgp_clear_damp_route(struct vty *vty, const char *view_name, const char *ip_str,
+				afi_t afi, safi_t safi, int prefix_check)
 {
 	int ret;
 	struct prefix match;
 	struct bgp_dest *dest;
-	struct bgp_dest *rm;
 	struct bgp_path_info *pi;
 	struct bgp_path_info *pi_temp;
 	struct bgp *bgp;
-	struct bgp_table *table;
 
 	/* BGP structure lookup. */
 	if (view_name) {
@@ -19344,78 +19341,41 @@ static int bgp_clear_damp_route(struct vty *vty, const char *view_name,
 		return CMD_WARNING;
 	}
 
-	if ((safi == SAFI_MPLS_VPN) || (safi == SAFI_ENCAP)
-	    || (safi == SAFI_EVPN)) {
-		for (dest = bgp_table_top(bgp->rib[AFI_IP][safi]); dest;
-		     dest = bgp_route_next(dest)) {
-			const struct prefix *dest_p = bgp_dest_get_prefix(dest);
+	dest = bgp_node_match(bgp->rib[afi][safi], &match);
+	if (!dest)
+		return CMD_SUCCESS;
 
-			if (prd && memcmp(dest_p->u.val, prd->val, 8) != 0)
-				continue;
-			table = bgp_dest_get_bgp_table_info(dest);
-			if (!table)
-				continue;
-			rm = bgp_node_match(table, &match);
-			if (rm == NULL)
-				continue;
+	const struct prefix *dest_p = bgp_dest_get_prefix(dest);
 
-			const struct prefix *rm_p = bgp_dest_get_prefix(rm);
-
-			if (!prefix_check
-			    || rm_p->prefixlen == match.prefixlen) {
-				pi = bgp_dest_get_bgp_path_info(rm);
-				while (pi) {
-					if (pi->extra && pi->extra->damp_info) {
-						pi_temp = pi->next;
-						bgp_damp_info_free(pi->extra->damp_info,
-								   NULL, 1);
-						pi = pi_temp;
-					} else
-						pi = pi->next;
-				}
-			}
-
-			bgp_dest_unlock_node(rm);
-		}
-	} else {
-		dest = bgp_node_match(bgp->rib[afi][safi], &match);
-		if (!dest)
-			return CMD_SUCCESS;
-
-		const struct prefix *dest_p = bgp_dest_get_prefix(dest);
-
-		if (prefix_check && dest_p->prefixlen != match.prefixlen) {
-			bgp_dest_unlock_node(dest);
-			return CMD_SUCCESS;
-		}
-
-		pi = bgp_dest_get_bgp_path_info(dest);
-		while (pi) {
-			if (!(pi->extra && pi->extra->damp_info)) {
-				pi = pi->next;
-				continue;
-			}
-
-			pi_temp = pi->next;
-			struct bgp_damp_info *bdi = pi->extra->damp_info;
-
-			if (bdi->lastrecord != BGP_RECORD_UPDATE) {
-				pi = pi_temp;
-				continue;
-			}
-
-			bgp_aggregate_increment(bgp,
-						bgp_dest_get_prefix(bdi->dest),
-						bdi->path, bdi->afi, bdi->safi);
-			bgp_process(bgp, bdi->dest, bdi->path, bdi->afi,
-				    bdi->safi);
-
-			bgp_damp_info_free(pi->extra->damp_info, NULL, 1);
-			pi = pi_temp;
-		}
-
+	if (prefix_check && dest_p->prefixlen != match.prefixlen) {
 		bgp_dest_unlock_node(dest);
+		return CMD_SUCCESS;
 	}
+
+	pi = bgp_dest_get_bgp_path_info(dest);
+	while (pi) {
+		if (!(pi->extra && pi->extra->damp_info)) {
+			pi = pi->next;
+			continue;
+		}
+
+		pi_temp = pi->next;
+		struct bgp_damp_info *bdi = pi->extra->damp_info;
+
+		if (bdi->lastrecord != BGP_RECORD_UPDATE) {
+			pi = pi_temp;
+			continue;
+		}
+
+		bgp_aggregate_increment(bgp, bgp_dest_get_prefix(bdi->dest), bdi->path, bdi->afi,
+					bdi->safi);
+		bgp_process(bgp, bdi->dest, bdi->path, bdi->afi, bdi->safi);
+
+		bgp_damp_info_free(pi->extra->damp_info, NULL, 1);
+		pi = pi_temp;
+	}
+
+	bgp_dest_unlock_node(dest);
 
 	return CMD_SUCCESS;
 }
@@ -19444,8 +19404,8 @@ DEFUN (clear_ip_bgp_dampening_prefix,
        "IPv4 prefix\n")
 {
 	int idx_ipv4_prefixlen = 4;
-	return bgp_clear_damp_route(vty, NULL, argv[idx_ipv4_prefixlen]->arg,
-				    AFI_IP, SAFI_UNICAST, NULL, 1);
+	return bgp_clear_damp_route(vty, NULL, argv[idx_ipv4_prefixlen]->arg, AFI_IP, SAFI_UNICAST,
+				    1);
 }
 
 DEFUN (clear_ip_bgp_dampening_address,
@@ -19458,8 +19418,7 @@ DEFUN (clear_ip_bgp_dampening_address,
        "Network to clear damping information\n")
 {
 	int idx_ipv4 = 4;
-	return bgp_clear_damp_route(vty, NULL, argv[idx_ipv4]->arg, AFI_IP,
-				    SAFI_UNICAST, NULL, 0);
+	return bgp_clear_damp_route(vty, NULL, argv[idx_ipv4]->arg, AFI_IP, SAFI_UNICAST, 0);
 }
 
 DEFUN (clear_ip_bgp_dampening_address_mask,
@@ -19484,7 +19443,7 @@ DEFUN (clear_ip_bgp_dampening_address_mask,
 		return CMD_WARNING;
 	}
 
-	return bgp_clear_damp_route(vty, NULL, prefix_str, AFI_IP, SAFI_UNICAST, NULL, 1);
+	return bgp_clear_damp_route(vty, NULL, prefix_str, AFI_IP, SAFI_UNICAST, 1);
 }
 
 static void show_bgp_connectionhash_entry(struct hash_bucket *bucket, void *arg)
