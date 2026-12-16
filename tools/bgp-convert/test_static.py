@@ -736,3 +736,64 @@ def test_apply_takes_an_ipv6_prefix_under_ip_route():
     assert by_name(services)[SR]["route"] == [
         {"prefix": "2001:db8::/64", "gateway": [{"address": "2001:db8:1::1"}]}
     ]
+
+
+@pytest.mark.parametrize(
+    "text,segments",
+    [
+        (
+            "configure terminal\nip route 10.0.0.0/24 192.0.2.1\nend",
+            [("routes", ["ip route 10.0.0.0/24 192.0.2.1"])],
+        ),
+        (
+            "conf t\nrouter bgp 65001\n neighbor x remote-as 1\n"
+            "no ip route 10.0.0.0/24 Null0\nip route 10.1.0.0/24 Null0\n"
+            "interface r1-eth0\n shutdown",
+            [
+                ("cli", ["conf t", "router bgp 65001", " neighbor x remote-as 1"]),
+                (
+                    "routes",
+                    ["no ip route 10.0.0.0/24 Null0", "ip route 10.1.0.0/24 Null0"],
+                ),
+                ("cli", ["conf t", "interface r1-eth0", " shutdown"]),
+            ],
+        ),
+        (
+            "configure\nvrf red\n ip route 10.0.0.0/24 192.0.2.1\n vni 10\nexit-vrf\n",
+            [
+                ("routes", ["ip route 10.0.0.0/24 192.0.2.1 vrf red"]),
+                ("cli", ["configure", "vrf red", " vni 10", "exit-vrf"]),
+            ],
+        ),
+        (
+            "\n    configure terminal\n     vrf vrf1\n      ip route 10.0.0.0/24 blackhole\n"
+            "     exit\n     vrf vrf2\n      ip route 10.0.0.0/24 blackhole\n     exit\n"
+            "    exit\n",
+            [
+                (
+                    "routes",
+                    [
+                        "ip route 10.0.0.0/24 blackhole vrf vrf1",
+                        "ip route 10.0.0.0/24 blackhole vrf vrf2",
+                    ],
+                )
+            ],
+        ),
+        ("show ip route", [("cli", ["show ip route"])]),
+        (
+            "configure\ninterface r1-eth0\n ip mroute r1-eth0 239.1.1.1 10.0.0.1",
+            [
+                (
+                    "cli",
+                    [
+                        "configure",
+                        "interface r1-eth0",
+                        " ip mroute r1-eth0 239.1.1.1 10.0.0.1",
+                    ],
+                )
+            ],
+        ),
+    ],
+)
+def test_split_config(text, segments):
+    assert static.split_config(text) == segments
