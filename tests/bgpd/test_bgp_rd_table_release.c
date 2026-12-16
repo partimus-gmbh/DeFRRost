@@ -612,6 +612,47 @@ static void case_clearing_resumes(void)
 	end("a batch of clearing that resumes holds nothing when it is done");
 }
 
+/*
+ * A batch of clearing pauses after the first destination of an RD. The RD
+ * goes and an earlier one comes before the batch goes on: it goes on at
+ * the next RD and examines what is after its place only.
+ */
+static void case_clearing_resumes_after_its_rd_went(void)
+{
+	struct bgp_dest *first, *second, *other, *earlier;
+	struct bgp_clearing_info *cinfo;
+	uint32_t max_dests = bm->peer_clearing_batch_max_dests;
+
+	begin();
+	first = dest_under(53, "10.53.1.0/24");
+	second = dest_under(53, "10.53.2.0/24");
+	other = dest_under(54, "10.54.1.0/24");
+	bm->peer_clearing_batch_max_dests = 1;
+	bgp_clearing_batch_begin(&bgp);
+	cinfo = bgp_clearing_info_first(&bgp.clearing_list);
+	UNSET_FLAG(cinfo->flags, BGP_CLEARING_INFO_FLAG_OPEN);
+	bgp_clear_route_batch(cinfo);
+	due("the destinations examined in the first part", cinfo->total_counter, 1);
+	/* the batch goes on below, not in its event */
+	event_cancel(&cinfo->t_sched);
+	bgp_dest_unlock_node(first);
+	bgp_dest_unlock_node(second);
+	due("the events run when the RD emptied", run_release(), 1);
+	earlier = dest_under(52, "10.52.1.0/24");
+	bgp_clear_route_batch(cinfo);
+	event_cancel(&cinfo->t_sched);
+	due("the destinations examined in two parts", cinfo->total_counter, 2);
+	bm->peer_clearing_batch_max_dests = max_dests;
+	bgp_clear_route_batch(cinfo);
+	due("the batches when the walk is done", bgp_clearing_info_count(&bgp.clearing_list), 0);
+	due("the RD node's locks of the next RD after the walk", rd_node_locks(54), 1);
+	bgp_dest_unlock_node(other);
+	bgp_dest_unlock_node(earlier);
+	due("the events run", run_release(), 1);
+	nothing_left();
+	end("a batch of clearing goes on at the next RD after its RD went");
+}
+
 static void case_version_outlives_the_table(void)
 {
 	struct bgp_dest *first, *again, *other;
@@ -701,6 +742,7 @@ int main(void)
 		case_more_than_one_event_takes();
 		case_budget_counts_passed_over();
 		case_clearing_resumes();
+		case_clearing_resumes_after_its_rd_went();
 		case_version_outlives_the_table();
 		case_detached_held_numbers_its_own();
 	}

@@ -25,6 +25,7 @@ cases = [
     "more tables than one event takes go in the next event",
     "an event counts the held tables it passes over in its budget",
     "a batch of clearing that resumes holds nothing when it is done",
+    "a batch of clearing goes on at the next RD after its RD went",
     "the RIB numbers its changes on across the release of an RD's table",
     "a held table detached at the end numbers its own changes",
 ]
