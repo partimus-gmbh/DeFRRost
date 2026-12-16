@@ -494,6 +494,7 @@ static void bfd_session_live(const struct bfd_session *bs, struct bfd_plan_facts
 	f->state = bs->ses_state;
 	f->diag_admin_down = bs->local_diag == BD_ADMIN_DOWN;
 	f->remote_up = bs->remote_ses_state == PTM_BFD_UP;
+	f->remote_demand = bs->remote_demand_mode;
 	f->peer_echo = bs->remote_timers.required_min_echo != 0;
 	f->in_bfdd = !bs->bdc && bs->sock != -1;
 	f->dplane_behind = bs->bdc && bs->dplane_behind;

@@ -80,6 +80,13 @@ void bfd_plan_make(const struct bfd_plan_facts *f, struct bfd_plan *plan)
 	bool echo_runs = running && f->in_bfdd && !shut && n->echo && up && f->peer_echo;
 	bool echo_any = f->echo_active || f->echo_timers;
 	bool timed = down && f->in_bfdd && !shut;
+	/*
+	 * RFC 5880 section 6.6: while demand mode is active on either system, a
+	 * change of what the next Control packet carries goes in a Poll Sequence
+	 */
+	bool packet = n->detect_mult != o->detect_mult || n->echo_rx != o->echo_rx ||
+		      f->cbit != f->old_cbit;
+	bool demand_active = f->remote_up && (o->demand || f->remote_demand);
 
 	plan->count = 0;
 	if (f->is_new) {
@@ -101,7 +108,8 @@ void bfd_plan_make(const struct bfd_plan_facts *f, struct bfd_plan *plan)
 	if (admin && !shut)
 		add(plan, BFD_EFFECT_ADMIN_UP);
 	if (!shut && up &&
-	    (intervals || (n->demand && !o->demand && f->remote_up) || (!n->demand && o->demand)))
+	    (intervals || (n->demand && !o->demand && f->remote_up) || (!n->demand && o->demand) ||
+	     (packet && demand_active)))
 		add(plan, BFD_EFFECT_POLL);
 	if (echo_any && (!echo_runs || f->echo_active != f->echo_timers))
 		add(plan, BFD_EFFECT_ECHO_OFF);
