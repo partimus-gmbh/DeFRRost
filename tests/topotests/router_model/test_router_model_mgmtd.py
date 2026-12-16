@@ -12,17 +12,24 @@ it or not.
   compare shows it before the commit and running holds it after.
 - Refusals of the schema come back from a commit of the MD-CLI with their
   text, and running stays as it was.
-- One model at a time: a classic command that writes frr-zebra's
-  container zebra beside frr-router is refused, and frr-router beside such
-  a command is refused, each naming what both models hold. Once the
-  classic setting is gone, the same commit is taken.
+- zebra's router wide settings and its settings of a VRF have no classic
+  command and no node of frr-zebra: vtysh knows none of the commands, in
+  the configuration and in a VRF, and mgmtd's schema has no
+  /frr-zebra:zebra.
 """
 
 import os
 
 import pytest
 from lib.md_cli import md_ok
-from lib.mgmt_edit import config, datastore, refused, vtysh_lines
+from lib.mgmt_edit import (
+    PARSER_REJECTION,
+    datastore,
+    native_edit_refused,
+    refused,
+    rejections,
+    vtysh_lines,
+)
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.mgmtd]
@@ -31,8 +38,6 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 
 ROUTER = "/configure router"
 TOP = "/frr-router:router"
-ZEBRA = "/frr-zebra:zebra"
-VRF_TABLE_RANGE = "/frr-vrf:lib/vrf[name='default']/frr-zebra:zebra/table-range"
 
 TREE = [
     ROUTER + " forwarding ipv4 true",
@@ -127,8 +132,6 @@ REFUSALS = [
     ),
 ]
 
-BOTH = "frr-router and frr-zebra both hold router wide settings of zebra"
-
 
 @pytest.fixture(scope="module")
 def tgen(request):
@@ -156,13 +159,6 @@ def skip_on_failure(tgen):
 def router_config(node, name="running"):
     "frr-router's configuration of a datastore."
     return datastore(node, name, TOP)
-
-
-def zebra_settings(node):
-    "frr-zebra's settings in running: its container and the table range."
-    return datastore(node, "running", ZEBRA), datastore(
-        node, "running", VRF_TABLE_RANGE
-    )
 
 
 def configure(node, lines):
@@ -198,24 +194,9 @@ def md_refused(node, what, lines, message):
     return out
 
 
-def legacy_refused(node, what, lines, message):
-    """lines of the classic CLI, from configure terminal on, must be refused
-    with message."""
-    status, out = vtysh_lines(node, ["configure terminal"] + lines)
-    refused(node, what, status, out, message)
-    return out
-
-
-#
-# tests
-#
-
-
 def test_tree_compare_commit(tgen):
-    """The tree: compare shows it before the commit, running holds it after.
-    frr-zebra holds nothing of it."""
+    "The tree: compare shows it before the commit, running holds it after."
     r1 = tgen.gears["r1"]
-    assert zebra_settings(r1) == ({}, {})
     clear(r1)
     out = md_ok(
         r1,
@@ -227,7 +208,6 @@ def test_tree_compare_commit(tgen):
     for line in ("router {", "work-queue-hold-time 20", 'pseudowire "pw0" {'):
         assert line in added, (line, out)
     assert router_config(r1) == TREE_JSON
-    assert zebra_settings(r1) == ({}, {})
 
 
 @pytest.mark.parametrize(
@@ -241,67 +221,99 @@ def test_refusal(tgen, lines, message):
     md_refused(r1, lines[0], lines, message)
 
 
-# classic commands that write frr-zebra, and the node each writes
+# the classic commands of zebra's settings, one line each
 CLASSIC = [
-    (["ip forwarding"], ZEBRA + "/ip-forwarding"),
-    (["ipv6 forwarding"], ZEBRA + "/ipv6-forwarding"),
-    (["zebra work-queue 20"], ZEBRA + "/workqueue-hold-timer"),
-    (["zebra nexthop-group keep 30"], ZEBRA + "/nexthop-group/keep-time"),
-    (["mpls label global-block 16000 17000"], ZEBRA + "/mpls/global-label-block"),
-    (["mpls lsp 200 10.0.0.3 300"], ZEBRA + "/mpls/static-lsp"),
-    (["pseudowire pw1"], ZEBRA + "/mpls/pseudowire"),
-    (["ip import-table 12"], ZEBRA + "/import-kernel-table"),
-    (["fpm address 127.0.0.1"], ZEBRA + "/frr-zebra-fpm:fpm/server"),
-    (["ip table range 1000 2000"], "/frr-zebra:zebra/table-range"),
+    "ip forwarding",
+    "ipv6 forwarding",
+    "zebra route-map delay-timer 10",
+    "allow-external-route-update",
+    "zebra dplane limit 300",
+    "zebra zapi-packets 100",
+    "zebra work-queue 20",
+    "zebra nexthop-group resilience buckets 64 idle-timer 120 unbalanced-timer 300",
+    "zebra nexthop kernel enable",
+    "zebra nexthop proto only",
+    "zebra nexthop resolve-via-backup",
+    "pbr nexthop-resolve",
+    "zebra nexthop-group keep 30",
+    "zebra kernel netlink batch-tx-buf 4096 2048",
+    "zebra protodown reason-bit 3",
+    "mpls lsp 200 10.0.0.3 300",
+    "mpls label bind 10.2.0.0/24 500",
+    "mpls label global-block 16000 17000",
+    "mpls label dynamic-block 40000 41000",
+    "pseudowire pw1",
+    "ip import-table 12",
+    "ipv6 import-table 12",
+    "ip table range 1000 2000",
+    "fpm address 127.0.0.1",
+    "fpm use-next-hop-groups",
+    "fpm use-route-replace",
+    "ip router-id 10.0.0.1",
+    "router-id 10.0.0.1",
+    "ipv6 router-id 2001:db8::1",
+    "ip router-id 10.0.0.1 vrf red",
+    "ip protocol static route-map RM",
+    "ipv6 protocol static route-map RM",
+    "ip nht static route-map RM",
+    "ipv6 nht static route-map RM",
+    "ip nht resolve-via-default",
+    "ipv6 nht resolve-via-default",
+    "mpls fec nexthop-resolution",
+]
+
+# the commands of the settings of a VRF, in a vrf block
+CLASSIC_VRF = [
+    "ip router-id 10.0.0.1",
+    "router-id 10.0.0.1",
+    "ipv6 router-id 2001:db8::1",
+    "ip protocol static route-map RM",
+    "ipv6 protocol static route-map RM",
+    "ip nht static route-map RM",
+    "ipv6 nht static route-map RM",
+    "ip nht resolve-via-default",
+    "ipv6 nht resolve-via-default",
+    "mpls fec nexthop-resolution",
 ]
 
 
-@pytest.mark.parametrize("lines,held", CLASSIC, ids=[case[0][0] for case in CLASSIC])
-def test_classic_beside_frr_router_refused(tgen, lines, held):
-    """A classic command that writes frr-zebra beside frr-router's tree is
-    refused, naming a node of each model. frr-zebra stays empty."""
-    r1 = tgen.gears["r1"]
-    if router_config(r1) != TREE_JSON:
-        with_tree(r1)
-    out = legacy_refused(r1, lines[-1], lines, BOTH)
-    assert held in out, (held, out)
-    assert "/frr-router:router/" in out, out
-    assert zebra_settings(r1) == ({}, {})
-    assert router_config(r1) == TREE_JSON
+def unknown(node, lines):
+    """lines from configure terminal on: the last one is unknown to vtysh,
+    and nothing reached mgmtd."""
+    before = datastore(node, "running", TOP)
+    status, out = vtysh_lines(node, ["configure terminal"] + lines)
+    bad = rejections(out)
+    assert bad and PARSER_REJECTION.match(
+        bad[-1].lstrip()
+    ), "%s: %s is a command, vtysh exit %s\n%s" % (node.name, lines[-1], status, out)
+    assert datastore(node, "running", TOP) == before
 
 
-def test_frr_router_beside_classic_refused(tgen):
-    """frr-router beside a classic setting of frr-zebra is refused through
-    the MD-CLI, naming both. Once the classic setting is gone, the same
-    commit is taken."""
+@pytest.mark.parametrize("line", CLASSIC)
+def test_classic_command_gone(tgen, line):
+    "vtysh knows no classic command of zebra's settings."
+    unknown(tgen.gears["r1"], [line])
+
+
+@pytest.mark.parametrize("line", CLASSIC_VRF)
+def test_classic_vrf_command_gone(tgen, line):
+    "vtysh knows no classic command of zebra's settings of a VRF."
+    unknown(tgen.gears["r1"], ["vrf red", line])
+
+
+def test_frr_zebra_container_gone(tgen):
+    """A native edit of /frr-zebra:zebra is refused: mgmtd's schema has no
+    such node. The MD-CLI cannot show it, it refuses every edit of
+    frr-zebra as a module the classic commands configure."""
     r1 = tgen.gears["r1"]
-    clear(r1)
-    for classic, held, undo in (
-        (
-            "zebra work-queue 20",
-            ZEBRA + "/workqueue-hold-timer",
-            "no zebra work-queue",
-        ),
-        (
-            "ip table range 1000 2000",
-            "/frr-zebra:zebra/table-range",
-            "no ip table range",
-        ),
-        (
-            "mpls label global-block 16000 17000",
-            ZEBRA + "/mpls/global-label-block",
-            "no mpls label global-block",
-        ),
-    ):
-        config(r1, "configure terminal\n%s\n" % classic)
-        out = md_refused(r1, "forwarding", [ROUTER + " forwarding ipv4 true"], BOTH)
-        assert held in out, (held, out)
-        assert "/frr-router:router/forwarding/ipv4" in out, out
-        config(r1, "configure terminal\n%s\n" % undo)
-        assert zebra_settings(r1) == ({}, {})
-    configure(r1, [ROUTER + " forwarding ipv4 true"])
-    assert router_config(r1) == {"frr-router:router": {"forwarding": {"ipv4": True}}}
-    clear(r1)
+    native_edit_refused(
+        r1,
+        "merge",
+        "/frr-zebra:zebra",
+        {"frr-zebra:zebra": {"ip-forwarding": True}},
+        'Node "zebra" not found in the "frr-zebra" module',
+        [TOP],
+    )
 
 
 if __name__ == "__main__":

@@ -29,10 +29,7 @@ and in red:
 - an l3vpn with only a name (green) changes nothing in zebra;
 - the VRF made after the configuration (blue) takes it when it appears,
   and again when it goes and comes back; an l3vpn that names another VRF
-  takes its settings along;
-- a setting held by the l3vpn's router and frr-zebra's settings of the
-  same VRF (the classic commands) is refused in both orders, naming both,
-  in the default l3vpn and in red. Another setting of the VRF is taken.
+  takes its settings along.
 
 The tests run in order and each leaves the configuration as it found it.
 """
@@ -44,7 +41,7 @@ import re
 import pytest
 from lib import topotest
 from lib.md_cli import md_ok
-from lib.mgmt_edit import config, datastore, edit_ok, refused, vtysh_lines
+from lib.mgmt_edit import datastore, edit_ok, refused, vtysh_lines
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd, pytest.mark.staticd]
@@ -53,7 +50,6 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 
 SERVICES = "/frr-services:services"
 DEFAULTS = "/frr-defaults:defaults"
-BOTH = "an l3vpn's router and frr-zebra both hold a setting of VRF"
 VRFS = ["default", "red"]
 TABLES = {"red": 1001, "green": 1002, "blue": 1003}
 # the route over a next hop only the default route covers, the route over
@@ -155,25 +151,10 @@ def md_refused(node, what, lines, message):
     return out
 
 
-def legacy_refused(node, what, lines, message):
-    """lines of the classic CLI, from configure terminal on, must be refused
-    with message."""
-    status, out = vtysh_lines(node, ["configure terminal"] + lines)
-    refused(node, what, status, out, message)
-    return out
-
-
 def expect(check, *args):
     "check(*args) returns None in time, else the test fails with its last answer."
     ok, result = topotest.run_and_expect(lambda: check(*args), None, count=40, wait=0.5)
     assert ok, result
-
-
-def classic_vrf(vrf, lines):
-    "Classic lines for the settings of vrf, from configure terminal on."
-    if vrf == "default":
-        return "\n".join(lines) + "\n"
-    return "vrf %s\n%s\nexit-vrf\n" % (vrf, "\n".join(" " + line for line in lines))
 
 
 def router_id(node, vrf, family=4):
@@ -504,62 +485,6 @@ def test_l3vpn_names_another_vrf(r1):
     configure(r1, ["delete " + l3vpn("T1") + " vrf"])
     expect(check_router_id, r1, "blue", None)
     configure(r1, ["delete " + l3vpn("T1")])
-
-
-@pytest.mark.parametrize("vrf", VRFS)
-def test_both_models_refused(r1, vrf):
-    """A setting of the VRF in both models is refused in either order,
-    naming both, and running stays. Another setting of the VRF in the
-    other model is taken, and zebra applies both."""
-    ours = "/frr-services:services/l3vpn[name='%s']/frr-router:router" % vrf
-    theirs = "/frr-vrf:lib/vrf[name='%s']/frr-zebra:zebra" % vrf
-    message = "%s %s" % (BOTH, vrf)
-
-    config(r1, "configure terminal\n" + classic_vrf(vrf, ["ip router-id 10.0.0.3"]))
-    out = md_refused(r1, "router-id", [router(vrf) + " router-id 10.0.0.1"], message)
-    assert ours + "/router-id" in out and theirs + "/router-id" in out, out
-    config(
-        r1,
-        "configure terminal\n"
-        + classic_vrf(vrf, ["ip protocol static route-map DENY"]),
-    )
-    out = md_refused(
-        r1,
-        "install-filter",
-        [router(vrf) + ' install-filter ipv4 protocol static route-map "PERMIT"'],
-        message,
-    )
-    assert "install-filter/ipv4/protocol[name='static']" in out, out
-    config(
-        r1,
-        "configure terminal\n"
-        + classic_vrf(
-            vrf, ["no ip router-id 10.0.0.3", "no ip protocol static route-map DENY"]
-        ),
-    )
-    expect(check_router_id, r1, vrf, None)
-
-    configure(r1, [router(vrf) + " router-id 10.0.0.1"])
-    out = legacy_refused(
-        r1,
-        "ip router-id",
-        [line for line in classic_vrf(vrf, ["ip router-id 10.0.0.3"]).splitlines()],
-        message,
-    )
-    assert ours + "/router-id" in out and theirs + "/router-id" in out, out
-    expect(check_router_id, r1, vrf, "10.0.0.1")
-
-    config(
-        r1, "configure terminal\n" + classic_vrf(vrf, ["ipv6 router-id 2001:db8::5"])
-    )
-    expect(check_router_id, r1, vrf, "10.0.0.1")
-    expect(check_router_id, r1, vrf, "2001:db8::5", 6)
-    config(
-        r1, "configure terminal\n" + classic_vrf(vrf, ["no ipv6 router-id 2001:db8::5"])
-    )
-    configure(r1, ["delete " + router(vrf)])
-    expect(check_router_id, r1, vrf, None)
-    expect(check_router_id, r1, vrf, None, 6)
 
 
 def test_memory_leaks(tgen):
