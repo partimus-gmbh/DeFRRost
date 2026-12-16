@@ -728,6 +728,20 @@ def test_apply_removes_the_blackhole():
     assert by_name(services) == {"name": "default"}
 
 
+@pytest.mark.parametrize(
+    "route,removal",
+    [
+        ("ip route 10.0.0.0/24 blackhole", "no ip route 10.0.0.0/24 reject"),
+        ("ip route 10.0.0.0/24 reject", "no ip route 10.0.0.0/24 blackhole"),
+        ("ip route 10.0.0.0/24 reject", "no ip route 10.0.0.0/24 Null0"),
+    ],
+)
+def test_apply_keeps_a_blackhole_of_another_action(route, removal):
+    "The classic command refuses to remove a blackhole of another kind."
+    services = applied({}, route)
+    assert applied(services, removal) == applied({}, route)
+
+
 def test_apply_removes_what_is_not_there():
     services = {"l3vpn": [{"name": "default"}]}
     applied(
