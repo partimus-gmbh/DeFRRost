@@ -24,6 +24,7 @@
 #include "lib/darr.h"
 #include "lib/ipaddr.h"
 #include "lib/northbound.h"
+#include "lib/prefix.h"
 #include "lib/printfrr.h"
 #include "lib/yang.h"
 
@@ -95,7 +96,7 @@ struct link_local_check {
 	int ret;
 };
 
-/* The link-local one of the leaves of dnode, NULL if none is. */
+/* The link-local one of the leaves of dnode (fe80::/10, 169.254.0.0/16), NULL if none is. */
 static const char *link_local_of(const struct lyd_node *dnode, const char *const *leaves)
 {
 	struct ipaddr addr;
@@ -104,7 +105,8 @@ static const char *link_local_of(const struct lyd_node *dnode, const char *const
 		if (!yang_dnode_exists(dnode, *leaves))
 			continue;
 		yang_dnode_get_ip(&addr, dnode, "%s", *leaves);
-		if (IS_IPADDR_V6(&addr) && IN6_IS_ADDR_LINKLOCAL(&addr.ipaddr_v6))
+		if ((IS_IPADDR_V6(&addr) && IN6_IS_ADDR_LINKLOCAL(&addr.ipaddr_v6)) ||
+		    (IS_IPADDR_V4(&addr) && IPV4_LINKLOCAL(ntohl(addr.ipaddr_v4.s_addr))))
 			return yang_dnode_get_string(dnode, "%s", *leaves);
 	}
 	return NULL;

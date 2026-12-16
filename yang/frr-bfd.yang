@@ -894,12 +894,13 @@ module frr-bfd {
         leaf address {
           type inet:ip-address-no-zone;
           description
-            "Address of the peer. Not link-local (refused).";
+            "Address of the peer. Not link-local, IPv4 or IPv6
+             (refused).";
         }
         leaf source-address {
           type inet:ip-address-no-zone;
           description
-            "Local address.";
+            "Local address. Not link-local, IPv4 or IPv6 (refused).";
         }
         leaf profile {
           type profile-ref;
@@ -944,7 +945,9 @@ module frr-bfd {
         leaf multi-hop {
           type boolean;
           description
-            "The session crosses routers. Unset: false. Not inherited.";
+            "The session crosses routers. Unset: false. Not inherited.
+             A multi-hop session takes no link-local address, IPv4 or
+             IPv6.";
         }
         choice mode {
           mandatory true;
