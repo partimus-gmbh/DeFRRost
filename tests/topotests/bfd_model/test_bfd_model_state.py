@@ -44,8 +44,9 @@ import threading
 from decimal import Decimal
 
 import pytest
+from lib import bfd_config
 from lib.md_cli import md_ok
-from lib.mgmt_edit import config, config_loads_ok, edit_ok
+from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topogen import Topogen
 from lib.topolog import logger
 from munet.base import Timeout
@@ -66,7 +67,7 @@ SESSION = "/frr-bfd:bfd/session"
 L3VPN_BFD = "/frr-services:services/l3vpn[name='default']/frr-bfd:bfd"
 NOTIFICATION = "/frr-bfd:session-state-change"
 BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
-R2_PEER = "bfd\npeer 10.0.1.1 interface r2-eth0\n"
+R2_PEER = bfd_config.single_hop("10.0.1.1", "r2-eth0")
 
 ENTRIES = [
     SHOP_DOWN,
@@ -452,7 +453,7 @@ def test_notification_down_and_up(tgen):
         assert subscribed() is None
         listener.wait({"local-discriminator": probe, "new-state": "down"})
 
-        config(r2, "configure terminal\n" + R2_PEER + "shutdown\n")
+        bfd_config.setting(r2, R2_PEER, "admin-state", "disable")
         got, seen = listener.wait({"local-discriminator": discr, "new-state": "down"})
         assert same(
             got,
@@ -465,7 +466,7 @@ def test_notification_down_and_up(tgen):
             },
         ), got
 
-        config(r2, "configure terminal\n" + R2_PEER + "no shutdown\n")
+        bfd_config.setting(r2, R2_PEER, "admin-state")
         got, seen = listener.wait({"local-discriminator": discr, "new-state": "up"})
         assert same(got, {"address": "10.0.1.2", "local-diagnostic": "none"}), got
         assert got["old-state"] in ("down", "init"), seen

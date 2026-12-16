@@ -31,8 +31,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import topotest
-from lib.mgmt_edit import config
+from lib import bfd_config, topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
 pytestmark = [pytest.mark.bfdd]
@@ -365,7 +364,7 @@ def test_keyed_sha1_digest_is_flagged():
 # Session flags of the data plane protocol (bfddp_packet.h).
 SESSION_SHUTDOWN = 1 << 6
 SESSION_AUTH = 1 << 7
-NEW_PEER = "bfd\n peer 192.168.1.3\n  authentication key-chain rollover\n  shutdown\n exit\nexit\n"
+NEW_PEER = bfd_config.single_hop("192.168.1.3", "r1-eth0")
 
 
 def _first_flags(dump):
@@ -380,17 +379,18 @@ def _first_flags(dump):
 
 def test_a_new_session_is_first_sent_whole():
     """A session made with authentication and administratively down in one
-    commit (vtysh -f puts a file into one) reaches the data plane first
-    with both: the data plane never holds it without its keys, nor as a
-    session to bring up."""
+    commit reaches the data plane first with both: the data plane never
+    holds it without its keys, nor as a session to bring up."""
     _skip_on_failure()
     r1 = get_topogen().gears["r1"]
     before = set(_first_flags(_listener_dump()))
-    path = os.path.join(r1.gearlogdir, "new-peer.conf")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(NEW_PEER)
-    status, out, err = r1.net.cmd_status("vtysh -f %s" % path, warn=False)
-    assert status == 0, (out, err)
+    bfd_config.commit(
+        r1,
+        [
+            NEW_PEER + ' authentication key-chain "rollover"',
+            NEW_PEER + " admin-state disable",
+        ],
+    )
 
     def _new():
         flags = _first_flags(_listener_dump())
@@ -401,7 +401,7 @@ def test_a_new_session_is_first_sent_whole():
     first = _new()[0]
     assert first & SESSION_AUTH, "first sent without authentication: 0x%x" % first
     assert first & SESSION_SHUTDOWN, "first sent as up: 0x%x" % first
-    config(r1, "configure terminal\nbfd\n no peer 192.168.1.3\n")
+    bfd_config.commit(r1, ["delete " + NEW_PEER])
 
 
 def test_memory_leak():

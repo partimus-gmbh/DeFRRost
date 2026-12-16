@@ -34,7 +34,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import topotest
+from lib import bfd_config, topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -322,14 +322,13 @@ def test_bfd_auth_meticulous_refuses_a_repeat():
         cryptographic-algorithm hmac-sha-1
         exit
         exit
-        bfd
-        peer {} local-address {} interface eth-rt2
-        authentication algorithm meticulous
-        exit
-        exit
-        """.format(
-            RT2_ADDR, RT1_ADDR
-        )
+        """
+    )
+    bfd_config.setting(
+        get_topogen().gears["rt1"],
+        bfd_config.single_hop(RT2_ADDR, "eth-rt2"),
+        "authentication meticulous",
+        "true",
     )
 
     before = counter(SEQ_ERROR_METICULOUS)
