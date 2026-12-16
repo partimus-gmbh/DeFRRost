@@ -47,13 +47,18 @@ struct zvs_setting {
 	/* a filter's protocol, empty for the other kinds */
 	char protocol[ZVS_PROTOCOL_SIZE];
 	const char *value;
-	/* where zebra applied it: the generation of the VRF, see zvs_vrf */
+	/*
+	 * where zebra applied it: the generation of the VRF, see zvs_vrf. In
+	 * applied, vrf is the name the VRF had at the last plan.
+	 */
 	uint64_t generation;
 };
 
 /*
- * A VRF zebra has. Its generation changes when zebra makes the VRF again,
- * so a setting applied to an earlier one is known to be gone with it.
+ * A VRF zebra has. Its generation is the VRF's identity: no two VRFs zebra
+ * makes share one, so a setting applied to an earlier VRF of a name is
+ * known to be gone with it, and one applied to a VRF that has taken
+ * another name (the kernel renames a VRF device) is known to be on it.
  */
 struct zvs_vrf {
 	const char *name;
@@ -72,14 +77,13 @@ enum zvs_op_kind {
 struct zvs_op {
 	enum zvs_op_kind kind;
 	unsigned int index;
+	/*
+	 * The name of the VRF to change, of vrfs as given to zvs_plan(): a
+	 * VRF that took another name since applied[index] went to it has
+	 * that name. NULL for ZVS_OP_FORGET.
+	 */
+	const char *vrf;
 };
-
-/* Whether a and b are the same setting of the same VRF, values aside. */
-extern bool zvs_same(const struct zvs_setting *a, const struct zvs_setting *b);
-
-/* The setting of list (a darr) that is the same as s, NULL if none is. */
-extern const struct zvs_setting *zvs_find(const struct zvs_setting *list,
-					  const struct zvs_setting *s);
 
 /*
  * What zebra must change (appended to the darr *ops: every UNSET and
@@ -89,9 +93,11 @@ extern const struct zvs_setting *zvs_find(const struct zvs_setting *list,
  *   until its VRF appears;
  * - applied: what zebra applied of wanted before, with the generation of
  *   the VRF, so what went with its VRF is applied again to the next one.
- * A setting that goes with its VRF, or whose new value is set over it, is
- * forgotten. One that is no longer wanted is taken back. All lists are
- * darrs.
+ * An applied setting belongs to the VRF of its generation under the name
+ * that VRF has now: a renamed VRF holds what the l3vpn of its new name
+ * wants, never what its earlier name did. A setting that goes with its
+ * VRF, or whose new value is set over it, is forgotten. One that is no
+ * longer wanted is taken back. All lists are darrs.
  */
 extern void zvs_plan(const struct zvs_setting *wanted, const struct zvs_vrf *vrfs,
 		     const struct zvs_setting *applied, struct zvs_op **ops);
@@ -99,7 +105,8 @@ extern void zvs_plan(const struct zvs_setting *wanted, const struct zvs_vrf *vrf
 /*
  * applied after zebra carried out ops, which zvs_plan() made from the same
  * wanted, vrfs and applied: an UNSET or FORGET entry goes, a SET one comes
- * with its own copy of the value and the generation of its VRF.
+ * with its own copy of the value and the generation of its VRF, and one
+ * that stays takes the name its VRF has now.
  */
 extern void zvs_applied_update(struct zvs_setting **applied, const struct zvs_setting *wanted,
 			       const struct zvs_vrf *vrfs, const struct zvs_op *ops);

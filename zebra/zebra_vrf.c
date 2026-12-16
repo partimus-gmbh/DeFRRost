@@ -643,6 +643,19 @@ void zebra_vrf_device_gone(struct vrf *vrf)
 		zvrf->refused_table_id = 0;
 }
 
+/*
+ * The kernel renamed the VRF device of vrf, and vrf took the new name with
+ * all it holds (vrf_update()): no new or delete callback runs for it.
+ */
+void zebra_vrf_renamed(struct vrf *vrf)
+{
+	if (IS_ZEBRA_DEBUG_EVENT)
+		zlog_debug("VRF %s renamed, id %u", vrf->name, vrf->vrf_id);
+
+	/* the settings of an l3vpn's router follow the name, not the VRF */
+	zebra_router_vrf_changed();
+}
+
 /* table_id is no VRF's own any more: the first VRF that waits for it takes it. */
 static void zebra_vrf_table_released(uint32_t table_id)
 {

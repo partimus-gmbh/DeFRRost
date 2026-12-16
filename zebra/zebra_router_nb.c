@@ -320,10 +320,13 @@ static int router_filter_type(const struct zvs_setting *s, int all)
 	return strmatch(s->protocol, ZVS_ALL_PROTOCOLS) ? all : proto_name2num(s->protocol);
 }
 
-/* Set s on its VRF, or take it back (set false): the setters of frr-zebra's settings of a VRF. */
-static void router_vrf_setting(const struct zvs_setting *s, bool set)
+/*
+ * Set s on the VRF named name, or take it back (set false): the setters of
+ * frr-zebra's settings of a VRF.
+ */
+static void router_vrf_setting(const struct zvs_setting *s, const char *name, bool set)
 {
-	struct vrf *vrf = vrf_lookup_by_name(s->vrf);
+	struct vrf *vrf = vrf_lookup_by_name(name);
 	struct zebra_vrf *zvrf = vrf ? vrf->info : NULL;
 	afi_t afi = s->ipv6 ? AFI_IP6 : AFI_IP;
 	enum zebra_rnh_default_route rvd;
@@ -377,10 +380,10 @@ void zebra_router_vrf_reconcile(const struct lyd_node *tree)
 	darr_foreach_p (ops, op) {
 		switch (op->kind) {
 		case ZVS_OP_SET:
-			router_vrf_setting(&wanted[op->index], true);
+			router_vrf_setting(&wanted[op->index], op->vrf, true);
 			break;
 		case ZVS_OP_UNSET:
-			router_vrf_setting(&router_vrf_applied[op->index], false);
+			router_vrf_setting(&router_vrf_applied[op->index], op->vrf, false);
 			break;
 		case ZVS_OP_FORGET:
 			break;

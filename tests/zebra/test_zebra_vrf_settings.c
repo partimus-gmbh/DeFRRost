@@ -152,7 +152,7 @@ static bool reconcile(struct state *st, struct zvs_op **ops_out)
 		switch (op->kind) {
 		case ZVS_OP_SET:
 			s = &wanted[op->index];
-			v = vrf_index(s->vrf);
+			v = vrf_index(op->vrf);
 			if (!st->vrf[v]) {
 				printf("  set on %s, which zebra does not have\n", s->vrf);
 				ok = false;
@@ -162,10 +162,10 @@ static bool reconcile(struct state *st, struct zvs_op **ops_out)
 			break;
 		case ZVS_OP_UNSET:
 			s = &st->applied[op->index];
-			v = vrf_index(s->vrf);
+			v = vrf_index(op->vrf);
 			if (!st->vrf[v] || !st->held[v][setting_index(s)] ||
 			    strcmp(st->held[v][setting_index(s)], s->value)) {
-				printf("  took back %s's %s, which zebra did not set\n", s->vrf,
+				printf("  took back %s's %s, which zebra did not set\n", op->vrf,
 				       s->value);
 				ok = false;
 				break;
