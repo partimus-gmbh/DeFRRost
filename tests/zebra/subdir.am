@@ -75,6 +75,17 @@ tests_zebra_test_zebra_services_rules_SOURCES = \
 nodist_tests_zebra_test_zebra_services_rules_SOURCES = \
 	yang/frr-services.yang.c \
 	# end
+# who holds the name of a pseudowire, the configuration or a client
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_pw_name
+endif
+tests_zebra_test_zebra_pw_name_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_pw_name_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_pw_name_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_pw_name_SOURCES = \
+	tests/zebra/test_zebra_pw_name.c \
+	zebra/zebra_pw_name.c \
+	# end
 # frr-router's schema and its rule of one model at a time beside frr-zebra
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_router_rules
@@ -138,6 +149,7 @@ EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_full.py \
 	# end
 EXTRA_DIST += \
+	tests/zebra/test_zebra_pw_name.py \
 	tests/zebra/test_zebra_router_rules.py \
 	tests/zebra/test_zebra_services_rules.py \
 	tests/zebra/test_lm_plugin.py \
