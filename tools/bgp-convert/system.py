@@ -14,8 +14,13 @@ that has no such line is left as it is.
 The lines are read in their order, a later one takes back or changes what
 an earlier one set, as the classic commands do. What is not converted and
 stays: the vty login and service lines ("password", "enable password",
-"line vty", "banner", "service ..."), "log monitor" (it does nothing), and
-everything inside another block. A "hostname" that names the router itself
+"line vty", "banner", "service ..."), "log monitor" (it does nothing),
+"allow-reserved-ranges", and everything inside another block.
+"allow-reserved-ranges" stays because the text of a file is committed
+before its YANG section: the interface addresses of the text may be in a
+reserved range, so the permission has to come with the text. A file that
+also sets the host's name or domain is refused: frr-system's host settings
+beside frr-host's are refused. A "hostname" that names the router itself
 leaves the file and adds nothing: the router's name is the system's. A
 relative log file is taken in log_dir, the directory the daemons start in.
 
@@ -54,6 +59,10 @@ LIFETIME = "a lifetime that cannot be read"
 RELATIVE = "frr-system takes an absolute path of a log file"
 FACILITY = "a syslog facility without logging to syslog"
 FILTER = "a filter text without a filtered file"
+HOST_BESIDE_CLASSIC = (
+    "allow-reserved-ranges stays in frr-host, frr-system cannot hold the host's name or "
+    "domain beside it"
+)
 IN_SECTION = "the YANG section of the file holds frr-system or frr-key-chain already"
 CLASSIC_IN_SECTION = (
     "the YANG section of the file holds frr-host, frr-logging or ietf-key-chain"
@@ -78,7 +87,7 @@ MONTHS = "january february march april may june july august september october no
 DURATION_MAX = 2147483646
 
 # the order of the schema
-SYSTEM_ORDER = ["name", "domain-name", "allow-reserved-ranges", "logging"]
+SYSTEM_ORDER = ["name", "domain-name", "logging"]
 LOGGING_ORDER = [
     "stdout",
     "syslog",
@@ -97,7 +106,6 @@ DEST_ORDER = ["path", "severity", "facility", "debug-text"]
 KEY_ORDER = ["id", "algorithm", "key-string", "send-lifetime", "accept-lifetime"]
 
 FLAGS = {
-    "allow-reserved-ranges": ["allow-reserved-ranges"],
     "log commands": ["logging", "commands"],
     "log record-priority": ["logging", "record-priority"],
     "log record-severity": ["logging", "record-severity"],
@@ -108,6 +116,7 @@ FLAGS = {
 STAYS = re.compile(
     r"((enable )?password .*|line vty|banner .*|service .*|(no )?log monitor.*)$"
 )
+RESERVED = re.compile(r"(no )?allow-reserved-ranges$")
 KEY_CHAIN = re.compile(r"key chain (\S+)$")
 
 
@@ -135,7 +144,8 @@ def _destination(words):
 class Result:
     """A file read: frr-system's document, the chains of frr-key-chain,
     the line numbers that leave, the refusals [(line number, line,
-    reason)]."""
+    reason)], the last allow-reserved-ranges line that stays (its number
+    and text)."""
 
     def __init__(self):
         self.doc = {}
@@ -144,6 +154,7 @@ class Result:
         self.refusals = []
         self.filters = None
         self.facility = None
+        self.reserved = None
 
 
 def _set(doc, path, value):
@@ -400,6 +411,9 @@ def read(text, names=(), log_dir=None):
             continue
         if STAYS.match(line):
             continue
+        if RESERVED.match(line):
+            res.reserved = (i, line)
+            continue
         try:
             if _top_line(res, line, names, log_dir):
                 res.taken.add(i)
@@ -427,6 +441,8 @@ def read(text, names=(), log_dir=None):
         if not res.doc["logging"]:
             del res.doc["logging"]
     res.doc = _ordered(res.doc, SYSTEM_ORDER)
+    if res.reserved and ("name" in res.doc or "domain-name" in res.doc):
+        res.refusals.append(res.reserved + (HOST_BESIDE_CLASSIC,))
     return res
 
 
