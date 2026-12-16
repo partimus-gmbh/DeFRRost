@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The writers of a path in a table of bgpd: its add to a destination and
+ * its reap, and the flags that the prefix count follows.
+ * Copyright (C) 1996, 97, 98, 99 Kunihiro Ishiguro
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "lib_errors.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_table.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_path.h"
+#include "bgpd/bgp_trace.h"
+
+DEFINE_HOOK(bgp_snmp_update_stats,
+	    (struct bgp_dest *rn, struct bgp_path_info *pi, bool added),
+	    (rn, pi, added));
+
+
+void bgp_path_info_add_with_caller(const char *name, struct bgp_dest *dest,
+				   struct bgp_path_info *pi)
+{
+	frrtrace(3, frr_bgp, bgp_path_info_add, dest, pi, name);
+	struct bgp_path_info *top;
+	struct bgp_table *table;
+
+	top = bgp_dest_get_bgp_path_info(dest);
+
+	pi->next = top;
+	pi->prev = NULL;
+	if (top)
+		top->prev = pi;
+	bgp_dest_set_bgp_path_info(dest, pi);
+
+	/* Add this path info to global hash (per AFI/SAFI table) */
+	table = bgp_dest_table(dest);
+	if (table)
+		bgp_pi_hash_add(&table->pi_hash, pi);
+
+	SET_FLAG(pi->flags, BGP_PATH_UNSORTED);
+	bgp_path_info_lock(pi);
+	bgp_dest_lock_node(dest);
+	peer_lock(pi->peer); /* bgp_path_info peer reference */
+	bgp_dest_set_defer_flag(dest, false);
+	if (pi->peer)
+		pi->peer->stat_pfx_loc_rib++;
+	hook_call(bgp_snmp_update_stats, dest, pi, true);
+}
+
+/*
+ * Do the actual removal of info from RIB, for use by bgp_process
+ * completion callback *only*
+ */
+struct bgp_dest *bgp_path_info_reap(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	struct bgp_table *table;
+
+	if (pi->next)
+		pi->next->prev = pi->prev;
+	if (pi->prev)
+		pi->prev->next = pi->next;
+	else
+		bgp_dest_set_bgp_path_info(dest, pi->next);
+
+	pi->next = NULL;
+	pi->prev = NULL;
+
+	/* Remove this path from global hash (per AFI/SAFI table) */
+	table = bgp_dest_table(dest);
+	if (table)
+		bgp_pi_hash_del(&table->pi_hash, pi);
+
+	if (pi->peer)
+		pi->peer->stat_pfx_loc_rib--;
+	hook_call(bgp_snmp_update_stats, dest, pi, false);
+
+	bgp_path_info_unlock(pi);
+	return bgp_dest_unlock_node(dest);
+}
+
+struct bgp_dest *bgp_path_info_reap_unsorted(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	struct bgp_table *table;
+
+	pi->next = NULL;
+	pi->prev = NULL;
+
+	/* Remove this path from global hash (per AFI/SAFI table) */
+	table = bgp_dest_table(dest);
+	if (table)
+		bgp_pi_hash_del(&table->pi_hash, pi);
+
+	if (pi->peer)
+		pi->peer->stat_pfx_loc_rib--;
+	hook_call(bgp_snmp_update_stats, dest, pi, false);
+	bgp_path_info_unlock(pi);
+
+	return bgp_dest_unlock_node(dest);
+}
+
+void bgp_path_info_mark_for_delete(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	bgp_path_info_set_flag(dest, pi, BGP_PATH_REMOVED);
+	/* set of previous already took care of pcount */
+	UNSET_FLAG(pi->flags, BGP_PATH_VALID);
+}
+
+/*
+ * undo the effects of a previous call to bgp_path_info_mark_for_delete; typically
+ * called when a route is deleted and then quickly re-added before the
+ * deletion has been processed
+ */
+void bgp_path_info_restore(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	bgp_path_info_unset_flag(dest, pi, BGP_PATH_REMOVED);
+	/* unset of previous already took care of pcount */
+	SET_FLAG(pi->flags, BGP_PATH_VALID);
+}
+
+/* Adjust pcount as required */
+static void bgp_pcount_adjust(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	struct bgp_table *table;
+
+	assert(dest && bgp_dest_table(dest));
+	assert(pi && pi->peer && pi->peer->bgp);
+
+	table = bgp_dest_table(dest);
+
+	if (pi->peer == pi->peer->bgp->peer_self)
+		return;
+
+	if (!BGP_PATH_COUNTABLE(pi) && CHECK_FLAG(pi->flags, BGP_PATH_COUNTED)) {
+		UNSET_FLAG(pi->flags, BGP_PATH_COUNTED);
+
+		/* slight hack, but more robust against errors. */
+		if (pi->peer->pcount[table->afi][table->safi])
+			pi->peer->pcount[table->afi][table->safi]--;
+		else
+			flog_err(EC_LIB_DEVELOPMENT, "Asked to decrement 0 prefix count for peer");
+	} else if (BGP_PATH_COUNTABLE(pi) && !CHECK_FLAG(pi->flags, BGP_PATH_COUNTED)) {
+		SET_FLAG(pi->flags, BGP_PATH_COUNTED);
+		pi->peer->pcount[table->afi][table->safi]++;
+	}
+}
+
+/* Set/unset bgp_path_info flags, adjusting any other state as needed.
+ * This is here primarily to keep prefix-count in check.
+ */
+void bgp_path_info_set_flag(struct bgp_dest *dest, struct bgp_path_info *pi, uint32_t flag)
+{
+	SET_FLAG(pi->flags, flag);
+
+	/* early bath if we know it's not a flag that changes countability state
+	 */
+	if (!CHECK_FLAG(flag, BGP_PATH_VALID | BGP_PATH_HISTORY | BGP_PATH_REMOVED))
+		return;
+
+	bgp_pcount_adjust(dest, pi);
+}
+
+void bgp_path_info_unset_flag(struct bgp_dest *dest, struct bgp_path_info *pi, uint32_t flag)
+{
+	UNSET_FLAG(pi->flags, flag);
+
+	/* early bath if we know it's not a flag that changes countability state
+	 */
+	if (!CHECK_FLAG(flag, BGP_PATH_VALID | BGP_PATH_HISTORY | BGP_PATH_REMOVED))
+		return;
+
+	bgp_pcount_adjust(dest, pi);
+}

@@ -80,6 +80,8 @@ bgpd/bgp_model_rules.c
 bgpd/bgp_model_vpn.c
 bgpd/bgp_neighbor_cfg.c
 bgpd/bgp_neighbor_cfg.h
+bgpd/bgp_path.c
+bgpd/bgp_path.h
 bgpd/bgp_profile.c
 bgpd/bgp_profile.h
 bgpd/bgp_rd_entry.c

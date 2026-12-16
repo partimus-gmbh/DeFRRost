@@ -954,9 +954,6 @@ extern void bgp_path_info_add(struct bgp_dest *dest, struct bgp_path_info *pi);
 extern void bgp_path_info_extra_free(struct bgp_path_info_extra **extra);
 /* pi (its extra->vrfleak made) leaked from parent; bgp_path_info_extra_free() releases it */
 extern void bgp_path_info_leak_parent_set(struct bgp_path_info *pi, struct bgp_path_info *parent);
-extern struct bgp_dest *bgp_path_info_reap(struct bgp_dest *dest,
-					   struct bgp_path_info *pi);
-extern void bgp_path_info_mark_for_delete(struct bgp_dest *dest, struct bgp_path_info *pi);
 extern struct bgp_path_info_extra *
 bgp_path_info_extra_get(struct bgp_path_info *path);
 extern struct bgp_path_info_extra *bgp_evpn_path_info_extra_get(struct bgp_path_info *path);
@@ -965,10 +962,6 @@ struct bgp_attr_srv6_service;
 extern void bgp_path_info_srv6_sid_transposed(const struct prefix *p, struct bgp_path_info *pi,
 					      struct bgp_attr_srv6_service *srv6_service,
 					      uint8_t type, safi_t safi, struct in6_addr *sid);
-extern void bgp_path_info_set_flag(struct bgp_dest *dest,
-				   struct bgp_path_info *path, uint32_t flag);
-extern void bgp_path_info_unset_flag(struct bgp_dest *dest,
-				     struct bgp_path_info *path, uint32_t flag);
 extern void bgp_path_info_path_with_addpath_rx_str(struct bgp_path_info *pi,
 						   char *buf, size_t buf_len);
 extern bool bgp_path_info_labels_same(const struct bgp_path_info *bpi,
@@ -1148,8 +1141,6 @@ extern bool bgp_advmap_permits(struct route_map *amap, struct peer *peer, struct
 /* for encap/vpn */
 extern struct bgp_dest *bgp_safi_node_lookup(struct bgp_table *table, safi_t safi,
 					     const struct prefix *p, const struct prefix_rd *prd);
-extern void bgp_path_info_restore(struct bgp_dest *dest,
-				  struct bgp_path_info *path);
 
 extern void bgp_attr_add_llgr_community(struct attr *attr);
 extern void bgp_attr_add_gshut_community(struct attr *attr);
@@ -1199,11 +1190,7 @@ const char *
 bgp_path_selection_reason2str(enum bgp_path_selection_reason reason);
 extern bool bgp_path_suppressed(struct bgp_path_info *pi);
 extern bool bgp_addpath_encode_rx(struct peer *peer, afi_t afi, safi_t safi);
-extern void bgp_path_info_free_with_caller(const char *caller,
-					   struct bgp_path_info *path);
-extern void bgp_path_info_add_with_caller(const char *caller,
-					  struct bgp_dest *dest,
-					  struct bgp_path_info *pi);
+extern void bgp_path_info_free_with_caller(const char *caller, struct bgp_path_info *path);
 extern void bgp_aggregate_free(struct bgp_aggregate *aggregate);
 
 /* UPA (Unreachable Prefix Announcement) functions */
@@ -1220,11 +1207,8 @@ extern bool bgp_upa_get_dbit(struct bgp_path_info *pi);
 
 extern int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 			     struct bgp_path_info *exist, int *paths_eq,
-			     struct bgp_maxpaths_cfg *mpath_cfg, bool debug,
-			     char *pfx_buf, afi_t afi, safi_t safi,
-			     enum bgp_path_selection_reason *reason);
-#define bgp_path_info_add(A, B)                                                \
-	bgp_path_info_add_with_caller(__func__, (A), (B))
+			     struct bgp_maxpaths_cfg *mpath_cfg, bool debug, char *pfx_buf,
+			     afi_t afi, safi_t safi, enum bgp_path_selection_reason *reason);
 #define bgp_path_info_free(B) bgp_path_info_free_with_caller(__func__, (B))
 extern void bgp_meta_queue_free(struct meta_queue *mq);
 extern void bgp_process_queue_cancel(struct bgp *bgp);
@@ -1240,4 +1224,6 @@ extern int bgp_dest_set_defer_flag(struct bgp_dest *dest, bool delete);
 extern void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, safi_t safi);
 extern uint32_t bgp_path_info_get_srte_color(struct bgp_path_info *bpi);
 extern uint64_t bgp_path_info_get_link_bw(struct bgp_path_info *bpi);
+#include "bgpd/bgp_path.h"
+
 #endif /* _QUAGGA_BGP_ROUTE_H */
