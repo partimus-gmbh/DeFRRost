@@ -68,7 +68,7 @@ static struct ptm_client_notification *pcn_lookup(struct ptm_client *pc,
 static void pcn_free(struct ptm_client_notification *pcn);
 
 
-static void bfdd_dest_register(struct stream *msg, vrf_id_t vrf_id);
+static struct bfd_session *bfdd_dest_register(struct stream *msg, vrf_id_t vrf_id);
 static void bfdd_dest_deregister(struct stream *msg, vrf_id_t vrf_id);
 static void bfdd_client_register(struct stream *msg);
 static void bfdd_client_deregister(struct stream *msg);
@@ -326,7 +326,8 @@ static int _ptm_msg_read(struct stream *msg, int command, vrf_id_t vrf_id,
 	return 0;
 }
 
-static void bfdd_dest_register(struct stream *msg, vrf_id_t vrf_id)
+/* A client's registration of a session: the session, NULL for none. */
+static struct bfd_session *bfdd_dest_register(struct stream *msg, vrf_id_t vrf_id)
 {
 	struct ptm_client_notification *pcn;
 	struct ptm_client *pc;
@@ -335,7 +336,7 @@ static void bfdd_dest_register(struct stream *msg, vrf_id_t vrf_id)
 
 	/* Read the client context and peer data. */
 	if (_ptm_msg_read(msg, ZEBRA_BFD_DEST_REGISTER, vrf_id, &bpc, &pc) == -1)
-		return;
+		return NULL;
 
 	debug_printbpc(&bpc, "ptm-add-dest: register peer");
 
@@ -348,7 +349,7 @@ static void bfdd_dest_register(struct stream *msg, vrf_id_t vrf_id)
 				zlog_debug(
 					"ptm-add-dest: failed to create BFD session");
 			frrtrace(2, frr_bfd, ptm_error, 6, 0);
-			return;
+			return NULL;
 		}
 	} else if (bpc.bpc_cbit) {
 		SET_FLAG(bs->flags, BFD_SESS_FLAG_CBIT);
@@ -364,8 +365,7 @@ static void bfdd_dest_register(struct stream *msg, vrf_id_t vrf_id)
 		sizeof(pcn->pcn_profile));
 	pcn->pcn_bpc = bpc;
 	bfd_session_apply(bs);
-
-	ptm_bfd_notify(bs, bs->ses_state);
+	return bs;
 }
 
 static void bfdd_dest_deregister(struct stream *msg, vrf_id_t vrf_id)
@@ -467,23 +467,37 @@ stream_failure:
 static int bfdd_replay(ZAPI_CALLBACK_ARGS)
 {
 	struct stream *msg = bfd_zclient->ibuf;
+	struct bfd_session *bs;
 	uint32_t rcmd;
 
 	STREAM_GETL(msg, rcmd);
 
+	/*
+	 * A registration, its end and a client's end are one batch each: a
+	 * session they touch is resolved once, from all of their facts, and
+	 * the client learns the state it ends in.
+	 */
 	switch (rcmd) {
 	case ZEBRA_BFD_DEST_REGISTER:
 	case ZEBRA_BFD_DEST_UPDATE:
-		bfdd_dest_register(msg, vrf_id);
+		bfd_batch_open();
+		bs = bfdd_dest_register(msg, vrf_id);
+		bfd_batch_close();
+		if (bs)
+			ptm_bfd_notify(bs, bs->ses_state);
 		break;
 	case ZEBRA_BFD_DEST_DEREGISTER:
+		bfd_batch_open();
 		bfdd_dest_deregister(msg, vrf_id);
+		bfd_batch_close();
 		break;
 	case ZEBRA_BFD_CLIENT_REGISTER:
 		bfdd_client_register(msg);
 		break;
 	case ZEBRA_BFD_CLIENT_DEREGISTER:
+		bfd_batch_open();
 		bfdd_client_deregister(msg);
+		bfd_batch_close();
 		break;
 
 	default:

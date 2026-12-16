@@ -238,32 +238,39 @@ distributed_bfd_init(const char *arg)
 	bfd_dplane_init((struct sockaddr *)&address.address, address.address_size, is_client);
 }
 
-static void __bfd_process_keychain_updated(const char *keychain_name, bool is_mhop,
-					   bool remove_event)
+/* Whether the session authenticates with the key chain, or names it. */
+static bool bfd_session_uses_keychain(const struct bfd_session *bs, const char *name)
 {
-	struct bfd_session *bs;
-	const struct bfd_session *iter;
-	uint32_t mode;
+	return (bs->kc && strmatch(bs->kc->name, name)) ||
+	       (bs->run.key_chain && strmatch(bs->run.key_chain, name)) ||
+	       strmatch(bs->peer_profile.auth_config.key_chain_name, name);
+}
 
-	for (mode = BFD_MODE_TYPE_BFD; mode <= BFD_MODE_TYPE_SBFD_INIT; mode++) {
-		iter = NULL;
-		while ((iter = bfd_session_next(iter, is_mhop, mode)) != NULL) {
-			bs = (struct bfd_session *)iter;
+struct keychain_event {
+	const char *name;
+	bool removed;
+};
 
-			if (strcmp(keychain_name, bs->peer_profile.auth_config.key_chain_name) != 0)
-				/* peer profile keychain name does not match */
-				continue;
+static void bfd_keychain_session(struct hash_bucket *hb, void *arg)
+{
+	struct keychain_event *ev = arg;
+	struct bfd_session *bs = hb->data;
 
-			zlog_info("BFD: session [%s], keychain %s %s", bs_to_string(bs),
-				  keychain_name, remove_event ? "removed" : "updated");
+	if (!bfd_session_uses_keychain(bs, ev->name))
+		return;
 
-			bfd_session_apply(bs);
-		}
-	}
+	zlog_info("BFD: session [%s], keychain %s %s", bs_to_string(bs), ev->name,
+		  ev->removed ? "removed" : "updated");
+
+	/* lib frees the key chain after this: the session keeps no pointer to it */
+	if (ev->removed && bs->kc && strmatch(bs->kc->name, ev->name))
+		bs->kc = NULL;
+	bfd_session_keys_changed(bs);
 }
 
 static int _bfd_process_keychain_updated(const char *keychain_name, bool remove_event)
 {
+	struct keychain_event ev = { .name = keychain_name, .removed = remove_event };
 	struct bfd_profile *bp;
 
 	if (!keychain_name)
@@ -281,8 +288,7 @@ static int _bfd_process_keychain_updated(const char *keychain_name, bool remove_
 		bfd_profile_update(bp);
 	}
 
-	__bfd_process_keychain_updated(keychain_name, false, remove_event);
-	__bfd_process_keychain_updated(keychain_name, true, remove_event);
+	bfd_key_iterate(bfd_keychain_session, &ev);
 	return 0;
 }
 
@@ -294,6 +300,19 @@ static int bfd_process_keychain_remove(const char *keychain_name)
 static int bfd_process_keychain_update(const char *keychain_name)
 {
 	return _bfd_process_keychain_updated(keychain_name, false);
+}
+
+/* A configuration transaction's apply is one batch of changes to sessions. */
+static int bfd_transaction_apply_begin(void)
+{
+	bfd_batch_open();
+	return 0;
+}
+
+static int bfd_transaction_apply_end(void)
+{
+	bfd_batch_close();
+	return 0;
 }
 
 static void bg_init(void)
@@ -374,6 +393,8 @@ int main(int argc, char *argv[])
 	/* Install commands. */
 	bfdd_vty_init();
 
+	hook_register(nb_transaction_apply_begin, bfd_transaction_apply_begin);
+	hook_register(nb_transaction_apply_end, bfd_transaction_apply_end);
 	hook_register(keychain_removed, bfd_process_keychain_remove);
 	hook_register(keychain_updated, bfd_process_keychain_update);
 

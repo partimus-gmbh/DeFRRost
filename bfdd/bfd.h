@@ -391,6 +391,7 @@ extern struct bfdproflist bplist;
  * Session state information
  */
 PREDECL_RBTREE_UNIQ(bfd_discrs);
+PREDECL_DLIST(bfd_marks);
 
 struct bfd_session {
 
@@ -492,7 +493,24 @@ struct bfd_session {
 	bool auth_meticulous;
 	/* in the sessions by local discriminator */
 	struct bfd_discrs_item discr_item;
+
+	/*
+	 * What the session runs with, as its last resolve left it: the old
+	 * facts of the next resolve, held by value.
+	 */
+	struct bfd_settings run;
+	bool run_cbit;
+	/* its first resolve started it: socket, timers, the data plane */
+	bool started;
+	/* BFD_MARK_* while it waits in a batch for its resolve */
+	uint8_t marks;
+	struct bfd_marks_item mark_item;
 };
+
+/* The session waits for its resolve. */
+#define BFD_MARK_RESOLVE 0x01
+/* The keys of its key chain changed, or the key chain was made or removed. */
+#define BFD_MARK_KEYS 0x02
 
 struct bfd_diag_str_list {
 	const char *str;
@@ -825,11 +843,26 @@ void bfd_set_log_session_changes(struct bfd_session *bs, bool log_session);
  * Run the session with the settings its facts give: the configured entry's
  * settings, the registrations of its clients (ptm_bfd_client_regs()) and
  * the profile in use (bfd_owner_resolve(), then bfd_settings_resolve()).
- * Called after every change of one of them.
+ * Called after every change of one of them. Inside a batch the session is
+ * marked and resolved once when the batch ends, else at once.
  *
  * \param bs the BFD session.
  */
 void bfd_session_apply(struct bfd_session *bs);
+
+/* As bfd_session_apply(): the keys of the session's key chain changed. */
+void bfd_session_keys_changed(struct bfd_session *bs);
+
+/*
+ * A batch of changes to sessions: the apply of a configuration transaction
+ * (nb_transaction_apply_begin to nb_transaction_apply_end), a client's
+ * registration or its end. Batches nest: the end of the outermost resolves
+ * each marked session once from its final facts. A session freed meanwhile
+ * leaves the batch, and a profile or key chain freed meanwhile is detached
+ * from the sessions that point to it before it goes.
+ */
+void bfd_batch_open(void);
+void bfd_batch_close(void);
 
 /**
  * The configured entry names profname (NULL: none) as its profile.

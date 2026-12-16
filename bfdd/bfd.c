@@ -153,12 +153,25 @@ struct bfd_profile *bfd_profile_new(const char *name)
 	return bp;
 }
 
+static void bfd_profile_detach(struct hash_bucket *hb, void *arg)
+{
+	struct bfd_session *bs = hb->data;
+
+	if (bs->profile == arg)
+		bs->profile = NULL;
+}
+
 void bfd_profile_free(struct bfd_profile *bp)
 {
-	/* Remove from global list, then the sessions that use it run without it. */
+	/*
+	 * Remove from global list, then the sessions that use it run without
+	 * it. A session that waits in a batch for its resolve keeps the name
+	 * of the profile but no pointer to it.
+	 */
 	TAILQ_REMOVE(&bplist, bp, entry);
 	if (bglobal.bg_shutdown == false)
 		bfd_profile_update(bp);
+	bfd_key_iterate(bfd_profile_detach, bp);
 
 	XFREE(MTYPE_BFDD_PROFILE, bp);
 }
@@ -299,7 +312,8 @@ void bfd_session_config_profile(struct bfd_session *bs, const char *profname)
 	bfd_session_apply(bs);
 }
 
-void bfd_session_apply(struct bfd_session *bs)
+/* The session runs with the settings its facts give now. */
+static void bfd_session_resolve(struct bfd_session *bs)
 {
 	bool config = CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG);
 	struct bfd_client_reg *regs = ptm_bfd_client_regs(bs);
@@ -310,6 +324,8 @@ void bfd_session_apply(struct bfd_session *bs)
 	uint32_t min_tx = bs->timers.desired_min_tx;
 	uint32_t min_rx = bs->timers.required_min_rx;
 	struct bfd_client_reg *reg;
+
+	bs->marks = 0;
 
 	/* the facts: the entry's layer, and the layer of each client's own profile */
 	if (config && bs->model_layer)
@@ -399,6 +415,60 @@ void bfd_session_apply(struct bfd_session *bs)
 
 	/* Send updated information to data plane. */
 	bfd_dplane_update_session(bs);
+}
+
+/*
+ * A batch of changes to sessions: the sessions marked in it, in the order
+ * of their first mark, and how deep batches are open.
+ */
+DECLARE_DLIST(bfd_marks, struct bfd_session, mark_item);
+static struct bfd_marks_head bfd_marked;
+static unsigned int bfd_batch_depth;
+
+static void bfd_session_mark(struct bfd_session *bs, uint8_t why)
+{
+	if (!bs->marks)
+		bfd_marks_add_tail(&bfd_marked, bs);
+	bs->marks |= BFD_MARK_RESOLVE | why;
+}
+
+void bfd_session_apply(struct bfd_session *bs)
+{
+	if (bfd_batch_depth) {
+		bfd_session_mark(bs, 0);
+		return;
+	}
+	bfd_session_resolve(bs);
+}
+
+void bfd_session_keys_changed(struct bfd_session *bs)
+{
+	bfd_session_mark(bs, BFD_MARK_KEYS);
+	if (!bfd_batch_depth) {
+		bfd_marks_del(&bfd_marked, bs);
+		bfd_session_resolve(bs);
+	}
+}
+
+void bfd_batch_open(void)
+{
+	bfd_batch_depth++;
+}
+
+void bfd_batch_close(void)
+{
+	struct bfd_session *bs;
+
+	assert(bfd_batch_depth > 0);
+	if (bfd_batch_depth > 1) {
+		bfd_batch_depth--;
+		return;
+	}
+
+	/* a session marked while the batch drains is resolved in it as well */
+	while ((bs = bfd_marks_pop(&bfd_marked)) != NULL)
+		bfd_session_resolve(bs);
+	bfd_batch_depth = 0;
 }
 
 void bfd_session_unconfigure(struct bfd_session *bs)
@@ -1620,6 +1690,12 @@ void bfd_session_free(struct bfd_session *bs)
 
 	frrtrace(2, frr_bfd, session_lifecycle, false, bs);
 
+	/* a session freed while it waits for its resolve leaves the batch */
+	if (bs->marks) {
+		bfd_marks_del(&bfd_marked, bs);
+		bs->marks = 0;
+	}
+
 	bfd_session_disable(bs);
 
 	/* Remove session from data plane if any. */
@@ -2780,6 +2856,7 @@ bool bfd_key_insert(struct bfd_session *bs)
 void bfd_initialize(void)
 {
 	bfd_id_init();
+	bfd_marks_init(&bfd_marked);
 	bfd_key_hash = hash_create(bfd_key_hash_do, bfd_key_hash_cmp,
 				   "BFD session hash");
 	sbfd_reflectors_init(&sbfd_reflectors);
@@ -2807,16 +2884,17 @@ void bfd_shutdown(void)
 
 	sbfd_reflector_flush();
 
+	/* Free all profile allocations, while the session hash they walk exists. */
+	while ((bp = TAILQ_FIRST(&bplist)) != NULL)
+		bfd_profile_free(bp);
+
 	/* Now free the hashes themselves. */
 	bfd_id_fini();
+	bfd_marks_fini(&bfd_marked);
 	hash_clean_and_free(&bfd_key_hash, NULL);
 	sbfd_reflectors_fini(&sbfd_reflectors);
 
 	destroy_bfd_perm_vrfs_data();
-
-	/* Free all profile allocations. */
-	while ((bp = TAILQ_FIRST(&bplist)) != NULL)
-		bfd_profile_free(bp);
 }
 
 struct bfd_session_iterator {
