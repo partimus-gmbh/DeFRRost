@@ -316,6 +316,7 @@ static void subgrp_show_adjq_vty(struct update_subgroup *subgrp,
 	struct bgp_table *table;
 	struct bgp_adj_out *adj;
 	unsigned long output_count;
+	struct bgp_rib_iter it;
 	struct bgp_dest *dest;
 	int header1 = 1;
 	struct bgp *bgp;
@@ -329,7 +330,8 @@ static void subgrp_show_adjq_vty(struct update_subgroup *subgrp,
 
 	output_count = 0;
 
-	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
+	/* the routes of a two-level RIB are in the tables of its RDs */
+	for (dest = bgp_rib_first(&it, table); dest; dest = bgp_rib_next(&it)) {
 		const struct prefix *dest_p = bgp_dest_get_prefix(dest);
 
 		RB_FOREACH (adj, bgp_adj_out_rb, &dest->adj_out) {
@@ -365,6 +367,7 @@ static void subgrp_show_adjq_vty(struct update_subgroup *subgrp,
 			}
 		}
 	}
+	bgp_rib_iter_done(&it);
 	if (output_count != 0)
 		vty_out(vty, "\nTotal number of prefixes %ld\n", output_count);
 }
