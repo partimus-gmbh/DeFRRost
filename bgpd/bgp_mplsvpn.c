@@ -2627,8 +2627,9 @@ static void vpn_leak_from_vrf_nh_label_unlink_all(struct bgp *from_bgp, afi_t af
 void vpn_leak_from_vrf_withdraw_all(struct bgp *to_bgp, struct bgp *from_bgp,
 				    afi_t afi)
 {
+	struct bgp_rd_iter rd_it;
+	struct bgp_table *table;
 	int debug = BGP_DEBUG(vpn, VPN_LEAK_FROM_VRF);
-	struct bgp_dest *pdest;
 	safi_t safi = SAFI_MPLS_VPN;
 
 	/* the exports withdrawn, no route of them waits */
@@ -2637,18 +2638,10 @@ void vpn_leak_from_vrf_withdraw_all(struct bgp *to_bgp, struct bgp *from_bgp,
 	/*
 	 * Walk vpn table, delete bpi with bgp_orig == from_bgp
 	 */
-	for (pdest = bgp_table_top(to_bgp->rib[afi][safi]); pdest;
-	     pdest = bgp_route_next(pdest)) {
-
-		struct bgp_table *table;
+	for (table = bgp_rd_first(&rd_it, to_bgp->rib[afi][safi]); table;
+	     table = bgp_rd_next(&rd_it)) {
 		struct bgp_dest *bn;
 		struct bgp_path_info *bpi, *next;
-
-		/* This is the per-RD table of prefixes */
-		table = bgp_dest_get_bgp_table_info(pdest);
-
-		if (!table)
-			continue;
 
 		for (bn = bgp_table_top(table); bn; bn = bgp_route_next(bn)) {
 			bpi = bgp_dest_get_bgp_path_info(bn);
@@ -3529,17 +3522,14 @@ static bool vpn_leak_accept_own_lost(struct bgp_path_info *bpi, afi_t afi)
  */
 static void vpn_leak_received_recheck(struct bgp *bgp_vpn, afi_t afi, bool all)
 {
-	struct bgp_dest *pdest, *bn;
+	struct bgp_rd_iter rd_it;
+	struct bgp_dest *bn;
 	struct bgp_path_info *bpi, *next;
 	struct bgp_table *table;
 	safi_t safi = SAFI_MPLS_VPN;
 
-	for (pdest = bgp_table_top(bgp_vpn->rib[afi][safi]); pdest; pdest = bgp_route_next(pdest)) {
-		/* This is the per-RD table of prefixes */
-		table = bgp_dest_get_bgp_table_info(pdest);
-		if (!table)
-			continue;
-
+	for (table = bgp_rd_first(&rd_it, bgp_vpn->rib[afi][safi]); table;
+	     table = bgp_rd_next(&rd_it)) {
 		for (bn = bgp_table_top(table); bn; bn = bgp_route_next(bn)) {
 			for (bpi = bgp_dest_get_bgp_path_info(bn);
 			     (bpi != NULL) && (next = bpi->next, 1); bpi = next) {
@@ -3582,7 +3572,8 @@ void vpn_leak_accept_own_recheck(struct bgp *bgp_vpn, afi_t afi)
 void vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *vpn_from,
 				afi_t afi)
 {
-	struct bgp_dest *pdest;
+	struct bgp_rd_iter rd_it;
+	struct bgp_table *table;
 	safi_t safi = SAFI_MPLS_VPN;
 
 	assert(vpn_from);
@@ -3590,19 +3581,12 @@ void vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *vpn_from,
 	/*
 	 * Walk vpn table
 	 */
-	for (pdest = bgp_table_top(vpn_from->rib[afi][safi]); pdest;
-	     pdest = bgp_route_next(pdest)) {
-		struct bgp_table *table;
+	for (table = bgp_rd_first(&rd_it, vpn_from->rib[afi][safi]); table;
+	     table = bgp_rd_next(&rd_it)) {
 		struct bgp_dest *bn;
 		struct bgp_path_info *bpi;
 		struct peer *orig_peer;
 		struct prefix_rd prd;
-
-		/* This is the per-RD table of prefixes */
-		table = bgp_dest_get_bgp_table_info(pdest);
-
-		if (!table)
-			continue;
 
 		/*
 		 * The RD of the per-RD table, as
@@ -3614,7 +3598,7 @@ void vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *vpn_from,
 		memset(&prd, 0, sizeof(prd));
 		prd.family = AF_UNSPEC;
 		prd.prefixlen = 64;
-		memcpy(&prd.val, bgp_dest_get_prefix(pdest)->u.val, sizeof(prd.val));
+		memcpy(&prd.val, table->rd.val, sizeof(prd.val));
 
 		for (bn = bgp_table_top(table); bn; bn = bgp_route_next(bn)) {
 

@@ -2555,34 +2555,14 @@ void bgp_peer_conf_if_to_su_update(struct peer_connection *connection)
 
 void bgp_recalculate_afi_safi_bestpaths(struct bgp *bgp, afi_t afi, safi_t safi)
 {
-	struct bgp_dest *dest, *ndest;
 	struct bgp_path_info *pi, *next;
-	struct bgp_table *table;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
 
-	for (dest = bgp_table_top(bgp->rib[afi][safi]); dest;
-	     dest = bgp_route_next(dest)) {
-		table = bgp_dest_get_bgp_table_info(dest);
-
-		if (!table)
-			continue;
-
-		/* Special handling for 2-level routing
-		 * tables. */
-		if (safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP
-		    || safi == SAFI_EVPN) {
-			for (ndest = bgp_table_top(table); ndest;
-			     ndest = bgp_route_next(ndest)) {
-				for (pi = bgp_dest_get_bgp_path_info(ndest);
-				     (pi != NULL) && (next = pi->next, 1);
-				     pi = next)
-					bgp_process(bgp, ndest, pi, afi, safi);
-			}
-		} else {
-			for (pi = bgp_dest_get_bgp_path_info(dest);
-			     (pi != NULL) && (next = pi->next, 1); pi = next)
-				bgp_process(bgp, dest, pi, afi, safi);
-		}
-	}
+	for (dest = bgp_rib_first(&it, bgp->rib[afi][safi]); dest; dest = bgp_rib_next(&it))
+		for (pi = bgp_dest_get_bgp_path_info(dest); (pi != NULL) && (next = pi->next, 1);
+		     pi = next)
+			bgp_process(bgp, dest, pi, afi, safi);
 }
 
 /* Force a bestpath recalculation for all prefixes.  This is used
@@ -5812,18 +5792,16 @@ bool peer_afc_advertised(struct peer *peer)
 
 static void peer_vpn_change_bestpath(struct peer *peer, afi_t afi)
 {
-	struct bgp_dest *dest, *dest_vpn;
+	struct bgp_rd_iter rd_it;
+	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
 	const struct prefix *bgp_nht_param_prefix;
 	const struct prefix *p;
 	struct bgp_table *table;
 	bool match_peer;
 
-	for (dest_vpn = bgp_table_top(peer->bgp->rib[afi][SAFI_MPLS_VPN]); dest_vpn;
-	     dest_vpn = bgp_route_next(dest_vpn)) {
-		table = bgp_dest_get_bgp_table_info(dest_vpn);
-		if (!table)
-			continue;
+	for (table = bgp_rd_first(&rd_it, peer->bgp->rib[afi][SAFI_MPLS_VPN]); table;
+	     table = bgp_rd_next(&rd_it)) {
 		for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
 			p = bgp_dest_get_prefix(dest);
 			if (CHECK_FLAG(peer->af_flags[afi][SAFI_MPLS_VPN],

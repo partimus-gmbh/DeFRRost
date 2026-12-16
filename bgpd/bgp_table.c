@@ -780,16 +780,14 @@ bool bgp_family_tables_walk(struct bgp *bgp, afi_t afi, safi_t safi, bgp_family_
 	safi_t rib_safi = bgp_rib_safi(safi);
 	struct bgp_table *rib = bgp->rib[afi][rib_safi];
 	struct bgp_table *table;
-	struct bgp_dest *rd_dest;
+	struct bgp_rd_iter rd_it;
 
 	if (bgp_table_rd_root(rib)) {
-		for (rd_dest = bgp_table_top(rib); rd_dest; rd_dest = bgp_route_next(rd_dest)) {
-			table = bgp_dest_get_bgp_table_info(rd_dest);
-			if (table && fn(table, rib_safi, arg)) {
-				bgp_dest_unlock_node(rd_dest);
+		for (table = bgp_rd_first(&rd_it, rib); table; table = bgp_rd_next(&rd_it))
+			if (fn(table, rib_safi, arg)) {
+				bgp_rd_iter_done(&rd_it);
 				return true;
 			}
-		}
 	} else if (rib && fn(rib, rib_safi, arg))
 		return true;
 

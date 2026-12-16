@@ -4620,9 +4620,9 @@ bgp_mplsvpn_handle_label_allocation(struct bgp *bgp, struct bgp_dest *dest,
  */
 void bgp_mplsvpn_nh_label_bind_ifp_changed(struct interface *ifp)
 {
+	struct bgp_rd_iter rd_it;
 	struct listnode *node;
 	struct bgp *bgp;
-	struct bgp_dest *pdest;
 	struct bgp_dest *dest;
 	struct bgp_table *table;
 	struct bgp_path_info *pi;
@@ -4632,11 +4632,8 @@ void bgp_mplsvpn_nh_label_bind_ifp_changed(struct interface *ifp)
 		for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
 			if (!bgp->rib[afi][SAFI_MPLS_VPN])
 				continue;
-			for (pdest = bgp_table_top(bgp->rib[afi][SAFI_MPLS_VPN]); pdest;
-			     pdest = bgp_route_next(pdest)) {
-				table = bgp_dest_get_bgp_table_info(pdest);
-				if (!table)
-					continue;
+			for (table = bgp_rd_first(&rd_it, bgp->rib[afi][SAFI_MPLS_VPN]); table;
+			     table = bgp_rd_next(&rd_it)) {
 				for (dest = bgp_table_top(table); dest;
 				     dest = bgp_route_next(dest)) {
 					for (pi = bgp_dest_get_bgp_path_info(dest); pi;
@@ -5366,31 +5363,19 @@ void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi)
 	frrtrace(4, frr_bgp, gr_eors, bgp->name_pretty, afi, safi, 7);
 
 	if (afi == AFI_L2VPN && safi == SAFI_EVPN) {
-		struct bgp_dest *rd_dest = NULL;
-		struct bgp_table *table = NULL;
+		struct bgp_rd_iter rd_it;
+		struct bgp_table *table;
 
 		/*
 		 * Calculate bestpaths for all the RDs in global EVPN table
 		 */
-		for (rd_dest = bgp_table_top(bgp->rib[afi][safi]);
-		     rd_dest && bgp->gr_info[afi][safi].gr_deferred != 0 &&
+		for (table = bgp_rd_first(&rd_it, bgp->rib[afi][safi]);
+		     table && bgp->gr_info[afi][safi].gr_deferred != 0 &&
 		     cnt < BGP_MAX_BEST_ROUTE_SELECT;
-		     rd_dest = bgp_route_next(rd_dest)) {
-			table = bgp_dest_get_bgp_table_info(rd_dest);
-			if (!table)
-				continue;
-
+		     table = bgp_rd_next(&rd_it))
 			cnt = bgp_deferred_path_selection(bgp, afi, safi, table, cnt, NULL, false);
-		}
-
-		/*
-		 * If iteration stopped before all the RD tables were
-		 * traversed then the node needs to be unlocked.
-		 */
-		if (rd_dest) {
-			bgp_dest_unlock_node(rd_dest);
-			rd_dest = NULL;
-		}
+		/* the walk may stop before its end */
+		bgp_rd_iter_done(&rd_it);
 
 		/*
 		 * Calculate the bestpaths for ip-table and mac-table for all
@@ -5990,17 +5975,14 @@ static uint32_t bgp_filtered_routes_count(struct peer *peer, afi_t afi, safi_t s
 {
 	struct bgp_table *table = peer->bgp->rib[afi][bgp_rib_safi(safi)];
 	struct bgp_table *rd_table;
-	struct bgp_dest *dest;
+	struct bgp_rd_iter rd_it;
 	uint32_t count = 0;
 
-	if (safi != SAFI_MPLS_VPN && safi != SAFI_ENCAP && safi != SAFI_EVPN)
+	if (!bgp_table_rd_root(table))
 		return bgp_filtered_routes_count_table(peer, afi, safi, table);
 
-	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
-		rd_table = bgp_dest_get_bgp_table_info(dest);
-		if (rd_table)
-			count += bgp_filtered_routes_count_table(peer, afi, safi, rd_table);
-	}
+	for (rd_table = bgp_rd_first(&rd_it, table); rd_table; rd_table = bgp_rd_next(&rd_it))
+		count += bgp_filtered_routes_count_table(peer, afi, safi, rd_table);
 	return count;
 }
 
@@ -8040,7 +8022,7 @@ void bgp_soft_reconfig_table_task_cancel(const struct bgp *bgp,
  */
 bool bgp_soft_reconfig_in(struct peer *peer, afi_t afi, safi_t safi)
 {
-	struct bgp_dest *dest;
+	struct bgp_rd_iter rd_it;
 	struct bgp_table *table;
 	struct listnode *node, *nnode;
 	struct peer *npeer;
@@ -8106,19 +8088,13 @@ bool bgp_soft_reconfig_in(struct peer *peer, afi_t afi, safi_t safi)
 		if (paf)
 			bgp_stop_announce_route_timer(paf);
 	} else
-		for (dest = bgp_table_top(peer->bgp->rib[afi][safi]); dest;
-		     dest = bgp_route_next(dest)) {
-			table = bgp_dest_get_bgp_table_info(dest);
-
-			if (table == NULL)
-				continue;
-
-			const struct prefix *p = bgp_dest_get_prefix(dest);
+		for (table = bgp_rd_first(&rd_it, peer->bgp->rib[afi][safi]); table;
+		     table = bgp_rd_next(&rd_it)) {
 			struct prefix_rd prd;
 
 			prd.family = AF_UNSPEC;
 			prd.prefixlen = 64;
-			memcpy(&prd.val, p->u.val, 8);
+			memcpy(&prd.val, table->rd.val, 8);
 
 			bgp_soft_reconfig_table(peer, afi, safi, table, &prd);
 		}
@@ -8375,7 +8351,7 @@ static void bgp_clear_route_table(struct peer *peer, afi_t afi, safi_t safi,
 static void bgp_clear_route_disposed(struct peer *peer, afi_t afi, safi_t safi,
 				     enum bgp_clear_disposition disposition)
 {
-	struct bgp_dest *dest;
+	struct bgp_rd_iter rd_it;
 	struct bgp_table *table;
 
 	if (peer->clear_node_queue == NULL)
@@ -8406,12 +8382,8 @@ static void bgp_clear_route_disposed(struct peer *peer, afi_t afi, safi_t safi,
 		bgp_clear_route_table(peer, afi, safi, peer->bgp->rib[afi][bgp_rib_safi(safi)],
 				      disposition);
 	else
-		for (dest = bgp_table_top(peer->bgp->rib[afi][safi]); dest;
-		     dest = bgp_route_next(dest)) {
-			table = bgp_dest_get_bgp_table_info(dest);
-			if (!table)
-				continue;
-
+		for (table = bgp_rd_first(&rd_it, peer->bgp->rib[afi][safi]); table;
+		     table = bgp_rd_next(&rd_it)) {
 			bgp_clear_route_table(peer, afi, safi, table, disposition);
 		}
 
@@ -8730,18 +8702,15 @@ void bgp_clear_adj_in(struct peer *peer, afi_t afi, safi_t safi)
 {
 	struct bgp_table *table = peer->bgp->rib[afi][bgp_rib_safi(safi)];
 	struct bgp_table *rd_table;
-	struct bgp_dest *dest;
+	struct bgp_rd_iter rd_it;
 
-	if (safi != SAFI_MPLS_VPN && safi != SAFI_ENCAP && safi != SAFI_EVPN) {
+	if (!bgp_table_rd_root(table)) {
 		bgp_clear_adj_in_table(peer, table);
 		return;
 	}
 
-	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
-		rd_table = bgp_dest_get_bgp_table_info(dest);
-		if (rd_table)
-			bgp_clear_adj_in_table(peer, rd_table);
-	}
+	for (rd_table = bgp_rd_first(&rd_it, table); rd_table; rd_table = bgp_rd_next(&rd_it))
+		bgp_clear_adj_in_table(peer, rd_table);
 }
 
 /* If any of the routes from the peer have been marked with the NO_LLGR
@@ -8751,20 +8720,17 @@ void bgp_clear_adj_in(struct peer *peer, afi_t afi, safi_t safi)
  */
 void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 {
+	struct bgp_rd_iter rd_it;
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi, *next;
 	struct bgp_table *table;
 
 	if (safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP || safi == SAFI_EVPN) {
-		for (dest = bgp_table_top(peer->bgp->rib[afi][safi]); dest;
-		     dest = bgp_route_next(dest)) {
+		for (table = bgp_rd_first(&rd_it, peer->bgp->rib[afi][safi]); table;
+		     table = bgp_rd_next(&rd_it)) {
 			struct bgp_dest *rm;
 
 			/* look for neighbor in tables */
-			table = bgp_dest_get_bgp_table_info(dest);
-			if (!table)
-				continue;
-
 			for (rm = bgp_table_top(table); rm;
 			     rm = bgp_route_next(rm))
 				for (pi = bgp_dest_get_bgp_path_info(rm);
@@ -8848,17 +8814,14 @@ void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 
 void bgp_set_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 {
+	struct bgp_rd_iter rd_it;
 	struct bgp_dest *dest, *ndest;
 	struct bgp_path_info *pi;
 	struct bgp_table *table;
 
 	if (safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP || safi == SAFI_EVPN) {
-		for (dest = bgp_table_top(peer->bgp->rib[afi][safi]); dest;
-		     dest = bgp_route_next(dest)) {
-			table = bgp_dest_get_bgp_table_info(dest);
-			if (!table)
-				continue;
-
+		for (table = bgp_rd_first(&rd_it, peer->bgp->rib[afi][safi]); table;
+		     table = bgp_rd_next(&rd_it)) {
 			for (ndest = bgp_table_top(table); ndest;
 			     ndest = bgp_route_next(ndest)) {
 				for (pi = bgp_dest_get_bgp_path_info(ndest); pi;
@@ -9547,41 +9510,29 @@ void bgp_static_withdraw(struct bgp *bgp, const struct prefix *p, afi_t afi, saf
 	bgp_dest_unlock_node(dest);
 }
 
-void bgp_static_add(struct bgp *bgp)
+/* Each static network of bgp, under its RD in a two-level family, updated. */
+static void bgp_static_update_all(struct bgp *bgp)
 {
+	struct bgp_static *bgp_static;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
 	afi_t afi;
 	safi_t safi;
-	struct bgp_dest *dest;
-	struct bgp_dest *rm;
-	struct bgp_table *table;
-	struct bgp_static *bgp_static;
 
-	SET_FLAG(bgp->flags, BGP_FLAG_FORCE_STATIC_PROCESS);
 	FOREACH_AFI_SAFI (afi, safi)
-		for (dest = bgp_table_top(bgp->static_routes[afi][safi]); dest;
-		     dest = bgp_route_next(dest)) {
-			if (!bgp_dest_has_bgp_path_info_data(dest))
-				continue;
-
-			if (bgp_table_rd_root(bgp->static_routes[afi][safi])) {
-				table = bgp_dest_get_bgp_table_info(dest);
-
-				for (rm = bgp_table_top(table); rm;
-				     rm = bgp_route_next(rm)) {
-					bgp_static =
-						bgp_dest_get_bgp_static_info(
-							rm);
-					bgp_static_update(bgp,
-							  bgp_dest_get_prefix(rm),
-							  bgp_static, afi, safi);
-				}
-			} else {
-				bgp_static_update(
-					bgp, bgp_dest_get_prefix(dest),
-					bgp_dest_get_bgp_static_info(dest), afi,
-					safi);
-			}
+		for (dest = bgp_rib_first(&it, bgp->static_routes[afi][safi]); dest;
+		     dest = bgp_rib_next(&it)) {
+			bgp_static = bgp_dest_get_bgp_static_info(dest);
+			if (bgp_static)
+				bgp_static_update(bgp, bgp_dest_get_prefix(dest), bgp_static, afi,
+						  safi);
 		}
+}
+
+void bgp_static_add(struct bgp *bgp)
+{
+	SET_FLAG(bgp->flags, BGP_FLAG_FORCE_STATIC_PROCESS);
+	bgp_static_update_all(bgp);
 	UNSET_FLAG(bgp->flags, BGP_FLAG_FORCE_STATIC_PROCESS);
 }
 
@@ -9641,41 +9592,9 @@ void bgp_static_delete(struct bgp *bgp)
 
 void bgp_static_redo_import_check(struct bgp *bgp)
 {
-	afi_t afi;
-	safi_t safi;
-	struct bgp_dest *dest;
-	struct bgp_dest *rm;
-	struct bgp_table *table;
-	struct bgp_static *bgp_static;
-
 	/* Use this flag to force reprocessing of the route */
 	SET_FLAG(bgp->flags, BGP_FLAG_FORCE_STATIC_PROCESS);
-	FOREACH_AFI_SAFI (afi, safi) {
-		for (dest = bgp_table_top(bgp->static_routes[afi][safi]); dest;
-		     dest = bgp_route_next(dest)) {
-			if (!bgp_dest_has_bgp_path_info_data(dest))
-				continue;
-
-			if (bgp_table_rd_root(bgp->static_routes[afi][safi])) {
-				table = bgp_dest_get_bgp_table_info(dest);
-
-				for (rm = bgp_table_top(table); rm;
-				     rm = bgp_route_next(rm)) {
-					bgp_static =
-						bgp_dest_get_bgp_static_info(
-							rm);
-					bgp_static_update(bgp,
-							  bgp_dest_get_prefix(rm),
-							  bgp_static, afi, safi);
-				}
-			} else {
-				bgp_static = bgp_dest_get_bgp_static_info(dest);
-				bgp_static_update(bgp,
-						  bgp_dest_get_prefix(dest),
-						  bgp_static, afi, safi);
-			}
-		}
-	}
+	bgp_static_update_all(bgp);
 	UNSET_FLAG(bgp->flags, BGP_FLAG_FORCE_STATIC_PROCESS);
 }
 
@@ -15443,15 +15362,13 @@ static int bgp_show_table(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t sa
 	return CMD_SUCCESS;
 }
 
-static struct bgp_dest *bgp_route_find_prd_match(struct bgp_dest *curr, struct prefix_rd *match)
+/* The table of the walk's RD, or of the first RD after it, that match names (any if NULL). */
+static struct bgp_table *bgp_rd_find_match(struct bgp_rd_iter *it, struct bgp_table *rd_table,
+					   const struct prefix_rd *match)
 {
-	const struct prefix *curr_p = bgp_dest_get_prefix(curr);
-
-	while (curr && match && memcmp(curr_p->u.val, match->val, 8) != 0) {
-		curr = bgp_route_next(curr);
-		curr_p = bgp_dest_get_prefix(curr);
-	}
-	return curr;
+	while (rd_table && match && memcmp(rd_table->rd.val, match->val, 8) != 0)
+		rd_table = bgp_rd_next(it);
+	return rd_table;
 }
 
 int bgp_show_table_rd(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t safi,
@@ -15459,34 +15376,30 @@ int bgp_show_table_rd(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t safi,
 		      enum bgp_show_type type, void *output_arg,
 		      uint16_t show_flags)
 {
-	struct bgp_dest *dest, *next;
 	unsigned long output_cum = 0;
 	unsigned long total_cum = 0;
 	unsigned long json_header_depth = 0;
-	struct bgp_table *itable;
+	struct bgp_table *itable, *next;
+	struct bgp_rd_iter rd_it;
+	char rd[RD_ADDRSTRLEN];
 	bool show_msg;
 	bool use_json = !!CHECK_FLAG(show_flags, BGP_SHOW_OPT_JSON);
 
 	show_msg = (!use_json && type == bgp_show_type_normal);
 
-	for (dest = bgp_route_find_prd_match(bgp_table_top(table), prd_match); dest; dest = next) {
-		const struct prefix *dest_p = bgp_dest_get_prefix(dest);
+	/* the walk goes one RD ahead to tell the last one: the shown one is held */
+	for (next = bgp_rd_find_match(&rd_it, bgp_rd_first(&rd_it, table), prd_match); next;) {
+		itable = next;
+		bgp_rd_table_hold(itable);
+		next = bgp_rd_find_match(&rd_it, bgp_rd_next(&rd_it), prd_match);
 
-		next = bgp_route_find_prd_match(bgp_route_next(dest), prd_match);
-
-		itable = bgp_dest_get_bgp_table_info(dest);
-		if (itable != NULL) {
-			struct prefix_rd prd;
-			char rd[RD_ADDRSTRLEN];
-
-			memcpy(&prd, dest_p, sizeof(struct prefix_rd));
-			prefix_rd2str(&prd, rd, sizeof(rd), bgp->asnotation);
-			bgp_show_table(vty, bgp, afi, safi, itable, type, output_arg, rd,
-				       !bgp_dest_get_bgp_table_info(next), &output_cum, &total_cum,
-				       &json_header_depth, show_flags, RPKI_NOT_BEING_USED, false);
-			if (next == NULL)
-				show_msg = false;
-		}
+		prefix_rd2str(&itable->rd, rd, sizeof(rd), bgp->asnotation);
+		bgp_show_table(vty, bgp, afi, safi, itable, type, output_arg, rd, !next,
+			       &output_cum, &total_cum, &json_header_depth, show_flags,
+			       RPKI_NOT_BEING_USED, false);
+		if (next == NULL)
+			show_msg = false;
+		bgp_rd_table_release(itable);
 	}
 	if (show_msg) {
 		if (output_cum == 0)
@@ -16064,6 +15977,7 @@ static int bgp_show_route_in_table(struct vty *vty, struct bgp *bgp, struct bgp_
 				   int prefix_check, enum bgp_path_type pathtype, bool use_json,
 				   uint16_t show_opts)
 {
+	struct bgp_rd_iter rd_it;
 	int ret;
 	int display = 0;
 	struct prefix match;
@@ -16084,16 +15998,9 @@ static int bgp_show_route_in_table(struct vty *vty, struct bgp *bgp, struct bgp_
 		json = json_object_new_object();
 
 	if (safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP) {
-		for (dest = bgp_table_top(rib); dest;
-		     dest = bgp_route_next(dest)) {
-			const struct prefix *dest_p = bgp_dest_get_prefix(dest);
-
-			if (prd && memcmp(dest_p->u.val, prd->val, 8) != 0)
+		for (table = bgp_rd_first(&rd_it, rib); table; table = bgp_rd_next(&rd_it)) {
+			if (prd && memcmp(table->rd.val, prd->val, 8) != 0)
 				continue;
-			table = bgp_dest_get_bgp_table_info(dest);
-			if (!table)
-				continue;
-
 			rm = bgp_node_match(table, &match);
 			if (rm == NULL)
 				continue;
@@ -16105,9 +16012,8 @@ static int bgp_show_route_in_table(struct vty *vty, struct bgp *bgp, struct bgp_
 				continue;
 			}
 
-			bgp_show_path_info((struct prefix_rd *)dest_p, rm, vty, bgp, afi, safi,
-					   json, pathtype, &display, rpki_target_state, NULL,
-					   show_opts);
+			bgp_show_path_info(&table->rd, rm, vty, bgp, afi, safi, json, pathtype,
+					   &display, rpki_target_state, NULL, show_opts);
 
 			bgp_dest_unlock_node(rm);
 		}
@@ -16115,16 +16021,9 @@ static int bgp_show_route_in_table(struct vty *vty, struct bgp *bgp, struct bgp_
 		struct bgp_dest *longest_pfx;
 		bool is_exact_pfxlen_match = false;
 
-		for (dest = bgp_table_top(rib); dest;
-		     dest = bgp_route_next(dest)) {
-			const struct prefix *dest_p = bgp_dest_get_prefix(dest);
-
-			if (prd && memcmp(&dest_p->u.val, prd->val, 8) != 0)
+		for (table = bgp_rd_first(&rd_it, rib); table; table = bgp_rd_next(&rd_it)) {
+			if (prd && memcmp(table->rd.val, prd->val, 8) != 0)
 				continue;
-			table = bgp_dest_get_bgp_table_info(dest);
-			if (!table)
-				continue;
-
 			longest_pfx = NULL;
 			is_exact_pfxlen_match = false;
 			/*
@@ -16166,9 +16065,8 @@ static int bgp_show_route_in_table(struct vty *vty, struct bgp *bgp, struct bgp_
 			rm = longest_pfx;
 			bgp_dest_lock_node(rm);
 
-			bgp_show_path_info((struct prefix_rd *)dest_p, rm, vty, bgp, afi, safi,
-					   json, pathtype, &display, rpki_target_state, NULL,
-					   show_opts);
+			bgp_show_path_info(&table->rd, rm, vty, bgp, afi, safi, json, pathtype,
+					   &display, rpki_target_state, NULL, show_opts);
 
 			bgp_dest_unlock_node(rm);
 		}
@@ -17378,19 +17276,10 @@ static void bgp_table_stats_rn(struct bgp_dest *dest, struct bgp_dest *top,
 
 static void bgp_table_stats_walker(struct event *t)
 {
-	struct bgp_dest *dest, *ndest;
-	struct bgp_dest *top;
 	struct bgp_table_stats *ts = EVENT_ARG(t);
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
 	unsigned int space = 0;
-
-	if (!bgp_table_count(ts->table))
-		return;
-
-	/*
-	 * top is only compared with: each walk below holds the one dest it
-	 * is at and nothing else.
-	 */
-	top = bgp_table_top_nolock(ts->table);
 
 	switch (ts->table->afi) {
 	case AFI_IP:
@@ -17409,24 +17298,17 @@ static void bgp_table_stats_walker(struct event *t)
 		return;
 	}
 
-	ts->counts[BGP_STATS_MAXBITLEN] = space;
+	/* an empty RIB has no statistics */
+	dest = bgp_rib_first(&it, ts->table);
+	if (dest)
+		ts->counts[BGP_STATS_MAXBITLEN] = space;
 
-	for (dest = bgp_table_top(ts->table); dest; dest = bgp_route_next(dest)) {
-		if (bgp_table_rd_root(ts->table)) {
-			struct bgp_table *table;
-
-			table = bgp_dest_get_bgp_table_info(dest);
-			if (!table)
-				continue;
-
-			top = bgp_table_top_nolock(table);
-			for (ndest = bgp_table_top(table); ndest;
-			     ndest = bgp_route_next(ndest))
-				bgp_table_stats_rn(ndest, top, ts, space);
-		} else {
-			bgp_table_stats_rn(dest, top, ts, space);
-		}
-	}
+	/*
+	 * An announcement aggregates within its own table only: under an RD
+	 * root, the table of its RD.
+	 */
+	for (; dest; dest = bgp_rib_next(&it))
+		bgp_table_stats_rn(dest, bgp_table_top_nolock(bgp_dest_table(dest)), ts, space);
 }
 
 static void bgp_table_stats_all(struct vty *vty, afi_t afi, safi_t safi,
@@ -17744,8 +17626,7 @@ static const char *const pcount_strs[] = {
 struct peer_pcounts {
 	unsigned int count[PCOUNT_MAX];
 	const struct peer *peer;
-	const struct bgp_table *table;
-	safi_t safi;
+	struct bgp_table *table;
 };
 
 static void bgp_peer_count_proc(struct bgp_dest *rn, struct peer_pcounts *pc)
@@ -17799,24 +17680,12 @@ static void bgp_peer_count_proc(struct bgp_dest *rn, struct peer_pcounts *pc)
 
 static void bgp_peer_count_walker(struct event *t)
 {
-	struct bgp_dest *rn, *rm;
-	const struct bgp_table *table;
 	struct peer_pcounts *pc = EVENT_ARG(t);
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
 
-	if (pc->safi == SAFI_MPLS_VPN || pc->safi == SAFI_ENCAP
-	    || pc->safi == SAFI_EVPN) {
-		/* Special handling for 2-level routing tables. */
-		for (rn = bgp_table_top(pc->table); rn;
-		     rn = bgp_route_next(rn)) {
-			table = bgp_dest_get_bgp_table_info(rn);
-			if (table != NULL)
-				for (rm = bgp_table_top(table); rm;
-				     rm = bgp_route_next(rm))
-					bgp_peer_count_proc(rm, pc);
-		}
-	} else
-		for (rn = bgp_table_top(pc->table); rn; rn = bgp_route_next(rn))
-			bgp_peer_count_proc(rn, pc);
+	for (dest = bgp_rib_first(&it, pc->table); dest; dest = bgp_rib_next(&it))
+		bgp_peer_count_proc(dest, pc);
 }
 
 static int bgp_peer_counts(struct vty *vty, struct peer *peer, afi_t afi,
@@ -17852,7 +17721,6 @@ static int bgp_peer_counts(struct vty *vty, struct peer *peer, afi_t afi,
 	memset(&pcounts, 0, sizeof(pcounts));
 	pcounts.peer = peer;
 	pcounts.table = peer->bgp->rib[afi][safi];
-	pcounts.safi = safi;
 
 	/* in-place call via thread subsystem so as to record execution time
 	 * stats for the thread-walk (i.e. ensure this can't be blamed on
@@ -18592,7 +18460,8 @@ static int peer_adj_routes_brief(struct vty *vty, struct peer *peer, afi_t afi, 
 	struct bgp_table *table;
 	json_object *json;
 	json_object *json_prefix = NULL; /* JSON per prefix */
-	struct bgp_dest *dest;
+	struct bgp_table *rd_table;
+	struct bgp_rd_iter rd_it;
 
 	/* one JSON object, as every caller prints it */
 	if (!peer || !peer->afc[afi][safi]) {
@@ -18614,23 +18483,19 @@ static int peer_adj_routes_brief(struct vty *vty, struct peer *peer, afi_t afi, 
 	else
 		table = bgp->rib[afi][safi];
 
-	if (safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP || safi == SAFI_EVPN) {
+	if (bgp_table_rd_root(table)) {
 		/* the routes are in the table of each RD, by RD */
-		for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
-			struct bgp_table *rd_table = bgp_dest_get_bgp_table_info(dest);
+		for (rd_table = bgp_rd_first(&rd_it, table); rd_table;
+		     rd_table = bgp_rd_next(&rd_it)) {
 			char rd_str[RD_ADDRSTRLEN];
 			json_object *json_rd;
-
-			if (!rd_table)
-				continue;
 
 			json_rd = json_object_new_object();
 			if (!peer_adj_brief_table(peer, rd_table, type, json_rd)) {
 				json_object_free(json_rd);
 				continue;
 			}
-			prefix_rd2str((const struct prefix_rd *)bgp_dest_get_prefix(dest), rd_str,
-				      sizeof(rd_str), bgp->asnotation);
+			prefix_rd2str(&rd_table->rd, rd_str, sizeof(rd_str), bgp->asnotation);
 			json_object_object_add(json_prefix, rd_str, json_rd);
 		}
 	} else
@@ -18651,6 +18516,7 @@ static int peer_adj_routes(struct vty *vty, struct peer *peer, afi_t afi, safi_t
 			   enum bgp_show_adj_route_type type, const char *rmap_name,
 			   const struct prefix *match, uint16_t show_flags, bool brief)
 {
+	struct bgp_rd_iter rd_it;
 	struct bgp *bgp;
 	struct bgp_table *table;
 	json_object *json = NULL;
@@ -18781,17 +18647,11 @@ static int peer_adj_routes(struct vty *vty, struct peer *peer, afi_t afi, safi_t
 		}
 	}
 
-	if ((safi == SAFI_MPLS_VPN) || (safi == SAFI_ENCAP)
-	    || (safi == SAFI_EVPN)) {
+	if (bgp_table_rd_root(table)) {
+		struct bgp_table *rd_table;
 
-		struct bgp_dest *dest;
-
-		for (dest = bgp_table_top(table); dest;
-		     dest = bgp_route_next(dest)) {
-			table = bgp_dest_get_bgp_table_info(dest);
-			if (!table)
-				continue;
-
+		for (rd_table = bgp_rd_first(&rd_it, table); rd_table;
+		     rd_table = bgp_rd_next(&rd_it)) {
 			output_count_per_rd = 0;
 			paths_count_per_rd = 0;
 			filtered_count_per_rd = 0;
@@ -18799,15 +18659,9 @@ static int peer_adj_routes(struct vty *vty, struct peer *peer, afi_t afi, safi_t
 			if (use_json)
 				json_routes = json_object_new_object();
 
-			const struct prefix_rd *prd;
+			prefix_rd2str(&rd_table->rd, rd_str, sizeof(rd_str), bgp->asnotation);
 
-			prd = (const struct prefix_rd *)bgp_dest_get_prefix(
-				dest);
-
-			prefix_rd2str(prd, rd_str, sizeof(rd_str),
-				      bgp->asnotation);
-
-			show_adj_route(vty, peer, table, afi, safi, type, rmap_name, json,
+			show_adj_route(vty, peer, rd_table, afi, safi, type, rmap_name, json,
 				       json_routes, show_flags, &header1, &header2, rd_str, match,
 				       &output_count_per_rd, &filtered_count_per_rd,
 				       &paths_count_per_rd);
@@ -19677,7 +19531,7 @@ DEFUN (show_bgp_peerhash,
 static void bgp_config_write_network_vpn(struct vty *vty, struct bgp *bgp,
 					 afi_t afi, safi_t safi)
 {
-	struct bgp_dest *pdest;
+	struct bgp_rd_iter rd_it;
 	struct bgp_dest *dest;
 	struct bgp_table *table;
 	const struct prefix *p;
@@ -19685,12 +19539,8 @@ static void bgp_config_write_network_vpn(struct vty *vty, struct bgp *bgp,
 	mpls_label_t label;
 
 	/* Network configuration. */
-	for (pdest = bgp_table_top(bgp->static_routes[afi][safi]); pdest;
-	     pdest = bgp_route_next(pdest)) {
-		table = bgp_dest_get_bgp_table_info(pdest);
-		if (!table)
-			continue;
-
+	for (table = bgp_rd_first(&rd_it, bgp->static_routes[afi][safi]); table;
+	     table = bgp_rd_next(&rd_it)) {
 		for (dest = bgp_table_top(table); dest;
 		     dest = bgp_route_next(dest)) {
 			bgp_static = bgp_dest_get_bgp_static_info(dest);
@@ -19722,7 +19572,7 @@ static void bgp_config_write_network_vpn(struct vty *vty, struct bgp *bgp,
 static void bgp_config_write_network_evpn(struct vty *vty, struct bgp *bgp,
 					  afi_t afi, safi_t safi)
 {
-	struct bgp_dest *pdest;
+	struct bgp_rd_iter rd_it;
 	struct bgp_dest *dest;
 	struct bgp_table *table;
 	const struct prefix *p;
@@ -19732,12 +19582,8 @@ static void bgp_config_write_network_evpn(struct vty *vty, struct bgp *bgp,
 	char esi_buf[ESI_STR_LEN];
 
 	/* Network configuration. */
-	for (pdest = bgp_table_top(bgp->static_routes[afi][safi]); pdest;
-	     pdest = bgp_route_next(pdest)) {
-		table = bgp_dest_get_bgp_table_info(pdest);
-		if (!table)
-			continue;
-
+	for (table = bgp_rd_first(&rd_it, bgp->static_routes[afi][safi]); table;
+	     table = bgp_rd_next(&rd_it)) {
 		for (dest = bgp_table_top(table); dest;
 		     dest = bgp_route_next(dest)) {
 			bgp_static = bgp_dest_get_bgp_static_info(dest);

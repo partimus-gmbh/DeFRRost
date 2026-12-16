@@ -4661,9 +4661,10 @@ int bgp_evpn_route_entry_install_if_vrf_match(struct bgp *bgp_vrf,
  */
 static int install_uninstall_routes_for_vrf(struct bgp *bgp_vrf, bool install)
 {
+	struct bgp_rd_iter rd_it;
 	afi_t afi;
 	safi_t safi;
-	struct bgp_dest *rd_dest, *dest;
+	struct bgp_dest *dest;
 	struct bgp_table *table;
 	struct bgp_path_info *pi;
 	int ret;
@@ -4679,12 +4680,8 @@ static int install_uninstall_routes_for_vrf(struct bgp *bgp_vrf, bool install)
 	 * imported into this VRF. Note that we need to loop through all global
 	 * routes to determine which route matches the import rt on vrf
 	 */
-	for (rd_dest = bgp_table_top(bgp_evpn->rib[afi][safi]); rd_dest;
-	     rd_dest = bgp_route_next(rd_dest)) {
-		table = bgp_dest_get_bgp_table_info(rd_dest);
-		if (!table)
-			continue;
-
+	for (table = bgp_rd_first(&rd_it, bgp_evpn->rib[afi][safi]); table;
+	     table = bgp_rd_next(&rd_it)) {
 		for (dest = bgp_table_top(table); dest;
 		     dest = bgp_route_next(dest)) {
 			const struct prefix_evpn *evp =
@@ -4705,7 +4702,7 @@ static int install_uninstall_routes_for_vrf(struct bgp *bgp_vrf, bool install)
 				ret = bgp_evpn_route_entry_install_if_vrf_match(bgp_vrf, pi,
 										install);
 				if (ret) {
-					bgp_dest_unlock_node(rd_dest);
+					bgp_rd_iter_done(&rd_it);
 					bgp_dest_unlock_node(dest);
 					return ret;
 				}
@@ -4758,9 +4755,10 @@ static int install_evpn_remote_route_per_l2vni(struct bgp *bgp, struct bgp_path_
  */
 int install_uninstall_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn, bool install)
 {
+	struct bgp_rd_iter rd_it;
 	afi_t afi;
 	safi_t safi;
-	struct bgp_dest *rd_dest, *dest;
+	struct bgp_dest *dest;
 	struct bgp_table *table;
 	struct bgp_path_info *pi;
 	int ret = 0;
@@ -4790,12 +4788,8 @@ int install_uninstall_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn, bool 
 	 * any RD.
 	 * Note: EVPN routes are a 2-level table.
 	 */
-	for (rd_dest = bgp_table_top(bgp->rib[afi][safi]); rd_dest;
-	     rd_dest = bgp_route_next(rd_dest)) {
-		table = bgp_dest_get_bgp_table_info(rd_dest);
-		if (!table)
-			continue;
-
+	for (table = bgp_rd_first(&rd_it, bgp->rib[afi][safi]); table;
+	     table = bgp_rd_next(&rd_it)) {
 		for (dest = bgp_table_top(table); dest;
 		     dest = bgp_route_next(dest)) {
 			const struct prefix_evpn *evp =
@@ -4829,7 +4823,7 @@ int install_uninstall_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn, bool 
 				if (walk_fifo) {
 					ret = install_evpn_remote_route_per_l2vni(bgp, pi, evp);
 					if (ret) {
-						bgp_dest_unlock_node(rd_dest);
+						bgp_rd_iter_done(&rd_it);
 						bgp_dest_unlock_node(dest);
 						return ret;
 					}
@@ -4856,7 +4850,7 @@ int install_uninstall_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn, bool 
 								 .str,
 							 vpn->vni);
 
-						bgp_dest_unlock_node(rd_dest);
+						bgp_rd_iter_done(&rd_it);
 						bgp_dest_unlock_node(dest);
 						return ret;
 					}
@@ -4889,8 +4883,9 @@ int install_uninstall_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn, bool 
  */
 void bgp_evpn_self_mac_changed(const struct ethaddr *mac)
 {
+	struct bgp_rd_iter rd_it;
 	struct bgp *bgp_evpn = bgp_get_evpn();
-	struct bgp_dest *rd_dest, *dest;
+	struct bgp_dest *dest;
 	struct bgp_table *table;
 	struct bgp_path_info *pi;
 	struct listnode *node;
@@ -4899,12 +4894,8 @@ void bgp_evpn_self_mac_changed(const struct ethaddr *mac)
 	if (!bgp_evpn || !bgp_evpn->rib[AFI_L2VPN][SAFI_EVPN])
 		return;
 
-	for (rd_dest = bgp_table_top(bgp_evpn->rib[AFI_L2VPN][SAFI_EVPN]); rd_dest;
-	     rd_dest = bgp_route_next(rd_dest)) {
-		table = bgp_dest_get_bgp_table_info(rd_dest);
-		if (!table)
-			continue;
-
+	for (table = bgp_rd_first(&rd_it, bgp_evpn->rib[AFI_L2VPN][SAFI_EVPN]); table;
+	     table = bgp_rd_next(&rd_it)) {
 		for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
 			const struct prefix_evpn *evp =
 				(const struct prefix_evpn *)bgp_dest_get_prefix(dest);
@@ -6714,47 +6705,29 @@ void bgp_evpn_withdraw_type5_route(struct bgp *bgp_vrf, const struct bgp_path_in
  */
 void bgp_evpn_withdraw_type5_routes(struct bgp *bgp_vrf, afi_t afi, safi_t safi)
 {
-	struct bgp_table *table = NULL;
-	struct bgp_dest *dest = NULL;
+	struct bgp_table *table = bgp_vrf->rib[afi][safi];
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
+	bool injectable;
 
-	table = bgp_vrf->rib[afi][safi];
 	if (!table)
 		return;
 
-	if (safi == SAFI_MPLS_VPN) {
-		struct bgp_dest *pdest;
-
-		for (pdest = bgp_table_top(table); pdest; pdest = bgp_route_next(pdest)) {
-			struct bgp_table *rd_table;
-
-			/* This is the per-RD table of prefixes. */
-			rd_table = bgp_dest_get_bgp_table_info(pdest);
-			if (!rd_table)
-				continue;
-
-			for (dest = bgp_table_top(rd_table); dest; dest = bgp_route_next(dest)) {
-				for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-					if (!is_route_injectable_into_evpn(bgp_vrf, afi, safi, pi))
-						continue;
-
-					bgp_evpn_withdraw_type5_route(bgp_vrf, pi,
-								      bgp_dest_get_prefix(dest),
-								      afi, safi);
-				}
-			}
-		}
-		return;
-	}
-
-	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
-		/* Use _non_supp variant: withdraw must not skip suppressed
-		 * routes. A route may have been advertised while unsuppressed
-		 * and later re-suppressed. Skipping it would leave stale
-		 * type-5s in the EVPN table.
-		 */
+	for (dest = bgp_rib_first(&it, table); dest; dest = bgp_rib_next(&it)) {
 		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-			if (!is_route_injectable_into_evpn_non_supp(bgp_vrf, afi, safi, pi))
+			/* Use _non_supp variant for the routes of the VRF:
+			 * withdraw must not skip suppressed routes. A route may
+			 * have been advertised while unsuppressed and later
+			 * re-suppressed. Skipping it would leave stale type-5s
+			 * in the EVPN table.
+			 */
+			if (safi == SAFI_MPLS_VPN)
+				injectable = is_route_injectable_into_evpn(bgp_vrf, afi, safi, pi);
+			else
+				injectable = is_route_injectable_into_evpn_non_supp(bgp_vrf, afi,
+										    safi, pi);
+			if (!injectable)
 				continue;
 			bgp_evpn_withdraw_type5_route(bgp_vrf, pi, bgp_dest_get_prefix(dest), afi,
 						      safi);
@@ -6895,45 +6868,23 @@ bool bgp_evpn_type5_path_exported(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
 void bgp_evpn_advertise_type5_routes(struct bgp *bgp_vrf, afi_t afi,
 				     safi_t safi)
 {
-	struct bgp_table *table = NULL;
-	struct bgp_dest *dest = NULL;
+	struct bgp_table *table = bgp_vrf->rib[afi][safi];
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
 
-	table = bgp_vrf->rib[afi][safi];
-	if (!table || !table->route_table)
+	if (!table)
 		return;
 
-	if (safi == SAFI_MPLS_VPN) {
-		struct bgp_dest *pdest;
-
-		for (pdest = bgp_table_top(table); pdest; pdest = bgp_route_next(pdest)) {
-			struct bgp_table *rd_table;
-
-			/* This is the per-RD table of prefixes. */
-			rd_table = bgp_dest_get_bgp_table_info(pdest);
-			if (!rd_table)
-				continue;
-
-			for (dest = bgp_table_top(rd_table); dest; dest = bgp_route_next(dest)) {
-				for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-					if (!bgp_evpn_type5_path_exported(bgp_vrf, afi, safi, pi))
-						continue;
-					bgp_evpn_export_type5_route(bgp_vrf, dest, pi, afi, safi);
-					break;
-				}
-			}
-		}
-		return;
-	}
-
-	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
+	for (dest = bgp_rib_first(&it, table); dest; dest = bgp_rib_next(&it)) {
 		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
 			if (!bgp_evpn_type5_path_exported(bgp_vrf, afi, safi, pi))
 				continue;
 
 			bgp_evpn_export_type5_route(bgp_vrf, dest, pi, afi, safi);
 
-			if (advertise_type5_routes_bestpath(bgp_vrf, afi, safi))
+			if (safi == SAFI_MPLS_VPN ||
+			    advertise_type5_routes_bestpath(bgp_vrf, afi, safi))
 				break;
 		}
 	}
@@ -8502,9 +8453,10 @@ void bgp_reimport_evpn_routes_upon_macvrf_soo_change(struct bgp *bgp,
 						     struct ecommunity *old_soo,
 						     struct ecommunity *new_soo)
 {
+	struct bgp_rd_iter rd_it;
 	afi_t afi;
 	safi_t safi;
-	struct bgp_dest *rd_dest, *dest;
+	struct bgp_dest *dest;
 	struct bgp_table *table;
 	struct bgp_path_info *pi;
 
@@ -8514,12 +8466,8 @@ void bgp_reimport_evpn_routes_upon_macvrf_soo_change(struct bgp *bgp,
 	/* EVPN routes are a 2-level table: outer=prefix_rd, inner=prefix_evpn.
 	 * A remote route could have any RD, so we need to walk them all.
 	 */
-	for (rd_dest = bgp_table_top(bgp->rib[afi][safi]); rd_dest;
-	     rd_dest = bgp_route_next(rd_dest)) {
-		table = bgp_dest_get_bgp_table_info(rd_dest);
-		if (!table)
-			continue;
-
+	for (table = bgp_rd_first(&rd_it, bgp->rib[afi][safi]); table;
+	     table = bgp_rd_next(&rd_it)) {
 		for (dest = bgp_table_top(table); dest;
 		     dest = bgp_route_next(dest)) {
 			const struct prefix *p;
@@ -8625,9 +8573,10 @@ static void bgp_evpn_log_martian_discard(struct bgp *bgp, struct bgp_path_info *
 void bgp_filter_evpn_routes_upon_martian_change(
 	struct bgp *bgp, enum bgp_martian_type martian_type)
 {
+	struct bgp_rd_iter rd_it;
 	afi_t afi;
 	safi_t safi;
-	struct bgp_dest *rd_dest, *dest;
+	struct bgp_dest *dest;
 	struct bgp_table *table;
 	struct bgp_path_info *pi;
 	struct ecommunity *macvrf_soo;
@@ -8639,12 +8588,8 @@ void bgp_filter_evpn_routes_upon_martian_change(
 	/* EVPN routes are a 2-level table: outer=prefix_rd, inner=prefix_evpn.
 	 * A remote route could have any RD, so we need to walk them all.
 	 */
-	for (rd_dest = bgp_table_top(bgp->rib[afi][safi]); rd_dest;
-	     rd_dest = bgp_route_next(rd_dest)) {
-		table = bgp_dest_get_bgp_table_info(rd_dest);
-		if (!table)
-			continue;
-
+	for (table = bgp_rd_first(&rd_it, bgp->rib[afi][safi]); table;
+	     table = bgp_rd_next(&rd_it)) {
 		for (dest = bgp_table_top(table); dest;
 		     dest = bgp_route_next(dest)) {
 			struct bgp_path_info *next;

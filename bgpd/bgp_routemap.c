@@ -5101,24 +5101,12 @@ static void bgp_route_map_process_statics(struct bgp *bgp, const char *rmap_name
 					  struct route_map *map, afi_t afi, safi_t safi,
 					  bool route_update)
 {
-	struct bgp_dest *dest, *rm;
-	struct bgp_table *table;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
 
-	for (dest = bgp_table_top(bgp->static_routes[afi][safi]); dest;
-	     dest = bgp_route_next(dest)) {
-		if (safi != SAFI_MPLS_VPN && safi != SAFI_ENCAP && safi != SAFI_EVPN) {
-			bgp_route_map_process_static(bgp, rmap_name, map, dest, afi, safi,
-						     route_update);
-			continue;
-		}
-
-		table = bgp_dest_get_bgp_table_info(dest);
-		if (!table)
-			continue;
-		for (rm = bgp_table_top(table); rm; rm = bgp_route_next(rm))
-			bgp_route_map_process_static(bgp, rmap_name, map, rm, afi, safi,
-						     route_update);
-	}
+	for (dest = bgp_rib_first(&it, bgp->static_routes[afi][safi]); dest;
+	     dest = bgp_rib_next(&it))
+		bgp_route_map_process_static(bgp, rmap_name, map, dest, afi, safi, route_update);
 }
 
 /*

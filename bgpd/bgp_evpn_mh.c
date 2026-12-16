@@ -944,10 +944,11 @@ static bool bgp_evpn_type4_prefix_match(struct prefix_evpn *p,
 static int bgp_evpn_type4_remote_routes_import(struct bgp *bgp,
 		struct bgp_evpn_es *es, bool install)
 {
+	struct bgp_rd_iter rd_it;
 	int ret;
 	afi_t afi;
 	safi_t safi;
-	struct bgp_dest *rd_dest, *dest;
+	struct bgp_dest *dest;
 	struct bgp_table *table;
 	struct bgp_path_info *pi;
 
@@ -957,12 +958,8 @@ static int bgp_evpn_type4_remote_routes_import(struct bgp *bgp,
 	/* Walk entire global routing table and evaluate routes which could be
 	 * imported into this Ethernet Segment.
 	 */
-	for (rd_dest = bgp_table_top(bgp->rib[afi][safi]); rd_dest;
-	     rd_dest = bgp_route_next(rd_dest)) {
-		table = bgp_dest_get_bgp_table_info(rd_dest);
-		if (!table)
-			continue;
-
+	for (table = bgp_rd_first(&rd_it, bgp->rib[afi][safi]); table;
+	     table = bgp_rd_next(&rd_it)) {
 		for (dest = bgp_table_top(table); dest;
 		     dest = bgp_route_next(dest)) {
 			struct prefix_evpn *evp =
@@ -997,7 +994,7 @@ static int bgp_evpn_type4_remote_routes_import(struct bgp *bgp,
 							: "uninstall",
 						evp, es->esi_str);
 
-					bgp_dest_unlock_node(rd_dest);
+					bgp_rd_iter_done(&rd_it);
 					bgp_dest_unlock_node(dest);
 					return ret;
 				}

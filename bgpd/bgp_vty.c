@@ -1448,6 +1448,7 @@ DEFPY (show_bgp_srv6,
 static int bgp_clear_prefix(struct vty *vty, const char *view_name, const char *ip_str, afi_t afi,
 			    safi_t safi, struct prefix_rd *prd)
 {
+	struct bgp_rd_iter rd_it;
 	int ret;
 	struct prefix match;
 	struct bgp_dest *dest;
@@ -1481,14 +1482,8 @@ static int bgp_clear_prefix(struct vty *vty, const char *view_name, const char *
 	rib = bgp->rib[afi][safi];
 
 	if (safi == SAFI_MPLS_VPN) {
-		for (dest = bgp_table_top(rib); dest; dest = bgp_route_next(dest)) {
-			const struct prefix *dest_p = bgp_dest_get_prefix(dest);
-
-			if (prd && memcmp(dest_p->u.val, prd->val, 8) != 0)
-				continue;
-
-			table = bgp_dest_get_bgp_table_info(dest);
-			if (table == NULL)
+		for (table = bgp_rd_first(&rd_it, rib); table; table = bgp_rd_next(&rd_it)) {
+			if (prd && memcmp(table->rd.val, prd->val, 8) != 0)
 				continue;
 
 			rm = bgp_node_match(table, &match);
