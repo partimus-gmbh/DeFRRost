@@ -18,6 +18,7 @@ they were (show bgp state-text).
 """
 
 import pytest
+from lib import bfd_config
 from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -152,12 +153,13 @@ def test_the_base_instance_runs(tgen):
 
 
 def test_the_limits_are_taken(tgen):
-    """80 bytes of password, a BFD profile of 63 characters, ip-transparent
+    """80 bytes of password, a frr-bfd profile of 63 characters, ip-transparent
     with a source, at 192.0.2.4, which is in no group and which the
     refusals do not use."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
+    bfd_config.commit(r1, [bfd_config.profile("p" * 63)])
     edit_ok(
         r1,
         "merge",

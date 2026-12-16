@@ -138,10 +138,12 @@ static void not_built(const char *name, const char *json, const char *leaf)
 	check(name, ok);
 }
 
+/* The frr-bfd profile the BFD leaves of the trees name. */
+#define BFD_PROFILE "\"frr-bfd:bfd\":{\"profile\":[{\"name\":\"fast\"}]},"
 /* The BGP of l3vpn default with its AS and body. */
 #define BGP(body)                                                                                 \
-	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"          \
-	"\"autonomous-system\":65001," body "}}]}}"
+	"{" BFD_PROFILE "\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\","            \
+	"\"frr-bgp:bgp\":{\"autonomous-system\":65001," body "}}]}}"
 /* /frr-bgp:bgp with body: the views and all-instances. */
 #define TOP(body) "{\"frr-bgp:bgp\":{" body "}}"
 /* BGP(base) beside TOP(top). */
