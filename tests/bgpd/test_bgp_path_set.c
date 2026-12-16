@@ -22,6 +22,12 @@
  * tables of a VNI or an ES), a change of local state does none of it, and
  * the aggregate's counts equal a count of its contributors made from
  * scratch. Each case ends with the path gone and the aggregate empty.
+ *
+ * The instance RED (the same aggregate in its IPv4 unicast) owns a table
+ * that holds a path of the default instance's peer, as a leak or an import
+ * puts it there: its removal takes the path out of the aggregates and the
+ * count of deferred destinations of RED, the owner of the table, and leaves
+ * those of the peer's instance alone.
  */
 
 #include <zebra.h>
@@ -40,7 +46,7 @@
 
 #include "tests/bgpd/test_bgp_model_process.h"
 
-static struct bgp *bgp;
+static struct bgp *bgp, *red;
 static struct peer *peer;
 static struct bgp_table *vni_table, *es_table;
 static uint32_t serial;
@@ -149,14 +155,14 @@ static bool eligible(const struct bgp_path_info *pi)
 	return !BGP_PATH_HOLDDOWN(pi);
 }
 
-static struct bgp_aggregate *aggregate(void)
+static struct bgp_aggregate *aggregate_of(struct bgp *inst)
 {
 	struct prefix p;
 	struct bgp_dest *dest;
 	struct bgp_aggregate *aggr;
 
 	str2prefix("10.0.0.0/8", &p);
-	dest = bgp_node_lookup(bgp->aggregate[AFI_IP][SAFI_UNICAST], &p);
+	dest = bgp_node_lookup(inst->aggregate[AFI_IP][SAFI_UNICAST], &p);
 	assert(dest);
 	aggr = bgp_dest_get_bgp_aggregate_info(dest);
 	bgp_dest_unlock_node(dest);
@@ -164,15 +170,15 @@ static struct bgp_aggregate *aggregate(void)
 	return aggr;
 }
 
-/* The aggregate's counts against its contributors in the IPv4 RIB, counted now. */
-static void aggregate_recounted(const char *where)
+/* The counts of the aggregate of inst against its contributors in its IPv4 RIB, counted now. */
+static void aggregate_recounted_of(struct bgp *inst, const char *where)
 {
-	struct bgp_aggregate *aggr = aggregate();
+	struct bgp_aggregate *aggr = aggregate_of(inst);
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
 	long count = 0, incomplete = 0;
 
-	for (dest = bgp_table_top(bgp->rib[AFI_IP][SAFI_UNICAST]); dest;
+	for (dest = bgp_table_top(inst->rib[AFI_IP][SAFI_UNICAST]); dest;
 	     dest = bgp_route_next(dest))
 		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
 			if (pi->sub_type == BGP_ROUTE_AGGREGATE || !eligible(pi))
@@ -184,6 +190,11 @@ static void aggregate_recounted(const char *where)
 	due(where, "the aggregate's count", aggr->count, count);
 	due(where, "the aggregate's count of origin incomplete", aggr->incomplete_origin_count,
 	    incomplete);
+}
+
+static void aggregate_recounted(const char *where)
+{
+	aggregate_recounted_of(bgp, where);
 }
 
 /* The prefix count of the peer against its counted paths in table, counted now. */
@@ -400,6 +411,50 @@ static void labels_case(void)
 	}
 }
 
+/*
+ * A path of the default instance's peer, selected, in a destination of
+ * RED's IPv4 RIB whose selection waits for the end of graceful restart,
+ * counted by RED's aggregate and RED's count of deferred destinations:
+ * its removal (bgp_rib_remove()) takes it out of both, in RED.
+ */
+static void owner_case(void)
+{
+	struct attr *attr = attr_with_origin(BGP_ORIGIN_INCOMPLETE);
+	struct bgp_table *table = red->rib[AFI_IP][SAFI_UNICAST];
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+	struct prefix p;
+	uint32_t *deferred_red = &red->gr_info[AFI_IP][SAFI_UNICAST].gr_deferred;
+	uint32_t *deferred_def = &bgp->gr_info[AFI_IP][SAFI_UNICAST].gr_deferred;
+	uint32_t red_before = *deferred_red, def_before = *deferred_def;
+	const char *where = "a path of another instance's peer in RED";
+
+	str2prefix("10.1.0.0/16", &p);
+	dest = bgp_node_get(table, &p);
+	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, peer, bgp_attr_intern(attr), dest);
+	bgp_path_info_add(dest, pi);
+	bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
+	bgp_aggregate_increment(red, &p, pi, AFI_IP, SAFI_UNICAST);
+	bgp_path_info_set_flag(dest, pi, BGP_PATH_SELECTED);
+	/* as bgp_dest_set_defer_flag() defers it, on the table's instance */
+	SET_FLAG(dest->flags, BGP_NODE_SELECT_DEFER);
+	(*deferred_red)++;
+	aggregate_recounted_of(red, where);
+	due(where, "RED's aggregate counts the path", aggregate_of(red)->count, 1);
+
+	bgp_rib_remove(dest, pi, peer, AFI_IP, SAFI_UNICAST);
+
+	aggregate_recounted_of(red, "after the removal, RED's aggregate");
+	aggregate_recounted_of(bgp, "after the removal, the default instance's aggregate");
+	due(where, "RED's deferred destinations", *deferred_red, red_before);
+	due(where, "the default instance's deferred destinations", *deferred_def, def_before);
+
+	bgp_path_info_reap(dest, pi);
+	bgp_dest_unlock_node(dest);
+	bgp_attr_unintern(&attr);
+	end("the removal of a path counts in the instance that owns its table");
+}
+
 static struct peer *lookup(const char *address)
 {
 	union sockunion su;
@@ -415,6 +470,9 @@ int main(void)
 		"\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\",",
 		"\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65001,",
 		"\"address-family\":{\"ipv4-unicast\":{\"admin-state\":\"enable\"}}}],",
+		"\"address-family\":{\"ipv4-unicast\":{\"aggregate\":[{\"prefix\":",
+		"\"10.0.0.0/8\"}]}}}},",
+		"{\"name\":\"RED\",\"vrf\":\"RED\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,",
 		"\"address-family\":{\"ipv4-unicast\":{\"aggregate\":[{\"prefix\":",
 		"\"10.0.0.0/8\"}]}}}}]}}",
 	};
@@ -432,6 +490,8 @@ int main(void)
 	assert(bgp);
 	peer = lookup("192.0.2.2");
 	assert(peer);
+	red = bgp_lookup_by_name("RED");
+	assert(red);
 	vni_table = bgp_table_init(bgp, AFI_L2VPN, SAFI_EVPN);
 	vni_table->owner_selects = true;
 	es_table = bgp_table_init(bgp, AFI_L2VPN, SAFI_EVPN);
@@ -441,6 +501,7 @@ int main(void)
 	attr_case(BGP_PATH_ATTR_SET_AGGREGATE_HELD, "of the route, aggregates held by the caller");
 	attr_case(BGP_PATH_ATTR_SET_LOCAL, "of local state");
 	labels_case();
+	owner_case();
 
 	bgp_table_unlock(vni_table);
 	bgp_table_unlock(es_table);

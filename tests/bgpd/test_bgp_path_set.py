@@ -27,5 +27,6 @@ for case in [
     "a change of the labels, IPv6 unicast without one",
     "a change of the labels, the table of a VNI",
     "a change of the labels, the table of an ES",
+    "the removal of a path counts in the instance that owns its table",
 ]:
     TestBgpPathSet.okfail("path set, %s" % case)
