@@ -1639,47 +1639,17 @@ static struct bgp *bmp_get_next_bgp(struct bmp_targets *bt, struct bgp *bgp, afi
 	return NULL;
 }
 
-/* Prefix and peer of the position start over, at the top of a table */
-static void bmp_syncpos_prefix_reset(struct bmp *bmp, afi_t afi)
+/*
+ * The session's position in its table sync: the key of the destination of
+ * the last message sent and its peer, by value, holding nothing between two
+ * steps of the walk. Every end or restart of a sync walk, and the end of the
+ * session, starts the position over here.
+ */
+static void bmp_syncpos_reset(struct bmp *bmp)
 {
-	memset(&bmp->syncpos, 0, sizeof(bmp->syncpos));
-	bmp->syncpos.family = afi2family(afi);
+	bgp_rib_key_free(&bmp->synckey);
+	memset(&bmp->synckey, 0, sizeof(bmp->synckey));
 	bmp->syncpeerid = 0;
-}
-
-/*
- * The session's position in its table sync.  syncpos is a copy of the last
- * prefix sent and holds nothing.  syncrdpos is the RD's node in the top table
- * of a two-level table (VPN, EVPN) and holds a lock on that node, taken by
- * bgp_table_top() or bgp_route_next(), which keeps the node, not the RD's
- * table under it: the table may go while the walk waits, the walk then goes
- * on at the next RD.  Every end or restart of a sync walk, and the end of the
- * session, gives the position back here, a move to the next RD gives back the
- * node it leaves in bmp_syncpos_next_rd().
- */
-static void bmp_syncpos_reset(struct bmp *bmp, afi_t afi)
-{
-	if (bmp->syncrdpos) {
-		bgp_dest_unlock_node(bmp->syncrdpos);
-		bmp->syncrdpos = NULL;
-	}
-	bmp_syncpos_prefix_reset(bmp, afi);
-}
-
-/*
- * Move the position to the next RD of a two-level table that has a table
- * under it.  Prefix and peer start over there; the lock moves with the node,
- * bgp_route_next() takes the next one.  False at the end of the top table,
- * where the position holds no lock any more.
- */
-static bool bmp_syncpos_next_rd(struct bmp *bmp, afi_t afi)
-{
-	bmp_syncpos_prefix_reset(bmp, afi);
-	do {
-		bmp->syncrdpos = bgp_route_next(bmp->syncrdpos);
-	} while (bmp->syncrdpos && !bgp_dest_get_bgp_table_info(bmp->syncrdpos));
-
-	return bmp->syncrdpos != NULL;
 }
 
 static void bmp_update_syncro(struct bmp *bmp, afi_t afi, safi_t safi, struct bgp *bgp)
@@ -1690,7 +1660,7 @@ static void bmp_update_syncro(struct bmp *bmp, afi_t afi, safi_t safi, struct bg
 		return;
 
 	if (bmp->syncafi == afi && bmp->syncsafi == safi) {
-		bmp_syncpos_reset(bmp, afi);
+		bmp_syncpos_reset(bmp);
 		bmp->syncafi = AFI_MAX;
 		bmp->syncsafi = SAFI_MAX;
 		bmp->sync_bgp = NULL;
@@ -1785,7 +1755,7 @@ static void bmp_sync_requests_prune(struct bmp_targets *bt, afi_t afi, safi_t sa
 
 static void bmp_update_syncro_set(struct bmp *bmp, afi_t afi, safi_t safi, enum bmp_afi_state state)
 {
-	bmp_syncpos_reset(bmp, afi);
+	bmp_syncpos_reset(bmp);
 	bmp->afistate[afi][safi] = state;
 	bmp->syncafi = AFI_MAX;
 	bmp->syncsafi = SAFI_MAX;
@@ -1808,7 +1778,7 @@ static void bmp_eor_afi_safi(struct bmp *bmp, afi_t afi, safi_t safi, uint8_t pe
 
 	sync_bgp = bmp_get_next_bgp(bmp->targets, bmp->sync_bgp, afi, safi);
 	if (sync_bgp)
-		bmp_syncpos_reset(bmp, afi);
+		bmp_syncpos_reset(bmp);
 	else
 		bmp_update_syncro_set(bmp, afi, safi, BMP_AFI_LIVE);
 	bmp->sync_bgp = sync_bgp;
@@ -1870,12 +1840,21 @@ static bool bmp_sync_peer_ahead(const struct bmp *bmp, uint64_t peerid)
  * still there then. 0 or below: the walk sent it or went past it and does
  * not come back.
  */
+/* An RD as the key of the top table of a two-level RIB. */
+static void bmp_rd_prefix(struct prefix *p, const struct prefix_rd *rd)
+{
+	memset(p, 0, sizeof(*p));
+	p->family = rd->family;
+	p->prefixlen = rd->prefixlen;
+	memcpy(&p->u.val, rd->val, sizeof(rd->val));
+}
+
 static int bmp_sync_cmp(struct bmp *bmp, afi_t afi, safi_t safi, const struct bmp_sync_key *key)
 {
 	struct bmp_targets *bt = bmp->targets;
 	const struct bmp_imported_bgp *bib = NULL;
 	struct bgp_table *table;
-	struct prefix rdp = {};
+	struct prefix rdp, syncrdp;
 	int cmp;
 
 	if (bmp->afistate[afi][safi] != BMP_AFI_SYNC || bmp->syncafi != afi ||
@@ -1899,27 +1878,29 @@ static int bmp_sync_cmp(struct bmp *bmp, afi_t afi, safi_t safi, const struct bm
 		return -1;
 	}
 
+	/* the walk has sent nothing of the instance yet */
+	if (!bmp->synckey.set)
+		return 1;
+
 	table = bmp->sync_bgp->rib[afi][safi];
 	if (bgp_table_rd_root(table)) {
-		/* the walk has not started on the RDs yet */
-		if (!bmp->syncrdpos)
-			return 1;
 		if (!key->rd)
 			return -1;
-		rdp.family = key->rd->family;
-		rdp.prefixlen = key->rd->prefixlen;
-		memcpy(&rdp.u.val, key->rd->val, sizeof(key->rd->val));
-		cmp = route_table_order_cmp(table->route_table, &rdp,
-					    bgp_dest_get_prefix(bmp->syncrdpos));
+		bmp_rd_prefix(&rdp, key->rd);
+		bmp_rd_prefix(&syncrdp, &bmp->synckey.rd);
+		cmp = route_table_order_cmp(table->route_table, &rdp, &syncrdp);
 		if (cmp)
 			return cmp;
-		/* the walk leaves an RD without a table for the next one */
-		table = bgp_dest_get_bgp_table_info(bmp->syncrdpos);
+		/*
+		 * The RD's table went with its last route: nothing of it is
+		 * there for the walk to reach.
+		 */
+		table = bgp_rd_table_lookup(table, key->rd);
 		if (!table)
 			return -1;
 	}
 
-	cmp = route_table_order_cmp(table->route_table, key->p, &bmp->syncpos);
+	cmp = route_table_order_cmp(table->route_table, key->p, &bmp->synckey.p);
 	if (cmp)
 		return cmp;
 	return bmp_sync_peer_ahead(bmp, key->peerid) ? 1 : -1;
@@ -1940,6 +1921,14 @@ static bool bmp_sync_sends(struct bmp *bmp, const struct bmp_queue_entry *bqe, s
 	};
 
 	return bmp_sync_cmp(bmp, bqe->afi, bqe->safi, &key) > 0;
+}
+
+/* Whether the walk stands at the destination of the session's last message. */
+static bool bmp_sync_at_key(const struct bmp *bmp, const struct bgp_rib_iter *it)
+{
+	if (it->rd_table && memcmp(&it->rd_table->rd, &bmp->synckey.rd, sizeof(bmp->synckey.rd)))
+		return false;
+	return prefix_same(bgp_dest_get_prefix(it->dest), &bmp->synckey.p);
 }
 
 static bool bmp_wrsync(struct bmp *bmp, struct pullwr *pullwr)
@@ -1968,7 +1957,7 @@ static bool bmp_wrsync(struct bmp *bmp, struct pullwr *pullwr)
 
 			bmp->syncafi = afi;
 			bmp->syncsafi = safi;
-			bmp_syncpos_reset(bmp, afi);
+			bmp_syncpos_reset(bmp);
 			zlog_info("bmp[%s] %s %s sending table (BGP %s)", bmp->remote,
 				  afi2str(bmp->syncafi), safi2str(bmp->syncsafi),
 				  bmp->sync_bgp->name_pretty);
@@ -2004,47 +1993,22 @@ afibreak:
 	struct bgp_dest *bn = NULL;
 	struct bgp_path_info *bpi = NULL, *bpiter;
 	struct bgp_adj_in *adjin = NULL, *adjiter;
+	struct bgp_rib_iter it;
 
 	peer_type_flag = bmp_get_peer_type_vrf(bmp->sync_bgp->vrf_id);
 
-	if (bmp_two_level(bmp->sync_bgp, afi, safi)) {
-		/* initialize syncrdpos to the first
-		 * mid-layer table entry
-		 */
-		if (!bmp->syncrdpos) {
-			bmp->syncrdpos = bgp_table_top(table);
-			if (!bmp->syncrdpos)
-				goto eor;
-		}
+	/*
+	 * Go on at the destination of the last message while a peer of it is
+	 * left to send, then at the next one with something to send.
+	 */
+	if (bmp->synckey.set)
+		bn = bgp_rib_resume(&it, table, &bmp->synckey, BGP_RIB_RESUME_AT);
+	else
+		bn = bgp_rib_first(&it, table);
+	if (bn && bmp->synckey.set && !bmp_sync_at_key(bmp, &it))
+		bmp->syncpeerid = 0;
 
-		/* look for a valid mid-layer table, or declare the mid-layer
-		 * table completed
-		 */
-		if (!bgp_dest_get_bgp_table_info(bmp->syncrdpos) && !bmp_syncpos_next_rd(bmp, afi))
-			goto eor;
-		table = bgp_dest_get_bgp_table_info(bmp->syncrdpos);
-	}
-
-	bn = bgp_node_lookup(table, &bmp->syncpos);
-	do {
-		if (!bn) {
-			bn = bgp_table_get_next(table, &bmp->syncpos);
-			if (!bn) {
-				/* the RD's table is done: go on with the next
-				 * one, or declare the table completed (eor)
-				 */
-				if (bmp_two_level(bmp->sync_bgp, afi, safi) &&
-				    bmp_syncpos_next_rd(bmp, afi))
-					return true;
-			eor:
-							bmp_eor_afi_safi(bmp, afi, safi,
-									 peer_type_flag);
-							return true;
-			}
-			bmp->syncpeerid = 0;
-			prefix_copy(&bmp->syncpos, bgp_dest_get_prefix(bn));
-		}
-
+	for (; bn; bn = bgp_rib_next(&it), bmp->syncpeerid = 0) {
 		if (CHECK_FLAG(bmp->targets->afimon[afi][safi],
 			       BMP_MON_POSTPOLICY) ||
 		    CHECK_FLAG(bmp->targets->afimon[afi][safi],
@@ -2078,13 +2042,14 @@ afibreak:
 		}
 		if (bpi || adjin)
 			break;
+	}
 
-		/* nothing left to send for this prefix: release the lookup's
-		 * lock before moving on to the next one
-		 */
-		bgp_dest_unlock_node(bn);
-		bn = NULL;
-	} while (1);
+	if (!bn) {
+		/* the walk of the table is done: declare it completed (eor) */
+		bmp_eor_afi_safi(bmp, afi, safi, peer_type_flag);
+		return true;
+	}
+	bgp_rib_iter_save(&it, &bmp->synckey);
 
 	if (adjin && bpi
 	    && adjin->peer->qobj_node.nid < bpi->peer->qobj_node.nid) {
@@ -2101,9 +2066,7 @@ afibreak:
 	}
 
 	const struct prefix *bn_p = bgp_dest_get_prefix(bn);
-	struct prefix_rd *prd = NULL;
-	if (bmp_two_level(bmp->sync_bgp, afi, safi))
-		prd = (struct prefix_rd *)bgp_dest_get_prefix(bmp->syncrdpos);
+	struct prefix_rd *prd = it.rd_table ? &it.rd_table->rd : NULL;
 
 	bpi_num_labels = BGP_PATH_INFO_NUM_LABELS(bpi);
 
@@ -2134,8 +2097,7 @@ afibreak:
 			    adjin_num_labels);
 	}
 
-	if (bn)
-		bgp_dest_unlock_node(bn);
+	bgp_rib_iter_done(&it);
 
 	return true;
 }
@@ -2715,7 +2677,7 @@ static void bmp_close(struct bmp *bmp)
 	bmp_fanq_cursor_detach(&bmp->queuepos);
 	bmp_fanq_cursor_detach(&bmp->locrib_queuepos);
 
-	bmp_syncpos_reset(bmp, bmp->syncafi);
+	bmp_syncpos_reset(bmp);
 
 	event_cancel(&bmp->t_read);
 	pullwr_del(bmp->pullwr);
@@ -2803,7 +2765,7 @@ static void bmp_sync_instance_leaves(struct bmp *bmp, struct bgp *bgp)
 	if (afi == AFI_MAX || bmp->sync_bgp != bgp)
 		return;
 
-	bmp_syncpos_reset(bmp, afi);
+	bmp_syncpos_reset(bmp);
 	next = bmp_get_next_bgp(bmp->targets, bgp, afi, safi);
 	if (!next)
 		bmp_update_syncro_set(bmp, afi, safi, BMP_AFI_LIVE);
