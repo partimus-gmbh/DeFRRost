@@ -79,10 +79,15 @@ void bgp_table_unlock(struct bgp_table *rt)
 		bgp_table_unref(rt);
 }
 
-/* The owner's reference: a root's, or a plain table's. */
+/*
+ * The owner's reference: a root's, or a plain table's. The table of an RD
+ * has no owner but its root: its root's end detaches it, its holders give
+ * back their holds.
+ */
 void bgp_table_finish(struct bgp_table **rt)
 {
 	if (*rt != NULL) {
+		assert(!bgp_table_rd_child(*rt));
 		bgp_table_unlock(*rt);
 		*rt = NULL;
 	}
@@ -169,6 +174,8 @@ inline struct bgp_dest *bgp_dest_unlock_node(struct bgp_dest *dest)
 }
 
 static void bgp_rd_table_node_gone(struct bgp_table *table);
+static struct bgp_table *bgp_rd_child_init(const struct bgp_table *root,
+					   const struct prefix_rd *prd);
 
 /*
  * bgp_node_destroy
@@ -653,7 +660,13 @@ struct bgp_table *bgp_rd_root_init(struct bgp *bgp, afi_t afi, safi_t safi)
 	return bgp_table_make(bgp, afi, safi, BGP_TABLE_RD_ROOT);
 }
 
-struct bgp_table *bgp_rd_child_init(const struct bgp_table *root, const struct prefix_rd *prd)
+/*
+ * The table of the RD prd under root, with one reference that becomes the
+ * root's: only bgp_rd_table_get() makes one, so that every table of an RD
+ * is made, held and given back through its lifetime decision.
+ */
+static struct bgp_table *bgp_rd_child_init(const struct bgp_table *root,
+					   const struct prefix_rd *prd)
 {
 	struct bgp_table *table = bgp_table_make(root->bgp, root->afi, root->safi,
 						 BGP_TABLE_RD_CHILD);

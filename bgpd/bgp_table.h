@@ -205,9 +205,6 @@ typedef struct bgp_table_iter_t_ {
 extern struct bgp_table *bgp_table_init(struct bgp *bgp, afi_t afi, safi_t safi);
 /* The top table of a two-level RIB or of its static networks. */
 extern struct bgp_table *bgp_rd_root_init(struct bgp *bgp, afi_t afi, safi_t safi);
-/* The table of the RD prd under root. */
-extern struct bgp_table *bgp_rd_child_init(const struct bgp_table *root,
-					   const struct prefix_rd *prd);
 /*
  * Take the table of an RD out of its root and give back the root's lock:
  * the one end of the attachment (bgp_rd_entry_step() decides it).
