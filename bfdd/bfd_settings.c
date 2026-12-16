@@ -12,10 +12,16 @@
 
 #define BIT(s) BFD_SET_BIT(s)
 
-/* the settings of every kind */
-#define COMMON                                                                                    \
+/*
+ * The settings of every kind. S-BFD as the packet code does it: no
+ * authentication, an initiator asks for no control packets (Required Min
+ * RX Interval 0, RFC 7880 section 7.3.2), an echo session does not check
+ * the TTL of what comes back.
+ */
+#define SBFD                                                                                      \
 	(BIT(BFD_SET_ADMIN_DOWN) | BIT(BFD_SET_LOG_CHANGES) | BIT(BFD_SET_DETECT_MULT) |          \
-	 BIT(BFD_SET_MIN_TX) | BIT(BFD_SET_MIN_RX) | BIT(BFD_SET_AUTH))
+	 BIT(BFD_SET_MIN_TX))
+#define COMMON	       (SBFD | BIT(BFD_SET_MIN_RX) | BIT(BFD_SET_AUTH))
 #define ECHO_INTERVALS (BIT(BFD_SET_ECHO_TX) | BIT(BFD_SET_ECHO_RX))
 
 uint32_t bfd_settings_applying(enum bfd_kind kind)
@@ -27,13 +33,12 @@ uint32_t bfd_settings_applying(enum bfd_kind kind)
 	case BFD_KIND_MULTI_HOP:
 		return COMMON | BIT(BFD_SET_PASSIVE) | BIT(BFD_SET_DEMAND) | BIT(BFD_SET_MIN_TTL);
 	case BFD_KIND_SBFD_INIT:
-		return COMMON;
+		return SBFD;
 	case BFD_KIND_SBFD_ECHO:
-		return COMMON | ECHO_INTERVALS;
-	case BFD_KIND_SBFD_INIT_MULTI_HOP:
-		return COMMON | BIT(BFD_SET_MIN_TTL);
 	case BFD_KIND_SBFD_ECHO_MULTI_HOP:
-		return COMMON | ECHO_INTERVALS | BIT(BFD_SET_MIN_TTL);
+		return SBFD | BIT(BFD_SET_MIN_RX) | ECHO_INTERVALS;
+	case BFD_KIND_SBFD_INIT_MULTI_HOP:
+		return SBFD | BIT(BFD_SET_MIN_TTL);
 	case BFD_KIND_COUNT:
 		break;
 	}

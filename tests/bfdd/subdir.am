@@ -73,6 +73,7 @@ tests_bfdd_test_bfd_state_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bfdd_test_bfd_state_LDADD = $(ALL_TESTS_LDADD)
 tests_bfdd_test_bfd_state_SOURCES = \
 	tests/bfdd/test_bfd_state.c \
+	bfdd/bfd_settings.c \
 	bfdd/bfd_state.c \
 	# end
 # what a client's registration of a BFD session sets, every message

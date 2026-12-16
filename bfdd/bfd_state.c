@@ -72,6 +72,8 @@ static void rtt(const struct bfd_state_facts *f, struct bfd_state_entry *e)
 
 void bfd_state_map(const struct bfd_state_facts *f, struct bfd_state_entry *e)
 {
+	/* a setting that does not apply to the kind is not reported */
+	uint32_t applies = bfd_settings_applying(f->kind);
 	bool demand_active;
 
 	memset(e, 0, sizeof(*e));
@@ -103,7 +105,7 @@ void bfd_state_map(const struct bfd_state_facts *f, struct bfd_state_entry *e)
 	e->cbit = f->cbit;
 	e->remote_cbit = f->remote_cbit;
 	e->log_changes = f->log_changes;
-	e->has_min_ttl = e->multi_hop;
+	e->has_min_ttl = applies & BFD_SET_BIT(BFD_SET_MIN_TTL);
 	e->min_ttl = e->has_min_ttl ? f->min_ttl : 0;
 
 	e->transmit = f->xmt_to;
@@ -114,8 +116,8 @@ void bfd_state_map(const struct bfd_state_facts *f, struct bfd_state_entry *e)
 	e->jittered_transmit = f->xmt_to_jittered;
 
 	e->desired_tx = f->desired_min_tx;
-	e->has_required_rx = true;
-	e->required_rx = f->required_min_rx;
+	e->has_required_rx = applies & BFD_SET_BIT(BFD_SET_MIN_RX);
+	e->required_rx = e->has_required_rx ? f->required_min_rx : 0;
 	e->required_echo_rx = f->required_min_echo_rx;
 	e->has_desired_echo_tx = (f->kind == BFD_KIND_SINGLE_HOP && f->echo) ||
 				 kind_sbfd_echo(f->kind);
@@ -147,7 +149,10 @@ void bfd_state_map(const struct bfd_state_facts *f, struct bfd_state_entry *e)
 	if (e->has_down_since)
 		since(f, f->down_at, &e->down_seconds, e->down_since, sizeof(e->down_since));
 
-	e->key_chain = f->key_chain && f->key_chain[0] ? f->key_chain : NULL;
+	/* a kind without authentication reports none, whatever a profile names */
+	e->key_chain = (applies & BFD_SET_BIT(BFD_SET_AUTH)) && f->key_chain && f->key_chain[0]
+			       ? f->key_chain
+			       : NULL;
 	e->meticulous = e->key_chain && f->meticulous;
 	e->auth_active = e->key_chain && bfd_state_auth_type_name(f->auth_type);
 	e->auth_type = e->auth_active ? f->auth_type : 0;
