@@ -256,6 +256,8 @@ static struct bgp_path_info *path_new(enum table_kind kind, unsigned int state, 
 		else
 			bgp_path_info_unset_flag(dest, pi, input_flags[i]);
 	bgp_path_info_add(dest, pi);
+	/* the selection that follows the add, where the table's owner selects at once */
+	bgp_path_dest_selection_taken(dest);
 	pi->uptime = 1;
 	*destp = dest;
 	return pi;
@@ -756,6 +758,40 @@ static struct peer *lookup(const char *address)
 	return peer_lookup(bgp, &su);
 }
 
+/*
+ * A path added to a destination of a table whose owner selects at once
+ * waits for that selection like any other change, so that an insertion
+ * without one is caught where the event ends. A RIB queues its selection
+ * at its callers' bgp_process(): the add marks nothing there.
+ */
+static void add_case(void)
+{
+	enum table_kind kind;
+
+	for (kind = 0; kind < T_COUNT; kind++) {
+		struct bgp_table *table = table_of(kind);
+		const char *where = kind_names[kind];
+		struct bgp_path_info *pi;
+		struct bgp_dest *dest;
+		struct attr attr = {};
+		struct prefix p;
+
+		bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
+		str2prefix("10.9.9.0/24", &p);
+		dest = bgp_node_get(table, &p);
+		pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, peer, bgp_attr_intern(&attr),
+			       dest);
+		bgp_path_info_add(dest, pi);
+		due(where, "selections pending after the add", bgp_path_dest_selections_pending(),
+		    table->owner_selects ? 1 : 0);
+		/* the reap of the last path takes the mark with it */
+		dest = bgp_path_info_reap(dest, pi);
+		bgp_dest_unlock_node(dest);
+		due(where, "selections pending at the end", bgp_path_dest_selections_pending(), 0);
+	}
+	end("a path added waits for the selection of an owner that selects at once");
+}
+
 int main(void)
 {
 	static const char *const tree[] = {
@@ -797,6 +833,7 @@ int main(void)
 	owner_case();
 	selected_case();
 	best_old_case();
+	add_case();
 
 	bgp_table_unlock(vni_table);
 	bgp_table_unlock(es_table);

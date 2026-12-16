@@ -349,10 +349,12 @@ int main(void)
 	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
 
 	frame_init();
-	for (int round = 0; round < 2; round++) {
-		afi = round ? AFI_L2VPN : AFI_IP;
-		safi = round ? SAFI_EVPN : SAFI_MPLS_VPN;
-		mode = round ? "in unique mode, " : "";
+	for (int round = 0; round < 3; round++) {
+		static const char *const modes[] = { "", "in unique mode, ", "in ENCAP, " };
+
+		afi = round == 1 ? AFI_L2VPN : AFI_IP;
+		safi = round == 1 ? SAFI_EVPN : round == 2 ? SAFI_ENCAP : SAFI_MPLS_VPN;
+		mode = modes[round];
 		case_last_network_goes();
 		case_held_network();
 		case_set_again();

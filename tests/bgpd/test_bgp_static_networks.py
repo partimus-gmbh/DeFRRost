@@ -16,8 +16,9 @@ cases = [
     "an RD's table that gets a network again before the event stays",
 ]
 
-# Each case on the IPv4 VPN networks (RDs in a trie), then on EVPN (unique mode).
-for mode in ["", "in unique mode, "]:
+# Each case on the IPv4 VPN networks (RDs in a trie), then on EVPN (unique
+# mode), then on the IPv4 ENCAP networks.
+for mode in ["", "in unique mode, ", "in ENCAP, "]:
     for case in cases:
         TestBgpStaticNetworks.okfail("static networks, %s%s" % (mode, case))
 TestBgpStaticNetworks.okfail(
