@@ -32,6 +32,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import config
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
 pytestmark = [pytest.mark.bfdd]
@@ -359,6 +360,48 @@ def test_keyed_sha1_digest_is_flagged():
     want = {1: 0, 2: 0, 3: 0, 4: 0, 5: 1, 6: 0}
     _, result = topotest.run_and_expect(_flags, want, count=30, wait=1)
     assert result == want, "the data plane holds keys with flags {}".format(result)
+
+
+# Session flags of the data plane protocol (bfddp_packet.h).
+SESSION_SHUTDOWN = 1 << 6
+SESSION_AUTH = 1 << 7
+NEW_PEER = "bfd\n peer 192.168.1.3\n  authentication key-chain rollover\n  shutdown\n exit\nexit\n"
+
+
+def _first_flags(dump):
+    "The flags of each session's first registration, by local discriminator."
+    out = {}
+    for line in dump.splitlines():
+        m = re.search(r"first: lid (\d+) flags 0x([0-9a-f]+)", line)
+        if m:
+            out[int(m.group(1))] = int(m.group(2), 16)
+    return out
+
+
+def test_a_new_session_is_first_sent_whole():
+    """A session made with authentication and administratively down in one
+    commit (vtysh -f puts a file into one) reaches the data plane first
+    with both: the data plane never holds it without its keys, nor as a
+    session to bring up."""
+    _skip_on_failure()
+    r1 = get_topogen().gears["r1"]
+    before = set(_first_flags(_listener_dump()))
+    path = os.path.join(r1.gearlogdir, "new-peer.conf")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(NEW_PEER)
+    status, out, err = r1.net.cmd_status("vtysh -f %s" % path, warn=False)
+    assert status == 0, (out, err)
+
+    def _new():
+        flags = _first_flags(_listener_dump())
+        return [flags[lid] for lid in flags if lid not in before]
+
+    _, new = topotest.run_and_expect(lambda: len(_new()), 1, count=30, wait=1)
+    assert new == 1, "the data plane got no new session"
+    first = _new()[0]
+    assert first & SESSION_AUTH, "first sent without authentication: 0x%x" % first
+    assert first & SESSION_SHUTDOWN, "first sent as up: 0x%x" % first
+    config(r1, "configure terminal\nbfd\n no peer 192.168.1.3\n")
 
 
 def test_memory_leak():
