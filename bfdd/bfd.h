@@ -511,14 +511,10 @@ TAILQ_HEAD(obslist, bfd_session_observer);
 
 PREDECL_RBTREE_UNIQ(sbfd_reflectors);
 
-/*
- * An sbfd reflector entry: it answers for the discriminators first to last
- * from the source address local.
- */
+/* An sbfd reflector entry: it answers for the discriminators first to last. */
 struct sbfd_reflector {
 	uint32_t first;
 	uint32_t last;
-	struct in6_addr local;
 	struct sbfd_reflectors_item item;
 };
 
@@ -1093,7 +1089,7 @@ int bfd_dplane_update_session_counters(struct bfd_session *bs);
 void bfd_dplane_show_counters(struct vty *vty);
 
 /* sbfd reflector entries: a new one, or new values of the one at first */
-void sbfd_reflector_new(uint32_t first, uint32_t last, const struct in6_addr *sip);
+void sbfd_reflector_new(uint32_t first, uint32_t last);
 void sbfd_reflector_free(uint32_t first);
 void sbfd_reflector_flush(void);
 

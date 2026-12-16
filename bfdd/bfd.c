@@ -3003,7 +3003,7 @@ unsigned long bfd_get_session_count(void)
 	return bfd_key_hash->count;
 }
 
-void sbfd_reflector_new(uint32_t first, uint32_t last, const struct in6_addr *sip)
+void sbfd_reflector_new(uint32_t first, uint32_t last)
 {
 	struct sbfd_reflector *sr;
 	struct vrf *vrf;
@@ -3012,14 +3012,12 @@ void sbfd_reflector_new(uint32_t first, uint32_t last, const struct in6_addr *si
 	sr = sbfd_reflector_get(first);
 	if (sr) {
 		sr->last = last;
-		sr->local = *sip;
 		return;
 	}
 
 	sr = XCALLOC(MTYPE_SBFD_REFLECTOR, sizeof(*sr));
 	sr->first = first;
 	sr->last = last;
-	sr->local = *sip;
 	sbfd_reflectors_add(&sbfd_reflectors, sr);
 
 	vrf = vrf_lookup_by_id(VRF_DEFAULT);

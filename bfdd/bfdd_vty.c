@@ -1386,16 +1386,11 @@ static int bfd_configure_peer(struct bfd_peer_cfg *bpc, bool mhop,
 static void _sbfd_reflector_show(const struct sbfd_reflector *sr, void *arg)
 {
 	struct ttable *tt = arg;
-	char buf[INET6_ADDRSTRLEN];
 
 	if (sr->first == sr->last)
-		ttable_add_row(tt, "%u|%s|%s|%s", sr->first,
-			       inet_ntop(AF_INET6, &sr->local, buf, sizeof(buf)), "Active",
-			       "Software");
+		ttable_add_row(tt, "%u|%s|%s", sr->first, "Active", "Software");
 	else
-		ttable_add_row(tt, "%u-%u|%s|%s|%s", sr->first, sr->last,
-			       inet_ntop(AF_INET6, &sr->local, buf, sizeof(buf)), "Active",
-			       "Software");
+		ttable_add_row(tt, "%u-%u|%s|%s", sr->first, sr->last, "Active", "Software");
 }
 
 DEFPY(
@@ -1410,7 +1405,7 @@ DEFPY(
 
 	vty_out(vty, "sbfd reflector discriminator :\n");
 	tt = ttable_new(&ttable_styles[TTSTYLE_BLANK]);
-	ttable_add_row(tt, "SBFD-Discr|SourceIP|State|CreateType");
+	ttable_add_row(tt, "SBFD-Discr|State|CreateType");
 	ttable_rowseps(tt, 0, BOTTOM, true, '-');
 
 	sbfd_reflector_iterate(_sbfd_reflector_show, tt);

@@ -1,7 +1,7 @@
 if !BFDD
 PYTEST_IGNORE += --ignore=bfdd/
 endif
-# the sbfd reflector ranges of the configuration commands of bfdd
+# the overlap check of sbfd reflector ranges
 if BFDD
 check_PROGRAMS += tests/bfdd/test_sbfd_reflector_range
 endif
