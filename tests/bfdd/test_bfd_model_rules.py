@@ -98,6 +98,8 @@ TestBfdModelRules.okfail("yang: an IPv4 S-BFD initiator without srv6")
 TestBfdModelRules.okfail("yang: receive-interval on an S-BFD echo session")
 TestBfdModelRules.okfail("yang: a multi-hop S-BFD echo session")
 TestBfdModelRules.okfail("yang: minimum-ttl on a multi-hop S-BFD echo session")
+TestBfdModelRules.okfail("yang: a reflector entry without source-address")
+TestBfdModelRules.okfail("yang: a reflector entry takes no source-address")
 TestBfdModelRules.okfail(
     "rules: no two entries the rules accept are one session at run time"
 )

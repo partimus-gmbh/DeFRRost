@@ -818,6 +818,28 @@ static void sbfd_cases(void)
 	}
 }
 
+/* The reflector answers from the address an initiator sent to: no source of its own. */
+static void reflector_source_cases(void)
+{
+	{
+		const struct edit e[] = {
+			SET(REFL "[first-discriminator='300']/last-discriminator", "300"),
+			END,
+		};
+
+		accepted("yang: a reflector entry without source-address", base, e);
+	}
+	{
+		const struct edit e[] = {
+			SET(REFL "[first-discriminator='100']/source-address", "2001:db8::1"),
+			END,
+		};
+
+		yang_refused("yang: a reflector entry takes no source-address", base, e,
+			     "source-address");
+	}
+}
+
 static void mapped_cases(void)
 {
 	static const char *const want =
@@ -1127,6 +1149,7 @@ int main(int argc, char **argv)
 	unspecified_cases();
 	mapped_cases();
 	sbfd_cases();
+	reflector_source_cases();
 	identity_walk();
 
 	printf("end.\n");
