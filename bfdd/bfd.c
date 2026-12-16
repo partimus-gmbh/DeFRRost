@@ -348,9 +348,9 @@ static void bfd_session_admin_up(struct bfd_session *bs)
 
 /*
  * The session goes administratively down: diagnostic AdminDown, notified,
- * and a session that ran in bfdd tells its peer with AdminDown at slow
- * rate for a bounded burst. A data plane got the shutdown in the session's
- * message.
+ * echo stopped, and a session that ran in bfdd tells its peer with
+ * AdminDown at slow rate for a bounded burst. A data plane got the
+ * shutdown in the session's message.
  */
 static void bfd_session_admin_down(struct bfd_session *bs, bool is_new)
 {
@@ -359,10 +359,9 @@ static void bfd_session_admin_down(struct bfd_session *bs, bool is_new)
 
 	bs->local_diag = BD_ADMIN_DOWN;
 	if (!bs->bdc) {
-		/* Stop receive/echo timers, but keep transmitting AdminDown. */
+		/* Stop receive and echo timers, but keep transmitting AdminDown. */
 		bfd_recvtimer_delete(bs);
-		bfd_echo_recvtimer_delete(bs);
-		bfd_echo_xmttimer_delete(bs);
+		ptm_bfd_echo_stop(bs);
 	}
 	bfd_session_state_set(bs, PTM_BFD_ADM_DOWN);
 	ptm_bfd_notify(bs, bs->ses_state);
