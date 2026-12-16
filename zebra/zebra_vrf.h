@@ -59,6 +59,9 @@ struct zebra_vrf {
 	/* Back pointer */
 	struct vrf *vrf;
 
+	/* another for each zebra_vrf zebra makes, so a VRF made again differs */
+	uint64_t generation;
+
 	/* Description.  */
 	char *desc;
 

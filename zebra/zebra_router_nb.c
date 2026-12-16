@@ -8,23 +8,36 @@
  * allow-external-route-update, the table range, the FPM), a callback of
  * its own reads frr-router's node and calls the same setter.
  *
+ * The router of an l3vpn holds settings of the l3vpn's VRF. The VRF may
+ * not exist yet, may go and come back, and the l3vpn may name another one:
+ * zvs_plan() decides what changes, here on each commit that changes an
+ * l3vpn's router or its vrf and on each VRF zebra gains or loses, and the
+ * changes call the setters frr-zebra's settings of a VRF call.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
 #include <zebra.h>
 
+#include "lib/darr.h"
+#include "lib/frrevent.h"
 #include "lib/northbound.h"
 #include "lib/printfrr.h"
 #include "lib/yang.h"
 
 #include "zebra/redistribute.h"
+#include "zebra/router-id.h"
 #include "zebra/table_manager.h"
 #include "zebra/zebra_fpm_conf.h"
+#include "zebra/zebra_mpls.h"
 #include "zebra/zebra_nb.h"
 #include "zebra/zebra_pw.h"
+#include "zebra/zebra_rnh.h"
+#include "zebra/zebra_routemap.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_router_model.h"
 #include "zebra/zebra_vrf.h"
+#include "zebra/zebra_vrf_settings.h"
 
 /*
  * XPath: /frr-router:router/rib/allow-external-route-update
@@ -186,6 +199,138 @@ static int router_fpm_server_create(struct nb_cb_create_args *args)
 static int router_fpm_leaf_modify(struct nb_cb_modify_args *args)
 {
 	return router_fpm_validate(args->event, args->dnode, args->errmsg, args->errmsg_len);
+}
+
+/*
+ * The settings of the l3vpns' routers zebra applied, each with the
+ * generation of the VRF it went to (a darr, the values its own).
+ */
+static struct zvs_setting *router_vrf_applied;
+static struct event *router_vrf_event;
+
+/* The VRFs zebra has, with their generation (a darr). */
+static struct zvs_vrf *router_vrfs(void)
+{
+	struct zvs_vrf *vrfs = NULL, *at;
+	struct vrf *vrf;
+
+	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
+		const struct zebra_vrf *zvrf = vrf->info;
+
+		if (!zvrf)
+			continue;
+		at = darr_append(vrfs);
+		at->name = vrf->name;
+		at->generation = zvrf->generation;
+	}
+	return vrfs;
+}
+
+/* The route type of a filter's protocol, all for ZVS_ALL_PROTOCOLS. */
+static int router_filter_type(const struct zvs_setting *s, int all)
+{
+	return strmatch(s->protocol, ZVS_ALL_PROTOCOLS) ? all : proto_name2num(s->protocol);
+}
+
+/* Set s on its VRF, or take it back (set false): the setters of frr-zebra's settings of a VRF. */
+static void router_vrf_setting(const struct zvs_setting *s, bool set)
+{
+	struct vrf *vrf = vrf_lookup_by_name(s->vrf);
+	struct zebra_vrf *zvrf = vrf ? vrf->info : NULL;
+	afi_t afi = s->ipv6 ? AFI_IP6 : AFI_IP;
+	enum zebra_rnh_default_route rvd;
+	struct prefix p = {};
+
+	/* the plan sets and takes back only on a VRF zebra has */
+	assert(zvrf);
+	switch (s->kind) {
+	case ZVS_ROUTER_ID:
+		p.family = s->ipv6 ? AF_INET6 : AF_INET;
+		if (set)
+			str2prefix(s->value, &p);
+		router_id_set(afi, &p, zvrf);
+		break;
+	case ZVS_RESOLVE_VIA_DEFAULT:
+		rvd = !set			   ? ZEBRA_RNH_DEFAULT_ROUTE_UNSET
+		      : strmatch(s->value, "true") ? ZEBRA_RNH_DEFAULT_ROUTE_ON
+						   : ZEBRA_RNH_DEFAULT_ROUTE_OFF;
+		rnh_resolve_via_default_set(zvrf, afi, rvd);
+		break;
+	case ZVS_NHT_FILTER:
+		if (set)
+			ip_nht_rm_add(zvrf, s->value, router_filter_type(s, ZEBRA_ROUTE_MAX), afi);
+		else
+			ip_nht_rm_del(zvrf, s->value, router_filter_type(s, ZEBRA_ROUTE_MAX), afi);
+		break;
+	case ZVS_INSTALL_FILTER:
+		if (set)
+			ip_protocol_rm_add(zvrf, s->value, router_filter_type(s, ZEBRA_ROUTE_ALL),
+					   afi, SAFI_UNICAST);
+		else
+			ip_protocol_rm_del(zvrf, s->value, router_filter_type(s, ZEBRA_ROUTE_ALL),
+					   afi, SAFI_UNICAST);
+		break;
+	case ZVS_FEC_NEXTHOP_RESOLUTION:
+		zebra_mpls_fec_nexthop_resolution_set(zvrf, set && strmatch(s->value, "true"));
+		break;
+	}
+}
+
+void zebra_router_vrf_reconcile(const struct lyd_node *tree)
+{
+	struct zvs_setting *wanted = NULL, *classic = NULL;
+	struct zvs_vrf *vrfs = router_vrfs();
+	struct zvs_op *ops = NULL;
+	const struct zvs_op *op;
+
+	if (tree) {
+		zebra_router_wanted(tree, &wanted);
+		zebra_router_classic(tree, &classic);
+	}
+	zvs_plan(wanted, classic, vrfs, router_vrf_applied, &ops);
+	darr_foreach_p (ops, op) {
+		switch (op->kind) {
+		case ZVS_OP_SET:
+			router_vrf_setting(&wanted[op->index], true);
+			break;
+		case ZVS_OP_UNSET:
+			router_vrf_setting(&router_vrf_applied[op->index], false);
+			break;
+		case ZVS_OP_FORGET:
+			break;
+		}
+	}
+	zvs_applied_update(&router_vrf_applied, wanted, vrfs, ops);
+	darr_free(ops);
+	darr_free(vrfs);
+	darr_free(wanted);
+	darr_free(classic);
+}
+
+static void router_vrf_reconcile_event(struct event *event)
+{
+	zebra_router_vrf_reconcile(running_config->dnode);
+}
+
+void zebra_router_vrf_changed(void)
+{
+	if (zebra_router_in_shutdown())
+		return;
+	event_add_event(zrouter.master, router_vrf_reconcile_event, NULL, 0, &router_vrf_event);
+}
+
+void zebra_router_vrf_terminate(void)
+{
+	event_cancel(&router_vrf_event);
+	zvs_applied_free(&router_vrf_applied);
+}
+
+/*
+ * XPath: /frr-services:services/l3vpn/frr-router:router
+ */
+static void router_l3vpn_finish(struct nb_cb_apply_finish_args *args)
+{
+	zebra_router_vrf_reconcile(args->tree);
 }
 
 /* clang-format off */
@@ -474,6 +619,11 @@ const struct frr_yang_module_info frr_router_info = {
 		{
 			.xpath = ROUTER_MODEL_TOP "/state/mpls-forwarding",
 			.cbs.get_elem = zebra_state_mpls_forwarding_get_elem,
+		},
+		{
+			.xpath = "/frr-services:services/l3vpn/frr-router:router",
+			.cbs.apply_finish = router_l3vpn_finish,
+			.cbs.flags = F_NB_CB_FINISH_OBJECT,
 		},
 		{
 			.xpath = NULL,

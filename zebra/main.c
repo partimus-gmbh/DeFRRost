@@ -234,6 +234,8 @@ void zebra_finalize(struct event *dummy)
 	zebra_rib_terminate();
 	zebra_router_terminate();
 
+	zebra_router_vrf_terminate();
+
 	zebra_mpls_terminate();
 
 	zebra_pw_terminate();

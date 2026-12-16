@@ -7,6 +7,9 @@ module frr-router {
   import ietf-inet-types {
     prefix inet;
   }
+  import ietf-yang-types {
+    prefix yang;
+  }
   import ietf-routing-types {
     prefix rt-types;
   }
@@ -19,6 +22,12 @@ module frr-router {
   import frr-route-map {
     prefix frr-rm;
   }
+  import frr-route-types {
+    prefix frr-route-types;
+  }
+  import frr-defaults {
+    prefix frr-def;
+  }
 
   frr-cli:model-driven;
 
@@ -30,7 +39,8 @@ module frr-router {
   description
     "The router wide settings that zebra applies: forwarding, the RIB,
      nexthop groups, the kernel interface, the table manager, MPLS
-     labels, static LSPs and static pseudowires, and the FPM.
+     labels, static LSPs and static pseudowires, and the FPM. And
+     zebra's settings of the VRF of an l3vpn, below the l3vpn.
 
      A leaf with a YANG default is a router wide setting that nothing
      inherits. A leaf without one states after 'Unset:' what an unset
@@ -124,6 +134,152 @@ module frr-router {
   feature scripting {
     description
       "zebra is built with Lua scripting.";
+  }
+
+  grouping install-filter-v4 {
+    description
+      "Route-maps that decide which IPv4 routes of a protocol zebra
+       installs.";
+    leaf all-protocols {
+      type route-map-ref;
+      description
+        "Route-map for the routes of every protocol that has no entry
+         in the list (classic 'ip protocol any'). Unset: none.";
+    }
+    list protocol {
+      key "name";
+      description
+        "The route-map of a protocol's routes (classic 'ip protocol
+         PROTOCOL route-map').";
+      leaf name {
+        type frr-route-types:frr-route-types-v4 {
+          enum static;
+          enum ospf;
+          enum isis;
+          enum bgp;
+          enum sharp;
+          enum openfabric;
+        }
+        description
+          "The protocol.";
+      }
+      leaf route-map {
+        type route-map-ref;
+        mandatory true;
+        description
+          "The route-map. A route it denies is not installed.";
+      }
+    }
+  }
+
+  grouping install-filter-v6 {
+    description
+      "Route-maps that decide which IPv6 routes of a protocol zebra
+       installs.";
+    leaf all-protocols {
+      type route-map-ref;
+      description
+        "Route-map for the routes of every protocol that has no entry
+         in the list (classic 'ipv6 protocol any'). Unset: none.";
+    }
+    list protocol {
+      key "name";
+      description
+        "The route-map of a protocol's routes (classic 'ipv6 protocol
+         PROTOCOL route-map').";
+      leaf name {
+        type frr-route-types:frr-route-types-v6 {
+          enum static;
+          enum ospf6;
+          enum isis;
+          enum bgp;
+          enum sharp;
+          enum openfabric;
+        }
+        description
+          "The protocol.";
+      }
+      leaf route-map {
+        type route-map-ref;
+        mandatory true;
+        description
+          "The route-map. A route it denies is not installed.";
+      }
+    }
+  }
+
+  grouping nht-filter-v4 {
+    description
+      "Route-maps that decide which routes resolve the IPv4 nexthops a
+       protocol tracks.";
+    leaf all-protocols {
+      type route-map-ref;
+      description
+        "Route-map for the nexthops of every protocol that has no entry
+         in the list (classic 'ip nht any'). Unset: none.";
+    }
+    list protocol {
+      key "name";
+      description
+        "The route-map for a protocol's nexthops (classic 'ip nht
+         PROTOCOL route-map').";
+      leaf name {
+        type frr-route-types:frr-route-types-v4 {
+          enum static;
+          enum ospf;
+          enum isis;
+          enum bgp;
+          enum sharp;
+          enum openfabric;
+        }
+        description
+          "The protocol that tracks the nexthops.";
+      }
+      leaf route-map {
+        type route-map-ref;
+        mandatory true;
+        description
+          "The route-map. A route it denies resolves none of the
+           protocol's nexthops.";
+      }
+    }
+  }
+
+  grouping nht-filter-v6 {
+    description
+      "Route-maps that decide which routes resolve the IPv6 nexthops a
+       protocol tracks.";
+    leaf all-protocols {
+      type route-map-ref;
+      description
+        "Route-map for the nexthops of every protocol that has no entry
+         in the list (classic 'ipv6 nht any'). Unset: none.";
+    }
+    list protocol {
+      key "name";
+      description
+        "The route-map for a protocol's nexthops (classic 'ipv6 nht
+         PROTOCOL route-map').";
+      leaf name {
+        type frr-route-types:frr-route-types-v6 {
+          enum static;
+          enum ospf6;
+          enum isis;
+          enum bgp;
+          enum sharp;
+          enum openfabric;
+        }
+        description
+          "The protocol that tracks the nexthops.";
+      }
+      leaf route-map {
+        type route-map-ref;
+        mandatory true;
+        description
+          "The route-map. A route it denies resolves none of the
+           protocol's nexthops.";
+      }
+    }
   }
 
   grouping label-block {
@@ -608,6 +764,104 @@ module frr-router {
         type boolean;
         description
           "MPLS forwarding in the kernel.";
+      }
+    }
+  }
+
+  augment "/frr-svc:services/frr-svc:l3vpn" {
+    description
+      "zebra's settings of the VRF of an l3vpn.";
+    container router {
+      description
+        "zebra's settings of the VRF of the l3vpn: its vrf, else the
+         VRF named as the l3vpn. They are held while the VRF does not
+         exist and applied when it appears. An l3vpn without them
+         changes nothing in zebra.";
+      leaf router-id {
+        type yang:dotted-quad;
+        must ". != '0.0.0.0'" {
+          error-message "A router ID is not 0.0.0.0.";
+        }
+        description
+          "Router ID of the VRF (classic 'ip router-id'), announced to
+           the routing protocols of the VRF. Unset: zebra chooses the
+           highest address of a loopback device of the VRF, else the
+           highest address of the VRF.";
+      }
+      leaf ipv6-router-id {
+        type inet:ipv6-address-no-zone;
+        must ". != '::'" {
+          error-message "An IPv6 router ID is not '::'.";
+        }
+        description
+          "IPv6 router ID of the VRF (classic 'ipv6 router-id'). Unset:
+           zebra chooses as for router-id, from the IPv6 addresses.";
+      }
+      container next-hop-tracking {
+        description
+          "How the nexthops that protocols track resolve.";
+        leaf ipv4-resolve-via-default {
+          type boolean;
+          frr-def:profile "frr-def:traditional" {
+            frr-def:value "true";
+          }
+          frr-def:profile "frr-def:datacenter" {
+            frr-def:value "false";
+          }
+          description
+            "Tracked IPv4 nexthops and recursive routes may resolve
+             through the default route (classic 'ip nht
+             resolve-via-default'). Unset: the active profile decides,
+             traditional true, datacenter false, also when the profile
+             changes.";
+        }
+        leaf ipv6-resolve-via-default {
+          type boolean;
+          frr-def:profile "frr-def:traditional" {
+            frr-def:value "true";
+          }
+          frr-def:profile "frr-def:datacenter" {
+            frr-def:value "false";
+          }
+          description
+            "As ipv4-resolve-via-default, for IPv6 nexthops (classic
+             'ipv6 nht resolve-via-default').";
+        }
+        container ipv4-filter {
+          description
+            "Route-maps that decide which routes resolve the IPv4
+             nexthops of a protocol. Unset: every route resolves
+             them.";
+          uses nht-filter-v4;
+        }
+        container ipv6-filter {
+          description
+            "As ipv4-filter, for IPv6 nexthops.";
+          uses nht-filter-v6;
+        }
+      }
+      container install-filter {
+        description
+          "Route-maps that decide which routes of a protocol zebra
+           installs. Unset: every route that wins is installed.";
+        container ipv4 {
+          description
+            "IPv4 routes.";
+          uses install-filter-v4;
+        }
+        container ipv6 {
+          description
+            "IPv6 routes.";
+          uses install-filter-v6;
+        }
+      }
+      leaf mpls-fec-nexthop-resolution {
+        type boolean;
+        description
+          "The LSP of a BGP labeled route may resolve its nexthop
+           recursively, as an IP route does (classic 'mpls fec
+           nexthop-resolution'). Unset: false, the LSP is installed only
+           with a directly connected nexthop.";
       }
     }
   }

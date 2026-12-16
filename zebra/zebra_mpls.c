@@ -485,6 +485,14 @@ static int fec_send(struct zebra_fec *fec, struct zserv *client)
 	return zserv_send_message(client, s);
 }
 
+void zebra_mpls_fec_nexthop_resolution_set(struct zebra_vrf *zvrf, bool on)
+{
+	if (zvrf->zebra_mpls_fec_nexthop_resolution == on)
+		return;
+	zvrf->zebra_mpls_fec_nexthop_resolution = on;
+	zebra_mpls_fec_nexthop_resolution_update(zvrf);
+}
+
 /*
  * Upon reconfiguring nexthop-resolution updates, update the
  * lsp entries accordingly.
