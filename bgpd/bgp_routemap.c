@@ -1208,10 +1208,10 @@ route_match_rd(void *rule, const struct prefix *prefix, void *object)
 	prd_rule = (struct prefix_rd *)rule;
 	path = (struct bgp_path_info *)object;
 
-	if (path->net == NULL || path->net->pdest == NULL)
+	prd_route = path->net ? bgp_dest_rd(path->net) : NULL;
+	if (!prd_route)
 		return RMAP_NOMATCH;
 
-	prd_route = (struct prefix_rd *)bgp_dest_get_prefix(path->net->pdest);
 	if (memcmp(prd_route->val, prd_rule->val, ECOMMUNITY_SIZE) == 0)
 		return RMAP_MATCH;
 
@@ -3684,7 +3684,7 @@ route_set_ecommunity_lb(void *rule, const struct prefix *prefix, void *object)
 		bw_bytes = (rels->bw * 1000 * 1000) / 8;
 	} else if (rels->lb_type == RMAP_ECOMM_LB_SET_CUMUL) {
 		/* process this only for the best path. */
-		if (!CHECK_FLAG(path->flags, BGP_PATH_SELECTED))
+		if (!bgp_path_is_selected(path))
 			return RMAP_OKAY;
 
 		bw_bytes = bgp_path_info_mpath_cumbw(path->net);
@@ -3694,7 +3694,7 @@ route_set_ecommunity_lb(void *rule, const struct prefix *prefix, void *object)
 	} else if (rels->lb_type == RMAP_ECOMM_LB_SET_NUM_MPATH) {
 
 		/* process this only for the best path. */
-		if (!CHECK_FLAG(path->flags, BGP_PATH_SELECTED))
+		if (!bgp_path_is_selected(path))
 			return RMAP_OKAY;
 
 		bw_bytes = (peer->bgp->lb_ref_bw * 1000 * 1000) / 8;
@@ -5090,8 +5090,8 @@ static void bgp_route_map_process_static(struct bgp *bgp, const char *rmap_name,
 /*
  * Every network of bgp that names rmap_name follows it, in every family.
  * The networks of a VPN, ENCAP or EVPN family sit one level down, in a
- * table per RD below the node of the RD (bgp_static_add() walks them the
- * same way); each holds its own RD for bgp_static_update(). A walk that
+ * table per RD in an RD root (bgp_static_add() walks them the same
+ * way); each holds its own RD for bgp_static_update(). A walk that
  * read only the one-level tables of the families that update the FIB
  * would leave a VPN or EVPN network with the map it had when it was
  * configured (none, if the map came later: denied for good), never
@@ -5101,24 +5101,12 @@ static void bgp_route_map_process_statics(struct bgp *bgp, const char *rmap_name
 					  struct route_map *map, afi_t afi, safi_t safi,
 					  bool route_update)
 {
-	struct bgp_dest *dest, *rm;
-	struct bgp_table *table;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
 
-	for (dest = bgp_table_top(bgp->static_routes[afi][safi]); dest;
-	     dest = bgp_route_next(dest)) {
-		if (safi != SAFI_MPLS_VPN && safi != SAFI_ENCAP && safi != SAFI_EVPN) {
-			bgp_route_map_process_static(bgp, rmap_name, map, dest, afi, safi,
-						     route_update);
-			continue;
-		}
-
-		table = bgp_dest_get_bgp_table_info(dest);
-		if (!table)
-			continue;
-		for (rm = bgp_table_top(table); rm; rm = bgp_route_next(rm))
-			bgp_route_map_process_static(bgp, rmap_name, map, rm, afi, safi,
-						     route_update);
-	}
+	for (dest = bgp_rib_first(&it, bgp->static_routes[afi][safi]); dest;
+	     dest = bgp_rib_next(&it))
+		bgp_route_map_process_static(bgp, rmap_name, map, dest, afi, safi, route_update);
 }
 
 /*

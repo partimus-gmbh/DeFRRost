@@ -43,6 +43,7 @@ from lib.topolog import logger
 
 from lib.mgmt_edit import config_loads_ok
 from .slowmodel import (
+    bound_send_buffer,
     BGPD_MODEL,
     change_networks,
     connect,
@@ -75,6 +76,7 @@ def build_topo(tgen):
 def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
+    bound_send_buffer(tgen.gears["r1"])
 
     tgen.net["r1"].cmd("ip link add vrfa type vrf table 10 && ip link set vrfa up")
 

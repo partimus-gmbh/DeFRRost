@@ -40,7 +40,13 @@ The test verifies:
 * real host-to-host traffic crosses VXLAN;
 * the remote host MAC is programmed in the VXLAN FDB;
 * an EVPN session in another BGP instance is refused while the domain
-  names the underlay l3vpn.
+  names the underlay l3vpn;
+* the VPN route that the EVPN instance puts into the default instance's
+  VPN table reaches a BMP collector of the default instance's Loc-RIB
+  as a route of the default instance, live and in a sync, and its
+  withdrawal does when the EVPN instance is deleted.
+
+The BMP collector bmp1 (198.51.100.10) hangs off pe2-eth2.
 """
 
 import os
@@ -61,7 +67,7 @@ from lib.common_config import (
     shutdown_bringup_interface_in_kernel,
 )
 from lib.mgmt_edit import edit_ok, edit_refused, edits_ok, edits_refused
-from lib.topogen import Topogen, get_topogen
+from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 
 pytestmark = [
@@ -110,6 +116,17 @@ HOST_CONFIG = {
 }
 
 
+BMP_IP = "198.51.100.10"
+BMP_PORT = 1789
+# pe2's default instance, the one its BMP collector monitors
+PE2_DEFAULT_ID = "192.0.2.2"
+PE2_DEFAULT_AS = 65000
+
+
+def _bmp_log(tgen):
+    return os.path.join(tgen.logdir, "bmp1", "bmp.log")
+
+
 def build_topo(tgen):
     """Build two PEs, two access hosts and one shared underlay segment."""
     for name in ("pe1", "pe2", "host1", "host2"):
@@ -126,6 +143,13 @@ def build_topo(tgen):
     access2 = tgen.add_switch("s-access2")
     access2.add_link(tgen.gears["pe2"], nodeif="pe2-eth0")
     access2.add_link(tgen.gears["host2"], nodeif="host2-eth0")
+
+    tgen.add_bmp_server(
+        "bmp1", ip=BMP_IP, defaultRoute="via 198.51.100.1", port=BMP_PORT
+    )
+    bmp = tgen.add_switch("s-bmp")
+    bmp.add_link(tgen.gears["pe2"], nodeif="pe2-eth2")
+    bmp.add_link(tgen.gears["bmp1"])
 
 
 def _prepare_underlay_linux(pe, config):
@@ -224,9 +248,14 @@ def setup_module(mod):
         _prepare_underlay_linux(tgen.gears[name], config)
 
     for name in PE_CONFIG:
-        tgen.gears[name].load_frr_config(os.path.join(CWD, name, "frr.conf"))
+        # pe2's bgpd with BMP, whose collector monitors its default instance
+        extra = [(TopoRouter.RD_BGP, "-M bmp")] if name == "pe2" else None
+        tgen.gears[name].load_frr_config(
+            os.path.join(CWD, name, "frr.conf"), extra_daemons=extra
+        )
 
     tgen.start_router()
+    tgen.gears["bmp1"].start(log_file=_bmp_log(tgen))
 
     # VXLAN requires the local VTEP address to exist first.
     for name, config in PE_CONFIG.items():
@@ -241,6 +270,7 @@ def setup_module(mod):
 
 def teardown_module(mod):
     tgen = get_topogen()
+    tgen.gears["bmp1"].stop()
 
     # The daemons stop with EVPN on in the underlay VRF. Topogen removes
     # the namespaces and interfaces afterwards.
@@ -939,6 +969,19 @@ def test_ip_prefix_route_for_the_vpn_table_without_default_bgp():
     tgen = _routers_have_failure()
 
     pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
+    _send_vpn_route(pe1)
+    _expect_static_route(pe1, True)
+    _expect_static_route(pe2, True)
+    assert not tgen.routers_have_failure(), tgen.errors
+    assert _underlay_instance_runs(pe2), "pe2: the underlay instance does not answer"
+    _stop_vpn_route(pe1)
+    _expect_static_route(pe2, False)
+    assert not tgen.routers_have_failure(), tgen.errors
+
+
+def _send_vpn_route(pe1):
+    """pe1's underlay sends the static route with a label and a route target
+    and without a tunnel encapsulation: a route for the VPN table."""
     edit_ok(pe1, "merge", RT_MAP_PATH, RT_MAP_TREE)
     binding = {
         "frr-bgp:bgp": {
@@ -957,10 +1000,10 @@ def test_ip_prefix_route_for_the_vpn_table_without_default_bgp():
             ("merge", UNDERLAY_BGP, binding),
         ],
     )
-    _expect_static_route(pe1, True)
-    _expect_static_route(pe2, True)
-    assert not tgen.routers_have_failure(), tgen.errors
-    assert _underlay_instance_runs(pe2), "pe2: the underlay instance does not answer"
+
+
+def _stop_vpn_route(pe1):
+    """pe1 withdraws the route of _send_vpn_route() and drops its route map."""
     edits_ok(
         pe1,
         [
@@ -968,9 +1011,15 @@ def test_ip_prefix_route_for_the_vpn_table_without_default_bgp():
             ("delete", _export_map_path(pe1), None),
         ],
     )
-    _expect_static_route(pe2, False)
     edit_ok(pe1, "delete", RT_MAP_PATH + f"/route-map[name='{RT_MAP}']")
-    assert not tgen.routers_have_failure(), tgen.errors
+
+
+def _vpn_route_paths(router):
+    """The paths of the static route's prefix under its RD in the VPN table
+    of router's default instance, [] where it has none."""
+    out = _show_json(router, "show bgp ipv4 vpn json") or {}
+    rds = out.get("routes", {}).get("routeDistinguishers", {})
+    return rds.get(STATIC_RD, {}).get(STATIC_PREFIX, [])
 
 
 def test_evpn_off_gives_the_role_back():
@@ -1010,6 +1059,213 @@ def test_default_bgp_back():
     pe2 = tgen.gears["pe2"]
     edit_ok(pe2, "merge", DEFAULT_BGP, {"frr-bgp:bgp": _default_bgp_entry("pe2")})
     _expect_underlay_works(tgen)
+
+
+def test_vpn_route_goes_with_the_evpn_instance():
+    """pe2's EVPN instance, the BGP of the underlay, receives an IP prefix
+    route for the VPN table and puts it into the VPN table of pe2's default
+    instance with the peer of the EVPN instance. The BGP of the underlay
+    deleted first: the default instance selects the destination again and
+    the route leaves its VPN table."""
+    tgen = _routers_have_failure()
+
+    pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
+    _send_vpn_route(pe1)
+    _expect_static_route(pe2, True)
+    found, _ = topotest.run_and_expect(
+        lambda: bool(_vpn_route_paths(pe2)), True, count=60, wait=1
+    )
+    assert found, "pe2: the route of the EVPN instance is not in the VPN table"
+
+    edit_ok(pe2, "delete", UNDERLAY_BGP)
+    _, paths = topotest.run_and_expect(
+        lambda: _vpn_route_paths(pe2), [], count=30, wait=1
+    )
+    assert (
+        paths == []
+    ), f"pe2: the VPN table keeps the route of the deleted EVPN instance: {paths}"
+    assert not tgen.routers_have_failure(), tgen.errors
+
+    edit_ok(
+        pe2,
+        "merge",
+        SVC,
+        {"frr-services:services": {"l3vpn": [_underlay_entry("pe2")]}},
+    )
+    _expect_underlay_works(tgen)
+    _stop_vpn_route(pe1)
+    _expect_static_route(pe2, False)
+
+
+BMP_GROUP = "loc-rib"
+BMP_XPATH = DEFAULT_BGP + "/frr-bgp-bmp:bmp"
+SAFI_MPLS_VPN = 128
+
+
+def _bmp_logged(tgen):
+    "The messages bmp1 logged."
+    out = tgen.gears["bmp1"].run("cat {} 2>/dev/null".format(_bmp_log(tgen)))
+    msgs = []
+    for line in out.splitlines():
+        try:
+            msgs.append(json.loads(line))
+        except ValueError:
+            continue
+    return msgs
+
+
+def _bmp_last_seq(tgen):
+    return max((m.get("seq", -1) for m in _bmp_logged(tgen)), default=-1)
+
+
+def _bmp_loc_rib(tgen, after):
+    "bmp1's IPv4 VPN Loc-RIB messages logged after seq after."
+    return [
+        m
+        for m in _bmp_logged(tgen)
+        if m.get("seq", -1) > after
+        and m.get("policy") == "loc-rib"
+        and m.get("safi") == SAFI_MPLS_VPN
+    ]
+
+
+def _bmp_static_route(tgen, kind, after):
+    "bmp1's Loc-RIB messages of kind about the static route after seq after."
+    return [
+        m
+        for m in _bmp_loc_rib(tgen, after)
+        if m.get("bmp_log_type") == kind
+        and m.get("rd") == STATIC_RD
+        and m.get("ip_prefix") == STATIC_PREFIX
+    ]
+
+
+def _expect_bmp(func, what):
+    "Waits until func() returns a non-empty list and returns it."
+    _, got = topotest.run_and_expect(lambda: bool(func()), True, count=60, wait=1)
+    assert got, what
+    return func()
+
+
+def _bmp_monitor(pe2, monitor):
+    "pe2's default instance sends bmp1 the families and RIBs of monitor."
+    group = {
+        "name": BMP_GROUP,
+        "monitor": monitor,
+        "connect": [
+            {"host": BMP_IP, "port": BMP_PORT, "min-retry": 1000, "max-retry": 10000}
+        ],
+    }
+    edit_ok(pe2, "merge", BMP_XPATH, {"frr-bgp-bmp:bmp": {"station-group": [group]}})
+
+
+def _of_the_default_instance(msgs, what):
+    "Every message of msgs is about pe2's default instance, not the EVPN one."
+    for m in msgs:
+        got = (m.get("peer_bgp_id"), m.get("peer_asn"))
+        assert got == (
+            PE2_DEFAULT_ID,
+            PE2_DEFAULT_AS,
+        ), f"{what}: a Loc-RIB message of the instance {got}: {m}"
+
+
+def test_bmp_loc_rib_has_the_vpn_route_of_the_evpn_instance():
+    """bmp1 monitors the IPv4 VPN Loc-RIB of pe2's default instance. The
+    route that pe2's EVPN instance puts into that VPN table goes out live,
+    and in the sync a new monitoring asks for, both as a route of the
+    default instance."""
+    tgen = _routers_have_failure()
+
+    pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
+    base = _bmp_last_seq(tgen)
+    _bmp_monitor(pe2, [{"address-family": "ipv4-vpn", "loc-rib": True}])
+    # the end of the first sync of the table
+    _expect_bmp(
+        lambda: [
+            m
+            for m in _bmp_loc_rib(tgen, base)
+            if m.get("bmp_log_type") == "withdraw" and "ip_prefix" not in m
+        ],
+        "bmp1: no end of the IPv4 VPN Loc-RIB sync",
+    )
+
+    base = _bmp_last_seq(tgen)
+    _send_vpn_route(pe1)
+    found, _ = topotest.run_and_expect(
+        lambda: bool(_vpn_route_paths(pe2)), True, count=60, wait=1
+    )
+    assert found, "pe2: the route of the EVPN instance is not in the VPN table"
+    live = _expect_bmp(
+        lambda: _bmp_static_route(tgen, "update", base),
+        "bmp1: the VPN route of the EVPN instance did not go out live",
+    )
+    _of_the_default_instance(live, "live")
+
+    base = _bmp_last_seq(tgen)
+    _bmp_monitor(
+        pe2,
+        [
+            {
+                "address-family": "ipv4-vpn",
+                "loc-rib": True,
+                "adj-rib-in-post-policy": True,
+            }
+        ],
+    )
+    synced = _expect_bmp(
+        lambda: _bmp_static_route(tgen, "update", base),
+        "bmp1: the sync did not send the VPN route of the EVPN instance",
+    )
+    _of_the_default_instance(synced, "sync")
+
+
+def test_bmp_loc_rib_withdrawal_when_the_evpn_instance_goes():
+    """The BGP of the underlay, pe2's EVPN instance, deleted while bmp1
+    monitors the default instance's VPN Loc-RIB: the route leaves the VPN
+    table, its withdrawal reaches bmp1 as one of the default instance, and
+    bgpd runs on."""
+    tgen = _routers_have_failure()
+
+    pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
+    _bmp_monitor(pe2, [{"address-family": "ipv4-vpn", "loc-rib": True}])
+    _expect_bmp(
+        lambda: [
+            m
+            for m in _bmp_loc_rib(tgen, -1)
+            if m.get("bmp_log_type") == "withdraw" and "ip_prefix" not in m
+        ],
+        "bmp1: no end of the IPv4 VPN Loc-RIB sync",
+    )
+    if not _vpn_route_paths(pe2):
+        _send_vpn_route(pe1)
+        found, _ = topotest.run_and_expect(
+            lambda: bool(_vpn_route_paths(pe2)), True, count=60, wait=1
+        )
+        assert found, "pe2: the route of the EVPN instance is not in the VPN table"
+
+    base = _bmp_last_seq(tgen)
+    edit_ok(pe2, "delete", UNDERLAY_BGP)
+    _, paths = topotest.run_and_expect(
+        lambda: _vpn_route_paths(pe2), [], count=30, wait=1
+    )
+    assert paths == [], f"pe2: the VPN table keeps the route: {paths}"
+    gone = _expect_bmp(
+        lambda: _bmp_static_route(tgen, "withdraw", base),
+        "bmp1: no withdrawal of the VPN route of the deleted EVPN instance",
+    )
+    _of_the_default_instance(gone, "withdrawal")
+    assert not tgen.routers_have_failure(), tgen.errors
+
+    edit_ok(
+        pe2,
+        "merge",
+        SVC,
+        {"frr-services:services": {"l3vpn": [_underlay_entry("pe2")]}},
+    )
+    _expect_underlay_works(tgen)
+    _stop_vpn_route(pe1)
+    _expect_static_route(pe2, False)
+    edit_ok(pe2, "remove", BMP_XPATH + f"/station-group[name='{BMP_GROUP}']")
 
 
 if __name__ == "__main__":

@@ -833,6 +833,14 @@ route_table_get_next_internal(struct route_table *table,
 	return NULL;
 }
 
+int route_table_order_cmp(const struct route_table *table, const struct prefix *p1,
+			  const struct prefix *p2)
+{
+	if (table->unique_mode)
+		return prefix_cmp(p1, p2);
+	return route_table_prefix_iter_cmp(p1, p2);
+}
+
 /**
  * route_table_get_next
  *
@@ -847,7 +855,7 @@ struct route_node *route_table_get_next(struct route_table *table,
 
 	node = route_table_get_next_internal(table, p);
 	if (node) {
-		assert(route_table_prefix_iter_cmp(&node->p, p) > 0);
+		assert(route_table_order_cmp(table, &node->p, p) > 0);
 		route_lock_node(node);
 	}
 	return node;

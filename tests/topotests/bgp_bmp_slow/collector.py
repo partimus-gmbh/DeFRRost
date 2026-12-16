@@ -53,11 +53,13 @@ def main():
     total = 0
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if args.slow:
+        # on the listening socket: the accepted one inherits it and announces
+        # the small window from the handshake on
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, args.rcvbuf)
     s.bind((args.address, args.port))
     s.listen(1)
     conn, _peer = s.accept()
-    if args.slow:
-        conn.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, args.rcvbuf)
 
     last = 0.0
     while not shutdown:
