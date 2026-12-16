@@ -17,6 +17,8 @@ extern "C" {
 #define STATIC_MODEL_L3VPN  "/frr-services:services/l3vpn"
 #define STATIC_MODEL_ROUTES STATIC_MODEL_L3VPN "/frr-static:static-routes"
 
+#include "staticd/static_model_plan.h"
+
 struct lyd_node;
 struct nb_config;
 struct nb_config_cbs;
@@ -34,6 +36,17 @@ extern const struct lyd_node *static_model_routes(const struct lyd_node *l3vpn);
  */
 extern const struct lyd_node *static_model_route_next(const struct lyd_node *routes,
 						      const struct lyd_node *prev);
+
+/* The number of next hops of route, a route entry. */
+extern size_t static_model_nh_count(const struct lyd_node *route);
+
+/*
+ * The next hops of route, a route entry, as staticd plans them, into nhs,
+ * which holds static_model_nh_count() entries: their count. A next hop's
+ * VRF is the route's l3vpn's (vrf_of_l3vpn()), or that of the l3vpn it leaks
+ * into.
+ */
+extern size_t static_model_read(const struct lyd_node *route, struct static_plan_nh *nhs);
 
 /*
  * The rules of frr-static that read the configuration alone

@@ -119,6 +119,7 @@ nodist_mgmtd_mgmtd_SOURCES += \
 	yang/frr-staticd.yang.c \
 	# end
 nodist_mgmtd_libmgmt_be_nb_la_SOURCES += \
+	staticd/static_model_plan.c \
 	staticd/static_model_rules.c \
 	staticd/static_vty.c \
 	# end
