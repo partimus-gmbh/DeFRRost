@@ -44,6 +44,8 @@ static size_t tables_before, nodes_before;
 
 static char case_bad[2048];
 static int failed;
+/* printed before the name of a case: the mode of the RIB it runs on */
+static const char *mode = "";
 
 static void due(const char *what, long got, long want)
 {
@@ -62,10 +64,10 @@ static void begin(void)
 static void end(const char *name)
 {
 	if (!case_bad[0]) {
-		printf("rd table release, %s: OK\n", name);
+		printf("rd table release, %s%s: OK\n", mode, name);
 		return;
 	}
-	printf("rd table release, %s: failed\n%s", name, case_bad);
+	printf("rd table release, %s%s: failed\n%s", mode, name, case_bad);
 	failed = 1;
 }
 
@@ -78,6 +80,13 @@ static struct bgp_table *evpn(void)
 {
 	return bgp.rib[AFI_L2VPN][SAFI_EVPN];
 }
+
+/*
+ * The RIB the cases run on: the IPv4 VPN RIB, whose RDs are in a trie, and
+ * the EVPN RIB, whose RDs are in a unique-mode table. The cases on EVPN
+ * print the mode before their name.
+ */
+static struct bgp_table *(*rib)(void) = vpn;
 
 static struct prefix_rd rd_of(uint16_t number)
 {
@@ -104,7 +113,7 @@ static struct bgp_dest *dest_in(struct bgp_table *table, uint16_t number, const 
 
 static struct bgp_dest *dest_under(uint16_t number, const char *prefix)
 {
-	return dest_in(vpn(), number, prefix);
+	return dest_in(rib(), number, prefix);
 }
 
 /* The RD's node in table, with a lock the caller gives back; NULL if there is none. */
@@ -117,7 +126,7 @@ static struct bgp_dest *rd_lookup_in(struct bgp_table *table, uint16_t number)
 
 static struct bgp_dest *rd_lookup(uint16_t number)
 {
-	return rd_lookup_in(vpn(), number);
+	return rd_lookup_in(rib(), number);
 }
 
 static bool rd_present_in(struct bgp_table *table, uint16_t number)
@@ -132,7 +141,7 @@ static bool rd_present_in(struct bgp_table *table, uint16_t number)
 
 static bool rd_present(uint16_t number)
 {
-	return rd_present_in(vpn(), number);
+	return rd_present_in(rib(), number);
 }
 
 /* The locks of the RD's table (-1: no RD), the lookup's own excepted. */
@@ -398,10 +407,76 @@ static void case_more_than_one_event_takes(void)
 	due("the events run", run_release(), 1);
 	due("the tables on the list after the first event", listed(), 1);
 	due("the release scheduled after the first event", scheduled(), 1);
-	due("the RDs after the first event", bgp_table_count(vpn()), 1);
+	due("the RDs after the first event", bgp_table_count(rib()), 1);
 	due("the events run for the rest", run_release(), 1);
 	nothing_left();
 	end("more tables than one event takes go in the next event");
+}
+
+/*
+ * The budget of an event counts the tables it takes off the list, also the
+ * ones it passes over: a held table among them takes a place.
+ */
+static void case_budget_counts_passed_over(void)
+{
+	struct bgp_dest *dest, *holder = NULL;
+	uint16_t number;
+
+	begin();
+	for (number = 0; number <= BGP_RD_TABLES_RELEASE_MAX; number++) {
+		dest = dest_under(2000 + number, "10.9.1.0/24");
+		if (!number)
+			holder = rd_lookup(2000);
+		bgp_dest_unlock_node(dest);
+	}
+	due("the tables on the list", listed(), BGP_RD_TABLES_RELEASE_MAX + 1);
+	due("the events run", run_release(), 1);
+	due("the tables on the list after the first event", listed(), 1);
+	due("the RDs after the first event, the held one among them", bgp_table_count(rib()), 2);
+	due("the held RD after the first event", rd_present(2000), 1);
+	bgp_rd_dest_unlock_node(holder);
+	due("the events run for the rest", run_release(), 1);
+	nothing_left();
+	end("an event counts the held tables it passes over in its budget");
+}
+
+/*
+ * A table that someone holds (as queued work holds a destination and its
+ * table) outlives its detachment at the end of the instance, and numbers
+ * the changes of its destinations itself from then on, the RIB's number
+ * untouched.
+ */
+static void case_detached_held_numbers_its_own(void)
+{
+	struct bgp_dest *dest;
+	struct bgp_table *table;
+	uint64_t rib_version;
+
+	begin();
+	dest = dest_under(70, "10.70.1.0/24");
+	table = bgp_dest_table(dest);
+	bgp_dest_lock_node(dest);
+	bgp_table_lock(table);
+	bgp_bump_version(dest);
+	rib_version = bgp_table_version(rib());
+	bgp_cleanup_routes(&bgp);
+	due("the RD after the cleanup", rd_present(70), 0);
+	due("the table's own locks after the cleanup", table->lock, 1);
+	/*
+	 * Its own counter starts where it stood when the table was made, not
+	 * at the RIB's: today the destination's next number is lower than its
+	 * last. Nothing walks a detached table to compare them.
+	 */
+	bgp_bump_version(dest);
+	due("the version of the destination in the detached table", (long)dest->version,
+	    (long)bgp_table_version(table));
+	due("the RIB's version after a change in the detached table",
+	    (long)bgp_table_version(rib()), (long)rib_version);
+	bgp_dest_unlock_node(dest);
+	bgp_dest_unlock_node(dest);
+	bgp_table_unlock(table);
+	nothing_left();
+	end("a held table detached at the end numbers its own changes");
 }
 
 /*
@@ -454,13 +529,13 @@ static void case_version_outlives_the_table(void)
 	bgp_bump_version(first);
 	bgp_bump_version(first);
 	first_version = first->version;
-	rib_version = bgp_table_version(vpn());
+	rib_version = bgp_table_version(rib());
 	due("the RIB's version after the changes under the RD", (long)rib_version,
 	    (long)first_version);
 	bgp_dest_unlock_node(first);
 	due("the events run", run_release(), 1);
 	due("the RD after the event", rd_present(9), 0);
-	due("the RIB's version after the release", (long)bgp_table_version(vpn()),
+	due("the RIB's version after the release", (long)bgp_table_version(rib()),
 	    (long)rib_version);
 	again = dest_under(9, "10.9.1.0/24");
 	bgp_bump_version(again);
@@ -472,7 +547,7 @@ static void case_version_outlives_the_table(void)
 	bgp_bump_version(other);
 	due("the version of a destination under another RD", (long)other->version,
 	    (long)again->version + 1);
-	due("the RIB's version after the changes under two RDs", (long)bgp_table_version(vpn()),
+	due("the RIB's version after the changes under two RDs", (long)bgp_table_version(rib()),
 	    (long)other->version);
 	bgp_dest_unlock_node(again);
 	bgp_dest_unlock_node(other);
@@ -515,17 +590,24 @@ int main(void)
 	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
 
 	frame_init();
-	case_emptied_and_released();
-	case_filled_again();
-	case_rd_node_held();
-	case_detached_on_the_list();
-	case_two_in_one_turn();
-	case_emptied_twice();
-	case_deletion();
-	case_holder_lets_go();
-	case_more_than_one_event_takes();
-	case_clearing_resumes();
-	case_version_outlives_the_table();
+	for (int round = 0; round < 2; round++) {
+		rib = round ? evpn : vpn;
+		mode = round ? "in unique mode, " : "";
+		case_emptied_and_released();
+		case_filled_again();
+		case_rd_node_held();
+		case_detached_on_the_list();
+		case_two_in_one_turn();
+		case_emptied_twice();
+		case_deletion();
+		case_holder_lets_go();
+		case_more_than_one_event_takes();
+		case_budget_counts_passed_over();
+		case_clearing_resumes();
+		case_version_outlives_the_table();
+		case_detached_held_numbers_its_own();
+	}
+	mode = "";
 	case_purge_skips_rd_tables();
 	frame_fini();
 

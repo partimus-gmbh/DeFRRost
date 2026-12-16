@@ -10,7 +10,7 @@ class TestBgpRdTableRelease(frrtest.TestMultiOut):
 
 
 # The cases in the order the program prints them.
-for case in [
+cases = [
     "an emptied table goes with its RD's node in the event",
     "a table filled again before the event stays",
     "a table whose RD's node is held stays until it empties again",
@@ -20,8 +20,16 @@ for case in [
     "nothing is listed while the instance is deleted, and again after",
     "a table whose RD's node a holder lets go goes in the next event",
     "more tables than one event takes go in the next event",
+    "an event counts the held tables it passes over in its budget",
     "a batch of clearing that resumes holds nothing when it is done",
     "the RIB numbers its changes on across the release of an RD's table",
-    "the purge of an instance going down reads no RD's table as paths",
-]:
-    TestBgpRdTableRelease.okfail("rd table release, %s" % case)
+    "a held table detached at the end numbers its own changes",
+]
+
+# Each case on the VPN RIB (RDs in a trie), then on the EVPN RIB (unique mode).
+for mode in ["", "in unique mode, "]:
+    for case in cases:
+        TestBgpRdTableRelease.okfail("rd table release, %s%s" % (mode, case))
+TestBgpRdTableRelease.okfail(
+    "rd table release, the purge of an instance going down reads no RD's table as paths"
+)
