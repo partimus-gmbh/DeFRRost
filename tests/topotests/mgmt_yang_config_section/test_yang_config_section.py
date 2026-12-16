@@ -3383,19 +3383,22 @@ def test_a_load_waits_for_the_initial_configuration_of_a_backend(tgen):
 #
 
 
-def test_frr_reload_daemon_without_client(tgen):
-    """sharpd has no client of mgmtd and takes nothing of the YANG section:
-    a reload of sharpd alone is not refused for a change of a module other
-    daemons take, as preview and as reload, and leaves the section alone."""
+def test_frr_reload_client_not_running(tgen):
+    """sharpd can have a client of mgmtd and does not run here, so it has
+    not subscribed since mgmtd started: a reload of sharpd alone that
+    changes a module other daemons take is refused, as preview and as
+    reload, and leaves the section alone."""
     r1 = tgen.gears["r1"]
     new = copy(EXPECTED)
     new[MODULE]["l3vpn"].append({"name": "T32", "vrf": "t32"})
     fname = topotest.get_file(with_section(text_part(r1), new))
     try:
         assert any(x.startswith(ROOT) for x in config_subscribers(r1))
+        assert "sharpd" not in [name for name, _ in r1.net.listDaemons()]
         for mode in ("test", "reload"):
             status, out, err = reload_daemon(r1, mode, fname, "sharpd")
-            assert status == 0 and "mgmtd holds" not in err, (mode, out, err)
+            assert status == 1 and "mgmtd holds" in err, (mode, out, err)
+            assert "frr-services" in err and "sharpd" in err, (mode, err)
             assert {MODULE: services(r1)} == EXPECTED
     finally:
         os.unlink(fname)

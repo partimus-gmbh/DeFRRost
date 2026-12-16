@@ -276,10 +276,10 @@ int main(int argc, char **argv)
 	ospf_debug_init();
 	ospf_vrf_init();
 
-	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
+	/* mgmtd owns the lists and the key chains: no commands of their own */
 	access_list_init_new(true);
 	prefix_list_init();
-	keychain_init();
+	keychain_init_new(true);
 
 	/* Configuration processing callback initialization. */
 	cmd_init_config_callbacks(ospf_config_start, ospf_config_end, ospf_config_end);

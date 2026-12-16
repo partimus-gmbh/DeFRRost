@@ -51,12 +51,14 @@ extern "C" {
  * normally only be done from mgmtd.
  */
 #define FRR_LOAD_YANG_LIBRARY (1 << 8)
-/* Set FRR_POLICY_BACKEND when the daemon gets its route-maps and access-
- * and prefix-lists from mgmtd and has no paths of its own there (no
- * frr_daemon_info.mgmt_backend): frr_init() creates the process's client
- * for them (lib/mgmt_be_daemon.h). The daemon initialises the route-map
- * and list engines for a backend. Their configuration is model-driven
- * (lib/model_driven.h).
+/* Set FRR_POLICY_BACKEND when the daemon has no paths of its own in mgmtd
+ * (no frr_daemon_info.mgmt_backend) and takes from it what every client
+ * takes: its host, logging, profile of defaults and, where it loads their
+ * modules, route-maps, access- and prefix-lists and key chains.
+ * frr_init() creates the process's client for them (lib/mgmt_be_daemon.h).
+ * A daemon that loads the route-map or list modules initialises their
+ * engines for a backend. The configuration of the lists and route-maps is
+ * model-driven (lib/model_driven.h).
  */
 #define FRR_POLICY_BACKEND (1 << 10)
 
