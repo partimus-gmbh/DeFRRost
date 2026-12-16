@@ -143,8 +143,8 @@ struct bgp_dest {
 
 	/*
 	 * The selected path, written by the selections (bgp_dest_select())
-	 * and by the reap of the path it names. The path carries
-	 * BGP_PATH_SELECTED as well while both exist.
+	 * and by the reap of the path it names: read through
+	 * bgp_dest_selected() and bgp_path_is_selected().
 	 */
 	struct bgp_path_info *selected;
 

@@ -103,10 +103,8 @@ struct bgp_dest *bgp_path_info_reap(struct bgp_dest *dest, struct bgp_path_info 
 	hook_call(bgp_snmp_update_stats, dest, pi, false);
 
 	/* the reap of the selected path takes the selection with it */
-	if (dest->selected == pi) {
+	if (dest->selected == pi)
 		dest->selected = NULL;
-		UNSET_FLAG(pi->flags_w, BGP_PATH_SELECTED);
-	}
 	/* a destination without paths has nothing left to select */
 	if (!bgp_dest_get_bgp_path_info(dest))
 		bgp_path_dest_selection_taken(dest);
@@ -265,23 +263,16 @@ bool bgp_dest_selected_consistent(struct bgp_dest *dest)
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
 		if (pi == dest->selected)
 			named = true;
-		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED) != 0 && pi != dest->selected)
-			return false;
 		/* a copy for evaluation is never a path of a table */
 		if (CHECK_FLAG(pi->flags, BGP_PATH_COPY_OF_SELECTED))
 			return false;
 	}
-	return named && (!dest->selected || (dest->selected->net == dest &&
-					     CHECK_FLAG(dest->selected->flags, BGP_PATH_SELECTED)));
+	return named && (!dest->selected || dest->selected->net == dest);
 }
 
 void bgp_dest_select(struct bgp_dest *dest, struct bgp_path_info *new_select)
 {
-	if (dest->selected && dest->selected != new_select)
-		UNSET_FLAG(dest->selected->flags_w, BGP_PATH_SELECTED);
 	dest->selected = new_select;
-	if (new_select)
-		SET_FLAG(new_select->flags_w, BGP_PATH_SELECTED);
 #ifdef DEV_BUILD
 	assert(bgp_dest_selected_consistent(dest));
 #endif

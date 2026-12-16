@@ -363,8 +363,7 @@ struct bgp_path_info {
 	};
 #define BGP_PATH_IGP_CHANGED (1 << 0)
 #define BGP_PATH_DAMPED (1 << 1)
-#define BGP_PATH_HISTORY (1 << 2)
-#define BGP_PATH_SELECTED (1 << 3)
+#define BGP_PATH_HISTORY       (1 << 2)
 #define BGP_PATH_VALID (1 << 4)
 #define BGP_PATH_ATTR_CHANGED (1 << 5)
 #define BGP_PATH_DMED_CHECK (1 << 6)

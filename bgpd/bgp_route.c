@@ -3680,16 +3680,13 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 	struct bgp_path_info *unsorted_list_spot = NULL;
 	struct bgp_path_info *unsorted_holddown = NULL;
 
-	old_select = NULL;
+	old_select = bgp_dest_selected(dest);
 	pi = bgp_dest_get_bgp_path_info(dest);
 	while (pi && (CHECK_FLAG(pi->flags, BGP_PATH_UNSORTED) ||
 		      (pi->peer != bgp->peer_self &&
 		       !CHECK_FLAG(pi->peer->sflags, PEER_STATUS_NSF_WAIT) &&
 		       !peer_established(pi->peer->connection)))) {
 		struct bgp_path_info *next = pi->next;
-
-		if (bgp_path_is_selected(pi))
-			old_select = pi;
 
 		/*
 		 * Pull off pi off the list
@@ -3717,12 +3714,6 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 
 		unsorted_list_spot = pi;
 		pi = next;
-	}
-
-	if (!old_select) {
-		old_select = bgp_dest_get_bgp_path_info(dest);
-		if (old_select && !bgp_path_is_selected(old_select))
-			old_select = NULL;
 	}
 
 	if (!unsorted_list)
@@ -9473,7 +9464,7 @@ static bool bgp_upa_is_prefix_unreachable(struct bgp_dest *dest)
 			continue;
 		/*
 		 * NHT clears BGP_PATH_VALID synchronously when import-check
-		 * rejects our UPA blackhole, but BGP_PATH_SELECTED can linger
+		 * rejects our UPA blackhole, but the selection can linger
 		 * until best-path is reprocessed. A path in holddown must not
 		 * count as reachability, or UPA can withdraw and re-originate.
 		 */
@@ -11009,7 +11000,7 @@ static void bgp_remove_route_from_aggregate(struct bgp *bgp, const struct prefix
 	 * OTHER valid paths remaining for this prefix. If not, originate a UPA route.
 	 *
 	 * Note: At the time this function is called (from bgp_aggregate_decrement), the path
-	 * being removed (pi) may still have BGP_PATH_VALID and BGP_PATH_SELECTED flags set,
+	 * being removed (pi) may still have BGP_PATH_VALID set and be the selected path,
 	 * even if it's being withdrawn. This is because mark_for_delete() runs after
 	 * aggregate_decrement(). Therefore, we must SKIP pi when checking for other valid paths.
 	 */
