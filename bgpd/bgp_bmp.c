@@ -1740,8 +1740,8 @@ static bool bmp_targets_sync_reaches(struct bmp_targets *bt, const struct bmp_im
  * The sync of an instance is asked for until every walk that has to send it
  * is past it. The flags are shared by the target's sessions, and each
  * session walks on its own: a flag that outlived the walks would make the
- * next sync walk the instance again, and its live withdrawals would be
- * dropped as sent by a walk that only sends the routes left. So this runs
+ * next sync walk the instance again and send all its routes once more. So
+ * this runs
  * wherever a walk leaves an instance, ends, or goes away with its session.
  */
 static void bmp_sync_requests_prune(struct bmp_targets *bt, afi_t afi, safi_t safi)
@@ -1899,11 +1899,13 @@ static int bmp_sync_cmp(struct bmp *bmp, afi_t afi, safi_t safi, const struct bm
 }
 
 /*
- * Whether the session's sync walk still sends the change of bqe, of the
- * instance bgp: then the queue drops it. The Loc-RIB has no peer position.
+ * Whether the session's sync of the family of bqe still reaches its route
+ * in the instance bgp: the walk to come walks bgp, or the walk under way
+ * has not passed the route. The Loc-RIB has no peer position. Whether the
+ * queue leaves the route to the walk is bmp_fanq_left_to_sync()'s.
  */
-static bool bmp_sync_sends(struct bmp *bmp, const struct bmp_queue_entry *bqe, struct bgp *bgp,
-			   bool locrib)
+static bool bmp_sync_reaches_entry(struct bmp *bmp, const struct bmp_queue_entry *bqe,
+				   struct bgp *bgp, bool locrib)
 {
 	struct bmp_sync_key key = {
 		.bgp = bgp,
@@ -1912,7 +1914,23 @@ static bool bmp_sync_sends(struct bmp *bmp, const struct bmp_queue_entry *bqe, s
 		.peerid = locrib ? 0 : bqe->peerid,
 	};
 
-	return bmp_sync_cmp(bmp, bqe->afi, bqe->safi, &key) > 0;
+	switch (bmp->afistate[bqe->afi][bqe->safi]) {
+	case BMP_AFI_NEEDSYNC:
+		return bmp_sync_walks(bmp->targets, bgp, bqe->afi, bqe->safi);
+	case BMP_AFI_SYNC:
+		return bmp_sync_cmp(bmp, bqe->afi, bqe->safi, &key) > 0;
+	case BMP_AFI_INACTIVE:
+	case BMP_AFI_LIVE:
+		break;
+	}
+	return false;
+}
+
+/* Whether the session leaves the message of a queued route to its sync. */
+static bool bmp_left_to_sync(bool there, bool walk_reaches)
+{
+	return bmp_fanq_left_to_sync(there ? BMP_FANQ_ROUTE_THERE : BMP_FANQ_ROUTE_GONE,
+				     walk_reaches);
 }
 
 /* Whether the walk stands at the destination of the session's last message. */
@@ -2137,27 +2155,9 @@ static bool bmp_wrqueue_locrib(struct bmp *bmp, struct pullwr *pullwr)
 	afi_t afi = bqe->afi;
 	safi_t safi = bqe->safi;
 
-	if (!CHECK_FLAG(bmp->targets->afimon[afi][safi], BMP_MON_LOC_RIB))
+	if (!CHECK_FLAG(bmp->targets->afimon[afi][safi], BMP_MON_LOC_RIB) ||
+	    bmp->afistate[afi][safi] == BMP_AFI_INACTIVE)
 		goto out;
-
-	switch (bmp->afistate[afi][safi]) {
-	case BMP_AFI_INACTIVE:
-		goto out;
-	case BMP_AFI_NEEDSYNC:
-		/* the walk to come sends it, if it walks the instance */
-		peer = QOBJ_GET_TYPESAFE(bqe->peerid, peer);
-		if (!peer || bmp_sync_walks(bmp->targets, peer->bgp, afi, safi))
-			goto out;
-		break;
-	case BMP_AFI_SYNC:
-		/* the walk under way sends it if it has not passed it */
-		peer = QOBJ_GET_TYPESAFE(bqe->peerid, peer);
-		if (peer && bmp_sync_sends(bmp, bqe, peer->bgp, true))
-			goto out;
-		break;
-	case BMP_AFI_LIVE:
-		break;
-	}
 
 	/* skip a queued item of a peer deleted since, or of an instance the
 	 * target stopped importing after it was queued: its Peer Down is out
@@ -2175,6 +2175,9 @@ static bool bmp_wrqueue_locrib(struct bmp *bmp, struct pullwr *pullwr)
 	struct bgp_path_info *bpi;
 
 	bpi = bgp_dest_selected(bn);
+
+	if (bmp_left_to_sync(bpi, bmp_sync_reaches_entry(bmp, bqe, peer->bgp, true)))
+		goto out;
 
 	bpi_num_labels = BGP_PATH_INFO_NUM_LABELS(bpi);
 
@@ -2200,6 +2203,7 @@ static bool bmp_wrqueue(struct bmp *bmp, struct pullwr *pullwr)
 	struct bgp_dest *bn = NULL;
 	uint8_t bpi_num_labels, adjin_num_labels;
 	uint8_t peer_type_flag;
+	bool walk_reaches;
 
 	bqe = bmp_pull(bmp);
 	if (!bqe)
@@ -2208,24 +2212,8 @@ static bool bmp_wrqueue(struct bmp *bmp, struct pullwr *pullwr)
 	afi_t afi = bqe->afi;
 	safi_t safi = bqe->safi;
 
-	switch (bmp->afistate[afi][safi]) {
-	case BMP_AFI_INACTIVE:
+	if (bmp->afistate[afi][safi] == BMP_AFI_INACTIVE)
 		goto out;
-	case BMP_AFI_NEEDSYNC:
-		/* the walk to come sends it, if it walks the instance */
-		peer = QOBJ_GET_TYPESAFE(bqe->peerid, peer);
-		if (!peer || bmp_sync_walks(bmp->targets, peer->bgp, afi, safi))
-			goto out;
-		break;
-	case BMP_AFI_SYNC:
-		/* the walk under way sends it if it has not passed it */
-		peer = QOBJ_GET_TYPESAFE(bqe->peerid, peer);
-		if (peer && bmp_sync_sends(bmp, bqe, peer->bgp, false))
-			goto out;
-		break;
-	case BMP_AFI_LIVE:
-		break;
-	}
 
 	peer = QOBJ_GET_TYPESAFE(bqe->peerid, peer);
 	if (!peer) {
@@ -2244,6 +2232,7 @@ static bool bmp_wrqueue(struct bmp *bmp, struct pullwr *pullwr)
 	bn = bgp_safi_node_lookup(peer->bgp->rib[afi][safi], safi, &bqe->p, prd);
 
 	peer_type_flag = bmp_get_peer_type(peer);
+	walk_reaches = bmp_sync_reaches_entry(bmp, bqe, peer->bgp, false);
 
 	if (CHECK_FLAG(bmp->targets->afimon[afi][safi], BMP_MON_POSTPOLICY)) {
 		struct bgp_path_info *bpi;
@@ -2258,10 +2247,12 @@ static bool bmp_wrqueue(struct bmp *bmp, struct pullwr *pullwr)
 
 		bpi_num_labels = BGP_PATH_INFO_NUM_LABELS(bpi);
 
-		bmp_monitor(bmp, peer->bgp, peer, BMP_PEER_FLAG_L, peer_type_flag, &bqe->p, prd,
-			    bpi ? bpi->attr : NULL, bpi, afi, safi,
-			    bpi ? bpi->uptime : monotime(NULL),
-			    bpi_num_labels ? bpi->extra->labels->label : NULL, bpi_num_labels);
+		if (!bmp_left_to_sync(bpi, walk_reaches))
+			bmp_monitor(bmp, peer->bgp, peer, BMP_PEER_FLAG_L, peer_type_flag, &bqe->p,
+				    prd, bpi ? bpi->attr : NULL, bpi, afi, safi,
+				    bpi ? bpi->uptime : monotime(NULL),
+				    bpi_num_labels ? bpi->extra->labels->label : NULL,
+				    bpi_num_labels);
 	}
 
 	if (CHECK_FLAG(bmp->targets->afimon[afi][safi], BMP_MON_PREPOLICY) &&
@@ -2274,10 +2265,12 @@ static bool bmp_wrqueue(struct bmp *bmp, struct pullwr *pullwr)
 				break;
 		}
 		adjin_num_labels = adjin && adjin->labels ? adjin->labels->num_labels : 0;
-		bmp_monitor(bmp, peer->bgp, peer, 0, peer_type_flag, &bqe->p, prd,
-			    adjin ? adjin->attr : NULL, NULL, afi, safi,
-			    adjin ? adjin->uptime : monotime(NULL),
-			    adjin_num_labels ? &adjin->labels->label[0] : NULL, adjin_num_labels);
+		if (!bmp_left_to_sync(adjin, walk_reaches))
+			bmp_monitor(bmp, peer->bgp, peer, 0, peer_type_flag, &bqe->p, prd,
+				    adjin ? adjin->attr : NULL, NULL, afi, safi,
+				    adjin ? adjin->uptime : monotime(NULL),
+				    adjin_num_labels ? &adjin->labels->label[0] : NULL,
+				    adjin_num_labels);
 	}
 
 out:
