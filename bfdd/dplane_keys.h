@@ -30,9 +30,12 @@ struct bfd_dplane_key_view {
 /*
  * The keys to publish at now, of keys (nkeys of them, in the chain's
  * order): their indexes into chosen, in the order the message takes them,
- * at most slots. signing is the index of the key software signs with at
- * now, BFD_DPLANE_NO_SIGNING for none. Returns their number, and sets
- * *truncated when a key that would be published did not fit.
+ * at most slots. A usable key is published while its send or its accept
+ * lifetime holds or will hold. signing is the index of the key software
+ * signs with at now, BFD_DPLANE_NO_SIGNING for none: it goes first, then
+ * the other keys that hold now, then those that will, each in the chain's
+ * order. Returns their number, and sets *truncated when a key that would
+ * be published did not fit.
  */
 extern size_t bfd_dplane_keys_choose(const struct bfd_dplane_key_view *keys, size_t nkeys,
 				     size_t signing, time_t now, size_t slots, size_t *chosen,
