@@ -45,7 +45,7 @@ NOTE = "!\n! Static routes are in the tree below.\n!\n"
 # the longest VRF name an l3vpn name may give without vrf
 IFNAMSIZ = 15
 
-INVALID = "an IPv6 destination under ip route"
+INVALID = "an IPv6 destination without its prefix length under ip route"
 NOT_READ = "a route line the converter does not read"
 NO_PROFILE = "a BFD profile the file does not define"
 MULTIHOP_ONLINK = "a multi-hop BFD session over an onlink gateway"
@@ -83,6 +83,16 @@ def _address(word):
 
 def _link_local(addr):
     return addr.version == 6 and addr.is_link_local
+
+
+def _is_ipv6_prefix(word):
+    "word is an IPv6 prefix with its length."
+    if "/" not in word:
+        return False
+    try:
+        return ipaddress.ip_network(word, strict=False).version == 6
+    except ValueError:
+        return False
 
 
 def _prefix(word, version):
@@ -244,6 +254,10 @@ def parse(lineno, line, block_vrf=None):
     hop = Hop(lineno, line, _vrf_of_words(words, block_vrf))
     cmd = " ".join(words[:2])
     words = words[2:]
+    if cmd == "ip route" and words and _is_ipv6_prefix(words[0]):
+        # the CLI takes "ip" as an abbreviation of "ipv6": only the ipv6
+        # route command reads the line
+        cmd = "ipv6 route"
     version = 6 if cmd == "ipv6 route" else 4
     hop.lst = "multicast-route" if cmd == "ip mroute" else "route"
     if not words:
