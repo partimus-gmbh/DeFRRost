@@ -22,6 +22,7 @@
 #include "qobj.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_ls_nlri.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_table.h"
@@ -330,6 +331,56 @@ static void case_paused_walk(safi_t safi, const char *name)
 	end(name);
 }
 
+/* The memory type named name, found by a walk of all of them (bgp_ls_nlri.c keeps its own). */
+static int mtype_named(void *arg, struct memgroup *mg, struct memtype *mt)
+{
+	struct memtype **found = arg;
+
+	if (mt && !strcmp(mt->name, (*found)->name)) {
+		*found = mt;
+		return 1;
+	}
+	return 0;
+}
+
+static size_t nlris_allocated(void)
+{
+	static struct memtype named = { .name = "BGP-LS NLRI" };
+	struct memtype *found = &named;
+
+	qmem_walk(mtype_named, &found);
+	return found == &named ? 0 : mtype_stats_alloc(found);
+}
+
+/*
+ * A destination of BGP-LS whose last lock is the walk's: the walk's step
+ * frees it, and its NLRI with it, as the give back of a last lock does.
+ */
+static void case_step_frees_nlri(void)
+{
+	struct bgp_table *table = table_new(SAFI_BGP_LS);
+	size_t nlris_before = nlris_allocated();
+	struct prefix p = ls_prefix(ls_ids[0]);
+	struct bgp_dest *dest, *walked;
+
+	begin();
+	/* the lock of the get stands in for a path */
+	dest = bgp_node_get(table, &p);
+	dest->ls_nlri = bgp_ls_nlri_alloc();
+	walked = bgp_table_top(table);
+	/* the path goes while the walk stands on its destination */
+	bgp_dest_unlock_node(dest);
+	walked = bgp_route_next(walked);
+	if (walked)
+		bad("  the walk goes on to a destination after the only one\n");
+	if (bgp_table_count(table))
+		bad("  %lu destinations left\n", bgp_table_count(table));
+	if (nlris_allocated() != nlris_before)
+		bad("  %zu NLRIs allocated, not %zu\n", nlris_allocated(), nlris_before);
+	bgp_table_finish(&table);
+	end("BGP-LS frees the NLRI of a destination a walk's step frees");
+}
+
 int main(void)
 {
 	size_t nodes_before, tables_before;
@@ -349,6 +400,7 @@ int main(void)
 	case_walk_order(SAFI_FLOWSPEC, "FlowSpec walks in the order of its keys");
 	case_exact_lookup(SAFI_FLOWSPEC, "FlowSpec finds a key and nothing else");
 	case_paused_walk(SAFI_FLOWSPEC, "FlowSpec goes on after a destination gone while paused");
+	case_step_frees_nlri();
 
 	begin();
 	if (mtype_stats_alloc(MTYPE_BGP_NODE) != nodes_before)

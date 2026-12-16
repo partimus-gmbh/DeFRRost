@@ -17,6 +17,7 @@ for case in [
     "FlowSpec walks in the order of its keys",
     "FlowSpec finds a key and nothing else",
     "FlowSpec goes on after a destination gone while paused",
+    "BGP-LS frees the NLRI of a destination a walk's step frees",
     "every destination and table is freed",
 ]:
     TestBgpExactMatchTables.okfail("exact match tables, %s" % case)
