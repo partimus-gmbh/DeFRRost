@@ -1008,8 +1008,8 @@ extern void bgp_static_redo_import_check(struct bgp *bgp);
 extern void bgp_purge_static_redist_routes(struct bgp *bgp);
 extern void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 			      struct bgp_static *s, afi_t afi, safi_t safi);
-extern void bgp_static_withdraw(struct bgp *bgp, const struct prefix *p,
-				afi_t afi, safi_t safi, struct prefix_rd *prd);
+extern void bgp_static_withdraw(struct bgp *bgp, const struct prefix *p, afi_t afi, safi_t safi,
+				const struct prefix_rd *prd);
 
 /* this is primarily for MPLS-VPN */
 extern void bgp_update(struct peer *peer, const struct prefix *p,
@@ -1147,10 +1147,8 @@ extern bool bgp_advmap_permits(struct route_map *amap, struct peer *peer, struct
 			       struct bgp_path_info *pi);
 
 /* for encap/vpn */
-extern struct bgp_dest *bgp_safi_node_lookup(struct bgp_table *table,
-					     safi_t safi,
-					     const struct prefix *p,
-					     struct prefix_rd *prd);
+extern struct bgp_dest *bgp_safi_node_lookup(struct bgp_table *table, safi_t safi,
+					     const struct prefix *p, const struct prefix_rd *prd);
 extern void bgp_path_info_restore(struct bgp_dest *dest,
 				  struct bgp_path_info *path);
 

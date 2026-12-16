@@ -223,7 +223,7 @@ enum bgp_cfg_result bgp_af_network_set(struct bgp *bgp, afi_t afi, safi_t safi,
 
 	bgp_static->valid = 1;
 	if (need_update)
-		bgp_static_withdraw(bgp, p, afi, safi, NULL);
+		bgp_static_withdraw(bgp, p, afi, safi, prd);
 
 	if (!bgp_static->backdoor)
 		bgp_static_update(bgp, p, bgp_static, afi, safi);

@@ -358,9 +358,8 @@ struct bgp_dest *bgp_afi_node_get(struct bgp_table *table, afi_t afi,
 	return dest;
 }
 
-struct bgp_dest *bgp_safi_node_lookup(struct bgp_table *table, safi_t safi,
-				      const struct prefix *p,
-				      struct prefix_rd *prd)
+struct bgp_dest *bgp_safi_node_lookup(struct bgp_table *table, safi_t safi, const struct prefix *p,
+				      const struct prefix_rd *prd)
 {
 	struct bgp_dest *dest;
 	struct bgp_dest *pdest BGP_DEST_AUTOUNLOCK = NULL;
@@ -370,7 +369,7 @@ struct bgp_dest *bgp_safi_node_lookup(struct bgp_table *table, safi_t safi,
 
 	if ((safi == SAFI_MPLS_VPN) || (safi == SAFI_ENCAP)
 	    || (safi == SAFI_EVPN)) {
-		pdest = bgp_node_lookup(table, (struct prefix *)prd);
+		pdest = bgp_node_lookup(table, (const struct prefix *)prd);
 		if (!pdest)
 			return NULL;
 
@@ -9772,8 +9771,8 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 	aspath_unintern(&attr.aspath);
 }
 
-void bgp_static_withdraw(struct bgp *bgp, const struct prefix *p, afi_t afi,
-			 safi_t safi, struct prefix_rd *prd)
+void bgp_static_withdraw(struct bgp *bgp, const struct prefix *p, afi_t afi, safi_t safi,
+			 const struct prefix_rd *prd)
 {
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
@@ -9885,13 +9884,9 @@ void bgp_static_delete(struct bgp *bgp)
 					if (!bgp_static)
 						continue;
 
-					bgp_static_withdraw(bgp,
-							    bgp_dest_get_prefix(
-								    rm),
-							    AFI_IP, safi,
-							    (struct prefix_rd *)
-								    bgp_dest_get_prefix(
-									    dest));
+					bgp_static_withdraw(bgp, bgp_dest_get_prefix(rm), afi, safi,
+							    (struct prefix_rd *)bgp_dest_get_prefix(
+								    dest));
 					bgp_static_free(bgp_static);
 					bgp_dest_set_bgp_static_info(rm,
 								     NULL);
