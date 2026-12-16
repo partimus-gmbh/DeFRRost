@@ -26,6 +26,7 @@ mgmtd_libmgmt_be_nb_la_SOURCES = \
 	isisd/isis_nb_check.c \
 	zebra/zebra_cli.c \
 	zebra/dplane_fpm_nl_cli.c \
+	zebra/zebra_router_model.c \
 	zebra/zebra_services_model.c \
 	zebra/zebra_services_resolve.c \
 	bgpd/bgp_model_rules.c \
@@ -76,6 +77,7 @@ noinst_HEADERS += \
 	mgmtd/mgmt_txn_priv.h \
 	zebra/zebra_cli.h \
 	zebra/dplane_fpm_nl_cli.h \
+	zebra/zebra_router_model.h \
 	# end
 
 sbin_PROGRAMS += mgmtd/mgmtd
@@ -94,6 +96,7 @@ mgmtd_mgmtd_SOURCES = \
 	mgmtd/mgmt_main.c \
 	# end
 nodist_mgmtd_mgmtd_SOURCES = \
+	yang/frr-router.yang.c \
 	yang/frr-zebra.yang.c \
 	yang/frr-bfd.yang.c \
 	yang/frr-zebra-fpm.yang.c \
