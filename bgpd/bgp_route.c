@@ -9223,13 +9223,16 @@ static void bgp_cleanup_table(struct bgp *bgp, struct bgp_table *table, afi_t af
 	}
 }
 
+static void bgp_cleanup_rd_table(struct bgp_table *rd_table, void *arg)
+{
+	bgp_cleanup_table(arg, rd_table, rd_table->afi, rd_table->safi);
+}
+
 /* Delete all kernel routes. */
 void bgp_cleanup_routes(struct bgp *bgp)
 {
 	safi_t safi;
 	afi_t afi;
-	struct bgp_dest *dest;
-	struct bgp_table *table;
 
 	FOREACH_AFI_SAFI (afi, safi) {
 		if (!bgp_table_rd_root(bgp->rib[afi][safi])) {
@@ -9237,18 +9240,8 @@ void bgp_cleanup_routes(struct bgp *bgp)
 			continue;
 		}
 
-		/*
-		 * VPN and ENCAP and EVPN tables are two-level (RD is top level)
-		 */
-		for (dest = bgp_table_top(bgp->rib[afi][safi]); dest; dest = bgp_route_next(dest)) {
-			table = bgp_dest_get_bgp_table_info(dest);
-			if (!table)
-				continue;
-			bgp_cleanup_table(bgp, table, afi, safi);
-			dest = bgp_dest_table_detach(dest);
-
-			assert(dest);
-		}
+		/* VPN and ENCAP and EVPN tables are two-level (RD is top level) */
+		bgp_rd_tables_teardown(bgp->rib[afi][safi], bgp_cleanup_rd_table, bgp);
 	}
 }
 
@@ -9825,58 +9818,56 @@ void bgp_static_add(struct bgp *bgp)
 
 /* Called from bgp_delete().  Delete all static routes from the BGP
    instance. */
+/* Withdraw and forget every static network under the RD of rd_table. */
+static void bgp_static_delete_rd(struct bgp_table *rd_table, void *arg)
+{
+	struct bgp *bgp = arg;
+	struct bgp_static *bgp_static;
+	struct bgp_dest *rm;
+
+	for (rm = bgp_table_top(rd_table); rm; rm = bgp_route_next(rm)) {
+		bgp_static = bgp_dest_get_bgp_static_info(rm);
+		if (!bgp_static)
+			continue;
+
+		bgp_static_withdraw(bgp, bgp_dest_get_prefix(rm), rd_table->afi, rd_table->safi,
+				    &rd_table->rd);
+		bgp_static_free(bgp_static);
+		bgp_dest_set_bgp_static_info(rm, NULL);
+		rm = bgp_dest_unlock_node(rm);
+		assert(rm);
+	}
+}
+
 void bgp_static_delete(struct bgp *bgp)
 {
 	afi_t afi;
 	safi_t safi;
 	struct bgp_dest *dest;
-	struct bgp_dest *rm;
-	struct bgp_table *table;
 	struct bgp_static *bgp_static;
 
-	FOREACH_AFI_SAFI (afi, safi)
+	FOREACH_AFI_SAFI (afi, safi) {
+		if (bgp_table_rd_root(bgp->static_routes[afi][safi])) {
+			bgp_rd_tables_teardown(bgp->static_routes[afi][safi], bgp_static_delete_rd,
+					       bgp);
+			continue;
+		}
 		for (dest = bgp_table_top(bgp->static_routes[afi][safi]); dest;
 		     dest = bgp_route_next(dest)) {
 			if (dest->srv6_unicast)
 				bgp_srv6_unicast_unregister_route(dest);
 
-			if (!bgp_dest_has_bgp_path_info_data(dest))
+			bgp_static = bgp_dest_get_bgp_static_info(dest);
+			if (!bgp_static)
 				continue;
 
-			if (bgp_table_rd_root(bgp->static_routes[afi][safi])) {
-				table = bgp_dest_get_bgp_table_info(dest);
-
-				for (rm = bgp_table_top(table); rm;
-				     rm = bgp_route_next(rm)) {
-					bgp_static =
-						bgp_dest_get_bgp_static_info(
-							rm);
-					if (!bgp_static)
-						continue;
-
-					bgp_static_withdraw(bgp, bgp_dest_get_prefix(rm), afi, safi,
-							    (struct prefix_rd *)bgp_dest_get_prefix(
-								    dest));
-					bgp_static_free(bgp_static);
-					bgp_dest_set_bgp_static_info(rm,
-								     NULL);
-					rm = bgp_dest_unlock_node(rm);
-					assert(rm);
-				}
-
-				dest = bgp_dest_table_detach(dest);
-				assert(dest);
-			} else {
-				bgp_static = bgp_dest_get_bgp_static_info(dest);
-				bgp_static_withdraw(bgp,
-						    bgp_dest_get_prefix(dest),
-						    afi, safi, NULL);
-				bgp_static_free(bgp_static);
-				bgp_dest_set_bgp_static_info(dest, NULL);
-				dest = bgp_dest_unlock_node(dest);
-				assert(dest);
-			}
+			bgp_static_withdraw(bgp, bgp_dest_get_prefix(dest), afi, safi, NULL);
+			bgp_static_free(bgp_static);
+			bgp_dest_set_bgp_static_info(dest, NULL);
+			dest = bgp_dest_unlock_node(dest);
+			assert(dest);
 		}
+	}
 }
 
 void bgp_static_redo_import_check(struct bgp *bgp)

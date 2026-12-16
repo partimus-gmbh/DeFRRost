@@ -5451,7 +5451,6 @@ void bgp_free(struct bgp *bgp)
 {
 	afi_t afi;
 	safi_t safi;
-	struct bgp_dest *dest;
 	struct bgp_rmap *rmap;
 
 	hook_call(bgp_inst_free, bgp);
@@ -5470,15 +5469,8 @@ void bgp_free(struct bgp *bgp)
 
 	FOREACH_AFI_SAFI (afi, safi) {
 		/* Special handling for 2-level routing tables. */
-		if (bgp_table_rd_root(bgp->rib[afi][safi])) {
-			for (dest = bgp_table_top(bgp->rib[afi][safi]); dest;
-			     dest = bgp_route_next(dest)) {
-				if (!bgp_dest_get_bgp_table_info(dest))
-					continue;
-				dest = bgp_dest_table_detach(dest);
-				assert(dest);
-			}
-		}
+		if (bgp_table_rd_root(bgp->rib[afi][safi]))
+			bgp_rd_tables_teardown(bgp->rib[afi][safi], NULL, NULL);
 		if (bgp->static_routes[afi][safi])
 			bgp_table_finish(&bgp->static_routes[afi][safi]);
 		if (bgp->aggregate[afi][safi])

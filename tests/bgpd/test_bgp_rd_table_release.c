@@ -213,6 +213,18 @@ static void nothing_left(void)
 	due("the nodes allocated", MTYPE_BGP_NODE->n_alloc, nodes_before);
 }
 
+/*
+ * The end of the instance takes its RD tables out of its RIBs, as
+ * bgp_delete() does, and the frame is taken back for the next case.
+ */
+static void instance_end(void)
+{
+	SET_FLAG(bgp.flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	bgp_rd_tables_release_stop(&bgp);
+	bgp_cleanup_routes(&bgp);
+	UNSET_FLAG(bgp.flags, BGP_FLAG_DELETE_IN_PROGRESS);
+}
+
 static void frame_init(void)
 {
 	afi_t afi;
@@ -310,7 +322,7 @@ static void case_detached_on_the_list(void)
 	dest = dest_under(4, "10.4.1.0/24");
 	bgp_dest_unlock_node(dest);
 	due("the tables on the list", listed(), 1);
-	bgp_cleanup_routes(&bgp);
+	instance_end();
 	due("the RD after the cleanup", rd_present(4), 0);
 	/* a detach takes the table off the list first: it goes at once */
 	due("the tables on the list after the cleanup", listed(), 0);
@@ -418,7 +430,7 @@ static void case_late_give_back(void)
 	bgp_dest_unlock_node(dest);
 	due("the events run", run_release(), 0);
 	/* the end of the instance detaches the table its holder still holds */
-	bgp_cleanup_routes(&bgp);
+	instance_end();
 	due("the RD's table after the cleanup", rd_table_locks(61), -1);
 	due("the RD's node after the cleanup", rd_present(61), 0);
 	due("the RD of the detached table", !memcmp(&held->rd, &prd, sizeof(prd)), 1);
@@ -541,7 +553,7 @@ static void case_detached_held_numbers_its_own(void)
 	bgp_table_lock(table);
 	bgp_bump_version(dest);
 	rib_version = bgp_table_version(rib());
-	bgp_cleanup_routes(&bgp);
+	instance_end();
 	due("the RD after the cleanup", rd_present(70), 0);
 	due("the table's own locks after the cleanup", table->lock, 1);
 	/*
