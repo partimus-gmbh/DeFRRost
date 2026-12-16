@@ -13,6 +13,8 @@ frr-static in mgmtd: what mgmtd refuses beside the schema.
   in a VRF where frr-static has routes, and a change of the VRF of an
   l3vpn alone that brings its routes into such a VRF. Running stays as
   it was.
+- A blackhole is an ECMP set of its own: a next hop that forwards with
+  its distance and metric is refused.
 - The outer source of SRv6 of a next hop is a unicast address other than
   ::1, also where it is not written in its shortest form.
 """
@@ -189,6 +191,40 @@ def test_vrf_of_an_l3vpn_moved_onto_classic_refused(tgen):
     ]
     assert vrfs == ["blue"], running
     clear(r1, ["ip route 10.1.0.0/16 blackhole vrf red"])
+
+
+@pytest.mark.parametrize(
+    "blackhole,gateway,shared",
+    [
+        ({}, {}, "distance 1 and metric 0"),
+        (
+            {"distance": 7, "metric": 3},
+            {"distance": 7, "metric": 3},
+            "distance 7 and metric 3",
+        ),
+    ],
+)
+def test_blackhole_beside_forwarding_refused(tgen, blackhole, gateway, shared):
+    """A blackhole is an ECMP set of its own: a gateway with its distance
+    and metric is refused. At another distance the same route is taken."""
+    r1 = tgen.gears["r1"]
+    clear(r1)
+    route = {
+        "prefix": "10.0.0.0/8",
+        "blackhole": blackhole,
+        "gateway": [dict(address="10.0.1.2", **gateway)],
+    }
+    edit_refused(
+        r1,
+        "merge",
+        SERVICES,
+        l3vpn("default", [route]),
+        "the blackhole and a next hop that forwards share " + shared,
+        SERVICES,
+    )
+    route["blackhole"] = {"distance": 250}
+    edit_ok(r1, "merge", SERVICES, l3vpn("default", [route]))
+    clear(r1)
 
 
 @pytest.mark.parametrize(

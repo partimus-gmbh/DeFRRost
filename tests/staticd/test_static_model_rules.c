@@ -7,6 +7,8 @@
  * - a prefix with bits set past its length is stored masked, in every
  *   list of routes, so beside its masked prefix it is a duplicate;
  * - the outer source of SRv6 is a unicast address other than ::1;
+ * - a blackhole is an ECMP set of its own: a next hop that forwards with
+ *   its distance and metric is refused, in every list of routes;
  * - one model at a time: routes of frr-static and of frr-staticd in one
  *   VRF are refused naming both, whichever side the commit changes, the
  *   VRF of an l3vpn included. The static SIDs of frr-staticd and an
@@ -424,6 +426,40 @@ static void encap_source_cases(void)
 		(const char *const[]){ "not ff05::2", NULL });
 }
 
+/* a route of prefix 10.0.0.0/8 with a blackhole of bh and a gateway of gw (their members) */
+#define BH_GW(bh, gw)                                                                             \
+	DFLT(ROUTE("10.0.0.0/8",                                                                  \
+		   "\"blackhole\": {" bh "}, \"gateway\": [{\"address\": \"192.0.2.1\"" gw "}]"))
+
+static void blackhole_cases(void)
+{
+	static const char *const shared[] = {
+		"route[prefix='10.0.0.0/8']: the blackhole and a next hop that forwards share distance 1 and metric 0",
+		NULL,
+	};
+
+	refused("blackhole: beside a gateway, both unset", EMPTY, BH_GW("", ""), shared);
+	refused("blackhole: at distance 1 beside a gateway of none", EMPTY,
+		BH_GW("\"distance\": 1", ""), shared);
+	refused("blackhole: beside a gateway, both at distance 7 and metric 3", EMPTY,
+		BH_GW("\"distance\": 7, \"metric\": 3", ", \"distance\": 7, \"metric\": 3"),
+		(const char *const[]){ "share distance 7 and metric 3", NULL });
+	refused("blackhole: of a kernel table's route beside an interface", EMPTY,
+		DFLT("\"table\": [{\"id\": 7, " ROUTE(
+			"10.0.0.0/8",
+			"\"blackhole\": {}, \"interface\": [{\"name\": \"eth0\"}]") "}]"),
+		(const char *const[]){ "table[id='7']/route[prefix='10.0.0.0/8']",
+				       "share distance 1 and metric 0", NULL });
+	refused("blackhole: of a multicast route beside a gateway on an interface", EMPTY,
+		DFLT("\"multicast-route\": [{\"prefix\": \"10.0.0.0/8\", \"blackhole\": {}, \"gateway-on-interface\": [{\"address\": \"192.0.2.1\", \"interface\": \"eth0\"}]}]"),
+		(const char *const[]){ "multicast-route[prefix='10.0.0.0/8']", NULL });
+	refused("blackhole: moved to the gateway's distance", BH_GW("\"distance\": 250", ""),
+		BH_GW("", ""), shared);
+	taken("blackhole: at distance 250 behind a gateway", EMPTY, BH_GW("\"distance\": 250", ""));
+	taken("blackhole: at metric 5 beside a gateway", EMPTY, BH_GW("\"metric\": 5", ""));
+	taken("blackhole: alone", EMPTY, DFLT(ROUTE("10.0.0.0/8", BLACKHOLE)));
+}
+
 static void one_model_cases(void)
 {
 	/* each alone, and in VRFs of their own */
@@ -511,6 +547,7 @@ int main(int argc, char **argv)
 	schema_cases();
 	prefix_cases();
 	encap_source_cases();
+	blackhole_cases();
 	one_model_cases();
 
 	printf("end.\n");
