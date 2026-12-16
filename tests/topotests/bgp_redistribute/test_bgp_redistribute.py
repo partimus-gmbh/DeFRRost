@@ -34,6 +34,7 @@ import pytest
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
@@ -112,13 +113,14 @@ def test_2a_add_existing_route_same_type():
 
     step("2a. Add static route with different metric, verify BGP route updates")
 
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         no ip route 10.0.0.0/24 Null0
         ip route 10.0.0.0/24 Null0 tag 100
         end
-        """
+        """,
     )
 
     def _check():
@@ -239,13 +241,14 @@ def test_2c_attribute_change_causes_routemap_deny():
 
     step("2c-3. Change route tag from 100 to 200")
 
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         no ip route 10.0.0.0/24 Null0 tag 100
         ip route 10.0.0.0/24 Null0 tag 200
         end
-        """
+        """,
     )
 
     step("2c-4. Verify route is withdrawn (tag 200 not permitted)")
@@ -260,7 +263,8 @@ def test_2c_attribute_change_causes_routemap_deny():
 
     step("2c-5. Cleanup: restore route with tag 100 and remove route-map")
 
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         no ip route 10.0.0.0/24 Null0 tag 200
@@ -269,7 +273,7 @@ def test_2c_attribute_change_causes_routemap_deny():
         address-family ipv4 unicast
         redistribute static
         end
-        """
+        """,
     )
 
     def _check_restored():
@@ -389,12 +393,13 @@ def test_4_delete_existing_route():
 
     step("4. Delete static route, verify withdrawn from BGP")
 
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         no ip route 10.0.0.0/24 Null0 tag 100
         end
-        """
+        """,
     )
 
     def _check():
@@ -403,12 +408,13 @@ def test_4_delete_existing_route():
     _, result = topotest.run_and_expect(_check, None, count=30, wait=1)
     assert result is None, "Route not withdrawn after deletion"
 
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         ip route 10.0.0.0/24 Null0
         end
-        """
+        """,
     )
 
     def _check_back():
@@ -605,7 +611,8 @@ def test_7_multiple_redistribute_types():
 
     step("7. Configure both redistribute static and connected")
 
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         ip route 10.1.0.0/24 Null0
@@ -617,7 +624,7 @@ def test_7_multiple_redistribute_types():
         redistribute static
         redistribute connected
         end
-        """
+        """,
     )
 
     def _check_both():

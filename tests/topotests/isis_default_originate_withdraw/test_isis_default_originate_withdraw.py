@@ -21,6 +21,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.common_config import step
 from lib.topogen import Topogen, get_topogen
@@ -84,7 +85,7 @@ def test_default_withdrawn_without_error():
     r1 = tgen.gears["r1"]
 
     step("Remove r1's static default: r2 loses the IS-IS default")
-    r1.vtysh_cmd("configure terminal\nno ip route 0.0.0.0/0 blackhole")
+    static_model.vtysh_cmd(r1, "configure terminal\nno ip route 0.0.0.0/0 blackhole")
     test_func = functools.partial(_isis_default, tgen.gears["r2"], False)
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=1)
     assert result is None, result

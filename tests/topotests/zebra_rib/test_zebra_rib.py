@@ -26,6 +26,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
 from lib.topogen import Topogen, TopoRouter, get_topogen
@@ -145,14 +146,15 @@ def test_zebra_kernel_route_vrf():
     step("Add routes in table 1")
     r1.run("ip route add blackhole default table {}".format(table_id))
 
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
 configure terminal
  ip route 10.0.0.0/24 blackhole table {}
  ip route 10.1.0.0/24 192.168.211.254 nexthop-vrf default table {}
 """.format(
             table_id, table_id
-        )
+        ),
     )
 
     json_file = "{}/r1/v4_route_table_1_no_vrf.json".format(CWD)
@@ -177,7 +179,8 @@ configure terminal
     r1.run("ip link set dev r1-eth0 master {}".format(vrf))
 
     step("Add static routes to VRF {}".format(vrf))
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
 configure terminal
  vrf {}
@@ -185,7 +188,7 @@ configure terminal
   ip route 10.3.0.0/24 192.168.212.254 nexthop-vrf default
 """.format(
             vrf
-        )
+        ),
     )
 
     json_file = "{}/r1/v4_route_table_1_vrf_red.json".format(CWD)
@@ -401,11 +404,12 @@ def test_zebra_kernel_override():
         pytest.skip("skipped because of previous test failure")
 
     r1 = tgen.gears["r1"]
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         conf
         ip route 4.5.1.0/24 192.168.216.3
-        """
+        """,
     )
     json_file = "{}/r1/v4_route_1_static_override.json".format(CWD)
     expected = json.loads(open(json_file).read())
@@ -419,11 +423,12 @@ def test_zebra_kernel_override():
     logger.info(
         "Test that the removal of the static route allows the kernel to take back over"
     )
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         conf
         no ip route 4.5.1.0/24 192.168.216.3
-        """
+        """,
     )
     json_file = "{}/r1/v4_route_1.json".format(CWD)
     expected = json.loads(open(json_file).read())
@@ -554,17 +559,19 @@ def test_route_map_usage():
         },
     )
     sleep(4)
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         conf
         ip route 10.100.100.100/32 192.168.216.3
-        """
+        """,
     )
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         conf
         ip route 10.100.100.101/32 10.0.0.44
-        """
+        """,
     )
     r1.vtysh_cmd(
         """
@@ -716,13 +723,14 @@ def test_allow_external_route_update_kernel_delete_behavior():
         )
 
     # Make sure the test starts from a clean state.
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         conf
         no ip route {} {}
         """.format(
             prefix, nexthop
-        )
+        ),
     )
 
     #
@@ -741,13 +749,14 @@ def test_allow_external_route_update_kernel_delete_behavior():
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, result
 
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         conf
         ip route {} {}
         """.format(
             prefix, nexthop
-        )
+        ),
     )
 
     test_func = partial(check_route_in_zebra, True, True)
@@ -780,21 +789,23 @@ def test_allow_external_route_update_kernel_delete_behavior():
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, result
 
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         conf
         no ip route {} {}
         """.format(
             prefix, nexthop
-        )
+        ),
     )
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         conf
         ip route {} {}
         """.format(
             prefix, nexthop
-        )
+        ),
     )
 
     test_func = partial(check_route_in_zebra, True, True)
@@ -816,13 +827,14 @@ def test_allow_external_route_update_kernel_delete_behavior():
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, result
 
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         conf
         no ip route {} {}
         """.format(
             prefix, nexthop
-        )
+        ),
     )
     r1.run("ip route del {} via {} dev r1-eth0 || true".format(prefix, nexthop))
 

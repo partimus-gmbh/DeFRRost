@@ -20,6 +20,7 @@ import sys
 import pytest
 import glob
 from time import sleep
+from lib import static_model
 from lib.topolog import logger
 
 pytestmark = [
@@ -584,7 +585,9 @@ def test_nexthop_groups():
 
     # static route nexthops can recurse to
 
-    net["r1"].cmd('vtysh -c "c t" -c "ip route 6.6.6.0/24 1.1.1.1"')
+    static_model.vtysh_args(
+        net["r1"], 'vtysh -c "c t" -c "ip route 6.6.6.0/24 1.1.1.1"'
+    )
 
     # Make routes that point to themselves in ecmp
 
@@ -662,7 +665,9 @@ def test_nexthop_groups():
     net["r1"].cmd('vtysh -c "sharp remove routes 4.4.4.2 1"')
     net["r1"].cmd('vtysh -c "sharp remove routes 5.5.5.1 1"')
     net["r1"].cmd('vtysh -c "sharp remove routes 6.6.6.1 4"')
-    net["r1"].cmd('vtysh -c "c t" -c "no ip route 6.6.6.0/24 1.1.1.1"')
+    static_model.vtysh_args(
+        net["r1"], 'vtysh -c "c t" -c "no ip route 6.6.6.0/24 1.1.1.1"'
+    )
 
 
 def test_ospfv2_interfaces():

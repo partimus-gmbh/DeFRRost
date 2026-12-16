@@ -16,6 +16,7 @@ import platform
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok, edit_refused
@@ -261,11 +262,12 @@ def test_zebra_urib_import(request):
     assert result is None, result
 
     step("Add a new static route and verify it gets added")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         conf term
          ip route 10.20.0.0/24 10.10.0.2 table 10
-        """
+        """,
     )
 
     sync_json_file = "{}/r1/import_table_3.json".format(CWD)
@@ -275,11 +277,12 @@ def test_zebra_urib_import(request):
     assert result is None, '"r1" JSON output mismatches'
 
     step("Remove the static route and verify it gets removed")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         conf term
          no ip route 10.20.0.0/24 10.10.0.2 table 10
-        """
+        """,
     )
 
     expected = json.loads(open(import_json_file).read())
@@ -415,11 +418,12 @@ def test_zebra_static_route_preferred_over_sharp_import(request):
     table_import(r1, "ipv4-unicast", 10, distance=123)
 
     step("Install a static route into table 10")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         f"""
         conf term
          ip route {prefix} 10.0.0.2 table 10
-        """
+        """,
     )
 
     step(
@@ -543,11 +547,12 @@ def test_zebra_mrib_import(request):
     assert result is None, result
 
     step("Add a new static route and verify it gets added")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         conf term
          ip route 10.20.0.0/24 10.10.0.2 table 10
-        """
+        """,
     )
 
     sync_json_file = "{}/r1/import_mrib_table_3.json".format(CWD)
@@ -557,11 +562,12 @@ def test_zebra_mrib_import(request):
     assert result is None, '"r1" JSON output mismatches'
 
     step("Remove the static route and verify it gets removed")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         conf term
          no ip route 10.20.0.0/24 10.10.0.2 table 10
-        """
+        """,
     )
 
     expected = json.loads(open(import_json_file).read())

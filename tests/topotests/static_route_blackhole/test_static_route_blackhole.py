@@ -15,6 +15,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 
@@ -90,13 +91,14 @@ def test_static_route_blackhole():
 
     # Try to delete blackhole static routes with a wrong blackhole types.
     # The routes should not be deleted.
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         no ip route 10.0.0.1/32 reject
         no ip route 10.0.0.2/32 blackhole
         no ip route 10.0.0.3/32 reject
-        """
+        """,
     )
 
     test_func = functools.partial(

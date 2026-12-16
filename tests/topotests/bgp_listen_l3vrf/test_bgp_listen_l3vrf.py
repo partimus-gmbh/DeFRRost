@@ -35,6 +35,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 from lib.common_check import ip_check_path_selection, iproute2_check_path_selection
 from lib.common_config import (
@@ -174,13 +175,14 @@ def test_add_vrf():
     r3.cmd("ip link add link r3-eth1 dev r3-eth1.100 type vlan id 100")
     shutdown_bringup_interface_in_kernel(r3.tgen, r3.name, "r3-eth1.100", True)
 
-    r3.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r3,
         """
         configure terminal
         interface r3-eth1.100
          ip address 172.31.0.3/24
         ip route 192.0.102.1/32 172.31.0.1
-        """
+        """,
     )
 
     test_func = functools.partial(check_port_179_open, "r1-cust")
@@ -189,7 +191,8 @@ def test_add_vrf():
     assert res is None, assertmsg
 
     step("setting r1-cust up")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
          interface r1-loop1 vrf r1-cust
@@ -197,7 +200,7 @@ def test_add_vrf():
          interface r1-eth1.100 vrf r1-cust
           ip address 172.31.0.1/24
         ip route 192.0.2.3/32 172.31.0.3 vrf r1-cust
-        """
+        """,
     )
 
     test_func = functools.partial(check_port_179_open, "r1-cust")

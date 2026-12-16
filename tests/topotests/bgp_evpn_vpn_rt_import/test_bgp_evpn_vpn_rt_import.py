@@ -52,6 +52,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.mgmt_edit import edits_ok, edits_refused
 from lib.topogen import Topogen, get_topogen
@@ -499,9 +500,10 @@ def test_lsp_to_vtep():
     tgen = _skip_on_failure()
     r1 = tgen.gears["r1"]
 
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         "configure terminal\nip route %s/32 %s r1-eth0 onlink label %d"
-        % (R2_VTEP, R2_VTEP, LSP_LABEL)
+        % (R2_VTEP, R2_VTEP, LSP_LABEL),
     )
     _expect_zebra(
         r1,

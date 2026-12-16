@@ -41,6 +41,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import system_config, topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import (
@@ -850,11 +851,12 @@ def test_prefix_removal_restore():
 
     # Step 2: Remove static prefix
     logger.info("Step 2: Removing static prefix 192.0.2.0/24 on r1")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         no ip route 192.0.2.0/24 Null0
-    """
+    """,
     )
 
     # Step 3: Verify prefix NLRI is withdrawn
@@ -883,11 +885,12 @@ def test_prefix_removal_restore():
 
     # Step 4: Restore static prefix
     logger.info("Step 4: Restoring static prefix 192.0.2.0/24 on r1")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         ip route 192.0.2.0/24 Null0
-    """
+    """,
     )
 
     # Step 5: Verify prefix NLRI is re-advertised
@@ -1162,11 +1165,12 @@ def test_static_route_removal_restore():
 
     # Step 2: Remove static route
     logger.info("Step 2: Removing static route 192.0.2.0/24 on r1")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         no ip route 192.0.2.0/24 Null0
-    """
+    """,
     )
 
     # Step 3: Verify ipv4Prefix count drops by 2
@@ -1195,11 +1199,12 @@ def test_static_route_removal_restore():
 
     # Step 4: Restore static route
     logger.info("Step 4: Restoring static route 192.0.2.0/24 on r1")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         ip route 192.0.2.0/24 Null0
-    """
+    """,
     )
 
     # Step 5: Verify ipv4Prefix count is restored

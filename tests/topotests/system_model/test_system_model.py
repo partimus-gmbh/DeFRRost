@@ -48,6 +48,7 @@ import shlex
 import time
 
 import pytest
+from lib import static_model
 from lib.md_cli import md, md_ok, terminal
 from lib.mgmt_edit import (
     config_loads_ok,
@@ -420,7 +421,7 @@ def in_isis(router, prefix):
 def static_not_handed(router, prefix):
     """A static route of prefix in r1's zebra that IS-IS, which
     redistributes static routes, does not get."""
-    router.vtysh_cmd("configure terminal\nip route %s blackhole" % prefix)
+    static_model.vtysh_cmd(router, "configure terminal\nip route %s blackhole" % prefix)
     assert wait_static(router, prefix) is None
     time.sleep(2)
     assert not in_isis(router, prefix), "%s reached IS-IS" % prefix
@@ -438,7 +439,9 @@ def test_allow_reserved_ranges(tgen):
         configure(r1, [SYSTEM + " allow-reserved-ranges false"])
         static_not_handed(r1, prefixes[1])
         configure(r1, [SYSTEM + " allow-reserved-ranges true"])
-        r1.vtysh_cmd("configure terminal\nip route %s blackhole" % prefixes[2])
+        static_model.vtysh_cmd(
+            r1, "configure terminal\nip route %s blackhole" % prefixes[2]
+        )
 
         @retry(retry_timeout=30, retry_sleep=1)
         def handed():
@@ -450,7 +453,9 @@ def test_allow_reserved_ranges(tgen):
     finally:
         unset_system(r1, ["allow-reserved-ranges"])
         for prefix in prefixes:
-            r1.vtysh_cmd("configure terminal\nno ip route %s blackhole" % prefix)
+            static_model.vtysh_cmd(
+                r1, "configure terminal\nno ip route %s blackhole" % prefix
+            )
 
 
 def test_log_file(tgen):

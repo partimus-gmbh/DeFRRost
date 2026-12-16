@@ -50,6 +50,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
@@ -238,7 +239,9 @@ def test_rib_step5():
         pytest.skip(tgen.errors)
 
     logger.info("Removing first static route in rt4")
-    tgen.net["rt4"].cmd('vtysh -c "conf t" -c "no ip route 172.16.1.1/32 Null0"')
+    static_model.vtysh_args(
+        tgen.net["rt4"], 'vtysh -c "conf t" -c "no ip route 172.16.1.1/32 Null0"'
+    )
 
     for rname in ["rt1", "rt2", "rt3", "rt4"]:
         router_compare_json_output(
@@ -264,7 +267,9 @@ def test_rib_step6():
         pytest.skip(tgen.errors)
 
     logger.info("Removing second static route in rt4")
-    tgen.net["rt4"].cmd('vtysh -c "conf t" -c "no ip route 172.16.1.2/32 Null0"')
+    static_model.vtysh_args(
+        tgen.net["rt4"], 'vtysh -c "conf t" -c "no ip route 172.16.1.2/32 Null0"'
+    )
 
     for rname in ["rt1", "rt2", "rt3", "rt4"]:
         router_compare_json_output(
@@ -290,8 +295,12 @@ def test_rib_step7():
         pytest.skip(tgen.errors)
 
     logger.info("Readding static routes in rt4")
-    tgen.net["rt4"].cmd('vtysh -c "conf t" -c "ip route 172.16.1.1/32 Null0"')
-    tgen.net["rt4"].cmd('vtysh -c "conf t" -c "ip route 172.16.1.2/32 Null0"')
+    static_model.vtysh_args(
+        tgen.net["rt4"], 'vtysh -c "conf t" -c "ip route 172.16.1.1/32 Null0"'
+    )
+    static_model.vtysh_args(
+        tgen.net["rt4"], 'vtysh -c "conf t" -c "ip route 172.16.1.2/32 Null0"'
+    )
 
     for rname in ["rt1", "rt2", "rt3", "rt4"]:
         router_compare_json_output(

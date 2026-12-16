@@ -26,6 +26,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
@@ -124,11 +125,12 @@ def test_bgp_redistribute_ebgp():
         return topotest.json_cmp(output, expected)
 
     step("r1: configure the backup static route")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
     configure terminal
         ip route 10.0.50.0/24 Null0 30
-    """
+    """,
     )
 
     step("r1: check if the static route is redistributed to bgp")
@@ -142,11 +144,12 @@ def test_bgp_redistribute_ebgp():
     assert result is None, "BGP neighbor 192.168.12.2 not established"
 
     step("r2: config the static route")
-    r2.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r2,
         """
     configure terminal
         ip route 10.0.50.0/24 Null0
-    """
+    """,
     )
 
     step("r1: verify the ebgp route is favored in BGP")
@@ -166,18 +169,20 @@ def test_bgp_redistribute_ebgp():
     ), "static route first and then EBGP, but EBGP route not favored in RIB"
 
     step("r1: delete, and then add the backup static route")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
     configure terminal
         no ip route 10.0.50.0/24 Null0 30
-    """
+    """,
     )
 
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
     configure terminal
         ip route 10.0.50.0/24 Null0 30
-    """
+    """,
     )
 
     step("r1: verify the ebgp route is still favored")

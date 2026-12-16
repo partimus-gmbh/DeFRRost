@@ -16,6 +16,7 @@ import pytest
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
@@ -109,7 +110,7 @@ def test_multi_instance_default_origination():
 
     step("Configure a local default route")
     r1 = tgen.gears["r1"]
-    r1.vtysh_cmd("conf t\nip route 0.0.0.0/0 Null0")
+    static_model.vtysh_cmd(r1, "conf t\nip route 0.0.0.0/0 Null0")
 
     step("Verify the R1 configuration and install of 'ip route 0.0.0.0/0 Null0'")
 
@@ -232,7 +233,7 @@ def test_multi_instance_default_origination():
     step("Generate a default route from OSPF on r3")
     r3 = tgen.gears["r3"]
     r3.vtysh_cmd("conf t\nrouter ospf\n default-information originate")
-    r3.vtysh_cmd("conf t\nip route 0.0.0.0/0 Null0")
+    static_model.vtysh_cmd(r3, "conf t\nip route 0.0.0.0/0 Null0")
 
     step("Verify r3 AS-External default origination on r2")
     input_dict = {
@@ -320,7 +321,7 @@ def test_multi_instance_default_origination():
     assert result is None, assertmsg
 
     step("Remove r3's default route and verify that its advertisement is flushed")
-    r3.vtysh_cmd("conf t\nno ip route 0.0.0.0/0 Null0")
+    static_model.vtysh_cmd(r3, "conf t\nno ip route 0.0.0.0/0 Null0")
     input_dict = {
         "routerId": "3.3.3.1",
         "asExternalLinkStates": [
