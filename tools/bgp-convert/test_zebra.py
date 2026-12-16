@@ -154,6 +154,20 @@ def test_stays():
     assert head.startswith(text.rstrip("!\n"))
 
 
+def test_lines_kept_byte_for_byte():
+    """The lines that stay keep their bytes: the "!" lines inside a block
+    and a pair of "!" lines that was there before. Only the "!" a moved
+    line leaves beside another "!" goes."""
+    kept = (
+        "hostname r1\n!\nmpls ldp\n address-family ipv4\n  !\n !\n"
+        " address-family ipv6\n  !\nexit\n!\n!\nrouter bgp 1\nexit\n"
+    )
+    text = kept.replace("hostname r1\n!\n", "hostname r1\n!\nip forwarding\n!\n")
+    new, refusals = zebra.convert_text(text)
+    assert refusals == []
+    assert new.startswith(kept + zebra.NOTE), new
+
+
 def test_section_kept_byte_for_byte():
     "A file with a section keeps it as it is and gets the member last."
     section = '{\n  "frr-route-map:lib": {"route-map": [{"name": "RM"}]}\n}\n'
