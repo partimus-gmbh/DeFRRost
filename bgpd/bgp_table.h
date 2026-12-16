@@ -141,6 +141,13 @@ struct bgp_dest {
 
 	struct bgp_adj_in *adj_in;
 
+	/*
+	 * The selected path, written by the selections (bgp_dest_select())
+	 * and by the reap of the path it names. The path carries
+	 * BGP_PATH_SELECTED as well while both exist.
+	 */
+	struct bgp_path_info *selected;
+
 	STAILQ_ENTRY(bgp_dest) pq;
 
 	struct bgp_bp_install_node *za_inode;

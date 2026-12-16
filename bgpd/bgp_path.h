@@ -42,14 +42,14 @@ extern struct bgp_dest *bgp_path_info_reap_unsorted(struct bgp_dest *dest,
  * The flags the selection writes (bgp_best_selection(), bgp_process_main_one(),
  * bgp_mpath.c and the two selections of EVPN), through
  * bgp_path_select_flags_set() and _unset() only: its outputs, the unsorted
- * mark of its sort, and the changes of a path it takes when it announces them
+ * mark of its sort (its selected path has bgp_dest_select()), and the
+ * changes of a path it takes when it announces them
  * (BGP_PATH_ATTR_CHANGED, BGP_PATH_IGP_CHANGED), or raises for an aggregated
  * multipath attribute.
  */
 #define BGP_PATH_SELECTION_OUTPUTS                                                                \
-	(BGP_PATH_SELECTED | BGP_PATH_MULTIPATH | BGP_PATH_MULTIPATH_CHG |                        \
-	 BGP_PATH_MULTIPATH_NEW | BGP_PATH_LINK_BW_CHG | BGP_PATH_DMED_CHECK |                    \
-	 BGP_PATH_DMED_SELECTED | BGP_PATH_UNSORTED)
+	(BGP_PATH_MULTIPATH | BGP_PATH_MULTIPATH_CHG | BGP_PATH_MULTIPATH_NEW |                   \
+	 BGP_PATH_LINK_BW_CHG | BGP_PATH_DMED_CHECK | BGP_PATH_DMED_SELECTED | BGP_PATH_UNSORTED)
 #define BGP_PATH_SELECTION_WRITES                                                                 \
 	(BGP_PATH_SELECTION_OUTPUTS | BGP_PATH_ATTR_CHANGED | BGP_PATH_IGP_CHANGED)
 
@@ -84,6 +84,21 @@ extern struct bgp *bgp_dest_bgp(struct bgp_dest *dest);
  */
 extern void bgp_path_info_note_set(struct bgp_path_info *pi, uint32_t flags);
 extern void bgp_path_info_note_unset(struct bgp_path_info *pi, uint32_t flags);
+
+/*
+ * new_select (a path of dest, or NULL) is the selected path of dest: the
+ * one writer of the selection of the three selections (bgp_process_main_one(),
+ * the selections of EVPN's VNI and ES tables). In development builds it
+ * asserts bgp_dest_selected_consistent() after the write.
+ */
+extern void bgp_dest_select(struct bgp_dest *dest, struct bgp_path_info *new_select);
+
+/*
+ * The selected path of dest is one truth: no path or exactly the path
+ * dest->selected names carries BGP_PATH_SELECTED, and that path is in the
+ * list of dest. Pure, for the checks and the unit programs.
+ */
+extern bool bgp_dest_selected_consistent(struct bgp_dest *dest);
 
 /* Set or unset flags (of BGP_PATH_SELECTION_WRITES) of pi, for the selection only. */
 extern void bgp_path_select_flags_set(struct bgp_path_info *pi, uint32_t flags);

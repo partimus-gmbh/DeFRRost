@@ -577,7 +577,7 @@ static void owner_case(void)
 	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, peer, bgp_attr_intern(attr), dest);
 	bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
 	bgp_path_info_add(dest, pi);
-	bgp_path_select_flags_set(pi, BGP_PATH_SELECTED);
+	bgp_dest_select(dest, pi);
 	/* as bgp_dest_set_defer_flag() defers it, on the table's instance */
 	SET_FLAG(dest->flags, BGP_NODE_SELECT_DEFER);
 	(*deferred_red)++;
@@ -595,6 +595,66 @@ static void owner_case(void)
 	bgp_dest_unlock_node(dest);
 	bgp_attr_unintern(&attr);
 	end("the removal of a path counts in the instance that owns its table");
+}
+
+/*
+ * A destination of n paths, one of them or none selected, the paths of
+ * reaped (a set) reaped in their order, then a selection of the first
+ * path left (again) or none: the selected path is one truth after every
+ * step, and a reaped selected path leaves no selection behind.
+ */
+static void selected_steps(unsigned int n, int sel, unsigned int reaped, bool select_after)
+{
+	struct attr *attr = attr_with_origin(BGP_ORIGIN_IGP);
+	struct bgp_dest *dest = dest_new(T_V4);
+	struct bgp_path_info *paths[4], *left = NULL;
+	char where[128];
+	unsigned int i;
+
+	snprintfrr(where, sizeof(where), "%u paths, selected %d, reaped 0x%x, %s", n, sel, reaped,
+		   select_after ? "selection after" : "no selection after");
+	for (i = 0; i < n; i++) {
+		paths[i] = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, peer,
+				     bgp_attr_intern(attr), dest);
+		bgp_path_info_add(dest, paths[i]);
+	}
+	bgp_dest_select(dest, sel < 0 ? NULL : paths[sel]);
+	due(where, "one truth after the selection", bgp_dest_selected_consistent(dest), 1);
+	for (i = 0; i < n; i++) {
+		if (!CHECK_FLAG(reaped, 1 << i)) {
+			left = left ? left : paths[i];
+			continue;
+		}
+		bgp_path_info_reap(dest, paths[i]);
+		due(where, "one truth after a reap", bgp_dest_selected_consistent(dest), 1);
+		if ((int)i == sel)
+			due(where, "no selection after the reap of the selected path",
+			    dest->selected == NULL, 1);
+	}
+	if (select_after) {
+		bgp_dest_select(dest, left);
+		due(where, "one truth after a selection", bgp_dest_selected_consistent(dest), 1);
+	}
+	bgp_dest_select(dest, NULL);
+	for (i = 0; i < n; i++)
+		if (!CHECK_FLAG(reaped, 1 << i))
+			bgp_path_info_reap(dest, paths[i]);
+	bgp_dest_unlock_node(dest);
+	bgp_attr_unintern(&attr);
+}
+
+static void selected_case(void)
+{
+	unsigned int n, reaped;
+	int sel;
+
+	for (n = 1; n <= 4; n++)
+		for (sel = -1; sel < (int)n; sel++)
+			for (reaped = 0; reaped < (1u << n); reaped++) {
+				selected_steps(n, sel, reaped, false);
+				selected_steps(n, sel, reaped, true);
+			}
+	end("the selected path of a destination, through selections and reaps");
 }
 
 static struct peer *lookup(const char *address)
@@ -644,6 +704,7 @@ int main(void)
 	labels_case();
 	flag_case();
 	owner_case();
+	selected_case();
 
 	bgp_table_unlock(vni_table);
 	bgp_table_unlock(es_table);

@@ -32,5 +32,6 @@ for case in [
     "a write of an event's flag, the table of an ES",
     "mark for delete and restore, the table of an ES",
     "the removal of a path counts in the instance that owns its table",
+    "the selected path of a destination, through selections and reaps",
 ]:
     TestBgpPathSet.okfail("path set, %s" % case)

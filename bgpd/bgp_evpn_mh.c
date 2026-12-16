@@ -211,10 +211,8 @@ static int bgp_evpn_es_route_select_install(struct bgp *bgp,
 	if (old_select || new_select)
 		bgp_bump_version(dest);
 
-	if (old_select)
-		bgp_path_select_flags_unset(old_select, BGP_PATH_SELECTED);
+	bgp_dest_select(dest, new_select);
 	if (new_select) {
-		bgp_path_select_flags_set(new_select, BGP_PATH_SELECTED);
 		bgp_path_select_flags_unset(new_select, BGP_PATH_ATTR_CHANGED);
 		bgp_path_select_flags_unset(new_select, BGP_PATH_MULTIPATH_CHG);
 	}

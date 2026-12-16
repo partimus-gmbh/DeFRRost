@@ -4679,13 +4679,11 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 	}
 
 	/* TODO BMP insert rib update hook */
-	if (old_select)
-		bgp_path_select_flags_unset(old_select, BGP_PATH_SELECTED);
+	bgp_dest_select(dest, new_select);
 	if (new_select) {
 		if (debug)
-			zlog_debug("%s: (%s:%u:%u)%pBD setting SELECTED flag", __func__,
-				   dv.name, dv.id, dv.table_id, dest);
-		bgp_path_select_flags_set(new_select, BGP_PATH_SELECTED);
+			zlog_debug("%s: (%s:%u:%u)%pBD setting SELECTED flag", __func__, dv.name,
+				   dv.id, dv.table_id, dest);
 		bgp_path_select_flags_unset(new_select, BGP_PATH_ATTR_CHANGED);
 		bgp_path_select_flags_unset(new_select, BGP_PATH_MULTIPATH_CHG);
 		bgp_path_select_flags_unset(new_select, BGP_PATH_LINK_BW_CHG);
