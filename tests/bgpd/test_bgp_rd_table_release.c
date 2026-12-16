@@ -273,27 +273,25 @@ static void case_filled_again(void)
 	end("a table filled again before the event stays");
 }
 
-static void case_rd_node_held(void)
+/*
+ * A walk of the RIB stands on an RD's node, with a lock of the node, when a
+ * change it makes empties the RD's table, and steps on with a plain unlock.
+ * Such a lock keeps the node for the walk, it is no hold on the table.
+ */
+static void case_walk_on_the_rd_node(void)
 {
-	struct bgp_dest *dest, *holder;
+	struct bgp_dest *dest, *walk;
 
 	begin();
 	dest = dest_under(3, "10.3.1.0/24");
-	holder = rd_lookup(3);
+	walk = rd_lookup(3);
 	bgp_dest_unlock_node(dest);
-	/* a held table is not listed */
-	due("the events run", run_release(), 0);
-	due("the RD whose node is held", rd_present(3), 1);
-	due("the table's locks after the event", rd_table_locks(3), 1);
-	bgp_dest_unlock_node(holder);
-	due("the release scheduled when the holder lets go", scheduled(), 0);
-	due("the RD after the holder let go", rd_present(3), 1);
-	dest = dest_under(3, "10.3.2.0/24");
-	bgp_dest_unlock_node(dest);
-	due("the events run at the next emptying", run_release(), 1);
-	due("the RD after the next emptying", rd_present(3), 0);
+	bgp_dest_unlock_node(walk);
+	due("the tables on the list after the walk", listed(), 1);
+	due("the events run", run_release(), 1);
+	due("the RD after the event", rd_present(3), 0);
 	nothing_left();
-	end("a table whose RD's node is held stays until it empties again");
+	end("a table emptied under a walk on its RD's node goes in the event");
 }
 
 static void case_detached_on_the_list(void)
@@ -619,7 +617,7 @@ int main(void)
 		mode = round ? "in unique mode, " : "";
 		case_emptied_and_released();
 		case_filled_again();
-		case_rd_node_held();
+		case_walk_on_the_rd_node();
 		case_detached_on_the_list();
 		case_two_in_one_turn();
 		case_emptied_twice();
