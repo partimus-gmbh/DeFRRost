@@ -20,6 +20,7 @@ CASES = [
     "pairs: every pair of valid entries of the VRF's table",
     "sets: 2548 entries of a kernel table, 1174 valid",
     "pairs: every pair of valid entries of a kernel table",
+    "bfd: every pair of 484 entries of two gateways with their monitoring",
 ]
 
 for case in CASES:

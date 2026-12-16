@@ -30,6 +30,16 @@
  * not change, and a pair of equal entries has no operation. A new entry
  * without next hops removes the route.
  *
+ * The BFD monitoring of a gateway: its other setting monitors it. Each
+ * operation's BFD part is checked against the monitoring the model holds
+ * for the next hop: started only where it was off and is wanted, stopped
+ * only where it was on and is not, changed only where both are on and
+ * differ, kept otherwise, and at the end every next hop is monitored
+ * exactly as configured. A second domain holds a gateway and a gateway on
+ * an interface, each absent or in one of the three sets with one of seven
+ * monitorings (off, on with no setting, each setting alone, all of them),
+ * and checks every pair of its entries the same way.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -44,6 +54,7 @@
 
 static int failed;
 static unsigned long pairs, ops_total, moves, updates, adds, removes;
+static unsigned long bfd_starts, bfd_changes, bfd_stops;
 
 /* One case: its name and whether it held. */
 static void check(const char *name, bool ok)
@@ -77,11 +88,30 @@ static const struct {
 	uint32_t metric;
 } sets[] = { { 1, 0 }, { 2, 0 }, { 1, 5 } };
 
-/* one slot: absent (set -1) or in a set, with a leak and one of two settings */
+/* the monitorings of a gateway: off, on with no setting, each setting alone, all */
+static const struct static_plan_bfd bfds[] = {
+	{},
+	{ .on = true },
+	{ .on = true, .profile = "P" },
+	{ .on = true, .profile = "Q" },
+	{ .on = true, .multi_hop = true },
+	{ .on = true, .has_source = true, .source = { .ipa_type = IPADDR_V4 } },
+	{ .on = true,
+	  .multi_hop = true,
+	  .has_source = true,
+	  .source = { .ipa_type = IPADDR_V4 },
+	  .profile = "P" },
+};
+
+/*
+ * One slot: absent (set -1) or in a set, with a leak and one of two
+ * settings, and a gateway's monitoring (an index into bfds).
+ */
 struct slot {
 	int set;
 	bool leak;
 	bool other;
+	int bfd;
 };
 
 /* a route entry: its four slots, and its table */
@@ -121,8 +151,10 @@ static size_t next_hops(const struct entry *e, struct static_plan_nh *want)
 			str2ipaddr("192.0.2.1", &nh->addr);
 			nh->weight = e->s[k].other ? 3 : 0;
 			nh->tag = e->s[k].other ? 0 : 20;
+			nh->bfd = bfds[e->s[k].bfd];
 			break;
 		case STATIC_PLAN_GATEWAY_IF:
+			nh->bfd = bfds[e->s[k].bfd];
 			str2ipaddr("fe80::1", &nh->addr);
 			strlcpy(nh->ifname, "eth0", sizeof(nh->ifname));
 			nh->num_labels = e->s[k].other ? 2 : 1;
@@ -159,7 +191,59 @@ struct model {
 	/* the set objects: table, distance, metric */
 	struct static_plan_nh set[MAX_NH];
 	size_t nsets;
+	/* the monitoring of each next hop, as the operations made it */
+	struct static_plan_bfd mon[MAX_NH];
 };
+
+/* Whether a and b are one monitoring, field by field. */
+static bool mon_same(const struct static_plan_bfd *a, const struct static_plan_bfd *b)
+{
+	if (!a->on || !b->on)
+		return a->on == b->on;
+	if (a->multi_hop != b->multi_hop || a->has_source != b->has_source ||
+	    strcmp(a->profile, b->profile))
+		return false;
+	return !a->has_source || !memcmp(&a->source, &b->source, sizeof(a->source));
+}
+
+/*
+ * The monitoring held becomes want's (off for NULL) by op's BFD part: false
+ * where the part is not the one due.
+ */
+static bool mon_apply(struct static_plan_bfd *held, const struct static_plan_bfd *want,
+		      enum static_plan_bfd_op op)
+{
+	static const struct static_plan_bfd off;
+	enum static_plan_bfd_op due;
+
+	if (!want)
+		want = &off;
+	if (!held->on)
+		due = want->on ? STATIC_PLAN_BFD_START : STATIC_PLAN_BFD_KEEP;
+	else if (!want->on)
+		due = STATIC_PLAN_BFD_STOP;
+	else
+		due = mon_same(held, want) ? STATIC_PLAN_BFD_KEEP : STATIC_PLAN_BFD_CHANGE;
+	if (op != due)
+		return false;
+	switch (op) {
+	case STATIC_PLAN_BFD_KEEP:
+		break;
+	case STATIC_PLAN_BFD_START:
+		bfd_starts++;
+		*held = *want;
+		break;
+	case STATIC_PLAN_BFD_CHANGE:
+		bfd_changes++;
+		*held = *want;
+		break;
+	case STATIC_PLAN_BFD_STOP:
+		bfd_stops++;
+		*held = off;
+		break;
+	}
+	return true;
+}
 
 static bool same_set(const struct static_plan_nh *a, const struct static_plan_nh *b)
 {
@@ -214,20 +298,24 @@ static bool model_apply(struct model *m, const struct static_plan_op *op,
 	case STATIC_PLAN_ADD:
 		model_enter(m, &want[op->want]);
 		m->nh[m->n] = want[op->want];
+		m->mon[m->n] = (struct static_plan_bfd){};
 		m->from[m->n++] = -1;
-		break;
+		return mon_apply(&m->mon[m->n - 1], &want[op->want].bfd, op->bfd);
 	case STATIC_PLAN_MOVE:
 		old = m->nh[i];
 		model_enter(m, &want[op->want]);
 		m->nh[i] = want[op->want];
 		model_leave(m, &old);
-		break;
+		return mon_apply(&m->mon[i], &want[op->want].bfd, op->bfd);
 	case STATIC_PLAN_UPDATE:
 		m->nh[i] = want[op->want];
-		break;
+		return mon_apply(&m->mon[i], &want[op->want].bfd, op->bfd);
 	case STATIC_PLAN_REMOVE:
+		if (!mon_apply(&m->mon[i], NULL, op->bfd))
+			return false;
 		old = m->nh[i];
 		m->nh[i] = m->nh[m->n - 1];
+		m->mon[i] = m->mon[m->n - 1];
 		m->from[i] = m->from[m->n - 1];
 		m->n--;
 		model_leave(m, &old);
@@ -273,7 +361,10 @@ static bool model_sound(const struct model *m, const char **why)
 	return true;
 }
 
-/* nhs[0..n) is exactly the model's next hops, with sets and settings. */
+/*
+ * nhs[0..n) is exactly the model's next hops, with sets and settings, each
+ * monitored as configured.
+ */
 static bool model_is(const struct model *m, const struct static_plan_nh *nhs, size_t n)
 {
 	if (m->n != n)
@@ -285,7 +376,8 @@ static bool model_is(const struct model *m, const struct static_plan_nh *nhs, si
 			found = m->nh[j].table == nhs[i].table &&
 				static_plan_same_nh(&m->nh[j], &nhs[i]) &&
 				same_set(&m->nh[j], &nhs[i]) &&
-				static_plan_same_settings(&m->nh[j], &nhs[i]);
+				static_plan_same_settings(&m->nh[j], &nhs[i]) &&
+				mon_same(&m->mon[j], &nhs[i].bfd);
 		if (!found)
 			return false;
 	}
@@ -376,6 +468,7 @@ static void pair_case(const struct entry *old, const struct entry *new)
 
 	for (size_t i = 0; i < nheld; i++) {
 		m.nh[i] = held[i];
+		m.mon[i] = held[i].bfd;
 		m.from[i] = i;
 		model_enter(&m, &held[i]);
 	}
@@ -408,7 +501,7 @@ static void pair_case(const struct entry *old, const struct entry *new)
 			break;
 		}
 		if (!model_apply(&m, op, want)) {
-			fail("operation %zu names no held next hop", o);
+			fail("operation %zu names no held next hop or has the wrong BFD part", o);
 			return;
 		}
 		if (!model_sound(&m, &why)) {
@@ -473,9 +566,9 @@ static size_t entries(uint32_t table, struct entry *all)
 					e->s[0] = (struct slot){ b < 0 ? -1 : b % 3, false,
 								 b >= 3 };
 					e->s[1] = (struct slot){ g < 0 ? -1 : g % 3, (g / 3) % 2,
-								 g >= 6 };
+								 g >= 6, g >= 6 ? 2 : 0 };
 					e->s[2] = (struct slot){ gi < 0 ? -1 : gi % 3, false,
-								 gi >= 3 };
+								 gi >= 3, gi >= 3 ? 1 : 0 };
 					e->s[3] = (struct slot){ i, false, false };
 				}
 	return n;
@@ -512,6 +605,45 @@ static void domain_cases(uint32_t table, const char *name)
 	ok = group_ok && pairs == (unsigned long)nvalid * nvalid && moves && updates && adds &&
 	     removes;
 	snprintfrr(text, sizeof(text), "pairs: every pair of valid entries of %s", name);
+	check(text, ok);
+}
+
+#define N_BFD_SLOT    (1 + 3 * (int)array_size(bfds))
+#define N_BFD_ENTRIES (N_BFD_SLOT * N_BFD_SLOT)
+
+/*
+ * Every pair of entries of a gateway and a gateway on an interface, each
+ * absent or in one of the three sets with one of the monitorings.
+ */
+static void bfd_domain_cases(void)
+{
+	static struct entry all[N_BFD_ENTRIES];
+	size_t n = 0;
+	char text[160];
+	bool ok;
+
+	for (int g = -1; g < N_BFD_SLOT - 1; g++)
+		for (int gi = -1; gi < N_BFD_SLOT - 1; gi++) {
+			struct entry *e = &all[n++];
+
+			e->s[0].set = e->s[3].set = -1;
+			e->s[1] = (struct slot){ g < 0 ? -1 : g % 3, false, false,
+						 g < 0 ? 0 : g / 3 };
+			e->s[2] = (struct slot){ gi < 0 ? -1 : gi % 3, false, false,
+						 gi < 0 ? 0 : gi / 3 };
+		}
+
+	group_ok = true;
+	pairs = ops_total = moves = updates = adds = removes = 0;
+	bfd_starts = bfd_changes = bfd_stops = 0;
+	for (size_t i = 0; i < n && group_ok; i++)
+		for (size_t j = 0; j < n && group_ok; j++)
+			pair_case(&all[i], &all[j]);
+	printf("bfd: %lu pairs, %lu operations: %lu adds, %lu moves, %lu updates, %lu removes, %lu starts, %lu changes, %lu stops\n",
+	       pairs, ops_total, adds, moves, updates, removes, bfd_starts, bfd_changes, bfd_stops);
+	ok = group_ok && pairs == (unsigned long)n * n && bfd_starts && bfd_changes && bfd_stops;
+	snprintfrr(text, sizeof(text),
+		   "bfd: every pair of %zu entries of two gateways with their monitoring", n);
 	check(text, ok);
 }
 
@@ -585,6 +717,7 @@ int main(int argc, char **argv)
 	edge_cases();
 	domain_cases(0, "the VRF's table");
 	domain_cases(7, "a kernel table");
+	bfd_domain_cases();
 	printf("end.\n");
 	return failed;
 }

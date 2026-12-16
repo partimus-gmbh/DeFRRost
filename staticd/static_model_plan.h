@@ -11,6 +11,7 @@
 #ifndef _STATIC_MODEL_PLAN_H_
 #define _STATIC_MODEL_PLAN_H_
 
+#include "lib/bfd.h"
 #include "lib/ipaddr.h"
 #include "lib/mpls.h"
 #include "lib/srv6.h"
@@ -32,6 +33,19 @@ enum static_plan_kind {
 enum static_plan_drop {
 	STATIC_PLAN_DISCARD,
 	STATIC_PLAN_REJECT,
+};
+
+/*
+ * The BFD monitoring of a gateway: off, or a session with these settings.
+ * A field of an unset leaf is zero.
+ */
+struct static_plan_bfd {
+	bool on;
+	bool multi_hop;
+	bool has_source;
+	struct ipaddr source;
+	/* empty for none */
+	char profile[BFD_PROFILE_NAME_LEN];
 };
 
 /*
@@ -61,6 +75,7 @@ struct static_plan_nh {
 	struct in6_addr segs[SRV6_MAX_SIDS];
 	enum srv6_headend_behavior encap_behavior;
 	struct in6_addr encap_source;
+	struct static_plan_bfd bfd;
 };
 
 /* An ECMP set: the next hops of one table, distance and metric. */
@@ -115,12 +130,40 @@ enum static_plan_op_kind {
 	STATIC_PLAN_REMOVE,
 };
 
+/*
+ * What an operation does to the BFD monitoring of its next hop. staticd's
+ * client of the session decides from the session's state whether the next
+ * hop is installed: the plan does not see that state.
+ */
+enum static_plan_bfd_op {
+	/* the monitoring stays as it is, also where it is off */
+	STATIC_PLAN_BFD_KEEP,
+	/* monitor with the settings of want */
+	STATIC_PLAN_BFD_START,
+	/* the session of the held next hop takes the settings of want */
+	STATIC_PLAN_BFD_CHANGE,
+	/* end the monitoring of the held next hop */
+	STATIC_PLAN_BFD_STOP,
+};
+
+/*
+ * The BFD operation from the monitoring held to want's, NULL for a next
+ * hop that is not held (an add) or not wanted (a remove).
+ */
+extern enum static_plan_bfd_op static_plan_bfd_op(const struct static_plan_bfd *held,
+						  const struct static_plan_bfd *want);
+
+/* Whether a and b are the same monitoring: off both, or on with the same settings. */
+extern bool static_plan_same_bfd(const struct static_plan_bfd *a, const struct static_plan_bfd *b);
+
 struct static_plan_op {
 	enum static_plan_op_kind kind;
 	/* index into the held next hops, -1 for an add */
 	int held;
 	/* index into the configured next hops, -1 for a remove */
 	int want;
+	/* what the operation does to the BFD monitoring of its next hop */
+	enum static_plan_bfd_op bfd;
 };
 
 /*

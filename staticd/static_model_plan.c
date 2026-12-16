@@ -65,6 +65,29 @@ bool static_plan_same_nh(const struct static_plan_nh *a, const struct static_pla
 	       !strcmp(a->ifname, b->ifname) && !strcmp(a->vrf, b->vrf);
 }
 
+bool static_plan_same_bfd(const struct static_plan_bfd *a, const struct static_plan_bfd *b)
+{
+	if (a->on != b->on)
+		return false;
+	if (!a->on)
+		return true;
+	return a->multi_hop == b->multi_hop && a->has_source == b->has_source &&
+	       (!a->has_source || !ipaddr_cmp(&a->source, &b->source)) &&
+	       !strcmp(a->profile, b->profile);
+}
+
+enum static_plan_bfd_op static_plan_bfd_op(const struct static_plan_bfd *held,
+					   const struct static_plan_bfd *want)
+{
+	bool held_on = held && held->on, want_on = want && want->on;
+
+	if (!held_on)
+		return want_on ? STATIC_PLAN_BFD_START : STATIC_PLAN_BFD_KEEP;
+	if (!want_on)
+		return STATIC_PLAN_BFD_STOP;
+	return static_plan_same_bfd(held, want) ? STATIC_PLAN_BFD_KEEP : STATIC_PLAN_BFD_CHANGE;
+}
+
 bool static_plan_same_settings(const struct static_plan_nh *a, const struct static_plan_nh *b)
 {
 	return a->tag == b->tag && a->weight == b->weight && a->color == b->color &&
@@ -73,7 +96,8 @@ bool static_plan_same_settings(const struct static_plan_nh *a, const struct stat
 	       a->num_segs == b->num_segs &&
 	       !memcmp(a->segs, b->segs, a->num_segs * sizeof(a->segs[0])) &&
 	       (!a->num_segs || a->encap_behavior == b->encap_behavior) &&
-	       !memcmp(&a->encap_source, &b->encap_source, sizeof(a->encap_source));
+	       !memcmp(&a->encap_source, &b->encap_source, sizeof(a->encap_source)) &&
+	       static_plan_same_bfd(&a->bfd, &b->bfd);
 }
 
 /* The held next hop of table that is want, -1 if none. */
@@ -107,20 +131,28 @@ size_t static_plan_diff(const struct static_plan_nh *held, size_t nheld,
 	for (size_t i = 0; i < nwant; i++) {
 		h = held_of(held, nheld, &want[i], table);
 		if (h < 0)
-			ops[n++] = (struct static_plan_op){ STATIC_PLAN_ADD, -1, i };
+			ops[n++] = (struct static_plan_op){
+				STATIC_PLAN_ADD, -1, i, static_plan_bfd_op(NULL, &want[i].bfd)
+			};
 		else if (!same_set(&held[h], &want[i]))
-			ops[n++] = (struct static_plan_op){ STATIC_PLAN_MOVE, h, i };
+			ops[n++] = (struct static_plan_op){ STATIC_PLAN_MOVE, h, i,
+							    static_plan_bfd_op(&held[h].bfd,
+									       &want[i].bfd) };
 	}
 	/* in place: what a next hop carries */
 	for (size_t i = 0; i < nwant; i++) {
 		h = held_of(held, nheld, &want[i], table);
 		if (h >= 0 && same_set(&held[h], &want[i]) &&
 		    !static_plan_same_settings(&held[h], &want[i]))
-			ops[n++] = (struct static_plan_op){ STATIC_PLAN_UPDATE, h, i };
+			ops[n++] = (struct static_plan_op){ STATIC_PLAN_UPDATE, h, i,
+							    static_plan_bfd_op(&held[h].bfd,
+									       &want[i].bfd) };
 	}
 	/* out of the old sets last */
 	for (size_t i = 0; i < nheld; i++)
 		if (held[i].table == table && !wanted(&held[i], want, nwant))
-			ops[n++] = (struct static_plan_op){ STATIC_PLAN_REMOVE, i, -1 };
+			ops[n++] = (struct static_plan_op){
+				STATIC_PLAN_REMOVE, i, -1, static_plan_bfd_op(&held[i].bfd, NULL)
+			};
 	return n;
 }
