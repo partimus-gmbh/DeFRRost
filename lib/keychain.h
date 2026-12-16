@@ -53,6 +53,8 @@ extern const struct frr_yang_module_info ietf_key_chain_cli_info;
 extern const struct frr_yang_module_info ietf_key_chain_deviation_info;
 /* frr-key-chain, the key chains of the MD-CLI (keychain_model.c) */
 extern const struct frr_yang_module_info frr_key_chain_nb_info;
+/* frr-key-chain validated and not applied (keychain_model.c) */
+extern const struct frr_yang_module_info frr_key_chain_validate_info;
 
 /*
  * The operational walk of the chains and the state of their keys

@@ -199,3 +199,17 @@ const struct frr_yang_module_info frr_key_chain_nb_info = {
 		},
 	},
 };
+
+/*
+ * frr-key-chain in a process that applies no chain and validates what
+ * names one (bgpd: a BFD profile's chain): the same schema and rules,
+ * no chain applied.
+ */
+const struct frr_yang_module_info frr_key_chain_validate_info = {
+	.name = "frr-key-chain",
+	.features = (const char **)key_chain_features,
+	.ignore_cfg_cbs = true,
+	.validate_candidate = key_chain_validate_candidate,
+	.validate_on = key_chain_validate_on,
+	.nodes = { { .xpath = NULL } },
+};

@@ -447,6 +447,7 @@ static const struct frr_yang_module_info *const bgpd_yang_modules[] = {
 	&frr_bgp_bmp_info,
 	&frr_bgp_rpki_info,
 	&frr_bfd_bgpd_info,
+	&frr_key_chain_validate_info,
 	&ietf_key_chain_cli_info,
 	&ietf_key_chain_deviation_info,
 };
