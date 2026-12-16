@@ -191,6 +191,8 @@ struct bfd_state_entry {
 
 	/* this system's values the session sends */
 	uint32_t desired_tx;
+	/* the session's kind has a receive interval setting */
+	bool has_required_rx;
 	uint32_t required_rx;
 	uint32_t required_echo_rx;
 	bool has_desired_echo_tx;

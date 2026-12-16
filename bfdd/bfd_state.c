@@ -114,6 +114,7 @@ void bfd_state_map(const struct bfd_state_facts *f, struct bfd_state_entry *e)
 	e->jittered_transmit = f->xmt_to_jittered;
 
 	e->desired_tx = f->desired_min_tx;
+	e->has_required_rx = true;
 	e->required_rx = f->required_min_rx;
 	e->required_echo_rx = f->required_min_echo_rx;
 	e->has_desired_echo_tx = (f->kind == BFD_KIND_SINGLE_HOP && f->echo) ||
