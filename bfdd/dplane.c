@@ -399,7 +399,7 @@ bfd_dplane_session_state_change(struct bfd_dplane_ctx *bdc,
 {
 	struct bfd_session *bs;
 	uint32_t flags;
-	int old_state;
+	int old_state, new_state;
 
 	/* Look up session. */
 	bs = bfd_id_lookup(ntohl(state->lid));
@@ -415,8 +415,23 @@ bfd_dplane_session_state_change(struct bfd_dplane_ctx *bdc,
 	flags = ntohl(state->remote_flags);
 	old_state = bs->ses_state;
 
+	/*
+	 * Administrative down is bfdd's alone: a report that comes after the
+	 * session was shut, or after it was enabled again, does not move it
+	 * into or out of AdminDown.
+	 */
+	new_state = state->state;
+	if (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_SHUTDOWN))
+		new_state = PTM_BFD_ADM_DOWN;
+	else if (new_state == PTM_BFD_ADM_DOWN)
+		new_state = PTM_BFD_DOWN;
+	if (new_state != state->state && bglobal.debug_dplane)
+		zlog_debug("%s: [%s] data plane reports %s, the session is %s by its configuration",
+			   __func__, bs_to_string(bs), state_list[state->state].str,
+			   state_list[new_state].str);
+
 	/* Update session state. */
-	bfd_session_state_set(bs, state->state);
+	bfd_session_state_set(bs, new_state);
 	bs->remote_diag = state->diagnostics;
 	bs->discrs.remote_discr = ntohl(state->rid);
 	bs->remote_cbit = !!(flags & RBIT_CPI);
@@ -1094,10 +1109,15 @@ static int _bfd_dplane_add_session(struct bfd_dplane_ctx *bdc,
 	/* Associate session. */
 	bs->bdc = bdc;
 
-	/* Reset previous state. */
+	/* Reset previous state, a session administratively down stays so. */
 	bs->remote_diag = 0;
-	bs->local_diag = 0;
-	bfd_session_state_set(bs, PTM_BFD_DOWN);
+	if (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_SHUTDOWN)) {
+		bs->local_diag = BD_ADMIN_DOWN;
+		bfd_session_state_set(bs, PTM_BFD_ADM_DOWN);
+	} else {
+		bs->local_diag = 0;
+		bfd_session_state_set(bs, PTM_BFD_DOWN);
+	}
 
 	/* Enqueue message to data plane client. */
 	rv = _bfd_dplane_update_session(bs, false);
