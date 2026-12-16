@@ -130,6 +130,8 @@ static const struct edit base[] = {
 	SET(MH1 "/minimum-ttl", "200"),
 	SET(MH1 "/initiator/address", "10.9.9.9"),
 	SET(MH1 "/initiator/remote-discriminator", "8"),
+	SET(MH1 "/srv6/source-address", "2001:db8:1::1"),
+	SET(MH1 "/srv6/segment", "2001:db8:c::1"),
 	END,
 };
 
@@ -758,6 +760,62 @@ static void unspecified_cases(void)
 		yang_refused(cases[i].name, base, cases[i].e, want);
 }
 
+/*
+ * S-BFD as the packet code does it.
+ */
+
+#define ECHO2 SBFD(DEF, "echo2")
+
+static void sbfd_cases(void)
+{
+	static const struct edit echo_mh[] = {
+		SET(ECHO2 "/source-address", "2001:db8:1::1"),
+		SET(ECHO2 "/multi-hop", "true"),
+		MAKE(ECHO2 "/echo"),
+		SET(ECHO2 "/srv6/source-address", "2001:db8:1::1"),
+		SET(ECHO2 "/srv6/segment", "2001:db8:a::1"),
+		END,
+	};
+	static const struct {
+		const char *name;
+		struct edit e[2];
+		const char *want;
+	} refusals[] = {
+		{ "yang: authentication on an S-BFD initiator",
+		  { SET(INIT1 "/authentication/key-chain", "KC"), END },
+		  "authentication does not apply to S-BFD sessions." },
+		{ "yang: authentication on an S-BFD echo session",
+		  { SET(ECHO1 "/authentication/key-chain", "KC"), END },
+		  "authentication does not apply to S-BFD sessions." },
+		{ "yang: receive-interval on an S-BFD initiator",
+		  { SET(INIT1 "/receive-interval", "300"), END },
+		  "receive-interval does not apply to an S-BFD initiator." },
+		{ "yang: an IPv4 S-BFD initiator without srv6",
+		  { DEL(MH1 "/srv6"), END },
+		  "An IPv4 S-BFD initiator needs srv6." },
+	};
+	size_t i;
+
+	for (i = 0; i < array_size(refusals); i++)
+		yang_refused(refusals[i].name, base, refusals[i].e, refusals[i].want);
+	{
+		const struct edit e[] = { SET(ECHO1 "/receive-interval", "300"), END };
+
+		accepted("yang: receive-interval on an S-BFD echo session", base, e);
+	}
+	accepted("yang: a multi-hop S-BFD echo session", base, echo_mh);
+	{
+		/* the multi-hop echo session and its minimum-ttl */
+		struct edit e[array_size(echo_mh) + 1];
+
+		memcpy(e, echo_mh, sizeof(echo_mh));
+		e[array_size(echo_mh) - 1] = (struct edit)SET(ECHO2 "/minimum-ttl", "10");
+		e[array_size(echo_mh)] = (struct edit)END;
+		yang_refused("yang: minimum-ttl on a multi-hop S-BFD echo session", base, e,
+			     "minimum-ttl does not apply to S-BFD echo sessions.");
+	}
+}
+
 static void mapped_cases(void)
 {
 	static const char *const want =
@@ -1066,6 +1124,7 @@ int main(int argc, char **argv)
 	exclusive_cases();
 	unspecified_cases();
 	mapped_cases();
+	sbfd_cases();
 	identity_walk();
 
 	printf("end.\n");

@@ -86,13 +86,18 @@ static const struct {
 	bool named;
 	bool echo_interval;
 	bool echo_in_use;
+	/* what is given of the settings that do not apply to every kind */
+	bool min_ttl;
+	bool required_rx;
+	bool auth;
 } kinds[] = {
-	{ BFD_KIND_SINGLE_HOP, "single-hop", false, false, true, false },
-	{ BFD_KIND_MULTI_HOP, "multi-hop", true, false, false, false },
-	{ BFD_KIND_SBFD_INIT, "sbfd-initiator", false, true, false, false },
-	{ BFD_KIND_SBFD_ECHO, "sbfd-echo", false, true, true, true },
-	{ BFD_KIND_SBFD_INIT_MULTI_HOP, "sbfd-initiator", true, true, false, false },
-	{ BFD_KIND_SBFD_ECHO_MULTI_HOP, "sbfd-echo", true, true, true, true },
+	{ BFD_KIND_SINGLE_HOP, "single-hop", false, false, true, false, false, true, true },
+	{ BFD_KIND_MULTI_HOP, "multi-hop", true, false, false, false, true, true, true },
+	{ BFD_KIND_SBFD_INIT, "sbfd-initiator", false, true, false, false, false, false, false },
+	{ BFD_KIND_SBFD_ECHO, "sbfd-echo", false, true, true, true, false, true, false },
+	{ BFD_KIND_SBFD_INIT_MULTI_HOP, "sbfd-initiator", true, true, false, false, true, false,
+	  false },
+	{ BFD_KIND_SBFD_ECHO_MULTI_HOP, "sbfd-echo", true, true, true, true, false, true, false },
 };
 
 /* the clocks of every case: monotonic 1000 s, real 2023-11-14T22:13:20Z */
@@ -237,15 +242,20 @@ static bool one_session(size_t k, size_t h, size_t s, size_t a, bool echo)
 	ok = number_is("remote-detect-multiplier", e.remote_detect_mult, 5) && ok;
 	ok = number_is("passive", e.passive, h % 2) && ok;
 	ok = number_is("log-session-changes", e.log_changes, a % 2) && ok;
-	ok = number_is("minimum-ttl given", e.has_min_ttl, kinds[k].multi_hop) && ok;
-	ok = number_is("minimum-ttl", e.min_ttl, kinds[k].multi_hop ? 254 : 0) && ok;
+	ok = number_is("minimum-ttl given", e.has_min_ttl, kinds[k].min_ttl) && ok;
+	ok = number_is("minimum-ttl", e.min_ttl, kinds[k].min_ttl ? 254 : 0) && ok;
 
 	ok = number_is("transmit-interval", e.transmit, 400000) && ok;
 	ok = number_is("receive-interval", e.receive, 200000) && ok;
 	ok = number_is("detection-time", e.detection_time, 1000000) && ok;
 	ok = number_is("jittered transmit interval", e.jittered_transmit, 350000) && ok;
 	ok = number_is("desired-transmit-interval", e.desired_tx, 300000) && ok;
-	ok = number_is("required-receive-interval", e.required_rx, 200000) && ok;
+	ok = number_is("required-receive-interval given", e.has_required_rx,
+		       kinds[k].required_rx) &&
+	     ok;
+	ok = number_is("required-receive-interval", e.required_rx,
+		       kinds[k].required_rx ? 200000 : 0) &&
+	     ok;
 	ok = number_is("required-echo-receive-interval", e.required_echo_rx, 40000) && ok;
 	ok = number_is("desired-echo-transmit-interval given", e.has_desired_echo_tx,
 		       kinds[k].echo_interval && (kinds[k].kind != BFD_KIND_SINGLE_HOP || echo)) &&
@@ -273,11 +283,12 @@ static bool one_session(size_t k, size_t h, size_t s, size_t a, bool echo)
 	     ok;
 	ok = number_is("seconds down", e.down_seconds, states[s].down_seconds) && ok;
 
-	ok = text_is("key-chain", e.key_chain, auths[a].want_chain) && ok;
-	ok = number_is("meticulous", e.meticulous, auths[a].want_meticulous) && ok;
-	ok = number_is("active", e.auth_active, auths[a].want_active) && ok;
+	/* a kind without authentication reports none, whatever a profile names */
+	ok = text_is("key-chain", e.key_chain, kinds[k].auth ? auths[a].want_chain : NULL) && ok;
+	ok = number_is("meticulous", e.meticulous, kinds[k].auth && auths[a].want_meticulous) && ok;
+	ok = number_is("active", e.auth_active, kinds[k].auth && auths[a].want_active) && ok;
 	ok = text_is("type", e.auth_active ? bfd_state_auth_type_name(e.auth_type) : NULL,
-		     auths[a].want_type) &&
+		     kinds[k].auth ? auths[a].want_type : NULL) &&
 	     ok;
 
 	for (i = 0; i < COUNTERS; i++)

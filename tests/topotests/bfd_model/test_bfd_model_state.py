@@ -75,6 +75,8 @@ ENTRIES = [
     SBFD + " source-address 10.0.1.1",
     SBFD + " initiator address 10.0.1.2",
     SBFD + " initiator remote-discriminator 777",
+    SBFD + " srv6 source-address 2001:db8:1::1",
+    SBFD + " srv6 segment [2001:db8:1::2]",
 ]
 
 

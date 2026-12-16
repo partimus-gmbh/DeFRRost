@@ -63,6 +63,8 @@ TREE = [
     L3 + ' sbfd "mh1" minimum-ttl 200',
     L3 + ' sbfd "mh1" initiator address 10.9.9.9',
     L3 + ' sbfd "mh1" initiator remote-discriminator 8',
+    L3 + ' sbfd "mh1" srv6 source-address 2001:db8:1::1',
+    L3 + ' sbfd "mh1" srv6 segment [2001:db8:c::1]',
 ]
 
 TOP_JSON = {
@@ -118,6 +120,7 @@ SESSIONS_JSON = {
             "multi-hop": True,
             "minimum-ttl": 200,
             "initiator": {"address": "10.9.9.9", "remote-discriminator": 8},
+            "srv6": {"source-address": "2001:db8:1::1", "segment": ["2001:db8:c::1"]},
         },
     ],
 }
@@ -234,6 +237,38 @@ REFUSALS = [
         "multi-hop-mapped-peer",
         [L3 + " multi-hop ::ffff:10.0.9.9 2001:db8:1::1"],
         "An IPv4-mapped IPv6 address is refused: give the IPv4 address.",
+    ),
+    (
+        "sbfd-initiator-authentication",
+        [L3 + ' sbfd "init1" authentication key-chain "KC"'],
+        "authentication does not apply to S-BFD sessions.",
+    ),
+    (
+        "sbfd-echo-authentication",
+        [L3 + ' sbfd "echo1" authentication key-chain "KC"'],
+        "authentication does not apply to S-BFD sessions.",
+    ),
+    (
+        "sbfd-initiator-receive-interval",
+        [L3 + ' sbfd "init1" receive-interval 300'],
+        "receive-interval does not apply to an S-BFD initiator.",
+    ),
+    (
+        "sbfd-echo-minimum-ttl",
+        [
+            L3 + ' sbfd "echo2" source-address 2001:db8:1::1',
+            L3 + ' sbfd "echo2" multi-hop true',
+            L3 + ' sbfd "echo2" minimum-ttl 10',
+            L3 + ' sbfd "echo2" echo',
+            L3 + ' sbfd "echo2" srv6 source-address 2001:db8:1::1',
+            L3 + ' sbfd "echo2" srv6 segment [2001:db8:a::1]',
+        ],
+        "minimum-ttl does not apply to S-BFD echo sessions.",
+    ),
+    (
+        "sbfd-ipv4-initiator-without-srv6",
+        ["delete " + L3 + ' sbfd "mh1" srv6'],
+        "An IPv4 S-BFD initiator needs srv6.",
     ),
     (
         "reflector-overlap",

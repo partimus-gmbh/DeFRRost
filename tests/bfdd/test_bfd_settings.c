@@ -54,16 +54,23 @@ static const char *const setting_names[BFD_SET_COUNT] = {
 	[BFD_SET_AUTH] = "authentication",
 };
 
-/* What applies to each kind, written out (bfd_settings_applying() is checked against it). */
+/*
+ * What applies to each kind, written out (bfd_settings_applying() is
+ * checked against it). S-BFD as the packet code does it: no
+ * authentication of any S-BFD kind, an initiator sends Required Min RX
+ * Interval 0 (RFC 7880 section 7.3.2), an echo session does not check the
+ * TTL of what comes back.
+ */
 #define B(s)   BFD_SET_BIT(BFD_SET_##s)
-#define COMMON (B(ADMIN_DOWN) | B(LOG_CHANGES) | B(DETECT_MULT) | B(MIN_TX) | B(MIN_RX) | B(AUTH))
+#define SBFD   (B(ADMIN_DOWN) | B(LOG_CHANGES) | B(DETECT_MULT) | B(MIN_TX))
+#define COMMON (SBFD | B(MIN_RX) | B(AUTH))
 static const uint32_t applies[BFD_KIND_COUNT] = {
 	[BFD_KIND_SINGLE_HOP] = COMMON | B(PASSIVE) | B(DEMAND) | B(ECHO) | B(ECHO_TX) | B(ECHO_RX),
 	[BFD_KIND_MULTI_HOP] = COMMON | B(PASSIVE) | B(DEMAND) | B(MIN_TTL),
-	[BFD_KIND_SBFD_INIT] = COMMON,
-	[BFD_KIND_SBFD_ECHO] = COMMON | B(ECHO_TX) | B(ECHO_RX),
-	[BFD_KIND_SBFD_INIT_MULTI_HOP] = COMMON | B(MIN_TTL),
-	[BFD_KIND_SBFD_ECHO_MULTI_HOP] = COMMON | B(ECHO_TX) | B(ECHO_RX) | B(MIN_TTL),
+	[BFD_KIND_SBFD_INIT] = SBFD,
+	[BFD_KIND_SBFD_ECHO] = SBFD | B(MIN_RX) | B(ECHO_TX) | B(ECHO_RX),
+	[BFD_KIND_SBFD_INIT_MULTI_HOP] = SBFD | B(MIN_TTL),
+	[BFD_KIND_SBFD_ECHO_MULTI_HOP] = SBFD | B(MIN_RX) | B(ECHO_TX) | B(ECHO_RX),
 };
 
 /* The values of the cells: the default, the session's other, the profile's other. */
@@ -303,7 +310,9 @@ static int auth_cells(enum bfd_kind kind)
 			auth_set(&profile, pa, PROFILE_CHAIN);
 			bfd_settings_resolve(kind, &session, pa == AUTH_ABSENT ? NULL : &profile,
 					     &out);
-			if (sa == KEY_CHAIN || sa == KEY_CHAIN_METICULOUS) {
+			if (!(applies[kind] & B(AUTH))) {
+				/* a key chain of either layer does not reach the session */
+			} else if (sa == KEY_CHAIN || sa == KEY_CHAIN_METICULOUS) {
 				want_kc = SESSION_CHAIN;
 				want_met = sa == KEY_CHAIN_METICULOUS;
 			} else if (pa == KEY_CHAIN || pa == KEY_CHAIN_METICULOUS) {

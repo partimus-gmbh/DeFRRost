@@ -91,6 +91,13 @@ TestBfdModelRules.okfail("yang: a mapped single-hop source")
 TestBfdModelRules.okfail("yang: a mapped S-BFD source")
 TestBfdModelRules.okfail("yang: a mapped S-BFD initiator peer")
 TestBfdModelRules.okfail("yang: a mapped SRv6 source")
+TestBfdModelRules.okfail("yang: authentication on an S-BFD initiator")
+TestBfdModelRules.okfail("yang: authentication on an S-BFD echo session")
+TestBfdModelRules.okfail("yang: receive-interval on an S-BFD initiator")
+TestBfdModelRules.okfail("yang: an IPv4 S-BFD initiator without srv6")
+TestBfdModelRules.okfail("yang: receive-interval on an S-BFD echo session")
+TestBfdModelRules.okfail("yang: a multi-hop S-BFD echo session")
+TestBfdModelRules.okfail("yang: minimum-ttl on a multi-hop S-BFD echo session")
 TestBfdModelRules.okfail(
     "rules: no two entries the rules accept are one session at run time"
 )
