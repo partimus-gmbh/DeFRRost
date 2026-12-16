@@ -152,6 +152,8 @@ struct bfd_client_reg {
 	/* the client, unique among the registrations of one session */
 	uint64_t id;
 	struct bfd_layer layer;
+	/* it asks for the control plane independent bit (RFC 5880 section 4.1) */
+	bool cbit;
 	/* empty: none */
 	const char *profile;
 	/*
@@ -176,6 +178,8 @@ struct bfd_owner {
 	const char *profile;
 	/* BFD_OWNER_CLIENTS: the layer, the most demanding of the clients' values */
 	struct bfd_layer clients;
+	/* the session sends the control plane independent bit */
+	bool cbit;
 };
 
 /*

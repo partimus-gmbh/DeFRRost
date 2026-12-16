@@ -877,6 +877,7 @@ struct bfd_client_reg *ptm_bfd_client_regs(const struct bfd_session *bs)
 			reg = darr_append(regs);
 			reg->id = pc->pc_pid;
 			ptm_msg_layer(&pcn->pcn_bpc, &reg->layer);
+			reg->cbit = pcn->pcn_bpc.bpc_cbit;
 			reg->profile = pcn->pcn_profile;
 		}
 	}
