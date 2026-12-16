@@ -208,9 +208,9 @@ void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_
 	/* Bind new. */
 	if (configured) {
 		if (want->configured)
-			SET_FLAG(vpn->flags, VNI_FLAG_CFGD);
+			SET_FLAG(vpn->flags, EVPN_BD_FLAG_CFGD);
 		else
-			UNSET_FLAG(vpn->flags, VNI_FLAG_CFGD);
+			UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_CFGD);
 	}
 	if (rd_value || rd_mark) {
 		if (want->rd_cfgd) {
@@ -221,7 +221,7 @@ void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_
 			XFREE(MTYPE_BGP_NAME, vpn->prd_pretty);
 			vpn->prd = want->prd;
 			vpn->prd_pretty = pretty;
-			SET_FLAG(vpn->flags, VNI_FLAG_RD_CFGD);
+			SET_FLAG(vpn->flags, EVPN_BD_FLAG_RD_CFGD);
 		} else
 			bgp_evpn_derive_auto_rd(bgp, vpn);
 	}
@@ -916,7 +916,7 @@ static struct evpn_bd *evpn_create_update_vni(struct bgp *bgp, vni_t vni)
 	}
 
 	/* Mark as configured. */
-	SET_FLAG(vpn->flags, VNI_FLAG_CFGD);
+	SET_FLAG(vpn->flags, EVPN_BD_FLAG_CFGD);
 	return vpn;
 }
 

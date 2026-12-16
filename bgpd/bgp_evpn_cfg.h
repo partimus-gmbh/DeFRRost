@@ -229,7 +229,7 @@ extern enum bgp_cfg_result bgp_evpn_vni_unset(struct bgp *bgp, struct evpn_bd *v
 /* One L2VNI (MAC-VRF). */
 struct bgp_evpn_vni_want {
 	/*
-	 * The VNI is configured (VNI_FLAG_CFGD; classic: it is in the running
+	 * The VNI is configured (EVPN_BD_FLAG_CFGD; classic: it is in the running
 	 * configuration). A change of it alone acts on no route.
 	 */
 	bool configured;

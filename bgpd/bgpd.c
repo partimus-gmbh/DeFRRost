@@ -5051,7 +5051,7 @@ int bgp_delete(struct bgp *bgp)
 		vni_count = b_l2_cnt;
 		while (vni_count) {
 			vpn = zebra_l2_vni_pop(&bm->zebra_l2_vni_head);
-			UNSET_FLAG(vpn->flags, VNI_FLAG_ADD);
+			UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_ADD);
 			vni_count--;
 		}
 	}

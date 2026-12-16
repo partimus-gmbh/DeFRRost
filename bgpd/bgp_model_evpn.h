@@ -16,7 +16,7 @@
  * - One object per bridge domain in the domain, by its VNI, with three
  *   identities: declared (the service, the tenant's VRF name, the
  *   VNI, its settings), bound (zebra's last VNI add), published (the VNI
- *   of the default instance is live: VNI_FLAG_LIVE). An object is live only
+ *   of the default instance is live: EVPN_BD_FLAG_LIVE). An object is live only
  *   while it is declared, zebra has it and its SVI is in the tenant's VRF
  *   (or it has none); it originates only while it also has its RD. Else
  *   it is kept apart with the reason shown (show bgp l2vpn evpn vni [N]

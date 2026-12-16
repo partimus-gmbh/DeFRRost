@@ -4876,7 +4876,7 @@ int install_uninstall_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn, bool 
 			if (!vpn)
 				return 0;
 
-			UNSET_FLAG(vpn->flags, VNI_FLAG_ADD);
+			UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_ADD);
 			count++;
 		}
 	}
@@ -6327,7 +6327,7 @@ static void evpn_bd_relink_l3vni(struct evpn_bd *vpn);
 
 static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct evpn_bd *vpn)
 {
-	UNSET_FLAG(vpn->flags, VNI_FLAG_ADD);
+	UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_ADD);
 	zebra_l2_vni_del(&bm->zebra_l2_vni_head, vpn);
 
 	delete_routes_for_vni(bgp, vpn);
@@ -6339,7 +6339,7 @@ static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct evpn_bd *vpn)
 	/* the reference bgp_evpn_local_vni_add() took going live */
 	if (evpn_bd_is_live(vpn))
 		bgp_tip_del(bgp, &vpn->originator_ip);
-	UNSET_FLAG(vpn->flags, VNI_FLAG_LIVE);
+	UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_LIVE);
 	/* a configured VNI stays: its link follows what zebra no longer binds */
 	evpn_bd_relink_l3vni(vpn);
 
@@ -8124,7 +8124,7 @@ void bgp_evpn_derive_auto_rd(struct bgp *bgp, struct evpn_bd *vpn)
 	form_auto_rd(bgp->router_id, vpn->rd_id, &vpn->prd);
 	if (vpn->prd_pretty)
 		XFREE(MTYPE_BGP_NAME, vpn->prd_pretty);
-	UNSET_FLAG(vpn->flags, VNI_FLAG_RD_CFGD);
+	UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_RD_CFGD);
 }
 
 /*
@@ -9321,9 +9321,9 @@ static void bgp_evpn_l2vni_remote_route_processing(struct evpn_bd *vpn)
 	 * and maintain a VPN FIFO list which is processed later on, where we
 	 * walk a chunk of VPNs and do the remote route install.
 	 */
-	if (!CHECK_FLAG(vpn->flags, VNI_FLAG_ADD)) {
+	if (!CHECK_FLAG(vpn->flags, EVPN_BD_FLAG_ADD)) {
 		zebra_l2_vni_add_tail(&bm->zebra_l2_vni_head, vpn);
-		SET_FLAG(vpn->flags, VNI_FLAG_ADD);
+		SET_FLAG(vpn->flags, EVPN_BD_FLAG_ADD);
 	}
 
 	if (BGP_DEBUG(zebra, ZEBRA))
@@ -9402,7 +9402,7 @@ static void bgp_evpn_vni_zebra_lost(struct hash_bucket *bucket, void *arg)
 	struct evpn_bd *vpn = bucket->data;
 	struct bgp *bgp = arg;
 
-	SET_FLAG(vpn->flags, VNI_FLAG_ZEBRA_LOST);
+	SET_FLAG(vpn->flags, EVPN_BD_FLAG_ZEBRA_LOST);
 	bgp_evpn_local_type2_mark(bgp, vpn->ip_table, false);
 	bgp_evpn_local_type2_mark(bgp, vpn->mac_table, true);
 	bgp_evpn_irb_mark_stale(vpn);
@@ -9616,14 +9616,14 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 	darr_foreach_p (vpns, vpnp) {
 		struct evpn_bd *vpn = *vpnp;
 
-		if (!CHECK_FLAG(vpn->flags, VNI_FLAG_ZEBRA_LOST)) {
+		if (!CHECK_FLAG(vpn->flags, EVPN_BD_FLAG_ZEBRA_LOST)) {
 			if (evpn_bd_is_live(vpn)) {
 				bgp_evpn_local_type2_sweep(bgp, vpn, complete);
 				bgp_evpn_irb_sweep_stale(bgp, vpn);
 			}
 			continue;
 		}
-		UNSET_FLAG(vpn->flags, VNI_FLAG_ZEBRA_LOST);
+		UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_ZEBRA_LOST);
 		if (evpn_bd_is_live(vpn)) {
 			if (bgp_debug_zebra(NULL))
 				zlog_debug("VNI %u gone with the old zebra", vpn->vni);
@@ -9677,8 +9677,8 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 
 	/* Lookup VNI. If present and no change, exit. */
 	vpn = evpn_bd_lookup(bgp, vni);
-	if (vpn && CHECK_FLAG(vpn->flags, VNI_FLAG_ZEBRA_LOST)) {
-		UNSET_FLAG(vpn->flags, VNI_FLAG_ZEBRA_LOST);
+	if (vpn && CHECK_FLAG(vpn->flags, EVPN_BD_FLAG_ZEBRA_LOST)) {
+		UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_ZEBRA_LOST);
 		if (evpn_bd_is_live(vpn))
 			bgp_evpn_vni_zebra_replay(bgp, vpn);
 	}
@@ -9782,7 +9782,7 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 		zlog_warn("VNI %u has no RD: it originates no route until it gets one", vni);
 
 	/* Mark as "live" */
-	SET_FLAG(vpn->flags, VNI_FLAG_LIVE);
+	SET_FLAG(vpn->flags, EVPN_BD_FLAG_LIVE);
 
 	/* Tunnel is newly active.
 	 * Add TIP to tip_hash of the EVPN underlay instance (bgp_get_evpn()).

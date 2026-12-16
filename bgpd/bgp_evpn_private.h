@@ -66,9 +66,9 @@ struct evpn_bd {
 	vrf_id_t tenant_vrf_id;
 	ifindex_t svi_ifindex;
 	uint32_t flags;
-#define VNI_FLAG_CFGD              0x1  /* VNI is user configured */
-#define VNI_FLAG_LIVE              0x2  /* VNI is "live" */
-#define VNI_FLAG_RD_CFGD           0x4  /* RD is user configured. */
+#define EVPN_BD_FLAG_CFGD    0x1 /* VNI is user configured */
+#define EVPN_BD_FLAG_LIVE    0x2 /* VNI is "live" */
+#define EVPN_BD_FLAG_RD_CFGD 0x4 /* RD is user configured. */
 /* Bits 0x8 and 0x10 are unused. They used to be the
  * VNI_FLAG_{IMPRT,EXPRT}_CFGD flags, which are superseded by the
  * rt_config structure.
@@ -76,8 +76,8 @@ struct evpn_bd {
 /* Bit 0x20 is unused: whether a MAC/IP route carries two labels is what
  * evpn_bd_macip_carries_l3vni() says.
  */
-#define VNI_FLAG_ADD		0x40 /* L2VNI Add */
-#define VNI_FLAG_ZEBRA_LOST	0x80 /* zebra lost its state, replay on add */
+#define EVPN_BD_FLAG_ADD	0x40 /* L2VNI Add */
+#define EVPN_BD_FLAG_ZEBRA_LOST 0x80 /* zebra lost its state, replay on add */
 
 	struct bgp *bgp_vrf; /* back pointer to the vrf instance */
 
@@ -669,12 +669,12 @@ static inline void evpn_bd_unlink_from_l3vni(struct evpn_bd *vpn)
 
 static inline int evpn_bd_is_configured(struct evpn_bd *vpn)
 {
-	return (CHECK_FLAG(vpn->flags, VNI_FLAG_CFGD));
+	return (CHECK_FLAG(vpn->flags, EVPN_BD_FLAG_CFGD));
 }
 
 static inline int evpn_bd_is_live(struct evpn_bd *vpn)
 {
-	return (CHECK_FLAG(vpn->flags, VNI_FLAG_LIVE));
+	return (CHECK_FLAG(vpn->flags, EVPN_BD_FLAG_LIVE));
 }
 
 static inline int is_l3vni_live(struct bgp *bgp_vrf)
@@ -684,7 +684,7 @@ static inline int is_l3vni_live(struct bgp *bgp_vrf)
 
 static inline int evpn_bd_is_rd_configured(struct evpn_bd *vpn)
 {
-	return (CHECK_FLAG(vpn->flags, VNI_FLAG_RD_CFGD));
+	return (CHECK_FLAG(vpn->flags, EVPN_BD_FLAG_RD_CFGD));
 }
 
 static inline void encode_es_rt_extcomm(struct ecommunity_val *eval,

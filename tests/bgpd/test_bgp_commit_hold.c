@@ -312,7 +312,7 @@ static void fixture_make(void)
 	listnode_add(master.bgp, &red);
 
 	vni100.vni = 100;
-	SET_FLAG(vni100.flags, VNI_FLAG_LIVE);
+	SET_FLAG(vni100.flags, EVPN_BD_FLAG_LIVE);
 }
 
 static void fixture_free(void)

@@ -18,7 +18,7 @@
  * 100 in dc; the l3vpn RED with BGP and the IP-VRF of L3VNI 4000 in dc
  * (its VRF does not exist). Every commit writes the whole tree: the
  * settings of VNI 100, of the domain and of RED's IP-VRF as the case last
- * set them. A case that needs a live VNI sets VNI_FLAG_LIVE by hand and
+ * set them. A case that needs a live VNI sets EVPN_BD_FLAG_LIVE by hand and
  * clears it after.
  */
 
@@ -218,9 +218,9 @@ static void direct_counts_due(const int *due)
 static void live(struct evpn_bd *vpn, bool on)
 {
 	if (on)
-		SET_FLAG(vpn->flags, VNI_FLAG_LIVE);
+		SET_FLAG(vpn->flags, EVPN_BD_FLAG_LIVE);
 	else
-		UNSET_FLAG(vpn->flags, VNI_FLAG_LIVE);
+		UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_LIVE);
 }
 
 #define DUE(...) ((const int[C_N]){ __VA_ARGS__ })
@@ -556,7 +556,7 @@ int main(void)
 	assert(def && red);
 	assert(EVPN_ENABLED(def));
 	vni100 = evpn_bd_lookup(def, 100);
-	assert(vni100 && CHECK_FLAG(vni100->flags, VNI_FLAG_CFGD));
+	assert(vni100 && CHECK_FLAG(vni100->flags, EVPN_BD_FLAG_CFGD));
 	assert(bgp_lookup_by_vrf_id(vni100->tenant_vrf_id) == def);
 	probe_on_command = on_command;
 
