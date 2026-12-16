@@ -871,8 +871,7 @@ int lib_interface_zebra_ipv6_addrs_create(struct nb_cb_create_args *args)
 	switch (args->event) {
 	case NB_EV_VALIDATE:
 		if (ipv6_martian(&p.u.prefix6)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "invalid address %pFX", &p);
+			snprintfrr(args->errmsg, args->errmsg_len, "invalid address %pFX", &p);
 			return NB_ERR_VALIDATION;
 		}
 		break;
@@ -1126,8 +1125,7 @@ int lib_interface_zebra_link_params_destroy(struct nb_cb_destroy_args *args)
 	return NB_OK;
 }
 
-void lib_interface_zebra_link_params_apply_finish(
-	struct nb_cb_apply_finish_args *args)
+void lib_interface_zebra_link_params_apply_finish(struct nb_cb_apply_finish_args *args)
 {
 	struct interface *ifp;
 
@@ -1174,8 +1172,7 @@ int lib_interface_zebra_link_params_metric_destroy(struct nb_cb_destroy_args *ar
 /*
  * XPath: /frr-interface:lib/interface/frr-zebra:zebra/link-params/max-bandwidth
  */
-int lib_interface_zebra_link_params_max_bandwidth_modify(
-	struct nb_cb_modify_args *args)
+int lib_interface_zebra_link_params_max_bandwidth_modify(struct nb_cb_modify_args *args)
 {
 	struct interface *ifp;
 	struct if_link_params *iflp;
@@ -1186,8 +1183,8 @@ int lib_interface_zebra_link_params_max_bandwidth_modify(
 	switch (args->event) {
 	case NB_EV_VALIDATE:
 		if (yang_dnode_exists(args->dnode, "../residual-bandwidth")) {
-			res_bw = yang_dnode_get_bandwidth_ieee_float32(
-				args->dnode, "../residual-bandwidth");
+			res_bw = yang_dnode_get_bandwidth_ieee_float32(args->dnode,
+								       "../residual-bandwidth");
 			if (max_bw < res_bw) {
 				snprintfrr(args->errmsg, args->errmsg_len,
 					   "max-bandwidth %f is less than residual-bandwidth %f",
@@ -1196,8 +1193,8 @@ int lib_interface_zebra_link_params_max_bandwidth_modify(
 			}
 		}
 		if (yang_dnode_exists(args->dnode, "../available-bandwidth")) {
-			ava_bw = yang_dnode_get_bandwidth_ieee_float32(
-				args->dnode, "../available-bandwidth");
+			ava_bw = yang_dnode_get_bandwidth_ieee_float32(args->dnode,
+								       "../available-bandwidth");
 			if (max_bw < ava_bw) {
 				snprintfrr(args->errmsg, args->errmsg_len,
 					   "max-bandwidth %f is less than available-bandwidth %f",
@@ -1206,8 +1203,8 @@ int lib_interface_zebra_link_params_max_bandwidth_modify(
 			}
 		}
 		if (yang_dnode_exists(args->dnode, "../utilized-bandwidth")) {
-			use_bw = yang_dnode_get_bandwidth_ieee_float32(
-				args->dnode, "../utilized-bandwidth");
+			use_bw = yang_dnode_get_bandwidth_ieee_float32(args->dnode,
+								       "../utilized-bandwidth");
 			if (max_bw < use_bw) {
 				snprintfrr(args->errmsg, args->errmsg_len,
 					   "max-bandwidth %f is less than utilized-bandwidth %f",
@@ -1229,8 +1226,7 @@ int lib_interface_zebra_link_params_max_bandwidth_modify(
 	return NB_OK;
 }
 
-int lib_interface_zebra_link_params_max_bandwidth_destroy(
-	struct nb_cb_destroy_args *args)
+int lib_interface_zebra_link_params_max_bandwidth_destroy(struct nb_cb_destroy_args *args)
 {
 	struct interface *ifp;
 	struct if_link_params *iflp;
@@ -1249,8 +1245,7 @@ int lib_interface_zebra_link_params_max_bandwidth_destroy(
 /*
  * XPath: /frr-interface:lib/interface/frr-zebra:zebra/link-params/max-reservable-bandwidth
  */
-int lib_interface_zebra_link_params_max_reservable_bandwidth_modify(
-	struct nb_cb_modify_args *args)
+int lib_interface_zebra_link_params_max_reservable_bandwidth_modify(struct nb_cb_modify_args *args)
 {
 	struct interface *ifp;
 	struct if_link_params *iflp;
@@ -1263,14 +1258,12 @@ int lib_interface_zebra_link_params_max_reservable_bandwidth_modify(
 
 	ifp = nb_running_get_entry(args->dnode, NULL, true);
 	iflp = if_link_params_get(ifp);
-	link_param_cmd_set_float(ifp, &iflp->max_rsv_bw, LP_MAX_RSV_BW,
-				 max_rsv_bw);
+	link_param_cmd_set_float(ifp, &iflp->max_rsv_bw, LP_MAX_RSV_BW, max_rsv_bw);
 
 	return NB_OK;
 }
 
-int lib_interface_zebra_link_params_max_reservable_bandwidth_destroy(
-	struct nb_cb_destroy_args *args)
+int lib_interface_zebra_link_params_max_reservable_bandwidth_destroy(struct nb_cb_destroy_args *args)
 {
 	struct interface *ifp;
 	struct if_link_params *iflp;
@@ -1301,13 +1294,11 @@ int lib_interface_zebra_link_params_unreserved_bandwidths_unreserved_bandwidth_c
 		return NB_OK;
 
 	priority = yang_dnode_get_uint8(args->dnode, "priority");
-	unrsv_bw = yang_dnode_get_bandwidth_ieee_float32(args->dnode,
-							 "unreserved-bandwidth");
+	unrsv_bw = yang_dnode_get_bandwidth_ieee_float32(args->dnode, "unreserved-bandwidth");
 
 	ifp = nb_running_get_entry(args->dnode, NULL, true);
 	iflp = if_link_params_get(ifp);
-	link_param_cmd_set_float(ifp, &iflp->unrsv_bw[priority], LP_UNRSV_BW,
-				 unrsv_bw);
+	link_param_cmd_set_float(ifp, &iflp->unrsv_bw[priority], LP_UNRSV_BW, unrsv_bw);
 
 	return NB_OK;
 }
@@ -1352,8 +1343,7 @@ int lib_interface_zebra_link_params_unreserved_bandwidths_unreserved_bandwidth_u
 
 	ifp = nb_running_get_entry(args->dnode, NULL, true);
 	iflp = if_link_params_get(ifp);
-	link_param_cmd_set_float(ifp, &iflp->unrsv_bw[priority], LP_UNRSV_BW,
-				 unrsv_bw);
+	link_param_cmd_set_float(ifp, &iflp->unrsv_bw[priority], LP_UNRSV_BW, unrsv_bw);
 
 	return NB_OK;
 }
@@ -1361,8 +1351,7 @@ int lib_interface_zebra_link_params_unreserved_bandwidths_unreserved_bandwidth_u
 /*
  * XPath: /frr-interface:lib/interface/frr-zebra:zebra/link-params/residual-bandwidth
  */
-int lib_interface_zebra_link_params_residual_bandwidth_modify(
-	struct nb_cb_modify_args *args)
+int lib_interface_zebra_link_params_residual_bandwidth_modify(struct nb_cb_modify_args *args)
 {
 	struct interface *ifp;
 	struct if_link_params *iflp;
@@ -1373,9 +1362,8 @@ int lib_interface_zebra_link_params_residual_bandwidth_modify(
 	switch (args->event) {
 	case NB_EV_VALIDATE:
 		if (yang_dnode_exists(args->dnode, "../max-bandwidth")) {
-			max_bw =
-				yang_dnode_get_bandwidth_ieee_float32(args->dnode,
-								      "../max-bandwidth");
+			max_bw = yang_dnode_get_bandwidth_ieee_float32(args->dnode,
+								       "../max-bandwidth");
 			if (max_bw < res_bw) {
 				snprintfrr(args->errmsg, args->errmsg_len,
 					   "max-bandwidth %f is less than residual-bandwidth %f",
@@ -1397,8 +1385,7 @@ int lib_interface_zebra_link_params_residual_bandwidth_modify(
 	return NB_OK;
 }
 
-int lib_interface_zebra_link_params_residual_bandwidth_destroy(
-	struct nb_cb_destroy_args *args)
+int lib_interface_zebra_link_params_residual_bandwidth_destroy(struct nb_cb_destroy_args *args)
 {
 	struct interface *ifp;
 
@@ -1414,8 +1401,7 @@ int lib_interface_zebra_link_params_residual_bandwidth_destroy(
 /*
  * XPath: /frr-interface:lib/interface/frr-zebra:zebra/link-params/available-bandwidth
  */
-int lib_interface_zebra_link_params_available_bandwidth_modify(
-	struct nb_cb_modify_args *args)
+int lib_interface_zebra_link_params_available_bandwidth_modify(struct nb_cb_modify_args *args)
 {
 	struct interface *ifp;
 	struct if_link_params *iflp;
@@ -1426,9 +1412,8 @@ int lib_interface_zebra_link_params_available_bandwidth_modify(
 	switch (args->event) {
 	case NB_EV_VALIDATE:
 		if (yang_dnode_exists(args->dnode, "../max-bandwidth")) {
-			max_bw =
-				yang_dnode_get_bandwidth_ieee_float32(args->dnode,
-								      "../max-bandwidth");
+			max_bw = yang_dnode_get_bandwidth_ieee_float32(args->dnode,
+								       "../max-bandwidth");
 			if (max_bw < ava_bw) {
 				snprintfrr(args->errmsg, args->errmsg_len,
 					   "max-bandwidth %f is less than available-bandwidth %f",
@@ -1450,8 +1435,7 @@ int lib_interface_zebra_link_params_available_bandwidth_modify(
 	return NB_OK;
 }
 
-int lib_interface_zebra_link_params_available_bandwidth_destroy(
-	struct nb_cb_destroy_args *args)
+int lib_interface_zebra_link_params_available_bandwidth_destroy(struct nb_cb_destroy_args *args)
 {
 	struct interface *ifp;
 
@@ -1467,8 +1451,7 @@ int lib_interface_zebra_link_params_available_bandwidth_destroy(
 /*
  * XPath: /frr-interface:lib/interface/frr-zebra:zebra/link-params/utilized-bandwidth
  */
-int lib_interface_zebra_link_params_utilized_bandwidth_modify(
-	struct nb_cb_modify_args *args)
+int lib_interface_zebra_link_params_utilized_bandwidth_modify(struct nb_cb_modify_args *args)
 {
 	struct interface *ifp;
 	struct if_link_params *iflp;
@@ -1479,9 +1462,8 @@ int lib_interface_zebra_link_params_utilized_bandwidth_modify(
 	switch (args->event) {
 	case NB_EV_VALIDATE:
 		if (yang_dnode_exists(args->dnode, "../max-bandwidth")) {
-			max_bw =
-				yang_dnode_get_bandwidth_ieee_float32(args->dnode,
-								      "../max-bandwidth");
+			max_bw = yang_dnode_get_bandwidth_ieee_float32(args->dnode,
+								       "../max-bandwidth");
 			if (max_bw < use_bw) {
 				snprintfrr(args->errmsg, args->errmsg_len,
 					   "max-bandwidth %f is less than utilized-bandwidth %f",
@@ -1503,8 +1485,7 @@ int lib_interface_zebra_link_params_utilized_bandwidth_modify(
 	return NB_OK;
 }
 
-int lib_interface_zebra_link_params_utilized_bandwidth_destroy(
-	struct nb_cb_destroy_args *args)
+int lib_interface_zebra_link_params_utilized_bandwidth_destroy(struct nb_cb_destroy_args *args)
 {
 	struct interface *ifp;
 
@@ -1521,8 +1502,7 @@ int lib_interface_zebra_link_params_utilized_bandwidth_destroy(
  * XPath:
  * /frr-interface:lib/interface/frr-zebra:zebra/link-params/legacy-admin-group
  */
-int lib_interface_zebra_legacy_admin_group_modify(
-	struct nb_cb_modify_args *args)
+int lib_interface_zebra_legacy_admin_group_modify(struct nb_cb_modify_args *args)
 {
 	struct interface *ifp;
 	struct if_link_params *iflp;
@@ -1546,8 +1526,7 @@ int lib_interface_zebra_legacy_admin_group_modify(
 	return NB_OK;
 }
 
-int lib_interface_zebra_legacy_admin_group_destroy(
-	struct nb_cb_destroy_args *args)
+int lib_interface_zebra_legacy_admin_group_destroy(struct nb_cb_destroy_args *args)
 {
 	struct interface *ifp;
 	struct if_link_params *iflp;
@@ -1684,16 +1663,14 @@ int lib_interface_zebra_affinity_create(struct nb_cb_create_args *args)
 		iflp = if_link_params_get(ifp);
 		affmap = affinity_map_get(affname);
 
-		if (affmap->bit_position < 32 &&
-		    (affinity_mode == AFFINITY_MODE_STANDARD ||
-		     affinity_mode == AFFINITY_MODE_BOTH)) {
+		if (affmap->bit_position < 32 && (affinity_mode == AFFINITY_MODE_STANDARD ||
+						  affinity_mode == AFFINITY_MODE_BOTH)) {
 			iflp->admin_grp |= 1 << affmap->bit_position;
 			SET_PARAM(iflp, LP_ADM_GRP);
 		}
 		if (affinity_mode == AFFINITY_MODE_EXTENDED ||
 		    affinity_mode == AFFINITY_MODE_BOTH) {
-			admin_group_set(&iflp->ext_admin_grp,
-					affmap->bit_position);
+			admin_group_set(&iflp->ext_admin_grp, affmap->bit_position);
 			SET_PARAM(iflp, LP_EXTEND_ADM_GRP);
 		}
 		break;
@@ -1722,17 +1699,15 @@ int lib_interface_zebra_affinity_destroy(struct nb_cb_destroy_args *args)
 		iflp = if_link_params_get(ifp);
 		affmap = affinity_map_get(affname);
 
-		if (affmap->bit_position < 32 &&
-		    (affinity_mode == AFFINITY_MODE_STANDARD ||
-		     affinity_mode == AFFINITY_MODE_BOTH)) {
+		if (affmap->bit_position < 32 && (affinity_mode == AFFINITY_MODE_STANDARD ||
+						  affinity_mode == AFFINITY_MODE_BOTH)) {
 			iflp->admin_grp &= ~(1 << affmap->bit_position);
 			if (iflp->admin_grp == 0)
 				UNSET_PARAM(iflp, LP_ADM_GRP);
 		}
 		if (affinity_mode == AFFINITY_MODE_EXTENDED ||
 		    affinity_mode == AFFINITY_MODE_BOTH) {
-			admin_group_unset(&iflp->ext_admin_grp,
-					  affmap->bit_position);
+			admin_group_unset(&iflp->ext_admin_grp, affmap->bit_position);
 			if (admin_group_zero(&iflp->ext_admin_grp))
 				UNSET_PARAM(iflp, LP_EXTEND_ADM_GRP);
 		}
@@ -1765,8 +1740,7 @@ int lib_interface_zebra_affinity_mode_modify(struct nb_cb_modify_args *args)
 		if (affinity_mode == AFFINITY_MODE_STANDARD) {
 			if (!IS_PARAM_SET(iflp, LP_ADM_GRP) &&
 			    IS_PARAM_SET(iflp, LP_EXTEND_ADM_GRP)) {
-				iflp->admin_grp = admin_group_get_offset(
-					&iflp->ext_admin_grp, 0);
+				iflp->admin_grp = admin_group_get_offset(&iflp->ext_admin_grp, 0);
 				SET_PARAM(iflp, LP_ADM_GRP);
 			}
 			admin_group_clear(&iflp->ext_admin_grp);
@@ -1775,8 +1749,7 @@ int lib_interface_zebra_affinity_mode_modify(struct nb_cb_modify_args *args)
 		if (affinity_mode == AFFINITY_MODE_EXTENDED) {
 			if (!IS_PARAM_SET(iflp, LP_EXTEND_ADM_GRP) &&
 			    IS_PARAM_SET(iflp, LP_ADM_GRP)) {
-				admin_group_bulk_set(&iflp->ext_admin_grp,
-						     iflp->admin_grp, 0);
+				admin_group_bulk_set(&iflp->ext_admin_grp, iflp->admin_grp, 0);
 				SET_PARAM(iflp, LP_EXTEND_ADM_GRP);
 			}
 			iflp->admin_grp = 0;
@@ -1785,13 +1758,11 @@ int lib_interface_zebra_affinity_mode_modify(struct nb_cb_modify_args *args)
 		if (affinity_mode == AFFINITY_MODE_BOTH) {
 			if (!IS_PARAM_SET(iflp, LP_EXTEND_ADM_GRP) &&
 			    IS_PARAM_SET(iflp, LP_ADM_GRP)) {
-				admin_group_bulk_set(&iflp->ext_admin_grp,
-						     iflp->admin_grp, 0);
+				admin_group_bulk_set(&iflp->ext_admin_grp, iflp->admin_grp, 0);
 				SET_PARAM(iflp, LP_EXTEND_ADM_GRP);
 			} else if (!IS_PARAM_SET(iflp, LP_ADM_GRP) &&
 				   IS_PARAM_SET(iflp, LP_EXTEND_ADM_GRP)) {
-				iflp->admin_grp = admin_group_get_offset(
-					&iflp->ext_admin_grp, 0);
+				iflp->admin_grp = admin_group_get_offset(&iflp->ext_admin_grp, 0);
 				SET_PARAM(iflp, LP_ADM_GRP);
 			}
 		}
@@ -1826,8 +1797,7 @@ int lib_interface_zebra_link_params_neighbor_create(struct nb_cb_create_args *ar
 	return NB_OK;
 }
 
-int lib_interface_zebra_link_params_neighbor_destroy(
-	struct nb_cb_destroy_args *args)
+int lib_interface_zebra_link_params_neighbor_destroy(struct nb_cb_destroy_args *args)
 {
 	struct interface *ifp;
 	struct if_link_params *iflp;
@@ -1848,8 +1818,7 @@ int lib_interface_zebra_link_params_neighbor_destroy(
 /*
  * XPath: /frr-interface:lib/interface/frr-zebra:zebra/link-params/neighbor/remote-as
  */
-int lib_interface_zebra_link_params_neighbor_remote_as_modify(
-	struct nb_cb_modify_args *args)
+int lib_interface_zebra_link_params_neighbor_remote_as_modify(struct nb_cb_modify_args *args)
 {
 	struct interface *ifp;
 	struct if_link_params *iflp;
@@ -1871,8 +1840,7 @@ int lib_interface_zebra_link_params_neighbor_remote_as_modify(
 /*
  * XPath: /frr-interface:lib/interface/frr-zebra:zebra/link-params/neighbor/ipv4-remote-id
  */
-int lib_interface_zebra_link_params_neighbor_ipv4_remote_id_modify(
-	struct nb_cb_modify_args *args)
+int lib_interface_zebra_link_params_neighbor_ipv4_remote_id_modify(struct nb_cb_modify_args *args)
 {
 	struct interface *ifp;
 	struct if_link_params *iflp;
@@ -1933,8 +1901,7 @@ int lib_interface_zebra_link_params_delay_destroy(struct nb_cb_destroy_args *arg
 /*
  * XPath: /frr-interface:lib/interface/frr-zebra:zebra/link-params/min-max-delay
  */
-int lib_interface_zebra_link_params_min_max_delay_create(
-	struct nb_cb_create_args *args)
+int lib_interface_zebra_link_params_min_max_delay_create(struct nb_cb_create_args *args)
 {
 	struct interface *ifp;
 	struct if_link_params *iflp;
@@ -1956,8 +1923,7 @@ int lib_interface_zebra_link_params_min_max_delay_create(
 	return NB_OK;
 }
 
-int lib_interface_zebra_link_params_min_max_delay_destroy(
-	struct nb_cb_destroy_args *args)
+int lib_interface_zebra_link_params_min_max_delay_destroy(struct nb_cb_destroy_args *args)
 {
 	struct interface *ifp;
 	struct if_link_params *iflp;
@@ -1978,8 +1944,7 @@ int lib_interface_zebra_link_params_min_max_delay_destroy(
 /*
  * XPath: /frr-interface:lib/interface/frr-zebra:zebra/link-params/min-max-delay/delay-min
  */
-int lib_interface_zebra_link_params_min_max_delay_delay_min_modify(
-	struct nb_cb_modify_args *args)
+int lib_interface_zebra_link_params_min_max_delay_delay_min_modify(struct nb_cb_modify_args *args)
 {
 	struct interface *ifp;
 	struct if_link_params *iflp;
@@ -2001,8 +1966,7 @@ int lib_interface_zebra_link_params_min_max_delay_delay_min_modify(
 /*
  * XPath: /frr-interface:lib/interface/frr-zebra:zebra/link-params/min-max-delay/delay-max
  */
-int lib_interface_zebra_link_params_min_max_delay_delay_max_modify(
-	struct nb_cb_modify_args *args)
+int lib_interface_zebra_link_params_min_max_delay_delay_max_modify(struct nb_cb_modify_args *args)
 {
 	struct interface *ifp;
 	struct if_link_params *iflp;
@@ -2024,8 +1988,7 @@ int lib_interface_zebra_link_params_min_max_delay_delay_max_modify(
 /*
  * XPath: /frr-interface:lib/interface/frr-zebra:zebra/link-params/delay-variation
  */
-int lib_interface_zebra_link_params_delay_variation_modify(
-	struct nb_cb_modify_args *args)
+int lib_interface_zebra_link_params_delay_variation_modify(struct nb_cb_modify_args *args)
 {
 	struct interface *ifp;
 	struct if_link_params *iflp;
@@ -2039,14 +2002,12 @@ int lib_interface_zebra_link_params_delay_variation_modify(
 	ifp = nb_running_get_entry(args->dnode, NULL, true);
 	iflp = if_link_params_get(ifp);
 
-	link_param_cmd_set_uint32(ifp, &iflp->delay_var, LP_DELAY_VAR,
-				  delay_var);
+	link_param_cmd_set_uint32(ifp, &iflp->delay_var, LP_DELAY_VAR, delay_var);
 
 	return NB_OK;
 }
 
-int lib_interface_zebra_link_params_delay_variation_destroy(
-	struct nb_cb_destroy_args *args)
+int lib_interface_zebra_link_params_delay_variation_destroy(struct nb_cb_destroy_args *args)
 {
 	struct interface *ifp;
 
@@ -2063,8 +2024,7 @@ int lib_interface_zebra_link_params_delay_variation_destroy(
 /*
  * XPath: /frr-interface:lib/interface/frr-zebra:zebra/link-params/packet-loss
  */
-int lib_interface_zebra_link_params_packet_loss_modify(
-	struct nb_cb_modify_args *args)
+int lib_interface_zebra_link_params_packet_loss_modify(struct nb_cb_modify_args *args)
 {
 	struct interface *ifp;
 	struct if_link_params *iflp;
@@ -2085,8 +2045,7 @@ int lib_interface_zebra_link_params_packet_loss_modify(
 	return NB_OK;
 }
 
-int lib_interface_zebra_link_params_packet_loss_destroy(
-	struct nb_cb_destroy_args *args)
+int lib_interface_zebra_link_params_packet_loss_destroy(struct nb_cb_destroy_args *args)
 {
 	struct interface *ifp;
 
@@ -2253,8 +2212,7 @@ int lib_interface_zebra_evpn_mh_type_3_destroy(struct nb_cb_destroy_args *args)
 /*
  * XPath: /frr-interface:lib/interface/frr-zebra:zebra/evpn-mh/type-3/system-mac
  */
-int lib_interface_zebra_evpn_mh_type_3_system_mac_modify(
-	struct nb_cb_modify_args *args)
+int lib_interface_zebra_evpn_mh_type_3_system_mac_modify(struct nb_cb_modify_args *args)
 {
 	struct interface *ifp;
 	struct ethaddr mac = { 0 };
@@ -2264,8 +2222,7 @@ int lib_interface_zebra_evpn_mh_type_3_system_mac_modify(
 	switch (args->event) {
 	case NB_EV_VALIDATE:
 		if (is_zero_mac(&mac)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "MAC cannot be all-zeroes");
+			snprintfrr(args->errmsg, args->errmsg_len, "MAC cannot be all-zeroes");
 			return NB_ERR_VALIDATION;
 		}
 		if (!esi_unique(lyd_parent(lyd_parent(args->dnode)))) {
@@ -2286,8 +2243,7 @@ int lib_interface_zebra_evpn_mh_type_3_system_mac_modify(
 	return NB_OK;
 }
 
-int lib_interface_zebra_evpn_mh_type_3_system_mac_destroy(
-	struct nb_cb_destroy_args *args)
+int lib_interface_zebra_evpn_mh_type_3_system_mac_destroy(struct nb_cb_destroy_args *args)
 {
 	struct interface *ifp;
 
@@ -2303,8 +2259,7 @@ int lib_interface_zebra_evpn_mh_type_3_system_mac_destroy(
 /*
  * XPath: /frr-interface:lib/interface/frr-zebra:zebra/evpn-mh/type-3/local-discriminator
  */
-int lib_interface_zebra_evpn_mh_type_3_local_discriminator_modify(
-	struct nb_cb_modify_args *args)
+int lib_interface_zebra_evpn_mh_type_3_local_discriminator_modify(struct nb_cb_modify_args *args)
 {
 	struct interface *ifp;
 	uint32_t lid;
@@ -2330,8 +2285,7 @@ int lib_interface_zebra_evpn_mh_type_3_local_discriminator_modify(
 	return NB_OK;
 }
 
-int lib_interface_zebra_evpn_mh_type_3_local_discriminator_destroy(
-	struct nb_cb_destroy_args *args)
+int lib_interface_zebra_evpn_mh_type_3_local_discriminator_destroy(struct nb_cb_destroy_args *args)
 {
 	struct interface *ifp;
 
@@ -2347,8 +2301,7 @@ int lib_interface_zebra_evpn_mh_type_3_local_discriminator_destroy(
 /*
  * XPath: /frr-interface:lib/interface/frr-zebra:zebra/evpn-mh/df-preference
  */
-int lib_interface_zebra_evpn_mh_df_preference_modify(
-	struct nb_cb_modify_args *args)
+int lib_interface_zebra_evpn_mh_df_preference_modify(struct nb_cb_modify_args *args)
 {
 	struct interface *ifp;
 	uint16_t df_pref;
@@ -2461,8 +2414,7 @@ int lib_interface_zebra_ipv6_router_advertisements_max_rtr_adv_interval_modify(
 /*
  * XPath: /frr-interface:lib/interface/frr-zebra:zebra/ipv6-router-advertisements/managed-flag
  */
-int lib_interface_zebra_ipv6_router_advertisements_managed_flag_modify(
-	struct nb_cb_modify_args *args)
+int lib_interface_zebra_ipv6_router_advertisements_managed_flag_modify(struct nb_cb_modify_args *args)
 {
 	struct interface *ifp;
 	struct zebra_if *zif;
@@ -2530,8 +2482,7 @@ int lib_interface_zebra_ipv6_router_advertisements_home_agent_flag_modify(
 /*
  * XPath: /frr-interface:lib/interface/frr-zebra:zebra/ipv6-router-advertisements/link-mtu
  */
-int lib_interface_zebra_ipv6_router_advertisements_link_mtu_modify(
-	struct nb_cb_modify_args *args)
+int lib_interface_zebra_ipv6_router_advertisements_link_mtu_modify(struct nb_cb_modify_args *args)
 {
 	struct interface *ifp;
 	struct zebra_if *zif;
@@ -2932,14 +2883,10 @@ int lib_interface_zebra_ipv6_router_advertisements_prefix_list_prefix_create(
 
 	yang_dnode_get_ipv6p(&rp.prefix, args->dnode, "prefix-spec");
 	rp.AdvOnLinkFlag = yang_dnode_get_bool(args->dnode, "on-link-flag");
-	rp.AdvAutonomousFlag = yang_dnode_get_bool(args->dnode,
-						   "autonomous-flag");
-	rp.AdvRouterAddressFlag = yang_dnode_get_bool(args->dnode,
-						      "router-address-flag");
-	rp.AdvValidLifetime = yang_dnode_get_uint32(args->dnode,
-						    "valid-lifetime");
-	rp.AdvPreferredLifetime = yang_dnode_get_uint32(args->dnode,
-							"preferred-lifetime");
+	rp.AdvAutonomousFlag = yang_dnode_get_bool(args->dnode, "autonomous-flag");
+	rp.AdvRouterAddressFlag = yang_dnode_get_bool(args->dnode, "router-address-flag");
+	rp.AdvValidLifetime = yang_dnode_get_uint32(args->dnode, "valid-lifetime");
+	rp.AdvPreferredLifetime = yang_dnode_get_uint32(args->dnode, "preferred-lifetime");
 	rp.AdvLifetimeSet = rtadv_prefix_lifetimes_named(args->dnode, "");
 
 	prefix = rtadv_add_prefix_manual(ifp->info, &rp);
@@ -3092,7 +3039,7 @@ int lib_interface_zebra_ipv6_router_advertisements_rdnss_rdnss_address_create(
 	struct nb_cb_create_args *args)
 {
 	struct interface *ifp;
-	struct rtadv_rdnss rdnss = {{{{0}}}}, *p;
+	struct rtadv_rdnss rdnss = { { { { 0 } } } }, *p;
 
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -3171,18 +3118,16 @@ int lib_interface_zebra_ipv6_router_advertisements_dnssl_dnssl_domain_create(
 	struct nb_cb_create_args *args)
 {
 	struct interface *ifp;
-	struct rtadv_dnssl dnssl = {{0}}, *p;
+	struct rtadv_dnssl dnssl = { { 0 } }, *p;
 	int ret;
 
-	strlcpy(dnssl.name, yang_dnode_get_string(args->dnode, "domain"),
-		sizeof(dnssl.name));
+	strlcpy(dnssl.name, yang_dnode_get_string(args->dnode, "domain"), sizeof(dnssl.name));
 	ret = rtadv_dnssl_encode(dnssl.encoded_name, dnssl.name);
 	dnssl.encoded_len = ret;
 
 	if (args->event == NB_EV_VALIDATE) {
 		if (ret < 0) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "Malformed DNS search domain");
+			snprintfrr(args->errmsg, args->errmsg_len, "Malformed DNS search domain");
 			return NB_ERR_VALIDATION;
 		}
 	}
@@ -3380,19 +3325,16 @@ static void resolve_via_default_apply(const struct lyd_node *dnode, afi_t afi, b
 /*
  * XPath: /frr-vrf:lib/vrf/frr-zebra:zebra/table-range
  */
-static int table_range_validate(uint32_t start, uint32_t end, char *errmsg,
-				size_t errmsg_len)
+static int table_range_validate(uint32_t start, uint32_t end, char *errmsg, size_t errmsg_len)
 {
 	if ((start >= RT_TABLE_ID_COMPAT && start <= RT_TABLE_ID_LOCAL) ||
 	    (end >= RT_TABLE_ID_COMPAT && end <= RT_TABLE_ID_LOCAL)) {
-		snprintfrr(errmsg, errmsg_len,
-			   "Values forbidden in range [%u;%u]",
+		snprintfrr(errmsg, errmsg_len, "Values forbidden in range [%u;%u]",
 			   RT_TABLE_ID_COMPAT, RT_TABLE_ID_LOCAL);
 		return NB_ERR_VALIDATION;
 	}
 	if (start < RT_TABLE_ID_COMPAT && end > RT_TABLE_ID_LOCAL) {
-		snprintfrr(errmsg, errmsg_len,
-			   "Range overlaps range [%u;%u] forbidden",
+		snprintfrr(errmsg, errmsg_len, "Range overlaps range [%u;%u] forbidden",
 			   RT_TABLE_ID_COMPAT, RT_TABLE_ID_LOCAL);
 		return NB_ERR_VALIDATION;
 	}
