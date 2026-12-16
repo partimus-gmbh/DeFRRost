@@ -17181,6 +17181,11 @@ struct bgp_table_stats {
 				 1];
 
 	double total_space;
+
+	/* the destinations of the RIB, with or without paths */
+	unsigned long destinations;
+	/* of a two-level RIB: the tables of its RDs */
+	unsigned long rd_tables;
 };
 
 static void bgp_table_stats_rn(struct bgp_dest *dest, struct bgp_dest *top,
@@ -17281,8 +17286,10 @@ static void bgp_table_stats_walker(struct event *t)
 	 * An announcement aggregates within its own table only: under an RD
 	 * root, the table of its RD.
 	 */
-	for (; dest; dest = bgp_rib_next(&it))
+	for (; dest; dest = bgp_rib_next(&it)) {
+		ts->destinations++;
 		bgp_table_stats_rn(dest, bgp_table_top_nolock(bgp_dest_table(dest)), ts, space);
+	}
 }
 
 static void bgp_table_stats_all(struct vty *vty, afi_t afi, safi_t safi,
@@ -17515,6 +17522,12 @@ static int bgp_table_stats_single(struct vty *vty, struct bgp *bgp, afi_t afi,
 			bgp->zebra_announce_queue_cnt);
 	else
 		json_object_int_add(json, "zebraAnnounceQueue", bgp->zebra_announce_queue_cnt);
+
+	if (json) {
+		json_object_int_add(json, "destinationCount", ts.destinations);
+		if (bgp_table_rd_root(ts.table))
+			json_object_int_add(json, "rdTableCount", bgp_rd_tables_count(ts.table));
+	}
 
 	switch (afi) {
 	case AFI_IP:
