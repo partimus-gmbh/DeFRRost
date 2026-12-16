@@ -706,7 +706,9 @@ module frr-router {
             "Address of the server.";
         }
         leaf port {
-          type inet:port-number;
+          type inet:port-number {
+            range "1..65535";
+          }
           default "2620";
           description
             "TCP port of the server.";
