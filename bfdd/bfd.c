@@ -539,6 +539,10 @@ static void bfd_session_resolve(struct bfd_session *bs)
 	bfd_owner_resolve(bfd_session_kind(bs), config ? &entry : NULL, bs->config_profile, regs,
 			  darr_len(regs), &owner);
 	bfd_session_profile_set(bs, owner.profile);
+	if (owner.cbit)
+		SET_FLAG(bs->flags, BFD_SESS_FLAG_CBIT);
+	else
+		UNSET_FLAG(bs->flags, BFD_SESS_FLAG_CBIT);
 	if (owner.layer)
 		own = *owner.layer;
 	darr_free(regs);
@@ -1832,10 +1836,6 @@ struct bfd_session *bfd_session_new(enum bfd_mode_type mode)
  */
 static void _bfd_session_update(struct bfd_session *bs, struct bfd_peer_cfg *bpc)
 {
-	if (bpc->bpc_cbit)
-		SET_FLAG(bs->flags, BFD_SESS_FLAG_CBIT);
-	else
-		UNSET_FLAG(bs->flags, BFD_SESS_FLAG_CBIT);
 	bfd_session_apply(bs);
 }
 

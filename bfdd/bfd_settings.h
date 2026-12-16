@@ -147,6 +147,8 @@ extern void bfd_settings_resolve(enum bfd_kind kind, const struct bfd_layer *ses
  *   they come from the clients' profile below, else the default.
  * The clients' profile: of the profile names the clients give, the first
  * in byte order, none where no client names one.
+ * The control plane independent bit: set where any client asks for it,
+ * whoever gives the layer. An entry does not set or clear it.
  */
 struct bfd_client_reg {
 	/* the client, unique among the registrations of one session */

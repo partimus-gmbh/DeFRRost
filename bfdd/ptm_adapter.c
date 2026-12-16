@@ -351,10 +351,6 @@ static struct bfd_session *bfdd_dest_register(struct stream *msg, vrf_id_t vrf_i
 			frrtrace(2, frr_bfd, ptm_error, 6, 0);
 			return NULL;
 		}
-	} else if (bpc.bpc_cbit) {
-		SET_FLAG(bs->flags, BFD_SESS_FLAG_CBIT);
-	} else {
-		UNSET_FLAG(bs->flags, BFD_SESS_FLAG_CBIT);
 	}
 
 	/* Create client peer notification register. */

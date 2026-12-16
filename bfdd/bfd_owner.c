@@ -76,7 +76,12 @@ void bfd_owner_resolve(enum bfd_kind kind, const struct bfd_layer *entry,
 		       const char *entry_profile, const struct bfd_client_reg *clients,
 		       size_t nclients, struct bfd_owner *out)
 {
+	size_t i;
+
 	memset(out, 0, sizeof(*out));
+	/* set beats clear, whoever owns the layer: an entry has no say */
+	for (i = 0; i < nclients; i++)
+		out->cbit = out->cbit || clients[i].cbit;
 	if (entry) {
 		out->source = BFD_OWNER_ENTRY;
 		out->layer = entry;
