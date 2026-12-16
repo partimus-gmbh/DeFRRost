@@ -44,6 +44,8 @@ DIVIDER = classic.DIVIDER
 NOTE = "!\n! Static routes are in the tree below.\n!\n"
 # the longest VRF name an l3vpn name may give without vrf
 IFNAMSIZ = 15
+# Keywords written short in route lines (see classic.SHORT_KEYWORDS).
+SHORT_KEYWORDS = [([], "ipv", "ipv6")]
 
 INVALID = "an IPv6 destination without its prefix length under ip route"
 NOT_READ = "a route line the converter does not read"
@@ -250,7 +252,7 @@ def _vrf_of_words(words, block_vrf):
 
 def parse(lineno, line, block_vrf=None):
     "A route line as a Hop; Refused with the reason for one not converted."
-    words = line.split()
+    words = classic.full_keywords(line.split(), SHORT_KEYWORDS)
     hop = Hop(lineno, line, _vrf_of_words(words, block_vrf))
     cmd = " ".join(words[:2])
     words = words[2:]
@@ -436,12 +438,19 @@ class Result:
         return bool(self.taken) and not self.refusals
 
 
+def _full(line):
+    "line, stripped, with the short keywords the CLI reads written out."
+    words = line.split()
+    no = words[:1] == ["no"]
+    return " ".join(words[:no] + classic.full_keywords(words[no:], SHORT_KEYWORDS))
+
+
 def _route_lines(head):
     "[(line number, line, the VRF of its block or None)] of the route lines."
     out = []
     block = None
     for lineno, raw in enumerate(head.splitlines(), 1):
-        line = raw.strip()
+        line = _full(raw)
         if not raw[:1].isspace():
             m = VRF_BLOCK.match(line)
             block = m.group(1) if m else None
@@ -807,7 +816,7 @@ VTY_ROUTE = re.compile(r"(no )?(ip route|ipv6 route|ip mroute) (\S+)")
 
 def _route_command(line):
     "line is a classic static route command (with its no form)."
-    m = VTY_ROUTE.match(line)
+    m = VTY_ROUTE.match(_full(line))
     if not m:
         return False
     # pimd's ip mroute of an interface names the interface first
