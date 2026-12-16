@@ -484,6 +484,19 @@ tests_lib_test_system_rules_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_system_rules_SOURCES = tests/lib/test_system_rules.c
 EXTRA_DIST += tests/lib/test_system_rules.py
 
+# the key chains that frr-bfd and frr-isisd name
+check_PROGRAMS += tests/lib/test_key_chain_refs
+tests_lib_test_key_chain_refs_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_key_chain_refs_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_key_chain_refs_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_key_chain_refs_SOURCES = tests/lib/test_key_chain_refs.c
+nodist_tests_lib_test_key_chain_refs_SOURCES = \
+	yang/frr-bfd.yang.c \
+	yang/frr-isisd.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/lib/test_key_chain_refs.py
+
 check_PROGRAMS += tests/lib/test_routemap_clauses
 tests_lib_test_routemap_clauses_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_routemap_clauses_CPPFLAGS = $(TESTS_CPPFLAGS)
