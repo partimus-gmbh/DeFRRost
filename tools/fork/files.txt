@@ -322,5 +322,7 @@ zebra/zebra_services.h
 zebra/zebra_services_model.c
 zebra/zebra_services_resolve.c
 zebra/zebra_services_resolve.h
+zebra/zebra_vrf_settings.c
+zebra/zebra_vrf_settings.h
 # also
 # warnings wait
