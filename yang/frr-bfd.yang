@@ -883,7 +883,7 @@ module frr-bfd {
             error-message
               "The unspecified address names no system.";
           }
-          must "not(starts-with(., '::ffff:'))" {
+          must "not(starts-with(., '::ffff:') and contains(., '.'))" {
             error-message
               "An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
           }
@@ -902,7 +902,7 @@ module frr-bfd {
             error-message
               "The unspecified address names no system.";
           }
-          must "not(starts-with(., '::ffff:'))" {
+          must "not(starts-with(., '::ffff:') and contains(., '.'))" {
             error-message
               "An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
           }
@@ -946,7 +946,7 @@ module frr-bfd {
             error-message
               "The unspecified address names no system.";
           }
-          must "not(starts-with(., '::ffff:'))" {
+          must "not(starts-with(., '::ffff:') and contains(., '.'))" {
             error-message
               "An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
           }
@@ -960,7 +960,7 @@ module frr-bfd {
             error-message
               "The unspecified address names no system.";
           }
-          must "not(starts-with(., '::ffff:'))" {
+          must "not(starts-with(., '::ffff:') and contains(., '.'))" {
             error-message
               "An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
           }
@@ -1020,7 +1020,7 @@ module frr-bfd {
             error-message
               "The unspecified address names no system.";
           }
-          must "not(starts-with(., '::ffff:'))" {
+          must "not(starts-with(., '::ffff:') and contains(., '.'))" {
             error-message
               "An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
           }
@@ -1062,7 +1062,7 @@ module frr-bfd {
                 error-message
                   "The unspecified address names no system.";
               }
-              must "not(starts-with(., '::ffff:'))" {
+              must "not(starts-with(., '::ffff:') and contains(., '.'))" {
                 error-message
                   "An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
               }
@@ -1105,7 +1105,7 @@ module frr-bfd {
               error-message
                 "The unspecified address names no system.";
             }
-            must "not(starts-with(., '::ffff:'))" {
+            must "not(starts-with(., '::ffff:') and contains(., '.'))" {
               error-message
                 "An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
             }
