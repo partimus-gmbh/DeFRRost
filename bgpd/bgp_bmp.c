@@ -52,7 +52,7 @@ static struct bmp_bgp_peer *bmp_bgp_peer_find(struct peer *peer);
 static struct bmp_bgp_peer *bmp_bgp_peer_get(struct peer *peer);
 static bool bmp_bgp_peer_addr_in_use(struct peer *peer);
 static void bmp_active_disconnected(struct bmp_active *ba);
-static int bmp_route_update_bgpbmp(struct bmp_targets *bt, afi_t afi, safi_t safi,
+static int bmp_route_update_bgpbmp(struct bmp_targets *bt, struct bgp *bgp, afi_t afi, safi_t safi,
 				   struct bgp_dest *bn, struct bgp_path_info *old_route,
 				   struct bgp_path_info *new_route);
 static void bmp_send_all_bgp(struct peer *peer, bool down);
@@ -1575,12 +1575,16 @@ static struct stream *bmp_withdraw(const struct prefix *p,
 	return s;
 }
 
-static void bmp_monitor(struct bmp *bmp, struct peer *peer, uint8_t flags,
-			uint8_t peer_type_flag, const struct prefix *p,
-			struct prefix_rd *prd, struct attr *attr,
-			struct bgp_path_info *path, afi_t afi,
-			safi_t safi, time_t uptime, mpls_label_t *label,
-			uint32_t num_labels)
+/*
+ * A Route Monitoring message about path of peer, reported for the instance
+ * bgp: the instance of the RIB the message is about. That is the instance
+ * that owns the destination for the Loc-RIB, whose selected path can be of
+ * another instance's peer, and the peer's own instance for its Adj-RIB-In.
+ */
+static void bmp_monitor(struct bmp *bmp, struct bgp *bgp, struct peer *peer, uint8_t flags,
+			uint8_t peer_type_flag, const struct prefix *p, struct prefix_rd *prd,
+			struct attr *attr, struct bgp_path_info *path, afi_t afi, safi_t safi,
+			time_t uptime, mpls_label_t *label, uint32_t num_labels)
 {
 	struct stream *hdr, *msg;
 	struct timeval tv = { .tv_sec = uptime, .tv_usec = 0 };
@@ -1588,7 +1592,7 @@ static void bmp_monitor(struct bmp *bmp, struct peer *peer, uint8_t flags,
 
 	uint64_t peer_distinguisher = 0;
 	/* skip this message if peer distinguisher is not available */
-	if (bmp_get_peer_distinguisher(peer->bgp, afi, peer_type_flag, &peer_distinguisher)) {
+	if (bmp_get_peer_distinguisher(bgp, afi, peer_type_flag, &peer_distinguisher)) {
 		zlog_warn(
 			"skipping bmp message for reason: can't get peer distinguisher");
 		return;
@@ -1606,7 +1610,7 @@ static void bmp_monitor(struct bmp *bmp, struct peer *peer, uint8_t flags,
 
 	hdr = stream_new(BGP_MAX_PACKET_SIZE);
 	bmp_common_hdr(hdr, BMP_VERSION_3, BMP_TYPE_ROUTE_MONITORING);
-	bmp_per_peer_hdr(hdr, peer->bgp, peer, flags, peer_type_flag, peer_distinguisher,
+	bmp_per_peer_hdr(hdr, bgp, peer, flags, peer_type_flag, peer_distinguisher,
 			 uptime == (time_t)(-1L) ? NULL : &uptime_real);
 
 	stream_putl_at(hdr, BMP_LENGTH_POS,
@@ -2058,12 +2062,10 @@ afibreak:
 
 	if (bpi && bgp_path_is_selected(bpi) &&
 	    CHECK_FLAG(bmp->targets->afimon[afi][safi], BMP_MON_LOC_RIB)) {
-		bmp_monitor(bmp, bpi->peer, 0, BMP_PEER_TYPE_LOC_RIB_INSTANCE,
-			    bn_p, prd, bpi->attr, bpi, afi, safi,
-			    bpi && bpi->extra ? bpi->extra->bgp_rib_uptime
-					      : (time_t)(-1L),
-			    bpi_num_labels ? bpi->extra->labels->label : NULL,
-			    bpi_num_labels);
+		bmp_monitor(bmp, bmp->sync_bgp, bpi->peer, 0, BMP_PEER_TYPE_LOC_RIB_INSTANCE, bn_p,
+			    prd, bpi->attr, bpi, afi, safi,
+			    bpi && bpi->extra ? bpi->extra->bgp_rib_uptime : (time_t)(-1L),
+			    bpi_num_labels ? bpi->extra->labels->label : NULL, bpi_num_labels);
 	}
 
 	if (bpi)
@@ -2071,16 +2073,15 @@ afibreak:
 
 	if (bpi && CHECK_FLAG(bpi->flags, BGP_PATH_VALID) &&
 	    CHECK_FLAG(bmp->targets->afimon[afi][safi], BMP_MON_POSTPOLICY))
-		bmp_monitor(bmp, bpi->peer, BMP_PEER_FLAG_L, peer_type_flag, bn_p, prd, bpi->attr,
-			    bpi, afi, safi, bpi->uptime,
+		bmp_monitor(bmp, bpi->peer->bgp, bpi->peer, BMP_PEER_FLAG_L, peer_type_flag, bn_p,
+			    prd, bpi->attr, bpi, afi, safi, bpi->uptime,
 			    bpi_num_labels ? bpi->extra->labels->label : NULL, bpi_num_labels);
 
 	if (adjin) {
 		adjin_num_labels = adjin->labels ? adjin->labels->num_labels : 0;
-		bmp_monitor(bmp, adjin->peer, 0, peer_type_flag, bn_p, prd, adjin->attr, NULL, afi,
-			    safi, adjin->uptime,
-			    adjin_num_labels ? &adjin->labels->label[0] : NULL,
-			    adjin_num_labels);
+		bmp_monitor(bmp, adjin->peer->bgp, adjin->peer, 0, peer_type_flag, bn_p, prd,
+			    adjin->attr, NULL, afi, safi, adjin->uptime,
+			    adjin_num_labels ? &adjin->labels->label[0] : NULL, adjin_num_labels);
 	}
 
 	bgp_rib_iter_done(&it);
@@ -2177,8 +2178,8 @@ static bool bmp_wrqueue_locrib(struct bmp *bmp, struct pullwr *pullwr)
 
 	bpi_num_labels = BGP_PATH_INFO_NUM_LABELS(bpi);
 
-	bmp_monitor(bmp, bpi ? bpi->peer : peer, 0, BMP_PEER_TYPE_LOC_RIB_INSTANCE, &bqe->p, prd,
-		    bpi ? bpi->attr : NULL, bpi, afi, safi,
+	bmp_monitor(bmp, peer->bgp, bpi ? bpi->peer : peer, 0, BMP_PEER_TYPE_LOC_RIB_INSTANCE,
+		    &bqe->p, prd, bpi ? bpi->attr : NULL, bpi, afi, safi,
 		    bpi && bpi->extra ? bpi->extra->bgp_rib_uptime : (time_t)(-1L),
 		    bpi_num_labels ? bpi->extra->labels->label : NULL, bpi_num_labels);
 
@@ -2257,7 +2258,7 @@ static bool bmp_wrqueue(struct bmp *bmp, struct pullwr *pullwr)
 
 		bpi_num_labels = BGP_PATH_INFO_NUM_LABELS(bpi);
 
-		bmp_monitor(bmp, peer, BMP_PEER_FLAG_L, peer_type_flag, &bqe->p, prd,
+		bmp_monitor(bmp, peer->bgp, peer, BMP_PEER_FLAG_L, peer_type_flag, &bqe->p, prd,
 			    bpi ? bpi->attr : NULL, bpi, afi, safi,
 			    bpi ? bpi->uptime : monotime(NULL),
 			    bpi_num_labels ? bpi->extra->labels->label : NULL, bpi_num_labels);
@@ -2273,8 +2274,9 @@ static bool bmp_wrqueue(struct bmp *bmp, struct pullwr *pullwr)
 				break;
 		}
 		adjin_num_labels = adjin && adjin->labels ? adjin->labels->num_labels : 0;
-		bmp_monitor(bmp, peer, 0, peer_type_flag, &bqe->p, prd, adjin ? adjin->attr : NULL,
-			    NULL, afi, safi, adjin ? adjin->uptime : monotime(NULL),
+		bmp_monitor(bmp, peer->bgp, peer, 0, peer_type_flag, &bqe->p, prd,
+			    adjin ? adjin->attr : NULL, NULL, afi, safi,
+			    adjin ? adjin->uptime : monotime(NULL),
 			    adjin_num_labels ? &adjin->labels->label[0] : NULL, adjin_num_labels);
 	}
 
@@ -4026,23 +4028,27 @@ static int bmp_route_update(struct bgp *bgp, afi_t afi, safi_t safi,
 				continue;
 			if (!bmp_targets_monitors(bt, bgp))
 				continue;
-			ret = bmp_route_update_bgpbmp(bt, afi, safi, bn, old_route, new_route);
+			ret = bmp_route_update_bgpbmp(bt, bgp, afi, safi, bn, old_route, new_route);
 		}
 	}
 	return ret;
 }
 
-static int bmp_route_update_bgpbmp(struct bmp_targets *bt, afi_t afi, safi_t safi,
+/*
+ * A change of the Loc-RIB of bgp, the instance that owns bn and selected for
+ * it. The selected path can carry the peer of another instance (a route that
+ * an EVPN instance puts into the default instance's VPN table): the Loc-RIB
+ * and the queue item stay bgp's, the peer only describes the path.
+ */
+static int bmp_route_update_bgpbmp(struct bmp_targets *bt, struct bgp *bgp, afi_t afi, safi_t safi,
 				   struct bgp_dest *bn, struct bgp_path_info *old_route,
 				   struct bgp_path_info *new_route)
 {
-	bool is_withdraw = old_route && !new_route;
-	struct bgp_path_info *updated_route = is_withdraw ? old_route : new_route;
 	/* The Loc-RIB holds one path per prefix, so its queue items are keyed
 	 * by the instance and not by a peer that can go down or be deleted
 	 * before the queue is written.
 	 */
-	struct peer *peer = updated_route->peer->bgp->peer_self;
+	struct peer *peer = bgp->peer_self;
 
 	/* route is not installed in locrib anymore and rib uptime was saved */
 	if (old_route && old_route->extra)
