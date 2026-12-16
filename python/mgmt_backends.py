@@ -78,6 +78,7 @@ CLIENT_CONFIG = [
     ("frr-host", "/frr-host:host"),
     ("frr-logging", "/frr-logging:logging"),
     ("ietf-key-chain", "/ietf-key-chain:key-chains"),
+    ("frr-key-chain", "/frr-key-chain:key-chains"),
 ]
 CLIENT_RPC = [("frr-logging", "/frr-logging")]
 

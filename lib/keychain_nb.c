@@ -12,6 +12,11 @@
 
 DEFINE_HOOK(keychain_updated, (const char *keychain_name), (keychain_name));
 
+void keychain_updated_notify(const char *keychain_name)
+{
+	hook_call(keychain_updated, keychain_name);
+}
+
 static void keychain_touch(struct keychain *keychain)
 {
 	keychain->last_touch = time(NULL);
@@ -51,14 +56,14 @@ static int key_chains_key_chain_destroy(struct nb_cb_destroy_args *args)
 	return NB_OK;
 }
 
-static const void *key_chains_key_chain_get_next(struct nb_cb_get_next_args *args)
+const void *key_chains_key_chain_get_next(struct nb_cb_get_next_args *args)
 {
 	const struct listnode *prev = args->list_entry;
 
 	return prev ? prev->next : keychain_list->head;
 }
 
-static int key_chains_key_chain_get_keys(struct nb_cb_get_keys_args *args)
+int key_chains_key_chain_get_keys(struct nb_cb_get_keys_args *args)
 {
 	const struct listnode *node = args->list_entry;
 	const struct keychain *keychain = node->data;
@@ -68,7 +73,7 @@ static int key_chains_key_chain_get_keys(struct nb_cb_get_keys_args *args)
 	return NB_OK;
 }
 
-static const void *key_chains_key_chain_lookup_entry(struct nb_cb_lookup_entry_args *args)
+const void *key_chains_key_chain_lookup_entry(struct nb_cb_lookup_entry_args *args)
 {
 	const char *name = args->keys->key[0];
 	struct keychain *keychain;
@@ -234,7 +239,7 @@ static int key_chains_key_chain_key_destroy(struct nb_cb_destroy_args *args)
 	return NB_OK;
 }
 
-static const void *key_chains_key_chain_key_get_next(struct nb_cb_get_next_args *args)
+const void *key_chains_key_chain_key_get_next(struct nb_cb_get_next_args *args)
 {
 	const struct listnode *kcnode = args->parent_list_entry;
 	const struct keychain *keychain = kcnode->data;
@@ -243,7 +248,7 @@ static const void *key_chains_key_chain_key_get_next(struct nb_cb_get_next_args 
 	return prev ? prev->next : keychain->key->head;
 }
 
-static int key_chains_key_chain_key_get_keys(struct nb_cb_get_keys_args *args)
+int key_chains_key_chain_key_get_keys(struct nb_cb_get_keys_args *args)
 {
 	const struct listnode *node = args->list_entry;
 	const struct key *key = node->data;
@@ -255,7 +260,7 @@ static int key_chains_key_chain_key_get_keys(struct nb_cb_get_keys_args *args)
 	return NB_OK;
 }
 
-static const void *key_chains_key_chain_key_lookup_entry(struct nb_cb_lookup_entry_args *args)
+const void *key_chains_key_chain_key_lookup_entry(struct nb_cb_lookup_entry_args *args)
 {
 	const struct listnode *kcnode = args->parent_list_entry;
 	const struct keychain *keychain = kcnode->data;
@@ -711,7 +716,8 @@ static int key_chains_key_chain_key_key_string_keystring_destroy(struct nb_cb_de
 /*
  * XPath: /ietf-key-chain:key-chains/key-chain/key/send-lifetime-active
  */
-static struct yang_data *key_chains_key_chain_key_send_lifetime_active_get_elem(struct nb_cb_get_elem_args *args)
+struct yang_data *
+key_chains_key_chain_key_send_lifetime_active_get_elem(struct nb_cb_get_elem_args *args)
 {
 	const struct listnode *node = args->list_entry;
 	const struct key *key = node->data;
@@ -722,7 +728,8 @@ static struct yang_data *key_chains_key_chain_key_send_lifetime_active_get_elem(
 /*
  * XPath: /ietf-key-chain:key-chains/key-chain/key/accept-lifetime-active
  */
-static struct yang_data *key_chains_key_chain_key_accept_lifetime_active_get_elem(struct nb_cb_get_elem_args *args)
+struct yang_data *
+key_chains_key_chain_key_accept_lifetime_active_get_elem(struct nb_cb_get_elem_args *args)
 {
 	const struct listnode *node = args->list_entry;
 	const struct key *key = node->data;

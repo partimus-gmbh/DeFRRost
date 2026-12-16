@@ -201,6 +201,7 @@ static const struct frr_yang_module_info *const isisd_yang_modules[] = {
 #ifndef FABRICD
 	&ietf_key_chain_info,
 	&ietf_key_chain_deviation_info,
+	&frr_key_chain_nb_info,
 	&frr_isisd_info,
 #endif /* ifndef FABRICD */
 	&frr_route_map_info,

@@ -144,6 +144,7 @@ static const struct frr_yang_module_info *const bfdd_yang_modules[] = {
 	&frr_vrf_info,
 	&ietf_key_chain_info,
 	&ietf_key_chain_deviation_info,
+	&frr_key_chain_nb_info,
 };
 
 /*

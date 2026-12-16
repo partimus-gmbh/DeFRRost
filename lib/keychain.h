@@ -54,6 +54,22 @@ extern const struct frr_yang_module_info ietf_key_chain_deviation_info;
 /* frr-key-chain, the key chains of the MD-CLI (keychain_model.c) */
 extern const struct frr_yang_module_info frr_key_chain_nb_info;
 
+/*
+ * The operational walk of the chains and the state of their keys
+ * (keychain_nb.c), which ietf-key-chain and frr-key-chain share: both
+ * models hold the same chains of keychain_list.
+ */
+extern const void *key_chains_key_chain_get_next(struct nb_cb_get_next_args *args);
+extern int key_chains_key_chain_get_keys(struct nb_cb_get_keys_args *args);
+extern const void *key_chains_key_chain_lookup_entry(struct nb_cb_lookup_entry_args *args);
+extern const void *key_chains_key_chain_key_get_next(struct nb_cb_get_next_args *args);
+extern int key_chains_key_chain_key_get_keys(struct nb_cb_get_keys_args *args);
+extern const void *key_chains_key_chain_key_lookup_entry(struct nb_cb_lookup_entry_args *args);
+extern struct yang_data *
+key_chains_key_chain_key_send_lifetime_active_get_elem(struct nb_cb_get_elem_args *args);
+extern struct yang_data *
+key_chains_key_chain_key_accept_lifetime_active_get_elem(struct nb_cb_get_elem_args *args);
+
 extern const struct keychain_algo_info algo_info[];
 uint16_t keychain_get_block_size(enum keychain_hash_algo key);
 uint16_t keychain_get_hash_len(enum keychain_hash_algo key);
@@ -136,6 +152,8 @@ const char *keychain_algo_str(enum keychain_hash_algo hash_algo);
 
 
 DECLARE_HOOK(keychain_updated, (const char *keychain_name), (keychain_name));
+/* Tell the users of the chain that it changed (keychain_updated). */
+extern void keychain_updated_notify(const char *keychain_name);
 DECLARE_HOOK(keychain_removed, (const char *keychain_name), (keychain_name));
 
 #ifdef __cplusplus

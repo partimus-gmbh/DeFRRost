@@ -15,6 +15,7 @@
 #include <zebra.h>
 
 #include "keychain.h"
+#include "linklist.h"
 #include "northbound.h"
 #include "printfrr.h"
 #include "yang.h"
@@ -64,6 +65,89 @@ static int key_chain_validate_candidate(const struct nb_config *candidate,
 	return NB_OK;
 }
 
+/* The algorithm of the schema's name: the names are lib's own. */
+static enum keychain_hash_algo key_algorithm(const char *name)
+{
+	for (int algo = KEYCHAIN_ALGO_CLEARTEXT; algo < KEYCHAIN_ALGO_MAX; algo++)
+		if (!strcmp(algo_info[algo].name, name))
+			return algo;
+	return KEYCHAIN_ALGO_NULL;
+}
+
+/*
+ * The span of a lifetime container: an unset start has always started,
+ * an unset end never comes, a duration of n seconds holds n seconds from
+ * the start on.
+ */
+static void key_range_read(const struct lyd_node *key, const char *lifetime,
+			   struct key_range *range)
+{
+	const struct lyd_node *span = yang_dnode_get(key, lifetime);
+
+	range->start = 0;
+	range->end = -1;
+	if (!span)
+		return;
+	if (yang_dnode_exists(span, "start"))
+		range->start = yang_dnode_get_date_and_time(span, "start");
+	if (yang_dnode_exists(span, "end-time"))
+		range->end = yang_dnode_get_date_and_time(span, "end-time");
+	else if (yang_dnode_exists(span, "duration"))
+		range->end = range->start + yang_dnode_get_uint32(span, "duration") - 1;
+}
+
+/* The key of lib as the tree's key says. */
+static void key_read(struct key *key, const struct lyd_node *dnode)
+{
+	key->hash_algo = key_algorithm(yang_dnode_get_string(dnode, "algorithm"));
+	XFREE(MTYPE_KEY, key->string);
+	key->string = XSTRDUP(MTYPE_KEY, yang_dnode_get_string(dnode, "key-string"));
+	key_range_read(dnode, "send-lifetime", &key->send);
+	key_range_read(dnode, "accept-lifetime", &key->accept);
+}
+
+/*
+ * XPath: /frr-key-chain:key-chains/key-chain
+ *
+ * A chain is one object: its keys, their algorithms, strings and
+ * lifetimes are applied together, then its users hear of it once
+ * (keychain_updated), so none of them sees a key with its string and
+ * without its algorithm. A chain that goes is removed (keychain_removed),
+ * a renamed one is another chain. lib's chain object stays for as long as
+ * the chain does: users hold on to it.
+ */
+static void key_chain_apply_finish(struct nb_cb_apply_finish_args *args)
+{
+	const char *name = yang_dnode_get_string(args->dnode, "name");
+	struct keychain *keychain;
+	const struct lyd_node *child;
+	struct listnode *node, *nnode;
+	struct key *key;
+
+	if (args->deleted) {
+		keychain = keychain_lookup(name);
+		if (keychain)
+			keychain_delete(keychain);
+		return;
+	}
+
+	keychain = keychain_get(name);
+	XFREE(MTYPE_KEYCHAIN_DESC, keychain->desc);
+	if (yang_dnode_exists(args->dnode, "description"))
+		keychain->desc = XSTRDUP(MTYPE_KEYCHAIN_DESC,
+					 yang_dnode_get_string(args->dnode, "description"));
+	for (ALL_LIST_ELEMENTS(keychain->key, node, nnode, key))
+		if (!yang_dnode_existsf(args->dnode, "key[id='%u']", key->index))
+			key_delete(keychain, key);
+	LY_LIST_FOR (lyd_child(args->dnode), child) {
+		if (strcmp(child->schema->name, "key"))
+			continue;
+		key_read(key_get(keychain, yang_dnode_get_uint8(child, "id")), child);
+	}
+	keychain->last_touch = time(NULL);
+	keychain_updated_notify(keychain->name);
+}
+
 /* ietf-key-chain's tree: a change of it alone runs the rule */
 static const char *const key_chain_validate_on[] = {
 	"/ietf-key-chain:key-chains",
@@ -80,9 +164,38 @@ static const char *const key_chain_features[] = {
 
 const struct frr_yang_module_info frr_key_chain_nb_info = {
 	.name = "frr-key-chain",
-	.ignore_cfg_cbs = true,
 	.features = (const char **)key_chain_features,
 	.validate_candidate = key_chain_validate_candidate,
 	.validate_on = key_chain_validate_on,
-	.nodes = { { .xpath = NULL } },
+	.nodes = {
+		{
+			.xpath = "/frr-key-chain:key-chains/key-chain",
+			.cbs = {
+				.flags = F_NB_CB_FINISH_OBJECT,
+				.apply_finish = key_chain_apply_finish,
+				.get_next = key_chains_key_chain_get_next,
+				.get_keys = key_chains_key_chain_get_keys,
+				.lookup_entry = key_chains_key_chain_lookup_entry,
+			},
+		},
+		{
+			.xpath = "/frr-key-chain:key-chains/key-chain/key",
+			.cbs = {
+				.get_next = key_chains_key_chain_key_get_next,
+				.get_keys = key_chains_key_chain_key_get_keys,
+				.lookup_entry = key_chains_key_chain_key_lookup_entry,
+			},
+		},
+		{
+			.xpath = "/frr-key-chain:key-chains/key-chain/key/send-active",
+			.cbs.get_elem = key_chains_key_chain_key_send_lifetime_active_get_elem,
+		},
+		{
+			.xpath = "/frr-key-chain:key-chains/key-chain/key/accept-active",
+			.cbs.get_elem = key_chains_key_chain_key_accept_lifetime_active_get_elem,
+		},
+		{
+			.xpath = NULL,
+		},
+	},
 };

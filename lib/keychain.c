@@ -109,6 +109,7 @@ void keychain_delete(struct keychain *keychain)
 	/* from now, keychain_lookup() will fail */
 	hook_call(keychain_removed, keychain->name);
 	list_delete(&keychain->key);
+	XFREE(MTYPE_KEYCHAIN_DESC, keychain->desc);
 	XFREE(MTYPE_KEYCHAIN, keychain->name);
 	keychain_free(keychain);
 }

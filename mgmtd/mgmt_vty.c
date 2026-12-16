@@ -449,6 +449,8 @@ void mgmt_vty_init(void)
 	 * Library based CLI handlers
 	 */
 	affinity_map_init();
+	/* the chains of frr-key-chain, whose state mgmtd serves */
+	keychain_init();
 	keychain_cli_init();
 
 	/*

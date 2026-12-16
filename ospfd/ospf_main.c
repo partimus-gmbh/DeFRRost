@@ -141,6 +141,7 @@ static const struct frr_yang_module_info *const ospfd_yang_modules[] = {
 	&frr_ospf_route_map_info,
 	&ietf_key_chain_info,
 	&ietf_key_chain_deviation_info,
+	&frr_key_chain_nb_info,
 };
 
 /* actual paths filled in main() */
