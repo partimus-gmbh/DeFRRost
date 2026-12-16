@@ -452,6 +452,14 @@ tests_lib_test_log_plan_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_log_plan_SOURCES = tests/lib/test_log_plan.c
 EXTRA_DIST += tests/lib/test_log_plan.py
 
+# when the keys of a key chain sign and verify
+check_PROGRAMS += tests/lib/test_keychain_time
+tests_lib_test_keychain_time_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_keychain_time_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_keychain_time_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_keychain_time_SOURCES = tests/lib/test_keychain_time.c
+EXTRA_DIST += tests/lib/test_keychain_time.py
+
 # frr-system's and frr-key-chain's schemas and their rules of one model at a time
 check_PROGRAMS += tests/lib/test_system_rules
 tests_lib_test_system_rules_CFLAGS = $(TESTS_CFLAGS)
