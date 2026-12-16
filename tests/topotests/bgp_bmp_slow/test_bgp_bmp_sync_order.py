@@ -15,8 +15,9 @@
 #   +----------+ /        +------+
 #   | bmp_uni  |/
 #   +----------+
+#   (and bmp_va, bmp_ua on s1 for the routes ahead of a walk)
 #
-# Both collectors log all they get, have a small receive buffer, and are
+# The collectors log all they get, have a small receive buffer, and are
 # held (stopped and continued) by the test, so that r1's sync stops in the
 # middle of a table and stays there.
 #
@@ -27,6 +28,10 @@
 # - IPv4 unicast, a trie: X is 10.1.1.128/25 again, and thousands of /24
 #   routes under 20.0.0.0/8 follow it in the trie. The walk sends X and
 #   stands among the /24 routes. X is withdrawn: the withdrawal goes out.
+# - A route Y that the first walk sent and the restarted walk has not reached
+#   yet, in either table, is withdrawn: the withdrawal goes out, as the
+#   collector holds Y from the first walk and the restarted walk no longer
+#   finds it.
 
 import json
 import os
@@ -58,6 +63,16 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 VPN_IP = "192.0.2.10"
 UNI_IP = "192.0.2.11"
+# a collector takes one session: the tests of a route ahead of the walk
+# have their own
+VPN_AHEAD_IP = "192.0.2.12"
+UNI_AHEAD_IP = "192.0.2.13"
+COLLECTORS = {
+    "bmp_vpn": VPN_IP,
+    "bmp_uni": UNI_IP,
+    "bmp_va": VPN_AHEAD_IP,
+    "bmp_ua": UNI_AHEAD_IP,
+}
 BMP_PORT = 1789
 RCVBUF = 4096
 X = "10.1.1.128/25"
@@ -68,17 +83,11 @@ NHELD = 4000
 
 def build_topo(tgen):
     tgen.add_router("r1")
-    tgen.add_bmp_server(
-        "bmp_vpn", ip=VPN_IP, defaultRoute="via 192.0.2.1", port=BMP_PORT
-    )
-    tgen.add_bmp_server(
-        "bmp_uni", ip=UNI_IP, defaultRoute="via 192.0.2.1", port=BMP_PORT
-    )
-
     s1 = tgen.add_switch("s1")
     s1.add_link(tgen.gears["r1"])
-    s1.add_link(tgen.gears["bmp_vpn"])
-    s1.add_link(tgen.gears["bmp_uni"])
+    for name, ip in COLLECTORS.items():
+        tgen.add_bmp_server(name, ip=ip, defaultRoute="via 192.0.2.1", port=BMP_PORT)
+        s1.add_link(tgen.gears[name])
 
 
 def _log(tgen, name):
@@ -96,13 +105,13 @@ def setup_module(mod):
     tgen.start_router()
     config_loads_ok(tgen.gears["r1"])
 
-    for name in ("bmp_vpn", "bmp_uni"):
+    for name in COLLECTORS:
         tgen.gears[name].start(log_file=_log(tgen, name), rcvbuf=RCVBUF)
 
 
 def teardown_module(_mod):
     tgen = get_topogen()
-    for name in ("bmp_vpn", "bmp_uni"):
+    for name in COLLECTORS:
         tgen.gears[name].stop()
     tgen.stop_topology()
 
@@ -192,15 +201,17 @@ def _expect_logged(tgen, name, kind, want, after, what):
     )
 
 
-def _withdrawn_behind_the_walk(tgen, name, ip, family, routes, x_key, withdraw):
+def _withdrawn_during_the_walk(tgen, name, ip, family, routes, x_key, withdraw):
     """A session of name at ip monitors the Loc-RIB of family and syncs routes.
-    Its sync is restarted with the collector held: the walk sends x_key
-    first and stands still among the routes after it. withdraw() takes x_key
-    away. After the release name gets the withdrawal of x_key."""
+    Its sync is restarted with the collector held: the walk stands still in
+    the middle of the routes. withdraw() takes x_key away, which the walk
+    passed or has still to reach. After the release name gets the withdrawal
+    of x_key."""
     r1 = tgen.gears["r1"]
     held = tgen.gears[name]
     group = name
 
+    start_seq = _last_seq(tgen, name)
     station_group_merge(
         r1,
         group,
@@ -209,15 +220,15 @@ def _withdrawn_behind_the_walk(tgen, name, ip, family, routes, x_key, withdraw):
             "connect": [connect(ip, BMP_PORT, 1000, 10000)],
         },
     )
-    _expect_logged(tgen, name, "update", routes, -1, "first walk")
+    _expect_logged(tgen, name, "update", routes, start_seq, "first walk")
     base_seq = _last_seq(tgen, name)
 
     restart = _monsent(r1, ip)
     assert restart is not None, "the session to %s is gone" % ip
     assert held.hold(), "%s could not be held" % name
     try:
-        # a restarted sync of family: the walk sends x_key first and stops
-        # among the routes after it when the socket buffers are full
+        # a restarted sync of family: the walk stops in the middle of the
+        # routes when the socket buffers are full
         station_group_merge(
             r1,
             group,
@@ -225,12 +236,10 @@ def _withdrawn_behind_the_walk(tgen, name, ip, family, routes, x_key, withdraw):
         )
         sent = _standing(r1, ip) - restart
         logger.info("held after %d messages of the restarted walk" % sent)
-        # x_key is out (at most two messages), most routes after it are not
         assert (
             2 < sent < NHELD
-        ), "the walk does not stand after %s: %d messages after the restart" % (
-            x_key,
-            sent,
+        ), "the walk does not stand in the middle: %d messages after the restart" % (
+            sent
         )
         withdraw()
     finally:
@@ -262,7 +271,7 @@ def test_withdrawal_in_an_rd_walked_before():
     held = [(RD_HELD, _held_vpn_prefix(i)) for i in range(NHELD)]
     vpn_networks(r1, [(RD_BEFORE, X)] + held)
     routes = {(RD_BEFORE, X)} | set(held)
-    _withdrawn_behind_the_walk(
+    _withdrawn_during_the_walk(
         tgen,
         "bmp_vpn",
         VPN_IP,
@@ -286,7 +295,7 @@ def test_withdrawal_earlier_in_the_trie():
     held = [_held_uni_prefix(i) for i in range(NHELD)]
     networks(r1, [X] + held)
     routes = {(None, X)} | {(None, p) for p in held}
-    _withdrawn_behind_the_walk(
+    _withdrawn_during_the_walk(
         tgen,
         "bmp_uni",
         UNI_IP,
@@ -296,6 +305,53 @@ def test_withdrawal_earlier_in_the_trie():
         lambda: networks(r1, [X], False),
     )
     networks(r1, held, False)
+
+
+def test_withdrawal_ahead_of_a_restarted_walk_in_an_rd():
+    """The restarted walk stands in RD 7:7 when its last route, which the
+    first walk sent, is withdrawn: the withdrawal goes out."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+
+    held = [(RD_HELD, _held_vpn_prefix(i)) for i in range(NHELD)]
+    vpn_networks(r1, held)
+    last = held[-1]
+    _withdrawn_during_the_walk(
+        tgen,
+        "bmp_va",
+        VPN_AHEAD_IP,
+        "ipv4-vpn",
+        set(held),
+        last,
+        lambda: vpn_networks(r1, [last], False),
+    )
+    vpn_networks(r1, held[:-1], False)
+
+
+def test_withdrawal_ahead_of_a_restarted_walk_in_the_trie():
+    """The restarted walk of IPv4 unicast stands among the /24 routes under
+    20.0.0.0/8 when the last of them, which the first walk sent, is
+    withdrawn: the withdrawal goes out."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+
+    held = [_held_uni_prefix(i) for i in range(NHELD)]
+    networks(r1, held)
+    last = held[-1]
+    _withdrawn_during_the_walk(
+        tgen,
+        "bmp_ua",
+        UNI_AHEAD_IP,
+        "ipv4-unicast",
+        {(None, p) for p in held},
+        (None, last),
+        lambda: networks(r1, [last], False),
+    )
+    networks(r1, held[:-1], False)
 
 
 if __name__ == "__main__":
