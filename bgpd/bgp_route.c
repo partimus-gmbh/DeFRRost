@@ -320,64 +320,39 @@ bool bgp_path_suppressed(struct bgp_path_info *pi)
  * An RD root (the RIB or the static networks of SAFI_MPLS_VPN, SAFI_ENCAP
  * and SAFI_EVPN) is two-level: its top level is keyed by the Route
  * Distinguisher and each of its nodes holds another table containing the
- * actual prefixes, whose nodes point back to the RD node via dest->pdest.
+ * actual prefixes (bgp_rd_table_get()).
  */
 struct bgp_dest *bgp_afi_node_get(struct bgp_table *table, afi_t afi, safi_t safi,
 				  const struct prefix *p, const struct prefix_rd *prd)
 {
+	struct bgp_table *rd_table;
 	struct bgp_dest *dest;
-	struct bgp_dest *pdest = NULL;
 
 	assert(table);
 
-	if (bgp_table_rd_root(table)) {
-		pdest = bgp_node_get(table, (const struct prefix *)prd);
+	if (!bgp_table_rd_root(table))
+		return bgp_node_get(table, p);
 
-		if (!bgp_dest_has_bgp_path_info_data(pdest)) {
-			/* the lock of the get is the table's hold on its RD's node */
-			struct bgp_table *rd_table = bgp_rd_child_init(table, prd);
-
-			rd_table->rd_dest = pdest;
-			bgp_dest_set_bgp_table_info(pdest, rd_table);
-		} else {
-			pdest = bgp_dest_unlock_node(pdest);
-		}
-
-		assert(pdest);
-		table = bgp_dest_get_bgp_table_info(pdest);
-	}
-
-	dest = bgp_node_get(table, p);
-
-	if (pdest)
-		dest->pdest = pdest;
-
+	/* the maker's hold keeps a table made here until its first destination */
+	rd_table = bgp_rd_table_get(table, prd);
+	dest = bgp_node_get(rd_table, p);
+	bgp_rd_table_release(rd_table);
 	return dest;
 }
 
 struct bgp_dest *bgp_safi_node_lookup(struct bgp_table *table, safi_t safi, const struct prefix *p,
 				      const struct prefix_rd *prd)
 {
-	struct bgp_dest *dest;
-	struct bgp_dest *pdest BGP_DEST_AUTOUNLOCK = NULL;
-
 	if (!table)
 		return NULL;
 
 	if (bgp_table_rd_root(table)) {
-		pdest = bgp_node_lookup(table, (const struct prefix *)prd);
-		if (!pdest)
+		table = bgp_rd_table_lookup(table, prd);
+		if (!table)
 			return NULL;
-
-		if (!bgp_dest_has_bgp_path_info_data(pdest))
-			return NULL;
-
-		table = bgp_dest_get_bgp_table_info(pdest);
 	}
 
-	dest = bgp_node_lookup(table, p);
-
-	return dest;
+	return bgp_node_lookup(table, p);
 }
 
 /* Allocate bgp_path_info_extra */
@@ -393,8 +368,8 @@ static struct bgp_path_info_extra *bgp_path_info_extra_new(void)
 /*
  * The reference of a leaked path to its parent (extra->vrfleak->parent)
  * holds what a reader and the release of the parent reach: the parent
- * path, its destination, the destination's RD node (two-level tables), the
- * destination's table and the instance that owns the table. The end of an
+ * path, its destination, the destination's table (a hold on it if it is
+ * the table of an RD) and the instance that owns the table. The end of an
  * instance finishes its two-level tables (bgp_cleanup_routes()) and frees
  * its other tables at bgp_free(); a leaked path in another instance can
  * outlive both (a withdrawal waiting in the meta queue or for zebra), and
@@ -409,9 +384,10 @@ void bgp_path_info_leak_parent_set(struct bgp_path_info *pi, struct bgp_path_inf
 
 	pi->extra->vrfleak->parent = bgp_path_info_lock(parent);
 	bgp_dest_lock_node(dest);
-	if (dest->pdest)
-		bgp_dest_lock_node(dest->pdest);
-	bgp_table_lock(table);
+	if (bgp_table_rd_child(table))
+		bgp_rd_table_hold(table);
+	else
+		bgp_table_lock(table);
 	if (table->bgp)
 		bgp_lock(table->bgp);
 }
@@ -425,7 +401,6 @@ void bgp_path_info_leak_parent_set(struct bgp_path_info *pi, struct bgp_path_inf
 static void bgp_path_info_leak_parent_release(struct bgp_path_info *parent)
 {
 	struct bgp_dest *dest = parent->net;
-	struct bgp_dest *pdest = dest->pdest;
 	struct bgp_table *table = bgp_dest_table(dest);
 	struct bgp *owner = table->bgp;
 	unsigned int refcount;
@@ -440,9 +415,10 @@ static void bgp_path_info_leak_parent_release(struct bgp_path_info *parent)
 	if (!refcount)
 		parent->net = NULL;
 	bgp_path_info_unlock(parent);
-	bgp_table_unlock(table);
-	if (pdest)
-		bgp_rd_dest_unlock_node(pdest);
+	if (bgp_table_rd_child(table))
+		bgp_rd_table_release(table);
+	else
+		bgp_table_unlock(table);
 	if (owner)
 		bgp_unlock(owner);
 }

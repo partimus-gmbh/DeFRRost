@@ -141,7 +141,7 @@ static void run_case(const struct evpn_nh_case *c)
 	struct attr *stored, *interned;
 	struct prefix_rd prd = {};
 	struct prefix_evpn prefix = {};
-	struct bgp_dest *rd_dest, *dest;
+	struct bgp_dest *dest;
 	struct bgp_table *rd_table, *table;
 	struct bpacket *packet;
 	struct stream *out;
@@ -205,7 +205,6 @@ static void run_case(const struct evpn_nh_case *c)
 	prd.val[3] = 7;
 	prd.val[7] = 7;
 	rd_table = bgp_rd_root_init(&bgp, AFI_L2VPN, SAFI_EVPN);
-	rd_dest = bgp_node_get(rd_table, (struct prefix *)&prd);
 	table = bgp_rd_child_init(rd_table, &prd);
 	prefix.family = AF_EVPN;
 	prefix.prefixlen = EVPN_ROUTE_PREFIXLEN;
@@ -214,7 +213,6 @@ static void run_case(const struct evpn_nh_case *c)
 	assert(inet_pton(AF_INET, "10.71.1.0", &prefix.prefix.prefix_addr.ip.ipaddr_v4) == 1);
 	prefix.prefix.prefix_addr.ip_prefix_length = 24;
 	dest = bgp_node_get(table, (struct prefix *)&prefix);
-	dest->pdest = rd_dest;
 
 	from = conf;
 	from.as = 65020;
@@ -288,9 +286,7 @@ static void run_case(const struct evpn_nh_case *c)
 	hash_clean_and_free(&subgroup.hash, NULL);
 	stream_free(subgroup.work);
 	stream_free(subgroup.scratch);
-	dest->pdest = NULL;
 	bgp_dest_unlock_node(dest);
-	bgp_dest_unlock_node(rd_dest);
 	bgp_table_finish(&table);
 	bgp_table_finish(&rd_table);
 }

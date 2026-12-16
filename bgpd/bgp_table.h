@@ -56,13 +56,21 @@ struct bgp_table {
 	uint64_t version;
 
 	/*
-	 * Of the table of one RD in a two-level RIB (VPN, ENCAP, EVPN): the
-	 * RD's node in the top table, which holds the table with one lock of
-	 * its own (bgp_afi_node_get()). Table and node go once the table has
-	 * no node left. NULL for every other table and from the moment the
-	 * table is detached from its node (bgp_dest_table_detach()).
+	 * Of the table of one RD in a two-level RIB (VPN, ENCAP, EVPN) or its
+	 * static networks: the RD's node in the top table, which holds the
+	 * table with one lock of its own (bgp_rd_table_get()), the root's. A
+	 * lock of the node is no hold on the table: it keeps the node only.
+	 * NULL for every other table and from the moment the table is
+	 * detached from its node (bgp_dest_table_detach()).
 	 */
 	struct bgp_dest *rd_dest;
+
+	/*
+	 * Of the table of one RD: the holds on it beyond its root's, each with
+	 * a lock of the table (bgp_rd_table_hold()). The table goes from its
+	 * root only without a hold.
+	 */
+	uint32_t rd_holds;
 
 	/*
 	 * Of the table of one RD: the RD, from the table's making to its end,
@@ -115,8 +123,6 @@ struct bgp_dest {
 	struct bgp_adj_out_rb adj_out;
 
 	struct bgp_adj_in *adj_in;
-
-	struct bgp_dest *pdest;
 
 	STAILQ_ENTRY(bgp_dest) pq;
 
@@ -182,7 +188,27 @@ extern struct bgp_dest *bgp_dest_table_detach(struct bgp_dest *pdest);
 #define BGP_RD_TABLES_RELEASE_MAX BGP_RD_ENTRY_RELEASE_BUDGET
 extern void bgp_rd_tables_release_stop(struct bgp *bgp);
 extern void bgp_rd_tables_release_fini(struct bgp *bgp);
-extern struct bgp_dest *bgp_rd_dest_unlock_node(struct bgp_dest *pdest);
+
+/*
+ * The table of the RD prd under root, an RD root, NULL if root has none.
+ * Borrowed: valid in the event of the lookup, the release of an emptied
+ * table runs in an event of its own.
+ */
+extern struct bgp_table *bgp_rd_table_lookup(struct bgp_table *root, const struct prefix_rd *prd);
+/*
+ * The table of the RD prd under root, made and put into root if it has
+ * none, empty or not. It comes with a hold of the caller: give it back
+ * with bgp_rd_table_release(), also when the caller made nothing in it.
+ */
+extern struct bgp_table *bgp_rd_table_get(struct bgp_table *root, const struct prefix_rd *prd);
+/*
+ * A hold on the table of an RD in its root, across events: the table
+ * stays in its root while held, and stays readable, its RD too, after the
+ * end of the instance took it out.
+ */
+extern void bgp_rd_table_hold(struct bgp_table *table);
+/* Give back a hold: the table may go, in the release event or at once. */
+extern void bgp_rd_table_release(struct bgp_table *table);
 
 /*
  * A RIB of safi has a table per RD under its top table. Read where the
@@ -197,6 +223,12 @@ static inline bool bgp_safi_two_level(safi_t safi)
 static inline bool bgp_table_rd_root(const struct bgp_table *table)
 {
 	return table && table->role == BGP_TABLE_RD_ROOT;
+}
+
+/* The table of one RD under an RD root. */
+static inline bool bgp_table_rd_child(const struct bgp_table *table)
+{
+	return table && table->role == BGP_TABLE_RD_CHILD;
 }
 
 /*
@@ -584,7 +616,7 @@ static inline const struct prefix_rd *bgp_dest_rd(const struct bgp_dest *dest)
 	if (!dest)
 		return NULL;
 	table = route_table_get_info(dest->rn->table);
-	return table->role == BGP_TABLE_RD_CHILD ? &table->rd : NULL;
+	return bgp_table_rd_child(table) ? &table->rd : NULL;
 }
 
 static inline unsigned int bgp_dest_get_lock_count(const struct bgp_dest *dest)

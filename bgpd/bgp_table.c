@@ -196,22 +196,18 @@ static bool bgp_rd_tables_end(const struct bgp *bgp)
 }
 
 /*
- * The table of an RD as bgp_rd_entry_step() sees it, on the representation
- * of today: in its root while its RD's node holds it, a hold is a lock of
- * its RD's node beyond the one the table holds, nodes are its route nodes.
+ * The table of an RD as bgp_rd_entry_step() sees it: in its root while its
+ * RD's node holds it, its holds counted in it, nodes are its route nodes.
  */
 static struct bgp_rd_entry_state bgp_rd_entry_of(const struct bgp_table *table, uint32_t nodes)
 {
 	struct bgp_rd_entry_state state = {
-		.phase = BGP_RD_ENTRY_DETACHED,
+		.phase = table->rd_dest ? BGP_RD_ENTRY_ATTACHED : BGP_RD_ENTRY_DETACHED,
 		.listed = bgp_emptied_rd_tables_anywhere(table),
 		.nodes = nodes,
+		.holds = table->rd_holds,
 	};
 
-	if (table->rd_dest) {
-		state.phase = BGP_RD_ENTRY_ATTACHED;
-		state.holds = bgp_dest_get_lock_count(table->rd_dest) - 1;
-	}
 	return state;
 }
 
@@ -225,12 +221,19 @@ static enum bgp_rd_owner_phase bgp_rd_owner_of(const struct bgp_table *table)
 static void bgp_rd_tables_release(struct event *event);
 static void bgp_rd_tables_drop(struct bgp *bgp);
 
-/* Do what bgp_rd_entry_step() decided for table. */
-static void bgp_rd_entry_act(struct bgp_table *table, unsigned int actions)
+/*
+ * Do what bgp_rd_entry_step() decided for table, from state, the entry as
+ * the step left it. Its list membership and its phase follow from the
+ * actions, its holds are kept in the table. The table itself goes with its
+ * last lock: the root's goes with the detach, a hold's with the hold.
+ */
+static void bgp_rd_entry_act(struct bgp_table *table, const struct bgp_rd_entry_state *state,
+			     unsigned int actions)
 {
 	struct bgp *bgp = table->bgp;
 
 	assert(!(actions & BGP_RD_ENTRY_INVALID));
+	table->rd_holds = state->holds;
 	if (actions & BGP_RD_ENTRY_UNLIST)
 		bgp_emptied_rd_tables_del(&bgp->emptied_rd_tables, table);
 	if (actions & BGP_RD_ENTRY_LIST) {
@@ -238,7 +241,6 @@ static void bgp_rd_entry_act(struct bgp_table *table, unsigned int actions)
 		event_add_event(bm->master, bgp_rd_tables_release, bgp, 0,
 				&bgp->t_emptied_rd_tables);
 	}
-	/* the root's hold goes with the detach, the table with its last lock */
 	if (actions & BGP_RD_ENTRY_DETACH)
 		bgp_dest_table_detach(table->rd_dest);
 }
@@ -250,7 +252,7 @@ static void bgp_rd_entry_act(struct bgp_table *table, unsigned int actions)
  * hold up the events behind it. A popped table goes if it is still in its
  * root with no node and no hold (bgp_rd_entry_step()). One filled again
  * stays, one held is listed again by its last holder's give back
- * (bgp_rd_dest_unlock_node()). An event of its own: a walker of an RD's
+ * (bgp_rd_table_release()). An event of its own: a walker of an RD's
  * table may empty it and still read the table or the RD's node before it
  * moves on.
  */
@@ -259,7 +261,7 @@ static void bgp_rd_tables_release(struct event *event)
 	struct bgp *bgp = EVENT_ARG(event);
 	struct bgp_rd_entry_state state;
 	struct bgp_table *table;
-	unsigned int popped;
+	unsigned int popped, actions;
 
 	/* the process ends: the end of the instance takes the rest */
 	if (bgp_rd_tables_end(bgp)) {
@@ -273,8 +275,8 @@ static void bgp_rd_tables_release(struct event *event)
 			return;
 		state = bgp_rd_entry_of(table, route_table_count(table->route_table));
 		bgp_emptied_rd_tables_del(&bgp->emptied_rd_tables, table);
-		bgp_rd_entry_act(table, bgp_rd_entry_step(&state, bgp_rd_owner_of(table),
-							  BGP_RD_ENTRY_EV_POP));
+		actions = bgp_rd_entry_step(&state, bgp_rd_owner_of(table), BGP_RD_ENTRY_EV_POP);
+		bgp_rd_entry_act(table, &state, actions);
 	}
 	if (bgp_emptied_rd_tables_count(&bgp->emptied_rd_tables))
 		event_add_event(bm->master, bgp_rd_tables_release, bgp, 0,
@@ -287,50 +289,79 @@ static void bgp_rd_table_node_gone(struct bgp_table *table)
 	/* the node is counted out already */
 	struct bgp_rd_entry_state state =
 		bgp_rd_entry_of(table, route_table_count(table->route_table) + 1);
+	unsigned int actions = bgp_rd_entry_step(&state, bgp_rd_owner_of(table),
+						 BGP_RD_ENTRY_EV_NODE_GONE);
 
-	bgp_rd_entry_act(table, bgp_rd_entry_step(&state, bgp_rd_owner_of(table),
-						  BGP_RD_ENTRY_EV_NODE_GONE));
+	bgp_rd_entry_act(table, &state, actions);
 }
 
-/*
- * The table of the RD whose node is pdest, if pdest is the node of an RD
- * under an RD root (a two-level RIB or its static networks) with its
- * table attached; else NULL.
- */
-static struct bgp_table *bgp_rd_dest_table(struct bgp_dest *pdest)
+struct bgp_table *bgp_rd_table_lookup(struct bgp_table *root, const struct prefix_rd *prd)
 {
-	struct bgp_table *top = bgp_dest_table(pdest);
+	struct bgp_dest *pdest = bgp_node_lookup(root, (const struct prefix *)prd);
 	struct bgp_table *table;
 
-	if (!bgp_table_rd_root(top))
+	if (!pdest)
 		return NULL;
 	table = bgp_dest_get_bgp_table_info(pdest);
-	return table && table->rd_dest == pdest ? table : NULL;
+	bgp_dest_unlock_node(pdest);
+	return table;
+}
+
+struct bgp_table *bgp_rd_table_get(struct bgp_table *root, const struct prefix_rd *prd)
+{
+	struct bgp_rd_entry_state state = {};
+	enum bgp_rd_owner_phase owner;
+	struct bgp_dest *pdest;
+	struct bgp_table *table;
+	unsigned int actions;
+
+	assert(bgp_table_rd_root(root));
+	pdest = bgp_node_get(root, (const struct prefix *)prd);
+	table = bgp_dest_get_bgp_table_info(pdest);
+	if (table) {
+		bgp_dest_unlock_node(pdest);
+		bgp_rd_table_hold(table);
+		return table;
+	}
+
+	/* the lock of the get is the root's on the RD's node */
+	table = bgp_rd_child_init(root, prd);
+	owner = bgp_rd_owner_of(table);
+	actions = bgp_rd_entry_step(&state, owner, BGP_RD_ENTRY_EV_MADE);
+	actions |= bgp_rd_entry_step(&state, owner, BGP_RD_ENTRY_EV_LINK);
+	table->rd_dest = pdest;
+	bgp_dest_set_bgp_table_info(pdest, table);
+	/* the maker's hold, with its lock of the table */
+	bgp_table_lock(table);
+	bgp_rd_entry_act(table, &state, actions);
+	return table;
+}
+
+void bgp_rd_table_hold(struct bgp_table *table)
+{
+	struct bgp_rd_entry_state state = bgp_rd_entry_of(table,
+							  route_table_count(table->route_table));
+	unsigned int actions = bgp_rd_entry_step(&state, bgp_rd_owner_of(table),
+						 BGP_RD_ENTRY_EV_HOLD);
+
+	bgp_table_lock(table);
+	bgp_rd_entry_act(table, &state, actions);
 }
 
 /*
- * Give back a hold on the table of an RD: a lock on its RD's node pdest
- * that a holder kept beyond the event it took it in (a leaked path's
- * parent, a sync position of BMP). The one decision may list the table:
- * the release may have passed it over while it was held. A give back
- * after the end of the instance detached the table is a plain unlock. For
- * the holders only, not for every unlock of a node. Returns what
- * bgp_dest_unlock_node() returns.
+ * The one decision may list the table: the release may have passed it
+ * over while it was held. A give back after the end of the instance
+ * detached the table lists nothing, the table goes with its last lock.
  */
-struct bgp_dest *bgp_rd_dest_unlock_node(struct bgp_dest *pdest)
+void bgp_rd_table_release(struct bgp_table *table)
 {
-	struct bgp_table *table = bgp_rd_dest_table(pdest);
-	struct bgp_rd_entry_state state;
-	unsigned int actions;
+	struct bgp_rd_entry_state state = bgp_rd_entry_of(table,
+							  route_table_count(table->route_table));
+	unsigned int actions = bgp_rd_entry_step(&state, bgp_rd_owner_of(table),
+						 BGP_RD_ENTRY_EV_RELEASE);
 
-	if (!table)
-		return bgp_dest_unlock_node(pdest);
-	state = bgp_rd_entry_of(table, route_table_count(table->route_table));
-	actions = bgp_rd_entry_step(&state, bgp_rd_owner_of(table), BGP_RD_ENTRY_EV_RELEASE);
-	/* the table's own hold keeps pdest through the unlock */
-	bgp_dest_unlock_node(pdest);
-	bgp_rd_entry_act(table, actions);
-	return pdest;
+	bgp_rd_entry_act(table, &state, actions);
+	bgp_table_unlock(table);
 }
 
 /* The event is cancelled and bgp's list emptied: it owns nothing to give back. */
@@ -338,12 +369,13 @@ static void bgp_rd_tables_drop(struct bgp *bgp)
 {
 	struct bgp_rd_entry_state state;
 	struct bgp_table *table;
+	unsigned int actions;
 
 	event_cancel(&bgp->t_emptied_rd_tables);
 	while ((table = bgp_emptied_rd_tables_first(&bgp->emptied_rd_tables))) {
 		state = bgp_rd_entry_of(table, route_table_count(table->route_table));
-		bgp_rd_entry_act(table, bgp_rd_entry_step(&state, BGP_RD_OWNER_ENDING,
-							  BGP_RD_ENTRY_EV_UNLIST));
+		actions = bgp_rd_entry_step(&state, BGP_RD_OWNER_ENDING, BGP_RD_ENTRY_EV_UNLIST);
+		bgp_rd_entry_act(table, &state, actions);
 	}
 }
 

@@ -720,8 +720,8 @@ static void owner_case(void)
 
 	bgp_dest_set_bgp_path_info(dest, NULL);
 	UNSET_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED);
-	pdest = dest->pdest;
-	rd_table = bgp_dest_get_bgp_table_info(pdest);
+	rd_table = bgp_dest_table(dest);
+	pdest = rd_table->rd_dest;
 	/*
 	 * the table is no RD's while its last node goes: an emptied RD table
 	 * is released by an event, and the program has no event loop

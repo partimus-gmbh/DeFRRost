@@ -1651,15 +1651,16 @@ static void bmp_syncpos_prefix_reset(struct bmp *bmp, afi_t afi)
  * The session's position in its table sync.  syncpos is a copy of the last
  * prefix sent and holds nothing.  syncrdpos is the RD's node in the top table
  * of a two-level table (VPN, EVPN) and holds a lock on that node, taken by
- * bgp_table_top() or bgp_route_next(), which keeps the node and the RD's
- * table under it.  Every end or restart of a sync walk, and the end of the
+ * bgp_table_top() or bgp_route_next(), which keeps the node, not the RD's
+ * table under it: the table may go while the walk waits, the walk then goes
+ * on at the next RD.  Every end or restart of a sync walk, and the end of the
  * session, gives the position back here, a move to the next RD gives back the
  * node it leaves in bmp_syncpos_next_rd().
  */
 static void bmp_syncpos_reset(struct bmp *bmp, afi_t afi)
 {
 	if (bmp->syncrdpos) {
-		bgp_rd_dest_unlock_node(bmp->syncrdpos);
+		bgp_dest_unlock_node(bmp->syncrdpos);
 		bmp->syncrdpos = NULL;
 	}
 	bmp_syncpos_prefix_reset(bmp, afi);
@@ -1668,20 +1669,15 @@ static void bmp_syncpos_reset(struct bmp *bmp, afi_t afi)
 /*
  * Move the position to the next RD of a two-level table that has a table
  * under it.  Prefix and peer start over there; the lock moves with the node,
- * bgp_route_next() takes the next one.  The node left is given back through
- * bgp_rd_dest_unlock_node(), as bmp_syncpos_reset() does: its table may have
- * emptied while the position held it.  False at the end of the top table,
+ * bgp_route_next() takes the next one.  False at the end of the top table,
  * where the position holds no lock any more.
  */
 static bool bmp_syncpos_next_rd(struct bmp *bmp, afi_t afi)
 {
-	struct bgp_dest *left = bgp_dest_lock_node(bmp->syncrdpos);
-
 	bmp_syncpos_prefix_reset(bmp, afi);
 	do {
 		bmp->syncrdpos = bgp_route_next(bmp->syncrdpos);
 	} while (bmp->syncrdpos && !bgp_dest_get_bgp_table_info(bmp->syncrdpos));
-	bgp_rd_dest_unlock_node(left);
 
 	return bmp->syncrdpos != NULL;
 }

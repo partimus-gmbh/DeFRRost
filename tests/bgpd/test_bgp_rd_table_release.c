@@ -129,6 +129,14 @@ static struct bgp_dest *rd_lookup(uint16_t number)
 	return rd_lookup_in(rib(), number);
 }
 
+/* The RD's table, borrowed; NULL if there is none. */
+static struct bgp_table *rd_table(uint16_t number)
+{
+	struct prefix_rd prd = rd_of(number);
+
+	return bgp_rd_table_lookup(rib(), &prd);
+}
+
 static bool rd_present_in(struct bgp_table *table, uint16_t number)
 {
 	struct bgp_dest *pdest = rd_lookup_in(table, number);
@@ -377,42 +385,92 @@ static void case_deletion(void)
 
 static void case_holder_lets_go(void)
 {
-	struct bgp_dest *dest, *holder;
+	struct bgp_dest *dest;
+	struct bgp_table *held;
 
 	begin();
 	dest = dest_under(60, "10.60.1.0/24");
-	holder = rd_lookup(60);
+	held = rd_table(60);
+	bgp_rd_table_hold(held);
 	bgp_dest_unlock_node(dest);
 	due("the events run", run_release(), 0);
-	due("the RD whose node is held", rd_present(60), 1);
+	due("the RD whose table is held", rd_present(60), 1);
 	due("the tables on the list after the event", listed(), 0);
-	bgp_rd_dest_unlock_node(holder);
+	bgp_rd_table_release(held);
 	due("the tables on the list when the holder lets go", listed(), 1);
 	due("the release scheduled when the holder lets go", scheduled(), 1);
 	due("the events run after the holder let go", run_release(), 1);
 	due("the RD after the holder let go", rd_present(60), 0);
 	nothing_left();
-	end("a table whose RD's node a holder lets go goes in the next event");
+	end("a table a holder lets go goes in the next event");
 }
 
 static void case_late_give_back(void)
 {
-	struct bgp_dest *dest, *holder;
+	struct prefix_rd prd = rd_of(61);
+	struct bgp_dest *dest;
+	struct bgp_table *held;
 
 	begin();
 	dest = dest_under(61, "10.61.1.0/24");
-	holder = rd_lookup(61);
+	held = rd_table(61);
+	bgp_rd_table_hold(held);
 	bgp_dest_unlock_node(dest);
 	due("the events run", run_release(), 0);
 	/* the end of the instance detaches the table its holder still holds */
 	bgp_cleanup_routes(&bgp);
 	due("the RD's table after the cleanup", rd_table_locks(61), -1);
-	bgp_rd_dest_unlock_node(holder);
+	due("the RD's node after the cleanup", rd_present(61), 0);
+	due("the RD of the detached table", !memcmp(&held->rd, &prd, sizeof(prd)), 1);
+	due("the tables allocated before the late give back", MTYPE_BGP_TABLE->n_alloc,
+	    tables_before + 1);
+	bgp_rd_table_release(held);
 	due("the RD after the late give back", rd_present(61), 0);
 	due("the tables on the list after the late give back", listed(), 0);
 	due("the release scheduled after the late give back", scheduled(), 0);
 	nothing_left();
-	end("a give back after the detach lists nothing and frees the RD's node");
+	end("a give back after the detach lists nothing and frees the table");
+}
+
+static void case_creation_abandoned(void)
+{
+	struct prefix_rd prd = rd_of(62);
+	struct bgp_table *made;
+
+	begin();
+	made = bgp_rd_table_get(rib(), &prd);
+	due("the RD after the get", rd_present(62), 1);
+	due("the table found by the lookup", rd_table(62) == made, 1);
+	due("the tables on the list while the maker holds it", listed(), 0);
+	bgp_rd_table_release(made);
+	due("the tables on the list when the maker gives up", listed(), 1);
+	due("the events run", run_release(), 1);
+	due("the RD after the event", rd_present(62), 0);
+	nothing_left();
+	end("a table made and given up without a destination goes in the event");
+}
+
+static void case_get_finds_the_listed(void)
+{
+	struct prefix_rd prd = rd_of(63);
+	struct bgp_dest *dest;
+	struct bgp_table *table, *found;
+
+	begin();
+	dest = dest_under(63, "10.63.1.0/24");
+	table = bgp_dest_table(dest);
+	bgp_dest_unlock_node(dest);
+	due("the tables on the list", listed(), 1);
+	found = bgp_rd_table_get(rib(), &prd);
+	due("the table the get finds", found == table, 1);
+	due("the events run while the get holds it", run_release(), 1);
+	due("the RD held by the get after the event", rd_present(63), 1);
+	due("the table's locks with the get's hold", rd_table_locks(63), 2);
+	bgp_rd_table_release(found);
+	due("the events run after the get gave it back", run_release(), 1);
+	due("the RD after the get gave it back", rd_present(63), 0);
+	nothing_left();
+	end("a get finds an emptied table on the list and holds it");
 }
 
 static void case_more_than_one_event_takes(void)
@@ -441,7 +499,8 @@ static void case_more_than_one_event_takes(void)
  */
 static void case_budget_counts_passed_over(void)
 {
-	struct bgp_dest *dest, *holder = NULL;
+	struct bgp_dest *dest;
+	struct bgp_table *held;
 	uint16_t number;
 
 	begin();
@@ -450,13 +509,14 @@ static void case_budget_counts_passed_over(void)
 		bgp_dest_unlock_node(dest);
 	}
 	/* held after it was listed: the event passes over it */
-	holder = rd_lookup(2000);
+	held = rd_table(2000);
+	bgp_rd_table_hold(held);
 	due("the tables on the list", listed(), BGP_RD_TABLES_RELEASE_MAX + 1);
 	due("the events run", run_release(), 1);
 	due("the tables on the list after the first event", listed(), 1);
 	due("the RDs after the first event, the held one among them", bgp_table_count(rib()), 2);
 	due("the held RD after the first event", rd_present(2000), 1);
-	bgp_rd_dest_unlock_node(holder);
+	bgp_rd_table_release(held);
 	due("the events run for the rest", run_release(), 1);
 	nothing_left();
 	end("an event counts the held tables it passes over in its budget");
@@ -624,6 +684,8 @@ int main(void)
 		case_deletion();
 		case_holder_lets_go();
 		case_late_give_back();
+		case_creation_abandoned();
+		case_get_finds_the_listed();
 		case_more_than_one_event_takes();
 		case_budget_counts_passed_over();
 		case_clearing_resumes();
