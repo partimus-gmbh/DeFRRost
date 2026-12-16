@@ -810,6 +810,7 @@ static void _clear_peer_counter(struct bfd_session *bs)
 	bs->stats.tx_ctrl_pkt = 0;
 	bs->stats.rx_echo_pkt = 0;
 	bs->stats.tx_echo_pkt = 0;
+	bs->stats.send_failures = 0;
 }
 
 static void _display_peer_brief(struct vty *vty, struct bfd_session *bs)

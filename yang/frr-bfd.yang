@@ -662,7 +662,7 @@ module frr-bfd {
       leaf send-failures {
         type yang:counter64;
         description
-          "Packets that could not be sent.";
+          "Control and echo packets that could not be sent.";
       }
       leaf echo-packets-received {
         type yang:counter64;

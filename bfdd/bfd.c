@@ -442,7 +442,7 @@ static void bfd_session_counters(const struct bfd_session_stats *s, struct bfd_s
 	c->control_rx = s->rx_ctrl_pkt;
 	c->control_rx_invalid = s->rx_bad_ctrl_pkt;
 	c->control_tx = s->tx_ctrl_pkt;
-	c->send_failures = s->tx_fail_pkt;
+	c->send_failures = s->send_failures;
 	c->echo_rx = s->rx_echo_pkt;
 	c->echo_tx = s->tx_echo_pkt;
 	c->client_notifications = s->znotification;

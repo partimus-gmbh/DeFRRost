@@ -312,7 +312,10 @@ struct bfd_session_stats {
 	uint64_t session_up;
 	uint64_t session_down;
 	uint64_t znotification;
-	uint64_t tx_fail_pkt;
+	/* S-BFD packets that failed to go out since the last one that went */
+	uint64_t tx_fail_run;
+	/* every control and echo packet that failed to go out */
+	uint64_t send_failures;
 	uint64_t rx_pkt_authentication_failure;
 	uint64_t rx_pkt_authentication_type_mismatch;
 	uint64_t rx_pkt_authentication_simple_password_mismatch;
