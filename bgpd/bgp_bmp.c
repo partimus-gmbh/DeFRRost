@@ -1820,6 +1820,132 @@ static void bmp_eor_afi_safi(struct bmp *bmp, afi_t afi, safi_t safi, uint8_t pe
 		bmp_sync_requests_prune(bmp->targets, afi, safi);
 }
 
+/*
+ * The table sync the target asks for afi/safi walks bgp: the target's own
+ * instance or an import, while its sync is asked for (bmp_get_next_bgp()).
+ * A session whose afi/safi waits for its sync gets bgp's routes from that
+ * walk. The routes of an instance it does not walk were synced before, and
+ * their updates go out as they come.
+ */
+static bool bmp_sync_walks(struct bmp_targets *bt, struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	struct bmp_imported_bgp *bib;
+
+	if (bgp == bt->bgp)
+		return bt->bgp_request_sync[afi][safi];
+	bib = bmp_imported_bgp_find(bt, bgp->name);
+	return bib && bib->bgp_request_sync[afi][safi];
+}
+
+/* afi/safi has a table per RD under a top table keyed by the RDs */
+static bool bmp_two_level(afi_t afi, safi_t safi)
+{
+	return (afi == AFI_L2VPN && safi == SAFI_EVPN) || safi == SAFI_MPLS_VPN;
+}
+
+/*
+ * A message of a session's sync walk: the instance, the RD in a two-level
+ * table (NULL in a one-level one), the prefix, and the id of the peer the
+ * message is about (0 for the Loc-RIB, which has no peer position).
+ */
+struct bmp_sync_key {
+	struct bgp *bgp;
+	const struct prefix_rd *rd;
+	const struct prefix *p;
+	uint64_t peerid;
+};
+
+/*
+ * At the walk's prefix, whether the message of the peer peerid is still to
+ * come: the walk sends the peers of a prefix by rising id and syncpeerid is
+ * the last one sent.
+ */
+static bool bmp_sync_peer_ahead(const struct bmp *bmp, uint64_t peerid)
+{
+	return peerid > bmp->syncpeerid;
+}
+
+/*
+ * Compare key with the position of the session's sync walk of afi/safi (its
+ * last message), in the walk's own order: the instances as
+ * bmp_get_next_bgp() takes them, the RDs in the order of the top table, the
+ * prefixes in the order of the RD's table or of the one-level table, the
+ * peers of a prefix by id. Above 0: the walk still reaches key, if it is
+ * still there then. 0 or below: the walk sent it or went past it and does
+ * not come back.
+ */
+static int bmp_sync_cmp(struct bmp *bmp, afi_t afi, safi_t safi, const struct bmp_sync_key *key)
+{
+	struct bmp_targets *bt = bmp->targets;
+	const struct bmp_imported_bgp *bib = NULL;
+	struct bgp_table *table;
+	struct prefix rdp = {};
+	int cmp;
+
+	if (bmp->afistate[afi][safi] != BMP_AFI_SYNC || bmp->syncafi != afi ||
+	    bmp->syncsafi != safi)
+		return -1;
+
+	/* the walk starts over at the first instance it is asked to walk */
+	if (!bmp->sync_bgp)
+		return bmp_sync_walks(bt, key->bgp, afi, safi) ? 1 : -1;
+
+	if (key->bgp != bmp->sync_bgp) {
+		if (key->bgp != bt->bgp) {
+			bib = bmp_imported_bgp_find(bt, key->bgp->name);
+			if (!bib)
+				return -1;
+		}
+		/* an instance after the walk's, and walked */
+		if (bmp_sync_reaches(bmp, bib, afi, safi) &&
+		    bmp_sync_walks(bt, key->bgp, afi, safi))
+			return 1;
+		return -1;
+	}
+
+	table = bmp->sync_bgp->rib[afi][safi];
+	if (bmp_two_level(afi, safi)) {
+		/* the walk has not started on the RDs yet */
+		if (!bmp->syncrdpos)
+			return 1;
+		if (!key->rd)
+			return -1;
+		rdp.family = key->rd->family;
+		rdp.prefixlen = key->rd->prefixlen;
+		memcpy(&rdp.u.val, key->rd->val, sizeof(key->rd->val));
+		cmp = route_table_order_cmp(table->route_table, &rdp,
+					    bgp_dest_get_prefix(bmp->syncrdpos));
+		if (cmp)
+			return cmp;
+		/* the walk leaves an RD without a table for the next one */
+		table = bgp_dest_get_bgp_table_info(bmp->syncrdpos);
+		if (!table)
+			return -1;
+	}
+
+	cmp = route_table_order_cmp(table->route_table, key->p, &bmp->syncpos);
+	if (cmp)
+		return cmp;
+	return bmp_sync_peer_ahead(bmp, key->peerid) ? 1 : -1;
+}
+
+/*
+ * Whether the session's sync walk still sends the change of bqe, of the
+ * instance bgp: then the queue drops it. The Loc-RIB has no peer position.
+ */
+static bool bmp_sync_sends(struct bmp *bmp, const struct bmp_queue_entry *bqe, struct bgp *bgp,
+			   bool locrib)
+{
+	struct bmp_sync_key key = {
+		.bgp = bgp,
+		.rd = bmp_two_level(bqe->afi, bqe->safi) ? &bqe->rd : NULL,
+		.p = &bqe->p,
+		.peerid = locrib ? 0 : bqe->peerid,
+	};
+
+	return bmp_sync_cmp(bmp, bqe->afi, bqe->safi, &key) > 0;
+}
+
 static bool bmp_wrsync(struct bmp *bmp, struct pullwr *pullwr)
 {
 	uint8_t bpi_num_labels, adjin_num_labels;
@@ -1885,8 +2011,7 @@ afibreak:
 
 	peer_type_flag = bmp_get_peer_type_vrf(bmp->sync_bgp->vrf_id);
 
-	if ((afi == AFI_L2VPN && safi == SAFI_EVPN) ||
-	    (safi == SAFI_MPLS_VPN)) {
+	if (bmp_two_level(afi, safi)) {
 		/* initialize syncrdpos to the first
 		 * mid-layer table entry
 		 */
@@ -1912,9 +2037,7 @@ afibreak:
 				/* the RD's table is done: go on with the next
 				 * one, or declare the table completed (eor)
 				 */
-				if (((afi == AFI_L2VPN && safi == SAFI_EVPN) ||
-				     (safi == SAFI_MPLS_VPN)) &&
-				    bmp_syncpos_next_rd(bmp, afi))
+				if (bmp_two_level(afi, safi) && bmp_syncpos_next_rd(bmp, afi))
 					return true;
 			eor:
 							bmp_eor_afi_safi(bmp, afi, safi,
@@ -1936,8 +2059,7 @@ afibreak:
 				    !CHECK_FLAG(bpiter->flags,
 						BGP_PATH_SELECTED))
 					continue;
-				if (bpiter->peer->qobj_node.nid
-				    <= bmp->syncpeerid)
+				if (!bmp_sync_peer_ahead(bmp, bpiter->peer->qobj_node.nid))
 					continue;
 				if (bpi && bpiter->peer->qobj_node.nid
 						> bpi->peer->qobj_node.nid)
@@ -1949,8 +2071,7 @@ afibreak:
 			       BMP_MON_PREPOLICY)) {
 			for (adjiter = bn->adj_in; adjiter;
 			     adjiter = adjiter->next) {
-				if (adjiter->peer->qobj_node.nid
-				    <= bmp->syncpeerid)
+				if (!bmp_sync_peer_ahead(bmp, adjiter->peer->qobj_node.nid))
 					continue;
 				if (adjin && adjiter->peer->qobj_node.nid
 						> adjin->peer->qobj_node.nid)
@@ -1984,8 +2105,7 @@ afibreak:
 
 	const struct prefix *bn_p = bgp_dest_get_prefix(bn);
 	struct prefix_rd *prd = NULL;
-	if (((afi == AFI_L2VPN) && (safi == SAFI_EVPN)) ||
-	    (safi == SAFI_MPLS_VPN))
+	if (bmp_two_level(afi, safi))
 		prd = (struct prefix_rd *)bgp_dest_get_prefix(bmp->syncrdpos);
 
 	bpi_num_labels = BGP_PATH_INFO_NUM_LABELS(bpi);
@@ -2053,23 +2173,6 @@ static bool bmp_targets_monitors(struct bmp_targets *bt, struct bgp *bgp)
 	return bgp == bt->bgp || bmp_imported_bgp_find(bt, bgp->name);
 }
 
-/*
- * The table sync the target asks for afi/safi walks bgp: the target's own
- * instance or an import, while its sync is asked for (bmp_get_next_bgp()).
- * A session whose afi/safi waits for its sync gets bgp's routes from that
- * walk. The routes of an instance it does not walk were synced before, and
- * their updates go out as they come.
- */
-static bool bmp_sync_walks(struct bmp_targets *bt, struct bgp *bgp, afi_t afi, safi_t safi)
-{
-	struct bmp_imported_bgp *bib;
-
-	if (bgp == bt->bgp)
-		return bt->bgp_request_sync[afi][safi];
-	bib = bmp_imported_bgp_find(bt, bgp->name);
-	return bib && bib->bgp_request_sync[afi][safi];
-}
-
 /* TODO BMP_MON_LOCRIB find a way to merge properly this function with
  * bmp_wrqueue or abstract it if possible
  */
@@ -2101,16 +2204,11 @@ static bool bmp_wrqueue_locrib(struct bmp *bmp, struct pullwr *pullwr)
 			goto out;
 		break;
 	case BMP_AFI_SYNC:
-		if (prefix_cmp(&bqe->p, &bmp->syncpos) <= 0)
-			/* currently syncing but have already passed this
-			 * prefix => send it.
-			 */
-			break;
-
-		/* currently syncing & haven't reached this prefix yet
-		 * => it'll be sent as part of the table sync, no need here
-		 */
-		goto out;
+		/* the walk under way sends it if it has not passed it */
+		peer = QOBJ_GET_TYPESAFE(bqe->peerid, peer);
+		if (peer && bmp_sync_sends(bmp, bqe, peer->bgp, true))
+			goto out;
+		break;
 	case BMP_AFI_LIVE:
 		break;
 	}
@@ -2122,8 +2220,7 @@ static bool bmp_wrqueue_locrib(struct bmp *bmp, struct pullwr *pullwr)
 	if (!peer || !bmp_targets_monitors(bmp->targets, peer->bgp))
 		goto out;
 
-	bool is_vpn = (bqe->afi == AFI_L2VPN && bqe->safi == SAFI_EVPN) ||
-		      (bqe->safi == SAFI_MPLS_VPN);
+	bool is_vpn = bmp_two_level(bqe->afi, bqe->safi);
 
 	struct prefix_rd *prd = is_vpn ? &bqe->rd : NULL;
 
@@ -2178,14 +2275,11 @@ static bool bmp_wrqueue(struct bmp *bmp, struct pullwr *pullwr)
 			goto out;
 		break;
 	case BMP_AFI_SYNC:
-		if (prefix_cmp(&bqe->p, &bmp->syncpos) <= 0)
-			/* currently syncing but have already passed this
-			 * prefix => send it. */
-			break;
-
-		/* currently syncing & haven't reached this prefix yet
-		 * => it'll be sent as part of the table sync, no need here */
-		goto out;
+		/* the walk under way sends it if it has not passed it */
+		peer = QOBJ_GET_TYPESAFE(bqe->peerid, peer);
+		if (peer && bmp_sync_sends(bmp, bqe, peer->bgp, false))
+			goto out;
+		break;
 	case BMP_AFI_LIVE:
 		break;
 	}
@@ -2201,8 +2295,7 @@ static bool bmp_wrqueue(struct bmp *bmp, struct pullwr *pullwr)
 	if (!peer_established(peer->connection) || !bmp_targets_monitors(bmp->targets, peer->bgp))
 		goto out;
 
-	bool is_vpn = (bqe->afi == AFI_L2VPN && bqe->safi == SAFI_EVPN) ||
-		      (bqe->safi == SAFI_MPLS_VPN);
+	bool is_vpn = bmp_two_level(bqe->afi, bqe->safi);
 
 	struct prefix_rd *prd = is_vpn ? &bqe->rd : NULL;
 	bn = bgp_safi_node_lookup(peer->bgp->rib[afi][safi], safi, &bqe->p, prd);
@@ -2318,7 +2411,7 @@ bmp_process_one(struct bmp_targets *bt, struct bmp_rbtree_head *updhash, struct 
 	bqeref.afi = afi;
 	bqeref.safi = safi;
 
-	if (((afi == AFI_L2VPN && safi == SAFI_EVPN) || safi == SAFI_MPLS_VPN) && bgp_dest_rd(bn))
+	if (bmp_two_level(afi, safi) && bgp_dest_rd(bn))
 		prefix_copy(&bqeref.rd, bgp_dest_rd(bn));
 
 	bqe = bmp_rbtree_find(updhash, &bqeref);
