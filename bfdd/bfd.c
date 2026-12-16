@@ -312,6 +312,46 @@ static void bfd_session_take_keys(struct bfd_session *bs, const struct bfd_setti
 			  bs_to_string(bs), bs->kc->name);
 }
 
+/*
+ * The timers of a session bfdd runs start as its kind starts them, the
+ * same at its first start and at the end of administrative down: a
+ * passive one waits for its peer.
+ */
+static void bfd_session_timers_start(struct bfd_session *bs)
+{
+	if (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_PASSIVE)) {
+		bfd_recvtimer_delete(bs);
+		bfd_xmttimer_delete(bs);
+		return;
+	}
+
+	switch (bs->bfd_mode) {
+	case BFD_MODE_TYPE_SBFD_ECHO:
+		/* its echo is its control: it sends echo and waits for it back */
+		bfd_set_echo(bs, true);
+		bs->echo_xmt_TO = SBFD_ECHO_DEF_SLOWTX;
+		bs->echo_detect_TO = bs->remote_detect_mult * bs->echo_xmt_TO;
+		sbfd_echo_recvtimer_update(bs);
+		ptm_bfd_start_xmt_timer(bs, true);
+		break;
+	case BFD_MODE_TYPE_SBFD_INIT:
+		/*
+		 * An initiator sends at the interval it holds from the start, and
+		 * times its reflector's answers with its own receive timer: it
+		 * keeps the reflector's discriminator while it waits.
+		 */
+		bs->xmt_TO = bs->timers.desired_min_tx;
+		bs->detect_TO = bs->detect_mult * bs->xmt_TO;
+		sbfd_init_recvtimer_update(bs);
+		ptm_bfd_start_xmt_timer(bs, false);
+		break;
+	case BFD_MODE_TYPE_BFD:
+		bfd_recvtimer_update(bs);
+		ptm_bfd_start_xmt_timer(bs, false);
+		break;
+	}
+}
+
 /* A new session starts with the settings it holds: socket, timers, data plane. */
 static void bfd_session_start(struct bfd_session *bs)
 {
@@ -333,27 +373,22 @@ static void bfd_session_admin_up(struct bfd_session *bs)
 {
 	bfd_session_state_set(bs, PTM_BFD_DOWN);
 	ptm_bfd_notify(bs, bs->ses_state);
-	if (bs->bdc)
+	if (bs->bdc || bs->sock == -1)
 		return;
 
-	/* Enable timers if non passive, otherwise stop them. */
-	if (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_PASSIVE)) {
-		bfd_recvtimer_delete(bs);
-		bfd_xmttimer_delete(bs);
-	} else {
-		bfd_recvtimer_update(bs);
-		bfd_xmttimer_update(bs, bs->xmt_TO);
-	}
+	bfd_session_timers_start(bs);
 }
 
 /*
  * The session goes administratively down: diagnostic AdminDown, notified,
- * echo stopped, and a session that ran in bfdd tells its peer with
- * AdminDown at slow rate for a bounded burst. A data plane got the
+ * echo stopped, and an ordinary session that ran in bfdd tells its peer
+ * with AdminDown at slow rate for a bounded burst. An S-BFD session stops
+ * its timers: a reflector keeps no state to tell. A data plane got the
  * shutdown in the session's message.
  */
 static void bfd_session_admin_down(struct bfd_session *bs, bool is_new)
 {
+	bool sbfd = bs->bfd_mode != BFD_MODE_TYPE_BFD;
 	uint64_t pre_slow_detect_TO;
 	uint32_t detect_pkts;
 
@@ -362,10 +397,12 @@ static void bfd_session_admin_down(struct bfd_session *bs, bool is_new)
 		/* Stop receive and echo timers, but keep transmitting AdminDown. */
 		bfd_recvtimer_delete(bs);
 		ptm_bfd_echo_stop(bs);
+		if (sbfd)
+			bfd_xmttimer_delete(bs);
 	}
 	bfd_session_state_set(bs, PTM_BFD_ADM_DOWN);
 	ptm_bfd_notify(bs, bs->ses_state);
-	if (bs->bdc || bs->sock == -1 || is_new)
+	if (bs->bdc || bs->sock == -1 || is_new || sbfd)
 		return;
 
 	/*
@@ -427,8 +464,7 @@ static void bfd_session_effect(struct bfd_session *bs, enum bfd_effect effect,
 		bfd_xmttimer_delete(bs);
 		break;
 	case BFD_EFFECT_PASSIVE_OFF:
-		bfd_xmttimer_update(bs, bs->xmt_TO);
-		bfd_recvtimer_update(bs);
+		bfd_session_timers_start(bs);
 		break;
 	case BFD_EFFECT_ADMIN_UP:
 		bfd_session_admin_up(bs);
@@ -838,12 +874,8 @@ static struct bfd_session *bfd_session_config_make(const struct bfd_session_spec
 	if (bs->key.family == AF_INET6)
 		SET_FLAG(bs->flags, BFD_SESS_FLAG_IPV6);
 
-	if (spec->mode == BFD_MODE_TYPE_SBFD_ECHO) {
+	if (spec->mode == BFD_MODE_TYPE_SBFD_ECHO)
 		memcpy(&bs->key.peer, &bs->key.local, sizeof(struct in6_addr));
-	} else if (spec->mode == BFD_MODE_TYPE_SBFD_INIT) {
-		bs->xmt_TO = bs->timers.desired_min_tx;
-		bs->detect_TO = bs->detect_mult * bs->xmt_TO;
-	}
 
 	return bs_registrate(bs);
 }
@@ -1052,20 +1084,7 @@ int bfd_session_enable(struct bfd_session *bs)
 			bfd_vrf_toggle_echo(bvrf);
 	}
 
-	/* Only start timers if we are using active mode. */
-	if (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_PASSIVE) == 0) {
-		if (bs->bfd_mode == BFD_MODE_TYPE_SBFD_ECHO) {
-			/*enable receive echo response*/
-			bfd_set_echo(bs, true);
-
-			bs->echo_detect_TO = (bs->remote_detect_mult * bs->echo_xmt_TO);
-			sbfd_echo_recvtimer_update(bs);
-			ptm_bfd_start_xmt_timer(bs, true);
-		} else {
-			bfd_recvtimer_update(bs);
-			ptm_bfd_start_xmt_timer(bs, false);
-		}
-	}
+	bfd_session_timers_start(bs);
 	/* initialize RTT */
 	bfd_rtt_init(bs);
 
@@ -2323,14 +2342,12 @@ void bs_set_slow_timers(struct bfd_session *bs)
 	bs->detect_TO = (BFD_DEFDETECTMULT * BFD_DEF_SLOWTX);
 	bs->xmt_TO = BFD_DEF_SLOWTX;
 
-	/* add for sbfd-echo slow connection  */
-	if (BFD_MODE_TYPE_SBFD_ECHO == bs->bfd_mode) {
+	/*
+	 * An S-BFD echo session's echo is slow as well. Its echo intervals are
+	 * settings: they stay what the session holds.
+	 */
+	if (BFD_MODE_TYPE_SBFD_ECHO == bs->bfd_mode)
 		bs->echo_xmt_TO = SBFD_ECHO_DEF_SLOWTX;
-		bs->timers.desired_min_echo_tx = BFD_DEFDESIREDMINTX;
-		bs->timers.required_min_echo_rx = BFD_DEFDESIREDMINTX;
-		bs->peer_profile.min_echo_rx = BFD_DEFDESIREDMINTX;
-		bs->peer_profile.min_echo_tx = BFD_DEFDESIREDMINTX;
-	}
 }
 
 void bfd_set_echo(struct bfd_session *bs, bool echo)
