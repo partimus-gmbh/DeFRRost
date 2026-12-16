@@ -360,7 +360,7 @@ static struct evpn_bd *mevpn_vpn(const struct mevpn_bd *bd, struct bgp **bgpp)
 	struct bgp *bgp = mevpn_base();
 
 	*bgpp = bgp;
-	return bgp ? bgp_evpn_lookup_vni(bgp, bd->vni) : NULL;
+	return bgp ? evpn_bd_lookup(bgp, bd->vni) : NULL;
 }
 
 static bool mevpn_live(const struct mevpn_bd *bd)
@@ -821,7 +821,7 @@ static void mevpn_rd_enter(struct bgp *base, struct mevpn_bd *bd, struct evpn_bd
  */
 static void mevpn_rd_bind(struct bgp *base, struct mevpn_bd *bd)
 {
-	struct evpn_bd *vpn = bgp_evpn_lookup_vni(base, bd->vni);
+	struct evpn_bd *vpn = evpn_bd_lookup(base, bd->vni);
 	struct bgp_evpn_vni_want want;
 	struct prefix_rd prd_was;
 
@@ -1914,7 +1914,7 @@ static void mevpn_retire(struct mevpn_bd *bd)
 
 	if (vpn) {
 		mevpn_unpublish(bd);
-		vpn = bgp_evpn_lookup_vni(bgp, bd->vni);
+		vpn = evpn_bd_lookup(bgp, bd->vni);
 		/* not live now: freed */
 		if (vpn)
 			bgp_evpn_vni_unset(bgp, vpn);
@@ -2054,7 +2054,7 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 
 	darr_foreach_p (decls, d) {
 		bd = mevpn_find(d->vni);
-		vpn = bgp_evpn_lookup_vni(base, d->vni);
+		vpn = evpn_bd_lookup(base, d->vni);
 		if (!vpn && bgp_evpn_vni_set(base, d->vni, &vpn, &out) != BGP_CFG_OK) {
 			/* the rules keep a VNI of an L3VNI out of a bridge domain */
 			zlog_err("EVPN: l3vpn %s vpls %s VNI %u: no VNI made", bd->l3vpn, bd->vpls,
@@ -2132,7 +2132,7 @@ void bgp_model_evpn_router_id_changed(struct bgp *bgp)
 	 * claims and originates what holds one.
 	 */
 	frr_each (mevpn_bds, &mevpn.bds, bd) {
-		struct evpn_bd *vpn = bgp_evpn_lookup_vni(bgp, bd->vni);
+		struct evpn_bd *vpn = evpn_bd_lookup(bgp, bd->vni);
 
 		if (vpn)
 			mevpn_rd_leave(bgp, bd, vpn, &prd_was);

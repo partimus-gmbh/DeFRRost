@@ -181,9 +181,9 @@ void __wrap_bgp_evpn_mh_evi_per_es_frag_change(uint32_t limit)
 
 
 /* Counted nowhere: the real function. */
-struct evpn_bd *__wrap_bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni)
+struct evpn_bd *__wrap_evpn_bd_lookup(struct bgp *bgp, vni_t vni)
 {
-	return __real_bgp_evpn_lookup_vni(bgp, vni);
+	return __real_evpn_bd_lookup(bgp, vni);
 }
 
 /* The frame. */
@@ -555,7 +555,7 @@ int main(void)
 	red = bgp_lookup_by_name("RED");
 	assert(def && red);
 	assert(EVPN_ENABLED(def));
-	vni100 = bgp_evpn_lookup_vni(def, 100);
+	vni100 = evpn_bd_lookup(def, 100);
 	assert(vni100 && CHECK_FLAG(vni100->flags, VNI_FLAG_CFGD));
 	assert(bgp_lookup_by_vrf_id(vni100->tenant_vrf_id) == def);
 	probe_on_command = on_command;

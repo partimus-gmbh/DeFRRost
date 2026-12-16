@@ -224,7 +224,7 @@ int main(int argc, char **argv)
 	str2ipaddr("10.0.0.1", &vtep);
 	vpn = NULL;
 	if (commit() && bgp_evpn_local_vni_add(base, 100, &vtep, VRF_DEFAULT, mcast, 0) == 0)
-		vpn = bgp_evpn_lookup_vni(base, 100);
+		vpn = evpn_bd_lookup(base, 100);
 	check("bd100 is live with its RD", vpn && is_vni_live(vpn) && bgp_evpn_vni_held_rd(vpn));
 	if (vpn && is_vni_live(vpn) && bgp_evpn_vni_held_rd(vpn)) {
 		delete_cases(vpn);

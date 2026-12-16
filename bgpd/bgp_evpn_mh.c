@@ -2434,7 +2434,7 @@ static void bgp_evpn_mac_update_on_es_oper_chg(struct bgp_evpn_es *es)
 		if (!bgp_evpn_is_macip_path(pi))
 			continue;
 
-		vpn = bgp_evpn_lookup_vni(bgp, es_info->vni);
+		vpn = evpn_bd_lookup(bgp, es_info->vni);
 		if (!vpn)
 			continue;
 
@@ -4197,7 +4197,7 @@ int bgp_evpn_local_es_evi_del(struct bgp *bgp, esi_t *esi, vni_t vni)
 		return -1;
 	}
 
-	vpn = bgp_evpn_lookup_vni(bgp, vni);
+	vpn = evpn_bd_lookup(bgp, vni);
 	if (!vpn) {
 		flog_err(
 				EC_BGP_ES_CREATE,
@@ -4237,7 +4237,7 @@ int bgp_evpn_local_es_evi_add(struct bgp *bgp, esi_t *esi, vni_t vni)
 		return -1;
 	}
 
-	vpn = bgp_evpn_lookup_vni(bgp, vni);
+	vpn = evpn_bd_lookup(bgp, vni);
 	if (!vpn) {
 		flog_err(
 				EC_BGP_ES_CREATE,
@@ -4653,10 +4653,10 @@ void bgp_evpn_es_evi_show(struct vty *vty, bool uj, bool detail)
 	}
 
 	if (bgp)
-		hash_iterate(bgp->vnihash,
-				(void (*)(struct hash_bucket *,
-				  void *))bgp_evpn_es_evi_show_one_vni_hash_cb,
-				&wctx);
+		hash_iterate(bgp->evpn_bd_hash,
+			     (void (*)(struct hash_bucket *,
+				       void *))bgp_evpn_es_evi_show_one_vni_hash_cb,
+			     &wctx);
 	if (uj)
 		vty_json(vty, json_array);
 }
@@ -4676,7 +4676,7 @@ void bgp_evpn_es_evi_show_vni(struct vty *vty, vni_t vni,
 
 	bgp = bgp_get_evpn();
 	if (bgp)
-		vpn = bgp_evpn_lookup_vni(bgp, vni);
+		vpn = evpn_bd_lookup(bgp, vni);
 
 	if (vpn) {
 		if (!json_array && !detail) {

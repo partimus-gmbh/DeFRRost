@@ -29,7 +29,7 @@
  * nothing of RED in the EVPN table of the fixture, where a case may have
  * put a route of another VRF, and, held, records the prefix).
  *
- * Answers what the case chose, writes no line: bgp_evpn_lookup_vni.
+ * Answers what the case chose, writes no line: evpn_bd_lookup.
  */
 
 #ifndef _TEST_BGP_COMMIT_HOLD_H
@@ -63,7 +63,7 @@ extern void __wrap_bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf);
 extern void __real_bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf);
 extern void __wrap_bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw);
 extern void __real_bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw);
-extern struct evpn_bd *__wrap_bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni);
+extern struct evpn_bd *__wrap_evpn_bd_lookup(struct bgp *bgp, vni_t vni);
 
 extern void __wrap_bgp_evpn_export_type5_route(struct bgp *bgp, struct bgp_dest *dest,
 					       struct bgp_path_info *pi, afi_t afi, safi_t safi);

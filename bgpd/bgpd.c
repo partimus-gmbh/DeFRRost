@@ -5357,7 +5357,7 @@ int bgp_delete(struct bgp *bgp)
 		 *
 		 * This must run on every teardown of the EVPN-owner instance
 		 * (not only during daemon termination).  Each L2VNI holds a
-		 * bgp_lock on the owner via bgpevpn_link_to_l3vni(); without
+		 * bgp_lock on the owner via evpn_bd_link_to_l3vni(); without
 		 * releasing those locks here, "no router bgp" of the EVPN
 		 * owner leaks the instance, its peer_self, and any local
 		 * EVPN paths still held in the per-VNI tables.  The per-VNI

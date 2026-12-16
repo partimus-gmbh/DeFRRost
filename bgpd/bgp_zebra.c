@@ -3657,7 +3657,7 @@ static int bgp_zebra_process_evpn_irb_hold(ZAPI_CALLBACK_ARGS)
 		darr_free(ips);
 		return 0;
 	}
-	vpn = bgp ? bgp_evpn_lookup_vni(bgp, vni) : NULL;
+	vpn = bgp ? evpn_bd_lookup(bgp, vni) : NULL;
 	if (!vpn) {
 		darr_free(ips);
 		return 0;

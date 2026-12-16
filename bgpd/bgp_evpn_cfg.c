@@ -811,7 +811,7 @@ enum bgp_cfg_result bgp_evpn_resolve_overlay_index_set(struct bgp *bgp)
 		return BGP_CFG_OK;
 
 	bgp->resolve_overlay_index = true;
-	hash_iterate(bgp->vnihash,
+	hash_iterate(bgp->evpn_bd_hash,
 		     (void (*)(struct hash_bucket *,
 			       void *))bgp_evpn_handle_resolve_overlay_index_set,
 		     NULL);
@@ -825,7 +825,7 @@ enum bgp_cfg_result bgp_evpn_resolve_overlay_index_unset(struct bgp *bgp)
 	if (!bgp->resolve_overlay_index)
 		return BGP_CFG_OK;
 
-	hash_iterate(bgp->vnihash,
+	hash_iterate(bgp->evpn_bd_hash,
 		     (void (*)(struct hash_bucket *,
 			       void *))bgp_evpn_handle_resolve_overlay_index_unset,
 		     NULL);
@@ -898,7 +898,7 @@ static struct evpn_bd *evpn_create_update_vni(struct bgp *bgp, vni_t vni)
 	struct in_addr mcast_grp = { INADDR_ANY };
 	struct ipaddr orignator_ip = {};
 
-	vpn = bgp_evpn_lookup_vni(bgp, vni);
+	vpn = evpn_bd_lookup(bgp, vni);
 	if (!vpn) {
 		/* Check if this L2VNI is already configured as L3VNI */
 		if (bgp_evpn_lookup_l3vni_l2vni_table(vni)) {
@@ -912,7 +912,7 @@ static struct evpn_bd *evpn_create_update_vni(struct bgp *bgp, vni_t vni)
 		 * zebra
 		 */
 		ipaddr_set_v4(&orignator_ip, bgp->router_id);
-		vpn = bgp_evpn_new(bgp, vni, &orignator_ip, 0, mcast_grp, 0);
+		vpn = evpn_bd_new(bgp, vni, &orignator_ip, 0, mcast_grp, 0);
 	}
 
 	/* Mark as configured. */
@@ -932,7 +932,7 @@ static void evpn_delete_vni(struct bgp *bgp, struct evpn_bd *vpn)
 	struct bgp_evpn_vni_want want;
 
 	if (!is_vni_live(vpn)) {
-		bgp_evpn_free(bgp, vpn);
+		evpn_bd_free(bgp, vpn);
 		return;
 	}
 

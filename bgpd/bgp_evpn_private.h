@@ -648,7 +648,7 @@ static inline bool bgp_evpn_vrf_has_auto_export_rt_cfgd(struct bgp *bgp_vrf)
 extern void bgp_evpn_es_evi_vrf_ref(struct evpn_bd *vpn);
 extern void bgp_evpn_es_evi_vrf_deref(struct evpn_bd *vpn);
 
-static inline void bgpevpn_unlink_from_l3vni(struct evpn_bd *vpn)
+static inline void evpn_bd_unlink_from_l3vni(struct evpn_bd *vpn)
 {
 	/* bail if vpn is not associated to bgp_vrf */
 	if (!vpn->bgp_vrf)
@@ -1144,11 +1144,11 @@ extern const char *bgp_evpn_rd_text(char *buf, size_t size, const struct prefix_
 				    enum asnotation_mode asnotation, const char *none);
 /* the grant functions of the RD indexes of the VNIs and the instances */
 extern void bgp_evpn_rd_index_init(void);
-extern struct evpn_bd *bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni);
-extern struct evpn_bd *bgp_evpn_new(struct bgp *bgp, vni_t vni, struct ipaddr *originator_ip,
-				    vrf_id_t tenant_vrf_id, struct in_addr mcast_grp,
-				    ifindex_t svi_ifindex);
-extern void bgp_evpn_free(struct bgp *bgp, struct evpn_bd *vpn);
+extern struct evpn_bd *evpn_bd_lookup(struct bgp *bgp, vni_t vni);
+extern struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originator_ip,
+				   vrf_id_t tenant_vrf_id, struct in_addr mcast_grp,
+				   ifindex_t svi_ifindex);
+extern void evpn_bd_free(struct bgp *bgp, struct evpn_bd *vpn);
 extern bool bgp_evpn_lookup_l3vni_l2vni_table(vni_t vni);
 extern int update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn);
 /*
@@ -1174,7 +1174,7 @@ extern void bgp_evpn_path_publisher_set(struct bgp_path_info *pi, const void *pu
 /* publisher's local path of dest marked for deletion, NULL: it published none there */
 extern struct bgp_path_info *delete_evpn_route_entry(struct bgp *bgp, afi_t afi, safi_t safi,
 						     struct bgp_dest *dest, const void *publisher);
-int vni_list_cmp(void *p1, void *p2);
+int evpn_bd_list_cmp(void *p1, void *p2);
 extern int evpn_route_select_install(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_dest *dest,
 				     struct bgp_path_info *pi);
 extern struct bgp_dest *
