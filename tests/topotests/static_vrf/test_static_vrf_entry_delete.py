@@ -21,6 +21,7 @@ and goes the same way.
 import os
 
 import pytest
+from lib import static_model
 from lib.common_config import retry
 from lib.mgmt_edit import config, native_edit_ok
 from lib.topogen import Topogen
@@ -121,7 +122,9 @@ def test_vrf_up_gets_no_deleted_route(tgen):
     it, the routes of its deleted entry do not."""
     r1 = tgen.gears["r1"]
     r1.net.add_l3vrf("gone", 30)
-    config(r1, "configure terminal\nip route 10.3.9.0/24 blackhole vrf gone\n")
+    static_model.config(
+        r1, "configure terminal\nip route 10.3.9.0/24 blackhole vrf gone\n"
+    )
     check_routes(r1, [("show ip route vrf gone static json", ["10.3.9.0/24"])], True)
     check_routes(r1, GONE, False)
     staticd_runs(r1)
