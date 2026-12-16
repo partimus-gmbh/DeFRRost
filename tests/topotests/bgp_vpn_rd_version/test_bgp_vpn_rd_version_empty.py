@@ -22,6 +22,8 @@ outbound policy, so they belong to one update group. r3 starts shut down.
 - r3 down again, with maximum-prefix-out 1 in IPv4 VPN; r1 originates one
   network under each of the RDs 65000:1 and 65000:2. r3, brought up then,
   is sent one prefix of the two.
+- r1 originates a second network under 65000:1: the summary of r2's IPv4
+  VPN RIB counts its three routes, not its two RDs.
 """
 
 import functools
@@ -51,6 +53,7 @@ RD = "65000:1"
 RD2 = "65000:2"
 BACK = "10.1.1.0/24"
 OTHER = "10.1.3.0/24"
+FOURTH = "10.1.4.0/24"
 R1 = "192.168.1.1"
 R2 = "192.168.1.2"
 R3 = "192.168.1.3"
@@ -253,6 +256,27 @@ def test_max_prefix_out_across_rds():
     sent = advertised(r1, R3)
     assert sent and len(sent) == 1, "r1 sent r3 {}, the limit is 1".format(sent)
     expect(functools.partial(check_routes, r3, sent), "r3 holds other routes")
+
+
+def test_summary_counts_routes_of_every_rd():
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    three = [(RD, BACK), (RD, FOURTH), (RD2, OTHER)]
+
+    vpn_network(r1, FOURTH, RD, True)
+    expect(functools.partial(check_routes, r2, three), "r2 lacks a route")
+
+    def rib_count():
+        out = show_json(r2, "show bgp ipv4 vpn summary json")
+        got = (out or {}).get("ribCount")
+        # the routes of r2's VPN RIB, two under one RD and one under another
+        return (
+            None if got == len(three) else "ribCount {}, not {}".format(got, len(three))
+        )
+
+    expect(rib_count, "r2's summary does not count the routes of its VPN RIB")
 
 
 def test_memory_leaks():
