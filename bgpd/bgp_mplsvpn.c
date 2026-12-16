@@ -2782,7 +2782,6 @@ static void vpn_leak_to_vrf_withdraw_imports(struct bgp *to_bgp, struct bgp_dest
 					     struct bgp_path_info *path_vpn, afi_t afi,
 					     safi_t safi, int debug)
 {
-	const struct prefix *p = bgp_dest_get_prefix(bn);
 	struct bgp_path_info *bpi, *next;
 
 	/* a withdrawn path moves to the head of the list: the walk keeps its next */

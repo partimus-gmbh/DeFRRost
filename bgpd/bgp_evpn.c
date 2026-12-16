@@ -1817,7 +1817,7 @@ static bool bgp_evpn_local_static_route_kept(struct bgp_dest *dest, struct bgp_p
 static int evpn_route_select_install_now(struct bgp *bgp, struct evpn_bd *vpn,
 					 struct bgp_dest *dest, struct bgp_path_info *pi)
 {
-	struct bgp_path_info *old_select, *new_select, *first;
+	struct bgp_path_info *old_select, *new_select;
 	struct bgp_path_info_pair old_and_new;
 	afi_t afi = AFI_L2VPN;
 	safi_t safi = SAFI_EVPN;
