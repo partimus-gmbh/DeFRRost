@@ -8,7 +8,12 @@
  *   frr-zebra both hold a setting is refused, naming both, for every node
  *   of frr-zebra that counts and from either side of a change. Debugs,
  *   frr-zebra's settings of a VRF and leaves at their implicit default do
- *   not count.
+ *   not count;
+ * - per VRF and setting: a setting of a VRF that an l3vpn's router and
+ *   frr-zebra's settings of the VRF both hold is refused, naming both,
+ *   for every setting, from either side of a change and on a change of
+ *   only the vrf of the l3vpn. Other settings of the VRF and the same
+ *   setting of other VRFs are taken.
  *
  * The rules run as a commit runs them (nb_candidate_validate_modules() on
  * the changes from running to the candidate), so a case also shows that a
@@ -34,6 +39,7 @@
 #include "yang.h"
 
 #include "zebra/zebra_router_model.h"
+#include "zebra/zebra_services.h"
 
 static struct event_loop *master;
 
@@ -56,7 +62,7 @@ static const struct frr_yang_module_info frr_zebra_fpm_plain = {
 static const struct frr_yang_module_info *const modules[] = {
 	&frr_interface_cli_info, &frr_vrf_cli_info,    &frr_filter_cli_info,
 	&frr_route_map_cli_info, &frr_zebra_plain,     &frr_zebra_fpm_plain,
-	&frr_routing_cli_info,	 &frr_router_cli_info,
+	&frr_routing_cli_info,	 &frr_router_cli_info, &frr_services_cli_info,
 };
 
 static int failed;
@@ -183,6 +189,13 @@ static const char every_node[] = "{" RM ", \"frr-router:router\": {\"forwarding\
 
 /* A tree of frr-router with only part, a member of /frr-router:router. */
 #define ROUTER(part) "{" RM ", \"frr-router:router\": {" part "}}"
+/* the l3vpn name with its router holding part, alone in the tree */
+#define L3VPN_ROUTER(name, part)                                                                   \
+	"{" RM ", \"frr-services:services\": {\"l3vpn\": [{\"name\": \"" name                        \
+	"\", \"frr-router:router\": {" part "}}]}}"
+
+/* An l3vpn's router that sets every node, in the default l3vpn and another. */
+static const char l3vpn_every_node[] = "{" RM ", \"frr-services:services\": {\"l3vpn\": [{\"name\": \"default\", \"frr-router:router\": {\"router-id\": \"1.1.1.1\", \"ipv6-router-id\": \"2001:db8::1\", \"next-hop-tracking\": {\"ipv4-resolve-via-default\": true, \"ipv6-resolve-via-default\": false, \"ipv4-filter\": {\"all-protocols\": \"RM\", \"protocol\": [{\"name\": \"bgp\", \"route-map\": \"RM\"}]}, \"ipv6-filter\": {\"protocol\": [{\"name\": \"ospf6\", \"route-map\": \"RM\"}]}}, \"install-filter\": {\"ipv4\": {\"all-protocols\": \"RM\", \"protocol\": [{\"name\": \"static\", \"route-map\": \"RM\"}]}, \"ipv6\": {\"protocol\": [{\"name\": \"isis\", \"route-map\": \"RM\"}]}}, \"mpls-fec-nexthop-resolution\": true}}, {\"name\": \"a-tenant-with-a-long-name\", \"vrf\": \"red\", \"frr-router:router\": {\"router-id\": \"3.3.3.3\"}}]}}";
 
 static const struct {
 	const char *name;
@@ -237,6 +250,27 @@ static const struct {
 	{ "schema: a protodown reason bit of 32",
 	  ROUTER("\"kernel\": {\"protodown-reason-bit\": 32}"),
 	  "Unsatisfied range - value \"32\" is out of the allowed range." },
+	{ "schema: an l3vpn's router ID 0.0.0.0",
+	  L3VPN_ROUTER("red", "\"router-id\": \"0.0.0.0\""),
+	  "A router ID is not 0.0.0.0." },
+	{ "schema: an l3vpn's IPv6 router ID ::",
+	  L3VPN_ROUTER("red", "\"ipv6-router-id\": \"::\""),
+	  "An IPv6 router ID is not '::'." },
+	{ "schema: kernel routes in an install filter",
+	  L3VPN_ROUTER("red", "\"install-filter\": {\"ipv4\": {\"protocol\": [{\"name\": \"kernel\", \"route-map\": \"RM\"}]}}"),
+	  "Invalid enumeration value \"kernel\"." },
+	{ "schema: ospf6 in an IPv4 install filter",
+	  L3VPN_ROUTER("red", "\"install-filter\": {\"ipv4\": {\"protocol\": [{\"name\": \"ospf6\", \"route-map\": \"RM\"}]}}"),
+	  "Invalid enumeration value \"ospf6\"." },
+	{ "schema: ospf in an IPv6 nexthop filter",
+	  L3VPN_ROUTER("red", "\"next-hop-tracking\": {\"ipv6-filter\": {\"protocol\": [{\"name\": \"ospf\", \"route-map\": \"RM\"}]}}"),
+	  "Invalid enumeration value \"ospf\"." },
+	{ "schema: a filter of all protocols that names no route-map",
+	  L3VPN_ROUTER("red", "\"install-filter\": {\"ipv4\": {\"all-protocols\": \"NOPE\"}}"),
+	  "Invalid leafref value \"NOPE\"" },
+	{ "schema: a protocol's filter without route-map",
+	  L3VPN_ROUTER("red", "\"next-hop-tracking\": {\"ipv4-filter\": {\"protocol\": [{\"name\": \"bgp\"}]}}"),
+	  "Mandatory node \"route-map\" instance does not exist." },
 };
 
 /* What frr-router holds in the cases of one model at a time */
@@ -328,6 +362,7 @@ static void zebra_tree(size_t i, bool with_router, char *buf, size_t size)
 static void schema_cases(void)
 {
 	schema_ok("schema: a tree that sets every node", every_node);
+	schema_ok("schema: an l3vpn's router that sets every node", l3vpn_every_node);
 	for (size_t i = 0; i < array_size(schema_refusals); i++)
 		schema_refused(schema_refusals[i].name, schema_refusals[i].json,
 			       schema_refusals[i].want);
@@ -389,6 +424,170 @@ static void not_counted_cases(void)
 		 "{" RM ", " ROUTER_SET "}");
 }
 
+/*
+ * Every setting of a VRF: what an l3vpn's router and frr-zebra's settings
+ * of the VRF hold of it, and the paths the refusal names below the l3vpn
+ * and below the VRF.
+ */
+static const struct {
+	const char *name;
+	const char *router;
+	const char *zebra;
+	const char *router_path;
+	const char *zebra_path;
+} vrf_settings[] = {
+	{ "router-id", "\"router-id\": \"1.1.1.1\"", "\"router-id\": \"2.2.2.2\"",
+	  "/frr-router:router/router-id", "/frr-zebra:zebra/router-id" },
+	{ "ipv6-router-id", "\"ipv6-router-id\": \"2001:db8::1\"",
+	  "\"ipv6-router-id\": \"2001:db8::2\"", "/frr-router:router/ipv6-router-id",
+	  "/frr-zebra:zebra/ipv6-router-id" },
+	{ "IPv4 resolve-via-default", "\"next-hop-tracking\": {\"ipv4-resolve-via-default\": true}",
+	  "\"resolve-via-default\": false",
+	  "/frr-router:router/next-hop-tracking/ipv4-resolve-via-default",
+	  "/frr-zebra:zebra/resolve-via-default" },
+	{ "IPv6 resolve-via-default", "\"next-hop-tracking\": {\"ipv6-resolve-via-default\": true}",
+	  "\"ipv6-resolve-via-default\": true",
+	  "/frr-router:router/next-hop-tracking/ipv6-resolve-via-default",
+	  "/frr-zebra:zebra/ipv6-resolve-via-default" },
+	{ "a protocol's IPv4 nexthop filter",
+	  "\"next-hop-tracking\": {\"ipv4-filter\": {\"protocol\": [{\"name\": \"bgp\", \"route-map\": \"RM\"}]}}",
+	  "\"filter-nht\": [{\"afi-safi\": \"frr-routing:ipv4-unicast\", \"protocol\": \"bgp\", \"route-map\": \"RM\"}]",
+	  "/frr-router:router/next-hop-tracking/ipv4-filter/protocol[name='bgp']",
+	  "/frr-zebra:zebra/filter-nht[afi-safi='frr-routing:ipv4-unicast'][protocol='bgp']" },
+	{ "the IPv6 nexthop filter of all protocols",
+	  "\"next-hop-tracking\": {\"ipv6-filter\": {\"all-protocols\": \"RM\"}}",
+	  "\"filter-nht\": [{\"afi-safi\": \"frr-routing:ipv6-unicast\", \"protocol\": \"any\", \"route-map\": \"RM\"}]",
+	  "/frr-router:router/next-hop-tracking/ipv6-filter/all-protocols",
+	  "/frr-zebra:zebra/filter-nht[afi-safi='frr-routing:ipv6-unicast'][protocol='any']" },
+	{ "a protocol's IPv4 install filter",
+	  "\"install-filter\": {\"ipv4\": {\"protocol\": [{\"name\": \"ospf\", \"route-map\": \"RM\"}]}}",
+	  "\"filter-protocol\": [{\"afi-safi\": \"frr-routing:ipv4-unicast\", \"protocol\": \"ospf\", \"route-map\": \"RM\"}]",
+	  "/frr-router:router/install-filter/ipv4/protocol[name='ospf']",
+	  "/frr-zebra:zebra/filter-protocol[afi-safi='frr-routing:ipv4-unicast'][protocol='ospf']" },
+	{ "the IPv4 install filter of all protocols",
+	  "\"install-filter\": {\"ipv4\": {\"all-protocols\": \"RM\"}}",
+	  "\"filter-protocol\": [{\"afi-safi\": \"frr-routing:ipv4-unicast\", \"protocol\": \"any\", \"route-map\": \"RM\"}]",
+	  "/frr-router:router/install-filter/ipv4/all-protocols",
+	  "/frr-zebra:zebra/filter-protocol[afi-safi='frr-routing:ipv4-unicast'][protocol='any']" },
+	{ "mpls-fec-nexthop-resolution", "\"mpls-fec-nexthop-resolution\": true",
+	  "\"mpls\": {\"fec-nexthop-resolution\": true}",
+	  "/frr-router:router/mpls-fec-nexthop-resolution",
+	  "/frr-zebra:zebra/mpls/fec-nexthop-resolution" },
+};
+
+/*
+ * A tree of an l3vpn (its name, its vrf if not NULL, router holding router)
+ * and frr-zebra's settings of VRF vrf (holding zebra), each left out where
+ * NULL.
+ */
+static void vrf_tree(char *buf, size_t size, const char *l3vpn, const char *l3vpn_vrf,
+		     const char *router, const char *vrf, const char *zebra)
+{
+	char vrfleaf[64] = "";
+
+	if (l3vpn_vrf)
+		snprintfrr(vrfleaf, sizeof(vrfleaf), ", \"vrf\": \"%s\"", l3vpn_vrf);
+	strlcpy(buf, "{" RM, size);
+	if (l3vpn)
+		snprintfrr(buf + strlen(buf), size - strlen(buf),
+			   ", \"frr-services:services\": {\"l3vpn\": [{\"name\": \"%s\"%s%s%s%s}]}",
+			   l3vpn, vrfleaf, router ? ", \"frr-router:router\": {" : "",
+			   router ?: "", router ? "}" : "");
+	if (vrf)
+		snprintfrr(buf + strlen(buf), size - strlen(buf),
+			   ", \"frr-vrf:lib\": {\"vrf\": [{\"name\": \"%s\"%s%s%s}]}", vrf,
+			   zebra ? ", \"frr-zebra:zebra\": {" : "", zebra ?: "", zebra ? "}" : "");
+	snprintfrr(buf + strlen(buf), size - strlen(buf), "}");
+}
+
+#define BOTH_VRF "an l3vpn's router and frr-zebra both hold a setting of VRF"
+
+static void vrf_one_model_cases(void)
+{
+	char name[256], router_only[2048], zebra_only[2048], both[2048], other[2048];
+	char router_path[256], zebra_path[256], vrf_name[128];
+
+	accepted("per VRF: an l3vpn's router that sets every node", "{}", l3vpn_every_node);
+
+	for (size_t i = 0; i < array_size(vrf_settings); i++) {
+		const char *const parts[] = { vrf_name, router_path, zebra_path, NULL };
+
+		snprintfrr(vrf_name, sizeof(vrf_name), BOTH_VRF " red");
+		snprintfrr(router_path, sizeof(router_path),
+			   "/frr-services:services/l3vpn[name='red']%s",
+			   vrf_settings[i].router_path);
+		snprintfrr(zebra_path, sizeof(zebra_path), "/frr-vrf:lib/vrf[name='red']%s",
+			   vrf_settings[i].zebra_path);
+		vrf_tree(router_only, sizeof(router_only), "red", NULL, vrf_settings[i].router,
+			 NULL, NULL);
+		vrf_tree(zebra_only, sizeof(zebra_only), NULL, NULL, NULL, "red",
+			 vrf_settings[i].zebra);
+		vrf_tree(both, sizeof(both), "red", NULL, vrf_settings[i].router, "red",
+			 vrf_settings[i].zebra);
+
+		snprintfrr(name, sizeof(name), "per VRF: %s in both models in one change",
+			   vrf_settings[i].name);
+		refused(name, "{}", both, parts);
+		snprintfrr(name, sizeof(name), "per VRF: %s of frr-zebra, then of the l3vpn",
+			   vrf_settings[i].name);
+		refused(name, zebra_only, both, parts);
+		snprintfrr(name, sizeof(name), "per VRF: %s of the l3vpn, then of frr-zebra",
+			   vrf_settings[i].name);
+		refused(name, router_only, both, parts);
+
+		vrf_tree(other, sizeof(other), "red", NULL, vrf_settings[i].router, "blue",
+			 vrf_settings[i].zebra);
+		snprintfrr(name, sizeof(name), "per VRF: %s of two VRFs", vrf_settings[i].name);
+		accepted(name, "{}", other);
+		vrf_tree(other, sizeof(other), "red", NULL,
+			 vrf_settings[(i + 1) % array_size(vrf_settings)].router, "red",
+			 vrf_settings[i].zebra);
+		snprintfrr(name, sizeof(name), "per VRF: %s beside another setting of the VRF",
+			   vrf_settings[i].name);
+		accepted(name, "{}", other);
+	}
+}
+
+/* How an l3vpn names its VRF, and the changes that name another. */
+static void vrf_naming_cases(void)
+{
+	static const char *const by_vrf[] = {
+		BOTH_VRF " red",
+		"/frr-services:services/l3vpn[name='T1']/frr-router:router/router-id",
+		"/frr-vrf:lib/vrf[name='red']/frr-zebra:zebra/router-id", NULL
+	};
+	static const char *const by_name[] = {
+		BOTH_VRF " red",
+		"/frr-services:services/l3vpn[name='red']/frr-router:router/router-id",
+		"/frr-vrf:lib/vrf[name='red']/frr-zebra:zebra/router-id", NULL
+	};
+	static const char *const by_default[] = {
+		BOTH_VRF " default",
+		"/frr-services:services/l3vpn[name='default']/frr-router:router/router-id",
+		"/frr-vrf:lib/vrf[name='default']/frr-zebra:zebra/router-id", NULL
+	};
+	const char *rid = vrf_settings[0].router, *zrid = vrf_settings[0].zebra;
+	char running[2048], candidate[2048];
+
+	vrf_tree(candidate, sizeof(candidate), "T1", "red", rid, "red", zrid);
+	refused("per VRF: the l3vpn names the VRF by its vrf", "{}", candidate, by_vrf);
+	vrf_tree(candidate, sizeof(candidate), "red", "blue", rid, "red", zrid);
+	accepted("per VRF: an l3vpn with the name of a VRF and another vrf", "{}", candidate);
+	vrf_tree(candidate, sizeof(candidate), "default", NULL, rid, "default", zrid);
+	refused("per VRF: the default l3vpn and frr-zebra's settings of the default VRF", "{}",
+		candidate, by_default);
+	vrf_tree(candidate, sizeof(candidate), "red", NULL, NULL, "red", zrid);
+	accepted("per VRF: an l3vpn with only a name beside frr-zebra's settings of its VRF", "{}",
+		 candidate);
+
+	vrf_tree(running, sizeof(running), "T1", "blue", rid, "red", zrid);
+	vrf_tree(candidate, sizeof(candidate), "T1", "red", rid, "red", zrid);
+	refused("per VRF: a change of only the l3vpn's vrf", running, candidate, by_vrf);
+	vrf_tree(running, sizeof(running), "red", "blue", rid, "red", zrid);
+	vrf_tree(candidate, sizeof(candidate), "red", NULL, rid, "red", zrid);
+	refused("per VRF: the removal of only the l3vpn's vrf", running, candidate, by_name);
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -402,6 +601,8 @@ int main(int argc, char **argv)
 	schema_cases();
 	one_model_cases();
 	not_counted_cases();
+	vrf_one_model_cases();
+	vrf_naming_cases();
 
 	printf("end.\n");
 
