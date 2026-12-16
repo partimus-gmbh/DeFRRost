@@ -131,9 +131,10 @@ extern void bgp_path_info_flags_copy(struct bgp_path_info *dst, const struct bgp
 extern void bgp_path_dest_mark(struct bgp_dest *dest, struct bgp_path_info *pi);
 
 /*
- * The selection of dest, of a table whose owner selects at once, runs now:
- * its BGP_NODE_SELECT_PENDING is cleared (the reap of its last path clears
- * it as well, nothing is left to select).
+ * The selection of dest, of a table whose owner selects at once, has run
+ * or is deferred by graceful restart, and took every change before its
+ * end: its BGP_NODE_SELECT_PENDING is cleared (the reap of its last path
+ * clears it as well, nothing is left to select).
  */
 extern void bgp_path_dest_selection_taken(struct bgp_dest *dest);
 

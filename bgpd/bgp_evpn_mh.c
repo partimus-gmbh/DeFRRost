@@ -156,10 +156,8 @@ static void bgp_evpn_es_vtep_esr_drain(struct bgp *bgp, struct bgp_evpn_es *es);
 /* Calculate the best path for a multi-homing (Type-1 or Type-4) route
  * installed in the ES's routing table.
  */
-static int bgp_evpn_es_route_select_install(struct bgp *bgp,
-					    struct bgp_evpn_es *es,
-					    struct bgp_dest *dest,
-					    struct bgp_path_info *pi)
+static int bgp_evpn_es_route_select_install_now(struct bgp *bgp, struct bgp_evpn_es *es,
+						struct bgp_dest *dest, struct bgp_path_info *pi)
 {
 	int ret = 0;
 	int zret = 0;
@@ -170,8 +168,6 @@ static int bgp_evpn_es_route_select_install(struct bgp *bgp,
 	struct bgp_path_info_pair old_and_new;
 
 	bgp_path_info_unsorted(dest, pi);
-	/* the selection a change of a path asked for runs now */
-	bgp_path_dest_selection_taken(dest);
 
 	/* Compute the best path. */
 	bgp_best_selection(bgp, dest, &bgp->maxpaths[afi][safi], &old_and_new,
@@ -250,6 +246,16 @@ static int bgp_evpn_es_route_select_install(struct bgp *bgp,
 	if (old_select && CHECK_FLAG(old_select->flags, BGP_PATH_REMOVED))
 		bgp_path_info_reap(dest, old_select);
 
+	return ret;
+}
+
+/* The selection of dest: it takes every change of a path of dest made before it ends. */
+static int bgp_evpn_es_route_select_install(struct bgp *bgp, struct bgp_evpn_es *es,
+					    struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	int ret = bgp_evpn_es_route_select_install_now(bgp, es, dest, pi);
+
+	bgp_path_dest_selection_taken(dest);
 	return ret;
 }
 

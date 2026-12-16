@@ -1814,8 +1814,8 @@ static bool bgp_evpn_local_static_route_kept(struct bgp_dest *dest, struct bgp_p
  * if appropriate.
  * Note: vpn is NULL for local EAD-ES routes.
  */
-int evpn_route_select_install(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_dest *dest,
-			      struct bgp_path_info *pi)
+static int evpn_route_select_install_now(struct bgp *bgp, struct evpn_bd *vpn,
+					 struct bgp_dest *dest, struct bgp_path_info *pi)
 {
 	struct bgp_path_info *old_select, *new_select, *first;
 	struct bgp_path_info_pair old_and_new;
@@ -1836,9 +1836,6 @@ int evpn_route_select_install(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_d
 
 		return ret;
 	}
-
-	/* the selection a change of a path asked for runs now */
-	bgp_path_dest_selection_taken(dest);
 
 	bgp_path_info_unsorted(dest, pi);
 
@@ -1950,6 +1947,21 @@ int evpn_route_select_install(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_d
 	if (old_select && CHECK_FLAG(old_select->flags, BGP_PATH_REMOVED))
 		bgp_path_info_reap(dest, old_select);
 
+	return ret;
+}
+
+/*
+ * The selection of dest, run now or deferred by graceful restart
+ * (BGP_NODE_SELECT_DEFER): it takes every change of a path of dest made
+ * before it ends, its own included (the local path it evicts for the
+ * remote one that won, reaped at its end).
+ */
+int evpn_route_select_install(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_dest *dest,
+			      struct bgp_path_info *pi)
+{
+	int ret = evpn_route_select_install_now(bgp, vpn, dest, pi);
+
+	bgp_path_dest_selection_taken(dest);
 	return ret;
 }
 
@@ -2650,7 +2662,11 @@ static struct bgp_dest *evpn_cleanup_local_non_best_route(struct bgp *bgp, struc
 	/* tell zebra to re-add the best remote path */
 	evpn_zebra_reinstall_best_route(bgp, vpn, dest);
 
-	return bgp_path_info_reap(dest, local_pi);
+	dest = bgp_path_info_reap(dest, local_pi);
+	/* the local path the selection did not take is gone: the selection of dest stands */
+	if (dest)
+		bgp_path_dest_selection_taken(dest);
+	return dest;
 }
 
 /*
