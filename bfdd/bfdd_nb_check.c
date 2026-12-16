@@ -33,12 +33,37 @@ static int session_iter_cb(const struct lyd_node *dnode, void *arg)
 	return YANG_ITER_CONTINUE;
 }
 
+/*
+ * The unspecified address (0.0.0.0, ::) names no system: as a source it
+ * matches every other source of the peer, so two entries would be one
+ * session.
+ */
+static int unspecified_check(const struct lyd_node *dnode, const char *leaf, char *errmsg,
+			     size_t errmsg_len)
+{
+	struct ipaddr addr = {};
+
+	if (!yang_dnode_exists(dnode, leaf))
+		return NB_OK;
+	/* an address with a zone does not parse: it is not the unspecified one */
+	yang_dnode_get_ip(&addr, dnode, "%s", leaf);
+	if (IS_IPADDR_NONE(&addr) || !ipaddr_is_zero(&addr))
+		return NB_OK;
+	snprintfrr(errmsg, errmsg_len, "%s %s: the unspecified address names no system", leaf,
+		   yang_dnode_get_string(dnode, "%s", leaf));
+	return NB_ERR_VALIDATION;
+}
+
 static int bfd_peer_config_check(const struct lyd_node *dnode, bool mhop, char *errmsg,
 				 size_t errmsg_len)
 {
 	struct session_iter iter = {};
 	const char *ifname;
 	struct prefix p;
+
+	if (unspecified_check(dnode, "dest-addr", errmsg, errmsg_len) != NB_OK ||
+	    unspecified_check(dnode, "source-addr", errmsg, errmsg_len) != NB_OK)
+		return NB_ERR_VALIDATION;
 
 	yang_dnode_get_prefix(&p, dnode, "dest-addr");
 
