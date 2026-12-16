@@ -28,6 +28,8 @@ in frr-key-chain.
 - A daemon restarted and mgmtd restarted take the configuration again.
 - 'clear log cmdline-targets' ends the start options' files and keeps the
   configuration's.
+- A log file staged in a global MD-CLI session beside a classic commit of
+  another file: no daemon logs to the staged one, mgmtd neither.
 
     r1 --- s1 --- r2
 """
@@ -40,7 +42,7 @@ import shlex
 import time
 
 import pytest
-from lib.md_cli import md_ok
+from lib.md_cli import md_ok, terminal
 from lib.mgmt_edit import (
     config_loads_ok,
     config_rejections,
@@ -675,6 +677,47 @@ def test_clear_cmdline_targets(tgen):
     time.sleep(1)
     for daemon, mark in marks.items():
         assert not lines_with(r1.net.file_logs[daemon], mark), daemon
+
+
+def file_target(router, daemon):
+    "The file daemon logs to by the configuration, None for none."
+    out = router.vtysh_cmd("show logging", daemon=daemon)
+    found = re.search(r"File logging: level \S+, filename (\S+)", out)
+    return found.group(1) if found else None
+
+
+def test_staged_logging_stays_out(tgen):
+    """A log file staged in a global MD-CLI session and not committed stays
+    out of every daemon's logging, mgmtd's included: a classic commit of
+    another file beside it, then the session's discard, leave mgmtd logging
+    where the other daemons log."""
+    r1 = tgen.gears["r1"]
+    staged = log_path(r1, "system-staged.log")
+    committed = log_path(r1, "classic-committed.log")
+    configure(r1, ["delete " + SYSTEM + " logging"])
+    show = "vtysh -d %s -c 'show logging'"
+    try:
+        res = terminal(
+            r1,
+            [
+                {"send": "/!md-cli"},
+                {"send": "edit-config global"},
+                {"send": SYSTEM + " logging file path " + staged},
+                {"shell": "vtysh -c 'configure terminal' -c 'log file %s'" % committed},
+                {"shell": show % "mgmtd"},
+                {"shell": show % "zebra"},
+                {"send": "discard"},
+                {"send": "quit-config"},
+            ],
+        )
+        assert "filename %s" % committed in res[4], "mgmtd: " + res[4]
+        assert "filename %s" % committed in res[5], "zebra: " + res[5]
+        for daemon in ("mgmtd", "zebra", "bgpd"):
+            assert file_target(r1, daemon) == committed, daemon
+        marks_reach(r1, committed)
+        assert not lines_with(staged, "mark-"), "a daemon logged to the staged file"
+    finally:
+        r1.vtysh_cmd("configure terminal\nno log file")
 
 
 def test_memory_leak():
