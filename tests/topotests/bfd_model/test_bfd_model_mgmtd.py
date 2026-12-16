@@ -47,7 +47,6 @@ TREE = [
     BFD + ' profile "P1" authentication key-chain "KC"',
     BFD + ' profile "P1" authentication meticulous true',
     BFD + " sbfd-reflector 100 last-discriminator 199",
-    BFD + " sbfd-reflector 100 source-address 2001:db8::1",
     L3 + ' single-hop fe80::2 "r1-eth0" profile "P1"',
     L3 + ' single-hop 192.0.2.2 "r1-eth1" source-address 192.0.2.1',
     L3 + " multi-hop 2001:db8:2::2 2001:db8:1::1 minimum-ttl 250",
@@ -81,7 +80,6 @@ TOP_JSON = {
             {
                 "first-discriminator": 100,
                 "last-discriminator": 199,
-                "source-address": "2001:db8::1",
             }
         ],
     }
@@ -274,7 +272,6 @@ REFUSALS = [
         "reflector-overlap",
         [
             BFD + " sbfd-reflector 150 last-discriminator 250",
-            BFD + " sbfd-reflector 150 source-address 2001:db8::1",
         ],
         "The sbfd reflector entries 100-199 and 150-250 overlap",
     ),
@@ -496,7 +493,6 @@ def test_frr_bfd_beside_classic_peer_refused(tgen):
         (
             [
                 BFD + " sbfd-reflector 5 last-discriminator 5",
-                BFD + " sbfd-reflector 5 source-address 2001:db8::7",
             ],
             "/frr-bfd:bfd/sbfd-reflector",
         ),

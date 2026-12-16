@@ -36,19 +36,22 @@ static int sbfd_reflector_read_entry(const struct lyd_node *dnode, void *arg)
 {
 	struct sbfd_reflector_list *list = arg;
 	struct sbfd_reflector_range range = {};
+	/* an entry of frr-bfdd names the source of the answers, one of frr-bfd none */
+	bool sourced = strmatch(dnode->schema->module->name, "frr-bfdd");
 
 	range.first = yang_dnode_get_uint32(dnode, "first-discriminator");
 	/* the candidate of another writer may lack them until its commit */
 	if (!yang_dnode_exists(dnode, "last-discriminator"))
 		list->missing = "last-discriminator";
-	else if (!yang_dnode_exists(dnode, "source-address"))
+	else if (sourced && !yang_dnode_exists(dnode, "source-address"))
 		list->missing = "source-address";
 	if (list->missing) {
 		list->incomplete = range.first;
 		return YANG_ITER_STOP;
 	}
 	range.last = yang_dnode_get_uint32(dnode, "last-discriminator");
-	yang_dnode_get_ipv6(&range.source, dnode, "source-address");
+	if (sourced)
+		yang_dnode_get_ipv6(&range.source, dnode, "source-address");
 	darr_push(list->ranges, range);
 	return YANG_ITER_CONTINUE;
 }

@@ -113,7 +113,6 @@ static const struct edit base[] = {
 	SET(PROF "/authentication/key-chain", "KC"),
 	SET(PROF "/authentication/meticulous", "true"),
 	SET(REFL "[first-discriminator='100']/last-discriminator", "199"),
-	SET(REFL "[first-discriminator='100']/source-address", "2001:db8::1"),
 	SET(SH_LL "/profile", "P1"),
 	SET(SH_V4 "/source-address", "192.0.2.1"),
 	SET(MH "/minimum-ttl", "250"),
@@ -698,7 +697,6 @@ static void reflector_cases(void)
 	{
 		const struct edit e[] = {
 			SET(REFL "[first-discriminator='150']/last-discriminator", "250"),
-			SET(REFL "[first-discriminator='150']/source-address", "2001:db8::1"),
 			END,
 		};
 
@@ -708,7 +706,6 @@ static void reflector_cases(void)
 	{
 		const struct edit e[] = {
 			SET(REFL "[first-discriminator='199']/last-discriminator", "199"),
-			SET(REFL "[first-discriminator='199']/source-address", "2001:db8::2"),
 			END,
 		};
 
@@ -718,7 +715,6 @@ static void reflector_cases(void)
 	{
 		const struct edit e[] = {
 			SET(REFL "[first-discriminator='200']/last-discriminator", "300"),
-			SET(REFL "[first-discriminator='200']/source-address", "2001:db8::2"),
 			END,
 		};
 
@@ -1092,7 +1088,6 @@ static void exclusive_cases(void)
 	static const struct edit profile[] = { MAKE(PROF), END };
 	static const struct edit reflector[] = {
 		SET(REFL "[first-discriminator='100']/last-discriminator", "199"),
-		SET(REFL "[first-discriminator='100']/source-address", "2001:db8::1"),
 		END,
 	};
 	static const struct edit session[] = { MAKE(SH_V4), END };

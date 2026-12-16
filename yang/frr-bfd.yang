@@ -746,7 +746,8 @@ module frr-bfd {
       description
         "The S-BFD reflector (RFC 7880 section 7.2): it answers the
          initiators that name one of the discriminators of an entry as
-         their remote discriminator. The entries do not overlap.";
+         their remote discriminator. The entries do not overlap. An
+         entry sets no source address of the answers.";
       leaf first-discriminator {
         type uint32 {
           range "1..max";
@@ -766,12 +767,6 @@ module frr-bfd {
         description
           "Last discriminator of the entry, equal to the first for one
            discriminator.";
-      }
-      leaf source-address {
-        type inet:ipv6-address-no-zone;
-        mandatory true;
-        description
-          "Source address of the answers.";
       }
     }
 

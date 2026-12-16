@@ -318,11 +318,9 @@ static int bfd_model_reflector_first(const struct lyd_node *e, void *arg)
 /* The reflector of the entry, made or set to its values. */
 static int bfd_model_reflector_set(const struct lyd_node *e, void *arg)
 {
-	struct in6_addr source;
-
-	yang_dnode_get_ipv6(&source, e, "source-address");
+	/* the entry sets no source of the answers */
 	sbfd_reflector_new(yang_dnode_get_uint32(e, "first-discriminator"),
-			   yang_dnode_get_uint32(e, "last-discriminator"), &source, true);
+			   yang_dnode_get_uint32(e, "last-discriminator"), &in6addr_any, true);
 	return YANG_ITER_CONTINUE;
 }
 
