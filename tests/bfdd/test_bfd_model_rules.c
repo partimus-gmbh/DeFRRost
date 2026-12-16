@@ -466,6 +466,70 @@ static void schema_cases(void)
 }
 
 /*
+ * Names of the length bfdd keeps whole: an interface name as the kernel
+ * holds it (15 bytes), an S-BFD name as the key of a list entry of the
+ * state walk (127 bytes).
+ */
+static void name_length_cases(void)
+{
+	char ifname[17], path[512];
+
+	memset(ifname, 'e', sizeof(ifname) - 1);
+	ifname[15] = '\0';
+	snprintfrr(path, sizeof(path), DEF "/single-hop[address='192.0.2.7'][interface=%pSX]",
+		   ifname);
+	{
+		const struct edit e[] = { MAKE(path), END };
+
+		accepted("yang: an interface name of 15 characters", base, e);
+	}
+	ifname[15] = 'e';
+	ifname[16] = '\0';
+	snprintfrr(path, sizeof(path), DEF "/single-hop[address='192.0.2.7'][interface=%pSX]",
+		   ifname);
+	{
+		const struct edit e[] = { MAKE(path), END };
+
+		yang_refused("yang: an interface name of 16 characters", base, e,
+			     "Unsatisfied length");
+	}
+	{
+		const struct edit e[] = {
+			MAKE(DEF "/single-hop[address='192.0.2.7'][interface='eth 1']"),
+			END,
+		};
+
+		yang_refused("yang: an interface name with a space", base, e,
+			     "Unsatisfied pattern");
+	}
+
+	for (unsigned int len = 127; len <= 128; len++) {
+		char sbfd[129], src[600], addr[600], discr[600], what[64];
+
+		memset(sbfd, 's', len);
+		sbfd[len] = '\0';
+		snprintfrr(src, sizeof(src), DEF "/sbfd[name=%pSX]/source-address", sbfd);
+		snprintfrr(addr, sizeof(addr), DEF "/sbfd[name=%pSX]/initiator/address", sbfd);
+		snprintfrr(discr, sizeof(discr),
+			   DEF "/sbfd[name=%pSX]/initiator/remote-discriminator", sbfd);
+		snprintfrr(what, sizeof(what), "yang: an S-BFD name of %u characters", len);
+		{
+			const struct edit e[] = {
+				SET(src, "2001:db8:1::1"),
+				SET(addr, "2001:db8:9::9"),
+				SET(discr, "11"),
+				END,
+			};
+
+			if (len == 127)
+				accepted(what, base, e);
+			else
+				yang_refused(what, base, e, "Unsatisfied length");
+		}
+	}
+}
+
+/*
  * The rules.
  */
 
@@ -675,6 +739,7 @@ int main(int argc, char **argv)
 	nb_init(master, modules, array_size(modules), false);
 
 	schema_cases();
+	name_length_cases();
 	multi_hop_cases();
 	sbfd_name_cases();
 	reflector_cases();

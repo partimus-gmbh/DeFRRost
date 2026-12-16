@@ -432,17 +432,18 @@ static void names(void)
 	const char *name;
 	bool bad;
 
-	name = "an interface name of 32 bytes is read";
+	/* the kernel's interface names: at most IFNAMSIZ - 1 bytes */
+	name = "an interface name of 15 bytes is read";
 	spec_base(&m);
-	m.ifnamelen = 32;
-	memset(m.ifname, 'i', 32);
-	bad = decode(&m, SIZE_MAX, &pid, &bpc) != PTM_MSG_OK || strlen(bpc.bpc_localif) != 32 ||
+	m.ifnamelen = 15;
+	memset(m.ifname, 'i', 15);
+	bad = decode(&m, SIZE_MAX, &pid, &bpc) != PTM_MSG_OK || strlen(bpc.bpc_localif) != 15 ||
 	      !bpc.bpc_has_localif;
 	report(name, bad);
 
-	name = "an interface name of 33 bytes is refused";
-	m.ifnamelen = 33;
-	memset(m.ifname, 'i', 33);
+	name = "an interface name of 16 bytes is refused";
+	m.ifnamelen = 16;
+	memset(m.ifname, 'i', 16);
 	report(name, refused_bad(&m, name));
 
 	name = "a profile name of 63 bytes is read";
