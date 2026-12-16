@@ -23,6 +23,9 @@ frr-bfd with bfdd: the sessions bfdd runs from frr-bfd's configuration.
 - A static route's BFD may name a profile that frr-bfd does not hold: the
   session runs on the defaults meanwhile. A name that no profile of
   frr-bfd can have is refused.
+- Two entries to a static route's gateway on two interfaces both find the
+  session the route asked for without an interface: the second holds no
+  session and says why until the first goes.
 - bfdd restarted alone, and mgmtd restarted alone, leave the session with
   the same settings, mgmtd's restart without making it again.
 - A first configuration after mgmtd's restart that replaces an entry by
@@ -476,6 +479,61 @@ def test_static_route_names_a_profile_of_frr_bfd(tgen):
     refused(r1, "a profile name of 64 bytes", status, out, "length")
     assert wait_no_session(r1, PEER) is None
     clear(r1)
+
+
+SHOP_OTHER = L3 + ' single-hop %s "r1-other"' % PEER
+SINGLE_HOPS = L3VPNS + "[name='default']/frr-bfd:bfd/single-hop"
+
+
+def single_hops(node):
+    """The single-hop entries of the l3vpn default by interface: their local
+    discriminator and the reason they hold no session."""
+    out = node.vtysh_cmd("show mgmt get-data %s json" % SINGLE_HOPS)
+    tree = json.loads(out) if out.strip() else {}
+    return {
+        e["interface"]: (e.get("local-discriminator"), e.get("no-session-reason"))
+        for l3vpn in tree.get("frr-services:services", {}).get("l3vpn", [])
+        for e in l3vpn.get("frr-bfd:bfd", {}).get("single-hop", [])
+    }
+
+
+@retry(retry_timeout=30, retry_sleep=1)
+def wait_entries(node, want):
+    "want: per interface, whether the entry holds a session, and its reason."
+    have = {k: (d is not None, r) for k, (d, r) in single_hops(node).items()}
+    return None if have == want else "single-hop entries: %s, want %s" % (have, want)
+
+
+def test_entry_says_another_entry_holds_its_session(tgen):
+    """A static route's BFD asks for a session to its gateway without an
+    interface. Two entries to the gateway on two interfaces both find that
+    session: the first takes it, the second holds no session and says that
+    another entry holds it, also in the show command, until the first
+    goes."""
+    r1 = tgen.gears["r1"]
+    clear(r1)
+    r1.cmd_raises(
+        "ip link add r1-other type dummy && ip link set r1-other up && "
+        "ip address add 10.0.2.1/24 dev r1-other"
+    )
+    config(r1, "configure terminal\n%s\n" % ROUTE)
+    session(r1, PEER, {"type": "dynamic"})
+    configure(r1, [SHOP])
+    assert wait_entries(r1, {"r1-eth0": (True, None)}) is None
+    configure(r1, [SHOP_OTHER])
+    want = {"r1-eth0": (True, None), "r1-other": (False, "another-entry-holds-it")}
+    assert wait_entries(r1, want) is None
+    shown = r1.vtysh_cmd("show bfd peers")
+    assert (
+        "[interface='r1-other']: holds no session, another entry holds the session"
+        in shown
+    ), shown
+
+    configure(r1, ["delete " + SHOP])
+    assert wait_entries(r1, {"r1-other": (True, None)}) is None
+    config(r1, "configure terminal\nno %s\n" % ROUTE)
+    clear(r1)
+    r1.cmd_raises("ip link del r1-other")
 
 
 def test_bfdd_restarted_alone(tgen):
