@@ -18,9 +18,21 @@
 /* Typesafe hash for bgp_path_info lookup */
 PREDECL_HASH(bgp_pi_hash);
 
+/* What a table is in its instance, set when it is made and never again. */
+enum bgp_table_role {
+	/* the routes of one level: a one-level RIB, a per-VNI or per-ES table, ... */
+	BGP_TABLE_PLAIN = 0,
+	/* the top of a two-level RIB or of its static networks: a table per RD */
+	BGP_TABLE_RD_ROOT,
+	/* the table of one RD under an RD root */
+	BGP_TABLE_RD_CHILD,
+};
+
 struct bgp_table {
 	/* table belongs to this instance */
 	struct bgp *bgp;
+
+	enum bgp_table_role role;
 
 	/* afi/safi of this table */
 	afi_t afi;
@@ -151,7 +163,12 @@ typedef struct bgp_table_iter_t_ {
 	route_table_iter_t rt_iter;
 } bgp_table_iter_t;
 
+/* A plain table, see enum bgp_table_role. */
 extern struct bgp_table *bgp_table_init(struct bgp *bgp, afi_t afi, safi_t safi);
+/* The top table of a two-level RIB or of its static networks. */
+extern struct bgp_table *bgp_rd_root_init(struct bgp *bgp, afi_t afi, safi_t safi);
+/* The table of one RD under root. */
+extern struct bgp_table *bgp_rd_child_init(const struct bgp_table *root);
 extern struct bgp_dest *bgp_dest_table_detach(struct bgp_dest *pdest);
 /* the most emptied RD tables that one event of their release takes */
 #define BGP_RD_TABLES_RELEASE_MAX 100
@@ -159,10 +176,19 @@ extern void bgp_rd_tables_release_stop(struct bgp *bgp);
 extern void bgp_rd_tables_release_fini(struct bgp *bgp);
 extern struct bgp_dest *bgp_rd_dest_unlock_node(struct bgp_dest *pdest);
 
-/* A RIB of safi has a table per RD under its top table. */
+/*
+ * A RIB of safi has a table per RD under its top table. Read where the
+ * tables of an instance are made: a table tells its role itself after.
+ */
 static inline bool bgp_safi_two_level(safi_t safi)
 {
 	return safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP || safi == SAFI_EVPN;
+}
+
+/* Whether table is the top of a two-level RIB or of its static networks. */
+static inline bool bgp_table_rd_root(const struct bgp_table *table)
+{
+	return table && table->role == BGP_TABLE_RD_ROOT;
 }
 
 /*

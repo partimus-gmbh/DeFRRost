@@ -212,7 +212,8 @@ static void frame_init(void)
 
 	memset(&bgp, 0, sizeof(bgp));
 	FOREACH_AFI_SAFI (afi, safi)
-		bgp.rib[afi][safi] = bgp_table_init(&bgp, afi, safi);
+		bgp.rib[afi][safi] = bgp_safi_two_level(safi) ? bgp_rd_root_init(&bgp, afi, safi)
+							      : bgp_table_init(&bgp, afi, safi);
 	bgp_emptied_rd_tables_init(&bgp.emptied_rd_tables);
 	bgp_clearing_info_init(&bgp.clearing_list);
 	tables_before = MTYPE_BGP_TABLE->n_alloc;

@@ -208,8 +208,13 @@ static void frame_init(void)
 
 	memset(&bgp, 0, sizeof(bgp));
 	FOREACH_AFI_SAFI (a, s) {
-		bgp.rib[a][s] = bgp_table_init(&bgp, a, s);
-		bgp.static_routes[a][s] = bgp_table_init(&bgp, a, s);
+		if (bgp_safi_two_level(s)) {
+			bgp.rib[a][s] = bgp_rd_root_init(&bgp, a, s);
+			bgp.static_routes[a][s] = bgp_rd_root_init(&bgp, a, s);
+		} else {
+			bgp.rib[a][s] = bgp_table_init(&bgp, a, s);
+			bgp.static_routes[a][s] = bgp_table_init(&bgp, a, s);
+		}
 		bgp.aggregate[a][s] = bgp_table_init(&bgp, a, s);
 	}
 	bgp_emptied_rd_tables_init(&bgp.emptied_rd_tables);

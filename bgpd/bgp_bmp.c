@@ -1837,10 +1837,10 @@ static bool bmp_sync_walks(struct bmp_targets *bt, struct bgp *bgp, afi_t afi, s
 	return bib && bib->bgp_request_sync[afi][safi];
 }
 
-/* afi/safi has a table per RD under a top table keyed by the RDs */
-static bool bmp_two_level(afi_t afi, safi_t safi)
+/* The RIB of afi/safi of bgp has a table per RD under a top table keyed by the RDs. */
+static bool bmp_two_level(const struct bgp *bgp, afi_t afi, safi_t safi)
 {
-	return (afi == AFI_L2VPN && safi == SAFI_EVPN) || safi == SAFI_MPLS_VPN;
+	return bgp_table_rd_root(bgp->rib[afi][safi]);
 }
 
 /*
@@ -1904,7 +1904,7 @@ static int bmp_sync_cmp(struct bmp *bmp, afi_t afi, safi_t safi, const struct bm
 	}
 
 	table = bmp->sync_bgp->rib[afi][safi];
-	if (bmp_two_level(afi, safi)) {
+	if (bgp_table_rd_root(table)) {
 		/* the walk has not started on the RDs yet */
 		if (!bmp->syncrdpos)
 			return 1;
@@ -1938,7 +1938,7 @@ static bool bmp_sync_sends(struct bmp *bmp, const struct bmp_queue_entry *bqe, s
 {
 	struct bmp_sync_key key = {
 		.bgp = bgp,
-		.rd = bmp_two_level(bqe->afi, bqe->safi) ? &bqe->rd : NULL,
+		.rd = bmp_two_level(bgp, bqe->afi, bqe->safi) ? &bqe->rd : NULL,
 		.p = &bqe->p,
 		.peerid = locrib ? 0 : bqe->peerid,
 	};
@@ -2011,7 +2011,7 @@ afibreak:
 
 	peer_type_flag = bmp_get_peer_type_vrf(bmp->sync_bgp->vrf_id);
 
-	if (bmp_two_level(afi, safi)) {
+	if (bmp_two_level(bmp->sync_bgp, afi, safi)) {
 		/* initialize syncrdpos to the first
 		 * mid-layer table entry
 		 */
@@ -2037,7 +2037,8 @@ afibreak:
 				/* the RD's table is done: go on with the next
 				 * one, or declare the table completed (eor)
 				 */
-				if (bmp_two_level(afi, safi) && bmp_syncpos_next_rd(bmp, afi))
+				if (bmp_two_level(bmp->sync_bgp, afi, safi) &&
+				    bmp_syncpos_next_rd(bmp, afi))
 					return true;
 			eor:
 							bmp_eor_afi_safi(bmp, afi, safi,
@@ -2105,7 +2106,7 @@ afibreak:
 
 	const struct prefix *bn_p = bgp_dest_get_prefix(bn);
 	struct prefix_rd *prd = NULL;
-	if (bmp_two_level(afi, safi))
+	if (bmp_two_level(bmp->sync_bgp, afi, safi))
 		prd = (struct prefix_rd *)bgp_dest_get_prefix(bmp->syncrdpos);
 
 	bpi_num_labels = BGP_PATH_INFO_NUM_LABELS(bpi);
@@ -2220,7 +2221,7 @@ static bool bmp_wrqueue_locrib(struct bmp *bmp, struct pullwr *pullwr)
 	if (!peer || !bmp_targets_monitors(bmp->targets, peer->bgp))
 		goto out;
 
-	bool is_vpn = bmp_two_level(bqe->afi, bqe->safi);
+	bool is_vpn = bmp_two_level(peer->bgp, bqe->afi, bqe->safi);
 
 	struct prefix_rd *prd = is_vpn ? &bqe->rd : NULL;
 
@@ -2295,7 +2296,7 @@ static bool bmp_wrqueue(struct bmp *bmp, struct pullwr *pullwr)
 	if (!peer_established(peer->connection) || !bmp_targets_monitors(bmp->targets, peer->bgp))
 		goto out;
 
-	bool is_vpn = bmp_two_level(bqe->afi, bqe->safi);
+	bool is_vpn = bmp_two_level(peer->bgp, bqe->afi, bqe->safi);
 
 	struct prefix_rd *prd = is_vpn ? &bqe->rd : NULL;
 	bn = bgp_safi_node_lookup(peer->bgp->rib[afi][safi], safi, &bqe->p, prd);
@@ -2411,7 +2412,7 @@ bmp_process_one(struct bmp_targets *bt, struct bmp_rbtree_head *updhash, struct 
 	bqeref.afi = afi;
 	bqeref.safi = safi;
 
-	if (bmp_two_level(afi, safi) && bgp_dest_rd(bn))
+	if (bgp_dest_rd(bn))
 		prefix_copy(&bqeref.rd, bgp_dest_rd(bn));
 
 	bqe = bmp_rbtree_find(updhash, &bqeref);

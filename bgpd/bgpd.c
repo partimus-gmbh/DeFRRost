@@ -4523,9 +4523,15 @@ static struct bgp *bgp_create(as_t *as, const char *name, enum bgp_instance_type
 	bgp->memberships = list_new();
 
 	FOREACH_AFI_SAFI (afi, safi) {
-		bgp->static_routes[afi][safi] = bgp_table_init(bgp, afi, safi);
+		/* the one place that reads the role of a table from its SAFI */
+		if (bgp_safi_two_level(safi)) {
+			bgp->static_routes[afi][safi] = bgp_rd_root_init(bgp, afi, safi);
+			bgp->rib[afi][safi] = bgp_rd_root_init(bgp, afi, safi);
+		} else {
+			bgp->static_routes[afi][safi] = bgp_table_init(bgp, afi, safi);
+			bgp->rib[afi][safi] = bgp_table_init(bgp, afi, safi);
+		}
 		bgp->aggregate[afi][safi] = bgp_table_init(bgp, afi, safi);
-		bgp->rib[afi][safi] = bgp_table_init(bgp, afi, safi);
 		bgp->distance_table[afi][safi] = bgp_table_init(bgp, afi, safi);
 
 		/* Enable maximum-paths */
@@ -5464,8 +5470,7 @@ void bgp_free(struct bgp *bgp)
 
 	FOREACH_AFI_SAFI (afi, safi) {
 		/* Special handling for 2-level routing tables. */
-		if (safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP
-		    || safi == SAFI_EVPN) {
+		if (bgp_table_rd_root(bgp->rib[afi][safi])) {
 			for (dest = bgp_table_top(bgp->rib[afi][safi]); dest;
 			     dest = bgp_route_next(dest)) {
 				if (!bgp_dest_get_bgp_table_info(dest))

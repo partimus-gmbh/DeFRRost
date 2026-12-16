@@ -331,13 +331,12 @@ struct bgp_dest *bgp_afi_node_get(struct bgp_table *table, afi_t afi,
 
 	assert(table);
 
-	if ((safi == SAFI_MPLS_VPN) || (safi == SAFI_ENCAP)
-	    || (safi == SAFI_EVPN)) {
+	if (bgp_table_rd_root(table)) {
 		pdest = bgp_node_get(table, (struct prefix *)prd);
 
 		if (!bgp_dest_has_bgp_path_info_data(pdest)) {
 			/* the lock of the get is the table's hold on its RD's node */
-			struct bgp_table *rd_table = bgp_table_init(table->bgp, afi, safi);
+			struct bgp_table *rd_table = bgp_rd_child_init(table);
 
 			rd_table->rd_dest = pdest;
 			bgp_dest_set_bgp_table_info(pdest, rd_table);
@@ -351,8 +350,7 @@ struct bgp_dest *bgp_afi_node_get(struct bgp_table *table, afi_t afi,
 
 	dest = bgp_node_get(table, p);
 
-	if ((safi == SAFI_MPLS_VPN) || (safi == SAFI_ENCAP)
-	    || (safi == SAFI_EVPN))
+	if (pdest)
 		dest->pdest = pdest;
 
 	return dest;
@@ -367,8 +365,7 @@ struct bgp_dest *bgp_safi_node_lookup(struct bgp_table *table, safi_t safi, cons
 	if (!table)
 		return NULL;
 
-	if ((safi == SAFI_MPLS_VPN) || (safi == SAFI_ENCAP)
-	    || (safi == SAFI_EVPN)) {
+	if (bgp_table_rd_root(table)) {
 		pdest = bgp_node_lookup(table, (const struct prefix *)prd);
 		if (!pdest)
 			return NULL;
@@ -9260,7 +9257,7 @@ void bgp_cleanup_routes(struct bgp *bgp)
 	struct bgp_table *table;
 
 	FOREACH_AFI_SAFI (afi, safi) {
-		if (safi != SAFI_MPLS_VPN && safi != SAFI_ENCAP && safi != SAFI_EVPN) {
+		if (!bgp_table_rd_root(bgp->rib[afi][safi])) {
 			bgp_cleanup_table(bgp, bgp->rib[afi][safi], afi, safi);
 			continue;
 		}
@@ -9829,8 +9826,7 @@ void bgp_static_add(struct bgp *bgp)
 			if (!bgp_dest_has_bgp_path_info_data(dest))
 				continue;
 
-			if ((safi == SAFI_MPLS_VPN) || (safi == SAFI_ENCAP)
-			    || (safi == SAFI_EVPN)) {
+			if (bgp_table_rd_root(bgp->static_routes[afi][safi])) {
 				table = bgp_dest_get_bgp_table_info(dest);
 
 				for (rm = bgp_table_top(table); rm;
@@ -9872,8 +9868,7 @@ void bgp_static_delete(struct bgp *bgp)
 			if (!bgp_dest_has_bgp_path_info_data(dest))
 				continue;
 
-			if ((safi == SAFI_MPLS_VPN) || (safi == SAFI_ENCAP)
-			    || (safi == SAFI_EVPN)) {
+			if (bgp_table_rd_root(bgp->static_routes[afi][safi])) {
 				table = bgp_dest_get_bgp_table_info(dest);
 
 				for (rm = bgp_table_top(table); rm;
@@ -9926,8 +9921,7 @@ void bgp_static_redo_import_check(struct bgp *bgp)
 			if (!bgp_dest_has_bgp_path_info_data(dest))
 				continue;
 
-			if ((safi == SAFI_MPLS_VPN) || (safi == SAFI_ENCAP)
-			    || (safi == SAFI_EVPN)) {
+			if (bgp_table_rd_root(bgp->static_routes[afi][safi])) {
 				table = bgp_dest_get_bgp_table_info(dest);
 
 				for (rm = bgp_table_top(table); rm;
@@ -9969,10 +9963,10 @@ static void bgp_purge_af_static_redist_routes(struct bgp *bgp, afi_t afi,
 	 * at its top, and its local routes (EVPN's, an RD's statics) belong
 	 * to the code that originates them.
 	 */
-	if (bgp_safi_two_level(safi))
+	table = bgp->rib[afi][safi];
+	if (bgp_table_rd_root(table))
 		return;
 
-	table = bgp->rib[afi][safi];
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
 		for (pi = bgp_dest_get_bgp_path_info(dest); (pi != NULL) && (next = pi->next, 1);
 		     pi = next) {
@@ -17683,9 +17677,7 @@ static void bgp_table_stats_walker(struct event *t)
 	ts->counts[BGP_STATS_MAXBITLEN] = space;
 
 	for (dest = bgp_table_top(ts->table); dest; dest = bgp_route_next(dest)) {
-		if (ts->table->safi == SAFI_MPLS_VPN
-		    || ts->table->safi == SAFI_ENCAP
-		    || ts->table->safi == SAFI_EVPN) {
+		if (bgp_table_rd_root(ts->table)) {
 			struct bgp_table *table;
 
 			table = bgp_dest_get_bgp_table_info(dest);

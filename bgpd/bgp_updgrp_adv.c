@@ -920,7 +920,7 @@ void subgroup_announce_table(struct update_subgroup *subgrp)
 	if (!rib)
 		return;
 
-	if (!bgp_safi_two_level(safi) &&
+	if (!bgp_table_rd_root(rib) &&
 	    CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_DEFAULT_ORIGINATE))
 		subgroup_default_originate(subgrp);
 

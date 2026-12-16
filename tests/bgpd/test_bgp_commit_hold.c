@@ -297,7 +297,7 @@ static void fixture_make(void)
 	master.bgp_evpn = &evpn;
 
 	evpn.generation = 1;
-	evpn.rib[AFI_L2VPN][SAFI_EVPN] = bgp_table_init(&evpn, AFI_L2VPN, SAFI_EVPN);
+	evpn.rib[AFI_L2VPN][SAFI_EVPN] = bgp_rd_root_init(&evpn, AFI_L2VPN, SAFI_EVPN);
 	/* empty: a walk of the VNIs finds none */
 	evpn.evpn_bd_hash = hash_create(vni_key, vni_same, "test VNIs");
 	evpn_self.bgp = &evpn;

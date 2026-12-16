@@ -275,10 +275,8 @@ static struct bgp_table *bgp_rd_dest_table(struct bgp_dest *pdest)
 	struct bgp_table *top = bgp_dest_table(pdest);
 	struct bgp_table *table;
 
-	if (!top || !top->bgp || top->afi >= AFI_MAX || top->safi >= SAFI_MAX ||
+	if (!bgp_table_rd_root(top) || !top->bgp || top->afi >= AFI_MAX || top->safi >= SAFI_MAX ||
 	    top->bgp->rib[top->afi][top->safi] != top)
-		return NULL;
-	if (top->safi != SAFI_MPLS_VPN && top->safi != SAFI_ENCAP && top->safi != SAFI_EVPN)
 		return NULL;
 	table = bgp_dest_get_bgp_table_info(pdest);
 	return table && table->rd_dest == pdest ? table : NULL;
@@ -339,10 +337,26 @@ void bgp_rd_tables_release_fini(struct bgp *bgp)
 route_table_delegate_t bgp_table_delegate = { .create_node = route_node_create,
 					      .destroy_node = bgp_node_destroy };
 
-/*
- * bgp_table_init
- */
+static struct bgp_table *bgp_table_make(struct bgp *bgp, afi_t afi, safi_t safi,
+					enum bgp_table_role role);
+
 struct bgp_table *bgp_table_init(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	return bgp_table_make(bgp, afi, safi, BGP_TABLE_PLAIN);
+}
+
+struct bgp_table *bgp_rd_root_init(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	return bgp_table_make(bgp, afi, safi, BGP_TABLE_RD_ROOT);
+}
+
+struct bgp_table *bgp_rd_child_init(const struct bgp_table *root)
+{
+	return bgp_table_make(root->bgp, root->afi, root->safi, BGP_TABLE_RD_CHILD);
+}
+
+static struct bgp_table *bgp_table_make(struct bgp *bgp, afi_t afi, safi_t safi,
+					enum bgp_table_role role)
 {
 	struct bgp_table *rt;
 
@@ -368,6 +382,7 @@ struct bgp_table *bgp_table_init(struct bgp *bgp, afi_t afi, safi_t safi)
 	 * pointer to bgp instance allows working back from bgp_path_info to bgp
 	 */
 	rt->bgp = bgp;
+	rt->role = role;
 
 	bgp_table_lock(rt);
 	rt->afi = afi;
@@ -485,7 +500,7 @@ bool bgp_family_tables_walk(struct bgp *bgp, afi_t afi, safi_t safi, bgp_family_
 	struct bgp_table *table;
 	struct bgp_dest *rd_dest;
 
-	if (rib && bgp_safi_two_level(rib_safi)) {
+	if (bgp_table_rd_root(rib)) {
 		for (rd_dest = bgp_table_top(rib); rd_dest; rd_dest = bgp_route_next(rd_dest)) {
 			table = bgp_dest_get_bgp_table_info(rd_dest);
 			if (table && fn(table, rib_safi, arg)) {

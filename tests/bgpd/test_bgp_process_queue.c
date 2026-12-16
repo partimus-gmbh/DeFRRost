@@ -78,7 +78,8 @@ static void instance_init(struct bgp *bgp, const char *name)
 	memset(bgp, 0, sizeof(*bgp));
 	bgp->name_pretty = (char *)name;
 	FOREACH_AFI_SAFI (afi, safi)
-		bgp->rib[afi][safi] = bgp_table_init(bgp, afi, safi);
+		bgp->rib[afi][safi] = bgp_safi_two_level(safi) ? bgp_rd_root_init(bgp, afi, safi)
+							       : bgp_table_init(bgp, afi, safi);
 	bgp_emptied_rd_tables_init(&bgp->emptied_rd_tables);
 	bgp_clearing_info_init(&bgp->clearing_list);
 	bgp_process_queue_init(bgp);
