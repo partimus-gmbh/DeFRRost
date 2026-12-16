@@ -701,6 +701,86 @@ static void case_purge_skips_rd_tables(void)
 	end("the purge of an instance going down reads no RD's table as paths");
 }
 
+/*
+ * Queued work (selection, the clearing of a peer) takes a destination and
+ * the plain lock of its table, as bgp_process() and the clearing do.
+ */
+static struct bgp_table *queue_take(struct bgp_dest *dest)
+{
+	struct bgp_table *table = bgp_dest_table(dest);
+
+	bgp_table_lock(table);
+	bgp_dest_lock_node(dest);
+	return table;
+}
+
+static void queue_give_back(struct bgp_dest *dest, struct bgp_table *table)
+{
+	bgp_dest_unlock_node(dest);
+	bgp_table_unlock(table);
+}
+
+static void case_queue_holds(void)
+{
+	struct bgp_dest *dest;
+	struct bgp_table *table;
+
+	begin();
+	dest = dest_under(70, "10.70.1.0/24");
+	table = queue_take(dest);
+	bgp_dest_unlock_node(dest);
+	due("the holds of the queued destination's table", rd_holds(70), 1);
+	/* the queue let go of its destination, not yet of its table */
+	bgp_dest_unlock_node(dest);
+	due("the tables on the list while the queue holds the table", listed(), 0);
+	bgp_table_unlock(table);
+	due("the tables on the list when the queue lets go", listed(), 1);
+	due("the events run after the queue let go", run_release(), 1);
+	due("the RD after the queue let go", rd_present(70), 0);
+	nothing_left();
+	end("queued work holds its destination's table like any holder");
+}
+
+static void case_queue_holds_at_the_end(void)
+{
+	struct bgp_dest *dest;
+	struct bgp_table *table;
+
+	begin();
+	dest = dest_under(71, "10.71.1.0/24");
+	table = queue_take(dest);
+	bgp_dest_unlock_node(dest);
+	instance_end();
+	due("the RD after the cleanup", rd_present(71), 0);
+	due("the holds the end left on the queued table", table->rd_holds, 1);
+	due("the tables allocated while the queue holds one", MTYPE_BGP_TABLE->n_alloc,
+	    tables_before + 1);
+	queue_give_back(dest, table);
+	nothing_left();
+	end("a destination queued while the instance ends keeps its table to the queue");
+}
+
+static void case_named_holder_and_queue(void)
+{
+	struct bgp_dest *dest;
+	struct bgp_table *table;
+
+	begin();
+	dest = dest_under(72, "10.72.1.0/24");
+	table = rd_table(72);
+	bgp_rd_table_hold(table);
+	queue_take(dest);
+	bgp_dest_unlock_node(dest);
+	instance_end();
+	bgp_rd_table_release(table);
+	due("the holds after the last named holder let go", table->rd_holds, 1);
+	due("the tables allocated after the last named holder let go", MTYPE_BGP_TABLE->n_alloc,
+	    tables_before + 1);
+	queue_give_back(dest, table);
+	nothing_left();
+	end("the last named holder of a detached table leaves it to the queue that holds it");
+}
+
 int main(void)
 {
 	qobj_init();
@@ -728,6 +808,9 @@ int main(void)
 		case_clearing_resumes_after_its_rd_went();
 		case_version_outlives_the_table();
 		case_detached_held_numbers_its_own();
+		case_queue_holds();
+		case_queue_holds_at_the_end();
+		case_named_holder_and_queue();
 	}
 	mode = "";
 	case_purge_skips_rd_tables();

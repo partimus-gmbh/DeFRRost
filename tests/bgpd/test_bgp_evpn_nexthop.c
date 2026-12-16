@@ -205,7 +205,7 @@ static void run_case(const struct evpn_nh_case *c)
 	prd.val[3] = 7;
 	prd.val[7] = 7;
 	rd_table = bgp_rd_root_init(&bgp, AFI_L2VPN, SAFI_EVPN);
-	table = bgp_rd_child_init(rd_table, &prd);
+	table = bgp_rd_table_get(rd_table, &prd);
 	prefix.family = AF_EVPN;
 	prefix.prefixlen = EVPN_ROUTE_PREFIXLEN;
 	prefix.prefix.route_type = BGP_EVPN_IP_PREFIX_ROUTE;
@@ -287,7 +287,10 @@ static void run_case(const struct evpn_nh_case *c)
 	stream_free(subgroup.work);
 	stream_free(subgroup.scratch);
 	bgp_dest_unlock_node(dest);
-	bgp_table_finish(&table);
+	/* the instance ends: the table of the RD leaves its root and goes */
+	SET_FLAG(bgp.flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	bgp_rd_table_release(table);
+	bgp_rd_tables_teardown(rd_table, NULL, NULL);
 	bgp_table_finish(&rd_table);
 }
 

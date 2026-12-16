@@ -26,5 +26,6 @@ for rule in [
     "an entry out of its root is listed, held anew or linked never again",
     "every event the instance can make is accepted",
     "the count of an entry is its holds, the list's membership is none",
+    "queued work that outlives the end of the owner and its named holders ends the entry",
 ]:
     TestBgpRdEntryModel.okfail("rd entry model, %s" % rule)

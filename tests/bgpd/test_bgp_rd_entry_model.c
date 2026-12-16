@@ -76,6 +76,8 @@ static const char *const rules[] = {
 	"every event the instance can make is accepted",
 #define HOLDS_COUNTED 14
 	"the count of an entry is its holds, the list's membership is none",
+#define QUEUE_LAST 15
+	"queued work that outlives the end of the owner and its named holders ends the entry",
 };
 
 #define RULES array_size(rules)
@@ -479,6 +481,52 @@ static void check_refusals(void)
 				}
 }
 
+/*
+ * Queued work holds an entry like any holder. Its hold at the end of the
+ * owner: the teardown takes the entry out and leaves it to the work. With a
+ * named holder too, the last of both ends it, whichever lets go first.
+ */
+static void check_queue_last(void)
+{
+	static const char *const orders[] = { "named holder first", "queued work first" };
+	struct bgp_rd_entry_state st;
+	unsigned int order, a;
+	char what[128];
+
+	for (order = 0; order < 3; order++) {
+		bool named = order > 0;
+
+		memset(&st, 0, sizeof(st));
+		bgp_rd_entry_step(&st, BGP_RD_OWNER_LIVE, BGP_RD_ENTRY_EV_MADE);
+		bgp_rd_entry_step(&st, BGP_RD_OWNER_LIVE, BGP_RD_ENTRY_EV_LINK);
+		bgp_rd_entry_step(&st, BGP_RD_OWNER_LIVE, BGP_RD_ENTRY_EV_NODE_ADD);
+		/* the work, the named holder, then the maker gives back */
+		bgp_rd_entry_step(&st, BGP_RD_OWNER_LIVE, BGP_RD_ENTRY_EV_HOLD);
+		if (named)
+			bgp_rd_entry_step(&st, BGP_RD_OWNER_LIVE, BGP_RD_ENTRY_EV_HOLD);
+		bgp_rd_entry_step(&st, BGP_RD_OWNER_LIVE, BGP_RD_ENTRY_EV_RELEASE);
+		snprintfrr(what, sizeof(what), "queued work%s%s",
+			   named ? ", a named holder, " : "", named ? orders[order - 1] : "");
+		a = bgp_rd_entry_step(&st, BGP_RD_OWNER_ENDING, BGP_RD_ENTRY_EV_TEARDOWN);
+		rule(QUEUE_LAST, a == BGP_RD_ENTRY_DETACH && st.phase == BGP_RD_ENTRY_DETACHED,
+		     what);
+		/* the work keeps its destination: its node goes when it lets go */
+		if (order == 1) {
+			a = bgp_rd_entry_step(&st, BGP_RD_OWNER_ENDING, BGP_RD_ENTRY_EV_RELEASE);
+			rule(QUEUE_LAST, a == 0 && st.holds == 1, what);
+		}
+		a = bgp_rd_entry_step(&st, BGP_RD_OWNER_ENDING, BGP_RD_ENTRY_EV_NODE_GONE);
+		rule(QUEUE_LAST, a == 0, what);
+		if (order == 2) {
+			a = bgp_rd_entry_step(&st, BGP_RD_OWNER_ENDING, BGP_RD_ENTRY_EV_RELEASE);
+			rule(QUEUE_LAST, a == 0 && st.holds == 1, what);
+		}
+		a = bgp_rd_entry_step(&st, BGP_RD_OWNER_ENDING, BGP_RD_ENTRY_EV_RELEASE);
+		rule(QUEUE_LAST, a == BGP_RD_ENTRY_DESTROY && st.phase == BGP_RD_ENTRY_DESTROYED,
+		     what);
+	}
+}
+
 /* The states seen, by their encoding, in an open hash. */
 #define SEEN_SIZE (1u << 22)
 static uint64_t *seen;
@@ -553,6 +601,7 @@ int main(void)
 		}
 	}
 	check_refusals();
+	check_queue_last();
 
 	printf("rd entry model: %lu states, %lu events\n", states, steps);
 	for (r = 0; r < RULES; r++) {

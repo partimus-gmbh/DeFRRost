@@ -28,6 +28,9 @@ cases = [
     "a batch of clearing goes on at the next RD after its RD went",
     "the RIB numbers its changes on across the release of an RD's table",
     "a held table detached at the end numbers its own changes",
+    "queued work holds its destination's table like any holder",
+    "a destination queued while the instance ends keeps its table to the queue",
+    "the last named holder of a detached table leaves it to the queue that holds it",
 ]
 
 # Each case on the VPN RIB (RDs in a trie), then on the EVPN RIB (unique mode).
