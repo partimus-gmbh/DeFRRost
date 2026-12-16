@@ -4,7 +4,9 @@
  * router (zebra/zebra_vrf_settings.c), over every sequence of up to five
  * events for two l3vpns, two VRFs and two settings. An event is a commit,
  * which may change several things at once and which mgmtd refuses where
- * two l3vpns name one VRF, or a VRF zebra gains or loses. After each one
+ * two l3vpns name one VRF, or a VRF zebra gains, loses or renames (the
+ * kernel renames a VRF device: zebra's VRF keeps what it holds under its
+ * new name), alone or with a commit in one turn. After each one
  * zebra plans and carries out the plan, and then:
  * - each VRF zebra has holds the value of a setting of the l3vpn that
  *   names the VRF, else none;
@@ -105,6 +107,19 @@ static void vrf_gone(struct state *st, int v)
 	st->vrf[v] = false;
 	for (int s = 0; s < SETTINGS; s++)
 		st->held[v][s] = NULL;
+}
+
+/* VRF v takes the other name, with what it holds: false if that name is taken. */
+static bool vrf_rename(struct state *st, int v)
+{
+	if (!st->vrf[v] || st->vrf[!v])
+		return false;
+	st->vrf[!v] = true;
+	st->generation[!v] = st->generation[v];
+	for (int s = 0; s < SETTINGS; s++)
+		st->held[!v][s] = st->held[v][s];
+	vrf_gone(st, v);
+	return true;
 }
 
 /* zebra plans from the state and carries out the plan: false if it broke a rule. */
@@ -219,16 +234,19 @@ static bool holds_wanted(const struct state *st)
  * commit at once). A VRF event changes what zebra has.
  */
 enum event_kind {
-	EV_SET,	      /* l3vpn x sets setting s to value */
-	EV_UNSET,     /* l3vpn x unsets s */
-	EV_DELETE,    /* l3vpn x goes */
-	EV_MOVE,      /* l3vpn x names the other VRF */
-	EV_MOVE_SET,  /* one commit: x names the other VRF and sets s to value */
-	EV_SWAP,      /* one commit: the two l3vpns exchange their VRFs */
-	EV_HAND_OVER, /* one commit: x unsets s, the other l3vpn sets it on x's VRF */
-	EV_VRF_MADE,  /* VRF v appears */
-	EV_VRF_GONE,  /* VRF v goes */
-	EV_VRF_AGAIN, /* VRF v goes and appears before zebra plans */
+	EV_SET,		  /* l3vpn x sets setting s to value */
+	EV_UNSET,	  /* l3vpn x unsets s */
+	EV_DELETE,	  /* l3vpn x goes */
+	EV_MOVE,	  /* l3vpn x names the other VRF */
+	EV_MOVE_SET,	  /* one commit: x names the other VRF and sets s to value */
+	EV_SWAP,	  /* one commit: the two l3vpns exchange their VRFs */
+	EV_HAND_OVER,	  /* one commit: x unsets s, the other l3vpn sets it on x's VRF */
+	EV_VRF_MADE,	  /* VRF v appears */
+	EV_VRF_GONE,	  /* VRF v goes */
+	EV_VRF_AGAIN,	  /* VRF v goes and appears before zebra plans */
+	EV_RENAME,	  /* VRF v takes the other name */
+	EV_RENAME_FOLLOW, /* one turn: VRF v takes the other name, its l3vpn names that */
+	EV_RENAME_SET,	  /* one turn: VRF v takes the other name, x sets s to value */
 };
 
 struct event {
@@ -285,6 +303,16 @@ static void events_init(void)
 		event_add(EV_VRF_GONE, 0, 0, v, 0, name);
 		snprintfrr(name, sizeof(name), "VRF %s goes and comes back", vrf_names[v]);
 		event_add(EV_VRF_AGAIN, 0, 0, v, 0, name);
+		snprintfrr(name, sizeof(name), "VRF %s is renamed", vrf_names[v]);
+		event_add(EV_RENAME, 0, 0, v, 0, name);
+		snprintfrr(name, sizeof(name), "VRF %s is renamed and its l3vpn follows",
+			   vrf_names[v]);
+		event_add(EV_RENAME_FOLLOW, 0, 0, v, 0, name);
+		for (int x = 0; x < L3VPNS; x++) {
+			snprintfrr(name, sizeof(name), "VRF %s is renamed and %s sets 0 to %s",
+				   vrf_names[v], l3vpn_names[x], values[2]);
+			event_add(EV_RENAME_SET, x, 0, v, 2, name);
+		}
 	}
 }
 
@@ -354,6 +382,36 @@ static bool event_run(struct state *st, const struct event *ev, bool *ok, struct
 		vrf_gone(st, ev->v);
 		if (ev->kind == EV_VRF_AGAIN)
 			vrf_make(st, ev->v);
+		*ok = reconcile(st, ops);
+		return true;
+	case EV_RENAME:
+		if (!vrf_rename(st, ev->v))
+			return false;
+		*ok = reconcile(st, ops);
+		return true;
+	case EV_RENAME_FOLLOW:
+		for (x = 0; x < L3VPNS; x++)
+			if (st->l3vpn[x] && st->l3vpn_vrf[x] == ev->v)
+				break;
+		if (x == L3VPNS || !vrf_rename(st, ev->v))
+			return false;
+		st->l3vpn_vrf[x] = !ev->v;
+		if (!valid(st)) {
+			/* refused: a rename alone is its own event */
+			memcpy(st, &before, sizeof(before));
+			return false;
+		}
+		*ok = reconcile(st, ops);
+		return true;
+	case EV_RENAME_SET:
+		if (!vrf_rename(st, ev->v))
+			return false;
+		st->l3vpn[x] = true;
+		st->l3vpn_value[x][s] = ev->value;
+		if (!valid(st)) {
+			memcpy(st, &before, sizeof(before));
+			return false;
+		}
 		*ok = reconcile(st, ops);
 		return true;
 	}
@@ -512,6 +570,27 @@ int main(int argc, char **argv)
 	action("action: a setting handed to another l3vpn of the VRF with its value",
 	       EVENTS("VRF red appears", "A sets 0 to a1", "A hands 0 of its VRF to the other"),
 	       "");
+	action("action: a renamed VRF loses the settings of its earlier name",
+	       EVENTS("VRF red appears", "A sets 0 to a1", "A sets 1 to a1", "VRF red is renamed"),
+	       "UU");
+	action("action: a renamed VRF takes the settings of its new name",
+	       EVENTS("VRF red appears", "A sets 0 to a1", "B sets 0 to a2", "VRF red is renamed"),
+	       "FS");
+	action("action: a renamed VRF keeps a setting its new name wants the same",
+	       EVENTS("VRF red appears", "A sets 0 to a1", "B sets 0 to a1", "VRF red is renamed"),
+	       "");
+	action("action: a renamed VRF its l3vpn follows keeps its settings",
+	       EVENTS("VRF red appears", "A sets 0 to a1", "A sets 1 to a1",
+		      "VRF red is renamed and its l3vpn follows"),
+	       "");
+	action("action: a rename and a commit in one turn",
+	       EVENTS("VRF red appears", "A sets 0 to a1", "A sets 1 to a1",
+		      "VRF red is renamed and B sets 0 to a2"),
+	       "FUS");
+	action("action: a VRF renamed back takes its settings again",
+	       EVENTS("VRF red appears", "A sets 0 to a1", "VRF red is renamed",
+		      "VRF blue is renamed"),
+	       "S");
 	action("action: an l3vpn without settings plans nothing",
 	       EVENTS("VRF red appears", "A sets 0 to a1", "A unsets 0", "VRF blue appears"), "");
 	printf("end.\n");

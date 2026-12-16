@@ -23,6 +23,12 @@ CASES = [
     "action: a setting moves with its l3vpn and takes its new value",
     "action: two l3vpns that exchange their VRFs exchange their settings",
     "action: a setting handed to another l3vpn of the VRF with its value",
+    "action: a renamed VRF loses the settings of its earlier name",
+    "action: a renamed VRF takes the settings of its new name",
+    "action: a renamed VRF keeps a setting its new name wants the same",
+    "action: a renamed VRF its l3vpn follows keeps its settings",
+    "action: a rename and a commit in one turn",
+    "action: a VRF renamed back takes its settings again",
     "action: an l3vpn without settings plans nothing",
 ]
 
