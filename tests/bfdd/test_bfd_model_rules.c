@@ -14,7 +14,11 @@
  * - the rules: a link-local address on a multi-hop session (both lists,
  *   address and source address), an S-BFD name used in two l3vpns,
  *   reflector entries that overlap, and one model at a time beside
- *   frr-bfdd, from either side of the change.
+ *   frr-bfdd, from either side of the change;
+ * - the identity of sessions: of every two entries of a small set of
+ *   every kind in two l3vpns, the tree with both is refused, or the keys
+ *   bfdd makes for its entries (bfd_model_entry_key()) are not one session
+ *   under bfdd's relation (bfd_key_same()).
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -33,6 +37,7 @@
 #include "vty.h"
 #include "yang.h"
 
+#include "bfdd/bfd_key.h"
 #include "bfdd/bfd_model.h"
 
 static struct event_loop *master;
@@ -717,6 +722,249 @@ static void reflector_cases(void)
 	}
 }
 
+/*
+ * The identity of sessions.
+ */
+
+static void unspecified_cases(void)
+{
+	static const char *const want = "The unspecified address names no system.";
+	static const struct {
+		const char *name;
+		struct edit e[3];
+	} cases[] = {
+		{ "yang: a multi-hop source 0.0.0.0",
+		  { MAKE(DEF "/multi-hop[address='192.0.2.9'][source-address='0.0.0.0']"), END } },
+		{ "yang: a multi-hop source ::",
+		  { MAKE(DEF "/multi-hop[address='2001:db8:9::9'][source-address='::']"), END } },
+		{ "yang: a multi-hop source written 0::0",
+		  { MAKE(DEF "/multi-hop[address='2001:db8:9::9'][source-address='0::0']"), END } },
+		{ "yang: a multi-hop peer 0.0.0.0",
+		  { MAKE(DEF "/multi-hop[address='0.0.0.0'][source-address='192.0.2.1']"), END } },
+		{ "yang: a single-hop peer ::",
+		  { MAKE(DEF "/single-hop[address='::'][interface='eth3']"), END } },
+		{ "yang: a single-hop source 0.0.0.0",
+		  { SET(SH_V4 "/source-address", "0.0.0.0"), END } },
+		{ "yang: an S-BFD initiator's source ::",
+		  { SET(INIT1 "/source-address", "::"), END } },
+		{ "yang: an S-BFD initiator's peer ::",
+		  { SET(INIT1 "/initiator/address", "::"), END } },
+		{ "yang: an S-BFD echo source ::", { SET(ECHO1 "/source-address", "::"), END } },
+		{ "yang: an SRv6 source ::", { SET(ECHO1 "/srv6/source-address", "::"), END } },
+	};
+	size_t i;
+
+	for (i = 0; i < array_size(cases); i++)
+		yang_refused(cases[i].name, base, cases[i].e, want);
+}
+
+/* An entry of the identity walk: its edits. */
+#define WALK_EDITS 5
+struct walk_entry {
+	char path[WALK_EDITS][192];
+	char value[WALK_EDITS][48];
+	struct edit edits[WALK_EDITS + 1];
+	int n;
+};
+
+#define WALK_ENTRIES 80
+static struct walk_entry walk_entries[WALK_ENTRIES];
+static int nwalk;
+
+static struct walk_entry *walk_new(void)
+{
+	struct walk_entry *w;
+
+	assert(nwalk < WALK_ENTRIES);
+	w = &walk_entries[nwalk++];
+	memset(w, 0, sizeof(*w));
+	return w;
+}
+
+/* One more edit of w: the path below the l3vpn's bfd, a value or NULL. */
+PRINTFRR(4, 5)
+static void walk_edit(struct walk_entry *w, const char *l3vpn, const char *value, const char *fmt,
+		      ...)
+{
+	char below[160];
+	va_list ap;
+
+	assert(w->n < WALK_EDITS);
+	va_start(ap, fmt);
+	vsnprintfrr(below, sizeof(below), fmt, ap);
+	va_end(ap);
+	snprintfrr(w->path[w->n], sizeof(w->path[w->n]),
+		   "/frr-services:services/l3vpn[name=%pSX]/frr-bfd:bfd/%s", l3vpn, below);
+	w->edits[w->n].xpath = w->path[w->n];
+	if (value) {
+		strlcpy(w->value[w->n], value, sizeof(w->value[w->n]));
+		w->edits[w->n].value = w->value[w->n];
+	}
+	w->n++;
+}
+
+/*
+ * The entries: in l3vpn default and red, single-hop to an IPv4, a global
+ * and a link-local IPv6 peer on two interfaces, without a source, with one
+ * and with the unspecified one; multi-hop to an IPv4 and an IPv6 peer from
+ * two sources and the unspecified one; S-BFD initiators and echo sessions
+ * of two names from a source and the unspecified one, and a multi-hop
+ * initiator.
+ */
+static void walk_entries_make(void)
+{
+	static const char *const l3vpns[] = { "default", "red" };
+	static const char *const sh_peers[] = { "192.0.2.2", "2001:db8::2", "fe80::2" };
+	static const char *const sh_sources[2][3] = { { NULL, "192.0.2.1", "0.0.0.0" },
+						      { NULL, "2001:db8::1", "::" } };
+	static const char *const mh_peers[] = { "192.0.2.9", "2001:db8:9::9" };
+	static const char *const mh_sources[2][3] = { { "192.0.2.1", "198.51.100.1", "0.0.0.0" },
+						      { "2001:db8::1", "2001:db8:5::1", "::" } };
+	static const char *const sbfd_sources[] = { "2001:db8:1::1", "::" };
+	static const char *const ifnames[] = { "eth0", "eth1" };
+	struct walk_entry *w;
+	char mh_name[16];
+	size_t l, p, i, s, n;
+
+	for (l = 0; l < array_size(l3vpns); l++) {
+		const char *l3 = l3vpns[l];
+
+		for (p = 0; p < array_size(sh_peers); p++)
+			for (i = 0; i < array_size(ifnames); i++)
+				for (s = 0; s < 3; s++) {
+					const char *src = sh_sources[p > 0][s];
+
+					w = walk_new();
+					walk_edit(w, l3, NULL,
+						  "single-hop[address=%pSX][interface=%pSX]",
+						  sh_peers[p], ifnames[i]);
+					if (src)
+						walk_edit(w, l3, src,
+							  "single-hop[address=%pSX][interface=%pSX]/source-address",
+							  sh_peers[p], ifnames[i]);
+				}
+		for (p = 0; p < array_size(mh_peers); p++)
+			for (s = 0; s < 3; s++) {
+				w = walk_new();
+				walk_edit(w, l3, NULL,
+					  "multi-hop[address=%pSX][source-address=%pSX]",
+					  mh_peers[p], mh_sources[p][s]);
+			}
+		for (n = 1; n <= 2; n++)
+			for (s = 0; s < array_size(sbfd_sources); s++) {
+				w = walk_new();
+				walk_edit(w, l3, sbfd_sources[s],
+					  "sbfd[name='i%zu']/source-address", n);
+				walk_edit(w, l3, "2001:db8:9::9",
+					  "sbfd[name='i%zu']/initiator/address", n);
+				walk_edit(w, l3, "7",
+					  "sbfd[name='i%zu']/initiator/remote-discriminator", n);
+				w = walk_new();
+				walk_edit(w, l3, sbfd_sources[s],
+					  "sbfd[name='e%zu']/source-address", n);
+				walk_edit(w, l3, NULL, "sbfd[name='e%zu']/echo", n);
+				walk_edit(w, l3, "2001:db8:1::1",
+					  "sbfd[name='e%zu']/srv6/source-address", n);
+				walk_edit(w, l3, "2001:db8:a::1", "sbfd[name='e%zu']/srv6/segment",
+					  n);
+			}
+		snprintfrr(mh_name, sizeof(mh_name), "m-%s", l3);
+		w = walk_new();
+		walk_edit(w, l3, "2001:db8:1::1", "sbfd[name=%pSX]/source-address", mh_name);
+		walk_edit(w, l3, "true", "sbfd[name=%pSX]/multi-hop", mh_name);
+		walk_edit(w, l3, "2001:db8:9::9", "sbfd[name=%pSX]/initiator/address", mh_name);
+		walk_edit(w, l3, "8", "sbfd[name=%pSX]/initiator/remote-discriminator", mh_name);
+	}
+}
+
+/* The tree of the edits of first and second if libyang and the rules accept it, else NULL. */
+static struct nb_config *accepted_tree(const struct edit *first, const struct edit *second)
+{
+	struct nb_config *empty, *is;
+	struct nb_config_cbs changes = RB_INITIALIZER(&changes);
+	char errmsg[1024];
+	int ret;
+
+	is = tree_of(first, second, errmsg, sizeof(errmsg));
+	if (!is)
+		return NULL;
+	empty = nb_config_new(NULL);
+	nb_config_diff(empty, is, &changes);
+	ret = nb_candidate_validate_modules(is, &changes, errmsg, sizeof(errmsg));
+	nb_config_diff_del_changes(&changes);
+	nb_config_free(empty);
+	if (ret == NB_OK)
+		return is;
+	nb_config_free(is);
+	return NULL;
+}
+
+struct walk_keys {
+	struct bfd_key key[4];
+	char path[4][XPATH_MAXLEN];
+	int n;
+	const char *vrf;
+};
+
+static int walk_key_of(const struct lyd_node *e, void *arg)
+{
+	struct walk_keys *k = arg;
+
+	assert(k->n < (int)array_size(k->key));
+	bfd_model_entry_key(e, k->vrf, &k->key[k->n]);
+	yang_dnode_get_path(e, k->path[k->n], sizeof(k->path[k->n]));
+	k->n++;
+	return YANG_ITER_CONTINUE;
+}
+
+static int walk_l3vpn_keys(const struct lyd_node *l3vpn, void *arg)
+{
+	static const char *const lists[] = { "frr-bfd:bfd/single-hop", "frr-bfd:bfd/multi-hop",
+					     "frr-bfd:bfd/sbfd" };
+	struct walk_keys *k = arg;
+	size_t i;
+
+	k->vrf = vrf_of_l3vpn(l3vpn, NULL);
+	for (i = 0; i < array_size(lists); i++)
+		yang_dnode_iterate(walk_key_of, k, l3vpn, "%s", lists[i]);
+	return YANG_ITER_CONTINUE;
+}
+
+static void identity_walk(void)
+{
+	unsigned long accepted = 0, refused = 0, same = 0;
+	int a, b, i, j;
+
+	walk_entries_make();
+	for (a = 0; a < nwalk; a++)
+		for (b = a; b < nwalk; b++) {
+			struct nb_config *config = accepted_tree(walk_entries[a].edits,
+								 walk_entries[b].edits);
+			struct walk_keys k = {};
+
+			if (!config) {
+				refused++;
+				continue;
+			}
+			accepted++;
+			yang_dnode_iterate(walk_l3vpn_keys, &k, config->dnode,
+					   "/frr-services:services/l3vpn");
+			for (i = 0; i < k.n; i++)
+				for (j = i + 1; j < k.n; j++) {
+					if (!bfd_key_same(&k.key[i], &k.key[j]))
+						continue;
+					if (same++ < 5)
+						printf("one session at run time: %s and %s\n",
+						       k.path[i], k.path[j]);
+				}
+			nb_config_free(config);
+		}
+	printf("identity walk: %d entries, %lu trees accepted, %lu refused\n", nwalk, accepted,
+	       refused);
+	check("rules: no two entries the rules accept are one session at run time",
+	      same == 0 && accepted > 0);
+}
+
 static void exclusive_cases(void)
 {
 	static const struct edit bfdd_peer[] = { MAKE(BFDD_PEER), END };
@@ -784,6 +1032,8 @@ int main(int argc, char **argv)
 	sbfd_name_cases();
 	reflector_cases();
 	exclusive_cases();
+	unspecified_cases();
+	identity_walk();
 
 	printf("end.\n");
 

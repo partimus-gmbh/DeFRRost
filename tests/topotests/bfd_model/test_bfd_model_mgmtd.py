@@ -221,6 +221,16 @@ REFUSALS = [
         "an S-BFD session name is unique on the router",
     ),
     (
+        "multi-hop-unspecified-source",
+        [L3 + " multi-hop 2001:db8:2::3 ::"],
+        "The unspecified address names no system.",
+    ),
+    (
+        "single-hop-unspecified-peer",
+        [L3 + ' single-hop 0.0.0.0 "r1-eth1"'],
+        "The unspecified address names no system.",
+    ),
+    (
         "reflector-overlap",
         [
             BFD + " sbfd-reflector 150 last-discriminator 250",
