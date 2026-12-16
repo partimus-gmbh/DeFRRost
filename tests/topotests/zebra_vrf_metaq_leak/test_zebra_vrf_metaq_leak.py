@@ -55,6 +55,7 @@ from lib.common_config import (
     step,
     shutdown_bringup_interface_in_kernel,
 )
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -143,7 +144,12 @@ def test_vrf_disable_metaq_leak():
     assert res is None, "routes never installed on initial add: {}".format(res)
 
     step("Freeze the meta-queue so re-queued nodes park on the Kernel sub-queue")
-    r1.vtysh_cmd("configure terminal\nzebra work-queue 10000")
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-router:router",
+        {"frr-router:router": {"rib": {"work-queue-hold-time": 10000}}},
+    )
 
     step("Flap an interface: parks RED's kernel route nodes on the frozen queue")
     for _ in range(3):
@@ -166,7 +172,7 @@ def test_vrf_disable_metaq_leak():
     r1.run("ip link del dev {}".format(VRF))
 
     step("Un-freeze processing")
-    r1.vtysh_cmd("configure terminal\nno zebra work-queue")
+    edit_ok(r1, "remove", "/frr-router:router/rib/work-queue-hold-time")
 
     step("Re-enable VRF RED and re-add the same kernel routes")
     _add_vrf_netdev(r1)
@@ -175,9 +181,10 @@ def test_vrf_disable_metaq_leak():
     step("Routes must install again (buggy zebra leaves them stuck inactive)")
     test_func = partial(_all_routes_active, r1)
     _, res = topotest.run_and_expect(test_func, None, count=40, wait=1)
-    assert res is None, (
-        "VRF route stuck after disable/re-enable - meta-queue bit leak: "
-        "{}".format(res)
+    assert (
+        res is None
+    ), "VRF route stuck after disable/re-enable - meta-queue bit leak: " "{}".format(
+        res
     )
     logger.info("All VRF routes recovered after disable/re-enable")
 
