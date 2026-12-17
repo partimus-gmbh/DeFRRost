@@ -446,13 +446,118 @@ def test_input_read_once(tgen):
     )
 
 
+def test_deliver_not_mgmtd(tgen):
+    """--deliver-not-mgmtd sends no line to mgmtd and every other line to
+    its daemons, with -f, -c and -b. Without it mgmtd gets its lines. It
+    cannot go with -d mgmtd."""
+    r1 = tgen.gears["r1"]
+    frr_conf = r1.cmd_raises("cat /etc/frr/frr.conf")
+    sid_args = " ".join("-c '%s'" % line for line in sid_header() + [SID_LINE])
+    cases = (
+        ("-f /tmp/nm.conf", 1700, 50),
+        ("-c configure -c 'evpn mh mac-holdtime %d' " + sid_args, 1800, 52),
+        ("-b", 1900, 54),
+    )
+    try:
+        for option, holdtime in (("--deliver-not-mgmtd", 0), ("", 100)):
+            for args, base, number in cases:
+                holdtime_line = "evpn mh mac-holdtime %d" % (base + holdtime)
+                prefix = sid(number + (1 if holdtime else 0))
+                text = "%s\n%s" % (holdtime_line, sid_text(prefix))
+                write_file(r1, "/tmp/nm.conf", text)
+                write_file(r1, "/etc/frr/frr.conf", text)
+                if "%d" in args:
+                    args = args % (base + holdtime, prefix)
+                status, out = vtysh(r1, "%s %s" % (option, args))
+                assert status == 0, "%s %s:\n%s" % (option, args, out)
+                assert holdtime_line in running(r1, "zebra"), "%s %s:\n%s" % (
+                    option,
+                    args,
+                    out,
+                )
+                assert mgmtd_holds_sid(r1, prefix) == (not option), "%s %s:\n%s" % (
+                    option,
+                    args,
+                    out,
+                )
+    finally:
+        write_file(r1, "/etc/frr/frr.conf", frr_conf + "\n")
+
+    status, out = vtysh(r1, "-d mgmtd --deliver-not-mgmtd -c 'show version'")
+    assert status != 0, out
+    assert "--deliver-not-mgmtd" in out, out
+
+
+def test_deliver_not_mgmtd_no_marker(tgen):
+    """With --deliver-not-mgmtd a load read by one vtysh sends mgmtd no
+    marker either: a file of zebra's lines loads."""
+    r1 = tgen.gears["r1"]
+    write_file(r1, "/tmp/nm.conf", "evpn mh mac-holdtime 1540\n")
+    before = daemon_log(r1, "mgmtd").count("@# XFRR_")
+
+    status, out = vtysh(r1, "--deliver-not-mgmtd --no-fork -f /tmp/nm.conf")
+    assert status == 0, out
+    assert "evpn mh mac-holdtime 1540" in running(r1, "zebra"), out
+    assert daemon_log(r1, "mgmtd").count("@# XFRR_") == before, (
+        "mgmtd got a marker of a load that leaves it out:\n" + out
+    )
+
+
+def test_save_refused_when_daemons_left_out(tgen):
+    """A vtysh that leaves daemons out (--deliver-not-mgmtd, -d) or reaches
+    none (-C) shows what it reaches but does not save it: -w, write
+    memory, write file and copy running-config startup-config are refused
+    and the startup file and its backup stay as they were."""
+    r1 = tgen.gears["r1"]
+    files = "/etc/frr/frr.conf /etc/frr/frr.conf.sav"
+    saves = (
+        "-w",
+        "-c 'write memory'",
+        "-c 'write file'",
+        "-c 'copy running-config startup-config'",
+    )
+    for option in ("--deliver-not-mgmtd", "-d zebra", "-C"):
+        for save in saves:
+            if save == "-w" and option == "-C":
+                continue
+            before = r1.cmd("md5sum %s 2>&1" % files)
+            status, out = vtysh(r1, "%s %s" % (option, save))
+            assert status != 0, "%s %s saved:\n%s" % (option, save, out)
+            assert "Not saved: this vtysh leaves daemons out" in out, "%s %s:\n%s" % (
+                option,
+                save,
+                out,
+            )
+            assert (
+                r1.cmd("md5sum %s 2>&1" % files) == before
+            ), "%s %s touched the startup file:\n%s" % (option, save, out)
+
+
+def test_deliver_not_mgmtd_no_connection(tgen):
+    """--deliver-not-mgmtd opens no connection to mgmtd: a show collected
+    over the daemons leaves it out whole, and its JSON stays valid."""
+    r1 = tgen.gears["r1"]
+    status, out, err = r1.net.cmd_status(
+        "timeout 60 vtysh --deliver-not-mgmtd -c 'show memory json'", warn=False
+    )
+    assert status == 0, out + err
+    shown = json.loads(out)
+    assert "zebra" in shown, out
+    assert "mgmtd" not in shown, out
+
+    status, out = vtysh(r1, "--deliver-not-mgmtd -c 'show memory'")
+    assert status == 0, out
+    assert "statistics for zebra" in out, out
+    assert "statistics for mgmtd" not in out, out
+
+
 def test_mdcli_refused_without_mgmtd(tgen):
     """The MD-CLI talks to mgmtd alone: a vtysh that leaves mgmtd out
-    (-d of another daemon, a dry run) refuses its lines before it
-    connects."""
+    (--deliver-not-mgmtd, -d of another daemon, a dry run) refuses its
+    lines before it connects."""
     r1 = tgen.gears["r1"]
     lines = "-c '/!md-cli' -c 'edit-config exclusive' -c 'quit-config'"
-    for args in ("-d zebra", "-C"):
+    for args in ("--deliver-not-mgmtd", "-d zebra", "-C"):
         before = daemon_log(r1, "mgmtd").count("@# ")
         status, out = vtysh(r1, "%s %s" % (args, lines))
         assert status != 0, "%s: the MD-CLI ran:\n%s" % (args, out)
