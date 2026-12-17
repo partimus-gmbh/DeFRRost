@@ -408,3 +408,52 @@ def test_wait_results_are_the_stage_results(texts):
     result, names = Clock(texts).wait(**BOUNDS)
     assert (R.STAGE_IN_SYNC, result) in R.STAGE_TABLE
     assert R.stage_decision(R.STAGE_IN_SYNC, result, names)
+
+
+#
+# --daemon: a reload of one daemon's text
+#
+
+mgmt_backends = load(
+    "mgmt_backends", os.path.join(SRCDIR, "python", "mgmt_backends.py")
+)
+CLIENTS = mgmt_backends.clients()
+# a reload replaces mgmtd's share of the file whole: a daemon that can take
+# configuration from mgmtd has no share of its own to reload alone
+REFUSED = ["mgmtd"] + [d for d in CLIENTS if d != "sharpd"]
+NOT_DAEMONS = ["ripd", "babeld", "eigrpd", "watchfrr", "vtysh", "bogus", "all"]
+
+
+def test_daemon_option_none():
+    assert R.daemon_option_refusal("", CLIENTS) is None
+
+
+def test_daemon_option_kept_for_sharpd():
+    assert "sharpd" in CLIENTS
+    assert list(R.DAEMON_OPTION_KEPT) == ["sharpd"]
+    assert R.daemon_option_refusal("sharpd", CLIENTS) is None
+
+
+@pytest.mark.parametrize("daemon", REFUSED)
+def test_daemon_option_refused_for_mgmtd_and_its_clients(daemon):
+    say = R.daemon_option_refusal(daemon, CLIENTS)
+    assert "--daemon %s" % daemon in say, say
+    assert "mgmtd" in say and "without --daemon" in say, say
+
+
+@pytest.mark.parametrize("daemon", NOT_DAEMONS)
+def test_daemon_option_not_a_daemon(daemon):
+    say = R.daemon_option_refusal(daemon, CLIENTS)
+    assert say == "Daemon %s is not a valid option for 'show running-config'" % daemon
+
+
+@pytest.mark.parametrize("daemon", ["zebra", "isisd"])
+def test_daemon_option_follows_the_clients_handed_in(daemon):
+    assert "not a valid option" in R.daemon_option_refusal(daemon, [])
+    assert "without --daemon" in R.daemon_option_refusal(daemon, [daemon])
+
+
+@pytest.mark.parametrize("clients", [[], ["sharpd"], ["mgmtd"], CLIENTS], ids=repr)
+def test_daemon_option_mgmtd_and_sharpd_whatever_the_clients(clients):
+    assert "without --daemon" in R.daemon_option_refusal("mgmtd", clients)
+    assert R.daemon_option_refusal("sharpd", clients) is None
