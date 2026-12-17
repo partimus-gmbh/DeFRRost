@@ -8,7 +8,7 @@ check_PROGRAMS += tests/mgmtd/test_mgmt_be_reply
 check_PROGRAMS += tests/mgmtd/test_mgmt_edit_way
 check_PROGRAMS += tests/mgmtd/test_mgmt_conf_files
 endif
-tests_mgmtd_test_mgmt_owner_CFLAGS = $(TESTS_CFLAGS)
+tests_mgmtd_test_mgmt_owner_CFLAGS = $(TESTS_CFLAGS) -Wno-switch -Wno-switch-enum
 tests_mgmtd_test_mgmt_owner_CPPFLAGS = $(TESTS_CPPFLAGS)
 # the owner alone: it calls nothing of libfrr
 tests_mgmtd_test_mgmt_owner_LDADD =

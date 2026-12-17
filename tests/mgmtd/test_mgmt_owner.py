@@ -41,11 +41,12 @@ SEQUENCES = [
     "init and commits exclude each other with two readers",
     "an empty first configuration",
     "a refusal, a lost backend and the timer",
-    "a dirty section is refused before its replace",
-    "a failed text refuses the section",
-    "an empty text then the section",
-    "the loader ends during its part's commit",
+    "a load on a candidate with changes not committed is refused",
+    "a refused load puts nothing back",
+    "a load commits both engines in one op",
+    "the loader ends during its load",
     "commits and edits wait for a file load",
+    "a refusal names its holder from the record",
     "terminate with every op outstanding",
     "an unlock of another's cell is refused",
     "an exclusive entry on a dirty candidate",
@@ -60,6 +61,7 @@ SEQUENCES = [
     "a failed edit leaves the mark as it was",
     "an equal candidate clears the mark outside an op",
     "a commit without change keeps the mark, an abort clears it",
+    "the dropped lines of a load clear the mark",
 ]
 
 for part in PARTS:

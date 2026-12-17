@@ -76,34 +76,35 @@ enum mgmt_owner_origin {
 	MGMT_OWNER_VTY_BATCH_EDIT,     /* a classic command staged for a later commit */
 	MGMT_OWNER_MDCLI_EDIT,	       /* set, delete, merge, a discard of a path */
 	MGMT_OWNER_MDCLI_REPLACE,      /* the whole model-driven part replaced or reset */
-	MGMT_OWNER_LOAD_SECTION,       /* the YANG section of a load, committed at once */
 	/* commits */
 	MGMT_OWNER_NATIVE_APPLY,
 	MGMT_OWNER_NATIVE_VALIDATE,
 	MGMT_OWNER_NATIVE_ABORT,
 	MGMT_OWNER_MDCLI_COMMIT,
 	MGMT_OWNER_MDCLI_VALIDATE,
-	MGMT_OWNER_LOAD_TEXT, /* the commit of the classic text of a load */
+	MGMT_OWNER_LOAD,	 /* a configuration load: both engines from a target of its own */
+	MGMT_OWNER_LOAD_TEXT,	 /* the commit of the classic text of a load */
+	MGMT_OWNER_LOAD_SECTION, /* the YANG section of a load, committed at once */
 	MGMT_OWNER_ORIGIN_COUNT,
 };
 
 enum mgmt_owner_event_type {
 	MGMT_OWNER_LOCK,
 	MGMT_OWNER_UNLOCK,
-	MGMT_OWNER_EDIT,       /* before an edit changes the candidate */
-	MGMT_OWNER_EDIT_DONE,  /* right after it, in the same event */
-	MGMT_OWNER_COMMIT,     /* before a commit's transaction starts */
-	MGMT_OWNER_PREPARED,   /* every reply due in the prepare came, the apply starts */
-	MGMT_OWNER_END,	       /* the op ended */
-	MGMT_OWNER_LOAD_BEGIN, /* a file load enters the configuration mode */
-	MGMT_OWNER_TEXT_EMPTY, /* the load's text ended without a line to commit */
-	MGMT_OWNER_LOAD_EXIT,  /* the load leaves the configuration mode */
+	MGMT_OWNER_EDIT,      /* before an edit changes the candidate */
+	MGMT_OWNER_EDIT_DONE, /* right after it, in the same event */
+	MGMT_OWNER_COMMIT,    /* before a commit's transaction starts */
+	MGMT_OWNER_PREPARED,  /* every reply due in the prepare came, the apply starts */
+	MGMT_OWNER_END,	      /* the op ended */
 	MGMT_OWNER_SESSION_END,
 	MGMT_OWNER_INIT_BEGIN, /* a backend's first configuration reads running */
 	MGMT_OWNER_INIT_END,
 	MGMT_OWNER_READ_DONE, /* mgmtd's own files are read */
 	MGMT_OWNER_TERMINATE,
-	MGMT_OWNER_CLEAN, /* an exact comparison found candidate and running equal */
+	MGMT_OWNER_CLEAN,      /* an exact comparison found candidate and running equal */
+	MGMT_OWNER_LOAD_BEGIN, /* a file load enters the configuration mode */
+	MGMT_OWNER_TEXT_EMPTY, /* the load's text ended without a line to commit */
+	MGMT_OWNER_LOAD_EXIT,  /* the load leaves the configuration mode */
 	MGMT_OWNER_EVENT_COUNT,
 };
 
@@ -125,8 +126,8 @@ enum mgmt_owner_holder {
 	MGMT_OWNER_HOLDER_SESSION, /* holder_id is the session */
 	MGMT_OWNER_HOLDER_OP,	   /* holder_id is the op's transaction */
 	MGMT_OWNER_HOLDER_INIT,	   /* the first configurations of backends */
-	MGMT_OWNER_HOLDER_LOAD,	   /* holder_id is the load's session */
 	MGMT_OWNER_HOLDER_READ,	   /* mgmtd's own files are not read yet */
+	MGMT_OWNER_HOLDER_LOAD,	   /* holder_id is the load's session */
 };
 
 enum mgmt_owner_reason {
@@ -136,14 +137,14 @@ enum mgmt_owner_reason {
 	MGMT_OWNER_NOT_HELD,	/* the session does not hold a cell the operation needs */
 	MGMT_OWNER_NOT_HOLDER,	/* UNLOCK of a cell another holds: the holder is named */
 	MGMT_OWNER_OWN_OP,	/* the session's own commit runs: the op is named */
+	MGMT_OWNER_DIRTY,	/* the candidate holds changes that are not committed */
+	MGMT_OWNER_OUT_OF_MASK, /* the edit changed engines it was not admitted for */
+	MGMT_OWNER_NO_TXN,	/* the commit has no transaction */
 	MGMT_OWNER_IN_LOAD,	/* the session is a load, which admits only its parts */
 	MGMT_OWNER_NO_LOAD,	/* a part of a load from a session without one */
 	MGMT_OWNER_FAILED_LOAD, /* a part of a load that failed */
 	MGMT_OWNER_LOAD_PHASE,	/* a part of a load out of its order */
 	MGMT_OWNER_LOAD_EXISTS, /* a second load of the same session */
-	MGMT_OWNER_DIRTY,	/* the candidate holds changes that are not committed */
-	MGMT_OWNER_OUT_OF_MASK, /* the edit changed engines it was not admitted for */
-	MGMT_OWNER_NO_TXN,	/* the commit has no transaction */
 };
 
 enum mgmt_owner_tell {
@@ -187,11 +188,26 @@ struct mgmt_owner_event {
 	bool text_pending;	       /* LOAD_EXIT: lines of the text are staged, not committed */
 };
 
+/* No cell: an op or a state of mgmtd keeps the step out */
+#define MGMT_OWNER_NO_CELL MGMT_OWNER_CELLS
+
 struct mgmt_owner_answer {
 	enum mgmt_owner_verdict verdict;
+	/*
+	 * Who keeps the step out, from the owner's record: on BUSY and on a
+	 * refusal that names a holder. holder_id is the session or the op's
+	 * transaction. holder_session is the session behind the holder (an
+	 * op's own, 0 for mgmtd itself and for an op whose session is gone),
+	 * holder_origin the op's origin, holder_cell the cell the step found
+	 * held (MGMT_OWNER_NO_CELL when no cell keeps it out).
+	 */
 	enum mgmt_owner_holder holder;
 	uint64_t holder_id;
+	uint64_t holder_session;
+	enum mgmt_owner_origin holder_origin;
+	unsigned int holder_cell;
 	enum mgmt_owner_reason reason;
+	unsigned int engines; /* DIRTY: the engines of the candidate that differ from running */
 };
 
 /*
