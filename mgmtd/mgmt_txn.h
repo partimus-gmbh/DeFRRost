@@ -14,6 +14,7 @@
 #include "mgmtd/mgmt_be_adapter.h"
 #include "mgmtd/mgmt.h"
 #include "mgmtd/mgmt_ds.h"
+#include "mgmtd/mgmt_load_run.h"
 
 #define MGMTD_TXN_PROC_DELAY_USEC 10
 #define MGMTD_TXN_MAX_NUM_SETCFG_PROC 128
@@ -124,6 +125,32 @@ extern void mgmt_txn_send_commit_config_req(uint64_t txn_id, uint64_t req_id,
 					    struct mgmt_ds_ctx *dst_ds_ctx, unsigned int engines,
 					    bool validate_only, bool abort, bool implicit,
 					    bool unlock, bool record, struct mgmt_edit_req *edit);
+
+/*
+ * The load a commit request's target comes from. It hears the commit by the
+ * transaction's id: once every backend validated (prepared, with what the
+ * commit recorded so far), and at its end, after the datastores became
+ * what the end says and the request is freed (ended, with the commit's
+ * error or notes). A commit that mgmtd ends without its end (it
+ * terminates) calls neither.
+ */
+struct mgmt_txn_load_hooks {
+	void (*prepared)(uint64_t txn_id, const struct mgmt_load_commit_end *sofar);
+	void (*ended)(uint64_t txn_id, const struct mgmt_load_commit_end *end, const char *text);
+};
+
+/*
+ * mgmt_txn_send_load_commit() - Commit a load's own target into running.
+ * @txn_id: the config txn whose op mgmt_owner admitted, of origin LOAD.
+ * @req_id: request identifier.
+ * @target: what running becomes, of all @engines: the commit takes it, the
+ *	candidate is not read.
+ * @engines: the op's engines (CLI_ENGINE_BIT).
+ * @hooks: the load's hooks.
+ */
+extern void mgmt_txn_send_load_commit(uint64_t txn_id, uint64_t req_id, struct nb_config *target,
+				      unsigned int engines,
+				      const struct mgmt_txn_load_hooks *hooks);
 
 /**
  * mgmt_txn_send_get_tree() - Send get-tree to the backend `clients`.
