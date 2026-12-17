@@ -30,7 +30,8 @@
  *
  * States: a change of a user's tuple forgets the state bfdd reported for
  * the old one (unknown, and unknown is the previous state of the next
- * report); any other event but a report keeps the state.
+ * report) and calls the user's identity callback; any other event but a
+ * report keeps the state and calls no identity callback.
  *
  * Selection: bfdd finds the session of a registration by its own relation
  * (lib/bfd_key.h), which puts users of one gateway with and without a
@@ -141,6 +142,8 @@ static struct user {
 	enum bfd_session_state heard;
 	/* the number of its session, counted at each new one */
 	unsigned int generation;
+	/* the identity callbacks it got */
+	unsigned int identity_changes;
 } users[USERS_MAX];
 
 /* selection, per gateway: its registration at the last check, 0 for none */
@@ -372,11 +375,22 @@ static void status_heard(struct bfd_session_params *bsp, const struct bfd_sessio
 	us->heard = bss->state;
 }
 
+/* lib tells a user its tuple changed: the state is forgotten by then */
+static void identity_changed(struct bfd_session_params *bsp, void *arg)
+{
+	struct user *us = arg;
+
+	if (bfd_sess_status(bsp) != BSS_UNKNOWN)
+		fail("the identity callback runs before the state is forgotten");
+	us->identity_changes++;
+}
+
 static void user_new(int u)
 {
 	struct user *us = &users[u];
 
 	us->bsp = bfd_sess_new(status_heard, us);
+	bfd_sess_set_identity_cb(us->bsp, identity_changed);
 	us->heard = bfd_sess_status(us->bsp);
 	us->generation++;
 	us->gw = -1;
@@ -685,6 +699,7 @@ struct before {
 	bool had[USERS_MAX];
 	enum bfd_session_state state[USERS_MAX];
 	unsigned int generation[USERS_MAX];
+	unsigned int identity_changes[USERS_MAX];
 };
 
 static void before_take(struct before *b)
@@ -693,14 +708,16 @@ static void before_take(struct before *b)
 		b->had[u] = user_tuple(u, &b->tuple[u]);
 		b->state[u] = bfd_sess_status(users[u].bsp);
 		b->generation[u] = users[u].generation;
+		b->identity_changes[u] = users[u].identity_changes;
 	}
 }
 
 /*
  * What an event did to each count user that stayed (was not freed): a change
  * of its tuple forgets the state bfdd reported (unknown, and a later
- * report's previous state is unknown too) and leaves the registration it
- * stayed on; anything else keeps the state unless bfdd reported one.
+ * report's previous state is unknown too), calls its identity callback and
+ * leaves the registration it stayed on; anything else keeps the state
+ * unless bfdd reported one, and calls no identity callback.
  */
 static void event_effects(const struct before *b, bool report)
 {
@@ -715,10 +732,16 @@ static void event_effects(const struct before *b, bool report)
 		if (has != b->had[u] || !tuple_same(&b->tuple[u], &after)) {
 			if (bfd_sess_status(us->bsp) != BSS_UNKNOWN)
 				fail("a tuple change kept the state bfdd reported");
+			if (us->identity_changes == b->identity_changes[u])
+				fail("a tuple change without an identity callback");
 			us->heard = BSS_UNKNOWN;
 			us->steady = false;
-		} else if (!report && bfd_sess_status(us->bsp) != b->state[u])
-			fail("the state changed without a tuple change or a report");
+		} else {
+			if (!report && bfd_sess_status(us->bsp) != b->state[u])
+				fail("the state changed without a tuple change or a report");
+			if (us->identity_changes != b->identity_changes[u])
+				fail("an identity callback without a tuple change");
+		}
 		if (!us->requested)
 			us->steady = false;
 	}
@@ -978,6 +1001,9 @@ static const struct scenario {
 	  SINGLE_HOP_2,
 	  { USER(0, UNINSTALLS), LOOP, -1 } },
 	{ "a tuple change forgets Up", SINGLE_HOP_2, { LOOP, REPORTS_UP, USER(0, CHANGES), -1 } },
+	{ "a tuple change calls the identity callback, a setting does not",
+	  SINGLE_HOP_2,
+	  { USER(0, CHANGES), USER(0, UPDATES), -1 } },
 	{ "a multi-hop interface and hop count keep the registration and Up",
 	  MULTI_HOP_2,
 	  { LOOP, REPORTS_UP, USER(0, UPDATES), LOOP, -1 } },

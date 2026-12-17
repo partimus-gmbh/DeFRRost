@@ -14,6 +14,9 @@ TestBfdClientRegs.okfail(
 )
 TestBfdClientRegs.okfail("a tuple change forgets Up")
 TestBfdClientRegs.okfail(
+    "a tuple change calls the identity callback, a setting does not"
+)
+TestBfdClientRegs.okfail(
     "a multi-hop interface and hop count keep the registration and Up"
 )
 TestBfdClientRegs.okfail("two users of one session: bfdd holds what they monitor")
