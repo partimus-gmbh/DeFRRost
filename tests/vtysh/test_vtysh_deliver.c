@@ -4,13 +4,16 @@
  * recipient (vtysh/vtysh_deliver.c), enumerated.
  *
  * Delivery: three recipients (the first is mgmtd), every command mask,
- * excluded set (none or mgmtd), connection of each recipient at the
- * stage's start and now, executor, line kind and capture of mgmtd's lines,
- * against the table written here (predict_delivery()) and the invariants.
+ * every excluded set, the state of each recipient (connected at the
+ * stage's start, replaced since, connected now and written), executor,
+ * line kind and capture of mgmtd's lines, against the table written here
+ * (predict_delivery()) and the invariants. Then a daemon's connections:
+ * up to three, each in every state, folded into its bit.
  *
- * Node context: every path of up to one node entered below CONFIG_NODE by
- * every match node by every node effect, with every entered node; then
- * every path of two nodes. Then named sequences.
+ * Node context: five tables of registered parents (flat, groups of four,
+ * one chain through all nodes, and two broken ones), every node a
+ * recipient can be in by every match node by every node effect, with
+ * every entered node. Then named sequences.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -39,6 +42,8 @@ static double seconds(void)
 
 static void predict_delivery(const struct vtysh_deliver_in *in, struct vtysh_deliver_out *o)
 {
+	unsigned int eligible = in->mask & ~in->excluded;
+
 	memset(o, 0, sizeof(*o));
 	o->match_mask = in->mask;
 	for (unsigned int r = 0; r < RECIPIENTS; r++) {
@@ -52,12 +57,13 @@ static void predict_delivery(const struct vtysh_deliver_in *in, struct vtysh_del
 			o->capture |= b;
 		else if (!(in->at_start & b))
 			o->skip_absent |= b;
-		else if (!(in->now & b))
+		else if ((in->replaced & b) || !(in->now & b))
 			o->fail |= b;
 		else
 			o->deliver |= b;
 	}
-	o->ok = !o->fail;
+	o->no_recipient = eligible && !(eligible & ~o->skip_absent);
+	o->ok = !o->fail && !o->no_recipient;
 	o->local_handler = o->ok;
 }
 
@@ -71,6 +77,9 @@ enum dcheck {
 	D_GONE_FAILS,
 	D_KIND,
 	D_ABSENT,
+	D_REPLACED,
+	D_NO_RECIPIENT,
+	D_TARGETS,
 	D_COUNT,
 };
 
@@ -84,6 +93,9 @@ static const char *const dcheck_names[D_COUNT] = {
 	"a recipient gone since the start fails the line",
 	"the line kind changes nothing",
 	"a recipient absent at the start is skipped and named, never failed",
+	"a recipient replaced since the start fails the line and gets no write",
+	"a line no running recipient can take fails",
+	"the line is written to the recipients of the start that are still there only",
 };
 
 static unsigned long dhits[D_COUNT];
@@ -99,7 +111,8 @@ static bool same_out(const struct vtysh_deliver_out *a, const struct vtysh_deliv
 {
 	return a->deliver == b->deliver && a->capture == b->capture &&
 	       a->skip_excluded == b->skip_excluded && a->skip_absent == b->skip_absent &&
-	       a->fail == b->fail && a->match_mask == b->match_mask && a->ok == b->ok &&
+	       a->fail == b->fail && a->match_mask == b->match_mask &&
+	       a->no_recipient == b->no_recipient && a->ok == b->ok &&
 	       a->local_handler == b->local_handler;
 }
 
@@ -113,7 +126,7 @@ static void check_delivery(const struct vtysh_deliver_in *in)
 {
 	struct vtysh_deliver_out o, x, other;
 	struct vtysh_deliver_in w;
-	unsigned int got, outcomes[5];
+	unsigned int got, outcomes[5], targets;
 	unsigned int eligible = in->mask & ~in->excluded;
 
 	deliver(in, &o);
@@ -125,7 +138,7 @@ static void check_delivery(const struct vtysh_deliver_in *in)
 	if ((got & in->excluded) ||
 	    (vtysh_deliver_stage_recipients(in->at_start, in->excluded) & in->excluded))
 		dhit(D_EXCLUDED, in);
-	if (in->mask && !(in->mask & ~in->excluded) && (!o.ok || !o.local_handler || got))
+	if (in->mask && !eligible && (!o.ok || !o.local_handler || got || o.no_recipient))
 		dhit(D_ALL_EXCLUDED, in);
 
 	w = *in;
@@ -152,8 +165,9 @@ static void check_delivery(const struct vtysh_deliver_in *in)
 			dhit(D_PARTITION, in);
 	}
 
-	if (!o.ok != !!(eligible & ~in->capture & in->at_start & ~in->now) ||
-	    o.local_handler != o.ok)
+	if ((o.fail != 0) !=
+		    !!(eligible & ~in->capture & in->at_start & (~in->now | in->replaced)) ||
+	    (o.fail && o.ok) || o.local_handler != o.ok)
 		dhit(D_GONE_FAILS, in);
 
 	for (unsigned int k = 0; k < VTYSH_DELIVER_KIND_COUNT; k++) {
@@ -167,6 +181,19 @@ static void check_delivery(const struct vtysh_deliver_in *in)
 	if ((o.skip_absent & (in->at_start | in->excluded | in->capture)) ||
 	    (o.fail & ~in->at_start) || (eligible & ~in->capture & ~in->at_start) != o.skip_absent)
 		dhit(D_ABSENT, in);
+
+	targets = vtysh_deliver_targets(in);
+	if ((eligible & ~in->capture & in->at_start & in->replaced) & ~o.fail ||
+	    (targets & in->replaced))
+		dhit(D_REPLACED, in);
+
+	if (o.no_recipient != (eligible && !(eligible & (in->capture | in->at_start))) ||
+	    (o.no_recipient && (o.ok || o.local_handler)))
+		dhit(D_NO_RECIPIENT, in);
+
+	if (targets != (eligible & ~in->capture & in->at_start & ~in->replaced) ||
+	    (o.deliver & ~targets))
+		dhit(D_TARGETS, in);
 }
 
 static bool walk_delivery(void)
@@ -174,10 +201,11 @@ static bool walk_delivery(void)
 	unsigned long cases = 0;
 	double t0 = seconds();
 	bool bad = false;
+	unsigned int states = 8 * 8 * 8;
 
-	/* mask, excluded, connection of each recipient, executor, kind, capture */
-	for (unsigned int i = 0;
-	     i < (ALL + 1) * 2 * 27 * VTYSH_DELIVER_EXECUTOR_COUNT * VTYSH_DELIVER_KIND_COUNT * 2;
+	/* mask, excluded, state of each recipient, executor, kind, capture */
+	for (unsigned int i = 0; i < (ALL + 1) * (ALL + 1) * states * VTYSH_DELIVER_EXECUTOR_COUNT *
+					     VTYSH_DELIVER_KIND_COUNT * 2;
 	     i++) {
 		struct vtysh_deliver_in in = {};
 		unsigned int v = i, conn;
@@ -188,29 +216,30 @@ static bool walk_delivery(void)
 		v /= VTYSH_DELIVER_KIND_COUNT;
 		in.executor = v % VTYSH_DELIVER_EXECUTOR_COUNT;
 		v /= VTYSH_DELIVER_EXECUTOR_COUNT;
-		conn = v % 27;
-		v /= 27;
-		in.excluded = v % 2 ? MGMTD : 0;
-		in.mask = v / 2;
-		/* absent, there and still there, there and gone */
-		for (unsigned int r = 0; r < RECIPIENTS; r++, conn /= 3) {
-			if (conn % 3)
+		conn = v % states;
+		v /= states;
+		in.excluded = v % (ALL + 1);
+		in.mask = v / (ALL + 1);
+		/* connected at the start, replaced since, connected now and written */
+		for (unsigned int r = 0; r < RECIPIENTS; r++, conn /= 8) {
+			if (conn & 1)
 				in.at_start |= 1u << r;
-			if (conn % 3 == 1)
+			if (conn & 2)
+				in.replaced |= 1u << r;
+			if (conn & 4)
 				in.now |= 1u << r;
 		}
 		check_delivery(&in);
 		cases++;
 	}
-
 	printf("delivery: %lu cases, %.2f s\n", cases, seconds() - t0);
 	for (int c = 0; c < D_COUNT; c++) {
 		if (dhits[c]) {
 			const struct vtysh_deliver_in *f = &dfirst[c];
 
-			printf("  %s, broken %lu times, first: mask 0x%x excluded 0x%x capture 0x%x at start 0x%x now 0x%x executor %u kind %u\n",
+			printf("  %s, broken %lu times, first: mask 0x%x excluded 0x%x capture 0x%x at start 0x%x replaced 0x%x now 0x%x executor %u kind %u\n",
 			       dcheck_names[c], dhits[c], f->mask, f->excluded, f->capture,
-			       f->at_start, f->now, f->executor, f->kind);
+			       f->at_start, f->replaced, f->now, f->executor, f->kind);
 			bad = true;
 		}
 		printf("delivery, %s: %s\n", dcheck_names[c], dhits[c] ? "failed" : "OK");
@@ -219,12 +248,159 @@ static bool walk_delivery(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* A daemon's connections                                              */
+/* ------------------------------------------------------------------ */
+
+#define CONN_MAX 3
+/* generation at the start (none, 1), now (none, 1, 2), written */
+#define CONN_STATES (2 * 3 * 2)
+
+enum ccheck {
+	C_FOLD,
+	C_ONE_GONE,
+	C_REPLACED,
+	C_TARGET,
+	C_LATE,
+	C_COUNT,
+};
+
+static const char *const ccheck_names[C_COUNT] = {
+	"the daemon's bits as its connections say",
+	"one instance gone fails the daemon while another is there",
+	"a connection reconnected since the start is a replaced recipient",
+	"a line is written to the connections of the start only",
+	"a connection that came up after the start gets nothing",
+};
+
+static unsigned long chits[C_COUNT];
+static struct {
+	unsigned int n;
+	struct vtysh_deliver_conn conn[CONN_MAX];
+} cfirst[C_COUNT];
+
+static void chit(enum ccheck c, const struct vtysh_deliver_conn *conn, unsigned int n)
+{
+	if (!chits[c]++) {
+		cfirst[c].n = n;
+		memcpy(cfirst[c].conn, conn, n * sizeof(*conn));
+	}
+}
+
+static void check_connections(const struct vtysh_deliver_conn *conn, unsigned int n)
+{
+	struct vtysh_deliver_in in = {}, want = {};
+	unsigned int bit = 4;
+	bool all_same = true;
+
+	vtysh_deliver_connections(conn, n, bit, &in);
+	for (unsigned int i = 0; i < n; i++) {
+		const struct vtysh_deliver_conn *c = &conn[i];
+		bool same = c->gen_start && c->gen_now == c->gen_start;
+
+		if (c->gen_start)
+			want.at_start |= bit;
+		if (c->gen_start && c->gen_now && c->gen_now != c->gen_start)
+			want.replaced |= bit;
+		if (c->gen_start && !(same && c->written))
+			all_same = false;
+
+		if (vtysh_deliver_conn_target(c) != same)
+			chit(C_TARGET, conn, n);
+		if (!c->gen_start && vtysh_deliver_conn_target(c))
+			chit(C_LATE, conn, n);
+		if (c->gen_start && !c->gen_now && (in.now & bit))
+			chit(C_ONE_GONE, conn, n);
+		if (c->gen_start && c->gen_now && c->gen_now != c->gen_start &&
+		    !(in.replaced & bit))
+			chit(C_REPLACED, conn, n);
+	}
+	if ((want.at_start & bit) && all_same)
+		want.now |= bit;
+	if (in.at_start != want.at_start || in.replaced != want.replaced || in.now != want.now)
+		chit(C_FOLD, conn, n);
+}
+
+static bool walk_connections(void)
+{
+	unsigned long cases = 0;
+	double t0 = seconds();
+	bool bad = false;
+
+	for (unsigned int n = 0; n <= CONN_MAX; n++) {
+		unsigned int total = 1;
+
+		for (unsigned int i = 0; i < n; i++)
+			total *= CONN_STATES;
+		for (unsigned int k = 0; k < total; k++) {
+			struct vtysh_deliver_conn conn[CONN_MAX] = {};
+			unsigned int v = k;
+
+			for (unsigned int i = 0; i < n; i++, v /= CONN_STATES) {
+				unsigned int s = v % CONN_STATES;
+
+				conn[i].gen_start = s % 2;
+				conn[i].gen_now = (s / 2) % 3;
+				conn[i].written = s / 6;
+			}
+			check_connections(conn, n);
+			cases++;
+		}
+	}
+	printf("connections: %lu cases, %.2f s\n", cases, seconds() - t0);
+	for (int c = 0; c < C_COUNT; c++) {
+		if (chits[c]) {
+			printf("  %s, broken %lu times, first:", ccheck_names[c], chits[c]);
+			for (unsigned int i = 0; i < cfirst[c].n; i++)
+				printf(" (start %u now %u written %u)", cfirst[c].conn[i].gen_start,
+				       cfirst[c].conn[i].gen_now, cfirst[c].conn[i].written);
+			printf("\n");
+			bad = true;
+		}
+		printf("connections, %s: %s\n", ccheck_names[c], chits[c] ? "failed" : "OK");
+	}
+	return !bad;
+}
+
+/* ------------------------------------------------------------------ */
 /* Node context                                                        */
 /* ------------------------------------------------------------------ */
 
-static bool config_node(enum node_type n)
+static bool config_node(int n)
 {
 	return n > CONFIG_NODE && n < NODE_TYPE_MAX;
+}
+
+/* The number of exits from n to CONFIG_NODE, -1 when its parents do not end there */
+static int depth(const enum node_type *parent, int n)
+{
+	int d = 0;
+
+	if (n == CONFIG_NODE)
+		return 0;
+	while (config_node(n) && d <= NODE_TYPE_MAX) {
+		n = parent[n];
+		d++;
+		if (n == CONFIG_NODE)
+			return d;
+	}
+	return -1;
+}
+
+/* The exits from at to match, -1 when match is not at or above at */
+static int distance(const enum node_type *parent, int at, int match)
+{
+	int d = depth(parent, at);
+
+	if (d < 0)
+		return -1;
+	for (int k = 0; k <= d; k++) {
+		if (at == match)
+			return k;
+		if (at == CONFIG_NODE)
+			break;
+		at = parent[at];
+	}
+	return -1;
 }
 
 enum xcheck {
@@ -233,144 +409,151 @@ enum xcheck {
 	X_REFUSE,
 	X_AFTER,
 	X_END,
+	X_REPLACE,
 	X_COUNT,
 };
 
 static const char *const xcheck_names[X_COUNT] = {
 	"after the exits the recipient is in the match node",
-	"no exit for a node it never entered",
-	"a match off the path, an exit from CONFIG_NODE or a bad entry refuses",
-	"the path after the line follows its node effect",
+	"no exit past CONFIG_NODE",
+	"a match not above the node, an exit from CONFIG_NODE or a bad entry refuses",
+	"the node after the line follows its node effect",
 	"the end exits back to CONFIG_NODE",
+	"an entered node's exits follow its parents, not where it was entered",
 };
 
 static unsigned long xhits[X_COUNT];
 static struct xfirst {
-	struct vtysh_node_path path;
-	enum node_type match, entered;
-	enum vtysh_node_effect effect;
+	unsigned int table;
+	int at, match, effect, entered;
 } xfirst[X_COUNT];
+static unsigned int xtable;
 
-static void xhit(enum xcheck c, const struct vtysh_node_path *p, enum node_type match,
-		 enum vtysh_node_effect eff, enum node_type entered)
+static void xhit(enum xcheck c, int at, int match, int effect, int entered)
 {
-	if (xhits[c]++)
-		return;
-	xfirst[c] = (struct xfirst){ *p, match, entered, eff };
+	if (!xhits[c]++)
+		xfirst[c] = (struct xfirst){ xtable, at, match, effect, entered };
 }
 
-static void print_xfirst(const struct xfirst *f)
+static void check_context(const enum node_type *parent, int at, int match, int eff, int entered)
 {
-	printf("path");
-	for (unsigned int i = 0; i < f->path.depth; i++)
-		printf(" %u", f->path.node[i]);
-	printf(", match %u, effect %u, entered %u", f->match, f->effect, f->entered);
-}
-
-/* The depth after the exits, -1 when match is not on the path */
-static int target_depth(const struct vtysh_node_path *p, enum node_type match)
-{
-	if (match == CONFIG_NODE)
-		return 0;
-	for (int i = (int)p->depth - 1; i >= 0; i--)
-		if (p->node[i] == match)
-			return i + 1;
-	return -1;
-}
-
-static void check_context(const struct vtysh_node_path *p, enum node_type match,
-			  enum vtysh_node_effect eff, enum node_type entered)
-{
-	struct vtysh_node_path after;
-	unsigned int exits = 0xa5a5;
-	int target = target_depth(p, match);
+	enum node_type after = 0xa5a5;
+	unsigned int exits = 0xa5a5, end;
+	int dist = distance(parent, at, match);
 	bool ok, want;
 
-	memset(&after, 0xa5, sizeof(after));
-	ok = vtysh_deliver_context(p, match, eff, entered, &exits, &after);
+	ok = vtysh_deliver_context(parent, at, match, eff, entered, &exits, &after);
 
-	want = target >= 0 && !(eff == VTYSH_NODE_LEAVES && target == 0) &&
-	       !(eff == VTYSH_NODE_ENTERS &&
-		 (!config_node(entered) || target >= VTYSH_NODE_PATH_MAX));
+	want = dist >= 0 && !(eff == VTYSH_NODE_LEAVES && match == CONFIG_NODE) &&
+	       !(eff == VTYSH_NODE_ENTERS && (!config_node(entered) || depth(parent, entered) < 0));
 	if (ok != want)
-		xhit(X_REFUSE, p, match, eff, entered);
+		xhit(X_REFUSE, at, match, eff, entered);
 	if (!ok)
 		return;
 
-	if (exits != p->depth - (unsigned int)target ||
-	    (target > 0 && p->node[target - 1] != match))
-		xhit(X_IN_MATCH, p, match, eff, entered);
-	if (exits > p->depth)
-		xhit(X_NO_UNENTERED_EXIT, p, match, eff, entered);
-
 	{
-		unsigned int d = target;
-		bool same_prefix = true;
+		int n = at;
 
-		if (eff == VTYSH_NODE_LEAVES)
-			d = target - 1;
-		else if (eff == VTYSH_NODE_ENTERS)
-			d = target + 1;
-		for (unsigned int i = 0; i < d && i < (unsigned int)target; i++)
-			same_prefix &= after.node[i] == p->node[i];
-		if (after.depth != d || !same_prefix ||
-		    (eff == VTYSH_NODE_ENTERS && after.node[target] != entered))
-			xhit(X_AFTER, p, match, eff, entered);
+		for (unsigned int k = 0; k < exits && config_node(n); k++)
+			n = parent[n];
+		if ((int)exits != dist || n != match)
+			xhit(X_IN_MATCH, at, match, eff, entered);
 	}
+	if ((int)exits > depth(parent, at))
+		xhit(X_NO_UNENTERED_EXIT, at, match, eff, entered);
+
+	if ((eff == VTYSH_NODE_STAYS && after != (enum node_type)match) ||
+	    (eff == VTYSH_NODE_LEAVES && after != parent[match]) ||
+	    (eff == VTYSH_NODE_ENTERS && after != (enum node_type)entered))
+		xhit(X_AFTER, at, match, eff, entered);
+
+	if (eff == VTYSH_NODE_ENTERS && (!vtysh_deliver_context_end(parent, after, &end) ||
+					 (int)end != depth(parent, entered)))
+		xhit(X_REPLACE, at, match, eff, entered);
 }
+
+static void table_flat(enum node_type *parent)
+{
+	for (int n = 0; n < NODE_TYPE_MAX; n++)
+		parent[n] = CONFIG_NODE;
+}
+
+/* groups of four nodes, each the child of the one before it */
+static void table_groups(enum node_type *parent)
+{
+	for (int n = 0; n < NODE_TYPE_MAX; n++)
+		parent[n] = (n - CONFIG_NODE - 1) % 4 ? n - 1 : CONFIG_NODE;
+}
+
+static void table_chain(enum node_type *parent)
+{
+	for (int n = 0; n < NODE_TYPE_MAX; n++)
+		parent[n] = n > CONFIG_NODE + 1 ? n - 1 : CONFIG_NODE;
+}
+
+/* two nodes each other's parent, one node below a node of the view */
+static void table_cycle(enum node_type *parent)
+{
+	table_groups(parent);
+	parent[CONFIG_NODE + 1] = CONFIG_NODE + 2;
+	parent[CONFIG_NODE + 2] = CONFIG_NODE + 1;
+}
+
+static void table_view(enum node_type *parent)
+{
+	table_groups(parent);
+	parent[CONFIG_NODE + 5] = VIEW_NODE;
+}
+
+static const struct {
+	const char *name;
+	void (*make)(enum node_type *parent);
+} tables[] = {
+	{ "flat", table_flat },	  { "groups", table_groups }, { "chain", table_chain },
+	{ "cycle", table_cycle }, { "view", table_view },
+};
 
 static bool walk_context(void)
 {
-	unsigned long cells = 0, cases = 0, deep = 0;
+	unsigned long cases = 0;
 	double t0 = seconds();
 	bool bad = false;
 
-	/* every path of no node or one node entered, every match, every effect and entry */
-	for (int top = CONFIG_NODE; top < NODE_TYPE_MAX; top++) {
-		struct vtysh_node_path p = {};
+	for (xtable = 0; xtable < array_size(tables); xtable++) {
+		enum node_type parent[NODE_TYPE_MAX];
 
-		if (top > CONFIG_NODE) {
-			p.depth = 1;
-			p.node[0] = top;
-		}
-		if (vtysh_deliver_context_end(&p) != p.depth)
-			xhit(X_END, &p, 0, 0, 0);
-		for (int m = 0; m < NODE_TYPE_MAX; m++)
-			for (int e = 0; e < VTYSH_NODE_EFFECT_COUNT; e++) {
-				cells++;
-				if (e != VTYSH_NODE_ENTERS) {
-					check_context(&p, m, e, CONFIG_NODE);
-					cases++;
-					continue;
-				}
-				for (int n = 0; n < NODE_TYPE_MAX; n++) {
-					check_context(&p, m, e, n);
-					cases++;
-				}
-			}
-	}
+		tables[xtable].make(parent);
+		for (int at = CONFIG_NODE; at < NODE_TYPE_MAX; at++) {
+			unsigned int end = 0xa5a5;
+			bool ok = vtysh_deliver_context_end(parent, at, &end);
+			int d = depth(parent, at);
 
-	/* every path of two nodes, entries into one node */
-	for (int a = CONFIG_NODE + 1; a < NODE_TYPE_MAX; a++)
-		for (int b = CONFIG_NODE + 1; b < NODE_TYPE_MAX; b++) {
-			struct vtysh_node_path p = { .depth = 2, .node = { a, b } };
-
-			if (vtysh_deliver_context_end(&p) != 2)
-				xhit(X_END, &p, 0, 0, 0);
+			if (ok != (d >= 0) || (ok && (int)end != d))
+				xhit(X_END, at, 0, 0, 0);
 			for (int m = 0; m < NODE_TYPE_MAX; m++)
 				for (int e = 0; e < VTYSH_NODE_EFFECT_COUNT; e++) {
-					check_context(&p, m, e, VTY_NODE);
-					deep++;
+					if (e != VTYSH_NODE_ENTERS) {
+						check_context(parent, at, m, e, CONFIG_NODE);
+						cases++;
+						continue;
+					}
+					for (int n = 0; n < NODE_TYPE_MAX; n++) {
+						check_context(parent, at, m, e, n);
+						cases++;
+					}
 				}
 		}
+	}
 
-	printf("node context: %d node types, %lu cells of path, match node and effect, %lu cases with every entered node, %lu cases on paths of two nodes, %.2f s\n",
-	       NODE_TYPE_MAX, cells, cases, deep, seconds() - t0);
+	printf("node context: %d node types, %zu tables of parents, %lu cases, %.2f s\n",
+	       NODE_TYPE_MAX, array_size(tables), cases, seconds() - t0);
 	for (int c = 0; c < X_COUNT; c++) {
 		if (xhits[c]) {
-			printf("  %s, broken %lu times, first: ", xcheck_names[c], xhits[c]);
-			print_xfirst(&xfirst[c]);
-			printf("\n");
+			const struct xfirst *f = &xfirst[c];
+
+			printf("  %s, broken %lu times, first: table %s, at %d, match %d, effect %d, entered %d\n",
+			       xcheck_names[c], xhits[c], tables[f->table].name, f->at, f->match,
+			       f->effect, f->entered);
 			bad = true;
 		}
 		printf("node context, %s: %s\n", xcheck_names[c], xhits[c] ? "failed" : "OK");
@@ -389,6 +572,14 @@ struct line {
 	enum node_type entered;
 };
 
+/* The registered parents the sequences use: flat but for these */
+static void table_named(enum node_type *parent)
+{
+	table_flat(parent);
+	parent[BGP_IPV4_NODE] = BGP_NODE;
+	parent[KEYCHAIN_KEY_NODE] = KEYCHAIN_NODE;
+}
+
 /* Append word to out, joined by "|" */
 static void join(char *out, size_t len, const char *word)
 {
@@ -405,22 +596,26 @@ static void join(char *out, size_t len, const char *word)
 /* mgmtd's stream with the exits vtysh writes, joined by "|" */
 static bool stream(const struct line *lines, unsigned int n, char *out, size_t len)
 {
-	struct vtysh_node_path p = {};
+	enum node_type parent[NODE_TYPE_MAX];
+	enum node_type at = CONFIG_NODE;
+	unsigned int exits;
 
+	table_named(parent);
 	out[0] = '\0';
 	for (unsigned int i = 0; i < n; i++) {
-		struct vtysh_node_path after;
-		unsigned int exits;
+		enum node_type after;
 
-		if (!vtysh_deliver_context(&p, lines[i].match, lines[i].effect, lines[i].entered,
-					   &exits, &after))
+		if (!vtysh_deliver_context(parent, at, lines[i].match, lines[i].effect,
+					   lines[i].entered, &exits, &after))
 			return false;
 		while (exits--)
 			join(out, len, "exit");
 		join(out, len, lines[i].text);
-		p = after;
+		at = after;
 	}
-	for (unsigned int exits = vtysh_deliver_context_end(&p); exits; exits--)
+	if (!vtysh_deliver_context_end(parent, at, &exits))
+		return false;
+	while (exits--)
 		join(out, len, "exit");
 	return true;
 }
@@ -481,6 +676,32 @@ static bool seq_off_path(void)
 	return !stream(lines, 2, out, sizeof(out));
 }
 
+/* key chain B is installed in the key node too and enters the chain node */
+static bool seq_key_chain_in_key(void)
+{
+	static const struct line lines[] = {
+		{ "key chain A", CONFIG_NODE, VTYSH_NODE_ENTERS, KEYCHAIN_NODE },
+		{ "key 1", KEYCHAIN_NODE, VTYSH_NODE_ENTERS, KEYCHAIN_KEY_NODE },
+		{ "key chain B", KEYCHAIN_KEY_NODE, VTYSH_NODE_ENTERS, KEYCHAIN_NODE },
+		{ "ip route 10.0.0.0/8 null0", CONFIG_NODE, VTYSH_NODE_STAYS, CONFIG_NODE },
+	};
+	char out[256];
+
+	return stream(lines, 4, out, sizeof(out)) &&
+	       !strcmp(out, "key chain A|key 1|key chain B|exit|ip route 10.0.0.0/8 null0");
+}
+
+static bool seq_key_chain_twice(void)
+{
+	static const struct line lines[] = {
+		{ "key chain A", CONFIG_NODE, VTYSH_NODE_ENTERS, KEYCHAIN_NODE },
+		{ "key chain B", KEYCHAIN_NODE, VTYSH_NODE_ENTERS, KEYCHAIN_NODE },
+	};
+	char out[256];
+
+	return stream(lines, 2, out, sizeof(out)) && !strcmp(out, "key chain A|key chain B|exit");
+}
+
 static const struct {
 	const char *name;
 	bool (*run)(void);
@@ -489,6 +710,8 @@ static const struct {
 	{ "nested nodes and a line of the parent", seq_nested },
 	{ "an exit in the stream", seq_explicit_exit },
 	{ "a match node the recipient never entered", seq_off_path },
+	{ "a key chain entered from a key", seq_key_chain_in_key },
+	{ "a key chain entered from a key chain", seq_key_chain_twice },
 };
 
 int main(void)
@@ -497,8 +720,9 @@ int main(void)
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	bad |= !walk_delivery();
+	bad |= !walk_connections();
 	bad |= !walk_context();
-	for (unsigned int i = 0; i < sizeof(seqs) / sizeof(seqs[0]); i++) {
+	for (unsigned int i = 0; i < array_size(seqs); i++) {
 		bool ok = seqs[i].run();
 
 		printf("sequence %s: %s\n", seqs[i].name, ok ? "OK" : "failed");
