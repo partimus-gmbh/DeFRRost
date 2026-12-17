@@ -59,8 +59,10 @@ def skip_on_failure(tgen):
 
 
 def l3vpn(name, routes, vrf=None):
-    "An l3vpn with the static routes routes."
-    entry = {"name": name, "frr-static:static-routes": {"route": list(routes)}}
+    "An l3vpn with the static routes routes, none when routes is empty."
+    entry = {"name": name}
+    if routes:
+        entry["frr-static:static-routes"] = {"route": list(routes)}
     if vrf:
         entry["vrf"] = vrf
     return entry
@@ -391,6 +393,89 @@ def test_zebra_restarted(tgen):
     finally:
         clear(r1)
         del_vrf(r1, "red")
+
+
+def red_with_r1_eth1(node):
+    "VRF red (table 10) made, r1-eth1 in it with its address."
+    make_vrf(node, "red", 10)
+    node.cmd_raises(
+        "ip link set r1-eth1 master red && ip addr replace 10.0.2.1/24 dev r1-eth1"
+    )
+
+
+def red_gone(node):
+    node.run(
+        "ip link set r1-eth1 nomaster; ip link del red; "
+        "ip addr replace 10.0.2.1/24 dev r1-eth1"
+    )
+
+
+def test_leak_into_a_vrf_made_again_right_after_a_commit(tgen):
+    """A route of the default l3vpn over a gateway of l3vpn T in VRF red
+    moves to distance 5 in one commit, and right after it red is deleted
+    and made again with r1-eth1: the route ends at distance 5 over the
+    gateway in the new red."""
+    r1 = tgen.gears["r1"]
+    clear(r1)
+    p = "10.51.0.0/16"
+    red_with_r1_eth1(r1)
+    try:
+        leak = {"address": GW2, "l3vpn": "T"}
+        put(
+            r1,
+            l3vpn("default", [{"prefix": p, "gateway": [leak]}]),
+            l3vpn("T", [], vrf="red"),
+        )
+        expect("before", lambda: rib_static(r1, p), [(1, [GW2])])
+        put(
+            r1,
+            l3vpn("default", [{"prefix": p, "gateway": [dict(leak, distance=5)]}]),
+            l3vpn("T", [], vrf="red"),
+        )
+        red_gone(r1)
+        red_with_r1_eth1(r1)
+        expect("after", lambda: rib_static(r1, p), [(5, [GW2])])
+    finally:
+        clear(r1)
+        red_gone(r1)
+
+
+def test_zebra_restarted_with_a_table_and_a_leak(tgen):
+    """zebra is killed and started again while staticd runs on: a route of
+    the kernel table 100 and a route over a gateway of another l3vpn's
+    VRF are in zebra again, each as configured."""
+    r1 = tgen.gears["r1"]
+    clear(r1)
+    red_with_r1_eth1(r1)
+    try:
+        default = l3vpn(
+            "default",
+            [{"prefix": "10.52.0.0/16", "gateway": [{"address": GW2, "l3vpn": "T"}]}],
+        )
+        default["frr-static:static-routes"]["table"] = [
+            {"id": 100, "route": [blackhole("10.53.0.0/16", distance=7)]}
+        ]
+        put(r1, default, l3vpn("T", [], vrf="red"))
+
+        def check():
+            got = {
+                "leak": rib_static(r1, "10.52.0.0/16"),
+                "table": rib_static(r1, "10.53.0.0/16", table=100),
+            }
+            want = {"leak": [(1, [GW2])], "table": [(7, ["blackhole"])]}
+            return None if got == want else got
+
+        _, result = topotest.run_and_expect(check, None, count=40, wait=0.5)
+        assert result is None, "before the restart, zebra holds %s" % result
+
+        kill_router_daemons(tgen, "r1", ["zebra"], save_config=False)
+        start_router_daemons(tgen, "r1", ["zebra"])
+
+        _, result = topotest.run_and_expect(check, None, count=60, wait=1)
+        assert result is None, "after the restart, zebra holds %s" % result
+    finally:
+        clear(r1)
+        red_gone(r1)
 
 
 if __name__ == "__main__":
