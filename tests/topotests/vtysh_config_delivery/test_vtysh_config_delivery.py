@@ -426,6 +426,26 @@ def test_abbreviated_exit_ends_the_read(tgen):
     assert "evpn mh mac-holdtime 1596" not in running(r1, "zebra"), out
 
 
+def test_input_read_once(tgen):
+    """vtysh reads a file once, before it forks a vtysh per daemon: every
+    daemon gets all of it, also when the file is a pipe."""
+    r1 = tgen.gears["r1"]
+    write_file(
+        r1,
+        "/tmp/once.conf",
+        "evpn mh mac-holdtime 1600\n" + sid_text(sid(3)),
+    )
+    status, out, err = r1.net.cmd_status(
+        "cat /tmp/once.conf | timeout 60 vtysh -f /dev/stdin", warn=False
+    )
+    assert status == 0, out + err
+
+    assert "evpn mh mac-holdtime 1600" in running(r1, "zebra"), out + err
+    assert mgmtd_holds_sid(r1, sid(3)), (
+        "mgmtd did not get its lines from the pipe:\n" + out + err
+    )
+
+
 def test_mdcli_refused_without_mgmtd(tgen):
     """The MD-CLI talks to mgmtd alone: a vtysh that leaves mgmtd out
     (-d of another daemon, a dry run) refuses its lines before it

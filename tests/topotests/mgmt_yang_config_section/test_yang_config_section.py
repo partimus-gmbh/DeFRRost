@@ -1293,24 +1293,31 @@ def put_parts(node, a, b):
     write_daemon_file(node, "/tmp/part-b", b)
 
 
-# what a reader says about a read error, by the place of the error
+# what vtysh -m, which reads the file line by line, says about a read
+# error, by the place of the error
 READ_ERROR = {
     "text": "Could not read the configuration file",
     "divider": "Could not read the YANG section",
     "object": "Could not read the YANG section",
 }
 
+# what a load (vtysh -f, also with -C) says: it reads its whole input once,
+# before it sends anything, wherever the error is
+LOAD_READ_ERROR = "%% Could not read the configuration file %s: "
+
 
 def test_section_read_error(tgen):
     """A read error in the text part, right after the divider or after a
     complete JSON object of the YANG section is no end of file: vtysh -C,
-    vtysh -m and vtysh -f fail with the reader's message and status, and a
-    reload (vtysh -m on its file) fails before it changes anything, its new
-    SID included. Running keeps T10. In the text part the reader has three
-    lines of the file by then: a reload that took them for the file would
-    remove the rest of the text (the static SID of r1/frr.conf) and
-    all of frr-services, so the reload goes first there. The same for vtysh
-    -f without mgmtd, where the child for mgmtd only looks for the section."""
+    vtysh -m and vtysh -f fail with status 13, vtysh -m with the message of
+    its reader, a load (-C, -f) with the one of its input, read whole before
+    anything is sent: nothing of the file is applied, its text part
+    included. A reload (vtysh -m on its file) fails before it changes
+    anything, its new SID included. Running keeps T10. In the text part the
+    reader has three lines of the file by then: a reload that took them for
+    the file would remove the rest of the text (the static SID of
+    r1/frr.conf) and all of frr-services, so the reload goes first there.
+    The same for vtysh -f without mgmtd: no vtysh per daemon starts."""
     r1 = tgen.gears["r1"]
     new_sid = "fcbb:bbbb:1:fe31::/64"
     text = text_part(r1) + "\n" + sid_text(new_sid)
@@ -1364,16 +1371,23 @@ def test_section_read_error(tgen):
                 logger.info("%s, %s: %d\n%s%s", where, args, status, out, err)
                 # vtysh's own status: 124 would be INJECT's timeout
                 assert status == 13, (where, args, status, out + err)
-                assert READ_ERROR[where] in out + err, (where, args, out + err)
+                if args.startswith("-m"):
+                    message = READ_ERROR[where]
+                else:
+                    message = LOAD_READ_ERROR % fifo
+                assert message in out + err, (where, args, out + err)
                 assert {MODULE: services(r1)} == EXPECTED, (where, args)
                 assert {MODULE: services(r1, "candidate")} == EXPECTED, (where, args)
-            r1.vtysh_cmd("configure terminal\n" + sid_text(new_sid, no=True))
+                assert sid_stays_absent(r1, new_sid), (
+                    "the text part applied",
+                    where,
+                    args,
+                )
             if where != "text":
                 reload(where)
 
         # mgmtd is not there for this vtysh (its socket directory has
-        # staticd only): the child for mgmtd looks for the section, the
-        # child for staticd reads the text, and both get the read error
+        # staticd only): the input is read before a vtysh per daemon starts
         a, b = read_error_parts(text, "text")
         put_parts(r1, a, b)
         r1.cmd_raises(
@@ -1386,8 +1400,8 @@ def test_section_read_error(tgen):
         status, out, err = r1.net.cmd_status(cmd, warn=False)
         logger.info("without mgmtd: %d\n%s%s", status, out, err)
         assert status == 13, (status, out + err)
-        assert "to find its YANG section" in out + err, out + err
-        assert READ_ERROR["text"] + " after line" in out + err, out + err
+        assert LOAD_READ_ERROR % fifo in out + err, out + err
+        assert "sending configuration" not in out + err, out + err
         assert {MODULE: services(r1)} == EXPECTED
     finally:
         os.unlink(script)
@@ -3045,17 +3059,6 @@ def check_initial_config(node, name):
     return "%s has no initial configuration from mgmtd: %s" % (name, state)
 
 
-def blocked_reading(node, pid, path):
-    """Whether process pid of node sleeps in a read of path:
-    /proc/PID/syscall gives the number of the call (read: 0 on x86_64, 63 on
-    arm64) and its arguments, the first the descriptor."""
-    fields = node.cmd("cat /proc/%s/syscall 2>/dev/null" % pid).split()
-    if len(fields) < 2 or fields[0] not in ("0", "63"):
-        return False
-    target = node.cmd("readlink /proc/%s/fd/%d 2>/dev/null" % (pid, int(fields[1], 16)))
-    return target.strip() == path
-
-
 def ended(proc):
     return None if proc.poll() is not None else "pid %d still runs" % proc.pid
 
@@ -3072,106 +3075,6 @@ def staticd_back(node):
         node.net.startRouterDaemons(["staticd"], replay_config=False)
     expect(check_initial_config, node, "staticd")
     expect(check_text_config, node)
-
-
-def test_a_backend_that_registers_during_a_load_waits_for_its_section(tgen):
-    """A backend that registers while a load of a file is between its text
-    part and its YANG section gets its initial configuration after the
-    section. The load keeps running locked from the text part to the
-    section: the init of the backend, which needs the locks of every engine,
-    finds running locked and retries. Without that the init took running
-    between the parts and the section was refused (exit 13, "could not lock
-    running DS"), its configuration only in the .yang-rejected file.
-
-    vtysh --no-fork reads the file from a FIFO whose writer stops after the
-    divider, so vtysh waits in a read for the section. staticd starts in that
-    wait. Its init comes 50 ms after it registered, and nothing else holds
-    a lock then: either the init retries, or staticd has its configuration
-    already."""
-    r1 = tgen.gears["r1"]
-    fifo = "/tmp/lock-span.fifo"
-    go = "/tmp/lock-span.go"
-    parts = ("/tmp/lock-span-a", "/tmp/lock-span-b")
-    pidfile = "/tmp/lock-span.pid"
-    out = "/tmp/lock-span.out"
-    head, sep, tail = with_section(text_part(r1), T20).partition("\n" + DIVIDER + "\n")
-    writer = load = None
-    try:
-        write_daemon_file(r1, parts[0], head + sep)
-        write_daemon_file(r1, parts[1], tail)
-        r1.cmd_raises("rm -f %s %s %s.yang-rejected" % (fifo, go, fifo))
-        r1.cmd_raises("mkfifo -m 0644 %s %s" % (fifo, go))
-        r1.net.killRouterDaemons(["staticd"])
-        offset = log_offset(r1, "mgmtd")
-        writer = r1.net.popen(
-            [
-                "sh",
-                "-c",
-                "exec 3>%s; cat %s >&3; read word < %s; cat %s >&3"
-                % (fifo, parts[0], go, parts[1]),
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        load = r1.net.popen(
-            [
-                "sh",
-                "-c",
-                "echo $$ > %s; exec vtysh --no-fork -f %s > %s 2>&1"
-                % (pidfile, fifo, out),
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-
-        def between_the_parts():
-            if not log_records(r1, "mgmtd", offset, ("XFRR_end_configuration",)):
-                return "mgmtd did not get the end of the text part"
-            pid = r1.cmd("cat %s 2>/dev/null" % pidfile).strip()
-            if not pid or not blocked_reading(r1, pid, fifo):
-                return "vtysh (pid %r) does not wait for the section" % pid
-            return None
-
-        expect(between_the_parts)
-
-        offset = log_offset(r1, "mgmtd")
-        error = r1.net.startRouterDaemons(["staticd"], replay_config=False)
-        assert error == "", "starting staticd: %s" % error
-        retries = ("init config of BE client 'staticd' will retry",)
-
-        def init_retries():
-            if log_records(r1, "mgmtd", offset, retries):
-                return None
-            return "the init of staticd did not find running locked: %s" % (
-                backend_state(r1, "staticd")
-            )
-
-        expect(init_retries)
-
-        r1.cmd_raises("echo go > %s" % go)
-        expect(ended, load)
-        output = r1.cmd("cat %s" % out)
-        assert load.returncode == 0, "vtysh -f exited %s\n%s" % (
-            load.returncode,
-            output,
-        )
-        rejected = r1.cmd("ls %s.yang-rejected 2>&1" % fifo)
-        assert "No such file" in rejected, (rejected, output)
-        assert l3vpns(r1) == ["T10", "T20"], services(r1)
-        expect(check_initial_config, r1, "staticd")
-        expect(check_text_config, r1)
-    finally:
-        stop(writer)
-        stop(load)
-        r1.cmd(
-            "rm -f %s %s %s.yang-rejected %s %s %s %s"
-            % (fifo, go, fifo, parts[0], parts[1], pidfile, out)
-        )
-        staticd_back(r1)
-        configure(r1, EXPECTED)
-    assert {MODULE: services(r1)} == EXPECTED
 
 
 def test_a_load_waits_for_the_initial_configuration_of_a_backend(tgen):
