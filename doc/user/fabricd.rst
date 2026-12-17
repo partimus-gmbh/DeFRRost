@@ -293,8 +293,6 @@ Alternative example:
 
 .. code-block:: frr
 
-   hostname fabricd
-
    router openfabric DEAD
      net 47.0023.0000.0003.0300.0100.0102.0304.0506.00
      lsp-lifetime 65535

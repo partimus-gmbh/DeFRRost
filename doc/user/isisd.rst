@@ -493,12 +493,8 @@ LSP, which shows a key change reaching every router:
 
 .. code-block:: frr
 
-   key chain isis
-    key 1
-     key-string a-secret
-     cryptographic-algorithm hmac-sha-256
-    exit
-   exit
+   /configure key-chains key-chain isis key 1 algorithm hmac-sha-256
+   /configure key-chains key-chain isis key 1 key-string a-secret
    !
    interface eth0
     ip router isis 1
@@ -978,9 +974,7 @@ First, the :file:`zebra.conf` part:
 
 .. code-block:: frr
 
-   hostname HOSTNAME
    password PASSWORD
-   log file /var/log/zebra.log
    !
    interface eth0
     ip address 10.2.2.2/24
@@ -1019,9 +1013,7 @@ Then the :file:`isisd.conf` itself:
 
 .. code-block:: frr
 
-   hostname HOSTNAME
    password PASSWORD
-   log file /var/log/isisd.log
    !
    !
    interface eth0
@@ -1042,9 +1034,7 @@ A Segment Routing configuration, with IPv4, IPv6, SRGB and MSD configuration.
 
 .. code-block:: frr
 
-   hostname HOSTNAME
    password PASSWORD
-   log file /var/log/isisd.log
    !
    !
    interface eth0
@@ -1070,9 +1060,7 @@ An SRv6 configuration:
 
 .. code-block:: frr
 
-   hostname HOSTNAME
    password PASSWORD
-   log file /var/log/isisd.log
    !
    !
    interface eth0

@@ -887,9 +887,11 @@ sure you have `debugging` level enabled:
 
 ::
 
-   config
-   log file /var/log/frr/frr.log debugging
-   log syslog debugging
+   edit-config exclusive
+   /configure system logging file path /var/log/frr/frr.log
+   /configure system logging file severity debug
+   /configure system logging syslog severity debug
+   commit
 
 You may also fine tune the debug messages by selecting one or more of the
 debug levels:
