@@ -508,6 +508,22 @@ static uint32_t *vrf_tables(size_t *n)
 	return tables;
 }
 
+bool static_pub_commit_known(const struct static_plan_nh *from, size_t nfrom,
+			     const struct static_plan_nh *to, size_t nto, bool from_unknown,
+			     struct static_pub_added *added)
+{
+	struct static_pub_dest dest = {};
+	struct static_pub_global g = global;
+	uint32_t *tables = vrf_tables(&g.nvrf_tables);
+	bool ok;
+
+	g.vrf_tables = tables;
+	ok = static_pub_commit_ok(&dest, VRF_DEFAULT, from, nfrom, to, nto, from_unknown, &g,
+				  added);
+	XFREE(MTYPE_STATIC_PUB_WORK, tables);
+	return ok;
+}
+
 static void flush_all(void)
 {
 	bool failed = false;

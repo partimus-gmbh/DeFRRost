@@ -81,7 +81,6 @@ static struct static_nht_hash_head static_nht_hash[1];
 
 /* Zebra structure to hold current status. */
 struct zclient *static_zclient;
-uint32_t zebra_ecmp_count = MULTIPATH_NUM;
 
 /* Interface addition message from zebra. */
 static int static_ifp_create(struct interface *ifp)
@@ -303,8 +302,6 @@ static void static_zebra_disconnected(struct zclient *zclient)
 
 static void static_zebra_capabilities(struct zclient_capabilities *cap)
 {
-	mpls_enabled = cap->mpls_enabled;
-	zebra_ecmp_count = cap->ecmp;
 	static_pub_capabilities(cap->mpls_enabled, cap->ecmp);
 }
 

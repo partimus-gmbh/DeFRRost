@@ -19,6 +19,7 @@ CASES = [
     "flush: 65536 pairs of placements, each send failing in turn, sent or buffered, then a retry or a delete",
     "resolution: each answer for a gateway zebra resolves in its RIB is sent, no other",
     "reasons: 1920 combinations of facts and paths, 168 active",
+    "commit: 8704 commits, 1520 refused as the rule",
     "e3: every sequence of up to 5 of 20 events keeps the invariants and recovers",
 ]
 

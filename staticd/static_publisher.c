@@ -319,6 +319,38 @@ static int hop_qcmp(const void *a, const void *b)
 }
 
 /*
+ * The reasons the configuration gives the path key under g: the members
+ * of nhs with that key, of table where table is given.
+ */
+static uint32_t config_reasons(const struct static_plan_nh *nhs, size_t n, const uint32_t *table,
+			       const struct static_pub_key *key, const struct static_pub_global *g)
+{
+	bool blackhole = false, forwarding = false, labels = false;
+	uint32_t reasons = 0;
+	size_t count = 0;
+
+	for (size_t i = 0; i < n; i++) {
+		struct static_pub_key k = key_of(&nhs[i]);
+
+		if (static_pub_key_cmp(&k, key) || (table && nhs[i].table != *table))
+			continue;
+		count++;
+		if (nhs[i].kind == STATIC_PLAN_BLACKHOLE)
+			blackhole = true;
+		else
+			forwarding = true;
+		labels = labels || nhs[i].num_labels;
+	}
+	if (g->capabilities && count > g->ecmp)
+		reasons |= STATIC_PUB_R_ECMP;
+	if (g->capabilities && labels && !g->mpls)
+		reasons |= STATIC_PUB_R_MPLS;
+	if (blackhole && forwarding)
+		reasons |= STATIC_PUB_R_BLACKHOLE;
+	return reasons;
+}
+
+/*
  * The image of the path of rec into image, its hops at hops: the path's
  * reasons returned, the image without hops where it has any.
  */
@@ -326,9 +358,6 @@ static uint32_t project_path(const struct static_pub_input *in, const struct sta
 			     uint32_t reasons, const struct static_pub_path_rec *rec,
 			     struct static_pub_hop *hops, struct static_pub_image *image)
 {
-	bool blackhole = false, forwarding = false, labels = false;
-	size_t count = 0;
-
 	*image = (struct static_pub_image){
 		.place = { .vrf_id = in->vrf_id, .table = in->dest->table },
 		.key = rec->key,
@@ -340,22 +369,11 @@ static uint32_t project_path(const struct static_pub_input *in, const struct sta
 
 		if (static_pub_key_cmp(&key, &rec->key))
 			continue;
-		count++;
 		image->tag = MAX(image->tag, nh->tag);
-		if (nh->kind == STATIC_PLAN_BLACKHOLE)
-			blackhole = true;
-		else
-			forwarding = true;
-		labels = labels || nh->num_labels;
 		if (static_pub_eligible(nh, &in->facts[i], g->generation))
 			hop_of(nh, &in->facts[i], &hops[image->nhops++]);
 	}
-	if (g->capabilities && count > g->ecmp)
-		reasons |= STATIC_PUB_R_ECMP;
-	if (g->capabilities && labels && !g->mpls)
-		reasons |= STATIC_PUB_R_MPLS;
-	if (blackhole && forwarding)
-		reasons |= STATIC_PUB_R_BLACKHOLE;
+	reasons |= config_reasons(in->nhs, in->n, NULL, &rec->key, g);
 	if (reasons)
 		image->nhops = 0;
 	qsort(image->hops, image->nhops, sizeof(*image->hops), hop_qcmp);
@@ -461,6 +479,45 @@ static void image_sends(const struct static_pub_input *in, uint32_t gen,
 		};
 	}
 	XFREE(MTYPE_STATIC_PUB_ORDER, scratch);
+}
+
+bool static_pub_commit_ok(const struct static_pub_dest *dest, vrf_id_t vrf_id,
+			  const struct static_plan_nh *from, size_t nfrom,
+			  const struct static_plan_nh *to, size_t nto, bool from_unknown,
+			  const struct static_pub_global *g, struct static_pub_added *added)
+{
+	struct static_pub_dest d = *dest;
+	struct static_pub_input in = { .dest = &d, .vrf_id = vrf_id };
+
+	if (from_unknown)
+		return true;
+	for (size_t i = 0; i < nto; i++) {
+		struct static_pub_key key = key_of(&to[i]);
+		uint32_t reasons, was = 0;
+
+		d.table = to[i].table;
+		reasons = (dest_reasons(&in, g) | config_reasons(to, nto, &d.table, &key, g)) &
+			  STATIC_PUB_R_REFUSED;
+		for (size_t j = 0; j < nfrom && !was; j++) {
+			struct static_pub_key k = key_of(&from[j]);
+
+			if (from[j].table == d.table && !static_pub_key_cmp(&k, &key))
+				was = dest_reasons(&in, g) |
+				      config_reasons(from, nfrom, &d.table, &key, g);
+		}
+		if (reasons & ~was) {
+			*added = (struct static_pub_added){ d.table, key, reasons & ~was, 0,
+							    g->ecmp };
+			for (size_t j = 0; j < nto; j++) {
+				struct static_pub_key k = key_of(&to[j]);
+
+				added->count += to[j].table == d.table &&
+						!static_pub_key_cmp(&k, &key);
+			}
+			return false;
+		}
+	}
+	return true;
 }
 
 void static_pub_phase_b(const struct static_pub_input *in, const struct static_pub_global *g,

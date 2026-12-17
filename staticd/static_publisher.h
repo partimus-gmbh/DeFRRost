@@ -280,6 +280,25 @@ extern bool static_pub_eligible(const struct static_plan_nh *nh, const struct st
 /* a blackhole beside a forwarding next hop */
 #define STATIC_PUB_R_BLACKHOLE (1u << 6)
 
+/*
+ * The reasons a commit may not add to a path: what zebra takes, under its
+ * capabilities when they are known. The others are run-time facts (the
+ * VRF inventory and the tables its VRFs hold) that hold a path inactive.
+ */
+#define STATIC_PUB_R_REFUSED (STATIC_PUB_R_ECMP | STATIC_PUB_R_MPLS | STATIC_PUB_R_BLACKHOLE)
+
+/*
+ * A path of a commit with a reason it did not have: its table, key, the
+ * reasons added, its count of next hops and zebra's ECMP limit.
+ */
+struct static_pub_added {
+	uint32_t table;
+	struct static_pub_key key;
+	uint32_t reasons;
+	size_t count;
+	uint32_t ecmp;
+};
+
 /* The facts of the connection to zebra. */
 struct static_pub_global {
 	/* the connection's generation: a new one at each disconnect */
@@ -294,6 +313,22 @@ struct static_pub_global {
 	const uint32_t *vrf_tables;
 	size_t nvrf_tables;
 };
+
+/*
+ * Whether a commit adds no reason to a path of the destination dest (its
+ * table aside) in the VRF vrf_id. from are the next hops of every table
+ * the running configuration has for it, to those of the candidate. A path
+ * (table and key) of to may not have a reason of STATIC_PUB_R_REFUSED
+ * under g that the same path of from does not have, so an unrelated
+ * commit is never refused because of a path admitted inactive earlier.
+ * from_unknown: from is not known to be what is committed (the full
+ * configuration a connecting process is proposed), nothing counts as
+ * added. Where a reason is added, the first such path into added.
+ */
+extern bool static_pub_commit_ok(const struct static_pub_dest *dest, vrf_id_t vrf_id,
+				 const struct static_plan_nh *from, size_t nfrom,
+				 const struct static_plan_nh *to, size_t nto, bool from_unknown,
+				 const struct static_pub_global *g, struct static_pub_added *added);
 
 /* What a send does. */
 enum static_pub_send_kind {

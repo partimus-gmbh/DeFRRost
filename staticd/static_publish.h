@@ -80,6 +80,14 @@ extern uint32_t static_pub_generation(void);
 /* The default VRF's table, told on this connection. */
 extern void static_pub_default_table(uint32_t table);
 
+/*
+ * static_pub_commit_ok() for a route's next hops from (running) and to (the
+ * candidate) under zebra's facts as known now.
+ */
+extern bool static_pub_commit_known(const struct static_plan_nh *from, size_t nfrom,
+				    const struct static_plan_nh *to, size_t nto, bool from_unknown,
+				    struct static_pub_added *added);
+
 /* The reasons (STATIC_PUB_R_*) as text into buf. */
 extern const char *static_pub_reasons_str(uint32_t reasons, char *buf, size_t size);
 

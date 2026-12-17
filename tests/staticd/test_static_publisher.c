@@ -1684,6 +1684,131 @@ static void reasons_cases(void)
 }
 
 /*
+ * The commit's decision: one destination, a path (distance 1) of each of
+ * four configurations (a gateway, two gateways, a gateway with a label, a
+ * gateway beside a blackhole) in each of four tables (the VRF's own, the
+ * default VRF's 254, another VRF's 100, a free 50), absent from running or
+ * there in any of them, under every combination of the facts (capabilities
+ * known or not, ECMP 1 or 2, MPLS or not, the default table known or not)
+ * and with running known to be committed or not. Beside it in both, a path
+ * of distance 2 with two gateways, inactive under ECMP 1. The rule: the
+ * commit is refused where the candidate's path has a reason running's path
+ * of the same table and key has not (the ECMP limit, labels without MPLS,
+ * a blackhole beside forwarding next hops), and running is known to be
+ * committed. A table that is not free never refuses: which VRF holds a
+ * table changes at run time, it holds the path inactive.
+ */
+#define C_CONFS 4
+static const uint32_t c_tables[] = { 0, 254, 100, 50 };
+static const uint32_t c_others[] = { 100 };
+
+/* The next hops of configuration conf in table into nhs (the distance 2 path first): their count. */
+static size_t c_config(int conf, uint32_t table, struct static_plan_nh *nhs)
+{
+	size_t n = 0;
+
+	for (int i = 0; i < 2; i++) {
+		member(M_A + i, 1, &nhs[n]);
+		nhs[n++].distance = 2;
+	}
+	if (conf < 0)
+		return n;
+	member(M_A, 0, &nhs[n]);
+	nhs[n].distance = 1;
+	nhs[n++].table = table;
+	if (conf == 1) {
+		member(M_B, 0, &nhs[n]);
+		nhs[n].distance = 1;
+		nhs[n++].table = table;
+	}
+	if (conf == 2)
+		nhs[n - 1].labels[nhs[n - 1].num_labels++] = 16001;
+	if (conf == 3) {
+		member(M_BH, 0, &nhs[n]);
+		nhs[n].distance = 1;
+		nhs[n++].table = table;
+	}
+	return n;
+}
+
+/* The rule's reasons of configuration conf (-1: none) in table under g that refuse. */
+static uint32_t c_reasons(int conf, uint32_t table, const struct static_pub_global *g)
+{
+	uint32_t r = 0;
+
+	if (conf < 0)
+		return 0;
+	/* a table another VRF holds is a fact of the VRF inventory: it never refuses */
+	(void)table;
+	/* a blackhole counts toward the set's size as well */
+	if (g->capabilities && (conf == 1 || conf == 3) && g->ecmp < 2)
+		r |= STATIC_PUB_R_ECMP;
+	if (g->capabilities && conf == 2 && !g->mpls)
+		r |= STATIC_PUB_R_MPLS;
+	if (conf == 3)
+		r |= STATIC_PUB_R_BLACKHOLE;
+	return r;
+}
+
+/*
+ * One commit under the facts c (bit 0 capabilities, 1 ECMP 2, 2 MPLS, 3
+ * the default table known, 4 running not known to be committed), from
+ * configuration fc in c_tables[ft] to tc in c_tables[tt]: whether the rule
+ * refuses it.
+ */
+static bool commit_case(unsigned int c, int fc, unsigned int ft, int tc, unsigned int tt)
+{
+	struct static_pub_global g = {
+		.generation = 1,
+		.capabilities = c & 1,
+		.ecmp = c & 2 ? 2 : 1,
+		.mpls = c & 4,
+		.default_table_known = c & 8,
+		.default_table = 254,
+		.vrf_tables = c_others,
+		.nvrf_tables = 1,
+	};
+	bool unknown = c & 16, ok, want;
+	struct static_pub_dest dest = { .vrf = "default", .afi = AFI_IP, .safi = SAFI_UNICAST };
+	struct static_plan_nh from[6], to[6];
+	size_t nfrom = c_config(fc, c_tables[ft], from), nto = c_config(tc, c_tables[tt], to);
+	struct static_pub_added added = {};
+	uint32_t was, now = c_reasons(tc, c_tables[tt], &g);
+
+	was = ft == tt ? c_reasons(fc, c_tables[ft], &g) : 0;
+	want = unknown || !(now & ~was);
+	ok = static_pub_commit_ok(&dest, VRF_DEFAULT, from, nfrom, to, nto, unknown, &g, &added);
+	if (ok != want)
+		fail("commit %x from %d in %u to %d in %u: ok %d, the rule %d", c, fc,
+		     c_tables[ft], tc, c_tables[tt], ok, want);
+	else if (!ok && (added.table != c_tables[tt] || added.key.distance != 1 ||
+			 added.reasons != (now & ~was)))
+		fail("commit %x from %d in %u to %d in %u: added %u/%u %x, the rule %u/1 %x", c,
+		     fc, c_tables[ft], tc, c_tables[tt], added.table, added.key.distance,
+		     added.reasons, c_tables[tt], now & ~was);
+	return !want;
+}
+
+static void commit_cases(void)
+{
+	unsigned long cases = 0, refused = 0;
+	char name[160];
+
+	group_ok = true;
+	/* from: none, or a configuration in a table; to: a configuration in a table */
+	for (unsigned int c = 0; c < 32; c++)
+		for (unsigned int f = 0; f < 1 + C_CONFS * 4; f++)
+			for (unsigned int t = 0; t < C_CONFS * 4; t++) {
+				cases++;
+				refused += commit_case(c, f ? (int)(f - 1) / 4 : -1,
+						       f ? (f - 1) % 4 : 0, t / 4, t % 4);
+			}
+	snprintfrr(name, sizeof(name), "commit: %lu commits, %lu refused as the rule", cases,
+		   refused);
+	check(name, group_ok);
+}
+
+/*
  * E3: sequences of up to five events through a model staticd, made of the
  * real collection, phase A, the flush (phase B and transition C) and the
  * retry timer, against a model zebra. Three configurations: A (a gateway
@@ -2505,6 +2630,7 @@ int main(int argc, char **argv)
 		flush_cases();
 		resolution_cases();
 		reasons_cases();
+		commit_cases();
 		e3_cases();
 	}
 

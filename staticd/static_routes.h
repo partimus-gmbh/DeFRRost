@@ -274,9 +274,6 @@ static inline void static_get_nh_type(enum static_nh_type stype, char *type,
 	};
 }
 
-extern bool mpls_enabled;
-extern uint32_t zebra_ecmp_count;
-
 extern struct zebra_privs_t static_privs;
 
 extern void static_fixup_vrf_ids(struct vrf *vrf);

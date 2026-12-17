@@ -25,6 +25,7 @@
 #include "staticd/static_model.h"
 #include "staticd/static_model_plan.h"
 #include "staticd/static_model_rules.h"
+#include "staticd/static_publish.h"
 #include "staticd/static_publisher.h"
 #include "staticd/static_routes.h"
 #include "staticd/static_vrf.h"
@@ -293,43 +294,54 @@ static const struct lyd_node *route_of(const struct lyd_node *node)
 	return NULL;
 }
 
-/* What zebra and the kernel take, on route: ECMP sets no larger than zebra's, labels with MPLS. */
-static int route_runtime_check(const struct lyd_node *route, char *errmsg, size_t errmsg_len)
+/* The next hops of route (NULL: none) into a new array: their count. */
+static size_t route_nhs(const struct lyd_node *route, struct static_plan_nh **nhs)
 {
-	size_t n = static_model_nh_count(route);
-	struct static_plan_nh *nhs = XCALLOC(MTYPE_STATIC_PLAN, (n + 1) * sizeof(*nhs));
-	struct static_plan_path *paths = XCALLOC(MTYPE_STATIC_PLAN, (n + 1) * sizeof(*paths));
-	size_t *idx = XCALLOC(MTYPE_STATIC_PLAN, (n + 1) * sizeof(*idx));
-	char path[XPATH_MAXLEN];
-	size_t np;
-	int ret = NB_OK;
+	size_t n = route ? static_model_nh_count(route) : 0;
 
-	n = static_model_read(route, nhs);
-	np = static_plan_paths(nhs, n, paths, idx);
-	yang_dnode_get_path(route, path, sizeof(path));
-	for (size_t i = 0; i < np && ret == NB_OK; i++)
-		if (paths[i].count > zebra_ecmp_count) {
-			snprintfrr(errmsg, errmsg_len,
-				   "%s: %zu next hops share distance %u and metric %u, zebra takes %u in one route",
-				   path, paths[i].count, paths[i].distance, paths[i].metric,
-				   zebra_ecmp_count);
-			ret = NB_ERR_VALIDATION;
-		}
-	for (size_t i = 0; i < n && ret == NB_OK; i++)
-		if (nhs[i].num_labels && !mpls_enabled) {
-			snprintfrr(errmsg, errmsg_len,
-				   "%s: MPLS labels, and MPLS is not on in the kernel", path);
-			ret = NB_ERR_VALIDATION;
-		}
-	XFREE(MTYPE_STATIC_PLAN, nhs);
-	XFREE(MTYPE_STATIC_PLAN, paths);
-	XFREE(MTYPE_STATIC_PLAN, idx);
-	return ret;
+	*nhs = XCALLOC(MTYPE_STATIC_PLAN, (n + 1) * sizeof(**nhs));
+	return route ? static_model_read(route, *nhs) : 0;
 }
 
 /*
- * staticd's check of a commit: the rules mgmtd runs, and what zebra and
- * the kernel take on each route the commit changes.
+ * Whether the commit may take route as the candidate has it (to), running
+ * having from (NULL: none there): the commit adds no reason to its paths,
+ * or the transaction is one whose configuration is taken as it is
+ * (nb_runtime_check()).
+ */
+static int route_runtime_check(const struct lyd_node *from, const struct lyd_node *to,
+			       char *errmsg, size_t errmsg_len)
+{
+	const struct nb_context *context = nb_validate_candidate_context();
+	struct static_plan_nh *fnhs, *tnhs;
+	size_t nf = route_nhs(from, &fnhs), nt = route_nhs(to, &tnhs);
+	struct static_pub_added added = {};
+	char path[XPATH_MAXLEN], why[256];
+	bool ok;
+
+	ok = static_pub_commit_known(fnhs, nf, tnhs, nt, context && context->connect_proposed,
+				     &added);
+	XFREE(MTYPE_STATIC_PLAN, fnhs);
+	XFREE(MTYPE_STATIC_PLAN, tnhs);
+	if (nb_runtime_check(context, ok) != NB_RUNTIME_REFUSE)
+		return NB_OK;
+	yang_dnode_get_path(to, path, sizeof(path));
+	if (added.reasons & STATIC_PUB_R_ECMP)
+		snprintfrr(errmsg, errmsg_len,
+			   "%s: %zu next hops share distance %u and metric %u, zebra takes %u in one route",
+			   path, added.count, added.key.distance, added.key.metric, added.ecmp);
+	else
+		snprintfrr(errmsg, errmsg_len,
+			   "%s: distance %u and metric %u would be inactive: %s", path,
+			   added.key.distance, added.key.metric,
+			   static_pub_reasons_str(added.reasons, why, sizeof(why)));
+	return NB_ERR_VALIDATION;
+}
+
+/*
+ * staticd's check of a commit: the rules mgmtd runs, and that the commit
+ * makes no path of a route it changes inactive by what zebra and the
+ * kernel take.
  */
 static int static_model_staticd_validate(const struct nb_config *candidate,
 					 const struct nb_config_cbs *changes, char *errmsg,
@@ -348,7 +360,8 @@ static int static_model_staticd_validate(const struct nb_config *candidate,
 		/* a change's node may be of the previous configuration */
 		yang_dnode_get_path(route, path, sizeof(path));
 		cand = yang_dnode_get(candidate->dnode, path);
-		if (cand && route_runtime_check(cand, errmsg, errmsg_len) != NB_OK)
+		if (cand && route_runtime_check(yang_dnode_get(running_config->dnode, path), cand,
+						errmsg, errmsg_len) != NB_OK)
 			return NB_ERR_VALIDATION;
 	}
 	return NB_OK;
