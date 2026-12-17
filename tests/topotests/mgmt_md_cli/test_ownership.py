@@ -739,35 +739,30 @@ def test_refused_command_leaves_no_edits(tgen):
     ]
     valid = "fcbb:bbbb:1:fea4::/64"
     header = [{"send": line} for line in sid_header()]
-    res = terminal(
-        r1,
-        [
-            {"send": "configure terminal file-lock"},
-            {"send": "XFRR_start_configuration"},
-        ]
-        + header
-        + [
-            {"send": malformed(refused[0])},
-            candidate_sids(),
-            {"send": "XFRR_end_configuration"},
-            {"send": "end"},
-            {"send": "configure terminal file-lock"},
-            {"send": "XFRR_start_configuration"},
-        ]
-        + header
-        + [
-            {"send": SID_LINE % valid},
-            {"send": malformed(refused[1])},
-            candidate_sids(),
-            {"send": "XFRR_end_configuration"},
-            {"send": "end"},
-        ],
+    # the session goes back to the top of the configuration before the end
+    # marker, as the text of a load does
+    back = [{"send": "exit"}] * len(header)
+    begin = [
+        {"send": "configure terminal file-lock"},
+        {"send": "XFRR_start_configuration"},
+    ]
+    first = begin + header + [{"send": malformed(refused[0])}, candidate_sids()]
+    first += back + [{"send": "XFRR_end_configuration"}, {"send": "end"}]
+    second = begin + header + [{"send": SID_LINE % valid}]
+    second += [{"send": malformed(refused[1])}, candidate_sids()]
+    second += back + [{"send": "XFRR_end_configuration"}, {"send": "end"}]
+    res = terminal(r1, first + second)
+    one = len(begin) + len(header)
+    two = len(first) + one + 1
+    assert "%" in res[one], "the malformed SID was taken: " + res[one]
+    assert refused[0] not in res[one + 1], (
+        "the refused SID is in candidate: " + res[one + 1]
     )
-    assert "%" in res[5], "the malformed SID was taken: " + res[5]
-    assert refused[0] not in res[6], "the refused SID is in candidate: " + res[6]
-    assert "%" in res[15], "the malformed SID was taken: " + res[15]
-    assert refused[1] not in res[16], "the refused SID is in candidate: " + res[16]
-    assert valid in res[16], "the valid SID is not in candidate: " + res[16]
+    assert "%" in res[two], "the malformed SID was taken: " + res[two]
+    assert refused[1] not in res[two + 1], (
+        "the refused SID is in candidate: " + res[two + 1]
+    )
+    assert valid in res[two + 1], "the valid SID is not in candidate: " + res[two + 1]
     expect_sid(r1, valid)
     lines = sid_header() + [malformed(refused[2])]
     out = r1.cmd(
