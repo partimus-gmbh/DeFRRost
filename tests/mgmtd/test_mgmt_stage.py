@@ -11,11 +11,15 @@ class TestMgmtStage(frrtest.TestMultiOut):
 
 # The checks of test_mgmt_stage.c, in the order the program prints them.
 CHECKS = [
-    "the step as the table says",
-    "no step commits or flushes",
+    "the dispatch as the table says",
+    "the step after a handler as the table says",
+    "no decision commits or flushes",
+    "a deferred, refused or direct-block line is never run",
+    "only a matched line that is not run is recorded",
     "a deferred line never edits",
     "a model line never goes direct",
     "a refused, unmatched or sticky line refuses",
+    "a handler that ran where it must not refuses, its result unread",
     "only a success continues",
     "a refusal has a reason the load hears",
     "the direct depth changes only with a direct line and never below zero",

@@ -8,11 +8,16 @@
  * enters a node in its positive form and edits in its negative one, a
  * deferred line is one of mgmtd's direct lines (vty, password, debug), run
  * after an accepted load, and a refused line has no place in a load.
- * mgmt_stage_line_step() decides from the line's class, what it returned,
- * the sticky flag of the edit primitives, the node it entered or left and
- * whether it is inside a block of direct lines, what staging does with it.
- * mgmt_stage_end() decides at the end of the stream. Staging never commits
- * and never flushes: the load commits its target once.
+ *
+ * A line is decided twice. mgmt_stage_line_dispatch() decides before any
+ * handler, from whether the line matched in the current node, its class,
+ * the sticky flag of the edit primitives, the node change its class gives
+ * and whether it is inside a block of direct lines: run its handler, record
+ * it as a direct line (never run in staging, its node change simulated), or
+ * refuse it. mgmt_stage_line_step() decides after a handler ran, from what
+ * it returned and the sticky flag. mgmt_stage_end() decides at the end of
+ * the stream. Staging never commits and never flushes: the load commits its
+ * target once.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -37,10 +42,7 @@ enum mgmt_stage_class {
 	MGMT_STAGE_CLASS_COUNT,
 };
 
-/*
- * What the line gave: its handler's result, or for a line whose handler
- * staging does not run (deferred, refused) whether it matched.
- */
+/* What the line's handler returned */
 enum mgmt_stage_result {
 	MGMT_STAGE_SUCCESS,
 	MGMT_STAGE_NOTHING_TODO, /* a success without an edit */
@@ -57,16 +59,32 @@ enum mgmt_stage_node {
 	MGMT_STAGE_NODE_COUNT,
 };
 
-struct mgmt_stage_line {
+/*
+ * A line as staging matched it in the current node, before any handler
+ * runs. node: for a line staging does not run, the node change its class
+ * entry gives (a deferred line that opens a block of direct lines enters,
+ * an exit leaves).
+ */
+struct mgmt_stage_match {
+	bool matched; /* it matched one element in the current node */
 	enum mgmt_stage_class cls;
-	enum mgmt_stage_result result;
-	bool sticky; /* an edit primitive failed, during this line or before */
+	bool sticky; /* an edit primitive failed before this line */
 	enum mgmt_stage_node node;
 	bool in_direct; /* inside a block of direct lines (line vty) */
 };
 
+/* A line whose handler ran */
+struct mgmt_stage_line {
+	enum mgmt_stage_class cls;
+	enum mgmt_stage_result result;
+	bool sticky; /* an edit primitive failed, during this line or before */
+	enum mgmt_stage_node node; /* the node change the handler made */
+	bool in_direct;
+};
+
 enum mgmt_stage_action {
 	MGMT_STAGE_CONTINUE,	  /* the next line */
+	MGMT_STAGE_RUN,		  /* run the handler, then mgmt_stage_line_step() */
 	MGMT_STAGE_RECORD_DIRECT, /* into the stream of direct lines, with its node and number */
 	MGMT_STAGE_REFUSE,	  /* the load is refused, naming the line */
 	MGMT_STAGE_ACTION_COUNT,
@@ -92,6 +110,11 @@ struct mgmt_stage_step {
 	bool flushes;	  /* never: no batch, no pending commit */
 };
 
+/* Before any handler: run, record or refuse the line */
+extern void mgmt_stage_line_dispatch(const struct mgmt_stage_match *match,
+				     struct mgmt_stage_step *step);
+
+/* After the handler of a line that dispatch said to run */
 extern void mgmt_stage_line_step(const struct mgmt_stage_line *line, struct mgmt_stage_step *step);
 
 /* The end of the classic lines */

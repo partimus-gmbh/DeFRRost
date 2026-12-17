@@ -54,6 +54,12 @@ static void step_direct(const struct mgmt_stage_line *line, struct mgmt_stage_st
 	step->direct_depth = change;
 }
 
+void mgmt_stage_line_dispatch(const struct mgmt_stage_match *match, struct mgmt_stage_step *step)
+{
+	memset(step, 0, sizeof(*step));
+	step->action = MGMT_STAGE_RUN;
+}
+
 void mgmt_stage_line_step(const struct mgmt_stage_line *line, struct mgmt_stage_step *step)
 {
 	memset(step, 0, sizeof(*step));
