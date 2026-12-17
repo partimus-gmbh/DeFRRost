@@ -146,15 +146,15 @@ def test_zebra_kernel_route_vrf():
     step("Add routes in table 1")
     r1.run("ip route add blackhole default table {}".format(table_id))
 
-    static_model.vtysh_cmd(
-        r1,
-        """
-configure terminal
- ip route 10.0.0.0/24 blackhole table {}
- ip route 10.1.0.0/24 192.168.211.254 nexthop-vrf default table {}
-""".format(
-            table_id, table_id
-        ),
+    r1.vtysh_cmd(
+        "sharp install routes 10.0.0.0 nexthop 192.168.212.254 1 table {}".format(
+            table_id
+        )
+    )
+    r1.vtysh_cmd(
+        "sharp install routes 10.1.0.0 nexthop 192.168.211.254 1 table {}".format(
+            table_id
+        )
     )
 
     json_file = "{}/r1/v4_route_table_1_no_vrf.json".format(CWD)
