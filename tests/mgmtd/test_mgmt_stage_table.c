@@ -19,7 +19,10 @@
  *   what both said kept in the outcome;
  * - IS-IS lines on a classic vty in a batch: reads of a leaf with a default
  *   that a `no` line removed or that a container was made without, and the
- *   lines their handler declines, which fail there too.
+ *   lines their handler declines, which fail there too;
+ * - what the lookups build from the table is released by
+ *   mgmt_stage_class_fini(): every memory counter is back where it was
+ *   before the first lookup.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -42,6 +45,7 @@
 #include "lib/keychain.h"
 #include "lib/lib_errors.h"
 #include "lib/lib_vty.h"
+#include "lib/memory.h"
 #include "lib/mgmt_be_client.h"
 #include "lib/model_driven.h"
 #include "lib/northbound.h"
@@ -423,6 +427,7 @@ enum check {
 	C_SEQ_DECLINED,
 	C_SEQ_NO_OP,
 	C_SEQ_NOTE,
+	C_FINI,
 	C_COUNT,
 };
 
@@ -443,6 +448,7 @@ static const char *const check_names[C_COUNT] = {
 	"a line its handler declines refuses with what the handler said",
 	"an intentional no-op stages, what it said kept",
 	"an accepted line's warning is kept with its line",
+	"the table's release leaves nothing of it",
 };
 
 static unsigned long hits[C_COUNT];
@@ -841,6 +847,70 @@ static const struct read_case read_cases[] = {
 	},
 };
 
+/* The allocation counts of every memory type, in qmem_walk()'s order */
+struct mem_counts {
+	size_t n;
+	size_t count[2048];
+	const char *name[2048];
+};
+
+static int count_type(void *arg, struct memgroup *mg, struct memtype *mt)
+{
+	struct mem_counts *c = arg;
+
+	if (mt && c->n < array_size(c->count)) {
+		c->name[c->n] = mt->name;
+		c->count[c->n++] = mt->n_alloc;
+	}
+	return 0;
+}
+
+static void mem_counts(struct mem_counts *c)
+{
+	c->n = 0;
+	qmem_walk(count_type, c);
+}
+
+/* The first memory type whose count differs, -1 when none does */
+static int mem_differs(const struct mem_counts *a, const struct mem_counts *b)
+{
+	if (a->n != b->n)
+		return (int)MIN(a->n, b->n);
+	for (size_t i = 0; i < a->n; i++)
+		if (a->count[i] != b->count[i])
+			return (int)i;
+	return -1;
+}
+
+/*
+ * A lookup builds what the table needs, its release takes all of it back:
+ * nothing else allocates between the two snapshots.
+ */
+static void walk_fini(void)
+{
+	static struct mem_counts before, built, after;
+	size_t entries;
+	int at;
+
+	mgmt_stage_class_fini();
+	mem_counts(&before);
+	entries = mgmt_stage_class_count(CONFIG_NODE, "interface IFNAME");
+	mem_counts(&built);
+	mgmt_stage_class_fini();
+	mem_counts(&after);
+	if (mem_differs(&before, &built) < 0)
+		hit(C_FINI, "a lookup allocated nothing: the check measures nothing");
+	at = mem_differs(&before, &after);
+	if (at >= 0)
+		hit(C_FINI, "%s: %zu allocations before the lookup, %zu after the release",
+		    at < (int)after.n ? after.name[at] : "a memory type",
+		    at < (int)before.n ? before.count[at] : 0,
+		    at < (int)after.n ? after.count[at] : 0);
+	/* a lookup after the release builds the table again */
+	if (mgmt_stage_class_count(CONFIG_NODE, "interface IFNAME") != entries)
+		hit(C_FINI, "a lookup after the release answers otherwise");
+}
+
 int main(int argc, char **argv)
 {
 	bool bad = false;
@@ -855,6 +925,7 @@ int main(int argc, char **argv)
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	printf("stage table: %zu entries\n", mgmt_stage_class_table_len);
+	walk_fini();
 	walk_classes();
 	walk_sequences();
 	for (int c = 0; c < C_COUNT; c++) {

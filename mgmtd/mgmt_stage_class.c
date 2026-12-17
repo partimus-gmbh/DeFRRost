@@ -108,3 +108,7 @@ size_t mgmt_stage_class_count(enum node_type node, const char *string)
 
 	return found ? found->count : 0;
 }
+
+void mgmt_stage_class_fini(void)
+{
+}

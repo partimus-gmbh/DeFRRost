@@ -27,6 +27,7 @@ CHECKS = [
     "a line its handler declines refuses with what the handler said",
     "an intentional no-op stages, what it said kept",
     "an accepted line's warning is kept with its line",
+    "the table's release leaves nothing of it",
     "isis periodic-csnp reads the network type a no-line removed",
     "isis periodic-csnp reads the CSNP interval a no-line removed",
     "isis csnp-interval reads the network type a no-line removed",

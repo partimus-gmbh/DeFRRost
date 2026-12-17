@@ -45,6 +45,12 @@ extern const struct mgmt_stage_class_entry *mgmt_stage_class_lookup(enum node_ty
 /* The entries of node and string, in the table's order (for the check) */
 extern size_t mgmt_stage_class_count(enum node_type node, const char *string);
 
+/*
+ * Release what the lookups built from the table. A later lookup builds it
+ * again. mgmtd calls it at its end.
+ */
+extern void mgmt_stage_class_fini(void);
+
 #ifdef __cplusplus
 }
 #endif
