@@ -349,8 +349,8 @@ void static_delete_nexthop(struct static_nexthop *nh)
 
 	static_nexthop_list_del(&(pn->nexthop_list), nh);
 
-	/* Remove BFD session/configuration if any. */
-	bfd_sess_free(&nh->bsp);
+	/* the session ends with its hold-down */
+	static_next_hop_bfd_monitor_disable(nh);
 
 	static_nexthop_untrack(nh);
 

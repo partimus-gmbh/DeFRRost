@@ -95,9 +95,15 @@ static int static_ifp_destroy(struct interface *ifp)
 	return 0;
 }
 
+/*
+ * An address came or went: an automatic BFD source in that VRF may now
+ * resolve or resolve to another address, so each gateway that has one
+ * asks zebra again.
+ */
 static int interface_address_add(ZAPI_CALLBACK_ARGS)
 {
-	zebra_interface_address_read(cmd, zclient->ibuf, vrf_id);
+	if (zebra_interface_address_read(cmd, zclient->ibuf, vrf_id))
+		static_next_hop_bfd_source_recheck(vrf_id);
 
 	return 0;
 }
@@ -112,6 +118,7 @@ static int interface_address_delete(ZAPI_CALLBACK_ARGS)
 		return 0;
 
 	connected_free(&c);
+	static_next_hop_bfd_source_recheck(vrf_id);
 	return 0;
 }
 
@@ -243,7 +250,8 @@ static void static_zebra_nexthop_update(struct vrf *vrf, struct prefix *matched,
 {
 	struct static_nht_data *nhtd, lookup;
 
-	if (static_zclient->bfd_integration)
+	/* BFD packets follow unicast forwarding: the source comes from it alone */
+	if (static_zclient->bfd_integration && nhr->safi == SAFI_UNICAST)
 		bfd_nht_update(matched, nhr);
 
 	if (nhr->type == ZEBRA_ROUTE_CONNECT) {

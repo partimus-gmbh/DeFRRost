@@ -348,18 +348,14 @@ extern void static_get_nh_str(struct static_nexthop *nh, char *nexthop,
 /*
  * BFD integration.
  */
-extern void static_next_hop_bfd_source(struct static_nexthop *sn,
-				       const struct ipaddr *source);
-extern void static_next_hop_bfd_auto_source(struct static_nexthop *sn);
 /* Monitor sn with the settings bfd, or give its session these settings. */
 extern void static_next_hop_bfd_monitor_enable(struct static_nexthop *sn,
 					       const struct static_bfd_settings *bfd);
 extern void static_next_hop_bfd_monitor_disable(struct static_nexthop *sn);
 /* The VRF of sn came or went: its session follows it. */
 extern void static_next_hop_bfd_vrf(struct static_nexthop *sn);
-extern void static_next_hop_bfd_profile(struct static_nexthop *sn,
-					const char *name);
-extern void static_next_hop_bfd_multi_hop(struct static_nexthop *sn, bool mhop);
+/* A gateway in the VRF vrf_id with an automatic BFD source asks zebra again. */
+extern void static_next_hop_bfd_source_recheck(vrf_id_t vrf_id);
 
 /** Call this function after zebra client initialization. */
 extern void static_bfd_initialize(struct zclient *zc, struct event_loop *tm);

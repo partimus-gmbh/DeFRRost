@@ -26,6 +26,7 @@ enum static_bfd_holddown_cancel_reason {
 	STATIC_BFD_HLDN_CANCEL_BFD_UP = 1,
 	STATIC_BFD_HLDN_CANCEL_REARM = 2,
 	STATIC_BFD_HLDN_CANCEL_MONITOR_OFF = 3,
+	STATIC_BFD_HLDN_CANCEL_IDENTITY = 4,
 };
 
 static void static_bfd_holddown_timer_cancel(
@@ -54,6 +55,11 @@ static void static_bfd_holddown_timer_cancel(
 	case STATIC_BFD_HLDN_CANCEL_MONITOR_OFF:
 		DEBUGD(&static_dbg_bfd,
 		       "%s: BFD monitor disabled, cancelling admin-down hold-down timer",
+		       __func__);
+		break;
+	case STATIC_BFD_HLDN_CANCEL_IDENTITY:
+		DEBUGD(&static_dbg_bfd,
+		       "%s: BFD session changed its peer, cancelling admin-down hold-down timer",
 		       __func__);
 		break;
 	}
@@ -191,6 +197,22 @@ static void static_next_hop_bfd_updatecb(
 	static_next_hop_bfd_change(arg, bss);
 }
 
+/*
+ * The tuple of sn's session changed (lib or a setter changed it): what the
+ * old session said counts no more. The gate closes until the new session
+ * is up, a pending hold-down ends, the path is decided again. Running it
+ * twice changes nothing more, and it never frees the session.
+ */
+static void static_next_hop_bfd_identitycb(__attribute__((unused)) struct bfd_session_params *bsp,
+					   void *arg)
+{
+	struct static_nexthop *sn = arg;
+
+	static_bfd_holddown_timer_cancel(sn, STATIC_BFD_HLDN_CANCEL_IDENTITY);
+	sn->path_down = true;
+	static_pub_request(sn->pn->rn, sn->pn->table_id);
+}
+
 static inline int
 static_next_hop_type_to_family(const struct static_nexthop *sn)
 {
@@ -234,10 +256,16 @@ void static_next_hop_bfd_monitor_enable(struct static_nexthop *sn,
 	    sn->type == STATIC_IPV6_GATEWAY_IFNAME)
 		use_interface = true;
 
+	static_pub_hold();
 	/* Reconfigure or allocate new memory. */
-	if (sn->bsp == NULL)
+	if (sn->bsp == NULL) {
 		sn->bsp = bfd_sess_new(static_next_hop_bfd_updatecb, sn);
+		bfd_sess_set_identity_cb(sn->bsp, static_next_hop_bfd_identitycb);
+	}
 	sn->bfd = *bfd;
+
+	/* the VRF first: a cached automatic source is of the session's VRF */
+	bfd_sess_set_vrf(sn->bsp, sn->nh_vrf_id);
 
 	if (onlink || mhop == false)
 		bfd_sess_set_auto_source(sn->bsp, false);
@@ -255,8 +283,6 @@ void static_next_hop_bfd_monitor_enable(struct static_nexthop *sn,
 	bfd_sess_set_interface(sn->bsp, use_interface ? sn->ifname : NULL);
 
 	bfd_sess_set_profile(sn->bsp, bfd->profile[0] ? bfd->profile : NULL);
-	/* the next hop's VRF: an unknown one holds the session back until it exists */
-	bfd_sess_set_vrf(sn->bsp, sn->nh_vrf_id);
 
 	bfd_sess_set_hop_count(sn->bsp, (onlink || mhop == false) ? 1 : 254);
 
@@ -269,6 +295,8 @@ void static_next_hop_bfd_monitor_enable(struct static_nexthop *sn,
 
 	/* Update current path status. */
 	sn->path_down = (bfd_sess_status(sn->bsp) != BSS_UP);
+	static_pub_request(sn->pn->rn, sn->pn->table_id);
+	static_pub_release();
 }
 
 void static_next_hop_bfd_monitor_disable(struct static_nexthop *sn)
@@ -287,64 +315,41 @@ void static_next_hop_bfd_vrf(struct static_nexthop *sn)
 		return;
 
 	/* a session of an unknown VRF is held back until the VRF exists */
+	static_pub_hold();
 	bfd_sess_set_vrf(sn->bsp, sn->nh_vrf_id);
 	bfd_sess_install(sn->bsp);
+	static_pub_release();
 }
 
-void static_next_hop_bfd_source(struct static_nexthop *sn,
-				const struct ipaddr *source)
+/* The gateways of si in the VRF vrf_id with an automatic BFD source ask zebra again. */
+static void static_route_bfd_source_recheck(struct static_route_info *si, vrf_id_t vrf_id)
 {
-	int family;
+	struct static_nexthop *nh;
+	struct static_path *pn;
 
-	if (sn->bsp == NULL)
-		return;
-
-	family = static_next_hop_type_to_family(sn);
-	if (family == AF_UNSPEC)
-		return;
-
-	sn->bfd.has_source = true;
-	sn->bfd.source = *source;
-	bfd_sess_set_auto_source(sn->bsp, false);
-	if (family == AF_INET)
-		bfd_sess_set_ipv4_addrs(sn->bsp, &source->ip._v4_addr,
-					&sn->addr.ipv4);
-	else if (family == AF_INET6)
-		bfd_sess_set_ipv6_addrs(sn->bsp, &source->ip._v6_addr,
-					&sn->addr.ipv6);
-
-	bfd_sess_install(sn->bsp);
+	frr_each (static_path_list, &si->path_list, pn)
+		frr_each (static_nexthop_list, &pn->nexthop_list, nh)
+			if (nh->bsp && nh->nh_vrf_id == vrf_id && bfd_sess_auto_source(nh->bsp))
+				static_zebra_nht_ask_again(nh);
 }
 
-void static_next_hop_bfd_auto_source(struct static_nexthop *sn)
+void static_next_hop_bfd_source_recheck(vrf_id_t vrf_id)
 {
-	if (sn->bsp == NULL)
-		return;
+	struct route_table *stable;
+	struct static_vrf *svrf;
+	struct route_node *rn;
+	afi_t afi;
+	safi_t safi;
 
-	sn->bfd.has_source = false;
-	memset(&sn->bfd.source, 0, sizeof(sn->bfd.source));
-	bfd_sess_set_auto_source(sn->bsp, true);
-	bfd_sess_install(sn->bsp);
-}
-
-void static_next_hop_bfd_multi_hop(struct static_nexthop *sn, bool mhop)
-{
-	if (sn->bsp == NULL)
-		return;
-
-	sn->bfd.multi_hop = mhop;
-	bfd_sess_set_hop_count(sn->bsp, mhop ? 254 : 1);
-	bfd_sess_install(sn->bsp);
-}
-
-void static_next_hop_bfd_profile(struct static_nexthop *sn, const char *name)
-{
-	if (sn->bsp == NULL)
-		return;
-
-	strlcpy(sn->bfd.profile, name ? name : "", sizeof(sn->bfd.profile));
-	bfd_sess_set_profile(sn->bsp, name);
-	bfd_sess_install(sn->bsp);
+	RB_FOREACH (svrf, svrf_name_head, &svrfs)
+		FOREACH_AFI_SAFI (afi, safi) {
+			stable = svrf->stable[afi][safi];
+			if (!stable)
+				continue;
+			for (rn = route_top(stable); rn; rn = srcdest_route_next(rn))
+				if (rn->info)
+					static_route_bfd_source_recheck(rn->info, vrf_id);
+		}
 }
 
 void static_bfd_initialize(struct zclient *zc, struct event_loop *tm)
