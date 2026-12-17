@@ -73,6 +73,12 @@ struct mgmt_be_client_adapter {
 	bool cfg_unsynced;
 	/* mgmtd sent it CFG_INIT_DONE on this connection */
 	bool cfg_init_sent;
+	/*
+	 * Commits mgmtd ended while it waited for this backend's validation,
+	 * oldest first, until the backend acknowledged the end (darr, see
+	 * mgmtd/mgmt_be_reply.h): their replies may still come.
+	 */
+	uint64_t *ended_txns;
 
 	LIST_ENTRY(mgmt_be_client_adapter) link;
 };

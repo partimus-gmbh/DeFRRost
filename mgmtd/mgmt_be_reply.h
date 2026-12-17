@@ -74,7 +74,9 @@ extern struct mgmt_be_reply_answer mgmt_be_reply_decide(enum mgmt_be_reply_kind 
 
 /*
  * A commit ends while the backend is in state @state: true when mgmtd
- * remembers the commit for the backend's reply.
+ * remembers the commit for the backend's reply. It is remembered until the
+ * backend acknowledges the end (struct mgmt_be_reply_answer, acked) or its
+ * connection goes.
  */
 extern bool mgmt_be_reply_end_remembers(enum mgmt_be_reply_txn state);
 

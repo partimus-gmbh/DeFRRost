@@ -223,7 +223,7 @@ void txn_cfg_cleanup(struct txn_req *txn_req)
 	enum mgmt_commit_phase phase;
 	mgmt_be_client_id_t id;
 	uint64_t txn_id = txn_req->txn->txn_id;
-	uint64_t clients;
+	uint64_t clients, waited;
 
 	_dbg("Deleting COMMITCFG req-id: %" PRIu64 " txn-id: %" PRIu64, txn_req->req_id, txn_id);
 
@@ -290,10 +290,16 @@ void txn_cfg_cleanup(struct txn_req *txn_req)
 	case MGMTD_COMMIT_PHASE_SEND_CFG:
 		/* cache and clear the bits as they are checked on client disconnect */
 		clients = ccreq->clients;
+		waited = ccreq->clients_wait;
 		ccreq->clients_wait = 0;
 		ccreq->clients = 0;
 		ccreq->proposed = 0;
 		FOREACH_BE_ADAPTER_BITS (id, adapter, clients) {
+			/* its reply may cross the end */
+			if (mgmt_be_reply_end_remembers(IS_IDBIT_SET(waited, id)
+								? MGMT_BE_REPLY_TXN_VALIDATE_WAIT
+								: MGMT_BE_REPLY_TXN_VALIDATE_DONE))
+				darr_push(adapter->ended_txns, txn_id);
 			if (!txn_cfg_send_txn_delete(adapter, txn_id))
 				continue;
 			_dbg("Disconnect client: %s for txn-id: %" PRIu64
@@ -1009,8 +1015,14 @@ static struct txn_req_commit *txn_cfg_reply_check(uint64_t txn_id,
 {
 	struct txn_req_commit *ccreq;
 	enum mgmt_be_reply_txn state = txn_cfg_reply_state(txn_id, adapter, &ccreq);
+	struct mgmt_be_reply_answer answer;
 
-	switch (mgmt_be_reply_decide(kind, state, txn_id, NULL, 0).verdict) {
+	answer = mgmt_be_reply_decide(kind, state, txn_id, adapter->ended_txns,
+				      darr_len(adapter->ended_txns));
+	if (answer.acked)
+		darr_remove_n(adapter->ended_txns, 0, answer.acked);
+
+	switch (answer.verdict) {
 	case MGMT_BE_REPLY_TAKE:
 		return ccreq;
 	case MGMT_BE_REPLY_LATE:
@@ -1046,6 +1058,8 @@ static void txn_cfg_handle_cfg_reply(struct txn_req_commit *ccreq, bool success,
 		_dbg("CFG_REPLY from '%s'", adapter->name);
 	else {
 		_log_err("CFG_REQ to '%s' failed err: %s", adapter->name, error_if_any ?: "None");
+		/* its refusal is its answer: nothing more comes from it for the commit */
+		UNSET_IDBIT(ccreq->clients_wait, adapter->id);
 		txn_finish_commit(ccreq, MGMTD_VALIDATION_ERROR,
 				  error_if_any ?: "config validation failed by backend daemon");
 		return;

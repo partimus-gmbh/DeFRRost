@@ -59,20 +59,45 @@ static enum mgmt_be_reply_verdict reply_verdict(enum mgmt_be_reply_kind kind,
 	return MGMT_BE_REPLY_RESET;
 }
 
+/*
+ * A backend handles its messages in order and one configuration
+ * transaction at a time, and mgmtd sends a commit's request only after the
+ * TXN_DELETE of every commit that ended before it. TXN_DELETE has no reply,
+ * so mgmtd sees it taken by what the backend sends after it: a reply to a
+ * commit that runs shows every end taken, the late reply to an ended
+ * commit every end sent before that commit's request. That reply is the
+ * backend's one answer to it, so it is acknowledged with it.
+ */
 struct mgmt_be_reply_answer mgmt_be_reply_decide(enum mgmt_be_reply_kind kind,
 						 enum mgmt_be_reply_txn state, uint64_t txn_id,
 						 const uint64_t *ended, size_t n_ended)
 {
 	struct mgmt_be_reply_answer answer = { .verdict = reply_verdict(kind, state) };
+	size_t i;
 
-	(void)txn_id;
-	(void)ended;
-	(void)n_ended;
+	if (state != MGMT_BE_REPLY_TXN_NONE && state != MGMT_BE_REPLY_TXN_OTHER) {
+		answer.acked = n_ended;
+		return answer;
+	}
+	/* an apply was never asked of a commit that ended while it validated */
+	if (kind == MGMT_BE_REPLY_APPLY)
+		return answer;
+	for (i = 0; i < n_ended; i++)
+		if (ended[i] == txn_id)
+			break;
+	if (i == n_ended)
+		return answer;
+	answer.verdict = MGMT_BE_REPLY_LATE;
+	answer.acked = i + 1;
 	return answer;
 }
 
+/*
+ * Only a commit that ends while it waits for the backend's validation can
+ * get a reply after its end: mgmtd resets a backend it waits for in the
+ * apply, and a backend that answered sends nothing more for the commit.
+ */
 bool mgmt_be_reply_end_remembers(enum mgmt_be_reply_txn state)
 {
-	(void)state;
-	return false;
+	return state == MGMT_BE_REPLY_TXN_VALIDATE_WAIT;
 }
