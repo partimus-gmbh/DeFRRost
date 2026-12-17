@@ -176,7 +176,7 @@ static int isis_iface_change_compute(struct vty *vty, void *arg)
 
 	if (!isis_iface_cfg_dnode(vty)) {
 		vty_out(vty, "ISIS is not enabled on this circuit\n");
-		return CMD_SUCCESS;
+		return CMD_WARNING_CONFIG_FAILED;
 	}
 	nb_cli_enqueue_change(vty, change->xpath, change->operation, change->value);
 	return CMD_SUCCESS;
@@ -184,7 +184,7 @@ static int isis_iface_change_compute(struct vty *vty, void *arg)
 
 /*
  * Apply the change if the interface has IS-IS enabled in the candidate, read
- * once the edit is admitted, else say that it has not.
+ * once the edit is admitted, else say that it has not and fail the line.
  */
 static int isis_iface_apply_change(struct vty *vty, const char *xpath, enum nb_operation operation,
 				   const char *value)
@@ -2733,7 +2733,7 @@ static int isis_periodic_csnp_compute(struct vty *vty, void *arg)
 
 	if (!dnode) {
 		vty_out(vty, "ISIS is not enabled on this circuit\n");
-		return CMD_SUCCESS;
+		return CMD_WARNING_CONFIG_FAILED;
 	}
 
 	interval_set = !isis_iface_leaf_is_default(dnode, "csnp-interval/level-1") ||
@@ -3771,12 +3771,12 @@ DEFPY_YANG(metric_type, metric_type_cmd,
 		type = "te-default";
 	} else if (delay) {
 		type = "min-uni-link-delay";
-	} else {
+	} else if (!no) {
 		vty_out(vty, "Error: unknown metric type\n");
-		return CMD_SUCCESS;
+		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	if (!igp)
+	if (!no && !igp)
 		vty_out(vty,
 			"Warning: this version can advertise a Flex-Algorithm Definition (FAD) with the %s metric.\n"
 			"However, participation in a Flex-Algorithm with such a metric is not yet supported.\n",
