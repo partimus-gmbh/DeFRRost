@@ -1,0 +1,396 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+Configuration load requests fed to mgmtd's vty directly.
+
+A client of mgmtd's vty socket sends a request as vtysh does: a begin word
+with the mode and whether the direct lines run, the payload in numbered
+base64 chunks, a submit word with its length and SHA-256 digest. mgmtd
+answers the submit with one line, "load-answer ...", its last line; notes
+come before it as "% ..." lines. Each case checks the answer, the code of
+the command and what running and the candidate hold afterwards: a replace,
+a merge (with a leaf mgmtd applies itself), a load that changes nothing,
+a refused line, a dirty candidate, a busy load, a sender that goes after
+its submit, the direct lines run, skipped and failing, and mgmtd ending
+inside the commit of a load.
+"""
+
+import base64
+import hashlib
+import json
+import os
+import signal
+import subprocess
+import sys
+
+import pytest
+from lib.fe_session import transactions
+from lib.md_cli import md_ok
+from lib.mgmt_apply_order import apply_state, hook, wait
+from lib.mgmt_edit import mgmtd_asan_reports
+from lib.topogen import Topogen
+from lib.topolog import logger
+
+pytestmark = [pytest.mark.mgmtd]
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+
+HOLD_VALIDATE = "mgmt backend test hold-validate"
+RELEASE_VALIDATE = "mgmt backend test release-validate"
+
+# The client inside the router's namespaces. argv[1]: the frames as JSON,
+# argv[2]: "read" to read every answer, "close" to close after the last
+# frame. Prints a JSON list of [frame, code, output] per answered frame.
+CLIENT = r"""
+import json, socket, sys
+
+def answer(sock):
+    data = b""
+    while True:
+        chunk = sock.recv(65536)
+        if not chunk:
+            return None, data.decode(errors="replace")
+        data += chunk
+        if len(data) >= 4 and data[-4:-1] == b"\0\0\0":
+            return data[-1], data[:-4].decode(errors="replace")
+
+frames = json.loads(sys.argv[1])
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.connect("/var/run/frr/mgmtd.vty")
+sock.sendall(b"enable\0")
+answer(sock)
+out = []
+for i, frame in enumerate(frames):
+    sock.sendall(frame.encode() + b"\0")
+    if sys.argv[2] == "close" and i == len(frames) - 1:
+        break
+    code, text = answer(sock)
+    out.append([frame, code, text])
+sock.close()
+print(json.dumps(out))
+"""
+
+
+@pytest.fixture(scope="module")
+def tgen(request):
+    tgen = Topogen({"s1": ("r1",)}, request.module.__name__)
+    tgen.start_topology()
+    tgen.gears["r1"].load_frr_config(
+        os.path.join(CWD, "r1/frr.conf"), daemons=["zebra"]
+    )
+    tgen.start_router()
+    r1 = tgen.gears["r1"]
+    with open(os.path.join(r1.gearlogdir, "load_client.py"), "w") as f:
+        f.write(CLIENT)
+    yield tgen
+    tgen.stop_topology()
+
+
+@pytest.fixture(autouse=True)
+def skip_on_failure(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+
+def payload(lines, section=None):
+    """The payload of lines (text, or (kind, text) for an exit vtysh wrote),
+    numbered from 1, and the YANG section behind its divider."""
+    out, n = b"", 0
+    for line in lines:
+        if isinstance(line, tuple):
+            out += b"%d x exit\n" % n
+            continue
+        n += 1
+        out += b"%d f %s\n" % (n, line.encode())
+    if section is not None:
+        out += b"%d s yang-config json\n" % (n + 1) + section.encode()
+    return out
+
+
+def frames(data, mode="replace", direct="direct-skip"):
+    "The frames of a request of data."
+    out = ["XFRR_load_begin %s %s" % (mode, direct)]
+    for seq, off in enumerate(range(0, len(data), 3000)):
+        chunk = base64.b64encode(data[off : off + 3000]).decode()
+        out.append("XFRR_load_chunk %d %s" % (seq, chunk))
+    out.append("XFRR_load_submit %d %s" % (len(data), hashlib.sha256(data).hexdigest()))
+    return out
+
+
+def client_cmd(node, frame_list, how="read"):
+    return [
+        "python3",
+        os.path.join(node.gearlogdir, "load_client.py"),
+        json.dumps(frame_list),
+        how,
+    ]
+
+
+def send(node, frame_list):
+    "Send frame_list on one connection: [frame, code, output] per frame."
+    out = node.net.cmd_raises(
+        " ".join("'%s'" % a.replace("'", "'\\''") for a in client_cmd(node, frame_list))
+    )
+    logger.info("load client: %s", out)
+    return json.loads(out)
+
+
+def submit_answer(replies):
+    "The submit's code and its output's last line, the answer."
+    frame, code, text = replies[-1]
+    assert frame.startswith("XFRR_load_submit"), replies
+    lines = text.splitlines()
+    return code, lines[-1] if lines else "", text
+
+
+def load(node, data, mode="replace", direct="direct-skip"):
+    code, answer, text = submit_answer(send(node, frames(data, mode, direct)))
+    logger.info("load %s %s: %s %s\n%s", mode, direct, code, answer, text)
+    return code, answer, text
+
+
+def datastore(node, name, xpath="/frr-interface:lib"):
+    out = node.vtysh_cmd(
+        "show mgmt datastore-contents %s xpath %s json" % (name, xpath)
+    )
+    return json.loads(out) if out.strip() else {}
+
+
+def descriptions(node, name="running"):
+    tree = datastore(node, name).get("frr-interface:lib", {})
+    return {i["name"]: i.get("description") for i in tree.get("interface", [])}
+
+
+def same_candidate(node):
+    "The candidate is running's copy."
+    for xpath in ("/frr-interface:lib", "/frr-host:host"):
+        assert datastore(node, "candidate", xpath) == datastore(
+            node, "running", xpath
+        ), xpath
+
+
+def hold(node):
+    hook(node, "zebra", HOLD_VALIDATE)
+
+
+def release(node):
+    node.net.cmd_status("vtysh -d zebra -c '%s'" % RELEASE_VALIDATE, warn=False)
+
+
+def zebra_holds(node):
+    state = apply_state(node, "zebra")
+    return None if state.get("validateHeld") else "zebra keeps none: %s" % state
+
+
+def mgmtd_log(node):
+    with open(
+        os.path.join(node.gearlogdir, "mgmtd.log"), encoding="utf-8", errors="replace"
+    ) as f:
+        return f.read()
+
+
+def replace_text(description):
+    return ["interface r1-eth0", " description %s" % description, ("x", "exit")]
+
+
+def test_replace(tgen):
+    "A replace commits the file as running: what the file lacks goes."
+    r1 = tgen.gears["r1"]
+    code, answer, text = load(r1, payload(replace_text("replaced")))
+    assert answer == "load-answer committed", text
+    assert code == 0, text
+    assert descriptions(r1) == {"r1-eth0": "replaced"}
+    same_candidate(r1)
+    out = r1.vtysh_cmd("show interface r1-eth0 json")
+    assert json.loads(out)["r1-eth0"].get("description") == "replaced", out
+
+
+def test_merge(tgen):
+    """A merge adds the file to running, a leaf of mgmtd's own (frr-host)
+    among it."""
+    r1 = tgen.gears["r1"]
+    data = payload(
+        ["interface lo", " description merged", ("x", "exit"), "allow-reserved-ranges"]
+    )
+    code, answer, text = load(r1, data, mode="merge")
+    assert answer == "load-answer committed", text
+    assert code == 0, text
+    assert descriptions(r1) == {"r1-eth0": "replaced", "lo": "merged"}
+    host = datastore(r1, "running", "/frr-host:host").get("frr-host:host", {})
+    assert host.get("allow-reserved-ranges") is True, host
+    same_candidate(r1)
+
+
+def test_unchanged(tgen):
+    "A load of what running holds commits unchanged."
+    r1 = tgen.gears["r1"]
+    data = payload(
+        ["interface lo", " description merged", ("x", "exit"), "allow-reserved-ranges"]
+    )
+    code, answer, text = load(r1, data, mode="merge")
+    assert answer == "load-answer committed unchanged", text
+    assert code == 0, text
+    assert descriptions(r1) == {"r1-eth0": "replaced", "lo": "merged"}
+
+
+def test_refused_line(tgen):
+    """A line that matches no command refuses the load with its number, a
+    do line too: running stays."""
+    r1 = tgen.gears["r1"]
+    for line, n in (("no-such-command 1", 3), ("do show version", 3)):
+        data = payload(["interface r1-eth0", " description refused", line])
+        code, answer, text = load(r1, data)
+        assert answer == "load-answer refused reason=classic-line line=%d" % n, text
+        assert code != 0, text
+        assert "%% line %d: " % n in text, text
+        assert descriptions(r1) == {"r1-eth0": "replaced", "lo": "merged"}
+        same_candidate(r1)
+
+
+def test_dirty_candidate(tgen):
+    """A candidate with changes that are not committed refuses the load and
+    names the engine: the changes stay."""
+    r1 = tgen.gears["r1"]
+    md_ok(
+        r1,
+        [
+            "edit-config global",
+            '/configure services l3vpn "T5" vrf t5',
+            "quit-config",
+        ],
+    )
+    try:
+        code, answer, text = load(r1, payload(replace_text("dirty")))
+        assert answer == "load-answer refused reason=dirty names=md-cli", text
+        assert code != 0, text
+        assert descriptions(r1) == {"r1-eth0": "replaced", "lo": "merged"}
+        services = datastore(r1, "candidate", "/frr-services:services")
+        assert "T5" in json.dumps(services), services
+    finally:
+        md_ok(r1, ["edit-config global", "discard", "quit-config"])
+
+
+def test_busy(tgen):
+    """A load while another one's commit runs is answered busy with the
+    holder, the first commits when its backend validates."""
+    r1 = tgen.gears["r1"]
+    hold(r1)
+    first = r1.net.popen(
+        client_cmd(r1, frames(payload(replace_text("first")))),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        wait(lambda: zebra_holds(r1), "the first load's commit did not reach zebra")
+        code, answer, text = load(r1, payload(replace_text("second")))
+        assert answer.startswith("load-answer busy holder=load:"), text
+        assert code == 1, text
+    finally:
+        release(r1)
+        out, _ = first.communicate(timeout=60)
+    logger.info("first load: %s", out)
+    code, answer, text = submit_answer(json.loads(out))
+    assert answer == "load-answer committed", text
+    assert descriptions(r1) == {"r1-eth0": "first"}
+
+
+def test_sender_gone_after_submit(tgen):
+    """A sender that goes after its submit changes only where the answer
+    goes: the load commits, its answer is in the log."""
+    r1 = tgen.gears["r1"]
+    hold(r1)
+    try:
+        r1.net.cmd_raises(
+            " ".join(
+                "'%s'" % a
+                for a in client_cmd(r1, frames(payload(replace_text("gone"))), "close")
+            )
+        )
+        wait(lambda: zebra_holds(r1), "the load's commit did not reach zebra")
+    finally:
+        release(r1)
+
+    def logged():
+        log = mgmtd_log(r1)
+        return None if "ended: load-answer committed" in log else "not logged"
+
+    wait(logged, "the answer of the load whose sender went is not in the log")
+    wait(
+        lambda: None if transactions(r1) == 0 else "a transaction",
+        "the load's transaction stays",
+    )
+    assert descriptions(r1) == {"r1-eth0": "gone"}
+    same_candidate(r1)
+
+
+def show_banner(node):
+    replies = send(node, ["show running-config"])
+    return [l for l in replies[-1][2].splitlines() if l.startswith("banner motd")]
+
+
+def test_direct_lines(tgen):
+    """The direct lines run after an accepted load when the request asks
+    for it, not when it does not; one that fails is a problem with its
+    line, the load is committed."""
+    r1 = tgen.gears["r1"]
+    data = payload(replace_text("direct") + ["banner motd line load-direct-run"])
+    code, answer, text = load(r1, data, direct="direct-run")
+    assert answer == "load-answer committed", text
+    assert show_banner(r1) == ["banner motd line load-direct-run"]
+
+    data = payload(replace_text("skip") + ["banner motd line load-direct-skip"])
+    code, answer, text = load(r1, data, direct="direct-skip")
+    assert answer == "load-answer committed", text
+    assert descriptions(r1) == {"r1-eth0": "skip"}
+    assert show_banner(r1) == ["banner motd line load-direct-run"]
+
+    data = payload(replace_text("fails") + ["banner motd file /nonexistent/motd"])
+    code, answer, text = load(r1, data, direct="direct-run")
+    assert answer == "load-answer committed-with-problems line=3", text
+    assert code == 1, text
+    assert descriptions(r1) == {"r1-eth0": "fails"}
+
+
+def test_mgmtd_ends_inside_a_load(tgen):
+    """mgmtd ends (SIGTERM) while the commit of a load waits for zebra: the
+    sender is answered refused, terminating, and mgmtd ends cleanly."""
+    r1 = tgen.gears["r1"]
+    hold(r1)
+    client = r1.net.popen(
+        client_cmd(r1, frames(payload(replace_text("ended")))),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        wait(lambda: zebra_holds(r1), "the load's commit did not reach zebra")
+        mgmtd = [p for name, p in r1.net.listDaemons() if name == "mgmtd"]
+        assert len(mgmtd) == 1, "mgmtd: %s" % mgmtd
+        assert mgmtd[0].signal(signal.SIGTERM), "mgmtd ended before SIGTERM"
+        assert mgmtd[0].wait(30), "mgmtd did not end within 30 s of SIGTERM"
+        r1.net.daemonsEndedByTest(["mgmtd"])
+    finally:
+        release(r1)
+        try:
+            out, _ = client.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            client.kill()
+            out, _ = client.communicate()
+    logger.info("load client: %s", out)
+    code, answer, text = submit_answer(json.loads(out))
+    assert answer == "load-answer refused reason=terminating", text
+    reports = mgmtd_asan_reports(r1)
+    assert not reports, "AddressSanitizer on mgmtd:\n%s" % reports[:4000]
+    failed = [
+        l for l in mgmtd_log(r1).splitlines() if ") failed" in l and "assertion (" in l
+    ]
+    assert not failed, "mgmtd failed an assertion:\n%s" % "\n".join(failed)
+
+
+if __name__ == "__main__":
+    args = ["-s"] + sys.argv[1:]
+    sys.exit(pytest.main(args))
