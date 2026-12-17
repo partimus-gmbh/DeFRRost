@@ -2793,10 +2793,10 @@ DATACENTER = {"frr-defaults:defaults": {"profile": "frr-defaults:datacenter"}}
 PROFILE_FILES = [
     ("frr", with_section("!\n", DATACENTER), True),
     ("frr", "!\n" + DIVIDER + "\n" + json.dumps(DATACENTER) + "\n", True),
-    ("mgmtd", with_section("!\n", DATACENTER), True),
-    ("zebra", with_section("!\n", DATACENTER), True),
-    ("staticd", with_section("!\n", DATACENTER), True),
-    ("bgpd", with_section("!\n", DATACENTER), True),
+    ("mgmtd", with_section("!\n", DATACENTER), False),
+    ("zebra", with_section("!\n", DATACENTER), False),
+    ("staticd", with_section("!\n", DATACENTER), False),
+    ("bgpd", with_section("!\n", DATACENTER), False),
     ("frr", '! no "frr-defaults:defaults" here\n', False),
     ("frr", with_section("!\n", {"frr-defaults:defaults": {}}), False),
     ("frr", "!\n" + DIVIDER + "\n" + '{"frr-defaults:defaults": { }}\n', False),
@@ -2811,9 +2811,9 @@ PROFILE_FILES = [
 
 def test_service_script_profile_choice(tgen):
     """The service script (frrcommon.sh) takes a configuration as having
-    chosen its profile only where a section of a file mgmtd reads holds
-    the leaf: not for a comment, not for an empty container, not for a
-    file mgmtd does not read."""
+    chosen its profile only where the section of frr.conf holds the leaf:
+    not for a comment, not for an empty container, not for a per-daemon
+    file."""
     r1 = tgen.gears["r1"]
     space = "profile-choice"
     confdir = "/etc/frr/" + space
