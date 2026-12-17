@@ -4,7 +4,8 @@
  * (mgmtd/mgmt_be_reply.c), walked breadth first through every state that
  * mgmtd, one backend and the connection between them reach from a fresh
  * connection: commits with and without the backend, ended while it
- * validates, applied, timed out in the apply, the backend validating,
+ * validates, applied alone or with another backend whose answer is
+ * outstanding, timed out in the apply, the backend validating,
  * refusing or holding a request, the messages in flight both ways, read in
  * every order the connection allows, and the connection lost at any point.
  * mgmtd keeps the list of ended commits the way mgmtd/mgmt_txn_cfg.c does,
@@ -65,6 +66,8 @@ struct state {
 	uint8_t with_b;
 	uint8_t phase;
 	uint8_t wait;
+	/* mgmtd: another backend in the commit has not answered the apply */
+	uint8_t other;
 	/* mgmtd: the ended commits it remembers for the backend, oldest first */
 	uint8_t ended[MAXTXN];
 	uint8_t n_ended;
@@ -92,6 +95,8 @@ enum event {
 	EV_START_OTHER,
 	EV_END,
 	EV_APPLY,
+	EV_APPLY_SHARED,
+	EV_OTHER_APPLIED,
 	EV_APPLY_TIMEOUT,
 	EV_READ,
 	EV_B_OK,
@@ -108,7 +113,9 @@ static const char *const event_names[EV_COUNT] = {
 	[EV_START_OTHER] = "a commit without the backend starts",
 	[EV_END] = "the commit ends while it validates (refusal, loss or timeout elsewhere)",
 	[EV_APPLY] = "the commit applies",
-	[EV_APPLY_TIMEOUT] = "the apply times out, the backend is reset",
+	[EV_APPLY_SHARED] = "the commit applies with another backend",
+	[EV_OTHER_APPLIED] = "the other backend answers the apply",
+	[EV_APPLY_TIMEOUT] = "the apply times out, a backend that did not answer is reset",
 	[EV_READ] = "mgmtd reads the next reply",
 	[EV_B_OK] = "the backend takes its next message (a request validates)",
 	[EV_B_REFUSE] = "the backend refuses its next request",
@@ -273,7 +280,7 @@ static void disconnect(struct state *s)
 		s->with_b = 0;
 		s->wait = 0;
 		/* a commit in its apply with nobody left to wait for is done */
-		if (s->phase == PH_APPLY)
+		if (s->phase == PH_APPLY && !s->other)
 			s->live = 0;
 	}
 	memset(s->ended, 0, sizeof(s->ended));
@@ -362,7 +369,10 @@ static void read_reply(struct state *s, struct msg m, bool honest, struct step_r
 			if (kind == MGMT_BE_REPLY_CFG_ERROR)
 				commit_end(s);
 		} else if (st == MGMT_BE_REPLY_TXN_APPLY_WAIT) {
-			s->live = s->with_b = s->wait = 0;
+			s->wait = 0;
+			/* the commit is done once the other backend answered too */
+			if (!s->other)
+				s->live = s->with_b = 0;
 		}
 		break;
 	case MGMT_BE_REPLY_LATE:
@@ -411,7 +421,10 @@ static bool step(struct state *s, enum event ev, struct step_result *r)
 			return false;
 		return commit_end(s);
 	case EV_APPLY:
+	case EV_APPLY_SHARED:
 		if (!s->live || s->phase != PH_VALIDATE || s->wait)
+			return false;
+		if (ev == EV_APPLY_SHARED && !s->with_b)
 			return false;
 		if (!s->with_b) {
 			s->live = 0;
@@ -421,15 +434,27 @@ static bool step(struct state *s, enum event ev, struct step_result *r)
 			return false;
 		s->phase = PH_APPLY;
 		s->wait = 1;
+		s->other = (ev == EV_APPLY_SHARED);
 		push(s->in, &s->n_in, TO_APPLY, s->live, 0);
 		return true;
-	case EV_APPLY_TIMEOUT:
-		if (!s->live || s->phase != PH_APPLY || !s->wait)
+	case EV_OTHER_APPLIED:
+		if (!s->live || s->phase != PH_APPLY || !s->other)
+			return false;
+		s->other = 0;
+		if (!s->wait)
+			s->live = s->with_b = 0;
+		return true;
+	case EV_APPLY_TIMEOUT: {
+		bool reset_b = s->with_b && s->wait;
+
+		if (!s->live || s->phase != PH_APPLY || !(s->wait || s->other))
 			return false;
 		/* the cleanup resets the backends that did not answer the apply */
-		s->live = s->with_b = s->wait = 0;
-		disconnect(s);
+		s->live = s->with_b = s->wait = s->other = 0;
+		if (reset_b)
+			disconnect(s);
 		return true;
+	}
 	case EV_READ:
 		if (!s->n_out)
 			return false;
@@ -755,6 +780,17 @@ static void seq_remembers(struct seq *q, uint8_t n)
 	}
 }
 
+static void seq_state(struct seq *q, enum mgmt_be_reply_txn want)
+{
+	enum mgmt_be_reply_txn st = view(&q->s, q->s.live);
+
+	if (q->ok && st != want) {
+		printf("  mgmtd holds: %s, wanted: %s\n", mgmt_be_reply_txn_name(st),
+		       mgmt_be_reply_txn_name(want));
+		q->ok = false;
+	}
+}
+
 /* Another backend's refusal ends the commit while this one's reply is on its way. */
 static bool seq_refusal_crosses_reply(struct seq *q)
 {
@@ -843,6 +879,21 @@ static bool seq_wrong_phase(struct seq *q)
 	return q->ok;
 }
 
+/* The backend answered the apply, another backend has not: a second answer. */
+static bool seq_apply_answered_other_outstanding(struct seq *q)
+{
+	STEPS(q, EV_START_B, EV_B_OK);
+	seq_read(q, MGMT_BE_REPLY_TAKE);
+	STEPS(q, EV_APPLY_SHARED, EV_B_OK);
+	seq_read(q, MGMT_BE_REPLY_TAKE);
+	seq_state(q, MGMT_BE_REPLY_TXN_APPLY_DONE);
+	seq_invent(q, FROM_APPLY, 1, MGMT_BE_REPLY_RESET);
+	seq_invent(q, FROM_CFG, 1, MGMT_BE_REPLY_RESET);
+	STEPS(q, EV_OTHER_APPLIED);
+	seq_invent(q, FROM_APPLY, 1, MGMT_BE_REPLY_RESET);
+	return q->ok;
+}
+
 static const struct {
 	const char *name;
 	bool (*run)(struct seq *q);
@@ -854,6 +905,7 @@ static const struct {
 	{ "the backend's own refusal", seq_own_refusal },
 	{ "a new connection after an end", seq_reconnect },
 	{ "answers that do not fit the phase", seq_wrong_phase },
+	{ "an apply answer while another backend applies", seq_apply_answered_other_outstanding },
 };
 
 int main(void)

@@ -29,6 +29,7 @@ SEQUENCES = [
     "the backend's own refusal",
     "a new connection after an end",
     "answers that do not fit the phase",
+    "an apply answer while another backend applies",
 ]
 
 for check in CHECKS:
