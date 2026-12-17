@@ -437,6 +437,11 @@ the interface is ignored with a message when it comes before
 ``ip router isis`` or ``ipv6 router isis``. Files written by FRR have the
 right order.
 
+A configuration file is guaranteed to load when FRR wrote it. In other files
+a line with an error refuses the whole load and is named with its line
+number. A replace removes configuration the file does not contain, also
+configuration that no line of a file can express.
+
 .. _md-cli-system:
 
 This router, its logging and its key chains
