@@ -128,6 +128,8 @@ lib/system_model.c
 lib/system_model.h
 lib/yang_enum.c
 lib/yang_enum.h
+mgmtd/mgmt_be_reply.c
+mgmtd/mgmt_be_reply.h
 mgmtd/mgmt_mdcli.c
 mgmtd/mgmt_mdcli.h
 mgmtd/mgmt_mdcli_load.c

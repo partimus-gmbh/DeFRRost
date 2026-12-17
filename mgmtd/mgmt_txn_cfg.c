@@ -7,6 +7,7 @@
  */
 
 #include <zebra.h>
+#include "mgmtd/mgmt_be_reply.h"
 #include "mgmtd/mgmt_txn_priv.h"
 
 /* ================================ */
@@ -969,38 +970,65 @@ static int txn_cfg_send_config_changes(struct txn_req_commit *ccreq,
 /* Handle Messages From Backend Clients */
 /* ------------------------------------ */
 
-static struct txn_req_commit *
-txn_cfg_ensure_msg(uint64_t txn_id, struct mgmt_be_client_adapter *adapter, const char *tag)
+/*
+ * What mgmtd holds under @txn_id for @adapter, and the commit it is when
+ * there is one with the backend in it (@ccreq).
+ */
+static enum mgmt_be_reply_txn txn_cfg_reply_state(uint64_t txn_id,
+						  struct mgmt_be_client_adapter *adapter,
+						  struct txn_req_commit **ccreq)
 {
 	struct mgmt_txn *txn = txn_lookup(txn_id);
-	struct txn_req_commit *ccreq;
+	bool waited;
 
-	if (!txn) {
-		_log_err("%s reply from '%s' for txn-id: %" PRIu64 " no TXN, resetting connection",
-			 tag, adapter->name, txn_id);
-		return NULL;
+	*ccreq = NULL;
+	if (!txn)
+		return MGMT_BE_REPLY_TXN_NONE;
+	if (txn->type == MGMTD_TXN_TYPE_CONFIG)
+		*ccreq = txn_txn_req_commit(txn);
+	if (!*ccreq || !IS_IDBIT_SET((*ccreq)->clients, adapter->id)) {
+		*ccreq = NULL;
+		return MGMT_BE_REPLY_TXN_OTHER;
 	}
-	if (txn->type != MGMTD_TXN_TYPE_CONFIG) {
-		_log_err("%s reply from '%s' for txn-id: %" PRIu64
-			 " failed wrong txn TYPE %u, resetting connection",
-			 tag, adapter->name, txn_id, txn->type);
+	waited = IS_IDBIT_SET((*ccreq)->clients_wait, adapter->id);
+	if ((*ccreq)->phase == MGMTD_COMMIT_PHASE_SEND_CFG)
+		return waited ? MGMT_BE_REPLY_TXN_VALIDATE_WAIT : MGMT_BE_REPLY_TXN_VALIDATE_DONE;
+	return waited ? MGMT_BE_REPLY_TXN_APPLY_WAIT : MGMT_BE_REPLY_TXN_APPLY_DONE;
+}
+
+/*
+ * A reply of @kind from @adapter for @txn_id: the commit that takes it, or
+ * NULL when it is dropped, the backend's connection reset where it broke the
+ * protocol (mgmt_be_reply_decide()).
+ *
+ * NOTE: can disconnect (and delete) the backend.
+ */
+static struct txn_req_commit *txn_cfg_reply_check(uint64_t txn_id,
+						  struct mgmt_be_client_adapter *adapter,
+						  enum mgmt_be_reply_kind kind)
+{
+	struct txn_req_commit *ccreq;
+	enum mgmt_be_reply_txn state = txn_cfg_reply_state(txn_id, adapter, &ccreq);
+
+	switch (mgmt_be_reply_decide(kind, state, txn_id, NULL, 0).verdict) {
+	case MGMT_BE_REPLY_TAKE:
+		return ccreq;
+	case MGMT_BE_REPLY_LATE:
+		_dbg("%s from '%s' for txn-id: %" PRIu64 " that mgmtd ended, dropped",
+		     mgmt_be_reply_kind_name(kind), adapter->name, txn_id);
 		return NULL;
-	}
-	ccreq = txn_txn_req_commit(txn);
-	if (!ccreq) {
-		_log_err("%s reply from '%s' for txn-id: %" PRIu64
-			 " failed no COMMITCFG_REQ, resetting connection",
-			 tag, adapter->name, txn_id);
+	case MGMT_BE_REPLY_STRAY:
+		_log_err("%s from '%s' for txn-id: %" PRIu64 " that mgmtd does not know, dropped",
+			 mgmt_be_reply_kind_name(kind), adapter->name, txn_id);
 		return NULL;
+	case MGMT_BE_REPLY_RESET:
+		break;
 	}
-	/* make sure we are part of this config commit */
-	if (!IS_IDBIT_SET(ccreq->clients, adapter->id)) {
-		_log_err("%s reply from '%s' for txn-id %" PRIu64
-			 " not participating, resetting connection",
-			 tag, adapter->name, txn_id);
-		return NULL;
-	}
-	return ccreq;
+	_log_err("%s from '%s' for txn-id: %" PRIu64 " %s, resetting connection",
+		 mgmt_be_reply_kind_name(kind), adapter->name, txn_id,
+		 mgmt_be_reply_txn_name(state));
+	msg_conn_disconnect(adapter->conn, false);
+	return NULL;
 }
 
 /*
@@ -1014,16 +1042,6 @@ static void txn_cfg_handle_cfg_reply(struct txn_req_commit *ccreq, bool success,
 				     const char *error_if_any,
 				     struct mgmt_be_client_adapter *adapter)
 {
-	struct txn_req *txn_req = as_txn_req(ccreq);
-
-	if (!IS_IDBIT_SET(ccreq->clients_wait, adapter->id)) {
-		_log_warn("CFG_REPLY from '%s' but not waiting for it txn-id: %" PRIu64
-			  ", resetting conn",
-			  adapter->name, txn_req->txn->txn_id);
-		msg_conn_disconnect(adapter->conn, false);
-		return;
-	}
-
 	if (success)
 		_dbg("CFG_REPLY from '%s'", adapter->name);
 	else {
@@ -1041,11 +1059,9 @@ static void txn_cfg_handle_cfg_reply(struct txn_req_commit *ccreq, bool success,
  */
 void mgmt_txn_handle_cfg_reply(uint64_t txn_id, struct mgmt_be_client_adapter *adapter)
 {
-	struct txn_req_commit *ccreq = txn_cfg_ensure_msg(txn_id, adapter, "CFG_REQ");
+	struct txn_req_commit *ccreq = txn_cfg_reply_check(txn_id, adapter, MGMT_BE_REPLY_CFG);
 
-	if (!ccreq)
-		msg_conn_disconnect(adapter->conn, false);
-	else
+	if (ccreq)
 		txn_cfg_handle_cfg_reply(ccreq, true, NULL, adapter);
 }
 
@@ -1055,44 +1071,29 @@ void mgmt_txn_handle_cfg_reply(uint64_t txn_id, struct mgmt_be_client_adapter *a
 void mgmt_txn_handle_cfg_apply_reply(uint64_t txn_id, struct mgmt_be_client_adapter *adapter,
 				     const char *errmsg)
 {
-	struct txn_req_commit *ccreq = txn_cfg_ensure_msg(txn_id, adapter, "CFG_APPLY");
+	struct txn_req_commit *ccreq = txn_cfg_reply_check(txn_id, adapter, MGMT_BE_REPLY_APPLY);
 
-	if (!ccreq) {
-		msg_conn_disconnect(adapter->conn, false);
+	if (!ccreq)
 		return;
-	}
 
 	txn_cfg_add_info(ccreq, adapter->name, errmsg);
 	txn_cfg_adapter_acked(ccreq, adapter);
 }
 
 /*
+ * An error from @adapter for the commit of @txn_id: its refusal of the
+ * CFG_REQ (validation or preparation).
+ *
  * NOTE: can disconnect (and delete) the backend.
  */
-void txn_cfg_handle_error(struct txn_req *txn_req, struct mgmt_be_client_adapter *adapter,
-			  int error, const char *errstr)
+void txn_cfg_handle_error(uint64_t txn_id, struct mgmt_be_client_adapter *adapter,
+			  const char *errstr)
 {
-	struct txn_req_commit *ccreq;
+	struct txn_req_commit *ccreq = txn_cfg_reply_check(txn_id, adapter,
+							   MGMT_BE_REPLY_CFG_ERROR);
 
-	/*
-	 * Handle an error during a configuration transaction.
-	 */
-	ccreq = txn_cfg_ensure_msg(txn_req->txn->txn_id, adapter, "ERROR");
-	if (!ccreq || as_txn_req(ccreq) != txn_req) {
-		msg_conn_disconnect(adapter->conn, false);
-		return;
-	}
-	/*
-	 * We only handle errors in reply to our CFG_REQ messages (due
-	 * to validation/preparation). Otherwise, this is an error
-	 * during some other phase of the commit process and we
-	 * disconnect the client and start over.
-	 */
-	if (ccreq->phase == MGMTD_COMMIT_PHASE_SEND_CFG)
+	if (ccreq)
 		txn_cfg_handle_cfg_reply(ccreq, false, errstr, adapter);
-	else
-		/* Drop the connection these errors should never happen */
-		msg_conn_disconnect(adapter->conn, false);
 }
 
 /* ----------------------------------- */
