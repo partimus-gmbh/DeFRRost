@@ -1342,7 +1342,8 @@ int mgmt_fe_adapter_send_edit_reply(uint64_t session_id, uint64_t txn_id, uint64
 	if (session && txn_id && session->cfg_txn_id != txn_id)
 		session = NULL;
 
-	nb_config_free((*edit)->nb_backup);
+	if ((*edit)->nb_backup)
+		nb_config_free((*edit)->nb_backup);
 
 	if (!session) {
 		XFREE(MTYPE_MGMTD_TXN_REQ, *edit);
@@ -1429,13 +1430,14 @@ static void fe_session_handle_edit(struct mgmt_fe_session_ctx *session, void *_m
 	};
 	struct mgmt_owner_effects effects;
 	struct mgmt_owner_answer answer;
+	struct mgmt_edit_way_answer way;
 	struct mgmt_edit_req *edit;
 	struct nb_config *nb_config;
 	uint64_t txn_id = MGMTD_TXN_ID_NONE;
 	enum cli_engine engine;
 	const char *xpath, *data;
 	char errstr[BUFSIZ];
-	bool commit, whole;
+	bool commit, whole, freed;
 	int ret;
 
 	/* grab the deprecated commit flag -- the lock flag isn't required at all */
@@ -1496,12 +1498,27 @@ static void fe_session_handle_edit(struct mgmt_fe_session_ctx *session, void *_m
 	errstr[0] = '\0';
 	nb_config = mgmt_ds_get_nb_config(can_ds);
 
+	/*
+	 * The copy of the candidate that a failed edit, or its failed commit,
+	 * puts back. A delete below the root that the fast way takes needs
+	 * none: it frees its node in the one engine named, or nothing.
+	 */
+	way = mgmt_ds_edit_way(nb_config, msg->operation, xpath, commit);
 	edit = XCALLOC(MTYPE_MGMTD_TXN_REQ, sizeof(struct mgmt_edit_req));
-	edit->nb_backup = nb_config_dup(nb_config); /* keep a backup of candidate */
+	if (way.way == MGMT_EDIT_WAY_NORMAL)
+		edit->nb_backup = nb_config_dup(nb_config);
 
 	/* Make edits to the candidate DS */
-	ret = nb_candidate_edit_tree(nb_config, msg->operation, msg->request_type, xpath, data,
-				     &edit->created, edit->xpath_created, errstr, sizeof(errstr));
+	if (way.way == MGMT_EDIT_WAY_REFUSE) {
+		ret = NB_ERR;
+		strlcpy(errstr, "The xpath lies outside the engines the edit is admitted for",
+			sizeof(errstr));
+	} else {
+		ret = nb_candidate_edit_tree(nb_config, msg->operation, msg->request_type, xpath,
+					     data, &edit->created, edit->xpath_created, errstr,
+					     sizeof(errstr));
+	}
+	freed = ret == NB_OK;
 	if (ret && ret == NB_ERR_NO_CHANGES)
 		ret = NB_OK;
 	else if (ret)
@@ -1514,7 +1531,10 @@ static void fe_session_handle_edit(struct mgmt_fe_session_ctx *session, void *_m
 	 * admitted for is undone at once, as a failed edit is.
 	 */
 	done.ok = ret == NB_OK;
-	done.changed = yang_dnode_engines_differ(edit->nb_backup->dnode, nb_config->dnode);
+	if (edit->nb_backup)
+		done.changed = yang_dnode_engines_differ(edit->nb_backup->dnode, nb_config->dnode);
+	else
+		done.changed = freed ? way.engines : 0;
 	/* the transaction of the commit, mgmt_owner's op under its id */
 	if (commit && ret == NB_OK)
 		txn_id = mgmt_create_txn(session->session_id, MGMTD_TXN_TYPE_CONFIG);

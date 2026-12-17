@@ -40,15 +40,24 @@ static struct nb_config *change_begin(struct mdcli_session *s, bool replace, boo
 	return nb_config_dup(mdcli_candidate());
 }
 
-static int change_end(struct mdcli_session *s, struct nb_config *backup, const char *errmsg)
+/* The end of a change that changed the engines changed, see mdcli_change_end() */
+static int change_done(struct mdcli_session *s, unsigned int changed,
+		       const struct nb_config *backup, const char *errmsg)
 {
-	unsigned int changed = yang_dnode_engines_differ(backup->dnode, mdcli_candidate()->dnode);
 	bool stays = mdcli_change_end(s, !errmsg, changed, backup);
 
-	nb_config_free(backup);
 	if (errmsg)
 		vty_out(s->vty, "%% %s\n", errmsg);
 	return stays ? CMD_SUCCESS : CMD_WARNING;
+}
+
+static int change_end(struct mdcli_session *s, struct nb_config *backup, const char *errmsg)
+{
+	unsigned int changed = yang_dnode_engines_differ(backup->dnode, mdcli_candidate()->dnode);
+	int ret = change_done(s, changed, backup, errmsg);
+
+	nb_config_free(backup);
+	return ret;
 }
 
 /*
@@ -127,8 +136,9 @@ int mdcli_cmd_edit(struct mdcli_session *s, const char *args)
 	char word[16], xpath[XPATH_MAXLEN], xpath_created[XPATH_MAXLEN];
 	LYD_FORMAT format = LYD_JSON;
 	const char *data, *rest;
+	struct mgmt_edit_way_answer way;
 	char errmsg[BUFSIZ] = "";
-	bool created = false;
+	bool created = false, ok;
 	size_t k;
 	int ret;
 
@@ -172,14 +182,25 @@ int mdcli_cmd_edit(struct mdcli_session *s, const char *args)
 	if (!mdcli_may_change(s) || !edit_xpath_ok(s->vty, xpath))
 		return CMD_WARNING;
 
-	backup = change_begin(s, false, false);
-	if (!backup)
+	if (!mdcli_change_begin(s, false, false))
 		return CMD_WARNING;
+	way = mgmt_ds_edit_way(candidate, edit_ops[k].op, xpath, false);
+	if (way.way == MGMT_EDIT_WAY_REFUSE)
+		return change_done(s, 0, NULL,
+				   "The xpath lies outside the engines the edit is admitted for");
+	backup = way.way == MGMT_EDIT_WAY_NORMAL ? nb_config_dup(candidate) : NULL;
 	ret = nb_candidate_edit_tree(candidate, edit_ops[k].op, format, xpath, data, &created,
 				     xpath_created, errmsg, sizeof(errmsg));
-	if (ret != NB_OK && ret != NB_ERR_NO_CHANGES && !errmsg[0])
+	ok = ret == NB_OK || ret == NB_ERR_NO_CHANGES;
+	if (!ok && !errmsg[0])
 		strlcpy(errmsg, "The edit failed", sizeof(errmsg));
-	return change_end(s, backup, ret == NB_OK || ret == NB_ERR_NO_CHANGES ? NULL : errmsg);
+	if (backup)
+		return change_end(s, backup, ok ? NULL : errmsg);
+	/*
+	 * The fast way: the delete freed its node in the one engine named, or
+	 * it changed nothing, also when it failed. No copy to put back.
+	 */
+	return change_done(s, ret == NB_OK ? way.engines : 0, NULL, ok ? NULL : errmsg);
 }
 
 /*
