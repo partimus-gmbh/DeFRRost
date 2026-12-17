@@ -193,17 +193,16 @@ module frr-static {
         "BFD monitoring of the gateway (classic 'bfd'): the next hop
          is installed only while bfdd reports its session up.
 
-         Monitored gateways that are one session agree on profile,
-         multi-hop and source-address: a commit that gives one session
-         two settings is refused, whichever routes, prefixes and l3vpns
-         the gateways are in. Two gateways are one session where their
-         next hops are in one VRF, their address is the same, both are
-         single hop or both multi-hop, their source address is the same
-         or unset on one of them, and their interface is the same or
-         unset on one of them (multi-hop: the interface does not count).
-         A pair is compared at a time: a gateway without interface is
-         one session with the same gateway on eth0 and on eth1, so all
-         three agree.
+         The tuple of a monitored gateway is the VRF of its next hop,
+         its address, single hop or multi-hop, its source-address and,
+         single hop only, its interface. Gateways of equal tuples are
+         one session and agree on the profile. Two tuples that differ
+         only where one gateway leaves a field unset (an interface, a
+         source-address) are refused, whichever routes, prefixes and
+         l3vpns the gateways are in: bfdd could find either one's
+         session for the other. A field set to two values makes two
+         sessions, so one link-local gateway on eth0 and on eth1 may
+         have two profiles.
 
          Not covered: a session that another daemon or a
          configured entry of frr-bfd shares, which runs with the entry's

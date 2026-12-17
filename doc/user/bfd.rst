@@ -426,25 +426,23 @@ A static route of ``frr-static`` (:ref:`static-route-commands`) is
 monitored through the gateway's ``bfd`` container. Its ``profile`` names a
 profile of ``frr-bfd`` (:ref:`bfd-md-configuration`) that must exist.
 
-Monitored gateways that are one BFD session agree on its
-settings: a commit that gives one session two values of ``profile``,
-``multi-hop`` or ``source-address`` is refused, naming both routes. Two
-gateways are one session where their next hops are in one VRF (an
-l3vpn's routes that leak into another l3vpn's VRF count there), their
-address is the same, both are single hop or both multi-hop, and their
-source address and their interface are the same or unset on one of them
-(the interface does not count for multi-hop). One link-local gateway on
-two interfaces is two sessions and may have two settings, and so is a
-single-hop session beside a multi-hop one. A gateway without interface
-is one session with the same gateway on each interface, so all of them
-agree.
+The tuple of a monitored gateway is the VRF of its next hop (an l3vpn's
+routes that leak into another l3vpn's VRF count there), its address,
+single hop or multi-hop, its ``source-address`` and, for a single-hop
+session, its interface. Gateways of equal tuples are one BFD session: a
+commit that gives them two values of ``profile`` is refused, naming both
+routes. Two tuples that differ only where one gateway leaves a field
+unset (the gateway without interface beside the same gateway on
+``eth0``, or without ``source-address`` beside one with a source) are
+refused too, whatever their settings: bfdd could find either one's
+session for the other. The text names both routes and says which field
+is unset on which. A field set to two values makes two sessions: one
+link-local gateway on two interfaces may have two settings, and so may
+a single-hop session beside a multi-hop one or two sources.
 
-The rule does not see two cases. A route of ``frr-staticd`` in another
-VRF whose next hop is in a VRF of ``frr-static`` can name the same
-session: the session then runs with the settings of the route that
-registered last. A session that another daemon or a configured entry of
-``frr-bfd`` shares runs with the entry's settings, or with the most
-demanding of its clients' values.
+The rule does not see a session that another daemon or a configured
+entry of ``frr-bfd`` shares: it runs with the entry's settings, or with
+the most demanding of its clients' values.
 
 The static routes when uninstalled will no longer show up in the output of
 the command ``show ip route`` or ``show ipv6 route``, instead we must use the

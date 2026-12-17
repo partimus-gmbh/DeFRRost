@@ -8,8 +8,9 @@
  * - A blackhole is an ECMP set of its own: a next hop that forwards in its
  *   table, distance and metric is refused (static_plan_mixed()).
  * - The routes whose monitored gateways are one BFD session agree on its
- *   settings (static_plan_bfd_pair()), across the routes of every l3vpn
- *   whose next hops are in the same VRF.
+ *   profile, and no two monitored gateways are tuples that bfdd can find
+ *   as one session without being one tuple (static_plan_bfd_pair()),
+ *   across the routes of every l3vpn whose next hops are in the same VRF.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -318,11 +319,9 @@ static bool candidates(const struct bfd_key *a, const struct bfd_key *b)
 	       !memcmp(&a->peer, &b->peer, sizeof(a->peer));
 }
 
-/* The candidates next to each other, and within them equal keys. */
-static int monitored_cmp(const void *pa, const void *pb)
+/* The order of keys: the candidates next to each other, and within them equal keys. */
+static int key_cmp(const struct bfd_key *a, const struct bfd_key *b)
 {
-	const struct bfd_key *a = &(*(const struct monitored *const *)pa)->key;
-	const struct bfd_key *b = &(*(const struct monitored *const *)pb)->key;
 	int r = strcmp(a->vrfname, b->vrfname);
 
 	if (r)
@@ -333,72 +332,169 @@ static int monitored_cmp(const void *pa, const void *pb)
 	return r ? r : memcmp(a, b, sizeof(*a));
 }
 
-/*
- * Whether a and b are one session with two settings: their tuples equal
- * or overlapping, their profile, multi-hop or source different.
- */
-static bool two_settings(const struct monitored *a, const struct monitored *b)
+static int monitored_cmp(const void *pa, const void *pb)
 {
-	return static_plan_bfd_pair(&a->nh, &b->nh) != STATIC_PLAN_BFD_APART &&
-	       !static_plan_same_bfd(&a->nh.bfd, &b->nh.bfd);
+	return key_cmp(&(*(const struct monitored *const *)pa)->key,
+		       &(*(const struct monitored *const *)pb)->key);
 }
 
-/* The refusal of a and b, one session with two settings. */
-static int bfd_session_refused(const struct monitored *a, const struct monitored *b, char *errmsg,
+static bool local_set(const struct bfd_key *key)
+{
+	static const struct in6_addr none;
+
+	return memcmp(&key->local, &none, sizeof(none)) != 0;
+}
+
+/* The refusal of a and b, one tuple with two profiles. */
+static int bfd_session_differs(const struct monitored *a, const struct monitored *b, char *errmsg,
 			       size_t errmsg_len)
 {
 	char one[XPATH_MAXLEN], two[XPATH_MAXLEN];
-	const char *what = strcmp(a->nh.bfd.profile, b->nh.bfd.profile) ? "profile"
-			   : a->nh.bfd.multi_hop != b->nh.bfd.multi_hop ? "multi-hop"
-									: "source-address";
 
 	yang_dnode_get_path(a->route, one, sizeof(one));
 	yang_dnode_get_path(b->route, two, sizeof(two));
 	snprintfrr(errmsg, errmsg_len,
-		   "%s and %s are one BFD session to %pIA in VRF %s with a different %s: give their gateways the same BFD settings",
-		   one, two, &a->nh.addr, a->nh.vrf, what);
+		   "%s and %s are one BFD session to %pIA in VRF %s with a different profile: give their gateways the same BFD settings",
+		   one, two, &a->nh.addr, a->nh.vrf);
 	return NB_ERR_VALIDATION;
+}
+
+/* How the field name of a (value va, unset where empty) and b differ, into buf. */
+static void field_unset(struct fbuf *fb, const char *name, const char *va, const char *vb)
+{
+	if (!strcmp(va, vb))
+		return;
+	bprintfrr(fb, "%sthe %s is %s on the first and %s on the second",
+		  fb->pos > fb->buf ? ", " : "", name, va[0] ? va : "unset", vb[0] ? vb : "unset");
+}
+
+/* The source address of m's key as text, empty where unset. */
+static void local_text(const struct monitored *m, char *buf, size_t len)
+{
+	buf[0] = '\0';
+	if (local_set(&m->key))
+		inet_ntop(m->key.family, &m->key.local, buf, len);
+}
+
+/*
+ * The refusal of a and b, two tuples that bfdd can find as one session:
+ * which field is unset on which. The two are named in the order of their
+ * routes' paths.
+ */
+static int bfd_session_overlaps(const struct monitored *a, const struct monitored *b, char *errmsg,
+				size_t errmsg_len)
+{
+	char one[XPATH_MAXLEN], two[XPATH_MAXLEN], la[INET6_ADDRSTRLEN], lb[INET6_ADDRSTRLEN];
+	char fields[256];
+	struct fbuf fb = { .buf = fields, .pos = fields, .len = sizeof(fields) - 1 };
+
+	yang_dnode_get_path(a->route, one, sizeof(one));
+	yang_dnode_get_path(b->route, two, sizeof(two));
+	if (strcmp(one, two) > 0)
+		return bfd_session_overlaps(b, a, errmsg, errmsg_len);
+	local_text(a, la, sizeof(la));
+	local_text(b, lb, sizeof(lb));
+	field_unset(&fb, "interface", a->key.ifname, b->key.ifname);
+	field_unset(&fb, "source-address", la, lb);
+	*fb.pos = '\0';
+	snprintfrr(errmsg, errmsg_len,
+		   "%s and %s can be one BFD session to %pIA in VRF %s: %s. Set each of these on both gateways, to one value or to two",
+		   one, two, &a->nh.addr, a->nh.vrf, fields);
+	return NB_ERR_VALIDATION;
+}
+
+/* The monitored gateway of key in sorted (n of them), NULL for none. */
+static const struct monitored *monitored_find(struct monitored *const *sorted, size_t n,
+					      const struct bfd_key *key)
+{
+	struct monitored probe = { .key = *key };
+	const struct monitored *pp = &probe;
+	struct monitored *const *found = bsearch(&pp, sorted, n, sizeof(*sorted), monitored_cmp);
+
+	return found ? *found : NULL;
+}
+
+/*
+ * A monitored gateway of sorted (n of them) whose tuple overlaps m's
+ * where m's has more fields set: m's tuple with its interface, its
+ * source or both unset. NULL for none.
+ */
+static const struct monitored *overlap_below(struct monitored *const *sorted, size_t n,
+					     const struct monitored *m)
+{
+	const struct monitored *found = NULL;
+	struct bfd_key key;
+
+	for (int unset = 1; unset <= 3 && !found; unset++) {
+		if ((unset & 1) && !m->key.ifname[0])
+			continue;
+		if ((unset & 2) && !local_set(&m->key))
+			continue;
+		key = m->key;
+		if (unset & 1)
+			memset(key.ifname, 0, sizeof(key.ifname));
+		if (unset & 2)
+			memset(&key.local, 0, sizeof(key.local));
+		found = monitored_find(sorted, n, &key);
+	}
+	return found;
 }
 
 /*
  * The monitored gateways of every l3vpn that are one BFD session agree on
- * its settings. Only gateways of one VRF and address can be one session:
- * sorted, they are next to each other, and so are equal keys. A gateway is
- * compared with the first of its equal keys, and the first of each key
- * with the first of every other key of its VRF and address.
+ * its settings, and no two of them are tuples that bfdd can find as one
+ * session without being one tuple (static_plan_bfd_pair()). Sorted, the
+ * gateways of one VRF and address are next to each other, and so are
+ * equal tuples: a gateway is compared with the first of its tuple.
+ * Overlapping tuples differ where one of them is unset. The one with more
+ * fields set finds the other by its tuple with those fields unset, apart
+ * from a tuple with a source only beside one with an interface only,
+ * which are found as the first of each of one VRF, address and hop mode.
+ * A search per tuple keeps the check at n log n.
  */
 static int bfd_session_check(const struct monitored_list *list, char *errmsg, size_t errmsg_len)
 {
-	struct monitored **sorted, **firsts;
+	struct monitored **sorted;
+	const struct monitored *first = NULL, *below;
+	/* per hop mode, the first tuple with a source only and with an interface only */
+	const struct monitored *source_only[2] = {}, *ifname_only[2] = {};
 	int ret = NB_OK;
+	size_t n = list->count;
 
-	sorted = XCALLOC(MTYPE_TMP, list->count * sizeof(*sorted) + 1);
-	firsts = XCALLOC(MTYPE_TMP, list->count * sizeof(*firsts) + 1);
-	for (size_t i = 0; i < list->count; i++)
+	sorted = XCALLOC(MTYPE_TMP, n * sizeof(*sorted) + 1);
+	for (size_t i = 0; i < n; i++)
 		sorted[i] = &list->items[i];
-	qsort(sorted, list->count, sizeof(*sorted), monitored_cmp);
+	qsort(sorted, n, sizeof(*sorted), monitored_cmp);
 
-	for (size_t start = 0, end; start < list->count && ret == NB_OK; start = end) {
-		size_t nfirsts = 0;
+	for (size_t i = 0; i < n && ret == NB_OK; i++) {
+		const struct monitored *m = sorted[i];
+		bool mhop = m->key.mhop;
 
-		for (end = start; end < list->count && ret == NB_OK &&
-				  candidates(&sorted[start]->key, &sorted[end]->key);
-		     end++) {
-			struct monitored *first = nfirsts ? firsts[nfirsts - 1] : NULL;
-
-			if (!first || memcmp(&first->key, &sorted[end]->key, sizeof(first->key)))
-				firsts[nfirsts++] = sorted[end];
-			else if (two_settings(first, sorted[end]))
-				ret = bfd_session_refused(first, sorted[end], errmsg, errmsg_len);
+		if (first && !memcmp(&first->key, &m->key, sizeof(m->key))) {
+			if (static_plan_bfd_pair(&first->nh, &m->nh) == STATIC_PLAN_BFD_DIFFER)
+				ret = bfd_session_differs(first, m, errmsg, errmsg_len);
+			continue;
 		}
-		/* the keys are the pair's own: two that are not one session need no more */
-		for (size_t i = 0; i < nfirsts && ret == NB_OK; i++)
-			for (size_t j = i + 1; j < nfirsts && ret == NB_OK; j++)
-				if (two_settings(firsts[i], firsts[j]))
-					ret = bfd_session_refused(firsts[i], firsts[j], errmsg,
-								  errmsg_len);
+		if (!first || !candidates(&first->key, &m->key)) {
+			memset(source_only, 0, sizeof(source_only));
+			memset(ifname_only, 0, sizeof(ifname_only));
+		}
+		first = m;
+		below = overlap_below(sorted, n, m);
+		if (below && static_plan_bfd_pair(&below->nh, &m->nh) == STATIC_PLAN_BFD_OVERLAP) {
+			ret = bfd_session_overlaps(below, m, errmsg, errmsg_len);
+			continue;
+		}
+		if (local_set(&m->key) && !m->key.ifname[0] && !source_only[mhop])
+			source_only[mhop] = m;
+		if (!local_set(&m->key) && m->key.ifname[0] && !ifname_only[mhop])
+			ifname_only[mhop] = m;
+		if (source_only[mhop] && ifname_only[mhop] &&
+		    static_plan_bfd_pair(&source_only[mhop]->nh, &ifname_only[mhop]->nh) ==
+			    STATIC_PLAN_BFD_OVERLAP)
+			ret = bfd_session_overlaps(source_only[mhop], ifname_only[mhop], errmsg,
+						   errmsg_len);
 	}
-	XFREE(MTYPE_TMP, firsts);
 	XFREE(MTYPE_TMP, sorted);
 	return ret;
 }
