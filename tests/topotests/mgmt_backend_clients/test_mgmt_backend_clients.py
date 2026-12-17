@@ -86,7 +86,7 @@ EXPECTED = {
             "/frr-router:router",
             SERVICES,
         },
-        "rpc": {"/frr-logging"},
+        "rpc": {"/frr-system"},
     },
     "staticd": {
         "config": {
@@ -99,7 +99,7 @@ EXPECTED = {
             DEFAULTS,
         },
         "oper": {"/frr-backend:clients"},
-        "rpc": {"/frr-logging"},
+        "rpc": {"/frr-system"},
     },
     "bgpd": {
         "config": {
@@ -120,7 +120,7 @@ EXPECTED = {
             FRR_KEY_CHAINS,
             DEFAULTS,
         },
-        "rpc": {"/frr-logging"},
+        "rpc": {"/frr-system"},
     },
     "vrrpd": {
         "config": {
@@ -133,7 +133,7 @@ EXPECTED = {
             L3VPN + "/vpls/irb",
         },
         "oper": {"/frr-interface:lib/interface/frr-vrrpd:vrrp"},
-        "rpc": {"/frr-logging"},
+        "rpc": {"/frr-system"},
     },
     "ospfd": {
         "config": {
@@ -144,7 +144,7 @@ EXPECTED = {
             SYSTEM,
             FRR_KEY_CHAINS,
         },
-        "rpc": {"/frr-logging"},
+        "rpc": {"/frr-system"},
     },
     "ospf6d": {
         "config": {
@@ -155,7 +155,7 @@ EXPECTED = {
             SYSTEM,
             FRR_KEY_CHAINS,
         },
-        "rpc": {"/frr-logging"},
+        "rpc": {"/frr-system"},
     },
     "isisd": {
         "config": {
@@ -173,7 +173,7 @@ EXPECTED = {
             "/frr-isisd:isis",
             "/frr-interface:lib/interface/state/frr-isisd:isis",
         },
-        "rpc": {"/frr-logging"},
+        "rpc": {"/frr-system"},
     },
     "bfdd": {
         "config": {
@@ -187,15 +187,15 @@ EXPECTED = {
             FRR_KEY_CHAINS,
         },
         "oper": {"/frr-bfd:bfd", L3VPN + "/frr-bfd:bfd"},
-        "rpc": {"/frr-logging"},
+        "rpc": {"/frr-system"},
     },
     "pbrd": {
         "config": {FILTER, DEFAULTS, HOST, SYSTEM},
-        "rpc": {"/frr-logging"},
+        "rpc": {"/frr-system"},
     },
     "sharpd": {
         "config": {FILTER, DEFAULTS, HOST, SYSTEM},
-        "rpc": {"/frr-logging"},
+        "rpc": {"/frr-system"},
     },
 }
 

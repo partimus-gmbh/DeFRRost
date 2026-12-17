@@ -158,7 +158,6 @@ static const char *const models[] = {
 	"frr-host",
 	"frr-interface",
 	"frr-isisd",
-	"frr-logging",
 	"frr-nexthop",
 	"frr-ospf-route-map",
 	"frr-ospf6-route-map",

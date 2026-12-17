@@ -10,8 +10,8 @@
  *   option --log file:, a path changed, the filtered file and its texts,
  *   the message options, command logging, and the file, stdout and the
  *   filtered file changed together in one commit;
- * - 'clear log cmdline-targets' removes the start option's file and
- *   leaves the configuration's;
+ * - 'clear log cmdline-targets', frr-system's RPC clear-cmdline-targets,
+ *   removes the start option's file and leaves the configuration's;
  * - the record format that 'show logging' prints and the live monitor
  *   sends is the configuration's also without a log file;
  * - allow-reserved-ranges as a validator reads it from a tree, for each
@@ -54,6 +54,17 @@ static void check(const char *name, bool ok)
 	printf("%s: %s\n", name, ok ? "OK" : "failed");
 	if (!ok)
 		failed = 1;
+}
+
+/* Run an RPC of frr-system without input through its callback. */
+static void rpc(const char *xpath)
+{
+	const struct nb_node *node = nb_node_find(xpath);
+	char errmsg[BUFSIZ] = "";
+
+	check(xpath,
+	      node && node->cbs.rpc &&
+		      nb_callback_rpc(node, xpath, NULL, NULL, errmsg, sizeof(errmsg)) == NB_OK);
 }
 
 /* Commit json as the whole configuration. */
@@ -228,7 +239,7 @@ static void logging_cases(void)
 	check("logging: the file's severity set, stdout removed in one commit",
 	      file_is(&zt_file, "a.log", LOG_ERR, 0) && zt_stdout_file.prio_min == ZLOG_DISABLED);
 
-	clear_cmdline_targets();
+	rpc("/frr-system:clear-cmdline-targets");
 	check("logging: clear removes the start option's file",
 	      zt_file_cmdline.prio_min == ZLOG_DISABLED);
 	check("logging: clear leaves the configuration's file",

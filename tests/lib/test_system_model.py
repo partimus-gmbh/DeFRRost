@@ -25,6 +25,7 @@ CASES = [
     "logging: options removed take their defaults",
     "logging: the file and stdout made, the filtered file removed in one commit",
     "logging: the file's severity set, stdout removed in one commit",
+    "/frr-system:clear-cmdline-targets",
     "logging: clear removes the start option's file",
     "logging: clear leaves the configuration's file",
     "logging: all removed",

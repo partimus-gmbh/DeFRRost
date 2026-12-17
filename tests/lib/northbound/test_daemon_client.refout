@@ -3,7 +3,7 @@
    config: /frr-defaults:defaults /frr-host:host /frr-system:system /frr-test-daemon:own/item/v
    oper: /frr-test-daemon:own
    notify: /frr-test-daemon:own/item
-   rpc: /frr-logging /frr-test-daemon:reset
+   rpc: /frr-system /frr-test-daemon:reset
    config first: no, notifications: forwarded
    connect notify: the daemon's, config init done: the daemon's
    first configuration awaited: no
@@ -24,7 +24,7 @@
    config: /frr-filter:lib /frr-route-map:lib /frr-defaults:defaults /frr-host:host /frr-system:system
    oper: none
    notify: none
-   rpc: /frr-logging
+   rpc: /frr-system
    config first: yes, notifications: not forwarded
    connect notify: none, config init done: none
    first configuration awaited: yes
@@ -45,7 +45,7 @@
    config: /frr-filter:lib /frr-defaults:defaults /frr-host:host /frr-system:system /frr-test-daemon:own/item/v
    oper: none
    notify: none
-   rpc: /frr-logging
+   rpc: /frr-system
    config first: yes, notifications: not forwarded
    connect notify: none, config init done: none
    first configuration awaited: yes
@@ -66,7 +66,7 @@
    config: /frr-defaults:defaults /frr-host:host /frr-system:system /frr-test-daemon:own/item/v
    oper: /frr-test-daemon:own
    notify: /frr-test-daemon:own/item
-   rpc: /frr-logging /frr-test-daemon:reset
+   rpc: /frr-system /frr-test-daemon:reset
    config first: no, notifications: forwarded
    connect notify: the daemon's, config init done: the daemon's
    first configuration awaited: no
@@ -87,7 +87,7 @@
    config: /frr-filter:lib /frr-defaults:defaults /frr-host:host /frr-system:system /frr-key-chain:key-chains
    oper: none
    notify: none
-   rpc: /frr-logging
+   rpc: /frr-system
    config first: yes, notifications: not forwarded
    connect notify: none, config init done: none
    first configuration awaited: yes
