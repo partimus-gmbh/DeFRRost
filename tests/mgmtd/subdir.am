@@ -62,6 +62,20 @@ tests_mgmtd_test_mgmt_load_SOURCES = \
 EXTRA_DIST += tests/mgmtd/test_mgmt_load.py
 
 if MGMTD
+check_PROGRAMS += tests/mgmtd/test_mgmt_load_run
+endif
+tests_mgmtd_test_mgmt_load_run_CFLAGS = $(TESTS_CFLAGS)
+tests_mgmtd_test_mgmt_load_run_CPPFLAGS = $(TESTS_CPPFLAGS)
+# the decisions and the answer's codec
+tests_mgmtd_test_mgmt_load_run_LDADD = $(ALL_TESTS_LDADD)
+tests_mgmtd_test_mgmt_load_run_SOURCES = \
+	tests/mgmtd/test_mgmt_load_run.c \
+	mgmtd/mgmt_load.c \
+	mgmtd/mgmt_load_run.c \
+	# end
+EXTRA_DIST += tests/mgmtd/test_mgmt_load_run.py
+
+if MGMTD
 check_PROGRAMS += tests/mgmtd/test_mgmt_stage
 endif
 tests_mgmtd_test_mgmt_stage_CFLAGS = $(TESTS_CFLAGS)

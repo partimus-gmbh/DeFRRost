@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestMgmtLoadRun(frrtest.TestMultiOut):
+    program = "./test_mgmt_load_run"
+
+
+# The checks of test_mgmt_load_run.c, in the order the program prints them.
+RUN_CHECKS = [
+    "every state takes exactly its events, to the state the contract names",
+    "an event a state does not wait for changes nothing",
+    "the outcome is the load outcome of what the stages reported",
+    "one end per request, nothing after it",
+    "busy is answered only when admission says busy, the end never is busy",
+    "one gate event per ended request, none for busy",
+    "every target and op is released exactly once, by the run or the commit",
+    "no data effect before PREPARED",
+    "direct lines only after acceptance, when asked, once",
+    "from the submit on, the sender changes only where the answer goes",
+    "the idle bound runs only while the request is open or busy",
+    "mgmtd's end ends every request, after admission refused with the target freed",
+    "every end has an answer that encodes and decodes back",
+]
+
+for check in RUN_CHECKS:
+    TestMgmtLoadRun.okfail("load run, %s: " % check)
+TestMgmtLoadRun.okfail(
+    "answer, every outcome as the table says, encoded and decoded back: "
+)
+TestMgmtLoadRun.okfail("reserved, a do line and a pipe action, nothing else: ")

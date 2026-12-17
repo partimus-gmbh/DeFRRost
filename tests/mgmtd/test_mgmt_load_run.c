@@ -1,0 +1,880 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The run of a configuration load request (mgmtd/mgmt_load_run.c),
+ * enumerated.
+ *
+ * Every state with every event against the transitions written here
+ * (spec_next()). Then every sequence of events a request can take from
+ * its start, in both modes, with and without its direct lines: an event
+ * the state does not wait for is checked to change nothing and not
+ * followed further, chunks, busy rounds and losses after validation are
+ * bounded at two each. At each end the outcome is checked against
+ * mgmt_load_decide() of what the events of the sequence reported
+ * (derive()), and the actions of the whole sequence against the
+ * invariants (enum run_check). Then every outcome of mgmt_load_decide()
+ * is mapped to its answer, encoded and decoded back.
+ *
+ * The first case that breaks a check is printed with its events.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include <time.h>
+
+#include "lib/config_load.h"
+#include "lib/printfrr.h"
+#include "mgmtd/mgmt_load.h"
+#include "mgmtd/mgmt_load_run.h"
+#include "mgmtd/mgmt_owner.h"
+
+#define BOTH	 MGMT_OWNER_ENGINES_ALL
+#define MAXDEPTH 32
+
+static double seconds(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static const char *const state_names[MGMT_LOAD_RUN_STATE_COUNT] = {
+	"idle",	      "open",	 "admitting", "busy",	  "staging", "section",
+	"validating", "diffing", "preparing", "applying", "direct",  "ended",
+};
+
+static const char *const event_names[MGMT_LOAD_EV_COUNT] = {
+	"begin",	   "chunk",	  "submit",	   "malformed",
+	"other",	   "idle",	  "granted",	   "busy",
+	"dirty",	   "terminating", "staged",	   "staged-direct",
+	"line-refused",	   "sticky",	  "context",	   "unknown",
+	"section-absent",  "section-ok",  "section-parse", "section-engine",
+	"valid",	   "invalid",	  "diff-empty",	   "diff-changed",
+	"prepare-refusal", "lost-before", "lost-after",	   "prepare-timeout",
+	"prepared",	   "apply-ack",	  "apply-lost",	   "apply-timeout",
+	"apply-error",	   "direct-ok",	  "direct-fails",  "sender-gone",
+	"terminate",
+};
+
+/* ------------------------------------------------------------------ */
+/* The transitions, as the contract writes them                        */
+/* ------------------------------------------------------------------ */
+
+#define IGNORED (-1)
+
+static bool in_states(enum mgmt_load_run_state s, enum mgmt_load_run_state a,
+		      enum mgmt_load_run_state b)
+{
+	return s >= a && s <= b;
+}
+
+/*
+ * The state after event in state s, or IGNORED. gone: the sender went
+ * before; direct: the request asks its direct lines to run and has some.
+ */
+static int spec_next(enum mgmt_load_run_state s, enum mgmt_load_run_event e, bool gone, bool direct)
+{
+	if (s == MGMT_LOAD_RUN_ENDED)
+		return IGNORED;
+	if (e == MGMT_LOAD_EV_TERMINATE)
+		return s == MGMT_LOAD_RUN_IDLE ? IGNORED : MGMT_LOAD_RUN_ENDED;
+	if (e == MGMT_LOAD_EV_SENDER_GONE) {
+		if (s == MGMT_LOAD_RUN_IDLE)
+			return IGNORED;
+		if (s == MGMT_LOAD_RUN_OPEN || s == MGMT_LOAD_RUN_BUSY)
+			return MGMT_LOAD_RUN_ENDED;
+		return gone ? IGNORED : (int)s;
+	}
+	switch (s) {
+	case MGMT_LOAD_RUN_IDLE:
+		if (e == MGMT_LOAD_EV_BEGIN)
+			return MGMT_LOAD_RUN_OPEN;
+		if (e == MGMT_LOAD_EV_MALFORMED)
+			return MGMT_LOAD_RUN_ENDED;
+		return IGNORED;
+	case MGMT_LOAD_RUN_OPEN:
+		if (e == MGMT_LOAD_EV_CHUNK)
+			return MGMT_LOAD_RUN_OPEN;
+		if (e == MGMT_LOAD_EV_SUBMIT)
+			return MGMT_LOAD_RUN_ADMITTING;
+		if (e == MGMT_LOAD_EV_MALFORMED || e == MGMT_LOAD_EV_OTHER ||
+		    e == MGMT_LOAD_EV_IDLE)
+			return MGMT_LOAD_RUN_ENDED;
+		return IGNORED;
+	case MGMT_LOAD_RUN_ADMITTING:
+		if (e == MGMT_LOAD_EV_GRANTED)
+			return MGMT_LOAD_RUN_STAGING;
+		if (e == MGMT_LOAD_EV_BUSY)
+			return gone ? MGMT_LOAD_RUN_ENDED : MGMT_LOAD_RUN_BUSY;
+		if (e == MGMT_LOAD_EV_DIRTY || e == MGMT_LOAD_EV_TERMINATING)
+			return MGMT_LOAD_RUN_ENDED;
+		return IGNORED;
+	case MGMT_LOAD_RUN_BUSY:
+		if (e == MGMT_LOAD_EV_SUBMIT)
+			return MGMT_LOAD_RUN_ADMITTING;
+		if (e == MGMT_LOAD_EV_MALFORMED || e == MGMT_LOAD_EV_OTHER ||
+		    e == MGMT_LOAD_EV_IDLE)
+			return MGMT_LOAD_RUN_ENDED;
+		return IGNORED;
+	case MGMT_LOAD_RUN_STAGING:
+		if (e == MGMT_LOAD_EV_STAGED || e == MGMT_LOAD_EV_STAGED_DIRECT)
+			return MGMT_LOAD_RUN_SECTION;
+		if (e >= MGMT_LOAD_EV_LINE_REFUSED && e <= MGMT_LOAD_EV_UNKNOWN)
+			return MGMT_LOAD_RUN_ENDED;
+		return IGNORED;
+	case MGMT_LOAD_RUN_SECTION:
+		if (e == MGMT_LOAD_EV_SECTION_ABSENT || e == MGMT_LOAD_EV_SECTION_OK)
+			return MGMT_LOAD_RUN_VALIDATING;
+		if (e == MGMT_LOAD_EV_SECTION_PARSE || e == MGMT_LOAD_EV_SECTION_ENGINE)
+			return MGMT_LOAD_RUN_ENDED;
+		return IGNORED;
+	case MGMT_LOAD_RUN_VALIDATING:
+		if (e == MGMT_LOAD_EV_VALID)
+			return MGMT_LOAD_RUN_DIFFING;
+		if (e == MGMT_LOAD_EV_INVALID)
+			return MGMT_LOAD_RUN_ENDED;
+		return IGNORED;
+	case MGMT_LOAD_RUN_DIFFING:
+		if (e == MGMT_LOAD_EV_DIFF_CHANGED)
+			return MGMT_LOAD_RUN_PREPARING;
+		if (e == MGMT_LOAD_EV_DIFF_EMPTY)
+			return direct ? MGMT_LOAD_RUN_DIRECT : MGMT_LOAD_RUN_ENDED;
+		return IGNORED;
+	case MGMT_LOAD_RUN_PREPARING:
+		if (e == MGMT_LOAD_EV_PREPARE_LOST_AFTER)
+			return MGMT_LOAD_RUN_PREPARING;
+		if (e == MGMT_LOAD_EV_PREPARED)
+			return MGMT_LOAD_RUN_APPLYING;
+		if (e >= MGMT_LOAD_EV_PREPARE_REFUSAL && e <= MGMT_LOAD_EV_PREPARE_TIMEOUT)
+			return MGMT_LOAD_RUN_ENDED;
+		return IGNORED;
+	case MGMT_LOAD_RUN_APPLYING:
+		if (e >= MGMT_LOAD_EV_APPLY_ACK && e <= MGMT_LOAD_EV_APPLY_ERROR)
+			return direct ? MGMT_LOAD_RUN_DIRECT : MGMT_LOAD_RUN_ENDED;
+		return IGNORED;
+	case MGMT_LOAD_RUN_DIRECT:
+		if (e == MGMT_LOAD_EV_DIRECT_OK || e == MGMT_LOAD_EV_DIRECT_FAILS)
+			return MGMT_LOAD_RUN_ENDED;
+		return IGNORED;
+	case MGMT_LOAD_RUN_ENDED:
+	case MGMT_LOAD_RUN_STATE_COUNT:
+		break;
+	}
+	return IGNORED;
+}
+
+/* ------------------------------------------------------------------ */
+/* What the events reported, as function 1's input                     */
+/* ------------------------------------------------------------------ */
+
+struct path {
+	enum mgmt_load_mode mode;
+	bool run_direct;
+	int n;
+	enum mgmt_load_run_event ev[MAXDEPTH];
+	enum mgmt_load_run_state at[MAXDEPTH]; /* the state each event came in */
+	struct mgmt_load_run_actions act[MAXDEPTH];
+};
+
+static enum mgmt_load_stage stage_at(enum mgmt_load_run_state s)
+{
+	switch (s) {
+	case MGMT_LOAD_RUN_STAGING:
+		return MGMT_LOAD_AT_STAGING;
+	case MGMT_LOAD_RUN_SECTION:
+		return MGMT_LOAD_AT_SECTION;
+	case MGMT_LOAD_RUN_VALIDATING:
+		return MGMT_LOAD_AT_VALIDATION;
+	case MGMT_LOAD_RUN_DIFFING:
+		return MGMT_LOAD_AT_DIFF;
+	case MGMT_LOAD_RUN_PREPARING:
+		return MGMT_LOAD_AT_PREPARE;
+	case MGMT_LOAD_RUN_APPLYING:
+		return MGMT_LOAD_AT_APPLY;
+	case MGMT_LOAD_RUN_IDLE:
+	case MGMT_LOAD_RUN_OPEN:
+	case MGMT_LOAD_RUN_ADMITTING:
+	case MGMT_LOAD_RUN_BUSY:
+	case MGMT_LOAD_RUN_DIRECT:
+	case MGMT_LOAD_RUN_ENDED:
+	case MGMT_LOAD_RUN_STATE_COUNT:
+		break;
+	}
+	return MGMT_LOAD_AT_ADMISSION;
+}
+
+/*
+ * The outcome the sequence must have: mgmt_load_decide() of what its
+ * events reported, the last report of a stage counting. mgmtd's end
+ * before the admission is the admission's TERMINATING. After it the load
+ * is refused as terminating with the target freed and no data, in the
+ * stage it was in. In the direct lines, the lines left do not run.
+ */
+static void derive(const struct path *p, struct mgmt_load_outcome *want, bool *after_admission)
+{
+	struct mgmt_load_input in = {
+		.mode = p->mode,
+		.run_direct = p->run_direct,
+		.request = MGMT_LOAD_REQ_COMPLETE,
+		.admission = MGMT_LOAD_ADM_GRANTED,
+		.staging = MGMT_LOAD_STAGE_OK,
+		.section = MGMT_LOAD_SECTION_ABSENT,
+		.valid = true,
+		.prepare = MGMT_LOAD_PREPARE_OK,
+		.apply = MGMT_LOAD_APPLY_ACK,
+		.direct = MGMT_LOAD_DIRECT_NONE,
+		.sender = MGMT_LOAD_SENDER_PRESENT,
+	};
+	enum mgmt_load_run_state term = MGMT_LOAD_RUN_IDLE;
+
+	*after_admission = false;
+	for (int i = 0; i < p->n; i++) {
+		enum mgmt_load_run_state s = p->at[i];
+
+		switch (p->ev[i]) {
+		case MGMT_LOAD_EV_MALFORMED:
+			in.request = MGMT_LOAD_REQ_MALFORMED;
+			break;
+		case MGMT_LOAD_EV_OTHER:
+		case MGMT_LOAD_EV_IDLE:
+			in.request = MGMT_LOAD_REQ_IDLE;
+			break;
+		case MGMT_LOAD_EV_SENDER_GONE:
+			if (s == MGMT_LOAD_RUN_OPEN || s == MGMT_LOAD_RUN_BUSY)
+				in.request = MGMT_LOAD_REQ_SENDER_GONE;
+			else if (in_states(s, MGMT_LOAD_RUN_ADMITTING, MGMT_LOAD_RUN_ADMITTING) ||
+				 in_states(s, MGMT_LOAD_RUN_STAGING, MGMT_LOAD_RUN_SECTION))
+				in.sender = MGMT_LOAD_SENDER_GONE_AT_SUBMIT;
+			else if (in_states(s, MGMT_LOAD_RUN_VALIDATING, MGMT_LOAD_RUN_PREPARING))
+				in.sender = MGMT_LOAD_SENDER_GONE_BEFORE_PREPARED;
+			else
+				in.sender = MGMT_LOAD_SENDER_GONE_AFTER;
+			break;
+		case MGMT_LOAD_EV_GRANTED:
+			in.admission = MGMT_LOAD_ADM_GRANTED;
+			break;
+		case MGMT_LOAD_EV_BUSY:
+			in.admission = MGMT_LOAD_ADM_BUSY;
+			/* nobody is there to submit again */
+			if (in.sender != MGMT_LOAD_SENDER_PRESENT)
+				in.request = MGMT_LOAD_REQ_SENDER_GONE;
+			break;
+		case MGMT_LOAD_EV_DIRTY:
+			in.admission = MGMT_LOAD_ADM_DIRTY;
+			break;
+		case MGMT_LOAD_EV_TERMINATING:
+			in.admission = MGMT_LOAD_ADM_TERMINATING;
+			break;
+		case MGMT_LOAD_EV_STAGED:
+		case MGMT_LOAD_EV_STAGED_DIRECT:
+			in.staging = MGMT_LOAD_STAGE_OK;
+			break;
+		case MGMT_LOAD_EV_LINE_REFUSED:
+			in.staging = MGMT_LOAD_STAGE_LINE_REFUSED;
+			break;
+		case MGMT_LOAD_EV_STICKY:
+			in.staging = MGMT_LOAD_STAGE_STICKY;
+			break;
+		case MGMT_LOAD_EV_CONTEXT:
+			in.staging = MGMT_LOAD_STAGE_CONTEXT;
+			break;
+		case MGMT_LOAD_EV_UNKNOWN:
+			in.staging = MGMT_LOAD_STAGE_UNKNOWN;
+			break;
+		case MGMT_LOAD_EV_SECTION_ABSENT:
+			in.section = MGMT_LOAD_SECTION_ABSENT;
+			break;
+		case MGMT_LOAD_EV_SECTION_OK:
+			in.section = MGMT_LOAD_SECTION_OK;
+			break;
+		case MGMT_LOAD_EV_SECTION_PARSE:
+			in.section = MGMT_LOAD_SECTION_PARSE;
+			break;
+		case MGMT_LOAD_EV_SECTION_ENGINE:
+			in.section = MGMT_LOAD_SECTION_ENGINE;
+			break;
+		case MGMT_LOAD_EV_VALID:
+			in.valid = true;
+			break;
+		case MGMT_LOAD_EV_INVALID:
+			in.valid = false;
+			break;
+		case MGMT_LOAD_EV_DIFF_EMPTY:
+			in.diff_empty = true;
+			break;
+		case MGMT_LOAD_EV_DIFF_CHANGED:
+			in.diff_empty = false;
+			break;
+		case MGMT_LOAD_EV_PREPARE_REFUSAL:
+			in.prepare = MGMT_LOAD_PREPARE_REFUSAL;
+			break;
+		case MGMT_LOAD_EV_PREPARE_LOST_BEFORE:
+			in.prepare = MGMT_LOAD_PREPARE_LOST_BEFORE;
+			break;
+		case MGMT_LOAD_EV_PREPARE_LOST_AFTER:
+			in.prepare = MGMT_LOAD_PREPARE_LOST_AFTER;
+			break;
+		case MGMT_LOAD_EV_PREPARE_TIMEOUT:
+			in.prepare = MGMT_LOAD_PREPARE_TIMEOUT;
+			break;
+		case MGMT_LOAD_EV_APPLY_ACK:
+			in.apply = MGMT_LOAD_APPLY_ACK;
+			break;
+		case MGMT_LOAD_EV_APPLY_LOST:
+			in.apply = MGMT_LOAD_APPLY_LOST;
+			break;
+		case MGMT_LOAD_EV_APPLY_TIMEOUT:
+			in.apply = MGMT_LOAD_APPLY_TIMEOUT;
+			break;
+		case MGMT_LOAD_EV_APPLY_ERROR:
+			in.apply = MGMT_LOAD_APPLY_ERROR;
+			break;
+		case MGMT_LOAD_EV_DIRECT_OK:
+			in.direct = MGMT_LOAD_DIRECT_OK;
+			break;
+		case MGMT_LOAD_EV_DIRECT_FAILS:
+			in.direct = MGMT_LOAD_DIRECT_FAILS;
+			break;
+		case MGMT_LOAD_EV_TERMINATE:
+			if (in_states(s, MGMT_LOAD_RUN_OPEN, MGMT_LOAD_RUN_BUSY))
+				in.admission = MGMT_LOAD_ADM_TERMINATING;
+			else if (s == MGMT_LOAD_RUN_DIRECT)
+				in.direct = MGMT_LOAD_DIRECT_FAILS;
+			else {
+				*after_admission = true;
+				term = s;
+			}
+			break;
+		case MGMT_LOAD_EV_BEGIN:
+		case MGMT_LOAD_EV_CHUNK:
+		case MGMT_LOAD_EV_SUBMIT:
+		case MGMT_LOAD_EV_PREPARED:
+		case MGMT_LOAD_EV_COUNT:
+			break;
+		}
+	}
+	if (!*after_admission) {
+		mgmt_load_decide(&in, want);
+		return;
+	}
+	in.admission = MGMT_LOAD_ADM_TERMINATING;
+	mgmt_load_decide(&in, want);
+	want->stage = stage_at(term);
+	want->engines = BOTH;
+	want->data = MGMT_LOAD_DATA_FREE_TARGET;
+}
+
+/* ------------------------------------------------------------------ */
+/* The checks                                                          */
+/* ------------------------------------------------------------------ */
+
+enum run_check {
+	RC_TRANSITION,
+	RC_IGNORED,
+	RC_ORACLE,
+	RC_ONE_END,
+	RC_BUSY_ANSWER,
+	RC_GATE,
+	RC_TARGET,
+	RC_DATA,
+	RC_DIRECT,
+	RC_SENDER,
+	RC_IDLE,
+	RC_TERMINATE,
+	RC_ANSWER,
+	RC_COUNT,
+};
+
+static const char *const run_check_names[RC_COUNT] = {
+	"every state takes exactly its events, to the state the contract names",
+	"an event a state does not wait for changes nothing",
+	"the outcome is the load outcome of what the stages reported",
+	"one end per request, nothing after it",
+	"busy is answered only when admission says busy, the end never is busy",
+	"one gate event per ended request, none for busy",
+	"every target and op is released exactly once, by the run or the commit",
+	"no data effect before PREPARED",
+	"direct lines only after acceptance, when asked, once",
+	"from the submit on, the sender changes only where the answer goes",
+	"the idle bound runs only while the request is open or busy",
+	"mgmtd's end ends every request, after admission refused with the target freed",
+	"every end has an answer that encodes and decodes back",
+};
+
+static unsigned long run_hits[RC_COUNT];
+static char run_first[RC_COUNT][1024];
+
+static void path_text(const struct path *p, int n, char *buf, size_t size)
+{
+	size_t w = snprintfrr(buf, size, "%s%s:", p->mode == MGMT_LOAD_MERGE ? "merge" : "replace",
+			      p->run_direct ? " direct-run" : " direct-skip");
+
+	for (int i = 0; i < n && w < size; i++)
+		w += snprintfrr(buf + w, size - w, " %s(%s)", event_names[p->ev[i]],
+				state_names[p->at[i]]);
+}
+
+static void run_hit(enum run_check c, const struct path *p, int n)
+{
+	if (!run_hits[c]++)
+		path_text(p, n, run_first[c], sizeof(run_first[c]));
+}
+
+static bool any_action(const struct mgmt_load_run_actions *a)
+{
+	return a->cancel_idle || a->arm_idle || a->admit || a->answer_busy || a->stage ||
+	       a->section || a->commit || a->free_target || a->end_op || a->run_direct ||
+	       a->finish;
+}
+
+static bool same_outcome(const struct mgmt_load_outcome *a, const struct mgmt_load_outcome *b,
+			 bool tell)
+{
+	return a->stage == b->stage && a->answer == b->answer && a->unchanged == b->unchanged &&
+	       a->reason == b->reason && a->names_holder == b->names_holder &&
+	       a->names_engines == b->names_engines && a->names_backends == b->names_backends &&
+	       a->names_line == b->names_line && a->engines == b->engines && a->data == b->data &&
+	       a->history == b->history && a->run_direct == b->run_direct && a->gate == b->gate &&
+	       (!tell || a->tell == b->tell);
+}
+
+static const char *const backends[] = { "bgpd", "zebra" };
+static const char *const engines[] = { "legacy-cli", "md-cli" };
+
+/* The answer the table gives for an outcome, with the facts of facts_for() */
+static bool table_answer(const struct mgmt_load_outcome *o, struct config_load_answer *a)
+{
+	static const enum config_load_reason reasons[MGMT_LOAD_REASON_COUNT] = {
+		[MGMT_LOAD_REASON_MALFORMED] = CONFIG_LOAD_REASON_REQUEST,
+		[MGMT_LOAD_REASON_IDLE] = CONFIG_LOAD_REASON_REQUEST,
+		[MGMT_LOAD_REASON_SENDER_GONE] = CONFIG_LOAD_REASON_REQUEST,
+		[MGMT_LOAD_REASON_DIRTY] = CONFIG_LOAD_REASON_DIRTY,
+		[MGMT_LOAD_REASON_TERMINATING] = CONFIG_LOAD_REASON_TERMINATING,
+		[MGMT_LOAD_REASON_LINE] = CONFIG_LOAD_REASON_CLASSIC_LINE,
+		[MGMT_LOAD_REASON_STICKY] = CONFIG_LOAD_REASON_CLASSIC_LINE,
+		[MGMT_LOAD_REASON_CONTEXT] = CONFIG_LOAD_REASON_CLASSIC_LINE,
+		[MGMT_LOAD_REASON_UNKNOWN] = CONFIG_LOAD_REASON_CLASSIC_LINE,
+		[MGMT_LOAD_REASON_SECTION_PARSE] = CONFIG_LOAD_REASON_SECTION,
+		[MGMT_LOAD_REASON_SECTION_ENGINE] = CONFIG_LOAD_REASON_SECTION,
+		[MGMT_LOAD_REASON_VALIDATION] = CONFIG_LOAD_REASON_VALIDATION,
+		[MGMT_LOAD_REASON_BACKEND_REFUSED] = CONFIG_LOAD_REASON_BACKEND,
+		[MGMT_LOAD_REASON_BACKEND_LOST] = CONFIG_LOAD_REASON_BACKEND,
+		[MGMT_LOAD_REASON_VALIDATE_TIMEOUT] = CONFIG_LOAD_REASON_BACKEND,
+	};
+	const char *const *names = NULL;
+
+	memset(a, 0, sizeof(*a));
+	switch (o->answer) {
+	case MGMT_LOAD_COMMITTED:
+		a->kind = CONFIG_LOAD_ANSWER_COMMITTED;
+		a->unchanged = o->unchanged;
+		return true;
+	case MGMT_LOAD_COMMITTED_WITH_PROBLEMS:
+		a->kind = CONFIG_LOAD_ANSWER_WITH_PROBLEMS;
+		a->unchanged = o->unchanged;
+		break;
+	case MGMT_LOAD_REFUSED:
+		a->kind = CONFIG_LOAD_ANSWER_REFUSED;
+		if (o->reason == MGMT_LOAD_REASON_NONE || o->reason >= MGMT_LOAD_REASON_COUNT)
+			return false;
+		a->reason = reasons[o->reason];
+		break;
+	case MGMT_LOAD_BUSY:
+		a->kind = CONFIG_LOAD_ANSWER_BUSY;
+		strlcpy(a->holder, "load:42", sizeof(a->holder));
+		return true;
+	case MGMT_LOAD_ANSWER_COUNT:
+		return false;
+	}
+	if (o->names_line)
+		a->line = 7;
+	if (o->names_engines)
+		names = engines;
+	else if (o->names_backends)
+		names = backends;
+	if (names) {
+		a->names = 2;
+		strlcpy(a->name[0], names[0], sizeof(a->name[0]));
+		strlcpy(a->name[1], names[1], sizeof(a->name[1]));
+	}
+	return true;
+}
+
+static void facts_for(const struct mgmt_load_outcome *o, struct mgmt_load_facts *f)
+{
+	f->line = 7;
+	f->names = 2;
+	f->name = o->names_engines ? engines : backends;
+	f->holder = "load:42";
+}
+
+static bool same_answer(const struct config_load_answer *a, const struct config_load_answer *b)
+{
+	if (a->kind != b->kind || a->unchanged != b->unchanged || a->reason != b->reason ||
+	    a->line != b->line || a->names != b->names || strcmp(a->holder, b->holder))
+		return false;
+	for (unsigned int i = 0; i < a->names; i++)
+		if (strcmp(a->name[i], b->name[i]))
+			return false;
+	return true;
+}
+
+/* false: the outcome's answer is not the table's, or does not come back */
+static bool answer_round_trip(const struct mgmt_load_outcome *o)
+{
+	struct config_load_answer want, got, back;
+	struct mgmt_load_facts f;
+	char line[CONFIG_LOAD_ANSWER_MAX];
+
+	facts_for(o, &f);
+	memset(&got, 0xa5, sizeof(got));
+	if (!table_answer(o, &want) || !mgmt_load_answer(o, &f, &got) || !same_answer(&want, &got))
+		return false;
+	if (!config_load_answer_encode(&got, line) || !config_load_answer_decode(line, &back))
+		return false;
+	return same_answer(&got, &back);
+}
+
+/* ------------------------------------------------------------------ */
+/* The sequences                                                       */
+/* ------------------------------------------------------------------ */
+
+struct walk {
+	struct path p;
+	unsigned long ends, steps, ignored;
+};
+
+static void replay(const struct path *p, int skip, struct mgmt_load_run *run)
+{
+	struct mgmt_load_run_actions a;
+
+	mgmt_load_run_init(run, p->mode, p->run_direct);
+	for (int i = 0; i < p->n; i++)
+		if (i != skip)
+			mgmt_load_run_step(run, p->ev[i], &a);
+}
+
+/* The checks over a whole sequence that ended */
+static void check_end(struct walk *w, const struct mgmt_load_run *run)
+{
+	const struct path *p = &w->p;
+	const struct mgmt_load_outcome *o = &run->outcome;
+	struct mgmt_load_outcome want;
+	bool after_admission, idle = false, granted_seen = false, prepared = false,
+			      diff_empty = false, accepted = false, has_direct = false;
+	int finish = 0, stage = 0, commit = 0, free_target = 0, end_op = 0, granted = 0,
+	    direct = 0, holds = 0;
+
+	derive(p, &want, &after_admission);
+	if (!same_outcome(o, &want, true))
+		run_hit(RC_ORACLE, p, p->n);
+
+	for (int i = 0; i < p->n; i++) {
+		const struct mgmt_load_run_actions *a = &p->act[i];
+		enum mgmt_load_run_event e = p->ev[i];
+
+		finish += a->finish;
+		if (a->finish && i != p->n - 1)
+			run_hit(RC_ONE_END, p, i + 1);
+		if (a->answer_busy &&
+		    (e != MGMT_LOAD_EV_BUSY || p->at[i] != MGMT_LOAD_RUN_ADMITTING || a->finish))
+			run_hit(RC_BUSY_ANSWER, p, i + 1);
+
+		/* the target and the op */
+		if (e == MGMT_LOAD_EV_GRANTED) {
+			granted++;
+			granted_seen = true;
+		}
+		if (a->stage) {
+			stage++;
+			holds++;
+			if (!granted_seen)
+				run_hit(RC_TARGET, p, i + 1);
+		}
+		if (a->free_target) {
+			free_target++;
+			if (holds-- != 1)
+				run_hit(RC_TARGET, p, i + 1);
+		}
+		if (a->commit) {
+			commit++;
+			if (holds-- != 1)
+				run_hit(RC_TARGET, p, i + 1);
+		}
+		end_op += a->end_op;
+
+		/* the data */
+		if (e == MGMT_LOAD_EV_PREPARED)
+			prepared = true;
+		if (e == MGMT_LOAD_EV_DIFF_EMPTY)
+			diff_empty = true;
+		if (e == MGMT_LOAD_EV_STAGED_DIRECT)
+			has_direct = true;
+		if (e == MGMT_LOAD_EV_DIFF_EMPTY ||
+		    (e >= MGMT_LOAD_EV_APPLY_ACK && e <= MGMT_LOAD_EV_APPLY_ERROR))
+			accepted = true;
+
+		/* the direct lines */
+		if (a->run_direct) {
+			direct++;
+			if (!accepted || !p->run_direct || !has_direct)
+				run_hit(RC_DIRECT, p, i + 1);
+		}
+
+		/* the idle bound */
+		if (a->cancel_idle)
+			idle = false;
+		if (a->arm_idle)
+			idle = true;
+		if (idle != (i < p->n - 1 && (p->at[i + 1] == MGMT_LOAD_RUN_OPEN ||
+					      p->at[i + 1] == MGMT_LOAD_RUN_BUSY)))
+			run_hit(RC_IDLE, p, i + 1);
+	}
+	if (finish != 1 || run->state != MGMT_LOAD_RUN_ENDED)
+		run_hit(RC_ONE_END, p, p->n);
+	if (o->answer == MGMT_LOAD_BUSY || o->answer >= MGMT_LOAD_ANSWER_COUNT)
+		run_hit(RC_BUSY_ANSWER, p, p->n);
+	if (o->gate == MGMT_GATE_NONE || o->gate > MGMT_GATE_DROPPED)
+		run_hit(RC_GATE, p, p->n);
+	if (stage != granted || free_target + commit != stage || end_op + commit != granted ||
+	    commit > 1)
+		run_hit(RC_TARGET, p, p->n);
+	if ((o->data == MGMT_LOAD_DATA_PUBLISH && !prepared) ||
+	    (o->data == MGMT_LOAD_DATA_DISCARD && !diff_empty) ||
+	    (o->data == MGMT_LOAD_DATA_FREE_TARGET && !stage) ||
+	    (o->data == MGMT_LOAD_DATA_NONE && stage))
+		run_hit(RC_DATA, p, p->n);
+	if (direct > 1 || o->run_direct != (direct == 1) ||
+	    (accepted && p->run_direct && has_direct && !direct))
+		run_hit(RC_DIRECT, p, p->n);
+	if (after_admission &&
+	    (o->answer != MGMT_LOAD_REFUSED || o->reason != MGMT_LOAD_REASON_TERMINATING ||
+	     o->data != MGMT_LOAD_DATA_FREE_TARGET || o->history || o->engines != BOTH))
+		run_hit(RC_TERMINATE, p, p->n);
+	if (!answer_round_trip(o))
+		run_hit(RC_ANSWER, p, p->n);
+
+	/* the sender, from the submit on: without its going only the tell differs */
+	for (int i = 0; i < p->n; i++) {
+		struct mgmt_load_run alone;
+
+		if (p->ev[i] != MGMT_LOAD_EV_SENDER_GONE || p->at[i] == MGMT_LOAD_RUN_OPEN ||
+		    p->at[i] == MGMT_LOAD_RUN_BUSY)
+			continue;
+		/* gone before a busy admission: nobody retries, the request ends */
+		if (p->at[i] == MGMT_LOAD_RUN_ADMITTING && i + 1 < p->n &&
+		    p->ev[i + 1] == MGMT_LOAD_EV_BUSY)
+			continue;
+		replay(p, i, &alone);
+		if (alone.state != MGMT_LOAD_RUN_ENDED || !same_outcome(&alone.outcome, o, false) ||
+		    alone.outcome.tell != MGMT_LOAD_TELL_REPLY || o->tell != MGMT_LOAD_TELL_LOG)
+			run_hit(RC_SENDER, p, p->n);
+	}
+}
+
+static bool bounded(const struct path *p, enum mgmt_load_run_event e)
+{
+	int same = 0;
+
+	for (int i = 0; i < p->n; i++)
+		same += p->ev[i] == e;
+	if (p->n + 1 >= MAXDEPTH)
+		return true;
+	return (e == MGMT_LOAD_EV_CHUNK || e == MGMT_LOAD_EV_BUSY ||
+		e == MGMT_LOAD_EV_PREPARE_LOST_AFTER) &&
+	       same >= 2;
+}
+
+static void walk_from(struct walk *w, const struct mgmt_load_run *run)
+{
+	struct path *p = &w->p;
+	bool gone = false;
+
+	for (int i = 0; i < p->n; i++)
+		gone |= p->ev[i] == MGMT_LOAD_EV_SENDER_GONE;
+
+	for (int e = 0; e < MGMT_LOAD_EV_COUNT; e++) {
+		struct mgmt_load_run next = *run;
+		struct mgmt_load_run_actions a;
+		bool direct = false;
+		int want;
+
+		/* what staging reported, read from the path */
+		for (int i = 0; i < p->n; i++)
+			direct |= p->ev[i] == MGMT_LOAD_EV_STAGED_DIRECT;
+		direct = direct && p->run_direct;
+
+		want = spec_next(run->state, e, gone, direct);
+		memset(&a, 0x5a, sizeof(a));
+		mgmt_load_run_step(&next, e, &a);
+		w->steps++;
+		p->ev[p->n] = e;
+		p->at[p->n] = run->state;
+		p->act[p->n] = a;
+		if (want == IGNORED) {
+			w->ignored++;
+			if (any_action(&a) || memcmp(&next, run, sizeof(next)))
+				run_hit(RC_IGNORED, p, p->n + 1);
+			continue;
+		}
+		if ((int)next.state != want) {
+			run_hit(RC_TRANSITION, p, p->n + 1);
+			continue;
+		}
+		if (e == MGMT_LOAD_EV_TERMINATE && !a.finish)
+			run_hit(RC_TERMINATE, p, p->n + 1);
+		if (bounded(p, e))
+			continue;
+		p->n++;
+		if (next.state == MGMT_LOAD_RUN_ENDED) {
+			w->ends++;
+			check_end(w, &next);
+		} else
+			walk_from(w, &next);
+		p->n--;
+	}
+}
+
+static bool walk_runs(void)
+{
+	struct walk w;
+	double t0 = seconds();
+	bool ok = true;
+
+	memset(&w, 0, sizeof(w));
+	for (int mode = 0; mode < MGMT_LOAD_MODE_COUNT; mode++)
+		for (int rd = 0; rd < 2; rd++) {
+			struct mgmt_load_run run;
+
+			w.p.mode = mode;
+			w.p.run_direct = rd;
+			w.p.n = 0;
+			mgmt_load_run_init(&run, mode, rd);
+			if (run.state != MGMT_LOAD_RUN_IDLE)
+				run_hit(RC_TRANSITION, &w.p, 0);
+			walk_from(&w, &run);
+		}
+	printf("load run: %d states, %d events, %lu sequences to an end, %lu steps (%lu ignored), %.2f s\n",
+	       MGMT_LOAD_RUN_STATE_COUNT, MGMT_LOAD_EV_COUNT, w.ends, w.steps, w.ignored,
+	       seconds() - t0);
+	if (!w.ends)
+		run_hits[RC_ONE_END]++;
+	for (int c = 0; c < RC_COUNT; c++) {
+		printf("load run, %s: %s\n", run_check_names[c], run_hits[c] ? "failed" : "OK");
+		if (run_hits[c]) {
+			printf("  %lu cases, the first: %s\n", run_hits[c], run_first[c]);
+			ok = false;
+		}
+	}
+	return ok;
+}
+
+/* ------------------------------------------------------------------ */
+/* Every outcome of function 1 to its answer                           */
+/* ------------------------------------------------------------------ */
+
+static bool walk_outcomes(void)
+{
+	static const unsigned int sizes[] = {
+		MGMT_LOAD_MODE_COUNT,
+		2,
+		MGMT_LOAD_REQ_COUNT,
+		MGMT_LOAD_ADM_COUNT,
+		MGMT_LOAD_STAGE_COUNT,
+		MGMT_LOAD_SECTION_COUNT,
+		2,
+		2,
+		MGMT_LOAD_PREPARE_COUNT,
+		MGMT_LOAD_APPLY_COUNT,
+		MGMT_LOAD_DIRECT_COUNT,
+		MGMT_LOAD_SENDER_COUNT,
+	};
+	unsigned int v[array_size(sizes)] = {};
+	unsigned long cases = 0, hits = 0;
+	double t0 = seconds();
+
+	for (;;) {
+		struct mgmt_load_input in = {
+			.mode = v[0],
+			.run_direct = v[1],
+			.request = v[2],
+			.admission = v[3],
+			.staging = v[4],
+			.section = v[5],
+			.valid = v[6],
+			.diff_empty = v[7],
+			.prepare = v[8],
+			.apply = v[9],
+			.direct = v[10],
+			.sender = v[11],
+		};
+		struct mgmt_load_outcome o;
+		size_t k;
+
+		mgmt_load_decide(&in, &o);
+		cases++;
+		if (!answer_round_trip(&o)) {
+			if (!hits)
+				printf("  first: answer %d reason %d\n", o.answer, o.reason);
+			hits++;
+		}
+		for (k = 0; k < array_size(sizes); k++) {
+			if (++v[k] < sizes[k])
+				break;
+			v[k] = 0;
+		}
+		if (k == array_size(sizes))
+			break;
+	}
+	printf("answers: %lu outcomes, %.2f s\n", cases, seconds() - t0);
+	printf("answer, every outcome as the table says, encoded and decoded back: %s\n",
+	       hits ? "failed" : "OK");
+	return !hits;
+}
+
+/* ------------------------------------------------------------------ */
+/* Reserved lines                                                      */
+/* ------------------------------------------------------------------ */
+
+static bool check_reserved(void)
+{
+	static const struct {
+		const char *text;
+		bool reserved;
+	} lines[] = {
+		{ "do show version", true },
+		{ "  do write", true },
+		{ "do", true },
+		{ "description up | include x", true },
+		{ "description a| b", true },
+		{ "description a|b", false },
+		{ "domain-password md5 example", false },
+		{ "dot1q 10", false },
+		{ " description do it", false },
+		{ "", false },
+		{ "|", false },
+	};
+	unsigned long hits = 0;
+
+	for (size_t i = 0; i < array_size(lines); i++)
+		if (mgmt_load_line_reserved(lines[i].text) != lines[i].reserved) {
+			if (!hits)
+				printf("  first: \"%s\"\n", lines[i].text);
+			hits++;
+		}
+	printf("reserved, a do line and a pipe action, nothing else: %s\n", hits ? "failed" : "OK");
+	return !hits;
+}
+
+int main(void)
+{
+	bool ok = true;
+
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	ok &= walk_runs();
+	ok &= walk_outcomes();
+	ok &= check_reserved();
+	return ok ? 0 : 1;
+}
