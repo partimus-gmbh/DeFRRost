@@ -71,15 +71,25 @@ ROUTE = (
 ) + "/frr-static:static-routes/route[prefix='%s']"
 
 
-def route_tree(net):
-    "The services tree of one route to net through lo, for a merge."
+# Routes per merge: an MD-CLI line of mgmtd holds at most 8 KiB, the data
+# of a merge goes base64 encoded in it.
+CHUNK = 64
+# vtysh's limit for one session of edits, in seconds
+SESSION_LIMIT = 900
+
+
+def route_tree(nets):
+    "The services tree of the routes to nets through lo, for a merge."
     return {
         static_model.SERVICES: {
             "l3vpn": [
                 {
                     "name": "default",
                     "frr-static:static-routes": {
-                        "route": [{"prefix": str(net), "interface": [{"name": "lo"}]}]
+                        "route": [
+                            {"prefix": str(net), "interface": [{"name": "lo"}]}
+                            for net in nets
+                        ]
                     },
                 }
             ]
@@ -124,14 +134,18 @@ def test_static_timing(tgen):
         for rname, router in router_list.items():
             router.logger.info("{} {} static {} routes".format(optype, count, iptype))
 
-            edits = []
-            for net in get_ip_networks(super_prefix, base_count, count):
-                if add:
-                    edits.append(
-                        ("merge", "/" + static_model.SERVICES, route_tree(net))
+            nets = get_ip_networks(super_prefix, base_count, count)
+            if add:
+                edits = [
+                    (
+                        "merge",
+                        "/" + static_model.SERVICES,
+                        route_tree(nets[i : i + CHUNK]),
                     )
-                else:
-                    edits.append(("remove", ROUTE % net, None))
+                    for i in range(0, len(nets), CHUNK)
+                ]
+            else:
+                edits = [("remove", ROUTE % net, None) for net in nets]
 
             # Enable debug
             if en_dbg:
@@ -139,7 +153,7 @@ def test_static_timing(tgen):
 
             # Apply the routes to frr-static in one commit
             tstamp = datetime.datetime.now()
-            mgmt_edit.edits_input_ok(router, edits)
+            mgmt_edit.edits_input_ok(router, edits, SESSION_LIMIT)
             delta = (datetime.datetime.now() - tstamp).total_seconds()
             tot_delta += delta
 
@@ -162,10 +176,8 @@ def test_static_timing(tgen):
     router = tgen.gears["r1"]
     output = router.net.cmd_legacy("vtysh -h | grep address-sanitizer", warn=False)
     if output == "":
-        # one MD-CLI line per route: 10k of them take longer than a
-        # client of mgmtd may
-        logger.info("No Address Sanitizer, generating 500 routes")
-        prefix_count = 500
+        logger.info("No Address Sanitizer, generating 1000 routes")
+        prefix_count = 1000
     else:
         logger.info("Address Sanitizer build, only testing 50 routes")
         prefix_count = 50
