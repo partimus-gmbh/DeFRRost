@@ -2266,7 +2266,6 @@ AC_CONFIG_FILES([
 	  config.version
 	  redhat/frr.spec
 	  alpine/APKBUILD
-	  snapcraft/snapcraft.yaml
 	  lib/version.h
 	  lib/config_paths.h
 	  tests/lib/cli/test_cli.refout])

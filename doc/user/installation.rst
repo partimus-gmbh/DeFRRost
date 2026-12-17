@@ -22,13 +22,6 @@ Several distributions also provide packages for FRR. Check your
 distribution's repositories to find out if a suitable version is
 available.
 
-
-From Snapcraft
---------------
-
-In addition to traditional packages the project also builds and publishes
-universal Snap images, available at https://snapcraft.io/frr.
-
 From Source
 -----------
 
