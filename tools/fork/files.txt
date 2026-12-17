@@ -299,6 +299,7 @@ tests/lib/test_zclient_opaque_notify.c
 tests/lib/test_zclient_redist_vrf.c
 tests/lib/test_zclient_refused_encode.c
 tests/lib/test_zclient_vrf_default.c
+tests/mgmtd/test_mgmt_be_reply.c
 tests/mgmtd/test_mgmt_owner.c
 tests/pathd/test_srte_policy_name.c
 tests/vrrpd/test_vrrp_vrid.c
