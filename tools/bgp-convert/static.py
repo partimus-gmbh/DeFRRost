@@ -17,7 +17,8 @@ of the l3vpn of their VRF in the YANG section at the end of the file:
   interface (gateway-on-interface), an interface, or the blackhole
   ("blackhole" and "Null0" drop silently, "reject" answers).
 - A mask becomes a prefix length, host bits go. "table N" puts the route
-  into table N, "from" into the source-specific routes, "ip mroute" into
+  into table N, "from" into the source-specific routes (a source
+  prefix of length 0 is the plain route), "ip mroute" into
   the multicast routes.
 - nexthop-vrf names the l3vpn of that VRF (made where missing), unless it
   is the route's own VRF. distance, metric, tag, weight, label, color,
@@ -292,8 +293,12 @@ def parse(lineno, line, block_vrf=None):
         words.pop(0)
         if not words or "/" not in words[0]:
             raise Refused(NOT_READ)
-        hop.source = _prefix(words.pop(0), 6)
-        hop.lst = "source-specific-route"
+        source = _prefix(words.pop(0), 6)
+        # a source prefix of length 0 matches every source: classic zebra
+        # ran such a route as the plain route of its prefix
+        if not source.endswith("/0"):
+            hop.source = source
+            hop.lst = "source-specific-route"
     if not words:
         raise Refused(NOT_READ)
     first = words.pop(0)

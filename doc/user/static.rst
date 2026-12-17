@@ -58,7 +58,9 @@ for 198.51.100.0/24, as the tree of a commit::
 
 There are no ``ip route``, ``ipv6 route`` and ``ip mroute`` commands: a
 configuration that still has them is converted with
-:file:`tools/bgp-convert`, which turns them into ``frr-static``.
+:file:`tools/bgp-convert`, which turns them into ``frr-static``. A source
+prefix of length 0 (``ipv6 route X from ::/0 ...``) becomes the plain route
+of ``X``, as zebra ran it.
 
 Showing Static Route Status
 ===========================

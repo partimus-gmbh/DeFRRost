@@ -254,6 +254,31 @@ def test_source_specific():
     }
 
 
+@pytest.mark.parametrize("source", ["::/0", "::0/0", "2001:db8::/0"])
+def test_source_specific_from_everywhere_is_the_plain_route(source):
+    _, section = converted(
+        "ipv6 route 2001:db8::/64 2001:db8:1::2\n"
+        "ipv6 route 2001:db8::/64 from %s 2001:db8:1::1\n" % source
+    )
+    assert l3vpn(section)[SR] == {
+        "route": [
+            {
+                "prefix": "2001:db8::/64",
+                "gateway": [{"address": "2001:db8:1::2"}, {"address": "2001:db8:1::1"}],
+            }
+        ]
+    }
+
+
+def test_apply_source_specific_from_everywhere_is_the_plain_route():
+    services = applied({}, "ipv6 route 2001:db8::/64 from ::/0 2001:db8:1::1")
+    assert by_name(services)[SR] == {
+        "route": [
+            {"prefix": "2001:db8::/64", "gateway": [{"address": "2001:db8:1::1"}]}
+        ]
+    }
+
+
 def test_mroute():
     _, section = converted(
         "ip mroute 10.0.0.0/24 192.0.2.1 20\nip mroute 10.1.0.0/24 r1-eth0\n"
