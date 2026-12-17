@@ -22,7 +22,6 @@ CASES = [
     "a chain renamed: the old one removed, the new one updated",
     "a chain deleted: one removal, no update",
     "all chains deleted: one removal",
-    "the same chain in either model: the same lib key",
 ]
 
 for case in CASES:

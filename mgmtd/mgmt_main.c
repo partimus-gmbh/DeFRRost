@@ -233,8 +233,6 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	 * and community-lists among them, are loaded without callbacks by
 	 * nb_init().
 	 */
-	&ietf_key_chain_cli_info,
-	&ietf_key_chain_deviation_info,
 	&frr_key_chain_nb_info,
 	&ietf_srv6_types_info,
 

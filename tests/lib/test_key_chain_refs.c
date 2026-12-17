@@ -4,17 +4,13 @@
  * that holds them, on trees of the real modules:
  * - frr-bfd's authentication key-chain (profile, single hop, multi hop:
  *   S-BFD sessions take no authentication) names a chain of frr-key-chain
- *   that exists: a chain that does not exist is refused, and so is a
- *   chain of ietf-key-chain. A chain in use is not deleted, in one commit
+ *   that exists: a chain that does not exist is refused. A chain in use
+ *   is not deleted, in one commit
  *   or across two. The chain and its user go together, a user moved to
  *   another chain lets the first go.
  * - frr-isisd's key-chain (area, domain, circuit) names a chain of
  *   frr-key-chain by its name alone: a chain that does not exist, or one
- *   in use deleted, is taken (isisd has no key to sign with then). It may
- *   be the name of a chain of ietf-key-chain.
- * - One model at a time holds beside both: frr-key-chain's and
- *   ietf-key-chain's chains are not held at once, and a change that moves
- *   the chains and their users to frr-key-chain in one commit is taken.
+ *   in use deleted, is taken (isisd has no key to sign with then).
  *
  * A case runs as a commit runs: the candidate as libyang validates it,
  * then the rules of the modules (nb_candidate_validate_modules()) on the
@@ -52,8 +48,6 @@ static const struct frr_yang_module_info isisd_info = {
 
 static const struct frr_yang_module_info *const modules[] = {
 	&frr_key_chain_nb_info,
-	&ietf_key_chain_cli_info,
-	&ietf_key_chain_deviation_info,
 	&bfd_info,
 	&isisd_info,
 };
@@ -144,15 +138,11 @@ static void refused(const char *name, const char *running, const char *candidate
 
 #define EMPTY "{}"
 
-/* the chains of either model */
+/* the chains */
 #define FRR_CHAIN(name)                                                                           \
 	"{\"name\": \"" name "\", \"key\": [{\"id\": 1, \"algorithm\": \"cleartext\", "           \
 	"\"key-string\": \"secret\"}]}"
 #define FRR_CHAINS(chains) "\"frr-key-chain:key-chains\": {\"key-chain\": [" chains "]}"
-#define IETF_CHAINS(name)                                                                         \
-	"\"ietf-key-chain:key-chains\": {\"key-chain\": [{\"name\": \"" name "\", \"key\": "      \
-	"[{\"key-id\": \"1\", \"crypto-algorithm\": \"ietf-key-chain:md5\", "                     \
-	"\"key-string\": {\"keystring\": \"secret\"}}]}]}"
 
 /* frr-bfd: each place of authentication key-chain */
 #define AUTH(chain)	   "\"authentication\": {\"key-chain\": \"" chain "\"}"
@@ -200,7 +190,6 @@ static const struct place isis_places[] = {
 };
 
 #define MISSING "no target instance"
-#define BOTH	"frr-key-chain and ietf-key-chain both hold key chains"
 
 #define TREE_SIZE 4096
 
@@ -232,9 +221,6 @@ struct trees {
 	char *in_use;	   /* KC and its user */
 	char *moved;	   /* KC, OTHER and a user of OTHER */
 	char *moved_alone; /* OTHER and a user of OTHER */
-	char *ietf;	   /* a classic chain KC alone */
-	char *ietf_named;  /* a classic chain KC and the user of KC */
-	char *ietf_and_kc; /* a classic and a chain of frr-key-chain KC, the user of KC */
 };
 
 static void trees_make(struct trees *t, const struct place *place)
@@ -248,9 +234,6 @@ static void trees_make(struct trees *t, const struct place *place)
 	t->moved = tree(FRR_CHAINS(FRR_CHAIN("KC") ", " FRR_CHAIN("OTHER")), place->with_other,
 			NULL);
 	t->moved_alone = tree(other, place->with_other, NULL);
-	t->ietf = tree(IETF_CHAINS("KC"), NULL, NULL);
-	t->ietf_named = tree(IETF_CHAINS("KC"), place->with_kc, NULL);
-	t->ietf_and_kc = tree(IETF_CHAINS("KC"), kc, place->with_kc);
 }
 
 static void trees_free(struct trees *t)
@@ -260,9 +243,6 @@ static void trees_free(struct trees *t)
 	XFREE(MTYPE_TMP, t->in_use);
 	XFREE(MTYPE_TMP, t->moved);
 	XFREE(MTYPE_TMP, t->moved_alone);
-	XFREE(MTYPE_TMP, t->ietf);
-	XFREE(MTYPE_TMP, t->ietf_named);
-	XFREE(MTYPE_TMP, t->ietf_and_kc);
 }
 
 static void case_name(char *buf, size_t size, const struct place *place, const char *what)
@@ -291,13 +271,6 @@ static void bfd_cases(const struct place *place)
 	taken(name, t.in_use, t.moved_alone);
 	case_name(name, sizeof(name), place, "the first chain deleted once the user moved");
 	taken(name, t.moved, t.moved_alone);
-	case_name(name, sizeof(name), place, "a chain of ietf-key-chain");
-	refused(name, t.ietf, t.ietf_named, MISSING);
-	case_name(name, sizeof(name), place, "a chain of each model");
-	refused(name, t.ietf, t.ietf_and_kc, BOTH);
-	case_name(name, sizeof(name), place,
-		  "a classic chain and its user moved to frr-key-chain in one commit");
-	taken(name, t.ietf, t.in_use);
 	trees_free(&t);
 }
 
@@ -316,13 +289,6 @@ static void isis_cases(const struct place *place)
 	taken(name, t.kc, t.user);
 	case_name(name, sizeof(name), place, "a chain in use deleted in a later commit");
 	taken(name, t.in_use, t.user);
-	case_name(name, sizeof(name), place, "a chain of ietf-key-chain");
-	taken(name, t.ietf, t.ietf_named);
-	case_name(name, sizeof(name), place, "a chain of each model");
-	refused(name, t.ietf_named, t.ietf_and_kc, BOTH);
-	case_name(name, sizeof(name), place,
-		  "a classic chain and its user moved to frr-key-chain in one commit");
-	taken(name, t.ietf_named, t.in_use);
 	trees_free(&t);
 }
 

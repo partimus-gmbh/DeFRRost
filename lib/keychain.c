@@ -295,13 +295,3 @@ void keychain_init(void)
 {
 	keychain_list = list_new();
 }
-
-const struct frr_yang_module_info ietf_key_chain_deviation_info = {
-	.name = "frr-deviations-ietf-key-chain",
-	.ignore_cfg_cbs = true,
-	.nodes = {
-		{
-			.xpath = NULL,
-		},
-	},
-};

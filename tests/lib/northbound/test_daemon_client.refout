@@ -13,7 +13,7 @@
    owned /frr-defaults:defaults/profile
    owned /frr-host:host/hostname
    owned /frr-logging:logging/file/filename
-   not owned /ietf-key-chain:key-chains/key-chain[name='k']
+   not owned /frr-key-chain:key-chains/key-chain[name='k']
    the client's debug command: installed
    a second client: refused
    destroyed, first configuration awaited: no
@@ -34,7 +34,7 @@
    owned /frr-defaults:defaults/profile
    owned /frr-host:host/hostname
    owned /frr-logging:logging/file/filename
-   not owned /ietf-key-chain:key-chains/key-chain[name='k']
+   not owned /frr-key-chain:key-chains/key-chain[name='k']
    the client's debug command: installed
    a second client: refused
    destroyed, first configuration awaited: no
@@ -55,7 +55,7 @@
    owned /frr-defaults:defaults/profile
    owned /frr-host:host/hostname
    owned /frr-logging:logging/file/filename
-   not owned /ietf-key-chain:key-chains/key-chain[name='k']
+   not owned /frr-key-chain:key-chains/key-chain[name='k']
    the client's debug command: installed
    a second client: refused
    destroyed, first configuration awaited: no
@@ -76,7 +76,7 @@
    owned /frr-defaults:defaults/profile
    owned /frr-host:host/hostname
    owned /frr-logging:logging/file/filename
-   not owned /ietf-key-chain:key-chains/key-chain[name='k']
+   not owned /frr-key-chain:key-chains/key-chain[name='k']
    the client's debug command: installed
    a second client: refused
    destroyed, first configuration awaited: no
@@ -84,7 +84,7 @@
 
 == no paths of its own, the lists and the key chains loaded
    before the client, first configuration awaited: no
-   config: /frr-filter:lib /frr-defaults:defaults /frr-host:host /frr-logging:logging /frr-system:system /ietf-key-chain:key-chains
+   config: /frr-filter:lib /frr-defaults:defaults /frr-host:host /frr-logging:logging /frr-system:system /frr-key-chain:key-chains
    oper: none
    notify: none
    rpc: /frr-logging
@@ -97,7 +97,7 @@
    owned /frr-defaults:defaults/profile
    owned /frr-host:host/hostname
    owned /frr-logging:logging/file/filename
-   owned /ietf-key-chain:key-chains/key-chain[name='k']
+   owned /frr-key-chain:key-chains/key-chain[name='k']
    the client's debug command: installed
    a second client: refused
    destroyed, first configuration awaited: no

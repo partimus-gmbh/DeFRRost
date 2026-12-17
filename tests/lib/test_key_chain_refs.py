@@ -23,18 +23,12 @@ BFD_CASES = [
     "a chain deleted with its user",
     "a user moved to another chain, the first deleted",
     "the first chain deleted once the user moved",
-    "a chain of ietf-key-chain",
-    "a chain of each model",
-    "a classic chain and its user moved to frr-key-chain in one commit",
 ]
 ISIS_CASES = [
     "a chain of frr-key-chain that exists",
     "a chain that does not exist",
     "a chain deleted as its user is added",
     "a chain in use deleted in a later commit",
-    "a chain of ietf-key-chain",
-    "a chain of each model",
-    "a classic chain and its user moved to frr-key-chain in one commit",
 ]
 
 for place in BFD_PLACES:

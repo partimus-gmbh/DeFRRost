@@ -6,9 +6,7 @@
  * chains changed in one commit, a chain renamed and a chain deleted: each
  * commit tells the users of each chain it changed once (keychain_updated),
  * and of each chain that went once (keychain_removed). The chain and key
- * objects a user holds stay while their chain and key do. A chain of
- * frr-key-chain is the same lib object as one of ietf-key-chain with the
- * same keys.
+ * objects a user holds stay while their chain and key do.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -30,8 +28,6 @@ static struct event_loop *master;
 
 static const struct frr_yang_module_info *const modules[] = {
 	&frr_key_chain_nb_info,
-	&ietf_key_chain_info,
-	&ietf_key_chain_deviation_info,
 };
 
 static int failed;
@@ -99,10 +95,8 @@ static unsigned int nkeys(const struct keychain *keychain)
 
 int main(int argc, char **argv)
 {
-	struct keychain *kc1, *kc;
+	struct keychain *kc1;
 	struct key *key1, *key;
-	struct key same;
-	char same_string[16] = "";
 
 	master = event_master_create(NULL);
 	cmd_init(1);
@@ -174,33 +168,6 @@ int main(int argc, char **argv)
 
 	commit("{}");
 	check("all chains deleted: one removal", removed == 1 && listcount(keychain_list) == 0);
-
-	/* the same chain in ietf-key-chain, then in frr-key-chain */
-	commit("{\"ietf-key-chain:key-chains\": {\"key-chain\": [{\"name\": \"same\", \"key\": [{"
-	       "\"key-id\": \"1\", \"crypto-algorithm\": \"md5\", \"key-string\": {"
-	       "\"keystring\": \"s\"}, \"lifetime\": {\"send-accept-lifetime\": {"
-	       "\"start-date-time\": \"2035-01-01T00:00:00Z\", \"end-date-time\": \"2035-02-01T00:00:00Z\"}}}]}]}}");
-	kc = keychain_lookup("same");
-	key = kc ? key_lookup(kc, 1) : NULL;
-	memset(&same, 0, sizeof(same));
-	if (key) {
-		same = *key;
-		strlcpy(same_string, key->string ? key->string : "", sizeof(same_string));
-	}
-	commit("{}");
-	commit(CHAINS(
-		"{\"name\": \"same\", \"key\": [{"
-		"\"id\": 1, \"algorithm\": \"md5\", \"key-string\": \"s\", \"send-lifetime\": {"
-		"\"start\": \"2035-01-01T00:00:00Z\", \"end-time\": \"2035-02-01T00:00:00Z\"}, \"accept-lifetime\": {"
-		"\"start\": \"2035-01-01T00:00:00Z\", \"end-time\": \"2035-02-01T00:00:00Z\"}}]}"));
-	kc = keychain_lookup("same");
-	key = kc ? key_lookup(kc, 1) : NULL;
-	check("the same chain in either model: the same lib key",
-	      same_string[0] && key && key->hash_algo == same.hash_algo &&
-		      !strcmp(key->string, same_string) && key->send.start == same.send.start &&
-		      key->send.end == same.send.end && key->accept.start == same.accept.start &&
-		      key->accept.end == same.accept.end);
-	commit("{}");
 
 	printf("end.\n");
 

@@ -5,9 +5,8 @@
  * - each refusal of the schema comes with libyang's text, the trees that
  *   set every node are accepted;
  * - one model at a time, per area: the host settings of frr-system beside
- *   those of frr-host, the logging of frr-system beside frr-logging, the
- *   chains of frr-key-chain beside those of ietf-key-chain are refused,
- *   naming both, for every node that counts and from either side of a
+ *   those of frr-host, the logging of frr-system beside frr-logging are
+ *   refused, naming both, for every node that counts and from either side of a
  *   change. A switch from one model to the other in one change passes.
  *   Leaves at their implicit default do not count, a leaf set to its
  *   default does;
@@ -38,8 +37,6 @@ static struct event_loop *master;
 static const struct frr_yang_module_info *const modules[] = {
 	&frr_system_nb_info,
 	&frr_key_chain_nb_info,
-	&ietf_key_chain_cli_info,
-	&ietf_key_chain_deviation_info,
 };
 
 static int failed;
@@ -362,23 +359,6 @@ static const struct side_node logging_logging[] = {
 	{ "timestamp-precision set to its default", FRR_LOGGING("\"timestamp-precision\": 0") },
 };
 
-/* frr-key-chain's chains */
-static const struct side_node keychain_chains[] = {
-	{ "a chain", CHAINS(CHAIN("kc1", KEY("1", ""))) },
-	{ "a chain without keys", CHAINS("{\"name\": \"kc2\"}") },
-};
-
-#define IETF_KEY                                                                                  \
-	"{\"key-id\": \"1\", \"crypto-algorithm\": \"md5\", \"key-string\": {\"keystring\": \"k\"}}"
-
-/* ietf-key-chain's chains */
-static const struct side_node ietf_chains[] = {
-	{ "a chain", "\"ietf-key-chain:key-chains\": {\"key-chain\": [{"
-		     "\"name\": \"kc1\", \"key\": [" IETF_KEY "]}]}" },
-	{ "a chain without keys",
-	  "\"ietf-key-chain:key-chains\": {\"key-chain\": [{\"name\": \"other\"}]}" },
-};
-
 /*
  * For each pair of a node of one side and one of the other: each alone
  * passes, both in one change, one then the other, and the other then the
@@ -428,8 +408,6 @@ static void one_model_cases(void)
 		   host_host, array_size(host_host));
 	pair_cases("logging", "frr-system", system_logging, array_size(system_logging),
 		   "frr-logging", logging_logging, array_size(logging_logging));
-	pair_cases("key chains", "frr-key-chain", keychain_chains, array_size(keychain_chains),
-		   "ietf-key-chain", ietf_chains, array_size(ietf_chains));
 }
 
 static void not_counted_cases(void)
@@ -445,9 +423,6 @@ static void not_counted_cases(void)
 	accepted("not counted: frr-system's containers written empty beside both old models", "{}",
 		 "{" SYS("\"logging\": {}") ", \"frr-host:host\": {\"hostname\": \"r1\"}, " FRR_LOGGING(
 			 "\"stdout\": {}") "}");
-	accepted("not counted: frr-key-chain's container written empty beside ietf-key-chain", "{}",
-		 "{\"frr-key-chain:key-chains\": {}, \"ietf-key-chain:key-chains\": {"
-		 "\"key-chain\": [{\"name\": \"kc1\"}]}}");
 	accepted("not counted: the removal of frr-host's last setting beside frr-system",
 		 "{\"frr-host:host\": {\"hostname\": \"r1\"}}", "{" SYS("\"name\": \"r1\"") "}");
 }

@@ -179,7 +179,6 @@ static const char *const models[] = {
 	"frr-zebra-route-map",
 	"ietf-bgp-types",
 	"ietf-interfaces",
-	"ietf-key-chain",
 	"ietf-netconf",
 	"ietf-netconf-acm",
 	"ietf-netconf-with-defaults",

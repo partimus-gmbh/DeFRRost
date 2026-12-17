@@ -83,8 +83,6 @@ LOGGING_LOGGING = [
     "uid-backtrace",
     "timestamp-precision set to its default",
 ]
-KEYCHAIN_CHAINS = ["a chain", "a chain without keys"]
-IETF_CHAINS = ["a chain", "a chain without keys"]
 
 
 def pairs(area, one_model, one, two_model, two):
@@ -110,16 +108,12 @@ def pairs(area, one_model, one, two_model, two):
 
 CASES += pairs("host", "frr-system", SYSTEM_HOST, "frr-host", HOST_HOST)
 CASES += pairs("logging", "frr-system", SYSTEM_LOGGING, "frr-logging", LOGGING_LOGGING)
-CASES += pairs(
-    "key chains", "frr-key-chain", KEYCHAIN_CHAINS, "ietf-key-chain", IETF_CHAINS
-)
 
 CASES += [
     "areas: frr-system's host settings beside frr-logging",
     "areas: frr-system's logging beside frr-host",
     "areas: frr-key-chain beside frr-host and frr-logging",
     "not counted: frr-system's containers written empty beside both old models",
-    "not counted: frr-key-chain's container written empty beside ietf-key-chain",
     "not counted: the removal of frr-host's last setting beside frr-system",
     "lifetime: a send lifetime that ends before it starts",
     "lifetime: an accept lifetime that ends before it starts",

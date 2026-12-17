@@ -177,7 +177,7 @@ struct mgmt_be_client *mgmt_be_daemon_client_create(struct event_loop *loop, con
 	/*
 	 * A process that applies no route-map does not load frr-route-map: it
 	 * subscribes to the lists alone, as it could not hold a route-map. One
-	 * that uses no key chain does not load ietf-key-chain.
+	 * that uses no key chain does not load frr-key-chain.
 	 */
 	roots_add(&xpaths, client_config, array_size(client_config));
 	xpaths_add(&xpaths, cbs.config_xpaths, cbs.nconfig_xpaths);

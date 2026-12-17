@@ -49,10 +49,8 @@ static const struct frr_yang_module_info frr_services_plain = {
 };
 
 static const struct frr_yang_module_info *const modules[] = {
-	&frr_interface_cli_info,  &frr_vrf_cli_info,
-	&ietf_key_chain_cli_info, &ietf_key_chain_deviation_info,
-	&frr_key_chain_nb_info,	  &frr_services_plain,
-	&frr_bfd_cli_info,
+	&frr_interface_cli_info, &frr_vrf_cli_info, &frr_key_chain_nb_info,
+	&frr_services_plain,	 &frr_bfd_cli_info,
 };
 
 static int failed;

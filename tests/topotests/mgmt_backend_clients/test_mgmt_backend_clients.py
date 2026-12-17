@@ -57,7 +57,6 @@ ROUTE_MAP = "/frr-route-map:lib"
 HOST = "/frr-host:host"
 SYSTEM = "/frr-system:system"
 LOGGING = "/frr-logging:logging"
-KEY_CHAINS = "/ietf-key-chain:key-chains"
 FRR_KEY_CHAINS = "/frr-key-chain:key-chains"
 SERVICES = "/frr-services:services"
 L3VPN = SERVICES + "/l3vpn"
@@ -122,7 +121,6 @@ EXPECTED = {
             L3VPN + "/domain",
             L3VPN + "/vpls/domain",
             "/frr-bfd:bfd/profile",
-            "/ietf-key-chain:key-chains",
             FRR_KEY_CHAINS,
             DEFAULTS,
         },
@@ -150,7 +148,6 @@ EXPECTED = {
             HOST,
             SYSTEM,
             LOGGING,
-            KEY_CHAINS,
             FRR_KEY_CHAINS,
         },
         "rpc": {"/frr-logging"},
@@ -163,7 +160,6 @@ EXPECTED = {
             HOST,
             SYSTEM,
             LOGGING,
-            KEY_CHAINS,
             FRR_KEY_CHAINS,
         },
         "rpc": {"/frr-logging"},
@@ -178,7 +174,6 @@ EXPECTED = {
             "/frr-logging:logging",
             "/frr-isisd:isis",
             "/frr-interface:lib",
-            "/ietf-key-chain:key-chains",
             FRR_KEY_CHAINS,
             "/frr-affinity-map:lib",
         },
@@ -198,7 +193,6 @@ EXPECTED = {
             "/frr-bfd:bfd",
             L3VPN + "/vrf",
             L3VPN + "/frr-bfd:bfd",
-            "/ietf-key-chain:key-chains",
             FRR_KEY_CHAINS,
         },
         "oper": {"/frr-bfd:bfd", L3VPN + "/frr-bfd:bfd"},

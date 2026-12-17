@@ -48,18 +48,14 @@ struct keychain_algo_info {
 	const char *desc;
 };
 
-extern const struct frr_yang_module_info ietf_key_chain_info;
-extern const struct frr_yang_module_info ietf_key_chain_cli_info;
-extern const struct frr_yang_module_info ietf_key_chain_deviation_info;
 /* frr-key-chain, the key chains of the MD-CLI (keychain_model.c) */
 extern const struct frr_yang_module_info frr_key_chain_nb_info;
 /* frr-key-chain validated and not applied (keychain_model.c) */
 extern const struct frr_yang_module_info frr_key_chain_validate_info;
 
 /*
- * The operational walk of the chains and the state of their keys
- * (keychain_nb.c), which ietf-key-chain and frr-key-chain share: both
- * models hold the same chains of keychain_list.
+ * The operational walk of frr-key-chain's chains, those of keychain_list,
+ * and the state of their keys (keychain_nb.c).
  */
 extern const void *key_chains_key_chain_get_next(struct nb_cb_get_next_args *args);
 extern int key_chains_key_chain_get_keys(struct nb_cb_get_keys_args *args);
@@ -124,21 +120,8 @@ struct key *key_lookup(const struct keychain *keychain, uint32_t index);
 struct key *key_get(const struct keychain *keychain, uint32_t index);
 void key_delete(struct keychain *keychain, struct key *key);
 
-void keychain_cli_init(void);
-extern void key_chains_key_chain_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
-extern void key_chains_key_chain_cli_write_end(struct vty *vty, const struct lyd_node *dnode);
-extern void key_chains_key_chain_description_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
-void key_chains_key_chain_key_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
-extern void key_chains_key_chain_key_cli_write_end(struct vty *vty, const struct lyd_node *dnode);
-extern void key_chains_key_chain_key_lifetime_send_accept_lifetime_start_date_time_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
-extern void key_chains_key_chain_key_lifetime_send_lifetime_start_date_time_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
-extern void key_chains_key_chain_key_lifetime_accept_lifetime_start_date_time_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
-extern void key_chains_key_chain_key_crypto_algorithm_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
-extern void key_chains_key_chain_key_key_string_keystring_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
-
 /*
  * keychain users: the chains of the process, which takes them from mgmtd.
- * mgmtd alone has the key chain commands (keychain_cli_init()).
  */
 extern void keychain_init(void);
 extern void keychain_terminate(void);
