@@ -442,6 +442,9 @@ a line with an error refuses the whole load and is named with its line
 number. A replace removes configuration the file does not contain, also
 configuration that no line of a file can express.
 
+A load or a reload is refused while the global candidate holds uncommitted
+changes: commit or discard them first.
+
 .. _md-cli-system:
 
 This router, its logging and its key chains
