@@ -557,9 +557,8 @@ static const char *static_bh_type_str(enum static_blackhole_type bh_type)
 }
 
 /*
- * Determine whether a specific nexthop is "active", i.e. whether it
- * would actually be included when sending the route to zebra.
- * This mirrors the skip-logic in static_zebra_route_add().
+ * Whether nh goes to zebra: its path has no reason to be inactive and the
+ * publisher puts nh into the path's image (its one eligibility decision).
  *
  * Note: route_notify_owner sets nh->state on ALL nexthops in a path
  * (via static_nht_mark_state), so an inactive/skipped nexthop can
@@ -568,43 +567,21 @@ static const char *static_bh_type_str(enum static_blackhole_type bh_type)
  */
 static bool static_nexthop_is_active(const struct static_nexthop *nh)
 {
-	if (nh->nh_vrf_id == VRF_UNKNOWN)
-		return false;
-
-	if (nh->path_down)
-		return false;
-
-	switch (nh->type) {
-	case STATIC_IFNAME:
-		if (nh->ifindex == IFINDEX_INTERNAL)
-			return false;
-		break;
-	case STATIC_IPV4_GATEWAY:
-	case STATIC_IPV6_GATEWAY:
-		if (!static_nexthop_nht_routes(nh))
-			return false;
-		break;
-	case STATIC_IPV4_GATEWAY_IFNAME:
-	case STATIC_IPV6_GATEWAY_IFNAME:
-		if (nh->ifindex == IFINDEX_INTERNAL)
-			return false;
-		break;
-	case STATIC_BLACKHOLE:
-		break;
-	}
-
-	return true;
+	return !static_path_reasons(nh->pn) && static_nexthop_eligible(nh);
 }
 
 /*
- * Determine the reason why a nexthop is not active / not installed.
- * Returns a human-readable string describing why the nexthop
- * cannot be used.
+ * Why nh is not active, human readable: the reasons of its path first,
+ * then those of the next hop. NULL where it is active.
  */
-static const char *static_nh_reason_inactive(const struct static_nexthop *nh)
+static const char *static_nh_reason_inactive(const struct static_nexthop *nh, char *buf,
+					     size_t size)
 {
+	uint32_t reasons = static_path_reasons(nh->pn);
 	struct interface *ifp;
 
+	if (reasons)
+		return static_pub_reasons_str(reasons, buf, size);
 	if (static_nexthop_is_active(nh))
 		return NULL;
 
@@ -627,13 +604,6 @@ static const char *static_nh_reason_inactive(const struct static_nexthop *nh)
 		break;
 	case STATIC_IPV4_GATEWAY_IFNAME:
 	case STATIC_IPV6_GATEWAY_IFNAME:
-		if (nh->ifindex == IFINDEX_INTERNAL) {
-			ifp = if_lookup_by_name(nh->ifname, nh->nh_vrf_id);
-			if (!ifp)
-				return "interface does not exist in specified vrf";
-			return "interface is not active";
-		}
-		break;
 	case STATIC_IFNAME:
 		if (nh->ifindex == IFINDEX_INTERNAL) {
 			ifp = if_lookup_by_name(nh->ifname, nh->nh_vrf_id);
@@ -666,6 +636,7 @@ static void static_show_nh(struct vty *vty, const struct static_nexthop *nh, con
 			   struct json_object *jo_nh)
 {
 	const char *reason;
+	char why[256];
 	bool active = static_nexthop_is_active(nh);
 
 	if (jo_nh) {
@@ -806,7 +777,7 @@ static void static_show_nh(struct vty *vty, const struct static_nexthop *nh, con
 
 	/* Show reason if nexthop is not active */
 	if (!active) {
-		reason = static_nh_reason_inactive(nh);
+		reason = static_nh_reason_inactive(nh, why, sizeof(why));
 		if (reason) {
 			if (jo_nh)
 				json_object_string_add(jo_nh, "reasonInactive", reason);
@@ -850,6 +821,7 @@ static void static_show_route_table(struct vty *vty, struct route_table *stable,
 				struct json_object *jo_path = json_object_new_object();
 
 				json_object_int_add(jo_path, "distance", pn->distance);
+				json_object_int_add(jo_path, "metric", pn->metric);
 				json_object_int_add(jo_path, "tag", static_path_tag(pn));
 				json_object_int_add(jo_path, "tableId", pn->table_id);
 
@@ -878,8 +850,8 @@ static void static_show_route_table(struct vty *vty, struct route_table *stable,
 				vty_out(vty, "    %pFX\n", dst_p);
 
 			frr_each (static_path_list, &si->path_list, pn) {
-				vty_out(vty, "      distance %u, tag %" PRIu32, pn->distance,
-					static_path_tag(pn));
+				vty_out(vty, "      distance %u, metric %" PRIu32 ", tag %" PRIu32,
+					pn->distance, pn->metric, static_path_tag(pn));
 				if (pn->table_id)
 					vty_out(vty, ", table %" PRIu32, pn->table_id);
 				vty_out(vty, "\n");
@@ -897,7 +869,8 @@ static void static_show_routes_vrf(struct vty *vty, struct static_vrf *svrf, boo
 	struct route_table *stable;
 	const char *vrf_name;
 
-	vrf_name = svrf->vrf ? svrf->vrf->name : "unknown";
+	/* the held name: a VRF gone keeps it, two such never share one */
+	vrf_name = svrf->name;
 
 	if (json) {
 		struct json_object *jo_vrf = json_object_new_object();

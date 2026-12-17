@@ -24,6 +24,7 @@ extern "C" {
 
 struct route_node;
 struct static_nexthop;
+struct static_path;
 
 DECLARE_MTYPE(STATIC_DEST_RECS);
 
@@ -95,6 +96,14 @@ extern const char *static_pub_reasons_str(uint32_t reasons, char *buf, size_t si
 extern void static_pub_capabilities(bool mpls, uint32_t ecmp);
 /* The connection to zebra dropped: what it was told counts no more. */
 extern void static_pub_disconnected(void);
+
+/*
+ * The reasons the path pn is inactive (STATIC_PUB_R_*), as the publisher
+ * last decided them: none before its first decision.
+ */
+extern uint32_t static_path_reasons(const struct static_path *pn);
+/* Whether the publisher puts nh into its path's image when the path has no reasons. */
+extern bool static_nexthop_eligible(const struct static_nexthop *nh);
 
 /* The answer of the next hop tracking that nh holds on this connection. */
 extern bool static_nexthop_nht_routes(const struct static_nexthop *nh);

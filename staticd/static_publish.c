@@ -382,6 +382,31 @@ static const struct static_pub_path_rec *rec_of(const struct static_dest *d,
 	return NULL;
 }
 
+uint32_t static_path_reasons(const struct static_path *pn)
+{
+	struct static_route_info *si = pn->rn->info;
+	struct static_pub_key key = { .distance = pn->distance, .metric = pn->metric };
+	const struct static_pub_path_rec *rec;
+	struct static_dest *d;
+
+	frr_each (static_dest_list, &si->dests, d)
+		if (d->table == pn->table_id) {
+			rec = rec_of(d, &key);
+			return rec ? rec->reasons : 0;
+		}
+	return 0;
+}
+
+bool static_nexthop_eligible(const struct static_nexthop *nh)
+{
+	struct static_plan_nh plan;
+	struct static_pub_facts f;
+
+	static_nexthop_plan(nh, &plan);
+	facts_of(nh, &f);
+	return static_pub_eligible(&plan, &f, global.generation);
+}
+
 /* What show tells of nh: whether the last image zebra was given holds it. */
 static void mark(const struct static_dest *d, struct static_nexthop *nh,
 		 const struct static_plan_nh *plan, const struct static_pub_facts *f)
