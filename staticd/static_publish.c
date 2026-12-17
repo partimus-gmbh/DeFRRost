@@ -4,8 +4,9 @@
  *
  * A request marks a destination and queues it. The queue is flushed when
  * the last hold is released: each queued destination goes through the pure
- * flush (phase B, the sends in order, transition C), whose sends are
- * encoded and sent here. What a failed send leaves owed is requested again
+ * flush (phase B, the sends in order, transition C) together with every
+ * destination zebra keeps at its route node, and the sends are encoded and
+ * sent here. What a failed send leaves owed is requested again
  * by the retry timer.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -423,67 +424,95 @@ static void mark(const struct static_dest *d, struct static_nexthop *nh,
 		nh->state = STATIC_SENT_TO_ZEBRA;
 }
 
-/* Flush the destination d: whether a send failed. */
-static bool dest_flush(struct static_dest *d)
-{
-	struct static_route_info *si = d->rn->info;
-	struct route_node *rn = d->rn;
+/* One destination of a flush: the input of the pure flush and the arrays it owns. */
+struct dest_work {
+	struct static_dest *d;
 	struct static_pub_dest dest;
-	struct static_pub_input in = {};
-	struct static_pub_projection work = {};
-	struct static_pub_io io = { .send = send_one, .reasons = reasons_changed };
 	struct static_plan_nh *nhs;
 	struct static_pub_facts *facts;
 	struct static_nexthop **members;
+	size_t n;
+};
+
+/* The destination VRF's own table as zebra told it, 0 where not known. */
+static uint32_t dest_vrf_table(const struct static_dest *d)
+{
+	const struct static_route_info *si = d->rn->info;
+	struct vrf *vrf = si->svrf->vrf;
+
+	if (!vrf || !vrf_is_enabled(vrf))
+		return 0;
+	if (vrf->vrf_id == VRF_DEFAULT)
+		return global.default_table_known ? global.default_table : 0;
+	return vrf->data.l.table_id;
+}
+
+/* The input of the destination d into in and work, its arrays into dw. */
+static void dest_prepare(struct static_dest *d, struct dest_work *dw, struct static_pub_input *in,
+			 struct static_pub_projection *work)
+{
+	struct static_route_info *si = d->rn->info;
 	struct static_path *pn;
 	struct static_nexthop *nh;
 	size_t n = 0;
-	bool failed;
 
 	frr_each (static_path_list, &si->path_list, pn)
 		if (pn->table_id == d->table)
 			n += static_nexthop_list_count(&pn->nexthop_list);
-	nhs = XCALLOC(MTYPE_STATIC_PUB_WORK, (n + 1) * sizeof(*nhs));
-	facts = XCALLOC(MTYPE_STATIC_PUB_WORK, (n + 1) * sizeof(*facts));
-	members = XCALLOC(MTYPE_STATIC_PUB_WORK, (n + 1) * sizeof(*members));
+	dw->d = d;
+	dw->nhs = XCALLOC(MTYPE_STATIC_PUB_WORK, (n + 1) * sizeof(*dw->nhs));
+	dw->facts = XCALLOC(MTYPE_STATIC_PUB_WORK, (n + 1) * sizeof(*dw->facts));
+	dw->members = XCALLOC(MTYPE_STATIC_PUB_WORK, (n + 1) * sizeof(*dw->members));
 	n = 0;
 	frr_each (static_path_list, &si->path_list, pn) {
 		if (pn->table_id != d->table)
 			continue;
 		frr_each (static_nexthop_list, &pn->nexthop_list, nh) {
-			static_nexthop_plan(nh, &nhs[n]);
-			facts_of(nh, &facts[n]);
-			members[n++] = nh;
+			static_nexthop_plan(nh, &dw->nhs[n]);
+			facts_of(nh, &dw->facts[n]);
+			dw->members[n++] = nh;
 		}
 	}
+	dw->n = n;
 
-	dest_identity(d, &dest);
-	in.dest = &dest;
-	in.vrf_id = dest_vrf_id(d);
-	in.nhs = nhs;
-	in.facts = facts;
-	in.n = n;
-	in.recs = d->recs;
-	in.nrecs = d->nrecs;
-	in.rec = &d->rec;
-	work.reasons = XCALLOC(MTYPE_STATIC_PUB_WORK, (d->nrecs + 1) * sizeof(*work.reasons));
-	work.images = XCALLOC(MTYPE_STATIC_PUB_WORK, (d->nrecs + 1) * sizeof(*work.images));
-	work.hops = XCALLOC(MTYPE_STATIC_PUB_WORK, (n + 1) * sizeof(*work.hops));
-	work.sends = XCALLOC(MTYPE_STATIC_PUB_WORK,
-			     (2 * d->nrecs + d->rec.norphans + 1) * sizeof(*work.sends));
+	dest_identity(d, &dw->dest);
+	*in = (struct static_pub_input){
+		.dest = &dw->dest,
+		.vrf_id = dest_vrf_id(d),
+		.vrf_table = dest_vrf_table(d),
+		.nhs = dw->nhs,
+		.facts = dw->facts,
+		.n = n,
+		.recs = d->recs,
+		.nrecs = d->nrecs,
+		.rec = &d->rec,
+	};
+	/* a second round of the flush may add an image per path */
+	*work = (struct static_pub_projection){
+		.reasons = XCALLOC(MTYPE_STATIC_PUB_WORK, (d->nrecs + 1) * sizeof(*work->reasons)),
+		.images = XCALLOC(MTYPE_STATIC_PUB_WORK, (d->nrecs + 1) * sizeof(*work->images)),
+		.hops = XCALLOC(MTYPE_STATIC_PUB_WORK, (n + 1) * sizeof(*work->hops)),
+		.sends = XCALLOC(MTYPE_STATIC_PUB_WORK,
+				 (2 * d->nrecs + d->rec.norphans + 1) * sizeof(*work->sends)),
+	};
+}
 
-	failed = static_pub_flush(&in, &global, &work, &io);
+/* After the flush of the destination of dw: what show tells, what it owes, its record freed when empty. */
+static void dest_finish(struct dest_work *dw, struct static_pub_projection *work)
+{
+	struct static_dest *d = dw->d;
+	struct route_node *rn = d->rn;
 
-	for (size_t i = 0; i < n; i++)
-		mark(d, members[i], &nhs[i], &facts[i]);
+	for (size_t i = 0; i < dw->n; i++)
+		mark(d, dw->members[i], &dw->nhs[i], &dw->facts[i]);
 
-	XFREE(MTYPE_STATIC_PUB_WORK, work.reasons);
-	XFREE(MTYPE_STATIC_PUB_WORK, work.images);
-	XFREE(MTYPE_STATIC_PUB_WORK, work.hops);
-	XFREE(MTYPE_STATIC_PUB_WORK, work.sends);
-	XFREE(MTYPE_STATIC_PUB_WORK, nhs);
-	XFREE(MTYPE_STATIC_PUB_WORK, facts);
-	XFREE(MTYPE_STATIC_PUB_WORK, members);
+	XFREE(MTYPE_STATIC_PUB_WORK, work->reasons);
+	XFREE(MTYPE_STATIC_PUB_WORK, work->images);
+	XFREE(MTYPE_STATIC_PUB_WORK, work->hops);
+	XFREE(MTYPE_STATIC_PUB_WORK, work->sends);
+	XFREE(MTYPE_STATIC_PUB_WORK, dw->nhs);
+	XFREE(MTYPE_STATIC_PUB_WORK, dw->facts);
+	XFREE(MTYPE_STATIC_PUB_WORK, dw->members);
 
 	if (static_pub_owes(d->recs, d->nrecs, &d->rec, global.generation)) {
 		if (!d->owing) {
@@ -499,6 +528,81 @@ static bool dest_flush(struct static_dest *d)
 		dest_free(d);
 		static_route_release(rn);
 	}
+}
+
+/*
+ * The destinations zebra keeps at the route node of d, of every VRF and
+ * table, d first: their count, the array into *out.
+ */
+static size_t node_dests(struct static_dest *d, struct static_dest ***out)
+{
+	const struct stable_info *info = static_get_stable_info(d->rn);
+	const struct prefix *p, *src;
+	struct static_route_info *si;
+	struct static_vrf *svrf;
+	struct static_dest *other;
+	struct route_node *rn;
+	size_t n = 1, size = 4;
+
+	*out = XCALLOC(MTYPE_STATIC_PUB_WORK, size * sizeof(**out));
+	(*out)[0] = d;
+	srcdest_rnode_prefixes(d->rn, &p, &src);
+	RB_FOREACH (svrf, svrf_name_head, &svrfs) {
+		if (!svrf->stable[info->afi][info->safi])
+			continue;
+		rn = srcdest_rnode_lookup(svrf->stable[info->afi][info->safi], p,
+					  (const struct prefix_ipv6 *)src);
+		if (!rn)
+			continue;
+		si = rn->info;
+		if (si)
+			frr_each (static_dest_list, &si->dests, other) {
+				if (other == d)
+					continue;
+				if (n == size) {
+					size *= 2;
+					*out = XREALLOC(MTYPE_STATIC_PUB_WORK, *out,
+							size * sizeof(**out));
+				}
+				(*out)[n++] = other;
+			}
+		route_unlock_node(rn);
+	}
+	return n;
+}
+
+/*
+ * Flush the destinations of the route node of d together, so that a route
+ * of zebra that changes destination is withdrawn before it is sent again:
+ * whether a send failed.
+ */
+static bool node_flush(struct static_dest *d)
+{
+	struct static_pub_io io = { .send = send_one, .reasons = reasons_changed };
+	struct static_dest **dests;
+	struct dest_work *dws;
+	struct static_pub_input *ins;
+	struct static_pub_projection *works;
+	size_t n = node_dests(d, &dests);
+	bool failed;
+
+	dws = XCALLOC(MTYPE_STATIC_PUB_WORK, n * sizeof(*dws));
+	ins = XCALLOC(MTYPE_STATIC_PUB_WORK, n * sizeof(*ins));
+	works = XCALLOC(MTYPE_STATIC_PUB_WORK, n * sizeof(*works));
+	for (size_t i = 0; i < n; i++) {
+		if (dests[i]->queued) {
+			dests[i]->queued = false;
+			static_dest_queue_del(&queue, dests[i]);
+		}
+		dest_prepare(dests[i], &dws[i], &ins[i], &works[i]);
+	}
+	failed = static_pub_flush_group(ins, n, &global, works, &io);
+	for (size_t i = 0; i < n; i++)
+		dest_finish(&dws[i], &works[i]);
+	XFREE(MTYPE_STATIC_PUB_WORK, works);
+	XFREE(MTYPE_STATIC_PUB_WORK, ins);
+	XFREE(MTYPE_STATIC_PUB_WORK, dws);
+	XFREE(MTYPE_STATIC_PUB_WORK, dests);
 	return failed;
 }
 
@@ -556,11 +660,9 @@ static void flush_all(void)
 	uint32_t *tables = vrf_tables(&global.nvrf_tables);
 
 	global.vrf_tables = tables;
-	while ((d = static_dest_queue_pop(&queue))) {
-		d->queued = false;
-		if (dest_flush(d))
+	while ((d = static_dest_queue_first(&queue)))
+		if (node_flush(d))
 			failed = true;
-	}
 	global.vrf_tables = NULL;
 	global.nvrf_tables = 0;
 	XFREE(MTYPE_STATIC_PUB_WORK, tables);

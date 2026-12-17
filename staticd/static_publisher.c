@@ -364,7 +364,9 @@ static uint32_t project_path(const struct static_pub_input *in, const struct sta
 			     struct static_pub_hop *hops, struct static_pub_image *image)
 {
 	*image = (struct static_pub_image){
-		.place = { .vrf_id = in->vrf_id, .table = in->dest->table },
+		.place = { .vrf_id = in->vrf_id,
+			   .table = in->dest->table,
+			   .ztable = in->dest->table ? in->dest->table : in->vrf_table },
 		.key = rec->key,
 		.hops = hops,
 	};
@@ -656,14 +658,10 @@ static void forget(struct static_pub_path_rec *recs, size_t nrecs,
 			j++;
 }
 
-bool static_pub_flush(const struct static_pub_input *in, const struct static_pub_global *g,
-		      struct static_pub_projection *work, const struct static_pub_io *io)
+/* Phase B of in into work, the reasons of its paths recorded, nothing owed yet. */
+static void project_dest(const struct static_pub_input *in, const struct static_pub_global *g,
+			 struct static_pub_projection *work, const struct static_pub_io *io)
 {
-	uint32_t gen = g->generation;
-	size_t i = 0;
-	bool failed = false;
-
-	forget(in->recs, in->nrecs, in->rec, gen);
 	static_pub_phase_b(in, g, work);
 	for (size_t p = 0; p < in->nrecs; p++) {
 		struct static_pub_path_rec *rec = &in->recs[p];
@@ -674,37 +672,131 @@ bool static_pub_flush(const struct static_pub_input *in, const struct static_pub
 		if (from != rec->reasons && io->reasons)
 			io->reasons(in->dest, rec, from, io->arg);
 	}
-	for (; i < work->nsends && !failed; i++) {
-		const struct static_pub_send *s = &work->sends[i];
+}
 
-		failed = static_pub_transition(in->recs, in->nrecs, in->rec, s,
-					       io->send(in->dest, s, io->arg), gen);
-	}
-	/* the sends not made are owed by their paths; an orphan owes by being there */
-	for (; i < work->nsends; i++) {
-		const struct static_pub_send *s = &work->sends[i];
-		struct static_pub_path_rec *rec;
+/* Whether a and b name one route of zebra at one route node. */
+static bool zroute_same(const struct static_pub_place *a, const struct static_pub_key *ka,
+			const struct static_pub_place *b, const struct static_pub_key *kb)
+{
+	return a->ztable && a->ztable == b->ztable && !static_pub_key_cmp(ka, kb);
+}
 
-		if (s->path < 0)
+/* Whether the delete s of ins[i] would remove an image another destination sends. */
+static bool takes_image(const struct static_pub_projection *works, size_t n, size_t i,
+			const struct static_pub_send *s)
+{
+	if (s->kind != STATIC_PUB_SEND_DELETE)
+		return false;
+	for (size_t j = 0; j < n; j++)
+		for (size_t k = 0; j != i && k < works[j].nsends; k++)
+			if (works[j].sends[k].kind == STATIC_PUB_SEND_IMAGE &&
+			    zroute_same(&s->place, &s->key, &works[j].sends[k].place,
+					&works[j].sends[k].key))
+				return true;
+	return false;
+}
+
+/*
+ * The delete s of ins[i] was sent: zebra's route there is gone whoever
+ * submitted it. Another destination's last image there is no longer
+ * submitted, its withdrawals there are done. Returns whether an image
+ * lost its route.
+ */
+static bool withdrawn(const struct static_pub_input *ins, size_t n, size_t i,
+		      const struct static_pub_send *s, uint32_t gen)
+{
+	bool lost = false;
+
+	for (size_t j = 0; j < n; j++) {
+		struct static_pub_dest_rec *dest = ins[j].rec;
+
+		if (j == i)
 			continue;
-		rec = &in->recs[s->path];
-		if (s->kind == STATIC_PUB_SEND_IMAGE)
-			rec->owed = STATIC_PUB_OWED_IMAGE;
-		else if (rec->owed == STATIC_PUB_OWED_NOTHING)
-			rec->owed = STATIC_PUB_OWED_DELETE;
+		for (size_t p = 0; p < ins[j].nrecs; p++) {
+			struct static_pub_path_rec *rec = &ins[j].recs[p];
+
+			if (!last_of(rec, gen) ||
+			    !zroute_same(&rec->last.place, &rec->last.key, &s->place, &s->key))
+				continue;
+			static_pub_image_fini(&rec->last);
+			rec->has_last = false;
+			rec->last_buffered = false;
+			lost = true;
+		}
+		for (size_t o = 0; dest && o < dest->norphans;)
+			if (zroute_same(&dest->orphans[o].place, &dest->orphans[o].key, &s->place,
+					&s->key))
+				orphan_remove(dest, o);
+			else
+				o++;
 	}
-	return failed;
+	return lost;
 }
 
 bool static_pub_flush_group(const struct static_pub_input *ins, size_t n,
 			    const struct static_pub_global *g, struct static_pub_projection *works,
 			    const struct static_pub_io *io)
 {
-	bool failed = false;
+	uint32_t gen = g->generation;
+	bool failed = false, again = true;
 
 	for (size_t i = 0; i < n; i++)
-		failed = static_pub_flush(&ins[i], g, &works[i], io) || failed;
+		forget(ins[i].recs, ins[i].nrecs, ins[i].rec, gen);
+	/* a second round sends the images whose routes a delete removed */
+	while (again && !failed) {
+		size_t total = 0, at = 0;
+		bool *made;
+
+		again = false;
+		for (size_t i = 0; i < n; i++) {
+			project_dest(&ins[i], g, &works[i], io);
+			total += works[i].nsends;
+		}
+		made = XCALLOC(MTYPE_STATIC_PUB_ORDER, total + 1);
+		/* the deletes an image of another destination would meet go first */
+		for (int pass = 0; pass < 2; pass++) {
+			at = 0;
+			for (size_t i = 0; i < n; i++)
+				for (size_t k = 0; k < works[i].nsends; k++, at++) {
+					const struct static_pub_send *s = &works[i].sends[k];
+					enum static_pub_result r;
+
+					if (failed || made[at] ||
+					    (pass == 0 && !takes_image(works, n, i, s)))
+						continue;
+					made[at] = true;
+					r = io->send(ins[i].dest, s, io->arg);
+					failed = static_pub_transition(ins[i].recs, ins[i].nrecs,
+								       ins[i].rec, s, r, gen);
+					if (!failed && s->kind == STATIC_PUB_SEND_DELETE &&
+					    withdrawn(ins, n, i, s, gen))
+						again = true;
+				}
+		}
+		/* the sends not made are owed by their paths; an orphan owes by being there */
+		at = 0;
+		for (size_t i = 0; i < n; i++)
+			for (size_t k = 0; k < works[i].nsends; k++, at++) {
+				const struct static_pub_send *s = &works[i].sends[k];
+				struct static_pub_path_rec *rec;
+
+				if (made[at] || s->path < 0)
+					continue;
+				rec = &ins[i].recs[s->path];
+				if (s->kind == STATIC_PUB_SEND_IMAGE)
+					rec->owed = STATIC_PUB_OWED_IMAGE;
+				else if (rec->owed == STATIC_PUB_OWED_NOTHING)
+					rec->owed = STATIC_PUB_OWED_DELETE;
+			}
+		XFREE(MTYPE_STATIC_PUB_ORDER, made);
+	}
 	return failed;
+}
+
+bool static_pub_flush(const struct static_pub_input *in, const struct static_pub_global *g,
+		      struct static_pub_projection *work, const struct static_pub_io *io)
+{
+	return static_pub_flush_group(in, 1, g, work, io);
 }
 
 enum static_pub_retry_action static_pub_retry_update(struct static_pub_retry *r, bool failed,
