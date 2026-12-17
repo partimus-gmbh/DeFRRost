@@ -1465,6 +1465,97 @@ static void flush_cases(void)
 }
 
 /*
+ * The reasons of a path over every combination of the facts they read:
+ * capabilities known or not, an ECMP limit of 1 or 2, MPLS or not, the
+ * default VRF's table known or not and 100 or 254, another VRF's table
+ * none, 100 or 1001, the destination's VRF known or not, its table own or
+ * 100, and five paths (a gateway, a gateway beside an interface, a gateway
+ * with a label, a blackhole, a blackhole beside an interface). Each
+ * against the rule written out below; a path has an image exactly where it
+ * has no reason (every member is eligible here).
+ */
+static void reasons_cases(void)
+{
+	static const uint32_t others[3][1] = { { 0 }, { 100 }, { 1001 } };
+	unsigned long cases = 0, active = 0;
+	char name[160];
+
+	group_ok = true;
+	for (unsigned int c = 0; c < 2 * 2 * 2 * 2 * 2 * 3 * 2 * 2 * 5; c++) {
+		bool caps = c & 1, mpls = c & 4, known = c & 8, vrf = c / 96 % 2;
+		uint32_t ecmp = c & 2 ? 2 : 1, dflt = c & 16 ? 254 : 100;
+		uint32_t table = c / 192 % 2 ? 100 : 0;
+		unsigned int other = c / 32 % 3, path = c / 384;
+		struct static_pub_global g = {
+			.generation = 1,
+			.capabilities = caps,
+			.ecmp = ecmp,
+			.mpls = mpls,
+			.default_table_known = known,
+			.default_table = dflt,
+			.vrf_tables = others[other],
+			.nvrf_tables = other != 0,
+		};
+		struct static_pub_dest dest = {
+			.vrf = "default", .table = table, .afi = AFI_IP, .safi = SAFI_UNICAST
+		};
+		struct static_plan_nh nhs[2];
+		struct static_pub_facts facts[2];
+		struct static_pub_path_rec rec;
+		uint32_t reasons[1], want = 0;
+		struct static_pub_image images[1];
+		struct static_pub_hop hops[2];
+		struct static_pub_send sends[4];
+		struct static_pub_projection proj = { reasons, images, hops, sends, 0 };
+		size_t n = 1;
+
+		member(path >= 3 ? M_BH : M_A, 0, &nhs[0]);
+		if (path == 1 || path == 4)
+			member(M_IF, 0, &nhs[n++]);
+		if (path == 2)
+			nhs[0].labels[nhs[0].num_labels++] = 16001;
+		for (size_t i = 0; i < n; i++) {
+			facts_of(i ? M_IF : M_A, F_ELIGIBLE, &facts[i]);
+			facts[i].nht_generation = 1;
+		}
+		static_pub_path_init(&rec, keys[0]);
+		{
+			struct static_pub_input in = { &dest, vrf ? VRF_DEFAULT : VRF_UNKNOWN,
+						       nhs,   facts,
+						       n,     &rec,
+						       1,     NULL };
+
+			static_pub_phase_b(&in, &g, &proj);
+		}
+
+		/* the rule */
+		if (!caps)
+			want |= STATIC_PUB_R_CAPABILITIES;
+		if (!vrf)
+			want |= STATIC_PUB_R_VRF;
+		if (table && !known)
+			want |= STATIC_PUB_R_TABLE_FACTS;
+		if (table && known && (table == dflt || (other && others[other][0] == table)))
+			want |= STATIC_PUB_R_TABLE;
+		if (caps && n > ecmp)
+			want |= STATIC_PUB_R_ECMP;
+		if (caps && path == 2 && !mpls)
+			want |= STATIC_PUB_R_MPLS;
+		if (path == 4)
+			want |= STATIC_PUB_R_BLACKHOLE;
+
+		cases++;
+		active += !want;
+		if (reasons[0] != want || !!images[0].nhops != !want)
+			fail("reasons case %u: %x with %u hops, the rule %x", c, reasons[0],
+			     images[0].nhops, want);
+	}
+	snprintfrr(name, sizeof(name), "reasons: %lu combinations of facts and paths, %lu active",
+		   cases, active);
+	check(name, group_ok);
+}
+
+/*
  * E3: sequences of up to five events through a model staticd, made of the
  * real collection, phase A, the flush (phase B and transition C) and the
  * retry timer, against a model zebra. Three configurations: A (a gateway
@@ -2281,6 +2372,7 @@ int main(int argc, char **argv)
 		transition_cases();
 		retry_cases();
 		flush_cases();
+		reasons_cases();
 		e3_cases();
 	}
 
