@@ -1472,6 +1472,136 @@ static void flush_cases(void)
  * against the rule written out below; a path has an image exactly where it
  * has no reason (every member is eligible here).
  */
+/*
+ * zebra resolves a route's gateways in its RIB when the route is sent, and
+ * does not resolve it again when the RIB changes: every answer of the next
+ * hop tracking of such a gateway asks for a send. One path of one member,
+ * each kind (a gateway, a gateway on an interface, the same onlink or with
+ * an IPv6 link-local address, an interface, a blackhole), under every
+ * sequence of up to four answers (zero or next hops), flushed after each
+ * answer into a model zebra that records the answer it resolved a gateway
+ * against. After each flush: zebra holds the member exactly when it is
+ * eligible, a gateway it resolves in its RIB resolved against the last
+ * answer, and an answer made a send only where zebra resolves in its RIB.
+ */
+enum res_kind { RES_GW, RES_GW_IF, RES_GW_IF_ONLINK, RES_GW_IF_LL, RES_IF, RES_BH, N_RES };
+
+static const char *const res_names[N_RES] = { "gateway",	"gateway on an interface",
+					      "onlink gateway", "link-local gateway",
+					      "interface",	"blackhole" };
+
+struct res_zebra {
+	/* the answer of the RIB now */
+	uint32_t rib_answer;
+	bool present;
+	/* the answer the member was resolved against at its last send */
+	uint32_t resolved;
+	unsigned int sends;
+};
+
+static enum static_pub_result res_send(const struct static_pub_dest *dest,
+				       const struct static_pub_send *s, void *arg)
+{
+	struct res_zebra *z = arg;
+
+	z->sends++;
+	z->present = s->kind == STATIC_PUB_SEND_IMAGE;
+	z->resolved = z->rib_answer;
+	return STATIC_PUB_SENT;
+}
+
+static void res_member(enum res_kind k, struct static_plan_nh *nh, struct static_pub_dest *dest)
+{
+	bool v6 = k == RES_GW_IF_LL;
+
+	memset(nh, 0, sizeof(*nh));
+	*dest = (struct static_pub_dest){ .vrf = "default",
+					  .afi = v6 ? AFI_IP6 : AFI_IP,
+					  .safi = SAFI_UNICAST };
+	strlcpy(nh->vrf, "default", sizeof(nh->vrf));
+	nh->distance = 1;
+	nh->kind = k == RES_GW	 ? STATIC_PLAN_GATEWAY
+		   : k == RES_IF ? STATIC_PLAN_INTERFACE
+		   : k == RES_BH ? STATIC_PLAN_BLACKHOLE
+				 : STATIC_PLAN_GATEWAY_IF;
+	if (k != RES_IF && k != RES_BH)
+		str2ipaddr(v6 ? "fe80::1" : "192.0.2.1", &nh->addr);
+	if (nh->kind != STATIC_PLAN_GATEWAY && k != RES_BH)
+		strlcpy(nh->ifname, "eth0", sizeof(nh->ifname));
+	nh->onlink = k == RES_GW_IF_ONLINK;
+}
+
+/* One sequence of len answers of member kind k, bit i of seq the (i+1)-th: next hops or zero. */
+static void resolution_case(enum res_kind k, unsigned int len, unsigned int seq)
+{
+	struct static_pub_global g = e2_global;
+	struct static_pub_dest dest;
+	struct static_plan_nh nh;
+	struct static_pub_facts f = { .vrf_id = VRF_DEFAULT, .ifindex = 2 };
+	struct static_pub_path_rec rec;
+	struct static_pub_dest_rec drec = {};
+	uint32_t reasons[1];
+	struct static_pub_image images[1];
+	struct static_pub_hop hops[1];
+	struct static_pub_send sends[2];
+	struct static_pub_projection proj = { reasons, images, hops, sends, 0 };
+	struct res_zebra z = {};
+	struct static_pub_io io = { .send = res_send, .arg = &z };
+	struct static_pub_input in = {
+		.dest = &dest,
+		.vrf_id = VRF_DEFAULT,
+		.nhs = &nh,
+		.facts = &f,
+		.n = 1,
+		.recs = &rec,
+		.nrecs = 1,
+		.rec = &drec,
+	};
+	bool rib = k == RES_GW || k == RES_GW_IF;
+
+	res_member(k, &nh, &dest);
+	f.nht_generation = g.generation;
+	static_pub_path_init(&rec, (struct static_pub_key){ 1, 0 });
+	for (unsigned int i = 0; i <= len; i++) {
+		unsigned int before = z.sends;
+		bool eligible;
+
+		if (i) {
+			f.nht = seq & (1u << (i - 1)) ? STATIC_PUB_NHT_ROUTES : STATIC_PUB_NHT_ZERO;
+			f.nht_answer = i;
+			z.rib_answer = i;
+		}
+		proj.nsends = 0;
+		static_pub_flush(&in, &g, &proj, &io);
+		eligible = nh.kind != STATIC_PLAN_GATEWAY || f.nht == STATIC_PUB_NHT_ROUTES;
+		if (z.present != eligible)
+			fail("%s, answers %x of %u, after %u: zebra holds it %d, eligible %d",
+			     res_names[k], seq, len, i, z.present, eligible);
+		if (z.present && rib && z.resolved != z.rib_answer)
+			fail("%s, answers %x of %u, after %u: resolved against answer %u, the RIB's is %u",
+			     res_names[k], seq, len, i, z.resolved, z.rib_answer);
+		if (i && !rib && z.sends != before)
+			fail("%s, answers %x of %u, after %u: %u sends for an answer zebra does not read",
+			     res_names[k], seq, len, i, z.sends - before);
+	}
+	static_pub_path_fini(&rec);
+	static_pub_dest_fini(&drec);
+}
+
+static void resolution_cases(void)
+{
+	unsigned long cases = 0;
+
+	group_ok = true;
+	for (unsigned int k = 0; k < N_RES; k++)
+		for (unsigned int len = 1; len <= 4; len++)
+			for (unsigned int seq = 0; seq < (1u << len); seq++, cases++)
+				resolution_case(k, len, seq);
+	printf("resolution: %lu sequences\n", cases);
+	check("resolution: each answer for a gateway zebra resolves in its RIB is sent, no other",
+	      group_ok);
+}
+
 static void reasons_cases(void)
 {
 	static const uint32_t others[3][1] = { { 0 }, { 100 }, { 1001 } };
@@ -1654,6 +1784,7 @@ struct world {
 	bool t1_table;
 	enum static_pub_nht nht;
 	uint32_t nht_gen;
+	uint32_t nht_answer;
 	bool bfd_up;
 	bool eth0_up;
 	enum static_pub_result mode;
@@ -1797,6 +1928,7 @@ static void e3_facts(const struct world *w, const struct static_plan_nh *nh,
 	if (nh->kind == STATIC_PLAN_GATEWAY && !t1) {
 		f->nht = w->nht;
 		f->nht_generation = w->nht_gen;
+		f->nht_answer = w->nht_answer;
 	}
 	f->gate_closed = nh->bfd.on && !w->bfd_up;
 }
@@ -1992,6 +2124,7 @@ static bool e3_event(struct e3_state *st, enum e3_event ev, const char *seq)
 			return false;
 		w->nht = ev == EV_NHT_ROUTES ? STATIC_PUB_NHT_ROUTES : STATIC_PUB_NHT_ZERO;
 		w->nht_gen = w->gen;
+		w->nht_answer++;
 		e3_request_if(st, is_gateway);
 		break;
 	case EV_BFD_DOWN:
@@ -2370,6 +2503,7 @@ int main(int argc, char **argv)
 		transition_cases();
 		retry_cases();
 		flush_cases();
+		resolution_cases();
 		reasons_cases();
 		e3_cases();
 	}

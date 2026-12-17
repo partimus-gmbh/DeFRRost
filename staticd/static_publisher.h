@@ -118,6 +118,13 @@ struct static_pub_hop {
 	struct in6_addr segs[SRV6_MAX_SIDS];
 	enum srv6_headend_behavior encap_behavior;
 	struct in6_addr encap_source;
+	/*
+	 * For a gateway zebra resolves in its RIB, the answer of the next hop
+	 * tracking it is resolved against (static_pub_facts.nht_answer). zebra
+	 * resolves a route's gateways when the route is sent and not when the
+	 * RIB changes, so a new answer makes a new image. Not sent to zebra.
+	 */
+	uint32_t answer;
 };
 
 /* The order of hops by everything they hold, the identity first: kind, address, interface, VRF. */
@@ -238,6 +245,8 @@ enum static_pub_nht {
 struct static_pub_facts {
 	enum static_pub_nht nht;
 	uint32_t nht_generation;
+	/* which answer nht is: it differs from the one before at every answer */
+	uint32_t nht_answer;
 	/* the interface's index, IFINDEX_INTERNAL while it is not known */
 	ifindex_t ifindex;
 	/* the BFD gate of a monitored gateway: closed while its session is not up */

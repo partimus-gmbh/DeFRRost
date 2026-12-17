@@ -17,6 +17,7 @@ CASES = [
     "transition C: 1728 cases of record, orphans, send and result against the oracle",
     "retry: 97655 sequences of up to seven events",
     "flush: 65536 pairs of placements, each send failing in turn, sent or buffered, then a retry or a delete",
+    "resolution: each answer for a gateway zebra resolves in its RIB is sent, no other",
     "reasons: 1920 combinations of facts and paths, 168 active",
     "e3: every sequence of up to 5 of 20 events keeps the invariants and recovers",
 ]

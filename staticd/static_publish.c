@@ -208,6 +208,7 @@ static void facts_of(const struct static_nexthop *nh, struct static_pub_facts *f
 {
 	f->nht = nh->nht;
 	f->nht_generation = nh->nht_generation;
+	f->nht_answer = nh->nht_answer;
 	f->ifindex = nh->ifindex;
 	f->gate_closed = nh->path_down;
 	f->vrf_id = nh->nh_vrf_id;

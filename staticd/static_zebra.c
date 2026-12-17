@@ -50,6 +50,8 @@ struct static_nht_data {
 	uint16_t nh_num;
 	/* zebra answered on this connection: nh_num is its answer */
 	bool answered;
+	/* the count of zebra's answers: which answer nh_num is */
+	uint32_t answers;
 	bool registered;
 };
 
@@ -270,13 +272,14 @@ static void static_zebra_nexthop_update(struct vrf *vrf, struct prefix *matched,
 	if (nhtd) {
 		nhtd->nh_num = nhr->nexthop_num;
 		nhtd->answered = true;
+		nhtd->answers++;
 
 		/* The tracked nexthop might be used by IPv4 and IPv6 routes */
 		static_pub_hold();
-		static_nht_update(NULL, NULL, matched, nhr->nexthop_num, AFI_IP, nhr->safi,
-				  nhtd->nh_vrf_id);
-		static_nht_update(NULL, NULL, matched, nhr->nexthop_num, AFI_IP6, nhr->safi,
-				  nhtd->nh_vrf_id);
+		static_nht_update(NULL, NULL, matched, nhr->nexthop_num, nhtd->answers, AFI_IP,
+				  nhr->safi, nhtd->nh_vrf_id);
+		static_nht_update(NULL, NULL, matched, nhr->nexthop_num, nhtd->answers, AFI_IP6,
+				  nhr->safi, nhtd->nh_vrf_id);
 		static_pub_release();
 	} else
 		zlog_err("No nhtd?");
@@ -436,6 +439,7 @@ void static_zebra_nht_register(struct static_nexthop *nh, bool reg)
 		if (nhtd->answered) {
 			nh->nht = nhtd->nh_num ? STATIC_PUB_NHT_ROUTES : STATIC_PUB_NHT_ZERO;
 			nh->nht_generation = static_pub_generation();
+			nh->nht_answer = nhtd->answers;
 		}
 
 		/* the zebra of this session tracks it already */

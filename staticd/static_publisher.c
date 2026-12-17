@@ -73,6 +73,8 @@ int static_pub_hop_cmp(const struct static_pub_hop *a, const struct static_pub_h
 		r = CMP(a->encap_behavior, b->encap_behavior);
 	if (!r)
 		r = memcmp(&a->encap_source, &b->encap_source, sizeof(a->encap_source));
+	if (!r)
+		r = CMP(a->answer, b->answer);
 	return r;
 }
 
@@ -248,6 +250,20 @@ bool static_pub_eligible(const struct static_plan_nh *nh, const struct static_pu
 	return f->ifindex != IFINDEX_INTERNAL;
 }
 
+/*
+ * Whether zebra resolves the gateway of nh in its RIB (zebra_nhg.c
+ * nexthop_active()): a gateway, and a gateway on an interface unless it is
+ * onlink or an IPv6 link-local address, which need the interface only.
+ */
+static bool resolved_in_rib(const struct static_plan_nh *nh)
+{
+	if (nh->kind == STATIC_PLAN_GATEWAY)
+		return true;
+	if (nh->kind != STATIC_PLAN_GATEWAY_IF || nh->onlink)
+		return false;
+	return !(IS_IPADDR_V6(&nh->addr) && IN6_IS_ADDR_LINKLOCAL(&nh->addr.ipaddr_v6));
+}
+
 /* The hop of the eligible member nh with the facts f. */
 static void hop_of(const struct static_plan_nh *nh, const struct static_pub_facts *f,
 		   struct static_pub_hop *hop)
@@ -272,6 +288,8 @@ static void hop_of(const struct static_plan_nh *nh, const struct static_pub_fact
 	if (nh->num_segs)
 		hop->encap_behavior = nh->encap_behavior;
 	hop->encap_source = nh->encap_source;
+	if (resolved_in_rib(nh))
+		hop->answer = f->nht_answer;
 }
 
 /* The reasons every path of the destination of in has. */

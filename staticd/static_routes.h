@@ -195,6 +195,8 @@ struct static_nexthop {
 	/* the answer of the next hop tracking, of the connection generation given */
 	enum static_pub_nht nht;
 	uint32_t nht_generation;
+	/* which answer nht is (static_pub_facts.nht_answer) */
+	uint32_t nht_answer;
 
 	char ifname[IFNAMSIZ + 1];
 

@@ -18,8 +18,8 @@
 #include "static_nht.h"
 
 /* The answer for the gateway nhp in the VRF nh_vrf_id into the facts of pn's next hops. */
-static void static_nht_update_path(struct static_path *pn, struct prefix *nhp,
-				   uint32_t nh_num, vrf_id_t nh_vrf_id)
+static void static_nht_update_path(struct static_path *pn, struct prefix *nhp, uint32_t nh_num,
+				   uint32_t nh_answer, vrf_id_t nh_vrf_id)
 {
 	enum static_pub_nht answer = nh_num ? STATIC_PUB_NHT_ROUTES : STATIC_PUB_NHT_ZERO;
 	uint32_t gen = static_pub_generation();
@@ -41,10 +41,11 @@ static void static_nht_update_path(struct static_path *pn, struct prefix *nhp,
 		if (nhp->family == AF_INET6 &&
 		    memcmp(&nhp->u.prefix6, &nh->addr.ipv6, IPV6_MAX_BYTELEN))
 			continue;
-		if (nh->nht == answer && nh->nht_generation == gen)
+		if (nh->nht == answer && nh->nht_generation == gen && nh->nht_answer == nh_answer)
 			continue;
 		nh->nht = answer;
 		nh->nht_generation = gen;
+		nh->nht_answer = nh_answer;
 		changed = true;
 	}
 	if (changed)
@@ -52,8 +53,8 @@ static void static_nht_update_path(struct static_path *pn, struct prefix *nhp,
 }
 
 static void static_nht_update_safi(const struct prefix *sp, const struct prefix *ssrc_p,
-				   struct prefix *nhp, uint32_t nh_num, afi_t afi, safi_t safi,
-				   struct static_vrf *svrf, vrf_id_t nh_vrf_id)
+				   struct prefix *nhp, uint32_t nh_num, uint32_t answer, afi_t afi,
+				   safi_t safi, struct static_vrf *svrf, vrf_id_t nh_vrf_id)
 {
 	struct route_table *stable;
 	struct route_node *rn;
@@ -69,8 +70,7 @@ static void static_nht_update_safi(const struct prefix *sp, const struct prefix 
 		if (rn && rn->info) {
 			si = static_route_info_from_rnode(rn);
 			frr_each(static_path_list, &si->path_list, pn) {
-				static_nht_update_path(pn, nhp, nh_num,
-						       nh_vrf_id);
+				static_nht_update_path(pn, nhp, nh_num, answer, nh_vrf_id);
 			}
 			route_unlock_node(rn);
 		}
@@ -82,18 +82,18 @@ static void static_nht_update_safi(const struct prefix *sp, const struct prefix 
 		if (!si)
 			continue;
 		frr_each(static_path_list, &si->path_list, pn) {
-			static_nht_update_path(pn, nhp, nh_num, nh_vrf_id);
+			static_nht_update_path(pn, nhp, nh_num, answer, nh_vrf_id);
 		}
 	}
 }
 
 void static_nht_update(const struct prefix *sp, const struct prefix *ssrc_p, struct prefix *nhp,
-		       uint32_t nh_num, afi_t afi, safi_t safi, vrf_id_t nh_vrf_id)
+		       uint32_t nh_num, uint32_t answer, afi_t afi, safi_t safi, vrf_id_t nh_vrf_id)
 {
 	struct static_vrf *svrf;
 
 	RB_FOREACH (svrf, svrf_name_head, &svrfs)
-		static_nht_update_safi(sp, ssrc_p, nhp, nh_num, afi, safi, svrf, nh_vrf_id);
+		static_nht_update_safi(sp, ssrc_p, nhp, nh_num, answer, afi, safi, svrf, nh_vrf_id);
 }
 
 static void static_nht_mark_state_safi(const struct prefix *sp, const struct prefix *ssrc_p,
