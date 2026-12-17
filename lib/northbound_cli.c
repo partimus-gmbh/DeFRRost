@@ -349,6 +349,9 @@ int nb_cli_apply_computed_changes(struct vty *vty, const char *xpath_base,
 
 	/* no other writer shares this candidate while the command runs */
 	ret = compute(vty, arg);
+	/* a no-op the command means is no failed edit */
+	if (ret == CMD_ERR_NOTHING_TODO)
+		return ret;
 	if (ret != CMD_SUCCESS)
 		return nb_cli_stage_failed(vty, ret);
 	if (nb_cli_refuse_mgmtd_owned(vty, xpath_base_abs))
