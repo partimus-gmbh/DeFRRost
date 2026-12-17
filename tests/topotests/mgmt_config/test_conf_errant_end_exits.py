@@ -62,7 +62,7 @@ from pathlib import Path
 import pytest
 from lib import topotest
 from lib.common_config import retry, step
-from lib.topogen import Topogen, TopoRouter
+from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.staticd, pytest.mark.mgmtd]
 
@@ -106,9 +106,9 @@ def tgen(request):
     tgen = Topogen(topodef, request.module.__name__)
     tgen.start_topology()
 
-    # configure mgmtd using current mgmtd config file
-    tgen.gears["r1"].load_config(TopoRouter.RD_ZEBRA, "zebra.conf")
-    tgen.gears["r1"].load_config(TopoRouter.RD_MGMTD)
+    tgen.gears["r1"].load_frr_config(
+        os.path.join(os.path.dirname(__file__), "r1/frr-exits.conf"), daemons=["zebra"]
+    )
 
     tgen.start_router()
     yield tgen
@@ -190,7 +190,7 @@ def test_mgmtd_startup(r1):
         "-c 'debug mgmt client backend' "
         "-c 'debug mgmt backend frontend datastore transaction'"
     )
-    step("Verifying the affinity map of mgmtd.conf is present on r1")
+    step("Verifying the affinity map of frr-exits.conf is present on r1")
     result = check_map(r1, "12.0.0.0/24", retry_timeout=3.0)
     assert result is None
 
