@@ -9,6 +9,13 @@ class TestBfdClientRegs(frrtest.TestMultiOut):
     program = "./test_bfd_client_regs"
 
 
+TestBfdClientRegs.okfail(
+    "a user without interface ends its registration while one on eth0 stays"
+)
+TestBfdClientRegs.okfail("a tuple change forgets Up")
+TestBfdClientRegs.okfail(
+    "a multi-hop interface and hop count keep the registration and Up"
+)
 TestBfdClientRegs.okfail("two users of one session: bfdd holds what they monitor")
 TestBfdClientRegs.okfail("three users of one session: bfdd holds what they monitor")
 TestBfdClientRegs.okfail(

@@ -20,10 +20,17 @@
  * held it at the last check stays on it, and no deregistration or update
  * arrives for a registration bfdd does not hold. Single-hop users without
  * interface (W), on eth0 and on eth1, and multi-hop users from source S or
- * T. Events per user: install, update (other settings), uninstall, free (a
- * new user takes its place), tuple change (the next interface or source);
- * and the event loop runs, bfdd forgets the client and asks for its
- * sessions again (replay), shutdown (after it, lib sends nothing).
+ * T. Events per user: install, update (other settings: profile, timers, and
+ * a multi-hop user's interface and hop count, which its registration does
+ * not carry), uninstall, free (a new user takes its place), tuple change
+ * (the next interface or source); and the event loop runs, bfdd forgets the
+ * client and asks for its sessions again (replay), shutdown (after it, lib
+ * sends nothing), bfdd reports Up for every registration it holds (each
+ * user that wants one is Up then).
+ *
+ * States: a change of a user's tuple forgets the state bfdd reported for
+ * the old one (unknown, and unknown is the previous state of the next
+ * report); any other event but a report keeps the state.
  *
  * Selection: bfdd finds the session of a registration by its own relation
  * (lib/bfd_key.h), which puts users of one gateway with and without a
@@ -43,6 +50,7 @@
 #include "lib/bfd.h"
 #include "lib/bfd_key.h"
 #include "lib/frrevent.h"
+#include "lib/if.h"
 #include "lib/libfrr.h"
 #include "lib/network.h"
 #include "lib/printfrr.h"
@@ -129,6 +137,10 @@ static struct user {
 	/* where it stayed since the last check, the registration it held there */
 	bool steady;
 	unsigned int serial;
+	/* the state it heard last: from a report, unknown after a tuple change */
+	enum bfd_session_state heard;
+	/* the number of its session, counted at each new one */
+	unsigned int generation;
 } users[USERS_MAX];
 
 /* selection, per gateway: its registration at the last check, 0 for none */
@@ -349,11 +361,24 @@ static void run_loop(void)
 
 /* --- the users --- */
 
+/* lib reports a state: it follows the state the user heard last */
+static void status_heard(struct bfd_session_params *bsp, const struct bfd_session_status *bss,
+			 void *arg)
+{
+	struct user *us = arg;
+
+	if (bss->previous_state != us->heard)
+		fail("a report's previous state is not the state the user heard last");
+	us->heard = bss->state;
+}
+
 static void user_new(int u)
 {
 	struct user *us = &users[u];
 
-	us->bsp = bfd_sess_new(NULL, NULL);
+	us->bsp = bfd_sess_new(status_heard, us);
+	us->heard = bfd_sess_status(us->bsp);
+	us->generation++;
 	us->gw = -1;
 	us->configured = false;
 	us->requested = false;
@@ -399,14 +424,14 @@ static void configure(int u)
 	if (single_hop)
 		bfd_sess_set_interface(bsp, us->shape == SHAPE_W ? NULL : shape_names[us->shape]);
 	else {
-		/* sent with neither: a multi-hop registration carries no interface */
-		snprintfrr(ifname, sizeof(ifname), "eth%d", u);
+		/* not sent: a multi-hop registration carries no interface */
+		snprintfrr(ifname, sizeof(ifname), "eth%d", us->alt ? u + USERS_MAX : u);
 		bfd_sess_set_interface(bsp, ifname);
 	}
 	bfd_sess_set_profile(bsp, us->alt ? "slow" : NULL);
 	bfd_sess_set_timers(bsp, us->alt ? 5 : 3, us->alt ? 600 : 300, us->alt ? 600 : 300);
 	bfd_sess_set_vrf(bsp, VRF_DEFAULT);
-	bfd_sess_set_hop_count(bsp, single_hop ? 1 : 254);
+	bfd_sess_set_hop_count(bsp, single_hop ? 1 : us->alt ? 253 : 254);
 	bfd_sess_install(bsp);
 	us->configured = true;
 	us->requested = true;
@@ -518,6 +543,47 @@ static void bfdd_forgets(void)
 	run_loop();
 }
 
+/* bfdd reports a state for a registration it holds, as zebra passes it on */
+static void bfdd_reports(const struct tuple *t, int state)
+{
+	struct stream *s = zc->ibuf;
+	struct interface *ifp = NULL;
+
+	if (t->ifname[0])
+		ifp = if_lookup_by_name(t->ifname, t->vrf_id);
+	stream_reset(s);
+	stream_putl(s, ifp ? ifp->ifindex : 0);
+	stream_putc(s, AF_INET);
+	stream_put_in_addr(s, &t->dst);
+	stream_putc(s, IPV4_MAX_BITLEN);
+	stream_putl(s, state);
+	stream_putc(s, AF_INET);
+	stream_put_in_addr(s, &t->src);
+	stream_putc(s, IPV4_MAX_BITLEN);
+	/* no C bit, no name */
+	stream_putc(s, 0);
+	stream_putc(s, 0);
+	zclient_bfd_session_update(ZEBRA_INTERFACE_BFD_DEST_UPDATE, zc, stream_get_endp(s),
+				   t->vrf_id);
+	stream_reset(s);
+}
+
+/* bfdd reports every registration it holds Up: each user that wants one is Up */
+static void bfdd_reports_up(void)
+{
+	struct tuple t;
+
+	run_loop();
+	for (int i = 0; i < nregs; i++)
+		bfdd_reports(&regs[i].tuple, BFD_STATUS_UP);
+	if (shut_down)
+		return;
+	for (int u = 0; u < sp->users; u++)
+		if (user_wants(u, &t) && reg_find(NULL, &t) >= 0 &&
+		    bfd_sess_status(users[u].bsp) != BSS_UP)
+			fail("a user of a registration bfdd reports Up is not Up");
+}
+
 static void shutdown_begins(void)
 {
 	run_loop();
@@ -539,6 +605,7 @@ static const struct global_event count_events[] = {
 	{ "loop runs", run_loop },
 	{ "bfdd forgets", bfdd_forgets },
 	{ "shutdown", shutdown_begins },
+	{ "bfdd reports Up", bfdd_reports_up },
 };
 
 static int per_user(void)
@@ -567,8 +634,6 @@ static int nevents(void)
 static void user_event(int u, int what)
 {
 	struct user *us = &users[u];
-	struct tuple before, after;
-	bool had;
 
 	if (sp->kind == SELECTION) {
 		switch (what) {
@@ -590,7 +655,6 @@ static void user_event(int u, int what)
 		return;
 	}
 
-	had = user_tuple(u, &before);
 	switch (what) {
 	case 0:
 		configure(u);
@@ -613,22 +677,83 @@ static void user_event(int u, int what)
 		configure(u);
 		break;
 	}
-	if (!us->requested || user_tuple(u, &after) != had || !tuple_same(&before, &after))
-		us->steady = false;
+}
+
+/* the count users before an event */
+struct before {
+	struct tuple tuple[USERS_MAX];
+	bool had[USERS_MAX];
+	enum bfd_session_state state[USERS_MAX];
+	unsigned int generation[USERS_MAX];
+};
+
+static void before_take(struct before *b)
+{
+	for (int u = 0; u < sp->users; u++) {
+		b->had[u] = user_tuple(u, &b->tuple[u]);
+		b->state[u] = bfd_sess_status(users[u].bsp);
+		b->generation[u] = users[u].generation;
+	}
+}
+
+/*
+ * What an event did to each count user that stayed (was not freed): a change
+ * of its tuple forgets the state bfdd reported (unknown, and a later
+ * report's previous state is unknown too) and leaves the registration it
+ * stayed on; anything else keeps the state unless bfdd reported one.
+ */
+static void event_effects(const struct before *b, bool report)
+{
+	for (int u = 0; u < sp->users; u++) {
+		struct user *us = &users[u];
+		struct tuple after;
+		bool has;
+
+		if (us->generation != b->generation[u])
+			continue;
+		has = user_tuple(u, &after);
+		if (has != b->had[u] || !tuple_same(&b->tuple[u], &after)) {
+			if (bfd_sess_status(us->bsp) != BSS_UNKNOWN)
+				fail("a tuple change kept the state bfdd reported");
+			us->heard = BSS_UNKNOWN;
+			us->steady = false;
+		} else if (!report && bfd_sess_status(us->bsp) != b->state[u])
+			fail("the state changed without a tuple change or a report");
+		if (!us->requested)
+			us->steady = false;
+	}
 }
 
 static void event_do(int e)
 {
 	const struct global_event *g;
+	struct before b;
+	bool report = false;
 	int n;
 
-	if (e < sp->users * per_user()) {
-		user_event(e / per_user(), e % per_user());
+	if (sp->kind == SELECTION) {
+		if (e < sp->users * per_user()) {
+			user_event(e / per_user(), e % per_user());
+			return;
+		}
+		g = globals(&n);
+		g[e - sp->users * per_user()].run();
+		check();
 		return;
 	}
-	g = globals(&n);
-	g[e - sp->users * per_user()].run();
-	check();
+
+	before_take(&b);
+	if (e < sp->users * per_user())
+		user_event(e / per_user(), e % per_user());
+	else {
+		g = globals(&n);
+		g = &g[e - sp->users * per_user()];
+		report = g->run == bfdd_reports_up;
+		g->run();
+	}
+	event_effects(&b, report);
+	if (e >= sp->users * per_user())
+		check();
 }
 
 static void event_name(int e, char *buf, size_t len)
@@ -674,10 +799,17 @@ static void sequence_run(const int *seq, int steps)
 	for (int u = 0; u < sp->users; u++) {
 		user_new(u);
 		users[u].shape = sp->shapes[u];
-		if (sp->kind == SELECTION)
+	}
+	if (sp->kind == SELECTION) {
+		for (int u = 0; u < sp->users; u++)
 			monitor(u, 0);
-		else
+	} else {
+		struct before b;
+
+		before_take(&b);
+		for (int u = 0; u < sp->users; u++)
 			configure(u);
+		event_effects(&b, false);
 	}
 	run_loop();
 	check();
@@ -747,6 +879,8 @@ static void world_make(void)
 
 	loop = event_master_create(NULL);
 	vrf_init(NULL, NULL, NULL, NULL);
+	if_set_index(if_get_by_name("eth0", VRF_DEFAULT, VRF_DEFAULT_NAME), 2);
+	if_set_index(if_get_by_name("eth1", VRF_DEFAULT, VRF_DEFAULT_NAME), 3);
 
 	if (!mkdtemp(dir)) {
 		printf("mkdtemp: %s\n", safe_strerror(errno));
@@ -783,27 +917,70 @@ static void world_make(void)
 
 /* --- the parent: the spaces in children, results in order --- */
 
+enum {
+	SELECTION_2,
+	SELECTION_3,
+	SELECTION_MULTI_HOP_2,
+	SELECTION_MULTI_HOP_3,
+	SINGLE_HOP_2,
+	SINGLE_HOP_3,
+	MULTI_HOP_2,
+	MULTI_HOP_3,
+};
+
 static const struct space spaces[] = {
-	{ "two users of one session: bfdd holds what they monitor", SELECTION, 2, 5, false },
-	{ "three users of one session: bfdd holds what they monitor", SELECTION, 3, 4, false },
-	{ "two users of one multi-hop session on two interfaces: bfdd holds what they monitor",
-	  SELECTION, 2, 5, true },
-	{ "three users of one multi-hop session on three interfaces: bfdd holds what they monitor",
-	  SELECTION, 3, 4, true },
-	{ "counts: single-hop users W and eth0", COUNT, 2, 5, false, { SHAPE_W, SHAPE_ETH0 } },
-	{ "counts: single-hop users W, eth0 and eth1",
-	  COUNT,
-	  3,
-	  4,
-	  false,
-	  { SHAPE_W, SHAPE_ETH0, SHAPE_ETH1 } },
-	{ "counts: multi-hop users from S and T", COUNT, 2, 5, true, { SHAPE_S, SHAPE_T } },
-	{ "counts: multi-hop users from S, T and S",
-	  COUNT,
-	  3,
-	  4,
-	  true,
-	  { SHAPE_S, SHAPE_T, SHAPE_S } },
+	[SELECTION_2] = { "two users of one session: bfdd holds what they monitor", SELECTION, 2,
+			  5, false },
+	[SELECTION_3] = { "three users of one session: bfdd holds what they monitor", SELECTION, 3,
+			  4, false },
+	[SELECTION_MULTI_HOP_2] = { "two users of one multi-hop session on two interfaces: bfdd holds what they monitor",
+				    SELECTION, 2, 5, true },
+	[SELECTION_MULTI_HOP_3] = { "three users of one multi-hop session on three interfaces: bfdd holds what they monitor",
+				    SELECTION, 3, 4, true },
+	[SINGLE_HOP_2] = { "counts: single-hop users W and eth0",
+			   COUNT,
+			   2,
+			   5,
+			   false,
+			   { SHAPE_W, SHAPE_ETH0 } },
+	[SINGLE_HOP_3] = { "counts: single-hop users W, eth0 and eth1",
+			   COUNT,
+			   3,
+			   4,
+			   false,
+			   { SHAPE_W, SHAPE_ETH0, SHAPE_ETH1 } },
+	[MULTI_HOP_2] = { "counts: multi-hop users from S and T",
+			  COUNT,
+			  2,
+			  5,
+			  true,
+			  { SHAPE_S, SHAPE_T } },
+	[MULTI_HOP_3] = { "counts: multi-hop users from S, T and S",
+			  COUNT,
+			  3,
+			  4,
+			  true,
+			  { SHAPE_S, SHAPE_T, SHAPE_S } },
+};
+
+/* the events of a count space by name: a user's, and the space's own after them */
+enum { INSTALLS, UPDATES, UNINSTALLS, GOES, CHANGES };
+#define USER(u, what) ((u) * 5 + (what))
+enum { LOOP = 100, FORGETS, SHUTDOWN, REPORTS_UP };
+
+/* one sequence of a space, named for what it shows */
+static const struct scenario {
+	const char *name;
+	int space;
+	int seq[STEPS_MAX + 1];
+} scenarios[] = {
+	{ "a user without interface ends its registration while one on eth0 stays",
+	  SINGLE_HOP_2,
+	  { USER(0, UNINSTALLS), LOOP, -1 } },
+	{ "a tuple change forgets Up", SINGLE_HOP_2, { LOOP, REPORTS_UP, USER(0, CHANGES), -1 } },
+	{ "a multi-hop interface and hop count keep the registration and Up",
+	  MULTI_HOP_2,
+	  { LOOP, REPORTS_UP, USER(0, UPDATES), LOOP, -1 } },
 };
 
 /* one child: a space's sequences with one first event */
@@ -812,8 +989,25 @@ struct job {
 	int status;
 	FILE *out;
 	int space;
+	/* the first event of the space's sequences, or a scenario */
 	int first;
+	int scenario;
 };
+
+static void scenario_run(const struct scenario *sc, bool *ok)
+{
+	int seq[STEPS_MAX], steps;
+
+	for (steps = 0; sc->seq[steps] >= 0; steps++)
+		seq[steps] = sc->seq[steps] >= LOOP
+				     ? sp->users * per_user() + sc->seq[steps] - LOOP
+				     : sc->seq[steps];
+	sequence_run(seq, steps);
+	if (fault) {
+		*ok = false;
+		sequence_print(seq, steps);
+	}
+}
 
 static int job_events(int s)
 {
@@ -829,7 +1023,11 @@ static void job_child(const struct job *j)
 	dup2(fileno(j->out), STDOUT_FILENO);
 	sp = &spaces[j->space];
 	world_make();
-	count = space_run(j->first, &ok);
+	if (j->scenario >= 0) {
+		scenario_run(&scenarios[j->scenario], &ok);
+		count = 1;
+	} else
+		count = space_run(j->first, &ok);
 	printf("count %lu\n", count);
 	fflush(stdout);
 	/* no exit handlers: the parent's world is not the child's */
@@ -858,9 +1056,11 @@ int main(int argc, char **argv)
 	int parallel = cpus < 2 ? 2 : cpus > 16 ? 16 : cpus;
 	bool all_ok = true;
 
+	for (int c = 0; c < (int)array_size(scenarios); c++)
+		jobs[njobs++] = (struct job){ .space = scenarios[c].space, .scenario = c };
 	for (int s = 0; s < (int)array_size(spaces); s++)
 		for (int e = 0; e < job_events(s); e++)
-			jobs[njobs++] = (struct job){ .space = s, .first = e };
+			jobs[njobs++] = (struct job){ .space = s, .first = e, .scenario = -1 };
 
 	while (next < njobs || running) {
 		int status;
@@ -896,6 +1096,23 @@ int main(int argc, char **argv)
 			}
 	}
 
+	for (int k = 0; k < njobs; k++) {
+		char line[512];
+		bool ok;
+
+		if (jobs[k].scenario < 0)
+			continue;
+		ok = WIFEXITED(jobs[k].status) && WEXITSTATUS(jobs[k].status) == 0;
+		rewind(jobs[k].out);
+		while (fgets(line, sizeof(line), jobs[k].out))
+			if (strncmp(line, "count ", 6))
+				report("%s", line);
+		fclose(jobs[k].out);
+		report("%s (%s): %s\n", scenarios[jobs[k].scenario].name,
+		       spaces[jobs[k].space].name, ok ? "OK" : "failed");
+		if (!ok)
+			all_ok = false;
+	}
 	for (int s = 0; s < (int)array_size(spaces); s++) {
 		unsigned long count = 0, c;
 		char seen[FAULTS][128] = {};
@@ -903,7 +1120,7 @@ int main(int argc, char **argv)
 		char line[512];
 
 		for (int k = 0; k < njobs; k++) {
-			if (jobs[k].space != s)
+			if (jobs[k].space != s || jobs[k].scenario >= 0)
 				continue;
 			if (!WIFEXITED(jobs[k].status) || WEXITSTATUS(jobs[k].status) != 0)
 				ok = false;
