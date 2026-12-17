@@ -17,3 +17,7 @@ TestBfdClientRegs.okfail(
 TestBfdClientRegs.okfail(
     "three users of one multi-hop session on three interfaces: bfdd holds what they monitor"
 )
+TestBfdClientRegs.okfail("counts: single-hop users W and eth0")
+TestBfdClientRegs.okfail("counts: single-hop users W, eth0 and eth1")
+TestBfdClientRegs.okfail("counts: multi-hop users from S and T")
+TestBfdClientRegs.okfail("counts: multi-hop users from S, T and S")

@@ -1,37 +1,35 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The registrations bfdd holds for a client, over the client's users of one
- * session (lib/bfd.c). bfdd holds one registration per client and session,
- * however many of the client's users name the session: a registration
- * creates it or finds it, a deregistration ends it (bfdd/ptm_adapter.c).
+ * The registrations a client's library (lib/bfd.c) keeps for its users of
+ * BFD sessions, read off the messages it sends to bfdd.
  *
- * The program is the client's zebra and bfdd: lib writes its messages to a
- * socket, the program reads them with bfdd's decoder (bfdd/ptm_msg.c),
- * finds their session with bfdd's relation (lib/bfd_key.h) and keeps the
- * registrations as bfdd does. Two and three users and two gateways, every
- * sequence of five (two users) or four (three users) of these events after
- * all users monitor the first gateway:
+ * The program is the client's zebra and bfdd: lib's zclient connects to a
+ * socket of the program, the program reads lib's messages with bfdd's
+ * decoder (bfdd/ptm_msg.c) and answers as zebra and bfdd would. Every
+ * space below runs every sequence of five events for two users and of four
+ * events for three, after all users monitored; at the end all users go.
+ * The first sequence of each fault is printed. The spaces run in child
+ * processes side by side.
  *
- * - a user monitors a gateway (its address set and installed): a
- *   registration, a change of the user's session when it monitored the
- *   other one, a change of its settings when it monitored this one;
- * - a user stops monitoring (uninstalled);
- * - a user goes (freed) and a new one takes its place;
- * - the event loop runs what lib scheduled;
- * - bfdd forgets the client and asks for its sessions again (bfdd
- *   restarts, or zebra restarts and the client connects again: both make
- *   bfdd drop the client's registrations and send it a replay).
+ * Counts: lib counts the installed users of one registration by its exact
+ * tuple (VRF id, family, destination, source, multi-hop, the interface of
+ * a single-hop registration). The program keeps bfdd's registrations by
+ * the same tuple and checks, whenever nothing is scheduled: bfdd holds a
+ * registration exactly for each tuple a user wants (configured, asked to
+ * be installed, complete), a registration stays the same while a user that
+ * held it at the last check stays on it, and no deregistration or update
+ * arrives for a registration bfdd does not hold. Single-hop users without
+ * interface (W), on eth0 and on eth1, and multi-hop users from source S or
+ * T. Events per user: install, update (other settings), uninstall, free (a
+ * new user takes its place), tuple change (the next interface or source);
+ * and the event loop runs, bfdd forgets the client and asks for its
+ * sessions again (replay), shutdown (after it, lib sends nothing).
  *
- * The users monitor single hop without interface, and again multi-hop
- * from one source, each user on an interface of its own: a multi-hop
- * registration carries no interface, so the users of a gateway are still
- * one session in bfdd.
- *
- * Whenever nothing is scheduled, bfdd holds a registration exactly for each
- * gateway some user monitors, the registration of a gateway stays the
- * same while a user that held it at the last check stays on it untouched,
- * and no deregistration arrives for a registration bfdd does not hold. At the end all users go: bfdd holds nothing. The
- * first sequence of each fault is printed.
+ * Selection: bfdd finds the session of a registration by its own relation
+ * (lib/bfd_key.h), which puts users of one gateway with and without a
+ * concrete field on one session. Kept apart from the counts: users that are
+ * one session for bfdd, two gateways; whenever nothing is scheduled bfdd
+ * holds a registration exactly for each gateway some user monitors.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -39,10 +37,13 @@
 #include <zebra.h>
 
 #include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
 
 #include "lib/bfd.h"
 #include "lib/bfd_key.h"
 #include "lib/frrevent.h"
+#include "lib/libfrr.h"
 #include "lib/network.h"
 #include "lib/printfrr.h"
 #include "lib/stream.h"
@@ -53,51 +54,85 @@
 
 #define USERS_MAX 3
 #define GATEWAYS  2
-#define REGS_MAX  8
+#define REGS_MAX  16
 #define STEPS_MAX 5
+#define FAULTS	  16
 
+enum space_kind {
+	/* bfdd's selection of a session, users that are one session */
+	SELECTION,
+	/* lib's count of the users of a tuple */
+	COUNT,
+};
+
+/* the configuration a user of a count space monitors its gateway with */
+enum shape {
+	SHAPE_W,
+	SHAPE_ETH0,
+	SHAPE_ETH1,
+	SHAPE_S,
+	SHAPE_T,
+};
+
+static const char *const shape_names[] = { "W", "eth0", "eth1", "S", "T" };
+
+struct space {
+	const char *name;
+	enum space_kind kind;
+	int users;
+	int steps;
+	bool multi_hop;
+	enum shape shapes[USERS_MAX];
+};
+
+/* what bfdd keys a count registration on: the exact tuple */
+struct tuple {
+	vrf_id_t vrf_id;
+	int family;
+	bool mhop;
+	struct in_addr dst;
+	struct in_addr src;
+	char ifname[IFNAMSIZ];
+};
+
+/* the world of one child */
+static const struct space *sp;
 static struct event_loop *loop;
 static struct zclient *zc;
-static int bfdd_end;
+static int zebra_end = -1;
 
 static struct in_addr gateway[GATEWAYS];
-/* the users monitor multi-hop from source, each on an interface of its own */
-static bool multi_hop;
-static struct in_addr source;
+static struct in_addr source_s, source_t;
 
 /* bfdd's registrations of this client, each with the number it got at its start */
 static struct {
 	struct bfd_key key;
+	struct tuple tuple;
 	unsigned int serial;
 } regs[REGS_MAX];
 static int nregs;
 static unsigned int serials;
+static bool shut_down;
 static const char *fault;
 
-/*
- * the users: the gateway each monitors, -1 for none, and whether it stayed
- * on it untouched since the last check, where it was installed
- */
-static struct {
+static struct user {
 	struct bfd_session_params *bsp;
+	/* selection: the gateway it monitors, -1 for none */
 	int gw;
+	/* count: its configuration, whether it was configured since it was made */
+	enum shape shape;
+	bool configured;
+	/* whether its last request was an install */
+	bool requested;
+	/* the other settings */
+	bool alt;
+	/* where it stayed since the last check, the registration it held there */
 	bool steady;
+	unsigned int serial;
 } users[USERS_MAX];
-static int nusers;
 
-/* per gateway: its registration at the last check, 0 for none */
+/* selection, per gateway: its registration at the last check, 0 for none */
 static unsigned int was_serial[GATEWAYS];
-
-static bool all_ok = true;
-
-static void result(const char *name, bool ok)
-{
-	printf("%s: %s\n", name, ok ? "OK" : "failed");
-	/* a sanitizer that ends the program at exit does not flush stdout */
-	fflush(stdout);
-	if (!ok)
-		all_ok = false;
-}
 
 static void fail(const char *what)
 {
@@ -105,17 +140,86 @@ static void fail(const char *what)
 		fault = what;
 }
 
-static void gateway_key(struct bfd_key *key, int gw)
+/* --- the count model --- */
+
+static bool shape_single_hop(enum shape shape)
 {
-	bfd_key_make(key, AF_INET, &gateway[gw], multi_hop ? &source : NULL, multi_hop, NULL,
-		     VRF_DEFAULT_NAME, NULL);
+	return shape <= SHAPE_ETH1;
 }
 
-static int reg_find(const struct bfd_key *key)
+static enum shape shape_next(enum shape shape)
 {
-	for (int i = 0; i < nregs; i++)
-		if (bfd_key_same(&regs[i].key, key))
+	switch (shape) {
+	case SHAPE_W:
+		return SHAPE_ETH0;
+	case SHAPE_ETH0:
+		return SHAPE_ETH1;
+	case SHAPE_ETH1:
+		return SHAPE_W;
+	case SHAPE_S:
+		return SHAPE_T;
+	case SHAPE_T:
+		return SHAPE_S;
+	}
+	return shape;
+}
+
+/* The tuple lib holds for a user; false when the user is not complete (sends nothing). */
+static bool user_tuple(int u, struct tuple *t)
+{
+	const struct user *us = &users[u];
+
+	memset(t, 0, sizeof(*t));
+	if (!us->configured)
+		return false;
+	t->vrf_id = VRF_DEFAULT;
+	t->family = AF_INET;
+	t->dst = gateway[0];
+	t->mhop = !shape_single_hop(us->shape);
+	switch (us->shape) {
+	case SHAPE_W:
+		break;
+	case SHAPE_ETH0:
+	case SHAPE_ETH1:
+		strlcpy(t->ifname, shape_names[us->shape], sizeof(t->ifname));
+		break;
+	case SHAPE_S:
+		t->src = source_s;
+		break;
+	case SHAPE_T:
+		t->src = source_t;
+		break;
+	}
+	return true;
+}
+
+static bool user_wants(int u, struct tuple *t)
+{
+	return user_tuple(u, t) && users[u].requested;
+}
+
+static bool tuple_same(const struct tuple *a, const struct tuple *b)
+{
+	return a->vrf_id == b->vrf_id && a->family == b->family && a->mhop == b->mhop &&
+	       a->dst.s_addr == b->dst.s_addr && a->src.s_addr == b->src.s_addr &&
+	       strcmp(a->ifname, b->ifname) == 0;
+}
+
+/* --- bfdd --- */
+
+static void gateway_key(struct bfd_key *key, int gw)
+{
+	bfd_key_make(key, AF_INET, &gateway[gw], sp->multi_hop ? &source_s : NULL, sp->multi_hop,
+		     NULL, VRF_DEFAULT_NAME, NULL);
+}
+
+static int reg_find(const struct bfd_key *key, const struct tuple *t)
+{
+	for (int i = 0; i < nregs; i++) {
+		if (sp->kind == SELECTION ? bfd_key_same(&regs[i].key, key)
+					  : tuple_same(&regs[i].tuple, t))
 			return i;
+	}
 	return -1;
 }
 
@@ -124,6 +228,7 @@ static void bfdd_take(uint16_t command, vrf_id_t vrf_id, struct stream *body)
 {
 	struct bfd_peer_cfg bpc;
 	struct bfd_key key;
+	struct tuple t;
 	uint32_t pid;
 	int i;
 
@@ -135,6 +240,10 @@ static void bfdd_take(uint16_t command, vrf_id_t vrf_id, struct stream *body)
 	default:
 		return;
 	}
+	if (shut_down) {
+		fail("a message after shutdown");
+		return;
+	}
 	if (ptm_msg_decode(body, &pid, &bpc) != PTM_MSG_OK) {
 		fail("bfdd cannot read a message");
 		return;
@@ -143,7 +252,15 @@ static void bfdd_take(uint16_t command, vrf_id_t vrf_id, struct stream *body)
 	bfd_key_make(&key, bpc.bpc_peer.sa_sin.sin_family, &bpc.bpc_peer.sa_sin.sin_addr,
 		     &bpc.bpc_local.sa_sin.sin_addr, bpc.bpc_mhop, bpc.bpc_localif,
 		     vrf_id_to_name(vrf_id), bpc.bfd_name);
-	i = reg_find(&key);
+	memset(&t, 0, sizeof(t));
+	t.vrf_id = vrf_id;
+	t.family = bpc.bpc_peer.sa_sin.sin_family;
+	t.mhop = bpc.bpc_mhop;
+	t.dst = bpc.bpc_peer.sa_sin.sin_addr;
+	t.src = bpc.bpc_local.sa_sin.sin_addr;
+	strlcpy(t.ifname, bpc.bpc_localif, sizeof(t.ifname));
+
+	i = reg_find(&key, &t);
 	if (command == ZEBRA_BFD_DEST_DEREGISTER) {
 		if (i < 0) {
 			fail("a deregistration of a registration bfdd does not hold");
@@ -154,11 +271,16 @@ static void bfdd_take(uint16_t command, vrf_id_t vrf_id, struct stream *body)
 	}
 	if (i >= 0)
 		return;
+	if (command == ZEBRA_BFD_DEST_UPDATE && sp->kind == COUNT) {
+		fail("an update of a registration bfdd does not hold");
+		return;
+	}
 	if (nregs == REGS_MAX) {
-		fail("more registrations than gateways");
+		fail("more registrations than bfdd can keep");
 		return;
 	}
 	regs[nregs].key = key;
+	regs[nregs].tuple = t;
 	regs[nregs].serial = ++serials;
 	nregs++;
 }
@@ -167,18 +289,21 @@ static void bfdd_take(uint16_t command, vrf_id_t vrf_id, struct stream *body)
 static void bfdd_read(void)
 {
 	static uint8_t buf[65536];
+	static struct stream *s;
 	size_t have = 0, at = 0;
 	ssize_t n;
 
-	while ((n = read(bfdd_end, buf + have, sizeof(buf) - have)) > 0)
+	if (!s)
+		s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+	while ((n = read(zebra_end, buf + have, sizeof(buf) - have)) > 0)
 		have += n;
 
 	while (have - at >= ZEBRA_HEADER_SIZE) {
-		struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
 		uint16_t len, command;
 		uint8_t marker, version;
 		vrf_id_t vrf_id;
 
+		stream_reset(s);
 		stream_put(s, buf + at, MIN(have - at, (size_t)ZEBRA_MAX_PACKET_SIZ));
 		len = stream_getw(s);
 		marker = stream_getc(s);
@@ -188,12 +313,10 @@ static void bfdd_read(void)
 		if (marker != ZEBRA_HEADER_MARKER || version != ZSERV_VERSION ||
 		    len < ZEBRA_HEADER_SIZE || len > have - at) {
 			fail("a message bfdd cannot frame");
-			stream_free(s);
 			return;
 		}
 		stream_set_endp(s, len);
 		bfdd_take(command, vrf_id, s);
-		stream_free(s);
 		at += len;
 	}
 	if (at != have)
@@ -224,25 +347,93 @@ static void run_loop(void)
 	bfdd_read();
 }
 
+/* --- the users --- */
+
+static void user_new(int u)
+{
+	struct user *us = &users[u];
+
+	us->bsp = bfd_sess_new(NULL, NULL);
+	us->gw = -1;
+	us->configured = false;
+	us->requested = false;
+	us->alt = false;
+	us->steady = false;
+}
+
+/* selection: a user monitors gateway gw */
+static void monitor(int u, int gw)
+{
+	char ifname[IFNAMSIZ];
+
+	if (sp->multi_hop) {
+		snprintfrr(ifname, sizeof(ifname), "eth%d", u);
+		bfd_sess_set_interface(users[u].bsp, ifname);
+		bfd_sess_set_hop_count(users[u].bsp, 254);
+	}
+	bfd_sess_set_ipv4_addrs(users[u].bsp, sp->multi_hop ? &source_s : NULL, &gateway[gw]);
+	bfd_sess_install(users[u].bsp);
+	if (users[u].gw != gw)
+		users[u].steady = false;
+	users[u].gw = gw;
+	/* a change of the session deregisters the old one at once */
+	bfdd_read();
+}
+
+/* count: a user monitors the gateway with its shape and settings, as staticd configures it */
+static void configure(int u)
+{
+	struct user *us = &users[u];
+	struct bfd_session_params *bsp = us->bsp;
+	bool single_hop = shape_single_hop(us->shape);
+	const struct in_addr *src = NULL;
+	char ifname[IFNAMSIZ];
+
+	if (us->shape == SHAPE_S)
+		src = &source_s;
+	else if (us->shape == SHAPE_T)
+		src = &source_t;
+
+	bfd_sess_set_auto_source(bsp, false);
+	bfd_sess_set_ipv4_addrs(bsp, src, &gateway[0]);
+	if (single_hop)
+		bfd_sess_set_interface(bsp, us->shape == SHAPE_W ? NULL : shape_names[us->shape]);
+	else {
+		/* sent with neither: a multi-hop registration carries no interface */
+		snprintfrr(ifname, sizeof(ifname), "eth%d", u);
+		bfd_sess_set_interface(bsp, ifname);
+	}
+	bfd_sess_set_profile(bsp, us->alt ? "slow" : NULL);
+	bfd_sess_set_timers(bsp, us->alt ? 5 : 3, us->alt ? 600 : 300, us->alt ? 600 : 300);
+	bfd_sess_set_vrf(bsp, VRF_DEFAULT);
+	bfd_sess_set_hop_count(bsp, single_hop ? 1 : 254);
+	bfd_sess_install(bsp);
+	us->configured = true;
+	us->requested = true;
+	/* a change of the tuple deregisters the old one at once */
+	bfdd_read();
+}
+
+/* --- checks, whenever nothing is scheduled --- */
+
 static int wanted_count(int gw)
 {
 	int n = 0;
 
-	for (int u = 0; u < nusers; u++)
+	for (int u = 0; u < sp->users; u++)
 		n += users[u].gw == gw;
 	return n;
 }
 
 static bool steady_on(int gw)
 {
-	for (int u = 0; u < nusers; u++)
+	for (int u = 0; u < sp->users; u++)
 		if (users[u].gw == gw && users[u].steady)
 			return true;
 	return false;
 }
 
-/* What bfdd holds against what the users want, with nothing scheduled. */
-static void check(void)
+static void check_selection(void)
 {
 	struct bfd_key key;
 	int i;
@@ -262,115 +453,208 @@ static void check(void)
 		bool wanted = wanted_count(g) > 0;
 
 		gateway_key(&key, g);
-		i = reg_find(&key);
+		i = reg_find(&key, NULL);
 		if (wanted && i < 0)
 			fail("a monitored gateway without a registration in bfdd");
 		if (i >= 0 && steady_on(g) && regs[i].serial != was_serial[g])
 			fail("a gateway a user stayed on lost its registration");
 		was_serial[g] = i >= 0 ? regs[i].serial : 0;
 	}
-	for (int u = 0; u < nusers; u++)
+	for (int u = 0; u < sp->users; u++)
 		users[u].steady = users[u].gw >= 0;
 }
 
-static void user_new(int u)
+static void check_count(void)
 {
-	users[u].bsp = bfd_sess_new(NULL, NULL);
-	users[u].gw = -1;
-	users[u].steady = false;
-}
+	struct tuple t;
+	int i, u;
 
-static void monitor(int u, int gw)
-{
-	char ifname[IFNAMSIZ];
-
-	if (multi_hop) {
-		snprintfrr(ifname, sizeof(ifname), "eth%d", u);
-		bfd_sess_set_interface(users[u].bsp, ifname);
-		bfd_sess_set_hop_count(users[u].bsp, 254);
+	for (i = 0; i < nregs; i++) {
+		for (u = 0; u < sp->users; u++)
+			if (user_wants(u, &t) && tuple_same(&t, &regs[i].tuple))
+				break;
+		if (u == sp->users)
+			fail("bfdd holds a registration no user wants");
 	}
-	bfd_sess_set_ipv4_addrs(users[u].bsp, multi_hop ? &source : NULL, &gateway[gw]);
-	bfd_sess_install(users[u].bsp);
-	if (users[u].gw != gw)
-		users[u].steady = false;
-	users[u].gw = gw;
-	/* a change of the session deregisters the old one at once */
-	bfdd_read();
+	for (u = 0; u < sp->users; u++) {
+		struct user *us = &users[u];
+
+		if (!user_wants(u, &t)) {
+			us->steady = false;
+			continue;
+		}
+		i = reg_find(NULL, &t);
+		if (i < 0) {
+			fail("a wanted tuple without a registration in bfdd");
+			us->steady = false;
+			continue;
+		}
+		if (us->steady && regs[i].serial != us->serial)
+			fail("a registration a user stayed on was replaced");
+		us->serial = regs[i].serial;
+		us->steady = true;
+	}
 }
 
-static void stop(int u)
+static void check(void)
 {
-	bfd_sess_uninstall(users[u].bsp);
-	users[u].gw = -1;
-	users[u].steady = false;
+	if (shut_down)
+		return;
+	if (sp->kind == SELECTION)
+		check_selection();
+	else
+		check_count();
 }
 
-static void go(int u)
-{
-	bfd_sess_free(&users[u].bsp);
-	user_new(u);
-	bfdd_read();
-}
+/* --- events --- */
 
 static void bfdd_forgets(void)
 {
 	run_loop();
 	nregs = 0;
-	for (int u = 0; u < nusers; u++)
+	for (int u = 0; u < sp->users; u++)
 		users[u].steady = false;
 	zclient_bfd_session_replay(ZEBRA_BFD_DEST_REPLAY, zc, 0, VRF_DEFAULT);
 	run_loop();
 }
 
-/* The events of one sequence: per user monitor gateway 0, gateway 1, stop, go; then run, forget. */
-static int nevents(void)
+static void shutdown_begins(void)
 {
-	return nusers * 4 + 2;
+	run_loop();
+	bfd_protocol_integration_set_shutdown(true);
+	shut_down = true;
 }
 
-static void event_do(int e)
-{
-	if (e < nusers * 4) {
-		int u = e / 4;
+struct global_event {
+	const char *name;
+	void (*run)(void);
+};
 
-		switch (e % 4) {
+static const struct global_event selection_events[] = {
+	{ "loop runs", run_loop },
+	{ "bfdd forgets", bfdd_forgets },
+};
+
+static const struct global_event count_events[] = {
+	{ "loop runs", run_loop },
+	{ "bfdd forgets", bfdd_forgets },
+	{ "shutdown", shutdown_begins },
+};
+
+static int per_user(void)
+{
+	return sp->kind == SELECTION ? 4 : 5;
+}
+
+static const struct global_event *globals(int *n)
+{
+	if (sp->kind == SELECTION) {
+		*n = array_size(selection_events);
+		return selection_events;
+	}
+	*n = array_size(count_events);
+	return count_events;
+}
+
+static int nevents(void)
+{
+	int n;
+
+	globals(&n);
+	return sp->users * per_user() + n;
+}
+
+static void user_event(int u, int what)
+{
+	struct user *us = &users[u];
+	struct tuple before, after;
+	bool had;
+
+	if (sp->kind == SELECTION) {
+		switch (what) {
 		case 0:
-			monitor(u, 0);
-			break;
 		case 1:
-			monitor(u, 1);
+			monitor(u, what);
 			break;
 		case 2:
-			stop(u);
+			bfd_sess_uninstall(us->bsp);
+			us->gw = -1;
+			us->steady = false;
 			break;
 		default:
-			go(u);
+			bfd_sess_free(&us->bsp);
+			user_new(u);
+			bfdd_read();
 			break;
 		}
 		return;
 	}
-	if (e == nusers * 4)
-		run_loop();
-	else
-		bfdd_forgets();
+
+	had = user_tuple(u, &before);
+	switch (what) {
+	case 0:
+		configure(u);
+		break;
+	case 1:
+		us->alt = !us->alt;
+		configure(u);
+		break;
+	case 2:
+		bfd_sess_uninstall(us->bsp);
+		us->requested = false;
+		break;
+	case 3:
+		bfd_sess_free(&us->bsp);
+		user_new(u);
+		bfdd_read();
+		break;
+	default:
+		us->shape = shape_next(us->shape);
+		configure(u);
+		break;
+	}
+	if (!us->requested || user_tuple(u, &after) != had || !tuple_same(&before, &after))
+		us->steady = false;
+}
+
+static void event_do(int e)
+{
+	const struct global_event *g;
+	int n;
+
+	if (e < sp->users * per_user()) {
+		user_event(e / per_user(), e % per_user());
+		return;
+	}
+	g = globals(&n);
+	g[e - sp->users * per_user()].run();
 	check();
 }
 
 static void event_name(int e, char *buf, size_t len)
 {
-	static const char *const what[] = { "monitors 0", "monitors 1", "stops", "goes" };
+	static const char *const selection_what[] = { "monitors 0", "monitors 1", "stops", "goes" };
+	static const char *const count_what[] = { "installs", "updates", "uninstalls", "goes",
+						  "changes" };
+	const struct global_event *g;
+	int n;
 
-	if (e < nusers * 4)
-		snprintfrr(buf, len, "user %d %s", e / 4, what[e % 4]);
-	else
-		snprintfrr(buf, len, "%s", e == nusers * 4 ? "loop runs" : "bfdd forgets");
+	if (e < sp->users * per_user()) {
+		int u = e / per_user(), what = e % per_user();
+
+		snprintfrr(buf, len, "user %d %s", u,
+			   sp->kind == SELECTION ? selection_what[what] : count_what[what]);
+		return;
+	}
+	g = globals(&n);
+	snprintfrr(buf, len, "%s", g[e - sp->users * per_user()].name);
 }
 
 static void sequence_print(const int *seq, int steps)
 {
 	char name[32];
 
-	printf("  after all users monitor 0:");
+	printf("  after all users monitor:");
 	for (int i = 0; i < steps; i++) {
 		event_name(seq[i], name, sizeof(name));
 		printf(" %s,", name);
@@ -378,98 +662,279 @@ static void sequence_print(const int *seq, int steps)
 	printf(" all go: %s\n", fault);
 }
 
-/* Every sequence of steps events with n users; the first fault is printed. */
-static bool space(int n, int steps)
+/* One sequence from the start, all users monitoring, to the end, all users gone. */
+static void sequence_run(const int *seq, int steps)
 {
-	int seq[STEPS_MAX] = {};
-	unsigned long count = 0;
-	const char *seen[8] = {};
-	bool ok = true;
-
-	nusers = n;
-	for (;;) {
-		fault = NULL;
-		nregs = 0;
-		for (int g = 0; g < GATEWAYS; g++)
-			was_serial[g] = 0;
-		for (int u = 0; u < n; u++) {
-			user_new(u);
+	fault = NULL;
+	nregs = 0;
+	shut_down = false;
+	bfd_protocol_integration_set_shutdown(false);
+	for (int g = 0; g < GATEWAYS; g++)
+		was_serial[g] = 0;
+	for (int u = 0; u < sp->users; u++) {
+		user_new(u);
+		users[u].shape = sp->shapes[u];
+		if (sp->kind == SELECTION)
 			monitor(u, 0);
-		}
-		run_loop();
-		check();
-		for (int i = 0; i < steps && !fault; i++)
-			event_do(seq[i]);
-		run_loop();
-		check();
-		for (int u = 0; u < n; u++) {
-			bfd_sess_free(&users[u].bsp);
-			users[u].gw = -1;
-		}
-		bfdd_read();
-		if (nregs)
-			fail("bfdd holds a registration after all users went");
+		else
+			configure(u);
+	}
+	run_loop();
+	check();
+	for (int i = 0; i < steps && !fault; i++)
+		event_do(seq[i]);
+	run_loop();
+	check();
+	for (int u = 0; u < sp->users; u++) {
+		bfd_sess_free(&users[u].bsp);
+		users[u].gw = -1;
+	}
+	bfdd_read();
+	if (nregs && !shut_down)
+		fail("bfdd holds a registration after all users went");
+}
+
+/*
+ * Every sequence of the space's steps whose first event is first; the first
+ * sequence of each fault is printed. Returns the number of sequences.
+ */
+static unsigned long space_run(int first, bool *ok)
+{
+	int seq[STEPS_MAX] = { first };
+	unsigned long count = 0;
+	const char *seen[FAULTS] = {};
+	int steps = sp->steps;
+
+	for (;;) {
+		sequence_run(seq, steps);
 		count++;
-		/* the first sequence of each fault */
-		for (int k = 0; fault && k < (int)array_size(seen); k++) {
+		for (int k = 0; fault && k < FAULTS; k++) {
 			if (seen[k] == fault)
 				break;
 			if (!seen[k]) {
 				seen[k] = fault;
-				ok = false;
+				*ok = false;
 				sequence_print(seq, steps);
 				break;
 			}
 		}
 
-		/* the next sequence */
+		/* the next sequence with the same first event */
 		int i = steps - 1;
 
-		while (i >= 0 && ++seq[i] == nevents())
+		while (i >= 1 && ++seq[i] == nevents())
 			seq[i--] = 0;
-		if (i < 0)
+		if (i < 1)
 			break;
 	}
-	printf("%d users, %d events: %lu sequences\n", n, steps, count);
-	return ok;
+	return count;
+}
+
+/* --- the world of one child: lib's zclient connected to the program --- */
+
+static void world_make(void)
+{
+	char dir[] = "/tmp/bfd-client-regs.XXXXXX";
+	struct sockaddr_storage addr;
+	socklen_t addr_len;
+	char path[64];
+	int lfd;
+
+	inet_pton(AF_INET, "10.0.1.2", &gateway[0]);
+	inet_pton(AF_INET, "10.0.2.2", &gateway[1]);
+	inet_pton(AF_INET, "10.0.9.1", &source_s);
+	inet_pton(AF_INET, "10.0.8.1", &source_t);
+
+	loop = event_master_create(NULL);
+	vrf_init(NULL, NULL, NULL, NULL);
+
+	if (!mkdtemp(dir)) {
+		printf("mkdtemp: %s\n", safe_strerror(errno));
+		exit(1);
+	}
+	snprintfrr(path, sizeof(path), "%s/zserv.api", dir);
+	frr_zclient_addr(&addr, &addr_len, path);
+	lfd = socket(addr.ss_family, SOCK_STREAM, 0);
+	if (lfd < 0 || bind(lfd, (struct sockaddr *)&addr, addr_len) != 0 || listen(lfd, 1) != 0) {
+		printf("zebra socket: %s\n", safe_strerror(errno));
+		exit(1);
+	}
+	zclient_addr = addr;
+	zclient_addr_len = addr_len;
+
+	zc = zclient_new(loop, &zclient_options_default, NULL, 0);
+	if (zclient_start(zc) != 0) {
+		printf("zclient_start failed\n");
+		exit(1);
+	}
+	zebra_end = accept(lfd, NULL, NULL);
+	if (zebra_end < 0) {
+		printf("accept: %s\n", safe_strerror(errno));
+		exit(1);
+	}
+	set_nonblocking(zebra_end);
+	close(lfd);
+	unlink(path);
+	rmdir(dir);
+
+	bfd_protocol_integration_init(zc, loop);
+	bfdd_read();
+}
+
+/* --- the parent: the spaces in children, results in order --- */
+
+static const struct space spaces[] = {
+	{ "two users of one session: bfdd holds what they monitor", SELECTION, 2, 5, false },
+	{ "three users of one session: bfdd holds what they monitor", SELECTION, 3, 4, false },
+	{ "two users of one multi-hop session on two interfaces: bfdd holds what they monitor",
+	  SELECTION, 2, 5, true },
+	{ "three users of one multi-hop session on three interfaces: bfdd holds what they monitor",
+	  SELECTION, 3, 4, true },
+	{ "counts: single-hop users W and eth0", COUNT, 2, 5, false, { SHAPE_W, SHAPE_ETH0 } },
+	{ "counts: single-hop users W, eth0 and eth1",
+	  COUNT,
+	  3,
+	  4,
+	  false,
+	  { SHAPE_W, SHAPE_ETH0, SHAPE_ETH1 } },
+	{ "counts: multi-hop users from S and T", COUNT, 2, 5, true, { SHAPE_S, SHAPE_T } },
+	{ "counts: multi-hop users from S, T and S",
+	  COUNT,
+	  3,
+	  4,
+	  true,
+	  { SHAPE_S, SHAPE_T, SHAPE_S } },
+};
+
+/* one child: a space's sequences with one first event */
+struct job {
+	pid_t pid;
+	int status;
+	FILE *out;
+	int space;
+	int first;
+};
+
+static int job_events(int s)
+{
+	sp = &spaces[s];
+	return nevents();
+}
+
+static void job_child(const struct job *j)
+{
+	bool ok = true;
+	unsigned long count;
+
+	dup2(fileno(j->out), STDOUT_FILENO);
+	sp = &spaces[j->space];
+	world_make();
+	count = space_run(j->first, &ok);
+	printf("count %lu\n", count);
+	fflush(stdout);
+	/* no exit handlers: the parent's world is not the child's */
+	_exit(ok ? 0 : 1);
+}
+
+/* to stdout for the pytest file, to stderr for the reader of its log */
+__attribute__((format(printf, 1, 2))) static void report(const char *fmt, ...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	vfprintf(stdout, fmt, ap);
+	va_end(ap);
+	va_start(ap, fmt);
+	vfprintf(stderr, fmt, ap);
+	va_end(ap);
+	fflush(stdout);
 }
 
 int main(int argc, char **argv)
 {
-	int sv[2];
+	static struct job jobs[512];
+	int njobs = 0, running = 0, next = 0;
+	long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+	int parallel = cpus < 2 ? 2 : cpus > 16 ? 16 : cpus;
+	bool all_ok = true;
 
-	inet_pton(AF_INET, "10.0.1.2", &gateway[0]);
-	inet_pton(AF_INET, "10.0.2.2", &gateway[1]);
-	inet_pton(AF_INET, "10.0.9.1", &source);
+	for (int s = 0; s < (int)array_size(spaces); s++)
+		for (int e = 0; e < job_events(s); e++)
+			jobs[njobs++] = (struct job){ .space = s, .first = e };
 
-	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
-		printf("socketpair: %s\n", safe_strerror(errno));
-		return 1;
+	while (next < njobs || running) {
+		int status;
+		pid_t pid;
+
+		while (running < parallel && next < njobs) {
+			struct job *j = &jobs[next++];
+
+			j->out = tmpfile();
+			if (!j->out) {
+				printf("tmpfile: %s\n", safe_strerror(errno));
+				return 1;
+			}
+			fflush(stdout);
+			j->pid = fork();
+			if (j->pid < 0) {
+				printf("fork: %s\n", safe_strerror(errno));
+				return 1;
+			}
+			if (j->pid == 0)
+				job_child(j);
+			running++;
+		}
+		pid = wait(&status);
+		if (pid < 0) {
+			printf("wait: %s\n", safe_strerror(errno));
+			return 1;
+		}
+		for (int k = 0; k < next; k++)
+			if (jobs[k].pid == pid) {
+				jobs[k].status = status;
+				running--;
+			}
 	}
-	bfdd_end = sv[1];
-	set_nonblocking(bfdd_end);
 
-	loop = event_master_create(NULL);
-	vrf_init(NULL, NULL, NULL, NULL);
-	zc = zclient_new(loop, &zclient_options_default, NULL, 0);
-	zc->sock = sv[0];
-	bfd_protocol_integration_init(zc, loop);
-	bfdd_read();
+	for (int s = 0; s < (int)array_size(spaces); s++) {
+		unsigned long count = 0, c;
+		char seen[FAULTS][128] = {};
+		bool ok = true;
+		char line[512];
 
-	result("two users of one session: bfdd holds what they monitor", space(2, 5));
-	result("three users of one session: bfdd holds what they monitor", space(3, 4));
-	multi_hop = true;
-	result("two users of one multi-hop session on two interfaces: bfdd holds what they monitor",
-	       space(2, 5));
-	result("three users of one multi-hop session on three interfaces: bfdd holds what they monitor",
-	       space(3, 4));
+		for (int k = 0; k < njobs; k++) {
+			if (jobs[k].space != s)
+				continue;
+			if (!WIFEXITED(jobs[k].status) || WEXITSTATUS(jobs[k].status) != 0)
+				ok = false;
+			rewind(jobs[k].out);
+			while (fgets(line, sizeof(line), jobs[k].out)) {
+				const char *what = strstr(line, "all go: ");
+				int f;
 
-	zc->sock = -1;
-	zclient_free(zc);
-	close(sv[0]);
-	close(sv[1]);
-	vrf_terminate();
-	event_master_free(loop);
+				if (sscanf(line, "count %lu", &c) == 1) {
+					count += c;
+					continue;
+				}
+				/* the first sequence of each fault over the whole space */
+				what = what ? what + strlen("all go: ") : line;
+				for (f = 0; f < FAULTS && seen[f][0]; f++)
+					if (strcmp(seen[f], what) == 0)
+						break;
+				if (f < FAULTS && seen[f][0])
+					continue;
+				if (f < FAULTS)
+					strlcpy(seen[f], what, sizeof(seen[f]));
+				report("%s", line);
+			}
+			fclose(jobs[k].out);
+		}
+		report("%s: %d users, %d events: %lu sequences\n", spaces[s].name, spaces[s].users,
+		       spaces[s].steps, count);
+		report("%s: %s\n", spaces[s].name, ok ? "OK" : "failed");
+		if (!ok)
+			all_ok = false;
+	}
 
 	return all_ok ? 0 : 1;
 }
