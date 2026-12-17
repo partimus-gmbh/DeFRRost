@@ -12,7 +12,9 @@
  * mgmt_load_decide() of what the events of the sequence reported
  * (derive()), and the actions of the whole sequence against the
  * invariants (enum run_check). Then every outcome of mgmt_load_decide()
- * is mapped to its answer, encoded and decoded back.
+ * is mapped to its answer, encoded and decoded back. Then every balanced
+ * stream of direct lines, every line that runs succeeding or failing,
+ * against the blocks its lines entered.
  *
  * The first case that breaks a check is printed with its events.
  *
@@ -1050,6 +1052,149 @@ static bool check_reserved(void)
 	return !hits;
 }
 
+/* ------------------------------------------------------------------ */
+/* The direct lines                                                    */
+/* ------------------------------------------------------------------ */
+
+#define DIRECT_LINES 8
+#define DIRECT_DEPTH 2
+
+enum direct_check {
+	DC_BEFORE,
+	DC_AFTER,
+	DC_LEFT,
+	DC_COUNT,
+};
+
+static const char *const direct_check_names[DC_COUNT] = {
+	"every line runs, in its order, until one fails",
+	"after a failure only the exit of a block that was entered runs",
+	"every block a line entered is left",
+};
+
+struct direct_walk {
+	enum mgmt_stage_node eff[DIRECT_LINES];
+	int opener[DIRECT_LINES]; /* an exit: the line that opened its block */
+	unsigned int n;
+	unsigned long streams, runs, hits[DC_COUNT];
+	char first[DC_COUNT][256];
+};
+
+/* -1 the line did not run, 0 it failed, 1 it succeeded */
+static void direct_hit(struct direct_walk *w, enum direct_check c, const int *ran, unsigned int n)
+{
+	static const char effs[] = { '.', '>', '<' };
+	size_t at = 0;
+
+	if (w->hits[c]++)
+		return;
+	for (unsigned int i = 0; i < w->n && at + 8 < sizeof(w->first[c]); i++)
+		at += snprintfrr(w->first[c] + at, sizeof(w->first[c]) - at, " %c%s",
+				 effs[w->eff[i]],
+				 i >= n	      ? ""
+				 : ran[i] < 0 ? "-"
+				 : ran[i]     ? "ok"
+					      : "FAIL");
+}
+
+/* Line i of the stream, after the lines before it ran as ran[] says */
+static void direct_exec(struct direct_walk *w, unsigned int i,
+			const struct mgmt_load_direct_walk *d, bool failed, const bool *entered,
+			const int *ran)
+{
+	bool ent[DIRECT_LINES], want, runs;
+	int done[DIRECT_LINES];
+	struct mgmt_load_direct_walk x = *d;
+
+	memcpy(ent, entered, sizeof(ent));
+	memcpy(done, ran, sizeof(done));
+	if (i == w->n) {
+		w->runs++;
+		for (unsigned int j = 0; j < w->n; j++)
+			if (w->eff[j] == MGMT_STAGE_NODE_EXIT && ent[w->opener[j]] && done[j] < 0)
+				direct_hit(w, DC_LEFT, done, w->n);
+		return;
+	}
+	want = !failed || (w->eff[i] == MGMT_STAGE_NODE_EXIT && ent[w->opener[i]]);
+	runs = mgmt_load_direct_next(&x, w->eff[i]);
+	if (runs != want) {
+		done[i] = runs;
+		direct_hit(w, failed ? DC_AFTER : DC_BEFORE, done, i + 1);
+		return;
+	}
+	if (!runs) {
+		done[i] = -1;
+		direct_exec(w, i + 1, &x, failed, ent, done);
+		return;
+	}
+	for (int ok = 1; ok >= 0; ok--) {
+		struct mgmt_load_direct_walk y = x;
+
+		mgmt_load_direct_ran(&y, w->eff[i], ok);
+		done[i] = ok;
+		ent[i] = w->eff[i] == MGMT_STAGE_NODE_ENTER && ok;
+		direct_exec(w, i + 1, &y, failed || !ok, ent, done);
+	}
+}
+
+/* Every balanced stream of effects up to DIRECT_LINES, its blocks DIRECT_DEPTH deep at most */
+static void direct_streams(struct direct_walk *w, int *stack, unsigned int depth)
+{
+	if (!depth) {
+		struct mgmt_load_direct_walk d;
+		bool entered[DIRECT_LINES] = {};
+		int ran[DIRECT_LINES];
+
+		memset(ran, -1, sizeof(ran));
+		w->streams++;
+		mgmt_load_direct_init(&d);
+		direct_exec(w, 0, &d, false, entered, ran);
+	}
+	if (w->n == DIRECT_LINES)
+		return;
+	for (int e = 0; e < MGMT_STAGE_NODE_COUNT; e++) {
+		int open = depth ? stack[depth - 1] : -1;
+
+		if (e == MGMT_STAGE_NODE_ENTER && depth == DIRECT_DEPTH)
+			continue;
+		if (e == MGMT_STAGE_NODE_EXIT && !depth)
+			continue;
+		w->eff[w->n] = e;
+		w->opener[w->n] = e == MGMT_STAGE_NODE_EXIT ? open : -1;
+		if (e == MGMT_STAGE_NODE_ENTER)
+			stack[depth] = w->n;
+		w->n++;
+		direct_streams(w, stack,
+			       e == MGMT_STAGE_NODE_ENTER  ? depth + 1
+			       : e == MGMT_STAGE_NODE_EXIT ? depth - 1
+							   : depth);
+		w->n--;
+		/* the blocks still open in the stream before this line */
+		if (e == MGMT_STAGE_NODE_EXIT)
+			stack[depth - 1] = open;
+	}
+}
+
+static bool walk_direct(void)
+{
+	static struct direct_walk w;
+	int stack[DIRECT_DEPTH];
+	bool ok = true;
+
+	direct_streams(&w, stack, 0);
+	printf("direct lines: %lu balanced streams of up to %d lines, %lu runs with every failure\n",
+	       w.streams, DIRECT_LINES, w.runs);
+	for (int c = 0; c < DC_COUNT; c++) {
+		printf("direct lines, %s: %s\n", direct_check_names[c],
+		       w.hits[c] ? "failed" : "OK");
+		if (w.hits[c]) {
+			printf("  %lu cases, the first:%s\n", w.hits[c], w.first[c]);
+			ok = false;
+		}
+	}
+	return ok;
+}
+
 int main(void)
 {
 	bool ok = true;
@@ -1059,5 +1204,6 @@ int main(void)
 	ok &= walk_outcomes();
 	ok &= walk_commit_ends();
 	ok &= check_reserved();
+	ok &= walk_direct();
 	return ok ? 0 : 1;
 }

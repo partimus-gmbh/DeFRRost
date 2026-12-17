@@ -26,6 +26,7 @@
 
 #include "lib/config_load.h"
 #include "mgmtd/mgmt_load.h"
+#include "mgmtd/mgmt_stage.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -199,6 +200,31 @@ extern bool mgmt_load_answer(const struct mgmt_load_outcome *out,
  * word `do`, or a pipe action ("| "). A load refuses it before staging.
  */
 extern bool mgmt_load_line_reserved(const char *text);
+
+/* ------------------------------------------------------------------ */
+/* The direct lines                                                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The run of a load's direct lines, one by one in their order. Every line
+ * runs until one fails. After a failure only the exits of the blocks that
+ * were entered and are not left run: the exit of a block settles what its
+ * lines left pending, so every block a line entered is left. A block whose
+ * opening line failed or did not run was not entered: its exit does not
+ * run. A line's effect is the node change staging recorded for it.
+ */
+struct mgmt_load_direct_walk {
+	unsigned int open;    /* blocks entered and not left */
+	unsigned int skipped; /* blocks not entered whose exit is still to come */
+	bool failed;
+};
+
+extern void mgmt_load_direct_init(struct mgmt_load_direct_walk *d);
+/* The next line, of this effect: true when it runs */
+extern bool mgmt_load_direct_next(struct mgmt_load_direct_walk *d, enum mgmt_stage_node effect);
+/* The line that ran, of this effect, succeeded or failed */
+extern void mgmt_load_direct_ran(struct mgmt_load_direct_walk *d, enum mgmt_stage_node effect,
+				 bool ok);
 
 #ifdef __cplusplus
 }

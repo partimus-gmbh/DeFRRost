@@ -513,3 +513,21 @@ struct mgmt_load_backends mgmt_load_commit_named(const struct mgmt_load_commit_e
 		return (struct mgmt_load_backends){};
 	return out->answer == MGMT_LOAD_REFUSED ? end->refusers : end->problems;
 }
+
+/* ------------------------------------------------------------------ */
+/* The direct lines                                                    */
+/* ------------------------------------------------------------------ */
+
+void mgmt_load_direct_init(struct mgmt_load_direct_walk *d)
+{
+	memset(d, 0, sizeof(*d));
+}
+
+bool mgmt_load_direct_next(struct mgmt_load_direct_walk *d, enum mgmt_stage_node effect)
+{
+	return true;
+}
+
+void mgmt_load_direct_ran(struct mgmt_load_direct_walk *d, enum mgmt_stage_node effect, bool ok)
+{
+}
