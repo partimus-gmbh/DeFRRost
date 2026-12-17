@@ -140,13 +140,13 @@ def setup_module(mod):
 
     router_list = tgen.routers()
     for rname, router in router_list.items():
-        daemon_file = "{}/{}/zebra.conf".format(CWD, rname)
-        if os.path.isfile(daemon_file):
-            router.load_config(TopoRouter.RD_ZEBRA, daemon_file)
+        router.load_config(
+            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
+        )
 
-        daemon_file = "{}/{}/ospf6d.conf".format(CWD, rname)
-        if os.path.isfile(daemon_file):
-            router.load_config(TopoRouter.RD_OSPF6, daemon_file)
+        router.load_config(
+            TopoRouter.RD_OSPF6, os.path.join(CWD, "{}/ospf6d.conf".format(rname))
+        )
 
     # Initialize all routers.
     tgen.start_router()
