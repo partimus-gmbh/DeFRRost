@@ -226,10 +226,15 @@ module frr-static {
           error-message
             "The source address of a BFD session is of the gateway's address family.";
         }
+        must ". != '0.0.0.0' and . != '::'" {
+          error-message
+            "The source address of a BFD session is not 0.0.0.0 or ::.";
+        }
         description
-          "Local address of the session. Unset: for a multi-hop
-           session the address of the route to the gateway, for a
-           single-hop session none.";
+          "Local address of the session, never 0.0.0.0 or ::, which
+           would match any source. Unset: for a multi-hop session the
+           address of the route to the gateway, for a single-hop session
+           none.";
       }
     }
   }
