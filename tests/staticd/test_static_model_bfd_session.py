@@ -20,6 +20,7 @@ FAMILIES = ["IPv4", "IPv6 global", "IPv6 link-local"]
 for place in PLACES:
     for family in FAMILIES:
         TestStaticModelBfdSession.okfail("pairs: %s, %s" % (place, family))
+        TestStaticModelBfdSession.okfail("answers: %s, %s" % (place, family))
 
 TestStaticModelBfdSession.okfail("time: 20000 routes over 20000 gateways")
 TestStaticModelBfdSession.okfail("time: 2000 routes over one gateway")

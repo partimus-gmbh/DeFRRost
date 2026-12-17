@@ -182,25 +182,30 @@ extern void static_plan_bfd_key(const struct static_plan_nh *nh, struct bfd_key 
 enum static_plan_bfd_pair {
 	/* two sessions, or a gateway that is not monitored */
 	STATIC_PLAN_BFD_APART,
-	/* one session, with the same settings */
+	/* one session, the same tuple with the same settings */
 	STATIC_PLAN_BFD_AGREE,
-	/* one session with two settings: bfdd runs the last registration's */
+	/* one session, the same tuple with two settings: bfdd runs the last registration's */
 	STATIC_PLAN_BFD_DIFFER,
+	/*
+	 * two tuples that bfdd can find as one session: an unset interface or
+	 * source against a set one
+	 */
+	STATIC_PLAN_BFD_OVERLAP,
 };
 
 /*
- * What the gateways a and b are to bfdd: one session where their keys are
- * (static_plan_bfd_key(), bfd_key_same()), with the same settings where
- * their profile, multi-hop and source agree (static_plan_same_bfd()).
+ * What the gateways a and b are to bfdd. Their tuples are the keys of
+ * their registrations (static_plan_bfd_key()): VRF, family, gateway,
+ * source (none where unset), multi-hop and the interface of a single-hop
+ * session. Equal tuples are one session, agreeing where the profile is
+ * the same. Tuples that differ only where one of them is unset
+ * (bfd_key_same()) overlap: bfdd's wildcard search can find either
+ * registration's session for the other. Any field set to two values, or
+ * a gateway that is not monitored, makes two sessions.
  *
- * The relation holds for pairs only: a key without interface or source is
- * one session with keys of two interfaces or two sources, which are two
- * sessions between themselves. An unset source against a set one is a
- * difference of the settings, so the source never joins two sessions. An
- * interface does: a gateway without interface and the same gateway on
- * eth0 and on eth1, three routes. Where every pair that is one session
- * agrees, all three have the settings of the first, also the two that are
- * two sessions: bfdd takes the first into either one.
+ * The relation holds for pairs only: a gateway without interface overlaps
+ * the same gateway on eth0 and on eth1, which are two sessions between
+ * themselves.
  */
 extern enum static_plan_bfd_pair static_plan_bfd_pair(const struct static_plan_nh *a,
 						      const struct static_plan_nh *b);

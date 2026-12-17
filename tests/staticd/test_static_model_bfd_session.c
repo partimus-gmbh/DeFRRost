@@ -28,6 +28,13 @@
  * source differ. The tree is refused exactly where the pair is one session
  * with settings that differ, with a text that names both routes.
  *
+ * Each pair also goes to static_plan_bfd_pair() directly, whose answer
+ * must be that of the rule of tuples: apart where a field (VRF, gateway,
+ * hop mode, the interface of a single-hop session, the source) is set to
+ * two values, otherwise one session where every field is equal (agreeing
+ * or differing in the profile), overlapping where a field is unset on one
+ * side only.
+ *
  * Then the time static_model_check() takes on trees of many monitored
  * routes: over as many gateways, over one gateway, over one gateway on as
  * many interfaces.
@@ -225,6 +232,52 @@ static bool oracle_refused(enum family f, enum place where, const struct side *a
 	return a->prof != b->prof || (a->mh == MH_TRUE) != (b->mh == MH_TRUE) || a->src != b->src;
 }
 
+/*
+ * What the pair is to bfdd by the rule of tuples, field by field on one
+ * VRF, gateway and hop mode: a single-hop session counts interface and
+ * source, a multi-hop one the source only. A field unset on one side is a
+ * wildcard. Any field set to two values: two sessions. All fields equal:
+ * one session, agreeing where the profile is the same. Otherwise the
+ * tuples overlap.
+ */
+static enum static_plan_bfd_pair oracle_pair(enum place where, const struct side *a,
+					     const struct side *b)
+{
+	bool other_vrf = where == OTHER_VRF || where == LEAK_OUT;
+	bool mh = a->mh == MH_TRUE, equal = true;
+	int fa[2] = { a->src, mh ? -1 : a->ifc }, fb[2] = { b->src, mh ? -1 : b->ifc };
+
+	if (other_vrf || a->addr != b->addr || mh != (b->mh == MH_TRUE))
+		return STATIC_PLAN_BFD_APART;
+	for (int i = 0; i < 2; i++) {
+		if (fa[i] >= 0 && fb[i] >= 0 && fa[i] != fb[i])
+			return STATIC_PLAN_BFD_APART;
+		equal = equal && fa[i] == fb[i];
+	}
+	if (!equal)
+		return STATIC_PLAN_BFD_OVERLAP;
+	return a->prof == b->prof ? STATIC_PLAN_BFD_AGREE : STATIC_PLAN_BFD_DIFFER;
+}
+
+/* The gateway of s as staticd plans it, in the VRF vrf. */
+static void side_nh(enum family f, const struct side *s, const char *vrf, struct static_plan_nh *nh)
+{
+	memset(nh, 0, sizeof(*nh));
+	nh->kind = s->ifc >= 0 ? STATIC_PLAN_GATEWAY_IF : STATIC_PLAN_GATEWAY;
+	str2ipaddr(gateways[f][s->addr], &nh->addr);
+	if (s->ifc >= 0)
+		snprintfrr(nh->ifname, sizeof(nh->ifname), "eth%d", s->ifc);
+	strlcpy(nh->vrf, vrf, sizeof(nh->vrf));
+	nh->bfd.on = true;
+	nh->bfd.multi_hop = s->mh == MH_TRUE;
+	if (s->src >= 0) {
+		nh->bfd.has_source = true;
+		str2ipaddr(sources[f][s->src], &nh->bfd.source);
+	}
+	if (s->prof >= 0)
+		strlcpy(nh->bfd.profile, profiles[s->prof], sizeof(nh->bfd.profile));
+}
+
 /* the schema refuses a link-local gateway without interface or with multi-hop */
 static bool schema_takes(enum family f, const struct side *s)
 {
@@ -249,7 +302,8 @@ static void side_print(const char *what, enum family f, const struct side *s)
 /* Every pair of f at the place where: the tree is refused exactly where the oracle says so. */
 static void pair_cases(enum family f, enum place where)
 {
-	unsigned long count = 0, refusals = 0, wrong = 0;
+	unsigned long count = 0, refusals = 0, wrong = 0, wrong_answers = 0;
+	unsigned long answers[STATIC_PLAN_BFD_OVERLAP + 1] = {};
 	char name[160], errmsg[1024];
 	char *json = XMALLOC(MTYPE_TMP, TREE_MAX);
 
@@ -262,6 +316,8 @@ static void pair_cases(enum family f, enum place where)
 		struct side a = { 0, rel_a[ifc], mha, rel_a[src], rel_a[prof] };
 		struct side b = { addr, rel_b[ifc], mhb, rel_b[src], rel_b[prof] };
 		struct lyd_node *dnode = NULL;
+		struct static_plan_nh na, nb;
+		enum static_plan_bfd_pair answer;
 		bool want, refused, named;
 
 		if (!schema_takes(f, &a) || !schema_takes(f, &b))
@@ -275,6 +331,17 @@ static void pair_cases(enum family f, enum place where)
 			continue;
 		}
 		count++;
+		side_nh(f, &a, "default", &na);
+		side_nh(f, &b, where == OTHER_VRF || where == LEAK_OUT ? "t1" : "default", &nb);
+		answer = static_plan_bfd_pair(&na, &nb);
+		answers[answer]++;
+		if (answer != oracle_pair(where, &a, &b) && wrong_answers++ < 5) {
+			printf("the pair function answers %d where %d was due:", answer,
+			       oracle_pair(where, &a, &b));
+			side_print("a", f, &a);
+			side_print("b", f, &b);
+			printf("\n");
+		}
 		errmsg[0] = '\0';
 		want = oracle_refused(f, where, &a, &b);
 		refused = static_model_check(dnode, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION;
@@ -297,6 +364,12 @@ static void pair_cases(enum family f, enum place where)
 	       count, refusals, wrong);
 	snprintfrr(name, sizeof(name), "pairs: %s, %s", place_name[where], family_name[f]);
 	check(name, wrong == 0 && count > 0);
+	printf("%s, %s: %lu apart, %lu agree, %lu differ, %lu overlap, %lu answered wrong\n",
+	       place_name[where], family_name[f], answers[STATIC_PLAN_BFD_APART],
+	       answers[STATIC_PLAN_BFD_AGREE], answers[STATIC_PLAN_BFD_DIFFER],
+	       answers[STATIC_PLAN_BFD_OVERLAP], wrong_answers);
+	snprintfrr(name, sizeof(name), "answers: %s, %s", place_name[where], family_name[f]);
+	check(name, wrong_answers == 0 && count > 0);
 }
 
 /* the routes of a large tree */
