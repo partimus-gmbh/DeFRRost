@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections import OrderedDict
+from collections import OrderedDict, namedtuple
 from contextlib import contextmanager
 from ipaddress import IPv6Address, ip_network
 from pprint import pformat
@@ -61,42 +61,100 @@ YANG_SECTION_REPLACE = YANG_SECTION_DIVIDER + " replace"
 MGMT_CLIENT_DAEMONS = "@MGMT_CLIENT_DAEMONS@".split()
 
 
-def backends_not_in_sync(vtysh):
-    """The names of the backends that mgmtd shows not in sync, from `show mgmt
-    backend-adapter all json`. Empty when mgmtd does not answer: then there
-    is nothing it holds back."""
+#
+# The decisions of a reload. They do no I/O: what they need is handed in
+# (tests/tools/test_frr_reload.py goes over their inputs).
+#
+
+# The results a stage of the reload hands to the decisions
+RESULT_OK = "ok"
+RESULT_NOT_IN_SYNC = "not in sync"
+RESULT_STATUS_UNPARSEABLE = "status does not parse"
+
+# The states of a backend's first configuration from mgmtd, the member
+# initialConfig of `show mgmt backend-adapter all json`
+# (mgmtd/mgmt_be_adapter.c). In sync: mgmtd sent it, the backend takes
+# none, or it subscribed to nothing. Not in sync: held until the complete
+# configuration is loaded, kept from before mgmtd started, or being sent.
+BACKEND_IN_SYNC = ("sent", "none", "not subscribed")
+BACKEND_NOT_IN_SYNC = ("held", "not in sync", "sending")
+
+BackendSync = namedtuple("BackendSync", ["error", "waiting"])
+BackendSync.__doc__ = """mgmtd's status of its backends. error says why the
+status does not parse (None when it does), waiting lists (name, state) of
+every backend that is not in sync, in mgmtd's order."""
+
+
+def parse_backend_sync(text):
+    """The BackendSync of the text of `show mgmt backend-adapter all json`,
+    None when vtysh gave none. A status that does not parse is no answer,
+    never one that every backend is in sync: no JSON object with a list of
+    adapters, an adapter without a name or with a state that is none of the
+    six."""
+    if not text:
+        return BackendSync("mgmtd gave no status", [])
     try:
-        out = vtysh("show mgmt backend-adapter all json")
-        adapters = json.loads(out).get("adapters", [])
-    except (VtyshException, ValueError, AttributeError):
-        return []
-    return [
-        a.get("name", "?")
-        for a in adapters
-        if isinstance(a, dict) and a.get("initialConfig") == "not in sync"
-    ]
+        data = json.loads(text)
+    except ValueError as e:
+        return BackendSync("no JSON (%s)" % e, [])
+    adapters = data.get("adapters") if isinstance(data, dict) else None
+    if not isinstance(adapters, list):
+        return BackendSync("no list of adapters", [])
+    waiting = []
+    for member in adapters:
+        name = member.get("name") if isinstance(member, dict) else None
+        if not isinstance(name, str) or not name:
+            return BackendSync("an adapter without a name", [])
+        if "initialConfig" not in member:
+            return BackendSync("adapter %s without initialConfig" % name, [])
+        state = member["initialConfig"]
+        if state in BACKEND_NOT_IN_SYNC:
+            waiting.append((name, state))
+        elif state not in BACKEND_IN_SYNC:
+            return BackendSync(
+                "adapter %s with initialConfig %s" % (name, json.dumps(state)), []
+            )
+    return BackendSync(None, waiting)
+
+
+def sync_result(sync):
+    """The result of a stage that asked mgmtd for its BackendSync, and the
+    names it says: the reason it does not parse, or each backend that is
+    not in sync with its state."""
+    if sync.error:
+        return RESULT_STATUS_UNPARSEABLE, [sync.error]
+    if sync.waiting:
+        return RESULT_NOT_IN_SYNC, ["%s (%s)" % waiting for waiting in sync.waiting]
+    return RESULT_OK, []
 
 
 def refuse_backends_not_in_sync(vtysh):
-    """A backend that is not in sync with mgmtd keeps what it held before mgmtd
-    started and takes no change until the complete configuration is loaded
-    (`vtysh -b`): a reload would change running, not the backend, so it is
-    refused until then."""
-    names = backends_not_in_sync(vtysh)
-    if not names:
+    """A held or not-in-sync backend keeps what it held before mgmtd started
+    and takes no change until the complete configuration is loaded
+    (`vtysh -b`), a sending one is being given running now: a reload would
+    change running, not the backend, so it is refused until every backend
+    is in sync. So is a reload when mgmtd's status does not parse."""
+    try:
+        text = vtysh("show mgmt backend-adapter all json")
+    except VtyshException:
+        text = None
+    result, names = sync_result(parse_backend_sync(text))
+    if result == RESULT_OK:
         return
-    msg = (
-        "frr-reload.py does not run while a backend is not in sync with mgmtd: %s."
-        " %s the configuration %s held before mgmtd started and %s no change"
-        " until the complete configuration is loaded. Run `vtysh -b` to load it,"
-        " then reload."
-        % (
-            ", ".join(names),
-            "It keeps" if len(names) == 1 else "They keep",
-            "it" if len(names) == 1 else "they",
-            "takes" if len(names) == 1 else "take",
+    if result == RESULT_NOT_IN_SYNC:
+        msg = (
+            "frr-reload.py does not run while a backend is not in sync with mgmtd: %s."
+            " A held or not-in-sync backend keeps the configuration it held before"
+            " mgmtd started and takes no change until the complete configuration is"
+            " loaded: run `vtysh -b` to load it. A sending backend is being given its"
+            " configuration: reload when every backend is in sync. Nothing changed."
         )
-    )
+    else:
+        msg = (
+            "frr-reload.py does not run: mgmtd's status of its backends (`show mgmt"
+            " backend-adapter all json`) does not parse: %s. Nothing changed."
+        )
+    msg = msg % ", ".join(names)
     print(msg, file=sys.stderr)
     log.error(msg)
     sys.exit(1)
