@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "lib/model_driven.h"
 #include "mgmtd/mgmt_load_run.h"
 #include "mgmtd/mgmt_owner.h"
 
@@ -486,7 +487,11 @@ bool mgmt_load_line_reserved(const char *text)
 
 bool mgmt_load_section_divider(const char *line, enum mgmt_load_mode mode, bool *replace)
 {
-	*replace = mode == MGMT_LOAD_REPLACE;
+	bool word;
+
+	if (!yang_config_section_is_divider(line, &word))
+		return false;
+	*replace = word || mode == MGMT_LOAD_REPLACE;
 	return true;
 }
 

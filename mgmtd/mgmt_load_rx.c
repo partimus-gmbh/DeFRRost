@@ -56,6 +56,8 @@ struct mgmt_load_req {
 	struct nb_config *target; /* the run's, until a commit request takes it */
 	const uint8_t *section;	  /* in rx.payload */
 	size_t section_len;
+	bool section_divider; /* its divider is one */
+	bool section_replace; /* it replaces the model-driven engine */
 	struct mgmt_stage_outcome staged;
 	struct mgmt_load_commit_end end;
 
@@ -336,8 +338,14 @@ static void act_stage(struct mgmt_load_req *req)
 	config_load_iter_init(&it, req->rx.payload, req->rx.len);
 	while (config_load_iter_next(&it, &rec) == 1) {
 		if (rec.kind == CONFIG_LOAD_RECORD_SECTION) {
+			char *divider = asprintfrr(MTYPE_MGMTD_LOAD, "%.*s", (int)rec.text_len,
+						   rec.text);
+
 			req->section = rec.section;
 			req->section_len = rec.section_len;
+			req->section_divider = mgmt_load_section_divider(divider, req->run.in.mode,
+									 &req->section_replace);
+			XFREE(MTYPE_MGMTD_LOAD, divider);
 			break;
 		}
 		in = darr_append(lines);
@@ -366,7 +374,11 @@ static void act_stage(struct mgmt_load_req *req)
 	darr_free(lines);
 }
 
-/* The YANG section into the model-driven engine of the target */
+/*
+ * The YANG section into the model-driven engine of the target: it replaces
+ * the engine when its divider or the load's mode says replace, else it
+ * merges into it. The classic engine stays as the lines made it.
+ */
 static void act_section(struct mgmt_load_req *req)
 {
 	const enum cli_engine md = CLI_ENGINE_MD;
@@ -377,6 +389,13 @@ static void act_section(struct mgmt_load_req *req)
 
 	if (!req->section) {
 		req_push(req, MGMT_LOAD_EV_SECTION_ABSENT);
+		return;
+	}
+	if (!req->section_divider) {
+		req_why(req, "The YANG section's divider is not \"" YANG_CONFIG_SECTION_DIVIDER
+			     "\" or \"" YANG_CONFIG_SECTION_DIVIDER " " YANG_CONFIG_SECTION_REPLACE
+			     "\"");
+		req_push(req, MGMT_LOAD_EV_SECTION_PARSE);
 		return;
 	}
 	/* the parser reads up to a NUL */
@@ -390,7 +409,7 @@ static void act_section(struct mgmt_load_req *req)
 		req_push(req, MGMT_LOAD_EV_SECTION_PARSE);
 		return;
 	}
-	if (req->run.in.mode == MGMT_LOAD_REPLACE) {
+	if (req->section_replace) {
 		yang_dnode_replace_engine(&req->target->dnode, tree, md);
 		req_push(req, MGMT_LOAD_EV_SECTION_OK);
 		return;
