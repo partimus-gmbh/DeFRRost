@@ -30,4 +30,57 @@
    before {}
    applied
    after  {"frr-test-undo:b":{"m":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39]}}
+== enumerated: a list entry below a list entry
+   no tree: restored at every change
+   implicit nodes only: restored at every change
+   unrelated data: restored at every change
+   the parent entries: restored at every change
+== enumerated: a list entry, its leaf and its leaf-list
+   no tree: restored at every change
+   implicit nodes only: restored at every change
+   unrelated data: restored at every change
+   the parent entries: restored at every change
+== enumerated: leaf-list values by the unqualified path
+   no tree: restored at every change
+   implicit nodes only: restored at every change
+   unrelated data: restored at every change
+   the parent entries: restored at every change
+== enumerated: a leaf-list value by its own path
+   no tree: restored at every change
+   implicit nodes only: restored at every change
+   unrelated data: restored at every change
+   the parent entries: restored at every change
+== enumerated: leaves of a top-level container
+   no tree: restored at every change
+   implicit nodes only: restored at every change
+   unrelated data: restored at every change
+   the parent entries: restored at every change
+== enumerated: a top-level presence container
+   no tree: restored at every change
+   implicit nodes only: restored at every change
+   unrelated data: restored at every change
+   the parent entries: restored at every change
+== enumerated: an entry of a top-level list
+   no tree: restored at every change
+   implicit nodes only: restored at every change
+   unrelated data: restored at every change
+   the parent entries: restored at every change
+== enumerated: an entry of a user-ordered list
+   no tree: restored at every change
+   implicit nodes only: restored at every change
+   unrelated data: restored at every change
+   the parent entries: restored at every change
+== enumerated: a value of a user-ordered leaf-list by its own path
+   the parent entries: restored at every change
+== enumerated: two top-level containers
+   no tree: restored at every change
+   implicit nodes only: restored at every change
+   unrelated data: restored at every change
+   the parent entries: restored at every change
+== enumerated: an entry destroyed, another created
+   no tree: restored at every change
+   implicit nodes only: restored at every change
+   unrelated data: restored at every change
+   the parent entries: restored at every change
+== enumerated cases: 94, not restored: 0
 end.
