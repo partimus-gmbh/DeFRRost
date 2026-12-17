@@ -1783,6 +1783,11 @@ void vty_stage_free(struct vty **vtyp)
 	if (!vty)
 		return;
 	assert(vty->type == VTY_STAGE);
+	/* nothing is armed on it (vty_event()), a caller's event goes with it */
+	event_cancel(&vty->t_read);
+	event_cancel(&vty->t_write);
+	event_cancel(&vty->t_timeout);
+	event_cancel(&vty->t_nb_wait);
 	buffer_free(vty->lbuf);
 	buffer_free(vty->obuf);
 	XFREE(MTYPE_VTY, vty->buf);
@@ -3248,6 +3253,14 @@ static void vty_event_serv(enum vty_event event, struct vty_serv *vty_serv)
 
 static void vty_event(enum vty_event event, struct vty *vty)
 {
+	/*
+	 * A staging vty has no session and is freed after its lines: nothing
+	 * reads from it, writes to it or times it out. A line that sets the
+	 * timeout of vtys changes only the process default there.
+	 */
+	if (vty->type == VTY_STAGE)
+		return;
+
 	switch (event) {
 #ifdef VTYSH
 	case VTYSH_READ:

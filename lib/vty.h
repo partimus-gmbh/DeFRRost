@@ -417,7 +417,9 @@ extern struct vty *vty_new(void);
 /*
  * A staging vty (VTY_STAGE) in CONFIG_NODE over target, which it borrows:
  * made without the hook that opens a frontend session, freed with
- * vty_stage_free(), which frees only the vty's own state.
+ * vty_stage_free(), which frees only the vty's own state. No event is
+ * armed on it: a line that would arm one (a timeout of vtys) changes only
+ * the process default, and its free cancels whatever a caller armed.
  */
 extern struct vty *vty_stage_new(struct nb_config *target);
 extern void vty_stage_free(struct vty **vty);
