@@ -127,14 +127,71 @@ bool static_plan_same_settings(const struct static_plan_nh *a, const struct stat
 	       static_plan_same_bfd(&a->bfd, &b->bfd);
 }
 
+#define CMP(a, b) ((a) < (b) ? -1 : (a) > (b) ? 1 : 0)
+
 int static_plan_nh_id_cmp(const struct static_plan_nh *a, const struct static_plan_nh *b)
 {
-	return 0;
+	int r = CMP(a->kind, b->kind);
+
+	if (!r)
+		r = ipaddr_cmp(&a->addr, &b->addr);
+	if (!r)
+		r = strcmp(a->ifname, b->ifname);
+	if (!r)
+		r = strcmp(a->vrf, b->vrf);
+	return r;
+}
+
+static int bfd_cmp(const struct static_plan_bfd *a, const struct static_plan_bfd *b)
+{
+	int r = CMP(a->on, b->on);
+
+	if (!r)
+		r = CMP(a->multi_hop, b->multi_hop);
+	if (!r)
+		r = CMP(a->has_source, b->has_source);
+	if (!r && a->has_source)
+		r = ipaddr_cmp(&a->source, &b->source);
+	if (!r)
+		r = strcmp(a->profile, b->profile);
+	return r;
 }
 
 int static_plan_nh_cmp(const struct static_plan_nh *a, const struct static_plan_nh *b)
 {
-	return 0;
+	int r = static_plan_nh_id_cmp(a, b);
+
+	if (!r)
+		r = CMP(a->table, b->table);
+	if (!r)
+		r = CMP(a->distance, b->distance);
+	if (!r)
+		r = CMP(a->metric, b->metric);
+	if (!r)
+		r = CMP(a->tag, b->tag);
+	if (!r)
+		r = CMP(a->weight, b->weight);
+	if (!r)
+		r = CMP(a->color, b->color);
+	if (!r)
+		r = CMP(a->onlink, b->onlink);
+	if (!r)
+		r = CMP(a->drop, b->drop);
+	if (!r)
+		r = CMP(a->num_labels, b->num_labels);
+	if (!r)
+		r = memcmp(a->labels, b->labels, a->num_labels * sizeof(a->labels[0]));
+	if (!r)
+		r = CMP(a->num_segs, b->num_segs);
+	if (!r)
+		r = memcmp(a->segs, b->segs, a->num_segs * sizeof(a->segs[0]));
+	if (!r && a->num_segs)
+		r = CMP(a->encap_behavior, b->encap_behavior);
+	if (!r)
+		r = memcmp(&a->encap_source, &b->encap_source, sizeof(a->encap_source));
+	if (!r)
+		r = bfd_cmp(&a->bfd, &b->bfd);
+	return r;
 }
 
 /* The held next hop of table that is want, -1 if none. */
