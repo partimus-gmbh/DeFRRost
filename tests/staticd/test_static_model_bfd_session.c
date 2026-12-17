@@ -20,13 +20,14 @@
  * A pair the schema refuses (a link-local gateway without interface or
  * with multi-hop) is left out.
  *
- * The pair is one session where the keys bfdd finds for the two
- * registrations are one (bfd_key_same()): the family, the gateway, the
- * source (none where unset), multi-hop, the interface (none for a
- * multi-hop registration, which carries none) and the VRF of the next hop.
- * Its settings differ where the profile, multi-hop (unset is false) or the
- * source differ. The tree is refused exactly where the pair is one session
- * with settings that differ, with a text that names both routes.
+ * The tuple of a gateway is what bfdd finds its session by: the family,
+ * the gateway, the source (none where unset), multi-hop, the interface
+ * (none for a multi-hop registration, which carries none) and the VRF of
+ * the next hop.
+ * The tree is refused exactly where the pair is one tuple with two
+ * profiles or where the tuples overlap (bfdd's wildcard search can put
+ * both on one session), with a text that names both routes, and for an
+ * overlap says which field is unset on which.
  *
  * Each pair also goes to static_plan_bfd_pair() directly, whose answer
  * must be that of the rule of tuples: apart where a field (VRF, gateway,
@@ -37,7 +38,9 @@
  *
  * Then the time static_model_check() takes on trees of many monitored
  * routes: over as many gateways, over one gateway, over one gateway on as
- * many interfaces.
+ * many interfaces, and that this time grows near n log n: ten times the
+ * routes over one gateway on as many interfaces take less than 30 times
+ * as long, where comparing every pair would take a hundred times.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -46,7 +49,6 @@
 
 #include <time.h>
 
-#include "bfd_key.h"
 #include "command.h"
 #include "debug.h"
 #include "frrevent.h"
@@ -202,36 +204,6 @@ static void pair_tree(char *buf, size_t len, enum family f, enum place where, co
 			   PROFILES, DFLT_HEAD, ra, T1_HEAD, rb);
 }
 
-/* The key bfdd finds for the registration of s in VRF vrf. */
-static void oracle_key(struct bfd_key *key, enum family f, const struct side *s, const char *vrf)
-{
-	int family = f == FAM_V4 ? AF_INET : AF_INET6;
-	struct in6_addr peer = {}, local = {};
-	bool mhop = s->mh == MH_TRUE;
-	char ifname[IFNAMSIZ];
-
-	inet_pton(family, gateways[f][s->addr], &peer);
-	if (s->src >= 0)
-		inet_pton(family, sources[f][s->src], &local);
-	snprintfrr(ifname, sizeof(ifname), "eth%d", s->ifc);
-	bfd_key_make(key, family, &peer, s->src >= 0 ? &local : NULL, mhop,
-		     s->ifc >= 0 && !mhop ? ifname : NULL, vrf, NULL);
-}
-
-/* Whether the tree of a, b is refused. */
-static bool oracle_refused(enum family f, enum place where, const struct side *a,
-			   const struct side *b)
-{
-	bool other_vrf = where == OTHER_VRF || where == LEAK_OUT;
-	struct bfd_key ka, kb;
-
-	oracle_key(&ka, f, a, "default");
-	oracle_key(&kb, f, b, other_vrf ? "t1" : "default");
-	if (!bfd_key_same(&ka, &kb))
-		return false;
-	return a->prof != b->prof || (a->mh == MH_TRUE) != (b->mh == MH_TRUE) || a->src != b->src;
-}
-
 /*
  * What the pair is to bfdd by the rule of tuples, field by field on one
  * VRF, gateway and hop mode: a single-hop session counts interface and
@@ -257,6 +229,14 @@ static enum static_plan_bfd_pair oracle_pair(enum place where, const struct side
 	if (!equal)
 		return STATIC_PLAN_BFD_OVERLAP;
 	return a->prof == b->prof ? STATIC_PLAN_BFD_AGREE : STATIC_PLAN_BFD_DIFFER;
+}
+
+/* Whether the tree of a, b is refused. */
+static bool oracle_refused(enum place where, const struct side *a, const struct side *b)
+{
+	enum static_plan_bfd_pair pair = oracle_pair(where, a, b);
+
+	return pair == STATIC_PLAN_BFD_DIFFER || pair == STATIC_PLAN_BFD_OVERLAP;
 }
 
 /* The gateway of s as staticd plans it, in the VRF vrf. */
@@ -343,10 +323,12 @@ static void pair_cases(enum family f, enum place where)
 			printf("\n");
 		}
 		errmsg[0] = '\0';
-		want = oracle_refused(f, where, &a, &b);
+		want = oracle_refused(where, &a, &b);
 		refused = static_model_check(dnode, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION;
 		named = !refused ||
-			(strstr(errmsg, prefixes[f][0]) && strstr(errmsg, prefixes[f][1]));
+			(strstr(errmsg, prefixes[f][0]) && strstr(errmsg, prefixes[f][1]) &&
+			 (oracle_pair(where, &a, &b) != STATIC_PLAN_BFD_OVERLAP ||
+			  strstr(errmsg, "unset on the")));
 		refusals += refused;
 		lyd_free_all(dnode);
 		if (want == refused && named)
@@ -412,8 +394,8 @@ static double ms_since(const struct timespec *start)
 	return (now.tv_sec - start->tv_sec) * 1e3 + (now.tv_nsec - start->tv_nsec) / 1e6;
 }
 
-/* The rules take the tree of large with n routes: the best time of three. */
-static void time_case(const char *name, enum large large, int n)
+/* The rules take the tree of large with n routes: the best time of three in ms, -1 where refused. */
+static double time_of(enum large large, int n)
 {
 	char *json = large_tree(large, n);
 	struct lyd_node *dnode = NULL;
@@ -441,7 +423,21 @@ static void time_case(const char *name, enum large large, int n)
 	printf("%d routes: the rules took %.1f ms\n", n, best);
 	lyd_free_all(dnode);
 	XFREE(MTYPE_TMP, json);
-	check(name, ok);
+	return ok ? best : -1;
+}
+
+static void time_case(const char *name, enum large large, int n)
+{
+	check(name, time_of(large, n) >= 0);
+}
+
+/* Ten times the routes of large take less than 30 times as long as n. */
+static void growth_case(const char *name, enum large large, int n)
+{
+	double small = time_of(large, n), big = time_of(large, 10 * n);
+
+	printf("%d and %d routes: %.1f and %.1f ms\n", n, 10 * n, small, big);
+	check(name, small >= 0 && big >= 0 && big < 30 * (small > 0.1 ? small : 0.1));
 }
 
 int main(int argc, char **argv)
@@ -462,6 +458,8 @@ int main(int argc, char **argv)
 	time_case("time: 2000 routes over one gateway", ONE_GATEWAY, 2000);
 	time_case("time: 2000 routes over one gateway on 2000 interfaces", ONE_GATEWAY_INTERFACES,
 		  2000);
+	growth_case("time: 10000 routes over one gateway on 10000 interfaces, near n log n",
+		    ONE_GATEWAY_INTERFACES, 1000);
 
 	printf("end.\n");
 

@@ -582,12 +582,41 @@ static void bfd_cases(void)
 #define T1_LEAK DFLT_T1_PQ("\"route\": [" MON("10.7.0.0/16", "", "P") "]", "\"route\": [" MON("10.8.0.0/16", ", \"l3vpn\": \"default\"", "Q") "]")
 #define T1_OWN DFLT_T1_PQ("\"route\": [" MON("10.7.0.0/16", "", "P") "]", "\"route\": [" MON("10.8.0.0/16", "", "Q") "]")
 #define TWO_IF DFLT_PQ("\"route\": [" MON_IF("10.7.0.0/16", "eth0", "P") ", " MON_IF("10.8.0.0/16", "eth1", "Q") "]")
+/* a route of prefix over 10.0.1.2, without or on ifname, monitored with the members bfd */
+#define MON_GW(prefix, bfd) \
+	"{\"prefix\": \"" prefix "\", \"gateway\": [{\"address\": \"10.0.1.2\", \"bfd\": {" bfd "}}]}"
+#define MON_GWIF(prefix, ifname, bfd) \
+	"{\"prefix\": \"" prefix "\", \"gateway-on-interface\": [{\"address\": \"10.0.1.2\", \"interface\": \"" ifname "\", \"bfd\": {" bfd "}}]}"
+/* the routes a and b, beside the profiles P and Q */
+#define PAIR(a, b) DFLT_PQ("\"route\": [" a ", " b "]")
+#define SRC1 "\"source-address\": \"10.0.1.1\""
+#define SRC9 "\"source-address\": \"10.0.9.1\""
+#define MHOP "\"multi-hop\": true"
+/* the link-local gateway fe80::1 of the route 2001:db8:7::/48 on eth0 and eth1 with P and Q */
+#define LL_TWO_IF DFLT_PQ("\"route\": [{\"prefix\": \"2001:db8:7::/48\", \"gateway-on-interface\": [" \
+	"{\"address\": \"fe80::1\", \"interface\": \"eth0\", \"bfd\": {\"profile\": \"P\"}}, " \
+	"{\"address\": \"fe80::1\", \"interface\": \"eth1\", \"bfd\": {\"profile\": \"Q\"}}]}]")
 #define TWO_IF_AND_NONE DFLT_PQ("\"route\": [" MON_IF("10.7.0.0/16", "eth0", "P") ", " MON_IF("10.8.0.0/16", "eth1", "Q") ", " MON("10.9.0.0/16", "", "P") "]")
 /* clang-format on */
 
 static const char *const session_p_q[] = { "one BFD session", "10.7.0.0/16", "10.8.0.0/16", NULL };
-static const char *const session_if_none[] = { "one BFD session", "10.8.0.0/16", "10.9.0.0/16",
-					       NULL };
+static const char *const session_if_none[] = { "one BFD session", "10.9.0.0/16", NULL };
+static const char *const overlap_if[] = {
+	"one BFD session", "10.7.0.0/16", "10.8.0.0/16",
+	"the interface is unset on the first and eth0 on the second", NULL
+};
+static const char *const overlap_src[] = {
+	"one BFD session", "10.7.0.0/16", "10.8.0.0/16",
+	"the source-address is 10.0.1.1 on the first and unset on the second", NULL
+};
+static const char *const overlap_src_if[] = {
+	"one BFD session",
+	"10.7.0.0/16",
+	"10.8.0.0/16",
+	"the interface is unset on the first and eth0 on the second",
+	"the source-address is 10.0.1.1 on the first and unset on the second",
+	NULL
+};
 
 /*
  * The routes whose monitored gateways are one BFD session agree on its
@@ -613,6 +642,38 @@ static void bfd_session_cases(void)
 	taken("bfd session: one gateway on two interfaces with two profiles", EMPTY, TWO_IF);
 	refused("bfd session: one gateway on two interfaces and without interface", TWO_IF,
 		TWO_IF_AND_NONE, session_if_none);
+	taken("bfd session: one link-local gateway on two interfaces with two profiles", EMPTY,
+	      LL_TWO_IF);
+	refused("bfd session: one gateway without and on an interface, one profile", EMPTY,
+		PAIR(MON_GW("10.7.0.0/16", "\"profile\": \"P\""),
+		     MON_GWIF("10.8.0.0/16", "eth0", "\"profile\": \"P\"")),
+		overlap_if);
+	refused("bfd session: one gateway with and without a source, no setting else", EMPTY,
+		PAIR(MON_GW("10.7.0.0/16", SRC1), MON_GW("10.8.0.0/16", "")), overlap_src);
+	refused("bfd session: one gateway with a source and on an interface", EMPTY,
+		PAIR(MON_GW("10.7.0.0/16", SRC1), MON_GWIF("10.8.0.0/16", "eth0", "")),
+		overlap_src_if);
+	refused("bfd session: one gateway multi-hop with and without a source", EMPTY,
+		PAIR(MON_GW("10.7.0.0/16", MHOP ", " SRC1), MON_GW("10.8.0.0/16", MHOP)),
+		overlap_src);
+	refused("bfd session: a gateway without interface added beside it on an interface",
+		PAIR(MON_GWIF("10.8.0.0/16", "eth0", ""), MON_GWIF("10.9.0.0/16", "eth1", "")),
+		DFLT_PQ("\"route\": [" MON_GW("10.7.0.0/16",
+					      "") ", " MON_GWIF("10.8.0.0/16", "eth0",
+								"") ", " MON_GWIF("10.9.0.0/16",
+										  "eth1", "") "]"),
+		overlap_if);
+	taken("bfd session: one gateway with two sources", EMPTY,
+	      PAIR(MON_GW("10.7.0.0/16", SRC1 ", \"profile\": \"P\""),
+		   MON_GW("10.8.0.0/16", SRC9 ", \"profile\": \"Q\"")));
+	taken("bfd session: one gateway on one interface with two sources", EMPTY,
+	      PAIR(MON_GWIF("10.7.0.0/16", "eth0", SRC1), MON_GWIF("10.8.0.0/16", "eth0", SRC9)));
+	taken("bfd session: one gateway single hop without source and multi-hop with one", EMPTY,
+	      PAIR(MON_GW("10.7.0.0/16", ""), MON_GW("10.8.0.0/16", MHOP ", " SRC1)));
+	taken("bfd session: one gateway multi-hop without source and on an interface", EMPTY,
+	      PAIR(MON_GW("10.7.0.0/16", MHOP), MON_GWIF("10.8.0.0/16", "eth0", "")));
+	taken("bfd session: one gateway without interface and source, twice", EMPTY,
+	      PAIR(MON_GW("10.7.0.0/16", ""), MON_GW("10.8.0.0/16", "")));
 }
 
 int main(int argc, char **argv)

@@ -27,3 +27,6 @@ TestStaticModelBfdSession.okfail("time: 2000 routes over one gateway")
 TestStaticModelBfdSession.okfail(
     "time: 2000 routes over one gateway on 2000 interfaces"
 )
+TestStaticModelBfdSession.okfail(
+    "time: 10000 routes over one gateway on 10000 interfaces, near n log n"
+)

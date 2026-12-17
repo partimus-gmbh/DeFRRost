@@ -110,6 +110,17 @@ CASES = [
     "bfd session: a route of another l3vpn in its own VRF",
     "bfd session: one gateway on two interfaces with two profiles",
     "bfd session: one gateway on two interfaces and without interface",
+    "bfd session: one link-local gateway on two interfaces with two profiles",
+    "bfd session: one gateway without and on an interface, one profile",
+    "bfd session: one gateway with and without a source, no setting else",
+    "bfd session: one gateway with a source and on an interface",
+    "bfd session: one gateway multi-hop with and without a source",
+    "bfd session: a gateway without interface added beside it on an interface",
+    "bfd session: one gateway with two sources",
+    "bfd session: one gateway on one interface with two sources",
+    "bfd session: one gateway single hop without source and multi-hop with one",
+    "bfd session: one gateway multi-hop without source and on an interface",
+    "bfd session: one gateway without interface and source, twice",
 ]
 
 for case in CASES:
