@@ -77,9 +77,10 @@ struct mgmt_stage_match {
 struct mgmt_stage_line {
 	enum mgmt_stage_class cls;
 	enum mgmt_stage_result result;
-	bool sticky; /* an edit primitive failed, during this line or before */
+	bool sticky;		   /* an edit primitive failed, during this line or before */
 	enum mgmt_stage_node node; /* the node change the handler made */
 	bool in_direct;
+	bool output; /* the handler wrote to its vty */
 };
 
 enum mgmt_stage_action {
@@ -104,10 +105,11 @@ enum mgmt_stage_reason {
 struct mgmt_stage_step {
 	enum mgmt_stage_action action;
 	enum mgmt_stage_reason reason;
-	bool keeps_edit;  /* what the line edited stays in the target */
-	int direct_depth; /* the change of the depth of direct blocks: -1, 0 or 1 */
-	bool commits;	  /* never: the load commits its target once */
-	bool flushes;	  /* never: no batch, no pending commit */
+	bool keeps_edit;   /* what the line edited stays in the target */
+	bool keeps_output; /* what the line wrote goes into the outcome's notes */
+	int direct_depth;  /* the change of the depth of direct blocks: -1, 0 or 1 */
+	bool commits;	   /* never: the load commits its target once */
+	bool flushes;	   /* never: no batch, no pending commit */
 };
 
 /* Before any handler: run, record or refuse the line */

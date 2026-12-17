@@ -50,6 +50,12 @@ struct mgmt_stage_direct {
 	char *text;
 };
 
+/* What a line staging accepted wrote: a warning, or why it changed nothing */
+struct mgmt_stage_note {
+	uint32_t number;
+	char *text;
+};
+
 struct mgmt_stage_outcome {
 	enum mgmt_load_staging staging;
 	/* the line that refused the load (an open direct block: the last line), else 0 */
@@ -59,6 +65,8 @@ struct mgmt_stage_outcome {
 	char *refused_text;
 	/* the direct lines (darr), balanced: every block they open they close */
 	struct mgmt_stage_direct *direct;
+	/* what the accepted lines wrote (darr), in their order */
+	struct mgmt_stage_note *notes;
 };
 
 /*

@@ -25,6 +25,7 @@ CHECKS = [
     "the direct depth changes only with a direct line and never below zero",
     "the end refuses an open direct block and a sticky flag",
     "an accepted stream ends balanced",
+    "what an accepted line wrote goes into the outcome, nothing else does",
 ]
 
 for check in CHECKS:

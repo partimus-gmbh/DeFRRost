@@ -14,8 +14,12 @@
  *   the static SID block, `interface eth0` with nothing pending, IS-IS
  *   interface lines that read a leaf a `no` line removed, a `line vty`
  *   block, and the refusals (an open block, a line unknown in its node, a
- *   refused line, an exit at the configuration node, a failed edit);
- * - the same IS-IS lines on a classic vty in a batch.
+ *   refused line, an exit at the configuration node, a failed edit, a line
+ *   its handler declines), an intentional no-op and a line that warns,
+ *   what both said kept in the outcome;
+ * - IS-IS lines on a classic vty in a batch: reads of a leaf with a default
+ *   that a `no` line removed or that a container was made without, and the
+ *   lines their handler declines, which fail there too.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -416,6 +420,9 @@ enum check {
 	C_SEQ_REFUSED,
 	C_SEQ_ROOT_EXIT,
 	C_SEQ_STICKY,
+	C_SEQ_DECLINED,
+	C_SEQ_NO_OP,
+	C_SEQ_NOTE,
 	C_COUNT,
 };
 
@@ -433,6 +440,9 @@ static const char *const check_names[C_COUNT] = {
 	"a refused line refuses before it runs",
 	"an exit at the configuration node refuses",
 	"a failed edit refuses with the sticky flag",
+	"a line its handler declines refuses with what the handler said",
+	"an intentional no-op stages, what it said kept",
+	"an accepted line's warning is kept with its line",
 };
 
 static unsigned long hits[C_COUNT];
@@ -545,6 +555,17 @@ static size_t count_xpath(const struct nb_config *config, const char *xpath)
 	return count;
 }
 
+/* The outcome holds one note, of line number, that says text */
+static void expect_note(enum check c, const struct mgmt_stage_outcome *out, uint32_t number,
+			const char *text)
+{
+	if (darr_len(out->notes) != 1)
+		hit(c, "%zu notes, expected 1", (size_t)darr_len(out->notes));
+	else if (out->notes[0].number != number || !strstr(out->notes[0].text, text))
+		hit(c, "the note of line %u says \"%s\", expected line %u with \"%s\"",
+		    out->notes[0].number, out->notes[0].text, number, text);
+}
+
 /* The sequence staged as expected: outcome, refused line, direct lines */
 static bool expect(enum check c, const struct mgmt_stage_outcome *out,
 		   enum mgmt_load_staging staging, uint32_t refused_line, size_t direct)
@@ -590,6 +611,12 @@ static void walk_sequences(void)
 	static const char *const refused[] = { "interface eth0", "exit", "show running-config",
 					       NULL };
 	static const char *const root_exit[] = { "interface eth0", "exit", "exit", NULL };
+	static const char *const declined[] = { "interface eth0", "isis bfd", "ip router isis 1",
+						"exit", NULL };
+	static const char *const no_op[] = { "no router isis 1", NULL };
+	static const char *const note[] = { "router isis 1",
+					    "default-information originate ipv6 level-1", "exit",
+					    NULL };
 	struct mgmt_stage_outcome out;
 	struct nb_config *target;
 	uint32_t running_version = running_config->version;
@@ -679,13 +706,42 @@ static void walk_sequences(void)
 		nb_config_free(target);
 	}
 #endif
+
+	target = nb_config_new(NULL);
+	stage(declined, target, &out);
+	if (expect(C_SEQ_DECLINED, &out, MGMT_LOAD_STAGE_STICKY, 2, 0) &&
+	    !strstr(out.refused_text, "ISIS is not enabled on this circuit"))
+		hit(C_SEQ_DECLINED, "the refusal says \"%s\"", out.refused_text);
+	mgmt_stage_outcome_fini(&out);
+	nb_config_free(target);
+
+	target = nb_config_new(NULL);
+	stage(no_op, target, &out);
+	if (expect(C_SEQ_NO_OP, &out, MGMT_LOAD_STAGE_OK, 0, 0))
+		expect_note(C_SEQ_NO_OP, &out, 1, "ISIS area 1 not found");
+	mgmt_stage_outcome_fini(&out);
+	nb_config_free(target);
+
+	target = nb_config_new(NULL);
+	stage(note, target, &out);
+	if (expect(C_SEQ_NOTE, &out, MGMT_LOAD_STAGE_OK, 0, 0)) {
+		expect_note(C_SEQ_NOTE, &out, 2, "default-originate for IPv6");
+		if (count_xpath(target,
+				"//frr-isisd:isis/instance/default-information-originate/ipv6[level='level-1']") !=
+		    1)
+			hit(C_SEQ_NOTE, "the target holds no IPv6 default origination");
+	}
+	mgmt_stage_outcome_fini(&out);
+	nb_config_free(target);
 }
 
 /*
  * Lines run one after the other on a vty of their own over an empty
- * candidate, in a child: an abort fails the case, not the program.
+ * candidate, in a child: an abort fails the case, not the program. Line
+ * fails_at (from 1; 0: none) must fail with CMD_WARNING_CONFIG_FAILED, every
+ * other line succeed.
  */
-static bool run_lines(const char *const *lines, char *why, size_t why_len)
+static bool run_lines(const char *const *lines, unsigned int fails_at, char *why, size_t why_len)
 {
 	int status;
 	pid_t pid;
@@ -707,7 +763,7 @@ static bool run_lines(const char *const *lines, char *why, size_t why_len)
 		vty->candidate_config = nb_config_new(NULL);
 		for (unsigned int i = 0; lines[i]; i++) {
 			ret = cmd_execute(vty, lines[i], NULL, 0);
-			if (ret != CMD_SUCCESS) {
+			if (ret != (i + 1 == fails_at ? CMD_WARNING_CONFIG_FAILED : CMD_SUCCESS)) {
 				fprintf(stderr, "line %u \"%s\": result %d\n", i + 1, lines[i],
 					ret);
 				_exit(2);
@@ -731,13 +787,14 @@ static bool run_lines(const char *const *lines, char *why, size_t why_len)
 }
 
 /*
- * An IS-IS read of a leaf with a default that an earlier line destroyed, or
- * whose container an earlier line made on the way to another leaf,
- * unvalidated
+ * IS-IS lines on the classic path: a read of a leaf with a default that an
+ * earlier line destroyed, or whose container an earlier line made on the
+ * way to another leaf, unvalidated, and lines their handler declines
  */
 struct read_case {
 	const char *name;
 	const char *const lines[8];
+	unsigned int fails_at;
 };
 
 static const struct read_case read_cases[] = {
@@ -766,6 +823,22 @@ static const struct read_case read_cases[] = {
 		{ "interface eth0", "isis network point-to-point", "isis csnp-interval 20",
 		  "ip router isis 1", NULL },
 	},
+	{
+		"isis bfd fails where IS-IS is not enabled",
+		{ "interface eth0", "isis bfd", NULL },
+		2,
+	},
+	{
+		"isis periodic-csnp fails where IS-IS is not enabled",
+		{ "interface eth0", "no isis periodic-csnp", NULL },
+		2,
+	},
+	{
+		"metric-type without a type fails, its negative form succeeds",
+		{ "router isis 1", "flex-algo 128", "metric-type te", "no metric-type",
+		  "metric-type", NULL },
+		5,
+	},
 };
 
 int main(int argc, char **argv)
@@ -790,7 +863,7 @@ int main(int argc, char **argv)
 	}
 	for (unsigned int i = 0; i < array_size(read_cases); i++) {
 		char why[256] = "";
-		bool ok = run_lines(read_cases[i].lines, why, sizeof(why));
+		bool ok = run_lines(read_cases[i].lines, read_cases[i].fails_at, why, sizeof(why));
 
 		if (!ok)
 			printf("  %s\n", why);

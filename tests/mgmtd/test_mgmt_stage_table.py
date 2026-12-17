@@ -24,11 +24,17 @@ CHECKS = [
     "a refused line refuses before it runs",
     "an exit at the configuration node refuses",
     "a failed edit refuses with the sticky flag",
+    "a line its handler declines refuses with what the handler said",
+    "an intentional no-op stages, what it said kept",
+    "an accepted line's warning is kept with its line",
     "isis periodic-csnp reads the network type a no-line removed",
     "isis periodic-csnp reads the CSNP interval a no-line removed",
     "isis csnp-interval reads the network type a no-line removed",
     "no ip router isis reads a routing family its container was made without",
     "isis csnp-interval reads periodic CSNPs of a container made without them",
+    "isis bfd fails where IS-IS is not enabled",
+    "isis periodic-csnp fails where IS-IS is not enabled",
+    "metric-type without a type fails, its negative form succeeds",
 ]
 
 for check in CHECKS:

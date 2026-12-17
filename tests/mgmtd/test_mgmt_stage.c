@@ -4,7 +4,8 @@
  *
  * The decision before any handler, every cell of match, class, sticky flag,
  * node effect and direct block (120), the decision after a handler, every
- * cell of class, result, sticky flag, node effect and direct block (300),
+ * cell of class, result, sticky flag, output, node effect and direct block
+ * (600),
  * and every end of the stream, against the tables written here (predict_*())
  * and the invariants (enum check). Then every stream of up to six lines of
  * the fifteen kinds a matched line can be (class by node effect), each
@@ -102,6 +103,8 @@ static void predict_step(const struct mgmt_stage_line *l, struct mgmt_stage_step
 	else if (l->result == MGMT_STAGE_SUCCESS || l->result == MGMT_STAGE_NOTHING_TODO) {
 		s->action = MGMT_STAGE_CONTINUE;
 		s->keeps_edit = edits_class && l->result == MGMT_STAGE_SUCCESS;
+		/* a warning, or why the line changed nothing: never dropped */
+		s->keeps_output = l->output;
 	} else if (l->result == MGMT_STAGE_NO_MATCH) {
 		s->reason = MGMT_STAGE_REASON_UNKNOWN;
 	} else {
@@ -124,6 +127,7 @@ enum check {
 	C_DEPTH,
 	C_END,
 	C_BALANCED,
+	C_OUTPUT,
 	C_COUNT,
 };
 
@@ -142,6 +146,7 @@ static const char *const check_names[C_COUNT] = {
 	"the direct depth changes only with a direct line and never below zero",
 	"the end refuses an open direct block and a sticky flag",
 	"an accepted stream ends balanced",
+	"what an accepted line wrote goes into the outcome, nothing else does",
 };
 
 static unsigned long hits[C_COUNT];
@@ -204,8 +209,9 @@ static void print_first(const struct first *f)
 		       m->matched ? "matched" : "unmatched", class_names[m->cls], m->sticky,
 		       node_names[m->node], m->in_direct);
 	else if (f->has_line)
-		printf("step of %s %s sticky=%d node=%s in-direct=%d", class_names[l->cls],
-		       result_names[l->result], l->sticky, node_names[l->node], l->in_direct);
+		printf("step of %s %s sticky=%d output=%d node=%s in-direct=%d",
+		       class_names[l->cls], result_names[l->result], l->sticky, l->output,
+		       node_names[l->node], l->in_direct);
 	else if (f->what)
 		printf("%s", f->what);
 	for (unsigned int i = 0; i < f->n; i++)
@@ -217,8 +223,9 @@ static void print_first(const struct first *f)
 static bool same(const struct mgmt_stage_step *a, const struct mgmt_stage_step *b)
 {
 	return a->action == b->action && a->reason == b->reason &&
-	       a->keeps_edit == b->keeps_edit && a->direct_depth == b->direct_depth &&
-	       a->commits == b->commits && a->flushes == b->flushes;
+	       a->keeps_edit == b->keeps_edit && a->keeps_output == b->keeps_output &&
+	       a->direct_depth == b->direct_depth && a->commits == b->commits &&
+	       a->flushes == b->flushes;
 }
 
 static void dispatch(const struct mgmt_stage_match *m, struct mgmt_stage_step *s)
@@ -259,6 +266,9 @@ static void check_dispatch_cell(const struct mgmt_stage_match *m)
 		hit_match(C_RECORD_UNRUN, m);
 	if (s.keeps_edit)
 		hit_match(C_DEFERRED_NO_EDIT, m);
+	if (s.keeps_output)
+		/* before a handler nothing has been written */
+		hit_match(C_OUTPUT, m);
 	if ((m->cls == MGMT_STAGE_MODEL || m->cls == MGMT_STAGE_SPLIT) &&
 	    s.action == MGMT_STAGE_RECORD_DIRECT)
 		hit_match(C_MODEL_NOT_DIRECT, m);
@@ -310,11 +320,13 @@ static void check_step_cell(const struct mgmt_stage_line *l)
 		hit_line(C_REASON, l);
 	if (s.direct_depth)
 		hit_line(C_DEPTH, l);
+	if (s.keeps_output != (s.action == MGMT_STAGE_CONTINUE && l->output))
+		hit_line(C_OUTPUT, l);
 }
 
 #define DISPATCH_CELLS (2 * MGMT_STAGE_CLASS_COUNT * 2 * MGMT_STAGE_NODE_COUNT * 2)
 #define STEP_CELLS                                                                                \
-	(MGMT_STAGE_CLASS_COUNT * MGMT_STAGE_RESULT_COUNT * 2 * MGMT_STAGE_NODE_COUNT * 2)
+	(MGMT_STAGE_CLASS_COUNT * MGMT_STAGE_RESULT_COUNT * 2 * 2 * MGMT_STAGE_NODE_COUNT * 2)
 
 static unsigned long walk_dispatch(void)
 {
@@ -345,6 +357,8 @@ static unsigned long walk_steps(void)
 		v /= 2;
 		l.node = v % MGMT_STAGE_NODE_COUNT;
 		v /= MGMT_STAGE_NODE_COUNT;
+		l.output = v % 2;
+		v /= 2;
 		l.sticky = v % 2;
 		v /= 2;
 		l.result = v % MGMT_STAGE_RESULT_COUNT;
