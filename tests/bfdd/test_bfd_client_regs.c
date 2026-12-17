@@ -34,9 +34,14 @@
  * sequences also run users and zebra's answers in a VRF of their own.
  *
  * States: a change of a user's tuple forgets the state bfdd reported for
- * the old one (unknown, and unknown is the previous state of the next
- * report) and calls the user's identity callback; any other event but a
- * report keeps the state and calls no identity callback.
+ * the old one (unknown until the next report) and calls the user's
+ * identity callback; any other event but a report keeps the state and calls
+ * no identity callback. Every report a user gets has the state it heard
+ * last as its previous state, across tuple changes too: the first report
+ * after one or more changes follows the state heard before the first. The
+ * first reports are enumerated on their own: the state heard before, the
+ * state reported, zero, one or two changes, the user installed or not when
+ * bfdd reports.
  *
  * Selection: bfdd finds the session of a registration by its own relation
  * (lib/bfd_key.h), which puts users of one gateway with and without a
@@ -149,6 +154,9 @@ static enum resolution entry_resolution;
 static unsigned int nht_answers;
 static const char *fault;
 
+/* whether a report is checked against the state the user heard last */
+static bool heard_checked = true;
+
 static struct user {
 	struct bfd_session_params *bsp;
 	/* selection: the gateway it monitors, -1 for none */
@@ -163,8 +171,11 @@ static struct user {
 	/* where it stayed since the last check, the registration it held there */
 	bool steady;
 	unsigned int serial;
-	/* the state it heard last: from a report, unknown after a tuple change */
+	/* the state it heard last, from a report */
 	enum bfd_session_state heard;
+	/* the reports it got, the last one */
+	unsigned int reports;
+	struct bfd_session_status last;
 	/* the number of its session, counted at each new one */
 	unsigned int generation;
 	/* the identity callbacks it got */
@@ -417,9 +428,11 @@ static void status_heard(struct bfd_session_params *bsp, const struct bfd_sessio
 {
 	struct user *us = arg;
 
-	if (bss->previous_state != us->heard)
+	if (heard_checked && bss->previous_state != us->heard)
 		fail("a report's previous state is not the state the user heard last");
 	us->heard = bss->state;
+	us->reports++;
+	us->last = *bss;
 }
 
 /* lib tells a user its tuple changed: the state is forgotten by then */
@@ -846,10 +859,10 @@ static void before_take(struct before *b)
 
 /*
  * What an event did to each count user that stayed (was not freed): a change
- * of its tuple forgets the state bfdd reported (unknown, and a later
- * report's previous state is unknown too), calls its identity callback and
- * leaves the registration it stayed on; anything else keeps the state
- * unless bfdd reported one, and calls no identity callback.
+ * of its tuple forgets the state bfdd reported (unknown, while the state the
+ * user heard stays the previous state of its next report), calls its
+ * identity callback and leaves the registration it stayed on; anything else
+ * keeps the state unless bfdd reported one, and calls no identity callback.
  */
 static void event_effects(const struct before *b, bool report)
 {
@@ -866,7 +879,6 @@ static void event_effects(const struct before *b, bool report)
 				fail("a tuple change kept the state bfdd reported");
 			if (us->identity_changes == b->identity_changes[u])
 				fail("a tuple change without an identity callback");
-			us->heard = BSS_UNKNOWN;
 			us->steady = false;
 		} else {
 			if (!report && bfd_sess_status(us->bsp) != b->state[u])
@@ -943,8 +955,8 @@ static void sequence_print(const int *seq, int steps)
 	printf(" all go: %s\n", fault);
 }
 
-/* One sequence from the start, all users monitoring, to the end, all users gone. */
-static void sequence_run(const int *seq, int steps)
+/* All users monitor, from a fresh start. */
+static void sequence_begin(void)
 {
 	fault = NULL;
 	nregs = 0;
@@ -972,8 +984,11 @@ static void sequence_run(const int *seq, int steps)
 	}
 	run_loop();
 	check();
-	for (int i = 0; i < steps && !fault; i++)
-		event_do(seq[i]);
+}
+
+/* All users go. */
+static void sequence_end(void)
+{
 	run_loop();
 	check();
 	for (int u = 0; u < sp->users; u++) {
@@ -983,6 +998,15 @@ static void sequence_run(const int *seq, int steps)
 	bfdd_read();
 	if (nregs && !shut_down)
 		fail("bfdd holds a registration after all users went");
+}
+
+/* One sequence from the start, all users monitoring, to the end, all users gone. */
+static void sequence_run(const int *seq, int steps)
+{
+	sequence_begin();
+	for (int i = 0; i < steps && !fault; i++)
+		event_do(seq[i]);
+	sequence_end();
 }
 
 /*
@@ -1163,6 +1187,9 @@ static const struct scenario {
 	  SINGLE_HOP_2,
 	  { USER(0, UNINSTALLS), LOOP, -1 } },
 	{ "a tuple change forgets Up", SINGLE_HOP_2, { LOOP, REPORTS_UP, USER(0, CHANGES), -1 } },
+	{ "the first report after a tuple change follows the Up heard before it",
+	  SINGLE_HOP_2,
+	  { LOOP, REPORTS_UP, USER(0, CHANGES), REPORTS_UP, -1 } },
 	{ "a tuple change calls the identity callback, a setting does not",
 	  SINGLE_HOP_2,
 	  { USER(0, CHANGES), USER(0, UPDATES), -1 } },
@@ -1186,6 +1213,119 @@ static const struct scenario {
 	  { USER(1, GOES), ANSWERS, LOOP, LOSES, -1 } },
 };
 
+/* --- the first report after tuple changes, enumerated --- */
+
+static const enum bfd_session_state heard_states[] = { BSS_UNKNOWN, BSS_ADMIN_DOWN, BSS_DOWN,
+						       BSS_UP };
+static const enum bfd_session_state reported_states[] = { BSS_ADMIN_DOWN, BSS_DOWN, BSS_UP };
+
+/* bfdd reports a state for user u's tuple */
+static void user_reported(int u, enum bfd_session_state state)
+{
+	struct tuple t;
+
+	user_tuple(u, &t);
+	bfdd_reports(&t, state);
+}
+
+/*
+ * User 0 heard the state given (nothing for unknown), its tuple changes the
+ * number of times given, and bfdd reports state while the user is installed
+ * or, when it is not, again after it is installed. Without a change the
+ * report is passed on when it is news, with the state heard as its previous
+ * state. After a change lib holds unknown until the report: the report is
+ * passed on, with the state heard before the first change as its previous
+ * state. The report after it follows it.
+ */
+static void first_report(enum bfd_session_state heard, int changes, bool installed,
+			 enum bfd_session_state state)
+{
+	struct user *us = &users[0];
+	enum bfd_session_state next = state == BSS_UP ? BSS_DOWN : BSS_UP;
+	bool passed_on = changes || state != heard;
+	enum bfd_session_state previous;
+	unsigned int reports;
+
+	sequence_begin();
+	/* nothing heard: the state a new session starts with */
+	previous = heard == BSS_UNKNOWN ? us->heard : heard;
+	if (heard != BSS_UNKNOWN)
+		user_reported(0, heard);
+	if (bfd_sess_status(us->bsp) != heard)
+		fail("a report's state is not the user's state");
+	/* the user leaves its registration at a change or an uninstall */
+	for (int i = 0; i < changes; i++) {
+		user_event(0, CHANGES);
+		us->steady = false;
+		run_loop();
+	}
+	if (changes && bfd_sess_status(us->bsp) != BSS_UNKNOWN)
+		fail("a tuple change kept the state bfdd reported");
+	if (!installed) {
+		user_event(0, UNINSTALLS);
+		us->steady = false;
+		run_loop();
+		reports = us->reports;
+		user_reported(0, state);
+		if (us->reports != reports)
+			fail("a report reached a user that is not installed");
+		if (bfd_sess_status(us->bsp) != (changes ? BSS_UNKNOWN : heard))
+			fail("a report changed the state of a user that is not installed");
+		user_event(0, INSTALLS);
+		run_loop();
+	}
+	reports = us->reports;
+	user_reported(0, state);
+	if (bfd_sess_status(us->bsp) != state)
+		fail("a report's state is not the user's state");
+	if (!passed_on && us->reports != reports)
+		fail("a report of the state the user heard was passed on");
+	if (passed_on && us->reports != reports + 1)
+		fail(changes ? "the first report after a tuple change was not passed on"
+			     : "a new state was not passed on");
+	if (passed_on && us->reports == reports + 1 && us->last.previous_state != previous)
+		fail(changes ? "the first report after a tuple change does not follow the state heard before it"
+			     : "a report does not follow the state heard");
+	reports = us->reports;
+	user_reported(0, next);
+	if (us->reports != reports + 1 || us->last.previous_state != state)
+		fail("the report after the first does not follow it");
+	sequence_end();
+}
+
+/* Every first report; prints the first case of each fault. Returns the number of cases. */
+static unsigned long first_reports_run(bool *ok)
+{
+	const int nheard = array_size(heard_states), nreported = array_size(reported_states);
+	const char *seen[FAULTS] = {};
+	unsigned long count = 0;
+
+	heard_checked = false;
+	for (int c = 0; c < nheard * 3 * 2 * nreported; c++) {
+		enum bfd_session_state heard = heard_states[c / (3 * 2 * nreported)];
+		int changes = c / (2 * nreported) % 3;
+		bool installed = c / nreported % 2 == 0;
+		enum bfd_session_state state = reported_states[c % nreported];
+
+		first_report(heard, changes, installed, state);
+		count++;
+		for (int k = 0; fault && k < FAULTS; k++) {
+			if (seen[k] == fault)
+				break;
+			if (!seen[k]) {
+				seen[k] = fault;
+				*ok = false;
+				printf("  heard %s, %d tuple changes, %s, reported %s: %s\n",
+				       bfd_get_status_str(heard), changes,
+				       installed ? "installed" : "installed after a report",
+				       bfd_get_status_str(state), fault);
+				break;
+			}
+		}
+	}
+	return count;
+}
+
 /* one child: a space's sequences with one first event */
 struct job {
 	pid_t pid;
@@ -1195,6 +1335,8 @@ struct job {
 	/* the first event of the space's sequences, or a scenario */
 	int first;
 	int scenario;
+	/* the first reports after tuple changes instead */
+	bool first_reports;
 };
 
 static void scenario_run(const struct scenario *sc, bool *ok)
@@ -1226,7 +1368,9 @@ static void job_child(const struct job *j)
 	dup2(fileno(j->out), STDOUT_FILENO);
 	sp = &spaces[j->space];
 	world_make();
-	if (j->scenario >= 0) {
+	if (j->first_reports)
+		count = first_reports_run(&ok);
+	else if (j->scenario >= 0) {
 		scenario_run(&scenarios[j->scenario], &ok);
 		count = 1;
 	} else
@@ -1313,6 +1457,25 @@ static bool scenario_report(struct job *j)
 	return ok;
 }
 
+#define FIRST_REPORTS "the first report after tuple changes follows the state heard before them"
+
+/* The first reports' result, with the first case of each fault. */
+static bool first_reports_report(struct job *j)
+{
+	char line[512];
+	unsigned long count = 0;
+	bool ok = job_ok(j);
+
+	rewind(j->out);
+	while (fgets(line, sizeof(line), j->out))
+		if (sscanf(line, "count %lu", &count) != 1)
+			report("%s", line);
+	fclose(j->out);
+	report("%s: %lu cases\n", FIRST_REPORTS, count);
+	report("%s: %s\n", FIRST_REPORTS, ok ? "OK" : "failed");
+	return ok;
+}
+
 /* A space's result over all its jobs: the number of sequences, the first sequence of each fault. */
 static bool space_report(int s, struct job *jobs, int njobs)
 {
@@ -1322,7 +1485,7 @@ static bool space_report(int s, struct job *jobs, int njobs)
 	char line[512];
 
 	for (int k = 0; k < njobs; k++) {
-		if (jobs[k].space != s || jobs[k].scenario >= 0)
+		if (jobs[k].space != s || jobs[k].scenario >= 0 || jobs[k].first_reports)
 			continue;
 		if (!job_ok(&jobs[k]))
 			ok = false;
@@ -1362,6 +1525,8 @@ int main(int argc, char **argv)
 
 	for (int c = 0; c < (int)array_size(scenarios); c++)
 		jobs[njobs++] = (struct job){ .space = scenarios[c].space, .scenario = c };
+	jobs[njobs++] =
+		(struct job){ .space = SINGLE_HOP_2, .scenario = -1, .first_reports = true };
 	for (int s = 0; s < (int)array_size(spaces); s++)
 		for (int e = 0; e < job_events(s); e++)
 			jobs[njobs++] = (struct job){ .space = s, .first = e, .scenario = -1 };
@@ -1371,6 +1536,9 @@ int main(int argc, char **argv)
 
 	for (int k = 0; k < njobs; k++)
 		if (jobs[k].scenario >= 0 && !scenario_report(&jobs[k]))
+			all_ok = false;
+	for (int k = 0; k < njobs; k++)
+		if (jobs[k].first_reports && !first_reports_report(&jobs[k]))
 			all_ok = false;
 	for (int s = 0; s < (int)array_size(spaces); s++)
 		if (spaces[s].steps && !space_report(s, jobs, njobs))

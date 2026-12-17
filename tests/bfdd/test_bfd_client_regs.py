@@ -14,6 +14,9 @@ TestBfdClientRegs.okfail(
 )
 TestBfdClientRegs.okfail("a tuple change forgets Up")
 TestBfdClientRegs.okfail(
+    "the first report after a tuple change follows the Up heard before it"
+)
+TestBfdClientRegs.okfail(
     "a tuple change calls the identity callback, a setting does not"
 )
 TestBfdClientRegs.okfail(
@@ -27,6 +30,9 @@ TestBfdClientRegs.okfail(
 )
 TestBfdClientRegs.okfail(
     "a lost resolution ends the registration and clears the source"
+)
+TestBfdClientRegs.okfail(
+    "the first report after tuple changes follows the state heard before them"
 )
 TestBfdClientRegs.okfail("two users of one session: bfdd holds what they monitor")
 TestBfdClientRegs.okfail("three users of one session: bfdd holds what they monitor")
