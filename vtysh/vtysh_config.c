@@ -867,10 +867,60 @@ static int vtysh_read_file(FILE *confp, bool dry_run, const char *path, bool rep
 }
 
 /*
+ * The input of a load, read once before vtysh forks: every vtysh reads
+ * the same bytes, also from a pipe, and nothing is sent of a file that
+ * could not be read whole.
+ */
+struct vtysh_input {
+	char *data;
+	size_t len;
+};
+
+/* CMD_SUCCESS, CMD_ERR_NO_FILE when the file does not open, else CMD_WARNING_CONFIG_FAILED */
+static int vtysh_input_read(const char *path, struct vtysh_input *in)
+{
+	size_t cap = 4096, n;
+	FILE *fp;
+
+	in->len = 0;
+	fp = fopen(path, "r");
+	if (fp == NULL) {
+		fprintf(stderr, "%% Can't open configuration file %s due to '%s'.\n", path,
+			safe_strerror(errno));
+		return CMD_ERR_NO_FILE;
+	}
+	in->data = XMALLOC(MTYPE_TMP, cap);
+	while ((n = fread(in->data + in->len, 1, cap - in->len, fp)) > 0) {
+		in->len += n;
+		if (in->len == cap) {
+			cap *= 2;
+			in->data = XREALLOC(MTYPE_TMP, in->data, cap);
+		}
+	}
+	if (ferror(fp)) {
+		fprintf(stderr, "%% Could not read the configuration file %s: %s\n", path,
+			safe_strerror(errno));
+		fclose(fp);
+		XFREE(MTYPE_TMP, in->data);
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+	fclose(fp);
+	return CMD_SUCCESS;
+}
+
+/* A stream over the input; an empty one has no bytes to give fmemopen(). */
+static FILE *vtysh_input_open(const struct vtysh_input *in)
+{
+	if (!in->len)
+		return fopen("/dev/null", "r");
+	return fmemopen(in->data, in->len, "r");
+}
+
+/*
  * mgmtd does not run: a file with a YANG section fails, the section is
  * saved next to the file (vtysh_yang_section_load()).
  */
-static int vtysh_yang_section_undeliverable(const char *path)
+static int vtysh_yang_section_undeliverable(const char *path, const struct vtysh_input *in)
 {
 	char buf[VTY_BUFSIZ];
 	int ret = CMD_SUCCESS;
@@ -878,7 +928,7 @@ static int vtysh_yang_section_undeliverable(const char *path)
 	bool replace;
 	FILE *fp;
 
-	fp = fopen(path, "r");
+	fp = vtysh_input_open(in);
 	if (!fp)
 		return CMD_SUCCESS;
 	while (!found && fgets(buf, sizeof(buf), fp))
@@ -899,18 +949,18 @@ static int vtysh_yang_section_undeliverable(const char *path)
 /*
  * Read configuration file and send it to all connected daemons
  */
-static int vtysh_read_config(const char *config_file_path, bool dry_run, bool replace_section)
+static int vtysh_read_config(const char *config_file_path, const struct vtysh_input *in,
+			     bool dry_run, bool replace_section)
 {
 	FILE *confp = NULL;
 	bool save;
 	int ret;
 
-	confp = fopen(config_file_path, "r");
+	confp = vtysh_input_open(in);
 	if (confp == NULL) {
-		fprintf(stderr,
-			"%% Can't open configuration file %s due to '%s'.\n",
+		fprintf(stderr, "%% Can't read configuration file %s due to '%s'.\n",
 			config_file_path, safe_strerror(errno));
-		return CMD_ERR_NO_FILE;
+		return CMD_WARNING_CONFIG_FAILED;
 	}
 
 	save = vtysh_add_timestamp;
@@ -937,6 +987,11 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 	int ret;
 	int my_client_type;
 	char my_client[64];
+	struct vtysh_input in;
+
+	ret = vtysh_input_read(config_file_path, &in);
+	if (ret != CMD_SUCCESS)
+		return ret;
 
 	if (do_fork) {
 		for (unsigned int i = 0; i < vtysh_client_count; i++) {
@@ -967,6 +1022,7 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 			 * that failed( if that happens ).  This is
 			 * good enough for the moment
 			 */
+			XFREE(MTYPE_TMP, in.data);
 			return keep_status;
 		}
 
@@ -996,7 +1052,8 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 				 * YANG section has no one to take it then.
 				 */
 				if (!dry_run && !strcmp(my_client, "mgmtd"))
-					exit(vtysh_yang_section_undeliverable(config_file_path));
+					exit(vtysh_yang_section_undeliverable(config_file_path,
+									      &in));
 				exit(0);
 			}
 		}
@@ -1006,7 +1063,8 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 			my_client);
 	}
 
-	ret = vtysh_read_config(config_file_path, dry_run, replace_section);
+	ret = vtysh_read_config(config_file_path, &in, dry_run, replace_section);
+	XFREE(MTYPE_TMP, in.data);
 
 	if (ret) {
 		if (do_fork)
