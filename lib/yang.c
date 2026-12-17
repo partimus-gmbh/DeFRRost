@@ -865,6 +865,13 @@ LY_ERR yang_config_new_path(struct lyd_node **root, const char *xpath, const cha
 	err = yang_new_path2(*root, ly_native_ctx, xpath, value, 0, options, &top, new_node);
 	if (err)
 		return err;
+	/*
+	 * What the path created holds its defaults, the containers it made on
+	 * the way to the last node as well as that node.
+	 */
+	if (top && lyd_new_implicit_tree(top, LYD_IMPLICIT_NO_STATE, NULL))
+		flog_warn(EC_LIB_LIBYANG, "%s: the defaults below %s were not created", __func__,
+			  xpath);
 	/* a node of a module that sorts first goes before *root */
 	*root = lyd_first_sibling(*root ?: top);
 	return LY_SUCCESS;

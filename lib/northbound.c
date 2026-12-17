@@ -1079,17 +1079,60 @@ static LY_ERR dnode_create(struct nb_config *candidate, const char *xpath, const
 		flog_warn(EC_LIB_LIBYANG, "%s: lyd_new_path(%s) failed: %d",
 			  __func__, xpath, err);
 		return err;
-	} else if (dnode) {
-		err = lyd_new_implicit_tree(dnode, LYD_IMPLICIT_NO_STATE, NULL);
-		if (err) {
-			flog_warn(EC_LIB_LIBYANG,
-				  "%s: lyd_new_implicit_all failed: %d",
-				  __func__, err);
-		}
 	}
 	if (new_dnode)
 		*new_dnode = dnode;
 	return LY_SUCCESS;
+}
+
+/*
+ * Whether the schema can give the node, or a sibling in another case, where
+ * nothing is set. Not a leaf-list's default instances: they come back with
+ * validation, and the diff tells a backend which ones came back from the
+ * removal of the last explicit instance (nb_config_diff_leaflist_effective()).
+ */
+static bool dnode_may_be_implicit(const struct lysc_node *snode)
+{
+	if (snode->parent && snode->parent->nodetype == LYS_CASE)
+		return true;
+	switch (snode->nodetype) {
+	case LYS_CONTAINER:
+		return lysc_is_np_cont(snode);
+	case LYS_LEAF:
+		return ((const struct lysc_node_leaf *)snode)->dflt.str != NULL;
+	default:
+		return false;
+	}
+}
+
+/*
+ * Free dnode and what depends on it in the tree. What the schema gives in
+ * its place (a leaf's default, a container without presence) comes back,
+ * as validation would give it, so a reader of the unvalidated candidate
+ * finds it.
+ */
+static void dnode_destroy(struct nb_config *candidate, struct lyd_node *dnode)
+{
+	struct lyd_node *parent = lyd_parent(dnode);
+	const struct lys_module *module = dnode->schema->module;
+	bool implicit = dnode_may_be_implicit(dnode->schema);
+	LY_ERR err;
+
+	/* the tree is held by its first top-level node */
+	if (candidate->dnode == dnode)
+		candidate->dnode = dnode->next;
+	lyd_free_tree(dnode);
+	if (!implicit)
+		return;
+	if (parent)
+		err = lyd_new_implicit_tree(parent, LYD_IMPLICIT_NO_STATE, NULL);
+	else {
+		err = lyd_new_implicit_module(&candidate->dnode, module, LYD_IMPLICIT_NO_STATE,
+					      NULL);
+		candidate->dnode = lyd_first_sibling(candidate->dnode);
+	}
+	if (err)
+		flog_warn(EC_LIB_LIBYANG, "%s: the defaults were not put back: %d", __func__, err);
 }
 
 int nb_candidate_edit(struct nb_config *candidate, const struct nb_node *nb_node,
@@ -1146,9 +1189,9 @@ int nb_candidate_edit(struct nb_config *candidate, const struct nb_node *nb_node
 
 			dep_dnode = yang_dnode_get(candidate->dnode, dep_xpath);
 			if (dep_dnode)
-				lyd_free_tree(dep_dnode);
+				dnode_destroy(candidate, dep_dnode);
 		}
-		lyd_free_tree(dnode);
+		dnode_destroy(candidate, dnode);
 		break;
 	case NB_OP_REPLACE:
 		old_dnode = yang_dnode_get(candidate->dnode, xpath);

@@ -154,8 +154,9 @@ static bool isis_iface_p2p_configured(const struct lyd_node *dnode)
 }
 
 /*
- * A leaf of the interface that a `no` line destroyed is absent until the
- * candidate is validated: it holds its default.
+ * A leaf of the interface with a default can be absent from a candidate that
+ * is not validated (an edit tree merged into it brings no defaults): it
+ * holds its default.
  */
 static bool isis_iface_leaf_is_default(const struct lyd_node *dnode, const char *xpath)
 {
