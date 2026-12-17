@@ -32,7 +32,18 @@ SEQUENCES = [
     "an apply answer while another backend applies",
 ]
 
+BOUNDS = [
+    "below it, every end is remembered",
+    "at it, every end is remembered",
+    "one past it, the connection is closed",
+    "the list is empty after the close",
+    "an end that needs no answer is not remembered",
+    "acknowledged ends make room in order",
+]
+
 for check in CHECKS:
     TestMgmtBeReply.okfail("walk, %s: " % check)
 for seq in SEQUENCES:
     TestMgmtBeReply.okfail("sequence %s: " % seq)
+for bound in BOUNDS:
+    TestMgmtBeReply.okfail("bound, %s: " % bound)

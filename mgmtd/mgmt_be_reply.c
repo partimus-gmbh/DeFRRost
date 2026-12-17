@@ -107,3 +107,13 @@ bool mgmt_be_reply_end_remembers(enum mgmt_be_reply_txn state)
 {
 	return state == MGMT_BE_REPLY_TXN_VALIDATE_WAIT;
 }
+
+enum mgmt_be_reply_end mgmt_be_reply_end(struct mgmt_be_reply_ended *ended,
+					 enum mgmt_be_reply_txn state, uint64_t txn_id)
+{
+	return MGMT_BE_REPLY_END_FORGET;
+}
+
+void mgmt_be_reply_ended_ack(struct mgmt_be_reply_ended *ended, size_t n)
+{
+}

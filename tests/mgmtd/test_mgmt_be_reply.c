@@ -18,7 +18,7 @@
  * backend could not have sent are tried as well: any kind, for every id it
  * was sent and for one it never was. A failure is printed with the shortest
  * sequence of events that reaches it. Then fixed sequences replay named
- * cases.
+ * cases, and named cases check the bound on the remembered commits.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -908,6 +908,129 @@ static const struct {
 	{ "an apply answer while another backend applies", seq_apply_answered_other_outstanding },
 };
 
+/* ------------------------------------------------------------------ */
+/* the bound on the remembered commits                                */
+/* ------------------------------------------------------------------ */
+
+#define BOUND MGMT_BE_REPLY_ENDED_MAX
+
+static struct mgmt_be_reply_ended bound_list;
+
+/* End commits @from..@to while the backend validates: each must get @want. */
+static bool bound_end(uint64_t from, uint64_t to, enum mgmt_be_reply_end want)
+{
+	for (uint64_t id = from; id <= to; id++) {
+		enum mgmt_be_reply_end got;
+
+		got = mgmt_be_reply_end(&bound_list, MGMT_BE_REPLY_TXN_VALIDATE_WAIT, id);
+		if (got != want) {
+			printf("  end of txn %" PRIu64 " with %zu remembered: %d, wanted %d\n", id,
+			       bound_list.count, got, want);
+			return false;
+		}
+	}
+	return true;
+}
+
+/* The list holds exactly the commits @from..@to, oldest first. */
+static bool bound_holds(uint64_t from, uint64_t to)
+{
+	const uint64_t *ids = mgmt_be_reply_ended_ids(&bound_list);
+	size_t n = to >= from ? to - from + 1 : 0;
+
+	if (bound_list.count != n) {
+		printf("  remembers %zu, wanted %zu\n", bound_list.count, n);
+		return false;
+	}
+	for (size_t i = 0; i < n; i++)
+		if (ids[i] != from + i) {
+			printf("  remembered #%zu is txn %" PRIu64 ", wanted %" PRIu64 "\n", i,
+			       ids[i], from + i);
+			return false;
+		}
+	return true;
+}
+
+/* A late reply to @id is dropped and acknowledges every end up to it. */
+static bool bound_late(uint64_t id, size_t acked)
+{
+	struct mgmt_be_reply_answer a;
+
+	a = mgmt_be_reply_decide(MGMT_BE_REPLY_CFG, MGMT_BE_REPLY_TXN_NONE, id,
+				 mgmt_be_reply_ended_ids(&bound_list), bound_list.count);
+	if (a.verdict != MGMT_BE_REPLY_LATE || a.acked != acked) {
+		printf("  reply to txn %" PRIu64 ": %s acking %zu, wanted late acking %zu\n", id,
+		       verdict_name(a.verdict), a.acked, acked);
+		return false;
+	}
+	mgmt_be_reply_ended_ack(&bound_list, a.acked);
+	return true;
+}
+
+static bool bound_below(void)
+{
+	return bound_end(1, BOUND - 1, MGMT_BE_REPLY_END_REMEMBER) && bound_holds(1, BOUND - 1);
+}
+
+static bool bound_at(void)
+{
+	return bound_end(1, BOUND, MGMT_BE_REPLY_END_REMEMBER) && bound_holds(1, BOUND);
+}
+
+static bool bound_one_past(void)
+{
+	return bound_end(1, BOUND, MGMT_BE_REPLY_END_REMEMBER) &&
+	       bound_end(BOUND + 1, BOUND + 1, MGMT_BE_REPLY_END_CLOSE);
+}
+
+/* The close empties the list: the next connection starts with nothing. */
+static bool bound_empty_after_close(void)
+{
+	return bound_end(1, BOUND, MGMT_BE_REPLY_END_REMEMBER) && bound_holds(1, BOUND) &&
+	       bound_end(BOUND + 1, BOUND + 1, MGMT_BE_REPLY_END_CLOSE) && bound_holds(1, 0) &&
+	       bound_end(BOUND + 2, BOUND + 2, MGMT_BE_REPLY_END_REMEMBER) &&
+	       bound_holds(BOUND + 2, BOUND + 2);
+}
+
+/* An end that needs no answer is not remembered, at the bound neither. */
+static bool bound_forget(void)
+{
+	enum mgmt_be_reply_end got;
+
+	if (!bound_end(1, BOUND, MGMT_BE_REPLY_END_REMEMBER))
+		return false;
+	got = mgmt_be_reply_end(&bound_list, MGMT_BE_REPLY_TXN_VALIDATE_DONE, BOUND + 1);
+	if (got != MGMT_BE_REPLY_END_FORGET) {
+		printf("  end after the backend answered: %d, wanted forget\n", got);
+		return false;
+	}
+	return bound_holds(1, BOUND);
+}
+
+/* Acknowledged ends make room, the rest keeps its order and is found. */
+static bool bound_ack_makes_room(void)
+{
+	return bound_end(1, BOUND, MGMT_BE_REPLY_END_REMEMBER) && bound_late(3, 3) &&
+	       bound_holds(4, BOUND) && bound_late(BOUND / 2, BOUND / 2 - 3) &&
+	       bound_holds(BOUND / 2 + 1, BOUND) &&
+	       bound_end(BOUND + 1, BOUND + BOUND / 2, MGMT_BE_REPLY_END_REMEMBER) &&
+	       bound_holds(BOUND / 2 + 1, BOUND + BOUND / 2) &&
+	       bound_end(BOUND + BOUND / 2 + 1, BOUND + BOUND / 2 + 1, MGMT_BE_REPLY_END_CLOSE) &&
+	       bound_holds(1, 0);
+}
+
+static const struct {
+	const char *name;
+	bool (*run)(void);
+} bounds[] = {
+	{ "below it, every end is remembered", bound_below },
+	{ "at it, every end is remembered", bound_at },
+	{ "one past it, the connection is closed", bound_one_past },
+	{ "the list is empty after the close", bound_empty_after_close },
+	{ "an end that needs no answer is not remembered", bound_forget },
+	{ "acknowledged ends make room in order", bound_ack_makes_room },
+};
+
 int main(void)
 {
 	bool bad;
@@ -921,6 +1044,14 @@ int main(void)
 		seqs[i].run(&q);
 		printf("sequence %s: %s\n", seqs[i].name, q.ok ? "OK" : "failed");
 		bad |= !q.ok;
+	}
+	for (size_t i = 0; i < sizeof(bounds) / sizeof(bounds[0]); i++) {
+		bool ok;
+
+		memset(&bound_list, 0, sizeof(bound_list));
+		ok = bounds[i].run();
+		printf("bound, %s: %s\n", bounds[i].name, ok ? "OK" : "failed");
+		bad |= !ok;
 	}
 	free(nodes);
 	free(table);

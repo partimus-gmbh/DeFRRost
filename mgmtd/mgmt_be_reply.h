@@ -80,6 +80,54 @@ extern struct mgmt_be_reply_answer mgmt_be_reply_decide(enum mgmt_be_reply_kind 
  */
 extern bool mgmt_be_reply_end_remembers(enum mgmt_be_reply_txn state);
 
+/*
+ * The most ended commits mgmtd remembers for one backend. A commit is
+ * remembered when it ends before the backend answered its validation, so
+ * the list holds the validations the backend still owes. A backend that
+ * owes more is not serving: its connection is closed, and it resyncs its
+ * whole configuration when it connects again.
+ */
+#define MGMT_BE_REPLY_ENDED_MAX 1024
+
+/*
+ * The ended commits mgmtd remembers for a backend, oldest first:
+ * ids[first] up to ids[first + count - 1]. Zeroed, it is empty.
+ */
+struct mgmt_be_reply_ended {
+	uint64_t ids[MGMT_BE_REPLY_ENDED_MAX];
+	size_t first;
+	size_t count;
+};
+
+/* What becomes of a commit that ends, for one backend in it. */
+enum mgmt_be_reply_end {
+	/* no reply of the backend can cross the end: nothing is remembered */
+	MGMT_BE_REPLY_END_FORGET,
+	/* the commit is remembered for the backend's reply */
+	MGMT_BE_REPLY_END_REMEMBER,
+	/* it would pass the bound: the list is emptied, the connection closed */
+	MGMT_BE_REPLY_END_CLOSE,
+};
+
+/*
+ * The commit @txn_id ends while the backend is in state @state: remember it
+ * in @ended for the backend's reply, or not, or empty @ended because the
+ * backend owes too many answers. A remembered commit stays until the
+ * backend acknowledges the end (mgmt_be_reply_ended_ack()) or its
+ * connection goes.
+ */
+extern enum mgmt_be_reply_end mgmt_be_reply_end(struct mgmt_be_reply_ended *ended,
+						enum mgmt_be_reply_txn state, uint64_t txn_id);
+
+/* Forget the @n oldest commits of @ended (struct mgmt_be_reply_answer, acked). */
+extern void mgmt_be_reply_ended_ack(struct mgmt_be_reply_ended *ended, size_t n);
+
+/* The remembered commits, oldest first, for mgmt_be_reply_decide(). */
+static inline const uint64_t *mgmt_be_reply_ended_ids(const struct mgmt_be_reply_ended *ended)
+{
+	return ended->ids + ended->first;
+}
+
 extern const char *mgmt_be_reply_kind_name(enum mgmt_be_reply_kind kind);
 extern const char *mgmt_be_reply_txn_name(enum mgmt_be_reply_txn state);
 
