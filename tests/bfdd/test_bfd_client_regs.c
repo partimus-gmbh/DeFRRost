@@ -20,13 +20,17 @@
  * held it at the last check stays on it, and no deregistration or update
  * arrives for a registration bfdd does not hold. Single-hop users without
  * interface (W), on eth0 and on eth1, and multi-hop users from source S or
- * T. Events per user: install, update (other settings: profile, timers, and
+ * T or from an automatic source: the source of zebra's resolution of the
+ * gateway, which lib keeps in one cache entry for all such users while one
+ * of them is configured (a new entry is unresolved). Events per user: install, update (other settings: profile, timers, and
  * a multi-hop user's interface and hop count, which its registration does
  * not carry), uninstall, free (a new user takes its place), tuple change
  * (the next interface or source); and the event loop runs, bfdd forgets the
  * client and asks for its sessions again (replay), shutdown (after it, lib
  * sends nothing), bfdd reports Up for every registration it holds (each
- * user that wants one is Up then).
+ * user that wants one is Up then); with automatic users also zebra
+ * resolves the gateway through S, then through T (an answer), or not at
+ * all (a loss), and lib's zclient reads that from its socket.
  *
  * States: a change of a user's tuple forgets the state bfdd reported for
  * the old one (unknown, and unknown is the previous state of the next
@@ -81,9 +85,18 @@ enum shape {
 	SHAPE_ETH1,
 	SHAPE_S,
 	SHAPE_T,
+	/* the source of the gateway's resolution, shared by all such users */
+	SHAPE_AUTO,
 };
 
-static const char *const shape_names[] = { "W", "eth0", "eth1", "S", "T" };
+static const char *const shape_names[] = { "W", "eth0", "eth1", "S", "T", "auto" };
+
+/* zebra's resolution of the gateway as lib's cache entry holds it */
+enum resolution {
+	RESOLVED_NONE,
+	RESOLVED_S,
+	RESOLVED_T,
+};
 
 struct space {
 	const char *name;
@@ -112,6 +125,8 @@ static int zebra_end = -1;
 
 static struct in_addr gateway[GATEWAYS];
 static struct in_addr source_s, source_t;
+/* the interfaces the gateway resolves through, with S and T as their addresses */
+static const ifindex_t index_s = 10, index_t = 11;
 
 /* bfdd's registrations of this client, each with the number it got at its start */
 static struct {
@@ -122,6 +137,10 @@ static struct {
 static int nregs;
 static unsigned int serials;
 static bool shut_down;
+/* lib's cache entry of the gateway: whether an automatic user holds one, its resolution */
+static bool entry_held;
+static enum resolution entry_resolution;
+static unsigned int nht_answers;
 static const char *fault;
 
 static struct user {
@@ -174,12 +193,14 @@ static enum shape shape_next(enum shape shape)
 	case SHAPE_S:
 		return SHAPE_T;
 	case SHAPE_T:
+		return SHAPE_AUTO;
+	case SHAPE_AUTO:
 		return SHAPE_S;
 	}
 	return shape;
 }
 
-/* The tuple lib holds for a user; false when the user is not complete (sends nothing). */
+/* The tuple lib holds for a user; false when the user was not configured. */
 static bool user_tuple(int u, struct tuple *t)
 {
 	const struct user *us = &users[u];
@@ -204,13 +225,33 @@ static bool user_tuple(int u, struct tuple *t)
 	case SHAPE_T:
 		t->src = source_t;
 		break;
+	case SHAPE_AUTO:
+		if (entry_resolution == RESOLVED_S)
+			t->src = source_s;
+		else if (entry_resolution == RESOLVED_T)
+			t->src = source_t;
+		break;
 	}
 	return true;
 }
 
+/* The cache entry exists while an automatic user is configured: a new one is unresolved. */
+static void entry_track(void)
+{
+	bool held = false;
+
+	for (int u = 0; u < sp->users; u++)
+		if (users[u].configured && users[u].shape == SHAPE_AUTO)
+			held = true;
+	if (held && !entry_held)
+		entry_resolution = RESOLVED_NONE;
+	entry_held = held;
+}
+
+/* configured, asked to be installed, and complete: a multi-hop registration needs a source */
 static bool user_wants(int u, struct tuple *t)
 {
-	return user_tuple(u, t) && users[u].requested;
+	return user_tuple(u, t) && users[u].requested && (!t->mhop || t->src.s_addr != INADDR_ANY);
 }
 
 static bool tuple_same(const struct tuple *a, const struct tuple *b)
@@ -433,7 +474,7 @@ static void configure(int u)
 	else if (us->shape == SHAPE_T)
 		src = &source_t;
 
-	bfd_sess_set_auto_source(bsp, false);
+	bfd_sess_set_auto_source(bsp, us->shape == SHAPE_AUTO);
 	bfd_sess_set_ipv4_addrs(bsp, src, &gateway[0]);
 	if (single_hop)
 		bfd_sess_set_interface(bsp, us->shape == SHAPE_W ? NULL : shape_names[us->shape]);
@@ -598,6 +639,81 @@ static void bfdd_reports_up(void)
 			fail("a user of a registration bfdd reports Up is not Up");
 }
 
+/* lib's zclient has read one message zebra wrote: the client's NHT callback, as staticd's */
+static void nht_update(struct vrf *vrf, struct prefix *match, struct zapi_route *route)
+{
+	nht_answers++;
+	bfd_nht_update(match, route);
+}
+
+/*
+ * zebra resolves the gateway in vrf_id, through the interface of index
+ * ifindex, or not at all (0), and lib's zclient reads it from its socket.
+ */
+static void zebra_resolves(vrf_id_t vrf_id, ifindex_t ifindex)
+{
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+	unsigned int seen = nht_answers;
+	struct zapi_nexthop znh = {};
+	struct event ev;
+	size_t len;
+
+	zclient_create_header(s, ZEBRA_NEXTHOP_UPDATE, vrf_id);
+	stream_putl(s, 0);
+	stream_putw(s, SAFI_UNICAST);
+	/* the prefix lib asked for, the route it resolves through */
+	stream_putw(s, AF_INET);
+	stream_putc(s, IPV4_MAX_BITLEN);
+	stream_put_in_addr(s, &gateway[0]);
+	stream_putw(s, AF_INET);
+	stream_putc(s, IPV4_MAX_BITLEN);
+	stream_put_in_addr(s, &gateway[0]);
+	stream_putc(s, ZEBRA_ROUTE_CONNECT);
+	stream_putw(s, 0);
+	stream_putc(s, 0);
+	stream_putl(s, 0);
+	stream_putw(s, ifindex ? 1 : 0);
+	if (ifindex) {
+		znh.type = NEXTHOP_TYPE_IFINDEX;
+		znh.ifindex = ifindex;
+		znh.vrf_id = vrf_id;
+		zapi_nexthop_encode(s, &znh, 0, 0);
+	}
+	stream_putw_at(s, 0, stream_get_endp(s));
+	len = stream_get_endp(s);
+	if (write(zebra_end, STREAM_DATA(s), len) != (ssize_t)len)
+		fail("zebra cannot write to lib");
+	stream_free(s);
+	while (!fault && nht_answers == seen) {
+		if (zc->sock < 0 || !event_fetch(loop, &ev)) {
+			fail("lib's zclient lost zebra");
+			return;
+		}
+		event_call(&ev);
+	}
+	run_loop();
+}
+
+/* zebra resolves the gateway through the other source: S first, then T, then S again */
+static void zebra_answers(void)
+{
+	bool to_s = entry_resolution != RESOLVED_S;
+
+	run_loop();
+	zebra_resolves(VRF_DEFAULT, to_s ? index_s : index_t);
+	if (entry_held)
+		entry_resolution = to_s ? RESOLVED_S : RESOLVED_T;
+}
+
+/* zebra loses the gateway's resolution */
+static void zebra_loses(void)
+{
+	run_loop();
+	zebra_resolves(VRF_DEFAULT, 0);
+	if (entry_held)
+		entry_resolution = RESOLVED_NONE;
+}
+
 static void shutdown_begins(void)
 {
 	run_loop();
@@ -620,6 +736,9 @@ static const struct global_event count_events[] = {
 	{ "bfdd forgets", bfdd_forgets },
 	{ "shutdown", shutdown_begins },
 	{ "bfdd reports Up", bfdd_reports_up },
+	/* the spaces with an automatic source only */
+	{ "zebra answers", zebra_answers },
+	{ "zebra loses", zebra_loses },
 };
 
 static int per_user(void)
@@ -634,6 +753,10 @@ static const struct global_event *globals(int *n)
 		return selection_events;
 	}
 	*n = array_size(count_events);
+	for (int u = 0; u < sp->users; u++)
+		if (sp->shapes[u] == SHAPE_AUTO)
+			return count_events;
+	*n -= 2;
 	return count_events;
 }
 
@@ -774,6 +897,7 @@ static void event_do(int e)
 		report = g->run == bfdd_reports_up;
 		g->run();
 	}
+	entry_track();
 	event_effects(&b, report);
 	if (e >= sp->users * per_user())
 		check();
@@ -816,6 +940,8 @@ static void sequence_run(const int *seq, int steps)
 	fault = NULL;
 	nregs = 0;
 	shut_down = false;
+	entry_held = false;
+	entry_resolution = RESOLVED_NONE;
 	bfd_protocol_integration_set_shutdown(false);
 	for (int g = 0; g < GATEWAYS; g++)
 		was_serial[g] = 0;
@@ -832,6 +958,7 @@ static void sequence_run(const int *seq, int steps)
 		before_take(&b);
 		for (int u = 0; u < sp->users; u++)
 			configure(u);
+		entry_track();
 		event_effects(&b, false);
 	}
 	run_loop();
@@ -887,6 +1014,16 @@ static unsigned long space_run(int first, bool *ok)
 
 /* --- the world of one child: lib's zclient connected to the program --- */
 
+static void interface_with_address(const char *name, ifindex_t ifindex, const char *address)
+{
+	struct interface *ifp = if_get_by_name(name, VRF_DEFAULT, VRF_DEFAULT_NAME);
+	struct prefix p;
+
+	if_set_index(ifp, ifindex);
+	str2prefix(address, &p);
+	connected_add_by_prefix(ifp, &p, NULL);
+}
+
 static void world_make(void)
 {
 	char dir[] = "/tmp/bfd-client-regs.XXXXXX";
@@ -904,6 +1041,8 @@ static void world_make(void)
 	vrf_init(NULL, NULL, NULL, NULL);
 	if_set_index(if_get_by_name("eth0", VRF_DEFAULT, VRF_DEFAULT_NAME), 2);
 	if_set_index(if_get_by_name("eth1", VRF_DEFAULT, VRF_DEFAULT_NAME), 3);
+	interface_with_address("up0", index_s, "10.0.9.1/24");
+	interface_with_address("up1", index_t, "10.0.8.1/24");
 
 	if (!mkdtemp(dir)) {
 		printf("mkdtemp: %s\n", safe_strerror(errno));
@@ -920,6 +1059,7 @@ static void world_make(void)
 	zclient_addr_len = addr_len;
 
 	zc = zclient_new(loop, &zclient_options_default, NULL, 0);
+	zc->nexthop_update = nht_update;
 	if (zclient_start(zc) != 0) {
 		printf("zclient_start failed\n");
 		exit(1);
@@ -972,24 +1112,24 @@ static const struct space spaces[] = {
 			   4,
 			   false,
 			   { SHAPE_W, SHAPE_ETH0, SHAPE_ETH1 } },
-	[MULTI_HOP_2] = { "counts: multi-hop users from S and T",
+	[MULTI_HOP_2] = { "counts: multi-hop users from an automatic source and S",
 			  COUNT,
 			  2,
 			  5,
 			  true,
-			  { SHAPE_S, SHAPE_T } },
-	[MULTI_HOP_3] = { "counts: multi-hop users from S, T and S",
+			  { SHAPE_AUTO, SHAPE_S } },
+	[MULTI_HOP_3] = { "counts: multi-hop users from an automatic source, S and an automatic source",
 			  COUNT,
 			  3,
 			  4,
 			  true,
-			  { SHAPE_S, SHAPE_T, SHAPE_S } },
+			  { SHAPE_AUTO, SHAPE_S, SHAPE_AUTO } },
 };
 
 /* the events of a count space by name: a user's, and the space's own after them */
 enum { INSTALLS, UPDATES, UNINSTALLS, GOES, CHANGES };
 #define USER(u, what) ((u) * 5 + (what))
-enum { LOOP = 100, FORGETS, SHUTDOWN, REPORTS_UP };
+enum { LOOP = 100, FORGETS, SHUTDOWN, REPORTS_UP, ANSWERS, LOSES };
 
 /* one sequence of a space, named for what it shows */
 static const struct scenario {
@@ -1006,7 +1146,19 @@ static const struct scenario {
 	  { USER(0, CHANGES), USER(0, UPDATES), -1 } },
 	{ "a multi-hop interface and hop count keep the registration and Up",
 	  MULTI_HOP_2,
-	  { LOOP, REPORTS_UP, USER(0, UPDATES), LOOP, -1 } },
+	  { LOOP, REPORTS_UP, USER(1, UPDATES), LOOP, -1 } },
+	{ "a user joining a resolved source takes it",
+	  MULTI_HOP_3,
+	  { ANSWERS, USER(2, GOES), USER(2, INSTALLS), USER(0, GOES), USER(1, GOES), -1 } },
+	{ "a new source installs only the users that asked",
+	  MULTI_HOP_2,
+	  { ANSWERS, USER(0, UNINSTALLS), LOOP, ANSWERS, -1 } },
+	{ "a settings change keeps a learned source",
+	  MULTI_HOP_2,
+	  { USER(1, GOES), ANSWERS, USER(0, UPDATES), LOOP, -1 } },
+	{ "a lost resolution ends the registration and clears the source",
+	  MULTI_HOP_2,
+	  { USER(1, GOES), ANSWERS, LOOP, LOSES, -1 } },
 };
 
 /* one child: a space's sequences with one first event */
