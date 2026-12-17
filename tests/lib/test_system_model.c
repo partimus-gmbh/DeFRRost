@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * frr-system applied by lib, commit by commit, beside frr-host and
- * frr-logging:
+ * frr-system applied by lib, commit by commit, beside frr-host:
  * - the name, the domain and allow-reserved-ranges take effect, unset
  *   gives back the system's name, and a switch to frr-host's settings and
  *   back in one commit leaves the settings of the model that holds them;
  * - the logging is made from the whole tree: a log file with a severity
  *   and the timestamp precision, which also reaches the file of the start
  *   option --log file:, a path changed, the filtered file and its texts,
- *   the message options, command logging, and a switch from frr-system's
- *   logging to frr-logging's and back in one commit;
+ *   the message options, command logging, and the file, stdout and the
+ *   filtered file changed together in one commit;
  * - 'clear log cmdline-targets' removes the start option's file and
  *   leaves the configuration's;
  * - the record format that 'show logging' prints and the live monitor
@@ -172,7 +171,6 @@ static void reserved_cases(void)
 }
 
 #define SYS_LOGGING(body) "{\"frr-system:system\": {\"logging\": {" body "}}}"
-#define FRR_LOGGING(body) "{\"frr-logging:logging\": {" body "}}"
 
 static void logging_cases(void)
 {
@@ -214,18 +212,18 @@ static void logging_cases(void)
 	      zlog_get_prefix_ec() && zlog_get_prefix_xid() && !vty_log_commands &&
 		      !zt_file.record_priority && zt_file_cmdline.ts_subsec == 0);
 
-	commitf(FRR_LOGGING("\"file\": {\"filename\": \"%s/c.log\"}, \"stdout\": {"
+	commitf(SYS_LOGGING("\"file\": {\"path\": \"%s/c.log\"}, \"stdout\": {"
 			    "}, \"timestamp-precision\": 3"),
 		dir);
 	texts[0] = '\0';
 	zlog_filter_dump(texts, sizeof(texts));
-	check("logging: from frr-system to frr-logging in one commit",
+	check("logging: the file and stdout made, the filtered file removed in one commit",
 	      file_is(&zt_file, "c.log", LOG_DEBUG, 3) &&
 		      zt_filterfile.parent.prio_min == ZLOG_DISABLED && !texts[0] &&
 		      zt_stdout_file.prio_min == LOG_DEBUG);
 
 	commitf(SYS_LOGGING("\"file\": {\"path\": \"%s/a.log\", \"severity\": \"error\"}"), dir);
-	check("logging: from frr-logging to frr-system in one commit",
+	check("logging: the file's severity set, stdout removed in one commit",
 	      file_is(&zt_file, "a.log", LOG_ERR, 0) && zt_stdout_file.prio_min == ZLOG_DISABLED);
 
 	clear_cmdline_targets();
@@ -309,11 +307,11 @@ static void record_format_cases(void)
 	check("record format: frr-system's without a log file, the start option's file",
 	      file_is(&zt_file_cmdline, "start.log", LOG_INFO, 6));
 
-	commit(FRR_LOGGING("\"timestamp-precision\": 3"));
-	check("record format: frr-logging's without a log file, shown",
+	commit(SYS_LOGGING("\"timestamp-precision\": 3"));
+	check("record format: changed without a log file, shown",
 	      shows((const char *const[]){ "Timestamp precision: 3", "Record priority: disabled",
 					   "Record severity: disabled", NULL }));
-	check("record format: frr-logging's without a log file, the live monitor's",
+	check("record format: changed without a log file, the live monitor's",
 	      live_precision() == 3);
 
 	commit("{}");

@@ -3660,7 +3660,7 @@ void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const mod
 
 	yang_init(true, explicit_compile, load_library);
 
-	/* needed for frr-logging */
+	/* needed for frr-system */
 	assert(yang_module_load("ietf-syslog-types", NULL));
 
 	/* Load YANG modules into libyang */

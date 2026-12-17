@@ -62,15 +62,12 @@ extern void log_format_get(struct log_format *format);
 
 /*
  * Apply the logging settings of tree, the whole configuration (NULL:
- * empty): frr-system's logging when it holds something, else
- * frr-logging's. A file that cannot be opened is logged, errmsg (may be
- * NULL) says which.
+ * empty): frr-system's logging. A file that cannot be opened is logged,
+ * errmsg (may be NULL) says which.
  */
 extern void log_settings_apply_tree(const struct lyd_node *tree, char *errmsg, size_t errmsg_len);
 
 void clear_cmdline_targets(void);
-
-extern struct frr_yang_module_info frr_logging_cli_info;
 
 #ifdef __cplusplus
 }

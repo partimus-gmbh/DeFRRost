@@ -23,16 +23,16 @@ CASES = [
     "logging: the message options and command logging",
     "logging: the filtered file and its texts",
     "logging: options removed take their defaults",
-    "logging: from frr-system to frr-logging in one commit",
-    "logging: from frr-logging to frr-system in one commit",
+    "logging: the file and stdout made, the filtered file removed in one commit",
+    "logging: the file's severity set, stdout removed in one commit",
     "logging: clear removes the start option's file",
     "logging: clear leaves the configuration's file",
     "logging: all removed",
     "record format: frr-system's without a log file, shown",
     "record format: frr-system's without a log file, the live monitor's",
     "record format: frr-system's without a log file, the start option's file",
-    "record format: frr-logging's without a log file, shown",
-    "record format: frr-logging's without a log file, the live monitor's",
+    "record format: changed without a log file, shown",
+    "record format: changed without a log file, the live monitor's",
 ] + [
     "reserved ranges: frr-system %s, frr-host %s" % (sys, old)
     for sys in ("unset", "false", "true")

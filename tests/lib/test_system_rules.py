@@ -51,38 +51,6 @@ HOST_HOST = [
     "allow-reserved-ranges",
     "allow-reserved-ranges set to its default",
 ]
-SYSTEM_LOGGING = [
-    "stdout",
-    "syslog",
-    "file",
-    "filtered-file",
-    "timestamp-precision",
-    "record-priority",
-    "record-severity",
-    "error-category",
-    "unique-id",
-    "immediate",
-    "commands",
-    "backtrace",
-    "timestamp-precision set to its default",
-]
-LOGGING_LOGGING = [
-    "stdout",
-    "syslog",
-    "file",
-    "filtered-file",
-    "filter-text",
-    "daemon-file",
-    "facility",
-    "record-priority",
-    "record-severity",
-    "timestamp-precision",
-    "error-category",
-    "unique-id",
-    "immediate-mode",
-    "uid-backtrace",
-    "timestamp-precision set to its default",
-]
 
 
 def pairs(area, one_model, one, two_model, two):
@@ -107,13 +75,11 @@ def pairs(area, one_model, one, two_model, two):
 
 
 CASES += pairs("host", "frr-system", SYSTEM_HOST, "frr-host", HOST_HOST)
-CASES += pairs("logging", "frr-system", SYSTEM_LOGGING, "frr-logging", LOGGING_LOGGING)
 
 CASES += [
-    "areas: frr-system's host settings beside frr-logging",
     "areas: frr-system's logging beside frr-host",
-    "areas: frr-key-chain beside frr-host and frr-logging",
-    "not counted: frr-system's containers written empty beside both old models",
+    "areas: frr-key-chain beside frr-host",
+    "not counted: frr-system's containers written empty beside frr-host",
     "not counted: the removal of frr-host's last setting beside frr-system",
     "lifetime: a send lifetime that ends before it starts",
     "lifetime: an accept lifetime that ends before it starts",

@@ -56,7 +56,6 @@ FILTER = "/frr-filter:lib"
 ROUTE_MAP = "/frr-route-map:lib"
 HOST = "/frr-host:host"
 SYSTEM = "/frr-system:system"
-LOGGING = "/frr-logging:logging"
 FRR_KEY_CHAINS = "/frr-key-chain:key-chains"
 SERVICES = "/frr-services:services"
 L3VPN = SERVICES + "/l3vpn"
@@ -73,7 +72,6 @@ EXPECTED = {
             FILTER,
             "/frr-host:host",
             SYSTEM,
-            "/frr-logging:logging",
             ROUTE_MAP,
             "/frr-router:router",
             "/frr-interface:lib",
@@ -94,7 +92,6 @@ EXPECTED = {
         "config": {
             "/frr-host:host",
             SYSTEM,
-            "/frr-logging:logging",
             FILTER,
             "/frr-vrf:lib",
             "/frr-interface:lib",
@@ -108,7 +105,6 @@ EXPECTED = {
         "config": {
             "/frr-host:host",
             SYSTEM,
-            "/frr-logging:logging",
             "/frr-bgp:bgp",
             "/frr-bgp-policy:bgp-policy",
             FILTER,
@@ -132,7 +128,6 @@ EXPECTED = {
             DEFAULTS,
             "/frr-host:host",
             SYSTEM,
-            "/frr-logging:logging",
             "/frr-interface:lib",
             L3VPN + "/vrf",
             L3VPN + "/vpls/irb",
@@ -147,7 +142,6 @@ EXPECTED = {
             DEFAULTS,
             HOST,
             SYSTEM,
-            LOGGING,
             FRR_KEY_CHAINS,
         },
         "rpc": {"/frr-logging"},
@@ -159,7 +153,6 @@ EXPECTED = {
             DEFAULTS,
             HOST,
             SYSTEM,
-            LOGGING,
             FRR_KEY_CHAINS,
         },
         "rpc": {"/frr-logging"},
@@ -171,7 +164,6 @@ EXPECTED = {
             DEFAULTS,
             "/frr-host:host",
             SYSTEM,
-            "/frr-logging:logging",
             "/frr-isisd:isis",
             "/frr-interface:lib",
             FRR_KEY_CHAINS,
@@ -189,7 +181,6 @@ EXPECTED = {
             DEFAULTS,
             "/frr-host:host",
             SYSTEM,
-            "/frr-logging:logging",
             "/frr-bfd:bfd",
             L3VPN + "/vrf",
             L3VPN + "/frr-bfd:bfd",
@@ -199,11 +190,11 @@ EXPECTED = {
         "rpc": {"/frr-logging"},
     },
     "pbrd": {
-        "config": {FILTER, DEFAULTS, HOST, SYSTEM, LOGGING},
+        "config": {FILTER, DEFAULTS, HOST, SYSTEM},
         "rpc": {"/frr-logging"},
     },
     "sharpd": {
-        "config": {FILTER, DEFAULTS, HOST, SYSTEM, LOGGING},
+        "config": {FILTER, DEFAULTS, HOST, SYSTEM},
         "rpc": {"/frr-logging"},
     },
 }

@@ -4,17 +4,14 @@ module frr-logging {
   namespace "http://frrouting.org/yang/frr-logging";
   prefix frr-logging;
 
-  import ietf-syslog-types {
-    prefix syslogtypes;
-  }
-
   organization
     "FRRouting";
   contact
     "FRR Users List:       <mailto:frog@lists.frrouting.org>
      FRR Development List: <mailto:dev@lists.frrouting.org>";
   description
-    "This module defines logging configuration for FRR.
+    "This module defines the logging RPCs of FRR. The logging
+     configuration is frr-system's.
 
      Copyright 2025 LabN Consulting L.L.C
 
@@ -41,159 +38,17 @@ module frr-logging {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-17 {
+    description
+      "The logging configuration removed: frr-system holds it.";
+    reference "FRRouting";
+  }
+
   revision 2025-06-07 {
     description "Initial revision.";
     reference "FRRouting";
   }
 
-  typedef syslog-format {
-    type enumeration {
-      enum rfc5424 {
-        description "RFC5424 syslog format.";
-      }
-      enum rfc3164 {
-        description "RFC3164 syslog format.";
-      }
-      enum local-syslogd {
-        description "Local syslogd format without hostname.";
-      }
-      enum journald {
-        description "systemd journald native format.";
-      }
-    }
-    description "Log message formatting.";
-  }
-
-  container logging {
-    description "Logging configuration.";
-
-    container stdout {
-      presence "Enable stdout logging";
-      description "Logging to stdout.";
-      leaf level {
-        type syslogtypes:severity;
-        default debug;
-        description "Lowest level for which to log to stdout.";
-      }
-    }
-
-    container syslog {
-      presence "Enable syslog logging";
-      description "Logging to syslog.";
-      leaf level {
-        type syslogtypes:severity;
-        default debug;
-        description "Lowest level for which to log to syslog.";
-      }
-    }
-
-    container file {
-      description "Logging to a file.";
-      leaf filename {
-        type string;
-        description "Log filename.";
-      }
-      leaf level {
-        type syslogtypes:severity;
-        default debug;
-        description "Lowest level for which to log to the file.";
-      }
-    }
-
-    container filtered-file {
-      description
-        "Log messages to a file, filtering out messages that match any of the
-         filter-text entries.";
-      leaf filename {
-        type string;
-        description "Log filename.";
-      }
-      leaf level {
-        type syslogtypes:severity;
-        default debug;
-        description "Lowest level for which to log to the filtered file.";
-      }
-    }
-
-    leaf-list filter-text {
-      type string;
-      description "Log message filters.";
-    }
-
-    list daemon-file {
-      key daemon;
-      description "Per-daemon log files.";
-      leaf daemon {
-        type string;
-        description "Name of the daemon.";
-      }
-      leaf filename {
-        type string;
-        mandatory true;
-        description "Log filename.";
-      }
-      leaf level {
-        type syslogtypes:severity;
-        default debug;
-        description "Lowest level for which to log to the daemon log file.";
-      }
-    }
-
-    leaf facility {
-      type identityref {
-        base syslogtypes:syslog-facility;
-      }
-      default syslogtypes:daemon;
-      description "Syslog facility.";
-    }
-
-    leaf record-priority {
-      type boolean;
-      default false;
-      description "Include priority tag in non-syslog messages.";
-    }
-
-    leaf record-severity {
-      type boolean;
-      default false;
-      description "Include severity tag in non-syslog messages.";
-    }
-
-    leaf timestamp-precision {
-      type uint8 {
-        range 0..6;
-      }
-      default 0;
-      description "Timestamp precision for log messages.";
-    }
-
-    leaf error-category {
-      type boolean;
-      default true;
-      description "Prefix log messages with error category.";
-    }
-
-    leaf unique-id {
-      type boolean;
-      default true;
-      description "Prefix log messages with unique identifier.";
-    }
-
-    leaf immediate-mode {
-      type boolean;
-      default false;
-      description "Use unbuffered log output.";
-    }
-
-    list uid-backtrace {
-      key uid;
-      description "Log message IDs with backtraces enabled.";
-      leaf uid {
-        type string;
-        description "Unique log message identifier.";
-      }
-    }
-  }
   rpc clear-cmdline-targets {
     description
       "Clear command line logging targets.";

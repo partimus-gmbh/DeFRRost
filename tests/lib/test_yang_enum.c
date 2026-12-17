@@ -138,7 +138,7 @@ static void value(const char *name, int got, int want)
 	result(name, got == want);
 }
 
-/* every module the daemons embed, ietf-syslog-types first for frr-logging */
+/* every module the daemons embed, ietf-syslog-types first for frr-system */
 static const char *const models[] = {
 	"ietf-syslog-types",
 	"frr-affinity-map",

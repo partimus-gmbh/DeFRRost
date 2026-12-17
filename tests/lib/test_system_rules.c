@@ -4,9 +4,8 @@
  * them, on trees of the real modules:
  * - each refusal of the schema comes with libyang's text, the trees that
  *   set every node are accepted;
- * - one model at a time, per area: the host settings of frr-system beside
- *   those of frr-host, the logging of frr-system beside frr-logging are
- *   refused, naming both, for every node that counts and from either side of a
+ * - one model at a time for the host settings: those of frr-system
+ *   beside those of frr-host are refused, naming both, for every node that counts and from either side of a
  *   change. A switch from one model to the other in one change passes.
  *   Leaves at their implicit default do not count, a leaf set to its
  *   default does;
@@ -319,46 +318,6 @@ static const struct side_node host_host[] = {
 	  "\"frr-host:host\": {\"allow-reserved-ranges\": false}" },
 };
 
-/* frr-system's logging */
-static const struct side_node system_logging[] = {
-	{ "stdout", LOGGING("\"stdout\": {}") },
-	{ "syslog", LOGGING("\"syslog\": {\"severity\": \"error\"}") },
-	{ "file", LOGGING("\"file\": {\"path\": \"/tmp/frr.log\"}") },
-	{ "filtered-file",
-	  LOGGING("\"filtered-file\": {\"path\": \"/tmp/f.log\", \"debug-text\": [\"x\"]}") },
-	{ "timestamp-precision", LOGGING("\"timestamp-precision\": 3") },
-	{ "record-priority", LOGGING("\"record-priority\": true") },
-	{ "record-severity", LOGGING("\"record-severity\": true") },
-	{ "error-category", LOGGING("\"error-category\": false") },
-	{ "unique-id", LOGGING("\"unique-id\": false") },
-	{ "immediate", LOGGING("\"immediate\": true") },
-	{ "commands", LOGGING("\"commands\": true") },
-	{ "backtrace", LOGGING("\"backtrace\": [{\"message-id\": \"SH01T-A4ZN0\"}]") },
-	{ "timestamp-precision set to its default", LOGGING("\"timestamp-precision\": 0") },
-};
-
-#define FRR_LOGGING(body) "\"frr-logging:logging\": {" body "}"
-
-/* frr-logging's settings */
-static const struct side_node logging_logging[] = {
-	{ "stdout", FRR_LOGGING("\"stdout\": {}") },
-	{ "syslog", FRR_LOGGING("\"syslog\": {}") },
-	{ "file", FRR_LOGGING("\"file\": {\"filename\": \"/tmp/frr.log\"}") },
-	{ "filtered-file", FRR_LOGGING("\"filtered-file\": {\"filename\": \"/tmp/f.log\"}") },
-	{ "filter-text", FRR_LOGGING("\"filter-text\": [\"x\"]") },
-	{ "daemon-file",
-	  FRR_LOGGING("\"daemon-file\": [{\"daemon\": \"bgpd\", \"filename\": \"/tmp/b.log\"}]") },
-	{ "facility", FRR_LOGGING("\"facility\": \"ietf-syslog-types:local0\"") },
-	{ "record-priority", FRR_LOGGING("\"record-priority\": true") },
-	{ "record-severity", FRR_LOGGING("\"record-severity\": true") },
-	{ "timestamp-precision", FRR_LOGGING("\"timestamp-precision\": 6") },
-	{ "error-category", FRR_LOGGING("\"error-category\": false") },
-	{ "unique-id", FRR_LOGGING("\"unique-id\": false") },
-	{ "immediate-mode", FRR_LOGGING("\"immediate-mode\": true") },
-	{ "uid-backtrace", FRR_LOGGING("\"uid-backtrace\": [{\"uid\": \"SH01T-A4ZN0\"}]") },
-	{ "timestamp-precision set to its default", FRR_LOGGING("\"timestamp-precision\": 0") },
-};
-
 /*
  * For each pair of a node of one side and one of the other: each alone
  * passes, both in one change, one then the other, and the other then the
@@ -406,23 +365,17 @@ static void one_model_cases(void)
 {
 	pair_cases("host", "frr-system", system_host, array_size(system_host), "frr-host",
 		   host_host, array_size(host_host));
-	pair_cases("logging", "frr-system", system_logging, array_size(system_logging),
-		   "frr-logging", logging_logging, array_size(logging_logging));
 }
 
 static void not_counted_cases(void)
 {
-	accepted("areas: frr-system's host settings beside frr-logging", "{}",
-		 "{" SYS("\"name\": \"r1\"") ", " FRR_LOGGING("\"stdout\": {}") "}");
 	accepted("areas: frr-system's logging beside frr-host", "{}",
 		 "{" LOGGING("\"stdout\": {}") ", \"frr-host:host\": {\"hostname\": \"r1\"}}");
-	accepted("areas: frr-key-chain beside frr-host and frr-logging", "{}",
+	accepted("areas: frr-key-chain beside frr-host", "{}",
 		 "{" CHAINS(CHAIN("kc1", KEY("1", ""))) ", \"frr-host:host\": {"
-							"\"hostname\": \"r1\"}, " FRR_LOGGING(
-								"\"stdout\": {}") "}");
-	accepted("not counted: frr-system's containers written empty beside both old models", "{}",
-		 "{" SYS("\"logging\": {}") ", \"frr-host:host\": {\"hostname\": \"r1\"}, " FRR_LOGGING(
-			 "\"stdout\": {}") "}");
+							"\"hostname\": \"r1\"}}");
+	accepted("not counted: frr-system's containers written empty beside frr-host", "{}",
+		 "{" SYS("\"logging\": {}") ", \"frr-host:host\": {\"hostname\": \"r1\"}}");
 	accepted("not counted: the removal of frr-host's last setting beside frr-system",
 		 "{\"frr-host:host\": {\"hostname\": \"r1\"}}", "{" SYS("\"name\": \"r1\"") "}");
 }

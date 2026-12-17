@@ -2,16 +2,14 @@
 /*
  * frr-system, see system_model.h.
  *
- * One model at a time, per area: the host settings are frr-system's (its
+ * One model at a time for the host settings: they are frr-system's (its
  * leaves name, domain-name and allow-reserved-ranges) or frr-host's
- * (every node below /frr-host:host), the logging is frr-system's (every
- * node below /frr-system:system/logging) or frr-logging's (every node
- * below /frr-logging:logging). A tree where both models hold something of
- * one area is refused. A node holds something when it is set: a leaf at
- * its implicit default holds nothing, one set to its default does. The
- * rule runs for a change of frr-system and, through validate_on, for a
- * change of frr-host or frr-logging alone, so the side the commit came
- * from does not matter. mgmtd runs it before any daemon sees the change.
+ * (every node below /frr-host:host). A tree where both models hold
+ * something of them is refused. A node holds something when it is set: a
+ * leaf at its implicit default holds nothing, one set to its default
+ * does. The rule runs for a change of frr-system and, through
+ * validate_on, for a change of frr-host alone, so the side the commit
+ * came from does not matter. mgmtd runs it before any daemon sees the change.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -23,8 +21,6 @@
 #include "northbound.h"
 #include "system_model.h"
 #include "yang.h"
-
-#define SYSTEM_MODEL_LOGGING SYSTEM_MODEL_TOP "/logging"
 
 /* The first of frr-system's host settings in root that is set. */
 static const struct lyd_node *system_host_first_set(const struct lyd_node *root)
@@ -65,31 +61,25 @@ static int system_validate_candidate(const struct nb_config *candidate,
 {
 	const struct lyd_node *root = candidate->dnode;
 
-	if (nb_one_model_check(system_host_first_set(root), "frr-system",
-			       yang_dnode_first_set(yang_dnode_get(root, "/frr-host:host")),
-			       "frr-host", "the host settings", errmsg, errmsg_len) != NB_OK)
-		return NB_ERR_VALIDATION;
-	return nb_one_model_check(yang_dnode_first_set(yang_dnode_get(root, SYSTEM_MODEL_LOGGING)),
-				  "frr-system",
-				  yang_dnode_first_set(yang_dnode_get(root, "/frr-logging:logging")),
-				  "frr-logging", "the logging settings", errmsg, errmsg_len);
+	return nb_one_model_check(system_host_first_set(root), "frr-system",
+				  yang_dnode_first_set(yang_dnode_get(root, "/frr-host:host")),
+				  "frr-host", "the host settings", errmsg, errmsg_len);
 }
 
 /*
  * XPath: /frr-system:system/logging
  *
  * The logging is one object: the destinations are made from the whole
- * tree, as frr-logging's are (log_settings_apply_tree()).
+ * tree (log_settings_apply_tree()).
  */
 static void system_logging_apply_finish(struct nb_cb_apply_finish_args *args)
 {
 	log_settings_apply_tree(args->tree, args->errmsg, args->errmsg_len);
 }
 
-/* The old models' trees: a change of them alone runs the rule */
+/* frr-host's tree: a change of it alone runs the rule */
 static const char *const system_validate_on[] = {
 	"/frr-host:host",
-	"/frr-logging:logging",
 	NULL,
 };
 

@@ -274,7 +274,6 @@ int main(int argc, char **argv)
 	int opt;
 	int buffer_size = MGMTD_SOCKET_BUF_SIZE;
 
-	frr_logging_merge_cli_to_nb_info();
 	frr_host_merge_cli_to_nb_info();
 
 	frr_preinit(&mgmtd_di, argc, argv);

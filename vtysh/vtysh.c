@@ -5201,7 +5201,6 @@ void vtysh_init_vty(void)
 	install_element(ENABLE_NODE, &vtysh_debug_memstats_cmd);
 	install_element(CONFIG_NODE, &vtysh_debug_memstats_cmd);
 	install_element(ENABLE_NODE, &vtysh_debug_uid_backtrace_cmd);
-	install_element(CONFIG_NODE, &vtysh_debug_uid_backtrace_cmd);
 
 	/* northbound */
 	install_element(ENABLE_NODE, &show_config_running_cmd);

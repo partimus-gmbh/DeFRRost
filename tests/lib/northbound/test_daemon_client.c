@@ -156,7 +156,7 @@ static void print_client(struct mgmt_be_client *client)
 	owns("/frr-route-map:lib/route-map[name='m']");
 	owns("/frr-defaults:defaults/profile");
 	owns("/frr-host:host/hostname");
-	owns("/frr-logging:logging/file/filename");
+	owns("/frr-system:system/logging/file/path");
 	owns("/frr-key-chain:key-chains/key-chain[name='k']");
 }
 

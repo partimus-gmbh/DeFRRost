@@ -31,8 +31,8 @@ struct log_start log_start = {
 
 /*
  * The logging settings of the configuration as last applied, from
- * frr-system or frr-logging. Before any configuration: no destination,
- * the build's timestamp precision.
+ * frr-system. Before any configuration: no destination, the build's
+ * timestamp precision.
  */
 static struct log_settings log_settings;
 static bool log_settings_set;
@@ -327,12 +327,15 @@ static void log_texts_read(struct log_settings *settings, const struct lyd_node 
 	}
 }
 
-/* The settings of frr-system's logging container. */
+/* The settings of frr-system's logging container (NULL: none). */
 static void log_settings_read_system(struct log_settings *settings, const struct lyd_node *logging)
 {
-	const struct lyd_node *filtered = yang_dnode_get(logging, "filtered-file");
+	const struct lyd_node *filtered;
 
 	log_settings_init(settings, 0);
+	if (!logging)
+		return;
+	filtered = yang_dnode_get(logging, "filtered-file");
 	if (yang_dnode_exists(logging, "stdout"))
 		settings->stdout_prio = log_severity(logging, "stdout/severity");
 	if (yang_dnode_exists(logging, "syslog")) {
@@ -353,72 +356,21 @@ static void log_settings_read_system(struct log_settings *settings, const struct
 	settings->commands = log_bool(logging, "commands", false);
 }
 
-/*
- * The settings of frr-logging's tree (NULL: empty). The file of this
- * daemon's entry of daemon-file stands for the log file.
- */
-static void log_settings_read_logging(struct log_settings *settings, const struct lyd_node *logging)
-{
-	const struct lyd_node *own = NULL;
-
-	log_settings_init(settings, 0);
-	if (!logging)
-		return;
-	if (yang_dnode_exists(logging, "stdout"))
-		settings->stdout_prio = log_severity(logging, "stdout/level");
-	if (yang_dnode_exists(logging, "syslog"))
-		settings->syslog_prio = log_severity(logging, "syslog/level");
-	settings->facility = log_facility(logging, "facility");
-	log_file_dest_read(&settings->file, logging, "file/filename", "file/level");
-	if (yang_dnode_existsf(logging, "daemon-file[daemon='%s']", frr_get_progname()))
-		own = yang_dnode_getf(logging, "daemon-file[daemon='%s']", frr_get_progname());
-	if (own)
-		log_file_dest_read(&settings->file, own, "filename", "level");
-	log_file_dest_read(&settings->filtered, logging, "filtered-file/filename",
-			   "filtered-file/level");
-	log_texts_read(settings, logging, "filter-text");
-	if (yang_dnode_exists(logging, "timestamp-precision"))
-		settings->ts_subsec = yang_dnode_get_uint8(logging, "timestamp-precision");
-	settings->record_priority = log_bool(logging, "record-priority", false);
-	settings->record_severity = log_bool(logging, "record-severity", false);
-	settings->error_category = log_bool(logging, "error-category", true);
-	settings->unique_id = log_bool(logging, "unique-id", true);
-	settings->immediate = log_bool(logging, "immediate-mode", false);
-}
-
 void log_settings_apply_tree(const struct lyd_node *tree, char *errmsg, size_t errmsg_len)
 {
-	const struct lyd_node *system = NULL, *logging = NULL;
+	const struct lyd_node *system = NULL;
 	struct log_settings settings;
 
-	if (tree) {
+	if (tree)
 		system = yang_dnode_get(tree, "/frr-system:system/logging");
-		logging = yang_dnode_get(tree, "/frr-logging:logging");
-	}
 	/*
 	 * Read aside and taken over at once: the live monitor reads the format
 	 * from the settings in whichever thread logs.
 	 */
-	if (yang_dnode_first_set(system)) {
-		log_settings_read_system(&settings, system);
-		log_backtraces_apply(system, "backtrace", "message-id");
-	} else {
-		log_settings_read_logging(&settings, logging);
-		log_backtraces_apply(logging, "uid-backtrace", "uid");
-	}
+	log_settings_read_system(&settings, system);
+	log_backtraces_apply(system, "backtrace", "message-id");
 	*log_settings_get() = settings;
 	log_targets_apply(errmsg, errmsg_len);
-}
-
-/*
- * XPath: /frr-logging:logging
- *
- * The logging is one object: the destinations are made from the whole
- * tree, frr-system's or frr-logging's, whichever holds it.
- */
-static void logging_apply_finish(struct nb_cb_apply_finish_args *args)
-{
-	log_settings_apply_tree(args->tree, args->errmsg, args->errmsg_len);
 }
 
 void command_setup_early_logging(const char *dest, const char *level)
@@ -495,7 +447,7 @@ void command_setup_early_logging(const char *dest, const char *level)
 }
 
 /*
- * XPath: /frr-logging:logging/clear-cmdline-targets
+ * XPath: /frr-logging:clear-cmdline-targets
  */
 static int clear_cmdline_targets_rpc(struct nb_cb_rpc_args *args)
 {
@@ -504,11 +456,7 @@ static int clear_cmdline_targets_rpc(struct nb_cb_rpc_args *args)
 }
 
 
-/*
- * frr-logging is one object below its container. The nodes below it are
- * listed for the commands that show them (frr_logging_cli_info), they take
- * no callbacks of their own.
- */
+/* frr-logging holds the logging RPCs */
 struct frr_yang_module_info frr_logging_nb_info = {
 	.name = "frr-logging",
 	.nodes = {
@@ -516,33 +464,6 @@ struct frr_yang_module_info frr_logging_nb_info = {
 			.xpath = "/frr-logging:clear-cmdline-targets",
 			.cbs.rpc = clear_cmdline_targets_rpc,
 		},
-		{
-			.xpath = "/frr-logging:logging",
-			.cbs = {
-				.flags = F_NB_CB_FINISH_OBJECT,
-				.apply_finish = logging_apply_finish,
-			},
-		},
-		{ .xpath = "/frr-logging:logging/stdout" },
-		{ .xpath = "/frr-logging:logging/stdout/level" },
-		{ .xpath = "/frr-logging:logging/syslog" },
-		{ .xpath = "/frr-logging:logging/syslog/level" },
-		{ .xpath = "/frr-logging:logging/file/filename" },
-		{ .xpath = "/frr-logging:logging/file/level" },
-		{ .xpath = "/frr-logging:logging/filtered-file/filename" },
-		{ .xpath = "/frr-logging:logging/filtered-file/level" },
-		{ .xpath = "/frr-logging:logging/filter-text" },
-		{ .xpath = "/frr-logging:logging/daemon-file" },
-		{ .xpath = "/frr-logging:logging/daemon-file/filename" },
-		{ .xpath = "/frr-logging:logging/daemon-file/level" },
-		{ .xpath = "/frr-logging:logging/facility" },
-		{ .xpath = "/frr-logging:logging/record-priority" },
-		{ .xpath = "/frr-logging:logging/record-severity" },
-		{ .xpath = "/frr-logging:logging/timestamp-precision" },
-		{ .xpath = "/frr-logging:logging/error-category" },
-		{ .xpath = "/frr-logging:logging/unique-id" },
-		{ .xpath = "/frr-logging:logging/immediate-mode" },
-		{ .xpath = "/frr-logging:logging/uid-backtrace" },
 		{ .xpath = NULL },
 	},
 };
