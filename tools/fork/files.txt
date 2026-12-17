@@ -145,6 +145,11 @@ mgmtd/mgmt_owner.c
 mgmtd/mgmt_owner.h
 mgmtd/mgmt_stage.c
 mgmtd/mgmt_stage.h
+mgmtd/mgmt_stage_class.c
+mgmtd/mgmt_stage_class.h
+mgmtd/mgmt_stage_class_table.c
+mgmtd/mgmt_stage_lines.c
+mgmtd/mgmt_stage_lines.h
 mgmtd/mgmt_startup.c
 mgmtd/mgmt_startup.h
 mgmtd/mgmt_yang_section.c

@@ -11,6 +11,19 @@ class TestMgmtStageTable(frrtest.TestMultiOut):
 
 # The checks of test_mgmt_stage_table.c, in the order the program prints them.
 CHECKS = [
+    "every installed element has exactly one class",
+    "no class entry is stale",
+    "a model or split entry is attributed",
+    "a block of direct lines holds only direct lines and its exits",
+    "the static SID block stages into the target, nothing direct",
+    "interface eth0 with nothing pending stages and commits nothing",
+    "IS-IS lines that read a leaf a no-line removed stage",
+    "a line vty block is recorded with its nodes, nothing staged",
+    "an open block of direct lines refuses at the last line",
+    "a line unknown in its node refuses, no walking up",
+    "a refused line refuses before it runs",
+    "an exit at the configuration node refuses",
+    "a failed edit refuses with the sticky flag",
     "isis periodic-csnp reads the network type a no-line removed",
     "isis periodic-csnp reads the CSNP interval a no-line removed",
     "isis csnp-interval reads the network type a no-line removed",

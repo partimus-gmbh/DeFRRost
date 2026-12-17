@@ -62,6 +62,9 @@ mgmtd_libmgmtd_a_SOURCES = \
 	mgmtd/mgmt_mdcli_show.c \
 	mgmtd/mgmt_owner.c \
 	mgmtd/mgmt_stage.c \
+	mgmtd/mgmt_stage_class.c \
+	mgmtd/mgmt_stage_class_table.c \
+	mgmtd/mgmt_stage_lines.c \
 	mgmtd/mgmt_vty_frontend.c \
 	mgmtd/mgmt_yang_section.c \
 	# end
@@ -81,6 +84,8 @@ noinst_HEADERS += \
 	mgmtd/mgmt_memory.h \
 	mgmtd/mgmt_owner.h \
 	mgmtd/mgmt_stage.h \
+	mgmtd/mgmt_stage_class.h \
+	mgmtd/mgmt_stage_lines.h \
 	mgmtd/mgmt_txn.h \
 	mgmtd/mgmt_txn_priv.h \
 	zebra/zebra_cli.h \
