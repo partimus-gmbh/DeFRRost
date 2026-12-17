@@ -264,6 +264,11 @@ static bool resolved_in_rib(const struct static_plan_nh *nh)
 	return !(IS_IPADDR_V6(&nh->addr) && IN6_IS_ADDR_LINKLOCAL(&nh->addr.ipaddr_v6));
 }
 
+bool static_pub_tracks_source(safi_t safi, bool auto_source)
+{
+	return auto_source && safi != SAFI_UNICAST;
+}
+
 /* The hop of the eligible member nh with the facts f. */
 static void hop_of(const struct static_plan_nh *nh, const struct static_pub_facts *f,
 		   struct static_pub_hop *hop)

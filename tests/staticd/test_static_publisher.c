@@ -1750,6 +1750,26 @@ static uint32_t c_reasons(int conf, uint32_t table, const struct static_pub_glob
 	return r;
 }
 
+/* A member's unicast tracking for its BFD source, per SAFI of its route and source kind. */
+static void source_tracking_cases(void)
+{
+	static const safi_t safis[] = { SAFI_UNICAST, SAFI_MULTICAST };
+	unsigned int cases = 0;
+
+	group_ok = true;
+	for (size_t i = 0; i < array_size(safis); i++)
+		for (int a = 0; a < 2; a++) {
+			bool want = safis[i] != SAFI_UNICAST && a;
+
+			cases++;
+			if (static_pub_tracks_source(safis[i], a) != want)
+				fail("source tracking, SAFI %d, automatic source %d: %d", safis[i],
+				     a, !want);
+		}
+	printf("source tracking: %u cases\n", cases);
+	check("source tracking: a multicast route's automatic source tracks in unicast", group_ok);
+}
+
 /*
  * One commit under the facts c (bit 0 capabilities, 1 ECMP 2, 2 MPLS, 3
  * the default table known, 4 running not known to be committed), from
@@ -2631,6 +2651,7 @@ int main(int argc, char **argv)
 		resolution_cases();
 		reasons_cases();
 		commit_cases();
+		source_tracking_cases();
 		e3_cases();
 	}
 

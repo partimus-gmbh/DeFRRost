@@ -264,6 +264,14 @@ struct static_pub_facts {
 extern bool static_pub_eligible(const struct static_plan_nh *nh, const struct static_pub_facts *f,
 				uint32_t gen);
 
+/*
+ * Whether a member also tracks its gateway in unicast: its BFD session
+ * takes its source automatically, the source comes from the unicast
+ * resolution (BFD packets follow unicast forwarding), and its route's
+ * SAFI is not unicast, whose tracking gives it already.
+ */
+extern bool static_pub_tracks_source(safi_t safi, bool auto_source);
+
 /* The reasons a path is inactive (a set of them): it has no image while one holds. */
 /* zebra's capabilities are not known on this connection */
 #define STATIC_PUB_R_CAPABILITIES (1u << 0)

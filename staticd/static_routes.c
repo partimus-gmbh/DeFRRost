@@ -317,6 +317,7 @@ void static_nexthop_track(struct static_nexthop *nh)
 	case STATIC_IPV4_GATEWAY_IFNAME:
 	case STATIC_IPV6_GATEWAY_IFNAME:
 		static_zebra_nht_register(nh, true);
+		static_nexthop_track_source(nh);
 		break;
 	case STATIC_BLACKHOLE:
 	case STATIC_IFNAME:
@@ -324,9 +325,23 @@ void static_nexthop_track(struct static_nexthop *nh)
 	}
 }
 
+void static_nexthop_track_source(struct static_nexthop *nh)
+{
+	struct static_route_info *si = static_route_info_from_rnode(nh->pn->rn);
+	bool track = nh->nh_vrf_id != VRF_UNKNOWN &&
+		     static_pub_tracks_source(si->safi, nh->bsp && bfd_sess_auto_source(nh->bsp));
+
+	if (track)
+		static_zebra_nht_source_register(nh, true);
+	else if (nh->nh_src_registered)
+		static_zebra_nht_source_register(nh, false);
+}
+
 /* The tracking of nh ends under the identity it was registered with, its answer forgotten. */
 static void static_nexthop_untrack(struct static_nexthop *nh)
 {
+	if (nh->nh_src_registered)
+		static_zebra_nht_source_register(nh, false);
 	if (nh->nh_registered)
 		static_zebra_nht_register(nh, false);
 	nh->nht = STATIC_PUB_NHT_NEVER;

@@ -17,6 +17,8 @@ extern "C" {
 extern struct event_loop *master;
 
 extern void static_zebra_nht_register(struct static_nexthop *nh, bool reg);
+/* The registration of nh's gateway in unicast tracking, beside that of its route's SAFI. */
+extern void static_zebra_nht_source_register(struct static_nexthop *nh, bool reg);
 /* zebra answers the resolution of nh's gateway again */
 extern void static_zebra_nht_ask_again(struct static_nexthop *nh);
 

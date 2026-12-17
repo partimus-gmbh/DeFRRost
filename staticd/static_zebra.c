@@ -392,7 +392,12 @@ static bool static_zebra_nht_get_prefix(const struct static_nexthop *nh,
 	return false;
 }
 
-void static_zebra_nht_register(struct static_nexthop *nh, bool reg)
+/*
+ * A registration of nh's gateway in safi's tracking, held in *registered.
+ * Only the tracking of the route's own SAFI gives nh its facts.
+ */
+static void static_zebra_nht_track(struct static_nexthop *nh, safi_t safi, bool *registered,
+				   bool reg)
 {
 	struct static_path *pn = nh->pn;
 	struct route_node *rn = pn->rn;
@@ -407,9 +412,9 @@ void static_zebra_nht_register(struct static_nexthop *nh, bool reg)
 		return;
 
 	lookup.nh_vrf_id = nh->nh_vrf_id;
-	lookup.safi = si->safi;
+	lookup.safi = safi;
 
-	if (nh->nh_registered) {
+	if (*registered) {
 		/* nh->nh_registered means we own a reference on the nhtd */
 		nhtd = static_nht_hash_find(static_nht_hash, &lookup);
 
@@ -429,11 +434,11 @@ void static_zebra_nht_register(struct static_nexthop *nh, bool reg)
 		return;
 	}
 
-	nh->nh_registered = reg;
+	*registered = reg;
 
 	if (reg) {
 		/* the answer zebra gave on this connection, zero included: the caller requests */
-		if (nhtd->answered) {
+		if (nhtd->answered && safi == si->safi) {
 			nh->nht = nhtd->nh_num ? STATIC_PUB_NHT_ROUTES : STATIC_PUB_NHT_ZERO;
 			nh->nht_generation = static_pub_generation();
 			nh->nht_answer = nhtd->answers;
@@ -463,12 +468,24 @@ void static_zebra_nht_register(struct static_nexthop *nh, bool reg)
 		       "Unregistering nexthop(%pFX) for %pRN", &lookup.nh, rn);
 	}
 
-	if (zclient_send_rnh(static_zclient, cmd, &lookup.nh, si->safi, false, false,
-			     nh->nh_vrf_id) == ZCLIENT_SEND_FAILURE)
+	if (zclient_send_rnh(static_zclient, cmd, &lookup.nh, safi, false, false, nh->nh_vrf_id) ==
+	    ZCLIENT_SEND_FAILURE)
 		zlog_warn("%s: Failure to send nexthop %pFX for %pRN to zebra",
 			  __func__, &lookup.nh, rn);
 	else if (reg)
 		nhtd->registered = true;
+}
+
+void static_zebra_nht_register(struct static_nexthop *nh, bool reg)
+{
+	struct static_route_info *si = static_route_info_from_rnode(nh->pn->rn);
+
+	static_zebra_nht_track(nh, si->safi, &nh->nh_registered, reg);
+}
+
+void static_zebra_nht_source_register(struct static_nexthop *nh, bool reg)
+{
+	static_zebra_nht_track(nh, SAFI_UNICAST, &nh->nh_src_registered, reg);
 }
 
 /*
@@ -482,19 +499,21 @@ void static_zebra_nht_ask_again(struct static_nexthop *nh)
 {
 	struct static_route_info *si = static_route_info_from_rnode(nh->pn->rn);
 	struct static_nht_data *nhtd, lookup = {};
+	/* the source comes from the unicast tracking */
+	bool registered = si->safi == SAFI_UNICAST ? nh->nh_registered : nh->nh_src_registered;
 
-	if (!nh->nh_registered || nh->nh_vrf_id == VRF_UNKNOWN ||
+	if (!registered || nh->nh_vrf_id == VRF_UNKNOWN ||
 	    !static_zebra_nht_get_prefix(nh, &lookup.nh))
 		return;
 
 	lookup.nh_vrf_id = nh->nh_vrf_id;
-	lookup.safi = si->safi;
+	lookup.safi = SAFI_UNICAST;
 	nhtd = static_nht_hash_find(static_nht_hash, &lookup);
 	if (!nhtd || !nhtd->registered)
 		return;
 
-	if (zclient_send_rnh(static_zclient, ZEBRA_NEXTHOP_REGISTER, &lookup.nh, si->safi, false,
-			     false, nh->nh_vrf_id) == ZCLIENT_SEND_FAILURE)
+	if (zclient_send_rnh(static_zclient, ZEBRA_NEXTHOP_REGISTER, &lookup.nh, SAFI_UNICAST,
+			     false, false, nh->nh_vrf_id) == ZCLIENT_SEND_FAILURE)
 		zlog_warn("%s: Failure to send nexthop %pFX to zebra", __func__, &lookup.nh);
 }
 

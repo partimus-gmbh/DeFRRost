@@ -290,6 +290,7 @@ void static_next_hop_bfd_monitor_enable(struct static_nexthop *sn,
 	bfd_sess_install(sn->bsp);
 
 	/* an automatic source comes from the gateway's resolution: zebra gives it again */
+	static_nexthop_track_source(sn);
 	if (bfd_sess_auto_source(sn->bsp))
 		static_zebra_nht_ask_again(sn);
 
@@ -304,6 +305,7 @@ void static_next_hop_bfd_monitor_disable(struct static_nexthop *sn)
 	static_bfd_holddown_timer_cancel(sn, STATIC_BFD_HLDN_CANCEL_MONITOR_OFF);
 	bfd_sess_free(&sn->bsp);
 	memset(&sn->bfd, 0, sizeof(sn->bfd));
+	static_nexthop_track_source(sn);
 
 	/* Reset path status. */
 	sn->path_down = false;

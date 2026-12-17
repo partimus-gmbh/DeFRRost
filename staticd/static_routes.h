@@ -192,6 +192,8 @@ struct static_nexthop {
 	union g_addr addr;
 	ifindex_t ifindex;
 	bool nh_registered;
+	/* the gateway also registered in unicast tracking, for an automatic BFD source */
+	bool nh_src_registered;
 	/* the answer of the next hop tracking, of the connection generation given */
 	enum static_pub_nht nht;
 	uint32_t nht_generation;
@@ -295,6 +297,11 @@ extern void static_nexthop_remove(struct static_nexthop *nh);
  */
 extern void static_nexthop_move(struct static_nexthop *nh, uint8_t distance, uint32_t metric);
 extern void static_nexthop_track(struct static_nexthop *nh);
+/*
+ * The unicast tracking of nh's gateway for its BFD session's automatic
+ * source, registered or ended as the session now asks.
+ */
+extern void static_nexthop_track_source(struct static_nexthop *nh);
 /* The tag zebra holds for the path: the highest of its next hops. */
 extern route_tag_t static_path_tag(struct static_path *pn);
 
