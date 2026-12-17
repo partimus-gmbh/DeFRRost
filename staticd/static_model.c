@@ -106,7 +106,7 @@ static enum static_nh_type nh_type(const struct static_plan_nh *nh)
 }
 
 /* A next hop staticd holds, as the plan sees it. */
-static void plan_of(const struct static_nexthop *nh, struct static_plan_nh *out)
+void static_nexthop_plan(const struct static_nexthop *nh, struct static_plan_nh *out)
 {
 	const struct static_path *pn = nh->pn;
 
@@ -265,7 +265,7 @@ static void loc_apply(const struct static_model_loc *loc, const struct static_pl
 	nheld = 0;
 	frr_each (static_path_list, &si->path_list, pn)
 		frr_each (static_nexthop_list, &pn->nexthop_list, nh) {
-			plan_of(nh, &held[nheld]);
+			static_nexthop_plan(nh, &held[nheld]);
 			held_nh[nheld++] = nh;
 		}
 

@@ -24,6 +24,7 @@ staticd_libstatic_a_SOURCES = \
 	staticd/static_model.c \
 	staticd/static_model_plan.c \
 	staticd/static_model_rules.c \
+	staticd/static_publish.c \
 	staticd/static_publisher.c \
 	staticd/static_publisher_conf.c \
 	# end
@@ -41,6 +42,7 @@ noinst_HEADERS += \
 	staticd/static_model.h \
 	staticd/static_model_plan.h \
 	staticd/static_model_rules.h \
+	staticd/static_publish.h \
 	staticd/static_publisher.h \
 	# end
 

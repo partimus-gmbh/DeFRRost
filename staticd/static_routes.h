@@ -20,6 +20,7 @@ extern "C" {
 DECLARE_MGROUP(STATIC);
 
 #include "staticd/static_vrf.h"
+#include "staticd/static_publish.h"
 
 /* Static route label information */
 struct static_nh_label {
@@ -133,6 +134,8 @@ struct static_route_info {
 	safi_t safi;
 	/* path list */
 	struct static_path_list_head path_list;
+	/* the publisher's records of the tables of the prefix */
+	struct static_dest_list_head dests;
 };
 
 /* Static path information */
@@ -192,6 +195,9 @@ struct static_nexthop {
 	ifindex_t ifindex;
 	bool nh_registered;
 	bool nh_valid;
+	/* the answer of the next hop tracking, of the connection generation given */
+	enum static_pub_nht nht;
+	uint32_t nht_generation;
 
 	char ifname[IFNAMSIZ + 1];
 

@@ -38,6 +38,7 @@ void zebra_stable_node_cleanup(struct route_table *table,
 	si = node->info;
 
 	if (si) {
+		static_dest_free_all(node);
 		frr_each_safe(static_path_list, &si->path_list, pn) {
 			frr_each_safe(static_nexthop_list, &pn->nexthop_list,
 				       nh) {
@@ -94,6 +95,7 @@ struct route_node *static_route_get(afi_t afi, safi_t safi, const struct prefix 
 	static_vrf_hold(svrf);
 	si->safi = safi;
 	static_path_list_init(&(si->path_list));
+	static_dest_list_init(&si->dests);
 	rn->info = si;
 	return rn;
 }
@@ -103,8 +105,10 @@ void static_route_release(struct route_node *rn)
 	struct static_route_info *si = rn->info;
 	struct static_vrf *svrf = si->svrf;
 
-	if (si->classic || static_path_list_count(&si->path_list))
+	if (si->classic || static_path_list_count(&si->path_list) ||
+	    static_dest_list_count(&si->dests))
 		return;
+	static_dest_list_fini(&si->dests);
 	XFREE(MTYPE_STATIC_ROUTE, rn->info);
 	route_unlock_node(rn);
 	static_vrf_put(svrf);

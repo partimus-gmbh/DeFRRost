@@ -627,6 +627,11 @@ extern void static_zebra_route_add(struct static_path *pn, bool install)
 			   static_zclient, &api);
 }
 
+enum zclient_send_status static_zebra_route_send(bool add, struct zapi_route *api)
+{
+	return zclient_route_send(add ? ZEBRA_ROUTE_ADD : ZEBRA_ROUTE_DELETE, static_zclient, api);
+}
+
 /**
  * Install SRv6 SID in the forwarding plane through Zebra.
  *

@@ -13,7 +13,8 @@
 
 #include <zebra.h>
 
-#include "lib/event.h"
+#include "lib/frrevent.h"
+#include "lib/lib_errors.h"
 #include "lib/log.h"
 #include "lib/memory.h"
 #include "lib/srcdest_table.h"
@@ -168,7 +169,7 @@ static void dest_identity(const struct static_dest *d, struct static_pub_dest *o
 static vrf_id_t dest_vrf_id(const struct static_dest *d)
 {
 	const struct static_route_info *si = d->rn->info;
-	const struct vrf *vrf = si->svrf->vrf;
+	struct vrf *vrf = si->svrf->vrf;
 
 	return vrf && vrf_is_enabled(vrf) ? vrf->vrf_id : VRF_UNKNOWN;
 }

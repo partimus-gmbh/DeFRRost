@@ -80,6 +80,7 @@ static FRR_NORETURN void sigint(void)
 	static_vrf_terminate();
 
 	static_zebra_stop();
+	static_publish_terminate();
 
 	/* clean up SRv6 data structures */
 	static_srv6_cleanup();
@@ -207,6 +208,7 @@ int main(int argc, char **argv, char **envp)
 	prefix_list_init();
 
 	static_debug_init();
+	static_publish_init();
 	static_vrf_init();
 
 	/* initialize SRv6 data structures */
