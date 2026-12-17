@@ -102,6 +102,8 @@ isisd/isis_cfg_hold.h
 isisd/isis_nb_check.c
 lib/bfd_key.c
 lib/bfd_key.h
+lib/config_load.c
+lib/config_load.h
 lib/defaults_nb.c
 lib/defaults_nb.h
 lib/defaults_show.c
@@ -301,6 +303,7 @@ tests/lib/northbound/test_roots_closed.c
 tests/lib/northbound/test_runtime_check.c
 tests/lib/northbound/test_validate_on.c
 tests/lib/northbound/test_yang_xpathf.c
+tests/lib/test_config_load.c
 tests/lib/test_filter_rules.c
 tests/lib/test_frrstr_xpath.c
 tests/lib/test_key_chain_refs.c
