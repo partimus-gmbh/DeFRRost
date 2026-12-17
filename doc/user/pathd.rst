@@ -177,11 +177,8 @@ controller and obtain those by means of the PCEP protocol.
 Starting
 ========
 
-Default configuration file for *pathd* is :file:`pathd.conf`.  The typical
-location of :file:`pathd.conf` is |INSTALL_PREFIX_ETC|/pathd.conf.
-
-If the user is using integrated config, then :file:`pathd.conf` need not be
-present and the :file:`frr.conf` is read instead.
+*pathd* is configured in :file:`frr.conf`, located in
+|INSTALL_PREFIX_ETC|, like the other daemons.
 
 .. program:: pathd
 

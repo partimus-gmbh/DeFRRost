@@ -201,12 +201,12 @@ Integrated configuration file
 
 FRR uses a single configuration file, :file:`frr.conf`, for all daemons. This
 replaces the individual files like :file:`zebra.conf` or :file:`bgpd.conf` used
-in previous versions of the software.
+in previous versions of the software, which are not read (see
+:ref:`config-file`).
 
-:file:`frr.conf` is located in |INSTALL_PREFIX_ETC|. All daemons check for the
-existence of this file at startup, and if it exists will not load their
-individual configuration files. Instead, ``vtysh -b`` must be invoked to
-process :file:`frr.conf` and apply its settings to the individual daemons.
+:file:`frr.conf` is located in |INSTALL_PREFIX_ETC|. ``vtysh -b`` must be
+invoked to process :file:`frr.conf` and apply its settings to the individual
+daemons.
 
 .. warning::
 
