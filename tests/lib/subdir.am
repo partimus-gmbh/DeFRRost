@@ -770,6 +770,14 @@ EXTRA_DIST += \
 	# end
 
 
+check_PROGRAMS += tests/lib/test_vty_stage
+tests_lib_test_vty_stage_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_vty_stage_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_vty_stage_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_vty_stage_SOURCES = tests/lib/test_vty_stage.c
+EXTRA_DIST += tests/lib/test_vty_stage.py
+
+
 check_PROGRAMS += tests/lib/test_xref
 tests_lib_test_xref_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_xref_CPPFLAGS = $(TESTS_CPPFLAGS)

@@ -328,6 +328,7 @@ tests/lib/test_routemap_runtime.c
 tests/lib/test_system_model.c
 tests/lib/test_system_rules.c
 tests/lib/test_vty_backup.c
+tests/lib/test_vty_stage.c
 tests/lib/test_yang_enum.c
 tests/lib/test_zapi_nexthop_cmp.c
 tests/lib/test_zclient_opaque_notify.c
