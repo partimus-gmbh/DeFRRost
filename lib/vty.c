@@ -332,6 +332,10 @@ int vty_out(struct vty *vty, const char *format, ...)
 			fflush(vty->of_saved);
 		}
 		break;
+	case VTY_STAGE:
+		/* the staging entry reads it per line */
+		buffer_put(vty->obuf, (uint8_t *)filtered, strlen(filtered));
+		break;
 	case VTY_SHELL_SERV:
 	case VTY_FILE:
 	default:
@@ -1752,6 +1756,37 @@ struct vty *vty_new(void)
 	return new;
 }
 
+struct vty *vty_stage_new(struct nb_config *target)
+{
+	struct vty *vty = XCALLOC(MTYPE_VTY, sizeof(struct vty));
+
+	vty->type = VTY_STAGE;
+	vty->fd = vty->wfd = -1;
+	vty->pass_fd = -1;
+	vty->lbuf = buffer_new(0);
+	vty->obuf = buffer_new(0);
+	vty->buf = XCALLOC(MTYPE_VTY, VTY_BUFSIZ);
+	vty->max = VTY_BUFSIZ;
+	vty->node = CONFIG_NODE;
+	vty->config = true;
+	vty->candidate_config = target;
+	return vty;
+}
+
+void vty_stage_free(struct vty **vtyp)
+{
+	struct vty *vty = *vtyp;
+
+	if (!vty)
+		return;
+	assert(vty->type == VTY_STAGE);
+	buffer_free(vty->lbuf);
+	buffer_free(vty->obuf);
+	XFREE(MTYPE_VTY, vty->buf);
+	darr_free(vty->cfg_changes);
+	XFREE(MTYPE_VTY, vty);
+	*vtyp = NULL;
+}
 
 /* allocate and initialise vty */
 static struct vty *vty_new_init(int vty_sock)

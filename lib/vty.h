@@ -72,10 +72,12 @@ struct vty {
 	bool is_paged;
 
 	/* Is this vty connect to file or not */
-	enum { VTY_TERM,       /* telnet conn or stdin/stdout UI */
-	       VTY_FILE,       /* reading and writing config files */
-	       VTY_SHELL,      /* vtysh client side UI */
-	       VTY_SHELL_SERV, /* server-side vtysh connection */
+	enum {
+		VTY_TERM,	/* telnet conn or stdin/stdout UI */
+		VTY_FILE,	/* reading and writing config files */
+		VTY_SHELL,	/* vtysh client side UI */
+		VTY_SHELL_SERV, /* server-side vtysh connection */
+		VTY_STAGE,	/* staging a load's lines (vty_stage_new()) */
 	} type;
 
 	/* Node status of this vty */
@@ -146,6 +148,12 @@ struct vty {
 
 	/* Candidate configuration. */
 	struct nb_config *candidate_config;
+
+	/*
+	 * VTY_STAGE: an edit primitive failed (lib/northbound_cli.c). It
+	 * stays set: the load refuses whatever the handler returned.
+	 */
+	bool stage_sticky;
 
 	/* Dynamic transaction information. */
 	size_t buffer_cmd_count;
@@ -400,6 +408,13 @@ extern void vty_init_vtysh(void);
 extern void vty_terminate(void);
 extern void vty_reset(void);
 extern struct vty *vty_new(void);
+/*
+ * A staging vty (VTY_STAGE) in CONFIG_NODE over target, which it borrows:
+ * made without the hook that opens a frontend session, freed with
+ * vty_stage_free(), which frees only the vty's own state.
+ */
+extern struct vty *vty_stage_new(struct nb_config *target);
+extern void vty_stage_free(struct vty **vty);
 extern struct vty *vty_stdio(void (*atclose)(int isexit));
 
 /* - vty_frame() output goes to a buffer (for context-begin markers)

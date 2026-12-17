@@ -631,6 +631,32 @@ extern int cmd_execute_command(vector vline, struct vty *vty, const struct cmd_e
 			       int vtysh);
 extern int cmd_execute_command_strict(vector vline, struct vty *vty,
 				      const struct cmd_element **cmd);
+
+/*
+ * The staging of a load's lines (VTY_STAGE): a line is matched apart from
+ * running it, so the caller decides between the two from the matched
+ * element alone.
+ */
+struct cmd_stage_match {
+	vector vline;
+	struct list *argv;
+	const struct cmd_element *el;
+};
+
+/*
+ * Match line in the vty's node only, never in a parent node. CMD_SUCCESS:
+ * it matched one element (m->el). CMD_ERR_NOTHING_TODO: an empty line or
+ * a comment. Else the matcher's error. Free m with cmd_stage_match_free()
+ * on every result.
+ */
+extern int cmd_stage_match(struct vty *vty, const char *line, struct cmd_stage_match *m);
+
+/*
+ * Run the matched element's handler on a staging vty: its edits only, no
+ * refresh of the candidate from running, no commit of pending lines.
+ */
+extern int cmd_stage_run(struct vty *vty, const struct cmd_stage_match *m);
+extern void cmd_stage_match_free(struct cmd_stage_match *m);
 extern void cmd_init(int terminal);
 /*
  * A load of configuration on a vty: vtysh -b and -f send a daemon

@@ -1048,6 +1048,58 @@ static int cmd_execute_command_real(vector vline, struct vty *vty,
 	return ret;
 }
 
+int cmd_stage_match(struct vty *vty, const char *line, struct cmd_stage_match *m)
+{
+	enum matcher_rv status;
+
+	memset(m, 0, sizeof(*m));
+	m->vline = cmd_make_strvec(line);
+	if (!m->vline)
+		return CMD_ERR_NOTHING_TODO;
+
+	status = command_match(cmd_node_graph(cmdvec, vty->node), m->vline, &m->argv, &m->el);
+	switch (status) {
+	case MATCHER_OK:
+		return CMD_SUCCESS;
+	case MATCHER_INCOMPLETE:
+		return CMD_ERR_INCOMPLETE;
+	case MATCHER_AMBIGUOUS:
+		return CMD_ERR_AMBIGUOUS;
+	case MATCHER_NO_MATCH:
+		break;
+	}
+	return CMD_ERR_NO_MATCH;
+}
+
+int cmd_stage_run(struct vty *vty, const struct cmd_stage_match *m)
+{
+	struct cmd_token **argv;
+	struct listnode *ln;
+	struct cmd_token *token;
+	int argc = 0;
+	int ret;
+
+	assert(vty->type == VTY_STAGE && m->el && m->argv);
+	argv = XMALLOC(MTYPE_TMP, (m->argv->count ? m->argv->count : 1) * sizeof(*argv));
+	for (ALL_LIST_ELEMENTS_RO(m->argv, ln, token))
+		argv[argc++] = token;
+
+	darr_reset(vty->cfg_changes);
+	ret = m->el->func(m->el, vty, argc, argv);
+
+	XFREE(MTYPE_TMP, argv);
+	return ret;
+}
+
+void cmd_stage_match_free(struct cmd_stage_match *m)
+{
+	if (m->argv)
+		list_delete(&m->argv);
+	if (m->vline)
+		cmd_free_strvec(m->vline);
+	memset(m, 0, sizeof(*m));
+}
+
 /**
  * Execute a given command, handling things like "do ..." and checking
  * whether the given command might apply at a parent node if doesn't
@@ -1499,6 +1551,11 @@ DEFUN_YANG (config_exit,
        "exit",
        "Exit current mode and down to previous mode\n")
 {
+	/* a load's lines end where they began: nothing to leave */
+	if (vty->type == VTY_STAGE && vty->node <= CONFIG_NODE) {
+		vty_out(vty, "%% exit at the configuration node\n");
+		return CMD_WARNING_CONFIG_FAILED;
+	}
 	cmd_exit(vty);
 	return CMD_SUCCESS;
 }
