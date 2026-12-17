@@ -308,6 +308,7 @@ tests/lib/test_keychain_model.c
 tests/lib/test_keychain_time.c
 tests/lib/test_log_plan.c
 tests/lib/test_nb_first_node.c
+tests/lib/test_nb_implicit_defaults.c
 tests/lib/test_nb_key_quotes.c
 tests/lib/test_policy_hold.c
 tests/lib/test_policy_hold_lists_only.c

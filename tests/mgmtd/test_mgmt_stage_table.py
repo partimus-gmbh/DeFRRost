@@ -27,6 +27,8 @@ CHECKS = [
     "isis periodic-csnp reads the network type a no-line removed",
     "isis periodic-csnp reads the CSNP interval a no-line removed",
     "isis csnp-interval reads the network type a no-line removed",
+    "no ip router isis reads a routing family its container was made without",
+    "isis csnp-interval reads periodic CSNPs of a container made without them",
 ]
 
 for check in CHECKS:

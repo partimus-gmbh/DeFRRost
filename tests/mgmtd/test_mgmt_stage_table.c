@@ -730,7 +730,11 @@ static bool run_lines(const char *const *lines, char *why, size_t why_len)
 	return true;
 }
 
-/* An IS-IS read of a leaf an earlier line destroyed, unvalidated */
+/*
+ * An IS-IS read of a leaf with a default that an earlier line destroyed, or
+ * whose container an earlier line made on the way to another leaf,
+ * unvalidated
+ */
 struct read_case {
 	const char *name;
 	const char *const lines[8];
@@ -751,6 +755,16 @@ static const struct read_case read_cases[] = {
 		"isis csnp-interval reads the network type a no-line removed",
 		{ "interface eth0", "ip router isis 1", "isis network point-to-point",
 		  "no isis network point-to-point", "isis csnp-interval 20", NULL },
+	},
+	{
+		"no ip router isis reads a routing family its container was made without",
+		{ "interface eth0", "isis passive", "ip router isis 1",
+		  "no ip router isis 1 vrf default", NULL },
+	},
+	{
+		"isis csnp-interval reads periodic CSNPs of a container made without them",
+		{ "interface eth0", "isis network point-to-point", "isis csnp-interval 20",
+		  "ip router isis 1", NULL },
 	},
 };
 
