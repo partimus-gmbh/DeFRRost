@@ -646,9 +646,9 @@ void bfd_sess_free(struct bfd_session_params **bsp)
 
 /*
  * Takes args as the session's arguments. A change of the registration
- * (bfd_session_arg_same_registration()) ends the old one first and forgets
- * the state bfdd reported for it. Settings are only taken: the next install
- * sends them.
+ * (bfd_session_arg_same_registration()) ends the old one first, forgets
+ * the state bfdd reported for it and tells the user. Settings are only
+ * taken: the next install sends them.
  */
 static void bfd_sess_args_set(struct bfd_session_params *bsp, const struct bfd_session_arg *args)
 {
@@ -661,6 +661,8 @@ static void bfd_sess_args_set(struct bfd_session_params *bsp, const struct bfd_s
 		return;
 	bsp->bss.state = BSS_UNKNOWN;
 	bsp->bss.previous_state = BSS_UNKNOWN;
+	if (bsp->identitycb)
+		bsp->identitycb(bsp, bsp->arg);
 }
 
 static bool bfd_sess_address_changed(const struct bfd_session_params *bsp,
