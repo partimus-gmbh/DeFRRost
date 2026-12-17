@@ -288,6 +288,8 @@ PREFIX_LIST = {
         }
     },
     "line": lambda n: FILTER + ' prefix-list ipv4 "SCALE" entry %d action permit' % n,
+    "edit_remove": lambda n: "edit remove /frr-filter:lib/prefix-list[type='ipv4']"
+    "[name='SCALE']/entry[sequence='%d']" % n,
     "remove": "delete " + FILTER + ' prefix-list ipv4 "SCALE"',
 }
 
@@ -317,8 +319,9 @@ def session_seconds(router, lines):
 
 
 def line_seconds(router, model_list, entries):
-    """With entries of model_list committed, the time of one path line and of
-    one line that changes nothing (pwd), each the slope over LINES lines."""
+    """With entries of model_list committed, the time of one path line, of
+    one line that changes nothing (pwd) and of one edit line that removes an
+    entry by its XPath, each the slope over LINES lines."""
     write_daemon_file(router, LOAD_FILE, json.dumps(model_list["data"](1, entries)))
     md_ok(
         router,
@@ -335,17 +338,23 @@ def line_seconds(router, model_list, entries):
     pwd = session_seconds(
         router, ["edit-config exclusive"] + ["pwd"] * LINES + ["quit-config"]
     )
+    remove = session_seconds(
+        router,
+        ["edit-config exclusive"]
+        + [model_list["edit_remove"](1 + i) for i in range(LINES)]
+        + ["quit-config"],
+    )
     md_ok(
         router,
         ["edit-config exclusive", model_list["remove"], "commit", "quit-config"],
     )
-    return (path - empty) / LINES, (pwd - empty) / LINES
+    return (path - empty) / LINES, (pwd - empty) / LINES, (remove - empty) / LINES
 
 
 def line_gate(router, model_list):
     small = line_seconds(router, model_list, SMALL)
     large = line_seconds(router, model_list, LARGE)
-    for kind, i in (("path line", 0), ("pwd line", 1)):
+    for kind, i in (("path line", 0), ("pwd line", 1), ("edit remove line", 2)):
         logger.info(
             "MD-CLI %s with %d %s: %.1f ms, with %d: %.1f ms (ratio %.2f)",
             kind,
@@ -357,7 +366,7 @@ def line_gate(router, model_list):
             large[i] / small[i] if small[i] > 0 else float("inf"),
         )
     # below two milliseconds a line is in the noise of a runner: no ratio
-    for i in (0, 1):
+    for i in (0, 1, 2):
         assert large[i] <= FACTOR * max(small[i], 0.002), (small, large)
 
 
