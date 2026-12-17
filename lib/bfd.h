@@ -109,6 +109,28 @@ typedef void (*bsp_status_update)(struct bfd_session_params *bsp,
 struct bfd_session_params *bfd_sess_new(bsp_status_update updatecb, void *args);
 
 /**
+ * Identity change callback: the registration the session is sent with
+ * changed (its VRF, family, peer or local address, multi-hop, or the
+ * interface of a single hop session), by a setter or by lib itself when
+ * the automatic source changed or was lost. The old registration has been
+ * ended, the session's state is unknown again, and a session lib changed
+ * by itself is installed again if it was to be installed. The callback
+ * must not free the session.
+ *
+ * \param bsp BFD session parameters.
+ * \param arg application independent data given to `bfd_sess_new`.
+ */
+typedef void (*bsp_identity_change)(struct bfd_session_params *bsp, void *arg);
+
+/**
+ * Sets the optional identity change callback of the session.
+ *
+ * \param bsp BFD session parameters.
+ * \param identitycb the callback, `NULL` for none.
+ */
+void bfd_sess_set_identity_cb(struct bfd_session_params *bsp, bsp_identity_change identitycb);
+
+/**
  * Uninstall session if installed and free resources allocated by the
  * parameters. Already sets pointer to `NULL` to avoid dangling references.
  *

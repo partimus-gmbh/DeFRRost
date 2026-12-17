@@ -73,6 +73,8 @@ struct bfd_session_params {
 	struct bfd_session_status bss;
 	/** Protocol implementation status update callback. */
 	bsp_status_update updatecb;
+	/** Called after the session's registration changed, optional. */
+	bsp_identity_change identitycb;
 	/** Protocol implementation custom data pointer. */
 	void *arg;
 
@@ -618,6 +620,11 @@ static void _bfd_sess_remove(struct bfd_session_params *bsp)
 	/* Send request to remove any session. */
 	bsp->lastev = BSE_UNINSTALL;
 	event_execute(bsglobal.tm, _bfd_sess_send, bsp, 0, NULL);
+}
+
+void bfd_sess_set_identity_cb(struct bfd_session_params *bsp, bsp_identity_change identitycb)
+{
+	bsp->identitycb = identitycb;
 }
 
 void bfd_sess_free(struct bfd_session_params **bsp)
