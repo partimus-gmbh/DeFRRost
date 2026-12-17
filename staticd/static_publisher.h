@@ -94,12 +94,20 @@ extern int static_pub_key_cmp(const struct static_pub_key *a, const struct stati
 
 /*
  * Where an image goes: the destination VRF's id and the explicit table (0
- * for the VRF's own, which zebra resolves). With the destination's AFI,
- * SAFI, prefix and source it names zebra's table entry.
+ * for the VRF's own, which zebra resolves). ztable is the table zebra puts
+ * it in, as known when the image was made: the explicit table, else the
+ * VRF's own (0 where not known). It is not part of the place.
+ *
+ * zebra keeps one route per table id, AFI, SAFI, prefix, source, distance
+ * and metric: a VRF's own table and an explicit table of the same id are
+ * one, and neither the VRF nor the tag tells two routes apart there. An
+ * image replaces, and a delete removes, whatever route of staticd zebra
+ * holds there.
  */
 struct static_pub_place {
 	vrf_id_t vrf_id;
 	uint32_t table;
+	uint32_t ztable;
 };
 
 /* A next hop as an image carries it to zebra. A field its kind has not is zero. */
@@ -361,6 +369,8 @@ struct static_pub_input {
 	const struct static_pub_dest *dest;
 	/* the destination VRF's id, VRF_UNKNOWN while it is not known */
 	vrf_id_t vrf_id;
+	/* the destination VRF's own table as zebra told it, 0 where not known */
+	uint32_t vrf_table;
 	/* the configured next hops of every path with their facts */
 	const struct static_plan_nh *nhs;
 	const struct static_pub_facts *facts;
@@ -447,6 +457,23 @@ struct static_pub_io {
  */
 extern bool static_pub_flush(const struct static_pub_input *in, const struct static_pub_global *g,
 			     struct static_pub_projection *work, const struct static_pub_io *io);
+
+/*
+ * The flush of the destinations ins[0..n) that zebra keeps at one route
+ * node: one AFI, SAFI, prefix and source, any VRF and table. Each is
+ * flushed as static_pub_flush() does, with works[i] for ins[i], and on the
+ * connection's one order: a delete whose route has the zebra table and
+ * key of an image of another destination is sent before every other send,
+ * since the image would take that route and the delete then remove it.
+ * After a failed send none is made. A delete sent removes zebra's route
+ * whoever submitted it: another destination's image there is no longer
+ * submitted, its withdrawals there are done, and its image is sent again
+ * in the same flush. Returns whether a send failed.
+ */
+extern bool static_pub_flush_group(const struct static_pub_input *ins, size_t n,
+				   const struct static_pub_global *g,
+				   struct static_pub_projection *works,
+				   const struct static_pub_io *io);
 
 /* The retry timer of failed sends: 1 s, doubled at each failure to at most 30 s. */
 #define STATIC_PUB_RETRY_FIRST_MS 1000

@@ -1648,10 +1648,15 @@ static void reasons_cases(void)
 		}
 		static_pub_path_init(&rec, keys[0]);
 		{
-			struct static_pub_input in = { &dest, vrf ? VRF_DEFAULT : VRF_UNKNOWN,
-						       nhs,   facts,
-						       n,     &rec,
-						       1,     NULL };
+			struct static_pub_input in = {
+				.dest = &dest,
+				.vrf_id = vrf ? VRF_DEFAULT : VRF_UNKNOWN,
+				.nhs = nhs,
+				.facts = facts,
+				.n = n,
+				.recs = &rec,
+				.nrecs = 1,
+			};
 
 			static_pub_phase_b(&in, &g, &proj);
 		}
@@ -1829,23 +1834,312 @@ static void commit_cases(void)
 }
 
 /*
+ * Owner changes of a table: two destinations at one route node of zebra,
+ * D (the default VRF's route in the explicit table 100) and V (the route
+ * of VRF blue in its own table), each one blackhole at one distance and
+ * metric, so zebra keeps them as one route where their tables are one.
+ * blue is down, up on table 200 or up on table 100 (it takes D's table,
+ * and D is inactive), D is configured or not.
+ *
+ * Every pair of a state before and after: the state before flushed into a
+ * model zebra that keeps routes as zebra does (table, route node, distance
+ * and metric), the world moved (blue going down drops the routes sent to
+ * its own table, coming up takes the routes in its table), then the state
+ * after flushed with the two destinations in either order and the k-th
+ * send failing (each k, and none), then flushed again with every send
+ * succeeding. After each flush without a failure: zebra holds exactly the
+ * images of the projection, each from its destination, nothing is owed.
+ *
+ * Then a withdrawal that hits another destination's submitted route: blue
+ * takes table 100 and its image is sent while D is left out of the flush,
+ * then both are flushed: D's withdrawal removes blue's route, which must
+ * be sent again in the same flush.
+ */
+#define G_D	      0
+#define G_V	      1
+#define G_BLUE_DOWN   0
+#define G_BLUE_OTHER  1
+#define G_BLUE_TAKES  2
+#define G_BLUE_STATES 3
+
+struct g_route {
+	bool used;
+	uint32_t table;
+	int owner;
+	bool explicit;
+};
+
+struct g_state {
+	int blue;
+	vrf_id_t blue_id;
+	bool d_conf;
+	struct static_plan_nh nhs[2][1];
+	size_t n[2];
+	struct static_pub_path_rec recs[2][2];
+	size_t nrecs[2];
+	struct static_pub_dest_rec rec[2];
+	/* zebra's routes: one per table */
+	struct g_route z[2];
+	int fail_at;
+	int count;
+	const char *what;
+};
+
+static struct static_pub_dest g_dests[2] = {
+	{ .vrf = "default", .table = 100, .afi = AFI_IP, .safi = SAFI_UNICAST },
+	{ .vrf = "blue", .afi = AFI_IP, .safi = SAFI_UNICAST },
+};
+
+static uint32_t g_blue_table(int blue)
+{
+	return blue == G_BLUE_TAKES ? 100 : blue == G_BLUE_OTHER ? 200 : 0;
+}
+
+static struct g_route *g_at(struct g_state *st, uint32_t table)
+{
+	return table == 100 ? &st->z[0] : table == 200 ? &st->z[1] : NULL;
+}
+
+static enum static_pub_result g_send(const struct static_pub_dest *dest,
+				     const struct static_pub_send *s, void *arg)
+{
+	struct g_state *st = arg;
+	int owner = dest == &g_dests[G_D] ? G_D : G_V;
+	uint32_t table = 0;
+	struct g_route *z;
+
+	if (st->count++ == st->fail_at)
+		return STATIC_PUB_FAILED;
+	if (s->place.vrf_id == VRF_DEFAULT)
+		table = s->place.table;
+	else if (st->blue != G_BLUE_DOWN && s->place.vrf_id == st->blue_id)
+		table = s->place.table ? s->place.table : g_blue_table(st->blue);
+	z = g_at(st, table);
+	if (!z)
+		return STATIC_PUB_SENT;
+	if (s->kind == STATIC_PUB_SEND_IMAGE)
+		*z = (struct g_route){ true, table, owner, s->place.table != 0 };
+	else
+		z->used = false;
+	return STATIC_PUB_SENT;
+}
+
+/* The configuration of st into its destinations through phase A. */
+static void g_configure(struct g_state *st)
+{
+	for (int i = 0; i < 2; i++) {
+		struct static_plan_nh want;
+		struct static_plan_op ops[2];
+		size_t nwant = i == G_V || st->d_conf;
+
+		memset(&want, 0, sizeof(want));
+		strlcpy(want.vrf, i == G_D ? "default" : "blue", sizeof(want.vrf));
+		want.table = g_dests[i].table;
+		want.distance = 1;
+		want.kind = STATIC_PLAN_BLACKHOLE;
+		static_pub_phase_a(st->nhs[i], st->n[i], &want, nwant, g_dests[i].table, ops,
+				   st->recs[i], &st->nrecs[i], &st->rec[i], 1);
+		if (nwant)
+			st->nhs[i][0] = want;
+		st->n[i] = nwant;
+	}
+}
+
+/* The flush of the destinations of order[0..n) (G_D, G_V) in that order. */
+static bool g_flush(struct g_state *st, const int *order, size_t n)
+{
+	struct static_pub_facts facts[2] = {};
+	uint32_t reasons[2][2], tables[1] = { g_blue_table(st->blue) };
+	struct static_pub_image images[2][2];
+	struct static_pub_hop hops[2][1];
+	struct static_pub_send sends[2][6];
+	struct static_pub_input ins[2];
+	struct static_pub_projection works[2];
+	struct static_pub_global g = {
+		.generation = 1,
+		.capabilities = true,
+		.ecmp = 4,
+		.default_table_known = true,
+		.default_table = 254,
+		.vrf_tables = tables,
+		.nvrf_tables = st->blue != G_BLUE_DOWN,
+	};
+	struct static_pub_io io = { .send = g_send, .arg = st };
+
+	for (size_t k = 0; k < n; k++) {
+		int i = order[k];
+		bool v = i == G_V, up = st->blue != G_BLUE_DOWN;
+
+		facts[i].vrf_id = v ? (up ? st->blue_id : VRF_UNKNOWN) : VRF_DEFAULT;
+		ins[k] = (struct static_pub_input){
+			.dest = &g_dests[i],
+			.vrf_id = facts[i].vrf_id,
+			.vrf_table = v ? g_blue_table(st->blue) : 254,
+			.nhs = st->nhs[i],
+			.facts = &facts[i],
+			.n = st->n[i],
+			.recs = st->recs[i],
+			.nrecs = st->nrecs[i],
+			.rec = &st->rec[i],
+		};
+		works[k] = (struct static_pub_projection){ reasons[i], images[i], hops[i],
+							   sends[i], 0 };
+	}
+	st->count = 0;
+	return static_pub_flush_group(ins, n, &g, works, &io);
+}
+
+/* blue moves to the state blue: down drops the routes sent to its own table. */
+static void g_move(struct g_state *st, int blue)
+{
+	if (st->blue == blue)
+		return;
+	if (st->blue != G_BLUE_DOWN) {
+		struct g_route *z = g_at(st, g_blue_table(st->blue));
+
+		if (z->used && !z->explicit)
+			z->used = false;
+	}
+	st->blue = blue;
+	if (blue != G_BLUE_DOWN)
+		st->blue_id++;
+}
+
+/* Whether zebra holds exactly the projection and nothing is owed. */
+static bool g_settled(struct g_state *st)
+{
+	bool d_active = st->d_conf && st->blue != G_BLUE_TAKES;
+	bool v_active = st->blue != G_BLUE_DOWN;
+	uint32_t vt = g_blue_table(st->blue);
+	struct g_route want[2] = {};
+
+	if (d_active)
+		want[0] = (struct g_route){ true, 100, G_D, true };
+	if (v_active)
+		*(vt == 100 ? &want[0] : &want[1]) = (struct g_route){ true, vt, G_V, false };
+	for (int t = 0; t < 2; t++)
+		if (want[t].used != st->z[t].used ||
+		    (want[t].used && want[t].owner != st->z[t].owner))
+			return false;
+	return !static_pub_owes(st->recs[G_D], st->nrecs[G_D], &st->rec[G_D], 1) &&
+	       !static_pub_owes(st->recs[G_V], st->nrecs[G_V], &st->rec[G_V], 1);
+}
+
+static void g_free(struct g_state *st)
+{
+	for (int i = 0; i < 2; i++) {
+		for (size_t r = 0; r < st->nrecs[i]; r++)
+			static_pub_path_fini(&st->recs[i][r]);
+		static_pub_dest_fini(&st->rec[i]);
+	}
+}
+
+static const char *const g_blue_names[G_BLUE_STATES] = { "blue down", "blue on 200",
+							 "blue on 100" };
+
+static const int g_orders[2][2] = { { G_D, G_V }, { G_V, G_D } };
+
+/* One owner change: blue b0 and D d0 before, b1 and d1 after, in order o, send k failing. */
+static void g_case(int b0, int d0, int b1, int d1, int o, int k)
+{
+	struct g_state st = {
+		.fail_at = -1, .blue = b0, .blue_id = b0 != G_BLUE_DOWN, .d_conf = d0
+	};
+	bool send_failed;
+
+	g_configure(&st);
+	g_flush(&st, g_orders[0], 2);
+	if (!g_settled(&st))
+		fail("group %s, D %d: the start is not settled", g_blue_names[b0], d0);
+	g_move(&st, b1);
+	st.d_conf = d1;
+	g_configure(&st);
+	st.fail_at = k;
+	send_failed = g_flush(&st, g_orders[o], 2);
+	if (!send_failed && !g_settled(&st))
+		fail("group %s, D %d to %s, D %d, %s first, send %d fails: zebra or the records differ from the projection",
+		     g_blue_names[b0], d0, g_blue_names[b1], d1, o ? "blue" : "D", k);
+	st.fail_at = -1;
+	g_flush(&st, g_orders[o], 2);
+	if (!g_settled(&st))
+		fail("group %s, D %d to %s, D %d, %s first, send %d fails: not settled after the retry",
+		     g_blue_names[b0], d0, g_blue_names[b1], d1, o ? "blue" : "D", k);
+	g_free(&st);
+}
+
+static void group_cases(void)
+{
+	unsigned long cases = 0;
+	char name[160];
+
+	group_ok = true;
+	/* blue and D before, blue and D after, the order, the failing send (-1 to 3) */
+	for (int c = 0; c < G_BLUE_STATES * 2 * G_BLUE_STATES * 2 * 2 * 5; c++, cases++) {
+		int v = c, k = v % 5 - 1, o, d1, b1, d0;
+
+		v /= 5;
+		o = v % 2;
+		v /= 2;
+		d1 = v % 2;
+		v /= 2;
+		b1 = v % G_BLUE_STATES;
+		v /= G_BLUE_STATES;
+		d0 = v % 2;
+		v /= 2;
+		g_case(v, d0, b1, d1, o, k);
+	}
+	snprintfrr(name, sizeof(name),
+		   "group: %lu owner changes of a table, both orders, each send failing", cases);
+	check(name, group_ok);
+
+	group_ok = true;
+	for (int o = 0; o < 2; o++) {
+		struct g_state st = { .fail_at = -1, .blue = G_BLUE_DOWN, .d_conf = true };
+		static const int blue_alone[1] = { G_V };
+
+		g_configure(&st);
+		g_flush(&st, g_orders[0], 2);
+		g_move(&st, G_BLUE_TAKES);
+		g_flush(&st, blue_alone, 1);
+		g_flush(&st, g_orders[o], 2);
+		if (!g_settled(&st))
+			fail("group: D's withdrawal after blue's image, %s first: zebra or the records differ from the projection",
+			     o ? "blue" : "D");
+		g_free(&st);
+	}
+	check("group: a withdrawal that removes another destination's route has it sent again",
+	      group_ok);
+}
+
+/*
  * E3: sequences of up to five events through a model staticd, made of the
  * real collection, phase A, the flush (phase B and transition C) and the
  * retry timer, against a model zebra. Three configurations: A (a gateway
  * with BFD and an interface in one path, a route of kernel table 100, an
- * interface route in the l3vpn T1 of VRF t1), B (the gateway moved to
- * distance 20 with a label, T1's route leaking to the gateway in the
- * default VRF, the table route gone) and C (the gateway gone, a blackhole
- * at distance 30, the table route through the interface). The start:
- * connected, capabilities (ECMP 2, MPLS) and the VRF inventory known, the
- * gateway answered, its session up, eth0 up, t1 up, A committed.
+ * interface route in the l3vpn T1 of VRF t1 and one of the table route's
+ * prefix with its distance and metric), B (the gateway moved to distance
+ * 20 with a label, T1's route leaking to the gateway in the default VRF,
+ * the table route gone, T1's route of its prefix a blackhole) and C (the
+ * gateway gone, a blackhole at distance 30, the table route through the
+ * interface, T1's route of its prefix gone). The start: connected,
+ * capabilities (ECMP 2, MPLS) and the VRF inventory known, the gateway
+ * answered, its session up, eth0 up, t1 up on table 1001, A committed.
  *
  * The events: a commit of A, B or C; the gateway's answer with next hops
  * or without; its BFD session down, up, or its identity changed; eth0 down
- * or up; t1 disabled or enabled (a new VRF id); the capabilities as at the
- * start or different (ECMP 1, no MPLS), each followed by the VRF
- * inventory; a disconnect; a connect; sends failing, buffered or sent from
- * then on; the retry timer firing.
+ * or up; t1 disabled, enabled on table 1001 or on table 100 (a new VRF id),
+ * staticd requesting the VRF's destinations and then the explicit tables
+ * under one hold as lib's enable hook and its VRF_ADD handler do; the
+ * capabilities as at the start or different (ECMP 1, no MPLS), each
+ * followed by the VRF inventory; a disconnect; a connect; sends failing,
+ * buffered or sent from then on; the retry timer firing. Requests are
+ * flushed in their order, each with the destinations of its route node.
+ *
+ * The model zebra keeps a route as zebra does: per table id, route node
+ * and distance and metric, whatever VRF or destination sent it. A VRF
+ * coming up on a table takes the routes in it, a VRF going down drops the
+ * routes sent to its own table, a delete or an image for a VRF zebra does
+ * not know is dropped, and a disconnect drops every route of the client.
  *
  * After every event: no image sent mixes a blackhole with forwarding next
  * hops, exceeds the ECMP limit or is empty; a destination with an image
@@ -1865,10 +2159,10 @@ static const struct cat_tree e3_trees[] = {
 	{ "A", { DFLT(R("10.0.0.0/8", GW("192.0.2.1", ", \"distance\": 10, \"bfd\": {}"),
 		      { "interface", "\"name\": \"eth0\", \"distance\": 10", NULL }),
 		    RT(100, "10.1.0.0/16", GW("192.0.2.1", ""))),
-		 { "T1", "t1", { R("10.2.0.0/16", IFC("eth1")) } } } },
+		 { "T1", "t1", { R("10.2.0.0/16", IFC("eth1")), R("10.1.0.0/16", IFC("eth1")) } } } },
 	{ "B", { DFLT(R("10.0.0.0/8", GW("192.0.2.1", ", \"distance\": 20, \"bfd\": {}, \"label\": [16001]"),
 		      { "interface", "\"name\": \"eth0\", \"distance\": 10", NULL })),
-		 { "T1", "t1", { R("10.2.0.0/16", GWL("192.0.2.1", "default")) } } } },
+		 { "T1", "t1", { R("10.2.0.0/16", GWL("192.0.2.1", "default")), R("10.1.0.0/16", BH("")) } } } },
 	{ "C", { DFLT(R("10.0.0.0/8", { "interface", "\"name\": \"eth0\", \"distance\": 10", NULL },
 		      BH("\"distance\": 30")),
 		    RT(100, "10.1.0.0/16", IFC("eth0"))),
@@ -1878,13 +2172,14 @@ static const struct cat_tree e3_trees[] = {
 
 #define E3_TREES   3
 #define E3_EMPTY   E3_TREES
-#define E3_DESTS   4
+#define E3_DESTS   5
 #define E3_NH	   4
 #define E3_RECS	   8
 #define E3_ZEBRA   32
 #define E3_HOPS	   4
 #define E3_DEPTH   5
 #define T1_TABLE   1001
+#define TAKEN	   100
 #define MAIN_TABLE 254
 
 enum e3_event {
@@ -1900,6 +2195,7 @@ enum e3_event {
 	EV_IF_UP,
 	EV_VRF_DOWN,
 	EV_VRF_UP,
+	EV_VRF_TAKE,
 	EV_CAPS_SAME,
 	EV_CAPS_OTHER,
 	EV_DISCONNECT,
@@ -1914,6 +2210,8 @@ enum e3_event {
 /* the configurations collected once (the last one empty), the destinations of all */
 static struct static_pub_conf e3_confs[E3_TREES + 1];
 static struct static_pub_dest e3_keys[E3_DESTS];
+/* the route node of each destination in zebra: its AFI, SAFI, prefix and source */
+static size_t e3_node[E3_DESTS];
 static size_t e3_ndests;
 
 /* The facts zebra, bfdd and the kernel give, and the sends' fate. */
@@ -1926,6 +2224,8 @@ struct world {
 	bool default_table;
 	bool t1_up;
 	vrf_id_t t1_id;
+	/* the table of t1 and whether staticd was told it */
+	uint32_t t1_tableid;
 	bool t1_table;
 	enum static_pub_nht nht;
 	uint32_t nht_gen;
@@ -1936,6 +2236,8 @@ struct world {
 	struct static_pub_retry retry;
 	bool timer;
 	int conf;
+	/* the stamp of the last request */
+	unsigned int requests;
 };
 
 struct e3_dest {
@@ -1944,15 +2246,22 @@ struct e3_dest {
 	struct static_pub_path_rec recs[E3_RECS];
 	size_t nrecs;
 	struct static_pub_dest_rec rec;
-	bool requested;
+	/* the stamp of its request, 0 for none */
+	unsigned int requested;
 };
 
-/* A route zebra holds: its table, destination, key, tag and hops. */
+/*
+ * A route zebra holds: its table, route node and key, which are its
+ * identity, the destination whose image it is, whether that image named
+ * the table explicitly, its tag and hops.
+ */
 struct zroute {
 	bool used;
 	uint32_t table;
-	size_t dest;
+	size_t node;
 	struct static_pub_key key;
+	size_t dest;
+	bool explicit;
 	uint32_t tag;
 	uint32_t nhops;
 	struct static_pub_hop hops[E3_HOPS];
@@ -1967,37 +2276,38 @@ struct e3_state {
 /* the context of the current flush for the model zebra's checks */
 struct e3_flush {
 	struct e3_state *st;
-	size_t dest;
-	bool promise;
+	/* per destination: a route in zebra before and in the projection after */
+	bool promise[E3_DESTS];
 	const char *seq;
 };
 
 static unsigned long e3_sends, e3_failed_sends;
 
 static const char *const ev_names[N_EVENTS] = {
-	"commit A", "commit B",	  "commit C",	  "NHT answer", "NHT zero",
-	"BFD down", "BFD up",	  "BFD identity", "eth0 down",	"eth0 up",
-	"t1 down",  "t1 up",	  "caps same",	  "caps other", "disconnect",
-	"connect",  "sends fail", "sends buffer", "sends ok",	"retry",
+	"commit A",	"commit B",	"commit C",   "NHT answer", "NHT zero", "BFD down",
+	"BFD up",	"BFD identity", "eth0 down",  "eth0 up",    "t1 down",	"t1 up",
+	"t1 up on 100", "caps same",	"caps other", "disconnect", "connect",	"sends fail",
+	"sends buffer", "sends ok",	"retry",
 };
 
-/* The physical table of a place in zebra's eyes, 0 where zebra knows no such VRF. */
+/* The table zebra resolves a place to, 0 where zebra knows no such VRF. */
 static uint32_t z_table(const struct world *w, const struct static_pub_place *place)
 {
+	bool t1 = w->t1_up && place->vrf_id == w->t1_id;
+
+	if (place->vrf_id != VRF_DEFAULT && !t1)
+		return 0;
 	if (place->table)
 		return place->table;
-	if (place->vrf_id == VRF_DEFAULT)
-		return MAIN_TABLE;
-	if (w->t1_up && place->vrf_id == w->t1_id)
-		return T1_TABLE;
-	return 0;
+	return t1 ? w->t1_tableid : MAIN_TABLE;
 }
 
-static struct zroute *z_find(struct e3_state *st, uint32_t table, size_t dest,
+/* zebra's route at a table, route node and key, whichever destination sent it. */
+static struct zroute *z_find(struct e3_state *st, uint32_t table, size_t node,
 			     const struct static_pub_key *key)
 {
 	for (size_t i = 0; i < E3_ZEBRA; i++)
-		if (st->z[i].used && st->z[i].table == table && st->z[i].dest == dest &&
+		if (st->z[i].used && st->z[i].table == table && st->z[i].node == node &&
 		    !static_pub_key_cmp(&st->z[i].key, key))
 			return &st->z[i];
 	return NULL;
@@ -2017,6 +2327,7 @@ static enum static_pub_result e3_send(const struct static_pub_dest *dest,
 {
 	struct e3_flush *f = arg;
 	struct e3_state *st = f->st;
+	size_t d = dest - e3_keys;
 	uint32_t table;
 	struct zroute *zr;
 
@@ -2038,22 +2349,34 @@ static enum static_pub_result e3_send(const struct static_pub_dest *dest,
 			fail("e3 %s: an image of %u hops, blackhole %d, forwarding %d", f->seq,
 			     im->nhops, bh, fwd);
 		if (table && im->nhops <= E3_HOPS) {
-			zr = z_find(st, table, f->dest, &s->key);
+			/* it replaces whatever zebra holds there */
+			zr = z_find(st, table, e3_node[d], &s->key);
 			for (size_t i = 0; !zr && i < E3_ZEBRA; i++)
 				if (!st->z[i].used)
 					zr = &st->z[i];
 			assert(zr);
-			*zr = (struct zroute){ true, table, f->dest, s->key, im->tag, im->nhops };
+			*zr = (struct zroute){
+				.used = true,
+				.table = table,
+				.node = e3_node[d],
+				.key = s->key,
+				.dest = d,
+				.explicit = s->place.table != 0,
+				.tag = im->tag,
+				.nhops = im->nhops,
+			};
 			memcpy(zr->hops, im->hops, im->nhops * sizeof(im->hops[0]));
 		}
 	} else if (table) {
-		zr = z_find(st, table, f->dest, &s->key);
+		/* a delete names no next hop: whatever zebra holds there goes */
+		zr = z_find(st, table, e3_node[d], &s->key);
 		if (zr)
 			zr->used = false;
 	}
-	if (f->promise && !z_count(st, f->dest))
-		fail("e3 %s: destination %zu has no route in zebra during its sends", f->seq,
-		     f->dest);
+	for (size_t i = 0; i < e3_ndests; i++)
+		if (f->promise[i] && !z_count(st, i))
+			fail("e3 %s: destination %zu has no route in zebra during the sends",
+			     f->seq, i);
 	return st->w.mode;
 }
 
@@ -2088,9 +2411,9 @@ static void e3_global(const struct world *w, struct static_pub_global *g, uint32
 		.default_table_known = w->default_table,
 		.default_table = MAIN_TABLE,
 		.vrf_tables = tables,
-		.nvrf_tables = w->t1_table,
+		.nvrf_tables = w->t1_table && w->t1_up,
 	};
-	tables[0] = T1_TABLE;
+	tables[0] = w->t1_tableid;
 }
 
 /* The VRF id of a destination in the world w. */
@@ -2116,44 +2439,83 @@ struct e3_work {
 
 static void e3_input(struct e3_state *st, size_t i, struct e3_dest *d, struct e3_work *wk)
 {
+	bool dflt = !strcmp(e3_keys[i].vrf, "default");
+
 	for (size_t j = 0; j < d->n; j++)
 		e3_facts(&st->w, &d->nhs[j], &wk->facts[j]);
 	e3_global(&st->w, &wk->g, wk->tables);
-	wk->in = (struct static_pub_input){ &e3_keys[i], e3_vrf(&st->w, i), d->nhs,   wk->facts,
-					    d->n,	 d->recs,	    d->nrecs, &d->rec };
+	wk->in = (struct static_pub_input){
+		.dest = &e3_keys[i],
+		.vrf_id = e3_vrf(&st->w, i),
+		.vrf_table = dflt ? (st->w.default_table ? MAIN_TABLE : 0)
+				  : (st->w.t1_up && st->w.t1_table ? st->w.t1_tableid : 0),
+		.nhs = d->nhs,
+		.facts = wk->facts,
+		.n = d->n,
+		.recs = d->recs,
+		.nrecs = d->nrecs,
+		.rec = &d->rec,
+	};
 	wk->proj = (struct static_pub_projection){ wk->reasons, wk->images, wk->hops, wk->sends,
 						   0 };
 }
 
-/* The hold released: every requested destination flushed, the retry timer updated. */
+/* A request of destination i, flushed in the order of the requests. */
+static void e3_request(struct e3_state *st, size_t i)
+{
+	if (!st->d[i].requested)
+		st->d[i].requested = ++st->w.requests;
+}
+
+/*
+ * The hold released: the first request flushed with every destination of
+ * its route node, until none is left, then the retry timer updated.
+ */
 static void e3_release(struct e3_state *st, const char *seq)
 {
 	bool send_failed = false, owed = false;
 
-	for (size_t i = 0; i < e3_ndests; i++) {
-		struct e3_dest *d = &st->d[i];
-		struct e3_flush f = { st, i, false, seq };
+	for (;;) {
+		struct e3_flush f = { .st = st, .seq = seq };
 		struct static_pub_io io = { .send = e3_send, .arg = &f };
-		struct e3_work wk, proj;
-		struct e3_dest fresh = {};
+		struct static_pub_input ins[E3_DESTS];
+		struct static_pub_projection works[E3_DESTS];
+		struct e3_work wk[E3_DESTS];
+		size_t group[E3_DESTS], first = e3_ndests, n = 0;
 
-		if (!d->requested)
-			continue;
-		d->requested = false;
-		/* the promise: a route in zebra before and in the projection after */
-		memcpy(fresh.nhs, d->nhs, sizeof(d->nhs));
-		fresh.n = d->n;
-		for (size_t r = 0; r < d->nrecs; r++)
-			static_pub_path_init(&fresh.recs[r], d->recs[r].key);
-		fresh.nrecs = d->nrecs;
-		e3_input(st, i, &fresh, &proj);
-		static_pub_phase_b(&proj.in, &proj.g, &proj.proj);
-		for (size_t r = 0; r < d->nrecs; r++)
-			f.promise = f.promise || proj.images[r].nhops;
-		f.promise = f.promise && z_count(st, i) && st->w.mode != STATIC_PUB_FAILED &&
-			    st->w.connected;
-		e3_input(st, i, d, &wk);
-		send_failed = static_pub_flush(&wk.in, &wk.g, &wk.proj, &io) || send_failed;
+		for (size_t i = 0; i < e3_ndests; i++)
+			if (st->d[i].requested &&
+			    (first == e3_ndests || st->d[i].requested < st->d[first].requested))
+				first = i;
+		if (first == e3_ndests)
+			break;
+		group[n++] = first;
+		for (size_t i = 0; i < e3_ndests; i++)
+			if (i != first && e3_node[i] == e3_node[first])
+				group[n++] = i;
+		for (size_t k = 0; k < n; k++) {
+			size_t i = group[k];
+			struct e3_dest *d = &st->d[i], fresh = {};
+			struct e3_work proj;
+
+			d->requested = 0;
+			/* the promise: a route in zebra before and in the projection after */
+			memcpy(fresh.nhs, d->nhs, sizeof(d->nhs));
+			fresh.n = d->n;
+			for (size_t r = 0; r < d->nrecs; r++)
+				static_pub_path_init(&fresh.recs[r], d->recs[r].key);
+			fresh.nrecs = d->nrecs;
+			e3_input(st, i, &fresh, &proj);
+			static_pub_phase_b(&proj.in, &proj.g, &proj.proj);
+			for (size_t r = 0; r < d->nrecs; r++)
+				f.promise[i] = f.promise[i] || proj.images[r].nhops;
+			f.promise[i] = f.promise[i] && z_count(st, i) &&
+				       st->w.mode != STATIC_PUB_FAILED && st->w.connected;
+			e3_input(st, i, d, &wk[k]);
+			ins[k] = wk[k].in;
+			works[k] = wk[k].proj;
+		}
+		send_failed = static_pub_flush_group(ins, n, &wk[0].g, works, &io) || send_failed;
 	}
 	for (size_t i = 0; i < e3_ndests; i++)
 		owed = owed ||
@@ -2176,13 +2538,27 @@ static void e3_request_if(struct e3_state *st, bool (*match)(const struct static
 	for (size_t i = 0; i < e3_ndests; i++)
 		for (size_t j = 0; j < st->d[i].n; j++)
 			if (match(&st->d[i].nhs[j]))
-				st->d[i].requested = true;
+				e3_request(st, i);
 }
 
 static void e3_request_all(struct e3_state *st)
 {
 	for (size_t i = 0; i < e3_ndests; i++)
-		st->d[i].requested = true;
+		e3_request(st, i);
+}
+
+static bool in_t1(const struct static_plan_nh *nh);
+
+/* Request the destinations of the VRF t1, then those of explicit tables. */
+static void e3_request_vrf(struct e3_state *st)
+{
+	for (size_t i = 0; i < e3_ndests; i++)
+		if (!strcmp(e3_keys[i].vrf, "t1"))
+			e3_request(st, i);
+	e3_request_if(st, in_t1);
+	for (size_t i = 0; i < e3_ndests; i++)
+		if (e3_keys[i].table)
+			e3_request(st, i);
 }
 
 static bool is_gateway(const struct static_plan_nh *nh)
@@ -2227,7 +2603,7 @@ static void e3_commit(struct e3_state *st, int to)
 		if (nwant)
 			memcpy(d->nhs, &e3_confs[to].nhs[cd->first], nwant * sizeof(d->nhs[0]));
 		d->n = nwant;
-		d->requested = true;
+		e3_request(st, i);
 	}
 	st->w.conf = to;
 }
@@ -2287,25 +2663,22 @@ static bool e3_event(struct e3_state *st, enum e3_event ev, const char *seq)
 		if (!w->connected || !w->t1_up)
 			return false;
 		w->t1_up = false;
-		/* zebra drops the routes of the VRF */
+		/* zebra drops the routes sent to the VRF's own table, keeps the table's others */
 		for (size_t i = 0; i < E3_ZEBRA; i++)
-			if (st->z[i].table == T1_TABLE)
+			if (st->z[i].table == w->t1_tableid && !st->z[i].explicit)
 				st->z[i].used = false;
-		e3_request_if(st, in_t1);
-		for (size_t i = 0; i < e3_ndests; i++)
-			if (!strcmp(e3_keys[i].vrf, "t1"))
-				st->d[i].requested = true;
+		e3_request_vrf(st);
 		break;
 	case EV_VRF_UP:
+	case EV_VRF_TAKE:
 		if (!w->connected || w->t1_up)
 			return false;
+		/* zebra's routes in the table become the VRF's */
 		w->t1_up = true;
 		w->t1_id++;
+		w->t1_tableid = ev == EV_VRF_TAKE ? TAKEN : T1_TABLE;
 		w->t1_table = true;
-		e3_request_if(st, in_t1);
-		for (size_t i = 0; i < e3_ndests; i++)
-			if (!strcmp(e3_keys[i].vrf, "t1"))
-				st->d[i].requested = true;
+		e3_request_vrf(st);
 		break;
 	case EV_CAPS_SAME:
 	case EV_CAPS_OTHER:
@@ -2351,7 +2724,7 @@ static bool e3_event(struct e3_state *st, enum e3_event ev, const char *seq)
 		w->timer = false;
 		for (size_t i = 0; i < e3_ndests; i++)
 			if (static_pub_owes(st->d[i].recs, st->d[i].nrecs, &st->d[i].rec, w->gen))
-				st->d[i].requested = true;
+				e3_request(st, i);
 		break;
 	case N_EVENTS:
 		return false;
@@ -2437,8 +2810,8 @@ static void e3_check(struct e3_state *st, const char *seq, bool full)
 
 			if (!im->nhops)
 				continue;
-			z = z_find(st, z_table(&st->w, &im->place), i, &im->key);
-			zebra_ok = zebra_ok && z && zroute_is(z, im);
+			z = z_find(st, z_table(&st->w, &im->place), e3_node[i], &im->key);
+			zebra_ok = zebra_ok && z && z->dest == i && zroute_is(z, im);
 			if (!best)
 				best = im;
 		}
@@ -2592,6 +2965,21 @@ static void e3_cases(void)
 			e3_keys[j] = e3_keys[j - 1];
 			e3_keys[j - 1] = t;
 		}
+	/* a route node: the first destination of its AFI, SAFI, prefix and source */
+	for (size_t i = 0; i < n; i++) {
+		struct static_pub_dest a = e3_keys[i];
+
+		memset(a.vrf, 0, sizeof(a.vrf));
+		a.table = 0;
+		for (e3_node[i] = 0; e3_node[i] < i; e3_node[i]++) {
+			struct static_pub_dest b = e3_keys[e3_node[i]];
+
+			memset(b.vrf, 0, sizeof(b.vrf));
+			b.table = 0;
+			if (!static_pub_dest_cmp(&a, &b))
+				break;
+		}
+	}
 
 	/* the start: connected, everything known and up, A committed */
 	start.w = (struct world){ .gen = 1,
@@ -2600,6 +2988,7 @@ static void e3_cases(void)
 				  .eth0_up = true,
 				  .t1_up = true,
 				  .t1_id = 5,
+				  .t1_tableid = T1_TABLE,
 				  .mode = STATIC_PUB_SENT,
 				  .conf = E3_EMPTY,
 				  .nht = STATIC_PUB_NHT_ROUTES,
@@ -2652,6 +3041,7 @@ int main(int argc, char **argv)
 		reasons_cases();
 		commit_cases();
 		source_tracking_cases();
+		group_cases();
 		e3_cases();
 	}
 

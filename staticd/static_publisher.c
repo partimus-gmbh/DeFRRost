@@ -696,6 +696,17 @@ bool static_pub_flush(const struct static_pub_input *in, const struct static_pub
 	return failed;
 }
 
+bool static_pub_flush_group(const struct static_pub_input *ins, size_t n,
+			    const struct static_pub_global *g, struct static_pub_projection *works,
+			    const struct static_pub_io *io)
+{
+	bool failed = false;
+
+	for (size_t i = 0; i < n; i++)
+		failed = static_pub_flush(&ins[i], g, &works[i], io) || failed;
+	return failed;
+}
+
 enum static_pub_retry_action static_pub_retry_update(struct static_pub_retry *r, bool failed,
 						     bool owed)
 {

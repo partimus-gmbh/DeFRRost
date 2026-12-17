@@ -21,7 +21,9 @@ CASES = [
     "reasons: 1920 combinations of facts and paths, 168 active",
     "commit: 8704 commits, 1520 refused as the rule",
     "source tracking: a multicast route's automatic source tracks in unicast",
-    "e3: every sequence of up to 5 of 20 events keeps the invariants and recovers",
+    "group: 360 owner changes of a table, both orders, each send failing",
+    "group: a withdrawal that removes another destination's route has it sent again",
+    "e3: every sequence of up to 5 of 21 events keeps the invariants and recovers",
 ]
 
 for case in CASES:
