@@ -31,4 +31,15 @@ for check in RUN_CHECKS:
 TestMgmtLoadRun.okfail(
     "answer, every outcome as the table says, encoded and decoded back: "
 )
+
+# The checks of the commit ends, in their order.
+COMMIT_CHECKS = [
+    "every end of a commit ends the run once, at its last event",
+    "the outcome is the load outcome of what the commit recorded",
+    "the events before PREPARED, then all of them, end it the same way",
+    "the answer names the refusers of a refusal and the problems of a commit",
+]
+
+for check in COMMIT_CHECKS:
+    TestMgmtLoadRun.okfail("commit end, %s: " % check)
 TestMgmtLoadRun.okfail("reserved, a do line and a pipe action, nothing else: ")

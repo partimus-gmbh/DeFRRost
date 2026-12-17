@@ -22,6 +22,7 @@
 #define _FRR_MGMT_LOAD_RUN_H_
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "lib/config_load.h"
 #include "mgmtd/mgmt_load.h"
@@ -126,6 +127,53 @@ extern void mgmt_load_run_init(struct mgmt_load_run *run, enum mgmt_load_mode mo
 			       bool run_direct);
 extern void mgmt_load_run_step(struct mgmt_load_run *run, enum mgmt_load_run_event event,
 			       struct mgmt_load_run_actions *actions);
+
+/* ------------------------------------------------------------------ */
+/* The end of the commit request that held a load's target            */
+/* ------------------------------------------------------------------ */
+
+/* Where the backends' validation of the target ended */
+enum mgmt_load_commit_prepare {
+	MGMT_LOAD_COMMIT_PREPARED, /* every backend validated: running takes the target */
+	MGMT_LOAD_COMMIT_REFUSED,  /* a backend refused it */
+	MGMT_LOAD_COMMIT_LOST,	   /* a backend went before it validated */
+	MGMT_LOAD_COMMIT_TIMEOUT,  /* a backend did not validate in time */
+	MGMT_LOAD_COMMIT_PREPARE_COUNT,
+};
+
+/* Backends by their id bits, and mgmtd itself for its own part of a commit */
+struct mgmt_load_backends {
+	uint64_t ids;
+	bool mgmtd;
+};
+
+/* What the transaction saw of a load's commit, recorded where it happened */
+struct mgmt_load_commit_end {
+	bool valid;	     /* the target validates: YANG and the modules' cross-tree checks */
+	bool changed;	     /* it differs from running: the backends see it */
+	bool lost_validated; /* a backend went after it validated, before PREPARED */
+	enum mgmt_load_commit_prepare prepare;
+	enum mgmt_load_apply apply; /* once PREPARED */
+	/* refused, went or missed the bound before PREPARED */
+	struct mgmt_load_backends refusers;
+	/* went after they validated, failed or missed the apply */
+	struct mgmt_load_backends problems;
+};
+
+#define MGMT_LOAD_COMMIT_EVENTS_MAX 5
+
+/*
+ * The run's events of a commit's end, in their order, into @ev: from
+ * VALIDATING to the end of the commit. A run that heard a first part of them
+ * already (PREPARED, while the apply ran) takes all of them again with the
+ * same result. Returns their number.
+ */
+extern unsigned int mgmt_load_commit_events(const struct mgmt_load_commit_end *end,
+					    enum mgmt_load_run_event *ev);
+
+/* The backends the answer of @out names, of the commit's @end */
+extern struct mgmt_load_backends mgmt_load_commit_named(const struct mgmt_load_commit_end *end,
+							const struct mgmt_load_outcome *out);
 
 /* ------------------------------------------------------------------ */
 /* The answer                                                          */

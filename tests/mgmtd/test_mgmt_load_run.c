@@ -835,6 +835,188 @@ static bool walk_outcomes(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Every end of a commit request to the run's events                    */
+/* ------------------------------------------------------------------ */
+
+/* What function 1 hears of a load staged as @section that ended as @end */
+static void commit_input(const struct mgmt_load_commit_end *end, enum mgmt_load_mode mode,
+			 bool run_direct, bool has_direct, enum mgmt_load_section section,
+			 struct mgmt_load_input *in)
+{
+	static const enum mgmt_load_prepare prepares[MGMT_LOAD_COMMIT_PREPARE_COUNT] = {
+		[MGMT_LOAD_COMMIT_PREPARED] = MGMT_LOAD_PREPARE_OK,
+		[MGMT_LOAD_COMMIT_REFUSED] = MGMT_LOAD_PREPARE_REFUSAL,
+		[MGMT_LOAD_COMMIT_LOST] = MGMT_LOAD_PREPARE_LOST_BEFORE,
+		[MGMT_LOAD_COMMIT_TIMEOUT] = MGMT_LOAD_PREPARE_TIMEOUT,
+	};
+
+	memset(in, 0, sizeof(*in));
+	in->mode = mode;
+	in->run_direct = run_direct;
+	in->request = MGMT_LOAD_REQ_COMPLETE;
+	in->admission = MGMT_LOAD_ADM_GRANTED;
+	in->staging = MGMT_LOAD_STAGE_OK;
+	in->section = section;
+	in->valid = end->valid;
+	in->diff_empty = !end->changed;
+	in->prepare = prepares[end->prepare];
+	if (end->prepare == MGMT_LOAD_COMMIT_PREPARED && end->lost_validated)
+		in->prepare = MGMT_LOAD_PREPARE_LOST_AFTER;
+	in->apply = end->apply;
+	in->direct = has_direct ? MGMT_LOAD_DIRECT_OK : MGMT_LOAD_DIRECT_NONE;
+	in->sender = MGMT_LOAD_SENDER_PRESENT;
+}
+
+/*
+ * Feed @n events to @run, then the direct lines' end when it asks for them.
+ * Returns the finishes, @last_only false when one came before the last.
+ */
+static unsigned int commit_feed(struct mgmt_load_run *run, const enum mgmt_load_run_event *ev,
+				unsigned int n, bool *last_only)
+{
+	struct mgmt_load_run_actions a;
+	unsigned int finishes = 0;
+
+	for (unsigned int i = 0; i < n; i++) {
+		mgmt_load_run_step(run, ev[i], &a);
+		if (a.run_direct) {
+			mgmt_load_run_step(run, MGMT_LOAD_EV_DIRECT_OK, &a);
+			if (i + 1 < n)
+				*last_only = false;
+		}
+		if (a.finish) {
+			finishes++;
+			if (i + 1 < n)
+				*last_only = false;
+		}
+	}
+	return finishes;
+}
+
+enum commit_check {
+	CC_ENDS,
+	CC_OUTCOME,
+	CC_AGAIN,
+	CC_NAMED,
+	CC_COUNT,
+};
+
+static const char *const commit_check_names[CC_COUNT] = {
+	"every end of a commit ends the run once, at its last event",
+	"the outcome is the load outcome of what the commit recorded",
+	"the events before PREPARED, then all of them, end it the same way",
+	"the answer names the refusers of a refusal and the problems of a commit",
+};
+
+static bool walk_commit_ends(void)
+{
+	unsigned long hits[CC_COUNT] = {}, cases = 0;
+	char first[CC_COUNT][256] = {};
+	double t0 = seconds();
+	bool ok = true;
+
+	for (unsigned int c = 0;
+	     c < 2 * 2 * 2 * MGMT_LOAD_COMMIT_PREPARE_COUNT * MGMT_LOAD_APPLY_COUNT *
+			 MGMT_LOAD_MODE_COUNT * 2 * 2 * 2;
+	     c++) {
+		unsigned int v = c;
+		struct mgmt_load_commit_end end = {
+			.refusers = { .ids = 1, .mgmtd = true },
+			.problems = { .ids = 2 },
+		};
+		enum mgmt_load_run_event ev[MGMT_LOAD_COMMIT_EVENTS_MAX + 1];
+		struct mgmt_load_run_actions a;
+		struct mgmt_load_run run, again;
+		struct mgmt_load_input in;
+		struct mgmt_load_outcome want;
+		enum mgmt_load_mode mode;
+		enum mgmt_load_section section;
+		bool run_direct, has_direct, last_only = true, last_again = true;
+		unsigned int n, pre, finishes;
+		struct mgmt_load_backends named, want_named = {};
+		int hit = -1;
+
+		end.valid = v % 2, v /= 2;
+		end.changed = v % 2, v /= 2;
+		end.lost_validated = v % 2, v /= 2;
+		end.prepare = v % MGMT_LOAD_COMMIT_PREPARE_COUNT,
+		v /= MGMT_LOAD_COMMIT_PREPARE_COUNT;
+		end.apply = v % MGMT_LOAD_APPLY_COUNT, v /= MGMT_LOAD_APPLY_COUNT;
+		mode = v % MGMT_LOAD_MODE_COUNT, v /= MGMT_LOAD_MODE_COUNT;
+		run_direct = v % 2, v /= 2;
+		has_direct = v % 2, v /= 2;
+		section = v % 2 ? MGMT_LOAD_SECTION_OK : MGMT_LOAD_SECTION_ABSENT;
+		cases++;
+
+		mgmt_load_run_init(&run, mode, run_direct);
+		mgmt_load_run_step(&run, MGMT_LOAD_EV_BEGIN, &a);
+		mgmt_load_run_step(&run, MGMT_LOAD_EV_SUBMIT, &a);
+		mgmt_load_run_step(&run, MGMT_LOAD_EV_GRANTED, &a);
+		mgmt_load_run_step(&run,
+				   has_direct ? MGMT_LOAD_EV_STAGED_DIRECT : MGMT_LOAD_EV_STAGED,
+				   &a);
+		mgmt_load_run_step(&run,
+				   section == MGMT_LOAD_SECTION_OK ? MGMT_LOAD_EV_SECTION_OK
+								   : MGMT_LOAD_EV_SECTION_ABSENT,
+				   &a);
+		assert(run.state == MGMT_LOAD_RUN_VALIDATING && a.commit);
+		again = run;
+
+		n = mgmt_load_commit_events(&end, ev);
+		assert(n <= MGMT_LOAD_COMMIT_EVENTS_MAX);
+		finishes = commit_feed(&run, ev, n, &last_only);
+		commit_input(&end, mode, run_direct, has_direct, section, &in);
+		mgmt_load_decide(&in, &want);
+
+		if (finishes != 1 || !last_only || run.state != MGMT_LOAD_RUN_ENDED)
+			hits[hit = CC_ENDS]++;
+		else if (!same_outcome(&run.outcome, &want, true))
+			hits[hit = CC_OUTCOME]++;
+
+		/* the prepared hook: the events up to PREPARED, then the end's */
+		for (pre = 0; pre < n && ev[pre] != MGMT_LOAD_EV_PREPARED; pre++)
+			;
+		if (pre < n) {
+			unsigned int f = commit_feed(&again, ev, pre + 1, &last_again);
+
+			f += commit_feed(&again, ev, n, &last_again);
+			if (f != 1 || again.state != MGMT_LOAD_RUN_ENDED ||
+			    !same_outcome(&again.outcome, &want, true)) {
+				hits[CC_AGAIN]++;
+				if (hit < 0)
+					hit = CC_AGAIN;
+			}
+		}
+
+		named = mgmt_load_commit_named(&end, &want);
+		if (want.stage == MGMT_LOAD_AT_PREPARE && want.answer == MGMT_LOAD_REFUSED)
+			want_named = end.refusers;
+		else if (want.answer == MGMT_LOAD_COMMITTED_WITH_PROBLEMS && end.valid &&
+			 end.changed && end.prepare == MGMT_LOAD_COMMIT_PREPARED &&
+			 (end.lost_validated || end.apply != MGMT_LOAD_APPLY_ACK))
+			want_named = end.problems;
+		if (named.ids != want_named.ids || named.mgmtd != want_named.mgmtd) {
+			hits[CC_NAMED]++;
+			if (hit < 0)
+				hit = CC_NAMED;
+		}
+		if (hit >= 0 && !first[hit][0])
+			snprintfrr(first[hit], sizeof(first[hit]),
+				   "valid %d changed %d lost_validated %d prepare %d apply %d mode %d direct %d/%d section %d: %u events",
+				   end.valid, end.changed, end.lost_validated, end.prepare,
+				   end.apply, mode, run_direct, has_direct, section, n);
+	}
+	printf("commit ends: %lu cases, %.2f s\n", cases, seconds() - t0);
+	for (int i = 0; i < CC_COUNT; i++) {
+		if (hits[i])
+			printf("  first: %s\n", first[i]);
+		printf("commit end, %s: %s\n", commit_check_names[i], hits[i] ? "failed" : "OK");
+		ok &= !hits[i];
+	}
+	return ok;
+}
+
+/* ------------------------------------------------------------------ */
 /* Reserved lines                                                      */
 /* ------------------------------------------------------------------ */
 
@@ -875,6 +1057,7 @@ int main(void)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	ok &= walk_runs();
 	ok &= walk_outcomes();
+	ok &= walk_commit_ends();
 	ok &= check_reserved();
 	return ok ? 0 : 1;
 }

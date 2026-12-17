@@ -470,3 +470,15 @@ bool mgmt_load_line_reserved(const char *text)
 	/* and takes "| " as a pipe action (lib/command.c, handle_pipe_action()) */
 	return strstr(text, "| ") != NULL;
 }
+
+unsigned int mgmt_load_commit_events(const struct mgmt_load_commit_end *end,
+				     enum mgmt_load_run_event *ev)
+{
+	return 0;
+}
+
+struct mgmt_load_backends mgmt_load_commit_named(const struct mgmt_load_commit_end *end,
+						 const struct mgmt_load_outcome *out)
+{
+	return (struct mgmt_load_backends){};
+}
