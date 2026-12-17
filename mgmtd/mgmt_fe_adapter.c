@@ -922,6 +922,24 @@ void mgmt_fe_vty_op_step(uint64_t session_id, struct mgmt_owner_event *event,
 	mgmt_destroy_txn(&event->txn);
 }
 
+uint64_t mgmt_fe_vty_op_take(uint64_t session_id)
+{
+	struct mgmt_fe_session_ctx *session = fe_session_lookup(session_id);
+
+	assert(session && session->vty_op);
+	session->vty_op = false;
+	return session->cfg_txn_id;
+}
+
+void mgmt_fe_vty_op_done(uint64_t session_id, uint64_t txn_id)
+{
+	struct mgmt_fe_session_ctx *session = fe_session_lookup(session_id);
+
+	/* a session that went freed its transaction with it */
+	if (session && session->cfg_txn_id == txn_id)
+		mgmt_destroy_txn(&session->cfg_txn_id);
+}
+
 bool mgmt_fe_vty_op_unsent(uint64_t session_id)
 {
 	struct mgmt_fe_session_ctx *session = fe_session_lookup(session_id);

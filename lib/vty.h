@@ -24,6 +24,7 @@ extern "C" {
 
 struct json_object;
 struct frregex;
+struct mgmt_load_req;
 
 #define VTY_BUFSIZ   8192
 #define VTY_MAXHIST 20
@@ -264,6 +265,11 @@ struct vty {
 	bool mgmt_load_after_complete;
 	/* the cells of mgmt_owner the load locked, released at its end */
 	unsigned int mgmt_load_locks;
+	/*
+	 * A configuration load request this vty sends (mgmtd): its record
+	 * lives apart and outlives the vty, which only points to it.
+	 */
+	struct mgmt_load_req *mgmt_load_req;
 	/* The YANG section of a configuration file as vtysh sends it (mgmtd). */
 	char *mgmt_yang_section;
 	size_t mgmt_yang_section_len;
@@ -504,6 +510,11 @@ void vty_defer_scheduling(struct vty *vty, bool defer_p);
 /* --------------------------------------------------- */
 extern void (*vty_new_mgmt_cb)(struct vty *vty);
 extern void (*vty_close_mgmt_cb)(struct vty *vty);
+/*
+ * A line of a vty whose load request is open (vty->mgmt_load_req), before
+ * it runs: false when it must not run.
+ */
+extern bool (*vty_load_line_mgmt_cb)(struct vty *vty, const char *line);
 extern int (*vty_config_enter_mgmt_cb)(struct vty *vty, bool file_lock);
 extern void (*vty_config_node_exit_mgmt_cb)(struct vty *vty);
 extern int (*nb_cli_apply_changes_mgmt_cb)(struct vty *vty, const char *xpath_base_abs);

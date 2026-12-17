@@ -14,6 +14,7 @@
 #include "mgmtd/mgmt_ds.h"
 #include "mgmtd/mgmt_fe_adapter.h"
 #include "mgmtd/mgmt_history.h"
+#include "mgmtd/mgmt_load_rx.h"
 #include "mgmtd/mgmt_memory.h"
 #include "mgmtd/mgmt_stage_class.h"
 #include "mgmtd/mgmt_startup.h"
@@ -108,6 +109,8 @@ void mgmt_terminate(void)
 	 * back and unlocks what it holds. A load it ends no longer completes
 	 * the startup configuration, which ended above.
 	 */
+	/* each load ends once, its sender still there to hear it */
+	mgmt_load_rx_terminate();
 	vty_terminate();
 	mgmt_be_client_destroy(mgmt_be_client);
 	mgmt_txn_destroy();

@@ -78,6 +78,7 @@ struct nb_config *vty_mgmt_candidate_config;
 
 void (*vty_new_mgmt_cb)(struct vty *vty);
 void (*vty_close_mgmt_cb)(struct vty *vty);
+bool (*vty_load_line_mgmt_cb)(struct vty *vty, const char *line);
 int (*vty_config_enter_mgmt_cb)(struct vty *vty, bool file_lock);
 void (*vty_config_node_exit_mgmt_cb)(struct vty *vty);
 int (*nb_cli_apply_changes_mgmt_cb)(struct vty *vty, const char *xpath_base_abs);
@@ -661,7 +662,9 @@ static int vty_command(struct vty *vty, char *buf)
 	if (vty->mgmt_req_pending_cmd) {
 		vty_out(vty, "%% The last command waits for its answer: this one did not run\n");
 		ret = CMD_WARNING;
-	} else
+	} else if (vty->mgmt_load_req && vty_load_line_mgmt_cb && !vty_load_line_mgmt_cb(vty, buf))
+		ret = CMD_WARNING;
+	else
 		ret = cmd_execute(vty, buf, NULL, 0);
 	vty->mgmt_load_after_complete = false;
 	/* a command that answers later tells it in vty_mgmt_resume_response() */

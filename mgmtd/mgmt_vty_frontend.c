@@ -22,6 +22,7 @@
 #include "mgmtd/mgmt.h"
 #include "mgmtd/mgmt_conf_files.h"
 #include "mgmtd/mgmt_fe_adapter.h"
+#include "mgmtd/mgmt_load_rx.h"
 #include "mgmtd/mgmt_startup.h"
 #include "lib/mgmt_backends.h"
 
@@ -747,6 +748,8 @@ static void vty_new_mgmt(struct vty *new)
 
 static void vty_close_mgmt(struct vty *vty)
 {
+	/* a load it sent goes on, before its session goes */
+	mgmt_load_rx_vty_gone(vty);
 	if (!mgmt_fe_client || !vty->mgmt_client_id)
 		return;
 

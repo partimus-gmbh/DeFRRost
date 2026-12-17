@@ -140,6 +140,8 @@ mgmtd/mgmt_load.c
 mgmtd/mgmt_load.h
 mgmtd/mgmt_load_run.c
 mgmtd/mgmt_load_run.h
+mgmtd/mgmt_load_rx.c
+mgmtd/mgmt_load_rx.h
 mgmtd/mgmt_mdcli.c
 mgmtd/mgmt_mdcli.h
 mgmtd/mgmt_mdcli_load.c

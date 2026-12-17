@@ -22,6 +22,7 @@
 #include "mgmtd/mgmt_be_adapter.h"
 #include "mgmtd/mgmt_fe_adapter.h"
 #include "mgmtd/mgmt_ds.h"
+#include "mgmtd/mgmt_load_rx.h"
 #include "mgmtd/mgmt_history.h"
 
 #include "mgmtd/mgmt_vty_clippy.c"
@@ -498,6 +499,7 @@ void mgmt_vty_init(void)
 	mgmt_fe_client_lib_vty_init();
 
 	mgmt_yang_section_init();
+	mgmt_load_rx_init();
 	mgmt_mdcli_init();
 	/*
 	 * TODO: Register and handlers for auto-completion here.
