@@ -25,6 +25,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
@@ -221,11 +222,12 @@ def test_static_route_monitoring_wrong_source():
 
     logger.info("test route wrong ")
 
-    tgen.gears["r3"].vtysh_cmd(
+    static_model.vtysh_cmd(
+        tgen.gears["r3"],
         """
 configure
 ipv6 route 2001:db8:5::/64 2001:db8:4::3 bfd multi-hop source 2001:db8:4::2 profile slow-tx
-"""
+""",
     )
 
     expect_route_missing("r3", "ipv6", "2001:db8:5::/64")
@@ -240,11 +242,12 @@ def test_static_route_monitoring_unset_source():
 
     logger.info("test route wrong ")
 
-    tgen.gears["r3"].vtysh_cmd(
+    static_model.vtysh_cmd(
+        tgen.gears["r3"],
         """
 configure
 ipv6 route 2001:db8:5::/64 2001:db8:4::3 bfd multi-hop profile slow-tx
-"""
+""",
     )
 
     expect_static_bfd_output("r3", "bfd-static")

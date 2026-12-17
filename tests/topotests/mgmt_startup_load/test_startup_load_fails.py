@@ -38,7 +38,7 @@ from startup_lib import (
     adapter_lines,
     held_ok,
     restart_mgmtd,
-    route_ok,
+    sid_ok,
     running_config,
     startup_config,
     wait_first_config,
@@ -46,7 +46,12 @@ from startup_lib import (
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
-REFUSED = """ip route 10.1.9.0/24 Null0
+REFUSED = """segment-routing
+ srv6
+  static-sids
+   sid fcbb:bbbb:1:fe09::/64 locator MAIN behavior uN
+  !
+ !
 !
 yang-config json
 {
@@ -126,4 +131,4 @@ def test_refused_load(tgen):
     assert holds.get("zebra") == "no" and holds.get("staticd") == "no", holds
     state = running_config(r1)
     assert state and state.startswith(NOT_WHOLE), state
-    route_ok(r1)
+    sid_ok(r1)

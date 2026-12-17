@@ -16,6 +16,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import (
@@ -151,21 +152,23 @@ def test_ping():
 
 
 def test_sid_unreachable_nht():
-    get_topogen().gears["r1"].vtysh_cmd(
+    static_model.vtysh_cmd(
+        get_topogen().gears["r1"],
         """
         configure terminal
          no ipv6 route 2001:db8:2:2::/64 2001:db8:12::2
-        """
+        """,
     )
     check_ping("c11", "192.168.2.1", False, 10, 1)
 
 
 def test_sid_reachable_again_nht():
-    get_topogen().gears["r1"].vtysh_cmd(
+    static_model.vtysh_cmd(
+        get_topogen().gears["r1"],
         """
         configure terminal
          ipv6 route 2001:db8:2:2::/64 2001:db8:12::2
-        """
+        """,
     )
     check_ping("c11", "192.168.2.1", True, 10, 1)
 

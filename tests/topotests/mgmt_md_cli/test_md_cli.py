@@ -447,7 +447,7 @@ def test_global_mode(tgen):
             {"send": '/configure services l3vpn "T30" vrf t30'},
             {
                 "shell": "vtysh -c 'configure terminal'"
-                " -c 'ip route 198.51.100.0/24 blackhole'"
+                " -c 'affinity-map legacy bit-position 7'"
             },
             {"send": "commit"},
             {"send": "quit-config"},
@@ -457,10 +457,10 @@ def test_global_mode(tgen):
     assert "%" not in res[3], res[3]
     assert "%" not in res[4], res[4]
     assert any(e["name"] == "T30" for e in services(r1)["l3vpn"])
-    route = json.loads(r1.vtysh_cmd("show ip route 198.51.100.0/24 json"))
-    assert "198.51.100.0/24" in route, route
+    running = r1.vtysh_cmd("show running-config")
+    assert "affinity-map legacy bit-position 7" in running, running
     configure(r1, ['delete /configure services l3vpn "T30"'])
-    r1.vtysh_cmd("configure terminal\nno ip route 198.51.100.0/24 blackhole")
+    r1.vtysh_cmd("configure terminal\nno affinity-map legacy")
     assert services(r1) == EXPECTED
 
 
@@ -525,10 +525,10 @@ def test_show_context(tgen):
     out = md(
         r1,
         [
-            "show ip route 192.0.2.0/24",
+            "show ip route 10.10.10.10/32",
             "/show ip",
             "pwd",
-            "route 192.0.2.0/24",
+            "route 10.10.10.10/32",
             "back",
             "pwd",
             "exit all",
@@ -536,7 +536,7 @@ def test_show_context(tgen):
             "/show bogus",
         ],
     )
-    assert out.count("192.0.2.0/24") >= 2, out
+    assert out.count("10.10.10.10/32") >= 2, out
     lines = body(out).splitlines()
     assert "/show ip" in lines, out
     assert "/show" in lines, out
@@ -546,8 +546,8 @@ def test_show_context(tgen):
     # a refusal ends the vtysh -c run, the whole command runs in a run of its own
     out = md(r1, ["configure exclusive", "/show ip"])
     assert "% The configure workflow stays below /configure" in out, out
-    out = md_ok(r1, ["configure exclusive", "/show ip route 192.0.2.0/24"])
-    assert "192.0.2.0/24" in out, out
+    out = md_ok(r1, ["configure exclusive", "/show ip route 10.10.10.10/32"])
+    assert "10.10.10.10/32" in out, out
 
 
 def test_switch_from_md_cli(tgen):
@@ -656,7 +656,7 @@ def test_prompt_after_each_line(tgen):
             {"send": "/configure bogus-word"},
             {"send": "/configure services"},
             {"send": "/show ip"},
-            {"send": "route 192.0.2.0/24"},
+            {"send": "route 10.10.10.10/32"},
             {"send": "exit all"},
             {"send": "quit-config"},
         ],
@@ -668,7 +668,7 @@ def test_prompt_after_each_line(tgen):
     assert "%" in res[5] and "\n(ex)[/]\nadmin@r1# " in res[5], res[5]
     assert "\n(ex)[/configure services]\nadmin@r1# " in res[6], res[6]
     assert "\n(ex)[/show ip]\nadmin@r1# " in res[7], res[7]
-    assert "192.0.2.0/24" in res[8], res[8]
+    assert "directly connected" in res[8], res[8]
     assert "\n(ex)[/show ip]\nadmin@r1# " in res[8], res[8]
     assert "\n(ex)[/]\nadmin@r1# " in res[9], res[9]
     assert "\n[/]\nadmin@r1# " in res[10], res[10]

@@ -25,6 +25,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.common_config import kill_router_daemons, step
 from lib.topogen import Topogen, TopoRouter, get_topogen
@@ -262,11 +263,12 @@ def test_zebra_metaq_client_close():
         r1.vtysh_cmd(
             "sharp install routes 10.10.0.0 nexthop 10.1.1.1 {}".format(sharp_routes)
         )
-        r1.vtysh_cmd(
+        static_model.vtysh_cmd(
+            r1,
             """
             configure terminal
             ip route 10.20.0.0/24 10.1.1.1
-            """
+            """,
         )
         _, result = topotest.run_and_expect(
             partial(_check_early_route_queued, base, sharp_routes + 1),

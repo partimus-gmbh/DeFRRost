@@ -270,6 +270,15 @@ def apply_raw_config(tgen, input_dict):
         if not isinstance(config_cmd, list):
             config_cmd = [config_cmd]
 
+        # the static route commands are frr-static data
+        from lib import static_model
+
+        config_cmd, routes = static_model.raw_routes(config_cmd)
+        if routes:
+            result = static_model.configure(tgen.routers()[router_name], routes)
+            if result is not True:
+                return result
+
         frr_cfg_file = "{}/{}/{}".format(tgen.logdir, router_name, FRRCFG_FILE)
         with open(frr_cfg_file, "w") as cfg:
             for cmd in config_cmd:
@@ -750,8 +759,8 @@ def load_config_to_routers(tgen, routers, save_bkup=False):
     """
     Loads configuration on routers from the file FRRCFG_FILE.
 
-    The model data a build of the policy helpers gathered for a router
-    goes to mgmtd first, the BGP a build of create_router_bgp() gathered
+    The model data a build of the policy helpers and of
+    create_static_routes() gathered for a router goes to mgmtd first, the BGP a build of create_router_bgp() gathered
     after the text. The snapshot of a router that holds model data is its
     running configuration after the whole load, which holds that data:
     reset_config_on_routers() takes the model data back to it.
@@ -768,11 +777,15 @@ def load_config_to_routers(tgen, routers, save_bkup=False):
 
     logger.debug("Entering API: load_config_to_routers")
 
-    from lib import policy_model
+    from lib import policy_model, static_model
 
     flushed, _ = policy_model.flush(tgen, routers)
     if flushed is not True:
         logger.error("Model policy load failed: %s", flushed)
+        return False
+    flushed = static_model.flush(tgen, routers)
+    if flushed is not True:
+        logger.error("Model static route load failed: %s", flushed)
         return False
 
     tgen.cfg_gen += 1
@@ -2466,7 +2479,8 @@ def create_interfaces_cfg(tgen, topo, build=False):
 
 def create_static_routes(tgen, input_dict, build=False):
     """
-    Create static routes for given router as defined in input_dict
+    Create static routes for given router as defined in input_dict, as
+    model data of mgmtd (frr-static, lib/static_model.py)
 
     Parameters
     ----------
@@ -2572,9 +2586,17 @@ def create_static_routes(tgen, input_dict, build=False):
             if static_routes_list:
                 static_routes_list_dict[router] = static_routes_list
 
-        result = create_common_configurations(
-            tgen, static_routes_list_dict, "static_route", build=build
-        )
+        from lib import static_model
+
+        result = True
+        for router, lines in static_routes_list_dict.items():
+            if build:
+                static_model.build(tgen, router, lines)
+                continue
+            result = static_model.configure(tgen.routers()[router], lines)
+            if result is not True:
+                logger.error("Static routes of %s refused: %s", router, result)
+                return result
 
     except InvalidCLIError:
         # Traceback

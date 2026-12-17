@@ -26,9 +26,8 @@ while zebra is away.
 import json
 
 import pytest
-from lib import topotest
+from lib import static_model, topotest
 from lib.common_config import kill_router_daemons
-from lib.mgmt_edit import config
 from lib.topogen import Topogen
 from lib.topotest import platform_has_vrf
 
@@ -134,7 +133,7 @@ def test_recursive_routes_before(tgen):
     r1 = tgen.gears["r1"]
 
     r1.cmd_raises("ip route add 198.18.1.0/24 via 192.0.2.2 dev r1-eth0 vrf red")
-    config(
+    static_model.config(
         r1,
         "configure terminal\n"
         "ip route 203.0.113.9/32 198.18.0.1 vrf red\n"

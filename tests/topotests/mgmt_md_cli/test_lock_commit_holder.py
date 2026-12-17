@@ -48,7 +48,7 @@ from lock_lib import (
     no_transaction,
     release_validation,
     reset,
-    route_data,
+    sid_data,
     routing,
     services_data,
     validation_held,
@@ -86,9 +86,9 @@ def lock_all(session):
 def test_md_edit_after_unlock_during_own_commit(tgen):
     """The committing session releases its lock of the model-driven
     candidate during its commit, a global MD-CLI session then edits: the
-    edit is refused, the commit applies T1 and the route."""
+    edit is refused, the commit applies T1 and the SID."""
     r1 = tgen.gears["r1"]
-    route = "198.51.100.21/32"
+    sid = "fcbb:bbbb:1:fe21::/64"
     session = NativeSession(r1, "holder")
     try:
         lock_all(session)
@@ -96,7 +96,7 @@ def test_md_edit_after_unlock_during_own_commit(tgen):
         req = session.edit(
             "merge",
             "/",
-            merged(route_data(r1, route), services_data("T1")),
+            merged(sid_data(r1, sid), services_data("T1")),
             "running",
             commit=True,
         )
@@ -121,7 +121,7 @@ def test_md_edit_after_unlock_during_own_commit(tgen):
         assert "ended" in res[3], "the commit did not end: " + res[3]
         answer = session.ok(req, "edit", "the commit of the holder")
         assert answer["changed"], answer
-        assert names(r1) == ["T1"] and route in routing(r1)
+        assert names(r1) == ["T1"] and sid in routing(r1)
         taken = not rejections(res[2])
         candidate = names_in(res[4])
         assert not taken or "T2" in candidate, (
@@ -136,27 +136,27 @@ def test_md_edit_after_unlock_during_own_commit(tgen):
         session.stop()
         release_validation(r1)
         wait(lambda: no_transaction(r1), "the commit did not end")
-        reset(r1, [route])
+        reset(r1, [sid])
 
 
 def test_holder_edit_during_own_commit(tgen):
-    """The session holds the legacy locks, stages a route, commits it and
-    edits a second route into the candidate while staticd keeps the commit:
+    """The session holds the legacy locks, stages a SID, commits it and
+    edits a second SID into the candidate while staticd keeps the commit:
     the edit is answered at once with a refusal, the commit applies the
-    first route, the second is in neither datastore."""
+    first SID, the second is in neither datastore."""
     r1 = tgen.gears["r1"]
-    first, second = "198.51.100.22/32", "198.51.100.23/32"
+    first, second = "fcbb:bbbb:1:fe22::/64", "fcbb:bbbb:1:fe23::/64"
     session = NativeSession(r1, "holder")
     try:
         for name in ("candidate", "running"):
             session.ok(session.lock(name, "legacy"), "lock", "lock " + name)
-        staged = session.edit("merge", ROUTING, route_data(r1, first))
-        session.ok(staged, "edit", "stage the first route")
+        staged = session.edit("merge", ROUTING, sid_data(r1, first))
+        session.ok(staged, "edit", "stage the first SID")
         hold_validation(r1)
         commit = session.commit("apply")
         wait(lambda: validation_held(r1), "staticd did not keep the commit")
 
-        edit = session.edit("merge", ROUTING, route_data(r1, second))
+        edit = session.edit("merge", ROUTING, sid_data(r1, second))
         wait(
             lambda: None
             if session.answer(edit) or second in routing(r1, "candidate")

@@ -33,6 +33,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
@@ -92,7 +93,7 @@ def has(vrf, prefix, present=True, what=None):
 
 
 def configure(lines):
-    get_topogen().gears["r1"].vtysh_multicmd("configure terminal\n" + lines)
+    static_model.vtysh_cmd(get_topogen().gears["r1"], "configure terminal\n" + lines)
 
 
 def redistribute(vrf, kind, table, present=True):

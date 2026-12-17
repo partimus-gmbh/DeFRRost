@@ -38,6 +38,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib.static_sids import sid_text
 from lock_lib import (
     ROUTING,
     contents,
@@ -47,6 +48,7 @@ from lock_lib import (
     reset,
     routing,
     services_data,
+    sid_steps,
 )
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
@@ -108,14 +110,16 @@ def test_md_commit_between_text_and_section(tgen):
     refused and names the load's session, then the load's section T44
     loads. After the load T43 commits."""
     r1 = tgen.gears["r1"]
-    route = "198.51.100.41/32"
+    sid = "fcbb:bbbb:1:fe41::/64"
     try:
         res = terminal(
             r1,
             [
                 {"send": "configure terminal file-lock"},
                 {"send": "XFRR_start_configuration"},
-                {"send": "ip route %s blackhole" % route},
+            ]
+            + sid_steps(sid)
+            + [
                 {"send": "XFRR_end_configuration"},
                 HOLDERS,
                 md_commit("T43"),
@@ -124,37 +128,37 @@ def test_md_commit_between_text_and_section(tgen):
             + section_steps(services_data("T44"))
             + [contents("running"), {"send": "end"}],
         )
-        assert not rejections(res[3]), res[3]
-        load = holder_of(res[4], "legacy-cli")
-        assert load is not None, "the load holds no lock:\n" + res[4]
-        between = names_in(res[6])
+        assert not rejections(res[9]), res[9]
+        load = holder_of(res[10], "legacy-cli")
+        assert load is not None, "the load holds no lock:\n" + res[10]
+        between = names_in(res[12])
         assert "T43" not in between, (
             "an MD-CLI commit went between the text and the section of a file "
-            "load: running %s\n%s" % (between, res[5])
+            "load: running %s\n%s" % (between, res[11])
         )
-        assert "rc=0" not in res[5] and rejections(res[5]), res[5]
-        assert str(load) in res[5], "the refusal does not name the load %s:\n%s" % (
+        assert "rc=0" not in res[11] and rejections(res[11]), res[11]
+        assert str(load) in res[11], "the refusal does not name the load %s:\n%s" % (
             load,
-            res[5],
+            res[11],
         )
-        assert not rejections(res[8]), res[8]
-        assert names_in(res[9]) == ["T44"], res[9]
-        assert route in routing(r1), routing(r1)
+        assert not rejections(res[14]), res[14]
+        assert names_in(res[15]) == ["T44"], res[15]
+        assert sid in routing(r1), routing(r1)
         out = r1.cmd(md_commit("T43")["shell"])
         assert "rc=0" in out and not rejections(out), out
         assert names(r1) == ["T43", "T44"], names(r1)
     finally:
-        reset(r1, [route])
+        reset(r1, [sid])
 
 
 def test_text_file_waits_for_exclusive_md_session(tgen):
     """An exclusive MD-CLI session holds the model-driven candidate with
     T45 not committed. A file of text only loaded meanwhile waits and
-    names the session's id, and loads its route once the session left.
+    names the session's id, and loads its sid once the session left.
     T45 is never committed."""
     r1 = tgen.gears["r1"]
-    route = "198.51.100.42/32"
-    write_daemon_file(r1, FILE, "ip route %s blackhole\n" % route)
+    sid = "fcbb:bbbb:1:fe42::/64"
+    write_daemon_file(r1, FILE, sid_text(sid))
     start = (
         "rm -f {0}; setsid sh -c 'timeout 120 vtysh -f {1} > {0} 2>&1;"
         " echo rc=$? >> {0}' < /dev/null > /dev/null 2>&1 &".format(OUT, FILE)
@@ -193,22 +197,22 @@ def test_text_file_waits_for_exclusive_md_session(tgen):
             holder,
             res[5],
         )
-        assert route not in res[6], "the load applied before the holder left"
+        assert sid not in res[6], "the load applied before the holder left"
         assert "rc=0" in res[8], res[8]
-        assert route in routing(r1), routing(r1)
+        assert sid in routing(r1), routing(r1)
         assert names(r1) == [] and names(r1, "candidate") == []
     finally:
         r1.cmd("rm -f %s %s" % (FILE, OUT))
-        reset(r1, [route])
+        reset(r1, [sid])
 
 
 def test_copy_refused_from_own_exclusive_session(tgen):
     """A vtysh in the exclusive mode of the MD-CLI switches to the legacy
     CLI and copies a file of text to running: refused, the load would wait
-    for this vtysh's own session. The route stays out."""
+    for this vtysh's own session. The SID stays out."""
     r1 = tgen.gears["r1"]
-    route = "198.51.100.43/32"
-    write_daemon_file(r1, FILE, "ip route %s blackhole\n" % route)
+    sid = "fcbb:bbbb:1:fe43::/64"
+    write_daemon_file(r1, FILE, sid_text(sid))
     try:
         res = terminal(
             r1,
@@ -222,13 +226,13 @@ def test_copy_refused_from_own_exclusive_session(tgen):
                 {"send": "quit-config"},
             ],
         )
-        assert route not in res[4], (
+        assert sid not in res[4], (
             "copy from the vtysh of an exclusive MD-CLI session loaded:\n" + res[3]
         )
         assert rejections(res[3]), "the copy was not refused:\n" + res[3]
     finally:
         r1.cmd("rm -f " + FILE)
-        reset(r1, [route])
+        reset(r1, [sid])
 
 
 def load_file(node, text):

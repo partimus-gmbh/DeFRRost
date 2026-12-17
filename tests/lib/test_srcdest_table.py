@@ -7,3 +7,4 @@ class TestSrcdestTable(frrtest.TestMultiOut):
 
 
 TestSrcdestTable.onesimple("srcdest Next Test successful.")
+TestSrcdestTable.onesimple("srcdest Cleanup Test successful.")

@@ -1,0 +1,449 @@
+// SPDX-License-Identifier: BSD-2-Clause
+module frr-static {
+  yang-version 1.1;
+  namespace "http://frrouting.org/yang/static";
+  prefix frr-static;
+
+  import ietf-inet-types {
+    prefix inet;
+  }
+  import ietf-routing-types {
+    prefix rt-types;
+  }
+  import frr-cli {
+    prefix frr-cli;
+  }
+  import frr-services {
+    prefix frr-svc;
+  }
+  import frr-bfd {
+    prefix frr-bfd;
+  }
+
+  frr-cli:model-driven;
+
+  organization
+    "FRRouting";
+  contact
+    "FRR Users List: <mailto:frog@lists.frrouting.org>
+     FRR Development List: <mailto:dev@lists.frrouting.org>";
+  description
+    "Static routes of an l3vpn, in its VRF (vrf, else the l3vpn name):
+     the l3vpn named 'default' holds those of the default VRF.
+
+     A route is reached through its next hops: gateways the RIB
+     resolves, gateways on a named interface, interfaces, and a
+     blackhole. Each next hop carries its own distance and metric. The
+     next hops of a route with the same distance and metric are one
+     ECMP set, installed as one route of the RIB. Next hops with
+     another distance or metric are a route of their own that takes
+     over when the better one cannot be used (a floating static route).
+
+     No leaf has a YANG default: the value of an unset leaf is stated
+     after 'Unset:'.
+
+     Copyright (c) 2026 Robin Christ for partimus GmbH
+
+     Redistribution and use in source and binary forms, with or without
+     modification, are permitted provided that the following conditions
+     are met:
+
+     1. Redistributions of source code must retain the above copyright notice,
+     this list of conditions and the following disclaimer.
+
+     2. Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in the
+     documentation and/or other materials provided with the distribution.
+
+     THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+     \"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+     LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+     A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+     HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+     SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+     LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+     DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+     THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+     (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+     OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
+
+  revision 2026-12-16 {
+    description
+      "Initial revision.";
+  }
+
+  typedef l3vpn-ref {
+    type leafref {
+      path "/frr-svc:services/frr-svc:l3vpn/frr-svc:name";
+    }
+    description
+      "An existing l3vpn. An l3vpn named here cannot be deleted.";
+  }
+
+  grouping path-settings {
+    description
+      "What every next hop of a route carries.";
+    leaf distance {
+      type uint8 {
+        range "1..255";
+      }
+      description
+        "Administrative distance. Of the routes of one prefix with
+         next hops that can be used, the RIB takes the one with the
+         lowest distance, then the lowest metric. Unset: 1.";
+    }
+    leaf metric {
+      type uint32;
+      description
+        "Metric. Unset: 0.";
+    }
+    leaf tag {
+      type uint32 {
+        range "1..4294967295";
+      }
+      description
+        "Route tag, for route-maps that match it. The RIB holds one tag
+         per ECMP set: the highest tag of its next hops, so a next hop
+         without a tag in a set with tagged ones carries their tag too.
+         Unset: none.";
+    }
+  }
+
+  grouping forwarding-settings {
+    description
+      "What a next hop that forwards carries.";
+    uses path-settings;
+    leaf l3vpn {
+      type l3vpn-ref;
+      description
+        "The l3vpn whose VRF holds the next hop (classic
+         'nexthop-vrf'): the route leaks into that VRF. Unset: the
+         route's l3vpn.";
+    }
+    leaf weight {
+      type uint16 {
+        range "1..65535";
+      }
+      description
+        "Weight of the next hop in its ECMP set, traffic is shared in
+         proportion. Unset: the weight 1.";
+    }
+    leaf-list label {
+      type rt-types:mpls-label-general-use;
+      ordered-by user;
+      max-elements 16;
+      description
+        "MPLS labels pushed, outermost first. A label appears once in
+         the stack. Unset: none.";
+    }
+    container srv6 {
+      presence
+        "Encapsulate in SRv6.";
+      description
+        "SRv6 encapsulation (classic 'segments').";
+      leaf-list segment {
+        type inet:ipv6-address-no-zone;
+        ordered-by user;
+        min-elements 1;
+        max-elements 16;
+        description
+          "Segments, first to last. A segment appears once in the
+           list.";
+      }
+      leaf encap-behavior {
+        type enumeration {
+          enum h-encaps {
+            description
+              "H.Encaps (RFC 8986 section 5.1).";
+          }
+          enum h-encaps-red {
+            description
+              "H.Encaps.Red (RFC 8986 section 5.2).";
+          }
+        }
+        description
+          "Encapsulation behavior. Unset: h-encaps.";
+      }
+      leaf encap-source {
+        type inet:ipv6-address-no-zone;
+        description
+          "Outer source address, a unicast address other than ::1.
+           Unset: zebra's choice.";
+      }
+    }
+  }
+
+  grouping gateway-settings {
+    description
+      "What a gateway carries.";
+    uses forwarding-settings;
+    leaf color {
+      type uint32 {
+        range "1..4294967295";
+      }
+      description
+        "SR-TE color: the gateway is resolved over the SR policy of
+         this color and the gateway as endpoint. Unset: none.";
+    }
+    container bfd {
+      presence
+        "The next hop counts only while a BFD session to the gateway
+         is up.";
+      description
+        "BFD monitoring of the gateway (classic 'bfd'): the next hop
+         is installed only while bfdd reports its session up.
+
+         The tuple of a monitored gateway is the VRF of its next hop,
+         its address, single hop or multi-hop, its source-address and,
+         single hop only, its interface. Gateways of equal tuples are
+         one session and agree on the profile. Two tuples that differ
+         only where one gateway leaves a field unset (an interface, a
+         source-address) are refused, whichever routes, prefixes and
+         l3vpns the gateways are in: bfdd could find either one's
+         session for the other. A field set to two values makes two
+         sessions, so one link-local gateway on eth0 and on eth1 may
+         have two profiles.
+
+         Not covered: a session that another daemon or a
+         configured entry of frr-bfd shares, which runs with the entry's
+         settings or with the most demanding of its clients'.";
+      leaf profile {
+        type frr-bfd:profile-ref;
+        description
+          "The BFD profile whose settings the session takes. A profile
+           named here cannot be deleted. Unset: none.";
+      }
+      leaf multi-hop {
+        type boolean;
+        description
+          "A multi-hop session (RFC 5883) instead of a single-hop one
+           (RFC 5881). Unset: false.";
+      }
+      leaf source-address {
+        type inet:ip-address-no-zone;
+        must "contains(., ':') = contains(../../address, ':')" {
+          error-message
+            "The source address of a BFD session is of the gateway's address family.";
+        }
+        must ". != '0.0.0.0' and . != '::'" {
+          error-message
+            "The source address of a BFD session is not 0.0.0.0 or ::.";
+        }
+        description
+          "Local address of the session, never 0.0.0.0 or ::, which
+           would match any source. Unset: for a multi-hop session the
+           address of the route to the gateway, for a single-hop session
+           none.";
+      }
+    }
+  }
+
+  grouping next-hops {
+    description
+      "The next hops of a route.";
+    container blackhole {
+      presence
+        "The route drops what it matches.";
+      description
+        "A blackhole (classic 'blackhole', 'reject', 'Null0'). It is
+         an ECMP set of its own: a forwarding next hop with its distance
+         and metric is refused.";
+      leaf action {
+        type enumeration {
+          enum discard {
+            description
+              "Drop silently.";
+          }
+          enum reject {
+            description
+              "Drop and send an ICMP unreachable.";
+          }
+        }
+        description
+          "What happens to a packet. Unset: discard.";
+      }
+      uses path-settings;
+    }
+    list gateway {
+      key "address";
+      description
+        "A gateway the RIB resolves.";
+      leaf address {
+        type inet:ip-address-no-zone;
+        must "not(starts-with(translate(., 'ABCDEF', 'abcdef'), 'fe8') or "
+           + "starts-with(translate(., 'ABCDEF', 'abcdef'), 'fe9') or "
+           + "starts-with(translate(., 'ABCDEF', 'abcdef'), 'fea') or "
+           + "starts-with(translate(., 'ABCDEF', 'abcdef'), 'feb'))" {
+          error-message
+            "A link-local gateway needs its interface: gateway-on-interface.";
+        }
+        description
+          "The gateway.";
+      }
+      uses gateway-settings;
+    }
+    list gateway-on-interface {
+      key "address interface";
+      must "not(onlink = 'true' and bfd/multi-hop = 'true')" {
+        error-message
+          "An onlink gateway takes a single-hop BFD session.";
+      }
+      must "not(bfd/multi-hop = 'true' and "
+         + "(starts-with(translate(address, 'ABCDEF', 'abcdef'), 'fe8') or "
+         + "starts-with(translate(address, 'ABCDEF', 'abcdef'), 'fe9') or "
+         + "starts-with(translate(address, 'ABCDEF', 'abcdef'), 'fea') or "
+         + "starts-with(translate(address, 'ABCDEF', 'abcdef'), 'feb')))" {
+        error-message
+          "A link-local gateway takes a single-hop BFD session.";
+      }
+      description
+        "A gateway reached through a named interface.";
+      leaf address {
+        type inet:ip-address-no-zone;
+        description
+          "The gateway. A link-local IPv6 address is valid: the
+           interface scopes it.";
+      }
+      leaf interface {
+        type frr-svc:linux-ifname;
+        description
+          "The interface, also one that is not configured.";
+      }
+      leaf onlink {
+        type boolean;
+        description
+          "The gateway is on the link even outside the interface's
+           subnets. Unset: false.";
+      }
+      uses gateway-settings;
+    }
+    list interface {
+      key "name";
+      description
+        "A route straight out of an interface.";
+      leaf name {
+        type frr-svc:linux-ifname;
+        description
+          "The interface, also one that is not configured.";
+      }
+      uses forwarding-settings;
+    }
+  }
+
+  grouping routes {
+    description
+      "Unicast routes of one table.";
+    list route {
+      key "prefix";
+      description
+        "A route. A prefix with bits set past its length names the
+         route of its masked prefix: it is stored masked.";
+      leaf prefix {
+        type inet:ip-prefix;
+        description
+          "Destination, IPv4 or IPv6.";
+      }
+      must "not(contains(prefix, ':')) or "
+         + "not(gateway[not(contains(address, ':'))] or "
+         + "gateway-on-interface[not(contains(address, ':'))])" {
+        error-message
+          "An IPv6 route takes IPv6 gateways only.";
+      }
+      must "blackhole or gateway or gateway-on-interface or interface" {
+        error-message
+          "A route needs a next hop or a blackhole.";
+      }
+      uses next-hops;
+    }
+  }
+
+  augment "/frr-svc:services/frr-svc:l3vpn" {
+    description
+      "Static routes of an l3vpn.";
+    container static-routes {
+      description
+        "Static routes in the VRF of the l3vpn.";
+      uses routes;
+      list table {
+        key "id";
+        must "../../frr-svc:name = 'default'" {
+          error-message
+            "Routes of a kernel table belong to the l3vpn named 'default'.";
+        }
+        description
+          "Routes of a kernel table other than the VRF's own (classic
+           'table'). Only the default VRF has them: the table of
+           another VRF is the VRF.";
+        leaf id {
+          type uint32 {
+            range "1..4294967295";
+          }
+          description
+            "The kernel table.";
+        }
+        uses routes;
+      }
+      list source-specific-route {
+        key "prefix source-prefix";
+        description
+          "IPv6 routes that match a source prefix too (classic
+           'ipv6 route X from Y'). Prefixes with bits set past their
+           length are stored masked.";
+        leaf prefix {
+          type inet:ipv6-prefix;
+          description
+            "Destination.";
+        }
+        leaf source-prefix {
+          type inet:ipv6-prefix;
+          description
+            "Source, of length 1 or more: a source prefix of length 0
+             matches every source, which is the route without source
+             (route).";
+        }
+        must "number(substring-after(source-prefix, '/')) > 0" {
+          error-message
+            "A source-specific route has a source prefix of length 1 or more.";
+        }
+        must "not(gateway[not(contains(address, ':'))] or "
+           + "gateway-on-interface[not(contains(address, ':'))])" {
+          error-message
+            "An IPv6 route takes IPv6 gateways only.";
+        }
+        must "blackhole or gateway or gateway-on-interface or interface" {
+          error-message
+            "A route needs a next hop or a blackhole.";
+        }
+        uses next-hops;
+      }
+      list multicast-route {
+        key "prefix";
+        description
+          "Routes of the multicast RIB, for RPF lookups (classic
+           'ip mroute'). A prefix with bits set past its length is
+           stored masked. A multicast route forwards no packet, so its
+           next hops take no SRv6 encapsulation.";
+        leaf prefix {
+          type inet:ip-prefix;
+          description
+            "Source prefix of the RPF lookup.";
+        }
+        must "not(gateway/srv6 or gateway-on-interface/srv6 or interface/srv6)" {
+          error-message
+            "A multicast route takes no SRv6 encapsulation.";
+        }
+        must "not(contains(prefix, ':')) or "
+           + "not(gateway[not(contains(address, ':'))] or "
+           + "gateway-on-interface[not(contains(address, ':'))])" {
+          error-message
+            "An IPv6 route takes IPv6 gateways only.";
+        }
+        must "blackhole or gateway or gateway-on-interface or interface" {
+          error-message
+            "A route needs a next hop or a blackhole.";
+        }
+        uses next-hops;
+      }
+    }
+  }
+}

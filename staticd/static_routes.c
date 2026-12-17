@@ -14,6 +14,7 @@
 #include <lib/vrf.h>
 #include <lib/memory.h>
 
+#include "lib_errors.h"
 #include "printfrr.h"
 
 #include "static_vrf.h"
@@ -37,6 +38,7 @@ void zebra_stable_node_cleanup(struct route_table *table,
 	si = node->info;
 
 	if (si) {
+		static_dest_free_all(node);
 		frr_each_safe(static_path_list, &si->path_list, pn) {
 			frr_each_safe(static_nexthop_list, &pn->nexthop_list,
 				       nh) {
@@ -50,31 +52,8 @@ void zebra_stable_node_cleanup(struct route_table *table,
 	}
 }
 
-/* Install static path into rib. */
-void static_install_path(struct static_path *pn)
-{
-	struct static_nexthop *nh;
-
-	frr_each (static_nexthop_list, &pn->nexthop_list, nh)
-		static_zebra_nht_register(nh, true);
-
-	if (static_nexthop_list_count(&pn->nexthop_list))
-		static_zebra_route_add(pn, true);
-}
-
-/* Uninstall static path from RIB. */
-static void static_uninstall_path(struct static_path *pn)
-{
-	/* Remaining valid nexthops are sent in a route update,
-	 * static_zebra_route_add() converts the request to
-	 * a route delete when none remain.
-	 */
-	static_zebra_route_add(pn, true);
-}
-
-struct route_node *static_add_route(afi_t afi, safi_t safi, struct prefix *p,
-				    struct prefix_ipv6 *src_p,
-				    struct static_vrf *svrf)
+struct route_node *static_route_get(afi_t afi, safi_t safi, const struct prefix *p,
+				    const struct prefix_ipv6 *src_p, struct static_vrf *svrf)
 {
 	struct route_node *rn;
 	struct static_route_info *si;
@@ -82,18 +61,45 @@ struct route_node *static_add_route(afi_t afi, safi_t safi, struct prefix *p,
 
 	assert(stable);
 
-	/* Lookup static route prefix. */
+	/* the lock of the lookup is the one the info holds */
 	rn = srcdest_rnode_get(stable, p, src_p);
-	assert(!rn->info);
+	if (rn->info) {
+		route_unlock_node(rn);
+		return rn;
+	}
 
 	si = XCALLOC(MTYPE_STATIC_ROUTE, sizeof(struct static_route_info));
-
 	si->svrf = svrf;
+	static_vrf_hold(svrf);
 	si->safi = safi;
 	static_path_list_init(&(si->path_list));
-
+	static_dest_list_init(&si->dests);
 	rn->info = si;
+	return rn;
+}
 
+void static_route_release(struct route_node *rn)
+{
+	struct static_route_info *si = rn->info;
+	struct static_vrf *svrf = si->svrf;
+
+	if (si->classic || static_path_list_count(&si->path_list) ||
+	    static_dest_list_count(&si->dests))
+		return;
+	static_dest_list_fini(&si->dests);
+	XFREE(MTYPE_STATIC_ROUTE, rn->info);
+	route_unlock_node(rn);
+	static_vrf_put(svrf);
+}
+
+struct route_node *static_add_route(afi_t afi, safi_t safi, struct prefix *p,
+				    struct prefix_ipv6 *src_p, struct static_vrf *svrf)
+{
+	struct route_node *rn = static_route_get(afi, safi, p, src_p, svrf);
+	struct static_route_info *si = rn->info;
+
+	assert(!si->classic);
+	si->classic = true;
 	return rn;
 }
 
@@ -108,8 +114,8 @@ void static_del_route(struct route_node *rn)
 		static_del_path(pn);
 	}
 
-	XFREE(MTYPE_STATIC_ROUTE, rn->info);
-	route_unlock_node(rn);
+	si->classic = false;
+	static_route_release(rn);
 }
 
 bool static_add_nexthop_validate(const char *nh_vrf_name,
@@ -286,73 +292,69 @@ static_add_nexthop(struct static_path *pn, enum static_nh_type type,
 	return nh;
 }
 
-void static_install_nexthop(struct static_nexthop *nh)
+struct static_nexthop *static_nexthop_new(struct static_path *pn, enum static_nh_type type,
+					  struct ipaddr *ipaddr, const char *ifname,
+					  const char *nh_vrf, uint32_t color)
 {
-	struct static_path *pn = nh->pn;
-	struct route_node *rn = pn->rn;
-	struct interface *ifp;
-
-	if (nh->nh_vrf_id == VRF_UNKNOWN) {
-		char nexthop_str[NEXTHOP_STR];
-
-		static_get_nh_str(nh, nexthop_str, sizeof(nexthop_str));
-		DEBUGD(&static_dbg_route,
-		       "Static Route %pFX not installed for %s vrf %s is unknown",
-		       &rn->p, nexthop_str, nh->nh_vrfname);
-		return;
-	}
-
-	/* check whether interface exists in system & install if it does */
-	switch (nh->type) {
-	case STATIC_IPV4_GATEWAY:
-	case STATIC_IPV6_GATEWAY:
-		static_zebra_nht_register(nh, true);
-		break;
-	case STATIC_IPV4_GATEWAY_IFNAME:
-	case STATIC_IPV6_GATEWAY_IFNAME:
-		static_zebra_nht_register(nh, true);
-		break;
-	case STATIC_BLACKHOLE:
-		static_install_path(pn);
-		break;
-	case STATIC_IFNAME:
-		ifp = if_lookup_by_name(nh->ifname, nh->nh_vrf_id);
-		if (ifp && ifp->ifindex != IFINDEX_INTERNAL)
-			static_install_path(pn);
-
-		break;
-	}
-}
-
-void static_uninstall_nexthop(struct static_nexthop *nh)
-{
-	struct static_path *pn = nh->pn;
-
-	if (nh->nh_vrf_id == VRF_UNKNOWN)
-		return;
-
-	static_zebra_nht_register(nh, false);
-	static_uninstall_path(pn);
+	if (!static_add_nexthop_validate(nh_vrf, type, ipaddr))
+		flog_warn(EC_LIB_NB_CB_CONFIG_VALIDATE,
+			  "Warning!! Local connected address is configured as Gateway IP((%pIA))",
+			  ipaddr);
+	return static_add_nexthop(pn, type, ipaddr, ifname, nh_vrf, color);
 }
 
 /*
- * Recalculate pn->tag after a nexthop is added, removed, or migrated
- * between paths.  Scans pn->nexthop_list and sets pn->tag to the maximum
- * nh->tag value (max-wins).  Resets to 0 when the list is empty.
- *
- * Max-wins is order-independent: the result depends only on the set of
- * configured nexthops, making the per-leaf callbacks idempotent.
+ * The tracking of nh's gateway: registered with zebra's next hop tracking,
+ * the answer zebra gave already copied into nh's facts. It never sends.
  */
-void static_path_recalc_tag(struct static_path *pn)
+void static_nexthop_track(struct static_nexthop *nh)
+{
+	if (nh->nh_vrf_id == VRF_UNKNOWN)
+		return;
+	switch (nh->type) {
+	case STATIC_IPV4_GATEWAY:
+	case STATIC_IPV6_GATEWAY:
+	case STATIC_IPV4_GATEWAY_IFNAME:
+	case STATIC_IPV6_GATEWAY_IFNAME:
+		static_zebra_nht_register(nh, true);
+		static_nexthop_track_source(nh);
+		break;
+	case STATIC_BLACKHOLE:
+	case STATIC_IFNAME:
+		break;
+	}
+}
+
+void static_nexthop_track_source(struct static_nexthop *nh)
+{
+	struct static_route_info *si = static_route_info_from_rnode(nh->pn->rn);
+	bool track = nh->nh_vrf_id != VRF_UNKNOWN &&
+		     static_pub_tracks_source(si->safi, nh->bsp && bfd_sess_auto_source(nh->bsp));
+
+	if (track)
+		static_zebra_nht_source_register(nh, true);
+	else if (nh->nh_src_registered)
+		static_zebra_nht_source_register(nh, false);
+}
+
+/* The tracking of nh ends under the identity it was registered with, its answer forgotten. */
+static void static_nexthop_untrack(struct static_nexthop *nh)
+{
+	if (nh->nh_src_registered)
+		static_zebra_nht_source_register(nh, false);
+	if (nh->nh_registered)
+		static_zebra_nht_register(nh, false);
+	nh->nht = STATIC_PUB_NHT_NEVER;
+}
+
+route_tag_t static_path_tag(struct static_path *pn)
 {
 	struct static_nexthop *nh;
-	route_tag_t max_tag = 0;
+	route_tag_t tag = 0;
 
-	frr_each (static_nexthop_list, &pn->nexthop_list, nh) {
-		if (nh->tag > max_tag)
-			max_tag = nh->tag;
-	}
-	pn->tag = max_tag;
+	frr_each (static_nexthop_list, &pn->nexthop_list, nh)
+		tag = MAX(tag, nh->tag);
+	return tag;
 }
 
 void static_delete_nexthop(struct static_nexthop *nh)
@@ -362,22 +364,39 @@ void static_delete_nexthop(struct static_nexthop *nh)
 
 	static_nexthop_list_del(&(pn->nexthop_list), nh);
 
-	/*
-	 * Recalculate pn->tag only when the deleted nexthop carried the
-	 * current maximum tag value (nh->tag == pn->tag).  Removing any
-	 * nexthop whose tag was below the max cannot change the max.
-	 */
-	if (pn->tag == nh->tag)
-		static_path_recalc_tag(pn);
+	/* the session ends with its hold-down */
+	static_next_hop_bfd_monitor_disable(nh);
 
-	/* Remove BFD session/configuration if any. */
-	bfd_sess_free(&nh->bsp);
-
-	static_uninstall_nexthop(nh);
+	static_nexthop_untrack(nh);
 
 	route_unlock_node(rn);
 	/* Free static route configuration. */
 	XFREE(MTYPE_STATIC_NEXTHOP, nh);
+}
+
+void static_nexthop_remove(struct static_nexthop *nh)
+{
+	struct static_path *pn = nh->pn;
+
+	static_delete_nexthop(nh);
+	if (static_nexthop_list_count(&pn->nexthop_list) == 0)
+		static_del_path(pn);
+}
+
+void static_nexthop_move(struct static_nexthop *nh, uint8_t distance, uint32_t metric)
+{
+	struct static_path *old_pn = nh->pn;
+	struct static_path *new_pn = static_add_path(old_pn->rn, old_pn->table_id, distance,
+						     metric);
+
+	static_nexthop_list_del(&old_pn->nexthop_list, nh);
+	nh->pn = new_pn;
+	static_nexthop_list_add_tail(&new_pn->nexthop_list, nh);
+
+	/* the tracking stays, the publisher orders the sends of the move */
+	nh->state = STATIC_START;
+	if (static_nexthop_list_count(&old_pn->nexthop_list) == 0)
+		static_del_path(old_pn);
 }
 
 static void static_ifindex_update_nh(struct interface *ifp, bool up, struct static_path *pn,
@@ -405,13 +424,10 @@ static void static_ifindex_update_nh(struct interface *ifp, bool up, struct stat
 			return;
 		nh->ifindex = IFINDEX_INTERNAL;
 	}
-
-	/* Remove previously configured route if any. */
-	static_uninstall_path(pn);
-	static_install_path(pn);
+	static_pub_request(pn->rn, pn->table_id);
 }
 
-void static_install_nexthops_on_startup(void)
+void static_track_all(void)
 {
 	struct route_table *stable;
 	struct route_node *rn;
@@ -432,9 +448,8 @@ void static_install_nexthops_on_startup(void)
 				if (!si)
 					continue;
 				frr_each (static_path_list, &si->path_list, pn) {
-					frr_each (static_nexthop_list, &pn->nexthop_list, nh) {
-						static_zebra_nht_register(nh, true);
-					}
+					frr_each (static_nexthop_list, &pn->nexthop_list, nh)
+						static_nexthop_track(nh);
 				}
 			}
 		}
@@ -500,16 +515,14 @@ static void static_fixup_vrf(struct vrf *vrf, struct route_table *stable,
 					continue;
 
 				nh->nh_vrf_id = vrf->vrf_id;
+				static_next_hop_bfd_vrf(nh);
 				if (nh->ifname[0]) {
-					ifp = if_lookup_by_name(nh->ifname,
-								nh->nh_vrf_id);
+					ifp = if_lookup_by_name(nh->ifname, nh->nh_vrf_id);
 					if (ifp)
 						nh->ifindex = ifp->ifindex;
-					else
-						continue;
 				}
-
-				static_install_nexthop(nh);
+				static_nexthop_track(nh);
+				static_pub_request(rn, pn->table_id);
 			}
 		}
 	}
@@ -527,15 +540,13 @@ static void static_fixup_vrf(struct vrf *vrf, struct route_table *stable,
 static void static_enable_vrf(struct route_table *stable, afi_t afi, safi_t safi)
 {
 	struct route_node *rn;
-	struct static_path *pn;
 	struct static_route_info *si;
 
 	for (rn = route_top(stable); rn; rn = srcdest_route_next(rn)) {
 		si = static_route_info_from_rnode(rn);
 		if (!si)
 			continue;
-		frr_each(static_path_list, &si->path_list, pn)
-			static_install_path(pn);
+		static_pub_request_route(rn);
 	}
 }
 
@@ -555,6 +566,7 @@ void static_fixup_vrf_ids(struct vrf *vrf)
 
 	enable_svrf = vrf->info;
 
+	static_pub_hold();
 	RB_FOREACH (svrf, svrf_name_head, &svrfs) {
 		/* Install any static routes configured for this VRF. */
 		FOREACH_AFI_SAFI (afi, safi) {
@@ -568,6 +580,7 @@ void static_fixup_vrf_ids(struct vrf *vrf)
 				static_enable_vrf(stable, afi, safi);
 		}
 	}
+	static_pub_release();
 }
 
 /*
@@ -598,18 +611,15 @@ static void static_cleanup_vrf(struct vrf *vrf, struct route_table *stable,
 			frr_each(static_nexthop_list, &pn->nexthop_list, nh) {
 				if (strcmp(vrf->name, nh->nh_vrfname) != 0)
 					continue;
-				/*
-				 * Mark the nexthop invalid before reinstalling
-				 * the path so that the re-ADD does not include
-				 * nexthops belonging to the now-gone VRF.
-				 */
-				static_zebra_nht_register(nh, false);
+				/* the tracking ends under the identity it was registered with */
+				static_nexthop_untrack(nh);
 				nh->nh_vrf_id = VRF_UNKNOWN;
+				static_next_hop_bfd_vrf(nh);
 				nh->ifindex = IFINDEX_INTERNAL;
 				changed = true;
 			}
 			if (changed)
-				static_install_path(pn);
+				static_pub_request(rn, pn->table_id);
 		}
 	}
 }
@@ -626,15 +636,13 @@ static void static_disable_vrf(struct route_table *stable,
 			       afi_t afi, safi_t safi)
 {
 	struct route_node *rn;
-	struct static_path *pn;
 	struct static_route_info *si;
 
 	for (rn = route_top(stable); rn; rn = srcdest_route_next(rn)) {
 		si = static_route_info_from_rnode(rn);
 		if (!si)
 			continue;
-		frr_each(static_path_list, &si->path_list, pn)
-			static_zebra_route_add(pn, false);
+		static_pub_request_route(rn);
 	}
 }
 
@@ -655,6 +663,7 @@ void static_cleanup_vrf_ids(struct vrf *vrf)
 
 	disable_svrf = vrf->info;
 
+	static_pub_hold();
 	RB_FOREACH (svrf, svrf_name_head, &svrfs) {
 		/* Uninstall any static routes configured for this VRF. */
 		FOREACH_AFI_SAFI (afi, safi) {
@@ -668,15 +677,18 @@ void static_cleanup_vrf_ids(struct vrf *vrf)
 				static_disable_vrf(stable, afi, safi);
 		}
 	}
+	static_pub_release();
 }
 
 /* called from if_{add,delete}_update, i.e. when ifindex becomes [in]valid */
 void static_ifindex_update(struct interface *ifp, bool up)
 {
+	static_pub_hold();
 	static_ifindex_update_af(ifp, up, AFI_IP, SAFI_UNICAST);
 	static_ifindex_update_af(ifp, up, AFI_IP, SAFI_MULTICAST);
 	static_ifindex_update_af(ifp, up, AFI_IP6, SAFI_UNICAST);
 	static_ifindex_update_af(ifp, up, AFI_IP6, SAFI_MULTICAST);
+	static_pub_release();
 }
 
 struct stable_info *static_get_stable_info(struct route_node *rn)

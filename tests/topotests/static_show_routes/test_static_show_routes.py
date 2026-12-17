@@ -26,6 +26,7 @@ import pytest
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 
@@ -53,6 +54,7 @@ def teardown_module(mod):
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _get_show_static_json(r1):
     """Return parsed JSON from 'show static routes json'."""
     raw = r1.vtysh_cmd("show static routes json")
@@ -70,6 +72,7 @@ def _find_route(routes, prefix):
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
+
 
 def test_show_static_routes_json_structure(tgen=None):
     """The JSON output must have the expected top-level structure."""
@@ -313,7 +316,9 @@ def test_show_static_multi_nexthop_installed_but_inactive():
 
         # Wait until the valid nexthop is actually installed by zebra
         if nh_good.get("routeState") != "installed":
-            return f"10.1.0.2: routeState not yet installed ({nh_good.get('routeState')})"
+            return (
+                f"10.1.0.2: routeState not yet installed ({nh_good.get('routeState')})"
+            )
 
         # THE BUG CHECK: zebra sets routeState=installed for ALL nexthops
         # in the path, including the invalid one.  That's the kernel behavior
@@ -446,15 +451,11 @@ def test_show_static_plain_text_inactive_nexthop():
             if "10.99.99.2" in line:
                 found_bad_nh = True
                 # Next line(s) should say "inactive"
-                remaining = "\n".join(lines[i:i + 3])
+                remaining = "\n".join(lines[i : i + 3])
                 if "inactive" not in remaining:
-                    return (
-                        f"10.99.99.2 NH does not show 'inactive':\n{remaining}"
-                    )
+                    return f"10.99.99.2 NH does not show 'inactive':\n{remaining}"
                 if "inactive reason:" not in remaining:
-                    return (
-                        f"10.99.99.2 NH missing 'inactive reason:':\n{remaining}"
-                    )
+                    return f"10.99.99.2 NH missing 'inactive reason:':\n{remaining}"
                 break
         if not found_bad_nh:
             return "10.99.99.2 nexthop not found in plain-text output"
@@ -479,9 +480,9 @@ def test_show_static_vrf_filter():
     assert "default" in output_filtered, "missing 'default' in VRF-filtered output"
     all_routes = output_all["default"]["routes"]
     filtered_routes = output_filtered["default"]["routes"]
-    assert len(all_routes) == len(filtered_routes), (
-        f"route count mismatch: all={len(all_routes)} filtered={len(filtered_routes)}"
-    )
+    assert len(all_routes) == len(
+        filtered_routes
+    ), f"route count mismatch: all={len(all_routes)} filtered={len(filtered_routes)}"
 
 
 def test_show_static_vrf_nonexistent():
@@ -493,9 +494,9 @@ def test_show_static_vrf_nonexistent():
     r1 = tgen.gears["r1"]
 
     output = r1.vtysh_cmd("show static routes vrf BOGUS")
-    assert "not found" in output or output.strip() == "", (
-        f"Expected error for nonexistent VRF, got: {output}"
-    )
+    assert (
+        "not found" in output or output.strip() == ""
+    ), f"Expected error for nonexistent VRF, got: {output}"
 
 
 def test_show_static_dynamic_route_add():
@@ -507,11 +508,12 @@ def test_show_static_dynamic_route_add():
     r1 = tgen.gears["r1"]
 
     # Add a new static route
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         ip route 172.16.99.0/24 10.1.0.2
-        """
+        """,
     )
 
     def _check():
@@ -531,11 +533,12 @@ def test_show_static_dynamic_route_add():
     assert result is None, f"Dynamic route add check failed: {result}"
 
     # Clean up
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         no ip route 172.16.99.0/24 10.1.0.2
-        """
+        """,
     )
 
 
@@ -548,11 +551,12 @@ def test_show_static_dynamic_route_remove():
     r1 = tgen.gears["r1"]
 
     # Add and then remove
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         ip route 172.16.88.0/24 10.1.0.2
-        """
+        """,
     )
 
     def _check_present():
@@ -565,11 +569,12 @@ def test_show_static_dynamic_route_remove():
     _, result = topotest.run_and_expect(_check_present, None, count=30, wait=1)
     assert result is None, f"Route not present after add: {result}"
 
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         no ip route 172.16.88.0/24 10.1.0.2
-        """
+        """,
     )
 
     def _check_absent():

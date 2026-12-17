@@ -41,6 +41,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
@@ -208,13 +209,12 @@ def _send_again(routers, tag):
     for router in routers:
         for (family, prefix), (owner, command, gateways) in ROUTES.items():
             if owner == "static":
-                router.vtysh_multicmd(
-                    "".join(
-                        "%s route %s %s tag %d\n" % (command, prefix, gateway, tag)
+                static_model.lines_ok(
+                    router,
+                    [
+                        "%s route %s %s tag %d" % (command, prefix, gateway, tag)
                         for gateway in gateways
-                    ),
-                    pretty_output=False,
-                    raises=True,
+                    ],
                 )
             else:
                 router.vtysh_cmd(

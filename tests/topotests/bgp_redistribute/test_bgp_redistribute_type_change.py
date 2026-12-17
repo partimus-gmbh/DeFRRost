@@ -46,6 +46,7 @@ import pytest
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
@@ -374,12 +375,13 @@ def test_3_multiple_redistribute_static_and_ospf():
 
     step("3b. Add static route 10.1.0.0/24 on r1")
 
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         ip route 10.1.0.0/24 Null0
         end
-        """
+        """,
     )
 
     def _check_static_in_bgp():
@@ -451,12 +453,13 @@ def test_3_multiple_redistribute_static_and_ospf():
     assert result is None, "Only static route should remain"
 
     # Cleanup
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         no ip route 10.1.0.0/24 Null0
         end
-        """
+        """,
     )
     r2.vtysh_cmd(
         """

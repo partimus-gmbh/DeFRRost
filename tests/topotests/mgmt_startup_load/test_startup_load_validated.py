@@ -14,15 +14,14 @@ non-zero and says why, a refused YANG section is kept in
 frr.conf.yang-rejected, running does not hold the refused content, and
 every backend that holds no configuration then gets its first
 configuration without it, on the connection it has: none refuses it and
-reconnects. staticd, which outlived mgmtd with its route, keeps it after a
+reconnects. staticd, which outlived mgmtd with its SID, keeps it after a
 refused load, not in sync, until a load is applied. The checks:
 
 - zebra and bgpd refuse a route-map entry that adds 0 to the metric,
 - bgpd without -M rpki refuses a match on rpki: a check of what the
   process can apply, which a first configuration does not make (the
   process holds such an entry inactive),
-- staticd refuses a text line that puts a blackhole and a gateway next
-  hop into one ECMP group of a static route.
+- zebra refuses a text line that gives an interface a multicast address.
 
 The same files loaded at run time by `vtysh -f` are refused the same way.
 """
@@ -41,10 +40,12 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib.static_sids import sid_text
 from startup_lib import (
     FRR_CONF,
     not_in_sync_ok,
-    route_ok,
+    SID,
+    sid_ok,
     run_ok,
     wait_connected,
     wait_first_config,
@@ -54,9 +55,9 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd, pytest.mark.staticd]
 
 DAEMONS = ["zebra", "staticd", "bgpd"]
 DIVIDER = "yang-config json"
-TEXT = "ip route 10.1.9.0/24 Null0\n!\n"
+TEXT = sid_text(SID) + "!\n"
 RMAP = "/frr-route-map:lib"
-STATIC = "10.1.77.0/24"
+MULTICAST = "224.0.0.5"
 
 ADD_ZERO = {
     "frr-route-map:lib": {
@@ -106,8 +107,8 @@ RPKI = {
 }
 RPKI_WHY = "its module is not loaded: bgpd -M rpki"
 
-MIXED_ECMP = TEXT + "ip route %s Null0\nip route %s 192.0.2.1\n" % (STATIC, STATIC)
-MIXED_ECMP_WHY = "blackhole and non-blackhole nexthops"
+MULTICAST_ADDRESS = TEXT + "interface lo\n ip address %s/32\nexit\n" % MULTICAST
+MULTICAST_WHY = "invalid address %s/32" % MULTICAST
 
 # mgmtd's warning when a backend refused its first configuration
 INIT_REFUSED = re.compile(r"Initial config of '(\w+)' failed")
@@ -139,9 +140,9 @@ def maps(router):
     return sorted(m["name"] for m in lib.get("route-map", []))
 
 
-def statics(router):
+def interfaces(router):
     "mgmtd's running datastore below /frr-routing:routing, as text."
-    return json.dumps(datastore(router, "running", "/frr-routing:routing"))
+    return json.dumps(datastore(router, "running", "/frr-interface:lib"))
 
 
 def init_refusals(router):
@@ -171,14 +172,14 @@ def section_refused(router, command, path, section, why):
     assert maps(router) == before, "running holds a refused route-map: %s" % maps(
         router
     )
-    route_ok(router)
+    sid_ok(router)
 
 
 def text_refused(router, command, path):
     "command loads path, whose text staticd refuses: running has none of it."
-    write_daemon_file(router, path, MIXED_ECMP)
-    refused(router, command, MIXED_ECMP_WHY)
-    assert STATIC not in statics(router), statics(router)
+    write_daemon_file(router, path, MULTICAST_ADDRESS)
+    refused(router, command, MULTICAST_WHY)
+    assert MULTICAST not in interfaces(router), interfaces(router)
 
 
 def backends_took_running(router, daemons=DAEMONS):
@@ -192,11 +193,11 @@ def backends_took_running(router, daemons=DAEMONS):
 
 def survivors_kept(router):
     """bgpd started with mgmtd and zebra holds nothing of mgmtd's: both take
-    running. staticd outlived mgmtd with its route and keeps it, not in
+    running. staticd outlived mgmtd with its SID and keeps it, not in
     sync."""
     backends_took_running(router, ["bgpd", "zebra"])
     not_in_sync_ok(router, ["staticd"])
-    route_ok(router)
+    sid_ok(router)
 
 
 def restart_mgmtd(router):
@@ -252,7 +253,7 @@ def test_mgmtd_alone_with_a_file_every_backend_takes(tgen):
     run_ok(r1, "vtysh -b")
     backends_took_running(r1)
     assert maps(r1) == ["RM"]
-    route_ok(r1)
+    sid_ok(r1)
 
 
 def test_load_at_run_time(tgen):

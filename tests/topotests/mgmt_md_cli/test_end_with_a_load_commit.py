@@ -27,6 +27,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib.static_sids import sid, sid_text
 from lock_lib import hold_validation, release_validation
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
@@ -58,8 +59,8 @@ def test_end_inside_the_commit_of_a_load(tgen):
         load.stdin.write(
             "configure terminal file-lock\n"
             "XFRR_start_configuration\n"
-            "ip route 198.51.100.61/32 blackhole\n"
-            "XFRR_end_configuration\n"
+            + sid_text(sid(61))
+            + "XFRR_end_configuration\n"
         )
         load.stdin.flush()
 

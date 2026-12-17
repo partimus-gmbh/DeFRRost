@@ -422,24 +422,43 @@ A monitored static route conditions the installation to the RIB on the
 BFD session running state: when BFD session is up the route is installed
 to RIB, but when the BFD session is down it is removed from the RIB.
 
-The following commands are available inside the configuration node:
+A static route of ``frr-static`` (:ref:`static-route-commands`) is
+monitored through the gateway's ``bfd`` container. Its ``profile`` names a
+profile of ``frr-bfd`` (:ref:`bfd-md-configuration`) that must exist.
 
-.. clicmd:: ip route A.B.C.D/M A.B.C.D bfd [{multi-hop|source A.B.C.D|profile BFDPROF}]
+The tuple of a monitored gateway is the VRF of its next hop (an l3vpn's
+routes that leak into another l3vpn's VRF count there), its address,
+single hop or multi-hop, its ``source-address`` and, for a single-hop
+session, its interface. Gateways of equal tuples are one BFD session: a
+commit that gives them two values of ``profile`` is refused, naming both
+routes. Two tuples that differ only where one gateway leaves a field
+unset (the gateway without interface beside the same gateway on
+``eth0``, or without ``source-address`` beside one with a source) are
+refused too, whatever their settings: bfdd could find either one's
+session for the other. The text names both routes and says which field
+is unset on which. A field set to two values makes two sessions: one
+link-local gateway on two interfaces may have two settings, and so may
+a single-hop session beside a multi-hop one or two sources.
 
-   Configure a static route for ``A.B.C.D/M`` using gateway ``A.B.C.D`` and use
-   the gateway address as BFD peer destination address.
+The rule does not see a session that another daemon or a configured
+entry of ``frr-bfd`` shares: it runs with the entry's settings, or with
+the most demanding of its clients' values.
 
-.. clicmd:: ipv6 route X:X::X:X/M [from X:X::X:X/M] X:X::X:X bfd [{multi-hop|source X:X::X:X|profile BFDPROF}]
+A registration that names no interface or no source address is bound by
+bfdd to whichever session of the peer matches it. Beside other sessions
+of the same peer this is a limit:
 
-   Configure a static route for ``X:X::X:X/M`` using gateway
-   ``X:X::X:X`` and use the gateway address as BFD peer destination
-   address.
+- Two static routes that monitor one gateway on one interface with two
+  different ``source-address`` values end on one session of bfdd when an
+  entry of ``frr-bfd`` for that peer has no source address. Removing one
+  route then ends the other route's registration.
+- A gateway without interface, beside sessions of the same peer on two
+  interfaces, can be deregistered from another session than the one it
+  was bound to. Its registration on the first one stays.
 
-``profile BFDPROF`` names a profile of ``frr-bfd``
-(:ref:`bfd-md-configuration`): a name no profile has yet is taken, and the
-session runs on the defaults until the profile exists. A name no profile
-can have (longer than 63 characters, or not of letters, digits, ``.``,
-``_`` and ``-`` starting with a letter or digit) is refused.
+Give every monitored gateway of a static route its interface and its
+``source-address`` when ``frr-bfd`` or another daemon holds sessions for
+the same peer, or monitor that peer from one place only.
 
 The static routes when uninstalled will no longer show up in the output of
 the command ``show ip route`` or ``show ipv6 route``, instead we must use the

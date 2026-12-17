@@ -514,6 +514,68 @@ get_srcpfx:
 	test_state_free(test);
 }
 
+/* the routes the cleanup of the table reached, each freeing its info */
+static unsigned int cleaned;
+
+static void count_cleanup(struct route_table *table, struct route_node *rn)
+{
+	if (!rn->info)
+		return;
+	XFREE(MTYPE_TMP, rn->info);
+	cleaned++;
+}
+
+/* A route of dst_p and src_p with info of its own: 1 if it is new, else 0. */
+static unsigned int cleanup_test_add(struct route_table *table, struct prefix_ipv6 *dst_p,
+				     struct prefix_ipv6 *src_p)
+{
+	struct route_node *rn = srcdest_rnode_get(table, (struct prefix *)dst_p, src_p);
+
+	if (rn->info) {
+		route_unlock_node(rn);
+		return 0;
+	}
+	rn->info = XMALLOC(MTYPE_TMP, 1);
+	return 1;
+}
+
+/*
+ * The cleanup of a table reaches every route still in it when the table is
+ * finished, the routes of a source prefix included: a route with a source
+ * prefix is not left with its info when its owner ends.
+ */
+static bool run_srcdest_cleanup_test(void)
+{
+	struct route_table *table = srcdest_table_init();
+	struct prng *prng = prng_new(1);
+	struct prefix_ipv6 dst_p, src_p, none = { .family = AF_INET6 };
+	unsigned int routes = 0;
+
+	table->cleanup = count_cleanup;
+	for (int d = 0; d < 4; d++) {
+		get_dest_prefix(prng, &dst_p);
+		/* the destination alone for every second one */
+		if (d % 2)
+			routes += cleanup_test_add(table, &dst_p, &none);
+		for (int s = 0; s < 4; s++) {
+			do {
+				get_rand_prefix(prng, &src_p);
+			} while (src_p.prefixlen == 0);
+			routes += cleanup_test_add(table, &dst_p, &src_p);
+		}
+	}
+
+	cleaned = 0;
+	route_table_finish(table);
+	prng_free(prng);
+	if (cleaned != routes) {
+		printf("srcdest Cleanup Test failed: the cleanup reached %u of %u routes.\n",
+		       cleaned, routes);
+		return false;
+	}
+	return true;
+}
+
 int main(int argc, char *argv[])
 {
 	run_prng_test();
@@ -521,6 +583,10 @@ int main(int argc, char *argv[])
 
 	run_srcdest_next_test();
 	printf("srcdest Next Test successful.\n");
+
+	if (!run_srcdest_cleanup_test())
+		return 1;
+	printf("srcdest Cleanup Test successful.\n");
 
 	return 0;
 }

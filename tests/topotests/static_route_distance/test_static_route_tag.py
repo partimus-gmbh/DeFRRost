@@ -102,7 +102,7 @@ import sys
 
 import pytest
 
-from lib import topotest
+from lib import static_model, topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -141,6 +141,7 @@ def teardown_module(mod):
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _route_entries(router, prefix, ipv6=False):
     """Return the list of route-entry dicts from 'show ip route json'."""
     ip_ver = "v6" if ipv6 else ""
@@ -178,14 +179,6 @@ def _route_nexthop_tags(router, prefix, ipv6=False):
     return result
 
 
-def _running_config_routes(router, prefix, ipv6=False):
-    """Return static-route lines for prefix from 'show running-config'."""
-    ip_ver = "v6" if ipv6 else ""
-    output = router.vtysh_cmd("show running-config")
-    keyword = f"ip{ip_ver} route {prefix}"
-    return [l.strip() for l in output.splitlines() if keyword in l]
-
-
 def _check_rib_tags(router, prefix, expected, ipv6=False):
     """Return None when {distance: tag} map equals expected, else actual."""
     actual = _route_tag_by_distance(router, prefix, ipv6)
@@ -193,9 +186,9 @@ def _check_rib_tags(router, prefix, expected, ipv6=False):
 
 
 def _check_running(router, prefix, expected_lines, ipv6=False):
-    """Return None when running-config lines equal expected (as set), else actual."""
-    actual = set(_running_config_routes(router, prefix, ipv6))
-    return None if actual == set(expected_lines) else actual
+    """None when frr-static holds the route of prefix as expected_lines
+    alone set it, else the entry it holds."""
+    return static_model.route_is(router, prefix, expected_lines)
 
 
 def _expect_rib_tags(router, prefix, expected, ipv6=False):
@@ -205,9 +198,7 @@ def _expect_rib_tags(router, prefix, expected, ipv6=False):
 
 
 def _expect_running(router, prefix, expected_lines, ipv6=False):
-    test_func = functools.partial(
-        _check_running, router, prefix, expected_lines, ipv6
-    )
+    test_func = functools.partial(_check_running, router, prefix, expected_lines, ipv6)
     _, result = topotest.run_and_expect(test_func, None, count=15, wait=1)
     return result
 
@@ -227,7 +218,9 @@ def _check_rib_tags_by_dist_metric(router, prefix, expected, ipv6=False):
 
 
 def _expect_rib_tags_by_dist_metric(router, prefix, expected, ipv6=False):
-    test_func = functools.partial(_check_rib_tags_by_dist_metric, router, prefix, expected, ipv6)
+    test_func = functools.partial(
+        _check_rib_tags_by_dist_metric, router, prefix, expected, ipv6
+    )
     _, result = topotest.run_and_expect(test_func, None, count=15, wait=1)
     return result
 
@@ -235,6 +228,7 @@ def _expect_rib_tags_by_dist_metric(router, prefix, expected, ipv6=False):
 # ---------------------------------------------------------------------------
 # Test 1: basic tag
 # ---------------------------------------------------------------------------
+
 
 def run_basic_tag(ipv6=False):
     """
@@ -256,9 +250,7 @@ def run_basic_tag(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: install with tag
-    r1.vtysh_multicmd(
-        f"configure\nip{ip_ver} route {prefix} {nh1} 10 tag 100\n"
-    )
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 10 tag 100\n")
 
     # Step 2: RIB shows tag 100 at AD 10
     result = _expect_rib_tags(r1, prefix, {10: 100}, ipv6)
@@ -270,15 +262,13 @@ def run_basic_tag(ipv6=False):
     assert result is None, f"Basic tag [3]: running-config mismatch; got {result}"
 
     # Step 4: clean up
-    r1.vtysh_multicmd(
-        f"configure\nno ip{ip_ver} route {prefix} {nh1} 10 tag 100\n"
-    )
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1} 10 tag 100\n")
     result = _expect_rib_tags(r1, prefix, {}, ipv6)
     assert result is None, f"Basic tag [cleanup]: RIB not empty; got {result}"
     result = _expect_running(r1, prefix, [], ipv6)
-    assert result is None, (
-        f"Basic tag [cleanup]: stale running-config entry; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Basic tag [cleanup]: stale running-config entry; got {result}"
 
 
 def test_basic_tag_ipv4():
@@ -294,6 +284,7 @@ def test_basic_tag_ipv6():
 # ---------------------------------------------------------------------------
 # Test 2: tag per path
 # ---------------------------------------------------------------------------
+
 
 def run_tag_per_path(ipv6=False):
     """
@@ -316,43 +307,42 @@ def run_tag_per_path(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: two paths with different tags
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"ip{ip_ver} route {prefix} {nh1} 10 tag 100\n"
-        f"ip{ip_ver} route {prefix} {nh2} 20 tag 200\n"
+        f"ip{ip_ver} route {prefix} {nh2} 20 tag 200\n",
     )
 
     # Step 2: each path has its own tag in the RIB
     result = _expect_rib_tags(r1, prefix, {10: 100, 20: 200}, ipv6)
-    assert result is None, (
-        f"Tag per path [2]: expected {{10:100, 20:200}}, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Tag per path [2]: expected {{10:100, 20:200}}, got {result}"
 
     # Step 3: running-config shows both lines with correct tags
     result = _expect_running(
-        r1, prefix,
+        r1,
+        prefix,
         [
             f"ip{ip_ver} route {prefix} {nh1} tag 100 10",
             f"ip{ip_ver} route {prefix} {nh2} tag 200 20",
         ],
         ipv6,
     )
-    assert result is None, (
-        f"Tag per path [3]: running-config mismatch; got {result}"
-    )
+    assert result is None, f"Tag per path [3]: running-config mismatch; got {result}"
 
     # Step 4: clean up
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"no ip{ip_ver} route {prefix} {nh1} 10 tag 100\n"
-        f"no ip{ip_ver} route {prefix} {nh2} 20 tag 200\n"
+        f"no ip{ip_ver} route {prefix} {nh2} 20 tag 200\n",
     )
     result = _expect_rib_tags(r1, prefix, {}, ipv6)
     assert result is None, f"Tag per path [cleanup]: RIB not empty; got {result}"
     result = _expect_running(r1, prefix, [], ipv6)
-    assert result is None, (
-        f"Tag per path [cleanup]: stale running-config entry; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Tag per path [cleanup]: stale running-config entry; got {result}"
 
 
 def test_tag_per_path_ipv4():
@@ -368,6 +358,7 @@ def test_tag_per_path_ipv6():
 # ---------------------------------------------------------------------------
 # Test 3: tag change
 # ---------------------------------------------------------------------------
+
 
 def run_tag_change(ipv6=False):
     """
@@ -390,40 +381,30 @@ def run_tag_change(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: install with tag 100
-    r1.vtysh_multicmd(
-        f"configure\nip{ip_ver} route {prefix} {nh1} 10 tag 100\n"
-    )
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 10 tag 100\n")
     result = _expect_rib_tags(r1, prefix, {10: 100}, ipv6)
     assert result is None, f"Tag change [1]: expected {{10:100}}, got {result}"
 
     # Step 2: reconfigure with tag 200
-    r1.vtysh_multicmd(
-        f"configure\nip{ip_ver} route {prefix} {nh1} 10 tag 200\n"
-    )
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 10 tag 200\n")
 
     # Step 3: RIB shows tag 200
     result = _expect_rib_tags(r1, prefix, {10: 200}, ipv6)
-    assert result is None, (
-        f"Tag change [3]: expected {{10:200}}, got {result}"
-    )
+    assert result is None, f"Tag change [3]: expected {{10:200}}, got {result}"
 
     # Step 4: running-config shows tag 200, not tag 100
     expected_line = f"ip{ip_ver} route {prefix} {nh1} tag 200 10"
     result = _expect_running(r1, prefix, [expected_line], ipv6)
-    assert result is None, (
-        f"Tag change [4]: running-config mismatch; got {result}"
-    )
+    assert result is None, f"Tag change [4]: running-config mismatch; got {result}"
 
     # Step 5: clean up
-    r1.vtysh_multicmd(
-        f"configure\nno ip{ip_ver} route {prefix} {nh1} 10 tag 200\n"
-    )
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1} 10 tag 200\n")
     result = _expect_rib_tags(r1, prefix, {}, ipv6)
     assert result is None, f"Tag change [cleanup]: RIB not empty; got {result}"
     result = _expect_running(r1, prefix, [], ipv6)
-    assert result is None, (
-        f"Tag change [cleanup]: stale running-config entry; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Tag change [cleanup]: stale running-config entry; got {result}"
 
 
 def test_tag_change_ipv4():
@@ -439,6 +420,7 @@ def test_tag_change_ipv6():
 # ---------------------------------------------------------------------------
 # Test 4: tag with AD change
 # ---------------------------------------------------------------------------
+
 
 def run_tag_with_ad_change(ipv6=False):
     """
@@ -462,40 +444,32 @@ def run_tag_with_ad_change(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: install at AD 10, tag 100
-    r1.vtysh_multicmd(
-        f"configure\nip{ip_ver} route {prefix} {nh1} 10 tag 100\n"
-    )
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 10 tag 100\n")
     result = _expect_rib_tags(r1, prefix, {10: 100}, ipv6)
     assert result is None, f"Tag+AD change [1]: expected {{10:100}}, got {result}"
 
     # Step 2: move to AD 20 with tag 200
-    r1.vtysh_multicmd(
-        f"configure\nip{ip_ver} route {prefix} {nh1} 20 tag 200\n"
-    )
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 20 tag 200\n")
 
     # Step 3: only AD 20 with tag 200 in RIB
     result = _expect_rib_tags(r1, prefix, {20: 200}, ipv6)
-    assert result is None, (
-        f"Tag+AD change [3]: expected {{20:200}}, stale AD 10 present or tag wrong; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Tag+AD change [3]: expected {{20:200}}, stale AD 10 present or tag wrong; got {result}"
 
     # Step 4: running-config shows exactly one entry at (AD 20, tag 200)
     expected_line = f"ip{ip_ver} route {prefix} {nh1} tag 200 20"
     result = _expect_running(r1, prefix, [expected_line], ipv6)
-    assert result is None, (
-        f"Tag+AD change [4]: running-config mismatch; got {result}"
-    )
+    assert result is None, f"Tag+AD change [4]: running-config mismatch; got {result}"
 
     # Step 5: clean up
-    r1.vtysh_multicmd(
-        f"configure\nno ip{ip_ver} route {prefix} {nh1} 20 tag 200\n"
-    )
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1} 20 tag 200\n")
     result = _expect_rib_tags(r1, prefix, {}, ipv6)
     assert result is None, f"Tag+AD change [cleanup]: RIB not empty; got {result}"
     result = _expect_running(r1, prefix, [], ipv6)
-    assert result is None, (
-        f"Tag+AD change [cleanup]: stale running-config entry; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Tag+AD change [cleanup]: stale running-config entry; got {result}"
 
 
 def test_tag_with_ad_change_ipv4():
@@ -511,6 +485,7 @@ def test_tag_with_ad_change_ipv6():
 # ---------------------------------------------------------------------------
 # Test 4b: tag preserved when only AD changes (tag_modify does not re-fire)
 # ---------------------------------------------------------------------------
+
 
 def run_tag_preserved_on_ad_change(ipv6=False):
     """
@@ -536,36 +511,34 @@ def run_tag_preserved_on_ad_change(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: install at AD 10, tag 100
-    r1.vtysh_multicmd(
-        f"configure\nip{ip_ver} route {prefix} {nh1} 10 tag 100\n"
-    )
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 10 tag 100\n")
     result = _expect_rib_tags(r1, prefix, {10: 100}, ipv6)
-    assert result is None, f"Tag preserved AD change [1]: expected {{10:100}}, got {result}"
+    assert (
+        result is None
+    ), f"Tag preserved AD change [1]: expected {{10:100}}, got {result}"
 
     # Step 2: change only the AD to 20 (tag 100 unchanged)
-    r1.vtysh_multicmd(
-        f"configure\nip{ip_ver} route {prefix} {nh1} 20 tag 100\n"
-    )
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 20 tag 100\n")
 
     # Step 3: RIB must show AD 20 with tag 100, not 0
     result = _expect_rib_tags(r1, prefix, {20: 100}, ipv6)
-    assert result is None, (
-        f"Tag preserved AD change [3]: tag lost after AD move; expected {{20:100}}, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Tag preserved AD change [3]: tag lost after AD move; expected {{20:100}}, got {result}"
 
     # Step 4: running-config shows the new entry
     expected_line = f"ip{ip_ver} route {prefix} {nh1} tag 100 20"
     result = _expect_running(r1, prefix, [expected_line], ipv6)
-    assert result is None, (
-        f"Tag preserved AD change [4]: running-config mismatch; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Tag preserved AD change [4]: running-config mismatch; got {result}"
 
     # Step 5: clean up
-    r1.vtysh_multicmd(
-        f"configure\nno ip{ip_ver} route {prefix} {nh1} 20 tag 100\n"
-    )
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1} 20 tag 100\n")
     result = _expect_rib_tags(r1, prefix, {}, ipv6)
-    assert result is None, f"Tag preserved AD change [cleanup]: RIB not empty; got {result}"
+    assert (
+        result is None
+    ), f"Tag preserved AD change [cleanup]: RIB not empty; got {result}"
 
 
 def test_tag_preserved_on_ad_change_ipv4():
@@ -582,6 +555,7 @@ def test_tag_preserved_on_ad_change_ipv6():
 # Helpers for same-AD tests
 # ---------------------------------------------------------------------------
 
+
 def _check_nexthop_tags(router, prefix, expected, ipv6=False):
     """Return None when (nexthop_ip, tag) set equals expected, else actual."""
     actual = _route_nexthop_tags(router, prefix, ipv6)
@@ -597,6 +571,7 @@ def _expect_nexthop_tags(router, prefix, expected, ipv6=False):
 # ---------------------------------------------------------------------------
 # Test 5: same AD, different tag
 # ---------------------------------------------------------------------------
+
 
 def run_same_ad_different_tag(ipv6=False):
     """
@@ -628,65 +603,61 @@ def run_same_ad_different_tag(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: two nexthops at same AD with independent tags
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"ip{ip_ver} route {prefix} {nh1} 10 tag 100\n"
-        f"ip{ip_ver} route {prefix} {nh2} 10 tag 200\n"
+        f"ip{ip_ver} route {prefix} {nh2} 10 tag 200\n",
     )
 
     # Step 2: YANG datastore stores the operator-configured values, so
     # running-config shows NH1 with tag 100 and NH2 with tag 200.
     result = _expect_running(
-        r1, prefix,
+        r1,
+        prefix,
         [
             f"ip{ip_ver} route {prefix} {nh1} tag 100 10",
             f"ip{ip_ver} route {prefix} {nh2} tag 200 10",
         ],
         ipv6,
     )
-    assert result is None, (
-        f"Same-AD diff-tag [2]: running-config mismatch; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Same-AD diff-tag [2]: running-config mismatch; got {result}"
 
     # Step 3: RIB shows both NHs as ECMP at AD 10, both with tag 200.
     # Max-wins: max(100, 200) = 200.
     result = _expect_nexthop_tags(r1, prefix, {(nh1, 200), (nh2, 200)}, ipv6)
-    assert result is None, (
-        f"Same-AD diff-tag [3]: expected ECMP {{(NH1,200),(NH2,200)}}; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Same-AD diff-tag [3]: expected ECMP {{(NH1,200),(NH2,200)}}; got {result}"
 
     # Step 4: remove NH2 (the max-tag holder, tag=200).
     # pn->tag == nh->tag (200 == 200) triggers recalculation: max of the
     # remaining nexthops is NH1's tag (100), so pn->tag = 100.
     # Verify NH1 in running-config with tag 100 and in RIB with tag 100.
-    r1.vtysh_multicmd(
-        f"configure\nno ip{ip_ver} route {prefix} {nh2} 10\n"
-    )
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh2} 10\n")
     result = _expect_running(
-        r1, prefix,
+        r1,
+        prefix,
         [f"ip{ip_ver} route {prefix} {nh1} tag 100 10"],
         ipv6,
     )
-    assert result is None, (
-        f"Same-AD diff-tag [4]: NH1 config wrong after removing NH2; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Same-AD diff-tag [4]: NH1 config wrong after removing NH2; got {result}"
     result = _expect_nexthop_tags(r1, prefix, {(nh1, 100)}, ipv6)
-    assert result is None, (
-        f"Same-AD diff-tag [4]: NH1 not in RIB with tag 100 after removing NH2; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Same-AD diff-tag [4]: NH1 not in RIB with tag 100 after removing NH2; got {result}"
 
     # Step 5: clean up
-    r1.vtysh_multicmd(
-        f"configure\nno ip{ip_ver} route {prefix} {nh1} 10\n"
-    )
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1} 10\n")
     result = _expect_nexthop_tags(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"Same-AD diff-tag [cleanup]: RIB not empty; got {result}"
-    )
+    assert result is None, f"Same-AD diff-tag [cleanup]: RIB not empty; got {result}"
     result = _expect_running(r1, prefix, [], ipv6)
-    assert result is None, (
-        f"Same-AD diff-tag [cleanup]: stale running-config entry; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Same-AD diff-tag [cleanup]: stale running-config entry; got {result}"
 
 
 def test_same_ad_different_tag_ipv4():
@@ -702,6 +673,7 @@ def test_same_ad_different_tag_ipv6():
 # ---------------------------------------------------------------------------
 # Test 6: delete non-max leaves RIB tag unchanged
 # ---------------------------------------------------------------------------
+
 
 def run_delete_non_max(ipv6=False):
     """
@@ -731,51 +703,42 @@ def run_delete_non_max(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: two nexthops at same AD with different tags
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"ip{ip_ver} route {prefix} {nh1} 10 tag 100\n"
-        f"ip{ip_ver} route {prefix} {nh2} 10 tag 200\n"
+        f"ip{ip_ver} route {prefix} {nh2} 10 tag 200\n",
     )
 
     # Step 2: RIB shows both NHs as ECMP, both with tag 200 (max-wins)
     result = _expect_nexthop_tags(r1, prefix, {(nh1, 200), (nh2, 200)}, ipv6)
-    assert result is None, (
-        f"Delete non-max [2]: expected ECMP {{(NH1,200),(NH2,200)}}; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Delete non-max [2]: expected ECMP {{(NH1,200),(NH2,200)}}; got {result}"
 
     # Step 3: remove NH1 (below max; pn->tag=200 != nh->tag=100, no recalc)
-    r1.vtysh_multicmd(
-        f"configure\nno ip{ip_ver} route {prefix} {nh1} 10\n"
-    )
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1} 10\n")
 
     # Step 4: RIB tag stays at 200; NH2 alone remains
     result = _expect_nexthop_tags(r1, prefix, {(nh2, 200)}, ipv6)
-    assert result is None, (
-        f"Delete non-max [4]: expected {{(NH2,200)}}; got {result}"
-    )
+    assert result is None, f"Delete non-max [4]: expected {{(NH2,200)}}; got {result}"
 
     # Step 5: running-config shows only NH2 with tag 200
     result = _expect_running(
-        r1, prefix,
+        r1,
+        prefix,
         [f"ip{ip_ver} route {prefix} {nh2} tag 200 10"],
         ipv6,
     )
-    assert result is None, (
-        f"Delete non-max [5]: running-config mismatch; got {result}"
-    )
+    assert result is None, f"Delete non-max [5]: running-config mismatch; got {result}"
 
     # Step 6: clean up
-    r1.vtysh_multicmd(
-        f"configure\nno ip{ip_ver} route {prefix} {nh2} 10\n"
-    )
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh2} 10\n")
     result = _expect_nexthop_tags(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"Delete non-max [cleanup]: RIB not empty; got {result}"
-    )
+    assert result is None, f"Delete non-max [cleanup]: RIB not empty; got {result}"
     result = _expect_running(r1, prefix, [], ipv6)
-    assert result is None, (
-        f"Delete non-max [cleanup]: stale running-config entry; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Delete non-max [cleanup]: stale running-config entry; got {result}"
 
 
 def test_delete_non_max_ipv4():
@@ -791,6 +754,7 @@ def test_delete_non_max_ipv6():
 # ---------------------------------------------------------------------------
 # Test 7: three nexthops, delete max-tag holder — recalc picks new max
 # ---------------------------------------------------------------------------
+
 
 def run_three_nexthops_delete_max(ipv6=False):
     """
@@ -821,11 +785,11 @@ def run_three_nexthops_delete_max(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: three nexthops at same AD with distinct tags
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"ip{ip_ver} route {prefix} {nh1} 10 tag 100\n"
         f"ip{ip_ver} route {prefix} {nh2} 10 tag 200\n"
-        f"ip{ip_ver} route {prefix} {nh3} 10 tag 300\n"
+        f"ip{ip_ver} route {prefix} {nh3} 10 tag 300\n",
     )
 
     # Step 2: RIB shows all three NHs as ECMP with tag 300 (max-wins)
@@ -838,31 +802,27 @@ def run_three_nexthops_delete_max(ipv6=False):
     )
 
     # Step 3: remove NH3 (the max-tag holder)
-    r1.vtysh_multicmd(
-        f"configure\nno ip{ip_ver} route {prefix} {nh3} 10\n"
-    )
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh3} 10\n")
 
     # Step 4: pn->tag recalculated to max(100, 200) = 200.  NH1 and NH2
     # remain as a two-nexthop ECMP group, both with tag 200.
     result = _expect_nexthop_tags(r1, prefix, {(nh1, 200), (nh2, 200)}, ipv6)
-    assert result is None, (
-        f"3-NH delete max [4]: expected {{(NH1,200),(NH2,200)}}; got {result}"
-    )
+    assert (
+        result is None
+    ), f"3-NH delete max [4]: expected {{(NH1,200),(NH2,200)}}; got {result}"
 
     # Step 5: clean up
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"no ip{ip_ver} route {prefix} {nh1} 10\n"
-        f"no ip{ip_ver} route {prefix} {nh2} 10\n"
+        f"no ip{ip_ver} route {prefix} {nh2} 10\n",
     )
     result = _expect_nexthop_tags(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"3-NH delete max [cleanup]: RIB not empty; got {result}"
-    )
+    assert result is None, f"3-NH delete max [cleanup]: RIB not empty; got {result}"
     result = _expect_running(r1, prefix, [], ipv6)
-    assert result is None, (
-        f"3-NH delete max [cleanup]: stale running-config entry; got {result}"
-    )
+    assert (
+        result is None
+    ), f"3-NH delete max [cleanup]: stale running-config entry; got {result}"
 
 
 def test_three_nexthops_delete_max_ipv4():
@@ -878,6 +838,7 @@ def test_three_nexthops_delete_max_ipv6():
 # ---------------------------------------------------------------------------
 # Test 8: running-config format with tag + non-default distance + non-default metric
 # ---------------------------------------------------------------------------
+
 
 def run_running_config_tag_metric(ipv6=False):
     """
@@ -903,49 +864,43 @@ def run_running_config_tag_metric(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: non-default AD + non-zero metric + tag
-    r1.vtysh_multicmd(
-        f"configure\nip{ip_ver} route {prefix} {nh1} 10 tag 100 metric 50\n"
-    )
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 10 tag 100 metric 50\n")
 
     # Step 2: full format: tag before distance, metric after distance
     expected_line = f"ip{ip_ver} route {prefix} {nh1} tag 100 10 metric 50"
     result = _expect_running(r1, prefix, [expected_line], ipv6)
-    assert result is None, (
-        f"Tag+metric format [2]: expected '{expected_line}'; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Tag+metric format [2]: expected '{expected_line}'; got {result}"
 
     # Step 3: default AD (omitted) + non-zero metric + tag
-    r1.vtysh_multicmd(
-        f"configure\nip{ip_ver} route {prefix} {nh2} tag 200 metric 20\n"
-    )
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh2} tag 200 metric 20\n")
 
     # Step 4: distance 1 is default → omitted in running-config
     result = _expect_running(
-        r1, prefix,
+        r1,
+        prefix,
         [
             f"ip{ip_ver} route {prefix} {nh1} tag 100 10 metric 50",
             f"ip{ip_ver} route {prefix} {nh2} tag 200 metric 20",
         ],
         ipv6,
     )
-    assert result is None, (
-        f"Tag+metric format [4]: running-config mismatch; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Tag+metric format [4]: running-config mismatch; got {result}"
 
     # Step 5: clean up
-    r1.vtysh_multicmd(
-        f"configure\n"
-        f"no ip{ip_ver} route {prefix} {nh1}\n"
-        f"no ip{ip_ver} route {prefix} {nh2}\n"
+    static_model.lines_ok(
+        r1,
+        f"no ip{ip_ver} route {prefix} {nh1}\n" f"no ip{ip_ver} route {prefix} {nh2}\n",
     )
     result = _expect_rib_tags(r1, prefix, {}, ipv6)
-    assert result is None, (
-        f"Tag+metric format [cleanup]: RIB not empty; got {result}"
-    )
+    assert result is None, f"Tag+metric format [cleanup]: RIB not empty; got {result}"
     result = _expect_running(r1, prefix, [], ipv6)
-    assert result is None, (
-        f"Tag+metric format [cleanup]: stale running-config entry; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Tag+metric format [cleanup]: stale running-config entry; got {result}"
 
 
 def test_running_config_tag_metric_ipv4():
@@ -961,6 +916,7 @@ def test_running_config_tag_metric_ipv6():
 # ---------------------------------------------------------------------------
 # Test 9: re-add max-tag holder after recalculation
 # ---------------------------------------------------------------------------
+
 
 def run_readd_max_tag_holder(ipv6=False):
     """
@@ -989,57 +945,47 @@ def run_readd_max_tag_holder(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: NH1/tag=100 then NH2/tag=200 → max(100, 200) = 200
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"ip{ip_ver} route {prefix} {nh1} 10 tag 100\n"
-        f"ip{ip_ver} route {prefix} {nh2} 10 tag 200\n"
+        f"ip{ip_ver} route {prefix} {nh2} 10 tag 200\n",
     )
     result = _expect_nexthop_tags(r1, prefix, {(nh1, 200), (nh2, 200)}, ipv6)
-    assert result is None, (
-        f"Re-add max [1]: expected ECMP {{(NH1,200),(NH2,200)}}; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Re-add max [1]: expected ECMP {{(NH1,200),(NH2,200)}}; got {result}"
 
     # Step 2: remove NH2 → recalc restores NH1's tag=100
-    r1.vtysh_multicmd(
-        f"configure\nno ip{ip_ver} route {prefix} {nh2} 10\n"
-    )
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh2} 10\n")
     result = _expect_nexthop_tags(r1, prefix, {(nh1, 100)}, ipv6)
-    assert result is None, (
-        f"Re-add max [2]: expected {{(NH1,100)}} after removing NH2; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Re-add max [2]: expected {{(NH1,100)}} after removing NH2; got {result}"
 
     # Step 3: re-add NH2 with tag=300; 300 is the new max
-    r1.vtysh_multicmd(
-        f"configure\nip{ip_ver} route {prefix} {nh2} 10 tag 300\n"
-    )
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh2} 10 tag 300\n")
 
     # Step 4: RIB shows NH1 + NH2 as ECMP with tag 300 (NH2 is the new max)
     result = _expect_nexthop_tags(r1, prefix, {(nh1, 300), (nh2, 300)}, ipv6)
-    assert result is None, (
-        f"Re-add max [4]: expected ECMP {{(NH1,300),(NH2,300)}}; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Re-add max [4]: expected ECMP {{(NH1,300),(NH2,300)}}; got {result}"
 
     # Step 5: remove NH2 again → recalc → NH1's tag=100 is restored
-    r1.vtysh_multicmd(
-        f"configure\nno ip{ip_ver} route {prefix} {nh2} 10\n"
-    )
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh2} 10\n")
     result = _expect_nexthop_tags(r1, prefix, {(nh1, 100)}, ipv6)
-    assert result is None, (
-        f"Re-add max [5]: expected {{(NH1,100)}} after second removal of NH2; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Re-add max [5]: expected {{(NH1,100)}} after second removal of NH2; got {result}"
 
     # Step 6: clean up
-    r1.vtysh_multicmd(
-        f"configure\nno ip{ip_ver} route {prefix} {nh1} 10\n"
-    )
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1} 10\n")
     result = _expect_nexthop_tags(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"Re-add max [cleanup]: RIB not empty; got {result}"
-    )
+    assert result is None, f"Re-add max [cleanup]: RIB not empty; got {result}"
     result = _expect_running(r1, prefix, [], ipv6)
-    assert result is None, (
-        f"Re-add max [cleanup]: stale running-config entry; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Re-add max [cleanup]: stale running-config entry; got {result}"
 
 
 def test_readd_max_tag_holder_ipv4():
@@ -1086,41 +1032,41 @@ def run_tag_recalc_on_distance_move(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: NH2 with tag=50
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh2} 10 tag 50\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh2} 10 tag 50\n")
 
     # Step 2: NH1 with tag=100 → max(50, 100) = 100
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} 10 tag 100\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 10 tag 100\n")
 
     # Step 3: both NHs ECMP at AD=10 with tag=100 (max-wins)
     result = _expect_nexthop_tags(r1, prefix, {(nh1, 100), (nh2, 100)}, ipv6)
-    assert result is None, (
-        f"Tag recalc on dist move [3]: expected ECMP {{(NH1,100),(NH2,100)}}; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Tag recalc on dist move [3]: expected ECMP {{(NH1,100),(NH2,100)}}; got {result}"
 
     # Step 4: change NH1's distance to 20; distance_modify fires and moves NH1
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} 20 tag 100\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 20 tag 100\n")
 
     # Step 5: old path (AD=10) retains NH2 whose tag must be recalculated to 50.
     # New path (AD=20) has NH1 with tag=100.
     result = _expect_nexthop_tags(r1, prefix, {(nh2, 50), (nh1, 100)}, ipv6)
-    assert result is None, (
-        f"Tag recalc on dist move [5]: expected {{(NH2,50),(NH1,100)}}; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Tag recalc on dist move [5]: expected {{(NH2,50),(NH1,100)}}; got {result}"
     result = _expect_rib_tags(r1, prefix, {10: 50, 20: 100}, ipv6)
-    assert result is None, (
-        f"Tag recalc on dist move [5]: expected {{10:50, 20:100}}; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Tag recalc on dist move [5]: expected {{10:50, 20:100}}; got {result}"
 
     # Step 6: clean up
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"no ip{ip_ver} route {prefix} {nh2} 10 tag 50\n"
-        f"no ip{ip_ver} route {prefix} {nh1} 20 tag 100\n"
+        f"no ip{ip_ver} route {prefix} {nh1} 20 tag 100\n",
     )
     result = _expect_nexthop_tags(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"Tag recalc on dist move [cleanup]: RIB not empty; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Tag recalc on dist move [cleanup]: RIB not empty; got {result}"
 
 
 def test_tag_recalc_on_distance_move_ipv4():
@@ -1168,13 +1114,11 @@ def run_tag_recalc_on_metric_move(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: NH2 at (AD=10, metric=100, tag=50)
-    r1.vtysh_multicmd(
-        f"configure\nip{ip_ver} route {prefix} {nh2} 10 metric 100 tag 50\n"
-    )
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh2} 10 metric 100 tag 50\n")
 
     # Step 2: NH1 at (AD=10, metric=100, tag=100) → max(50, 100) = 100
-    r1.vtysh_multicmd(
-        f"configure\nip{ip_ver} route {prefix} {nh1} 10 metric 100 tag 100\n"
+    static_model.lines_ok(
+        r1, f"ip{ip_ver} route {prefix} {nh1} 10 metric 100 tag 100\n"
     )
 
     # Step 3: both NHs ECMP at (AD=10, metric=100) with tag=100 (max-wins)
@@ -1185,32 +1129,34 @@ def run_tag_recalc_on_metric_move(ipv6=False):
     )
 
     # Step 4: change NH1's metric to 200; metric_modify fires and moves NH1
-    r1.vtysh_multicmd(
-        f"configure\nip{ip_ver} route {prefix} {nh1} 10 metric 200 tag 100\n"
+    static_model.lines_ok(
+        r1, f"ip{ip_ver} route {prefix} {nh1} 10 metric 200 tag 100\n"
     )
 
     # Step 5: old path (metric=100) retains NH2; tag must be recalculated to 50.
     # New path (metric=200) has NH1 with tag=100.
     result = _expect_nexthop_tags(r1, prefix, {(nh2, 50), (nh1, 100)}, ipv6)
-    assert result is None, (
-        f"Tag recalc on metric move [5]: expected {{(NH2,50),(NH1,100)}}; got {result}"
+    assert (
+        result is None
+    ), f"Tag recalc on metric move [5]: expected {{(NH2,50),(NH1,100)}}; got {result}"
+    result = _expect_rib_tags_by_dist_metric(
+        r1, prefix, {(10, 100): 50, (10, 200): 100}, ipv6
     )
-    result = _expect_rib_tags_by_dist_metric(r1, prefix, {(10, 100): 50, (10, 200): 100}, ipv6)
     assert result is None, (
         f"Tag recalc on metric move [5]: expected {{(10,100):50,(10,200):100}}; "
         f"got {result}"
     )
 
     # Step 6: clean up
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"no ip{ip_ver} route {prefix} {nh2} 10 metric 100 tag 50\n"
-        f"no ip{ip_ver} route {prefix} {nh1} 10 metric 200 tag 100\n"
+        f"no ip{ip_ver} route {prefix} {nh1} 10 metric 200 tag 100\n",
     )
     result = _expect_nexthop_tags(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"Tag recalc on metric move [cleanup]: RIB not empty; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Tag recalc on metric move [cleanup]: RIB not empty; got {result}"
 
 
 def test_tag_recalc_on_metric_move_ipv4():
@@ -1258,10 +1204,10 @@ def run_tag_preserved_when_non_max_moves(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: NH2 with tag=50
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh2} 10 tag 50\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh2} 10 tag 50\n")
 
     # Step 2: NH1 with tag=100 → max(50, 100) = 100
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} 10 tag 100\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 10 tag 100\n")
 
     # Step 3: both NHs ECMP at AD=10 with tag=100 (max-wins)
     result = _expect_nexthop_tags(r1, prefix, {(nh1, 100), (nh2, 100)}, ipv6)
@@ -1271,29 +1217,29 @@ def run_tag_preserved_when_non_max_moves(ipv6=False):
     )
 
     # Step 4: change NH2's distance to 20; NH2 is non-max so no recalc on old path
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh2} 20 tag 50\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh2} 20 tag 50\n")
 
     # Step 5: old path (AD=10) retains NH1 with tag=100 (no recalc fired);
     # new path (AD=20) has NH2 with tag=50.
     result = _expect_nexthop_tags(r1, prefix, {(nh1, 100), (nh2, 50)}, ipv6)
-    assert result is None, (
-        f"Tag preserved nonmax move [5]: expected {{(NH1,100),(NH2,50)}}; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Tag preserved nonmax move [5]: expected {{(NH1,100),(NH2,50)}}; got {result}"
     result = _expect_rib_tags(r1, prefix, {10: 100, 20: 50}, ipv6)
-    assert result is None, (
-        f"Tag preserved nonmax move [5]: expected {{10:100, 20:50}}; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Tag preserved nonmax move [5]: expected {{10:100, 20:50}}; got {result}"
 
     # Step 6: clean up
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"no ip{ip_ver} route {prefix} {nh1} 10 tag 100\n"
-        f"no ip{ip_ver} route {prefix} {nh2} 20 tag 50\n"
+        f"no ip{ip_ver} route {prefix} {nh2} 20 tag 50\n",
     )
     result = _expect_nexthop_tags(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"Tag preserved nonmax move [cleanup]: RIB not empty; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Tag preserved nonmax move [cleanup]: RIB not empty; got {result}"
 
 
 def test_tag_preserved_when_non_max_moves_ipv4():
@@ -1341,26 +1287,26 @@ def run_tag_recalc_on_move_to_existing_path(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: NH1 at AD=10, tag=50
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} 10 tag 50\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 10 tag 50\n")
 
     # Step 2: NH2 at AD=20, tag=100
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh2} 20 tag 100\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh2} 20 tag 100\n")
 
     # Step 3: each path carries its own tag
     result = _expect_rib_tags(r1, prefix, {10: 50, 20: 100}, ipv6)
-    assert result is None, (
-        f"Tag recalc move to existing [3]: expected {{10:50, 20:100}}; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Tag recalc move to existing [3]: expected {{10:50, 20:100}}; got {result}"
 
     # Step 4: NH2 changes distance from 20 to 10; NH2 joins NH1's existing
     # path; static_path_recalc_tag(new_pn) sets pn->tag = max(50, 100) = 100.
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh2} 10 tag 100\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh2} 10 tag 100\n")
 
     # Step 5: AD=10 path (NH1+NH2) now has tag=100 (max-wins); AD=20 gone.
     result = _expect_rib_tags(r1, prefix, {10: 100}, ipv6)
-    assert result is None, (
-        f"Tag recalc move to existing [5]: expected {{10:100}}; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Tag recalc move to existing [5]: expected {{10:100}}; got {result}"
     result = _expect_nexthop_tags(r1, prefix, {(nh1, 100), (nh2, 100)}, ipv6)
     assert result is None, (
         f"Tag recalc move to existing [5]: expected {{(NH1,100),(NH2,100)}}; "
@@ -1368,15 +1314,15 @@ def run_tag_recalc_on_move_to_existing_path(ipv6=False):
     )
 
     # Step 6: clean up
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"no ip{ip_ver} route {prefix} {nh1} 10 tag 50\n"
-        f"no ip{ip_ver} route {prefix} {nh2} 10 tag 100\n"
+        f"no ip{ip_ver} route {prefix} {nh2} 10 tag 100\n",
     )
     result = _expect_nexthop_tags(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"Tag recalc move to existing [cleanup]: RIB not empty; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Tag recalc move to existing [cleanup]: RIB not empty; got {result}"
 
 
 def test_tag_recalc_on_move_to_existing_path_ipv4():

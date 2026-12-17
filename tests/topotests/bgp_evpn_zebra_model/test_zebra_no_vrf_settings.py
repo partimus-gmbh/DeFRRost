@@ -5,8 +5,9 @@
 #
 
 """
-no vrf GREEN and the removal of the l3vpn GREEN while GREEN's kernel
-device stays remove zebra's settings of GREEN, not only their
+no vrf GREEN and the removal of the router of l3vpn GREEN (its static
+routes stay) while GREEN's kernel device stays remove zebra's settings of
+GREEN, not only their
 configuration: zebra no longer applies GREEN's L3VNI record (vrf GREEN's
 vni) and the router of the l3vpn GREEN: its router-id, its install filter
 of static routes, its mpls-fec-nexthop-resolution and its IPv4
@@ -166,15 +167,15 @@ def set_settings(router):
 
 
 def test_no_vrf_removes_the_settings(tgen):
-    """no vrf GREEN and the l3vpn GREEN removed while GREEN's kernel device
-    stays: zebra has no router-id of GREEN, selects its static route, has
+    """no vrf GREEN and the router of l3vpn GREEN removed, its static
+    routes kept, while GREEN's kernel device stays: zebra has no router-id of GREEN, selects its static route, has
     no L3VNI record of GREEN, resolves GREEN's next hops over the default
     route again, as the profile does, and has turned FEC nexthop resolution
     of GREEN off."""
     r1 = tgen.gears["r1"]
     at = log_length(r1)
     config(r1, "configure terminal\nno vrf %s\n" % VRF)
-    edit_ok(r1, "delete", "%s/l3vpn[name='%s']" % (SERVICES, VRF))
+    edit_ok(r1, "delete", "%s/l3vpn[name='%s']/frr-router:router" % (SERVICES, VRF))
     expect(check_router_id, r1, None)
     expect(check_filtered, r1, False)
     expect(check_l3vni_record, r1, False)
