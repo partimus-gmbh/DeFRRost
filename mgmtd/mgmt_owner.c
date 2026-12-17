@@ -496,6 +496,9 @@ static void end_data(const struct mgmt_owner_op *op, enum mgmt_owner_result resu
 			fx->set_running = true;
 		} else if (result == MGMT_OWNER_FAILED) {
 			restore_by_policy(op->origin, op->engines, op->unlock, fx);
+		} else if (result == MGMT_OWNER_NO_CHANGE) {
+			/* running over the candidate: no flag or default left to differ */
+			fx->discard = op->engines;
 		}
 		break;
 	case KIND_ABORT:

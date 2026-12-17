@@ -13,9 +13,10 @@
  * write until its end. The load of a configuration file is one such op of
  * both engines, from a target of its own: it takes every cell for its op
  * and is refused while the candidate holds changes that are not committed.
- * The first configurations of backends hold running together while one of
- * them reads it ("init"). Until mgmtd's own files are read, nothing is
- * admitted.
+ * A commit that changes nothing puts running back over the candidate's
+ * engines it covered, whatever its origin. The first configurations of
+ * backends hold running together while one of them reads it ("init").
+ * Until mgmtd's own files are read, nothing is admitted.
  *
  * The owner also keeps, per engine, whether the candidate may differ from
  * running: an edit that changed the engine sets it, what makes the
@@ -191,9 +192,10 @@ struct mgmt_owner_answer {
 /*
  * What the caller does, in this order. The data effects name engines: the
  * op's target into the candidate, the target becomes running, running over
- * the candidate after an abort, the edit's backup over the candidate,
- * running over the candidate after a failure. The cells are those the step
- * took and released (the owner's state has them already).
+ * the candidate after an abort or a commit that changed nothing, the
+ * edit's backup over the candidate, running over the candidate after a
+ * failure. The cells are those the step took and released (the owner's
+ * state has them already).
  */
 struct mgmt_owner_effects {
 	unsigned int accept;
