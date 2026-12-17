@@ -345,6 +345,7 @@ static int apply_changes(struct mdcli_session *s, struct nb_cfg_change *changes)
 	struct nb_config *candidate = mdcli_candidate();
 	char errmsg[BUFSIZ];
 	bool error = false;
+	size_t applied;
 
 	if (!darr_len(changes))
 		return CMD_SUCCESS;
@@ -352,8 +353,15 @@ static int apply_changes(struct mdcli_session *s, struct nb_cfg_change *changes)
 		return CMD_WARNING;
 
 	/* a line that fails halfway changes nothing */
-	nb_candidate_edit_config_changes(candidate, changes, darr_len(changes), NULL, false,
-					 errmsg, sizeof(errmsg), &error);
+	applied = nb_candidate_edit_config_changes(candidate, changes, darr_len(changes), NULL,
+						   false, errmsg, sizeof(errmsg), &error);
+	/*
+	 * Without the owner's mark the model-driven candidate was running's
+	 * before the line: a failed line that changed it gets running's back,
+	 * so its end reports no change by construction, not by the undo.
+	 */
+	if (error && applied && !mgmt_ds_md_candidate_may_differ())
+		candidate_reset();
 	mdcli_change_end(s, !error, error ? 0 : CLI_ENGINE_BIT(CLI_ENGINE_MD), NULL);
 	if (error) {
 		vty_out(s->vty, "%s\n", errmsg);

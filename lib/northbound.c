@@ -1759,14 +1759,15 @@ static void nb_edit_undo_restore(struct nb_edit_undo *undo, struct nb_config *co
 	lyd_new_implicit_all(&config->dnode, ly_native_ctx, LYD_IMPLICIT_NO_STATE, NULL);
 }
 
-void nb_candidate_edit_config_changes(struct nb_config *candidate_config,
-				      struct nb_cfg_change cfg_changes[], size_t num_cfg_changes,
-				      const char *xpath_base, bool in_backend, char *err_buf,
-				      int err_bufsize, bool *error)
+size_t nb_candidate_edit_config_changes(struct nb_config *candidate_config,
+					struct nb_cfg_change cfg_changes[], size_t num_cfg_changes,
+					const char *xpath_base, bool in_backend, char *err_buf,
+					int err_bufsize, bool *error)
 {
 	enum nb_change_result result = NB_CHANGE_OK;
 	struct nb_edit_undo undo = {};
 	char xpath[XPATH_MAXLEN];
+	size_t applied = 0;
 
 	*error = false;
 
@@ -1781,7 +1782,7 @@ void nb_candidate_edit_config_changes(struct nb_config *candidate_config,
 		snprintfrr(err_buf, err_bufsize,
 			   "%% Failed to edit configuration.\n\nCould not copy the candidate to undo the changes.\n");
 		*error = true;
-		return;
+		return 0;
 	}
 
 	/* Edit candidate configuration. */
@@ -1791,7 +1792,9 @@ void nb_candidate_edit_config_changes(struct nb_config *candidate_config,
 		nb_change_xpath(change, xpath_base, xpath, sizeof(xpath));
 		result = nb_candidate_edit_config_change(candidate_config, change->operation, xpath,
 							 change->value, in_backend);
-		if (result != NB_CHANGE_OK)
+		if (result == NB_CHANGE_OK)
+			applied++;
+		else
 			*error = true;
 		if (result == NB_CHANGE_ERR)
 			break;
@@ -1805,6 +1808,7 @@ void nb_candidate_edit_config_changes(struct nb_config *candidate_config,
 	} else {
 		lyd_free_all(undo.saved);
 	}
+	return applied;
 }
 
 bool nb_candidate_needs_update(const struct nb_config *candidate)
