@@ -473,15 +473,31 @@ def check_router_status(tgen):
     return True
 
 
-def yang_section(text):
-    """The model data of configuration text: the JSON document after its
-    YANG section divider, {} for a text without one."""
+def split_yang_section(text):
+    """Configuration text as its classic lines before the YANG section
+    divider and the model data after it ({} for a text without one)."""
     lines = text.split("\n")
     for i, line in enumerate(lines):
         if line.split()[:2] == YANG_SECTION_DIVIDER.split():
             rest = "\n".join(lines[i + 1 :])
-            return json.loads(rest) if rest.strip() else {}
-    return {}
+            return "\n".join(lines[:i]), json.loads(rest) if rest.strip() else {}
+    return text, {}
+
+
+def yang_section(text):
+    """The model data of configuration text: the JSON document after its
+    YANG section divider, {} for a text without one."""
+    return split_yang_section(text)[1]
+
+
+def join_yang_section(classic, data, replace=False):
+    """Configuration text: the classic lines, then the YANG section of data
+    (none when data is empty and replace is not asked)."""
+    text = classic.rstrip("\n") + "\n"
+    if not data and not replace:
+        return text
+    divider = YANG_SECTION_DIVIDER + (" replace" if replace else "")
+    return text + divider + "\n" + json.dumps(data, indent=2) + "\n"
 
 
 def save_initial_config_on_routers(tgen):
