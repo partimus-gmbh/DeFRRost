@@ -774,6 +774,7 @@ static bool needs_session(enum mgmt_owner_event_type type)
 	case MGMT_OWNER_INIT_END:
 	case MGMT_OWNER_READ_DONE:
 	case MGMT_OWNER_TERMINATE:
+	case MGMT_OWNER_CLEAN:
 	case MGMT_OWNER_EVENT_COUNT:
 		break;
 	}
@@ -849,6 +850,8 @@ void mgmt_owner_step(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
 		break;
 	case MGMT_OWNER_TERMINATE:
 		o->terminating = true;
+		break;
+	case MGMT_OWNER_CLEAN:
 		break;
 	case MGMT_OWNER_EVENT_COUNT:
 	default:
