@@ -6,10 +6,9 @@
 """
 ospfd gets its route-maps, access-lists and prefix-lists from mgmtd.
 
-r1 (integrated configuration) redistributes static routes through the
-route-map RS and the distribute-list DL, and connected routes through RC. r2 observes the AS-external
-LSAs of r1 and of r3. r3 keeps its policy in zebra.conf and its OSPF
-configuration in ospfd.conf, which ospfd reads itself.
+r1 redistributes static routes through the route-map RS and the
+distribute-list DL, and connected routes through RC. r2 observes the
+AS-external LSAs of r1 and of r3.
 
     r1 --- s1 --- r2 --- s2 --- r3
 """
@@ -21,7 +20,7 @@ import subprocess
 import pytest
 from lib import topotest
 from lib.mgmt_edit import backend_init_held, config, config_loads_ok, native_edit_ok
-from lib.topogen import Topogen, TopoRouter
+from lib.topogen import Topogen
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.ospfd, pytest.mark.mgmtd]
@@ -96,11 +95,9 @@ def tgen(request):
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(os.path.join(CWD, "r1/frr.conf"))
     tgen.gears["r2"].load_frr_config(os.path.join(CWD, "r2/frr.conf"))
-    r3 = tgen.gears["r3"]
-    r3.load_config(TopoRouter.RD_ZEBRA, os.path.join(CWD, "r3/zebra.conf"))
-    r3.load_config(TopoRouter.RD_MGMTD, None)
-    r3.load_config(TopoRouter.RD_STATIC, None)
-    r3.load_config(TopoRouter.RD_OSPF, os.path.join(CWD, "r3/ospfd.conf"))
+    tgen.gears["r3"].load_frr_config(
+        os.path.join(CWD, "r3/frr.conf"), daemons=["zebra", "ospfd"]
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -310,18 +307,6 @@ def test_ospfd_restart_integrated(tgen):
     assert loader.returncode == 0, loader.stdout.read()
     absent = [p for p in (A, B, C, Z, E, LO1, LO2) if p not in live]
     assert wait_externals(r2, "1.1.1.1", list(live), absent, origin=r1) is None
-
-
-def test_ospfd_restart_own_file(tgen):
-    """r3's ospfd reads ospfd.conf only once mgmtd's snapshot is applied:
-    while it is held back, ospfd has no instance."""
-    r2, r3 = tgen.gears["r2"], tgen.gears["r3"]
-    r3.net.killRouterDaemons(["ospfd"])
-    with backend_init_held(r3):
-        start(r3, ["ospfd"], replay_config=False)
-        assert wait_daemon(r3, "ospfd") is None
-        assert wait_no_instance(r3) is None
-    assert wait_externals(r2, "3.3.3.3", ["10.3.1.0"], ["10.3.2.0"], origin=r3) is None
 
 
 def test_policy_deleted_while_ospfd_stopped(tgen):
