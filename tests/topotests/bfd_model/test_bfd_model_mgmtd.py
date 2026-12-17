@@ -27,7 +27,7 @@ import os
 import pytest
 from lib import key_chain_config
 from lib.md_cli import body, md_ok
-from lib.mgmt_edit import config, datastore, refused, rejections, vtysh_lines
+from lib.mgmt_edit import datastore, refused, rejections, vtysh_lines
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.mgmtd]
@@ -459,8 +459,8 @@ def test_key_chain_named_by_frr_bfd(tgen):
     """A key chain of frr-key-chain that a profile of frr-bfd names is not
     deleted: the commit is refused and the key chain stays. A key chain
     that nothing names is deleted. Once the profile names another one, the
-    first is deleted. With no chain of frr-key-chain left, a chain of the
-    classic commands is taken, and a profile that names it is refused."""
+    first is deleted. With no chain left, a profile that names one is
+    refused."""
     r1 = tgen.gears["r1"]
     with_tree(r1)
     assert key_chains(r1) == ["KC", "KC2"]
@@ -482,15 +482,9 @@ def test_key_chain_named_by_frr_bfd(tgen):
     configure(r1, [key_chain_config.delete("KC2")])
     assert key_chains(r1) == []
 
-    config(
-        r1,
-        "configure terminal\nkey chain CLASSIC\n key 1\n  key-string fourteenbytes1\n"
-        "  cryptographic-algorithm cleartext\n exit\nexit\n",
-    )
     md_refused(
         r1,
-        "profile names CLASSIC",
-        [BFD + ' profile "P1" authentication key-chain "CLASSIC"'],
-        'Invalid leafref value "CLASSIC"',
+        "profile names MISSING",
+        [BFD + ' profile "P1" authentication key-chain "MISSING"'],
+        'Invalid leafref value "MISSING"',
     )
-    config(r1, "configure terminal\nno key chain CLASSIC\n")

@@ -2406,8 +2406,8 @@ def test_rejected_section_kept_private(tgen):
 
 
 # A vtysh for frr-reload's --bindir whose show running-config has legacy
-# text in Latin-1: a description of lo and the name of a key chain, each
-# with the byte 0xe9, which is no UTF-8.
+# text in Latin-1: a description of lo and a banner line, each with the
+# byte 0xe9, which is no UTF-8.
 LATIN1_RUNNING = r"""#!/usr/bin/env python3
 import os, subprocess, sys
 
@@ -2418,7 +2418,7 @@ if any(a.startswith("show running-config") for a in args):
         b"interface lo\n", b"interface lo\n description caf\xe9 uplink\n", 1
     )
     out = sys.stdout.buffer
-    out.write(b"key chain caf\xe9\nexit\n" + text)
+    out.write(b"banner motd line caf\xe9\n" + text)
     out.flush()
     sys.exit(done.returncode)
 os.execv(VTYSH, [VTYSH] + args)
@@ -2428,13 +2428,13 @@ os.execv(VTYSH, [VTYSH] + args)
 def test_frr_reload_running_not_utf8(tgen):
     """frr-reload takes a running configuration with text that is no UTF-8
     as it takes such a file: byte for byte. With a description and a
-    key chain name in Latin-1 in show running-config and a file without
-    the two, --test prints the lines that remove them, the name with its
+    banner line in Latin-1 in show running-config and a file without the
+    two, --test prints the lines that remove them, the banner with its
     byte, in any locale."""
     r1 = tgen.gears["r1"]
     wrapdir = "/tmp/vtysh-latin1"
     path = "/tmp/latin1.conf"
-    gone = b"no key chain caf\xe9\n"
+    gone = b"no banner motd line caf\xe9\n"
     problems = []
     try:
         bindir(r1, wrapdir, LATIN1_RUNNING)
@@ -2465,7 +2465,7 @@ def test_frr_reload_running_not_utf8(tgen):
                 or "interface lo\n no description" not in out
             ):
                 problems.append(
-                    "%r: status %s, %s key chain lines\nstdout:\n%s\nstderr:\n%s"
+                    "%r: status %s, %s banner lines\nstdout:\n%s\nstderr:\n%s"
                     % (env, status, count, out, err)
                 )
         assert not problems, "\n".join(problems)
@@ -2763,7 +2763,7 @@ if os.path.exists(path):
 srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 srv.bind(path)
 srv.listen(5)
-head = b"hostname fake\n!\nyang-config json\n{\n"
+head = b"banner motd line fake\n!\nyang-config json\n{\n"
 tail = b'  "frr-services:services": {\n    "l3vpn": [{"name": "F", "vrf": "f"}]\n  }\n}\n'
 while True:
     conn, _ = srv.accept()
@@ -2827,7 +2827,7 @@ def test_write_without_the_whole_section(tgen):
                 assert status == 0, (out + err, saved)
                 assert "[OK]" in out, out + err
                 text, section = split(saved)
-                assert "hostname fake" in text.splitlines(), saved
+                assert "banner motd line fake" in text.splitlines(), saved
                 assert section == {
                     MODULE: {"l3vpn": [{"name": "F", "vrf": "f"}]}
                 }, saved

@@ -294,8 +294,8 @@ def test_own_lsp_stays_with_ti_lfa_on_its_link(tgen):
 
 
 def test_isisd_vty_refuses_isis_lines(tgen):
-    """isisd's own vty takes no line of an IS-IS instance, an interface, a
-    key chain or an affinity map: they are mgmtd's."""
+    """isisd's own vty takes no line of an IS-IS instance, an interface or
+    an affinity map: they are mgmtd's."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
@@ -303,7 +303,6 @@ def test_isisd_vty_refuses_isis_lines(tgen):
     for line in (
         "router isis 9",
         "interface r1-eth0",
-        "key chain kc9",
         "affinity-map red bit-position 3",
     ):
         replies = recorder.run(["enable", "configure terminal", line])
@@ -311,7 +310,7 @@ def test_isisd_vty_refuses_isis_lines(tgen):
         assert codes[:2] == [CMD_SUCCESS, CMD_SUCCESS], replies
         assert codes[2] != CMD_SUCCESS, "isisd's vty took %r: %s" % (line, replies)
     running = r1.vtysh_cmd("show running-config")
-    for name in ("router isis 9", "kc9", "affinity-map red"):
+    for name in ("router isis 9", "affinity-map red"):
         assert name not in running, "%r in the running configuration" % name
     assert wait_adjacency(r1, "r2") is None
 

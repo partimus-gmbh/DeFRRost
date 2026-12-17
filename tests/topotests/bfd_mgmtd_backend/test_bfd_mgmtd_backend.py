@@ -339,18 +339,16 @@ def test_started(tgen):
 
 
 def test_bfdd_vty_refuses_bfd_lines(tgen):
-    """bfdd's own vty takes neither a bfd line nor a key chain line: they
-    are mgmtd's."""
+    """bfdd's own vty takes no bfd line: it is mgmtd's."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     recorder = vty_recorder.Recorder(r1, daemon="bfdd")
-    for line in ("bfd", "key chain kc9"):
+    for line in ("bfd",):
         replies = recorder.run(["enable", "configure terminal", line])
         codes = [reply.code for reply in replies]
         assert codes[:2] == [CMD_SUCCESS, CMD_SUCCESS], replies
         assert codes[2] != CMD_SUCCESS, "bfdd's vty took %r: %s" % (line, replies)
-    assert "kc9" not in r1.vtysh_cmd("show running-config")
     assert wait_session(r1) is None
 
 
