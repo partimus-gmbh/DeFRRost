@@ -40,6 +40,13 @@ const char *mgmt_be_reply_txn_name(enum mgmt_be_reply_txn state)
 	return "unknown";
 }
 
+/*
+ * The verdict without the ended commits: a commit takes the answer it
+ * waits for in its phase, a validation for the request, an apply reply for
+ * the apply. Anything else for a commit the backend is in is an answer it
+ * was not asked for. An error mgmtd has no transaction for may be one of
+ * another request, it is only logged.
+ */
 static enum mgmt_be_reply_verdict reply_verdict(enum mgmt_be_reply_kind kind,
 						enum mgmt_be_reply_txn state)
 {
@@ -47,13 +54,12 @@ static enum mgmt_be_reply_verdict reply_verdict(enum mgmt_be_reply_kind kind,
 	case MGMT_BE_REPLY_TXN_NONE:
 		return kind == MGMT_BE_REPLY_CFG_ERROR ? MGMT_BE_REPLY_STRAY : MGMT_BE_REPLY_RESET;
 	case MGMT_BE_REPLY_TXN_OTHER:
-		return MGMT_BE_REPLY_RESET;
-	case MGMT_BE_REPLY_TXN_VALIDATE_WAIT:
-		return MGMT_BE_REPLY_TAKE;
-	case MGMT_BE_REPLY_TXN_APPLY_WAIT:
-		return kind == MGMT_BE_REPLY_CFG_ERROR ? MGMT_BE_REPLY_RESET : MGMT_BE_REPLY_TAKE;
 	case MGMT_BE_REPLY_TXN_VALIDATE_DONE:
 	case MGMT_BE_REPLY_TXN_APPLY_DONE:
+		return MGMT_BE_REPLY_RESET;
+	case MGMT_BE_REPLY_TXN_VALIDATE_WAIT:
+		return kind == MGMT_BE_REPLY_APPLY ? MGMT_BE_REPLY_RESET : MGMT_BE_REPLY_TAKE;
+	case MGMT_BE_REPLY_TXN_APPLY_WAIT:
 		return kind == MGMT_BE_REPLY_APPLY ? MGMT_BE_REPLY_TAKE : MGMT_BE_REPLY_RESET;
 	}
 	return MGMT_BE_REPLY_RESET;
