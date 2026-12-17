@@ -490,36 +490,161 @@ void static_pub_phase_b(const struct static_pub_input *in, const struct static_p
 	}
 }
 
+static void orphan_remove(struct static_pub_dest_rec *dest, int i)
+{
+	dest->orphans[i] = dest->orphans[--dest->norphans];
+	if (!dest->norphans)
+		static_pub_dest_fini(dest);
+}
+
 bool static_pub_transition(struct static_pub_path_rec *recs, size_t nrecs,
 			   struct static_pub_dest_rec *dest, const struct static_pub_send *s,
 			   enum static_pub_result r, uint32_t gen)
 {
+	struct static_pub_path_rec *rec = s->path >= 0 && (size_t)s->path < nrecs ? &recs[s->path]
+										  : NULL;
+	int orphan = orphan_at(dest, &s->place, &s->key);
+
+	if (s->kind == STATIC_PUB_SEND_IMAGE) {
+		const struct static_pub_image *last;
+
+		assert(rec);
+		if (r == STATIC_PUB_FAILED) {
+			rec->owed = STATIC_PUB_OWED_IMAGE;
+			return true;
+		}
+		last = last_of(rec, gen);
+		if (last && !place_same(&last->place, &s->place))
+			orphan_add(dest, &last->place, &last->key, gen);
+		static_pub_image_fini(&rec->last);
+		static_pub_image_copy(&rec->last, s->image);
+		rec->has_last = true;
+		rec->last_buffered = r == STATIC_PUB_BUFFERED;
+		rec->last_generation = gen;
+		rec->owed = STATIC_PUB_OWED_NOTHING;
+		orphan = orphan_at(dest, &s->place, &s->key);
+		if (orphan >= 0)
+			orphan_remove(dest, orphan);
+		return false;
+	}
+	if (orphan >= 0) {
+		if (r != STATIC_PUB_FAILED)
+			orphan_remove(dest, orphan);
+		return r == STATIC_PUB_FAILED;
+	}
+	if (!rec)
+		return r == STATIC_PUB_FAILED;
+	if (r == STATIC_PUB_FAILED) {
+		rec->owed = STATIC_PUB_OWED_DELETE;
+		return true;
+	}
+	if (last_of(rec, gen) && place_same(&rec->last.place, &s->place)) {
+		static_pub_image_fini(&rec->last);
+		rec->has_last = false;
+		rec->last_buffered = false;
+	}
+	rec->owed = STATIC_PUB_OWED_NOTHING;
 	return false;
 }
 
 bool static_pub_owes(const struct static_pub_path_rec *recs, size_t nrecs,
 		     const struct static_pub_dest_rec *dest, uint32_t gen)
 {
+	for (size_t i = 0; i < nrecs; i++)
+		if (recs[i].owed != STATIC_PUB_OWED_NOTHING)
+			return true;
+	for (size_t j = 0; dest && j < dest->norphans; j++)
+		if (dest->orphans[j].generation == gen)
+			return true;
 	return false;
+}
+
+/* What an earlier connection submitted or owed, forgotten. */
+static void forget(struct static_pub_path_rec *recs, size_t nrecs,
+		   struct static_pub_dest_rec *dest, uint32_t gen)
+{
+	for (size_t i = 0; i < nrecs; i++)
+		if (recs[i].has_last && recs[i].last_generation != gen) {
+			static_pub_image_fini(&recs[i].last);
+			recs[i].has_last = false;
+			recs[i].last_buffered = false;
+		}
+	for (size_t j = 0; dest && j < dest->norphans;)
+		if (dest->orphans[j].generation != gen)
+			orphan_remove(dest, j);
+		else
+			j++;
 }
 
 bool static_pub_flush(const struct static_pub_input *in, const struct static_pub_global *g,
 		      struct static_pub_projection *work, const struct static_pub_io *io)
 {
-	work->nsends = 0;
-	return false;
+	uint32_t gen = g->generation;
+	size_t i = 0;
+	bool failed = false;
+
+	forget(in->recs, in->nrecs, in->rec, gen);
+	static_pub_phase_b(in, g, work);
+	for (size_t p = 0; p < in->nrecs; p++) {
+		struct static_pub_path_rec *rec = &in->recs[p];
+		uint32_t from = rec->reasons;
+
+		rec->owed = STATIC_PUB_OWED_NOTHING;
+		rec->reasons = work->reasons[p];
+		if (from != rec->reasons && io->reasons)
+			io->reasons(in->dest, rec, from, io->arg);
+	}
+	for (; i < work->nsends && !failed; i++) {
+		const struct static_pub_send *s = &work->sends[i];
+
+		failed = static_pub_transition(in->recs, in->nrecs, in->rec, s,
+					       io->send(in->dest, s, io->arg), gen);
+	}
+	/* the sends not made are owed by their paths; an orphan owes by being there */
+	for (; i < work->nsends; i++) {
+		const struct static_pub_send *s = &work->sends[i];
+		struct static_pub_path_rec *rec;
+
+		if (s->path < 0)
+			continue;
+		rec = &in->recs[s->path];
+		if (s->kind == STATIC_PUB_SEND_IMAGE)
+			rec->owed = STATIC_PUB_OWED_IMAGE;
+		else if (rec->owed == STATIC_PUB_OWED_NOTHING)
+			rec->owed = STATIC_PUB_OWED_DELETE;
+	}
+	return failed;
 }
 
 enum static_pub_retry_action static_pub_retry_update(struct static_pub_retry *r, bool failed,
 						     bool owed)
 {
-	return STATIC_PUB_RETRY_KEEP;
+	if (failed) {
+		r->delay_ms = r->delay_ms ? MIN(2 * r->delay_ms, STATIC_PUB_RETRY_MAX_MS)
+					  : STATIC_PUB_RETRY_FIRST_MS;
+		r->armed = true;
+		return STATIC_PUB_RETRY_ARM;
+	}
+	if (!owed) {
+		r->delay_ms = 0;
+		r->armed = false;
+		return STATIC_PUB_RETRY_STOP;
+	}
+	if (r->armed)
+		return STATIC_PUB_RETRY_KEEP;
+	if (!r->delay_ms)
+		r->delay_ms = STATIC_PUB_RETRY_FIRST_MS;
+	r->armed = true;
+	return STATIC_PUB_RETRY_ARM;
 }
 
 void static_pub_retry_fired(struct static_pub_retry *r)
 {
+	r->armed = false;
 }
 
 void static_pub_retry_reset(struct static_pub_retry *r)
 {
+	r->delay_ms = 0;
+	r->armed = false;
 }
