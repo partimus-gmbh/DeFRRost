@@ -430,7 +430,7 @@ static struct cmd_node mgmtd_node = {
 
 /*
  * The hostname for vtysh's prompt (vtysh/vtysh.c, vtysh_hostname_refresh()):
- * mgmtd holds it (/frr-host:host/hostname, the system's name without the
+ * mgmtd holds it (/frr-system:system/name, the system's name without the
  * leaf) and applies it to itself.
  */
 DEFUN_NOSH(mgmt_hostname, mgmt_hostname_cmd, "XFRR_hostname",

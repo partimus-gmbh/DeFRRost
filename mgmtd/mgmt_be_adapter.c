@@ -91,7 +91,7 @@ struct mgmt_be_client_adapter **mgmt_be_adapters_by_id;
  * processing changes from the front end clients
  */
 static const char *const mgmtd_config_xpaths[] = {
-	/* mgmtd's own hostname and domainname too */
+	/* mgmtd's own allow-reserved-ranges too */
 	"/frr-host:host",
 	/* this router's name, domain and logging */
 	"/frr-system:system",

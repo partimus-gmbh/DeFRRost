@@ -466,16 +466,6 @@ static bool host_leaf_shown_by_model(const char *xpath)
 /* This function write configuration of this host. */
 static int config_write_host(struct vty *vty)
 {
-	const char *name;
-
-	name = cmd_hostname_get();
-	if (name && name[0] != '\0' && !host_leaf_shown_by_model("/frr-host:host/hostname"))
-		vty_out(vty, "hostname %s\n", name);
-
-	name = cmd_domainname_get();
-	if (name && name[0] != '\0' && !host_leaf_shown_by_model("/frr-host:host/domainname"))
-		vty_out(vty, "domainname %s\n", name);
-
 	if (cmd_allow_reserved_ranges_get() &&
 	    !host_leaf_shown_by_model("/frr-host:host/allow-reserved-ranges"))
 		vty_out(vty, "allow-reserved-ranges\n");

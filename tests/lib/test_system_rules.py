@@ -46,8 +46,6 @@ SYSTEM_HOST = [
     "allow-reserved-ranges set to its default",
 ]
 HOST_HOST = [
-    "hostname",
-    "domainname",
     "allow-reserved-ranges",
     "allow-reserved-ranges set to its default",
 ]

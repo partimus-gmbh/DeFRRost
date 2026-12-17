@@ -5,8 +5,8 @@
  * - each refusal of the schema comes with libyang's text, the trees that
  *   set every node are accepted;
  * - one model at a time for the host settings: those of frr-system
- *   beside those of frr-host are refused, naming both, for every node that counts and from either side of a
- *   change. A switch from one model to the other in one change passes.
+ *   beside those of frr-host are refused, naming both, for every node
+ *   that counts and from either side of a change. A switch from one model to the other in one change passes.
  *   Leaves at their implicit default do not count, a leaf set to its
  *   default does;
  * - a lifetime that ends before it starts is refused.
@@ -311,8 +311,6 @@ static const struct side_node system_host[] = {
 
 /* frr-host's settings */
 static const struct side_node host_host[] = {
-	{ "hostname", "\"frr-host:host\": {\"hostname\": \"r1\"}" },
-	{ "domainname", "\"frr-host:host\": {\"domainname\": \"example.net\"}" },
 	{ "allow-reserved-ranges", "\"frr-host:host\": {\"allow-reserved-ranges\": true}" },
 	{ "allow-reserved-ranges set to its default",
 	  "\"frr-host:host\": {\"allow-reserved-ranges\": false}" },
@@ -370,14 +368,16 @@ static void one_model_cases(void)
 static void not_counted_cases(void)
 {
 	accepted("areas: frr-system's logging beside frr-host", "{}",
-		 "{" LOGGING("\"stdout\": {}") ", \"frr-host:host\": {\"hostname\": \"r1\"}}");
+		 "{" LOGGING(
+			 "\"stdout\": {}") ", \"frr-host:host\": {\"allow-reserved-ranges\": true}}");
 	accepted("areas: frr-key-chain beside frr-host", "{}",
 		 "{" CHAINS(CHAIN("kc1", KEY("1", ""))) ", \"frr-host:host\": {"
-							"\"hostname\": \"r1\"}}");
+							"\"allow-reserved-ranges\": true}}");
 	accepted("not counted: frr-system's containers written empty beside frr-host", "{}",
-		 "{" SYS("\"logging\": {}") ", \"frr-host:host\": {\"hostname\": \"r1\"}}");
+		 "{" SYS("\"logging\": {}") ", \"frr-host:host\": {\"allow-reserved-ranges\": true}}");
 	accepted("not counted: the removal of frr-host's last setting beside frr-system",
-		 "{\"frr-host:host\": {\"hostname\": \"r1\"}}", "{" SYS("\"name\": \"r1\"") "}");
+		 "{\"frr-host:host\": {\"allow-reserved-ranges\": true}}",
+		 "{" SYS("\"name\": \"r1\"") "}");
 }
 
 static void lifetime_cases(void)

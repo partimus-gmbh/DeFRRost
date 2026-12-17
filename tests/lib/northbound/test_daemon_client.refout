@@ -11,7 +11,7 @@
    not owned /frr-filter:lib/access-list[type='ipv4'][name='x']
    not owned /frr-route-map:lib/route-map[name='m']
    owned /frr-defaults:defaults/profile
-   owned /frr-host:host/hostname
+   owned /frr-host:host/allow-reserved-ranges
    owned /frr-system:system/logging/file/path
    not owned /frr-key-chain:key-chains/key-chain[name='k']
    the client's debug command: installed
@@ -32,7 +32,7 @@
    owned /frr-filter:lib/access-list[type='ipv4'][name='x']
    owned /frr-route-map:lib/route-map[name='m']
    owned /frr-defaults:defaults/profile
-   owned /frr-host:host/hostname
+   owned /frr-host:host/allow-reserved-ranges
    owned /frr-system:system/logging/file/path
    not owned /frr-key-chain:key-chains/key-chain[name='k']
    the client's debug command: installed
@@ -53,7 +53,7 @@
    owned /frr-filter:lib/access-list[type='ipv4'][name='x']
    not owned /frr-route-map:lib/route-map[name='m']
    owned /frr-defaults:defaults/profile
-   owned /frr-host:host/hostname
+   owned /frr-host:host/allow-reserved-ranges
    owned /frr-system:system/logging/file/path
    not owned /frr-key-chain:key-chains/key-chain[name='k']
    the client's debug command: installed
@@ -74,7 +74,7 @@
    not owned /frr-filter:lib/access-list[type='ipv4'][name='x']
    not owned /frr-route-map:lib/route-map[name='m']
    owned /frr-defaults:defaults/profile
-   owned /frr-host:host/hostname
+   owned /frr-host:host/allow-reserved-ranges
    owned /frr-system:system/logging/file/path
    not owned /frr-key-chain:key-chains/key-chain[name='k']
    the client's debug command: installed
@@ -95,7 +95,7 @@
    owned /frr-filter:lib/access-list[type='ipv4'][name='x']
    not owned /frr-route-map:lib/route-map[name='m']
    owned /frr-defaults:defaults/profile
-   owned /frr-host:host/hostname
+   owned /frr-host:host/allow-reserved-ranges
    owned /frr-system:system/logging/file/path
    owned /frr-key-chain:key-chains/key-chain[name='k']
    the client's debug command: installed

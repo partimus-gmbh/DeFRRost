@@ -2,8 +2,9 @@
 /*
  * frr-system applied by lib, commit by commit, beside frr-host:
  * - the name, the domain and allow-reserved-ranges take effect, unset
- *   gives back the system's name, and a switch to frr-host's settings and
- *   back in one commit leaves the settings of the model that holds them;
+ *   gives back the system's name, and a switch to frr-host's
+ *   allow-reserved-ranges and back in one commit leaves the settings of
+ *   the model that holds them;
  * - the logging is made from the whole tree: a log file with a severity
  *   and the timestamp precision, which also reaches the file of the start
  *   option --log file:, a path changed, the filtered file and its texts,
@@ -116,8 +117,9 @@ static void host_cases(void)
 	commit("{\"frr-system:system\": {\"name\": \"r2\", \"allow-reserved-ranges\": false}}");
 	check("host: name changed, domain removed, reserved ranges set to the default",
 	      host_name_is("r2") && !host.allow_reserved_ranges);
-	commit("{\"frr-host:host\": {\"hostname\": \"h1\"}}");
-	check("host: from frr-system to frr-host in one commit", host_name_is("h1"));
+	commit("{\"frr-host:host\": {\"allow-reserved-ranges\": true}}");
+	check("host: from frr-system to frr-host in one commit",
+	      host_name_is(names.nodename) && host.allow_reserved_ranges);
 	commit("{\"frr-system:system\": {\"name\": \"r3\"}}");
 	check("host: from frr-host to frr-system in one commit", host_name_is("r3"));
 	commit("{}");

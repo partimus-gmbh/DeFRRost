@@ -436,8 +436,6 @@ void vtysh_config_parse_line(void *arg, const char *line)
 			config = config_get(PIM6_NODE, line);
 		else {
 			if (strncmp(line, "log", strlen("log")) == 0 ||
-			    strncmp(line, "hostname", strlen("hostname")) == 0 ||
-			    strncmp(line, "domainname", strlen("domainname")) == 0 ||
 			    strncmp(line, "allow-reserved-ranges",
 				    strlen("allow-reserved-ranges")) == 0 ||
 			    strncmp(line, "agentx", strlen("agentx")) == 0 ||
