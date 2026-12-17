@@ -692,19 +692,23 @@ def convert_text(text):
 
 
 def _session(hop):
-    """The BFD session of a monitored next hop, as bfd_key_same() relates
-    them: (family, multi-hop, peer, VRF), then the local address and the
-    interface, None for unset (it matches any)."""
+    """The BFD tuple of a monitored next hop, as staticd keys its
+    registration: (family, multi-hop, peer, VRF), then the local address and
+    the interface, None for unset (it matches any). A multi-hop session has
+    no interface."""
+    mhop = bool(hop.bfd.get("multi-hop"))
     return (
-        (hop.gate.version, bool(hop.bfd.get("multi-hop")), hop.gate, hop.leak_vrf),
+        (hop.gate.version, mhop, hop.gate, hop.leak_vrf),
         hop.bfd.get("source-address"),
-        hop.ifname,
+        None if mhop else hop.ifname,
     )
 
 
 def bfd_conflicts(res):
-    """The pairs of monitored next hops that are one BFD session and differ
-    in profile, multi-hop or source, also those of lines kept classic."""
+    """The pairs of monitored next hops, also those of lines kept classic,
+    that frr-static refuses side by side: tuples that bfdd can find as one
+    session without being one tuple (one with and one without interface or
+    source), whatever their settings, and one tuple with two profiles."""
     hops = [h for h in res.hops if h.bfd is not None]
     out = []
     for i, a in enumerate(hops):
@@ -717,7 +721,7 @@ def bfd_conflicts(res):
                 continue
             if sa[2] is not None and sb[2] is not None and sa[2] != sb[2]:
                 continue
-            if a.bfd != b.bfd:
+            if sa != sb or a.bfd.get("profile") != b.bfd.get("profile"):
                 out.append((a, b))
     return out
 

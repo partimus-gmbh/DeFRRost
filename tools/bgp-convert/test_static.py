@@ -669,6 +669,65 @@ def test_static_sids_stay():
             ],
             0,
         ),
+        # an unset interface against a set one, the same settings: the
+        # tuples overlap
+        (
+            [
+                "ip route 10.0.0.0/24 192.0.2.1 r1-eth0 bfd",
+                "ip route 10.1.0.0/24 192.0.2.1 bfd",
+            ],
+            1,
+        ),
+        # an unset source against a set one, the same settings
+        (
+            [
+                "ip route 10.0.0.0/24 192.0.2.1 bfd multi-hop source 192.0.2.9",
+                "ip route 10.1.0.0/24 192.0.2.1 bfd multi-hop",
+            ],
+            1,
+        ),
+        # a source only against an interface only
+        (
+            [
+                "ip route 10.0.0.0/24 192.0.2.1 r1-eth0 bfd",
+                "ip route 10.1.0.0/24 192.0.2.1 bfd source 192.0.2.9",
+            ],
+            1,
+        ),
+        # no interface against two: two pairs, the two interfaces are two
+        # sessions
+        (
+            [
+                "ip route 10.0.0.0/24 192.0.2.1 bfd",
+                "ip route 10.1.0.0/24 192.0.2.1 r1-eth0 bfd",
+                "ip route 10.2.0.0/24 192.0.2.1 r1-eth1 bfd",
+            ],
+            2,
+        ),
+        # a multi-hop session has no interface: one tuple, the same settings
+        (
+            [
+                "ip route 10.0.0.0/24 192.0.2.1 r1-eth0 bfd multi-hop",
+                "ip route 10.1.0.0/24 192.0.2.1 bfd multi-hop",
+            ],
+            0,
+        ),
+        # a multi-hop session has no interface: one tuple, two profiles
+        (
+            [
+                "ip route 10.0.0.0/24 192.0.2.1 r1-eth0 bfd multi-hop",
+                "ip route 10.1.0.0/24 192.0.2.1 r1-eth1 bfd multi-hop profile p",
+            ],
+            1,
+        ),
+        # a source 0.0.0.0 is no source: one tuple
+        (
+            [
+                "ip route 10.0.0.0/24 192.0.2.1 bfd source 0.0.0.0",
+                "ip route 10.1.0.0/24 192.0.2.1 bfd",
+            ],
+            0,
+        ),
         # two next hop VRFs: two sessions
         (
             [
