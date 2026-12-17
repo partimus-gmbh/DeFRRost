@@ -417,11 +417,16 @@ module frr-static {
         description
           "Routes of the multicast RIB, for RPF lookups (classic
            'ip mroute'). A prefix with bits set past its length is
-           stored masked.";
+           stored masked. A multicast route forwards no packet, so its
+           next hops take no SRv6 encapsulation.";
         leaf prefix {
           type inet:ip-prefix;
           description
             "Source prefix of the RPF lookup.";
+        }
+        must "not(gateway/srv6 or gateway-on-interface/srv6 or interface/srv6)" {
+          error-message
+            "A multicast route takes no SRv6 encapsulation.";
         }
         must "not(contains(prefix, ':')) or "
            + "not(gateway[not(contains(address, ':'))] or "
