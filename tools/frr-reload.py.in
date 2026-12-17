@@ -104,6 +104,8 @@ VTYSH_LOAD_EXIT = {
 # its share, in seconds: the bound of a configuration's wait for mgmtd
 # (VTY_NB_WAIT_SEC, lib/vty.h)
 RELOAD_SYNC_WAIT_SEC = 60
+# How often it asks mgmtd for their state meanwhile, in seconds
+RELOAD_SYNC_POLL_SEC = 0.5
 
 # The states of a backend's first configuration from mgmtd, the member
 # initialConfig of `show mgmt backend-adapter all json`
@@ -160,6 +162,26 @@ def sync_result(sync):
     if sync.waiting:
         return RESULT_NOT_IN_SYNC, ["%s (%s)" % waiting for waiting in sync.waiting]
     return RESULT_OK, []
+
+
+def wait_backends_in_sync(
+    poll, now, sleep, bound=RELOAD_SYNC_WAIT_SEC, interval=RELOAD_SYNC_POLL_SEC
+):
+    """Wait until mgmtd shows every backend in sync, up to bound seconds: the
+    result of the in-sync stage and what it names. poll() gives the text of
+    `show mgmt backend-adapter all json` (None when vtysh gave none), now()
+    the time in seconds and sleep(seconds) waits. The last poll is at the
+    bound. A status that does not parse ends the wait at once, as it ends
+    the read stage: it is never taken as in sync, nor waited out."""
+    deadline = now() + bound
+    while True:
+        result, names = sync_result(parse_backend_sync(poll()))
+        if result != RESULT_NOT_IN_SYNC:
+            return result, names
+        left = deadline - now()
+        if left <= 0:
+            return RESULT_TIMEOUT, names
+        sleep(min(interval, left))
 
 
 def replace_result(code):
