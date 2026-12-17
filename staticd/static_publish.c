@@ -488,7 +488,10 @@ static void retry_fired(struct event *event)
 	static_pub_release();
 }
 
-/* The tables of the VRFs other than the default one, as zebra last told them. */
+/*
+ * The tables of the enabled VRFs other than the default one, as zebra last
+ * told them. A VRF that is disabled holds none.
+ */
 static uint32_t *vrf_tables(size_t *n)
 {
 	struct vrf *vrf;
@@ -500,7 +503,7 @@ static uint32_t *vrf_tables(size_t *n)
 	tables = XCALLOC(MTYPE_STATIC_PUB_WORK, (*n + 1) * sizeof(*tables));
 	*n = 0;
 	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id)
-		if (vrf->vrf_id != VRF_DEFAULT && vrf->data.l.table_id)
+		if (vrf->vrf_id != VRF_DEFAULT && vrf_is_enabled(vrf) && vrf->data.l.table_id)
 			tables[(*n)++] = vrf->data.l.table_id;
 	return tables;
 }

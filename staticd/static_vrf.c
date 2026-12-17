@@ -15,6 +15,7 @@
 #include "static_vrf.h"
 #include "static_routes.h"
 #include "static_zebra.h"
+#include "static_publish.h"
 
 DEFINE_MTYPE_STATIC(STATIC, STATIC_RTABLE_INFO, "Static Route Table Info");
 
@@ -135,6 +136,8 @@ static int static_vrf_disable(struct vrf *vrf)
 {
 	static_cleanup_vrf_ids(vrf);
 	static_zebra_vrf_unregister(vrf);
+	/* the table it held is free for the paths that name it */
+	static_pub_request_tables();
 	return 0;
 }
 
