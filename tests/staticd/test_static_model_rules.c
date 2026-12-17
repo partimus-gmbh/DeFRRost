@@ -462,6 +462,7 @@ static void blackhole_cases(void)
 #define GWIF_BFD(addr, extra, bfd) \
 	"\"gateway-on-interface\": [{\"address\": \"" addr "\", \"interface\": \"eth0\"" extra \
 	", \"bfd\": {" bfd "}}]"
+#define UNSPECIFIED_SOURCE "The source address of a BFD session is not 0.0.0.0 or ::."
 #define LINK_LOCAL_SINGLE "A link-local gateway takes a single-hop BFD session."
 #define STATIC_BFD SERVICES(L3VPN("default", "", ROUTE("10.0.0.0/8", GW_BFD("10.0.1.2", "\"profile\": \"P\""))))
 
@@ -485,6 +486,10 @@ static const struct {
 	  DFLT(ROUTE("10.7.0.0/16", GWIF_BFD("192.0.2.1", ", \"onlink\": true", ""))) },
 	{ "bfd: an onlink gateway, multi-hop false",
 	  DFLT(ROUTE("10.7.0.0/16", GWIF_BFD("192.0.2.1", ", \"onlink\": true", "\"multi-hop\": false"))) },
+	{ "bfd: source 0.0.0.1",
+	  DFLT(ROUTE("10.7.0.0/16", GW_BFD("192.0.2.1", "\"source-address\": \"0.0.0.1\""))) },
+	{ "bfd: source ::1",
+	  DFLT(ROUTE("2001:db8:7::/48", GW_BFD("2001:db8::1", "\"source-address\": \"::1\""))) },
 	{ "bfd: multi-hop to a gateway on an interface that is not onlink",
 	  DFLT(ROUTE("10.7.0.0/16", GWIF_BFD("192.0.2.1", ", \"onlink\": false", "\"multi-hop\": true"))) },
 };
@@ -515,6 +520,18 @@ static const struct {
 	{ "bfd: a zoned source",
 	  DFLT(ROUTE("2001:db8:7::/48", GW_BFD("2001:db8::1", "\"source-address\": \"2001:db8::100%eth0\""))),
 	  "2001:db8::100%eth0" },
+	{ "bfd: source 0.0.0.0",
+	  DFLT(ROUTE("10.7.0.0/16", GW_BFD("192.0.2.1", "\"source-address\": \"0.0.0.0\""))),
+	  UNSPECIFIED_SOURCE },
+	{ "bfd: source 0.0.0.0, multi-hop",
+	  DFLT(ROUTE("10.7.0.0/16", GW_BFD("192.0.2.1", "\"multi-hop\": true, \"source-address\": \"0.0.0.0\""))),
+	  UNSPECIFIED_SOURCE },
+	{ "bfd: source ::",
+	  DFLT(ROUTE("2001:db8:7::/48", GW_BFD("2001:db8::1", "\"source-address\": \"::\""))),
+	  UNSPECIFIED_SOURCE },
+	{ "bfd: source :: written in full, on a gateway on an interface",
+	  DFLT(ROUTE("2001:db8:7::/48", GWIF_BFD("fe80::1", "", "\"source-address\": \"0:0:0:0:0:0:0:0\""))),
+	  UNSPECIFIED_SOURCE },
 	{ "bfd: multi-hop to an onlink gateway",
 	  DFLT(ROUTE("10.7.0.0/16", GWIF_BFD("192.0.2.1", ", \"onlink\": true", "\"multi-hop\": true"))),
 	  "An onlink gateway takes a single-hop BFD session." },
