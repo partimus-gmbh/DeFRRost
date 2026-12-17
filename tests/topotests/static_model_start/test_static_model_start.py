@@ -12,7 +12,8 @@ file of r1 holds three routes: 10.60.0.0/16 with three gateways at one
 distance, which zebra cannot take, 10.61.0.0/16 over a gateway and the
 blackhole 10.62.0.0/16. staticd starts with them, and starts again later:
 the two others are installed, the first is held inactive with its reason,
-and stays editable and removable.
+and stays editable and removable. staticd gone while zebra runs leaves
+none of its routes in zebra, multicast and other tables included.
 
 r1 and r2 share s1 (10.0.1.0/24) and s2 (10.0.2.0/24), r2 answers as the
 gateway.
@@ -156,6 +157,75 @@ def test_the_inactive_route_edited_and_removed(tgen):
     expect("removed from zebra", lambda: rib_static(r1, WIDE), [])
     expect("removed from staticd", lambda: static_reasons(r1, WIDE), None)
     others_installed(r1)
+
+
+TABLE_ROUTE = "10.65.0.0/16"
+MULTICAST_ROUTE = "10.66.0.0/16"
+
+
+def set_all_kinds(node, multicast):
+    """The static routes of the default l3vpn become the routes of the
+    configuration file but the wide one, a route in table 100 and, where
+    multicast is set, a multicast route: one commit."""
+    tree = {
+        "route": list(OTHERS),
+        "table": [{"id": 100, "route": [{"prefix": TABLE_ROUTE, "blackhole": {}}]}],
+    }
+    if multicast:
+        tree["multicast-route"] = [
+            {"prefix": MULTICAST_ROUTE, "gateway": [{"address": "10.0.1.2"}]}
+        ]
+    edits_ok(node, [("replace", ROUTES, {"frr-static:static-routes": tree})])
+
+
+def staticd_routes_in_zebra(node):
+    """The routes of staticd zebra holds of the routes set_all_kinds()
+    configures: the unicast ones, the one in table 100 and the multicast
+    one, each with its prefix."""
+    found = []
+    for prefix, kwargs in (
+        ("10.61.0.0/16", {}),
+        ("10.62.0.0/16", {}),
+        (TABLE_ROUTE, {"table": 100}),
+        (MULTICAST_ROUTE, {"mrib": True}),
+    ):
+        found += [(prefix, entry) for entry in rib_static(node, prefix, **kwargs)]
+    return found
+
+
+def test_staticd_gone_leaves_no_route_in_any_table(tgen):
+    """staticd holds unicast routes, a route in table 100 and a multicast
+    route. staticd killed while zebra runs: zebra holds none of them in any
+    table. The multicast route removed while staticd is down, staticd
+    started again: the others come back, the multicast route stays gone
+    from zebra's multicast RIB."""
+    r1 = tgen.gears["r1"]
+    set_all_kinds(r1, multicast=True)
+    others_installed(r1)
+    expect(
+        "the table route in zebra",
+        lambda: rib_static(r1, TABLE_ROUTE, table=100),
+        [(1, ["blackhole"])],
+    )
+    expect(
+        "the multicast route in zebra's multicast RIB",
+        lambda: rib_static(r1, MULTICAST_ROUTE, mrib=True),
+        [(1, ["10.0.1.2"])],
+    )
+
+    kill_router_daemons(tgen, "r1", ["staticd"], save_config=False)
+    expect("no route of staticd in zebra", lambda: staticd_routes_in_zebra(r1), [])
+
+    set_all_kinds(r1, multicast=False)
+    start_router_daemons(tgen, "r1", ["staticd"])
+    others_installed(r1)
+    expect(
+        "the table route back in zebra",
+        lambda: rib_static(r1, TABLE_ROUTE, table=100),
+        [(1, ["blackhole"])],
+    )
+    assert rib_static(r1, MULTICAST_ROUTE, mrib=True) == []
+    set_static(r1, [])
 
 
 if __name__ == "__main__":
