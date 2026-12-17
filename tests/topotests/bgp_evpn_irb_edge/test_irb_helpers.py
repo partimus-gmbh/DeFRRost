@@ -7,9 +7,10 @@
 The helpers of lib/mgmt_edit.py tell a test whether configuration took:
 they must fail when it did not. No topology, the node is a stand-in.
 
-- config(), edit_ok() and edits_ok() fail on a command vtysh rejects and on a vtysh
-  that exits with an error (it reached no daemon). edit_ok() and edits_ok()
-  send one exclusive session with every edit in order and its commit. Of the '% ...' lines
+- config(), edit_ok(), edits_ok() and edits_input_ok() fail on a command vtysh
+  rejects and on a vtysh that exits with an error (it reached no daemon).
+  edit_ok(), edits_ok() and edits_input_ok() send one exclusive session with
+  every edit in order and its commit. Of the '% ...' lines
   only mgmtd's two notes pass, no other warning.
 - The helpers offer no edit whose result the caller may drop.
 - edit_refused() and edits_refused() fail when the refused commit changed
@@ -46,6 +47,7 @@ from lib.mgmt_edit import (
     config_refused,
     edit_ok,
     edit_refused,
+    edits_input_ok,
     edits_ok,
     edits_refused,
 )
@@ -97,6 +99,11 @@ class Node:
         self.sent.append(cmd)
         if self.status or self.text:
             return self.status, self.text, ""
+        if " < " in cmd:
+            # the input file is gone once the helper returns
+            with open(cmd.split(" < ")[1]) as f:
+                cmd = f.read()
+            self.sent[-1] = ["input", cmd.splitlines()]
         if '"bad"' in cmd:
             if self.applies:
                 self.store[self.applies]["frr-services:services"]["bad"] = True
@@ -343,12 +350,51 @@ def test_edits_ok_passes_with_the_notes():
     edits_ok(Node(), EDITS)
 
 
+def test_edits_input_ok_fails_on_rejected_command():
+    with pytest.raises(AssertionError):
+        edits_input_ok(Node(0, "% Unknown command: edit"), EDITS)
+
+
+def test_edits_input_ok_fails_on_failed_vtysh():
+    with pytest.raises(AssertionError):
+        edits_input_ok(Node(1, "Exiting: failed to connect to any daemons.\n"), EDITS)
+
+
+def test_edits_input_ok_fails_on_a_refused_commit():
+    with pytest.raises(AssertionError):
+        edits_input_ok(Node(), EDITS + [("merge", ROOT, {"bad": True})])
+
+
+def test_edits_input_ok_sends_the_edits_in_order_and_one_commit():
+    node = Node()
+    edits_input_ok(node, EDITS)
+    assert node.sent == [
+        [
+            "input",
+            [
+                "/!md-cli",
+                "edit-config exclusive",
+                'edit merge %s {"good":true}' % ROOT,
+                "edit remove %s/other" % ROOT,
+                "commit",
+                "quit-config",
+            ],
+        ]
+    ]
+
+
 def test_no_unchecked_edit():
     """The helpers have no edit that leaves the result to the caller: a
     test that drops it goes on without the configuration. Every name listed
     here has its tests above that it fails when the commit did not take."""
     public = sorted(name for name in vars(mgmt_edit) if name.startswith("edit"))
-    assert public == ["edit_ok", "edit_refused", "edits_ok", "edits_refused"], public
+    assert public == [
+        "edit_ok",
+        "edit_refused",
+        "edits_input_ok",
+        "edits_ok",
+        "edits_refused",
+    ], public
 
 
 @REFUSERS
