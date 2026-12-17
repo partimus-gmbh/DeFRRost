@@ -136,3 +136,160 @@ def test_sync_result_every_state(states):
     else:
         assert result == frr_reload.RESULT_OK
         assert names == []
+
+
+#
+# The stages of a reload: what each result of each stage ends in
+#
+
+R = frr_reload
+NAMES = ["bgpd", "line 12: neighbor 192.0.2.1 remote-as 65001"]
+
+# (stage, result): end code (None: the next stage runs), the text stage runs
+# after it, the write runs after it, and what the message says besides the
+# names (nothing for a stage that goes on)
+GO_ON = (None, True, True, [])
+NOT_SAVED = "the file was not saved"
+STAGE_ROWS = {
+    ("read", "ok"): GO_ON,
+    ("read", "not in sync"): (
+        1,
+        False,
+        False,
+        ["not in sync", "vtysh -b", "Nothing changed"],
+    ),
+    ("read", "status does not parse"): (
+        1,
+        False,
+        False,
+        ["does not parse", "Nothing changed"],
+    ),
+    ("replace", "committed"): GO_ON,
+    ("replace", "refused"): (
+        1,
+        False,
+        False,
+        ["refused", "Nothing changed"],
+    ),
+    ("replace", "committed with problems"): (
+        2,
+        False,
+        False,
+        ["with problems", "in running", "not applied", NOT_SAVED],
+    ),
+    ("replace", "unknown"): (
+        3,
+        False,
+        False,
+        ["not known", "show mgmt datastore-contents running", "not applied", NOT_SAVED],
+    ),
+    ("in sync", "ok"): GO_ON,
+    ("in sync", "timeout"): (
+        1,
+        False,
+        False,
+        ["not in sync", "60 s", "in running", "not applied", NOT_SAVED],
+    ),
+    ("in sync", "status does not parse"): (
+        1,
+        False,
+        False,
+        ["does not parse", "in running", "not applied", NOT_SAVED],
+    ),
+    ("text", "ok"): (None, False, True, []),
+    ("text", "failed"): (
+        1,
+        False,
+        False,
+        ["failed", "in running", NOT_SAVED],
+    ),
+    ("write", "ok"): (0, False, False, []),
+    ("write", "failed"): (
+        1,
+        False,
+        False,
+        ["Running is changed", NOT_SAVED],
+    ),
+}
+
+STAGES = ["read", "replace", "in sync", "text", "write"]
+RESULTS = [
+    "ok",
+    "not in sync",
+    "status does not parse",
+    "committed",
+    "committed with problems",
+    "refused",
+    "unknown",
+    "timeout",
+    "failed",
+]
+
+
+def test_stages_in_order():
+    assert list(R.RELOAD_STAGES) == STAGES
+    assert [R.STAGE_READ, R.STAGE_REPLACE, R.STAGE_IN_SYNC] == STAGES[:3]
+    assert [R.STAGE_TEXT, R.STAGE_WRITE] == STAGES[3:]
+
+
+def test_results_named():
+    named = [
+        R.RESULT_OK,
+        R.RESULT_NOT_IN_SYNC,
+        R.RESULT_STATUS_UNPARSEABLE,
+        R.RESULT_COMMITTED,
+        R.RESULT_WITH_PROBLEMS,
+        R.RESULT_REFUSED,
+        R.RESULT_UNKNOWN,
+        R.RESULT_TIMEOUT,
+        R.RESULT_FAILED,
+    ]
+    assert named == RESULTS
+
+
+@pytest.mark.parametrize("row", sorted(STAGE_ROWS), ids=repr)
+def test_stage_decision_every_row(row):
+    end, text, write, words = STAGE_ROWS[row]
+    decision = R.stage_decision(row[0], row[1], NAMES)
+    assert (decision.end, decision.text, decision.write) == (end, text, write)
+    if end is None or end == 0:
+        assert decision.say is None
+        return
+    for word in NAMES + words:
+        assert word in decision.say, (word, decision.say)
+
+
+@pytest.mark.parametrize(
+    "row", sorted(r for r in STAGE_ROWS if STAGE_ROWS[r][3]), ids=repr
+)
+def test_stage_decision_without_names(row):
+    decision = R.stage_decision(row[0], row[1], [])
+    assert "none named" in decision.say, decision.say
+
+
+@pytest.mark.parametrize(
+    "row",
+    [r for r in itertools.product(STAGES, RESULTS) if r not in STAGE_ROWS],
+    ids=repr,
+)
+def test_stage_decision_refuses_a_result_its_stage_has_not(row):
+    with pytest.raises(ValueError):
+        R.stage_decision(row[0], row[1], NAMES)
+
+
+#
+# The load of mgmtd's share through vtysh: its exit code
+#
+
+LOAD_EXITS = {0: "committed", 2: "committed with problems", 1: "refused", 3: "unknown"}
+
+
+@pytest.mark.parametrize("code", list(range(-64, 256)) + [None])
+def test_replace_result_every_exit_code(code):
+    # every other code, a signal and no code at all: the answer did not arrive
+    assert R.replace_result(code) == LOAD_EXITS.get(code, "unknown")
+
+
+def test_replace_results_are_the_stage_results():
+    for code, result in LOAD_EXITS.items():
+        assert R.stage_decision("replace", R.replace_result(code), NAMES)
