@@ -427,6 +427,16 @@ anything, and changes nothing when that read fails.
 (no comments, single quotes or trailing commas) and nothing after it.
 ``vtysh -m`` copies the section unchanged.
 
+.. _md-cli-load-limits:
+
+Limits of a load
+----------------
+
+Some IS-IS interface lines depend on their order. A line that needs IS-IS on
+the interface is ignored with a message when it comes before
+``ip router isis`` or ``ipv6 router isis``. Files written by FRR have the
+right order.
+
 .. _md-cli-system:
 
 This router, its logging and its key chains
