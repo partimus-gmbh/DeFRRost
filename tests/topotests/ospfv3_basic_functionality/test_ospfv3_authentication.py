@@ -25,6 +25,7 @@ sys.path.append(os.path.join(CWD, "../lib/"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import key_chain_config
 from lib.topogen import Topogen, get_topogen
 
 # Import topoJson from lib, to create topology and initial configuration
@@ -549,21 +550,9 @@ def test_ospf6_auth_trailer_tc3_keychain_md5(request):
     router1 = tgen.gears["r1"]
     router2 = tgen.gears["r2"]
 
-    router1.vtysh_cmd(
-        """configure terminal
-           key chain auth
-             key 10
-               key-string ospf6
-               cryptographic-algorithm md5"""
-    )
+    key_chain_config.commit(router1, key_chain_config.key("auth", 10, "md5", "ospf6"))
 
-    router2.vtysh_cmd(
-        """configure terminal
-           key chain auth
-             key 10
-               key-string ospf6
-               cryptographic-algorithm md5"""
-    )
+    key_chain_config.commit(router2, key_chain_config.key("auth", 10, "md5", "ospf6"))
 
     r1_ospf6_auth = {
         "r1": {
@@ -717,20 +706,12 @@ def test_ospf6_auth_trailer_tc4_keychain_sha256(request):
     router1 = tgen.gears["r1"]
     router2 = tgen.gears["r2"]
 
-    router1.vtysh_cmd(
-        """configure terminal
-           key chain auth
-             key 10
-               key-string ospf6
-               cryptographic-algorithm hmac-sha-256"""
+    key_chain_config.commit(
+        router1, key_chain_config.key("auth", 10, "hmac-sha-256", "ospf6")
     )
 
-    router2.vtysh_cmd(
-        """configure terminal
-           key chain auth
-             key 10
-               key-string ospf6
-               cryptographic-algorithm hmac-sha-256"""
+    key_chain_config.commit(
+        router2, key_chain_config.key("auth", 10, "hmac-sha-256", "ospf6")
     )
 
     r1_ospf6_auth = {
@@ -1112,28 +1093,12 @@ def test_ospf6_auth_trailer_tc7_keychain_md5_missmatch(request):
     router1 = tgen.gears["r1"]
     router2 = tgen.gears["r2"]
 
-    router1.vtysh_cmd(
-        """configure terminal
-           key chain auth
-             key 10
-               key-string ospf6
-               cryptographic-algorithm md5"""
-    )
+    key_chain_config.commit(router1, key_chain_config.key("auth", 10, "md5", "ospf6"))
 
-    router2.vtysh_cmd(
-        """configure terminal
-           key chain auth
-             key 10
-               key-string ospf6
-               cryptographic-algorithm md5"""
-    )
+    key_chain_config.commit(router2, key_chain_config.key("auth", 10, "md5", "ospf6"))
 
-    router2.vtysh_cmd(
-        """configure terminal
-           key chain auth-missmatch
-             key 10
-               key-string ospf6-missmatch
-               cryptographic-algorithm md5"""
+    key_chain_config.commit(
+        router2, key_chain_config.key("auth-missmatch", 10, "md5", "ospf6-missmatch")
     )
 
     r1_ospf6_auth = {
@@ -1244,28 +1209,17 @@ def test_ospf6_auth_trailer_tc8_keychain_sha256_missmatch(request):
     router1 = tgen.gears["r1"]
     router2 = tgen.gears["r2"]
 
-    router1.vtysh_cmd(
-        """configure terminal
-           key chain auth
-             key 10
-               key-string ospf6
-               cryptographic-algorithm hmac-sha-256"""
+    key_chain_config.commit(
+        router1, key_chain_config.key("auth", 10, "hmac-sha-256", "ospf6")
     )
 
-    router2.vtysh_cmd(
-        """configure terminal
-           key chain auth
-             key 10
-               key-string ospf6
-               cryptographic-algorithm hmac-sha-256"""
+    key_chain_config.commit(
+        router2, key_chain_config.key("auth", 10, "hmac-sha-256", "ospf6")
     )
 
-    router2.vtysh_cmd(
-        """configure terminal
-           key chain auth-missmatch
-             key 10
-               key-string ospf6-missmatch
-               cryptographic-algorithm hmac-sha-256"""
+    key_chain_config.commit(
+        router2,
+        key_chain_config.key("auth-missmatch", 10, "hmac-sha-256", "ospf6-missmatch"),
     )
 
     r1_ospf6_auth = {

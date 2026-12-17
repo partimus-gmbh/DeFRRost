@@ -424,7 +424,9 @@ interface (:clicmd:`isis password key-chain KEYCHAIN [strict-rfc5310]`) and the 
 of a level (:clicmd:`area-password key-chain KEYCHAIN [strict-rfc5310] [authenticate snp <send-only|validate>]`,
 :clicmd:`domain-password key-chain KEYCHAIN [strict-rfc5310] [authenticate snp <send-only|validate>]`)
 can be authenticated with the keys of a key chain, as :rfc:`5310` generic
-cryptographic authentication.
+cryptographic authentication. The key chain is named: it is one of the MD-CLI
+(``/configure key-chains key-chain KEYCHAIN``, :ref:`md-cli`), it need not
+exist when it is named, and it can be deleted while it is named.
 
 A key is used only if it has a ``key-string``, an HMAC-SHA
 ``cryptographic-algorithm``, and an index of at most 65535, which is sent as
@@ -491,12 +493,8 @@ LSP, which shows a key change reaching every router:
 
 .. code-block:: frr
 
-   key chain isis
-    key 1
-     key-string a-secret
-     cryptographic-algorithm hmac-sha-256
-    exit
-   exit
+   /configure key-chains key-chain isis key 1 algorithm hmac-sha-256
+   /configure key-chains key-chain isis key 1 key-string a-secret
    !
    interface eth0
     ip router isis 1
@@ -976,9 +974,7 @@ First, the :file:`zebra.conf` part:
 
 .. code-block:: frr
 
-   hostname HOSTNAME
    password PASSWORD
-   log file /var/log/zebra.log
    !
    interface eth0
     ip address 10.2.2.2/24
@@ -1017,9 +1013,7 @@ Then the :file:`isisd.conf` itself:
 
 .. code-block:: frr
 
-   hostname HOSTNAME
    password PASSWORD
-   log file /var/log/isisd.log
    !
    !
    interface eth0
@@ -1040,9 +1034,7 @@ A Segment Routing configuration, with IPv4, IPv6, SRGB and MSD configuration.
 
 .. code-block:: frr
 
-   hostname HOSTNAME
    password PASSWORD
-   log file /var/log/isisd.log
    !
    !
    interface eth0
@@ -1068,9 +1060,7 @@ An SRv6 configuration:
 
 .. code-block:: frr
 
-   hostname HOSTNAME
    password PASSWORD
-   log file /var/log/isisd.log
    !
    !
    interface eth0

@@ -18,6 +18,7 @@ The probe makes a new VRF each time.
 
 import json
 
+from lib.common_config import join_yang_section, split_yang_section
 from lib.mgmt_edit import datastore, edit_ok, edits_ok
 from lib.topotest import write_daemon_file
 from munet.testing.util import retry
@@ -46,9 +47,11 @@ def section(profile=None):
 
 
 def with_section(text, data, replace=False):
-    "A file: the text, the divider and the section data."
-    divider = DIVIDER + (" replace" if replace else "")
-    return text + "\n" + divider + "\n" + json.dumps(data, indent=2) + "\n"
+    """A file: the classic lines of text, then one section of the text's own
+    section data with data over it."""
+    classic, tree = split_yang_section(text)
+    tree.update(data)
+    return join_yang_section(classic, tree, replace)
 
 
 def instances_ok(router):

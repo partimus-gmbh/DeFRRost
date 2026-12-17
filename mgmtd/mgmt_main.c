@@ -21,6 +21,7 @@
 #include "routemap.h"
 #include "routing_nb.h"
 #include "srv6.h"
+#include "system_model.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_bmp.h"
 #include "bgpd/bgp_model_rpki.h"
@@ -200,8 +201,8 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&frr_cli_info,
 	&frr_filter_cli_info,
 	&frr_host_nb_info,
+	&frr_system_nb_info,
 	&frr_interface_cli_info,
-	&frr_logging_nb_info,
 	&frr_route_map_cli_info,
 	&frr_routing_cli_info,
 	&frr_vrf_cli_info,
@@ -231,8 +232,7 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	 * and community-lists among them, are loaded without callbacks by
 	 * nb_init().
 	 */
-	&ietf_key_chain_cli_info,
-	&ietf_key_chain_deviation_info,
+	&frr_key_chain_nb_info,
 	&ietf_srv6_types_info,
 
 #ifdef HAVE_STATICD
@@ -273,7 +273,6 @@ int main(int argc, char **argv)
 	int opt;
 	int buffer_size = MGMTD_SOCKET_BUF_SIZE;
 
-	frr_logging_merge_cli_to_nb_info();
 	frr_host_merge_cli_to_nb_info();
 
 	frr_preinit(&mgmtd_di, argc, argv);

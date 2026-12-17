@@ -29,6 +29,7 @@ import subprocess
 
 import pytest
 from lib import topotest
+from lib.common_config import join_yang_section, split_yang_section
 from lib.mgmt_edit import config_loads_ok, edit_ok, rejections, vtysh_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -355,9 +356,9 @@ def test_the_service_load_waits_for_mgmtd_s_commit(tgen):
     r1 = tgen.gears["r1"]
     seed(r1)
     original = r1.cmd_raises("cat " + CONF)
-    fname = topotest.get_file(
-        original.rstrip("\n") + "\n" + "\n".join(description_lines("LOAD")) + "\n"
-    )
+    classic, tree = split_yang_section(original)
+    lines = "\n".join([classic.rstrip("\n")] + description_lines("LOAD"))
+    fname = topotest.get_file(join_yang_section(lines, tree))
     try:
         r1.cmd_raises("cp %s %s" % (fname, CONF))
         r1.cmd_raises("chown frr:frr %s && chmod 0644 %s" % (CONF, CONF))

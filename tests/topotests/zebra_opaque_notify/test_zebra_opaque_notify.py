@@ -38,14 +38,6 @@ def setup_module(mod):
     tgen.start_router()
 
     r1 = tgen.gears["r1"]
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        log file sharpd.log debug
-        end
-        """,
-        daemon="sharpd",
-    )
     r1.vtysh_cmd("sharp create session 10", daemon="sharpd")
     r1.vtysh_cmd("sharp send opaque reg sharp session 10 type 250", daemon="sharpd")
 

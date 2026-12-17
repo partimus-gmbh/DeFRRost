@@ -1,0 +1,23 @@
+== running made: a with v and w, b
+   finish /frr-test-local:top/obj[name='a']: changed, tree target, staged unseen, v 1
+   finish /frr-test-local:top/obj[name='b']: changed, tree target, staged unseen, v 1
+   applied: new tree target, staged unseen
+   commit: ok
+   running: a v 1 b v 1, staged unseen
+== mgmtd's part of a commit, another session's edit staged
+   prepare: ok
+   finish /frr-test-local:top/obj[name='b']: deleted, tree target, staged unseen
+   finish /frr-test-local:top/obj[name='a']: changed, tree target, staged unseen, v 2
+   finish /frr-test-local:top/obj[name='d']: changed, tree target, staged unseen, v 1
+   applied: new tree target, staged unseen
+   running: a v 1 b v 1, staged unseen
+   running replaced by the caller
+   running: a v 2 d v 1, staged unseen
+== a process's own commit, another session's edit staged
+   finish /frr-test-local:top/obj[name='d']: deleted, tree target, staged unseen
+   finish /frr-test-local:top/obj[name='a']: changed, tree target, staged unseen, v 3
+   finish /frr-test-local:top/obj[name='e']: changed, tree target, staged unseen, v 1
+   applied: new tree target, staged unseen
+   commit: ok
+   running: a v 3 e v 1, staged unseen
+end.

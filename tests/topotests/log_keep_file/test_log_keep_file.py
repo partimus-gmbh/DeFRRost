@@ -17,6 +17,8 @@ import os
 import re
 
 import pytest
+from lib import system_config
+from lib.mgmt_edit import vtysh_lines
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -108,8 +110,8 @@ def test_format_change_keeps_file(tgen):
     logs = ["%s.log" % daemon for daemon in DAEMONS]
 
     with frr_locked_out(r1.rundir):
-        out = r1.cmd_raises(
-            "vtysh -c 'configure terminal' -c 'log timestamp precision 6'"
+        out = system_config.commit(
+            tgen.gears["r1"], [system_config.logging("timestamp-precision", 6)]
         )
         assert "Can't open log file" not in out, out
 
@@ -120,14 +122,15 @@ def test_format_change_keeps_file(tgen):
 
 def test_failed_new_file_keeps_old(tgen):
     """A log file that cannot be opened leaves the configured one working,
-    the answer of the command says why, and so does a line in the log that
+    the answer of the commit says why, and so does a line in the log that
     still works."""
     r1 = tgen.net.hosts["r1"]
     logs = ["%s.log" % daemon for daemon in DAEMONS]
     common = r1.rundir / "frr.log"
     other = r1.rundir / "other.log"
 
-    r1.cmd_raises("vtysh -c 'configure terminal' -c 'log file %s'" % common)
+    gear = tgen.gears["r1"]
+    system_config.commit(gear, system_config.destination("file", path=str(common)))
     text = "KEEP-FILE-OPENED-%d" % os.getpid()
     offset = sizes(r1.rundir, ["frr.log"])["frr.log"]
     send_log(r1, r1.rundir, ["frr.log"], text)
@@ -135,7 +138,9 @@ def test_failed_new_file_keeps_old(tgen):
 
     with frr_locked_out(r1.rundir):
         before = sizes(r1.rundir, logs)
-        out = r1.cmd_raises("vtysh -c 'configure terminal' -c 'log file %s'" % other)
+        lines = system_config.destination("file", path=str(other))
+        session = ["/!md-cli", "edit-config exclusive"] + lines
+        _, out = vtysh_lines(gear, session + ["commit", "exit all", "quit-config"])
         assert "Can't open log file %s" % other in out, out
         for name in logs:
             logged(r1.rundir / name, before[name], "Can't open log file %s" % other)

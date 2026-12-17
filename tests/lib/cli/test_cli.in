@@ -101,5 +101,4 @@ exit
 
 show run
 conf t
-hostname foohost
 do show run

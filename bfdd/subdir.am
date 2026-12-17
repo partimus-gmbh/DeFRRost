@@ -24,6 +24,7 @@ bfdd_libbfd_a_SOURCES = \
 	bfdd/bfdd_vty.c \
 	bfdd/bfd_packet.c \
 	bfdd/dplane.c \
+	bfdd/dplane_keys.c \
 	bfdd/event.c \
 	bfdd/ptm_adapter.c \
 	bfdd/ptm_msg.c \
@@ -52,6 +53,7 @@ noinst_HEADERS += \
 	bfdd/bfd_key.h \
 	bfdd/bfd_timer.h \
 	bfdd/bfd_trace.h \
+	bfdd/dplane_keys.h \
 	bfdd/ptm_msg.h \
 	bfdd/sbfd_reflector_range.h \
 	# end

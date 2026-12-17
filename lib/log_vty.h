@@ -9,12 +9,14 @@
 #define __LOG_VTY_H__
 
 #include "lib/hook.h"
+#include "lib/log_plan.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 struct vty;
+struct lyd_node;
 
 extern void log_cmd_init(void);
 extern void log_config_write(struct vty *vty);
@@ -35,10 +37,8 @@ extern const int log_default_lvl;
 
 /* Internal logging state */
 extern uint logmsgs_with_persist_bt;
-extern int log_config_stdout_lvl;
-extern int log_config_syslog_lvl;
-extern int log_cmdline_stdout_lvl;
-extern int log_cmdline_syslog_lvl;
+/* The destinations of the start options (log_plan.h) */
+extern struct log_start log_start;
 extern struct zlog_cfg_file zt_file_cmdline;
 extern struct zlog_cfg_file zt_file;
 extern struct zlog_cfg_filterfile zt_filterfile;
@@ -46,10 +46,28 @@ extern struct zlog_cfg_file zt_stdout_file;
 extern struct zlog_cfg_5424 zt_stdout_journald;
 extern bool stdout_journald_in_use;
 
-void log_stdout_apply_level(void);
-void clear_cmdline_targets(void);
+/*
+ * The daemon's log targets as the logging settings last applied and the
+ * start options make them (log_plan_make()). False when a file cannot be
+ * opened, errmsg (may be NULL) says which.
+ */
+extern bool log_targets_apply(char *errmsg, size_t errmsg_len);
 
-extern struct frr_yang_module_info frr_logging_cli_info;
+/*
+ * The record format of the logging settings last applied (before any: the
+ * build's timestamp precision), whichever destination is on. What
+ * 'show logging' prints and the live monitor sends.
+ */
+extern void log_format_get(struct log_format *format);
+
+/*
+ * Apply the logging settings of tree, the whole configuration (NULL:
+ * empty): frr-system's logging. A file that cannot be opened is logged,
+ * errmsg (may be NULL) says which.
+ */
+extern void log_settings_apply_tree(const struct lyd_node *tree, char *errmsg, size_t errmsg_len);
+
+void clear_cmdline_targets(void);
 
 #ifdef __cplusplus
 }

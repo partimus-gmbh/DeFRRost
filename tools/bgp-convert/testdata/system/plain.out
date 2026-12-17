@@ -1,0 +1,42 @@
+frr version 10.5-dev
+frr defaults traditional
+password zebra
+!
+interface r1-eth0
+ ip address 10.0.1.1/24
+exit
+!
+router isis 1
+ net 49.0000.0000.0000.0001.00
+exit
+!
+line vty
+!
+! The host, logging and key chains are in the tree below.
+!
+yang-config json
+{
+  "frr-system:system": {
+    "logging": {
+      "file": {
+        "path": "/tmp/gearlogdir/zebra.log"
+      },
+      "timestamp-precision": 6,
+      "commands": true
+    }
+  },
+  "frr-key-chain:key-chains": {
+    "key-chain": [
+      {
+        "name": "hello",
+        "key": [
+          {
+            "id": 1,
+            "algorithm": "hmac-sha-256",
+            "key-string": "hello-key-1"
+          }
+        ]
+      }
+    ]
+  }
+}

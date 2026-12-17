@@ -155,9 +155,9 @@ static void print_client(struct mgmt_be_client *client)
 	owns("/frr-filter:lib/access-list[type='ipv4'][name='x']");
 	owns("/frr-route-map:lib/route-map[name='m']");
 	owns("/frr-defaults:defaults/profile");
-	owns("/frr-host:host/hostname");
-	owns("/frr-logging:logging/file/filename");
-	owns("/ietf-key-chain:key-chains/key-chain[name='k']");
+	owns("/frr-host:host/allow-reserved-ranges");
+	owns("/frr-system:system/logging/file/path");
+	owns("/frr-key-chain:key-chains/key-chain[name='k']");
 }
 
 /* Whether the process has the command line in ENABLE_NODE. */
@@ -227,8 +227,7 @@ static const struct frr_yang_module_info *const policy_modules[] = {
 
 static const struct frr_yang_module_info *const key_chain_modules[] = {
 	&frr_filter_info,
-	&ietf_key_chain_info,
-	&ietf_key_chain_deviation_info,
+	&frr_key_chain_nb_info,
 };
 
 static const struct frr_yang_module_info *const both_modules[] = {

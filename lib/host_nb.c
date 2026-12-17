@@ -13,7 +13,7 @@
 /*
  * XPath: /frr-host:host/allow-reserved-ranges
  */
-static int host_allow_reserved_ranges_modify(struct nb_cb_modify_args *args)
+int host_allow_reserved_ranges_modify(struct nb_cb_modify_args *args)
 {
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -24,9 +24,9 @@ static int host_allow_reserved_ranges_modify(struct nb_cb_modify_args *args)
 }
 
 /*
- * XPath: /frr-host:host/hostname
+ * XPath: /frr-system:system/name
  */
-static int host_hostname_modify(struct nb_cb_modify_args *args)
+int host_hostname_modify(struct nb_cb_modify_args *args)
 {
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -36,7 +36,7 @@ static int host_hostname_modify(struct nb_cb_modify_args *args)
 	return NB_OK;
 }
 
-static int host_hostname_destroy(struct nb_cb_destroy_args *args)
+int host_hostname_destroy(struct nb_cb_destroy_args *args)
 {
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -47,9 +47,9 @@ static int host_hostname_destroy(struct nb_cb_destroy_args *args)
 }
 
 /*
- * XPath: /frr-host:host/domainname
+ * XPath: /frr-system:system/domain-name
  */
-static int host_domainname_modify(struct nb_cb_modify_args *args)
+int host_domainname_modify(struct nb_cb_modify_args *args)
 {
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -59,7 +59,7 @@ static int host_domainname_modify(struct nb_cb_modify_args *args)
 	return NB_OK;
 }
 
-static int host_domainname_destroy(struct nb_cb_destroy_args *args)
+int host_domainname_destroy(struct nb_cb_destroy_args *args)
 {
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -70,8 +70,8 @@ static int host_domainname_destroy(struct nb_cb_destroy_args *args)
 }
 
 /*
- * The host's leaves apply before the objects of the same commit, which
- * may copy them (a BGP instance its hostname).
+ * The host's leaf applies before the objects of the same commit, which
+ * may read it.
  */
 /* clang-format off */
 struct frr_yang_module_info frr_host_nb_info = {
@@ -79,16 +79,6 @@ struct frr_yang_module_info frr_host_nb_info = {
 	.nodes = {
 		{ .xpath = "/frr-host:host/allow-reserved-ranges",
 		  .cbs.modify = host_allow_reserved_ranges_modify,
-		  .priority = NB_DFLT_PRIORITY - 3,
-		},
-		{ .xpath = "/frr-host:host/hostname",
-		  .cbs.modify = host_hostname_modify,
-		  .cbs.destroy = host_hostname_destroy,
-		  .priority = NB_DFLT_PRIORITY - 3,
-		},
-		{ .xpath = "/frr-host:host/domainname",
-		  .cbs.modify = host_domainname_modify,
-		  .cbs.destroy = host_domainname_destroy,
 		  .priority = NB_DFLT_PRIORITY - 3,
 		},
 		{ .xpath = NULL },
