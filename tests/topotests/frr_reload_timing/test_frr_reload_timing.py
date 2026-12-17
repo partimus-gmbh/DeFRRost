@@ -18,15 +18,18 @@ Phases measured:
 - running-config line split/strip: text processing of running config
 - load_contexts: parsing into context objects
 - compare_context_objects: diff computation
-- apply adds/deletes: vtysh -f execution
+
+The static routes the reloads add and delete are frr-static data, in the
+YANG section of the file: the text part does not change, so no text
+command is applied.
 """
 
 import os
-import re
 import sys
 
 import pytest
 
+from lib import static_model
 from lib.topogen import Topogen, get_topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -57,7 +60,8 @@ def teardown_module(mod):
 
 
 def _build_static_routes_conf(n_routes):
-    """Build a complete config with base config plus n static routes."""
+    """Build a complete config with base config plus n static routes, the
+    routes in its YANG section."""
     # Start with base config
     base = open(os.path.join(CWD, "r1/frr.conf")).read()
     # Add static routes
@@ -65,7 +69,18 @@ def _build_static_routes_conf(n_routes):
     for i in range(n_routes):
         routes.append(f"ip route 10.{i // 256}.{i % 256}.0/24 10.254.0.2")
     routes.append("!")
-    return base + "\n".join(routes) + "\n"
+    text, res = static_model.tool.convert_text(base + "\n".join(routes) + "\n")
+    assert text is not None and not res.kept, res.kept
+    return text
+
+
+def _static_routes(router):
+    "The number of static routes of l3vpn default that mgmtd runs."
+    services = static_model.running(router)
+    for entry in services.get("l3vpn", []):
+        if entry["name"] == "default":
+            return len(entry.get(static_model.tool.TOP, {}).get("route", []))
+    return 0
 
 
 def test_frr_reload_timing_adds():
@@ -97,20 +112,23 @@ def test_frr_reload_timing_adds():
     output = r1.cmd_raises(cmd)
 
     # Verify expected TIMING lines are present
-    assert "TIMING: show-running + mark:" in output, \
-        f"Missing 'show-running + mark' timing in output:\n{output}"
+    assert (
+        "TIMING: show-running + mark:" in output
+    ), f"Missing 'show-running + mark' timing in output:\n{output}"
 
-    assert "TIMING: running-config line split/strip:" in output, \
-        f"Missing 'running-config line split/strip' timing in output:\n{output}"
+    assert (
+        "TIMING: running-config line split/strip:" in output
+    ), f"Missing 'running-config line split/strip' timing in output:\n{output}"
 
-    assert "TIMING: load_contexts" in output, \
-        f"Missing 'load_contexts' timing in output:\n{output}"
+    assert (
+        "TIMING: load_contexts" in output
+    ), f"Missing 'load_contexts' timing in output:\n{output}"
 
-    assert "TIMING: pass 0 compare_context_objects:" in output, \
-        f"Missing 'compare_context_objects' timing in output:\n{output}"
+    assert (
+        "TIMING: pass 0 compare_context_objects:" in output
+    ), f"Missing 'compare_context_objects' timing in output:\n{output}"
 
-    assert "TIMING: pass 0 apply adds" in output, \
-        f"Missing 'apply adds' timing in output:\n{output}"
+    assert _static_routes(r1) == ROUTE_COUNT
 
     # Extract and print timing for reference
     timing_lines = [line for line in output.splitlines() if "TIMING:" in line]
@@ -139,6 +157,7 @@ def test_frr_reload_timing_deletes():
 
     reload_script = get_reload_script(tgen)
     r1.cmd_raises(f"python3 {reload_script} --reload {routes_conf}")
+    assert _static_routes(r1) == ROUTE_COUNT
 
     # Now reload with base config (no routes) to trigger deletes
     base_conf = os.path.join(conf_dir, "base.conf")
@@ -150,21 +169,15 @@ def test_frr_reload_timing_deletes():
     output = r1.cmd_raises(cmd)
 
     # Verify expected TIMING lines are present
-    assert "TIMING: show-running + mark:" in output, \
-        f"Missing 'show-running + mark' timing in output:\n{output}"
+    assert (
+        "TIMING: show-running + mark:" in output
+    ), f"Missing 'show-running + mark' timing in output:\n{output}"
 
-    assert "TIMING: pass 0 compare_context_objects:" in output, \
-        f"Missing 'compare_context_objects' timing in output:\n{output}"
+    assert (
+        "TIMING: pass 0 compare_context_objects:" in output
+    ), f"Missing 'compare_context_objects' timing in output:\n{output}"
 
-    assert "TIMING: pass 0 apply deletes" in output, \
-        f"Missing 'apply deletes' timing in output:\n{output}"
-
-    # Verify routes are being deleted (del= should be at least ROUTE_COUNT)
-    del_match = re.search(r"compare_context_objects:.*del=(\d+)", output)
-    assert del_match, f"Missing del= count in compare_context_objects output:\n{output}"
-    del_count = int(del_match.group(1))
-    assert del_count >= ROUTE_COUNT, \
-        f"Expected del >= {ROUTE_COUNT}, got del={del_count} in output:\n{output}"
+    assert _static_routes(r1) == 0
 
     # Extract and print timing for reference
     timing_lines = [line for line in output.splitlines() if "TIMING:" in line]
