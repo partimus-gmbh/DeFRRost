@@ -216,6 +216,137 @@ extern size_t static_pub_phase_a(const struct static_plan_nh *held, size_t nheld
 				 struct static_plan_op *ops, struct static_pub_path_rec *recs,
 				 size_t *nrecs, struct static_pub_dest_rec *dest, uint32_t gen);
 
+/* A copy of the image from into to, whose hops it allocates. */
+extern void static_pub_image_copy(struct static_pub_image *to, const struct static_pub_image *from);
+/* The hops of an image from static_pub_image_copy() freed. */
+extern void static_pub_image_fini(struct static_pub_image *image);
+
+/* The answer of zebra's next hop tracking for a gateway. */
+enum static_pub_nht {
+	STATIC_PUB_NHT_NEVER,
+	/* answered without next hops */
+	STATIC_PUB_NHT_ZERO,
+	/* answered with next hops */
+	STATIC_PUB_NHT_ROUTES,
+};
+
+/*
+ * The run-time facts of a member (a configured next hop), kept by the
+ * caller and current at every projection. An answer of the next hop
+ * tracking counts on the connection that gave it only.
+ */
+struct static_pub_facts {
+	enum static_pub_nht nht;
+	uint32_t nht_generation;
+	/* the interface's index, IFINDEX_INTERNAL while it is not known */
+	ifindex_t ifindex;
+	/* the BFD gate of a monitored gateway: closed while its session is not up */
+	bool gate_closed;
+	/* the next hop's VRF, VRF_UNKNOWN while it is not known */
+	vrf_id_t vrf_id;
+};
+
+/*
+ * Whether the member nh with the facts f goes into its path's image on the
+ * connection gen: its VRF known and its gate open, a gateway answered with
+ * next hops on gen, a gateway on an interface or an interface with the
+ * interface's index known. A blackhole always.
+ */
+extern bool static_pub_eligible(const struct static_plan_nh *nh, const struct static_pub_facts *f,
+				uint32_t gen);
+
+/* The reasons a path is inactive (a set of them): it has no image while one holds. */
+/* zebra's capabilities are not known on this connection */
+#define STATIC_PUB_R_CAPABILITIES (1u << 0)
+/* the destination's VRF is not known */
+#define STATIC_PUB_R_VRF (1u << 1)
+/* an explicit table while the default VRF's table on this connection is not known */
+#define STATIC_PUB_R_TABLE_FACTS (1u << 2)
+/* an explicit table that is the default VRF's own or another VRF's */
+#define STATIC_PUB_R_TABLE (1u << 3)
+/* more configured next hops than zebra's ECMP limit */
+#define STATIC_PUB_R_ECMP (1u << 4)
+/* a configured next hop with labels while zebra has no MPLS */
+#define STATIC_PUB_R_MPLS (1u << 5)
+/* a blackhole beside a forwarding next hop */
+#define STATIC_PUB_R_BLACKHOLE (1u << 6)
+
+/* The facts of the connection to zebra. */
+struct static_pub_global {
+	/* the connection's generation: a new one at each disconnect */
+	uint32_t generation;
+	bool capabilities;
+	uint32_t ecmp;
+	bool mpls;
+	/* the default VRF's table, told on this connection */
+	bool default_table_known;
+	uint32_t default_table;
+	/* the tables of the other VRFs, as last told */
+	const uint32_t *vrf_tables;
+	size_t nvrf_tables;
+};
+
+/* What a send does. */
+enum static_pub_send_kind {
+	/* the image of a path, added or replacing what zebra holds at its place and key */
+	STATIC_PUB_SEND_IMAGE,
+	/* the delete of what zebra holds at a place and key */
+	STATIC_PUB_SEND_DELETE,
+};
+
+struct static_pub_send {
+	enum static_pub_send_kind kind;
+	struct static_pub_place place;
+	struct static_pub_key key;
+	/* the image of an image send */
+	const struct static_pub_image *image;
+	/* the index of the path's record, -1 for an orphan withdrawal */
+	int path;
+};
+
+/* One destination as phase B and the flush see it. */
+struct static_pub_input {
+	const struct static_pub_dest *dest;
+	/* the destination VRF's id, VRF_UNKNOWN while it is not known */
+	vrf_id_t vrf_id;
+	/* the configured next hops of every path with their facts */
+	const struct static_plan_nh *nhs;
+	const struct static_pub_facts *facts;
+	size_t n;
+	/* a record per path of nhs, sorted by key (static_pub_phase_a()) */
+	struct static_pub_path_rec *recs;
+	size_t nrecs;
+	struct static_pub_dest_rec *rec;
+};
+
+/*
+ * Phase B's result, arrays of the caller: reasons and images hold nrecs
+ * entries, hops n, sends 2 * nrecs + the number of orphans.
+ */
+struct static_pub_projection {
+	uint32_t *reasons;
+	/* a path without an image has nhops 0 */
+	struct static_pub_image *images;
+	struct static_pub_hop *hops;
+	struct static_pub_send *sends;
+	size_t nsends;
+};
+
+/*
+ * Phase B of a destination: per path its reasons and its complete image
+ * (none where it has reasons or no eligible member), with the highest tag
+ * of all its members and the eligible members as hops in the order of
+ * static_pub_hop_cmp(). Then the sends that take zebra from the last
+ * images of this connection and the orphan withdrawals to the images.
+ * Image sends come first: where a next hop leaves path X for path Y, Y is
+ * sent before X, otherwise and to break a cycle the lowest distance and
+ * metric first. Deletes come last: of paths without an image or with an
+ * image at another place, then of orphans whose place and key no image
+ * takes.
+ */
+extern void static_pub_phase_b(const struct static_pub_input *in, const struct static_pub_global *g,
+			       struct static_pub_projection *out);
+
 #ifdef __cplusplus
 }
 #endif

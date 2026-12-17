@@ -723,6 +723,352 @@ static void phase_a_cases(void)
 	check(name, group_ok);
 }
 
+/*
+ * E2: phase B of one destination over every pair of placements, as held
+ * (old) and as configured (new), under every pair of facts of the two
+ * gateways (eligible, never answered, answered without next hops, gate
+ * closed), with an ECMP limit of two. The blackhole and the interface are
+ * always eligible. The old images are phase B's projection of the old
+ * placement, submitted, and a model zebra holds them. The sends of the new
+ * projection are applied to it in their order.
+ *
+ * The oracle of a path: a blackhole beside a forwarding member, or more
+ * members than the limit, leave it without image, so does having no
+ * eligible member. Otherwise its image holds its eligible members, with
+ * the highest tag of all its members.
+ *
+ * Checked: every image phase B makes is the oracle's; every image sent
+ * mixes no blackhole with forwarding members and has one to two hops;
+ * where the old and the new projection each have an image, zebra holds
+ * one after every send; at the end zebra holds the new projection exactly.
+ * Where a next hop leaves path X for path Y and both are sent, Y goes
+ * first, unless X and Y wait for each other (a cycle), in which case the
+ * cycle's lowest distance is the first of it sent. The chain (A from 10 to 20, B from
+ * 20 to 30) is sent 30, 20 and then 10 deleted, the cycle (A from 10 to
+ * 20, B from 20 to 10) starts with 10.
+ */
+enum gw_fact { F_ELIGIBLE, F_NEVER, F_ZERO, F_GATE, N_FACTS };
+
+#define E2_GEN	1
+#define E2_ECMP 2
+
+static const struct static_pub_global e2_global = {
+	.generation = E2_GEN,
+	.capabilities = true,
+	.ecmp = E2_ECMP,
+	.mpls = true,
+	.default_table_known = true,
+	.default_table = 254,
+};
+
+static struct static_pub_dest e2_dest = { .vrf = "default", .afi = AFI_IP, .safi = SAFI_UNICAST };
+
+/* The facts of member m, a gateway's being f. */
+static void facts_of(size_t m, enum gw_fact f, struct static_pub_facts *out)
+{
+	memset(out, 0, sizeof(*out));
+	out->vrf_id = VRF_DEFAULT;
+	out->ifindex = m == M_IF ? 2 : IFINDEX_INTERNAL;
+	if (m != M_A && m != M_B)
+		return;
+	out->nht = f == F_NEVER	 ? STATIC_PUB_NHT_NEVER
+		   : f == F_ZERO ? STATIC_PUB_NHT_ZERO
+				 : STATIC_PUB_NHT_ROUTES;
+	out->nht_generation = E2_GEN;
+	out->gate_closed = f == F_GATE;
+}
+
+/* A route of a path in zebra or in the oracle: its members as a bit set, its tag. */
+struct route {
+	bool present;
+	unsigned int members;
+	uint32_t tag;
+};
+
+/* The oracle's projection of placement with the gateways' facts fa and fb, per path. */
+static void oracle_projection(unsigned int placement, enum gw_fact fa, enum gw_fact fb,
+			      struct route *proj)
+{
+	for (size_t k = 0; k < N_KEYS; k++) {
+		unsigned int all = 0, eligible = 0, count = 0;
+		uint32_t tag = 0;
+
+		for (size_t m = 0; m < N_MEMBERS; m++) {
+			if (((placement >> (2 * m)) & 3) != k + 1)
+				continue;
+			all |= 1u << m;
+			count++;
+			tag = MAX(tag, m + 1);
+			if ((m == M_A && fa != F_ELIGIBLE) || (m == M_B && fb != F_ELIGIBLE))
+				continue;
+			eligible |= 1u << m;
+		}
+		proj[k] = (struct route){ .members = eligible, .tag = tag };
+		proj[k].present = eligible && count <= E2_ECMP &&
+				  !((all & (1u << M_BH)) && (all & ~(1u << M_BH)));
+	}
+}
+
+/* The member of a hop of the destination. */
+static size_t member_of_hop(const struct static_pub_hop *hop)
+{
+	struct ipaddr a;
+
+	if (hop->kind == STATIC_PLAN_BLACKHOLE)
+		return M_BH;
+	if (hop->kind == STATIC_PLAN_INTERFACE)
+		return M_IF;
+	str2ipaddr("192.0.2.1", &a);
+	return ipaddr_cmp(&hop->addr, &a) ? M_B : M_A;
+}
+
+static unsigned int members_of(const struct static_pub_image *image)
+{
+	unsigned int members = 0;
+
+	for (uint32_t i = 0; i < image->nhops; i++)
+		members |= 1u << member_of_hop(&image->hops[i]);
+	return members;
+}
+
+static size_t key_index(const struct static_pub_key *key)
+{
+	for (size_t k = 0; k < N_KEYS; k++)
+		if (!static_pub_key_cmp(&keys[k], key))
+			return k;
+	assert(!"a key of the domain");
+	return 0;
+}
+
+/* One destination's configuration with its facts and records, as phase B takes them. */
+struct dest_state {
+	struct static_plan_nh nhs[N_MEMBERS];
+	struct static_pub_facts facts[N_MEMBERS];
+	size_t n;
+	struct static_pub_path_rec recs[2 * N_MEMBERS];
+	size_t nrecs;
+	struct static_pub_dest_rec rec;
+	/* phase B's arrays */
+	uint32_t reasons[2 * N_MEMBERS];
+	struct static_pub_image images[2 * N_MEMBERS];
+	struct static_pub_hop hops[N_MEMBERS];
+	struct static_pub_send sends[4 * N_MEMBERS + 8];
+	struct static_pub_projection proj;
+};
+
+/* The destination configured with placement, the gateways' facts fa and fb, through phase A. */
+static void configure(struct dest_state *d, unsigned int placement, enum gw_fact fa,
+		      enum gw_fact fb)
+{
+	struct static_plan_nh held[N_MEMBERS], want[N_MEMBERS];
+	struct static_plan_op ops[2 * N_MEMBERS];
+	size_t member_of[N_MEMBERS], nheld = d->n, nwant;
+
+	memcpy(held, d->nhs, sizeof(held));
+	nwant = placed(placement, want, member_of);
+	static_pub_phase_a(held, nheld, want, nwant, 0, ops, d->recs, &d->nrecs, &d->rec, E2_GEN);
+	memcpy(d->nhs, want, sizeof(want));
+	d->n = nwant;
+	for (size_t i = 0; i < nwant; i++)
+		facts_of(member_of[i], member_of[i] == M_A ? fa : fb, &d->facts[i]);
+}
+
+static void project(struct dest_state *d, const struct static_pub_global *g)
+{
+	struct static_pub_input in = {
+		.dest = &e2_dest,
+		.vrf_id = VRF_DEFAULT,
+		.nhs = d->nhs,
+		.facts = d->facts,
+		.n = d->n,
+		.recs = d->recs,
+		.nrecs = d->nrecs,
+		.rec = &d->rec,
+	};
+
+	d->proj = (struct static_pub_projection){ d->reasons, d->images, d->hops, d->sends, 0 };
+	static_pub_phase_b(&in, g, &d->proj);
+}
+
+static void dest_free(struct dest_state *d)
+{
+	for (size_t i = 0; i < d->nrecs; i++)
+		static_pub_path_fini(&d->recs[i]);
+	static_pub_dest_fini(&d->rec);
+}
+
+/* Whether path x of the sends waits for path y: a member leaves x for y. */
+static bool e2_waits(const struct route *old, const struct route *next, size_t x, size_t y)
+{
+	return old[x].present && (old[x].members & ~next[x].members & next[y].members);
+}
+
+static unsigned long e2_chains, e2_cycles, e2_broken;
+
+/* The order of the image sends of a case against the rule. */
+static void order_check(unsigned int from, unsigned int to, const struct route *old,
+			const struct route *next, const struct dest_state *d)
+{
+	int pos[N_KEYS] = { -1, -1, -1 };
+	bool wait[N_KEYS][N_KEYS] = {}, reach[N_KEYS][N_KEYS] = {};
+
+	for (size_t i = 0; i < d->proj.nsends; i++)
+		if (d->sends[i].kind == STATIC_PUB_SEND_IMAGE)
+			pos[key_index(&d->sends[i].key)] = i;
+	for (size_t x = 0; x < N_KEYS; x++)
+		for (size_t y = 0; y < N_KEYS; y++)
+			reach[x][y] = wait[x][y] = x != y && pos[x] >= 0 && pos[y] >= 0 &&
+						   e2_waits(old, next, x, y);
+	for (size_t z = 0; z < N_KEYS; z++)
+		for (size_t x = 0; x < N_KEYS; x++)
+			for (size_t y = 0; y < N_KEYS; y++)
+				reach[x][y] = reach[x][y] || (reach[x][z] && reach[z][y]);
+	for (size_t x = 0; x < N_KEYS; x++)
+		for (size_t y = 0; y < N_KEYS; y++) {
+			if (!wait[x][y] || pos[y] < pos[x])
+				continue;
+			if (!reach[y][x])
+				fail("e2 %04x to %04x: path %u sent before path %u it waits for",
+				     from, to, keys[x].distance, keys[y].distance);
+			e2_broken++;
+		}
+	/* a cycle starts at its lowest distance: the first sent of it */
+	for (size_t x = 0; x < N_KEYS; x++)
+		for (size_t y = 0; y < N_KEYS; y++)
+			if (reach[x][y] && reach[y][x] && pos[y] < pos[x] &&
+			    keys[x].distance < keys[y].distance) {
+				bool first = true;
+
+				for (size_t z = 0; z < N_KEYS; z++)
+					if (reach[y][z] && reach[z][y] && pos[z] < pos[y])
+						first = false;
+				if (first)
+					fail("e2 %04x to %04x: the cycle of %u and %u starts at %u",
+					     from, to, keys[x].distance, keys[y].distance,
+					     keys[y].distance);
+			}
+}
+
+/* The two named sequences, whose order is fixed. */
+static void named_check(unsigned int from, unsigned int to, enum gw_fact fa, enum gw_fact fb,
+			const struct dest_state *d)
+{
+	/* A in 10, B in 20 to A in 20, B in 30: the chain */
+	unsigned int chain_from = 1 << (2 * M_A) | 2 << (2 * M_B);
+	unsigned int chain_to = 2 << (2 * M_A) | 3 << (2 * M_B);
+	/* A in 10, B in 20 to A in 20, B in 10: the cycle */
+	unsigned int cycle_to = 2 << (2 * M_A) | 1 << (2 * M_B);
+
+	if (fa != F_ELIGIBLE || fb != F_ELIGIBLE || from != chain_from)
+		return;
+	if (to == chain_to) {
+		e2_chains++;
+		if (d->proj.nsends != 3 || d->sends[0].key.distance != 30 ||
+		    d->sends[1].key.distance != 20 || d->sends[2].key.distance != 10 ||
+		    d->sends[2].kind != STATIC_PUB_SEND_DELETE)
+			fail("e2: the chain is not sent 30, 20, then 10 deleted");
+	}
+	if (to == cycle_to) {
+		e2_cycles++;
+		if (d->proj.nsends != 2 || d->sends[0].key.distance != 10 ||
+		    d->sends[1].key.distance != 20)
+			fail("e2: the cycle is not sent 10, then 20");
+	}
+}
+
+static void e2_case(unsigned int from, unsigned int to, enum gw_fact fa, enum gw_fact fb)
+{
+	struct dest_state d = {};
+	struct route old[N_KEYS], next[N_KEYS], zebra[N_KEYS];
+	bool before = false, after = false;
+
+	/* the old placement, its images submitted and in zebra */
+	oracle_projection(from, fa, fb, old);
+	configure(&d, from, fa, fb);
+	project(&d, &e2_global);
+	for (size_t i = 0; i < d.nrecs; i++) {
+		if (!d.images[i].nhops)
+			continue;
+		d.recs[i].has_last = true;
+		d.recs[i].last_generation = E2_GEN;
+		static_pub_image_copy(&d.recs[i].last, &d.images[i]);
+	}
+	for (size_t k = 0; k < N_KEYS; k++) {
+		zebra[k] = old[k];
+		before = before || old[k].present;
+	}
+
+	/* the new placement */
+	oracle_projection(to, fa, fb, next);
+	configure(&d, to, fa, fb);
+	project(&d, &e2_global);
+	for (size_t i = 0; i < d.nrecs; i++) {
+		size_t k = key_index(&d.recs[i].key);
+		struct route got = { d.images[i].nhops > 0, members_of(&d.images[i]),
+				     d.images[i].nhops ? d.images[i].tag : 0 };
+
+		if (got.present != next[k].present ||
+		    (got.present && (got.members != next[k].members || got.tag != next[k].tag)))
+			fail("e2 %04x to %04x facts %d %d: the image of %u holds %x tag %u, the oracle %x tag %u",
+			     from, to, fa, fb, keys[k].distance, got.members, got.tag,
+			     next[k].present ? next[k].members : 0, next[k].tag);
+	}
+	for (size_t k = 0; k < N_KEYS; k++)
+		after = after || next[k].present;
+	for (size_t i = 0; i < d.proj.nsends; i++) {
+		const struct static_pub_send *s = &d.sends[i];
+		size_t k = key_index(&s->key);
+		bool any = false;
+
+		if (s->kind == STATIC_PUB_SEND_IMAGE) {
+			unsigned int mem = members_of(s->image);
+
+			if (!s->image->nhops || s->image->nhops > E2_ECMP ||
+			    ((mem & (1u << M_BH)) && (mem & ~(1u << M_BH))))
+				fail("e2 %04x to %04x: an image of %u hops, members %x", from, to,
+				     s->image->nhops, mem);
+			zebra[k] = (struct route){ true, mem, s->image->tag };
+		} else {
+			zebra[k].present = false;
+		}
+		for (size_t j = 0; j < N_KEYS; j++)
+			any = any || zebra[j].present;
+		if (before && after && !any)
+			fail("e2 %04x to %04x facts %d %d: no path in zebra after send %zu", from,
+			     to, fa, fb, i);
+	}
+	for (size_t k = 0; k < N_KEYS; k++)
+		if (zebra[k].present != next[k].present ||
+		    (next[k].present &&
+		     (zebra[k].members != next[k].members || zebra[k].tag != next[k].tag)))
+			fail("e2 %04x to %04x facts %d %d: zebra holds %x at %u, the oracle %x",
+			     from, to, fa, fb, zebra[k].present ? zebra[k].members : 0,
+			     keys[k].distance, next[k].present ? next[k].members : 0);
+	order_check(from, to, old, next, &d);
+	named_check(from, to, fa, fb, &d);
+	dest_free(&d);
+}
+
+static void e2_cases(void)
+{
+	unsigned long cases = 0;
+	char name[160];
+
+	group_ok = true;
+	for (unsigned int f = 0; f < N_FACTS * N_FACTS; f++)
+		for (unsigned int from = 0; from < N_PLACEMENTS; from++)
+			for (unsigned int to = 0; to < N_PLACEMENTS; to++) {
+				e2_case(from, to, f % N_FACTS, f / N_FACTS);
+				cases++;
+			}
+	printf("e2: %lu cases, %lu waits broken by a cycle, the chain %lu and the cycle %lu times\n",
+	       cases, e2_broken, e2_chains, e2_cycles);
+	snprintfrr(name, sizeof(name),
+		   "e2: %u pairs of placements under %u pairs of facts project and send as the oracle",
+		   N_PLACEMENTS * N_PLACEMENTS, N_FACTS * N_FACTS);
+	check(name, group_ok && e2_chains == 1 && e2_cycles == 1);
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -736,6 +1082,7 @@ int main(int argc, char **argv)
 	collect_cases();
 	touched_cases();
 	phase_a_cases();
+	e2_cases();
 
 	for (size_t i = 0; i < N_CAT; i++)
 		static_pub_conf_free(&confs[i]);

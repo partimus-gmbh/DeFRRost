@@ -218,3 +218,30 @@ size_t static_pub_phase_a(const struct static_plan_nh *held, size_t nheld,
 	*nrecs = n;
 	return nops;
 }
+
+void static_pub_image_copy(struct static_pub_image *to, const struct static_pub_image *from)
+{
+	*to = *from;
+	to->hops = NULL;
+	to->nhops = 0;
+}
+
+void static_pub_image_fini(struct static_pub_image *image)
+{
+}
+
+bool static_pub_eligible(const struct static_plan_nh *nh, const struct static_pub_facts *f,
+			 uint32_t gen)
+{
+	return false;
+}
+
+void static_pub_phase_b(const struct static_pub_input *in, const struct static_pub_global *g,
+			struct static_pub_projection *out)
+{
+	for (size_t i = 0; i < in->nrecs; i++) {
+		out->reasons[i] = 0;
+		out->images[i] = (struct static_pub_image){};
+	}
+	out->nsends = 0;
+}
