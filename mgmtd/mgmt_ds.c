@@ -243,28 +243,37 @@ bool mgmt_ds_md_candidate_may_differ(void)
 }
 
 /* A candidate that cannot be compared counts as different. */
+unsigned int mgmt_ds_candidate_differs(unsigned int engines)
+{
+	struct mgmt_owner_event clean = { .type = MGMT_OWNER_CLEAN };
+	struct mgmt_owner_answer answer;
+	struct lyd_node *run, *cand, *diff;
+	enum cli_engine engine;
+	unsigned int differ = 0;
+
+	FOREACH_CLI_ENGINE (engine) {
+		if (!(engines & owner.differ & CLI_ENGINE_BIT(engine)))
+			continue;
+		run = yang_dnode_dup_engine(running.root.cfg_root->dnode, engine);
+		cand = yang_dnode_dup_engine(candidate.root.cfg_root->dnode, engine);
+		diff = NULL;
+		if (lyd_diff_siblings(run, cand, 0, &diff) != LY_SUCCESS || diff)
+			differ |= CLI_ENGINE_BIT(engine);
+		else
+			clean.engines |= CLI_ENGINE_BIT(engine);
+		ly_err_clean(ly_native_ctx, NULL);
+		lyd_free_all(diff);
+		lyd_free_all(run);
+		lyd_free_all(cand);
+	}
+	if (clean.engines)
+		mgmt_ds_owner_step(&clean, &answer, NULL);
+	return differ;
+}
+
 bool mgmt_ds_md_candidate_differs(void)
 {
-	struct mgmt_owner_event clean = {
-		.type = MGMT_OWNER_CLEAN,
-		.engines = CLI_ENGINE_BIT(CLI_ENGINE_MD),
-	};
-	struct mgmt_owner_answer answer;
-	struct lyd_node *run, *cand, *diff = NULL;
-	bool differs;
-
-	if (!mgmt_ds_md_candidate_may_differ())
-		return false;
-	run = yang_dnode_dup_engine(running.root.cfg_root->dnode, CLI_ENGINE_MD);
-	cand = yang_dnode_dup_engine(candidate.root.cfg_root->dnode, CLI_ENGINE_MD);
-	differs = lyd_diff_siblings(run, cand, 0, &diff) != LY_SUCCESS || diff;
-	ly_err_clean(ly_native_ctx, NULL);
-	lyd_free_all(diff);
-	lyd_free_all(run);
-	lyd_free_all(cand);
-	if (!differs)
-		mgmt_ds_owner_step(&clean, &answer, NULL);
-	return differs;
+	return mgmt_ds_candidate_differs(CLI_ENGINE_BIT(CLI_ENGINE_MD)) != 0;
 }
 
 static enum mgmt_edit_kind edit_kind(enum nb_operation op)

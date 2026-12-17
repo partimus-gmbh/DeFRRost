@@ -210,12 +210,15 @@ extern const struct mgmt_owner *mgmt_ds_owner(void);
 extern bool mgmt_ds_md_candidate_may_differ(void);
 
 /*
- * Whether the model-driven part of the candidate differs from running's,
- * for a decision that needs the real difference. The trees are compared
- * (implicit defaults left out) only while the owner's mark says they may
- * differ; found equal, the mark is cleared. Not between an edit and its
- * end.
+ * The engines of @engines (CLI_ENGINE_BIT) whose part of the candidate
+ * differs from running's, for a decision that needs the real difference.
+ * An engine's trees are compared (implicit defaults left out) only while
+ * the owner's mark says they may differ; found equal, its mark is cleared.
+ * Not between an edit and its end.
  */
+extern unsigned int mgmt_ds_candidate_differs(unsigned int engines);
+
+/* mgmt_ds_candidate_differs() of the model-driven engine */
 extern bool mgmt_ds_md_candidate_differs(void);
 
 /*
