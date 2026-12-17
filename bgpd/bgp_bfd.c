@@ -108,6 +108,11 @@ void bgp_bfd_strict_hold_release(struct peer *peer)
 		BGP_EVENT_ADD(connection, TCP_connection_open);
 }
 
+enum bgp_bfd_action bgp_bfd_decide(const struct bgp_bfd_report *report)
+{
+	return BGP_BFD_KEEP;
+}
+
 static void bfd_session_status_update(struct bfd_session_params *bsp,
 				      const struct bfd_session_status *bss,
 				      void *arg)
