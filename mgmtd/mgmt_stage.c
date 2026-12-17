@@ -30,22 +30,38 @@ static int depth_change(enum mgmt_stage_node node)
 	return 0;
 }
 
+/* A line of this class runs its handler where it is: never in a direct block */
+static bool stage_runs(enum mgmt_stage_class cls, bool in_direct)
+{
+	switch (cls) {
+	case MGMT_STAGE_MODEL:
+	case MGMT_STAGE_STRUCTURAL:
+	case MGMT_STAGE_SPLIT:
+		return !in_direct;
+	case MGMT_STAGE_DEFERRED:
+	case MGMT_STAGE_REFUSED:
+	case MGMT_STAGE_CLASS_COUNT:
+		break;
+	}
+	return false;
+}
+
 /*
  * A line of a direct block, or a deferred line that opens one: recorded
- * with its node change, never run here. Inside the block only deferred
- * lines and the exit that leaves it belong.
+ * with the node change its class gives, never run here. Inside the block
+ * only deferred lines and the exit that leaves it belong.
  */
-static void step_direct(const struct mgmt_stage_line *line, struct mgmt_stage_step *step)
+static void record_direct(const struct mgmt_stage_match *match, struct mgmt_stage_step *step)
 {
-	int change = depth_change(line->node);
+	int change = depth_change(match->node);
 
-	if (line->cls == MGMT_STAGE_DEFERRED) {
+	if (match->cls == MGMT_STAGE_DEFERRED) {
 		/* an exit from a direct block outside of one */
-		if (!line->in_direct && change < 0) {
+		if (!match->in_direct && change < 0) {
 			refuse(step, MGMT_STAGE_REASON_CONTEXT);
 			return;
 		}
-	} else if (line->cls != MGMT_STAGE_STRUCTURAL || change >= 0) {
+	} else if (match->cls != MGMT_STAGE_STRUCTURAL || change >= 0) {
 		/* a line that edits or moves elsewhere inside a direct block */
 		refuse(step, MGMT_STAGE_REASON_CONTEXT);
 		return;
@@ -57,7 +73,25 @@ static void step_direct(const struct mgmt_stage_line *line, struct mgmt_stage_st
 void mgmt_stage_line_dispatch(const struct mgmt_stage_match *match, struct mgmt_stage_step *step)
 {
 	memset(step, 0, sizeof(*step));
-	step->action = MGMT_STAGE_RUN;
+
+	/* the parser never walks up: the stream carries every exit */
+	if (!match->matched) {
+		refuse(step, MGMT_STAGE_REASON_UNKNOWN);
+		return;
+	}
+	if (match->cls == MGMT_STAGE_REFUSED || match->cls >= MGMT_STAGE_CLASS_COUNT) {
+		refuse(step, MGMT_STAGE_REASON_FORBIDDEN);
+		return;
+	}
+	if (match->sticky) {
+		refuse(step, MGMT_STAGE_REASON_STICKY);
+		return;
+	}
+	if (stage_runs(match->cls, match->in_direct)) {
+		step->action = MGMT_STAGE_RUN;
+		return;
+	}
+	record_direct(match, step);
 }
 
 void mgmt_stage_line_step(const struct mgmt_stage_line *line, struct mgmt_stage_step *step)
@@ -65,21 +99,16 @@ void mgmt_stage_line_step(const struct mgmt_stage_line *line, struct mgmt_stage_
 	memset(step, 0, sizeof(*step));
 	step->action = MGMT_STAGE_CONTINUE;
 
-	/* the parser never walks up: the stream carries every exit */
-	if (line->result == MGMT_STAGE_NO_MATCH) {
-		refuse(step, MGMT_STAGE_REASON_UNKNOWN);
-		return;
-	}
-	if (line->cls == MGMT_STAGE_REFUSED || line->cls >= MGMT_STAGE_CLASS_COUNT) {
-		refuse(step, MGMT_STAGE_REASON_FORBIDDEN);
+	/* a handler that never runs in staging ran: what it returned means nothing */
+	if (!stage_runs(line->cls, line->in_direct)) {
+		refuse(step, line->in_direct && line->cls != MGMT_STAGE_DEFERRED &&
+					     line->cls != MGMT_STAGE_REFUSED
+				     ? MGMT_STAGE_REASON_CONTEXT
+				     : MGMT_STAGE_REASON_FORBIDDEN);
 		return;
 	}
 	if (line->sticky) {
 		refuse(step, MGMT_STAGE_REASON_STICKY);
-		return;
-	}
-	if (line->cls == MGMT_STAGE_DEFERRED || line->in_direct) {
-		step_direct(line, step);
 		return;
 	}
 	switch (line->result) {
@@ -89,8 +118,10 @@ void mgmt_stage_line_step(const struct mgmt_stage_line *line, struct mgmt_stage_
 	case MGMT_STAGE_NOTHING_TODO:
 		/* a success without an edit, as the file reader takes it */
 		break;
-	case MGMT_STAGE_WARNING:
 	case MGMT_STAGE_NO_MATCH:
+		refuse(step, MGMT_STAGE_REASON_UNKNOWN);
+		break;
+	case MGMT_STAGE_WARNING:
 	case MGMT_STAGE_ERROR:
 	case MGMT_STAGE_RESULT_COUNT:
 		refuse(step, MGMT_STAGE_REASON_RESULT);
