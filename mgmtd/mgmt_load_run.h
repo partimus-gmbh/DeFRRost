@@ -15,6 +15,10 @@
  * An event a state does not wait for changes nothing. A frame or another
  * command cannot arrive after the submit: the sender waits for the answer.
  *
+ * mgmtd's end refuses a load up to PREPARED. After it the commit's apply
+ * ends at once, as at its bound: the load is accepted, the backends that
+ * did not acknowledge the apply are its problems.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -46,6 +50,7 @@ enum mgmt_load_run_state {
 	MGMT_LOAD_RUN_DIFFING,	  /* the target validated: is it running? */
 	MGMT_LOAD_RUN_PREPARING,  /* the backends validate it */
 	MGMT_LOAD_RUN_APPLYING,	  /* PREPARED: the decision is made */
+	MGMT_LOAD_RUN_APPLY_ENDS, /* mgmtd ends after PREPARED: the apply ends at once */
 	MGMT_LOAD_RUN_DIRECT,	  /* accepted: mgmtd's direct lines run */
 	MGMT_LOAD_RUN_ENDED,
 	MGMT_LOAD_RUN_STATE_COUNT,
@@ -119,6 +124,7 @@ struct mgmt_load_run_actions {
 	bool commit;	  /* a commit request takes the target and the op: VALID or INVALID */
 	bool free_target; /* the target is still the run's: it goes */
 	bool end_op;	  /* mgmt_owner's END of the op, which no commit request took */
+	bool end_apply;	  /* the commit's apply ends now, as at its bound: an apply event */
 	bool run_direct;  /* run the direct lines: DIRECT_OK or DIRECT_FAILS */
 	bool finish;	  /* run->outcome is final: the gate hears it, the answer goes */
 };

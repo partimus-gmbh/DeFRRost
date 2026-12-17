@@ -43,8 +43,8 @@ static double seconds(void)
 }
 
 static const char *const state_names[MGMT_LOAD_RUN_STATE_COUNT] = {
-	"idle",	      "open",	 "admitting", "busy",	  "staging", "section",
-	"validating", "diffing", "preparing", "applying", "direct",  "ended",
+	"idle",	   "open",	"admitting", "busy",	   "staging", "section", "validating",
+	"diffing", "preparing", "applying",  "apply-ends", "direct",  "ended",
 };
 
 static const char *const event_names[MGMT_LOAD_EV_COUNT] = {
@@ -80,8 +80,12 @@ static int spec_next(enum mgmt_load_run_state s, enum mgmt_load_run_event e, boo
 {
 	if (s == MGMT_LOAD_RUN_ENDED)
 		return IGNORED;
-	if (e == MGMT_LOAD_EV_TERMINATE)
-		return s == MGMT_LOAD_RUN_IDLE ? IGNORED : MGMT_LOAD_RUN_ENDED;
+	if (e == MGMT_LOAD_EV_TERMINATE) {
+		if (s == MGMT_LOAD_RUN_IDLE || s == MGMT_LOAD_RUN_APPLY_ENDS)
+			return IGNORED;
+		/* after PREPARED the apply ends at once, the load is accepted */
+		return s == MGMT_LOAD_RUN_APPLYING ? MGMT_LOAD_RUN_APPLY_ENDS : MGMT_LOAD_RUN_ENDED;
+	}
 	if (e == MGMT_LOAD_EV_SENDER_GONE) {
 		if (s == MGMT_LOAD_RUN_IDLE)
 			return IGNORED;
@@ -153,6 +157,7 @@ static int spec_next(enum mgmt_load_run_state s, enum mgmt_load_run_event e, boo
 			return MGMT_LOAD_RUN_ENDED;
 		return IGNORED;
 	case MGMT_LOAD_RUN_APPLYING:
+	case MGMT_LOAD_RUN_APPLY_ENDS:
 		if (e >= MGMT_LOAD_EV_APPLY_ACK && e <= MGMT_LOAD_EV_APPLY_ERROR)
 			return direct ? MGMT_LOAD_RUN_DIRECT : MGMT_LOAD_RUN_ENDED;
 		return IGNORED;
@@ -194,6 +199,7 @@ static enum mgmt_load_stage stage_at(enum mgmt_load_run_state s)
 	case MGMT_LOAD_RUN_PREPARING:
 		return MGMT_LOAD_AT_PREPARE;
 	case MGMT_LOAD_RUN_APPLYING:
+	case MGMT_LOAD_RUN_APPLY_ENDS:
 		return MGMT_LOAD_AT_APPLY;
 	case MGMT_LOAD_RUN_IDLE:
 	case MGMT_LOAD_RUN_OPEN:
@@ -210,9 +216,11 @@ static enum mgmt_load_stage stage_at(enum mgmt_load_run_state s)
 /*
  * The outcome the sequence must have: mgmt_load_decide() of what its
  * events reported, the last report of a stage counting. mgmtd's end
- * before the admission is the admission's TERMINATING. After it the load
- * is refused as terminating with the target freed and no data, in the
- * stage it was in. In the direct lines, the lines left do not run.
+ * before the admission is the admission's TERMINATING. After it, up to
+ * PREPARED, the load is refused as terminating with the target freed and
+ * no data, in the stage it was in. After PREPARED it changes nothing the
+ * load reports: the apply's end comes as its event. In the direct lines,
+ * the lines left do not run.
  */
 static void derive(const struct path *p, struct mgmt_load_outcome *want, bool *after_admission)
 {
@@ -342,6 +350,8 @@ static void derive(const struct path *p, struct mgmt_load_outcome *want, bool *a
 		case MGMT_LOAD_EV_TERMINATE:
 			if (in_states(s, MGMT_LOAD_RUN_OPEN, MGMT_LOAD_RUN_BUSY))
 				in.admission = MGMT_LOAD_ADM_TERMINATING;
+			else if (s == MGMT_LOAD_RUN_APPLYING)
+				break;
 			else if (s == MGMT_LOAD_RUN_DIRECT)
 				in.direct = MGMT_LOAD_DIRECT_FAILS;
 			else {
@@ -385,6 +395,7 @@ enum run_check {
 	RC_SENDER,
 	RC_IDLE,
 	RC_TERMINATE,
+	RC_DECISION,
 	RC_ANSWER,
 	RC_COUNT,
 };
@@ -402,6 +413,7 @@ static const char *const run_check_names[RC_COUNT] = {
 	"from the submit on, the sender changes only where the answer goes",
 	"the idle bound runs only while the request is open or busy",
 	"mgmtd's end ends every request, after admission refused with the target freed",
+	"after PREPARED no end is a refusal, mgmtd's end included: the apply ends at once",
 	"every end has an answer that encodes and decodes back",
 };
 
@@ -427,8 +439,8 @@ static void run_hit(enum run_check c, const struct path *p, int n)
 static bool any_action(const struct mgmt_load_run_actions *a)
 {
 	return a->cancel_idle || a->arm_idle || a->admit || a->answer_busy || a->stage ||
-	       a->section || a->commit || a->free_target || a->end_op || a->run_direct ||
-	       a->finish;
+	       a->section || a->commit || a->free_target || a->end_op || a->end_apply ||
+	       a->run_direct || a->finish;
 }
 
 static bool same_outcome(const struct mgmt_load_outcome *a, const struct mgmt_load_outcome *b,
@@ -618,6 +630,11 @@ static void check_end(struct walk *w, const struct mgmt_load_run *run)
 		    (e >= MGMT_LOAD_EV_APPLY_ACK && e <= MGMT_LOAD_EV_APPLY_ERROR))
 			accepted = true;
 
+		/* the apply ends at once only on mgmtd's end after PREPARED */
+		if (a->end_apply !=
+		    (e == MGMT_LOAD_EV_TERMINATE && p->at[i] == MGMT_LOAD_RUN_APPLYING))
+			run_hit(RC_DECISION, p, i + 1);
+
 		/* the direct lines */
 		if (a->run_direct) {
 			direct++;
@@ -655,6 +672,9 @@ static void check_end(struct walk *w, const struct mgmt_load_run *run)
 	    (o->answer != MGMT_LOAD_REFUSED || o->reason != MGMT_LOAD_REASON_TERMINATING ||
 	     o->data != MGMT_LOAD_DATA_FREE_TARGET || o->history || o->engines != BOTH))
 		run_hit(RC_TERMINATE, p, p->n);
+	if (prepared &&
+	    (o->answer == MGMT_LOAD_REFUSED || o->data != MGMT_LOAD_DATA_PUBLISH || !o->history))
+		run_hit(RC_DECISION, p, p->n);
 	if (!answer_round_trip(o))
 		run_hit(RC_ANSWER, p, p->n);
 
@@ -725,7 +745,8 @@ static void walk_from(struct walk *w, const struct mgmt_load_run *run)
 			run_hit(RC_TRANSITION, p, p->n + 1);
 			continue;
 		}
-		if (e == MGMT_LOAD_EV_TERMINATE && !a.finish)
+		if (e == MGMT_LOAD_EV_TERMINATE &&
+		    a.finish != (run->state != MGMT_LOAD_RUN_APPLYING))
 			run_hit(RC_TERMINATE, p, p->n + 1);
 		if (bounded(p, e))
 			continue;
@@ -899,6 +920,7 @@ enum commit_check {
 	CC_ENDS,
 	CC_OUTCOME,
 	CC_AGAIN,
+	CC_TERMINATE,
 	CC_NAMED,
 	CC_COUNT,
 };
@@ -907,6 +929,7 @@ static const char *const commit_check_names[CC_COUNT] = {
 	"every end of a commit ends the run once, at its last event",
 	"the outcome is the load outcome of what the commit recorded",
 	"the events before PREPARED, then all of them, end it the same way",
+	"mgmtd's end after PREPARED ends the apply at once, the end as the commit recorded it",
 	"the answer names the refusers of a refusal and the problems of a commit",
 };
 
@@ -928,7 +951,7 @@ static bool walk_commit_ends(void)
 		};
 		enum mgmt_load_run_event ev[MGMT_LOAD_COMMIT_EVENTS_MAX + 1];
 		struct mgmt_load_run_actions a;
-		struct mgmt_load_run run, again;
+		struct mgmt_load_run run, again, term;
 		struct mgmt_load_input in;
 		struct mgmt_load_outcome want;
 		enum mgmt_load_mode mode;
@@ -963,6 +986,7 @@ static bool walk_commit_ends(void)
 				   &a);
 		assert(run.state == MGMT_LOAD_RUN_VALIDATING && a.commit);
 		again = run;
+		term = run;
 
 		n = mgmt_load_commit_events(&end, ev);
 		assert(n <= MGMT_LOAD_COMMIT_EVENTS_MAX);
@@ -987,6 +1011,18 @@ static bool walk_commit_ends(void)
 				hits[CC_AGAIN]++;
 				if (hit < 0)
 					hit = CC_AGAIN;
+			}
+
+			/* mgmtd ends while the apply runs: the commit ends at once */
+			f = commit_feed(&term, ev, pre + 1, &last_again);
+			mgmt_load_run_step(&term, MGMT_LOAD_EV_TERMINATE, &a);
+			if (f || a.finish || !a.end_apply ||
+			    commit_feed(&term, ev, n, &last_again) != 1 ||
+			    term.state != MGMT_LOAD_RUN_ENDED ||
+			    !same_outcome(&term.outcome, &want, true)) {
+				hits[CC_TERMINATE]++;
+				if (hit < 0)
+					hit = CC_TERMINATE;
 			}
 		}
 

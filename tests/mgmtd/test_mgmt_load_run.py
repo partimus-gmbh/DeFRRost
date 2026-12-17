@@ -23,6 +23,7 @@ RUN_CHECKS = [
     "from the submit on, the sender changes only where the answer goes",
     "the idle bound runs only while the request is open or busy",
     "mgmtd's end ends every request, after admission refused with the target freed",
+    "after PREPARED no end is a refusal, mgmtd's end included: the apply ends at once",
     "every end has an answer that encodes and decodes back",
 ]
 
@@ -37,6 +38,7 @@ COMMIT_CHECKS = [
     "every end of a commit ends the run once, at its last event",
     "the outcome is the load outcome of what the commit recorded",
     "the events before PREPARED, then all of them, end it the same way",
+    "mgmtd's end after PREPARED ends the apply at once, the end as the commit recorded it",
     "the answer names the refusers of a refusal and the problems of a commit",
 ]
 

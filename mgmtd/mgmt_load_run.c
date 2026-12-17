@@ -45,6 +45,7 @@ static enum mgmt_load_stage stage_of(enum mgmt_load_run_state state)
 	case MGMT_LOAD_RUN_PREPARING:
 		return MGMT_LOAD_AT_PREPARE;
 	case MGMT_LOAD_RUN_APPLYING:
+	case MGMT_LOAD_RUN_APPLY_ENDS:
 		return MGMT_LOAD_AT_APPLY;
 	case MGMT_LOAD_RUN_IDLE:
 	case MGMT_LOAD_RUN_OPEN:
@@ -130,6 +131,7 @@ static void sender_gone(struct mgmt_load_run *run, struct mgmt_load_run_actions 
 			run->in.sender = MGMT_LOAD_SENDER_GONE_BEFORE_PREPARED;
 		break;
 	case MGMT_LOAD_RUN_APPLYING:
+	case MGMT_LOAD_RUN_APPLY_ENDS:
 	case MGMT_LOAD_RUN_DIRECT:
 		if (!run->sender_gone)
 			run->in.sender = MGMT_LOAD_SENDER_GONE_AFTER;
@@ -161,6 +163,7 @@ static void terminate(struct mgmt_load_run *run, struct mgmt_load_run_actions *a
 	case MGMT_LOAD_RUN_DIFFING:
 	case MGMT_LOAD_RUN_PREPARING:
 	case MGMT_LOAD_RUN_APPLYING:
+	case MGMT_LOAD_RUN_APPLY_ENDS:
 		/* the commit's cleanup frees the target and ends the op */
 		run->terminated = true;
 		finish(run, act);
@@ -373,6 +376,7 @@ void mgmt_load_run_step(struct mgmt_load_run *run, enum mgmt_load_run_event even
 		step_preparing(run, event, act);
 		return;
 	case MGMT_LOAD_RUN_APPLYING:
+	case MGMT_LOAD_RUN_APPLY_ENDS:
 		step_applying(run, event, act);
 		return;
 	case MGMT_LOAD_RUN_DIRECT:
