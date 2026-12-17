@@ -2271,7 +2271,6 @@ AC_CONFIG_FILES([
 	  lib/config_paths.h
 	  tests/lib/cli/test_cli.refout])
 
-AC_CONFIG_FILES([tools/frr], [chmod +x tools/frr])
 AC_CONFIG_FILES([tools/watchfrr.sh], [chmod +x tools/watchfrr.sh])
 AC_CONFIG_FILES([tools/frrinit.sh], [chmod +x tools/frrinit.sh])
 AC_CONFIG_FILES([tools/frrcommon.sh])
