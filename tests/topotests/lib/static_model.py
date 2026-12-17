@@ -267,3 +267,89 @@ def config(node, text):
         else:
             out.append(mgmt_edit.config(node, "\n".join(lines)))
     return "".join(out)
+
+
+def _next_hop_name(nh):
+    "A next hop of zebra's JSON as one word: its address, device or blackhole kind."
+    if "ip" in nh:
+        return nh["ip"]
+    if nh.get("reject"):
+        return "reject"
+    if nh.get("unreachable") or nh.get("blackhole"):
+        return "blackhole"
+    if "interfaceName" in nh:
+        return nh["interfaceName"]
+    return json.dumps(nh, sort_keys=True)
+
+
+def rib_static(node, prefix, vrf=None, mrib=False, table=None):
+    """zebra's static routes of prefix: a sorted list of (distance, the
+    sorted names of the next hops), one per distance. The next hops that
+    resolve a recursive one are left out."""
+    fam = "ipv6" if ":" in prefix else "ip"
+    cmd = "show %s route %s%s%s%s json" % (
+        fam,
+        "mrib " if mrib else "",
+        "vrf %s " % vrf if vrf else "",
+        "table %d " % table if table else "",
+        prefix,
+    )
+    out = json.loads(node.vtysh_cmd(cmd) or "{}")
+    entries = out.get(prefix, [])
+    if isinstance(out.get(prefix), dict):
+        entries = [out[prefix]]
+    found = []
+    for entry in entries:
+        if entry.get("protocol") != "static":
+            continue
+        hops = sorted(
+            _next_hop_name(nh)
+            for nh in entry.get("nexthops", [])
+            if not nh.get("resolver")
+        )
+        found.append((entry.get("distance"), hops))
+    return sorted(found)
+
+
+def static_routes(node):
+    """The routes of show static routes json: a list of the route objects
+    with their paths, the VRF of each in its "vrf"."""
+    out = json.loads(node.vtysh_cmd("show static routes json") or "{}")
+    return [route for vrf in out.values() for route in vrf.get("routes", [])]
+
+
+def static_reasons(node, prefix, vrf="default", table=0):
+    """Per distance of the route of prefix in staticd's VRF vrf and table
+    (0 for the VRF's own), the sorted reasons its next hops give for being
+    inactive ("" for an active next hop); None when staticd holds no such
+    route."""
+    for route in static_routes(node):
+        if route.get("prefix") != prefix or route.get("vrf") != vrf:
+            continue
+        paths = [p for p in route.get("paths", []) if p.get("tableId", 0) == table]
+        if not paths:
+            continue
+        return {
+            p["distance"]: sorted(
+                "" if nh.get("active") else nh.get("reasonInactive", "inactive")
+                for nh in p.get("nexthops", [])
+            )
+            for p in paths
+        }
+    return None
+
+
+def zebra_route_messages(node, prefix, since):
+    """The adds and deletes of prefix zebra received after since, an
+    offset in its log, in their order. zebra logs them with debug zebra
+    packet recv."""
+    text = node.net.getLog("log", "zebra") or ""
+    found = []
+    for line in text[since:].splitlines():
+        if ")%s," % prefix not in line:
+            continue
+        if "zread_route_add:" in line:
+            found.append("add")
+        elif "zread_route_del:" in line:
+            found.append("delete")
+    return found
