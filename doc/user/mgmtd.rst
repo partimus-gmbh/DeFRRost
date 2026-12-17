@@ -386,6 +386,9 @@ configuration when it connects. The answer names a daemon that left during
 the commit. It does not confirm that every daemon applied the configuration.
 A load that changes nothing writes no entry to the commit history.
 
+A boot file with one bad line leaves mgmtd's part unapplied and names the
+line.
+
 MGMTD Transaction Engine
 ========================
 
