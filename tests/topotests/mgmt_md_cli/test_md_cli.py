@@ -656,7 +656,7 @@ def test_prompt_after_each_line(tgen):
             {"send": "/configure bogus-word"},
             {"send": "/configure services"},
             {"send": "/show ip"},
-            {"send": "route 192.0.2.0/24"},
+            {"send": "route 10.10.10.10/32"},
             {"send": "exit all"},
             {"send": "quit-config"},
         ],
@@ -668,7 +668,7 @@ def test_prompt_after_each_line(tgen):
     assert "%" in res[5] and "\n(ex)[/]\nadmin@r1# " in res[5], res[5]
     assert "\n(ex)[/configure services]\nadmin@r1# " in res[6], res[6]
     assert "\n(ex)[/show ip]\nadmin@r1# " in res[7], res[7]
-    assert "192.0.2.0/24" in res[8], res[8]
+    assert "directly connected" in res[8], res[8]
     assert "\n(ex)[/show ip]\nadmin@r1# " in res[8], res[8]
     assert "\n(ex)[/]\nadmin@r1# " in res[9], res[9]
     assert "\n[/]\nadmin@r1# " in res[10], res[10]
