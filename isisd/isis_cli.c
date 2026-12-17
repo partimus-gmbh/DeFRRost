@@ -150,7 +150,16 @@ static void isis_warn_csnp_interval_unused(struct vty *vty, bool disabled, bool 
  */
 static bool isis_iface_p2p_configured(const struct lyd_node *dnode)
 {
-	return yang_dnode_get_enum(dnode, "network-type") == CIRCUIT_T_P2P;
+	return yang_dnode_get_enum_or_default(dnode, "network-type") == CIRCUIT_T_P2P;
+}
+
+/*
+ * A leaf of the interface that a `no` line destroyed is absent until the
+ * candidate is validated: it holds its default.
+ */
+static bool isis_iface_leaf_is_default(const struct lyd_node *dnode, const char *xpath)
+{
+	return !yang_dnode_exists(dnode, xpath) || yang_dnode_is_default(dnode, xpath);
 }
 
 /* One change below the interface's IS-IS container, made only where it exists. */
@@ -2726,8 +2735,8 @@ static int isis_periodic_csnp_compute(struct vty *vty, void *arg)
 		return CMD_SUCCESS;
 	}
 
-	interval_set = !yang_dnode_is_default(dnode, "csnp-interval/level-1") ||
-		       !yang_dnode_is_default(dnode, "csnp-interval/level-2");
+	interval_set = !isis_iface_leaf_is_default(dnode, "csnp-interval/level-1") ||
+		       !isis_iface_leaf_is_default(dnode, "csnp-interval/level-2");
 	if (isis_iface_p2p_configured(dnode))
 		isis_warn_csnp_interval_unused(vty, disable, interval_set);
 
