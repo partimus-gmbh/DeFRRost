@@ -66,18 +66,18 @@ CLIENT_LIMIT = 120
 CLIENT_TIMED_OUT = 124
 
 
-def _client(node, cmd):
-    """Run cmd, a client of node's mgmtd, within CLIENT_LIMIT: its exit
+def _client(node, cmd, limit=CLIENT_LIMIT):
+    """Run cmd, a client of node's mgmtd, within limit seconds: its exit
     status and output."""
     status, out, err = node.net.cmd_status(
-        "timeout -k 10 %d %s" % (CLIENT_LIMIT, cmd), warn=False
+        "timeout -k 10 %d %s" % (limit, cmd), warn=False
     )
     assert status not in (
         CLIENT_TIMED_OUT,
         128 + 9,
     ), "%s: no answer from mgmtd within %d s: %s\n%s" % (
         node.name,
-        CLIENT_LIMIT,
+        limit,
         cmd,
         out + err,
     )
@@ -127,11 +127,11 @@ def vtysh_input_ends(node):
             assert out.count("FRRouting 1") == 2, out
 
 
-def _config(node, text):
+def _config(node, text, limit=CLIENT_LIMIT):
     "Run vtysh on node with text as its input: its exit status and output."
     fname = topotest.get_file(text)
     try:
-        return _client(node, "vtysh < %s" % fname)
+        return _client(node, "vtysh < %s" % fname, limit)
     finally:
         os.unlink(fname)
 
@@ -220,18 +220,19 @@ def vtysh_lines(node, lines):
     return _client(node, "vtysh " + args)
 
 
-def vtysh_input(node, lines):
+def vtysh_input(node, lines, limit=CLIENT_LIMIT):
     """Run lines in one vtysh as its standard input: exit status and output.
     No limit on the number of lines, unlike vtysh_lines(). vtysh goes on
-    after a line that fails: check the output with rejections()."""
-    return _config(node, "\n".join(lines) + "\n")
+    after a line that fails: check the output with rejections(). A large
+    input may take vtysh longer than CLIENT_LIMIT: limit, in seconds."""
+    return _config(node, "\n".join(lines) + "\n", limit)
 
 
-def edits_input_ok(node, edits):
+def edits_input_ok(node, edits, limit=CLIENT_LIMIT):
     """edits_ok() for many edits: the session goes to vtysh as its input,
     each edit a line of its own. mgmtd takes one line of at most 8 KiB, so
     each edit stays small, and the commit is still one."""
-    status, out = vtysh_input(node, _session(edits))
+    status, out = vtysh_input(node, _session(edits), limit)
     vtysh_ok(node, "%d edits" % len(edits), status, out)
     assert "error" not in out.lower(), "%s: edits failed\n%s" % (node.name, out)
 
