@@ -130,7 +130,7 @@ static bool owner_edit(struct mdcli_session *s, bool replace, bool destructive,
 		.destructive = destructive,
 	};
 
-	if (destructive && mdcli_candidate_dirty())
+	if (destructive && mgmt_ds_md_candidate_differs())
 		event.dirty = CLI_ENGINE_BIT(CLI_ENGINE_MD);
 	mgmt_ds_owner_step(&event, answer, NULL);
 	return answer->verdict == MGMT_OWNER_ADMIT;
@@ -253,8 +253,9 @@ static int mode_enter(struct mdcli_session *s, const char *name, bool explicit_w
 			unlock(vty);
 			return CMD_WARNING;
 		}
+		/* admitted on a candidate equal to running: the reset changes nothing */
 		candidate_reset();
-		mdcli_change_end(s, true, CLI_ENGINE_BIT(CLI_ENGINE_MD), NULL);
+		mdcli_change_end(s, true, 0, NULL);
 	}
 
 	s->mode = mode;
@@ -294,7 +295,7 @@ static int mode_leave(struct mdcli_session *s)
 			return CMD_WARNING;
 		}
 		unlock(vty);
-	} else if (mode == MDCLI_MODE_GLOBAL && mdcli_candidate_dirty()) {
+	} else if (mode == MDCLI_MODE_GLOBAL && mgmt_ds_md_candidate_differs()) {
 		vty_out(vty, "The shared candidate keeps the changes that are not committed\n");
 	}
 	s->mode = MDCLI_MODE_NONE;
@@ -916,7 +917,7 @@ static int cmd_commit(struct mdcli_session *s, bool validate_only)
 		vty_out(vty, "%% Not in a configuration mode that changes the candidate\n");
 		return CMD_WARNING;
 	}
-	if (!validate_only && !mdcli_candidate_dirty())
+	if (!validate_only && !mgmt_ds_md_candidate_differs())
 		return CMD_SUCCESS;
 
 	mgmt_fe_vty_op_step(vty->mgmt_session_id, &event, &answer, NULL);
@@ -1114,7 +1115,7 @@ static int mdcli_execute(struct vty *vty, const char *line)
 static void mdcli_prompt(struct vty *vty)
 {
 	struct mdcli_session *s = session_get(vty);
-	bool dirty = mdcli_writable(s) && mdcli_candidate_dirty();
+	bool dirty = mdcli_writable(s) && mgmt_ds_md_candidate_may_differ();
 
 	vty_out(vty, "%c %s %c %s\n", dirty ? '*' : '-', mode_tags[s->mode],
 		s->explicit_workflow ? 'e' : 'i', s->pos.disp);
