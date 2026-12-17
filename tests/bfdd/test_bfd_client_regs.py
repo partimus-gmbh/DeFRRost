@@ -23,6 +23,9 @@ TestBfdClientRegs.okfail("a user joining a resolved source takes it")
 TestBfdClientRegs.okfail("a new source installs only the users that asked")
 TestBfdClientRegs.okfail("a settings change keeps a learned source")
 TestBfdClientRegs.okfail(
+    "zebra's answer in a VRF reaches the automatic users of that VRF"
+)
+TestBfdClientRegs.okfail(
     "a lost resolution ends the registration and clears the source"
 )
 TestBfdClientRegs.okfail("two users of one session: bfdd holds what they monitor")

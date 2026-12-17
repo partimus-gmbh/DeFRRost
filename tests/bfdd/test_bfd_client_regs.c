@@ -30,7 +30,8 @@
  * sends nothing), bfdd reports Up for every registration it holds (each
  * user that wants one is Up then); with automatic users also zebra
  * resolves the gateway through S, then through T (an answer), or not at
- * all (a loss), and lib's zclient reads that from its socket.
+ * all (a loss), and lib's zclient reads that from its socket. The named
+ * sequences also run users and zebra's answers in a VRF of their own.
  *
  * States: a change of a user's tuple forgets the state bfdd reported for
  * the old one (unknown, and unknown is the previous state of the next
@@ -105,6 +106,8 @@ struct space {
 	int steps;
 	bool multi_hop;
 	enum shape shapes[USERS_MAX];
+	/* the VRF of the users and of zebra's answers */
+	vrf_id_t vrf_id;
 };
 
 /* what bfdd keys a count registration on: the exact tuple */
@@ -127,6 +130,9 @@ static struct in_addr gateway[GATEWAYS];
 static struct in_addr source_s, source_t;
 /* the interfaces the gateway resolves through, with S and T as their addresses */
 static const ifindex_t index_s = 10, index_t = 11;
+/* a VRF of its own, with such interfaces of its own */
+#define VRF_RED 5
+static const ifindex_t index_red_s = 12, index_red_t = 13;
 
 /* bfdd's registrations of this client, each with the number it got at its start */
 static struct {
@@ -208,7 +214,7 @@ static bool user_tuple(int u, struct tuple *t)
 	memset(t, 0, sizeof(*t));
 	if (!us->configured)
 		return false;
-	t->vrf_id = VRF_DEFAULT;
+	t->vrf_id = sp->vrf_id;
 	t->family = AF_INET;
 	t->dst = gateway[0];
 	t->mhop = !shape_single_hop(us->shape);
@@ -485,7 +491,7 @@ static void configure(int u)
 	}
 	bfd_sess_set_profile(bsp, us->alt ? "slow" : NULL);
 	bfd_sess_set_timers(bsp, us->alt ? 5 : 3, us->alt ? 600 : 300, us->alt ? 600 : 300);
-	bfd_sess_set_vrf(bsp, VRF_DEFAULT);
+	bfd_sess_set_vrf(bsp, sp->vrf_id);
 	bfd_sess_set_hop_count(bsp, single_hop ? 1 : us->alt ? 253 : 254);
 	bfd_sess_install(bsp);
 	us->configured = true;
@@ -700,7 +706,10 @@ static void zebra_answers(void)
 	bool to_s = entry_resolution != RESOLVED_S;
 
 	run_loop();
-	zebra_resolves(VRF_DEFAULT, to_s ? index_s : index_t);
+	if (sp->vrf_id == VRF_RED)
+		zebra_resolves(VRF_RED, to_s ? index_red_s : index_red_t);
+	else
+		zebra_resolves(VRF_DEFAULT, to_s ? index_s : index_t);
 	if (entry_held)
 		entry_resolution = to_s ? RESOLVED_S : RESOLVED_T;
 }
@@ -709,7 +718,7 @@ static void zebra_answers(void)
 static void zebra_loses(void)
 {
 	run_loop();
-	zebra_resolves(VRF_DEFAULT, 0);
+	zebra_resolves(sp->vrf_id, 0);
 	if (entry_held)
 		entry_resolution = RESOLVED_NONE;
 }
@@ -1014,9 +1023,10 @@ static unsigned long space_run(int first, bool *ok)
 
 /* --- the world of one child: lib's zclient connected to the program --- */
 
-static void interface_with_address(const char *name, ifindex_t ifindex, const char *address)
+static void interface_with_address(const char *name, vrf_id_t vrf_id, ifindex_t ifindex,
+				   const char *address)
 {
-	struct interface *ifp = if_get_by_name(name, VRF_DEFAULT, VRF_DEFAULT_NAME);
+	struct interface *ifp = if_get_by_name(name, vrf_id, vrf_id_to_name(vrf_id));
 	struct prefix p;
 
 	if_set_index(ifp, ifindex);
@@ -1041,8 +1051,11 @@ static void world_make(void)
 	vrf_init(NULL, NULL, NULL, NULL);
 	if_set_index(if_get_by_name("eth0", VRF_DEFAULT, VRF_DEFAULT_NAME), 2);
 	if_set_index(if_get_by_name("eth1", VRF_DEFAULT, VRF_DEFAULT_NAME), 3);
-	interface_with_address("up0", index_s, "10.0.9.1/24");
-	interface_with_address("up1", index_t, "10.0.8.1/24");
+	interface_with_address("up0", VRF_DEFAULT, index_s, "10.0.9.1/24");
+	interface_with_address("up1", VRF_DEFAULT, index_t, "10.0.8.1/24");
+	vrf_get(VRF_RED, "red");
+	interface_with_address("up2", VRF_RED, index_red_s, "10.0.9.1/24");
+	interface_with_address("up3", VRF_RED, index_red_t, "10.0.8.1/24");
 
 	if (!mkdtemp(dir)) {
 		printf("mkdtemp: %s\n", safe_strerror(errno));
@@ -1089,6 +1102,7 @@ enum {
 	SINGLE_HOP_3,
 	MULTI_HOP_2,
 	MULTI_HOP_3,
+	MULTI_HOP_RED,
 };
 
 static const struct space spaces[] = {
@@ -1124,6 +1138,14 @@ static const struct space spaces[] = {
 			  4,
 			  true,
 			  { SHAPE_AUTO, SHAPE_S, SHAPE_AUTO } },
+	/* for named sequences only */
+	[MULTI_HOP_RED] = { "counts: multi-hop users in VRF red from an automatic source and S",
+			    COUNT,
+			    2,
+			    0,
+			    true,
+			    { SHAPE_AUTO, SHAPE_S },
+			    VRF_RED },
 };
 
 /* the events of a count space by name: a user's, and the space's own after them */
@@ -1156,6 +1178,9 @@ static const struct scenario {
 	{ "a settings change keeps a learned source",
 	  MULTI_HOP_2,
 	  { USER(1, GOES), ANSWERS, USER(0, UPDATES), LOOP, -1 } },
+	{ "zebra's answer in a VRF reaches the automatic users of that VRF",
+	  MULTI_HOP_RED,
+	  { ANSWERS, LOOP, USER(1, GOES), LOOP, -1 } },
 	{ "a lost resolution ends the registration and clears the source",
 	  MULTI_HOP_2,
 	  { USER(1, GOES), ANSWERS, LOOP, LOSES, -1 } },
@@ -1190,7 +1215,7 @@ static void scenario_run(const struct scenario *sc, bool *ok)
 static int job_events(int s)
 {
 	sp = &spaces[s];
-	return nevents();
+	return sp->steps ? nevents() : 0;
 }
 
 static void job_child(const struct job *j)
@@ -1293,6 +1318,9 @@ int main(int argc, char **argv)
 	}
 	for (int s = 0; s < (int)array_size(spaces); s++) {
 		unsigned long count = 0, c;
+
+		if (!spaces[s].steps)
+			continue;
 		char seen[FAULTS][128] = {};
 		bool ok = true;
 		char line[512];
