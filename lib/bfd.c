@@ -19,7 +19,6 @@
 #include "vty.h"
 #include "lib/json.h"
 #include "bfd.h"
-#include "bfd_key.h"
 #include "bfdd/bfd.h"
 #include "libfrr_trace.h"
 
@@ -507,33 +506,39 @@ static bool _bfd_sess_valid(const struct bfd_session_params *bsp)
 	return true;
 }
 
-/* The key of the session bfdd finds for a registration of args. */
-static void bfd_session_arg_key(const struct bfd_session_arg *args, struct bfd_key *key)
+/*
+ * Whether two argument sets are one registration: the fields bfdd keys the
+ * registration's session on, as the zapi header (the VRF id) and
+ * bfd_session_arg_encode() send them. A multi-hop registration carries no
+ * interface. Profile, timers, hops and the C bit are settings of the
+ * registration.
+ */
+static bool bfd_session_arg_same_registration(const struct bfd_session_arg *a,
+					      const struct bfd_session_arg *b)
 {
-	bfd_key_of_client(key, args->family, &args->dst, &args->src, args->mhop,
-			  args->ifnamelen ? args->ifname : NULL, vrf_id_to_name(args->vrf_id));
+	if (a->vrf_id != b->vrf_id || a->family != b->family || !a->mhop != !b->mhop)
+		return false;
+	if (memcmp(&a->dst, &b->dst, sizeof(a->dst)) || memcmp(&a->src, &b->src, sizeof(a->src)))
+		return false;
+	if (a->mhop)
+		return true;
+	return a->ifnamelen == b->ifnamelen && memcmp(a->ifname, b->ifname, a->ifnamelen) == 0;
 }
 
 /*
- * bfdd holds one registration of the client per session, whatever number
- * of the client's users name the session: whether another user of the
- * session of bsp is installed, so that the registration is still held.
+ * bfdd holds one registration of the client per session: whether another
+ * installed user sends exactly the registration of bsp, so that it is still
+ * held. Users whose registrations differ are not counted together, even
+ * where bfdd would find one session for both.
  */
 static bool _bfd_sess_held_by_other(const struct bfd_session_params *bsp)
 {
 	const struct bfd_session_params *other;
-	struct bfd_key key, other_key;
 
-	bfd_session_arg_key(&bsp->args, &key);
 	TAILQ_FOREACH (other, &bsglobal.bsplist, entry) {
 		if (other == bsp || !other->installed)
 			continue;
-		/* only a user of the same peer can be on the session: cheap to rule out */
-		if (other->args.family != bsp->args.family ||
-		    memcmp(&other->args.dst, &bsp->args.dst, sizeof(bsp->args.dst)))
-			continue;
-		bfd_session_arg_key(&other->args, &other_key);
-		if (bfd_key_same(&key, &other_key))
+		if (bfd_session_arg_same_registration(&other->args, &bsp->args))
 			return true;
 	}
 	return false;
@@ -547,6 +552,13 @@ static void _bfd_sess_send(struct event *t)
 	/* Validate configuration before trying to send bogus data. */
 	if (!_bfd_sess_valid(bsp))
 		return;
+
+	/* Nothing goes out at shutdown: an uninstalled session is released here. */
+	if (bsglobal.shutting_down) {
+		if (bsp->lastev == BSE_UNINSTALL)
+			bsp->installed = false;
+		return;
+	}
 
 	if (bsp->lastev == BSE_INSTALL) {
 		bsp->args.command = bsp->installed ? ZEBRA_BFD_DEST_UPDATE
