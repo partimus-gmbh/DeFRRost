@@ -474,11 +474,42 @@ bool mgmt_load_line_reserved(const char *text)
 unsigned int mgmt_load_commit_events(const struct mgmt_load_commit_end *end,
 				     enum mgmt_load_run_event *ev)
 {
-	return 0;
+	static const enum mgmt_load_run_event prepare_ends[MGMT_LOAD_COMMIT_PREPARE_COUNT] = {
+		[MGMT_LOAD_COMMIT_PREPARED] = MGMT_LOAD_EV_PREPARED,
+		[MGMT_LOAD_COMMIT_REFUSED] = MGMT_LOAD_EV_PREPARE_REFUSAL,
+		[MGMT_LOAD_COMMIT_LOST] = MGMT_LOAD_EV_PREPARE_LOST_BEFORE,
+		[MGMT_LOAD_COMMIT_TIMEOUT] = MGMT_LOAD_EV_PREPARE_TIMEOUT,
+	};
+	static const enum mgmt_load_run_event apply_ends[MGMT_LOAD_APPLY_COUNT] = {
+		[MGMT_LOAD_APPLY_ACK] = MGMT_LOAD_EV_APPLY_ACK,
+		[MGMT_LOAD_APPLY_LOST] = MGMT_LOAD_EV_APPLY_LOST,
+		[MGMT_LOAD_APPLY_TIMEOUT] = MGMT_LOAD_EV_APPLY_TIMEOUT,
+		[MGMT_LOAD_APPLY_ERROR] = MGMT_LOAD_EV_APPLY_ERROR,
+	};
+	unsigned int n = 0;
+
+	if (!end->valid) {
+		ev[n++] = MGMT_LOAD_EV_INVALID;
+		return n;
+	}
+	ev[n++] = MGMT_LOAD_EV_VALID;
+	if (!end->changed) {
+		ev[n++] = MGMT_LOAD_EV_DIFF_EMPTY;
+		return n;
+	}
+	ev[n++] = MGMT_LOAD_EV_DIFF_CHANGED;
+	if (end->lost_validated)
+		ev[n++] = MGMT_LOAD_EV_PREPARE_LOST_AFTER;
+	ev[n++] = prepare_ends[end->prepare];
+	if (end->prepare == MGMT_LOAD_COMMIT_PREPARED)
+		ev[n++] = apply_ends[end->apply];
+	return n;
 }
 
 struct mgmt_load_backends mgmt_load_commit_named(const struct mgmt_load_commit_end *end,
 						 const struct mgmt_load_outcome *out)
 {
-	return (struct mgmt_load_backends){};
+	if (!out->names_backends)
+		return (struct mgmt_load_backends){};
+	return out->answer == MGMT_LOAD_REFUSED ? end->refusers : end->problems;
 }
