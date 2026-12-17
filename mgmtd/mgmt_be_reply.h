@@ -65,20 +65,12 @@ struct mgmt_be_reply_answer {
 /*
  * The decision over a reply of @kind for the transaction @txn_id in state
  * @state. @ended lists the @n_ended commits that mgmtd remembers for this
- * backend (mgmt_be_reply_end_remembers()), oldest first.
+ * backend (mgmt_be_reply_end()), oldest first.
  */
 extern struct mgmt_be_reply_answer mgmt_be_reply_decide(enum mgmt_be_reply_kind kind,
 							enum mgmt_be_reply_txn state,
 							uint64_t txn_id, const uint64_t *ended,
 							size_t n_ended);
-
-/*
- * A commit ends while the backend is in state @state: true when mgmtd
- * remembers the commit for the backend's reply. It is remembered until the
- * backend acknowledges the end (struct mgmt_be_reply_answer, acked) or its
- * connection goes.
- */
-extern bool mgmt_be_reply_end_remembers(enum mgmt_be_reply_txn state);
 
 /*
  * The most ended commits mgmtd remembers for one backend. A commit is

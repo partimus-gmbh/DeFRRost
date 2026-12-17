@@ -1071,7 +1071,6 @@ static void be_adapter_delete(struct mgmt_be_client_adapter *adapter)
 	}
 	darr_free_free(adapter->notify_xpaths);
 	darr_free_free(adapter->modules);
-	darr_free(adapter->ended_txns);
 	LIST_REMOVE(adapter, link);
 	event_cancel(&adapter->conn_init_ev);
 	msg_server_conn_delete(adapter->conn);

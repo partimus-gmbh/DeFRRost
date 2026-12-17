@@ -296,10 +296,16 @@ void txn_cfg_cleanup(struct txn_req *txn_req)
 		ccreq->proposed = 0;
 		FOREACH_BE_ADAPTER_BITS (id, adapter, clients) {
 			/* its reply may cross the end */
-			if (mgmt_be_reply_end_remembers(IS_IDBIT_SET(waited, id)
-								? MGMT_BE_REPLY_TXN_VALIDATE_WAIT
-								: MGMT_BE_REPLY_TXN_VALIDATE_DONE))
-				darr_push(adapter->ended_txns, txn_id);
+			if (mgmt_be_reply_end(&adapter->ended_txns,
+					      IS_IDBIT_SET(waited, id)
+						      ? MGMT_BE_REPLY_TXN_VALIDATE_WAIT
+						      : MGMT_BE_REPLY_TXN_VALIDATE_DONE,
+					      txn_id) == MGMT_BE_REPLY_END_CLOSE) {
+				_log_err("backend '%s' owes answers to more than %d ended commits, it is not serving: resetting connection",
+					 adapter->name, MGMT_BE_REPLY_ENDED_MAX);
+				msg_conn_disconnect(adapter->conn, false);
+				continue;
+			}
 			if (!txn_cfg_send_txn_delete(adapter, txn_id))
 				continue;
 			_dbg("Disconnect client: %s for txn-id: %" PRIu64
@@ -1017,10 +1023,10 @@ static struct txn_req_commit *txn_cfg_reply_check(uint64_t txn_id,
 	enum mgmt_be_reply_txn state = txn_cfg_reply_state(txn_id, adapter, &ccreq);
 	struct mgmt_be_reply_answer answer;
 
-	answer = mgmt_be_reply_decide(kind, state, txn_id, adapter->ended_txns,
-				      darr_len(adapter->ended_txns));
-	if (answer.acked)
-		darr_remove_n(adapter->ended_txns, 0, answer.acked);
+	answer = mgmt_be_reply_decide(kind, state, txn_id,
+				      mgmt_be_reply_ended_ids(&adapter->ended_txns),
+				      adapter->ended_txns.count);
+	mgmt_be_reply_ended_ack(&adapter->ended_txns, answer.acked);
 
 	switch (answer.verdict) {
 	case MGMT_BE_REPLY_TAKE:

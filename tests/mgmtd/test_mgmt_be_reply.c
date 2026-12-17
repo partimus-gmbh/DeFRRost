@@ -36,6 +36,8 @@
 /* transaction ids 1..MAXTXN, NEVER is an id the backend is never sent */
 #define MAXTXN 5
 #define NEVER  7
+/* the walk stays below the bound on remembered commits, named cases test it */
+_Static_assert(MAXTXN < MGMT_BE_REPLY_ENDED_MAX, "the walk reaches the bound");
 /* a request and its end or apply per commit: the queues never fill */
 #define QMAX	(2 * MAXTXN)
 #define BIT(id) ((uint8_t)(1u << (id)))
@@ -292,6 +294,17 @@ static void disconnect(struct state *s)
 	s->ended_waiting = s->seen_taken = s->answered = 0;
 }
 
+/* mgmtd's decision at the end of the commit, over the list the model keeps */
+static enum mgmt_be_reply_end model_end(const struct state *s, enum mgmt_be_reply_txn st)
+{
+	static struct mgmt_be_reply_ended e;
+
+	e.first = 0;
+	for (e.count = 0; e.count < s->n_ended; e.count++)
+		e.ids[e.count] = s->ended[e.count];
+	return mgmt_be_reply_end(&e, st, s->live);
+}
+
 /* The commit ends while it validates: the backend in it is sent the end. */
 static bool commit_end(struct state *s)
 {
@@ -300,8 +313,15 @@ static bool commit_end(struct state *s)
 
 		if (s->n_in >= QMAX)
 			return false;
-		if (mgmt_be_reply_end_remembers(st))
+		switch (model_end(s, st)) {
+		case MGMT_BE_REPLY_END_FORGET:
+			break;
+		case MGMT_BE_REPLY_END_REMEMBER:
 			s->ended[s->n_ended++] = s->live;
+			break;
+		case MGMT_BE_REPLY_END_CLOSE:
+			return false;
+		}
 		if (s->wait)
 			s->ended_waiting |= BIT(s->live);
 		push(s->in, &s->n_in, TO_DELETE, s->live, 0);

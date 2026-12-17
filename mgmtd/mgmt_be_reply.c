@@ -6,6 +6,8 @@
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
+#include <string.h>
+
 #include "mgmtd/mgmt_be_reply.h"
 
 const char *mgmt_be_reply_kind_name(enum mgmt_be_reply_kind kind)
@@ -102,18 +104,35 @@ struct mgmt_be_reply_answer mgmt_be_reply_decide(enum mgmt_be_reply_kind kind,
  * Only a commit that ends while it waits for the backend's validation can
  * get a reply after its end: mgmtd resets a backend it waits for in the
  * apply, and a backend that answered sends nothing more for the commit.
+ * The remembered commits are moved to the front of the array only when the
+ * next one would not fit behind them, so each moves at most once per pass
+ * through the array.
  */
-bool mgmt_be_reply_end_remembers(enum mgmt_be_reply_txn state)
-{
-	return state == MGMT_BE_REPLY_TXN_VALIDATE_WAIT;
-}
-
 enum mgmt_be_reply_end mgmt_be_reply_end(struct mgmt_be_reply_ended *ended,
 					 enum mgmt_be_reply_txn state, uint64_t txn_id)
 {
-	return MGMT_BE_REPLY_END_FORGET;
+	if (state != MGMT_BE_REPLY_TXN_VALIDATE_WAIT)
+		return MGMT_BE_REPLY_END_FORGET;
+	if (ended->count == MGMT_BE_REPLY_ENDED_MAX) {
+		ended->first = 0;
+		ended->count = 0;
+		return MGMT_BE_REPLY_END_CLOSE;
+	}
+	if (ended->first + ended->count == MGMT_BE_REPLY_ENDED_MAX) {
+		memmove(ended->ids, ended->ids + ended->first,
+			ended->count * sizeof(ended->ids[0]));
+		ended->first = 0;
+	}
+	ended->ids[ended->first + ended->count++] = txn_id;
+	return MGMT_BE_REPLY_END_REMEMBER;
 }
 
 void mgmt_be_reply_ended_ack(struct mgmt_be_reply_ended *ended, size_t n)
 {
+	if (n > ended->count)
+		n = ended->count;
+	ended->first += n;
+	ended->count -= n;
+	if (!ended->count)
+		ended->first = 0;
 }

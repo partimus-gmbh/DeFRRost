@@ -13,6 +13,7 @@
 #include "mgmt_be_client.h"
 #include "mgmt_msg.h"
 #include "mgmt_defines.h"
+#include "mgmtd/mgmt_be_reply.h"
 #include "mgmtd/mgmt_ds.h"
 #include "queue.h"
 
@@ -75,10 +76,9 @@ struct mgmt_be_client_adapter {
 	bool cfg_init_sent;
 	/*
 	 * Commits mgmtd ended while it waited for this backend's validation,
-	 * oldest first, until the backend acknowledged the end (darr, see
-	 * mgmtd/mgmt_be_reply.h): their replies may still come.
+	 * until the backend acknowledged the end: their replies may still come.
 	 */
-	uint64_t *ended_txns;
+	struct mgmt_be_reply_ended ended_txns;
 
 	LIST_ENTRY(mgmt_be_client_adapter) link;
 };
