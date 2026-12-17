@@ -344,6 +344,7 @@ tests/staticd/test_static_model_rules.c
 tests/staticd/test_static_publisher.c
 tests/vrrpd/test_vrrp_vrid.c
 tests/vtysh/test_vtysh_deliver.c
+tests/vtysh/test_vtysh_load.c
 tests/zebra/test_fec_label.c
 tests/zebra/test_label_chunks.c
 tests/zebra/test_netlink_dplane.c
@@ -364,6 +365,8 @@ vrrpd/vrrp_vrid.c
 vrrpd/vrrp_vrid.h
 vtysh/vtysh_deliver.c
 vtysh/vtysh_deliver.h
+vtysh/vtysh_load.c
+vtysh/vtysh_load.h
 vtysh/vtysh_mdcli.c
 vtysh/vtysh_mdcli.h
 zebra/netlink_reply.c
