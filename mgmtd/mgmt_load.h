@@ -88,6 +88,7 @@ enum mgmt_load_apply {
 	MGMT_LOAD_APPLY_ACK,
 	MGMT_LOAD_APPLY_LOST,	 /* a backend went during the apply */
 	MGMT_LOAD_APPLY_TIMEOUT, /* a backend did not acknowledge in time */
+	MGMT_LOAD_APPLY_ERROR,	 /* a backend acknowledged with an error */
 	MGMT_LOAD_APPLY_COUNT,
 };
 

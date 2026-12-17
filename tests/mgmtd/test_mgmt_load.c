@@ -830,6 +830,17 @@ static bool case_merge_with_problems(void)
 	       o.gate == MGMT_GATE_MERGE_COMMITTED;
 }
 
+static bool case_apply_error(void)
+{
+	struct mgmt_load_input in = good;
+	struct mgmt_load_outcome o;
+
+	in.apply = MGMT_LOAD_APPLY_ERROR;
+	o = run(in);
+	return o.answer == MGMT_LOAD_COMMITTED_WITH_PROBLEMS && o.names_backends &&
+	       o.data == MGMT_LOAD_DATA_PUBLISH && o.history && o.gate == MGMT_GATE_WITH_PROBLEMS;
+}
+
 static bool case_malformed(void)
 {
 	struct mgmt_load_input in = good;
@@ -905,6 +916,7 @@ static const struct {
 	{ "a direct line fails after an unchanged load", case_direct_fails_unchanged },
 	{ "a load without its direct lines", case_reload_no_direct },
 	{ "a merge with a late backend", case_merge_with_problems },
+	{ "an apply acknowledged with an error", case_apply_error },
 	{ "a malformed request", case_malformed },
 	{ "a refused boot load, then a replace", case_refused_boot_then_replace },
 	{ "busy, then the timer", case_busy_then_timer },

@@ -49,6 +49,7 @@ CASES = [
     "a direct line fails after an unchanged load",
     "a load without its direct lines",
     "a merge with a late backend",
+    "an apply acknowledged with an error",
     "a malformed request",
     "a refused boot load, then a replace",
     "busy, then the timer",
