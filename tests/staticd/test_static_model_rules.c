@@ -197,6 +197,8 @@ static const char every_kind[] = TREE(SERVICES(L3VPN("default", "",
 	      "\"route\": [" "{\"prefix\": \"10.0.0.0/8\", \"gateway\": [{\"address\": \"192.0.2.1\"}, " " {\"address\": \"192.0.2.2\", \"weight\": 2, \"tag\": 7}], " " \"blackhole\": {\"action\": \"reject\", \"distance\": 250}}, " "{\"prefix\": \"2001:db8:1::/48\", \"gateway-on-interface\": [" " {\"address\": \"fe80::1\", \"interface\": \"eth0\"}, " " {\"address\": \"fe80::1\", \"interface\": \"eth1\", \"onlink\": true}]}, " "{\"prefix\": \"198.51.100.0/24\", \"gateway\": [{\"address\": \"2001:db8::1\", \"label\": [16001, 16002]}]}, " "{\"prefix\": \"203.0.113.0/24\", \"interface\": [{\"name\": \"eth2\", \"distance\": 10, \"metric\": 5}]}, " "{\"prefix\": \"10.9.0.0/16\", \"gateway\": [{\"address\": \"10.200.0.1\", \"l3vpn\": \"T1\", \"color\": 3}]}, " "{\"prefix\": \"192.0.2.0/24\", \"interface\": [{\"name\": \"sr0\", \"srv6\": {" " \"segment\": [\"fcbb:bbbb:1:2:3:4:5:6\", \"fcbb:bbbb:7:8:fe00::\"], " " \"encap-behavior\": \"h-encaps-red\", \"encap-source\": \"2001:db8:dead:4::1\"}}]}, " "{\"prefix\": \"2001:db8:5::/48\", \"gateway\": [{\"address\": \"2001:db8::5\", " " \"srv6\": {\"segment\": [\"2001:db8:aa::1\"]}}]}], \"table\": [{\"id\": 100, " ROUTE("0.0.0.0/0", GATEWAY("192.0.2.9")) "}], \"source-specific-route\": [{\"prefix\": \"2001:db8:6::/48\", " " \"source-prefix\": \"2001:db8:7::/48\", " GATEWAY("2001:db8::6") "}], \"multicast-route\": [{\"prefix\": \"192.0.2.0/24\", " GATEWAY("192.0.2.254") "}, " " {\"prefix\": \"2001:db8:8::/48\", \"interface\": [{\"name\": \"eth3\"}]}]") ", " L3VPN("T1", ", \"vrf\": \"t1\"",
 	      "\"route\": [{\"prefix\": \"10.0.0.0/8\", " BLACKHOLE "}, " "{\"prefix\": \"0.0.0.0/0\", \"gateway\": [{\"address\": \"192.0.2.1\", \"l3vpn\": \"default\"}]}]")));
 
+#define SOURCE_PREFIX_LENGTH "A source-specific route has a source prefix of length 1 or more."
+
 static const struct {
 	const char *name;
 	const char *json;
@@ -232,6 +234,12 @@ static const struct {
 	{ "schema: an IPv6 multicast route over an IPv4 gateway",
 	  DFLT("\"multicast-route\": [{\"prefix\": \"2001:db8:c::/48\", " GATEWAY("192.0.2.1") "}]"),
 	  "An IPv6 route takes IPv6 gateways only." },
+	{ "schema: a source-specific route from a source prefix of length 0",
+	  DFLT("\"source-specific-route\": [{\"prefix\": \"2001:db8:a::/48\", \"source-prefix\": \"::/0\", " BLACKHOLE "}]"),
+	  SOURCE_PREFIX_LENGTH },
+	{ "schema: a source-specific route from a source prefix of length 0 with bits set",
+	  DFLT("\"source-specific-route\": [{\"prefix\": \"2001:db8:a::/48\", \"source-prefix\": \"2001:db8:b::/0\", " BLACKHOLE "}]"),
+	  SOURCE_PREFIX_LENGTH },
 	{ "schema: an IPv4 source-specific route",
 	  DFLT("\"source-specific-route\": [{\"prefix\": \"10.0.0.0/8\", \"source-prefix\": \"2001:db8:b::/48\", " BLACKHOLE "}]"),
 	  "\"10.0.0.0/8\" does not match" },
@@ -310,6 +318,8 @@ static void schema_cases(void)
 	schema_ok("schema: a gateway on an interface by an upper case link-local address",
 		  DFLT(ROUTE("2001:db8:9::/48",
 			     "\"gateway-on-interface\": [{\"address\": \"FE80::2\", \"interface\": \"eth0\"}]")));
+	schema_ok("schema: a source-specific route from a source prefix of length 1",
+		  DFLT("\"source-specific-route\": [{\"prefix\": \"2001:db8:a::/48\", \"source-prefix\": \"8000::/1\", " BLACKHOLE "}]"));
 	for (size_t i = 0; i < array_size(schema_refusals); i++)
 		schema_refused(schema_refusals[i].name, schema_refusals[i].json,
 			       schema_refusals[i].want);

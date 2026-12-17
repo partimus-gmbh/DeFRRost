@@ -12,6 +12,7 @@ class TestStaticModelRules(frrtest.TestMultiOut):
 CASES = [
     "schema: every kind of route and next hop",
     "schema: a gateway on an interface by an upper case link-local address",
+    "schema: a source-specific route from a source prefix of length 1",
     "schema: a route without next hop",
     "schema: a multicast route without next hop",
     "schema: a source-specific route without next hop",
@@ -22,6 +23,8 @@ CASES = [
     "schema: an IPv6 route over an IPv4 gateway on an interface",
     "schema: a source-specific route over an IPv4 gateway",
     "schema: an IPv6 multicast route over an IPv4 gateway",
+    "schema: a source-specific route from a source prefix of length 0",
+    "schema: a source-specific route from a source prefix of length 0 with bits set",
     "schema: an IPv4 source-specific route",
     "schema: a leak into an l3vpn that does not exist",
     "schema: a zoned gateway",
