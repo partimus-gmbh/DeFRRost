@@ -134,6 +134,8 @@ mgmtd/mgmt_conf_files.c
 mgmtd/mgmt_conf_files.h
 mgmtd/mgmt_edit_way.c
 mgmtd/mgmt_edit_way.h
+mgmtd/mgmt_load.c
+mgmtd/mgmt_load.h
 mgmtd/mgmt_mdcli.c
 mgmtd/mgmt_mdcli.h
 mgmtd/mgmt_mdcli_load.c
@@ -320,6 +322,7 @@ tests/lib/test_zclient_vrf_default.c
 tests/mgmtd/test_mgmt_be_reply.c
 tests/mgmtd/test_mgmt_conf_files.c
 tests/mgmtd/test_mgmt_edit_way.c
+tests/mgmtd/test_mgmt_load.c
 tests/mgmtd/test_mgmt_owner.c
 tests/pathd/test_srte_policy_name.c
 tests/staticd/test_static_model_bfd_session.c

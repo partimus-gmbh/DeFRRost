@@ -47,3 +47,16 @@ tests_mgmtd_test_mgmt_conf_files_SOURCES = \
 	mgmtd/mgmt_conf_files.c \
 	# end
 EXTRA_DIST += tests/mgmtd/test_mgmt_conf_files.py
+
+if MGMTD
+check_PROGRAMS += tests/mgmtd/test_mgmt_load
+endif
+tests_mgmtd_test_mgmt_load_CFLAGS = $(TESTS_CFLAGS)
+tests_mgmtd_test_mgmt_load_CPPFLAGS = $(TESTS_CPPFLAGS)
+# the decisions alone: they call nothing of libfrr
+tests_mgmtd_test_mgmt_load_LDADD =
+tests_mgmtd_test_mgmt_load_SOURCES = \
+	tests/mgmtd/test_mgmt_load.c \
+	mgmtd/mgmt_load.c \
+	# end
+EXTRA_DIST += tests/mgmtd/test_mgmt_load.py
