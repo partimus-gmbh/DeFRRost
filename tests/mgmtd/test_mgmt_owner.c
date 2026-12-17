@@ -586,6 +586,9 @@ static struct mgmt_owner_effects end_row(const struct mgmt_owner *pre,
 			else if (sp->fail == FP_RUNNING ||
 				 (sp->fail == FP_RUNNING_IF_UNLOCK && op->unlock))
 				fx.restore_running = op->engines;
+		} else if (sp->kind == K_APPLY && result == MGMT_OWNER_NO_CHANGE) {
+			/* unchanged: running over the candidate, every origin */
+			fx.discard = op->engines;
 		} else if (sp->kind == K_ABORT && result == MGMT_OWNER_OK) {
 			fx.discard = op->engines;
 		}
@@ -731,6 +734,14 @@ static void model_effects(const struct wstate *pre, const struct mgmt_owner_even
 	bool end = ev->type == MGMT_OWNER_END && ans->verdict == MGMT_OWNER_ADMIT;
 	const struct spec *sp = &specs[pre->o.op.origin];
 
+	/*
+	 * An apply that changed nothing: what was staged on its engines at its
+	 * admission, its own edit included, equals running.
+	 */
+	if (end && ev->result == MGMT_OWNER_NO_CHANGE && sp->kind == K_APPLY) {
+		dirty &= ~pre->o.op.engines;
+		own &= ~pre->o.op.engines;
+	}
 
 	/* the target is what was staged at the admission, with the op's own edit */
 	if (after & acc)
@@ -2127,9 +2138,29 @@ static bool seq_no_change(struct seq *q)
 	ADMIT(q, e_edit(MGMT_OWNER_VTY_ONE, ENG_L, false), S1);
 	ADMIT(q, e_done(0, true, true), S1);
 	ADMIT(q, e_end(MGMT_OWNER_NO_CHANGE), NOS);
-	EXPECT(q, !fx_data(&q->fx) && q->fx.result == MGMT_OWNER_NO_CHANGE);
+	/* running over the candidate's engine: no flag or default left to differ */
+	EXPECT(q, q->fx.discard == ENG_L && !q->fx.accept && !q->fx.set_running &&
+			  !q->fx.restore_running && q->fx.result == MGMT_OWNER_NO_CHANGE);
 	EXPECT(q, q->fx.released ==
 			  (CBIT(MGMT_OWNER_CELL(CAND, LEG)) | CBIT(MGMT_OWNER_CELL(RUN, LEG))));
+	/* every origin that commits: a native apply, the MD-CLI, an edit with commit, a load */
+	native_locks(q, S1, MD);
+	stage(q, S1, MGMT_OWNER_NATIVE_EDIT, ENG_M);
+	ADMIT(q, e_commit(MGMT_OWNER_NATIVE_APPLY, MD, false), S1);
+	ADMIT(q, e_end(MGMT_OWNER_NO_CHANGE), NOS);
+	EXPECT(q, q->fx.discard == ENG_M && !q->ws.dirty && !q->ws.o.differ);
+	ADMIT(q, e_unlock(CAND, MD), S1);
+	ADMIT(q, e_unlock(RUN, MD), S1);
+	ADMIT(q, e_commit(MGMT_OWNER_MDCLI_COMMIT, 0, false), S2);
+	ADMIT(q, e_end(MGMT_OWNER_NO_CHANGE), NOS);
+	EXPECT(q, q->fx.discard == ENG_M);
+	ADMIT(q, e_edit(MGMT_OWNER_NATIVE_EDIT_COMMIT, ENG_ALL, false), S3);
+	ADMIT(q, e_done(ENG_ALL, true, true), S3);
+	ADMIT(q, e_end(MGMT_OWNER_NO_CHANGE), NOS);
+	EXPECT(q, q->fx.discard == ENG_ALL && !q->ws.dirty && !q->ws.o.differ);
+	ADMIT(q, e_commit(MGMT_OWNER_LOAD, 0, false), S1);
+	ADMIT(q, e_end(MGMT_OWNER_NO_CHANGE), NOS);
+	EXPECT(q, q->fx.discard == ENG_ALL && !q->fx.accept && !q->fx.set_running);
 	/* a validation is no change either way */
 	ADMIT(q, e_commit(MGMT_OWNER_MDCLI_VALIDATE, 0, false), S2);
 	ADMIT(q, e_end(MGMT_OWNER_OK), NOS);
@@ -2273,7 +2304,7 @@ static bool seq_load_one_op(struct seq *q)
 	ADMIT(q, e_commit(MGMT_OWNER_LOAD, 0, false), S2);
 	EXPECT(q, q->fx.taken == (ALL_CELLS & ~CBIT(MGMT_OWNER_CELL(CAND, LEG))));
 	ADMIT(q, e_end(MGMT_OWNER_NO_CHANGE), NOS);
-	EXPECT(q, !fx_data(&q->fx) && !q->ws.o.differ &&
+	EXPECT(q, q->fx.discard == ENG_ALL && !q->ws.o.differ &&
 			  q->fx.released == (ALL_CELLS & ~CBIT(MGMT_OWNER_CELL(CAND, LEG))));
 	EXPECT(q, cells_naming(&q->ws.o, ids[S2]) == CBIT(MGMT_OWNER_CELL(CAND, LEG)));
 	/* a load waits for another session's lock */
@@ -2693,9 +2724,8 @@ static bool seq_mark_no_change_abort(struct seq *q)
 	stage(q, S1, MGMT_OWNER_MDCLI_EDIT, ENG_M);
 	ADMIT(q, e_commit(MGMT_OWNER_MDCLI_COMMIT, 0, false), S1);
 	ADMIT(q, e_end(MGMT_OWNER_NO_CHANGE), NOS);
-	/* the commit compared what validation made of the candidate, not the candidate */
-	EXPECT(q, q->ws.o.differ == ENG_M);
-	ADMIT(q, e_clean(ENG_M), NOS);
+	/* running over the candidate: nothing left to differ */
+	EXPECT(q, q->fx.discard == ENG_M && !q->ws.o.differ);
 	native_locks(q, S2, MD);
 	stage(q, S2, MGMT_OWNER_NATIVE_EDIT, ENG_M);
 	EXPECT(q, q->ws.o.differ == ENG_M);
@@ -2754,7 +2784,7 @@ static const struct {
 	{ "the mark of an MD-CLI edit, its commit and a reset", seq_mark_commit_reset },
 	{ "a failed edit leaves the mark as it was", seq_mark_failed_edit },
 	{ "an equal candidate clears the mark outside an op", seq_mark_equal },
-	{ "a commit without change keeps the mark, an abort clears it", seq_mark_no_change_abort },
+	{ "a commit without change and an abort clear the mark", seq_mark_no_change_abort },
 	{ "the dropped lines of a load clear the mark", seq_mark_load_drop },
 };
 

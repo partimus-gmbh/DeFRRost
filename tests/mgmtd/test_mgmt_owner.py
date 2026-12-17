@@ -60,7 +60,7 @@ SEQUENCES = [
     "the mark of an MD-CLI edit, its commit and a reset",
     "a failed edit leaves the mark as it was",
     "an equal candidate clears the mark outside an op",
-    "a commit without change keeps the mark, an abort clears it",
+    "a commit without change and an abort clear the mark",
     "the dropped lines of a load clear the mark",
 ]
 
