@@ -1089,6 +1089,50 @@ static bool check_reserved(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* The section's divider                                               */
+/* ------------------------------------------------------------------ */
+
+static bool check_divider(void)
+{
+	static const struct {
+		const char *line;
+		bool divider, replace_merge;
+	} lines[] = {
+		{ "yang-config json", true, false },
+		{ "yang-config json replace", true, true },
+		{ "yang-config json  replace  ", true, true },
+		{ "yang-config json\t", true, false },
+		{ "yang-config json merge", false, false },
+		{ "yang-config json replace now", false, false },
+		{ "yang-config json replaced", false, false },
+		{ "yang-config jsonreplace", false, false },
+		{ "yang-config xml", false, false },
+		{ "yang-config  json", false, false },
+		{ " yang-config json", false, false },
+		{ "", false, false },
+	};
+	unsigned long hits = 0;
+
+	for (size_t i = 0; i < array_size(lines); i++)
+		for (int mode = 0; mode < MGMT_LOAD_MODE_COUNT; mode++) {
+			bool replace = !lines[i].replace_merge;
+			bool divider = mgmt_load_section_divider(lines[i].line, mode, &replace);
+
+			if (divider == lines[i].divider &&
+			    (!divider ||
+			     replace == (mode == MGMT_LOAD_REPLACE || lines[i].replace_merge)))
+				continue;
+			if (!hits)
+				printf("  first: \"%s\" in %s\n", lines[i].line,
+				       mode == MGMT_LOAD_MERGE ? "merge" : "replace");
+			hits++;
+		}
+	printf("section, the divider and its replace word, nothing else: %s\n",
+	       hits ? "failed" : "OK");
+	return !hits;
+}
+
+/* ------------------------------------------------------------------ */
 /* The direct lines                                                    */
 /* ------------------------------------------------------------------ */
 
@@ -1241,5 +1285,6 @@ int main(void)
 	ok &= walk_commit_ends();
 	ok &= check_reserved();
 	ok &= walk_direct();
+	ok &= check_divider();
 	return ok ? 0 : 1;
 }

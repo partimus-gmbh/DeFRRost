@@ -484,6 +484,12 @@ bool mgmt_load_line_reserved(const char *text)
 	return strstr(text, "| ") != NULL;
 }
 
+bool mgmt_load_section_divider(const char *line, enum mgmt_load_mode mode, bool *replace)
+{
+	*replace = mode == MGMT_LOAD_REPLACE;
+	return true;
+}
+
 unsigned int mgmt_load_commit_events(const struct mgmt_load_commit_end *end,
 				     enum mgmt_load_run_event *ev)
 {

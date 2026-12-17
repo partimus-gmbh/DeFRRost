@@ -14,8 +14,9 @@ come before it as "% ..." lines. Each case checks the answer, the code of
 the command and what running and the candidate hold afterwards: a replace,
 a merge (with a leaf mgmtd applies itself), a load that changes nothing,
 a refused line, a dirty candidate, a busy load, a sender that goes after
-its submit, the direct lines run, skipped and failing, and mgmtd ending
-inside the commit of a load.
+its submit, the direct lines run, skipped and failing, a YANG section that
+replaces the model-driven part in a merge and one that merges, and mgmtd
+ending inside the commit of a load.
 """
 
 import base64
@@ -95,7 +96,7 @@ def skip_on_failure(tgen):
         pytest.skip(tgen.errors)
 
 
-def payload(lines, section=None):
+def payload(lines, section=None, divider="yang-config json"):
     """The payload of lines (text, or (kind, text) for an exit vtysh wrote),
     numbered from 1, and the YANG section behind its divider."""
     out, n = b"", 0
@@ -106,7 +107,7 @@ def payload(lines, section=None):
         n += 1
         out += b"%d f %s\n" % (n, line.encode())
     if section is not None:
-        out += b"%d s yang-config json\n" % (n + 1) + section.encode()
+        out += b"%d s %s\n" % (n + 1, divider.encode()) + section.encode()
     return out
 
 
@@ -353,6 +354,64 @@ def test_direct_lines(tgen):
     assert answer == "load-answer committed-with-problems line=3", text
     assert code == 1, text
     assert descriptions(r1) == {"r1-eth0": "fails"}
+
+
+def services(node):
+    "The l3vpn names of running's model-driven part, sorted."
+    tree = datastore(node, "running", "/frr-services:services")
+    return sorted(
+        e["name"] for e in tree.get("frr-services:services", {}).get("l3vpn", [])
+    )
+
+
+def l3vpn_section(*names):
+    return json.dumps(
+        {
+            "frr-services:services": {
+                "l3vpn": [{"name": n, "vrf": n.lower()} for n in names]
+            }
+        }
+    )
+
+
+def test_section_replaces_in_a_merge(tgen):
+    """A merge whose section's divider says replace replaces the
+    model-driven part with the section, an empty one removes it: the
+    classic part stays as running and the lines have it."""
+    r1 = tgen.gears["r1"]
+    data = payload(replace_text("kept"), l3vpn_section("S1"))
+    code, answer, text = load(r1, data, mode="merge")
+    assert answer == "load-answer committed", text
+    assert services(r1) == ["S1"], text
+    assert descriptions(r1)["r1-eth0"] == "kept", text
+    classic = descriptions(r1)
+
+    data = payload([], "{}", divider="yang-config json replace")
+    code, answer, text = load(r1, data, mode="merge")
+    assert answer == "load-answer committed", text
+    assert services(r1) == [], "the model-driven part stayed"
+    assert descriptions(r1) == classic, "the classic part changed"
+    same_candidate(r1)
+
+
+def test_section_merges_in_a_merge(tgen):
+    """A merge whose section's divider has no replace word merges the
+    section into the model-driven part. A divider with another word
+    refuses the load as a section refusal: running stays."""
+    r1 = tgen.gears["r1"]
+    classic = replace_text("merged")
+    for lines, name, want in ((classic, "S2", ["S2"]), ([], "S3", ["S2", "S3"])):
+        code, answer, text = load(r1, payload(lines, l3vpn_section(name)), mode="merge")
+        assert answer == "load-answer committed", text
+        assert services(r1) == want, text
+    assert descriptions(r1)["r1-eth0"] == "merged", "the classic part changed"
+
+    data = payload([], "{}", divider="yang-config json merge")
+    code, answer, text = load(r1, data, mode="merge")
+    assert answer == "load-answer refused reason=section", text
+    assert code != 0, text
+    assert services(r1) == ["S2", "S3"]
+    assert descriptions(r1)["r1-eth0"] == "merged"
 
 
 def test_mgmtd_ends_inside_a_load(tgen):

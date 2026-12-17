@@ -202,6 +202,15 @@ extern bool mgmt_load_answer(const struct mgmt_load_outcome *out,
 			     const struct mgmt_load_facts *facts, struct config_load_answer *a);
 
 /*
+ * The divider of a load's YANG section, its line as the file had it: false
+ * when it is no divider (lib/model_driven.h), which refuses the load. Else
+ * *replace: the section replaces the model-driven engine of the target, as
+ * the divider's replace word or a load of mode replace asks. Else it merges
+ * into it.
+ */
+extern bool mgmt_load_section_divider(const char *line, enum mgmt_load_mode mode, bool *replace);
+
+/*
  * A line the classic executor does not take as configuration: the first
  * word `do`, or a pipe action ("| "). A load refuses it before staging.
  */

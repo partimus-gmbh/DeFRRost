@@ -55,3 +55,4 @@ DIRECT_CHECKS = [
 
 for check in DIRECT_CHECKS:
     TestMgmtLoadRun.okfail("direct lines, %s: " % check)
+TestMgmtLoadRun.okfail("section, the divider and its replace word, nothing else: ")
