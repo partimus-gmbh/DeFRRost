@@ -71,6 +71,12 @@ struct bfd_session_params {
 	struct bfd_session_arg args;
 	/** Contains the session state. */
 	struct bfd_session_status bss;
+	/**
+	 * The registration changed since the user's last report: the state
+	 * the user heard last, the previous state of its next report.
+	 */
+	bool changed;
+	enum bfd_session_state heard;
 	/** Protocol implementation status update callback. */
 	bsp_status_update updatecb;
 	/** Called after the session's registration changed, optional. */
@@ -650,7 +656,8 @@ void bfd_sess_free(struct bfd_session_params **bsp)
  * (bfd_session_arg_same_registration()) ends the old one first, forgets
  * the state bfdd reported for it and tells the user, after installing the
  * session again where reinstall asks for it and the user had asked for an
- * install. Settings are only taken: the next install sends them.
+ * install. The state the user heard last stays the previous state of its
+ * next report. Settings are only taken: the next install sends them.
  */
 static void bfd_sess_args_set(struct bfd_session_params *bsp, const struct bfd_session_arg *args,
 			      bool reinstall)
@@ -663,6 +670,10 @@ static void bfd_sess_args_set(struct bfd_session_params *bsp, const struct bfd_s
 	bsp->args = *args;
 	if (same)
 		return;
+	if (!bsp->changed) {
+		bsp->changed = true;
+		bsp->heard = bsp->bss.state;
+	}
 	bsp->bss.state = BSS_UNKNOWN;
 	bsp->bss.previous_state = BSS_UNKNOWN;
 	if (reinstall && requested)
@@ -1017,9 +1028,37 @@ int zclient_bfd_session_replay(ZAPI_CALLBACK_ARGS)
 	return 0;
 }
 
+/* What becomes of a state bfdd reports for a session. */
+struct bfd_report_effect {
+	/* the user gets the report */
+	bool deliver;
+	/* the report's previous state */
+	enum bfd_session_state previous;
+};
+
+/*
+ * A state bfdd reports for a session lib holds in state current. The user
+ * heard current last, or, when the registration changed since its last
+ * report (changed), heard: the state it heard before the first change.
+ * That is the report's previous state, across changes of the registration
+ * too, so a user sees the transitions bfdd reports for its session whatever
+ * the registration it is sent with. The report reaches the user when it is
+ * new to lib or to the user.
+ */
+static struct bfd_report_effect bfd_report_decide(enum bfd_session_state current, bool changed,
+						  enum bfd_session_state heard, int reported)
+{
+	struct bfd_report_effect effect;
+
+	effect.previous = changed ? heard : current;
+	effect.deliver = (int)current != reported || (int)effect.previous != reported;
+	return effect;
+}
+
 int zclient_bfd_session_update(ZAPI_CALLBACK_ARGS)
 {
 	struct bfd_session_params *bsp, *bspn;
+	struct bfd_report_effect effect;
 	size_t sessions_updated = 0;
 	struct interface *ifp;
 	int remote_cbit = false;
@@ -1106,12 +1145,13 @@ int zclient_bfd_session_update(ZAPI_CALLBACK_ARGS)
 		    && memcmp(&sp.u, &i6a_zero, addrlen) != 0
 		    && memcmp(&bsp->args.src, &sp.u, addrlen) != 0)
 			continue;
-		/* No session state change. */
-		if ((int)bsp->bss.state == state)
+		effect = bfd_report_decide(bsp->bss.state, bsp->changed, bsp->heard, state);
+		if (!effect.deliver)
 			continue;
 
+		bsp->changed = false;
 		bsp->bss.last_event = now;
-		bsp->bss.previous_state = bsp->bss.state;
+		bsp->bss.previous_state = effect.previous;
 		bsp->bss.state = state;
 		bsp->bss.remote_cbit = remote_cbit;
 		bsp->updatecb(bsp, &bsp->bss, bsp->arg);

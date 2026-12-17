@@ -79,7 +79,10 @@ enum bfd_session_state {
 struct bfd_session_status {
 	/** Current session state. */
 	enum bfd_session_state state;
-	/** Previous session state. */
+	/**
+	 * Previous session state: the state the user heard last, also when
+	 * the session's registration changed since.
+	 */
 	enum bfd_session_state previous_state;
 	/** Remote Control Plane Independent bit state. */
 	bool remote_cbit;
@@ -114,8 +117,10 @@ struct bfd_session_params *bfd_sess_new(bsp_status_update updatecb, void *args);
  * interface of a single hop session), by a setter or by lib itself when
  * the automatic source changed or was lost. The old registration has been
  * ended, the session's state is unknown again, and a session lib changed
- * by itself is installed again if it was to be installed. The callback
- * must not free the session.
+ * by itself is installed again if it was to be installed. The first report
+ * after the change reaches the user also when it repeats the state the
+ * user heard last, which is its previous state. The callback must not
+ * free the session.
  *
  * \param bsp BFD session parameters.
  * \param arg application independent data given to `bfd_sess_new`.
