@@ -4,13 +4,13 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-Every daemon takes its host name, its logging and its key chains from
-mgmtd, whether mgmtd reads its file (zebra, staticd, isisd) or not (ospfd,
-ospf6d, ldpd, sharpd), and keeps no copy of its own that vtysh writes.
+Every daemon takes its name, its logging and its key chains from mgmtd
+(frr-system, frr-key-chain), whether mgmtd reads its file (zebra, staticd,
+isisd) or not (ospfd, ospf6d, ldpd, sharpd), and vtysh writes them once.
 
 r1 runs mgmtd, zebra, staticd, isisd, ospfd, ospf6d, ldpd and sharpd. Its
 interface authenticates OSPFv2 and OSPFv3 with the key chain KC, which the
-tests give to mgmtd alone (vtysh -d mgmtd). r2 holds KC in its frr.conf.
+tests commit in the MD-CLI. r2 holds KC in its frr.conf.
 ldpd's children (lde, ldpe) log through the parent: the hellos ldpe sends
 show in the log file that mgmtd names.
 
@@ -22,10 +22,9 @@ import os
 import time
 
 import pytest
-from lib import topotest, vty_recorder
-from lib.mgmt_edit import _client, config_loads_ok, vtysh_ok
+from lib import key_chain_config, system_config, topotest
+from lib.mgmt_edit import config_loads_ok
 from lib.topogen import Topogen, get_topogen
-from lib.topolog import logger
 from munet.testing.util import retry
 
 pytestmark = [
@@ -44,13 +43,6 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 DAEMONS = ["mgmtd", "zebra", "staticd", "isisd", "ospfd", "ospf6d", "ldpd", "sharpd"]
 KEY_CHAIN_DAEMONS = ["mgmtd", "isisd", "ospfd", "ospf6d"]
 CLIENTS = ["ospfd", "ospf6d", "ldpd", "sharpd"]
-KEY = """key chain KC
- key 1
-  key-string %s
-  cryptographic-algorithm hmac-sha-256
- exit
-exit
-"""
 # what ldpe logs for each hello it sends on r1-eth0
 HELLO_SENT = "discovery[send]: iface r1-eth0"
 
@@ -68,47 +60,15 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def mgmtd_config(router, text):
-    """Configure mgmtd of router alone with text, from configure terminal
-    on: no other daemon gets the lines from vtysh."""
-    fname = topotest.get_file("configure terminal\n" + text)
-    try:
-        status, out = _client(router, "vtysh -d mgmtd < %s" % fname)
-    finally:
-        os.unlink(fname)
-    vtysh_ok(router, "configuration of mgmtd", status, out)
+def set_key(router, secret):
+    "Commit KC with key 1 of secret in the MD-CLI of router."
+    lines = key_chain_config.key("KC", 1, algorithm="hmac-sha-256", string=secret)
+    key_chain_config.commit(router, lines)
 
 
-def running(router, daemon):
-    "The running configuration daemon shows, as lines."
-    return router.vtysh_cmd("show running-config", daemon=daemon).splitlines()
-
-
-def hostnames(router, daemon):
-    return [line for line in running(router, daemon) if line.startswith("hostname ")]
-
-
-def hostname_expected(router, daemon, name):
-    """The hostname lines daemon shows when mgmtd holds name: with none
-    set, mgmtd shows none and the others the system's name, which is the
-    router's."""
-    if name is None:
-        return [] if daemon == "mgmtd" else ["hostname " + router.name]
-    return ["hostname " + name]
-
-
-@retry(retry_timeout=30, retry_sleep=0.5)
-def wait_hostname(router, daemons, name):
-    "Each of daemons shows the host name for name (hostname_expected())."
-    have = {d: hostnames(router, d) for d in daemons}
-    wrong = {d: h for d, h in have.items() if h != hostname_expected(router, d, name)}
-    return None if not wrong else "not hostname %s: %s" % (name, wrong)
-
-
-def key_strings(router, daemon):
-    """The key strings of key chain KC in daemon's own running configuration
-    by key id (a string), None where daemon holds no KC. A failed or malformed show
-    fails the test: vtysh exits 0 for a warning."""
+def running_json(router, daemon):
+    """daemon's own running configuration, a dict. A failed or malformed
+    show fails the test: vtysh exits 0 for a warning."""
     command = "show configuration running json %s" % daemon
     status, out, err = router.net.cmd_status(
         "vtysh -d %s -c '%s'" % (daemon, command), warn=False
@@ -119,11 +79,31 @@ def key_strings(router, daemon):
     except ValueError as error:
         raise AssertionError("%s: no JSON (%s):\n%s" % (command, error, out))
     assert isinstance(data, dict), "%s: no JSON object: %s" % (command, out)
-    chains = data.get("ietf-key-chain:key-chains", {}).get("key-chain", [])
+    return data
+
+
+def system_name(router, daemon):
+    "The name frr-system holds in daemon's own running configuration, or None."
+    return running_json(router, daemon).get("frr-system:system", {}).get("name")
+
+
+@retry(retry_timeout=30, retry_sleep=0.5)
+def wait_hostname(router, daemons, name):
+    "Each of daemons holds name as frr-system's name (None for none)."
+    have = {d: system_name(router, d) for d in daemons}
+    wrong = {d: h for d, h in have.items() if h != name}
+    return None if not wrong else "not name %s: %s" % (name, wrong)
+
+
+def key_strings(router, daemon):
+    """The key strings of key chain KC in daemon's own running configuration
+    by key id (a string), None where daemon holds no KC."""
+    data = running_json(router, daemon)
+    chains = data.get("frr-key-chain:key-chains", {}).get("key-chain", [])
     for chain in chains:
         if chain.get("name") == "KC":
             return {
-                str(key.get("key-id")): key.get("key-string", {}).get("keystring")
+                str(key.get("id")): key.get("key-string")
                 for key in chain.get("key", [])
             }
     return None
@@ -250,39 +230,15 @@ def test_converged(tgen):
     config_loads_ok(tgen.gears["r2"])
 
 
-def test_classic_commands_gone(tgen):
-    """A client's own vty has no host, log or key chain command: the
-    daemon answers that it does not know them, and nothing changes."""
-    r1 = tgen.gears["r1"]
-    commands = ["hostname x", "domainname x", "log file /tmp/x.log", "log stdout"]
-    for daemon in CLIENTS:
-        for command in commands + (
-            ["key chain X"] if daemon in ("ospfd", "ospf6d") else []
-        ):
-            replies = vty_recorder.Recorder(r1, daemon).run(
-                ["enable", "configure terminal", command]
-            )
-            codes = [reply.code for reply in replies]
-            assert codes == [
-                vty_recorder.CMD_SUCCESS,
-                vty_recorder.CMD_SUCCESS,
-                vty_recorder.CMD_ERR_NO_MATCH,
-            ], "%s answered %r to %r" % (daemon, replies, command)
-    # through vtysh, a command for mgmtd alone sent to ospfd reaches no daemon
-    out = r1.vtysh_cmd("configure terminal\nhostname x", daemon="ospfd")
-    logger.info("vtysh -d ospfd answered %r to hostname x", out)
-    assert wait_hostname(r1, DAEMONS, None) is None, out
-
-
 def test_hostname(tgen):
     "A host name set, changed and removed in mgmtd reaches every daemon."
     r1 = tgen.gears["r1"]
     assert wait_hostname(r1, DAEMONS, None) is None
-    mgmtd_config(r1, "hostname h1\n")
+    system_config.commit(r1, [system_config.name("h1")])
     assert wait_hostname(r1, DAEMONS, "h1") is None
-    mgmtd_config(r1, "hostname h2\n")
+    system_config.commit(r1, [system_config.name("h2")])
     assert wait_hostname(r1, DAEMONS, "h2") is None
-    mgmtd_config(r1, "no hostname\n")
+    system_config.commit(r1, [system_config.delete("name")])
     assert wait_hostname(r1, DAEMONS, None) is None
 
 
@@ -293,23 +249,23 @@ def test_log_file(tgen):
     r1 = tgen.gears["r1"]
     one, two = log_path(r1, "system-one.log"), log_path(r1, "system-two.log")
     check_log_target(r1, None, absent=[one, two])
-    mgmtd_config(r1, "log file %s\n" % one)
+    system_config.commit(r1, system_config.destination("file", path=one))
     check_log_target(r1, one, absent=[two])
     assert wait_hellos(one, 0) is None
-    mgmtd_config(r1, "log file %s\n" % two)
+    system_config.commit(r1, system_config.destination("file", path=two))
     check_log_target(r1, two, absent=[one])
     assert wait_hellos(two, 0) is None
-    mgmtd_config(r1, "no log file\n")
+    system_config.commit(r1, [system_config.delete("logging", "file")])
     check_log_target(r1, None, absent=[one, two])
 
 
 def test_key_chain_from_mgmtd(tgen):
-    """KC given to mgmtd alone authenticates the OSPFv2 and the OSPFv3
+    """KC committed in the MD-CLI authenticates the OSPFv2 and the OSPFv3
     adjacency, and every daemon that loads key chains holds it."""
     r1 = tgen.gears["r1"]
     assert wait_adjacencies(tgen, False) is None
     assert wait_key_string(r1, KEY_CHAIN_DAEMONS, None) is None
-    mgmtd_config(r1, KEY % "first-secret")
+    set_key(r1, "first-secret")
     assert wait_key_string(r1, KEY_CHAIN_DAEMONS, "first-secret") is None
     assert wait_adjacencies(tgen, True) is None
 
@@ -319,30 +275,25 @@ def test_written_once(tgen):
     whoever else holds them."""
     r1 = tgen.gears["r1"]
     path = log_path(r1, "system-one.log")
-    mgmtd_config(r1, "hostname h1\nlog file %s\n" % path)
+    lines = [system_config.name("h1")]
+    system_config.commit(r1, lines + system_config.destination("file", path=path))
     assert wait_hostname(r1, DAEMONS, "h1") is None
-    lines = r1.vtysh_cmd("show running-config").splitlines()
-    for line in (
-        "hostname h1",
-        "log file %s" % path,
-        "key chain KC",
-        " key 1",
-        "  key-string first-secret",
-    ):
-        assert lines.count(line) == 1, "%r %d times:\n%s" % (
-            line,
-            lines.count(line),
-            "\n".join(lines),
+    text = r1.vtysh_cmd("show running-config")
+    for value in ('"h1"', '"%s"' % path, '"KC"', '"first-secret"'):
+        assert text.count(value) == 1, "%s %d times:\n%s" % (
+            value,
+            text.count(value),
+            text,
         )
 
 
 def test_key_chain_changed(tgen):
     "A key string changed in mgmtd reaches ospfd and ospf6d."
     r1 = tgen.gears["r1"]
-    mgmtd_config(r1, KEY % "other-secret")
+    set_key(r1, "other-secret")
     assert wait_key_string(r1, KEY_CHAIN_DAEMONS, "other-secret") is None
     assert wait_adjacencies(tgen, False) is None
-    mgmtd_config(r1, KEY % "first-secret")
+    set_key(r1, "first-secret")
     assert wait_adjacencies(tgen, True) is None
 
 
@@ -352,11 +303,11 @@ def test_key_chain_deleted_in_use(tgen):
     and take KC again when it comes back."""
     r1 = tgen.gears["r1"]
     pids = {d: daemon_pid(r1, d) for d in ("ospfd", "ospf6d")}
-    mgmtd_config(r1, "no key chain KC\n")
+    key_chain_config.commit(r1, [key_chain_config.delete("KC")])
     assert wait_key_string(r1, KEY_CHAIN_DAEMONS, None) is None
     assert wait_adjacencies(tgen, False) is None
     assert {d: daemon_pid(r1, d) for d in pids} == pids
-    mgmtd_config(r1, KEY % "first-secret")
+    set_key(r1, "first-secret")
     assert wait_adjacencies(tgen, True) is None
 
 
@@ -384,9 +335,9 @@ def test_mgmtd_restarted(tgen):
     assert "[OK]" in r1.vtysh_cmd("write memory")
     saved = r1.cmd_raises("cat /etc/frr/frr.conf")
     changed = (
-        saved.replace("hostname h1", "hostname h3")
-        .replace("log file " + one, "log file " + three)
-        .replace("key-string first-secret", "key-string second-secret")
+        saved.replace('"h1"', '"h3"')
+        .replace('"%s"' % one, '"%s"' % three)
+        .replace('"first-secret"', '"second-secret"')
     )
     assert changed.count("h3") == 1 and three in changed and "second-secret" in changed
     put_config(r1, changed)
@@ -403,7 +354,7 @@ def test_mgmtd_restarted(tgen):
     assert wait_key_string(r1, KEY_CHAIN_DAEMONS, "second-secret") is None
     check_log_target(r1, three, absent=[one])
     assert wait_adjacencies(tgen, False) is None
-    mgmtd_config(r2, KEY % "second-secret")
+    set_key(r2, "second-secret")
     assert wait_adjacencies(tgen, True) is None
 
 

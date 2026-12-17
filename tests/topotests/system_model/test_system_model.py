@@ -24,11 +24,12 @@ in frr-key-chain.
   reach it and those that do not, the record options, the filtered file,
   command lines in a configured file, and the timestamp precision on the
   daemons' own files of the start option --log file:.
-- Both models of an area refused in both orders.
+- frr-system's host settings and the classic allow-reserved-ranges of
+  frr-host refused beside each other, in both orders.
 - A daemon restarted and mgmtd restarted take the configuration again.
 - 'clear log cmdline-targets' ends the start options' files and keeps the
   configuration's.
-- A log file staged in a global MD-CLI session beside a classic commit of
+- A log file staged in a global MD-CLI session beside a native commit of
   another file: no daemon logs to the staged one, mgmtd neither.
 - A BFD profile that names a chain: bgpd takes both, connected and started
   again.
@@ -50,6 +51,7 @@ import pytest
 from lib.md_cli import md, md_ok, terminal
 from lib.mgmt_edit import (
     config_loads_ok,
+    FE_CLIENT,
     config_rejections,
     datastore,
     native_edit_ok,
@@ -134,10 +136,6 @@ def unset_system(router, leaves):
     gone = ["delete %s %s" % (SYSTEM, leaf) for leaf in leaves if leaf in held]
     if gone:
         configure(router, gone)
-
-
-def chains_config(router):
-    return datastore(router, "running", "/frr-key-chain:key-chains")
 
 
 def neighbor(router, address):
@@ -574,47 +572,22 @@ def test_log_stdout_syslog_commands(tgen):
         assert "Syslog logging: disabled" in out, (daemon, out)
 
 
-# (area, MD-CLI lines, classic text, message)
-AREAS = [
-    (
-        "host",
-        [SYSTEM + " name R1X"],
-        "hostname h1\n",
-        "frr-system and frr-host both hold the host settings",
-    ),
-    (
-        "logging",
-        [SYSTEM + " logging stdout"],
-        "log stdout\n",
-        "frr-system and frr-logging both hold the logging settings",
-    ),
-    (
-        "key chains",
-        [CHAIN + " key 1 algorithm md5", CHAIN + " key 1 key-string x"],
-        "key chain OLD\n key 1\n  key-string x\n exit\nexit\n",
-        "frr-key-chain and ietf-key-chain both hold key chains",
-    ),
-]
+HOST_BOTH = "frr-system and frr-host both hold the host settings"
 
 
-@pytest.mark.parametrize("area", AREAS, ids=[a[0] for a in AREAS])
-def test_both_models_refused(tgen, area):
-    """The new model beside the old one, and the old beside the new, are
-    refused naming both."""
-    name, lines, text, message = area
+def test_both_models_refused(tgen):
+    """frr-system's name beside the classic allow-reserved-ranges of
+    frr-host, and the classic leaf beside the name, are refused naming
+    both."""
     r1 = tgen.gears["r1"]
-    chains = chains_config(r1)
-    if name != "key chains":
-        configure(r1, lines)
-    classic_refused(r1, name + ": classic beside the MD-CLI", text, message)
-    if name != "key chains":
-        top = lines[0].split()[2]
-        configure(r1, ["delete " + SYSTEM + " " + top])
-        assert config_rejections(r1, "configure terminal\n" + text) == []
-        md_refused(r1, name + ": MD-CLI beside the classic", lines, message)
-        undo = "".join("no " + line + "\n" for line in text.splitlines())
-        assert config_rejections(r1, "configure terminal\n" + undo) == []
-    assert chains_config(r1) == chains
+    lines = [SYSTEM + " name R1X"]
+    text = "allow-reserved-ranges\n"
+    configure(r1, lines)
+    classic_refused(r1, "host: classic beside the MD-CLI", text, HOST_BOTH)
+    configure(r1, ["delete " + SYSTEM + " name"])
+    assert config_rejections(r1, "configure terminal\n" + text) == []
+    md_refused(r1, "host: MD-CLI beside the classic", lines, HOST_BOTH)
+    native_edit_ok(r1, "remove", "/frr-host:host/allow-reserved-ranges")
 
 
 def test_daemon_restarted(tgen):
@@ -654,24 +627,6 @@ def test_mgmtd_restarted(tgen):
     marks_reach(r1, path)
 
 
-def test_key_chains_md_beside_classic(tgen):
-    """With frr-key-chain's chains gone a classic chain is taken, and a
-    chain of the MD-CLI beside it is refused naming both."""
-    r1 = tgen.gears["r1"]
-    configure(r1, ["delete /configure key-chains"])
-    assert chains_config(r1) == {}
-    text = "key chain OLD\n key 1\n  key-string x\n exit\nexit\n"
-    assert config_rejections(r1, "configure terminal\n" + text) == []
-    md_refused(
-        r1,
-        "key chains: MD-CLI beside the classic",
-        [CHAIN + " key 1 algorithm md5", CHAIN + " key 1 key-string x"],
-        "frr-key-chain and ietf-key-chain both hold key chains",
-    )
-    assert chains_config(r1) == {}
-    assert config_rejections(r1, "configure terminal\nno key chain OLD\n") == []
-
-
 def test_clear_cmdline_targets(tgen):
     """'clear log cmdline-targets' ends the daemons' own files of the start
     option and keeps the configuration's file."""
@@ -694,14 +649,20 @@ def file_target(router, daemon):
 
 def test_staged_logging_stays_out(tgen):
     """A log file staged in a global MD-CLI session and not committed stays
-    out of every daemon's logging, mgmtd's included: a classic commit of
+    out of every daemon's logging, mgmtd's included: a native commit of
     another file beside it, then the session's discard, leave mgmtd logging
     where the other daemons log."""
     r1 = tgen.gears["r1"]
     staged = log_path(r1, "system-staged.log")
-    committed = log_path(r1, "classic-committed.log")
+    committed = log_path(r1, "native-committed.log")
     configure(r1, ["delete " + SYSTEM + " logging"])
     show = "vtysh -d %s -c 'show logging'"
+    data = os.path.join(r1.gearlogdir, "native-committed.json")
+    with open(data, "w", encoding="utf-8") as out:
+        json.dump(
+            {"frr-system:system": {"logging": {"file": {"path": committed}}}}, out
+        )
+    native = "%s --edit merge / --format json --data %s" % (FE_CLIENT, data)
     try:
         res = terminal(
             r1,
@@ -709,7 +670,7 @@ def test_staged_logging_stays_out(tgen):
                 {"send": "/!md-cli"},
                 {"send": "edit-config global"},
                 {"send": SYSTEM + " logging file path " + staged},
-                {"shell": "vtysh -c 'configure terminal' -c 'log file %s'" % committed},
+                {"shell": native},
                 {"shell": show % "mgmtd"},
                 {"shell": show % "zebra"},
                 {"send": "discard"},
@@ -723,7 +684,7 @@ def test_staged_logging_stays_out(tgen):
         marks_reach(r1, committed)
         assert not lines_with(staged, "mark-"), "a daemon logged to the staged file"
     finally:
-        r1.vtysh_cmd("configure terminal\nno log file")
+        configure(r1, ["delete " + SYSTEM + " logging"])
 
 
 BK = '/configure key-chains key-chain "BK"'
