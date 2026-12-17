@@ -15,6 +15,7 @@
 DECLARE_MGROUP(STATIC);
 DEFINE_MTYPE_STATIC(STATIC, STATIC_PUB_HOPS, "Static route image");
 DEFINE_MTYPE_STATIC(STATIC, STATIC_PUB_ORPHANS, "Static route withdrawals");
+DEFINE_MTYPE_STATIC(STATIC, STATIC_PUB_ORDER, "Static route send order");
 
 #define CMP(a, b) ((a) < (b) ? -1 : (a) > (b) ? 1 : 0)
 
@@ -223,25 +224,268 @@ void static_pub_image_copy(struct static_pub_image *to, const struct static_pub_
 {
 	*to = *from;
 	to->hops = NULL;
-	to->nhops = 0;
+	if (!from->nhops)
+		return;
+	to->hops = XMALLOC(MTYPE_STATIC_PUB_HOPS, from->nhops * sizeof(*to->hops));
+	memcpy(to->hops, from->hops, from->nhops * sizeof(*to->hops));
 }
 
 void static_pub_image_fini(struct static_pub_image *image)
 {
+	XFREE(MTYPE_STATIC_PUB_HOPS, image->hops);
+	image->nhops = 0;
 }
 
 bool static_pub_eligible(const struct static_plan_nh *nh, const struct static_pub_facts *f,
 			 uint32_t gen)
 {
+	if (nh->kind == STATIC_PLAN_BLACKHOLE)
+		return true;
+	if (f->vrf_id == VRF_UNKNOWN || f->gate_closed)
+		return false;
+	if (nh->kind == STATIC_PLAN_GATEWAY)
+		return f->nht == STATIC_PUB_NHT_ROUTES && f->nht_generation == gen;
+	return f->ifindex != IFINDEX_INTERNAL;
+}
+
+/* The hop of the eligible member nh with the facts f. */
+static void hop_of(const struct static_plan_nh *nh, const struct static_pub_facts *f,
+		   struct static_pub_hop *hop)
+{
+	memset(hop, 0, sizeof(*hop));
+	hop->kind = nh->kind;
+	if (nh->kind == STATIC_PLAN_BLACKHOLE) {
+		hop->drop = nh->drop;
+		return;
+	}
+	hop->addr = nh->addr;
+	if (nh->kind != STATIC_PLAN_GATEWAY)
+		hop->ifindex = f->ifindex;
+	hop->vrf_id = f->vrf_id;
+	hop->weight = nh->weight;
+	hop->color = nh->color;
+	hop->onlink = nh->onlink;
+	hop->num_labels = nh->num_labels;
+	memcpy(hop->labels, nh->labels, nh->num_labels * sizeof(nh->labels[0]));
+	hop->num_segs = nh->num_segs;
+	memcpy(hop->segs, nh->segs, nh->num_segs * sizeof(nh->segs[0]));
+	if (nh->num_segs)
+		hop->encap_behavior = nh->encap_behavior;
+	hop->encap_source = nh->encap_source;
+}
+
+/* The reasons every path of the destination of in has. */
+static uint32_t dest_reasons(const struct static_pub_input *in, const struct static_pub_global *g)
+{
+	uint32_t reasons = 0, table = in->dest->table;
+
+	if (!g->capabilities)
+		reasons |= STATIC_PUB_R_CAPABILITIES;
+	if (in->vrf_id == VRF_UNKNOWN)
+		reasons |= STATIC_PUB_R_VRF;
+	if (!table)
+		return reasons;
+	if (!g->default_table_known)
+		return reasons | STATIC_PUB_R_TABLE_FACTS;
+	if (table == g->default_table)
+		return reasons | STATIC_PUB_R_TABLE;
+	for (size_t i = 0; i < g->nvrf_tables; i++)
+		if (table == g->vrf_tables[i])
+			return reasons | STATIC_PUB_R_TABLE;
+	return reasons;
+}
+
+static int hop_qcmp(const void *a, const void *b)
+{
+	return static_pub_hop_cmp(a, b);
+}
+
+/*
+ * The image of the path of rec into image, its hops at hops: the path's
+ * reasons returned, the image without hops where it has any.
+ */
+static uint32_t project_path(const struct static_pub_input *in, const struct static_pub_global *g,
+			     uint32_t reasons, const struct static_pub_path_rec *rec,
+			     struct static_pub_hop *hops, struct static_pub_image *image)
+{
+	bool blackhole = false, forwarding = false, labels = false;
+	size_t count = 0;
+
+	*image = (struct static_pub_image){
+		.place = { .vrf_id = in->vrf_id, .table = in->dest->table },
+		.key = rec->key,
+		.hops = hops,
+	};
+	for (size_t i = 0; i < in->n; i++) {
+		const struct static_plan_nh *nh = &in->nhs[i];
+		struct static_pub_key key = key_of(nh);
+
+		if (static_pub_key_cmp(&key, &rec->key))
+			continue;
+		count++;
+		image->tag = MAX(image->tag, nh->tag);
+		if (nh->kind == STATIC_PLAN_BLACKHOLE)
+			blackhole = true;
+		else
+			forwarding = true;
+		labels = labels || nh->num_labels;
+		if (static_pub_eligible(nh, &in->facts[i], g->generation))
+			hop_of(nh, &in->facts[i], &hops[image->nhops++]);
+	}
+	if (g->capabilities && count > g->ecmp)
+		reasons |= STATIC_PUB_R_ECMP;
+	if (g->capabilities && labels && !g->mpls)
+		reasons |= STATIC_PUB_R_MPLS;
+	if (blackhole && forwarding)
+		reasons |= STATIC_PUB_R_BLACKHOLE;
+	if (reasons)
+		image->nhops = 0;
+	qsort(image->hops, image->nhops, sizeof(*image->hops), hop_qcmp);
+	return reasons;
+}
+
+/* The last image of rec submitted on the connection gen, NULL if none. */
+static const struct static_pub_image *last_of(const struct static_pub_path_rec *rec, uint32_t gen)
+{
+	return rec->has_last && rec->last_generation == gen ? &rec->last : NULL;
+}
+
+static bool image_has(const struct static_pub_image *image, const struct static_pub_hop *hop)
+{
+	for (uint32_t i = 0; i < image->nhops; i++)
+		if (static_pub_hop_same(&image->hops[i], hop))
+			return true;
 	return false;
+}
+
+/* Whether the image send of path x waits for that of path y: a next hop leaves x for y. */
+static bool waits_for(const struct static_pub_image *last_x, const struct static_pub_image *x,
+		      const struct static_pub_image *y)
+{
+	if (!last_x)
+		return false;
+	for (uint32_t i = 0; i < last_x->nhops; i++)
+		if (!image_has(x, &last_x->hops[i]) && image_has(y, &last_x->hops[i]))
+			return true;
+	return false;
+}
+
+/*
+ * Whether path x is on a cycle of waits among the paths not done:
+ * wait[a * n + b] where a waits for b, reach a scratch array of n.
+ */
+static bool on_cycle(size_t x, size_t n, const bool *wait, const bool *done, bool *reach)
+{
+	bool grew = true;
+
+	for (size_t b = 0; b < n; b++)
+		reach[b] = !done[b] && wait[x * n + b];
+	while (grew) {
+		grew = false;
+		for (size_t a = 0; a < n; a++) {
+			if (!reach[a])
+				continue;
+			for (size_t b = 0; b < n; b++)
+				if (!done[b] && !reach[b] && wait[a * n + b]) {
+					reach[b] = true;
+					grew = true;
+				}
+		}
+	}
+	return reach[x];
+}
+
+/* The image sends of the paths whose image differs from their last one, in their order. */
+static void image_sends(const struct static_pub_input *in, uint32_t gen,
+			struct static_pub_projection *out)
+{
+	size_t n = in->nrecs, todo = 0;
+	bool *scratch = XCALLOC(MTYPE_STATIC_PUB_ORDER, n * n + 3 * n + 1);
+	bool *wait = scratch, *done = scratch + n * n, *reach = done + n, *sends = reach + n;
+
+	for (size_t x = 0; x < n; x++) {
+		const struct static_pub_image *last = last_of(&in->recs[x], gen);
+
+		sends[x] = out->images[x].nhops &&
+			   (!last || !static_pub_image_same(last, &out->images[x]));
+		done[x] = !sends[x];
+		todo += sends[x];
+	}
+	for (size_t x = 0; x < n; x++)
+		for (size_t y = 0; y < n; y++)
+			wait[x * n + y] = sends[x] && sends[y] && x != y &&
+					  waits_for(last_of(&in->recs[x], gen), &out->images[x],
+						    &out->images[y]);
+	for (; todo; todo--) {
+		size_t pick = n;
+
+		/* the first path, by key, that waits for none not sent yet */
+		for (size_t x = 0; x < n && pick == n; x++) {
+			bool ready = !done[x];
+
+			for (size_t y = 0; y < n && ready; y++)
+				ready = done[y] || !wait[x * n + y];
+			if (ready)
+				pick = x;
+		}
+		/* none: a cycle, broken at its lowest distance and metric */
+		for (size_t x = 0; x < n && pick == n; x++)
+			if (!done[x] && on_cycle(x, n, wait, done, reach))
+				pick = x;
+		assert(pick < n);
+		done[pick] = true;
+		out->sends[out->nsends++] = (struct static_pub_send){
+			.kind = STATIC_PUB_SEND_IMAGE,
+			.place = out->images[pick].place,
+			.key = out->images[pick].key,
+			.image = &out->images[pick],
+			.path = pick,
+		};
+	}
+	XFREE(MTYPE_STATIC_PUB_ORDER, scratch);
 }
 
 void static_pub_phase_b(const struct static_pub_input *in, const struct static_pub_global *g,
 			struct static_pub_projection *out)
 {
+	uint32_t gen = g->generation, reasons = dest_reasons(in, g);
+	size_t used = 0;
+
 	for (size_t i = 0; i < in->nrecs; i++) {
-		out->reasons[i] = 0;
-		out->images[i] = (struct static_pub_image){};
+		out->reasons[i] = project_path(in, g, reasons, &in->recs[i], &out->hops[used],
+					       &out->images[i]);
+		used += out->images[i].nhops;
 	}
 	out->nsends = 0;
+	image_sends(in, gen, out);
+	/* the paths without an image, or with an image at another place */
+	for (size_t i = 0; i < in->nrecs; i++) {
+		const struct static_pub_image *last = last_of(&in->recs[i], gen);
+
+		if (last &&
+		    (!out->images[i].nhops || !place_same(&last->place, &out->images[i].place)))
+			out->sends[out->nsends++] = (struct static_pub_send){
+				.kind = STATIC_PUB_SEND_DELETE,
+				.place = last->place,
+				.key = last->key,
+				.path = i,
+			};
+	}
+	/* the orphans of this connection that no image takes */
+	for (size_t j = 0; in->rec && j < in->rec->norphans; j++) {
+		const struct static_pub_orphan *o = &in->rec->orphans[j];
+		bool taken = false;
+
+		for (size_t i = 0; i < in->nrecs && !taken; i++)
+			taken = out->images[i].nhops &&
+				place_same(&out->images[i].place, &o->place) &&
+				!static_pub_key_cmp(&out->images[i].key, &o->key);
+		if (o->generation == gen && !taken)
+			out->sends[out->nsends++] = (struct static_pub_send){
+				.kind = STATIC_PUB_SEND_DELETE,
+				.place = o->place,
+				.key = o->key,
+				.path = -1,
+			};
+	}
 }
