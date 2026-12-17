@@ -62,6 +62,8 @@ static char *encode(const char *prefix, const char *text, size_t len)
  * The state of the MD-CLI session in mgmtd
  */
 
+#define SESSION_ENDED "The MD-CLI session of this vtysh ended with its connection to mgmtd"
+
 struct md_state {
 	bool valid;
 	bool dirty;
@@ -69,6 +71,16 @@ struct md_state {
 	bool explicit_workflow;
 	char path[XPATH_MAXLEN];
 };
+
+/*
+ * The session lives as long as the connection to mgmtd. A line read
+ * against its place or mode (by the user from a prompt, or by a script
+ * from the lines before) has no meaning once it ended, and a new session
+ * starts at / in no mode: the first line after the end fails, unless a
+ * prompt has shown the new session first.
+ */
+static bool session_used; /* a line or a prompt ran in the session */
+static bool session_lost; /* the session the next line is read against ended */
 
 static void state_line(void *arg, const char *line)
 {
@@ -88,6 +100,8 @@ static bool get_state(struct md_state *st)
 {
 	memset(st, 0, sizeof(*st));
 	vtysh_mdcli_run("XFRR_mdcli prompt", state_line, st);
+	if (st->valid)
+		session_used = true;
 	return st->valid;
 }
 
@@ -97,6 +111,14 @@ static bool get_state(struct md_state *st)
  * next line needs no second question for them.
  */
 static struct md_state shown;
+
+void vtysh_mdcli_session_ended(void)
+{
+	shown.valid = false;
+	if (session_used)
+		session_lost = true;
+	session_used = false;
+}
 
 bool vtysh_mdcli_exclusive(void)
 {
@@ -119,7 +141,11 @@ char *vtysh_mdcli_prompt(void)
 
 	if (!user || !*user)
 		user = "admin";
-	if (!get_state(&shown))
+	if (get_state(&shown) && session_lost) {
+		session_lost = false;
+		vty_out(gvty, "%% %s, this is a new one\n", SESSION_ENDED);
+	}
+	if (!shown.valid)
 		snprintfrr(buf, sizeof(buf), "\n[?]\n%s@%s# ", user, cmd_hostname_get());
 	else if (st->mode[0] == '-')
 		snprintfrr(buf, sizeof(buf), "\n[%s]\n%s@%s# ", st->path, user, cmd_hostname_get());
@@ -239,6 +265,8 @@ static int md_send(const char *line)
 	int ret = vtysh_mdcli_run(cmd, NULL, NULL);
 
 	XFREE(MTYPE_TMP, cmd);
+	if (vtysh_mdcli_connected())
+		session_used = true;
 	return md_refused(ret);
 }
 
@@ -296,6 +324,13 @@ static int md_execute(const char *line, int pager, const struct md_state *known)
 	char *words;
 	int ret;
 
+	if (session_lost) {
+		session_lost = false;
+		vty_out(gvty,
+			"%% %s: the line did not run, the next one runs in a new session at /\n",
+			SESSION_ENDED);
+		return CMD_WARNING_CONFIG_FAILED;
+	}
 	if (known->valid)
 		st = *known;
 	else if (!get_state(&st)) {
@@ -408,8 +443,12 @@ static int other_once(const char *line, int pager, const struct md_state *known)
 bool vtysh_mdcli_dispatch(const char *line, int pager, int *ret)
 {
 	const char *p = skip_space(line);
-	struct md_state known = shown;
+	struct md_state known;
 	const char *rest;
+
+	/* the state shown belongs to a connection that may have ended since */
+	vtysh_mdcli_probe();
+	known = shown;
 
 	/* a prompt of the legacy CLI asks for none: then it stays invalid */
 	shown.valid = false;

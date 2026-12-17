@@ -28,9 +28,18 @@ extern void vtysh_legacy_describe(const char *words);
 extern bool vtysh_mdcli_connected(void);
 
 /* vtysh.c: run line on the MD-CLI's own vty of mgmtd. Every line of output
- * goes to callback, or to the terminal without one.
+ * goes to callback, or to the terminal without one. A line that did not
+ * reach mgmtd or whose answer did not come fails.
  */
 extern int vtysh_mdcli_run(const char *line, void (*callback)(void *, const char *), void *arg);
+
+/* vtysh.c: end the connection to mgmtd if mgmtd has closed it. */
+extern void vtysh_mdcli_probe(void);
+
+/* The connection to mgmtd ended, and the MD-CLI session with it (vtysh.c
+ * calls it, at the one place the connection ends).
+ */
+extern void vtysh_mdcli_session_ended(void);
 
 /* Handles the engine switches ("//", "//<command>", "/!legacy-cli",
  * "/!md-cli") and, while the MD-CLI is active, every line. Returns false
