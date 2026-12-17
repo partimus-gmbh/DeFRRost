@@ -5100,6 +5100,8 @@ static int zclient_nexthop_update(ZAPI_CALLBACK_ARGS)
 		zlog_err("failed to decode nexthop update");
 		return -1;
 	}
+	/* the route is of the VRF the update is for, its next hops have their own */
+	route.vrf_id = vrf_id;
 
 	if (zclient->nexthop_update)
 		zclient->nexthop_update(vrf, &match, &route);
