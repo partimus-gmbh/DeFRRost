@@ -137,6 +137,8 @@ def test_kind(line, route):
             {"bfd": {"multi-hop": True, "source-address": "192.0.2.9"}},
         ),
         ("bfd source 192.0.2.9", {"bfd": {"source-address": "192.0.2.9"}}),
+        ("bfd source 0.0.0.0", {"bfd": {}}),
+        ("bfd multi-hop source 0.0.0.0", {"bfd": {"multi-hop": True}}),
         ("tag 7 250 metric 3", {"distance": 250, "metric": 3, "tag": 7}),
     ],
 )
@@ -145,6 +147,18 @@ def test_gateway_option(options, settings):
     want = {"address": "192.0.2.1"}
     want.update(settings)
     assert route["gateway"] == [want]
+
+
+def test_unspecified_ipv6_bfd_source_is_no_source():
+    route = one_route("ipv6 route 2001:db8::/64 2001:db8:1::1 bfd source ::")
+    assert route["gateway"] == [{"address": "2001:db8:1::1", "bfd": {}}]
+
+
+def test_apply_unspecified_bfd_source_is_no_source():
+    services = applied({}, "ip route 10.0.0.0/24 192.0.2.1 bfd source 0.0.0.0")
+    assert by_name(services)[SR]["route"][0]["gateway"] == [
+        {"address": "192.0.2.1", "bfd": {}}
+    ]
 
 
 def test_settings_in_schema_order():

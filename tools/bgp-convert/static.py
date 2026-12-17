@@ -23,7 +23,8 @@ of the l3vpn of their VRF in the YANG section at the end of the file:
 - nexthop-vrf names the l3vpn of that VRF (made where missing), unless it
   is the route's own VRF. distance, metric, tag, weight, label, color,
   onlink, segments with their encapsulation and bfd with its multi-hop,
-  source and profile become the next hop's settings.
+  source and profile become the next hop's settings. A BFD source of
+  0.0.0.0 or :: is no source.
 
 frr-static and the classic routes do not share a VRF: a VRF with a line
 that cannot be converted keeps all its route lines, each listed with its
@@ -204,7 +205,9 @@ def _options(words, mroute):
                     addr = _address(words.pop(0))
                     if addr is None:
                         raise Refused(NOT_READ)
-                    bfd["source-address"] = addr
+                    # 0.0.0.0 and :: are no source: bfdd picks one
+                    if not addr.is_unspecified:
+                        bfd["source-address"] = addr
                 else:
                     bfd["profile"] = words.pop(0)
             opts["bfd"] = bfd
