@@ -66,10 +66,44 @@ MGMT_CLIENT_DAEMONS = "@MGMT_CLIENT_DAEMONS@".split()
 # (tests/tools/test_frr_reload.py goes over their inputs).
 #
 
+# The stages of a reload, in this order: read the file and mgmtd's status
+# of its backends, replace mgmtd's share of the file, wait for every backend
+# in sync, the text of the file to the other daemons, write the file.
+STAGE_READ = "read"
+STAGE_REPLACE = "replace"
+STAGE_IN_SYNC = "in sync"
+STAGE_TEXT = "text"
+STAGE_WRITE = "write"
+RELOAD_STAGES = (STAGE_READ, STAGE_REPLACE, STAGE_IN_SYNC, STAGE_TEXT, STAGE_WRITE)
+
 # The results a stage of the reload hands to the decisions
 RESULT_OK = "ok"
 RESULT_NOT_IN_SYNC = "not in sync"
 RESULT_STATUS_UNPARSEABLE = "status does not parse"
+RESULT_COMMITTED = "committed"
+RESULT_WITH_PROBLEMS = "committed with problems"
+RESULT_REFUSED = "refused"
+RESULT_UNKNOWN = "unknown"
+RESULT_TIMEOUT = "timeout"
+RESULT_FAILED = "failed"
+
+# What a reload hands to vtysh and gets back from it. The load of mgmtd's
+# share of a file alone, whole in place of running, its direct lines not
+# run, and the delivery of a file's text to every daemon but mgmtd.
+VTYSH_LOAD_MGMTD_REPLACE = "--load-mgmtd-replace"
+VTYSH_DELIVER_NOT_MGMTD = "--deliver-not-mgmtd"
+# The load's exit code: its answer. Busy past vtysh's bound is a refusal.
+VTYSH_LOAD_EXIT = {
+    0: RESULT_COMMITTED,
+    2: RESULT_WITH_PROBLEMS,
+    1: RESULT_REFUSED,
+    3: RESULT_UNKNOWN,
+}
+
+# How long a reload waits for every backend in sync after mgmtd committed
+# its share, in seconds: the bound of a configuration's wait for mgmtd
+# (VTY_NB_WAIT_SEC, lib/vty.h)
+RELOAD_SYNC_WAIT_SEC = 60
 
 # The states of a backend's first configuration from mgmtd, the member
 # initialConfig of `show mgmt backend-adapter all json`
@@ -128,6 +162,115 @@ def sync_result(sync):
     return RESULT_OK, []
 
 
+def replace_result(code):
+    """The result of the replace stage from the exit code of vtysh's load,
+    None when vtysh gave none. Any code but the load's answers is an answer
+    that did not arrive: running may or may not have changed."""
+    return VTYSH_LOAD_EXIT.get(code, RESULT_UNKNOWN)
+
+
+_NOTHING_CHANGED = " Nothing changed."
+_SHARE_REPLACED = (
+    " mgmtd's share of the file is in running, the rest of the file was not"
+    " applied and the file was not saved."
+)
+
+# (stage, result): the end code (None: the next stage runs), whether the
+# text stage runs after it, whether the write runs after it, and what is
+# said ({names}: what the stage named)
+STAGE_TABLE = {
+    (STAGE_READ, RESULT_OK): (None, True, True, None),
+    (STAGE_READ, RESULT_NOT_IN_SYNC): (
+        1,
+        False,
+        False,
+        "frr-reload.py does not run while a backend is not in sync with mgmtd:"
+        " {names}. A held or not-in-sync backend keeps the configuration it held"
+        " before mgmtd started and takes no change until the complete"
+        " configuration is loaded: run `vtysh -b` to load it. A sending backend"
+        " is being given its configuration: reload when every backend is in sync."
+        + _NOTHING_CHANGED,
+    ),
+    (STAGE_READ, RESULT_STATUS_UNPARSEABLE): (
+        1,
+        False,
+        False,
+        "frr-reload.py does not run: mgmtd's status of its backends (`show mgmt"
+        " backend-adapter all json`) does not parse: {names}." + _NOTHING_CHANGED,
+    ),
+    (STAGE_REPLACE, RESULT_COMMITTED): (None, True, True, None),
+    (STAGE_REPLACE, RESULT_REFUSED): (
+        1,
+        False,
+        False,
+        "mgmtd refused the file: {names}." + _NOTHING_CHANGED,
+    ),
+    (STAGE_REPLACE, RESULT_WITH_PROBLEMS): (
+        2,
+        False,
+        False,
+        "mgmtd committed the file with problems: {names}." + _SHARE_REPLACED,
+    ),
+    (STAGE_REPLACE, RESULT_UNKNOWN): (
+        3,
+        False,
+        False,
+        "mgmtd's answer to the file did not arrive: {names}. Whether its share of"
+        " the file is in running is not known: see `show mgmt datastore-contents"
+        " running`. The rest of the file was not applied and the file was not"
+        " saved.",
+    ),
+    (STAGE_IN_SYNC, RESULT_OK): (None, True, True, None),
+    (STAGE_IN_SYNC, RESULT_TIMEOUT): (
+        1,
+        False,
+        False,
+        "Backends still not in sync with mgmtd %d s after it committed the file:"
+        " {names}." % RELOAD_SYNC_WAIT_SEC + _SHARE_REPLACED,
+    ),
+    (STAGE_IN_SYNC, RESULT_STATUS_UNPARSEABLE): (
+        1,
+        False,
+        False,
+        "mgmtd's status of its backends does not parse after it committed the"
+        " file: {names}." + _SHARE_REPLACED,
+    ),
+    (STAGE_TEXT, RESULT_OK): (None, False, True, None),
+    (STAGE_TEXT, RESULT_FAILED): (
+        1,
+        False,
+        False,
+        "The text of the file failed: {names}. mgmtd's share of the file and the"
+        " text before the failure are in running, the file was not saved.",
+    ),
+    (STAGE_WRITE, RESULT_OK): (0, False, False, None),
+    (STAGE_WRITE, RESULT_FAILED): (
+        1,
+        False,
+        False,
+        "Running is changed and the file was not saved: {names}.",
+    ),
+}
+
+StageDecision = namedtuple("StageDecision", ["end", "text", "write", "say"])
+StageDecision.__doc__ = """What a stage's result ends in: end is the exit code,
+None when the next stage runs, text and write say whether the text stage and
+the write run after it, say is the message, None when there is none."""
+
+
+def stage_decision(stage, result, names):
+    """The StageDecision of a stage's result, names being what the stage
+    named (backends, a daemon and its line). A result its stage cannot have
+    raises ValueError."""
+    row = STAGE_TABLE.get((stage, result))
+    if row is None:
+        raise ValueError("stage %s has no result %s" % (stage, result))
+    end, text, write, say = row
+    if say is not None:
+        say = say.format(names=", ".join(names) if names else "none named")
+    return StageDecision(end, text, write, say)
+
+
 def refuse_backends_not_in_sync(vtysh):
     """A held or not-in-sync backend keeps what it held before mgmtd started
     and takes no change until the complete configuration is loaded
@@ -138,26 +281,12 @@ def refuse_backends_not_in_sync(vtysh):
         text = vtysh("show mgmt backend-adapter all json")
     except VtyshException:
         text = None
-    result, names = sync_result(parse_backend_sync(text))
-    if result == RESULT_OK:
+    decision = stage_decision(STAGE_READ, *sync_result(parse_backend_sync(text)))
+    if decision.end is None:
         return
-    if result == RESULT_NOT_IN_SYNC:
-        msg = (
-            "frr-reload.py does not run while a backend is not in sync with mgmtd: %s."
-            " A held or not-in-sync backend keeps the configuration it held before"
-            " mgmtd started and takes no change until the complete configuration is"
-            " loaded: run `vtysh -b` to load it. A sending backend is being given its"
-            " configuration: reload when every backend is in sync. Nothing changed."
-        )
-    else:
-        msg = (
-            "frr-reload.py does not run: mgmtd's status of its backends (`show mgmt"
-            " backend-adapter all json`) does not parse: %s. Nothing changed."
-        )
-    msg = msg % ", ".join(names)
-    print(msg, file=sys.stderr)
-    log.error(msg)
-    sys.exit(1)
+    print(decision.say, file=sys.stderr)
+    log.error(decision.say)
+    sys.exit(decision.end)
 
 
 def unique_members(pairs):
