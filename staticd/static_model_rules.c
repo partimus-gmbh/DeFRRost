@@ -333,6 +333,16 @@ static int monitored_cmp(const void *pa, const void *pb)
 	return r ? r : memcmp(a, b, sizeof(*a));
 }
 
+/*
+ * Whether a and b are one session with two settings: their tuples equal
+ * or overlapping, their profile, multi-hop or source different.
+ */
+static bool two_settings(const struct monitored *a, const struct monitored *b)
+{
+	return static_plan_bfd_pair(&a->nh, &b->nh) != STATIC_PLAN_BFD_APART &&
+	       !static_plan_same_bfd(&a->nh.bfd, &b->nh.bfd);
+}
+
 /* The refusal of a and b, one session with two settings. */
 static int bfd_session_refused(const struct monitored *a, const struct monitored *b, char *errmsg,
 			       size_t errmsg_len)
@@ -378,16 +388,13 @@ static int bfd_session_check(const struct monitored_list *list, char *errmsg, si
 
 			if (!first || memcmp(&first->key, &sorted[end]->key, sizeof(first->key)))
 				firsts[nfirsts++] = sorted[end];
-			else if (static_plan_bfd_pair(&first->nh, &sorted[end]->nh) ==
-				 STATIC_PLAN_BFD_DIFFER)
+			else if (two_settings(first, sorted[end]))
 				ret = bfd_session_refused(first, sorted[end], errmsg, errmsg_len);
 		}
 		/* the keys are the pair's own: two that are not one session need no more */
 		for (size_t i = 0; i < nfirsts && ret == NB_OK; i++)
 			for (size_t j = i + 1; j < nfirsts && ret == NB_OK; j++)
-				if (bfd_key_same(&firsts[i]->key, &firsts[j]->key) &&
-				    static_plan_bfd_pair(&firsts[i]->nh, &firsts[j]->nh) ==
-					    STATIC_PLAN_BFD_DIFFER)
+				if (two_settings(firsts[i], firsts[j]))
 					ret = bfd_session_refused(firsts[i], firsts[j], errmsg,
 								  errmsg_len);
 	}

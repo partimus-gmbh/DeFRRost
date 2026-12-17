@@ -99,8 +99,10 @@ enum static_plan_bfd_pair static_plan_bfd_pair(const struct static_plan_nh *a,
 	static_plan_bfd_key(b, &kb);
 	if (!bfd_key_same(&ka, &kb))
 		return STATIC_PLAN_BFD_APART;
-	return static_plan_same_bfd(&a->bfd, &b->bfd) ? STATIC_PLAN_BFD_AGREE
-						      : STATIC_PLAN_BFD_DIFFER;
+	if (memcmp(&ka, &kb, sizeof(ka)))
+		return STATIC_PLAN_BFD_OVERLAP;
+	return strcmp(a->bfd.profile, b->bfd.profile) ? STATIC_PLAN_BFD_DIFFER
+						      : STATIC_PLAN_BFD_AGREE;
 }
 
 enum static_plan_bfd_op static_plan_bfd_op(const struct static_plan_bfd *held,
