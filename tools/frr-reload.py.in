@@ -293,6 +293,33 @@ def stage_decision(stage, result, names):
     return StageDecision(end, text, write, say)
 
 
+# The daemons a reload of one daemon (--daemon) is kept for although they are
+# clients of mgmtd: sharpd's lines go to it alone
+DAEMON_OPTION_KEPT = ("sharpd",)
+
+
+def daemon_option_refusal(daemon, clients):
+    """Why a reload of one daemon is refused, None when it is not. daemon is
+    the value of --daemon ("" for none), clients the daemons that can have a
+    client of mgmtd. A reload replaces mgmtd's share of the file whole: it
+    has no part of one daemon, and a client of mgmtd has no share of its own
+    that a reload could take alone."""
+    if not daemon or daemon in DAEMON_OPTION_KEPT:
+        return None
+    if daemon == "mgmtd":
+        return (
+            "--daemon mgmtd is refused: a reload replaces mgmtd's share of the"
+            " file whole. Reload without --daemon."
+        )
+    if daemon in clients:
+        return (
+            "--daemon %s is refused: %s takes configuration from mgmtd, and a"
+            " reload replaces mgmtd's share of the file whole. Reload without"
+            " --daemon." % (daemon, daemon)
+        )
+    return "Daemon %s is not a valid option for 'show running-config'" % daemon
+
+
 def refuse_backends_not_in_sync(vtysh):
     """A held or not-in-sync backend keeps what it held before mgmtd started
     and takes no change until the complete configuration is loaded
