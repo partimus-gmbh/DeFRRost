@@ -203,7 +203,6 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&frr_host_nb_info,
 	&frr_system_nb_info,
 	&frr_interface_cli_info,
-	&frr_logging_nb_info,
 	&frr_route_map_cli_info,
 	&frr_routing_cli_info,
 	&frr_vrf_cli_info,

@@ -262,4 +262,10 @@ module frr-system {
       }
     }
   }
+
+  rpc clear-cmdline-targets {
+    description
+      "End the log destinations given by the start options of the
+       daemons (--log). The destinations of the configuration stay.";
+  }
 }

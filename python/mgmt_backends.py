@@ -79,7 +79,7 @@ CLIENT_CONFIG = [
     ("frr-system", "/frr-system:system"),
     ("frr-key-chain", "/frr-key-chain:key-chains"),
 ]
-CLIENT_RPC = [("frr-logging", "/frr-logging")]
+CLIENT_RPC = [("frr-system", "/frr-system")]
 
 
 def always():

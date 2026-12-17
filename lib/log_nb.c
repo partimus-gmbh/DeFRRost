@@ -445,25 +445,3 @@ void command_setup_early_logging(const char *dest, const char *level)
 	fprintf(stderr, "invalid log target \"%s\" (\"%s\")\n", type, dest);
 	exit(1);
 }
-
-/*
- * XPath: /frr-logging:clear-cmdline-targets
- */
-static int clear_cmdline_targets_rpc(struct nb_cb_rpc_args *args)
-{
-	clear_cmdline_targets();
-	return NB_OK;
-}
-
-
-/* frr-logging holds the logging RPCs */
-struct frr_yang_module_info frr_logging_nb_info = {
-	.name = "frr-logging",
-	.nodes = {
-		{
-			.xpath = "/frr-logging:clear-cmdline-targets",
-			.cbs.rpc = clear_cmdline_targets_rpc,
-		},
-		{ .xpath = NULL },
-	},
-};

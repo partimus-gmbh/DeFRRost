@@ -368,7 +368,7 @@ Below are the XPATH prefixes for ``ripd`` as well the initialization of it's
     };
     static const char *const ripd_rpc_xpaths[] = {
 	"/frr-ripd",
-	"/frr-logging",
+	"/frr-system",
     };
 
     struct mgmt_be_client_cbs ripd_be_client_data = {

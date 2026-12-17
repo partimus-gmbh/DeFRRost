@@ -90,7 +90,6 @@ static const char *const frr_native_modules[] = {
 	"frr-host",
 	"frr-interface",
 	"frr-isisd",
-	"frr-logging",
 	"frr-nexthop",
 	"frr-pathd",
 	"frr-route-map",

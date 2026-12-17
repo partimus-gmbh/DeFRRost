@@ -558,7 +558,7 @@ static void be_adapter_xpath_maps_init(void)
 {
 	be_adapter_register_client_xpath(MGMTD_BE_CLIENT_ID_MGMTD, "/frr-backend:clients",
 					 MGMT_BE_XPATH_SUBSCR_TYPE_OPER);
-	be_adapter_register_client_xpath(MGMTD_BE_CLIENT_ID_MGMTD, "/frr-logging",
+	be_adapter_register_client_xpath(MGMTD_BE_CLIENT_ID_MGMTD, "/frr-system",
 					 MGMT_BE_XPATH_SUBSCR_TYPE_RPC);
 	be_adapter_register_client_xpath(MGMTD_BE_CLIENT_ID_MGMTD, "/frr-key-chain:key-chains",
 					 MGMT_BE_XPATH_SUBSCR_TYPE_OPER);

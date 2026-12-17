@@ -177,8 +177,6 @@ struct timestamp_control {
 	"Local use\n"
 
 
-extern struct frr_yang_module_info frr_logging_nb_info;
-
 extern uint32_t frr_time_t_to_uint32_t(time_t value);
 #ifdef __cplusplus
 }

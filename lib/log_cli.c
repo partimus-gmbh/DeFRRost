@@ -39,7 +39,7 @@ DEFPY_YANG (clear_log_cmdline,
 	    LOG_STR
 	    "Disable log targets specified at startup by --log option\n")
 {
-	return nb_cli_rpc(vty, "/frr-logging:clear-cmdline-targets", NULL);
+	return nb_cli_rpc(vty, "/frr-system:clear-cmdline-targets", NULL);
 }
 
 void log_cli_init(void)

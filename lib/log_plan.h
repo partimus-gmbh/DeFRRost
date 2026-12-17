@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The log destinations of a daemon as one function of what it was told:
- * the logging settings of the configuration (frr-system's or frr-logging's
- * tree, read into struct log_settings) and the destinations of its start
+ * the logging settings of the configuration (frr-system's tree, read into
+ * struct log_settings) and the destinations of its start
  * options (--log, --log-level, --command-log-always). Without I/O: the
  * caller reads the inputs and applies the plan to the zlog targets
  * (lib/log_nb.c).

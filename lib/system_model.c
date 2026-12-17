@@ -83,6 +83,13 @@ static const char *const system_validate_on[] = {
 	NULL,
 };
 
+/* End the log destinations of the start options, keep the configuration's. */
+static int system_clear_cmdline_targets(struct nb_cb_rpc_args *args)
+{
+	clear_cmdline_targets();
+	return NB_OK;
+}
+
 /*
  * The host settings take frr-host's callbacks and apply before the objects
  * of the same commit, which may copy them (a BGP instance its hostname).
@@ -119,6 +126,10 @@ const struct frr_yang_module_info frr_system_nb_info = {
 				.flags = F_NB_CB_FINISH_OBJECT,
 				.apply_finish = system_logging_apply_finish,
 			},
+		},
+		{
+			.xpath = "/frr-system:clear-cmdline-targets",
+			.cbs.rpc = system_clear_cmdline_targets,
 		},
 		{
 			.xpath = NULL,
