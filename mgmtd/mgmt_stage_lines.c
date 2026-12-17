@@ -70,6 +70,15 @@ static void stage_refuse(struct stage *st, const struct mgmt_stage_input *line,
 	va_end(ap);
 }
 
+/* What an accepted line wrote, into the outcome's notes */
+static void stage_note(struct stage *st, const struct mgmt_stage_input *line, char *said)
+{
+	struct mgmt_stage_note *note = darr_append(st->out->notes);
+
+	note->number = line->number;
+	note->text = said;
+}
+
 static enum mgmt_stage_result stage_result(int ret)
 {
 	switch (ret) {
@@ -151,12 +160,20 @@ static bool stage_line(struct stage *st, const struct mgmt_stage_input *line)
 			.cls = match.cls,
 			.in_direct = match.in_direct,
 		};
+		char *said;
 
 		ret = cmd_stage_run(st->vty, &m);
 		run.result = stage_result(ret);
 		run.sticky = st->vty->stage_sticky;
 		run.node = stage_node_change(node, st->vty->node);
+		said = buffer_getstr(st->vty->obuf);
+		run.output = said && *said;
 		mgmt_stage_line_step(&run, &step);
+		if (step.action == MGMT_STAGE_CONTINUE && step.keeps_output) {
+			stage_note(st, line, said);
+			said = NULL;
+		}
+		XFREE(MTYPE_TMP, said);
 		if (step.action == MGMT_STAGE_CONTINUE) {
 			buffer_reset(st->vty->obuf);
 			ok = true;
@@ -218,10 +235,14 @@ void mgmt_stage_lines(struct nb_config *target, const struct mgmt_stage_input *l
 void mgmt_stage_outcome_fini(struct mgmt_stage_outcome *outcome)
 {
 	struct mgmt_stage_direct *direct;
+	struct mgmt_stage_note *note;
 
 	darr_foreach_p (outcome->direct, direct)
 		XFREE(MTYPE_TMP, direct->text);
 	darr_free(outcome->direct);
+	darr_foreach_p (outcome->notes, note)
+		XFREE(MTYPE_TMP, note->text);
+	darr_free(outcome->notes);
 	XFREE(MTYPE_TMP, outcome->refused_text);
 	memset(outcome, 0, sizeof(*outcome));
 }

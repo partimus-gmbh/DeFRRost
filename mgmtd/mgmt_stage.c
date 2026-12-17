@@ -114,9 +114,12 @@ void mgmt_stage_line_step(const struct mgmt_stage_line *line, struct mgmt_stage_
 	switch (line->result) {
 	case MGMT_STAGE_SUCCESS:
 		step->keeps_edit = line->cls == MGMT_STAGE_MODEL || line->cls == MGMT_STAGE_SPLIT;
+		/* a warning: the line is taken, what it said is told */
+		step->keeps_output = line->output;
 		break;
 	case MGMT_STAGE_NOTHING_TODO:
 		/* a success without an edit, as the file reader takes it */
+		step->keeps_output = line->output;
 		break;
 	case MGMT_STAGE_NO_MATCH:
 		refuse(step, MGMT_STAGE_REASON_UNKNOWN);

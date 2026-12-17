@@ -15,7 +15,11 @@
  * and whether it is inside a block of direct lines: run its handler, record
  * it as a direct line (never run in staging, its node change simulated), or
  * refuse it. mgmt_stage_line_step() decides after a handler ran, from what
- * it returned and the sticky flag. mgmt_stage_end() decides at the end of
+ * it returned, the sticky flag and whether it wrote to its vty: a line it
+ * accepts keeps what it wrote for the outcome, so nothing a handler says
+ * about a line staging takes is lost. A handler that does not make an edit
+ * its line asks for fails (lib/northbound_cli.h), a no-op it means returns
+ * CMD_ERR_NOTHING_TODO. mgmt_stage_end() decides at the end of
  * the stream. Staging never commits and never flushes: the load commits its
  * target once.
  *
