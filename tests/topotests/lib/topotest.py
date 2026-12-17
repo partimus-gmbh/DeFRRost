@@ -85,6 +85,19 @@ def oom_kill_note(before, after):
     )
 
 
+def per_daemon_file(router, daemon, source):
+    """The message that refuses a load of source for daemon on router, None
+    when the load is no per-daemon configuration file."""
+    return None
+
+
+def replays_config(loaded_frr_conf, frr_conf_exists, daemons, held):
+    """Whether a start of daemons on a router loads /etc/frr/frr.conf
+    afterwards. loaded_frr_conf: the router was loaded with
+    load_frr_config(). held: the daemons mgmtd holds the configuration of."""
+    return loaded_frr_conf
+
+
 def daemon_asan_options(logdir, router, daemon, abort, quarantine_mb=None):
     """The ASAN_OPTIONS assignment a daemon starts with: its report in the
     log directory, an abort on a report if asked, and a bound on the freed
