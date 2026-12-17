@@ -4418,6 +4418,15 @@ def _wait_for_vrf_active(router, vrf):
         raise AssertionError(result)
 
 
+def _static_quiet(router, static_lines):
+    """Apply the static route lines for a cleanup: a refusal (a route that
+    is already gone) is logged, not raised."""
+    try:
+        static_model.vtysh_cmd(router, "\n".join(["configure terminal", *static_lines]))
+    except AssertionError as exc:
+        logger.warning("%s: cleanup noted: %s", router.name, exc)
+
+
 def _blackhole_static_config(vrf, prefixes, delete=False):
     families = []
     lines = ["vrf {}".format(vrf)]
@@ -4480,7 +4489,7 @@ def _create_tenant_type5_origin(
     _wait_for_vrf_active(router, vrf)
 
     families, static_lines = _blackhole_static_config(vrf, prefixes)
-    _vtysh_apply(router, "\n".join(["configure terminal", *static_lines]))
+    static_model.vtysh_cmd(router, "\n".join(["configure terminal", *static_lines]))
     edits_ok(router, [_tenant_origin(vrf, asn, vni, router_id, families)])
 
 
@@ -4619,7 +4628,7 @@ def _remove_tenant_type5_origin(router, vrf, vlan, vni, prefixes):
         prefixes,
     )
     _, static_lines = _blackhole_static_config(vrf, prefixes, delete=True)
-    _vtysh_apply(router, "\n".join(["configure terminal", *static_lines]), quiet=True)
+    _static_quiet(router, static_lines)
     _edits_quiet(router, [("remove", _l3vpn_xpath(vrf, "domain"), None)])
 
     def _l3vni_released():
@@ -4659,7 +4668,7 @@ def _remove_hub_rt_import(router, vrf):
 def _configure_hub_blackholes(router, vrf, prefixes):
     """Add non-EVPN statics. The leak must not give these a VXLAN label."""
     families, static_lines = _blackhole_static_config(vrf, prefixes)
-    _vtysh_apply(router, "\n".join(["configure terminal", *static_lines]))
+    static_model.vtysh_cmd(router, "\n".join(["configure terminal", *static_lines]))
     edits_ok(router, [_redistribute_static(vrf, family) for family in families])
 
 
@@ -4673,7 +4682,7 @@ def _remove_hub_blackholes(router, vrf, prefixes):
             for family in families
         ],
     )
-    _vtysh_apply(router, "\n".join(["configure terminal", *static_lines]), quiet=True)
+    _static_quiet(router, static_lines)
 
 
 def _create_nol3vni_leak_vrf(
