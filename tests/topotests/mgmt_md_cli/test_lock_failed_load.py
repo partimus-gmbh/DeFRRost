@@ -7,8 +7,8 @@
 A file load whose text part was refused loads no YANG section.
 
 The text of a file and its YANG section are two commits of one load. When
-the commit of the text is refused (staticd refuses a gateway next to the
-blackhole of 192.0.2.0/24), the load has failed:
+the commit of the text is refused (a second affinity map with the bit
+position of the one of r1/frr.conf), the load has failed:
 
 - vtysh does not send the section and keeps it next to the file
   (FILE.yang-rejected), as for a section mgmtd refuses, and fails;
@@ -35,16 +35,16 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lock_lib import BASE, contents, names, names_in, reset, services_data
+from lock_lib import contents, names, names_in, reset, services_data
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd, pytest.mark.isisd]
 
 DIVIDER = "yang-config json"
 FILE = "/tmp/lock-failed.conf"
 REJECTED = FILE + ".yang-rejected"
-# a line staticd refuses: a gateway next to the blackhole of BASE
-REFUSED_LINE = "ip route %s 10.10.10.1" % BASE
-REFUSAL = "blackhole and non-blackhole"
+# a line whose commit is refused: the bit position of r1/frr.conf's map
+REFUSED_LINE = "affinity-map refused bit-position 1"
+REFUSAL = "Unique data leaf"
 
 
 @pytest.fixture(scope="module")
@@ -75,7 +75,7 @@ def section_steps(data):
 
 
 def test_vtysh_skips_section_after_refused_text(tgen):
-    """vtysh -f of a file whose text staticd refuses and whose section adds
+    """vtysh -f of a file whose text is refused and whose section adds
     T47: the load fails, T47 is in neither datastore, the section is kept
     in FILE.yang-rejected, the refused line is not in running."""
     r1 = tgen.gears["r1"]
@@ -102,7 +102,7 @@ def test_vtysh_skips_section_after_refused_text(tgen):
 
 
 def test_mgmtd_refuses_section_after_refused_text(tgen):
-    """A file-lock session whose text commit staticd refused sends a
+    """A file-lock session whose text commit was refused sends a
     section with T48 all the same: mgmtd refuses it, T48 is in neither
     datastore."""
     r1 = tgen.gears["r1"]
