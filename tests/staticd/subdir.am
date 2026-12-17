@@ -70,6 +70,7 @@ tests_staticd_test_static_publisher_SOURCES = \
 	tests/staticd/test_static_publisher.c \
 	staticd/static_model_plan.c \
 	staticd/static_model_rules.c \
+	staticd/static_publisher.c \
 	staticd/static_publisher_conf.c \
 	# end
 nodist_tests_staticd_test_static_publisher_SOURCES = \

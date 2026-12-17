@@ -518,6 +518,211 @@ static void touched_cases(void)
 	check(name, group_ok);
 }
 
+/*
+ * One destination: four members (gateways A and B, a blackhole and an
+ * interface, each with its own tag), each absent or in one of three paths
+ * (distance 10, 20 and 30).
+ */
+#define N_MEMBERS 4
+#define N_KEYS	  3
+#define M_A	  0
+#define M_B	  1
+#define M_BH	  2
+#define M_IF	  3
+
+static const struct static_pub_key keys[N_KEYS] = { { 10, 0 }, { 20, 0 }, { 30, 0 } };
+
+/* member m in the path of keys[k], as staticd plans it */
+static void member(size_t m, size_t k, struct static_plan_nh *nh)
+{
+	memset(nh, 0, sizeof(*nh));
+	strlcpy(nh->vrf, "default", sizeof(nh->vrf));
+	nh->distance = keys[k].distance;
+	nh->metric = keys[k].metric;
+	nh->tag = m + 1;
+	switch (m) {
+	case M_A:
+	case M_B:
+		nh->kind = STATIC_PLAN_GATEWAY;
+		str2ipaddr(m == M_A ? "192.0.2.1" : "192.0.2.2", &nh->addr);
+		break;
+	case M_BH:
+		nh->kind = STATIC_PLAN_BLACKHOLE;
+		break;
+	case M_IF:
+		nh->kind = STATIC_PLAN_INTERFACE;
+		strlcpy(nh->ifname, "eth0", sizeof(nh->ifname));
+		break;
+	}
+}
+
+/*
+ * A placement of the members: two bits per member, 0 for absent, else the
+ * path keys[value - 1]. Its next hops into nhs, in the order of
+ * static_plan_nh_cmp(): their count. member_of[i] is the member of nhs[i].
+ */
+static size_t placed(unsigned int placement, struct static_plan_nh *nhs, size_t *member_of)
+{
+	size_t n = 0;
+
+	for (size_t m = 0; m < N_MEMBERS; m++) {
+		unsigned int at = (placement >> (2 * m)) & 3;
+
+		if (!at)
+			continue;
+		member(m, at - 1, &nhs[n]);
+		if (member_of)
+			member_of[n] = m;
+		n++;
+	}
+	for (size_t i = 1; i < n; i++)
+		for (size_t j = i; j > 0 && static_plan_nh_cmp(&nhs[j - 1], &nhs[j]) > 0; j--) {
+			struct static_plan_nh t = nhs[j];
+			size_t tm = member_of ? member_of[j] : 0;
+
+			nhs[j] = nhs[j - 1];
+			nhs[j - 1] = t;
+			if (member_of) {
+				member_of[j] = member_of[j - 1];
+				member_of[j - 1] = tm;
+			}
+		}
+	return n;
+}
+
+#define N_PLACEMENTS (1u << (2 * N_MEMBERS))
+
+/* the place of every image of the cases below that has one place */
+static const struct static_pub_place place0 = { .vrf_id = VRF_DEFAULT, .table = 0 };
+
+/*
+ * Phase A over every pair of placements, the old one held, with the
+ * records of its paths in each of three states (an image submitted on this
+ * connection, one of an earlier connection, none), beside no orphan or an
+ * orphan at the second path. The memory operations are static_plan_diff()'s
+ * (test_static_model_plan checks them). The records become those of the
+ * new placement's paths, sorted, a record that stays keeps its last image
+ * untouched, a new one has none and owes nothing, and each record that
+ * leaves with an image of this connection adds an orphan withdrawal at its
+ * place and key, once.
+ */
+/* One case of phase A: from and to placements, st the state of the held records. */
+static unsigned long phase_a_case(unsigned int from, unsigned int to, unsigned int st)
+{
+	const uint32_t gen = 7;
+	struct static_plan_nh held[N_MEMBERS], want[N_MEMBERS];
+	struct static_pub_key hkeys[N_KEYS], wkeys[N_KEYS];
+	size_t nheld = placed(from, held, NULL), nwant = placed(to, want, NULL);
+	size_t nhkeys = static_pub_paths(held, nheld, hkeys);
+	size_t nwkeys = static_pub_paths(want, nwant, wkeys);
+	unsigned long leaving = 0;
+	struct static_pub_path_rec recs[2 * N_MEMBERS], before[N_KEYS];
+	struct static_plan_op ops[2 * N_MEMBERS], ops2[2 * N_MEMBERS];
+	struct static_pub_dest_rec dest = {};
+	struct static_pub_orphan want_orphans[N_KEYS + 1];
+	size_t nrecs = nhkeys, nops, nwant_orphans = 0;
+	unsigned int s = st / 2;
+	bool orphan = st % 2;
+
+	if (orphan) {
+		struct static_pub_path_rec gone;
+
+		static_pub_path_init(&gone, keys[1]);
+		gone.has_last = true;
+		gone.last_generation = gen;
+		gone.last.place = place0;
+		gone.last.key = keys[1];
+		static_pub_path_leave(&dest, &gone, gen);
+		want_orphans[nwant_orphans++] = (struct static_pub_orphan){ place0, keys[1], gen };
+	}
+	for (size_t k = 0; k < nhkeys; k++, s /= 3) {
+		static_pub_path_init(&recs[k], hkeys[k]);
+		if (s % 3) {
+			recs[k].has_last = true;
+			recs[k].last_generation = s % 3 == 1 ? gen : gen - 1;
+			recs[k].last.place = place0;
+			recs[k].last.key = hkeys[k];
+		}
+		before[k] = recs[k];
+	}
+	/* the orphans due: those before, then one per leaving image */
+	for (size_t k = 0; k < nhkeys; k++) {
+		bool stays = false, dup = false;
+
+		for (size_t j = 0; j < nwkeys; j++)
+			stays = stays || !static_pub_key_cmp(&wkeys[j], &hkeys[k]);
+		if (stays || !before[k].has_last || before[k].last_generation != gen)
+			continue;
+		leaving++;
+		for (size_t j = 0; j < nwant_orphans; j++)
+			dup = dup || !static_pub_key_cmp(&want_orphans[j].key, &hkeys[k]);
+		if (!dup)
+			want_orphans[nwant_orphans++] =
+				(struct static_pub_orphan){ place0, hkeys[k], gen };
+	}
+	nops = static_pub_phase_a(held, nheld, want, nwant, 0, ops, recs, &nrecs, &dest, gen);
+	if (nops != static_plan_diff(held, nheld, want, nwant, 0, ops2))
+		fail("phase A %04x to %04x: %zu operations", from, to, nops);
+	if (nrecs != nwkeys)
+		fail("phase A %04x to %04x: %zu records for %zu paths", from, to, nrecs, nwkeys);
+	for (size_t k = 0; k < nrecs && k < nwkeys; k++) {
+		const struct static_pub_path_rec *r = &recs[k], *b = NULL;
+
+		if (static_pub_key_cmp(&r->key, &wkeys[k]))
+			fail("phase A %04x to %04x: record %zu of distance %u", from, to, k,
+			     r->key.distance);
+		for (size_t j = 0; j < nhkeys; j++)
+			if (!static_pub_key_cmp(&before[j].key, &r->key))
+				b = &before[j];
+		if (b ? (r->has_last != b->has_last || r->last_generation != b->last_generation ||
+			 r->owed != b->owed)
+		      : (r->has_last || r->owed || r->reasons))
+			fail("phase A %04x to %04x: the record of distance %u changed", from, to,
+			     r->key.distance);
+	}
+	if (dest.norphans != nwant_orphans)
+		fail("phase A %04x to %04x state %u: %zu orphans, %zu due", from, to, st,
+		     dest.norphans, nwant_orphans);
+	for (size_t j = 0; j < dest.norphans && j < nwant_orphans; j++)
+		if (static_pub_key_cmp(&dest.orphans[j].key, &want_orphans[j].key) ||
+		    dest.orphans[j].generation != gen ||
+		    dest.orphans[j].place.vrf_id != place0.vrf_id ||
+		    dest.orphans[j].place.table != place0.table)
+			fail("phase A %04x to %04x state %u: orphan %zu", from, to, st, j);
+	for (size_t k = 0; k < nrecs; k++)
+		static_pub_path_fini(&recs[k]);
+	static_pub_dest_fini(&dest);
+	return leaving;
+}
+
+static void phase_a_cases(void)
+{
+	unsigned long cases = 0, leaving = 0;
+	char name[160];
+
+	group_ok = true;
+	for (unsigned int from = 0; from < N_PLACEMENTS; from++)
+		for (unsigned int to = 0; to < N_PLACEMENTS; to++) {
+			struct static_plan_nh held[N_MEMBERS];
+			struct static_pub_key hkeys[N_KEYS];
+			size_t nhkeys = static_pub_paths(held, placed(from, held, NULL), hkeys);
+			unsigned int states = 2;
+
+			for (size_t k = 0; k < nhkeys; k++)
+				states *= 3;
+			for (unsigned int st = 0; st < states; st++) {
+				leaving += phase_a_case(from, to, st);
+				cases++;
+			}
+		}
+	printf("phase A: %lu cases, %lu records left with an image of this connection\n", cases,
+	       leaving);
+	snprintfrr(name, sizeof(name),
+		   "phase A: %u pairs of placements, each path's record in three states, with and without an orphan",
+		   N_PLACEMENTS * N_PLACEMENTS);
+	check(name, group_ok);
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -530,6 +735,7 @@ int main(int argc, char **argv)
 
 	collect_cases();
 	touched_cases();
+	phase_a_cases();
 
 	for (size_t i = 0; i < N_CAT; i++)
 		static_pub_conf_free(&confs[i]);

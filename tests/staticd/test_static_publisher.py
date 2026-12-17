@@ -12,6 +12,7 @@ class TestStaticPublisher(frrtest.TestMultiOut):
 CASES = [
     "e1: 35 configurations collected as the oracle reads them",
     "e1: every ordered pair of 35 configurations touches what the oracle does",
+    "phase A: 65536 pairs of placements, each path's record in three states, with and without an orphan",
 ]
 
 for case in CASES:

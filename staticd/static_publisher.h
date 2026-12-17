@@ -10,6 +10,7 @@
 #ifndef _STATIC_PUBLISHER_H_
 #define _STATIC_PUBLISHER_H_
 
+#include "lib/if.h"
 #include "lib/prefix.h"
 
 #include "staticd/static_model_plan.h"
@@ -82,6 +83,138 @@ extern const struct static_pub_conf_dest *static_pub_conf_find(const struct stat
  */
 extern size_t static_pub_touched(const struct static_pub_conf *from,
 				 const struct static_pub_conf *to, struct static_pub_dest *touched);
+
+/* A path at a destination: zebra keeps one route of staticd per distance and metric. */
+struct static_pub_key {
+	uint8_t distance;
+	uint32_t metric;
+};
+
+extern int static_pub_key_cmp(const struct static_pub_key *a, const struct static_pub_key *b);
+
+/*
+ * Where an image goes: the destination VRF's id and the explicit table (0
+ * for the VRF's own, which zebra resolves). With the destination's AFI,
+ * SAFI, prefix and source it names zebra's table entry.
+ */
+struct static_pub_place {
+	vrf_id_t vrf_id;
+	uint32_t table;
+};
+
+/* A next hop as an image carries it to zebra. A field its kind has not is zero. */
+struct static_pub_hop {
+	enum static_plan_kind kind;
+	struct ipaddr addr;
+	ifindex_t ifindex;
+	vrf_id_t vrf_id;
+	uint16_t weight;
+	uint32_t color;
+	bool onlink;
+	enum static_plan_drop drop;
+	uint8_t num_labels;
+	mpls_label_t labels[MPLS_MAX_LABELS];
+	uint8_t num_segs;
+	struct in6_addr segs[SRV6_MAX_SIDS];
+	enum srv6_headend_behavior encap_behavior;
+	struct in6_addr encap_source;
+};
+
+/* The order of hops by everything they hold, the identity first: kind, address, interface, VRF. */
+extern int static_pub_hop_cmp(const struct static_pub_hop *a, const struct static_pub_hop *b);
+/* Whether a and b are one next hop: kind, address, interface index and VRF id. */
+extern bool static_pub_hop_same(const struct static_pub_hop *a, const struct static_pub_hop *b);
+
+/*
+ * The complete route of a path as zebra is told it: place, distance,
+ * metric, the tag of the set and the next hops, at least one.
+ */
+struct static_pub_image {
+	struct static_pub_place place;
+	struct static_pub_key key;
+	uint32_t tag;
+	uint32_t nhops;
+	struct static_pub_hop *hops;
+};
+
+/* Whether a and b are the same route in every field. */
+extern bool static_pub_image_same(const struct static_pub_image *a,
+				  const struct static_pub_image *b);
+
+/* What a path or an orphan still owes zebra. */
+enum static_pub_owed {
+	STATIC_PUB_OWED_NOTHING,
+	/* the path's current image */
+	STATIC_PUB_OWED_IMAGE,
+	/* the delete of the path's last submitted image */
+	STATIC_PUB_OWED_DELETE,
+};
+
+/*
+ * The record of a path. The configured identity (destination, distance,
+ * metric) and the members stay with the caller. last is the image last
+ * submitted to zebra (sent, or buffered for sending), of the connection
+ * generation given: an image of an earlier connection never counts as
+ * submitted. Its next hops belong to the record.
+ */
+struct static_pub_path_rec {
+	struct static_pub_key key;
+	/* the reasons the path is inactive, as last decided (STATIC_PUB_R_*) */
+	uint32_t reasons;
+	bool has_last;
+	bool last_buffered;
+	uint32_t last_generation;
+	struct static_pub_image last;
+	enum static_pub_owed owed;
+};
+
+/*
+ * A withdrawal owed for the last image of a path that is gone: the place
+ * and key of the route zebra holds, of the connection generation given.
+ */
+struct static_pub_orphan {
+	struct static_pub_place place;
+	struct static_pub_key key;
+	uint32_t generation;
+};
+
+/* The record of a destination: its orphan withdrawals. */
+struct static_pub_dest_rec {
+	struct static_pub_orphan *orphans;
+	size_t norphans;
+};
+
+/* A new record of the path key, nothing submitted, nothing owed. */
+extern void static_pub_path_init(struct static_pub_path_rec *rec, struct static_pub_key key);
+/* The record's memory freed, the record as after static_pub_path_init(). */
+extern void static_pub_path_fini(struct static_pub_path_rec *rec);
+extern void static_pub_dest_fini(struct static_pub_dest_rec *rec);
+
+/*
+ * The path of rec leaves its destination dest: its last image, where one is
+ * submitted on the connection generation gen, becomes an orphan withdrawal
+ * of dest (once per place and key). The record is freed.
+ */
+extern void static_pub_path_leave(struct static_pub_dest_rec *dest,
+				  struct static_pub_path_rec *rec, uint32_t gen);
+
+/* The paths of the next hops nhs[0..n) into keys, sorted, each once: their count. */
+extern size_t static_pub_paths(const struct static_plan_nh *nhs, size_t n,
+			       struct static_pub_key *keys);
+
+/*
+ * Phase A of a destination: from the next hops it holds, held[0..nheld),
+ * to its configured next hops, want[0..nwant), both of the table given.
+ * The memory operations into ops (static_plan_diff(), nheld + nwant
+ * entries), their count returned. The path records recs[0..*nrecs), sorted
+ * by key, become the records of the paths of want, sorted: a record whose
+ * path has no next hop in want leaves (static_pub_path_leave()), a path of
+ * want without a record gets a new one. recs holds *nrecs + nwant entries.
+ */
+extern size_t static_pub_phase_a(const struct static_plan_nh *held, size_t nheld,
+				 const struct static_plan_nh *want, size_t nwant, uint32_t table,
+				 struct static_plan_op *ops, struct static_pub_path_rec *recs,
+				 size_t *nrecs, struct static_pub_dest_rec *dest, uint32_t gen);
 
 #ifdef __cplusplus
 }

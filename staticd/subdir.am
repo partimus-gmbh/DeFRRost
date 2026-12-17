@@ -24,6 +24,7 @@ staticd_libstatic_a_SOURCES = \
 	staticd/static_model.c \
 	staticd/static_model_plan.c \
 	staticd/static_model_rules.c \
+	staticd/static_publisher.c \
 	staticd/static_publisher_conf.c \
 	# end
 
