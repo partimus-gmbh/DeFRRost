@@ -487,6 +487,7 @@ static const char *const reason_names[CONFIG_LOAD_REASON_COUNT] = {
 	[CONFIG_LOAD_REASON_SECTION] = "section",
 	[CONFIG_LOAD_REASON_VALIDATION] = "validation",
 	[CONFIG_LOAD_REASON_BACKEND] = "backend",
+	[CONFIG_LOAD_REASON_TERMINATING] = "terminating",
 };
 
 static bool name_valid(const char *s, size_t len)

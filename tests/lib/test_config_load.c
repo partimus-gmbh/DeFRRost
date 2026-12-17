@@ -576,8 +576,12 @@ static bool check_base64(void)
 	return report("frames", "a chunk is taken exactly when its base64 is canonical", hits);
 }
 
+static bool ok_empty;
+
 static bool check_cap(void)
 {
+	const uint8_t *empty_payload;
+
 	static uint8_t chunk[CONFIG_LOAD_CHUNK_MAX];
 	char *line = malloc(CONFIG_LOAD_FRAME_MAX + 64);
 	unsigned long hits = 0, seq = 0;
@@ -611,9 +615,13 @@ static bool check_cap(void)
 	snprintfrr(line, CONFIG_LOAD_FRAME_MAX + 64, "XFRR_load_submit 0 %s", hex);
 	if (feed(&rx, line) != CONFIG_LOAD_RX_COMPLETE || rx.len)
 		hits++;
+	empty_payload = rx.payload;
 	config_load_rx_reset(&rx);
 	free(line);
 	printf("cap: %lu chunks to the cap\n", seq);
+	ok_empty = report("frames",
+			  "an empty request completes with a payload that is no NULL address",
+			  !empty_payload);
 	return report("frames",
 		      "a payload over the cap refuses, by chunks or by its length, an empty one completes",
 		      hits);
@@ -775,6 +783,21 @@ static bool check_record(void)
 	return report("payload", "a record refuses a LF, number 0 or another exit text", hits);
 }
 
+/* An empty payload may come as a NULL address: nothing is read through it */
+static bool check_empty_iter(void)
+{
+	struct config_load_iter it;
+	struct config_load_record rec;
+	unsigned long hits = 0;
+
+	config_load_iter_init(&it, NULL, 0);
+	if (!it.buf)
+		hits++;
+	if (config_load_iter_next(&it, &rec) != 0 || !config_load_payload_check(NULL, 0))
+		hits++;
+	return report("payload", "an empty payload at a NULL address iterates no address", hits);
+}
+
 /* ------------------------------------------------------------------ */
 /* Answer                                                              */
 /* ------------------------------------------------------------------ */
@@ -802,10 +825,14 @@ static bool ref_answer_valid(const struct config_load_answer *a)
 	case CONFIG_LOAD_ANSWER_COMMITTED:
 		return !a->reason && !a->line && !a->names && !a->holder[0];
 	case CONFIG_LOAD_ANSWER_WITH_PROBLEMS:
-		return !a->unchanged && !a->reason && !a->holder[0];
+		/* an unchanged load whose direct line failed */
+		return !a->reason && !a->holder[0];
 	case CONFIG_LOAD_ANSWER_REFUSED:
+		/* the backends that refused, or the engines a dirty candidate differs in */
 		return !a->unchanged && a->reason && a->reason < CONFIG_LOAD_REASON_COUNT &&
-		       !a->holder[0] && (!a->names || a->reason == CONFIG_LOAD_REASON_BACKEND);
+		       !a->holder[0] &&
+		       (!a->names || a->reason == CONFIG_LOAD_REASON_BACKEND ||
+			a->reason == CONFIG_LOAD_REASON_DIRTY);
 	case CONFIG_LOAD_ANSWER_BUSY:
 		return !a->unchanged && !a->reason && !a->line && !a->names && name_ok(a->holder);
 	case CONFIG_LOAD_ANSWER_KIND_COUNT:
@@ -895,7 +922,8 @@ static bool check_answer_lines(void)
 		"load-answer committed line=3",
 		"load-answer refused",
 		"load-answer refused reason=other",
-		"load-answer refused reason=dirty names=bgpd",
+		"load-answer refused reason=terminating names=bgpd",
+		"load-answer refused reason=section names=bgpd",
 		"load-answer refused reason=dirty line=0",
 		"load-answer refused reason=dirty line=03",
 		"load-answer refused reason=dirty reason=dirty",
@@ -906,7 +934,8 @@ static bool check_answer_lines(void)
 		"load-answer committed-with-problems names=",
 		"load-answer committed-with-problems names=a,,b",
 		"load-answer committed-with-problems names=a,",
-		"load-answer committed-with-problems unchanged",
+		"load-answer committed-with-problems unchanged unchanged",
+		"load-answer refused reason=terminating unchanged",
 		"load-answer committed-with-problems bogus=1",
 		"load-answer committed ",
 		"load-answer  committed",
@@ -934,6 +963,17 @@ static bool check_answer_lines(void)
 		    .line = 12,
 		    .names = 2,
 		    .name = { "bgpd", "isisd" } } },
+		{ "load-answer refused reason=terminating",
+		  { .kind = CONFIG_LOAD_ANSWER_REFUSED, .reason = CONFIG_LOAD_REASON_TERMINATING } },
+		{ "load-answer refused reason=dirty names=legacy-cli,md-cli",
+		  { .kind = CONFIG_LOAD_ANSWER_REFUSED,
+		    .reason = CONFIG_LOAD_REASON_DIRTY,
+		    .names = 2,
+		    .name = { "legacy-cli", "md-cli" } } },
+		{ "load-answer committed-with-problems unchanged line=4",
+		  { .kind = CONFIG_LOAD_ANSWER_WITH_PROBLEMS, .unchanged = true, .line = 4 } },
+		{ "load-answer busy holder=session:12",
+		  { .kind = CONFIG_LOAD_ANSWER_BUSY, .holder = "session:12" } },
 		{ "load-answer busy holder=vty-12",
 		  { .kind = CONFIG_LOAD_ANSWER_BUSY, .holder = "vty-12" } },
 	};
@@ -965,9 +1005,11 @@ int main(void)
 	ok &= check_words();
 	ok &= check_base64();
 	ok &= check_cap();
+	ok &= ok_empty;
 	ok &= check_sender();
 	ok &= walk_payload();
 	ok &= check_record();
+	ok &= check_empty_iter();
 	ok &= walk_answers();
 	ok &= check_answer_lines();
 	return ok ? 0 : 1;
