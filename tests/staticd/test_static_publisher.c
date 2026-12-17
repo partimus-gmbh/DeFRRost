@@ -1,0 +1,544 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The publisher of static routes (staticd/static_publisher.h), checked
+ * exhaustively within small bounds.
+ *
+ * Collection: a catalogue of small configurations of frr-static, each
+ * written as a description from which the tree is made. Every
+ * configuration is collected from its tree, and every ordered pair of them
+ * gives the touched destinations from the first to the second. Both are
+ * checked against an oracle that reads the description alone: a
+ * destination is its VRF (the l3vpn's vrf, else its name), table, unicast
+ * or multicast, prefix and source (none for ::/0), its content the next
+ * hops as written with the VRF each one leaks into. A destination is
+ * touched where its content differs between the two, also where it is in
+ * one of them only.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "command.h"
+#include "debug.h"
+#include "frrevent.h"
+#include "lib_vty.h"
+#include "memory.h"
+#include "northbound.h"
+#include "printfrr.h"
+#include "vty.h"
+#include "yang.h"
+
+#include "staticd/static_model_rules.h"
+#include "staticd/static_publisher.h"
+
+DEFINE_MGROUP(STATIC, "staticd");
+
+static struct event_loop *master;
+
+/* the modules beside frr-static, without rules of their own */
+static const struct frr_yang_module_info frr_services_plain = {
+	.name = "frr-services",
+	.ignore_cfg_cbs = true,
+	.nodes = { { .xpath = NULL } },
+};
+
+static const struct frr_yang_module_info frr_routing_plain = {
+	.name = "frr-routing",
+	.ignore_cfg_cbs = true,
+	.nodes = { { .xpath = NULL } },
+};
+
+static const struct frr_yang_module_info frr_staticd_plain = {
+	.name = "frr-staticd",
+	.ignore_cfg_cbs = true,
+	.nodes = { { .xpath = NULL } },
+};
+
+static const struct frr_yang_module_info *const modules[] = {
+	&frr_services_plain,
+	&frr_routing_plain,
+	&frr_staticd_plain,
+	&frr_static_cli_info,
+};
+
+static int failed;
+
+/* One case: its name and whether it held. */
+static void check(const char *name, bool ok)
+{
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok)
+		failed = 1;
+}
+
+/* The first failure of a group of cases, printed once. */
+static bool group_ok;
+
+static void fail(const char *fmt, ...) PRINTFRR(1, 2);
+static void fail(const char *fmt, ...)
+{
+	char text[512];
+	va_list ap;
+
+	if (!group_ok)
+		return;
+	group_ok = false;
+	va_start(ap, fmt);
+	vsnprintfrr(text, sizeof(text), fmt, ap);
+	va_end(ap);
+	printf("%s\n", text);
+}
+
+/* Text appended to a buffer of its size. */
+struct text {
+	char buf[8192];
+	size_t len;
+};
+
+static void add(struct text *t, const char *fmt, ...) PRINTFRR(2, 3);
+static void add(struct text *t, const char *fmt, ...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	t->len += vsnprintfrr(t->buf + t->len, sizeof(t->buf) - t->len, fmt, ap);
+	va_end(ap);
+	assert(t->len < sizeof(t->buf));
+}
+
+/*
+ * The catalogue. A next hop: its list, its leaves in JSON without the
+ * l3vpn it leaks into, and that l3vpn (NULL for none).
+ */
+struct cat_nh {
+	const char *list;
+	const char *body;
+	const char *leak;
+};
+
+/* A route entry: its list, its kernel table (0 for none), prefix and source. */
+struct cat_route {
+	const char *list;
+	uint32_t table;
+	const char *prefix;
+	const char *src;
+	struct cat_nh nhs[3];
+};
+
+struct cat_l3vpn {
+	const char *name;
+	const char *vrf;
+	struct cat_route routes[4];
+};
+
+struct cat_tree {
+	const char *name;
+	struct cat_l3vpn l3vpns[3];
+};
+
+/* clang-format off */
+#define R(prefix, ...)	       { "route", 0, prefix, NULL, { __VA_ARGS__ } }
+#define RT(table, prefix, ...) { "route", table, prefix, NULL, { __VA_ARGS__ } }
+#define SSR(prefix, src, ...)  { "source-specific-route", 0, prefix, src, { __VA_ARGS__ } }
+#define MR(prefix, ...)	       { "multicast-route", 0, prefix, NULL, { __VA_ARGS__ } }
+#define GW(addr, extra)	       { "gateway", "\"address\": \"" addr "\"" extra, NULL }
+#define GWL(addr, leak)	       { "gateway", "\"address\": \"" addr "\"", leak }
+#define GWIF(addr, ifname)     { "gateway-on-interface", "\"address\": \"" addr "\", \"interface\": \"" ifname "\"", NULL }
+#define IFC(ifname)	       { "interface", "\"name\": \"" ifname "\"", NULL }
+#define BH(extra)	       { "blackhole", extra, NULL }
+#define DFLT(...)	       { "default", NULL, { __VA_ARGS__ } }
+#define A_IN(vrf, ...)	       { "A", vrf, { __VA_ARGS__ } }
+#define B_IN(vrf, ...)	       { "B", vrf, { __VA_ARGS__ } }
+
+static const struct cat_tree catalogue[] = {
+	{ "empty", { } },
+	{ "only l3vpns", { DFLT(), A_IN("va"), B_IN("vb") } },
+	{ "one gateway", { DFLT(R("10.0.0.0/8", GW("192.0.2.1", ""))) } },
+	{ "one gateway again", { DFLT(R("10.0.0.0/8", GW("192.0.2.1", ""))), A_IN("va") } },
+	{ "the gateway at distance 10", { DFLT(R("10.0.0.0/8", GW("192.0.2.1", ", \"distance\": 10"))) } },
+	{ "the gateway with metric 5", { DFLT(R("10.0.0.0/8", GW("192.0.2.1", ", \"metric\": 5"))) } },
+	{ "the gateway with tag 5", { DFLT(R("10.0.0.0/8", GW("192.0.2.1", ", \"tag\": 5"))) } },
+	{ "the gateway with a label", { DFLT(R("10.0.0.0/8", GW("192.0.2.1", ", \"label\": [16001]"))) } },
+	{ "the gateway with BFD", { DFLT(R("10.0.0.0/8", GW("192.0.2.1", ", \"bfd\": {}"))) } },
+	{ "the gateway with multi-hop BFD", { DFLT(R("10.0.0.0/8", GW("192.0.2.1", ", \"bfd\": {\"multi-hop\": true}"))) } },
+	{ "two gateways", { DFLT(R("10.0.0.0/8", GW("192.0.2.1", ""), GW("192.0.2.2", ""))) } },
+	{ "two gateways written the other way", { DFLT(R("10.0.0.0/8", GW("192.0.2.2", ""), GW("192.0.2.1", ""))) } },
+	{ "two gateways in two paths", { DFLT(R("10.0.0.0/8", GW("192.0.2.1", ", \"distance\": 10"), GW("192.0.2.2", ", \"distance\": 20"))) } },
+	{ "a blackhole", { DFLT(R("10.0.0.0/8", BH(""))) } },
+	{ "a reject blackhole", { DFLT(R("10.0.0.0/8", BH("\"action\": \"reject\""))) } },
+	{ "an interface", { DFLT(R("10.0.0.0/8", IFC("eth0"))) } },
+	{ "a kernel table", { DFLT(RT(100, "10.0.0.0/8", GW("192.0.2.1", ""))) } },
+	{ "the VRF's and a kernel table", { DFLT(R("10.0.0.0/8", GW("192.0.2.1", "")), RT(100, "10.0.0.0/8", GW("192.0.2.1", ""))) } },
+	{ "two kernel tables", { DFLT(RT(100, "10.0.0.0/8", GW("192.0.2.1", "")), RT(200, "10.0.0.0/8", GW("192.0.2.1", ""))) } },
+	{ "the second kernel table", { DFLT(RT(200, "10.0.0.0/8", GW("192.0.2.1", ""))) } },
+	{ "two l3vpns", { DFLT(), A_IN("va", R("10.0.0.0/8", GW("192.0.2.1", ""))), B_IN("vb", R("10.0.0.0/8", GW("192.0.2.2", ""))) } },
+	{ "two l3vpns that exchanged VRFs", { DFLT(), A_IN("vb", R("10.0.0.0/8", GW("192.0.2.1", ""))), B_IN("va", R("10.0.0.0/8", GW("192.0.2.2", ""))) } },
+	{ "an l3vpn in the VRF of its name", { DFLT(), A_IN(NULL, R("10.0.0.0/8", GW("192.0.2.1", ""))), B_IN("vb", R("10.0.0.0/8", GW("192.0.2.2", ""))) } },
+	{ "a leak", { DFLT(R("10.0.0.0/8", GWL("192.0.2.1", "A"))), A_IN("va") } },
+	{ "a leak into a moved VRF", { DFLT(R("10.0.0.0/8", GWL("192.0.2.1", "A"))), A_IN("vc") } },
+	{ "a leak into the route's own l3vpn", { DFLT(R("10.0.0.0/8", GWL("192.0.2.1", "default"))), A_IN("va") } },
+	{ "an IPv6 route", { DFLT(R("2001:db8::/32", GW("2001:db8::1", ""))) } },
+	{ "a source-specific route", { DFLT(SSR("2001:db8::/32", "2001:db8:1::/48", GW("2001:db8::1", ""))) } },
+	{ "a source-specific route from ::/0", { DFLT(SSR("2001:db8::/32", "::/0", GW("2001:db8::1", ""))) } },
+	{ "an IPv6 route beside one from ::/0", { DFLT(R("2001:db8::/32", GW("2001:db8::1", "")), SSR("2001:db8::/32", "::/0", GW("2001:db8::2", ""))) } },
+	{ "an IPv6 route with two gateways", { DFLT(R("2001:db8::/32", GW("2001:db8::1", ""), GW("2001:db8::2", ""))) } },
+	{ "a link-local gateway on eth0", { DFLT(R("2001:db8::/32", GWIF("fe80::1", "eth0"))) } },
+	{ "a link-local gateway on eth1", { DFLT(R("2001:db8::/32", GWIF("fe80::1", "eth1"))) } },
+	{ "a multicast route", { DFLT(MR("10.0.0.0/8", GW("192.0.2.1", ""))) } },
+	{ "a unicast and a multicast route", { DFLT(R("10.0.0.0/8", GW("192.0.2.1", "")), MR("10.0.0.0/8", GW("192.0.2.1", ""))) } },
+};
+/* clang-format on */
+
+#define N_CAT array_size(catalogue)
+
+/* The next hops of r as JSON members of its route entry, each after ", ". */
+static void json_nhs(struct text *t, const struct cat_route *r)
+{
+	static const char *const lists[] = { "gateway", "gateway-on-interface", "interface" };
+
+	for (size_t i = 0; i < array_size(r->nhs) && r->nhs[i].list; i++)
+		if (!strcmp(r->nhs[i].list, "blackhole"))
+			add(t, ", \"blackhole\": {%s}", r->nhs[i].body);
+	for (size_t l = 0; l < array_size(lists); l++) {
+		size_t n = 0;
+
+		for (size_t i = 0; i < array_size(r->nhs) && r->nhs[i].list; i++) {
+			const struct cat_nh *nh = &r->nhs[i];
+
+			if (strcmp(nh->list, lists[l]))
+				continue;
+			if (n++)
+				add(t, ", {%s", nh->body);
+			else
+				add(t, ", \"%s\": [{%s", lists[l], nh->body);
+			if (nh->leak)
+				add(t, ", \"l3vpn\": \"%s\"", nh->leak);
+			add(t, "}");
+		}
+		if (n)
+			add(t, "]");
+	}
+}
+
+/* The route entries of l in the list named list and of the kernel table given (0 for none), as JSON. */
+static void json_routes(struct text *t, const struct cat_l3vpn *l, const char *list, uint32_t table)
+{
+	size_t n = 0;
+
+	add(t, "[");
+	for (size_t i = 0; i < array_size(l->routes) && l->routes[i].list; i++) {
+		const struct cat_route *r = &l->routes[i];
+
+		if (strcmp(r->list, list) || r->table != table)
+			continue;
+		add(t, "%s{\"prefix\": \"%s\"", n++ ? ", " : "", r->prefix);
+		if (r->src)
+			add(t, ", \"source-prefix\": \"%s\"", r->src);
+		json_nhs(t, r);
+		add(t, "}");
+	}
+	add(t, "]");
+}
+
+/* Whether l has a route entry in the list named list and of the kernel table given. */
+static bool has_routes(const struct cat_l3vpn *l, const char *list, uint32_t table)
+{
+	for (size_t i = 0; i < array_size(l->routes) && l->routes[i].list; i++)
+		if (!strcmp(l->routes[i].list, list) && l->routes[i].table == table)
+			return true;
+	return false;
+}
+
+/* The tree of a configuration of the catalogue as JSON. */
+static void json_tree(struct text *t, const struct cat_tree *c)
+{
+	static const char *const lists[] = { "route", "source-specific-route", "multicast-route" };
+
+	add(t, "{");
+	for (size_t i = 0; i < array_size(c->l3vpns) && c->l3vpns[i].name; i++) {
+		const struct cat_l3vpn *l = &c->l3vpns[i];
+		uint32_t tables[array_size(l->routes)];
+		size_t ntables = 0, n = 0;
+
+		add(t, "%s{\"name\": \"%s\"",
+		    i ? ", " : "\"frr-services:services\": {\"l3vpn\": [", l->name);
+		if (l->vrf)
+			add(t, ", \"vrf\": \"%s\"", l->vrf);
+		for (size_t j = 0; j < array_size(l->routes) && l->routes[j].list; j++) {
+			bool seen = !l->routes[j].table;
+
+			for (size_t k = 0; k < ntables; k++)
+				seen = seen || tables[k] == l->routes[j].table;
+			if (!seen)
+				tables[ntables++] = l->routes[j].table;
+		}
+		if (l->routes[0].list)
+			add(t, ", \"frr-static:static-routes\": {");
+		for (size_t j = 0; j < array_size(lists); j++) {
+			if (!has_routes(l, lists[j], 0))
+				continue;
+			add(t, "%s\"%s\": ", n++ ? ", " : "", lists[j]);
+			json_routes(t, l, lists[j], 0);
+		}
+		for (size_t k = 0; k < ntables; k++) {
+			add(t, "%s%s{\"id\": %u, \"route\": ", n ? ", " : "",
+			    k ? "" : "\"table\": [", tables[k]);
+			json_routes(t, l, "route", tables[k]);
+			add(t, "}%s", k + 1 == ntables ? "]" : "");
+			n++;
+		}
+		if (l->routes[0].list)
+			add(t, "}");
+		add(t, "}");
+	}
+	if (c->l3vpns[0].name)
+		add(t, "]}");
+	add(t, "}");
+}
+
+/* The tree of a configuration of the catalogue, validated. */
+static struct lyd_node *tree_of(const struct cat_tree *c)
+{
+	struct lyd_node *dnode = NULL;
+	struct text t = {};
+
+	json_tree(&t, c);
+	if (lyd_parse_data_mem(ly_native_ctx, t.buf, LYD_JSON, LYD_PARSE_STRICT,
+			       LYD_VALIDATE_NO_STATE, &dnode)) {
+		printf("%s: libyang refuses %s: %s\n", c->name, t.buf, ly_last_errmsg());
+		failed = 1;
+		lyd_free_all(dnode);
+		return NULL;
+	}
+	return dnode;
+}
+
+/*
+ * The oracle. A destination of the description as a line of text: VRF,
+ * table, unicast or multicast, prefix, source. Its content: the next hops
+ * as written, each with the VRF of its next hop, sorted, one line.
+ */
+struct oracle_dest {
+	char key[128];
+	char content[1024];
+};
+
+static const char *vrf_named(const struct cat_tree *c, const char *name)
+{
+	for (size_t i = 0; i < array_size(c->l3vpns) && c->l3vpns[i].name; i++)
+		if (!strcmp(c->l3vpns[i].name, name))
+			return c->l3vpns[i].vrf ? c->l3vpns[i].vrf : c->l3vpns[i].name;
+	assert(!"a leak into an l3vpn of the tree");
+	return NULL;
+}
+
+static int str_cmp(const void *a, const void *b)
+{
+	return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static int oracle_cmp(const void *a, const void *b)
+{
+	return strcmp(((const struct oracle_dest *)a)->key, ((const struct oracle_dest *)b)->key);
+}
+
+/* The destinations of c into out, sorted by key: their count. */
+static size_t oracle_of(const struct cat_tree *c, struct oracle_dest *out)
+{
+	char lines[64][160];
+	const char *keys[64], *members[64];
+	char key_of[64][128];
+	size_t n = 0, nd = 0;
+
+	for (size_t i = 0; i < array_size(c->l3vpns) && c->l3vpns[i].name; i++) {
+		const struct cat_l3vpn *l = &c->l3vpns[i];
+		const char *vrf = l->vrf ? l->vrf : l->name;
+
+		for (size_t j = 0; j < array_size(l->routes) && l->routes[j].list; j++) {
+			const struct cat_route *r = &l->routes[j];
+			bool src = r->src && strcmp(r->src, "::/0");
+
+			for (size_t k = 0; k < array_size(r->nhs) && r->nhs[k].list; k++) {
+				const struct cat_nh *nh = &r->nhs[k];
+
+				snprintfrr(key_of[n], sizeof(key_of[n]), "%s|%u|%s|%s|%s", vrf,
+					   r->table, strcmp(r->list, "multicast-route") ? "u" : "m",
+					   r->prefix, src ? r->src : "");
+				snprintfrr(lines[n], sizeof(lines[n]), "%s{%s}@%s", nh->list,
+					   nh->body, nh->leak ? vrf_named(c, nh->leak) : vrf);
+				keys[n] = key_of[n];
+				members[n] = lines[n];
+				n++;
+			}
+		}
+	}
+	/* each distinct key with its members, sorted */
+	for (size_t i = 0; i < n; i++) {
+		const char *mine[64];
+		size_t m = 0;
+		bool seen = false;
+
+		for (size_t j = 0; j < i; j++)
+			seen = seen || !strcmp(keys[j], keys[i]);
+		if (seen)
+			continue;
+		for (size_t j = i; j < n; j++)
+			if (!strcmp(keys[j], keys[i]))
+				mine[m++] = members[j];
+		qsort(mine, m, sizeof(mine[0]), str_cmp);
+		strlcpy(out[nd].key, keys[i], sizeof(out[nd].key));
+		out[nd].content[0] = 0;
+		for (size_t j = 0; j < m; j++) {
+			strlcat(out[nd].content, mine[j], sizeof(out[nd].content));
+			strlcat(out[nd].content, ";", sizeof(out[nd].content));
+		}
+		nd++;
+	}
+	qsort(out, nd, sizeof(out[0]), oracle_cmp);
+	return nd;
+}
+
+/* A destination of the publisher as the oracle writes it. */
+static void key_of_dest(const struct static_pub_dest *d, char *buf, size_t size)
+{
+	char src[64] = "";
+
+	if (d->src.prefixlen)
+		snprintfrr(src, sizeof(src), "%pFX", (const struct prefix *)&d->src);
+	snprintfrr(buf, size, "%s|%u|%s|%pFX|%s", d->vrf, d->table,
+		   d->safi == SAFI_MULTICAST ? "m" : "u", &d->dst, src);
+}
+
+static struct static_pub_conf confs[N_CAT];
+static struct oracle_dest oracles[N_CAT][16];
+static size_t noracles[N_CAT];
+
+/* Every configuration of the catalogue, collected, against the oracle. */
+static void collect_cases(void)
+{
+	char name[128];
+
+	group_ok = true;
+	for (size_t i = 0; i < N_CAT; i++) {
+		struct lyd_node *dnode = tree_of(&catalogue[i]);
+		const struct static_pub_conf *c = &confs[i];
+
+		static_pub_collect(dnode, &confs[i]);
+		lyd_free_all(dnode);
+		noracles[i] = oracle_of(&catalogue[i], oracles[i]);
+		if (c->ndests != noracles[i]) {
+			fail("%s: %zu destinations, the oracle %zu", catalogue[i].name, c->ndests,
+			     noracles[i]);
+			continue;
+		}
+		for (size_t j = 0; j < c->ndests; j++) {
+			const struct static_pub_conf_dest *d = &c->dests[j];
+			const struct oracle_dest *o = NULL;
+			char key[128];
+			size_t members = 0;
+
+			key_of_dest(&d->dest, key, sizeof(key));
+			for (size_t k = 0; k < noracles[i]; k++)
+				if (!strcmp(key, oracles[i][k].key))
+					o = &oracles[i][k];
+			for (const char *p = o ? o->content : ""; *p; p++)
+				members += *p == ';';
+			if (!o || d->count != members)
+				fail("%s: destination %s with %zu next hops, the oracle has %zu",
+				     catalogue[i].name, key, d->count, members);
+			if (static_pub_conf_find(c, &d->dest) != d)
+				fail("%s: %s not found", catalogue[i].name, key);
+			for (size_t k = 1; k < d->count; k++)
+				if (static_plan_nh_cmp(&c->nhs[d->first + k - 1],
+						       &c->nhs[d->first + k]) >= 0)
+					fail("%s: %s not sorted", catalogue[i].name, key);
+		}
+	}
+	snprintfrr(name, sizeof(name), "e1: %zu configurations collected as the oracle reads them",
+		   (size_t)N_CAT);
+	check(name, group_ok);
+}
+
+/* The touched destinations of every ordered pair, against the oracle. */
+static void touched_cases(void)
+{
+	struct static_pub_dest touched[32];
+	unsigned long npairs = 0, ntouched = 0;
+	char name[128];
+
+	group_ok = true;
+	for (size_t i = 0; i < N_CAT; i++)
+		for (size_t j = 0; j < N_CAT; j++) {
+			const char *want[32], *got[32];
+			char gotbuf[32][128];
+			size_t nwant = 0, ngot, a = 0, b = 0;
+
+			/* the oracle: a merge of two sorted lists */
+			while (a < noracles[i] || b < noracles[j]) {
+				int r = a == noracles[i] ? 1
+					: b == noracles[j]
+						? -1
+						: strcmp(oracles[i][a].key, oracles[j][b].key);
+
+				if (r < 0)
+					want[nwant++] = oracles[i][a++].key;
+				else if (r > 0)
+					want[nwant++] = oracles[j][b++].key;
+				else {
+					if (strcmp(oracles[i][a].content, oracles[j][b].content))
+						want[nwant++] = oracles[i][a].key;
+					a++;
+					b++;
+				}
+			}
+			ngot = static_pub_touched(&confs[i], &confs[j], touched);
+			for (size_t k = 0; k < ngot; k++) {
+				key_of_dest(&touched[k], gotbuf[k], sizeof(gotbuf[k]));
+				got[k] = gotbuf[k];
+			}
+			qsort(want, nwant, sizeof(want[0]), str_cmp);
+			qsort(got, ngot, sizeof(got[0]), str_cmp);
+			npairs++;
+			ntouched += ngot;
+			if (ngot != nwant) {
+				fail("from %s to %s: %zu touched, the oracle %zu",
+				     catalogue[i].name, catalogue[j].name, ngot, nwant);
+				continue;
+			}
+			for (size_t k = 0; k < ngot; k++)
+				if (strcmp(got[k], want[k]))
+					fail("from %s to %s: touched %s, the oracle %s",
+					     catalogue[i].name, catalogue[j].name, got[k], want[k]);
+		}
+	printf("e1: %lu ordered pairs, %lu touched destinations in all\n", npairs, ntouched);
+	snprintfrr(name, sizeof(name),
+		   "e1: every ordered pair of %zu configurations touches what the oracle does",
+		   (size_t)N_CAT);
+	check(name, group_ok);
+}
+
+int main(int argc, char **argv)
+{
+	master = event_master_create(NULL);
+	cmd_init(1);
+	cmd_hostname_set("test");
+	vty_init(master, false);
+	lib_cmd_init();
+	debug_init();
+	nb_init(master, modules, array_size(modules), false);
+
+	collect_cases();
+	touched_cases();
+
+	for (size_t i = 0; i < N_CAT; i++)
+		static_pub_conf_free(&confs[i]);
+	printf("end.\n");
+
+	cmd_terminate();
+	vty_terminate();
+	nb_terminate();
+	yang_terminate();
+	event_master_free(master);
+	return failed;
+}

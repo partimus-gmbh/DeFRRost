@@ -148,6 +148,8 @@ staticd/static_model_plan.c
 staticd/static_model_plan.h
 staticd/static_model_rules.c
 staticd/static_model_rules.h
+staticd/static_publisher.h
+staticd/static_publisher_conf.c
 tests/bfdd/test_bfd_client_regs.c
 tests/bfdd/test_bfd_discr.c
 tests/bfdd/test_bfd_hold.c
@@ -316,6 +318,7 @@ tests/pathd/test_srte_policy_name.c
 tests/staticd/test_static_model_bfd_session.c
 tests/staticd/test_static_model_plan.c
 tests/staticd/test_static_model_rules.c
+tests/staticd/test_static_publisher.c
 tests/vrrpd/test_vrrp_vrid.c
 tests/zebra/test_fec_label.c
 tests/zebra/test_label_chunks.c

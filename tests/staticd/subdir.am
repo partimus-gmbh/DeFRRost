@@ -59,3 +59,25 @@ tests_staticd_test_static_model_plan_SOURCES = \
 EXTRA_DIST += \
 	tests/staticd/test_static_model_plan.py \
 	# end
+# the publisher of static routes: its decisions, exhaustively within small bounds
+if STATICD
+check_PROGRAMS += tests/staticd/test_static_publisher
+endif
+tests_staticd_test_static_publisher_CFLAGS = $(TESTS_CFLAGS)
+tests_staticd_test_static_publisher_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_staticd_test_static_publisher_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_staticd_test_static_publisher_SOURCES = \
+	tests/staticd/test_static_publisher.c \
+	staticd/static_model_plan.c \
+	staticd/static_model_rules.c \
+	staticd/static_publisher_conf.c \
+	# end
+nodist_tests_staticd_test_static_publisher_SOURCES = \
+	yang/frr-bfd.yang.c \
+	yang/frr-services.yang.c \
+	yang/frr-static.yang.c \
+	yang/frr-staticd.yang.c \
+	# end
+EXTRA_DIST += \
+	tests/staticd/test_static_publisher.py \
+	# end

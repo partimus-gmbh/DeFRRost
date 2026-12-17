@@ -112,6 +112,17 @@ extern bool static_plan_same_settings(const struct static_plan_nh *a,
 				      const struct static_plan_nh *b);
 
 /*
+ * The order of next hops by everything they hold: the identity first (kind,
+ * address, interface, VRF), then the set (table, distance, metric), then
+ * what they carry. 0 where a and b are equal in every field, the fields a
+ * kind has not included (they are zero).
+ */
+extern int static_plan_nh_cmp(const struct static_plan_nh *a, const struct static_plan_nh *b);
+
+/* The order of next hops by their identity alone: kind, address, interface, VRF. */
+extern int static_plan_nh_id_cmp(const struct static_plan_nh *a, const struct static_plan_nh *b);
+
+/*
  * What staticd does to a held next hop or a configured one. The order of
  * the operations is the order in which staticd applies them: every next
  * hop enters its new set (add, move) before any set loses one (remove),

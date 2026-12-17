@@ -127,6 +127,16 @@ bool static_plan_same_settings(const struct static_plan_nh *a, const struct stat
 	       static_plan_same_bfd(&a->bfd, &b->bfd);
 }
 
+int static_plan_nh_id_cmp(const struct static_plan_nh *a, const struct static_plan_nh *b)
+{
+	return 0;
+}
+
+int static_plan_nh_cmp(const struct static_plan_nh *a, const struct static_plan_nh *b)
+{
+	return 0;
+}
+
 /* The held next hop of table that is want, -1 if none. */
 static int held_of(const struct static_plan_nh *held, size_t nheld,
 		   const struct static_plan_nh *want, uint32_t table)

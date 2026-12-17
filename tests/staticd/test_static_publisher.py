@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestStaticPublisher(frrtest.TestMultiOut):
+    program = "./test_static_publisher"
+
+
+CASES = [
+    "e1: 35 configurations collected as the oracle reads them",
+    "e1: every ordered pair of 35 configurations touches what the oracle does",
+]
+
+for case in CASES:
+    TestStaticPublisher.okfail(case)
