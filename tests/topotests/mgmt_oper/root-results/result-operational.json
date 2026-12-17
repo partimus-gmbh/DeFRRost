@@ -79,6 +79,5 @@
         }
       }
     ]
-  },
-  "frr-logging:logging": null
+  }
 }
