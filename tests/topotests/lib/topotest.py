@@ -85,6 +85,48 @@ def oom_kill_note(before, after):
     )
 
 
+# The daemons whose configuration is a part of frr.conf
+FRR_CONFIG_DAEMONS = (
+    "mgmtd zebra bfdd bgpd ospfd ospf6d isisd pimd pim6d ldpd sharpd pbrd "
+    "staticd fabricd vrrpd pathd"
+).split()
+
+
+def per_daemon_file(router, daemon, source):
+    """The message that refuses a load of source for daemon on router, None
+    when the load is no per-daemon configuration file.
+
+    A router loads its configuration from one frr.conf (load_frr_config()):
+    a daemon of FRR is started without a file of its own. Other programs
+    (snmpd) keep their files."""
+    if daemon not in FRR_CONFIG_DAEMONS or source in (None, "", "/dev/null"):
+        return None
+    return (
+        "{}: {} is a configuration file of {} alone: a router loads its "
+        "configuration from one frr.conf (load_frr_config())".format(
+            router, source, daemon
+        )
+    )
+
+
+def replays_config(loaded_frr_conf, frr_conf_exists, daemons, held):
+    """Whether a start of daemons on a router loads /etc/frr/frr.conf
+    afterwards. loaded_frr_conf: the router was loaded with
+    load_frr_config(). held: the daemons mgmtd holds the configuration of.
+
+    A router loaded from frr.conf loads it at every start. On any other
+    router the file is the one "write memory" wrote: it is loaded when it
+    exists and the start includes mgmtd or a daemon mgmtd does not hold,
+    which come up without configuration otherwise. The daemons mgmtd holds,
+    started while it runs, get their configuration from mgmtd, which can be
+    newer than the file."""
+    if loaded_frr_conf:
+        return True
+    if not frr_conf_exists:
+        return False
+    return any(d == "mgmtd" or d.split("-")[0] not in held for d in daemons)
+
+
 def daemon_asan_options(logdir, router, daemon, abort, quarantine_mb=None):
     """The ASAN_OPTIONS assignment a daemon starts with: its report in the
     log directory, an abort on a report if asked, and a bound on the freed
@@ -2122,17 +2164,31 @@ class Router(Node):
         return True
 
     def loadConf(self, daemon, source=None, param=None, instance=None):
-        """Enabled and set config for a daemon.
+        """Enable a daemon, and for "frr" and programs that are not daemons
+        of FRR (snmpd) arrange the loading of their configuration.
 
-        Arranges for loading of daemon configuration from the specified source. Possible
-        `source` values are `None` for an empty config file, a path name which is used
-        directly, or a file name with no path components which is first looked for
-        directly and then looked for under a sub-directory named after router.
+        A daemon of FRR has no file of its own: its configuration is a part
+        of the router's frr.conf (daemon "frr"), and a source that names a
+        file fails (per_daemon_file()). For the others, possible `source`
+        values are `None` for the file named after the program, a path name
+        which is used directly, or a file name with no path components which
+        is first looked for directly and then looked for under a
+        sub-directory named after router.
         """
 
+        refused = per_daemon_file(self.name, daemon, source)
+        if daemon in FRR_CONFIG_DAEMONS and source is None:
+            script_dir = os.environ.get("PYTEST_TOPOTEST_SCRIPTDIR", "")
+            left = os.path.join(script_dir, self.name, f"{daemon}.conf")
+            if script_dir and os.path.exists(left):
+                refused = per_daemon_file(self.name, daemon, left)
+        if refused:
+            raise ValueError(refused)
+        if daemon in FRR_CONFIG_DAEMONS:
+            source = ""
+
         # Unfortunately this API allowsfor source to not exist for any and all routers.
-        source_was_none = source is None
-        if source_was_none:
+        if source is None:
             source = f"{daemon}.conf"
 
         # "" to avoid loading a default config which is present in router dir
@@ -2165,7 +2221,7 @@ class Router(Node):
                     source,
                     conf_file,
                 )
-                if daemon == "frr" or not self.unified_config:
+                if daemon not in FRR_CONFIG_DAEMONS:
                     self.cmd_raises("rm -f " + conf_file)
                     self.cmd_raises("touch " + conf_file)
                     self.cmd_raises(
@@ -2173,21 +2229,6 @@ class Router(Node):
                     )
                     self.cmd_raises("chmod 664 {}".format(conf_file))
             elif source:
-                # copy zebra.conf to mgmtd folder, which can be used during startup
-                if daemon == "zebra" and not self.unified_config:
-                    conf_file_mgmt = "/etc/{}/{}.conf".format(self.routertype, "mgmtd")
-                    logger.debug(
-                        "copying '%s' as '%s' on '%s'",
-                        source,
-                        conf_file_mgmt,
-                        self.name,
-                    )
-                    self.cmd_raises("cp {} {}".format(source, conf_file_mgmt))
-                    self.cmd_raises(
-                        "chown {0}:{0} {1}".format(self.routertype, conf_file_mgmt)
-                    )
-                    self.cmd_raises("chmod 664 {}".format(conf_file_mgmt))
-
                 logger.debug(
                     "copying '%s' as '%s' on '%s'", source, conf_file, self.name
                 )
@@ -2202,8 +2243,7 @@ class Router(Node):
 
             if daemon == "zebra":
                 # The daemons started with every configuration start with
-                # zebra, those that exist. Started so, they have no file of
-                # their own: mgmtd reads zebra's.
+                # zebra, those that exist.
                 for other in mgmt_backends.always():
                     if other == daemon or self.daemons.get(other) != 0:
                         continue
@@ -2220,17 +2260,12 @@ class Router(Node):
         return self.run_in_window(cmd, title)
 
     def startRouter(self, tgen=None):
-        if self.unified_config:
-            self.cmd(
-                'echo "service integrated-vtysh-config" >> /etc/%s/vtysh.conf'
-                % self.routertype
-            )
-        else:
-            # Disable integrated-vtysh-config
-            self.cmd(
-                'echo "no service integrated-vtysh-config" >> /etc/%s/vtysh.conf'
-                % self.routertype
-            )
+        # the configuration of a router is one frr.conf, also the one
+        # "write memory" writes
+        self.cmd(
+            'echo "service integrated-vtysh-config" >> /etc/%s/vtysh.conf'
+            % self.routertype
+        )
 
         self.cmd(
             "chown %s:%svty /etc/%s/vtysh.conf"
@@ -2317,10 +2352,10 @@ class Router(Node):
         return log
 
     def startRouterDaemons(self, daemons=None, tgen=None, replay_config=True):
-        """Starts FRR daemons for this router. With a unified config the
-        start then waits until no datastore is locked and loads
-        /etc/frr/frr.conf ("vtysh -f", "vtysh -b" when mgmtd is among
-        daemons, see skip_unified_vtysh).
+        """Starts FRR daemons for this router. When the start loads
+        /etc/frr/frr.conf (replays_config()) it then waits until no
+        datastore is locked and loads it ("vtysh -f", "vtysh -b" when mgmtd
+        is among daemons, see skip_unified_vtysh).
         replay_config=False skips both: the daemons started take only what
         mgmtd sends them, and a lock that a test holds on purpose does not
         hold up the start."""
@@ -2932,7 +2967,15 @@ class Router(Node):
         for tailf in tail_log_files:
             self.run_in_window("tail -n10000 -F " + tailf, title=tailf, background=True)
 
-        if self.unified_config and replay_config:
+        started = daemons
+        if started is None:
+            started = [d for d in self.daemons if self.daemons[d] == 1]
+        if replay_config and replays_config(
+            self.unified_config,
+            self.path_exists("/etc/frr/frr.conf"),
+            started,
+            mgmt_backends.owned(),
+        ):
             # Check that none of the datastores are locked before proceeding
             def check_datastores_unlocked():
                 """Check that all datastores are unlocked"""
@@ -2966,8 +3009,7 @@ class Router(Node):
             # This also (re-)applies configuration for daemons that were
             # just (re-)started individually, e.g. after a single daemon is
             # killed and restarted with startDaemons()/kill_router_daemons(),
-            # since such daemons don't read /etc/frr/frr.conf on their own in
-            # unified-config mode.
+            # since no daemon reads a configuration file on its own.
             # Tests that want to drive config via frr-reload.py (or other
             # mechanisms) can set skip_unified_vtysh = True on the router
             # instance before calling start_router().

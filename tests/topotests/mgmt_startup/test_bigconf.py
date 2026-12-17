@@ -15,7 +15,7 @@ import os
 
 import pytest
 from lib.common_config import step
-from lib.topogen import Topogen, TopoRouter
+from lib.topogen import Topogen
 from munet.base import Timeout
 from util import check_kernel, check_vtysh_up, write_big_route_conf
 
@@ -41,16 +41,14 @@ def tgen(request):
     tgen = Topogen(topodef, request.module.__name__)
     tgen.start_topology()
 
-    prologue = open(f"{CWD}/r1/mgmtd.conf").read()
+    prologue = open(f"{CWD}/r1/frr.conf").read()
 
     confpath = f"{tgen.gears['r1'].gearlogdir}/r1-late-big.conf"
     start, end = write_big_route_conf("10.0.0.0/8", ROUTE_COUNT, confpath, prologue)
     ROUTE_RANGE[0] = start
     ROUTE_RANGE[1] = end
 
-    # configure mgmtd using current mgmtd config file
-    tgen.gears["r1"].load_config(TopoRouter.RD_ZEBRA, "zebra.conf")
-    tgen.gears["r1"].load_config(TopoRouter.RD_MGMTD, confpath)
+    tgen.gears["r1"].load_frr_config(confpath, daemons=["zebra"])
 
     track.started_on = datetime.datetime.now()
 

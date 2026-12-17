@@ -5,19 +5,20 @@
 ..
 ..
 
-Prior versions of FRR supported reading and writing per-daemon config files;
-however, with the introduction of the centralized management daemon ``mgmtd``
-this could no longer be supported.
+The configuration of a router is one file, :file:`frr.conf`, loaded by
+``vtysh -b``. Prior versions of FRR also read and wrote a file per daemon
+(:file:`zebra.conf`, :file:`bgpd.conf` and so on). These files are not read:
+*mgmtd* reads none, neither :file:`mgmtd.conf` nor the file of a daemon it
+holds the configuration of, and *zebra* and the other daemons *mgmtd* holds
+read none of their own. ``write memory`` writes :file:`frr.conf` alone.
 
-In order to allow for an orderly transition from per-daemon config files to the
-integrated config file, FRR daemons will continue to try and **read** their
-specific per-daemon configuration file as before. Additionally the config can
-still be loaded directly using the ``-f`` or ``--config-file`` CLI options;
-however, these files will **not** be updated when the configuration is written
-(e.g., with the ``write mem`` command).
+A start that finds such a file (:file:`mgmtd.conf`, or the file of a daemon
+*mgmtd* holds) in |INSTALL_PREFIX_ETC|:
 
-.. warning::
+- beside :file:`frr.conf`: *mgmtd* names the files in a warning in its log
+  and starts;
+- without :file:`frr.conf`: the start of *mgmtd* fails, its log and its
+  standard error name the files. Move their configuration into
+  :file:`frr.conf` and remove them.
 
-   Per-daemon files will **no longer** be updated when the user issues a ``write
-   memory`` command. Therefore these per-daemon config files should only be used
-   as a mechanism for transitioning to the integrated config, and then removed.
+The service scripts make no per-daemon file.
