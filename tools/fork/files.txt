@@ -143,6 +143,8 @@ mgmtd/mgmt_mdcli_path.c
 mgmtd/mgmt_mdcli_show.c
 mgmtd/mgmt_owner.c
 mgmtd/mgmt_owner.h
+mgmtd/mgmt_stage.c
+mgmtd/mgmt_stage.h
 mgmtd/mgmt_startup.c
 mgmtd/mgmt_startup.h
 mgmtd/mgmt_yang_section.c
@@ -324,6 +326,7 @@ tests/mgmtd/test_mgmt_conf_files.c
 tests/mgmtd/test_mgmt_edit_way.c
 tests/mgmtd/test_mgmt_load.c
 tests/mgmtd/test_mgmt_owner.c
+tests/mgmtd/test_mgmt_stage.c
 tests/pathd/test_srte_policy_name.c
 tests/staticd/test_static_model_bfd_session.c
 tests/staticd/test_static_model_plan.c
