@@ -393,7 +393,13 @@ module frr-static {
         leaf source-prefix {
           type inet:ipv6-prefix;
           description
-            "Source.";
+            "Source, of length 1 or more: a source prefix of length 0
+             matches every source, which is the route without source
+             (route).";
+        }
+        must "number(substring-after(source-prefix, '/')) > 0" {
+          error-message
+            "A source-specific route has a source prefix of length 1 or more.";
         }
         must "not(gateway[not(contains(address, ':'))] or "
            + "gateway-on-interface[not(contains(address, ':'))])" {
