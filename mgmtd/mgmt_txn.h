@@ -131,13 +131,24 @@ extern void mgmt_txn_send_commit_config_req(uint64_t txn_id, uint64_t req_id,
  * transaction's id: once every backend validated (prepared, with what the
  * commit recorded so far), and at its end, after the datastores became
  * what the end says and the request is freed (ended, with the commit's
- * error or notes). A commit that mgmtd ends without its end (it
- * terminates) calls neither.
+ * error or notes). A commit that mgmtd ends before PREPARED calls neither,
+ * one past PREPARED ends as at its apply bound (mgmt_txn_end_apply()).
  */
 struct mgmt_txn_load_hooks {
 	void (*prepared)(uint64_t txn_id, const struct mgmt_load_commit_end *sofar);
 	void (*ended)(uint64_t txn_id, const struct mgmt_load_commit_end *end, const char *text);
 };
+
+/*
+ * mgmtd ends: the commit of txn_id, past PREPARED, ends now as at its apply
+ * bound. Its apply cannot be undone: the commit succeeds, running is its
+ * target, each backend that did not acknowledge the apply is named a
+ * problem and disconnected. false: the transaction holds no such commit.
+ */
+extern bool mgmt_txn_end_apply(uint64_t txn_id);
+
+/* mgmtd ends: every commit past PREPARED ends as mgmt_txn_end_apply() says */
+extern void mgmt_txn_end_applies(void);
 
 /*
  * mgmt_txn_send_load_commit() - Commit a load's own target into running.

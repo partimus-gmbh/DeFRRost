@@ -242,8 +242,9 @@ void txn_cfg_cleanup(struct txn_req *txn_req)
 	_dbg("Deleting COMMITCFG req-id: %" PRIu64 " txn-id: %" PRIu64, txn_req->req_id, txn_id);
 
 	/*
-	 * A commit that ends without its finish (mgmtd ends): it failed. After
-	 * TERMINATE the owner frees what it took and changes no data.
+	 * A commit that ends without its finish (mgmtd ends before its apply
+	 * decision, mgmt_txn_end_applies()): it failed. After TERMINATE the
+	 * owner frees what it took and changes no data.
 	 */
 	txn_cfg_op_end(ccreq, MGMTD_INTERNAL_ERROR);
 
@@ -968,6 +969,23 @@ static void txn_cfg_adapter_acked(struct txn_req_commit *ccreq,
 	txn_cfg_next_phase(ccreq);
 }
 
+/*
+ * The apply of a commit past PREPARED ends now: it cannot be undone, the
+ * commit succeeds. Each backend that did not acknowledge it is a problem,
+ * named with why: the cleanup disconnects it, it syncs to running again.
+ */
+static void txn_cfg_apply_ends(struct txn_req_commit *ccreq, const char *why)
+{
+	struct mgmt_be_client_adapter *adapter;
+	mgmt_be_client_id_t id;
+
+	ccreq->load_end.problems.ids |= ccreq->clients_wait;
+	txn_cfg_apply_problem(ccreq, MGMT_LOAD_APPLY_TIMEOUT);
+	FOREACH_BE_ADAPTER_BITS (id, adapter, ccreq->clients_wait)
+		txn_cfg_add_info(ccreq, adapter->name, why);
+	txn_finish_commit(ccreq, MGMTD_SUCCESS, ccreq->info_msgs);
+}
+
 static void txn_cfg_timeout(struct event *event)
 {
 	struct txn_req *txn_req;
@@ -991,20 +1009,25 @@ static void txn_cfg_timeout(struct event *event)
 		txn_finish_commit(ccreq, MGMTD_INTERNAL_ERROR,
 				  "Some backend clients taking too long to validate the changes.");
 	} else {
-		struct mgmt_be_client_adapter *adapter;
-		mgmt_be_client_id_t id;
-
-		ccreq->load_end.problems.ids |= ccreq->clients_wait;
-		txn_cfg_apply_problem(ccreq, MGMT_LOAD_APPLY_TIMEOUT);
 		_log_warn("Backend timeout applying txn-id: %" PRIu64 " waiting: 0x%" PRIx64
 			  ", applying commit",
 			  txn_req->txn->txn_id, ccreq->clients_wait);
-		/* each is named: the cleanup disconnects it, it syncs to running again */
-		FOREACH_BE_ADAPTER_BITS (id, adapter, ccreq->clients_wait)
-			txn_cfg_add_info(ccreq, adapter->name,
-					 "did not apply the changes in time, it gets running when it connects again");
-		txn_finish_commit(ccreq, MGMTD_SUCCESS, ccreq->info_msgs);
+		txn_cfg_apply_ends(ccreq,
+				   "did not apply the changes in time, it gets running when it connects again");
 	}
+}
+
+bool txn_cfg_end_apply(struct mgmt_txn *txn)
+{
+	struct txn_req_commit *ccreq = txn_txn_req_commit(txn);
+
+	if (!ccreq || ccreq->phase != MGMTD_COMMIT_PHASE_APPLY_CFG)
+		return false;
+	_log_warn("mgmtd ends while txn-id: %" PRIu64 " applies, waiting: 0x%" PRIx64
+		  ", applying commit",
+		  txn->txn_id, ccreq->clients_wait);
+	txn_cfg_apply_ends(ccreq, "had not applied the changes when mgmtd ended");
+	return true;
 }
 
 /*

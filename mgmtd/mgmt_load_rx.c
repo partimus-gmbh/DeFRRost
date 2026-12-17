@@ -478,6 +478,12 @@ static bool req_act(struct mgmt_load_req *req, const struct mgmt_load_run_action
 	}
 	if (a->end_op)
 		mgmt_fe_vty_op_unsent(req->session_id);
+	if (a->end_apply) {
+		/* the commit's end comes by its hook, into the queue */
+		bool ended = mgmt_txn_end_apply(req->txn_id);
+
+		assert(ended);
+	}
 	if (a->run_direct)
 		act_direct(req);
 	if (a->finish) {

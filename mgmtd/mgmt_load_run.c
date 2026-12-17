@@ -162,11 +162,20 @@ static void terminate(struct mgmt_load_run *run, struct mgmt_load_run_actions *a
 	case MGMT_LOAD_RUN_VALIDATING:
 	case MGMT_LOAD_RUN_DIFFING:
 	case MGMT_LOAD_RUN_PREPARING:
-	case MGMT_LOAD_RUN_APPLYING:
-	case MGMT_LOAD_RUN_APPLY_ENDS:
 		/* the commit's cleanup frees the target and ends the op */
 		run->terminated = true;
 		finish(run, act);
+		return;
+	case MGMT_LOAD_RUN_APPLYING:
+		/*
+		 * PREPARED decided: running takes the target. The apply ends at
+		 * once, as at its bound, and its end comes as an apply event: the
+		 * load is accepted, whoever did not acknowledge is a problem.
+		 */
+		run->state = MGMT_LOAD_RUN_APPLY_ENDS;
+		act->end_apply = true;
+		return;
+	case MGMT_LOAD_RUN_APPLY_ENDS:
 		return;
 	case MGMT_LOAD_RUN_DIRECT:
 		/* the lines left do not run */
