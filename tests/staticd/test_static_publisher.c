@@ -1464,6 +1464,801 @@ static void flush_cases(void)
 	check(name, group_ok);
 }
 
+/*
+ * E3: sequences of up to five events through a model staticd, made of the
+ * real collection, phase A, the flush (phase B and transition C) and the
+ * retry timer, against a model zebra. Three configurations: A (a gateway
+ * with BFD and an interface in one path, a route of kernel table 100, an
+ * interface route in the l3vpn T1 of VRF t1), B (the gateway moved to
+ * distance 20 with a label, T1's route leaking to the gateway in the
+ * default VRF, the table route gone) and C (the gateway gone, a blackhole
+ * at distance 30, the table route through the interface). The start:
+ * connected, capabilities (ECMP 2, MPLS) and the VRF inventory known, the
+ * gateway answered, its session up, eth0 up, t1 up, A committed.
+ *
+ * The events: a commit of A, B or C; the gateway's answer with next hops
+ * or without; its BFD session down, up, or its identity changed; eth0 down
+ * or up; t1 disabled or enabled (a new VRF id); the capabilities as at the
+ * start or different (ECMP 1, no MPLS), each followed by the VRF
+ * inventory; a disconnect; a connect; sends failing, buffered or sent from
+ * then on; the retry timer firing.
+ *
+ * After every event: no image sent mixes a blackhole with forwarding next
+ * hops, exceeds the ECMP limit or is empty; a destination with an image
+ * in zebra before a flush and in the projection after never has none in
+ * zebra while its sends succeed; every destination where zebra differs
+ * from the projection owes; while connected, owing arms the retry timer;
+ * where nothing is owed the records (local submission), zebra's routes
+ * (acceptance) and zebra's selected route per destination (selection)
+ * each equal the projection. The recovery appended to every sequence
+ * (sends succeed, connect, capabilities, the timer firing where armed)
+ * leaves nothing owed and the three equal to the projection. The
+ * projection is phase B's on records without images (E2 checks it against
+ * an oracle).
+ */
+/* clang-format off */
+static const struct cat_tree e3_trees[] = {
+	{ "A", { DFLT(R("10.0.0.0/8", GW("192.0.2.1", ", \"distance\": 10, \"bfd\": {}"),
+		      { "interface", "\"name\": \"eth0\", \"distance\": 10", NULL }),
+		    RT(100, "10.1.0.0/16", GW("192.0.2.1", ""))),
+		 { "T1", "t1", { R("10.2.0.0/16", IFC("eth1")) } } } },
+	{ "B", { DFLT(R("10.0.0.0/8", GW("192.0.2.1", ", \"distance\": 20, \"bfd\": {}, \"label\": [16001]"),
+		      { "interface", "\"name\": \"eth0\", \"distance\": 10", NULL })),
+		 { "T1", "t1", { R("10.2.0.0/16", GWL("192.0.2.1", "default")) } } } },
+	{ "C", { DFLT(R("10.0.0.0/8", { "interface", "\"name\": \"eth0\", \"distance\": 10", NULL },
+		      BH("\"distance\": 30")),
+		    RT(100, "10.1.0.0/16", IFC("eth0"))),
+		 { "T1", "t1", { R("10.2.0.0/16", IFC("eth1")) } } } },
+};
+/* clang-format on */
+
+#define E3_TREES   3
+#define E3_EMPTY   E3_TREES
+#define E3_DESTS   4
+#define E3_NH	   4
+#define E3_RECS	   8
+#define E3_ZEBRA   32
+#define E3_HOPS	   4
+#define E3_DEPTH   5
+#define T1_TABLE   1001
+#define MAIN_TABLE 254
+
+enum e3_event {
+	EV_COMMIT_A,
+	EV_COMMIT_B,
+	EV_COMMIT_C,
+	EV_NHT_ROUTES,
+	EV_NHT_ZERO,
+	EV_BFD_DOWN,
+	EV_BFD_UP,
+	EV_BFD_IDENTITY,
+	EV_IF_DOWN,
+	EV_IF_UP,
+	EV_VRF_DOWN,
+	EV_VRF_UP,
+	EV_CAPS_SAME,
+	EV_CAPS_OTHER,
+	EV_DISCONNECT,
+	EV_CONNECT,
+	EV_SEND_FAIL,
+	EV_SEND_BUFFER,
+	EV_SEND_OK,
+	EV_RETRY,
+	N_EVENTS,
+};
+
+/* the configurations collected once (the last one empty), the destinations of all */
+static struct static_pub_conf e3_confs[E3_TREES + 1];
+static struct static_pub_dest e3_keys[E3_DESTS];
+static size_t e3_ndests;
+
+/* The facts zebra, bfdd and the kernel give, and the sends' fate. */
+struct world {
+	uint32_t gen;
+	bool connected;
+	bool caps;
+	uint32_t ecmp;
+	bool mpls;
+	bool default_table;
+	bool t1_up;
+	vrf_id_t t1_id;
+	bool t1_table;
+	enum static_pub_nht nht;
+	uint32_t nht_gen;
+	bool bfd_up;
+	bool eth0_up;
+	enum static_pub_result mode;
+	struct static_pub_retry retry;
+	bool timer;
+	int conf;
+};
+
+struct e3_dest {
+	struct static_plan_nh nhs[E3_NH];
+	size_t n;
+	struct static_pub_path_rec recs[E3_RECS];
+	size_t nrecs;
+	struct static_pub_dest_rec rec;
+	bool requested;
+};
+
+/* A route zebra holds: its table, destination, key, tag and hops. */
+struct zroute {
+	bool used;
+	uint32_t table;
+	size_t dest;
+	struct static_pub_key key;
+	uint32_t tag;
+	uint32_t nhops;
+	struct static_pub_hop hops[E3_HOPS];
+};
+
+struct e3_state {
+	struct world w;
+	struct e3_dest d[E3_DESTS];
+	struct zroute z[E3_ZEBRA];
+};
+
+/* the context of the current flush for the model zebra's checks */
+struct e3_flush {
+	struct e3_state *st;
+	size_t dest;
+	bool promise;
+	const char *seq;
+};
+
+static unsigned long e3_sends, e3_failed_sends;
+
+static const char *const ev_names[N_EVENTS] = {
+	"commit A", "commit B",	  "commit C",	  "NHT answer", "NHT zero",
+	"BFD down", "BFD up",	  "BFD identity", "eth0 down",	"eth0 up",
+	"t1 down",  "t1 up",	  "caps same",	  "caps other", "disconnect",
+	"connect",  "sends fail", "sends buffer", "sends ok",	"retry",
+};
+
+/* The physical table of a place in zebra's eyes, 0 where zebra knows no such VRF. */
+static uint32_t z_table(const struct world *w, const struct static_pub_place *place)
+{
+	if (place->table)
+		return place->table;
+	if (place->vrf_id == VRF_DEFAULT)
+		return MAIN_TABLE;
+	if (w->t1_up && place->vrf_id == w->t1_id)
+		return T1_TABLE;
+	return 0;
+}
+
+static struct zroute *z_find(struct e3_state *st, uint32_t table, size_t dest,
+			     const struct static_pub_key *key)
+{
+	for (size_t i = 0; i < E3_ZEBRA; i++)
+		if (st->z[i].used && st->z[i].table == table && st->z[i].dest == dest &&
+		    !static_pub_key_cmp(&st->z[i].key, key))
+			return &st->z[i];
+	return NULL;
+}
+
+static size_t z_count(const struct e3_state *st, size_t dest)
+{
+	size_t n = 0;
+
+	for (size_t i = 0; i < E3_ZEBRA; i++)
+		n += st->z[i].used && st->z[i].dest == dest;
+	return n;
+}
+
+static enum static_pub_result e3_send(const struct static_pub_dest *dest,
+				      const struct static_pub_send *s, void *arg)
+{
+	struct e3_flush *f = arg;
+	struct e3_state *st = f->st;
+	uint32_t table;
+	struct zroute *zr;
+
+	e3_sends++;
+	if (!st->w.connected || st->w.mode == STATIC_PUB_FAILED) {
+		e3_failed_sends++;
+		return STATIC_PUB_FAILED;
+	}
+	table = z_table(&st->w, &s->place);
+	if (s->kind == STATIC_PUB_SEND_IMAGE) {
+		const struct static_pub_image *im = s->image;
+		bool bh = false, fwd = false;
+
+		for (uint32_t i = 0; i < im->nhops; i++) {
+			bh = bh || im->hops[i].kind == STATIC_PLAN_BLACKHOLE;
+			fwd = fwd || im->hops[i].kind != STATIC_PLAN_BLACKHOLE;
+		}
+		if (!im->nhops || im->nhops > st->w.ecmp || im->nhops > E3_HOPS || (bh && fwd))
+			fail("e3 %s: an image of %u hops, blackhole %d, forwarding %d", f->seq,
+			     im->nhops, bh, fwd);
+		if (table && im->nhops <= E3_HOPS) {
+			zr = z_find(st, table, f->dest, &s->key);
+			for (size_t i = 0; !zr && i < E3_ZEBRA; i++)
+				if (!st->z[i].used)
+					zr = &st->z[i];
+			assert(zr);
+			*zr = (struct zroute){ true, table, f->dest, s->key, im->tag, im->nhops };
+			memcpy(zr->hops, im->hops, im->nhops * sizeof(im->hops[0]));
+		}
+	} else if (table) {
+		zr = z_find(st, table, f->dest, &s->key);
+		if (zr)
+			zr->used = false;
+	}
+	if (f->promise && !z_count(st, f->dest))
+		fail("e3 %s: destination %zu has no route in zebra during its sends", f->seq,
+		     f->dest);
+	return st->w.mode;
+}
+
+/* The facts of the next hop nh in the world w. */
+static void e3_facts(const struct world *w, const struct static_plan_nh *nh,
+		     struct static_pub_facts *f)
+{
+	bool t1 = !strcmp(nh->vrf, "t1");
+
+	memset(f, 0, sizeof(*f));
+	f->vrf_id = !t1 ? VRF_DEFAULT : w->t1_up ? w->t1_id : VRF_UNKNOWN;
+	f->ifindex = IFINDEX_INTERNAL;
+	if (nh->kind == STATIC_PLAN_INTERFACE && !strcmp(nh->ifname, "eth0") && w->eth0_up)
+		f->ifindex = 2;
+	if (nh->kind == STATIC_PLAN_INTERFACE && !strcmp(nh->ifname, "eth1") && t1 && w->t1_up)
+		f->ifindex = 3;
+	if (nh->kind == STATIC_PLAN_GATEWAY && !t1) {
+		f->nht = w->nht;
+		f->nht_generation = w->nht_gen;
+	}
+	f->gate_closed = nh->bfd.on && !w->bfd_up;
+}
+
+static void e3_global(const struct world *w, struct static_pub_global *g, uint32_t *tables)
+{
+	*g = (struct static_pub_global){
+		.generation = w->gen,
+		.capabilities = w->caps,
+		.ecmp = w->ecmp,
+		.mpls = w->mpls,
+		.default_table_known = w->default_table,
+		.default_table = MAIN_TABLE,
+		.vrf_tables = tables,
+		.nvrf_tables = w->t1_table,
+	};
+	tables[0] = T1_TABLE;
+}
+
+/* The VRF id of a destination in the world w. */
+static vrf_id_t e3_vrf(const struct world *w, size_t dest)
+{
+	if (!strcmp(e3_keys[dest].vrf, "default"))
+		return VRF_DEFAULT;
+	return w->t1_up ? w->t1_id : VRF_UNKNOWN;
+}
+
+/* Phase B's arrays for one destination. */
+struct e3_work {
+	struct static_pub_facts facts[E3_NH];
+	uint32_t reasons[E3_RECS];
+	struct static_pub_image images[E3_RECS];
+	struct static_pub_hop hops[E3_NH];
+	struct static_pub_send sends[2 * E3_RECS + E3_ZEBRA];
+	struct static_pub_projection proj;
+	struct static_pub_input in;
+	struct static_pub_global g;
+	uint32_t tables[1];
+};
+
+static void e3_input(struct e3_state *st, size_t i, struct e3_dest *d, struct e3_work *wk)
+{
+	for (size_t j = 0; j < d->n; j++)
+		e3_facts(&st->w, &d->nhs[j], &wk->facts[j]);
+	e3_global(&st->w, &wk->g, wk->tables);
+	wk->in = (struct static_pub_input){ &e3_keys[i], e3_vrf(&st->w, i), d->nhs,   wk->facts,
+					    d->n,	 d->recs,	    d->nrecs, &d->rec };
+	wk->proj = (struct static_pub_projection){ wk->reasons, wk->images, wk->hops, wk->sends,
+						   0 };
+}
+
+/* The hold released: every requested destination flushed, the retry timer updated. */
+static void e3_release(struct e3_state *st, const char *seq)
+{
+	bool send_failed = false, owed = false;
+
+	for (size_t i = 0; i < e3_ndests; i++) {
+		struct e3_dest *d = &st->d[i];
+		struct e3_flush f = { st, i, false, seq };
+		struct static_pub_io io = { .send = e3_send, .arg = &f };
+		struct e3_work wk, proj;
+		struct e3_dest fresh = {};
+
+		if (!d->requested)
+			continue;
+		d->requested = false;
+		/* the promise: a route in zebra before and in the projection after */
+		memcpy(fresh.nhs, d->nhs, sizeof(d->nhs));
+		fresh.n = d->n;
+		for (size_t r = 0; r < d->nrecs; r++)
+			static_pub_path_init(&fresh.recs[r], d->recs[r].key);
+		fresh.nrecs = d->nrecs;
+		e3_input(st, i, &fresh, &proj);
+		static_pub_phase_b(&proj.in, &proj.g, &proj.proj);
+		for (size_t r = 0; r < d->nrecs; r++)
+			f.promise = f.promise || proj.images[r].nhops;
+		f.promise = f.promise && z_count(st, i) && st->w.mode != STATIC_PUB_FAILED &&
+			    st->w.connected;
+		e3_input(st, i, d, &wk);
+		send_failed = static_pub_flush(&wk.in, &wk.g, &wk.proj, &io) || send_failed;
+	}
+	for (size_t i = 0; i < e3_ndests; i++)
+		owed = owed ||
+		       static_pub_owes(st->d[i].recs, st->d[i].nrecs, &st->d[i].rec, st->w.gen);
+	switch (static_pub_retry_update(&st->w.retry, send_failed, owed)) {
+	case STATIC_PUB_RETRY_ARM:
+		st->w.timer = true;
+		break;
+	case STATIC_PUB_RETRY_STOP:
+		st->w.timer = false;
+		break;
+	case STATIC_PUB_RETRY_KEEP:
+		break;
+	}
+}
+
+/* Request every destination with a next hop for which match holds. */
+static void e3_request_if(struct e3_state *st, bool (*match)(const struct static_plan_nh *nh))
+{
+	for (size_t i = 0; i < e3_ndests; i++)
+		for (size_t j = 0; j < st->d[i].n; j++)
+			if (match(&st->d[i].nhs[j]))
+				st->d[i].requested = true;
+}
+
+static void e3_request_all(struct e3_state *st)
+{
+	for (size_t i = 0; i < e3_ndests; i++)
+		st->d[i].requested = true;
+}
+
+static bool is_gateway(const struct static_plan_nh *nh)
+{
+	return nh->kind == STATIC_PLAN_GATEWAY;
+}
+
+static bool is_monitored(const struct static_plan_nh *nh)
+{
+	return nh->bfd.on;
+}
+
+static bool is_eth0(const struct static_plan_nh *nh)
+{
+	return !strcmp(nh->ifname, "eth0");
+}
+
+static bool in_t1(const struct static_plan_nh *nh)
+{
+	return !strcmp(nh->vrf, "t1");
+}
+
+/* A commit of the configuration to: phase A of every touched destination, each requested. */
+static void e3_commit(struct e3_state *st, int to)
+{
+	struct static_pub_dest touched[2 * E3_DESTS];
+	size_t n = static_pub_touched(&e3_confs[st->w.conf], &e3_confs[to], touched);
+
+	for (size_t t = 0; t < n; t++) {
+		const struct static_pub_conf_dest *cd = static_pub_conf_find(&e3_confs[to],
+									     &touched[t]);
+		struct static_plan_op ops[2 * E3_NH];
+		size_t i = 0, nwant = cd ? cd->count : 0;
+		struct e3_dest *d;
+
+		while (static_pub_dest_cmp(&e3_keys[i], &touched[t]))
+			i++;
+		d = &st->d[i];
+		assert(nwant <= E3_NH);
+		static_pub_phase_a(d->nhs, d->n, cd ? &e3_confs[to].nhs[cd->first] : NULL, nwant,
+				   touched[t].table, ops, d->recs, &d->nrecs, &d->rec, st->w.gen);
+		if (nwant)
+			memcpy(d->nhs, &e3_confs[to].nhs[cd->first], nwant * sizeof(d->nhs[0]));
+		d->n = nwant;
+		d->requested = true;
+	}
+	st->w.conf = to;
+}
+
+/* What zebra tells after its capabilities: the VRF inventory. */
+static void e3_capabilities(struct e3_state *st, bool same, const char *seq)
+{
+	if (!st->w.connected)
+		return;
+	st->w.caps = true;
+	st->w.ecmp = same ? 2 : 1;
+	st->w.mpls = same;
+	e3_request_all(st);
+	e3_release(st, seq);
+	st->w.default_table = true;
+	st->w.t1_table = st->w.t1_table || st->w.t1_up;
+	e3_request_all(st);
+}
+
+/*
+ * The event ev in st. False where it changes nothing at all: a message
+ * zebra cannot send (an answer, a VRF change while disconnected), a
+ * connect while connected, a disconnect while disconnected, the sends'
+ * fate set to what it is, the timer firing while it is off.
+ */
+static bool e3_event(struct e3_state *st, enum e3_event ev, const char *seq)
+{
+	struct world *w = &st->w;
+
+	switch (ev) {
+	case EV_COMMIT_A:
+	case EV_COMMIT_B:
+	case EV_COMMIT_C:
+		e3_commit(st, ev - EV_COMMIT_A);
+		break;
+	case EV_NHT_ROUTES:
+	case EV_NHT_ZERO:
+		if (!w->connected)
+			return false;
+		w->nht = ev == EV_NHT_ROUTES ? STATIC_PUB_NHT_ROUTES : STATIC_PUB_NHT_ZERO;
+		w->nht_gen = w->gen;
+		e3_request_if(st, is_gateway);
+		break;
+	case EV_BFD_DOWN:
+	case EV_BFD_UP:
+	case EV_BFD_IDENTITY:
+		w->bfd_up = ev == EV_BFD_UP;
+		e3_request_if(st, is_monitored);
+		break;
+	case EV_IF_DOWN:
+	case EV_IF_UP:
+		w->eth0_up = ev == EV_IF_UP;
+		e3_request_if(st, is_eth0);
+		break;
+	case EV_VRF_DOWN:
+		if (!w->connected || !w->t1_up)
+			return false;
+		w->t1_up = false;
+		/* zebra drops the routes of the VRF */
+		for (size_t i = 0; i < E3_ZEBRA; i++)
+			if (st->z[i].table == T1_TABLE)
+				st->z[i].used = false;
+		e3_request_if(st, in_t1);
+		for (size_t i = 0; i < e3_ndests; i++)
+			if (!strcmp(e3_keys[i].vrf, "t1"))
+				st->d[i].requested = true;
+		break;
+	case EV_VRF_UP:
+		if (!w->connected || w->t1_up)
+			return false;
+		w->t1_up = true;
+		w->t1_id++;
+		w->t1_table = true;
+		e3_request_if(st, in_t1);
+		for (size_t i = 0; i < e3_ndests; i++)
+			if (!strcmp(e3_keys[i].vrf, "t1"))
+				st->d[i].requested = true;
+		break;
+	case EV_CAPS_SAME:
+	case EV_CAPS_OTHER:
+		e3_capabilities(st, ev == EV_CAPS_SAME, seq);
+		break;
+	case EV_DISCONNECT:
+		if (!w->connected)
+			return false;
+		w->connected = false;
+		w->gen++;
+		w->caps = false;
+		w->default_table = false;
+		static_pub_retry_reset(&w->retry);
+		w->timer = false;
+		/* zebra drops the routes of the client */
+		memset(st->z, 0, sizeof(st->z));
+		return true;
+	case EV_CONNECT:
+		if (w->connected)
+			return false;
+		w->connected = true;
+		e3_request_all(st);
+		break;
+	case EV_SEND_FAIL:
+		if (w->mode == STATIC_PUB_FAILED)
+			return false;
+		w->mode = STATIC_PUB_FAILED;
+		return true;
+	case EV_SEND_BUFFER:
+		if (w->mode == STATIC_PUB_BUFFERED)
+			return false;
+		w->mode = STATIC_PUB_BUFFERED;
+		return true;
+	case EV_SEND_OK:
+		if (w->mode == STATIC_PUB_SENT)
+			return false;
+		w->mode = STATIC_PUB_SENT;
+		return true;
+	case EV_RETRY:
+		if (!w->timer)
+			return false;
+		static_pub_retry_fired(&w->retry);
+		w->timer = false;
+		for (size_t i = 0; i < e3_ndests; i++)
+			if (static_pub_owes(st->d[i].recs, st->d[i].nrecs, &st->d[i].rec, w->gen))
+				st->d[i].requested = true;
+		break;
+	case N_EVENTS:
+		return false;
+	}
+	e3_release(st, seq);
+	return true;
+}
+
+static void e3_copy(struct e3_state *to, const struct e3_state *from)
+{
+	*to = *from;
+	for (size_t i = 0; i < e3_ndests; i++) {
+		struct e3_dest *d = &to->d[i];
+
+		for (size_t r = 0; r < d->nrecs; r++)
+			if (d->recs[r].has_last)
+				static_pub_image_copy(&d->recs[r].last, &from->d[i].recs[r].last);
+		d->rec = (struct static_pub_dest_rec){};
+		for (size_t o = 0; o < from->d[i].rec.norphans; o++) {
+			const struct static_pub_orphan *orph = &from->d[i].rec.orphans[o];
+			struct static_pub_path_rec gone;
+
+			static_pub_path_init(&gone, orph->key);
+			gone.has_last = true;
+			gone.last_generation = orph->generation;
+			gone.last.place = orph->place;
+			gone.last.key = orph->key;
+			static_pub_path_leave(&d->rec, &gone, orph->generation);
+		}
+	}
+}
+
+static void e3_free(struct e3_state *st)
+{
+	for (size_t i = 0; i < e3_ndests; i++) {
+		for (size_t r = 0; r < st->d[i].nrecs; r++)
+			static_pub_path_fini(&st->d[i].recs[r]);
+		static_pub_dest_fini(&st->d[i].rec);
+	}
+}
+
+static bool zroute_is(const struct zroute *z, const struct static_pub_image *im)
+{
+	if (z->tag != im->tag || z->nhops != im->nhops)
+		return false;
+	for (uint32_t h = 0; h < im->nhops; h++)
+		if (static_pub_hop_cmp(&z->hops[h], &im->hops[h]))
+			return false;
+	return true;
+}
+
+static unsigned long e3_settled, e3_owing;
+
+/*
+ * The invariants of a state. full: nothing may be owed (after the
+ * recovery).
+ */
+static void e3_check(struct e3_state *st, const char *seq, bool full)
+{
+	bool owed_any = false;
+
+	for (size_t i = 0; i < e3_ndests; i++) {
+		struct e3_dest *d = &st->d[i], fresh = {};
+		struct e3_work proj;
+		bool owes = static_pub_owes(d->recs, d->nrecs, &d->rec, st->w.gen);
+		bool zebra_ok = true, local_ok = true;
+		const struct static_pub_image *best = NULL;
+		const struct zroute *zbest = NULL;
+
+		memcpy(fresh.nhs, d->nhs, sizeof(d->nhs));
+		fresh.n = d->n;
+		for (size_t r = 0; r < d->nrecs; r++)
+			static_pub_path_init(&fresh.recs[r], d->recs[r].key);
+		fresh.nrecs = d->nrecs;
+		e3_input(st, i, &fresh, &proj);
+		static_pub_phase_b(&proj.in, &proj.g, &proj.proj);
+		owed_any = owed_any || owes;
+
+		/* acceptance: each image in zebra, nothing else there */
+		for (size_t r = 0; r < d->nrecs; r++) {
+			const struct static_pub_image *im = &proj.images[r];
+			struct zroute *z;
+
+			if (!im->nhops)
+				continue;
+			z = z_find(st, z_table(&st->w, &im->place), i, &im->key);
+			zebra_ok = zebra_ok && z && zroute_is(z, im);
+			if (!best)
+				best = im;
+		}
+		for (size_t k = 0; k < E3_ZEBRA; k++) {
+			bool expected = false;
+
+			if (!st->z[k].used || st->z[k].dest != i)
+				continue;
+			for (size_t r = 0; r < d->nrecs; r++)
+				expected =
+					expected ||
+					(proj.images[r].nhops &&
+					 z_table(&st->w, &proj.images[r].place) == st->z[k].table &&
+					 !static_pub_key_cmp(&proj.images[r].key, &st->z[k].key));
+			zebra_ok = zebra_ok && expected;
+			if (!zbest || static_pub_key_cmp(&st->z[k].key, &zbest->key) < 0)
+				zbest = &st->z[k];
+		}
+		/* local submission: the records' images of this connection, no orphan */
+		for (size_t r = 0; r < d->nrecs; r++) {
+			const struct static_pub_path_rec *rec = &d->recs[r];
+			bool has = rec->has_last && rec->last_generation == st->w.gen;
+
+			local_ok = local_ok && has == !!proj.images[r].nhops &&
+				   (!has || static_pub_image_same(&rec->last, &proj.images[r]));
+		}
+		for (size_t o = 0; o < d->rec.norphans; o++)
+			local_ok = local_ok && d->rec.orphans[o].generation != st->w.gen;
+
+		if (!zebra_ok && !owes)
+			fail("e3 %s: destination %zu differs in zebra and owes nothing", seq, i);
+		if (full && owes)
+			fail("e3 %s: destination %zu still owes after the recovery", seq, i);
+		if (!owes && st->w.connected) {
+			if (!local_ok)
+				fail("e3 %s: destination %zu owes nothing, its records differ from the projection",
+				     seq, i);
+			if ((best == NULL) != (zbest == NULL) ||
+			    (best && static_pub_key_cmp(&best->key, &zbest->key)))
+				fail("e3 %s: destination %zu: zebra selects another path", seq, i);
+		}
+		if (!owes && st->w.connected)
+			e3_settled++;
+		else
+			e3_owing++;
+	}
+	if (owed_any && st->w.connected && !st->w.timer)
+		fail("e3 %s: something is owed and the retry timer is off", seq);
+}
+
+/*
+ * Whether each step of the recovery would change nothing: sends succeed,
+ * connected, capabilities known, the timer off.
+ */
+static bool e3_quiet(const struct e3_state *st)
+{
+	return st->w.mode != STATIC_PUB_FAILED && st->w.connected && st->w.caps && !st->w.timer;
+}
+
+/* The recovery on a copy of st: sends succeed, connect, capabilities, the timer fires. */
+static void e3_recover(const struct e3_state *st, const char *seq)
+{
+	struct e3_state r;
+
+	e3_copy(&r, st);
+	e3_event(&r, EV_SEND_OK, seq);
+	e3_event(&r, EV_CONNECT, seq);
+	if (!r.w.caps)
+		e3_event(&r, EV_CAPS_SAME, seq);
+	e3_event(&r, EV_RETRY, seq);
+	e3_check(&r, seq, true);
+	e3_free(&r);
+}
+
+static unsigned long e3_seqs, e3_pruned;
+
+/* The number of sequences of up to depth events, the empty one included. */
+static unsigned long e3_subtree(int depth)
+{
+	unsigned long n = 1, level = 1;
+
+	for (int d = 1; d < depth; d++) {
+		level *= N_EVENTS;
+		n += level;
+	}
+	return n - 1;
+}
+static int e3_depth = E3_DEPTH;
+
+static void e3_walk(const struct e3_state *st, int depth, char *seq, size_t len)
+{
+	for (int ev = 0; ev < N_EVENTS; ev++) {
+		struct e3_state next;
+		size_t l = len +
+			   snprintfrr(seq + len, 256 - len, "%s%s", len ? ", " : "", ev_names[ev]);
+
+		e3_copy(&next, st);
+		e3_seqs++;
+		if (!e3_event(&next, ev, seq)) {
+			/* the state of the parent: its sequences of one event less cover these */
+			e3_pruned += e3_subtree(depth);
+			e3_free(&next);
+			seq[len] = 0;
+			continue;
+		}
+		if (e3_quiet(&next)) {
+			e3_check(&next, seq, true);
+		} else {
+			e3_check(&next, seq, false);
+			e3_recover(&next, seq);
+		}
+		if (depth > 1 && group_ok)
+			e3_walk(&next, depth - 1, seq, l);
+		e3_free(&next);
+		seq[len] = 0;
+	}
+}
+
+static void e3_cases(void)
+{
+	struct e3_state start = {};
+	char seq[256] = "";
+	char name[160];
+	size_t n = 0;
+
+	group_ok = true;
+	for (int t = 0; t < E3_TREES; t++) {
+		struct lyd_node *dnode = tree_of(&e3_trees[t]);
+
+		if (!dnode)
+			return;
+		static_pub_collect(dnode, &e3_confs[t]);
+		lyd_free_all(dnode);
+		for (size_t i = 0; i < e3_confs[t].ndests; i++) {
+			bool seen = false;
+
+			for (size_t j = 0; j < n; j++)
+				seen = seen || !static_pub_dest_cmp(&e3_keys[j],
+								    &e3_confs[t].dests[i].dest);
+			if (!seen)
+				e3_keys[n++] = e3_confs[t].dests[i].dest;
+		}
+	}
+	assert(n <= E3_DESTS);
+	e3_ndests = n;
+	for (size_t i = 1; i < n; i++)
+		for (size_t j = i; j > 0 && static_pub_dest_cmp(&e3_keys[j - 1], &e3_keys[j]) > 0;
+		     j--) {
+			struct static_pub_dest t = e3_keys[j];
+
+			e3_keys[j] = e3_keys[j - 1];
+			e3_keys[j - 1] = t;
+		}
+
+	/* the start: connected, everything known and up, A committed */
+	start.w = (struct world){ .gen = 1,
+				  .connected = true,
+				  .bfd_up = true,
+				  .eth0_up = true,
+				  .t1_up = true,
+				  .t1_id = 5,
+				  .mode = STATIC_PUB_SENT,
+				  .conf = E3_EMPTY,
+				  .nht = STATIC_PUB_NHT_ROUTES,
+				  .nht_gen = 1 };
+	e3_capabilities(&start, true, "start");
+	e3_release(&start, "start");
+	e3_event(&start, EV_COMMIT_A, "start");
+	e3_check(&start, "start", true);
+	for (size_t i = 0; i < n; i++)
+		if (!z_count(&start, i))
+			fail("e3: destination %zu has no route at the start", i);
+
+	e3_walk(&start, e3_depth, seq, 0);
+	e3_free(&start);
+	for (int t = 0; t <= E3_TREES; t++)
+		static_pub_conf_free(&e3_confs[t]);
+	printf("e3: %lu sequences run, %lu more equal to shorter ones after an event that changes nothing\n",
+	       e3_seqs, e3_pruned);
+	printf("e3: %lu sequences, %lu sends (%lu failed), destination states %lu settled, %lu owing\n",
+	       e3_seqs, e3_sends, e3_failed_sends, e3_settled, e3_owing);
+	snprintfrr(name, sizeof(name),
+		   "e3: every sequence of up to %d of %d events keeps the invariants and recovers",
+		   e3_depth, N_EVENTS);
+	check(name, group_ok);
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -1474,13 +2269,20 @@ int main(int argc, char **argv)
 	debug_init();
 	nb_init(master, modules, array_size(modules), false);
 
-	collect_cases();
-	touched_cases();
-	phase_a_cases();
-	e2_cases();
-	transition_cases();
-	retry_cases();
-	flush_cases();
+	/* with an argument: E3 alone, to that depth */
+	if (argc > 1) {
+		e3_depth = atoi(argv[1]);
+		e3_cases();
+	} else {
+		collect_cases();
+		touched_cases();
+		phase_a_cases();
+		e2_cases();
+		transition_cases();
+		retry_cases();
+		flush_cases();
+		e3_cases();
+	}
 
 	for (size_t i = 0; i < N_CAT; i++)
 		static_pub_conf_free(&confs[i]);
