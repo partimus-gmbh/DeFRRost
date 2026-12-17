@@ -422,27 +422,11 @@ A monitored static route conditions the installation to the RIB on the
 BFD session running state: when BFD session is up the route is installed
 to RIB, but when the BFD session is down it is removed from the RIB.
 
-The following commands are available inside the configuration node:
+A static route of ``frr-static`` (:ref:`static-route-commands`) is
+monitored through the gateway's ``bfd`` container. Its ``profile`` names a
+profile of ``frr-bfd`` (:ref:`bfd-md-configuration`) that must exist.
 
-.. clicmd:: ip route A.B.C.D/M A.B.C.D bfd [{multi-hop|source A.B.C.D|profile BFDPROF}]
-
-   Configure a static route for ``A.B.C.D/M`` using gateway ``A.B.C.D`` and use
-   the gateway address as BFD peer destination address.
-
-.. clicmd:: ipv6 route X:X::X:X/M [from X:X::X:X/M] X:X::X:X bfd [{multi-hop|source X:X::X:X|profile BFDPROF}]
-
-   Configure a static route for ``X:X::X:X/M`` using gateway
-   ``X:X::X:X`` and use the gateway address as BFD peer destination
-   address.
-
-``profile BFDPROF`` names a profile of ``frr-bfd``
-(:ref:`bfd-md-configuration`): a name no profile has yet is taken, and the
-session runs on the defaults until the profile exists. A name no profile
-can have (longer than 63 characters, or not of letters, digits, ``.``,
-``_`` and ``-`` starting with a letter or digit) is refused.
-
-In the MD-CLI (``frr-static``) the monitoring is the container ``bfd`` of a
-gateway. Monitored gateways that are one BFD session agree on its
+Monitored gateways that are one BFD session agree on its
 settings: a commit that gives one session two values of ``profile``,
 ``multi-hop`` or ``source-address`` is refused, naming both routes. Two
 gateways are one session where their next hops are in one VRF (an
