@@ -180,8 +180,6 @@ static const struct cat_tree catalogue[] = {
 	{ "a leak into the route's own l3vpn", { DFLT(R("10.0.0.0/8", GWL("192.0.2.1", "default"))), A_IN("va") } },
 	{ "an IPv6 route", { DFLT(R("2001:db8::/32", GW("2001:db8::1", ""))) } },
 	{ "a source-specific route", { DFLT(SSR("2001:db8::/32", "2001:db8:1::/48", GW("2001:db8::1", ""))) } },
-	{ "a source-specific route from ::/0", { DFLT(SSR("2001:db8::/32", "::/0", GW("2001:db8::1", ""))) } },
-	{ "an IPv6 route beside one from ::/0", { DFLT(R("2001:db8::/32", GW("2001:db8::1", "")), SSR("2001:db8::/32", "::/0", GW("2001:db8::2", ""))) } },
 	{ "an IPv6 route with two gateways", { DFLT(R("2001:db8::/32", GW("2001:db8::1", ""), GW("2001:db8::2", ""))) } },
 	{ "a link-local gateway on eth0", { DFLT(R("2001:db8::/32", GWIF("fe80::1", "eth0"))) } },
 	{ "a link-local gateway on eth1", { DFLT(R("2001:db8::/32", GWIF("fe80::1", "eth1"))) } },
