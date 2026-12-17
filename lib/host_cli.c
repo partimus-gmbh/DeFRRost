@@ -14,7 +14,7 @@
 
 #include "lib/host_cli_clippy.c"
 
-DEFPY(allow_reserved_ranges,
+DEFPY_YANG(allow_reserved_ranges,
       allow_reserved_ranges_cmd,
       "[no] allow-reserved-ranges",
       NO_STR
