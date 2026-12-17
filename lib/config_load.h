@@ -23,9 +23,12 @@
  * The answer to the submit is one line:
  *
  *   load-answer committed [unchanged]
- *   load-answer committed-with-problems [line=N] [names=A,B]
- *   load-answer refused reason=R [line=N] [names=A]
+ *   load-answer committed-with-problems [unchanged] [line=N] [names=A,B]
+ *   load-answer refused reason=R [line=N] [names=A,B]
  *   load-answer busy holder=H
+ *
+ * A refusal names the backends that refused (reason=backend) or the engines
+ * a dirty candidate differs in (reason=dirty).
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -174,6 +177,7 @@ struct config_load_iter {
 	bool any, done;
 };
 
+/* buf may be NULL for an empty payload */
 extern void config_load_iter_init(struct config_load_iter *it, const uint8_t *buf, size_t len);
 /* 1: rec holds the next record, 0: the end, -1: the payload is malformed */
 extern int config_load_iter_next(struct config_load_iter *it, struct config_load_record *rec);
@@ -209,7 +213,7 @@ struct config_load_answer {
 	bool unchanged;			/* committed */
 	enum config_load_reason reason; /* refused */
 	unsigned long line;		/* refused, with problems: 0 for none */
-	unsigned int names;		/* refused (backend), with problems */
+	unsigned int names;		/* refused (backend, dirty), with problems */
 	char name[CONFIG_LOAD_NAMES_MAX][CONFIG_LOAD_NAME_MAX + 1];
 	char holder[CONFIG_LOAD_NAME_MAX + 1]; /* busy */
 };

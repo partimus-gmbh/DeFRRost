@@ -177,7 +177,8 @@ static void digest_hex(const uint8_t *buf, size_t len, char *hex)
 	SHA256_CTX ctx;
 
 	SHA256_Init(&ctx);
-	SHA256_Update(&ctx, buf, len);
+	if (len)
+		SHA256_Update(&ctx, buf, len);
 	SHA256_Final(d, &ctx);
 	for (int i = 0; i < CONFIG_LOAD_DIGEST_LEN; i++) {
 		hex[2 * i] = digits[d[i] >> 4];
@@ -277,6 +278,9 @@ static enum config_load_rx_event rx_begin(struct config_load_rx *rx, const struc
 	rx->state = CONFIG_LOAD_RX_OPEN;
 	rx->mode = mode;
 	rx->direct = direct;
+	/* a request holds a payload from its begin on, also an empty one */
+	rx->cap = CONFIG_LOAD_CHUNK_MAX;
+	rx->payload = XMALLOC(MTYPE_CONFIG_LOAD, rx->cap);
 	return CONFIG_LOAD_RX_TAKEN;
 }
 
@@ -397,9 +401,12 @@ size_t config_load_record(char *buf, size_t len, unsigned long number,
 
 void config_load_iter_init(struct config_load_iter *it, const uint8_t *buf, size_t len)
 {
+	static const uint8_t empty[1];
+
 	memset(it, 0, sizeof(*it));
-	it->buf = buf;
-	it->len = len;
+	/* no arithmetic on a NULL address: an empty payload may have none */
+	it->buf = buf ? buf : empty;
+	it->len = buf ? len : 0;
 }
 
 static int iter_malformed(struct config_load_iter *it)
@@ -512,10 +519,13 @@ static bool answer_valid(const struct config_load_answer *a)
 	case CONFIG_LOAD_ANSWER_COMMITTED:
 		return !a->reason && !a->line && !a->names && !a->holder[0];
 	case CONFIG_LOAD_ANSWER_WITH_PROBLEMS:
-		return !a->unchanged && !a->reason && !a->holder[0];
+		/* unchanged: a load that changed nothing and whose direct line failed */
+		return !a->reason && !a->holder[0];
 	case CONFIG_LOAD_ANSWER_REFUSED:
+		/* names: the backends that refused, the engines a dirty candidate differs in */
 		return !a->unchanged && a->reason && !a->holder[0] &&
-		       (!a->names || a->reason == CONFIG_LOAD_REASON_BACKEND);
+		       (!a->names || a->reason == CONFIG_LOAD_REASON_BACKEND ||
+			a->reason == CONFIG_LOAD_REASON_DIRTY);
 	case CONFIG_LOAD_ANSWER_BUSY:
 		return !a->unchanged && !a->reason && !a->line && !a->names &&
 		       name_valid(a->holder, strnlen(a->holder, sizeof(a->holder)));
