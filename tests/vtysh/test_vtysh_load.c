@@ -12,6 +12,14 @@
  * and without a section behind it; the payload is read back and replayed
  * against the registered parents.
  *
+ * Reader: every sequence of up to five lines as the file reader takes
+ * them, over an alphabet of eleven (a comment, another daemon's node,
+ * mgmtd's lines entering, staying in and leaving nodes, a last line
+ * without its LF, an unmatched line, a line that cannot be captured),
+ * ended at the text's end, by a section or by a read that stopped early;
+ * the payload is compared with the one fed line by line and replayed
+ * against vtysh's node after each line.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -409,6 +417,234 @@ static bool check_order(void)
 		      hits);
 }
 
+/* ------------------------------------------------------------------ */
+/* The capture fed by the file reader                                  */
+/* ------------------------------------------------------------------ */
+
+struct read_event {
+	const char *line; /* as read */
+	enum vtysh_load_line kind;
+	enum node_type match, after; /* vtysh's node after the line */
+};
+
+static const struct read_event reads[] = {
+	{ "!\n", VTYSH_LOAD_LINE_OTHER, CONFIG_NODE, CONFIG_NODE },
+	{ "router ospf\n", VTYSH_LOAD_LINE_OTHER, CONFIG_NODE, OSPF_NODE },
+	{ "vrf red\n", VTYSH_LOAD_LINE_MGMTD, CONFIG_NODE, VRF_NODE },
+	{ "description x\n", VTYSH_LOAD_LINE_MGMTD, VRF_NODE, VRF_NODE },
+	{ "exit\n", VTYSH_LOAD_LINE_MGMTD, VRF_NODE, CONFIG_NODE },
+	{ "key chain A\n", VTYSH_LOAD_LINE_MGMTD, CONFIG_NODE, KEYCHAIN_NODE },
+	{ "key 1\n", VTYSH_LOAD_LINE_MGMTD, KEYCHAIN_NODE, KEYCHAIN_KEY_NODE },
+	{ "key chain B\n", VTYSH_LOAD_LINE_MGMTD, KEYCHAIN_KEY_NODE, KEYCHAIN_NODE },
+	{ "vni 100", VTYSH_LOAD_LINE_MGMTD, CONFIG_NODE, CONFIG_NODE },
+	{ "frobnicate\n", VTYSH_LOAD_LINE_UNMATCHED, CONFIG_NODE, CONFIG_NODE },
+	{ "a\nb\n", VTYSH_LOAD_LINE_MGMTD, CONFIG_NODE, CONFIG_NODE },
+};
+
+#define NREAD array_size(reads)
+
+enum read_end {
+	READ_TEXT,
+	READ_SECTION,
+	READ_INCOMPLETE,
+	READ_END_COUNT,
+};
+
+enum rcheck {
+	R_PAYLOAD,
+	R_FOLLOWS,
+	R_REFUSED,
+	R_SECTION,
+	R_COUNT,
+};
+
+static const char *const rcheck_names[R_COUNT] = {
+	"the payload is mgmtd's lines alone, each without the LF it was read with",
+	"replayed, each of mgmtd's lines comes in its match node, then mgmtd is in vtysh's node after it, at the end in CONFIG_NODE",
+	"an unmatched line, a line that cannot be captured or a read that stopped early refuses for good",
+	"the divider goes in without its LF, the section's bytes as given",
+};
+
+static unsigned long rhits[R_COUNT];
+static char rfirst[R_COUNT][64];
+
+static void rhit(enum rcheck c, const int *seq, int n, enum read_end end)
+{
+	if (rhits[c]++)
+		return;
+	snprintfrr(rfirst[c], sizeof(rfirst[c]), "end %d, lines ", end);
+	for (int i = 0; i < n; i++) {
+		char w[8];
+
+		snprintfrr(w, sizeof(w), "%d ", seq[i]);
+		strlcat(rfirst[c], w, sizeof(rfirst[c]));
+	}
+}
+
+/* The line without the one LF it was read with */
+static size_t line_len(const char *line)
+{
+	size_t len = strlen(line);
+
+	return len && line[len - 1] == '\n' ? len - 1 : len;
+}
+
+/* The reference, fed line by line through the capture's own entries */
+static void read_reference(struct vtysh_load_capture *ref, const int *seq, int n, enum read_end end)
+{
+	vtysh_load_capture_init(ref);
+	for (int i = 0; i < n; i++) {
+		const struct read_event *e = &reads[seq[i]];
+		enum vtysh_node_effect eff = VTYSH_NODE_ENTERS;
+		char text[32];
+
+		vtysh_load_capture_read(ref, i + 1);
+		if (e->kind == VTYSH_LOAD_LINE_UNMATCHED)
+			ref->refused = true;
+		if (e->kind != VTYSH_LOAD_LINE_MGMTD)
+			continue;
+		if (e->after == e->match)
+			eff = VTYSH_NODE_STAYS;
+		else if (e->match > CONFIG_NODE && e->after == parent[e->match])
+			eff = VTYSH_NODE_LEAVES;
+		strlcpy(text, e->line, MIN(sizeof(text), line_len(e->line) + 1));
+		vtysh_load_capture_line(ref, parent, i + 1, text, e->match, eff, e->after);
+	}
+	if (end == READ_INCOMPLETE)
+		ref->refused = true;
+	vtysh_load_capture_end(ref, parent);
+	if (end == READ_SECTION)
+		vtysh_load_capture_section(ref, n + 1, "!! YANG", section, strlen(section));
+}
+
+/* Replay an accepted payload against vtysh's node after each line */
+static void read_replay(const struct vtysh_load_capture *c, const int *seq, int n,
+			enum read_end end)
+{
+	struct config_load_iter it;
+	struct config_load_record rec;
+	enum node_type node = CONFIG_NODE;
+	bool seen = false;
+	int i = 0, r;
+
+	config_load_iter_init(&it, (const uint8_t *)c->buf, c->len);
+	while ((r = config_load_iter_next(&it, &rec)) == 1) {
+		const struct read_event *e;
+
+		switch (rec.kind) {
+		case CONFIG_LOAD_RECORD_EXIT:
+			if (node <= CONFIG_NODE)
+				rhit(R_FOLLOWS, seq, n, end);
+			else
+				node = parent[node];
+			break;
+		case CONFIG_LOAD_RECORD_LINE:
+			while (i < n && reads[seq[i]].kind != VTYSH_LOAD_LINE_MGMTD)
+				i++;
+			if (i == n) {
+				rhit(R_PAYLOAD, seq, n, end);
+				break;
+			}
+			e = &reads[seq[i]];
+			if (rec.number != (unsigned long)i + 1 ||
+			    rec.text_len != line_len(e->line) ||
+			    strncmp(rec.text, e->line, rec.text_len))
+				rhit(R_PAYLOAD, seq, n, end);
+			if (node != e->match)
+				rhit(R_FOLLOWS, seq, n, end);
+			node = e->after;
+			i++;
+			break;
+		case CONFIG_LOAD_RECORD_SECTION:
+			seen = true;
+			if (node != CONFIG_NODE)
+				rhit(R_FOLLOWS, seq, n, end);
+			if (end != READ_SECTION || rec.number != (unsigned long)n + 1 ||
+			    rec.text_len != strlen("!! YANG") ||
+			    strncmp(rec.text, "!! YANG", rec.text_len) ||
+			    rec.section_len != strlen(section) ||
+			    memcmp(rec.section, section, rec.section_len))
+				rhit(R_SECTION, seq, n, end);
+			break;
+		}
+	}
+	while (i < n && reads[seq[i]].kind != VTYSH_LOAD_LINE_MGMTD)
+		i++;
+	if (r != 0)
+		rhit(R_PAYLOAD, seq, n, end);
+	if (i != n || node != CONFIG_NODE)
+		rhit(R_FOLLOWS, seq, n, end);
+	if (seen != (end == READ_SECTION))
+		rhit(R_SECTION, seq, n, end);
+}
+
+static void run_read(const int *seq, int n, enum read_end end)
+{
+	struct vtysh_load_capture c, ref;
+	bool ok;
+
+	read_reference(&ref, seq, n, end);
+	vtysh_load_capture_init(&c);
+	for (int i = 0; i < n; i++) {
+		const struct read_event *e = &reads[seq[i]];
+
+		ok = vtysh_load_capture_file_line(&c, parent, i + 1, e->line, e->kind, e->match,
+						  e->after);
+		if (ok == c.refused)
+			rhit(R_REFUSED, seq, n, end);
+	}
+	if (end == READ_INCOMPLETE)
+		vtysh_load_capture_incomplete(&c);
+	vtysh_load_capture_end(&c, parent);
+	if (end == READ_SECTION && vtysh_load_capture_file_section(&c, n + 1, "!! YANG\n", section,
+								   strlen(section)) == c.refused)
+		rhit(R_REFUSED, seq, n, end);
+
+	if (c.refused != ref.refused)
+		rhit(R_REFUSED, seq, n, end);
+	else if (!c.refused) {
+		if (c.len != ref.len || memcmp(c.buf, ref.buf, c.len))
+			rhit(R_PAYLOAD, seq, n, end);
+		read_replay(&c, seq, n, end);
+	}
+	vtysh_load_capture_free(&c);
+	vtysh_load_capture_free(&ref);
+}
+
+static bool walk_read(void)
+{
+	unsigned long cases = 0;
+	double t0 = seconds();
+	bool ok = true;
+	int seq[5];
+
+	for (int n = 0; n <= 5; n++) {
+		unsigned long total = 1;
+
+		for (int i = 0; i < n; i++)
+			total *= NREAD;
+		for (unsigned long k = 0; k < total; k++) {
+			unsigned long v = k;
+
+			for (int i = 0; i < n; i++, v /= NREAD)
+				seq[i] = v % NREAD;
+			for (int end = 0; end < READ_END_COUNT; end++) {
+				run_read(seq, n, end);
+				cases++;
+			}
+		}
+	}
+	printf("reader: %zu lines, %lu sequences of up to five, %.2f s\n", NREAD, cases,
+	       seconds() - t0);
+	for (int c = 0; c < R_COUNT; c++) {
+		if (rhits[c])
+			printf("  %s, broken %lu times, first: %s\n", rcheck_names[c], rhits[c],
+			       rfirst[c]);
+		ok &= report("reader", rcheck_names[c], rhits[c]);
+	}
+	return ok;
+}
+
 int main(void)
 {
 	bool ok = true;
@@ -419,5 +655,6 @@ int main(void)
 	ok &= walk_capture();
 	ok &= check_vrf_then_vni();
 	ok &= check_order();
+	ok &= walk_read();
 	return ok ? 0 : 1;
 }

@@ -109,6 +109,23 @@ bool vtysh_load_capture_section(struct vtysh_load_capture *c, unsigned long numb
 	return true;
 }
 
+bool vtysh_load_capture_file_line(struct vtysh_load_capture *c, const enum node_type *parent,
+				  unsigned long number, const char *line, enum vtysh_load_line kind,
+				  enum node_type match, enum node_type after)
+{
+	return true;
+}
+
+bool vtysh_load_capture_file_section(struct vtysh_load_capture *c, unsigned long number,
+				     const char *line, const char *section, size_t len)
+{
+	return true;
+}
+
+void vtysh_load_capture_incomplete(struct vtysh_load_capture *c)
+{
+}
+
 enum vtysh_load_result vtysh_load_result(bool submitted, const char *answer)
 {
 	struct config_load_answer a;

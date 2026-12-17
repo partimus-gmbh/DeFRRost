@@ -77,6 +77,36 @@ extern bool vtysh_load_capture_section(struct vtysh_load_capture *c, unsigned lo
 				       const char *divider, const char *section, size_t len);
 
 /* ------------------------------------------------------------------ */
+/* The capture fed by the file reader                                  */
+/* ------------------------------------------------------------------ */
+
+/* How the file reader took a line */
+enum vtysh_load_line {
+	VTYSH_LOAD_LINE_OTHER,	   /* not mgmtd's: another daemon's, vtysh's alone, a comment */
+	VTYSH_LOAD_LINE_MGMTD,	   /* it matched, mgmtd takes it */
+	VTYSH_LOAD_LINE_UNMATCHED, /* no command matched it: the load is not submitted */
+};
+
+/*
+ * Line number of the file, as read (one LF at its end is not the line's),
+ * taken as kind says. A line of mgmtd's matched in node match and left
+ * vtysh in node after: mgmtd follows vtysh there (vtysh_node_effect()).
+ * Every line read comes here, also those that are no command. false: the
+ * capture is refused.
+ */
+extern bool vtysh_load_capture_file_line(struct vtysh_load_capture *c,
+					 const enum node_type *parent, unsigned long number,
+					 const char *line, enum vtysh_load_line kind,
+					 enum node_type match, enum node_type after);
+
+/* The divider line as read, number its line, and the section's bytes */
+extern bool vtysh_load_capture_file_section(struct vtysh_load_capture *c, unsigned long number,
+					    const char *line, const char *section, size_t len);
+
+/* The read stopped before the end of the input: the load is not submitted */
+extern void vtysh_load_capture_incomplete(struct vtysh_load_capture *c);
+
+/* ------------------------------------------------------------------ */
 /* The answer                                                          */
 /* ------------------------------------------------------------------ */
 
