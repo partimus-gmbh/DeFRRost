@@ -48,11 +48,10 @@ def tgen(request):
     for name in ("r1", "r3"):
         router = tgen.gears[name]
         path = os.path.join(CWD, name)
-        router.load_config(TopoRouter.RD_ZEBRA, os.path.join(path, "zebra.conf"))
-        router.load_config(TopoRouter.RD_STATIC, os.path.join(path, "staticd.conf"))
-        # after zebra, which copies its file to mgmtd.conf
-        router.load_config(TopoRouter.RD_MGMTD, os.path.join(path, "mgmtd.conf"))
-        router.load_config(TopoRouter.RD_BGP, None, "--model")
+        router.load_frr_config(
+            os.path.join(path, "frr.conf"),
+            daemons=["zebra", "staticd", "mgmtd", ("bgpd", "--model")],
+        )
     for name in ("r2", "r4"):
         tgen.gears[name].load_frr_config(
             os.path.join(CWD, name, "frr.conf"),

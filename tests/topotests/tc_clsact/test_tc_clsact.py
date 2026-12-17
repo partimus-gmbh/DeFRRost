@@ -105,8 +105,7 @@ def tgen(request):
     r1.cmd_raises("tc qdisc add dev r1-eth2 clsact")
     add_by_hand(r1, "r1-eth2", *FOREIGN2)
     r1.cmd_raises("tc qdisc add dev r1-eth4 ingress")
-    r1.load_config(TopoRouter.RD_ZEBRA, os.path.join(CWD, "r1/zebra.conf"))
-    r1.load_config(TopoRouter.RD_SHARP)
+    r1.load_frr_config(os.path.join(CWD, "r1/frr.conf"), daemons=["zebra", "sharpd"])
     tgen.start_router()
     out = r1.vtysh_cmd("debug zebra tc")
     assert "TC debugging is on" in out, out

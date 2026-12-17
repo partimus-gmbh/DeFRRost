@@ -42,8 +42,7 @@ def tgen(request):
     # Initialize all routers.
     router_list = tgen.routers()
     for router in router_list.values():
-        router.load_config(TopoRouter.RD_ZEBRA, "zebra.conf")
-        router.load_config(TopoRouter.RD_SHARP)
+        router.load_frr_config("frr.conf", daemons=["zebra", "sharpd"])
 
     tgen.start_router()
     yield tgen
