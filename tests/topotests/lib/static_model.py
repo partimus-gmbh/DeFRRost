@@ -136,27 +136,46 @@ def changed(services, lines):
     return new
 
 
+def _gateway_l3vpns(tree, names):
+    "Add to names the l3vpns that the gateways in tree name."
+    if isinstance(tree, dict):
+        for key, value in tree.items():
+            if key == "gateway":
+                for hop in value:
+                    if "l3vpn" in hop:
+                        names.add(hop["l3vpn"])
+            else:
+                _gateway_l3vpns(value, names)
+    elif isinstance(tree, list):
+        for value in tree:
+            _gateway_l3vpns(value, names)
+
+
 def edits(old, new):
     """The edits from old to new, contents of frr-services:services: an
-    l3vpn that is new is merged whole, first, the static routes of one
-    that is there are replaced or removed. An l3vpn that held nothing but
-    its static routes goes with its last route, as it came with its
-    first: the routes leave the services as they found them."""
+    l3vpn that is new is merged whole, first, also one that holds no route
+    and is there only because a gateway's nexthop-vrf names it, the static
+    routes of one that is there are replaced or removed. An l3vpn that
+    held nothing but its static routes goes with its last route, as it
+    came with its first, unless a gateway still names it."""
     out = []
     made = []
     before = {e["name"]: e for e in old.get("l3vpn", [])}
+    named = set()
+    for entry in new.get("l3vpn", []):
+        _gateway_l3vpns(entry.get(tool.TOP), named)
     for entry in new.get("l3vpn", []):
         name = entry["name"]
         tree = entry.get(tool.TOP)
         if name not in before:
-            if tree:
+            if tree or name in named:
                 made.append(("merge", "/" + SERVICES, {SERVICES: {"l3vpn": [entry]}}))
             continue
         if tree == before[name].get(tool.TOP):
             continue
         if tree:
             out.append(("replace", (L3VPN % name) + "/" + tool.TOP, {tool.TOP: tree}))
-        elif set(before[name]) <= {"name", "vrf", tool.TOP}:
+        elif set(before[name]) <= {"name", "vrf", tool.TOP} and name not in named:
             out.append(("remove", L3VPN % name, None))
         else:
             out.append(("remove", (L3VPN % name) + "/" + tool.TOP, None))
