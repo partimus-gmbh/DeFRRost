@@ -525,9 +525,46 @@ void mgmt_load_direct_init(struct mgmt_load_direct_walk *d)
 
 bool mgmt_load_direct_next(struct mgmt_load_direct_walk *d, enum mgmt_stage_node effect)
 {
-	return true;
+	if (!d->failed)
+		return true;
+	switch (effect) {
+	case MGMT_STAGE_NODE_ENTER:
+		/* a block that was not entered: its lines and its exit do not run */
+		d->skipped++;
+		return false;
+	case MGMT_STAGE_NODE_EXIT:
+		if (d->skipped) {
+			d->skipped--;
+			return false;
+		}
+		/* the exit of a block that was entered */
+		return d->open > 0;
+	case MGMT_STAGE_NODE_NONE:
+	case MGMT_STAGE_NODE_COUNT:
+		break;
+	}
+	return false;
 }
 
 void mgmt_load_direct_ran(struct mgmt_load_direct_walk *d, enum mgmt_stage_node effect, bool ok)
 {
+	switch (effect) {
+	case MGMT_STAGE_NODE_ENTER:
+		/* an opening line that failed entered nothing: its exit is not owed */
+		if (ok)
+			d->open++;
+		else
+			d->skipped++;
+		break;
+	case MGMT_STAGE_NODE_EXIT:
+		/* an exit leaves its block, whatever it said */
+		if (d->open)
+			d->open--;
+		break;
+	case MGMT_STAGE_NODE_NONE:
+	case MGMT_STAGE_NODE_COUNT:
+		break;
+	}
+	if (!ok)
+		d->failed = true;
 }

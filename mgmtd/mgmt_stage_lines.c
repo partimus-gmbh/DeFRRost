@@ -119,6 +119,9 @@ static bool stage_record(struct stage *st, const struct mgmt_stage_input *line,
 	direct = darr_append(st->out->direct);
 	direct->number = line->number;
 	direct->node = st->vty->node;
+	direct->effect = depth_change > 0   ? MGMT_STAGE_NODE_ENTER
+			 : depth_change < 0 ? MGMT_STAGE_NODE_EXIT
+					    : MGMT_STAGE_NODE_NONE;
 	direct->text = XSTRDUP(MTYPE_TMP, line->text);
 	if (depth_change > 0) {
 		st->direct_from[st->depth++] = st->vty->node;

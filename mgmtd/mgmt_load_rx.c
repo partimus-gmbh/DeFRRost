@@ -421,31 +421,38 @@ static void act_commit(struct mgmt_load_req *req)
 	mgmt_txn_send_load_commit(txn_id, 0, target, mgmt_ds_owner()->op.engines, &load_hooks);
 }
 
-/* The direct lines, in their order, on a vty of their own: process state only */
+/*
+ * The direct lines, in their order, on a vty of their own: process state
+ * only. After a line fails only the exits of the blocks that were entered
+ * run (mgmt_load_direct_next()): the answer tells the first failure.
+ */
 static void act_direct(struct mgmt_load_req *req)
 {
 	struct nb_config *scratch = nb_config_new(NULL);
 	struct vty *vty = vty_stage_new(scratch);
+	struct mgmt_load_direct_walk walk;
 	struct mgmt_stage_direct *direct;
 	char *said;
 	int ret;
 
+	mgmt_load_direct_init(&walk);
 	darr_foreach_p (req->staged.direct, direct) {
+		if (!mgmt_load_direct_next(&walk, direct->effect))
+			continue;
 		vty->node = direct->node;
 		ret = cmd_execute(vty, direct->text, NULL, 0);
 		said = buffer_getstr(vty->obuf);
 		buffer_reset(vty->obuf);
-		if (ret != CMD_SUCCESS) {
+		mgmt_load_direct_ran(&walk, direct->effect, ret == CMD_SUCCESS);
+		if (ret != CMD_SUCCESS && !req->line) {
 			req->line = direct->number;
 			req_why(req, said && *said ? said : "the line failed");
-			XFREE(MTYPE_TMP, said);
-			break;
 		}
 		XFREE(MTYPE_TMP, said);
 	}
 	vty_stage_free(&vty);
 	nb_config_free(scratch);
-	req_push(req, req->line ? MGMT_LOAD_EV_DIRECT_FAILS : MGMT_LOAD_EV_DIRECT_OK);
+	req_push(req, walk.failed ? MGMT_LOAD_EV_DIRECT_FAILS : MGMT_LOAD_EV_DIRECT_OK);
 }
 
 /* Do what a step says, in its order. false: the request ended and is gone. */

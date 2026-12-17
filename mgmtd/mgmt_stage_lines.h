@@ -46,7 +46,8 @@ struct mgmt_stage_input {
 /* A direct line: run after an accepted load, in this order, on a vty of its own */
 struct mgmt_stage_direct {
 	uint32_t number;
-	enum node_type node; /* the node it runs in */
+	enum node_type node;	     /* the node it runs in */
+	enum mgmt_stage_node effect; /* it opens a block of direct lines, leaves one, or neither */
 	char *text;
 };
 
