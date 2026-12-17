@@ -1069,6 +1069,401 @@ static void e2_cases(void)
 	check(name, group_ok && e2_chains == 1 && e2_cycles == 1);
 }
 
+/*
+ * Transition C over every record state, send and result of one path (key
+ * 10) beside its destination's orphans. The path's last image: none, at
+ * place P0 or P1 of this connection, at P0 of an earlier one; what it
+ * owes: nothing, its image, a delete; orphans present or not at (P0, 10),
+ * (P1, 10) and (P0, 20). The send: the image at P0 or P1, the path's
+ * delete at P0 or P1, an orphan's delete at P0 or P1. The result: sent,
+ * buffered, failed. The oracle is the rule of 2.6, written out below.
+ */
+static const struct static_pub_place place1 = { .vrf_id = 5, .table = 0 };
+
+struct c_orphan {
+	const struct static_pub_place *place;
+	const struct static_pub_key *key;
+};
+
+/* One case of transition C. */
+static void transition_case(int last, int owed, unsigned int os, int send, int r)
+{
+	const struct c_orphan orphans[3] = { { &place0, &keys[0] },
+					     { &place1, &keys[0] },
+					     { &place0, &keys[1] } };
+	const struct static_pub_place *places[2] = { &place0, &place1 };
+	const uint32_t gen = 3;
+	struct static_pub_hop hop = { .kind = STATIC_PLAN_BLACKHOLE };
+	struct static_pub_hop hop2 = { .kind = STATIC_PLAN_BLACKHOLE, .drop = STATIC_PLAN_REJECT };
+	struct static_pub_path_rec rec;
+	struct static_pub_dest_rec dest = {};
+	struct static_pub_image image = { *places[send % 2], keys[0], 9, 1, &hop2 };
+	struct static_pub_send s = {
+		.kind = send < 2 ? STATIC_PUB_SEND_IMAGE : STATIC_PUB_SEND_DELETE,
+		.place = *places[send % 2],
+		.key = keys[0],
+		.image = send < 2 ? &image : NULL,
+		.path = send < 4 ? 0 : -1,
+	};
+	bool want_orphan[3], retry, send_failed = r == STATIC_PUB_FAILED;
+	bool want_last, cur = last == 1 || last == 2;
+	const struct static_pub_place *want_place = NULL;
+	enum static_pub_owed want_owed = owed;
+
+	/* the record and the orphans before */
+	static_pub_path_init(&rec, keys[0]);
+	if (last) {
+		struct static_pub_image l = { last == 2 ? place1 : place0, keys[0], 4, 1, &hop };
+
+		rec.has_last = true;
+		rec.last_generation = last == 3 ? gen - 1 : gen;
+		static_pub_image_copy(&rec.last, &l);
+	}
+	rec.owed = owed;
+	for (int o = 0; o < 3; o++) {
+		struct static_pub_path_rec gone;
+
+		if (!(os & (1u << o)))
+			continue;
+		static_pub_path_init(&gone, *orphans[o].key);
+		gone.has_last = true;
+		gone.last_generation = gen;
+		gone.last.place = *orphans[o].place;
+		gone.last.key = *orphans[o].key;
+		static_pub_path_leave(&dest, &gone, gen);
+	}
+
+	/* the oracle */
+	for (int o = 0; o < 3; o++)
+		want_orphan[o] = os & (1u << o);
+	want_last = !!last;
+	if (last)
+		want_place = last == 2 ? &place1 : &place0;
+	if (s.kind == STATIC_PUB_SEND_IMAGE) {
+		if (send_failed) {
+			want_owed = STATIC_PUB_OWED_IMAGE;
+		} else {
+			/* the old place's image of this connection becomes an orphan */
+			if (cur && want_place != places[send % 2])
+				want_orphan[want_place == &place0 ? 0 : 1] = true;
+			want_orphan[send % 2] = false;
+			want_last = true;
+			want_place = places[send % 2];
+			want_owed = STATIC_PUB_OWED_NOTHING;
+		}
+	} else if (want_orphan[send % 2]) {
+		if (!send_failed)
+			want_orphan[send % 2] = false;
+	} else if (s.path >= 0) {
+		if (send_failed) {
+			want_owed = STATIC_PUB_OWED_DELETE;
+		} else {
+			if (cur && want_place == places[send % 2])
+				want_last = false;
+			want_owed = STATIC_PUB_OWED_NOTHING;
+		}
+	}
+
+	retry = static_pub_transition(&rec, 1, &dest, &s, r, gen);
+	if (retry != send_failed)
+		fail("transition %d %d %x %d %d: retry %d", last, owed, os, send, r, retry);
+	if (rec.has_last != want_last || rec.owed != want_owed ||
+	    (want_last && (rec.last.place.vrf_id != want_place->vrf_id)))
+		fail("transition %d %d %x %d %d: last %d at %u owed %d, the oracle %d at %u owed %d",
+		     last, owed, os, send, r, rec.has_last, rec.last.place.vrf_id, rec.owed,
+		     want_last, want_place ? want_place->vrf_id : 0, want_owed);
+	if (s.kind == STATIC_PUB_SEND_IMAGE && !send_failed &&
+	    (rec.last.hops == image.hops || !static_pub_image_same(&rec.last, &image) ||
+	     rec.last_generation != gen || rec.last_buffered != (r == STATIC_PUB_BUFFERED)))
+		fail("transition %d %d %x %d %d: the last image is not a copy of the image sent",
+		     last, owed, os, send, r);
+	for (int o = 0; o < 3; o++) {
+		bool there = false;
+
+		for (size_t j = 0; j < dest.norphans; j++)
+			there = there ||
+				(dest.orphans[j].place.vrf_id == orphans[o].place->vrf_id &&
+				 !static_pub_key_cmp(&dest.orphans[j].key, orphans[o].key));
+		if (there != want_orphan[o])
+			fail("transition %d %d %x %d %d: orphan %d %s", last, owed, os, send, r, o,
+			     there ? "there" : "missing");
+	}
+	if (static_pub_owes(&rec, 1, &dest, gen) !=
+	    (want_owed != STATIC_PUB_OWED_NOTHING || want_orphan[0] || want_orphan[1] ||
+	     want_orphan[2]))
+		fail("transition %d %d %x %d %d: owes", last, owed, os, send, r);
+	static_pub_path_fini(&rec);
+	static_pub_dest_fini(&dest);
+}
+
+static void transition_cases(void)
+{
+	unsigned long cases = 0;
+	char name[160];
+
+	group_ok = true;
+	for (unsigned int c = 0; c < 4 * 3 * 8 * 6 * 3; c++) {
+		transition_case(c % 4, c / 4 % 3, c / 12 % 8, c / 96 % 6, c / 576);
+		cases++;
+	}
+	snprintfrr(name, sizeof(name),
+		   "transition C: %lu cases of record, orphans, send and result against the oracle",
+		   cases);
+	check(name, group_ok);
+}
+
+/*
+ * The retry timer over every sequence of up to seven events: a hold whose
+ * flushes send_failed (something is owed then), one without failure that still
+ * owes, one that owes nothing, the timer firing, a new connection. After
+ * each event: armed exactly while something is owed since the last
+ * update, never more than 30 s, the delays of consecutive failures 1, 2,
+ * 4, 8, 16 and then 30 s, back to 1 s after nothing was owed or a new
+ * connection, and an armed timer kept rather than restarted.
+ */
+static void retry_cases(void)
+{
+	unsigned long seqs = 0, total = 1;
+	char name[160];
+
+	group_ok = true;
+	for (int len = 1; len <= 7; len++) {
+		total *= 5;
+		for (unsigned long code = 0; code < total; code++) {
+			struct static_pub_retry r = {};
+			uint32_t want_delay = 0;
+			bool timer = false, owed = false;
+			unsigned long c = code;
+
+			seqs++;
+			for (int e = 0; e < len; e++, c /= 5) {
+				enum static_pub_retry_action a = STATIC_PUB_RETRY_KEEP;
+				int ev = c % 5;
+
+				switch (ev) {
+				case 0:
+					a = static_pub_retry_update(&r, true, true);
+					want_delay = want_delay ? MIN(2 * want_delay, 30000) : 1000;
+					owed = true;
+					if (a != STATIC_PUB_RETRY_ARM || r.delay_ms != want_delay)
+						fail("retry %lu/%d: a failure armed %d with %u ms, want %u",
+						     code, len, a, r.delay_ms, want_delay);
+					break;
+				case 1:
+					a = static_pub_retry_update(&r, false, true);
+					owed = true;
+					if (timer ? a != STATIC_PUB_RETRY_KEEP
+						  : a != STATIC_PUB_RETRY_ARM)
+						fail("retry %lu/%d: an owed hold gave %d", code,
+						     len, a);
+					if (!want_delay)
+						want_delay = 1000;
+					break;
+				case 2:
+					a = static_pub_retry_update(&r, false, false);
+					owed = false;
+					want_delay = 0;
+					if (a != STATIC_PUB_RETRY_STOP)
+						fail("retry %lu/%d: nothing owed gave %d", code,
+						     len, a);
+					break;
+				case 3:
+					static_pub_retry_fired(&r);
+					timer = false;
+					break;
+				case 4:
+					static_pub_retry_reset(&r);
+					timer = false;
+					want_delay = 0;
+					break;
+				}
+				if (a == STATIC_PUB_RETRY_ARM)
+					timer = true;
+				if (a == STATIC_PUB_RETRY_STOP)
+					timer = false;
+				if (ev <= 2 && timer != owed)
+					fail("retry %lu/%d: the timer is %s while %s is owed",
+					     code, len, timer ? "armed" : "off",
+					     owed ? "something" : "nothing");
+				if (r.armed != timer || r.delay_ms > 30000 ||
+				    (timer && r.delay_ms != want_delay))
+					fail("retry %lu/%d: armed %d delay %u, want %d %u", code,
+					     len, r.armed, r.delay_ms, timer, want_delay);
+			}
+		}
+	}
+	snprintfrr(name, sizeof(name), "retry: %lu sequences of up to seven events", seqs);
+	check(name, group_ok);
+}
+
+/* A model zebra for one destination of E2: what it holds per path, how sends end. */
+struct zebra_model {
+	struct route at[N_KEYS];
+	/* the send that fails, -1 for none, and the result of the others */
+	int fail_at;
+	enum static_pub_result ok;
+	int count;
+	const char *what;
+};
+
+static enum static_pub_result zebra_send(const struct static_pub_dest *dest,
+					 const struct static_pub_send *s, void *arg)
+{
+	struct zebra_model *z = arg;
+	size_t k = key_index(&s->key);
+
+	if (z->count++ == z->fail_at)
+		return STATIC_PUB_FAILED;
+	if (s->kind == STATIC_PUB_SEND_IMAGE) {
+		unsigned int mem = members_of(s->image);
+
+		if (!s->image->nhops || s->image->nhops > E2_ECMP ||
+		    ((mem & (1u << M_BH)) && (mem & ~(1u << M_BH))))
+			fail("%s: an image of %u hops, members %x", z->what, s->image->nhops, mem);
+		z->at[k] = (struct route){ true, mem, s->image->tag };
+	} else {
+		z->at[k].present = false;
+	}
+	return z->ok;
+}
+
+static bool route_same(const struct route *a, const struct route *b)
+{
+	return a->present == b->present &&
+	       (!a->present || (a->members == b->members && a->tag == b->tag));
+}
+
+static bool flush_dest(struct dest_state *d, struct zebra_model *z)
+{
+	struct static_pub_input in = {
+		.dest = &e2_dest,
+		.vrf_id = VRF_DEFAULT,
+		.nhs = d->nhs,
+		.facts = d->facts,
+		.n = d->n,
+		.recs = d->recs,
+		.nrecs = d->nrecs,
+		.rec = &d->rec,
+	};
+	struct static_pub_io io = { .send = zebra_send, .arg = z };
+
+	d->proj = (struct static_pub_projection){ d->reasons, d->images, d->hops, d->sends, 0 };
+	return static_pub_flush(&in, &e2_global, &d->proj, &io);
+}
+
+/*
+ * The flush with failures: every pair of placements with eligible
+ * gateways, the old one flushed into a model zebra, then the new one
+ * flushed with its k-th send failing (each k, and none), the other sends
+ * sent or buffered. After it: each record's last image is what zebra
+ * holds of its path, every path where zebra differs from the projection
+ * owes (its record, or an orphan at its key), the failure asks for a
+ * retry. Then either a retry, or a configuration without routes (the
+ * paths deleted before the retry), flushed with every send succeeding:
+ * zebra holds exactly its projection and nothing is owed.
+ */
+static bool has_rec(const struct dest_state *d, size_t key)
+{
+	for (size_t i = 0; i < d->nrecs; i++)
+		if (!static_pub_key_cmp(&d->recs[i].key, &keys[key]))
+			return true;
+	return false;
+}
+
+static bool has_orphan(const struct dest_state *d, size_t key)
+{
+	for (size_t j = 0; j < d->rec.norphans; j++)
+		if (!static_pub_key_cmp(&d->rec.orphans[j].key, &keys[key]))
+			return true;
+	return false;
+}
+
+/* One case of the flush with failures: the number of sends of the failing flush. */
+static int flush_case(unsigned int from, unsigned int to, bool buffered, int k, bool then)
+{
+	struct dest_state d = {};
+	struct zebra_model z = { .fail_at = -1,
+				 .ok = buffered ? STATIC_PUB_BUFFERED : STATIC_PUB_SENT,
+				 .what = "flush" };
+	struct route proj[N_KEYS], last[N_KEYS] = {};
+	unsigned int third = then ? 0 : to;
+	bool send_failed;
+	int sends;
+
+	configure(&d, from, F_ELIGIBLE, F_ELIGIBLE);
+	flush_dest(&d, &z);
+	configure(&d, to, F_ELIGIBLE, F_ELIGIBLE);
+	z.fail_at = k;
+	z.count = 0;
+	send_failed = flush_dest(&d, &z);
+	sends = d.proj.nsends;
+	if (send_failed != (k >= 0))
+		fail("flush %04x to %04x fail at %d: send_failed %d", from, to, k, send_failed);
+	oracle_projection(to, F_ELIGIBLE, F_ELIGIBLE, proj);
+	for (size_t i = 0; i < d.nrecs; i++) {
+		size_t key = key_index(&d.recs[i].key);
+
+		if (d.recs[i].has_last)
+			last[key] = (struct route){ true, members_of(&d.recs[i].last),
+						    d.recs[i].last.tag };
+	}
+	for (size_t key = 0; key < N_KEYS; key++) {
+		bool owed = false;
+
+		for (size_t i = 0; i < d.nrecs; i++)
+			if (!static_pub_key_cmp(&d.recs[i].key, &keys[key]))
+				owed = d.recs[i].owed != STATIC_PUB_OWED_NOTHING;
+		for (size_t j = 0; j < d.rec.norphans; j++)
+			owed = owed || !static_pub_key_cmp(&d.rec.orphans[j].key, &keys[key]);
+		/* what was submitted: the record's last image, or an orphan of a path gone */
+		if (has_rec(&d, key) ? !route_same(&last[key], &z.at[key])
+				     : z.at[key].present != has_orphan(&d, key))
+			fail("flush %04x to %04x fail at %d: the records of %u are not zebra's",
+			     from, to, k, keys[key].distance);
+		if (!route_same(&proj[key], &z.at[key]) && !owed)
+			fail("flush %04x to %04x fail at %d: %u differs and is not owed", from, to,
+			     k, keys[key].distance);
+	}
+	configure(&d, third, F_ELIGIBLE, F_ELIGIBLE);
+	z.fail_at = -1;
+	flush_dest(&d, &z);
+	oracle_projection(third, F_ELIGIBLE, F_ELIGIBLE, proj);
+	for (size_t key = 0; key < N_KEYS; key++)
+		if (!route_same(&proj[key], &z.at[key]))
+			fail("flush %04x to %04x fail at %d then %04x: zebra at %u is not the projection",
+			     from, to, k, third, keys[key].distance);
+	if (static_pub_owes(d.recs, d.nrecs, &d.rec, E2_GEN))
+		fail("flush %04x to %04x fail at %d then %04x: still owes", from, to, k, third);
+	dest_free(&d);
+	return sends;
+}
+
+static void flush_cases(void)
+{
+	unsigned long cases = 0, failures = 0;
+	char name[160];
+
+	group_ok = true;
+	for (unsigned int from = 0; from < N_PLACEMENTS; from++)
+		for (unsigned int to = 0; to < N_PLACEMENTS; to++)
+			for (int buffered = 0; buffered < 2; buffered++)
+				for (int then = 0; then < 2; then++) {
+					int sends = flush_case(from, to, buffered, -1, then);
+
+					cases++;
+					for (int k = 0; k < sends; k++) {
+						flush_case(from, to, buffered, k, then);
+						cases++;
+						failures++;
+					}
+				}
+	printf("flush: %lu cases, %lu with a failed send\n", cases, failures);
+	snprintfrr(name, sizeof(name),
+		   "flush: %u pairs of placements, each send failing in turn, sent or buffered, then a retry or a delete",
+		   N_PLACEMENTS * N_PLACEMENTS);
+	check(name, group_ok);
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -1083,6 +1478,9 @@ int main(int argc, char **argv)
 	touched_cases();
 	phase_a_cases();
 	e2_cases();
+	transition_cases();
+	retry_cases();
+	flush_cases();
 
 	for (size_t i = 0; i < N_CAT; i++)
 		static_pub_conf_free(&confs[i]);

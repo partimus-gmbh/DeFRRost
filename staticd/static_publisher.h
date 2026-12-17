@@ -347,6 +347,85 @@ struct static_pub_projection {
 extern void static_pub_phase_b(const struct static_pub_input *in, const struct static_pub_global *g,
 			       struct static_pub_projection *out);
 
+/* The result of a send (zclient_route_send()). */
+enum static_pub_result {
+	STATIC_PUB_SENT,
+	/* in the connection's buffer: it fails later only with the connection */
+	STATIC_PUB_BUFFERED,
+	STATIC_PUB_FAILED,
+};
+
+/*
+ * Transition C: the records of a destination, its path records recs[0..
+ * nrecs) and dest, after the send s on the connection gen with the result
+ * r. A sent or buffered image is the path's last image, it owes nothing,
+ * an image it had at another place is owed as an orphan withdrawal, and an
+ * orphan at the image's place and key is gone. A sent or buffered delete
+ * removes the orphan at its place and key, else the path's last image
+ * there. A failure changes nothing but what is owed: the image, or the
+ * delete of the path's last image (an orphan owes by being there).
+ * Returns whether the send failed.
+ */
+extern bool static_pub_transition(struct static_pub_path_rec *recs, size_t nrecs,
+				  struct static_pub_dest_rec *dest, const struct static_pub_send *s,
+				  enum static_pub_result r, uint32_t gen);
+
+/* Whether the destination owes zebra anything on the connection gen. */
+extern bool static_pub_owes(const struct static_pub_path_rec *recs, size_t nrecs,
+			    const struct static_pub_dest_rec *dest, uint32_t gen);
+
+/* The caller's side of a flush. */
+struct static_pub_io {
+	/* make the send s of the destination dest */
+	enum static_pub_result (*send)(const struct static_pub_dest *dest,
+				       const struct static_pub_send *s, void *arg);
+	/* the reasons of the path rec changed to rec->reasons, from those given; NULL for none */
+	void (*reasons)(const struct static_pub_dest *dest, const struct static_pub_path_rec *rec,
+			uint32_t from, void *arg);
+	void *arg;
+};
+
+/*
+ * The flush of one destination on the connection g->generation: what an
+ * earlier connection submitted or owed is forgotten, phase B runs into
+ * work, the reasons of every path are recorded, then the sends are made in
+ * order through io->send, each result through transition C. After a
+ * failed send none is made: the paths of the sends not made owe them.
+ * Returns whether a send failed.
+ */
+extern bool static_pub_flush(const struct static_pub_input *in, const struct static_pub_global *g,
+			     struct static_pub_projection *work, const struct static_pub_io *io);
+
+/* The retry timer of failed sends: 1 s, doubled at each failure to at most 30 s. */
+#define STATIC_PUB_RETRY_FIRST_MS 1000
+#define STATIC_PUB_RETRY_MAX_MS	  30000
+
+struct static_pub_retry {
+	uint32_t delay_ms;
+	bool armed;
+};
+
+/* What the caller does with its timer. */
+enum static_pub_retry_action {
+	STATIC_PUB_RETRY_KEEP,
+	/* arm it with delay_ms */
+	STATIC_PUB_RETRY_ARM,
+	STATIC_PUB_RETRY_STOP,
+};
+
+/*
+ * The retry timer after the flushes of one hold: failed where a send
+ * failed, owed where any destination still owes. A failure arms it with
+ * the next delay, nothing owed stops it and resets the delay, an armed
+ * timer is kept while something is owed.
+ */
+extern enum static_pub_retry_action static_pub_retry_update(struct static_pub_retry *r,
+							    bool failed, bool owed);
+/* The timer fired: it is no longer armed. The caller then flushes what is owed. */
+extern void static_pub_retry_fired(struct static_pub_retry *r);
+/* A new connection: the delay starts again, the timer is stopped. */
+extern void static_pub_retry_reset(struct static_pub_retry *r);
+
 #ifdef __cplusplus
 }
 #endif

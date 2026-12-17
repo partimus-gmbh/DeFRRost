@@ -489,3 +489,37 @@ void static_pub_phase_b(const struct static_pub_input *in, const struct static_p
 			};
 	}
 }
+
+bool static_pub_transition(struct static_pub_path_rec *recs, size_t nrecs,
+			   struct static_pub_dest_rec *dest, const struct static_pub_send *s,
+			   enum static_pub_result r, uint32_t gen)
+{
+	return false;
+}
+
+bool static_pub_owes(const struct static_pub_path_rec *recs, size_t nrecs,
+		     const struct static_pub_dest_rec *dest, uint32_t gen)
+{
+	return false;
+}
+
+bool static_pub_flush(const struct static_pub_input *in, const struct static_pub_global *g,
+		      struct static_pub_projection *work, const struct static_pub_io *io)
+{
+	work->nsends = 0;
+	return false;
+}
+
+enum static_pub_retry_action static_pub_retry_update(struct static_pub_retry *r, bool failed,
+						     bool owed)
+{
+	return STATIC_PUB_RETRY_KEEP;
+}
+
+void static_pub_retry_fired(struct static_pub_retry *r)
+{
+}
+
+void static_pub_retry_reset(struct static_pub_retry *r)
+{
+}
