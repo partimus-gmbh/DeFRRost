@@ -581,7 +581,7 @@ static bool static_nexthop_is_active(const struct static_nexthop *nh)
 		break;
 	case STATIC_IPV4_GATEWAY:
 	case STATIC_IPV6_GATEWAY:
-		if (!nh->nh_valid)
+		if (!static_nexthop_nht_routes(nh))
 			return false;
 		break;
 	case STATIC_IPV4_GATEWAY_IFNAME:
@@ -622,7 +622,7 @@ static const char *static_nh_reason_inactive(const struct static_nexthop *nh)
 	case STATIC_IPV6_GATEWAY:
 		if (!nh->nh_registered)
 			return "nexthop not yet registered with zebra";
-		if (!nh->nh_valid)
+		if (!static_nexthop_nht_routes(nh))
 			return "nexthop is not reachable (no route to nexthop)";
 		break;
 	case STATIC_IPV4_GATEWAY_IFNAME:
@@ -683,7 +683,7 @@ static void static_show_nh(struct vty *vty, const struct static_nexthop *nh, con
 		if (jo_nh) {
 			json_object_string_addf(jo_nh, "gateway", "%pI4", &nh->addr.ipv4);
 			json_object_boolean_add(jo_nh, "nhRegistered", nh->nh_registered);
-			json_object_boolean_add(jo_nh, "nhValid", nh->nh_valid);
+			json_object_boolean_add(jo_nh, "nhValid", static_nexthop_nht_routes(nh));
 		} else {
 			vty_out(vty, " via %pI4", &nh->addr.ipv4);
 		}
@@ -692,7 +692,7 @@ static void static_show_nh(struct vty *vty, const struct static_nexthop *nh, con
 		if (jo_nh) {
 			json_object_string_addf(jo_nh, "gateway", "%pI6", &nh->addr.ipv6);
 			json_object_boolean_add(jo_nh, "nhRegistered", nh->nh_registered);
-			json_object_boolean_add(jo_nh, "nhValid", nh->nh_valid);
+			json_object_boolean_add(jo_nh, "nhValid", static_nexthop_nht_routes(nh));
 		} else {
 			vty_out(vty, " via %pI6", &nh->addr.ipv6);
 		}
@@ -703,7 +703,7 @@ static void static_show_nh(struct vty *vty, const struct static_nexthop *nh, con
 			json_object_string_add(jo_nh, "interface", nh->ifname);
 			json_object_int_add(jo_nh, "interfaceIndex", nh->ifindex);
 			json_object_boolean_add(jo_nh, "nhRegistered", nh->nh_registered);
-			json_object_boolean_add(jo_nh, "nhValid", nh->nh_valid);
+			json_object_boolean_add(jo_nh, "nhValid", static_nexthop_nht_routes(nh));
 			json_object_boolean_add(jo_nh, "onlink", nh->onlink);
 		} else {
 			vty_out(vty, " via %pI4 dev %s", &nh->addr.ipv4, nh->ifname);
@@ -715,7 +715,7 @@ static void static_show_nh(struct vty *vty, const struct static_nexthop *nh, con
 			json_object_string_add(jo_nh, "interface", nh->ifname);
 			json_object_int_add(jo_nh, "interfaceIndex", nh->ifindex);
 			json_object_boolean_add(jo_nh, "nhRegistered", nh->nh_registered);
-			json_object_boolean_add(jo_nh, "nhValid", nh->nh_valid);
+			json_object_boolean_add(jo_nh, "nhValid", static_nexthop_nht_routes(nh));
 			json_object_boolean_add(jo_nh, "onlink", nh->onlink);
 		} else {
 			vty_out(vty, " via %pI6 dev %s", &nh->addr.ipv6, nh->ifname);
@@ -788,7 +788,8 @@ static void static_show_nh(struct vty *vty, const struct static_nexthop *nh, con
 		case STATIC_IPV4_GATEWAY_IFNAME:
 		case STATIC_IPV6_GATEWAY_IFNAME:
 			vty_out(vty, ", nh-registered: %s, nh-valid: %s",
-				nh->nh_registered ? "yes" : "no", nh->nh_valid ? "yes" : "no");
+				nh->nh_registered ? "yes" : "no",
+				static_nexthop_nht_routes(nh) ? "yes" : "no");
 			break;
 		case STATIC_IFNAME:
 			vty_out(vty, ", ifindex: %u", nh->ifindex);
@@ -849,7 +850,7 @@ static void static_show_route_table(struct vty *vty, struct route_table *stable,
 				struct json_object *jo_path = json_object_new_object();
 
 				json_object_int_add(jo_path, "distance", pn->distance);
-				json_object_int_add(jo_path, "tag", pn->tag);
+				json_object_int_add(jo_path, "tag", static_path_tag(pn));
 				json_object_int_add(jo_path, "tableId", pn->table_id);
 
 				struct json_object *jo_nhs = json_object_new_array();
@@ -878,7 +879,7 @@ static void static_show_route_table(struct vty *vty, struct route_table *stable,
 
 			frr_each (static_path_list, &si->path_list, pn) {
 				vty_out(vty, "      distance %u, tag %" PRIu32, pn->distance,
-					pn->tag);
+					static_path_tag(pn));
 				if (pn->table_id)
 					vty_out(vty, ", table %" PRIu32, pn->table_id);
 				vty_out(vty, "\n");

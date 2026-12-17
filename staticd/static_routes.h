@@ -148,8 +148,6 @@ struct static_path {
 	uint8_t distance;
 	/* Metric */
 	uint32_t metric;
-	/* Tag */
-	route_tag_t tag;
 	/* Table-id */
 	uint32_t table_id;
 	/* Nexthop list */
@@ -194,7 +192,6 @@ struct static_nexthop {
 	union g_addr addr;
 	ifindex_t ifindex;
 	bool nh_registered;
-	bool nh_valid;
 	/* the answer of the next hop tracking, of the connection generation given */
 	enum static_pub_nht nht;
 	uint32_t nht_generation;
@@ -210,10 +207,9 @@ struct static_nexthop {
 	/* Weight to be used by the nexthop for purposes of ECMP */
 	uint16_t weight;
 
-	/* Tag configured for this individual nexthop (YANG per-nexthop value).
-	 * pn->tag is the maximum nh->tag across the path's nexthops; this
-	 * field is read by static_path_recalc_tag() when nexthops are added,
-	 * removed, or migrated between paths.
+	/*
+	 * Tag configured for this next hop. zebra holds the highest tag of
+	 * the path's next hops (static_path_tag()), taken at every projection.
 	 */
 	route_tag_t tag;
 
@@ -299,15 +295,14 @@ extern void static_nexthop_remove(struct static_nexthop *nh);
  * there before its old path is sent without it.
  */
 extern void static_nexthop_move(struct static_nexthop *nh, uint8_t distance, uint32_t metric);
-extern void static_install_nexthop(struct static_nexthop *nh);
-extern void static_uninstall_nexthop(struct static_nexthop *nh);
+extern void static_nexthop_track(struct static_nexthop *nh);
+/* The tag zebra holds for the path: the highest of its next hops. */
+extern route_tag_t static_path_tag(struct static_path *pn);
 
-extern void static_path_recalc_tag(struct static_path *pn);
 extern void static_delete_nexthop(struct static_nexthop *nh);
 
 extern void static_ifindex_update(struct interface *ifp, bool up);
 
-extern void static_install_path(struct static_path *pn);
 
 extern struct route_node *static_add_route(afi_t afi, safi_t safi,
 					   struct prefix *p,
@@ -371,7 +366,7 @@ extern void static_bfd_initialize(struct zclient *zc, struct event_loop *tm);
 
 extern void static_bfd_show(struct vty *vty, bool isjson);
 
-extern void static_install_nexthops_on_startup(void);
+extern void static_track_all(void);
 #ifdef __cplusplus
 }
 #endif

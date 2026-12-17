@@ -101,7 +101,7 @@ static void static_bfd_admin_holddown_expire(struct event *event)
 		 (uint8_t)0);
 
 	sn->path_down = true;
-	static_zebra_route_add(sn->pn, true);
+	static_pub_request(sn->pn->rn, sn->pn->table_id);
 }
 
 /*
@@ -160,7 +160,7 @@ static void static_next_hop_bfd_change(struct static_nexthop *sn,
 		       "%s: next hop is down, remove it from RIB", __func__);
 		frrtrace(1, frr_static, static_bfd_down_remove_rib, (uintptr_t)sn);
 		sn->path_down = true;
-		static_zebra_route_add(sn->pn, true);
+		static_pub_request(sn->pn->rn, sn->pn->table_id);
 		break;
 	case BSS_UP:
 		static_bfd_holddown_timer_cancel(sn, STATIC_BFD_HLDN_CANCEL_BFD_UP);
@@ -179,7 +179,7 @@ static void static_next_hop_bfd_change(struct static_nexthop *sn,
 		frrtrace(2, frr_static, static_bfd_up_rib, (uintptr_t)sn,
 			 (uint8_t)1);
 		sn->path_down = false;
-		static_zebra_route_add(sn->pn, true);
+		static_pub_request(sn->pn->rn, sn->pn->table_id);
 		break;
 	}
 }

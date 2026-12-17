@@ -12,6 +12,7 @@
 #ifndef _STATIC_PUBLISH_H_
 #define _STATIC_PUBLISH_H_
 
+#include "lib/memory.h"
 #include "lib/typesafe.h"
 #include "lib/zclient.h"
 
@@ -23,6 +24,8 @@ extern "C" {
 
 struct route_node;
 struct static_nexthop;
+
+DECLARE_MTYPE(STATIC_DEST_RECS);
 
 PREDECL_DLIST(static_dest_list);
 PREDECL_DLIST(static_dest_queue);
@@ -66,6 +69,8 @@ extern void static_pub_release(void);
 extern void static_pub_request(struct route_node *rn, uint32_t table);
 /* Every destination of rn, each table it holds a path or a record of. */
 extern void static_pub_request_route(struct route_node *rn);
+/* Every destination of an explicit table. */
+extern void static_pub_request_tables(void);
 /* Every destination staticd holds. */
 extern void static_pub_request_all(void);
 

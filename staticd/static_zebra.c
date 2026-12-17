@@ -48,6 +48,8 @@ struct static_nht_data {
 
 	uint32_t refcount;
 	uint16_t nh_num;
+	/* zebra answered on this connection: nh_num is its answer */
+	bool answered;
 	bool registered;
 };
 
@@ -192,6 +194,7 @@ static void zebra_connected(struct zclient *zclient)
 	zebra_route_notify_send(ZEBRA_ROUTE_NOTIFY_REQUEST, zclient, true);
 	zclient_send_reg_requests(zclient, VRF_DEFAULT);
 
+	static_pub_hold();
 	vrf = vrf_lookup_by_id(VRF_DEFAULT);
 	assert(vrf);
 	static_fixup_vrf_ids(vrf);
@@ -213,7 +216,8 @@ static void zebra_connected(struct zclient *zclient)
 	 * It's possible that staticd connected after config was read
 	 * in.
 	 */
-	static_install_nexthops_on_startup();
+	static_track_all();
+	static_pub_release();
 
 	static_zebra_request_srv6_sids();
 }
@@ -257,35 +261,57 @@ static void static_zebra_nexthop_update(struct vrf *vrf, struct prefix *matched,
 
 	if (nhtd) {
 		nhtd->nh_num = nhr->nexthop_num;
+		nhtd->answered = true;
 
 		/* The tracked nexthop might be used by IPv4 and IPv6 routes */
-		static_nht_reset_start(matched, AFI_IP, nhr->safi, nhtd->nh_vrf_id);
+		static_pub_hold();
 		static_nht_update(NULL, NULL, matched, nhr->nexthop_num, AFI_IP, nhr->safi,
 				  nhtd->nh_vrf_id);
-		static_nht_reset_start(matched, AFI_IP6, nhr->safi, nhtd->nh_vrf_id);
 		static_nht_update(NULL, NULL, matched, nhr->nexthop_num, AFI_IP6, nhr->safi,
 				  nhtd->nh_vrf_id);
+		static_pub_release();
 	} else
 		zlog_err("No nhtd?");
 }
 
 /*
  * zebra went and tracks none of the next hops: each is registered anew
- * with the next zebra (static_install_nexthops_on_startup()), the answer
- * of the zebra before stays until the new one answers.
+ * with the next zebra (static_track_all()). Nothing the zebra before
+ * answered or was sent counts on the next connection.
  */
 static void static_zebra_disconnected(struct zclient *zclient)
 {
 	struct static_nht_data *nhtd;
 
-	frr_each (static_nht_hash, static_nht_hash, nhtd)
+	frr_each (static_nht_hash, static_nht_hash, nhtd) {
 		nhtd->registered = false;
+		nhtd->answered = false;
+	}
+	static_pub_disconnected();
 }
 
 static void static_zebra_capabilities(struct zclient_capabilities *cap)
 {
 	mpls_enabled = cap->mpls_enabled;
 	zebra_ecmp_count = cap->ecmp;
+	static_pub_capabilities(cap->mpls_enabled, cap->ecmp);
+}
+
+/*
+ * lib's handler stored the VRF's table (vrf->data.l.table_id) first, also
+ * for a VRF that is enabled already. The default VRF's table is a fact of
+ * this connection, the other VRFs' tables are read as last told.
+ */
+static int static_zebra_vrf_add(ZAPI_CALLBACK_ARGS)
+{
+	struct vrf *vrf = vrf_lookup_by_id(vrf_id);
+
+	if (!vrf)
+		return 0;
+	if (vrf_id == VRF_DEFAULT)
+		static_pub_default_table(vrf->data.l.table_id);
+	static_pub_request_tables();
+	return 0;
 }
 
 static struct static_nht_data *
@@ -362,12 +388,9 @@ void static_zebra_nht_register(struct static_nexthop *nh, bool reg)
 {
 	struct static_path *pn = nh->pn;
 	struct route_node *rn = pn->rn;
-	const struct prefix *p, *src_p;
 	struct static_route_info *si = static_route_info_from_rnode(rn);
 	struct static_nht_data *nhtd, lookup = {};
 	uint32_t cmd;
-
-	srcdest_rnode_prefixes(rn, &p, &src_p);
 
 	if (!static_zebra_nht_get_prefix(nh, &lookup.nh))
 		return;
@@ -401,15 +424,10 @@ void static_zebra_nht_register(struct static_nexthop *nh, bool reg)
 	nh->nh_registered = reg;
 
 	if (reg) {
-		if (nhtd->nh_num) {
-			/* refresh with existing data */
-			afi_t afi = prefix_afi(&rn->p);
-
-			if (nh->state == STATIC_NOT_INSTALLED ||
-			    nh->state == STATIC_SENT_TO_ZEBRA)
-				nh->state = STATIC_START;
-			static_nht_update(p, src_p, &nhtd->nh, nhtd->nh_num, afi, si->safi,
-					  nh->nh_vrf_id);
+		/* the answer zebra gave on this connection, zero included: the caller requests */
+		if (nhtd->answered) {
+			nh->nht = nhtd->nh_num ? STATIC_PUB_NHT_ROUTES : STATIC_PUB_NHT_ZERO;
+			nh->nht_generation = static_pub_generation();
 		}
 
 		/* the zebra of this session tracks it already */
@@ -469,162 +487,6 @@ void static_zebra_nht_ask_again(struct static_nexthop *nh)
 	if (zclient_send_rnh(static_zclient, ZEBRA_NEXTHOP_REGISTER, &lookup.nh, si->safi, false,
 			     false, nh->nh_vrf_id) == ZCLIENT_SEND_FAILURE)
 		zlog_warn("%s: Failure to send nexthop %pFX to zebra", __func__, &lookup.nh);
-}
-
-extern void static_zebra_route_add(struct static_path *pn, bool install)
-{
-	struct route_node *rn = pn->rn;
-	struct static_route_info *si = rn->info;
-	struct static_nexthop *nh;
-	const struct prefix *p, *src_pp;
-	struct zapi_nexthop *api_nh;
-	struct zapi_route api;
-	uint32_t nh_num = 0;
-
-	if (!si->svrf->vrf || si->svrf->vrf->vrf_id == VRF_UNKNOWN)
-		return;
-
-	p = src_pp = NULL;
-	srcdest_rnode_prefixes(rn, &p, &src_pp);
-
-	zapi_route_init(&api);
-	api.vrf_id = si->svrf->vrf->vrf_id;
-	api.type = ZEBRA_ROUTE_STATIC;
-	api.safi = si->safi;
-	memcpy(&api.prefix, p, sizeof(api.prefix));
-
-	if (src_pp) {
-		SET_FLAG(api.message, ZAPI_MESSAGE_SRCPFX);
-		memcpy(&api.src_prefix, src_pp, sizeof(api.src_prefix));
-	}
-	SET_FLAG(api.flags, ZEBRA_FLAG_RR_USE_DISTANCE);
-	SET_FLAG(api.flags, ZEBRA_FLAG_ALLOW_RECURSION);
-	SET_FLAG(api.message, ZAPI_MESSAGE_NEXTHOP);
-	if (pn->distance) {
-		SET_FLAG(api.message, ZAPI_MESSAGE_DISTANCE);
-		api.distance = pn->distance;
-	}
-	SET_FLAG(api.message, ZAPI_MESSAGE_METRIC);
-	api.metric = pn->metric;
-	if (pn->tag) {
-		SET_FLAG(api.message, ZAPI_MESSAGE_TAG);
-		api.tag = pn->tag;
-	}
-	if (pn->table_id != 0) {
-		SET_FLAG(api.message, ZAPI_MESSAGE_TABLEID);
-		api.tableid = pn->table_id;
-	}
-	frr_each(static_nexthop_list, &pn->nexthop_list, nh) {
-		/* Don't overrun the nexthop array */
-		if (nh_num == zebra_ecmp_count)
-			break;
-
-		api_nh = &api.nexthops[nh_num];
-		if (nh->nh_vrf_id == VRF_UNKNOWN)
-			continue;
-		/* Skip next hop which peer is down. */
-		if (nh->path_down)
-			continue;
-
-		zapi_nexthop_init(api_nh);
-		api_nh->vrf_id = nh->nh_vrf_id;
-		api_nh->weight = nh->weight;
-		if (nh->onlink)
-			SET_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_ONLINK);
-		if (nh->color != 0) {
-			SET_FLAG(api.message, ZAPI_MESSAGE_SRTE);
-			api_nh->srte_color = nh->color;
-		}
-
-		switch (nh->type) {
-		case STATIC_IFNAME:
-			if (nh->ifindex == IFINDEX_INTERNAL)
-				continue;
-			api_nh->ifindex = nh->ifindex;
-			api_nh->type = NEXTHOP_TYPE_IFINDEX;
-			break;
-		case STATIC_IPV4_GATEWAY:
-			if (!nh->nh_valid)
-				continue;
-			api_nh->type = NEXTHOP_TYPE_IPV4;
-			api_nh->gate = nh->addr;
-			break;
-		case STATIC_IPV4_GATEWAY_IFNAME:
-			if (nh->ifindex == IFINDEX_INTERNAL)
-				continue;
-			api_nh->ifindex = nh->ifindex;
-			api_nh->type = NEXTHOP_TYPE_IPV4_IFINDEX;
-			api_nh->gate = nh->addr;
-			break;
-		case STATIC_IPV6_GATEWAY:
-			if (!nh->nh_valid)
-				continue;
-			api_nh->type = NEXTHOP_TYPE_IPV6;
-			api_nh->gate = nh->addr;
-			break;
-		case STATIC_IPV6_GATEWAY_IFNAME:
-			if (nh->ifindex == IFINDEX_INTERNAL)
-				continue;
-			api_nh->type = NEXTHOP_TYPE_IPV6_IFINDEX;
-			api_nh->ifindex = nh->ifindex;
-			api_nh->gate = nh->addr;
-			break;
-		case STATIC_BLACKHOLE:
-			api_nh->type = NEXTHOP_TYPE_BLACKHOLE;
-			switch (nh->bh_type) {
-			case STATIC_BLACKHOLE_DROP:
-			case STATIC_BLACKHOLE_NULL:
-				api_nh->bh_type = BLACKHOLE_NULL;
-				break;
-			case STATIC_BLACKHOLE_REJECT:
-				api_nh->bh_type = BLACKHOLE_REJECT;
-			}
-			break;
-		}
-
-		nh->state = STATIC_SENT_TO_ZEBRA;
-
-		if (nh->snh_label.num_labels) {
-			int i;
-
-			SET_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_LABEL);
-			api_nh->label_num = nh->snh_label.num_labels;
-			for (i = 0; i < api_nh->label_num; i++)
-				api_nh->labels[i] = nh->snh_label.label[i];
-		}
-		if (nh->snh_seg.num_segs) {
-			int i;
-
-			api_nh->seg6local_action =
-				ZEBRA_SEG6_LOCAL_ACTION_UNSPEC;
-			SET_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_SEG6);
-			SET_FLAG(api.flags, ZEBRA_FLAG_ALLOW_RECURSION);
-			api.safi = SAFI_UNICAST;
-
-			api_nh->seg_num = nh->snh_seg.num_segs;
-			for (i = 0; i < api_nh->seg_num; i++)
-				memcpy(&api_nh->seg6_segs[i],
-				       &nh->snh_seg.seg[i],
-				       sizeof(struct in6_addr));
-
-			api_nh->srv6_encap_behavior = nh->snh_seg.encap_behavior;
-			api_nh->srv6_encap_source = nh->snh_seg.encap_source;
-		}
-		nh_num++;
-	}
-
-	api.nexthop_num = nh_num;
-
-	/*
-	 * If we have been given an install but nothing is valid
-	 * go ahead and delete the route for double plus fun
-	 */
-	if (!nh_num && install)
-		install = false;
-
-	zclient_route_send(install ?
-			   ZEBRA_ROUTE_ADD : ZEBRA_ROUTE_DELETE,
-			   static_zclient, &api);
 }
 
 enum zclient_send_status static_zebra_route_send(bool add, struct zapi_route *api)
@@ -1710,6 +1572,7 @@ static zclient_handler *const static_handlers[] = {
 	[ZEBRA_INTERFACE_ADDRESS_ADD] = interface_address_add,
 	[ZEBRA_INTERFACE_ADDRESS_DELETE] = interface_address_delete,
 	[ZEBRA_ROUTE_NOTIFY_OWNER] = route_notify_owner,
+	[ZEBRA_VRF_ADD] = static_zebra_vrf_add,
 	[ZEBRA_SRV6_LOCATOR_ADD] = static_zebra_process_srv6_locator_add,
 	[ZEBRA_SRV6_LOCATOR_DELETE] = static_zebra_process_srv6_locator_delete,
 	[ZEBRA_SRV6_SID_NOTIFY] = static_zebra_srv6_sid_notify,

@@ -28,6 +28,7 @@
 #include "staticd/static_zebra.h"
 
 DEFINE_MTYPE_STATIC(STATIC, STATIC_DEST, "Static route destination");
+DEFINE_MTYPE(STATIC, STATIC_DEST_RECS, "Static route path records");
 DEFINE_MTYPE_STATIC(STATIC, STATIC_PUB_WORK, "Static route publication");
 
 DECLARE_DLIST(static_dest_queue, struct static_dest, qitem);
@@ -82,7 +83,7 @@ static void dest_free(struct static_dest *d)
 		static_dest_owing_del(&owing, d);
 	for (size_t i = 0; i < d->nrecs; i++)
 		static_pub_path_fini(&d->recs[i]);
-	XFREE(MTYPE_STATIC_DEST, d->recs);
+	XFREE(MTYPE_STATIC_DEST_RECS, d->recs);
 	static_pub_dest_fini(&d->rec);
 	static_dest_list_del(&si->dests, d);
 	XFREE(MTYPE_STATIC_DEST, d);
@@ -143,6 +144,34 @@ void static_pub_request_all(void)
 			for (rn = route_top(stable); rn; rn = srcdest_route_next(rn))
 				if (rn->info)
 					static_pub_request_route(rn);
+		}
+	static_pub_release();
+}
+
+void static_pub_request_tables(void)
+{
+	struct route_table *stable;
+	struct static_route_info *si;
+	struct static_vrf *svrf;
+	struct static_path *pn;
+	struct route_node *rn;
+	afi_t afi;
+	safi_t safi;
+
+	static_pub_hold();
+	RB_FOREACH (svrf, svrf_name_head, &svrfs)
+		FOREACH_AFI_SAFI (afi, safi) {
+			stable = svrf->stable[afi][safi];
+			if (!stable)
+				continue;
+			for (rn = route_top(stable); rn; rn = srcdest_route_next(rn)) {
+				si = rn->info;
+				if (!si)
+					continue;
+				frr_each (static_path_list, &si->path_list, pn)
+					if (pn->table_id)
+						static_pub_request(rn, pn->table_id);
+			}
 		}
 	static_pub_release();
 }

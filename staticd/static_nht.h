@@ -27,13 +27,6 @@ extern void static_nht_update(const struct prefix *sp, const struct prefix *ssrc
 			      vrf_id_t vrf_id);
 
 /*
- * For the given tracked nexthop, nhp, mark all routes that use
- * this route as in starting state again.
- */
-extern void static_nht_reset_start(struct prefix *nhp, afi_t afi, safi_t safi,
-				   vrf_id_t nh_vrf_id);
-
-/*
  * For the given prefix, sp + ssrc_p, mark it as in a particular state
  */
 extern void static_nht_mark_state(const struct prefix *sp, const struct prefix *ssrc_p, safi_t safi,

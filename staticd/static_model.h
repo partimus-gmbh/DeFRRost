@@ -17,6 +17,9 @@ extern const struct frr_yang_module_info frr_static_info;
 
 struct static_nexthop;
 struct static_plan_nh;
+/* The hooks of a transaction's apply. */
+extern void static_model_init(void);
+
 /* A next hop staticd holds, as the plan and the publisher see it. */
 extern void static_nexthop_plan(const struct static_nexthop *nh, struct static_plan_nh *out);
 /* the l3vpn entries of frr-services, whose VRF holds their routes */

@@ -209,6 +209,7 @@ int main(int argc, char **argv, char **envp)
 
 	static_debug_init();
 	static_publish_init();
+	static_model_init();
 	static_vrf_init();
 
 	/* initialize SRv6 data structures */
