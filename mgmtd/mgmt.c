@@ -15,6 +15,7 @@
 #include "mgmtd/mgmt_fe_adapter.h"
 #include "mgmtd/mgmt_history.h"
 #include "mgmtd/mgmt_memory.h"
+#include "mgmtd/mgmt_stage_class.h"
 #include "mgmtd/mgmt_startup.h"
 
 struct debug mgmt_debug_be = { .conf = "debug mgmt backend",
@@ -114,5 +115,6 @@ void mgmt_terminate(void)
 	mgmt_be_adapter_destroy();
 	mgmt_history_destroy();
 	mgmt_ds_destroy();
+	mgmt_stage_class_fini();
 	keychain_terminate();
 }

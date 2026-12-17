@@ -109,6 +109,15 @@ size_t mgmt_stage_class_count(enum node_type node, const char *string)
 	return found ? found->count : 0;
 }
 
+static void class_key_free(void *p)
+{
+	struct class_key *k = p;
+
+	XFREE(MTYPE_TMP, k->string);
+	XFREE(MTYPE_TMP, k);
+}
+
 void mgmt_stage_class_fini(void)
 {
+	hash_clean_and_free(&classes, class_key_free);
 }
