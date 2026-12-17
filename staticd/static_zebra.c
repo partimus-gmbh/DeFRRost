@@ -300,6 +300,19 @@ static void static_zebra_disconnected(struct zclient *zclient)
 	static_pub_disconnected();
 }
 
+/*
+ * The callbacks of one message are one event: lib's enable hook and the
+ * VRF_ADD handler, the disable and delete hooks of a VRF_DELETE, an
+ * interface's move between VRFs. What they request is flushed once.
+ */
+static void static_zebra_message_hold(bool begin)
+{
+	if (begin)
+		static_pub_hold();
+	else
+		static_pub_release();
+}
+
 static void static_zebra_capabilities(struct zclient_capabilities *cap)
 {
 	static_pub_capabilities(cap->mpls_enabled, cap->ecmp);
@@ -1623,6 +1636,7 @@ void static_zebra_init(void)
 	static_zclient->zebra_connected = zebra_connected;
 	static_zclient->zebra_disconnected = static_zebra_disconnected;
 	static_zclient->nexthop_update = static_zebra_nexthop_update;
+	static_zclient->message_hold = static_zebra_message_hold;
 
 	static_nht_hash_init(static_nht_hash);
 	static_bfd_initialize(static_zclient, master);
