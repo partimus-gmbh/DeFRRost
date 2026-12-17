@@ -1251,19 +1251,15 @@ __attribute__((format(printf, 1, 2))) static void report(const char *fmt, ...)
 	fflush(stdout);
 }
 
-int main(int argc, char **argv)
+static bool job_ok(const struct job *j)
 {
-	static struct job jobs[512];
-	int njobs = 0, running = 0, next = 0;
-	long cpus = sysconf(_SC_NPROCESSORS_ONLN);
-	int parallel = cpus < 2 ? 2 : cpus > 16 ? 16 : cpus;
-	bool all_ok = true;
+	return WIFEXITED(j->status) && WEXITSTATUS(j->status) == 0;
+}
 
-	for (int c = 0; c < (int)array_size(scenarios); c++)
-		jobs[njobs++] = (struct job){ .space = scenarios[c].space, .scenario = c };
-	for (int s = 0; s < (int)array_size(spaces); s++)
-		for (int e = 0; e < job_events(s); e++)
-			jobs[njobs++] = (struct job){ .space = s, .first = e, .scenario = -1 };
+/* Runs the jobs in children, at most parallel at a time; false when one could not start. */
+static bool jobs_run(struct job *jobs, int njobs, int parallel)
+{
+	int running = 0, next = 0;
 
 	while (next < njobs || running) {
 		int status;
@@ -1275,13 +1271,13 @@ int main(int argc, char **argv)
 			j->out = tmpfile();
 			if (!j->out) {
 				printf("tmpfile: %s\n", safe_strerror(errno));
-				return 1;
+				return false;
 			}
 			fflush(stdout);
 			j->pid = fork();
 			if (j->pid < 0) {
 				printf("fork: %s\n", safe_strerror(errno));
-				return 1;
+				return false;
 			}
 			if (j->pid == 0)
 				job_child(j);
@@ -1290,7 +1286,7 @@ int main(int argc, char **argv)
 		pid = wait(&status);
 		if (pid < 0) {
 			printf("wait: %s\n", safe_strerror(errno));
-			return 1;
+			return false;
 		}
 		for (int k = 0; k < next; k++)
 			if (jobs[k].pid == pid) {
@@ -1298,66 +1294,87 @@ int main(int argc, char **argv)
 				running--;
 			}
 	}
+	return true;
+}
+
+/* A named sequence's result, with its fault. */
+static bool scenario_report(struct job *j)
+{
+	char line[512];
+	bool ok = job_ok(j);
+
+	rewind(j->out);
+	while (fgets(line, sizeof(line), j->out))
+		if (strncmp(line, "count ", 6))
+			report("%s", line);
+	fclose(j->out);
+	report("%s (%s): %s\n", scenarios[j->scenario].name, spaces[j->space].name,
+	       ok ? "OK" : "failed");
+	return ok;
+}
+
+/* A space's result over all its jobs: the number of sequences, the first sequence of each fault. */
+static bool space_report(int s, struct job *jobs, int njobs)
+{
+	char seen[FAULTS][128] = {};
+	unsigned long count = 0, c;
+	bool ok = true;
+	char line[512];
 
 	for (int k = 0; k < njobs; k++) {
-		char line[512];
-		bool ok;
-
-		if (jobs[k].scenario < 0)
+		if (jobs[k].space != s || jobs[k].scenario >= 0)
 			continue;
-		ok = WIFEXITED(jobs[k].status) && WEXITSTATUS(jobs[k].status) == 0;
+		if (!job_ok(&jobs[k]))
+			ok = false;
 		rewind(jobs[k].out);
-		while (fgets(line, sizeof(line), jobs[k].out))
-			if (strncmp(line, "count ", 6))
-				report("%s", line);
-		fclose(jobs[k].out);
-		report("%s (%s): %s\n", scenarios[jobs[k].scenario].name,
-		       spaces[jobs[k].space].name, ok ? "OK" : "failed");
-		if (!ok)
-			all_ok = false;
-	}
-	for (int s = 0; s < (int)array_size(spaces); s++) {
-		unsigned long count = 0, c;
+		while (fgets(line, sizeof(line), jobs[k].out)) {
+			const char *what = strstr(line, "all go: ");
+			int f;
 
-		if (!spaces[s].steps)
-			continue;
-		char seen[FAULTS][128] = {};
-		bool ok = true;
-		char line[512];
-
-		for (int k = 0; k < njobs; k++) {
-			if (jobs[k].space != s || jobs[k].scenario >= 0)
+			if (sscanf(line, "count %lu", &c) == 1) {
+				count += c;
 				continue;
-			if (!WIFEXITED(jobs[k].status) || WEXITSTATUS(jobs[k].status) != 0)
-				ok = false;
-			rewind(jobs[k].out);
-			while (fgets(line, sizeof(line), jobs[k].out)) {
-				const char *what = strstr(line, "all go: ");
-				int f;
-
-				if (sscanf(line, "count %lu", &c) == 1) {
-					count += c;
-					continue;
-				}
-				/* the first sequence of each fault over the whole space */
-				what = what ? what + strlen("all go: ") : line;
-				for (f = 0; f < FAULTS && seen[f][0]; f++)
-					if (strcmp(seen[f], what) == 0)
-						break;
-				if (f < FAULTS && seen[f][0])
-					continue;
-				if (f < FAULTS)
-					strlcpy(seen[f], what, sizeof(seen[f]));
-				report("%s", line);
 			}
-			fclose(jobs[k].out);
+			what = what ? what + strlen("all go: ") : line;
+			for (f = 0; f < FAULTS && seen[f][0]; f++)
+				if (strcmp(seen[f], what) == 0)
+					break;
+			if (f < FAULTS && seen[f][0])
+				continue;
+			if (f < FAULTS)
+				strlcpy(seen[f], what, sizeof(seen[f]));
+			report("%s", line);
 		}
-		report("%s: %d users, %d events: %lu sequences\n", spaces[s].name, spaces[s].users,
-		       spaces[s].steps, count);
-		report("%s: %s\n", spaces[s].name, ok ? "OK" : "failed");
-		if (!ok)
-			all_ok = false;
+		fclose(jobs[k].out);
 	}
+	report("%s: %d users, %d events: %lu sequences\n", spaces[s].name, spaces[s].users,
+	       spaces[s].steps, count);
+	report("%s: %s\n", spaces[s].name, ok ? "OK" : "failed");
+	return ok;
+}
+
+int main(int argc, char **argv)
+{
+	static struct job jobs[512];
+	long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+	int njobs = 0;
+	bool all_ok = true;
+
+	for (int c = 0; c < (int)array_size(scenarios); c++)
+		jobs[njobs++] = (struct job){ .space = scenarios[c].space, .scenario = c };
+	for (int s = 0; s < (int)array_size(spaces); s++)
+		for (int e = 0; e < job_events(s); e++)
+			jobs[njobs++] = (struct job){ .space = s, .first = e, .scenario = -1 };
+
+	if (!jobs_run(jobs, njobs, cpus < 2 ? 2 : cpus > 16 ? 16 : cpus))
+		return 1;
+
+	for (int k = 0; k < njobs; k++)
+		if (jobs[k].scenario >= 0 && !scenario_report(&jobs[k]))
+			all_ok = false;
+	for (int s = 0; s < (int)array_size(spaces); s++)
+		if (spaces[s].steps && !space_report(s, jobs, njobs))
+			all_ok = false;
 
 	return all_ok ? 0 : 1;
 }
