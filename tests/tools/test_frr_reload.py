@@ -293,3 +293,118 @@ def test_replace_result_every_exit_code(code):
 def test_replace_results_are_the_stage_results():
     for code, result in LOAD_EXITS.items():
         assert R.stage_decision("replace", R.replace_result(code), NAMES)
+
+
+#
+# The wait for every backend in sync after mgmtd committed its share, on a
+# clock of the test's own: nothing sleeps
+#
+
+
+class Clock:
+    """now() and sleep() of the wait, and its polls of mgmtd's status: the
+    status of poll i is texts[i], the last one again after the list."""
+
+    def __init__(self, texts):
+        self.texts = texts
+        self.t = 0
+        self.polls = []
+
+    def now(self):
+        return self.t
+
+    def sleep(self, seconds):
+        assert seconds > 0, seconds
+        self.t += seconds
+
+    def poll(self):
+        self.polls.append(self.t)
+        return self.texts[min(len(self.polls), len(self.texts)) - 1]
+
+    def wait(self, **bounds):
+        return R.wait_backends_in_sync(self.poll, self.now, self.sleep, **bounds)
+
+
+SYNCED = status(adapters_of(["sent", "none", "not subscribed"]))
+BOUNDS = {"bound": 10, "interval": 1}
+
+
+def waiting(state):
+    return status(adapters_of(["sent", state]))
+
+
+def test_wait_in_sync_at_once():
+    clock = Clock([SYNCED])
+    assert clock.wait(**BOUNDS) == ("ok", [])
+    assert clock.polls == [0] and clock.t == 0
+
+
+@pytest.mark.parametrize("state", NOT_IN_SYNC)
+@pytest.mark.parametrize("polls", [1, 2, 5, 10])
+def test_wait_in_sync_after_polls(state, polls):
+    # the poll at the bound itself still counts
+    clock = Clock([waiting(state)] * polls + [SYNCED])
+    assert clock.wait(**BOUNDS) == ("ok", [])
+    assert clock.polls == list(range(polls + 1))
+
+
+@pytest.mark.parametrize("state", NOT_IN_SYNC)
+def test_wait_never_in_sync(state):
+    clock = Clock([waiting(state)])
+    assert clock.wait(**BOUNDS) == ("timeout", ["d1 (%s)" % state])
+    assert clock.polls == list(range(11)) and clock.t == 10
+
+
+@pytest.mark.parametrize("state", NOT_IN_SYNC)
+def test_wait_in_sync_after_the_bound(state):
+    clock = Clock([waiting(state)] * 11 + [SYNCED])
+    assert clock.wait(**BOUNDS)[0] == "timeout"
+    assert len(clock.polls) == 11 and clock.t == 10
+
+
+def test_wait_last_poll_at_the_bound():
+    # an interval that does not divide the bound: the last sleep is shorter
+    clock = Clock([waiting("sending")])
+    assert clock.wait(bound=10, interval=3)[0] == "timeout"
+    assert clock.polls == [0, 3, 6, 9, 10] and clock.t == 10
+
+
+def test_wait_names_the_last_poll():
+    clock = Clock(
+        [
+            status([adapter("bgpd", "held"), adapter("zebra", "sending")]),
+            status([adapter("bgpd", "sent"), adapter("zebra", "sending")]),
+        ]
+    )
+    assert clock.wait(**BOUNDS) == ("timeout", ["zebra (sending)"])
+
+
+@pytest.mark.parametrize(
+    "text", [None, "", "{", status([adapter("zebra", MISSING)])], ids=repr
+)
+@pytest.mark.parametrize("polls", [0, 1, 3])
+def test_wait_ends_at_a_status_that_does_not_parse(text, polls):
+    clock = Clock([waiting("sending")] * polls + [text, SYNCED])
+    result, names = clock.wait(**BOUNDS)
+    assert result == "status does not parse"
+    assert names == [R.parse_backend_sync(text).error]
+    assert len(clock.polls) == polls + 1 and clock.t == polls
+
+
+def test_wait_default_bound():
+    clock = Clock([waiting("held")])
+    assert clock.wait()[0] == "timeout"
+    assert R.RELOAD_SYNC_WAIT_SEC == 60 and clock.t == 60
+    assert 0 < R.RELOAD_SYNC_POLL_SEC <= 1
+    assert len(clock.polls) == 60 / R.RELOAD_SYNC_POLL_SEC + 1
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [[SYNCED], [waiting("held")], ["{"]],
+    ids=["ok", "timeout", "status does not parse"],
+)
+def test_wait_results_are_the_stage_results(texts):
+    result, names = Clock(texts).wait(**BOUNDS)
+    assert (R.STAGE_IN_SYNC, result) in R.STAGE_TABLE
+    assert R.stage_decision(R.STAGE_IN_SYNC, result, names)
