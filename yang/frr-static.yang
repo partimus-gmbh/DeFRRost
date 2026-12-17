@@ -39,9 +39,6 @@ module frr-static {
      another distance or metric are a route of their own that takes
      over when the better one cannot be used (a floating static route).
 
-     The routes of a VRF come from one model: a VRF that has static
-     routes here has none in frr-staticd, and the reverse.
-
      No leaf has a YANG default: the value of an unset leaf is stated
      after 'Unset:'.
 
@@ -208,10 +205,7 @@ module frr-static {
          one session with the same gateway on eth0 and on eth1, so all
          three agree.
 
-         Not covered: a route of frr-staticd in another VRF whose next
-         hop is in this VRF (one model per VRF holds for the routes' own
-         VRF only), which joins the session and gives it its settings
-         when it registers last, and a session that another daemon or a
+         Not covered: a session that another daemon or a
          configured entry of frr-bfd shares, which runs with the entry's
          settings or with the most demanding of its clients'.";
       leaf profile {
