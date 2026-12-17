@@ -26,8 +26,8 @@
  *   which holds candidate and running for it from its begin to its exit:
  *   neither another session nor the initial configuration of a backend
  *   comes between the text part and the section. The section comes only
- *   in a file load, once, after the commit of its text, not after a part
- *   of the load failed.
+ *   in a file load, after the commit of its text, not after a part of the
+ *   load failed.
  * - mgmtd's own file in the per-daemon configuration, read at startup.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -199,14 +199,13 @@ static int merge_copy(struct lyd_node **dst, const struct lyd_node *src)
 
 /*
  * The YANG section of the session's file load, after the end of its text:
- * nothing else loads a section. mgmt_owner admits it before anything
- * changes: only in the load's own session, once, after its text, while the
- * load has not failed and the model-driven candidate holds no change that
- * is not committed. The section replaces
- * the model-driven part of the candidate and commits in an op of its own,
- * recorded in the commit history. A section that does not parse or merge,
- * and a commit that fails before its apply, leave running as it was and
- * fail the load.
+ * nothing else loads a section. Only in a load, after its text is
+ * committed and while nothing of it failed. mgmt_owner admits the edit of
+ * the session that holds every part, while the model-driven candidate holds
+ * no change that is not committed. The section replaces the model-driven
+ * part of the candidate and commits in an op of its own, recorded in the
+ * commit history. A section that does not parse or merge, and a commit that
+ * fails before its apply, leave running as it was and fail the load.
  */
 DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
 	     "XFRR_yang_section_load [replace]",
@@ -219,8 +218,9 @@ DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
 	struct mgmt_owner_event event = {
 		.type = MGMT_OWNER_EDIT,
 		.session = vty->mgmt_session_id,
-		.origin = MGMT_OWNER_LOAD_SECTION,
+		.origin = MGMT_OWNER_NATIVE_EDIT,
 		.engines = md,
+		.destructive = true,
 		/*
 		 * The load commits the whole model-driven part of the candidate.
 		 * Changes a global MD-CLI session has not committed would go
@@ -239,10 +239,30 @@ DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
 	char errmsg[BUFSIZ];
 	int ret;
 
+	if (!vty->mgmt_load || vty->mgmt_load_section || vty->mgmt_load_failed ||
+	    vty->mgmt_num_pending_setcfg) {
+		mgmt_yang_section_free(vty);
+		if (!vty->mgmt_load)
+			vty_out(vty,
+				"%% The YANG section is part of the load of a file (configure terminal file-lock), this session loads none, it is not loaded\n");
+		else if (vty->mgmt_load_section)
+			vty_out(vty,
+				"%% This load has loaded its YANG section, a load has one, the second is not loaded\n");
+		else if (vty->mgmt_load_failed)
+			vty_out(vty,
+				"%% A part of this load failed, its YANG section is not loaded\n");
+		else
+			vty_out(vty,
+				"%% The text of this load is not committed, its YANG section is not loaded\n");
+		vty_mgmt_load_fail(vty);
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+	vty->mgmt_load_section = true;
 	mgmt_ds_owner_step(&event, &answer, NULL);
 	if (answer.verdict != MGMT_OWNER_ADMIT) {
 		mgmt_yang_section_free(vty);
 		vty_mgmt_refuse_part(vty, "YANG section", &answer);
+		vty_mgmt_load_fail(vty);
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
@@ -269,17 +289,21 @@ DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
 		lyd_free_all(target);
 		/* nothing of it reached the candidate: the load failed */
 		mgmt_ds_owner_step(&done, &answer, NULL);
+		vty_mgmt_load_fail(vty);
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
 	yang_dnode_replace_engine(&candidate->dnode, target, CLI_ENGINE_MD);
 	done.ok = true;
 	done.changed = md;
-	mgmt_fe_vty_op_step(vty->mgmt_session_id, &done, &answer, NULL);
+	mgmt_ds_owner_step(&done, &answer, NULL);
 	assert(answer.verdict == MGMT_OWNER_ADMIT);
-	/* not sent: the op ends failed and puts running back over the candidate */
-	if (vty_mgmt_send_commit_config(vty, CLI_ENGINE_MD, VTY_MGMT_COMMIT_LOAD))
+	/* not sent: running goes back over the candidate */
+	if (vty_mgmt_send_commit_config(vty, CLI_ENGINE_MD, VTY_MGMT_COMMIT_LOAD)) {
+		vty_mgmt_load_drop(vty, CLI_ENGINE_MD);
+		vty_mgmt_load_fail(vty);
 		return CMD_WARNING_CONFIG_FAILED;
+	}
 	return CMD_SUCCESS;
 }
 

@@ -101,7 +101,8 @@ extern void mgmt_startup_files_read(bool complete);
 
 /*
  * The load of a file by the frontend session (configure terminal
- * file-lock) began, or ended (mgmt_owner's LOAD_ENDED, once per load).
+ * file-lock) began, or ended (its exit from the configuration mode, once
+ * per load).
  * complete: the loader declared the load complete and nothing of it failed.
  */
 extern void mgmt_startup_load_begin(uint64_t session);

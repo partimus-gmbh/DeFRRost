@@ -10,10 +10,12 @@
  * A cell is one engine's part of one datastore. A session holds a cell by
  * its LOCK or for the length of one operation. One commit runs at a time
  * (an "op"): no edit, lock or other commit is admitted on what it will
- * write until its end. The load of a configuration file reserves every
- * cell for its session from its begin to its exit. The first
- * configurations of backends hold running together while one of them reads
- * it ("init"). Until mgmtd's own files are read, nothing is admitted.
+ * write until its end. The load of a configuration file is one such op of
+ * both engines, from a target of its own: it takes every cell for its op
+ * and is refused while the candidate holds changes that are not committed.
+ * The first configurations of backends hold running together while one of
+ * them reads it ("init"). Until mgmtd's own files are read, nothing is
+ * admitted.
  *
  * The owner also keeps, per engine, whether the candidate may differ from
  * running: an edit that changed the engine sets it, what makes the
@@ -82,9 +84,7 @@ enum mgmt_owner_origin {
 	MGMT_OWNER_NATIVE_ABORT,
 	MGMT_OWNER_MDCLI_COMMIT,
 	MGMT_OWNER_MDCLI_VALIDATE,
-	MGMT_OWNER_LOAD,	 /* a configuration load: both engines from a target of its own */
-	MGMT_OWNER_LOAD_TEXT,	 /* the commit of the classic text of a load */
-	MGMT_OWNER_LOAD_SECTION, /* the YANG section of a load, committed at once */
+	MGMT_OWNER_LOAD, /* a configuration load: both engines from a target of its own */
 	MGMT_OWNER_ORIGIN_COUNT,
 };
 
@@ -101,10 +101,7 @@ enum mgmt_owner_event_type {
 	MGMT_OWNER_INIT_END,
 	MGMT_OWNER_READ_DONE, /* mgmtd's own files are read */
 	MGMT_OWNER_TERMINATE,
-	MGMT_OWNER_CLEAN,      /* an exact comparison found candidate and running equal */
-	MGMT_OWNER_LOAD_BEGIN, /* a file load enters the configuration mode */
-	MGMT_OWNER_TEXT_EMPTY, /* the load's text ended without a line to commit */
-	MGMT_OWNER_LOAD_EXIT,  /* the load leaves the configuration mode */
+	MGMT_OWNER_CLEAN, /* an exact comparison found candidate and running equal */
 	MGMT_OWNER_EVENT_COUNT,
 };
 
@@ -127,41 +124,24 @@ enum mgmt_owner_holder {
 	MGMT_OWNER_HOLDER_OP,	   /* holder_id is the op's transaction */
 	MGMT_OWNER_HOLDER_INIT,	   /* the first configurations of backends */
 	MGMT_OWNER_HOLDER_READ,	   /* mgmtd's own files are not read yet */
-	MGMT_OWNER_HOLDER_LOAD,	   /* holder_id is the load's session */
 };
 
 enum mgmt_owner_reason {
 	MGMT_OWNER_REASON_NONE,
 	MGMT_OWNER_TERMINATING,
-	MGMT_OWNER_PROTOCOL,	/* the event does not fit the state: a caller's fault */
-	MGMT_OWNER_NOT_HELD,	/* the session does not hold a cell the operation needs */
-	MGMT_OWNER_NOT_HOLDER,	/* UNLOCK of a cell another holds: the holder is named */
-	MGMT_OWNER_OWN_OP,	/* the session's own commit runs: the op is named */
-	MGMT_OWNER_DIRTY,	/* the candidate holds changes that are not committed */
+	MGMT_OWNER_PROTOCOL,   /* the event does not fit the state: a caller's fault */
+	MGMT_OWNER_NOT_HELD,   /* the session does not hold a cell the operation needs */
+	MGMT_OWNER_NOT_HOLDER, /* UNLOCK of a cell another holds: the holder is named */
+	MGMT_OWNER_OWN_OP,     /* the session's own commit runs: the op is named */
+	MGMT_OWNER_DIRTY, /* the candidate holds changes that are not committed: engines names them */
 	MGMT_OWNER_OUT_OF_MASK, /* the edit changed engines it was not admitted for */
 	MGMT_OWNER_NO_TXN,	/* the commit has no transaction */
-	MGMT_OWNER_IN_LOAD,	/* the session is a load, which admits only its parts */
-	MGMT_OWNER_NO_LOAD,	/* a part of a load from a session without one */
-	MGMT_OWNER_FAILED_LOAD, /* a part of a load that failed */
-	MGMT_OWNER_LOAD_PHASE,	/* a part of a load out of its order */
-	MGMT_OWNER_LOAD_EXISTS, /* a second load of the same session */
 };
 
 enum mgmt_owner_tell {
 	MGMT_OWNER_TELL_NONE,
 	MGMT_OWNER_TELL_REPLY, /* the result to the op's session */
 	MGMT_OWNER_TELL_LOG,   /* the session is gone: the result to the log */
-};
-
-enum mgmt_owner_load_phase {
-	MGMT_OWNER_LOAD_NONE,
-	MGMT_OWNER_LOAD_OPEN,		/* the text's lines are staged */
-	MGMT_OWNER_LOAD_TEXT_COMMIT,	/* the text's commit runs */
-	MGMT_OWNER_LOAD_SECTION_READY,	/* the text is done, the section may come */
-	MGMT_OWNER_LOAD_SECTION_COMMIT, /* the section's commit runs */
-	MGMT_OWNER_LOAD_DONE,		/* both parts are done */
-	MGMT_OWNER_LOAD_FAILED,		/* a part failed: no cell, no further part */
-	MGMT_OWNER_LOAD_PHASE_COUNT,
 };
 
 struct mgmt_owner_event {
@@ -173,7 +153,7 @@ struct mgmt_owner_event {
 	enum mgmt_owner_ds ds;	       /* LOCK, UNLOCK */
 	enum mgmt_owner_engine engine; /* LOCK, UNLOCK, a native COMMIT */
 	unsigned int engines;	       /* EDIT: the engines it may change, CLEAN: found equal */
-	unsigned int dirty;	       /* EDIT: the engines whose candidate differs from running */
+	unsigned int dirty; /* EDIT, COMMIT: the engines whose candidate differs from running */
 	/*
 	 * EDIT_DONE: the engines whose candidate the edit changed, compared
 	 * with the backup taken right before it. A failed edit that undid
@@ -184,8 +164,6 @@ struct mgmt_owner_event {
 	bool destructive;	       /* EDIT: it replaces what the candidate holds */
 	bool ok;		       /* EDIT_DONE: the edit succeeded */
 	bool unlock;		       /* COMMIT of a native apply: a failure puts running back */
-	bool complete;		       /* LOAD_EXIT: the loader declared the load complete */
-	bool text_pending;	       /* LOAD_EXIT: lines of the text are staged, not committed */
 };
 
 /* No cell: an op or a state of mgmtd keeps the step out */
@@ -229,10 +207,6 @@ struct mgmt_owner_effects {
 	enum mgmt_owner_result result;
 	uint64_t tell_session;
 	uint64_t tell_txn;
-	bool load_failed; /* the load's reservation is released, its parts refused */
-	bool load_ended;  /* to the startup gate, once per load */
-	bool load_complete;
-	uint64_t load_session;
 };
 
 struct mgmt_owner_op {
@@ -254,15 +228,8 @@ struct mgmt_owner_edit {
 	bool destructive;
 };
 
-struct mgmt_owner_load {
-	enum mgmt_owner_load_phase phase;
-	uint64_t session;
-	bool orphan; /* it ends when its part's commit ends */
-};
-
 struct mgmt_owner {
 	uint64_t cell[MGMT_OWNER_CELLS]; /* the holding session, 0 free */
-	struct mgmt_owner_load load;
 	struct mgmt_owner_op op;
 	struct mgmt_owner_edit edit;
 	unsigned int init_readers;

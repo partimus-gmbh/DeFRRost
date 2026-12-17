@@ -40,7 +40,7 @@ struct origin_rule {
 	unsigned int engines; /* 0: the event names them */
 	unsigned int takes;   /* the datastores whose free cells it takes */
 	enum restore restore;
-	bool load_part;
+	bool clean; /* refused while the candidate holds changes that are not committed */
 };
 
 static const struct origin_rule rules[MGMT_OWNER_ORIGIN_COUNT] = {
@@ -52,7 +52,6 @@ static const struct origin_rule rules[MGMT_OWNER_ORIGIN_COUNT] = {
 	[MGMT_OWNER_VTY_BATCH_EDIT] = { KIND_EDIT, true, false, ENG_L, 0, RESTORE_KEEP, false },
 	[MGMT_OWNER_MDCLI_EDIT] = { KIND_EDIT, true, false, ENG_M, 0, RESTORE_KEEP, false },
 	[MGMT_OWNER_MDCLI_REPLACE] = { KIND_EDIT, true, false, ENG_M, 0, RESTORE_KEEP, false },
-	[MGMT_OWNER_LOAD_SECTION] = { KIND_APPLY, true, false, ENG_M, 0, RESTORE_RUNNING, true },
 	[MGMT_OWNER_NATIVE_APPLY] = { KIND_APPLY, false, true, 0, 0, RESTORE_IF_UNLOCK, false },
 	[MGMT_OWNER_NATIVE_VALIDATE] = { KIND_VALIDATE, false, true, 0, 0, RESTORE_KEEP, false },
 	[MGMT_OWNER_NATIVE_ABORT] = { KIND_ABORT, false, true, 0, 0, RESTORE_KEEP, false },
@@ -60,7 +59,9 @@ static const struct origin_rule rules[MGMT_OWNER_ORIGIN_COUNT] = {
 				      RESTORE_KEEP, false },
 	[MGMT_OWNER_MDCLI_VALIDATE] = { KIND_VALIDATE, false, false, ENG_M, DS_CAND | DS_RUN,
 					RESTORE_KEEP, false },
-	[MGMT_OWNER_LOAD_TEXT] = { KIND_APPLY, false, false, ENG_L, 0, RESTORE_RUNNING, true },
+	/* its target is its own: a failure puts nothing back */
+	[MGMT_OWNER_LOAD] = { KIND_APPLY, false, false, ENG_L | ENG_M, DS_CAND | DS_RUN,
+			      RESTORE_KEEP, true },
 };
 
 static bool origin_valid(enum mgmt_owner_origin origin)
@@ -89,27 +90,38 @@ static unsigned int engine_count(unsigned int engines)
 	return !!(engines & ENG_L) + !!(engines & ENG_M);
 }
 
-/* A load that is not FAILED reserves every cell for its session */
-static bool load_reserves(const struct mgmt_owner *o)
-{
-	return o->load.phase != MGMT_OWNER_LOAD_NONE && o->load.phase != MGMT_OWNER_LOAD_FAILED;
-}
-
-static bool load_of(const struct mgmt_owner *o, uint64_t session)
-{
-	return o->load.phase != MGMT_OWNER_LOAD_NONE && o->load.session == session;
-}
-
 static bool op_of(const struct mgmt_owner *o, uint64_t session)
 {
 	return o->op.txn && !o->op.gone && o->op.session == session;
 }
 
-static void busy(struct mgmt_owner_answer *ans, enum mgmt_owner_holder holder, uint64_t id)
+/* The holder that keeps a step out, named from the record: cell is the one found held */
+static void name_holder(const struct mgmt_owner *o, struct mgmt_owner_answer *ans,
+			enum mgmt_owner_holder holder, uint64_t id, unsigned int cell)
 {
-	ans->verdict = MGMT_OWNER_BUSY;
 	ans->holder = holder;
 	ans->holder_id = id;
+	ans->holder_cell = cell;
+	switch (holder) {
+	case MGMT_OWNER_HOLDER_SESSION:
+		ans->holder_session = id;
+		break;
+	case MGMT_OWNER_HOLDER_OP:
+		ans->holder_session = o->op.gone ? 0 : o->op.session;
+		ans->holder_origin = o->op.origin;
+		break;
+	case MGMT_OWNER_HOLDER_NONE:
+	case MGMT_OWNER_HOLDER_INIT:
+	case MGMT_OWNER_HOLDER_READ:
+		break;
+	}
+}
+
+static void busy(const struct mgmt_owner *o, struct mgmt_owner_answer *ans,
+		 enum mgmt_owner_holder holder, uint64_t id, unsigned int cell)
+{
+	ans->verdict = MGMT_OWNER_BUSY;
+	name_holder(o, ans, holder, id, cell);
 }
 
 static void refuse(struct mgmt_owner_answer *ans, enum mgmt_owner_reason reason)
@@ -118,12 +130,12 @@ static void refuse(struct mgmt_owner_answer *ans, enum mgmt_owner_reason reason)
 	ans->reason = reason;
 }
 
-static void refuse_naming(struct mgmt_owner_answer *ans, enum mgmt_owner_reason reason,
-			  enum mgmt_owner_holder holder, uint64_t id)
+static void refuse_naming(const struct mgmt_owner *o, struct mgmt_owner_answer *ans,
+			  enum mgmt_owner_reason reason, enum mgmt_owner_holder holder,
+			  uint64_t id, unsigned int cell)
 {
 	refuse(ans, reason);
-	ans->holder = holder;
-	ans->holder_id = id;
+	name_holder(o, ans, holder, id, cell);
 }
 
 /* Who keeps session from cell c, but the op: false when nobody does */
@@ -131,15 +143,11 @@ static bool cell_contended(const struct mgmt_owner *o, uint64_t session, unsigne
 			   struct mgmt_owner_answer *ans)
 {
 	if (o->cell[c] && o->cell[c] != session) {
-		busy(ans, MGMT_OWNER_HOLDER_SESSION, o->cell[c]);
+		busy(o, ans, MGMT_OWNER_HOLDER_SESSION, o->cell[c], c);
 		return true;
 	}
 	if (cell_is_running(c) && o->init_readers) {
-		busy(ans, MGMT_OWNER_HOLDER_INIT, 0);
-		return true;
-	}
-	if (load_reserves(o) && o->load.session != session) {
-		busy(ans, MGMT_OWNER_HOLDER_LOAD, o->load.session);
+		busy(o, ans, MGMT_OWNER_HOLDER_INIT, 0, c);
 		return true;
 	}
 	return false;
@@ -150,9 +158,10 @@ static void op_contended(const struct mgmt_owner *o, uint64_t session,
 			 struct mgmt_owner_answer *ans)
 {
 	if (op_of(o, session))
-		refuse_naming(ans, MGMT_OWNER_OWN_OP, MGMT_OWNER_HOLDER_OP, o->op.txn);
+		refuse_naming(o, ans, MGMT_OWNER_OWN_OP, MGMT_OWNER_HOLDER_OP, o->op.txn,
+			      MGMT_OWNER_NO_CELL);
 	else
-		busy(ans, MGMT_OWNER_HOLDER_OP, o->op.txn);
+		busy(o, ans, MGMT_OWNER_HOLDER_OP, o->op.txn, MGMT_OWNER_NO_CELL);
 }
 
 static void take_cells(struct mgmt_owner *o, uint64_t session, unsigned int cells,
@@ -175,21 +184,6 @@ static void release_cells(struct mgmt_owner *o, uint64_t session, unsigned int c
 		}
 }
 
-static void fail_load(struct mgmt_owner *o, struct mgmt_owner_effects *fx)
-{
-	o->load.phase = MGMT_OWNER_LOAD_FAILED;
-	o->load.orphan = false;
-	fx->load_failed = true;
-}
-
-static void end_load(struct mgmt_owner *o, bool complete, struct mgmt_owner_effects *fx)
-{
-	fx->load_ended = true;
-	fx->load_complete = complete && o->load.phase != MGMT_OWNER_LOAD_FAILED;
-	fx->load_session = o->load.session;
-	memset(&o->load, 0, sizeof(o->load));
-}
-
 /* What a failure before the apply of an operation of origin puts back */
 static void restore_by_policy(enum mgmt_owner_origin origin, unsigned int engines, bool unlock,
 			      struct mgmt_owner_effects *fx)
@@ -210,7 +204,7 @@ static void restore_by_policy(enum mgmt_owner_origin origin, unsigned int engine
 	}
 }
 
-/* The engines whose candidate cell session holds, or its load reserves */
+/* The engines whose candidate cell session holds */
 static unsigned int candidate_held(const struct mgmt_owner *o, uint64_t session,
 				   unsigned int engines)
 {
@@ -219,8 +213,7 @@ static unsigned int candidate_held(const struct mgmt_owner *o, uint64_t session,
 	for (unsigned int e = 0; e < MGMT_OWNER_ENGINE_COUNT; e++) {
 		if (!(engines & MGMT_OWNER_ENGINE_BIT(e)))
 			continue;
-		if (o->cell[MGMT_OWNER_CELL(MGMT_OWNER_CANDIDATE, e)] == session ||
-		    (load_reserves(o) && o->load.session == session))
+		if (o->cell[MGMT_OWNER_CELL(MGMT_OWNER_CANDIDATE, e)] == session)
 			held |= MGMT_OWNER_ENGINE_BIT(e);
 	}
 	return held;
@@ -236,7 +229,7 @@ static void step_lock(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
 		return;
 	}
 	if (o->reading) {
-		busy(ans, MGMT_OWNER_HOLDER_READ, 0);
+		busy(o, ans, MGMT_OWNER_HOLDER_READ, 0, MGMT_OWNER_NO_CELL);
 		return;
 	}
 	/* a second LOCK by the holder succeeds and changes nothing */
@@ -261,12 +254,11 @@ static void step_unlock(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
 		return;
 	}
 	if (o->cell[c])
-		refuse_naming(ans, MGMT_OWNER_NOT_HOLDER, MGMT_OWNER_HOLDER_SESSION, o->cell[c]);
+		refuse_naming(o, ans, MGMT_OWNER_NOT_HOLDER, MGMT_OWNER_HOLDER_SESSION, o->cell[c],
+			      c);
 	else if (cell_is_running(c) && o->init_readers)
-		refuse_naming(ans, MGMT_OWNER_NOT_HOLDER, MGMT_OWNER_HOLDER_INIT, 0);
-	else if (load_reserves(o) && o->load.session != ev->session)
-		refuse_naming(ans, MGMT_OWNER_NOT_HOLDER, MGMT_OWNER_HOLDER_LOAD, o->load.session);
-	/* a free cell, or one only the session's own load reserves: nothing changes */
+		refuse_naming(o, ans, MGMT_OWNER_NOT_HOLDER, MGMT_OWNER_HOLDER_INIT, 0, c);
+	/* a free cell: nothing changes */
 }
 
 static void open_edit(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
@@ -278,58 +270,6 @@ static void open_edit(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
 	o->edit.engines = engines;
 	o->edit.take = take;
 	o->edit.destructive = ev->destructive;
-}
-
-/* The YANG section of the session's load, before it replaces the candidate */
-static void step_section_begin(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
-			       struct mgmt_owner_answer *ans, struct mgmt_owner_effects *fx)
-{
-	if (!load_of(o, ev->session)) {
-		refuse(ans, MGMT_OWNER_NO_LOAD);
-		return;
-	}
-	if (o->load.phase == MGMT_OWNER_LOAD_FAILED) {
-		refuse(ans, MGMT_OWNER_FAILED_LOAD);
-		return;
-	}
-	if (o->load.phase != MGMT_OWNER_LOAD_SECTION_READY) {
-		refuse(ans, MGMT_OWNER_LOAD_PHASE);
-		return;
-	}
-	if (ev->dirty & ENG_M) {
-		/* the pending changes stay, the load fails and holds nothing */
-		refuse(ans, MGMT_OWNER_DIRTY);
-		fail_load(o, fx);
-		return;
-	}
-	if (o->init_readers) {
-		busy(ans, MGMT_OWNER_HOLDER_INIT, 0);
-		return;
-	}
-	if (o->op.txn) {
-		op_contended(o, ev->session, ans);
-		return;
-	}
-	open_edit(o, ev, ENG_M, 0, fx);
-}
-
-/* A classic line of the text of the session's load */
-static void step_load_line(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
-			   struct mgmt_owner_answer *ans, struct mgmt_owner_effects *fx)
-{
-	if (o->load.phase == MGMT_OWNER_LOAD_FAILED) {
-		refuse(ans, MGMT_OWNER_FAILED_LOAD);
-		return;
-	}
-	if (o->load.phase != MGMT_OWNER_LOAD_OPEN) {
-		refuse(ans, MGMT_OWNER_LOAD_PHASE);
-		return;
-	}
-	if (o->op.txn) {
-		op_contended(o, ev->session, ans);
-		return;
-	}
-	open_edit(o, ev, ENG_L, 0, fx);
 }
 
 static void step_edit(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
@@ -353,26 +293,16 @@ static void step_edit(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
 		return;
 	}
 	if (o->reading) {
-		busy(ans, MGMT_OWNER_HOLDER_READ, 0);
-		return;
-	}
-	if (ev->origin == MGMT_OWNER_LOAD_SECTION) {
-		step_section_begin(o, ev, ans, fx);
-		return;
-	}
-	if (load_of(o, ev->session)) {
-		if (ev->origin == MGMT_OWNER_VTY_BATCH_EDIT)
-			step_load_line(o, ev, ans, fx);
-		else
-			refuse(ans, MGMT_OWNER_IN_LOAD);
+		busy(o, ans, MGMT_OWNER_HOLDER_READ, 0, MGMT_OWNER_NO_CELL);
 		return;
 	}
 	if (ev->destructive && (ev->dirty & ENG_M)) {
 		refuse(ans, MGMT_OWNER_DIRTY);
+		ans->engines = ENG_M;
 		return;
 	}
 	if (commits && o->init_readers) {
-		busy(ans, MGMT_OWNER_HOLDER_INIT, 0);
+		busy(o, ans, MGMT_OWNER_HOLDER_INIT, 0, MGMT_OWNER_NO_CELL);
 		return;
 	}
 	if (commits && o->op.txn) {
@@ -441,8 +371,6 @@ static void step_edit_done(struct mgmt_owner *o, const struct mgmt_owner_event *
 			refuse(ans, MGMT_OWNER_OUT_OF_MASK);
 		fx->restore_backup = ev->changed & MGMT_OWNER_ENGINES_ALL;
 		release_cells(o, edit.session, edit.take, fx);
-		if (edit.origin == MGMT_OWNER_LOAD_SECTION)
-			fail_load(o, fx);
 		return;
 	}
 	if (r->kind != KIND_APPLY) {
@@ -456,13 +384,9 @@ static void step_edit_done(struct mgmt_owner *o, const struct mgmt_owner_event *
 		refuse(ans, MGMT_OWNER_NO_TXN);
 		restore_by_policy(edit.origin, engines, false, fx);
 		release_cells(o, edit.session, edit.take, fx);
-		if (edit.origin == MGMT_OWNER_LOAD_SECTION)
-			fail_load(o, fx);
 		return;
 	}
 	start_op(o, edit.session, ev->txn, edit.origin, engines, edit.take, false);
-	if (edit.origin == MGMT_OWNER_LOAD_SECTION)
-		o->load.phase = MGMT_OWNER_LOAD_SECTION_COMMIT;
 }
 
 /*
@@ -496,26 +420,12 @@ static void step_commit(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
 		return;
 	}
 	if (o->reading) {
-		busy(ans, MGMT_OWNER_HOLDER_READ, 0);
-		refuse_commit(o, ev, engines, fx);
-		return;
-	}
-	if (ev->origin == MGMT_OWNER_LOAD_TEXT) {
-		if (!load_of(o, ev->session))
-			refuse(ans, MGMT_OWNER_NO_LOAD);
-		else if (o->load.phase == MGMT_OWNER_LOAD_FAILED)
-			refuse(ans, MGMT_OWNER_FAILED_LOAD);
-		else if (o->load.phase != MGMT_OWNER_LOAD_OPEN)
-			refuse(ans, MGMT_OWNER_LOAD_PHASE);
-	} else if (load_of(o, ev->session)) {
-		refuse(ans, MGMT_OWNER_IN_LOAD);
-	}
-	if (ans->verdict != MGMT_OWNER_ADMIT) {
+		busy(o, ans, MGMT_OWNER_HOLDER_READ, 0, MGMT_OWNER_NO_CELL);
 		refuse_commit(o, ev, engines, fx);
 		return;
 	}
 	if (o->init_readers) {
-		busy(ans, MGMT_OWNER_HOLDER_INIT, 0);
+		busy(o, ans, MGMT_OWNER_HOLDER_INIT, 0, MGMT_OWNER_NO_CELL);
 		refuse_commit(o, ev, engines, fx);
 		return;
 	}
@@ -545,18 +455,24 @@ static void step_commit(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
 		}
 		take |= CELL_BIT(c);
 	}
+	/*
+	 * A load commits its own target over the candidate's engines: changes
+	 * staged there and not committed would be lost. It holds nothing, so
+	 * nobody is named but the engines.
+	 */
+	if (r->clean && (ev->dirty & engines)) {
+		refuse(ans, MGMT_OWNER_DIRTY);
+		ans->engines = ev->dirty & engines;
+		return;
+	}
 	if (!ev->txn) {
 		refuse(ans, MGMT_OWNER_NO_TXN);
 		refuse_commit(o, ev, engines, fx);
-		if (ev->origin == MGMT_OWNER_LOAD_TEXT)
-			fail_load(o, fx);
 		return;
 	}
 	take_cells(o, ev->session, take, fx);
 	start_op(o, ev->session, ev->txn, ev->origin, engines, take,
 		 ev->origin == MGMT_OWNER_NATIVE_APPLY && ev->unlock);
-	if (ev->origin == MGMT_OWNER_LOAD_TEXT)
-		o->load.phase = MGMT_OWNER_LOAD_TEXT_COMMIT;
 }
 
 static void step_prepared(struct mgmt_owner *o, struct mgmt_owner_answer *ans)
@@ -612,96 +528,6 @@ static void step_end(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
 	fx->result = ev->result;
 	fx->tell_session = op.session;
 	fx->tell_txn = op.txn;
-
-	if (!rules[op.origin].load_part || !load_of(o, op.session))
-		return;
-	if (ev->result == MGMT_OWNER_FAILED) {
-		bool orphan = o->load.orphan;
-
-		fail_load(o, fx);
-		o->load.orphan = orphan;
-	} else if (o->load.phase == MGMT_OWNER_LOAD_TEXT_COMMIT) {
-		o->load.phase = MGMT_OWNER_LOAD_SECTION_READY;
-	} else if (o->load.phase == MGMT_OWNER_LOAD_SECTION_COMMIT) {
-		o->load.phase = MGMT_OWNER_LOAD_DONE;
-	}
-	/* the session left during the part's commit: the load ends now, incomplete */
-	if (o->load.orphan)
-		end_load(o, false, fx);
-}
-
-static void step_text_empty(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
-			    struct mgmt_owner_answer *ans)
-{
-	if (o->terminating)
-		refuse(ans, MGMT_OWNER_TERMINATING);
-	else if (!load_of(o, ev->session))
-		refuse(ans, MGMT_OWNER_NO_LOAD);
-	else if (o->load.phase == MGMT_OWNER_LOAD_FAILED)
-		refuse(ans, MGMT_OWNER_FAILED_LOAD);
-	else if (o->load.phase != MGMT_OWNER_LOAD_OPEN)
-		refuse(ans, MGMT_OWNER_LOAD_PHASE);
-	else
-		o->load.phase = MGMT_OWNER_LOAD_SECTION_READY;
-}
-
-static void step_load_begin(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
-			    struct mgmt_owner_answer *ans, struct mgmt_owner_effects *fx)
-{
-	if (o->terminating) {
-		refuse(ans, MGMT_OWNER_TERMINATING);
-		return;
-	}
-	if (o->reading) {
-		busy(ans, MGMT_OWNER_HOLDER_READ, 0);
-		return;
-	}
-	if (load_of(o, ev->session)) {
-		refuse(ans, MGMT_OWNER_LOAD_EXISTS);
-		return;
-	}
-	if (op_of(o, ev->session)) {
-		refuse_naming(ans, MGMT_OWNER_OWN_OP, MGMT_OWNER_HOLDER_OP, o->op.txn);
-		return;
-	}
-	for (unsigned int c = 0; c < MGMT_OWNER_CELLS; c++)
-		if (cell_contended(o, ev->session, c, ans))
-			return;
-	if (o->op.txn) {
-		busy(ans, MGMT_OWNER_HOLDER_OP, o->op.txn);
-		return;
-	}
-	/* a failed load of another session holds nothing: it ends here */
-	if (o->load.phase == MGMT_OWNER_LOAD_FAILED)
-		end_load(o, false, fx);
-	o->load.phase = MGMT_OWNER_LOAD_OPEN;
-	o->load.session = ev->session;
-	o->load.orphan = false;
-}
-
-static void step_load_exit(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
-			   struct mgmt_owner_answer *ans, struct mgmt_owner_effects *fx)
-{
-	bool pending;
-
-	if (!load_of(o, ev->session)) {
-		refuse(ans, MGMT_OWNER_NO_LOAD);
-		return;
-	}
-	if (o->load.orphan) {
-		refuse(ans, MGMT_OWNER_PROTOCOL);
-		return;
-	}
-	/* a part's commit runs: the load ends with it */
-	if (op_of(o, ev->session) && rules[o->op.origin].load_part) {
-		o->load.orphan = true;
-		return;
-	}
-	/* lines staged and not committed go: running back over the candidate */
-	pending = o->load.phase == MGMT_OWNER_LOAD_OPEN && ev->text_pending;
-	if (pending && !o->terminating)
-		fx->restore_running = ENG_L;
-	end_load(o, ev->complete && !pending, fx);
 }
 
 static void step_session_end(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
@@ -711,12 +537,6 @@ static void step_session_end(struct mgmt_owner *o, const struct mgmt_owner_event
 	/* its op goes on, its result goes to the log */
 	if (o->op.txn && o->op.session == ev->session)
 		o->op.gone = true;
-	if (!load_of(o, ev->session))
-		return;
-	if (o->op.txn && o->op.session == ev->session && rules[o->op.origin].load_part)
-		o->load.orphan = true;
-	else
-		end_load(o, false, fx);
 }
 
 static void step_init_begin(struct mgmt_owner *o, struct mgmt_owner_answer *ans)
@@ -726,7 +546,7 @@ static void step_init_begin(struct mgmt_owner *o, struct mgmt_owner_answer *ans)
 		return;
 	}
 	if (o->reading) {
-		busy(ans, MGMT_OWNER_HOLDER_READ, 0);
+		busy(o, ans, MGMT_OWNER_HOLDER_READ, 0, MGMT_OWNER_NO_CELL);
 		return;
 	}
 	/* another first configuration joins the readers */
@@ -741,16 +561,13 @@ static void step_init_begin(struct mgmt_owner *o, struct mgmt_owner_answer *ans)
 		uint64_t holder = o->cell[MGMT_OWNER_CELL(MGMT_OWNER_RUNNING, e)];
 
 		if (holder) {
-			busy(ans, MGMT_OWNER_HOLDER_SESSION, holder);
+			busy(o, ans, MGMT_OWNER_HOLDER_SESSION, holder,
+			     MGMT_OWNER_CELL(MGMT_OWNER_RUNNING, e));
 			return;
 		}
 	}
-	if (load_reserves(o)) {
-		busy(ans, MGMT_OWNER_HOLDER_LOAD, o->load.session);
-		return;
-	}
 	if (o->op.txn) {
-		busy(ans, MGMT_OWNER_HOLDER_OP, o->op.txn);
+		busy(o, ans, MGMT_OWNER_HOLDER_OP, o->op.txn, MGMT_OWNER_NO_CELL);
 		return;
 	}
 	o->init_readers = 1;
@@ -764,9 +581,6 @@ static bool needs_session(enum mgmt_owner_event_type type)
 	case MGMT_OWNER_EDIT:
 	case MGMT_OWNER_EDIT_DONE:
 	case MGMT_OWNER_COMMIT:
-	case MGMT_OWNER_LOAD_BEGIN:
-	case MGMT_OWNER_TEXT_EMPTY:
-	case MGMT_OWNER_LOAD_EXIT:
 	case MGMT_OWNER_SESSION_END:
 		return true;
 	case MGMT_OWNER_PREPARED:
@@ -824,6 +638,7 @@ void mgmt_owner_step(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
 	bool op_before = o->op.txn != 0;
 
 	memset(ans, 0, sizeof(*ans));
+	ans->holder_cell = MGMT_OWNER_NO_CELL;
 	memset(fx, 0, sizeof(*fx));
 
 	/* an edit and its end are one event of the caller: nothing comes between */
@@ -856,15 +671,6 @@ void mgmt_owner_step(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
 		break;
 	case MGMT_OWNER_END:
 		step_end(o, ev, ans, fx);
-		break;
-	case MGMT_OWNER_LOAD_BEGIN:
-		step_load_begin(o, ev, ans, fx);
-		break;
-	case MGMT_OWNER_TEXT_EMPTY:
-		step_text_empty(o, ev, ans);
-		break;
-	case MGMT_OWNER_LOAD_EXIT:
-		step_load_exit(o, ev, ans, fx);
 		break;
 	case MGMT_OWNER_SESSION_END:
 		step_session_end(o, ev, fx);
@@ -949,9 +755,6 @@ bool mgmt_owner_encode(const struct mgmt_owner *o, const struct mgmt_owner_domai
 
 	for (unsigned int c = 0; c < MGMT_OWNER_CELLS; c++)
 		put(&p, id_place(o->cell[c], d, &p), ID_BITS);
-	put(&p, o->load.phase, 3);
-	put(&p, id_place(o->load.session, d, &p), ID_BITS);
-	put(&p, o->load.orphan, 1);
 	if (o->op.txn && o->op.txn != d->txn)
 		p.fits = false;
 	put(&p, !!o->op.txn, 1);
@@ -983,9 +786,6 @@ bool mgmt_owner_decode(uint64_t key, const struct mgmt_owner_domain *d, struct m
 	memset(o, 0, sizeof(*o));
 	for (unsigned int c = 0; c < MGMT_OWNER_CELLS; c++)
 		fits &= id_at(get(&p, ID_BITS), d, &o->cell[c]);
-	o->load.phase = get(&p, 3);
-	fits &= id_at(get(&p, ID_BITS), d, &o->load.session);
-	o->load.orphan = get(&p, 1);
 	o->op.txn = get(&p, 1) ? d->txn : 0;
 	fits &= id_at(get(&p, ID_BITS), d, &o->op.session);
 	o->op.origin = get(&p, 4);
@@ -1003,6 +803,6 @@ bool mgmt_owner_decode(uint64_t key, const struct mgmt_owner_domain *d, struct m
 	o->reading = get(&p, 1);
 	o->terminating = get(&p, 1);
 	o->differ = get(&p, 2);
-	return fits && o->load.phase < MGMT_OWNER_LOAD_PHASE_COUNT &&
-	       o->op.origin < MGMT_OWNER_ORIGIN_COUNT && o->edit.origin < MGMT_OWNER_ORIGIN_COUNT;
+	return fits && o->op.origin < MGMT_OWNER_ORIGIN_COUNT &&
+	       o->edit.origin < MGMT_OWNER_ORIGIN_COUNT;
 }

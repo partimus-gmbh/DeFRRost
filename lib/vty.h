@@ -251,8 +251,11 @@ struct vty {
 	bool mgmt_load;
 	bool mgmt_load_failed;
 	bool mgmt_load_declared;
+	bool mgmt_load_section; /* the load's YANG section came, it comes once */
 	bool mgmt_load_complete;
 	bool mgmt_load_after_complete;
+	/* the cells of mgmt_owner the load locked, released at its end */
+	unsigned int mgmt_load_locks;
 	/* The YANG section of a configuration file as vtysh sends it (mgmtd). */
 	char *mgmt_yang_section;
 	size_t mgmt_yang_section_len;

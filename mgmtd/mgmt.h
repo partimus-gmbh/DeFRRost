@@ -141,18 +141,37 @@ extern int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base, bo
 
 struct mgmt_owner_answer;
 /*
- * A refused operation of the vty on the part of engine (mgmt_owner's
- * answer): the text of the LOCK it replaced, naming the datastore whose
- * part could not be taken.
+ * A refused operation of the vty (mgmt_owner's answer): the text of the
+ * LOCK it replaced, naming the datastore whose part could not be taken and
+ * its holder, both as mgmt_owner names them.
  */
-extern void vty_mgmt_refuse_op(struct vty *vty, enum cli_engine engine,
-			       const struct mgmt_owner_answer *answer);
+extern void vty_mgmt_refuse_op(struct vty *vty, const struct mgmt_owner_answer *answer);
 /*
  * A part of a file load mgmt_owner refused (part: "text" or "YANG
  * section"): why, in the words of the load.
  */
 extern void vty_mgmt_refuse_part(struct vty *vty, const char *part,
 				 const struct mgmt_owner_answer *answer);
+/* What the vty's load staged of engine and did not commit goes */
+extern void vty_mgmt_load_drop(struct vty *vty, enum cli_engine engine);
+/*
+ * A part of the vty's load failed: the load fails and holds nothing from
+ * now on. What it staged goes, the locks it took go, its later parts are
+ * refused.
+ */
+extern void vty_mgmt_load_fail(struct vty *vty);
+
+/*
+ * The workflows a vty's session can be in, one at a time: the load of a
+ * file (configure terminal file-lock to the exit of the configuration
+ * mode) and the MD-CLI.
+ */
+enum vty_mgmt_workflow {
+	VTY_MGMT_WORKFLOW_LOAD,
+	VTY_MGMT_WORKFLOW_MDCLI,
+};
+/* Whether the vty may start or use workflow now; on false it said why. */
+extern bool vty_mgmt_workflow_admit(struct vty *vty, enum vty_mgmt_workflow workflow);
 /* engine's lock of the candidate, and the release of what the vty holds of engine */
 extern int vty_mgmt_lock_candidate(struct vty *vty, enum cli_engine engine);
 extern void vty_mgmt_unlock_for_change(struct vty *vty, enum cli_engine engine);
@@ -160,6 +179,8 @@ extern void vty_mgmt_unlock_for_change(struct vty *vty, enum cli_engine engine);
 /* The MD-CLI engine, mgmtd/mgmt_mdcli.c */
 extern void mgmt_mdcli_init(void);
 extern void mgmt_mdcli_session_close(struct vty *vty);
+/* The name of the mode the vty's MD-CLI session is in, NULL when in none */
+extern const char *mgmt_mdcli_session_mode(struct vty *vty);
 /* True if the get-data reply was for the MD-CLI, which rendered it. */
 extern bool mgmt_mdcli_get_reply(struct vty *vty, LYD_FORMAT format, const void *result,
 				 size_t len);
