@@ -444,6 +444,22 @@ The rule does not see a session that another daemon or a configured
 entry of ``frr-bfd`` shares: it runs with the entry's settings, or with
 the most demanding of its clients' values.
 
+A registration that names no interface or no source address is bound by
+bfdd to whichever session of the peer matches it. Beside other sessions
+of the same peer this is a limit:
+
+- Two static routes that monitor one gateway on one interface with two
+  different ``source-address`` values end on one session of bfdd when an
+  entry of ``frr-bfd`` for that peer has no source address. Removing one
+  route then ends the other route's registration.
+- A gateway without interface, beside sessions of the same peer on two
+  interfaces, can be deregistered from another session than the one it
+  was bound to. Its registration on the first one stays.
+
+Give every monitored gateway of a static route its interface and its
+``source-address`` when ``frr-bfd`` or another daemon holds sessions for
+the same peer, or monitor that peer from one place only.
+
 The static routes when uninstalled will no longer show up in the output of
 the command ``show ip route`` or ``show ipv6 route``, instead we must use the
 BFD static route show command to see these monitored route status.
