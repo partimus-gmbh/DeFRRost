@@ -28,6 +28,11 @@ stays as it was, the section is kept in ``FILE.yang-rejected``, and the
 reload ends with status 1 and logs which stages failed. The stages are not
 one transaction: another writer may change the configuration between them.
 
+After the replace, frr-reload.py waits up to 60 seconds until mgmtd shows
+every daemon in sync. If one is not in sync by then, the reload stops before
+the text stage, keeps the replace and does not save the file. There is no
+confirmation per connection.
+
 The script computes a delta only from configurations that loaded. When
 *vtysh* does not accept the file or the ``--input`` file, it ends with
 status 1 and neither prints nor applies a delta.
