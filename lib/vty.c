@@ -662,7 +662,7 @@ static int vty_command(struct vty *vty, char *buf)
 	if (vty->mgmt_req_pending_cmd) {
 		vty_out(vty, "%% The last command waits for its answer: this one did not run\n");
 		ret = CMD_WARNING;
-	} else if (vty->mgmt_load_req && vty_load_line_mgmt_cb && !vty_load_line_mgmt_cb(vty, buf))
+	} else if (vty_load_line_mgmt_cb && !vty_load_line_mgmt_cb(vty, buf))
 		ret = CMD_WARNING;
 	else
 		ret = cmd_execute(vty, buf, NULL, 0);

@@ -491,7 +491,28 @@ bool mgmt_load_line_reserved(const char *text)
 
 bool mgmt_load_frame_line(const char *line, bool *whole)
 {
-	*whole = true;
+	static const char *const words[] = {
+		CONFIG_LOAD_WORD_BEGIN,
+		CONFIG_LOAD_WORD_CHUNK,
+		CONFIG_LOAD_WORD_SUBMIT,
+	};
+	const char *p = line, *rest;
+	size_t len;
+
+	*whole = false;
+	while (*p == ' ' || *p == '\t')
+		p++;
+	for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); i++) {
+		len = strlen(words[i]);
+		if (strncmp(p, words[i], len) || (p[len] && p[len] != ' ' && p[len] != '\t'))
+			continue;
+		rest = p + len;
+		while (*rest == ' ' || *rest == '\t')
+			rest++;
+		/* the pipe action as a load's text knows it */
+		*whole = *rest && !mgmt_load_line_reserved(p);
+		return true;
+	}
 	return false;
 }
 

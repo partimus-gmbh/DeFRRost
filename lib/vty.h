@@ -27,7 +27,7 @@ struct frregex;
 struct mgmt_load_req;
 
 #define VTY_BUFSIZ   8192
-#define VTY_MAXHIST 20
+#define VTY_MAXHIST  20
 #define VTY_MAXDEPTH 8
 
 #define VTY_MAXRPCPARAMS 16
@@ -298,80 +298,71 @@ static inline void vty_push_context(struct vty *vty, int node, uint64_t id)
 
 /* note: VTY_PUSH_CONTEXT(..., NULL) doesn't work, since it will try to
  * dereference "NULL->qobj_node.nid" */
-#define VTY_PUSH_CONTEXT(nodeval, ptr)                                         \
-	vty_push_context(vty, nodeval, QOBJ_ID_0SAFE(ptr))
+#define VTY_PUSH_CONTEXT(nodeval, ptr) vty_push_context(vty, nodeval, QOBJ_ID_0SAFE(ptr))
 #define VTY_PUSH_CONTEXT_NULL(nodeval) vty_push_context(vty, nodeval, 0ULL)
-#define VTY_PUSH_CONTEXT_SUB(nodeval, ptr)                                     \
-	do {                                                                   \
-		vty->node = nodeval;                                           \
-		/* qobj_index stays untouched */                               \
-		vty->qobj_index_sub = QOBJ_ID_0SAFE(ptr);                      \
+#define VTY_PUSH_CONTEXT_SUB(nodeval, ptr)                                                        \
+	do {                                                                                      \
+		vty->node = nodeval;                                                              \
+		/* qobj_index stays untouched */                                                  \
+		vty->qobj_index_sub = QOBJ_ID_0SAFE(ptr);                                         \
 	} while (0)
 
 /* can return NULL if context is invalid! */
-#define VTY_GET_CONTEXT(structname)                                            \
-	QOBJ_GET_TYPESAFE(vty->qobj_index, structname)
-#define VTY_GET_CONTEXT_SUB(structname)                                        \
-	QOBJ_GET_TYPESAFE(vty->qobj_index_sub, structname)
+#define VTY_GET_CONTEXT(structname)	QOBJ_GET_TYPESAFE(vty->qobj_index, structname)
+#define VTY_GET_CONTEXT_SUB(structname) QOBJ_GET_TYPESAFE(vty->qobj_index_sub, structname)
 
 /* will return if ptr is NULL. */
-#define VTY_CHECK_CONTEXT(ptr)                                                 \
-	if (!ptr) {                                                            \
-		vty_out(vty,                                                   \
-			"Current configuration object was deleted "            \
-			"by another process.\n");                              \
-		return CMD_WARNING;                                            \
+#define VTY_CHECK_CONTEXT(ptr)                                                                    \
+	if (!ptr) {                                                                               \
+		vty_out(vty, "Current configuration object was deleted "                          \
+			     "by another process.\n");                                            \
+		return CMD_WARNING;                                                               \
 	}
 
 /* struct structname *ptr = <context>;   ptr will never be NULL. */
-#define VTY_DECLVAR_CONTEXT(structname, ptr)                                   \
-	struct structname *ptr = VTY_GET_CONTEXT(structname);                  \
+#define VTY_DECLVAR_CONTEXT(structname, ptr)                                                      \
+	struct structname *ptr = VTY_GET_CONTEXT(structname);                                     \
 	VTY_CHECK_CONTEXT(ptr);
-#define VTY_DECLVAR_CONTEXT_SUB(structname, ptr)                               \
-	struct structname *ptr = VTY_GET_CONTEXT_SUB(structname);              \
+#define VTY_DECLVAR_CONTEXT_SUB(structname, ptr)                                                  \
+	struct structname *ptr = VTY_GET_CONTEXT_SUB(structname);                                 \
 	VTY_CHECK_CONTEXT(ptr);
-#define VTY_DECLVAR_INSTANCE_CONTEXT(structname, ptr)                          \
-	if (vty->qobj_index == 0)                                              \
-		return CMD_NOT_MY_INSTANCE;                                    \
-	struct structname *ptr = VTY_GET_CONTEXT(structname);                  \
+#define VTY_DECLVAR_INSTANCE_CONTEXT(structname, ptr)                                             \
+	if (vty->qobj_index == 0)                                                                 \
+		return CMD_NOT_MY_INSTANCE;                                                       \
+	struct structname *ptr = VTY_GET_CONTEXT(structname);                                     \
 	VTY_CHECK_CONTEXT(ptr);
 
-#define VTY_DECLVAR_CONTEXT_VRF(vrfptr)                                        \
-	struct vrf *vrfptr;                                                    \
-	if (vty->node == CONFIG_NODE)                                          \
-		vrfptr = vrf_lookup_by_id(VRF_DEFAULT);                        \
-	else                                                                   \
-		vrfptr = VTY_GET_CONTEXT(vrf);                                 \
-	VTY_CHECK_CONTEXT(vrfptr);                                             \
+#define VTY_DECLVAR_CONTEXT_VRF(vrfptr)                                                           \
+	struct vrf *vrfptr;                                                                       \
+	if (vty->node == CONFIG_NODE)                                                             \
+		vrfptr = vrf_lookup_by_id(VRF_DEFAULT);                                           \
+	else                                                                                      \
+		vrfptr = VTY_GET_CONTEXT(vrf);                                                    \
+	VTY_CHECK_CONTEXT(vrfptr);                                                                \
 	MACRO_REQUIRE_SEMICOLON() /* end */
 
 /* XPath macros. */
-#define VTY_PUSH_XPATH(nodeval, value)                                         \
-	do {                                                                   \
-		if (vty->xpath_index >= VTY_MAXDEPTH) {                        \
-			vty_out(vty, "%% Reached maximum CLI depth (%u)\n",    \
-				VTY_MAXDEPTH);                                 \
-			return CMD_WARNING;                                    \
-		}                                                              \
-		vty->node = nodeval;                                           \
-		strlcpy(vty->xpath[vty->xpath_index], value,                   \
-			sizeof(vty->xpath[0]));                                \
-		vty->xpath_index++;                                            \
+#define VTY_PUSH_XPATH(nodeval, value)                                                            \
+	do {                                                                                      \
+		if (vty->xpath_index >= VTY_MAXDEPTH) {                                           \
+			vty_out(vty, "%% Reached maximum CLI depth (%u)\n", VTY_MAXDEPTH);        \
+			return CMD_WARNING;                                                       \
+		}                                                                                 \
+		vty->node = nodeval;                                                              \
+		strlcpy(vty->xpath[vty->xpath_index], value, sizeof(vty->xpath[0]));              \
+		vty->xpath_index++;                                                               \
 	} while (0)
 
 #define VTY_CURR_XPATH vty->xpath[vty->xpath_index - 1]
 
-#define VTY_CHECK_XPATH                                                        \
-	do {                                                                   \
-		if (vty->type != VTY_FILE && !vty->private_config &&           \
-		    vty->xpath_index > 0 &&                                    \
-		    !yang_dnode_exists(vty->candidate_config->dnode,           \
-				       VTY_CURR_XPATH)) {                      \
-			vty_out(vty,                                           \
-				"Current configuration object was deleted "    \
-				"by another process.\n\n");                    \
-			return CMD_WARNING;                                    \
-		}                                                              \
+#define VTY_CHECK_XPATH                                                                           \
+	do {                                                                                      \
+		if (vty->type != VTY_FILE && !vty->private_config && vty->xpath_index > 0 &&      \
+		    !yang_dnode_exists(vty->candidate_config->dnode, VTY_CURR_XPATH)) {           \
+			vty_out(vty, "Current configuration object was deleted "                  \
+				     "by another process.\n\n");                                  \
+			return CMD_WARNING;                                                       \
+		}                                                                                 \
 	} while (0)
 
 struct vty_arg {
@@ -513,8 +504,8 @@ void vty_defer_scheduling(struct vty *vty, bool defer_p);
 extern void (*vty_new_mgmt_cb)(struct vty *vty);
 extern void (*vty_close_mgmt_cb)(struct vty *vty);
 /*
- * A line of a vty whose load request is open (vty->mgmt_load_req), before
- * it runs: false when it must not run.
+ * Every line of a vty before it runs, for its load request (a frame that is
+ * not whole, a line beside an open request): false when it must not run.
  */
 extern bool (*vty_load_line_mgmt_cb)(struct vty *vty, const char *line);
 extern int (*vty_config_enter_mgmt_cb)(struct vty *vty, bool file_lock);

@@ -669,40 +669,50 @@ DEFUN_HIDDEN(load_submit, load_submit_cmd, CONFIG_LOAD_WORD_SUBMIT " LINE...",
 	return load_frame(vty, MGMT_LOAD_EV_SUBMIT, argc, argv);
 }
 
-static bool is_load_word(const char *line)
+/*
+ * A frame the CLI would not hand over as sent (mgmt_load_frame_line()):
+ * the request, or a new one, ends refused as malformed, answered here.
+ */
+static void load_frame_refused(struct vty *vty)
 {
-	static const char *const words[] = {
-		CONFIG_LOAD_WORD_BEGIN,
-		CONFIG_LOAD_WORD_CHUNK,
-		CONFIG_LOAD_WORD_SUBMIT,
-	};
-	size_t len;
+	struct mgmt_load_req *req = vty->mgmt_load_req;
+	int code = CMD_SUCCESS;
 
-	for (size_t i = 0; i < array_size(words); i++) {
-		len = strlen(words[i]);
-		if (!strncmp(line, words[i], len) && (line[len] == ' ' || line[len] == '\0'))
-			return true;
-	}
-	return false;
+	if (!req)
+		req = req_new(vty, MGMT_LOAD_REPLACE, false);
+	req_why(req, "a frame of a load request is sent whole, without a pipe action");
+	req_push(req, MGMT_LOAD_EV_MALFORMED);
+	req->frame_code = &code;
+	req_drive(req);
+	assert(vty->mgmt_load_req != req);
 }
 
 /*
- * A line of a vty with a request: a frame goes to its word, another
- * command drops a request that is not submitted and runs. While the
- * sender waits for the answer nothing runs.
+ * Every line of mgmtd's vty. A frame that is not whole refuses its
+ * request and does not run. With a request: a frame goes to its word,
+ * another command drops a request that is not submitted and runs. While
+ * the sender waits for the answer nothing runs.
  */
 static bool load_line(struct vty *vty, const char *line)
 {
 	struct mgmt_load_req *req = vty->mgmt_load_req;
+	bool frame, whole;
 
-	if (req->suspended) {
+	if (req && req->suspended) {
 		vty_out(vty,
 			"%% A configuration load waits for its answer: this command did not run\n");
 		return false;
 	}
+	frame = mgmt_load_frame_line(line, &whole);
+	if (frame && !whole) {
+		load_frame_refused(vty);
+		return false;
+	}
+	if (!req)
+		return true;
 	while (isspace((unsigned char)*line))
 		line++;
-	if (!*line || is_load_word(line))
+	if (!*line || frame)
 		return true;
 	config_load_rx_other(&req->rx);
 	req_push(req, MGMT_LOAD_EV_OTHER);
