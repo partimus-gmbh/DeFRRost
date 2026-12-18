@@ -4914,6 +4914,15 @@ bool vtysh_load_hold(bool hold)
 	return mgmtd && vtysh_client_execute(mgmtd, "enable") == CMD_SUCCESS && mgmtd->fd >= 0;
 }
 
+void vtysh_load_drop(void)
+{
+	int idx = vtysh_client_lookup("mgmtd");
+
+	/* mgmtd ends a begun request as dropped when its sender goes */
+	if (idx >= 0)
+		vtysh_abandon(&vtysh_client[idx]);
+}
+
 /* The answer line of a frame's output, every other line to stderr */
 static void vtysh_load_answer_line(void *arg, const char *line)
 {

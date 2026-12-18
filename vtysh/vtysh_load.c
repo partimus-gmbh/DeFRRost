@@ -230,7 +230,9 @@ static enum vtysh_load_action run_done(struct vtysh_load_run *run)
 	int request_exit = run->request ? vtysh_load_exit(run->result, run->retries).exit : 0;
 
 	run->state = VTYSH_LOAD_S_DONE;
-	run->exit = vtysh_load_status(run->request, request_exit, run->other, run->other_status);
+	run->exit = run->unread ? run->unread
+				: vtysh_load_status(run->request, request_exit, run->other,
+						    run->other_status);
 	return VTYSH_LOAD_DO_EXIT;
 }
 
@@ -239,7 +241,8 @@ static enum vtysh_load_action run_request_end(struct vtysh_load_run *run,
 					      enum vtysh_load_result result)
 {
 	run->result = result;
-	if (!run->other)
+	/* an input that was not read gives the other daemons nothing */
+	if (!run->other || run->unread)
 		return run_done(run);
 	run->state = VTYSH_LOAD_S_LINES;
 	return VTYSH_LOAD_DO_LINES;
@@ -261,6 +264,21 @@ enum vtysh_load_action vtysh_load_run_init(struct vtysh_load_run *run, bool requ
 	return run_done(run);
 }
 
+/*
+ * The capture was refused: it is never submitted, but mgmtd must see its
+ * request end, or a boot waits for the bound. The request is begun and
+ * the connection closed once the begin is taken.
+ */
+static enum vtysh_load_action run_capture_refused(struct vtysh_load_run *run,
+						  const struct vtysh_load_ev *ev)
+{
+	run->drop = true;
+	if (ev->kind == VTYSH_LOAD_EV_CAPTURE_REFUSED && ev->status && run->other)
+		run->unread = ev->status;
+	run->state = VTYSH_LOAD_S_CONNECT;
+	return VTYSH_LOAD_DO_CONNECT;
+}
+
 /* A frame before the submit was taken: the next chunk, or the submit */
 static enum vtysh_load_action run_next_frame(struct vtysh_load_run *run)
 {
@@ -275,6 +293,14 @@ static enum vtysh_load_action run_next_frame(struct vtysh_load_run *run)
 static enum vtysh_load_action run_before_submit(struct vtysh_load_run *run,
 						const struct vtysh_load_ev *ev)
 {
+	/* a refused capture's request: only its begin, then the close */
+	if (run->drop && ev->kind == VTYSH_LOAD_EV_TAKEN) {
+		run->state = VTYSH_LOAD_S_DROP;
+		return VTYSH_LOAD_DO_DROP;
+	}
+	if (run->drop && (ev->kind == VTYSH_LOAD_EV_ANSWER || ev->kind == VTYSH_LOAD_EV_UNSENT ||
+			  ev->kind == VTYSH_LOAD_EV_GONE))
+		return run_request_end(run, VTYSH_LOAD_NOT_SUBMITTED);
 	switch (ev->kind) {
 	case VTYSH_LOAD_EV_TAKEN:
 		if (run->state == VTYSH_LOAD_S_CHUNK)
@@ -340,7 +366,7 @@ enum vtysh_load_action vtysh_load_step(struct vtysh_load_run *run, const struct 
 	case VTYSH_LOAD_S_CAPTURE:
 		if (ev->kind == VTYSH_LOAD_EV_CAPTURE_REFUSED ||
 		    (ev->kind == VTYSH_LOAD_EV_CAPTURED && ev->len > CONFIG_LOAD_PAYLOAD_MAX))
-			return run_request_end(run, VTYSH_LOAD_NOT_SUBMITTED);
+			return run_capture_refused(run, ev);
 		if (ev->kind != VTYSH_LOAD_EV_CAPTURED)
 			break;
 		run->chunks = (ev->len + CONFIG_LOAD_CHUNK_MAX - 1) / CONFIG_LOAD_CHUNK_MAX;
@@ -365,12 +391,15 @@ enum vtysh_load_action vtysh_load_step(struct vtysh_load_run *run, const struct 
 		run->tell = false;
 		run->state = VTYSH_LOAD_S_SUBMIT;
 		return VTYSH_LOAD_DO_SUBMIT;
+	case VTYSH_LOAD_S_DROP:
+		if (ev->kind != VTYSH_LOAD_EV_CLOSED)
+			break;
+		return run_request_end(run, VTYSH_LOAD_NOT_SUBMITTED);
 	case VTYSH_LOAD_S_LINES:
 		if (ev->kind != VTYSH_LOAD_EV_DELIVERED)
 			break;
 		run->other_status = ev->status;
 		return run_done(run);
-	case VTYSH_LOAD_S_DROP:
 	case VTYSH_LOAD_S_DONE:
 	case VTYSH_LOAD_S_COUNT:
 		break;

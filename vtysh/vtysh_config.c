@@ -1256,9 +1256,12 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 	bool told = false;
 	int ret;
 
-	/* an input not read loads nothing: without another half, nothing is submitted */
+	/*
+	 * An input not read loads nothing. With a request, the run ends it at
+	 * mgmtd and exits with the read's status when there is another half.
+	 */
 	ret = vtysh_input_read(config_file_path, &in);
-	if (ret != CMD_SUCCESS && other)
+	if (ret != CMD_SUCCESS && other && !request)
 		return ret;
 
 	vtysh_load_capture_init(&capture);
@@ -1271,6 +1274,7 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 					  ? VTYSH_LOAD_EV_CAPTURED
 					  : VTYSH_LOAD_EV_CAPTURE_REFUSED;
 			ev.len = capture.len;
+			ev.status = ret;
 			break;
 		case VTYSH_LOAD_DO_CONNECT:
 			ev.kind = vtysh_load_hold(true) ? VTYSH_LOAD_EV_CONNECTED
@@ -1290,6 +1294,10 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 			usleep(VTYSH_LOAD_BUSY_RETRY_MS * 1000);
 			ev.kind = VTYSH_LOAD_EV_WAITED;
 			break;
+		case VTYSH_LOAD_DO_DROP:
+			vtysh_load_drop();
+			ev.kind = VTYSH_LOAD_EV_CLOSED;
+			break;
 		case VTYSH_LOAD_DO_LINES:
 			/* mgmtd took its share as the request: no line of it goes to mgmtd */
 			if (request)
@@ -1299,7 +1307,6 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 						      entry == VTYSH_APPLY_BOOT);
 			vtysh_deliver_excluded = excluded;
 			break;
-		case VTYSH_LOAD_DO_DROP:
 		case VTYSH_LOAD_DO_NONE:
 		case VTYSH_LOAD_DO_EXIT:
 		case VTYSH_LOAD_DO_COUNT:
