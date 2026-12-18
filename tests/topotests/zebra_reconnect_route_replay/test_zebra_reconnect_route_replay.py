@@ -38,7 +38,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import kill_router_daemons, start_router_daemons
 
@@ -75,19 +75,9 @@ def setup_module(module):
     tgen = Topogen(build_topo, module.__name__)
     tgen.start_topology()
 
-    daemons = [
-        (TopoRouter.RD_ZEBRA, "zebra.conf"),
-        (TopoRouter.RD_OSPF, "ospfd.conf"),
-        (TopoRouter.RD_ISIS, "isisd.conf"),
-        (TopoRouter.RD_BGP, "bgpd.conf"),
-    ]
+    daemons = ["zebra", "ospfd", "isisd", ("bgpd", "--model")]
     for rname, router in tgen.routers().items():
-        for daemon, fname in daemons:
-            router.load_config(
-                daemon,
-                os.path.join(CWD, "{}/{}".format(rname, fname)),
-                "--model" if daemon == TopoRouter.RD_BGP else None,
-            )
+        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)), daemons)
 
     tgen.start_router()
 

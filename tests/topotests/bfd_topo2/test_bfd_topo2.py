@@ -27,7 +27,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
-from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
 pytestmark = [
@@ -36,6 +36,15 @@ pytestmark = [
     pytest.mark.ospf6d,
     pytest.mark.ospfd,
 ]
+
+
+# The daemons each router runs.
+DAEMONS = {
+    "r1": ["zebra", "bfdd", ("bgpd", "--model")],
+    "r2": ["zebra", "bfdd", ("bgpd", "--model"), "ospfd", "ospf6d"],
+    "r3": ["zebra", "bfdd", "ospfd"],
+    "r4": ["zebra", "bfdd", "ospf6d"],
+}
 
 
 def setup_module(mod):
@@ -50,24 +59,9 @@ def setup_module(mod):
 
     router_list = tgen.routers()
     for rname, router in router_list.items():
-        daemon_file = "{}/{}/zebra.conf".format(CWD, rname)
-        router.load_config(TopoRouter.RD_ZEBRA, daemon_file)
-
-        daemon_file = "{}/{}/bfdd.conf".format(CWD, rname)
-        if os.path.isfile(daemon_file):
-            router.load_config(TopoRouter.RD_BFD, daemon_file)
-
-        daemon_file = "{}/{}/bgpd.conf".format(CWD, rname)
-        if os.path.isfile(daemon_file):
-            router.load_config(TopoRouter.RD_BGP, daemon_file, "--model")
-
-        daemon_file = "{}/{}/ospfd.conf".format(CWD, rname)
-        if os.path.isfile(daemon_file):
-            router.load_config(TopoRouter.RD_OSPF, daemon_file)
-
-        daemon_file = "{}/{}/ospf6d.conf".format(CWD, rname)
-        if os.path.isfile(daemon_file):
-            router.load_config(TopoRouter.RD_OSPF6, daemon_file)
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)), DAEMONS[rname]
+        )
 
     # Initialize all routers.
     tgen.start_router()
