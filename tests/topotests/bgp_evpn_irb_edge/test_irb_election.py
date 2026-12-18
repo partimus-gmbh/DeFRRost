@@ -33,6 +33,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.topogen import get_topogen
 from lib.topolog import logger
 
@@ -59,11 +60,13 @@ from irb_edge_common import (
     services,
     set_leaf,
     start,
+    type2,
     unique_ip,
     unique_ip6,
     unique_mac,
     vip,
     vip6,
+    vni_rd,
     vpls,
     zebra_neigh,
 )
@@ -325,6 +328,177 @@ def test_peer_static_route_same_ip_other_mac():
     leaf2.cmd_raises("ip link set gw100 address %s" % VMAC4)
     edit_ok(leaf2, "remove", VPLS.format(bd(VNI)) + "/irb/anycast[name='gw']/mac")
     expect(check_holders, tgen, ("leaf1",))
+
+
+def check_quiet(tgen, holders, rds, seen):
+    """run_and_expect-compatible: check_holders(holders). Each look also
+    records in seen an anycast route that a leaf outside holders sends
+    under any of its RDs in rds ({leaf: [rd]}), so a moment of it on the
+    way counts too."""
+    spine = tgen.gears["spine"]
+    for name, leaf_rds in rds.items():
+        if name in holders:
+            continue
+        for rd in leaf_rds:
+            routes = type2(spine, tgen.gears[name], VNI, rd) or {}
+            bad = [k for k in routes if k == GW or k in GW6]
+            if bad:
+                seen.append((name, rd, bad))
+    return check_holders(tgen, holders, holders)
+
+
+def leaf_rds(tgen):
+    return {name: [vni_rd(tgen.gears[name], VNI)] for name in LEAVES}
+
+
+class SentWatch:
+    """The MAC/IP routes a leaf's zebra hands its bgpd from now on, read
+    from its log: debug zebra vxlan (frr.conf) logs each one as "Send
+    MACIP Add". A route that is sent and withdrawn again between two
+    looks at the spine shows here."""
+
+    def __init__(self, leaf):
+        self.leaf = leaf
+        self.start = len(self._lines())
+
+    def _lines(self):
+        cmd = "grep 'Send MACIP Add' %s/zebra.log || true" % self.leaf.gearlogdir
+        return self.leaf.run(cmd).splitlines()
+
+    def sent(self, macs):
+        "The lines since the start that hand bgpd a route of one of macs."
+        return [
+            line
+            for line in self._lines()[self.start :]
+            if any(" MAC %s " % mac in line for mac in macs)
+        ]
+
+    def check(self, resent):
+        """No anycast route since the start, and, when resent, the unique
+        routes again (the log shows what zebra sends)."""
+        sent = self.sent([VMAC4, VMAC6])
+        assert not sent, "%s's zebra sent anycast routes: %s" % (self.leaf.name, sent)
+        if resent:
+            mac = unique_mac(self.leaf.name, VNI)
+            assert self.sent([mac]), "%s's zebra sent no route of %s" % (
+                self.leaf.name,
+                mac,
+            )
+
+
+def test_standby_reconfigured():
+    """Every commit re-derives what leaf2, the standby, advertises:
+    advertise routes mac, none and unset on the anycast sets, mac-ip
+    advertise disable and enable on the bridge domain, protodown of its
+    macvlans on and off. leaf2 stays standby and sends no anycast route,
+    neither at a look at the spine nor in what its zebra hands bgpd, also
+    not a MAC-only one: it has none of the addresses.
+    leaf1 sends one MAC-only route per MAC with routes mac."""
+    tgen = _tgen()
+    leaf1, leaf2, spine = tgen.gears["leaf1"], tgen.gears["leaf2"], tgen.gears["spine"]
+    rds = leaf_rds(tgen)
+    seen = []
+    watch = SentWatch(leaf2)
+    expect(check_quiet, tgen, ("leaf1",), rds, seen)
+    for name in ("gw", "gw6"):
+        path = "irb/anycast[name=%s]/advertise/routes" % name
+        set_leaf(leaf2, VNI, path, "mac")
+        set_leaf(leaf1, VNI, path, "mac")
+    want1 = uroutes("leaf1") + [(VMAC4, None), (VMAC6, None)]
+    expect(check_type2, spine, leaf1, VNI, want1, exact=True)
+    expect(check_type2, spine, leaf2, VNI, uroutes("leaf2"), exact=True)
+    for name in ("gw", "gw6"):
+        expect(check_set_state, leaf2, VNI, "standby", "anycast", name)
+        set_leaf(leaf2, VNI, "irb/anycast[name=%s]/advertise/routes" % name, "none")
+        expect(check_set_state, leaf2, VNI, "disabled", "anycast", name)
+    expect(check_type2, spine, leaf2, VNI, uroutes("leaf2"), exact=True)
+    for leaf in (leaf2, leaf1):
+        for name in ("gw", "gw6"):
+            edit_ok(
+                leaf,
+                "remove",
+                VPLS.format(bd(VNI)) + "/irb/anycast[name='%s']/advertise" % name,
+            )
+    expect(check_quiet, tgen, ("leaf1",), rds, seen)
+
+    adv = "domain[name=dc]/evpn/mac-ip/advertise"
+    set_leaf(leaf2, VNI, adv, "disable")
+    expect(check_type2, spine, leaf2, VNI, absent=uroutes("leaf2"))
+    edit_ok(
+        leaf2,
+        "remove",
+        VPLS.format(bd(VNI)) + "/domain[name='dc']/evpn/mac-ip/advertise",
+    )
+    expect(check_quiet, tgen, ("leaf1",), rds, seen)
+
+    for dev in ("gw100", "gw100v6"):
+        leaf2.cmd_raises("ip link set %s protodown on" % dev)
+    for name in ("gw", "gw6"):
+        expect(check_set_state, leaf2, VNI, "device-down", "anycast", name)
+    for dev in ("gw100", "gw100v6"):
+        leaf2.cmd_raises("ip link set %s protodown off" % dev)
+    expect(check_quiet, tgen, ("leaf1",), rds, seen)
+    assert not seen, "the standby sent anycast routes: %s" % seen
+    watch.check(resent=True)
+
+
+def restart_bgpd(tgen, name, holders):
+    """Restart bgpd on name and wait until the spine has every route again
+    (check_quiet with holders). The leaves outside holders must send no
+    anycast route at any look, under the old or the new RD."""
+    spine = tgen.gears["spine"]
+    rds = leaf_rds(tgen)
+    seen = []
+    watch = SentWatch(tgen.gears["leaf2"])
+    kill_router_daemons(tgen, name, ["bgpd"], save_config=False)
+    expect(
+        check_type2,
+        spine,
+        tgen.gears[name],
+        VNI,
+        absent=uroutes(name),
+        rd=rds[name][0],
+        count=30,
+    )
+    start_router_daemons(tgen, name, ["bgpd"])
+    expect(check_quiet, tgen, holders, rds, seen, count=90)
+    rds[name].append(vni_rd(tgen.gears[name], VNI))
+    expect(check_quiet, tgen, holders, rds, seen)
+    assert not seen, "a standby sent anycast routes: %s" % seen
+    # leaf2 is the standby, its zebra replays only to its own new bgpd
+    watch.check(resent=name == "leaf2")
+
+
+def test_standby_bgpd_restart():
+    """leaf2's bgpd restarts: zebra replays its routes to the new bgpd,
+    the unique ones, never the anycast ones."""
+    restart_bgpd(_tgen(), "leaf2", ("leaf1",))
+
+
+def test_holder_bgpd_restart():
+    """leaf1's bgpd restarts. The addresses stay where they are, so leaf2
+    stays standby while leaf1's routes are gone, and leaf1 sends every
+    route again when its bgpd is back."""
+    restart_bgpd(_tgen(), "leaf1", ("leaf1",))
+
+
+def test_standby_zebra_restart():
+    """leaf2's zebra restarts: mgmtd replays the configuration and the new
+    zebra finds the addresses on leaf1 only, so leaf2 is standby again
+    and sends its unique routes, never the anycast ones. Last in the
+    module, a failure stops the module."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    rds = leaf_rds(tgen)
+    seen = []
+    watch = SentWatch(leaf2)
+    kill_router_daemons(tgen, "leaf2", ["zebra"], save_config=False)
+    start_router_daemons(tgen, "leaf2", ["zebra"])
+    for name in ("gw", "gw6"):
+        expect(check_set_state, leaf2, VNI, "standby", "anycast", name, count=60)
+    expect(check_quiet, tgen, ("leaf1",), rds, seen, count=60)
+    assert not seen, "the standby sent anycast routes: %s" % seen
+    watch.check(resent=True)
 
 
 if __name__ == "__main__":
