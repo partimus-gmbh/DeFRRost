@@ -185,7 +185,6 @@ int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool 
  * load fails.
  */
 int vtysh_yang_section_withhold(FILE *fp, const char *path, bool file_replace);
-int vtysh_load_complete(void);
 /*
  * Hold mgmtd's connection for a load request in the node that takes its
  * words (false: there is none, or it was lost), or let it go.

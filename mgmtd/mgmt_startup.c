@@ -24,10 +24,9 @@
 /* why the startup configuration is complete, for its display */
 enum startup_cause {
 	CAUSE_NONE,
-	CAUSE_FILES,	/* mgmtd read its files, no integrated file */
-	CAUSE_LOAD,	/* a load ended */
-	CAUSE_NO_FILES, /* the bound: mgmtd did not read its files */
-	CAUSE_NO_LOAD,	/* the bound: no load ended */
+	CAUSE_ABSENT,  /* no integrated file at the start */
+	CAUSE_LOAD,    /* a load ended */
+	CAUSE_NO_LOAD, /* the bound: no load ended */
 };
 
 static struct {
@@ -43,13 +42,10 @@ static struct {
 static const char *startup_cause_str(enum startup_cause cause)
 {
 	switch (cause) {
-	case CAUSE_FILES:
-		return "mgmtd's configuration files are read";
+	case CAUSE_ABSENT:
+		return "there is no integrated configuration file";
 	case CAUSE_LOAD:
 		return "a configuration load ended";
-	case CAUSE_NO_FILES:
-		return "mgmtd's configuration files were not read within " STRINGIFY(
-			MGMTD_STARTUP_WAIT_SEC) " s";
 	case CAUSE_NO_LOAD:
 		return "no configuration load ended within " STRINGIFY(MGMTD_STARTUP_WAIT_SEC) " s";
 	case CAUSE_NONE:
@@ -60,33 +56,19 @@ static const char *startup_cause_str(enum startup_cause cause)
 
 static const char *startup_state_str(void)
 {
-	if (startup.gate.complete)
-		return "complete";
-	return startup.gate.reading ? "files" : "load";
-}
-
-/* The cause of a completion by event, from the state before it */
-static enum startup_cause startup_cause_of(enum mgmt_gate_event event, bool reading)
-{
-	if (event == MGMT_GATE_TIMER)
-		return reading ? CAUSE_NO_FILES : CAUSE_NO_LOAD;
-	if ((event == MGMT_GATE_FILES_READ || event == MGMT_GATE_FILES_READ_WHOLE) &&
-	    startup.gate.conf == MGMT_GATE_CONF_ABSENT)
-		return CAUSE_FILES;
-	return CAUSE_LOAD;
+	return startup.gate.complete ? "complete" : "load";
 }
 
 /* The gate's step and what it says to do */
 static void startup_step(enum mgmt_gate_event event)
 {
 	struct mgmt_gate_actions actions;
-	bool reading = startup.gate.reading;
 
 	mgmt_gate_step(&startup.gate, event, &actions);
 	if (actions.cancel_timer)
 		event_cancel(&startup.t_bound);
 	if (actions.became_complete) {
-		startup.cause = startup_cause_of(event, reading);
+		startup.cause = event == MGMT_GATE_TIMER ? CAUSE_NO_LOAD : CAUSE_LOAD;
 		if (event == MGMT_GATE_TIMER)
 			zlog_warn("startup configuration: %s, the backends that hold nothing get the configuration mgmtd holds",
 				  startup_cause_str(startup.cause));
@@ -128,33 +110,22 @@ void mgmt_startup_init(struct event_loop *loop)
 				  startup.integrated, safe_strerror(errno));
 		}
 	}
-	/* mgmtd reads its own files first: mgmt_startup_files_read() */
-	mgmt_gate_init(&startup.gate, conf, true, &actions);
+	mgmt_gate_init(&startup.gate, conf, &actions);
 	monotime(&startup.started);
+	if (actions.became_complete) {
+		startup.cause = CAUSE_ABSENT;
+		zlog_notice("startup configuration complete: %s, the backends get their configuration",
+			    startup_cause_str(startup.cause));
+		return;
+	}
+	zlog_notice("startup configuration: the backends get their configuration after a load of %s, at most %u s after the start",
+		    startup.integrated, MGMTD_STARTUP_WAIT_SEC);
 	event_add_timer(loop, startup_bound, NULL, MGMTD_STARTUP_WAIT_SEC, &startup.t_bound);
 }
 
 void mgmt_startup_terminate(void)
 {
 	startup_step(MGMT_GATE_TERMINATE);
-}
-
-void mgmt_startup_files_read(bool complete)
-{
-	bool reading = startup.gate.reading;
-
-	if (!complete)
-		zlog_warn(
-			"startup configuration: mgmtd's configuration files were not all read and committed, they do not make running whole");
-	startup_step(complete ? MGMT_GATE_FILES_READ_WHOLE : MGMT_GATE_FILES_READ);
-	if (reading && !startup.gate.complete)
-		zlog_notice("startup configuration: the backends get their configuration after a load of %s, at most %u s after the start",
-			    startup.integrated, MGMTD_STARTUP_WAIT_SEC);
-}
-
-void mgmt_startup_file_load_end(bool complete)
-{
-	startup_step(complete ? MGMT_GATE_FILE_LOAD_WHOLE : MGMT_GATE_FILE_LOAD_ENDED);
 }
 
 void mgmt_startup_load_ended(enum mgmt_gate_event event)
@@ -198,10 +169,6 @@ void mgmt_startup_status_write(struct vty *vty, struct json_object *json)
 	if (startup.gate.complete)
 		vty_out(vty, "  Startup-Config: \t\tcomplete: %s\n",
 			startup_cause_str(startup.cause));
-	else if (startup.gate.reading)
-		vty_out(vty,
-			"  Startup-Config: \t\treading mgmtd's configuration files (%ld s left)\n",
-			left);
 	else
 		vty_out(vty, "  Startup-Config: \t\twaiting for a load of %s (%ld s left)\n",
 			startup.integrated, left);

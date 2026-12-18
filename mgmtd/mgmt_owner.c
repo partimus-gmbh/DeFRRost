@@ -112,7 +112,6 @@ static void name_holder(const struct mgmt_owner *o, struct mgmt_owner_answer *an
 		break;
 	case MGMT_OWNER_HOLDER_NONE:
 	case MGMT_OWNER_HOLDER_INIT:
-	case MGMT_OWNER_HOLDER_READ:
 		break;
 	}
 }
@@ -228,10 +227,6 @@ static void step_lock(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
 		refuse(ans, MGMT_OWNER_TERMINATING);
 		return;
 	}
-	if (o->reading) {
-		busy(o, ans, MGMT_OWNER_HOLDER_READ, 0, MGMT_OWNER_NO_CELL);
-		return;
-	}
 	/* a second LOCK by the holder succeeds and changes nothing */
 	if (o->cell[c] == ev->session)
 		return;
@@ -290,10 +285,6 @@ static void step_edit(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
 
 	if (o->terminating) {
 		refuse(ans, MGMT_OWNER_TERMINATING);
-		return;
-	}
-	if (o->reading) {
-		busy(o, ans, MGMT_OWNER_HOLDER_READ, 0, MGMT_OWNER_NO_CELL);
 		return;
 	}
 	if (ev->destructive && (ev->dirty & ENG_M)) {
@@ -417,11 +408,6 @@ static void step_commit(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
 
 	if (o->terminating) {
 		refuse(ans, MGMT_OWNER_TERMINATING);
-		return;
-	}
-	if (o->reading) {
-		busy(o, ans, MGMT_OWNER_HOLDER_READ, 0, MGMT_OWNER_NO_CELL);
-		refuse_commit(o, ev, engines, fx);
 		return;
 	}
 	if (o->init_readers) {
@@ -548,10 +534,6 @@ static void step_init_begin(struct mgmt_owner *o, struct mgmt_owner_answer *ans)
 		refuse(ans, MGMT_OWNER_TERMINATING);
 		return;
 	}
-	if (o->reading) {
-		busy(o, ans, MGMT_OWNER_HOLDER_READ, 0, MGMT_OWNER_NO_CELL);
-		return;
-	}
 	/* another first configuration joins the readers */
 	if (o->init_readers) {
 		if (o->init_readers == UINT_MAX)
@@ -590,7 +572,6 @@ static bool needs_session(enum mgmt_owner_event_type type)
 	case MGMT_OWNER_END:
 	case MGMT_OWNER_INIT_BEGIN:
 	case MGMT_OWNER_INIT_END:
-	case MGMT_OWNER_READ_DONE:
 	case MGMT_OWNER_TERMINATE:
 	case MGMT_OWNER_CLEAN:
 	case MGMT_OWNER_EVENT_COUNT:
@@ -631,7 +612,6 @@ static void keep_mark(struct mgmt_owner *o, const struct mgmt_owner_edit *edit, 
 void mgmt_owner_init(struct mgmt_owner *o)
 {
 	memset(o, 0, sizeof(*o));
-	o->reading = true;
 }
 
 void mgmt_owner_step(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
@@ -686,9 +666,6 @@ void mgmt_owner_step(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
 			o->init_readers--;
 		else
 			refuse(ans, MGMT_OWNER_PROTOCOL);
-		break;
-	case MGMT_OWNER_READ_DONE:
-		o->reading = false;
 		break;
 	case MGMT_OWNER_TERMINATE:
 		o->terminating = true;
@@ -774,7 +751,6 @@ bool mgmt_owner_encode(const struct mgmt_owner *o, const struct mgmt_owner_domai
 	put(&p, o->edit.take, 4);
 	put(&p, o->edit.destructive, 1);
 	put(&p, o->init_readers, 2);
-	put(&p, o->reading, 1);
 	put(&p, o->terminating, 1);
 	put(&p, o->differ, 2);
 	*key = p.key;
@@ -803,7 +779,6 @@ bool mgmt_owner_decode(uint64_t key, const struct mgmt_owner_domain *d, struct m
 	o->edit.take = get(&p, 4);
 	o->edit.destructive = get(&p, 1);
 	o->init_readers = get(&p, 2);
-	o->reading = get(&p, 1);
 	o->terminating = get(&p, 1);
 	o->differ = get(&p, 2);
 	return fits && o->op.origin < MGMT_OWNER_ORIGIN_COUNT &&

@@ -468,22 +468,9 @@ static bool walk_load(void)
 #define FIRST_EVENT MGMT_GATE_REPLACE_COMMITTED
 
 static const char *const gate_event_names[MGMT_GATE_EVENT_COUNT] = {
-	"none",
-	"replace-committed",
-	"unchanged",
-	"with-problems",
-	"merge-committed",
-	"refused",
-	"dropped",
-	"busy",
-	"timer",
-	"fresh-backend",
-	"holder",
-	"terminate",
-	"files-read",
-	"files-read-whole",
-	"file-load-ended",
-	"file-load-whole",
+	"none",	   "replace-committed", "unchanged", "with-problems", "merge-committed",
+	"refused", "dropped",		"busy",	     "timer",	      "fresh-backend",
+	"holder",  "terminate",
 };
 
 enum gate_check {
@@ -722,7 +709,7 @@ static bool walk_gate(void)
 
 		memset(&start, 0xa5, sizeof(start));
 		memset(&a, 0xa5, sizeof(a));
-		mgmt_gate_init(&start, conf, false, &a);
+		mgmt_gate_init(&start, conf, &a);
 		/* absent: complete at once, never whole */
 		if (start.conf != conf || start.whole || start.complete != now ||
 		    start.terminated || a.became_complete != now || a.release_fresh != now ||
@@ -846,7 +833,7 @@ static bool walk_boots(void)
 		struct mgmt_gate_actions a;
 		unsigned int s, broken = 0;
 
-		mgmt_gate_init(&g, gate_walks[i].conf, false, &a);
+		mgmt_gate_init(&g, gate_walks[i].conf, &a);
 		for (s = 0; s < gate_walks[i].n && !broken; s++) {
 			const struct gate_walk_step *x = &gate_walks[i].step[s];
 
@@ -1036,7 +1023,7 @@ static bool case_workflow(void)
 static bool gate_seq(enum mgmt_gate_conf conf, const enum mgmt_gate_event *ev, unsigned int n,
 		     struct mgmt_gate *g, struct mgmt_gate_actions *last)
 {
-	mgmt_gate_init(g, conf, false, last);
+	mgmt_gate_init(g, conf, last);
 	for (unsigned int i = 0; i < n; i++)
 		mgmt_gate_step(g, ev[i], last);
 	return true;
@@ -1074,7 +1061,7 @@ static bool case_absent_file(void)
 	struct mgmt_gate_actions a;
 	bool ok;
 
-	mgmt_gate_init(&g, MGMT_GATE_CONF_ABSENT, false, &a);
+	mgmt_gate_init(&g, MGMT_GATE_CONF_ABSENT, &a);
 	ok = g.complete && !g.whole && a.became_complete;
 	mgmt_gate_step(&g, MGMT_GATE_HOLDER, &a);
 	ok = ok && !a.configure_now;

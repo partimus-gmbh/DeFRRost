@@ -100,7 +100,6 @@ enum mgmt_owner_event_type {
 	MGMT_OWNER_SESSION_END,
 	MGMT_OWNER_INIT_BEGIN, /* a backend's first configuration reads running */
 	MGMT_OWNER_INIT_END,
-	MGMT_OWNER_READ_DONE, /* mgmtd's own files are read */
 	MGMT_OWNER_TERMINATE,
 	MGMT_OWNER_CLEAN, /* an exact comparison found candidate and running equal */
 	MGMT_OWNER_EVENT_COUNT,
@@ -124,7 +123,6 @@ enum mgmt_owner_holder {
 	MGMT_OWNER_HOLDER_SESSION, /* holder_id is the session */
 	MGMT_OWNER_HOLDER_OP,	   /* holder_id is the op's transaction */
 	MGMT_OWNER_HOLDER_INIT,	   /* the first configurations of backends */
-	MGMT_OWNER_HOLDER_READ,	   /* mgmtd's own files are not read yet */
 };
 
 enum mgmt_owner_reason {
@@ -235,7 +233,6 @@ struct mgmt_owner {
 	struct mgmt_owner_op op;
 	struct mgmt_owner_edit edit;
 	unsigned int init_readers;
-	bool reading;
 	bool terminating;
 	unsigned int differ; /* engines whose candidate may differ from running */
 };

@@ -121,7 +121,6 @@ static const char *const event_names[MGMT_OWNER_EVENT_COUNT] = {
 	[MGMT_OWNER_SESSION_END] = "SESSION_END",
 	[MGMT_OWNER_INIT_BEGIN] = "INIT_BEGIN",
 	[MGMT_OWNER_INIT_END] = "INIT_END",
-	[MGMT_OWNER_READ_DONE] = "READ_DONE",
 	[MGMT_OWNER_TERMINATE] = "TERMINATE",
 	[MGMT_OWNER_CLEAN] = "CLEAN",
 };
@@ -129,7 +128,7 @@ static const char *const event_names[MGMT_OWNER_EVENT_COUNT] = {
 /* no "OK" and no "failed" here: the pytest file reads those words */
 static const char *const result_names[] = { "none", "ok", "no-change", "fail" };
 static const char *const verdict_names[] = { "admit", "busy", "refused" };
-static const char *const holder_names[] = { "-", "session", "op", "init", "read" };
+static const char *const holder_names[] = { "-", "session", "op", "init" };
 static const char *const reason_names[] = {
 	"-",	  "terminating", "protocol",	"not-held", "not-holder",
 	"own-op", "dirty",	 "out-of-mask", "no-txn",
@@ -198,7 +197,6 @@ static void event_text(const struct wev *w, char *buf, size_t len)
 	case MGMT_OWNER_SESSION_END:
 	case MGMT_OWNER_INIT_BEGIN:
 	case MGMT_OWNER_INIT_END:
-	case MGMT_OWNER_READ_DONE:
 	case MGMT_OWNER_TERMINATE:
 	case MGMT_OWNER_EVENT_COUNT:
 		addf(buf, len, ")");
@@ -465,8 +463,7 @@ static struct expect predict(const struct mgmt_owner *o, const struct mgmt_owner
 	struct expect x;
 	bool with_session = ev->type != MGMT_OWNER_PREPARED && ev->type != MGMT_OWNER_END &&
 			    ev->type != MGMT_OWNER_INIT_BEGIN && ev->type != MGMT_OWNER_INIT_END &&
-			    ev->type != MGMT_OWNER_READ_DONE && ev->type != MGMT_OWNER_TERMINATE &&
-			    ev->type != MGMT_OWNER_CLEAN;
+			    ev->type != MGMT_OWNER_TERMINATE && ev->type != MGMT_OWNER_CLEAN;
 
 	if (o->edit.session && ev->type != MGMT_OWNER_EDIT_DONE)
 		return refused(MGMT_OWNER_PROTOCOL);
@@ -536,7 +533,6 @@ static struct expect predict(const struct mgmt_owner *o, const struct mgmt_owner
 		return admitted();
 	case MGMT_OWNER_INIT_END:
 		return o->init_readers ? admitted() : refused(MGMT_OWNER_PROTOCOL);
-	case MGMT_OWNER_READ_DONE:
 	case MGMT_OWNER_TERMINATE:
 	case MGMT_OWNER_CLEAN:
 		return admitted();
@@ -952,8 +948,6 @@ static bool holder_present(const struct mgmt_owner *o, enum mgmt_owner_holder ho
 		return o->op.txn && o->op.txn == id;
 	case MGMT_OWNER_HOLDER_INIT:
 		return o->init_readers > 0;
-	case MGMT_OWNER_HOLDER_READ:
-		return o->reading;
 	case MGMT_OWNER_HOLDER_NONE:
 		break;
 	}
@@ -985,7 +979,6 @@ static void check_named(const struct mgmt_owner *o, const struct mgmt_owner_answ
 	case MGMT_OWNER_HOLDER_INIT:
 		cell_ok = cell_ok || (c < MGMT_OWNER_CELLS && c / MGMT_OWNER_ENGINE_COUNT == RUN);
 		break;
-	case MGMT_OWNER_HOLDER_READ:
 	case MGMT_OWNER_HOLDER_NONE:
 		break;
 	}

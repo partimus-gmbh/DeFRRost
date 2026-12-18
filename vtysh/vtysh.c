@@ -4860,35 +4860,6 @@ static int yang_section_send(struct vtysh_client *mgmtd, const char *data, size_
 	return ret;
 }
 
-/*
- * Tell mgmtd, in the locked session of the startup load, that the load is the
- * complete configuration and all of it applied (XFRR_load_complete,
- * mgmtd/mgmt_startup.h). On the connection of the load only, right before the
- * end of its session: a new one is no load, and mgmtd takes the word only from
- * the command before that end. No file can say it: vtysh has no such command.
- * Without mgmtd there is nobody to tell.
- */
-int vtysh_load_complete(void)
-{
-	struct vtysh_client *mgmtd;
-	int idx, ret;
-
-	idx = vtysh_client_lookup("mgmtd");
-	if (idx < 0 || vtysh_client[idx].fd == -1)
-		return CMD_SUCCESS;
-	mgmtd = &vtysh_client[idx];
-
-	mgmtd->held = true;
-	ret = vtysh_client_execute(mgmtd, "XFRR_load_complete");
-	if (mgmtd->fd < 0) {
-		fprintf(stderr,
-			"%% The connection to mgmtd was lost before it took the end of the load\n");
-		ret = CMD_WARNING_CONFIG_FAILED;
-	}
-	mgmtd->held = false;
-	return ret;
-}
-
 /* mgmtd's connection when it is there and this vtysh does not leave it out */
 static struct vtysh_client *vtysh_load_mgmtd(void)
 {

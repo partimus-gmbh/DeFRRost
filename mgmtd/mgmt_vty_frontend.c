@@ -152,23 +152,9 @@ static void mgmt_conf_files_check(void)
  * The start of mgmtd's configuration: it reads no file, frr.conf is loaded
  * by vtysh. A start that finds per-daemon files and no frr.conf ends here.
  */
-static void mgmt_config_read_in(struct event *event)
+static void mgmt_config_start(struct event *event)
 {
-	struct mgmt_owner_event read_done = { .type = MGMT_OWNER_READ_DONE };
-	struct mgmt_owner_answer answer;
-	bool complete;
-
-	if (vty_mgmt_fe_enabled()) {
-		mgmt_conf_files_check();
-		complete = true;
-		/* mgmt_owner admits others now, before the backends are let go */
-		mgmt_ds_owner_step(&read_done, &answer, NULL);
-		mgmt_startup_files_read(complete);
-	} else {
-		zlog_warn("%s: no connection to front-end server, retry in 1s", __func__);
-		event_add_timer(mm->master, mgmt_config_read_in, NULL, 1,
-				&mgmt_daemon_info->read_in);
-	}
+	mgmt_conf_files_check();
 }
 
 static ssize_t vty_mgmt_libyang_print(void *user_data, const void *buf, size_t count)
@@ -420,7 +406,6 @@ static void vty_mgmt_refuse_staged(struct vty *vty, const struct mgmt_owner_answ
 		return;
 	case MGMT_OWNER_HOLDER_NONE:
 	case MGMT_OWNER_HOLDER_INIT:
-	case MGMT_OWNER_HOLDER_READ:
 		break;
 	}
 	if (answer->reason == MGMT_OWNER_NOT_HELD)
@@ -781,9 +766,6 @@ static void vty_mgmt_refuse_load(struct vty *vty, const struct mgmt_owner_answer
 			"running datastore held by mgmtd for the initial configuration of a backend",
 			sizeof(why));
 		break;
-	case MGMT_OWNER_HOLDER_READ:
-		strlcpy(why, "mgmtd has not read its configuration files yet", sizeof(why));
-		break;
 	case MGMT_OWNER_HOLDER_NONE:
 		if (answer->reason == MGMT_OWNER_TERMINATING)
 			strlcpy(why, "mgmtd is shutting down", sizeof(why));
@@ -962,21 +944,14 @@ static int vty_config_enter_mgmt(struct vty *vty, bool file_lock)
 	/* a load of a file: the first one may be the startup configuration */
 	vty->mgmt_load = true;
 	vty->mgmt_load_failed = false;
-	vty->mgmt_load_declared = false;
 	vty->mgmt_load_section = false;
-	vty->mgmt_load_complete = false;
 
 	return CMD_SUCCESS;
 }
 
 static void vty_config_node_exit_mgmt(struct vty *vty)
 {
-	/*
-	 * complete only when the command that ends the session came right
-	 * after the declaration: not on a session that is lost
-	 */
 	bool pending = vty->mgmt_num_pending_setcfg != 0;
-	bool complete = vty->mgmt_load_after_complete && !vty->mgmt_load_failed && !pending;
 
 	if (!vty->mgmt_load)
 		return;
@@ -990,45 +965,7 @@ static void vty_config_node_exit_mgmt(struct vty *vty)
 		vty_mgmt_load_drop(vty, CLI_ENGINE_LEGACY);
 	vty_mgmt_load_unlock(vty);
 	vty->mgmt_num_pending_setcfg = 0;
-	vty->mgmt_load_declared = false;
 	vty->mgmt_load_section = false;
-	vty->mgmt_load_complete = false;
-	/* the startup configuration hears the end of the load, once */
-	mgmt_startup_file_load_end(complete);
-}
-
-/*
- * The loader of a complete configuration declares, in the locked session of
- * its load and after all of it applied, that running now is that
- * configuration (mgmt_startup.h). Taken once per load, only while nothing of
- * the load failed and nothing of it waits uncommitted, and never from a file:
- * it is the loader's word, no line of a configuration. The load counts as
- * complete only if the next command ends the session: any other command
- * withdraws the word (vty_command()).
- */
-DEFUN_NOSH(mgmt_load_complete, mgmt_load_complete_cmd, "XFRR_load_complete",
-	   "The load is the complete configuration, all of it applied\n")
-{
-	const char *why = NULL;
-
-	if (vty->type == VTY_FILE)
-		why = "the loader says so, it is no line of a file";
-	else if (!vty->mgmt_load)
-		why = "the session is no load of a file (configure terminal file-lock)";
-	else if (vty->mgmt_load_declared)
-		why = "the load said so already, it is taken once";
-	else if (vty->mgmt_load_failed)
-		why = "a command or a commit of the load failed";
-	else if (vty->mgmt_num_pending_setcfg || vty->mgmt_yang_section)
-		why = "a part of the load is not committed";
-	if (vty->mgmt_load)
-		vty->mgmt_load_declared = true;
-	if (why) {
-		vty_out(vty, "%% The load is not complete: %s\n", why);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	vty->mgmt_load_complete = true;
-	return CMD_SUCCESS;
 }
 
 /* A test hook: the connection of mgmtd's vtys to mgmtd ends at one end. */
@@ -1252,10 +1189,9 @@ void vty_mgmt_init(void)
 	vty_close_mgmt_cb = vty_close_mgmt;
 	assert(mgmt_fe_client);
 
-	install_element(CONFIG_NODE, &mgmt_load_complete_cmd);
 	install_element(ENABLE_NODE, &mgmt_frontend_test_drop_connection_cmd);
 
-	event_add_event(mm->master, mgmt_config_read_in, NULL, 0, &mgmt_daemon_info->read_in);
+	event_add_event(mm->master, mgmt_config_start, NULL, 0, &mgmt_daemon_info->read_in);
 }
 
 void vty_mgmt_terminate(void)

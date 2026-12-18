@@ -117,9 +117,6 @@ static void holder_token(const struct mgmt_owner_answer *answer, char *buf, size
 	case MGMT_OWNER_HOLDER_INIT:
 		strlcpy(buf, "init", size);
 		return;
-	case MGMT_OWNER_HOLDER_READ:
-		strlcpy(buf, "read", size);
-		return;
 	case MGMT_OWNER_HOLDER_NONE:
 		break;
 	}

@@ -194,15 +194,6 @@ enum mgmt_gate_event {
 	MGMT_GATE_FRESH_BACKEND, /* a backend that holds nothing connected */
 	MGMT_GATE_HOLDER,	 /* a backend that holds configuration connected */
 	MGMT_GATE_TERMINATE,
-	/*
-	 * mgmtd's own reading of its files at its start, and the end of a load
-	 * of a file by a session (configure terminal file-lock): the path that
-	 * drives the gate beside the load requests while it exists.
-	 */
-	MGMT_GATE_FILES_READ,	    /* not every file was read and committed */
-	MGMT_GATE_FILES_READ_WHOLE, /* every file was read and committed */
-	MGMT_GATE_FILE_LOAD_ENDED,  /* a load of a file ended, not declared complete */
-	MGMT_GATE_FILE_LOAD_WHOLE,  /* its loader declared it complete */
 	MGMT_GATE_EVENT_COUNT,
 };
 
@@ -268,13 +259,6 @@ struct mgmt_gate {
 	bool complete; /* the startup configuration is complete: backends that hold nothing go */
 	bool whole;    /* running is whole: backends that hold configuration go */
 	enum mgmt_gate_conf conf;
-	/*
-	 * mgmtd still reads its own files: only the bound completes. What a load
-	 * ended meanwhile counts once they are read.
-	 */
-	bool reading;
-	bool ended;	 /* reading: a load ended */
-	bool whole_due;	 /* reading: a load made running whole */
 	bool terminated; /* mgmtd ends: nothing changes, no backend is configured */
 };
 
@@ -288,8 +272,8 @@ struct mgmt_gate_actions {
 	bool configure_now; /* FRESH_BACKEND, HOLDER: this backend gets its first configuration */
 };
 
-/* reading: mgmtd reads its own files and tells their end (FILES_READ...) */
-extern void mgmt_gate_init(struct mgmt_gate *gate, enum mgmt_gate_conf conf, bool reading,
+/* A file proven absent completes the startup configuration at once */
+extern void mgmt_gate_init(struct mgmt_gate *gate, enum mgmt_gate_conf conf,
 			   struct mgmt_gate_actions *actions);
 extern void mgmt_gate_step(struct mgmt_gate *gate, enum mgmt_gate_event event,
 			   struct mgmt_gate_actions *actions);

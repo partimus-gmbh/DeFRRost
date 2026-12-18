@@ -75,7 +75,6 @@ const struct mgmt_stage_class_entry mgmt_stage_class_table[] = {
 	MODEL(CONFIG_NODE, "no vrf NAME"),
 	MODEL(CONFIG_NODE, "interface IFNAME [vrf NAME$vrf_name]"),
 	MODEL(CONFIG_NODE, "no interface IFNAME [vrf NAME$vrf_name]"),
-	REFUSED(CONFIG_NODE, "XFRR_load_complete"),
 	MODEL(CONFIG_NODE, "affinity-map NAME$name bit-position (0-1023)$position"),
 	MODEL(CONFIG_NODE, "no affinity-map NAME$name [bit-position (0-1023)$position]"),
 	MODEL(CONFIG_NODE, "[no] vni ![(1-16777215)[prefix-routes-only$filter]]"),

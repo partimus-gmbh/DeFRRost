@@ -152,8 +152,6 @@ bool mdcli_change_begin(struct mdcli_session *s, bool replace, bool destructive)
 		 answer.holder == MGMT_OWNER_HOLDER_INIT)
 		vty_out(vty, "%% Busy, %s holds the candidate, try again\n",
 			mgmt_ds_holder_text(&answer, holder, sizeof(holder)));
-	else if (answer.holder == MGMT_OWNER_HOLDER_READ)
-		vty_out(vty, "%% mgmtd has not read its configuration files yet, try again\n");
 	else if (answer.reason == MGMT_OWNER_TERMINATING)
 		vty_out(vty, "%% mgmtd is shutting down\n");
 	else

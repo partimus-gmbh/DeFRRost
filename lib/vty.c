@@ -648,13 +648,6 @@ static int vty_command(struct vty *vty, char *buf)
 	GETRUSAGE(&before);
 
 	/*
-	 * A declaration that the load is complete holds for the command right
-	 * after it, any command: only the end of the session may come then,
-	 * and every other command withdraws it.
-	 */
-	vty->mgmt_load_after_complete = vty->mgmt_load_complete;
-	vty->mgmt_load_complete = false;
-	/*
 	 * One request of a vty at a time: while one is outstanding no line
 	 * runs, whatever reads the lines (vtysh's read waits for the answer, a
 	 * terminal's does not).
@@ -666,7 +659,6 @@ static int vty_command(struct vty *vty, char *buf)
 		ret = CMD_WARNING;
 	else
 		ret = cmd_execute(vty, buf, NULL, 0);
-	vty->mgmt_load_after_complete = false;
 	/* a command that answers later tells it in vty_mgmt_resume_response() */
 	if (vty->mgmt_load && ret != CMD_SUCCESS && ret != CMD_SUSPEND)
 		vty->mgmt_load_failed = true;

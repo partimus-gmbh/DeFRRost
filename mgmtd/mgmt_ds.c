@@ -169,7 +169,6 @@ static const char *const owner_events[MGMT_OWNER_EVENT_COUNT] = {
 	[MGMT_OWNER_SESSION_END] = "SESSION_END",
 	[MGMT_OWNER_INIT_BEGIN] = "INIT_BEGIN",
 	[MGMT_OWNER_INIT_END] = "INIT_END",
-	[MGMT_OWNER_READ_DONE] = "READ_DONE",
 	[MGMT_OWNER_TERMINATE] = "TERMINATE",
 	[MGMT_OWNER_CLEAN] = "CLEAN",
 };
@@ -352,8 +351,6 @@ const char *mgmt_ds_holder_text(const struct mgmt_owner_answer *answer, char *bu
 		return buf;
 	case MGMT_OWNER_HOLDER_INIT:
 		return "mgmtd for the initial configuration of a backend";
-	case MGMT_OWNER_HOLDER_READ:
-		return "mgmtd until it has read its configuration files";
 	case MGMT_OWNER_HOLDER_NONE:
 		break;
 	}

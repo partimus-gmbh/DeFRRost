@@ -192,50 +192,25 @@ void mgmt_load_decide(const struct mgmt_load_input *in, struct mgmt_load_outcome
 		out->gate = MGMT_GATE_REPLACE_COMMITTED;
 }
 
-void mgmt_gate_init(struct mgmt_gate *gate, enum mgmt_gate_conf conf, bool reading,
+void mgmt_gate_init(struct mgmt_gate *gate, enum mgmt_gate_conf conf,
 		    struct mgmt_gate_actions *actions)
 {
 	memset(actions, 0, sizeof(*actions));
 	memset(gate, 0, sizeof(*gate));
 	gate->conf = conf;
-	gate->reading = reading;
 	/* no file proven: nothing will load, the backends that hold nothing go */
-	gate->complete = conf == MGMT_GATE_CONF_ABSENT && !reading;
+	gate->complete = conf == MGMT_GATE_CONF_ABSENT;
 	actions->became_complete = gate->complete;
 	actions->release_fresh = gate->complete;
 	actions->cancel_timer = gate->complete;
 }
 
-/* The end of a load: one that makes running whole is a replace or a whole file */
+/* The end of a load: one that makes running whole is a replace */
 static void gate_load_end(struct mgmt_gate *gate, bool whole)
 {
-	/* while mgmtd reads its own files the end counts once they are read */
-	if (gate->reading && !gate->complete) {
-		gate->ended = true;
-		gate->whole_due = gate->whole_due || whole;
-		return;
-	}
-	/* running is what a whole file says: also a late one */
+	/* running is what a committed replace says: also a late one */
 	gate->complete = true;
 	gate->whole = gate->whole || whole;
-}
-
-static void gate_files_read(struct mgmt_gate *gate, bool all)
-{
-	bool absent = gate->conf == MGMT_GATE_CONF_ABSENT;
-
-	if (gate->reading) {
-		gate->reading = false;
-		gate->complete = gate->complete || absent || gate->ended;
-		gate->whole = gate->whole || (gate->complete && gate->whole_due);
-		gate->ended = false;
-		gate->whole_due = false;
-	}
-	/* with no integrated file, mgmtd's own files read whole are running: also late */
-	if (absent && all) {
-		gate->complete = true;
-		gate->whole = true;
-	}
 }
 
 void mgmt_gate_step(struct mgmt_gate *gate, enum mgmt_gate_event event,
@@ -251,22 +226,15 @@ void mgmt_gate_step(struct mgmt_gate *gate, enum mgmt_gate_event event,
 	case MGMT_GATE_REPLACE_COMMITTED:
 	case MGMT_GATE_UNCHANGED:
 	case MGMT_GATE_WITH_PROBLEMS:
-	case MGMT_GATE_FILE_LOAD_WHOLE:
 		gate_load_end(gate, true);
 		break;
 	case MGMT_GATE_MERGE_COMMITTED:
 	case MGMT_GATE_REFUSED:
 	case MGMT_GATE_DROPPED:
-	case MGMT_GATE_FILE_LOAD_ENDED:
 		gate_load_end(gate, false);
 		break;
 	case MGMT_GATE_TIMER:
 		gate->complete = true;
-		gate->whole = gate->whole || gate->whole_due;
-		break;
-	case MGMT_GATE_FILES_READ:
-	case MGMT_GATE_FILES_READ_WHOLE:
-		gate_files_read(gate, event == MGMT_GATE_FILES_READ_WHOLE);
 		break;
 	case MGMT_GATE_FRESH_BACKEND:
 		actions->configure_now = gate->complete;
