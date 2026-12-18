@@ -5,11 +5,11 @@
 #
 
 """
-The local identity of a router, its hostname and domainname, is mgmtd's:
-bgpd takes it from mgmtd (/frr-host:host), and what bgpd derives from it
-follows it.
+The local identity of a router, its name and domain name, is mgmtd's:
+bgpd takes it from mgmtd (/frr-system:system), and what bgpd derives from
+it follows it.
 
-r1 (AS 65001, hostname edge1 and domainname example.net in its frr.conf)
+r1 (AS 65001, name edge1 and domain name example.net in its frr.conf)
 and r2 (AS 65002) peer over one link.
 
 - r2 sees r1's name and domain in the FQDN capability of r1's OPEN, and
@@ -18,10 +18,8 @@ and r2 (AS 65002) peer over one link.
   with the session kept. The peer learns it from the next OPEN: the change
   itself sends nothing to it.
 - Without the leaves r1 has the system's name (the router's) and no domain.
-- bgpd's own vty takes no hostname, domainname or log line: they are
-  mgmtd's.
-- vtysh's prompt shows the hostname mgmtd holds: frr.conf's after the
-  load, and a hostname typed in the session from the next line on. Without
+- vtysh's prompt shows the name mgmtd holds: frr.conf's after the load,
+  and a name committed later from the next prompt on. Without
   mgmtd a new session shows the system's name, at once and without an
   error, and a session open when mgmtd ends keeps the name it showed.
 """
@@ -37,11 +35,10 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import topotest, vty_recorder
+from lib import system_config, topotest
 from lib.md_cli import terminal
-from lib.mgmt_edit import config, config_loads_ok
+from lib.mgmt_edit import config_loads_ok
 from lib.topogen import Topogen
-from lib.vty_recorder import CMD_SUCCESS
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -127,15 +124,20 @@ def prompts(node, lines):
 
 
 def test_vtysh_prompt_shows_the_hostname_of_mgmtd(tgen):
-    """A new vtysh session shows the hostname of frr.conf, and a hostname
-    typed in it shows from the next line on."""
+    """A new vtysh session shows the name of frr.conf, and a name committed
+    later shows from the next session on."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    lines = ["configure terminal", "hostname edge5", "hostname edge1", "end"]
+    lines = ["configure terminal", "end"]
     shown = prompts(r1, lines)
-    want = ["edge1#", "edge1(config)#", "edge5(config)#", "edge1(config)#"]
+    want = ["edge1#", "edge1(config)#"]
     assert shown == want, "prompts %s, want %s" % (shown, want)
+    system_config.commit(r1, [system_config.name("edge5")])
+    shown = prompts(r1, lines)
+    want = ["edge5#", "edge5(config)#"]
+    assert shown == want, "prompts %s, want %s" % (shown, want)
+    system_config.commit(r1, [system_config.name("edge1")])
 
 
 def test_the_peer_sees_the_name_and_domain_of_mgmtd(tgen):
@@ -155,7 +157,9 @@ def test_a_change_shows_in_own_views_at_once(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     before = established(r1, R2)
-    config(r1, "configure terminal\nhostname edge2\ndomainname example.org\n")
+    system_config.commit(
+        r1, [system_config.name("edge2"), system_config.domain_name("example.org")]
+    )
     wait_names(r1, R2, "adv", ("edge2", "example.org"), "changed")
     assert established(r1, R2) == before, "the change reset the session"
 
@@ -171,31 +175,12 @@ def test_without_the_leaves_the_system_name(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    config(r1, "configure terminal\nno hostname\nno domainname\n")
+    system_config.commit(
+        r1, [system_config.delete("name"), system_config.delete("domain-name")]
+    )
     wait_names(r1, R2, "adv", ("r1", "n/a"), "unset")
     reset(tgen)
     wait_names(tgen.gears["r2"], R1, "rcv", ("r1", "n/a"), "unset")
-
-
-def test_bgpd_vty_refuses_host_and_log_lines(tgen):
-    """bgpd's own vty takes no hostname, domainname or log line, and what
-    it shows stays mgmtd's."""
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
-    recorder = vty_recorder.Recorder(r1, daemon="bgpd")
-    lines = (
-        "hostname bgpd-own",
-        "domainname bgpd.own",
-        "log stdout debugging",
-        "log file /tmp/bgpd-own.log",
-    )
-    for line in lines:
-        replies = recorder.run(["enable", "configure terminal", line])
-        codes = [reply.code for reply in replies]
-        assert codes[:2] == [CMD_SUCCESS, CMD_SUCCESS], replies
-        assert codes[2] != CMD_SUCCESS, "bgpd's vty took %r: %s" % (line, replies)
-    wait_names(r1, R2, "adv", ("r1", "n/a"), "after the refused lines")
 
 
 # A shell step of a vtysh on a terminal: it waits until mgmtd has ended,
@@ -243,7 +228,7 @@ def test_vtysh_prompt_without_mgmtd(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    config(r1, "configure terminal\nhostname edge7\n")
+    system_config.commit(r1, [system_config.name("edge7")])
     try:
         out = terminal(
             r1,

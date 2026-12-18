@@ -90,7 +90,6 @@ static const char *const frr_native_modules[] = {
 	"frr-host",
 	"frr-interface",
 	"frr-isisd",
-	"frr-logging",
 	"frr-nexthop",
 	"frr-pathd",
 	"frr-route-map",
@@ -491,6 +490,30 @@ struct lyd_node *yang_dnode_getf(const struct lyd_node *dnode,
 	va_end(ap);
 
 	return yang_dnode_get(dnode, xpath);
+}
+
+/* Whether node holds a value of its own (yang_dnode_first_set()). */
+static bool yang_dnode_is_set(const struct lyd_node *node)
+{
+	if (node->flags & LYD_DEFAULT)
+		return false;
+	if (node->schema->nodetype == LYS_CONTAINER)
+		return !lysc_is_np_cont(node->schema);
+	return true;
+}
+
+const struct lyd_node *yang_dnode_first_set(const struct lyd_node *top)
+{
+	const struct lyd_node *node;
+
+	if (!top)
+		return NULL;
+	LYD_TREE_DFS_BEGIN (top, node) {
+		if (yang_dnode_is_set(node))
+			return node;
+		LYD_TREE_DFS_END(top, node);
+	}
+	return NULL;
 }
 
 bool yang_dnode_exists(const struct lyd_node *dnode, const char *xpath)

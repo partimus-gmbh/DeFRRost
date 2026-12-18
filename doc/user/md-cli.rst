@@ -21,8 +21,9 @@ Every YANG module has one owner. A module that carries the ``model-driven``
 extension of :file:`frr-cli.yang` belongs to the MD-CLI, every other module
 to the legacy CLI. Today the model-driven modules are ``frr-services``,
 ``frr-cli``, the BGP modules ``frr-bgp``, ``frr-bgp-policy``, ``frr-bgp-bmp``
-and ``frr-bgp-rpki``, zebra's router wide settings ``frr-router`` (and
-``frr-test-config``, a module for tests). A bgpd
+and ``frr-bgp-rpki``, zebra's router wide settings ``frr-router``, this
+router's name, domain and logging ``frr-system``, the key chains
+``frr-key-chain`` (and ``frr-test-config``, a module for tests). A bgpd
 that takes ``frr-bgp`` and ``frr-bgp-policy`` from mgmtd runs in model mode,
 see :ref:`bgp-model-mode` for its life cycle and its repair.
 
@@ -313,7 +314,7 @@ configuration.
 ::
 
    ...
-   hostname r1
+   service integrated-vtysh-config
    !
    yang-config json
    {
@@ -424,3 +425,43 @@ anything, and changes nothing when that read fails.
 ``vtysh -C`` checks that the section is one JSON object in strict JSON syntax
 (no comments, single quotes or trailing commas) and nothing after it.
 ``vtysh -m`` copies the section unchanged.
+
+.. _md-cli-system:
+
+This router, its logging and its key chains
+===========================================
+
+``frr-system`` holds this router as a whole: its ``name`` and
+``domain-name``, ``allow-reserved-ranges``, and the ``logging`` of all its
+daemons.
+``frr-key-chain`` holds the key chains that BFD, IS-IS and OSPF name for
+their authentication. Every daemon takes both from mgmtd::
+
+   /configure system name r1
+   /configure system logging file path /var/log/frr/frr.log
+   /configure system logging file severity warning
+   /configure system logging timestamp-precision 6
+   /configure key-chains key-chain KC key 1 algorithm hmac-sha-256
+   /configure key-chains key-chain KC key 1 key-string secret
+   /configure key-chains key-chain KC key 1 send-lifetime end-time "2027-01-01T00:00:00Z"
+
+The classic command ``allow-reserved-ranges`` (``frr-host``) still sets the
+same thing, one model at a time: a commit that leaves the host settings held
+by both ``frr-host`` and ``frr-system`` is refused, from either side, and the
+refusal names a node of each. A change that moves the setting from one model
+to the other in one commit is taken.
+
+The logging is applied as a whole: each daemon makes its destinations from
+the whole ``logging`` tree and from its start options (``--log``,
+``--log-level``). The destinations of the start options stay beside the
+configured ones and take their format: the timestamp precision and the
+record options reach the file of ``--log file:`` too. ``clear log
+cmdline-targets`` ends the destinations of the start options and keeps the
+configured ones.
+
+A key's lifetime is a start and an end time or a duration, both seconds
+included: an unset start has always started, an unset end never comes, and
+an end before its start is refused. A protocol signs with the first key, by
+id, whose send lifetime holds now. ``/state`` shows ``send-active`` and
+``accept-active`` of each key. A key chain is applied as a whole: its users
+hear of a commit once per chain. Key strings are stored and shown as typed.

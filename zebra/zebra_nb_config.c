@@ -14,6 +14,7 @@
 #include "libfrr.h"
 #include "lib/command.h"
 #include "lib/routemap.h"
+#include "lib/system_model.h"
 #include "zebra/rtadv.h"
 #include "zebra/zebra_nb.h"
 #include "zebra/rib.h"
@@ -654,7 +655,6 @@ int lib_interface_zebra_ipv4_addrs_create(struct nb_cb_create_args *args)
 	struct interface *ifp;
 	struct prefix p;
 	const char *label = NULL;
-	bool martian_ok;
 
 	p.family = AF_INET;
 	yang_dnode_get_ipv4(&p.u.prefix4, args->dnode, "ip");
@@ -665,9 +665,7 @@ int lib_interface_zebra_ipv4_addrs_create(struct nb_cb_create_args *args)
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		martian_ok = yang_dnode_get_bool(args->dnode,
-						 "/frr-host:host/allow-reserved-ranges");
-		if (!martian_ok && ipv4_martian(&p.u.prefix4)) {
+		if (ipv4_martian(&p.u.prefix4, system_allow_reserved_ranges(args->dnode))) {
 			snprintfrr(args->errmsg, args->errmsg_len, "invalid address %pFX", &p);
 			return NB_ERR_VALIDATION;
 		}
@@ -792,7 +790,7 @@ int lib_interface_zebra_ipv4_p2p_addrs_create(struct nb_cb_create_args *args)
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		if (ipv4_martian(&p.u.prefix4)) {
+		if (ipv4_martian(&p.u.prefix4, system_allow_reserved_ranges(args->dnode))) {
 			snprintfrr(args->errmsg, args->errmsg_len, "invalid address %pFX", &p);
 			return NB_ERR_VALIDATION;
 		}

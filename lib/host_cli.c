@@ -27,76 +27,6 @@ DEFPY(allow_reserved_ranges,
 	return CMD_SUCCESS;
 }
 
-DEFPY(hostname,
-      hostname_cmd,
-      "hostname WORD$name",
-      "Set system's network name\n"
-      "This system's network name\n")
-{
-	if (!isalnum((unsigned char)name[0])) {
-		vty_out(vty, "Please specify string starting with alphabet or number\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	/* With reference to RFC 1123 Section 2.1 */
-	if (strlen(name) > HOSTNAME_LEN) {
-		vty_out(vty, "Hostname length should be less than %d chars\n", HOSTNAME_LEN);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	nb_cli_enqueue_change(vty, "/frr-host:host/hostname", NB_OP_MODIFY, name);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY(no_hostname,
-      no_hostname_cmd,
-      "no hostname [HOSTNAME]",
-      NO_STR
-      "Reset system's network name\n"
-      "Host name of this router\n")
-{
-	nb_cli_enqueue_change(vty, "/frr-host:host/hostname", NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY(domainname,
-      domainname_cmd,
-      "domainname WORD$name",
-      "Set system's domain name\n"
-      "This system's domain name\n")
-{
-	if (!isalpha((unsigned char)name[0])) {
-		vty_out(vty, "Please specify string starting with alphabet\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	nb_cli_enqueue_change(vty, "/frr-host:host/domainname", NB_OP_MODIFY, name);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY(no_domainname,
-      no_domainname_cmd,
-      "no domainname [DOMAINNAME]",
-      NO_STR
-      "Reset system's domain name\n"
-      "domain name of this router\n")
-{
-	nb_cli_enqueue_change(vty, "/frr-host:host/domainname", NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-static void host_hostname_cli_write(struct vty *vty, const struct lyd_node *dnode,
-				    bool show_defaults)
-{
-	vty_out(vty, "hostname %s\n", yang_dnode_get_string(dnode, NULL));
-}
-
-static void host_domainname_cli_write(struct vty *vty, const struct lyd_node *dnode,
-				      bool show_defaults)
-{
-	vty_out(vty, "domainname %s\n", yang_dnode_get_string(dnode, NULL));
-}
-
 static void host_allow_reserved_ranges_cli_write(struct vty *vty, const struct lyd_node *dnode,
 						 bool show_defaults)
 {
@@ -115,12 +45,6 @@ static const struct frr_yang_module_info frr_host_cli_info = {
 	.nodes = {
 		{ .xpath = "/frr-host:host/allow-reserved-ranges",
 		  .cbs.cli_show = host_allow_reserved_ranges_cli_write
-		},
-		{ .xpath = "/frr-host:host/hostname",
-		  .cbs.cli_show = host_hostname_cli_write
-		},
-		{ .xpath = "/frr-host:host/domainname",
-		  .cbs.cli_show = host_domainname_cli_write
 		},
 		{ .xpath = NULL },
 	}
@@ -147,9 +71,5 @@ void frr_host_merge_cli_to_nb_info(void)
 
 void host_cli_init(void)
 {
-	install_element(CONFIG_NODE, &hostname_cmd);
-	install_element(CONFIG_NODE, &no_hostname_cmd);
-	install_element(CONFIG_NODE, &domainname_cmd);
-	install_element(CONFIG_NODE, &no_domainname_cmd);
 	install_element(CONFIG_NODE, &allow_reserved_ranges_cmd);
 }

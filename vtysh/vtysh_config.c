@@ -139,17 +139,6 @@ static struct config *config_get(int index, const char *line)
 	return config_get_vec(configvec, index, line);
 }
 
-static struct config *config_get_nested(struct config *parent, int index,
-					const char *line)
-{
-	struct config *config;
-
-	config = config_get_vec(parent->nested, index, line);
-	config->parent = parent;
-
-	return config;
-}
-
 void config_add_line(struct list *config, const char *line)
 {
 	listnode_add(config, XSTRDUP(MTYPE_VTYSH_CONFIG_LINE, line));
@@ -330,45 +319,23 @@ void vtysh_config_parse_line(void *arg, const char *line)
 	case ' ':
 		/* Store line to current configuration. */
 		if (config) {
-			if (config->index == KEYCHAIN_NODE
-			    && strncmp(line, " key", strlen(" key")) == 0) {
-				config = config_get_nested(
-					config, KEYCHAIN_KEY_NODE, line);
-			} else if (config->index == KEYCHAIN_KEY_NODE) {
-				if (strncmp(line, " exit", strlen(" exit"))
-				    == 0) {
-					config_add_line_uniq_end(config->line,
-								 line);
-					config = config->parent;
-				} else {
-					config_add_line_uniq(config->line,
-							     line);
-				}
-			} else if (strncmp(line, " link-params",
-					   strlen(" link-params"))
-				   == 0) {
+			if (strncmp(line, " link-params", strlen(" link-params")) == 0) {
 				config_add_line(config->line, line);
 				config->index = LINK_PARAMS_NODE;
 			} else if (strncmp(line, " ip multicast boundary",
-					   strlen(" ip multicast boundary"))
-				   == 0) {
+					   strlen(" ip multicast boundary")) == 0) {
 				config_add_line_uniq_end(config->line, line);
 			} else if (strncmp(line, " ip igmp query-interval",
-					   strlen(" ip igmp query-interval"))
-				   == 0) {
+					   strlen(" ip igmp query-interval")) == 0) {
 				config_add_line_uniq_end(config->line, line);
-			} else if (config->index == LINK_PARAMS_NODE
-				   && strncmp(line, " exit-link-params",
-					      strlen(" exit"))
-					      == 0) {
+			} else if (config->index == LINK_PARAMS_NODE &&
+				   strncmp(line, " exit-link-params", strlen(" exit")) == 0) {
 				config_add_line(config->line, line);
 				config->index = INTERFACE_NODE;
-			} else if (!strncmp(line, " vrrp", strlen(" vrrp"))
-				   || !strncmp(line, " no vrrp",
-					       strlen(" no vrrp"))) {
+			} else if (!strncmp(line, " vrrp", strlen(" vrrp")) ||
+				   !strncmp(line, " no vrrp", strlen(" no vrrp"))) {
 				config_add_line(config->line, line);
-			} else if (!strncmp(line, " ip mroute",
-					    strlen(" ip mroute"))) {
+			} else if (!strncmp(line, " ip mroute", strlen(" ip mroute"))) {
 				config_add_line_uniq_end(config->line, line);
 			} else if (config->index == INTERFACE_NODE || config->index == VTY_NODE)
 				config_add_line_uniq(config->line, line);
@@ -428,8 +395,6 @@ void vtysh_config_parse_line(void *arg, const char *line)
 			config = config_get(IP_NODE, line);
 		else if (strncmp(line, "ipv6 route", strlen("ipv6 route")) == 0)
 			config = config_get(IP_NODE, line);
-		else if (strncmp(line, "key", strlen("key")) == 0)
-			config = config_get(KEYCHAIN_NODE, line);
 		else if (strncmp(line, "line", strlen("line")) == 0)
 			config = config_get(VTY_NODE, line);
 		else if (strncmp(line, "debug vrf", strlen("debug vrf")) == 0)
@@ -471,8 +436,6 @@ void vtysh_config_parse_line(void *arg, const char *line)
 			config = config_get(PIM6_NODE, line);
 		else {
 			if (strncmp(line, "log", strlen("log")) == 0 ||
-			    strncmp(line, "hostname", strlen("hostname")) == 0 ||
-			    strncmp(line, "domainname", strlen("domainname")) == 0 ||
 			    strncmp(line, "allow-reserved-ranges",
 				    strlen("allow-reserved-ranges")) == 0 ||
 			    strncmp(line, "agentx", strlen("agentx")) == 0 ||
@@ -493,7 +456,7 @@ void vtysh_config_parse_line(void *arg, const char *line)
 #define NO_DELIMITER(I)                                                                           \
 	((I) == AFFMAP_NODE || (I) == IP_NODE || (I) == DEBUG_NODE || (I) == AAA_NODE ||          \
 	 (I) == VRF_DEBUG_NODE || (I) == RMAP_DEBUG_NODE || (I) == RESOLVER_DEBUG_NODE ||         \
-	 (I) == MPLS_NODE || (I) == KEYCHAIN_KEY_NODE)
+	 (I) == MPLS_NODE)
 
 static void configvec_dump(vector vec, bool nested)
 {

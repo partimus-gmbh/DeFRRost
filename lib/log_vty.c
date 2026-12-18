@@ -20,17 +20,11 @@
 
 #include "lib/log_vty_clippy.c"
 
-#define ZLOG_MAXLVL(a, b) MAX(a, b)
 
 DEFINE_HOOK(zlog_rotate, (), ());
 DEFINE_HOOK(zlog_cli_show, (struct vty * vty), (vty));
 
 uint logmsgs_with_persist_bt;
-
-int log_config_stdout_lvl = ZLOG_DISABLED;
-int log_config_syslog_lvl = ZLOG_DISABLED;
-int log_cmdline_stdout_lvl = ZLOG_DISABLED;
-int log_cmdline_syslog_lvl = ZLOG_DISABLED;
 
 struct zlog_cfg_file zt_file_cmdline = {
 	.prio_min = ZLOG_DISABLED,
@@ -195,14 +189,8 @@ void log_show_syslog(struct vty *vty)
 
 void clear_cmdline_targets(void)
 {
-	zt_file_cmdline.prio_min = ZLOG_DISABLED;
-	zlog_file_set_other(&zt_file_cmdline);
-
-	log_cmdline_syslog_lvl = ZLOG_DISABLED;
-	zlog_syslog_set_prio_min(ZLOG_MAXLVL(log_config_syslog_lvl, log_cmdline_syslog_lvl));
-
-	log_cmdline_stdout_lvl = ZLOG_DISABLED;
-	log_stdout_apply_level();
+	log_start_clear(&log_start);
+	log_targets_apply(NULL, 0);
 }
 
 DEFPY(send_log,
@@ -243,6 +231,7 @@ DEFUN_NOSH (show_logging,
 	    SHOW_STR
 	    "Show current logging configuration\n")
 {
+	struct log_format format;
 	int stdout_prio;
 
 	log_show_syslog(vty);
@@ -271,25 +260,23 @@ DEFUN_NOSH (show_logging,
 			zlog_priority[zt_filterfile.parent.prio_min],
 			zt_filterfile.parent.filename);
 
-	if (log_cmdline_syslog_lvl != ZLOG_DISABLED)
-		vty_out(vty,
-			"From command line: \"--log syslog --log-level %s\"\n",
-			zlog_priority[log_cmdline_syslog_lvl]);
-	if (log_cmdline_stdout_lvl != ZLOG_DISABLED)
-		vty_out(vty,
-			"From command line: \"--log stdout --log-level %s\"\n",
-			zlog_priority[log_cmdline_stdout_lvl]);
+	if (log_start.syslog_prio != ZLOG_DISABLED)
+		vty_out(vty, "From command line: \"--log syslog --log-level %s\"\n",
+			zlog_priority[log_start.syslog_prio]);
+	if (log_start.stdout_prio != ZLOG_DISABLED)
+		vty_out(vty, "From command line: \"--log stdout --log-level %s\"\n",
+			zlog_priority[log_start.stdout_prio]);
 	if (zt_file_cmdline.prio_min != ZLOG_DISABLED)
 		vty_out(vty,
 			"From command line: \"--log file:%s --log-level %s\"\n",
 			zt_file_cmdline.filename,
 			zlog_priority[zt_file_cmdline.prio_min]);
 
+	log_format_get(&format);
 	vty_out(vty, "Protocol name: %s\n", zlog_protoname);
-	vty_out(vty, "Record priority: %s\n",
-		(zt_file.record_priority ? "enabled" : "disabled"));
-	vty_out(vty, "Record severity: %s\n", (zt_file.record_severity ? "enabled" : "disabled"));
-	vty_out(vty, "Timestamp precision: %d\n", zt_file.ts_subsec);
+	vty_out(vty, "Record priority: %s\n", (format.record_priority ? "enabled" : "disabled"));
+	vty_out(vty, "Record severity: %s\n", (format.record_severity ? "enabled" : "disabled"));
+	vty_out(vty, "Timestamp precision: %d\n", format.ts_subsec);
 
 	hook_call(zlog_cli_show, vty);
 	return CMD_SUCCESS;

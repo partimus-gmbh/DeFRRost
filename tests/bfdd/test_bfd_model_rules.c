@@ -49,8 +49,8 @@ static const struct frr_yang_module_info frr_services_plain = {
 };
 
 static const struct frr_yang_module_info *const modules[] = {
-	&frr_interface_cli_info,	&frr_vrf_cli_info,   &ietf_key_chain_cli_info,
-	&ietf_key_chain_deviation_info, &frr_services_plain, &frr_bfd_cli_info,
+	&frr_interface_cli_info, &frr_vrf_cli_info, &frr_key_chain_nb_info,
+	&frr_services_plain,	 &frr_bfd_cli_info,
 };
 
 static int failed;
@@ -75,7 +75,7 @@ struct edit {
 #define DEL(x)	  { .xpath = (x), .del = true }
 #define END	  { .xpath = NULL }
 
-#define KC	    "/ietf-key-chain:key-chains/key-chain[name='KC']"
+#define KC	    "/frr-key-chain:key-chains/key-chain[name='KC']"
 #define PROF	    "/frr-bfd:bfd/profile[name='P1']"
 #define REFL	    "/frr-bfd:bfd/sbfd-reflector"
 #define L3(name)    "/frr-services:services/l3vpn[name='" name "']/frr-bfd:bfd"

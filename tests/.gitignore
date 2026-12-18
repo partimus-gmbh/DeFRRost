@@ -5,6 +5,7 @@ frr-northbound.proto
 frr_northbound*
 .pytest_cache
 /bfdd/test_bfd_hold
+/bfdd/test_dplane_keys
 /bfdd/test_sbfd_reflector_range
 /bgpd/test_allowas_rmap
 /bgpd/test_aspath
@@ -87,6 +88,8 @@ frr_northbound*
 /lib/northbound/test_owned_paths
 /lib/northbound/test_finish_object
 /lib/northbound/test_runtime_check
+/lib/northbound/test_local_apply
+/lib/northbound/test_roots_closed
 /lib/northbound/test_validate_on
 /lib/northbound/test_edit_undo
 /lib/northbound/test_default_flag

@@ -804,7 +804,6 @@ ctx_keywords = {
     "router pim6": {},
     "mpls ldp": {"address-family ": {"interface ": {}}},
     "l2vpn ": {"member pseudowire ": {}},
-    "key chain ": {"key ": {}},
     "vrf ": {},
     "interface ": {"link-params": {}},
     "pseudowire ": {},
@@ -1925,7 +1924,6 @@ def compare_context_objects(newconf, running):
     entries_to_del = []
     candidates_to_add = []
     area_stub_no_sum = r"area (\S+) stub no-summary"
-    deleted_keychains = []
 
     # Find contexts that are in newconf but not in running
     # Find contexts that are in running but not in newconf
@@ -1974,22 +1972,6 @@ def compare_context_objects(newconf, running):
             elif running_ctx_keys[0].startswith("router pim"):
                 for line in running_ctx.lines:
                     lines_to_del.append((running_ctx_keys, line))
-
-            # Check if key chain is being deleted:
-            # - If it is being deleted then avoid deleting its contexts
-            # - Else delete its configuration without removing the root node
-            elif (
-                running_ctx_keys[0].startswith("key chain ")
-                and len(running_ctx_keys) == 1
-            ):
-                deleted_keychains.append(running_ctx_keys[0])
-                lines_to_del.append((running_ctx_keys, None))
-            elif (
-                running_ctx_keys[0].startswith("key chain ")
-                and len(running_ctx_keys) > 1
-                and running_ctx_keys[0] in deleted_keychains
-            ):
-                continue
 
             elif running_ctx_keys[0].startswith("ip route") or running_ctx_keys[
                 0

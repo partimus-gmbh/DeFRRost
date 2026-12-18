@@ -41,7 +41,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import topotest
+from lib import system_config, topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import (
     create_address_on_interface,
@@ -1506,9 +1506,9 @@ def test_node_name_follows_the_hostname():
     rr = tgen.gears["rr"]
     r1 = tgen.gears["r1"]
     expect_r1_node_name(rr, "r1", "start")
-    config(r1, "configure terminal\nhostname edge1\n")
+    system_config.commit(r1, [system_config.name("edge1")])
     expect_r1_node_name(rr, "edge1", "hostname edge1")
-    config(r1, "configure terminal\nno hostname\n")
+    system_config.commit(r1, [system_config.delete("name")])
     expect_r1_node_name(rr, "r1", "no hostname")
 
 

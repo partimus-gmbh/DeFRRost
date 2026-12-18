@@ -717,22 +717,6 @@ def bfd_files(suite_dir):
                     yield path
 
 
-def key_chains(text):
-    "The key chains a file's classic text defines."
-    return [
-        line.split()[2]
-        for line in classic.text_lines(text)
-        if line.startswith("key chain ") and len(line.split()) == 3
-    ]
-
-
-def keychain_data(names):
-    "ietf-key-chain data for yanglint, the key chains by name."
-    if not names:
-        return {}
-    return {"ietf-key-chain:key-chains": {"key-chain": [{"name": n} for n in names]}}
-
-
 def section_json(text):
     "The YANG section of a converted file as JSON text, None without one."
     head, body, divider = conffile.split_text(text)
@@ -774,7 +758,7 @@ def cmd(args):
                 text = f.read()
             new, res = convert_text(text)
             if new is not None and yang_dirs and DIVIDER in new:
-                err = validate(new, text, yang_dirs)
+                err = validate(new, yang_dirs)
                 if err:
                     res.refusals.append((0, "", "yanglint: " + err.splitlines()[0]))
                     new = None
@@ -799,12 +783,10 @@ def cmd(args):
     return 0
 
 
-def validate(new, old, yang_dirs):
+def validate(new, yang_dirs):
     """yanglint's complaint about the converted section, None when it
-    validates. The key chains of the file's classic text are joined:
-    mgmtd holds them from that text."""
+    validates."""
     doc = json.loads(section_json(new))
-    doc.update(keychain_data(key_chains(old)))
     paths = []
     for d in yang_dirs:
         paths += ["-p", d]

@@ -1553,7 +1553,6 @@ of networks between the areas:
 
    !
    password ABCDEF
-   log file /var/log/frr/ospfd.log
    service advanced-vty
    !
    interface eth0
@@ -1620,9 +1619,7 @@ First, the :file:`zebra.conf` part:
      unrsv-bw 6 1.25e+06
      unrsv-bw 7 1.25e+06
      neighbor 192.168.2.2 as 65000
-      hostname HOSTNAME
       password PASSWORD
-      log file /var/log/zebra.log
       !
       interface eth0
        ip address 198.168.1.1/24
@@ -1662,9 +1659,7 @@ Then the :file:`ospfd.conf` itself:
 
 .. code-block:: frr
 
-   hostname HOSTNAME
    password PASSWORD
-   log file /var/log/ospfd.log
    !
    !
    interface eth0
