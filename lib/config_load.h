@@ -134,6 +134,23 @@ struct config_load_rx {
 	enum config_load_refusal refusal;
 };
 
+/* The frame word a line starts with */
+enum config_load_frame_kind {
+	CONFIG_LOAD_KIND_NONE,
+	CONFIG_LOAD_KIND_BEGIN,
+	CONFIG_LOAD_KIND_CHUNK,
+	CONFIG_LOAD_KIND_SUBMIT,
+};
+
+/*
+ * The frame a line is, by its first word: its bytes up to the first space,
+ * or up to the end when there is none, are exactly one of the three words.
+ * Every other byte is part of the word, white space and control bytes
+ * included. A line of a frame word is the codec's (config_load_rx_frame()),
+ * whatever its arguments; any other line is not.
+ */
+extern enum config_load_frame_kind config_load_frame_kind(const char *line);
+
 extern void config_load_rx_init(struct config_load_rx *rx);
 /* Drop the request, free the payload: the receiver is idle */
 extern void config_load_rx_reset(struct config_load_rx *rx);

@@ -234,6 +234,11 @@ size_t config_load_frame_submit(char *buf, const uint8_t *payload, size_t len)
 /* The frames, receiver's side                                         */
 /* ------------------------------------------------------------------ */
 
+enum config_load_frame_kind config_load_frame_kind(const char *line)
+{
+	return CONFIG_LOAD_KIND_NONE;
+}
+
 void config_load_rx_init(struct config_load_rx *rx)
 {
 	memset(rx, 0, sizeof(*rx));

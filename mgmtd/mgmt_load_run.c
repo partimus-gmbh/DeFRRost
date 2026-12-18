@@ -516,6 +516,17 @@ bool mgmt_load_frame_line(const char *line, bool *whole)
 	return false;
 }
 
+enum mgmt_load_line_class mgmt_load_line_class(const char *line)
+{
+	return MGMT_LOAD_LINE_OTHER;
+}
+
+enum mgmt_load_line_to mgmt_load_line_decide(bool enable, enum mgmt_load_vty_req req,
+					     enum mgmt_load_line_class cls)
+{
+	return MGMT_LOAD_TO_CLI;
+}
+
 bool mgmt_load_section_divider(const char *line, enum mgmt_load_mode mode, bool *replace)
 {
 	bool word;
