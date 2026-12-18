@@ -29,6 +29,8 @@
 #include "zebra/zapi_msg.h"
 #include "zebra/rib.h"
 #include "zebra/zebra_vxlan.h"
+#include "zebra/zebra_vxlan_if.h"
+#include "zebra/zebra_dvni_src.h"
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_trace.h"
@@ -2291,7 +2293,7 @@ static bool nexthop_keep_svd_if(const struct nexthop *nexthop)
 }
 
 /*
- * Downstream VNI and single-VXLAN device check.
+ * The search for the single-VXLAN device of a downstream VNI nexthop.
  *
  * A labeled EVPN nexthop needs a working single-VXLAN device. The label
  * itself stays the tenant VNI.
@@ -2305,12 +2307,12 @@ static bool nexthop_keep_svd_if(const struct nexthop *nexthop)
  *     L3VNI is not the route VNI.
  *  3. The nexthop already points at a working single-VXLAN device.
  *
- * If none of these is available, the nexthop stays inactive. The source
- * VRF SVI is not a safe fallback: traffic sent that way is encapsulated
- * with the source VRF's own L3VNI, and the remote VTEP drops it.
+ * A device found is set on the nexthop. What follows when none is, is
+ * dvni_src_decide()'s. The source VRF SVI is never used: traffic sent
+ * that way is encapsulated with the source VRF's own L3VNI, and the remote
+ * VTEP drops it.
  */
-static bool nexthop_set_evpn_dvni_svd(vrf_id_t re_vrf_id,
-				      struct nexthop *nexthop)
+static bool nexthop_find_evpn_dvni_svd(vrf_id_t re_vrf_id, struct nexthop *nexthop)
 {
 	struct zebra_l3vni *label_zl3vni;
 	vni_t nh_vni = 0;
@@ -2388,6 +2390,72 @@ static bool nexthop_set_evpn_dvni_svd(vrf_id_t re_vrf_id,
 	}
 
 	return false;
+}
+
+/* The family of the remote VTEP of an EVPN nexthop, AF_UNSPEC without one */
+static int nexthop_evpn_remote_family(const struct nexthop *nexthop)
+{
+	switch (nexthop->type) {
+	case NEXTHOP_TYPE_IPV4:
+	case NEXTHOP_TYPE_IPV4_IFINDEX:
+		return AF_INET;
+	case NEXTHOP_TYPE_IPV6:
+	case NEXTHOP_TYPE_IPV6_IFINDEX:
+		return IS_MAPPED_IPV6(&nexthop->gate.ipv6) ? AF_INET : AF_INET6;
+	case NEXTHOP_TYPE_IFINDEX:
+	case NEXTHOP_TYPE_BLACKHOLE:
+		break;
+	}
+	return AF_UNSPEC;
+}
+
+/*
+ * The VXLAN device and the tunnel source of a downstream VNI nexthop:
+ * the device the search finds, else what dvni_src_decide() allows, and
+ * the source from the device's endpoint (zebra_vxlan_if_endpoint()), the
+ * only place it is read from. Sets the device, the source and its status
+ * on the nexthop, returns whether the nexthop is active.
+ */
+static bool nexthop_set_evpn_dvni_svd(vrf_id_t re_vrf_id, struct nexthop *nexthop)
+{
+	struct dvni_src_facts facts = {};
+	struct dvni_src_outcome outcome;
+	struct zebra_vxlan_endpoint endpoint = {};
+	struct interface *ifp = NULL;
+	struct interface *sole = NULL;
+
+	facts.device_found = nexthop_find_evpn_dvni_svd(re_vrf_id, nexthop);
+	facts.vrf_has_l3vni = zl3vni_from_vrf(re_vrf_id) != NULL;
+	if (facts.device_found)
+		ifp = if_lookup_by_index(nexthop->ifindex, nexthop->vrf_id);
+	else if (!facts.vrf_has_l3vni) {
+		facts.svd_devices = zebra_vxlan_svd_count(&sole);
+		if (facts.svd_devices == 1)
+			ifp = sole;
+	}
+
+	if (ifp && zebra_vxlan_if_endpoint(ifp, &endpoint))
+		facts.local_family = ipaddr_family(&endpoint.source);
+	else
+		facts.local_family = AF_UNSPEC;
+	facts.remote_family = nexthop_evpn_remote_family(nexthop);
+
+	outcome = dvni_src_decide(&facts);
+
+	if (outcome.device == DVNI_DEVICE_SOLE_SVD) {
+		nexthop->ifindex = sole->ifindex;
+		nexthop->vrf_id = sole->vrf->vrf_id;
+	}
+	if (outcome.status == NEXTHOP_TUNNEL_SRC_SET)
+		nexthop->tunnel_src = endpoint.source;
+	nexthop->tunnel_src_status = outcome.status;
+
+	if (IS_ZEBRA_DEBUG_NHG_DETAIL)
+		zlog_debug("nexthop %pNHv D-VNI device %s, %s, tunnel source %s", nexthop,
+			   ifp ? ifp->name : "none", outcome.active ? "active" : "inactive",
+			   nexthop_tunnel_src_status2str(outcome.status));
+
+	return outcome.active;
 }
 
 /*
@@ -2641,6 +2709,8 @@ static int nexthop_active(struct nexthop *nexthop, struct nhg_hash_entry *nhe,
 	if ((nexthop->type == NEXTHOP_TYPE_IPV4)
 	    || (nexthop->type == NEXTHOP_TYPE_IPV6))
 		nexthop->ifindex = 0;
+	memset(&nexthop->tunnel_src, 0, sizeof(nexthop->tunnel_src));
+	nexthop->tunnel_src_status = NEXTHOP_TUNNEL_SRC_NONE;
 
 	UNSET_FLAG(nexthop->flags, NEXTHOP_FLAG_RECURSIVE);
 	nexthops_free(nexthop->resolved);
@@ -3249,6 +3319,46 @@ static bool nexthop_list_set_evpn_dvni(struct route_entry *re,
 }
 
 /*
+ * A downstream VNI nexthop's tunnel source or its status changed in this
+ * evaluation: one line. A nexthop that has a source from its first
+ * evaluation on says nothing.
+ */
+static void nexthop_tunnel_src_changed(const struct route_node *rn, const struct route_entry *re,
+				       const struct nexthop *nexthop,
+				       enum nexthop_tunnel_src_status prev_status,
+				       const struct ipaddr *prev_src)
+{
+	enum nexthop_tunnel_src_status status = nexthop->tunnel_src_status;
+	struct vrf *vrf;
+
+	if (status == prev_status && ipaddr_is_same(&nexthop->tunnel_src, prev_src))
+		return;
+	if (status == NEXTHOP_TUNNEL_SRC_NONE ||
+	    (prev_status == NEXTHOP_TUNNEL_SRC_NONE && status == NEXTHOP_TUNNEL_SRC_SET))
+		return;
+
+	vrf = vrf_lookup_by_id(re->vrf_id);
+	switch (status) {
+	case NEXTHOP_TUNNEL_SRC_SET:
+		zlog_info("%pRN vrf %s: EVPN nexthop %pNHv sends from tunnel source %pIA", rn,
+			  VRF_LOGNAME(vrf), nexthop, &nexthop->tunnel_src);
+		break;
+	case NEXTHOP_TUNNEL_SRC_NO_LOCAL_ADDRESS:
+	case NEXTHOP_TUNNEL_SRC_FAMILY_MISMATCH:
+		zlog_info("%pRN vrf %s: EVPN nexthop %pNHv sends without a tunnel source: %s", rn,
+			  VRF_LOGNAME(vrf), nexthop, nexthop_tunnel_src_status2text(status));
+		break;
+	case NEXTHOP_TUNNEL_SRC_NO_DEVICE:
+	case NEXTHOP_TUNNEL_SRC_AMBIGUOUS_DEVICE:
+		zlog_warn("%pRN vrf %s: EVPN nexthop %pNHv is inactive: %s", rn, VRF_LOGNAME(vrf),
+			  nexthop, nexthop_tunnel_src_status2text(status));
+		break;
+	case NEXTHOP_TUNNEL_SRC_NONE:
+		break;
+	}
+}
+
+/*
  * Process a list of nexthops, given an nhe, determining
  * whether each one is ACTIVE/installable at this time.
  */
@@ -3258,6 +3368,8 @@ static uint32_t nexthop_list_active_update(struct route_node *rn,
 					   bool is_backup)
 {
 	union g_addr prev_src;
+	struct ipaddr prev_tunnel_src;
+	enum nexthop_tunnel_src_status prev_tunnel_src_status;
 	unsigned int prev_active, new_active;
 	ifindex_t prev_index;
 	uint32_t counter = 0;
@@ -3282,6 +3394,8 @@ static uint32_t nexthop_list_active_update(struct route_node *rn,
 		prev_src = nexthop->rmap_src;
 		prev_active = CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE);
 		prev_index = nexthop->ifindex;
+		prev_tunnel_src = nexthop->tunnel_src;
+		prev_tunnel_src_status = nexthop->tunnel_src_status;
 
 		/* Include the containing nhe for primary nexthops: if there's
 		 * recursive resolution, we capture the backup info also.
@@ -3309,18 +3423,18 @@ static uint32_t nexthop_list_active_update(struct route_node *rn,
 		if (new_active)
 			counter++;
 
+		nexthop_tunnel_src_changed(rn, re, nexthop, prev_tunnel_src_status,
+					   &prev_tunnel_src);
+
 		/* Check for changes to the nexthop - set ROUTE_ENTRY_CHANGED */
-		if (prev_active != new_active ||
-		    prev_index != nexthop->ifindex ||
-		    ((nexthop->type >= NEXTHOP_TYPE_IFINDEX &&
-		      nexthop->type < NEXTHOP_TYPE_IPV6) &&
+		if (prev_active != new_active || prev_index != nexthop->ifindex ||
+		    prev_tunnel_src_status != nexthop->tunnel_src_status ||
+		    !ipaddr_is_same(&prev_tunnel_src, &nexthop->tunnel_src) ||
+		    ((nexthop->type >= NEXTHOP_TYPE_IFINDEX && nexthop->type < NEXTHOP_TYPE_IPV6) &&
 		     prev_src.ipv4.s_addr != nexthop->rmap_src.ipv4.s_addr) ||
-		    ((nexthop->type >= NEXTHOP_TYPE_IPV6 &&
-		      nexthop->type < NEXTHOP_TYPE_BLACKHOLE) &&
-		     !(IPV6_ADDR_SAME(&prev_src.ipv6,
-				      &nexthop->rmap_src.ipv6))) ||
-		    CHECK_FLAG(re->status, ROUTE_ENTRY_LABELS_CHANGED) ||
-		    vni_removed)
+		    ((nexthop->type >= NEXTHOP_TYPE_IPV6 && nexthop->type < NEXTHOP_TYPE_BLACKHOLE) &&
+		     !(IPV6_ADDR_SAME(&prev_src.ipv6, &nexthop->rmap_src.ipv6))) ||
+		    CHECK_FLAG(re->status, ROUTE_ENTRY_LABELS_CHANGED) || vni_removed)
 			SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
 	}
 

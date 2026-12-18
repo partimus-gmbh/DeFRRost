@@ -213,6 +213,58 @@ struct interface *zebra_vxlan_vni_device(vni_t vni, const struct interface *exce
 	return c.count == 1 && vni_device_eligible(c.ifp[0]) ? c.ifp[0] : NULL;
 }
 
+bool zebra_vxlan_if_endpoint(const struct interface *ifp, struct zebra_vxlan_endpoint *ep)
+{
+	const struct zebra_if *zif = ifp->info;
+	const struct zebra_l2info_vxlan *vxl;
+
+	if (!zif || zif->zif_type != ZEBRA_IF_VXLAN)
+		return false;
+	vxl = &zif->l2info.vxl;
+
+	if (vxl->link_other_ns)
+		ep->underlay_vrf_id = VRF_UNKNOWN;
+	else if (zif->link)
+		ep->underlay_vrf_id = zif->link->vrf->vrf_id;
+	else
+		ep->underlay_vrf_id = ifp->vrf->vrf_id;
+
+	memset(&ep->source, 0, sizeof(ep->source));
+	if (!ipaddr_is_zero(&vxl->vtep_ip))
+		ep->source = vxl->vtep_ip;
+
+	return true;
+}
+
+struct svd_count {
+	unsigned int count;
+	struct interface *first;
+};
+
+static int svd_count_ns(struct interface *ifp, void *arg)
+{
+	struct svd_count *c = arg;
+	struct zebra_if *zif = ifp->info;
+
+	if (!zif || !IS_ZEBRA_VXLAN_IF_SVD(zif) || !vni_device_eligible(ifp) ||
+	    !if_is_operative(ifp))
+		return ZNS_WALK_CONTINUE;
+	if (!c->count)
+		c->first = ifp;
+	c->count++;
+	return ZNS_WALK_CONTINUE;
+}
+
+unsigned int zebra_vxlan_svd_count(struct interface **first)
+{
+	struct svd_count c = {};
+
+	if (zrouter.evpn_vrf)
+		zebra_ns_ifp_walk_all(svd_count_ns, &c);
+	*first = c.first;
+	return c.count;
+}
+
 /*
  * Whether ifp may act on the EVPN object of vni, bound to bound: it is
  * the object's device, or the object has none and ifp alone carries vni
