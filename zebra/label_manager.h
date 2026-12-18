@@ -62,9 +62,6 @@ DECLARE_HOOK(lm_get_chunk,
 DECLARE_HOOK(lm_release_chunk,
 	     (struct zserv *client, uint32_t start, uint32_t end),
 	     (client, start, end));
-DECLARE_HOOK(lm_write_label_block_config,
-	     (struct vty *vty, struct zebra_vrf *zvrf),
-	     (vty, zvrf));
 DECLARE_HOOK(lm_cbs_inited, (), ());
 
 
@@ -75,9 +72,7 @@ void lm_client_connect_call(struct zserv *client, vrf_id_t vrf_id);
 void lm_get_chunk_call(struct label_manager_chunk **lmc, struct zserv *client,
 		       uint8_t keep, uint32_t size, uint32_t base,
 		       vrf_id_t vrf_id);
-void lm_release_chunk_call(struct zserv *client, uint32_t start,
-			   uint32_t end);
-int lm_write_label_block_config_call(struct vty *vty, struct zebra_vrf *zvrf);
+void lm_release_chunk_call(struct zserv *client, uint32_t start, uint32_t end);
 
 /* convenience function to allocate an lmc to be consumed by the above API */
 struct label_manager_chunk *
@@ -100,6 +95,7 @@ struct label_manager {
 };
 
 void label_manager_init(void);
+void lm_dynamic_block_set(uint32_t start, uint32_t end);
 void label_manager_terminate(void);
 
 struct label_manager_chunk *
@@ -107,6 +103,8 @@ assign_label_chunk(uint8_t proto, unsigned short instance, uint32_t session_id,
 		   uint8_t keep, uint32_t size, uint32_t base);
 int release_label_chunk(uint8_t proto, unsigned short instance,
 			uint32_t session_id, uint32_t start, uint32_t end);
+bool lm_free_range(const struct list *chunks, uint32_t lo, uint32_t hi, uint32_t size,
+		   uint32_t *start);
 int lm_client_disconnect_cb(struct zserv *client);
 int release_daemon_label_chunks(struct zserv *client);
 

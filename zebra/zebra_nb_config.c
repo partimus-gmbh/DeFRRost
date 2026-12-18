@@ -33,6 +33,9 @@
 #include "zebra/ipforward.h"
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_pbr.h"
+#include "zebra/zebra_mpls.h"
+#include "zebra/label_manager.h"
+#include "zebra/zebra_pw.h"
 #include "zebra/kernel_netlink.h"
 #include "lib/frrscript.h"
 
@@ -518,6 +521,269 @@ int zebra_on_rib_process_script_destroy(struct nb_cb_destroy_args *args)
 	return NB_OK;
 }
 #endif
+
+/*
+ * The static MPLS configuration of the default VRF. zebra applies each
+ * change at once, as far as its state allows: what it cannot apply yet
+ * (MPLS off in the kernel) it holds.
+ */
+
+/* The gateway of a nexthop at xpath below dnode, and its type */
+static enum nexthop_types_t zebra_mpls_gate(const struct lyd_node *dnode, const char *xpath,
+					    union g_addr *gate)
+{
+	struct ipaddr addr;
+
+	yang_dnode_get_ip(&addr, dnode, "%s", xpath);
+	memset(gate, 0, sizeof(*gate));
+	if (IS_IPADDR_V4(&addr)) {
+		gate->ipv4 = addr.ipaddr_v4;
+		return NEXTHOP_TYPE_IPV4;
+	}
+	gate->ipv6 = addr.ipaddr_v6;
+	return NEXTHOP_TYPE_IPV6;
+}
+
+/* A label of the static configuration, its explicit null for family */
+static mpls_label_t zebra_mpls_label(const struct lyd_node *dnode, int family)
+{
+	const char *label = yang_dnode_get_string(dnode, NULL);
+
+	if (strmatch(label, "implicit-null"))
+		return MPLS_LABEL_IMPLICIT_NULL;
+	if (strmatch(label, "explicit-null"))
+		return family == AF_INET ? MPLS_LABEL_IPV4_EXPLICIT_NULL
+					 : MPLS_LABEL_IPV6_EXPLICIT_NULL;
+	return strtoul(label, NULL, 10);
+}
+
+/*
+ * XPath: /frr-zebra:zebra/mpls/static-lsp
+ */
+int zebra_mpls_static_lsp_create(struct nb_cb_create_args *args)
+{
+	/* the out-label of each nexthop installs it */
+	return NB_OK;
+}
+
+int zebra_mpls_static_lsp_destroy(struct nb_cb_destroy_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	zebra_mpls_static_lsp_del(zebra_vrf_lookup_by_id(VRF_DEFAULT),
+				  yang_dnode_get_uint32(args->dnode, "in-label"),
+				  NEXTHOP_TYPE_BLACKHOLE, NULL, 0);
+
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/mpls/static-lsp/nexthop
+ */
+int zebra_mpls_static_lsp_nexthop_create(struct nb_cb_create_args *args)
+{
+	/* its out-label installs it */
+	return NB_OK;
+}
+
+int zebra_mpls_static_lsp_nexthop_destroy(struct nb_cb_destroy_args *args)
+{
+	enum nexthop_types_t gtype;
+	union g_addr gate;
+
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	gtype = zebra_mpls_gate(args->dnode, "address", &gate);
+	zebra_mpls_static_lsp_del(zebra_vrf_lookup_by_id(VRF_DEFAULT),
+				  yang_dnode_get_uint32(args->dnode, "../in-label"), gtype, &gate,
+				  0);
+
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/mpls/static-lsp/nexthop/out-label
+ */
+int zebra_mpls_static_lsp_nexthop_out_label_modify(struct nb_cb_modify_args *args)
+{
+	enum nexthop_types_t gtype;
+	union g_addr gate;
+	mpls_label_t in_label, out_label;
+
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	gtype = zebra_mpls_gate(args->dnode, "../address", &gate);
+	in_label = yang_dnode_get_uint32(args->dnode, "../../in-label");
+	out_label = zebra_mpls_label(args->dnode, gtype == NEXTHOP_TYPE_IPV4 ? AF_INET : AF_INET6);
+	if (zebra_mpls_static_lsp_add(zebra_vrf_lookup_by_id(VRF_DEFAULT), in_label, out_label,
+				      gtype, &gate, 0))
+		zlog_warn("static LSP in-label %u: a nexthop could not be added", in_label);
+
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/mpls
+ *
+ * The FEC bindings and the global label block of a commit are applied
+ * together, when all of them are known: which FEC holds which label is
+ * decided from the final set, and every label a FEC gives up is retired
+ * before any FEC takes its new one.
+ */
+void zebra_mpls_apply_finish(struct nb_cb_apply_finish_args *args)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+	uint32_t start = MPLS_DEFAULT_MIN_SRGB_LABEL;
+	uint32_t end = MPLS_DEFAULT_MAX_SRGB_LABEL;
+
+	if (!zvrf)
+		return;
+
+	if (yang_dnode_exists(args->dnode, "global-label-block")) {
+		start = yang_dnode_get_uint32(args->dnode, "global-label-block/start");
+		end = yang_dnode_get_uint32(args->dnode, "global-label-block/end");
+	}
+	zebra_mpls_label_block_set(zvrf, start, end);
+	zebra_mpls_fec_settle(zvrf);
+}
+
+/*
+ * XPath: /frr-zebra:zebra/mpls/fec-binding
+ */
+int zebra_mpls_fec_binding_create(struct nb_cb_create_args *args)
+{
+	/* its label binds it */
+	return NB_OK;
+}
+
+int zebra_mpls_fec_binding_destroy(struct nb_cb_destroy_args *args)
+{
+	struct prefix p;
+
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	yang_dnode_get_prefix(&p, args->dnode, "prefix");
+	zebra_mpls_static_fec_del(zebra_vrf_lookup_by_id(VRF_DEFAULT), &p);
+
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/mpls/fec-binding/label
+ */
+int zebra_mpls_fec_binding_label_modify(struct nb_cb_modify_args *args)
+{
+	struct prefix p;
+
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	yang_dnode_get_prefix(&p, args->dnode, "../prefix");
+	if (zebra_mpls_static_fec_add(zebra_vrf_lookup_by_id(VRF_DEFAULT), &p,
+				      zebra_mpls_label(args->dnode, p.family)))
+		zlog_warn("FEC %pFX: the label binding could not be added", &p);
+	/* the apply_finish of mpls applies it with the commit's other changes */
+
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/mpls/global-label-block
+ */
+int zebra_mpls_global_label_block_create(struct nb_cb_create_args *args)
+{
+	/* the apply_finish of mpls sets it */
+	return NB_OK;
+}
+
+int zebra_mpls_global_label_block_destroy(struct nb_cb_destroy_args *args)
+{
+	/* the apply_finish of mpls sets the default */
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/mpls/dynamic-label-block
+ */
+int zebra_mpls_dynamic_label_block_create(struct nb_cb_create_args *args)
+{
+	/* apply_finish sets it */
+	return NB_OK;
+}
+
+int zebra_mpls_dynamic_label_block_destroy(struct nb_cb_destroy_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	lm_dynamic_block_set(MPLS_LABEL_UNRESERVED_MIN, MPLS_LABEL_MAX);
+
+	return NB_OK;
+}
+
+void zebra_mpls_dynamic_label_block_apply_finish(struct nb_cb_apply_finish_args *args)
+{
+	lm_dynamic_block_set(yang_dnode_get_uint32(args->dnode, "start"),
+			     yang_dnode_get_uint32(args->dnode, "end"));
+}
+
+/*
+ * XPath: /frr-zebra:zebra/mpls/global-label-block/start,
+ * /frr-zebra:zebra/mpls/global-label-block/end (the apply_finish of mpls
+ * applies them) and the same of dynamic-label-block (the block's
+ * apply_finish applies them)
+ */
+int zebra_mpls_label_block_bound_modify(struct nb_cb_modify_args *args)
+{
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/mpls/pseudowire
+ */
+int zebra_mpls_pseudowire_create(struct nb_cb_create_args *args)
+{
+	/* apply_finish creates it */
+	return NB_OK;
+}
+
+int zebra_mpls_pseudowire_destroy(struct nb_cb_destroy_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	zebra_pw_static_del(yang_dnode_get_string(args->dnode, "name"));
+
+	return NB_OK;
+}
+
+void zebra_mpls_pseudowire_apply_finish(struct nb_cb_apply_finish_args *args)
+{
+	zebra_pw_static_apply(args->dnode);
+}
+
+/*
+ * XPath: /frr-zebra:zebra/mpls/pseudowire/labels and the leaves below a
+ * pseudowire: the pseudowire's apply_finish applies them
+ */
+int zebra_mpls_pseudowire_labels_create(struct nb_cb_create_args *args)
+{
+	return NB_OK;
+}
+
+int zebra_mpls_pseudowire_part_destroy(struct nb_cb_destroy_args *args)
+{
+	return NB_OK;
+}
+
+int zebra_mpls_pseudowire_part_modify(struct nb_cb_modify_args *args)
+{
+	return NB_OK;
+}
 
 /*
  * XPath: /frr-zebra:zebra/debugs/debug-events

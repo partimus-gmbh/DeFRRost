@@ -11,6 +11,7 @@
 
 #include <zebra/zebra_ns.h>
 #include <zebra/zebra_pw.h>
+#include <zebra/zebra_fec_label.h>
 #include <zebra/rtadv.h>
 #include <lib/vxlan.h>
 
@@ -113,13 +114,14 @@ struct zebra_vrf {
 
 	/* MPLS FEC binding table */
 	struct route_table *fec_table[AFI_MAX];
+	/* which FEC holds which label */
+	struct fec_label_book fec_labels;
 
 	/* MPLS Segment Routing Global block */
 	struct mpls_srgb mpls_srgb;
 
 	/* Pseudowires. */
 	struct zebra_pw_head pseudowires;
-	struct zebra_static_pw_head static_pseudowires;
 
 	struct zebra_rmap proto_rm[AFI_MAX][ZEBRA_ROUTE_MAX + 1];
 	struct zebra_rmap nht_rm[AFI_MAX][ZEBRA_ROUTE_MAX + 1];
