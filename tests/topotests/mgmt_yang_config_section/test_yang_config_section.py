@@ -2062,7 +2062,7 @@ if "-f" in args:
     if os.path.dirname(path) == RUNDIR:
         with open(RUNDIR + ".log", "a") as fh:
             fh.write("%s %o\n" % (name, stat.S_IMODE(os.stat(path).st_mode)))
-        if STOP and name.startswith("reload-yang"):
+        if STOP and "--load-mgmtd-replace" in args:
             open(RUNDIR + ".reached", "w").close()
             deadline = time.time() + 120
             while not os.path.exists(RUNDIR + ".release") and time.time() < deadline:
@@ -2073,17 +2073,22 @@ os.execv(VTYSH, [VTYSH] + args)
 
 
 def test_frr_reload_apply_files(tgen):
-    """The files a reload hands to vtysh -f, of lines to add, of lines to
-    delete and of the YANG section, are the owner's alone whatever the
-    umask, and none is left in the run directory, also when the reload is
-    interrupted while vtysh reads one."""
+    """The files a reload hands to vtysh -f, its copy of the file (for
+    mgmtd's share and the text) and those of the text's lines to add and to
+    delete, are the owner's alone whatever the umask, and none is left in
+    the run directory, also when the reload is interrupted while vtysh
+    loads mgmtd's share. A locator of zebra is text no daemon takes from
+    mgmtd: only the text stage adds and deletes it."""
     r1 = tgen.gears["r1"]
     wrapdir = "/tmp/vtysh-apply"
     rundir = "/tmp/reload-apply-run"
     text = text_part(r1)
-    line = BASE_TEXT_LINE + "\n"
-    assert line in text, text
-    more = text.replace(line, line + BASE_TEXT_LINE.replace("fe00", "fe01") + "\n", 1)
+    locator = ["configure terminal", "segment-routing", " srv6", "  locators"]
+    r1.vtysh_cmd("\n".join(locator + ["   locator LAF", "    prefix fcbb:aaaf:1::/48"]))
+    more = r1.vtysh_cmd("show running-config no-header")
+    more = more.partition("\n" + DIVIDER + "\n")[0]
+    r1.vtysh_cmd("\n".join(locator + ["   no locator LAF"]))
+    assert " locator LAF\n" in more, more
     new = copy(EXPECTED)
     new[MODULE]["l3vpn"].append({"name": "T31", "vrf": "t31"})
     files = []
@@ -2118,7 +2123,7 @@ def test_frr_reload_apply_files(tgen):
         seen = r1.cmd_raises("cat %s.log" % rundir).split("\n")
         seen = [line.split() for line in seen if line]
         kinds = {name.rsplit("-", 1)[0] for name, _ in seen}
-        assert {"reload", "reload-yang"} <= kinds, seen
+        assert {"reload", "reload-file"} <= kinds, seen
         assert any(kind.endswith("-del") for kind in kinds), seen
         assert all(mode == "600" for _, mode in seen), seen
         assert r1.cmd_raises("ls -A %s" % rundir) == "", seen
@@ -2154,6 +2159,7 @@ def test_frr_reload_apply_files(tgen):
         assert r1.cmd_raises("ls -A %s" % rundir) == "", (out, err)
         assert {MODULE: services(r1)} == EXPECTED
     finally:
+        r1.vtysh_cmd("\n".join(locator + ["   no locator LAF"]))
         r1.cmd(
             "rm -rf %s %s %s.log %s %s %s"
             % (wrapdir, rundir, rundir, reached, release, pidfile)
