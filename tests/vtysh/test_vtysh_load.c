@@ -12,6 +12,13 @@
  * and without a section behind it; the payload is read back and replayed
  * against the registered parents.
  *
+ * Run: every sequence of up to fourteen events from each pair of halves
+ * (a request or none, another half or none), over every event with
+ * payloads around the chunk size and the cap, every answer's result and
+ * the other half's statuses; every state meets every event. Checked: the
+ * frames, the retry, the other daemons' lines after the request's end,
+ * the exit of the two halves.
+ *
  * Reader: every sequence of up to five lines as the file reader takes
  * them, over an alphabet of eleven (a comment, another daemon's node,
  * mgmtd's lines entering, staying in and leaving nodes, a last line
@@ -119,6 +126,9 @@ static bool check_result(void)
 		{ "load-answer committed unchanged", VTYSH_LOAD_COMMITTED },
 		{ "load-answer committed-with-problems names=bgpd", VTYSH_LOAD_WITH_PROBLEMS },
 		{ "load-answer refused reason=dirty", VTYSH_LOAD_REFUSED },
+		{ "load-answer refused reason=dirty names=ripd,zebra", VTYSH_LOAD_REFUSED },
+		{ "load-answer committed-with-problems unchanged line=4",
+		  VTYSH_LOAD_WITH_PROBLEMS },
 		{ "load-answer busy holder=vty-3", VTYSH_LOAD_BUSY },
 		{ "load-answer busy", VTYSH_LOAD_UNKNOWN },
 		{ "load-answer done", VTYSH_LOAD_UNKNOWN },
@@ -645,6 +655,405 @@ static bool walk_read(void)
 	return ok;
 }
 
+/* ------------------------------------------------------------------ */
+/* The run                                                             */
+/* ------------------------------------------------------------------ */
+
+static const size_t run_lens[] = {
+	0,
+	1,
+	CONFIG_LOAD_CHUNK_MAX,
+	CONFIG_LOAD_CHUNK_MAX + 1,
+	2 * CONFIG_LOAD_CHUNK_MAX + 1,
+	CONFIG_LOAD_PAYLOAD_MAX,
+	CONFIG_LOAD_PAYLOAD_MAX + 1,
+};
+static const int run_statuses[] = {
+	CMD_SUCCESS, CMD_WARNING, CMD_ERR_NO_MATCH, CMD_ERR_INCOMPLETE, CMD_WARNING_CONFIG_FAILED,
+};
+
+#define RUN_EVENTS (array_size(run_lens) + 6 + VTYSH_LOAD_RESULT_COUNT + array_size(run_statuses))
+#define RUN_DEPTH  14
+
+static struct vtysh_load_ev run_events[RUN_EVENTS];
+static size_t run_nevents;
+
+static void run_events_make(void)
+{
+	for (size_t i = 0; i < array_size(run_lens); i++)
+		run_events[run_nevents++] = (struct vtysh_load_ev){
+			.kind = VTYSH_LOAD_EV_CAPTURED,
+			.len = run_lens[i],
+		};
+	run_events[run_nevents++].kind = VTYSH_LOAD_EV_CAPTURE_REFUSED;
+	run_events[run_nevents++].kind = VTYSH_LOAD_EV_CONNECTED;
+	run_events[run_nevents++].kind = VTYSH_LOAD_EV_UNSENT;
+	run_events[run_nevents++].kind = VTYSH_LOAD_EV_TAKEN;
+	run_events[run_nevents++].kind = VTYSH_LOAD_EV_GONE;
+	run_events[run_nevents++].kind = VTYSH_LOAD_EV_WAITED;
+	for (int r = 0; r < VTYSH_LOAD_RESULT_COUNT; r++)
+		run_events[run_nevents++] = (struct vtysh_load_ev){
+			.kind = VTYSH_LOAD_EV_ANSWER,
+			.result = r,
+		};
+	for (size_t i = 0; i < array_size(run_statuses); i++)
+		run_events[run_nevents++] = (struct vtysh_load_ev){
+			.kind = VTYSH_LOAD_EV_DELIVERED,
+			.status = run_statuses[i],
+		};
+}
+
+enum rncheck {
+	N_FRAMES,
+	N_NOTHING_REFUSED,
+	N_LINES_AFTER,
+	N_RETRY,
+	N_EXIT,
+	N_IGNORED,
+	N_ENDS,
+	N_COVERED,
+	N_COUNT,
+};
+
+static const char *const rncheck_names[N_COUNT] = {
+	"the frames are begin, each chunk in order, submit, and submit again only after busy",
+	"a refused capture or one over the cap writes no frame",
+	"the other daemons' lines come once, after the request's end, and only with another half",
+	"only a busy answer is sent again, after a wait, an unknown outcome never",
+	"the exit is the request's when it is not 0, else the other half's",
+	"an event the run does not wait for changes nothing",
+	"every run that does not loop on busy or chunks ends within the depth",
+	"every state meets every event",
+};
+static unsigned long rnhits[N_COUNT];
+static char rnfirst[N_COUNT][96];
+static bool covered[VTYSH_LOAD_S_COUNT][VTYSH_LOAD_EV_COUNT];
+
+struct run_trace {
+	bool request, other;
+	int n;
+	enum vtysh_load_action act[RUN_DEPTH + 2];
+	size_t sent[RUN_DEPTH + 2]; /* the run's sent with each action */
+	struct vtysh_load_ev ev[RUN_DEPTH + 1];
+};
+
+static void rnhit(enum rncheck c, const struct run_trace *t)
+{
+	if (!rnhits[c]++) {
+		int w = snprintfrr(rnfirst[c], sizeof(rnfirst[c]), "req %d other %d:", t->request,
+				   t->other);
+
+		for (int i = 0; i < t->n && w < (int)sizeof(rnfirst[c]) - 8; i++)
+			w += snprintfrr(rnfirst[c] + w, sizeof(rnfirst[c]) - w, " a%d/e%d",
+					t->act[i], t->ev[i].kind);
+	}
+}
+
+static bool run_same(const struct vtysh_load_run *a, const struct vtysh_load_run *b)
+{
+	return a->state == b->state && a->request == b->request && a->other == b->other &&
+	       a->chunks == b->chunks && a->sent == b->sent && a->retries == b->retries &&
+	       a->result == b->result && a->other_status == b->other_status && a->exit == b->exit;
+}
+
+/*
+ * The request's result from the trace, written from the contract: a
+ * capture refused or over the cap, a frame not written, a connection gone
+ * before the submit: not submitted. An answer before the submit: refused
+ * when it says so, else not understood. At the submit: its answer, busy
+ * retried below the bound; no answer: unknown.
+ */
+static bool predict_run(const struct run_trace *t, enum vtysh_load_result *result,
+			unsigned int *retries, int *other_status, bool *lines)
+{
+	bool at_submit;
+
+	*result = VTYSH_LOAD_RESULT_COUNT;
+	*retries = 0;
+	*other_status = -1;
+	*lines = false;
+	for (int i = 0; i < t->n; i++) {
+		const struct vtysh_load_ev *e = &t->ev[i];
+
+		at_submit = t->act[i] == VTYSH_LOAD_DO_SUBMIT;
+		switch (e->kind) {
+		case VTYSH_LOAD_EV_CAPTURED:
+			if (e->len > CONFIG_LOAD_PAYLOAD_MAX)
+				*result = VTYSH_LOAD_NOT_SUBMITTED;
+			break;
+		case VTYSH_LOAD_EV_CAPTURE_REFUSED:
+		case VTYSH_LOAD_EV_UNSENT:
+			*result = VTYSH_LOAD_NOT_SUBMITTED;
+			break;
+		case VTYSH_LOAD_EV_GONE:
+			*result = at_submit ? VTYSH_LOAD_UNKNOWN : VTYSH_LOAD_NOT_SUBMITTED;
+			break;
+		case VTYSH_LOAD_EV_TAKEN:
+			if (at_submit)
+				*result = VTYSH_LOAD_UNKNOWN;
+			break;
+		case VTYSH_LOAD_EV_ANSWER:
+			if (!at_submit)
+				*result = e->result == VTYSH_LOAD_REFUSED ? VTYSH_LOAD_REFUSED
+									  : VTYSH_LOAD_UNKNOWN;
+			else if (e->result == VTYSH_LOAD_NOT_SUBMITTED ||
+				 e->result == VTYSH_LOAD_RESULT_COUNT)
+				*result = VTYSH_LOAD_UNKNOWN;
+			else if (e->result != VTYSH_LOAD_BUSY || *retries >= VTYSH_LOAD_BUSY_BOUND)
+				*result = e->result;
+			break;
+		case VTYSH_LOAD_EV_WAITED:
+			(*retries)++;
+			break;
+		case VTYSH_LOAD_EV_DELIVERED:
+			*other_status = e->status;
+			*lines = true;
+			break;
+		case VTYSH_LOAD_EV_CONNECTED:
+		case VTYSH_LOAD_EV_COUNT:
+			break;
+		}
+	}
+	return *result != VTYSH_LOAD_RESULT_COUNT;
+}
+
+static int predict_status(bool request, int request_exit, bool other, int other_status)
+{
+	if (request && request_exit)
+		return request_exit;
+	if (other)
+		return other_status;
+	return request ? request_exit : 0;
+}
+
+/* A trace that ended: its frames, its lines and its exit */
+static void run_check_end(const struct run_trace *t, const struct vtysh_load_run *run)
+{
+	enum vtysh_load_result result;
+	unsigned int retries;
+	int other_status, nlines = 0, frames = 0, want;
+	bool lines, ended = false;
+	size_t chunk = 0, chunks = 0, len = 0;
+	bool refused = false;
+
+	predict_run(t, &result, &retries, &other_status, &lines);
+	for (int i = 0; i < t->n; i++)
+		if (t->ev[i].kind == VTYSH_LOAD_EV_CAPTURED)
+			len = t->ev[i].len;
+		else if (t->ev[i].kind == VTYSH_LOAD_EV_CAPTURE_REFUSED)
+			refused = true;
+	refused |= len > CONFIG_LOAD_PAYLOAD_MAX;
+	chunks = (len + CONFIG_LOAD_CHUNK_MAX - 1) / CONFIG_LOAD_CHUNK_MAX;
+
+	/* the frames: CAPTURE CONNECT BEGIN CHUNK{chunks} SUBMIT (WAIT SUBMIT)* */
+	for (int i = 0; i <= t->n; i++) {
+		enum vtysh_load_action a = t->act[i];
+		bool frame = a == VTYSH_LOAD_DO_BEGIN || a == VTYSH_LOAD_DO_CHUNK ||
+			     a == VTYSH_LOAD_DO_SUBMIT || a == VTYSH_LOAD_DO_CONNECT ||
+			     a == VTYSH_LOAD_DO_WAIT || a == VTYSH_LOAD_DO_CAPTURE;
+
+		if (frame && (ended || !t->request))
+			rnhit(N_LINES_AFTER, t);
+		if (a == VTYSH_LOAD_DO_LINES) {
+			nlines++;
+			ended = true;
+		}
+		if (a == VTYSH_LOAD_DO_BEGIN || a == VTYSH_LOAD_DO_CHUNK ||
+		    a == VTYSH_LOAD_DO_SUBMIT)
+			frames++;
+		if (refused && (a == VTYSH_LOAD_DO_CONNECT || frames))
+			rnhit(N_NOTHING_REFUSED, t);
+		if (a == VTYSH_LOAD_DO_CAPTURE && i != 0)
+			rnhit(N_FRAMES, t);
+		if (a == VTYSH_LOAD_DO_CONNECT && (i != 1 || t->act[0] != VTYSH_LOAD_DO_CAPTURE))
+			rnhit(N_FRAMES, t);
+		if (a == VTYSH_LOAD_DO_BEGIN && (i != 2 || t->act[1] != VTYSH_LOAD_DO_CONNECT))
+			rnhit(N_FRAMES, t);
+		if (a == VTYSH_LOAD_DO_CHUNK) {
+			if (t->sent[i] != chunk || i != 3 + (int)chunk || chunk >= chunks)
+				rnhit(N_FRAMES, t);
+			chunk++;
+		}
+		if (a == VTYSH_LOAD_DO_SUBMIT && !(i == 3 + (int)chunks && chunk == chunks) &&
+		    !(i > 0 && t->act[i - 1] == VTYSH_LOAD_DO_WAIT))
+			rnhit(N_FRAMES, t);
+		if (a == VTYSH_LOAD_DO_SUBMIT && i > 0 && t->act[i - 1] == VTYSH_LOAD_DO_WAIT &&
+		    (t->act[i - 2] != VTYSH_LOAD_DO_SUBMIT ||
+		     t->ev[i - 2].kind != VTYSH_LOAD_EV_ANSWER ||
+		     t->ev[i - 2].result != VTYSH_LOAD_BUSY))
+			rnhit(N_RETRY, t);
+		if (a == VTYSH_LOAD_DO_WAIT && (i == 0 || t->act[i - 1] != VTYSH_LOAD_DO_SUBMIT ||
+						t->ev[i - 1].kind != VTYSH_LOAD_EV_ANSWER ||
+						t->ev[i - 1].result != VTYSH_LOAD_BUSY))
+			rnhit(N_RETRY, t);
+	}
+	if (t->act[t->n] != VTYSH_LOAD_DO_EXIT)
+		return;
+	if (nlines != (t->other ? 1 : 0))
+		rnhit(N_LINES_AFTER, t);
+	if (t->request && !refused && (!frames || t->act[2] != VTYSH_LOAD_DO_BEGIN) &&
+	    t->ev[1].kind == VTYSH_LOAD_EV_CONNECTED)
+		rnhit(N_FRAMES, t);
+
+	want = predict_status(t->request, t->request ? predict_exit(result, retries).exit : 0,
+			      t->other, other_status);
+	if (run->exit != want || (t->request && run->result != result))
+		rnhit(N_EXIT, t);
+}
+
+static unsigned long run_ends, run_cut, run_steps;
+
+/* A busy answer retried, or more chunks than a short payload has */
+static bool run_loops(const struct run_trace *t)
+{
+	int chunks = 0;
+
+	for (int i = 0; i <= t->n; i++) {
+		if (t->act[i] == VTYSH_LOAD_DO_WAIT)
+			return true;
+		chunks += t->act[i] == VTYSH_LOAD_DO_CHUNK;
+	}
+	return chunks > 3;
+}
+
+static void run_walk(struct run_trace *t, const struct vtysh_load_run *run)
+{
+	if (t->act[t->n] == VTYSH_LOAD_DO_EXIT || t->n == RUN_DEPTH) {
+		if (t->act[t->n] == VTYSH_LOAD_DO_EXIT)
+			run_ends++;
+		else if (!run_loops(t))
+			rnhit(N_ENDS, t);
+		else
+			run_cut++;
+		run_check_end(t, run);
+		if (t->act[t->n] != VTYSH_LOAD_DO_EXIT)
+			return;
+	}
+	for (size_t e = 0; e < run_nevents; e++) {
+		struct vtysh_load_run next = *run;
+		enum vtysh_load_action a;
+
+		run_steps++;
+		a = vtysh_load_step(&next, &run_events[e]);
+		if (run->state < VTYSH_LOAD_S_COUNT && run_events[e].kind < VTYSH_LOAD_EV_COUNT)
+			covered[run->state][run_events[e].kind] = true;
+		if (a == VTYSH_LOAD_DO_NONE) {
+			if (!run_same(run, &next))
+				rnhit(N_IGNORED, t);
+			continue;
+		}
+		if (t->act[t->n] == VTYSH_LOAD_DO_EXIT) {
+			/* after the end nothing is waited for */
+			rnhit(N_IGNORED, t);
+			continue;
+		}
+		t->ev[t->n] = run_events[e];
+		t->act[++t->n] = a;
+		t->sent[t->n] = next.sent;
+		run_walk(t, &next);
+		t->n--;
+	}
+}
+
+/* A holder that never lets go: 600 waits through the run, then 1 */
+static void run_busy_bound(void)
+{
+	for (int other = 0; other < 2; other++) {
+		struct vtysh_load_run run;
+		struct vtysh_load_ev ev = { .kind = VTYSH_LOAD_EV_CAPTURED, .len = 5 };
+		enum vtysh_load_action a;
+		unsigned int waits = 0, steps = 0;
+		struct run_trace t = { .request = true, .other = other };
+
+		vtysh_load_run_init(&run, true, other);
+		a = vtysh_load_step(&run, &ev);
+		for (; a != VTYSH_LOAD_DO_EXIT && a != VTYSH_LOAD_DO_NONE && steps < 10000;
+		     steps++) {
+			switch (a) {
+			case VTYSH_LOAD_DO_CONNECT:
+				ev.kind = VTYSH_LOAD_EV_CONNECTED;
+				break;
+			case VTYSH_LOAD_DO_BEGIN:
+			case VTYSH_LOAD_DO_CHUNK:
+				ev.kind = VTYSH_LOAD_EV_TAKEN;
+				break;
+			case VTYSH_LOAD_DO_SUBMIT:
+				ev.kind = VTYSH_LOAD_EV_ANSWER;
+				ev.result = VTYSH_LOAD_BUSY;
+				break;
+			case VTYSH_LOAD_DO_WAIT:
+				waits++;
+				ev.kind = VTYSH_LOAD_EV_WAITED;
+				break;
+			case VTYSH_LOAD_DO_LINES:
+				ev.kind = VTYSH_LOAD_EV_DELIVERED;
+				ev.status = CMD_SUCCESS;
+				break;
+			case VTYSH_LOAD_DO_NONE:
+			case VTYSH_LOAD_DO_CAPTURE:
+			case VTYSH_LOAD_DO_EXIT:
+			case VTYSH_LOAD_DO_COUNT:
+				break;
+			}
+			a = vtysh_load_step(&run, &ev);
+		}
+		if (a != VTYSH_LOAD_DO_EXIT || waits != VTYSH_LOAD_BUSY_BOUND || run.exit != 1 ||
+		    run.result != VTYSH_LOAD_BUSY)
+			rnhit(N_RETRY, &t);
+	}
+}
+
+static bool walk_run(void)
+{
+	double t0 = seconds();
+	unsigned long hits_status = 0, pairs = 0, cover = 0;
+	bool ok = true;
+
+	run_events_make();
+	for (int request = 0; request < 2; request++)
+		for (int other = 0; other < 2; other++) {
+			struct run_trace t = { .request = request, .other = other };
+			struct vtysh_load_run run;
+
+			t.act[0] = vtysh_load_run_init(&run, request, other);
+			if (t.act[0] != (request ? VTYSH_LOAD_DO_CAPTURE
+					 : other ? VTYSH_LOAD_DO_LINES
+						 : VTYSH_LOAD_DO_EXIT))
+				rnhit(N_FRAMES, &t);
+			run_walk(&t, &run);
+		}
+	run_busy_bound();
+	for (int s = 0; s < VTYSH_LOAD_S_COUNT; s++)
+		for (int e = 0; e < VTYSH_LOAD_EV_COUNT; e++)
+			cover += covered[s][e];
+	if (cover != VTYSH_LOAD_S_COUNT * VTYSH_LOAD_EV_COUNT)
+		rnhits[N_COVERED]++;
+
+	/* every pair of the request's exit and the other half's status */
+	for (int request = 0; request < 2; request++)
+		for (int rexit = 0; rexit <= 3; rexit++)
+			for (int other = 0; other < 2; other++)
+				for (size_t s = 0; s < array_size(run_statuses); s++) {
+					pairs++;
+					if (vtysh_load_status(request, rexit, other,
+							      run_statuses[s]) !=
+					    predict_status(request, rexit, other, run_statuses[s]))
+						hits_status++;
+				}
+
+	printf("run: %d states x %d events covered %lu, %lu steps, %lu runs ended, %lu cut at depth %d, %lu status pairs, %.2f s\n",
+	       VTYSH_LOAD_S_COUNT, VTYSH_LOAD_EV_COUNT, cover, run_steps, run_ends, run_cut,
+	       RUN_DEPTH, pairs, seconds() - t0);
+	for (int c = 0; c < N_COUNT; c++) {
+		if (rnhits[c])
+			printf("  %s, broken %lu times, first: %s\n", rncheck_names[c], rnhits[c],
+			       rnfirst[c]);
+		ok &= report("run", rncheck_names[c], rnhits[c]);
+	}
+	ok &= report("run", "the exit of every pair of the two halves", hits_status);
+	return ok;
+}
+
 int main(void)
 {
 	bool ok = true;
@@ -652,6 +1061,7 @@ int main(void)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	ok &= walk_exit();
 	ok &= check_result();
+	ok &= walk_run();
 	ok &= walk_capture();
 	ok &= check_vrf_then_vni();
 	ok &= check_order();

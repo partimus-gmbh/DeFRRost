@@ -133,6 +133,91 @@ struct vtysh_load_next {
 /* After result, with retries the busy answers retried so far */
 extern struct vtysh_load_next vtysh_load_exit(enum vtysh_load_result result, unsigned int retries);
 
+/* ------------------------------------------------------------------ */
+/* The run of a load                                                   */
+/* ------------------------------------------------------------------ */
+
+/*
+ * One order for every entry: the input is read once, mgmtd's share is
+ * captured by a parse that sends nothing, the request is written on
+ * mgmtd's connection and answered, and only then do the other daemons get
+ * their lines, mgmtd left out, whatever the answer was. A run without a
+ * request (mgmtd left out of this vtysh) is the other half alone, a run
+ * without another half (--load-mgmtd-replace) the request alone.
+ *
+ * The caller does what each action says and steps the run with what came
+ * of it. An event the run does not wait for changes nothing.
+ */
+enum vtysh_load_state {
+	VTYSH_LOAD_S_CAPTURE, /* the parse that sends nothing */
+	VTYSH_LOAD_S_CONNECT, /* mgmtd's connection, held for the request */
+	VTYSH_LOAD_S_BEGIN,
+	VTYSH_LOAD_S_CHUNK,
+	VTYSH_LOAD_S_SUBMIT, /* the submit written, its answer read */
+	VTYSH_LOAD_S_BUSY,   /* waiting VTYSH_LOAD_BUSY_RETRY_MS to submit again */
+	VTYSH_LOAD_S_LINES,  /* the other daemons' lines */
+	VTYSH_LOAD_S_DONE,
+	VTYSH_LOAD_S_COUNT,
+};
+
+enum vtysh_load_action {
+	VTYSH_LOAD_DO_NONE, /* the event was not waited for */
+	VTYSH_LOAD_DO_CAPTURE,
+	VTYSH_LOAD_DO_CONNECT,
+	VTYSH_LOAD_DO_BEGIN,
+	VTYSH_LOAD_DO_CHUNK, /* the chunk numbered run->sent */
+	VTYSH_LOAD_DO_SUBMIT,
+	VTYSH_LOAD_DO_WAIT,
+	VTYSH_LOAD_DO_LINES,
+	VTYSH_LOAD_DO_EXIT, /* run->exit is vtysh's exit status */
+	VTYSH_LOAD_DO_COUNT,
+};
+
+enum vtysh_load_ev_kind {
+	VTYSH_LOAD_EV_CAPTURED,	       /* complete, len the payload's bytes */
+	VTYSH_LOAD_EV_CAPTURE_REFUSED, /* a line or the read refused it */
+	VTYSH_LOAD_EV_CONNECTED,
+	VTYSH_LOAD_EV_UNSENT, /* no connection, or not all of the frame was written */
+	VTYSH_LOAD_EV_TAKEN,  /* the frame was taken, no answer came with it */
+	VTYSH_LOAD_EV_ANSWER, /* an answer came, result its result */
+	VTYSH_LOAD_EV_GONE,   /* the frame was written, the connection went before its reply */
+	VTYSH_LOAD_EV_WAITED,
+	VTYSH_LOAD_EV_DELIVERED, /* the other half ended with status */
+	VTYSH_LOAD_EV_COUNT,
+};
+
+struct vtysh_load_ev {
+	enum vtysh_load_ev_kind kind;
+	size_t len;
+	enum vtysh_load_result result;
+	int status;
+};
+
+struct vtysh_load_run {
+	enum vtysh_load_state state;
+	bool request, other;	       /* the run's two halves */
+	size_t chunks, sent;	       /* the payload's chunks, those written */
+	unsigned int retries;	       /* busy answers retried */
+	enum vtysh_load_result result; /* the request's, once it ended */
+	int other_status;	       /* the other half's */
+	int exit;		       /* at VTYSH_LOAD_S_DONE */
+};
+
+/* A run with the halves given, and its first action */
+extern enum vtysh_load_action vtysh_load_run_init(struct vtysh_load_run *run, bool request,
+						  bool other);
+
+/* What came of the last action, and the next one */
+extern enum vtysh_load_action vtysh_load_step(struct vtysh_load_run *run,
+					      const struct vtysh_load_ev *ev);
+
+/*
+ * The exit status of a run: the request's (vtysh_load_exit()) when it is
+ * not 0, else the other half's status (CMD_*). A half the run does not
+ * have gives nothing.
+ */
+extern int vtysh_load_status(bool request, int request_exit, bool other, int other_status);
+
 #ifdef __cplusplus
 }
 #endif

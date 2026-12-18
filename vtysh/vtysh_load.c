@@ -215,3 +215,21 @@ struct vtysh_load_next vtysh_load_exit(enum vtysh_load_result result, unsigned i
 	}
 	return (struct vtysh_load_next){ .exit = 1 };
 }
+
+enum vtysh_load_action vtysh_load_run_init(struct vtysh_load_run *run, bool request, bool other)
+{
+	memset(run, 0, sizeof(*run));
+	run->request = request;
+	run->other = other;
+	return VTYSH_LOAD_DO_NONE;
+}
+
+enum vtysh_load_action vtysh_load_step(struct vtysh_load_run *run, const struct vtysh_load_ev *ev)
+{
+	return VTYSH_LOAD_DO_NONE;
+}
+
+int vtysh_load_status(bool request, int request_exit, bool other, int other_status)
+{
+	return -1;
+}
