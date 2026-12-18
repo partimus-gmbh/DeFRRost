@@ -37,7 +37,12 @@ CHECKS = [
     "reader, replayed, each of mgmtd's lines comes in its match node, then mgmtd is in vtysh's node after it, at the end in CONFIG_NODE",
     "reader, an unmatched line, a line that cannot be captured or a read that stopped early refuses for good",
     "reader, the divider goes in without its LF, the section's bytes as given",
+    "reader, a capture is complete only once its end was taken and nothing refused it",
     "input, one that holds a NUL byte is not loaded, any other is",
+    "preliminary, without a stop: enable, the await marker, configure, the start marker, the lines, a dry run without the markers",
+    "preliminary, after a stop at any command, enable included, nothing more is written: no marker, no configure, no line",
+    "preliminary, a configure not taken begins nothing",
+    "preliminary, the lines and a load not begun are ends, every run gets to one",
 ]
 
 for check in CHECKS:

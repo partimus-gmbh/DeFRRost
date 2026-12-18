@@ -10,10 +10,10 @@ vtysh reads the file once, captures mgmtd's share with a parse that sends
 nothing, submits it as one request and prints mgmtd's answer, the line
 "load-answer ...". Only then do the other daemons get their lines, mgmtd
 left out, whatever the answer was. Each case runs the real vtysh: `-f`
-with and without a fork (a merge), `copy FILE running-config` (a merge),
-`-b` (a replace), a file whose share changes nothing, and a file with a
-line no command matches (nothing is submitted, the other daemons still get
-their lines). `--load-mgmtd-replace -f` sends mgmtd's share alone as a
+with and without a fork (a merge), `-b` (a replace), a file whose share
+changes nothing, and a file with a line no command matches (nothing is
+submitted, the other daemons still get their lines). A load is one vtysh
+process: `copy FILE running-config` is no command. `--load-mgmtd-replace -f` sends mgmtd's share alone as a
 replace without its direct lines, exits 0, 2, 1 or 3, and takes no option
 that leaves mgmtd out. A file that holds a NUL byte is not loaded, as one
 that cannot be read.
@@ -148,11 +148,18 @@ def test_unmatched_line_submits_nothing(tgen):
         assert "evpn mh mac-holdtime %d" % holdtime in zebra, zebra
 
 
-def test_copy_is_one_request(tgen):
-    "`copy FILE running-config` merges mgmtd's share as one request."
+def test_copy_to_running_is_no_command(tgen):
+    """A load is one vtysh process: `copy FILE running-config` is no
+    command and loads nothing, `vtysh -f` loads the same file as one
+    request."""
     r1 = tgen.gears["r1"]
     path = write_file(r1, "f4.conf", lo_text("viacopy"))
     rc, out = vtysh_run(r1, "-c 'copy %s running-config'" % path)
+    assert rc != 0, out
+    assert "Unknown command" in out, out
+    assert answers(out) == [], out
+    assert descriptions(r1).get("lo") != "viacopy", descriptions(r1)
+    rc, out = vtysh_run(r1, "-f %s" % path)
     assert answers(out) == ["load-answer committed"], out
     assert rc == 0, out
     assert descriptions(r1).get("lo") == "viacopy", descriptions(r1)

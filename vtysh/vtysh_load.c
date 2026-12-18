@@ -170,6 +170,23 @@ void vtysh_load_capture_incomplete(struct vtysh_load_capture *c)
 	c->refused = true;
 }
 
+bool vtysh_load_capture_complete(const struct vtysh_load_capture *c)
+{
+	return !c->refused;
+}
+
+enum vtysh_load_pre vtysh_load_pre_next(enum vtysh_load_pre pre, bool dry_run, bool stopped,
+					int status)
+{
+	if (pre >= VTYSH_LOAD_PRE_LINES)
+		return pre;
+	if (pre == VTYSH_LOAD_PRE_CONFIGURE && (stopped || status != CMD_SUCCESS))
+		return VTYSH_LOAD_PRE_NOT_BEGUN;
+	if (pre == VTYSH_LOAD_PRE_START)
+		return VTYSH_LOAD_PRE_LINES;
+	return pre + 1;
+}
+
 enum vtysh_load_result vtysh_load_result(bool submitted, const char *answer)
 {
 	struct config_load_answer a;

@@ -108,6 +108,38 @@ extern bool vtysh_load_capture_file_section(struct vtysh_load_capture *c, unsign
 /* The read stopped before the end of the input: the load is not submitted */
 extern void vtysh_load_capture_incomplete(struct vtysh_load_capture *c);
 
+/*
+ * The capture is mgmtd's whole share: its end was taken and nothing
+ * refused it. A capture that never got to its end is not.
+ */
+extern bool vtysh_load_capture_complete(const struct vtysh_load_capture *c);
+
+/* ------------------------------------------------------------------ */
+/* The commands the file reader writes before the file's lines         */
+/* ------------------------------------------------------------------ */
+
+/*
+ * In this order, the markers left out of a dry run. After each the
+ * reader asks whether the load stopped: a stopped load writes nothing
+ * more, neither a marker nor configure, and none of the file's lines.
+ */
+enum vtysh_load_pre {
+	VTYSH_LOAD_PRE_ENABLE,
+	VTYSH_LOAD_PRE_AWAIT, /* the marker a daemon waiting for mgmtd's configuration takes */
+	VTYSH_LOAD_PRE_CONFIGURE,
+	VTYSH_LOAD_PRE_START,	  /* the start marker */
+	VTYSH_LOAD_PRE_LINES,	  /* the file's lines come now */
+	VTYSH_LOAD_PRE_NOT_BEGUN, /* the load stopped, or configure was not taken */
+	VTYSH_LOAD_PRE_COUNT,
+};
+
+/*
+ * The command after pre was written: stopped, whether the load stopped
+ * by then, status the command's status. LINES and NOT_BEGUN are the ends.
+ */
+extern enum vtysh_load_pre vtysh_load_pre_next(enum vtysh_load_pre pre, bool dry_run, bool stopped,
+					       int status);
+
 /* ------------------------------------------------------------------ */
 /* The answer                                                          */
 /* ------------------------------------------------------------------ */

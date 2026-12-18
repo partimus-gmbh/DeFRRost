@@ -25,7 +25,12 @@
  * without its LF, an unmatched line, a line that cannot be captured),
  * ended at the text's end, by a section or by a read that stopped early;
  * the payload is compared with the one fed line by line and replayed
- * against vtysh's node after each line.
+ * against vtysh's node after each line, and a capture counts as complete
+ * only after its end.
+ *
+ * Preliminary: every command the file reader writes before the file's
+ * lines, with and without a dry run, stopped or not, by each status, and
+ * every run of them from enable.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -465,6 +470,7 @@ enum rcheck {
 	R_FOLLOWS,
 	R_REFUSED,
 	R_SECTION,
+	R_COMPLETE,
 	R_COUNT,
 };
 
@@ -473,6 +479,7 @@ static const char *const rcheck_names[R_COUNT] = {
 	"replayed, each of mgmtd's lines comes in its match node, then mgmtd is in vtysh's node after it, at the end in CONFIG_NODE",
 	"an unmatched line, a line that cannot be captured or a read that stopped early refuses for good",
 	"the divider goes in without its LF, the section's bytes as given",
+	"a capture is complete only once its end was taken and nothing refused it",
 };
 
 static unsigned long rhits[R_COUNT];
@@ -605,10 +612,15 @@ static void run_read(const int *seq, int n, enum read_end end)
 	}
 	if (end == READ_INCOMPLETE)
 		vtysh_load_capture_incomplete(&c);
+	/* a read that never got to its end, as after a stop */
+	if (vtysh_load_capture_complete(&c))
+		rhit(R_COMPLETE, seq, n, end);
 	vtysh_load_capture_end(&c, parent);
 	if (end == READ_SECTION && vtysh_load_capture_file_section(&c, n + 1, "!! YANG\n", section,
 								   strlen(section)) == c.refused)
 		rhit(R_REFUSED, seq, n, end);
+	if (vtysh_load_capture_complete(&c) != !ref.refused)
+		rhit(R_COMPLETE, seq, n, end);
 
 	if (c.refused != ref.refused)
 		rhit(R_REFUSED, seq, n, end);
@@ -1226,6 +1238,114 @@ static bool check_input_whole(void)
 	return report("input", "one that holds a NUL byte is not loaded, any other is", hits);
 }
 
+/* ------------------------------------------------------------------ */
+/* The commands before the file's lines                                */
+/* ------------------------------------------------------------------ */
+
+static const int pre_statuses[] = { CMD_SUCCESS, CMD_WARNING, CMD_WARNING_CONFIG_FAILED };
+
+enum pcheck {
+	P_ORDER,
+	P_STOP,
+	P_CONFIGURE,
+	P_ENDS,
+	P_COUNT,
+};
+
+static const char *const pcheck_names[P_COUNT] = {
+	"without a stop: enable, the await marker, configure, the start marker, the lines, a dry run without the markers",
+	"after a stop at any command, enable included, nothing more is written: no marker, no configure, no line",
+	"a configure not taken begins nothing",
+	"the lines and a load not begun are ends, every run gets to one",
+};
+
+static unsigned long phits[P_COUNT];
+
+/* The contract, written here: the command after pre */
+static enum vtysh_load_pre predict_pre(enum vtysh_load_pre pre, bool dry_run, bool stopped,
+				       int status, enum pcheck *rule)
+{
+	*rule = P_ENDS;
+	if (pre == VTYSH_LOAD_PRE_LINES || pre == VTYSH_LOAD_PRE_NOT_BEGUN)
+		return pre;
+	*rule = P_STOP;
+	if (stopped)
+		return VTYSH_LOAD_PRE_NOT_BEGUN;
+	*rule = P_ORDER;
+	switch (pre) {
+	case VTYSH_LOAD_PRE_ENABLE:
+		return dry_run ? VTYSH_LOAD_PRE_CONFIGURE : VTYSH_LOAD_PRE_AWAIT;
+	case VTYSH_LOAD_PRE_AWAIT:
+		return VTYSH_LOAD_PRE_CONFIGURE;
+	case VTYSH_LOAD_PRE_CONFIGURE:
+		if (status != CMD_SUCCESS) {
+			*rule = P_CONFIGURE;
+			return VTYSH_LOAD_PRE_NOT_BEGUN;
+		}
+		return dry_run ? VTYSH_LOAD_PRE_LINES : VTYSH_LOAD_PRE_START;
+	case VTYSH_LOAD_PRE_START:
+		return VTYSH_LOAD_PRE_LINES;
+	case VTYSH_LOAD_PRE_LINES:
+	case VTYSH_LOAD_PRE_NOT_BEGUN:
+	case VTYSH_LOAD_PRE_COUNT:
+		break;
+	}
+	return VTYSH_LOAD_PRE_COUNT;
+}
+
+/*
+ * Every run from enable: at each command the load stops or not (once
+ * stopped it stays so) and the command answers with each status. Nothing
+ * is written after the command at which it stopped.
+ */
+static void walk_pre_from(enum vtysh_load_pre pre, bool dry_run, bool stopped, int depth)
+{
+	if (pre == VTYSH_LOAD_PRE_LINES || pre == VTYSH_LOAD_PRE_NOT_BEGUN)
+		return;
+	if (depth > VTYSH_LOAD_PRE_LINES) {
+		phits[P_ENDS]++;
+		return;
+	}
+	for (int stop = stopped; stop < 2; stop++)
+		for (size_t s = 0; s < array_size(pre_statuses); s++) {
+			enum vtysh_load_pre next = vtysh_load_pre_next(pre, dry_run, stop,
+								       pre_statuses[s]);
+
+			if (stop && next != VTYSH_LOAD_PRE_NOT_BEGUN)
+				phits[P_STOP]++;
+			if (dry_run &&
+			    (next == VTYSH_LOAD_PRE_AWAIT || next == VTYSH_LOAD_PRE_START))
+				phits[P_ORDER]++;
+			walk_pre_from(next, dry_run, stop, depth + 1);
+		}
+}
+
+static bool check_pre(void)
+{
+	unsigned long cases = 0;
+	bool ok = true;
+
+	for (int pre = 0; pre < VTYSH_LOAD_PRE_COUNT; pre++)
+		for (int dry = 0; dry < 2; dry++)
+			for (int stop = 0; stop < 2; stop++)
+				for (size_t s = 0; s < array_size(pre_statuses); s++) {
+					enum pcheck rule;
+					enum vtysh_load_pre want =
+						predict_pre(pre, dry, stop, pre_statuses[s], &rule);
+
+					cases++;
+					if (vtysh_load_pre_next(pre, dry, stop, pre_statuses[s]) !=
+					    want)
+						phits[rule]++;
+				}
+	for (int dry = 0; dry < 2; dry++)
+		walk_pre_from(VTYSH_LOAD_PRE_ENABLE, dry, false, 0);
+	printf("preliminary commands: %lu cases\n", cases);
+	for (int c = 0; c < P_COUNT; c++)
+		ok &= report("preliminary", pcheck_names[c], phits[c]);
+	return ok;
+}
+
 int main(void)
 {
 	bool ok = true;
@@ -1240,5 +1360,6 @@ int main(void)
 	ok &= check_order();
 	ok &= walk_read();
 	ok &= check_input_whole();
+	ok &= check_pre();
 	return ok ? 0 : 1;
 }
