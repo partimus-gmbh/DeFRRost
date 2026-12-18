@@ -24,6 +24,20 @@ tests_zebra_test_lm_plugin_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_lm_plugin_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_lm_plugin_LDADD = $(ZEBRA_TEST_LDADD)
 tests_zebra_test_lm_plugin_SOURCES = tests/zebra/test_lm_plugin.c
+# the book of scheduled RIB updates: which route types a waiting walk visits
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_rib_update
+endif
+tests_zebra_test_rib_update_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_rib_update_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_rib_update_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_rib_update_SOURCES = \
+	tests/zebra/test_rib_update.c \
+	zebra/zebra_rib_update.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_rib_update.py \
+	# end
 # the VXLAN device and tunnel source of a downstream VNI nexthop
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_dvni_src
