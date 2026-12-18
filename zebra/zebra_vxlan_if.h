@@ -136,9 +136,11 @@ struct zebra_vxlan_endpoint {
 extern bool zebra_vxlan_if_endpoint(const struct interface *ifp, struct zebra_vxlan_endpoint *ep);
 
 /*
- * The operative single VXLAN devices EVPN may send through, counted as
- * zebra_vxlan_vni_device() admits devices: how many, and in *first the
- * first one met (NULL with none). None while EVPN is off.
+ * The operative single VXLAN devices EVPN may send through: admitted as
+ * zebra_vxlan_vni_device() admits devices, and in the EVPN VRF, which for
+ * a VXLAN device is the VRF of its underlay (zebra_vxlan_if_endpoint()).
+ * How many, and in *first the first one met (NULL with none). None while
+ * EVPN is off.
  */
 extern unsigned int zebra_vxlan_svd_count(struct interface **first);
 
