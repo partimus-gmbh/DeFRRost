@@ -674,6 +674,8 @@ struct nb_callbacks {
  * with 'old_dnode' set, and no 'apply_finish' callback of an ancestor
  * runs for that change. Deleting the node calls it with 'deleted' set,
  * before the callbacks of surviving nodes, children before parents.
+ * The node and everything below it may omit create, modify and destroy
+ * callbacks. The node itself must have an 'apply_finish' callback.
  */
 #define F_NB_CB_FINISH_OBJECT 0x02
 

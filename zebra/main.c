@@ -50,6 +50,7 @@
 #include "zebra/zebra_srte.h"
 #include "zebra/zebra_srv6.h"
 #include "zebra/zebra_srv6_vty.h"
+#include "zebra/zebra_services.h"
 
 #define ZEBRA_PTM_SUPPORT
 
@@ -249,6 +250,8 @@ void zebra_finalize(struct event *dummy)
 
 	zebra_srv6_terminate();
 
+	zebra_services_terminate();
+
 	label_manager_terminate();
 
 	affinity_map_terminate();
@@ -300,6 +303,7 @@ static const struct frr_yang_module_info *const zebra_yang_modules[] = {
 	&frr_routing_info,
 	&frr_affinity_map_info,
 	&frr_zebra_route_map_info,
+	&frr_services_info,
 };
 
 FRR_DAEMON_INFO(zebra, ZEBRA,
@@ -327,6 +331,7 @@ static const char *const zebra_config_xpaths[] = {
 	"/frr-zebra:zebra",
 	"/frr-interface:lib",
 	"/frr-vrf:lib",
+	"/frr-services:services",
 };
 
 static const char *const zebra_oper_xpaths[] = {
@@ -334,6 +339,7 @@ static const char *const zebra_oper_xpaths[] = {
 	"/frr-interface:lib/interface",
 	"/frr-vrf:lib/vrf",
 	"/frr-zebra:zebra",
+	"/frr-services:services",
 };
 
 static const char *const zebra_rpc_xpaths[] = {
