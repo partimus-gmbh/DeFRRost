@@ -37,7 +37,7 @@ CHECKS = [
     "capture, a line not the last read, a line after the end, a section before it or on a read line refuse",
     "reader, the payload is mgmtd's lines alone, each without the LF it was read with",
     "reader, replayed, each of mgmtd's lines comes in its match node, then mgmtd is in vtysh's node after it, at the end in CONFIG_NODE",
-    "reader, an unmatched line, a line that cannot be captured or a read that stopped early refuses for good",
+    "reader, an unmatched line, a line whose handler failed, a line that cannot be captured or a read that stopped early refuses for good",
     "reader, the divider goes in without its LF, the section's bytes as given",
     "reader, a capture is complete only once its end was taken and nothing refused it",
     "input, one that holds a NUL byte is not loaded, any other is",

@@ -228,6 +228,22 @@ def test_mgmtd_replace_connects_to_mgmtd_alone(tgen):
     assert descriptions(r1).get("lo") == "unbroken", descriptions(r1)
 
 
+def test_mgmtd_replace_runs_no_handler_of_vtysh(tgen):
+    """The parse that captures mgmtd's share runs no handler of vtysh's
+    own but those that only move the node: `output file` in a file opens
+    nothing in a replace of mgmtd's share, and the replace commits."""
+    r1 = tgen.gears["r1"]
+    written = "/tmp/vtysh-output-file"
+    r1.cmd("rm -f " + written)
+    path = write_file(r1, "f7.conf", "output file %s\n" % written + lo_text("nofile"))
+    rc, out = vtysh_run(r1, "--load-mgmtd-replace -f %s" % path)
+    assert rc == 0, out
+    assert answers(out) == ["load-answer committed"], out
+    assert descriptions(r1).get("lo") == "nofile", descriptions(r1)
+    listed = r1.cmd("ls %s 2>&1" % written)
+    assert "No such file" in listed, "the capture opened the output file: " + listed
+
+
 def test_mgmtd_replace_not_submitted(tgen):
     """A line no command matches, or a file that cannot be read: nothing is
     submitted, the status is 1."""

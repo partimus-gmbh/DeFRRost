@@ -23,9 +23,10 @@
  * frame, with and without an answer line.
  *
  * Reader: every sequence of up to five lines as the file reader takes
- * them, over an alphabet of eleven (a comment, another daemon's node,
+ * them, over an alphabet of twelve (a comment, another daemon's node,
  * mgmtd's lines entering, staying in and leaving nodes, a last line
- * without its LF, an unmatched line, a line that cannot be captured),
+ * without its LF, an unmatched line, a line whose handler of vtysh's own
+ * failed, a line that cannot be captured),
  * ended at the text's end, by a section or by a read that stopped early;
  * the payload is compared with the one fed line by line and replayed
  * against vtysh's node after each line, and a capture counts as complete
@@ -456,6 +457,7 @@ static const struct read_event reads[] = {
 	{ "key chain B\n", VTYSH_LOAD_LINE_MGMTD, KEYCHAIN_KEY_NODE, KEYCHAIN_NODE },
 	{ "vni 100", VTYSH_LOAD_LINE_MGMTD, CONFIG_NODE, CONFIG_NODE },
 	{ "frobnicate\n", VTYSH_LOAD_LINE_UNMATCHED, CONFIG_NODE, CONFIG_NODE },
+	{ "banner motd file /x\n", VTYSH_LOAD_LINE_FAILED, CONFIG_NODE, CONFIG_NODE },
 	{ "a\nb\n", VTYSH_LOAD_LINE_MGMTD, CONFIG_NODE, CONFIG_NODE },
 };
 
@@ -480,7 +482,7 @@ enum rcheck {
 static const char *const rcheck_names[R_COUNT] = {
 	"the payload is mgmtd's lines alone, each without the LF it was read with",
 	"replayed, each of mgmtd's lines comes in its match node, then mgmtd is in vtysh's node after it, at the end in CONFIG_NODE",
-	"an unmatched line, a line that cannot be captured or a read that stopped early refuses for good",
+	"an unmatched line, a line whose handler failed, a line that cannot be captured or a read that stopped early refuses for good",
 	"the divider goes in without its LF, the section's bytes as given",
 	"a capture is complete only once its end was taken and nothing refused it",
 };
@@ -519,7 +521,7 @@ static void read_reference(struct vtysh_load_capture *ref, const int *seq, int n
 		char text[32];
 
 		vtysh_load_capture_read(ref, i + 1);
-		if (e->kind == VTYSH_LOAD_LINE_UNMATCHED)
+		if (e->kind == VTYSH_LOAD_LINE_UNMATCHED || e->kind == VTYSH_LOAD_LINE_FAILED)
 			ref->refused = true;
 		if (e->kind != VTYSH_LOAD_LINE_MGMTD)
 			continue;

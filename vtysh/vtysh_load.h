@@ -87,6 +87,7 @@ enum vtysh_load_line {
 	VTYSH_LOAD_LINE_OTHER,	   /* not mgmtd's: another daemon's, vtysh's alone, a comment */
 	VTYSH_LOAD_LINE_MGMTD,	   /* it matched, mgmtd takes it */
 	VTYSH_LOAD_LINE_UNMATCHED, /* no command matched it: the load is not submitted */
+	VTYSH_LOAD_LINE_FAILED, /* vtysh's own handler of it failed: the load is not submitted */
 };
 
 /*

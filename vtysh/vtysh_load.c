@@ -149,6 +149,7 @@ bool vtysh_load_capture_file_line(struct vtysh_load_capture *c, const enum node_
 	vtysh_load_capture_read(c, number);
 	switch (kind) {
 	case VTYSH_LOAD_LINE_OTHER:
+	case VTYSH_LOAD_LINE_FAILED:
 		break;
 	case VTYSH_LOAD_LINE_MGMTD:
 		return vtysh_load_capture_line(c, parent, number, file_text(c, line), match,
