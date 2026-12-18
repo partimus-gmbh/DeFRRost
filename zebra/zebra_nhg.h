@@ -420,9 +420,9 @@ struct route_entry; /* Forward ref to avoid circular includes */
 extern void nexthop_vrf_update(struct route_node *rn, struct route_entry *re, vrf_id_t vrf_id);
 
 /*
- * The endpoint of a single VXLAN device changed (zebra_vxlan_if_endpoint()):
- * the downstream VNI nexthops that leave through it resolve their tunnel
- * source again.
+ * A single VXLAN device came, went, changed its operative state or its
+ * endpoint (zebra_vxlan_if_endpoint()): downstream VNI nexthops choose
+ * their device and tunnel source again.
  */
 extern void zebra_nhg_vxlan_endpoint_changed(const struct interface *ifp);
 extern int nexthop_active_update(struct route_node *rn, struct route_entry *re,

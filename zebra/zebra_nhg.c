@@ -2295,8 +2295,8 @@ static bool nexthop_keep_svd_if(const struct nexthop *nexthop)
 void zebra_nhg_vxlan_endpoint_changed(const struct interface *ifp)
 {
 	if (IS_ZEBRA_DEBUG_NHG)
-		zlog_debug("%s: endpoint of %s changed, BGP routes resolve again", __func__,
-			   ifp->name);
+		zlog_debug("%s: single VXLAN device %s changed, BGP routes resolve again",
+			   __func__, ifp->name);
 
 	/*
 	 * Downstream VNI nexthops come from bgpd alone. A route re-resolves

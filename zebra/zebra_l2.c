@@ -347,6 +347,8 @@ void zebra_l2_vxlanif_add_update(struct interface *ifp,
 	if (add) {
 		memcpy(&zif->l2info.vxl, vxlan_info, sizeof(*vxlan_info));
 		zebra_vxlan_if_add(ifp);
+		if (IS_ZEBRA_VXLAN_IF_SVD(zif))
+			zebra_nhg_vxlan_endpoint_changed(ifp);
 		return;
 	}
 
@@ -422,6 +424,8 @@ void zebra_l2_vxlanif_del(struct interface *ifp)
 	zif = ifp->info;
 	assert(zif);
 
+	if (IS_ZEBRA_VXLAN_IF_SVD(zif))
+		zebra_nhg_vxlan_endpoint_changed(ifp);
 	zebra_vxlan_if_del(ifp);
 }
 
