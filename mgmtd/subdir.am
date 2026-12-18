@@ -17,7 +17,6 @@ clippy_scan += \
 lib_LTLIBRARIES += mgmtd/libmgmt_be_nb.la
 mgmtd_libmgmt_be_nb_la_SOURCES = \
 	mgmtd/mgmt_be_nb.c \
-	bfdd/bfd_key.c \
 	bfdd/bfd_model_rules.c \
 	bfdd/sbfd_reflector_range.c \
 	vrrpd/vrrp_cli.c \
@@ -115,9 +114,12 @@ mgmtd_mgmtd_LDADD = mgmtd/libmgmtd.a mgmtd/libmgmt_be_nb.la lib/libfrr.la $(LIBC
 
 if STATICD
 nodist_mgmtd_mgmtd_SOURCES += \
+	yang/frr-static.yang.c \
 	yang/frr-staticd.yang.c \
 	# end
 nodist_mgmtd_libmgmt_be_nb_la_SOURCES += \
+	staticd/static_model_plan.c \
+	staticd/static_model_rules.c \
 	staticd/static_vty.c \
 	# end
 endif

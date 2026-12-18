@@ -5100,6 +5100,8 @@ static int zclient_nexthop_update(ZAPI_CALLBACK_ARGS)
 		zlog_err("failed to decode nexthop update");
 		return -1;
 	}
+	/* the route is of the VRF the update is for, its next hops have their own */
+	route.vrf_id = vrf_id;
 
 	if (zclient->nexthop_update)
 		zclient->nexthop_update(vrf, &match, &route);
@@ -5230,11 +5232,15 @@ static void zclient_read(struct event *event)
 		zlog_debug("zclient %p command %s VRF %u", zclient,
 			   zserv_command_string(command), vrf_id);
 
+	if (zclient->message_hold)
+		zclient->message_hold(true);
 	if (!zclient->auxiliary && command < array_size(lib_handlers) &&
 	    lib_handlers[command])
 		lib_handlers[command](command, zclient, length, vrf_id);
 	if (command < zclient->n_handlers && zclient->handlers[command])
 		zclient->handlers[command](command, zclient, length, vrf_id);
+	if (zclient->message_hold)
+		zclient->message_hold(false);
 
 	if (zclient->sock < 0)
 		/* Connection was closed during packet processing. */

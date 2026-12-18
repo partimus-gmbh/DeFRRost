@@ -22,6 +22,7 @@ import functools
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter
 from lib.common_config import step
@@ -74,7 +75,6 @@ def tgen(request):
 
 
 def test_ospf_nssa_same_prefix_flush(tgen):
-
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
 
@@ -104,12 +104,13 @@ def test_ospf_nssa_same_prefix_flush(tgen):
     assert result is None, "Routes not present in r2 routing table"
 
     step("Remove 10.0.0.0/9 static route on R1")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         no ip route 10.0.0.0/9 Null0
         exit
-        """
+        """,
     )
 
     step("Verify 10.0.0.0/8 route remains on R2 and 10.0.0.0/9 is removed from R2")

@@ -32,12 +32,13 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib.static_sids import SID_LINE, sid_header
 from lock_lib import l3vpn, names, reset, routing
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
 DROP = "mgmt frontend test drop-connection %s"
-STAGED = "192.0.2.77/32"
+STAGED = "fcbb:bbbb:1:fe77::/64"
 CELLS = [
     (ds, engine)
     for ds in ("candidate", "running")
@@ -117,7 +118,7 @@ def drop(node, end):
 
 @pytest.mark.parametrize("end", ["client-end", "server-end"])
 def test_load_with_a_staged_line(tgen, end):
-    """A file load of a vtysh to mgmtd has staged a route of staticd, not
+    """A file load of a vtysh to mgmtd has staged a SID of staticd, not
     committed. The connection ends: mgmtd runs, the line is gone from the
     candidate, nothing holds a part of a datastore."""
     r1 = tgen.gears["r1"]
@@ -128,8 +129,9 @@ def test_load_with_a_staged_line(tgen, end):
         [
             "configure terminal file-lock",
             "XFRR_start_configuration",
-            "ip route %s blackhole" % STAGED,
-        ],
+        ]
+        + sid_header()
+        + [SID_LINE % STAGED],
     )
     try:
         wait(

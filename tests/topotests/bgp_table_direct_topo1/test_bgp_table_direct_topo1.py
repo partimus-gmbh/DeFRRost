@@ -26,6 +26,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 
 # Required to instantiate the topology builder class.
@@ -150,12 +151,13 @@ def test_route_change_convergence():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    tgen.gears["r1"].vtysh_cmd(
+    static_model.vtysh_cmd(
+        tgen.gears["r1"],
         """
         configure terminal
         no ip route 10.254.254.2/32 lo table 2000
         ip route 10.254.254.10/32 lo table 2000
-    """
+    """,
     )
 
     # Check R2

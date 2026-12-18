@@ -27,7 +27,9 @@ pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-ROUTE = "192.0.2.0/24"
+# the address of lo in r1/frr.conf
+ROUTE = "10.10.10.10/32"
+CONNECTED = "directly connected"
 ENDED = "The MD-CLI session of this vtysh ended"
 # mgmtd ends the connections of its vtys, then waits until they answer again
 DROP = (
@@ -79,9 +81,9 @@ def test_relative_line_after_lost_session(tgen):
     assert "\n[/show ip]\n" in res[1], res[1]
     # read against the place of a session that is gone: not run
     assert ENDED in res[3], res[3]
-    assert "blackhole" not in res[3], res[3]
+    assert CONNECTED not in res[3], res[3]
     # the new session runs the next line
-    assert ENDED not in res[4] and "blackhole" in res[4], res[4]
+    assert ENDED not in res[4] and CONNECTED in res[4], res[4]
 
 
 def test_unsent_commit_fails(tgen):

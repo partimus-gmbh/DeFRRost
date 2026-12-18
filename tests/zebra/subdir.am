@@ -159,6 +159,17 @@ tests_zebra_test_zebra_evpn_full_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_full.py \
 	# end
+# the order of a VRF's tables addressed by an explicit table id
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_otable
+endif
+tests_zebra_test_zebra_otable_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_otable_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_otable_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_otable_SOURCES = tests/zebra/test_zebra_otable.c
+EXTRA_DIST += \
+	tests/zebra/test_zebra_otable.py \
+	# end
 EXTRA_DIST += \
 	tests/zebra/test_zebra_pw_name.py \
 	tests/zebra/test_zebra_router_rules.py \

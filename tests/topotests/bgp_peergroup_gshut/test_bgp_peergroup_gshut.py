@@ -35,6 +35,7 @@ import sys
 import json
 import pytest
 import functools
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
@@ -772,14 +773,15 @@ def test_peer_group_graceful_shutdown_originated_routes():
     r3 = tgen.gears["r3"]
 
     logger.info("Configure R2 to originate routes (network, connected, static)")
-    r2.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r2,
         """
         configure terminal
         interface lo
         ip address 10.30.30.2/32
         exit
         ip route 10.20.20.2/32 Null0
-        """
+        """,
     )
     edit_ok(
         r2,
@@ -904,7 +906,8 @@ def test_peer_group_graceful_shutdown_originated_routes():
         "delete",
         "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
     )
-    r2.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r2,
         """
         configure terminal
         no ip route 10.20.20.2/32 Null0
@@ -912,7 +915,7 @@ def test_peer_group_graceful_shutdown_originated_routes():
         no ip address 10.30.30.2/32
         exit
         end
-        """
+        """,
     )
 
 

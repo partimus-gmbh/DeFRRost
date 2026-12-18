@@ -47,6 +47,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
@@ -154,7 +155,7 @@ def test_ospf_nssa_type7_recovery():
     # 2. Redistribute a static route while no forwarding address exists; the
     #    Type-7 origination attempt fails to build a forwarding address.
     logger.info("redistributing a static route while the interface is down")
-    r1.vtysh_cmd("configure terminal\nip route 10.20.40.0/24 Null0\nend")
+    static_model.vtysh_cmd(r1, "configure terminal\nip route 10.20.40.0/24 Null0\nend")
     _, result = topotest.run_and_expect(
         lambda: None if _fwd_addr_failures() >= 1 else "no FA failure yet",
         None,

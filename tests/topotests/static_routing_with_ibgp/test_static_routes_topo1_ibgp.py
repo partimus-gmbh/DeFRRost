@@ -682,11 +682,15 @@ def test_static_route_2nh_admin_dist_p0_tc_2_ibgp(request):
                 "static_routes": [
                     {
                         "network": NEXT_HOP_IP["nh1"][addr_type] + "/32",
-                        "next_hop": topo["routers"]["r2"]["links"]["r3"][addr_type],
+                        "next_hop": topo["routers"]["r2"]["links"]["r3"][
+                            addr_type
+                        ].split("/")[0],
                     },
                     {
                         "network": NEXT_HOP_IP["nh2"][addr_type] + "/32",
-                        "next_hop": topo["routers"]["r2"]["links"]["r3"][addr_type],
+                        "next_hop": topo["routers"]["r2"]["links"]["r3"][
+                            addr_type
+                        ].split("/")[0],
                     },
                 ]
             }

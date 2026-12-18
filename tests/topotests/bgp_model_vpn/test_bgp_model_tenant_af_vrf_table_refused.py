@@ -35,6 +35,7 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib import static_model
 from lib.mgmt_edit import config, edit_ok
 from tenant_af_lib import bgp_has, start, up, vtysh_json
 from tenant_lib import BGP, delete_vrf, make_vrf, wait_for
@@ -166,7 +167,7 @@ def test_the_default_vrf_routes_of_the_main_table(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    config(r1, "configure terminal\nip route %s blackhole\n" % STATIC)
+    static_model.config(r1, "configure terminal\nip route %s blackhole\n" % STATIC)
     edit_ok(
         r1,
         "merge",

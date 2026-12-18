@@ -17,6 +17,7 @@ lib_libfrr_la_SOURCES = \
 	lib/asn.c \
 	lib/base64.c \
 	lib/bfd.c \
+	lib/bfd_key.c \
 	lib/buffer.c \
 	lib/checksum.c \
 	lib/command.c \
@@ -211,6 +212,7 @@ nobase_pkginclude_HEADERS += \
 	lib/atomptr.h \
 	lib/base64.h \
 	lib/bfd.h \
+	lib/bfd_key.h \
 	lib/bitfield.h \
 	lib/buffer.h \
 	lib/checksum.h \

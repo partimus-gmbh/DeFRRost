@@ -15,23 +15,23 @@ engine's edits uncommitted in the candidate, or holds its locks, while the
 other engine commits:
 
 - a legacy command next to a global MD-CLI session with an edit not
-  committed: the route is applied, the MD-CLI edit stays in the candidate
+  committed: the SID is applied, the MD-CLI edit stays in the candidate
   and does not reach running;
 - a legacy command that a backend refuses next to such a session: the
   legacy part of the candidate goes back to running, the MD-CLI edit stays;
 - a legacy command next to an exclusive MD-CLI session: it is applied, the
   exclusive session's edit is not; a file loaded with vtysh -f meanwhile
   waits for the session and names it, and is applied once it left;
-- an MD-CLI commit while a legacy file load has a route pending: refused,
+- an MD-CLI commit while a legacy file load has a SID pending: refused,
   naming the load, which holds both engines from its start to its end; the
-  route is applied at the end of the load, the MD-CLI commit after it;
+  SID is applied at the end of the load, the MD-CLI commit after it;
 - a global MD-CLI edit while another session's commit waits for zebra:
   the edit is refused or survives the commit, it is never lost;
 - a frontend's implicit legacy commit refused because an MD-CLI commit
-  holds the datastores: its route leaves the candidate, a later legacy
+  holds the datastores: its SID leaves the candidate, a later legacy
   commit does not take it along;
-- a legacy file load whose end-of-file commit staticd refuses, by vtysh -f
-  and in a session that stays in the configuration mode: its routes leave
+- a legacy file load whose end-of-file commit zebra refuses, by vtysh -f
+  and in a session that stays in the configuration mode: its SIDs leave
   the candidate, a later legacy commit does not take them along, the
   session's YANG section is refused;
 - a file load refused while its session stays in the configuration mode:
@@ -40,7 +40,7 @@ other engine commits:
 - a file-lock session that ends without its end-of-file commit, by `end`
   or because vtysh is killed: its lines leave the candidate, a later legacy
   commit does not take them along;
-- a legacy command refused in the middle of its edits (a route with a
+- a legacy command refused in the middle of its edits (a SID with a
   label libyang refuses), as the first line of a file load, after a valid
   line and on a terminal: none of its edits stays in the candidate, the
   valid line is applied.
@@ -50,6 +50,7 @@ import base64
 import json
 import os
 import re
+import sys
 
 import pytest
 from lib import topotest
@@ -61,6 +62,16 @@ from lib.topolog import logger
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from lib.static_sids import SID_LINE, has_sid, sid_header, sid_lines, sid_text
+from lock_lib import sid_steps, sids_steps
+
+INTERFACES = "/frr-interface:lib"
+# a legacy command zebra refuses in its validation: a multicast address
+REFUSED = ["interface lo", "ip address 224.0.0.5/32", "exit"]
+REFUSAL = "invalid address 224.0.0.5/32"
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
@@ -115,26 +126,21 @@ def l3vpns(text):
     return [e["name"] for e in data.get(MODULE, {}).get("l3vpn", [])]
 
 
-def has_route(node, prefix):
-    out = json.loads(node.vtysh_cmd("show ip route %s json" % prefix))
-    return prefix in out
-
-
-def expect_route(node, prefix, present=True):
+def expect_sid(node, prefix, present=True):
     _, result = topotest.run_and_expect(
-        lambda: has_route(node, prefix), present, count=30, wait=1
+        lambda: has_sid(node, prefix), present, count=30, wait=1
     )
-    assert result == present, "%s: route %s %s" % (
+    assert result == present, "%s: SID %s %s" % (
         node.name,
         prefix,
         "missing" if present else "still there",
     )
 
 
-def no_route(node, prefix):
-    "Remove the static blackhole route to prefix."
-    node.vtysh_cmd("configure terminal\nno ip route %s blackhole" % prefix)
-    expect_route(node, prefix, False)
+def no_sid(node, prefix):
+    "Remove the static SID prefix."
+    node.vtysh_cmd("configure terminal\n" + sid_text(prefix, no=True))
+    expect_sid(node, prefix, False)
 
 
 def services(node, name="running"):
@@ -262,7 +268,7 @@ def test_legacy_commit_leaves_global_md_edits(tgen):
             {"send": "/!md-cli"},
             {"send": "edit-config global"},
             {"send": l3vpn("T40")},
-            legacy(["ip route 198.51.100.0/24 blackhole"]),
+            legacy(sid_lines("fcbb:bbbb:1:fe70::/64")),
             contents("running", ROOT),
             contents("candidate", ROOT),
             {"send": "discard"},
@@ -270,19 +276,19 @@ def test_legacy_commit_leaves_global_md_edits(tgen):
         ],
     )
     assert not rejections(res[3]), res[3]
-    expect_route(r1, "198.51.100.0/24")
+    expect_sid(r1, "fcbb:bbbb:1:fe70::/64")
     assert "T40" not in l3vpns(res[4]), (
         "a legacy commit took the MD-CLI edit: " + res[4]
     )
     assert "T40" in l3vpns(res[5]), "the MD-CLI edit left the candidate: " + res[5]
     assert services(r1) == {}
     assert services(r1, "candidate") == {}
-    no_route(r1, "198.51.100.0/24")
+    no_sid(r1, "fcbb:bbbb:1:fe70::/64")
 
 
 def test_refused_legacy_commit_keeps_md_edits(tgen):
-    """A legacy command that staticd refuses (a gateway next to the
-    blackhole of 192.0.2.0/24) puts the legacy modules of the candidate back
+    """A legacy command that zebra refuses (a multicast address on lo) puts
+    the legacy modules of the candidate back
     to running, and leaves the edit of a global MD-CLI session alone."""
     r1 = tgen.gears["r1"]
     res = terminal(
@@ -291,15 +297,15 @@ def test_refused_legacy_commit_keeps_md_edits(tgen):
             {"send": "/!md-cli"},
             {"send": "edit-config global"},
             {"send": l3vpn("T41")},
-            legacy(["ip route 192.0.2.0/24 10.10.10.1"]),
+            legacy(REFUSED),
             contents("candidate", ROOT),
-            contents("running", ROUTING),
-            contents("candidate", ROUTING),
+            contents("running", INTERFACES),
+            contents("candidate", INTERFACES),
             {"send": "discard"},
             {"send": "quit-config"},
         ],
     )
-    assert "blackhole and non-blackhole" in res[3], res[3]
+    assert REFUSAL in res[3], res[3]
     assert "T41" in l3vpns(res[4]), (
         "a refused legacy commit dropped the MD-CLI edit: " + res[4]
     )
@@ -332,7 +338,10 @@ def test_exclusive_md_leaves_legacy_free(tgen):
     its load: it waits for the session, names it, and is applied once the
     session left."""
     r1 = tgen.gears["r1"]
-    r1.cmd_raises("printf 'ip route 203.0.113.0/24 blackhole\\n' > /tmp/legacy.conf")
+    r1.cmd_raises(
+        "printf '%s' > /tmp/legacy.conf"
+        % sid_text("fcbb:bbbb:1:fe71::/64").replace("\n", "\\n")
+    )
     out = "/tmp/legacy-load.out"
     start = (
         "rm -f {0}; setsid sh -c 'timeout 120 vtysh -f /tmp/legacy.conf > {0} 2>&1;"
@@ -353,7 +362,7 @@ def test_exclusive_md_leaves_legacy_free(tgen):
             {"send": "/!md-cli"},
             {"send": "edit-config exclusive"},
             {"send": l3vpn("T42")},
-            legacy(["ip route 198.51.100.0/24 blackhole"]),
+            legacy(sid_lines("fcbb:bbbb:1:fe70::/64")),
             HOLDERS,
             {"shell": start},
             {"shell": waiting},
@@ -364,7 +373,7 @@ def test_exclusive_md_leaves_legacy_free(tgen):
     )
     assert "Exclusive mode" in res[1], res[1]
     assert not rejections(res[3]), res[3]
-    expect_route(r1, "198.51.100.0/24")
+    expect_sid(r1, "fcbb:bbbb:1:fe70::/64")
     holder = holder_of(res[4], "md-cli")
     assert holder is not None, "the exclusive session holds no lock:\n" + res[4]
     assert "exit=" not in res[6], (
@@ -376,18 +385,18 @@ def test_exclusive_md_leaves_legacy_free(tgen):
     )
     assert "T42" not in l3vpns(res[7]), res[7]
     assert "exit=0" in res[9], res[9]
-    expect_route(r1, "203.0.113.0/24")
+    expect_sid(r1, "fcbb:bbbb:1:fe71::/64")
     assert services(r1) == {}
     assert services(r1, "candidate") == {}
     r1.cmd("rm -f %s /tmp/legacy.conf" % out)
-    no_route(r1, "198.51.100.0/24")
-    no_route(r1, "203.0.113.0/24")
+    no_sid(r1, "fcbb:bbbb:1:fe70::/64")
+    no_sid(r1, "fcbb:bbbb:1:fe71::/64")
 
 
 def test_md_commit_next_to_legacy_file_load(tgen):
-    """A legacy file load has a route pending: an MD-CLI commit meanwhile is
+    """A legacy file load has a SID pending: an MD-CLI commit meanwhile is
     refused and names the load's session, the end of the file load applies
-    the route, and the MD-CLI commit takes after the load."""
+    the SID, and the MD-CLI commit takes after the load."""
     r1 = tgen.gears["r1"]
     md_commit = (
         "vtysh -c '/!md-cli' -c 'edit-config exclusive' -c '%s'"
@@ -398,7 +407,9 @@ def test_md_commit_next_to_legacy_file_load(tgen):
         [
             {"send": "configure terminal file-lock"},
             {"send": "XFRR_start_configuration"},
-            {"send": "ip route 198.51.100.0/24 blackhole"},
+        ]
+        + sid_steps("fcbb:bbbb:1:fe70::/64")
+        + [
             HOLDERS,
             {"shell": md_commit},
             contents("running", ROUTING),
@@ -406,17 +417,19 @@ def test_md_commit_next_to_legacy_file_load(tgen):
             {"send": "end"},
         ],
     )
-    load = holder_of(res[3], "legacy-cli")
-    assert load is not None, "the load holds no lock:\n" + res[3]
-    assert rejections(res[4]), "the MD-CLI commit was not refused:\n" + res[4]
-    assert str(load) in res[4], "the refusal does not name the load %s:\n%s" % (
+    load = holder_of(res[9], "legacy-cli")
+    assert load is not None, "the load holds no lock:\n" + res[9]
+    assert rejections(res[10]), "the MD-CLI commit was not refused:\n" + res[10]
+    assert str(load) in res[10], "the refusal does not name the load %s:\n%s" % (
         load,
-        res[4],
+        res[10],
     )
     assert services(r1) == {}, services(r1)
-    assert "198.51.100.0/24" not in res[5], "an MD-CLI commit took the pending route"
-    assert not rejections(res[6]), res[6]
-    expect_route(r1, "198.51.100.0/24")
+    assert (
+        "fcbb:bbbb:1:fe70::/64" not in res[11]
+    ), "an MD-CLI commit took the pending SID"
+    assert not rejections(res[12]), res[12]
+    expect_sid(r1, "fcbb:bbbb:1:fe70::/64")
 
     out = r1.cmd(md_commit)
     assert not rejections(out), out
@@ -431,7 +444,7 @@ def test_md_commit_next_to_legacy_file_load(tgen):
         ],
     )
     assert services(r1) == {}
-    no_route(r1, "198.51.100.0/24")
+    no_sid(r1, "fcbb:bbbb:1:fe70::/64")
 
 
 def test_global_edit_during_commit(tgen):
@@ -483,16 +496,16 @@ def test_global_edit_during_commit(tgen):
 
 
 def test_refused_implicit_commit_put_back(tgen):
-    """A frontend stages a route with the legacy CLI's locks and commits it
+    """A frontend stages a SID with the legacy CLI's locks and commits it
     implicitly while an MD-CLI commit holds the datastores: the commit is
-    refused, the route leaves the candidate, and a later legacy command
-    commits its own route only."""
+    refused, the SID leaves the candidate, and a later legacy command
+    commits its own SID only."""
     r1 = tgen.gears["r1"]
-    refused, later = "198.51.100.77/32", "198.51.100.78/32"
-    r1.vtysh_cmd("configure terminal\nip route %s blackhole" % refused)
-    expect_route(r1, refused)
+    refused, later = "fcbb:bbbb:1:fe77::/64", "fcbb:bbbb:1:fe78::/64"
+    r1.vtysh_cmd("configure terminal\n" + sid_text(refused))
+    expect_sid(r1, refused)
     routing = json.dumps(datastore(r1, "running", ROUTING))
-    no_route(r1, refused)
+    no_sid(r1, refused)
 
     data = topotest.get_file(routing)
     script = topotest.get_file(FE_COMMIT)
@@ -529,14 +542,14 @@ def test_refused_implicit_commit_put_back(tgen):
 
     for name in ("candidate", "running"):
         out = json.dumps(datastore(r1, name, ROUTING))
-        assert refused not in out, "the refused route is in %s: %s" % (name, out)
-    r1.vtysh_cmd("configure terminal\nip route %s blackhole" % later)
-    expect_route(r1, later)
+        assert refused not in out, "the refused SID is in %s: %s" % (name, out)
+    r1.vtysh_cmd("configure terminal\n" + sid_text(later))
+    expect_sid(r1, later)
     out = json.dumps(datastore(r1, "running", ROUTING))
-    assert refused not in out, "a later legacy commit took the refused route: " + out
-    expect_route(r1, refused, False)
+    assert refused not in out, "a later legacy commit took the refused SID: " + out
+    expect_sid(r1, refused, False)
 
-    no_route(r1, later)
+    no_sid(r1, later)
     md_ok(
         r1,
         [
@@ -550,40 +563,39 @@ def test_refused_implicit_commit_put_back(tgen):
 
 
 def refused_load_gone(node, refused, later):
-    """The routes of a refused file load are in neither datastore, a later
-    legacy command commits its own route only, the RIB never gets them."""
+    """The SIDs of a refused file load are in neither datastore, a later
+    legacy command commits its own SID only, staticd never gets them."""
     for name in ("candidate", "running"):
         out = json.dumps(datastore(node, name, ROUTING))
         for prefix in refused:
-            assert prefix not in out, "the refused route %s is in %s: %s" % (
+            assert prefix not in out, "the refused SID %s is in %s: %s" % (
                 prefix,
                 name,
                 out,
             )
-    node.vtysh_cmd("configure terminal\nip route %s blackhole" % later)
-    expect_route(node, later)
+    node.vtysh_cmd("configure terminal\n" + sid_text(later))
+    expect_sid(node, later)
     out = json.dumps(datastore(node, "running", ROUTING))
     for prefix in refused:
         assert prefix not in out, "a later legacy commit took %s: %s" % (prefix, out)
-        expect_route(node, prefix, False)
-    no_route(node, later)
+        expect_sid(node, prefix, False)
+    no_sid(node, later)
 
 
 def test_refused_file_load_put_back(tgen):
-    """A legacy file load whose end-of-file commit staticd refuses (a
-    gateway next to the blackhole of 192.0.2.0/24) leaves candidate, running
-    and the RIB as they were before the load."""
+    """A legacy file load whose end-of-file commit zebra refuses (a
+    multicast address on lo) leaves candidate, running and staticd as they
+    were before the load."""
     r1 = tgen.gears["r1"]
-    refused = ["198.51.100.81/32", "198.51.100.82/32"]
-    r1.cmd_raises(
-        "printf 'ip route %s blackhole\\nip route %s blackhole\\n"
-        "ip route 192.0.2.0/24 10.10.10.1\\n' > /tmp/refused.conf" % tuple(refused)
-    )
+    refused = ["fcbb:bbbb:1:fe81::/64", "fcbb:bbbb:1:fe82::/64"]
+    text = "".join(sid_text(prefix) for prefix in refused)
+    text += "\n".join(REFUSED) + "\n"
+    r1.cmd_raises("printf '%s' > /tmp/refused.conf" % text.replace("\n", "\\n"))
     out = r1.cmd("timeout 60 vtysh -f /tmp/refused.conf 2>&1; echo exit=$?")
     logger.info("vtysh -f:\n%s", out)
-    assert "blackhole and non-blackhole" in out, out
+    assert REFUSAL in out, out
     assert "exit=0" not in out, out
-    refused_load_gone(r1, refused, "198.51.100.83/32")
+    refused_load_gone(r1, refused, "fcbb:bbbb:1:fe83::/64")
 
 
 def section_steps(name):
@@ -597,8 +609,8 @@ def section_steps(name):
 
 
 def file_load_refused(node, refused, name, during):
-    """A file-lock session stages the routes refused and a gateway next to
-    the blackhole of 192.0.2.0/24, which staticd refuses: the end-of-file
+    """A file-lock session stages the SIDs refused and a multicast address
+    on lo, which zebra refuses: the end-of-file
     commit is refused. The session sends a YANG section with l3vpn name
     next, which is refused, then the steps during run while the session is
     still in the configuration mode. The output of the steps during."""
@@ -606,15 +618,13 @@ def file_load_refused(node, refused, name, during):
         {"send": "configure terminal file-lock"},
         {"send": "XFRR_start_configuration"},
     ]
-    steps += [{"send": "ip route %s blackhole" % prefix} for prefix in refused]
-    steps += [
-        {"send": "ip route 192.0.2.0/24 10.10.10.1"},
-        {"send": "XFRR_end_configuration"},
-    ]
+    steps += sids_steps(refused)
+    steps += [{"send": line} for line in REFUSED]
+    steps += [{"send": "XFRR_end_configuration"}]
+    first = len(steps) - 1
     steps += section_steps(name)
     res = terminal(node, steps + during + [{"send": "end"}])
-    first = 3 + len(refused)
-    assert "blackhole and non-blackhole" in res[first], res[first]
+    assert REFUSAL in res[first], res[first]
     assert rejections(res[first + 2]), "the section was not refused:\n" + res[first + 2]
     assert (
         services(node) == {} and services(node, "candidate") == {}
@@ -623,13 +633,13 @@ def file_load_refused(node, refused, name, during):
 
 
 def test_refused_load_session_put_back(tgen):
-    """A file-lock session stages two routes and its end-of-file commit is
-    refused by staticd: candidate, running and the RIB are as they were
+    """A file-lock session stages two SIDs and its end-of-file commit is
+    refused by zebra: candidate, running and staticd are as they were
     before the load, and the session's YANG section is refused."""
     r1 = tgen.gears["r1"]
-    refused = ["198.51.100.84/32", "198.51.100.85/32"]
+    refused = ["fcbb:bbbb:1:fe84::/64", "fcbb:bbbb:1:fe85::/64"]
     file_load_refused(r1, refused, "T55", [])
-    refused_load_gone(r1, refused, "198.51.100.86/32")
+    refused_load_gone(r1, refused, "fcbb:bbbb:1:fe86::/64")
 
 
 def test_refused_load_releases_locks(tgen):
@@ -638,26 +648,26 @@ def test_refused_load_releases_locks(tgen):
     command is accepted right away: the refusal ended the load's hold on
     the datastores."""
     r1 = tgen.gears["r1"]
-    refused = ["198.51.100.87/32"]
-    other = "198.51.100.88/32"
+    refused = ["fcbb:bbbb:1:fe87::/64"]
+    other = "fcbb:bbbb:1:fe88::/64"
     res = file_load_refused(
         r1,
         refused,
         "T56",
         [
             {
-                "shell": "vtysh -c 'configure terminal' -c 'ip route %s blackhole';"
-                " echo status=$?" % other
+                "shell": "vtysh -c 'configure terminal' %s; echo status=$?"
+                % " ".join("-c '%s'" % line for line in sid_lines(other))
             },
         ],
     )
     assert "could not lock" not in res[0], res[0]
     assert "status=0" in res[0], res[0]
-    expect_route(r1, other)
+    expect_sid(r1, other)
     out = json.dumps(datastore(r1, "running", ROUTING))
-    assert other in out, "the other session's route is not in running: " + out
-    no_route(r1, other)
-    refused_load_gone(r1, refused, "198.51.100.89/32")
+    assert other in out, "the other session's SID is not in running: " + out
+    no_sid(r1, other)
+    refused_load_gone(r1, refused, "fcbb:bbbb:1:fe89::/64")
 
 
 def legacy_locked(node):
@@ -667,13 +677,13 @@ def legacy_locked(node):
 
 
 def file_lock_staged(node, staged, ending):
-    """A file-lock session stages the routes and ends with the steps ending,
+    """A file-lock session stages the SIDs and ends with the steps ending,
     without its end-of-file commit. The output of the steps."""
     steps = [
         {"send": "configure terminal file-lock"},
         {"send": "XFRR_start_configuration"},
     ]
-    steps += [{"send": "ip route %s blackhole" % prefix} for prefix in staged]
+    steps += sids_steps(staged)
     res = terminal(node, steps + ending)
     for text in res[: len(steps)]:
         assert "%" not in text, "a staged line was refused: " + text
@@ -682,31 +692,32 @@ def file_lock_staged(node, staged, ending):
 
 
 def test_file_lock_end_without_commit(tgen):
-    """A file-lock session stages two routes and leaves the configuration
-    mode with `end`, without XFRR_end_configuration: the routes are in
+    """A file-lock session stages two SIDs and leaves the configuration
+    mode with `end`, without XFRR_end_configuration: the SIDs are in
     neither datastore, and a later legacy commit does not take them."""
     r1 = tgen.gears["r1"]
-    staged = ["198.51.100.91/32", "198.51.100.92/32"]
+    staged = ["fcbb:bbbb:1:fe91::/64", "fcbb:bbbb:1:fe92::/64"]
     file_lock_staged(r1, staged, [{"send": "end"}])
-    refused_load_gone(r1, staged, "198.51.100.93/32")
+    refused_load_gone(r1, staged, "fcbb:bbbb:1:fe93::/64")
 
 
 def test_file_lock_killed_without_commit(tgen):
-    """A file-lock session stages two routes and its vtysh is killed (the
-    terminal ends it with SIGKILL after the last step): the routes are in
+    """A file-lock session stages two SIDs and its vtysh is killed (the
+    terminal ends it with SIGKILL after the last step): the SIDs are in
     neither datastore, and a later legacy commit does not take them."""
     r1 = tgen.gears["r1"]
-    staged = ["198.51.100.94/32", "198.51.100.95/32"]
+    staged = ["fcbb:bbbb:1:fe94::/64", "fcbb:bbbb:1:fe95::/64"]
     file_lock_staged(r1, staged, [])
-    refused_load_gone(r1, staged, "198.51.100.96/32")
+    refused_load_gone(r1, staged, "fcbb:bbbb:1:fe96::/64")
 
 
 def malformed(prefix):
-    "A route vtysh takes and libyang refuses at its last edit, the label."
-    return "ip route %s blackhole label typo" % prefix
+    """A SID line vtysh takes and libyang refuses at one of its later edits,
+    the name of the VRF (longer than a VRF name may be)."""
+    return (SID_LINE % prefix).replace("uN", "uDT4 vrf " + "v" * 37)
 
 
-def candidate_routes():
+def candidate_sids():
     "A shell step: the routing configuration of the candidate, as JSON."
     return {
         "shell": "vtysh -c 'show mgmt datastore-contents candidate xpath %s json'"
@@ -715,46 +726,51 @@ def candidate_routes():
 
 
 def test_refused_command_leaves_no_edits(tgen):
-    """A legacy command whose edits fail after the first ones (the route and
-    its blackhole are created, the label is refused) leaves none of them in
-    the candidate: as the first line of a file-lock session, after a valid
-    line of one, and on its own on a terminal. The valid line is applied,
-    and a later legacy commit takes none of the refused routes."""
+    """A legacy command whose edits fail after the first ones (the SID and
+    its behavior are set, the name of its VRF is refused) leaves none of
+    them in the candidate: as the first line of a file-lock session, after
+    a valid line of one, and on its own on a terminal. The valid line is
+    applied, and a later legacy commit takes none of the refused SIDs."""
     r1 = tgen.gears["r1"]
-    refused = ["198.51.100.101/32", "198.51.100.102/32", "198.51.100.103/32"]
-    valid = "198.51.100.104/32"
-    res = terminal(
-        r1,
-        [
-            {"send": "configure terminal file-lock"},
-            {"send": "XFRR_start_configuration"},
-            {"send": malformed(refused[0])},
-            candidate_routes(),
-            {"send": "XFRR_end_configuration"},
-            {"send": "end"},
-            {"send": "configure terminal file-lock"},
-            {"send": "XFRR_start_configuration"},
-            {"send": "ip route %s blackhole" % valid},
-            {"send": malformed(refused[1])},
-            candidate_routes(),
-            {"send": "XFRR_end_configuration"},
-            {"send": "end"},
-        ],
+    refused = [
+        "fcbb:bbbb:1:fea1::/64",
+        "fcbb:bbbb:1:fea2::/64",
+        "fcbb:bbbb:1:fea3::/64",
+    ]
+    valid = "fcbb:bbbb:1:fea4::/64"
+    header = [{"send": line} for line in sid_header()]
+    # the session goes back to the top of the configuration before the end
+    # marker, as the text of a load does
+    back = [{"send": "exit"}] * len(header)
+    begin = [
+        {"send": "configure terminal file-lock"},
+        {"send": "XFRR_start_configuration"},
+    ]
+    first = begin + header + [{"send": malformed(refused[0])}, candidate_sids()]
+    first += back + [{"send": "XFRR_end_configuration"}, {"send": "end"}]
+    second = begin + header + [{"send": SID_LINE % valid}]
+    second += [{"send": malformed(refused[1])}, candidate_sids()]
+    second += back + [{"send": "XFRR_end_configuration"}, {"send": "end"}]
+    res = terminal(r1, first + second)
+    one = len(begin) + len(header)
+    two = len(first) + one + 1
+    assert "%" in res[one], "the malformed SID was taken: " + res[one]
+    assert refused[0] not in res[one + 1], (
+        "the refused SID is in candidate: " + res[one + 1]
     )
-    assert "%" in res[2], "the malformed route was taken: " + res[2]
-    assert refused[0] not in res[3], "the refused route is in candidate: " + res[3]
-    assert "%" in res[9], "the malformed route was taken: " + res[9]
-    assert refused[1] not in res[10], "the refused route is in candidate: " + res[10]
-    assert valid in res[10], "the valid route is not in candidate: " + res[10]
-    expect_route(r1, valid)
-
+    assert "%" in res[two], "the malformed SID was taken: " + res[two]
+    assert refused[1] not in res[two + 1], (
+        "the refused SID is in candidate: " + res[two + 1]
+    )
+    assert valid in res[two + 1], "the valid SID is not in candidate: " + res[two + 1]
+    expect_sid(r1, valid)
+    lines = sid_header() + [malformed(refused[2])]
     out = r1.cmd(
-        "vtysh -c 'configure terminal' -c '%s' 2>&1; echo status=$?"
-        % malformed(refused[2])
+        "vtysh -c 'configure terminal' %s 2>&1; echo status=$?"
+        % " ".join("-c '%s'" % line for line in lines)
     )
     assert "status=0" not in out, out
     out = json.dumps(datastore(r1, "candidate", ROUTING))
-    assert refused[2] not in out, "the refused route is in candidate: " + out
-
-    refused_load_gone(r1, refused, "198.51.100.105/32")
-    no_route(r1, valid)
+    assert refused[2] not in out, "the refused SID is in candidate: " + out
+    refused_load_gone(r1, refused, "fcbb:bbbb:1:fea5::/64")
+    no_sid(r1, valid)

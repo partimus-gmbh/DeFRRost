@@ -52,6 +52,7 @@ import sys
 import time
 
 import pytest
+from lib import static_model
 from lib import topotest
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
@@ -599,7 +600,7 @@ def test_start(tgen):
     expect(lambda: check_backend(r2), "no backends at r2", count=90)
     # starts r2's startup window again, with R2_RESTART_TIME
     edit_ok(r2, "remove", R2_BGP + "/admin-state")
-    edit_ok(r1, "replace", ROOT, SERVICES)
+    edit_ok(r1, "replace", ROOT, static_model.with_routes(r1, SERVICES))
     expect(lambda: check_session(tgen), "no session", count=90)
     expect(
         lambda: None if r1_sessions(r1) else "r1 to r2 is not up", "no session at r1"

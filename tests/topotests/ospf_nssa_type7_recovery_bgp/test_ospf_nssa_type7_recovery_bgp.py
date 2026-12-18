@@ -45,6 +45,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
@@ -166,7 +167,7 @@ def test_ospf_nssa_type7_recovery_bgp():
     #    forwarding address exists; the Type-7 origination attempt fails to
     #    build a forwarding address.
     logger.info("advertising a BGP prefix while the NSSA interface is down")
-    r4.vtysh_cmd("configure terminal\nip route 172.16.20.0/24 Null0")
+    static_model.vtysh_cmd(r4, "configure terminal\nip route 172.16.20.0/24 Null0")
     edit_ok(
         r4,
         "merge",

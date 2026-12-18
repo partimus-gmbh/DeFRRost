@@ -7,13 +7,18 @@
 #
 
 import ipaddress
+import json
 import math
 import re
 
 import pytest
+from lib import static_model
 from lib.common_config import retry, step
 from lib.topolog import logger
 from munet.base import proc_error
+
+# the start of the YANG section of a configuration file
+SECTION = "yang-config json\n"
 
 
 @retry(retry_timeout=30)
@@ -51,17 +56,24 @@ def get_ip_networks(super_prefix, count):
 
 
 def write_big_route_conf(super_prefix, count, confpath, prologue=""):
+    """Write prologue with count routes over lo in its YANG section of
+    frr-static, made when prologue has none."""
     start = None
     end = None
+    lines = []
+    for net in get_ip_networks(super_prefix, count):
+        end = net
+        if not start:
+            start = net
+        lines.append(f"ip route {net} lo")
 
+    head, sep, section = prologue.partition(SECTION)
+    tree = json.loads(section) if sep else {}
+    services = tree.setdefault(static_model.SERVICES, {})
+    for line in lines:
+        static_model.tool.apply_line(services, line)
     with open(confpath, "w+", encoding="ascii") as f:
-        if prologue:
-            f.write(prologue + "\n")
-        for net in get_ip_networks(super_prefix, count):
-            end = net
-            if not start:
-                start = net
-            f.write(f"ip route {net} lo\n")
+        f.write(head + SECTION + json.dumps(tree, indent=2) + "\n")
 
     return start, end
 
@@ -82,7 +94,7 @@ def _test_staticd_late_start(tgen, router):
     assert result is not None
 
     step("Configure another static route verify is not present w/o staticd running")
-    router.net.cmd_nostatus("vtysh -c 'config t' -c 'ip route 12.1.0.0/24 101.0.0.2'")
+    static_model.lines_ok(router, ["ip route 12.1.0.0/24 101.0.0.2"])
     result = check_kernel(router, "12.0.0.0/24", expected=False)
     assert result is not None
     result = check_kernel(router, "12.1.0.0/24", expected=False)

@@ -16,6 +16,7 @@ import pytest
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
@@ -109,22 +110,18 @@ def test_multi_instance_default_origination():
 
     step("Configure a local default route")
     r1 = tgen.gears["r1"]
-    r1.vtysh_cmd("conf t\nip route 0.0.0.0/0 Null0")
+    static_model.vtysh_cmd(r1, "conf t\nip route 0.0.0.0/0 Null0")
 
     step("Verify the R1 configuration and install of 'ip route 0.0.0.0/0 Null0'")
 
     def check_default_route_config():
-        return (
-            tgen.net["r1"]
-            .cmd('vtysh -c "show running" | grep "^ip route 0.0.0.0/0 Null0"')
-            .rstrip()
-        )
+        return static_model.holds(r1, "ip route 0.0.0.0/0 Null0")
 
-    _, prefix_suppression_cfg = topotest.run_and_expect(
-        check_default_route_config, "ip route 0.0.0.0/0 Null0", count=30, wait=1
+    _, held = topotest.run_and_expect(
+        check_default_route_config, True, count=30, wait=1
     )
     assertmsg = "'ip route 0.0.0.0/0 Null0' applied, but not present in configuration"
-    assert prefix_suppression_cfg == "ip route 0.0.0.0/0 Null0", assertmsg
+    assert held, assertmsg
 
     input_dict = {
         "0.0.0.0/0": [
@@ -232,7 +229,7 @@ def test_multi_instance_default_origination():
     step("Generate a default route from OSPF on r3")
     r3 = tgen.gears["r3"]
     r3.vtysh_cmd("conf t\nrouter ospf\n default-information originate")
-    r3.vtysh_cmd("conf t\nip route 0.0.0.0/0 Null0")
+    static_model.vtysh_cmd(r3, "conf t\nip route 0.0.0.0/0 Null0")
 
     step("Verify r3 AS-External default origination on r2")
     input_dict = {
@@ -320,7 +317,7 @@ def test_multi_instance_default_origination():
     assert result is None, assertmsg
 
     step("Remove r3's default route and verify that its advertisement is flushed")
-    r3.vtysh_cmd("conf t\nno ip route 0.0.0.0/0 Null0")
+    static_model.vtysh_cmd(r3, "conf t\nno ip route 0.0.0.0/0 Null0")
     input_dict = {
         "routerId": "3.3.3.1",
         "asExternalLinkStates": [
@@ -396,14 +393,15 @@ def test_multi_instance_default_origination():
 
 
 def test_file_load_refused_batch_ends_on_every_instance():
-    """A refused vtysh file load ends on every ospfd instance. ospfd sends no Hello between the start and the end of a
-    configuration load, for 600 seconds at most. The file holds a static
-    route with a table in a VRF other than the default. Static routes are
-    mgmtd's, and only the validation of the commit refuses a table outside
-    the default VRF: mgmtd refuses the batch at the end of the load, and both
-    instances get the start and the end of the load. The load fails, and
-    each instance goes on sending Hellos, which shows that its end callback
-    ran. The vtysh of the load talks to mgmtd and the two instances only."""
+    """A refused vtysh file load ends on every ospfd instance. ospfd sends
+    no Hello between the start and the end of a configuration load, for 600
+    seconds at most. The file holds an affinity map with the bit position of
+    a map that r2 holds already. Affinity maps are mgmtd's, and only the
+    validation of the commit refuses a bit position that two maps share:
+    mgmtd refuses the batch at the end of the load, and both instances get
+    the start and the end of the load. The load fails, and each instance
+    goes on sending Hellos, which shows that its end callback ran. The
+    vtysh of the load talks to mgmtd and the two instances only."""
     tgen = get_topogen()
 
     if tgen.routers_have_failure():
@@ -414,8 +412,8 @@ def test_file_load_refused_batch_ends_on_every_instance():
     path = "/tmp/batch.conf"
     interfaces = {1: "r2-eth0", 2: "r2-eth1"}
     vtysh = "timeout 60 vtysh --vty_socket %s%s "
-    bad = "ip route 192.0.2.0/24 blackhole table 5 vrf r2-none"
-    good = "ip route 192.0.2.0/24 blackhole table 5"
+    good = "affinity-map load-good bit-position 5"
+    bad = "affinity-map load-bad bit-position 5"
 
     def hello_out(instance):
         "Hellos sent by one instance: a vtysh of its own, the show has no instance."
@@ -461,7 +459,7 @@ def test_file_load_refused_batch_ends_on_every_instance():
         step("Load a file whose batch mgmtd refuses")
         status, out = load("refused", bad)
         sent = {instance: hello_out(instance) for instance in interfaces}
-        assert out.count("table param only available in the default VRF") >= 1, out
+        assert out.count("Unique data leaf") >= 1, out
 
         step("Every instance ended the load and sends Hellos, the load failed")
         problems = [
@@ -475,7 +473,7 @@ def test_file_load_refused_batch_ends_on_every_instance():
         assert not problems, "%s\n%s" % ("\n".join(problems), out)
     finally:
         # a load that works ends the configuration load on both instances
-        load("cleanup", "no " + good)
+        load("cleanup", "no affinity-map load-good")
         r2.cmd("rm -rf %s %s1 %s2 %s" % (sockdir, sockdir, sockdir, path))
 
 

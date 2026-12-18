@@ -39,6 +39,7 @@ import functools
 import os
 import time
 
+from lib import static_model
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.frr_conf_yang import yang_section
@@ -349,7 +350,12 @@ def _reread(pe):
     base = datastore(r, "running", BGP)
     assert "frr-bgp:bgp" in base, "%s: no BGP in l3vpn default: %s" % (pe, base)
     only_base = {"l3vpn": [dict({"name": "default"}, **base)]}
-    edit_ok(r, "replace", SERVICES, {"frr-services:services": only_base})
+    edit_ok(
+        r,
+        "replace",
+        SERVICES,
+        static_model.with_routes(r, {"frr-services:services": only_base}),
+    )
     edit_ok(r, "merge", SERVICES, {"frr-services:services": services})
 
 
