@@ -465,7 +465,8 @@ int zebra_rib_queue_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr,
 				       const struct ipaddr *ip, struct ipaddr *vtep_ip);
 int zebra_rib_queue_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr,
 				       const struct ipaddr *ipaddr, uint8_t flags, uint8_t arp_nd,
-				       uint32_t seq, struct ipaddr *vtep_ip, const esi_t *esi);
+				       uint32_t seq, struct ipaddr *vtep_ip, const esi_t *esi,
+				       const struct ipaddr *peer_vtep);
 /* Enqueue VXLAN remote vtep update for processing */
 int zebra_rib_queue_evpn_rem_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep_ip,
 				      int flood_control);
