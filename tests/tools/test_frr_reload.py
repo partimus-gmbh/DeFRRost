@@ -519,6 +519,19 @@ class Run:
 
         return effect
 
+    def read(self):
+        # the text delta is taken here, from running before the replace,
+        # and only when the read lets the reload go on
+        result, names = self.stage("read")()
+        if result != "ok":
+            return result, names, None
+        self.delta = (["the adds"], ["the deletes"])
+        return result, names, R.ReadState(delta=self.delta)
+
+    def text(self, read):
+        self.text_got = read
+        return self.stage("text")()
+
     def replace(self):
         self.calls.append("replace")
         return self.code, LOAD_SAID
@@ -530,12 +543,12 @@ class Run:
 
     def effects(self):
         return R.ReloadEffects(
-            read=self.stage("read"),
+            read=self.read,
             replace=self.replace,
             poll=self.poll,
             now=self.clock.now,
             sleep=self.clock.sleep,
-            text=self.stage("text"),
+            text=self.text,
             write=self.stage("write"),
             say=self.said.append,
         )
@@ -605,6 +618,23 @@ def test_run_reload_every_stage_result(read, code, sync, text, write):
 def test_run_reload_of_one_daemon_every_stage_result(read, text, write):
     # neither the replace nor the wait is asked for
     check_run(ONE_DAEMON_STAGES, read, 0, "at once", text, write)
+
+
+def test_run_reload_text_gets_the_delta_of_the_read():
+    # the text stage applies the delta of running before the replace: it
+    # is handed the read's, taken before the replace ran
+    run = Run()
+    assert run.run(ALL_STAGES) == 0
+    assert run.calls == list(ALL_STAGES)
+    assert run.text_got.delta is run.delta
+
+
+@pytest.mark.parametrize("read", [r for r in READ_RESULTS if r != "ok"])
+def test_run_reload_takes_no_delta_when_the_read_refuses(read):
+    run = Run(read=read)
+    assert run.run(ALL_STAGES) == 1
+    assert run.calls == ["read"]
+    assert not hasattr(run, "delta") and not hasattr(run, "text_got")
 
 
 def test_run_reload_default_stages():
