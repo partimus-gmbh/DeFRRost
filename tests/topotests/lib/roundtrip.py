@@ -31,6 +31,7 @@ PROPERTY = "config-roundtrip"
 TEST_NAME = "test_config_roundtrip"
 RESULT_OK = "committed, unchanged, equal"
 UNAVAILABLE = "the replace is not available"
+NO_FIRST_LOAD = "no first load"
 PATH_CAP = 50
 QUIET_BOUND = 60
 QUIET_INTERVAL = 0.5
@@ -279,6 +280,12 @@ def answer_line(output):
         if "load-answer" in line.split():
             return line
     return lines[-1] if lines else ""
+
+
+def read_answer(output):
+    """(kind, unchanged) of mgmtd's answer line in output; kind is None
+    when no line of output is an answer."""
+    raise NotImplementedError
 
 
 def replace_unavailable(output):

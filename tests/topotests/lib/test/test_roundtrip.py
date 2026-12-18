@@ -226,11 +226,40 @@ ANSWERS = (
     "load-answer committed unchanged",
     "load-answer committed",
     "load-answer committed-with-problems names=bgpd",
+    "load-answer committed-with-problems unchanged line=4",
     "load-answer refused reason=validation line=3",
     "load-answer busy holder=vty",
+    "% the load of /x waits: mgmtd is held by vty\nload-answer committed unchanged",
+    "% a line that says unchanged\n",
     "",
     UNAVAILABLE_OUT,
 )
+
+# What each answer of ANSWERS tells of the replace: (kind, unchanged),
+# kind None when the output has no line of mgmtd's answer.
+ANSWER_READ = {
+    ANSWERS[0]: ("committed", True),
+    ANSWERS[1]: ("committed", False),
+    ANSWERS[2]: ("committed-with-problems", False),
+    ANSWERS[3]: ("committed-with-problems", True),
+    ANSWERS[4]: ("refused", False),
+    ANSWERS[5]: ("busy", False),
+    ANSWERS[6]: ("committed", True),
+    ANSWERS[7]: (None, False),
+    ANSWERS[8]: (None, False),
+    UNAVAILABLE_OUT: (None, False),
+}
+
+
+def test_read_answer():
+    for out, read in ANSWER_READ.items():
+        assert rt.read_answer(out) == read, out
+    # the word only counts as the first word of its line
+    assert rt.read_answer("x load-answer committed unchanged") == (None, False)
+    assert rt.read_answer("  load-answer committed unchanged  \n") == (
+        "committed",
+        True,
+    )
 
 
 def test_answer_line():
@@ -246,15 +275,23 @@ def test_every_status_answer_and_comparison():
         (0, 1, 2, 3, 4, 127), ANSWERS, (True, False, None)
     ):
         result = rt.decide(status, out, equal)
-        unchanged = "unchanged" in out.split()
+        kind, unchanged = ANSWER_READ[out]
         if "unrecognized option" in out:
             assert result == rt.UNAVAILABLE, (status, out, equal)
             continue
-        assert (result == rt.RESULT_OK) == (status == 0 and unchanged and equal is True)
+        assert (result == rt.RESULT_OK) == (
+            status == 0 and kind == "committed" and unchanged and equal is True
+        )
+        if kind == "committed":
+            committed = "committed, unchanged" if unchanged else "committed, changed"
+        elif kind is None:
+            committed = "committed, no answer line"
+        else:
+            committed = "committed, answer %s" % kind
         outcome = {
-            0: "committed, unchanged" if unchanged else "committed, changed",
+            0: committed,
             1: "refused",
-            2: "committed with problems",
+            2: "committed with problems" + (", unchanged" if unchanged else ""),
             3: "unknown",
         }.get(status, "exit %d" % status)
         if result != rt.RESULT_OK:
@@ -464,7 +501,7 @@ def test_router_without_first_load_waits_for_nothing():
     for startup in ("load", "files"):
         router = FakeRouter(quiet=False, startup=startup)
         rec = run_router(router, lambda path: (_ for _ in ()).throw(AssertionError()))
-        assert rec["result"] == "no first load"
+        assert rec["result"] == rt.NO_FIRST_LOAD
         assert startup in rec["detail"]
         backend = [c for c in router.cmds if "backend-adapter" in c]
         assert len(backend) == 1 and len(router.cmds) == 1
@@ -567,6 +604,34 @@ def test_module_verdict():
     assert "r2: committed, unchanged, running differs (1 paths)" in lines
     assert "    added /m:c/x" in lines
     assert "r3: the replace is not available" in lines
+
+
+def test_module_verdict_lists_routers_without_first_load():
+    # a module that holds its backends on purpose: its routers had no
+    # first load when its first test ran; listed, not a failure
+    nofl = dict(record("r2", rt.NO_FIRST_LOAD), detail="state load")
+    ok, msg = rt.module_verdict([record("r1", rt.RESULT_OK), nofl])
+    assert ok
+    lines = msg.splitlines()
+    assert lines[0] == (
+        "config round trip: 1 routers committed, unchanged, equal, "
+        "1 routers no first load"
+    )
+    assert "r2: no first load: state load" in lines
+    ok, msg = rt.module_verdict([nofl])
+    assert ok and msg.splitlines()[0] == (
+        "config round trip: 0 routers committed, unchanged, equal, "
+        "1 routers no first load"
+    )
+    ok, msg = rt.module_verdict([nofl, record("r3", rt.UNAVAILABLE)])
+    assert not ok
+    lines = msg.splitlines()
+    assert lines[0] == (
+        "config round trip: 1 of 2 routers not committed, unchanged, equal, "
+        "1 routers no first load"
+    )
+    assert "r3: the replace is not available" in lines
+    assert "r2: no first load: state load" in lines
 
 
 def test_report_rows_and_distinct_paths():
