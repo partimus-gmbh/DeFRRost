@@ -620,19 +620,83 @@ def _set_t2_import(present):
     edits_ok(r3, edits)
 
 
+SECOND_SVD = (
+    "ip link add vxlan51 type vxlan dstport 4793 local 10.10.10.3 "
+    "nolearning external ttl 64"
+)
+
+
+def _uptime(router, vrf, prefix):
+    """How long zebra has had the BGP route, in seconds: a route bgpd sends
+    again starts from zero."""
+    family = "ipv6" if ":" in prefix else "ip"
+    output = router.vtysh_cmd(
+        "show %s route vrf %s %s json" % (family, vrf, prefix), isjson=True
+    )
+    for route in output.get(prefix, []):
+        if route.get("protocol") == "bgp":
+            hours, minutes, seconds = route["uptime"].split(":")
+            return int(hours) * 3600 + int(minutes) * 60 + int(seconds)
+    return None
+
+
+def _t2_after_device_event(commands, active, source, status):
+    """Run commands on r3, which change its SVDs and nothing bgpd sends:
+    t2's routes follow (active through vxlan48 from source, or inactive
+    with status), and are still the routes zebra had before."""
+    tgen = _skip_on_failure()
+    r3, r2 = tgen.gears["r3"], tgen.gears["r2"]
+    prefix4, host4, prefix6, host6 = TENANT["tenant"]
+    before = {prefix: _uptime(r3, "t2", prefix) for prefix in (prefix4, prefix6)}
+    _run(r3, commands)
+    for prefix, host in ((prefix4, host4), (prefix6, host6)):
+        if active:
+            _expect_active_device(r3, "t2", prefix, "vxlan48")
+            _expect_tunnel_source(r3, "t2", prefix, True, source, "set")
+            _expect_outer_source(r3, "t2", host, r2, source)
+        else:
+            _expect_tunnel_source(r3, "t2", prefix, False, None, status)
+        after = _uptime(r3, "t2", prefix)
+        assert (
+            after >= before[prefix]
+        ), "r3: route %s in t2 was sent again (up %ss, was up %ss)" % (
+            prefix,
+            after,
+            before[prefix],
+        )
+
+
+def test_vrf_without_l3vni_second_device_added():
+    """A second SVD comes up on r3: t2's routes, which took the only SVD,
+    turn inactive, no device is guessed."""
+    _t2_after_device_event(
+        [SECOND_SVD, "ip link set dev vxlan51 up"], False, None, "ambiguous-device"
+    )
+
+
+def test_vrf_without_l3vni_second_device_down():
+    "The second SVD goes down: vxlan48 is the only one again."
+    _t2_after_device_event(["ip link set dev vxlan51 down"], True, "10.10.13.3", None)
+
+
+def test_vrf_without_l3vni_second_device_up():
+    "The second SVD comes up again: two devices, t2's routes inactive."
+    _t2_after_device_event(
+        ["ip link set dev vxlan51 up"], False, None, "ambiguous-device"
+    )
+
+
+def test_vrf_without_l3vni_second_device_removed():
+    "The second SVD is deleted: t2's routes leave vxlan48 again."
+    _t2_after_device_event(["ip link del dev vxlan51"], True, "10.10.13.3", None)
+
+
 def test_vrf_without_l3vni_two_devices():
     """With a second SVD on r3, t2's routes as bgpd sends them again stay
     inactive: two devices could serve them and none is guessed."""
     tgen = _skip_on_failure()
     r3 = tgen.gears["r3"]
-    _run(
-        r3,
-        [
-            "ip link add vxlan51 type vxlan dstport 4793 local 10.10.10.3 "
-            "nolearning external ttl 64",
-            "ip link set dev vxlan51 up",
-        ],
-    )
+    _run(r3, [SECOND_SVD, "ip link set dev vxlan51 up"])
     prefix4, _, prefix6, _ = TENANT["tenant"]
     _set_t2_import(False)
     for prefix in (prefix4, prefix6):
