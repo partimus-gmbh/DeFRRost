@@ -74,7 +74,8 @@ struct vtysh_conn {
 	bool remade;	    /* open, but connected again since it became a member */
 	bool armed;	    /* got a marker of the running load, not its end marker */
 	bool open;	    /* the connection is open */
-	bool can_reconnect; /* closed after it was open, and may be made again */
+	bool can_reconnect; /* closed after it was open: made again unless held */
+	bool held;	    /* a session's or a request's own: never made again or written again */
 };
 
 /* One of the load's or the configuration's recipients: bound to it. */

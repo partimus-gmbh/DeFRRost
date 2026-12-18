@@ -500,32 +500,31 @@ def test_section_bytes(tgen):
 
 
 def refused_section(tgen, section, message):
-    """Start r1 with a YANG section that mgmtd refuses: the text part loads,
-    frr-services stays empty, the section is kept in frr.conf.yang-rejected,
-    and loading the file again says why."""
+    """Start r1 with a YANG section that mgmtd refuses: mgmtd's share of
+    frr.conf is one request, refused whole: frr-services stays empty, the
+    text part's static SID is not applied, no sidecar is written, and
+    loading the file again says why. The good file is loaded back after."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     r1.cmd("rm -f " + REJECTED)
     write_daemon_file(r1, CONF, with_section(text, section))
+    try:
+        r1.stop()
+        r1.start()
+        assert services(r1) == {}
+        assert services(r1, "candidate") == {}
+        assert sid_stays_absent(r1, BASE_SID), "the refused share's SID applied"
+        rejected = r1.cmd("ls %s 2>&1" % REJECTED)
+        assert "No such file" in rejected, rejected
 
-    restart(tgen)
-    assert services(r1) == {}
-    assert services(r1, "candidate") == {}
-    kept = r1.cmd_raises("cat " + REJECTED)
-    assert kept == DIVIDER + "\n" + section, kept
-
-    status, out = vtysh_status(r1, "-f " + CONF)
-    assert status != 0, out
-    assert message in out, out
-    assert "it is saved in " + REJECTED in out, out
-    expect(check_text_config, r1)
-    assert services(r1) == {}
-
-    # Saving now writes the empty section, the refused one stays aside.
-    assert "[OK]" in r1.vtysh_cmd("write memory")
-    assert r1.cmd_raises("cat " + REJECTED) == kept
-    write_daemon_file(r1, CONF, with_section(text, EXPECTED))
-    r1.cmd("rm -f " + REJECTED)
+        status, out = vtysh_status(r1, "-f " + CONF)
+        assert status != 0, out
+        assert message in out, out
+        assert services(r1) == {}
+    finally:
+        write_daemon_file(r1, CONF, with_section(text, EXPECTED))
+        r1.cmd("rm -f " + REJECTED)
+        restart(tgen)
 
 
 def test_section_does_not_parse(tgen):
@@ -876,7 +875,8 @@ def test_file_load_refused_with_explicit_default(tgen):
     """A global MD-CLI session sets test-default to its default value 10, an
     explicit value running does not have. A file load with a new text SID
     and an unrelated section is refused like for any other pending change:
-    status not 0, the SID applied, the section in the sidecar, and the
+    mgmtd's share is one request, refused with the engine named: status
+    not 0, neither the SID nor the section applied, no sidecar, and the
     explicit 10 still in the candidate."""
     r1 = tgen.gears["r1"]
     new_sid = "fcbb:bbbb:1:fe20::/64"
@@ -904,12 +904,12 @@ def test_file_load_refused_with_explicit_default(tgen):
         )
         out, cand, running = res[3:6]
         assert "rc=0" not in out, "the load was not refused: " + out
-        assert "changes that are not committed" in out, out
+        assert "load-answer refused reason=dirty names=md-cli" in out, out
         assert '"test-default": 10' in cand, "the explicit 10 is gone: " + cand
         assert "test-default" not in running, running
-        kept = r1.cmd_raises("cat %s.yang-rejected" % path)
-        assert kept == DIVIDER + "\n" + section, kept
-        assert sid_appears(r1, new_sid)
+        rejected = r1.cmd("ls %s.yang-rejected 2>&1" % path)
+        assert "No such file" in rejected, rejected
+        assert sid_stays_absent(r1, new_sid), "the refused load's SID applied"
         assert {MODULE: services(r1)} == EXPECTED
     finally:
         r1.cmd("rm -f %s %s.yang-rejected" % (path, path))
@@ -951,9 +951,9 @@ def test_section_in_chunks(tgen):
 
 
 # A vty socket that answers every line with success, as mgmtd's would,
-# and drops the connection in the middle of a section's delivery: after it
-# acknowledged the first chunk ("chunk"), or when the load comes, without a
-# reply ("load"). It accepts a new connection afterwards.
+# and drops the connection in the middle of a load request: after it
+# acknowledged the first chunk ("chunk"), or when the submit comes, without
+# a reply ("load"). It accepts a new connection afterwards.
 FAKE_MGMTD = r"""
 import os, socket, sys
 
@@ -977,12 +977,12 @@ while True:
             word = line.split(b" ")[0].decode(errors="replace")
             with open(log, "a") as fh:
                 fh.write(word + "\n")
-            if not dropped and mode == "load" and word == "XFRR_yang_section_load":
+            if not dropped and mode == "load" and word == "XFRR_load_submit":
                 dropped = True
                 conn.close()
                 break
             conn.sendall(b"\0\0\0\0")
-            if not dropped and mode == "chunk" and word == "XFRR_yang_section_data":
+            if not dropped and mode == "chunk" and word == "XFRR_load_chunk":
                 dropped = True
                 conn.close()
                 break
@@ -992,10 +992,10 @@ while True:
 
 
 def test_section_delivery_lost(tgen):
-    """mgmtd's connection goes away while vtysh delivers a section of
-    several chunks, after an acknowledged chunk or before the reply to the
-    load: vtysh -f fails and keeps the whole section in the sidecar, a lost
-    reply to the load says that the outcome is unknown."""
+    """mgmtd's connection goes away while vtysh sends a load request of
+    several chunks, after an acknowledged chunk or before the answer to
+    the submit: vtysh -f fails and writes no sidecar; a request not
+    submitted says so, a lost answer says that the outcome is unknown."""
     r1 = tgen.gears["r1"]
     sockdir = "/tmp/fakevty"
     path = "/tmp/lost.conf"
@@ -1020,12 +1020,15 @@ def test_section_delivery_lost(tgen):
             log = r1.cmd("cat %s/log" % sockdir)
             stop_held(r1, fake)
             fake = None
-            assert "XFRR_yang_section_data" in log, (mode, log, out + err)
+            assert "XFRR_load_chunk" in log, (mode, log, out + err)
             assert status != 0, (mode, out + err, log)
-            kept = r1.cmd("cat %s.yang-rejected" % path)
-            assert kept == DIVIDER + "\n" + section, (mode, kept[:200], out + err)
+            rejected = r1.cmd("ls %s.yang-rejected 2>&1" % path)
+            assert "No such file" in rejected, (mode, rejected)
             if mode == "load":
                 assert "unknown" in out + err, out + err
+            else:
+                assert "XFRR_load_submit" not in log, (mode, log)
+                assert "was not submitted" in out + err, out + err
     finally:
         stop_held(r1, fake)
         os.unlink(script)
@@ -1034,7 +1037,7 @@ def test_section_delivery_lost(tgen):
 
 # A relay between vtysh and mgmtd's vty socket that logs the first word of
 # every line with the number of its connection. On the first connection it
-# drops vtysh right after the reply to the last of its chunks: it stops
+# drops vtysh right after the reply to its chunk number CHUNKS: it stops
 # reading from vtysh before that reply (a write of vtysh fails from then on)
 # and closes both sides after it. Later connections are relayed as they are.
 RELAY_MGMTD = r"""
@@ -1083,7 +1086,7 @@ while True:
             if answer is None:
                 dropped = True
                 break
-            if nconn == 1 and word == "XFRR_yang_section_data":
+            if nconn == 1 and word == "XFRR_load_chunk":
                 seen += 1
                 if seen == chunks:
                     conn.shutdown(socket.SHUT_RD)
@@ -1099,17 +1102,17 @@ while True:
 
 
 def test_section_load_not_retried(tgen):
-    """mgmtd's connection goes away after the reply to the last chunk of a
-    replacement and before vtysh sends the load: vtysh -f fails and keeps
-    the whole section in the sidecar, no other connection gets a load (its
-    vty has none of the chunks, the empty replacement would clear
-    frr-services), and running keeps T10."""
+    """mgmtd's connection goes away after the reply to a chunk of a load
+    request whose section replaces, before vtysh sends the rest: vtysh -f
+    fails, says the request was not submitted and writes no sidecar, no
+    other connection gets a submit (its vty has none of the chunks), and
+    running keeps T10."""
     r1 = tgen.gears["r1"]
     sockdir = "/tmp/relayvty"
     path = "/tmp/retry.conf"
     section = json.dumps(big_services(100), indent=2) + "\n"
-    chunks = (len(section.encode()) + 2999) // 3000
-    assert chunks > 2
+    chunks = 1
+    assert len(section.encode()) > 2 * 3000
     write_daemon_file(r1, path, "!\n" + REPLACE_DIVIDER + "\n" + section)
     script = topotest.get_file(RELAY_MGMTD)
     r1.cmd("rm -rf %s %s.yang-rejected; mkdir -p %s" % (sockdir, path, sockdir))
@@ -1131,14 +1134,15 @@ def test_section_load_not_retried(tgen):
         log = r1.cmd("cat %s/log" % sockdir)
         logger.info("relay log:\n%s", log)
         lines = [line.split() for line in log.splitlines() if line.strip()]
-        data = [w for n, w in lines if n == "1" and w == "XFRR_yang_section_data"]
+        data = [w for n, w in lines if n == "1" and w == "XFRR_load_chunk"]
         assert len(data) == chunks, (chunks, log)
-        loads = [n for n, w in lines if w == "XFRR_yang_section_load" and n != "1"]
-        assert not loads, "a load went to connection %s:\n%s" % (loads, log)
+        submits = [n for n, w in lines if w == "XFRR_load_submit"]
+        assert not submits, "a submit went to connection %s:\n%s" % (submits, log)
         assert status != 0, out + err
+        assert "was not submitted" in out + err, out + err
         assert {MODULE: services(r1)} == EXPECTED
-        kept = r1.cmd("cat %s.yang-rejected" % path)
-        assert kept == REPLACE_DIVIDER + "\n" + section, (kept[:200], out + err)
+        rejected = r1.cmd("ls %s.yang-rejected 2>&1" % path)
+        assert "No such file" in rejected, rejected
     finally:
         stop_held(r1, relay)
         os.unlink(script)
@@ -2651,8 +2655,9 @@ def test_frr_reload_daemon_mgmtd(tgen):
 
 
 def test_section_without_mgmtd(tgen):
-    """mgmtd does not run: vtysh -f of a file with a section fails, forked
-    (a child per daemon) or not, and keeps the section next to the file."""
+    """mgmtd does not run: vtysh -f of a file with a section, forked (a
+    child per daemon) or not, does not submit mgmtd's share, status 1, and
+    keeps no sidecar."""
     r1 = tgen.gears["r1"]
     section = json.dumps(T20, indent=2) + "\n"
     path = "/tmp/no-mgmtd.conf"
@@ -2667,10 +2672,10 @@ def test_section_without_mgmtd(tgen):
         for args in ("-f", "--no-fork -f"):
             r1.cmd("rm -f %s.yang-rejected" % path)
             status, out = vtysh_status(r1, "%s %s" % (args, path))
-            assert status != 0, "vtysh %s: %s" % (args, out)
-            assert "mgmtd is not running" in out, out
-            kept = r1.cmd_raises("cat %s.yang-rejected" % path)
-            assert kept == DIVIDER + "\n" + section, kept
+            assert status == 1, "vtysh %s: %s" % (args, out)
+            assert "mgmtd's share of %s was not submitted" % path in out, out
+            rejected = r1.cmd("ls %s.yang-rejected 2>&1" % path)
+            assert "No such file" in rejected, (args, rejected)
     finally:
         mgmtd.close()
         restart(tgen)
@@ -3080,12 +3085,13 @@ def staticd_back(node):
 def test_a_load_waits_for_the_initial_configuration_of_a_backend(tgen):
     """A load of a file that starts while mgmtd holds running for the initial
     configuration of a backend waits for its end and then loads the text
-    part and the section. The refusal of its lock names the holder, and
-    vtysh asks again. staticd's init is kept in its apply by the backend's
+    part and the section. Its submit is answered busy (not logged: a busy
+    answer does not end the request) and vtysh submits again (the vty logs
+    every command). staticd's init is kept in its apply by the backend's
     test hook (hold-apply), set while a barrier holds the init back."""
     r1 = tgen.gears["r1"]
     path = "/tmp/lock-wait.conf"
-    holder = ("held by mgmtd for the initial configuration of a backend",)
+    submit = ("XFRR_load_submit ",)
     load = None
     released = False
     try:
@@ -3118,9 +3124,9 @@ def test_a_load_waits_for_the_initial_configuration_of_a_backend(tgen):
         )
         expect(
             lambda: None
-            if log_records(r1, "mgmtd", offset, holder)
-            else "no lock refusal names the init: %s"
-            % log_records(r1, "mgmtd", offset, ("Locking for DS",))
+            if len(log_records(r1, "mgmtd", offset, submit)) > 1
+            else "the submit was not sent again: %s"
+            % log_records(r1, "mgmtd", offset, submit)
         )
         assert load.poll() is None, "vtysh -f ended while the init held running"
 

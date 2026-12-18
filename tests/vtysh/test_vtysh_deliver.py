@@ -17,6 +17,7 @@ SEND = [
     "a recipient lost or connected again stops the load and the configuration",
     "a connection that is not a recipient of the running load or configuration gets nothing",
     "outside them a lost connection is made again quietly",
+    "a held connection is never made again, a write on it never written again",
     "a command is written again only when nothing of it was written",
     "a command is written again at most once",
     "outside them an answer that broke off fails the command",

@@ -7,10 +7,11 @@
  * Sends: inside or outside a load and a configuration, every state of a
  * connection (excluded, open when the load began, recipient of the
  * configuration, connected again since, armed by a marker, open, lost
- * and reconnectable), every kind of send and every result of a write
- * (taken, warning, refused, another instance's, nothing written, written
- * in part, the answer broke off), first write and retry, against the
- * table written here (predict_send()) and the invariants.
+ * and reconnectable, held by a session or a request of its own), every
+ * kind of send and every result of a write (taken, warning, refused,
+ * another instance's, nothing written, written in part, the answer broke
+ * off), first write and retry, against the table written here
+ * (predict_send()) and the invariants.
  *
  * Lines: three daemons, every mask, every sequence of what their
  * connection did with the line, both executors and every kind. The stop:
@@ -50,7 +51,7 @@ static bool lost_result(enum vtysh_send_result r)
 /* Sends                                                               */
 /* ------------------------------------------------------------------ */
 
-#define CONN_BITS 7
+#define CONN_BITS 8
 
 static struct vtysh_conn conn_of(unsigned int v)
 {
@@ -62,6 +63,7 @@ static struct vtysh_conn conn_of(unsigned int v)
 		.armed = v & 16,
 		.open = v & 32,
 		.can_reconnect = v & 64,
+		.held = v & 128,
 	};
 
 	return c;
@@ -83,12 +85,12 @@ static void predict_send(const struct vtysh_scope *sc, const struct vtysh_conn *
 		p->action = VTYSH_SEND_SKIP_ABSENT;
 	else if (bound)
 		p->action = c->open && !c->remade ? VTYSH_SEND_WRITE : VTYSH_SEND_STOP;
-	else if (!c->open && !c->can_reconnect)
+	else if (!c->open && (!c->can_reconnect || c->held))
 		p->action = VTYSH_SEND_SKIP_ABSENT;
 	else {
 		p->action = VTYSH_SEND_WRITE;
 		p->connect = !c->open;
-		p->retry = true;
+		p->retry = !c->held;
 	}
 
 	d->cfg_member = c->cfg_member;
@@ -124,6 +126,7 @@ enum scheck {
 	S_LOST_STOPS,
 	S_NOT_MEMBER_ABSENT,
 	S_RECONNECT_OUTSIDE,
+	S_HELD_NOT_REMADE,
 	S_RETRY_NOTHING_WRITTEN,
 	S_RETRY_ONCE,
 	S_BROKE_FAILS,
@@ -139,6 +142,7 @@ static const char *const scheck_names[S_COUNT] = {
 	"a recipient lost or connected again stops the load and the configuration",
 	"a connection that is not a recipient of the running load or configuration gets nothing",
 	"outside them a lost connection is made again quietly",
+	"a held connection is never made again, a write on it never written again",
 	"a command is written again only when nothing of it was written",
 	"a command is written again at most once",
 	"outside them an answer that broke off fails the command",
@@ -190,9 +194,11 @@ static void check_send(const struct vtysh_scope *sc, unsigned int cv, enum vtysh
 	if (bound && !c.excluded && !vtysh_conn_member(sc, &c) &&
 	    p.action != VTYSH_SEND_SKIP_ABSENT)
 		SHIT(S_NOT_MEMBER_ABSENT);
-	if (!bound && !c.excluded && !c.open && c.can_reconnect &&
+	if (!bound && !c.excluded && !c.open && c.can_reconnect && !c.held &&
 	    (p.action != VTYSH_SEND_WRITE || !p.connect))
 		SHIT(S_RECONNECT_OUTSIDE);
+	if (c.held && (p.connect || p.retry))
+		SHIT(S_HELD_NOT_REMADE);
 	if (p.action != VTYSH_SEND_WRITE)
 		return;
 

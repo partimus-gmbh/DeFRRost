@@ -157,7 +157,8 @@ def test_lost_at_start_marker(tgen):
     """A daemon lost between the configure of a file and its start marker
     ends the configuration at the marker: no line of the file goes out,
     neither to the daemons that are left nor outside the configuration.
-    vtysh runs under gdb and stops before it sends the start marker of the
+    mgmtd took its share as a load request before the daemons' lines, the
+    loss does not undo it. vtysh runs under gdb and stops before it sends the start marker of the
     file in /tmp, until ospfd, which took the configure, is gone."""
     r1 = tgen.gears["r1"]
     write_file(
@@ -227,7 +228,7 @@ def test_lost_at_start_marker(tgen):
     assert logged(r1, "zebra", "evpn mh mac-holdtime 1570") == zebra_before, (
         "a line of the file reached zebra after the configuration ended:\n" + out
     )
-    assert not mgmtd_holds_sid(r1, sid(13)), out
+    assert mgmtd_holds_sid(r1, sid(13)), out
 
 
 def test_absent_daemon(tgen):
