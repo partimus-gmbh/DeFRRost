@@ -50,7 +50,6 @@ SEQUENCES = [
     "terminate with every op outstanding",
     "an unlock of another's cell is refused",
     "an exclusive entry on a dirty candidate",
-    "a classic batch without the candidate lock",
     "an edit that changed another engine",
     "a commit that cannot start",
     "an implicit command whose commit is not sent",
@@ -61,7 +60,6 @@ SEQUENCES = [
     "a failed edit leaves the mark as it was",
     "an equal candidate clears the mark outside an op",
     "a commit without change and an abort clear the mark",
-    "the dropped lines of a load clear the mark",
 ]
 
 for part in PARTS:

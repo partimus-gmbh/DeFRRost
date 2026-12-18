@@ -566,7 +566,6 @@ enum tcheck {
 	T_STATUS,
 	T_NODE,
 	T_UNSTOPPED,
-	T_RETRY,
 	T_SAVE,
 	T_COUNT,
 };
@@ -581,7 +580,6 @@ static const char *const tcheck_names[T_COUNT] = {
 	"a stopped command fails, whatever its handler returned",
 	"after a stop vtysh is out of the configuration, also after a do",
 	"a command without a stop keeps its status and node",
-	"configure is sent again on contention only, nobody lost, within the bound",
 	"a save is whole only when no daemon is left out",
 };
 
@@ -634,16 +632,6 @@ static bool walk_stop(void)
 					thits[T_NODE]++;
 				if (stopped && n < CONFIG_NODE && node != n)
 					thits[T_NODE]++;
-			}
-	for (int status = -1; status <= CMD_NOT_MY_INSTANCE + 1; status++)
-		for (int stopped = 0; stopped < 2; stopped++)
-			for (unsigned int tries = 0; tries <= VTYSH_LOAD_BUSY_BOUND + 1; tries++) {
-				bool want = status == CMD_WARNING_CONFIG_FAILED && !stopped &&
-					    tries < VTYSH_LOAD_BUSY_BOUND;
-
-				cases++;
-				if (vtysh_configure_again(status, stopped, tries) != want)
-					thits[T_RETRY]++;
 			}
 	for (unsigned int e = 0; e < 8; e++)
 		for (unsigned int u = 0; u < 8; u++) {
@@ -786,27 +774,19 @@ static bool seq_lost_in_copy(void)
 	return m.stopped && nobody_armed(&m) && !m.c[0].open && !m.sc.load && !m.sc.config;
 }
 
-/* a configure refused until the bound: the load fails, its markers are abandoned */
+/* a configure refused: the load fails, its markers are abandoned */
 static bool seq_configure_refused(void)
 {
 	struct model m;
 	enum vtysh_send_result r[NCONN] = { VTYSH_SENT_REFUSED, VTYSH_SENT_TAKEN,
 					    VTYSH_SENT_TAKEN };
-	unsigned int tries = 0;
 
 	model_init(&m);
 	model_begin_load(&m);
 	model_send(&m, VTYSH_SEND_MARKER, all_taken);
-	do {
-		tries++;
-		model_send(&m, VTYSH_SEND_CONFIGURE, r);
-		/* taken back, the load goes on */
-		model_stop(&m, false);
-		if (nobody_armed(&m))
-			return false;
-	} while (vtysh_configure_again(CMD_WARNING_CONFIG_FAILED, m.stopped, tries));
+	model_send(&m, VTYSH_SEND_CONFIGURE, r);
 	model_stop(&m, true);
-	return tries == VTYSH_LOAD_BUSY_BOUND && nobody_armed(&m);
+	return nobody_armed(&m);
 }
 
 /* a daemon open at the load's start and lost before configure is lost, not absent */

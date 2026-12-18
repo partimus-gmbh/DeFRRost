@@ -284,15 +284,17 @@ def mdcli_frame(line):
     return "XFRR_mdcli exec x" + base64.b64encode(line.encode()).decode()
 
 
-def test_mdcli_mode_refuses_a_load(tgen):
-    """A session in the exclusive mode of the MD-CLI cannot begin a load:
-    its begin word is refused, running stays."""
+@pytest.mark.parametrize("mode", ["exclusive", "global", "read-only"])
+def test_mdcli_mode_refuses_a_load(tgen, mode):
+    """A session in a mode of the MD-CLI cannot begin a load: its begin
+    word is refused, running stays. Once the session left the mode, its
+    load commits."""
     r1 = tgen.gears["r1"]
     before = descriptions(r1)
     replies = send(
         r1,
-        [mdcli_frame("edit-config exclusive")]
-        + frames(payload(replace_text("exclusive")))
+        [mdcli_frame("edit-config " + mode)]
+        + frames(payload(replace_text(mode)))
         + [mdcli_frame("quit-config")],
     )
     frame, code, text = replies[1]
@@ -302,6 +304,8 @@ def test_mdcli_mode_refuses_a_load(tgen):
     assert code != 0, replies
     assert descriptions(r1) == before
     same_candidate(r1)
+    code, answer, text = load(r1, payload(replace_text("left " + mode)))
+    assert answer == "load-answer committed", text
 
 
 def test_frame_not_whole(tgen):

@@ -337,10 +337,10 @@ def test_lost_in_copy_releases_the_load(tgen):
     p = gdb_vtysh(
         r1,
         [
-            # the configure of the copy, not of vtysh.conf read before
-            # vtysh connects to the daemons
-            "vtysh_execute_no_pager if line[0] == 'c' && line[10] == 'f'"
-            " && vtysh_client[1].fd > 2",
+            # "configure terminal" of the copy, not the bare "configure"
+            # of vtysh.conf read before vtysh connects to the daemons
+            "vtysh_execute_no_pager if line[0] == 'c' && line[9] == ' '"
+            " && line[10] == 't' && vtysh_client[1].fd > 2",
             "vtysh.c:%d" % back,
         ],
         ["-c", "copy /tmp/copy.conf running-config"],
@@ -360,7 +360,7 @@ def test_lost_in_copy_releases_the_load(tgen):
         r1.net.startRouterDaemons(["staticd"], replay_config=False)
 
     assert ok and back_ok, "vtysh never stopped at its breakpoints:\n" + out
-    assert ends_configuration(out, "staticd", "conf term file-lock"), out
+    assert ends_configuration(out, "staticd", "configure terminal"), out
     assert not held, "ospfd still holds the load after the copy stopped:\n" + out
     assert "evpn mh mac-holdtime 1580" not in running(r1, "zebra"), out
 

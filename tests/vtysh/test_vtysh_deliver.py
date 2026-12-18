@@ -47,7 +47,6 @@ STOP = [
     "a stopped command fails, whatever its handler returned",
     "after a stop vtysh is out of the configuration, also after a do",
     "a command without a stop keeps its status and node",
-    "configure is sent again on contention only, nobody lost, within the bound",
     "a save is whole only when no daemon is left out",
 ]
 

@@ -410,8 +410,6 @@ static struct expect predict_edit(const struct mgmt_owner *o, const struct mgmt_
 			continue;
 		if (blocked(o, ev->session, c, &x))
 			return x;
-		if (sp->must_hold)
-			return refused(MGMT_OWNER_NOT_HELD);
 	}
 	if (!commits && o->op.txn && (o->op.engines & ev->engines))
 		return op_obstacle(o, ev->session);
@@ -1381,7 +1379,6 @@ static void make_events(void)
 		{ MGMT_OWNER_NATIVE_EDIT_COMMIT, ENG_ALL, false },
 		{ MGMT_OWNER_NATIVE_EDIT_COMMIT, ENG_ALL, true },
 		{ MGMT_OWNER_VTY_ONE, ENG_L, false },
-		{ MGMT_OWNER_VTY_BATCH_EDIT, ENG_L, false },
 		{ MGMT_OWNER_MDCLI_EDIT, ENG_M, false },
 		{ MGMT_OWNER_MDCLI_REPLACE, ENG_M, false },
 		{ MGMT_OWNER_MDCLI_REPLACE, ENG_M, true },
@@ -2231,9 +2228,9 @@ static bool seq_load_dirty(struct seq *q)
 	ADMIT(q, e_commit(MGMT_OWNER_LOAD, 0, false), S1);
 	ADMIT(q, e_end(MGMT_OWNER_FAILED), NOS);
 	EXPECT(q, !q->ws.o.differ);
-	/* lines the loader staged under its own lock are no exception */
+	/* what the loader staged under its own lock is no exception */
 	ADMIT(q, e_lock(CAND, LEG), S1);
-	stage(q, S1, MGMT_OWNER_VTY_BATCH_EDIT, ENG_L);
+	stage(q, S1, MGMT_OWNER_NATIVE_EDIT, ENG_L);
 	REFUSE(q, e_commit(MGMT_OWNER_LOAD, 0, false), S1, DIRTY);
 	EXPECT(q, q->ans.engines == ENG_L && q->ws.dirty == ENG_L && q->ws.o.differ == ENG_L);
 	return !q->bad;
@@ -2440,23 +2437,6 @@ static bool seq_exclusive_on_dirty(struct seq *q)
 	ADMIT(q, e_edit(MGMT_OWNER_MDCLI_REPLACE, ENG_M, false), S1);
 	ADMIT(q, e_done(ENG_M, true, false), S1);
 	EXPECT(q, !q->ws.dirty);
-	return !q->bad;
-}
-
-static bool seq_batch_without_lock(struct seq *q)
-{
-	REFUSE(q, e_edit(MGMT_OWNER_VTY_BATCH_EDIT, ENG_L, false), S2, NOT_HELD);
-	ADMIT(q, e_lock(CAND, LEG), S1);
-	BUSY(q, e_edit(MGMT_OWNER_VTY_BATCH_EDIT, ENG_L, false), S2, SESSION);
-	EXPECT(q, q->ans.holder_id == ids[S1] && !q->ws.dirty);
-	stage(q, S1, MGMT_OWNER_VTY_BATCH_EDIT, ENG_L);
-	EXPECT(q, q->ws.dirty == ENG_L);
-	/* its holder commits it */
-	native_locks(q, S1, LEG);
-	ADMIT(q, e_commit(MGMT_OWNER_NATIVE_APPLY, LEG, true), S1);
-	ADMIT(q, e_type(MGMT_OWNER_PREPARED), NOS);
-	ADMIT(q, e_end(MGMT_OWNER_OK), NOS);
-	EXPECT(q, q->fx.accept == ENG_L && !q->ws.dirty);
 	return !q->bad;
 }
 
@@ -2680,21 +2660,6 @@ static bool seq_mark_no_change_abort(struct seq *q)
 	return !q->bad;
 }
 
-/* what a load staged and did not commit goes as a copy of running's part */
-static bool seq_mark_load_drop(struct seq *q)
-{
-	native_locks(q, S1, LEG);
-	native_locks(q, S1, MD);
-	stage(q, S1, MGMT_OWNER_VTY_BATCH_EDIT, ENG_L);
-	EXPECT(q, q->ws.o.differ == ENG_L);
-	ADMIT(q, e_edit(MGMT_OWNER_NATIVE_EDIT, ENG_L, false), S1);
-	ADMIT(q, e_done(ENG_L, true, false), S1);
-	EXPECT(q, q->ws.o.differ == ENG_L);
-	ADMIT(q, e_clean(ENG_L), NOS);
-	EXPECT(q, !q->ws.o.differ && cells_naming(&q->ws.o, ids[S1]) == ALL_CELLS);
-	return !q->bad;
-}
-
 static const struct {
 	const char *name;
 	bool (*run)(struct seq *q);
@@ -2718,7 +2683,6 @@ static const struct {
 	{ "terminate with every op outstanding", seq_terminate },
 	{ "an unlock of another's cell is refused", seq_unlock_foreign },
 	{ "an exclusive entry on a dirty candidate", seq_exclusive_on_dirty },
-	{ "a classic batch without the candidate lock", seq_batch_without_lock },
 	{ "an edit that changed another engine", seq_edit_out_of_mask },
 	{ "a commit that cannot start", seq_commit_cannot_start },
 	{ "an implicit command whose commit is not sent", seq_implicit_not_sent },
@@ -2729,7 +2693,6 @@ static const struct {
 	{ "a failed edit leaves the mark as it was", seq_mark_failed_edit },
 	{ "an equal candidate clears the mark outside an op", seq_mark_equal },
 	{ "a commit without change and an abort clear the mark", seq_mark_no_change_abort },
-	{ "the dropped lines of a load clear the mark", seq_mark_load_drop },
 };
 
 /*

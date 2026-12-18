@@ -745,12 +745,17 @@ static bool walk_gate(void)
  */
 static bool walk_workflows(void)
 {
-	static const char *const names[MGMT_WORKFLOW_COUNT] = { "none", "file-load", "md-cli",
-								"request" };
+	static const char *const names[MGMT_WORKFLOW_COUNT] = { "none", "md-cli", "request" };
 	unsigned int broken = 0;
 
+	/* a file loads as a load request: no workflow of its own */
+	if (MGMT_WORKFLOW_COUNT != 3 || MGMT_WORKFLOW_MDCLI != 1 || MGMT_WORKFLOW_REQUEST != 2) {
+		printf("  workflows beside none, md-cli and request: %d\n",
+		       MGMT_WORKFLOW_COUNT - 3);
+		broken++;
+	}
 	for (unsigned int in = 0; in < MGMT_WORKFLOW_COUNT; in++)
-		for (unsigned int want = MGMT_WORKFLOW_FILE_LOAD; want < MGMT_WORKFLOW_COUNT;
+		for (unsigned int want = MGMT_WORKFLOW_NONE + 1; want < MGMT_WORKFLOW_COUNT;
 		     want++) {
 			bool expect = in == MGMT_WORKFLOW_NONE ||
 				      (in == MGMT_WORKFLOW_MDCLI && want == MGMT_WORKFLOW_MDCLI);

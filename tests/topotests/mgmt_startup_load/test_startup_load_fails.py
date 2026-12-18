@@ -8,26 +8,19 @@ A load of frr.conf that fails ends mgmtd's startup configuration as a
 load that succeeds: zebra and staticd get their first configuration when
 it ends, not at the bound.
 
-- The vtysh of the load goes away inside the configuration mode of the
-  load (`configure terminal file-lock`), before the end of the file.
-- mgmtd restarts alone and `vtysh -b` loads a file whose YANG section
-  mgmtd refuses: the load is refused whole, its text part is not applied
-  either. zebra and staticd hold nothing of mgmtd's (the load before
-  applied nothing), so running, which is not whole, is their first
-  configuration.
+mgmtd restarts alone and `vtysh -b` loads a file whose YANG section
+mgmtd refuses: the load is refused whole, its text part is not applied
+either. zebra and staticd hold nothing of mgmtd's, so running, which is
+not whole, is their first configuration.
 """
 
-import contextlib
 import os
-import subprocess
 import sys
 
 import pytest
-from lib.mgmt_edit import running_locked
 from lib.topogen import Topogen
 from lib.topotest import write_daemon_file
 from lib.static_sids import has_sid
-from munet.testing.util import retry
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
@@ -74,48 +67,6 @@ def tgen(request):
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
-
-
-@retry(retry_timeout=30, retry_sleep=0.5)
-def _wait_running_locked(node):
-    return None if running_locked(node) else "running is not locked"
-
-
-@contextlib.contextmanager
-def load_open(node):
-    """A load of a file that stays open for the block: a vtysh that talks to
-    mgmtd alone runs `configure terminal file-lock` from a pipe that stays
-    open, and goes away at the end of the block, inside the configuration
-    mode of the load."""
-    vtysh = node.net.popen(
-        ["vtysh", "-d", "mgmtd"],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        vtysh.stdin.write("configure terminal file-lock\n")
-        vtysh.stdin.flush()
-        assert _wait_running_locked(node) is None, "the load holds nothing"
-        yield
-    finally:
-        vtysh.stdin.close()
-        try:
-            vtysh.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            vtysh.kill()
-
-
-def test_load_whose_vtysh_goes(tgen):
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
-    held_ok(r1)
-    with load_open(r1):
-        held_ok(r1)
-    # the end of the session is the end of the load
-    wait_first_config(r1, timeout=20)
-    assert startup_config(r1) == LOADED
 
 
 def test_refused_load(tgen):
