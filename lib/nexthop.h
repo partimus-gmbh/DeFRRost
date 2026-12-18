@@ -52,6 +52,30 @@ enum nh_encap_type {
 /* Backup index value is limited */
 #define NEXTHOP_BACKUP_IDX_MAX 255
 
+/*
+ * Whether a nexthop with an EVPN (VXLAN) encapsulation has a tunnel source,
+ * and why not. zebra sets it when it resolves the nexthop.
+ */
+enum nexthop_tunnel_src_status {
+	/* not resolved as a VXLAN nexthop: nothing to tell */
+	NEXTHOP_TUNNEL_SRC_NONE = 0,
+	/* the local address of the VXLAN device */
+	NEXTHOP_TUNNEL_SRC_SET,
+	/* the VXLAN device has no local address */
+	NEXTHOP_TUNNEL_SRC_NO_LOCAL_ADDRESS,
+	/* the device's local address is not of the remote VTEP's family */
+	NEXTHOP_TUNNEL_SRC_FAMILY_MISMATCH,
+	/* no VXLAN device can send it: the nexthop is inactive */
+	NEXTHOP_TUNNEL_SRC_NO_DEVICE,
+	/* several VXLAN devices could, none is chosen: inactive */
+	NEXTHOP_TUNNEL_SRC_AMBIGUOUS_DEVICE,
+};
+
+/* The status as a word of JSON output ("set", "no-local-address", ...) */
+extern const char *nexthop_tunnel_src_status2str(enum nexthop_tunnel_src_status status);
+/* The status in words for text output and logs */
+extern const char *nexthop_tunnel_src_status2text(enum nexthop_tunnel_src_status status);
+
 struct nh_res_info {
 	/* If resolved (by zebra typically), the resolving NHG ID and prefix */
 	uint32_t id;
@@ -147,6 +171,16 @@ struct nexthop {
 
 	/* Label(s) associated with this nexthop. */
 	struct mpls_label_stack *nh_label;
+
+	/*
+	 * The source address of the VXLAN tunnel of an EVPN nexthop, IPADDR_NONE
+	 * unless tunnel_src_status is NEXTHOP_TUNNEL_SRC_SET. Part of the
+	 * encapsulation like the label: compared, hashed and copied with it.
+	 * zebra resolves both from the VXLAN device the nexthop leaves through;
+	 * no daemon sets them and they do not cross ZAPI.
+	 */
+	struct ipaddr tunnel_src;
+	enum nexthop_tunnel_src_status tunnel_src_status;
 
 	/* Count and index of corresponding backup nexthop(s) in a backup list;
 	 * only meaningful if the HAS_BACKUP flag is set.
@@ -309,6 +343,8 @@ void nexthop_free_res_info(struct nexthop *nexthop);
 
 void nexthop_json_helper(struct json_object *json_nexthop, const struct nexthop *nexthop,
 			 bool display_vrfid, uint8_t rn_family, bool brief);
+/* ", tunnel source A" or ", no tunnel source (why)", nothing for no status */
+void nexthop_tunnel_src_vty(struct vty *vty, const struct nexthop *nexthop);
 void nexthop_vty_helper(struct vty *vty, const struct nexthop *nexthop,
 			bool display_vrfid, uint8_t rn_family);
 
