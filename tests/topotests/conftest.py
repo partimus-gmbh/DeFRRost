@@ -7,6 +7,7 @@ Topotest conftest.py file.
 
 import contextlib
 import glob
+import json
 import logging
 import os
 import re
@@ -28,7 +29,7 @@ from munet.cleanup import cleanup_current, cleanup_previous
 from munet.config import ConfigOptionsProxy
 from munet.testing.util import pause_test
 
-from lib import topolog, topotest
+from lib import roundtrip, topolog, topotest
 
 # the kernel's memory kills before this process (each worker of a parallel
 # run counts from its own start)
@@ -293,6 +294,15 @@ def pytest_addoption(parser):
         help="Ignore backtrace detection during test execution",
     )
 
+    parser.addoption(
+        roundtrip.OPTION,
+        action="store_true",
+        help="After the setup of each module, load the configuration every "
+        "router with mgmtd writes back with a replace and compare mgmtd's "
+        "running before and after; a module gets one more test at its end "
+        "that reports the result (also by %s=1)" % roundtrip.ENV_VAR,
+    )
+
 
 def check_for_valgrind_memleaks(item: pytest.Item | None = None) -> None:
     assert topotest.g_pytest_config.option.valgrind_memleaks
@@ -544,6 +554,78 @@ def module_check_cores(request):
 #         yield
 
 
+# The config round trip results per module (the path of its file), taken
+# once per module before its first test runs: then every router of it has
+# had its first load, also the routers a suite configures from JSON in its
+# setup. None: the module has no topology of its own.
+ROUNDTRIP_RESULTS = {}
+
+
+def roundtrip_on(config):
+    return roundtrip.enabled(config.getoption(roundtrip.OPTION), os.environ)
+
+
+def roundtrip_module(item):
+    """Take the round trip of the routers of item's module once."""
+    key = item.nodeid.split("::")[0]
+    if key in ROUNDTRIP_RESULTS:
+        return
+    tgen = get_topogen()
+    module = getattr(item, "module", None)
+    if tgen is None or module is None or tgen.modname != module.__name__:
+        ROUNDTRIP_RESULTS[key] = None
+        return
+    ROUNDTRIP_RESULTS[key] = roundtrip.roundtrip_topology(tgen, logger)
+
+
+def roundtrip_test(last):
+    """The test at the end of last's module that reports the round trip."""
+    module = last.getparent(pytest.Module)
+    key = last.nodeid.split("::")[0]
+    holder = {}
+
+    def test_config_roundtrip():
+        item = holder["item"]
+        roundtrip_module(item)
+        records = ROUNDTRIP_RESULTS[key]
+        note = None if records is not None else "no topology of this module"
+        item.user_properties.append(
+            (
+                roundtrip.PROPERTY,
+                json.dumps({"module": key, "records": records or [], "note": note}),
+            )
+        )
+        if records is None:
+            pytest.skip("config round trip: %s" % note)
+        ok, message = roundtrip.module_verdict(records)
+        logger.info(message)
+        if not ok:
+            pytest.fail(message, pytrace=False)
+
+    item = pytest.Function.from_parent(
+        module, name=roundtrip.TEST_NAME, callobj=test_config_roundtrip
+    )
+    holder["item"] = item
+    return item
+
+
+def pytest_collection_modifyitems(session, config, items):
+    """With the round trip on, one test more at the end of each module."""
+    del session
+    if not roundtrip_on(config):
+        return
+    out = []
+    for i, item in enumerate(items):
+        out.append(item)
+        module = item.getparent(pytest.Module)
+        following = (
+            items[i + 1].getparent(pytest.Module) if i + 1 < len(items) else None
+        )
+        if module is not None and following is not module:
+            out.append(roundtrip_test(item))
+    items[:] = out
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_call(item: pytest.Item) -> None:
     "Hook the function that is called to execute the test."
@@ -552,6 +634,11 @@ def pytest_runtest_call(item: pytest.Item) -> None:
     if item.config.option.topology_only:
         get_topogen().cli()
         pytest.exit("exiting after --topology-only")
+
+    # never fails the test it runs before: its result is the module's
+    # last test
+    if roundtrip_on(item.config):
+        roundtrip_module(item)
 
     tgen = get_topogen()
     if tgen is not None:
