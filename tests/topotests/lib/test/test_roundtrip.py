@@ -489,6 +489,26 @@ def test_router_every_status_and_answer():
             assert rec["count"] == 0 and rec["paths"] == []
 
 
+def test_replace_detail():
+    out = "% line 3: unknown command: debug x\n\nload-answer refused reason=request\n"
+    assert rt.replace_detail(1, out) == "% line 3: unknown command: debug x"
+    assert rt.replace_detail(0, "load-answer committed unchanged\n") == ""
+    assert rt.replace_detail(0, "% note\nload-answer committed\n") == ""
+    assert rt.replace_detail(0, "% a\n% b\n") == "% a | % b"
+    assert rt.replace_detail(2, "% a\nload-answer committed-with-problems\n") == "% a"
+    long = rt.replace_detail(1, "x" * 5000)
+    assert len(long) == rt.DETAIL_CAP and long.endswith("...")
+
+
+def test_router_keeps_what_vtysh_said_of_a_refusal():
+    router = FakeRouter()
+    rec = run_router(
+        router, lambda path: (1, "% line 2: bad\nload-answer refused reason=line")
+    )
+    assert rec["result"] == "refused, equal"
+    assert rec["detail"] == "% line 2: bad"
+
+
 def test_router_not_quiet_does_no_replace():
     router = FakeRouter(quiet=False)
     rec = run_router(router, lambda path: (_ for _ in ()).throw(AssertionError()))

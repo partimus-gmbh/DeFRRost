@@ -33,6 +33,7 @@ RESULT_OK = "committed, unchanged, equal"
 UNAVAILABLE = "the replace is not available"
 NO_FIRST_LOAD = "no first load"
 PATH_CAP = 50
+DETAIL_CAP = 1000
 QUIET_BOUND = 60
 QUIET_INTERVAL = 0.5
 
@@ -290,6 +291,12 @@ def read_answer(output):
         if words[:1] == ["load-answer"] and len(words) > 1:
             return words[1], "unchanged" in words[2:]
     return None, False
+
+
+def replace_detail(status, output):
+    """What vtysh said beside the answer line of a replace that was not
+    committed in full: empty for exit 0 with a committed answer."""
+    raise NotImplementedError
 
 
 def replace_unavailable(output):
