@@ -3381,30 +3381,12 @@ DEFUN (vtysh_show_tcmalloc_stats,
 	return show_per_daemon(vty, argv, argc, "tcmalloc statistics for %s:\n");
 }
 
-DEFUN (vtysh_tcmalloc_config,
-       vtysh_tcmalloc_config_cmd,
-       "memory release rate (0-100)",
-       "memory library config\n"
-       "Release free memory to OS\n"
-       "Set mem release rate (zero to disable)\n"
-       "Set release rate (MB/sec)\n")
-{
-	unsigned int i;
-	int cmd_stat;
-	char *line;
-
-	line = argv_concat(argv, argc, 0);
-
-	for (i = 0; i < array_size(vtysh_client); i++) {
-		cmd_stat = vtysh_client_execute(&vtysh_client[i], line);
-		if (cmd_stat == CMD_WARNING)
-			break;
-	}
-
-	XFREE(MTYPE_TMP, line);
-
-	return CMD_SUCCESS;
-}
+/* every daemon's: delivered as any daemon's line, also in a file's load */
+DEFSH(VTYSH_ALL, vtysh_tcmalloc_config_cmd, "memory release rate (0-100)",
+	"memory library config\n"
+	"Release free memory to OS\n"
+	"Set mem release rate (zero to disable)\n"
+	"Set release rate (MB/sec)\n")
 
 #endif /* HAVE_TCMALLOC */
 
