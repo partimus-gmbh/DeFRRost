@@ -2069,11 +2069,15 @@ for the dataplane and will not work with traditional VXLAN devices.
 A downstream VNI route leaves through a single VXLAN device: the device of the
 L3VNI of the route's VRF; else the device of the L3VNI of the route's VNI, if
 that VNI is an L3VNI of this router; else the device of the L3VNI of the
-instance the route was leaked from; else the device the route already uses.
-In a VRF without an L3VNI, a route none of these serves uses the router's only
-operational single VXLAN device. With none, or with more than one, the route
-stays inactive: no device is guessed. A VRF that has an L3VNI without a single
-VXLAN device does not fall back to the router's only single VXLAN device.
+instance the route was leaked from (in JSON ``namedVrf``). Each L3VNI lends its
+device only while it is up. In a VRF without an L3VNI, a route none of these
+serves uses the router's only operational single VXLAN device whose underlay is
+in the EVPN VRF (the VRF of the device's ``dev``, else the device's own VRF).
+With none, or with more than one, the route stays inactive: no device is
+guessed. A VRF that has an L3VNI without a single VXLAN device does not fall
+back to the router's only single VXLAN device. zebra chooses again whenever a
+single VXLAN device comes, goes, changes its state or its local address, or one
+of its L3VNIs comes up or goes down, without bgpd sending the route again.
 
 zebra keeps one remote neighbour entry per remote VTEP address, on the device of
 the first L3VNI that imported a route from that VTEP. A second single VXLAN
