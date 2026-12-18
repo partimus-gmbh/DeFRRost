@@ -535,6 +535,8 @@ def test_router_explicit_default_dropped_is_listed():
     assert rec["paths"] == ["removed /m:c/dflt"]
     assert rec["values_equal"] is True
     assert any("with-defaults trim" in c for c in router.cmds)
+    # libyang takes no bare "/" as the path of all data
+    assert "get-data /* " in rt.TRIMMED_CMD
 
 
 def test_router_values_differ_beside_explicit_default():

@@ -45,7 +45,7 @@ RUNNING_CMD = "vtysh -c 'show mgmt datastore-contents running json'"
 # the same data with every value that equals its schema default left out,
 # whether it was set or not: equal on both sides when only that mark differs
 TRIMMED_CMD = (
-    "vtysh -c 'show mgmt get-data / datastore running only-config"
+    "vtysh -c 'show mgmt get-data /* datastore running only-config"
     " with-defaults trim json'"
 )
 BACKEND_CMD = "vtysh -c 'show mgmt backend-adapter all json'"
