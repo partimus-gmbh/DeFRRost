@@ -9,15 +9,13 @@ FRR has Docker build infrastructure to produce Docker images containing
 source-built FRR on the following base platforms:
 
 * Alpine
-* Centos 7
-* Centos 8
 
 The Alpine image is a minimal runtime image that excludes development
 (``-dev``), documentation (``-doc``), and debug (``-dbg``) packages, which
 are only needed at build time.
 
-The following platform images are used to support Travis CI and can also
-be used to reproduce topotest failures when the docker host is Ubuntu
+The following platform images can be used to reproduce topotest failures
+when the docker host is Ubuntu
 (tested on 20.04 and 22.04):
 
 * Ubuntu 20.04
@@ -42,8 +40,8 @@ This will set appropriate packaging environment variables and clean up
 intermediate build images.
 
 These scripts serve another purpose. They allow building platform packages
-without needing the platform. For example, the Centos 8 docker image can also
-be leveraged to build Centos 8 RPMs that can then be used separately from
+without needing the platform. For example, the Alpine docker image can also
+be leveraged to build Alpine packages that can then be used separately from
 Docker.
 
 If you are only interested in the Docker images and don't want the cleanup
@@ -79,60 +77,6 @@ Multi-arch (ex. amd64, arm64, armv7)::
 
    cd docker/debian
    docker buildx build --platform linux/amd64,linux/arm64,linux/arm/v7 -t frr-debian:latest .
-
-Building Centos 7 Image
------------------------
-
-Script::
-
-   ./docker/centos-7/build.sh
-
-No script::
-
-   docker build -f docker/centos-7/Dockerfile .
-
-No script, multi-arch (ex. amd64, arm64)::
-
-   docker buildx build --platform linux/amd64,linux/arm64 -f docker/centos-7/Dockerfile -t frr-centos7:latest .
-
-
-Building Centos 8 Image
------------------------
-
-Script::
-
-   ./docker/centos-8/build.sh
-
-No script::
-
-   docker build -f docker/centos-8/Dockerfile .
-
-No script, multi-arch (ex. amd64, arm64)::
-
-   docker buildx build --platform linux/amd64,linux/arm64 -f docker/centos-8/Dockerfile -t frr-centos8:latest .
-
-
-
-Building ubi 8 Image
------------------------
-
-Script::
-
-   ./docker/ubi-8/build.sh
-
-Script with params, an example could be this (all that info will go to docker label) ::
-
-   ./docker/ubi-8/build.sh  frr:ubi-8-my-test "$(git rev-parse --short=10 HEAD)" my_release my_name my_vendor
-
-No script::
-
-   docker build -f docker/ubi-8/Dockerfile .
-
-No script, multi-arch (ex. amd64, arm64)::
-
-   docker buildx build --platform linux/amd64,linux/arm64 -f docker/ubi-8/Dockerfile -t frr-ubi-8:latest .
-
-
 
 Building Ubuntu 20.04 Image
 ---------------------------
