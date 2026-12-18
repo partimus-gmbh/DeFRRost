@@ -18,11 +18,15 @@ fails:
 #. Read: the file is copied once, and every later stage reads the copy.
    The reload is refused while mgmtd shows a daemon that is not in sync, or
    when its status does not parse, and when *vtysh* does not accept the
-   file.
+   file. Until the complete configuration is loaded, by ``vtysh -b`` as the
+   service script does at start, mgmtd holds every daemon: a reload is no
+   first load.
 #. Replace: mgmtd's share of the file (the model-driven configuration after
    the line ``yang-config json`` and the lines of the daemons mgmtd holds)
-   replaces running whole, in one load that mgmtd validates and commits.
-   A file without the section removes the model-driven configuration. See
+   replaces running whole, in one load that mgmtd validates and commits
+   (``vtysh --load-mgmtd-replace -f FILE``). A file without the section
+   removes the model-driven configuration. A share that mgmtd refuses
+   changes nothing, the text included, and is kept nowhere. See
    :ref:`md-cli-persistence`.
 #. In sync: frr-reload.py waits up to 60 seconds until mgmtd shows every
    daemon in sync. There is no confirmation per connection.
@@ -46,9 +50,14 @@ The exit status says where the reload ended:
   known (see ``show mgmt datastore-contents running``). The text is not
   applied and the file is not saved.
 
-Each end is said on stderr and in the log, with what the stage named. The
-stages are not one transaction: another writer may change the
-configuration between them.
+Each end is said on stderr and in the log, with what the stage named. For
+the replace that is mgmtd's answer: the reason of a refusal and the line
+of the file it refused (``validation failed at line 12``), the daemons that
+refused it, the configuration engines (``md-cli``) whose changes are not committed in
+the candidate,
+the holder of a configuration that was busy past *vtysh*'s bound, or the
+daemons a commit with problems names. The stages are not one transaction:
+another writer may change the configuration between them.
 
 ``--test`` prints the delta of the text and says that mgmtd's share is
 replaced whole: it does not show the change of the replace.
