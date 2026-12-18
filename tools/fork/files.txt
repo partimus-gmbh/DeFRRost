@@ -240,6 +240,7 @@ tests/lib/test_zclient_refused_encode.c
 tests/lib/test_zclient_vrf_default.c
 tests/mgmtd/test_mgmt_owner.c
 tests/pathd/test_srte_policy_name.c
+tests/vrrpd/test_vrrp_vrid.c
 tests/zebra/test_fec_label.c
 tests/zebra/test_label_chunks.c
 tests/zebra/test_netlink_dplane.c
@@ -249,8 +250,11 @@ tests/zebra/test_zebra_errors.c
 tests/zebra/test_zebra_evpn_full.c
 tests/zebra/test_zebra_services_resolve.c
 tests/zebra/test_zebra_services_rules.c
+vrrpd/vrrp_cli.c
 vrrpd/vrrp_services.c
 vrrpd/vrrp_services.h
+vrrpd/vrrp_vrid.c
+vrrpd/vrrp_vrid.h
 vtysh/vtysh_mdcli.c
 vtysh/vtysh_mdcli.h
 zebra/dplane_fpm_nl_cli.c

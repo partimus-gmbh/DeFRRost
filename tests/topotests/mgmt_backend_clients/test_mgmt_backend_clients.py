@@ -105,7 +105,17 @@ EXPECTED = {
         "rpc": {"/frr-logging"},
     },
     "vrrpd": {
-        "config": {FILTER, DEFAULTS, L3VPN + "/vrf", L3VPN + "/vpls/irb"},
+        "config": {
+            FILTER,
+            DEFAULTS,
+            "/frr-host:host",
+            "/frr-logging:logging",
+            "/frr-interface:lib",
+            L3VPN + "/vrf",
+            L3VPN + "/vpls/irb",
+        },
+        "oper": {"/frr-interface:lib/interface/frr-vrrpd:vrrp"},
+        "rpc": {"/frr-logging"},
     },
     "ospfd": {"config": {FILTER, ROUTE_MAP, DEFAULTS}},
     "isisd": {"config": {FILTER, ROUTE_MAP, DEFAULTS}},

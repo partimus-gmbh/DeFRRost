@@ -1424,9 +1424,10 @@ static int lib_interface_create(struct nb_cb_create_args *args)
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		if (strlen(ifname) > 16) {
+		/* the name the interface object holds, the kernel's bound */
+		if (strlen(ifname) >= IFNAMSIZ) {
 			snprintf(args->errmsg, args->errmsg_len,
-				 "Maximum interface name length is 16 characters");
+				 "Maximum interface name length is %d characters", IFNAMSIZ - 1);
 			return NB_ERR_VALIDATION;
 		}
 		break;
