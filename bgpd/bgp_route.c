@@ -5099,9 +5099,6 @@ void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
 	if (bgp_gr_table_completes(bgp, afi, safi)) {
 		bgp_zebra_update(bgp, afi, safi, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
 		bgp->gr_info[afi][safi].route_sync_tier2 = true;
-		/* the end of the EVPN wait releases the tables that hold imports */
-		if (afi == AFI_L2VPN && safi == SAFI_EVPN && bgp == bgp_get_evpn())
-			bgp_evpn_handle_deferred_bestpath_for_vrfs();
 	}
 
 	bgp->gr_info[afi][safi].route_sync = true;
@@ -5123,6 +5120,37 @@ void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
 		frrtrace(3, frr_bgp, gr_update_complete, bgp->name_pretty, afi, safi);
 		bgp_update_gr_completion();
 	}
+
+	/* the end of a deferral of the EVPN instance can end the EVPN wait */
+	if (bgp == bgp_get_evpn())
+		bgp_gr_evpn_wait_check();
+}
+
+/*
+ * The EVPN wait ends when its L2VPN EVPN table completes after it opened, or
+ * when it can no longer open: no peer that comes up opens it any more. What
+ * it can open by depends on the deferral of the EVPN instance's families, on
+ * its startup window and on the configuration (bgp_gr_evpn_wait_can_open()),
+ * so each of them checks here when it changed. An ended wait releases the
+ * tables that hold imports, and an L2VPN EVPN table that ended its own
+ * deferral without a wait completes toward zebra, as at the end of an opened
+ * wait. Both act only where something still waits for the wait, so a check
+ * after its end changes nothing.
+ */
+void bgp_gr_evpn_wait_check(void)
+{
+	struct bgp *bgp_evpn = bgp_get_evpn();
+
+	if (!bgp_gr_evpn_wait_ended())
+		return;
+
+	if (bgp_evpn && bgp_gr_table_completes(bgp_evpn, AFI_L2VPN, SAFI_EVPN)) {
+		bgp_zebra_update(bgp_evpn, AFI_L2VPN, SAFI_EVPN,
+				 ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
+		bgp_evpn->gr_info[AFI_L2VPN][SAFI_EVPN].route_sync_tier2 = true;
+	}
+
+	bgp_evpn_handle_deferred_bestpath_for_vrfs();
 }
 
 /* This function increments gr_route_fib_install_pending_cnt if needed based on BGP_NODE_FIB_INSTALL_PENDING flag */
