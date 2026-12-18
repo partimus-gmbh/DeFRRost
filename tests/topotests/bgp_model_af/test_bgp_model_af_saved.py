@@ -9,16 +9,16 @@ of r1. The nodes, one at a time: vpn-leaking/export-srv6-sid, the
 per-next-hop export-label-allocation and l3vpn-multi-domain-switching true
 of an interface (not built).
 
-The YANG section of frr.conf (behind "yang-config json") is loaded after
-the text part in one commit of its own (mgmtd/mgmt_yang_section.c): a
-section mgmtd refuses changes nothing of the model-driven modules, the
-text part stays, and the section is kept in frr.conf.yang-rejected
-(vtysh/vtysh.c). So one refused entry keeps the whole BGP tree out,
-the neighbor of the same section included: the load exits non-zero and
-names the entry, the interface of the text part is configured, bgpd runs
-no instance and r2 sees no session. The same file without the entry, with
-export-label-allocation per-vrf and l3vpn-multi-domain-switching false
-written, loads in full and r2 sees the session.
+mgmtd's share of frr.conf, its text lines and the YANG section behind
+"yang-config json", goes to mgmtd as one load request: a request mgmtd
+refuses changes nothing, and no copy of the section is written next to
+the file. So one refused entry keeps the whole share out, the neighbor of
+the same section and the interface address of the text part included:
+the load exits non-zero, names the entry and prints mgmtd's refusal,
+bgpd runs no instance and r2 sees no session. The same file without the
+entry, with export-label-allocation per-vrf and
+l3vpn-multi-domain-switching false written, loads in full and r2 sees the
+session.
 """
 
 import json
@@ -53,14 +53,12 @@ from lib.mgmt_edit import config_loads_ok
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 CONF = "/etc/frr/frr.conf"
+# the copy of a refused section the old loader wrote: never written now
 REJECTED = CONF + ".yang-rejected"
 # the divider of the YANG section (lib/model_driven.h)
 DIVIDER = "yang-config json"
-# vtysh's note on a refused section (vtysh/vtysh.c)
-NOT_LOADED = "The YANG section of %s was not loaded, it is saved in %s" % (
-    CONF,
-    REJECTED,
-)
+# vtysh's line for mgmtd's answer to a refused load request
+REFUSED = "load-answer refused"
 
 # the saved entries bgpd does not build: the BGP of l3vpn default they add
 # to, the tree of /frr-bgp:bgp, the path of the refused node and a word of
@@ -153,19 +151,22 @@ def test_a_saved_entry_keeps_the_section_out(tgen, name):
     tree = dict(INSTANCE)
     tree.update(entry)
     saved(r1, tree, top)
+    r1.cmd("rm -f " + REJECTED)
     restart(r1)
     got = loads(r1)
     assert got, "no configuration load ran"
     status, out = got[-1]
     assert status != 0, "the load exited 0:\n%s" % out
     assert "%s: %s" % (path, NOT_BUILT) in out, out
-    assert NOT_LOADED in out, out
+    assert REFUSED in out, out
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    # the text part is in effect, the section is not
-    assert " ip address 192.0.2.1/24" in r1.vtysh_cmd("show running-config")
+    # neither the text part of mgmtd's share nor the section is in effect
+    running = r1.vtysh_cmd("show running-config")
+    assert " ip address 192.0.2.1/24" not in running, running
+    assert word not in running, running
     assert "router bgp" not in state_text(r1), state_text(r1)
     assert neighbor(r2, R1).get("bgpState") != "Established"
-    assert word in r1.run("cat %s" % REJECTED)
+    assert "No such file" in r1.cmd("ls %s 2>&1" % REJECTED)
 
 
 def test_the_same_tree_without_the_entry_loads(tgen):

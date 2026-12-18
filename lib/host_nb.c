@@ -11,7 +11,7 @@
 #include "host_nb.h"
 
 /*
- * XPath: /frr-host:host/allow-reserved-ranges
+ * XPath: /frr-system:system/allow-reserved-ranges
  */
 int host_allow_reserved_ranges_modify(struct nb_cb_modify_args *args)
 {
@@ -68,20 +68,3 @@ int host_domainname_destroy(struct nb_cb_destroy_args *args)
 
 	return NB_OK;
 }
-
-/*
- * The host's leaf applies before the objects of the same commit, which
- * may read it.
- */
-/* clang-format off */
-struct frr_yang_module_info frr_host_nb_info = {
-	.name = "frr-host",
-	.nodes = {
-		{ .xpath = "/frr-host:host/allow-reserved-ranges",
-		  .cbs.modify = host_allow_reserved_ranges_modify,
-		  .priority = NB_DFLT_PRIORITY - 3,
-		},
-		{ .xpath = NULL },
-	}
-};
-/* clang-format on */

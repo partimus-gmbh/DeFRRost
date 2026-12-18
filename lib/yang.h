@@ -327,14 +327,6 @@ extern unsigned int yang_snode_num_keys(const struct lysc_node *snode);
 extern char *yang_dnode_get_path(const struct lyd_node *dnode, char *xpath,
 				size_t xpath_len);
 
-/*
- * The first node at or below top, in depth-first order, that holds a
- * value of its own: a leaf or leaf-list entry that is not an implicit
- * default, a list entry, or a presence container. A leaf set to its
- * default counts, a container without presence holds only what is below
- * it. NULL if there is none, also for a NULL top.
- */
-extern const struct lyd_node *yang_dnode_first_set(const struct lyd_node *top);
 
 /*
  * Find a libyang data node by its YANG data path.
@@ -642,10 +634,14 @@ extern void yang_dnode_rpc_output_add(struct lyd_node *output,
  * that leaf-list (RFC 7950 7.7.2).
  *
  * yang_config_new_path() is lyd_new_path2() on the tree at *root after
- * yang_dnode_drop_dflt_instance(). It leaves *root at the first top-level
- * node: libyang orders top-level nodes by module name, a new one can go
- * before *root, and a copy or a diff of the tree starts at *root and goes
- * forward. yang_config_merge() is
+ * yang_dnode_drop_dflt_instance(). Every node the path created holds its
+ * implicit defaults (state nodes excepted), from the first one it created
+ * down: a container made on the way to a leaf has its default leaves, as
+ * validation would give them, and a reader of the unvalidated tree finds
+ * them. It leaves *root at the first top-level node: libyang orders
+ * top-level nodes by module name, a new one can go before *root, and a
+ * copy or a diff of the tree starts at *root and goes forward.
+ * yang_config_merge() is
  * lyd_merge_siblings() with the same treatment for every explicit
  * leaf-list instance of src.
  */

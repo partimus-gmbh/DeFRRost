@@ -4,15 +4,9 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-A file load holds both engines from its start to its end.
+A file load is one load request, and it cannot start while another
+session holds an engine:
 
-vtysh loads a file in one session (configure terminal file-lock, the text
-lines, XFRR_end_configuration, then the YANG section in a commit of its
-own, end). Nothing of another session may come between its parts, and the
-load cannot start while another session holds an engine:
-
-- an MD-CLI commit between the load's text and its section is refused and
-  names the load's session; after the load it commits;
 - a file of text only, loaded while an exclusive MD-CLI session holds the
   model-driven candidate, waits for that session and names it, and loads
   once the session leaves;
@@ -22,7 +16,6 @@ load cannot start while another session holds an engine:
   configuration line, load their section.
 """
 
-import base64
 import json
 import os
 import re
@@ -30,6 +23,7 @@ import sys
 
 import pytest
 from lib.md_cli import terminal
+from lib.mgmt_apply_order import wait
 from lib.mgmt_edit import rejections
 from lib.topogen import Topogen
 from lib.topotest import write_daemon_file
@@ -44,11 +38,9 @@ from lock_lib import (
     contents,
     l3vpn,
     names,
-    names_in,
     reset,
     routing,
     services_data,
-    sid_steps,
 )
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
@@ -66,6 +58,8 @@ def tgen(request):
         os.path.join(CWD, "r1/frr.conf"), daemons=["zebra", "staticd"]
     )
     tgen.start_router()
+    # a terminal of mgmtd's vty without a password
+    tgen.gears["r1"].vtysh_cmd("configure terminal\nline vty\nno login", daemon="mgmtd")
     yield tgen
     tgen.stop_topology()
 
@@ -76,23 +70,6 @@ def skip_on_failure(tgen):
         pytest.skip(tgen.errors)
 
 
-def section_steps(data, replace=False):
-    "The terminal steps that send data as the YANG section and load it."
-    code = base64.b64encode(json.dumps(data).encode("utf-8")).decode("ascii")
-    load = "XFRR_yang_section_load" + (" replace" if replace else "")
-    return [{"send": "XFRR_yang_section_data " + code}, {"send": load}]
-
-
-def md_commit(name):
-    "A shell step: an exclusive MD-CLI session commits l3vpn name, then its status."
-    line = l3vpn(name).replace('"', '\\"')
-    return {
-        "shell": 'vtysh -c /!md-cli -c "edit-config exclusive" -c "%s" -c commit'
-        " -c quit-config 2>&1; echo rc=$?" % line
-    }
-
-
-# A shell step: the holders of the candidate's locks, as mgmtd shows them.
 HOLDERS = {"shell": "vtysh -c 'show mgmt datastore candidate'"}
 
 
@@ -103,52 +80,6 @@ def holder_of(text, engine):
         if found and found.group(3) == engine:
             return int(found.group(2)) if found.group(1) == "True" else None
     raise AssertionError("no lock of %s in:\n%s" % (engine, text))
-
-
-def test_md_commit_between_text_and_section(tgen):
-    """A file load commits its text, then an MD-CLI commit of T43 is
-    refused and names the load's session, then the load's section T44
-    loads. After the load T43 commits."""
-    r1 = tgen.gears["r1"]
-    sid = "fcbb:bbbb:1:fe41::/64"
-    try:
-        res = terminal(
-            r1,
-            [
-                {"send": "configure terminal file-lock"},
-                {"send": "XFRR_start_configuration"},
-            ]
-            + sid_steps(sid)
-            + [
-                {"send": "XFRR_end_configuration"},
-                HOLDERS,
-                md_commit("T43"),
-                contents("running"),
-            ]
-            + section_steps(services_data("T44"))
-            + [contents("running"), {"send": "end"}],
-        )
-        assert not rejections(res[9]), res[9]
-        load = holder_of(res[10], "legacy-cli")
-        assert load is not None, "the load holds no lock:\n" + res[10]
-        between = names_in(res[12])
-        assert "T43" not in between, (
-            "an MD-CLI commit went between the text and the section of a file "
-            "load: running %s\n%s" % (between, res[11])
-        )
-        assert "rc=0" not in res[11] and rejections(res[11]), res[11]
-        assert str(load) in res[11], "the refusal does not name the load %s:\n%s" % (
-            load,
-            res[11],
-        )
-        assert not rejections(res[14]), res[14]
-        assert names_in(res[15]) == ["T44"], res[15]
-        assert sid in routing(r1), routing(r1)
-        out = r1.cmd(md_commit("T43")["shell"])
-        assert "rc=0" in out and not rejections(out), out
-        assert names(r1) == ["T43", "T44"], names(r1)
-    finally:
-        reset(r1, [sid])
 
 
 def test_text_file_waits_for_exclusive_md_session(tgen):

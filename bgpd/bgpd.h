@@ -62,9 +62,6 @@ struct bgp_upa_prefix_entry {
 	struct bgp_upa_prefix_hash_item hash_link;
 };
 
-DECLARE_HOOK(bgp_hook_config_write_vrf, (struct vty *vty, struct vrf *vrf),
-	     (vty, vrf));
-
 #define BGP_MAX_HOSTNAME 64	/* Linux max, is larger than most other sys */
 #define BGP_PEER_MAX_HASH_SIZE 16384
 

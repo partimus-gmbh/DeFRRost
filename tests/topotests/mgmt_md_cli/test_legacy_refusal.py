@@ -23,7 +23,7 @@ import os
 import pytest
 from lib import topotest
 from lib.md_cli import md_ok
-from lib.mgmt_edit import config, datastore, rejections
+from lib.mgmt_edit import datastore, rejections
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
@@ -94,22 +94,22 @@ def test_terminal(tgen):
 
 
 def test_file(tgen):
-    """In a file loaded with vtysh -f the legacy command is refused and the
-    affinity map of the same file applies."""
+    """In a file loaded with vtysh -f the legacy command is refused, and
+    with it the file: the affinity map of the same file is not applied."""
     r1 = tgen.gears["r1"]
     fname = topotest.get_file(
         "affinity-map legacy bit-position 7\nmgmt test-config-value file\n"
     )
     try:
-        _, out, err = r1.net.cmd_status("vtysh -f " + fname, warn=False)
+        status, out, err = r1.net.cmd_status("vtysh -f " + fname, warn=False)
     finally:
         os.unlink(fname)
     assert MESSAGE in out + err, out + err
-    expect_map(r1, "legacy")
+    assert status == 1, "vtysh -f exited %d:\n%s%s" % (status, out, err)
+    assert "load-answer refused" in out + err and "line=2" in out + err, out + err
+    expect_map(r1, "legacy", False)
     assert value_of(r1) is None
     assert value_of(r1, "candidate") is None
-    config(r1, "configure terminal\nno affinity-map legacy\n")
-    expect_map(r1, "legacy", False)
 
 
 def test_no_form(tgen):

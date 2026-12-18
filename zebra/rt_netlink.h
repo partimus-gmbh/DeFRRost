@@ -20,7 +20,6 @@ extern "C" {
  * zebra2proto                 Function
  * proto2zebra                 Function
  * is_selfroute                Function
- * tools/frr                   To flush the route upon exit
  *
  * Finally update this file to allow iproute2 to
  * know about this new route.

@@ -9,48 +9,21 @@
  * yet, it would empty a backend that outlived mgmtd and fill it again with
  * the load, and start a new backend on less than its configuration. So
  * mgmtd sends no backend its first configuration (mgmtd/mgmt_be_adapter.c)
- * before its startup configuration is complete:
- *
- * - mgmtd has read its own files (mgmtd/mgmt_vty_frontend.c), and
- * - when the integrated file exists at mgmtd's start (or a stat() of it
- *   fails for another cause than its absence), the test by which the
- *   service script runs `vtysh -b` (tools/frrcommon.sh.in, vtysh_b), a load
- *   of a configuration file has ended: the first session that entered the
- *   configuration mode with file-lock (vtysh -b, vtysh -f, frr-reload.py)
- *   has left it, for any cause: the end of the file, a refused commit,
- *   its vtysh gone.
+ * before its startup configuration is complete: at once when a stat() at
+ * mgmtd's start proves the integrated file absent, else when the first load
+ * request ends in any way but busy (`vtysh -b`, which the service script
+ * runs when the file exists, tools/frrcommon.sh.in, vtysh_b). mgmtd reads
+ * no configuration file itself.
  *
  * It is complete at the latest MGMTD_STARTUP_WAIT_SEC after mgmtd's start,
  * whatever came: a backend that holds nothing never waits longer.
  *
- * Running is whole only on positive evidence that a complete configuration
- * was applied:
- *
- * - no integrated file exists (a stat() that proves it absent), and mgmtd
- *   opened, read to its end and committed every one of its own files that
- *   exists, the YANG sections and every batch committed during the read
- *   included, or
- * - the loader of the startup configuration (`vtysh -b`) declared its load
- *   complete in the load's own locked session (XFRR_load_complete), after it
- *   read the whole file without an error of its own and every command and
- *   commit succeeded, and ended the session with the next command. mgmtd
- *   takes the word once per load, only while no command or commit of the
- *   session failed and nothing of it is left uncommitted, never as a line
- *   of a file, and any command after it but the end of the session
- *   withdraws it.
- *
- * A session that ends without the word or is lost after it, a failure that
- * only the loader saw, a read that stops early (`exit` or `quit` at the top
- * level with lines behind it), a load of a part (`vtysh -f`), frr-reload.py,
- * a load that never came and a command outside a load never supply it. The
- * bound does not either way: a complete read or load after it still makes
- * running whole.
- *
- * What the word does not cover: a complete load adds to what running holds,
- * so what an earlier failed load committed stays; it speaks for mgmtd's
- * share of the file, another daemon's part of the same load may still fail;
- * another writer between the load and the word, and a loader that says it
- * falsely.
+ * Running is whole only when a load request committed a replace, also one
+ * that changed nothing or committed with problems (mgmtd/mgmt_load.h, the
+ * gate's events), also after the bound. A refused or dropped request, a
+ * merge (`vtysh -f`), an absent file and the bound never make it whole. The
+ * decisions are those of the gate (struct mgmt_gate); after mgmtd's end it
+ * releases nothing.
  *
  * A backend that holds configuration (struct mgmt_msg_subscribe,
  * holds_config) gets its first configuration only from a whole running:
@@ -71,6 +44,7 @@
 #define _FRR_MGMTD_STARTUP_H_
 
 #include "vty.h"
+#include "mgmtd/mgmt_load.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -94,18 +68,10 @@ extern void mgmt_startup_init(struct event_loop *loop);
 extern void mgmt_startup_terminate(void);
 
 /*
- * mgmtd has read its own files, whether there were any or not. complete:
- * every file that exists was opened, read and committed without an error.
+ * A load request ended, once per request, with the gate event of its
+ * outcome (struct mgmt_load_outcome, gate): before its answer goes.
  */
-extern void mgmt_startup_files_read(bool complete);
-
-/*
- * The load of a file by the frontend session (configure terminal
- * file-lock) began, or ended (mgmt_owner's LOAD_ENDED, once per load).
- * complete: the loader declared the load complete and nothing of it failed.
- */
-extern void mgmt_startup_load_begin(uint64_t session);
-extern void mgmt_startup_load_end(uint64_t session, bool complete);
+extern void mgmt_startup_load_ended(enum mgmt_gate_event event);
 
 /* Whether the backends that hold nothing may get their first configuration. */
 extern bool mgmt_startup_complete(void);

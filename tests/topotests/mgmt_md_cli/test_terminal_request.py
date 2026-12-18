@@ -15,18 +15,13 @@ is outstanding: an MD-CLI validate that zebra keeps before its validation
   goes with it.
 """
 
-import base64
-import json
 import os
-import subprocess
 import sys
 
 import pytest
-from lib import topotest
 from lib.mgmt_apply_order import apply_state, hook, wait
 from lib.mgmt_edit import lock_holder, mgmtd_sound
 from lib.topogen import Topogen
-from lib.topolog import logger
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
@@ -35,6 +30,7 @@ sys.path.append(CWD)
 from lock_lib import (
     HOLD_VALIDATE,
     RELEASE_VALIDATE,
+    Terminal,
     l3vpn,
     names,
     no_transaction,
@@ -43,93 +39,8 @@ from lock_lib import (
 
 pytestmark = [pytest.mark.mgmtd]
 
-# mgmtd's TCP vty (lib/libfrr.h)
-PORT = 2623
 # lib/vty.c: a line of a session whose request is outstanding
 WAITS = "waits for its answer"
-
-# A terminal on mgmtd's TCP vty, driven over its stdin: one JSON object a
-# line ({"send": text} or {"close": true}), one JSON string a line back,
-# what the vty wrote in answer.
-TERMINAL = (
-    """
-import json, select, socket, sys, time
-
-s = socket.create_connection(("127.0.0.1", %d))
-
-
-def drain(seconds):
-    out = b""
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        if select.select([s], [], [], 0.2)[0]:
-            data = s.recv(65536)
-            if not data:
-                break
-            out += data
-    return out.decode(errors="replace")
-
-
-print(json.dumps(drain(1.0)), flush=True)
-for line in sys.stdin:
-    step = json.loads(line)
-    if step.get("close"):
-        s.close()
-        print(json.dumps(""), flush=True)
-        break
-    s.sendall(step["send"].encode())
-    print(json.dumps(drain(step.get("wait", 1.5))), flush=True)
-"""
-    % PORT
-)
-
-
-class Terminal:
-    "A terminal session on node's mgmtd TCP vty."
-
-    def __init__(self, node):
-        self.script = topotest.get_file(TERMINAL)
-        self.proc = node.net.popen(
-            ["python3", self.script],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        self.banner = self._answer()
-
-    def _answer(self):
-        line = self.proc.stdout.readline()
-        assert line, "the terminal ended: %s" % self.proc.stderr.read()
-        text = json.loads(line)
-        logger.info("terminal:\n%s", text)
-        return text
-
-    def send(self, text, wait=1.5):
-        self.proc.stdin.write(json.dumps({"send": text, "wait": wait}) + "\n")
-        self.proc.stdin.flush()
-        return self._answer()
-
-    def md(self, *lines, wait=1.5):
-        "MD-CLI lines in one write, each as vtysh sends it to mgmtd."
-        return self.send("".join(mdcli_exec(line) + "\n" for line in lines), wait)
-
-    def close(self):
-        if self.proc.poll() is None:
-            try:
-                self.proc.stdin.write(json.dumps({"close": True}) + "\n")
-                self.proc.stdin.flush()
-                self.proc.communicate(timeout=10)
-            except (BrokenPipeError, subprocess.TimeoutExpired):
-                self.proc.kill()
-                self.proc.communicate()
-        if os.path.exists(self.script):
-            os.unlink(self.script)
-
-
-def mdcli_exec(line):
-    "The hidden command that runs an MD-CLI line in mgmtd (mgmtd/mgmt_mdcli.c)."
-    return "XFRR_mdcli exec x" + base64.b64encode(line.encode()).decode("ascii")
 
 
 @pytest.fixture(scope="module")
