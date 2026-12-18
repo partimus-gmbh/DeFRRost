@@ -467,6 +467,35 @@ static void test_config_apply_finish(struct nb_cb_apply_finish_args *args)
 	darr_free(view);
 }
 
+/*
+ * Once per applied transaction that changes frr-test-config, whatever its
+ * callbacks and finishes: the backend's own view of frr-test-config with
+ * implicit defaults tagged, as "#APPLIED=". A change of a default flag
+ * alone runs no callback and no finish, a test that must see each
+ * transaction reads this line.
+ */
+static int test_transaction_applied(const struct nb_transaction_applied_args *args)
+{
+	const struct lyd_node *top = NULL;
+	struct nb_config_cb *cb;
+	uint8_t *view = NULL;
+
+	RB_FOREACH (cb, nb_config_cbs, (struct nb_config_cbs *)args->changes)
+		if (!strcmp(lyd_owner_module(cb->dnode)->name, "frr-test-config"))
+			break;
+	if (!cb)
+		return 0;
+
+	if (args->new_tree)
+		top = yang_dnode_get(args->new_tree, "/frr-test-config:frr-test-config");
+	if (top)
+		view = yang_print_tree(top, LYD_JSON, LYD_PRINT_SHRINK | LYD_PRINT_WD_IMPL_TAG);
+	printfrr("#APPLIED=%s\n", view ? (char *)view : "{}");
+	fflush(stdout);
+	darr_free(view);
+	return 0;
+}
+
 static int test_stub_create(struct nb_cb_create_args *args)
 {
 	return NB_OK;
@@ -575,6 +604,7 @@ int main(int argc, char **argv)
 	keychain_init_new(true);
 	mgmt_be_client_lib_vty_init();
 	mgmt_dbg_be_client.flags = DEBUG_MODE_ALL;
+	hook_register(nb_transaction_applied, test_transaction_applied);
 
 	/*
 	 * Setup notification listen

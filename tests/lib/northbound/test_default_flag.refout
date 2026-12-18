@@ -1,0 +1,120 @@
+== a leaf set explicitly to its default
+   to {"frr-test-dflt:c":{"d":10,"e":1}}
+   validate modify /frr-test-dflt:c/e 1
+   prepare modify /frr-test-dflt:c/e 1
+   apply modify /frr-test-dflt:c/e 1
+   finish finish /frr-test-dflt:c
+   commit: ok
+== the leaf made implicit again
+   to {"frr-test-dflt:c":{"e":1}}
+   commit: ok
+== the leaf changed to another value
+   to {"frr-test-dflt:c":{"d":20,"e":1}}
+   validate modify /frr-test-dflt:c/d 20
+   prepare modify /frr-test-dflt:c/d 20
+   apply modify /frr-test-dflt:c/d 20
+   finish finish /frr-test-dflt:c
+   commit: ok
+== the leaf set back to its default value, explicitly
+   to {"frr-test-dflt:c":{"d":10,"e":1}}
+   validate modify /frr-test-dflt:c/d 10
+   prepare modify /frr-test-dflt:c/d 10
+   apply modify /frr-test-dflt:c/d 10
+   finish finish /frr-test-dflt:c
+   commit: ok
+== the leaf made implicit beside a change of another leaf
+   to {"frr-test-dflt:c":{"e":2}}
+   validate modify /frr-test-dflt:c/e 2
+   prepare modify /frr-test-dflt:c/e 2
+   apply modify /frr-test-dflt:c/e 2
+   finish finish /frr-test-dflt:c
+   commit: ok
+== the leaf changed to another value again
+   to {"frr-test-dflt:c":{"d":20,"e":2}}
+   validate modify /frr-test-dflt:c/d 20
+   prepare modify /frr-test-dflt:c/d 20
+   apply modify /frr-test-dflt:c/d 20
+   finish finish /frr-test-dflt:c
+   commit: ok
+== the leaf at another value removed: back to its default
+   to {"frr-test-dflt:c":{"e":2}}
+   validate modify /frr-test-dflt:c/d 10
+   prepare modify /frr-test-dflt:c/d 10
+   apply modify /frr-test-dflt:c/d 10
+   finish finish /frr-test-dflt:c
+   commit: ok
+== one leaf-list instance of the defaults set explicitly
+   to {"frr-test-dflt:c":{"fam":["a"],"e":2}}
+   validate destroy /frr-test-dflt:c/fam[.='b'] b
+   prepare destroy /frr-test-dflt:c/fam[.='b'] b
+   apply destroy /frr-test-dflt:c/fam[.='b'] b
+   finish finish /frr-test-dflt:c
+   commit: ok
+== the schema defaults back
+   to {"frr-test-dflt:c":{"e":2}}
+   validate create /frr-test-dflt:c/fam[.='b'] b
+   prepare create /frr-test-dflt:c/fam[.='b'] b
+   apply create /frr-test-dflt:c/fam[.='b'] b
+   finish finish /frr-test-dflt:c
+   commit: ok
+== every default instance set explicitly
+   to {"frr-test-dflt:c":{"fam":["a","b"],"e":2}}
+   commit: ok
+== every instance implicit again
+   to {"frr-test-dflt:c":{"e":2}}
+   commit: ok
+== a leaf set to its default in a commit that aborts
+   to {"frr-test-dflt:c":{"d":10,"e":3,"fail":1}}
+   validate modify /frr-test-dflt:c/e 3
+   validate modify /frr-test-dflt:c/fail 1
+   prepare modify /frr-test-dflt:c/e 3
+   prepare modify /frr-test-dflt:c/fail 1
+   abort modify /frr-test-dflt:c/e 3
+   commit: failed to allocate resource: no resource
+== an entry made with a leaf explicitly at its default
+   to {"frr-test-dflt:c":{"e":2,"entry":[{"name":"u","r":5}]}}
+   validate create /frr-test-dflt:c/entry[name='u']
+   validate modify /frr-test-dflt:c/entry[name='u']/r 5
+   prepare create /frr-test-dflt:c/entry[name='u']
+   prepare modify /frr-test-dflt:c/entry[name='u']/r 5
+   apply create /frr-test-dflt:c/entry[name='u']
+   apply modify /frr-test-dflt:c/entry[name='u']/r 5
+   finish finish /frr-test-dflt:c
+   commit: ok
+== the entry goes with the leaf at its default
+   to {"frr-test-dflt:c":{"e":2}}
+   validate destroy /frr-test-dflt:c/entry[name='u']
+   prepare destroy /frr-test-dflt:c/entry[name='u']
+   apply destroy /frr-test-dflt:c/entry[name='u']
+   finish finish /frr-test-dflt:c
+   commit: ok
+== an entry made with the leaf at another value
+   to {"frr-test-dflt:c":{"e":2,"entry":[{"name":"u","r":7}]}}
+   validate create /frr-test-dflt:c/entry[name='u']
+   validate modify /frr-test-dflt:c/entry[name='u']/r 7
+   prepare create /frr-test-dflt:c/entry[name='u']
+   prepare modify /frr-test-dflt:c/entry[name='u']/r 7
+   apply create /frr-test-dflt:c/entry[name='u']
+   apply modify /frr-test-dflt:c/entry[name='u']/r 7
+   finish finish /frr-test-dflt:c
+   commit: ok
+== the entry goes with the leaf at another value
+   to {"frr-test-dflt:c":{"e":2}}
+   validate modify /frr-test-dflt:c/entry[name='u']/r 5
+   validate destroy /frr-test-dflt:c/entry[name='u']
+   prepare modify /frr-test-dflt:c/entry[name='u']/r 5
+   prepare destroy /frr-test-dflt:c/entry[name='u']
+   apply modify /frr-test-dflt:c/entry[name='u']/r 5
+   apply destroy /frr-test-dflt:c/entry[name='u']
+   finish finish /frr-test-dflt:c
+   commit: ok
+== a leaf set explicitly to its default, copied as mgmtd does
+   to {"frr-test-dflt:c":{"d":10,"e":2}}
+   commit: ok
+== the leaf made implicit beside a change of another leaf, copied as mgmtd does
+   to {"frr-test-dflt:c":{"e":4}}
+   prepare modify /frr-test-dflt:c/e 4
+   apply modify /frr-test-dflt:c/e 4
+   finish finish /frr-test-dflt:c
+   commit: ok
+end: 0 failures.
