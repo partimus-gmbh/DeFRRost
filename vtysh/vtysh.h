@@ -127,6 +127,11 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, struct vtysh_load_capture 
  * nothing more of it is sent). vtysh_load_finish() forgets them. A load
  * is one vtysh process (-b, -f): its end closes what a load left armed.
  */
+/* Whether the parse that captures mgmtd's share runs vtysh's own handler of el */
+extern bool vtysh_local_capture_runs(const struct cmd_element *el);
+/* Every command of vtysh's own at a configuration node is classified for it */
+extern void vtysh_local_check(void);
+
 extern void vtysh_load_begin(void);
 extern void vtysh_load_finish(void);
 extern bool vtysh_load_stopped(void);

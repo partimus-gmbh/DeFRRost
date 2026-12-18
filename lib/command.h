@@ -174,6 +174,14 @@ enum node_type {
 extern vector cmdvec;
 extern const struct message tokennames[];
 
+/*
+ * Asked before the executor runs a handler of the program's own, one of a
+ * command no daemon is named for (cmd_element.daemon 0). false: the
+ * handler does not run and the command counts as taken. NULL: every
+ * handler runs.
+ */
+extern bool (*cmd_local_runs)(const struct cmd_element *el);
+
 /* for external users depending on struct layout */
 #define FRR_CMD_NODE_20200416
 

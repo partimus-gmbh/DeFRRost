@@ -1547,7 +1547,8 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, struct vtysh_load_capture 
 				fprintf(stderr, "line %d: Warning[%d]...: %s\n",
 					lineno, vty->node, vty->buf);
 			retcode = ret;
-
+			/* a handler of vtysh's own that ran in the capture failed */
+			kind = VTYSH_LOAD_LINE_FAILED;
 			break;
 		case CMD_ERR_AMBIGUOUS:
 			fprintf(stderr,
@@ -5182,6 +5183,82 @@ void vtysh_uninit(void)
 {
 	if (gvty->of != stdout)
 		fclose(gvty->of);
+}
+
+/*
+ * vtysh's own commands at the configuration nodes, by their string: the
+ * commands of a file whose handler vtysh runs itself, no daemon named for
+ * them. The parse that captures mgmtd's share runs only those that move
+ * the node and do nothing else (capture): vtysh follows the file's nodes
+ * in them as the daemons do. Every other one has an effect outside the
+ * parse (a file opened or read, a setting of vtysh, a line sent to the
+ * daemons) and runs only when the file's lines are delivered. A command
+ * of vtysh's own at a configuration node that is not here stops vtysh at
+ * its start (vtysh_local_check()).
+ */
+static const struct vtysh_local {
+	const char *string;
+	bool capture;
+} vtysh_local_cmds[] = {
+	/* the node: ldpd's quit, as its exit */
+	{ "quit", true },
+	/* output to the terminal or a file */
+	{ "list [permutations]", false },
+	{ "find REGEX...", false },
+	{ "clear", false },
+	{ "show cli graph", false },
+	{ "output file FILE", false },
+	{ "no output file [FILE]", false },
+	/* markers vtysh sends to the daemons itself */
+	{ "XFRR_start_configuration", false },
+	{ "XFRR_end_configuration", false },
+	/* settings of vtysh */
+	{ "service integrated-vtysh-config", false },
+	{ "no service integrated-vtysh-config", false },
+	{ "[no] terminal paginate", false },
+	{ "[no] debug all", false },
+	{ "[no$nono] exec-timeout ![(0-1000000)$tsecs]", false },
+	{ "username WORD nopassword", false },
+	{ "banner motd file FILE", false },
+	{ "banner motd line LINE...", false },
+};
+
+static const struct vtysh_local *vtysh_local_of(const struct cmd_element *el)
+{
+	for (size_t i = 0; i < array_size(vtysh_local_cmds); i++)
+		if (!strcmp(vtysh_local_cmds[i].string, el->string))
+			return &vtysh_local_cmds[i];
+	return NULL;
+}
+
+bool vtysh_local_capture_runs(const struct cmd_element *el)
+{
+	const struct vtysh_local *local = vtysh_local_of(el);
+
+	return local && local->capture;
+}
+
+void vtysh_local_check(void)
+{
+	bool missing = false;
+
+	for (unsigned int node = CONFIG_NODE; node < vector_active(cmdvec); node++) {
+		struct cmd_node *cnode = vector_slot(cmdvec, node);
+
+		if (!cnode)
+			continue;
+		for (unsigned int i = 0; i < vector_active(cnode->cmd_vector); i++) {
+			const struct cmd_element *el = vector_slot(cnode->cmd_vector, i);
+
+			if (!el || el->daemon || vtysh_local_of(el))
+				continue;
+			fprintf(stderr,
+				"vtysh's own command \"%s\" (node %s) is not in vtysh_local_cmds\n",
+				el->string, cnode->name);
+			missing = true;
+		}
+	}
+	assert(!missing);
 }
 
 void vtysh_init_vty(void)

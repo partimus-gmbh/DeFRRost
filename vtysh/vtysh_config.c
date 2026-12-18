@@ -763,8 +763,10 @@ static int vtysh_read_config(const char *config_file_path, const struct vtysh_in
 }
 
 /*
- * mgmtd's share of the input, captured by a parse that sends nothing: no
- * daemon is reachable while it runs. false: the capture is refused.
+ * mgmtd's share of the input, captured by a parse that sends nothing and
+ * has no effect: no daemon is reachable while it runs, and vtysh runs
+ * none of its own handlers but those that move the node
+ * (vtysh_local_cmds). false: the capture is refused.
  */
 static bool vtysh_capture_share(const struct vtysh_input *in, struct vtysh_load_capture *capture)
 {
@@ -787,7 +789,10 @@ static bool vtysh_capture_share(const struct vtysh_input *in, struct vtysh_load_
 
 	vtysh_deliver_unreachable = VTYSH_REALLYALL;
 	vtysh_add_timestamp = false;
+	/* of vtysh's own handlers only those that move the node run */
+	cmd_local_runs = vtysh_local_capture_runs;
 	vtysh_config_from_file(lvty, confp, capture, &section, &replace);
+	cmd_local_runs = NULL;
 	if (section)
 		vtysh_read_capture_section(capture, in, confp, section, lvty->buf);
 	vtysh_add_timestamp = save;

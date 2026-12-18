@@ -674,6 +674,7 @@ int main(int argc, char **argv, char **env)
 	vtysh_init_vty();
 	vtysh_user_init();
 	vtysh_config_init();
+	vtysh_local_check();
 
 	vty_init_vtysh();
 
