@@ -288,6 +288,25 @@ static enum vtysh_load_action run_request_end(struct vtysh_load_run *run,
 	return VTYSH_LOAD_DO_LINES;
 }
 
+enum vtysh_load_ev_kind vtysh_load_frame_event(enum vtysh_send_result sent, bool answer)
+{
+	if (answer)
+		return VTYSH_LOAD_EV_ANSWER;
+	switch (sent) {
+	case VTYSH_SENT_NOTHING:
+	case VTYSH_SENT_PART:
+	case VTYSH_SENT_ANSWER_LOST:
+	case VTYSH_SENT_RESULT_COUNT:
+		return VTYSH_LOAD_EV_GONE;
+	case VTYSH_SENT_TAKEN:
+	case VTYSH_SENT_WARNING:
+	case VTYSH_SENT_REFUSED:
+	case VTYSH_SENT_OTHER_INSTANCE:
+		break;
+	}
+	return VTYSH_LOAD_EV_TAKEN;
+}
+
 enum vtysh_load_action vtysh_load_run_init(struct vtysh_load_run *run, bool request, bool other)
 {
 	memset(run, 0, sizeof(*run));
@@ -353,6 +372,7 @@ static enum vtysh_load_action run_before_submit(struct vtysh_load_run *run,
 	case VTYSH_LOAD_EV_UNSENT:
 	case VTYSH_LOAD_EV_GONE:
 		return run_request_end(run, VTYSH_LOAD_NOT_SUBMITTED);
+	case VTYSH_LOAD_EV_REFUSED:
 	case VTYSH_LOAD_EV_CAPTURED:
 	case VTYSH_LOAD_EV_CAPTURE_REFUSED:
 	case VTYSH_LOAD_EV_CONNECTED:
@@ -388,6 +408,7 @@ static enum vtysh_load_action run_submitted(struct vtysh_load_run *run,
 	case VTYSH_LOAD_EV_GONE:
 		/* written, and no answer: whether it committed is not known */
 		return run_request_end(run, VTYSH_LOAD_UNKNOWN);
+	case VTYSH_LOAD_EV_REFUSED:
 	case VTYSH_LOAD_EV_CAPTURED:
 	case VTYSH_LOAD_EV_CAPTURE_REFUSED:
 	case VTYSH_LOAD_EV_CONNECTED:

@@ -178,11 +178,14 @@ extern struct vtysh_load_next vtysh_load_exit(enum vtysh_load_result result, uns
  * without another half (--load-mgmtd-replace) the request alone.
  *
  * A capture that is refused (a line, the read, the cap) is never
- * submitted, yet its request still ends at mgmtd: vtysh begins it and
- * closes mgmtd's connection once the begin is taken, so that mgmtd sees
- * one end of the load without a commit (a boot does not wait for its
- * bound). An input that was not read gives nothing to the other daemons,
- * the run exits with the read's status.
+ * submitted, yet its request still ends at mgmtd: vtysh begins it, so that
+ * mgmtd sees one end of the load without a commit (a boot does not wait
+ * for its bound). Every request ends by closing mgmtd's connection, after
+ * its last frame and before the other daemons' lines or the exit: mgmtd
+ * holds nothing of it then, also after the last busy answer. A frame
+ * mgmtd did not take is followed by no other. An input that was not read
+ * gives nothing to the other daemons, the run exits with the read's
+ * status.
  *
  * The caller does what each action says and steps the run with what came
  * of it. An event the run does not wait for changes nothing.
@@ -194,7 +197,7 @@ enum vtysh_load_state {
 	VTYSH_LOAD_S_CHUNK,
 	VTYSH_LOAD_S_SUBMIT, /* the submit written, its answer read */
 	VTYSH_LOAD_S_BUSY,   /* waiting VTYSH_LOAD_BUSY_RETRY_MS to submit again */
-	VTYSH_LOAD_S_CLOSE,  /* a refused capture's request, ended by closing the connection */
+	VTYSH_LOAD_S_CLOSE,  /* the request ends: mgmtd's connection is closed */
 	VTYSH_LOAD_S_LINES,  /* the other daemons' lines */
 	VTYSH_LOAD_S_DONE,
 	VTYSH_LOAD_S_COUNT,
@@ -208,7 +211,7 @@ enum vtysh_load_action {
 	VTYSH_LOAD_DO_CHUNK, /* the chunk numbered run->sent */
 	VTYSH_LOAD_DO_SUBMIT,
 	VTYSH_LOAD_DO_WAIT,
-	VTYSH_LOAD_DO_CLOSE, /* close mgmtd's held connection: the request ends unsubmitted */
+	VTYSH_LOAD_DO_CLOSE, /* close mgmtd's held connection: mgmtd holds nothing of the request */
 	VTYSH_LOAD_DO_LINES,
 	VTYSH_LOAD_DO_EXIT, /* run->exit is vtysh's exit status */
 	VTYSH_LOAD_DO_COUNT,
@@ -218,10 +221,11 @@ enum vtysh_load_ev_kind {
 	VTYSH_LOAD_EV_CAPTURED,	       /* complete, len the payload's bytes */
 	VTYSH_LOAD_EV_CAPTURE_REFUSED, /* a line or the read refused it; status: the read's */
 	VTYSH_LOAD_EV_CONNECTED,
-	VTYSH_LOAD_EV_UNSENT, /* no connection, or not all of the frame was written */
-	VTYSH_LOAD_EV_TAKEN,  /* the frame was taken, no answer came with it */
-	VTYSH_LOAD_EV_ANSWER, /* an answer came, result its result */
-	VTYSH_LOAD_EV_GONE,   /* the frame was written, the connection went before its reply */
+	VTYSH_LOAD_EV_UNSENT,  /* no connection, or not all of the frame was written */
+	VTYSH_LOAD_EV_TAKEN,   /* the frame was taken, no answer came with it */
+	VTYSH_LOAD_EV_REFUSED, /* mgmtd did not take the frame and gave no answer line */
+	VTYSH_LOAD_EV_ANSWER,  /* an answer came, result its result */
+	VTYSH_LOAD_EV_GONE,    /* the frame was written, the connection went before its reply */
 	VTYSH_LOAD_EV_WAITED,
 	VTYSH_LOAD_EV_CLOSED,	 /* mgmtd's connection was closed */
 	VTYSH_LOAD_EV_DELIVERED, /* the other half ended with status */
@@ -247,6 +251,15 @@ struct vtysh_load_run {
 	int other_status;	       /* the other half's */
 	int exit;		       /* at VTYSH_LOAD_S_DONE */
 };
+
+/*
+ * What came of a frame written on mgmtd's connection: sent, how the write
+ * went and mgmtd's status (vtysh_send_result), answer whether an answer
+ * line came. A frame not written whole is unsent, one written whole whose
+ * answer broke off is gone, a status other than success without an
+ * answer line is a refusal of the frame, never taken.
+ */
+extern enum vtysh_load_ev_kind vtysh_load_frame_event(enum vtysh_send_result sent, bool answer);
 
 /* A run with the halves given, and its first action */
 extern enum vtysh_load_action vtysh_load_run_init(struct vtysh_load_run *run, bool request,
