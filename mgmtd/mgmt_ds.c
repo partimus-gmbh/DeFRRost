@@ -15,6 +15,7 @@
 #include "mgmtd/mgmt_startup.h"
 #include "mgmtd/mgmt_txn.h"
 #include "libyang/libyang.h"
+#include "model_driven.h"
 
 #define _dbg(fmt, ...)	   DEBUGD(&mgmt_debug_ds, "DS: %s: " fmt, __func__, ##__VA_ARGS__)
 #define _log_warn(fmt, ...) zlog_warn("%s: ERROR: " fmt, __func__, ##__VA_ARGS__)
@@ -173,6 +174,7 @@ static const char *const owner_events[MGMT_OWNER_EVENT_COUNT] = {
 	[MGMT_OWNER_INIT_END] = "INIT_END",
 	[MGMT_OWNER_READ_DONE] = "READ_DONE",
 	[MGMT_OWNER_TERMINATE] = "TERMINATE",
+	[MGMT_OWNER_CLEAN] = "CLEAN",
 };
 
 _Static_assert(MGMT_OWNER_ENGINE_BIT(MGMT_OWNER_LEGACY) == CLI_ENGINE_BIT(CLI_ENGINE_LEGACY) &&
@@ -243,6 +245,36 @@ void mgmt_ds_owner_apply(const struct mgmt_owner_effects *effects, struct nb_con
 const struct mgmt_owner *mgmt_ds_owner(void)
 {
 	return &owner;
+}
+
+bool mgmt_ds_md_candidate_may_differ(void)
+{
+	return owner.differ & CLI_ENGINE_BIT(CLI_ENGINE_MD);
+}
+
+/* A candidate that cannot be compared counts as different. */
+bool mgmt_ds_md_candidate_differs(void)
+{
+	struct mgmt_owner_event clean = {
+		.type = MGMT_OWNER_CLEAN,
+		.engines = CLI_ENGINE_BIT(CLI_ENGINE_MD),
+	};
+	struct mgmt_owner_answer answer;
+	struct lyd_node *run, *cand, *diff = NULL;
+	bool differs;
+
+	if (!mgmt_ds_md_candidate_may_differ())
+		return false;
+	run = yang_dnode_dup_engine(running.root.cfg_root->dnode, CLI_ENGINE_MD);
+	cand = yang_dnode_dup_engine(candidate.root.cfg_root->dnode, CLI_ENGINE_MD);
+	differs = lyd_diff_siblings(run, cand, 0, &diff) != LY_SUCCESS || diff;
+	ly_err_clean(ly_native_ctx, NULL);
+	lyd_free_all(diff);
+	lyd_free_all(run);
+	lyd_free_all(cand);
+	if (!differs)
+		mgmt_ds_owner_step(&clean, &answer, NULL);
+	return differs;
 }
 
 enum mgmt_owner_ds mgmt_ds_owner_id(enum mgmt_ds_id ds_id)

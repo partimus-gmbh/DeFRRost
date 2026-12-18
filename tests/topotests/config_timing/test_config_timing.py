@@ -16,13 +16,19 @@ operations are expected to complete in under 2 times that baseline. This is a
 lot of slop; however, the pre-batching code some of these operations (e.g.,
 adding the same set of 10k routes) would take 100 times longer, so the intention
 is to catch those types of regressions.
+
+The cost of one MD-CLI line must not grow with the configuration: the time
+per line in a session with a model-driven list of many entries is at most a
+small factor of the time with few.
 """
 
 import datetime
 import ipaddress
+import json
 import math
 import os
 import sys
+import time
 
 import pytest
 
@@ -32,8 +38,10 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib.md_cli import md_ok
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.topotest import write_daemon_file
 
 pytestmark = [pytest.mark.staticd]
 
@@ -247,6 +255,117 @@ def test_static_timing(tgen):
             ipv6,
             prefix_base[ipv6][1],
         )
+
+
+#
+# The cost of one MD-CLI line by the size of the configuration
+#
+
+FILTER = "/configure frr-filter:lib"
+
+# A model-driven list as the line gate uses it: the data of entries
+# first..first+count-1 for a load, the path line that adds entry n, the line
+# that removes them all. Another list (static routes, BGP neighbors) is
+# another such table.
+PREFIX_LIST = {
+    "name": "prefix-list entries",
+    "data": lambda first, count: {
+        "frr-filter:lib": {
+            "prefix-list": [
+                {
+                    "type": "ipv4",
+                    "name": "SCALE",
+                    "entry": [
+                        {
+                            "sequence": n,
+                            "action": "permit",
+                            "ipv4-prefix": "10.%d.%d.0/24" % (n // 256 % 256, n % 256),
+                        }
+                        for n in range(first, first + count)
+                    ],
+                }
+            ]
+        }
+    },
+    "line": lambda n: FILTER + ' prefix-list ipv4 "SCALE" entry %d action permit' % n,
+    "remove": "delete " + FILTER + ' prefix-list ipv4 "SCALE"',
+}
+
+LOAD_FILE = "/tmp/line-cost.json"
+LINES_FILE = "/tmp/line-cost.lines"
+SMALL = 250
+LARGE = 2000
+LINES = 40
+TRIES = 3
+# the time of a line at LARGE entries against its time at SMALL entries
+FACTOR = 2.0
+
+
+def session_seconds(router, lines):
+    """The shortest wall time of TRIES runs of vtysh reading lines from its
+    input, as a paste does: one prompt per line."""
+    write_daemon_file(router, LINES_FILE, ["/!md-cli"] + lines + [""])
+    best = None
+    for _ in range(TRIES):
+        start = time.monotonic()
+        out = router.cmd("vtysh < " + LINES_FILE)
+        seconds = time.monotonic() - start
+        refused = [line for line in out.splitlines() if line.startswith("%")]
+        assert not refused, out
+        best = seconds if best is None else min(best, seconds)
+    return best
+
+
+def line_seconds(router, model_list, entries):
+    """With entries of model_list committed, the time of one path line and of
+    one line that changes nothing (pwd), each the slope over LINES lines."""
+    write_daemon_file(router, LOAD_FILE, json.dumps(model_list["data"](1, entries)))
+    md_ok(
+        router,
+        ["edit-config exclusive", "load merge " + LOAD_FILE, "commit", "quit-config"],
+    )
+    first = entries + 1000
+    empty = session_seconds(router, ["edit-config exclusive", "quit-config"])
+    path = session_seconds(
+        router,
+        ["edit-config exclusive"]
+        + [model_list["line"](first + i) for i in range(LINES)]
+        + ["quit-config"],
+    )
+    pwd = session_seconds(
+        router, ["edit-config exclusive"] + ["pwd"] * LINES + ["quit-config"]
+    )
+    md_ok(
+        router,
+        ["edit-config exclusive", model_list["remove"], "commit", "quit-config"],
+    )
+    return (path - empty) / LINES, (pwd - empty) / LINES
+
+
+def line_gate(router, model_list):
+    small = line_seconds(router, model_list, SMALL)
+    large = line_seconds(router, model_list, LARGE)
+    for kind, i in (("path line", 0), ("pwd line", 1)):
+        logger.info(
+            "MD-CLI %s with %d %s: %.1f ms, with %d: %.1f ms (ratio %.2f)",
+            kind,
+            SMALL,
+            model_list["name"],
+            small[i] * 1000,
+            LARGE,
+            large[i] * 1000,
+            large[i] / small[i] if small[i] > 0 else float("inf"),
+        )
+    # below two milliseconds a line is in the noise of a runner: no ratio
+    for i in (0, 1):
+        assert large[i] <= FACTOR * max(small[i], 0.002), (small, large)
+
+
+def test_mdcli_line_cost(tgen):
+    "The time of one MD-CLI line does not grow with a model-driven list."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    line_gate(tgen.gears["r1"], PREFIX_LIST)
 
 
 if __name__ == "__main__":

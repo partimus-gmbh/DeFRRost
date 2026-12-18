@@ -227,7 +227,7 @@ DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
 		 * along, or be lost when the load fails: the section is refused
 		 * and the load fails.
 		 */
-		.dirty = yang_dnode_engines_differ(candidate->dnode, running_config->dnode) & md,
+		.dirty = mgmt_ds_md_candidate_differs() ? md : 0,
 	};
 	struct mgmt_owner_event done = {
 		.type = MGMT_OWNER_EDIT_DONE,
