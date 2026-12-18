@@ -1510,12 +1510,11 @@ int config_text_from_file(struct vty *vty, FILE *fp, unsigned int *line_num, boo
 /* Configuration from terminal */
 DEFUN (config_terminal,
        config_terminal_cmd,
-       "configure [terminal [file-lock]]",
+       "configure [terminal]",
        "Configuration from vty interface\n"
-       "Configuration terminal\n"
-       "Configuration with locked datastores\n")
+       "Configuration terminal\n")
 {
-	return vty_config_enter(vty, argc == 3);
+	return vty_config_enter(vty);
 }
 
 /* Enable command */

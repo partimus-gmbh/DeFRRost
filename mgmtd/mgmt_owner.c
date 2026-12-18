@@ -49,7 +49,6 @@ static const struct origin_rule rules[MGMT_OWNER_ORIGIN_COUNT] = {
 					    RESTORE_BACKUP, false },
 	[MGMT_OWNER_VTY_ONE] = { KIND_APPLY, true, false, ENG_L, DS_CAND | DS_RUN, RESTORE_RUNNING,
 				 false },
-	[MGMT_OWNER_VTY_BATCH_EDIT] = { KIND_EDIT, true, false, ENG_L, 0, RESTORE_KEEP, false },
 	[MGMT_OWNER_MDCLI_EDIT] = { KIND_EDIT, true, false, ENG_M, 0, RESTORE_KEEP, false },
 	[MGMT_OWNER_MDCLI_REPLACE] = { KIND_EDIT, true, false, ENG_M, 0, RESTORE_KEEP, false },
 	[MGMT_OWNER_NATIVE_APPLY] = { KIND_APPLY, false, true, 0, 0, RESTORE_IF_UNLOCK, false },
@@ -307,11 +306,6 @@ static void step_edit(struct mgmt_owner *o, const struct mgmt_owner_event *ev,
 			continue;
 		if (cell_contended(o, ev->session, c, ans))
 			return;
-		/* a staged classic line needs the lock its commit needs */
-		if (ev->origin == MGMT_OWNER_VTY_BATCH_EDIT) {
-			refuse(ans, MGMT_OWNER_NOT_HELD);
-			return;
-		}
 		take |= CELL_BIT(c);
 	}
 	/* the running op's engines take no edit until its end */

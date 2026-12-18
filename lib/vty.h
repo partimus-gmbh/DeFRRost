@@ -249,16 +249,6 @@ struct vty {
 	const char *mgmt_req_pending_cmd;
 	uintptr_t mgmt_req_pending_data;
 	/*
-	 * The session is a load of a file: it entered the configuration mode
-	 * with file-lock, until it leaves it. failed: a command of the load
-	 * failed, a commit of it included.
-	 */
-	bool mgmt_load;
-	bool mgmt_load_failed;
-	bool mgmt_load_section; /* the load's YANG section came, it comes once */
-	/* the cells of mgmt_owner the load locked, released at its end */
-	unsigned int mgmt_load_locks;
-	/*
 	 * A configuration load request this vty sends (mgmtd): its record
 	 * lives apart and outlives the vty, which only points to it.
 	 */
@@ -450,7 +440,7 @@ extern void vty_serv_stop(void);
 extern void vty_close(struct vty *vty);
 extern char *vty_get_cwd(void);
 extern void vty_update_xpath(const char *oldpath, const char *newpath);
-extern int vty_config_enter(struct vty *vty, bool file_lock);
+extern int vty_config_enter(struct vty *vty);
 extern void vty_config_exit(struct vty *vty);
 extern int vty_config_node_exit(struct vty *vty);
 extern int vty_is_shell(const struct vty *vty);
@@ -501,8 +491,6 @@ extern void (*vty_close_mgmt_cb)(struct vty *vty);
  * not whole, a line beside an open request): false when it must not run.
  */
 extern bool (*vty_load_line_mgmt_cb)(struct vty *vty, const char *line);
-extern int (*vty_config_enter_mgmt_cb)(struct vty *vty, bool file_lock);
-extern void (*vty_config_node_exit_mgmt_cb)(struct vty *vty);
 extern int (*nb_cli_apply_changes_mgmt_cb)(struct vty *vty, const char *xpath_base_abs);
 extern int (*nb_cli_apply_computed_mgmt_cb)(struct vty *vty, const char *xpath_base_abs,
 					    int (*compute)(struct vty *vty, void *arg), void *arg);

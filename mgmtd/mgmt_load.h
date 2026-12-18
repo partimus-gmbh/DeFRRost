@@ -228,13 +228,11 @@ extern void mgmt_load_decide(const struct mgmt_load_input *in, struct mgmt_load_
 /* ------------------------------------------------------------------ */
 
 /*
- * What a vty's session does, one at a time: the load of a file (configure
- * terminal file-lock to the exit of the configuration mode), a mode of the
- * MD-CLI, a load request from its begin word to its answer.
+ * What a vty's session does, one at a time: a mode of the MD-CLI, a load
+ * request from its begin word to its answer.
  */
 enum mgmt_workflow {
 	MGMT_WORKFLOW_NONE,
-	MGMT_WORKFLOW_FILE_LOAD,
 	MGMT_WORKFLOW_MDCLI,
 	MGMT_WORKFLOW_REQUEST,
 	MGMT_WORKFLOW_COUNT,

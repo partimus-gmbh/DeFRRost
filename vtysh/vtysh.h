@@ -174,17 +174,6 @@ void vtysh_config_dump(void);
 void vtysh_config_yang_section_done(void);
 void vtysh_config_dump_yang_section(void);
 void vtysh_config_discard(void);
-/* Send the YANG section of a file, from fp's position on, to mgmtd, which
- * merges or replaces the model-driven configuration with it. file_replace:
- * the file's divider asks for replacement, a refused section is saved
- * behind that divider.
- */
-int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool replace);
-/* The text part of the file was not committed: its YANG section, from fp's
- * position on, is not sent, it is saved behind the file's divider and the
- * load fails.
- */
-int vtysh_yang_section_withhold(FILE *fp, const char *path, bool file_replace);
 /*
  * Hold mgmtd's connection for a load request in the node that takes its
  * words (false: there is none, or it was lost), or let it go.

@@ -76,7 +76,6 @@ enum mgmt_owner_origin {
 	MGMT_OWNER_NATIVE_EDIT,	       /* a native EDIT of the candidate */
 	MGMT_OWNER_NATIVE_EDIT_COMMIT, /* a native EDIT with its commit, or of running */
 	MGMT_OWNER_VTY_ONE,	       /* one classic command, committed at once */
-	MGMT_OWNER_VTY_BATCH_EDIT,     /* a classic command staged for a later commit */
 	MGMT_OWNER_MDCLI_EDIT,	       /* set, delete, merge, a discard of a path */
 	MGMT_OWNER_MDCLI_REPLACE,      /* the whole model-driven part replaced or reset */
 	/* commits */

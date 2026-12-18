@@ -342,12 +342,11 @@ DEFUN_NOSH(end_config, end_config_cmd, "XFRR_end_configuration",
 }
 
 /*
- * Sent by a vtysh load before it locks mgmtd's datastores ("configure
- * terminal file-lock"). Its answer waits, in a backend that asked mgmtd for
- * its first configuration, until that configuration is applied (lib/vty.c,
- * vtysh_nb_wait()). Later, under the lock of the load, mgmtd could not send
- * it. The load begins with it, in a vtysh session already when the line
- * comes in, before the wait (cmd_config_load_begin()).
+ * Sent by a vtysh load before its configuration mode. Its answer waits, in a
+ * backend that asked mgmtd for its first configuration, until that
+ * configuration is applied (lib/vty.c, vtysh_nb_wait()). The load begins
+ * with it, in a vtysh session already when the line comes in, before the
+ * wait (cmd_config_load_begin()).
  */
 DEFUN_NOSH(await_config, await_config_cmd, "XFRR_await_configuration",
 	   "Wait for the first configuration from mgmtd\n")

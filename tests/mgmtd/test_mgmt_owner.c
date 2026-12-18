@@ -87,8 +87,6 @@ static const struct spec {
 	[MGMT_OWNER_NATIVE_EDIT_COMMIT] = { "native-edit-commit", true, K_APPLY, 0, true, false,
 					    FP_BACKUP, false },
 	[MGMT_OWNER_VTY_ONE] = { "vty-one", true, K_APPLY, ENG_L, true, false, FP_RUNNING, false },
-	[MGMT_OWNER_VTY_BATCH_EDIT] = { "vty-batch", true, K_EDIT, ENG_L, false, true, FP_KEEP,
-					false },
 	[MGMT_OWNER_MDCLI_EDIT] = { "mdcli-edit", true, K_EDIT, ENG_M, false, false, FP_KEEP,
 				    false },
 	[MGMT_OWNER_MDCLI_REPLACE] = { "mdcli-replace", true, K_EDIT, ENG_M, false, false, FP_KEEP,

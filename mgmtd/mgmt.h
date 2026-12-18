@@ -116,12 +116,6 @@ enum vty_mgmt_commit {
 	 * recorded in the commit history.
 	 */
 	VTY_MGMT_COMMIT_ONE,
-	/*
-	 * The commit of a part of a file load, its text or its YANG section,
-	 * recorded: its op, admitted for the session's load
-	 * (mgmt_fe_vty_op_step()), fails the load when it fails.
-	 */
-	VTY_MGMT_COMMIT_LOAD,
 };
 
 /*
@@ -136,7 +130,7 @@ extern int vty_mgmt_send_get_data_req(struct vty *vty, uint8_t datastore, LYD_FO
 extern void vty_mgmt_resume_response(struct vty *vty, int ret);
 
 
-extern int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base, bool implicit_commit,
+extern int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base,
 				     int (*compute)(struct vty *vty, void *arg), void *arg);
 
 struct mgmt_owner_answer;
@@ -146,20 +140,6 @@ struct mgmt_owner_answer;
  * its holder, both as mgmt_owner names them.
  */
 extern void vty_mgmt_refuse_op(struct vty *vty, const struct mgmt_owner_answer *answer);
-/*
- * A part of a file load mgmt_owner refused (part: "text" or "YANG
- * section"): why, in the words of the load.
- */
-extern void vty_mgmt_refuse_part(struct vty *vty, const char *part,
-				 const struct mgmt_owner_answer *answer);
-/* What the vty's load staged of engine and did not commit goes */
-extern void vty_mgmt_load_drop(struct vty *vty, enum cli_engine engine);
-/*
- * A part of the vty's load failed: the load fails and holds nothing from
- * now on. What it staged goes, the locks it took go, its later parts are
- * refused.
- */
-extern void vty_mgmt_load_fail(struct vty *vty);
 
 /*
  * Why the vty's session may not start or use workflow now
@@ -185,7 +165,6 @@ extern bool mgmt_mdcli_get_reply(struct vty *vty, LYD_FORMAT format, const void 
 /* The YANG section of the configuration file, mgmtd/mgmt_yang_section.c */
 extern void mgmt_yang_section_init(void);
 extern void mgmt_yang_section_free(struct vty *vty);
-extern bool mgmt_yang_section_read_file(struct vty *vty, FILE *fp, const char *path, bool replace);
 /*
  * Parse JSON data (len bytes, NUL-terminated after them) that holds the
  * configuration of model-driven modules only, nothing else: one JSON object,

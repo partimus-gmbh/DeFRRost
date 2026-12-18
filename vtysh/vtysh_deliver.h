@@ -207,15 +207,6 @@ extern enum vtysh_stop_action vtysh_stop_end_done(enum vtysh_send_result result)
 extern int vtysh_command_stopped(int status, bool stopped, int *node);
 
 /*
- * The file reader's configure, refused with status by a daemon while
- * nobody was lost (lock contention in mgmtd answers
- * CMD_WARNING_CONFIG_FAILED): whether to send it again after
- * VTYSH_LOAD_BUSY_RETRY_MS. tries: the configures sent so far. At
- * VTYSH_LOAD_BUSY_BOUND the load fails.
- */
-extern bool vtysh_configure_again(int status, bool stopped, unsigned int tries);
-
-/*
  * An integrated save writes the configuration of every daemon: a vtysh
  * that leaves daemons out (excluded) or reaches only some or none of
  * them (unreachable: outside -d, a dry run) does not save. A display may

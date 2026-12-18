@@ -2569,10 +2569,9 @@ DEFUNSH(VTYSH_REALLYALL, vtysh_disable, vtysh_disable_cmd, "disable",
 }
 
 DEFUNSH(VTYSH_REALLYALL, vtysh_config_terminal, vtysh_config_terminal_cmd,
-	"configure [terminal [file-lock]]",
+	"configure [terminal]",
 	"Configuration from vty interface\n"
-	"Configuration terminal\n"
-	"Configuration with locked datastores\n")
+	"Configuration terminal\n")
 {
 	vty->node = CONFIG_NODE;
 	return CMD_SUCCESS;
@@ -4792,39 +4791,6 @@ static void vtysh_install_default(enum node_type node)
 	_install_element(node, &no_vtysh_output_file_cmd);
 }
 
-/* A YANG section that was not loaded (mgmtd refused it, or it was not sent)
- * is saved next to the file it came from, so
- * that a later "write memory" cannot lose it, behind the divider the file
- * had (file_replace). The copy is configuration: the owner's alone,
- * whatever the umask and an older copy had.
- */
-static void vtysh_yang_section_save_rejected(const char *path, bool file_replace, const char *data,
-					     size_t len)
-{
-	char rejected[MAXPATHLEN];
-	FILE *fp = NULL;
-	int fd;
-
-	snprintfrr(rejected, sizeof(rejected), "%s.yang-rejected", path);
-	fd = open(rejected, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-	if (fd >= 0 && fchmod(fd, 0600) == 0)
-		fp = fdopen(fd, "w");
-	if (!fp && fd >= 0)
-		close(fd);
-	if (!fp) {
-		fprintf(stderr, "%% Could not save the refused YANG section to %s: %s\n", rejected,
-			safe_strerror(errno));
-		return;
-	}
-	fprintf(fp, "%s%s%s\n", YANG_CONFIG_SECTION_DIVIDER, file_replace ? " " : "",
-		file_replace ? YANG_CONFIG_SECTION_REPLACE : "");
-	if (fwrite(data, 1, len, fp) != len)
-		fprintf(stderr, "%% Could not save the refused YANG section to %s\n", rejected);
-	fclose(fp);
-	fprintf(stderr, "%% The YANG section of %s was not loaded, it is saved in %s\n", path,
-		rejected);
-}
-
 /* a multiple of 3, so that every chunk encodes on its own */
 #define YANG_SECTION_CHUNK 3000
 
@@ -4926,79 +4892,6 @@ enum vtysh_load_ev_kind vtysh_load_frame(const char *frame, char *answer)
 	if (rc == VTYSH_LOST || mgmtd->fd < 0)
 		return VTYSH_LOAD_EV_GONE;
 	return VTYSH_LOAD_EV_TAKEN;
-}
-
-int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool replace)
-{
-	struct vtysh_client *mgmtd;
-	char *data;
-	size_t len;
-	int idx, ret;
-
-	/* the file still has the section, a part of it would be no sidecar */
-	data = yang_config_read(fp, &len);
-	if (!data) {
-		fprintf(stderr, "%% Could not read the YANG section of %s: %s\n", path,
-			safe_strerror(errno));
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	idx = vtysh_client_lookup("mgmtd");
-	if (idx < 0 || vtysh_client[idx].fd < 0) {
-		fprintf(stderr, "%% mgmtd is not running, it takes the YANG section of %s\n", path);
-		vtysh_yang_section_save_rejected(path, file_replace, data, len);
-		XFREE(MTYPE_TMP, data);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	mgmtd = &vtysh_client[idx];
-
-	/*
-	 * The chunks gather in the vty of one connection: every chunk and the
-	 * load go on the connection of the first, which is never replaced. A
-	 * lost connection answers CMD_SUCCESS: it is checked after each line.
-	 */
-	mgmtd->held = true;
-	ret = yang_section_send(mgmtd, data, len, path);
-	if (ret == CMD_SUCCESS) {
-		ret = vtysh_client_execute(mgmtd, replace ? "XFRR_yang_section_load replace"
-							  : "XFRR_yang_section_load");
-		if (mgmtd->fd < 0 && mgmtd->sent) {
-			fprintf(stderr,
-				"%% The connection to mgmtd was lost before it answered the load of the YANG section of %s, whether it was loaded is unknown\n",
-				path);
-			ret = CMD_WARNING_CONFIG_FAILED;
-		} else if (mgmtd->fd < 0) {
-			fprintf(stderr,
-				"%% The connection to mgmtd was lost before the load of the YANG section of %s was sent\n",
-				path);
-			ret = CMD_WARNING_CONFIG_FAILED;
-		}
-	}
-	mgmtd->held = false;
-	if (ret != CMD_SUCCESS)
-		vtysh_yang_section_save_rejected(path, file_replace, data, len);
-
-	XFREE(MTYPE_TMP, data);
-	return ret;
-}
-
-int vtysh_yang_section_withhold(FILE *fp, const char *path, bool file_replace)
-{
-	char *data;
-	size_t len;
-
-	fprintf(stderr,
-		"%% The commit of the text part of %s failed: the file is not loaded, its YANG section is not sent\n",
-		path);
-	data = yang_config_read(fp, &len);
-	if (!data) {
-		fprintf(stderr, "%% Could not read the YANG section of %s: %s\n", path,
-			safe_strerror(errno));
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	vtysh_yang_section_save_rejected(path, file_replace, data, len);
-	XFREE(MTYPE_TMP, data);
-	return CMD_WARNING_CONFIG_FAILED;
 }
 
 /*

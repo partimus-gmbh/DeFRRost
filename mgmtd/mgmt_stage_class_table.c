@@ -92,8 +92,6 @@ const struct mgmt_stage_class_entry mgmt_stage_class_table[] = {
 	MODEL(CONFIG_NODE, "no mgmt test-config-value"),
 #endif
 	DEFERRED(CONFIG_NODE, "[no] debug mgmt client frontend"),
-	REFUSED(CONFIG_NODE, "XFRR_yang_section_data WORD"),
-	REFUSED(CONFIG_NODE, "XFRR_yang_section_load [replace]"),
 	EXIT(EXTLOG_NODE, "exit"),
 	EXIT(EXTLOG_NODE, "quit"),
 	REFUSED(EXTLOG_NODE, "end"),

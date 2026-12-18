@@ -10,7 +10,6 @@
 #include <zebra.h>
 
 #include "vtysh/vtysh_deliver.h"
-#include "vtysh/vtysh_load.h"
 
 bool vtysh_conn_member(const struct vtysh_scope *scope, const struct vtysh_conn *c)
 {
@@ -274,11 +273,6 @@ int vtysh_command_stopped(int status, bool stopped, int *node)
 	if (*node >= CONFIG_NODE)
 		*node = ENABLE_NODE;
 	return CMD_WARNING_CONFIG_FAILED;
-}
-
-bool vtysh_configure_again(int status, bool stopped, unsigned int tries)
-{
-	return !stopped && status == CMD_WARNING_CONFIG_FAILED && tries < VTYSH_LOAD_BUSY_BOUND;
 }
 
 bool vtysh_save_whole(unsigned int excluded, unsigned int unreachable)
