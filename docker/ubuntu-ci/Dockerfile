@@ -54,11 +54,6 @@ RUN for i in $(seq 1 ${APT_RETRIES}); do \
             tmux \
             iptables \
     && \
-    # Protobuf build requirements
-    apt-get install -y \
-        libprotobuf-c-dev \
-        protobuf-c-compiler \
-    && \
     # Libyang2 extra build requirements
     apt-get install -y \
         cmake \
@@ -216,7 +211,6 @@ RUN cd ~/frr && \
        --enable-user=frr \
        --enable-group=frr \
        --enable-config-rollbacks \
-       --enable-protobuf \
        --enable-vty-group=frrvty \
        --enable-snmp \
        --enable-scripting \

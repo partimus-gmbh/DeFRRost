@@ -6,6 +6,7 @@
 #ifndef _FRR_MODULE_H
 #define _FRR_MODULE_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -17,6 +18,7 @@ extern "C" {
 #endif
 
 struct frrmod_runtime;
+struct frr_yang_module_info;
 
 struct frrmod_info {
 	/* single-line few-word title */
@@ -27,6 +29,15 @@ struct frrmod_info {
 	const char *description;
 
 	int (*init)(void);
+
+	/*
+	 * The YANG modules the module brings: frr_init() loads them with the
+	 * daemon's own (frr_daemon_info.yang_modules), so the process
+	 * implements them only while the module is loaded. A client of mgmtd
+	 * gets the configuration of a module only when it implements it.
+	 */
+	const struct frr_yang_module_info *const *yang_modules;
+	size_t n_yang_modules;
 };
 
 /* primary entry point structure to be present in loadable module under

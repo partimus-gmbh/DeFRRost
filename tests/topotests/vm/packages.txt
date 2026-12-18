@@ -42,10 +42,6 @@ screen
 texinfo
 tmux
 
-# Protobuf build requirements
-libprotobuf-c-dev
-protobuf-c-compiler
-
 # libyang extra build requirements
 cmake
 libpcre2-dev
