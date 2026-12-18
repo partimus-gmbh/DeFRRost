@@ -309,6 +309,8 @@ static enum vtysh_load_action run_submitted(struct vtysh_load_run *run,
 		if (result == VTYSH_LOAD_NOT_SUBMITTED || result >= VTYSH_LOAD_RESULT_COUNT)
 			result = VTYSH_LOAD_UNKNOWN;
 		if (vtysh_load_exit(result, run->retries).retry) {
+			/* the first busy answer is shown: it names who the load waits for */
+			run->tell = !run->retries;
 			run->state = VTYSH_LOAD_S_BUSY;
 			return VTYSH_LOAD_DO_WAIT;
 		}
@@ -358,6 +360,7 @@ enum vtysh_load_action vtysh_load_step(struct vtysh_load_run *run, const struct 
 		if (ev->kind != VTYSH_LOAD_EV_WAITED)
 			break;
 		run->retries++;
+		run->tell = false;
 		run->state = VTYSH_LOAD_S_SUBMIT;
 		return VTYSH_LOAD_DO_SUBMIT;
 	case VTYSH_LOAD_S_LINES:

@@ -1209,6 +1209,15 @@ static void vtysh_load_tell(const char *path, const struct vtysh_load_run *run, 
 			path);
 }
 
+/* The first busy answer: whom the load waits for, up to its bound */
+static void vtysh_load_waits(const char *path, const char *answer)
+{
+	struct config_load_answer a;
+
+	if (config_load_answer_decode(answer, &a) && a.kind == CONFIG_LOAD_ANSWER_BUSY)
+		fprintf(stderr, "%% the load of %s waits: mgmtd is held by %s\n", path, a.holder);
+}
+
 /* The frame of the action into frame */
 static void vtysh_load_frame_of(enum vtysh_load_action act, const struct vtysh_load_run *run,
 				const struct vtysh_load_capture *capture, enum vtysh_apply entry,
@@ -1276,6 +1285,8 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 				ev.result = vtysh_load_result(true, answer);
 			break;
 		case VTYSH_LOAD_DO_WAIT:
+			if (run.tell)
+				vtysh_load_waits(config_file_path, answer);
 			usleep(VTYSH_LOAD_BUSY_RETRY_MS * 1000);
 			ev.kind = VTYSH_LOAD_EV_WAITED;
 			break;
