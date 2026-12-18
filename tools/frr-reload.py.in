@@ -191,6 +191,13 @@ def replace_result(code):
     return VTYSH_LOAD_EXIT.get(code, RESULT_UNKNOWN)
 
 
+# What the preview (--test) says of mgmtd's share of the file: it does not
+# show the change of the replace, mgmtd validates and commits it
+PREVIEW_SHARE_REPLACED = (
+    "mgmtd's share of the file is replaced whole: --reload loads it as one"
+    " replace that mgmtd validates, this preview does not show its change."
+)
+
 _NOTHING_CHANGED = " Nothing changed."
 _SHARE_REPLACED = (
     " mgmtd's share of the file is in running, the rest of the file was not"
@@ -3232,23 +3239,14 @@ if __name__ == "__main__":
             print(msg, file=sys.stderr)
             log.error(msg)
             reload_ok = False
-        elif yang_section_changed(newconf, running, args.daemon):
-            # only a changed section is part of the delta: an actual
-            # --reload sends every section to mgmtd (see there)
-            # --test-reset prints input for vtysh -f, which loads the
-            # section behind the divider and replaces with it
-            if args.test_reset:
+        elif args.test_reset:
+            # input for vtysh -f, which loads the section behind the
+            # divider and replaces with it: only a changed one
+            if yang_section_changed(newconf, running, args.daemon):
                 print(YANG_SECTION_REPLACE)
                 sys.stdout.write(yang_section_target(newconf))
-            else:
-                print("\nYANG Section To Load")
-                print("====================")
-                print(
-                    json.dumps(
-                        newconf.yang_section.data if newconf.yang_section else {},
-                        indent=2,
-                    )
-                )
+        elif yang_section_handled(args.daemon):
+            print("\n" + PREVIEW_SHARE_REPLACED)
 
     if not reload_ok:
         sys.exit(1)
