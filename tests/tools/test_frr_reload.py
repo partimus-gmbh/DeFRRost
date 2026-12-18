@@ -746,3 +746,62 @@ def test_run_reload_names_what_the_load_said(code):
     if code == 0:
         return
     assert "refused by bgpd, zebra, mgmtd: commit failed" in run.said[0]
+
+
+def log_args(tmp_path, **kw):
+    args = dict(
+        reload=True,
+        test=False,
+        stdout=False,
+        logfmt=False,
+        logfile=str(tmp_path / "log" / "frr-reload.log"),
+        debug=False,
+        log_level="info",
+    )
+    args.update(kw)
+    return type("Args", (), args)
+
+
+def logged(args):
+    for handler in R.log.handlers:
+        handler.flush()
+    if args.reload and not args.stdout:
+        with open(args.logfile, encoding="utf-8") as f:
+            return f.read()
+    return ""
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        dict(),
+        dict(stdout=True),
+        dict(reload=False, test=True),
+        dict(reload=False, test=True, stdout=True),
+        dict(logfmt=True),
+    ],
+    ids=repr,
+)
+def test_an_end_is_said_once(tmp_path, capsys, kw):
+    "The operator reads an end once, the log file keeps it once."
+    args = log_args(tmp_path, **kw)
+    R.setup_logging(args)
+    R.say("the reload ended")
+    R.log.error("an error that is not an end")
+    out, err = capsys.readouterr()
+    assert (out + err).count("the reload ended") == 1
+    assert err.count("the reload ended") == 1
+    assert (out + err).count("an error that is not an end") == 1
+    if args.reload and not args.stdout:
+        text = logged(args)
+        assert text.count("the reload ended") == 1
+        assert text.count("an error that is not an end") == 1
+
+
+def test_a_warning_said_is_logged_as_a_warning(tmp_path, capsys):
+    args = log_args(tmp_path)
+    R.setup_logging(args)
+    R.say("reloads the text of bgpd alone", R.logging.WARNING)
+    out, err = capsys.readouterr()
+    assert err == "reloads the text of bgpd alone\n" and out == ""
+    assert "WARNING" in logged(args)
