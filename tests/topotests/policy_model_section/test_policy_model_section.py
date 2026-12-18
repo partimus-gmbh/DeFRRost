@@ -318,6 +318,29 @@ def test_reload_description_reaches_ospfd(tgen):
     assert ospfd_descriptions(r2, "r2-eth0") == ["description core"]
 
 
+def test_reload_says_mgmtd_lines_not_reloaded(tgen):
+    """mgmtd's own lines (a debug line) are not reloaded: the preview and
+    the reload say so, and a reload that writes the file names the lines
+    the written file no longer has."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r2 = tgen.gears["r2"]
+    line = "debug mgmt transaction"
+    other = "/etc/frr/reload-debug.conf"
+    r2.cmd_raises("(echo '%s'; cat /etc/frr/frr.conf) > %s" % (line, other))
+    r2.cmd_raises("chown frr:frr %s" % other)
+    status, out, err = r2.net.cmd_status("%s --test %s" % (RELOAD, other), warn=False)
+    assert status == 0 and "mgmtd's own lines" in out + err, (status, out, err)
+    status, out, err = r2.net.cmd_status(
+        "%s --reload --stdout %s" % (RELOAD, other), warn=False
+    )
+    said = out + err
+    assert status == 0, (status, said)
+    assert "mgmtd's own lines" in said and "no longer has" in said, said
+    assert line in said.split("no longer has", 1)[1], said
+    assert line not in r2.vtysh_cmd("show running-config"), "mgmtd ran %s" % line
+
+
 def test_rejected_section(tgen):
     """A section mgmtd refuses (a prefix-list entry whose ge is below its
     prefix length) refuses mgmtd's share of the file whole, its text lines

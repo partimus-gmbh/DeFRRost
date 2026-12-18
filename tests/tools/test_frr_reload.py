@@ -237,6 +237,20 @@ STAGE_ROWS = {
         ["failed", "in running", NOT_SAVED],
     ),
     ("write", "ok"): (0, False, False, []),
+    # the file has lines running does not have after every stage: mgmtd's
+    # own lines are not reloaded, and the reload says so
+    ("write", "lines not applied"): (
+        0,
+        False,
+        False,
+        ["mgmtd's own lines", "are not reloaded", "Running does not have"],
+    ),
+    ("write", "saved without lines"): (
+        0,
+        False,
+        False,
+        ["mgmtd's own lines", "are not reloaded", "no longer has"],
+    ),
     ("write", "failed"): (
         1,
         False,
@@ -256,6 +270,8 @@ RESULTS = [
     "unknown",
     "timeout",
     "failed",
+    "lines not applied",
+    "saved without lines",
 ]
 
 
@@ -276,6 +292,8 @@ def test_results_named():
         R.RESULT_UNKNOWN,
         R.RESULT_TIMEOUT,
         R.RESULT_FAILED,
+        R.RESULT_NOT_APPLIED,
+        R.RESULT_SAVED_WITHOUT,
     ]
     assert named == RESULTS
 
@@ -285,7 +303,7 @@ def test_stage_decision_every_row(row):
     end, text, write, words = STAGE_ROWS[row]
     decision = R.stage_decision(row[0], row[1], NAMES)
     assert (decision.end, decision.text, decision.write) == (end, text, write)
-    if end is None or end == 0:
+    if end is None or not words:
         assert decision.say is None
         return
     for word in NAMES + words:
@@ -604,7 +622,7 @@ SYNC_CASES = {
     "no status": ([None], "status does not parse"),
 }
 TEXT_RESULTS = ["ok", "failed"]
-WRITE_RESULTS = ["ok", "failed"]
+WRITE_RESULTS = ["ok", "failed", "lines not applied", "saved without lines"]
 STAGE_NAMES = {
     "read": ["the file"],
     "text": ["bgpd", "line 7"],
@@ -691,7 +709,8 @@ def expected(stages, read, code, sync, text, write):
         result, names = results[stage]
         end = STAGE_ROWS[(stage, result)][0]
         if end is not None:
-            return end, calls, (stage, result, names) if end else None
+            said = end or STAGE_ROWS[(stage, result)][3]
+            return end, calls, (stage, result, names) if said else None
     raise AssertionError("the write ends every reload")
 
 
@@ -751,6 +770,27 @@ def test_run_reload_waits_for_the_backends_of_the_read():
     assert run.run(ALL_STAGES) == 1
     assert run.calls == ["read", "replace", "in sync"]
     assert "d2 (gone)" in run.said[0]
+
+
+@pytest.mark.parametrize(
+    "left,due,result",
+    [
+        (False, False, "ok"),
+        (False, True, "ok"),
+        (True, False, "lines not applied"),
+        (True, True, "saved without lines"),
+    ],
+)
+def test_write_result(left, due, result):
+    # lines of the file that running does not have after every stage, and
+    # whether the file is written: a written file is said to have lost them
+    assert R.write_result(left, due) == result
+    assert (R.STAGE_WRITE, result) in R.STAGE_TABLE
+
+
+def test_preview_says_mgmtd_lines_are_not_reloaded():
+    assert "mgmtd's own lines" in R.PREVIEW_NOT_RELOADED
+    assert "--reload" in R.PREVIEW_NOT_RELOADED
 
 
 def test_run_reload_default_stages():
