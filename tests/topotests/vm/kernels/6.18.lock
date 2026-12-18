@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+# 6.18 LTS kernel: Debian trixie-backports 6.18.15-1~bpo13+1, the last
+# 6.18 upload to Debian, from snapshot.debian.org (first seen
+# 20260314T083005Z, sha1 58c7b53b3bda3aa593f512d28bda94a8e01e0878).
+# Format: <file> <sha256> <url>
+linux-image-6.18.15+deb13-amd64-unsigned_6.18.15-1~bpo13+1_amd64.deb 45c73f8d60a20ea0c1faa39b263ea95e49c087ae628e88247777ded706067f46 https://snapshot.debian.org/archive/debian/20260314T083005Z/pool/main/l/linux/linux-image-6.18.15%2Bdeb13-amd64-unsigned_6.18.15-1~bpo13%2B1_amd64.deb

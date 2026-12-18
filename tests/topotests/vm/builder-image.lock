@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+# Image of the kernel build VM of pve.sh (builder-create): the Debian 13
+# generic cloud image, with cloud-init. The checksum is the SHA512 of
+# its SHA512SUMS file. Format: <file> <sha512> <url>
+debian-13-genericcloud-amd64-20261123-2671.qcow2 76488ba3bea2349cc595fedad7748b8ba98d6b36da398eaf2bbbae3db896ba1017d4ff41cd277926784cef2c1c11145a0d600f9b4afde9b8f174d698db0cda03 https://cloud.debian.org/images/cloud/trixie/20261123-2671/debian-13-genericcloud-amd64-20261123-2671.qcow2

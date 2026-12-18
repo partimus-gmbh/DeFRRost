@@ -13,20 +13,45 @@ CDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Script begin
 #
 
+# The build directory is kept between runs and may have been built from
+# another tree. make decides by modification times, so the sync gives a
+# file the time it arrives when its content changed, never the time of
+# the tree it comes from (an older tree would keep the newer objects),
+# and removes the files the tree no longer has. A build that did not
+# finish (a stopped VM, a killed container) may have left truncated
+# objects with fresh times, then the directory starts over.
+SYNC_FORMAT=content-v1
+
 if [ "${TOPOTEST_CLEAN}" != "0" ]; then
 	log_info "Cleaning FRR builddir..."
 	rm -rf $FRR_BUILD_DIR &> /dev/null
+elif [ -e "$FRR_BUILD_DIR" ]; then
+	if [ "$(cat "$FRR_BUILD_DIR/.topotest-sync" 2>/dev/null)" != "$SYNC_FORMAT" ]; then
+		log_info "FRR builddir from an older sync, building from scratch..."
+		rm -rf $FRR_BUILD_DIR &> /dev/null
+	elif [ -e "$FRR_BUILD_DIR/.topotest-building" ]; then
+		log_info "The last build did not finish, building from scratch..."
+		rm -rf $FRR_BUILD_DIR &> /dev/null
+	fi
 fi
 
 log_info "Syncing FRR source with host..."
 mkdir -p $FRR_BUILD_DIR
-rsync -a --info=progress2 \
+if [ -r "$FRR_BUILD_DIR/.topotest-files" ]; then
+	comm -z -23 <(sort -z "$FRR_BUILD_DIR/.topotest-files") <(sort -z /tmp/git-ls-files) |
+		(cd "$FRR_BUILD_DIR" && xargs -0 -r rm -f --)
+fi
+# -rlpgoD is -a without -t, --checksum compares content
+rsync -rlpgoD --checksum --delete-missing-args --info=progress2 \
 	--from0 --files-from=/tmp/git-ls-files \
 	--chown root:root \
 	$FRR_HOST_DIR/. $FRR_BUILD_DIR/
+cp /tmp/git-ls-files "$FRR_BUILD_DIR/.topotest-files"
+echo "$SYNC_FORMAT" > "$FRR_BUILD_DIR/.topotest-sync"
 
 cd "$FRR_BUILD_DIR" || \
 	log_fatal "failed to find frr directory"
+touch .topotest-building
 
 if [ "${TOPOTEST_VERBOSE}" != "0" ]; then
 	exec 3>&1
@@ -97,3 +122,5 @@ make -j$(cpu_count) >&3 || \
 
 make install >/dev/null || \
 	log_fatal "failed to install frr"
+
+rm -f .topotest-building
