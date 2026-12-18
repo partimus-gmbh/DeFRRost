@@ -384,12 +384,15 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 	struct stream *s = NULL;
 	bpacket_attr_vec *vec;
 	struct peer *peer;
+	const struct bgp_nexthop *nh;
 	struct bgp_filter *filter;
 	size_t nh_pos = 0;
 	uint8_t nh_len = 0;
 
 	s = stream_dup(pkt->buffer);
 	peer = PAF_PEER(paf);
+	/* The session's next hops are derived state: the encoding only reads them. */
+	nh = &peer->nexthop;
 
 	vec = &pkt->arr.entries[BGP_ATTR_VEC_NH];
 
@@ -409,7 +412,8 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 		nhafi = BGP_NEXTHOP_AFI_FROM_NHLEN(nhlen);
 
 	if (nhafi == AFI_IP) {
-		struct in_addr v4nh, *mod_v4nh;
+		struct in_addr v4nh;
+		const struct in_addr *mod_v4nh;
 		int nh_modified = 0;
 		size_t offset_nh = vec->offset + 1;
 
@@ -457,11 +461,11 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 			if (CHECK_FLAG(
 				    vec->flags,
 				    BPKT_ATTRVEC_FLAGS_RMAP_NH_PEER_ADDRESS)) {
-				mod_v4nh = &peer->nexthop.v4;
+				mod_v4nh = &nh->v4;
 				nh_modified = 1;
 			}
 		} else if (v4nh.s_addr == INADDR_ANY) {
-			mod_v4nh = &peer->nexthop.v4;
+			mod_v4nh = &nh->v4;
 			nh_modified = 1;
 		} else if (peer->sort == BGP_PEER_EBGP &&
 			   (bgp_multiaccess_check_v4(v4nh, peer) == 0) &&
@@ -470,7 +474,7 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 					       PEER_FLAG_NEXTHOP_UNCHANGED)) {
 			/* NOTE: not handling case where NH has new AFI
 			 */
-			mod_v4nh = &peer->nexthop.v4;
+			mod_v4nh = &nh->v4;
 			nh_modified = 1;
 		}
 
@@ -487,8 +491,9 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 				   (nhlen == BGP_ATTR_NHLEN_VPNV4 ? " and RD"
 								  : ""));
 	} else if (nhafi == AFI_IP6) {
-		struct in6_addr v6nhglobal, *mod_v6nhg;
-		struct in6_addr v6nhlocal, *mod_v6nhl;
+		struct in6_addr v6nhglobal, v6nhmapped;
+		struct in6_addr v6nhlocal;
+		const struct in6_addr *mod_v6nhg, *mod_v6nhl, *session_v6nhg;
 		int gnh_modified, lnh_modified;
 		size_t offset_nhglobal = vec->offset + 1;
 		size_t offset_nhlocal = vec->offset + 1;
@@ -498,6 +503,18 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 		gnh_modified = lnh_modified = 0;
 		mod_v6nhg = &v6nhglobal;
 		mod_v6nhl = &v6nhlocal;
+
+		/*
+		 * The session's IPv6 global next hop. A session without one
+		 * sends its IPv4 next hop as an IPv4-mapped IPv6 address
+		 * where the next hop is the session's own. A next hop of the
+		 * route or of a route-map goes out as it is.
+		 */
+		session_v6nhg = &nh->v6_global;
+		if (IN6_IS_ADDR_UNSPECIFIED(&nh->v6_global) && nh->v4.s_addr != INADDR_ANY) {
+			ipv4_to_ipv4_mapped_ipv6(&v6nhmapped, nh->v4);
+			session_v6nhg = &v6nhmapped;
+		}
 
 		route_map_sets_nh =
 			(CHECK_FLAG(vec->flags,
@@ -544,11 +561,11 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 			if (CHECK_FLAG(
 				    vec->flags,
 				    BPKT_ATTRVEC_FLAGS_RMAP_NH_PEER_ADDRESS)) {
-				mod_v6nhg = &peer->nexthop.v6_global;
+				mod_v6nhg = session_v6nhg;
 				gnh_modified = 1;
 			}
 		} else if (IN6_IS_ADDR_UNSPECIFIED(&v6nhglobal)) {
-			mod_v6nhg = &peer->nexthop.v6_global;
+			mod_v6nhg = session_v6nhg;
 			gnh_modified = 1;
 		} else if ((peer->sort == BGP_PEER_EBGP) &&
 			   (!bgp_multiaccess_check_v6(v6nhglobal, peer)) &&
@@ -557,19 +574,7 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 					       PEER_FLAG_NEXTHOP_UNCHANGED)) {
 			/* NOTE: not handling case where NH has new AFI
 			 */
-			mod_v6nhg = &peer->nexthop.v6_global;
-			gnh_modified = 1;
-		}
-
-		if (IN6_IS_ADDR_UNSPECIFIED(mod_v6nhg)) {
-			if (peer->nexthop.v4.s_addr != INADDR_ANY) {
-				ipv4_to_ipv4_mapped_ipv6(mod_v6nhg,
-							 peer->nexthop.v4);
-			}
-		}
-
-		if (IS_MAPPED_IPV6(&peer->nexthop.v6_global)) {
-			mod_v6nhg = &peer->nexthop.v6_global;
+			mod_v6nhg = session_v6nhg;
 			gnh_modified = 1;
 		}
 
@@ -578,7 +583,7 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 			stream_get_from(&v6nhlocal, s, offset_nhlocal,
 					IPV6_MAX_BYTELEN);
 			if (IN6_IS_ADDR_UNSPECIFIED(&v6nhlocal)) {
-				mod_v6nhl = &peer->nexthop.v6_local;
+				mod_v6nhl = &nh->v6_local;
 				lnh_modified = 1;
 			}
 		}
@@ -589,7 +594,7 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 		 * Here it comes as nhlen == 16 (not 32).
 		 */
 		if (ll_nexthop_only) {
-			mod_v6nhl = &peer->nexthop.v6_local;
+			mod_v6nhl = &nh->v6_local;
 			stream_put_in6_addr_at(s, offset_nhlocal, mod_v6nhl);
 		} else {
 			if (gnh_modified)
@@ -629,7 +634,8 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 						 : ""));
 		}
 	} else if (paf->afi == AFI_L2VPN) {
-		struct in_addr v4nh, *mod_v4nh;
+		struct in_addr v4nh;
+		const struct in_addr *mod_v4nh;
 		int nh_modified = 0;
 
 		stream_get_from(&v4nh, s, vec->offset + 1, 4);
@@ -637,7 +643,7 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 
 		/* No route-map changes allowed for EVPN nexthops. */
 		if (v4nh.s_addr == INADDR_ANY) {
-			mod_v4nh = &peer->nexthop.v4;
+			mod_v4nh = &nh->v4;
 			nh_modified = 1;
 		}
 
