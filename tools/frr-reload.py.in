@@ -2309,6 +2309,71 @@ class LogFmtFormatter(logging.Formatter):
         return logfmt
 
 
+said_log = log.getChild("said")
+
+
+def say(message, level=logging.ERROR):
+    """Tell the operator MESSAGE: once on stderr, and once in the log. The
+    log's handlers that write to a terminal leave it out (setup_logging()),
+    so it is never printed twice."""
+    print(message, file=sys.stderr)
+    said_log.log(level, message)
+
+
+class NotSaid(logging.Filter):
+    "Leaves out what say() printed on stderr already."
+
+    def filter(self, record):
+        return record.name != said_log.name
+
+
+def setup_logging(args):
+    """The handlers of the tool's log: --stdout logs to stdout, --reload to
+    its log file (with its errors copied to stdout), anything else to
+    stderr. What say() said reaches a terminal once, through say()."""
+    for old in log.handlers[:]:
+        old.close()
+        log.removeHandler(old)
+    formatter = logging.Formatter("%(asctime)s %(levelname)5s: %(message)s")
+    if args.logfmt:
+        formatter = LogFmtFormatter()
+    elif args.test or args.stdout:
+        # Color the errors and warnings in red
+        for level in (logging.ERROR, logging.WARNING):
+            name = logging.getLevelName(level)
+            if "\033" not in name:
+                pad = "  " if level == logging.ERROR else ""
+                logging.addLevelName(level, "\033[91m%s%s\033[0m" % (pad, name))
+    if args.stdout:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.addFilter(NotSaid())
+    elif args.reload:
+        if not os.path.isdir(os.path.dirname(args.logfile)):
+            os.makedirs(os.path.dirname(args.logfile), mode=0o0755)
+        handler = logging.FileHandler(args.logfile, encoding="utf-8")
+    else:
+        handler = logging.StreamHandler()
+        handler.addFilter(NotSaid())
+    handler.setFormatter(formatter)
+    log.addHandler(handler)
+
+    if args.debug:
+        log.setLevel(logging.DEBUG)
+    else:
+        log.setLevel(args.log_level.upper())
+
+    if args.reload and not args.stdout:
+        # Additionally send errors and above to STDOUT, with no metadata,
+        # when we are logging to a file. This specifically does not follow
+        # args.log_level, and is analogous to behaviour in earlier versions
+        # which additionally logged most errors using print().
+        stdout_hdlr = logging.StreamHandler(sys.stdout)
+        stdout_hdlr.setLevel(logging.ERROR)
+        stdout_hdlr.setFormatter(logging.Formatter())
+        stdout_hdlr.addFilter(NotSaid())
+        log.addHandler(stdout_hdlr)
+
+
 def is_vrf_context_delete(ctx_keys, line):
     """True for a top-level VRF stanza delete: emit 'no vrf NAME'."""
     return len(ctx_keys) == 1 and ctx_keys[0].startswith("vrf ") and line is None
@@ -2925,10 +2990,6 @@ def run_reload_of_file(vtysh, args):
                 return RESULT_FAILED, said_lines(str(e))
         return RESULT_OK, []
 
-    def say(message):
-        print(message, file=sys.stderr)
-        log.error(message)
-
     effects = ReloadEffects(
         read=read,
         replace=replace,
@@ -3044,29 +3105,6 @@ if __name__ == "__main__":
         else:
             args.logfile = "/var/log/frr/frr-reload.log"
 
-    # Logging
-    # For --test log to stdout
-    # For --reload log to --logfile (default: "/var/log/frr/frr-reload.log")
-    # If --logfmt, use the logfmt format
-    formatter = logging.Formatter("%(asctime)s %(levelname)5s: %(message)s")
-    handler = logging.StreamHandler()
-    if args.logfmt:
-        formatter = LogFmtFormatter()
-    elif args.test or args.stdout:
-        # Color the errors and warnings in red
-        logging.addLevelName(
-            logging.ERROR, "\033[91m  %s\033[0m" % logging.getLevelName(logging.ERROR)
-        )
-        logging.addLevelName(
-            logging.WARNING, "\033[91m%s\033[0m" % logging.getLevelName(logging.WARNING)
-        )
-    if args.reload:
-        if not os.path.isdir(os.path.dirname(args.logfile)):
-            os.makedirs(os.path.dirname(args.logfile), mode=0o0755)
-        handler = logging.FileHandler(args.logfile, encoding="utf-8")
-    if args.stdout:
-        handler = logging.StreamHandler(sys.stdout)
-
     # In topotest context, clear any pre-existing handlers to avoid duplicates
     if os.environ.get("PYTEST_CURRENT_TEST"):
         root = logging.getLogger()
@@ -3074,25 +3112,7 @@ if __name__ == "__main__":
             h.close()
             root.removeHandler(h)
 
-    handler.setFormatter(formatter)
-    log = logging.getLogger(__name__)
-    log.addHandler(handler)
-
-    if args.debug:
-        log.setLevel(logging.DEBUG)
-    else:
-        log.setLevel(args.log_level.upper())
-
-    if args.reload and not args.stdout:
-        # Additionally send errors and above to STDOUT, with no metadata,
-        # when we are logging to a file. This specifically does not follow
-        # args.log_level, and is analogous to behaviour in earlier versions
-        # which additionally logged most errors using print().
-
-        stdout_hdlr = logging.StreamHandler(sys.stdout)
-        stdout_hdlr.setLevel(logging.ERROR)
-        stdout_hdlr.setFormatter(logging.Formatter())
-        log.addHandler(stdout_hdlr)
+    setup_logging(args)
 
     # Verify the new config file is valid
     if not os.path.isfile(args.filename):
@@ -3121,16 +3141,14 @@ if __name__ == "__main__":
     # verify that the daemon, if specified, is one a reload is kept for
     refusal = daemon_option_refusal(args.daemon, MGMT_CLIENT_DAEMONS)
     if refusal:
-        print(refusal, file=sys.stderr)
-        log.error(refusal)
+        say(refusal)
         sys.exit(1)
     if args.daemon:
         msg = (
             "--daemon %s reloads the text of %s alone: mgmtd's share of the"
             " file is not reloaded" % (args.daemon, args.daemon)
         )
-        print(msg, file=sys.stderr)
-        log.warning(msg)
+        say(msg, logging.WARNING)
 
     vtysh = Vtysh(args.bindir, args.confdir, args.vty_socket, args.pathspace)
 
@@ -3201,8 +3219,7 @@ if __name__ == "__main__":
         refused = yang_section_refused(newconf, args.daemon)
         if refused:
             msg = "The YANG section of %s is not loaded: %s" % (args.filename, refused)
-            print(msg, file=sys.stderr)
-            log.error(msg)
+            say(msg)
             reload_ok = False
         elif yang_section_handled(args.daemon):
             print("\n" + PREVIEW_SHARE_REPLACED)
