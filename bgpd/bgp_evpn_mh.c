@@ -1483,12 +1483,39 @@ static struct bgp_evpn_es_vtep *bgp_evpn_es_vtep_find(struct bgp_evpn_es *es,
 	return NULL;
 }
 
+/* What zebra holds of an active remote ES VTEP from its ES route: the
+ * fields of ZEBRA_REMOTE_ES_VTEP_ADD besides the VTEP. zebra's DF election
+ * reads all of them, so a change of any is news for zebra.
+ */
+struct bgp_evpn_es_vtep_esr_info {
+	bool esr;
+	uint8_t df_alg;
+	uint16_t df_pref;
+};
+
+static struct bgp_evpn_es_vtep_esr_info
+bgp_evpn_es_vtep_esr_info(const struct bgp_evpn_es_vtep *es_vtep)
+{
+	return (struct bgp_evpn_es_vtep_esr_info){
+		.esr = CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ESR),
+		.df_alg = es_vtep->df_alg,
+		.df_pref = es_vtep->df_pref,
+	};
+}
+
+static bool bgp_evpn_es_vtep_esr_info_same(const struct bgp_evpn_es_vtep_esr_info *a,
+					   const struct bgp_evpn_es_vtep_esr_info *b)
+{
+	return a->esr == b->esr && a->df_alg == b->df_alg && a->df_pref == b->df_pref;
+}
+
 /* Send the remote ES to zebra for NHG programming */
 static enum zclient_send_status
 bgp_zebra_send_remote_es_vtep(struct bgp *bgp, struct bgp_evpn_es_vtep *es_vtep,
 			      bool add)
 {
 	struct bgp_evpn_es *es = es_vtep->es;
+	struct bgp_evpn_es_vtep_esr_info info = bgp_evpn_es_vtep_esr_info(es_vtep);
 	struct stream *s;
 	uint32_t flags = 0;
 
@@ -1508,7 +1535,7 @@ bgp_zebra_send_remote_es_vtep(struct bgp *bgp, struct bgp_evpn_es_vtep *es_vtep,
 		return ZCLIENT_SEND_SUCCESS;
 	}
 
-	if (CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ESR))
+	if (info.esr)
 		SET_FLAG(flags, ZAPI_ES_VTEP_FLAG_ESR_RXED);
 
 	s = bgp_zclient->obuf;
@@ -1521,8 +1548,8 @@ bgp_zebra_send_remote_es_vtep(struct bgp *bgp, struct bgp_evpn_es_vtep *es_vtep,
 	stream_put_ipaddr(s, &es_vtep->vtep_ip);
 	if (add) {
 		stream_putl(s, flags);
-		stream_putc(s, es_vtep->df_alg);
-		stream_putw(s, es_vtep->df_pref);
+		stream_putc(s, info.df_alg);
+		stream_putw(s, info.df_pref);
 	}
 
 	stream_putw_at(s, 0, stream_get_endp(s));
@@ -1536,9 +1563,15 @@ bgp_zebra_send_remote_es_vtep(struct bgp *bgp, struct bgp_evpn_es_vtep *es_vtep,
 	return zclient_send_message(bgp_zclient);
 }
 
-static enum zclient_send_status bgp_evpn_es_vtep_re_eval_active(
-	struct bgp *bgp, struct bgp_evpn_es_vtep *es_vtep, bool param_change)
+/* Tell zebra what changed of es_vtep since it held esr_before: its being
+ * active, or while active anything of its ES route.
+ */
+static enum zclient_send_status
+bgp_evpn_es_vtep_re_eval_active(struct bgp *bgp, struct bgp_evpn_es_vtep *es_vtep,
+				const struct bgp_evpn_es_vtep_esr_info *esr_before)
 {
+	struct bgp_evpn_es_vtep_esr_info esr_now = bgp_evpn_es_vtep_esr_info(es_vtep);
+	bool esr_change = !bgp_evpn_es_vtep_esr_info_same(esr_before, &esr_now);
 	bool old_active;
 	bool new_active;
 	enum zclient_send_status ret = ZCLIENT_SEND_SUCCESS;
@@ -1554,12 +1587,11 @@ static enum zclient_send_status bgp_evpn_es_vtep_re_eval_active(
 
 	new_active = CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ACTIVE);
 
-	if ((old_active != new_active) || (new_active && param_change)) {
-
+	if ((old_active != new_active) || (new_active && esr_change)) {
 		if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
-			zlog_debug("es %s vtep %pIA %s df %u/%u", es_vtep->es->esi_str,
+			zlog_debug("es %s vtep %pIA %s%s df %u/%u", es_vtep->es->esi_str,
 				   &es_vtep->vtep_ip, new_active ? "active" : "inactive",
-				   es_vtep->df_alg, es_vtep->df_pref);
+				   esr_now.esr ? " esr" : "", esr_now.df_alg, esr_now.df_pref);
 
 		/* send remote ES to zebra */
 		ret = bgp_zebra_send_remote_es_vtep(bgp, es_vtep, new_active);
@@ -1584,29 +1616,28 @@ bgp_evpn_es_vtep_add(struct bgp *bgp, struct bgp_evpn_es *es,
 		     uint16_t df_pref, int *zret)
 {
 	struct bgp_evpn_es_vtep *es_vtep;
-	bool param_change = false;
+	struct bgp_evpn_es_vtep_esr_info esr_before;
 
 	es_vtep = bgp_evpn_es_vtep_find(es, vtep_ip);
 
 	if (!es_vtep)
 		es_vtep = bgp_evpn_es_vtep_new(es, vtep_ip);
+	esr_before = bgp_evpn_es_vtep_esr_info(es_vtep);
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
 		zlog_debug("es %s vtep %pIA add %s df %u/%u", es_vtep->es->esi_str,
 			   &es_vtep->vtep_ip, esr ? "esr" : "ead", df_alg, df_pref);
 
 	if (esr) {
-		bool had_esr = CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ESR);
+		struct bgp_evpn_es_vtep_esr_info esr_now;
 
 		SET_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ESR);
-		if ((es_vtep->df_pref != df_pref)
-		    || (es_vtep->df_alg != df_alg)) {
-			param_change = true;
-			es_vtep->df_pref = df_pref;
-			es_vtep->df_alg = df_alg;
-		}
+		es_vtep->df_pref = df_pref;
+		es_vtep->df_alg = df_alg;
+		esr_now = bgp_evpn_es_vtep_esr_info(es_vtep);
 		/* FRR only implements preference-based DF election */
-		if (df_alg != EVPN_MH_DF_ALG_PREF && (!had_esr || param_change)) {
+		if (df_alg != EVPN_MH_DF_ALG_PREF &&
+		    !bgp_evpn_es_vtep_esr_info_same(&esr_before, &esr_now)) {
 			char alg_buf[EVPN_DF_ALG_STR_LEN];
 
 			zlog_warn("es %s vtep %pIA Type-4 ESR df_alg %s (%u); only preference (%u) is supported",
@@ -1618,7 +1649,7 @@ bgp_evpn_es_vtep_add(struct bgp *bgp, struct bgp_evpn_es *es,
 		++es_vtep->evi_cnt;
 	}
 
-	*zret = bgp_evpn_es_vtep_re_eval_active(bgp, es_vtep, param_change);
+	*zret = bgp_evpn_es_vtep_re_eval_active(bgp, es_vtep, &esr_before);
 
 	return es_vtep;
 }
@@ -1627,7 +1658,7 @@ static enum zclient_send_status
 bgp_evpn_es_vtep_do_del(struct bgp *bgp, struct bgp_evpn_es_vtep *es_vtep,
 			bool esr)
 {
-	bool param_change = false;
+	struct bgp_evpn_es_vtep_esr_info esr_before = bgp_evpn_es_vtep_esr_info(es_vtep);
 	enum zclient_send_status ret = ZCLIENT_SEND_SUCCESS;
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
@@ -1635,17 +1666,14 @@ bgp_evpn_es_vtep_do_del(struct bgp *bgp, struct bgp_evpn_es_vtep *es_vtep,
 			   esr ? "esr" : "ead");
 	if (esr) {
 		UNSET_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ESR);
-		if (es_vtep->df_pref || es_vtep->df_alg) {
-			param_change = true;
-			es_vtep->df_pref = 0;
-			es_vtep->df_alg = 0;
-		}
+		es_vtep->df_pref = 0;
+		es_vtep->df_alg = 0;
 	} else {
 		if (es_vtep->evi_cnt)
 			--es_vtep->evi_cnt;
 	}
 
-	ret = bgp_evpn_es_vtep_re_eval_active(bgp, es_vtep, param_change);
+	ret = bgp_evpn_es_vtep_re_eval_active(bgp, es_vtep, &esr_before);
 	bgp_evpn_es_vtep_free(es_vtep);
 
 	return ret;

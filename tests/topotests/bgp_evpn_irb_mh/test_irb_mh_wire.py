@@ -74,13 +74,28 @@ of bgp_evpn_irb_edge/irb_wire_common.py. What a route must be here:
   either. The peer's sync entry of hm then has no community to take R
   from and takes the peer's default-router-flag, and with send always the
   peer's proxy routes carry that R.
+- A host both leaves have learnt is backed by the ES peer: zebra marks
+  the kernel's entry as peer-synced (an extended neighbor flag). zebra
+  writes the mark again when the kernel's entry loses it, once, and
+  clears it when no ES peer backs the entry any more. The mark is zebra's
+  only there: on the entry of a host no ES peer backs it is another
+  program's (upstream Linux has the bit as its externally validated
+  flag), and zebra leaves it and the entry alone.
+- A host's R on its own leaf is what its neighbor advertisements say
+  while it is locally active there, whatever R the ES peer's route of it
+  carries. A leaf that has the host only from the peer's routes (locally
+  inactive) takes the peer's R for its entries and its proxy routes.
 - A router ID change of a leaf moves every RD it sends, those of the
   MAC-VRFs and of the ES routes, to the new router ID, and the routes
   under the old RDs are withdrawn.
 """
 
+import errno
+import json
 import os
 import re
+import socket
+import struct
 import sys
 
 import pytest
@@ -101,6 +116,7 @@ from irb_edge_common import (
     config,
     edit_ok,
     eui64_ll,
+    holds,
     set_setting,
     unique_mac,
     zebra_neigh,
@@ -109,6 +125,7 @@ from irb_mh_common import (
     ES_IF,
     ESI,
     HM_BOND,
+    HOSTS,
     HM_IP,
     HM_IP6,
     HM_MAC,
@@ -117,7 +134,9 @@ from irb_mh_common import (
     LEAVES,
     VLL,
     VNIS,
+    access_port,
     base_dataplane,
+    check_bgp_up,
     case_convergence,
     check_es,
     check_es_both,
@@ -141,6 +160,7 @@ from irb_mh_common import (
 )
 from irb_wire_common import (
     ASN,
+    LEAF_ADDR,
     arp_nd,
     check_rd,
     check_session,
@@ -563,6 +583,766 @@ def _host_routes_arp_nd_settings(tgen, leaf1, leaf2, dev):
     expect(check_hm_router, leaf2, False, True)
     hm_check(tgen)
     state["hm"] = {}
+
+
+def kernel_router(leaf, ip):
+    """The router flag of leaf's kernel entry of ip on the segment's SVI,
+    None without an entry."""
+    out = leaf.cmd_raises("ip -j neigh show %s dev vlan%d" % (ip, ES_VNI))
+    entries = json.loads(out) if out.strip() else []
+    if not entries:
+        return None
+    return "router" in entries[0]
+
+
+def check_hm_routers(leaf, router):
+    """zebra's and the kernel's entries of hm's IPv6 addresses on leaf have
+    the router flag router."""
+    for ip in (HM_IP6, HM_LL):
+        n = zebra_neigh(leaf, ES_VNI, ip)
+        if not n or n.get("routerFlag") is not router:
+            return "%s %s: zebra %s, expected routerFlag %s" % (
+                leaf.name,
+                ip,
+                n,
+                router,
+            )
+        got = kernel_router(leaf, ip)
+        if got is not router:
+            return "%s %s: kernel router flag %s, expected %s" % (
+                leaf.name,
+                ip,
+                got,
+                router,
+            )
+    return None
+
+
+def two_sources(tgen, body):
+    """hm learnt by both leaves, as a host by leaf1 and as a router by leaf2
+    (IPv6 forwarding on its bond while leaf2 asks), then body(tgen, leaf1,
+    leaf2, dev). Both leaves learn hm as a host again afterwards."""
+    leaf1, leaf2 = tgen.gears["leaf1"], tgen.gears["leaf2"]
+    hm = tgen.gears["hm"]
+    dev = "vlan%d" % ES_VNI
+    # the leaves' entries of hm must stay REACHABLE until the test makes
+    # them stale (see test_host_routes_arp_nd_settings)
+    for leaf in (leaf1, leaf2):
+        topotest.neigh_reachable_time(leaf, ms=600000, devs=[dev])
+    try:
+        hm_speaks(tgen, "leaf1")
+        expect(check_hm_routers, leaf1, False)
+        hm.cmd_raises("sysctl -w net.ipv6.conf.%s.forwarding=1" % HM_BOND)
+        # leaf2's entries may be reachable from an earlier test: stale ones
+        # are probed on the next ping, and hm's answers carry R now
+        for ip in (HM_IP6, HM_LL):
+            leaf2.run("ip neigh change %s dev %s nud stale" % (ip, dev))
+        hm_speaks(tgen, "leaf2")
+        # both leaves have hm locally active, each from the NAs it got
+        for ip in (HM_IP, HM_IP6, HM_LL):
+            expect(check_zebra_host, leaf1, ES_VNI, ip, active=True)
+        expect(check_hm_routers, leaf2, True)
+        expect(check_hm_routers, leaf1, False)
+        state["hm"] = {"leaf1": False, "leaf2": False}
+        state["hm_router"] = {"leaf2"}
+        check_state()
+        # the other leaf's route did not move either in the meantime
+        assert check_hm_routers(leaf1, False) is None
+        assert check_hm_routers(leaf2, True) is None
+        body(tgen, leaf1, leaf2, dev)
+    finally:
+        hm.cmd_raises("sysctl -w net.ipv6.conf.%s.forwarding=0" % HM_BOND)
+        for leaf in (leaf1, leaf2):
+            topotest.neigh_reachable_time(leaf, devs=[dev])
+        state["hm"] = {}
+        state["hm_router"] = set()
+    # both leaves learn hm as a host again: a stale entry is probed on the
+    # next ping, and hm's answer carries R 0
+    for name in ("leaf2", "leaf1"):
+        leaf = tgen.gears[name]
+        for ip in (HM_IP6, HM_LL):
+            leaf.cmd_raises("ip neigh change %s dev %s nud stale" % (ip, dev))
+        hm_speaks(tgen, name)
+        expect(check_hm_routers, leaf, False)
+
+
+def test_host_router_flag_of_two_sources():
+    """A locally active host's R is its own, whatever the ES peer's route
+    says. hm is learnt by both leaves, and towards leaf2 it answers as a
+    router, so leaf2's routes carry R and leaf1's do not. Each leaf gets
+    the other's routes as sync routes: leaf1's kernel entries, its zebra
+    entries and its own (not proxy) routes keep R 0, leaf2's keep R 1.
+    leaf1's entries then go locally inactive: leaf1 has hm only from
+    leaf2's routes, takes leaf2's R for zebra and the kernel and sends its
+    proxy routes with it."""
+    two_sources(_tgen(), _host_router_flag_of_two_sources)
+
+
+def _host_router_flag_of_two_sources(tgen, leaf1, leaf2, dev):
+    # leaf1's entries go stale: leaf1 has hm only from leaf2's routes now
+    for ip in (HM_IP, HM_IP6, HM_LL):
+        leaf1.cmd_raises("ip neigh change %s dev %s nud stale" % (ip, dev))
+        expect(check_zebra_host, leaf1, ES_VNI, ip, active=False, count=60)
+    expect(check_hm_routers, leaf1, True)
+    state["hm"] = {"leaf1": True, "leaf2": False}
+    state["hm_router"] = {"leaf1", "leaf2"}
+    check_state()
+
+
+def first_hm_announcements(leaf, since):
+    """{IP: ARP/ND flags} of the first announcement of each of hm's IPv6
+    MAC/IP routes leaf sent after the mark since, None for a route without
+    an ARP/ND community."""
+    first = {}
+    for u, _ in peer["exabgp"].updates(LEAF_ADDR[leaf], since):
+        if not u["announce"]:
+            continue
+        nds = [
+            ec[2]
+            for ec in wire.ext_communities(u["attrs"][wire.EXT_COMMUNITIES][1])
+            if ec[:2] == bytes([0x06, 0x08])
+        ]
+        for r in u["announce"]:
+            if r["type"] != wire.MACIP or r["mac"] != HM_MAC:
+                continue
+            if r["ip"] in (HM_IP6, HM_LL) and r["ip"] not in first:
+                first[r["ip"]] = nds[0] if nds else None
+    return first
+
+
+def check_first_proxy_routes(leaf, since, flags):
+    """leaf's first announcements of hm's IPv6 routes after the mark since
+    carry the ARP/ND flags flags."""
+    first = first_hm_announcements(leaf, since)
+    if set(first) != {HM_IP6, HM_LL}:
+        return "%s announced only %s of hm's IPv6 routes since the mark" % (
+            leaf,
+            first,
+        )
+    bad = {ip: f for ip, f in first.items() if f != flags}
+    if bad:
+        return "%s's first announcements carry the ARP/ND flags %s, expected %s" % (
+            leaf,
+            bad,
+            flags,
+        )
+    return None
+
+
+# ZEBRA_MACIP_ARP_ND_ROUTER of lib/zclient.h, the R zebra hands bgpd
+ZAPI_ARP_ND_ROUTER = 0x02
+
+
+def zebra_log(leaf):
+    return leaf.run("cat %s/zebra.log" % leaf.gearlogdir).splitlines()
+
+
+def check_first_sends(leaf, since, router):
+    """The first MAC/IP route of each of hm's IPv6 addresses that leaf's
+    zebra hands its bgpd after the log line since carries R router (debug
+    zebra vxlan logs each as "Send MACIP Add")."""
+    first = {}
+    for line in zebra_log(leaf)[since:]:
+        m = re.search(
+            r"Send MACIP Add .*arp-nd (0x[0-9a-f]+) .*MAC (\S+) IP (\S+) ", line
+        )
+        if m and m.group(2) == HM_MAC and m.group(3) in (HM_IP6, HM_LL):
+            first.setdefault(m.group(3), int(m.group(1), 16))
+    if set(first) != {HM_IP6, HM_LL}:
+        return "%s's zebra sent only %s of hm's IPv6 routes" % (leaf.name, first)
+    bad = {
+        ip: hex(nd)
+        for ip, nd in first.items()
+        if bool(nd & ZAPI_ARP_ND_ROUTER) != router
+    }
+    if bad:
+        return "%s's zebra first sent %s, expected R %s" % (leaf.name, bad, router)
+    return None
+
+
+def test_host_router_flag_after_kernel_delete():
+    """The same two sources, and the kernel deletes leaf1's entries of hm:
+    leaf1 has hm only from leaf2's routes then, so the first proxy routes
+    it sends already carry leaf2's R, and so do the entries zebra writes
+    back to the kernel. A kernel change of only R on a stale entry is
+    repaired by zebra: the R of the entry is the ES peer's while leaf1 has
+    hm only from the peer's routes."""
+    two_sources(_tgen(), _host_router_flag_after_kernel_delete)
+
+
+def _host_router_flag_after_kernel_delete(tgen, leaf1, leaf2, dev):
+    since = peer["exabgp"].mark(LEAF_ADDR["leaf1"])
+    log_since = len(zebra_log(leaf1))
+    for ip in (HM_IP, HM_IP6, HM_LL):
+        leaf1.cmd_raises("ip neigh del %s dev %s" % (ip, dev))
+    for ip in (HM_IP, HM_IP6, HM_LL):
+        expect(check_zebra_host, leaf1, ES_VNI, ip, active=False, count=60)
+    # zebra's first proxy route already has the peer's R, so has the wire's
+    expect(check_first_sends, leaf1, log_since, True)
+    proxy_r = wire.ND_ROUTER | wire.ND_OVERRIDE | wire.ND_PROXY
+    expect(check_first_proxy_routes, "leaf1", since, proxy_r)
+    expect(check_hm_routers, leaf1, True)
+    state["hm"] = {"leaf1": True, "leaf2": False}
+    state["hm_router"] = {"leaf1", "leaf2"}
+    check_state()
+
+    # only the kernel's R changes, the entries stay stale
+    for ip in (HM_IP6, HM_LL):
+        leaf1.cmd_raises(
+            "ip neigh change %s dev %s lladdr %s nud stale" % (ip, dev, HM_MAC)
+        )
+    for ip in (HM_IP6, HM_LL):
+        expect(check_zebra_host, leaf1, ES_VNI, ip, active=False)
+    expect(check_hm_routers, leaf1, True)
+    check_state()
+
+
+# The extended flags (attribute 15, NDA_FLAGS_EXT) of the kernel's neighbor
+# entry of an address on a device: neigh_ext.py <device> <address>. The
+# iproute2 of the test image does not print them. The reading of the dump
+# is a part of its own, so that a test can give it a dump.
+NEIGH_EXT_PARSE = """
+import struct
+
+SEQ = 1
+
+
+def neigh_ext_flags(buffers, ifindex, want):
+    "The extended flags of the entry of the packed address want on the"
+    "device ifindex in the datagrams of a netlink neighbor dump, None"
+    "without an entry. Only a dump read whole says either: every byte up"
+    "to the end of the dump belongs to a message of this request, each is"
+    "a neighbor or the end, none is marked interrupted, and the end"
+    "carries the status 0. Everything else ends the program."
+
+    def fail(what):
+        raise SystemExit("neighbor dump: " + what)
+
+    ext = None
+    for data in buffers:
+        if not data:
+            fail("empty datagram")
+        off = 0
+        while off < len(data):
+            left = len(data) - off
+            if left < 16:
+                fail("%d bytes where a netlink header starts" % left)
+            length, mtype, flags, seq = struct.unpack_from("=IHHI", data, off)
+            if length < 16 or length > left:
+                fail("message of length %d in %d bytes" % (length, left))
+            if seq != SEQ:
+                fail("message of sequence %d" % seq)
+            if flags & 0x10:
+                fail("interrupted (NLM_F_DUMP_INTR)")
+            end = off + length
+            if mtype == 3:
+                if length < 20:
+                    fail("end of the dump without a status")
+                status = struct.unpack_from("=i", data, off + 16)[0]
+                if status:
+                    fail("end of the dump with status %d" % status)
+                return ext
+            if mtype == 2 and length >= 20:
+                fail("netlink error %d" % struct.unpack_from("=i", data, off + 16))
+            if mtype != 28:
+                fail("message of type %d" % mtype)
+            if length < 28:
+                fail("neighbor message of length %d" % length)
+            ifi = struct.unpack_from("=i", data, off + 20)[0]
+            pos, dst, found = off + 28, None, 0
+            while pos < end:
+                if end - pos < 4:
+                    fail("%d bytes where an attribute starts" % (end - pos))
+                alen, atype = struct.unpack_from("=HH", data, pos)
+                if alen < 4 or alen > end - pos:
+                    fail("attribute of length %d in %d bytes" % (alen, end - pos))
+                if atype & 0x3FFF == 1:
+                    dst = data[pos + 4 : pos + alen]
+                elif atype & 0x3FFF == 15:
+                    if alen != 8:
+                        fail("extended flags of length %d" % alen)
+                    found = struct.unpack_from("=I", data, pos + 4)[0]
+                pos += (alen + 3) & ~3
+            if ifi == ifindex and dst == want:
+                ext = found
+            off += (length + 3) & ~3
+    fail("no end of the dump")
+"""
+
+NEIGH_EXT = (
+    NEIGH_EXT_PARSE
+    + """
+import socket, sys
+dev, addr = sys.argv[1:3]
+fam = socket.AF_INET6 if ":" in addr else socket.AF_INET
+s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0)
+# a read waits this long for the kernel, then the script ends in an error
+s.settimeout(10)
+s.bind((0, 0))
+
+
+def datagrams():
+    while True:
+        data, _, flags, _ = s.recvmsg(65536)
+        if flags & socket.MSG_TRUNC:
+            raise SystemExit("neighbor dump: datagram cut to the read size")
+        yield data
+
+
+# RTM_GETNEIGH, NLM_F_REQUEST | NLM_F_DUMP, struct ndmsg of the family
+s.send(struct.pack("=IHHII", 28, 30, 0x301, SEQ, 0) + struct.pack("=BxxxiHBB", fam, 0, 0, 0, 0))
+ext = neigh_ext_flags(datagrams(), socket.if_nametoindex(dev), socket.inet_pton(fam, addr))
+print("none" if ext is None else ext)
+"""
+)
+
+# the extended flag zebra sets on the kernel's entry of a neighbor the ES
+# peer backs (NTF_E_MH_PEER_SYNC of include/linux/neighbour.h)
+NEIGH_EXT_PEER_SYNC = 0x04
+
+# Write a kernel neighbor entry as a program other than zebra would
+# (RTM_NEWNEIGH, create or replace): neigh_write.py <device> <address>
+# <MAC> <NUD state> <flags> <extended flags>. Prints the kernel's answer,
+# 0 or a negative errno.
+NEIGH_WRITE = """
+import socket, struct, sys
+dev, addr, lladdr = sys.argv[1:4]
+state, flags, ext = (int(v, 0) for v in sys.argv[4:7])
+fam = socket.AF_INET6 if ":" in addr else socket.AF_INET
+
+
+def attr(kind, data):
+    return struct.pack("=HH", 4 + len(data), kind) + data + bytes(-len(data) % 4)
+
+
+body = struct.pack("=BxxxiHBB", fam, socket.if_nametoindex(dev), state, flags, 0)
+body += attr(1, socket.inet_pton(fam, addr))
+body += attr(2, bytes.fromhex(lladdr.replace(":", "")))
+body += attr(15, struct.pack("=I", ext))
+s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0)
+# a read waits this long for the kernel, then the script ends in an error
+s.settimeout(10)
+s.bind((0, 0))
+# RTM_NEWNEIGH, NLM_F_REQUEST | NLM_F_ACK | NLM_F_REPLACE | NLM_F_CREATE
+s.send(struct.pack("=IHHII", 16 + len(body), 28, 0x505, 1, 0) + body)
+data = s.recv(65536)
+mtype = struct.unpack_from("=H", data, 4)[0]
+print(struct.unpack_from("=i", data, 16)[0] if mtype == 2 else "type %d" % mtype)
+"""
+
+NUD = {"reachable": 0x02, "stale": 0x04, "permanent": 0x80}
+NTF_ROUTER = 0x80
+
+# an entry of the probe's own in hm's namespace, where no zebra reads it
+PROBE_IP = "192.0.2.1"
+PROBE_MAC = "02:00:00:00:02:01"
+
+probe = {}
+
+
+def node_script(tgen, node, name, text, args):
+    "The output of the script text, kept as name in the log directory, on node."
+    script = os.path.join(tgen.logdir, name)
+    if not os.path.exists(script):
+        with open(script, "w") as f:
+            f.write(text)
+    return node.cmd_raises("python3 %s %s" % (script, args)).strip()
+
+
+def neigh_write(tgen, node, dev, ip, mac, nud, router=False, mark=False):
+    """Write node's kernel entry of ip on dev with mac in the state nud,
+    with the extended flag when mark. The kernel's answer, 0 or -errno."""
+    return int(
+        node_script(
+            tgen,
+            node,
+            "neigh_write.py",
+            NEIGH_WRITE,
+            "%s %s %s %d %d %d"
+            % (
+                dev,
+                ip,
+                mac,
+                NUD[nud],
+                NTF_ROUTER if router else 0,
+                NEIGH_EXT_PEER_SYNC if mark else 0,
+            ),
+        )
+    )
+
+
+def kernel_mark_probe(plain, marked, flag):
+    """Whether the kernel stores the extended flag, from what a probe saw:
+    the kernel's answers to the write of an entry without the flag and
+    with it (0 or -errno), and the flag as read back (None without an
+    entry). False only for a kernel that says so itself: it refused the
+    flag as unknown (EINVAL, after it took the same entry without the
+    flag), or it took the write and kept the entry without the flag.
+    Every other outcome is a probe that failed and raises. It says
+    nothing about the kernel, so it is no reason to skip."""
+    if plain != 0:
+        raise AssertionError(
+            "neighbor flag probe: the write without the flag answered %d" % plain
+        )
+    if marked == -errno.EINVAL:
+        return False
+    if marked != 0:
+        raise AssertionError(
+            "neighbor flag probe: the write with the flag answered %d" % marked
+        )
+    if flag is None:
+        raise AssertionError(
+            "neighbor flag probe: no entry after a write the kernel took"
+        )
+    return flag
+
+
+def kernel_mark_stored(cache, observe):
+    """Whether the kernel stores the extended flag, probed once per cache:
+    observe() gives what kernel_mark_probe() takes. Only a verdict is
+    kept. A probe that fails raises and leaves the cache empty, so every
+    test that asks fails with it."""
+    if "stored" not in cache:
+        plain, marked, flag = observe()
+        stored = kernel_mark_probe(plain, marked, flag)
+        cache.update(stored=stored, answer=marked)
+    return cache["stored"]
+
+
+def need_kernel_mark(tgen):
+    """Skip unless the kernel keeps the extended flag on a neighbor entry.
+    Upstream Linux has the bit since 6.17 (there it is the externally
+    validated flag), refuses it as an unknown extended flag from 5.16 to
+    6.16 and has no extended flags before. Probed on an entry of its own:
+    written without the flag, written with it and read back. A probe that
+    fails (kernel_mark_probe()) fails the test, and so does a read that
+    fails: neigh_ext.py ends with an error on a dump it did not read
+    whole."""
+
+    def observe():
+        hm = tgen.gears["hm"]
+        try:
+            plain = neigh_write(tgen, hm, HM_BOND, PROBE_IP, PROBE_MAC, "permanent")
+            marked = neigh_write(
+                tgen, hm, HM_BOND, PROBE_IP, PROBE_MAC, "permanent", mark=True
+            )
+            flag = kernel_peer_sync(tgen, hm, HM_BOND, PROBE_IP)
+        finally:
+            hm.run("ip neigh del %s dev %s" % (PROBE_IP, HM_BOND))
+        logger.info(
+            "neighbor flag probe: answers %d and %d, flag read back %s",
+            plain,
+            marked,
+            flag,
+        )
+        return plain, marked, flag
+
+    if not kernel_mark_stored(probe, observe):
+        pytest.skip(
+            "the kernel does not store neighbor extended flag 0x%02x (answer %d)"
+            % (NEIGH_EXT_PEER_SYNC, probe["answer"])
+        )
+
+
+def kernel_peer_sync(tgen, leaf, dev, ip):
+    """Whether leaf's kernel entry of ip on dev has the peer-sync flag, None
+    without an entry."""
+    out = node_script(tgen, leaf, "neigh_ext.py", NEIGH_EXT, "%s %s" % (dev, ip))
+    return None if out == "none" else bool(int(out) & NEIGH_EXT_PEER_SYNC)
+
+
+def check_peer_sync(tgen, leaf, dev, ip):
+    got = kernel_peer_sync(tgen, leaf, dev, ip)
+    if got is not True:
+        return "%s %s %s: kernel peer-sync flag %s, expected True" % (
+            leaf.name,
+            dev,
+            ip,
+            got,
+        )
+    return None
+
+
+def sync_installs(leaf, since, ip):
+    """How often leaf's zebra wrote the entry of ip to the kernel after the
+    log line since (debug zebra evpn mh neigh logs each as "dp-install
+    sync-neigh")."""
+    return len(
+        [
+            line
+            for line in zebra_log(leaf)[since:]
+            if re.search(r"dp-install sync-neigh vni \d+ ip %s " % re.escape(ip), line)
+        ]
+    )
+
+
+def check_sync_installs(leaf, since, ips, count):
+    got = {ip: sync_installs(leaf, since, ip) for ip in ips}
+    if any(n != count for n in got.values()):
+        return "%s: zebra wrote the entries %s times, expected %d" % (
+            leaf.name,
+            got,
+            count,
+        )
+    return None
+
+
+def test_kernel_mark_probe_outcomes():
+    """The probe that decides whether the flag tests run, on each outcome,
+    without a kernel. Only a kernel that refuses the flag as unknown or
+    keeps the entry without it lacks the flag. A write refused for another
+    reason, a missing entry and a dump that was not read whole are failed
+    probes: they must fail the tests, not skip them, and leave no verdict
+    behind."""
+    assert kernel_mark_probe(0, 0, True) is True
+    assert kernel_mark_probe(0, -errno.EINVAL, False) is False
+    assert kernel_mark_probe(0, 0, False) is False
+    for plain, marked, flag in (
+        (-errno.EPERM, -errno.EPERM, None),
+        (-errno.EINVAL, -errno.EINVAL, None),
+        (0, -errno.EPERM, False),
+        (0, 0, None),
+    ):
+        with pytest.raises(AssertionError):
+            kernel_mark_probe(plain, marked, flag)
+        cache = {}
+        with pytest.raises(AssertionError):
+            kernel_mark_stored(cache, lambda: (plain, marked, flag))
+        assert cache == {}
+
+    # a verdict is kept, and the kernel is not asked again
+    cache = {}
+    assert kernel_mark_stored(cache, lambda: (0, -errno.EINVAL, False)) is False
+    assert kernel_mark_stored(cache, None) is False
+    assert cache == {"stored": False, "answer": -errno.EINVAL}
+
+    # the read of neigh_ext.py on dumps built here, for device 7 and the
+    # probe's address
+    scope = {}
+    exec(NEIGH_EXT_PARSE, scope)  # pylint: disable=W0122
+    read = scope["neigh_ext_flags"]
+
+    def attr(kind, data):
+        return struct.pack("=HH", 4 + len(data), kind) + data
+
+    def message(kind, payload, flags=0, seq=1):
+        return struct.pack("=IHHII", 16 + len(payload), kind, flags, seq, 0) + payload
+
+    def neighbor(ext, flags=0, tail=b""):
+        body = struct.pack("=BxxxiHBB", socket.AF_INET, 7, NUD["permanent"], 0, 0)
+        body += attr(1, dst)
+        if ext is not None:
+            body += attr(15, struct.pack("=I", ext))
+        return message(28, body + tail, flags)
+
+    def done(status=0, flags=0):
+        return message(3, struct.pack("=i", status), flags)
+
+    dst = socket.inet_aton(PROBE_IP)
+    with_flag, without = neighbor(NEIGH_EXT_PEER_SYNC), neighbor(None)
+    assert read([with_flag + done()], 7, dst) == NEIGH_EXT_PEER_SYNC
+    assert read([with_flag, done()], 7, dst) == NEIGH_EXT_PEER_SYNC
+    assert read([without + done()], 7, dst) == 0
+    assert read([neighbor(0), done()], 7, dst) == 0
+    assert read([with_flag + done()], 8, dst) is None
+    assert read([done()], 7, dst) is None
+
+    # Each of these has the entry without the flag and is no whole dump.
+    # Read as "the kernel kept the entry without the flag", it would skip
+    # the flag tests.
+    broken = {
+        "end with an error status": [without, done(-errno.EINTR)],
+        "interrupted, with_flag on the entry": [neighbor(None, flags=0x10), done()],
+        "interrupted, with_flag on the end": [without, done(flags=0x10)],
+        "datagram shorter than a header": [without, b"\0" * 8, done()],
+        "bytes after the last message": [without + b"\0" * 8, done()],
+        "empty datagram": [without, b"", done()],
+        "no end": [without],
+        "end without a status": [without, message(3, b"")],
+        "netlink error": [without, message(2, struct.pack("=i", -errno.EPERM))],
+        "netlink error first": [message(2, struct.pack("=i", -errno.EPERM))],
+        "message longer than its datagram": [without[:20], done()],
+        "message shorter than a header": [struct.pack("=IHHII", 8, 28, 0, 1, 0)],
+        "neighbor without its fixed part": [message(28, b"\0" * 8), done()],
+        "attribute longer than its message": [
+            neighbor(None, tail=struct.pack("=HH", 12, 15)),
+            done(),
+        ],
+        "attribute shorter than its header": [
+            neighbor(None, tail=struct.pack("=HH", 2, 15)),
+            done(),
+        ],
+        "bytes after the last attribute": [neighbor(None, tail=b"\0\0"), done()],
+        "extended flags of another size": [
+            neighbor(None, tail=attr(15, b"\4\0")),
+            done(),
+        ],
+        "another message type": [without, message(16, b"\0" * 16), done()],
+        "another request's answer": [without, message(3, struct.pack("=i", 0), seq=2)],
+    }
+    for name, dump in broken.items():
+        cache = {}
+        with pytest.raises(SystemExit):
+            kernel_mark_stored(
+                cache,
+                lambda: (0, 0, bool(read(dump, 7, dst) & NEIGH_EXT_PEER_SYNC)),
+            )
+            pytest.fail("a dump with %s gave a verdict" % name)
+        assert cache == {}, name
+
+
+def test_kernel_peer_sync_flag_repaired():
+    """Both leaves have hm locally active, so leaf1's entries of hm are
+    backed by the ES peer and its kernel entries carry the peer-sync flag.
+    The kernel's entries lose only that flag (the same MAC, state and R
+    written again without it): zebra writes each entry again with the
+    flag, once, and the kernel's notification of that write changes
+    nothing more. Skipped on a kernel that cannot store the flag."""
+    tgen = _tgen()
+    need_kernel_mark(tgen)
+    two_sources(tgen, _kernel_peer_sync_flag_repaired)
+
+
+def _kernel_peer_sync_flag_repaired(tgen, leaf1, leaf2, dev):
+    ips = (HM_IP, HM_IP6)
+    for ip in ips:
+        expect(check_peer_sync, tgen, leaf1, dev, ip)
+    since = len(zebra_log(leaf1))
+    for ip in ips:
+        entry = json.loads(leaf1.cmd_raises("ip -j neigh show %s dev %s" % (ip, dev)))
+        nud = entry[0]["state"][0].lower()
+        leaf1.cmd_raises(
+            "ip neigh change %s dev %s lladdr %s nud %s" % (ip, dev, HM_MAC, nud)
+        )
+        assert kernel_router(leaf1, ip) is False
+    for ip in ips:
+        expect(check_peer_sync, tgen, leaf1, dev, ip)
+    # one write per entry repaired it, and the kernel's echo starts no other
+    holds(check_sync_installs, leaf1, since, ips, 1, seconds=3)
+    for ip in ips:
+        assert check_peer_sync(tgen, leaf1, dev, ip) is None
+        assert check_zebra_host(leaf1, ES_VNI, ip, active=True) is None
+    check_state()
+
+
+def check_marks(tgen, leaf, dev, ips, mark, since, writes):
+    """leaf's kernel entries of ips on dev have the extended flag as mark
+    says, and zebra wrote each entry writes times after the log line
+    since."""
+    for ip in ips:
+        got = kernel_peer_sync(tgen, leaf, dev, ip)
+        if got is not mark:
+            return "%s %s %s: kernel flag %s, expected %s" % (
+                leaf.name,
+                dev,
+                ip,
+                got,
+                mark,
+            )
+    return check_sync_installs(leaf, since, ips, writes)
+
+
+def check_marks_read(leaf, since, ips):
+    """leaf's zebra read a kernel entry with the extended flag for each of
+    ips after the log line since (debug zebra vxlan logs the flag of each
+    entry it reads as "peer_sync")."""
+    log = zebra_log(leaf)[since:]
+    for ip in ips:
+        seen = r"Add/Update neighbor %s MAC .* peer_sync -> L2-VNI" % re.escape(ip)
+        if not any(re.search(seen, line) for line in log):
+            return "%s: zebra has not read a marked entry of %s" % (leaf.name, ip)
+    return None
+
+
+# a leaf's session to the route reflector shut down ("") or not ("no ")
+RR_SESSION = "configure terminal\nrouter bgp %d\n %%sneighbor %s shutdown\n" % (
+    ASN,
+    LEAF_LO["spine"],
+)
+
+
+def test_kernel_peer_sync_flag_cleared_without_peer():
+    """The same entries of leaf1, and leaf2's routes are withdrawn (its
+    session to the route reflector is shut down): no ES peer backs leaf1's
+    entries any more. Once the hold time of a peer's entry is over, zebra
+    writes each of the kernel's entries without its mark, once, and they
+    stay hm's, locally active. Skipped on a kernel that cannot store the
+    flag."""
+    tgen = _tgen()
+    need_kernel_mark(tgen)
+    two_sources(tgen, _kernel_peer_sync_flag_cleared)
+
+
+def _kernel_peer_sync_flag_cleared(tgen, leaf1, leaf2, dev):
+    ips = (HM_IP, HM_IP6)
+    for ip in ips:
+        expect(check_peer_sync, tgen, leaf1, dev, ip)
+    # an entry the peer no longer backs is held 1 s, not 18 minutes
+    config(leaf1, "configure terminal\nevpn mh neigh-holdtime 1\n")
+    try:
+        since = len(zebra_log(leaf1))
+        config(leaf2, RR_SESSION % "")
+        for ip in ips:
+            expect(check_marks, tgen, leaf1, dev, (ip,), False, since, 1, count=60)
+        for ip in ips:
+            assert check_zebra_host(leaf1, ES_VNI, ip, active=True) is None
+        # the kernel's echo of the write without the mark starts no other
+        holds(check_marks, tgen, leaf1, dev, ips, False, since, 1, seconds=3)
+    finally:
+        config(leaf2, RR_SESSION % "no ")
+        config(leaf1, "configure terminal\nno evpn mh neigh-holdtime 1\n")
+    expect(check_bgp_up, tgen, count=60)
+    expect(check_es_both, tgen, count=60)
+
+
+def test_kernel_mark_of_another_writer_kept():
+    """h1 is single-homed on leaf1 in VLAN 200: no ES peer backs leaf1's
+    entries of it, so zebra keeps no mark on them. Another program marks
+    the kernel's entries (the same MAC, state and R written again with the
+    extended flag): zebra reads the marked entries, the mark stays and
+    zebra writes neither entry. The entries then go stale with the mark, a
+    change of the neighbor that zebra takes up: the mark stays and zebra
+    still writes neither. h1's port leaves the bridge again afterwards.
+    Skipped on a kernel that cannot store the flag."""
+    tgen = _tgen()
+    need_kernel_mark(tgen)
+    leaf1, h1 = tgen.gears["leaf1"], tgen.gears["h1"]
+    host = HOSTS["h1"]
+    vni = host["vni"]
+    dev = "vlan%d" % vni
+    ips = (host["ip"], host["ip6"])
+    mac = h1.cmd_raises("cat /sys/class/net/h1-eth0/address").strip()
+    # the entries stay REACHABLE until the test makes them stale
+    topotest.neigh_reachable_time(leaf1, ms=600000, devs=[dev])
+    access_port(leaf1, host["port"], vni)
+    try:
+        for gw in (vip(vni), vip6(vni)):
+            expect(ping, h1, gw)
+        for ip in ips:
+            expect(leaf_ping, leaf1, ip)
+            expect(check_zebra_host, leaf1, vni, ip, mac=mac, active=True)
+        since = len(zebra_log(leaf1))
+        assert check_marks(tgen, leaf1, dev, ips, False, since, 0) is None
+        for nud, active in (("reachable", True), ("stale", False)):
+            read_since = len(zebra_log(leaf1))
+            for ip in ips:
+                out = leaf1.cmd_raises("ip -j neigh show %s dev %s" % (ip, dev))
+                router = "router" in json.loads(out)[0]
+                answer = neigh_write(
+                    tgen, leaf1, dev, ip, mac, nud, router=router, mark=True
+                )
+                assert answer == 0, "%s %s: the kernel answers %d" % (dev, ip, answer)
+            expect(check_marks_read, leaf1, read_since, ips)
+            for ip in ips:
+                expect(check_zebra_host, leaf1, vni, ip, mac=mac, active=active)
+            holds(check_marks, tgen, leaf1, dev, ips, True, since, 0, seconds=3)
+    finally:
+        leaf1.cmd_raises("ip link set %s nomaster" % host["port"])
+        for ip in ips:
+            leaf1.run("ip neigh del %s dev %s" % (ip, dev))
+        topotest.neigh_reachable_time(leaf1, devs=[dev])
+    # h1's routes are withdrawn: the leaves send what they sent before
+    check_state()
 
 
 def segment_lost(tgen, leaf, unconfigured=False):

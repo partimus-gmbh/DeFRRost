@@ -6225,6 +6225,8 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	int same_attr = 0;
 	const struct prefix *bgp_nht_param_prefix;
 
+	bgp_update_rx_note_prefix(peer, p);
+
 	/* Special case for BGP-LU - map LU safi to ordinary unicast safi */
 	if (orig_safi == SAFI_LABELED_UNICAST)
 		safi = SAFI_UNICAST;

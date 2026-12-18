@@ -175,6 +175,12 @@ static struct log_ref ferr_bgp_warn[] = {
 		.suggestion = "Check connectivity to the peer and that it is not overloaded",
 	},
 	{
+		.code = EC_BGP_EVPN_ECOM_REPEATED,
+		.title = "EVPN route with a repeated extended community",
+		.description = "A peer sent an UPDATE whose EVPN routes carry several MAC Mobility extended communities. bgpd uses the first on the wire and drops the others, as RFC 9047 and RFC 9135 ask for their single-instance communities.",
+		.suggestion = "Check the peer: a route carries at most one MAC Mobility community. Warnings of one peer are at most one a minute, the next one counts the UPDATEs left out.",
+	},
+	{
 		.code = END_FERR,
 	}
 };

@@ -353,16 +353,26 @@ def leaf_rds(tgen):
 
 class SentWatch:
     """The MAC/IP routes a leaf's zebra hands its bgpd from now on, read
-    from its log: debug zebra vxlan (frr.conf) logs each one as "Send
-    MACIP Add". A route that is sent and withdrawn again between two
-    looks at the spine shows here."""
+    from a log: zebra's (debug zebra vxlan in frr.conf) logs each one as
+    "Send MACIP Add", bgpd's (debug bgp zebra) as "Recv MACIP Add". A
+    route that is sent and withdrawn again between two looks at the spine
+    shows here. A restarted daemon logs only after its configuration has
+    turned its debugging on, so the watch reads the log of the daemon that
+    keeps running."""
 
-    def __init__(self, leaf):
+    PATTERN = {"zebra": "Send MACIP Add", "bgpd": "Recv MACIP Add"}
+
+    def __init__(self, leaf, daemon="zebra"):
         self.leaf = leaf
+        self.daemon = daemon
         self.start = len(self._lines())
 
     def _lines(self):
-        cmd = "grep 'Send MACIP Add' %s/zebra.log || true" % self.leaf.gearlogdir
+        cmd = "grep '%s' %s/%s.log || true" % (
+            self.PATTERN[self.daemon],
+            self.leaf.gearlogdir,
+            self.daemon,
+        )
         return self.leaf.run(cmd).splitlines()
 
     def sent(self, macs):
@@ -373,17 +383,31 @@ class SentWatch:
             if any(" MAC %s " % mac in line for mac in macs)
         ]
 
+    def check_resent(self):
+        """run_and_expect-compatible: zebra has handed bgpd each unique
+        route of the leaf since the start."""
+        lines = self.sent([unique_mac(self.leaf.name, VNI)])
+        missing = [
+            (mac, ip)
+            for mac, ip in uroutes(self.leaf.name)
+            if not any(" MAC %s IP %s " % (mac, ip) in line for line in lines)
+        ]
+        if missing:
+            return "%s's %s has no %s yet" % (self.leaf.name, self.daemon, missing)
+        return None
+
     def check(self, resent):
-        """No anycast route since the start, and, when resent, the unique
-        routes again (the log shows what zebra sends)."""
-        sent = self.sent([VMAC4, VMAC6])
-        assert not sent, "%s's zebra sent anycast routes: %s" % (self.leaf.name, sent)
+        """When resent, wait until zebra has sent the unique routes again.
+        Then no anycast route since the start (the log shows what zebra
+        sends)."""
         if resent:
-            mac = unique_mac(self.leaf.name, VNI)
-            assert self.sent([mac]), "%s's zebra sent no route of %s" % (
-                self.leaf.name,
-                mac,
-            )
+            expect(self.check_resent, count=60)
+        sent = self.sent([VMAC4, VMAC6])
+        assert not sent, "%s's %s logs anycast routes: %s" % (
+            self.leaf.name,
+            self.daemon,
+            sent,
+        )
 
 
 def test_standby_reconfigured():
@@ -491,7 +515,9 @@ def test_standby_zebra_restart():
     leaf2 = tgen.gears["leaf2"]
     rds = leaf_rds(tgen)
     seen = []
-    watch = SentWatch(leaf2)
+    # the new zebra logs only once its configuration is read, bgpd keeps
+    # running and logs what it gets
+    watch = SentWatch(leaf2, "bgpd")
     kill_router_daemons(tgen, "leaf2", ["zebra"], save_config=False)
     start_router_daemons(tgen, "leaf2", ["zebra"])
     for name in ("gw", "gw6"):
