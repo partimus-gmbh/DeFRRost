@@ -868,7 +868,10 @@ def test_file_load_refused_with_global_edits(tgen):
                 out, running, cand = res[3 + 3 * k : 6 + 3 * k]
                 assert "rc=0" not in out, "%s was not refused: %s" % (cmd, out)
                 if cmd.startswith("vtysh"):
-                    assert "changes that are not committed" in out, out
+                    assert "load-answer refused reason=dirty names=md-cli" in out, out
+                else:
+                    assert "changes not committed in md-cli" in out, out
+                    assert "Nothing changed." in out, out
                 assert json.loads(running) == EXPECTED, (cmd, running)
                 assert json.loads(cand) == candidate, (cmd, cand)
     finally:
