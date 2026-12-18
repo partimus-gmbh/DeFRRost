@@ -15,6 +15,8 @@
 #include <unistd.h>
 #include <assert.h>
 #include <pthread.h>
+#include <stdatomic.h>
+#include <time.h>
 
 #include "frrcu.h"
 #include "seqlock.h"
@@ -84,6 +86,116 @@ static void run_workers(enum worker_mode mode, const char *label)
 	}
 }
 
+/*
+ * A new FRR thread holds its parent's epoch from rcu_thread_prepare() on.
+ * The sweeper waits on the parent while the parent starts the child: the
+ * deferred call must still wait for the child.
+ */
+static struct handoff {
+	struct rcu_head rcu_head;
+} handoff;
+
+static pthread_mutex_t handoff_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t handoff_cond = PTHREAD_COND_INITIALIZER;
+static bool handoff_registered, handoff_queued, handoff_ran;
+static atomic_bool handoff_child_holds;
+static atomic_bool handoff_ran_early;
+
+static void handoff_signal(bool *what)
+{
+	pthread_mutex_lock(&handoff_mtx);
+	*what = true;
+	pthread_cond_broadcast(&handoff_cond);
+	pthread_mutex_unlock(&handoff_mtx);
+}
+
+/* Wait until *what or for ms milliseconds, whichever comes first. */
+static bool handoff_wait(bool *what, long ms)
+{
+	struct timespec until;
+	bool ret;
+
+	clock_gettime(CLOCK_REALTIME, &until);
+	until.tv_sec += ms / 1000;
+	until.tv_nsec += (ms % 1000) * 1000000;
+	if (until.tv_nsec >= 1000000000) {
+		until.tv_sec++;
+		until.tv_nsec -= 1000000000;
+	}
+	pthread_mutex_lock(&handoff_mtx);
+	while (!*what && pthread_cond_timedwait(&handoff_cond, &handoff_mtx, &until) == 0)
+		;
+	ret = *what;
+	pthread_mutex_unlock(&handoff_mtx);
+	return ret;
+}
+
+static void handoff_cb(struct handoff *h)
+{
+	if (atomic_load(&handoff_child_holds))
+		atomic_store(&handoff_ran_early, true);
+	handoff_signal(&handoff_ran);
+}
+
+static void *handoff_child(void *arg)
+{
+	rcu_thread_start(arg);
+
+	/* hold the inherited epoch while the deferred call could run */
+	handoff_wait(&handoff_ran, 500);
+	atomic_store(&handoff_child_holds, false);
+	rcu_read_unlock();
+	return NULL;
+}
+
+static void *handoff_parent(void *arg)
+{
+	struct rcu_thread *rt = rcu_thread_new(NULL);
+	struct timespec settle = { .tv_nsec = 50 * 1000 * 1000 };
+	pthread_t child;
+	int err;
+
+	rcu_thread_start(rt);
+	handoff_signal(&handoff_registered);
+	assert(handoff_wait(&handoff_queued, 5000));
+
+	/* let the sweeper get to waiting on this thread */
+	nanosleep(&settle, NULL);
+
+	rt = rcu_thread_prepare();
+	atomic_store(&handoff_child_holds, true);
+	err = pthread_create(&child, NULL, handoff_child, rt);
+	assert(err == 0);
+	rcu_read_unlock();
+
+	err = pthread_join(child, NULL);
+	assert(err == 0);
+	return NULL;
+}
+
+static void test_epoch_handoff(void)
+{
+	pthread_t parent;
+	int err;
+
+	printfrr("rcu: a child thread holds its parent's epoch...\n");
+
+	err = pthread_create(&parent, NULL, handoff_parent, NULL);
+	assert(err == 0);
+	assert(handoff_wait(&handoff_registered, 5000));
+
+	rcu_call(handoff_cb, &handoff, rcu_head);
+	rcu_read_unlock();
+	handoff_signal(&handoff_queued);
+
+	err = pthread_join(parent, NULL);
+	assert(err == 0);
+	rcu_read_lock();
+
+	assert(handoff_wait(&handoff_ran, 5000));
+	assert(!atomic_load(&handoff_ran_early));
+}
+
 static void test_prepare_failed_create(void)
 {
 	struct rcu_thread *rt;
@@ -103,6 +215,7 @@ int main(int argc, char **argv)
 	struct rcu_stats stats;
 
 	test_prepare_failed_create();
+	test_epoch_handoff();
 	run_workers(MODE_EXPLICIT_UNPREPARE, "explicit unprepare(NULL)");
 	run_workers(MODE_DESTRUCTOR, "destructor cleanup");
 
