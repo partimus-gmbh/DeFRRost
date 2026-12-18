@@ -37,6 +37,22 @@ GATE_CHECKS = [
     "complete comes once",
     "whole only when complete",
     "every waiting backend gets its configuration once",
+    "while mgmtd reads its files only the bound completes",
+    "the files read count what ended meanwhile",
+    "mgmtd's end freezes the gate",
+    "a request and a load of a file are one gate",
+]
+
+WALKS = [
+    "a file's load, then a request",
+    "a whole file's load, then a request",
+    "a request, then a file's load",
+    "a request before mgmtd read its files, then a file's load",
+    "both at once: the request busy while the file's load holds",
+    "neither before the bound, then both late",
+    "neither before the bound, mgmtd still reading, then a late replace",
+    "no integrated file: the files read make running whole",
+    "mgmtd ends before the end of a load",
 ]
 
 CASES = [
@@ -60,5 +76,7 @@ for check in LOAD_CHECKS:
     TestMgmtLoad.okfail("load outcome, %s: " % check)
 for check in GATE_CHECKS:
     TestMgmtLoad.okfail("startup gate, %s: " % check)
+for walk in WALKS:
+    TestMgmtLoad.okfail("two paths, %s: " % walk)
 for case in CASES:
     TestMgmtLoad.okfail("example %s: " % case)

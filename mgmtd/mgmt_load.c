@@ -189,10 +189,11 @@ void mgmt_load_decide(const struct mgmt_load_input *in, struct mgmt_load_outcome
 		out->gate = MGMT_GATE_REPLACE_COMMITTED;
 }
 
-void mgmt_gate_init(struct mgmt_gate *gate, enum mgmt_gate_conf conf,
+void mgmt_gate_init(struct mgmt_gate *gate, enum mgmt_gate_conf conf, bool reading,
 		    struct mgmt_gate_actions *actions)
 {
 	memset(actions, 0, sizeof(*actions));
+	memset(gate, 0, sizeof(*gate));
 	gate->conf = conf;
 	gate->whole = false;
 	/* no file proven: nothing will load, the backends that hold nothing go */
@@ -233,6 +234,10 @@ void mgmt_gate_step(struct mgmt_gate *gate, enum mgmt_gate_event event,
 		break;
 	case MGMT_GATE_NONE:
 	case MGMT_GATE_BUSY:
+	case MGMT_GATE_FILES_READ:
+	case MGMT_GATE_FILES_READ_WHOLE:
+	case MGMT_GATE_FILE_LOAD_ENDED:
+	case MGMT_GATE_FILE_LOAD_WHOLE:
 	case MGMT_GATE_EVENT_COUNT:
 		break;
 	}

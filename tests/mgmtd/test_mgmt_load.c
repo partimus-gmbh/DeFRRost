@@ -10,7 +10,8 @@
  *
  * The startup gate: every state with every event, then every sequence of
  * up to five events from each state at mgmtd's start, with a model of the
- * backends that wait (enum gate_check).
+ * backends that wait (enum gate_check), and the two paths that drive it,
+ * a load request and a load of a file, walked by name in every order.
  *
  * The first case that breaks a check is printed with its inputs.
  *
@@ -463,9 +464,22 @@ static bool walk_load(void)
 #define FIRST_EVENT MGMT_GATE_REPLACE_COMMITTED
 
 static const char *const gate_event_names[MGMT_GATE_EVENT_COUNT] = {
-	"none",	   "replace-committed", "unchanged", "with-problems", "merge-committed",
-	"refused", "dropped",		"busy",	     "timer",	      "fresh-backend",
-	"holder",  "terminate",
+	"none",
+	"replace-committed",
+	"unchanged",
+	"with-problems",
+	"merge-committed",
+	"refused",
+	"dropped",
+	"busy",
+	"timer",
+	"fresh-backend",
+	"holder",
+	"terminate",
+	"files-read",
+	"files-read-whole",
+	"file-load-ended",
+	"file-load-whole",
 };
 
 enum gate_check {
@@ -482,6 +496,10 @@ enum gate_check {
 	GC_COMPLETE_ONCE,
 	GC_WHOLE_IS_COMPLETE,
 	GC_WAITERS,
+	GC_READING,
+	GC_FILES_READ,
+	GC_TERMINATED,
+	GC_ONE_GATE,
 	GC_COUNT,
 };
 
@@ -499,6 +517,10 @@ static const char *const gate_check_names[GC_COUNT] = {
 	"complete comes once",
 	"whole only when complete",
 	"every waiting backend gets its configuration once",
+	"while mgmtd reads its files only the bound completes",
+	"the files read count what ended meanwhile",
+	"mgmtd's end freezes the gate",
+	"a request and a load of a file are one gate",
 };
 
 struct gate_first {
@@ -529,21 +551,50 @@ static bool same_actions(const struct mgmt_gate_actions *a, const struct mgmt_ga
 	       a->release_holders == b->release_holders && a->configure_now == b->configure_now;
 }
 
-static bool is_load_end(enum mgmt_gate_event e)
+static bool same_gate(const struct mgmt_gate *a, const struct mgmt_gate *b)
 {
-	return e >= MGMT_GATE_REPLACE_COMMITTED && e <= MGMT_GATE_DROPPED;
+	return a->complete == b->complete && a->whole == b->whole && a->conf == b->conf &&
+	       a->reading == b->reading && a->ended == b->ended && a->whole_due == b->whole_due &&
+	       a->terminated == b->terminated;
 }
 
+/* The end of a load: a request's terminal outcome or a load of a file */
+static bool is_load_end(enum mgmt_gate_event e)
+{
+	return (e >= MGMT_GATE_REPLACE_COMMITTED && e <= MGMT_GATE_DROPPED) ||
+	       e == MGMT_GATE_FILE_LOAD_ENDED || e == MGMT_GATE_FILE_LOAD_WHOLE;
+}
+
+/* The end of a load that makes running whole */
 static bool is_replace(enum mgmt_gate_event e)
 {
 	return e == MGMT_GATE_REPLACE_COMMITTED || e == MGMT_GATE_UNCHANGED ||
-	       e == MGMT_GATE_WITH_PROBLEMS;
+	       e == MGMT_GATE_WITH_PROBLEMS || e == MGMT_GATE_FILE_LOAD_WHOLE;
+}
+
+static bool is_files_read(enum mgmt_gate_event e)
+{
+	return e == MGMT_GATE_FILES_READ || e == MGMT_GATE_FILES_READ_WHOLE;
 }
 
 static void gate_step(struct mgmt_gate *g, enum mgmt_gate_event e, struct mgmt_gate_actions *a)
 {
 	memset(a, 0xa5, sizeof(*a));
 	mgmt_gate_step(g, e, a);
+}
+
+/*
+ * What may make running whole from pre: a whole load, the files of mgmtd
+ * read whole with no integrated file, or the files read or the bound with
+ * a whole load counted while mgmtd read them.
+ */
+static bool may_make_whole(const struct mgmt_gate *pre, enum mgmt_gate_event e)
+{
+	if (is_replace(e))
+		return true;
+	if (e == MGMT_GATE_FILES_READ_WHOLE && pre->conf == MGMT_GATE_CONF_ABSENT)
+		return true;
+	return (is_files_read(e) || e == MGMT_GATE_TIMER) && pre->whole_due;
 }
 
 /* One transition: every state, also one no start reaches */
@@ -555,13 +606,14 @@ static void check_transition(const struct mgmt_gate *pre, enum mgmt_gate_event e
 
 	gate_step(&post, e, &a);
 
-	if ((pre->complete && !post.complete) || (pre->whole && !post.whole))
+	if ((pre->complete && !post.complete) || (pre->whole && !post.whole) ||
+	    (pre->terminated && !post.terminated) || (!pre->reading && post.reading))
 		gate_hit(GC_NEVER_BACK, pre, &e, 1);
-	if (e == MGMT_GATE_TIMER && !post.complete)
+	if (e == MGMT_GATE_TIMER && !post.complete && !pre->terminated)
 		gate_hit(GC_TIMER, pre, &e, 1);
-	if (e == MGMT_GATE_BUSY && (post.complete != pre->complete || post.whole != pre->whole ||
-				    a.became_complete || a.became_whole || a.cancel_timer ||
-				    a.release_fresh || a.release_holders || a.configure_now))
+	if (e == MGMT_GATE_BUSY &&
+	    (!same_gate(pre, &post) || a.became_complete || a.became_whole || a.cancel_timer ||
+	     a.release_fresh || a.release_holders || a.configure_now))
 		gate_hit(GC_BUSY, pre, &e, 1);
 
 	holder_now = a.release_holders || (e == MGMT_GATE_HOLDER && a.configure_now);
@@ -574,10 +626,12 @@ static void check_transition(const struct mgmt_gate *pre, enum mgmt_gate_event e
 	if (a.became_complete != (!pre->complete && post.complete) ||
 	    a.became_whole != (!pre->whole && post.whole) ||
 	    a.release_fresh != a.became_complete || a.release_holders != a.became_whole ||
-	    a.cancel_timer != (a.became_complete || e == MGMT_GATE_TERMINATE) ||
+	    a.cancel_timer !=
+		    (a.became_complete || (e == MGMT_GATE_TERMINATE && !pre->terminated)) ||
 	    (a.configure_now && e != MGMT_GATE_FRESH_BACKEND && e != MGMT_GATE_HOLDER) ||
-	    (e == MGMT_GATE_FRESH_BACKEND && a.configure_now != post.complete) ||
-	    (e == MGMT_GATE_HOLDER && a.configure_now != post.whole))
+	    (e == MGMT_GATE_FRESH_BACKEND &&
+	     a.configure_now != (post.complete && !post.terminated)) ||
+	    (e == MGMT_GATE_HOLDER && a.configure_now != (post.whole && !post.terminated)))
 		gate_hit(GC_ACTIONS, pre, &e, 1);
 
 	if (pre->conf == MGMT_GATE_CONF_UNKNOWN) {
@@ -587,16 +641,50 @@ static void check_transition(const struct mgmt_gate *pre, enum mgmt_gate_event e
 		twin.conf = MGMT_GATE_CONF_PRESENT;
 		twin_post = twin;
 		gate_step(&twin_post, e, &b);
-		if (twin_post.complete != post.complete || twin_post.whole != post.whole ||
-		    !same_actions(&a, &b))
+		twin_post.conf = MGMT_GATE_CONF_UNKNOWN;
+		if (!same_gate(&twin_post, &post) || !same_actions(&a, &b))
 			gate_hit(GC_FILE_UNKNOWN, pre, &e, 1);
 	}
-	if (is_load_end(e) && !post.complete)
+	/* while mgmtd reads its files an end counts at their end */
+	if (is_load_end(e) && !pre->terminated && !(post.complete || (pre->reading && post.ended)))
 		gate_hit(GC_LOAD_END, pre, &e, 1);
-	if (post.whole && !pre->whole && !is_replace(e))
+	if (is_load_end(e) && !pre->terminated && is_replace(e) &&
+	    !(post.whole || (pre->reading && !pre->complete && post.whole_due)))
+		gate_hit(GC_LOAD_END, pre, &e, 1);
+	if (((post.whole && !pre->whole) || (post.whole_due && !pre->whole_due)) &&
+	    !may_make_whole(pre, e))
 		gate_hit(GC_WHOLE_FROM_REPLACE, pre, &e, 1);
 	if (post.conf != pre->conf)
 		gate_hit(GC_CONF, pre, &e, 1);
+
+	if (pre->reading && post.reading && post.complete && !pre->complete && e != MGMT_GATE_TIMER)
+		gate_hit(GC_READING, pre, &e, 1);
+	if (pre->reading && !pre->terminated && is_files_read(e) &&
+	    (post.reading ||
+	     post.complete != (pre->complete || pre->ended || pre->conf == MGMT_GATE_CONF_ABSENT) ||
+	     (post.complete && post.whole != (pre->whole || pre->whole_due ||
+					      (e == MGMT_GATE_FILES_READ_WHOLE &&
+					       pre->conf == MGMT_GATE_CONF_ABSENT)))))
+		gate_hit(GC_FILES_READ, pre, &e, 1);
+	if (pre->terminated &&
+	    (!same_gate(pre, &post) || a.became_complete || a.became_whole || a.cancel_timer ||
+	     a.release_fresh || a.release_holders || a.configure_now))
+		gate_hit(GC_TERMINATED, pre, &e, 1);
+	if (e == MGMT_GATE_TERMINATE && !post.terminated)
+		gate_hit(GC_TERMINATED, pre, &e, 1);
+
+	/* the end of a file's load acts as a request's end of the same kind */
+	if (e == MGMT_GATE_FILE_LOAD_ENDED || e == MGMT_GATE_FILE_LOAD_WHOLE) {
+		struct mgmt_gate twin_post = *pre;
+		struct mgmt_gate_actions b;
+
+		gate_step(&twin_post,
+			  e == MGMT_GATE_FILE_LOAD_WHOLE ? MGMT_GATE_REPLACE_COMMITTED
+							 : MGMT_GATE_REFUSED,
+			  &b);
+		if (!same_gate(&twin_post, &post) || !same_actions(&a, &b))
+			gate_hit(GC_ONE_GATE, pre, &e, 1);
+	}
 }
 
 /* The backends that wait, and how often each was configured */
@@ -615,7 +703,8 @@ static void walk_sequences(const struct mgmt_gate *start, const struct mgmt_gate
 		gate_hit(GC_WHOLE_IS_COMPLETE, start, events, n);
 	if (w->completes > 1)
 		gate_hit(GC_COMPLETE_ONCE, start, events, n);
-	if ((g->complete && w->fresh_waiting) || (g->whole && w->holders_waiting))
+	if (!g->terminated &&
+	    ((g->complete && w->fresh_waiting) || (g->whole && w->holders_waiting)))
 		gate_hit(GC_WAITERS, start, events, n);
 	if (n == GATE_DEPTH)
 		return;
@@ -650,49 +739,169 @@ static bool walk_gate(void)
 	bool bad = false;
 
 	for (unsigned int conf = 0; conf < MGMT_GATE_CONF_COUNT; conf++)
-		for (unsigned int s = 0; s < 4; s++)
+		for (unsigned int s = 0; s < 64; s++)
 			for (unsigned int e = FIRST_EVENT; e < MGMT_GATE_EVENT_COUNT; e++) {
 				struct mgmt_gate pre = { .complete = s & 1,
 							 .whole = s & 2,
-							 .conf = conf };
+							 .conf = conf,
+							 .reading = s & 4,
+							 .ended = s & 8,
+							 .whole_due = s & 16,
+							 .terminated = s & 32 };
 
 				check_transition(&pre, e);
 				transitions++;
 			}
 
-	for (unsigned int conf = 0; conf < MGMT_GATE_CONF_COUNT; conf++) {
-		struct mgmt_gate start;
-		struct mgmt_gate_actions a;
-		struct waiters w = {};
+	for (unsigned int conf = 0; conf < MGMT_GATE_CONF_COUNT; conf++)
+		for (unsigned int reading = 0; reading < 2; reading++) {
+			struct mgmt_gate start;
+			struct mgmt_gate_actions a;
+			struct waiters w = {};
+			bool now = conf == MGMT_GATE_CONF_ABSENT && !reading;
 
-		memset(&start, 0xa5, sizeof(start));
-		memset(&a, 0xa5, sizeof(a));
-		mgmt_gate_init(&start, conf, &a);
-		/* absent: complete at once, never whole from the absence */
-		if (start.conf != conf || start.whole ||
-		    start.complete != (conf == MGMT_GATE_CONF_ABSENT) ||
-		    a.became_complete != start.complete || a.became_whole || a.release_holders ||
-		    a.configure_now)
-			gate_hit(GC_ACTIONS, &start, events, 0);
-		w.completes = a.became_complete;
-		walk_sequences(&start, &start, &w, events, 0);
-	}
+			memset(&start, 0xa5, sizeof(start));
+			memset(&a, 0xa5, sizeof(a));
+			mgmt_gate_init(&start, conf, reading, &a);
+			/* absent: complete at once unless mgmtd reads its files, never whole */
+			if (start.conf != conf || start.whole || start.complete != now ||
+			    start.reading != (bool)reading || start.ended || start.whole_due ||
+			    start.terminated || a.became_complete != now ||
+			    a.release_fresh != now || a.cancel_timer != now || a.became_whole ||
+			    a.release_holders || a.configure_now)
+				gate_hit(GC_ACTIONS, &start, events, 0);
+			w.completes = a.became_complete;
+			walk_sequences(&start, &start, &w, events, 0);
+		}
 
 	printf("startup gate: %lu transitions, %lu sequences of up to %u events from %u starts, %.2f s\n",
-	       transitions, sequences, GATE_DEPTH, MGMT_GATE_CONF_COUNT, seconds() - t0);
+	       transitions, sequences, GATE_DEPTH, MGMT_GATE_CONF_COUNT * 2, seconds() - t0);
 	for (int c = 0; c < GC_COUNT; c++) {
 		struct gate_first *g = &gate_firsts[c];
 
 		if (g->hits) {
-			printf("  %s, broken %lu times, first from complete=%d whole=%d conf=%d:",
+			printf("  %s, broken %lu times, first from complete=%d whole=%d conf=%d reading=%d ended=%d whole_due=%d terminated=%d:",
 			       gate_check_names[c], g->hits, g->from.complete, g->from.whole,
-			       g->from.conf);
+			       g->from.conf, g->from.reading, g->from.ended, g->from.whole_due,
+			       g->from.terminated);
 			for (unsigned int i = 0; i < g->n; i++)
 				printf(" %s", gate_event_names[g->events[i]]);
 			printf("\n");
 			bad = true;
 		}
 		printf("startup gate, %s: %s\n", gate_check_names[c], g->hits ? "failed" : "OK");
+	}
+	return !bad;
+}
+
+/*
+ * The two paths that drive the gate while both exist, walked by name: a
+ * load of a file (vtysh -b today) and a load request, in each order, both
+ * at once (the request answered busy while the file's load holds the
+ * datastores), and neither before the bound. Each step names what the
+ * gate is after it: complete, whole, and what it releases.
+ */
+struct gate_walk_step {
+	enum mgmt_gate_event event;
+	bool complete, whole;
+	bool release_fresh, release_holders;
+};
+
+#define WALK_MAX 6
+
+static const struct {
+	const char *name;
+	enum mgmt_gate_conf conf;
+	unsigned int n;
+	struct gate_walk_step step[WALK_MAX];
+} gate_walks[] = {
+	{ "a file's load, then a request",
+	  MGMT_GATE_CONF_PRESENT,
+	  4,
+	  { { MGMT_GATE_FILES_READ_WHOLE, false, false, false, false },
+	    { MGMT_GATE_FILE_LOAD_ENDED, true, false, true, false },
+	    { MGMT_GATE_REFUSED, true, false, false, false },
+	    { MGMT_GATE_UNCHANGED, true, true, false, true } } },
+	{ "a whole file's load, then a request",
+	  MGMT_GATE_CONF_PRESENT,
+	  3,
+	  { { MGMT_GATE_FILES_READ_WHOLE, false, false, false, false },
+	    { MGMT_GATE_FILE_LOAD_WHOLE, true, true, true, true },
+	    { MGMT_GATE_REPLACE_COMMITTED, true, true, false, false } } },
+	{ "a request, then a file's load",
+	  MGMT_GATE_CONF_PRESENT,
+	  4,
+	  { { MGMT_GATE_FILES_READ_WHOLE, false, false, false, false },
+	    { MGMT_GATE_REFUSED, true, false, true, false },
+	    { MGMT_GATE_FILE_LOAD_ENDED, true, false, false, false },
+	    { MGMT_GATE_FILE_LOAD_WHOLE, true, true, false, true } } },
+	{ "a request before mgmtd read its files, then a file's load",
+	  MGMT_GATE_CONF_PRESENT,
+	  3,
+	  { { MGMT_GATE_WITH_PROBLEMS, false, false, false, false },
+	    { MGMT_GATE_FILES_READ_WHOLE, true, true, true, true },
+	    { MGMT_GATE_FILE_LOAD_ENDED, true, true, false, false } } },
+	{ "both at once: the request busy while the file's load holds",
+	  MGMT_GATE_CONF_PRESENT,
+	  5,
+	  { { MGMT_GATE_FILES_READ_WHOLE, false, false, false, false },
+	    { MGMT_GATE_BUSY, false, false, false, false },
+	    { MGMT_GATE_BUSY, false, false, false, false },
+	    { MGMT_GATE_FILE_LOAD_ENDED, true, false, true, false },
+	    { MGMT_GATE_REPLACE_COMMITTED, true, true, false, true } } },
+	{ "neither before the bound, then both late",
+	  MGMT_GATE_CONF_PRESENT,
+	  5,
+	  { { MGMT_GATE_FILES_READ_WHOLE, false, false, false, false },
+	    { MGMT_GATE_BUSY, false, false, false, false },
+	    { MGMT_GATE_TIMER, true, false, true, false },
+	    { MGMT_GATE_MERGE_COMMITTED, true, false, false, false },
+	    { MGMT_GATE_FILE_LOAD_WHOLE, true, true, false, true } } },
+	{ "neither before the bound, mgmtd still reading, then a late replace",
+	  MGMT_GATE_CONF_UNKNOWN,
+	  3,
+	  { { MGMT_GATE_TIMER, true, false, true, false },
+	    { MGMT_GATE_FILES_READ_WHOLE, true, false, false, false },
+	    { MGMT_GATE_REPLACE_COMMITTED, true, true, false, true } } },
+	{ "no integrated file: the files read make running whole",
+	  MGMT_GATE_CONF_ABSENT,
+	  3,
+	  { { MGMT_GATE_DROPPED, false, false, false, false },
+	    { MGMT_GATE_FILES_READ_WHOLE, true, true, true, true },
+	    { MGMT_GATE_REFUSED, true, true, false, false } } },
+	{ "mgmtd ends before the end of a load",
+	  MGMT_GATE_CONF_PRESENT,
+	  3,
+	  { { MGMT_GATE_FILES_READ_WHOLE, false, false, false, false },
+	    { MGMT_GATE_TERMINATE, false, false, false, false },
+	    { MGMT_GATE_REPLACE_COMMITTED, false, false, false, false } } },
+};
+
+static bool walk_two_paths(void)
+{
+	bool bad = false;
+
+	for (unsigned int i = 0; i < sizeof(gate_walks) / sizeof(gate_walks[0]); i++) {
+		struct mgmt_gate g;
+		struct mgmt_gate_actions a;
+		unsigned int s, broken = 0;
+
+		mgmt_gate_init(&g, gate_walks[i].conf, true, &a);
+		for (s = 0; s < gate_walks[i].n && !broken; s++) {
+			const struct gate_walk_step *x = &gate_walks[i].step[s];
+
+			mgmt_gate_step(&g, x->event, &a);
+			if (g.complete != x->complete || g.whole != x->whole ||
+			    a.release_fresh != x->release_fresh ||
+			    a.release_holders != x->release_holders)
+				broken = s + 1;
+		}
+		if (broken)
+			printf("  after event %u (%s): complete=%d whole=%d release_fresh=%d release_holders=%d\n",
+			       broken, gate_event_names[gate_walks[i].step[broken - 1].event],
+			       g.complete, g.whole, a.release_fresh, a.release_holders);
+		printf("two paths, %s: %s\n", gate_walks[i].name, broken ? "failed" : "OK");
+		bad |= broken != 0;
 	}
 	return !bad;
 }
@@ -855,7 +1064,7 @@ static bool case_malformed(void)
 static bool gate_seq(enum mgmt_gate_conf conf, const enum mgmt_gate_event *ev, unsigned int n,
 		     struct mgmt_gate *g, struct mgmt_gate_actions *last)
 {
-	mgmt_gate_init(g, conf, last);
+	mgmt_gate_init(g, conf, false, last);
 	for (unsigned int i = 0; i < n; i++)
 		mgmt_gate_step(g, ev[i], last);
 	return true;
@@ -893,7 +1102,7 @@ static bool case_absent_file(void)
 	struct mgmt_gate_actions a;
 	bool ok;
 
-	mgmt_gate_init(&g, MGMT_GATE_CONF_ABSENT, &a);
+	mgmt_gate_init(&g, MGMT_GATE_CONF_ABSENT, false, &a);
 	ok = g.complete && !g.whole && a.became_complete;
 	mgmt_gate_step(&g, MGMT_GATE_HOLDER, &a);
 	ok = ok && !a.configure_now;
@@ -930,6 +1139,7 @@ int main(void)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	bad |= !walk_load();
 	bad |= !walk_gate();
+	bad |= !walk_two_paths();
 	for (unsigned int i = 0; i < sizeof(examples) / sizeof(examples[0]); i++) {
 		bool ok = examples[i].run();
 
