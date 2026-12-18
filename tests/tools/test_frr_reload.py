@@ -412,7 +412,8 @@ def test_wait_names_the_last_poll():
         [
             status([adapter("bgpd", "held"), adapter("zebra", "sending")]),
             status([adapter("bgpd", "sent"), adapter("zebra", "sending")]),
-        ]
+        ],
+        backends=("bgpd", "zebra"),
     )
     assert clock.wait(**BOUNDS) == ("timeout", ["zebra (sending)"])
 
@@ -482,10 +483,9 @@ def test_wait_new_backend_waited_for():
 
 def test_wait_answer_after_the_bound_is_not_in_sync():
     # a poll asked before the bound whose answer arrives after it
-    clock = Clock([waiting("sending")] * 4 + [SYNCED], takes=3)
-    result, names = clock.wait(**BOUNDS)
-    assert result == "timeout", names
-    assert clock.polls == [0, 3, 6, 9] and clock.t == 12
+    clock = Clock([waiting("sending")] * 2 + [SYNCED], takes=3)
+    assert clock.wait(**BOUNDS) == ("timeout", ["mgmtd's status came after the bound"])
+    assert clock.polls == [0, 4, 8] and clock.t == 11
 
 
 def test_wait_answer_at_the_bound_is_in_sync():
