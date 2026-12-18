@@ -739,15 +739,6 @@ extern void command_setup_early_logging(const char *dest, const char *level);
  */
 extern void cmd_show_lib_debugs(struct vty *vty);
 
-/*
- * The host's commands, in a process without a client of mgmtd: mgmtd
- * itself (python/mgmt_backends.py, "client"). mgmtd, which shows the
- * host's configuration from its datastore and applies it to itself as
- * well, takes the host's text into the callbacks of frr-host.
- */
-extern void frr_host_merge_cli_to_nb_info(void);
-extern void host_cli_init(void);
-
 extern void log_cli_init(void);
 
 #ifdef __cplusplus

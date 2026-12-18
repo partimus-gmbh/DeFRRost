@@ -43,7 +43,6 @@
 #include "lib/frrevent.h"
 #include "lib/ferr.h"
 #include "lib/filter.h"
-#include "lib/host_nb.h"
 #include "lib/if.h"
 #include "lib/keychain.h"
 #include "lib/lib_errors.h"
@@ -91,13 +90,14 @@ static const struct frr_yang_module_info *const modules[] = {
 	&frr_backend_info,
 	&frr_cli_info,
 	&frr_filter_cli_info,
-	&frr_host_nb_info,
 	&frr_system_nb_info,
 	&frr_interface_cli_info,
 	&frr_route_map_cli_info,
 	&frr_routing_cli_info,
 	&frr_vrf_cli_info,
 	&frr_affinity_map_cli_info,
+
+	/* mgmtd-only modules */
 	&test_netconf_with_defaults_info,
 	&frr_zebra_cli_info,
 	&frr_router_cli_info,
@@ -122,10 +122,8 @@ static struct event_loop *init_mgmtd(void)
 	struct event_loop *master;
 
 	mgmt_daemon_info = &test_di;
-	frr_host_merge_cli_to_nb_info();
 	master = event_master_create(NULL);
 	cmd_init(1);
-	host_cli_init();
 	log_cli_init();
 	vty_init(master, false);
 	lib_cmd_init();

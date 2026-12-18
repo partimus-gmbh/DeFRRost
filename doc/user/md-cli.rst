@@ -440,11 +440,13 @@ their authentication. Every daemon takes both from mgmtd::
    /configure key-chains key-chain KC key 1 key-string secret
    /configure key-chains key-chain KC key 1 send-lifetime end-time "2027-01-01T00:00:00Z"
 
-The classic command ``allow-reserved-ranges`` (``frr-host``) still sets the
-same thing, one model at a time: a commit that leaves the host settings held
-by both ``frr-host`` and ``frr-system`` is refused, from either side, and the
-refusal names a node of each. A change that moves the setting from one model
-to the other in one commit is taken.
+``allow-reserved-ranges`` makes the addresses of ``0.0.0.0/8``,
+``127.0.0.0/8`` and ``240.0.0.0/4`` valid for peers, next hops and routes, as
+between two routers on one host that peer over loopback addresses. A
+configuration file sets it in its YANG section; an address of a reserved range
+in the text of the same file is taken, the load commits both at once::
+
+   /configure system allow-reserved-ranges true
 
 The logging is applied as a whole: each daemon makes its destinations from
 the whole ``logging`` tree and from its start options (``--log``,

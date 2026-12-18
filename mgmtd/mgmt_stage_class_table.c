@@ -57,7 +57,6 @@ const struct mgmt_stage_class_entry mgmt_stage_class_table[] = {
 	DEFERRED(CONFIG_NODE, "no log extended-syslog EXTLOGNAME"),
 	DEFERRED(CONFIG_NODE, "debug vrf"),
 	DEFERRED(CONFIG_NODE, "no debug vrf"),
-	MODEL(CONFIG_NODE, "[no] allow-reserved-ranges"),
 	DEFERRED(CONFIG_NODE,
 		 "[no] log monitor [<emergencies|alerts|critical|errors|warnings|notifications|informational|debugging>]"),
 	OPENS(CONFIG_NODE, "line vty", VTY_NODE),
