@@ -2292,6 +2292,20 @@ static bool nexthop_keep_svd_if(const struct nexthop *nexthop)
 	return true;
 }
 
+void zebra_nhg_vxlan_endpoint_changed(const struct interface *ifp)
+{
+	if (IS_ZEBRA_DEBUG_NHG)
+		zlog_debug("%s: endpoint of %s changed, BGP routes resolve again", __func__,
+			   ifp->name);
+
+	/*
+	 * Downstream VNI nexthops come from bgpd alone. A route re-resolves
+	 * on a copy of its group and takes the group its nexthops resolve to
+	 * now (nexthop_active_update()), so no group keeps state for this.
+	 */
+	rib_update(RIB_UPDATE_OTHER, ZEBRA_ROUTE_BGP);
+}
+
 /*
  * The search for the single-VXLAN device of a downstream VNI nexthop.
  *
