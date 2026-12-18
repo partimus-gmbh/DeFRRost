@@ -38,6 +38,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons, step
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -133,6 +134,7 @@ def test_zebra_gr_kernel_read_and_sweep():
     )
 
     step("Verify sharpd nexthop groups are installed in zebra RIB")
+
     def _check_sharp_nhgs_installed():
         output = r1.vtysh_cmd("show nexthop-group rib sharp json", isjson=True)
         if not output or "default" not in output:
@@ -266,7 +268,12 @@ def test_zebra_gr_kernel_read_and_sweep():
     start_router_daemons(tgen, "r1", ["zebra", "sharpd", "staticd"])
 
     step("Limit time that nexthop groups are kept around before the sweep happens")
-    r1.vtysh_cmd("conf\nzebra nexthop-group keep 5")
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-router:router",
+        {"frr-router:router": {"nexthop-group": {"keep-time": 5}}},
+    )
 
     step("Verify kernel routes are read back into zebra RIB")
     singleton_prefixes = ["10.0.0.{}/32".format(i) for i in range(0, 10)]

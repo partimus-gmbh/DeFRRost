@@ -121,13 +121,13 @@ to apply the following configuration snippet:
 
    !
    vrf blue
-    ip protocol static route-map ExampleRoutemap
+    vni 100
     ip route 192.168.0.0/24 192.168.0.1
     exit-vrf
    !
 
-Note that *staticd* defines static route commands and *zebra* defines ``ip
-protocol`` commands. Therefore if we ask only *zebra* for its configuration, we
+Note that *staticd* defines static route commands and *zebra* defines the
+``vni`` command of a VRF. Therefore if we ask only *zebra* for its configuration, we
 get the following::
 
    (config)# do sh running-config zebra
@@ -136,7 +136,7 @@ get the following::
    ...
    !
    vrf blue
-    ip protocol static route-map ExampleRoutemap
+    vni 100
     exit-vrf
    !
    ...
@@ -161,7 +161,7 @@ But when we display the configuration with VTYSH, we see::
    ...
    !
    vrf blue
-    ip protocol static route-map ExampleRoutemap
+    vni 100
     ip route 192.168.0.0/24 192.168.0.1
     exit-vrf
    !

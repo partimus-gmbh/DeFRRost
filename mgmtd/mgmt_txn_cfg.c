@@ -1333,9 +1333,10 @@ static int txn_get_config_changes(struct txn_req_commit *ccreq, struct nb_config
 
 	/*
 	 * Cross-tree checks of the modules mgmtd hands to backends, before
-	 * any backend sees the change.
+	 * any backend sees the change: a commit, proposed.
 	 */
-	ret = nb_candidate_validate_modules(nb_config, cfg_chgs, err_buf, sizeof(err_buf) - 1);
+	ret = nb_candidate_validate_modules(NULL, nb_config, cfg_chgs, err_buf,
+					    sizeof(err_buf) - 1);
 	if (ret != NB_OK) {
 		nb_config_diff_del_changes(cfg_chgs);
 		return txn_set_config_error(txn_req, MGMTD_VALIDATION_ERROR, err_buf);

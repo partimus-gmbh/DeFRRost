@@ -151,7 +151,7 @@ def test_each_backend_takes_the_paths_of_its_modules(tgen):
     assert config_takers(r1, L3VPN) == ["bgpd", "zebra"]
     vrf = "/frr-vrf:lib/vrf[name='default']"
     assert "staticd" in config_takers(r1, vrf)
-    assert config_takers(r1, vrf + "/frr-zebra:zebra/router-id") == ["zebra"]
+    assert config_takers(r1, vrf + "/frr-zebra:zebra/l3vni-id") == ["zebra"]
 
 
 def test_a_root_query_lists_every_configuration_backend(tgen):

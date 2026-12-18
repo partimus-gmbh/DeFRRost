@@ -7,7 +7,7 @@
 #
 
 """
-Test that 'zebra nexthop-group resilience ...' causes every zebra-created
+Test that frr-router's nexthop-group resilience causes every zebra-created
 multipath nexthop group to be installed as a resilient nexthop group using
 the configured parameters, while singleton groups are left alone and the
 configuration can be removed again.
@@ -24,6 +24,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
 
@@ -159,7 +160,7 @@ def test_resilience_removal():
 
     step("Removing the configuration stops new groups from being resilient")
 
-    router.vtysh_cmd("configure terminal\nno zebra nexthop-group resilience")
+    edit_ok(router, "remove", "/frr-router:router/nexthop-group/resilience")
     router.vtysh_cmd(
         "configure terminal\n"
         "ip route 10.2.2.0/24 192.168.1.2 r1-eth0\n"

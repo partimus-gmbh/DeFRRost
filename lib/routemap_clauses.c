@@ -668,11 +668,11 @@ const struct routemap_reader routemap_readers[] = {
 	  "bgp_distance_apply", M_NONE },
 
 	/* zebra */
-	{ "zebra", R_MAP, "ip protocol route-map", "zebra/zebra_routemap.c",
+	{ "zebra", R_MAP, "l3vpn router install-filter", "zebra/zebra_routemap.c",
 	  "zebra_route_map_check", M_DENY },
-	{ "zebra", R_MAP, "ip import-table route-map", "zebra/zebra_routemap.c",
+	{ "zebra", R_MAP, "router rib kernel-table-import route-map", "zebra/zebra_routemap.c",
 	  "zebra_import_table_route_map_check", M_DENY },
-	{ "zebra", R_MAP, "ip nht route-map", "zebra/zebra_routemap.c",
+	{ "zebra", R_MAP, "l3vpn router next-hop-tracking filter", "zebra/zebra_routemap.c",
 	  "zebra_nht_route_map_check", M_ALL },
 
 	/* ospfd, ospf6d */

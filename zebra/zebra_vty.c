@@ -3701,14 +3701,20 @@ static inline bool zebra_vty_v6_rr_semantics_used(void)
 	return false;
 }
 
-/* The global knobs of /frr-zebra:zebra as zebra applies them */
+/* zebra's router wide settings as it applies them */
 static void show_zebra_knobs(struct ttable *table)
 {
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+	const struct nhg_resilience *nhgr = &zrouter.nhg_resilience;
 	uint32_t size, threshold;
 #ifdef HAVE_SCRIPTING
 	const char *script = frrscript_names_get_script_name(ZEBRA_ON_RIB_PROCESS_HOOK_CALL);
 #endif
 
+	ttable_add_row(table, "RIB work queue hold time|%u ms", zrouter.ribq->spec.hold);
+	ttable_add_row(table, "ZAPI packets per read|%u",
+		       atomic_load_explicit(&zrouter.packets_to_process, memory_order_relaxed));
+	ttable_add_row(table, "Route-map delay|%u seconds", zebra_route_map_get_delay_timer());
 	ttable_add_row(table, "Kernel NHG use|%s",
 		       zebra_nhg_kernel_nexthops_enabled() ? "On" : "Off");
 	ttable_add_row(table, "Kernel NHG for protocol NHGs only|%s",
@@ -3716,11 +3722,22 @@ static void show_zebra_knobs(struct ttable *table)
 	ttable_add_row(table, "Resolve via backup nexthops|%s",
 		       zebra_nhg_recursive_use_backups() ? "On" : "Off");
 	ttable_add_row(table, "NHG keep time|%u seconds", zrouter.nhg_keep);
+	if (nhgr->buckets)
+		ttable_add_row(table,
+			       "Resilient nexthop groups|%u buckets, idle timer %u s, unbalanced timer %u s",
+			       nhgr->buckets, nhgr->idle_timer, nhgr->unbalanced_timer);
+	else
+		ttable_add_row(table, "Resilient nexthop groups|off");
 	ttable_add_row(table, "PBR nexthop resolve|%s",
 		       zebra_pbr_expand_action_enabled() ? "On" : "Off");
 	netlink_get_batch_buffer_size(&size, &threshold);
 	ttable_add_row(table, "Netlink batch buffer|%u bytes, send threshold %u", size, threshold);
 	ttable_add_row(table, "Protodown reason bit|%u", if_netlink_get_frr_protodown_r_bit());
+	if (zvrf && zvrf->tbl_mgr && (zvrf->tbl_mgr->start || zvrf->tbl_mgr->end))
+		ttable_add_row(table, "Table manager range|%u to %u", zvrf->tbl_mgr->start,
+			       zvrf->tbl_mgr->end);
+	else
+		ttable_add_row(table, "Table manager range|default");
 #ifdef HAVE_SCRIPTING
 	ttable_add_row(table, "On-rib-process script|%s", script ? script : "none");
 #endif
@@ -3784,7 +3801,7 @@ DEFUN (show_zebra,
 		       zrouter.zav.supports_nhgs ? "Available" : "Unavailable");
 
 	ttable_add_row(table, "Allow Non FRR route deletion|%s",
-		       zrouter.allow_delete ? "No" : "Yes");
+		       zebra_router_allow_delete() ? "Yes" : "No");
 	ttable_add_row(table, "v4 All LinkDown Routes|%s",
 		       zrouter.all_linkdownv4 ? "On" : "Off");
 	ttable_add_row(table, "v4 Default LinkDown Routes|%s",

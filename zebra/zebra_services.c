@@ -27,6 +27,7 @@
 #include "zebra/debug.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zebra_router_model.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
@@ -5014,6 +5015,9 @@ static void zsvc_l3vpn_finish(struct nb_cb_apply_finish_args *args)
 
 	strlcpy(l3vpn->vrf, zsvc_l3vpn_vrf(args->dnode, &l3vpn->vrf_configured),
 		sizeof(l3vpn->vrf));
+
+	/* the settings of the l3vpn's router follow its VRF */
+	zebra_router_vrf_reconcile(args->tree);
 
 	/* The VRF binds the bridge domains to their SVIs. */
 	frr_each (zsvc_vplss, &l3vpn->vplss, vpls)

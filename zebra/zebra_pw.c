@@ -12,8 +12,7 @@
 #include "vrf.h"
 #include "lib/json.h"
 #include "printfrr.h"
-#include "northbound.h"
-#include "yang.h"
+#include "darr.h"
 
 #include "zebra/debug.h"
 #include "zebra/rib.h"
@@ -22,6 +21,7 @@
 #include "zebra/zebra_rnh.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_pw.h"
+#include "zebra/zebra_pw_name.h"
 
 DEFINE_MTYPE_STATIC(LIB, PW, "Pseudowire");
 
@@ -126,88 +126,112 @@ struct zebra_pw *zebra_pw_find(struct zebra_vrf *zvrf, const char *ifname)
 }
 
 /*
- * The static pseudowire of dnode, an entry of /frr-zebra:zebra/mpls/pseudowire,
- * takes the entry's settings. While a client's pseudowire holds the name, the
- * static one waits: zebra_pw_client_del() gives it the name.
+ * The static pseudowires of the configuration, of the default VRF. An entry
+ * is kept while a client holds its name, so the static pseudowire takes the
+ * name when the client lets it go.
  */
-void zebra_pw_static_apply(const struct lyd_node *dnode)
+static struct zebra_pw_static_conf *static_confs;
+
+static struct zebra_pw_static_conf *static_conf_find(const char *ifname)
 {
-	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
-	const char *ifname = yang_dnode_get_string(dnode, "name");
-	uint32_t local_label = MPLS_NO_LABEL;
-	uint32_t remote_label = MPLS_NO_LABEL;
-	union g_addr nexthop = {};
-	struct ipaddr addr;
-	struct zebra_pw *pw;
-	uint8_t flags = 0;
-	int af = AF_UNSPEC;
+	struct zebra_pw_static_conf *conf;
 
-	if (!zvrf)
-		return;
-
-	pw = zebra_pw_find(zvrf, ifname);
-	if (pw && pw->protocol != ZEBRA_ROUTE_STATIC) {
-		zlog_warn("static pseudowire %s waits for its name, %s holds it", ifname,
-			  zebra_route_string(pw->protocol));
-		return;
-	}
-	if (!pw)
-		pw = zebra_pw_add(zvrf, ifname, ZEBRA_ROUTE_STATIC, NULL);
-
-	if (yang_dnode_exists(dnode, "labels")) {
-		local_label = yang_dnode_get_uint32(dnode, "labels/local");
-		remote_label = yang_dnode_get_uint32(dnode, "labels/remote");
-	}
-	if (yang_dnode_exists(dnode, "neighbor")) {
-		yang_dnode_get_ip(&addr, dnode, "neighbor");
-		if (IS_IPADDR_V4(&addr)) {
-			af = AF_INET;
-			nexthop.ipv4 = addr.ipaddr_v4;
-		} else {
-			af = AF_INET6;
-			nexthop.ipv6 = addr.ipaddr_v6;
-		}
-	}
-	if (yang_dnode_get_bool(dnode, "control-word"))
-		SET_FLAG(flags, F_PSEUDOWIRE_CWORD);
-
-	zebra_pw_change(pw, pw->ifindex, pw->type, af, &nexthop, local_label, remote_label, flags,
-			&pw->data);
+	darr_foreach_p (static_confs, conf)
+		if (!strcmp(conf->ifname, ifname))
+			return conf;
+	return NULL;
 }
 
-/* The static pseudowire ifname goes, a client's one of the name stays */
-void zebra_pw_static_del(const char *ifname)
+/* who holds ifname in zvrf */
+static enum pw_name_holder zebra_pw_holder(struct zebra_vrf *zvrf, const char *ifname,
+					   struct zebra_pw **pw)
+{
+	*pw = zebra_pw_find(zvrf, ifname);
+	if (!*pw)
+		return PW_NAME_FREE;
+	return (*pw)->protocol == ZEBRA_ROUTE_STATIC ? PW_NAME_STATIC : PW_NAME_CLIENT;
+}
+
+/* The static pseudowire pw takes the settings of conf */
+static void zebra_pw_static_change(struct zebra_pw *pw, const struct zebra_pw_static_conf *conf)
+{
+	union g_addr nexthop = conf->nexthop;
+
+	zebra_pw_change(pw, pw->ifindex, pw->type, conf->af, &nexthop, conf->local_label,
+			conf->remote_label, conf->flags, &pw->data);
+}
+
+/* The static pseudowire of conf takes the free name */
+static void zebra_pw_static_take(struct zebra_vrf *zvrf, const struct zebra_pw_static_conf *conf)
+{
+	zebra_pw_static_change(zebra_pw_add(zvrf, conf->ifname, ZEBRA_ROUTE_STATIC, NULL), conf);
+}
+
+void zebra_pw_static_set(const struct zebra_pw_static_conf *conf)
 {
 	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+	struct zebra_pw_static_conf *held = static_conf_find(conf->ifname);
+	enum pw_name_action action;
 	struct zebra_pw *pw;
 
+	if (held)
+		*held = *conf;
+	else
+		*darr_append(static_confs) = *conf;
 	if (!zvrf)
 		return;
+	action = pw_name_next(zebra_pw_holder(zvrf, conf->ifname, &pw), true, PW_NAME_STATIC_SET,
+			      zebra_router_in_shutdown());
+	if (action == PW_NAME_STATIC_TAKE)
+		zebra_pw_static_take(zvrf, conf);
+	else if (action == PW_NAME_STATIC_CHANGE)
+		zebra_pw_static_change(pw, conf);
+	else if (action == PW_NAME_STATIC_WAIT)
+		zlog_warn("static pseudowire %s waits for its name, %s holds it", conf->ifname,
+			  zebra_route_string(pw->protocol));
+}
 
-	pw = zebra_pw_find(zvrf, ifname);
-	if (pw && pw->protocol == ZEBRA_ROUTE_STATIC)
+void zebra_pw_static_unset(const char *ifname)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+	struct zebra_pw_static_conf *held = static_conf_find(ifname);
+	struct zebra_pw *pw;
+
+	if (held)
+		darr_remove(static_confs, held - static_confs);
+	if (!zvrf)
+		return;
+	if (pw_name_next(zebra_pw_holder(zvrf, ifname, &pw), false, PW_NAME_STATIC_UNSET,
+			 zebra_router_in_shutdown()) == PW_NAME_STATIC_DROP)
 		zebra_pw_del(zvrf, pw);
 }
 
-/*
- * A client's pseudowire goes. A static pseudowire of the configuration that
- * waited for the name takes it, unless zebra shuts down: then nothing new
- * is set up for the dataplane.
- */
+struct zebra_pw *zebra_pw_client_add(struct zebra_vrf *zvrf, const char *ifname, uint8_t protocol,
+				     struct zserv *client)
+{
+	struct zebra_pw *pw;
+	bool configured = zvrf_id(zvrf) == VRF_DEFAULT && static_conf_find(ifname);
+
+	if (pw_name_next(zebra_pw_holder(zvrf, ifname, &pw), configured, PW_NAME_CLIENT_ADD,
+			 zebra_router_in_shutdown()) != PW_NAME_CLIENT_TAKE)
+		return NULL;
+	return zebra_pw_add(zvrf, ifname, protocol, client);
+}
+
+/* A client's pseudowire goes. A static pseudowire that waited for the name takes it. */
 void zebra_pw_client_del(struct zebra_vrf *zvrf, struct zebra_pw *pw)
 {
-	char ifname[IFNAMSIZ];
-	const struct lyd_node *dnode;
+	const struct zebra_pw_static_conf *conf = zvrf_id(zvrf) == VRF_DEFAULT
+							  ? static_conf_find(pw->ifname)
+							  : NULL;
 
-	strlcpy(ifname, pw->ifname, sizeof(ifname));
-	zebra_pw_del(zvrf, pw);
+	enum pw_name_action action = pw_name_next(PW_NAME_CLIENT, conf != NULL,
+						  PW_NAME_CLIENT_GONE, zebra_router_in_shutdown());
 
-	if (zebra_router_in_shutdown() || zvrf_id(zvrf) != VRF_DEFAULT || !running_config->dnode)
-		return;
-	dnode = yang_dnode_getf(running_config->dnode,
-				"/frr-zebra:zebra/mpls/pseudowire[name='%s']", ifname);
-	if (dnode)
-		zebra_pw_static_apply(dnode);
+	if (action == PW_NAME_CLIENT_DROP || action == PW_NAME_CLIENT_DROP_STATIC_TAKE)
+		zebra_pw_del(zvrf, pw);
+	if (action == PW_NAME_CLIENT_DROP_STATIC_TAKE)
+		zebra_pw_static_take(zvrf, conf);
 }
 
 static int zebra_pw_enabled(struct zebra_pw *pw)
@@ -462,6 +486,7 @@ void zebra_pw_exit_vrf(struct zebra_vrf *zvrf)
 
 void zebra_pw_terminate(void)
 {
+	darr_free(static_confs);
 	hook_unregister(zserv_client_close, zebra_pw_client_close);
 }
 

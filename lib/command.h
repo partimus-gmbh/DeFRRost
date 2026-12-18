@@ -131,7 +131,6 @@ enum node_type {
 	DUMP_NODE,		 /* Packet dump node. */
 	PROTOCOL_NODE,		 /* protocol filtering node */
 	MPLS_NODE,		 /* MPLS config node */
-	PW_NODE,		 /* Pseudowire config node */
 	SEGMENT_ROUTING_NODE,	 /* Segment routing root node */
 	SR_TRAFFIC_ENG_NODE,	 /* SR Traffic Engineering node */
 	SR_SEGMENT_LIST_NODE,	 /* SR segment list config node */

@@ -72,8 +72,8 @@ dist_yangmodels_DATA += yang/frr-staticd.yang
 endif
 
 if ZEBRA
+dist_yangmodels_DATA += yang/frr-router.yang
 dist_yangmodels_DATA += yang/frr-zebra.yang
-dist_yangmodels_DATA += yang/frr-zebra-fpm.yang
 endif
 
 if PIMD
