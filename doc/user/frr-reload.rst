@@ -12,26 +12,46 @@ execute the required sequence of vtysh commands to enforce the changes.
 
 The script needs Python 3.7 or later.
 
-The model-driven configuration after the line ``yang-config json`` is
-compared and loaded as a whole: ``--reload`` replaces the model-driven
-configuration with the file's section, and removes it when the file has
-none. See :ref:`md-cli-persistence`.
+``--reload`` runs in stages, in this order, and stops at the first that
+fails:
 
-``--reload`` applies the text in stages, each a ``vtysh -f`` of its own: the
-deletes, the deletes of interfaces and VRFs, and the adds of two passes. A
-delete that *vtysh* refuses in a batch is tried again line by line, and only
-a line that cannot be removed fails its stage. The deletes behind the line
-where *vtysh* stopped reading a batch are applied again. The section comes
-last. When a
-text stage failed, the section is not sent: the model-driven configuration
-stays as it was, the section is kept in ``FILE.yang-rejected``, and the
-reload ends with status 1 and logs which stages failed. The stages are not
-one transaction: another writer may change the configuration between them.
+#. Read: the file is copied once, and every later stage reads the copy.
+   The reload is refused while mgmtd shows a daemon that is not in sync, or
+   when its status does not parse, and when *vtysh* does not accept the
+   file.
+#. Replace: mgmtd's share of the file (the model-driven configuration after
+   the line ``yang-config json`` and the lines of the daemons mgmtd holds)
+   replaces running whole, in one load that mgmtd validates and commits.
+   A file without the section removes the model-driven configuration. See
+   :ref:`md-cli-persistence`.
+#. In sync: frr-reload.py waits up to 60 seconds until mgmtd shows every
+   daemon in sync. There is no confirmation per connection.
+#. Text: the delta of the whole text, in parts, each a ``vtysh -f`` of
+   its own that reaches every daemon but mgmtd: the deletes, the deletes of
+   interfaces and VRFs, and the adds of two passes. A delete that *vtysh*
+   refuses in a batch is tried again line by line, and only a line that
+   cannot be removed fails its part. The deletes behind the line where
+   *vtysh* stopped reading a batch are applied again.
+#. Write: running is saved, as before, only when every stage passed.
 
-After the replace, frr-reload.py waits up to 60 seconds until mgmtd shows
-every daemon in sync. If one is not in sync by then, the reload stops before
-the text stage, keeps the replace and does not save the file. There is no
-confirmation per connection.
+The exit status says where the reload ended:
+
+* 0: every stage passed.
+* 1: the read failed or mgmtd refused the file, and nothing changed; or the
+  daemons were not in sync after 60 seconds, or the text or the write
+  failed: the replace stays in running and the file is not saved.
+* 2: mgmtd committed its share with problems, which it names. The text is
+  not applied and the file is not saved.
+* 3: mgmtd's answer did not arrive: whether its share is in running is not
+  known (see ``show mgmt datastore-contents running``). The text is not
+  applied and the file is not saved.
+
+Each end is said on stderr and in the log, with what the stage named. The
+stages are not one transaction: another writer may change the
+configuration between them.
+
+``--test`` prints the delta of the text and says that mgmtd's share is
+replaced whole: it does not show the change of the replace.
 
 The script computes a delta only from configurations that loaded. When
 *vtysh* does not accept the file or the ``--input`` file, it ends with
@@ -61,12 +81,11 @@ There are several options that control the behavior of ``frr-reload``:
   Default is ``/var/log/frr/frr-reload.log``
 * ``--rundir RUNDIR``: path to a folder to be used to write the temporary files
   needed by the script to do its job. The script should have write access to it
-* ``--daemon DAEMON``: by default ``frr-reload.py`` assumes that we are using
-  integrated config and attempting to update the configuration for all daemons.
-  This option allows the user to compute the delta for one daemon alone, the
-  daemon for which the config is intended. DAEMON
-  should be one of the keywords allowed in vtysh as an option for ``show
-  running-config``.
+* ``--daemon DAEMON``: reload the text of one daemon alone. A reload
+  replaces mgmtd's share of the file whole, so ``--daemon`` is refused for
+  mgmtd and for every daemon that takes configuration from mgmtd, as
+  preview and as reload; it is kept for ``sharpd``, whose text alone is
+  reloaded, and mgmtd's share of the file is not.
 * ``--vty_socket VTY_SOCKET``: the socket to be used by vtysh to connect to the
   running daemons.
 * ``--overwrite``: overwrite the existing daemon config file with the new
