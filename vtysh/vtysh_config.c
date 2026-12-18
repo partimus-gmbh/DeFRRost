@@ -13,6 +13,8 @@
 #include "typesafe.h"
 
 #include "vtysh/vtysh.h"
+#include "vtysh/vtysh_deliver.h"
+#include "vtysh/vtysh_load.h"
 #include "vtysh/vtysh_user.h"
 
 DEFINE_MGROUP(MVTYSH, "vtysh");
@@ -716,6 +718,12 @@ static bool yang_section_owner = true;
 void vtysh_config_scope(const char *daemon)
 {
 	yang_section_owner = !daemon || !strcmp(daemon, "mgmtd");
+	/* the other daemons are not this vtysh's to reach */
+	if (!daemon)
+		return;
+	for (unsigned int i = 0; i < vtysh_client_count; i++)
+		if (strcmp(vtysh_client[i].name, daemon))
+			vtysh_deliver_unreachable |= vtysh_client[i].flag;
 }
 
 /* Read up configuration file from file_name. replace_section: the startup
@@ -723,17 +731,18 @@ void vtysh_config_scope(const char *daemon)
  * even when its divider does not ask for that, and the file is the complete
  * configuration: once all of it applied, the load says so to mgmtd.
  */
-static int vtysh_read_file(FILE *confp, bool dry_run, const char *path, bool replace_section)
+/*
+ * The load of a file in lvty, between vtysh_load_begin() and
+ * vtysh_load_finish(). A load that stopped returns early: nothing more of
+ * it goes out, neither the end marker (it asks for the commit) nor end.
+ */
+static int vtysh_read_load(struct vty *lvty, FILE *confp, bool dry_run, const char *path,
+			   bool replace_section)
 {
-	struct vty *lvty;
 	int ret, saved_ret = CMD_SUCCESS;
 	bool section, replace;
 	bool text_committed = true;
-
-	lvty = vty_new();
-	lvty->wfd = STDERR_FILENO;
-	lvty->type = VTY_TERM;
-	lvty->node = CONFIG_NODE;
+	unsigned int tries = 0;
 
 	vtysh_execute_no_pager("enable");
 	/*
@@ -744,12 +753,25 @@ static int vtysh_read_file(FILE *confp, bool dry_run, const char *path, bool rep
 	if (!dry_run)
 		vtysh_execute_no_pager("XFRR_await_configuration");
 	/*
-	 * When reading the config, we need to wait until the lock is acquired.
-	 * If we ignore the failure and continue without the lock, the config
-	 * will be fully ignored.
+	 * When reading the config, we need to wait until the lock is acquired,
+	 * at most VTYSH_LOAD_BUSY_BOUND times: mgmtd names the holder. If we
+	 * ignore the failure and continue without the lock, the config will be
+	 * fully ignored. A configure that failed otherwise, or lost a daemon,
+	 * entered nobody: nothing of the file is sent.
 	 */
-	while (vtysh_execute_no_pager("conf term file-lock") == CMD_WARNING_CONFIG_FAILED)
-		usleep(100000);
+	for (;;) {
+		ret = vtysh_load_stopped() ? CMD_WARNING_CONFIG_FAILED
+					   : vtysh_execute_no_pager("conf term file-lock");
+		if (ret == CMD_SUCCESS ||
+		    !vtysh_configure_again(ret, vtysh_load_stopped(), ++tries))
+			break;
+		usleep(VTYSH_LOAD_BUSY_RETRY_MS * 1000);
+	}
+	if (ret != CMD_SUCCESS || vtysh_load_stopped()) {
+		fprintf(stderr,
+			"%% The configuration of %s did not begin, nothing of it is sent\n", path);
+		return CMD_WARNING_CONFIG_FAILED;
+	}
 
 	if (!dry_run)
 		vtysh_execute_no_pager("XFRR_start_configuration");
@@ -758,6 +780,8 @@ static int vtysh_read_file(FILE *confp, bool dry_run, const char *path, bool rep
 	ret = vtysh_config_from_file(lvty, confp, &section, &replace);
 	if (ret != CMD_SUCCESS)
 		saved_ret = ret;
+	if (vtysh_load_stopped())
+		return CMD_WARNING_CONFIG_FAILED;
 
 	/*
 	 * The end marker commits what waits of the text part, and fails when
@@ -772,6 +796,8 @@ static int vtysh_read_file(FILE *confp, bool dry_run, const char *path, bool rep
 			text_committed = false;
 		}
 	}
+	if (vtysh_load_stopped())
+		return CMD_WARNING_CONFIG_FAILED;
 
 	/*
 	 * The YANG section is a commit of its own after the text part, so a
@@ -795,6 +821,8 @@ static int vtysh_read_file(FILE *confp, bool dry_run, const char *path, bool rep
 		if (ret != CMD_SUCCESS)
 			saved_ret = ret;
 	}
+	if (vtysh_load_stopped())
+		return CMD_WARNING_CONFIG_FAILED;
 
 	/*
 	 * Only this word makes mgmtd's running whole (mgmtd/mgmt_startup.h): a
@@ -806,12 +834,36 @@ static int vtysh_read_file(FILE *confp, bool dry_run, const char *path, bool rep
 	if (!dry_run && replace_section && yang_section_owner && saved_ret == CMD_SUCCESS)
 		saved_ret = vtysh_load_complete();
 
-	vtysh_execute_no_pager("end");
+	/* the end of the configuration fails the load when a daemon is lost at it */
+	ret = vtysh_execute_no_pager("end");
+	if (ret != CMD_SUCCESS && saved_ret == CMD_SUCCESS)
+		saved_ret = ret;
+	if (vtysh_load_stopped())
+		return CMD_WARNING_CONFIG_FAILED;
 	vtysh_execute_no_pager("disable");
+	return saved_ret;
+}
+
+static int vtysh_read_file(FILE *confp, bool dry_run, const char *path, bool replace_section)
+{
+	struct vty *lvty;
+	int ret;
+
+	lvty = vty_new();
+	lvty->wfd = STDERR_FILENO;
+	lvty->type = VTY_TERM;
+	lvty->node = CONFIG_NODE;
+
+	vtysh_load_begin();
+	ret = vtysh_read_load(lvty, confp, dry_run, path, replace_section);
+	/* a load that stopped fails, and leaves no daemon holding state of it */
+	if (vtysh_load_stopped())
+		ret = CMD_WARNING_CONFIG_FAILED;
+	vtysh_load_finish();
 
 	vty_close(lvty);
 
-	return (saved_ret);
+	return ret;
 }
 
 /*

@@ -647,10 +647,18 @@ int main(int argc, char **argv, char **env)
 	if (!user_mode) {
 		/* Read vtysh configuration file before connecting to daemons.
 		 * (file may not be readable to calling user in SUID mode) */
+		unsigned int unreachable = vtysh_deliver_unreachable;
+
+		/* vtysh's own configuration: no daemon takes it */
+		vtysh_deliver_unreachable = VTYSH_REALLYALL;
 		suid_on();
 		vtysh_apply_config(vtysh_config, dryrun, false, false);
 		suid_off();
+		vtysh_deliver_unreachable = unreachable;
 	}
+	/* a dry run reaches no daemon */
+	if (dryrun)
+		vtysh_deliver_unreachable = VTYSH_REALLYALL;
 	/* Error code library system */
 	log_ref_init();
 	lib_error_init();
@@ -661,7 +669,9 @@ int main(int argc, char **argv, char **env)
 				"-f option MUST be specified with -m option\n");
 			return 1;
 		}
-		return (vtysh_mark_file(inputfile));
+		/* the marked file goes to no daemon */
+		vtysh_deliver_unreachable = VTYSH_REALLYALL;
+		return vtysh_mark_file(inputfile);
 	}
 
 	/* Allow command-line control of timeout */

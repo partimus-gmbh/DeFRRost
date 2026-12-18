@@ -118,6 +118,25 @@ void vtysh_config_write(void);
 
 int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *replace);
 
+/*
+ * A load of a file: its recipients are the connections open at
+ * vtysh_load_begin(). A recipient lost stops it (vtysh_load_stopped():
+ * nothing more of it is sent). vtysh_load_finish() leaves no daemon
+ * holding state of a load that did not end with its end marker and end.
+ */
+extern void vtysh_load_begin(void);
+extern void vtysh_load_finish(void);
+extern bool vtysh_load_stopped(void);
+
+/*
+ * The daemons (VTYSH_* flags) this vtysh leaves out: it writes nothing to
+ * them. Excluded: a line only they take succeeds. Unreachable (outside -d,
+ * a dry run, a marked file): never connected; -c fails a command only one
+ * of them takes, the file reader leaves them out as excluded ones.
+ */
+extern unsigned int vtysh_deliver_excluded;
+extern unsigned int vtysh_deliver_unreachable;
+
 void config_add_line(struct list *config, const char *line);
 
 int vtysh_mark_file(const char *filename);
@@ -183,6 +202,17 @@ struct vtysh_client {
 	bool held;
 	/* the last line reached the daemon's socket */
 	bool sent;
+	/*
+	 * Counted at each connect: a new connection is a new vty, in another
+	 * node, and not the recipient a configuration began with.
+	 */
+	unsigned int gen;
+	/* gen when the connection took the configuration's configure, else 0 */
+	unsigned int cfg_gen;
+	/* gen when the running load began, else 0 */
+	unsigned int load_gen;
+	/* it got a marker of the running load, and not its end marker */
+	bool armed;
 	const char *name;
 	int flag;
 	char path[MAXPATHLEN];
