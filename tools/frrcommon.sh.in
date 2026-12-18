@@ -33,7 +33,7 @@ FRR_CONFIG_MODE="@enable_configfile_mask@" # 0600
 # started with every configuration, and the daemons whose files mgmtd reads
 # (python/mgmt_backends.py)
 MGMT_ALWAYS_STARTED="@MGMT_ALWAYS_STARTED@" # mgmtd zebra staticd
-MGMT_OWNED_FILES="@MGMT_OWNED_FILES@" # zebra staticd
+MGMT_OWNED_FILES="@MGMT_OWNED_FILES@" # the daemons marked "owned" there
 
 # ORDER MATTERS FOR $DAEMONS!
 # - keep zebra first
