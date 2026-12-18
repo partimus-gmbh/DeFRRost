@@ -64,6 +64,8 @@ GW = "10.0.100.1"
 
 T20 = {MODULE: {"l3vpn": [{"name": "T20", "vrf": "t20"}]}}
 RELOAD = "/usr/lib/frr/frr-reload.py"
+# what frr-reload --test says of mgmtd's share of the file, whatever it holds
+SHARE_REPLACED = "mgmtd's share of the file is replaced whole"
 
 EXPECTED = {
     MODULE: {
@@ -1675,7 +1677,7 @@ def test_frr_reload(tgen):
         return out
 
     out = reload("test", with_section(text, new))
-    assert "YANG Section To Load" in out, out
+    assert SHARE_REPLACED in out and "YANG Section To Load" not in out, out
     assert {MODULE: services(r1)} == EXPECTED
 
     # staticd reads the vrf of every l3vpn: a reload of staticd alone cannot
@@ -1693,7 +1695,7 @@ def test_frr_reload(tgen):
     assert "YANG Section To Load" not in out, out
 
     out = reload("test", text + "\n")
-    assert "YANG Section To Load" in out, out
+    assert SHARE_REPLACED in out and "YANG Section To Load" not in out, out
     assert {MODULE: services(r1)} == new
     reload("reload", text + "\n")
     assert services(r1) == {}
@@ -1710,8 +1712,9 @@ def test_frr_reload(tgen):
 def test_frr_reload_strings_as_written(tgen):
     """Only an identity may name its module or not: a string that starts
     with the name of its module is another string than the one without
-    it, and the preview finds the change. The same section finds nothing.
-    The string is only previewed: a VRF device cannot have the name."""
+    it. The preview does not compare mgmtd's share: it says the share is
+    replaced whole. The string is only previewed: a VRF device cannot have
+    the name."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     plain = copy(EXPECTED)
@@ -1732,7 +1735,7 @@ def test_frr_reload_strings_as_written(tgen):
     reload("reload", plain)
     assert {MODULE: services(r1)} == plain
     out = reload("test", prefixed)
-    assert "YANG Section To Load" in out, out
+    assert SHARE_REPLACED in out and "YANG Section To Load" not in out, out
     out = reload("test", plain)
     assert "YANG Section To Load" not in out, out
 
