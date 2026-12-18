@@ -48,8 +48,37 @@ from lib.common_config import (
     delete_address_on_interface,
 )
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok, edits_ok
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+# r1's BGP: the instance of l3vpn default
+R1_BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+FABRIC = R1_BGP + "/address-family/link-state/distribute-fabric-topology"
+
+
+def r1_bgp_tree():
+    "r1's BGP as its file gives it (the YANG section behind `yang-config json`)."
+    with open(os.path.join(CWD, "r1/frr.conf")) as lines:
+        text = lines.read()
+    marker = "yang-config json"
+    tree, _ = json.JSONDecoder().raw_decode(
+        text[text.index(marker) + len(marker) :].lstrip()
+    )
+    for l3vpn in tree["frr-services:services"]["l3vpn"]:
+        if l3vpn["name"] == "default":
+            return l3vpn["frr-bgp:bgp"]
+    raise AssertionError("r1/frr.conf has no BGP of l3vpn default")
+
+
+def r1_bgp_merge(r1, bgp):
+    "Merge bgp, a tree of the BGP of r1's l3vpn default, into r1's running."
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
+    )
 
 
 def _normalize_bgp_ls_link_ifindex(data):
@@ -119,10 +148,19 @@ def count_node_nlris(data, bgp_router_id, asn=None):
     if "routes" in data:
         for nlri_key, route_list in data["routes"].items():
             all_routes.extend(route_list)
-    nodes = [r for r in all_routes if r.get("nlri", {}).get("nlriType") == "node" and
-             r.get("nlri", {}).get("localNodeDescriptors", {}).get("bgpRouterId") == bgp_router_id]
+    nodes = [
+        r
+        for r in all_routes
+        if r.get("nlri", {}).get("nlriType") == "node"
+        and r.get("nlri", {}).get("localNodeDescriptors", {}).get("bgpRouterId")
+        == bgp_router_id
+    ]
     if asn is not None:
-        nodes = [r for r in nodes if r.get("nlri", {}).get("localNodeDescriptors", {}).get("asn") == asn]
+        nodes = [
+            r
+            for r in nodes
+            if r.get("nlri", {}).get("localNodeDescriptors", {}).get("asn") == asn
+        ]
     return nodes
 
 
@@ -144,11 +182,21 @@ def count_link_nlris(data, local_bgp_router_id, remote_bgp_router_id=None):
         for nlri_key, route_list in data["routes"].items():
             all_routes.extend(route_list)
 
-    links = [r for r in all_routes if r.get("nlri", {}).get("nlriType") == "link" and
-             r.get("nlri", {}).get("localNodeDescriptors", {}).get("bgpRouterId") == local_bgp_router_id]
+    links = [
+        r
+        for r in all_routes
+        if r.get("nlri", {}).get("nlriType") == "link"
+        and r.get("nlri", {}).get("localNodeDescriptors", {}).get("bgpRouterId")
+        == local_bgp_router_id
+    ]
 
     if remote_bgp_router_id is not None:
-        links = [r for r in links if r.get("nlri", {}).get("remoteNodeDescriptors", {}).get("bgpRouterId") == remote_bgp_router_id]
+        links = [
+            r
+            for r in links
+            if r.get("nlri", {}).get("remoteNodeDescriptors", {}).get("bgpRouterId")
+            == remote_bgp_router_id
+        ]
 
     return links
 
@@ -171,11 +219,23 @@ def count_prefix_nlris(data, bgp_router_id, prefix=None):
         for nlri_key, route_list in data["routes"].items():
             all_routes.extend(route_list)
 
-    prefixes = [r for r in all_routes if r.get("nlri", {}).get("nlriType") in ["ipv4Prefix", "ipv6Prefix"] and
-                r.get("nlri", {}).get("localNodeDescriptors", {}).get("bgpRouterId") == bgp_router_id]
+    prefixes = [
+        r
+        for r in all_routes
+        if r.get("nlri", {}).get("nlriType") in ["ipv4Prefix", "ipv6Prefix"]
+        and r.get("nlri", {}).get("localNodeDescriptors", {}).get("bgpRouterId")
+        == bgp_router_id
+    ]
 
     if prefix is not None:
-        prefixes = [r for r in prefixes if r.get("nlri", {}).get("prefixDescriptors", {}).get("ipReachabilityInformation") == prefix]
+        prefixes = [
+            r
+            for r in prefixes
+            if r.get("nlri", {})
+            .get("prefixDescriptors", {})
+            .get("ipReachabilityInformation")
+            == prefix
+        ]
 
     return prefixes
 
@@ -203,13 +263,17 @@ def count_all_nlris_by_type(data):
 
     nodes = [r for r in all_routes if r.get("nlri", {}).get("nlriType") == "node"]
     links = [r for r in all_routes if r.get("nlri", {}).get("nlriType") == "link"]
-    prefixes = [r for r in all_routes if r.get("nlri", {}).get("nlriType") in ["ipv4Prefix", "ipv6Prefix"]]
+    prefixes = [
+        r
+        for r in all_routes
+        if r.get("nlri", {}).get("nlriType") in ["ipv4Prefix", "ipv6Prefix"]
+    ]
 
     return {
-        'nodes': len(nodes),
-        'links': len(links),
-        'prefixes': len(prefixes),
-        'total': len(nodes) + len(links) + len(prefixes)
+        "nodes": len(nodes),
+        "links": len(links),
+        "prefixes": len(prefixes),
+        "total": len(nodes) + len(links) + len(prefixes),
     }
 
 
@@ -235,10 +299,10 @@ def count_router_nlris(data, bgp_router_id, asn=None):
     prefixes = count_prefix_nlris(data, bgp_router_id)
 
     return {
-        'nodes': len(nodes),
-        'links': len(links),
-        'prefixes': len(prefixes),
-        'total': len(nodes) + len(links) + len(prefixes)
+        "nodes": len(nodes),
+        "links": len(links),
+        "prefixes": len(prefixes),
+        "total": len(nodes) + len(links) + len(prefixes),
     }
 
 
@@ -246,11 +310,11 @@ def build_topo(tgen):
     """Build test topology with rr collector and iBGP/eBGP peer pairs."""
 
     # Create 5 routers
-    tgen.add_router("rr")   # BGP-LS speaker (route reflector)
-    tgen.add_router("r1")   # AS65001
-    tgen.add_router("r2")   # AS65001
-    tgen.add_router("r3")   # AS65002
-    tgen.add_router("r4")   # AS65003
+    tgen.add_router("rr")  # BGP-LS speaker (route reflector)
+    tgen.add_router("r1")  # AS65001
+    tgen.add_router("r2")  # AS65001
+    tgen.add_router("r3")  # AS65002
+    tgen.add_router("r4")  # AS65003
 
     # Create point-to-point switches for RR connections
     # rr to r1 (10.255.1.0/30)
@@ -292,7 +356,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -348,7 +412,7 @@ def test_bgp_ls_nlris():
         expected,
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
-    assertmsg = 'BGP-LS NLRIs do not match expected output'
+    assertmsg = "BGP-LS NLRIs do not match expected output"
     assert result is None, assertmsg
 
     logger.info("All NLRIs verified successfully")
@@ -379,19 +443,24 @@ def test_bgp_router_id_unset_reset():
 
         # Store counts for error reporting
         check_r1_nlris_present.last_counts = {
-            "r1_nodes": r1_counts['nodes'],
-            "r1_links": r1_counts['links'],
-            "r1_prefixes": r1_counts['prefixes'],
-            "r1_total": r1_counts['total'],
-            "total_nodes": total_counts['nodes'],
-            "total_links": total_counts['links'],
-            "total_prefixes": total_counts['prefixes'],
-            "total_nlris": total_counts['total']
+            "r1_nodes": r1_counts["nodes"],
+            "r1_links": r1_counts["links"],
+            "r1_prefixes": r1_counts["prefixes"],
+            "r1_total": r1_counts["total"],
+            "total_nodes": total_counts["nodes"],
+            "total_links": total_counts["links"],
+            "total_prefixes": total_counts["prefixes"],
+            "total_nlris": total_counts["total"],
         }
 
         # r1 should have: 1 node, 2 links, 11 prefixes
         # Total should have: 54 NLRIs
-        if r1_counts['nodes'] == 1 and r1_counts['links'] == 2 and r1_counts['prefixes'] == 11 and total_counts['total'] == 54:
+        if (
+            r1_counts["nodes"] == 1
+            and r1_counts["links"] == 2
+            and r1_counts["prefixes"] == 11
+            and total_counts["total"] == 54
+        ):
             return True
         return False
 
@@ -411,14 +480,12 @@ def test_bgp_router_id_unset_reset():
 
     # Step 2: Unset BGP router-id on r1
     logger.info("Step 2: Unsetting BGP router-id on r1")
-    r1.vtysh_cmd("""
-        configure terminal
-        router bgp 65001
-        no bgp router-id
-    """)
+    edit_ok(r1, "delete", R1_BGP + "/router-id")
 
     # Step 3: Verify NLRIs are re-advertised with zebra-provided router-id (10.1.1.1)
-    logger.info("Step 3: Verifying r1 NLRIs are re-advertised with zebra router-id 10.1.1.1")
+    logger.info(
+        "Step 3: Verifying r1 NLRIs are re-advertised with zebra router-id 10.1.1.1"
+    )
 
     def check_r1_nlris_with_zebra_id():
         output = rr.vtysh_cmd("show bgp link-state link-state json")
@@ -435,21 +502,24 @@ def test_bgp_router_id_unset_reset():
 
         # Store counts for error reporting
         check_r1_nlris_with_zebra_id.last_counts = {
-            "old_id_total": old_counts['total'],
-            "zebra_id_nodes": zebra_counts['nodes'],
-            "zebra_id_links": zebra_counts['links'],
-            "zebra_id_prefixes": zebra_counts['prefixes'],
-            "zebra_id_total": zebra_counts['total'],
-            "total_nlris": total_counts['total'],
-            "expected_total": check_r1_nlris_present.last_counts['total_nlris']
+            "old_id_total": old_counts["total"],
+            "zebra_id_nodes": zebra_counts["nodes"],
+            "zebra_id_links": zebra_counts["links"],
+            "zebra_id_prefixes": zebra_counts["prefixes"],
+            "zebra_id_total": zebra_counts["total"],
+            "total_nlris": total_counts["total"],
+            "expected_total": check_r1_nlris_present.last_counts["total_nlris"],
         }
 
         # Old router-id should have no NLRIs, zebra router-id should have all r1's NLRIs
-        if (old_counts['total'] == 0 and
-            zebra_counts['nodes'] == 1 and
-            zebra_counts['links'] == 2 and
-            zebra_counts['prefixes'] == 11 and
-            total_counts['total'] == check_r1_nlris_present.last_counts['total_nlris']):
+        if (
+            old_counts["total"] == 0
+            and zebra_counts["nodes"] == 1
+            and zebra_counts["links"] == 2
+            and zebra_counts["prefixes"] == 11
+            and total_counts["total"]
+            == check_r1_nlris_present.last_counts["total_nlris"]
+        ):
             return True
         return False
 
@@ -468,14 +538,12 @@ def test_bgp_router_id_unset_reset():
 
     # Step 4: Reconfigure BGP router-id on r1
     logger.info("Step 4: Reconfiguring BGP router-id to 1.1.1.1 on r1")
-    r1.vtysh_cmd("""
-        configure terminal
-        router bgp 65001
-        bgp router-id 1.1.1.1
-    """)
+    edit_ok(r1, "merge", R1_BGP, {"frr-bgp:bgp": {"router-id": "1.1.1.1"}})
 
     # Step 5: Verify NLRIs are re-advertised with configured router-id (1.1.1.1)
-    logger.info("Step 5: Verifying r1 NLRIs are re-advertised with configured router-id 1.1.1.1")
+    logger.info(
+        "Step 5: Verifying r1 NLRIs are re-advertised with configured router-id 1.1.1.1"
+    )
 
     def check_r1_nlris_with_configured_id():
         output = rr.vtysh_cmd("show bgp link-state link-state json")
@@ -492,20 +560,22 @@ def test_bgp_router_id_unset_reset():
 
         # Store counts for error reporting
         check_r1_nlris_with_configured_id.last_counts = {
-            "zebra_id_total": zebra_counts['total'],
-            "configured_id_nodes": configured_counts['nodes'],
-            "configured_id_links": configured_counts['links'],
-            "configured_id_prefixes": configured_counts['prefixes'],
-            "configured_id_total": configured_counts['total'],
-            "total_nlris": total_counts['total']
+            "zebra_id_total": zebra_counts["total"],
+            "configured_id_nodes": configured_counts["nodes"],
+            "configured_id_links": configured_counts["links"],
+            "configured_id_prefixes": configured_counts["prefixes"],
+            "configured_id_total": configured_counts["total"],
+            "total_nlris": total_counts["total"],
         }
 
         # Zebra router-id should have no NLRIs, configured router-id should have all r1's NLRIs
-        if (zebra_counts['total'] == 0 and
-            configured_counts['nodes'] == 1 and
-            configured_counts['links'] == 2 and
-            configured_counts['prefixes'] == 11 and
-            total_counts['total'] == 54):
+        if (
+            zebra_counts["total"] == 0
+            and configured_counts["nodes"] == 1
+            and configured_counts["links"] == 2
+            and configured_counts["prefixes"] == 11
+            and total_counts["total"] == 54
+        ):
             return True
         return False
 
@@ -532,7 +602,9 @@ def test_bgp_router_id_unset_reset():
         expected,
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
-    assertmsg = 'BGP-LS NLRIs do not match expected baseline output after router-id reset'
+    assertmsg = (
+        "BGP-LS NLRIs do not match expected baseline output after router-id reset"
+    )
     assert result is None, assertmsg
 
     logger.info("BGP router-id unset/reset test completed successfully")
@@ -580,10 +652,7 @@ def test_bgp_asn_unset_reset():
 
     # Step 2: Remove BGP instance on r1
     logger.info("Step 2: Removing BGP instance (unsetting ASN) on r1")
-    r1.vtysh_cmd("""
-        configure terminal
-        no router bgp 65001
-    """)
+    edit_ok(r1, "delete", R1_BGP)
 
     # Step 3: Verify all NLRIs from r1 are withdrawn
     logger.info("Step 3: Verifying r1 NLRIs are withdrawn from rr")
@@ -614,26 +683,7 @@ def test_bgp_asn_unset_reset():
 
     # Step 4: Reconfigure BGP with full config on r1
     logger.info("Step 4: Reconfiguring BGP with ASN on r1")
-    r1.vtysh_cmd("""
-        configure terminal
-        router bgp 65001
-        bgp router-id 1.1.1.1
-        no bgp ebgp-requires-policy
-        no bgp default ipv4-unicast
-        neighbor 172.16.1.2 remote-as 65001
-        neighbor 172.16.1.2 update-source r1-eth1
-        neighbor 10.255.1.2 remote-as 65000
-        address-family ipv4 unicast
-         neighbor 172.16.1.2 activate
-         redistribute local
-         redistribute connected
-         redistribute static
-        exit-address-family
-        address-family link-state link-state
-         distribute bgp-fabric-link-state
-         neighbor 10.255.1.2 activate
-        exit-address-family
-    """)
+    r1_bgp_merge(r1, r1_bgp_tree())
 
     # Step 5: Verify all NLRIs from r1 are re-advertised
     logger.info("Step 5: Verifying r1 NLRIs are re-advertised to rr")
@@ -656,7 +706,9 @@ def test_bgp_asn_unset_reset():
         expected,
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
-    assertmsg = 'BGP-LS NLRIs do not match expected baseline output after router-id reset'
+    assertmsg = (
+        "BGP-LS NLRIs do not match expected baseline output after router-id reset"
+    )
     assert result is None, assertmsg
 
     logger.info("BGP ASN unset/reset test completed successfully")
@@ -700,11 +752,7 @@ def test_bgp_session_teardown_restore():
 
     # Step 2: Tear down BGP session with r2
     logger.info("Step 2: Tearing down BGP session on r1 with r2")
-    r1.vtysh_cmd("""
-        configure terminal
-        router bgp 65001
-        no neighbor 172.16.1.2
-    """)
+    edit_ok(r1, "delete", R1_BGP + "/neighbor[address='172.16.1.2']")
 
     # Step 3: Verify link NLRI is withdrawn
     logger.info("Step 3: Verifying r1-r2 link NLRI is withdrawn from rr")
@@ -732,15 +780,8 @@ def test_bgp_session_teardown_restore():
 
     # Step 4: Restore BGP session with r2
     logger.info("Step 4: Restoring BGP session on r1 with r2")
-    r1.vtysh_cmd("""
-        configure terminal
-        router bgp 65001
-        neighbor 172.16.1.2 remote-as 65001
-        neighbor 172.16.1.2 update-source r1-eth1
-        address-family ipv4 unicast
-         neighbor 172.16.1.2 activate
-        exit-address-family
-    """)
+    neighbor = [n for n in r1_bgp_tree()["neighbor"] if n["address"] == "172.16.1.2"]
+    r1_bgp_merge(r1, {"neighbor": neighbor})
 
     # Step 5: Verify link NLRI is re-advertised
     logger.info("Step 5: Verifying r1-r2 link NLRI is re-advertised to rr")
@@ -763,7 +804,9 @@ def test_bgp_session_teardown_restore():
         expected,
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
-    assertmsg = 'BGP-LS NLRIs do not match expected baseline output after router-id reset'
+    assertmsg = (
+        "BGP-LS NLRIs do not match expected baseline output after router-id reset"
+    )
     assert result is None, assertmsg
 
     logger.info("BGP session teardown/restore test completed successfully")
@@ -807,10 +850,12 @@ def test_prefix_removal_restore():
 
     # Step 2: Remove static prefix
     logger.info("Step 2: Removing static prefix 192.0.2.0/24 on r1")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         no ip route 192.0.2.0/24 Null0
-    """)
+    """
+    )
 
     # Step 3: Verify prefix NLRI is withdrawn
     logger.info("Step 3: Verifying prefix NLRI is withdrawn from rr")
@@ -838,10 +883,12 @@ def test_prefix_removal_restore():
 
     # Step 4: Restore static prefix
     logger.info("Step 4: Restoring static prefix 192.0.2.0/24 on r1")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         ip route 192.0.2.0/24 Null0
-    """)
+    """
+    )
 
     # Step 5: Verify prefix NLRI is re-advertised
     logger.info("Step 5: Verifying prefix NLRI is re-advertised to rr")
@@ -864,7 +911,9 @@ def test_prefix_removal_restore():
         expected,
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
-    assertmsg = 'BGP-LS NLRIs do not match expected baseline output after router-id reset'
+    assertmsg = (
+        "BGP-LS NLRIs do not match expected baseline output after router-id reset"
+    )
     assert result is None, assertmsg
 
     logger.info("Prefix removal/restore test completed successfully")
@@ -959,7 +1008,9 @@ def test_loopback_address_unset_restore():
         expected,
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
-    assertmsg = 'BGP-LS NLRIs do not match expected baseline output after router-id reset'
+    assertmsg = (
+        "BGP-LS NLRIs do not match expected baseline output after router-id reset"
+    )
     assert result is None, assertmsg
 
     logger.info("Loopback address unset/restore test completed successfully")
@@ -1003,11 +1054,13 @@ def test_link_down_restore():
 
     # Step 2: Shut down interface r1-eth1
     logger.info("Step 2: Shutting down interface r1-eth1 on r1")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         interface r1-eth1
         shutdown
-    """)
+    """
+    )
 
     # Step 3: Verify link NLRI is withdrawn
     logger.info("Step 3: Verifying r1-r2 link NLRI is withdrawn from rr")
@@ -1035,11 +1088,13 @@ def test_link_down_restore():
 
     # Step 4: Bring up interface r1-eth1
     logger.info("Step 4: Bringing up interface r1-eth1 on r1")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         interface r1-eth1
          no shutdown
-    """)
+    """
+    )
 
     # Step 5: Verify link NLRI is re-advertised
     logger.info("Step 5: Verifying r1-r2 link NLRI is re-advertised to rr")
@@ -1062,7 +1117,9 @@ def test_link_down_restore():
         expected,
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
-    assertmsg = 'BGP-LS NLRIs do not match expected baseline output after router-id reset'
+    assertmsg = (
+        "BGP-LS NLRIs do not match expected baseline output after router-id reset"
+    )
     assert result is None, assertmsg
 
     logger.info("Link down/restore test completed successfully")
@@ -1095,7 +1152,9 @@ def test_static_route_removal_restore():
                 all_routes.extend(route_list)
 
         # Count all ipv4Prefix NLRIs
-        ipv4_prefixes = [r for r in all_routes if r.get("nlri", {}).get("nlriType") == "ipv4Prefix"]
+        ipv4_prefixes = [
+            r for r in all_routes if r.get("nlri", {}).get("nlriType") == "ipv4Prefix"
+        ]
         return len(ipv4_prefixes)
 
     baseline_count = get_ipv4_prefix_count()
@@ -1103,10 +1162,12 @@ def test_static_route_removal_restore():
 
     # Step 2: Remove static route
     logger.info("Step 2: Removing static route 192.0.2.0/24 on r1")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         no ip route 192.0.2.0/24 Null0
-    """)
+    """
+    )
 
     # Step 3: Verify ipv4Prefix count drops by 2
     logger.info("Step 3: Verifying ipv4Prefix count drops by 2")
@@ -1134,10 +1195,12 @@ def test_static_route_removal_restore():
 
     # Step 4: Restore static route
     logger.info("Step 4: Restoring static route 192.0.2.0/24 on r1")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
         ip route 192.0.2.0/24 Null0
-    """)
+    """
+    )
 
     # Step 5: Verify ipv4Prefix count is restored
     logger.info("Step 5: Verifying ipv4Prefix count is restored")
@@ -1173,10 +1236,239 @@ def test_static_route_removal_restore():
         expected,
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
-    assertmsg = 'BGP-LS NLRIs do not match expected baseline output after router-id reset'
+    assertmsg = (
+        "BGP-LS NLRIs do not match expected baseline output after router-id reset"
+    )
     assert result is None, assertmsg
 
     logger.info("Static route removal/restore test completed successfully")
+
+
+def r1_nlri_identifiers(rr):
+    """The BGP-LS identifier of each of r1's NLRIs (router-id 1.1.1.1) in
+    rr's table, by its NLRI string."""
+    data = json.loads(rr.vtysh_cmd("show bgp link-state link-state json"))
+    found = {}
+    for key, paths in data.get("routes", {}).items():
+        for path in paths:
+            nlri = path.get("nlri", {})
+            local = nlri.get("localNodeDescriptors", {})
+            if local.get("bgpRouterId") == "1.1.1.1":
+                found[key] = nlri.get("identifier")
+    return found
+
+
+def r1_exports(rr, identifier):
+    """A check: r1's whole topology (1 node, 2 links, 11 prefixes) in rr's
+    table, every NLRI with identifier; with identifier None, none of r1's
+    NLRIs."""
+
+    def check():
+        found = r1_nlri_identifiers(rr)
+        if identifier is None:
+            return None if not found else "%d NLRIs of r1 left" % len(found)
+        if len(found) != 14:
+            return "%d NLRIs of r1, want 14" % len(found)
+        other = {k: v for k, v in found.items() if v != identifier}
+        return (
+            None
+            if not other
+            else "identifiers other than %d: %s"
+            % (
+                identifier,
+                other,
+            )
+        )
+
+    return check
+
+
+def expect_exports(rr, identifier, what):
+    "Wait until rr has r1's topology with identifier (None: none of it)."
+    _, result = topotest.run_and_expect(r1_exports(rr, identifier), None, 60, 1)
+    assert result is None, "%s: %s" % (what, result)
+
+
+def test_fabric_topology_states():
+    """Each state of distribute-fabric-topology on r1, as rr sees it: on with
+    the instance-id unset (identifier 0), set, changed, deleted; enabled
+    false while an instance-id is written, true again, deleted (its default,
+    false); the container deleted; and a restart of r1's bgpd, which takes
+    mgmtd's running with an instance-id."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    rr = tgen.gears["rr"]
+    r1 = tgen.gears["r1"]
+
+    expect_exports(rr, 0, "baseline: on, instance-id unset")
+
+    edit_ok(r1, "merge", FABRIC, {"distribute-fabric-topology": {"instance-id": "100"}})
+    expect_exports(rr, 100, "instance-id 100")
+
+    edit_ok(r1, "merge", FABRIC, {"distribute-fabric-topology": {"instance-id": "200"}})
+    expect_exports(rr, 200, "instance-id changed to 200")
+
+    edit_ok(r1, "delete", FABRIC + "/instance-id")
+    expect_exports(rr, 0, "instance-id deleted")
+
+    edit_ok(
+        r1,
+        "merge",
+        FABRIC,
+        {"distribute-fabric-topology": {"enabled": False, "instance-id": "100"}},
+    )
+    expect_exports(rr, None, "enabled false with instance-id 100")
+
+    edit_ok(r1, "merge", FABRIC, {"distribute-fabric-topology": {"enabled": True}})
+    expect_exports(rr, 100, "enabled true again, instance-id 100 kept")
+
+    edit_ok(r1, "delete", FABRIC + "/enabled")
+    expect_exports(rr, None, "enabled deleted")
+
+    edit_ok(r1, "merge", FABRIC, {"distribute-fabric-topology": {"enabled": True}})
+    expect_exports(rr, 100, "enabled true after its deletion")
+
+    edit_ok(r1, "delete", FABRIC)
+    expect_exports(rr, None, "the container deleted")
+
+    edit_ok(
+        r1,
+        "merge",
+        FABRIC,
+        {"distribute-fabric-topology": {"enabled": True, "instance-id": "300"}},
+    )
+    expect_exports(rr, 300, "on with instance-id 300 in one commit")
+
+    r1.net.killRouterDaemons(["bgpd"])
+    expect_exports(rr, None, "r1's bgpd stopped")
+    r1.net.startRouterDaemons(["bgpd"])
+    expect_exports(rr, 300, "r1's bgpd started again")
+
+    # back to the file's state for the modules after this one
+    edit_ok(r1, "delete", FABRIC + "/instance-id")
+    expect_exports(rr, 0, "instance-id deleted after the restart")
+
+
+IPV4_UNICAST = R1_BGP + "/address-family/ipv4-unicast"
+
+
+def r1_topology(rr):
+    """r1's NLRIs in rr's table: the count of its node and link NLRIs, the
+    set of its prefixes and the set of identifiers of all of them."""
+    data = json.loads(rr.vtysh_cmd("show bgp link-state link-state json"))
+    others, prefixes, identifiers = 0, set(), set()
+    for paths in data.get("routes", {}).values():
+        for path in paths:
+            nlri = path.get("nlri", {})
+            if nlri.get("localNodeDescriptors", {}).get("bgpRouterId") != "1.1.1.1":
+                continue
+            identifiers.add(nlri.get("identifier"))
+            if nlri.get("nlriType") in ("ipv4Prefix", "ipv6Prefix"):
+                prefixes.add(
+                    nlri.get("prefixDescriptors", {}).get("ipReachabilityInformation")
+                )
+            else:
+                others += 1
+    return others, prefixes, identifiers
+
+
+def expect_prefixes(rr, want, what):
+    """Wait until rr has r1's node, its two links and exactly the prefixes
+    of want, every NLRI with identifier 0."""
+
+    def check():
+        others, prefixes, identifiers = r1_topology(rr)
+        if others != 3 or prefixes != want or identifiers != {0}:
+            return "%d node and link NLRIs, identifiers %s, extra %s, missing %s" % (
+                others,
+                identifiers,
+                sorted(prefixes - want),
+                sorted(want - prefixes),
+            )
+        return None
+
+    _, result = topotest.run_and_expect(check, None, 60, 1)
+    assert result is None, "%s: %s" % (what, result)
+
+
+def expect_r1_route(r1, prefix, present):
+    "Wait until r1's IPv4 unicast table has prefix (present) or has it not."
+
+    def check():
+        data = json.loads(r1.vtysh_cmd("show bgp ipv4 unicast %s json" % prefix))
+        return bool(data.get("paths")) == present
+
+    success, _ = topotest.run_and_expect(check, True, 30, 1)
+    assert success, "r1: %s %s" % (prefix, "missing" if present else "still there")
+
+
+def test_fabric_enabled_with_removals_in_one_commit():
+    """A route of r1 removed in the commit that enables
+    distribute-fabric-topology is not exported: a network, an aggregate and
+    the redistribution of static routes, each removed in one commit with
+    enabled true."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    rr = tgen.gears["rr"]
+    r1 = tgen.gears["r1"]
+
+    expect_exports(rr, 0, "baseline: on, instance-id unset")
+    _, baseline, _ = r1_topology(rr)
+    assert "192.0.2.0/24" in baseline, "baseline: no 192.0.2.0/24 of r1"
+    removals = [
+        (
+            "network 198.51.100.0/24",
+            "198.51.100.0/24",
+            {"ipv4-unicast": {"network": [{"prefix": "198.51.100.0/24"}]}},
+            IPV4_UNICAST + "/network[prefix='198.51.100.0/24']",
+        ),
+        (
+            "aggregate 192.0.0.0/16",
+            "192.0.0.0/16",
+            {"ipv4-unicast": {"aggregate": [{"prefix": "192.0.0.0/16"}]}},
+            IPV4_UNICAST + "/aggregate[prefix='192.0.0.0/16']",
+        ),
+    ]
+    for what, prefix, added, xpath in removals:
+        edit_ok(r1, "merge", FABRIC, {"distribute-fabric-topology": {"enabled": False}})
+        expect_exports(rr, None, "%s: enabled false" % what)
+        edit_ok(r1, "merge", IPV4_UNICAST, added)
+        expect_r1_route(r1, prefix, True)
+        edits_ok(
+            r1,
+            [
+                ("delete", xpath, None),
+                ("merge", FABRIC, {"distribute-fabric-topology": {"enabled": True}}),
+            ],
+        )
+        expect_r1_route(r1, prefix, False)
+        expect_prefixes(rr, baseline, "%s removed while enabled" % what)
+
+    redistribute = IPV4_UNICAST + "/redistribute[protocol='static']"
+    edit_ok(r1, "merge", FABRIC, {"distribute-fabric-topology": {"enabled": False}})
+    expect_exports(rr, None, "redistribute static: enabled false")
+    edits_ok(
+        r1,
+        [
+            ("delete", redistribute, None),
+            ("merge", FABRIC, {"distribute-fabric-topology": {"enabled": True}}),
+        ],
+    )
+    expect_r1_route(r1, "192.0.2.0/24", False)
+    expect_prefixes(
+        rr, baseline - {"192.0.2.0/24"}, "redistribute static removed while enabled"
+    )
+
+    # back to the file's state
+    edit_ok(
+        r1,
+        "merge",
+        IPV4_UNICAST,
+        {"ipv4-unicast": {"redistribute": [{"protocol": "static"}]}},
+    )
+    expect_exports(rr, 0, "redistribute static again")
 
 
 if __name__ == "__main__":

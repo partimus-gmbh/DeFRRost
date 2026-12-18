@@ -44,10 +44,14 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib import topotest
+from lib import exabgp6_peer, topotest
 from lib.topogen import get_topogen
 
 from irb_edge_common import (
+    ip_vrf,
+    set_dad,
+    bgp_merge,
+    classic_bgpd,
     config,
     HOSTS,
     LEAF_LO,
@@ -57,6 +61,7 @@ from irb_edge_common import (
     check_type2,
     check_vteps,
     edit_ok,
+    keep_bgp,
     expect,
     host_mac,
     host_ports,
@@ -138,11 +143,17 @@ def _tgen():
 # the injector: ExaBGP 6
 #
 
+# The injector session's hold time, both ends: the malformed-route tests
+# count the session's connections, a stall of the runner must not add one
+# (lib/exabgp6_peer.py).
+INJ_HOLD = exabgp6_peer.HOLD
+
 EXABGP6_CONF = """neighbor 10.20.1.2 {
 	router-id %s;
 	local-address %s;
 	local-as 65000;
 	peer-as 65000;
+	hold-time %d;
 	family {
 		l2vpn evpn;
 	}
@@ -150,6 +161,7 @@ EXABGP6_CONF = """neighbor 10.20.1.2 {
 """ % (
     INJ_IP,
     INJ_IP,
+    INJ_HOLD,
 )
 
 # root in the namespace, no command line socket, no listener: bgpd of the
@@ -225,7 +237,26 @@ def check_injected_gone(leaf2):
 
 def injector_peer(leaf2):
     """The injector as iBGP neighbor of leaf2, configured again each time: a
-    bgpd restarted from frr.conf has lost it."""
+    classic bgpd restarted from frr.conf has lost it."""
+    if not classic_bgpd():
+        bgp_merge(
+            leaf2,
+            {
+                "neighbor": [
+                    {
+                        "address": INJ_IP,
+                        "remote-as": 65000,
+                        "transport": {"passive-mode": True},
+                        "timers": {
+                            "keepalive": exabgp6_peer.KEEPALIVE,
+                            "holdtime": INJ_HOLD,
+                        },
+                        "address-family": {"l2vpn-evpn": {"admin-state": "enable"}},
+                    }
+                ]
+            },
+        )
+        return
     config(
         leaf2,
         "\n".join(
@@ -234,7 +265,8 @@ def injector_peer(leaf2):
                 "router bgp 65000",
                 " neighbor %s remote-as 65000" % INJ_IP,
                 " neighbor %s passive" % INJ_IP,
-                " neighbor %s timers 3 10" % INJ_IP,
+                " neighbor %s timers %d %d"
+                % (INJ_IP, exabgp6_peer.KEEPALIVE, INJ_HOLD),
                 " address-family l2vpn evpn",
                 "  neighbor %s activate" % INJ_IP,
             ]
@@ -433,6 +465,9 @@ def l3vni(leaf, vni=4000):
     vni_map(leaf, vni)
     leaf.cmd_raises("bridge vlan add vid %d dev bridge self" % vni)
     add_svi(leaf, vni, "02:be:ef:00:%02x:a0" % (2 if leaf.name == "leaf2" else 1))
+    if not classic_bgpd():
+        ip_vrf(leaf, vni)
+        return
     config(
         leaf,
         "\n".join(
@@ -701,6 +736,13 @@ def fdb_nhid(leaf, mac):
 
 
 DAD_BGP = "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
+
+
+def dad_freeze_value(freeze):
+    "A freeze of the classic command as frr-services has it."
+    return freeze if freeze in (None, "permanent") else int(freeze)
+
+
 # the address h2 moves a MAC with when the test's own address must stay unknown
 MOVER = "10.0.200.250"
 
@@ -767,7 +809,9 @@ def check_dad_policy(leaf, freeze):
 def dad_freeze(leaf, freeze, old=None):
     """Set the freeze of duplicate address detection, None: take the freeze
     old away (warn only). Back once zebra has the policy."""
-    if freeze is None:
+    if not classic_bgpd():
+        set_dad(leaf, {"freeze": dad_freeze_value(freeze)})
+    elif freeze is None:
         config(leaf, DAD_BGP + "no dup-addr-detection freeze %s\n" % old)
     else:
         config(leaf, DAD_BGP + "dup-addr-detection freeze %s\n" % freeze)
@@ -812,13 +856,24 @@ def freeze_peer_binding(tgen, mac, addr, freeze, bind="peer"):
             return "leaf2 vni 200 %s: %s, expected remote duplicate" % (mac, m)
         return None
 
-    config(
-        leaf2,
-        DAD_BGP
-        + "dup-addr-detection\n"
-        + "dup-addr-detection max-moves 4 time 60\n"
-        + "dup-addr-detection freeze %s\n" % freeze,
-    )
+    if classic_bgpd():
+        config(
+            leaf2,
+            DAD_BGP
+            + "dup-addr-detection\n"
+            + "dup-addr-detection max-moves 4 time 60\n"
+            + "dup-addr-detection freeze %s\n" % freeze,
+        )
+    else:
+        set_dad(
+            leaf2,
+            {
+                "detect": "enable",
+                "max-moves": 4,
+                "detection-time": 60,
+                "freeze": dad_freeze_value(freeze),
+            },
+        )
     expect(check_dad_policy, leaf2, freeze)
     # h2 has the MAC, the peer takes it, ... until frozen as the peer's
     stop_injector()
@@ -865,12 +920,15 @@ def unfreeze_peer_binding(tgen, mac, addr, freeze):
     configured, None for none."""
     leaf2, h2 = tgen.gears["leaf2"], tgen.gears["h2"]
     stop_injector()
-    config(
-        leaf2,
-        DAD_BGP
-        + ("no dup-addr-detection freeze %s\n" % freeze if freeze else "")
-        + "no dup-addr-detection max-moves 4 time 60\n",
-    )
+    if classic_bgpd():
+        config(
+            leaf2,
+            DAD_BGP
+            + ("no dup-addr-detection freeze %s\n" % freeze if freeze else "")
+            + "no dup-addr-detection max-moves 4 time 60\n",
+        )
+    else:
+        set_dad(leaf2, {"freeze": None, "max-moves": None, "detection-time": None})
     for a in (addr, MOVER):
         leaf2.run("ip neigh del %s dev vlan200" % a)
     h2.run("ip neigh flush all")
@@ -939,7 +997,7 @@ def v6_set(leaf, addr):
 
 def v6_set_gone(leaf):
     "The standard layout again, without the IPv6 set of v6_set()."
-    edit_ok(leaf, "replace", ROOT, std_services(leaf.name))
+    edit_ok(leaf, "replace", ROOT, keep_bgp(leaf, std_services(leaf.name)))
     leaf.run("ip link del gw100v6")
     leaf.run("ip addr del %s/64 dev vlan100" % unique_ip6(leaf.name, 100))
 

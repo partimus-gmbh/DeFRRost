@@ -28,6 +28,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok, edits_ok
 
 # Required to instantiate the topology builder class.
 
@@ -128,7 +129,9 @@ def setup_module(module):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -258,18 +261,40 @@ def test_bgp_ipv6_table_step2():
         pytest.skip(tgen.errors)
 
     rr = tgen.gears["rr"]
-    rr.vtysh_cmd(
-        """
-configure terminal
-router bgp 65000
- address-family ipv6 unicast
-  no neighbor fd00:0:2::1 nexthop-local unchanged
-  no neighbor fd00:0:2::2 nexthop-local unchanged
-  no neighbor fd00:0:2::3 nexthop-local unchanged
-  no neighbor fd00:0:2::4 nexthop-local unchanged
-  no neighbor fd00:0:3::5 nexthop-local unchanged
-  no neighbor fd00:0:4::6 nexthop-local unchanged
-"""
+    edits_ok(
+        rr,
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fd00:0:4::6']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fd00:0:3::5']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fd00:0:2::4']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fd00:0:2::3']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fd00:0:2::2']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fd00:0:2::1']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
+                None,
+            ),
+        ],
     )
 
     router_list = tgen.routers().values()
@@ -309,18 +334,71 @@ def test_bgp_ipv6_table_step3():
         pytest.skip(tgen.errors)
 
     rr = tgen.gears["rr"]
-    rr.vtysh_cmd(
-        """
-configure terminal
-router bgp 65000
- address-family ipv6 unicast
-  neighbor fd00:0:2::1 nexthop-local unchanged
-  neighbor fd00:0:2::2 nexthop-local unchanged
-  neighbor fd00:0:2::3 nexthop-local unchanged
-  neighbor fd00:0:2::4 nexthop-local unchanged
-  neighbor fd00:0:3::5 nexthop-local unchanged
-  neighbor fd00:0:4::6 nexthop-local unchanged
-"""
+    edit_ok(
+        rr,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "fd00:0:2::1",
+                                    "address-family": {
+                                        "ipv6-unicast": {
+                                            "link-local-next-hop-unchanged": True
+                                        }
+                                    },
+                                },
+                                {
+                                    "address": "fd00:0:2::2",
+                                    "address-family": {
+                                        "ipv6-unicast": {
+                                            "link-local-next-hop-unchanged": True
+                                        }
+                                    },
+                                },
+                                {
+                                    "address": "fd00:0:2::3",
+                                    "address-family": {
+                                        "ipv6-unicast": {
+                                            "link-local-next-hop-unchanged": True
+                                        }
+                                    },
+                                },
+                                {
+                                    "address": "fd00:0:2::4",
+                                    "address-family": {
+                                        "ipv6-unicast": {
+                                            "link-local-next-hop-unchanged": True
+                                        }
+                                    },
+                                },
+                                {
+                                    "address": "fd00:0:3::5",
+                                    "address-family": {
+                                        "ipv6-unicast": {
+                                            "link-local-next-hop-unchanged": True
+                                        }
+                                    },
+                                },
+                                {
+                                    "address": "fd00:0:4::6",
+                                    "address-family": {
+                                        "ipv6-unicast": {
+                                            "link-local-next-hop-unchanged": True
+                                        }
+                                    },
+                                },
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     router_list = tgen.routers().values()

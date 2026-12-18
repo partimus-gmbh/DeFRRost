@@ -424,6 +424,12 @@ The checks are done automatically in the library call of ``checkRouterRunning``
 changes or extra configuration for topotests is required beside compiling the
 suite with AddressSanitizer enabled.
 
+AddressSanitizer keeps up to 256 MB of freed memory per daemon to catch a use
+after free. Many routers under many parallel workers can run the machine out
+of memory with that. ``--asan-quarantine-mb=MB`` bounds it per daemon (for
+example 32) at the cost of the late uses a smaller quarantine no longer
+catches. Leave the option out, with fewer workers, whenever memory allows.
+
 If a daemon crashed, then the errorlog is checked for AddressSanitizer output.
 If found, then this is added with context (calling test) to
 :file:`/tmp/AddressSanitizer.txt` in Markdown compatible format.

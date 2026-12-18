@@ -59,6 +59,19 @@ else
 	exec 3>/dev/null
 fi
 
+# Libraries the image lacks, shipped with the job (TOPOTEST_USR_LOCAL of
+# pve.sh). Their checksums are part of the configure stamp, so a build
+# cache configured without them (or with others) is configured again.
+USR_LOCAL=
+for t in "$FRR_HOST_DIR"/.topotest-usr-local/*.tar.gz; do
+	[ -e "$t" ] || continue
+	log_info "Unpacking $(basename "$t") under /usr/local..."
+	tar -xzf "$t" -C /usr/local --no-same-owner || \
+		log_fatal "failed to unpack $t"
+	USR_LOCAL+="$(sha256sum < "$t" | cut -d' ' -f1) "
+done
+[ -z "$USR_LOCAL" ] || ldconfig
+
 log_info "Building FRR..."
 
 if [ ! -e configure ]; then
@@ -88,6 +101,7 @@ CONFIGURE_ARGS=(
 	--enable-multipath=256
 	--enable-fpm
 	--enable-rpki
+	--enable-snmp
 	--enable-grpc
 	--enable-scripting
 	--enable-sharpd
@@ -98,7 +112,7 @@ CONFIGURE_ARGS=(
 
 # A build cache configured with other options is configured again, so a
 # changed option list never runs with the binaries of the old one.
-CONFIGURE_STAMP="$(printf '%s\n' "${CONFIGURE_ARGS[@]}" "CC=${CC}" "CFLAGS=${CFLAGS}" "LDFLAGS=${LDFLAGS}")"
+CONFIGURE_STAMP="$(printf '%s\n' "${CONFIGURE_ARGS[@]}" "CC=${CC}" "CFLAGS=${CFLAGS}" "LDFLAGS=${LDFLAGS}" "usr-local=${USR_LOCAL}")"
 
 if [ ! -e Makefile ] || [ "$(cat .topotest-configure 2>/dev/null)" != "${CONFIGURE_STAMP}" ]; then
 	if [ "${TOPOTEST_SANITIZER}" != "0" ]; then

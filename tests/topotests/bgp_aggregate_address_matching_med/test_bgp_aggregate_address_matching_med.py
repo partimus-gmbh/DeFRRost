@@ -23,6 +23,7 @@ from lib.common_config import (
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -54,7 +55,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -91,12 +94,30 @@ def test_aggregate_address_matching_med():
     assert result is None, "Failed to see unsuppressed routes from R2"
 
     step("Change MED for 172.16.255.3/32 from 400 to 300")
-    r1.vtysh_cmd(
-        """
-    configure terminal
-        route-map r2 permit 20
-            set metric 300
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "r2",
+                        "entry": [
+                            {
+                                "sequence": 20,
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 300},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     step("Check if 172.16.255.0/24 aggregated route was created and others suppressed")
@@ -118,12 +139,30 @@ def test_aggregate_address_matching_med():
     assert result is None, "Failed to see unsuppressed routes from R2"
 
     step("Change MED for 172.16.255.3/32 back to 400 from 300")
-    r1.vtysh_cmd(
-        """
-    configure terminal
-        route-map r2 permit 20
-            set metric 400
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "r2",
+                        "entry": [
+                            {
+                                "sequence": 20,
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 400},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
     test_func = functools.partial(_bgp_converge)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=0.5)

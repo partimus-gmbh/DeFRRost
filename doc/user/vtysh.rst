@@ -238,6 +238,9 @@ unprivileged user; alternatively it may leave the file with incorrect owner or
 permissions.
 
 Writing the configuration can be triggered directly by invoking *vtysh -w*.
+
+The configuration of the model-driven modules is saved after the text, behind
+the line ``yang-config json``, see :ref:`md-cli-persistence`.
 This may be useful for scripting. Note this command should be run as either the
 superuser or the FRR user.
 

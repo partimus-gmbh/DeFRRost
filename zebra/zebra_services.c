@@ -29,6 +29,7 @@
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_vrf.h"
+#include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_evpn_adv.h"
@@ -735,7 +736,11 @@ static void zsvc_snapshot_refresh(const char *cause)
 			   cause, darr_len(zsvc_vni_devs), darr_len(zsvc_vlan_svis));
 }
 
-/* The VXLAN devices carrying vni: the first one, and how many there are. */
+/*
+ * The VXLAN devices carrying vni, as zebra_vxlan_vni_carriers() counts them
+ * (every VXLAN device with vni in its VNIs), from the snapshot: the first
+ * one, and how many there are.
+ */
 static const struct zsvc_vni_dev *zsvc_snapshot_find(vni_t vni, unsigned int *count)
 {
 	struct zsvc_vni_dev key = { .vni = vni };
@@ -827,8 +832,9 @@ static void zsvc_vpls_resolve(struct zsvc_vpls *vpls)
 
 	memset(b, 0, sizeof(*b));
 
-	if (darr_len(vpls->domains) != 1) {
-		b->state = darr_len(vpls->domains) ? ZSVC_SVI_AMBIGUOUS : ZSVC_SVI_NO_VXLAN;
+	/* one domain, so a bridge domain is in one or none */
+	if (!darr_len(vpls->domains)) {
+		b->state = ZSVC_SVI_NO_VXLAN;
 		return;
 	}
 	id = vpls->domains[0].vni;
@@ -837,6 +843,7 @@ static void zsvc_vpls_resolve(struct zsvc_vpls *vpls)
 		return;
 	}
 
+	/* the device of the VNI as EVPN binds it (zebra_vxlan_vni_device()) */
 	dev = zsvc_snapshot_find(id, &count);
 	if (count != 1) {
 		b->state = count ? ZSVC_SVI_AMBIGUOUS : ZSVC_SVI_NO_VXLAN;
@@ -2251,9 +2258,117 @@ static void zsvc_settings_changed(void)
 	zsvc_nd_none_check();
 }
 
+static int zsvc_bd_decl_cmp(const void *a, const void *b)
+{
+	const struct zebra_evpn_bd_decl *x = a, *y = b;
+	int r = numcmp(x->vni, y->vni);
+
+	return r ? r : strcmp(x->owner, y->owner);
+}
+
+/* The bridge domains' VNIs of services, sorted, a VNI once (validation refuses two). */
+static struct zebra_evpn_bd_decl *zsvc_bd_decls(const struct lyd_node *services)
+{
+	const struct lyd_node *l3vpn, *vpls, *dom;
+	struct zebra_evpn_bd_decl *bds = NULL, *bd;
+	uint i, n = 0;
+
+	LY_LIST_FOR (services ? lyd_child(services) : NULL, l3vpn) {
+		if (strcmp(l3vpn->schema->name, "l3vpn"))
+			continue;
+		LY_LIST_FOR (lyd_child(l3vpn), vpls) {
+			if (strcmp(vpls->schema->name, "vpls"))
+				continue;
+			LY_LIST_FOR (lyd_child(vpls), dom) {
+				if (strcmp(dom->schema->name, "domain") ||
+				    !yang_dnode_exists(dom, "evpn/vni"))
+					continue;
+				bd = darr_append(bds);
+				memset(bd, 0, sizeof(*bd));
+				bd->vni = yang_dnode_get_uint32(dom, "evpn/vni");
+				snprintfrr(bd->owner, sizeof(bd->owner), "l3vpn %s vpls %s",
+					   yang_dnode_get_string(l3vpn, "name"),
+					   yang_dnode_get_string(vpls, "name"));
+				bd->flood_disable = zsvc_resolve_flooding(dom) ==
+						    ZSVC_FLOOD_DISABLE;
+				bd->subnet = zsvc_resolve_advertise_subnet(dom);
+				strlcpy(bd->vrf, zsvc_l3vpn_vrf(l3vpn, NULL), sizeof(bd->vrf));
+			}
+		}
+	}
+	if (darr_len(bds) > 1)
+		qsort(bds, darr_len(bds), sizeof(*bds), zsvc_bd_decl_cmp);
+	for (i = 0; i < darr_len(bds); i++)
+		if (!n || bds[n - 1].vni != bds[i].vni)
+			bds[n++] = bds[i];
+	darr_setlen(bds, n);
+	return bds;
+}
+
+/*
+ * Whether the domain dom carries traffic: its transport is not shut down
+ * (transport/vxlan/admin-state, enable where unset). The one reading of the
+ * transport, for the declared EVPN state and for the domain's settings.
+ */
+static bool zsvc_domain_enabled(const struct lyd_node *dom)
+{
+	return !yang_dnode_exists(dom, "transport/vxlan") ||
+	       yang_dnode_get_enum(dom, "transport/vxlan/admin-state") == 0;
+}
+
+/*
+ * The declared EVPN state, from the whole tree of the commit: the domain
+ * (EVPN on in model mode; validation allows one), its transport's admin-state
+ * (enable admits the VNIs, disable none), the bridge domains' VNIs with
+ * their flooding and subnet advertisement, the l3vpns' L3VNIs by VRF name,
+ * the domain's DAD and what only a model bgpd's mode applies (logged as
+ * ignored otherwise). zebra_evpn_services_declare() stores it in every
+ * mode and applies it in model mode only. Once per transaction, by the first
+ * services finish, before that finish does anything: the finishes of the
+ * domain, the l3vpn and the vpls run in the lib's order, and a VNI can
+ * move between a bridge domain and the l3vpn's L3VNI in one commit.
+ * frr-zebra's vrf l3vni-id is configured by the legacy CLI (frr-vrf is not
+ * model-driven), so it never shares a commit with frr-services (a VNI
+ * handed between the two modules takes two commits: validation refuses a
+ * services VNI equal to a legacy l3vni-id).
+ */
+static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
+{
+	static uint64_t done;
+	uint64_t transaction = nb_transaction_open();
+	const struct lyd_node *services = NULL, *dom = NULL;
+	struct zebra_evpn_decl decl = { .enabled = true };
+
+	if (transaction && transaction == done)
+		return;
+	done = transaction;
+
+	if (args->tree) {
+		services = yang_dnode_get(args->tree, "/frr-services:services");
+		dom = yang_dnode_get(args->tree, "/frr-services:services/domain");
+	}
+	decl.domain = dom != NULL;
+	if (dom)
+		decl.enabled = zsvc_domain_enabled(dom);
+	zsvc_underlay_vrf(dom, decl.underlay_vrf, sizeof(decl.underlay_vrf));
+	decl.bds = zsvc_bd_decls(services);
+	decl.l3vnis = zsvc_l3vni_declared(services);
+	zsvc_resolve_dad(dom, &decl.dad);
+	if (dom) {
+		yang_dnode_get_path(dom, decl.dad_path, sizeof(decl.dad_path));
+		strlcat(decl.dad_path, "/evpn/duplicate-address-detection", sizeof(decl.dad_path));
+	}
+	if (!zsvc_evpn_mode_owned(services, decl.mode_owned, sizeof(decl.mode_owned)))
+		decl.mode_owned[0] = '\0';
+	zebra_evpn_services_declare(&decl);
+	darr_free(decl.bds);
+	darr_free(decl.l3vnis);
+}
+
 /* /services/evpn, the node level */
 static void zsvc_node_evpn_finish(struct nb_cb_apply_finish_args *args)
 {
+	zsvc_evpn_reconcile(args);
 	zsvc_settings_load(&zsvc_node_settings, args->deleted ? NULL : args->dnode);
 	zebra_evpn_adv_schedule_all(true);
 	zsvc_settings_changed();
@@ -2264,6 +2379,7 @@ static void zsvc_domain_finish(struct nb_cb_apply_finish_args *args)
 	const char *name = yang_dnode_get_string(args->dnode, "name");
 	struct zsvc_domain *dom = zsvc_domain_find(name);
 
+	zsvc_evpn_reconcile(args);
 	if (args->deleted) {
 		if (dom) {
 			zsvc_domains_del(&zsvc_domains, dom);
@@ -2279,8 +2395,7 @@ static void zsvc_domain_finish(struct nb_cb_apply_finish_args *args)
 		strlcpy(dom->name, name, sizeof(dom->name));
 		zsvc_domains_add(&zsvc_domains, dom);
 	}
-	dom->enabled = !yang_dnode_exists(args->dnode, "vxlan") ||
-		       yang_dnode_get_enum(args->dnode, "vxlan/admin-state") == 0;
+	dom->enabled = zsvc_domain_enabled(args->dnode);
 	zsvc_settings_load(&dom->settings, yang_dnode_get(args->dnode, "evpn"));
 
 	/* The transport's admin-state gates every bridge domain in it. */
@@ -2294,6 +2409,7 @@ static void zsvc_l3vpn_finish(struct nb_cb_apply_finish_args *args)
 	const char *name = yang_dnode_get_string(args->dnode, "name");
 	struct zsvc_l3vpn *l3vpn = zsvc_l3vpn_find(name);
 
+	zsvc_evpn_reconcile(args);
 	if (args->deleted) {
 		if (l3vpn)
 			zsvc_l3vpn_free(l3vpn);
@@ -2413,6 +2529,7 @@ static void zsvc_vpls_finish(struct nb_cb_apply_finish_args *args)
 	struct zsvc_vpls_domain *dom;
 	struct zsvc_vpls *vpls;
 
+	zsvc_evpn_reconcile(args);
 	/*
 	 * The l3vpn reconciles after its bridge domains when both are new
 	 * (same priority, pointer order), so create it here if needed. Its own
@@ -3225,6 +3342,8 @@ const struct frr_yang_module_info frr_services_info = {
 	.name = "frr-services",
 	/* Also for commits made in zebra directly, e.g. through gRPC. */
 	.validate_candidate = zebra_services_validate_candidate,
+	/* the legacy L3VNIs, which validation compares with the services VNIs */
+	.validate_on = zsvc_validate_on,
 	.nodes = {
 		{
 			.xpath = SVC "/evpn",

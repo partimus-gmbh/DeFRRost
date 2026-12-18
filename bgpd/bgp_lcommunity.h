@@ -25,8 +25,13 @@ struct lcommunity {
 	/* Large Communities value.  */
 	uint8_t *val;
 
-	/* Large Communities as a json object */
+	/*
+	 * Large Communities as a json object, with aliases. Read it through
+	 * lcommunity_str(lcom, true): that makes it anew when an alias changed
+	 * since json_alias_gen.
+	 */
 	json_object *json;
+	uint32_t json_alias_gen;
 
 	/* Human readable format string.  */
 	char *str;

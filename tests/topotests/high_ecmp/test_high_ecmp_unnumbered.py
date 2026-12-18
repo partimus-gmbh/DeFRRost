@@ -30,7 +30,7 @@ from lib.common_config import (
     start_router_daemons,
 )
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 # Save the Current Working Directory to find configuration files.
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -40,6 +40,8 @@ sys.path.append(os.path.join(CWD, "../"))
 # Import topogen and topotest helpers
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.frr_conf_yang import yang_section
+from lib.mgmt_edit import edit_ok, native_edit_ok
 from lib.topolog import logger
 
 # Required to instantiate the topology builder class.
@@ -91,7 +93,18 @@ def setup_module(module):
     tgen.start_router()
 
     for rname, router in router_list.items():
-        router.cmd("vtysh -f {}/{}/frr_unnumbered_bgp.conf".format(CWD, rname))
+        path = "{}/{}/frr_unnumbered_bgp.conf".format(CWD, rname)
+        native_edit_ok(router, "merge", "/", yang_section(path))
+
+
+def bgp_merge(router, bgp):
+    "Merge bgp into the default instance of router."
+    edit_ok(
+        router,
+        "merge",
+        "/frr-services:services",
+        {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
+    )
 
 
 def teardown_module(_mod):
@@ -200,8 +213,8 @@ def test_v6_rtadv():
     logger.info("Remove r1-eth200")
     existing_config = tgen.gears["r1"].vtysh_cmd("show interface r1-eth200")
     shutdown_bringup_interface_in_kernel(
-        tgen.gears['r1'].tgen,
-        tgen.gears['r1'].name,
+        tgen.gears["r1"].tgen,
+        tgen.gears["r1"].name,
         "r1-eth200",
         False,
     )
@@ -226,8 +239,8 @@ def test_v6_rtadv():
     ), f"RA sent count changed from {ra_sent_count1} to {ra_sent_count2} within {ra_interval + 1} seconds while interface is down"
 
     shutdown_bringup_interface_in_kernel(
-        tgen.gears['r1'].tgen,
-        tgen.gears['r1'].name,
+        tgen.gears["r1"].tgen,
+        tgen.gears["r1"].name,
         "r1-eth200",
         True,
     )
@@ -242,18 +255,18 @@ def test_bgp_route_cleanup():
     net = get_topogen().net
     expected_route_count = 2000
 
-    # First, extract IPv4 and IPv6 loopback addresses from r1
+    # The IPv4 nexthop is r1's loopback address. An IPv6 route whose
+    # gateway is a local address is refused by the kernel ("Gateway can not
+    # be a local address", ip6_validate_gw()): zebra would not install the
+    # routes and bgpd would not redistribute them. The IPv6 nexthop is r2's
+    # address on r1-eth0.
     lo_output = net["r1"].cmd("vtysh -c 'show interface lo'")
-
-    # Extract IPv4 and IPv6 addresses from the output
     ipv4_match = re.search(r"inet (\d+\.\d+\.\d+\.\d+)/\d+", lo_output)
-    ipv6_match = re.search(r"inet6 ([0-9a-f:]+)/\d+", lo_output)
-
-    if not ipv4_match or not ipv6_match:
-        assert False, "Could not find IPv4 or IPv6 address on loopback interface"
+    if not ipv4_match:
+        assert False, "Could not find an IPv4 address on the loopback interface"
 
     ipv4_nexthop = ipv4_match.group(1)
-    ipv6_nexthop = ipv6_match.group(1)
+    ipv6_nexthop = "2001:db8:1:1::2"
 
     logger.info(f"Using nexthops: IPv4={ipv4_nexthop}, IPv6={ipv6_nexthop}")
 
@@ -323,14 +336,10 @@ def test_bgp_route_cleanup():
 
     # Configure BGP timers on both routers
     for router_name in ["r1", "r2"]:
-        router = net[router_name]
-        timer_config = ["conf", "router bgp", "timers bgp 3 10", "exit", "exit"]
-
-        cmd = "vtysh"
-        for config_line in timer_config:
-            cmd += f' -c "{config_line}"'
-
-        router.cmd(cmd)
+        bgp_merge(
+            get_topogen().gears[router_name],
+            {"neighbor-defaults": {"timers": {"keepalive": 3, "holdtime": 10}}},
+        )
 
     # Clear BGP sessions on r2 to make timer changes effective
     net["r2"].cmd('vtysh -c "clear bgp *"')
@@ -363,7 +372,7 @@ def test_bgp_route_cleanup():
 
     # Phase 1: Shutdown all interfaces
     for interface in interfaces:
-        shutdown_bringup_interface_in_kernel(get_topogen(), 'r1', interface, False)
+        shutdown_bringup_interface_in_kernel(get_topogen(), "r1", interface, False)
 
     # Define test functions for route checking
     def _check_ipv4_routes_removed():
@@ -402,7 +411,7 @@ def test_bgp_route_cleanup():
 
     # Phase 2: Bring interfaces back up
     for interface in interfaces:
-        shutdown_bringup_interface_in_kernel(get_topogen(), 'r1', interface, True)
+        shutdown_bringup_interface_in_kernel(get_topogen(), "r1", interface, True)
 
     # Define test functions for route restoration checking
     def _check_ipv4_routes_restored():
@@ -443,13 +452,7 @@ def test_bgp_route_cleanup():
     logger.info("Testing BGP Graceful Restart")
 
     # Enable BGP Graceful Restart on r2
-    gr_config_commands = ["conf", "router bgp", "bgp graceful-restart", "exit", "exit"]
-
-    gr_cmd = "vtysh"
-    for config_line in gr_config_commands:
-        gr_cmd += f' -c "{config_line}"'
-
-    net["r2"].cmd(gr_cmd)
+    bgp_merge(get_topogen().gears["r2"], {"graceful-restart": {"mode": "restarter"}})
     net["r2"].cmd('vtysh -c "clear bgp *"')
 
     # Function to check if GR is enabled
@@ -466,7 +469,7 @@ def test_bgp_route_cleanup():
 
     # Phase 1: Shutdown interfaces on r2
     for interface in r2_interfaces:
-        shutdown_bringup_interface_in_kernel(get_topogen(), 'r2', interface, False)
+        shutdown_bringup_interface_in_kernel(get_topogen(), "r2", interface, False)
 
     # Wait for routes to be deleted (even with GR, routes should be deleted when interfaces go down)
     test_func = functools.partial(_check_ipv4_routes_removed)
@@ -489,7 +492,7 @@ def test_bgp_route_cleanup():
 
     # Phase 2: Bring r2 interfaces back up
     for interface in r2_interfaces:
-        shutdown_bringup_interface_in_kernel(get_topogen(), 'r2', interface, True)
+        shutdown_bringup_interface_in_kernel(get_topogen(), "r2", interface, True)
 
     # Wait for route restoration
     test_func = functools.partial(_check_ipv4_routes_restored)

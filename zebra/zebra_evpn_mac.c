@@ -488,24 +488,14 @@ static void zebra_evpn_mac_get_access_info(struct zebra_mac *mac,
 					   struct interface **p_ifp,
 					   vlanid_t *vid)
 {
-	struct zebra_vxlan_vni *vni;
-
 	/* if the mac is associated with an ES we must get the access
 	 * info from the ES
 	 */
 	if (mac->es) {
-		struct zebra_if *zif;
-
 		/* get the access port from the es */
 		*p_ifp = mac->es->zif ? mac->es->zif->ifp : NULL;
 		/* get the vlan from the EVPN */
-		if (mac->zevpn->vxlan_if) {
-			zif = mac->zevpn->vxlan_if->info;
-			vni = zebra_vxlan_if_vni_find(zif, mac->zevpn->vni);
-			*vid = vni->access_vlan;
-		} else {
-			*vid = 0;
-		}
+		*vid = zebra_evpn_fdb_vid(mac->zevpn);
 	} else {
 		*vid = mac->fwd_info.local.vid;
 		*p_ifp = if_lookup_by_index_per_ns(zebra_ns_get(), mac->fwd_info.local.ifindex);
@@ -2750,8 +2740,8 @@ static void zebra_vxlan_stale_remote_mac_add_l2vni(struct zebra_evpn *zevpn,
 			   sticky ? "sticky " : "", macaddr, mac, zevpn, &vtep_ip, zevpn->vni);
 }
 
-void zebra_vxlan_stale_remote_mac_add(struct ethaddr *macaddr, struct ipaddr vtep_ip, bool sticky,
-				      vni_t vni)
+void zebra_vxlan_stale_remote_mac_add(const struct interface *ifp, struct ethaddr *macaddr,
+				      struct ipaddr vtep_ip, bool sticky, vni_t vni)
 {
 	struct zebra_evpn *zevpn;
 	struct zebra_l3vni *zl3vni = NULL;
@@ -2759,16 +2749,24 @@ void zebra_vxlan_stale_remote_mac_add(struct ethaddr *macaddr, struct ipaddr vte
 	/* Restore remote Router-MAC */
 	zl3vni = zl3vni_lookup(vni);
 	if (zl3vni) {
+		if (zl3vni->vxlan_if != ifp) {
+			if (IS_ZEBRA_DEBUG_VXLAN)
+				zlog_debug("EVPN-GR: RMAC %pEA of L3VNI %u on %s, not its device",
+					   macaddr, vni, ifp->name);
+			zebra_vxlan_stale_row_ambiguous(ifp, vni, macaddr, &vtep_ip);
+			return;
+		}
 		zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, macaddr, vtep_ip);
 		return;
 	}
 
 	/* Restore remote MAC */
 	zevpn = zebra_evpn_lookup(vni);
-	if (!zevpn || !zevpn->vxlan_if) {
+	if (!zevpn || !zevpn->vxlan_if || zevpn->vxlan_if != ifp) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("EVPN-GR: Add of remote %sMAC %pEA VNI %u, could not find EVPN inst/intf (%p)",
 				   sticky ? "sticky " : "", macaddr, vni, zevpn);
+		zebra_vxlan_stale_row_ambiguous(ifp, vni, macaddr, &vtep_ip);
 		return;
 	}
 

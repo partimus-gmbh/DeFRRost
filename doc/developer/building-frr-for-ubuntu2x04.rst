@@ -40,17 +40,6 @@ If you are building/working on pceplib then you must install cunit
    sudo apt-get install libcunit1-dev
 
 
-Config Rollbacks
-^^^^^^^^^^^^^^^^
-
-If config rollbacks are enabled using ``--enable-config-rollbacks``
-the sqlite3 developer package also should be installed.
-
-.. code-block:: console
-
-   sudo apt install libsqlite3-dev
-
-
 ZeroMQ
 ^^^^^^
 This is optional

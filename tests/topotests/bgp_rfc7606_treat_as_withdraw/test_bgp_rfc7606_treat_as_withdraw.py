@@ -108,7 +108,9 @@ def setup_module(mod):
     tgen.start_topology()
 
     router = tgen.gears["r1"]
-    router.load_frr_config(os.path.join(CWD, "r1/frr.conf"))
+    router.load_frr_config(
+        os.path.join(CWD, "r1/frr.conf"), extra_daemons=[("bgpd", "--model")]
+    )
     router.start()
 
     for sort in ALL_SORTS:
@@ -134,9 +136,7 @@ def _established(r1, sort):
     output = json.loads(
         r1.vtysh_cmd("show bgp neighbors {} json".format(PEER_ADDR[sort]))
     )
-    return topotest.json_cmp(
-        output, {PEER_ADDR[sort]: {"bgpState": "Established"}}
-    )
+    return topotest.json_cmp(output, {PEER_ADDR[sort]: {"bgpState": "Established"}})
 
 
 @pytest.fixture(scope="module")

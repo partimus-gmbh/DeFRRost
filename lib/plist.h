@@ -34,6 +34,11 @@ struct orf_prefix {
 /* Prototypes. */
 extern void prefix_list_init(void);
 extern void prefix_list_reset(void);
+/*
+ * Free every prefix-list, the ORF lists too, at the exit of the process
+ * (frr_fini()), without calling the daemon's hooks.
+ */
+extern void prefix_list_terminate(void);
 extern void prefix_list_add_hook(void (*func)(struct prefix_list *plst));
 extern void prefix_list_delete_hook(void (*func)(struct prefix_list *plist));
 

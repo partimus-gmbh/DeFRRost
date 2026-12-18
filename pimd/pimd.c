@@ -151,13 +151,9 @@ void pim_terminate(void)
 {
 	struct zclient *zclient;
 
-	bfd_protocol_integration_set_shutdown(true);
+	frr_early_fini();
 
-	/* reverse prefix_list_init */
-	prefix_list_add_hook(NULL);
-	prefix_list_delete_hook(NULL);
-	prefix_list_reset();
-	access_list_reset();
+	bfd_protocol_integration_set_shutdown(true);
 
 	pim_vxlan_terminate();
 	pim_vrf_terminate();

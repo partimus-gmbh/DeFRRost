@@ -12,7 +12,6 @@ ACLOCAL_AMFLAGS = -I m4 -Wall,no-override
 AM_CFLAGS = \
 	$(AC_CFLAGS) \
 	$(LIBYANG_CFLAGS) \
-	$(SQLITE3_CFLAGS) \
 	$(UNWIND_CFLAGS) \
 	$(SAN_FLAGS) \
 	$(WERROR) \

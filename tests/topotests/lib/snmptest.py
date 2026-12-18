@@ -18,7 +18,37 @@ Basic usage instructions:
 """
 
 from lib.topolog import logger
+import glob
+import os
 import re
+import shutil
+
+# Where FRR builds put their modules: the topotest build
+# (--with-moduledir=/usr/lib/frr/modules), packages and the default prefix.
+FRR_MODULE_DIRS = (
+    "/usr/lib/frr/modules",
+    "/usr/lib/*/frr/modules",
+    "/usr/lib64/frr/modules",
+    "/usr/local/lib/frr/modules",
+)
+
+
+def snmp_unavailable(daemon):
+    """Why daemon cannot answer SNMP in a test here, None where it can.
+
+    It needs snmpd, the AgentX master, and the daemon's SNMP module, which
+    an FRR build has only when configured with --enable-snmp. Without the
+    module `-M snmp` keeps the daemon from starting at all.
+    """
+    if shutil.which("snmpd") is None:
+        return "SNMP not installed (no snmpd) - skipping"
+    module = "{}_snmp.so".format(daemon)
+    for pattern in FRR_MODULE_DIRS:
+        if glob.glob(os.path.join(pattern, module)):
+            return None
+    return "FRR built without SNMP (no {} in {}) - skipping".format(
+        module, ", ".join(FRR_MODULE_DIRS)
+    )
 
 
 class SnmpTester(object):

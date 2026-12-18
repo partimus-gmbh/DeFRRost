@@ -60,6 +60,7 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd]
 
@@ -104,7 +105,10 @@ def setup_module(mod):
     for rname, router in tgen.routers().items():
         for vid, addr in ADDRS[rname].items():
             _add_subif(router, vid, addr)
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            extra_daemons=[("bgpd", "--model")],
+        )
 
     tgen.start_router()
 
@@ -222,17 +226,30 @@ def test_bfd_unset_set():
     r1 = tgen.gears["r1"]
 
     step("Unset and restore BFD on neighbor fd00:bfd::1")
-    r1.vtysh_cmd("""
-        configure terminal
-         router bgp 65001
-          no neighbor fd00:bfd::1 bfd
-        """)
-    r1.vtysh_cmd("""
-        configure terminal
-         router bgp 65001
-          neighbor fd00:bfd::1 bfd
-          neighbor fd00:bfd::1 bfd profile p1
-        """)
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fd00:bfd::1']/bfd/enabled",
+    )
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "fd00:bfd::1", "bfd": {"enabled": True}}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
+    )
 
     result = _stays_not_moved(r1)
     assert result is None, result
@@ -312,11 +329,11 @@ def test_bfd_remove_add():
     r1 = tgen.gears["r1"]
 
     step("Remove BFD from neighbor fd00:bfd::1: its BFD session goes away")
-    r1.vtysh_cmd("""
-        configure terminal
-         router bgp 65001
-          no neighbor fd00:bfd::1 bfd
-        """)
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fd00:bfd::1']/bfd/enabled",
+    )
 
     def _no_session():
         session = _bfd_peer(r1, PEER)
@@ -328,12 +345,25 @@ def test_bfd_remove_add():
     assert result is None, result
 
     step("Add BFD back: the session comes up on r1-eth0.100")
-    r1.vtysh_cmd("""
-        configure terminal
-         router bgp 65001
-          neighbor fd00:bfd::1 bfd
-          neighbor fd00:bfd::1 bfd profile p1
-        """)
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "fd00:bfd::1", "bfd": {"enabled": True}}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
+    )
     _expect_back_on_old_if(tgen)
 
 
@@ -347,11 +377,11 @@ def test_neighbor_remove_add():
     r1 = tgen.gears["r1"]
 
     step("Remove neighbor fd00:bfd::1: BGP and BFD to it go away")
-    r1.vtysh_cmd("""
-        configure terminal
-         router bgp 65001
-          no neighbor fd00:bfd::1
-        """)
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fd00:bfd::1']",
+    )
 
     def _gone():
         neighbors = r1.vtysh_cmd("show bgp neighbors json", isjson=True)
@@ -366,17 +396,37 @@ def test_neighbor_remove_add():
     assert result is None, result
 
     step("Add neighbor fd00:bfd::1 back: BGP and BFD come up on r1-eth0.100")
-    r1.vtysh_cmd("""
-        configure terminal
-         router bgp 65001
-          neighbor fd00:bfd::1 remote-as 65002
-          neighbor fd00:bfd::1 timers 3 9
-          neighbor fd00:bfd::1 timers connect 2
-          neighbor fd00:bfd::1 bfd
-          neighbor fd00:bfd::1 bfd profile p1
-          address-family ipv6 unicast
-           neighbor fd00:bfd::1 activate
-        """)
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "fd00:bfd::1",
+                                    "remote-as": 65002,
+                                    "timers": {
+                                        "keepalive": 3,
+                                        "holdtime": 9,
+                                        "connect-retry": 2,
+                                    },
+                                    "bfd": {"enabled": True, "profile": "p1"},
+                                    "address-family": {
+                                        "ipv6-unicast": {"admin-state": "enable"}
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
+    )
     _expect_back_on_old_if(tgen)
 
 
@@ -390,20 +440,24 @@ def test_zebra_shut_noshut():
     r1 = tgen.gears["r1"]
 
     step("shutdown r1-eth0.100 in zebra: BGP and BFD to fd00:bfd::1 go down")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
          interface r1-eth0.100
           shutdown
-        """)
+        """
+    )
     _, result = topotest.run_and_expect(lambda: _check_down(r1), None, count=30, wait=1)
     assert result is None, result
 
     step("no shutdown r1-eth0.100 in zebra: BGP and BFD come back up on it")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
          interface r1-eth0.100
           no shutdown
-        """)
+        """
+    )
     _expect_back_on_old_if(tgen)
 
 
@@ -417,11 +471,15 @@ def test_zebra_configured_subif_delete_create():
     r1 = tgen.gears["r1"]
 
     step("Configure r1-eth0.100 and fd00:bfd::/127 in zebra")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
          interface r1-eth0.100
           ipv6 address {}
-        """.format(ADDRS["r1"][100]))
+        """.format(
+            ADDRS["r1"][100]
+        )
+    )
 
     step("Delete r1-eth0.100: BGP and BFD go down, the session does not move")
     r1.run("ip link del {}".format(OLD_IF))

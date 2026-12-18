@@ -41,6 +41,7 @@ from irb_mh_common import (
     case_bond_down,
     case_bum,
     case_config,
+    case_config_loads,
     case_convergence,
     case_data_plane,
     case_hm_gateway,
@@ -78,6 +79,11 @@ def _tgen():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     return tgen
+
+
+def test_the_configuration_loads():
+    "frr.conf of every router, the YANG section included, loaded without a refusal."
+    case_config_loads(_tgen())
 
 
 def test_evpn_convergence():

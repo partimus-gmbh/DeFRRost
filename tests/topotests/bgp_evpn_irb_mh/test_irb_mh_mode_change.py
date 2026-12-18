@@ -9,7 +9,7 @@ IRB mode changes on the fly with the multihomed host present, see
 irb_mh_common.py for the topology and the modes.
 
 Both leaves start in mode 1 and go to mode 2 and back, then to mode 4 and
-back, each step one "mgmt edit replace" of the whole frr-services tree
+back, each step one "edit replace" of the whole frr-services tree
 followed by the kernel re-layout an operator would do. After every step
 the spine holds exactly the IRB routes of the new mode (nothing left of
 the old one), zebra holds exactly the IRB entries of the new mode
@@ -29,6 +29,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import edits_ok
 from lib.topogen import get_topogen
 
 from irb_mh_common import (
@@ -42,6 +43,7 @@ from irb_mh_common import (
     VPLS,
     bd,
     case_config,
+    case_config_loads,
     case_convergence,
     case_hm_gateway,
     case_reply_on_peer,
@@ -53,7 +55,6 @@ from irb_mh_common import (
     check_sets,
     check_type2,
     edit_refused,
-    edit_ok,
     expect,
     hm_announce,
     irb_entries,
@@ -64,6 +65,7 @@ from irb_mh_common import (
     mode4_unique_kernel,
     mode_services,
     ping,
+    put_services,
     report_dups,
     set_active,
     start,
@@ -95,7 +97,7 @@ def _switch(tgen, mode, kernel):
     """Replace the frr-services tree of both leaves with mode, then run
     kernel(leaf, vni) on every VNI of both leaves."""
     for leaf in LEAVES:
-        edit_ok(tgen.gears[leaf], "replace", ROOT, mode_services(mode, leaf))
+        put_services(tgen.gears[leaf], mode_services(mode, leaf))
     for leaf in LEAVES:
         for vni in VNIS:
             if kernel:
@@ -125,6 +127,11 @@ def _settled(tgen, mode, learning):
             expect(ping, tgen.gears[host], dst)
     for leaf in LEAVES:
         case_reply_on_peer(tgen, mode, leaf, "ipv4")
+
+
+def test_the_configuration_loads():
+    "frr.conf of every router, the YANG section included, loaded without a refusal."
+    case_config_loads(_tgen())
 
 
 def test_evpn_convergence():
@@ -209,12 +216,17 @@ def test_mode4_to_mode1():
 
 
 def test_teardown():
-    """Removing the frr-services tree withdraws every IRB route and frees
-    every entry, the learned host stays advertised. Reconfiguring mode 1
-    brings everything back."""
+    """Removing the IRB of every bridge domain withdraws every IRB route and
+    frees every entry, the learned host stays advertised. Reconfiguring
+    mode 1 brings everything back. The bridge domains stay: with a model
+    bgpd they are what puts the VNIs in EVPN, so removing the whole
+    frr-services tree would withdraw the host too."""
     tgen = _tgen()
     for leaf in LEAVES:
-        edit_ok(tgen.gears[leaf], "remove", ROOT)
+        edits_ok(
+            tgen.gears[leaf],
+            [("remove", VPLS.format(bd(vni)) + "/irb", None) for vni in VNIS],
+        )
     for leaf in LEAVES:
         for vni in VNIS:
             expect(

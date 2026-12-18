@@ -44,6 +44,7 @@ from lib.common_check import ip_check_path_selection, iproute2_check_path_select
 from lib.common_config import step
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
 # Required to instantiate the topology builder class.
 
@@ -121,7 +122,9 @@ def setup_module(mod):
         )
         if rname in ("r1", "r3", "r5", "r6"):
             router.load_config(
-                TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+                TopoRouter.RD_BGP,
+                os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+                "--model",
             )
 
     # Initialize all routers.
@@ -439,14 +442,24 @@ def test_bgp_ipv4_recursive_routes_when_no_mpath():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    tgen.gears["r1"].vtysh_cmd(
-        """
-        configure terminal
-        router bgp
-        address family ipv4 unicast
-        maximum-paths ibgp 1
-        """,
-        isjson=False,
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {"maximum-paths": {"ibgp": 1}}
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
     tgen.gears["r1"].vtysh_cmd("clear bgp ipv4 *")
     check_ipv4_prefix_with_multiple_nexthops("192.0.2.9/32", multipath=False)

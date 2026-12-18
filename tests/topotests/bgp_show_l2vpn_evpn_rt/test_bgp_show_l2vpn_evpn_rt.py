@@ -94,7 +94,7 @@ def setup_module(mod):
         _setup_vrfs(r2, vrf)
 
     for router in tgen.routers().values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 

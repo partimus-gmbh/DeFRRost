@@ -21,7 +21,7 @@ from functools import partial
 
 import pytest
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
@@ -29,6 +29,11 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import config_loads_ok, edit_ok
+
+# The routers run bgpd --model: BGP and EVPN are the YANG section of their
+# frr.conf, and a change of a test is a commit of the tree.
+MULTIHOMING = "/frr-services:services/domain[name='dc']/evpn/multihoming"
 
 
 def build_topo(tgen):
@@ -101,7 +106,7 @@ def setup_module(module):
 
     router_list = tgen.routers()
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -109,6 +114,16 @@ def setup_module(module):
 def teardown_module(_mod):
     tgen = get_topogen()
     tgen.stop_topology()
+
+
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for router in tgen.routers().values():
+        config_loads_ok(router)
 
 
 def count_ead_routes_by_type(router):
@@ -205,8 +220,21 @@ def test_evpn_disable_ead_evi_tx():
     if initial_evi == 0:
         pytest.skip("No EAD-EVI routes, cannot test disable-ead-evi-tx")
 
-    router.vtysh_cmd(
-        "conf\nrouter bgp 65000\naddress-family l2vpn evpn\ndisable-ead-evi-tx"
+    # classic: disable-ead-evi-tx
+    edit_ok(
+        router,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "domain": [
+                    {
+                        "name": "dc",
+                        "evpn": {"multihoming": {"ead-evi-send": "disable"}},
+                    }
+                ]
+            }
+        },
     )
 
     def check_ead_evi_withdrawn():
@@ -221,9 +249,8 @@ def test_evpn_disable_ead_evi_tx():
     )
     assert disabled_evi == 0, assertmsg
 
-    router.vtysh_cmd(
-        "conf\nrouter bgp 65000\naddress-family l2vpn evpn\nno disable-ead-evi-tx"
-    )
+    # classic: no disable-ead-evi-tx; unset is enable
+    edit_ok(router, "remove", MULTIHOMING + "/ead-evi-send")
 
     def check_ead_evi_restored():
         _, ead_evi = count_ead_routes_by_type(router)

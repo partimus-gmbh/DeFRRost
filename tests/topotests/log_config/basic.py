@@ -169,6 +169,8 @@ def do_test_log(unet, topotest_started=False):
     # Clear cmdline targets which will have the --log=file:daemon.log setup
     # which we just tested
     step("Clearing cmdline log targets")
+    # the daemons stop logging to the files the harness checks (topotest.py)
+    r1.check_file_logs = False
     r1.cmd_raises('vtysh -c "clear log cmdline-targets"')
 
     step("Testing daemon logfiles from cmdline no longer used")

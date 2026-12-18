@@ -331,6 +331,53 @@ void bpacket_queue_show_vty(struct bpacket_queue *q, struct vty *vty)
 	return;
 }
 
+/*
+ * Whether peer gets the next hop a route-map set on the way out (the flags
+ * BPKT_ATTRVEC_FLAGS_RMAP_*_NH_CHANGED) as set. An iBGP or confederation
+ * peer does. An eBGP peer does if a route-map that applies its set clauses
+ * to the routes announced to it is configured for it: the export
+ * route-map, the unsuppress-map, the advertise-map. The default-originate
+ * route-map is not one: subgroup_default_originate() resets the next hop
+ * it sets.
+ */
+static bool bpacket_peer_keeps_policy_nh(struct peer *peer, struct bgp_filter *filter)
+{
+	if (peer->sort != BGP_PEER_EBGP)
+		return true;
+	return ROUTE_MAP_OUT(filter) || UNSUPPRESS_MAP(filter) || filter->advmap.amap;
+}
+
+/*
+ * The NHC attribute's next hop of the UPDATE s set to the next hop s sends,
+ * the nh_len bytes at nh_pos.
+ */
+static void bpacket_reformat_nhc(struct stream *s, const bpacket_attr_vec *nhc, size_t nh_pos,
+				 uint8_t nh_len, struct peer *peer)
+{
+	struct in6_addr v6nh;
+	struct in_addr v4nh;
+	uint8_t nhc_len;
+
+	if (!CHECK_FLAG(nhc->flags, BPKT_ATTRVEC_FLAGS_UPDATED) || !nh_len)
+		return;
+
+	nhc_len = stream_getc_from(s, nhc->offset);
+	if (nhc_len != nh_len) {
+		flog_warn(EC_BGP_INVALID_NEXTHOP_LENGTH,
+			  "%s: %s: NHC next hop length %u, the next hop sent has %u", __func__,
+			  peer->host, nhc_len, nh_len);
+		return;
+	}
+
+	if (nh_len == IPV4_MAX_BYTELEN) {
+		stream_get_from(&v4nh, s, nh_pos, IPV4_MAX_BYTELEN);
+		stream_put_in_addr_at(s, nhc->offset + 1, &v4nh);
+	} else {
+		stream_get_from(&v6nh, s, nh_pos, IPV6_MAX_BYTELEN);
+		stream_put_in6_addr_at(s, nhc->offset + 1, &v6nh);
+	}
+}
+
 struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 					 struct peer_af *paf)
 {
@@ -338,6 +385,8 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 	bpacket_attr_vec *vec;
 	struct peer *peer;
 	struct bgp_filter *filter;
+	size_t nh_pos = 0;
+	uint8_t nh_len = 0;
 
 	s = stream_dup(pkt->buffer);
 	peer = PAF_PEER(paf);
@@ -400,17 +449,11 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 		 * some other scenarios - see subgroup_announce_check().
 		 * In all other cases, use the nexthop carried in the
 		 * attribute unless it is EBGP non-multiaccess and there
-		 * is no next-hop-unchanged setting or the peer is EBGP
-		 * and the route-map that changed the next-hop value
-		 * was applied inbound rather than outbound. Updates to
-		 * an EBGP peer should only modify the next-hop if it
-		 * was set in an outbound route-map to that peer.
+		 * is no next-hop-unchanged setting.
 		 * Note: It is assumed route-map cannot set the nexthop
 		 * to an invalid value.
 		 */
-		if (route_map_sets_nh
-		    && ((peer->sort != BGP_PEER_EBGP)
-			|| ROUTE_MAP_OUT(filter))) {
+		if (route_map_sets_nh && bpacket_peer_keeps_policy_nh(peer, filter)) {
 			if (CHECK_FLAG(
 				    vec->flags,
 				    BPKT_ATTRVEC_FLAGS_RMAP_NH_PEER_ADDRESS)) {
@@ -420,13 +463,11 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 		} else if (v4nh.s_addr == INADDR_ANY) {
 			mod_v4nh = &peer->nexthop.v4;
 			nh_modified = 1;
-		} else if (peer->sort == BGP_PEER_EBGP
-			   && (bgp_multiaccess_check_v4(v4nh, peer) == 0)
-			   && !CHECK_FLAG(vec->flags,
-					  BPKT_ATTRVEC_FLAGS_RMAP_NH_UNCHANGED)
-			   && !peer_af_flag_check(
-				   peer, paf->afi, paf->safi,
-				   PEER_FLAG_NEXTHOP_UNCHANGED)) {
+		} else if (peer->sort == BGP_PEER_EBGP &&
+			   (bgp_multiaccess_check_v4(v4nh, peer) == 0) &&
+			   !CHECK_FLAG(vec->flags, BPKT_ATTRVEC_FLAGS_RMAP_NH_UNCHANGED) &&
+			   !peer_af_flag_check(peer, paf->afi, paf->safi,
+					       PEER_FLAG_NEXTHOP_UNCHANGED)) {
 			/* NOTE: not handling case where NH has new AFI
 			 */
 			mod_v4nh = &peer->nexthop.v4;
@@ -435,6 +476,8 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 
 		if (nh_modified) /* allow for VPN RD */
 			stream_put_in_addr_at(s, offset_nh, mod_v4nh);
+		nh_pos = offset_nh;
+		nh_len = IPV4_MAX_BYTELEN;
 
 		if (bgp_debug_update(peer, NULL, NULL, 0))
 			zlog_debug("u%" PRIu64 ":s%" PRIu64
@@ -497,14 +540,7 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 		stream_get_from(&v6nhglobal, s, offset_nhglobal,
 				IPV6_MAX_BYTELEN);
 
-		/*
-		 * Updates to an EBGP peer should only modify the
-		 * next-hop if it was set in an outbound route-map
-		 * to that peer.
-		 */
-		if (route_map_sets_nh
-		    && ((peer->sort != BGP_PEER_EBGP)
-			|| ROUTE_MAP_OUT(filter))) {
+		if (route_map_sets_nh && bpacket_peer_keeps_policy_nh(peer, filter)) {
 			if (CHECK_FLAG(
 				    vec->flags,
 				    BPKT_ATTRVEC_FLAGS_RMAP_NH_PEER_ADDRESS)) {
@@ -514,13 +550,11 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 		} else if (IN6_IS_ADDR_UNSPECIFIED(&v6nhglobal)) {
 			mod_v6nhg = &peer->nexthop.v6_global;
 			gnh_modified = 1;
-		} else if ((peer->sort == BGP_PEER_EBGP)
-			   && (!bgp_multiaccess_check_v6(v6nhglobal, peer))
-			   && !CHECK_FLAG(vec->flags,
-					  BPKT_ATTRVEC_FLAGS_RMAP_NH_UNCHANGED)
-			   && !peer_af_flag_check(
-				   peer, paf->afi, paf->safi,
-				   PEER_FLAG_NEXTHOP_UNCHANGED)) {
+		} else if ((peer->sort == BGP_PEER_EBGP) &&
+			   (!bgp_multiaccess_check_v6(v6nhglobal, peer)) &&
+			   !CHECK_FLAG(vec->flags, BPKT_ATTRVEC_FLAGS_RMAP_NH_UNCHANGED) &&
+			   !peer_af_flag_check(peer, paf->afi, paf->safi,
+					       PEER_FLAG_NEXTHOP_UNCHANGED)) {
 			/* NOTE: not handling case where NH has new AFI
 			 */
 			mod_v6nhg = &peer->nexthop.v6_global;
@@ -563,6 +597,8 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 			if (lnh_modified)
 				stream_put_in6_addr_at(s, offset_nhlocal, mod_v6nhl);
 		}
+		nh_pos = offset_nhglobal;
+		nh_len = IPV6_MAX_BYTELEN;
 
 		if (bgp_debug_update(peer, NULL, NULL, 0)) {
 			if (nhlen == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL ||
@@ -607,6 +643,8 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 
 		if (nh_modified)
 			stream_put_in_addr_at(s, vec->offset + 1, mod_v4nh);
+		nh_pos = vec->offset + 1;
+		nh_len = IPV4_MAX_BYTELEN;
 
 		if (bgp_debug_update(peer, NULL, NULL, 0))
 			zlog_debug("u%" PRIu64 ":s%" PRIu64
@@ -615,23 +653,35 @@ struct stream *bpacket_reformat_for_peer(struct bpacket *pkt,
 				   PAF_SUBGRP(paf)->id, peer->host, mod_v4nh);
 	}
 
+	bpacket_reformat_nhc(s, &pkt->arr.entries[BGP_ATTR_VEC_NHC], nh_pos, nh_len, peer);
+
 	return s;
 }
 
 /*
- * Update the vecarr offsets to go beyond 'pos' bytes, i.e. add 'pos'
- * to each offset.
+ * The offsets of vecarr, recorded in the attributes, and of mp_vecarr,
+ * recorded in the MP_REACH_NLRI attribute of mp_len bytes, as they are once
+ * the MP_REACH_NLRI attribute is inserted at mpattr_pos of the attributes:
+ * the places in the attributes behind it move by mp_len, those in it by
+ * mpattr_pos.
  */
-static void bpacket_attr_vec_arr_update(struct bpacket_attr_vec_arr *vecarr,
-					size_t pos)
+static void bpacket_attr_vec_arr_insert_mp(struct bpacket_attr_vec_arr *vecarr,
+					   const struct bpacket_attr_vec_arr *mp_vecarr,
+					   size_t mpattr_pos, size_t mp_len)
 {
 	int i;
 
-	if (!vecarr)
-		return;
+	for (i = 0; i < BGP_ATTR_VEC_MAX; i++) {
+		bpacket_attr_vec *vec = &vecarr->entries[i];
+		const bpacket_attr_vec *mp = &mp_vecarr->entries[i];
 
-	for (i = 0; i < BGP_ATTR_VEC_MAX; i++)
-		vecarr->entries[i].offset += pos;
+		if (CHECK_FLAG(mp->flags, BPKT_ATTRVEC_FLAGS_UPDATED))
+			vec->offset = mp->offset + mpattr_pos;
+		else if (CHECK_FLAG(vec->flags, BPKT_ATTRVEC_FLAGS_UPDATED) &&
+			 vec->offset >= mpattr_pos)
+			vec->offset += mp_len;
+		SET_FLAG(vec->flags, mp->flags);
+	}
 }
 
 /*
@@ -659,6 +709,7 @@ bool subgroup_packets_to_build(struct update_subgroup *subgrp)
 struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 {
 	struct bpacket_attr_vec_arr vecarr;
+	struct bpacket_attr_vec_arr mp_vecarr;
 	struct bpacket *pkt;
 	struct peer *peer;
 	struct stream *s;
@@ -686,6 +737,8 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 	mpls_label_t *label_pnt = NULL;
 	mpls_label_t labels[BGP_MAX_LABELS] = { MPLS_INVALID_LABEL };
 	uint8_t num_labels = 0;
+	/* the labels of the packed tuple */
+	struct bgp_labels packed_labels = {};
 	struct bgp_ls_nlri *ls_nlri = NULL;
 	bool packet_is_upa = false;
 
@@ -704,6 +757,7 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 	stream_reset(snlri);
 
 	bpacket_attr_vec_arr_reset(&vecarr);
+	bpacket_attr_vec_arr_reset(&mp_vecarr);
 
 	addpath_capable = bgp_addpath_encode_tx(peer, afi, safi);
 	addpath_overhead = addpath_capable ? BGP_ADDPATH_ID_LEN : 0;
@@ -838,31 +892,16 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 				prd = (struct prefix_rd *)bgp_dest_get_prefix(
 					dest->pdest);
 
-			if (safi == SAFI_LABELED_UNICAST) {
-				bgp_adv_label(dest, path, peer, afi, safi, labels, &num_labels);
+			/*
+			 * labeled unicast and an MPLS VPN
+			 * path with a next hop label binding: the labels of
+			 * bgp_path_adv_labels(), as the Adj-RIB-Out compared them.
+			 */
+			if (safi == SAFI_LABELED_UNICAST ||
+			    (path && bgp_path_adv_nh_bound_label(path, peer, afi, safi))) {
+				bgp_path_adv_labels(dest, path, peer, afi, safi, labels,
+						    &num_labels);
 				label_pnt = &labels[0];
-			} else if (safi == SAFI_MPLS_VPN && path &&
-				   CHECK_FLAG(path->flags,
-					      BGP_PATH_MPLSVPN_NH_LABEL_BIND) &&
-				   path->mplsvpn.bmnc.nh_label_bind_cache &&
-				   path->peer && path->peer != peer &&
-				   path->sub_type != BGP_ROUTE_IMPORTED &&
-				   path->sub_type != BGP_ROUTE_STATIC &&
-				   bgp_mplsvpn_path_uses_valid_mpls_label(
-					   path) &&
-				   bgp_path_info_nexthop_changed(path, peer,
-								 afi)) {
-				/* Redistributed mpls vpn route between distinct
-				 * peers from 'pi->peer' to 'to',
-				 * and an mpls label is used in this path,
-				 * and there is a nh label bind entry,
-				 * then get appropriate mpls local label. When
-				 * called here, 'get_label()' returns a valid
-				 * label.
-				 */
-				labels[0] = bgp_mplsvpn_nh_label_bind_get_label(path);
-				label_pnt = &labels[0];
-				num_labels = 1;
 			} else if (afi == AFI_BGP_LS && safi == SAFI_BGP_LS) {
 				ls_nlri = dest->ls_nlri;
 				if (!ls_nlri) {
@@ -904,9 +943,8 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 			}
 
 			if (stream_empty(snlri))
-				mpattrlen_pos = bgp_packet_mpattr_start(
-					snlri, peer, afi, safi, &vecarr,
-					adv->baa->attr);
+				mpattrlen_pos = bgp_packet_mpattr_start(snlri, peer, afi, safi,
+									&mp_vecarr, adv->baa->attr);
 
 			bgp_packet_mpattr_prefix(snlri, afi, safi, dest_p, prd, label_pnt,
 						 num_labels, addpath_capable, addpath_tx_id,
@@ -958,6 +996,16 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 			subgrp->scount++;
 
 		adj->attr = bgp_attr_intern(adv->baa->attr);
+		/*
+		 * and the labels packed with them, by the
+		 * function the enqueue compares with: the packed tuple of
+		 * bgp_adj_out_set_subgroup()
+		 */
+		packed_labels.num_labels = 0;
+		bgp_path_adv_labels(dest, path, peer, afi, safi, packed_labels.label,
+				    &packed_labels.num_labels);
+		bgp_labels_unintern(&adj->labels);
+		adj->labels = bgp_labels_intern(&packed_labels);
 		adv = bgp_advertise_clean_subgroup(subgrp, adj);
 	}
 
@@ -972,7 +1020,8 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 
 		if (!stream_empty(snlri)) {
 			packet = stream_dupcat(s, snlri, mpattr_pos);
-			bpacket_attr_vec_arr_update(&vecarr, mpattr_pos);
+			bpacket_attr_vec_arr_insert_mp(&vecarr, &mp_vecarr, mpattr_pos,
+						       stream_get_endp(snlri));
 		} else
 			packet = stream_dup(s);
 		bgp_packet_set_size(packet);

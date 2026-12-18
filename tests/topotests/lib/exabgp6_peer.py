@@ -30,6 +30,15 @@ LIB = os.path.dirname(os.path.realpath(__file__))
 LAUNCHER = os.path.join(LIB, "exabgp6_evpn.py")
 RECORDER = os.path.join(LIB, "exabgp6_record.py")
 
+# The hold time of a session with ExaBGP, for both ends: the session takes
+# the lower of the two. A test that counts what a session carried counts
+# from one OPEN, so the session must outlive a stall of the runner, which
+# can last longer than half a minute. A test that wants a session down
+# stops ExaBGP or sends a NOTIFICATION: the connection closes, no hold
+# time runs out.
+HOLD = 180
+KEEPALIVE = HOLD // 3
+
 # root in the namespace, no command line socket (its helper would run the
 # launcher again), no listener
 ENV = [
@@ -44,7 +53,7 @@ NEIGHBOR = """neighbor %(peer)s {
 	local-address %(local)s;
 	local-as %(local_as)d;
 	peer-as %(peer_as)d;
-	hold-time 10;
+	hold-time %(hold)d;
 	family {
 		l2vpn evpn;
 	}
@@ -105,6 +114,7 @@ class Peer:
                 "local": self.local,
                 "local_as": self.local_as,
                 "peer_as": self.peer_as,
+                "hold": HOLD,
             }
         with open(self.conf, "w") as f:
             f.write(text)

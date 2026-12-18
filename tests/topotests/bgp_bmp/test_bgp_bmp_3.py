@@ -42,8 +42,13 @@ sys.path.append(os.path.join("../lib/"))
 # Import topogen and topotest helpers
 from lib import topotest
 from lib.bgp import verify_bgp_convergence_from_running_config
-from lib.bgp import bgp_configure_prefixes
 from .bgpbmp import (
+    BGPD_MODEL,
+    bgp_xpath,
+    rd_merge,
+    router_id_merge,
+    station_group_merge,
+    station_group_xpath,
     bmp_check_for_prefixes,
     bmp_check_for_peer_message,
     bmp_display_seq,
@@ -51,12 +56,15 @@ from .bgpbmp import (
     bmp_update_seq,
     bmp_reset_seq,
     BMPSequenceContext,
+    get_bmp_messages,
+    networks_update,
 )
+from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 PRE_POLICY = "pre-policy"
 POST_POLICY = "post-policy"
@@ -127,17 +135,19 @@ def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
 
-    tgen.net['r1import'].cmd(
+    tgen.net["r1import"].cmd(
         """
 
 ip link add vrf1 type vrf table 10
-    """)
-    shutdown_bringup_interface_in_kernel(tgen, 'r1import', "vrf1", True)
-    tgen.net['r1import'].cmd(
+    """
+    )
+    shutdown_bringup_interface_in_kernel(tgen, "r1import", "vrf1", True)
+    tgen.net["r1import"].cmd(
         """
 ip link set r1import-eth2 master vrf1
         
-    """)
+    """
+    )
 
     bmp_reset_seq(bmp_seq_context)
     if DEBUG_PCAP:
@@ -147,12 +157,12 @@ ip link set r1import-eth2 master vrf1
             "tcpdump -nni r1import-eth0 -s 0 -w {} &".format(pcap_file), stdout=None
         )
 
-    for router in tgen.routers().values():
-        router.load_frr_config(
-            daemons=["zebra", ("bgpd", "-M bmp")],
-        )
+    tgen.gears["r1import"].load_frr_config(daemons=["zebra", BGPD_MODEL])
+    for rname in ("r2", "r3"):
+        tgen.gears[rname].load_frr_config(daemons=["zebra", BGPD_MODEL])
 
     tgen.start_router()
+    config_loads_ok(tgen.gears["r1import"])
 
     logger.info("starting BMP servers")
     for bmp_name, server in tgen.get_bmp_servers().items():
@@ -220,14 +230,7 @@ def _test_prefixes(policy, vrf=None, step=0):
             bmp_seq_context,
         )
 
-        bgp_configure_prefixes(
-            tgen.gears["r3"],
-            65501,
-            "unicast",
-            prefixes,
-            vrf=None,
-            update=(type == "update"),
-        )
+        networks_update(tgen.gears["r3"], prefixes, update=(type == "update"))
 
         logger.info(f"checking for prefixes {type}")
 
@@ -335,14 +338,7 @@ def _test_r1import_update_networks(update=True):
     tgen = get_topogen()
 
     prefixes = ["172.31.0.77/32", "2001::1125/128"]
-    bgp_configure_prefixes(
-        tgen.gears["r3"],
-        65501,
-        "unicast",
-        prefixes,
-        vrf=None,
-        update=update,
-    )
+    networks_update(tgen.gears["r3"], prefixes, update=update)
 
 
 def test_r1import_add_networks():
@@ -355,13 +351,19 @@ def test_bmp_collector_bmp2_connect():
     """
     tgen = get_topogen()
 
-    tgen.gears["r1import"].vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65501
-        bmp targets bmp1
-        bmp connect 192.0.2.20 port 1790 min-retry 100 max-retry 10000
-        """
+    station_group_merge(
+        tgen.gears["r1import"],
+        "bmp1",
+        {
+            "connect": [
+                {
+                    "host": "192.0.2.20",
+                    "port": 1790,
+                    "min-retry": 100,
+                    "max-retry": 10000,
+                }
+            ]
+        },
     )
 
     def _bmp_check_bmp_state(router, bmp_collector, state):
@@ -437,14 +439,7 @@ def test_reconfigure_prefixes():
     tgen = get_topogen()
 
     prefixes = ["172.31.0.77/32", "2001::1125/128"]
-    bgp_configure_prefixes(
-        tgen.gears["r3"],
-        65501,
-        "unicast",
-        prefixes,
-        vrf=None,
-        update=True,
-    )
+    networks_update(tgen.gears["r3"], prefixes)
 
     for ipver in [4, 6]:
         ref_file = "{}/r1import/show-bgp-{}-ipv{}-{}-step{}.json".format(
@@ -469,14 +464,7 @@ def test_monitor_syncro():
     """
     tgen = get_topogen()
 
-    tgen.gears["r1import"].vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65501
-        bmp targets bmp1
-        bmp import-vrf-view vrf1
-        """
-    )
+    station_group_merge(tgen.gears["r1import"], "bmp1", {"monitor-instance": ["vrf1"]})
 
     logger.info("*** Unicast prefixes pre-policy logging ***")
     _test_prefixes_syncro(PRE_POLICY, vrf="vrf1")
@@ -499,17 +487,7 @@ def test_reconfigure_route_distinguisher_vrf1():
     )
     peers = ["0.0.0.0"]
 
-    tgen.gears["r1import"].vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65501 vrf vrf1
-        address-family ipv4 unicast
-        rd vpn export 666:22
-        exit-address-family
-        address-family ipv6 unicast
-        rd vpn export 666:22
-        """
-    )
+    rd_merge(tgen.gears["r1import"], "vrf1", 666, 22)
     logger.info(
         "Checking for BMP peer down LOC-RIB message with route-distinguisher set to 444:1"
     )
@@ -579,13 +557,7 @@ def test_bgp_routerid_changed():
     """
     tgen = get_topogen()
 
-    tgen.gears["r1import"].vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65501 vrf vrf1
-        bgp router-id 192.168.1.77
-        """
-    )
+    router_id_merge(tgen.gears["r1import"], "vrf1", "192.168.1.77")
 
     peers = ["0.0.0.0"]
 
@@ -636,7 +608,7 @@ def test_bgp_instance_flapping():
 
     # create flapping at BMP
     # note: only peer up are handled at BMP level today
-    shutdown_bringup_interface_in_kernel(tgen, 'r1import', "vrf1", False)
+    shutdown_bringup_interface_in_kernel(tgen, "r1import", "vrf1", False)
 
     peers = ["0.0.0.0"]
 
@@ -653,7 +625,7 @@ def test_bgp_instance_flapping():
     success, _ = topotest.run_and_expect(test_func, True, count=30, wait=1)
     assert success, "Checking the BMP peer down LOC-RIB message failed !."
 
-    shutdown_bringup_interface_in_kernel(tgen, 'r1import', "vrf1", True)
+    shutdown_bringup_interface_in_kernel(tgen, "r1import", "vrf1", True)
 
     logger.info("checking for BMP peer up LOC-RIB message.")
     test_func = partial(
@@ -676,19 +648,31 @@ def test_peer_up_after_flush():
     _test_peer_up(check_locrib=False)
 
 
+def _is_vrf1_message(m):
+    """A message of vrf1: of one of its peers, or of its Loc-RIB, which carries
+    its RD as peer distinguisher where the default instance has 0:0."""
+    if m.get("peer_ip") in ("192.168.1.3", "192:167::3"):
+        return True
+    return m.get("policy") == "loc-rib" and m.get("peer_distinguisher") not in (
+        None,
+        "0:0",
+    )
+
+
 def test_peer_down_locrib():
     """
-    Checking for BMP peers down loc-rib messages
+    Checking for BMP peers down loc-rib messages, and that nothing of the
+    removed import follows them
     """
     tgen = get_topogen()
+    bmp_log = os.path.join(tgen.logdir, "bmp1import", "bmp.log")
+    bmp_update_seq(tgen.gears["bmp1import"], bmp_log, bmp_seq_context)
+    start_seq = bmp_get_seq(bmp_seq_context)
 
-    tgen.gears["r1import"].vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65501
-        bmp targets bmp1
-        no bmp import-vrf-view vrf1
-        """
+    edit_ok(
+        tgen.gears["r1import"],
+        "remove",
+        station_group_xpath("bmp1") + "/monitor-instance[.='vrf1']",
     )
 
     peers = ["0.0.0.0"]
@@ -705,6 +689,62 @@ def test_peer_down_locrib():
     )
     success, _ = topotest.run_and_expect(test_func, True, count=30, wait=1)
     assert success, "Checking the BMP peer down message has failed !."
+
+    msgs = sorted(
+        get_bmp_messages(tgen.gears["bmp1import"], bmp_log), key=lambda m: m["seq"]
+    )
+    downs = [
+        m["seq"]
+        for m in msgs
+        if m["seq"] > start_seq
+        and m.get("bmp_log_type") == "peer down"
+        and _is_vrf1_message(m)
+    ]
+    assert downs, "no Peer Down of vrf1's Loc-RIB"
+
+    # a route of the default instance, sent after anything of vrf1 that was
+    # queued or walked when the import went
+    marker = "192.0.2.0/24"
+    edit_ok(
+        tgen.gears["r1import"],
+        "merge",
+        bgp_xpath(),
+        {
+            "frr-bgp:bgp": {
+                "address-family": {"ipv4-unicast": {"network": [{"prefix": marker}]}}
+            }
+        },
+    )
+
+    def marker_seq():
+        for m in get_bmp_messages(tgen.gears["bmp1import"], bmp_log):
+            if (
+                m["seq"] > downs[0]
+                and m.get("bmp_log_type") == "update"
+                and m.get("policy") == "loc-rib"
+                and m.get("ip_prefix") == marker
+            ):
+                return True
+        return False
+
+    success, _ = topotest.run_and_expect(marker_seq, True, count=30, wait=1)
+    assert success, "the Loc-RIB route %s of the default instance is not sent" % marker
+
+    after = [
+        m
+        for m in get_bmp_messages(tgen.gears["bmp1import"], bmp_log)
+        if m["seq"] > downs[0] and _is_vrf1_message(m)
+    ]
+    assert after == [], "%d messages of vrf1 follow its Peer Down, first: %s" % (
+        len(after),
+        after[:1],
+    )
+
+    edit_ok(
+        tgen.gears["r1import"],
+        "remove",
+        bgp_xpath() + "/address-family/ipv4-unicast/network[prefix='%s']" % marker,
+    )
 
 
 if __name__ == "__main__":

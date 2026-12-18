@@ -21,6 +21,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok, edits_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -52,7 +53,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -205,15 +206,56 @@ def test_bgp_addpath_paths_limit_filtered_paths():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
 
-    r2.vtysh_cmd(
-        """
-    configure terminal
-     bgp as-path access-list r1-out seq 5 deny ^6500[56]$
-     bgp as-path access-list r1-out seq 10 permit .*
-     router bgp 65002
-      address-family ipv4 unicast
-       neighbor 192.168.1.1 filter-list r1-out out
-    """
+    edits_ok(
+        r2,
+        [
+            (
+                "merge",
+                "/frr-bgp-policy:bgp-policy",
+                {
+                    "frr-bgp-policy:bgp-policy": {
+                        "as-path-list": [
+                            {
+                                "name": "r1-out",
+                                "entry": [
+                                    {
+                                        "sequence": 5,
+                                        "action": "deny",
+                                        "regex": "^6500[56]$",
+                                    },
+                                    {"sequence": 10, "action": "permit", "regex": ".*"},
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "merge",
+                "/frr-services:services",
+                {
+                    "frr-services:services": {
+                        "l3vpn": [
+                            {
+                                "name": "default",
+                                "frr-bgp:bgp": {
+                                    "neighbor": [
+                                        {
+                                            "address": "192.168.1.1",
+                                            "address-family": {
+                                                "ipv4-unicast": {
+                                                    "export-as-path-list": "r1-out"
+                                                }
+                                            },
+                                        }
+                                    ]
+                                },
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
     )
 
     test_func = functools.partial(
@@ -224,14 +266,16 @@ def test_bgp_addpath_paths_limit_filtered_paths():
         result
     )
 
-    r2.vtysh_cmd(
-        """
-    configure terminal
-     router bgp 65002
-      address-family ipv4 unicast
-       no neighbor 192.168.1.1 filter-list r1-out out
-     no bgp as-path access-list r1-out
-    """
+    edits_ok(
+        r2,
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast/export-as-path-list",
+                None,
+            ),
+            ("delete", "/frr-bgp-policy:bgp-policy/as-path-list[name='r1-out']", None),
+        ],
     )
 
     test_func = functools.partial(
@@ -253,13 +297,34 @@ def test_bgp_addpath_paths_limit_best_selected():
     r2 = tgen.gears["r2"]
     r7 = tgen.gears["r7"]
 
-    r2.vtysh_cmd(
-        """
-    configure terminal
-     router bgp 65002
-      address-family ipv4 unicast
-       neighbor 192.168.7.7 addpath-tx-best-selected 3
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.7.7",
+                                    "address-family": {
+                                        "ipv4-unicast": {
+                                            "addpath": {
+                                                "send": "best-selected",
+                                                "best-selected-count": 3,
+                                            }
+                                        }
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     test_func = functools.partial(
@@ -272,13 +337,40 @@ def test_bgp_addpath_paths_limit_best_selected():
         result
     )
 
-    r2.vtysh_cmd(
-        """
-    configure terminal
-     router bgp 65002
-      address-family ipv4 unicast
-       neighbor 192.168.7.7 addpath-tx-all-paths
-    """
+    edits_ok(
+        r2,
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.7.7']/address-family/ipv4-unicast/addpath/best-selected-count",
+                None,
+            ),
+            (
+                "merge",
+                "/frr-services:services",
+                {
+                    "frr-services:services": {
+                        "l3vpn": [
+                            {
+                                "name": "default",
+                                "frr-bgp:bgp": {
+                                    "neighbor": [
+                                        {
+                                            "address": "192.168.7.7",
+                                            "address-family": {
+                                                "ipv4-unicast": {
+                                                    "addpath": {"send": "all"}
+                                                }
+                                            },
+                                        }
+                                    ]
+                                },
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
     )
 
     test_func = functools.partial(
@@ -302,16 +394,60 @@ def test_bgp_addpath_paths_limit_best_selected_filtered():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
 
-    r2.vtysh_cmd(
-        """
-    configure terminal
-     bgp as-path access-list r1-out seq 5 deny ^65005$
-     bgp as-path access-list r1-out seq 10 permit .*
-     router bgp 65002
-      address-family ipv4 unicast
-       neighbor 192.168.1.1 addpath-tx-best-selected 3
-       neighbor 192.168.1.1 filter-list r1-out out
-    """
+    edits_ok(
+        r2,
+        [
+            (
+                "merge",
+                "/frr-bgp-policy:bgp-policy",
+                {
+                    "frr-bgp-policy:bgp-policy": {
+                        "as-path-list": [
+                            {
+                                "name": "r1-out",
+                                "entry": [
+                                    {
+                                        "sequence": 5,
+                                        "action": "deny",
+                                        "regex": "^65005$",
+                                    },
+                                    {"sequence": 10, "action": "permit", "regex": ".*"},
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "merge",
+                "/frr-services:services",
+                {
+                    "frr-services:services": {
+                        "l3vpn": [
+                            {
+                                "name": "default",
+                                "frr-bgp:bgp": {
+                                    "neighbor": [
+                                        {
+                                            "address": "192.168.1.1",
+                                            "address-family": {
+                                                "ipv4-unicast": {
+                                                    "addpath": {
+                                                        "send": "best-selected",
+                                                        "best-selected-count": 3,
+                                                    },
+                                                    "export-as-path-list": "r1-out",
+                                                }
+                                            },
+                                        }
+                                    ]
+                                },
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
     )
 
     test_func = functools.partial(
@@ -320,15 +456,46 @@ def test_bgp_addpath_paths_limit_best_selected_filtered():
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert result is None, "Filtered candidate consumed Paths-Limit: {}".format(result)
 
-    r2.vtysh_cmd(
-        """
-    configure terminal
-     router bgp 65002
-      address-family ipv4 unicast
-       no neighbor 192.168.1.1 filter-list r1-out out
-       neighbor 192.168.1.1 addpath-tx-all-paths
-     no bgp as-path access-list r1-out
-    """
+    edits_ok(
+        r2,
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast/export-as-path-list",
+                None,
+            ),
+            ("delete", "/frr-bgp-policy:bgp-policy/as-path-list[name='r1-out']", None),
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast/addpath/best-selected-count",
+                None,
+            ),
+            (
+                "merge",
+                "/frr-services:services",
+                {
+                    "frr-services:services": {
+                        "l3vpn": [
+                            {
+                                "name": "default",
+                                "frr-bgp:bgp": {
+                                    "neighbor": [
+                                        {
+                                            "address": "192.168.1.1",
+                                            "address-family": {
+                                                "ipv4-unicast": {
+                                                    "addpath": {"send": "all"}
+                                                }
+                                            },
+                                        }
+                                    ]
+                                },
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
     )
 
     test_func = functools.partial(
@@ -352,20 +519,42 @@ def test_bgp_addpath_paths_limit_dynamic_capability():
 
     def _set_paths_limit(limit):
         if limit:
-            cmd = "neighbor 192.168.7.2 addpath-rx-paths-limit {}".format(limit)
-        else:
-            cmd = "no neighbor 192.168.7.2 addpath-rx-paths-limit"
-
-        r7.vtysh_cmd(
-            """
-        configure terminal
-         router bgp 65007
-          address-family ipv4 unicast
-           {}
-        """.format(
-                cmd
+            edit_ok(
+                r7,
+                "merge",
+                "/frr-services:services",
+                {
+                    "frr-services:services": {
+                        "l3vpn": [
+                            {
+                                "name": "default",
+                                "frr-bgp:bgp": {
+                                    "neighbor": [
+                                        {
+                                            "address": "192.168.7.2",
+                                            "address-family": {
+                                                "ipv4-unicast": {
+                                                    "addpath": {
+                                                        "receive-paths-limit": limit
+                                                    }
+                                                }
+                                            },
+                                        }
+                                    ]
+                                },
+                            }
+                        ]
+                    }
+                },
             )
-        )
+        else:
+            edit_ok(
+                r7,
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+                "/neighbor[address='192.168.7.2']/address-family/ipv4-unicast"
+                "/addpath/receive-paths-limit",
+            )
 
     def _bgp_check_paths_limit(limit, aspaths):
         output = json.loads(r2.vtysh_cmd("show bgp neighbor 192.168.7.7 json"))

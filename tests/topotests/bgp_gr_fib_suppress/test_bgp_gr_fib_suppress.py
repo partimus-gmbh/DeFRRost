@@ -37,6 +37,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import datastore
 from lib.common_config import (
     start_topology,
     write_test_header,
@@ -51,7 +52,9 @@ from lib.common_config import (
 pytestmark = [pytest.mark.bgpd]
 
 
-def verify_graceful_restart_json(router, neighbor_ip, expected_local_mode="Restart*", expected_remote_mode="Helper"):
+def verify_graceful_restart_json(
+    router, neighbor_ip, expected_local_mode="Restart*", expected_remote_mode="Helper"
+):
     """
     Verify graceful restart status using JSON API similar to bgp_gr_functionality_topo1.
 
@@ -86,17 +89,23 @@ def verify_graceful_restart_json(router, neighbor_ip, expected_local_mode="Resta
 
         logger.info(f"GR Status for {router.name} -> {neighbor_ip}:")
         logger.info(f"  Local GR Mode: {local_mode} (expected: {expected_local_mode})")
-        logger.info(f"  Remote GR Mode: {remote_mode} (expected: {expected_remote_mode})")
+        logger.info(
+            f"  Remote GR Mode: {remote_mode} (expected: {expected_remote_mode})"
+        )
 
         # Check if modes match expectations
         local_match = local_mode == expected_local_mode
         remote_match = remote_mode == expected_remote_mode
 
         if not local_match:
-            logger.warning(f"Local GR mode mismatch: expected {expected_local_mode}, got {local_mode}")
+            logger.warning(
+                f"Local GR mode mismatch: expected {expected_local_mode}, got {local_mode}"
+            )
 
         if not remote_match:
-            logger.warning(f"Remote GR mode mismatch: expected {expected_remote_mode}, got {remote_mode}")
+            logger.warning(
+                f"Remote GR mode mismatch: expected {expected_remote_mode}, got {remote_mode}"
+            )
 
         return local_match and remote_match
 
@@ -129,7 +138,9 @@ def verify_r_bit_json(router, neighbor_ip, expected=True):
 
         r_bit = gr_info.get("rBit", False)
 
-        logger.info(f"R-bit status for {router.name} -> {neighbor_ip}: {r_bit} (expected: {expected})")
+        logger.info(
+            f"R-bit status for {router.name} -> {neighbor_ip}: {r_bit} (expected: {expected})"
+        )
 
         return r_bit == expected
 
@@ -164,7 +175,9 @@ def verify_f_bit_json(router, neighbor_ip, expected=True):
         ipv4_unicast = gr_info.get("ipv4Unicast", {})
         f_bit = ipv4_unicast.get("fBit", False)
 
-        logger.info(f"F-bit status for {router.name} -> {neighbor_ip}: {f_bit} (expected: {expected})")
+        logger.info(
+            f"F-bit status for {router.name} -> {neighbor_ip}: {f_bit} (expected: {expected})"
+        )
 
         return f_bit == expected
 
@@ -252,7 +265,11 @@ def check_bgp_neighbors_established(router):
             try:
                 neighbors_detail = router.vtysh_cmd("show bgp neighbors json")
                 logger.info(f"Detailed neighbor info for {router.name}:")
-                logger.info(neighbors_detail[:500] + "..." if len(neighbors_detail) > 500 else neighbors_detail)
+                logger.info(
+                    neighbors_detail[:500] + "..."
+                    if len(neighbors_detail) > 500
+                    else neighbors_detail
+                )
             except Exception as e:
                 logger.warning(f"Could not get detailed neighbor info: {e}")
 
@@ -261,8 +278,18 @@ def check_bgp_neighbors_established(router):
     except Exception as e:
         logger.error(f"Exception in BGP convergence check for {router.name}: {e}")
         import traceback
+
         logger.error(f"Traceback: {traceback.format_exc()}")
         return False
+
+
+def running_default_bgp(router):
+    "The BGP of the default l3vpn in mgmtd's running configuration."
+    cfg = datastore(router, "running", "/frr-services:services")
+    for l3vpn in cfg.get("frr-services:services", {}).get("l3vpn", []):
+        if l3vpn.get("name") == "default":
+            return l3vpn.get("frr-bgp:bgp", {})
+    return {}
 
 
 def build_topo(tgen):
@@ -306,7 +333,7 @@ def setup_module(mod):
     # Load FRR configuration for each router
     for rname, router in router_list.items():
         logger.info(f"Loading config to router {rname}")
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     # Initialize all routers
     tgen.start_router()
@@ -349,7 +376,7 @@ def test_bgp_routes():
     expected_routes = {
         "r1": ["192.168.11.1/32", "192.168.11.2/32"],
         "r2": ["192.168.22.1/32", "192.168.22.2/32"],
-        "r3": ["192.168.33.1/32", "192.168.33.2/32"]
+        "r3": ["192.168.33.1/32", "192.168.33.2/32"],
     }
 
     # Check that each router learns routes from others
@@ -390,8 +417,12 @@ def test_bgp_routes():
 
                 # Use functools.partial to create a parameterless function
                 test_func = functools.partial(check_route, router, expected_route)
-                success, result = topotest.run_and_expect(test_func, True, count=20, wait=3)
-                assert success, f"{router_name} failed to learn route {expected_route} from {other_router}"
+                success, result = topotest.run_and_expect(
+                    test_func, True, count=20, wait=3
+                )
+                assert (
+                    success
+                ), f"{router_name} failed to learn route {expected_route} from {other_router}"
 
     logger.info("✓ BGP route exchange test passed")
 
@@ -420,11 +451,12 @@ def test_bgp_graceful_restart():
     # Check graceful restart configuration on R2
     def check_gr_config(router):
         try:
-            # Check the running configuration for graceful restart and FIB suppression
-            config_output = router.vtysh_cmd("show running-config")
-            has_gr = "bgp graceful-restart" in config_output
-            has_preserve = "bgp graceful-restart preserve-fw-state" in config_output
-            has_fib_suppress = "bgp suppress-fib-pending" in config_output
+            # Check mgmtd's running configuration for graceful restart and FIB suppression
+            bgp = running_default_bgp(router)
+            gr = bgp.get("graceful-restart", {})
+            has_gr = gr.get("mode") == "restarter"
+            has_preserve = gr.get("preserve-forwarding-state") is True
+            has_fib_suppress = bgp.get("advertise-after-fib-install") is True
 
             logger.info(f"Graceful restart in config: {has_gr}")
             logger.info(f"Preserve fw-state in config: {has_preserve}")
@@ -459,7 +491,7 @@ def test_bgp_graceful_restart():
                     "total": total_routes,
                     "bgp": bgp_routes,
                     "connected": connected_routes,
-                    "static": static_routes
+                    "static": static_routes,
                 }
             return {"total": 0, "bgp": 0, "connected": 0, "static": 0}
         except Exception as e:
@@ -474,8 +506,12 @@ def test_bgp_graceful_restart():
     initial_r3_routes = get_route_count(router_r3)
 
     logger.info(f"Initial route counts:")
-    logger.info(f"  R1: Total={initial_r1_routes['total']}, BGP={initial_r1_routes['bgp']}, Connected={initial_r1_routes['connected']}, Static={initial_r1_routes['static']}")
-    logger.info(f"  R3: Total={initial_r3_routes['total']}, BGP={initial_r3_routes['bgp']}, Connected={initial_r3_routes['connected']}, Static={initial_r3_routes['static']}")
+    logger.info(
+        f"  R1: Total={initial_r1_routes['total']}, BGP={initial_r1_routes['bgp']}, Connected={initial_r1_routes['connected']}, Static={initial_r1_routes['static']}"
+    )
+    logger.info(
+        f"  R3: Total={initial_r3_routes['total']}, BGP={initial_r3_routes['bgp']}, Connected={initial_r3_routes['connected']}, Static={initial_r3_routes['static']}"
+    )
 
     # Simulate BGP daemon restart on R2 (graceful restart scenario)
     step("Restart BGP daemon on R2 to trigger graceful restart")
@@ -492,7 +528,9 @@ def test_bgp_graceful_restart():
             try:
                 bgp_data = json.loads(output)
                 # Check if we have a valid router ID - if not, daemon is stopped/not ready
-                router_id = bgp_data.get("routerId") or bgp_data.get("ipv4Unicast", {}).get("routerId")
+                router_id = bgp_data.get("routerId") or bgp_data.get(
+                    "ipv4Unicast", {}
+                ).get("routerId")
                 return not router_id  # Return True if no router ID (daemon stopped)
             except json.JSONDecodeError:
                 return True  # Invalid JSON means daemon is stopped
@@ -508,8 +546,8 @@ def test_bgp_graceful_restart():
     def check_routes_maintained(router, expected_count):
         current_count = get_route_count(router)
         # Routes must be maintained exactly during graceful restart
-        current_total = current_count.get('total', 0)
-        expected_total = expected_count.get('total', 0)
+        current_total = current_count.get("total", 0)
+        expected_total = expected_count.get("total", 0)
         return current_total == expected_total
 
     # Check R1 maintains routes
@@ -553,10 +591,14 @@ def test_bgp_graceful_restart():
                                 bgp_from_r2 += 1
                                 break
 
-            logger.info(f"R1: Found {r2_routes_in_r1} routes from R2 networks, {bgp_from_r2} BGP routes via R2")
+            logger.info(
+                f"R1: Found {r2_routes_in_r1} routes from R2 networks, {bgp_from_r2} BGP routes via R2"
+            )
 
             # Routes should still be present during graceful restart (FIB suppression preserves them)
-            return r2_routes_in_r1 >= 1  # Should have at least some routes from R2 networks
+            return (
+                r2_routes_in_r1 >= 1
+            )  # Should have at least some routes from R2 networks
 
         except Exception as e:
             logger.error(f"Error checking routes on R1: {e}")
@@ -590,48 +632,55 @@ def test_bgp_graceful_restart():
                                 bgp_from_r2 += 1
                                 break
 
-            logger.info(f"R3: Found {r2_routes_in_r3} routes from R2 networks, {bgp_from_r2} BGP routes via R2")
+            logger.info(
+                f"R3: Found {r2_routes_in_r3} routes from R2 networks, {bgp_from_r2} BGP routes via R2"
+            )
 
             # Routes should still be present during graceful restart (FIB suppression preserves them)
-            return r2_routes_in_r3 >= 1  # Should have at least some routes from R2 networks
+            return (
+                r2_routes_in_r3 >= 1
+            )  # Should have at least some routes from R2 networks
 
         except Exception as e:
             logger.error(f"Error checking routes on R3: {e}")
             return False
 
     # Verify R1 maintains routes from R2
-    logger.info("Checking that R1 does NOT delete routes from R2 during graceful restart...")
+    logger.info(
+        "Checking that R1 does NOT delete routes from R2 during graceful restart..."
+    )
     test_func = functools.partial(check_routes_not_deleted_on_r1)
     success, result = topotest.run_and_expect(test_func, True, count=10, wait=2)
-    assert success, "R1 incorrectly deleted routes from R2 during graceful restart - FIB suppression not working"
+    assert (
+        success
+    ), "R1 incorrectly deleted routes from R2 during graceful restart - FIB suppression not working"
 
     # Verify R3 maintains routes from R2
-    logger.info("Checking that R3 does NOT delete routes from R2 during graceful restart...")
+    logger.info(
+        "Checking that R3 does NOT delete routes from R2 during graceful restart..."
+    )
     test_func = functools.partial(check_routes_not_deleted_on_r3)
     success, result = topotest.run_and_expect(test_func, True, count=10, wait=2)
-    assert success, "R3 incorrectly deleted routes from R2 during graceful restart - FIB suppression not working"
+    assert (
+        success
+    ), "R3 incorrectly deleted routes from R2 during graceful restart - FIB suppression not working"
 
-    logger.info("✓ Route preservation verified: R1 and R3 correctly maintained routes during R2 graceful restart")
+    logger.info(
+        "✓ Route preservation verified: R1 and R3 correctly maintained routes during R2 graceful restart"
+    )
 
     # Restart BGP daemon on R2 (standard topotest pattern)
     step("Restart BGP daemon on R2")
     logger.info("Starting BGP daemon on R2...")
 
-    # Get config file path and router object
-    source_config = os.path.join(CWD, "r2/frr.conf")
+    # Get the router object
     router_r2 = tgen.gears["r2"]
 
-    # Restart BGP daemon and load configuration using load_config
+    # Restart BGP daemon: a model bgpd takes its configuration from mgmtd
     logger.info("Starting BGP daemon...")
     try:
         start_router_daemons(tgen, "r2", ["bgpd"])
         logger.info("BGP daemon start command completed")
-
-        # Apply BGP configuration using vtysh -f
-        logger.info(f"Applying BGP config from: {source_config}")
-        config_result = router_r2.cmd(f"vtysh -f {source_config}")
-        logger.info("BGP configuration applied successfully")
-
     except Exception as e:
         logger.error(f"Failed to start daemon or load BGP config: {e}")
         raise
@@ -655,23 +704,27 @@ def test_bgp_graceful_restart():
                 router_id = None
                 if "routerId" in bgp_data:
                     router_id = bgp_data["routerId"]
-                elif "ipv4Unicast" in bgp_data and "routerId" in bgp_data["ipv4Unicast"]:
+                elif (
+                    "ipv4Unicast" in bgp_data and "routerId" in bgp_data["ipv4Unicast"]
+                ):
                     router_id = bgp_data["ipv4Unicast"]["routerId"]
 
                 if not router_id:
                     logger.info("✗ BGP daemon not ready yet - no router identifier")
                     logger.info("BGP summary output:")
-                    logger.info(bgp_output[:200] + "..." if len(bgp_output) > 200 else bgp_output)
+                    logger.info(
+                        bgp_output[:200] + "..."
+                        if len(bgp_output) > 200
+                        else bgp_output
+                    )
                     logger.info(f"Available keys in JSON: {list(bgp_data.keys())}")
 
                     # Try to check running config directly
                     try:
-                        running_config = router_r2.vtysh_cmd("show running-config")
-                        has_bgp_running = "router bgp" in running_config
-                        logger.info(f"Running config has BGP: {has_bgp_running}")
-                        if not has_bgp_running:
-                            logger.info("Running config preview:")
-                            logger.info(running_config[:300] + "..." if len(running_config) > 300 else running_config)
+                        running_config = datastore(
+                            router_r2, "running", "/frr-services:services"
+                        )
+                        logger.info(f"Running config of mgmtd: {running_config}")
                     except Exception as e:
                         logger.info(f"Could not check running config: {e}")
 
@@ -687,14 +740,18 @@ def test_bgp_graceful_restart():
                     peers = bgp_data["ipv4Unicast"]["peers"]
                     has_neighbor1 = "192.168.12.1" in peers
                     has_neighbor2 = "192.168.23.3" in peers
-                    logger.info(f"IPv4 peers found: {list(peers.keys()) if peers else 'none'}")
+                    logger.info(
+                        f"IPv4 peers found: {list(peers.keys()) if peers else 'none'}"
+                    )
 
             except json.JSONDecodeError as e:
                 logger.info(f"✗ Failed to parse BGP JSON output: {e}")
                 logger.info(f"Raw output causing error: {repr(bgp_output[:100])}")
                 return False
 
-            logger.info(f"✓ BGP neighbors check: 192.168.12.1={has_neighbor1}, 192.168.23.3={has_neighbor2}")
+            logger.info(
+                f"✓ BGP neighbors check: 192.168.12.1={has_neighbor1}, 192.168.23.3={has_neighbor2}"
+            )
 
             if not (has_neighbor1 and has_neighbor2):
                 logger.info("✗ BGP neighbors not configured yet")
@@ -706,6 +763,7 @@ def test_bgp_graceful_restart():
         except Exception as e:
             logger.info(f"✗ BGP daemon check failed: {e}")
             import traceback
+
             logger.info(f"Traceback: {traceback.format_exc()}")
             return False
 
@@ -734,6 +792,7 @@ def test_bgp_graceful_restart():
 
     # Wait for BGP to converge after restart (standard pattern)
     step("Wait for BGP convergence after restart")
+
     def verify_bgp_running_simple():
         try:
             # Check basic BGP status on all routers
@@ -745,14 +804,21 @@ def test_bgp_graceful_restart():
                     router_id = None
                     if "routerId" in bgp_data:
                         router_id = bgp_data["routerId"]
-                    elif "ipv4Unicast" in bgp_data and "routerId" in bgp_data["ipv4Unicast"]:
+                    elif (
+                        "ipv4Unicast" in bgp_data
+                        and "routerId" in bgp_data["ipv4Unicast"]
+                    ):
                         router_id = bgp_data["ipv4Unicast"]["routerId"]
 
                     if not router_id:
-                        logger.info(f"Router {router_name}: No router ID found, available keys: {list(bgp_data.keys())}")
+                        logger.info(
+                            f"Router {router_name}: No router ID found, available keys: {list(bgp_data.keys())}"
+                        )
                         return False
                     else:
-                        logger.info(f"Router {router_name}: Router ID {router_id} found")
+                        logger.info(
+                            f"Router {router_name}: Router ID {router_id} found"
+                        )
                 except json.JSONDecodeError as e:
                     logger.error(f"Router {router_name}: JSON parse error: {e}")
                     return False
@@ -775,7 +841,9 @@ def test_bgp_graceful_restart():
         router = tgen.gears[router_name]
         test_func = functools.partial(check_bgp_neighbors_established, router)
         success, result = topotest.run_and_expect(test_func, True, count=60, wait=3)
-        assert success, f"BGP failed to converge on {router_name} after graceful restart"
+        assert (
+            success
+        ), f"BGP failed to converge on {router_name} after graceful restart"
 
     # Verify route exchange is restored
     step("Verify route exchange is restored after graceful restart")
@@ -783,7 +851,7 @@ def test_bgp_graceful_restart():
     expected_routes = {
         "r1": ["192.168.11.1/32", "192.168.11.2/32"],
         "r2": ["192.168.22.1/32", "192.168.22.2/32"],
-        "r3": ["192.168.33.1/32", "192.168.33.2/32"]
+        "r3": ["192.168.33.1/32", "192.168.33.2/32"],
     }
 
     def check_route(router, route):
@@ -820,8 +888,12 @@ def test_bgp_graceful_restart():
         for other_router in other_routers:
             for expected_route in expected_routes[other_router]:
                 test_func = functools.partial(check_route, router, expected_route)
-                success, result = topotest.run_and_expect(test_func, True, count=30, wait=3)
-                assert success, f"{router_name} failed to learn route {expected_route} from {other_router} after graceful restart"
+                success, result = topotest.run_and_expect(
+                    test_func, True, count=30, wait=3
+                )
+                assert (
+                    success
+                ), f"{router_name} failed to learn route {expected_route} from {other_router} after graceful restart"
 
     # Verify graceful restart completed successfully with JSON verification
     step("Verify graceful restart completed successfully using JSON API")
@@ -847,7 +919,9 @@ def test_bgp_graceful_restart():
                 logger.error(f"Failed to parse BGP summary JSON: {e}")
                 return False
 
-            logger.info(f"JSON-based check: Found {established_count} established neighbors on R2")
+            logger.info(
+                f"JSON-based check: Found {established_count} established neighbors on R2"
+            )
 
             if established_count < 2:
                 return False
@@ -857,14 +931,18 @@ def test_bgp_graceful_restart():
 
             # Verify GR status on R2 towards R1
             gr_r2_to_r1 = verify_graceful_restart_json(
-                router_r2, "192.168.12.1",
-                expected_local_mode="Restart*", expected_remote_mode="Helper"
+                router_r2,
+                "192.168.12.1",
+                expected_local_mode="Restart*",
+                expected_remote_mode="Helper",
             )
 
             # Verify GR status on R2 towards R3
             gr_r2_to_r3 = verify_graceful_restart_json(
-                router_r2, "192.168.23.3",
-                expected_local_mode="Restart*", expected_remote_mode="Helper"
+                router_r2,
+                "192.168.23.3",
+                expected_local_mode="Restart*",
+                expected_remote_mode="Helper",
             )
 
             # Verify R-bit is set on restarted router (indicates restart mode)
@@ -884,13 +962,13 @@ def test_bgp_graceful_restart():
             logger.info(f"  F-bit on R3: {f_bit_r3}")
 
             # All checks should pass for successful GR
-            all_passed = all([
-                gr_r2_to_r1, gr_r2_to_r3,
-                r_bit_r1, r_bit_r3,
-                f_bit_r1, f_bit_r3
-            ])
+            all_passed = all(
+                [gr_r2_to_r1, gr_r2_to_r3, r_bit_r1, r_bit_r3, f_bit_r1, f_bit_r3]
+            )
 
-            logger.info(f"Overall GR verification: {'PASSED' if all_passed else 'FAILED'}")
+            logger.info(
+                f"Overall GR verification: {'PASSED' if all_passed else 'FAILED'}"
+            )
             return all_passed
 
         except Exception as e:
@@ -908,22 +986,26 @@ def test_bgp_graceful_restart():
     final_r3_routes = get_route_count(router_r3)
 
     logger.info(f"Final route counts after graceful restart:")
-    logger.info(f"  R1: Total={final_r1_routes['total']}, BGP={final_r1_routes['bgp']}, Connected={final_r1_routes['connected']}, Static={final_r1_routes['static']}")
-    logger.info(f"  R3: Total={final_r3_routes['total']}, BGP={final_r3_routes['bgp']}, Connected={final_r3_routes['connected']}, Static={final_r3_routes['static']}")
+    logger.info(
+        f"  R1: Total={final_r1_routes['total']}, BGP={final_r1_routes['bgp']}, Connected={final_r1_routes['connected']}, Static={final_r1_routes['static']}"
+    )
+    logger.info(
+        f"  R3: Total={final_r3_routes['total']}, BGP={final_r3_routes['bgp']}, Connected={final_r3_routes['connected']}, Static={final_r3_routes['static']}"
+    )
 
     # Compare route counts
     r1_routes_preserved = (
-        final_r1_routes['total'] == initial_r1_routes['total'] and
-        final_r1_routes['bgp'] == initial_r1_routes['bgp'] and
-        final_r1_routes['connected'] == initial_r1_routes['connected'] and
-        final_r1_routes['static'] == initial_r1_routes['static']
+        final_r1_routes["total"] == initial_r1_routes["total"]
+        and final_r1_routes["bgp"] == initial_r1_routes["bgp"]
+        and final_r1_routes["connected"] == initial_r1_routes["connected"]
+        and final_r1_routes["static"] == initial_r1_routes["static"]
     )
 
     r3_routes_preserved = (
-        final_r3_routes['total'] == initial_r3_routes['total'] and
-        final_r3_routes['bgp'] == initial_r3_routes['bgp'] and
-        final_r3_routes['connected'] == initial_r3_routes['connected'] and
-        final_r3_routes['static'] == initial_r3_routes['static']
+        final_r3_routes["total"] == initial_r3_routes["total"]
+        and final_r3_routes["bgp"] == initial_r3_routes["bgp"]
+        and final_r3_routes["connected"] == initial_r3_routes["connected"]
+        and final_r3_routes["static"] == initial_r3_routes["static"]
     )
 
     if r1_routes_preserved:

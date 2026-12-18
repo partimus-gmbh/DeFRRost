@@ -42,8 +42,20 @@
 #define TABLE_DUMP_V2_PEER_INDEX_TABLE_AS2 0
 #define TABLE_DUMP_V2_PEER_INDEX_TABLE_AS4 2
 
+/* The kinds of dump, each message kind in its two timestamp resolutions. */
+enum bgp_dump_type {
+	BGP_DUMP_ALL,
+	BGP_DUMP_ALL_ET,
+	BGP_DUMP_UPDATES,
+	BGP_DUMP_UPDATES_ET,
+	BGP_DUMP_ROUTES
+};
+
 extern void bgp_dump_init(void);
 extern void bgp_dump_finish(void);
 extern int bgp_dump_state(struct peer_connection *connection);
+extern void bgp_dump_set(enum bgp_dump_type type, const char *path, unsigned int interval);
+extern const char *bgp_dump_get(enum bgp_dump_type type, enum bgp_dump_type *running,
+				unsigned int *interval);
 
 #endif /* _QUAGGA_BGP_DUMP_H */

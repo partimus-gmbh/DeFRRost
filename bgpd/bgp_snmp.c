@@ -31,66 +31,7 @@
 #include "bgpd/bgp_mplsvpn_snmp.h"
 #include "bgpd/bgp_snmp_clippy.c"
 
-
-
 static int bgp_cli_snmp_traps_config_write(struct vty *vty);
-
-DEFPY(bgp_snmp_traps_rfc4273, bgp_snmp_traps_rfc4273_cmd,
-      "[no$no] bgp snmp traps rfc4273",
-      NO_STR BGP_STR
-      "Configure BGP SNMP\n"
-      "Configure SNMP traps for BGP\n"
-      "Configure use of rfc4273 SNMP traps for BGP\n")
-{
-	if (no) {
-		UNSET_FLAG(bm->options, BGP_OPT_TRAPS_RFC4273);
-		return CMD_SUCCESS;
-	}
-	SET_FLAG(bm->options, BGP_OPT_TRAPS_RFC4273);
-	return CMD_SUCCESS;
-}
-
-DEFPY(bgp_snmp_traps_rfc4382, bgp_snmp_traps_rfc4382_cmd,
-      "[no$no] bgp snmp traps rfc4382",
-      NO_STR BGP_STR
-      "Configure BGP SNMP\n"
-      "Configure SNMP traps for BGP\n"
-      "Configure use of rfc4382 SNMP traps for BGP\n")
-{
-	if (no) {
-		UNSET_FLAG(bm->options, BGP_OPT_TRAPS_RFC4382);
-		return CMD_SUCCESS;
-	}
-	SET_FLAG(bm->options, BGP_OPT_TRAPS_RFC4382);
-	return CMD_SUCCESS;
-}
-
-DEFPY(bgp_snmp_traps_bgp4_mibv2, bgp_snmp_traps_bgp4_mibv2_cmd,
-      "[no$no] bgp snmp traps bgp4-mibv2",
-      NO_STR BGP_STR
-      "Configure BGP SNMP\n"
-      "Configure SNMP traps for BGP\n"
-      "Configure use of BGP4-MIBv2 SNMP traps for BGP\n")
-{
-	if (no) {
-		UNSET_FLAG(bm->options, BGP_OPT_TRAPS_BGP4MIBV2);
-		return CMD_SUCCESS;
-	}
-	SET_FLAG(bm->options, BGP_OPT_TRAPS_BGP4MIBV2);
-	return CMD_SUCCESS;
-}
-
-static void bgp_snmp_traps_init(void)
-{
-	install_element(CONFIG_NODE, &bgp_snmp_traps_rfc4273_cmd);
-	install_element(CONFIG_NODE, &bgp_snmp_traps_bgp4_mibv2_cmd);
-	install_element(CONFIG_NODE, &bgp_snmp_traps_rfc4382_cmd);
-
-	SET_FLAG(bm->options, BGP_OPT_TRAPS_RFC4273);
-	/* BGP4MIBv2 traps are disabled by default */
-
-	SET_FLAG(bm->options, BGP_OPT_TRAPS_RFC4382);
-}
 
 int bgp_cli_snmp_traps_config_write(struct vty *vty)
 {
@@ -139,7 +80,6 @@ int bgpTrapBackwardTransition(struct peer *peer)
 static int bgp_snmp_init(struct event_loop *tm)
 {
 	smux_init(tm);
-	bgp_snmp_traps_init();
 	bgp_snmp_bgp4_init(tm);
 	bgp_snmp_bgp4v2_init(tm);
 	bgp_mpls_l3vpn_module_init();

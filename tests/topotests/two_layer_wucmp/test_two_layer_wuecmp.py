@@ -292,7 +292,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     # Initialize all routers.
     tgen.start_router()
@@ -666,11 +666,11 @@ def test_single_link_down():
     # Bring down interface
     logger.info("Bringing down interface: leaf1-eth0")
     down_output = shutdown_bringup_interface_in_kernel(
-                      tgen,
-                      'leaf1',
-                      "leaf1-eth0",
-                      False,
-                  )
+        tgen,
+        "leaf1",
+        "leaf1-eth0",
+        False,
+    )
 
     def verify_after_link_down():
         # Get current NHG state
@@ -743,7 +743,7 @@ def test_single_link_up():
 
     # Bring up interface
     logger.info("Bringing up interface: leaf1-eth0")
-    shutdown_bringup_interface_in_kernel(tgen, 'leaf1', "leaf1-eth0", True)
+    shutdown_bringup_interface_in_kernel(tgen, "leaf1", "leaf1-eth0", True)
 
     def verify_after_link_up():
         (
@@ -813,7 +813,7 @@ def test_partial_links_towards_spine1_down():
     # Bring down 16 interfaces towards spine1
     logger.info("Bringing down 16 interfaces towards spine1: leaf1-eth0 to leaf1-eth15")
     for i in range(16):
-        shutdown_bringup_interface_in_kernel(tgen, 'leaf1', f"leaf1-eth{i}", False)
+        shutdown_bringup_interface_in_kernel(tgen, "leaf1", f"leaf1-eth{i}", False)
 
     def verify_after_partial_links_down():
         (
@@ -886,7 +886,7 @@ def test_partial_links_towards_spine1_up():
     # Bring up 16 interfaces towards spine1
     logger.info("Bringing up 16 interfaces towards spine1: leaf1-eth0 to leaf1-eth15")
     for i in range(16):
-        shutdown_bringup_interface_in_kernel(tgen, 'leaf1', f"leaf1-eth{i}", True)
+        shutdown_bringup_interface_in_kernel(tgen, "leaf1", f"leaf1-eth{i}", True)
 
     def verify_after_partial_links_up():
         (

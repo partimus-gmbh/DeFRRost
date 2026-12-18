@@ -51,6 +51,12 @@ If an L2VNI does not have an SVI or its SVI is not enslaved to a VRF, the L2VNI
 will be associated with the "default" VRF. If an L2VNI has an SVI whose master
 device is a VRF, then that L2VNI will be associated with its master VRF.
 
+In frr-services a bridge domain is declared under an l3vpn, and the default
+VRF is the l3vpn named ``default``. A bridge domain is linked to the L3VNI of
+its own l3vpn only, through an SVI in that l3vpn's VRF. A bridge domain without
+an SVI is reported in the default VRF and is linked to no L3VNI, see
+:ref:`evpn-default-vrf`.
+
 .. _evpn-route-targets:
 
 EVPN Route Targets
@@ -373,174 +379,245 @@ In this example we will set up the following:
 * A MAC-VRF using VLAN 40, associated with L2VNI 440 and IP-VRF default
 * A MAC-VRF using VLAN 50, associated with L2VNI 550 and operating L2-Only
 
-.. _evpn-sample-configuration:
+In frr-services the MAC-VRF of VLAN 40 is a bridge domain of the l3vpn named
+``default``, see :ref:`evpn-default-vrf`.
 
-Sample Configuration
---------------------
-This is a sample FRR configuration that implements the above EVPN environment.
-The first snippet will be the config in its entirety, then each config element
-will be explained individually later in the document.
-
-The following snippet will result in a functional EVPN control plane if the
-corresponding Linux interface configuration is correct, compatible, and active:
-
-.. code-block:: frr
-
-   vrf vrf1
-    vni 100
-   exit-vrf
-   !
-   vrf vrf2
-    vni 200
-   exit-vrf
-   !
-   router bgp 4200000000
-    neighbor 192.168.122.12 remote-as internal
-    !
-    address-family ipv4 unicast
-     network 100.64.0.1/32
-    exit-address-family
-    !
-    address-family l2vpn evpn
-     neighbor 192.168.122.12 activate
-     advertise-all-vni
-    exit-address-family
-   exit
-   !
-   router bgp 4200000000 vrf vrf1
-    !
-    address-family ipv4 unicast
-     redistribute static
-    exit-address-family
-    !
-    address-family ipv6 unicast
-     redistribute static
-    exit-address-family
-    !
-    address-family l2vpn evpn
-     advertise ipv4 unicast
-     advertise ipv6 unicast
-    exit-address-family
-   exit
-   !
-   router bgp 4200000000 vrf vrf2
-    !
-    address-family ipv4 unicast
-     redistribute static
-    exit-address-family
-    !
-    address-family ipv6 unicast
-     redistribute static
-    exit-address-family
-    !
-    address-family l2vpn evpn
-     advertise ipv4 unicast
-     advertise ipv6 unicast
-    exit-address-family
-   exit
-
-A VRF will get its L3VNI association as a result of the ``vni`` command under
-the ``vrf`` stanza. Until this L3VNI association is made, zebra will discover
-the VNI from netlink but will consider it to be an L2VNI. The current L2 vs L3
-context of a VNI can be seen in the output of ``show evpn vni``.
-
-In this configuration we are telling zebra to consider VXLAN-ID 100 to be the
-L3VNI for vrf1 and VXLAN-ID 200 to be the L3VNI for vrf2.
-
-.. code-block:: frr
-
-   vrf vrf1
-    vni 100
-   exit-vrf
-   !
-   vrf vrf2
-    vni 200
-   exit-vrf
-
-The VTEP-IP (100.64.0.1) needs to be reachable by other VTEPs in the EVPN
-environment in order for VXLAN decapsulation to function. In this example we
-will advertise our local VTEP-IP using BGP (via the ``network`` statement), but
-static routes or other routing protocols like IS-IS or OSPF can also be used.
+The VTEP-IP needs to be reachable by other VTEPs in the EVPN
+environment in order for VXLAN decapsulation to function. It can be advertised
+using BGP, static routes or other routing protocols like IS-IS or OSPF.
 The VTEP-IP can be either an IPv4 or IPv6 address for both Singlehomed and
 Multihomed deployments.
 
-In order to enable EVPN for a BGP instance, we must use the command
-``advertise-all-vni``. In this example we will be using the default VRF to
-carry the l2vpn evpn address-family, so we will enable EVPN for the default VRF.
-
-In this example, we plan to exchange EVPN routes with 192.168.122.12, so we
-will activate the l2vpn evpn address-family for this peer in order to allow
-EVPN NLRI to be advertised and received.
+The instance that carries EVPN is the BGP of the domain's underlay l3vpn,
+the l3vpn named ``default`` unless the domain names another
+(:ref:`evpn-underlay-l3vpn`), and a neighbor names the service domain whose
+EVPN routes it exchanges with its ``domain`` session setting, see
+:ref:`bgp-model-mode`.
 
 FRR originates "self" Type-2 routes for the IRB and gateway addresses of the
 bridge domains configured in frr-services, not for addresses it finds on an
 SVI, see :ref:`evpn-irb-sets`.
 
-.. code-block:: frr
-
-   router bgp 4200000000
-    neighbor 192.168.122.12 remote-as internal
-    !
-    address-family ipv4 unicast
-     network 100.64.0.1/32
-    exit-address-family
-    !
-    address-family l2vpn evpn
-     neighbor 192.168.122.12 activate
-     advertise-all-vni
-    exit-address-family
-   exit
-
 IPv4 and IPv6 BGP Prefixes from an IP-VRF are not exported to EVPN as Type-5
-routes until the respective ``advertise <afi> unicast`` command has been
-configured in the BGP instance of the VRF in question. All routes in the BGP
+routes until their export to EVPN has been configured in the BGP instance of
+the VRF in question. All routes in the BGP
 RIB (locally originated, learned from a peer, or leaked from another VRF) will
 be eligible to be exported to EVPN so long as they are valid and selected in
 the VRF's unicast table. Routes directly imported from EVPN are not exported
-again. The optional ``skip-evpn-imported`` keyword additionally
-prevents export of a route whose ultimate VRF-leak import parent is in the
+again. The skip-evpn-imported option additionally prevents export of a route whose ultimate VRF-leak import parent is in the
 EVPN table. This avoids re-export loops for EVPN-origin routes leaked between
 VRFs.
 
-In this example, the BGP instances for vrf1 and vrf2 will have their static
-routes redistributed into the BGP loc-rib for the ipv4 unicast and ipv6 unicast
-address-families via the ``redistribute static`` statements. These unicast
-prefixes will then be exported into EVPN as Type-5 routes as a result of the
-``advertise ipv4 unicast`` and ``advertise ipv6 unicast`` commands.
+.. _evpn-underlay-l3vpn:
 
-.. code-block:: frr
+EVPN over a non-default underlay VRF
+------------------------------------
 
-   router bgp 4200000000 vrf vrf1
-    !
-    address-family ipv4 unicast
-     redistribute static
-    exit-address-family
-    !
-    address-family ipv6 unicast
-     redistribute static
-    exit-address-family
-    !
-    address-family l2vpn evpn
-     advertise ipv4 unicast
-     advertise ipv6 unicast
-    exit-address-family
-   exit
-   !
-   router bgp 4200000000 vrf vrf2
-    !
-    address-family ipv4 unicast
-     redistribute static
-    exit-address-family
-    !
-    address-family ipv6 unicast
-     redistribute static
-    exit-address-family
-    !
-    address-family l2vpn evpn
-     advertise ipv4 unicast
-     advertise ipv6 unicast
-    exit-address-family
-   exit
+The leaf ``underlay-l3vpn`` of a domain names the l3vpn of its underlay: the
+VRF that carries the VXLAN tunnels, whose BGP instance is the EVPN instance.
+Unset, it is ``default``, the default VRF. One underlay at a time: the
+domain is the only one, and so is its underlay.
+
+- The ``l2vpn-evpn`` family of a neighbor, a group or ``neighbor-defaults``,
+  and the ``domain`` session setting, are taken in the BGP of the underlay
+  l3vpn and refused in every other instance, ``l3vpn default`` included when
+  the underlay is another l3vpn.
+- EVPN is on while the domain's transport is enabled and the underlay's BGP
+  runs with an autonomous system (its own, or that of ``l3vpn default`` for a
+  tenant without one). The VNIs are those zebra finds in the underlay's VRF.
+- With a non-default underlay, neither that l3vpn nor ``l3vpn default``
+  declares an ``l3vni``: an IP-VRF in the underlay VRF or in the default VRF
+  beside a VRF underlay is not supported. Bridge domains of other l3vpns,
+  ``l3vpn default`` included, are.
+- An l3vpn named by ``underlay-l3vpn`` cannot be removed while the domain
+  names it.
+
+A change of ``underlay-l3vpn`` at run time ends EVPN in the old underlay and
+starts it in the new one, as if the domain were removed and added: bgpd
+withdraws the routes the old instance originated, the commit that changes the
+leaf moves the EVPN sessions to the new instance (the old instance refuses
+them), zebra takes back the VNIs of the old VRF and announces those of the
+new one, and the new instance originates again. The same happens when the
+underlay's BGP instance ends (EVPN is off until it comes back) and when its
+VRF is deleted from the kernel (EVPN is off in zebra until a VRF of the name
+is created again).
+
+In this example the underlay is the VRF ``underlay``, the bridge domain
+``bd100`` has no SVI:
+
+.. code-block:: json
+
+   {"frr-services:services":{
+     "domain":[{"name":"dc","underlay-l3vpn":"underlay",
+                "transport":{"vxlan":{}}}],
+     "l3vpn":[
+       {"name":"default",
+        "frr-bgp:bgp":{"autonomous-system":65000,"router-id":"192.0.2.1"},
+        "vpls":[{"name":"bd100",
+                 "domain":[{"name":"dc","evpn":{"vni":100}}]}]},
+       {"name":"underlay",
+        "frr-bgp:bgp":{"autonomous-system":65000,"router-id":"10.0.0.1",
+          "neighbor":[{"address":"10.0.0.2","remote-as":"internal",
+                       "address-family":{"l2vpn-evpn":{"admin-state":"enable"}}}]}}]}}
+
+.. _evpn-default-vrf:
+
+EVPN in the default VRF
+-----------------------
+
+In frr-services the default VRF is the l3vpn named ``default``. It holds
+bridge domains and an IP-VRF like any tenant: a bridge domain under it is
+bound to the SVI of its bridge in the default VRF, and an ``l3vni`` in its
+entry of a domain gives the default VRF an L3VNI, with symmetric IRB for its
+bridge domains and IP prefix routes from the BGP of ``l3vpn default``. That
+instance is the EVPN instance as well. The automatic RD of the default VRF's
+IP-VRF is ``<router-id>:<l3vni>`` (or ``rd auto-index``), taken from the same
+index space as every other automatic RD.
+
+A bridge domain is linked to the L3VNI of its own l3vpn only, and only through
+its SVI. A bridge domain without an SVI is L2 only: zebra reports its VNI in the
+default VRF whichever l3vpn declares it, and it is linked to no L3VNI, also not
+to the default VRF's.
+
+Two things are left to the operator when the default VRF has an IP-VRF. FRR
+has no guard for either. In model mode an EVPN neighbor has no inbound
+route-map, the ``export-route-map`` of a family in ``ip-prefix-routes`` is
+the one policy place for them.
+
+* IP prefix routes imported into the default VRF are installed in the same
+  table that carries the underlay. An imported route that covers the address
+  of a remote VTEP, or a more specific one, can take the traffic to that VTEP
+  into the overlay. Keep the VTEP addresses out of the prefixes the other
+  nodes advertise.
+* Where advertising is enabled for a family, the best path of every prefix in
+  the default instance's table of that family goes out as an IP prefix route,
+  the underlay prefixes the instance holds among them. With ``gateway-ip``
+  enabled for the family, every path of a prefix goes out, each as an IP
+  prefix route of its own (AddPath), not only the best one. Not exported are
+  the routes the default VRF imported from EVPN and the routes an aggregate
+  suppresses. What goes out is therefore what the table holds: the routes of
+  the instance's ``network`` statements and of its redistribution, and the
+  routes its neighbors of that family send. In model mode neither a
+  ``network`` statement nor a redistribution takes a route-map yet. Keep the
+  underlay prefixes out with a deny of the family's ``export-route-map``, or
+  leave the family's IP prefix routes disabled.
+
+Two limits apply to IP prefix routes imported into a unicast table, the
+default VRF's or a tenant's:
+
+* After a graceful restart of bgpd, a unicast table that can hold IP prefix
+  routes imported from EVPN (that of an instance with an L3VNI, the default
+  instance's too) selects its deferred paths, and is declared complete to
+  zebra, only once the EVPN wait of the EVPN instance has ended: by the
+  End-of-RIB of its EVPN neighbors, or by the selection deferral timer
+  without it. bgpd declares its EVPN state (remote VTEPs, MACs, neighbors
+  and router MACs) complete at that end too. Until then zebra keeps the
+  routes and entries it held over the restart, and then removes those that
+  bgpd did not send again. The EVPN wait ends only after it opened: where
+  no wait is open when a neighbor that carries EVPN comes up, that neighbor
+  opens one. The wait does not wait for zebra to resolve next hops: an IP
+  prefix route whose next hop is not yet resolved when the wait ends is
+  imported once it resolves, so zebra can remove its route and bgpd install
+  it again right after. With ``advertise-after-fib-install``, a multihop neighbor that never
+  sends its End-of-RIB starts the tier-two timer again at each expiry, so
+  the EVPN wait, and with it every table that holds imports, can last until
+  zebra's stale timer ends it.
+* An IP prefix route with a gateway IP has its own entry in the next hop
+  cache, apart from an ordinary next hop of the same address: whether the
+  gateway is resolved (it needs a MAC/IP route) does not change the validity
+  of a path that has that address as its ordinary next hop, nor the other
+  way round. Not covered are four cases. zebra tracks one registration per
+  address, so a single-hop eBGP path that needs its next hop connected and a
+  gateway of the same address share whether resolution through other routes
+  is allowed. An IP prefix route that is changed in place from a gateway IP
+  to forwarding to its VTEP directly keeps the validity and the next hop
+  entry it had until it is withdrawn and sent again: a path that was not
+  resolved stays invalid, a resolved one stays valid and follows the
+  resolution of its former gateway. An IPv4 gateway IP on a route received over an IPv6 VTEP is
+  tracked as the VTEP's address. A gateway entry with a color does not see
+  a MAC/IP route that arrives or goes, and can lose its registration with
+  zebra when an imported ``network`` of the same address is removed.
+
+The default instance can export the IP prefix routes it imported from EVPN
+to the VPN table, but a tenant that imports their VPN copy by route target
+(``import-from-vpn`` with a matching import route target) is not supported.
+
+The BGP of ``l3vpn default`` and its IP-VRF end together: one commit that
+removes both is taken, and bgpd withdraws the IP-VRF before the default
+instance ends. A commit that removes only the ``bgp`` while the ``l3vni`` of
+``l3vpn default`` stays is refused: the L3VNI keeps the instance, which then
+has no ``autonomous-system``.
+
+.. _evpn-static-rt5:
+
+Static EVPN IP prefix routes
+----------------------------
+
+The EVPN instance, the BGP of the l3vpn the domain's ``underlay-l3vpn`` names
+(unset: ``l3vpn default``), originates EVPN IP prefix routes (route type 5,
+RFC 9136) of its own, each under the RD it names and of no IP-VRF or VNI:
+the lists ``rd-as2``, ``rd-ipv4`` and ``rd-as4`` below
+``address-family/l2vpn-evpn/network``, one per type of RD, as the VPN
+families have them. An entry is keyed by the fields of its RD, its
+``ethernet-tag`` and its ``prefix`` (IPv4 or IPv6) and holds:
+
+- ``label`` (mandatory): the MPLS label of the route, sent with the bottom
+  of stack bit in the route's 3-octet label field. A receiver that reads the
+  field as a VNI (VXLAN, as ``show bgp l2vpn evpn`` does) sees label 10 as
+  VNI 161.
+- At most one overlay index (RFC 9136 section 3.2): ``esi`` (10 octets) or
+  ``gateway-ip`` (of the family of the prefix). A route with both is treated
+  as withdrawn by its receivers, so the schema takes one.
+- ``router-mac``: sent in the Router's MAC extended community.
+
+Such a route belongs to no VNI and has no tunnel endpoint of its own: it is
+sent with this node's address on each session as its next hop, in the family
+of the session. Between global IPv6 addresses that is this node's global IPv6
+address, on an IPv4 or an unnumbered session its IPv4 address (the
+interface's, else the router-id). Every other EVPN route keeps the family of
+its own next hop, the VTEP address.
+
+A commit is refused, with the path of the entry in front of the reason, for
+an IPv6 link-local prefix, a gateway IP of the other family, a multicast or
+broadcast ``router-mac``, and label 0 with no ESI, gateway IP or router MAC
+(its receivers treat such a route as withdrawn), and for any entry in the
+BGP of another l3vpn, also where a change of ``underlay-l3vpn`` would leave
+the entries behind. A view has no such family. A change of any leaf but the keys is sent again in
+place.
+
+For example, the route of 10.40.1.0/24 under the RD 65000:1 with the
+gateway IP 10.40.1.1:
+
+.. code-block:: json
+
+   {
+     "frr-services:services": {
+       "l3vpn": [
+         {
+           "name": "default",
+           "frr-bgp:bgp": {
+             "address-family": {
+               "l2vpn-evpn": {
+                 "network": {
+                   "rd-as2": [
+                     {
+                       "administrator": 65000,
+                       "assigned-number": 1,
+                       "ethernet-tag": 0,
+                       "prefix": "10.40.1.0/24",
+                       "label": 10,
+                       "gateway-ip": "10.40.1.1",
+                       "router-mac": "00:11:22:33:44:55"
+                     }
+                   ]
+                 }
+               }
+             }
+           }
+         }
+       ]
+     }
+   }
 
 .. _evpn-irb-sets:
 
@@ -548,7 +625,8 @@ IRB addresses and anycast gateways
 ----------------------------------
 
 The IRB of a bridge domain (``/frr-services:services/l3vpn/vpls/irb``)
-routes the bridge domain in the tenant VRF. It carries two kinds of
+routes the bridge domain in the VRF of its l3vpn, the default VRF for the
+l3vpn named ``default``. It carries two kinds of
 address sets:
 
 - ``unique``: this node's own MAC and addresses on the bridge domain. Use
@@ -998,7 +1076,7 @@ IRB device, the kernel's neighbors with it are not learned.
    is also logged (``EC_ZEBRA_EVPN_RECEIVE_CONFLICT``), at most once a
    minute per reason and bridge domain.
 
-``dup-addr-detection freeze`` (bgpd, ``address-family l2vpn evpn``)
+``freeze`` of ``duplicate-address-detection``
    A MAC or address that duplicate address detection froze is held out: a
    peer's stays out of the kernel and the node's own out of BGP, its
    routes withdrawn, until the freeze time passes, ``clear evpn dup-addr``
@@ -1154,58 +1232,50 @@ Caveats:
 Malformed EVPN routes
 ^^^^^^^^^^^^^^^^^^^^^
 
-.. clicmd:: bgp evpn malformed-route-handling <withdraw-single-nlri|withdraw-update|disable-safi|reset-session>
+What bgpd does when a neighbor sends a malformed EVPN route. The setting needs
+no BGP instance and belongs to none. The default is ``withdraw-single-nlri``.
+The setting is one value for the bgpd process and all neighbors. EVPN
+neighbors in more than one BGP instance are not supported. A change applies to
+the next UPDATE and does nothing to the routes held. ``show bgp router`` shows
+it as ``EVPN malformed route handling``, ``show bgp router json`` as
+``evpnMalformedRouteHandling``, also when bgpd has no BGP instance with EVPN.
 
-   What bgpd does when a neighbor sends a malformed EVPN route. This is a
-   command of the bgpd process, given outside ``router bgp`` like ``bgp
-   update-delay``. It needs no BGP instance and belongs to none. The
-   default is ``withdraw-single-nlri``, ``no bgp evpn
-   malformed-route-handling`` returns to it. The configuration shows the
-   setting once, in its global part in front of the BGP instances, and
-   only when it is not the default. The setting is one value for the
-   bgpd process and all neighbors. EVPN neighbors in more than one BGP
-   instance are not supported. A change applies to the next UPDATE and
-   does nothing to the routes held. ``show bgp router`` shows it as
-   ``EVPN malformed route handling``, ``show bgp router json`` as
-   ``evpnMalformedRouteHandling``, also when bgpd has no BGP instance
-   with EVPN.
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
 
-   .. list-table::
-      :header-rows: 1
-      :widths: 25 75
-
-      * - Value
-        - What a malformed route does
-      * - ``withdraw-single-nlri``
-        - The route is not used. If its key can be read, the route with
-          that key from this neighbor is withdrawn, otherwise the NLRI is
-          skipped. The other routes of the UPDATE are processed and the
-          session stays.
-      * - ``withdraw-update``
-        - Treat-as-withdraw of RFC 7606 section 2: every route of the
-          UPDATE is withdrawn, in each of its fields (MP_REACH_NLRI,
-          MP_UNREACH_NLRI, the IPv4 NLRI and Withdrawn Routes), so also
-          the routes of another address family in the same UPDATE. An
-          announcement is withdrawn by its key in every address family
-          bgpd parses, also in an IPv4 NLRI field that came without its
-          mandatory attributes. No route of the UPDATE is taken first.
-          The session stays. The UPDATE counts once as treated as
-          withdrawn (``prefixStats`` ``withdrawn`` in ``show bgp
-          neighbors json``, BMP statistic 11), also when a malformed
-          attribute or ``neighbor path-attribute treat-as-withdraw``
-          selected the same.
-      * - ``disable-safi``
-        - AFI/SAFI disable of RFC 4760 section 7: all EVPN routes received
-          from the neighbor are deleted, and the EVPN routes it announces
-          or withdraws later are ignored until the session ends. The
-          session stays, other address families on it keep working, and
-          bgpd keeps sending its own EVPN routes to the neighbor.
-      * - ``reset-session``
-        - bgpd sends a NOTIFICATION (UPDATE Message Error) and resets the
-          session, as FRR did before the setting existed. One exception:
-          for the three combinations of RFC 9136 section 3.2 in an IP
-          Prefix route (see the list below) FRR withdrew only that route
-          and kept the session. ``reset-session`` resets for them too.
+   * - Value
+     - What a malformed route does
+   * - ``withdraw-single-nlri``
+     - The route is not used. If its key can be read, the route with
+       that key from this neighbor is withdrawn, otherwise the NLRI is
+       skipped. The other routes of the UPDATE are processed and the
+       session stays.
+   * - ``withdraw-update``
+     - Treat-as-withdraw of RFC 7606 section 2: every route of the
+       UPDATE is withdrawn, in each of its fields (MP_REACH_NLRI,
+       MP_UNREACH_NLRI, the IPv4 NLRI and Withdrawn Routes), so also
+       the routes of another address family in the same UPDATE. An
+       announcement is withdrawn by its key in every address family
+       bgpd parses, also in an IPv4 NLRI field that came without its
+       mandatory attributes. No route of the UPDATE is taken first.
+       The session stays. The UPDATE counts once as treated as
+       withdrawn (``prefixStats`` ``withdrawn`` in ``show bgp
+       neighbors json``, BMP statistic 11), also when a malformed
+       attribute or a treat-as-withdraw path attribute of the neighbor
+       selected the same.
+   * - ``disable-safi``
+     - AFI/SAFI disable of RFC 4760 section 7: all EVPN routes received
+       from the neighbor are deleted, and the EVPN routes it announces
+       or withdraws later are ignored until the session ends. The
+       session stays, other address families on it keep working, and
+       bgpd keeps sending its own EVPN routes to the neighbor.
+   * - ``reset-session``
+     - bgpd sends a NOTIFICATION (UPDATE Message Error) and resets the
+       session, as FRR did before the setting existed. One exception:
+       for the three combinations of RFC 9136 section 3.2 in an IP
+       Prefix route (see the list below) FRR withdrew only that route
+       and kept the session. ``reset-session`` resets for them too.
 
 A route is malformed when its route type and length octets are intact, so
 that bgpd finds the next route, and its content is wrong:
@@ -1284,8 +1354,8 @@ In a withdrawal (MP_UNREACH_NLRI) only the NLRI counts. A route is
 classified by the field it stands in, not by what the attributes did to
 the UPDATE: a route in an MP_REACH_NLRI with ESI and gateway IP address
 both non-zero is malformed, counted and acted on also when a malformed
-attribute or ``neighbor path-attribute treat-as-withdraw`` already made
-the UPDATE a withdrawal. The two combinations with the router MAC need
+attribute or a treat-as-withdraw path attribute of the neighbor already
+made the UPDATE a withdrawal. The two combinations with the router MAC need
 the attributes and are not seen in such an UPDATE.
 
 The place of that attribute does not matter. bgpd reads the attribute
@@ -1514,12 +1584,23 @@ Example
 ^^^^^^^
 
 Mode 2, dual-stack, with the kernel layout above plus ``gw100v6``
-(``00:00:5e:00:02:01``, ``fe80::1`` and ``2001:db8:100::1/128``):
+(``00:00:5e:00:02:01``, ``fe80::1`` and ``2001:db8:100::1/128``), loaded
+in the MD-CLI (:ref:`md-cli`) from a JSON file:
 
 .. code-block:: frr
 
-   mgmt edit merge /frr-services:services lock commit {"frr-services:services":{
-     "domain":[{"name":"dc","transport":["vxlan"]}],
+   /!md-cli
+   edit-config exclusive
+   load merge /etc/frr/services.json
+   commit
+   quit-config
+
+with :file:`/etc/frr/services.json`:
+
+.. code-block:: json
+
+   {"frr-services:services":{
+     "domain":[{"name":"dc","transport":{"vxlan":{}}}],
      "l3vpn":[{"name":"T10","vrf":"t10","vpls":[{"name":"web",
        "domain":[{"name":"dc","evpn":{"vni":100}}],
        "irb":{"dataplane":{"linux":{"unique-on-interface":"svi"}},
@@ -1544,6 +1625,9 @@ Some high-level config considerations:
 * The local VTEP-IP should always be set to a reachable IP on the lo device.
 * The local VTEP-IP can be either an IPv4 or IPv6 address.
 * An L3VNI should always have an SVI (aka the L3-SVI).
+* The L3-SVI must be in the L3VNI's VRF. Zebra keeps an L3VNI whose SVI is in
+  another VRF down (``vrf-mismatch``) and logs a warning when the SVI gets
+  there.
 * An L3-SVI should not be assigned an IP address, link-local or otherwise.
 
   * IPv6 address autoconfiguration can be disabled via ``addrgenmode none``.
@@ -2083,17 +2167,30 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
 .. clicmd:: show vrf [<NAME$vrf_name|all$vrf_all>] vni [json]
 
    Displays VRF to L3VNI mapping. It also displays L3VNI associated
-   router-mac, svi interface and vxlan interface.
+   router-mac, svi interface and vxlan interface, and for an L3VNI that is
+   down the reason (JSON key ``downReason``, also in ``show evpn vni``):
+   ``evpn-disabled``, ``no-vrf``, ``no-vxlan-device``, ``ambiguous``,
+   ``vxlan-device-down``, ``no-bridge`` (the VXLAN device is no port of a
+   bridge), ``no-svi`` (no SVI up on the device's bridge and VLAN),
+   ``svi-down`` or ``vrf-mismatch`` (the SVI is in another VRF).
+
+   A VNI that two or more VXLAN devices carry (Linux allows this on
+   different UDP ports) is bound to none of them: zebra takes it down as if
+   its device were gone, logs a warning and shows it with the reason
+   ``ambiguous`` and all the devices in ``ambiguousVxlanIntfs`` (``show
+   evpn vni`` shows an L2VNI so too, alone and in the list of all VNIs,
+   where it is configured). When one device is left, the VNI comes up on it
+   as on a new device. No device is preferred.
    User can get that information as JSON format when ``json`` keyword
    at the end of cli is presented.
 
    .. code-block:: frr
 
       tor2# show vrf vni
-      VRF                                   VNI        VxLAN IF             L3-SVI               State Rmac
-      sym_1                                 9288       vxlan21              vlan210_l3           Up    21:31:36:ff:ff:20
-      sym_2                                 9289       vxlan21              vlan210_l3           Up    21:31:36:ff:ff:20
-      sym_3                                 9290       vxlan21              vlan210_l3           Up    21:31:36:ff:ff:20
+      VRF                                   VNI        VxLAN IF             L3-SVI               State Rmac               Down Reason
+      sym_1                                 9288       vxlan21              vlan210_l3           Up    21:31:36:ff:ff:20  -
+      sym_2                                 9289       vxlan21              vlan210_l3           Up    21:31:36:ff:ff:20  -
+      sym_3                                 9290       vxlan21              vlan211_l3           Down  21:31:36:ff:ff:20  vrf-mismatch
       tor2# show vrf sym_1 vni
-      VRF                                   VNI        VxLAN IF             L3-SVI               State Rmac
-      sym_1                                 9288       vxlan21              vlan210_l3           Up    44:38:36:ff:ff:20
+      VRF                                   VNI        VxLAN IF             L3-SVI               State Rmac               Down Reason
+      sym_1                                 9288       vxlan21              vlan210_l3           Up    44:38:36:ff:ff:20  -

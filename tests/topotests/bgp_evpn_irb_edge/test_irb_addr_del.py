@@ -39,7 +39,6 @@ from lib import topotest
 from lib.topogen import get_topogen
 
 from irb_edge_common import (
-    config,
     LEAF_IDX,
     LEAF_LO,
     LEAVES,
@@ -71,6 +70,7 @@ from irb_edge_common import (
     vip,
     vip6,
     vpls,
+    ip_vrf,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -175,14 +175,7 @@ def test_baseline():
     tgen = _tgen()
     for name in LEAVES:
         leaf = tgen.gears[name]
-        config(
-            leaf,
-            "configure terminal\nvrf t10\n vni %d\nexit-vrf\n"
-            "router bgp 65000 vrf t10\n bgp router-id %s\n"
-            " address-family l2vpn evpn\n  advertise ipv4 unicast\n"
-            "  advertise ipv6 unicast\n exit-address-family\nexit\n"
-            % (L3VNI, LEAF_LO[name]),
-        )
+        ip_vrf(leaf, L3VNI, LEAF_LO[name], ("ipv4", "ipv6"))
         edit_ok(
             leaf,
             "merge",

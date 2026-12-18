@@ -33,6 +33,7 @@ from irb_edge_common import (
     unique_mac,
     vip6,
     vpls,
+    keep_bgp,
 )
 from irb_ra_common import (
     Capture,
@@ -113,9 +114,12 @@ def test_source_names_one_of_several_anycast_sets():
         leaf1,
         "replace",
         ROOT,
-        services(
-            vpls(100, irb100("leaf1", dict(FAST), second_set=True)),
-            vpls(200, irb200(None)),
+        keep_bgp(
+            leaf1,
+            services(
+                vpls(100, irb100("leaf1", dict(FAST), second_set=True)),
+                vpls(200, irb200(None)),
+            ),
         ),
         "needs a source",
         ROOT,

@@ -25,8 +25,12 @@ from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.snmptest import SnmpTester
 from lib import topotest
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.snmp]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.snmp,
+]
 
 
 def build_topo(tgen):
@@ -58,7 +62,7 @@ def setup_module(mod):
         router.load_config(
             TopoRouter.RD_BGP,
             os.path.join(CWD, "{}/bgpd.conf".format(rname)),
-            "-M snmp",
+            "-M snmp --model",
         )
 
     r2 = tgen.gears["r2"]
@@ -304,13 +308,33 @@ def test_bgp_snmp_bgp4v2():
             and snmp.is_notif_bgp4v2_valid(output, p_ipv6_addr, "Backward")
         )
 
+    def _trap_file():
+        return open("{}/{}/snmptrapd.log".format(r2.logdir, r2.name)).read()
+
     sleep(10)
-    r2.vtysh_cmd("conf\nbgp snmp traps bgp4-mibv2")
-    r2.vtysh_cmd("conf\nno bgp snmp traps rfc4273")
+    # bgp4-mibv2 is off by default: the first clear sent none of its notifications
+    assert not snmp.get_notif_bgp4v2(_trap_file()), "BGP4V2-MIB notification while off"
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-bgp:bgp",
+        {"frr-bgp:bgp": {"all-instances": {"snmp": {"traps": {"bgp4-mibv2": True}}}}},
+    )
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-bgp:bgp",
+        {"frr-bgp:bgp": {"all-instances": {"snmp": {"traps": {"rfc4273": False}}}}},
+    )
+    bgp4_before = len(snmp.get_notif_bgp4(_trap_file()))
     rr.vtysh_cmd("clear bgp *")
     _, result = topotest.run_and_expect(_snmptrap_ipv6, True, count=60, wait=1)
     assertmsg = "Can't fetch SNMP trap for ipv6"
     assert result, assertmsg
+    # rfc4273 off: the second clear sent no BGP4-MIB notification
+    assert (
+        len(snmp.get_notif_bgp4(_trap_file())) == bgp4_before
+    ), "BGP4-MIB notification while rfc4273 is off"
 
 
 def test_memory_leak():

@@ -107,12 +107,11 @@ sys.path.append(os.path.join(CWD, "../bgp_evpn_irb_edge"))
 
 # pylint: disable=C0413
 from lib import evpn_wire as wire
-from lib import topotest
+from lib import exabgp6_peer, topotest
 from lib.topogen import get_topogen
 from lib.topolog import logger
 
 from irb_edge_common import (
-    ROOT,
     config,
     edit_ok,
     eui64_ll,
@@ -137,6 +136,7 @@ from irb_mh_common import (
     access_port,
     base_dataplane,
     check_bgp_up,
+    case_config_loads,
     case_convergence,
     check_es,
     check_es_both,
@@ -152,6 +152,7 @@ from irb_mh_common import (
     mode2_to_mode1_kernel,
     peer_of,
     ping,
+    put_services,
     set_active,
     start,
     stop,
@@ -160,6 +161,7 @@ from irb_mh_common import (
 )
 from irb_wire_common import (
     ASN,
+    EXA_IP,
     LEAF_ADDR,
     arp_nd,
     check_rd,
@@ -170,10 +172,12 @@ from irb_wire_common import (
     peer,
     rd_of,
     setup_wire,
-    start_exabgp,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+# The instance of the default VRF: the BGP of l3vpn default.
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 
 ESI_RAW = wire.esi_bytes(ESI)
 # RFC 7432 7.6: the six high-order octets of the ESI value
@@ -238,6 +242,37 @@ def _tgen():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     return tgen
+
+
+def bgp_edit(leaf, data):
+    "A merge of data into the BGP of l3vpn default of leaf."
+    edit_ok(get_topogen().gears[leaf], "merge", BGP, {"frr-bgp:bgp": data})
+
+
+def start_exabgp():
+    """Make ExaBGP a passive iBGP neighbor of both leaves, start it and
+    wait until both sessions are up."""
+    for leaf in LEAVES:
+        bgp_edit(
+            leaf,
+            {
+                "neighbor": [
+                    {
+                        "address": EXA_IP,
+                        "remote-as": ASN,
+                        "transport": {"passive-mode": True},
+                        "timers": {
+                            "keepalive": exabgp6_peer.KEEPALIVE,
+                            "holdtime": exabgp6_peer.HOLD,
+                        },
+                        "address-family": {"l2vpn-evpn": {"admin-state": "enable"}},
+                    }
+                ]
+            },
+        )
+    peer["exabgp"].start()
+    for leaf in LEAVES:
+        expect(check_session, leaf, count=60)
 
 
 #
@@ -419,6 +454,11 @@ def check_state():
 #
 # tests
 #
+
+
+def test_the_configuration_loads():
+    "frr.conf of every router, the YANG section included, loaded without a refusal."
+    case_config_loads(_tgen())
 
 
 def test_evpn_convergence():
@@ -793,6 +833,9 @@ def _host_router_flag_after_kernel_delete(tgen, leaf1, leaf2, dev):
     expect(check_first_sends, leaf1, log_since, True)
     proxy_r = wire.ND_ROUTER | wire.ND_OVERRIDE | wire.ND_PROXY
     expect(check_first_proxy_routes, "leaf1", since, proxy_r)
+    # a new session would announce every route again: its first is no first
+    kept = peer["exabgp"].check_session_kept(LEAF_ADDR["leaf1"], since)
+    assert kept is None, kept
     expect(check_hm_routers, leaf1, True)
     state["hm"] = {"leaf1": True, "leaf2": False}
     state["hm_router"] = {"leaf1", "leaf2"}
@@ -1274,11 +1317,14 @@ def check_marks_read(leaf, since, ips):
     return None
 
 
-# a leaf's session to the route reflector shut down ("") or not ("no ")
-RR_SESSION = "configure terminal\nrouter bgp %d\n %%sneighbor %s shutdown\n" % (
-    ASN,
-    LEAF_LO["spine"],
-)
+def rr_session(leaf, up):
+    """leaf's session to the route reflector shut down, or not (up: the
+    neighbor's admin-state unset, enable)."""
+    rr = LEAF_LO["spine"]
+    if up:
+        edit_ok(leaf, "remove", BGP + "/neighbor[address='%s']/admin-state" % rr)
+    else:
+        bgp_edit(leaf.name, {"neighbor": [{"address": rr, "admin-state": "disable"}]})
 
 
 def test_kernel_peer_sync_flag_cleared_without_peer():
@@ -1301,7 +1347,7 @@ def _kernel_peer_sync_flag_cleared(tgen, leaf1, leaf2, dev):
     config(leaf1, "configure terminal\nevpn mh neigh-holdtime 1\n")
     try:
         since = len(zebra_log(leaf1))
-        config(leaf2, RR_SESSION % "")
+        rr_session(leaf2, False)
         for ip in ips:
             expect(check_marks, tgen, leaf1, dev, (ip,), False, since, 1, count=60)
         for ip in ips:
@@ -1309,7 +1355,7 @@ def _kernel_peer_sync_flag_cleared(tgen, leaf1, leaf2, dev):
         # the kernel's echo of the write without the mark starts no other
         holds(check_marks, tgen, leaf1, dev, ips, False, since, 1, seconds=3)
     finally:
-        config(leaf2, RR_SESSION % "no ")
+        rr_session(leaf2, True)
         config(leaf1, "configure terminal\nno evpn mh neigh-holdtime 1\n")
     expect(check_bgp_up, tgen, count=60)
     expect(check_es_both, tgen, count=60)
@@ -1424,7 +1470,7 @@ def test_irb_mode1():
     unchanged."""
     tgen = _tgen()
     for leaf in LEAVES:
-        edit_ok(tgen.gears[leaf], "replace", ROOT, mode_services(1, leaf))
+        put_services(tgen.gears[leaf], mode_services(1, leaf))
     for leaf in LEAVES:
         for vni in VNIS:
             mode2_to_mode1_kernel(tgen.gears[leaf], vni)
@@ -1453,10 +1499,9 @@ def test_router_id_change():
     leaf1 sends exactly its routes under the new RDs. The old router ID
     back brings the old RDs back. The wire is checked first: leaf1 sends
     exactly its routes under the RDs bgpd holds, the old ones withdrawn."""
-    tgen = _tgen()
-    leaf1 = tgen.gears["leaf1"]
+    _tgen()
     for rid in (NEW_RID, LEAF_LO["leaf1"]):
-        config(leaf1, "configure terminal\nrouter bgp 65000\n bgp router-id %s\n" % rid)
+        bgp_edit("leaf1", {"router-id": rid})
         expect(check_session, "leaf1", count=60)
         check_state()
         expect(check_rds_follow, "leaf1", rid)
@@ -1487,14 +1532,14 @@ def test_router_id_change_with_a_peer_only_attachment():
     cannot deliver it there (RFC 7432 8.4). The old router ID back, and
     leaf2's VLAN 200 off the segment again."""
     tgen = _tgen()
-    leaf1, leaf2 = tgen.gears["leaf1"], tgen.gears["leaf2"]
+    leaf2 = tgen.gears["leaf2"]
     leaf2.cmd_raises("bridge vlan add vid 200 dev %s" % ES_IF)
     state["es_vnis"]["leaf2"] = (ES_VNI, 200)
     expect(check_attachment, "leaf2", 200, ["local"])
     expect(check_attachment, "leaf1", 200, ["remote"])
     check_state()
     for rid in (NEW_RID, LEAF_LO["leaf1"]):
-        config(leaf1, "configure terminal\nrouter bgp 65000\n bgp router-id %s\n" % rid)
+        bgp_edit("leaf1", {"router-id": rid})
         expect(check_session, "leaf1", count=60)
         check_state()
         expect(check_rds_follow, "leaf1", rid)

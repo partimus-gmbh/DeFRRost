@@ -49,6 +49,7 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -85,7 +86,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -177,13 +178,20 @@ def test_bgp_bestpath_reason_router_id():
     r1 = tgen.gears["r1"]
 
     step("Enabling bgp bestpath compare-routerid on R1")
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        bgp bestpath compare-routerid
-        end
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {"best-path": {"compare-router-id": True}},
+                    }
+                ]
+            }
+        },
     )
 
     step("Waiting for best path to be 192.16.2.2 with 'Router ID' selection reason")

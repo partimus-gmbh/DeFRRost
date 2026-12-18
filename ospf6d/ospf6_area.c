@@ -881,7 +881,8 @@ void ospf6_plist_update(struct prefix_list *plist)
 {
 	struct listnode *node, *nnode;
 	struct ospf6_area *oa;
-	struct listnode *n;
+	struct listnode *n, *ifn;
+	struct ospf6_interface *oi;
 	const char *name = prefix_list_name(plist);
 	struct ospf6 *ospf6 = NULL;
 
@@ -892,6 +893,10 @@ void ospf6_plist_update(struct prefix_list *plist)
 		bool update = false;
 
 		for (ALL_LIST_ELEMENTS_RO(ospf6->area_list, n, oa)) {
+			for (ALL_LIST_ELEMENTS_RO(oa->if_list, ifn, oi))
+				if (oi->plist_name && !strcmp(oi->plist_name, name))
+					ospf6_interface_advertise_update(oi);
+
 			if (PREFIX_NAME_IN(oa)
 			    && !strcmp(PREFIX_NAME_IN(oa), name)) {
 				PREFIX_LIST_IN(oa) = prefix_list_lookup(

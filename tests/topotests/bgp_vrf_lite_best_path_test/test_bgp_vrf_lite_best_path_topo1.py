@@ -117,7 +117,7 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Run these tests for kernel version 4.19 or above
     if version_cmp(platform.release(), "4.19") < 0:

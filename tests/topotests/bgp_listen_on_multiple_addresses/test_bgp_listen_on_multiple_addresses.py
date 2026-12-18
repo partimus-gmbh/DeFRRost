@@ -66,11 +66,11 @@ def setup_module(mod):
             LISTEN_ADDRESSES[router_name]
         )
 
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     linux_intf_config_from_json(tgen, topo)
 
-    build_config_from_json(tgen, topo)
+    build_config_from_json(tgen, topo, bgp_model=True)
 
 
 def teardown_module(_mod):

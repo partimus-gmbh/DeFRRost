@@ -3199,11 +3199,6 @@ int lib_interface_pim_address_family_multicast_boundary_oil_modify(
 				 "%% Enable PIM and/or IGMP on this interface first");
 			return NB_ERR_VALIDATION;
 		}
-		if (!prefix_list_lookup(AFI_IP, yang_dnode_get_string(args->dnode, NULL))) {
-			snprintf(args->errmsg, args->errmsg_len,
-				 "%% Specified prefix-list not found");
-			return NB_ERR_VALIDATION;
-		}
 		break;
 	case NB_EV_ABORT:
 	case NB_EV_PREPARE:
@@ -3263,11 +3258,6 @@ int lib_interface_pim_address_family_multicast_boundary_acl_modify(struct nb_cb_
 		if (!is_pim_interface(if_dnode)) {
 			snprintf(args->errmsg, args->errmsg_len,
 				 "%% Enable PIM and/or IGMP on this interface first");
-			return NB_ERR_VALIDATION;
-		}
-		if (!access_list_lookup(AFI_IP, yang_dnode_get_string(args->dnode, NULL))) {
-			snprintf(args->errmsg, args->errmsg_len,
-				 "%% Specified access-list not found");
 			return NB_ERR_VALIDATION;
 		}
 		break;

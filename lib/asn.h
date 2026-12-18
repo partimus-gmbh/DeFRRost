@@ -33,6 +33,7 @@ extern enum match_type asn_str2asn_match(const char *str);
 extern bool asn_str2asn_notation(const char *asstring, as_t *asn,
 				 enum asnotation_mode *asnotation);
 extern const char *asn_mode2str(enum asnotation_mode asnotation);
+extern bool asn_is_plain(as_t asn, enum asnotation_mode asnotation);
 
 struct json_object;
 void asn_asn2json_array(struct json_object *jseg_list, as_t asn,

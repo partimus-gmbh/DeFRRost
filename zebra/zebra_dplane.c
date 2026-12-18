@@ -448,7 +448,8 @@ struct dplane_macfdb_read_info {
 	struct ethaddr mac;
 	bool vlan_aware;
 	bool is_vxlan;
-	bool evpn_replay; /* the full read of an EVPN replay to BGP */
+	/* the number of the full read of an EVPN replay to BGP it is part of, 0: none */
+	uint32_t evpn_replay;
 };
 
 /*
@@ -457,7 +458,8 @@ struct dplane_macfdb_read_info {
 struct dplane_neigh_read_info {
 	ifindex_t ifindex;
 	struct ipaddr ip;
-	bool evpn_replay; /* the full read of an EVPN replay to BGP */
+	/* the number of the full read of an EVPN replay to BGP it is part of, 0: none */
+	uint32_t evpn_replay;
 	bool startup;	  /* the full read zebra starts with */
 };
 
@@ -6995,7 +6997,7 @@ static enum zebra_dplane_result dplane_fdb_read_enqueue(struct zebra_ns *zns, if
 							ifindex_t br_ifindex, vlanid_t vid,
 							vni_t vni, const struct ethaddr *mac,
 							bool vlan_aware, bool is_vxlan,
-							bool evpn_replay)
+							uint32_t evpn_replay)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	struct zebra_dplane_ctx *ctx;
@@ -7027,7 +7029,8 @@ static enum zebra_dplane_result dplane_fdb_read_enqueue(struct zebra_ns *zns, if
 }
 
 static enum zebra_dplane_result dplane_neigh_read_enqueue(struct zebra_ns *zns, ifindex_t ifindex,
-							  const struct ipaddr *ip, bool evpn_replay)
+							  const struct ipaddr *ip,
+							  uint32_t evpn_replay)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	struct zebra_dplane_ctx *ctx;
@@ -7055,12 +7058,12 @@ static enum zebra_dplane_result dplane_neigh_read_enqueue(struct zebra_ns *zns, 
 	return result;
 }
 
-enum zebra_dplane_result dplane_fdb_read(struct zebra_ns *zns, bool evpn_replay)
+enum zebra_dplane_result dplane_fdb_read(struct zebra_ns *zns, uint32_t evpn_replay)
 {
 	return dplane_fdb_read_enqueue(zns, 0, 0, 0, 0, NULL, false, false, evpn_replay);
 }
 
-enum zebra_dplane_result dplane_neigh_read(struct zebra_ns *zns, bool evpn_replay)
+enum zebra_dplane_result dplane_neigh_read(struct zebra_ns *zns, uint32_t evpn_replay)
 {
 	return dplane_neigh_read_enqueue(zns, 0, NULL, evpn_replay);
 }
@@ -7152,7 +7155,7 @@ bool dplane_ctx_is_startup_read(const struct zebra_dplane_ctx *ctx)
 	return ctx->zd_op == DPLANE_OP_NEIGH_READ && ctx->u.neigh_read.startup;
 }
 
-bool dplane_ctx_is_evpn_replay_read(const struct zebra_dplane_ctx *ctx)
+uint32_t dplane_ctx_get_evpn_replay_read(const struct zebra_dplane_ctx *ctx)
 {
 	DPLANE_CTX_VALID(ctx);
 
@@ -7160,7 +7163,12 @@ bool dplane_ctx_is_evpn_replay_read(const struct zebra_dplane_ctx *ctx)
 		return ctx->u.macfdb_read.evpn_replay;
 	if (ctx->zd_op == DPLANE_OP_NEIGH_READ)
 		return ctx->u.neigh_read.evpn_replay;
-	return false;
+	return 0;
+}
+
+bool dplane_ctx_is_evpn_replay_read(const struct zebra_dplane_ctx *ctx)
+{
+	return dplane_ctx_get_evpn_replay_read(ctx) != 0;
 }
 
 enum zebra_dplane_result dplane_fdb_read_for_bridge(struct zebra_ns *zns,

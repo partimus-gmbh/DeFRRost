@@ -9,9 +9,12 @@
 #include <zebra.h>
 
 #include "lib/command.h"
+#include "lib/libfrr.h"
 #include "lib/log.h"
 #include "lib/northbound.h"
+#include "lib/printfrr.h"
 #include "lib/routemap.h"
+#include "lib/routemap_clauses.h"
 
 /*
  * Auxiliary functions to avoid code duplication:
@@ -78,6 +81,11 @@ routemap_hook_context_insert(struct route_map_index *rmi)
 void routemap_hook_context_free(struct routemap_hook_context *rhc)
 {
 	struct route_map_index *rmi = rhc->rhc_rmi;
+
+	if (rhc->rhc_inactive) {
+		rmi->inactive_clauses--;
+		XFREE(MTYPE_TMP, rhc->rhc_inactive);
+	}
 
 	TAILQ_REMOVE(&rmi->rhclist, rhc, rhc_entry);
 	XFREE(MTYPE_TMP, rhc);
@@ -271,11 +279,7 @@ static int lib_route_map_entry_action_modify(struct nb_cb_modify_args *args)
 		map = rmi->map;
 
 		/* Execute event hook. */
-		if (route_map_master.event_hook) {
-			(*route_map_master.event_hook)(map->name);
-			route_map_notify_dependencies(map->name,
-						      RMAP_EVENT_CALL_ADDED);
-		}
+		route_map_notify_event(map->name);
 
 		break;
 	}
@@ -289,17 +293,11 @@ static int lib_route_map_entry_action_modify(struct nb_cb_modify_args *args)
 static int lib_route_map_entry_call_modify(struct nb_cb_modify_args *args)
 {
 	struct route_map_index *rmi;
-	const char *rm_name, *rmn_name;
+	const char *rmn_name;
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		rm_name = yang_dnode_get_string(args->dnode, "../../name");
-		rmn_name = yang_dnode_get_string(args->dnode, NULL);
-		/* Don't allow to jump to the same route map instance. */
-		if (strcmp(rm_name, rmn_name) == 0)
-			return NB_ERR_VALIDATION;
-
-		/* TODO: detect circular route map sequences. */
+		/* rmap_entry_rules() */
 		break;
 	case NB_EV_PREPARE:
 		rmn_name = yang_dnode_get_string(args->dnode, NULL);
@@ -354,28 +352,11 @@ lib_route_map_entry_exit_policy_modify(struct nb_cb_modify_args *args)
 {
 	struct route_map_index *rmi;
 	struct route_map *map;
-	int rm_action;
 	int policy;
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		policy = yang_dnode_get_enum(args->dnode, NULL);
-		switch (policy) {
-		case 0: /* permit-or-deny */
-			break;
-		case 1: /* next */
-		case 2: /* goto */
-			rm_action =
-				yang_dnode_get_enum(args->dnode, "../action");
-			if (rm_action == 1 /* deny */) {
-				/*
-				 * On deny it is not possible to 'goto'
-				 * anywhere.
-				 */
-				return NB_ERR_VALIDATION;
-			}
-			break;
-		}
+		/* rmap_entry_rules() */
 		break;
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
@@ -398,11 +379,7 @@ lib_route_map_entry_exit_policy_modify(struct nb_cb_modify_args *args)
 		}
 
 		/* Execute event hook. */
-		if (route_map_master.event_hook) {
-			(*route_map_master.event_hook)(map->name);
-			route_map_notify_dependencies(map->name,
-						      RMAP_EVENT_CALL_ADDED);
-		}
+		route_map_notify_event(map->name);
 
 		break;
 	}
@@ -416,18 +393,10 @@ lib_route_map_entry_exit_policy_modify(struct nb_cb_modify_args *args)
 static int lib_route_map_entry_goto_value_modify(struct nb_cb_modify_args *args)
 {
 	struct route_map_index *rmi;
-	uint16_t rmi_index;
-	uint16_t rmi_next;
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		rmi_index = yang_dnode_get_uint16(args->dnode, "../sequence");
-		rmi_next = yang_dnode_get_uint16(args->dnode, NULL);
-		if (rmi_next <= rmi_index) {
-			/* Can't jump backwards on a route map. */
-			return NB_ERR_VALIDATION;
-		}
-		break;
+		/* rmap_entry_rules() */
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		/* NOTHING */
@@ -462,16 +431,104 @@ lib_route_map_entry_goto_value_destroy(struct nb_cb_destroy_args *args)
 }
 
 /*
- * XPath: /frr-route-map:lib/route-map/entry/match-condition
+ * The checks of a clause that need the process, in VALIDATE so that they
+ * refuse the commit instead of failing in APPLY: the process applies the clause and has not installed its
+ * rule (rpki and aspa without bgpd -M rpki, script without scripting, a
+ * hook registered without its rule); another clause of the entry
+ * installs the same rule, so that the engine would keep one of the two
+ * the tree holds (the rule table is lib/routemap_clauses.c).
  */
-static int
-lib_route_map_entry_match_condition_create(struct nb_cb_create_args *args)
+static int rmap_clause_validate(const struct nb_context *context, const struct lyd_node *dnode,
+				bool set, char *errmsg, size_t errmsg_len)
+{
+	const char *key = set ? "action" : "condition";
+	const struct routemap_clause *row, *other;
+	const struct lyd_node *sibling;
+
+	row = routemap_clause_by_value(yang_dnode_get_string(dnode, "%s", key));
+	if (!row)
+		return NB_OK;
+	if (!(context && context->snapshot) && !routemap_clause_runtime_ok(row, errmsg, errmsg_len))
+		return NB_ERR_VALIDATION;
+
+	LY_LIST_FOR (lyd_child(lyd_parent(dnode)), sibling) {
+		if (sibling == dnode || sibling->schema != dnode->schema)
+			continue;
+		other = routemap_clause_by_value(yang_dnode_get_string(sibling, "%s", key));
+		if (!routemap_clauses_share_rule(row, other))
+			continue;
+		snprintfrr(errmsg, errmsg_len,
+			   "%s:%s and %s:%s install the same %s rule \"%s\": an entry holds one of them",
+			   row->module, row->identity, other->module, other->identity,
+			   set ? "set" : "match", row->rule);
+		return NB_ERR_VALIDATION;
+	}
+	return NB_OK;
+}
+
+/*
+ * The value of a clause the library hands to generic_match_add() or
+ * generic_set_add(): the rule compiles it, as route_map_add_match() and
+ * route_map_add_set() will in APPLY. A daemon's own hook may change the
+ * value first; its value is not checked here.
+ */
+static int rmap_value_validate(struct nb_cb_modify_args *args, bool set, bool generic,
+			       const char *rule)
+{
+	const char *value = yang_dnode_get_string(args->dnode, NULL);
+
+	if (!generic || (args->context && args->context->snapshot) ||
+	    route_map_rule_compiles(set, rule, value))
+		return NB_OK;
+	snprintfrr(args->errmsg, args->errmsg_len, "%s %s: the value \"%s\" is not valid here",
+		   set ? "set" : "match", rule, value);
+	return NB_ERR_VALIDATION;
+}
+
+/*
+ * A clause makes its entry inactive here, never matching, the next entry
+ * evaluated, when the process does not apply it or cannot:
+ * - foreign: no row knows its identity, or the identity has no callback in
+ *   this process (lib/routemap_clauses.h, routemap_clause_applied_here()):
+ *   another daemon's clause, which the process takes and ignores;
+ * - unavailable: the process applies the identity, but the clause's rule
+ *   is not installed in this run (a module not loaded, a build without
+ *   the feature). Only a snapshot of mgmtd gets here, other commits refuse
+ *   it (routemap_clause_runtime_ok()).
+ * Without this the entry would hold the clauses the process applies only,
+ * and a permit entry whose only clause is another daemon's would permit
+ * everything.
+ */
+static void rmap_clause_activity(struct routemap_hook_context *rhc, const struct lyd_node *dnode,
+				 bool set)
+{
+	const char *value = yang_dnode_get_string(dnode, set ? "action" : "condition");
+	const struct routemap_clause *row = routemap_clause_by_value(value);
+	struct route_map_index *rmi = rhc->rhc_rmi;
+
+	if (!row || !routemap_clause_applied_here(row))
+		zlog_warn("route-map %s sequence %d: %s is not applied by %s, the entry never matches here",
+			  rmi->map->name, rmi->pref, value, frr_protonameinst);
+	else if (!route_map_rule_cmd_find(set, row->rule)) {
+		rhc->rhc_unavailable = true;
+		zlog_warn("route-map %s sequence %d: %s is applied by %s, but its %s rule \"%s\" is not available in this run, the entry never matches here",
+			  rmi->map->name, rmi->pref, value, frr_protonameinst,
+			  set ? "set" : "match", row->rule);
+	} else
+		return;
+	rhc->rhc_inactive = XSTRDUP(MTYPE_TMP, value);
+	rmi->inactive_clauses++;
+}
+
+static int rmap_clause_create(struct nb_cb_create_args *args, bool set)
 {
 	struct routemap_hook_context *rhc;
 	struct route_map_index *rmi;
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
+		return rmap_clause_validate(args->context, args->dnode, set, args->errmsg,
+					    args->errmsg_len);
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		/* NOTHING */
@@ -480,10 +537,19 @@ lib_route_map_entry_match_condition_create(struct nb_cb_create_args *args)
 		rmi = nb_running_get_entry(args->dnode, NULL, true);
 		rhc = routemap_hook_context_insert(rmi);
 		nb_running_set_entry(args->dnode, rhc);
+		rmap_clause_activity(rhc, args->dnode, set);
 		break;
 	}
 
 	return NB_OK;
+}
+
+/*
+ * XPath: /frr-route-map:lib/route-map/entry/match-condition
+ */
+static int lib_route_map_entry_match_condition_create(struct nb_cb_create_args *args)
+{
+	return rmap_clause_create(args, false);
 }
 
 static int
@@ -512,6 +578,10 @@ static int lib_route_map_entry_match_condition_interface_modify(
 	const char *ifname;
 	int rv;
 
+	if (args->event == NB_EV_VALIDATE)
+		return rmap_value_validate(args, false,
+					   rmap_match_set_hook.match_interface == generic_match_add,
+					   "interface");
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
@@ -763,6 +833,10 @@ static int lib_route_map_entry_match_condition_metric_modify(
 	const char *type;
 	int rv;
 
+	if (args->event == NB_EV_VALIDATE)
+		return rmap_value_validate(args, false,
+					   rmap_match_set_hook.match_metric == generic_match_add,
+					   "metric");
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
@@ -806,6 +880,10 @@ lib_route_map_entry_match_condition_tag_modify(struct nb_cb_modify_args *args)
 	const char *tag;
 	int rv;
 
+	if (args->event == NB_EV_VALIDATE)
+		return rmap_value_validate(args, false,
+					   rmap_match_set_hook.match_tag == generic_match_add,
+					   "tag");
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
@@ -844,7 +922,7 @@ lib_route_map_entry_match_condition_tag_destroy(struct nb_cb_destroy_args *args)
  */
 static int lib_route_map_entry_set_action_create(struct nb_cb_create_args *args)
 {
-	return lib_route_map_entry_match_condition_create(args);
+	return rmap_clause_create(args, true);
 }
 
 static int
@@ -1289,6 +1367,9 @@ lib_route_map_entry_set_action_tag_modify(struct nb_cb_modify_args *args)
 	 * necessary because this is the only implemented action. Other
 	 * actions might have different validations.
 	 */
+	if (args->event == NB_EV_VALIDATE)
+		return rmap_value_validate(args, true,
+					   rmap_match_set_hook.set_tag == generic_set_add, "tag");
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
@@ -1335,6 +1416,10 @@ lib_route_map_entry_set_action_policy_modify(struct nb_cb_modify_args *args)
 	 * necessary because this is the only implemented action. Other
 	 * actions might have different validations.
 	 */
+	if (args->event == NB_EV_VALIDATE)
+		return rmap_value_validate(args, true,
+					   rmap_match_set_hook.set_srte_color == generic_set_add,
+					   "sr-te color");
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
@@ -1347,11 +1432,12 @@ lib_route_map_entry_set_action_policy_modify(struct nb_cb_modify_args *args)
 	policy = yang_dnode_get_string(args->dnode, NULL);
 
 	/* Set destroy information. */
-	rhc->rhc_shook = rmap_match_set_hook.no_set_tag;
+	/* the srte hooks, not set_tag's */
+	rhc->rhc_shook = rmap_match_set_hook.no_set_srte_color;
 	rhc->rhc_rule = "sr-te color";
 
-	rv = rmap_match_set_hook.set_tag(rhc->rhc_rmi, "sr-te color", policy,
-			args->errmsg, args->errmsg_len);
+	rv = rmap_match_set_hook.set_srte_color(rhc->rhc_rmi, "sr-te color", policy, args->errmsg,
+						args->errmsg_len);
 	if (rv != CMD_SUCCESS) {
 		rhc->rhc_shook = NULL;
 		return NB_ERR_INCONSISTENCY;
@@ -1367,8 +1453,121 @@ lib_route_map_entry_set_action_policy_destroy(struct nb_cb_destroy_args *args)
 }
 
 /* clang-format off */
+/* The first entry or clause of the walk that breaks a rule. */
+struct rmap_operands_walk {
+	bool set;
+	char *errmsg;
+	size_t errmsg_len;
+	bool found;
+};
+
+static int rmap_operands_clause(const struct lyd_node *clause, void *arg)
+{
+	struct rmap_operands_walk *walk = arg;
+	const char *value = yang_dnode_get_string(clause, "%s", walk->set ? "action" : "condition");
+	const struct routemap_clause *row = routemap_clause_by_value(value);
+	char missing[256], alts[256], *alt, *rest;
+
+	if (!row || routemap_clause_operands_present(row, routemap_clause_dnode_has,
+						     (void *)clause, missing, sizeof(missing)))
+		return YANG_ITER_CONTINUE;
+	/* a group none of whose operands is present or true */
+	strlcpy(alts, missing, sizeof(alts));
+	for (rest = alts; (alt = strsep(&rest, "|"));)
+		if (routemap_clause_dnode_false(alt, (void *)clause))
+			break;
+	if (alt)
+		snprintfrr(walk->errmsg, walk->errmsg_len,
+			   "route-map %s sequence %u: %s with %s false has no meaning, delete the clause or the leaf instead",
+			   yang_dnode_get_string(clause, "../../name"),
+			   yang_dnode_get_uint16(clause, "../sequence"), value, alt);
+	else
+		snprintfrr(walk->errmsg, walk->errmsg_len,
+			   "route-map %s sequence %u: %s has no value, it needs %s",
+			   yang_dnode_get_string(clause, "../../name"),
+			   yang_dnode_get_uint16(clause, "../sequence"), value, missing);
+	walk->found = true;
+	return YANG_ITER_STOP;
+}
+
+/*
+ * The rules of an entry that read other leaves of it or of its map: a deny
+ * entry goes on to no other entry (exit-policy next or goto), the map
+ * does not call itself, a goto jumps forward. Circular calls through
+ * other maps are not detected.
+ */
+static int rmap_entry_rules(const struct lyd_node *entry, void *arg)
+{
+	struct rmap_operands_walk *walk = arg;
+	const char *name = yang_dnode_get_string(entry, "../name");
+	uint16_t seq = yang_dnode_get_uint16(entry, "sequence");
+	int policy = 0;
+
+	if (yang_dnode_exists(entry, "exit-policy"))
+		policy = yang_dnode_get_enum(entry, "exit-policy");
+	if (policy != 0 /* permit-or-deny */ &&
+	    yang_dnode_get_enum(entry, "action") == 1 /* deny */)
+		snprintfrr(walk->errmsg, walk->errmsg_len,
+			   "route-map %s sequence %u: a deny entry ends the map, it cannot have exit-policy %s",
+			   name, seq, yang_dnode_get_string(entry, "exit-policy"));
+	else if (yang_dnode_exists(entry, "call") &&
+		 !strcmp(yang_dnode_get_string(entry, "call"), name))
+		snprintfrr(walk->errmsg, walk->errmsg_len,
+			   "route-map %s sequence %u: the map cannot call itself", name, seq);
+	else if (policy == 2 /* goto */ && yang_dnode_exists(entry, "goto-value") &&
+		 yang_dnode_get_uint16(entry, "goto-value") <= seq)
+		snprintfrr(walk->errmsg, walk->errmsg_len,
+			   "route-map %s sequence %u: goto %u does not jump forward", name, seq,
+			   yang_dnode_get_uint16(entry, "goto-value"));
+	else
+		return YANG_ITER_CONTINUE;
+	walk->found = true;
+	return YANG_ITER_STOP;
+}
+
+/*
+ * A clause without its operand installs nothing and would make every
+ * process that applies it fail the entry, and an entry that breaks
+ * rmap_entry_rules() is refused by every process that applies it. mgmtd
+ * holds the maps without callbacks, so the rules run on the whole
+ * candidate, in mgmtd and in every process, whatever leaf the commit
+ * changes: a tree is taken or refused as a fresh process would take or
+ * refuse it.
+ */
+static int rmap_validate_candidate(const struct nb_config *candidate,
+				   const struct nb_config_cbs *changes, char *errmsg,
+				   size_t errmsg_len)
+{
+	struct rmap_operands_walk walk = {
+		.errmsg = errmsg,
+		.errmsg_len = errmsg_len,
+	};
+
+	yang_dnode_iterate(rmap_entry_rules, &walk, candidate->dnode,
+			   "/frr-route-map:lib/route-map/entry");
+	if (walk.found)
+		return NB_ERR_VALIDATION;
+	yang_dnode_iterate(rmap_operands_clause, &walk, candidate->dnode,
+			   "/frr-route-map:lib/route-map/entry/match-condition");
+	if (!walk.found) {
+		walk.set = true;
+		yang_dnode_iterate(rmap_operands_clause, &walk, candidate->dnode,
+				   "/frr-route-map:lib/route-map/entry/set-action");
+	}
+	return walk.found ? NB_ERR_VALIDATION : NB_OK;
+}
+
+/* The operands are leaves of the modules that augment a clause. */
+static const char *const rmap_validate_on[] = {
+	"/frr-route-map:lib/route-map/entry/match-condition/rmap-match-condition",
+	"/frr-route-map:lib/route-map/entry/set-action/rmap-set-action",
+	NULL,
+};
+
 const struct frr_yang_module_info frr_route_map_info = {
 	.name = "frr-route-map",
+	.validate_candidate = rmap_validate_candidate,
+	.validate_on = rmap_validate_on,
 	.nodes = {
 		{
 			.xpath = "/frr-route-map:lib/route-map",
@@ -1381,7 +1580,6 @@ const struct frr_yang_module_info frr_route_map_info = {
 			.xpath = "/frr-route-map:lib/route-map/optimization-disabled",
 			.cbs = {
 				.modify = lib_route_map_optimization_disabled_modify,
-				.cli_show = route_map_optimization_disabled_show,
 			}
 		},
 		{
@@ -1389,9 +1587,6 @@ const struct frr_yang_module_info frr_route_map_info = {
 			.cbs = {
 				.create = lib_route_map_entry_create,
 				.destroy = lib_route_map_entry_destroy,
-				.cli_cmp = route_map_instance_cmp,
-				.cli_show = route_map_instance_show,
-				.cli_show_end = route_map_instance_show_end,
 			}
 		},
 		{
@@ -1399,7 +1594,6 @@ const struct frr_yang_module_info frr_route_map_info = {
 			.cbs = {
 				.modify = lib_route_map_entry_description_modify,
 				.destroy = lib_route_map_entry_description_destroy,
-				.cli_show = route_map_description_show,
 			}
 		},
 		{
@@ -1413,14 +1607,12 @@ const struct frr_yang_module_info frr_route_map_info = {
 			.cbs = {
 				.modify = lib_route_map_entry_call_modify,
 				.destroy = lib_route_map_entry_call_destroy,
-				.cli_show = route_map_call_show,
 			}
 		},
 		{
 			.xpath = "/frr-route-map:lib/route-map/entry/exit-policy",
 			.cbs = {
 				.modify = lib_route_map_entry_exit_policy_modify,
-				.cli_show = route_map_exit_policy_show,
 			}
 		},
 		{
@@ -1435,7 +1627,6 @@ const struct frr_yang_module_info frr_route_map_info = {
 			.cbs = {
 				.create = lib_route_map_entry_match_condition_create,
 				.destroy = lib_route_map_entry_match_condition_destroy,
-				.cli_show = route_map_condition_show,
 			}
 		},
 		{
@@ -1485,7 +1676,6 @@ const struct frr_yang_module_info frr_route_map_info = {
 			.cbs = {
 				.create = lib_route_map_entry_set_action_create,
 				.destroy = lib_route_map_entry_set_action_destroy,
-				.cli_show = route_map_action_show,
 			}
 		},
 		{
@@ -1595,40 +1785,10 @@ const struct frr_yang_module_info frr_route_map_info = {
 
 const struct frr_yang_module_info frr_route_map_cli_info = {
 	.name = "frr-route-map",
+	.validate_candidate = rmap_validate_candidate,
+	.validate_on = rmap_validate_on,
 	.ignore_cfg_cbs = true,
 	.nodes = {
-		{
-			.xpath = "/frr-route-map:lib/route-map/optimization-disabled",
-			.cbs.cli_show = route_map_optimization_disabled_show,
-		},
-		{
-			.xpath = "/frr-route-map:lib/route-map/entry",
-			.cbs = {
-				.cli_cmp = route_map_instance_cmp,
-				.cli_show = route_map_instance_show,
-				.cli_show_end = route_map_instance_show_end,
-			}
-		},
-		{
-			.xpath = "/frr-route-map:lib/route-map/entry/description",
-			.cbs.cli_show = route_map_description_show,
-		},
-		{
-			.xpath = "/frr-route-map:lib/route-map/entry/call",
-			.cbs.cli_show = route_map_call_show,
-		},
-		{
-			.xpath = "/frr-route-map:lib/route-map/entry/exit-policy",
-			.cbs.cli_show = route_map_exit_policy_show,
-		},
-		{
-			.xpath = "/frr-route-map:lib/route-map/entry/match-condition",
-			.cbs.cli_show = route_map_condition_show,
-		},
-		{
-			.xpath = "/frr-route-map:lib/route-map/entry/set-action",
-			.cbs.cli_show = route_map_action_show,
-		},
 		{
 			.xpath = NULL,
 		},

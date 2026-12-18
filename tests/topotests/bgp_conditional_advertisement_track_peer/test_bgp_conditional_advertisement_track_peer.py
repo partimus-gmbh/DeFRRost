@@ -29,6 +29,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.mgmt_edit import edit_ok
 from lib.common_config import (
     step,
 )
@@ -63,7 +64,9 @@ def setup_module(mod):
             TopoRouter.RD_STATIC, os.path.join(CWD, "{}/staticd.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -103,12 +106,24 @@ def test_bgp_conditional_advertisement_track_peer():
     assert result is None, "R2 SHOULD not send any routes to R1"
 
     step("Enable session between R2 and R3")
-    r3.vtysh_cmd(
-        """
-    configure terminal
-        router bgp
-            no neighbor 192.168.2.2 shutdown
-    """
+    edit_ok(
+        r3,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.2.2", "admin-state": "enable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     step("Ensure r2 receives the route")
@@ -245,12 +260,24 @@ def test_bgp_conditional_advertisement_track_peer():
     )
 
     step("Disable session between R2 and R3 again")
-    r3.vtysh_cmd(
-        """
-    configure terminal
-        router bgp
-            neighbor 192.168.2.2 shutdown
-    """
+    edit_ok(
+        r3,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.2.2", "admin-state": "disable"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     def _bgp_check_r2_withdrew_exist_route():
@@ -289,12 +316,20 @@ def test_bgp_conditional_advertisement_timer_change():
         return "configured timer {}s, {}s until next scan".format(period, remain)
 
     step("Set conditional advertisement timer to 100 seconds on R2")
-    r2.vtysh_cmd(
-        """
-    configure terminal
-        router bgp
-            bgp conditional-advertisement timer 100
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {"conditional-advertisement-interval": 100},
+                    }
+                ]
+            }
+        },
     )
 
     test_func = functools.partial(_bgp_check_cond_adv_timer, 100, 11, 100)
@@ -306,24 +341,40 @@ def test_bgp_conditional_advertisement_timer_change():
     _, result = topotest.run_and_expect(test_func, None)
     assert result is None, "R2 SHOULD count down from 100s: {}".format(result)
 
-    r2.vtysh_cmd(
-        """
-    configure terminal
-        router bgp
-            bgp conditional-advertisement timer 100
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {"conditional-advertisement-interval": 100},
+                    }
+                ]
+            }
+        },
     )
 
     result = _bgp_check_cond_adv_timer(100, 11, 97)
     assert result is None, "R2 SHOULD keep the running 100s timer: {}".format(result)
 
     step("Change conditional advertisement timer from 100 to 10 seconds on R2")
-    r2.vtysh_cmd(
-        """
-    configure terminal
-        router bgp
-            bgp conditional-advertisement timer 10
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {"conditional-advertisement-interval": 10},
+                    }
+                ]
+            }
+        },
     )
 
     test_func = functools.partial(_bgp_check_cond_adv_timer, 10, 0, 10)

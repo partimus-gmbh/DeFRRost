@@ -45,7 +45,10 @@ from lib.bgp import (
 )
 from lib.topojson import build_config_from_json
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.staticd,
+]
 
 # Global variables
 topo = None
@@ -113,7 +116,7 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Creating configuration from JSON
     build_config_from_json(tgen, topo)
@@ -450,6 +453,8 @@ def test_ext_nh_cap_admin_dist_tag_ibgp_peer_p1(request):
                 }
             }
         }
+        # r1 binds the route-map below: it needs the map and its list too
+        input_dict_2["r1"] = input_dict_2["r3"]
         result = create_prefix_lists(tgen, input_dict_2)
         assert result is True, "Testcase {} : Failed \n " "Error: {}".format(
             tc_name, result
@@ -470,6 +475,7 @@ def test_ext_nh_cap_admin_dist_tag_ibgp_peer_p1(request):
                 }
             }
         }
+        input_dict_6["r1"] = input_dict_6["r3"]
         result = create_route_maps(tgen, input_dict_6)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
             tc_name, result

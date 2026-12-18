@@ -42,6 +42,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -61,7 +62,7 @@ def setup_module(mod):
 
     router_list = tgen.routers()
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -116,11 +117,10 @@ def test_bgp_aggregate_suppress_fib():
 
     # Step 3: withdraw 10.0.0.0/24 from r2.
     logger.info("Withdraw 10.0.0.0/24 from r2")
-    tgen.gears["r2"].vtysh_cmd(
-        "configure terminal\n"
-        "router bgp 65002\n"
-        "address-family ipv4 unicast\n"
-        "no network 10.0.0.0/24\n"
+    edit_ok(
+        tgen.gears["r2"],
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
     )
 
     # Step 4: verify the aggregate 10.0.0.0/8 is removed from r1.
@@ -133,7 +133,9 @@ def test_bgp_aggregate_suppress_fib():
         {"10.0.0.0/8": None},
     )
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert result is None, "aggregate 10.0.0.0/8 still present after more-specific withdrawn"
+    assert (
+        result is None
+    ), "aggregate 10.0.0.0/8 still present after more-specific withdrawn"
 
 
 if __name__ == "__main__":

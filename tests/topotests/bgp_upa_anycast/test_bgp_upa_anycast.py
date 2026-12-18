@@ -156,7 +156,9 @@ def setup_module(module):
     router_list = tgen.routers()
     for rname, router in router_list.items():
         logger.info(f"Loading config for {rname}")
-        router.load_frr_config(os.path.join(CWD, f"{rname}/frr.conf"))
+        router.load_frr_config(
+            os.path.join(CWD, f"{rname}/frr.conf"), extra_daemons=[("bgpd", "--model")]
+        )
 
     tgen.start_router()
 

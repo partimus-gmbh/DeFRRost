@@ -330,7 +330,8 @@ options from the list below.
 
 .. option:: --enable-config-rollbacks
 
-   Build with configuration rollback support. Requires SQLite3.
+   No effect. The per-daemon configuration rollback log was removed, the
+   MD-CLI rolls back from mgmtd's commit history (see :ref:`md-cli`).
 
 .. option:: --enable-sysrepo
 

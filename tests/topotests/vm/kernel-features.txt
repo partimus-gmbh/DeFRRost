@@ -70,3 +70,11 @@ CONFIG_NET_SCH_NETEM            tc netem delay tests
 # Netfilter used by a few suites
 CONFIG_NETFILTER                iptables
 CONFIG_NF_TABLES                nft based iptables
+CONFIG_NF_TABLES_IPV4           iptables (nft) filter and mangle tables
+CONFIG_NF_TABLES_IPV6           ip6tables (nft) mangle table
+CONFIG_NFT_COMPAT               xt matches and targets under iptables-nft
+CONFIG_NETFILTER_XT_MATCH_LENGTH  -m length (bgp_bfd_open_sent)
+CONFIG_NETFILTER_XT_MATCH_HASHLIMIT  -m hashlimit (nhrp suites)
+CONFIG_NETFILTER_XT_TARGET_NFLOG  -j NFLOG (nhrp suites)
+CONFIG_NETFILTER_XT_MARK        -j MARK (bgp_tcp_ip_transparent)
+CONFIG_NETFILTER_XT_TARGET_HL   ip6tables -j HL (sbfd_topo1)

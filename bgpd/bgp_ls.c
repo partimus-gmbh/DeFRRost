@@ -1029,6 +1029,63 @@ bool bgp_ls_is_registered(struct bgp *bgp)
 	return bgp->ls_info->registered_ls_db;
 }
 
+/* Whether a configured neighbor of bgp is active in link-state. */
+static bool bgp_ls_wanted(struct bgp *bgp)
+{
+	struct listnode *node;
+	struct peer *peer;
+
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+		if (peer_is_config_node(peer) && peer->afc[AFI_BGP_LS][SAFI_BGP_LS])
+			return true;
+
+	return false;
+}
+
+/*
+ * The registration with zebra's link-state database is wanted while a
+ * neighbor of the instance is active in link-state, and this makes it so.
+ * Called after every activation and deactivation in link-state, after a
+ * neighbor's deletion and at every connection to zebra: a registration
+ * that failed while zebra was away is tried again, a new zebra is told
+ * again, and the last neighbor out takes it back (its routes are withdrawn
+ * first, unless the instance is being deleted). A registration that fails
+ * stays wanted until the next call.
+ */
+void bgp_ls_registration_update(struct bgp *bgp)
+{
+	if (!bgp->ls_info)
+		return;
+
+	if (bgp_ls_wanted(bgp)) {
+		if (!bgp_ls_is_registered(bgp) && !bgp_ls_register(bgp))
+			zlog_warn("BGP-LS: Registration with link-state database for instance %s failed, tried again at the next connection to zebra",
+				  bgp->name_pretty);
+		return;
+	}
+
+	if (!bgp_ls_is_registered(bgp))
+		return;
+
+	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+		bgp_ls_withdraw_ted(bgp);
+	if (!bgp_ls_unregister(bgp))
+		zlog_err("BGP-LS: Failed to unregister from link-state database for instance %s",
+			 bgp->name_pretty);
+}
+
+/*
+ * The connection to zebra is lost: zebra forgets the registration, and
+ * the client does not tell a new zebra again (it keeps no opaque
+ * registrations). bgp_ls_registration_update() at the next connection
+ * registers again.
+ */
+void bgp_ls_registration_lost(struct bgp *bgp)
+{
+	if (bgp->ls_info)
+		bgp->ls_info->registered_ls_db = false;
+}
+
 /*
  * ===========================================================================
  * Static END.X SID list management
@@ -1892,6 +1949,36 @@ static int bgp_ls_originate_prefix_internal(struct bgp *bgp, afi_t afi, const st
 }
 
 /*
+ * The BGP Route Type of the prefix NLRI of path. The NLRI carries nothing
+ * else of the path: the paths of a prefix with one route type share it.
+ */
+static enum bgp_ls_bgp_route_type bgp_ls_bgp_route_type(const struct bgp_path_info *path)
+{
+	if (path->type == ZEBRA_ROUTE_LOCAL)
+		return BGP_LS_BGP_RT_LOCAL;
+	if (path->type == ZEBRA_ROUTE_CONNECT)
+		return BGP_LS_BGP_RT_ATTACHED;
+	if (path->type == ZEBRA_ROUTE_BGP && path->peer && path->peer->sort == BGP_PEER_EBGP)
+		return BGP_LS_BGP_RT_EXTERNAL_BGP;
+	if (path->type == ZEBRA_ROUTE_BGP && path->peer && path->peer->sort == BGP_PEER_IBGP)
+		return BGP_LS_BGP_RT_INTERNAL_BGP;
+	return BGP_LS_BGP_RT_REDISTRIBUTED;
+}
+
+/*
+ * Whether path carries a prefix NLRI: a path marked removed, a dampening
+ * history entry or a contributor an aggregate suppresses does not. Every
+ * origination and the withdrawal's search for another path of the prefix
+ * go through it, so the walk of the export cannot originate a path whose
+ * withdrawal has already happened.
+ */
+static bool bgp_ls_path_carries_prefix(struct bgp_path_info *path)
+{
+	return !CHECK_FLAG(path->flags, BGP_PATH_REMOVED | BGP_PATH_HISTORY) &&
+	       !bgp_path_suppressed(path);
+}
+
+/*
  * Originate BGP Prefix NLRI
  *
  * Reference: draft-ietf-idr-bgp-ls-bgp-only-fabric-04 Section 4.3
@@ -1919,7 +2006,7 @@ int bgp_ls_originate_bgp_prefix(struct bgp *bgp, afi_t afi, safi_t safi, struct 
 		return -1;
 	}
 
-	if (safi != SAFI_UNICAST)
+	if (safi != SAFI_UNICAST || !bgp_ls_path_carries_prefix(path))
 		return 0;
 
 	/* Get the prefix */
@@ -1929,17 +2016,7 @@ int bgp_ls_originate_bgp_prefix(struct bgp *bgp, afi_t afi, safi_t safi, struct 
 		return -1;
 	}
 
-	/* Determine BGP route type */
-	if (path->type == ZEBRA_ROUTE_LOCAL)
-		route_type = BGP_LS_BGP_RT_LOCAL;
-	else if (path->type == ZEBRA_ROUTE_CONNECT)
-		route_type = BGP_LS_BGP_RT_ATTACHED;
-	else if (path->type == ZEBRA_ROUTE_BGP && path->peer && path->peer->sort == BGP_PEER_EBGP)
-		route_type = BGP_LS_BGP_RT_EXTERNAL_BGP;
-	else if (path->type == ZEBRA_ROUTE_BGP && path->peer && path->peer->sort == BGP_PEER_IBGP)
-		route_type = BGP_LS_BGP_RT_INTERNAL_BGP;
-	else
-		route_type = BGP_LS_BGP_RT_REDISTRIBUTED;
+	route_type = bgp_ls_bgp_route_type(path);
 
 	if (BGP_DEBUG(linkstate, LINKSTATE))
 		zlog_debug("BGP-LS: Originating BGP Prefix NLRI for %pFX", p);
@@ -2354,6 +2431,7 @@ int bgp_ls_withdraw_bgp_prefix(struct bgp *bgp, afi_t afi, safi_t safi, struct b
 {
 	const struct prefix *p;
 	enum bgp_ls_bgp_route_type route_type;
+	struct bgp_path_info *other;
 	struct bgp_ls_nlri *nlri;
 
 	if (!bgp || !dest || !path) {
@@ -2379,16 +2457,18 @@ int bgp_ls_withdraw_bgp_prefix(struct bgp *bgp, afi_t afi, safi_t safi, struct b
 	if ((afi == AFI_IP && p->family != AF_INET) || (afi == AFI_IP6 && p->family != AF_INET6))
 		return 0;
 
-	if (path->type == ZEBRA_ROUTE_LOCAL)
-		route_type = BGP_LS_BGP_RT_LOCAL;
-	else if (path->type == ZEBRA_ROUTE_CONNECT)
-		route_type = BGP_LS_BGP_RT_ATTACHED;
-	else if (path->type == ZEBRA_ROUTE_BGP && path->peer && path->peer->sort == BGP_PEER_EBGP)
-		route_type = BGP_LS_BGP_RT_EXTERNAL_BGP;
-	else if (path->type == ZEBRA_ROUTE_BGP && path->peer && path->peer->sort == BGP_PEER_IBGP)
-		route_type = BGP_LS_BGP_RT_INTERNAL_BGP;
-	else
-		route_type = BGP_LS_BGP_RT_REDISTRIBUTED;
+	route_type = bgp_ls_bgp_route_type(path);
+
+	/*
+	 * path leaves (it is not marked removed yet) or is suppressed: the
+	 * NLRI stays while another path of the prefix with its route type is
+	 * there and not suppressed (two redistributed sources, two eBGP
+	 * neighbors of the prefix)
+	 */
+	for (other = bgp_dest_get_bgp_path_info(dest); other; other = other->next)
+		if (other != path && bgp_ls_path_carries_prefix(other) &&
+		    bgp_ls_bgp_route_type(other) == route_type)
+			return 0;
 
 	nlri = bgp_ls_lookup_bgp_prefix_nlri(bgp, p, route_type);
 	if (!nlri)

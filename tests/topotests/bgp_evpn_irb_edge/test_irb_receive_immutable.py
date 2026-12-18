@@ -64,7 +64,6 @@ from irb_edge_common import (
     any_mac,
     check_oper_setting,
     check_type2,
-    config,
     effective,
     eui64_ll,
     expect,
@@ -77,13 +76,13 @@ from irb_edge_common import (
     vip,
     zebra_mac,
     zebra_neigh,
+    set_dad,
 )
 from irb_receive_common import (
     test_evpn_convergence,
     pytestmark,
     setup_module,
     teardown_module,
-    DAD_BGP,
     ESI,
     FRAME,
     INJ_IP,
@@ -591,12 +590,9 @@ def test_host_with_higher_sequence_keeps_address():
 def dad(leaf, on):
     "Duplicate address detection after two moves in 60 s, warn only."
     if on:
-        config(
-            leaf,
-            DAD_BGP + "dup-addr-detection\ndup-addr-detection max-moves 2 time 60\n",
-        )
+        set_dad(leaf, {"detect": "enable", "max-moves": 2, "detection-time": 60})
     else:
-        config(leaf, DAD_BGP + "no dup-addr-detection max-moves 2 time 60\n")
+        set_dad(leaf, {"max-moves": None, "detection-time": None})
     expect(check_dad_policy, leaf, None)
 
 

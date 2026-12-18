@@ -56,7 +56,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -112,7 +114,7 @@ def test_bgp_blackhole_community():
 
         expected = {
             "ipv6": {
-                "fe80::202:ff:fe00:99": {
+                "fe80::202:ff:fe00:99 interface r4-eth0": {
                     "valid": True,
                     "complete": True,
                     "igpMetric": 0,

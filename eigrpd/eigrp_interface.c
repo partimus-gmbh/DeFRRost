@@ -306,11 +306,8 @@ struct eigrp_interface *eigrp_if_new(struct eigrp *eigrp, struct interface *ifp,
 	ei->crypt_seqnum = frr_sequence32_next();
 
 	/* Initialize lists */
-	for (i = 0; i < EIGRP_FILTER_MAX; i++) {
-		ei->list[i] = NULL;
-		ei->prefix[i] = NULL;
+	for (i = 0; i < EIGRP_FILTER_MAX; i++)
 		ei->routemap[i] = NULL;
-	}
 
 	ei->eigrp = eigrp;
 
