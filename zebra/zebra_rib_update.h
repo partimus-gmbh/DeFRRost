@@ -39,7 +39,9 @@ struct rib_update_pending {
 
 /*
  * A request for a walk of type: true when no walk of its kind waits, so
- * the caller schedules one. The walk that waits covers what was asked.
+ * the caller schedules one. The walk that waits visits every type asked
+ * for since it was scheduled: a later request never narrows or drops what
+ * an earlier one asked, nor is it dropped itself.
  */
 extern bool rib_update_request(struct rib_update_pending *pending, int type);
 

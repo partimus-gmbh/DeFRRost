@@ -29,12 +29,11 @@ bool rib_update_types_has(rib_update_types_t types, int re_type)
 
 bool rib_update_request(struct rib_update_pending *pending, int type)
 {
-	if (pending->scheduled)
-		return false;
+	bool schedule = !pending->scheduled;
 
 	pending->scheduled = true;
-	pending->types = rib_update_types_of(type);
-	return true;
+	pending->types |= rib_update_types_of(type);
+	return schedule;
 }
 
 rib_update_types_t rib_update_run(struct rib_update_pending *pending)
