@@ -220,6 +220,12 @@ STAGE_TABLE = {
         "frr-reload.py does not run: mgmtd's status of its backends (`show mgmt"
         " backend-adapter all json`) does not parse: {names}." + _NOTHING_CHANGED,
     ),
+    (STAGE_READ, RESULT_FAILED): (
+        1,
+        False,
+        False,
+        "frr-reload.py could not read the file: {names}." + _NOTHING_CHANGED,
+    ),
     (STAGE_REPLACE, RESULT_COMMITTED): (None, True, True, None),
     (STAGE_REPLACE, RESULT_REFUSED): (
         1,
@@ -293,6 +299,58 @@ def stage_decision(stage, result, names):
     return StageDecision(end, text, write, say)
 
 
+def said_lines(text):
+    "The lines vtysh said, without blanks: what a stage names."
+    return [line.strip() for line in (text or "").splitlines() if line.strip()]
+
+
+ReloadEffects = namedtuple(
+    "ReloadEffects",
+    ["read", "replace", "poll", "now", "sleep", "text", "write", "say"],
+)
+ReloadEffects.__doc__ = """What a reload does to the routers and the files.
+read(), text() and write() run their stage and give its (result, names).
+replace() loads mgmtd's share of the file and gives vtysh's (exit code,
+output), the code None when vtysh gave none. poll(), now() and sleep() are
+those of wait_backends_in_sync(). say(message) tells how the reload ended."""
+
+
+def run_reload(effects, stages=RELOAD_STAGES):
+    """Run the stages of a reload in order over effects (ReloadEffects) and
+    give its exit code. The end of each stage is its stage_decision(): the
+    reload ends at the first stage that has an end, and a stage runs only
+    when every decision before it lets it run. Nothing undoes what an
+    earlier stage did: a replace stays when a later stage fails."""
+    runs = {STAGE_TEXT: True, STAGE_WRITE: True}
+    for stage in stages:
+        if not runs.get(stage, True):
+            continue
+        if stage == STAGE_READ:
+            result, names = effects.read()
+        elif stage == STAGE_REPLACE:
+            code, output = effects.replace()
+            result = replace_result(code)
+            names = said_lines(output)
+        elif stage == STAGE_IN_SYNC:
+            result, names = wait_backends_in_sync(
+                effects.poll, effects.now, effects.sleep
+            )
+        elif stage == STAGE_TEXT:
+            result, names = effects.text()
+        elif stage == STAGE_WRITE:
+            result, names = effects.write()
+        else:
+            raise ValueError("a reload has no stage %s" % stage)
+        decision = stage_decision(stage, result, names)
+        runs[STAGE_TEXT] = runs[STAGE_TEXT] and decision.text
+        runs[STAGE_WRITE] = runs[STAGE_WRITE] and decision.write
+        if decision.say is not None:
+            effects.say(decision.say)
+        if decision.end is not None:
+            return decision.end
+    raise ValueError("stages %s end in no exit code" % (stages,))
+
+
 # The daemons a reload of one daemon (--daemon) is kept for although they are
 # clients of mgmtd: sharpd's lines go to it alone
 DAEMON_OPTION_KEPT = ("sharpd",)
@@ -318,6 +376,27 @@ def daemon_option_refusal(daemon, clients):
             " --daemon." % (daemon, daemon)
         )
     return "Daemon %s is not a valid option for 'show running-config'" % daemon
+
+
+def reload_stages(daemon):
+    """The stages of a reload of daemon (--daemon, "" for none). A reload of
+    one daemon that is kept reloads its text alone: mgmtd's share of the
+    file is neither replaced nor waited for. Every other daemon is
+    refused (daemon_option_refusal()), so it has no stages."""
+    if not daemon:
+        return RELOAD_STAGES
+    if daemon in DAEMON_OPTION_KEPT:
+        return (STAGE_READ, STAGE_TEXT, STAGE_WRITE)
+    raise ValueError("a reload of %s is refused" % daemon)
+
+
+def text_delivery(daemon):
+    """The options of every vtysh call of the text stage that changes
+    running: every daemon but mgmtd, whose share the replace loaded, or the
+    one daemon a reload is for."""
+    if daemon:
+        return ["-d", daemon]
+    return [VTYSH_DELIVER_NOT_MGMTD]
 
 
 def refuse_backends_not_in_sync(vtysh):
