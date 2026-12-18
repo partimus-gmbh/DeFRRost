@@ -95,14 +95,23 @@ int mgmt_md_config_parse(const char *data, size_t len, const char *what, struct 
 		return -1;
 	}
 	/* no data is no configuration, libyang refuses an empty document */
-	while (yang_config_json_ws(*data))
+	while (len && yang_config_json_ws(*data)) {
 		data++;
-	if (!*data)
+		len--;
+	}
+	if (!len)
 		return 0;
 	if (lyd_parse_data_mem(ly_native_ctx, data, LYD_JSON,
 			       LYD_PARSE_ONLY | LYD_PARSE_STRICT | LYD_PARSE_NO_STATE, 0, tree)) {
 		snprintfrr(errmsg, errmsg_len, "%s does not parse:\n%s", what,
 			   yang_print_errors(ly_native_ctx, buf, sizeof(buf)));
+		lyd_free_all(*tree);
+		*tree = NULL;
+		return -1;
+	}
+	/* libyang reads the first value: the bytes behind it went unseen */
+	if (!yang_config_json_is_section(data, len)) {
+		snprintfrr(errmsg, errmsg_len, "%s is not one JSON object", what);
 		lyd_free_all(*tree);
 		*tree = NULL;
 		return -1;

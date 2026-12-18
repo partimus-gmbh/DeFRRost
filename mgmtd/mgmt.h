@@ -188,9 +188,10 @@ extern void mgmt_yang_section_free(struct vty *vty);
 extern bool mgmt_yang_section_read_file(struct vty *vty, FILE *fp, const char *path, bool replace);
 /*
  * Parse JSON data (len bytes, NUL-terminated after them) that holds the
- * configuration of model-driven modules only, nothing else. A NUL byte
- * inside it is an error. On an error *tree is NULL and errmsg says why,
- * with what as the name of the data.
+ * configuration of model-driven modules only, nothing else: one JSON object,
+ * or white space alone (no data). A NUL byte inside it, or a byte before or
+ * behind the object but white space, is an error. On an error *tree is
+ * NULL and errmsg says why, with what as the name of the data.
  */
 extern int mgmt_md_config_parse(const char *data, size_t len, const char *what,
 				struct lyd_node **tree, char *errmsg, size_t errmsg_len);
