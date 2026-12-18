@@ -242,15 +242,20 @@ static void req_finish(struct mgmt_load_req *req)
 		strlcpy(line, CONFIG_LOAD_WORD_ANSWER " refused reason=request", sizeof(line));
 	}
 	code = answer_code(&a);
+	/*
+	 * The log first, for every request: a sender whose connection closes
+	 * before the answer cannot tell whether the load committed, it looks
+	 * here. Nothing is undone for an answer that is lost.
+	 */
+	zlog_notice("Configuration load of session-id %" PRIu64 " txn-id %" PRIu64 " ended: %s",
+		    req->session_id, req->txn_id, line);
 	if (vty) {
 		vty_out(vty, "%s\n", line);
 		if (req->frame_code)
 			*req->frame_code = code;
 		else
 			vty_resume_response(vty, code);
-	} else
-		zlog_notice("Configuration load of session-id %" PRIu64 " ended: %s",
-			    req->session_id, line);
+	}
 
 	event_cancel(&req->t_idle);
 	if (req->target)
