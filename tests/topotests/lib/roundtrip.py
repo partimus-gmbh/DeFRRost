@@ -236,7 +236,20 @@ def parse_backend_status(text):
 
 
 def startup_incomplete(text):
-    raise NotImplementedError
+    """Why the router has had no first load yet, from the text of
+    `show mgmt backend-adapter all json`: mgmtd's startup configuration is
+    not complete. None when it is, or when the text does not say."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    startup = data.get("startupConfig") if isinstance(data, dict) else None
+    if not isinstance(startup, dict) or startup.get("state") in (None, "complete"):
+        return None
+    why = "mgmtd's startup configuration is not complete: %s" % startup["state"]
+    if "secondsLeft" in startup:
+        why += ", %s s left" % startup["secondsLeft"]
+    return why
 
 
 def wait_quiet(poll, now, sleep, bound=QUIET_BOUND, interval=QUIET_INTERVAL):
@@ -337,6 +350,11 @@ def roundtrip_router(
             return status, out + err
 
     try:
+        # before the first load there is nothing to round trip, and a wait
+        # for the backends would outlast mgmtd's startup bound
+        reason = startup_incomplete(run(BACKEND_CMD)[1])
+        if reason:
+            return _record(name, "no first load", reason)
         reason = wait_quiet(lambda: run(BACKEND_CMD)[1], now, sleep)
         if reason:
             return _record(name, "not quiet", reason)
