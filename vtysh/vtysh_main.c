@@ -662,7 +662,7 @@ int main(int argc, char **argv, char **env)
 		/* vtysh's own configuration: no daemon takes it */
 		vtysh_deliver_unreachable = VTYSH_REALLYALL;
 		suid_on();
-		vtysh_apply_config(vtysh_config, dryrun, false, false);
+		vtysh_apply_config(vtysh_config, dryrun, false, VTYSH_APPLY_MERGE);
 		suid_off();
 		vtysh_deliver_unreachable = unreachable;
 	}
@@ -691,9 +691,9 @@ int main(int argc, char **argv, char **env)
 	/* Start execution only if not in dry-run mode */
 	if (dryrun && !cmd) {
 		if (inputfile) {
-			ret = vtysh_apply_config(inputfile, dryrun, false, false);
+			ret = vtysh_apply_config(inputfile, dryrun, false, VTYSH_APPLY_MERGE);
 		} else {
-			ret = vtysh_apply_config(frr_config, dryrun, false, false);
+			ret = vtysh_apply_config(frr_config, dryrun, false, VTYSH_APPLY_MERGE);
 		}
 
 		exit(ret);
@@ -779,7 +779,8 @@ int main(int argc, char **argv, char **env)
 		if (vtysh_flock_config(inputfile) < 0)
 			ret = 1;
 		else {
-			ret = vtysh_apply_config(inputfile, dryrun, !no_fork, boot_flag);
+			ret = vtysh_apply_config(inputfile, dryrun, !no_fork,
+						 boot_flag ? VTYSH_APPLY_BOOT : VTYSH_APPLY_MERGE);
 			vtysh_unflock_config();
 		}
 

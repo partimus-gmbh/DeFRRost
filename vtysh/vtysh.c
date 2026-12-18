@@ -47,6 +47,7 @@
 #include "vtysh/vtysh_mdcli.h"
 #include "vtysh/vtysh_deliver.h"
 #include "vtysh/vtysh_load.h"
+#include "config_load.h"
 
 DEFINE_MTYPE_STATIC(MVTYSH, VTYSH_CMD, "Vtysh cmd copy");
 
@@ -462,7 +463,8 @@ static void vtysh_send_view(const struct vtysh_client *vc, const struct vtysh_se
 	c->remade = c->open && ((vc->load_gen && vc->load_gen != vc->gen) ||
 				(vc->cfg_gen && vc->cfg_gen != vc->gen));
 	c->armed = vc->armed;
-	c->can_reconnect = vc->fd == VTYSH_WAS_ACTIVE && !vc->held;
+	c->can_reconnect = vc->fd == VTYSH_WAS_ACTIVE;
+	c->held = vc->held;
 }
 
 static enum vtysh_send_result vtysh_send_result(int rc)
@@ -4128,12 +4130,13 @@ DEFUN (vtysh_copy_to_running,
 	}
 
 	/* Don't fork, no dry-run */
-	ret = vtysh_apply_config(fname, false, false, false);
+	ret = vtysh_apply_config(fname, false, false, VTYSH_APPLY_MERGE);
 
 	/* Return to enable mode - the 'apply_config' api leaves us up a level */
 	vtysh_execute_no_pager("enable");
 
-	return ret;
+	/* the run's exit status is no command's: mgmtd's answer is printed */
+	return ret ? CMD_WARNING_CONFIG_FAILED : CMD_SUCCESS;
 }
 
 DEFUN (vtysh_terminal_paginate,
@@ -4884,6 +4887,65 @@ int vtysh_load_complete(void)
 	}
 	mgmtd->held = false;
 	return ret;
+}
+
+/* mgmtd's connection when it is there and this vtysh does not leave it out */
+static struct vtysh_client *vtysh_load_mgmtd(void)
+{
+	int idx = vtysh_client_lookup("mgmtd");
+
+	if (idx < 0 || ((vtysh_deliver_excluded | vtysh_deliver_unreachable) & VTYSH_MGMTD) ||
+	    vtysh_client[idx].fd < 0)
+		return NULL;
+	return &vtysh_client[idx];
+}
+
+bool vtysh_load_hold(bool hold)
+{
+	int idx = vtysh_client_lookup("mgmtd");
+	struct vtysh_client *mgmtd;
+
+	if (idx >= 0)
+		vtysh_client[idx].held = hold;
+	if (!hold)
+		return true;
+	/* a new connection is in the view node, the words of a request in enable */
+	mgmtd = vtysh_load_mgmtd();
+	return mgmtd && vtysh_client_execute(mgmtd, "enable") == CMD_SUCCESS && mgmtd->fd >= 0;
+}
+
+/* The answer line of a frame's output, every other line to stderr */
+static void vtysh_load_answer_line(void *arg, const char *line)
+{
+	char *answer = arg;
+
+	if (!answer[0] &&
+	    !strncmp(line, CONFIG_LOAD_WORD_ANSWER " ", strlen(CONFIG_LOAD_WORD_ANSWER " ")))
+		strlcpy(answer, line, CONFIG_LOAD_ANSWER_MAX);
+	else if (line[0])
+		fprintf(stderr, "%s\n", line);
+}
+
+enum vtysh_load_ev_kind vtysh_load_frame(const char *frame, char *answer)
+{
+	struct vtysh_client *mgmtd = vtysh_load_mgmtd();
+	FILE *saved = gvty->of;
+	int rc;
+
+	answer[0] = '\0';
+	if (!mgmtd)
+		return VTYSH_LOAD_EV_UNSENT;
+	/* the callback prints a frame's output: the answer once, at the request's end */
+	gvty->of = NULL;
+	rc = vtysh_client_send(mgmtd, frame, VTYSH_SEND_QUERY, vtysh_load_answer_line, answer);
+	gvty->of = saved;
+	if (rc == VTYSH_NOT_SENT || rc == VTYSH_PART)
+		return VTYSH_LOAD_EV_UNSENT;
+	if (answer[0])
+		return VTYSH_LOAD_EV_ANSWER;
+	if (rc == VTYSH_LOST || mgmtd->fd < 0)
+		return VTYSH_LOAD_EV_GONE;
+	return VTYSH_LOAD_EV_TAKEN;
 }
 
 int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool replace)

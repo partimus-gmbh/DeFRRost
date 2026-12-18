@@ -77,6 +77,7 @@ extern struct event_loop *master;
  * mgmtd: vtysh sends those commands to VTYSH_MGMTD alone.
  */
 #include "lib/mgmt_backends.h"
+#include "vtysh/vtysh_load.h"
 #define VTYSH_MGMT_FRONTEND VTYSH_MGMTD
 
 enum vtysh_write_integrated {
@@ -143,11 +144,19 @@ void config_add_line(struct list *config, const char *line);
 
 int vtysh_mark_file(const char *filename);
 
-/* replace_section: the YANG section of the file replaces the model-driven
- * configuration (startup), otherwise it merges unless its divider asks for
- * replacement.
+/* What a load of a file is, by its entry */
+enum vtysh_apply {
+	VTYSH_APPLY_MERGE, /* -f, copy: mgmtd's share merges, its direct lines run */
+	VTYSH_APPLY_BOOT,  /* -b: mgmtd's share replaces, its direct lines run */
+};
+
+/*
+ * Load a file: mgmtd's share as one load request (vtysh/vtysh_load.h), then
+ * the other daemons' lines. The exit status of the run (vtysh_load_status()),
+ * or the input's when it could not be read.
  */
-int vtysh_apply_config(const char *config_file_path, bool dry_run, bool fork, bool replace_section);
+int vtysh_apply_config(const char *config_file_path, bool dry_run, bool fork,
+		       enum vtysh_apply entry);
 /* The daemon this vtysh loads configuration into, NULL for all of them. Only
  * a vtysh whose scope holds mgmtd delivers the YANG section of a file it
  * loads. The others skip the section and leave the rejection file alone:
@@ -175,6 +184,13 @@ int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool 
  */
 int vtysh_yang_section_withhold(FILE *fp, const char *path, bool file_replace);
 int vtysh_load_complete(void);
+/*
+ * Hold mgmtd's connection for a load request in the node that takes its
+ * words (false: there is none, or it was lost), or let it go.
+ */
+bool vtysh_load_hold(bool hold);
+/* A frame of a load request on mgmtd's held connection; answer: CONFIG_LOAD_ANSWER_MAX bytes */
+enum vtysh_load_ev_kind vtysh_load_frame(const char *frame, char *answer);
 
 void vtysh_config_init(void);
 

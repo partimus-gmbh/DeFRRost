@@ -16,6 +16,7 @@
 #include "vtysh/vtysh_deliver.h"
 #include "vtysh/vtysh_load.h"
 #include "vtysh/vtysh_user.h"
+#include "config_load.h"
 
 DEFINE_MGROUP(MVTYSH, "vtysh");
 DEFINE_MTYPE_STATIC(MVTYSH, VTYSH_CONFIG, "Vtysh configuration");
@@ -1029,8 +1030,48 @@ static int vtysh_read_config(const char *config_file_path, const struct vtysh_in
 	return ret;
 }
 
-int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
-		       bool replace_section)
+/*
+ * mgmtd's share of the input, captured by a parse that sends nothing: no
+ * daemon is reachable while it runs. false: the capture is refused.
+ */
+static bool vtysh_capture_share(const struct vtysh_input *in, struct vtysh_load_capture *capture)
+{
+	unsigned int unreachable = vtysh_deliver_unreachable;
+	bool save = vtysh_add_timestamp;
+	struct vty *lvty;
+	FILE *confp;
+	int section;
+	bool replace;
+
+	confp = vtysh_input_open(in);
+	if (!confp) {
+		vtysh_load_capture_incomplete(capture);
+		return false;
+	}
+	lvty = vty_new();
+	lvty->wfd = STDERR_FILENO;
+	lvty->type = VTY_TERM;
+	lvty->node = CONFIG_NODE;
+
+	vtysh_deliver_unreachable = VTYSH_REALLYALL;
+	vtysh_add_timestamp = false;
+	vtysh_config_from_file(lvty, confp, capture, &section, &replace);
+	if (section)
+		vtysh_read_capture_section(capture, in, confp, section, lvty->buf);
+	vtysh_add_timestamp = save;
+	vtysh_deliver_unreachable = unreachable;
+
+	vty_close(lvty);
+	fclose(confp);
+	return !capture->refused;
+}
+
+/*
+ * The other daemons' lines of the input. Forked: one vtysh per daemon,
+ * the parent returns the first status that failed.
+ */
+static int vtysh_apply_lines(const char *config_file_path, struct vtysh_input *in, bool dry_run,
+			     bool do_fork, bool replace_section)
 {
 	/*
 	 * We need to apply the whole config file to all daemons. Instead of
@@ -1042,13 +1083,10 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 	int ret;
 	int my_client_type = 0;
 	char my_client[64];
-	struct vtysh_input in;
-
-	ret = vtysh_input_read(config_file_path, &in);
-	if (ret != CMD_SUCCESS)
-		return ret;
 
 	if (do_fork) {
+		/* what is buffered would be written again by every child */
+		fflush(stdout);
 		for (unsigned int i = 0; i < vtysh_client_count; i++) {
 			/* a daemon left out of the load has no vtysh */
 			if (vtysh_deliver_excluded & vtysh_client[i].flag)
@@ -1080,7 +1118,6 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 			 * that failed( if that happens ).  This is
 			 * good enough for the moment
 			 */
-			XFREE(MTYPE_TMP, in.data);
 			return keep_status;
 		}
 
@@ -1111,7 +1148,7 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 				 */
 				if (!dry_run && !strcmp(my_client, "mgmtd"))
 					exit(vtysh_yang_section_undeliverable(config_file_path,
-									      &in));
+									      in));
 				exit(0);
 			}
 		}
@@ -1121,8 +1158,7 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 			my_client);
 	}
 
-	ret = vtysh_read_config(config_file_path, &in, dry_run, replace_section);
-	XFREE(MTYPE_TMP, in.data);
+	ret = vtysh_read_config(config_file_path, in, dry_run, replace_section);
 
 	if (ret) {
 		if (do_fork)
@@ -1133,10 +1169,137 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 				config_file_path, ret);
 	} else if (do_fork) {
 		fprintf(stderr, "[%d|%s] done\n", getpid(), my_client);
-		exit(0);
 	}
+	/* a daemon's vtysh ends here, its status is its parent's to read */
+	if (do_fork)
+		exit(ret);
 
 	return ret;
+}
+
+/* What became of the request, at one place: mgmtd's answer as its line */
+static void vtysh_load_tell(const char *path, const struct vtysh_load_run *run, const char *answer)
+{
+	struct config_load_answer a;
+	char line[CONFIG_LOAD_ANSWER_MAX];
+
+	switch (run->result) {
+	case VTYSH_LOAD_COMMITTED:
+	case VTYSH_LOAD_WITH_PROBLEMS:
+	case VTYSH_LOAD_REFUSED:
+	case VTYSH_LOAD_BUSY:
+		if (config_load_answer_decode(answer, &a) && config_load_answer_encode(&a, line)) {
+			fprintf(stdout, "%s\n", line);
+			return;
+		}
+		break;
+	case VTYSH_LOAD_NOT_SUBMITTED:
+		fprintf(stderr, "%% mgmtd's share of %s was not submitted\n", path);
+		return;
+	case VTYSH_LOAD_UNKNOWN:
+	case VTYSH_LOAD_RESULT_COUNT:
+		break;
+	}
+	if (answer[0])
+		fprintf(stderr, "%% mgmtd's answer to the load of %s is not understood: %s\n",
+			path, answer);
+	else
+		fprintf(stderr,
+			"%% mgmtd did not answer the load of %s: whether it was committed is unknown\n",
+			path);
+}
+
+/* The frame of the action into frame */
+static void vtysh_load_frame_of(enum vtysh_load_action act, const struct vtysh_load_run *run,
+				const struct vtysh_load_capture *capture, enum vtysh_apply entry,
+				char *frame)
+{
+	const uint8_t *payload = (const uint8_t *)capture->buf;
+	size_t off = run->sent * CONFIG_LOAD_CHUNK_MAX;
+
+	if (act == VTYSH_LOAD_DO_BEGIN)
+		config_load_frame_begin(frame,
+					entry == VTYSH_APPLY_BOOT ? CONFIG_LOAD_REPLACE
+								  : CONFIG_LOAD_MERGE,
+					CONFIG_LOAD_DIRECT_RUN);
+	else if (act == VTYSH_LOAD_DO_CHUNK)
+		config_load_frame_chunk(frame, run->sent, payload + off,
+					MIN(capture->len - off, (size_t)CONFIG_LOAD_CHUNK_MAX));
+	else
+		config_load_frame_submit(frame, payload, capture->len);
+}
+
+int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
+		       enum vtysh_apply entry)
+{
+	unsigned int excluded = vtysh_deliver_excluded;
+	bool request = !dry_run &&
+		       !((vtysh_deliver_excluded | vtysh_deliver_unreachable) & VTYSH_MGMTD);
+	struct vtysh_load_capture capture;
+	struct vtysh_load_run run;
+	struct vtysh_load_ev ev;
+	enum vtysh_load_action act;
+	char frame[CONFIG_LOAD_FRAME_MAX], answer[CONFIG_LOAD_ANSWER_MAX] = "";
+	struct vtysh_input in;
+	bool told = false;
+	int ret;
+
+	ret = vtysh_input_read(config_file_path, &in);
+	if (ret != CMD_SUCCESS)
+		return ret;
+
+	vtysh_load_capture_init(&capture);
+	act = vtysh_load_run_init(&run, request, true);
+	while (act != VTYSH_LOAD_DO_EXIT) {
+		memset(&ev, 0, sizeof(ev));
+		switch (act) {
+		case VTYSH_LOAD_DO_CAPTURE:
+			ev.kind = vtysh_capture_share(&in, &capture)
+					  ? VTYSH_LOAD_EV_CAPTURED
+					  : VTYSH_LOAD_EV_CAPTURE_REFUSED;
+			ev.len = capture.len;
+			break;
+		case VTYSH_LOAD_DO_CONNECT:
+			ev.kind = vtysh_load_hold(true) ? VTYSH_LOAD_EV_CONNECTED
+							: VTYSH_LOAD_EV_UNSENT;
+			break;
+		case VTYSH_LOAD_DO_BEGIN:
+		case VTYSH_LOAD_DO_CHUNK:
+		case VTYSH_LOAD_DO_SUBMIT:
+			vtysh_load_frame_of(act, &run, &capture, entry, frame);
+			ev.kind = vtysh_load_frame(frame, answer);
+			if (ev.kind == VTYSH_LOAD_EV_ANSWER)
+				ev.result = vtysh_load_result(true, answer);
+			break;
+		case VTYSH_LOAD_DO_WAIT:
+			usleep(VTYSH_LOAD_BUSY_RETRY_MS * 1000);
+			ev.kind = VTYSH_LOAD_EV_WAITED;
+			break;
+		case VTYSH_LOAD_DO_LINES:
+			/* mgmtd took its share as the request: no line of it goes to mgmtd */
+			if (request)
+				vtysh_deliver_excluded |= VTYSH_MGMTD;
+			ev.kind = VTYSH_LOAD_EV_DELIVERED;
+			ev.status = vtysh_apply_lines(config_file_path, &in, dry_run, do_fork,
+						      entry == VTYSH_APPLY_BOOT);
+			vtysh_deliver_excluded = excluded;
+			break;
+		case VTYSH_LOAD_DO_NONE:
+		case VTYSH_LOAD_DO_EXIT:
+		case VTYSH_LOAD_DO_COUNT:
+			/* every event above is one the run waits for */
+			assert(!"an action the run does not give");
+		}
+		act = vtysh_load_step(&run, &ev);
+		if (request && !told && (act == VTYSH_LOAD_DO_LINES || act == VTYSH_LOAD_DO_EXIT)) {
+			told = true;
+			vtysh_load_hold(false);
+			vtysh_load_tell(config_file_path, &run, answer);
+		}
+	}
+	vtysh_load_capture_free(&capture);
+	XFREE(MTYPE_TMP, in.data);
+	return run.exit;
 }
 
 /* We don't write vtysh specific into file from vtysh. vtysh.conf should

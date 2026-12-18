@@ -35,14 +35,17 @@ void vtysh_send_plan(const struct vtysh_scope *scope, const struct vtysh_conn *c
 			plan->action = VTYSH_SEND_STOP;
 		return;
 	}
-	if (!c->open && !c->can_reconnect) {
+	if (!c->open && (!c->can_reconnect || c->held)) {
 		plan->action = VTYSH_SEND_SKIP_ABSENT;
 		return;
 	}
-	/* as upstream: a lost connection is made again quietly */
+	/*
+	 * as upstream: a lost connection is made again quietly, but not a
+	 * held one: what the lost one held would not be in the new one
+	 */
 	plan->action = VTYSH_SEND_WRITE;
 	plan->connect = !c->open;
-	plan->retry = true;
+	plan->retry = !c->held;
 }
 
 void vtysh_send_done(const struct vtysh_scope *scope, const struct vtysh_conn *c,
