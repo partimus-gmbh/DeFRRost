@@ -2285,7 +2285,7 @@ static int nexthop_evpn_remote_family(const struct nexthop *nexthop)
 /* The single VXLAN device of a working, SVD-backed L3VNI, or NULL */
 static struct interface *l3vni_svd(const struct zebra_l3vni *zl3vni)
 {
-	if (!zl3vni || !is_l3vni_oper_up(zl3vni) || !IS_ZL3VNI_SVD_BACKED(zl3vni))
+	if (!zl3vni || !zl3vni_oper_up(zl3vni) || !IS_ZL3VNI_SVD_BACKED(zl3vni))
 		return NULL;
 	return zl3vni->vxlan_if;
 }
