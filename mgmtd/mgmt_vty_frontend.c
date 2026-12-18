@@ -16,6 +16,7 @@
 #include "lib/vty.h"
 #include "mgmtd/mgmt.h"
 #include "mgmtd/mgmt_fe_adapter.h"
+#include "mgmtd/mgmt_startup.h"
 
 #define _dbg		    debug_fe_client
 #define _log_err	    log_err_fe_client
@@ -191,9 +192,10 @@ static bool mgmt_vty_read_configs(void)
  */
 static void mgmt_config_read_in(struct event *event)
 {
-	if (vty_mgmt_fe_enabled())
+	if (vty_mgmt_fe_enabled()) {
 		mgmt_vty_read_configs();
-	else {
+		mgmt_startup_files_read();
+	} else {
 		zlog_warn("%s: no connection to front-end server, retry in 1s", __func__);
 		event_add_timer(mm->master, mgmt_config_read_in, NULL, 1,
 				&mgmt_daemon_info->read_in);
@@ -726,6 +728,8 @@ static int vty_config_enter_mgmt(struct vty *vty, bool file_lock)
 	 */
 	vty->pending_allowed = true;
 	vty->mgmt_config_locked = true;
+	/* a load of a file: the first one may be the startup configuration */
+	mgmt_startup_load_begin(vty);
 
 	return CMD_SUCCESS;
 }
@@ -745,6 +749,8 @@ static void vty_config_node_exit_mgmt(struct vty *vty)
 	}
 	vty->mgmt_config_locked = false;
 	vty_mgmt_unlock_for_change(vty, CLI_ENGINE_LEGACY);
+	/* after the unlock: a backend's first configuration takes the locks */
+	mgmt_startup_load_end(vty);
 }
 
 static void vty_end_config_mgmt(struct vty *vty)
@@ -811,13 +817,13 @@ static void fe_client_set_vty_callbacks(bool connected)
 		/* only call when connected */
 		vty_config_enter_mgmt_cb = vty_config_enter_mgmt;
 		vty_config_node_exit_mgmt_cb = vty_config_node_exit_mgmt;
-		cmd_init_config_callbacks(NULL, vty_end_config_mgmt);
+		cmd_init_config_callbacks(NULL, vty_end_config_mgmt, NULL);
 		nb_cli_apply_changes_mgmt_cb = nb_cli_apply_changes_mgmt;
 		nb_cli_rpc_mgmt_cb = nb_cli_rpc_mgmt;
 	} else {
 		vty_config_enter_mgmt_cb = NULL;
 		vty_config_node_exit_mgmt_cb = NULL;
-		cmd_init_config_callbacks(NULL, NULL);
+		cmd_init_config_callbacks(NULL, NULL, NULL);
 		nb_cli_apply_changes_mgmt_cb = NULL;
 		nb_cli_rpc_mgmt_cb = NULL;
 	}
