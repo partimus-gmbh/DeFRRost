@@ -2066,6 +2066,27 @@ and used as the source VNI for sending traffic to the destination IP-VRF.
 Note that in FRR, Downstream VNI requires the use of single VXLAN devices (SVD)
 for the dataplane and will not work with traditional VXLAN devices.
 
+A downstream VNI route leaves through a single VXLAN device: the device of the
+L3VNI of the route's VRF; else the device of the L3VNI of the route's VNI, if
+that VNI is an L3VNI of this router; else the device of the L3VNI of the
+instance the route was leaked from; else the device the route already uses.
+In a VRF without an L3VNI, a route none of these serves uses the router's only
+operational single VXLAN device. With none, or with more than one, the route
+stays inactive: no device is guessed. A VRF that has an L3VNI without a single
+VXLAN device does not use another VRF's device.
+
+The route's encapsulation carries the local address of that device (``local``
+of ``ip link add ... type vxlan``) as its tunnel source, so its packets leave
+from the VTEP address and not from the address of the underlay interface the
+kernel's route to the remote VTEP uses. A device without a local address, or
+with one of the other address family than the remote VTEP, sends without a
+tunnel source, and the kernel uses that interface's address. A change of the
+device's local address applies to its routes at once. ``show ip route`` and
+``show ipv6 route`` show each such nexthop's tunnel source or why it has none
+(in JSON ``tunnelSource`` and ``tunnelSourceStatus``: ``set``,
+``no-local-address``, ``family-mismatch``, ``no-device`` or
+``ambiguous-device``), and zebra logs one line when it changes.
+
 A downstream VNI route that is leaked further to another instance of the same
 router goes through the VRF device of the instance it was imported into, or
 keeps its VNI, as ``evpn-route-next-hop`` of the import says, as every leaked
