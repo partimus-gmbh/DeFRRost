@@ -28,8 +28,7 @@ the following specific options.
 function. Therefore *zebra* must be running before invoking *fabricd*. Also, if
 *zebra* is restarted then *fabricd* must be too.
 
-Like other daemons, *fabricd* configuration is done in an OpenFabric specific
-configuration file :file:`fabricd.conf`.
+*fabricd* is configured in :file:`frr.conf`, like the other daemons.
 
 .. _openfabric-router:
 

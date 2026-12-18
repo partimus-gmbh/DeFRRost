@@ -17,9 +17,9 @@ holds configuration gets its first configuration only once running is
 whole: a load of a file that was applied. A backend tells by `mgmt backend test apply-state` whether it is connected
 and has its first configuration (initialConfig).
 
-r1 runs mgmtd, zebra and staticd. r1/frr.conf and r1/mgmtd.conf hold the
-same: a static SID of staticd, the profile datacenter, a prefix-list and
-a route-map that uses it.
+r1 runs mgmtd, zebra and staticd. r1/frr.conf holds a static SID of
+staticd, the profile datacenter, a prefix-list and a route-map that uses
+it.
 """
 
 import json

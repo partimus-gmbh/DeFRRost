@@ -78,6 +78,18 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 # test name based on directory
 TEST = os.path.basename(CWD)
 
+# the daemons each router starts with its frr.conf (lib/ltemplate.py)
+ltemplateDaemons = {
+    "ce1": ["zebra", "bgpd", "sharpd"],
+    "ce2": ["zebra", "bgpd", "sharpd"],
+    "ce3": ["zebra", "bgpd"],
+    "ce4": ["zebra", "bgpd"],
+    "r1": ["zebra", "bgpd", "ospfd", "ldpd"],
+    "r2": ["zebra", "bgpd", "ospfd", "ldpd"],
+    "r3": ["zebra", "bgpd", "ospfd", "ldpd"],
+    "r4": ["zebra", "bgpd", "ospfd", "ldpd"],
+}
+
 
 def build_topo(tgen):
     "Build function"
