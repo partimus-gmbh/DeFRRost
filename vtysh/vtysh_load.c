@@ -409,5 +409,5 @@ enum vtysh_load_action vtysh_load_step(struct vtysh_load_run *run, const struct 
 
 bool vtysh_load_input_whole(const char *data, size_t len)
 {
-	return true;
+	return !len || !memchr(data, '\0', len);
 }

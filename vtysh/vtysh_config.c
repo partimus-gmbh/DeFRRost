@@ -679,7 +679,11 @@ static int vtysh_read_file(FILE *confp, bool dry_run, const char *path)
 	return ret;
 }
 
-/* CMD_SUCCESS, CMD_ERR_NO_FILE when the file does not open, else CMD_WARNING_CONFIG_FAILED */
+/*
+ * The whole input, once. CMD_SUCCESS, CMD_ERR_NO_FILE when the file does
+ * not open, else CMD_WARNING_CONFIG_FAILED: a read that failed, or an
+ * input with a NUL byte (vtysh_load_input_whole()).
+ */
 static int vtysh_input_read(const char *path, struct vtysh_input *in)
 {
 	size_t cap = 4096, n;
@@ -708,6 +712,12 @@ static int vtysh_input_read(const char *path, struct vtysh_input *in)
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 	fclose(fp);
+	if (!vtysh_load_input_whole(in->data, in->len)) {
+		fprintf(stderr,
+			"%% Could not read the configuration file %s: it holds a NUL byte\n", path);
+		XFREE(MTYPE_TMP, in->data);
+		return CMD_WARNING_CONFIG_FAILED;
+	}
 	return CMD_SUCCESS;
 }
 
