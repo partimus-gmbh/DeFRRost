@@ -10,8 +10,9 @@ The text of a file and its YANG section are two commits of one load. When
 the commit of the text is refused (a second affinity map with the bit
 position of the one of r1/frr.conf), the load has failed:
 
-- vtysh does not send the section and keeps it next to the file
-  (FILE.yang-rejected), as for a section mgmtd refuses, and fails;
+- vtysh sends mgmtd's share, the refused line and the section, as one
+  load request: mgmtd refuses it whole, names the refusal, writes no copy
+  of the section next to the file, and vtysh fails;
 - mgmtd refuses a section sent in that session all the same;
 - mgmtd refuses a section outside a file load (from the enable mode):
   a section belongs to the load of a file;
@@ -41,7 +42,10 @@ pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd, pytest.mark.isisd]
 
 DIVIDER = "yang-config json"
 FILE = "/tmp/lock-failed.conf"
+# the copy of a refused section the old loader wrote: never written now
 REJECTED = FILE + ".yang-rejected"
+# vtysh's line for mgmtd's answer to a refused load request
+ANSWER_REFUSED = "load-answer refused"
 # a line whose commit is refused: the bit position of r1/frr.conf's map
 REFUSED_LINE = "affinity-map refused bit-position 1"
 REFUSAL = "Unique data leaf"
@@ -76,8 +80,9 @@ def section_steps(data):
 
 def test_vtysh_skips_section_after_refused_text(tgen):
     """vtysh -f of a file whose text is refused and whose section adds
-    T47: the load fails, T47 is in neither datastore, the section is kept
-    in FILE.yang-rejected, the refused line is not in running."""
+    T47: the load request is refused whole, T47 is in neither datastore,
+    no copy of the section is written, the refused line is not in
+    running."""
     r1 = tgen.gears["r1"]
     section = json.dumps(services_data("T47"), indent=2) + "\n"
     write_daemon_file(r1, FILE, "%s\n%s\n%s" % (REFUSED_LINE, DIVIDER, section))
@@ -86,6 +91,7 @@ def test_vtysh_skips_section_after_refused_text(tgen):
         status, out, err = r1.net.cmd_status("timeout 120 vtysh -f " + FILE, warn=False)
         out += err
         assert REFUSAL in out, out
+        assert ANSWER_REFUSED in out, out
         loaded = names(r1)
         assert loaded == [], (
             "the section of a file whose text was refused was loaded: running %s\n%s"
@@ -93,8 +99,8 @@ def test_vtysh_skips_section_after_refused_text(tgen):
         )
         assert names(r1, "candidate") == []
         assert status != 0, out
-        kept = r1.cmd("cat " + REJECTED)
-        assert kept == DIVIDER + "\n" + section, "the section is not kept:\n" + kept
+        rejected = r1.cmd("ls %s 2>&1" % REJECTED)
+        assert "No such file" in rejected, rejected
         assert REFUSED_LINE not in r1.vtysh_cmd("show running-config")
     finally:
         r1.cmd("rm -f %s %s" % (FILE, REJECTED))
@@ -169,8 +175,8 @@ def isis_full_batch():
 def test_copy_skips_section_after_failed_daemon_batch(tgen):
     """copy FILE running-config of a file whose isisd text fails in a full
     batch and whose section adds T74: the copy fails, T74 is in neither
-    datastore, the section is kept in FILE.yang-rejected, isisd has no
-    instance T74."""
+    datastore, no copy of the section is written, isisd has no instance
+    T74."""
     r1 = tgen.gears["r1"]
     section = json.dumps(services_data("T74"), indent=2) + "\n"
     text = "\n".join(isis_full_batch())
@@ -189,8 +195,8 @@ def test_copy_skips_section_after_failed_daemon_batch(tgen):
         )
         assert names(r1, "candidate") == []
         assert "T74" not in r1.vtysh_cmd("show running-config", daemon="isisd")
-        kept = r1.cmd("cat " + REJECTED)
-        assert kept == DIVIDER + "\n" + section, "the section is not kept:\n" + kept
+        rejected = r1.cmd("ls %s 2>&1" % REJECTED)
+        assert "No such file" in rejected, rejected
     finally:
         r1.cmd("rm -f %s %s" % (FILE, REJECTED))
         reset(r1)
