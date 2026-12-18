@@ -66,3 +66,18 @@ struct dvni_src_outcome dvni_src_decide(const struct dvni_src_facts *facts)
 	return dvni_src_active(DVNI_DEVICE_SOLE_SVD, facts->sole_local_family,
 			       facts->remote_family);
 }
+
+void dvni_src_apply(struct nexthop *nexthop, const struct dvni_src_outcome *outcome,
+		    const struct dvni_src_device *device)
+{
+	memset(&nexthop->tunnel_src, 0, sizeof(nexthop->tunnel_src));
+	nexthop->tunnel_src_status = outcome->status;
+
+	if (!outcome->active || !device)
+		return;
+
+	nexthop->ifindex = device->ifindex;
+	nexthop->vrf_id = device->vrf_id;
+	if (outcome->status == NEXTHOP_TUNNEL_SRC_SET)
+		nexthop->tunnel_src = device->source;
+}

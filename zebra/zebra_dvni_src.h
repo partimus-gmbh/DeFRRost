@@ -87,6 +87,23 @@ struct dvni_src_outcome {
 
 extern struct dvni_src_outcome dvni_src_decide(const struct dvni_src_facts *facts);
 
+/* The device of an active outcome, as the caller found it */
+struct dvni_src_device {
+	ifindex_t ifindex;
+	vrf_id_t vrf_id;
+	/* the device's local address, IPADDR_NONE without one */
+	struct ipaddr source;
+};
+
+/*
+ * Write an outcome onto its nexthop: the only writer of what the decision
+ * decides. Active: the device (its ifindex and VRF) and, with the status
+ * NEXTHOP_TUNNEL_SRC_SET, its local address as the tunnel source. device
+ * is NULL for an inactive outcome.
+ */
+extern void dvni_src_apply(struct nexthop *nexthop, const struct dvni_src_outcome *outcome,
+			   const struct dvni_src_device *device);
+
 #ifdef __cplusplus
 }
 #endif

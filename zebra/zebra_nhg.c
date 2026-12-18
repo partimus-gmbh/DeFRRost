@@ -2326,6 +2326,7 @@ static bool nexthop_set_evpn_dvni_svd(vrf_id_t re_vrf_id, struct nexthop *nextho
 {
 	struct dvni_src_facts facts = {};
 	struct dvni_src_outcome outcome;
+	struct dvni_src_device device = {};
 	struct zebra_vxlan_endpoint endpoint = {};
 	struct interface *offered[DVNI_DEVICE_SOLE_SVD + 1] = {};
 	struct interface *ifp;
@@ -2369,13 +2370,12 @@ static bool nexthop_set_evpn_dvni_svd(vrf_id_t re_vrf_id, struct nexthop *nextho
 
 	ifp = outcome.active ? offered[outcome.device] : NULL;
 	if (ifp) {
-		nexthop->ifindex = ifp->ifindex;
-		nexthop->vrf_id = ifp->vrf->vrf_id;
-		if (outcome.status == NEXTHOP_TUNNEL_SRC_SET &&
-		    zebra_vxlan_if_endpoint(ifp, &endpoint))
-			nexthop->tunnel_src = endpoint.source;
+		device.ifindex = ifp->ifindex;
+		device.vrf_id = ifp->vrf->vrf_id;
+		if (zebra_vxlan_if_endpoint(ifp, &endpoint))
+			device.source = endpoint.source;
 	}
-	nexthop->tunnel_src_status = outcome.status;
+	dvni_src_apply(nexthop, &outcome, ifp ? &device : NULL);
 
 	if (IS_ZEBRA_DEBUG_NHG_DETAIL) {
 		struct vrf *vrf = vrf_lookup_by_id(named);
