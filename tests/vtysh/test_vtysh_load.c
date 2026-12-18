@@ -1198,6 +1198,34 @@ static bool walk_run(void)
 	return ok;
 }
 
+/* An input that holds a NUL byte anywhere is not loaded */
+static bool check_input_whole(void)
+{
+	static const struct {
+		const char *data;
+		size_t len;
+		bool whole;
+	} cases[] = {
+		{ "", 0, true },
+		{ "interface lo\n description x\nexit\n", 33, true },
+		{ "yang-config json\n{}\n", 20, true },
+		{ "yang-config json\0GARBAGE\n", 25, false },
+		{ "\0interface lo\n", 14, false },
+		{ "interface lo\n\0", 14, false },
+		{ "yang-config json\n{\0}\n", 21, false },
+		{ "\0", 1, false },
+	};
+	unsigned long hits = 0;
+
+	for (size_t i = 0; i < array_size(cases); i++)
+		if (vtysh_load_input_whole(cases[i].data, cases[i].len) != cases[i].whole) {
+			if (!hits)
+				printf("  first: case %zu\n", i);
+			hits++;
+		}
+	return report("input", "one that holds a NUL byte is not loaded, any other is", hits);
+}
+
 int main(void)
 {
 	bool ok = true;
@@ -1211,5 +1239,6 @@ int main(void)
 	ok &= check_vrf_then_vni();
 	ok &= check_order();
 	ok &= walk_read();
+	ok &= check_input_whole();
 	return ok ? 0 : 1;
 }

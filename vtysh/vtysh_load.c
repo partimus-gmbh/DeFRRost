@@ -406,3 +406,8 @@ enum vtysh_load_action vtysh_load_step(struct vtysh_load_run *run, const struct 
 	}
 	return VTYSH_LOAD_DO_NONE;
 }
+
+bool vtysh_load_input_whole(const char *data, size_t len)
+{
+	return true;
+}

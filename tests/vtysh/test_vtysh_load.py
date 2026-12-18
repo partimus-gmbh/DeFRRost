@@ -37,6 +37,7 @@ CHECKS = [
     "reader, replayed, each of mgmtd's lines comes in its match node, then mgmtd is in vtysh's node after it, at the end in CONFIG_NODE",
     "reader, an unmatched line, a line that cannot be captured or a read that stopped early refuses for good",
     "reader, the divider goes in without its LF, the section's bytes as given",
+    "input, one that holds a NUL byte is not loaded, any other is",
 ]
 
 for check in CHECKS:

@@ -15,7 +15,8 @@ with and without a fork (a merge), `copy FILE running-config` (a merge),
 line no command matches (nothing is submitted, the other daemons still get
 their lines). `--load-mgmtd-replace -f` sends mgmtd's share alone as a
 replace without its direct lines, exits 0, 2, 1 or 3, and takes no option
-that leaves mgmtd out.
+that leaves mgmtd out. A file that holds a NUL byte is not loaded, as one
+that cannot be read.
 """
 
 import json
@@ -246,3 +247,35 @@ def test_mgmtd_replace_excludes_leaving_mgmtd_out(tgen):
         assert rc == 1, out
         assert answers(out) == [], out
         assert "--load-mgmtd-replace takes -f FILE, and none of" in out, out
+
+
+@pytest.mark.parametrize(
+    "how", ["-f %s", "--load-mgmtd-replace -f %s"], ids=["file", "mgmtd-replace"]
+)
+def test_file_with_a_nul_byte_is_not_loaded(tgen, how):
+    """A file with a NUL byte behind its divider is not loaded at all:
+    nothing is committed, no line reaches a daemon, and vtysh says and
+    exits as for a file it cannot read (a directory)."""
+    r1 = tgen.gears["r1"]
+    before = descriptions(r1)
+    committed = [
+        mgmtd_ended(r1, a)
+        for a in ("load-answer committed", "load-answer committed unchanged")
+    ]
+    path = os.path.join(r1.gearlogdir, "nul.conf")
+    with open(path, "wb") as f:
+        f.write(lo_text("nul").encode() + b"yang-config json\0GARBAGE\n")
+    rc, out = vtysh_run(r1, how % path)
+    assert "Could not read the configuration file %s" % path in out, out
+    assert "NUL byte" in out, out
+    assert answers(out) == [], out
+    unreadable = os.path.join(r1.gearlogdir, "unreadable.d")
+    os.makedirs(unreadable, exist_ok=True)
+    rc_dir, out_dir = vtysh_run(r1, how % unreadable)
+    assert "Could not read the configuration file" in out_dir, out_dir
+    assert rc == rc_dir != 0, (rc, rc_dir, out, out_dir)
+    assert descriptions(r1) == before
+    assert committed == [
+        mgmtd_ended(r1, a)
+        for a in ("load-answer committed", "load-answer committed unchanged")
+    ]

@@ -231,6 +231,14 @@ extern enum vtysh_load_action vtysh_load_step(struct vtysh_load_run *run,
  */
 extern int vtysh_load_status(bool request, int request_exit, bool other, int other_status);
 
+/*
+ * Whether an input, len bytes read whole, can be loaded. A NUL byte in a
+ * line ends it early for every reader that takes the line as a C string,
+ * while the reader of the input goes on behind the whole line: an input
+ * that holds one is not loaded at all, as one that cannot be read whole.
+ */
+extern bool vtysh_load_input_whole(const char *data, size_t len);
+
 #ifdef __cplusplus
 }
 #endif
