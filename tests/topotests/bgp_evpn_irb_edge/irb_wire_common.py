@@ -291,6 +291,12 @@ def expected(leaf, router_flag=None, unique=None, anycast=None, l3=None):
 #
 
 
+def check_rd_is(leaf, vni, rd):
+    "bgpd has rd as leaf's RD of vni."
+    got = rd_of(leaf, vni)
+    return None if got == rd else "%s vni %d: RD %s, expected %s" % (leaf, vni, got, rd)
+
+
 def check_rd(leaf, vnis=VNIS, rid=None):
     """RFC 7432 7.9: the RD of each MAC-VRF (and IP-VRF, an L3VNI of vnis)
     is type 1, the router ID (rid, the leaf's address when None) and a
@@ -314,9 +320,10 @@ def check_rd(leaf, vnis=VNIS, rid=None):
     return None
 
 
-def check_attrs(leaf, key, r, want_ecs, want_pmsi, want_med=None):
+def check_attrs(leaf, key, r, want_ecs, want_pmsi, want_med=None, want_nh=None):
     """The path attributes of one route against the RFC layout, with a
-    MULTI_EXIT_DISC of want_med if it is not None."""
+    MULTI_EXIT_DISC of want_med if it is not None, and the next hop
+    want_nh, the leaf's VTEP when None."""
     attrs = r["attrs"]
     codes = {wire.ORIGIN, wire.AS_PATH, wire.LOCAL_PREF, wire.MP_REACH}
     codes.add(wire.EXT_COMMUNITIES)
@@ -373,13 +380,9 @@ def check_attrs(leaf, key, r, want_ecs, want_pmsi, want_med=None):
     mp = r["mp_reach"]
     if (mp["afi"], mp["safi"], mp["nexthop_len"], mp["reserved"]) != (25, 70, 4, 0):
         return "%s %s: MP_REACH_NLRI %s" % (leaf, key, mp)
-    if r["nexthop"] != LEAF_LO[leaf]:
-        return "%s %s: next hop %s, expected the VTEP %s" % (
-            leaf,
-            key,
-            r["nexthop"],
-            LEAF_LO[leaf],
-        )
+    want_nh = want_nh or LEAF_LO[leaf]
+    if r["nexthop"] != want_nh:
+        return "%s %s: next hop %s, expected %s" % (leaf, key, r["nexthop"], want_nh)
     got = sorted(wire.ext_communities(attrs[wire.EXT_COMMUNITIES][1]))
     if got != want_ecs:
         return "%s %s: extended communities %s, expected %s" % (
@@ -459,9 +462,11 @@ def check_exabgp(leaf, key, r):
 
 def check_wire(leaf, want, ignore=None):
     """run_and_expect-compatible: what leaf advertises to ExaBGP is exactly
-    want, every route as want has it, and bgpd counts as many sent. A
-    route that is not in want and for which ignore(route) is true is left
-    out of the comparison (it still counts as sent)."""
+    want, every route as want has it, and bgpd counts as many sent. want
+    is {route key: (NLRI octets, sorted extended communities, PMSI tunnel
+    fields or None[, MULTI_EXIT_DISC or None[, next hop]])}. A route that
+    is not in want and for which ignore(route) is true is left out of the
+    comparison (it still counts as sent)."""
     exa = peer["exabgp"]
     addr_ = LEAF_ADDR[leaf]
     notes = exa.notifications(addr_)
