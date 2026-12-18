@@ -6,6 +6,16 @@
 #include <stdint.h>
 #include <sys/time.h>
 
+/*
+ * RFC 5880 section 6.8.4: the interval at which the session receives the
+ * peer's control packets, the slower of the local Required Min RX Interval
+ * and the peer's Desired Min TX Interval, in usec.
+ */
+static inline uint32_t bfd_negotiated_rx_us(uint32_t local_min_rx, uint32_t remote_min_tx)
+{
+	return local_min_rx > remote_min_tx ? local_min_rx : remote_min_tx;
+}
+
 /* RFC 5880 section 6.8.4, asynchronous receive detection time, in usec.
  * A uint8_t multiplier and uint32_t interval fit in uint64_t, provided
  * the multiplication itself is widened before it is evaluated.
@@ -13,9 +23,7 @@
 static inline uint64_t bfd_detection_timeout_us(uint8_t multiplier, uint32_t local_min_rx,
 						uint32_t remote_min_tx)
 {
-	uint32_t interval = local_min_rx > remote_min_tx ? local_min_rx : remote_min_tx;
-
-	return (uint64_t)multiplier * interval;
+	return (uint64_t)multiplier * bfd_negotiated_rx_us(local_min_rx, remote_min_tx);
 }
 
 /* Divide before assigning to timeval: suseconds_t may be only 32 bits. */

@@ -18,8 +18,12 @@ sockets only if a session enabled by then uses echo; the echo session,
 enabled later when its interface appears, did not open them.  Without the
 fix r1 never sends an echo, its echo detection expires, and the r3 session
 flaps on "echo function failed".
+
+A shutdown stops the echo function: the session reports no echo in use
+while shut, and once enabled and Up again it sends echo again.
 """
 
+import json
 import os
 import sys
 from functools import partial
@@ -30,10 +34,12 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import topotest
+from lib import bfd_config, topotest
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bfdd]
+
+R3_PEER = bfd_config.single_hop("192.168.2.3", "r1-late")
 
 # Echo detection is 3 x 100ms; a missing echo socket fails it well inside.
 STABILITY_SECS = 10
@@ -163,6 +169,52 @@ def test_bfd_echo_stability():
     )
     result = _check_peer(r1, "192.168.2.3", {"status": "up", "diagnostic": "ok"})
     assert result is None, "r1 lost the session with r3"
+
+
+def _echo_mode(router, peer):
+    "The detection mode the state of the session to peer reports."
+    out = router.vtysh_cmd("show mgmt get-data /frr-bfd:bfd/session json")
+    sessions = json.loads(out).get("frr-bfd:bfd", {}).get("session", [])
+    for s in sessions:
+        if s.get("address") == peer:
+            return s.get("detection-mode")
+    return None
+
+
+def test_bfd_echo_after_shutdown_and_enable():
+    """A shut session reports no echo in use, and once enabled and Up again
+    it sends echo and gets it back again."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+    bfd_config.setting(r1, R3_PEER, "admin-state", "disable")
+    test_func = partial(_check_peer, r1, "192.168.2.3", {"status": "shutdown"})
+    _, result = topotest.run_and_expect(test_func, None, count=16, wait=1)
+    assert result is None, "r1 did not shut the session with r3"
+    mode = _echo_mode(r1, "192.168.2.3")
+    assert mode == "async-without-echo", "a shut session reports %s" % mode
+
+    bfd_config.setting(r1, R3_PEER, "admin-state", "enable")
+    test_func = partial(_check_peer, r1, "192.168.2.3", {"status": "up"})
+    _, result = topotest.run_and_expect(test_func, None, count=32, wait=1)
+    assert result is None, "r1 did not bring the session with r3 up again"
+
+    sent = _counter(r1, "192.168.2.3", "echo-packet-output")
+    back = _counter(r1, "192.168.2.3", "echo-packet-input")
+
+    def _echo_again():
+        if _counter(r1, "192.168.2.3", "echo-packet-output") <= sent:
+            return "r1 sends no echo after the session came up again"
+        if _counter(r1, "192.168.2.3", "echo-packet-input") <= back:
+            return "r1 gets no echo back after the session came up again"
+        if _echo_mode(r1, "192.168.2.3") != "async-with-echo":
+            return "the state reports no echo in use"
+        return None
+
+    _, result = topotest.run_and_expect(_echo_again, None, count=16, wait=1)
+    assert result is None, result
 
 
 def test_memory_leak():

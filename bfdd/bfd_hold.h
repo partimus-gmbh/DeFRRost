@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Who holds a BFD session: the configuration (one `peer` entry of
- * frr-bfdd) and the clients that registered it over zebra.
+ * Who holds a BFD session: the configuration (one session entry of
+ * frr-bfd) and the clients that registered it over zebra.
  *
  * A commit of the configuration acquires nothing before its apply: the
  * prepare of a created entry only checks it, the apply looks the session up
@@ -31,7 +31,7 @@ extern "C" {
 
 /* The holders of the session of one key: no session when both are none. */
 struct bfd_hold {
-	bool config;	  /* a `peer` entry holds it */
+	bool config;	  /* a configured entry holds it */
 	uint64_t clients; /* the registrations of clients that hold it */
 };
 
@@ -46,6 +46,17 @@ enum bfd_hold_event {
 	BFD_HOLD_CLIENT_END,
 	BFD_HOLD_SHUTDOWN,
 	BFD_HOLD_EVENT_COUNT,
+};
+
+/* Why a configured entry holds no session. */
+enum bfd_no_session {
+	/* it holds one, or no other reason is known (logged) */
+	BFD_NO_SESSION_NONE,
+	/*
+	 * another entry holds the session it would use: one a client asked
+	 * for without an interface or a source address matches both
+	 */
+	BFD_NO_SESSION_ANOTHER_ENTRY,
 };
 
 enum bfd_hold_action {
@@ -65,7 +76,8 @@ enum bfd_hold_action {
 	/*
 	 * A second entry for a session an entry holds already. Validation
 	 * refuses two entries that match one session, so it does not happen:
-	 * the caller keeps the session and logs it, the state is unchanged.
+	 * the caller logs it, the second entry holds no session, the state is
+	 * unchanged.
 	 */
 	BFD_HOLD_CONFLICT,
 	/* the event does not fit the state (an end without a holder) */
