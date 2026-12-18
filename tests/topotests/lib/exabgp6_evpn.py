@@ -244,12 +244,42 @@ def build(r):
 
 
 def install(neighbor_settings):
-    "ExaBGP's install(), with the JSON routes added to every neighbor."
+    """ExaBGP's install(), with the JSON routes added to every neighbor.
+    <routes.json>.loaded then holds the text it read: a reload has taken
+    the routes when that file is back with them."""
     with open(ROUTES) as f:
-        routes = [build(r) for r in json.load(f)]
+        text = f.read()
+    routes = [build(r) for r in json.loads(text)]
     for each in neighbor_settings:
         each.routes = list(each.routes) + routes
-    return ORIGINAL_INSTALL(neighbor_settings)
+    result = ORIGINAL_INSTALL(neighbor_settings)
+    with open(ROUTES + ".loaded.new", "w") as f:
+        f.write(text)
+    os.rename(ROUTES + ".loaded.new", ROUTES + ".loaded")
+    return result
+
+
+class UnbufferedStderr:
+    """stderr for ExaBGP's log: each write one os.write(2), no buffer and
+    no lock. ExaBGP's signal handlers log before they take the signal. A
+    handler that runs while the main loop writes to Python's buffered
+    stderr gets "reentrant call", and the signal (a reload, a shutdown)
+    is lost."""
+
+    def write(self, text):
+        data = text.encode(errors="replace")
+        while data:
+            data = data[os.write(2, data) :]
+        return len(text)
+
+    def flush(self):
+        pass
+
+    def fileno(self):
+        return 2
+
+    def isatty(self):
+        return False
 
 
 ORIGINAL_INSTALL = install_module.install
@@ -282,6 +312,7 @@ def main():
         sys.exit("usage: exabgp6_evpn.py <exabgp.conf> <routes.json>")
     conf, ROUTES = sys.argv[1], sys.argv[2]
     RAW = ROUTES + ".raw"
+    sys.stderr = UnbufferedStderr()
     install_module.install = install
     # reads that a cancellation cannot take bytes from
     exabgp6_reader.install()

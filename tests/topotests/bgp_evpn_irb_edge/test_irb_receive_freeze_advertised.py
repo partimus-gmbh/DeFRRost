@@ -54,7 +54,6 @@ from irb_receive_common import (
     leaf2_sends,
     local_duplicate_neigh,
     reload_injector,
-    resent,
     route,
     stays_withdrawn,
     stop_injector,
@@ -117,7 +116,7 @@ def test_freeze_withdraws_an_advertised_duplicate():
                 inject(tgen, routes_now)
             else:
                 reload_injector(tgen, routes_now)
-            expect(resent, check_remote_mac, leaf2, 200, mac, True)
+            expect(check_remote_mac, leaf2, 200, mac, True)
         expect(local_duplicate)
         # the peer's route goes, h2 has the MAC alone: warn only, advertised
         stop_injector()
