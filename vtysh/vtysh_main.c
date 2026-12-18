@@ -632,6 +632,9 @@ int main(int argc, char **argv, char **env)
 			"--load-mgmtd-replace takes -f FILE, and none of -b, -c, -C, -m, -w, --deliver-not-mgmtd or -d of another daemon\n");
 		return 1;
 	}
+	/* mgmtd's share alone: no other daemon is connected or looked at */
+	if (load_replace)
+		daemon_name = "mgmtd";
 	vtysh_config_scope(daemon_name);
 	if (not_mgmtd)
 		vtysh_deliver_excluded |= VTYSH_MGMTD;
