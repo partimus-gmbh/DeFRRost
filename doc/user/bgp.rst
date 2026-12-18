@@ -2074,10 +2074,11 @@ device only while it is up. In a VRF without an L3VNI, a route none of these
 serves uses the router's only operational single VXLAN device whose underlay is
 in the EVPN VRF (the VRF of the device's ``dev``, else the device's own VRF).
 With none, or with more than one, the route stays inactive: no device is
-guessed. A VRF that has an L3VNI without a single VXLAN device does not fall
-back to the router's only single VXLAN device. zebra chooses again whenever a
-single VXLAN device comes, goes, changes its state or its local address, or one
-of its L3VNIs comes up or goes down, without bgpd sending the route again.
+guessed, and its nexthop names no interface until a device serves it. A VRF
+that has an L3VNI without a single VXLAN device does not fall back to the
+router's only single VXLAN device. zebra chooses again whenever a single VXLAN
+device comes, goes, changes its state or its local address, or one of its
+L3VNIs comes up or goes down, without bgpd sending the route again.
 
 zebra keeps one remote neighbour entry per remote VTEP address, on the device of
 the first L3VNI that imported a route from that VTEP. A second single VXLAN
@@ -2095,7 +2096,9 @@ device's local address applies to its routes at once. ``show ip route`` and
 ``show ipv6 route`` show each such nexthop's tunnel source or why it has none
 (in JSON ``tunnelSource`` and ``tunnelSourceStatus``: ``set``,
 ``no-local-address``, ``family-mismatch``, ``no-device`` or
-``ambiguous-device``), and zebra logs one line when it changes.
+``ambiguous-device``), and zebra logs one line when it changes. A route whose
+gateway is reached through a downstream VNI route resolves to that route's
+nexthop and leaves the same way, with the same tunnel source.
 
 A downstream VNI route that is leaked further to another instance of the same
 router goes through the VRF device of the instance it was imported into, or
