@@ -11,8 +11,11 @@ frr.conf exists and no `vtysh -b` ran at the start. `vtysh -b --no-fork`
 submits mgmtd's share of frr.conf first: the replace commits, running is
 whole, zebra gets its first configuration, then zebra's own line, without
 waiting for a gate that only the request opens. After mgmtd restarts alone
-under zebra, `vtysh -b` with a vtysh per daemon does the same. The helpers
-are those of test_mgmt_load_request_gate.py and
+under zebra, `vtysh -b` with a vtysh per daemon does the same. A boot
+file with an unknown command submits nothing, yet its request ends at
+mgmtd at once: the gate completes, running stays empty and not whole, a
+zebra that holds nothing gets its first configuration without waiting for
+the bound. The helpers are those of test_mgmt_load_request_gate.py and
 test_mgmt_load_request_vtysh.py.
 """
 
@@ -27,7 +30,10 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=wrong-import-position
-from test_mgmt_load_request import skip_on_failure  # pylint: disable=unused-import
+from test_mgmt_load_request import (  # pylint: disable=unused-import
+    mgmtd_log,
+    skip_on_failure,
+)
 from test_mgmt_load_request_gate import (
     LOADED,
     WAITING,
@@ -35,6 +41,7 @@ from test_mgmt_load_request_gate import (
     restart_mgmtd,
     wait_zebra,
 )
+from lib import topotest
 from test_mgmt_load_request_vtysh import answers, descriptions, vtysh_run
 
 pytestmark = [pytest.mark.mgmtd]
@@ -92,6 +99,50 @@ def test_boot_with_fork_after_restart(tgen):
     restart_mgmtd(r1)
     wait_zebra(r1, "held")
     boot(r1, "-b", "forked", 1712)
+
+
+def test_boot_with_an_unknown_command(tgen):
+    """`vtysh -b` of a file with an unknown command: nothing is submitted,
+    the request ends at mgmtd at once, the gate completes not whole, a
+    fresh zebra gets its first configuration and its own line."""
+    r1 = tgen.gears["r1"]
+    ended = "ended: load-answer refused reason=request"
+    # zebra fresh as well: it holds nothing, the gate's completion is its start
+    r1.net.killRouterDaemons(["mgmtd", "zebra"])
+    error = r1.net.startRouterDaemons(["mgmtd", "zebra"], replay_config=False)
+    assert error == "", "starting mgmtd and zebra: %s" % error
+    wait_zebra(r1, "held")
+    gate_ok(r1, WAITING, "not whole")
+    before = mgmtd_log(r1).count(ended)
+
+    saved = r1.cmd_raises("cat /etc/frr/frr.conf")
+    saved += "" if saved.endswith("\n") else "\n"
+    r1.cmd_raises(
+        "printf 'interface r1-eth0\\n description unknown\\nexit\\n"
+        "evpn mh mac-holdtime 1713\\nno-such-command at all\\n' > /etc/frr/frr.conf"
+    )
+    try:
+        start = time.monotonic()
+        rc, out = vtysh_run(r1, "-b")
+        wait_zebra(r1, "sent")
+        took = time.monotonic() - start
+    finally:
+        r1.cmd_raises("cat > /etc/frr/frr.conf << 'EOF'\n%sEOF" % saved)
+    assert rc != 0, out
+    assert "no-such-command at all" in out, out
+    assert answers(out) == [], out
+    assert took < 10, "zebra's first configuration came after %.1f s" % took
+    gate_ok(r1, LOADED, "not whole")
+
+    def logged():
+        count = mgmtd_log(r1).count(ended)
+        return None if count == before + 1 else "%d request ends logged" % count
+
+    ok, why = topotest.run_and_expect(logged, None, count=20, wait=0.5)
+    assert ok, why
+    assert descriptions(r1) == {}, descriptions(r1)
+    zebra = r1.vtysh_cmd("show running-config zebra")
+    assert "evpn mh mac-holdtime 1713" in zebra, zebra
 
 
 if __name__ == "__main__":

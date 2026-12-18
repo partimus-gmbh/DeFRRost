@@ -291,6 +291,7 @@ static enum vtysh_load_action run_before_submit(struct vtysh_load_run *run,
 	case VTYSH_LOAD_EV_CAPTURE_REFUSED:
 	case VTYSH_LOAD_EV_CONNECTED:
 	case VTYSH_LOAD_EV_WAITED:
+	case VTYSH_LOAD_EV_CLOSED:
 	case VTYSH_LOAD_EV_DELIVERED:
 	case VTYSH_LOAD_EV_COUNT:
 		break;
@@ -325,6 +326,7 @@ static enum vtysh_load_action run_submitted(struct vtysh_load_run *run,
 	case VTYSH_LOAD_EV_CAPTURE_REFUSED:
 	case VTYSH_LOAD_EV_CONNECTED:
 	case VTYSH_LOAD_EV_WAITED:
+	case VTYSH_LOAD_EV_CLOSED:
 	case VTYSH_LOAD_EV_DELIVERED:
 	case VTYSH_LOAD_EV_COUNT:
 		break;
@@ -368,6 +370,7 @@ enum vtysh_load_action vtysh_load_step(struct vtysh_load_run *run, const struct 
 			break;
 		run->other_status = ev->status;
 		return run_done(run);
+	case VTYSH_LOAD_S_DROP:
 	case VTYSH_LOAD_S_DONE:
 	case VTYSH_LOAD_S_COUNT:
 		break;

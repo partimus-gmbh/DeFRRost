@@ -1299,6 +1299,7 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 						      entry == VTYSH_APPLY_BOOT);
 			vtysh_deliver_excluded = excluded;
 			break;
+		case VTYSH_LOAD_DO_DROP:
 		case VTYSH_LOAD_DO_NONE:
 		case VTYSH_LOAD_DO_EXIT:
 		case VTYSH_LOAD_DO_COUNT:
