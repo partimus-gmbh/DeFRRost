@@ -173,7 +173,8 @@ def test_busy_past_the_bound_ends_before_the_lines(tgen):
     """A load busy past its bound ends at mgmtd before the other daemons
     get their lines: vtysh closes its connection, mgmtd ends the request
     it kept for another submit and logs it. vtysh runs under gdb and stops
-    where the other daemons' lines begin; the busy answer is what it
+    where the other daemons' lines of the file begin (not those of its own
+    vtysh.conf, read first: 't' at 1 is /tmp); the busy answer is what it
     reports, status 1."""
     r1 = tgen.gears["r1"]
     # the first load is held: the only request that can end meanwhile
@@ -187,7 +188,7 @@ def test_busy_past_the_bound_ends_before_the_lines(tgen):
         path = write_file(r1, "b5.conf", lo_text("second"))
         out = r1.cmd(
             "gdb -q -batch -ex 'handle SIGPIPE nostop noprint pass'"
-            " -ex 'break vtysh_apply_lines' -ex run"
+            " -ex 'break vtysh_apply_lines if config_file_path[1] == 116' -ex run"
             " -ex 'shell for i in $(seq 50); do"
             ' [ $(grep -c "%s" %s) -gt %d ] && break; sleep 0.2; done;'
             ' echo "ended at the lines: $(grep -c "%s" %s)"\''

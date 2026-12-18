@@ -17,8 +17,8 @@ commit of the load as the whole configuration it would give them, what
 they prepare of it is aborted.
 
 Last, mgmtd restarts again and frr.conf is gone when `vtysh -b` opens it:
-the load ends at mgmtd as one that cannot be read, the backends get their
-first configuration at once, not at the bound, and vtysh exits 1.
+the load ends at mgmtd as one that cannot be read, the startup gate is
+complete at once, not at the bound, and vtysh exits 1.
 """
 
 import os
@@ -26,6 +26,7 @@ import sys
 
 import pytest
 from lib.topogen import Topogen
+from lib.topotest import run_and_expect
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
@@ -112,5 +113,7 @@ def test_boot_load_of_a_file_that_does_not_open(tgen):
     finally:
         r1.cmd_raises("mv %s.away %s" % (FRR_CONF, FRR_CONF))
     assert status == 1, "vtysh -b exited %s\n%s%s" % (status, out, err)
-    wait_first_config(r1, timeout=15)
-    assert startup_config(r1) == LOADED, startup_config(r1)
+    # at once, not at the bound: running is not whole after the restart,
+    # the backends keep what they hold, the gate is complete
+    ok, _ = run_and_expect(lambda: startup_config(r1), LOADED, count=20, wait=0.5)
+    assert ok, startup_config(r1)
