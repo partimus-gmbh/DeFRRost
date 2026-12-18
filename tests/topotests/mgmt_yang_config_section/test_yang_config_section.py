@@ -1901,8 +1901,9 @@ conn.close()
 def test_running_config_without_mgmtd_answer(tgen):
     """show running-config fails when mgmtd is lost while it answers and
     another daemon answers: what it prints lacks the model-driven
-    configuration. A reload, of one daemon or of all, then has no running
-    configuration to compare with and fails, as preview and as reload."""
+    configuration. The preview then has no running configuration to compare
+    with and fails; the reload gets no status of mgmtd's backends and ends
+    before it changes anything."""
     r1 = tgen.gears["r1"]
     sockdir = "/tmp/lostvty"
     fname = topotest.get_file(text_part(r1) + "\n")
@@ -1935,7 +1936,11 @@ def test_running_config_without_mgmtd_answer(tgen):
             cmd = "%s --vty_socket %s --%s %s" % (RELOAD, sockdir, mode, fname)
             status, out, err = with_lost_mgmtd(r1.net.cmd_status, cmd, warn=False)
             assert status == 1, (cmd, out, err)
-            assert "running configuration" in out + err, (cmd, out, err)
+            if mode == "test":
+                assert "running configuration" in out + err, (cmd, out, err)
+            else:
+                # the reload asks mgmtd for its backends' status first
+                assert "does not parse" in err and "Nothing changed." in err, err
             assert "YANG Section To Load" not in out, (cmd, out)
     finally:
         stop_held(r1, fake)
