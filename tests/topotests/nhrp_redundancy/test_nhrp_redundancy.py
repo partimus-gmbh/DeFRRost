@@ -74,7 +74,30 @@ sys.path.append(os.path.join(CWD, "../"))
 
 pytestmark = [pytest.mark.nhrpd]
 
-PING_PID = None
+# the background ping that keeps the shortcut in use, held
+PING = None
+
+
+def start_ping(host):
+    "Ping nhc2 from host in the background, to keep the shortcut in use."
+    global PING
+    pid = host.cmd("ping -W 1 10.5.5.5 >/dev/null 2>&1 & echo $!").strip()
+    # the background shell has to exec ping first
+    for _ in range(100):
+        PING = host.claim_process(pid, "ping")
+        if PING is not None:
+            return
+        time.sleep(0.05)
+    assert False, "the background ping on {} did not start".format(host.name)
+
+
+def stop_ping():
+    "Stop the background ping, if it runs."
+    global PING
+    if PING is not None:
+        PING.stop()
+        PING.close()
+        PING = None
 
 
 def build_topo(tgen):
@@ -260,8 +283,7 @@ def teardown_module(_mod):
     "Teardown the pytest environment"
     tgen = get_topogen()
 
-    if PING_PID:
-        tgen.gears["host"].cmd(f"kill {PING_PID}")
+    stop_ping()
 
     tgen.stop_topology()
 
@@ -416,8 +438,7 @@ def test_redundancy_shortcut():
     ping_test(host, "10.5.5.5", 1000, "nhc2 via shortcut")
 
     logger.info("Ping in background to maintain the shorcut")
-    global PING_PID
-    PING_PID = host.cmd("ping -W 1 10.5.5.5 >/dev/null 2>&1 & echo $!").strip()
+    start_ping(host)
 
     logger.info("Check that NHRP shortcut route installed")
     json_file = "{}/{}/nhrp_route_shortcut.json".format(CWD, nhc1.name)
@@ -451,8 +472,7 @@ def test_redundancy_shortcut():
         assert result is None, assertmsg
         time.sleep(0.5)
 
-    host.cmd(f"kill {PING_PID}")
-    PING_PID = None
+    stop_ping()
 
     logger.info("check the shortcut disappears because of no traffic")
 
@@ -486,8 +506,7 @@ def test_redundancy_shortcut_backup():
     router_list = tgen.routers()
 
     # Ping in background to maintain the shorcut
-    global PING_PID
-    PING_PID = host.cmd("ping -W 1 10.5.5.5 >/dev/null 2>&1 & echo $!").strip()
+    start_ping(host)
 
     logger.info("Bringing down nhs1, primary NHRP server.")
     shutdown_bringup_interface(tgen, "nhs1", "nhs1-gre0", False)
@@ -551,8 +570,7 @@ def test_redundancy_shortcut_backup():
     assert result is None, assertmsg
 
     logger.info("Check shortcut is purged with lack of traffic")
-    host.cmd(f"kill {PING_PID}")
-    PING_PID = None
+    stop_ping()
 
     json_file = "{}/{}/nhrp_route_nhs1_down.json".format(CWD, nhc1.name)
     assertmsg = "No nhrp_route file found"

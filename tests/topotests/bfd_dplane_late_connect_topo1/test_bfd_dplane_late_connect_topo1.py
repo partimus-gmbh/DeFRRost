@@ -18,6 +18,7 @@ interface it is configured on.
 
 import os
 import re
+import signal
 import sys
 import time
 
@@ -71,7 +72,10 @@ def teardown_module(_mod):
     pid_file = os.path.join(router.gearlogdir, "bfd_dplane_listener.pid")
     if os.path.exists(pid_file):
         with open(pid_file) as f:
-            router.run("kill {}".format(f.read().strip()))
+            pid = f.read().strip()
+        router.signal_process(
+            router.claim_process(pid, "bfd_dplane_listener"), signal.SIGTERM
+        )
     tgen.stop_topology()
 
 
@@ -86,7 +90,9 @@ def _listener_dump(router):
     except FileNotFoundError:
         return ""
 
-    router.run("kill -SIGUSR1 {}".format(pid))
+    router.signal_process(
+        router.claim_process(pid, "bfd_dplane_listener"), signal.SIGUSR1
+    )
     time.sleep(0.2)
 
     try:

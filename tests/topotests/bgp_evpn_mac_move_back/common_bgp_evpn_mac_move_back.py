@@ -33,6 +33,7 @@
 
 import functools
 import os
+import time
 
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
@@ -231,9 +232,18 @@ class FdbMonitor:
         self.pe = pe
         self.path = os.path.join(tgen.logdir, pe, f"fdb-monitor-{tag}.log")
         net = tgen.net[pe]
-        self.pid = net.cmd(
+        pid = net.cmd(
             f"stdbuf -oL timeout 300 bridge monitor fdb > {self.path} 2>&1 & echo $!"
         ).strip()
+        # the background shell execs stdbuf, which execs timeout, which runs
+        # the monitor
+        self.proc = None
+        for _ in range(100):
+            self.proc = net.claim_process(pid, "timeout")
+            if self.proc is not None:
+                break
+            time.sleep(0.05)
+        assert self.proc is not None, f"bridge monitor fdb on {pe} did not start"
         # The monitor starts in the background and misses every event until
         # it is subscribed, so re-add a sentinel entry on brmon (a bridge
         # zebra has no VNI for) until the monitor has reported it. The
@@ -241,7 +251,8 @@ class FdbMonitor:
         ok, _ = topotest.run_and_expect(self._sentinel_seen, True, count=30, wait=0.5)
         net.cmd(f"bridge fdb del {SENTINEL_MAC} dev dmon master static")
         if not ok:
-            net.cmd(f"kill {self.pid}")
+            self.proc.stop()
+            self.proc.close()
         assert ok, f"bridge monitor fdb on {pe} did not start: {self.path}"
 
     def _sentinel_seen(self):
@@ -254,7 +265,8 @@ class FdbMonitor:
         return False
 
     def stop(self):
-        get_topogen().net[self.pe].cmd(f"kill {self.pid}")
+        self.proc.stop()
+        self.proc.close()
         with open(self.path) as f:
             return f.read().splitlines()
 

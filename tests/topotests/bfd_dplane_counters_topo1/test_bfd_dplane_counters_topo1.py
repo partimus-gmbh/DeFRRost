@@ -23,6 +23,7 @@ as established.
 """
 
 import os
+import signal
 import sys
 import time
 
@@ -97,7 +98,9 @@ def _listener_dump(router):
     except FileNotFoundError:
         return ""
 
-    router.run("kill -SIGUSR1 {}".format(pid))
+    router.signal_process(
+        router.claim_process(pid, "bfd_dplane_listener"), signal.SIGUSR1
+    )
     time.sleep(0.2)
 
     try:

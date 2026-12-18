@@ -76,10 +76,11 @@ def _r2_neighbor_observation(r2):
 
 
 def _bgpd_alive(router):
-    return (
-        router.cmd("test -d /proc/$(cat /var/run/frr/bgpd.pid) && echo alive || true")
-        .strip()
-    )
+    bgpd = router.claim_locked_pidfile("/var/run/frr/bgpd.pid")
+    if bgpd is None:
+        return ""
+    bgpd.close()
+    return "alive"
 
 
 def test_bfd_strict_hold_timer_peer_delete_no_stale_crash():

@@ -20,6 +20,7 @@ discriminator, was given a stale reply or none.
 """
 
 import os
+import signal
 import sys
 import time
 
@@ -77,9 +78,12 @@ def _stop_listener(router):
     pid_file = os.path.join(router.gearlogdir, "bfd_dplane_listener.pid")
     if os.path.exists(pid_file):
         with open(pid_file) as f:
-            router.run("kill {}".format(f.read().strip()))
+            listener = router.claim_process(f.read().strip(), "bfd_dplane_listener")
         os.unlink(pid_file)
-        time.sleep(1)
+        # it has to free its port before the next one starts
+        if listener is not None:
+            listener.stop(timeout=5)
+            listener.close()
 
 
 def _start_listener(router, opts):
@@ -106,7 +110,9 @@ def _listener_dump(router):
     except FileNotFoundError:
         return ""
 
-    router.run("kill -SIGUSR1 {}".format(pid))
+    router.signal_process(
+        router.claim_process(pid, "bfd_dplane_listener"), signal.SIGUSR1
+    )
     time.sleep(0.2)
 
     try:

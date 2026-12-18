@@ -79,6 +79,7 @@ def teardown_module(mod):
             peer_proc.communicate(timeout=10)
         except subprocess.TimeoutExpired:
             peer_proc.kill()
+            peer_proc.wait()
 
     tgen = get_topogen()
     tgen.stop_topology()

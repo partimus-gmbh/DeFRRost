@@ -89,6 +89,8 @@ from exabgp.configuration.grammar import install as install_module
 from exabgp.protocol.ip import IP
 from exabgp.rib.route import Route
 
+import exabgp6_reader
+
 ROUTES = None
 
 # VXLAN (RFC 9012 tunnel type 8)
@@ -227,6 +229,8 @@ def main():
         sys.exit("usage: exabgp6_evpn.py <exabgp.conf> <routes.json>")
     conf, ROUTES = sys.argv[1], sys.argv[2]
     install_module.install = install
+    # reads that a cancellation cannot take bytes from
+    exabgp6_reader.install()
     # no command line socket: its helper process would run this launcher
     os.environ.setdefault("exabgp_api_cli", "false")
 

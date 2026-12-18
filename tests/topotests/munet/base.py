@@ -10,6 +10,7 @@ import asyncio
 import datetime
 import errno
 import functools
+import glob
 import ipaddress
 import logging
 import os
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time as time_mod
+import weakref
 
 from collections import defaultdict
 from pathlib import Path
@@ -29,6 +31,15 @@ from typing import Union
 
 from . import config as munet_config
 from . import linux
+from .ownedproc import PIDFILE_PROBE
+from .ownedproc import OwnedProcess
+from .ownedproc import child_of
+from .ownedproc import collect_exits
+from .ownedproc import holds_lock
+from .ownedproc import keep_until_exit
+from .ownedproc import ns_identity
+from .ownedproc import parse_pidfiles
+from .ownedproc import runs_program
 
 
 try:
@@ -418,7 +429,59 @@ def ensure_non_threaded_event_watcher():
     assert asyncio.get_event_loop_policy().get_child_watcher() is watcher
 
 
-class Commander:  # pylint: disable=R0904
+# The namespaces a node holds an fd on, as named in /proc/PID/ns
+NS_KINDS = ("cgroup", "ipc", "mnt", "net", "pid_for_children", "time", "user", "uts")
+
+
+class HeldNamespaces:
+    """The fds a node holds on its namespaces, by kind, and their one
+    owner: closed by the node's deletion, by a constructor of the node
+    that fails after they were opened (AbandonFailed), at the latest with
+    this object. A failed node is registered nowhere, so nobody deletes
+    it, and an fd kept as a number in a dict was open for good."""
+
+    def __init__(self):
+        self.fds = {}
+
+    def open(self, kind, path):
+        self.fds[kind] = os.open(path, os.O_RDONLY)
+
+    def __contains__(self, kind):
+        return kind in self.fds
+
+    def __getitem__(self, kind):
+        return self.fds[kind]
+
+    def close(self):
+        fds, self.fds = self.fds, {}
+        for fd in fds.values():
+            os.close(fd)
+
+    def __del__(self):
+        self.close()
+
+
+class AbandonFailed(type):
+    """Constructs objects that give back what they hold when their
+    constructor fails, the constructor of a derived class included: the
+    caller never gets the object, so it can never delete it."""
+
+    def __call__(cls, *args, **kwargs):
+        obj = cls.__new__(cls, *args, **kwargs)
+        if not isinstance(obj, cls):
+            return obj
+        try:
+            obj.__init__(*args, **kwargs)
+        except BaseException:
+            try:
+                obj._abandon_construction()  # pylint: disable=protected-access
+            except Exception as error:  # pylint: disable=broad-except
+                logging.error("%s: error abandoning construction: %s", cls, error)
+            raise
+        return obj
+
+
+class Commander(metaclass=AbandonFailed):  # pylint: disable=R0904
     """An object that can execute commands."""
 
     tmux_wait_gen = 0
@@ -441,6 +504,8 @@ class Commander:  # pylint: disable=R0904
         self.deleting = False
         self.last = None
         self.exec_paths = {}
+        # the children popen() started, for _reap_exited_popens()
+        self.popens = weakref.WeakSet()
 
         # For running commands one time only (deals with asyncio)
         self.cmd_once_done = {}
@@ -533,73 +598,131 @@ class Commander:  # pylint: disable=R0904
         """Check if path exists."""
         return self.test("-e", path)
 
-    async def cleanup_pid(self, pid, kill_pid=None):
-        """Signal a pid to exit with escalating forcefulness."""
-        if kill_pid is None:
-            kill_pid = pid
+    def netns_identity(self):
+        """The identity of this node's network namespace (munet.ownedproc)."""
+        return ns_identity(our_pid)
 
-        for sn in (signal.SIGHUP, signal.SIGKILL):
+    def namespace_held(self):
+        """Whether this node still holds the namespaces its commands enter
+        (False once it is deleted). A read whose result is used as this
+        node's (claim_pidfile()) checks this after the read."""
+        return True
+
+    def hold_child(self, p, pid=None):
+        """Hold p, a child of ours from popen() that nobody waited for, and
+        pid, the process p runs the command in (p itself, or the child an
+        nsenter p forked), by pidfds. Kept on p as p.munet_held, (p's,
+        pid's), for async_cleanup_proc(). Hold p right after popen(): its
+        number names it only until it is reaped. A second call adds pid
+        to the held p. Either is None when it was gone."""
+        held = getattr(p, "munet_held", None)
+        if held is None:
+            wrapper = OwnedProcess.claim(p.pid, child_of(our_pid), f"{self} {p.pid}")
+            held = (wrapper, wrapper)
+        wrapper = held[0]
+        if pid is not None and pid != p.pid and wrapper is not None:
+            target = OwnedProcess.claim(pid, child_of(p.pid), f"{self} {pid}")
+            # p's child is pinned by p, so p must have held its number
+            if target is not None and not wrapper.signal(0):
+                target.close()
+                target = None
+            held = (wrapper, target)
+        p.munet_held = held
+        return held
+
+    def claim_process(self, pid, program):
+        """Hold process pid of this node by a pidfd if it runs program.
+
+        A PID from a pidfile, `echo $!` or an earlier listing names the
+        process it was read for only until that one is reaped, then the
+        number goes to any next process on the machine: the nodes share
+        its PID namespace. Returns a munet.ownedproc.OwnedProcess, or None
+        when pid is not (any more) a process of this node's network
+        namespace running program.
+        """
+        netns = self.netns_identity()
+        if netns is None:
+            return None
+
+        def proof(p):
+            return ns_identity(p) == netns and runs_program(p, program)
+
+        return OwnedProcess.claim(pid, proof, f"{self.name} {program}")
+
+    def claim_pidfile(self, pidfile, program):
+        """claim_process() of the PID in pidfile, as this node reads it. For
+        a helper that does not lock its pidfile: a daemon that does is
+        claimed by the lock (claim_locked_pidfile())."""
+        rc, out, _ = self.cmd_status(["cat", pidfile], warn=False)
+        if rc or not self.namespace_held():
+            return None
+        return self.claim_process(out.strip(), program)
+
+    def read_pidfiles(self, *patterns):
+        """The pidfiles matching the glob patterns as this node sees them,
+        [munet.ownedproc.Pidfile]: content, identity and lock holder."""
+        rc, out, _ = self.cmd_status(
+            [sys.executable, "-I", "-S", "-c", PIDFILE_PROBE, *patterns], warn=False
+        )
+        if rc or not self.namespace_held():
+            return []
+        return parse_pidfiles(out)
+
+    def claim_locked(self, pidfile):
+        """Hold the process holding the lock on pidfile (a Pidfile of
+        read_pidfiles()), the proof that it is the daemon of that pidfile:
+        a daemon that locks its pidfile for its life (FRR's do,
+        lib/pid_output.c). The lock names the exact instance, which its
+        program does not. None when no process holds it."""
+        ident = pidfile.ident
+        return OwnedProcess.claim(
+            pidfile.holder,
+            lambda p: holds_lock(p, ident),
+            f"{self.name} {os.path.basename(pidfile.path)}",
+        )
+
+    def claim_locked_pidfile(self, pidfile):
+        """claim_locked() of the file pidfile: the daemon holding its lock."""
+        files = self.read_pidfiles(glob.escape(pidfile))
+        return self.claim_locked(files[0]) if files else None
+
+    def signal_locked_pidfile(self, pidfile, sig):
+        """Send sig to the daemon holding the lock on pidfile
+        (claim_locked_pidfile()). Returns whether it reached the process."""
+        return self.signal_process(self.claim_locked_pidfile(pidfile), sig)
+
+    def signal_process(self, proc, sig):
+        """Send sig to proc, an OwnedProcess or None, and close it. Returns
+        whether it reached the process."""
+        if proc is None:
+            return False
+        try:
+            return proc.signal(sig)
+        finally:
+            proc.close()
+
+    def signal_pidfile(self, pidfile, program, sig):
+        """Send sig to the process of pidfile if it is this node's program
+        (claim_pidfile()). Returns whether it reached the process."""
+        return self.signal_process(self.claim_pidfile(pidfile, program), sig)
+
+    async def cleanup_held(self, wrapper, target):
+        """Signal target to exit with escalating forcefulness (SIGHUP, then
+        SIGKILL), each time waiting for wrapper, our child that runs it, to
+        exit. Both are held (hold_child()): a signal reaches them or
+        nobody, and a process reaped meanwhile counts as exited."""
+        for sn, wait_sec in ((signal.SIGHUP, 30), (signal.SIGKILL, 5)):
             self.logger.debug(
-                "%s: %s %s (wait %s)", self, signal.Signals(sn).name, kill_pid, pid
+                "%s: %s %s (wait %s)", self, signal.Signals(sn).name, target, wrapper
             )
-
-            os.kill(kill_pid, sn)
-
-            # After SIGKILL, reap `pid` so mutini/nsenter children do not linger as
-            # zombies under the pytest xdist worker (which never exits while zombies
-            # exist as unreaped children of that worker).
-            if sn == signal.SIGKILL:
-                wait_sec = 5
-                self.logger.debug(
-                    "%s: waiting up to %ss to reap pid %s after SIGKILL",
-                    self,
-                    wait_sec,
-                    pid,
-                )
-                for _ in Timeout(wait_sec):
-                    try:
-                        wpid, status = os.waitpid(pid, os.WNOHANG)
-                        if wpid == 0:
-                            await asyncio.sleep(0.1)
-                            continue
-                        self.logger.debug(
-                            "pid %s reaped after SIGKILL, status %s", wpid, status
-                        )
-                        return
-                    except ChildProcessError:
-                        self.logger.debug("%s: pid %s already reaped", self, pid)
-                        return
-                    except OSError as error:
-                        if error.errno == errno.ECHILD:
-                            self.logger.debug("%s: pid %s was reaped", self, pid)
-                            return
-                        self.logger.warning(
-                            "%s: error reaping pid %s: %s", self, pid, error
-                        )
-                        return
-                self.logger.debug("%s: timeout reaping pid %s after SIGKILL", self, pid)
-                return
-
-            # try each signal, waiting 15 seconds for exit before advancing
-            wait_sec = 30
-            self.logger.debug("%s: waiting %ss for pid to exit", self, wait_sec)
+            if target is None or not target.signal(sn):
+                self.logger.debug("%s: %s already gone", self, target)
             for _ in Timeout(wait_sec):
-                try:
-                    status = os.waitpid(pid, os.WNOHANG)
-                    if status == (0, 0):
-                        await asyncio.sleep(0.1)
-                    else:
-                        self.logger.debug("pid %s exited status %s", pid, status)
-                        return
-                except OSError as error:
-                    if error.errno == errno.ECHILD:
-                        self.logger.debug("%s: pid %s was reaped", self, pid)
-                    else:
-                        self.logger.warning(
-                            "%s: error waiting on pid %s: %s", self, pid, error
-                        )
+                if wrapper is None or not wrapper.running():
+                    self.logger.debug("%s: %s exited", self, wrapper)
                     return
-            self.logger.debug("%s: timeout waiting on pid %s to exit", self, pid)
+                await asyncio.sleep(0.1)
+            self.logger.debug("%s: timeout waiting on %s to exit", self, wrapper)
 
     def _get_sub_args(self, cmd_list, defaults, use_pty=False, ns_only=False, **kwargs):
         """Returns pre-command, cmd, and default keyword args."""
@@ -685,6 +808,7 @@ class Commander:  # pylint: disable=R0904
         """Create a subprocess."""
         acmd, kwargs = self._common_prologue(False, method, cmd, **kwargs)
         p = subprocess.Popen(acmd, **kwargs)
+        self.popens.add(p)
         return p, acmd
 
     def _fdspawn(self, fo, **kwargs):
@@ -740,6 +864,7 @@ class Commander:  # pylint: disable=R0904
         # We don't specify a timeout it defaults to 30s is that OK?
         if not use_pty:
             p = PopenSpawn(actual_cmd, **defaults)
+            self.popens.add(p.proc)
         else:
             p = pexpect.spawn(actual_cmd[0], actual_cmd[1:], echo=echo, **defaults)
         return p, actual_cmd
@@ -1174,17 +1299,30 @@ class Commander:  # pylint: disable=R0904
         if pid is None:
             pid = p.pid
 
+        # held from popen() on (hold_child()), else from now on
+        held = getattr(p, "munet_held", None) or self.hold_child(p, pid)
+        wrapper, target = held
+
         self.logger.debug(
             "%s: [cleanup_proc] terminate process: %s (pid %s)", self, proc_str(p), pid
         )
         try:
-            # SIGHUP, wait, then SIGKILL and reap the target pid.
-            await self.cleanup_pid(p.pid, pid)
+            # SIGHUP, wait, then SIGKILL, for the target pid
+            await self.cleanup_held(wrapper, target)
 
             # Wait another 2 seconds after the possible SIGKILL above for the
             # parent nsenter to cleanup and exit
             wait_secs = 2
             if isinstance(p, subprocess.Popen):
+                # reap p through the pidfd it is held by: if anything but
+                # p's owner had reaped it, a wait by number would reach
+                # whatever process has the number now
+                if p.returncode is None and wrapper is not None:
+                    try:
+                        p.returncode = wrapper.reap()
+                    except ChildProcessError:
+                        self.logger.warning("%s: %s reaped by another", self, wrapper)
+                        p.returncode = 255
                 o, e = p.communicate(timeout=wait_secs)
             else:
                 o, e = await asyncio.wait_for(p.communicate(), timeout=wait_secs)
@@ -1195,13 +1333,6 @@ class Commander:  # pylint: disable=R0904
             )
         except (asyncio.TimeoutError, subprocess.TimeoutExpired):
             self.logger.warning("%s: [cleanup_proc] SIGKILL timeout", self)
-            if pid is not None and pid != p.pid:
-                try:
-                    os.waitpid(pid, os.WNOHANG)
-                except ChildProcessError:
-                    pass
-                except OSError:
-                    pass
             return p
         except Exception as error:
             self.logger.warning(
@@ -1212,20 +1343,10 @@ class Commander:  # pylint: disable=R0904
             )
             return p
         finally:
-            await self._reap_zombie_children()
+            for proc in set(held) - {None}:
+                proc.close()
 
         return None
-
-    async def _reap_zombie_children(self):
-        """Reap any child processes already exited (e.g., mutini after nsenter)."""
-        while True:
-            try:
-                wpid, status = os.waitpid(-1, os.WNOHANG)
-            except ChildProcessError:
-                break
-            if wpid == 0:
-                break
-            self.logger.debug("%s: reaped child pid %s status %s", self, wpid, status)
 
     @staticmethod
     def _cmd_status_input(stdin):
@@ -1756,6 +1877,11 @@ class Commander:  # pylint: disable=R0904
         """Calls self.async_delete within an exec loop."""
         asyncio.run(self.async_delete())
 
+    def _abandon_construction(self):
+        """Give back what a constructor that failed had taken so far and
+        that only a deletion would give back. Runs on an object that is
+        set up in part: each class gives back its own and calls super()."""
+
     async def _async_delete(self):
         """Delete this objects resources.
 
@@ -1765,7 +1891,21 @@ class Commander:  # pylint: disable=R0904
         invoke `super()._async_delete() without catching any exceptions raised
         therein. See other examples in `base.py` or `native.py`
         """
+        self._reap_exited_popens()
         self.logger.info("%s: deleted", self)
+
+    def _reap_exited_popens(self):
+        """Reap the children popen() started that exited and that their
+        owner never waited for (a test that killed its helper and moved
+        on, its Popen kept by a fixture or a traceback): through their
+        Popen, which owns them, so its owner still gets the status. One
+        that still runs (killed a moment ago, or left running) goes to
+        the keeper of ownedproc, which collects its exit at the next
+        deletion or look for zombies after it."""
+        for p in list(self.popens):
+            if p.returncode is None and p.poll() is None:
+                keep_until_exit(p)
+        collect_exits()
 
     async def async_delete(self):
         """Delete the Commander (or derived object).
@@ -2044,6 +2184,10 @@ class LinuxNamespace(Commander, InterfaceMixin):
         self.init_pid = None
         self.unshare_inline = unshare_inline
         self.nsenter_fork = True
+        # what stands for this node once it is set up (_hold_namespace())
+        self.leader = None
+        self.leader_is_self = False
+        self.held_ns = None
 
         #
         # Collect the namespaces to unshare
@@ -2052,7 +2196,8 @@ class LinuxNamespace(Commander, InterfaceMixin):
             pp = Path(self.proc_path)  # pylint: disable=no-member
         else:
             pp = unet.proc_path if unet else Path("/proc")
-        pp = pp.joinpath("%P%", "ns")
+        # the /proc in which our_pid is this process (held_ns_path())
+        self.ns_proc = pp
 
         flags = ""
         uflags = 0
@@ -2061,27 +2206,27 @@ class LinuxNamespace(Commander, InterfaceMixin):
         if cgroup:
             nselm = "cgroup"
             nslist.append(nselm)
-            nsflags.append(f"--{nselm}={pp / nselm}")
+            nsflags.append((f"--{nselm}", nselm))
             flags += "C"
             uflags |= linux.CLONE_NEWCGROUP
         if ipc:
             nselm = "ipc"
             nslist.append(nselm)
-            nsflags.append(f"--{nselm}={pp / nselm}")
+            nsflags.append((f"--{nselm}", nselm))
             flags += "i"
             uflags |= linux.CLONE_NEWIPC
         if mount or pid:
             # We need a new mount namespace for pid
             nselm = "mnt"
             nslist.append(nselm)
-            nsflags.append(f"--mount={pp / nselm}")
+            nsflags.append(("--mount", nselm))
             mount = True
             flags += "m"
             uflags |= linux.CLONE_NEWNS
         if net:
             nselm = "net"
             nslist.append(nselm)
-            nsflags.append(f"--{nselm}={pp / nselm}")
+            nsflags.append((f"--{nselm}", nselm))
             # if pid:
             #     os.system(f"touch /tmp/netns-{name}")
             #     cmd.append(f"--net=/tmp/netns-{name}")
@@ -2093,26 +2238,26 @@ class LinuxNamespace(Commander, InterfaceMixin):
             # We look for this b/c the unshare pid will share with /sibn/init
             nselm = "pid_for_children"
             nslist.append(nselm)
-            nsflags.append(f"--pid={pp / nselm}")
+            nsflags.append(("--pid", nselm))
             flags += "p"
             uflags |= linux.CLONE_NEWPID
         if time:
             nselm = "time"
             # XXX time_for_children?
             nslist.append(nselm)
-            nsflags.append(f"--{nselm}={pp / nselm}")
+            nsflags.append((f"--{nselm}", nselm))
             flags += "T"
             uflags |= linux.CLONE_NEWTIME
         if user:
             nselm = "user"
             nslist.append(nselm)
-            nsflags.append(f"--{nselm}={pp / nselm}")
+            nsflags.append((f"--{nselm}", nselm))
             flags += "U"
             uflags |= linux.CLONE_NEWUSER
         if uts:
             nselm = "uts"
             nslist.append(nselm)
-            nsflags.append(f"--{nselm}={pp / nselm}")
+            nsflags.append((f"--{nselm}", nselm))
             flags += "u"
             uflags |= linux.CLONE_NEWUTS
 
@@ -2140,9 +2285,7 @@ class LinuxNamespace(Commander, InterfaceMixin):
         if not unet:
             nsdict = dict(ownns)
         else:
-            nsdict = {
-                x: os.readlink(f"{unet.proc_path}/{unet.pid}/ns/{x}") for x in nslist
-            }
+            nsdict = {x: os.readlink(unet.held_ns_path(x)) for x in nslist}
 
         #
         # (A) Basically we need to save the pid of the unshare call for nsenter.
@@ -2405,6 +2548,7 @@ class LinuxNamespace(Commander, InterfaceMixin):
                     start_new_session=True,
                     shell=False,
                 )
+                self.hold_child(p)
                 self.pid = p.pid
                 self.nsenter_fork = False
         else:
@@ -2431,6 +2575,7 @@ class LinuxNamespace(Commander, InterfaceMixin):
                 # preexec_fn=os.setsid if not unet else None,
                 preexec_fn=os.setsid,
             )
+            self.hold_child(p)
 
             # The pid number returned is in the global pid namespace. For unshare_inline
             # this can be unfortunate b/c our /proc has been remounted in our new pid
@@ -2447,6 +2592,7 @@ class LinuxNamespace(Commander, InterfaceMixin):
                 # a sing fork was done
                 child_pid = unet.rootcmd.cmd_raises([pgrep, "-o", "-P", str(p.pid)])
                 self.pid = int(child_pid.strip())
+                self.hold_child(p, self.pid)
                 self.logger.debug("%s: child of namespace process: %s", self, pid)
 
         self.p = p
@@ -2529,18 +2675,19 @@ class LinuxNamespace(Commander, InterfaceMixin):
                 self, nslist, int(timeout.elapsed())
             )
             self.logger.error("%s", msg)
-            for pid in {self.pid, p.pid if p is not None else None} - {None}:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except OSError:
-                    pass
             if p is not None:
+                wrapper, child = p.munet_held
+                if child is not None and child is not wrapper:
+                    child.signal(signal.SIGKILL)
+                p.kill()
                 p.wait()
             raise RuntimeError(msg)
 
+        self._hold_namespace(p, proc_path)
+
         #
         # Setup the pre-command to enter the target namespace from the running munet
-        # process using self.pid
+        # process through the namespaces it holds (_hold_namespace())
         #
 
         if self.pid_ns:
@@ -2550,8 +2697,7 @@ class LinuxNamespace(Commander, InterfaceMixin):
             # entering a child pid namespace we created for the node. Otherwise
             # we have a /proc remounted under unet, but our process is running in
             # the root pid namepsace
-            nselm = "pid_for_children"
-            nsflags.append(f"--pid={pp / nselm}")
+            nsflags.append(("--pid", "pid_for_children"))
             nsenter_fork = True
         else:
             # We dont need a fork.
@@ -2561,7 +2707,10 @@ class LinuxNamespace(Commander, InterfaceMixin):
         # Save nsenter values if running from root namespace
         # we need this for the unshare_inline case when run externally (e.g., from
         # within tmux server).
-        root_nsflags = [x.replace("%P%", str(self.pid)) for x in nsflags]
+        root_nsflags = [
+            x if isinstance(x, str) else f"{x[0]}={self.held_ns_path(x[1])}"
+            for x in nsflags
+        ]
         self.__root_base_pre_cmd = ["/usr/bin/nsenter", *root_nsflags]
         self.__root_pre_cmd = list(self.__root_base_pre_cmd)
 
@@ -2576,7 +2725,7 @@ class LinuxNamespace(Commander, InterfaceMixin):
         else:
             # We will use nsenter
             self.nsenter_fork = nsenter_fork
-            self.nsflags = nsflags
+            self.nsflags = root_nsflags
             self.__base_pre_cmd = list(self.__root_base_pre_cmd)
 
         self.__pre_cmd = list(self.__base_pre_cmd)
@@ -2719,18 +2868,22 @@ class LinuxNamespace(Commander, InterfaceMixin):
         self.cmd_raises_nsonly([self.ip_path, "netns", "delete", ns])
 
     def set_intf_netns(self, intf, ns, up=False):
-        # In case a user hard-codes 1 thinking it "resets"
+        """Move intf to the named network namespace ns, or back to this
+        node's own for ns 1 (what a user hard-codes thinking it resets)
+        or the node's pid."""
         ns = str(ns)
-        if ns == "1":
-            ns = str(self.pid)
+        own = ns in ("1", str(self.pid))
 
-        self.logger.debug("Moving interface %s to namespace %s", intf, ns)
+        self.logger.debug(
+            "Moving interface %s to namespace %s", intf, "of node" if own else ns
+        )
 
-        cmd = [self.ip_path, "link", "set", intf, "netns", ns]
+        target = self.held_ns_path("net") if own else ns
+        cmd = [self.ip_path, "link", "set", intf, "netns", target]
         if up:
             cmd.append("up")
         self.intf_ip_cmd(intf, cmd)
-        if ns == str(self.pid):
+        if own:
             # If we are returning then remove from dict
             if intf in self.ifnetns:
                 del self.ifnetns[intf]
@@ -2739,7 +2892,7 @@ class LinuxNamespace(Commander, InterfaceMixin):
 
     def reset_intf_netns(self, intf):
         self.logger.debug("Moving interface %s to default namespace", intf)
-        self.set_intf_netns(intf, str(self.pid))
+        self.set_intf_netns(intf, "1")
 
     def intf_ip_cmd(self, intf, cmd):
         """Run an ip command, considering an interface's possible namespace."""
@@ -2772,28 +2925,95 @@ class LinuxNamespace(Commander, InterfaceMixin):
         elif self.unshare_inline:
             os.chdir(cwd)
 
+    def _hold_namespace(self, p, proc_path):
+        """Hold what stands for this node from here on: an fd on each of
+        its namespaces, which every command enters (held_ns_path()). The
+        namespace process (or this process, unshare_inline without a PID
+        namespace) proves they are the node's: its number names it only
+        until it is reaped, by whoever reaps it, and then any next
+        process. Open from its /proc/PID (proc_path) while it is held and
+        not reaped, the fds name its namespaces for as long as we keep
+        them, whatever becomes of it."""
+        if p is None:
+            self.leader_is_self = True
+        else:
+            self.leader = p.munet_held[1]
+            if self.leader is None:
+                raise RuntimeError(f"{self}: namespace process {self.pid} is gone")
+        held = HeldNamespaces()
+        try:
+            for kind in NS_KINDS:
+                try:
+                    held.open(kind, f"{proc_path}/ns/{kind}")
+                except FileNotFoundError:
+                    # a namespace type this kernel lacks (time)
+                    pass
+            if not self._leader_alive():
+                raise RuntimeError(f"{self}: namespace process {self.pid} is gone")
+        except BaseException:
+            held.close()
+            raise
+        self.held_ns = held
+
+    def _drop_namespace(self):
+        """Close the fds on this node's namespaces, at its deletion or
+        when its constructor failed. No command may enter through an fd
+        number once the fd is closed: the number goes to the next fd
+        opened, another node's namespace as likely as not."""
+        self.__root_base_pre_cmd = ["/bin/false"]
+        self.__base_pre_cmd = ["/bin/false"]
+        self.__root_pre_cmd = ["/bin/false"]
+        self.__pre_cmd = ["/bin/false"]
+        held, self.held_ns = getattr(self, "held_ns", None), None
+        if held is not None:
+            held.close()
+
+    def _abandon_construction(self):
+        self._drop_namespace()
+        super()._abandon_construction()
+
+    def held_ns_path(self, kind):
+        """A path naming the namespace of kind ("net", "mnt", ...) this
+        node holds, for a command to enter or name it: the fd of this
+        process that holds it, in the /proc where our_pid is this process.
+        Valid while this process runs and the node holds its namespaces,
+        any other process can open it (nsenter, ip, a tmux pane)."""
+        if self.held_ns is None or kind not in self.held_ns:
+            raise RuntimeError(f"{self}: holds no {kind} namespace")
+        return f"{self.ns_proc}/{our_pid}/fd/{self.held_ns[kind]}"
+
+    def netns_identity(self):
+        """The identity of this node's network namespace, held since the
+        node was set up, None once it is deleted."""
+        if self.held_ns is None:
+            return None
+        st = os.fstat(self.held_ns["net"])
+        return (st.st_dev, st.st_ino)
+
+    def _leader_alive(self):
+        return self.leader_is_self or (
+            self.leader is not None and self.leader.signal(0)
+        )
+
+    def namespace_held(self):
+        return self.held_ns is not None
+
     async def _async_delete(self):
         if type(self) == LinuxNamespace:  # pylint: disable=C0123
             self.logger.info("%s: deleting", self)
         else:
             self.logger.debug("%s: LinuxNamespace sub-class deleting", self)
 
-        # Signal pid namespace proc to exit
-        if (
-            (self.p is None or self.p.pid != self.pid)
-            and self.pid
-            and self.pid != our_pid
-        ):
-            self.logger.debug(
-                "cleanup separate pid %s from namespace proc pid %s",
-                self.pid,
-                self.p.pid if self.p else None,
-            )
-            await self.cleanup_pid(self.pid)
-
+        # Signal the namespace process to exit: p itself, or the child an
+        # nsenter p forked (unet.nsenter_fork), which is p's child and not
+        # ours, so the two go together
         if self.p is not None:
-            self.logger.debug("cleanup namespace proc pid %s", self.p.pid)
-            await self.async_cleanup_proc(self.p)
+            self.logger.debug(
+                "cleanup namespace proc pid %s (wrapper %s)", self.pid, self.p.pid
+            )
+            await self.async_cleanup_proc(self.p, self.pid)
+        self.leader = None
+        self._drop_namespace()
 
         # return to the previous namespace, need to do this in case anothe munet
         # is being created, especially when it plans to inherit the parent's (host)
@@ -2852,11 +3072,6 @@ class LinuxNamespace(Commander, InterfaceMixin):
                 self.p_ns_fnames = None
             logging.info("restored from unshare: cwd: %s", os.getcwd())
 
-        self.__root_base_pre_cmd = ["/bin/false"]
-        self.__base_pre_cmd = ["/bin/false"]
-        self.__root_pre_cmd = ["/bin/false"]
-        self.__pre_cmd = ["/bin/false"]
-
         await super()._async_delete()
 
 
@@ -2886,6 +3101,19 @@ class SharedNamespace(Commander):
         self.__pre_cmd = self.__base_pre_cmd
         self.ip_path = self.get_exec_path("ip")
 
+    def _shares_unet(self):
+        return self.unet is not None and self.pid == getattr(self.unet, "pid", None)
+
+    def netns_identity(self):
+        """The unet's network namespace when this shares it, else that of
+        the fixed process pid (the root namespace's pid 1)."""
+        if self._shares_unet():
+            return self.unet.netns_identity()
+        return ns_identity(self.pid)
+
+    def namespace_held(self):
+        return self.unet.namespace_held() if self._shares_unet() else True
+
     def _get_pre_cmd(self, use_str, use_pty, ns_only=False, root_level=False, **kwargs):
         """Get the pre-user-command values.
 
@@ -2896,7 +3124,11 @@ class SharedNamespace(Commander):
         del ns_only
         del use_pty
         assert not root_level
-        return shlex.join(self.__pre_cmd) if use_str else list(self.__pre_cmd)
+        pre_cmd = self.__pre_cmd
+        if self._shares_unet() and not self.unet.namespace_held():
+            # the unet's fds, which the pre-command names, are closed
+            pre_cmd = ["/bin/false"]
+        return shlex.join(pre_cmd) if use_str else list(pre_cmd)
 
     def set_ns_cwd(self, cwd: Union[str, Path]):
         """Common code for changing pre_cmd and pre_nscmd."""
@@ -3167,12 +3399,14 @@ class BaseMunet(LinuxNamespace):
             nsif1 = lhost.get_ns_ifname(if1)
             nsif2 = rhost.get_ns_ifname(if2)
 
-            # Use pids[-1] to get the unet scoped pid for hosts
+            # the hosts' network namespaces as they hold them
             self.cmd_raises_nsonly(
                 f"ip link add {lifname} type veth peer name {nsif2}"
-                f" netns {rhost.pids[-1]}"
+                f" netns {rhost.held_ns_path('net')}"
             )
-            self.cmd_raises_nsonly(f"ip link set {lifname} netns {lhost.pids[-1]}")
+            self.cmd_raises_nsonly(
+                f"ip link set {lifname} netns {lhost.held_ns_path('net')}"
+            )
 
             lhost.cmd_raises_nsonly("ip link set {} name {}".format(lifname, nsif1))
             if mtu:
@@ -3202,11 +3436,11 @@ class BaseMunet(LinuxNamespace):
 
             self.logger.debug("%s: Creating veth pair for link %s", self, lname)
 
-            # Use pids[-1] to get the unet scoped pid for hosts
-            # switch is already in our namespace so nothing to convert.
+            # the host's network namespace as it holds it, the switch is
+            # already in our namespace
             self.cmd_raises_nsonly(
                 f"ip link add {nsif1} type veth peer name {nsif2}"
-                f" netns {rhost.pids[-1]}"
+                f" netns {rhost.held_ns_path('net')}"
             )
 
             if mtu:
