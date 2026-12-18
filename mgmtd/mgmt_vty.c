@@ -25,6 +25,7 @@
 #include "mgmtd/mgmt_history.h"
 
 #include "mgmtd/mgmt_vty_clippy.c"
+#include "bfdd/bfdd_nb.h"
 #include "staticd/static_vty.h"
 #include "zebra/zebra_cli.h"
 
@@ -441,6 +442,7 @@ void mgmt_vty_init(void)
 	 * here one by one.
 	 */
 	zebra_cli_init();
+	bfdd_cli_init();
 #ifdef HAVE_STATICD
 	static_vty_init();
 #endif

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from lib.mgmt_edit import rejections
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bfdd]
@@ -107,7 +108,7 @@ def test_demand_bit_poll_sequence():
                 "" if enable else "no "
             )
         )
-        assert "%" not in reply, reply
+        assert not rejections(reply), reply
 
     wait_for(up, "both BFD sessions to be Up")
 

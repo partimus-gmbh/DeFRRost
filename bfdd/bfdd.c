@@ -12,6 +12,8 @@
 
 #include "filter.h"
 #include "if.h"
+#include "mgmt_be_client.h"
+#include "mgmt_be_daemon.h"
 #include "vrf.h"
 
 #include "bfd.h"
@@ -69,6 +71,12 @@ static FRR_NORETURN void sigterm_handler(void)
 	/* Signalize shutdown. */
 	frr_early_fini();
 
+	/*
+	 * The client of mgmtd ends an open commit while the sessions and the
+	 * tables its callbacks act on still exist.
+	 */
+	mgmt_be_daemon_client_destroy();
+
 	/* Stop receiving message from zebra. */
 	bfdd_zclient_stop();
 
@@ -87,12 +95,10 @@ static FRR_NORETURN void sigterm_handler(void)
 	exit(0);
 }
 
+/* bfdd's configuration is mgmtd's, it has no file of its own to read again. */
 static void sighup_handler(void)
 {
-	zlog_info("SIGHUP received");
-
-	/* Reload config file. */
-	vty_read_config(NULL, bfdd_di.config_file, config_default);
+	zlog_info("SIGHUP received and ignored");
 }
 
 static struct frr_signal_t bfd_signals[] = {
@@ -125,6 +131,27 @@ static const struct frr_yang_module_info *const bfdd_yang_modules[] = {
 	&ietf_key_chain_deviation_info,
 };
 
+static const char *const bfdd_config_xpaths[] = {
+	"/frr-bfdd:bfdd",
+	"/ietf-key-chain:key-chains",
+};
+
+static const char *const bfdd_oper_xpaths[] = {
+	"/frr-bfdd:bfdd",
+};
+
+/*
+ * bfdd as a backend of mgmtd, besides the policy roots (lib/mgmt_be_daemon.h):
+ * its sessions, profiles and sbfd reflectors and the key chains they use.
+ * The sessions that clients ask for over zebra are not configuration.
+ */
+static const struct mgmt_be_client_cbs bfdd_mgmt_backend = {
+	.config_xpaths = bfdd_config_xpaths,
+	.nconfig_xpaths = array_size(bfdd_config_xpaths),
+	.oper_xpaths = bfdd_oper_xpaths,
+	.noper_xpaths = array_size(bfdd_oper_xpaths),
+};
+
 FRR_DAEMON_INFO(bfdd, BFD,
 	.vty_port = BFDD_VTY_PORT,
 	.proghelp = "Implementation of the BFD protocol.",
@@ -137,7 +164,10 @@ FRR_DAEMON_INFO(bfdd, BFD,
 	.yang_modules = bfdd_yang_modules,
 	.n_yang_modules = array_size(bfdd_yang_modules),
 
-	.flags = FRR_POLICY_BACKEND,
+	/* mgmtd reads bfdd's file (python/mgmt_backends.py, "owned") */
+	.flags = FRR_NO_SPLIT_CONFIG,
+
+	.mgmt_backend = &bfdd_mgmt_backend,
 );
 
 #define OPTION_DPLANEADDR 2000
@@ -313,7 +343,8 @@ int main(int argc, char *argv[])
 	access_list_init_new(true);
 	prefix_list_init();
 
-	keychain_init();
+	/* mgmtd owns the key chains */
+	keychain_init_new(true);
 
 	/* Initialize BFD data structures. */
 	bfd_initialize();
