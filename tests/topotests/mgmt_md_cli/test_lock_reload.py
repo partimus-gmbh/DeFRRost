@@ -4,14 +4,13 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-frr-reload.py sends no YANG replacement after a text stage that failed.
+frr-reload.py's text stage after the replace of mgmtd's share.
 
-A reload applies the text of a file in steps of their own vtysh -f runs,
-then the file's YANG section as one replacement. Each run is a load of its
-own: another writer may act between them. When a text stage fails and is
-not recovered, the reload does not send the section: the section is kept
-next to the file (FILE.yang-rejected), the model-driven configuration
-stays as it was and the reload fails.
+A reload replaces mgmtd's share of a file (its YANG section) in one load,
+then applies the rest of the text in steps of their own vtysh -f runs. Each
+run is a load of its own: another writer may act between them. When a text
+step fails and is not recovered, the replace stays in running, the reload
+ends 1 and says so, and the file is not saved.
 
 The text stage fails here by a vtysh of the test that refuses the files of
 lines to add (`--bindir`), and passes every other call to vtysh.
@@ -34,8 +33,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.static_sids import sid_text
-from lock_lib import names, reset, routing, services_data
+from lock_lib import names, reset, services_data
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
@@ -60,6 +58,27 @@ os.execv(VTYSH, [VTYSH] + args)
 """
 
 
+# SRv6 locators of zebra: text that no daemon takes from mgmtd, so only the
+# text stage of a reload applies it
+LOCATORS = {"LRA": "fcbb:aaaa:1::/48", "LRB": "fcbb:aaab:1::/48"}
+
+
+def set_locators(node, add, names=tuple(LOCATORS)):
+    "Each locator of names with its prefix, or without it."
+    for name in names:
+        lines = ["configure terminal", "segment-routing", " srv6", "  locators"]
+        if add:
+            lines += ["   locator %s" % name, "    prefix %s" % LOCATORS[name]]
+        else:
+            lines += ["   no locator %s" % name]
+        node.vtysh_cmd("\n".join(lines))
+
+
+def locators_in(text):
+    "The locators of LOCATORS that text has."
+    return [n for n in LOCATORS if " locator %s\n" % n in text]
+
+
 @pytest.fixture(scope="module")
 def tgen(request):
     tgen = Topogen({"s1": ("r1",)}, request.module.__name__)
@@ -78,12 +97,12 @@ def skip_on_failure(tgen):
         pytest.skip(tgen.errors)
 
 
-def test_no_section_after_failed_text_stage(tgen):
-    """A reload of a file that adds a SID in its text and T50 in its
-    section, with the adds refused: the reload fails, T50 is not in
-    running, the section is kept in FILE.yang-rejected."""
+def test_replace_stays_after_failed_text_stage(tgen):
+    """A reload of a file that adds the locator LRA in its text and T50 in
+    its section, with the adds refused: the reload ends 1 at the text stage
+    and says so, T50 is in running, LRA is not, and no file is kept next
+    to the file."""
     r1 = tgen.gears["r1"]
-    sid = "fcbb:bbbb:1:fe51::/64"
     vtysh = r1.cmd_raises("command -v vtysh").strip()
     r1.cmd_raises("mkdir -p " + WRAPDIR)
     write_daemon_file(
@@ -91,31 +110,30 @@ def test_no_section_after_failed_text_stage(tgen):
     )
     text = r1.vtysh_cmd("show running-config no-header")
     assert DIVIDER not in text, text
+    set_locators(r1, True, ["LRA"])
+    with_lra = r1.vtysh_cmd("show running-config no-header")
+    set_locators(r1, False, ["LRA"])
+    assert locators_in(with_lra) == ["LRA"], with_lra
+    assert locators_in(r1.vtysh_cmd("show running-config")) == []
     section = json.dumps(services_data("T50"), indent=2) + "\n"
-    write_daemon_file(
-        r1,
-        FILE,
-        "%s\n%s%s\n%s" % (text, sid_text(sid), DIVIDER, section),
-    )
+    write_daemon_file(r1, FILE, "%s\n%s\n%s" % (with_lra, DIVIDER, section))
     r1.cmd("rm -f " + REJECTED)
     try:
         status, out, err = r1.net.cmd_status(
             "%s --reload --bindir %s %s" % (RELOAD, WRAPDIR, FILE), warn=False
         )
         logger.info("reload: %d\n%s%s", status, out, err)
+        assert status == 1, out + err
         assert "refused for the test" in out + err, out + err
-        assert sid not in routing(r1), "the refused text was applied"
-        loaded = names(r1)
-        assert loaded == [], (
-            "the reload sent its YANG section after a failed text stage: "
-            "running %s" % loaded
-        )
-        assert status != 0, out + err
-        kept = r1.cmd("cat " + REJECTED)
-        assert "T50" in kept and kept.startswith(DIVIDER), kept
+        assert "The text of the file failed" in err, err
+        running = r1.vtysh_cmd("show running-config")
+        assert locators_in(running) == [], "the refused text was applied"
+        assert names(r1) == ["T50"], "the replace did not stay: %s" % names(r1)
+        assert r1.cmd("ls %s 2>/dev/null" % REJECTED).strip() == ""
     finally:
         r1.cmd("rm -rf %s %s %s" % (FILE, REJECTED, WRAPDIR))
-        reset(r1, [sid])
+        set_locators(r1, False)
+        reset(r1)
 
 
 # vtysh for frr-reload: a file of line deletes is not read past its first
@@ -151,23 +169,12 @@ if "-f" in args:
 os.execv(VTYSH, [VTYSH] + args)
 """
 
-DESCRIPTIONS = {"lo": "lock-reload-lo", "r1-eth0": "lock-reload-eth0"}
-
-
-def set_descriptions(node, add):
-    "Each interface of DESCRIPTIONS with its description, or without it."
-    for ifname, text in DESCRIPTIONS.items():
-        node.vtysh_cmd(
-            "configure terminal\ninterface %s\n %sdescription %s"
-            % (ifname, "" if add else "no ", text)
-        )
-
 
 def test_deletes_behind_stopped_read(tgen):
-    """A reload that deletes two interface descriptions, with a vtysh that
+    """A reload that deletes the two locators of LOCATORS, with a vtysh that
     stops reading the file of deletes after the first one, at an "exit" or
-    by a read error: the descriptions are gone and the section T51 or T52
-    is loaded. A delete that vtysh never read is applied again, it is no
+    by a read error: the locators are gone and the section T51 or T52 is
+    loaded. A delete that vtysh never read is applied again, it is no
     delete that was done."""
     r1 = tgen.gears["r1"]
     vtysh = r1.cmd_raises("command -v vtysh").strip()
@@ -177,12 +184,11 @@ def test_deletes_behind_stopped_read(tgen):
     )
     for stop, name in (("exit", "T51"), ("read", "T52")):
         r1.cmd_raises("echo %s > %s/stop" % (stop, WRAPDIR))
-        set_descriptions(r1, True)
         text = r1.vtysh_cmd("show running-config no-header")
         assert DIVIDER not in text, text
-        for ifname, desc in DESCRIPTIONS.items():
-            assert " description %s\n" % desc in text, (ifname, text)
-            text = text.replace(" description %s\n" % desc, "")
+        assert locators_in(text) == [], text
+        set_locators(r1, True)
+        assert locators_in(r1.vtysh_cmd("show running-config")) == list(LOCATORS)
         section = json.dumps(services_data(name), indent=2) + "\n"
         write_daemon_file(r1, FILE, "%s\n%s\n%s" % (text, DIVIDER, section))
         r1.cmd("rm -f " + REJECTED)
@@ -192,20 +198,14 @@ def test_deletes_behind_stopped_read(tgen):
             )
             logger.info("reload, read stopped by %s: %d\n%s%s", stop, status, out, err)
             assert "refused for the test" in out + err, out + err
-            running = r1.vtysh_cmd("show running-config no-header")
-            left = [d for d in DESCRIPTIONS.values() if d in running]
+            left = locators_in(r1.vtysh_cmd("show running-config no-header"))
             loaded = names(r1)
-            assert not (loaded and left), (
-                "the reload sent its YANG section after deletes of its text "
-                "that were never applied (read stopped by %s): running %s, "
-                "descriptions left %s" % (stop, loaded, left)
-            )
             assert left == [], "deletes not applied: %s\n%s" % (left, out + err)
             assert loaded == [name], "running %s" % loaded
             assert status == 0, out + err
         finally:
             r1.cmd("rm -f %s %s" % (FILE, REJECTED))
-            set_descriptions(r1, False)
+            set_locators(r1, False)
             reset(r1)
     r1.cmd("rm -rf " + WRAPDIR)
 
