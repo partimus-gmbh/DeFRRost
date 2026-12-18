@@ -152,7 +152,7 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool fork, bo
  * the section belongs to mgmtd, and only mgmtd's load reports on it.
  */
 void vtysh_config_scope(const char *daemon);
-int vtysh_write_config_integrated(void);
+int vtysh_write_config_integrated(bool via_watchfrr);
 
 void vtysh_config_parse_line(void *arg, const char *line);
 

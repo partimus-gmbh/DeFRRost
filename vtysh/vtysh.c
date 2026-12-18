@@ -901,7 +901,7 @@ static int vtysh_client_config(struct vtysh_client *head_client, char *line)
  */
 static bool vtysh_client_config_whole(const struct vtysh_client *vclient, int ret)
 {
-	if (vclient->flag != VTYSH_MGMTD)
+	if (vclient->flag != VTYSH_MGMTD || (vtysh_deliver_excluded & VTYSH_MGMTD))
 		return true;
 	return vclient->fd >= 0 && ret == CMD_SUCCESS;
 }
@@ -1204,7 +1204,8 @@ static void vtysh_hostname_refresh(void)
 	FILE *saved;
 	int ret;
 
-	if (idx < 0 || vtysh_client[idx].fd < 0)
+	if (idx < 0 || vtysh_client[idx].fd < 0 ||
+	    ((vtysh_deliver_excluded | vtysh_deliver_unreachable) & VTYSH_MGMTD))
 		return;
 	if (hostname_client.fd < 0 && vtysh_connect(&hostname_client) < 0)
 		return;
@@ -3822,7 +3823,7 @@ static void backup_config_file(const char *fbackup)
 	free(integrate_sav);
 }
 
-int vtysh_write_config_integrated(void)
+static int vtysh_write_config_file(void)
 {
 	unsigned int i;
 	char line[] = "do write terminal";
@@ -3982,6 +3983,39 @@ static bool want_config_integrated(void)
 	return true;
 }
 
+/*
+ * The integrated save, of -w, write memory, write file and copy
+ * running-config startup-config. It writes the configuration of every
+ * daemon, so a vtysh that leaves a daemon out (--deliver-not-mgmtd, -d)
+ * or reaches none (-C) refuses it before the old file is touched, also
+ * where watchfrr would write it with a vtysh of its own. A display of
+ * the same vtysh may be partial.
+ */
+int vtysh_write_config_integrated(bool via_watchfrr)
+{
+	unsigned int i;
+
+	if (!vtysh_save_whole(vtysh_deliver_excluded, vtysh_deliver_unreachable)) {
+		vty_out(gvty,
+			"%% Not saved: this vtysh leaves daemons out (--deliver-not-mgmtd, -d or -C), %s is kept as it is\n",
+			frr_config);
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+	if (!via_watchfrr)
+		return vtysh_write_config_file();
+
+	/* first attempt to use watchfrr if it's available */
+	for (i = 0; i < array_size(vtysh_client); i++)
+		if (vtysh_client[i].flag == VTYSH_WATCHFRR)
+			break;
+	if (i < array_size(vtysh_client) && vtysh_client[i].fd != -1)
+		return vtysh_client_execute(&vtysh_client[i], "do write integrated");
+
+	/* If we didn't use watchfrr, fallback to writing the config ourselves */
+	printf("\nWarning: attempting direct configuration write without watchfrr.\nFile permissions and ownership may be incorrect, or write may fail.\n\n");
+	return vtysh_write_config_file();
+}
+
 DEFUN (vtysh_write_memory,
        vtysh_write_memory_cmd,
        "write [<memory|file>]",
@@ -3996,31 +4030,8 @@ DEFUN (vtysh_write_memory,
 	vty_out(vty, "Note: this version of vtysh never writes vtysh.conf\n");
 
 	/* If integrated frr.conf explicitly set. */
-	if (want_config_integrated()) {
-		ret = CMD_WARNING_CONFIG_FAILED;
-
-		/* first attempt to use watchfrr if it's available */
-		bool used_watchfrr = false;
-
-		for (i = 0; i < array_size(vtysh_client); i++)
-			if (vtysh_client[i].flag == VTYSH_WATCHFRR)
-				break;
-		if (i < array_size(vtysh_client) && vtysh_client[i].fd != -1) {
-			used_watchfrr = true;
-			ret = vtysh_client_execute(&vtysh_client[i],
-						   "do write integrated");
-		}
-
-		/*
-		 * If we didn't use watchfrr, fallback to writing the config
-		 * ourselves
-		 */
-		if (!used_watchfrr) {
-			printf("\nWarning: attempting direct configuration write without watchfrr.\nFile permissions and ownership may be incorrect, or write may fail.\n\n");
-			ret = vtysh_write_config_integrated();
-		}
-		return ret;
-	}
+	if (want_config_integrated())
+		return vtysh_write_config_integrated(true);
 
 	vty_out(vty, "Building Configuration...\n");
 
@@ -4922,6 +4933,11 @@ DEFUN_HIDDEN(vtysh_yang_section_canonical, vtysh_yang_section_canonical_cmd,
 		return CMD_WARNING;
 	}
 	idx = vtysh_client_lookup("mgmtd");
+	if ((vtysh_deliver_excluded | vtysh_deliver_unreachable) & VTYSH_MGMTD) {
+		vty_out(vty, "%% mgmtd is left out of this vtysh\n");
+		XFREE(MTYPE_TMP, data);
+		return CMD_WARNING;
+	}
 	if (idx < 0 || vtysh_client[idx].fd < 0) {
 		vty_out(vty, "%% mgmtd is not running\n");
 		XFREE(MTYPE_TMP, data);
@@ -5135,6 +5151,9 @@ int vtysh_connect_all(const char *daemon_name)
 		if (!daemon_name
 		    || !strcmp(daemon_name, vtysh_client[i].name)) {
 			matches++;
+			/* nothing goes to a daemon this vtysh leaves out */
+			if (vtysh_deliver_excluded & vtysh_client[i].flag)
+				continue;
 			if (vtysh_connect(&vtysh_client[i]) == 0)
 				rc++;
 

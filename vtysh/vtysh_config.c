@@ -711,14 +711,16 @@ static int vtysh_yang_section_check(FILE *confp)
 
 /*
  * Whether this vtysh delivers the YANG section of a file it loads: the vtysh
- * that talks to mgmtd for the load (vtysh_config_scope()).
+ * that talks to mgmtd for the load, mgmtd is not left out of it.
  */
-static bool yang_section_owner = true;
+static bool yang_section_owner(void)
+{
+	return !((vtysh_deliver_excluded | vtysh_deliver_unreachable) & VTYSH_MGMTD);
+}
 
 void vtysh_config_scope(const char *daemon)
 {
-	yang_section_owner = !daemon || !strcmp(daemon, "mgmtd");
-	/* the other daemons are not this vtysh's to reach */
+	/* the other daemons are another vtysh's, or not this one's to reach */
 	if (!daemon)
 		return;
 	for (unsigned int i = 0; i < vtysh_client_count; i++)
@@ -813,9 +815,9 @@ static int vtysh_read_load(struct vty *lvty, FILE *confp, bool dry_run, const ch
 		ret = CMD_SUCCESS;
 		if (dry_run)
 			ret = vtysh_yang_section_check(confp);
-		else if (yang_section_owner && !text_committed)
+		else if (yang_section_owner() && !text_committed)
 			ret = vtysh_yang_section_withhold(confp, path, replace);
-		else if (yang_section_owner)
+		else if (yang_section_owner())
 			ret = vtysh_yang_section_load(confp, path, replace,
 						      replace || replace_section);
 		if (ret != CMD_SUCCESS)
@@ -831,7 +833,7 @@ static int vtysh_read_load(struct vty *lvty, FILE *confp, bool dry_run, const ch
 	 * lock of the load, right before "end": mgmtd takes it only from the
 	 * command before the end of the session.
 	 */
-	if (!dry_run && replace_section && yang_section_owner && saved_ret == CMD_SUCCESS)
+	if (!dry_run && replace_section && yang_section_owner() && saved_ret == CMD_SUCCESS)
 		saved_ret = vtysh_load_complete();
 
 	/* the end of the configuration fails the load when a daemon is lost at it */
@@ -985,7 +987,7 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 	pid_t fork_pid = getpid();
 	int status = 0;
 	int ret;
-	int my_client_type;
+	int my_client_type = 0;
 	char my_client[64];
 	struct vtysh_input in;
 
@@ -995,6 +997,9 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 
 	if (do_fork) {
 		for (unsigned int i = 0; i < vtysh_client_count; i++) {
+			/* a daemon left out of the load has no vtysh */
+			if (vtysh_deliver_excluded & vtysh_client[i].flag)
+				continue;
 			/* Store name of client this fork will handle */
 			strlcpy(my_client, vtysh_client[i].name,
 				sizeof(my_client));

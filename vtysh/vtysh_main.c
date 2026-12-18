@@ -227,10 +227,8 @@ static FRR_NORETURN void usage(int status)
 			progname);
 	else
 		printf("Usage : %s [OPTION...]\n\n"
-		       "Integrated shell for FRR (version " FRR_VERSION
-		       "). \n"
-		       "Configured with:\n    " FRR_CONFIG_ARGS
-		       "\n\n"
+		       "Integrated shell for FRR (version " FRR_VERSION "). \n"
+		       "Configured with:\n    " FRR_CONFIG_ARGS "\n\n"
 		       "-b, --boot               Execute boot startup configuration\n"
 		       "-c, --command            Execute argument as command\n"
 		       "-d, --daemon             Connect only to the specified daemon\n"
@@ -247,6 +245,7 @@ static FRR_NORETURN void usage(int status)
 		       "-t, --timestamp          Print a timestamp before going to shell or reading the configuration\n"
 		       "    --no-fork            Don't fork clients to handle daemons (slower for large configs)\n"
 		       "    --exec-timeout       Set an idle timeout for this vtysh session\n"
+		       "    --deliver-not-mgmtd  Send nothing to mgmtd, every other line to its daemons\n"
 		       "-h, --help               Display this help and exit\n\n"
 		       "Note that multiple commands may be executed from the command\n"
 		       "line by passing multiple -c args, or by embedding linefeed\n"
@@ -262,28 +261,29 @@ static FRR_NORETURN void usage(int status)
 #define OPTION_CONFDIR 1001
 #define OPTION_NOFORK 1002
 #define OPTION_TIMEOUT 1003
-struct option longopts[] = {
-	{"boot", no_argument, NULL, 'b'},
-	/* For compatibility with older zebra/quagga versions */
-	{"eval", required_argument, NULL, 'e'},
-	{"command", required_argument, NULL, 'c'},
-	{"daemon", required_argument, NULL, 'd'},
-	{"vty_socket", required_argument, NULL, OPTION_VTYSOCK},
-	{"config_dir", required_argument, NULL, OPTION_CONFDIR},
-	{"inputfile", required_argument, NULL, 'f'},
-	{"histfile", required_argument, NULL, 'H'},
-	{"echo", no_argument, NULL, 'E'},
-	{"dryrun", no_argument, NULL, 'C'},
-	{"help", no_argument, NULL, 'h'},
-	{"noerror", no_argument, NULL, 'n'},
-	{"mark", no_argument, NULL, 'm'},
-	{"writeconfig", no_argument, NULL, 'w'},
-	{"pathspace", required_argument, NULL, 'N'},
-	{"user", no_argument, NULL, 'u'},
-	{"timestamp", no_argument, NULL, 't'},
-	{"no-fork", no_argument, NULL, OPTION_NOFORK},
-	{"exec-timeout", required_argument, NULL, OPTION_TIMEOUT},
-	{0}};
+#define OPTION_NOT_MGMTD 1004
+struct option longopts[] = { { "boot", no_argument, NULL, 'b' },
+			     /* For compatibility with older zebra/quagga versions */
+			     { "eval", required_argument, NULL, 'e' },
+			     { "command", required_argument, NULL, 'c' },
+			     { "daemon", required_argument, NULL, 'd' },
+			     { "vty_socket", required_argument, NULL, OPTION_VTYSOCK },
+			     { "config_dir", required_argument, NULL, OPTION_CONFDIR },
+			     { "inputfile", required_argument, NULL, 'f' },
+			     { "histfile", required_argument, NULL, 'H' },
+			     { "echo", no_argument, NULL, 'E' },
+			     { "dryrun", no_argument, NULL, 'C' },
+			     { "help", no_argument, NULL, 'h' },
+			     { "noerror", no_argument, NULL, 'n' },
+			     { "mark", no_argument, NULL, 'm' },
+			     { "writeconfig", no_argument, NULL, 'w' },
+			     { "pathspace", required_argument, NULL, 'N' },
+			     { "user", no_argument, NULL, 'u' },
+			     { "timestamp", no_argument, NULL, 't' },
+			     { "no-fork", no_argument, NULL, OPTION_NOFORK },
+			     { "exec-timeout", required_argument, NULL, OPTION_TIMEOUT },
+			     { "deliver-not-mgmtd", no_argument, NULL, OPTION_NOT_MGMTD },
+			     { 0 } };
 
 bool vtysh_loop_exited;
 
@@ -467,6 +467,7 @@ int main(int argc, char **argv, char **env)
 	int boot_flag = 0;
 	bool ts_flag = false;
 	bool no_fork = false;
+	bool not_mgmtd = false;
 	const char *daemon_name = NULL;
 	const char *inputfile = NULL;
 	struct cmd_rec {
@@ -588,6 +589,9 @@ int main(int argc, char **argv, char **env)
 		case 'H':
 			histfile = optarg;
 			break;
+		case OPTION_NOT_MGMTD:
+			not_mgmtd = true;
+			break;
 		case OPTION_TIMEOUT:
 			exec_timeout = atoi(optarg);
 			if (exec_timeout < 0 || exec_timeout > VTYSH_EXEC_TIMEOUT_MAX) {
@@ -604,7 +608,13 @@ int main(int argc, char **argv, char **env)
 	/* No need for forks if we're talking to 1 daemon */
 	if (daemon_name)
 		no_fork = true;
+	if (not_mgmtd && daemon_name && !strcmp(daemon_name, "mgmtd")) {
+		fprintf(stderr, "--deliver-not-mgmtd and -d mgmtd exclude each other\n");
+		return 1;
+	}
 	vtysh_config_scope(daemon_name);
+	if (not_mgmtd)
+		vtysh_deliver_excluded |= VTYSH_MGMTD;
 
 	if (ditch_suid) {
 		elevuid = realuid;
@@ -759,7 +769,7 @@ int main(int argc, char **argv, char **env)
 				exit(1);
 		}
 		vtysh_execute("enable");
-		return vtysh_write_config_integrated();
+		return vtysh_write_config_integrated(false);
 	}
 
 	if (boot_flag)
