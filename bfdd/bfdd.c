@@ -154,7 +154,6 @@ static const char *const bfdd_config_xpaths[] = {
 	BFD_MODEL_TOP,
 	BFD_MODEL_L3VPN "/vrf",
 	BFD_MODEL_SESSIONS,
-	"/ietf-key-chain:key-chains",
 };
 
 static const char *const bfdd_oper_xpaths[] = {
@@ -163,8 +162,9 @@ static const char *const bfdd_oper_xpaths[] = {
 };
 
 /*
- * bfdd as a backend of mgmtd, besides the policy roots (lib/mgmt_be_daemon.h):
- * its sessions, profiles and sbfd reflectors and the key chains they use.
+ * bfdd as a backend of mgmtd, besides the roots of every client, the key
+ * chains included (lib/mgmt_be_daemon.h): its sessions, profiles and sbfd
+ * reflectors.
  * The sessions that clients ask for over zebra are not configuration.
  */
 static const struct mgmt_be_client_cbs bfdd_mgmt_backend = {
@@ -385,7 +385,7 @@ int main(int argc, char *argv[])
 	prefix_list_init();
 
 	/* mgmtd owns the key chains */
-	keychain_init_new(true);
+	keychain_init();
 
 	/* Initialize BFD data structures. */
 	bfd_initialize();

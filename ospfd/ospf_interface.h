@@ -400,10 +400,6 @@ struct ospf_interface {
 	/* Last Unknown Neighbor warn on this interface (rate-limit). */
 	struct timeval t_unknown_nbr_warn;
 
-	/* Buffered values for keychain and key */
-	struct keychain *keychain;
-	struct key *key;
-
 	QOBJ_FIELDS;
 };
 DECLARE_QOBJ_TYPE(ospf_interface);

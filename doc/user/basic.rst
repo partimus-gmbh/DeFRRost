@@ -33,13 +33,22 @@ single file using ``vtysh`` as well.
 Basic Config Commands
 ---------------------
 
+mgmtd holds the host name, the domain name, ``allow-reserved-ranges``, the
+logging settings (the ``log`` commands of this section but ``log commands``)
+and the key chains. Every other daemon takes them from mgmtd: ``vtysh`` sends
+these commands to mgmtd alone, a daemon's own vty and its own configuration
+file do not know them. A daemon that starts logs to the targets of its start
+options (:option:`--log`) until it has its first configuration from mgmtd,
+which brings the logging settings, and keeps those targets besides them. A
+daemon that outlives mgmtd keeps what it took until mgmtd's configuration is
+whole again (see :ref:`mgmtd`).
+
 .. clicmd:: hostname HOSTNAME
 
-   Set hostname of the router (``/frr-host:host/hostname``). mgmtd holds it
-   for the daemons whose host configuration it owns, the other daemons take
-   it from ``vtysh`` as well. Without it a daemon uses the system's name. A
-   BGP speaker advertises it in its FQDN capability, a session's peer learns
-   a change from the next OPEN. The prompt of ``vtysh`` shows the name mgmtd
+   Set hostname of the router (``/frr-host:host/hostname``), held by mgmtd
+   for every daemon. Without it a daemon uses the system's name. A BGP
+   speaker advertises it in its FQDN capability, a session's peer learns a
+   change from the next OPEN. The prompt of ``vtysh`` shows the name mgmtd
    holds.
 
 .. clicmd:: domainname DOMAINNAME
