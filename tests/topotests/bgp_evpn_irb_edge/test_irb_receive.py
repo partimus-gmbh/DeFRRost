@@ -31,6 +31,7 @@ leaves the kernel.
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -447,6 +448,64 @@ def test_peer_irb_routes_kept_by_bgp():
     routes = std_routes("leaf1")
     for vni in (100, 200):
         expect(check_type2, leaf2, leaf1, vni, routes[vni])
+
+
+def test_remote_mac_echo_logged_with_its_vlan():
+    """The kernel echoes a remote MAC that zebra installed, and zebra logs
+    the echo with the access VLAN of the MAC's VNI. The leaves have one
+    VXLAN device for all VNIs, where that VLAN is the VNI's and not the
+    device's. VNI 5030 is carried on VLAN 30 for this test, so a VNI logged
+    as the VLAN fails too: every echo on leaf2 of leaf1's MAC in VNI 5030
+    has VLAN 30, every echo of leaf1's unique MAC of bridge domain 100 has
+    VLAN 100."""
+    tgen = _tgen()
+    leaf1, leaf2 = tgen.gears["leaf1"], tgen.gears["leaf2"]
+    vni, vid, mac30 = 5030, 30, "02:be:ef:00:01:1e"
+    want = {mac30: str(vid), unique_mac("leaf1", 100): "100"}
+
+    def unmap(leaf):
+        if leaf is leaf1:
+            leaf.cmd(
+                "bridge fdb del %s dev leaf1-eth1 master static vlan %d" % (mac30, vid)
+            )
+            leaf.cmd("bridge vlan del vid %d dev leaf1-eth1" % vid)
+        leaf.cmd("bridge vlan del vid %d dev vxlan0" % vid)
+        leaf.cmd("bridge vlan del vid %d dev bridge self" % vid)
+
+    def vni_up(leaf):
+        out = json.loads(leaf.vtysh_cmd("show evpn vni %d json" % vni) or "{}")
+        if out.get("vni") == vni:
+            return None
+        return "%s: no VNI %d yet: %s" % (leaf.name, vni, out)
+
+    def check():
+        with open(os.path.join(leaf2.gearlogdir, "zebra.log")) as f:
+            got = re.findall(r"dpAdd remote MAC (\S+) VID (\d+)", f.read())
+        for mac, v in want.items():
+            vids = sorted({g[1] for g in got if g[0] == mac})
+            if not vids:
+                return "no echo of %s yet" % mac
+            if vids != [v]:
+                return "echoes of %s with VLANs %s, expected only %s" % (mac, vids, v)
+        return None
+
+    try:
+        for leaf in (leaf1, leaf2):
+            leaf.cmd_raises("bridge vlan add vid %d dev vxlan0" % vid)
+            leaf.cmd_raises(
+                "bridge vlan add vid %d dev vxlan0 tunnel_info id %d" % (vid, vni)
+            )
+            leaf.cmd_raises("bridge vlan add vid %d dev bridge self" % vid)
+        for leaf in (leaf1, leaf2):
+            expect(vni_up, leaf)
+        leaf1.cmd_raises("bridge vlan add vid %d dev leaf1-eth1" % vid)
+        leaf1.cmd_raises(
+            "bridge fdb add %s dev leaf1-eth1 master static vlan %d" % (mac30, vid)
+        )
+        expect(check)
+    finally:
+        for leaf in (leaf1, leaf2):
+            unmap(leaf)
 
 
 def test_peer_anycast_routes_stay_local():
@@ -1754,8 +1813,8 @@ def test_freeze_withdraws_an_advertised_duplicate():
     withdrawn when the MAC/IP advertisement of the bridge domain is
     switched off and on, which sends BGP all local entries again, and
     when the kernel's entry of the MAC turns sticky and back, an update
-    of the frozen MAC that zebra applies. The freeze goes: leaf2
-    advertises both again, still duplicates."""
+    of the frozen MAC that zebra applies, and when h2 speaks again. The
+    freeze goes: leaf2 advertises both again, still duplicates."""
     tgen = _tgen()
     leaf2, h2 = tgen.gears["leaf2"], tgen.gears["h2"]
     mac, addr = "02:aa:00:00:00:69", "10.0.200.93"
@@ -1825,6 +1884,13 @@ def test_freeze_withdraws_an_advertised_duplicate():
         fdb("dynamic")
         expect(local_duplicate, sticky=False)
         stays_withdrawn(tgen, mac, keys, 5)
+
+        # h2 said nothing for minutes, and the kernel drops a neighbor that
+        # nobody used for one once it has many, counted over all namespaces
+        # of the machine: h2 speaks again, to a leaf that is still frozen
+        h2.run("ping -c 1 -W 1 -I %s %s" % (addr, vip(200)))
+        expect(check_neigh, leaf2, 200, addr, "local", mac)
+        stays_withdrawn(tgen, mac, keys, 2)
 
         dad_freeze(leaf2, None, old=freeze)
         freeze = None
