@@ -1219,9 +1219,11 @@ static void vtysh_load_frame_of(enum vtysh_load_action act, const struct vtysh_l
 
 	if (act == VTYSH_LOAD_DO_BEGIN)
 		config_load_frame_begin(frame,
-					entry == VTYSH_APPLY_BOOT ? CONFIG_LOAD_REPLACE
-								  : CONFIG_LOAD_MERGE,
-					CONFIG_LOAD_DIRECT_RUN);
+					entry == VTYSH_APPLY_MERGE ? CONFIG_LOAD_MERGE
+								   : CONFIG_LOAD_REPLACE,
+					entry == VTYSH_APPLY_MGMTD_REPLACE
+						? CONFIG_LOAD_DIRECT_SKIP
+						: CONFIG_LOAD_DIRECT_RUN);
 	else if (act == VTYSH_LOAD_DO_CHUNK)
 		config_load_frame_chunk(frame, run->sent, payload + off,
 					MIN(capture->len - off, (size_t)CONFIG_LOAD_CHUNK_MAX));
@@ -1240,21 +1242,23 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 	struct vtysh_load_ev ev;
 	enum vtysh_load_action act;
 	char frame[CONFIG_LOAD_FRAME_MAX], answer[CONFIG_LOAD_ANSWER_MAX] = "";
-	struct vtysh_input in;
+	struct vtysh_input in = {};
+	bool other = entry != VTYSH_APPLY_MGMTD_REPLACE;
 	bool told = false;
 	int ret;
 
+	/* an input not read loads nothing: without another half, nothing is submitted */
 	ret = vtysh_input_read(config_file_path, &in);
-	if (ret != CMD_SUCCESS)
+	if (ret != CMD_SUCCESS && other)
 		return ret;
 
 	vtysh_load_capture_init(&capture);
-	act = vtysh_load_run_init(&run, request, true);
+	act = vtysh_load_run_init(&run, request, other);
 	while (act != VTYSH_LOAD_DO_EXIT) {
 		memset(&ev, 0, sizeof(ev));
 		switch (act) {
 		case VTYSH_LOAD_DO_CAPTURE:
-			ev.kind = vtysh_capture_share(&in, &capture)
+			ev.kind = ret == CMD_SUCCESS && vtysh_capture_share(&in, &capture)
 					  ? VTYSH_LOAD_EV_CAPTURED
 					  : VTYSH_LOAD_EV_CAPTURE_REFUSED;
 			ev.len = capture.len;

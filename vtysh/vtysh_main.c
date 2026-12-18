@@ -246,6 +246,7 @@ static FRR_NORETURN void usage(int status)
 		       "    --no-fork            Don't fork clients to handle daemons (slower for large configs)\n"
 		       "    --exec-timeout       Set an idle timeout for this vtysh session\n"
 		       "    --deliver-not-mgmtd  Send nothing to mgmtd, every other line to its daemons\n"
+		       "    --load-mgmtd-replace Load mgmtd's share of the -f file alone, as a replace\n"
 		       "-h, --help               Display this help and exit\n\n"
 		       "Note that multiple commands may be executed from the command\n"
 		       "line by passing multiple -c args, or by embedding linefeed\n"
@@ -261,7 +262,8 @@ static FRR_NORETURN void usage(int status)
 #define OPTION_CONFDIR 1001
 #define OPTION_NOFORK 1002
 #define OPTION_TIMEOUT 1003
-#define OPTION_NOT_MGMTD 1004
+#define OPTION_NOT_MGMTD    1004
+#define OPTION_LOAD_REPLACE 1005
 struct option longopts[] = { { "boot", no_argument, NULL, 'b' },
 			     /* For compatibility with older zebra/quagga versions */
 			     { "eval", required_argument, NULL, 'e' },
@@ -283,6 +285,7 @@ struct option longopts[] = { { "boot", no_argument, NULL, 'b' },
 			     { "no-fork", no_argument, NULL, OPTION_NOFORK },
 			     { "exec-timeout", required_argument, NULL, OPTION_TIMEOUT },
 			     { "deliver-not-mgmtd", no_argument, NULL, OPTION_NOT_MGMTD },
+			     { "load-mgmtd-replace", no_argument, NULL, OPTION_LOAD_REPLACE },
 			     { 0 } };
 
 bool vtysh_loop_exited;
@@ -399,13 +402,19 @@ static void log_it(const char *line)
 	fprintf(logfile, "%s:%s %s\n", tod, user, line);
 }
 
-static int flock_fd;
+static int flock_fd = -1;
 
-static int vtysh_flock_config(const char *flock_file)
+/*
+ * unopened_ok: a file that cannot be opened is not locked and is no error
+ * here, the reader of the file says so and decides what follows.
+ */
+static int vtysh_flock_config(const char *flock_file, bool unopened_ok)
 {
 	int count = 0;
 
 	flock_fd = open(flock_file, O_RDONLY, 0644);
+	if (flock_fd < 0 && unopened_ok)
+		return 0;
 	if (flock_fd < 0) {
 		fprintf(stderr, "Unable to create lock file: %s, %s\n",
 			flock_file, safe_strerror(errno));
@@ -430,8 +439,11 @@ static int vtysh_flock_config(const char *flock_file)
 
 static void vtysh_unflock_config(void)
 {
+	if (flock_fd < 0)
+		return;
 	flock(flock_fd, LOCK_UN);
 	close(flock_fd);
+	flock_fd = -1;
 }
 
 void suid_on(void)
@@ -468,6 +480,7 @@ int main(int argc, char **argv, char **env)
 	bool ts_flag = false;
 	bool no_fork = false;
 	bool not_mgmtd = false;
+	bool load_replace = false;
 	const char *daemon_name = NULL;
 	const char *inputfile = NULL;
 	struct cmd_rec {
@@ -592,6 +605,9 @@ int main(int argc, char **argv, char **env)
 		case OPTION_NOT_MGMTD:
 			not_mgmtd = true;
 			break;
+		case OPTION_LOAD_REPLACE:
+			load_replace = true;
+			break;
 		case OPTION_TIMEOUT:
 			exec_timeout = atoi(optarg);
 			if (exec_timeout < 0 || exec_timeout > VTYSH_EXEC_TIMEOUT_MAX) {
@@ -610,6 +626,14 @@ int main(int argc, char **argv, char **env)
 		no_fork = true;
 	if (not_mgmtd && daemon_name && !strcmp(daemon_name, "mgmtd")) {
 		fprintf(stderr, "--deliver-not-mgmtd and -d mgmtd exclude each other\n");
+		return 1;
+	}
+	/* mgmtd's share alone: an option that leaves mgmtd out or does no load is refused */
+	if (load_replace &&
+	    (!inputfile || not_mgmtd || (daemon_name && strcmp(daemon_name, "mgmtd")) || dryrun ||
+	     boot_flag || markfile || writeconfig || cmd)) {
+		fprintf(stderr,
+			"--load-mgmtd-replace takes -f FILE, and none of -b, -c, -C, -m, -w, --deliver-not-mgmtd or -d of another daemon\n");
 		return 1;
 	}
 	vtysh_config_scope(daemon_name);
@@ -776,11 +800,14 @@ int main(int argc, char **argv, char **env)
 		inputfile = frr_config;
 
 	if (inputfile || boot_flag) {
-		if (vtysh_flock_config(inputfile) < 0)
+		/* mgmtd's share alone: a file not read is the request not submitted */
+		if (vtysh_flock_config(inputfile, load_replace) < 0)
 			ret = 1;
 		else {
 			ret = vtysh_apply_config(inputfile, dryrun, !no_fork,
-						 boot_flag ? VTYSH_APPLY_BOOT : VTYSH_APPLY_MERGE);
+						 load_replace ? VTYSH_APPLY_MGMTD_REPLACE
+						 : boot_flag  ? VTYSH_APPLY_BOOT
+							      : VTYSH_APPLY_MERGE);
 			vtysh_unflock_config();
 		}
 

@@ -148,6 +148,8 @@ int vtysh_mark_file(const char *filename);
 enum vtysh_apply {
 	VTYSH_APPLY_MERGE, /* -f, copy: mgmtd's share merges, its direct lines run */
 	VTYSH_APPLY_BOOT,  /* -b: mgmtd's share replaces, its direct lines run */
+	/* --load-mgmtd-replace: mgmtd's share alone replaces, its direct lines do not run */
+	VTYSH_APPLY_MGMTD_REPLACE,
 };
 
 /*
