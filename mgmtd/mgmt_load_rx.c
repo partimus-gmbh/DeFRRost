@@ -26,6 +26,7 @@
 #include "mgmtd/mgmt_memory.h"
 #include "mgmtd/mgmt_owner.h"
 #include "mgmtd/mgmt_stage_lines.h"
+#include "mgmtd/mgmt_startup.h"
 #include "mgmtd/mgmt_txn.h"
 
 DEFINE_MTYPE_STATIC(MGMTD, MGMTD_LOAD, "configuration load request");
@@ -175,8 +176,8 @@ static void answer_busy(struct mgmt_load_req *req)
  * The end of a request, from every path that ends it: the run's outcome is
  * final, the target and the op are released (by the run's actions or the
  * commit's end before this). The session's hold of the op's transaction
- * goes, then the answer: the notes and the answer line to the sender, or
- * to the log. The record goes last.
+ * goes, the startup gate hears the outcome, then the answer: the notes and
+ * the answer line to the sender, or to the log. The record goes last.
  */
 static void req_finish(struct mgmt_load_req *req)
 {
@@ -222,6 +223,9 @@ static void req_finish(struct mgmt_load_req *req)
 	/* the vty may close in the resume below: it no longer leads here */
 	if (req->vty)
 		req->vty->mgmt_load_req = NULL;
+
+	/* the gate hears the request's end before the sender: it may look at once */
+	mgmt_startup_load_ended(out->gate);
 
 	darr_foreach_p (req->staged.notes, note) {
 		snprintfrr(prefix, sizeof(prefix), "line %u: ", note->number);

@@ -958,7 +958,6 @@ static int vty_config_enter_mgmt(struct vty *vty, bool file_lock)
 	vty->mgmt_load_declared = false;
 	vty->mgmt_load_section = false;
 	vty->mgmt_load_complete = false;
-	mgmt_startup_load_begin(vty->mgmt_session_id);
 
 	return CMD_SUCCESS;
 }
@@ -988,7 +987,7 @@ static void vty_config_node_exit_mgmt(struct vty *vty)
 	vty->mgmt_load_section = false;
 	vty->mgmt_load_complete = false;
 	/* the startup configuration hears the end of the load, once */
-	mgmt_startup_load_end(vty->mgmt_session_id, complete);
+	mgmt_startup_file_load_end(complete);
 }
 
 /*
