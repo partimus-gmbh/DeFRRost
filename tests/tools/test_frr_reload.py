@@ -164,6 +164,12 @@ STAGE_ROWS = {
         False,
         ["does not parse", "Nothing changed"],
     ),
+    ("read", "failed"): (
+        1,
+        False,
+        False,
+        ["could not read", "Nothing changed"],
+    ),
     ("replace", "committed"): GO_ON,
     ("replace", "refused"): (
         1,
@@ -457,3 +463,192 @@ def test_daemon_option_follows_the_clients_handed_in(daemon):
 def test_daemon_option_mgmtd_and_sharpd_whatever_the_clients(clients):
     assert "without --daemon" in R.daemon_option_refusal("mgmtd", clients)
     assert R.daemon_option_refusal("sharpd", clients) is None
+
+
+#
+# The run of a reload: the stages in order over effects of the test's own,
+# every result of every stage after every result of the stages before it
+#
+
+# what vtysh's load says besides its exit code
+LOAD_SAID = "% line 3: refused by bgpd\n\n  mgmtd: commit failed  \n"
+LOAD_NAMES = ["% line 3: refused by bgpd", "mgmtd: commit failed"]
+# exit codes of the load: its four answers, a code it has not, a signal and
+# no code at all
+LOAD_CODES = [0, 1, 2, 3, 4, 255, -9, None]
+READ_RESULTS = ["ok", "not in sync", "status does not parse", "failed"]
+# the statuses mgmtd gives while the reload waits: the result of the wait
+SYNC_CASES = {
+    "at once": ([SYNCED], "ok"),
+    "after polls": ([waiting("held")] * 3 + [SYNCED], "ok"),
+    "never": ([waiting("sending")], "timeout"),
+    "breaks": ([waiting("held"), "{"], "status does not parse"),
+    "no status": ([None], "status does not parse"),
+}
+TEXT_RESULTS = ["ok", "failed"]
+WRITE_RESULTS = ["ok", "failed"]
+STAGE_NAMES = {
+    "read": ["the file"],
+    "text": ["bgpd", "line 7"],
+    "write": ["write"],
+}
+ALL_STAGES = ("read", "replace", "in sync", "text", "write")
+ONE_DAEMON_STAGES = ("read", "text", "write")
+
+
+class Run:
+    """The effects of one reload: each stage gives the result it is told,
+    and every effect called is written down in order."""
+
+    def __init__(self, read="ok", code=0, sync="at once", text="ok", write="ok"):
+        self.results = {"read": read, "text": text, "write": write}
+        self.code = code
+        self.clock = Clock(SYNC_CASES[sync][0])
+        self.calls = []
+        self.said = []
+
+    def stage(self, name):
+        def effect():
+            self.calls.append(name)
+            result = self.results[name]
+            return result, STAGE_NAMES[name] if result != "ok" else []
+
+        return effect
+
+    def replace(self):
+        self.calls.append("replace")
+        return self.code, LOAD_SAID
+
+    def poll(self):
+        if not self.clock.polls:
+            self.calls.append("in sync")
+        return self.clock.poll()
+
+    def effects(self):
+        return R.ReloadEffects(
+            read=self.stage("read"),
+            replace=self.replace,
+            poll=self.poll,
+            now=self.clock.now,
+            sleep=self.clock.sleep,
+            text=self.stage("text"),
+            write=self.stage("write"),
+            say=self.said.append,
+        )
+
+    def run(self, stages):
+        return R.run_reload(self.effects(), stages)
+
+
+def expected(stages, read, code, sync, text, write):
+    """What the reload must do, from the rows of this file alone: the exit
+    code, the effects called in order, and the stage, result and names of
+    the end that is said (None when none is)."""
+    results = {
+        "read": (read, STAGE_NAMES["read"] if read != "ok" else []),
+        "replace": (
+            LOAD_EXITS.get(code, "unknown"),
+            LOAD_NAMES if code != 0 else [],
+        ),
+        "in sync": (SYNC_CASES[sync][1], None),
+        "text": (text, STAGE_NAMES["text"] if text != "ok" else []),
+        "write": (write, STAGE_NAMES["write"] if write != "ok" else []),
+    }
+    calls = []
+    for stage in stages:
+        calls.append(stage)
+        result, names = results[stage]
+        end = STAGE_ROWS[(stage, result)][0]
+        if end is not None:
+            return end, calls, (stage, result, names) if end else None
+    raise AssertionError("the write ends every reload")
+
+
+RUNS = list(
+    itertools.product(
+        READ_RESULTS, LOAD_CODES, sorted(SYNC_CASES), TEXT_RESULTS, WRITE_RESULTS
+    )
+)
+ONE_DAEMON_RUNS = list(itertools.product(READ_RESULTS, TEXT_RESULTS, WRITE_RESULTS))
+
+
+def check_run(stages, read, code, sync, text, write):
+    run = Run(read, code, sync, text, write)
+    end, calls, said = expected(stages, read, code, sync, text, write)
+    assert run.run(stages) == end
+    # nothing runs after the stage that ended the reload: no text after a
+    # replace that did not commit cleanly, no write after a failed stage,
+    # and nothing undoes the replace when a later stage fails
+    assert run.calls == calls
+    assert run.calls.count("replace") <= 1
+    if said is None:
+        assert run.said == []
+        return
+    assert len(run.said) == 1, run.said
+    stage, result, names = said
+    if names is None:
+        # the wait names the backends of its last poll
+        names = R.sync_result(R.parse_backend_sync(run.clock.texts[-1]))[1]
+    assert run.said[0] == R.stage_decision(stage, result, names).say
+
+
+@pytest.mark.parametrize("read,code,sync,text,write", RUNS, ids=repr)
+def test_run_reload_every_stage_result(read, code, sync, text, write):
+    check_run(ALL_STAGES, read, code, sync, text, write)
+
+
+@pytest.mark.parametrize("read,text,write", ONE_DAEMON_RUNS, ids=repr)
+def test_run_reload_of_one_daemon_every_stage_result(read, text, write):
+    # neither the replace nor the wait is asked for
+    check_run(ONE_DAEMON_STAGES, read, 0, "at once", text, write)
+
+
+def test_run_reload_default_stages():
+    run = Run()
+    assert R.run_reload(run.effects()) == 0
+    assert run.calls == list(ALL_STAGES)
+
+
+def test_run_reload_waits_out_the_bound():
+    run = Run(sync="never")
+    assert run.run(ALL_STAGES) == 1
+    assert run.clock.t == 60
+    assert run.calls == ["read", "replace", "in sync"]
+
+
+def test_run_reload_refuses_a_stage_it_has_not():
+    with pytest.raises(ValueError):
+        Run().run(("read", "bogus"))
+
+
+@pytest.mark.parametrize("daemon", ["", "sharpd"])
+def test_reload_stages(daemon):
+    stages = R.reload_stages(daemon)
+    assert stages == (ONE_DAEMON_STAGES if daemon else ALL_STAGES)
+
+
+@pytest.mark.parametrize("daemon", REFUSED + NOT_DAEMONS)
+def test_reload_stages_of_a_refused_daemon(daemon):
+    with pytest.raises(ValueError):
+        R.reload_stages(daemon)
+
+
+def test_text_delivery():
+    # every daemon but mgmtd, or the one daemon a reload is for
+    assert R.text_delivery("") == ["--deliver-not-mgmtd"]
+    assert R.text_delivery("sharpd") == ["-d", "sharpd"]
+
+
+@pytest.mark.parametrize(
+    "text,lines",
+    [
+        (None, []),
+        ("", []),
+        ("\n \n", []),
+        (LOAD_SAID, LOAD_NAMES),
+        ("one", ["one"]),
+    ],
+    ids=repr,
+)
+def test_said_lines(text, lines):
+    assert R.said_lines(text) == lines
