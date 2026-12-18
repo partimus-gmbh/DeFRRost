@@ -99,7 +99,6 @@ configuration commands or sections later when necessary. Example:
 
    ripd(config)# show configuration running
    [snip]
-   frr defaults traditional
    !
    router rip
     default-metric 2

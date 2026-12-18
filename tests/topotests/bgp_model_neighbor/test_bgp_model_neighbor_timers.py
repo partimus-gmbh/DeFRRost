@@ -19,8 +19,9 @@ a new session: what r1 proposed and announced in its OPEN.
   included: what r2 received.
 - software-version in both encodings, as r2 received them (the length of
   the capability, r2's debug log): the earlier one has a length byte.
-- A change of the profile (frr defaults) after the start: the session
-  stays, and the next one is agreed with the new default.
+- A change of the profile (the leaf frr-defaults:defaults/profile) after
+  the start: the session stays, and the next one is agreed with the new
+  default.
 """
 
 import os
@@ -33,7 +34,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import config
+from lib.mgmt_edit import edit_ok
 from neighbor_lib import (
     INSTANCE,
     R1,
@@ -52,6 +53,10 @@ from neighbor_lib import (
     stays_up,
     wait_for,
 )
+
+# the profile of defaults
+PROFILE_ROOT = "/frr-defaults:defaults"
+DATACENTER = {"frr-defaults:defaults": {"profile": "frr-defaults:datacenter"}}
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -284,16 +289,16 @@ def test_both_software_version_encodings(tgen):
 
 
 def test_a_profile_change_after_the_start(tgen):
-    """frr defaults datacenter: r1 holds 9 s at once, the running session
+    """The profile datacenter: r1 holds 9 s at once, the running session
     stays, the next one agrees 9 s. Then traditional again."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     new_session(r2)
     before = session(r2, R1)
-    config(r1, "configure terminal\nfrr defaults datacenter\n")
+    edit_ok(r1, "merge", PROFILE_ROOT, DATACENTER)
     wait_for(configured_hold(r1, 9), "r1 did not take the datacenter hold time")
     wait_for(stays_up(r2, R1, before), "the profile change touched r2's session")
     agreed_hold(r1, r2, 9)
-    config(r1, "configure terminal\nfrr defaults traditional\n")
+    edit_ok(r1, "delete", PROFILE_ROOT + "/profile")
     agreed_hold(r1, r2, 180)

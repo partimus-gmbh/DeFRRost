@@ -175,8 +175,6 @@ After that, this configuration should get reflected to vtysh:
   
   Current configuration:
   !
-  frr version 9.2-dev-MyOwnFRRVersion
-  frr defaults traditional
   hostname bullseye
   !
   router isis testnet

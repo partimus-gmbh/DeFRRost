@@ -28,4 +28,12 @@
    lock by Pcep: refused: the daemon takes its configuration from mgmtd only
 == the restriction lifted
    whole commit by gRPC: ok, running changed
+== a model-driven module
+   whole commit by None: ok, running changed
+   whole commit by CLI: ok, running changed
+   whole commit by MGMT Backend: ok, running changed
+   whole commit by gRPC: validation: frr-defaults is model-driven, mgmtd configures it, running unchanged
+   phased commit by gRPC: validation: frr-defaults is model-driven, mgmtd configures it, running unchanged
+   whole commit by Sysrepo: validation: frr-defaults is model-driven, mgmtd configures it, running unchanged
+   whole commit by Pcep: validation: frr-defaults is model-driven, mgmtd configures it, running unchanged
 end.

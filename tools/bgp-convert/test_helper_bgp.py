@@ -220,15 +220,7 @@ def yang_error(doc):
     paths = []
     for d in [YANG, os.path.join(YANG, "ietf")] + _extra_dirs():
         paths += ["-p", d]
-    mods = [
-        os.path.join(YANG, m)
-        for m in (
-            "frr-bgp.yang",
-            "frr-services.yang",
-            "frr-route-map.yang",
-            "frr-filter.yang",
-        )
-    ]
+    mods = model.module_files(doc, [YANG, os.path.join(YANG, "ietf")])
     with tempfile.NamedTemporaryFile("w", suffix=".json") as tmp:
         json.dump(doc, tmp)
         tmp.flush()

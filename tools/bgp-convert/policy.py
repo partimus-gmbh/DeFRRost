@@ -15,7 +15,6 @@ takes route-maps and lists from mgmtd: its file loses their text.
 
 import functools
 import ipaddress
-import json
 import os
 import re
 
@@ -39,7 +38,6 @@ UNDEFINED = (
     "names %s %s that the router does not define "
     "(classic denies the routes, the model refuses the reference)"
 )
-SECTION_PARSE = "the YANG section does not parse"
 NOT_APPLIED = "route-map %s entry %d: %s is not applied by a %s binding"
 ORDER = (
     "%s: route-map %s entry %d: the model runs this set before %s, classic "
@@ -827,12 +825,12 @@ def _section(res, text, lineno):
     line lineno, to res: one object of a name defined in the text and the
     section alike."""
     rest = text.splitlines()[lineno:]
-    if lineno > len(text.splitlines()) or not "".join(rest).strip():
+    if lineno > len(text.splitlines()):
         return
     try:
-        doc = json.loads("\n".join(rest))
-    except ValueError as err:
-        res.refusals.append((lineno, classic.DIVIDER, "%s: %s" % (SECTION_PARSE, err)))
+        doc = classic.section_data("\n".join(rest), lineno)
+    except classic.SectionError as err:
+        res.refusals.append((lineno, classic.DIVIDER, str(err)))
         return
     for key, obj in objects_of_modules(doc).items():
         obj.path, obj.lineno = res.path, lineno
