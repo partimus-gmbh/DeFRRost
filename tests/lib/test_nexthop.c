@@ -331,6 +331,59 @@ static void test_tunnel_src(void)
 	nexthop_free(nh2);
 }
 
+/*
+ * The VRF the owner named for an EVPN nexthop: a nexthop that differs from
+ * another only in it resolves from another VRF, so it is a different one
+ * for every comparison and for the hash, and a copy keeps it. zebra moving
+ * the nexthop onto a device of another VRF (vrf_id) does not change it.
+ */
+static void test_named_vrf(void)
+{
+	struct nexthop *nh1 = evpn_nexthop();
+	struct nexthop *nh2 = evpn_nexthop();
+	struct nexthop *copy;
+	char buf[128];
+
+	/* both named the default VRF */
+	assert_distinct(nh1, nh2, false);
+
+	/* named another VRF */
+	nh1->named_vrf_id = 5;
+	assert_distinct(nh1, nh2, true);
+	nh2->named_vrf_id = 6;
+	assert_distinct(nh1, nh2, true);
+	nh2->named_vrf_id = 5;
+	assert_distinct(nh1, nh2, false);
+
+	/* resolved onto the same device, still named apart */
+	nh1->vrf_id = nh2->vrf_id = VRF_DEFAULT;
+	nh1->ifindex = nh2->ifindex = 48;
+	nh2->named_vrf_id = 6;
+	assert_distinct(nh1, nh2, true);
+
+	/* the copies keep it */
+	copy = nexthop_dup(nh1, NULL);
+	assert_distinct(nh1, copy, false);
+	assert(copy->named_vrf_id == 5);
+	nexthop_free(copy);
+	copy = nexthop_dup_no_recurse(nh2, NULL);
+	assert_distinct(nh2, copy, false);
+	assert(copy->named_vrf_id == 6);
+	nexthop_free(copy);
+
+	/* a lookup by the forwarding fields alone matches whatever was named */
+	assert(nexthop_same_no_labels(nh1, nh2));
+
+	/* JSON names it for an EVPN nexthop zebra moved to another VRF */
+	SET_FLAG(nh1->flags, NEXTHOP_FLAG_EVPN);
+	assert(json_string(nh1, "namedVrf", buf, sizeof(buf)));
+	nh1->vrf_id = 5;
+	assert(!json_string(nh1, "namedVrf", buf, sizeof(buf)));
+
+	nexthop_free(nh1);
+	nexthop_free(nh2);
+}
+
 int main(int argc, char **argv)
 {
 	if (argc >= 2 && !strcmp("-v", argv[1]))
@@ -339,4 +392,6 @@ int main(int argc, char **argv)
 	printf("Simple test passed.\n");
 	test_tunnel_src();
 	printf("Tunnel source test passed.\n");
+	test_named_vrf();
+	printf("Named VRF test passed.\n");
 }

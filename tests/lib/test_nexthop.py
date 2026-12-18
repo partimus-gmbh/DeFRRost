@@ -8,3 +8,4 @@ class TestNexthopIter(frrtest.TestMultiOut):
 
 TestNexthopIter.onesimple("Simple test passed.")
 TestNexthopIter.onesimple("Tunnel source test passed.")
+TestNexthopIter.onesimple("Named VRF test passed.")

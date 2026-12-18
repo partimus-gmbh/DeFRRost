@@ -182,6 +182,17 @@ struct nexthop {
 	struct ipaddr tunnel_src;
 	enum nexthop_tunnel_src_status tunnel_src_status;
 
+	/*
+	 * The VRF the route's owner named for an EVPN nexthop, as it sent it.
+	 * zebra may resolve the nexthop onto a VXLAN device of another VRF and
+	 * then rewrites vrf_id and ifindex; this keeps what it was asked, so
+	 * every resolution starts from the request and not from an earlier
+	 * answer. Identity like vrf_id: compared, hashed and copied. zebra
+	 * fills it when it reads the nexthop from ZAPI; VRF_DEFAULT on every
+	 * nexthop that is not EVPN.
+	 */
+	vrf_id_t named_vrf_id;
+
 	/* Count and index of corresponding backup nexthop(s) in a backup list;
 	 * only meaningful if the HAS_BACKUP flag is set.
 	 */

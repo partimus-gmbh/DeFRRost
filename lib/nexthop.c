@@ -170,6 +170,14 @@ static int _nexthop_tunnel_src_cmp(const struct nexthop *nh1, const struct nexth
 	return ipaddr_cmp(&nh1->tunnel_src, &nh2->tunnel_src);
 }
 
+/* The VRF the owner named: a nexthop resolves from it, so it is identity */
+static int _nexthop_named_vrf_cmp(const struct nexthop *nh1, const struct nexthop *nh2)
+{
+	if (nh1->named_vrf_id == nh2->named_vrf_id)
+		return 0;
+	return nh1->named_vrf_id < nh2->named_vrf_id ? -1 : 1;
+}
+
 static int _nexthop_cmp_no_labels(const struct nexthop *next1,
 				  const struct nexthop *next2, bool use_weight, bool use_ifindex)
 {
@@ -308,6 +316,10 @@ static int nexthop_cmp_internal(const struct nexthop *next1,
 	if (ret != 0)
 		return ret;
 
+	ret = _nexthop_named_vrf_cmp(next1, next2);
+	if (ret != 0)
+		return ret;
+
 	ret = _nexthop_srv6_cmp(next1, next2);
 
 	return ret;
@@ -403,6 +415,10 @@ int nexthop_cmp_basic(const struct nexthop *nh1,
 		goto done;
 
 	ret = _nexthop_tunnel_src_cmp(nh1, nh2);
+	if (ret != 0)
+		return ret;
+
+	ret = _nexthop_named_vrf_cmp(nh1, nh2);
 	if (ret != 0)
 		return ret;
 
@@ -952,6 +968,9 @@ uint32_t nexthop_hash(const struct nexthop *nexthop)
 		key = jhash_2words(nexthop->tunnel_src_status, ipaddr_hash(&nexthop->tunnel_src),
 				   key);
 
+	if (nexthop->named_vrf_id != VRF_DEFAULT)
+		key = jhash_1word(nexthop->named_vrf_id, key);
+
 	/* Include backup nexthops, if present */
 	if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_HAS_BACKUP)) {
 		int backups = nexthop->backup_num;
@@ -1019,6 +1038,7 @@ void nexthop_copy_no_recurse(struct nexthop *copy,
 	memcpy(&copy->rmac, &nexthop->rmac, sizeof(nexthop->rmac));
 	copy->tunnel_src = nexthop->tunnel_src;
 	copy->tunnel_src_status = nexthop->tunnel_src_status;
+	copy->named_vrf_id = nexthop->named_vrf_id;
 	copy->rparent = rparent;
 	if (nexthop->nh_label)
 		nexthop_add_labels(copy, nexthop->nh_label_type,
@@ -1486,6 +1506,11 @@ void nexthop_json_helper(json_object *json_nexthop, const struct nexthop *nextho
 
 		json_object_object_add(json_nexthop, "labels", json_labels);
 	}
+
+	if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_EVPN) &&
+	    nexthop->named_vrf_id != nexthop->vrf_id)
+		json_object_string_add(json_nexthop, "namedVrf",
+				       vrf_id_to_name(nexthop->named_vrf_id));
 
 	if (nexthop->tunnel_src_status != NEXTHOP_TUNNEL_SRC_NONE) {
 		if (nexthop->tunnel_src_status == NEXTHOP_TUNNEL_SRC_SET)
