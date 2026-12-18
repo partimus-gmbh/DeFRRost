@@ -391,6 +391,8 @@ zebra/zebra_fpm_conf.c
 zebra/zebra_fpm_conf.h
 zebra/zebra_pw_name.c
 zebra/zebra_pw_name.h
+zebra/zebra_rib_update.c
+zebra/zebra_rib_update.h
 zebra/zebra_router_model.c
 zebra/zebra_router_model.h
 zebra/zebra_router_nb.c
