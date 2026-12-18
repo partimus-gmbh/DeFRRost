@@ -734,15 +734,44 @@ void vtysh_config_scope(const char *daemon)
  * configuration: once all of it applied, the load says so to mgmtd.
  */
 /*
+ * The input of a load, read once before vtysh forks: every vtysh reads
+ * the same bytes, also from a pipe, and nothing is sent of a file that
+ * could not be read whole.
+ */
+struct vtysh_input {
+	char *data;
+	size_t len;
+};
+
+/*
+ * The YANG section into the capture of mgmtd's share: its divider is line
+ * section of the input, confp the input's stream at the section's start.
+ */
+static void vtysh_read_capture_section(struct vtysh_load_capture *capture,
+				       const struct vtysh_input *in, FILE *confp, int section,
+				       const char *divider)
+{
+	long off = ftell(confp);
+
+	if (off < 0 || (size_t)off > in->len) {
+		vtysh_load_capture_incomplete(capture);
+		return;
+	}
+	vtysh_load_capture_file_section(capture, section, divider, in->data + off, in->len - off);
+}
+
+/*
  * The load of a file in lvty, between vtysh_load_begin() and
  * vtysh_load_finish(). A load that stopped returns early: nothing more of
  * it goes out, neither the end marker (it asks for the commit) nor end.
  */
-static int vtysh_read_load(struct vty *lvty, FILE *confp, bool dry_run, const char *path,
+static int vtysh_read_load(struct vty *lvty, const struct vtysh_input *in, FILE *confp,
+			   struct vtysh_load_capture *capture, bool dry_run, const char *path,
 			   bool replace_section)
 {
 	int ret, saved_ret = CMD_SUCCESS;
-	bool section, replace;
+	int section;
+	bool replace;
 	bool text_committed = true;
 	unsigned int tries = 0;
 
@@ -779,11 +808,13 @@ static int vtysh_read_load(struct vty *lvty, FILE *confp, bool dry_run, const ch
 		vtysh_execute_no_pager("XFRR_start_configuration");
 
 	/* Execute configuration file. */
-	ret = vtysh_config_from_file(lvty, confp, &section, &replace);
+	ret = vtysh_config_from_file(lvty, confp, capture, &section, &replace);
 	if (ret != CMD_SUCCESS)
 		saved_ret = ret;
 	if (vtysh_load_stopped())
 		return CMD_WARNING_CONFIG_FAILED;
+	if (capture && section)
+		vtysh_read_capture_section(capture, in, confp, section, lvty->buf);
 
 	/*
 	 * The end marker commits what waits of the text part, and fails when
@@ -846,10 +877,35 @@ static int vtysh_read_load(struct vty *lvty, FILE *confp, bool dry_run, const ch
 	return saved_ret;
 }
 
-static int vtysh_read_file(FILE *confp, bool dry_run, const char *path, bool replace_section)
+/*
+ * Whether this vtysh captures mgmtd's share of the load: it has mgmtd in
+ * its load (the one without a fork, or mgmtd's forked child), mgmtd is
+ * connected, and it is no dry run.
+ */
+static bool vtysh_read_captures(bool dry_run)
+{
+	if (dry_run || !yang_section_owner())
+		return false;
+	for (unsigned int i = 0; i < vtysh_client_count; i++)
+		if (vtysh_client[i].flag == VTYSH_MGMTD)
+			return vtysh_client[i].fd >= 0;
+	return false;
+}
+
+static int vtysh_read_file(const struct vtysh_input *in, FILE *confp, bool dry_run,
+			   const char *path, bool replace_section)
 {
 	struct vty *lvty;
 	int ret;
+	bool captures = vtysh_read_captures(dry_run);
+	struct vtysh_load_capture capture;
+
+	/*
+	 * mgmtd's share of the file is captured into the payload of a load
+	 * request (vtysh/vtysh_load.h). The request is not sent: mgmtd takes
+	 * its lines as they are delivered.
+	 */
+	vtysh_load_capture_init(&capture);
 
 	lvty = vty_new();
 	lvty->wfd = STDERR_FILENO;
@@ -857,26 +913,23 @@ static int vtysh_read_file(FILE *confp, bool dry_run, const char *path, bool rep
 	lvty->node = CONFIG_NODE;
 
 	vtysh_load_begin();
-	ret = vtysh_read_load(lvty, confp, dry_run, path, replace_section);
-	/* a load that stopped fails, and leaves no daemon holding state of it */
-	if (vtysh_load_stopped())
+	ret = vtysh_read_load(lvty, in, confp, captures ? &capture : NULL, dry_run, path,
+			      replace_section);
+	/*
+	 * a load that stopped fails, leaves no daemon holding state of it and
+	 * no capture that looks complete
+	 */
+	if (vtysh_load_stopped()) {
 		ret = CMD_WARNING_CONFIG_FAILED;
+		vtysh_load_capture_incomplete(&capture);
+	}
 	vtysh_load_finish();
 
 	vty_close(lvty);
+	vtysh_load_capture_free(&capture);
 
 	return ret;
 }
-
-/*
- * The input of a load, read once before vtysh forks: every vtysh reads
- * the same bytes, also from a pipe, and nothing is sent of a file that
- * could not be read whole.
- */
-struct vtysh_input {
-	char *data;
-	size_t len;
-};
 
 /* CMD_SUCCESS, CMD_ERR_NO_FILE when the file does not open, else CMD_WARNING_CONFIG_FAILED */
 static int vtysh_input_read(const char *path, struct vtysh_input *in)
@@ -968,7 +1021,7 @@ static int vtysh_read_config(const char *config_file_path, const struct vtysh_in
 	save = vtysh_add_timestamp;
 	vtysh_add_timestamp = false;
 
-	ret = vtysh_read_file(confp, dry_run, config_file_path, replace_section);
+	ret = vtysh_read_file(in, confp, dry_run, config_file_path, replace_section);
 	fclose(confp);
 
 	vtysh_add_timestamp = save;

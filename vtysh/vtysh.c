@@ -46,6 +46,7 @@
 #include "model_driven.h"
 #include "vtysh/vtysh_mdcli.h"
 #include "vtysh/vtysh_deliver.h"
+#include "vtysh/vtysh_load.h"
 
 DEFINE_MTYPE_STATIC(MVTYSH, VTYSH_CMD, "Vtysh cmd copy");
 
@@ -1461,11 +1462,46 @@ static bool vtysh_file_rest(FILE *fp)
 	return rest;
 }
 
-/* Configuration make from file. The text ends at the line of the YANG
- * section, *section then says that fp is at the section's first line and
- * *replace whether the line asks for replacement.
+/* The registered parent of each node, for the capture of mgmtd's share */
+static const enum node_type *vtysh_node_parents(void)
+{
+	static enum node_type parent[NODE_TYPE_MAX];
+	static bool built;
+	struct cmd_node *cnode;
+
+	if (built)
+		return parent;
+	for (unsigned int n = 0; n < NODE_TYPE_MAX; n++) {
+		cnode = n > CONFIG_NODE && n < vector_active(cmdvec) ? vector_slot(cmdvec, n)
+								     : NULL;
+		parent[n] = cnode ? cnode->parent_node : CONFIG_NODE;
+	}
+	built = true;
+	return parent;
+}
+
+/*
+ * A line of the file into the capture of mgmtd's share, when the load has
+ * one: as the parser took it, the node it matched in and vtysh's node after
+ * it.
  */
-int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *replace)
+static void vtysh_file_capture(struct vtysh_load_capture *capture, int lineno, const char *line,
+			       enum vtysh_load_line kind, enum node_type match,
+			       enum node_type after)
+{
+	if (capture)
+		vtysh_load_capture_file_line(capture, vtysh_node_parents(), lineno, line, kind,
+					     match, after);
+}
+
+/* Configuration make from file. The text ends at the line of the YANG
+ * section, *section is then its line number (else 0), fp is at the
+ * section's first line and *replace says whether the line asks for
+ * replacement. capture: mgmtd's share of the text goes into it, NULL when
+ * the load has no capture.
+ */
+int vtysh_config_from_file(struct vty *vty, FILE *fp, struct vtysh_load_capture *capture,
+			   int *section, bool *replace)
 {
 	int ret;
 	const struct cmd_element *cmd;
@@ -1476,17 +1512,20 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *repla
 	char *vty_buf_trimmed = NULL;
 	bool read_ends = false;
 
-	*section = false;
+	*section = 0;
 	*replace = false;
 	/* a load that stopped, at a line or at any write before it, takes no more */
 	while (!read_ends && !vtysh_load_stopped() && fgets(vty->buf, VTY_BUFSIZ, fp)) {
+		enum vtysh_load_line kind = VTYSH_LOAD_LINE_OTHER;
+		enum node_type match = vty->node;
+
 		lineno++;
 
 		strlcpy(vty_buf_copy, vty->buf, VTY_BUFSIZ);
 		vty_buf_trimmed = trim(vty_buf_copy);
 
 		if (yang_config_section_is_divider(vty->buf, replace)) {
-			*section = true;
+			*section = lineno;
 			break;
 		}
 
@@ -1495,8 +1534,10 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *repla
 		 * appropriate, otherwise we never execute
 		 * XFRR_end_configuration, and start/end markers do not work.
 		 */
-		if (strmatch(vty_buf_trimmed, "end"))
+		if (strmatch(vty_buf_trimmed, "end")) {
+			vtysh_file_capture(capture, lineno, vty->buf, kind, match, match);
 			continue;
+		}
 
 		ret = command_config_read_one_line(vty, &cmd, lineno, 1);
 
@@ -1514,17 +1555,20 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *repla
 				"line %d: %% Ambiguous command[%d]: %s\n",
 				lineno, vty->node, vty->buf);
 			retcode = CMD_ERR_AMBIGUOUS;
+			kind = VTYSH_LOAD_LINE_UNMATCHED;
 			break;
 		case CMD_ERR_NO_MATCH:
 			fprintf(stderr, "line %d: %% Unknown command[%d]: %s",
 				lineno, vty->node, vty->buf);
 			retcode = CMD_ERR_NO_MATCH;
+			kind = VTYSH_LOAD_LINE_UNMATCHED;
 			break;
 		case CMD_ERR_INCOMPLETE:
 			fprintf(stderr,
 				"line %d: %% Command incomplete[%d]: %s\n",
 				lineno, vty->node, vty->buf);
 			retcode = CMD_ERR_INCOMPLETE;
+			kind = VTYSH_LOAD_LINE_UNMATCHED;
 			break;
 		case CMD_SUCCESS_DAEMON: {
 			struct vtysh_line l;
@@ -1536,6 +1580,7 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *repla
 			 * daemon we shouldn't stop talking to the other daemons
 			 * for the particular command.
 			 */
+			match = vty->node;
 			vtysh_line_prepare(&l, VTYSH_DELIVER_FILE, cmd, vty->buf, vty->node,
 					   lineno);
 			/*
@@ -1550,6 +1595,8 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *repla
 						"line %d: %s ends the read, the lines behind it are not read\n",
 						lineno, vty_buf_trimmed);
 					retcode = CMD_WARNING_CONFIG_FAILED;
+					if (capture)
+						vtysh_load_capture_incomplete(capture);
 				}
 				break;
 			}
@@ -1557,8 +1604,11 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *repla
 			if (l.out.failed)
 				retcode = l.status;
 			vtysh_line_follow(&l, cmd, vty);
+			if (cmd->daemon & VTYSH_MGMTD)
+				kind = VTYSH_LOAD_LINE_MGMTD;
 		}
 		}
+		vtysh_file_capture(capture, lineno, vty->buf, kind, match, vty->node);
 	}
 	/*
 	 * fgets() ends the loop on a read error as at the end of the file.
@@ -1572,7 +1622,12 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *repla
 		fprintf(stderr, "%% Could not read the configuration file after line %d: %s\n",
 			lineno, safe_strerror(errno));
 		retcode = CMD_WARNING_CONFIG_FAILED;
+		if (capture)
+			vtysh_load_capture_incomplete(capture);
 	}
+	/* a load that stopped refuses its capture (vtysh_read_file()) */
+	if (capture && !vtysh_load_stopped())
+		vtysh_load_capture_end(capture, vtysh_node_parents());
 
 	XFREE(MTYPE_VTYSH_CMD, vty_buf_copy);
 

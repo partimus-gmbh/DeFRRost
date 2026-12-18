@@ -116,7 +116,9 @@ char *vtysh_prompt(void);
 
 void vtysh_config_write(void);
 
-int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *replace);
+struct vtysh_load_capture;
+int vtysh_config_from_file(struct vty *vty, FILE *fp, struct vtysh_load_capture *capture,
+			   int *section, bool *replace);
 
 /*
  * A load of a file: its recipients are the connections open at

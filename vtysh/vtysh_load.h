@@ -49,6 +49,8 @@ struct vtysh_load_capture {
 	unsigned long last;  /* the number of the last line read */
 	bool refused;	     /* a line could not be captured: the load is not sent */
 	bool ended, section; /* the end's exits, the section are in */
+	char *text;	     /* a line of the file reader without its LF */
+	size_t text_cap;
 };
 
 extern void vtysh_load_capture_init(struct vtysh_load_capture *c);

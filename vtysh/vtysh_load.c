@@ -20,6 +20,7 @@ void vtysh_load_capture_init(struct vtysh_load_capture *c)
 void vtysh_load_capture_free(struct vtysh_load_capture *c)
 {
 	XFREE(MTYPE_TMP, c->buf);
+	XFREE(MTYPE_TMP, c->text);
 	vtysh_load_capture_init(c);
 }
 
@@ -109,21 +110,64 @@ bool vtysh_load_capture_section(struct vtysh_load_capture *c, unsigned long numb
 	return true;
 }
 
+/*
+ * The effect of a line of mgmtd's that matched in node match, from vtysh's
+ * node after the line (after vtysh's handler ran): STAYS when that is
+ * match, LEAVES when it is match's parent, else ENTERS it. The capture
+ * follows the parser: mgmtd's text is in vtysh's node after each line.
+ */
+static enum vtysh_node_effect vtysh_node_effect(const enum node_type *parent, enum node_type match,
+						enum node_type after)
+{
+	if (after == match)
+		return VTYSH_NODE_STAYS;
+	if (match > CONFIG_NODE && match < NODE_TYPE_MAX && after == parent[match])
+		return VTYSH_NODE_LEAVES;
+	return VTYSH_NODE_ENTERS;
+}
+
+/* The line without the one LF it was read with, in a buffer of the capture's */
+static const char *file_text(struct vtysh_load_capture *c, const char *line)
+{
+	size_t len = strlen(line);
+
+	if (len && line[len - 1] == '\n')
+		len--;
+	if (len + 1 > c->text_cap) {
+		c->text_cap = len + 1;
+		c->text = XREALLOC(MTYPE_TMP, c->text, c->text_cap);
+	}
+	memcpy(c->text, line, len);
+	c->text[len] = '\0';
+	return c->text;
+}
+
 bool vtysh_load_capture_file_line(struct vtysh_load_capture *c, const enum node_type *parent,
 				  unsigned long number, const char *line, enum vtysh_load_line kind,
 				  enum node_type match, enum node_type after)
 {
-	return true;
+	vtysh_load_capture_read(c, number);
+	switch (kind) {
+	case VTYSH_LOAD_LINE_OTHER:
+		break;
+	case VTYSH_LOAD_LINE_MGMTD:
+		return vtysh_load_capture_line(c, parent, number, file_text(c, line), match,
+					       vtysh_node_effect(parent, match, after), after);
+	case VTYSH_LOAD_LINE_UNMATCHED:
+		return refuse(c);
+	}
+	return !c->refused;
 }
 
 bool vtysh_load_capture_file_section(struct vtysh_load_capture *c, unsigned long number,
 				     const char *line, const char *section, size_t len)
 {
-	return true;
+	return vtysh_load_capture_section(c, number, file_text(c, line), section, len);
 }
 
 void vtysh_load_capture_incomplete(struct vtysh_load_capture *c)
 {
+	c->refused = true;
 }
 
 enum vtysh_load_result vtysh_load_result(bool submitted, const char *answer)
