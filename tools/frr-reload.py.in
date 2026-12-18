@@ -399,24 +399,6 @@ def text_delivery(daemon):
     return [VTYSH_DELIVER_NOT_MGMTD]
 
 
-def refuse_backends_not_in_sync(vtysh):
-    """A held or not-in-sync backend keeps what it held before mgmtd started
-    and takes no change until the complete configuration is loaded
-    (`vtysh -b`), a sending one is being given running now: a reload would
-    change running, not the backend, so it is refused until every backend
-    is in sync. So is a reload when mgmtd's status does not parse."""
-    try:
-        text = vtysh("show mgmt backend-adapter all json")
-    except VtyshException:
-        text = None
-    decision = stage_decision(STAGE_READ, *sync_result(parse_backend_sync(text)))
-    if decision.end is None:
-        return
-    print(decision.say, file=sys.stderr)
-    log.error(decision.say)
-    sys.exit(decision.end)
-
-
 def unique_members(pairs):
     """A JSON object whose members have unique names: Python would keep the
     last of two, libyang refuses them."""
@@ -654,6 +636,28 @@ class Vtysh(object):
             sys.stderr.write(err)
             sys.stderr.flush()
         return out
+
+    def with_options(self, options):
+        "A Vtysh whose every call has options as well."
+        other = Vtysh.__new__(Vtysh)
+        other.__dict__.update(self.__dict__)
+        other.common_args = self.common_args + list(options)
+        return other
+
+    def run_file(self, options, filename):
+        """vtysh's (exit code, output) of options with -f filename. The code
+        is vtysh's answer: it is neither checked nor raised. A vtysh that
+        does not start submitted nothing: 1."""
+        try:
+            child = self._call(
+                list(options) + ["-f", filename],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+        except OSError as e:
+            return 1, "vtysh did not start: %s" % e
+        stdout, _ = child.communicate()
+        return child.returncode, (stdout or b"").decode("UTF-8", errors="replace")
 
     def is_config_available(self):
         """
@@ -2194,22 +2198,21 @@ def yang_section_refused(newconf, daemon):
 
 
 def load_config(what, load, *args):
-    """Load a configuration or end the run. A delta is computed only from
-    configurations that loaded: against a Config that stayed empty every
-    running line is a line to delete and the model-driven configuration is
-    replaced with {}."""
+    """Load a configuration, or raise VtyshException. A delta is computed
+    only from configurations that loaded: against a Config that stayed
+    empty every running line is a line to delete and the model-driven
+    configuration is replaced with {}."""
     try:
         load(*args)
     except VtyshException as e:
-        log.error("vtysh failed to process %s: %s", what, e)
-        sys.exit(1)
+        raise VtyshException("vtysh failed to process %s: %s" % (what, e))
 
 
 def load_running(vtysh, args):
     """The running configuration: of --input for --test, of show
-    running-config otherwise. The run ends when it does not load, and when
-    its YANG section is no configuration, which nothing can be compared
-    with."""
+    running-config otherwise. VtyshException when it does not load, and
+    when its YANG section is no configuration, which nothing can be
+    compared with."""
     running = Config(vtysh)
     if args.test and args.input:
         what = "the running configuration %s" % args.input
@@ -2219,8 +2222,9 @@ def load_running(vtysh, args):
         load_config(what, running.load_from_show_running, args.daemon)
     section = running.yang_section
     if yang_section_handled(args.daemon) and section and section.error:
-        log.error("The YANG section of %s is no configuration: %s", what, section.error)
-        sys.exit(1)
+        raise VtyshException(
+            "The YANG section of %s is no configuration: %s" % (what, section.error)
+        )
     return running
 
 
@@ -2826,20 +2830,21 @@ def exec_delete_lines(vtysh, rundir, entries):
     return exec_success
 
 
-def apply_reload(vtysh, args, newconf):
-    """Make running the configuration newconf: its text in two passes of
-    deletes and adds, then its YANG section. A text stage that fails does
-    not stop the text stages after it, but the YANG section is not sent
-    after it. True when every step succeeded. A failure of vtysh that no
-    step handles, or of a file of the run, raises (VtyshException,
+def apply_text(vtysh, deliver, args, newconf):
+    """Make running the text of newconf: two passes of deletes and adds,
+    read through vtysh and sent through deliver (a Vtysh with the
+    text_delivery() options). A part that fails does not stop the parts
+    after it. What failed and was not recovered, in order: each part and
+    what vtysh said of it, [] when every part succeeded. A failure of vtysh
+    that no part handles, or of a file of the run, raises (VtyshException,
     OSError)."""
-    # the text stages that failed and were not recovered, in order
     failed = []
     lines_to_configure = []
 
-    def stage_failed(stage):
+    def stage_failed(stage, said=()):
         if stage not in failed:
             failed.append(stage)
+        failed.extend(line for line in said if line not in failed)
 
     log.debug(f"New Frr Config\n{newconf.get_lines()}")
 
@@ -2972,7 +2977,7 @@ def apply_reload(vtysh, args, newconf):
             # with token trimming so a "picky" no still gets applied.
             if batch_lines_to_del:
                 exc = write_and_exec_batch_deletes(
-                    vtysh, args.rundir, batch_lines_to_del
+                    deliver, args.rundir, batch_lines_to_del
                 )
                 if exc is not None:
                     log.warning(
@@ -2980,14 +2985,14 @@ def apply_reload(vtysh, args, newconf):
                         "delete:\n%s" % (exc,)
                     )
                     for ctx_keys, line in batch_lines_to_del:
-                        if not delete_line_with_vtysh(vtysh, ctx_keys, line):
+                        if not delete_line_with_vtysh(deliver, ctx_keys, line):
                             stage_failed("the deletes")
 
             # Apply the remaining deletes as one ordered vtysh -f file,
             # retrying only the lines vtysh rejected per line (see
             # exec_delete_lines). This includes "router bgp ... vrf NAME",
             # which delete_move_lines() pushes to the end of lines_to_del.
-            if not exec_delete_lines(vtysh, args.rundir, lines_to_del):
+            if not exec_delete_lines(deliver, args.rundir, lines_to_del):
                 stage_failed("the deletes")
 
             # "no interface NAME" and "no vrf NAME" last, as their own
@@ -2995,14 +3000,14 @@ def apply_reload(vtysh, args, newconf):
             # not roll back the deletes above. On failure, retry one by
             # one so one refused entry does not keep the rest configured.
             if entry_batch:
-                exc = write_and_exec_batch_deletes(vtysh, args.rundir, entry_batch)
+                exc = write_and_exec_batch_deletes(deliver, args.rundir, entry_batch)
                 if exc is not None:
                     log.warning(
                         "batch delete failed, falling back to "
                         "per-line delete:\n%s" % (exc,)
                     )
                     for ctx_keys, line in entry_batch:
-                        if not delete_line_with_vtysh(vtysh, ctx_keys, line):
+                        if not delete_line_with_vtysh(deliver, ctx_keys, line):
                             stage_failed("the deletes of interfaces and VRFs")
             timing_print(
                 "pass %d apply deletes (vtysh -f): %.3fs (%d commands)"
@@ -3036,64 +3041,99 @@ def apply_reload(vtysh, args, newconf):
                     args.rundir, "reload-", file_text(lines_to_configure)
                 ) as filename:
                     try:
-                        vtysh.exec_file(filename)
+                        deliver.exec_file(filename)
                     except VtyshException as e:
                         log.warning(f"frr-reload.py failed due to\n{e}")
-                        stage_failed("the adds of pass %d" % (x + 1))
+                        said = said_lines((e.stderr or "") + (e.stdout or ""))
+                        stage_failed("the adds of pass %d" % (x + 1), said[:10])
             timing_print(
                 "pass %d apply adds (vtysh -f): %.3fs (%d commands)"
                 % (x, time.monotonic() - t0, len(add_entries))
             )
 
-    # A YANG section after a text stage that failed would make half of
-    # the file running: the reload fails here, the model-driven
-    # configuration stays as it was and the section is kept next to the
-    # file.
-    if failed:
-        log.error("The reload failed in %s", ", ".join(failed))
-        if yang_section_handled(args.daemon):
-            log.error(
-                "The YANG section of %s is not sent after a failed text stage, "
-                "the model-driven configuration stays as it was",
-                args.filename,
+    for stage in failed:
+        log.error("The text of the file failed: %s", stage)
+    return failed
+
+
+def run_reload_of_file(vtysh, args):
+    """Reload args.filename through the stages of a reload (run_reload())
+    and give the exit code. The file is read once, into a copy that every
+    stage reads: a change of the file during the run changes nothing."""
+    state = {"copy": None, "newconf": None}
+
+    def status():
+        try:
+            return vtysh("show mgmt backend-adapter all json")
+        except VtyshException:
+            return None
+
+    def read():
+        # A held or not-in-sync backend keeps what it held before mgmtd
+        # started and takes no change until the complete configuration is
+        # loaded (`vtysh -b`), a sending one is being given running now: a
+        # reload would change running, not the backend.
+        result, names = sync_result(parse_backend_sync(status()))
+        if result != RESULT_OK:
+            return result, names
+        try:
+            if not vtysh.is_config_available():
+                return RESULT_FAILED, ["the configuration is locked"]
+            fd, state["copy"] = tempfile.mkstemp(
+                prefix="reload-file-", suffix=".conf", dir=args.rundir
             )
-            if newconf.yang_section:
-                save_rejected_yang_section(args.filename, newconf.yang_section)
-        return False
+            with os.fdopen(fd, "wb") as out, open(args.filename, "rb") as src:
+                out.write(src.read())
+            newconf = Config(vtysh)
+            load_config("new configuration", newconf.load_from_file, state["copy"])
+        except (VtyshException, OSError) as e:
+            return RESULT_FAILED, said_lines(str(e))
+        state["newconf"] = newconf
+        return RESULT_OK, []
 
-    # The YANG section replaces the configuration of all its modules
-    # in one commit when vtysh loads it (vtysh_yang_section_load()), as
-    # the file has it.
-    reload_ok = True
-    running = load_running(vtysh, args)
-    refused = yang_section_refused(newconf, args.daemon)
-    if refused:
-        log.error("The YANG section of %s is not loaded: %s", args.filename, refused)
-        save_rejected_yang_section(args.filename, newconf.yang_section)
-        reload_ok = False
-    elif yang_section_changed(newconf, running, args.daemon) or (
-        newconf.yang_section and yang_section_handled(args.daemon)
-    ):
-        # a section the file has goes to mgmtd even when it equals
-        # running: mgmtd refuses it next to pending MD-CLI changes and
-        # validates it
-        text = YANG_SECTION_REPLACE + "\n" + yang_section_target(newconf)
-        with reload_file(args.rundir, "reload-yang-", text, False) as filename:
-            rejected = filename + ".yang-rejected"
+    def replace():
+        code, output = vtysh.run_file([VTYSH_LOAD_MGMTD_REPLACE], state["copy"])
+        log.info("vtysh %s exited with %s:\n%s", VTYSH_LOAD_MGMTD_REPLACE, code, output)
+        return code, output
+
+    def text():
+        deliver = vtysh.with_options(text_delivery(args.daemon))
+        try:
+            failed = apply_text(vtysh, deliver, args, state["newconf"])
+        except (VtyshException, OSError) as e:
+            return RESULT_FAILED, said_lines(str(e))
+        return (RESULT_FAILED, failed) if failed else (RESULT_OK, [])
+
+    def write():
+        # Make the changes persistent when the file is not the one vtysh
+        # writes, or when asked to
+        target = str(args.confdir + "/frr.conf")
+        if args.overwrite or (not args.daemon and args.filename != target):
             try:
-                vtysh.exec_file(filename)
+                vtysh("write")
             except VtyshException as e:
-                log.warning(f"frr-reload.py failed to load the YANG section\n{e}")
-                # vtysh kept it next to the file it read: move it next
-                # to the operator's file
-                if newconf.yang_section and os.path.exists(rejected):
-                    save_rejected_yang_section(args.filename, newconf.yang_section)
-                reload_ok = False
-            finally:
-                if os.path.exists(rejected):
-                    os.unlink(rejected)
+                return RESULT_FAILED, said_lines(str(e))
+        return RESULT_OK, []
 
-    return reload_ok
+    def say(message):
+        print(message, file=sys.stderr)
+        log.error(message)
+
+    effects = ReloadEffects(
+        read=read,
+        replace=replace,
+        poll=status,
+        now=time.monotonic,
+        sleep=time.sleep,
+        text=text,
+        write=write,
+        say=say,
+    )
+    try:
+        return run_reload(effects, reload_stages(args.daemon))
+    finally:
+        if state["copy"]:
+            os.unlink(state["copy"])
 
 
 if __name__ == "__main__":
@@ -3289,9 +3329,6 @@ if __name__ == "__main__":
 
     vtysh = Vtysh(args.bindir, args.confdir, args.vty_socket, args.pathspace)
 
-    if args.reload:
-        refuse_backends_not_in_sync(vtysh)
-
     # Verify that 'service integrated-vtysh-config' is configured
     if args.pathspace:
         vtysh_filename = args.confdir + "/" + args.pathspace + "/vtysh.conf"
@@ -3316,16 +3353,20 @@ if __name__ == "__main__":
 
     log.info(f'Called via "{args}"')
 
-    # Create a Config object from the config generated by newconf
-    # Both the preview and the reload need a target that loaded
-    newconf = Config(vtysh)
-    load_config("new configuration", newconf.load_from_file, args.filename)
+    if args.reload:
+        sys.exit(run_reload_of_file(vtysh, args))
+
+    # The preview compares the file with running: both must load
+    try:
+        newconf = Config(vtysh)
+        load_config("new configuration", newconf.load_from_file, args.filename)
+        running = load_running(vtysh, args)
+    except VtyshException as e:
+        log.error("%s", e)
+        sys.exit(1)
     reload_ok = True
 
     if args.test:
-        # Create a Config object from the running config
-        running = load_running(vtysh, args)
-
         lines_to_add, lines_to_del = compare_context_objects(newconf, running)
 
         if lines_to_del:
@@ -3398,31 +3439,6 @@ if __name__ == "__main__":
                         indent=2,
                     )
                 )
-
-    elif args.reload:
-        # A failure of vtysh or of a file of the run that no step handles
-        # ends the run with its message, before running is saved
-        try:
-            # We will not be able to do anything, go ahead and exit(1)
-            if not vtysh.is_config_available() or not reload_ok:
-                sys.exit(1)
-
-            reload_ok = apply_reload(vtysh, args, newconf)
-
-            # Make these changes persistent: what every step made running,
-            # never what a failed step left of it
-            target = str(args.confdir + "/frr.conf")
-            if args.overwrite or (not args.daemon and args.filename != target):
-                if reload_ok:
-                    vtysh("write")
-                else:
-                    log.error(
-                        "A step of the reload failed: running is not saved, %s stays as it was",
-                        target,
-                    )
-        except (VtyshException, OSError) as e:
-            log.error("frr-reload.py failed: %s", e)
-            sys.exit(1)
 
     if not reload_ok:
         sys.exit(1)
