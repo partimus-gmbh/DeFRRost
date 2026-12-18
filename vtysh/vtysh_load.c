@@ -172,19 +172,42 @@ void vtysh_load_capture_incomplete(struct vtysh_load_capture *c)
 
 bool vtysh_load_capture_complete(const struct vtysh_load_capture *c)
 {
-	return !c->refused;
+	return c->ended && !c->refused;
 }
 
 enum vtysh_load_pre vtysh_load_pre_next(enum vtysh_load_pre pre, bool dry_run, bool stopped,
 					int status)
 {
-	if (pre >= VTYSH_LOAD_PRE_LINES)
+	switch (pre) {
+	case VTYSH_LOAD_PRE_LINES:
+	case VTYSH_LOAD_PRE_NOT_BEGUN:
+	case VTYSH_LOAD_PRE_COUNT:
 		return pre;
-	if (pre == VTYSH_LOAD_PRE_CONFIGURE && (stopped || status != CMD_SUCCESS))
+	case VTYSH_LOAD_PRE_ENABLE:
+	case VTYSH_LOAD_PRE_AWAIT:
+	case VTYSH_LOAD_PRE_CONFIGURE:
+	case VTYSH_LOAD_PRE_START:
+		break;
+	}
+	/* a stopped load writes nothing more */
+	if (stopped)
 		return VTYSH_LOAD_PRE_NOT_BEGUN;
-	if (pre == VTYSH_LOAD_PRE_START)
-		return VTYSH_LOAD_PRE_LINES;
-	return pre + 1;
+	switch (pre) {
+	case VTYSH_LOAD_PRE_ENABLE:
+		return dry_run ? VTYSH_LOAD_PRE_CONFIGURE : VTYSH_LOAD_PRE_AWAIT;
+	case VTYSH_LOAD_PRE_AWAIT:
+		return VTYSH_LOAD_PRE_CONFIGURE;
+	case VTYSH_LOAD_PRE_CONFIGURE:
+		if (status != CMD_SUCCESS)
+			return VTYSH_LOAD_PRE_NOT_BEGUN;
+		return dry_run ? VTYSH_LOAD_PRE_LINES : VTYSH_LOAD_PRE_START;
+	case VTYSH_LOAD_PRE_START:
+	case VTYSH_LOAD_PRE_LINES:
+	case VTYSH_LOAD_PRE_NOT_BEGUN:
+	case VTYSH_LOAD_PRE_COUNT:
+		break;
+	}
+	return VTYSH_LOAD_PRE_LINES;
 }
 
 enum vtysh_load_result vtysh_load_result(bool submitted, const char *answer)

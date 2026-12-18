@@ -124,8 +124,8 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, struct vtysh_load_capture 
 /*
  * A load of a file: its recipients are the connections open at
  * vtysh_load_begin(). A recipient lost stops it (vtysh_load_stopped():
- * nothing more of it is sent). vtysh_load_finish() leaves no daemon
- * holding state of a load that did not end with its end marker and end.
+ * nothing more of it is sent). vtysh_load_finish() forgets them. A load
+ * is one vtysh process (-b, -f): its end closes what a load left armed.
  */
 extern void vtysh_load_begin(void);
 extern void vtysh_load_finish(void);

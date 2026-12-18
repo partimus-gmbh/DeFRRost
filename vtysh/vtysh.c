@@ -726,15 +726,12 @@ void vtysh_load_begin(void)
 
 void vtysh_load_finish(void)
 {
-	bool held = false;
-
-	/* a load that did not end normally leaves no daemon holding state of it */
-	for (unsigned int i = 0; i < vtysh_client_count; i++)
-		for (struct vtysh_client *vc = &vtysh_client[i]; vc; vc = vc->next)
-			if (vc->fd >= 0 && (vc->armed || vc->cfg_gen))
-				held = true;
-	if (vtysh_load_open && held)
-		vtysh_stop(NULL, 0, NULL, true);
+	/*
+	 * A load is one vtysh process: what a load that did not end normally
+	 * left armed in a daemon ends with the process, which closes every
+	 * connection. Here the load's recipients are forgotten: the commands
+	 * after a load (the shell after vtysh.conf's) go to every daemon.
+	 */
 	for (unsigned int i = 0; i < vtysh_client_count; i++)
 		for (struct vtysh_client *vc = &vtysh_client[i]; vc; vc = vc->next) {
 			vc->load_gen = 0;
@@ -4107,37 +4104,6 @@ DEFUN (vtysh_copy_running_config,
 	return vtysh_write_memory(self, vty, argc, argv);
 }
 
-DEFUN (vtysh_copy_to_running,
-       vtysh_copy_to_running_cmd,
-       "copy FILENAME running-config",
-       "Apply a configuration file\n"
-       "Configuration file to read\n"
-       "Apply to current configuration\n")
-{
-	int ret;
-	const char *fname = argv[1]->arg;
-
-	/*
-	 * A load holds every part of mgmtd's datastores from its start to its
-	 * end. It would wait for this vtysh's own MD-CLI session in the
-	 * exclusive mode, which cannot leave it while the copy runs.
-	 */
-	if (vtysh_mdcli_exclusive()) {
-		vty_out(vty,
-			"%% Refused, this session is in the exclusive mode of the MD-CLI, whose candidate the load would wait for: leave the mode (quit-config) first\n");
-		return CMD_WARNING;
-	}
-
-	/* Don't fork, no dry-run */
-	ret = vtysh_apply_config(fname, false, false, VTYSH_APPLY_MERGE);
-
-	/* Return to enable mode - the 'apply_config' api leaves us up a level */
-	vtysh_execute_no_pager("enable");
-
-	/* the run's exit status is no command's: mgmtd's answer is printed */
-	return ret ? CMD_WARNING_CONFIG_FAILED : CMD_SUCCESS;
-}
-
 DEFUN (vtysh_terminal_paginate,
        vtysh_terminal_paginate_cmd,
        "[no] terminal paginate",
@@ -5569,7 +5535,6 @@ void vtysh_init_vty(void)
 
 	install_element(ENABLE_NODE, &vtysh_show_running_config_cmd);
 	install_element(ENABLE_NODE, &vtysh_copy_running_config_cmd);
-	install_element(ENABLE_NODE, &vtysh_copy_to_running_cmd);
 
 	install_element(ENABLE_NODE, &show_route_map_cmd);
 	install_element(ENABLE_NODE, &show_route_map_unused_cmd);

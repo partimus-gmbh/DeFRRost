@@ -367,8 +367,8 @@ Each loader treats the section as it treats the text:
    so into a daemon they start alone. ``vtysh -d mgmtd`` loads the section.
 
 vtysh hands mgmtd its share of a file, the lines mgmtd takes and the
-section, as one load request: ``vtysh -b``, ``vtysh -f``, ``copy FILE
-running-config`` and ``vtysh --load-mgmtd-replace -f FILE`` all do so. mgmtd
+section, as one load request: ``vtysh -b``, ``vtysh -f`` and ``vtysh
+--load-mgmtd-replace -f FILE`` all do so. mgmtd
 builds the configuration of the request apart from the candidate and commits
 it in one transaction, or refuses it whole: a line it does not take, a
 section that does not parse or names a module that is not model-driven, a
