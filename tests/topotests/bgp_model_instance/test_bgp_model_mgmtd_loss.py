@@ -52,7 +52,6 @@ SERVICES_MODULE = "frr-services:services"
 # the key of the BGP of l3vpn default in bgp_trees()
 BASE_KEY = "l3vpn default"
 CONF = "/etc/frr/frr.conf"
-REJECTED = CONF + ".yang-rejected"
 
 # bgpd's record of its end (EC_BGP_MGMTD_LOST), in two parts
 LOST = "connection to mgmtd is lost"
@@ -737,7 +736,6 @@ exit
     SPLIT_DESCRIPTION,
 )
 SPLIT_BGP = {"autonomous-system": 65001, "default-local-preference": 222}
-SENTINEL = "sentinel, not a section\n"
 
 
 def bgpd_description(router):
@@ -753,21 +751,23 @@ def bgpd_description(router):
 
 def test_a_single_daemon_load_leaves_the_section_to_mgmtd(tgen):
     """vtysh -b -d bgpd, as the service script runs it for one daemon,
-    loads the text part into bgpd and leaves the YANG section and its
-    sidecar alone. vtysh -b -d mgmtd still loads the section."""
+    loads the text part into bgpd and sends mgmtd no load request: mgmtd's
+    tree stays as it was. vtysh -b -d mgmtd still loads the section."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     l3vpn = {"name": "default", BGP_MODULE: SPLIT_BGP}
     section = json.dumps({SERVICES_MODULE: {"l3vpn": [l3vpn]}}) + "\n"
     write_file(r1, CONF, SPLIT_TEXT + "yang-config json\n" + section)
-    write_file(r1, REJECTED, SENTINEL)
+    before = mgmtd_trees(r1).get(BASE_KEY)
+    assert before != SPLIT_BGP, "mgmtd holds the section already: %s" % before
     status, out = vtysh_status(r1, "-b -d bgpd")
     why = "exit status: vtysh -b -d bgpd exited %s\n%s" % (status, out)
     assert status == 0, why
-    kept = r1.cmd_raises("cat " + REJECTED)
-    why = "sidecar: vtysh -b -d bgpd wrote %r into it" % kept
-    assert kept == SENTINEL, why
+    assert "load-answer" not in out, "vtysh -b -d bgpd sent mgmtd a load:\n" + out
+    kept = mgmtd_trees(r1).get(BASE_KEY)
+    why = "section: mgmtd holds %s after vtysh -b -d bgpd, had %s" % (kept, before)
+    assert kept == before, why
     description = bgpd_description(r1)
     why = "text: bgpd holds the description %s, the file has %s" % (
         description,
