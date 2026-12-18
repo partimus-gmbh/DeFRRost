@@ -51,8 +51,7 @@ def timing_print(msg):
 # The line that ends the text configuration. The rest of the file is the
 # configuration of the model-driven YANG modules as one JSON document,
 # which vtysh hands to mgmtd as a whole (vtysh/vtysh_config.c). vtysh -f
-# merges it, unless the divider is followed by "replace": the files a reload
-# hands to vtysh replace with it.
+# merges it, unless the divider is followed by "replace".
 YANG_SECTION_DIVIDER = "yang-config json"
 YANG_SECTION_REPLACE = YANG_SECTION_DIVIDER + " replace"
 
@@ -487,18 +486,13 @@ def unique_members(pairs):
 
 
 class YangSection(object):
-    """The YANG section of a configuration: its text as the file has it, and
-    its data, {} for an empty section. error says why the text is no
-    configuration: mgmtd takes one JSON object or nothing."""
+    """The YANG section of a configuration: its text as the file has it.
+    error says why the text is no configuration (None when it is one):
+    mgmtd takes one JSON object or nothing."""
 
-    def __init__(self, text, replace=False):
+    def __init__(self, text):
         self.text = text
-        # the file's divider asks for replacement
-        self.replace = replace
-        self.data = {}
         self.error = None
-        # the data in the form mgmtd prints running in, None while unknown
-        self.canonical = None
         # JSON's white space only: a form feed is no empty section
         if not text.strip(" \t\n\r"):
             return
@@ -512,46 +506,8 @@ class YangSection(object):
         except ValueError as e:
             self.error = "it is not JSON: %s" % e
             return
-        if isinstance(data, dict):
-            self.data = data
-        else:
+        if not isinstance(data, dict):
             self.error = "it is not a JSON object"
-
-    def canonicalize(self, vtysh):
-        """Have mgmtd parse the section and print it back as it prints
-        running: only the schema tells an identity, which a file may name
-        with or without its module, from a string. Without mgmtd, or for a
-        section it does not parse, the data stay as the file has them, so
-        a comparison finds a difference rather than missing one."""
-        if self.error or not self.data:
-            self.canonical = self.data
-            return
-        fd, path = cli_word_tempfile("frr-reload-yang-")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(self.text)
-            out = vtysh("XFRR_yang_section_canonical " + path)
-            data = json.loads(out)
-            if isinstance(data, dict):
-                self.canonical = data
-        except (VtyshException, ValueError) as e:
-            log.debug("mgmtd gave no canonical form of a YANG section: %s", e)
-        finally:
-            os.unlink(path)
-
-    def compared(self):
-        "The data a comparison takes: the canonical form where known."
-        return self.data if self.canonical is None else self.canonical
-
-
-def cli_word_tempfile(prefix):
-    """A temporary file (fd, path) whose path vtysh takes as one word of a
-    command. vtysh splits a command at whitespace and knows no quotes, so a
-    temporary directory whose path holds whitespace gives way to /tmp."""
-    tmpdir = tempfile.gettempdir()
-    if any(c.isspace() for c in tmpdir):
-        tmpdir = "/tmp"
-    return tempfile.mkstemp(prefix=prefix, dir=tmpdir)
 
 
 @contextmanager
@@ -587,8 +543,7 @@ def split_yang_section(text):
     lines = text.split("\n")
     for i, line in enumerate(lines):
         if line.split() in (YANG_SECTION_DIVIDER.split(), YANG_SECTION_REPLACE.split()):
-            replace = line.split() == YANG_SECTION_REPLACE.split()
-            return "\n".join(lines[:i]), YangSection("\n".join(lines[i + 1 :]), replace)
+            return "\n".join(lines[:i]), YangSection("\n".join(lines[i + 1 :]))
     return text, None
 
 
@@ -1227,8 +1182,6 @@ class Config(object):
         t0 = time.monotonic()
         file_output = self.vtysh.mark_file(filename)
         file_output, self.yang_section = split_yang_section(file_output)
-        if self.yang_section:
-            self.yang_section.canonicalize(self.vtysh)
 
         vrf_context = None
         pim_vrfs = []
@@ -2045,35 +1998,6 @@ def ignore_unconfigurable_lines(lines_to_add, lines_to_del):
 def yang_section_handled(daemon):
     "mgmtd holds the YANG section: a reload of one daemon leaves it alone."
     return not daemon
-
-
-def yang_section_target(newconf):
-    """The text of the YANG section the reload makes running. A reload
-    replaces the configuration with the file's, so a file without a section
-    means no model-driven configuration, an empty one."""
-    return newconf.yang_section.text if newconf.yang_section else "{}\n"
-
-
-def yang_section_changed(newconf, running, daemon):
-    """True when the YANG section the reload makes running differs from the
-    running one. A section that is no configuration changes nothing. The
-    comparison keeps JSON's types: 100.0 is not 100 and true is not 1 to the
-    schema, so such a section goes to mgmtd, which decides."""
-    if not yang_section_handled(daemon):
-        return False
-    new = newconf.yang_section
-    if new and new.error:
-        return False
-    return json_text(new.compared() if new else {}) != json_text(
-        running.yang_section.compared() if running.yang_section else {}
-    )
-
-
-def json_text(data):
-    """JSON data as text to compare: object members sorted, types kept. A
-    value is compared as written: the forms that mean one value are mgmtd's
-    to unify (YangSection.canonicalize())."""
-    return json.dumps(data, sort_keys=True)
 
 
 def yang_section_refused(newconf, daemon):
@@ -3089,11 +3013,6 @@ if __name__ == "__main__":
         "--daemon", help="daemon for which want to replace the config", default=""
     )
     parser.add_argument(
-        "--test-reset",
-        action="store_true",
-        help="Used by topotest to not delete debug or log file commands",
-    )
-    parser.add_argument(
         "--logfmt",
         action="store_true",
         help="Use logfmt as log format",
@@ -3256,49 +3175,26 @@ if __name__ == "__main__":
         lines_to_add, lines_to_del = compare_context_objects(newconf, running)
 
         if lines_to_del:
-            if not args.test_reset:
-                print("\nLines To Delete")
-                print("===============")
+            print("\nLines To Delete")
+            print("===============")
 
             for ctx_keys, line in lines_to_del:
                 if line == "!":
                     continue
 
                 nolines = lines_to_config(ctx_keys, line, True)
-
-                if args.test_reset:
-                    # For topotests the original code stripped the lines, and omitted blank lines
-                    # after, do that here
-                    nolines = [x.strip() for x in nolines]
-                    # For topotests leave these lines in (don't delete them)
-                    # [chopps: why is "log file" more special than other "log" commands?]
-                    nolines = [
-                        x for x in nolines if "debug" not in x and "log file" not in x
-                    ]
-                    if not nolines:
-                        continue
-
                 cmd = "\n".join(nolines)
                 print(cmd)
 
         if lines_to_add:
-            if not args.test_reset:
-                print("\nLines To Add")
-                print("============")
+            print("\nLines To Add")
+            print("============")
 
             for ctx_keys, line in lines_to_add:
                 if line == "!":
                     continue
 
                 lines = lines_to_config(ctx_keys, line, False)
-
-                if args.test_reset:
-                    # For topotests the original code stripped the lines, and omitted blank lines
-                    # after, do that here
-                    lines = [x.strip() for x in lines if x.strip()]
-                    if not lines:
-                        continue
-
                 cmd = "\n".join(lines)
                 print(cmd)
 
@@ -3308,12 +3204,6 @@ if __name__ == "__main__":
             print(msg, file=sys.stderr)
             log.error(msg)
             reload_ok = False
-        elif args.test_reset:
-            # input for vtysh -f, which loads the section behind the
-            # divider and replaces with it: only a changed one
-            if yang_section_changed(newconf, running, args.daemon):
-                print(YANG_SECTION_REPLACE)
-                sys.stdout.write(yang_section_target(newconf))
         elif yang_section_handled(args.daemon):
             print("\n" + PREVIEW_SHARE_REPLACED)
 
