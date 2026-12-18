@@ -235,6 +235,10 @@ def parse_backend_status(text):
     return None, waiting
 
 
+def startup_incomplete(text):
+    raise NotImplementedError
+
+
 def wait_quiet(poll, now, sleep, bound=QUIET_BOUND, interval=QUIET_INTERVAL):
     """Poll the backend status until no backend is held or sending, at most
     bound seconds. None when quiet, else the reason with the last status."""

@@ -303,6 +303,24 @@ def test_parse_backend_status():
         assert error and waiting == [], bad
 
 
+def test_startup_incomplete():
+    def text(state, **kw):
+        d = {"adapters": []}
+        if state is not None:
+            d["startupConfig"] = dict(state=state, **kw)
+        return json.dumps(d)
+
+    assert rt.startup_incomplete(text("complete")) is None
+    assert rt.startup_incomplete(text(None)) is None
+    assert rt.startup_incomplete("garbage") is None
+    assert rt.startup_incomplete(text("load", secondsLeft=42)) == (
+        "mgmtd's startup configuration is not complete: load, 42 s left"
+    )
+    assert rt.startup_incomplete(text("files")) == (
+        "mgmtd's startup configuration is not complete: files"
+    )
+
+
 class Clock:
     def __init__(self):
         self.t = 100.0
@@ -366,9 +384,10 @@ class FakeRouter:
     """The commands of the round trip inside a router: the backend status,
     mgmtd's running (JSON) and write terminal."""
 
-    def __init__(self, quiet=True, write_status=0, running_text=None):
+    def __init__(self, quiet=True, write_status=0, running_text=None, startup=None):
         self.running = copy.deepcopy(RUNNING)
         self.quiet = quiet
+        self.startup = startup
         self.write_status = write_status
         self.running_text = running_text
         self.files = {}
@@ -377,7 +396,10 @@ class FakeRouter:
     def run(self, cmd):
         self.cmds.append(cmd)
         if "backend-adapter" in cmd:
-            return 0, status("sent" if self.quiet else "held"), ""
+            d = json.loads(status("sent" if self.quiet else "held"))
+            if self.startup:
+                d["startupConfig"] = {"state": self.startup}
+            return 0, json.dumps(d), ""
         if "datastore-contents running" in cmd:
             if self.running_text is not None:
                 return 0, self.running_text, ""
@@ -436,6 +458,19 @@ def test_router_not_quiet_does_no_replace():
     assert rec["result"] == "not quiet"
     assert "d0 (held)" in rec["detail"]
     assert rec["status"] is None and router.files == {}
+
+
+def test_router_without_first_load_waits_for_nothing():
+    for startup in ("load", "files"):
+        router = FakeRouter(quiet=False, startup=startup)
+        rec = run_router(router, lambda path: (_ for _ in ()).throw(AssertionError()))
+        assert rec["result"] == "no first load"
+        assert startup in rec["detail"]
+        backend = [c for c in router.cmds if "backend-adapter" in c]
+        assert len(backend) == 1 and len(router.cmds) == 1
+    router = FakeRouter(startup="complete")
+    rec = run_router(router, lambda path: (0, "load-answer committed unchanged"))
+    assert rec["result"] == rt.RESULT_OK
 
 
 def test_router_write_terminal_failed():
