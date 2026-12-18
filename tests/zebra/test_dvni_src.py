@@ -11,13 +11,15 @@ class TestDvniSrc(frrtest.TestMultiOut):
 
 # the cases of test_dvni_src.c, in the order it runs them
 CASES = [
-    "a device found: its local address of the remote's family is the source",
-    "a device found without a local address: active, no source",
+    "the route's VRF's L3VNI offers its device: it wins over every other",
+    "else the L3VNI of the route's VNI lends its device, also to a VRF with an L3VNI",
+    "else the L3VNI of the VRF named for the nexthop, whatever the SVDs",
+    "a device without a local address: active, no source",
     "a local address of the other family: active, no source",
-    "no device found in a VRF with an L3VNI: inactive, the SVDs are not asked",
-    "no device found in a VRF without an L3VNI: the only SVD",
-    "no device found, no L3VNI, no SVD: inactive",
-    "no device found, no L3VNI, several SVDs: inactive, none guessed",
+    "nothing offered in a VRF with an L3VNI: inactive, the SVDs are not asked",
+    "nothing offered in a VRF without an L3VNI: the only SVD",
+    "nothing offered, no L3VNI, no SVD: inactive",
+    "nothing offered, no L3VNI, several SVDs: inactive, none guessed",
     "every combination of the facts follows the rule",
 ]
 

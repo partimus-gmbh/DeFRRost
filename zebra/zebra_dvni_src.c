@@ -21,27 +21,48 @@ static struct dvni_src_outcome dvni_src_inactive(enum nexthop_tunnel_src_status 
 	return outcome;
 }
 
-struct dvni_src_outcome dvni_src_decide(const struct dvni_src_facts *facts)
+/* The device's local address as the source, or why not */
+static enum nexthop_tunnel_src_status dvni_src_status(int local_family, int remote_family)
+{
+	if (local_family == AF_UNSPEC)
+		return NEXTHOP_TUNNEL_SRC_NO_LOCAL_ADDRESS;
+	if (local_family != remote_family)
+		return NEXTHOP_TUNNEL_SRC_FAMILY_MISMATCH;
+	return NEXTHOP_TUNNEL_SRC_SET;
+}
+
+static struct dvni_src_outcome dvni_src_active(enum dvni_device device, int local_family,
+					       int remote_family)
 {
 	struct dvni_src_outcome outcome = {
-		.device = DVNI_DEVICE_FOUND,
+		.device = device,
 		.active = true,
+		.status = dvni_src_status(local_family, remote_family),
 	};
 
-	if (!facts->device_found) {
-		if (facts->vrf_has_l3vni || facts->svd_devices == 0)
-			return dvni_src_inactive(NEXTHOP_TUNNEL_SRC_NO_DEVICE);
-		if (facts->svd_devices > 1)
-			return dvni_src_inactive(NEXTHOP_TUNNEL_SRC_AMBIGUOUS_DEVICE);
-		outcome.device = DVNI_DEVICE_SOLE_SVD;
-	}
-
-	if (facts->local_family == AF_UNSPEC)
-		outcome.status = NEXTHOP_TUNNEL_SRC_NO_LOCAL_ADDRESS;
-	else if (facts->local_family != facts->remote_family)
-		outcome.status = NEXTHOP_TUNNEL_SRC_FAMILY_MISMATCH;
-	else
-		outcome.status = NEXTHOP_TUNNEL_SRC_SET;
-
 	return outcome;
+}
+
+struct dvni_src_outcome dvni_src_decide(const struct dvni_src_facts *facts)
+{
+	const struct {
+		const struct dvni_src_candidate *candidate;
+		enum dvni_device device;
+	} search[] = {
+		{ &facts->vrf_l3vni, DVNI_DEVICE_VRF_L3VNI },
+		{ &facts->label_l3vni, DVNI_DEVICE_LABEL_L3VNI },
+		{ &facts->named_vrf_l3vni, DVNI_DEVICE_NAMED_VRF_L3VNI },
+	};
+
+	for (size_t i = 0; i < array_size(search); i++)
+		if (search[i].candidate->offered)
+			return dvni_src_active(search[i].device, search[i].candidate->local_family,
+					       facts->remote_family);
+
+	if (facts->vrf_has_l3vni || facts->svd_devices == 0)
+		return dvni_src_inactive(NEXTHOP_TUNNEL_SRC_NO_DEVICE);
+	if (facts->svd_devices > 1)
+		return dvni_src_inactive(NEXTHOP_TUNNEL_SRC_AMBIGUOUS_DEVICE);
+	return dvni_src_active(DVNI_DEVICE_SOLE_SVD, facts->sole_local_family,
+			       facts->remote_family);
 }
