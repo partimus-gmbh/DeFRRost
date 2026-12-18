@@ -158,6 +158,7 @@ frr_northbound*
 /pimd/test_mld_query
 /pimd/test_pim_jp_encode
 /pimd/test_pim_staterefresh
+/zebra/test_dvni_src
 /zebra/test_fec_label
 /zebra/test_label_chunks
 /zebra/test_lm_plugin

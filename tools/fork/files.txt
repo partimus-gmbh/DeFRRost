@@ -351,6 +351,7 @@ tests/staticd/test_static_publisher.c
 tests/vrrpd/test_vrrp_vrid.c
 tests/vtysh/test_vtysh_deliver.c
 tests/vtysh/test_vtysh_load.c
+tests/zebra/test_dvni_src.c
 tests/zebra/test_fec_label.c
 tests/zebra/test_label_chunks.c
 tests/zebra/test_netlink_dplane.c
@@ -376,6 +377,8 @@ vtysh/vtysh_load.h
 vtysh/vtysh_mdcli.c
 vtysh/vtysh_mdcli.h
 zebra/netlink_reply.c
+zebra/zebra_dvni_src.c
+zebra/zebra_dvni_src.h
 zebra/zebra_evpn_adv.c
 zebra/zebra_evpn_adv.h
 zebra/zebra_evpn_full.c

@@ -24,6 +24,20 @@ tests_zebra_test_lm_plugin_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_lm_plugin_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_lm_plugin_LDADD = $(ZEBRA_TEST_LDADD)
 tests_zebra_test_lm_plugin_SOURCES = tests/zebra/test_lm_plugin.c
+# the VXLAN device and tunnel source of a downstream VNI nexthop
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_dvni_src
+endif
+tests_zebra_test_dvni_src_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_dvni_src_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_dvni_src_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_dvni_src_SOURCES = \
+	tests/zebra/test_dvni_src.c \
+	zebra/zebra_dvni_src.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_dvni_src.py \
+	# end
 # who holds an incoming label among FECs
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_fec_label
