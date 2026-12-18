@@ -168,7 +168,7 @@ static void commit_ipv4_auto(unsigned int number, unsigned int b)
  */
 static bool vni_is(vni_t vni, uint16_t index, const char *reason)
 {
-	struct bgpevpn *vpn = bgp_evpn_lookup_vni(base, vni);
+	struct evpn_bd *vpn = evpn_bd_lookup(base, vni);
 	const struct bgp_rd_index_holder *holder = bgp_rd_index_holder(index);
 	json_object *json = json_object_new_object();
 	json_object *field;
@@ -253,7 +253,7 @@ static void claim_cases(void)
  */
 static bool configured_is(vni_t vni, const char *reason)
 {
-	struct bgpevpn *vpn = bgp_evpn_lookup_vni(base, vni);
+	struct evpn_bd *vpn = evpn_bd_lookup(base, vni);
 	const struct bgp_rd_index_holder *holder = bgp_rd_index_holder(300);
 	json_object *json = json_object_new_object();
 	json_object *field;
@@ -267,11 +267,11 @@ static bool configured_is(vni_t vni, const char *reason)
 	rd[0] = '\0';
 	if (vpn)
 		prefix_rd2str(&vpn->prd, rd, sizeof(rd), ASNOTATION_PLAIN);
-	ok = vpn && is_rd_configured(vpn) && !strcmp(rd, "10.0.0.1:300") &&
+	ok = vpn && evpn_bd_is_rd_configured(vpn) && !strcmp(rd, "10.0.0.1:300") &&
 	     !strcmp(got_reason, reason) && holder && holder->kind == BGP_RD_INDEX_TREE;
 	if (!ok)
 		printf("VNI %u: RD %s, configured %d, holder kind %d, reason %s\n", vni, rd,
-		       vpn ? !!is_rd_configured(vpn) : 0, holder ? (int)holder->kind : 0,
+		       vpn ? !!evpn_bd_is_rd_configured(vpn) : 0, holder ? (int)holder->kind : 0,
 		       got_reason);
 	json_object_free(json);
 	return ok;
