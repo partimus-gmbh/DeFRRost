@@ -13,9 +13,10 @@ left out, whatever the answer was. Each case runs the real vtysh: `-f`
 with and without a fork (a merge), `-b` (a replace), a file whose share
 changes nothing, and a file with a line no command matches (nothing is
 submitted, the other daemons still get their lines). A load is one vtysh
-process: `copy FILE running-config` is no command. `--load-mgmtd-replace -f` sends mgmtd's share alone as a
-replace without its direct lines, exits 0, 2, 1 or 3, and takes no option
-that leaves mgmtd out. A file that holds a NUL byte is not loaded, as one
+process: `copy FILE running-config` is no command. `--load-mgmtd-replace
+-f` sends mgmtd's share alone as a replace without its direct lines,
+connects to mgmtd alone, exits 0, 2, 1 or 3, and takes no option that
+leaves mgmtd out. A file that holds a NUL byte is not loaded, as one
 that cannot be read.
 """
 
@@ -209,6 +210,22 @@ def test_mgmtd_replace_alone(tgen):
     rc, out = vtysh_run(r1, "--load-mgmtd-replace -f %s" % path)
     assert rc == 0, out
     assert answers(out) == ["load-answer committed unchanged"], out
+
+
+def test_mgmtd_replace_connects_to_mgmtd_alone(tgen):
+    """`--load-mgmtd-replace -f` connects to mgmtd alone: zebra's socket
+    path holding no socket stops nothing, the replace commits."""
+    r1 = tgen.gears["r1"]
+    path = write_file(r1, "f6.conf", lo_text("unbroken"))
+    sock = "/var/run/frr/zebra.vty"
+    r1.cmd_raises("mv %s %s.away && touch %s" % (sock, sock, sock))
+    try:
+        rc, out = vtysh_run(r1, "--load-mgmtd-replace -f %s" % path)
+    finally:
+        r1.cmd_raises("rm -f %s && mv %s.away %s" % (sock, sock, sock))
+    assert rc == 0, out
+    assert answers(out) == ["load-answer committed"], out
+    assert descriptions(r1).get("lo") == "unbroken", descriptions(r1)
 
 
 def test_mgmtd_replace_not_submitted(tgen):
