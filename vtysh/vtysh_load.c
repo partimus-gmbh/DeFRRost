@@ -335,8 +335,8 @@ static enum vtysh_load_action run_before_submit(struct vtysh_load_run *run,
 {
 	/* a refused capture's request: only its begin, then the close */
 	if (run->drop && ev->kind == VTYSH_LOAD_EV_TAKEN) {
-		run->state = VTYSH_LOAD_S_DROP;
-		return VTYSH_LOAD_DO_DROP;
+		run->state = VTYSH_LOAD_S_CLOSE;
+		return VTYSH_LOAD_DO_CLOSE;
 	}
 	if (run->drop && (ev->kind == VTYSH_LOAD_EV_ANSWER || ev->kind == VTYSH_LOAD_EV_UNSENT ||
 			  ev->kind == VTYSH_LOAD_EV_GONE))
@@ -431,7 +431,7 @@ enum vtysh_load_action vtysh_load_step(struct vtysh_load_run *run, const struct 
 		run->tell = false;
 		run->state = VTYSH_LOAD_S_SUBMIT;
 		return VTYSH_LOAD_DO_SUBMIT;
-	case VTYSH_LOAD_S_DROP:
+	case VTYSH_LOAD_S_CLOSE:
 		if (ev->kind != VTYSH_LOAD_EV_CLOSED)
 			break;
 		return run_request_end(run, VTYSH_LOAD_NOT_SUBMITTED);

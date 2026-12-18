@@ -182,7 +182,7 @@ bool vtysh_load_hold(bool hold);
 /* A frame of a load request on mgmtd's held connection; answer: CONFIG_LOAD_ANSWER_MAX bytes */
 enum vtysh_load_ev_kind vtysh_load_frame(const char *frame, char *answer);
 /* Close mgmtd's held connection: a request not submitted ends there */
-void vtysh_load_drop(void);
+void vtysh_load_close(void);
 
 void vtysh_config_init(void);
 

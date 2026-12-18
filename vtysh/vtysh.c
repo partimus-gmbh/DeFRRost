@@ -4817,7 +4817,7 @@ bool vtysh_load_hold(bool hold)
 	return mgmtd && vtysh_client_execute(mgmtd, "enable") == CMD_SUCCESS && mgmtd->fd >= 0;
 }
 
-void vtysh_load_drop(void)
+void vtysh_load_close(void)
 {
 	int idx = vtysh_client_lookup("mgmtd");
 

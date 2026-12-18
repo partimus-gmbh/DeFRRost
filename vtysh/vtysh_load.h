@@ -194,7 +194,7 @@ enum vtysh_load_state {
 	VTYSH_LOAD_S_CHUNK,
 	VTYSH_LOAD_S_SUBMIT, /* the submit written, its answer read */
 	VTYSH_LOAD_S_BUSY,   /* waiting VTYSH_LOAD_BUSY_RETRY_MS to submit again */
-	VTYSH_LOAD_S_DROP,   /* a refused capture's request, ended by closing the connection */
+	VTYSH_LOAD_S_CLOSE,  /* a refused capture's request, ended by closing the connection */
 	VTYSH_LOAD_S_LINES,  /* the other daemons' lines */
 	VTYSH_LOAD_S_DONE,
 	VTYSH_LOAD_S_COUNT,
@@ -208,7 +208,7 @@ enum vtysh_load_action {
 	VTYSH_LOAD_DO_CHUNK, /* the chunk numbered run->sent */
 	VTYSH_LOAD_DO_SUBMIT,
 	VTYSH_LOAD_DO_WAIT,
-	VTYSH_LOAD_DO_DROP, /* close mgmtd's held connection: the request ends unsubmitted */
+	VTYSH_LOAD_DO_CLOSE, /* close mgmtd's held connection: the request ends unsubmitted */
 	VTYSH_LOAD_DO_LINES,
 	VTYSH_LOAD_DO_EXIT, /* run->exit is vtysh's exit status */
 	VTYSH_LOAD_DO_COUNT,

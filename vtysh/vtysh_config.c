@@ -1023,8 +1023,8 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 			usleep(VTYSH_LOAD_BUSY_RETRY_MS * 1000);
 			ev.kind = VTYSH_LOAD_EV_WAITED;
 			break;
-		case VTYSH_LOAD_DO_DROP:
-			vtysh_load_drop();
+		case VTYSH_LOAD_DO_CLOSE:
+			vtysh_load_close();
 			ev.kind = VTYSH_LOAD_EV_CLOSED;
 			break;
 		case VTYSH_LOAD_DO_LINES:

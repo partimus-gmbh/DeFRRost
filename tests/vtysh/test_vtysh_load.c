@@ -727,7 +727,7 @@ static void run_events_make(void)
 enum rncheck {
 	N_FRAMES,
 	N_NOTHING_REFUSED,
-	N_DROP,
+	N_CLOSE,
 	N_LINES_AFTER,
 	N_RETRY,
 	N_TELL,
@@ -891,7 +891,7 @@ static void run_check_end(const struct run_trace *t, const struct vtysh_load_run
 		bool frame = a == VTYSH_LOAD_DO_BEGIN || a == VTYSH_LOAD_DO_CHUNK ||
 			     a == VTYSH_LOAD_DO_SUBMIT || a == VTYSH_LOAD_DO_CONNECT ||
 			     a == VTYSH_LOAD_DO_WAIT || a == VTYSH_LOAD_DO_CAPTURE ||
-			     a == VTYSH_LOAD_DO_DROP;
+			     a == VTYSH_LOAD_DO_CLOSE;
 
 		if (frame && (ended || !t->request))
 			rnhit(N_LINES_AFTER, t);
@@ -906,13 +906,13 @@ static void run_check_end(const struct run_trace *t, const struct vtysh_load_run
 				a == VTYSH_LOAD_DO_WAIT))
 			rnhit(N_NOTHING_REFUSED, t);
 		/* closed right after its begin was taken, and only for a refused capture */
-		if (a == VTYSH_LOAD_DO_DROP &&
+		if (a == VTYSH_LOAD_DO_CLOSE &&
 		    (!refused || i != 3 || t->act[2] != VTYSH_LOAD_DO_BEGIN ||
 		     t->ev[2].kind != VTYSH_LOAD_EV_TAKEN))
-			rnhit(N_DROP, t);
+			rnhit(N_CLOSE, t);
 		if (refused && i == 3 && t->act[2] == VTYSH_LOAD_DO_BEGIN &&
-		    t->ev[2].kind == VTYSH_LOAD_EV_TAKEN && a != VTYSH_LOAD_DO_DROP)
-			rnhit(N_DROP, t);
+		    t->ev[2].kind == VTYSH_LOAD_EV_TAKEN && a != VTYSH_LOAD_DO_CLOSE)
+			rnhit(N_CLOSE, t);
 		if (a == VTYSH_LOAD_DO_CAPTURE && i != 0)
 			rnhit(N_FRAMES, t);
 		if (a == VTYSH_LOAD_DO_CONNECT && (i != 1 || t->act[0] != VTYSH_LOAD_DO_CAPTURE))
@@ -1049,7 +1049,7 @@ static void run_busy_bound(void)
 				ev.kind = VTYSH_LOAD_EV_DELIVERED;
 				ev.status = CMD_SUCCESS;
 				break;
-			case VTYSH_LOAD_DO_DROP:
+			case VTYSH_LOAD_DO_CLOSE:
 				ev.kind = VTYSH_LOAD_EV_CLOSED;
 				break;
 			case VTYSH_LOAD_DO_NONE:
@@ -1099,7 +1099,7 @@ static bool refused_capture_bad(const struct vtysh_load_ev *refusal, int connect
 		bad |= a != VTYSH_LOAD_DO_BEGIN;
 		a = vtysh_load_step(&run, begin);
 		if (taken) {
-			bad |= a != VTYSH_LOAD_DO_DROP;
+			bad |= a != VTYSH_LOAD_DO_CLOSE;
 			a = vtysh_load_step(&run, &closed);
 		}
 	}
