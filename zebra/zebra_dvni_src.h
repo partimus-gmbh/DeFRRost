@@ -98,8 +98,10 @@ struct dvni_src_device {
 /*
  * Write an outcome onto its nexthop: the only writer of what the decision
  * decides. Active: the device (its ifindex and VRF) and, with the status
- * NEXTHOP_TUNNEL_SRC_SET, its local address as the tunnel source. device
- * is NULL for an inactive outcome.
+ * NEXTHOP_TUNNEL_SRC_SET, its local address as the tunnel source.
+ * Inactive (device NULL): no field names a device, no interface, the VRF
+ * the owner named (named_vrf_id), no source. Nothing an earlier resolution
+ * wrote survives either way.
  */
 extern void dvni_src_apply(struct nexthop *nexthop, const struct dvni_src_outcome *outcome,
 			   const struct dvni_src_device *device);

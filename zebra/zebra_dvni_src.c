@@ -73,8 +73,18 @@ void dvni_src_apply(struct nexthop *nexthop, const struct dvni_src_outcome *outc
 	memset(&nexthop->tunnel_src, 0, sizeof(nexthop->tunnel_src));
 	nexthop->tunnel_src_status = outcome->status;
 
-	if (!outcome->active || !device)
+	if (!outcome->active || !device) {
+		/*
+		 * No device: the nexthop goes back to the VRF its owner named and
+		 * names no interface, neither one an earlier resolution chose nor
+		 * the owner's SVI, which a downstream VNI nexthop never leaves
+		 * through. A nexthop tied to an interface is made active again by
+		 * that interface's events; this one waits for the decision.
+		 */
+		nexthop->ifindex = 0;
+		nexthop->vrf_id = nexthop->named_vrf_id;
 		return;
+	}
 
 	nexthop->ifindex = device->ifindex;
 	nexthop->vrf_id = device->vrf_id;
