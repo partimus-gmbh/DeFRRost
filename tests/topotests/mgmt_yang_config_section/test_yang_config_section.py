@@ -2373,21 +2373,40 @@ os.execv(VTYSH, [VTYSH] + args)
 """
 
 
+def set_locators(node, add=(), remove=()):
+    """Locators of zebra in running: text no daemon takes from mgmtd, so
+    only the text stage of a reload adds or deletes one."""
+    for name in add:
+        node.vtysh_cmd(
+            "\n".join(
+                SRV6_LOCATORS
+                + ["   locator %s" % name, "    prefix %s" % LOCATOR_PREFIX[name]]
+            )
+        )
+    for name in remove:
+        node.vtysh_cmd("\n".join(SRV6_LOCATORS + ["   no locator %s" % name]))
+
+
+SRV6_LOCATORS = ["configure terminal", "segment-routing", " srv6", "  locators"]
+LOCATOR_PREFIX = {"LFA": "fcbb:aafa:1::/48", "LFB": "fcbb:aafb:1::/48"}
+
+
 def test_frr_reload_failed_step_not_saved(tgen):
     """A reload of a file other than frr.conf saves running into frr.conf
-    only when every step succeeded. When vtysh refuses the lines to add
-    after the lines to delete were applied, frr.conf stays as it was and
-    the reload fails. A vtysh that fails the check that the configuration
-    is available, or the save, ends the reload with a message and status
-    1, no traceback, frr.conf as it was."""
+    only when every step succeeded. When vtysh refuses the text's lines to
+    add after its lines to delete were applied, frr.conf stays as it was
+    and the reload fails. A vtysh that fails the check that the
+    configuration is available, or the save, ends the reload with a message
+    and status 1, no traceback, frr.conf as it was. The text's lines are
+    locators of zebra: the file adds LFA, running has LFB to delete."""
     r1 = tgen.gears["r1"]
     wrapdir = "/tmp/vtysh-refusing"
     path = "/tmp/failed-step.conf"
-    text = text_part(r1)
-    new_sid = BASE_LINE
-    added = SID_LINE % "fcbb:bbbb:1:fe50::/64"
-    assert BASE_TEXT_LINE + "\n" in text, text
-    new_text = text.replace(BASE_TEXT_LINE + "\n", "   " + added + "\n", 1)
+    set_locators(r1, add=["LFA"])
+    new_text = r1.vtysh_cmd("show running-config no-header")
+    new_text = new_text.partition("\n" + DIVIDER + "\n")[0]
+    set_locators(r1, remove=["LFA"])
+    assert " locator LFA\n" in new_text, new_text
     saved = r1.cmd_raises("cat " + CONF)
 
     def reload(refuse):
@@ -2405,16 +2424,15 @@ def test_frr_reload_failed_step_not_saved(tgen):
         ]
 
     def restore():
-        r1.vtysh_cmd(
-            "configure terminal\n"
-            + sid_text(BASE_SID)
-            + sid_text("fcbb:bbbb:1:fe50::/64", no=True)
-        )
+        set_locators(r1, add=["LFB"], remove=["LFA"])
         write_daemon_file(r1, CONF, saved)
 
     try:
+        restore()
+        assert "locator LFB" in running()
         status, out = reload("adds")
-        assert new_sid not in running() and added not in running(), out
+        assert "locator LFA" not in running(), out
+        assert "locator LFB" not in running(), "the deletes were not applied"
         now = r1.cmd_raises("cat " + CONF)
         assert now == saved, "a reload whose lines to add were refused saved:\n" + now
         assert status != 0, out
@@ -2427,12 +2445,14 @@ def test_frr_reload_failed_step_not_saved(tgen):
             assert refuse in out, (refuse, out)
             assert r1.cmd_raises("cat " + CONF) == saved, refuse
 
+        restore()
         status, out = reload(None)
         assert status == 0, out
         now = [line.strip() for line in r1.cmd_raises("cat " + CONF).splitlines()]
-        assert added in now and new_sid not in now, now
+        assert "locator LFA" in now and "locator LFB" not in now, now
     finally:
-        restore()
+        set_locators(r1, remove=["LFA", "LFB"])
+        write_daemon_file(r1, CONF, saved)
         r1.cmd("rm -rf %s %s" % (wrapdir, path))
     expect(check_text_config, r1)
 
