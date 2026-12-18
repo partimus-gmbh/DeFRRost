@@ -54,10 +54,12 @@ from startup_lib import (
     BOUND,
     FRR_CONF,
     LOADED,
+    NOT_WHOLE,
     TIMED_OUT,
     in_sync_ok,
     not_in_sync_ok,
     restart_mgmtd,
+    running_config,
     startup_config,
     wait_connected,
 )
@@ -163,6 +165,19 @@ def kept_ok(router, absent=()):
     sids_ok(router, present=[P_HELD], absent=absent)
 
 
+def refused_boot_ok(router, status, out, named):
+    """A boot load whose share of mgmtd vtysh refused to submit: vtysh fails
+    and names the line, the request still ends at mgmtd, so the gate
+    completes at once, not whole, and running has nothing of the file."""
+    assert status != 0, "vtysh -b accepted the file:\n%s" % out
+    assert named in out, "vtysh -b did not name the line:\n%s" % out
+    gate_loaded(router)
+    running = running_config(router)
+    assert running and running.startswith(NOT_WHOLE), running
+    contents = router.vtysh_cmd("show mgmt datastore-contents running json")
+    assert P_NEW not in contents, contents
+
+
 def test_first_load(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -214,8 +229,7 @@ def test_unknown_command_after_a_sid(tgen):
     r1 = tgen.gears["r1"]
     held_by_staticd(r1)
     status, out = load(r1, UNKNOWN, "vtysh -b -d mgmtd")
-    assert status != 0, "vtysh -b accepted the file:\n%s" % out
-    gate_loaded(r1)
+    refused_boot_ok(r1, status, out, "no-such-command at all")
     kept_ok(r1, absent=[P_NEW])
 
 
@@ -366,8 +380,7 @@ def test_early_exit(tgen, word):
     r1 = tgen.gears["r1"]
     held_by_staticd(r1)
     status, out = load(r1, statics(P_NEW) + word + "\n" + statics(P_FRAG), "vtysh -b")
-    assert status != 0, "vtysh -b took the file with %s inside:\n%s" % (word, out)
-    gate_loaded(r1)
+    refused_boot_ok(r1, status, out, "%s ends the read" % word)
     kept_ok(r1, absent=[P_NEW, P_FRAG])
 
 
