@@ -216,20 +216,158 @@ struct vtysh_load_next vtysh_load_exit(enum vtysh_load_result result, unsigned i
 	return (struct vtysh_load_next){ .exit = 1 };
 }
 
+int vtysh_load_status(bool request, int request_exit, bool other, int other_status)
+{
+	if (request && request_exit)
+		return request_exit;
+	if (other)
+		return other_status;
+	return request ? request_exit : 0;
+}
+
+static enum vtysh_load_action run_done(struct vtysh_load_run *run)
+{
+	int request_exit = run->request ? vtysh_load_exit(run->result, run->retries).exit : 0;
+
+	run->state = VTYSH_LOAD_S_DONE;
+	run->exit = vtysh_load_status(run->request, request_exit, run->other, run->other_status);
+	return VTYSH_LOAD_DO_EXIT;
+}
+
+/* The request ended with result: the other daemons' lines come now */
+static enum vtysh_load_action run_request_end(struct vtysh_load_run *run,
+					      enum vtysh_load_result result)
+{
+	run->result = result;
+	if (!run->other)
+		return run_done(run);
+	run->state = VTYSH_LOAD_S_LINES;
+	return VTYSH_LOAD_DO_LINES;
+}
+
 enum vtysh_load_action vtysh_load_run_init(struct vtysh_load_run *run, bool request, bool other)
 {
 	memset(run, 0, sizeof(*run));
 	run->request = request;
 	run->other = other;
+	if (request) {
+		run->state = VTYSH_LOAD_S_CAPTURE;
+		return VTYSH_LOAD_DO_CAPTURE;
+	}
+	if (other) {
+		run->state = VTYSH_LOAD_S_LINES;
+		return VTYSH_LOAD_DO_LINES;
+	}
+	return run_done(run);
+}
+
+/* A frame before the submit was taken: the next chunk, or the submit */
+static enum vtysh_load_action run_next_frame(struct vtysh_load_run *run)
+{
+	if (run->sent < run->chunks) {
+		run->state = VTYSH_LOAD_S_CHUNK;
+		return VTYSH_LOAD_DO_CHUNK;
+	}
+	run->state = VTYSH_LOAD_S_SUBMIT;
+	return VTYSH_LOAD_DO_SUBMIT;
+}
+
+static enum vtysh_load_action run_before_submit(struct vtysh_load_run *run,
+						const struct vtysh_load_ev *ev)
+{
+	switch (ev->kind) {
+	case VTYSH_LOAD_EV_TAKEN:
+		if (run->state == VTYSH_LOAD_S_CHUNK)
+			run->sent++;
+		return run_next_frame(run);
+	case VTYSH_LOAD_EV_ANSWER:
+		/* the request ended before its submit: nothing else is understood */
+		return run_request_end(run, ev->result == VTYSH_LOAD_REFUSED ? VTYSH_LOAD_REFUSED
+									     : VTYSH_LOAD_UNKNOWN);
+	case VTYSH_LOAD_EV_UNSENT:
+	case VTYSH_LOAD_EV_GONE:
+		return run_request_end(run, VTYSH_LOAD_NOT_SUBMITTED);
+	case VTYSH_LOAD_EV_CAPTURED:
+	case VTYSH_LOAD_EV_CAPTURE_REFUSED:
+	case VTYSH_LOAD_EV_CONNECTED:
+	case VTYSH_LOAD_EV_WAITED:
+	case VTYSH_LOAD_EV_DELIVERED:
+	case VTYSH_LOAD_EV_COUNT:
+		break;
+	}
+	return VTYSH_LOAD_DO_NONE;
+}
+
+static enum vtysh_load_action run_submitted(struct vtysh_load_run *run,
+					    const struct vtysh_load_ev *ev)
+{
+	enum vtysh_load_result result;
+
+	switch (ev->kind) {
+	case VTYSH_LOAD_EV_ANSWER:
+		result = ev->result;
+		if (result == VTYSH_LOAD_NOT_SUBMITTED || result >= VTYSH_LOAD_RESULT_COUNT)
+			result = VTYSH_LOAD_UNKNOWN;
+		if (vtysh_load_exit(result, run->retries).retry) {
+			run->state = VTYSH_LOAD_S_BUSY;
+			return VTYSH_LOAD_DO_WAIT;
+		}
+		return run_request_end(run, result);
+	case VTYSH_LOAD_EV_UNSENT:
+		return run_request_end(run, VTYSH_LOAD_NOT_SUBMITTED);
+	case VTYSH_LOAD_EV_TAKEN:
+	case VTYSH_LOAD_EV_GONE:
+		/* written, and no answer: whether it committed is not known */
+		return run_request_end(run, VTYSH_LOAD_UNKNOWN);
+	case VTYSH_LOAD_EV_CAPTURED:
+	case VTYSH_LOAD_EV_CAPTURE_REFUSED:
+	case VTYSH_LOAD_EV_CONNECTED:
+	case VTYSH_LOAD_EV_WAITED:
+	case VTYSH_LOAD_EV_DELIVERED:
+	case VTYSH_LOAD_EV_COUNT:
+		break;
+	}
 	return VTYSH_LOAD_DO_NONE;
 }
 
 enum vtysh_load_action vtysh_load_step(struct vtysh_load_run *run, const struct vtysh_load_ev *ev)
 {
+	switch (run->state) {
+	case VTYSH_LOAD_S_CAPTURE:
+		if (ev->kind == VTYSH_LOAD_EV_CAPTURE_REFUSED ||
+		    (ev->kind == VTYSH_LOAD_EV_CAPTURED && ev->len > CONFIG_LOAD_PAYLOAD_MAX))
+			return run_request_end(run, VTYSH_LOAD_NOT_SUBMITTED);
+		if (ev->kind != VTYSH_LOAD_EV_CAPTURED)
+			break;
+		run->chunks = (ev->len + CONFIG_LOAD_CHUNK_MAX - 1) / CONFIG_LOAD_CHUNK_MAX;
+		run->state = VTYSH_LOAD_S_CONNECT;
+		return VTYSH_LOAD_DO_CONNECT;
+	case VTYSH_LOAD_S_CONNECT:
+		if (ev->kind == VTYSH_LOAD_EV_UNSENT)
+			return run_request_end(run, VTYSH_LOAD_NOT_SUBMITTED);
+		if (ev->kind != VTYSH_LOAD_EV_CONNECTED)
+			break;
+		run->state = VTYSH_LOAD_S_BEGIN;
+		return VTYSH_LOAD_DO_BEGIN;
+	case VTYSH_LOAD_S_BEGIN:
+	case VTYSH_LOAD_S_CHUNK:
+		return run_before_submit(run, ev);
+	case VTYSH_LOAD_S_SUBMIT:
+		return run_submitted(run, ev);
+	case VTYSH_LOAD_S_BUSY:
+		if (ev->kind != VTYSH_LOAD_EV_WAITED)
+			break;
+		run->retries++;
+		run->state = VTYSH_LOAD_S_SUBMIT;
+		return VTYSH_LOAD_DO_SUBMIT;
+	case VTYSH_LOAD_S_LINES:
+		if (ev->kind != VTYSH_LOAD_EV_DELIVERED)
+			break;
+		run->other_status = ev->status;
+		return run_done(run);
+	case VTYSH_LOAD_S_DONE:
+	case VTYSH_LOAD_S_COUNT:
+		break;
+	}
 	return VTYSH_LOAD_DO_NONE;
-}
-
-int vtysh_load_status(bool request, int request_exit, bool other, int other_status)
-{
-	return -1;
 }
