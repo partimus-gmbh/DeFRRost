@@ -726,15 +726,12 @@ void vtysh_load_begin(void)
 
 void vtysh_load_finish(void)
 {
-	bool held = false;
-
-	/* a load that did not end normally leaves no daemon holding state of it */
-	for (unsigned int i = 0; i < vtysh_client_count; i++)
-		for (struct vtysh_client *vc = &vtysh_client[i]; vc; vc = vc->next)
-			if (vc->fd >= 0 && (vc->armed || vc->cfg_gen))
-				held = true;
-	if (vtysh_load_open && held)
-		vtysh_stop(NULL, 0, NULL, true);
+	/*
+	 * A load is one vtysh process: what a load that did not end normally
+	 * left armed in a daemon ends with the process, which closes every
+	 * connection. Here the load's recipients are forgotten: the commands
+	 * after a load (the shell after vtysh.conf's) go to every daemon.
+	 */
 	for (unsigned int i = 0; i < vtysh_client_count; i++)
 		for (struct vtysh_client *vc = &vtysh_client[i]; vc; vc = vc->next) {
 			vc->load_gen = 0;
@@ -1550,7 +1547,8 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, struct vtysh_load_capture 
 				fprintf(stderr, "line %d: Warning[%d]...: %s\n",
 					lineno, vty->node, vty->buf);
 			retcode = ret;
-
+			/* a handler of vtysh's own that ran in the capture failed */
+			kind = VTYSH_LOAD_LINE_FAILED;
 			break;
 		case CMD_ERR_AMBIGUOUS:
 			fprintf(stderr,
@@ -3384,30 +3382,12 @@ DEFUN (vtysh_show_tcmalloc_stats,
 	return show_per_daemon(vty, argv, argc, "tcmalloc statistics for %s:\n");
 }
 
-DEFUN (vtysh_tcmalloc_config,
-       vtysh_tcmalloc_config_cmd,
-       "memory release rate (0-100)",
-       "memory library config\n"
-       "Release free memory to OS\n"
-       "Set mem release rate (zero to disable)\n"
-       "Set release rate (MB/sec)\n")
-{
-	unsigned int i;
-	int cmd_stat;
-	char *line;
-
-	line = argv_concat(argv, argc, 0);
-
-	for (i = 0; i < array_size(vtysh_client); i++) {
-		cmd_stat = vtysh_client_execute(&vtysh_client[i], line);
-		if (cmd_stat == CMD_WARNING)
-			break;
-	}
-
-	XFREE(MTYPE_TMP, line);
-
-	return CMD_SUCCESS;
-}
+/* every daemon's: delivered as any daemon's line, also in a file's load */
+DEFSH(VTYSH_ALL, vtysh_tcmalloc_config_cmd, "memory release rate (0-100)",
+	"memory library config\n"
+	"Release free memory to OS\n"
+	"Set mem release rate (zero to disable)\n"
+	"Set release rate (MB/sec)\n")
 
 #endif /* HAVE_TCMALLOC */
 
@@ -4105,37 +4085,6 @@ DEFUN (vtysh_copy_running_config,
        "Copy to startup configuration\n")
 {
 	return vtysh_write_memory(self, vty, argc, argv);
-}
-
-DEFUN (vtysh_copy_to_running,
-       vtysh_copy_to_running_cmd,
-       "copy FILENAME running-config",
-       "Apply a configuration file\n"
-       "Configuration file to read\n"
-       "Apply to current configuration\n")
-{
-	int ret;
-	const char *fname = argv[1]->arg;
-
-	/*
-	 * A load holds every part of mgmtd's datastores from its start to its
-	 * end. It would wait for this vtysh's own MD-CLI session in the
-	 * exclusive mode, which cannot leave it while the copy runs.
-	 */
-	if (vtysh_mdcli_exclusive()) {
-		vty_out(vty,
-			"%% Refused, this session is in the exclusive mode of the MD-CLI, whose candidate the load would wait for: leave the mode (quit-config) first\n");
-		return CMD_WARNING;
-	}
-
-	/* Don't fork, no dry-run */
-	ret = vtysh_apply_config(fname, false, false, VTYSH_APPLY_MERGE);
-
-	/* Return to enable mode - the 'apply_config' api leaves us up a level */
-	vtysh_execute_no_pager("enable");
-
-	/* the run's exit status is no command's: mgmtd's answer is printed */
-	return ret ? CMD_WARNING_CONFIG_FAILED : CMD_SUCCESS;
 }
 
 DEFUN (vtysh_terminal_paginate,
@@ -4837,27 +4786,27 @@ static struct vtysh_client *vtysh_load_mgmtd(void)
 	return &vtysh_client[idx];
 }
 
-bool vtysh_load_hold(bool hold)
+bool vtysh_load_hold(void)
 {
 	int idx = vtysh_client_lookup("mgmtd");
 	struct vtysh_client *mgmtd;
 
 	if (idx >= 0)
-		vtysh_client[idx].held = hold;
-	if (!hold)
-		return true;
+		vtysh_client[idx].held = true;
 	/* a new connection is in the view node, the words of a request in enable */
 	mgmtd = vtysh_load_mgmtd();
 	return mgmtd && vtysh_client_execute(mgmtd, "enable") == CMD_SUCCESS && mgmtd->fd >= 0;
 }
 
-void vtysh_load_drop(void)
+void vtysh_load_close(void)
 {
 	int idx = vtysh_client_lookup("mgmtd");
 
-	/* mgmtd ends a begun request as dropped when its sender goes */
-	if (idx >= 0)
-		vtysh_abandon(&vtysh_client[idx]);
+	/* mgmtd ends a request it holds when its sender goes */
+	if (idx < 0)
+		return;
+	vtysh_client[idx].held = false;
+	vtysh_abandon(&vtysh_client[idx]);
 }
 
 /* The answer line of a frame's output, every other line to stderr */
@@ -4875,6 +4824,13 @@ static void vtysh_load_answer_line(void *arg, const char *line)
 enum vtysh_load_ev_kind vtysh_load_frame(const char *frame, char *answer)
 {
 	struct vtysh_client *mgmtd = vtysh_load_mgmtd();
+	struct vtysh_send_req req = {
+		.executor = VTYSH_DELIVER_COMMAND,
+		.kind = VTYSH_SEND_QUERY,
+		.callback = vtysh_load_answer_line,
+		.cbarg = answer,
+	};
+	struct vtysh_send_plan plan;
 	FILE *saved = gvty->of;
 	int rc;
 
@@ -4883,15 +4839,12 @@ enum vtysh_load_ev_kind vtysh_load_frame(const char *frame, char *answer)
 		return VTYSH_LOAD_EV_UNSENT;
 	/* the callback prints a frame's output: the answer once, at the request's end */
 	gvty->of = NULL;
-	rc = vtysh_client_send(mgmtd, frame, VTYSH_SEND_QUERY, vtysh_load_answer_line, answer);
+	/* the write on this connection as it went, not a line's verdict */
+	vtysh_send(mgmtd, frame, &req, &plan, &rc);
 	gvty->of = saved;
-	if (rc == VTYSH_NOT_SENT || rc == VTYSH_PART)
+	if (plan.action != VTYSH_SEND_WRITE)
 		return VTYSH_LOAD_EV_UNSENT;
-	if (answer[0])
-		return VTYSH_LOAD_EV_ANSWER;
-	if (rc == VTYSH_LOST || mgmtd->fd < 0)
-		return VTYSH_LOAD_EV_GONE;
-	return VTYSH_LOAD_EV_TAKEN;
+	return vtysh_load_frame_event(vtysh_send_result(rc), answer[0]);
 }
 
 /*
@@ -5232,6 +5185,82 @@ void vtysh_uninit(void)
 		fclose(gvty->of);
 }
 
+/*
+ * vtysh's own commands at the configuration nodes, by their string: the
+ * commands of a file whose handler vtysh runs itself, no daemon named for
+ * them. The parse that captures mgmtd's share runs only those that move
+ * the node and do nothing else (capture): vtysh follows the file's nodes
+ * in them as the daemons do. Every other one has an effect outside the
+ * parse (a file opened or read, a setting of vtysh, a line sent to the
+ * daemons) and runs only when the file's lines are delivered. A command
+ * of vtysh's own at a configuration node that is not here stops vtysh at
+ * its start (vtysh_local_check()).
+ */
+static const struct vtysh_local {
+	const char *string;
+	bool capture;
+} vtysh_local_cmds[] = {
+	/* the node: ldpd's quit, as its exit */
+	{ "quit", true },
+	/* output to the terminal or a file */
+	{ "list [permutations]", false },
+	{ "find REGEX...", false },
+	{ "clear", false },
+	{ "show cli graph", false },
+	{ "output file FILE", false },
+	{ "no output file [FILE]", false },
+	/* markers vtysh sends to the daemons itself */
+	{ "XFRR_start_configuration", false },
+	{ "XFRR_end_configuration", false },
+	/* settings of vtysh */
+	{ "service integrated-vtysh-config", false },
+	{ "no service integrated-vtysh-config", false },
+	{ "[no] terminal paginate", false },
+	{ "[no] debug all", false },
+	{ "[no$nono] exec-timeout ![(0-1000000)$tsecs]", false },
+	{ "username WORD nopassword", false },
+	{ "banner motd file FILE", false },
+	{ "banner motd line LINE...", false },
+};
+
+static const struct vtysh_local *vtysh_local_of(const struct cmd_element *el)
+{
+	for (size_t i = 0; i < array_size(vtysh_local_cmds); i++)
+		if (!strcmp(vtysh_local_cmds[i].string, el->string))
+			return &vtysh_local_cmds[i];
+	return NULL;
+}
+
+bool vtysh_local_capture_runs(const struct cmd_element *el)
+{
+	const struct vtysh_local *local = vtysh_local_of(el);
+
+	return local && local->capture;
+}
+
+void vtysh_local_check(void)
+{
+	bool missing = false;
+
+	for (unsigned int node = CONFIG_NODE; node < vector_active(cmdvec); node++) {
+		struct cmd_node *cnode = vector_slot(cmdvec, node);
+
+		if (!cnode)
+			continue;
+		for (unsigned int i = 0; i < vector_active(cnode->cmd_vector); i++) {
+			const struct cmd_element *el = vector_slot(cnode->cmd_vector, i);
+
+			if (!el || el->daemon || vtysh_local_of(el))
+				continue;
+			fprintf(stderr,
+				"vtysh's own command \"%s\" (node %s) is not in vtysh_local_cmds\n",
+				el->string, cnode->name);
+			missing = true;
+		}
+	}
+	assert(!missing);
+}
+
 void vtysh_init_vty(void)
 {
 	struct stat st_out, st_err;
@@ -5569,7 +5598,6 @@ void vtysh_init_vty(void)
 
 	install_element(ENABLE_NODE, &vtysh_show_running_config_cmd);
 	install_element(ENABLE_NODE, &vtysh_copy_running_config_cmd);
-	install_element(ENABLE_NODE, &vtysh_copy_to_running_cmd);
 
 	install_element(ENABLE_NODE, &show_route_map_cmd);
 	install_element(ENABLE_NODE, &show_route_map_unused_cmd);

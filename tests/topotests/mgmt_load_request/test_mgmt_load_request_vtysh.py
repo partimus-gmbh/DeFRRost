@@ -10,12 +10,14 @@ vtysh reads the file once, captures mgmtd's share with a parse that sends
 nothing, submits it as one request and prints mgmtd's answer, the line
 "load-answer ...". Only then do the other daemons get their lines, mgmtd
 left out, whatever the answer was. Each case runs the real vtysh: `-f`
-with and without a fork (a merge), `copy FILE running-config` (a merge),
-`-b` (a replace), a file whose share changes nothing, and a file with a
-line no command matches (nothing is submitted, the other daemons still get
-their lines). `--load-mgmtd-replace -f` sends mgmtd's share alone as a
-replace without its direct lines, exits 0, 2, 1 or 3, and takes no option
-that leaves mgmtd out.
+with and without a fork (a merge), `-b` (a replace), a file whose share
+changes nothing, and a file with a line no command matches (nothing is
+submitted, the other daemons still get their lines). A load is one vtysh
+process: `copy FILE running-config` is no command. `--load-mgmtd-replace
+-f` sends mgmtd's share alone as a replace without its direct lines,
+connects to mgmtd alone, exits 0, 2, 1 or 3, and takes no option that
+leaves mgmtd out. A file that holds a NUL byte is not loaded, as one
+that cannot be read.
 """
 
 import json
@@ -147,11 +149,18 @@ def test_unmatched_line_submits_nothing(tgen):
         assert "evpn mh mac-holdtime %d" % holdtime in zebra, zebra
 
 
-def test_copy_is_one_request(tgen):
-    "`copy FILE running-config` merges mgmtd's share as one request."
+def test_copy_to_running_is_no_command(tgen):
+    """A load is one vtysh process: `copy FILE running-config` is no
+    command and loads nothing, `vtysh -f` loads the same file as one
+    request."""
     r1 = tgen.gears["r1"]
     path = write_file(r1, "f4.conf", lo_text("viacopy"))
     rc, out = vtysh_run(r1, "-c 'copy %s running-config'" % path)
+    assert rc != 0, out
+    assert "Unknown command" in out, out
+    assert answers(out) == [], out
+    assert descriptions(r1).get("lo") != "viacopy", descriptions(r1)
+    rc, out = vtysh_run(r1, "-f %s" % path)
     assert answers(out) == ["load-answer committed"], out
     assert rc == 0, out
     assert descriptions(r1).get("lo") == "viacopy", descriptions(r1)
@@ -203,6 +212,38 @@ def test_mgmtd_replace_alone(tgen):
     assert answers(out) == ["load-answer committed unchanged"], out
 
 
+def test_mgmtd_replace_connects_to_mgmtd_alone(tgen):
+    """`--load-mgmtd-replace -f` connects to mgmtd alone: zebra's socket
+    path holding no socket stops nothing, the replace commits."""
+    r1 = tgen.gears["r1"]
+    path = write_file(r1, "f6.conf", lo_text("unbroken"))
+    sock = "/var/run/frr/zebra.vty"
+    r1.cmd_raises("mv %s %s.away && touch %s" % (sock, sock, sock))
+    try:
+        rc, out = vtysh_run(r1, "--load-mgmtd-replace -f %s" % path)
+    finally:
+        r1.cmd_raises("rm -f %s && mv %s.away %s" % (sock, sock, sock))
+    assert rc == 0, out
+    assert answers(out) == ["load-answer committed"], out
+    assert descriptions(r1).get("lo") == "unbroken", descriptions(r1)
+
+
+def test_mgmtd_replace_runs_no_handler_of_vtysh(tgen):
+    """The parse that captures mgmtd's share runs no handler of vtysh's
+    own but those that only move the node: `output file` in a file opens
+    nothing in a replace of mgmtd's share, and the replace commits."""
+    r1 = tgen.gears["r1"]
+    written = "/tmp/vtysh-output-file"
+    r1.cmd("rm -f " + written)
+    path = write_file(r1, "f7.conf", "output file %s\n" % written + lo_text("nofile"))
+    rc, out = vtysh_run(r1, "--load-mgmtd-replace -f %s" % path)
+    assert rc == 0, out
+    assert answers(out) == ["load-answer committed"], out
+    assert descriptions(r1).get("lo") == "nofile", descriptions(r1)
+    listed = r1.cmd("ls %s 2>&1" % written)
+    assert "No such file" in listed, "the capture opened the output file: " + listed
+
+
 def test_mgmtd_replace_not_submitted(tgen):
     """A line no command matches, or a file that cannot be read: nothing is
     submitted, the status is 1."""
@@ -246,3 +287,35 @@ def test_mgmtd_replace_excludes_leaving_mgmtd_out(tgen):
         assert rc == 1, out
         assert answers(out) == [], out
         assert "--load-mgmtd-replace takes -f FILE, and none of" in out, out
+
+
+@pytest.mark.parametrize(
+    "how", ["-f %s", "--load-mgmtd-replace -f %s"], ids=["file", "mgmtd-replace"]
+)
+def test_file_with_a_nul_byte_is_not_loaded(tgen, how):
+    """A file with a NUL byte behind its divider is not loaded at all:
+    nothing is committed, no line reaches a daemon, and vtysh says and
+    exits as for a file it cannot read (a directory)."""
+    r1 = tgen.gears["r1"]
+    before = descriptions(r1)
+    committed = [
+        mgmtd_ended(r1, a)
+        for a in ("load-answer committed", "load-answer committed unchanged")
+    ]
+    path = os.path.join(r1.gearlogdir, "nul.conf")
+    with open(path, "wb") as f:
+        f.write(lo_text("nul").encode() + b"yang-config json\0GARBAGE\n")
+    rc, out = vtysh_run(r1, how % path)
+    assert "Could not read the configuration file %s" % path in out, out
+    assert "NUL byte" in out, out
+    assert answers(out) == [], out
+    unreadable = os.path.join(r1.gearlogdir, "unreadable.d")
+    os.makedirs(unreadable, exist_ok=True)
+    rc_dir, out_dir = vtysh_run(r1, how % unreadable)
+    assert "Could not read the configuration file" in out_dir, out_dir
+    assert rc == rc_dir != 0, (rc, rc_dir, out, out_dir)
+    assert descriptions(r1) == before
+    assert committed == [
+        mgmtd_ended(r1, a)
+        for a in ("load-answer committed", "load-answer committed unchanged")
+    ]

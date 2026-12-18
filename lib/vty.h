@@ -135,12 +135,6 @@ struct vty {
 	int xpath_index;
 	char xpath[VTY_MAXDEPTH][XPATH_MAXLEN];
 
-	/*
-	 * Keep track of how many SET_CFG requests has been sent so far that
-	 * has not been committed yet.
-	 */
-	size_t mgmt_num_pending_setcfg;
-
 	/* In configure mode. */
 	bool config;
 
@@ -487,10 +481,11 @@ void vty_defer_scheduling(struct vty *vty, bool defer_p);
 extern void (*vty_new_mgmt_cb)(struct vty *vty);
 extern void (*vty_close_mgmt_cb)(struct vty *vty);
 /*
- * Every line of a vty before it runs, for its load request (a frame that is
- * not whole, a line beside an open request): false when it must not run.
+ * Every line of a vty before the CLI, its bytes as they arrived, for the
+ * load requests of the vty: true when the hook took the line, *ret its
+ * status (CMD_SUSPEND: the answer comes later); false: the CLI runs it.
  */
-extern bool (*vty_load_line_mgmt_cb)(struct vty *vty, const char *line);
+extern bool (*vty_load_line_mgmt_cb)(struct vty *vty, const char *line, int *ret);
 extern int (*nb_cli_apply_changes_mgmt_cb)(struct vty *vty, const char *xpath_base_abs);
 extern int (*nb_cli_apply_computed_mgmt_cb)(struct vty *vty, const char *xpath_base_abs,
 					    int (*compute)(struct vty *vty, void *arg), void *arg);

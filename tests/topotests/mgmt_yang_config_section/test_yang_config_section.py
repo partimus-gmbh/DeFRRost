@@ -437,12 +437,16 @@ def test_dry_run(tgen):
     assert {MODULE: services(r1)} == EXPECTED
 
 
-# Sections no loader may take: whitespace and a NUL byte before a valid
-# object (a C string of it is empty), and a byte that is no UTF-8 in a
+# Sections no loader may take, with what vtysh -C says of them: whitespace
+# and a NUL byte before a valid object (a C string of it is empty), which
+# makes the file one vtysh does not read, and a byte that is no UTF-8 in a
 # string.
 BAD_BYTES = [
-    b"\n\x00" + json.dumps(T20).encode() + b"\n",
-    b'{"frr-services:services": {"l3vpn": [{"name": "T\xff", "vrf": "t21"}]}}\n',
+    (b"\n\x00" + json.dumps(T20).encode() + b"\n", "it holds a NUL byte"),
+    (
+        b'{"frr-services:services": {"l3vpn": [{"name": "T\xff", "vrf": "t21"}]}}\n',
+        "The YANG section is not one JSON object",
+    ),
 ]
 
 
@@ -479,13 +483,13 @@ def test_section_bytes(tgen):
     text = text_part(r1).encode()
     path = "/tmp/bytes.conf"
     after = "sed -n '/^yang-config json/,$p' %s | tail -n +2"
-    for section in BAD_BYTES:
+    for section, says in BAD_BYTES:
         write_daemon_file(
             r1, path, text + b"\n" + REPLACE_DIVIDER.encode() + b"\n" + section
         )
         status, out = vtysh_status(r1, "-C -f " + path)
         assert status != 0, (section, out)
-        assert "The YANG section is not one JSON object" in out, out
+        assert says in out, out
 
         r1.cmd_raises(
             "rm -f /tmp/bytes-marked.conf; vtysh -m -f %s > /tmp/bytes-marked.conf"
@@ -541,7 +545,7 @@ def test_section_does_not_parse(tgen):
     refused_section(
         tgen,
         '{\n  "frr-services:services": {\n    "l3vpn": [ { "name": "T10", \n',
-        "The YANG section does not parse",
+        "The YANG section is not one JSON object",
     )
 
 

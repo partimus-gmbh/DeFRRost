@@ -234,6 +234,20 @@ size_t config_load_frame_submit(char *buf, const uint8_t *payload, size_t len)
 /* The frames, receiver's side                                         */
 /* ------------------------------------------------------------------ */
 
+enum config_load_frame_kind config_load_frame_kind(const char *line)
+{
+	struct words ws;
+
+	split(line, &ws);
+	if (word_is(&ws, 0, CONFIG_LOAD_WORD_BEGIN))
+		return CONFIG_LOAD_KIND_BEGIN;
+	if (word_is(&ws, 0, CONFIG_LOAD_WORD_CHUNK))
+		return CONFIG_LOAD_KIND_CHUNK;
+	if (word_is(&ws, 0, CONFIG_LOAD_WORD_SUBMIT))
+		return CONFIG_LOAD_KIND_SUBMIT;
+	return CONFIG_LOAD_KIND_NONE;
+}
+
 void config_load_rx_init(struct config_load_rx *rx)
 {
 	memset(rx, 0, sizeof(*rx));
@@ -343,25 +357,19 @@ static enum config_load_rx_event rx_submit(struct config_load_rx *rx, const stru
 
 enum config_load_rx_event config_load_rx_frame(struct config_load_rx *rx, const char *line)
 {
+	enum config_load_frame_kind kind = config_load_frame_kind(line);
 	struct words ws;
 
+	if (kind == CONFIG_LOAD_KIND_NONE)
+		return CONFIG_LOAD_RX_NOT_MINE;
 	split(line, &ws);
-	if (word_is(&ws, 0, CONFIG_LOAD_WORD_BEGIN)) {
-		if (ws.empty)
-			return refuse(rx, CONFIG_LOAD_REFUSAL_WORD);
+	if (ws.empty)
+		return refuse(rx, CONFIG_LOAD_REFUSAL_WORD);
+	if (kind == CONFIG_LOAD_KIND_BEGIN)
 		return rx_begin(rx, &ws);
-	}
-	if (word_is(&ws, 0, CONFIG_LOAD_WORD_CHUNK)) {
-		if (ws.empty)
-			return refuse(rx, CONFIG_LOAD_REFUSAL_WORD);
+	if (kind == CONFIG_LOAD_KIND_CHUNK)
 		return rx_chunk(rx, &ws);
-	}
-	if (word_is(&ws, 0, CONFIG_LOAD_WORD_SUBMIT)) {
-		if (ws.empty)
-			return refuse(rx, CONFIG_LOAD_REFUSAL_WORD);
-		return rx_submit(rx, &ws);
-	}
-	return CONFIG_LOAD_RX_NOT_MINE;
+	return rx_submit(rx, &ws);
 }
 
 enum config_load_rx_event config_load_rx_other(struct config_load_rx *rx)

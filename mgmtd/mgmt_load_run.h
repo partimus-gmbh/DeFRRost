@@ -217,14 +217,74 @@ extern bool mgmt_load_section_divider(const char *line, enum mgmt_load_mode mode
  * word `do`, or a pipe action ("| "). A load refuses it before staging.
  */
 extern bool mgmt_load_line_reserved(const char *text);
+/* ------------------------------------------------------------------ */
+/* The lines of mgmtd's vty                                            */
+/* ------------------------------------------------------------------ */
+
 /*
- * A line of the sender's vty that is a frame of a request, one of the three
- * words: true. *whole: false when the classic executor would not hand it to
- * its frame as sent: the word bare (it answers "incomplete" and the frame is
- * lost) or with a pipe action (it filters the answer). A request refuses
- * such a frame as malformed.
+ * A line of mgmtd's vty, its bytes as they arrived up to the NUL that ends
+ * it, is of exactly one class. The codec's rule decides a frame
+ * (config_load_frame_kind()): the bytes up to the first space, or up to
+ * the end when there is none, are exactly one of the three words. All
+ * that follows that space is the frame's arguments, the codec's to judge:
+ * a second space, a tab, a carriage return, a line feed or a pipe action
+ * among them is a malformed frame. Every other line is no frame:
+ *
+ * - BLANK: no byte, or white space only (isspace()): the CLI runs nothing.
+ * - OTHER: the rest. Among them a frame word behind white space, a frame
+ *   word followed right away by a tab, a carriage return or a line feed,
+ *   `do` before a frame word, an abbreviation of a frame word and a word
+ *   that starts with one.
  */
-extern bool mgmt_load_frame_line(const char *line, bool *whole);
+enum mgmt_load_line_class {
+	MGMT_LOAD_LINE_BLANK,
+	MGMT_LOAD_LINE_BEGIN,
+	MGMT_LOAD_LINE_CHUNK,
+	MGMT_LOAD_LINE_SUBMIT,
+	MGMT_LOAD_LINE_OTHER,
+	MGMT_LOAD_LINE_CLASS_COUNT,
+};
+
+extern enum mgmt_load_line_class mgmt_load_line_class(const char *line);
+
+/* The load request of the line's vty */
+enum mgmt_load_vty_req {
+	MGMT_LOAD_VTY_NONE,
+	MGMT_LOAD_VTY_OPEN,    /* begun and not submitted, or answered busy */
+	MGMT_LOAD_VTY_WAITING, /* submitted: the sender waits for its answer */
+	MGMT_LOAD_VTY_REQ_COUNT,
+};
+
+/* What happens to the line */
+enum mgmt_load_line_to {
+	MGMT_LOAD_TO_CLI,	  /* the CLI runs it, a request stays as it is */
+	MGMT_LOAD_TO_DROP_CLI,	  /* the request ends, then the CLI runs the line */
+	MGMT_LOAD_TO_NEW_REQUEST, /* a new request, the codec reads the frame */
+	MGMT_LOAD_TO_REQUEST,	  /* the codec reads the frame for the request */
+	MGMT_LOAD_TO_REFUSE,	  /* refused: no request, no gate event */
+	MGMT_LOAD_TO_HOLD,	  /* nothing runs */
+	MGMT_LOAD_TO_COUNT,
+};
+
+/*
+ * The receiver is the only reader of a frame: the CLI has no command of a
+ * frame word. enable: the vty is in the enable node, the only node that
+ * knows frames. Elsewhere every line is an ordinary line for the CLI, a
+ * frame word too, and makes no request.
+ *
+ * - A request that waits for its answer: nothing runs, in any node.
+ * - No request: a begin makes a new request whatever follows its word, a
+ *   chunk or a submit is refused without a request, every other line goes
+ *   to the CLI.
+ * - An open request: a frame goes to the codec, which takes it or ends the
+ *   request refused once. A blank line goes to the CLI and leaves the
+ *   request. Every other line ends the request once and then goes to the
+ *   CLI, which knows no frame word and cannot end it again. A request is
+ *   open only in the enable node, as a line that leaves the node ends it
+ *   first; in another node every line but a blank one ends it as well.
+ */
+extern enum mgmt_load_line_to mgmt_load_line_decide(bool enable, enum mgmt_load_vty_req req,
+						    enum mgmt_load_line_class cls);
 
 /* ------------------------------------------------------------------ */
 /* The direct lines                                                    */

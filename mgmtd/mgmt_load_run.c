@@ -489,31 +489,39 @@ bool mgmt_load_line_reserved(const char *text)
 	return strstr(text, "| ") != NULL;
 }
 
-bool mgmt_load_frame_line(const char *line, bool *whole)
+enum mgmt_load_line_class mgmt_load_line_class(const char *line)
 {
-	static const char *const words[] = {
-		CONFIG_LOAD_WORD_BEGIN,
-		CONFIG_LOAD_WORD_CHUNK,
-		CONFIG_LOAD_WORD_SUBMIT,
-	};
-	const char *p = line, *rest;
-	size_t len;
-
-	*whole = false;
-	while (*p == ' ' || *p == '\t')
-		p++;
-	for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); i++) {
-		len = strlen(words[i]);
-		if (strncmp(p, words[i], len) || (p[len] && p[len] != ' ' && p[len] != '\t'))
-			continue;
-		rest = p + len;
-		while (*rest == ' ' || *rest == '\t')
-			rest++;
-		/* the pipe action as a load's text knows it */
-		*whole = *rest && !mgmt_load_line_reserved(p);
-		return true;
+	switch (config_load_frame_kind(line)) {
+	case CONFIG_LOAD_KIND_BEGIN:
+		return MGMT_LOAD_LINE_BEGIN;
+	case CONFIG_LOAD_KIND_CHUNK:
+		return MGMT_LOAD_LINE_CHUNK;
+	case CONFIG_LOAD_KIND_SUBMIT:
+		return MGMT_LOAD_LINE_SUBMIT;
+	case CONFIG_LOAD_KIND_NONE:
+		break;
 	}
-	return false;
+	for (const char *p = line; *p; p++)
+		if (!isspace((unsigned char)*p))
+			return MGMT_LOAD_LINE_OTHER;
+	return MGMT_LOAD_LINE_BLANK;
+}
+
+enum mgmt_load_line_to mgmt_load_line_decide(bool enable, enum mgmt_load_vty_req req,
+					     enum mgmt_load_line_class cls)
+{
+	bool frame = cls == MGMT_LOAD_LINE_BEGIN || cls == MGMT_LOAD_LINE_CHUNK ||
+		     cls == MGMT_LOAD_LINE_SUBMIT;
+
+	if (req == MGMT_LOAD_VTY_WAITING)
+		return MGMT_LOAD_TO_HOLD;
+	if (cls == MGMT_LOAD_LINE_BLANK)
+		return MGMT_LOAD_TO_CLI;
+	if (req == MGMT_LOAD_VTY_OPEN)
+		return enable && frame ? MGMT_LOAD_TO_REQUEST : MGMT_LOAD_TO_DROP_CLI;
+	if (!enable || !frame)
+		return MGMT_LOAD_TO_CLI;
+	return cls == MGMT_LOAD_LINE_BEGIN ? MGMT_LOAD_TO_NEW_REQUEST : MGMT_LOAD_TO_REFUSE;
 }
 
 bool mgmt_load_section_divider(const char *line, enum mgmt_load_mode mode, bool *replace)

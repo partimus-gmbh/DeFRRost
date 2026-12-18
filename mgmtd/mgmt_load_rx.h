@@ -25,7 +25,11 @@
 extern "C" {
 #endif
 
-/* The three words in ENABLE_NODE and the hook for the lines between them */
+/*
+ * The hook that reads every line of mgmtd's vty: the three words are
+ * frames of the enable node, read by the codec from the bytes as they
+ * arrived, and no command of the CLI.
+ */
 extern void mgmt_load_rx_init(void);
 
 /* The vty of a sender closes: its request goes on, the answer to the log */
