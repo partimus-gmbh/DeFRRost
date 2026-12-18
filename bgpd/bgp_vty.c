@@ -7126,7 +7126,7 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 						&p->nexthop.v6_global);
 			json_object_string_addf(json_neigh, "nexthopLocal", "%pI6",
 						&p->nexthop.v6_local);
-			if (p->shared_network)
+			if (p->nexthop.shared_network)
 				json_object_string_add(json_neigh, "bgpConnection",
 						       "sharedNetwork");
 			else
@@ -7137,7 +7137,8 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 			vty_out(vty, "Nexthop global: %pI6\n", &p->nexthop.v6_global);
 			vty_out(vty, "Nexthop local: %pI6\n", &p->nexthop.v6_local);
 			vty_out(vty, "BGP connection: %s\n",
-				p->shared_network ? "shared network" : "non shared network");
+				p->nexthop.shared_network ? "shared network"
+							  : "non shared network");
 		}
 	} else {
 		if (use_json) {
