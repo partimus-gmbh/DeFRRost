@@ -81,6 +81,7 @@ from irb_edge_common import (
     access_port,
     add_macvlan,
     add_svi,
+    keep_learned_neighbors,
     addr,
     any_mac,
     base_dataplane,
@@ -211,6 +212,7 @@ def start(mod, dataplane):
         node = tgen.gears[host]
         node.cmd_raises("ip -6 addr add %s/64 dev %s-eth0 nodad" % (h["ip6"], host))
         node.cmd_raises("ip -6 route add default via %s" % vip6(h["vni"]))
+    keep_learned_neighbors(tgen)
     tgen.start_router()
     return tgen
 
@@ -567,12 +569,15 @@ def mobility_seq(tgen, origin, vni, ip, mac=HM_MAC):
 
 def check_zebra_host(leaf, vni, ip, mac=HM_MAC, kind="local", active=None):
     """zebra's neighbor entry of a host on leaf: of type kind with mac.
-    active True: not local-inactive, i.e. learned on this leaf."""
+    active True: not local-inactive, i.e. learned on this leaf. active
+    False: local-inactive, i.e. known only from the ES peer's route."""
     n = zebra_neigh(leaf, vni, ip)
     if not n or n.get("type") != kind or n.get("mac") != mac:
         return "%s vni %d %s: %s, expected %s %s" % (leaf.name, vni, ip, n, kind, mac)
     if active is True and n.get("localInactive"):
         return "%s vni %d %s: local-inactive: %s" % (leaf.name, vni, ip, n)
+    if active is False and not n.get("localInactive"):
+        return "%s vni %d %s: not local-inactive: %s" % (leaf.name, vni, ip, n)
     return None
 
 
