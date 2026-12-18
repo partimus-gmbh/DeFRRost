@@ -541,7 +541,7 @@ def test_section_does_not_parse(tgen):
     refused_section(
         tgen,
         '{\n  "frr-services:services": {\n    "l3vpn": [ { "name": "T10", \n',
-        "The YANG section does not parse",
+        "The YANG section is not one JSON object",
     )
 
 
