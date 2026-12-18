@@ -375,8 +375,8 @@ def test_mark_file(tgen):
 def test_replace_divider_kept(tgen):
     """The operator's divider survives: vtysh -m copies
     "yang-config json replace" and the marked file still replaces (T10 is
-    gone after a load of {}), and a refused section is saved behind the
-    divider the file had, by vtysh -f and by frr-reload."""
+    gone after a load of {}), and a section mgmtd refuses changes nothing
+    and is kept nowhere, by vtysh -f and by frr-reload."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     replace = DIVIDER + " replace"
@@ -385,17 +385,13 @@ def test_replace_divider_kept(tgen):
     del invalid[MODULE]["l3vpn"][0]["vpls"][0]["domain"][0]["evpn"]["vni"]
     invalid = json.dumps(invalid, indent=2) + "\n"
     try:
-        for section, loader in (
-            (invalid, "vtysh -f "),
-            (invalid, RELOAD + " --reload "),
-        ):
-            r1.cmd("rm -f %s.yang-rejected" % path)
-            write_daemon_file(r1, path, text + "\n" + replace + "\n" + section)
-            status, out, err = r1.net.cmd_status(loader + path, warn=False)
-            assert status != 0, "%s of an invalid section succeeded" % loader
-            kept = r1.cmd_raises("cat %s.yang-rejected" % path)
-            assert kept == replace + "\n" + section, (loader, kept)
-            assert {MODULE: services(r1)} == EXPECTED
+        write_daemon_file(r1, path, text + "\n" + replace + "\n" + invalid)
+        status, out = vtysh_status(r1, "-f " + path)
+        assert status != 0, "vtysh -f of an invalid section succeeded"
+        assert no_sidecar(r1, path)
+        assert {MODULE: services(r1)} == EXPECTED
+        reload_refused(r1, path)
+        assert {MODULE: services(r1)} == EXPECTED
 
         write_daemon_file(r1, path, text + "\n" + replace + "\n{}\n")
         status, out = vtysh_status(r1, "-m -f " + path)
@@ -451,6 +447,23 @@ BAD_BYTES = [
 ]
 
 
+def no_sidecar(node, path):
+    "No FILE.yang-rejected is next to path."
+    return node.cmd("ls %s.yang-rejected 2>/dev/null" % path).strip() == ""
+
+
+def reload_refused(node, path, env=""):
+    """A reload of path that mgmtd's load refuses: it ends 1 and says that
+    nothing changed, and leaves no file next to path."""
+    status, out, err = node.net.cmd_status(
+        "%s%s --reload %s" % (env, RELOAD, path), warn=False
+    )
+    assert status == 1, (path, status, out + err)
+    assert "Nothing changed." in err, (path, out + err)
+    assert no_sidecar(node, path), path
+    return err
+
+
 def same_bytes(node, cmd, section):
     "The bytes cmd prints are those of section."
     node.cmd_raises("rm -f /tmp/section.bin")
@@ -461,8 +474,8 @@ def same_bytes(node, cmd, section):
 def test_section_bytes(tgen):
     """A section with a NUL byte or a byte that is no UTF-8, behind the
     replace divider, over running T10: vtysh -C refuses it, vtysh -m keeps
-    its bytes, vtysh -f and a reload are refused with its bytes in the
-    sidecar, and T10 stays."""
+    its bytes, vtysh -f and a reload are refused and keep it nowhere, and
+    T10 stays."""
     r1 = tgen.gears["r1"]
     text = text_part(r1).encode()
     path = "/tmp/bytes.conf"
@@ -489,12 +502,7 @@ def test_section_bytes(tgen):
             assert status != 0, (cmd, section, out + err)
             assert {MODULE: services(r1)} == EXPECTED, (cmd, section)
             assert {MODULE: services(r1, "candidate")} == EXPECTED, (cmd, section)
-            first = r1.cmd("head -1 %s.yang-rejected" % path).strip()
-            assert first == REPLACE_DIVIDER, (cmd, first)
-            assert same_bytes(r1, "tail -n +2 %s.yang-rejected" % path, section), (
-                cmd,
-                r1.cmd("cat -v %s.yang-rejected" % path),
-            )
+            assert no_sidecar(r1, path), (cmd, section)
     r1.cmd(
         "rm -f %s %s.yang-rejected /tmp/bytes-marked.conf /tmp/section.bin"
         % (path, path)
@@ -1464,8 +1472,8 @@ def test_section_control_bytes(tgen):
 def test_frr_reload_c_locale(tgen):
     """frr-reload in the C locale with Python's UTF-8 mode off keeps the
     bytes of the section: a section with a literal non-ASCII string loads,
-    a refused one with UTF-8 text and a byte that is no UTF-8 is kept in
-    the sidecar byte for byte."""
+    one with UTF-8 text and a byte that is no UTF-8 is refused and changes
+    nothing."""
     r1 = tgen.gears["r1"]
     text = text_part(r1).encode()
     path = "/tmp/locale.conf"
@@ -1489,14 +1497,11 @@ def test_frr_reload_c_locale(tgen):
         write_daemon_file(
             r1, path, text + b"\n" + REPLACE_DIVIDER.encode() + b"\n" + bad
         )
-        r1.cmd("rm -f %s.yang-rejected" % path)
-        status, out, err = r1.net.cmd_status(reload, warn=False)
-        assert status != 0, out + err
-        first = r1.cmd("head -1 %s.yang-rejected" % path).strip()
-        assert first == REPLACE_DIVIDER, (first, out + err)
-        assert same_bytes(r1, "tail -n +2 %s.yang-rejected" % path, bad), r1.cmd(
-            "cat -v %s.yang-rejected" % path
-        )
+        err = reload_refused(r1, path, "LC_ALL=C PYTHONUTF8=0 ")
+        assert "Traceback" not in err and "Logging error" not in err, err
+        value = datastore(r1, "running", TEST_ROOT)
+        value = value.get("frr-test-config:frr-test-config", {}).get("test-value")
+        assert value == "caf\u00e9", value
     finally:
         r1.cmd("rm -f %s %s.yang-rejected /tmp/section.bin" % (path, path))
         configure(r1, EXPECTED)
@@ -2147,31 +2152,6 @@ def test_frr_reload_apply_files(tgen):
     expect(check_text_config, r1)
 
 
-def test_rejected_section_kept_private(tgen):
-    """A section mgmtd refuses is kept next to its file, by vtysh -f and by
-    frr-reload, the owner's alone whatever the umask, also where an older
-    copy was readable by others."""
-    r1 = tgen.gears["r1"]
-    path = "/tmp/rejected-private.conf"
-    section = copy(EXPECTED)
-    section["frr-routing:routing"] = {}
-    write_daemon_file(r1, path, with_section(text_part(r1), section))
-    try:
-        for cmd in ("vtysh -f %s" % path, "%s --reload %s" % (RELOAD, path)):
-            r1.cmd("rm -f %s.yang-rejected" % path)
-            for older in (False, True):
-                if older:
-                    r1.cmd_raises("chmod 0644 %s.yang-rejected" % path)
-                status, out, err = r1.net.cmd_status("umask 022; " + cmd, warn=False)
-                assert status != 0, (cmd, out, err)
-                mode = r1.cmd_raises("stat -c %%a %s.yang-rejected" % path).strip()
-                assert mode == "600", (cmd, older, mode)
-    finally:
-        r1.cmd("rm -f %s %s.yang-rejected" % (path, path))
-    assert {MODULE: services(r1)} == EXPECTED
-    expect(check_text_config, r1)
-
-
 # A vtysh for frr-reload's --bindir whose show running-config has legacy
 # text in Latin-1: a description of lo and a banner line, each with the
 # byte 0xe9, which is no UTF-8.
@@ -2243,10 +2223,10 @@ def test_frr_reload_running_not_utf8(tgen):
 def test_frr_reload_section_equal_to_running(tgen):
     """A reload sends a section to mgmtd even when it equals running: with
     T31 pending in a global session, the reload of a file with a new SID
-    and running's section T10 is refused (status, sidecar), the SID is
-    applied, running keeps T10 and the candidate T31. A section with a
-    duplicate member ("vni" twice) is no configuration: the reload fails
-    with the section in the sidecar, running and the candidate keep T10."""
+    and running's section T10 is refused for the candidate's changes, the
+    SID is not applied, running keeps T10 and the candidate T31. A section
+    with a duplicate member ("vni" twice) is no configuration: the reload
+    is refused and changes nothing, running and the candidate keep T10."""
     r1 = tgen.gears["r1"]
     new_sid = "fcbb:bbbb:1:fe21::/64"
     path = "/tmp/equal.conf"
@@ -2273,21 +2253,18 @@ def test_frr_reload_section_equal_to_running(tgen):
             ],
         )
         out, running, cand = res[3:6]
-        assert "rc=0" not in out, "the reload was not refused: " + out
+        assert "rc=1" in out, "the reload was not refused: " + out
+        assert "the candidate has changes not committed" in out, out
+        assert "Nothing changed." in out, out
         assert json.loads(running) == EXPECTED, running
         assert json.loads(cand) == t31, cand
-        kept = r1.cmd_raises("cat %s.yang-rejected" % path)
-        assert kept == DIVIDER + "\n" + section, kept
-        assert sid_appears(r1, new_sid)
+        assert no_sidecar(r1, path)
+        assert not has_sid(r1, new_sid)
 
-        r1.cmd("rm -f %s.yang-rejected" % path)
         dup = section.replace('"vni": 100', '"vni": "invalid", "vni": 100')
         assert dup != section
         write_daemon_file(r1, path, with_section(text_part(r1), dup))
-        status, out, err = r1.net.cmd_status(RELOAD + " --reload " + path, warn=False)
-        assert status != 0, out + err
-        kept = r1.cmd_raises("cat %s.yang-rejected" % path)
-        assert kept == DIVIDER + "\n" + dup, kept
+        reload_refused(r1, path)
         assert {MODULE: services(r1)} == EXPECTED
         assert {MODULE: services(r1, "candidate")} == EXPECTED
     finally:
@@ -2306,13 +2283,12 @@ BAD_SECTIONS = [
 
 
 def test_frr_reload_bad_section(tgen):
-    """A reload of a file whose section is no configuration applies the
-    text, leaves the model-driven configuration alone, fails, and keeps the
-    section as the file has it in FILE.yang-rejected. A section mgmtd
-    refuses is kept there too, not in the run directory: one that does not
+    """A reload of a file whose section is no configuration is refused and
+    changes nothing, the text included, and keeps the section nowhere, not
+    in the run directory either. So is one mgmtd refuses: one that does not
     validate, and one that equals running as Python data but not as JSON
-    (VNI 100.0 for running's 100). A reload of staticd alone cannot tell
-    what such a section changes of staticd: it fails and applies nothing."""
+    (VNI 100.0 for running's 100). A reload of staticd alone is refused and
+    applies nothing."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     new_sid = "fcbb:bbbb:1:fe50::/64"
@@ -2334,15 +2310,10 @@ def test_frr_reload_bad_section(tgen):
             r1.vtysh_cmd("configure terminal\n" + sid_text(new_sid, no=True))
             content = with_section(text + "\n" + sid_text(new_sid), bad)
             write_daemon_file(r1, path, content)
-            status, out, err = r1.net.cmd_status(
-                "%s --reload %s" % (RELOAD, path), warn=False
-            )
-            logger.info("reload of section %r: %d\n%s%s", bad, status, out, err)
-            assert status != 0, "a reload of section %r succeeded" % bad
-            expect(sid_there)
+            err = reload_refused(r1, path)
+            logger.info("reload of section %r:\n%s", bad, err)
+            assert sid_there() is not None, bad
             assert {MODULE: services(r1)} == EXPECTED, bad
-            kept = r1.cmd_raises("cat %s.yang-rejected" % path)
-            assert kept == DIVIDER + "\n" + bad, kept
             left = r1.cmd("ls /var/run/frr/ | grep reload-yang")
             assert not left.strip(), left
 

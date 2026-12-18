@@ -4,14 +4,13 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-frr-reload.py sends no YANG replacement after a text stage that failed.
+frr-reload.py's text stage after the replace of mgmtd's share.
 
-A reload applies the text of a file in steps of their own vtysh -f runs,
-then the file's YANG section as one replacement. Each run is a load of its
-own: another writer may act between them. When a text stage fails and is
-not recovered, the reload does not send the section: the section is kept
-next to the file (FILE.yang-rejected), the model-driven configuration
-stays as it was and the reload fails.
+A reload replaces mgmtd's share of a file (its YANG section) in one load,
+then applies the rest of the text in steps of their own vtysh -f runs. Each
+run is a load of its own: another writer may act between them. When a text
+step fails and is not recovered, the replace stays in running, the reload
+ends 1 and says so, and the file is not saved.
 
 The text stage fails here by a vtysh of the test that refuses the files of
 lines to add (`--bindir`), and passes every other call to vtysh.
@@ -34,8 +33,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.static_sids import sid_text
-from lock_lib import names, reset, routing, services_data
+from lock_lib import names, reset, services_data
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
@@ -78,12 +76,13 @@ def skip_on_failure(tgen):
         pytest.skip(tgen.errors)
 
 
-def test_no_section_after_failed_text_stage(tgen):
-    """A reload of a file that adds a SID in its text and T50 in its
-    section, with the adds refused: the reload fails, T50 is not in
-    running, the section is kept in FILE.yang-rejected."""
+def test_replace_stays_after_failed_text_stage(tgen):
+    """A reload of a file that adds a description to lo in its text and T50
+    in its section, with the adds refused: the reload ends 1 at the text
+    stage and says so, T50 is in running, the description is not, and no
+    file is kept next to the file."""
     r1 = tgen.gears["r1"]
-    sid = "fcbb:bbbb:1:fe51::/64"
+    desc = "lock-reload-text"
     vtysh = r1.cmd_raises("command -v vtysh").strip()
     r1.cmd_raises("mkdir -p " + WRAPDIR)
     write_daemon_file(
@@ -91,31 +90,26 @@ def test_no_section_after_failed_text_stage(tgen):
     )
     text = r1.vtysh_cmd("show running-config no-header")
     assert DIVIDER not in text, text
+    assert "interface lo\n" in text, text
+    text = text.replace("interface lo\n", "interface lo\n description %s\n" % desc)
     section = json.dumps(services_data("T50"), indent=2) + "\n"
-    write_daemon_file(
-        r1,
-        FILE,
-        "%s\n%s%s\n%s" % (text, sid_text(sid), DIVIDER, section),
-    )
+    write_daemon_file(r1, FILE, "%s\n%s\n%s" % (text, DIVIDER, section))
     r1.cmd("rm -f " + REJECTED)
     try:
         status, out, err = r1.net.cmd_status(
             "%s --reload --bindir %s %s" % (RELOAD, WRAPDIR, FILE), warn=False
         )
         logger.info("reload: %d\n%s%s", status, out, err)
+        assert status == 1, out + err
         assert "refused for the test" in out + err, out + err
-        assert sid not in routing(r1), "the refused text was applied"
-        loaded = names(r1)
-        assert loaded == [], (
-            "the reload sent its YANG section after a failed text stage: "
-            "running %s" % loaded
-        )
-        assert status != 0, out + err
-        kept = r1.cmd("cat " + REJECTED)
-        assert "T50" in kept and kept.startswith(DIVIDER), kept
+        assert "The text of the file failed" in err, err
+        assert desc not in r1.vtysh_cmd("show running-config"), "text applied"
+        assert names(r1) == ["T50"], "the replace did not stay: %s" % names(r1)
+        assert r1.cmd("ls %s 2>/dev/null" % REJECTED).strip() == ""
     finally:
         r1.cmd("rm -rf %s %s %s" % (FILE, REJECTED, WRAPDIR))
-        reset(r1, [sid])
+        r1.vtysh_cmd("configure terminal\ninterface lo\n no description %s" % desc)
+        reset(r1)
 
 
 # vtysh for frr-reload: a file of line deletes is not read past its first
@@ -195,11 +189,6 @@ def test_deletes_behind_stopped_read(tgen):
             running = r1.vtysh_cmd("show running-config no-header")
             left = [d for d in DESCRIPTIONS.values() if d in running]
             loaded = names(r1)
-            assert not (loaded and left), (
-                "the reload sent its YANG section after deletes of its text "
-                "that were never applied (read stopped by %s): running %s, "
-                "descriptions left %s" % (stop, loaded, left)
-            )
             assert left == [], "deletes not applied: %s\n%s" % (left, out + err)
             assert loaded == [name], "running %s" % loaded
             assert status == 0, out + err
