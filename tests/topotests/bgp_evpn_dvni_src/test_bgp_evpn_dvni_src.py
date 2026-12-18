@@ -381,24 +381,33 @@ def _expect_active_device(router, vrf, prefix, device):
 
 
 def _tunnel_source(router, vrf, prefix):
-    "The tunnel source and its status of each nexthop of the route."
+    """The tunnel source and its status of each nexthop of the route, and
+    the interface of an inactive one: none, it is tied to no device."""
     nexthops = _zebra_nexthops(router, vrf, prefix)
     if nexthops is None:
         return None
-    return [
-        {
+    result = []
+    for nh in nexthops:
+        item = {
             "active": nh["active"],
             "tunnelSource": nh["tunnelSource"],
             "tunnelSourceStatus": nh["tunnelSourceStatus"],
         }
-        for nh in nexthops
-    ]
+        if not nh["active"]:
+            item["interfaceName"] = nh["interfaceName"]
+        result.append(item)
+    return result
 
 
 def _expect_tunnel_source(router, vrf, prefix, active, source, status):
+    """The route's one nexthop: active or not, with source and status. An
+    inactive one names no interface, neither the device of an earlier
+    choice nor the SVI bgpd sent."""
     expected = [
         {"active": active, "tunnelSource": source, "tunnelSourceStatus": status}
     ]
+    if not active:
+        expected[0]["interfaceName"] = None
     test_func = partial(_tunnel_source, router, vrf, prefix)
     _, result = topotest.run_and_expect(test_func, expected, count=60, wait=1)
     assert result == expected, "%s: route %s in %s: %s, expected %s" % (
