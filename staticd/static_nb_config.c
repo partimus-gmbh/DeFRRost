@@ -38,6 +38,57 @@ int routing_control_plane_protocols_name_validate(
 }
 
 /*
+ * Withdraw the SID from zebra before a part of it changes: the apply_finish
+ * of the SID requests it again with what the SID then holds.
+ */
+static void static_srv6_sid_withdraw(struct static_srv6_sid *sid)
+{
+	if (CHECK_FLAG(sid->flags, STATIC_FLAG_SRV6_SID_VALID)) {
+		static_zebra_release_srv6_sid(sid);
+		UNSET_FLAG(sid->flags, STATIC_FLAG_SRV6_SID_VALID);
+	}
+	if (CHECK_FLAG(sid->flags, STATIC_FLAG_SRV6_SID_SENT_TO_ZEBRA))
+		static_zebra_srv6_sid_uninstall(sid);
+}
+
+#define SID_PART_BEHAVIOR 0x01
+#define SID_PART_LOCATOR  0x02
+#define SID_PART_VRF	  0x04
+#define SID_PART_IFNAME	  0x08
+#define SID_PART_NEXTHOP  0x10
+
+/*
+ * A part of the SID is deleted: the SID is withdrawn and the part gets the
+ * value of a SID created without it, so the SID's apply_finish requests it
+ * as such a SID (one that needs the part is then not requested).
+ */
+static int static_srv6_sid_part_destroy(struct nb_cb_destroy_args *args, unsigned int parts)
+{
+	struct static_srv6_sid *sid;
+
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	sid = nb_running_get_entry(args->dnode, NULL, true);
+	static_srv6_sid_withdraw(sid);
+
+	if (CHECK_FLAG(parts, SID_PART_BEHAVIOR))
+		sid->behavior = SRV6_ENDPOINT_BEHAVIOR_RESERVED;
+	if (CHECK_FLAG(parts, SID_PART_LOCATOR)) {
+		sid->locator_name[0] = '\0';
+		sid->locator = NULL;
+	}
+	if (CHECK_FLAG(parts, SID_PART_VRF))
+		sid->attributes.vrf_name[0] = '\0';
+	if (CHECK_FLAG(parts, SID_PART_IFNAME))
+		sid->attributes.ifname[0] = '\0';
+	if (CHECK_FLAG(parts, SID_PART_NEXTHOP))
+		sid->attributes.nh6 = in6addr_any;
+
+	return NB_OK;
+}
+
+/*
  * XPath:
  * /frr-routing:routing/control-plane-protocols/control-plane-protocol
  */
@@ -227,14 +278,7 @@ int routing_control_plane_protocols_control_plane_protocol_staticd_segment_routi
 
 	sid = nb_running_get_entry(args->dnode, NULL, true);
 
-	/* Release and uninstall existing SID, if any, before requesting the new one */
-	if (CHECK_FLAG(sid->flags, STATIC_FLAG_SRV6_SID_VALID)) {
-		static_zebra_release_srv6_sid(sid);
-		UNSET_FLAG(sid->flags, STATIC_FLAG_SRV6_SID_VALID);
-	}
-
-	if (CHECK_FLAG(sid->flags, STATIC_FLAG_SRV6_SID_SENT_TO_ZEBRA))
-		static_zebra_srv6_sid_uninstall(sid);
+	static_srv6_sid_withdraw(sid);
 
 	sid->behavior = yang_dnode_get_enum(args->dnode, "../behavior");
 
@@ -244,7 +288,7 @@ int routing_control_plane_protocols_control_plane_protocol_staticd_segment_routi
 int routing_control_plane_protocols_control_plane_protocol_staticd_segment_routing_srv6_local_sids_sid_behavior_destroy(
 	struct nb_cb_destroy_args *args)
 {
-	return NB_OK;
+	return static_srv6_sid_part_destroy(args, SID_PART_BEHAVIOR);
 }
 
 /*
@@ -262,14 +306,7 @@ int routing_control_plane_protocols_control_plane_protocol_staticd_segment_routi
 
 	sid = nb_running_get_entry(args->dnode, NULL, true);
 
-	/* Release and uninstall existing SID, if any, before requesting the new one */
-	if (CHECK_FLAG(sid->flags, STATIC_FLAG_SRV6_SID_VALID)) {
-		static_zebra_release_srv6_sid(sid);
-		UNSET_FLAG(sid->flags, STATIC_FLAG_SRV6_SID_VALID);
-	}
-
-	if (CHECK_FLAG(sid->flags, STATIC_FLAG_SRV6_SID_SENT_TO_ZEBRA))
-		static_zebra_srv6_sid_uninstall(sid);
+	static_srv6_sid_withdraw(sid);
 
 	vrf_name = yang_dnode_get_string(args->dnode, "../vrf-name");
 	snprintf(sid->attributes.vrf_name, sizeof(sid->attributes.vrf_name), "%s", vrf_name);
@@ -280,7 +317,7 @@ int routing_control_plane_protocols_control_plane_protocol_staticd_segment_routi
 int routing_control_plane_protocols_control_plane_protocol_staticd_segment_routing_srv6_local_sids_sid_vrf_name_destroy(
 	struct nb_cb_destroy_args *args)
 {
-	return NB_OK;
+	return static_srv6_sid_part_destroy(args, SID_PART_VRF);
 }
 
 /*
@@ -297,7 +334,7 @@ int routing_control_plane_protocols_control_plane_protocol_staticd_segment_routi
 int routing_control_plane_protocols_control_plane_protocol_staticd_segment_routing_srv6_local_sids_sid_paths_destroy(
 	struct nb_cb_destroy_args *args)
 {
-	return NB_OK;
+	return static_srv6_sid_part_destroy(args, SID_PART_IFNAME | SID_PART_NEXTHOP);
 }
 
 /*
@@ -315,14 +352,7 @@ int routing_control_plane_protocols_control_plane_protocol_staticd_segment_routi
 
 	sid = nb_running_get_entry(args->dnode, NULL, true);
 
-	/* Release and uninstall existing SID, if any, before requesting the new one */
-	if (CHECK_FLAG(sid->flags, STATIC_FLAG_SRV6_SID_VALID)) {
-		static_zebra_release_srv6_sid(sid);
-		UNSET_FLAG(sid->flags, STATIC_FLAG_SRV6_SID_VALID);
-	}
-
-	if (CHECK_FLAG(sid->flags, STATIC_FLAG_SRV6_SID_SENT_TO_ZEBRA))
-		static_zebra_srv6_sid_uninstall(sid);
+	static_srv6_sid_withdraw(sid);
 
 	ifname = yang_dnode_get_string(args->dnode, "../interface");
 	snprintf(sid->attributes.ifname, sizeof(sid->attributes.ifname), "%s", ifname);
@@ -333,7 +363,7 @@ int routing_control_plane_protocols_control_plane_protocol_staticd_segment_routi
 int routing_control_plane_protocols_control_plane_protocol_staticd_segment_routing_srv6_local_sids_sid_paths_interface_destroy(
 	struct nb_cb_destroy_args *args)
 {
-	return NB_OK;
+	return static_srv6_sid_part_destroy(args, SID_PART_IFNAME);
 }
 
 /*
@@ -361,14 +391,7 @@ int routing_control_plane_protocols_control_plane_protocol_staticd_segment_routi
 	case NB_EV_APPLY:
 		sid = nb_running_get_entry(args->dnode, NULL, true);
 
-		/* Release and uninstall existing SID, if any, before requesting the new one */
-		if (CHECK_FLAG(sid->flags, STATIC_FLAG_SRV6_SID_VALID)) {
-			static_zebra_release_srv6_sid(sid);
-			UNSET_FLAG(sid->flags, STATIC_FLAG_SRV6_SID_VALID);
-		}
-
-		if (CHECK_FLAG(sid->flags, STATIC_FLAG_SRV6_SID_SENT_TO_ZEBRA))
-			static_zebra_srv6_sid_uninstall(sid);
+		static_srv6_sid_withdraw(sid);
 
 		yang_dnode_get_ip(&nexthop, args->dnode, "../next-hop");
 		sid->attributes.nh6 = nexthop.ipaddr_v6;
@@ -382,7 +405,7 @@ int routing_control_plane_protocols_control_plane_protocol_staticd_segment_routi
 int routing_control_plane_protocols_control_plane_protocol_staticd_segment_routing_srv6_local_sids_sid_paths_next_hop_destroy(
 	struct nb_cb_destroy_args *args)
 {
-	return NB_OK;
+	return static_srv6_sid_part_destroy(args, SID_PART_NEXTHOP);
 }
 
 /*
@@ -400,14 +423,7 @@ int routing_control_plane_protocols_control_plane_protocol_staticd_segment_routi
 
 	sid = nb_running_get_entry(args->dnode, NULL, true);
 
-	/* Release and uninstall existing SID, if any, before requesting the new one */
-	if (CHECK_FLAG(sid->flags, STATIC_FLAG_SRV6_SID_VALID)) {
-		static_zebra_release_srv6_sid(sid);
-		UNSET_FLAG(sid->flags, STATIC_FLAG_SRV6_SID_VALID);
-	}
-
-	if (CHECK_FLAG(sid->flags, STATIC_FLAG_SRV6_SID_SENT_TO_ZEBRA))
-		static_zebra_srv6_sid_uninstall(sid);
+	static_srv6_sid_withdraw(sid);
 
 	loc_name = yang_dnode_get_string(args->dnode, "../locator-name");
 	snprintf(sid->locator_name, sizeof(sid->locator_name), "%s", loc_name);
@@ -418,5 +434,5 @@ int routing_control_plane_protocols_control_plane_protocol_staticd_segment_routi
 int routing_control_plane_protocols_control_plane_protocol_staticd_segment_routing_srv6_local_sids_sid_locator_name_destroy(
 	struct nb_cb_destroy_args *args)
 {
-	return NB_OK;
+	return static_srv6_sid_part_destroy(args, SID_PART_LOCATOR);
 }
