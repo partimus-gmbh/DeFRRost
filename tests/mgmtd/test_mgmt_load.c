@@ -116,13 +116,17 @@ static void predict(const struct mgmt_load_input *in, struct expect *x)
 			[MGMT_LOAD_REQ_MALFORMED] = MGMT_LOAD_REASON_MALFORMED,
 			[MGMT_LOAD_REQ_IDLE] = MGMT_LOAD_REASON_IDLE,
 			[MGMT_LOAD_REQ_SENDER_GONE] = MGMT_LOAD_REASON_SENDER_GONE,
+			[MGMT_LOAD_REQ_WORKFLOW] = MGMT_LOAD_REASON_WORKFLOW,
 		};
 
 		o->stage = MGMT_LOAD_AT_REQUEST;
 		o->answer = MGMT_LOAD_REFUSED;
 		o->reason = why[in->request];
-		o->gate = in->request == MGMT_LOAD_REQ_MALFORMED ? MGMT_GATE_REFUSED
-								 : MGMT_GATE_DROPPED;
+		/* refused: the sender asked and was answered; dropped: it did not ask */
+		o->gate = in->request == MGMT_LOAD_REQ_MALFORMED ||
+					  in->request == MGMT_LOAD_REQ_WORKFLOW
+				  ? MGMT_GATE_REFUSED
+				  : MGMT_GATE_DROPPED;
 		o->tell = in->request == MGMT_LOAD_REQ_SENDER_GONE ? MGMT_LOAD_TELL_LOG
 								   : MGMT_LOAD_TELL_REPLY;
 		return;
@@ -795,6 +799,33 @@ static bool walk_gate(void)
 }
 
 /*
+ * The workflows of a session, every one against every one asked for:
+ * one at a time, the MD-CLI's lines inside its own mode, nothing beside a
+ * load request that waits (its frames are no admission).
+ */
+static bool walk_workflows(void)
+{
+	static const char *const names[MGMT_WORKFLOW_COUNT] = { "none", "file-load", "md-cli",
+								"request" };
+	unsigned int broken = 0;
+
+	for (unsigned int in = 0; in < MGMT_WORKFLOW_COUNT; in++)
+		for (unsigned int want = MGMT_WORKFLOW_FILE_LOAD; want < MGMT_WORKFLOW_COUNT;
+		     want++) {
+			bool expect = in == MGMT_WORKFLOW_NONE ||
+				      (in == MGMT_WORKFLOW_MDCLI && want == MGMT_WORKFLOW_MDCLI);
+
+			if (mgmt_workflow_admit(in, want) == expect)
+				continue;
+			if (!broken++)
+				printf("  in %s, asked %s: %s\n", names[in], names[want],
+				       expect ? "refused" : "admitted");
+		}
+	printf("workflows, one at a time: %s\n", broken ? "failed" : "OK");
+	return !broken;
+}
+
+/*
  * The two paths that drive the gate while both exist, walked by name: a
  * load of a file (vtysh -b today) and a load request, in each order, both
  * at once (the request answered busy while the file's load holds the
@@ -1061,6 +1092,18 @@ static bool case_malformed(void)
 	       o.data == MGMT_LOAD_DATA_NONE && o.gate == MGMT_GATE_REFUSED && !o.engines;
 }
 
+static bool case_workflow(void)
+{
+	struct mgmt_load_input in = good;
+	struct mgmt_load_outcome o;
+
+	in.request = MGMT_LOAD_REQ_WORKFLOW;
+	o = run(in);
+	return o.answer == MGMT_LOAD_REFUSED && o.reason == MGMT_LOAD_REASON_WORKFLOW &&
+	       o.data == MGMT_LOAD_DATA_NONE && o.gate == MGMT_GATE_REFUSED && !o.engines &&
+	       o.tell == MGMT_LOAD_TELL_REPLY;
+}
+
 static bool gate_seq(enum mgmt_gate_conf conf, const enum mgmt_gate_event *ev, unsigned int n,
 		     struct mgmt_gate *g, struct mgmt_gate_actions *last)
 {
@@ -1127,6 +1170,7 @@ static const struct {
 	{ "a merge with a late backend", case_merge_with_problems },
 	{ "an apply acknowledged with an error", case_apply_error },
 	{ "a malformed request", case_malformed },
+	{ "a request begun in another workflow", case_workflow },
 	{ "a refused boot load, then a replace", case_refused_boot_then_replace },
 	{ "busy, then the timer", case_busy_then_timer },
 	{ "no file at the start", case_absent_file },
@@ -1140,6 +1184,7 @@ int main(void)
 	bad |= !walk_load();
 	bad |= !walk_gate();
 	bad |= !walk_two_paths();
+	bad |= !walk_workflows();
 	for (unsigned int i = 0; i < sizeof(examples) / sizeof(examples[0]); i++) {
 		bool ok = examples[i].run();
 

@@ -32,6 +32,7 @@ static void decide_request(const struct mgmt_load_input *in, struct mgmt_load_ou
 		out->gate = MGMT_GATE_DROPPED;
 		break;
 	case MGMT_LOAD_REQ_SENDER_GONE:
+	case MGMT_LOAD_REQ_WORKFLOW:
 	case MGMT_LOAD_REQ_COMPLETE:
 	case MGMT_LOAD_REQ_COUNT:
 		refuse(out, MGMT_LOAD_AT_REQUEST, MGMT_LOAD_REASON_SENDER_GONE);
@@ -286,4 +287,9 @@ void mgmt_gate_step(struct mgmt_gate *gate, enum mgmt_gate_event event,
 	actions->release_holders = actions->became_whole;
 	if (actions->became_complete)
 		actions->cancel_timer = true;
+}
+
+bool mgmt_workflow_admit(enum mgmt_workflow in, enum mgmt_workflow want)
+{
+	return true;
 }

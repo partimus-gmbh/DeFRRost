@@ -64,6 +64,8 @@ enum mgmt_load_run_event {
 	MGMT_LOAD_EV_MALFORMED,
 	MGMT_LOAD_EV_OTHER, /* another command on the sender's vty */
 	MGMT_LOAD_EV_IDLE,  /* MGMT_LOAD_IDLE_SEC passed */
+	/* the begin word came while its session is in another workflow */
+	MGMT_LOAD_EV_WORKFLOW,
 	/* mgmt_owner's answer to the op */
 	MGMT_LOAD_EV_GRANTED,
 	MGMT_LOAD_EV_BUSY,

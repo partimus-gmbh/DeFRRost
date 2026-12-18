@@ -13,7 +13,8 @@ answers the submit with one line, "load-answer ...", its last line; notes
 come before it as "% ..." lines. Each case checks the answer, the code of
 the command and what running and the candidate hold afterwards: a replace,
 a merge (with a leaf mgmtd applies itself), a load that changes nothing,
-a refused line, a dirty candidate, a busy load, a sender that goes after
+a refused line, a dirty candidate, a session in a mode of the MD-CLI, a
+busy load, a sender that goes after
 its submit, the direct lines run, skipped and failing, a YANG section that
 replaces the model-driven part in a merge and one that merges, and mgmtd
 ending inside the commit of a load.
@@ -275,6 +276,31 @@ def test_dirty_candidate(tgen):
         assert "T5" in json.dumps(services), services
     finally:
         md_ok(r1, ["edit-config global", "discard", "quit-config"])
+
+
+def mdcli_frame(line):
+    "A line of the MD-CLI as vtysh sends it to mgmtd."
+    return "XFRR_mdcli exec x" + base64.b64encode(line.encode()).decode()
+
+
+def test_mdcli_mode_refuses_a_load(tgen):
+    """A session in the exclusive mode of the MD-CLI cannot begin a load:
+    its begin word is refused, running stays."""
+    r1 = tgen.gears["r1"]
+    before = descriptions(r1)
+    replies = send(
+        r1,
+        [mdcli_frame("edit-config exclusive")]
+        + frames(payload(replace_text("exclusive")))
+        + [mdcli_frame("quit-config")],
+    )
+    frame, code, text = replies[1]
+    assert frame.startswith("XFRR_load_begin"), replies
+    lines = text.splitlines()
+    assert lines and lines[-1] == "load-answer refused reason=request", replies
+    assert code != 0, replies
+    assert descriptions(r1) == before
+    same_candidate(r1)
 
 
 def test_busy(tgen):

@@ -43,6 +43,7 @@ enum mgmt_load_request {
 	MGMT_LOAD_REQ_MALFORMED,   /* framing, length or digest wrong */
 	MGMT_LOAD_REQ_IDLE,	   /* the idle bound or another command dropped it */
 	MGMT_LOAD_REQ_SENDER_GONE, /* the sender went before its submit */
+	MGMT_LOAD_REQ_WORKFLOW,	   /* its session was in another workflow at its begin word */
 	MGMT_LOAD_REQ_COUNT,
 };
 
@@ -150,6 +151,7 @@ enum mgmt_load_reason {
 	MGMT_LOAD_REASON_MALFORMED,
 	MGMT_LOAD_REASON_IDLE,
 	MGMT_LOAD_REASON_SENDER_GONE,
+	MGMT_LOAD_REASON_WORKFLOW,
 	MGMT_LOAD_REASON_DIRTY,
 	MGMT_LOAD_REASON_TERMINATING,
 	MGMT_LOAD_REASON_LINE,
@@ -229,6 +231,26 @@ struct mgmt_load_outcome {
 };
 
 extern void mgmt_load_decide(const struct mgmt_load_input *in, struct mgmt_load_outcome *out);
+
+/* ------------------------------------------------------------------ */
+/* The workflows of a session                                         */
+/* ------------------------------------------------------------------ */
+
+/*
+ * What a vty's session does, one at a time: the load of a file (configure
+ * terminal file-lock to the exit of the configuration mode), a mode of the
+ * MD-CLI, a load request from its begin word to its answer.
+ */
+enum mgmt_workflow {
+	MGMT_WORKFLOW_NONE,
+	MGMT_WORKFLOW_FILE_LOAD,
+	MGMT_WORKFLOW_MDCLI,
+	MGMT_WORKFLOW_REQUEST,
+	MGMT_WORKFLOW_COUNT,
+};
+
+/* Whether a session in workflow @in may start or use @want */
+extern bool mgmt_workflow_admit(enum mgmt_workflow in, enum mgmt_workflow want);
 
 /* ------------------------------------------------------------------ */
 /* The startup gate                                                    */

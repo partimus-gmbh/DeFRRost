@@ -48,16 +48,19 @@ static const char *const state_names[MGMT_LOAD_RUN_STATE_COUNT] = {
 };
 
 static const char *const event_names[MGMT_LOAD_EV_COUNT] = {
-	"begin",	   "chunk",	  "submit",	   "malformed",
-	"other",	   "idle",	  "granted",	   "busy",
-	"dirty",	   "terminating", "staged",	   "staged-direct",
-	"line-refused",	   "sticky",	  "context",	   "unknown",
-	"section-absent",  "section-ok",  "section-parse", "section-engine",
-	"valid",	   "invalid",	  "diff-empty",	   "diff-changed",
-	"prepare-refusal", "lost-before", "lost-after",	   "prepare-timeout",
-	"prepared",	   "apply-ack",	  "apply-lost",	   "apply-timeout",
-	"apply-error",	   "direct-ok",	  "direct-fails",  "sender-gone",
-	"terminate",
+	"begin",	 "chunk",	    "submit",
+	"malformed",	 "other",	    "idle",
+	"workflow",	 "granted",	    "busy",
+	"dirty",	 "terminating",	    "staged",
+	"staged-direct", "line-refused",    "sticky",
+	"context",	 "unknown",	    "section-absent",
+	"section-ok",	 "section-parse",   "section-engine",
+	"valid",	 "invalid",	    "diff-empty",
+	"diff-changed",	 "prepare-refusal", "lost-before",
+	"lost-after",	 "prepare-timeout", "prepared",
+	"apply-ack",	 "apply-lost",	    "apply-timeout",
+	"apply-error",	 "direct-ok",	    "direct-fails",
+	"sender-gone",	 "terminate",
 };
 
 /* ------------------------------------------------------------------ */
@@ -97,7 +100,8 @@ static int spec_next(enum mgmt_load_run_state s, enum mgmt_load_run_event e, boo
 	case MGMT_LOAD_RUN_IDLE:
 		if (e == MGMT_LOAD_EV_BEGIN)
 			return MGMT_LOAD_RUN_OPEN;
-		if (e == MGMT_LOAD_EV_MALFORMED)
+		/* refused at the begin word: its session is in another workflow */
+		if (e == MGMT_LOAD_EV_MALFORMED || e == MGMT_LOAD_EV_WORKFLOW)
 			return MGMT_LOAD_RUN_ENDED;
 		return IGNORED;
 	case MGMT_LOAD_RUN_OPEN:
@@ -250,6 +254,9 @@ static void derive(const struct path *p, struct mgmt_load_outcome *want, bool *a
 		case MGMT_LOAD_EV_OTHER:
 		case MGMT_LOAD_EV_IDLE:
 			in.request = MGMT_LOAD_REQ_IDLE;
+			break;
+		case MGMT_LOAD_EV_WORKFLOW:
+			in.request = MGMT_LOAD_REQ_WORKFLOW;
 			break;
 		case MGMT_LOAD_EV_SENDER_GONE:
 			if (s == MGMT_LOAD_RUN_OPEN || s == MGMT_LOAD_RUN_BUSY)
@@ -464,6 +471,7 @@ static bool table_answer(const struct mgmt_load_outcome *o, struct config_load_a
 		[MGMT_LOAD_REASON_MALFORMED] = CONFIG_LOAD_REASON_REQUEST,
 		[MGMT_LOAD_REASON_IDLE] = CONFIG_LOAD_REASON_REQUEST,
 		[MGMT_LOAD_REASON_SENDER_GONE] = CONFIG_LOAD_REASON_REQUEST,
+		[MGMT_LOAD_REASON_WORKFLOW] = CONFIG_LOAD_REASON_REQUEST,
 		[MGMT_LOAD_REASON_DIRTY] = CONFIG_LOAD_REASON_DIRTY,
 		[MGMT_LOAD_REASON_TERMINATING] = CONFIG_LOAD_REASON_TERMINATING,
 		[MGMT_LOAD_REASON_LINE] = CONFIG_LOAD_REASON_CLASSIC_LINE,

@@ -67,6 +67,7 @@ CASES = [
     "a merge with a late backend",
     "an apply acknowledged with an error",
     "a malformed request",
+    "a request begun in another workflow",
     "a refused boot load, then a replace",
     "busy, then the timer",
     "no file at the start",
@@ -78,5 +79,6 @@ for check in GATE_CHECKS:
     TestMgmtLoad.okfail("startup gate, %s: " % check)
 for walk in WALKS:
     TestMgmtLoad.okfail("two paths, %s: " % walk)
+TestMgmtLoad.okfail("workflows, one at a time: ")
 for case in CASES:
     TestMgmtLoad.okfail("example %s: " % case)
