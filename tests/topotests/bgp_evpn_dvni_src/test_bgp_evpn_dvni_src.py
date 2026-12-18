@@ -552,6 +552,73 @@ def test_ipv6_underlay_vrf_l3vni():
     )
 
 
+# static routes of r1's hub whose gateway only the downstream VNI route of
+# tenant reaches, and an address each one covers
+RECURSIVE = {
+    "198.51.100.0/24": ("203.0.120.1", "198.51.100.1"),
+    "2001:db8:130::/64": ("2001:db8:120::1", "2001:db8:130::1"),
+}
+
+
+def _resolvers(router, vrf, prefix):
+    """zebra's static route prefix in vrf: the nexthops its gateway resolved
+    to, with interface, active, tunnel source and its status. None without
+    the route."""
+    family = "ipv6" if ":" in prefix else "ip"
+    output = router.vtysh_cmd(
+        "show %s route vrf %s %s json" % (family, vrf, prefix), isjson=True
+    )
+    for route in output.get(prefix, []):
+        if route.get("protocol") != "static":
+            continue
+        logger.info("%s: zebra route %s in %s: %s", router.name, prefix, vrf, route)
+        return [
+            {
+                "interfaceName": nh.get("interfaceName"),
+                "active": nh.get("active", False),
+                "tunnelSource": nh.get("tunnelSource"),
+                "tunnelSourceStatus": nh.get("tunnelSourceStatus"),
+            }
+            for nh in route.get("nexthops", [])
+            if nh.get("resolver")
+        ]
+    return None
+
+
+def test_route_resolving_through_dvni_route():
+    """A static route of hub resolves through hub's downstream VNI route:
+    it leaves vxlan48 with the outer source of that route, 10.10.10.1."""
+    tgen = _skip_on_failure()
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    routes = [
+        {"prefix": prefix, "gateway": [{"address": gateway}]}
+        for prefix, (gateway, _) in sorted(RECURSIVE.items())
+    ]
+    content = {
+        "frr-services:services": {
+            "l3vpn": [{"name": "hub", "frr-static:static-routes": {"route": routes}}]
+        }
+    }
+    edits_ok(r1, [("merge", SERVICES, content)])
+    expected = [
+        {
+            "interfaceName": "vxlan48",
+            "active": True,
+            "tunnelSource": "10.10.10.1",
+            "tunnelSourceStatus": "set",
+        }
+    ]
+    for prefix, (_, host) in sorted(RECURSIVE.items()):
+        test_func = partial(_resolvers, r1, "hub", prefix)
+        _, result = topotest.run_and_expect(test_func, expected, count=60, wait=1)
+        message = "r1: route %s in hub resolves to %s, expected %s"
+        assert result == expected, message % (prefix, result, expected)
+        _expect_outer_source(r1, "hub", host, r2, "10.10.10.1")
+    edits_ok(
+        r1, [("remove", SERVICES + "/l3vpn[name='hub']/frr-static:static-routes", None)]
+    )
+
+
 def test_device_without_local_address():
     """green's device vxlan50 has no local address: the routes carry no
     tunnel source, zebra shows why, and the kernel's choice (the link's
