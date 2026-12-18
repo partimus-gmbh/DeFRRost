@@ -470,9 +470,13 @@ def test_daemon_option_mgmtd_and_sharpd_whatever_the_clients(clients):
 # every result of every stage after every result of the stages before it
 #
 
-# what vtysh's load says besides its exit code
-LOAD_SAID = "% line 3: refused by bgpd\n\n  mgmtd: commit failed  \n"
-LOAD_NAMES = ["% line 3: refused by bgpd", "mgmtd: commit failed"]
+# what vtysh's load says besides its exit code: mgmtd's answer and a line
+# of its own
+LOAD_SAID = (
+    "load-answer refused reason=backend names=bgpd,zebra\n\n"
+    "  % mgmtd: commit failed  \n"
+)
+LOAD_NAMES = ["refused by bgpd, zebra", "mgmtd: commit failed"]
 # exit codes of the load: its four answers, a code it has not, a signal and
 # no code at all
 LOAD_CODES = [0, 1, 2, 3, 4, 255, -9, None]
@@ -645,10 +649,100 @@ def test_text_delivery():
         (None, []),
         ("", []),
         ("\n \n", []),
-        (LOAD_SAID, LOAD_NAMES),
+        (
+            LOAD_SAID,
+            [
+                "load-answer refused reason=backend names=bgpd,zebra",
+                "% mgmtd: commit failed",
+            ],
+        ),
         ("one", ["one"]),
     ],
     ids=repr,
 )
 def test_said_lines(text, lines):
     assert R.said_lines(text) == lines
+
+
+#
+# What vtysh's load says: mgmtd's answer line and vtysh's own lines, as the
+# names of the replace stage's end
+#
+
+
+@pytest.mark.parametrize(
+    "output,names",
+    [
+        (None, []),
+        ("", []),
+        ("load-answer committed\n", []),
+        ("load-answer committed unchanged\n", []),
+        ("load-answer committed-with-problems names=bgpd,zebra\n", ["bgpd", "zebra"]),
+        (
+            "load-answer committed-with-problems unchanged line=4\n",
+            ["line 4"],
+        ),
+        (
+            "load-answer committed-with-problems line=9 names=staticd\n",
+            ["line 9", "staticd"],
+        ),
+        (
+            "load-answer refused reason=validation line=12\n",
+            ["validation failed at line 12"],
+        ),
+        ("load-answer refused reason=validation\n", ["validation failed"]),
+        ("load-answer refused reason=backend names=bgpd\n", ["refused by bgpd"]),
+        (
+            "load-answer refused reason=dirty names=frr-services,frr-route-map\n",
+            ["the candidate has changes not committed in frr-services, frr-route-map"],
+        ),
+        (
+            "load-answer refused reason=dirty\n",
+            ["the candidate has changes not committed"],
+        ),
+        (
+            "load-answer refused reason=classic-line line=3\n",
+            ["a line it does not take in a load at line 3"],
+        ),
+        ("load-answer refused reason=section\n", ["its YANG section is not valid"]),
+        ("load-answer refused reason=request\n", ["the request is not valid"]),
+        ("load-answer refused reason=terminating\n", ["mgmtd is ending"]),
+        ("load-answer busy holder=vtysh-1234\n", ["busy, held by vtysh-1234"]),
+        (
+            "% mgmtd's share of /tmp/x.conf was not submitted\n",
+            ["mgmtd's share of /tmp/x.conf was not submitted"],
+        ),
+        (
+            "% mgmtd did not answer the load of /tmp/x.conf: whether it was"
+            " committed is unknown\n",
+            [
+                "mgmtd did not answer the load of /tmp/x.conf: whether it was"
+                " committed is unknown"
+            ],
+        ),
+        # an answer line vtysh has not: said as it is
+        ("load-answer maybe\n", ["load-answer maybe"]),
+        (
+            "load-answer refused reason=weather\n",
+            ["load-answer refused reason=weather"],
+        ),
+        ("load-answer\n", ["load-answer"]),
+        # vtysh's own lines around the answer stay, in order
+        (
+            "% Unknown command: foo\nload-answer refused reason=validation line=2\n",
+            ["Unknown command: foo", "validation failed at line 2"],
+        ),
+    ],
+    ids=repr,
+)
+def test_load_said(output, names):
+    assert R.load_said(output) == names
+
+
+@pytest.mark.parametrize("code", LOAD_CODES, ids=repr)
+def test_run_reload_names_what_the_load_said(code):
+    run = Run(code=code)
+    run.run(ALL_STAGES)
+    if code == 0:
+        return
+    assert "refused by bgpd, zebra, mgmtd: commit failed" in run.said[0]
