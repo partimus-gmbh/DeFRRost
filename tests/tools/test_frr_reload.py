@@ -15,6 +15,7 @@ import importlib.util
 import itertools
 import json
 import os
+import time
 
 import pytest
 
@@ -37,9 +38,10 @@ frr_reload = load("frr_reload", os.path.join(SRCDIR, "tools", "frr-reload.py.in"
 # The status of mgmtd's backends: `show mgmt backend-adapter all json`
 #
 
-# mgmtd/mgmt_be_adapter.c, be_adapter_init_state()
-IN_SYNC = ["sent", "none", "not subscribed"]
-NOT_IN_SYNC = ["held", "not in sync", "sending"]
+# mgmtd/mgmt_be_adapter.c, be_adapter_init_state(): "not subscribed" is a
+# connection that has not said which backend it is yet
+IN_SYNC = ["sent", "none"]
+NOT_IN_SYNC = ["held", "not in sync", "sending", "not subscribed"]
 STATES = IN_SYNC + NOT_IN_SYNC
 
 # initialConfig left out of the adapter
@@ -82,6 +84,7 @@ def test_parse_backend_sync_every_state(states):
         assert sync.waiting == [
             ("d%d" % i, state) for i, state in enumerate(states) if state in NOT_IN_SYNC
         ]
+        assert sync.present == ["d%d" % i for i in range(len(states))]
 
 
 @pytest.mark.parametrize(
@@ -110,9 +113,31 @@ def test_parse_backend_sync_refuses_what_does_not_parse(text):
     assert sync.waiting == []
 
 
-def test_parse_backend_sync_no_adapter_is_in_sync():
+def test_parse_backend_sync_no_adapter():
     sync = frr_reload.parse_backend_sync(status([]))
-    assert sync.error is None and sync.waiting == []
+    assert sync.error is None and sync.waiting == [] and sync.present == []
+
+
+def test_sync_result_no_adapter_is_not_in_sync():
+    # mgmtd is a backend of its own: no adapter at all is no backend
+    # connected yet, never every backend in sync
+    sync = frr_reload.parse_backend_sync(status([]))
+    assert frr_reload.sync_result(sync) == (
+        frr_reload.RESULT_NOT_IN_SYNC,
+        ["no backend is connected to mgmtd"],
+    )
+
+
+def test_sync_result_unidentified_connection_is_not_in_sync():
+    sync = frr_reload.parse_backend_sync(
+        status(
+            [adapter("zebra", "sent"), adapter("init-client-fd-9", "not subscribed")]
+        )
+    )
+    assert frr_reload.sync_result(sync) == (
+        frr_reload.RESULT_NOT_IN_SYNC,
+        ["init-client-fd-9 (not subscribed)"],
+    )
 
 
 @pytest.mark.parametrize("state", UNPARSEABLE, ids=repr)
@@ -133,6 +158,8 @@ def test_sync_result_every_state(states):
     elif sync.waiting:
         assert result == frr_reload.RESULT_NOT_IN_SYNC
         assert names == ["%s (%s)" % waiting for waiting in sync.waiting]
+    elif not states:
+        assert result == frr_reload.RESULT_NOT_IN_SYNC
     else:
         assert result == frr_reload.RESULT_OK
         assert names == []
@@ -311,8 +338,10 @@ class Clock:
     """now() and sleep() of the wait, and its polls of mgmtd's status: the
     status of poll i is texts[i], the last one again after the list."""
 
-    def __init__(self, texts):
+    def __init__(self, texts, backends=("d0", "d1", "d2"), takes=0):
         self.texts = texts
+        self.backends = backends
+        self.takes = takes
         self.t = 0
         self.polls = []
 
@@ -325,18 +354,21 @@ class Clock:
 
     def poll(self):
         self.polls.append(self.t)
+        self.t += self.takes
         return self.texts[min(len(self.polls), len(self.texts)) - 1]
 
     def wait(self, **bounds):
-        return R.wait_backends_in_sync(self.poll, self.now, self.sleep, **bounds)
+        return R.wait_backends_in_sync(
+            self.poll, self.now, self.sleep, self.backends, **bounds
+        )
 
 
-SYNCED = status(adapters_of(["sent", "none", "not subscribed"]))
+SYNCED = status(adapters_of(["sent", "none", "sent"]))
 BOUNDS = {"bound": 10, "interval": 1}
 
 
 def waiting(state):
-    return status(adapters_of(["sent", state]))
+    return status(adapters_of(["sent", state, "sent"]))
 
 
 def test_wait_in_sync_at_once():
@@ -395,6 +427,87 @@ def test_wait_ends_at_a_status_that_does_not_parse(text, polls):
     assert result == "status does not parse"
     assert names == [R.parse_backend_sync(text).error]
     assert len(clock.polls) == polls + 1 and clock.t == polls
+
+
+def test_wait_backend_gone_is_not_in_sync():
+    # a backend present at the start that is missing from a poll is gone:
+    # its configuration may never have arrived
+    gone = status(adapters_of(["sent", "sent"]))
+    clock = Clock([gone])
+    assert clock.wait(**BOUNDS) == ("timeout", ["d2 (gone)"])
+    assert len(clock.polls) == 11
+
+
+def test_wait_backend_back_in_sync():
+    gone = status(adapters_of(["sent", "sent"]))
+    clock = Clock([gone, waiting("sending"), SYNCED])
+    assert clock.wait(**BOUNDS) == ("ok", [])
+    assert len(clock.polls) == 3
+
+
+def test_wait_backend_that_reconnects_and_leaves_again():
+    # sending after a reconnect, then gone before it is in sync: the polls
+    # that show only backends in sync are no answer that every one is
+    gone = status(adapters_of(["sent", "sent"]))
+    clock = Clock([waiting("sending"), gone])
+    assert clock.wait(**BOUNDS) == ("timeout", ["d2 (gone)"])
+
+
+def test_wait_names_gone_and_waiting():
+    text = status(
+        [adapter("d0", "sending"), adapter("init-client-fd-7", "not subscribed")]
+    )
+    clock = Clock([text])
+    assert clock.wait(**BOUNDS) == (
+        "timeout",
+        ["d0 (sending)", "init-client-fd-7 (not subscribed)", "d1 (gone)", "d2 (gone)"],
+    )
+
+
+def test_wait_unidentified_connection_is_not_in_sync():
+    text = status(
+        adapters_of(["sent", "none", "sent"])
+        + [adapter("init-client-fd-4", "not subscribed")]
+    )
+    clock = Clock([text] * 3 + [SYNCED])
+    assert clock.wait(**BOUNDS) == ("ok", [])
+    assert len(clock.polls) == 4
+
+
+def test_wait_new_backend_waited_for():
+    text = status(adapters_of(["sent", "none", "sent", "sending"]))
+    clock = Clock([text])
+    assert clock.wait(**BOUNDS) == ("timeout", ["d3 (sending)"])
+
+
+def test_wait_answer_after_the_bound_is_not_in_sync():
+    # a poll asked before the bound whose answer arrives after it
+    clock = Clock([waiting("sending")] * 4 + [SYNCED], takes=3)
+    result, names = clock.wait(**BOUNDS)
+    assert result == "timeout", names
+    assert clock.polls == [0, 3, 6, 9] and clock.t == 12
+
+
+def test_wait_answer_at_the_bound_is_in_sync():
+    clock = Clock([waiting("sending"), SYNCED], takes=4.5)
+    assert clock.wait(**BOUNDS) == ("ok", [])
+    assert clock.polls == [0, 5.5] and clock.t == 10
+
+
+def test_vtysh_call_has_a_time_limit(tmp_path):
+    # a status query that does not answer is a failed query, not a hang
+    vtysh = tmp_path / "vtysh"
+    vtysh.write_text("#!/bin/sh\nexec sleep 30\n")
+    vtysh.chmod(0o755)
+    call = R.Vtysh(str(tmp_path), str(tmp_path))
+    t0 = time.monotonic()
+    with pytest.raises(R.VtyshException, match="within"):
+        call("show mgmt backend-adapter all json", timeout=0.5)
+    assert time.monotonic() - t0 < 10
+
+
+def test_status_time_limit():
+    assert 0 < R.RELOAD_STATUS_SEC < R.RELOAD_SYNC_WAIT_SEC
 
 
 def test_wait_default_bound():
@@ -526,7 +639,8 @@ class Run:
         if result != "ok":
             return result, names, None
         self.delta = (["the adds"], ["the deletes"])
-        return result, names, R.ReadState(delta=self.delta)
+        backends = self.clock.backends
+        return result, names, R.ReadState(delta=self.delta, backends=backends)
 
     def text(self, read):
         self.text_got = read
@@ -635,6 +749,15 @@ def test_run_reload_takes_no_delta_when_the_read_refuses(read):
     assert run.run(ALL_STAGES) == 1
     assert run.calls == ["read"]
     assert not hasattr(run, "delta") and not hasattr(run, "text_got")
+
+
+def test_run_reload_waits_for_the_backends_of_the_read():
+    # a backend of the read that leaves during the wait is not in sync
+    run = Run()
+    run.clock = Clock([status(adapters_of(["sent", "sent"]))])
+    assert run.run(ALL_STAGES) == 1
+    assert run.calls == ["read", "replace", "in sync"]
+    assert "d2 (gone)" in run.said[0]
 
 
 def test_run_reload_default_stages():
