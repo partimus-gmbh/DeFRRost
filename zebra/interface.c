@@ -35,6 +35,7 @@
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_trace.h"
 #include "zebra/zebra_l2.h"
@@ -585,6 +586,8 @@ void if_add_update(struct interface *ifp)
 
 	if (!CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE)) {
 		SET_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE);
+		/* the kernel has the device: its MAC is this node's */
+		zebra_evpn_rcv_if_update(ifp);
 
 		if (if_data->shutdown == IF_ZEBRA_DATA_ON) {
 			if (IS_ZEBRA_DEBUG_KERNEL) {
@@ -758,6 +761,8 @@ void if_delete_update(struct interface **pifp)
 
 	/* Mark interface as inactive */
 	UNSET_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE);
+	/* gone from the kernel, its MAC with it, configured or not */
+	zebra_evpn_rcv_if_update(ifp);
 
 	/* An IRB set may have lost the device carrying it. */
 	zebra_evpn_adv_schedule_if(ifp);

@@ -677,9 +677,12 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 
 		/*
 		 * If zebra started gracefully and if this is a remote MAC/RMAC
-		 * entry, then restore it.
+		 * entry, then restore it: one zebra wrote on a VXLAN device,
+		 * to a VTEP or to an ES's nexthop group, extern_learn when
+		 * dynamic, sticky when static (netlink_macfdb_update_ctx()).
 		 */
-		if (zrouter.graceful_restart && CHECK_FLAG(ndm_flags, ZEBRA_NTF_EXT_LEARNED))
+		if (zrouter.graceful_restart && IS_ZEBRA_IF_VXLAN(ifp) && (dst_present || nhg_id) &&
+		    !vni_mcast_grp && (CHECK_FLAG(ndm_flags, ZEBRA_NTF_EXT_LEARNED) || sticky))
 			zebra_vxlan_stale_remote_mac_add(&mac, *vtep_ip, sticky, vni);
 
 

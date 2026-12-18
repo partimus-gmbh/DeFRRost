@@ -1309,28 +1309,6 @@ TRACEPOINT_LOGLEVEL(frr_bgp, upd_evpn_martian_change, TRACE_INFO)
 
 TRACEPOINT_EVENT(
 	frr_bgp,
-	upd_skip_update_of_removed_prefix,
-	TP_ARGS(char *, peer, char *, pfx),
-	TP_FIELDS(
-		ctf_string(peer, peer)
-		ctf_string(prefix, pfx)
-	)
-)
-TRACEPOINT_LOGLEVEL(frr_bgp, upd_skip_update_of_removed_prefix, TRACE_INFO)
-
-TRACEPOINT_EVENT(
-	frr_bgp,
-	upd_mac_rescan_evpn_table,
-	TP_ARGS(char *, peer, uint8_t, soft_in),
-	TP_FIELDS(
-		ctf_string(peer, peer)
-		ctf_integer(uint32_t, soft_reconfig_in, soft_in)
-	)
-)
-TRACEPOINT_LOGLEVEL(frr_bgp, upd_mac_rescan_evpn_table, TRACE_INFO)
-
-TRACEPOINT_EVENT(
-	frr_bgp,
 	upd_prefix_filtered_no_label,
 	TP_ARGS(uint64_t, updgrp_id, uint64_t, subgrp_id, char *, pfx),
 	TP_FIELDS(

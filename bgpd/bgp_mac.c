@@ -19,6 +19,7 @@
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_debug.h"
+#include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_trace.h"
 
@@ -121,141 +122,6 @@ static struct bgp_self_mac *bgp_mac_find_interface_name(const char *ifname)
 	return bmfi.bsm;
 }
 
-static void bgp_process_mac_rescan_table(struct bgp *bgp, struct peer *peer,
-					 struct bgp_table *table,
-					 struct ethaddr *macaddr)
-{
-	struct bgp_dest *pdest, *dest;
-	struct bgp_path_info *pi;
-	uint8_t num_labels;
-	mpls_label_t *label_pnt;
-
-	for (pdest = bgp_table_top(table); pdest;
-	     pdest = bgp_route_next(pdest)) {
-		struct bgp_table *sub = pdest->info;
-		const struct prefix *pdest_p = bgp_dest_get_prefix(pdest);
-
-		if (!sub)
-			continue;
-
-		for (dest = bgp_table_top(sub); dest;
-		     dest = bgp_route_next(dest)) {
-			bool dest_affected;
-			const struct prefix *p = bgp_dest_get_prefix(dest);
-			struct prefix_evpn *pevpn = (struct prefix_evpn *)dest;
-			struct prefix_rd prd;
-
-			if (pevpn->family == AF_EVPN
-			    && pevpn->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE
-			    && memcmp(&p->u.prefix_evpn.macip_addr.mac, macaddr,
-				      ETH_ALEN)
-				       == 0)
-				dest_affected = true;
-			else
-				dest_affected = false;
-
-			for (pi = dest->info; pi; pi = pi->next) {
-				if (pi->peer == peer)
-					break;
-			}
-
-			if (!pi)
-				continue;
-
-			/*
-			 * If the mac address is not the same then
-			 * we don't care and since we are looking
-			 */
-			if ((memcmp(bgp_attr_get_rmac(pi->attr), macaddr, ETH_ALEN) != 0) &&
-			    !dest_affected)
-				continue;
-
-			num_labels = BGP_PATH_INFO_NUM_LABELS(pi);
-			label_pnt = num_labels ? &pi->extra->labels->label[0]
-					       : NULL;
-
-			prd.family = AF_UNSPEC;
-			prd.prefixlen = 64;
-			memcpy(&prd.val, pdest_p->u.val, 8);
-
-			if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED)) {
-				char pfx_buf[BGP_PRD_PATH_STRLEN] = { 0 };
-
-				bgp_debug_rdpfxpath2str(AFI_L2VPN, SAFI_EVPN, &prd, p, label_pnt,
-							num_labels, pi->addpath_rx_id ? 1 : 0,
-							pi->addpath_rx_id, NULL, pfx_buf,
-							sizeof(pfx_buf));
-
-				if (bgp_debug_update(peer, p, NULL, 1))
-					zlog_debug("%s skip update of %s marked as removed",
-						   peer->host, pfx_buf);
-
-				frrtrace(2, frr_bgp, upd_skip_update_of_removed_prefix, peer->host,
-					 pfx_buf);
-
-				continue;
-			}
-
-			bgp_update(peer, p, pi->addpath_rx_id, pi->attr,
-				   AFI_L2VPN, SAFI_EVPN, ZEBRA_ROUTE_BGP,
-				   BGP_ROUTE_NORMAL, &prd, label_pnt, num_labels,
-				   1, bgp_attr_get_evpn_overlay(pi->attr), NULL);
-		}
-	}
-}
-
-static void bgp_mac_rescan_evpn_table(struct bgp *bgp, struct ethaddr *macaddr)
-{
-	struct listnode *node;
-	struct peer *peer;
-	safi_t safi;
-	afi_t afi;
-
-	afi = AFI_L2VPN;
-	safi = SAFI_EVPN;
-	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
-
-		if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-			continue;
-
-		if (!peer_established(peer->connection))
-			continue;
-
-		if (!peer->afc[afi][safi])
-			continue;
-
-		if (bgp_debug_update(peer, NULL, NULL, 1))
-			zlog_debug(
-				"Processing EVPN MAC interface change on peer %s %s",
-				peer->host,
-				CHECK_FLAG(peer->af_flags[afi][safi],
-					   PEER_FLAG_SOFT_RECONFIG)
-					? "(inbound, soft-reconfig)"
-					: "");
-
-		if (!bgp_soft_reconfig_in(peer, afi, safi)) {
-			struct bgp_table *table = bgp->rib[afi][safi];
-
-			frrtrace(2, frr_bgp, upd_mac_rescan_evpn_table, peer->host, 0);
-
-			bgp_process_mac_rescan_table(bgp, peer, table, macaddr);
-		}
-	}
-}
-
-static void bgp_mac_rescan_all_evpn_tables(struct ethaddr *macaddr)
-{
-	struct listnode *node;
-	struct bgp *bgp;
-
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
-		struct bgp_table *table = bgp->rib[AFI_L2VPN][SAFI_EVPN];
-
-		if (table)
-			bgp_mac_rescan_evpn_table(bgp, macaddr);
-	}
-}
-
 static void bgp_mac_remove_ifp_internal(struct bgp_self_mac *bsm, char *ifname,
 					struct ethaddr *macaddr)
 {
@@ -279,17 +145,17 @@ static void bgp_mac_remove_ifp_internal(struct bgp_self_mac *bsm, char *ifname,
 		list_delete(&bsm->ifp_list);
 		XFREE(MTYPE_BSM, bsm);
 
-		bgp_mac_rescan_all_evpn_tables(&mac);
+		bgp_evpn_self_mac_changed(&mac);
 	}
 }
 
 /* Add/Update entry of the 'bgp mac hash' table.
- * A rescan of the EVPN tables is only needed if
+ * The VRF imports only need a new look if
  * a new hash bucket is allocated.
  * Learning an existing mac on a new interface (or
  * having an existing mac move from one interface to
  * another) does not result in changes to self mac
- * state, so we shouldn't trigger a rescan.
+ * state, so nothing needs a new look.
  */
 void bgp_mac_add_mac_entry(struct interface *ifp)
 {
@@ -303,7 +169,7 @@ void bgp_mac_add_mac_entry(struct interface *ifp)
 	bsm = hash_lookup(bm->self_mac_hash, &lookup);
 	if (!bsm) {
 		bsm = hash_get(bm->self_mac_hash, &lookup, bgp_mac_hash_alloc);
-		/* mac is new, rescan needs to be triggered */
+		/* mac is new, the VRF imports need a new look */
 		mac_added = true;
 	}
 
@@ -337,7 +203,7 @@ void bgp_mac_add_mac_entry(struct interface *ifp)
 	}
 
 	if (mac_added)
-		bgp_mac_rescan_all_evpn_tables(&bsm->macaddr);
+		bgp_evpn_self_mac_changed(&bsm->macaddr);
 }
 
 void bgp_mac_del_mac_entry(struct interface *ifp)
@@ -357,10 +223,8 @@ void bgp_mac_del_mac_entry(struct interface *ifp)
 	bgp_mac_remove_ifp_internal(bsm, ifp->name, &bsm->macaddr);
 }
 
-/* This API checks MAC address against any of local
- * assigned (SVIs) MAC address.
- * An example: router-mac attribute in any of evpn update
- * requires to compare against local mac.
+/* Whether mac is the MAC of any local interface. The VRF import of EVPN
+ * routes refuses routes whose router MAC is one of them.
  */
 bool bgp_mac_exist(const struct ethaddr *mac)
 {
@@ -377,23 +241,6 @@ bool bgp_mac_exist(const struct ethaddr *mac)
 		return false;
 
 	return true;
-}
-
-/* This API checks EVPN type-2 prefix and compares
- * mac against any of local assigned (SVIs) MAC
- * address.
- */
-bool bgp_mac_entry_exists(const struct prefix *p)
-{
-	const struct prefix_evpn *pevpn = (const struct prefix_evpn *)p;
-
-	if (pevpn->family != AF_EVPN)
-		return false;
-
-	if (pevpn->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE)
-		return false;
-
-	return bgp_mac_exist(&p->u.prefix_evpn.macip_addr.mac);
 }
 
 static void bgp_mac_show_mac_entry(struct hash_bucket *bucket, void *arg)

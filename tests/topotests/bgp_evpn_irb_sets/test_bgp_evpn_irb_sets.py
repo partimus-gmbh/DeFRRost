@@ -8,8 +8,8 @@
 EVPN advertisement of the IRB address sets of frr-services.
 
 Two leaves and a spine route reflector without VNIs, which shows what each
-leaf sends: a leaf drops a received route for a MAC it owns itself (bgpd's
-self-MAC filter), as every leaf does for the others' anycast routes. Each
+leaf sends: a leaf's table also holds the other leaf's routes for the same
+anycast MACs. Each
 leaf has a VLAN-aware bridge, one VXLAN device
 carrying VNI 100 (VLAN 100) and VNI 200 (VLAN 200), and VRF t10 holding the
 SVIs. The bridge domains are configured as frr-services JSON through

@@ -2285,7 +2285,7 @@ static void bgp_evpn_mac_update_on_es_local_chg(struct bgp_evpn_es *es,
 	bool tmp_local;
 	struct attr *attr_new;
 	struct attr attr_tmp;
-	uint8_t es_flags;
+	uint16_t es_flags;
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
 		zlog_debug("update paths linked to es %s on chg to %s",
