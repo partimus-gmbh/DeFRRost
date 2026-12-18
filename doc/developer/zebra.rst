@@ -75,6 +75,12 @@ Version History
 
   Used since FRR version 6.0.
 
+- Version 7
+
+  ZEBRA_VRF_ADD and ZEBRA_VRF_DELETE no longer carry a network namespace name
+  and ZEBRA_CAPABILITIES no longer starts with the VRF backend byte, since
+  VRFs are always VRF devices.
+
 
 Zebra Protocol Definition
 =========================
@@ -104,7 +110,7 @@ Current Version
 
 ::
 
-   Version 5, 6
+   Version 5, 6, 7
 
     0                   1                   2                   3
     0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1

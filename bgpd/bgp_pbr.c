@@ -2255,8 +2255,7 @@ static void bgp_pbr_policyroute_add_to_zebra_unit(struct bgp *bgp,
 			/* if action is redirect-vrf, then
 			 * use directly table_id of vrf
 			 */
-			if (nh && vrf && !vrf_is_backend_netns()
-			    && bpf->vrf_id != vrf->vrf_id)
+			if (nh && vrf && bpf->vrf_id != vrf->vrf_id)
 				bpa->table_id = vrf->data.l.table_id;
 			else
 				bpa->table_id = bpa->fwmark;

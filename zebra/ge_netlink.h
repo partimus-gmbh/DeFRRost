@@ -14,7 +14,6 @@
 #include <linux/netlink.h>
 #include <linux/genetlink.h>
 
-#include "lib/ns.h"
 #include "zebra/kernel_netlink.h"
 
 #ifdef __cplusplus
@@ -46,7 +45,7 @@ extern enum netlink_msg_status
 netlink_put_sr_tunsrc_set_msg(struct nl_batch *bth,
 			      struct zebra_dplane_ctx *ctx);
 
-int netlink_sr_tunsrc_reply_read(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *arg);
+int netlink_sr_tunsrc_reply_read(struct nlmsghdr *h, int startup, void *arg);
 int netlink_sr_tunsrc_read(struct zebra_ns *zns);
 
 extern uint32_t netlink_get_interface_speed(struct zebra_ns *zns, const char *ifname, int *error,

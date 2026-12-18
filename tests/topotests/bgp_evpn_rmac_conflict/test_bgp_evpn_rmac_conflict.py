@@ -13,7 +13,7 @@ https://github.com/FRRouting/frr/issues/22577
 Topology:
     r1 --- rr --- r2
 
-r1 has two netns VRFs (vrf-101, vrf-102) with two L3VNIs (101, 102).
+r1 has two VRFs (vrf-101, vrf-102) with two L3VNIs (101, 102).
 Each VRF's bridge has a DIFFERENT MAC, so r1 advertises type-5 routes
 with different RMACs from the same VTEP IP (192.168.1.1).
 
@@ -95,72 +95,34 @@ def setup_module(mod):
         return pytest.skip("Kernel not supported for EVPN tests")
 
     # ------------------------------------------------------------------
-    # r1: netns VRFs with DIFFERENT RMACs per VRF
+    # r1 and r2: Linux VRFs with DIFFERENT RMACs per VRF
     # ------------------------------------------------------------------
-    r1 = tgen.net["r1"]
-    for vrf in (101, 102):
-        ns = "vrf-{}".format(vrf)
-        r1.add_netns(ns)
-        create_interface_in_kernel(tgen, "r1", "loop{}".format(vrf))
-        r1.cmd_raises(
-            """
-ip link add vxlan-{0} type vxlan id {0} dstport 4789 dev eth-rr local 192.168.1.1
-""".format(
-                vrf
+    for rname, local in (("r1", "192.168.1.1"), ("r2", "192.168.2.2")):
+        for vrf in (101, 102):
+            tgen.gears[rname].cmd_raises(
+                "ip link add vrf-{vrf} type vrf table {vrf}".format(vrf=vrf)
             )
-        )
-        r1.set_intf_netns("loop{}".format(vrf), ns, up=True)
-        r1.set_intf_netns("vxlan-{}".format(vrf), ns, up=True)
-        r1.cmd_raises(
-            """
-ip -n vrf-{vrf} link set lo up
-ip -n vrf-{vrf} link add bridge-{vrf} up address {rmac} type bridge stp_state 0
-ip -n vrf-{vrf} link set dev vxlan-{vrf} master bridge-{vrf}
-ip -n vrf-{vrf} link set bridge-{vrf} up
-ip -n vrf-{vrf} link set vxlan-{vrf} up
-""".format(
-                vrf=vrf, rmac=_create_rmac(1, vrf)
+            shutdown_bringup_interface_in_kernel(
+                tgen, rname, "vrf-{}".format(vrf), True
             )
-        )
-
-    # ------------------------------------------------------------------
-    # r2: Linux VRFs with DIFFERENT RMACs per VRF
-    # ------------------------------------------------------------------
-    for vrf in (101, 102):
-        tgen.gears["r2"].cmd(
-            "ip link add vrf-{vrf} type vrf table {vrf}".format(vrf=vrf)
-        )
-        shutdown_bringup_interface_in_kernel(
-            tgen, "r2", "vrf-{}".format(vrf), True
-        )
-        create_interface_in_kernel(
-            tgen, "r2", "loop{}".format(vrf), vrf="vrf-{}".format(vrf)
-        )
-        tgen.gears["r2"].cmd(
-            """
+            create_interface_in_kernel(
+                tgen, rname, "loop{}".format(vrf), vrf="vrf-{}".format(vrf)
+            )
+            tgen.gears[rname].cmd_raises(
+                """
 ip link add bridge-{vrf} up address {rmac} type bridge stp_state 0
 ip link set bridge-{vrf} master vrf-{vrf}
-""".format(
-                vrf=vrf, rmac=_create_rmac(2, vrf)
-            )
-        )
-        shutdown_bringup_interface_in_kernel(
-            tgen, "r2", "bridge-{}".format(vrf), True
-        )
-        tgen.gears["r2"].cmd(
-            """
-ip link add vxlan-{vrf} type vxlan id {vrf} dstport 4789 dev eth-rr local 192.168.2.2
+ip link set bridge-{vrf} up
+ip link add vxlan-{vrf} type vxlan id {vrf} dstport 4789 dev eth-rr local {local}
 ip link set dev vxlan-{vrf} master bridge-{vrf}
 ip link set vxlan-{vrf} up type bridge_slave learning off flood off mcast_flood off
 """.format(
-                vrf=vrf
+                    vrf=vrf, rmac=_create_rmac(int(rname[1:]), vrf), local=local
+                )
             )
-        )
 
     for rname, router in tgen.routers().items():
         logger.info("Loading router %s" % rname)
-        if rname == "r1":
-            router.use_netns_vrf()
         router.load_frr_config()
 
     # Initialize all routers.
@@ -171,8 +133,6 @@ def teardown_module(_mod):
     """Teardown the pytest environment"""
     tgen = get_topogen()
 
-    tgen.net["r1"].delete_netns("vrf-101")
-    tgen.net["r1"].delete_netns("vrf-102")
     tgen.stop_topology()
 
 
@@ -193,35 +153,34 @@ def test_convergence():
         ("r1", r1, "192.168.1.101"),
         ("r2", r2, "192.168.2.101"),
     ]:
-        logger.info("Waiting for {} BGP EVPN session to {} to establish".format(
-            router_name, peer_ip))
+        logger.info(
+            "Waiting for {} BGP EVPN session to {} to establish".format(
+                router_name, peer_ip
+            )
+        )
 
         def _check_bgp_up(router=router, peer_ip=peer_ip):
             output = router.vtysh_cmd(
-                "show bgp neighbor {} json".format(peer_ip), isjson=True)
+                "show bgp neighbor {} json".format(peer_ip), isjson=True
+            )
             if not output:
                 return "no output"
             peer = output.get(peer_ip, {})
             if peer.get("bgpState") == "Established":
                 return None
-            return "peer {} state={}".format(
-                peer_ip, peer.get("bgpState", "Unknown"))
+            return "peer {} state={}".format(peer_ip, peer.get("bgpState", "Unknown"))
 
         _, result = topotest.run_and_expect(_check_bgp_up, None, count=60, wait=1)
         if result is not None:
             logger.info("==== {}: BGP EVPN summary ====".format(router_name))
             logger.info(router.vtysh_cmd("show bgp l2vpn evpn summary", isjson=False))
-        assert result is None, (
-            "{} BGP EVPN session to {} did not establish".format(
-                router_name, peer_ip))
+        assert result is None, "{} BGP EVPN session to {} did not establish".format(
+            router_name, peer_ip
+        )
 
     for vrf in (101, 102):
         logger.info("Checking BGP VRF routes on r2 for vrf-{}".format(vrf))
-        expected = {
-            "routes": {
-                "10.0.{}.1/32".format(vrf): [{"valid": True}]
-            }
-        }
+        expected = {"routes": {"10.0.{}.1/32".format(vrf): [{"valid": True}]}}
         test_func = partial(
             topotest.router_json_cmp,
             r2,
@@ -232,9 +191,13 @@ def test_convergence():
         if result is not None:
             # Debug: dump r1's advertised routes and r2's received routes
             logger.info("==== r1: show bgp vrf vrf-%d ipv4 unicast ====" % vrf)
-            logger.info(r1.vtysh_cmd("show bgp vrf vrf-%d ipv4 unicast" % vrf, isjson=False))
+            logger.info(
+                r1.vtysh_cmd("show bgp vrf vrf-%d ipv4 unicast" % vrf, isjson=False)
+            )
             logger.info("==== r2: show bgp vrf vrf-%d ipv4 unicast ====" % vrf)
-            logger.info(r2.vtysh_cmd("show bgp vrf vrf-%d ipv4 unicast" % vrf, isjson=False))
+            logger.info(
+                r2.vtysh_cmd("show bgp vrf vrf-%d ipv4 unicast" % vrf, isjson=False)
+            )
             logger.info("==== r2: show bgp l2vpn evpn ====")
             logger.info(r2.vtysh_cmd("show bgp l2vpn evpn", isjson=False))
         assertmsg = "r2 vrf-{} did not converge for IPv4 type-5 routes".format(vrf)
@@ -261,9 +224,7 @@ def test_rmac_conflict_warning():
     # Change r1's bridge-101 MAC to a new value to trigger RMAC conflict
     new_mac = "52:54:00:00:ff:01"
     logger.info("Changing r1 bridge-101 MAC to %s to trigger RMAC conflict", new_mac)
-    r1.cmd_raises(
-        "ip -n vrf-101 link set bridge-101 address {}".format(new_mac)
-    )
+    r1.cmd_raises("ip link set bridge-101 address {}".format(new_mac))
 
     # Force r1 to re-advertise by toggling advertise ipv4 unicast
     r1_gear.vtysh_cmd(
@@ -284,7 +245,10 @@ configure terminal
 
         # Look for the conflict warning — either the error-code tag
         # or the human-readable text we emit.
-        if re.search(r"RMAC conflict|conflicting RMAC|changed RMAC|EC_ZEBRA_EVPN_RMAC_CONFLICT", log):
+        if re.search(
+            r"RMAC conflict|conflicting RMAC|changed RMAC|EC_ZEBRA_EVPN_RMAC_CONFLICT",
+            log,
+        ):
             return None
         return "RMAC conflict warning not found in zebra log"
 
@@ -301,9 +265,9 @@ configure terminal
         log = r2.net.getLog("log", "zebra") or ""
         for line in log.splitlines()[-50:]:
             logger.info(line)
-    assert result is None, (
-        "Expected RMAC conflict warning in r2's zebra log but did not find it"
-    )
+    assert (
+        result is None
+    ), "Expected RMAC conflict warning in r2's zebra log but did not find it"
 
 
 def test_shared_mac_no_warning():
@@ -328,9 +292,7 @@ def test_shared_mac_no_warning():
 
     # Set both bridges to the same MAC
     for vrf in (101, 102):
-        r1.cmd_raises(
-            "ip -n vrf-{0} link set bridge-{0} address {1}".format(vrf, shared_mac)
-        )
+        r1.cmd_raises("ip link set bridge-{0} address {1}".format(vrf, shared_mac))
 
     # Clear and re-advertise routes by toggling the address-family
     r1_gear.vtysh_cmd(
@@ -375,9 +337,7 @@ configure terminal
         time.sleep(2)
 
     count_stable = prev_count
-    logger.info(
-        "RMAC conflict warnings after stabilization: %d", count_stable
-    )
+    logger.info("RMAC conflict warnings after stabilization: %d", count_stable)
 
     # Now verify the count is stable — no new warnings should appear
     # with a shared MAC (both VNIs use the same RMAC from the same VTEP).

@@ -138,11 +138,9 @@ static int static_path_list_create(struct nb_cb_create_args *args)
 		 * A l3mdev device points at a specific table that it
 		 * relates to and a set of interfaces it belongs to.
 		 */
-		if (table_id && (strcmp(vrf, vrf_get_default_name()) != 0)
-		    && !vrf_is_backend_netns()) {
-			snprintf(
-				args->errmsg, args->errmsg_len,
-				"%% table param only available when running on netns-based vrfs");
+		if (table_id && (strcmp(vrf, vrf_get_default_name()) != 0)) {
+			snprintf(args->errmsg, args->errmsg_len,
+				 "%% table param only available in the default VRF");
 			return NB_ERR_VALIDATION;
 		}
 		ifname = yang_dnode_get_string(args->dnode, "interface");

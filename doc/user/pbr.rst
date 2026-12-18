@@ -175,8 +175,6 @@ specified in the rule are also applied to the packet.
    is in as its lookup.
    If set to NAME, the rule will use that vrf table as its lookup.
 
-   Not supported with NETNS VRF backend.
-
 .. clicmd:: set queue-id (1-65535)
 
    Action:

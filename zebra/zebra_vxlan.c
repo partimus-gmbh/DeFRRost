@@ -923,11 +923,11 @@ static int zvni_map_to_svi_ns(struct interface *tmp_if, void *_in_param)
 
 	if (vl->vid == in_param->vid) {
 		in_param->ret_ifp = tmp_if;
-		return NS_WALK_STOP;
+		return ZNS_WALK_STOP;
 	}
 
 done:
-	return NS_WALK_CONTINUE;
+	return ZNS_WALK_CONTINUE;
 }
 
 /* Map to SVI on bridge corresponding to specified VLAN. This can be one
@@ -1120,7 +1120,6 @@ static int zevpn_build_vni_hash_table(struct zebra_if *zif,
 
 static int zevpn_build_hash_table_zns(struct interface *ifp, void *arg)
 {
-	struct zebra_vrf *zvrf = arg;
 	struct zebra_if *zif;
 	struct zebra_l2info_vxlan *vxl;
 
@@ -1130,7 +1129,7 @@ static int zevpn_build_hash_table_zns(struct interface *ifp, void *arg)
 
 	vxl = &zif->l2info.vxl;
 	/* link of VXLAN interface should be in zebra_evpn_vrf */
-	if (zvrf->zns->ns_id != vxl->link_nsid) {
+	if (vxl->link_other_ns) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("Intf %s(%u) link not in same namespace as BGP EVPN core instance",
 				   ifp->name, ifp->ifindex);
@@ -1148,7 +1147,7 @@ static int zevpn_build_hash_table_zns(struct interface *ifp, void *arg)
 	zebra_vxlan_if_vni_iterate(zif, zevpn_build_vni_hash_table, NULL);
 
 done:
-	return NS_WALK_CONTINUE;
+	return ZNS_WALK_CONTINUE;
 }
 
 /*
@@ -1158,13 +1157,10 @@ done:
 
 static void zevpn_build_hash_table(void)
 {
-	struct zebra_vrf *zvrf;
-
-	zvrf = zebra_vrf_get_evpn();
-	if (zvrf == NULL)
+	if (zebra_vrf_get_evpn() == NULL)
 		return;
 
-	zebra_ns_ifp_walk_all(zevpn_build_hash_table_zns, zvrf);
+	zebra_ns_ifp_walk_all(zevpn_build_hash_table_zns, NULL);
 }
 
 /*
@@ -2261,7 +2257,6 @@ static int zl3vni_del(struct zebra_l3vni *zl3vni)
 
 /* Context arg for zl3vni map iteration */
 struct zl3vni_map_arg {
-	struct zebra_vrf *zvrf;
 	struct zebra_l3vni *zl3vni;
 	struct interface *ret_ifp;
 };
@@ -2270,7 +2265,6 @@ static int zl3vni_map_to_vxlan_if_ns(struct interface *ifp, void *arg)
 {
 	struct zl3vni_map_arg *ctx = arg;
 	struct zebra_l3vni *zl3vni = ctx->zl3vni;
-	struct zebra_vrf *zvrf = ctx->zvrf;
 	struct zebra_if *zif = NULL;
 	struct zebra_l2info_vxlan *vxl;
 	struct zebra_vxlan_vni *vni = NULL;
@@ -2287,7 +2281,7 @@ static int zl3vni_map_to_vxlan_if_ns(struct interface *ifp, void *arg)
 		goto done;
 
 	/* link of VXLAN interface should be in zebra_evpn_vrf */
-	if (zvrf->zns->ns_id != vxl->link_nsid) {
+	if (vxl->link_other_ns) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("Intf %s(%u) VNI %u, link not in same namespace as BGP EVPN core instance",
 				   ifp->name, ifp->ifindex, vni->vni);
@@ -2297,10 +2291,10 @@ static int zl3vni_map_to_vxlan_if_ns(struct interface *ifp, void *arg)
 	zl3vni->local_vtep_ip = zif->l2info.vxl.vtep_ip;
 	ctx->ret_ifp = ifp;
 
-	return NS_WALK_STOP;
+	return ZNS_WALK_STOP;
 
 done:
-	return NS_WALK_CONTINUE;
+	return ZNS_WALK_CONTINUE;
 }
 
 struct interface *zl3vni_map_to_vxlan_if(struct zebra_l3vni *zl3vni)
@@ -2308,9 +2302,8 @@ struct interface *zl3vni_map_to_vxlan_if(struct zebra_l3vni *zl3vni)
 	struct zl3vni_map_arg arg = {};
 
 	arg.zl3vni = zl3vni;
-	arg.zvrf = zebra_vrf_get_evpn();
 
-	if (arg.zvrf == NULL)
+	if (zebra_vrf_get_evpn() == NULL)
 		return NULL;
 
 	zebra_ns_ifp_walk_all(zl3vni_map_to_vxlan_if_ns, &arg);
@@ -2397,9 +2390,9 @@ static int zl3vni_from_svi_ns(struct interface *tmp_if, void *_in_param)
 
 done:
 	if (!found)
-		return NS_WALK_CONTINUE;
+		return ZNS_WALK_CONTINUE;
 
-	return NS_WALK_STOP;
+	return ZNS_WALK_STOP;
 }
 
 /*
@@ -2647,11 +2640,11 @@ static int vni_trans_cb(struct interface *ifp, void *arg)
 	if (vnip) {
 		ctx->ret_ifp = ifp;
 		ctx->vnip = vnip;
-		return NS_WALK_STOP;
+		return ZNS_WALK_STOP;
 	}
 
 done:
-	return NS_WALK_CONTINUE;
+	return ZNS_WALK_CONTINUE;
 }
 
 /*
@@ -2722,7 +2715,7 @@ static int zebra_vxlan_handle_vni_transition(struct zebra_vrf *zvrf, vni_t vni,
 		ctx.vni = vni;
 
 		/* Find VxLAN interface for this VNI. */
-		zebra_ns_ifp_walk(zvrf->zns, vni_trans_cb, &ctx);
+		zebra_ns_ifp_walk(zebra_ns_get(), vni_trans_cb, &ctx);
 
 		if (ctx.ret_ifp == NULL) {
 			if (IS_ZEBRA_DEBUG_VXLAN)
@@ -4514,7 +4507,6 @@ void zebra_vxlan_print_vnis_detail(struct vty *vty, struct zebra_vrf *zvrf,
 				   bool use_json)
 {
 	json_object *json_array = NULL;
-	struct zebra_ns *zns = NULL;
 	struct zebra_evpn_show zes;
 
 	if (!is_evpn_enabled()) {
@@ -4522,10 +4514,6 @@ void zebra_vxlan_print_vnis_detail(struct vty *vty, struct zebra_vrf *zvrf,
 			vty_json_empty(vty, NULL);
 		return;
 	}
-
-	zns = zebra_ns_lookup(NS_DEFAULT);
-	if (!zns)
-		return;
 
 	if (use_json)
 		json_array = json_object_new_array();
@@ -5685,10 +5673,6 @@ void zebra_vxlan_macvlan_up(struct interface *ifp)
 	zif = ifp->info;
 	assert(zif);
 
-	if (zif->link_nsid)
-		/* the link interface is another namespace */
-		return;
-
 	link_ifp = zif->link;
 	if (!link_ifp) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
@@ -6286,26 +6270,6 @@ stream_failure:
 	return;
 }
 
-static int macfdb_read_ns(struct ns *ns,
-			  void *_in_param __attribute__((unused)),
-			  void **out_param __attribute__((unused)))
-{
-	struct zebra_ns *zns = ns->info;
-
-	dplane_fdb_read(zns);
-	return NS_WALK_CONTINUE;
-}
-
-static int neigh_read_ns(struct ns *ns,
-			 void *_in_param __attribute__((unused)),
-			 void **out_param __attribute__((unused)))
-{
-	struct zebra_ns *zns = ns->info;
-
-	dplane_neigh_read(zns);
-	return NS_WALK_CONTINUE;
-}
-
 /*
  * Handle message from client to learn (or stop learning) about VNIs and MACs.
  * When enabled, the VNI hash table will be built and MAC FDB table read;
@@ -6357,10 +6321,10 @@ void zebra_vxlan_advertise_all_vni(ZAPI_HANDLER_ARGS)
 			     zebra_evpn_gw_macip_add_for_evpn_hash, NULL);
 
 		/* Read the MAC FDB */
-		ns_walk_func(macfdb_read_ns, NULL, NULL);
+		dplane_fdb_read(zebra_ns_get());
 
 		/* Read neighbors */
-		ns_walk_func(neigh_read_ns, NULL, NULL);
+		dplane_neigh_read(zebra_ns_get());
 	} else {
 		/* Cleanup VTEPs for all EVPNs - uninstall from
 		 * kernel and free entries.
@@ -7025,13 +6989,12 @@ void zebra_vlan_dplane_result(struct zebra_dplane_ctx *ctx)
 {
 	int i;
 	struct interface *ifp = NULL;
-	ns_id_t ns_id = dplane_ctx_get_ns_id(ctx);
 	enum dplane_op_e op = dplane_ctx_get_op(ctx);
 	const struct zebra_vxlan_vlan_array *vlan_array =
 		dplane_ctx_get_vxlan_vlan_array(ctx);
 	ifindex_t ifindex = dplane_ctx_get_vlan_ifindex(ctx);
 
-	ifp = if_lookup_by_index_per_ns(zebra_ns_lookup(ns_id), ifindex);
+	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
 	if (!ifp) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("Cannot find bridge-vlan IF (%u) for vlan update", ifindex);
@@ -7052,8 +7015,8 @@ void zebra_vlan_dplane_result(struct zebra_dplane_ctx *ctx)
 	}
 
 	if (IS_ZEBRA_DEBUG_KERNEL || IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("Dequeuing in zebra main..%s IF %s ifindex %u NS %u",
-			   dplane_op2str(op), ifp->name, ifindex, ns_id);
+		zlog_debug("Dequeuing in zebra main..%s IF %s ifindex %u", dplane_op2str(op),
+			   ifp->name, ifindex);
 
 	for (i = 0; i < vlan_array->count; i++) {
 		vlanid_t vid = vlan_array->vlans[i].vid;
@@ -7085,21 +7048,19 @@ void zebra_vlan_dplane_result(struct zebra_dplane_ctx *ctx)
  */
 void zebra_tunnel_dplane_result(struct zebra_dplane_ctx *ctx)
 {
-	ns_id_t ns_id = dplane_ctx_get_ns_id(ctx);
 	ifindex_t ifindex = dplane_ctx_tunnel_notify_get_ifindex(ctx);
 	enum dplane_tunnel_notify_e notify_type = dplane_ctx_tunnel_notify_get_type(ctx);
 	struct interface *ifp;
 
-	ifp = if_lookup_by_index_per_ns(zebra_ns_lookup(ns_id), ifindex);
+	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
 
 	if (IS_ZEBRA_DEBUG_KERNEL || IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("%s: %s IF %s ifindex %u NS %u family %u vni %u-%u startup %d", __func__,
+		zlog_debug("%s: %s IF %s ifindex %u family %u vni %u-%u startup %d", __func__,
 			   notify_type == DPLANE_TUNNEL_NOTIFY_NEW ? "new" : "del",
-			   ifp ? ifp->name : "unknown", ifindex, ns_id,
+			   ifp ? ifp->name : "unknown", ifindex,
 			   dplane_ctx_tunnel_notify_get_family(ctx),
 			   dplane_ctx_tunnel_notify_get_vni_start(ctx),
-			   dplane_ctx_tunnel_notify_get_vni_end(ctx),
-			   dplane_ctx_get_startup(ctx));
+			   dplane_ctx_tunnel_notify_get_vni_end(ctx), dplane_ctx_get_startup(ctx));
 }
 
 /*********************** EVPN graceful restart *******************/

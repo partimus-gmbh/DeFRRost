@@ -19,7 +19,6 @@
 #include "queue.h"
 #include "hash.h"
 #include "filter.h"
-#include "ns.h"
 #include "lib_errors.h"
 #include "nexthop.h"
 
@@ -1165,10 +1164,7 @@ int bgp_socket(struct bgp *bgp, unsigned short port, const char *address)
 	snprintf(port_str, sizeof(port_str), "%d", port);
 	port_str[sizeof(port_str) - 1] = '\0';
 
-	frr_with_privs(&bgpd_privs) {
-		ret = vrf_getaddrinfo(address, port_str, &req, &ainfo_save,
-				      bgp->vrf_id);
-	}
+	ret = getaddrinfo(address, port_str, &req, &ainfo_save);
 	if (ret != 0) {
 		flog_err_sys(EC_LIB_SOCKET, "getaddrinfo: %s",
 			     gai_strerror(ret));

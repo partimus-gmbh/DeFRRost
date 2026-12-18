@@ -214,8 +214,7 @@ static int netlink_route_info_add_nh(struct netlink_route_info *ri,
 		if (!vni)
 			zvrf = zebra_vrf_lookup_by_id(nexthop->vrf_id);
 		if (zvrf) {
-			ifp = if_lookup_by_index_per_ns(zvrf->zns,
-							nexthop->ifindex);
+			ifp = if_lookup_by_index_per_ns(zebra_ns_get(), nexthop->ifindex);
 			if (ifp) {
 				zif = (struct zebra_if *)ifp->info;
 				if (zif) {
@@ -223,9 +222,8 @@ static int netlink_route_info_add_nh(struct netlink_route_info *ri,
 						link_if = ifp;
 					else if (IS_ZEBRA_IF_VLAN(ifp))
 						link_if =
-						if_lookup_by_index_per_ns(
-							zvrf->zns,
-							zif->link_ifindex);
+							if_lookup_by_index_per_ns(zebra_ns_get(),
+										  zif->link_ifindex);
 					if (link_if)
 						vni = vni_id_from_svi(ifp,
 								      link_if);

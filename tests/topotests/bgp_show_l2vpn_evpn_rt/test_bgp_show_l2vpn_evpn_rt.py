@@ -41,30 +41,26 @@ def build_topo(tgen):
 
 def _setup_vrfs(router, vrf):
     """
-    Setup linux network namespaces and vrfs. Router names should be r<num> for
-    proper indexing.
+    Setup the VRF with its loopback and L3VNI bridge. Router names should be
+    r<num> for proper indexing.
     """
-    ns = f"vrf-{vrf}"
     idx = router.name[1:]
     ip = f"192.168.2.{idx}"
     mac = f"52:54:00:00:{idx}{idx}:{idx}{idx}"
     iface = f"eth-{router.name}"
-    router.add_netns(ns)
-    create_interface_in_kernel(get_topogen(), router.name, "loop{}".format(vrf))
-    router.cmd_raises(
-        f"""
-ip link add vxlan-{vrf} type vxlan id {vrf} dstport 4789 dev {iface} local {ip}
-"""
+    router.cmd_raises(f"ip link add vrf-{vrf} type vrf table {vrf}")
+    router.cmd_raises(f"ip link set vrf-{vrf} up")
+    create_interface_in_kernel(
+        get_topogen(), router.name, f"loop{vrf}", vrf=f"vrf-{vrf}"
     )
-    router.set_intf_netns(f"loop{vrf}", ns, up=True)
-    router.set_intf_netns(f"vxlan-{vrf}", ns, up=True)
     router.cmd_raises(
         f"""
-ip -n vrf-{vrf} link set lo up
-ip -n vrf-{vrf} link add bridge-{vrf} address {mac} type bridge stp_state 0
-ip -n vrf-{vrf} link set dev vxlan-{vrf} master bridge-{vrf}
-ip -n vrf-{vrf} link set bridge-{vrf} up
-ip -n vrf-{vrf} link set vxlan-{vrf} up
+ip link add bridge-{vrf} address {mac} type bridge stp_state 0
+ip link set bridge-{vrf} master vrf-{vrf}
+ip link set bridge-{vrf} up
+ip link add vxlan-{vrf} type vxlan id {vrf} dstport 4789 dev {iface} local {ip}
+ip link set dev vxlan-{vrf} master bridge-{vrf}
+ip link set vxlan-{vrf} up type bridge_slave learning off flood off mcast_flood off
 """
     )
 
@@ -98,7 +94,6 @@ def setup_module(mod):
         _setup_vrfs(r2, vrf)
 
     for router in tgen.routers().values():
-        router.use_netns_vrf()
         router.load_frr_config()
 
     tgen.start_router()
@@ -110,10 +105,6 @@ def teardown_module(_mod):
     """
     tgen = get_topogen()
 
-    router_list = tgen.routers()
-    for router in router_list.values():
-        router.net.delete_netns("vrf-101")
-        router.net.delete_netns("vrf-102")
     tgen.stop_topology()
 
 

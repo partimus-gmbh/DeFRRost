@@ -19,17 +19,13 @@ def check_ping(
     * 'expect_connected': True if ping is expected to pass
     * 'count': how many echos to send
     * 'wait': how long ping should wait to receive all replies
-    * 'vrf': VRF or netns name to run ping in (auto-detected), or None for default
+    * 'vrf': VRF to run ping in, or None for default
     """
 
     def _check(name, dest_addr, source_addr, vrf, expect_connected):
         tgen = get_topogen()
         if vrf:
-            vrf_check = tgen.gears[name].run(f"ip vrf show {vrf}")
-            if vrf in vrf_check:
-                cmd = f"ip vrf exec {vrf} ping {dest_addr}"
-            else:
-                cmd = f"ip netns exec {vrf} ping {dest_addr}"
+            cmd = f"ip vrf exec {vrf} ping {dest_addr}"
         else:
             cmd = "ping {}".format(dest_addr)
         if source_addr:
