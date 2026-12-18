@@ -15,7 +15,9 @@
  * inactive nexthop has no device and no source, an active one has a device
  * that was offered and that no earlier rule beat, a set source is a local
  * address of the remote VTEP's family, and every outcome but a set source
- * has a reason.
+ * has a reason. Each outcome is then written onto a nexthop an earlier
+ * resolution left on another device: an inactive one leaves no device on
+ * it, an active one exactly its own device and source.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -230,7 +232,67 @@ static bool sound(const struct dvni_src_facts *f, const struct dvni_src_outcome 
 	return true;
 }
 
-/* One combination of the facts: the rule's outcome, and a sound one */
+#define NAMED_VRF 5
+
+/* A nexthop an earlier resolution left on a device, with a source */
+static void earlier_resolution(struct nexthop *nh)
+{
+	memset(nh, 0, sizeof(*nh));
+	nh->type = NEXTHOP_TYPE_IPV4_IFINDEX;
+	nh->gate.ipv4.s_addr = htonl(0x0a0a0a02);
+	nh->named_vrf_id = NAMED_VRF;
+	nh->vrf_id = 7;
+	nh->ifindex = 99;
+	assert(str2ipaddr("192.0.2.9", &nh->tunnel_src) == 0);
+	nh->tunnel_src_status = NEXTHOP_TUNNEL_SRC_SET;
+}
+
+/*
+ * The outcome written onto a nexthop an earlier resolution left on another
+ * device: active, the nexthop holds the outcome's device and its source
+ * only when set; inactive, no field names a device: no interface, the VRF
+ * the owner named, no source. The request itself (type, gateway, named VRF)
+ * is never touched.
+ */
+static bool applied(const struct dvni_src_facts *f, const struct dvni_src_outcome *o)
+{
+	struct dvni_src_device device = { .ifindex = 42, .vrf_id = 3 };
+	int family = chosen_family(f, o->device);
+	struct nexthop nh;
+	bool ok;
+
+	if (family == AF_INET)
+		assert(str2ipaddr("10.10.10.1", &device.source) == 0);
+	else if (family == AF_INET6)
+		assert(str2ipaddr("2001:db8::1", &device.source) == 0);
+
+	earlier_resolution(&nh);
+	dvni_src_apply(&nh, o, o->active ? &device : NULL);
+
+	ok = nh.tunnel_src_status == o->status && nh.type == NEXTHOP_TYPE_IPV4_IFINDEX &&
+	     nh.gate.ipv4.s_addr == htonl(0x0a0a0a02) && nh.named_vrf_id == NAMED_VRF;
+	if (!o->active)
+		ok = ok && nh.ifindex == 0 && nh.vrf_id == NAMED_VRF &&
+		     nh.tunnel_src.ipa_type == IPADDR_NONE;
+	else if (o->status == NEXTHOP_TUNNEL_SRC_SET)
+		ok = ok && nh.ifindex == 42 && nh.vrf_id == 3 &&
+		     ipaddr_is_same(&nh.tunnel_src, &device.source);
+	else
+		ok = ok && nh.ifindex == 42 && nh.vrf_id == 3 &&
+		     nh.tunnel_src.ipa_type == IPADDR_NONE;
+	if (!ok) {
+		char buf[INET6_ADDRSTRLEN];
+
+		print_facts(f);
+		fprintf(stderr, ": %s written as ifindex %d vrf %u source %s status %s\n",
+			o->active ? "active" : "inactive", nh.ifindex, nh.vrf_id,
+			ipaddr2str(&nh.tunnel_src, buf, sizeof(buf)),
+			nexthop_tunnel_src_status2str(nh.tunnel_src_status));
+	}
+	return ok;
+}
+
+/* One combination of the facts: the rule's outcome, a sound one, written right */
 static bool one_combination(const struct dvni_src_facts *f)
 {
 	struct dvni_src_outcome o = dvni_src_decide(f);
@@ -255,6 +317,8 @@ static bool one_combination(const struct dvni_src_facts *f)
 		fprintf(stderr, ": outcome not sound\n");
 		ok = false;
 	}
+	if (!applied(f, &o))
+		ok = false;
 	return ok;
 }
 
@@ -326,6 +390,17 @@ int main(int argc, char **argv)
 	f = facts(NO_OFFER, NO_OFFER, NO_OFFER, false, 2, AF_INET, AF_INET);
 	check("nothing offered, no L3VNI, several SVDs: inactive, none guessed",
 	      is(&f, DVNI_DEVICE_NONE, false, NEXTHOP_TUNNEL_SRC_AMBIGUOUS_DEVICE));
+	f = facts(NO_OFFER, NO_OFFER, NO_OFFER, false, 2, AF_INET, AF_INET);
+	check("an inactive outcome leaves no device of an earlier resolution on the nexthop",
+	      applied(&f,
+		      &(struct dvni_src_outcome){ .device = DVNI_DEVICE_NONE,
+						  .status = NEXTHOP_TUNNEL_SRC_AMBIGUOUS_DEVICE }));
+	f = facts(OFFER(AF_INET), NO_OFFER, NO_OFFER, true, 0, AF_UNSPEC, AF_INET6);
+	check("an active outcome without a source writes its device and no source",
+	      applied(&f,
+		      &(struct dvni_src_outcome){ .device = DVNI_DEVICE_VRF_L3VNI,
+						  .active = true,
+						  .status = NEXTHOP_TUNNEL_SRC_FAMILY_MISMATCH }));
 	checked = every_combination();
 	printf("%u combinations checked\n", checked);
 	check("every combination of the facts follows the rule", checked == COMBINATIONS);

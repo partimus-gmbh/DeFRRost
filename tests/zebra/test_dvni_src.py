@@ -20,6 +20,8 @@ CASES = [
     "nothing offered in a VRF without an L3VNI: the only SVD",
     "nothing offered, no L3VNI, no SVD: inactive",
     "nothing offered, no L3VNI, several SVDs: inactive, none guessed",
+    "an inactive outcome leaves no device of an earlier resolution on the nexthop",
+    "an active outcome without a source writes its device and no source",
     "every combination of the facts follows the rule",
 ]
 
