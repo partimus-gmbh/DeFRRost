@@ -466,18 +466,13 @@ def run_reload(effects, stages=RELOAD_STAGES):
     raise ValueError("stages %s end in no exit code" % (stages,))
 
 
-# The daemons a reload of one daemon (--daemon) is kept for although they are
-# clients of mgmtd: sharpd's lines go to it alone
-DAEMON_OPTION_KEPT = ("sharpd",)
-
-
 def daemon_option_refusal(daemon, clients):
     """Why a reload of one daemon is refused, None when it is not. daemon is
     the value of --daemon ("" for none), clients the daemons that can have a
     client of mgmtd. A reload replaces mgmtd's share of the file whole: it
     has no part of one daemon, and a client of mgmtd has no share of its own
     that a reload could take alone."""
-    if not daemon or daemon in DAEMON_OPTION_KEPT:
+    if not daemon:
         return None
     if daemon == "mgmtd":
         return (
@@ -491,27 +486,6 @@ def daemon_option_refusal(daemon, clients):
             " --daemon." % (daemon, daemon)
         )
     return "Daemon %s is not a valid option for 'show running-config'" % daemon
-
-
-def reload_stages(daemon):
-    """The stages of a reload of daemon (--daemon, "" for none). A reload of
-    one daemon that is kept reloads its text alone: mgmtd's share of the
-    file is neither replaced nor waited for. Every other daemon is
-    refused (daemon_option_refusal()), so it has no stages."""
-    if not daemon:
-        return RELOAD_STAGES
-    if daemon in DAEMON_OPTION_KEPT:
-        return (STAGE_READ, STAGE_TEXT, STAGE_WRITE)
-    raise ValueError("a reload of %s is refused" % daemon)
-
-
-def text_delivery(daemon):
-    """The options of every vtysh call of the text stage that changes
-    running: every daemon but mgmtd, whose share the replace loaded, or the
-    one daemon a reload is for."""
-    if daemon:
-        return ["-d", daemon]
-    return [VTYSH_DELIVER_NOT_MGMTD]
 
 
 def unique_members(pairs):
@@ -2043,14 +2017,9 @@ def ignore_unconfigurable_lines(lines_to_add, lines_to_del):
     return (lines_to_add, lines_to_del)
 
 
-def yang_section_handled(daemon):
-    "mgmtd holds the YANG section: a reload of one daemon leaves it alone."
-    return not daemon
-
-
-def yang_section_refused(newconf, daemon):
+def yang_section_refused(newconf):
     "The reason the file's YANG section is no configuration, None if it is one."
-    if not yang_section_handled(daemon) or not newconf.yang_section:
+    if not newconf.yang_section:
         return None
     return newconf.yang_section.error
 
@@ -2077,9 +2046,9 @@ def load_running(vtysh, args):
         load_config(what, running.load_from_file, args.input)
     else:
         what = "the running configuration"
-        load_config(what, running.load_from_show_running, args.daemon)
+        load_config(what, running.load_from_show_running, None)
     section = running.yang_section
-    if yang_section_handled(args.daemon) and section and section.error:
+    if section and section.error:
         raise VtyshException(
             "The YANG section of %s is no configuration: %s" % (what, section.error)
         )
@@ -2755,7 +2724,7 @@ def exec_delete_lines(vtysh, rundir, entries):
 
 def apply_text(vtysh, deliver, args, newconf, delta):
     """Make running the text of newconf: two passes of deletes and adds,
-    sent through deliver (a Vtysh with the text_delivery() options). The
+    sent through deliver (a Vtysh that delivers to every daemon but mgmtd). The
     first pass applies delta, the (lines to add, lines to delete) of newconf
     against running before mgmtd's share was replaced. The second pass
     compares newconf with running read through vtysh after the first, and
@@ -3031,7 +3000,7 @@ def run_reload_of_file(vtysh, args):
         return code, output
 
     def text(read):
-        deliver = vtysh.with_options(text_delivery(args.daemon))
+        deliver = vtysh.with_options([VTYSH_DELIVER_NOT_MGMTD])
         try:
             failed = apply_text(vtysh, deliver, args, state["newconf"], read.delta)
         except (VtyshException, OSError) as e:
@@ -3042,7 +3011,7 @@ def run_reload_of_file(vtysh, args):
         # Make the changes persistent when the file is not the one vtysh
         # writes, or when asked to
         target = str(args.confdir + "/frr.conf")
-        if args.overwrite or (not args.daemon and args.filename != target):
+        if args.overwrite or args.filename != target:
             try:
                 vtysh("write")
             except VtyshException as e:
@@ -3060,7 +3029,7 @@ def run_reload_of_file(vtysh, args):
         say=say,
     )
     try:
-        return run_reload(effects, reload_stages(args.daemon))
+        return run_reload(effects)
     finally:
         if state["copy"]:
             os.unlink(state["copy"])
@@ -3197,17 +3166,11 @@ if __name__ == "__main__":
         log.error(f"vty_socket {args.vty_socket} is not a valid path")
         sys.exit(1)
 
-    # verify that the daemon, if specified, is one a reload is kept for
+    # every daemon is refused: a reload has no share of one daemon
     refusal = daemon_option_refusal(args.daemon, MGMT_CLIENT_DAEMONS)
     if refusal:
         say(refusal)
         sys.exit(1)
-    if args.daemon:
-        msg = (
-            "--daemon %s reloads the text of %s alone: mgmtd's share of the"
-            " file is not reloaded" % (args.daemon, args.daemon)
-        )
-        say(msg, logging.WARNING)
 
     vtysh = Vtysh(args.bindir, args.confdir, args.vty_socket, args.pathspace)
 
@@ -3227,7 +3190,7 @@ if __name__ == "__main__":
                     service_integrated_vtysh_config = False
                     break
 
-    if not args.test and not service_integrated_vtysh_config and not args.daemon:
+    if not args.test and not service_integrated_vtysh_config:
         log.error(
             "'service integrated-vtysh-config' is not configured, this is required for 'service frr reload'"
         )
@@ -3275,12 +3238,12 @@ if __name__ == "__main__":
                 cmd = "\n".join(lines)
                 print(cmd)
 
-        refused = yang_section_refused(newconf, args.daemon)
+        refused = yang_section_refused(newconf)
         if refused:
             msg = "The YANG section of %s is not loaded: %s" % (args.filename, refused)
             say(msg)
             reload_ok = False
-        elif yang_section_handled(args.daemon):
+        else:
             print("\n" + PREVIEW_SHARE_REPLACED)
 
     if not reload_ok:

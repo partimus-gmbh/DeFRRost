@@ -90,11 +90,11 @@ There are several options that control the behavior of ``frr-reload``:
   Default is ``/var/log/frr/frr-reload.log``
 * ``--rundir RUNDIR``: path to a folder to be used to write the temporary files
   needed by the script to do its job. The script should have write access to it
-* ``--daemon DAEMON``: reload the text of one daemon alone. A reload
-  replaces mgmtd's share of the file whole, so ``--daemon`` is refused for
-  mgmtd and for every daemon that takes configuration from mgmtd, as
-  preview and as reload; it is kept for ``sharpd``, whose text alone is
-  reloaded, and mgmtd's share of the file is not.
+* ``--daemon DAEMON``: refused, as preview and as reload. A reload
+  replaces mgmtd's share of the file whole, and every daemon takes
+  configuration from mgmtd (``sharpd`` included), so no daemon has a part
+  of the file that a reload could take alone. A name that is no daemon is
+  refused as not a valid option.
 * ``--vty_socket VTY_SOCKET``: the socket to be used by vtysh to connect to the
   running daemons.
 * ``--overwrite``: overwrite the existing daemon config file with the new
