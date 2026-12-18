@@ -200,11 +200,7 @@ static void bgp_reuse_timer(struct event *t)
 			bdi->suppress_time = 0;
 
 			if (bdi->lastrecord == BGP_RECORD_UPDATE) {
-				bgp_path_info_unset_flag(bdi->dest, bdi->path,
-							 BGP_PATH_HISTORY);
-				bgp_aggregate_increment(
-					bgp, bgp_dest_get_prefix(bdi->dest),
-					bdi->path, bdi->afi, bdi->safi);
+				bgp_path_info_unset_flag(bdi->dest, bdi->path, BGP_PATH_HISTORY);
 				bgp_process(bgp, bdi->dest, bdi->path, bdi->afi,
 					    bdi->safi);
 			}
@@ -376,11 +372,12 @@ void bgp_damp_info_free(struct bgp_damp_info *bdi, struct reuselist *list,
 	bgp_damp_info_unclaim(bdi, list);
 
 	bpi->extra->damp_info = NULL;
-	bgp_path_info_unset_flag(dest, bpi, BGP_PATH_HISTORY | BGP_PATH_DAMPED);
+	/* a withdrawn path goes before its history ends: it never becomes usable on the way */
 	if (bdi->lastrecord == BGP_RECORD_WITHDRAW && withdraw) {
 		bgp_path_info_mark_for_delete(dest, bpi);
 		bgp_process(bgp, dest, bpi, afi, safi);
 	}
+	bgp_path_info_unset_flag(dest, bpi, BGP_PATH_HISTORY | BGP_PATH_DAMPED);
 
 	XFREE(MTYPE_BGP_DAMP_INFO, bdi);
 }
@@ -475,9 +472,12 @@ int bgp_damp_enable(struct bgp *bgp, afi_t afi, safi_t safi, time_t half,
 	return 0;
 }
 
-/* Clean all the bgp_damp_info stored in reuse_list and no_reuse_list. */
-void bgp_damp_info_clean(struct bgp *bgp, struct bgp_damp_config *bdc,
-			 afi_t afi, safi_t safi)
+/*
+ * Forget the dampening of every route of bdc: suppressed routes are usable
+ * again, history entries go. The dampening itself goes on: its arrays and
+ * its reuse timer stay.
+ */
+void bgp_damp_info_clear(struct bgp *bgp, struct bgp_damp_config *bdc, afi_t afi, safi_t safi)
 {
 	struct bgp_damp_info *bdi;
 	struct reuselist *list;
@@ -490,11 +490,6 @@ void bgp_damp_info_clean(struct bgp *bgp, struct bgp_damp_config *bdc,
 			if (bdi->lastrecord == BGP_RECORD_UPDATE) {
 				bgp_path_info_unset_flag(bdi->dest, bdi->path,
 							 BGP_PATH_HISTORY | BGP_PATH_DAMPED);
-				bgp_aggregate_increment(bgp,
-							bgp_dest_get_prefix(
-								bdi->dest),
-							bdi->path, bdi->afi,
-							bdi->safi);
 				bgp_process(bgp, bdi->dest, bdi->path, bdi->afi,
 					    bdi->safi);
 			}
@@ -504,6 +499,15 @@ void bgp_damp_info_clean(struct bgp *bgp, struct bgp_damp_config *bdc,
 
 	while ((bdi = SLIST_FIRST(&bdc->no_reuse_list)) != NULL)
 		bgp_damp_info_free(bdi, &bdc->no_reuse_list, 1);
+}
+
+/*
+ * The end of the dampening of bdc: its routes are forgotten, its arrays
+ * freed and its reuse timer stopped.
+ */
+void bgp_damp_end(struct bgp *bgp, struct bgp_damp_config *bdc, afi_t afi, safi_t safi)
+{
+	bgp_damp_info_clear(bgp, bdc, afi, safi);
 
 	/* Free decay array */
 	XFREE(MTYPE_BGP_DAMP_ARRAY, bdc->decay_array);
@@ -540,7 +544,7 @@ int bgp_damp_disable(struct bgp *bgp, afi_t afi, safi_t safi)
 	event_cancel(&bdc->t_reuse);
 
 	/* Clean BGP dampening information.  */
-	bgp_damp_info_clean(bgp, bdc, afi, safi);
+	bgp_damp_end(bgp, bdc, afi, safi);
 
 	UNSET_FLAG(bgp->af_flags[afi][safi], BGP_CONFIG_DAMPENING);
 
@@ -859,7 +863,7 @@ void bgp_peer_damp_disable(struct peer *peer, afi_t afi, safi_t safi)
 	bdc = peer->damp[afi][safi];
 	if (!bdc)
 		return;
-	bgp_damp_info_clean(peer->bgp, bdc, afi, safi);
+	bgp_damp_end(peer->bgp, bdc, afi, safi);
 	XFREE(MTYPE_BGP_DAMP_CONFIG, peer->damp[afi][safi]);
 }
 

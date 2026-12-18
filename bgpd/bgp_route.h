@@ -15,6 +15,7 @@
 #include "bgp_table.h"
 #include "bgp_addpath_types.h"
 #include "bgp_rpki.h"
+#include "bgp_path.h"
 
 struct bgp_nexthop_cache;
 struct bgp_route_evpn;
@@ -330,8 +331,15 @@ struct bgp_path_info {
 	/* From peer structure */
 	struct peer *from;
 
-	/* Attribute structure.  */
-	struct attr *attr;
+	/*
+	 * Attribute structure. Read through attr. A path in a table changes it
+	 * through bgp_path_attr_set(), a path in no table gets it from
+	 * bgp_path_info_attr_init(): attr_w is bgp_path.c's own.
+	 */
+	union {
+		struct attr *const attr;
+		struct attr *attr_w;
+	};
 
 	/* Extra information */
 	struct bgp_path_info_extra *extra;
@@ -343,11 +351,19 @@ struct bgp_path_info {
 	int lock;
 
 	/* BGP information status.  */
-	uint32_t flags;
+	/*
+	 * BGP information status. Read through flags. A path in a table
+	 * changes them through the writers of bgp_path.h by their kind, a
+	 * path in no table gets them from bgp_path_info_flags_init():
+	 * flags_w is bgp_path.c's own.
+	 */
+	union {
+		const uint32_t flags;
+		uint32_t flags_w;
+	};
 #define BGP_PATH_IGP_CHANGED (1 << 0)
 #define BGP_PATH_DAMPED (1 << 1)
-#define BGP_PATH_HISTORY (1 << 2)
-#define BGP_PATH_SELECTED (1 << 3)
+#define BGP_PATH_HISTORY       (1 << 2)
 #define BGP_PATH_VALID (1 << 4)
 #define BGP_PATH_ATTR_CHANGED (1 << 5)
 #define BGP_PATH_DMED_CHECK (1 << 6)
@@ -378,6 +394,12 @@ struct bgp_path_info {
  * the actual ecmp path.
  */
 #define BGP_PATH_MULTIPATH_NEW (1 << 20)
+/*
+ * A copy for evaluation (bgp_path_info_copy_for_eval(), prep_for_rmap_apply())
+ * of the path that was selected when it was made: never a path in a table,
+ * bgp_path_is_selected() reads it.
+ */
+#define BGP_PATH_COPY_OF_SELECTED (1 << 21)
 #define BGP_PATH_UPA                                                                              \
 	(1 << 22) /* Route has UPA marking (locally originated or received with UPA ExtCom) */
 #define BGP_PATH_UPA_DROP (1 << 23) /* UPA route has D-bit set (drop/blackhole) */
@@ -415,6 +437,16 @@ struct bgp_path_info {
 		struct bgp_mplsvpn_nh_label_bind bmnc;
 	} mplsvpn;
 };
+
+/*
+ * pi is the selected path of its destination (bgp_dest_selected()), or a
+ * copy for evaluation of the path that was selected when it was made.
+ */
+static inline bool bgp_path_is_selected(const struct bgp_path_info *pi)
+{
+	return (pi->net && pi->net->selected == pi) ||
+	       CHECK_FLAG(pi->flags, BGP_PATH_COPY_OF_SELECTED);
+}
 
 /* Structure used in BGP path selection */
 struct bgp_path_info_pair {
@@ -727,11 +759,11 @@ static inline void prep_for_rmap_apply(struct bgp_path_info *dst_pi,
 	memset(dst_pie, 0, sizeof(struct bgp_path_info_extra));
 	dst_pi->peer = peer;
 	dst_pi->from = from;
-	dst_pi->attr = attr;
+	bgp_path_info_attr_init(dst_pi, attr);
 	dst_pi->net = dest;
 	dst_pi->extra = dst_pie;
 	if (src_pi) {
-		dst_pi->flags = src_pi->flags;
+		bgp_path_info_flags_copy(dst_pi, src_pi);
 		dst_pi->type = src_pi->type;
 		dst_pi->sub_type = src_pi->sub_type;
 		if (src_pi->extra)
@@ -787,7 +819,7 @@ static inline bool bgp_check_withdrawal(struct bgp *bgp, struct bgp_dest *dest,
 		return false;
 
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED)) {
+		if (bgp_path_is_selected(pi)) {
 			selected = pi;
 			continue;
 		}
@@ -827,7 +859,11 @@ DECLARE_HOOK(bgp_process,
  */
 DECLARE_HOOK(bgp_adj_in_needed, (struct peer *peer, afi_t afi, safi_t safi), (peer, afi, safi));
 
-/* called when a route is updated in the rib */
+/*
+ * The selected path of bn changed from old_route to new_route. bgp is the
+ * instance that owns bn's table and selected: a selected path can carry the
+ * peer of another instance, whose instance is not the RIB's.
+ */
 DECLARE_HOOK(bgp_route_update,
 	     (struct bgp *bgp, afi_t afi, safi_t safi, struct bgp_dest *bn,
 	      struct bgp_path_info *old_route, struct bgp_path_info *new_route),
@@ -923,9 +959,8 @@ extern void bgp_set_stale_route(struct peer *peer, afi_t afi, safi_t safi);
 extern bool bgp_outbound_policy_exists(struct peer *peer, struct bgp_filter *filter);
 extern bool bgp_inbound_policy_exists(struct peer *peer, struct bgp_filter *filter);
 
-extern struct bgp_dest *bgp_afi_node_get(struct bgp_table *table, afi_t afi,
-					 safi_t safi, const struct prefix *p,
-					 struct prefix_rd *prd);
+extern struct bgp_dest *bgp_afi_node_get(struct bgp_table *table, afi_t afi, safi_t safi,
+					 const struct prefix *p, const struct prefix_rd *prd);
 extern struct bgp_path_info *bgp_path_info_lock(struct bgp_path_info *path);
 extern struct bgp_path_info *bgp_path_info_unlock(struct bgp_path_info *path);
 extern bool bgp_path_info_nexthop_changed(struct bgp_path_info *pi,
@@ -949,15 +984,10 @@ extern void bgp_path_adv_labels(struct bgp_dest *dest, struct bgp_path_info *pi,
  */
 struct interface;
 extern void bgp_mplsvpn_nh_label_bind_ifp_changed(struct interface *ifp);
-extern struct bgp_path_info *
-bgp_get_imported_bpi_ultimate(struct bgp_path_info *info);
-extern void bgp_path_info_add(struct bgp_dest *dest, struct bgp_path_info *pi);
+extern struct bgp_path_info *bgp_get_imported_bpi_ultimate(struct bgp_path_info *info);
 extern void bgp_path_info_extra_free(struct bgp_path_info_extra **extra);
 /* pi (its extra->vrfleak made) leaked from parent; bgp_path_info_extra_free() releases it */
 extern void bgp_path_info_leak_parent_set(struct bgp_path_info *pi, struct bgp_path_info *parent);
-extern struct bgp_dest *bgp_path_info_reap(struct bgp_dest *dest,
-					   struct bgp_path_info *pi);
-extern void bgp_path_info_mark_for_delete(struct bgp_dest *dest, struct bgp_path_info *pi);
 extern struct bgp_path_info_extra *
 bgp_path_info_extra_get(struct bgp_path_info *path);
 extern struct bgp_path_info_extra *bgp_evpn_path_info_extra_get(struct bgp_path_info *path);
@@ -966,10 +996,6 @@ struct bgp_attr_srv6_service;
 extern void bgp_path_info_srv6_sid_transposed(const struct prefix *p, struct bgp_path_info *pi,
 					      struct bgp_attr_srv6_service *srv6_service,
 					      uint8_t type, safi_t safi, struct in6_addr *sid);
-extern void bgp_path_info_set_flag(struct bgp_dest *dest,
-				   struct bgp_path_info *path, uint32_t flag);
-extern void bgp_path_info_unset_flag(struct bgp_dest *dest,
-				     struct bgp_path_info *path, uint32_t flag);
 extern void bgp_path_info_path_with_addpath_rx_str(struct bgp_path_info *pi,
 						   char *buf, size_t buf_len);
 extern bool bgp_path_info_labels_same(const struct bgp_path_info *bpi,
@@ -1008,8 +1034,8 @@ extern void bgp_static_redo_import_check(struct bgp *bgp);
 extern void bgp_purge_static_redist_routes(struct bgp *bgp);
 extern void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 			      struct bgp_static *s, afi_t afi, safi_t safi);
-extern void bgp_static_withdraw(struct bgp *bgp, const struct prefix *p,
-				afi_t afi, safi_t safi, struct prefix_rd *prd);
+extern void bgp_static_withdraw(struct bgp *bgp, const struct prefix *p, afi_t afi, safi_t safi,
+				const struct prefix_rd *prd);
 
 /* this is primarily for MPLS-VPN */
 extern void bgp_update(struct peer *peer, const struct prefix *p,
@@ -1036,6 +1062,9 @@ extern void bgp_update_check_valid_flags(struct bgp *bgp, struct peer *peer, str
  *
  * bgp_process_early adds the route for processing at the beginning
  * of the current queue for processing.
+ *
+ * The route is queued on the instance that owns the table of dest, not
+ * on bgp.
  */
 extern void bgp_process(struct bgp *bgp, struct bgp_dest *dest,
 			struct bgp_path_info *pi, afi_t afi, safi_t safi);
@@ -1144,12 +1173,8 @@ extern bool bgp_advmap_permits(struct route_map *amap, struct peer *peer, struct
 			       struct bgp_path_info *pi);
 
 /* for encap/vpn */
-extern struct bgp_dest *bgp_safi_node_lookup(struct bgp_table *table,
-					     safi_t safi,
-					     const struct prefix *p,
-					     struct prefix_rd *prd);
-extern void bgp_path_info_restore(struct bgp_dest *dest,
-				  struct bgp_path_info *path);
+extern struct bgp_dest *bgp_safi_node_lookup(struct bgp_table *table, safi_t safi,
+					     const struct prefix *p, const struct prefix_rd *prd);
 
 extern void bgp_attr_add_llgr_community(struct attr *attr);
 extern void bgp_attr_add_gshut_community(struct attr *attr);
@@ -1199,13 +1224,7 @@ const char *
 bgp_path_selection_reason2str(enum bgp_path_selection_reason reason);
 extern bool bgp_path_suppressed(struct bgp_path_info *pi);
 extern bool bgp_addpath_encode_rx(struct peer *peer, afi_t afi, safi_t safi);
-extern const struct prefix_rd *bgp_rd_from_dest(const struct bgp_dest *dest,
-						safi_t safi);
-extern void bgp_path_info_free_with_caller(const char *caller,
-					   struct bgp_path_info *path);
-extern void bgp_path_info_add_with_caller(const char *caller,
-					  struct bgp_dest *dest,
-					  struct bgp_path_info *pi);
+extern void bgp_path_info_free_with_caller(const char *caller, struct bgp_path_info *path);
 extern void bgp_aggregate_free(struct bgp_aggregate *aggregate);
 
 /* UPA (Unreachable Prefix Announcement) functions */
@@ -1222,13 +1241,11 @@ extern bool bgp_upa_get_dbit(struct bgp_path_info *pi);
 
 extern int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 			     struct bgp_path_info *exist, int *paths_eq,
-			     struct bgp_maxpaths_cfg *mpath_cfg, bool debug,
-			     char *pfx_buf, afi_t afi, safi_t safi,
-			     enum bgp_path_selection_reason *reason);
-#define bgp_path_info_add(A, B)                                                \
-	bgp_path_info_add_with_caller(__func__, (A), (B))
+			     struct bgp_maxpaths_cfg *mpath_cfg, bool debug, char *pfx_buf,
+			     afi_t afi, safi_t safi, enum bgp_path_selection_reason *reason);
 #define bgp_path_info_free(B) bgp_path_info_free_with_caller(__func__, (B))
 extern void bgp_meta_queue_free(struct meta_queue *mq);
+extern void bgp_process_queue_cancel(struct bgp *bgp);
 #ifdef DEV_BUILD
 extern void bgp_meta_queue_plug(struct bgp *bgp);
 extern void bgp_meta_queue_unplug(struct bgp *bgp);

@@ -675,9 +675,10 @@ static mpls_label_t vpn_label_want(const struct lyd_node *entry)
  */
 static void rd_networks_remove(struct af_at *at)
 {
+	struct bgp_rd_iter rd_it;
 	struct bgp_table *rds = at->bgp->static_routes[at->afi][at->safi];
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-	struct bgp_dest *rd_dest, *dest;
+	struct bgp_dest *dest;
 	struct bgp_static *has;
 	struct bgp_table *table;
 	struct gones gones = {};
@@ -686,10 +687,7 @@ static void rd_networks_remove(struct af_at *at)
 	char what[PREFIX_STRLEN + RD_ADDRSTRLEN + 16];
 	size_t i;
 
-	for (rd_dest = bgp_table_top(rds); rd_dest; rd_dest = bgp_route_next(rd_dest)) {
-		table = bgp_dest_get_bgp_table_info(rd_dest);
-		if (!table)
-			continue;
+	for (table = bgp_rd_first(&rd_it, rds); table; table = bgp_rd_next(&rd_it)) {
 		for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
 			has = bgp_dest_get_bgp_static_info(dest);
 			if (!has || rd_network_entry(at, &has->prd, bgp_dest_get_prefix(dest)))
@@ -774,7 +772,7 @@ static void rd_networks_install(struct af_at *at)
 	struct bgp_table *rds = at->bgp->static_routes[at->afi][at->safi];
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	const struct lyd_node *entry;
-	struct bgp_dest *rd_dest, *dest;
+	struct bgp_dest *dest;
 	struct bgp_static *has;
 	struct bgp_table *table;
 	struct prefix_rd prd;
@@ -797,15 +795,11 @@ static void rd_networks_install(struct af_at *at)
 			if (is_evpn)
 				evpn_want_of(entry, &evpn);
 			has = NULL;
-			rd_dest = bgp_node_lookup(rds, (const struct prefix *)&prd);
-			if (rd_dest) {
-				table = bgp_dest_get_bgp_table_info(rd_dest);
-				dest = table ? bgp_node_lookup(table, &p) : NULL;
-				if (dest) {
-					has = bgp_dest_get_bgp_static_info(dest);
-					bgp_dest_unlock_node(dest);
-				}
-				bgp_dest_unlock_node(rd_dest);
+			table = bgp_rd_table_lookup(rds, &prd);
+			dest = table ? bgp_node_lookup(table, &p) : NULL;
+			if (dest) {
+				has = bgp_dest_get_bgp_static_info(dest);
+				bgp_dest_unlock_node(dest);
 			}
 			if (has && has->label == label &&
 			    route_map_same(has->rmap.name, route_map_want(entry)) &&

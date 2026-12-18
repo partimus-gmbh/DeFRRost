@@ -23,9 +23,9 @@ int show_adj_route_vpn(struct vty *vty, struct peer *peer,
 		       struct prefix_rd *prd, afi_t afi, safi_t safi,
 		       bool use_json)
 {
+	struct bgp_rd_iter rd_it;
 	struct bgp *bgp;
 	struct bgp_table *table;
-	struct bgp_dest *dest;
 	struct bgp_dest *rm;
 	int rd_header;
 	int header = 1;
@@ -49,15 +49,9 @@ int show_adj_route_vpn(struct vty *vty, struct peer *peer,
 		json_adv = json_object_new_object();
 	}
 
-	for (dest = bgp_table_top(bgp->rib[afi][safi]); dest;
-	     dest = bgp_route_next(dest)) {
-		const struct prefix *dest_p = bgp_dest_get_prefix(dest);
-
-		if (prd && memcmp(dest_p->u.val, prd->val, 8) != 0)
-			continue;
-
-		table = bgp_dest_get_bgp_table_info(dest);
-		if (table == NULL)
+	for (table = bgp_rd_first(&rd_it, bgp->rib[afi][safi]); table;
+	     table = bgp_rd_next(&rd_it)) {
+		if (prd && memcmp(table->rd.val, prd->val, 8) != 0)
 			continue;
 
 		/*
@@ -122,7 +116,7 @@ int show_adj_route_vpn(struct vty *vty, struct peer *peer,
 				struct rd_ip rd_ip = { 0 };
 				const uint8_t *pnt;
 
-				pnt = dest_p->u.val;
+				pnt = table->rd.val;
 
 				/* Decode RD type. */
 				type = decode_rd_type(pnt);

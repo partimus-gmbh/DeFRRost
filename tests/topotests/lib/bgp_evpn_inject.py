@@ -36,7 +36,11 @@ NEW and SENTINEL without MATCH where only the malformed routes are left
 out and the one with a key withdraws it, SENTINEL alone where the whole
 UPDATE is withdrawn, PRIOR, SENTINEL and MATCH where the UPDATE would be
 ignored. KEEP stays in each of them: a malformed route with a key
-withdraws that key only. A NOTIFICATION of the router is logged as "received
+withdraws that key only.
+A line "es ESI ORIGINATOR" (the ESI as 20 hex digits) sends an Ethernet
+Segment route (RT-4) of that ESI and originating router, RD LOCAL_IP:9999,
+with LOCAL_IP as its next hop and the ES-Import Route Target of the ESI's
+octets 2 to 7, "esdel ESI ORIGINATOR" withdraws it. A NOTIFICATION of the router is logged as "received
 NOTIFICATION" with its code and subcode in hex. The progress goes to
 stderr.
 """
@@ -119,16 +123,30 @@ def mac_only(ip, number, label_octets=3, mac=MATCH_MAC):
     return route(2, value)
 
 
+def es_route(ip, esi, originator):
+    "RT-4 of 23 octets: RD ip:9999, the ESI, IP Address Length 32, originator."
+    value = rd_type1(ip, 9999) + bytes.fromhex(esi)
+    value += struct.pack("!B", 32) + socket.inet_aton(originator)
+    return route(4, value)
+
+
+def es_import_rt(esi):
+    "The ES-Import Route Target of an ESI: its octets 2 to 7."
+    return struct.pack("!BB", 0x06, 0x02) + bytes.fromhex(esi)[1:7]
+
+
 def attribute(flags, code, value):
     if len(value) > 255:
         return struct.pack("!BBH", flags | 0x10, code, len(value)) + value
     return struct.pack("!BBB", flags, code, len(value)) + value
 
 
-def update_message(next_hop, routes):
+def update_message(next_hop, routes, ext_communities=b""):
     attrs = attribute(0x40, 1, b"\x00")  # ORIGIN IGP
     attrs += attribute(0x40, 2, b"")  # AS_PATH empty (iBGP)
     attrs += attribute(0x40, 5, struct.pack("!I", 100))  # LOCAL_PREF
+    if ext_communities:
+        attrs += attribute(0xC0, 16, ext_communities)  # EXTENDED_COMMUNITIES
     reach = struct.pack("!HBB", AFI_L2VPN, SAFI_EVPN, 4) + socket.inet_aton(next_hop)
     reach += b"\x00" + b"".join(routes)
     attrs += attribute(0x80, 14, reach)
@@ -222,22 +240,44 @@ def round_updates(local_ip, number):
     ]
 
 
+def withdraw_message(routes):
+    "An UPDATE that withdraws routes (MP_UNREACH_NLRI)."
+    unreach = struct.pack("!HB", AFI_L2VPN, SAFI_EVPN) + b"".join(routes)
+    attrs = attribute(0x80, 15, unreach)
+    return message(UPDATE, struct.pack("!H", 0) + struct.pack("!H", len(attrs)) + attrs)
+
+
+def es_updates(local_ip, esi, originator):
+    "The UPDATE of the line es (see the head of the file)."
+    routes = [es_route(local_ip, esi, originator)]
+    return [update_message(local_ip, routes, es_import_rt(esi))]
+
+
+def es_withdraws(local_ip, esi, originator):
+    "The UPDATE of the line esdel (see the head of the file)."
+    return [withdraw_message([es_route(local_ip, esi, originator)])]
+
+
 STEPS = {"install": install_updates, "round": round_updates}
+ES_STEPS = {"es": es_updates, "esdel": es_withdraws}
 
 
 def rounds(sock, lock, local_ip):
     "A step of a round per line of the standard input, until it ends."
     for line in sys.stdin:
-        step, number = line.split()
-        number = int(number)
+        step, *args = line.split()
+        if step in ES_STEPS:
+            updates = ES_STEPS[step](local_ip, *args)
+        else:
+            updates = STEPS[step](local_ip, int(args[0]))
         try:
             with lock:
-                for update in STEPS[step](local_ip, number):
+                for update in updates:
                     sock.sendall(update)
         except OSError as err:
-            log("%s %d failed: %s", step, number, err)
+            log("%s %s failed: %s", step, " ".join(args), err)
             return
-        log("sent %s %d", step, number)
+        log("sent %s %s", step, " ".join(args))
 
 
 def main():

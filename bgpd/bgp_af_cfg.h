@@ -36,8 +36,8 @@
 
 /*
  * Networks: the static routes of an address family
- * (bgp->static_routes[afi][safi], for vpn and evpn one table per RD under
- * the node of the RD). The classic helper bgp_static_set() in
+ * (bgp->static_routes[afi][safi], for vpn and evpn one table per RD in an
+ * RD root). The classic helper bgp_static_set() in
  * bgp_route.c keeps its name, its vty, its parse and the texts of the
  * parse ("% Malformed prefix" and the like). Behind the parse it calls the
  * setters below. Its callers stay as they are: the two handlers below and
@@ -49,8 +49,8 @@
  * (the two strings stand in the source over several lines)
  *
  * The networks have no check in front of the setters: the setters ask the
- * rules at the places of the classic code. With an RD the node of the RD
- * and its table are there while the RD has a network, and the set refuses
+ * rules at the places of the classic code. With an RD the table of the RD
+ * is there while the RD has a network, and the set refuses
  * behind bgp_node_get() of the prefix.
  */
 
@@ -86,12 +86,11 @@ extern enum bgp_cfg_result bgp_af_network_set_rule(uint32_t label_index, uint32_
  * bgp_af_network_set(): label is the label of vpn and evpn
  * (MPLS_INVALID_LABEL: none). label_index BGP_INVALID_LABEL_INDEX: none.
  * esi, routermac and gw_ip are used in SAFI_EVPN only (NULL: none).
- * With an RD: the node of the RD and its table are made when they are
- * not there (the node holds one lock while the RD has a network). Then the
- * node of p (bgp_node_get()). A network in place: the rule of the label
- * index, BGP_CFG_REFUSED with its text when it refuses. Nothing was made
- * then: the network in place means that its table and the node of the RD
- * were there. Else backdoor, the label (vpn and evpn) and the route-map
+ * With an RD: the table of the RD is made when it is not there (its
+ * destinations keep it while the RD has a network). Then the node of p
+ * (bgp_node_get()). A network in place: the rule of the label index,
+ * BGP_CFG_REFUSED with its text when it refuses. Nothing was made then:
+ * the network in place means that the table of the RD was there. Else backdoor, the label (vpn and evpn) and the route-map
  * are written (no route-map: the one in place is removed), as are the
  * evpn values (NULL: the one in place is removed). A new network is stored with all
  * of them. Then the network is

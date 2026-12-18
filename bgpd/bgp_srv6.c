@@ -423,7 +423,7 @@ void bgp_srv6_unicast_announce(struct bgp *bgp, afi_t afi)
 
 	for (pdest = bgp_table_top(bgp->rib[afi][safi]); pdest; pdest = bgp_route_next(pdest)) {
 		for (bpi = bgp_dest_get_bgp_path_info(pdest); bpi; bpi = bpi->next) {
-			if (!CHECK_FLAG(bpi->flags, BGP_PATH_SELECTED))
+			if (!bgp_path_is_selected(bpi))
 				continue;
 
 			if (bgp_attr_get_srv6_l3service(bpi->attr))

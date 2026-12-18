@@ -156,10 +156,8 @@ static void bgp_evpn_es_vtep_esr_drain(struct bgp *bgp, struct bgp_evpn_es *es);
 /* Calculate the best path for a multi-homing (Type-1 or Type-4) route
  * installed in the ES's routing table.
  */
-static int bgp_evpn_es_route_select_install(struct bgp *bgp,
-					    struct bgp_evpn_es *es,
-					    struct bgp_dest *dest,
-					    struct bgp_path_info *pi)
+static int bgp_evpn_es_route_select_install_now(struct bgp *bgp, struct bgp_evpn_es *es,
+						struct bgp_dest *dest, struct bgp_path_info *pi)
 {
 	int ret = 0;
 	int zret = 0;
@@ -169,7 +167,7 @@ static int bgp_evpn_es_route_select_install(struct bgp *bgp,
 	struct bgp_path_info *new_select; /* new best */
 	struct bgp_path_info_pair old_and_new;
 
-	SET_FLAG(pi->flags, BGP_PATH_UNSORTED);
+	bgp_path_info_unsorted(dest, pi);
 
 	/* Compute the best path. */
 	bgp_best_selection(bgp, dest, &bgp->maxpaths[afi][safi], &old_and_new,
@@ -195,7 +193,7 @@ static int bgp_evpn_es_route_select_install(struct bgp *bgp,
 					     bgp_attr_get_df_alg(old_select->attr),
 					     bgp_attr_get_df_pref(old_select->attr), &zret);
 		}
-		UNSET_FLAG(old_select->flags, BGP_PATH_MULTIPATH_CHG);
+		bgp_path_select_flags_unset(old_select, BGP_PATH_MULTIPATH_CHG);
 		bgp_zebra_clear_route_change_flags(dest);
 		return ret;
 	}
@@ -209,13 +207,10 @@ static int bgp_evpn_es_route_select_install(struct bgp *bgp,
 	if (old_select || new_select)
 		bgp_bump_version(dest);
 
-	if (old_select)
-		bgp_path_info_unset_flag(dest, old_select, BGP_PATH_SELECTED);
+	bgp_dest_select(dest, new_select);
 	if (new_select) {
-		bgp_path_info_set_flag(dest, new_select, BGP_PATH_SELECTED);
-		bgp_path_info_unset_flag(dest, new_select,
-					 BGP_PATH_ATTR_CHANGED);
-		UNSET_FLAG(new_select->flags, BGP_PATH_MULTIPATH_CHG);
+		bgp_path_select_flags_unset(new_select, BGP_PATH_ATTR_CHANGED);
+		bgp_path_select_flags_unset(new_select, BGP_PATH_MULTIPATH_CHG);
 	}
 
 	if (new_select && new_select->type == ZEBRA_ROUTE_BGP
@@ -254,6 +249,16 @@ static int bgp_evpn_es_route_select_install(struct bgp *bgp,
 	return ret;
 }
 
+/* The selection of dest: it takes every change of a path of dest made before it ends. */
+static int bgp_evpn_es_route_select_install(struct bgp *bgp, struct bgp_evpn_es *es,
+					    struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	int ret = bgp_evpn_es_route_select_install_now(bgp, es, dest, pi);
+
+	bgp_path_dest_selection_taken(dest);
+	return ret;
+}
+
 /* Install Type-1/Type-4 route entry in the per-ES routing table */
 static int bgp_evpn_es_route_install(struct bgp *bgp,
 		struct bgp_evpn_es *es, struct prefix_evpn *p,
@@ -283,7 +288,7 @@ static int bgp_evpn_es_route_install(struct bgp *bgp,
 		/* Create new route with its attribute. */
 		pi = info_make(parent_pi->type, BGP_ROUTE_IMPORTED, 0,
 			       parent_pi->peer, attr_new, dest);
-		SET_FLAG(pi->flags, BGP_PATH_VALID);
+		bgp_path_info_flags_init(pi, BGP_PATH_VALID);
 		bgp_path_info_extra_get(pi);
 		if (!pi->extra->vrfleak)
 			pi->extra->vrfleak =
@@ -306,12 +311,10 @@ static int bgp_evpn_es_route_install(struct bgp *bgp,
 
 		/* Mark if nexthop has changed. */
 		if (!IPV4_ADDR_SAME(&pi->attr->nexthop, &attr_new->nexthop))
-			SET_FLAG(pi->flags, BGP_PATH_IGP_CHANGED);
+			bgp_path_info_set_flag(pi->net, pi, BGP_PATH_IGP_CHANGED);
 
 		/* Unintern existing, set to new. */
-		bgp_attr_unintern(&pi->attr);
-		pi->attr = attr_new;
-		pi->uptime = monotime(NULL);
+		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 	}
 
 	/* Perform route selection and update zebra, if required. */
@@ -498,7 +501,7 @@ int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es, struct evp
 		/* Create new route with its attribute. */
 		tmp_pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_STATIC, 0,
 				   bgp->peer_self, attr_new, dest);
-		SET_FLAG(tmp_pi->flags, BGP_PATH_VALID);
+		bgp_path_info_flags_init(tmp_pi, BGP_PATH_VALID);
 		bgp_evpn_path_publisher_set(tmp_pi, publisher);
 
 		/* add the newly created path to the route-node */
@@ -512,17 +515,11 @@ int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es, struct evp
 			 * Add (or update) attribute to hash.
 			 */
 			attr_new = bgp_attr_intern(attr);
-			bgp_path_info_set_flag(dest, tmp_pi,
-					       BGP_PATH_ATTR_CHANGED);
-
 			/* Restore route, if needed. */
 			if (CHECK_FLAG(tmp_pi->flags, BGP_PATH_REMOVED))
 				bgp_path_info_restore(dest, tmp_pi);
 
-			/* Unintern existing, set to new. */
-			bgp_attr_unintern(&tmp_pi->attr);
-			tmp_pi->attr = attr_new;
-			tmp_pi->uptime = monotime(NULL);
+			bgp_path_attr_set(dest, tmp_pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 		}
 	}
 
@@ -535,16 +532,8 @@ int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es, struct evp
 		bgp_labels.num_labels = 1;
 		if (vpn)
 			vni2label(vpn->vni, &bgp_labels.label[0]);
-		if (!bgp_path_info_labels_same(tmp_pi, &bgp_labels.label[0],
-					       bgp_labels.num_labels)) {
-			bgp_path_info_extra_get(tmp_pi);
-			bgp_labels_unintern(&tmp_pi->extra->labels);
-			tmp_pi->extra->labels = bgp_labels_intern(&bgp_labels);
-			if (!*route_changed) {
-				bgp_path_info_set_flag(dest, tmp_pi, BGP_PATH_ATTR_CHANGED);
-				*route_changed = 1;
-			}
-		}
+		if (bgp_path_labels_set(dest, tmp_pi, &bgp_labels))
+			*route_changed = 1;
 	}
 
 	if (*route_changed) {
@@ -641,12 +630,18 @@ static int bgp_evpn_mh_route_delete(struct bgp *bgp, struct bgp_evpn_es *es, str
 	}
 
 	/*
-	 * Delete route entry in the ESI or VNI routing table.
-	 * This can just be removed.
+	 * Delete route entry in the ESI or VNI routing table by the selection
+	 * of its owner, which reaps the local path: a route received with the
+	 * same key (another router's route of this ES and originator) stays
+	 * and is selected.
 	 */
 	pi = delete_evpn_route_entry(bgp, afi, safi, dest, publisher);
-	if (pi)
-		dest = bgp_path_info_reap(dest, pi);
+	if (pi) {
+		if (vpn)
+			evpn_route_select_install(bgp, vpn, dest, pi);
+		else
+			bgp_evpn_es_route_select_install(bgp, es, dest, pi);
+	}
 
 	assert(dest);
 	bgp_dest_unlock_node(dest);
@@ -689,7 +684,7 @@ int delete_global_ead_evi_routes(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	afi_t afi;
 	safi_t safi;
-	struct bgp_dest *rdrn, *bd;
+	struct bgp_dest *bd;
 	struct bgp_table *table;
 	struct bgp_path_info *pi;
 
@@ -699,11 +694,9 @@ int delete_global_ead_evi_routes(struct bgp *bgp, struct evpn_bd *vpn)
 	afi = AFI_L2VPN;
 	safi = SAFI_EVPN;
 
-	/* Find the RD node for the VNI in the global table */
-	rdrn = bgp_node_lookup(bgp->rib[afi][safi], (struct prefix *)&vpn->prd);
-	if (rdrn && bgp_dest_has_bgp_path_info_data(rdrn)) {
-		table = bgp_dest_get_bgp_table_info(rdrn);
-
+	/* Find the table of the VNI's RD in the global table */
+	table = bgp_rd_table_lookup(bgp->rib[afi][safi], &vpn->prd);
+	if (table) {
 		/*
 		 * Iterate over all the routes in this table and delete EAD/EVI
 		 * routes
@@ -719,10 +712,6 @@ int delete_global_ead_evi_routes(struct bgp *bgp, struct evpn_bd *vpn)
 				bgp_process(bgp, bd, pi, afi, safi);
 		}
 	}
-
-	/* Unlock RD node. */
-	if (rdrn)
-		bgp_dest_unlock_node(rdrn);
 
 	return 0;
 }
@@ -950,10 +939,11 @@ static bool bgp_evpn_type4_prefix_match(struct prefix_evpn *p,
 static int bgp_evpn_type4_remote_routes_import(struct bgp *bgp,
 		struct bgp_evpn_es *es, bool install)
 {
+	struct bgp_rd_iter rd_it;
 	int ret;
 	afi_t afi;
 	safi_t safi;
-	struct bgp_dest *rd_dest, *dest;
+	struct bgp_dest *dest;
 	struct bgp_table *table;
 	struct bgp_path_info *pi;
 
@@ -963,12 +953,8 @@ static int bgp_evpn_type4_remote_routes_import(struct bgp *bgp,
 	/* Walk entire global routing table and evaluate routes which could be
 	 * imported into this Ethernet Segment.
 	 */
-	for (rd_dest = bgp_table_top(bgp->rib[afi][safi]); rd_dest;
-	     rd_dest = bgp_route_next(rd_dest)) {
-		table = bgp_dest_get_bgp_table_info(rd_dest);
-		if (!table)
-			continue;
-
+	for (table = bgp_rd_first(&rd_it, bgp->rib[afi][safi]); table;
+	     table = bgp_rd_next(&rd_it)) {
 		for (dest = bgp_table_top(table); dest;
 		     dest = bgp_route_next(dest)) {
 			struct prefix_evpn *evp =
@@ -1003,7 +989,7 @@ static int bgp_evpn_type4_remote_routes_import(struct bgp *bgp,
 							: "uninstall",
 						evp, es->esi_str);
 
-					bgp_dest_unlock_node(rd_dest);
+					bgp_rd_iter_done(&rd_it);
 					bgp_dest_unlock_node(dest);
 					return ret;
 				}
@@ -2202,6 +2188,7 @@ static struct bgp_evpn_es *bgp_evpn_es_new(struct bgp *bgp, const esi_t *esi)
 
 	/* Initialize the ES routing table */
 	es->route_table = bgp_table_init(bgp, AFI_L2VPN, SAFI_EVPN);
+	es->route_table->owner_selects = true;
 
 	/* Add to rb_tree */
 	RB_INSERT(bgp_es_rb_head, &bgp_mh_info->es_rb_tree, es);
@@ -2500,8 +2487,7 @@ static void bgp_evpn_mac_update_on_es_local_chg(struct bgp_evpn_es *es,
 			UNSET_FLAG(es_flags, ATTR_ES_IS_LOCAL);
 		bgp_attr_set_es_flags(&attr_tmp, es_flags);
 		attr_new = bgp_attr_intern(&attr_tmp);
-		bgp_attr_unintern(&pi->attr);
-		pi->attr = attr_new;
+		bgp_path_attr_set(pi->net, pi, attr_new, BGP_PATH_ATTR_SET_LOCAL);
 		bgp_evpn_import_type2_route(pi, 1);
 	}
 }

@@ -1624,14 +1624,11 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		if (BGP_DEBUG(nht, NHT)) {
 			struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
 
-			if (dest->pdest) {
+			if (bgp_dest_rd(dest)) {
 				char rd_buf[RD_ADDRSTRLEN];
 
-				prefix_rd2str(
-					(struct prefix_rd *)bgp_dest_get_prefix(
-						dest->pdest),
-					rd_buf, sizeof(rd_buf),
-					bgp_get_asnotation(bnc->bgp));
+				prefix_rd2str(bgp_dest_rd(dest), rd_buf, sizeof(rd_buf),
+					      bgp_get_asnotation(bnc->bgp));
 				zlog_debug(
 					"... eval path %d/%d (%s:%u:%u)%pBD RD %s %s flags 0x%x",
 					afi, safi, dv.name, dv.id, dv.table_id, dest, rd_buf,
@@ -1660,7 +1657,7 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		if (CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED) ||
 		    CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED) ||
 		    bgp_path_info_get_srte_color(path))
-			SET_FLAG(path->flags, BGP_PATH_IGP_CHANGED);
+			bgp_path_info_set_flag(path->net, path, BGP_PATH_IGP_CHANGED);
 
 		old_path_valid = CHECK_FLAG(path->flags, BGP_PATH_VALID);
 		exported_again = false;
@@ -1692,8 +1689,6 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 				/* No longer valid, clear flag; also for EVPN
 				 * routes, unimport from VRFs if needed.
 				 */
-				bgp_aggregate_decrement(bgp_path, p, path, afi,
-							safi);
 				bgp_path_info_unset_flag(dest, path,
 							 BGP_PATH_VALID);
 				if (safi == SAFI_EVPN &&
@@ -1710,10 +1705,7 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 				/* Path becomes valid, set flag; also for EVPN
 				 * routes, import from VRFs if needed.
 				 */
-				bgp_path_info_set_flag(dest, path,
-						       BGP_PATH_VALID);
-				bgp_aggregate_increment(bgp_path, p, path, afi,
-							safi);
+				bgp_path_info_set_flag(dest, path, BGP_PATH_VALID);
 				if (safi == SAFI_EVPN &&
 				    bgp_evpn_is_prefix_nht_supported(bgp_dest_get_prefix(dest)))
 					bgp_evpn_import_route(bgp_path,
