@@ -147,13 +147,6 @@ static inline int qpb__protocol__set(Qpb__Protocol *pb_proto, int route_type)
 		*pb_proto = QPB__PROTOCOL__STATIC;
 		break;
 
-	case ZEBRA_ROUTE_RIP:
-		*pb_proto = QPB__PROTOCOL__RIP;
-		break;
-
-	case ZEBRA_ROUTE_RIPNG:
-		*pb_proto = QPB__PROTOCOL__RIPNG;
-		break;
 
 	case ZEBRA_ROUTE_OSPF:
 	case ZEBRA_ROUTE_OSPF6:

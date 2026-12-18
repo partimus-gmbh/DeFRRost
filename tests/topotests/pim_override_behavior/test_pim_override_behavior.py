@@ -19,7 +19,7 @@ import sys
 import pytest
 from functools import partial
 
-pytestmark = [pytest.mark.pimd, pytest.mark.ripd]
+pytestmark = [pytest.mark.pimd, pytest.mark.staticd]
 
 # Save the Current Working Directory to find configuration files.
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -75,8 +75,7 @@ def build_topo(tgen):
     - r2 has 2 links to r4
     - r3 has 1 link to r5
     - PIM only on rp, r1, r2, r3 (NOT on r4/r5)
-    - RIP on rp, r1, r2, r3 with redistribute connected
-    - RIP metrics configured to prefer rp->r2 direct link
+    - static routes on rp, r1, r2, r3; r2 reaches the RP through r1 on the LAN
     """
 
     # Add routers
@@ -132,7 +131,7 @@ def setup_module(module):
     tgen.start_topology()
 
     for router in tgen.routers().values():
-        router.load_frr_config(daemons=["zebra", "pimd", "ripd"])
+        router.load_frr_config(daemons=["zebra", "pimd", "staticd"])
 
     tgen.start_router()
 

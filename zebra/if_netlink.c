@@ -304,93 +304,6 @@ void kernel_read_intf_speed(struct zebra_dplane_ctx *ctx)
 	}
 }
 
-static ssize_t
-netlink_gre_set_msg_encoder(struct zebra_dplane_ctx *ctx, void *buf,
-			    size_t buflen)
-{
-	struct {
-		struct nlmsghdr n;
-		struct ifinfomsg ifi;
-		char buf[];
-	} *req = buf;
-	uint32_t link_idx;
-	unsigned int mtu;
-	struct rtattr *rta_info, *rta_data;
-	const struct zebra_l2info_gre *gre_info;
-
-	if (buflen < sizeof(*req))
-		return 0;
-	memset(req, 0, sizeof(*req));
-
-	req->n.nlmsg_type =  RTM_NEWLINK;
-	req->n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg));
-	req->n.nlmsg_flags = NLM_F_REQUEST;
-
-	req->ifi.ifi_index = dplane_ctx_get_ifindex(ctx);
-
-	gre_info = dplane_ctx_gre_get_info(ctx);
-	if (!gre_info)
-		return 0;
-
-	req->ifi.ifi_change = 0xFFFFFFFF;
-	link_idx = dplane_ctx_gre_get_link_ifindex(ctx);
-	mtu = dplane_ctx_gre_get_mtu(ctx);
-
-	if (mtu && !nl_attr_put32(&req->n, buflen, IFLA_MTU, mtu))
-		return 0;
-
-	rta_info = nl_attr_nest(&req->n, buflen, IFLA_LINKINFO);
-	if (!rta_info)
-		return 0;
-
-	if (!nl_attr_put(&req->n, buflen, IFLA_INFO_KIND, "gre", 3))
-		return 0;
-
-	rta_data = nl_attr_nest(&req->n, buflen, IFLA_INFO_DATA);
-	if (!rta_data)
-		return 0;
-
-	if (!nl_attr_put32(&req->n, buflen, IFLA_GRE_LINK, link_idx))
-		return 0;
-
-	if (IS_IPADDR_V4(&gre_info->vtep_ip) &&
-	    !nl_attr_put32(&req->n, buflen, IFLA_GRE_LOCAL, gre_info->vtep_ip.ipaddr_v4.s_addr))
-		return 0;
-
-	if (IS_IPADDR_V6(&gre_info->vtep_ip) &&
-	    !nl_attr_put(&req->n, buflen, IFLA_GRE_LOCAL, &gre_info->vtep_ip.ipaddr_v6,
-			 sizeof(struct in6_addr)))
-		return 0;
-
-	if (IS_IPADDR_V4(&gre_info->vtep_ip_remote) &&
-	    !nl_attr_put32(&req->n, buflen, IFLA_GRE_REMOTE,
-			   gre_info->vtep_ip_remote.ipaddr_v4.s_addr))
-		return 0;
-
-	if (IS_IPADDR_V6(&gre_info->vtep_ip_remote) &&
-	    !nl_attr_put(&req->n, buflen, IFLA_GRE_REMOTE, &gre_info->vtep_ip_remote.ipaddr_v6,
-			 sizeof(struct in6_addr)))
-		return 0;
-
-	if (gre_info->ikey &&
-	    !nl_attr_put32(&req->n, buflen, IFLA_GRE_IKEY,
-			   gre_info->ikey))
-		return 0;
-	if (gre_info->okey &&
-	    !nl_attr_put32(&req->n, buflen, IFLA_GRE_OKEY,
-			   gre_info->okey))
-		return 0;
-
-	if (gre_info->encap_flags &&
-	    !nl_attr_put16(&req->n, buflen, IFLA_GRE_ENCAP_FLAGS, gre_info->encap_flags))
-		return 0;
-
-	nl_attr_nest_end(&req->n, rta_data);
-	nl_attr_nest_end(&req->n, rta_info);
-
-	return NLMSG_ALIGN(req->n.nlmsg_len);
-}
-
 static int netlink_extract_bridge_info(struct rtattr *link_data,
 				       struct zebra_l2info_bridge *bridge_info)
 {
@@ -807,20 +720,6 @@ static int netlink_request_intf_addr(const struct netlink_table *t, struct netli
 		return -1;
 
 	return netlink_request(netlink_cmd, &req, rd);
-}
-
-enum netlink_msg_status
-netlink_put_gre_set_msg(struct nl_batch *bth, struct zebra_dplane_ctx *ctx)
-{
-	enum dplane_op_e op;
-	enum netlink_msg_status ret;
-
-	op = dplane_ctx_get_op(ctx);
-	assert(op == DPLANE_OP_GRE_SET);
-
-	ret = netlink_batch_add_msg(bth, ctx, netlink_gre_set_msg_encoder, false);
-
-	return ret;
 }
 
 /* The interfaces and their bridge attributes: zebra starts with both. */

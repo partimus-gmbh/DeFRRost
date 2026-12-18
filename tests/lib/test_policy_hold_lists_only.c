@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The policy hold in a process that keeps prefix-lists through the
- * callbacks of frr-filter but never calls prefix_list_init(), as nhrpd and
- * pbrd (they call access_list_init() alone): a prefix-list deleted in a
+ * callbacks of frr-filter but never calls prefix_list_init(), as pbrd
+ * (it calls access_list_init() alone): a prefix-list deleted in a
  * transaction reaches the delete hook once and is freed, a prefix-list
  * made again reaches the add hook.
  *
@@ -84,7 +84,7 @@ int main(int argc, char **argv)
 	lib_cmd_init();
 	debug_init();
 	nb_init(master, modules, array_size(modules), false);
-	/* as nhrpd and pbrd: the access-lists' init, none of the prefix-lists */
+	/* as pbrd: the access-lists' init, none of the prefix-lists */
 	access_list_init();
 	prefix_list_add_hook(plist_add);
 	prefix_list_delete_hook(plist_delete);

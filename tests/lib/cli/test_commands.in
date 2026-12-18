@@ -25,7 +25,6 @@ no neighbor 1.2.3.4 distribute-list 1 in
 no neighbor 2001:db8::1 send-community both
 no neighbor VARIABLE maximum-prefix
 redistribute isis route-map VARIABLE metric 0 metric-type 2
-redistribute rip metric 0 route-map VARIABLE metric-type 1
 show bgp community VARIABLE local-AS no-export VARIABLE exact-match
 show bgp ipv6 community no-advertise no-export no-export no-export
 show bgp ipv6 community VARIABLE local-AS local-AS no-advertise exact-match

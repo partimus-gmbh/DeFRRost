@@ -12,8 +12,8 @@ redistribute-table-direct. r1 has the static routes 10.9.1.0/24 and
 - redistribute static with metric 50, then 60: r2 has the route with that
   MED (ORIGIN incomplete); metric unset: the route's own metric, 0; the
   entry removed: r2 has no route. IPv6 the same over r2's IPv6 session.
-- The protocol by the family: ospf and rip of IPv6 are ospf6 and ripng in
-  what bgpd runs with.
+- The protocol by the family: ospf of IPv6 is ospf6 in what bgpd runs
+  with.
 - redistribute-ospf-instance 2, redistribute-table 10 and
   redistribute-table-direct 10 (no routes of them here): in what bgpd
   runs with, with a metric, changed, removed.
@@ -108,15 +108,14 @@ def test_protocols_of_ipv6(tgen):
         r1,
         family(
             "ipv6-unicast",
-            {"redistribute": [{"protocol": "ospf"}, {"protocol": "rip"}]},
+            {"redistribute": [{"protocol": "ospf"}]},
         ),
     )
     wait_for(
-        lines_are(r1, V6, ["redistribute ripng", "redistribute ospf6"], "redistribute"),
-        "ospf6 and ripng in bgpd",
+        lines_are(r1, V6, ["redistribute ospf6"], "redistribute"),
+        "ospf6 in bgpd",
     )
     remove(r1, "ipv6-unicast/redistribute[protocol='ospf']")
-    remove(r1, "ipv6-unicast/redistribute[protocol='rip']")
     wait_for(lines_are(r1, V6, [], "redistribute"), "removed from bgpd")
 
 

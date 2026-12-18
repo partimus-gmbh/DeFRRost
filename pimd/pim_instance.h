@@ -7,8 +7,6 @@
 #ifndef __PIM_INSTANCE_H__
 #define __PIM_INSTANCE_H__
 
-#include <mlag.h>
-
 #include "pim_str.h"
 #include "pim_msdp.h"
 #include "pim_assert.h"
@@ -25,48 +23,6 @@
 enum pim_spt_switchover {
 	PIM_SPT_IMMEDIATE,
 	PIM_SPT_INFINITY,
-};
-
-/* stats for updates rxed from the MLAG component during the life of a
- * session
- */
-struct pim_mlag_msg_stats {
-	uint32_t mroute_add_rx;
-	uint32_t mroute_add_tx;
-	uint32_t mroute_del_rx;
-	uint32_t mroute_del_tx;
-	uint32_t mlag_status_updates;
-	uint32_t pim_status_updates;
-	uint32_t vxlan_updates;
-	uint32_t peer_zebra_status_updates;
-};
-
-struct pim_mlag_stats {
-	/* message stats are reset when the connection to mlagd flaps */
-	struct pim_mlag_msg_stats msg;
-	uint32_t mlagd_session_downs;
-	uint32_t peer_session_downs;
-	uint32_t peer_zebra_downs;
-};
-
-enum pim_mlag_flags {
-	PIM_MLAGF_NONE = 0,
-	/* connection to the local MLAG daemon is up */
-	PIM_MLAGF_LOCAL_CONN_UP = (1 << 0),
-	/* connection to the MLAG daemon on the peer switch is up. note
-	 * that there is no direct connection between FRR and the peer MLAG
-	 * daemon. this is just a peer-session status provided by the local
-	 * MLAG daemon.
-	 */
-	PIM_MLAGF_PEER_CONN_UP = (1 << 1),
-	/* status update rxed from the local daemon */
-	PIM_MLAGF_STATUS_RXED = (1 << 2),
-	/* initial dump of data done post peerlink flap */
-	PIM_MLAGF_PEER_REPLAY_DONE = (1 << 3),
-	/* zebra is up on the peer */
-	PIM_MLAGF_PEER_ZEBRA_UP = (1 << 4),
-	/* Local MLAGD session is not up*/
-	PIM_MLAGF_PEER_ZEBRA_UP_NOTIFY_RECEIVE_PENDING = (1 << 5)
 };
 
 struct pim_router {
@@ -87,25 +43,6 @@ struct pim_router {
 	 * What is the default vrf that we work in
 	 */
 	vrf_id_t vrf_id;
-
-	enum mlag_role mlag_role;
-	uint32_t pim_mlag_intf_cnt;
-	/* if true we have registered with MLAG */
-	bool mlag_process_register;
-	/* if true local MLAG process reported that it is connected
-	 * with the peer MLAG process
-	 */
-	bool connected_to_mlag;
-	/* Holds the client data(unencoded) that need to be pushed to MCLAGD*/
-	struct stream_fifo *mlag_fifo;
-	struct stream *mlag_stream;
-	struct event *zpthread_mlag_write;
-	struct in_addr anycast_vtep_ip;
-	struct in_addr local_vtep_ip;
-	struct pim_mlag_stats mlag_stats;
-	enum pim_mlag_flags mlag_flags;
-	char peerlink_rif[IFNAMSIZ];
-	struct interface *peerlink_rif_p;
 };
 
 PREDECL_SORTLIST_UNIQ(multicast_interface_list);
@@ -201,8 +138,6 @@ struct pim_instance {
 
 	bool ecmp_enable;
 	bool ecmp_rebalance_enable;
-	/* No. of Dual active I/fs in pim_instance */
-	uint32_t inst_mlag_intf_cnt;
 
 	/* Bsm related */
 	struct bsm_scope global_scope;

@@ -2,8 +2,6 @@
 #########################
 ##  Main FRR: #f08080  red
 ##  Switches: #d0e0d0  gray
-##  RIP:      #19e3d9  Cyan
-##  RIPng:    #fcb314  dark yellow
 ##  OSPFv2:   #32b835  Green
 ##  OSPFv3:   #19e3d9  Cyan
 ##  ISIS IPv4 #fcb314  dark yellow

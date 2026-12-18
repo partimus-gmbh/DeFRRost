@@ -3,6 +3,12 @@
 YANG Module Translation
 =======================
 
+.. note::
+
+   The examples on this page translate the *ietf-rip* module for *ripd*.
+   *ripd* and that translator are not part of this tree any more; the page
+   stays for the translator mechanism it shows.
+
 .. contents:: Table of contents
     :local:
     :backlinks: entry

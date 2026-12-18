@@ -9,18 +9,14 @@
    frr
    frr-bfdd
    frr-bgpd
-   frr-eigrpd
    frr-isisd
    frr-fabricd
    frr-ldpd
-   frr-nhrpd
    frr-ospf6d
    frr-ospfclient
    frr-ospfd
    frr-pimd
    frr-pbrd
-   frr-ripd
-   frr-ripngd
    frr-sharpd
    frr-staticd
    frr-watchfrr

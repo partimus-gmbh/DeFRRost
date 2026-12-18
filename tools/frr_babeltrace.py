@@ -149,21 +149,16 @@ def zebra_route_string(proto_val):
         2: "connected",  # ZEBRA_ROUTE_CONNECT
         3: "local",  # ZEBRA_ROUTE_LOCAL
         4: "static",  # ZEBRA_ROUTE_STATIC
-        5: "rip",  # ZEBRA_ROUTE_RIP
-        6: "ripng",  # ZEBRA_ROUTE_RIPNG
         7: "ospf",  # ZEBRA_ROUTE_OSPF
         8: "ospf6",  # ZEBRA_ROUTE_OSPF6
         9: "isis",  # ZEBRA_ROUTE_ISIS
         10: "bgp",  # ZEBRA_ROUTE_BGP
         11: "pim",  # ZEBRA_ROUTE_PIM
-        12: "eigrp",  # ZEBRA_ROUTE_EIGRP
-        13: "nhrp",  # ZEBRA_ROUTE_NHRP
         14: "hsls",  # ZEBRA_ROUTE_HSLS
         15: "olsr",  # ZEBRA_ROUTE_OLSR
         16: "table",  # ZEBRA_ROUTE_TABLE
         17: "ldp",  # ZEBRA_ROUTE_LDP
         # 18 to 22 are reserved (removed VNC types)
-        23: "babel",  # ZEBRA_ROUTE_BABEL
         24: "sharp",  # ZEBRA_ROUTE_SHARP
         25: "pbr",  # ZEBRA_ROUTE_PBR
         26: "bfd",  # ZEBRA_ROUTE_BFD
@@ -1262,8 +1257,6 @@ def dplane_op2str(field_val):
         35: "DPLANE_OP_IPSET_ENTRY_DELETE",
         36: "DPLANE_OP_NEIGH_IP_INSTALL",
         37: "DPLANE_OP_NEIGH_IP_DELETE",
-        38: "DPLANE_OP_NEIGH_TABLE_UPDATE",
-        39: "DPLANE_OP_GRE_SET",
         40: "DPLANE_OP_INTF_ADDR_ADD",
         41: "DPLANE_OP_INTF_ADDR_DEL",
         42: "DPLANE_OP_INTF_NETCONFIG",

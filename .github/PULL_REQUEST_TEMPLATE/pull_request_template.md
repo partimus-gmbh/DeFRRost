@@ -5,4 +5,4 @@
 [fill here if applicable]
 
 ### Components
-[bgpd, build, doc, ripd, ospfd, eigrpd, isisd, etc. etc.]
+[bgpd, build, doc, ospfd, isisd, etc. etc.]

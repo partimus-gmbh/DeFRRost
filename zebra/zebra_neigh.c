@@ -508,7 +508,7 @@ static void zebra_neigh_ipaddr_update(struct zebra_dplane_ctx *ctx)
 	if (op == DPLANE_OP_NEIGH_DISCOVER)
 		return;
 
-	/* Clients were notified above. A non-Ethernet LLADDR (e.g. GRE/NHRP)
+	/* Clients were notified above. A non-Ethernet LLADDR (e.g. GRE)
 	 * cannot be used for the zebra neigh table or EVPN, so stop here.
 	 */
 	if (op == DPLANE_OP_NEIGH_IP_INSTALL && l2_len && l2_len != ETH_ALEN)

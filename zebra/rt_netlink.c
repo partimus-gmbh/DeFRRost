@@ -228,10 +228,9 @@ static inline bool is_selfroute(int proto)
 {
 	if ((proto == RTPROT_BGP) || (proto == RTPROT_OSPF)
 	    || (proto == RTPROT_ZSTATIC) || (proto == RTPROT_ZEBRA)
-	    || (proto == RTPROT_ISIS) || (proto == RTPROT_RIPNG)
-	    || (proto == RTPROT_NHRP) || (proto == RTPROT_EIGRP)
-	    || (proto == RTPROT_LDP) || (proto == RTPROT_BABEL)
-	    || (proto == RTPROT_RIP) || (proto == RTPROT_SHARP)
+	    || (proto == RTPROT_ISIS)
+	    || (proto == RTPROT_LDP)
+	    || (proto == RTPROT_SHARP)
 	    || (proto == RTPROT_PBR) || (proto == RTPROT_OPENFABRIC)
 	    || (proto == RTPROT_SRTE)) {
 		return true;
@@ -243,9 +242,6 @@ static inline bool is_selfroute(int proto)
 int zebra2proto(int proto)
 {
 	switch (proto) {
-	case ZEBRA_ROUTE_BABEL:
-		proto = RTPROT_BABEL;
-		break;
 	case ZEBRA_ROUTE_BGP:
 		proto = RTPROT_BGP;
 		break;
@@ -258,18 +254,6 @@ int zebra2proto(int proto)
 		break;
 	case ZEBRA_ROUTE_ISIS:
 		proto = RTPROT_ISIS;
-		break;
-	case ZEBRA_ROUTE_RIP:
-		proto = RTPROT_RIP;
-		break;
-	case ZEBRA_ROUTE_RIPNG:
-		proto = RTPROT_RIPNG;
-		break;
-	case ZEBRA_ROUTE_NHRP:
-		proto = RTPROT_NHRP;
-		break;
-	case ZEBRA_ROUTE_EIGRP:
-		proto = RTPROT_EIGRP;
 		break;
 	case ZEBRA_ROUTE_LDP:
 		proto = RTPROT_LDP;
@@ -315,9 +299,6 @@ int zebra2proto(int proto)
 static inline int proto2zebra(int proto, int family, bool is_nexthop)
 {
 	switch (proto) {
-	case RTPROT_BABEL:
-		proto = ZEBRA_ROUTE_BABEL;
-		break;
 	case RTPROT_BGP:
 		proto = ZEBRA_ROUTE_BGP;
 		break;
@@ -327,18 +308,6 @@ static inline int proto2zebra(int proto, int family, bool is_nexthop)
 		break;
 	case RTPROT_ISIS:
 		proto = ZEBRA_ROUTE_ISIS;
-		break;
-	case RTPROT_RIP:
-		proto = ZEBRA_ROUTE_RIP;
-		break;
-	case RTPROT_RIPNG:
-		proto = ZEBRA_ROUTE_RIPNG;
-		break;
-	case RTPROT_NHRP:
-		proto = ZEBRA_ROUTE_NHRP;
-		break;
-	case RTPROT_EIGRP:
-		proto = ZEBRA_ROUTE_EIGRP;
 		break;
 	case RTPROT_LDP:
 		proto = ZEBRA_ROUTE_LDP;
@@ -4786,55 +4755,6 @@ static ssize_t netlink_neigh_update_ctx(const struct zebra_dplane_ctx *ctx,
 		ext_flags, buf, buflen, proto);
 }
 
-static int netlink_neigh_table_update_ctx(const struct zebra_dplane_ctx *ctx,
-					  void *data, size_t datalen)
-{
-	struct {
-		struct nlmsghdr n;
-		struct ndtmsg ndtm;
-		char buf[];
-	} *req = data;
-	const char *name;
-	struct rtattr *nest;
-	uint8_t family;
-	ifindex_t idx;
-	uint32_t val;
-
-	if (datalen < sizeof(*req))
-		return 0;
-	memset(req, 0, sizeof(*req));
-	family = dplane_ctx_neightable_get_family(ctx);
-	idx = dplane_ctx_get_ifindex(ctx);
-
-	req->n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ndtmsg));
-	req->n.nlmsg_flags = NLM_F_REQUEST | NLM_F_REPLACE;
-	req->n.nlmsg_type = RTM_SETNEIGHTBL;
-	req->ndtm.ndtm_family = family;
-
-	name = family == AF_INET ? "arp_cache" : "ndisc_cache";
-	if (!nl_attr_put(&req->n, datalen, NDTA_NAME, name, strlen(name) + 1))
-		return 0;
-	nest = nl_attr_nest(&req->n, datalen, NDTA_PARMS);
-	if (nest == NULL)
-		return 0;
-	if (!nl_attr_put(&req->n, datalen, NDTPA_IFINDEX, &idx, sizeof(idx)))
-		return 0;
-	val = dplane_ctx_neightable_get_app_probes(ctx);
-	if (!nl_attr_put(&req->n, datalen, NDTPA_APP_PROBES, &val, sizeof(val)))
-		return 0;
-	val = dplane_ctx_neightable_get_mcast_probes(ctx);
-	if (!nl_attr_put(&req->n, datalen, NDTPA_MCAST_PROBES, &val,
-			 sizeof(val)))
-		return 0;
-	val = dplane_ctx_neightable_get_ucast_probes(ctx);
-	if (!nl_attr_put(&req->n, datalen, NDTPA_UCAST_PROBES, &val,
-			 sizeof(val)))
-		return 0;
-	nl_attr_nest_end(&req->n, nest);
-
-	return NLMSG_ALIGN(req->n.nlmsg_len);
-}
-
 static ssize_t netlink_neigh_msg_encoder(struct zebra_dplane_ctx *ctx,
 					 void *buf, size_t buflen)
 {
@@ -4853,8 +4773,6 @@ static ssize_t netlink_neigh_msg_encoder(struct zebra_dplane_ctx *ctx,
 	else if (op == DPLANE_OP_VTEP_DELETE)
 		ret = netlink_vxlan_flood_update_ctx(ctx, RTM_DELNEIGH, buf,
 						     buflen);
-	else if (op == DPLANE_OP_NEIGH_TABLE_UPDATE)
-		ret = netlink_neigh_table_update_ctx(ctx, buf, buflen);
 	else
 		ret = -1;
 

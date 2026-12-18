@@ -104,49 +104,6 @@ module frr-filter {
   }
 
   /*
-   * Grouping.
-   */
-  grouping distribute-list-group {
-    description "Distribute list grouping";
-    list distribute-list {
-      key "interface";
-      description "Distribute list configuration";
-
-      leaf interface {
-        type union {
-          type frr-interface:interface-ref;
-          type empty;
-        }
-        description
-          "Interface to attach list to or empty for global.";
-      }
-
-      container in {
-        description "Inbound filter list";
-        leaf access-list {
-          type access-list-ref;
-          description "inbound access list";
-        }
-        leaf prefix-list {
-          type prefix-list-ref;
-          description "inbound prefix list";
-        }
-      }
-      container out {
-        description "Outbound filter list";
-        leaf access-list {
-          type access-list-ref;
-          description "outbound access list";
-        }
-        leaf prefix-list {
-          type prefix-list-ref;
-          description "outbound prefix list";
-        }
-      }
-    }
-  }
-
-  /*
    * Configuration data.
    */
   container lib {

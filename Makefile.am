@@ -184,7 +184,6 @@ include doc/manpages/subdir.am
 include doc/developer/subdir.am
 include include/subdir.am
 include lib/subdir.am
-include mlag/subdir.am
 include zebra/subdir.am
 include watchfrr/subdir.am
 include qpb/subdir.am
@@ -195,16 +194,11 @@ include tools/subdir.am
 include mgmtd/subdir.am
 
 include bgpd/subdir.am
-include ripd/subdir.am
-include ripngd/subdir.am
 include ospfd/subdir.am
 include ospf6d/subdir.am
 include ospfclient/subdir.am
 include isisd/subdir.am
-include nhrpd/subdir.am
 include ldpd/subdir.am
-include babeld/subdir.am
-include eigrpd/subdir.am
 include sharpd/subdir.am
 include pimd/subdir.am
 include pbrd/subdir.am
@@ -227,8 +221,6 @@ rc_SCRIPTS = \
 	pkgsrc/bgpd.sh \
 	pkgsrc/ospf6d.sh \
 	pkgsrc/ospfd.sh \
-	pkgsrc/ripd.sh \
-	pkgsrc/ripngd.sh \
 	pkgsrc/zebra.sh \
 	pkgsrc/mgmtd.sh \
 	# end
@@ -271,28 +263,23 @@ EXTRA_DIST += \
 	snapcraft/defaults \
 	snapcraft/helpers \
 	snapcraft/snap \
-	babeld/Makefile \
 	mgmtd/Makefile \
 	bgpd/Makefile \
 	doc/Makefile \
 	doc/developer/Makefile \
 	doc/manpages/Makefile \
 	doc/user/Makefile \
-	eigrpd/Makefile \
 	fpm/Makefile \
 	grpc/Makefile \
 	isisd/Makefile \
 	ldpd/Makefile \
 	lib/Makefile \
-	nhrpd/Makefile \
 	ospf6d/Makefile \
 	ospfclient/Makefile \
 	ospfd/Makefile \
 	pbrd/Makefile \
 	pimd/Makefile \
 	qpb/Makefile \
-	ripd/Makefile \
-	ripngd/Makefile \
 	staticd/Makefile \
 	tests/Makefile \
 	tools/Makefile \
@@ -348,7 +335,7 @@ redistclean:
 	$(MAKE) distclean CONFIG_CLEAN_FILES="$(filter-out $(EXTRA_DIST), $(CONFIG_CLEAN_FILES))"
 
 indent:
-	tools/indent.py `find sharpd bgpd mgmtd eigrpd include isisd lib nhrpd ospf6d ospfd pimd qpb ripd vtysh zebra -name '*.[ch]' | grep -v include/linux`
+	tools/indent.py `find sharpd bgpd mgmtd include isisd lib ospf6d ospfd pimd qpb vtysh zebra -name '*.[ch]' | grep -v include/linux`
 
 if HAVE_GCOV
 

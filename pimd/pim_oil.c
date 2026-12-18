@@ -284,7 +284,7 @@ int pim_channel_del_oif(struct channel_oil *channel_oil, struct interface *oif,
 	 * Dense mode holds its OIFs outside of `proto_mask`, so an OIF it still
 	 * wants has to be left alone here: that OIF stays in the OIL, and
 	 * releasing its mute would resume forwarding on an interface still held
-	 * down by the MLAG DF role or VXLAN termination.
+	 * down by VXLAN termination.
 	 */
 	if (coif && !CHECK_FLAG(coif->flags, PIM_OIF_FLAG_PROTO_DM))
 		channel_oil_oif_delete(channel_oil, coif->index, PIM_OIF_FLAG_MUTE);
@@ -357,31 +357,14 @@ static bool pim_channel_eval_oif_mute(struct channel_oil *c_oil,
 		 * PS: This check has also been extended to non-orig mroutes
 		 * that have a local SIP as such mroutes can move back and
 		 * forth between orig<=>non-orig type.
-		 * 2. vxlan termination device should be removed from the non-DF
-		 * to prevent duplicates to the overlay rxer
 		 */
 		if (PIM_UPSTREAM_FLAG_TEST_SRC_VXLAN_ORIG(c_oil->up->flags) ||
-			PIM_UPSTREAM_FLAG_TEST_MLAG_NON_DF(c_oil->up->flags) ||
 			pim_vxlan_is_local_sip(c_oil->up))
 			do_mute = true;
 
 		return do_mute;
 	}
 
-	if (PIM_I_am_DualActive(pim_ifp)) {
-		struct pim_upstream *starup = c_oil->up->parent;
-		if (PIM_UPSTREAM_FLAG_TEST_MLAG_INTERFACE(c_oil->up->flags)
-		    && (PIM_UPSTREAM_FLAG_TEST_MLAG_NON_DF(c_oil->up->flags)))
-			do_mute = true;
-
-		/* In case entry is (S,G), Negotiation happens at (*.G) */
-		if (starup
-
-		    && PIM_UPSTREAM_FLAG_TEST_MLAG_INTERFACE(starup->flags)
-		    && (PIM_UPSTREAM_FLAG_TEST_MLAG_NON_DF(starup->flags)))
-			do_mute = true;
-		return do_mute;
-	}
 	return do_mute;
 }
 
@@ -521,7 +504,7 @@ int pim_channel_add_oif(struct channel_oil *channel_oil, struct interface *oif,
 
 	/* Some OIFs are held in a muted state i.e. the PIM state machine
 	 * decided to include the OIF but additional status check such as
-	 * MLAG DF role prevent it from being activated for traffic
+	 * VXLAN termination prevent it from being activated for traffic
 	 * forwarding.
 	 */
 	if (pim_channel_eval_oif_mute(channel_oil, pim_ifp))

@@ -2026,17 +2026,9 @@ module frr-bgp {
          container.";
       leaf protocol {
         type enumeration {
-          enum babel {
-            description
-              "Babel.";
-          }
           enum connected {
             description
               "Connected subnets.";
-          }
-          enum eigrp {
-            description
-              "EIGRP.";
           }
           enum isis {
             description
@@ -2050,10 +2042,6 @@ module frr-bgp {
             description
               "Local host addresses.";
           }
-          enum nhrp {
-            description
-              "NHRP.";
-          }
           enum openfabric {
             description
               "OpenFabric.";
@@ -2062,10 +2050,6 @@ module frr-bgp {
             description
               "OSPFv2 (IPv4) or OSPFv3 (IPv6), the instance without a
                number.";
-          }
-          enum rip {
-            description
-              "RIP (IPv4) or RIPng (IPv6).";
           }
           enum sharp {
             description

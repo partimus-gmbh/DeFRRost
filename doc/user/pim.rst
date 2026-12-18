@@ -434,13 +434,6 @@ keyword at the end.
    Optionally, a prefix-list may be specified; only RP addresses permitted by
    this prefix-list will be accepted.
 
-.. index:: ip pim active-active
-.. clicmd:: ip pim active-active
-
-   Turn on PIM active-active configuration for a Vxlan interface.  This
-   command will not do anything if you do not have the underlying ability
-   of a MLAG implementation.
-
 .. clicmd:: ip pim bsm
 
    Tell PIM that we would like to use this interface to process bootstrap
@@ -1033,10 +1026,6 @@ will cause great confusion.
 
    Display information about interfaces PIM is using.
 
-.. clicmd:: show ip pim mlag [vrf NAME|all] interface [detail|WORD] [json]
-
-   Display MLAG interface information.
-
 .. clicmd:: show ip pim join
 
    Display information about PIM joins received.  If one address is specified
@@ -1046,10 +1035,6 @@ will cause great confusion.
 .. clicmd:: show ip pim local-membership
 
    Display information about PIM interface local-membership.
-
-.. clicmd:: show ip pim mlag summary [json]
-
-   Display MLAG information state that PIM is keeping track of.
 
 .. clicmd:: show ip pim neighbor
 
@@ -1117,16 +1102,6 @@ will cause great confusion.
 .. clicmd:: show ip pim upstream-rpf
 
    Display upstream information for S,G's and the RPF data associated with them.
-
-.. clicmd:: show ip pim [vrf NAME] mlag upstream [A.B.C.D [A.B.C.D]] [json]
-
-   Display upstream entries that are synced across MLAG switches.
-   Allow the user to specify sub Source and Groups address filters.
-
-.. clicmd:: show ip pim mlag summary
-
-   Display PIM MLAG (multi-chassis link aggregation) session status and
-   control message statistics.
 
 .. clicmd:: show ip pim bsr [vrf NAME] [json]
 
