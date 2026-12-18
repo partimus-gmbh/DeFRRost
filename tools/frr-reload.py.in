@@ -3273,29 +3273,19 @@ if __name__ == "__main__":
         log.error(f"vty_socket {args.vty_socket} is not a valid path")
         sys.exit(1)
 
-    # verify that the daemon, if specified, is valid
-    if args.daemon and args.daemon not in [
-        "zebra",
-        "bgpd",
-        "fabricd",
-        "isisd",
-        "ospf6d",
-        "ospfd",
-        "pbrd",
-        "pimd",
-        "pim6d",
-        "sharpd",
-        "staticd",
-        "vrrpd",
-        "ldpd",
-        "pathd",
-        "bfdd",
-        "mgmtd",
-    ]:
-        msg = "Daemon %s is not a valid option for 'show running-config'" % args.daemon
-        print(msg)
-        log.error(msg)
+    # verify that the daemon, if specified, is one a reload is kept for
+    refusal = daemon_option_refusal(args.daemon, MGMT_CLIENT_DAEMONS)
+    if refusal:
+        print(refusal, file=sys.stderr)
+        log.error(refusal)
         sys.exit(1)
+    if args.daemon:
+        msg = (
+            "--daemon %s reloads the text of %s alone: mgmtd's share of the"
+            " file is not reloaded" % (args.daemon, args.daemon)
+        )
+        print(msg, file=sys.stderr)
+        log.warning(msg)
 
     vtysh = Vtysh(args.bindir, args.confdir, args.vty_socket, args.pathspace)
 
@@ -3331,44 +3321,6 @@ if __name__ == "__main__":
     newconf = Config(vtysh)
     load_config("new configuration", newconf.load_from_file, args.filename)
     reload_ok = True
-
-    # A reload of one daemon applies only that daemon's text: refuse it
-    # when the file changes configuration of the daemon that mgmtd holds
-    left_out = []
-    unknown = None
-    if not yang_section_handled(args.daemon):
-        running_section = load_running_yang_section(vtysh, args)
-        why = yang_section_not_compared(newconf, running_section)
-        if why:
-            msg = (
-                "%s: %s, so a reload of %s cannot tell what the file changes of"
-                " its configuration that mgmtd holds"
-                % (args.filename, why, args.daemon)
-            )
-            print(msg, file=sys.stderr)
-            log.error(msg)
-            sys.exit(1)
-        daemons = yang_section_daemons(vtysh)
-        left_out = yang_section_left_out(newconf, running_section, args.daemon, daemons)
-        unknown = yang_section_unknown(args.daemon, daemons)
-    if left_out:
-        what = (
-            "changes configuration of %s in its YANG section"
-            if newconf.yang_section
-            else "has no YANG section, which removes the configuration of %s"
-        )
-        msg = (
-            "%s %s (%s), which mgmtd holds%s: reload with --daemon mgmtd or without --daemon"
-            % (
-                args.filename,
-                what % args.daemon,
-                ", ".join(left_out),
-                " (%s)" % unknown if unknown else "",
-            )
-        )
-        print(msg, file=sys.stderr)
-        log.error(msg)
-        sys.exit(1)
 
     if args.test:
         # Create a Config object from the running config
