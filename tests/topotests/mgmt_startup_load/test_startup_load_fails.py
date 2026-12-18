@@ -11,9 +11,10 @@ it ends, not at the bound.
 - The vtysh of the load goes away inside the configuration mode of the
   load (`configure terminal file-lock`), before the end of the file.
 - mgmtd restarts alone and `vtysh -b` loads a file whose YANG section
-  mgmtd refuses: the text part is applied. zebra and staticd hold nothing
-  of mgmtd's (the load before applied nothing), so running, which is not
-  whole, is their first configuration.
+  mgmtd refuses: the load is refused whole, its text part is not applied
+  either. zebra and staticd hold nothing of mgmtd's (the load before
+  applied nothing), so running, which is not whole, is their first
+  configuration.
 """
 
 import contextlib
@@ -25,6 +26,7 @@ import pytest
 from lib.mgmt_edit import running_locked
 from lib.topogen import Topogen
 from lib.topotest import write_daemon_file
+from lib.static_sids import has_sid
 from munet.testing.util import retry
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -33,12 +35,12 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from startup_lib import (
     FRR_CONF,
+    SID,
     LOADED,
     NOT_WHOLE,
     adapter_lines,
     held_ok,
     restart_mgmtd,
-    sid_ok,
     running_config,
     startup_config,
     wait_first_config,
@@ -131,4 +133,6 @@ def test_refused_load(tgen):
     assert holds.get("zebra") == "no" and holds.get("staticd") == "no", holds
     state = running_config(r1)
     assert state and state.startswith(NOT_WHOLE), state
-    sid_ok(r1)
+    # one request: the refused section refuses the text part with it
+    assert "load-answer refused" in out + err, out + err
+    assert not has_sid(r1, SID), "the text part of the refused load is applied"
