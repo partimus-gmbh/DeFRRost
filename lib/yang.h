@@ -626,6 +626,30 @@ extern void yang_dnode_rpc_output_add(struct lyd_node *output,
  * Returns:
  *    Pointer to newly created yang_data structure.
  */
+/*
+ * Configuration writes into a tree that may hold implicit defaults.
+ *
+ * libyang never turns an existing default leaf-list instance into an
+ * explicit one: lyd_new_path() with LYD_NEW_PATH_UPDATE and lyd_merge()
+ * both leave a matching default instance as it is, so the explicit
+ * configuration is lost. Every path that writes configuration into such a
+ * tree uses these instead of the raw libyang calls.
+ *
+ * yang_dnode_drop_dflt_instance() removes the default leaf-list instance at
+ * xpath, if there is one, before an explicit instance with the same value
+ * is created there. Validation then drops the other default instances of
+ * that leaf-list (RFC 7950 7.7.2).
+ *
+ * yang_config_new_path() is lyd_new_path2() on the tree at *root after
+ * yang_dnode_drop_dflt_instance(). yang_config_merge() is
+ * lyd_merge_siblings() with the same treatment for every explicit
+ * leaf-list instance of src.
+ */
+extern void yang_dnode_drop_dflt_instance(struct lyd_node **root, const char *xpath);
+extern LY_ERR yang_config_new_path(struct lyd_node **root, const char *xpath, const char *value,
+				   uint32_t options, struct lyd_node **new_node);
+extern LY_ERR yang_config_merge(struct lyd_node **dst, struct lyd_node *src, uint32_t options);
+
 extern struct yang_data *yang_data_new(const char *xpath, const char *value);
 
 /*
