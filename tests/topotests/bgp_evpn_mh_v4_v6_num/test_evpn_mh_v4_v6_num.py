@@ -428,6 +428,13 @@ def check_underlay_and_bgp_ipv4(dut, lo_prefix, uplink_prefixes, neighbors):
     return None
 
 
+def backends_in_sync(router):
+    "Every backend of mgmtd on router has its first configuration from mgmtd."
+    out = router.vtysh_cmd("show mgmt backend-adapter all json", isjson=True)
+    states = [a.get("initialConfig") for a in out.get("adapters", [])]
+    return bool(states) and all(s in ("sent", "none", "not subscribed") for s in states)
+
+
 def config_bond(node, bond_name, bond_members, bond_ad_sys_mac, br):
     """
     Used to setup bonds on the TORs and hosts for MH
@@ -934,8 +941,9 @@ def tgen_and_ip_version(request):
 
     # For all TORs we now manage addresses directly via Linux iproute2 in
     # config_tor(), not via FRR interface configuration. Prevent startRouter()
-    # from flushing those kernel IPs, and for torm11 specifically, exercise
-    # config application via frr-reload.py instead of the default
+    # from flushing those kernel IPs, and for torm11 specifically, load its
+    # configuration as the service script does (`vtysh -b`) and then reload
+    # it with frr-reload.py, instead of the default
     # "vtysh -f /etc/frr/frr.conf" path in Router.startRouter.
     torm11 = router_list.get("torm11")
     for tor_name in tors:
@@ -966,7 +974,21 @@ def tgen_and_ip_version(request):
 
     # Explicitly exercise frr-reload on torm11 using the unified frr.conf.
     # Run this inside the torm11 namespace so that vtysh talks to the correct daemons.
+    # A reload is no first load: mgmtd holds every backend until the
+    # complete configuration is loaded, so torm11 gets it from `vtysh -b`
+    # first and is reloaded once every backend is in sync.
     if torm11 is not None:
+        rc, out, err = torm11.net.cmd_status("vtysh -b", warn=False)
+        if rc:
+            pytest.fail(
+                "vtysh -b failed on torm11 (rc={})\nstdout:\n{}\nstderr:\n{}".format(
+                    rc, out, err
+                )
+            )
+        _, result = topotest.run_and_expect(
+            partial(backends_in_sync, torm11), True, count=60, wait=1
+        )
+        assert result, "torm11: a backend is not in sync with mgmtd after vtysh -b"
         logger.info("Running frr-reload.py on torm11 unified config")
         vtysh_path = torm11.run("command -v vtysh").strip()
         if not vtysh_path:

@@ -212,10 +212,10 @@ def test_reload_refused_while_not_in_sync(tgen):
         assert word in out, "frr-reload's refusal lacks %r:\n%s" % (word, out)
     kept_ok(r1, absent=[P_NEW, P_FINAL])
 
-    # the refused load committed its text: a complete load adds to it
+    # the refused load committed nothing: the complete load is the file's
     load_ok(r1, statics(P_FINAL))
     in_sync_ok(r1, STATICD)
-    sids_ok(r1, present=[P_FINAL, P_NEW], absent=[P_HELD])
+    sids_ok(r1, present=[P_FINAL], absent=[P_HELD, P_NEW])
     status, out = load(r1, statics(P_LATE), reload)
     assert status == 0, "frr-reload exited %d:\n%s" % (status, out)
     sids_ok(r1, present=[P_LATE], absent=[P_FINAL, P_NEW])
