@@ -550,7 +550,7 @@ def test_router_values_differ_beside_explicit_default():
     rec = run_router(router, replace)
     assert rec["result"] == "committed, changed, running differs"
     assert rec["values_equal"] is False
-    assert rec["paths"] == ["changed /m:c/leaf", "removed /m:c/dflt"]
+    assert sorted(rec["paths"]) == ["changed /m:c/leaf", "removed /m:c/dflt"]
 
 
 def test_router_trimmed_copy_unreadable_decides_on_full_copy():

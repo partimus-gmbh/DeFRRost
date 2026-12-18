@@ -33,6 +33,7 @@ RESULT_OK = "committed, unchanged, equal"
 UNAVAILABLE = "the replace is not available"
 NO_FIRST_LOAD = "no first load"
 EXPLICIT_DEFAULTS = "committed, values equal, explicit defaults differ"
+LISTED = (EXPLICIT_DEFAULTS, NO_FIRST_LOAD)
 PATH_CAP = 50
 DETAIL_CAP = 1000
 QUIET_BOUND = 60
@@ -41,6 +42,12 @@ QUIET_INTERVAL = 0.5
 REPLACE_CMD = "vtysh --load-mgmtd-replace -f {}"
 WRITE_CMD = "vtysh -c 'write terminal no-header'"
 RUNNING_CMD = "vtysh -c 'show mgmt datastore-contents running json'"
+# the same data with every value that equals its schema default left out,
+# whether it was set or not: equal on both sides when only that mark differs
+TRIMMED_CMD = (
+    "vtysh -c 'show mgmt get-data / datastore running only-config"
+    " with-defaults trim json'"
+)
 BACKEND_CMD = "vtysh -c 'show mgmt backend-adapter all json'"
 CONF_FILE = "roundtrip.conf"
 RESULT_FILE = "roundtrip.json"
@@ -317,6 +324,8 @@ def decide(status, output, equal, values_equal=None):
     if replace_unavailable(output):
         return UNAVAILABLE
     kind, unchanged = read_answer(output)
+    if status == 0 and kind == "committed" and equal is False and values_equal:
+        return EXPLICIT_DEFAULTS
     if status == 0:
         if kind == "committed":
             outcome = "committed, unchanged" if unchanged else "committed, changed"
@@ -333,9 +342,19 @@ def decide(status, output, equal, values_equal=None):
     return outcome + (", equal" if equal else ", running differs")
 
 
-def _record(name, result, detail="", status=None, answer="", equal=None, diffs=()):
+def _record(
+    name,
+    result,
+    detail="",
+    status=None,
+    answer="",
+    equal=None,
+    diffs=(),
+    values_equal=None,
+):
     s = summarize(list(diffs))
     return {
+        "values_equal": values_equal,
         "router": name,
         "result": result,
         "detail": detail,
@@ -347,8 +366,8 @@ def _record(name, result, detail="", status=None, answer="", equal=None, diffs=(
     }
 
 
-def _running(run):
-    status, out, err = run(RUNNING_CMD)
+def _running(run, cmd=RUNNING_CMD):
+    status, out, err = run(cmd)
     if status != 0:
         return None, "exit %s: %s" % (status, answer_line(out + err))
     try:
@@ -391,6 +410,7 @@ def roundtrip_router(
         before, error = _running(run)
         if error:
             return _record(name, "no running before", error)
+        trimmed_before = _running(run, TRIMMED_CMD)[0]
         status, out, err = run(WRITE_CMD)
         if status != 0:
             return _record(
@@ -412,8 +432,20 @@ def roundtrip_router(
             )
         diffs = xpath_diff(before, after)
         equal = not diffs
+        values_equal = None
+        if not equal and trimmed_before is not None:
+            trimmed_after = _running(run, TRIMMED_CMD)[0]
+            if trimmed_after is not None:
+                values_equal = not xpath_diff(trimmed_before, trimmed_after)
         return _record(
-            name, decide(status, output, equal), said, status, answer, equal, diffs
+            name,
+            decide(status, output, equal, values_equal),
+            said,
+            status,
+            answer,
+            equal,
+            diffs,
+            values_equal,
         )
     except Exception as e:  # pylint: disable=broad-except
         return _record(name, "error", "%s: %s" % (type(e).__name__, e))
@@ -463,10 +495,12 @@ def module_verdict(records):
     message says per router that is not ok its result, detail and paths."""
     if not records:
         return True, "config round trip: no router with mgmtd"
-    # routers of a module that holds its backends on purpose: listed only
-    listed = [r for r in records if r["result"] == NO_FIRST_LOAD]
+    # listed, not failed: routers of a module that holds its backends on
+    # purpose, and routers whose values are equal after the replace
+    listed = [r for r in records if r["result"] in LISTED]
     checked = [r for r in records if r["result"] != NO_FIRST_LOAD]
-    bad = [r for r in checked if r["result"] != RESULT_OK]
+    bad = [r for r in checked if r["result"] not in (RESULT_OK, EXPLICIT_DEFAULTS)]
+    ok = sum(1 for r in checked if r["result"] == RESULT_OK)
     if bad:
         head = "config round trip: %d of %d routers not %s" % (
             len(bad),
@@ -474,9 +508,11 @@ def module_verdict(records):
             RESULT_OK,
         )
     else:
-        head = "config round trip: %d routers %s" % (len(checked), RESULT_OK)
-    if listed:
-        head += ", %d routers %s" % (len(listed), NO_FIRST_LOAD)
+        head = "config round trip: %d routers %s" % (ok, RESULT_OK)
+    for result in LISTED:
+        n = sum(1 for r in listed if r["result"] == result)
+        if n:
+            head += ", %d routers %s" % (n, result)
     if not bad and not listed:
         return True, head
     lines = [head]
@@ -505,10 +541,14 @@ def report_rows(modules):
 
 def distinct_paths(modules, explicit_defaults=False):
     """Each difference by its place in the schema (kind and path without
-    predicates) with the number of routers that have it, most first."""
+    predicates) with the number of routers that have it, most first: of
+    the routers whose values differ, or with explicit_defaults of those
+    whose values are equal."""
     routers = {}
     for m in modules:
         for r in m["records"]:
+            if (r["result"] == EXPLICIT_DEFAULTS) != explicit_defaults:
+                continue
             for p in r["paths"]:
                 kind, path = p.split(" ", 1)
                 key = "%s %s" % (kind, schema_path(path))
@@ -536,4 +576,9 @@ def format_report(modules):
     lines.append("")
     lines.append("distinct paths (schema place), routers:")
     lines.extend("%6d  %s" % (n, k) for k, n in distinct_paths(modules))
+    lines.append("")
+    lines.append("paths that differ only in explicit defaults, routers:")
+    lines.extend(
+        "%6d  %s" % (n, k) for k, n in distinct_paths(modules, explicit_defaults=True)
+    )
     return "\n".join(lines) + "\n"
