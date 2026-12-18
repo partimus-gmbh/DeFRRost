@@ -2720,14 +2720,6 @@ void vty_close(struct vty *vty)
 	vtysh_nb_wait_clear(vty);
 #endif /* VTYSH */
 
-	/*
-	 * If we reach here with pending config to commit we will be losing it
-	 * so warn the user.
-	 */
-	if (vty->mgmt_num_pending_setcfg)
-		log_err_fe_client(
-			"vty closed, uncommitted config will be lost.");
-
 	/* Drop out of configure / transaction if needed. */
 	vty_config_exit(vty);
 

@@ -135,12 +135,6 @@ struct vty {
 	int xpath_index;
 	char xpath[VTY_MAXDEPTH][XPATH_MAXLEN];
 
-	/*
-	 * Keep track of how many SET_CFG requests has been sent so far that
-	 * has not been committed yet.
-	 */
-	size_t mgmt_num_pending_setcfg;
-
 	/* In configure mode. */
 	bool config;
 
