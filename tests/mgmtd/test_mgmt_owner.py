@@ -54,7 +54,7 @@ SEQUENCES = [
     "an edit that changed another engine",
     "a commit that cannot start",
     "an implicit command whose commit is not sent",
-    "nothing before mgmtd's files are read",
+    "the start admits at once",
     "a second lock and an unlock of a free cell",
     "a failed load gives way to another load",
     "the mark of an MD-CLI edit, its commit and a reset",

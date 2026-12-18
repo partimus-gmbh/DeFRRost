@@ -398,8 +398,6 @@ static struct expect predict_edit(const struct mgmt_owner *o, const struct mgmt_
 	commits = sp->kind == K_APPLY;
 	if (o->terminating)
 		return refused(MGMT_OWNER_TERMINATING);
-	if (o->reading)
-		return busy_on(MGMT_OWNER_HOLDER_READ, 0);
 
 	if (ev->destructive && (ev->dirty & ENG_M))
 		return refused_dirty(ENG_M);
@@ -435,8 +433,6 @@ static struct expect predict_commit(const struct mgmt_owner *o, const struct mgm
 	engines = sp->engines ? sp->engines : MGMT_OWNER_ENGINE_BIT(ev->engine);
 	if (o->terminating)
 		return refused(MGMT_OWNER_TERMINATING);
-	if (o->reading)
-		return busy_on(MGMT_OWNER_HOLDER_READ, 0);
 	if (o->init_readers)
 		return busy_on(MGMT_OWNER_HOLDER_INIT, 0);
 	if (o->op.txn)
@@ -482,8 +478,6 @@ static struct expect predict(const struct mgmt_owner *o, const struct mgmt_owner
 		c = MGMT_OWNER_CELL(ev->ds, ev->engine);
 		if (o->terminating)
 			return refused(MGMT_OWNER_TERMINATING);
-		if (o->reading)
-			return busy_on(MGMT_OWNER_HOLDER_READ, 0);
 		if (o->cell[c] == ev->session)
 			return admitted();
 		if (blocked(o, ev->session, c, &x))
@@ -532,8 +526,6 @@ static struct expect predict(const struct mgmt_owner *o, const struct mgmt_owner
 	case MGMT_OWNER_INIT_BEGIN:
 		if (o->terminating)
 			return refused(MGMT_OWNER_TERMINATING);
-		if (o->reading)
-			return busy_on(MGMT_OWNER_HOLDER_READ, 0);
 		if (o->init_readers)
 			return admitted();
 		for (c = MGMT_OWNER_CELL(RUN, 0); c < MGMT_OWNER_CELLS; c++)
@@ -1308,11 +1300,9 @@ static bool drive(const struct wstate *start, bool ops_first, enum mgmt_owner_re
 	while (o.init_readers)
 		if (!drive_step(&o, MGMT_OWNER_INIT_END, 0, why, len))
 			return false;
-	if (!drive_step(&o, MGMT_OWNER_READ_DONE, 0, why, len))
-		return false;
 
 	if (cells_naming(&o, ids[0]) | cells_naming(&o, ids[1]) | cells_naming(&o, ids[2]) ||
-	    o.op.txn || o.edit.session || o.init_readers || o.reading) {
+	    o.op.txn || o.edit.session || o.init_readers) {
 		why[0] = '\0';
 		addf(why, len, "after every end something is still held");
 		return false;
@@ -1464,7 +1454,6 @@ static void make_events(void)
 		add_event((struct mgmt_owner_event){ .type = MGMT_OWNER_END, .result = r }, -1);
 	add_event((struct mgmt_owner_event){ .type = MGMT_OWNER_INIT_BEGIN }, -1);
 	add_event((struct mgmt_owner_event){ .type = MGMT_OWNER_INIT_END }, -1);
-	add_event((struct mgmt_owner_event){ .type = MGMT_OWNER_READ_DONE }, -1);
 	add_event((struct mgmt_owner_event){ .type = MGMT_OWNER_TERMINATE }, -1);
 	for (unsigned int e = ENG_L; e <= ENG_ALL; e++)
 		add_event((struct mgmt_owner_event){ .type = MGMT_OWNER_CLEAN, .engines = e }, -1);
@@ -2006,11 +1995,6 @@ static struct mgmt_owner_event e_clean(unsigned int engines)
 	seq_want(q, ev, slot, MGMT_OWNER_REFUSED, MGMT_OWNER_HOLDER_##holder,                     \
 		 MGMT_OWNER_##reason, __LINE__)
 
-static void ready(struct seq *q)
-{
-	ADMIT(q, e_type(MGMT_OWNER_READ_DONE), NOS);
-}
-
 /* a native session holds candidate and running of engine e */
 static void native_locks(struct seq *q, int slot, unsigned int e)
 {
@@ -2026,7 +2010,6 @@ static void stage(struct seq *q, int slot, enum mgmt_owner_origin origin, unsign
 
 static bool seq_holder_edit_during_commit(struct seq *q)
 {
-	ready(q);
 	native_locks(q, S1, MD);
 	stage(q, S1, MGMT_OWNER_NATIVE_EDIT, ENG_M);
 	ADMIT(q, e_commit(MGMT_OWNER_NATIVE_APPLY, MD, false), S1);
@@ -2045,7 +2028,6 @@ static bool seq_holder_edit_during_commit(struct seq *q)
 
 static bool seq_native_session_ends(struct seq *q)
 {
-	ready(q);
 	native_locks(q, S1, MD);
 	stage(q, S1, MGMT_OWNER_NATIVE_EDIT, ENG_M);
 	ADMIT(q, e_commit(MGMT_OWNER_NATIVE_APPLY, MD, false), S1);
@@ -2076,7 +2058,6 @@ static bool seq_native_session_ends(struct seq *q)
 
 static bool seq_native_unlock_during_commit(struct seq *q)
 {
-	ready(q);
 	native_locks(q, S1, MD);
 	stage(q, S1, MGMT_OWNER_NATIVE_EDIT, ENG_M);
 	ADMIT(q, e_commit(MGMT_OWNER_NATIVE_APPLY, MD, false), S1);
@@ -2093,7 +2074,6 @@ static bool seq_native_unlock_during_commit(struct seq *q)
 
 static bool seq_backup_keeps_others(struct seq *q)
 {
-	ready(q);
 	/* a global MD-CLI session stages, holding no cell */
 	stage(q, S2, MGMT_OWNER_MDCLI_EDIT, ENG_M);
 	/* a native edit with its commit takes the free cells */
@@ -2112,7 +2092,6 @@ static bool seq_backup_keeps_others(struct seq *q)
 
 static bool seq_abort(struct seq *q)
 {
-	ready(q);
 	native_locks(q, S1, LEG);
 	stage(q, S1, MGMT_OWNER_NATIVE_EDIT, ENG_L);
 	ADMIT(q, e_commit(MGMT_OWNER_NATIVE_ABORT, LEG, false), S1);
@@ -2134,7 +2113,6 @@ static bool seq_abort(struct seq *q)
 
 static bool seq_no_change(struct seq *q)
 {
-	ready(q);
 	ADMIT(q, e_edit(MGMT_OWNER_VTY_ONE, ENG_L, false), S1);
 	ADMIT(q, e_done(0, true, true), S1);
 	ADMIT(q, e_end(MGMT_OWNER_NO_CHANGE), NOS);
@@ -2173,7 +2151,6 @@ static bool seq_no_change(struct seq *q)
 
 static bool seq_init_both_ways(struct seq *q)
 {
-	ready(q);
 	ADMIT(q, e_type(MGMT_OWNER_INIT_BEGIN), NOS);
 	ADMIT(q, e_type(MGMT_OWNER_INIT_BEGIN), NOS);
 	EXPECT(q, q->ws.o.init_readers == 2);
@@ -2210,7 +2187,6 @@ static bool seq_init_both_ways(struct seq *q)
 
 static bool seq_empty_init(struct seq *q)
 {
-	ready(q);
 	/* a backend whose configuration is empty begins and ends in one event */
 	ADMIT(q, e_type(MGMT_OWNER_INIT_BEGIN), NOS);
 	ADMIT(q, e_type(MGMT_OWNER_INIT_END), NOS);
@@ -2222,7 +2198,6 @@ static bool seq_empty_init(struct seq *q)
 static bool seq_refusal_loss_timer(struct seq *q)
 {
 	/* refused by a backend in the prepare: the classic command goes back */
-	ready(q);
 	ADMIT(q, e_edit(MGMT_OWNER_VTY_ONE, ENG_L, false), S1);
 	ADMIT(q, e_done(ENG_L, true, true), S1);
 	ADMIT(q, e_end(MGMT_OWNER_FAILED), NOS);
@@ -2250,7 +2225,6 @@ static bool seq_refusal_loss_timer(struct seq *q)
 
 static bool seq_load_dirty(struct seq *q)
 {
-	ready(q);
 	stage(q, S2, MGMT_OWNER_MDCLI_EDIT, ENG_M);
 	/* refused before anything: the staged change stays, the engines are named */
 	REFUSE(q, e_commit(MGMT_OWNER_LOAD, 0, false), S1, DIRTY);
@@ -2274,7 +2248,6 @@ static bool seq_load_dirty(struct seq *q)
 
 static bool seq_load_refused(struct seq *q)
 {
-	ready(q);
 	ADMIT(q, e_commit(MGMT_OWNER_LOAD, 0, false), S1);
 	EXPECT(q, q->ws.o.op.engines == ENG_ALL && q->fx.taken == ALL_CELLS);
 	/* its target is its own: a failure puts nothing back */
@@ -2291,7 +2264,6 @@ static bool seq_load_refused(struct seq *q)
 
 static bool seq_load_one_op(struct seq *q)
 {
-	ready(q);
 	/* the event names no engine: the rule's both */
 	ADMIT(q, e_commit(MGMT_OWNER_LOAD, LEG, false), S1);
 	EXPECT(q, q->ws.o.op.engines == ENG_ALL && q->ws.o.op.origin == MGMT_OWNER_LOAD);
@@ -2315,7 +2287,6 @@ static bool seq_load_one_op(struct seq *q)
 
 static bool seq_loader_ends(struct seq *q)
 {
-	ready(q);
 	ADMIT(q, e_commit(MGMT_OWNER_LOAD, 0, false), S1);
 	ADMIT(q, e_type(MGMT_OWNER_PREPARED), NOS);
 	/* its op goes on, its answer goes to the log */
@@ -2330,7 +2301,6 @@ static bool seq_loader_ends(struct seq *q)
 
 static bool seq_commit_during_load(struct seq *q)
 {
-	ready(q);
 	ADMIT(q, e_commit(MGMT_OWNER_LOAD, 0, false), S1);
 	BUSY(q, e_commit(MGMT_OWNER_MDCLI_COMMIT, 0, false), S2, OP);
 	BUSY(q, e_edit(MGMT_OWNER_MDCLI_EDIT, ENG_M, false), S2, SESSION);
@@ -2354,7 +2324,6 @@ static bool seq_commit_during_load(struct seq *q)
 
 static bool seq_refusal_names_holder(struct seq *q)
 {
-	ready(q);
 	/* a file load by classic lines holds all four cells */
 	native_locks(q, S1, LEG);
 	native_locks(q, S1, MD);
@@ -2411,7 +2380,6 @@ static bool seq_terminate(struct seq *q)
 				    (apply && !applying && r == MGMT_OWNER_OK))
 					continue;
 				seq_start(&one);
-				ready(&one);
 				native_locks(&one, S1, MD);
 				stage(&one, S1, MGMT_OWNER_NATIVE_EDIT, ENG_M);
 				ADMIT(&one, e_commit(origins[i], MD, true), S1);
@@ -2435,7 +2403,6 @@ static bool seq_terminate(struct seq *q)
 				}
 			}
 	/* a load: nothing written once mgmtd ends, also on an unchanged end */
-	ready(q);
 	ADMIT(q, e_commit(MGMT_OWNER_LOAD, 0, false), S1);
 	ADMIT(q, e_type(MGMT_OWNER_TERMINATE), NOS);
 	REFUSE(q, e_commit(MGMT_OWNER_LOAD, 0, false), S2, TERMINATING);
@@ -2446,7 +2413,6 @@ static bool seq_terminate(struct seq *q)
 
 static bool seq_unlock_foreign(struct seq *q)
 {
-	ready(q);
 	ADMIT(q, e_lock(CAND, LEG), S1);
 	REFUSE_NAMING(q, e_unlock(CAND, LEG), S2, NOT_HOLDER, SESSION);
 	EXPECT(q,
@@ -2460,7 +2426,6 @@ static bool seq_unlock_foreign(struct seq *q)
 
 static bool seq_exclusive_on_dirty(struct seq *q)
 {
-	ready(q);
 	stage(q, S2, MGMT_OWNER_MDCLI_EDIT, ENG_M);
 	ADMIT(q, e_lock(CAND, MD), S1);
 	/* entry, load replace, rollback: refused, the change stays */
@@ -2487,7 +2452,6 @@ static bool seq_exclusive_on_dirty(struct seq *q)
 
 static bool seq_batch_without_lock(struct seq *q)
 {
-	ready(q);
 	REFUSE(q, e_edit(MGMT_OWNER_VTY_BATCH_EDIT, ENG_L, false), S2, NOT_HELD);
 	ADMIT(q, e_lock(CAND, LEG), S1);
 	BUSY(q, e_edit(MGMT_OWNER_VTY_BATCH_EDIT, ENG_L, false), S2, SESSION);
@@ -2505,7 +2469,6 @@ static bool seq_batch_without_lock(struct seq *q)
 
 static bool seq_edit_out_of_mask(struct seq *q)
 {
-	ready(q);
 	stage(q, S2, MGMT_OWNER_MDCLI_EDIT, ENG_M);
 	ADMIT(q, e_edit(MGMT_OWNER_NATIVE_EDIT, ENG_L, false), S1);
 	REFUSE(q, e_done(ENG_ALL, true, false), S1, OUT_OF_MASK);
@@ -2537,7 +2500,6 @@ static bool seq_edit_out_of_mask(struct seq *q)
  */
 static bool seq_implicit_not_sent(struct seq *q)
 {
-	ready(q);
 	stage(q, S2, MGMT_OWNER_MDCLI_EDIT, ENG_M);
 	ADMIT(q, e_edit(MGMT_OWNER_VTY_ONE, ENG_L, false), S1);
 	EXPECT(q, q->fx.taken ==
@@ -2555,7 +2517,6 @@ static bool seq_implicit_not_sent(struct seq *q)
 
 static bool seq_commit_cannot_start(struct seq *q)
 {
-	ready(q);
 	ADMIT(q, e_edit(MGMT_OWNER_VTY_ONE, ENG_L, false), S1);
 	REFUSE(q, e_done(ENG_L, true, false), S1, NO_TXN);
 	EXPECT(q, q->fx.restore_running == ENG_L && !q->ws.dirty);
@@ -2577,21 +2538,19 @@ static bool seq_commit_cannot_start(struct seq *q)
 	return !q->bad;
 }
 
-static bool seq_read_guard(struct seq *q)
+/* mgmtd reads no file of its own: its start admits a lock, a first configuration, a load */
+static bool seq_start_admits(struct seq *q)
 {
-	BUSY(q, e_lock(CAND, LEG), S1, READ);
-	BUSY(q, e_edit(MGMT_OWNER_MDCLI_EDIT, ENG_M, false), S1, READ);
-	BUSY(q, e_commit(MGMT_OWNER_LOAD, 0, false), S1, READ);
-	BUSY(q, e_type(MGMT_OWNER_INIT_BEGIN), NOS, READ);
-	ADMIT(q, e_unlock(CAND, LEG), S1);
-	ready(q);
 	ADMIT(q, e_lock(CAND, LEG), S1);
+	ADMIT(q, e_unlock(CAND, LEG), S1);
+	ADMIT(q, e_type(MGMT_OWNER_INIT_BEGIN), NOS);
+	ADMIT(q, e_type(MGMT_OWNER_INIT_END), NOS);
+	ADMIT(q, e_commit(MGMT_OWNER_LOAD, 0, false), S1);
 	return !q->bad;
 }
 
 static bool seq_lock_twice(struct seq *q)
 {
-	ready(q);
 	ADMIT(q, e_lock(CAND, LEG), S1);
 	ADMIT(q, e_lock(CAND, LEG), S1);
 	EXPECT(q, !q->fx.taken);
@@ -2603,7 +2562,6 @@ static bool seq_lock_twice(struct seq *q)
 
 static bool seq_failed_load_gives_way(struct seq *q)
 {
-	ready(q);
 	ADMIT(q, e_commit(MGMT_OWNER_LOAD, 0, false), S1);
 	ADMIT(q, e_end(MGMT_OWNER_FAILED), NOS);
 	EXPECT(q, !cells_naming(&q->ws.o, ids[S1]));
@@ -2619,7 +2577,6 @@ static bool seq_nothing_inside_an_edit(struct seq *q)
 	struct wstate before;
 	uint64_t k1, k2;
 
-	ready(q);
 	ADMIT(q, e_type(MGMT_OWNER_INIT_BEGIN), NOS);
 	ADMIT(q, e_type(MGMT_OWNER_INIT_END), NOS);
 	ADMIT(q, e_edit(MGMT_OWNER_NATIVE_EDIT_COMMIT, ENG_ALL, false), S1);
@@ -2634,7 +2591,6 @@ static bool seq_nothing_inside_an_edit(struct seq *q)
 	REFUSE(q, e_type(MGMT_OWNER_SESSION_END), S1, PROTOCOL);
 	REFUSE(q, e_type(MGMT_OWNER_INIT_BEGIN), NOS, PROTOCOL);
 	REFUSE(q, e_type(MGMT_OWNER_INIT_END), NOS, PROTOCOL);
-	REFUSE(q, e_type(MGMT_OWNER_READ_DONE), NOS, PROTOCOL);
 	REFUSE(q, e_type(MGMT_OWNER_TERMINATE), NOS, PROTOCOL);
 	/* an end from another session is none */
 	REFUSE(q, e_done(ENG_L, true, true), S2, PROTOCOL);
@@ -2649,7 +2605,6 @@ static bool seq_nothing_inside_an_edit(struct seq *q)
 
 static bool seq_mark_commit_reset(struct seq *q)
 {
-	ready(q);
 	EXPECT(q, !q->ws.o.differ);
 	stage(q, S1, MGMT_OWNER_MDCLI_EDIT, ENG_M);
 	EXPECT(q, q->ws.o.differ == ENG_M);
@@ -2672,7 +2627,6 @@ static bool seq_mark_commit_reset(struct seq *q)
 
 static bool seq_mark_failed_edit(struct seq *q)
 {
-	ready(q);
 	ADMIT(q, e_edit(MGMT_OWNER_MDCLI_EDIT, ENG_M, false), S1);
 	ADMIT(q, e_done(ENG_M, false, false), S1);
 	EXPECT(q, q->fx.restore_backup == ENG_M && !q->ws.o.differ);
@@ -2693,7 +2647,6 @@ static bool seq_mark_failed_edit(struct seq *q)
 
 static bool seq_mark_equal(struct seq *q)
 {
-	ready(q);
 	stage(q, S1, MGMT_OWNER_MDCLI_EDIT, ENG_M);
 	ADMIT(q, e_clean(ENG_M), NOS);
 	EXPECT(q, !q->ws.o.differ);
@@ -2720,7 +2673,6 @@ static bool seq_mark_equal(struct seq *q)
 
 static bool seq_mark_no_change_abort(struct seq *q)
 {
-	ready(q);
 	stage(q, S1, MGMT_OWNER_MDCLI_EDIT, ENG_M);
 	ADMIT(q, e_commit(MGMT_OWNER_MDCLI_COMMIT, 0, false), S1);
 	ADMIT(q, e_end(MGMT_OWNER_NO_CHANGE), NOS);
@@ -2738,7 +2690,6 @@ static bool seq_mark_no_change_abort(struct seq *q)
 /* what a load staged and did not commit goes as a copy of running's part */
 static bool seq_mark_load_drop(struct seq *q)
 {
-	ready(q);
 	native_locks(q, S1, LEG);
 	native_locks(q, S1, MD);
 	stage(q, S1, MGMT_OWNER_VTY_BATCH_EDIT, ENG_L);
@@ -2778,7 +2729,7 @@ static const struct {
 	{ "an edit that changed another engine", seq_edit_out_of_mask },
 	{ "a commit that cannot start", seq_commit_cannot_start },
 	{ "an implicit command whose commit is not sent", seq_implicit_not_sent },
-	{ "nothing before mgmtd's files are read", seq_read_guard },
+	{ "the start admits at once", seq_start_admits },
 	{ "a second lock and an unlock of a free cell", seq_lock_twice },
 	{ "a failed load gives way to another load", seq_failed_load_gives_way },
 	{ "the mark of an MD-CLI edit, its commit and a reset", seq_mark_commit_reset },
