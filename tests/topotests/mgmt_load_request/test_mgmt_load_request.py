@@ -24,6 +24,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -356,6 +357,7 @@ def test_sender_gone_after_submit(tgen):
     """A sender that goes after its submit changes only where the answer
     goes: the load commits, its answer is in the log."""
     r1 = tgen.gears["r1"]
+    before = mgmtd_log(r1).count("ended: load-answer committed")
     hold(r1)
     try:
         r1.net.cmd_raises(
@@ -369,8 +371,8 @@ def test_sender_gone_after_submit(tgen):
         release(r1)
 
     def logged():
-        log = mgmtd_log(r1)
-        return None if "ended: load-answer committed" in log else "not logged"
+        count = mgmtd_log(r1).count("ended: load-answer committed")
+        return None if count > before else "not logged"
 
     wait(logged, "the answer of the load whose sender went is not in the log")
     wait(
@@ -379,6 +381,29 @@ def test_sender_gone_after_submit(tgen):
     )
     assert descriptions(r1) == {"r1-eth0": "gone"}
     same_candidate(r1)
+
+
+def test_answer_also_logged(tgen):
+    """A sender that loses the connection before the answer cannot tell
+    whether its load committed: every answer is in the log as well, with
+    the request's session and transaction, also one the sender read."""
+    r1 = tgen.gears["r1"]
+    pattern = re.compile(
+        r"Configuration load of session-id \d+ txn-id \d+ ended: (load-answer .*)$",
+        re.M,
+    )
+    before = len(pattern.findall(mgmtd_log(r1)))
+    code, answer, text = load(r1, payload(replace_text("logged")))
+    assert answer == "load-answer committed", text
+    code, answer, text = load(r1, payload(["no-such-command 1"]))
+    assert answer.startswith("load-answer refused"), text
+
+    def logged():
+        got = pattern.findall(mgmtd_log(r1))[before:]
+        want = ["load-answer committed", answer]
+        return None if got == want else "logged %s, not %s" % (got, want)
+
+    wait(logged, "the answers the sender read are not in the log")
 
 
 def show_banner(node):
