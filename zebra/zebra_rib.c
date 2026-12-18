@@ -45,6 +45,7 @@
 #include "zebra/zebra_rnh.h"
 #include "zebra/zebra_routemap.h"
 #include "zebra/zebra_vrf.h"
+#include "zebra/zebra_services.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zapi_msg.h"
 #include "zebra/zebra_dplane.h"
@@ -5621,6 +5622,8 @@ static void rib_process_dplane_results(struct event *event)
 			case DPLANE_OP_INTF_NETCONFIG:
 			case DPLANE_OP_INTF_SPEED_GET:
 				zebra_if_dplane_result(ctx);
+				/* the devices the IRBs are bound to */
+				zsvc_ra_schedule();
 				break;
 
 			case DPLANE_OP_TC_QDISC_INSTALL:
@@ -5654,14 +5657,17 @@ static void rib_process_dplane_results(struct event *event)
 
 			case DPLANE_OP_VLAN_INSTALL:
 				zebra_vlan_dplane_result(ctx);
+				zsvc_ra_schedule();
 				break;
 
 			case DPLANE_OP_VLAN_DELETE:
 				zebra_if_bridge_vlans_del(ctx);
+				zsvc_ra_schedule();
 				break;
 
 			case DPLANE_OP_TUNNEL_NOTIFY:
 				zebra_tunnel_dplane_result(ctx);
+				zsvc_ra_schedule();
 				break;
 
 			case DPLANE_OP_NEIGH_IP_INSTALL:
