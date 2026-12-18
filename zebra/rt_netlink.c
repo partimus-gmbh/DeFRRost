@@ -5,8 +5,6 @@
 
 #include <zebra.h>
 
-#ifdef HAVE_NETLINK
-
 /* The following definition is to workaround an issue in the Linux kernel
  * header files with redefinition of 'struct in6_addr' in both
  * netinet/in.h and linux/in6.h and redefinition of struct iphdr.
@@ -5074,5 +5072,3 @@ enum netlink_msg_status netlink_put_nh_fdb_update_msg(struct nl_batch *bth,
 {
 	return netlink_batch_add_msg(bth, ctx, netlink_fdb_nh_msg_encode, false);
 }
-
-#endif /* HAVE_NETLINK */

@@ -1,0 +1,10 @@
+/*
+ * goto out; in a comment is no goto
+ */
+static int gotox(int x)
+{
+	const char *s = "goto out;"; // goto out;
+	int goto_count = 0;
+
+	return x + goto_count + gotox(0) + (s != 0);
+}

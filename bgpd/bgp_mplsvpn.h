@@ -107,9 +107,9 @@ extern void ensure_vrf_tovpn_sid_per_vrf(struct bgp *vpn, struct bgp *vrf);
 extern void transpose_sid(struct in6_addr *sid, uint32_t label, uint8_t offset, uint8_t size,
 			  uint8_t size_max);
 extern void vrf_import_from_vrf(struct bgp *to_bgp, struct bgp *from_bgp, const char *import_name,
-				afi_t afi, safi_t safi);
+				afi_t afi);
 void vrf_unimport_from_vrf(struct bgp *to_bgp, struct bgp *from_bgp, const char *import_name,
-			   afi_t afi, safi_t safi);
+			   afi_t afi);
 /*
  * Both modes. What an importer took from
  * another instance follows that instance, it is no copy kept:
@@ -155,6 +155,53 @@ extern void vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *old_rd,
 				const struct prefix_rd *new_rd);
 /* The instance of a name of an import_vrf or export_vrf list */
 extern struct bgp *vrf_import_instance(const char *name);
+
+/*
+ * The import between instances (`import vrf`, import-from-instance) is its
+ * two lists, nothing else: vrf_import_from_vrf() and vrf_unimport_from_vrf()
+ * write them in pairs, bgp_vpn_leak_unimport() keeps the name of a source
+ * that ends on its importers' lists.
+ * - vrf_import_named(): bgp imports in afi from the instances it names, a
+ *   name that waits for its instance included (its import_vrf list has a
+ *   name). The import route-map is no part of it.
+ * - vrf_export_named(): instances import bgp by name in afi (its export_vrf
+ *   list has a name).
+ * An address family without the lists (AFI_UNSPEC: bgp_create() makes them
+ * from AFI_IP on) has neither.
+ */
+static inline bool vrf_import_named(const struct bgp *bgp, afi_t afi)
+{
+	const struct list *names = bgp->vpn_policy[afi].import_vrf;
+
+	return names && listcount(names) != 0;
+}
+
+static inline bool vrf_export_named(const struct bgp *bgp, afi_t afi)
+{
+	const struct list *names = bgp->vpn_policy[afi].export_vrf;
+
+	return names && listcount(names) != 0;
+}
+
+/*
+ * bgp, an instance of a VRF, leaks through the VPN tables of the default
+ * instance in IPv4 or IPv6 unicast: it imports from the VPN or exports to
+ * it, imports from instances by name or is imported by name (VRF-to-VRF
+ * leaking goes through the VPN tables too). The one answer to whether the
+ * default instance has a dependent of its VPN leaking.
+ */
+static inline bool vpn_leak_uses_default(const struct bgp *bgp)
+{
+	afi_t afi;
+
+	for (afi = AFI_IP; afi <= AFI_IP6; afi++)
+		if (CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
+			       BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT |
+				       BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT) ||
+		    vrf_import_named(bgp, afi) || vrf_export_named(bgp, afi))
+			return true;
+	return false;
+}
 bool srv6_sid_compose(struct in6_addr *sid_value, struct srv6_locator *locator, uint32_t sid_func);
 
 /*
@@ -205,11 +252,9 @@ static inline int vpn_leak_to_vpn_active(struct bgp *bgp_vrf, afi_t afi,
 		return 0;
 	}
 
-	/* Is vrf configured to export to vpn? */
-	if (!CHECK_FLAG(bgp_vrf->af_flags[afi][SAFI_UNICAST],
-			BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT)
-	    && !CHECK_FLAG(bgp_vrf->af_flags[afi][SAFI_UNICAST],
-			   BGP_CONFIG_VRF_TO_VRF_EXPORT)) {
+	/* Is vrf configured to export to vpn, or imported by name? */
+	if (!CHECK_FLAG(bgp_vrf->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT) &&
+	    !vrf_export_named(bgp_vrf, afi)) {
 		if (pmsg)
 			*pmsg = "export not set";
 		return 0;
@@ -297,11 +342,9 @@ static inline int vpn_leak_from_vpn_active(struct bgp *bgp_vrf, afi_t afi,
 		return 0;
 	}
 
-	/* Is vrf configured to import from vpn? */
-	if (!CHECK_FLAG(bgp_vrf->af_flags[afi][SAFI_UNICAST],
-			BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT)
-	    && !CHECK_FLAG(bgp_vrf->af_flags[afi][SAFI_UNICAST],
-			   BGP_CONFIG_VRF_TO_VRF_IMPORT)) {
+	/* Is vrf configured to import from vpn, or from instances by name? */
+	if (!CHECK_FLAG(bgp_vrf->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT) &&
+	    !vrf_import_named(bgp_vrf, afi)) {
 		if (pmsg)
 			*pmsg = "import not set";
 		return 0;

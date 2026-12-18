@@ -37,9 +37,6 @@ log_in6addr(const struct in6_addr *addr)
 	struct sockaddr_in6	sa_in6;
 
 	memset(&sa_in6, 0, sizeof(sa_in6));
-#ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
-	sa_in6.sin6_len = sizeof(sa_in6);
-#endif
 	sa_in6.sin6_family = AF_INET6;
 	sa_in6.sin6_addr = *addr;
 
@@ -54,9 +51,6 @@ log_in6addr_scope(const struct in6_addr *addr, ifindex_t ifindex)
 	struct sockaddr_in6	sa_in6;
 
 	memset(&sa_in6, 0, sizeof(sa_in6));
-#ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
-	sa_in6.sin6_len = sizeof(sa_in6);
-#endif
 	sa_in6.sin6_family = AF_INET6;
 	sa_in6.sin6_addr = *addr;
 

@@ -354,7 +354,7 @@ static void case_deletion(void)
 	due("the tables on the list emptied during the deletion", listed(), 0);
 	due("the release scheduled during the deletion", scheduled(), 0);
 	due("the RD emptied during the deletion", rd_present(8), 1);
-	/* a hidden instance taken back: the flag is cleared again */
+	/* an instance of a VRF taken back: the flag is cleared again */
 	UNSET_FLAG(bgp.flags, BGP_FLAG_DELETE_IN_PROGRESS);
 	dest = dest_under(8, "10.8.3.0/24");
 	bgp_dest_unlock_node(dest);
@@ -402,122 +402,6 @@ static void case_more_than_one_event_takes(void)
 	due("the events run for the rest", run_release(), 1);
 	nothing_left();
 	end("more tables than one event takes go in the next event");
-}
-
-/*
- * What bgp_delete() does to a default instance that stays hidden for its
- * importers, as far as the release sees it: the flags, then the stop.
- */
-static void hide(void)
-{
-	SET_FLAG(bgp.flags, BGP_FLAG_DELETE_IN_PROGRESS);
-	SET_FLAG(bgp.flags, BGP_FLAG_INSTANCE_HIDDEN);
-	bgp_rd_tables_release_stop(&bgp);
-}
-
-static void unhide(void)
-{
-	UNSET_FLAG(bgp.flags, BGP_FLAG_DELETE_IN_PROGRESS);
-	UNSET_FLAG(bgp.flags, BGP_FLAG_INSTANCE_HIDDEN);
-}
-
-static void case_listed_when_hidden(void)
-{
-	struct bgp_dest *dest;
-
-	begin();
-	dest = dest_in(evpn(), 30, "10.30.1.0/24");
-	bgp_dest_unlock_node(dest);
-	due("the tables on the list", listed(), 1);
-	hide();
-	due("the tables on the list when the instance hides", listed(), 1);
-	due("the release scheduled when the instance hides", scheduled(), 1);
-	/* the cleanup of a hidden instance leaves its EVPN table */
-	bgp_cleanup_routes(&bgp);
-	due("the EVPN RD after the cleanup", rd_present_in(evpn(), 30), 1);
-	due("the events run", run_release(), 1);
-	due("the EVPN RD after the event", rd_present_in(evpn(), 30), 0);
-	unhide();
-	nothing_left();
-	end("an EVPN table listed when the instance hides goes while it is hidden");
-}
-
-static void case_emptied_while_hidden(void)
-{
-	struct bgp_dest *dest;
-
-	begin();
-	dest = dest_in(evpn(), 31, "10.31.1.0/24");
-	hide();
-	bgp_dest_unlock_node(dest);
-	due("the tables on the list emptied while hidden", listed(), 1);
-	due("the events run", run_release(), 1);
-	due("the EVPN RD after the event", rd_present_in(evpn(), 31), 0);
-	unhide();
-	nothing_left();
-	end("an EVPN table emptied while the instance is hidden goes");
-}
-
-/*
- * The default instance made hidden, with the AS 0, by "import vrf" and
- * taken into configuration by "router bgp 65000" (bgp_get()): the lookup
- * revives it with bgp_create() on the same struct. What the revival makes
- * is given back after the case.
- */
-static int promote(void)
-{
-	struct bgp *found = NULL;
-	as_t as = 65000;
-	int ret;
-
-	bgp.peer = list_new();
-	SET_FLAG(bgp.flags, BGP_FLAG_INSTANCE_HIDDEN);
-	listnode_add(bm->bgp, &bgp);
-	/* an EVPN instance, so that the revival takes no reference of it */
-	bm->bgp_evpn = &bgp;
-	ret = bgp_lookup_by_as_name_type(&found, &as, NULL, ASNOTATION_UNDEFINED, NULL,
-					 BGP_INSTANCE_TYPE_DEFAULT, false);
-	if (found != &bgp)
-		ret = -1;
-	return ret;
-}
-
-static void promoted_fini(void)
-{
-	afi_t afi;
-
-	bm->bgp_evpn = NULL;
-	listnode_delete(bm->bgp, &bgp);
-	event_cancel(&bgp.t_startup);
-	update_bgp_group_free(&bgp);
-	for (afi = AFI_IP; afi < AFI_MAX; afi++)
-		list_delete(&bgp.vpn_policy[afi].import_vrf);
-	hash_clean_and_free(&bgp.connectionhash, NULL);
-	hash_clean_and_free(&bgp.conf_if_hash, NULL);
-	list_delete(&bgp.group);
-	list_delete(&bgp.memberships);
-	list_delete(&bgp.peer);
-	XFREE(MTYPE_BGP_NAME, bgp.as_pretty);
-	bgp.as = 0;
-	UNSET_FLAG(bgp.flags, BGP_FLAG_INSTANCE_HIDDEN | BGP_FLAG_DELETE_IN_PROGRESS);
-}
-
-static void case_promoted_hidden_default(void)
-{
-	struct bgp_dest *dest;
-
-	begin();
-	dest = dest_under(40, "10.40.1.0/24");
-	bgp_dest_unlock_node(dest);
-	due("the tables on the list", listed(), 1);
-	due("the lookup that takes the instance", promote(), BGP_INSTANCE_EXISTS);
-	due("the tables on the list after the revival", listed(), 1);
-	due("the table's locks after the revival", rd_table_locks(40), 2);
-	due("the events run", run_release(), 1);
-	due("the RD after the event", rd_present(40), 0);
-	promoted_fini();
-	nothing_left();
-	end("a hidden default taken into configuration keeps its emptied tables");
 }
 
 /*
@@ -640,9 +524,6 @@ int main(void)
 	case_deletion();
 	case_holder_lets_go();
 	case_more_than_one_event_takes();
-	case_listed_when_hidden();
-	case_emptied_while_hidden();
-	case_promoted_hidden_default();
 	case_clearing_resumes();
 	case_version_outlives_the_table();
 	case_purge_skips_rd_tables();

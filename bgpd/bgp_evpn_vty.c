@@ -3163,7 +3163,7 @@ DEFPY (show_bgp_vrf_unicast_skip_evpn_imported,
 	bgp_vrf = strmatch(vrf_name, VRF_DEFAULT_NAME)
 			  ? bgp_get_default()
 			  : bgp_lookup_by_name(vrf_name);
-	if (!bgp_vrf || IS_BGP_INSTANCE_HIDDEN(bgp_vrf)) {
+	if (!bgp_vrf) {
 		if (use_json)
 			vty_json_empty(vty, NULL);
 		else

@@ -68,8 +68,6 @@ buster.)
      +----------------+-------------------+-----------------------------------------+
      | pkg.frr.pim6d  | pkg.frr.nopim6d   | builds pim6d (default enabled)          |
      +----------------+-------------------+-----------------------------------------+
-     | pkg.frr.grpc   | pkg.frr.nogrpc    | builds with grpc support (default: no)  |
-     +----------------+-------------------+-----------------------------------------+
      | pkg.frr.asan   | pkg.frr.noasan    | builds with --enable-address-sanitizer  |
      |                |                   | (default: disabled)                     |
      +----------------+-------------------+-----------------------------------------+

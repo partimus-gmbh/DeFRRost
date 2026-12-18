@@ -4,8 +4,6 @@
  * Copyright (C) 2018  Mladen Sablic
  */
 
-#ifdef __linux__
-
 #ifndef ROUTEGET_H
 #define ROUTEGET_H
 
@@ -14,5 +12,3 @@
 int routeget(struct in_addr dst, struct in_addr *src, struct in_addr *gw);
 
 #endif /* ROUTEGET */
-
-#endif /* __linux__ */

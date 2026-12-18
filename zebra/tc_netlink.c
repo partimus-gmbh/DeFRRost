@@ -7,8 +7,6 @@
 
 #include <zebra.h>
 
-#ifdef HAVE_NETLINK
-
 #include <linux/rtnetlink.h>
 #include <linux/pkt_cls.h>
 #include <linux/pkt_sched.h>
@@ -1096,5 +1094,3 @@ void kernel_read_tc_qdisc(struct zebra_dplane_ctx *ctx)
 	if (dplane_ctx_get_startup(ctx))
 		zebra_dplane_startup_stage(ZEBRA_DPLANE_FINISHED_READING);
 }
-
-#endif /* HAVE_NETLINK */

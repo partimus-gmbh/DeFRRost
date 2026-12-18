@@ -124,7 +124,7 @@ static bool map_in_tree(const struct lyd_node *tree, const char *name)
 
 	if (!tree)
 		return false;
-	snprintfrr(xpath, sizeof(xpath), "/frr-route-map:lib/route-map[name='%s']", name);
+	snprintfrr(xpath, sizeof(xpath), "/frr-route-map:lib/route-map[name=%pSX]", name);
 	return yang_dnode_exists(tree, xpath);
 }
 

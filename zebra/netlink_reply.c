@@ -9,8 +9,6 @@
 
 #include <zebra.h>
 
-#ifdef HAVE_NETLINK
-
 #include "lib/log.h"
 
 #include "zebra/debug.h"
@@ -174,5 +172,3 @@ int netlink_reply_datagram(struct netlink_reply *r, struct nlmsghdr *buf, int le
 	*done = false;
 	return 0;
 }
-
-#endif /* HAVE_NETLINK */

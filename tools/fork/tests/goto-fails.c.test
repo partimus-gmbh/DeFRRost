@@ -1,0 +1,11 @@
+/* A goto, also behind a label in a comment and a string. */
+static int f(int x)
+{
+	const char *s = "goto out;"; /* goto out; */
+
+	if (x)
+		goto out;
+	return 0;
+out:
+	return 1;
+}

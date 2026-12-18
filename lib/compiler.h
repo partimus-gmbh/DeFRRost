@@ -93,12 +93,6 @@ extern "C" {
 # define DSO_LOCAL  __attribute__ ((visibility ("hidden")))
 #endif
 
-#ifdef __sun
-/* Solaris doesn't do constructor priorities due to linker restrictions */
-#undef _CONSTRUCTOR
-#undef _DESTRUCTOR
-#endif
-
 /* fallback versions */
 #ifndef _RET_NONNULL
 # define _RET_NONNULL
@@ -377,11 +371,7 @@ extern "C" {
 #define PRIx64 "Lx"
 
 #else /* !_FRR_ATTRIBUTE_PRINTFRR */
-#ifdef __NetBSD__
-#define PRINTFRR(a, b) __attribute__((format(gnu_syslog, a, b)))
-#else
 #define PRINTFRR(a, b) __attribute__((format(printf, a, b)))
-#endif
 
 /* frr-format plugin is C-only for now, so no point in doing these shenanigans
  * for C++...  (also they can break some C++ stuff...)
@@ -476,11 +466,7 @@ _Static_assert(sizeof(_uint64_t) == 8 && sizeof(_int64_t) == 8,
 #define unlikely(_x) !!(_x)
 #endif
 
-#ifdef __MACH__
-#define _DATA_SECTION(name) __attribute__((section("__DATA," name)))
-#else
 #define _DATA_SECTION(name) __attribute__((section(".data." name)))
-#endif
 
 /* Wrapper for the 'noreturn' metadata */
 #define FRR_NORETURN __attribute__((noreturn))

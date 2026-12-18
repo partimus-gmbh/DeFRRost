@@ -8,8 +8,6 @@
 #include <zebra.h>
 #include <fcntl.h>
 
-#ifdef HAVE_NETLINK /* Netlink OSes only */
-
 
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
@@ -244,5 +242,3 @@ enum netlink_msg_status netlink_put_intf_netconfig(struct nl_batch *bth,
 	}
 	return ret;
 }
-
-#endif	/* HAVE_NETLINK */

@@ -50,12 +50,6 @@
 #include <sys/mman.h>
 #include <fcntl.h>
 
-#if defined(__sun__) && (__SIZEOF_POINTER__ == 4)
-/* Solaris libelf bails otherwise ... */
-#undef _FILE_OFFSET_BITS
-#define _FILE_OFFSET_BITS 32
-#endif
-
 #include <gelf.h>
 
 #include "typesafe.h"

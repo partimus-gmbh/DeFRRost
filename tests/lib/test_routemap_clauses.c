@@ -256,7 +256,7 @@ static enum backend_edit edit_in_backend(const char *condition)
 	char xpath[XPATH_MAXLEN];
 
 	snprintfrr(xpath, sizeof(xpath),
-		   "/frr-route-map:lib/route-map[name='M']/entry[sequence='10']/match-condition[condition='%s']",
+		   "/frr-route-map:lib/route-map[name='M']/entry[sequence='10']/match-condition[condition=%pSX]",
 		   condition);
 	result = nb_candidate_edit_config_change(candidate, NB_OP_CREATE, xpath, NULL, true);
 	if (result != NB_CHANGE_OK)
@@ -411,7 +411,7 @@ static void running_holds(const struct tree_edit *edits)
 #define QUOTED_PL  "/frr-filter:lib/prefix-list[type='ipv4'][name=\"O'Brien\"]/entry[sequence='5']"
 
 /*
- * The checks of the lists in mgmtd: a name that needs quoting, entries
+ * The checks of the lists in mgmtd: a name with a quote, entries
  * that differ in a value only one of them has, and the lists a commit
  * does not change.
  */
@@ -462,8 +462,9 @@ static void mgmtd_filter_cases(void)
 	char errmsg[BUFSIZ];
 	bool distinct, dup, unchanged, goes;
 
-	check("mgmtd: an access-list and a prefix-list whose name needs quoting are taken",
-	      validate_edits(NULL, quoted, errmsg, sizeof(errmsg)) == NB_OK);
+	check("mgmtd: an access-list and a prefix-list whose name holds a quote are refused",
+	      validate_edits(NULL, quoted, errmsg, sizeof(errmsg)) != NB_OK &&
+		      strstr(errmsg, "key name is O'Brien, a list key cannot hold a quote"));
 
 	distinct = validate_edits(NULL, narrower, errmsg, sizeof(errmsg)) == NB_OK;
 	dup = validate_edits(NULL, same, errmsg, sizeof(errmsg)) != NB_OK &&

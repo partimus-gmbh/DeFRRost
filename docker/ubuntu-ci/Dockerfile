@@ -64,12 +64,6 @@ RUN for i in $(seq 1 ${APT_RETRIES}); do \
         cmake \
         libpcre2-dev \
     && \
-    # GRPC extra build requirements
-    apt-get install -y \
-        libgrpc-dev \
-        libgrpc++-dev \
-        protobuf-compiler-grpc \
-    && \
     # Runtime/triage/testing requirements
     apt-get install -y \
         curl \
@@ -102,7 +96,6 @@ RUN for i in $(seq 1 ${APT_RETRIES}); do \
     wget --tries=5 --waitretry=10 --retry-connrefused https://raw.githubusercontent.com/FRRouting/frr-mibs/main/ietf/IPATM-IPMC-MIB -O /usr/share/snmp/mibs/ietf/IPATM-IPMC-MIB && \
     rm -f /usr/lib/python3.*/EXTERNALLY-MANAGED && \
     python3 -m pip install wheel && \
-    bash -c "PV=($(pkg-config --modversion protobuf | tr '.' ' ')); if (( PV[0] == 3 && PV[1] < 19 )); then python3 -m pip install 'protobuf<4' grpcio grpcio-tools; else python3 -m pip install 'protobuf>=4' grpcio grpcio-tools; fi" && \
     python3 -m pip install 'pytest>=6.2.4' 'pytest-xdist>=3.6.1' 'pytest-asyncio>=0.25.3' && \
     python3 -m pip install 'scapy>=2.4.5' && \
     python3 -m pip install pyyaml && \
@@ -223,7 +216,6 @@ RUN cd ~/frr && \
        --enable-user=frr \
        --enable-group=frr \
        --enable-config-rollbacks \
-       --enable-grpc \
        --enable-protobuf \
        --enable-vty-group=frrvty \
        --enable-snmp \

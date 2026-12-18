@@ -23,13 +23,12 @@ Debian 13 (Trixie) ships libyang-dev version 3.12, so we can install it using:
    sudo apt-get install libyang-dev
 
 
-For gRPC support the following packages are required:
+For protobuf support (``--enable-protobuf``) the following packages are
+required:
 
-:: 
+::
 
-   sudo apt-get install libprotobuf-c-dev protobuf-c-compiler libgrpc-dev \
-      libgrpc++-dev python3-grpc-tools libprotoc-dev protobuf-compiler \
-      libprotobuf-dev protobuf-compiler-grpc
+   sudo apt-get install libprotobuf-c-dev protobuf-c-compiler
 
 
 For pceplib testing the following packages are required:

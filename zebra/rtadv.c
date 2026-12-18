@@ -56,18 +56,12 @@ static uint32_t interfaces_configured_for_ra_from_bgp;
 DEFINE_MTYPE_STATIC(ZEBRA, RTADV_PREFIX, "Router Advertisement Prefix");
 DEFINE_MTYPE_STATIC(ZEBRA, ADV_IF, "Advertised Interface");
 
-#ifdef OPEN_BSD
-#include <netinet/icmp6.h>
-#endif
-
 #define ALLNODE   "ff02::1"
 #define ALLROUTER "ff02::2"
 
 static bool is_interface_in_group(const char *ifname_in, const char *mcast_addr_in);
 
-#ifdef __linux__
 static bool v6_addr_hex_str_to_in6_addr(const char *hex_str, struct in6_addr *addr);
-#endif
 
 /* adv list node */
 struct adv_if {
@@ -477,9 +471,6 @@ static bool rtadv_tx(int sock, struct interface *ifp, const struct in6_addr *src
 	struct in6_pktinfo *pkt;
 
 	addr.sin6_family = AF_INET6;
-#ifdef SIN6_LEN
-	addr.sin6_len = sizeof(struct sockaddr_in6);
-#endif /* SIN6_LEN */
 	addr.sin6_port = htons(IPPROTO_ICMPV6);
 	if (dst)
 		IPV6_ADDR_COPY(&addr.sin6_addr, dst);
@@ -4084,7 +4075,6 @@ void rtadv_cmd_init(void)
 	install_element(ENABLE_NODE, &clear_ipv6_nd_prefix_cmd);
 }
 
-#ifdef __linux__
 static bool v6_addr_hex_str_to_in6_addr(const char *hex_str, struct in6_addr *addr)
 {
 	size_t str_len = strlen(hex_str);
@@ -4101,12 +4091,10 @@ static bool v6_addr_hex_str_to_in6_addr(const char *hex_str, struct in6_addr *ad
 
 	return true;
 }
-#endif
 
 /* Checks if an interface is part of a multicast group, no null check for input strings */
 static bool is_interface_in_group(const char *ifname_in, const char *mcast_addr_in)
 {
-#ifdef __linux__
 	char line[MAX_CHARS_PER_LINE];
 	char ifname_found[MAX_INTERFACE_NAME_LEN];
 	char mcast_addr_found_hex_str[MAX_V6ADDR_LEN + 5];
@@ -4164,8 +4152,6 @@ static bool is_interface_in_group(const char *ifname_in, const char *mcast_addr_
 	}
 
 	fclose(fp);
-
-#endif
 
 	/* Not joined */
 	return false;

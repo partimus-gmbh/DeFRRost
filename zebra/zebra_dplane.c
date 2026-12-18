@@ -669,11 +669,9 @@ struct dplane_zns_info {
 
 	/* Request data from the OS */
 	struct event *t_request;
-#if defined(HAVE_NETLINK)
 	/* the dplane pthread's command socket and the numbers of the request */
 	int out_sock;
 	uint32_t request_seq;
-#endif
 
 	/* Read event */
 	struct event *t_read;
@@ -1481,10 +1479,8 @@ uint32_t dplane_ctx_next_seq(struct zebra_dplane_ctx *ctx)
 
 	DPLANE_CTX_VALID(ctx);
 
-#if defined(HAVE_NETLINK)
 	if (ctx->zd_ns_info.seq && ctx->zd_seq_used < reserved)
 		return ctx->zd_ns_info.seq + ctx->zd_seq_used++;
-#endif
 	return 0;
 }
 
@@ -2613,11 +2609,7 @@ int dplane_ctx_get_ns_sock(const struct zebra_dplane_ctx *ctx)
 {
 	DPLANE_CTX_VALID(ctx);
 
-#ifdef HAVE_NETLINK
 	return ctx->zd_ns_info.sock;
-#else
-	return -1;
-#endif
 }
 
 /* Setters/accessors for nexthop information */
@@ -4336,10 +4328,8 @@ dplane_ctx_tunnel_notify_get_type(const struct zebra_dplane_ctx *ctx)
 static void ctx_info_from_zns(struct zebra_dplane_info *ns_info,
 			      struct zebra_ns *zns)
 {
-#if defined(HAVE_NETLINK)
 	ns_info->is_cmd = true;
 	ns_info->sock = zns->netlink_dplane_out.sock;
-#endif /* NETLINK */
 }
 
 /*
@@ -4353,10 +4343,8 @@ static int dplane_ctx_ns_init(struct zebra_dplane_ctx *ctx,
 
 	ctx->zd_is_update = is_update;
 
-#if defined(HAVE_NETLINK)
 	/* the context's numbers, two for an 'update' that may send two messages */
 	ctx->zd_ns_info.seq = netlink_seq_reserve(&zns->netlink_dplane_out, is_update ? 2 : 1);
-#endif	/* HAVE_NETLINK */
 
 	return AOK;
 }
@@ -4371,9 +4359,7 @@ static void dplane_ctx_ns_init_read(struct zebra_dplane_ctx *ctx, struct zebra_n
 
 	ctx->zd_is_update = false;
 
-#if defined(HAVE_NETLINK)
 	ctx->zd_ns_info.seq = netlink_seq_reserve(&zns->netlink_dplane_out, NETLINK_TABLE_TRIES);
-#endif /* HAVE_NETLINK */
 }
 
 int dplane_ctx_route_init_basic(struct zebra_dplane_ctx *ctx,
@@ -4594,7 +4580,6 @@ int dplane_ctx_route_init(struct zebra_dplane_ctx *ctx, enum dplane_op_e op,
 	zvrf = vrf_info_lookup(re->vrf_id);
 	dplane_ctx_ns_init(ctx, zebra_ns_get(), (op == DPLANE_OP_ROUTE_UPDATE));
 
-#ifdef HAVE_NETLINK
 	{
 		struct nhg_hash_entry *nhe = zebra_nhg_resolve(re->nhe);
 
@@ -4622,7 +4607,6 @@ int dplane_ctx_route_init(struct zebra_dplane_ctx *ctx, enum dplane_op_e op,
 			return ENOENT;
 		}
 	}
-#endif /* HAVE_NETLINK */
 
 	return AOK;
 }
@@ -5301,25 +5285,6 @@ dplane_route_update_internal(struct route_node *rn,
 			ctx->u.rinfo.zd_old_distance = old_re->distance;
 			ctx->u.rinfo.zd_old_metric = old_re->metric;
 			ctx->u.rinfo.nhe.old_id = old_re->nhe->id;
-
-#ifndef HAVE_NETLINK
-			/* For bsd, capture previous re's nexthops too, sigh.
-			 * We'll need these to do per-nexthop deletes.
-			 */
-			copy_nexthops(&(ctx->u.rinfo.zd_old_ng.nexthop),
-				      old_re->nhe->nhg.nexthop, NULL);
-
-			if (zebra_nhg_get_backup_nhg(old_re->nhe) != NULL) {
-				struct nexthop_group *nhg;
-				struct nexthop **nh;
-
-				nhg = zebra_nhg_get_backup_nhg(old_re->nhe);
-				nh = &(ctx->u.rinfo.old_backup_ng.nexthop);
-
-				if (nhg->nexthop)
-					copy_nexthops(nh, nhg->nexthop, NULL);
-			}
-#endif	/* !HAVE_NETLINK */
 		}
 		/* Enqueue context for processing */
 		ret = dplane_update_enqueue(ctx);
@@ -6081,18 +6046,6 @@ dplane_intf_mpls_modify_state(const struct interface *ifp, bool set)
 enum zebra_dplane_result dplane_intf_addr_set(const struct interface *ifp,
 					      const struct connected *ifc)
 {
-#if !defined(HAVE_NETLINK) && defined(HAVE_STRUCT_IFALIASREQ)
-	/* Extra checks for this OS path. */
-
-	/* Don't configure PtP addresses on broadcast ifs or reverse */
-	if (!(ifp->flags & IFF_POINTOPOINT) != !CONNECTED_PEER(ifc)) {
-		if (IS_ZEBRA_DEBUG_KERNEL || IS_ZEBRA_DEBUG_DPLANE)
-			zlog_debug("Failed to set intf addr: mismatch p2p and connected");
-
-		return ZEBRA_DPLANE_REQUEST_FAILURE;
-	}
-#endif
-
 	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_INSTALL, 0, false);
 }
 
@@ -7645,7 +7598,6 @@ dplane_provider_dequeue_out_ctx(struct zebra_dplane_provider *prov)
 	return ctx;
 }
 
-#ifdef HAVE_NETLINK
 /*
  * Callback when an OS (netlink) incoming event read is ready. This runs
  * in the dplane pthread.
@@ -7693,8 +7645,6 @@ static void dplane_kernel_info_request(struct dplane_zns_info *zi)
 				zi, 0, &zi->t_request);
 }
 
-#endif /* HAVE_NETLINK */
-
 /*
  * Notify dplane when the namespace is enabled and disabled. The dplane
  * needs to start and stop reading incoming events from the zns.
@@ -7722,7 +7672,6 @@ void zebra_dplane_ns_enable(struct zebra_ns *zns, bool enabled)
 		}
 
 		/* Make sure we're up-to-date with the zns object */
-#if defined(HAVE_NETLINK)
 		zi->info.is_cmd = false;
 		zi->info.sock = zns->netlink_dplane_in.sock;
 		zi->out_sock = zns->netlink_dplane_out.sock;
@@ -7733,7 +7682,6 @@ void zebra_dplane_ns_enable(struct zebra_ns *zns, bool enabled)
 		 * begin reading from the netlink socket.
 		 */
 		dplane_kernel_info_request(zi);
-#endif
 	} else if (zi) {
 		if (IS_ZEBRA_DEBUG_DPLANE)
 			zlog_debug("%s: deleting zi %p", __func__, zi);
@@ -8043,12 +7991,9 @@ static void kernel_dplane_handle_result(struct zebra_dplane_ctx *ctx)
 			atomic_fetch_add_explicit(&zdplane_info.dg_route_errors,
 						  1, memory_order_relaxed);
 
-#ifdef HAVE_NETLINK
 		/*
 		 * Netlink installs the route with all its nexthops or not at
-		 * all. The routing socket adds them one by one and
-		 * kernel_rtm() marks the ones the kernel took, so a partial
-		 * install must not be marked as complete here.
+		 * all.
 		 */
 		if ((dplane_ctx_get_op(ctx) != DPLANE_OP_ROUTE_DELETE)
 		    && (res == ZEBRA_DPLANE_REQUEST_SUCCESS)) {
@@ -8070,7 +8015,6 @@ static void kernel_dplane_handle_result(struct zebra_dplane_ctx *ctx)
 				}
 			}
 		}
-#endif /* HAVE_NETLINK */
 		break;
 
 	case DPLANE_OP_NH_INSTALL:
@@ -9120,7 +9064,6 @@ void zebra_dplane_start(void)
 			&zdplane_info.dg_t_update);
 
 	/* Enqueue requests and reads if necessary */
-#if defined(HAVE_NETLINK)
 	if (zdplane_info.dg_zns) {
 		struct dplane_zns_info *zi = zdplane_info.dg_zns;
 
@@ -9128,7 +9071,6 @@ void zebra_dplane_start(void)
 			       zi->info.sock, &zi->t_read);
 		dplane_kernel_info_request(zi);
 	}
-#endif
 
 	/* Call start callbacks for registered providers */
 

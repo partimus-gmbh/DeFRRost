@@ -136,8 +136,7 @@ options from the list below.
 
 .. option:: --disable-pimd
 
-   Turn off building of pimd.  On some BSD platforms pimd will not build properly due
-   to lack of kernel support.
+   Turn off building of pimd.
 
 .. option:: --disable-vrrpd
 
@@ -226,8 +225,7 @@ options from the list below.
 
    Select a specific backtrace library (recommended for building packages,
    to avoid accidentally using the other one without noticing.) ``execinfo``
-   refers to glibc's ``backtrace()`` call, which is also available on some BSD
-   systems as ``libexecinfo``. Of ``libunwind``, multiple variants exist; the
+   refers to glibc's ``backtrace()`` call. Of ``libunwind``, multiple variants exist; the
    standalone one originally created by HP is recommended but the version
    included in LLVM should also work.
 
@@ -309,14 +307,6 @@ options from the list below.
 
    No effect. The per-daemon configuration rollback log was removed, the
    MD-CLI rolls back from mgmtd's commit history (see :ref:`md-cli`).
-
-.. option:: --enable-sysrepo
-
-   Build the Sysrepo northbound plugin.
-
-.. option:: --enable-grpc
-
-   Enable the gRPC northbound plugin.
 
 .. option:: --enable-zeromq
 

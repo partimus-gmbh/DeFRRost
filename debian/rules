@@ -33,12 +33,6 @@ else
   CONF_PIM6=--disable-pim6d
 endif
 
-ifeq ($(filter pkg.frr.grpc,$(DEB_BUILD_PROFILES)),)
-  CONF_GRPC=--disable-grpc
-else
-  CONF_GRPC=--enable-grpc
-endif
-
 ifeq ($(filter pkg.frr.asan,$(DEB_BUILD_PROFILES)),)
   CONF_ASAN=--disable-address-sanitizer
 else
@@ -70,7 +64,6 @@ override_dh_auto_configure:
 		$(CONF_RPKI) \
 		$(CONF_LUA) \
 		$(CONF_PIM6) \
-		$(CONF_GRPC) \
 		$(CONF_ASAN) \
 		$(CONF_TCMALLOC) \
 		--with-libpam \

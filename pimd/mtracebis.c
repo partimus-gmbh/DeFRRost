@@ -6,8 +6,6 @@
 
 #include <zebra.h>
 
-#ifdef __linux__
-
 #include "pim_igmp_mtrace.h"
 
 #include "checksum.h"
@@ -562,16 +560,3 @@ close_fd:
 	close(fd);
 	exit(ret);
 }
-
-#else /* __linux__ */
-
-#include <stdio.h>
-#include <stdlib.h>
-
-int main(int argc, char *argv[])
-{
-	printf("%s implemented only for GNU/Linux\n", argv[0]);
-	exit(0);
-}
-
-#endif /* __linux__ */

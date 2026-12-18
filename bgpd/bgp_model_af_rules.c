@@ -15,9 +15,7 @@
 
 #include <zebra.h>
 
-#ifdef GNU_LINUX
 #include <linux/rtnetlink.h> /* RT_TABLE_MAIN, RT_TABLE_LOCAL */
-#endif
 
 #include "northbound.h"
 #include "prefix.h"

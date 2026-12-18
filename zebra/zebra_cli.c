@@ -1137,7 +1137,6 @@ static void lib_interface_zebra_link_params_affinity_mode_cli_write(
 		vty_out(vty, "  affinity-mode extended\n");
 }
 
-#ifdef HAVE_NETLINK
 DEFPY_YANG (ip_address,
 	ip_address_cmd,
 	"[no] ip address A.B.C.D/M [label LINE$label]",
@@ -1147,15 +1146,6 @@ DEFPY_YANG (ip_address,
 	"IP address (e.g. 10.0.0.1/8)\n"
 	"Label of this address\n"
 	"Label\n")
-#else
-DEFPY_YANG (ip_address,
-	ip_address_cmd,
-	"[no] ip address A.B.C.D/M",
-	NO_STR
-	"Interface Internet Protocol config commands\n"
-	"Set the IP address of an interface\n"
-	"IP address (e.g. 10.0.0.1/8)\n")
-#endif
 {
 	char ip[INET_ADDRSTRLEN + 3];
 	char *mask;
@@ -1164,14 +1154,11 @@ DEFPY_YANG (ip_address,
 		nb_cli_enqueue_change(vty, ".", NB_OP_DESTROY, NULL);
 	} else {
 		nb_cli_enqueue_change(vty, ".", NB_OP_CREATE, NULL);
-#ifdef HAVE_NETLINK
 		if (label)
 			nb_cli_enqueue_change(vty, "./label", NB_OP_MODIFY,
 					      label);
 		else
-			nb_cli_enqueue_change(vty, "./label", NB_OP_DESTROY,
-					      NULL);
-#endif
+			nb_cli_enqueue_change(vty, "./label", NB_OP_DESTROY, NULL);
 	}
 
 	strlcpy(ip, address_str, sizeof(ip));
@@ -1203,7 +1190,6 @@ static void lib_interface_zebra_ipv4_addrs_cli_write(
 	vty_out(vty, "\n");
 }
 
-#ifdef HAVE_NETLINK
 DEFPY_YANG (ip_address_peer,
 	ip_address_peer_cmd,
 	"[no] ip address A.B.C.D peer A.B.C.D/M [label LINE$label]",
@@ -1215,17 +1201,6 @@ DEFPY_YANG (ip_address_peer,
 	"Peer IP address (e.g. 10.0.0.1/8)\n"
 	"Label of this address\n"
 	"Label\n")
-#else
-DEFPY_YANG (ip_address_peer,
-	ip_address_peer_cmd,
-	"[no] ip address A.B.C.D peer A.B.C.D/M",
-	NO_STR
-	"Interface Internet Protocol config commands\n"
-	"Set the IP address of an interface\n"
-	"Local IP (e.g. 10.0.0.1) for P-t-P address\n"
-	"Specify P-t-P address\n"
-	"Peer IP address (e.g. 10.0.0.1/8)\n")
-#endif
 {
 	char peer_ip[INET_ADDRSTRLEN + 3];
 	char *peer_mask;
@@ -1234,14 +1209,11 @@ DEFPY_YANG (ip_address_peer,
 		nb_cli_enqueue_change(vty, ".", NB_OP_DESTROY, NULL);
 	} else {
 		nb_cli_enqueue_change(vty, ".", NB_OP_CREATE, NULL);
-#ifdef HAVE_NETLINK
 		if (label)
 			nb_cli_enqueue_change(vty, "./label", NB_OP_MODIFY,
 					      label);
 		else
-			nb_cli_enqueue_change(vty, "./label", NB_OP_DESTROY,
-					      NULL);
-#endif
+			nb_cli_enqueue_change(vty, "./label", NB_OP_DESTROY, NULL);
 	}
 
 	strlcpy(peer_ip, peer_str, sizeof(peer_ip));

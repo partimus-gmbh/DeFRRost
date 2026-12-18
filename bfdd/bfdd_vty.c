@@ -1108,7 +1108,6 @@ _find_peer_or_error(struct vty *vty, int argc, struct cmd_token **argv,
 void _display_rtt(uint32_t *min, uint32_t *avg, uint32_t *max,
 		  struct bfd_session *bs)
 {
-#ifdef BFD_LINUX
 	uint8_t i;
 	uint32_t average = 0;
 
@@ -1127,8 +1126,6 @@ void _display_rtt(uint32_t *min, uint32_t *avg, uint32_t *max,
 		average += bs->rtt[i];
 	}
 	*avg = average / bs->rtt_valid;
-
-#endif
 }
 
 /*

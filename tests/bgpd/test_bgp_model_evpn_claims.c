@@ -217,7 +217,7 @@ static bool conflict_is(vni_t vni, const char *rd, const char *held_by)
 
 static void claim_cases(void)
 {
-	static const int frag = 1;
+	static int frag = 1;
 	char rd[RD_ADDRSTRLEN];
 	uint16_t index = 0;
 	bool ok;
