@@ -296,7 +296,13 @@ def read_answer(output):
 def replace_detail(status, output):
     """What vtysh said beside the answer line of a replace that was not
     committed in full: empty for exit 0 with a committed answer."""
-    raise NotImplementedError
+    if status == 0 and read_answer(output)[0] == "committed":
+        return ""
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    text = " | ".join(line for line in lines if line.split()[0] != "load-answer")
+    if len(text) > DETAIL_CAP:
+        text = text[: DETAIL_CAP - 3] + "..."
+    return text
 
 
 def replace_unavailable(output):
@@ -392,15 +398,21 @@ def roundtrip_router(
         write_file(conf_path, out)
         status, output = replace(conf_path)
         answer = answer_line(output)
+        said = replace_detail(status, output)
         after, error = _running(run)
         if error:
             return _record(
-                name, decide(status, output, None), error, status, answer, None
+                name,
+                decide(status, output, None),
+                " | ".join(t for t in (said, error) if t),
+                status,
+                answer,
+                None,
             )
         diffs = xpath_diff(before, after)
         equal = not diffs
         return _record(
-            name, decide(status, output, equal), "", status, answer, equal, diffs
+            name, decide(status, output, equal), said, status, answer, equal, diffs
         )
     except Exception as e:  # pylint: disable=broad-except
         return _record(name, "error", "%s: %s" % (type(e).__name__, e))
