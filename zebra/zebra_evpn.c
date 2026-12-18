@@ -5,6 +5,7 @@
  */
 #include <zebra.h>
 
+#include "darr.h"
 #include "hash.h"
 #include "if.h"
 #include "jhash.h"
@@ -282,29 +283,68 @@ static int ip_prefix_send_to_client(vrf_id_t vrf_id, struct prefix *p,
 	return zserv_send_message(client, s);
 }
 
-int zebra_evpn_advertise_subnet(struct zebra_evpn *zevpn, struct interface *ifp,
-				int advertise)
+static bool zebra_evpn_prefix_in(const struct prefix *ps, const struct prefix *p)
 {
-	struct connected *c = NULL;
+	const struct prefix *q;
 
-	frr_each (if_connected, ifp->connected, c) {
-		struct prefix p;
+	darr_foreach_p (ps, q)
+		if (prefix_same(q, p))
+			return true;
+	return false;
+}
 
-		memcpy(&p, c->address, sizeof(struct prefix));
+void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn)
+{
+	struct prefix *want = NULL, *p;
+	struct connected *c;
+	bool moved = zevpn->subnets_vrf_id != zevpn->vrf_id;
 
-		/* skip link local address */
-		if (IN6_IS_ADDR_LINKLOCAL(&p.u.prefix6))
-			continue;
+	if (zevpn->advertise_subnet && zevpn->svi_if) {
+		frr_each (if_connected, zevpn->svi_if->connected, c) {
+			struct prefix q;
 
-		apply_mask(&p);
-		if (advertise)
-			ip_prefix_send_to_client(ifp->vrf->vrf_id, &p,
-						 ZEBRA_IP_PREFIX_ROUTE_ADD);
-		else
-			ip_prefix_send_to_client(ifp->vrf->vrf_id, &p,
-						 ZEBRA_IP_PREFIX_ROUTE_DEL);
+			if (!CHECK_FLAG(c->conf, ZEBRA_IFC_REAL))
+				continue;
+			prefix_copy(&q, c->address);
+			if (q.family != AF_INET && q.family != AF_INET6)
+				continue;
+			if (q.family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&q.u.prefix6))
+				continue;
+			apply_mask(&q);
+			if (!zebra_evpn_prefix_in(want, &q))
+				*darr_append(want) = q;
+		}
 	}
-	return 0;
+	darr_foreach_p (zevpn->subnets, p)
+		if (moved || !zebra_evpn_prefix_in(want, p))
+			ip_prefix_send_to_client(zevpn->subnets_vrf_id, p,
+						 ZEBRA_IP_PREFIX_ROUTE_DEL);
+	darr_foreach_p (want, p)
+		if (moved || !zebra_evpn_prefix_in(zevpn->subnets, p))
+			ip_prefix_send_to_client(zevpn->vrf_id, p, ZEBRA_IP_PREFIX_ROUTE_ADD);
+	darr_free(zevpn->subnets);
+	zevpn->subnets = want;
+	zevpn->subnets_vrf_id = zevpn->vrf_id;
+}
+
+bool zebra_evpn_svi_bind(struct zebra_evpn *zevpn, struct interface *svi)
+{
+	vrf_id_t vrf_id = svi ? svi->vrf->vrf_id : VRF_DEFAULT;
+	struct zebra_l3vni *zl3vni;
+
+	if (zevpn->svi_if == svi && zevpn->vrf_id == vrf_id)
+		return false;
+
+	zl3vni = zl3vni_from_vrf(zevpn->vrf_id);
+	if (zl3vni)
+		listnode_delete(zl3vni->l2vnis, zevpn);
+	zevpn->svi_if = svi;
+	zevpn->vrf_id = vrf_id;
+	zl3vni = svi ? zl3vni_from_vrf(vrf_id) : NULL;
+	if (zl3vni)
+		listnode_add_sort_nodup(zl3vni->l2vnis, zevpn);
+	zebra_evpn_subnets_sync(zevpn);
+	return true;
 }
 
 /* Callback for per-NS ifp walk */
@@ -747,10 +787,15 @@ int zebra_evpn_del(struct zebra_evpn *zevpn)
 {
 	struct zebra_vrf *zvrf;
 	struct zebra_evpn *tmp_zevpn;
+	struct zebra_l3vni *zl3vni;
 
 	zvrf = zebra_vrf_get_evpn();
 
+	zl3vni = zl3vni_from_vrf(zevpn->vrf_id);
+	if (zl3vni)
+		listnode_delete(zl3vni->l2vnis, zevpn);
 	zevpn->svi_if = NULL;
+	darr_free(zevpn->subnets);
 
 	/* Drop the advertisement cache and any pending reconcile. */
 	zebra_evpn_adv_cleanup(zevpn);
@@ -776,6 +821,19 @@ int zebra_evpn_del(struct zebra_evpn *zevpn)
 /*
  * Inform BGP about local EVPN addition.
  */
+bool zebra_evpn_vlan_unmapped(const struct zebra_evpn *zevpn)
+{
+	const struct zebra_if *zif = zevpn->vxlan_if ? zevpn->vxlan_if->info : NULL;
+	const struct interface *br_ifp = zif ? zif->brslave_info.br_if : NULL;
+	const struct zebra_if *br_zif = br_ifp ? br_ifp->info : NULL;
+	const struct zebra_vxlan_vni *vni;
+
+	if (!br_zif || !IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif))
+		return false;
+	vni = zebra_vxlan_if_vni_find(zif, zevpn->vni);
+	return vni && !vni->access_vlan;
+}
+
 int zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 {
 	struct zserv *client;
@@ -788,6 +846,12 @@ int zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 	/* BGP may not be running. */
 	if (!client)
 		return 0;
+
+	if (zebra_evpn_vlan_unmapped(zevpn)) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("VNI %u has no VLAN on its bridge, not announced", zevpn->vni);
+		return 0;
+	}
 
 	svi_index = zevpn->svi_if ? zevpn->svi_if->ifindex : 0;
 
@@ -1354,6 +1418,7 @@ void zebra_evpn_cfg_cleanup(struct hash_bucket *bucket, void *ctxt)
 
 	if (!wctx->gr_stale_cleanup) {
 		zevpn->advertise_subnet = 0;
+		darr_free(zevpn->subnets);
 		zevpn->flood_ctrl = VXLAN_FLOOD_INHERIT_GLOBAL;
 	}
 

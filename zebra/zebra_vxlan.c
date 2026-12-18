@@ -966,6 +966,7 @@ struct interface *zvni_map_to_svi(vlanid_t vid, struct interface *br_if)
 
 int zebra_evpn_vxlan_del(struct zebra_evpn *zevpn)
 {
+	zebra_evpn_svi_bind(zevpn, NULL);
 	zevpn->vid = 0;
 	zevpn_vxlan_if_set(zevpn, zevpn->vxlan_if, false /* set */);
 	zevpn_bridge_if_set(zevpn, zevpn->bridge_if, false /* set */);
@@ -1100,15 +1101,9 @@ static int zevpn_build_vni_hash_table(struct zebra_if *zif,
 			br_if = zif->brslave_info.br_if;
 			zevpn_bridge_if_set(zevpn, br_if, true /* set */);
 			vlan_if = zvni_map_to_svi(vnip->access_vlan, br_if);
-			if (vlan_if) {
+			if (vlan_if)
 				zevpn->vid = vnip->access_vlan;
-				zevpn->svi_if = vlan_if;
-				zevpn->vrf_id = vlan_if->vrf->vrf_id;
-				zl3vni = zl3vni_from_vrf(vlan_if->vrf->vrf_id);
-				if (zl3vni)
-					listnode_add_sort(zl3vni->l2vnis,
-							  zevpn);
-			}
+			zebra_evpn_svi_bind(zevpn, vlan_if);
 
 			/*
 			 * Inform BGP if intf is up and mapped to
@@ -1175,16 +1170,7 @@ static void zevpn_build_hash_table(void)
  */
 static void zebra_evpn_vxlan_cleanup_all(struct hash_bucket *bucket, void *arg)
 {
-	struct zebra_evpn *zevpn = NULL;
-	struct zebra_l3vni *zl3vni = NULL;
-
-	zevpn = (struct zebra_evpn *)bucket->data;
-
-	/* remove l2vni from l2vni's tenant-vrf l3-vni list */
-	zl3vni = zl3vni_from_vrf(zevpn->vrf_id);
-	if (zl3vni)
-		listnode_delete(zl3vni->l2vnis, zevpn);
-
+	/* zebra_evpn_del() takes it off its L3VNI */
 	zebra_evpn_cleanup_all(bucket, arg);
 }
 
@@ -2620,8 +2606,9 @@ static void zevpn_add_to_l3vni_list(struct hash_bucket *bucket, void *ctxt)
 	struct zebra_evpn *zevpn = (struct zebra_evpn *)bucket->data;
 	struct zebra_l3vni *zl3vni = (struct zebra_l3vni *)ctxt;
 
-	if (zevpn->vrf_id == zl3vni_vrf_id(zl3vni))
-		listnode_add_sort(zl3vni->l2vnis, zevpn);
+	/* a member while bound to an SVI of the VRF, see zebra_evpn_svi_bind() */
+	if (zevpn->svi_if && zevpn->vrf_id == zl3vni_vrf_id(zl3vni))
+		listnode_add_sort_nodup(zl3vni->l2vnis, zevpn);
 }
 
 /* Helper for vni transition iterator */
@@ -2664,7 +2651,6 @@ static int zebra_vxlan_handle_vni_transition(struct zebra_vrf *zvrf, vni_t vni,
 					     int add)
 {
 	struct zebra_evpn *zevpn = NULL;
-	struct zebra_l3vni *zl3vni = NULL;
 	struct interface *br_if = NULL;
 
 	/* There is a possibility that VNI notification was already received
@@ -2695,11 +2681,7 @@ static int zebra_vxlan_handle_vni_transition(struct zebra_vrf *zvrf, vni_t vni,
 		/* Free up all remote VTEPs, if any. */
 		zebra_evpn_vtep_del_all(zevpn, 1, NULL);
 
-		zl3vni = zl3vni_from_vrf(zevpn->vrf_id);
-		if (zl3vni)
-			listnode_delete(zl3vni->l2vnis, zevpn);
-
-		/* Delete the hash entry. */
+		/* Delete the hash entry, off its SVI first. */
 		if (zebra_evpn_vxlan_del(zevpn)) {
 			flog_err(EC_ZEBRA_VNI_DEL_FAILED,
 				 "Failed to del EVPN hash %p, VNI %u", zevpn,
@@ -2709,7 +2691,6 @@ static int zebra_vxlan_handle_vni_transition(struct zebra_vrf *zvrf, vni_t vni,
 	} else {
 		struct zebra_vxlan_vni *vnip;
 		struct zebra_l2info_vxlan *vxl;
-		struct interface *vlan_if;
 		struct zebra_if *zif;
 		struct vni_trans_ctx ctx = {};
 
@@ -2757,16 +2738,7 @@ static int zebra_vxlan_handle_vni_transition(struct zebra_vrf *zvrf, vni_t vni,
 
 		zevpn->vid = vnip->access_vlan;
 
-		vlan_if = zvni_map_to_svi(vnip->access_vlan, br_if);
-		if (vlan_if) {
-			zevpn->svi_if = vlan_if;
-			if (vlan_if->vrf) {
-				zevpn->vrf_id = vlan_if->vrf->vrf_id;
-				zl3vni = zl3vni_from_vrf(vlan_if->vrf->vrf_id);
-			}
-			if (zl3vni)
-				listnode_add_sort_nodup(zl3vni->l2vnis, zevpn);
-		}
+		zebra_evpn_svi_bind(zevpn, zvni_map_to_svi(vnip->access_vlan, br_if));
 
 		zevpn->vxlan_if = ctx.ret_ifp;
 		zevpn->local_vtep_ip = vxl->vtep_ip;
@@ -5402,19 +5374,10 @@ int zebra_vxlan_svi_down(struct interface *ifp, struct interface *link_if)
 		 * SVI would have already been deleted */
 		zevpn = zebra_evpn_from_svi(ifp, link_if);
 
-		if (zevpn) {
-			/* remove from l3-vni list */
-			zl3vni = zl3vni_from_vrf(zevpn->vrf_id);
-			if (zl3vni)
-				listnode_delete(zl3vni->l2vnis, zevpn);
-
-			zevpn->svi_if = NULL;
-			zevpn->vrf_id = VRF_DEFAULT;
-
-			/* update the tenant vrf in BGP */
-			if (zevpn->vxlan_if && if_is_operative(zevpn->vxlan_if))
-				zebra_evpn_send_add_to_client(zevpn);
-		}
+		/* off the SVI, update the tenant vrf in BGP */
+		if (zevpn && zebra_evpn_svi_bind(zevpn, NULL) && zevpn->vxlan_if &&
+		    if_is_operative(zevpn->vxlan_if))
+			zebra_evpn_send_add_to_client(zevpn);
 	}
 	return 0;
 }
@@ -5463,13 +5426,7 @@ int zebra_vxlan_svi_up(struct interface *ifp, struct interface *link_if)
 				ifp->vrf->name);
 
 		/* update the vrf information for l2-vni and inform bgp */
-		zevpn->svi_if = ifp;
-		zevpn->vrf_id = ifp->vrf->vrf_id;
-
-		zl3vni = zl3vni_from_vrf(zevpn->vrf_id);
-		if (zl3vni)
-			listnode_add_sort_nodup(zl3vni->l2vnis, zevpn);
-
+		zebra_evpn_svi_bind(zevpn, ifp);
 		if (if_is_operative(zevpn->vxlan_if))
 			zebra_evpn_send_add_to_client(zevpn);
 
@@ -5587,7 +5544,7 @@ static void zevpn_ifp_ref_cleanup_cb(struct hash_bucket *bucket, void *arg)
 	if (zevpn->vxlan_if == ifp)
 		zevpn->vxlan_if = NULL;
 	if (zevpn->svi_if == ifp)
-		zevpn->svi_if = NULL;
+		zebra_evpn_svi_bind(zevpn, NULL);
 	if (zevpn->bridge_if == ifp) {
 		zevpn->bridge_if = NULL;
 		zevpn->vid = 0;
@@ -5855,10 +5812,6 @@ void zebra_vxlan_advertise_subnet(ZAPI_HANDLER_ARGS)
 	int advertise;
 	vni_t vni = 0;
 	struct zebra_evpn *zevpn = NULL;
-	struct interface *ifp = NULL;
-	struct zebra_if *zif = NULL;
-	struct interface *vlan_if = NULL;
-	struct zebra_vxlan_vni *zl2_info_vni = NULL;
 
 	if (!EVPN_ENABLED(zvrf)) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
@@ -5884,30 +5837,7 @@ void zebra_vxlan_advertise_subnet(ZAPI_HANDLER_ARGS)
 
 
 	zevpn->advertise_subnet = advertise;
-
-	ifp = zevpn->vxlan_if;
-	if (!ifp)
-		return;
-
-	zif = ifp->info;
-
-	/* If down or not mapped to a bridge, we're done. */
-	if (!if_is_operative(ifp) || !zif->brslave_info.br_if)
-		return;
-
-	zl2_info_vni = zebra_vxlan_if_vni_find(zif, vni);
-	if (!zl2_info_vni)
-		return;
-
-	vlan_if = zvni_map_to_svi(zl2_info_vni->access_vlan,
-				  zif->brslave_info.br_if);
-	if (!vlan_if)
-		return;
-
-	if (zevpn->advertise_subnet)
-		zebra_evpn_advertise_subnet(zevpn, vlan_if, 1);
-	else
-		zebra_evpn_advertise_subnet(zevpn, vlan_if, 0);
+	zebra_evpn_subnets_sync(zevpn);
 
 stream_failure:
 	return;
@@ -5921,6 +5851,108 @@ stream_failure:
  * This also informs the setting for BUM handling at the time this change
  * occurs; it is relevant only when specifying "learn".
  */
+/* Retries of a failed full read of the replay, a dump the kernel cut short. */
+#define ZEBRA_EVPN_REPLAY_READ_RETRIES 3
+
+/*
+ * Tell BGP that zebra replayed all of its EVPN state: the VNIs, the ESs,
+ * and the local MACs and neighbors of the kernel's tables, complete if
+ * every read succeeded. BGP then asks for an echo (EVPN_REPLAY_SYNC) and
+ * drops what it learned from an earlier zebra and did not get again.
+ */
+static void zebra_vxlan_evpn_replay_done_send(struct zebra_vrf *zvrf)
+{
+	struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+	struct stream *s;
+
+	if (!client)
+		return;
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("Send EVPN_REPLAY_DONE%s to %s",
+			   zvrf->evpn_replay_complete ? "" : " (incomplete)",
+			   zebra_route_string(client->proto));
+	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	zclient_create_header(s, ZEBRA_EVPN_REPLAY_DONE, zvrf_id(zvrf));
+	stream_putc(s, zvrf->evpn_replay_complete);
+	stream_putw_at(s, 0, stream_get_endp(s));
+	zserv_send_message(client, s);
+}
+
+/* One full read of the replay. */
+static void zebra_vxlan_evpn_replay_read(struct zebra_vrf *zvrf, enum dplane_op_e op)
+{
+	enum zebra_dplane_result res;
+
+	if (op == DPLANE_OP_FDB_READ)
+		res = dplane_fdb_read(zebra_ns_get(), true);
+	else
+		res = dplane_neigh_read(zebra_ns_get(), true);
+	if (res == ZEBRA_DPLANE_REQUEST_FAILURE)
+		zvrf->evpn_replay_complete = false;
+	else
+		zvrf->evpn_replay_reads++;
+}
+
+void zebra_vxlan_evpn_replay_read_done(const struct zebra_dplane_ctx *ctx)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+
+	if (!zvrf || !zvrf->evpn_replay_reads || !dplane_ctx_is_evpn_replay_read(ctx))
+		return;
+	/* the read's own result comes after the entries it produced */
+	zvrf->evpn_replay_reads--;
+	if (dplane_ctx_get_status(ctx) != ZEBRA_DPLANE_REQUEST_SUCCESS) {
+		if (zvrf->evpn_replay_retries) {
+			zvrf->evpn_replay_retries--;
+			zebra_vxlan_evpn_replay_read(zvrf, dplane_ctx_get_op(ctx));
+		} else {
+			zlog_warn("EVPN replay: %s failed, BGP keeps the local MACs and neighbors it has",
+				  dplane_op2str(dplane_ctx_get_op(ctx)));
+			zvrf->evpn_replay_complete = false;
+		}
+	}
+	if (zvrf->evpn_replay_reads == 0)
+		zebra_vxlan_evpn_replay_done_send(zvrf);
+}
+
+/*
+ * Echo BGP's EVPN_REPLAY_SYNC once nothing it caused is pending: zebra
+ * answers its messages in order, so the echo follows the replies to the
+ * policies BGP sent before it (advertise-subnet), and the IRB routes go
+ * out from the advertisement pass, which must have run on the initial
+ * configuration from mgmtd (an empty pass before it proves nothing).
+ */
+void zebra_vxlan_evpn_replay_sync_flush(void)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+	struct zserv *client;
+	struct stream *s;
+
+	if (!zvrf || !zvrf->evpn_replay_sync || !zrouter.mgmt_config_ready ||
+	    !zebra_evpn_adv_idle())
+		return;
+	zvrf->evpn_replay_sync = false;
+	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+	if (!client)
+		return;
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("Send EVPN_REPLAY_SYNC to %s", zebra_route_string(client->proto));
+	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	zclient_create_header(s, ZEBRA_EVPN_REPLAY_SYNC, zvrf_id(zvrf));
+	stream_putw_at(s, 0, stream_get_endp(s));
+	zserv_send_message(client, s);
+}
+
+void zebra_vxlan_evpn_replay_sync(ZAPI_HANDLER_ARGS)
+{
+	if (!EVPN_ENABLED(zvrf))
+		return;
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("Recv EVPN_REPLAY_SYNC from %s", zebra_route_string(client->proto));
+	zvrf->evpn_replay_sync = true;
+	zebra_vxlan_evpn_replay_sync_flush();
+}
+
 void zebra_vxlan_advertise_all_vni(ZAPI_HANDLER_ARGS)
 {
 	struct stream *s = NULL;
@@ -5959,12 +5991,22 @@ void zebra_vxlan_advertise_all_vni(ZAPI_HANDLER_ARGS)
 		/* Replay ESs after VNIs so ES-EVIs can resolve their VNI. */
 		zebra_evpn_es_send_all_to_client(true /* add */);
 
-		/* Read the MAC FDB */
-		dplane_fdb_read(zebra_ns_get());
-
-		/* Read neighbors */
-		dplane_neigh_read(zebra_ns_get());
+		/*
+		 * The local MACs and neighbors come from a full read of the
+		 * kernel's tables. BGP learns that the replay is complete
+		 * once both are processed.
+		 */
+		zvrf->evpn_replay_reads = 0;
+		zvrf->evpn_replay_retries = ZEBRA_EVPN_REPLAY_READ_RETRIES;
+		zvrf->evpn_replay_complete = true;
+		zebra_vxlan_evpn_replay_read(zvrf, DPLANE_OP_FDB_READ);
+		zebra_vxlan_evpn_replay_read(zvrf, DPLANE_OP_NEIGH_READ);
+		if (!zvrf->evpn_replay_reads)
+			zebra_vxlan_evpn_replay_done_send(zvrf);
 	} else {
+		zvrf->evpn_replay_reads = 0;
+		zvrf->evpn_replay_sync = false;
+
 		/* Cleanup VTEPs for all EVPNs - uninstall from
 		 * kernel and free entries.
 		 */

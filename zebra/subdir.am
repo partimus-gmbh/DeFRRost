@@ -48,6 +48,7 @@ zebra_zebra_SOURCES = \
 	zebra/ipforward_proc.c \
 	zebra/ipforward_sysctl.c \
 	zebra/kernel_netlink.c \
+	zebra/netlink_reply.c \
 	zebra/kernel_socket.c \
 	zebra/label_manager.c \
 	zebra/main.c \

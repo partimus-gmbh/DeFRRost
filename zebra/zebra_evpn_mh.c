@@ -2338,26 +2338,33 @@ static void zebra_evpn_flush_local_mac(struct zebra_mac *mac,
 	zebra_evpn_del_local_mac(mac->zevpn, mac, true);
 }
 
-static void zebra_evpn_es_flush_local_macs(struct zebra_evpn_es *es,
-					   struct interface *ifp, bool add)
+/*
+ * Flush every local MAC of the access port, linked to its ES or to the port
+ * itself (learned before the ES existed, or while in LACP bypass). When the
+ * owner of the port's MACs changes (ES attach or detach, bypass on or off)
+ * the kernel relearns them and they link to the new owner. Flushing only the
+ * ES's MACs left the port-linked ones outside the ES until they aged out.
+ */
+static void zebra_evpn_es_flush_local_macs(struct zebra_evpn_es *es, struct interface *ifp,
+					   const char *why)
 {
+	struct zebra_if *zif = ifp->info;
+	struct list *lists[2] = { es ? es->mac_list : NULL, zif ? zif->mac_list : NULL };
 	struct zebra_mac *mac;
-	struct listnode	*node;
+	struct listnode *node;
 	struct listnode *nnode;
 
-	for (ALL_LIST_ELEMENTS(es->mac_list, node, nnode, mac)) {
-		if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
+	for (int l = 0; l < 2; l++) {
+		if (!lists[l])
 			continue;
-
-		/* If ES is being attached/detached from the access port we
-		 * need to clear local activity and peer activity and start
-		 * over */
-		if (IS_ZEBRA_DEBUG_EVPN_MH_MAC)
-			zlog_debug("VNI %u mac %pEA update; local ES %s %s",
-				   mac->zevpn->vni,
-				   &mac->macaddr,
-				   es->esi_str, add ? "add" : "del");
-		zebra_evpn_flush_local_mac(mac, ifp);
+		for (ALL_LIST_ELEMENTS(lists[l], node, nnode, mac)) {
+			if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
+				continue;
+			if (IS_ZEBRA_DEBUG_EVPN_MH_MAC)
+				zlog_debug("VNI %u mac %pEA flush; %s %s on %s", mac->zevpn->vni,
+					   &mac->macaddr, es ? es->esi_str : "-", why, ifp->name);
+			zebra_evpn_flush_local_mac(mac, ifp);
+		}
 	}
 }
 
@@ -2527,7 +2534,7 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es,
 	/* if there any local macs referring to the ES as dest we
 	 * need to clear the contents and start over
 	 */
-	zebra_evpn_es_flush_local_macs(es, zif->ifp, true);
+	zebra_evpn_es_flush_local_macs(es, zif->ifp, "local ES add");
 
 	/* inherit EVPN protodown flags on the access port */
 	zebra_evpn_mh_update_protodown_es(es, true /*resync_dplane*/);
@@ -2557,7 +2564,7 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	/* if there any local macs referring to the ES as dest we
 	 * need to clear the contents and start over
 	 */
-	zebra_evpn_es_flush_local_macs(es, zif->ifp, false);
+	zebra_evpn_es_flush_local_macs(es, zif->ifp, "local ES del");
 
 	es->flags &= ~(ZEBRA_EVPNES_LOCAL | ZEBRA_EVPNES_READY_FOR_BGP);
 
@@ -3017,43 +3024,10 @@ void zebra_evpn_es_df_pref_update(struct zebra_if *zif, uint16_t df_pref)
 static void zebra_evpn_es_bypass_update_macs(struct zebra_evpn_es *es,
 					     struct interface *ifp, bool bypass)
 {
-	struct zebra_mac *mac;
-	struct listnode *node;
-	struct listnode *nnode;
-	struct zebra_if *zif;
-
-	/* Flush all MACs linked to the ES */
-	for (ALL_LIST_ELEMENTS(es->mac_list, node, nnode, mac)) {
-		if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
-			continue;
-
-		if (IS_ZEBRA_DEBUG_EVPN_MH_MAC)
-			zlog_debug("VNI %u mac %pEA %s update es %s",
-				   mac->zevpn->vni,
-				   &mac->macaddr,
-				   bypass ? "bypass" : "non-bypass",
-				   es->esi_str);
-		zebra_evpn_flush_local_mac(mac, ifp);
-	}
-
-	/* While in bypass-mode locally learnt MACs are linked
-	 * to the access port instead of the ES
+	/* While in bypass-mode locally learnt MACs are linked to the access
+	 * port instead of the ES: relearn them all.
 	 */
-	zif = ifp->info;
-	if (!zif->mac_list)
-		return;
-
-	for (ALL_LIST_ELEMENTS(zif->mac_list, node, nnode, mac)) {
-		if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
-			continue;
-
-		if (IS_ZEBRA_DEBUG_EVPN_MH_MAC)
-			zlog_debug("VNI %u mac %pEA %s update ifp %s",
-				   mac->zevpn->vni,
-				   &mac->macaddr,
-				   bypass ? "bypass" : "non-bypass", ifp->name);
-		zebra_evpn_flush_local_mac(mac, ifp);
-	}
+	zebra_evpn_es_flush_local_macs(es, ifp, bypass ? "bypass" : "non-bypass");
 }
 
 void zebra_evpn_es_bypass_update(struct zebra_evpn_es *es,

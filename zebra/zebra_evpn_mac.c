@@ -231,6 +231,14 @@ int zebra_evpn_rem_mac_install(struct zebra_evpn *zevpn, struct zebra_mac *mac,
 	else
 		vid = 0;
 
+	/* without a VLAN the entry would apply to every VLAN of the port */
+	if (zebra_evpn_vlan_unmapped(zevpn)) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("VNI %u has no VLAN, MAC %pEA not changed in the kernel",
+				   zevpn->vni, &mac->macaddr);
+		return -1;
+	}
+
 	res = dplane_rem_mac_add(zevpn->vxlan_if, br_ifp, vid, &mac->macaddr, vni->vni, &vtep_ip,
 				 sticky, nhg_id, was_static);
 	if (res != ZEBRA_DPLANE_REQUEST_FAILURE)
@@ -291,6 +299,14 @@ int zebra_evpn_rem_mac_uninstall(struct zebra_evpn *zevpn,
 		vid = vni->access_vlan;
 	else
 		vid = 0;
+
+	/* without a VLAN the entry would apply to every VLAN of the port */
+	if (zebra_evpn_vlan_unmapped(zevpn)) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("VNI %u has no VLAN, MAC %pEA not changed in the kernel",
+				   zevpn->vni, &mac->macaddr);
+		return -1;
+	}
 
 	ifp = zevpn->vxlan_if;
 	vtep_ip = mac->fwd_info.r_vtep_ip;
