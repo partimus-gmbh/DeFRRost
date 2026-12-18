@@ -31,6 +31,21 @@ routes.json is a list of objects, MAC/IP Advertisement routes (type 2)
      "arp_nd": [flags octets] (optional), "rmacs": [MACs] (optional),
      "mm": [[seq, sticky], ...] (optional), "nexthop": "10.20.1.9"}
 
+A route of any type can carry octets no encoder would produce, as hex
+strings (ExaBGP's own generic classes, which pack what they are given):
+
+    "nlri": the whole EVPN NLRI, route type and length octet included,
+            in place of the one built from the other fields
+    "ecom": the value of the Extended Communities attribute, of any
+            length, in place of the communities built from the other
+            fields
+
+Whole BGP messages go out as they are, for an UPDATE no route statement
+gives (several fields of one UPDATE, a ROUTE-REFRESH subtype): the file
+<routes.json>.raw holds one message a line as hex, header included. The
+launcher sends them on each established session and renames the file to
+<routes.json>.raw.sent. ExaBGP's RIB does not know these routes.
+
 Ethernet A-D routes (type 1, RFC 7432 7.1), per EVI with "etag": 0 and
 the VNI, per ES with "etag": 4294967295 and "vni": 0
 
@@ -74,10 +89,12 @@ from exabgp.bgp.message.update.attribute.community.extended.mac_mobility import 
 from exabgp.bgp.message.update.attribute.community.extended.rt import (
     RouteTargetASN2Number,
 )
+from exabgp.bgp.message.update.attribute.generic import GenericAttribute
 from exabgp.bgp.message.update.attribute.localpref import LocalPreference
 from exabgp.bgp.message.update.attribute.origin import Origin
 from exabgp.bgp.message.update.nlri.evpn.ethernetad import EthernetAD
 from exabgp.bgp.message.update.nlri.evpn.mac import MAC
+from exabgp.bgp.message.update.nlri.evpn.nlri import GenericEVPN
 from exabgp.bgp.message.update.nlri.evpn.prefix import Prefix
 from exabgp.bgp.message.update.nlri.evpn.segment import EthernetSegment
 from exabgp.bgp.message.update.nlri.qualifier.esi import ESI
@@ -92,9 +109,15 @@ from exabgp.rib.route import Route
 import exabgp6_reader
 
 ROUTES = None
+# the file of whole messages to send, see the usage
+RAW = None
 
 # VXLAN (RFC 9012 tunnel type 8)
 VXLAN = 8
+
+# Extended Communities (RFC 4360): attribute type 16, optional transitive
+EXTENDED_COMMUNITIES = 16
+OPTIONAL_TRANSITIVE = 0xC0
 
 
 def vni_label(vni):
@@ -167,7 +190,9 @@ def build(r):
     "One ExaBGP Route from a route of the JSON file."
     admin, num = r["rd"].split(":")
     rd = RouteDistinguisher.make_from_elements(admin, int(num))
-    if r.get("type") == 1:
+    if "nlri" in r:
+        nlri = GenericEVPN(bytes.fromhex(r["nlri"]))
+    elif r.get("type") == 1:
         nlri = EthernetAD.make_ethernetad(
             rd,
             esi(r),
@@ -207,7 +232,14 @@ def build(r):
     attributes.add(Origin.from_int(0))
     attributes.add(ASPath.make_aspath([]))
     attributes.add(LocalPreference.from_int(100))
-    attributes.add(communities(r))
+    if "ecom" in r:
+        attributes.add(
+            GenericAttribute(
+                bytes.fromhex(r["ecom"]), EXTENDED_COMMUNITIES, OPTIONAL_TRANSITIVE
+            )
+        )
+    else:
+        attributes.add(communities(r))
     return Route(nlri, attributes, nexthop=IP.from_string(r["nexthop"]))
 
 
@@ -221,13 +253,35 @@ def install(neighbor_settings):
 
 
 ORIGINAL_INSTALL = install_module.install
+ORIGINAL_SEND_REFRESH = None
+
+
+def take_raw():
+    "The messages of the file RAW, which is renamed: they are sent once."
+    taken = RAW + ".sent"
+    try:
+        os.rename(RAW, taken)
+    except FileNotFoundError:
+        return []
+    with open(taken) as f:
+        return [bytes.fromhex(line) for line in f.read().split()]
+
+
+async def send_refresh_and_raw(peer):
+    """ExaBGP's step that sends its queued ROUTE-REFRESH messages, run on
+    each turn of an established session's loop, and then the messages of
+    the file RAW."""
+    await ORIGINAL_SEND_REFRESH(peer)
+    for message in take_raw():
+        await peer.proto.send(message)
 
 
 def main():
-    global ROUTES
+    global ROUTES, RAW, ORIGINAL_SEND_REFRESH
     if len(sys.argv) != 3:
         sys.exit("usage: exabgp6_evpn.py <exabgp.conf> <routes.json>")
     conf, ROUTES = sys.argv[1], sys.argv[2]
+    RAW = ROUTES + ".raw"
     install_module.install = install
     # reads that a cancellation cannot take bytes from
     exabgp6_reader.install()
@@ -235,6 +289,10 @@ def main():
     os.environ.setdefault("exabgp_api_cli", "false")
 
     from exabgp.application.main import main as exabgp_main
+    from exabgp.reactor.peer.peer import Peer
+
+    ORIGINAL_SEND_REFRESH = Peer._send_refresh_messages
+    Peer._send_refresh_messages = send_refresh_and_raw
 
     sys.argv = ["exabgp", "server", conf]
     sys.exit(exabgp_main())

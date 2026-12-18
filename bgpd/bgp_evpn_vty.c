@@ -3787,6 +3787,80 @@ DEFPY(bgp_evpn_flood_control,
 	return CMD_SUCCESS;
 }
 
+/*
+ * What a malformed EVPN route received from a neighbor does: one value for
+ * the bgpd process. So the command is one of the bgpd process too, outside
+ * `router bgp` like `bgp update-delay`: it needs no BGP instance, and no
+ * instance, shown in the configuration or hidden, decides whether the
+ * setting is written or shown. The setting is read for each UPDATE: a
+ * change applies to the next one and does nothing to the routes held.
+ */
+DEFPY(bgp_evpn_malformed_route_handling,
+      bgp_evpn_malformed_route_handling_cmd,
+      "bgp evpn malformed-route-handling <withdraw-single-nlri|withdraw-update|disable-safi|reset-session>$value",
+      BGP_STR
+      "EVPN settings of the bgpd process\n"
+      "What a malformed EVPN route received from a neighbor does\n"
+      "Withdraw that route, process the rest of the UPDATE, keep the session (default)\n"
+      "Withdraw every route of the UPDATE, keep the session\n"
+      "Delete and ignore the neighbor's EVPN routes until the session is cleared\n"
+      "Reset the session with a NOTIFICATION\n")
+{
+	enum bgp_evpn_malformed_route_handling handling;
+
+	if (strmatch(value, "withdraw-update"))
+		handling = EVPN_MALFORMED_WITHDRAW_UPDATE;
+	else if (strmatch(value, "disable-safi"))
+		handling = EVPN_MALFORMED_DISABLE_SAFI;
+	else if (strmatch(value, "reset-session"))
+		handling = EVPN_MALFORMED_RESET_SESSION;
+	else
+		handling = EVPN_MALFORMED_WITHDRAW_SINGLE_NLRI;
+
+	bgp_evpn_malformed_route_handling_set(handling);
+
+	return CMD_SUCCESS;
+}
+
+DEFPY(no_bgp_evpn_malformed_route_handling,
+      no_bgp_evpn_malformed_route_handling_cmd,
+      "no bgp evpn malformed-route-handling [<withdraw-single-nlri|withdraw-update|disable-safi|reset-session>]",
+      NO_STR
+      BGP_STR
+      "EVPN settings of the bgpd process\n"
+      "What a malformed EVPN route received from a neighbor does\n"
+      "Withdraw that route, process the rest of the UPDATE, keep the session (default)\n"
+      "Withdraw every route of the UPDATE, keep the session\n"
+      "Delete and ignore the neighbor's EVPN routes until the session is cleared\n"
+      "Reset the session with a NOTIFICATION\n")
+{
+	bgp_evpn_malformed_route_handling_set(EVPN_MALFORMED_WITHDRAW_SINGLE_NLRI);
+
+	return CMD_SUCCESS;
+}
+
+/* The EVPN settings of the bgpd process, in the global part of the configuration */
+void bgp_evpn_config_write_global(struct vty *vty)
+{
+	enum bgp_evpn_malformed_route_handling handling = bgp_evpn_malformed_route_handling_get();
+
+	if (handling != EVPN_MALFORMED_WITHDRAW_SINGLE_NLRI)
+		vty_out(vty, "bgp evpn malformed-route-handling %s\n",
+			bgp_evpn_malformed_route_handling_name(handling));
+}
+
+/* The EVPN settings of the bgpd process, for `show bgp router [json]` */
+void bgp_evpn_show_global(struct vty *vty, json_object *json)
+{
+	const char *handling =
+		bgp_evpn_malformed_route_handling_name(bgp_evpn_malformed_route_handling_get());
+
+	if (json)
+		json_object_string_add(json, "evpnMalformedRouteHandling", handling);
+	else
+		vty_out(vty, "EVPN malformed route handling: %s\n", handling);
+}
+
 DEFPY (bgp_evpn_advertise_all_vni,
        bgp_evpn_advertise_all_vni_cmd,
        "advertise-all-vni",
@@ -4839,12 +4913,11 @@ DEFPY(show_bgp_l2vpn_evpn_vni,
 						VXLAN_FLOOD_HEAD_END_REPL
 					? "Head-end replication"
 					: "Disabled");
-			json_object_string_add(
-				json, "vxlanFlooding",
-				bgp_evpn->vxlan_flood_ctrl ==
-						VXLAN_FLOOD_HEAD_END_REPL
-					? "Enabled"
-					: "Disabled");
+			json_object_string_add(json, "vxlanFlooding",
+					       bgp_evpn->vxlan_flood_ctrl ==
+							       VXLAN_FLOOD_HEAD_END_REPL
+						       ? "Enabled"
+						       : "Disabled");
 			json_object_int_add(json, "numVnis", num_vnis);
 			json_object_int_add(json, "numL2Vnis", num_l2vnis);
 			json_object_int_add(json, "numL3Vnis", num_l3vnis);
@@ -4857,8 +4930,7 @@ DEFPY(show_bgp_l2vpn_evpn_vni,
 					? "Head-end replication"
 					: "Disabled");
 			vty_out(vty, "VXLAN flooding: %s\n",
-				bgp_evpn->vxlan_flood_ctrl ==
-						VXLAN_FLOOD_HEAD_END_REPL
+				bgp_evpn->vxlan_flood_ctrl == VXLAN_FLOOD_HEAD_END_REPL
 					? "Enabled"
 					: "Disabled");
 			vty_out(vty, "Number of L2 VNIs: %u\n", num_l2vnis);
@@ -8197,6 +8269,8 @@ void bgp_ethernetvpn_init(void)
 	install_element(BGP_EVPN_NODE, &dup_addr_detection_auto_recovery_cmd);
 	install_element(BGP_EVPN_NODE, &no_dup_addr_detection_cmd);
 	install_element(BGP_EVPN_NODE, &bgp_evpn_flood_control_cmd);
+	install_element(CONFIG_NODE, &bgp_evpn_malformed_route_handling_cmd);
+	install_element(CONFIG_NODE, &no_bgp_evpn_malformed_route_handling_cmd);
 	install_element(BGP_EVPN_NODE, &bgp_evpn_advertise_pip_ip_mac_cmd);
 	install_element(BGP_EVPN_NODE, &bgp_evpn_use_es_l3nhg_cmd);
 	install_element(BGP_EVPN_NODE, &bgp_evpn_ead_evi_rx_disable_cmd);

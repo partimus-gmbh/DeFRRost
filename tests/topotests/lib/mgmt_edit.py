@@ -14,7 +14,9 @@ The suites of the fork use these helpers and none of their own.
 
 There is no helper that applies an edit and leaves the result to the
 caller: an edit either must succeed (edit_ok()) or must be refused
-(edit_refused()). To take a node away that may not be there, use
+(edit_refused()), and vtysh configuration either must succeed (config())
+or must have its last command rejected and nothing else (config_refused()). To take a node
+away that may not be there, use
 edit_ok() with "remove", which mgmtd applies to an absent node too
 ("delete" fails on one).
 """
@@ -68,6 +70,61 @@ def config(node, text):
     finally:
         os.unlink(fname)
     vtysh_ok(node, "configuration", status, out + err)
+    return out
+
+
+def banner_length(lines):
+    """How many of lines are the banner vtysh starts with, None when they
+    do not start with it: FRR_DEFAULT_MOTD of lib/version.h.in, with the
+    lines of lib/gitversion.pl in a build --with-pkg-git-version. lines
+    are as vtysh printed them, without the empty ones."""
+    if len(lines) < 2 or not lines[0].startswith("Hello, this is "):
+        return None
+    if not lines[1].startswith("Copyright "):
+        return None
+    if len(lines) < 3 or not lines[2].startswith("This is a git build of "):
+        return 2
+    if len(lines) < 5 or lines[3] != "Associated branch(es):":
+        return None
+    count = 4
+    # the branches, each on a line that starts with a tab, at least one
+    while count < len(lines) and lines[count].startswith("\t"):
+        count += 1
+    return count if count > 4 else None
+
+
+def config_refused(node, steps, message):
+    """Configure node through vtysh with the commands of steps, where
+    vtysh must reject the last one with message (the whole '% ...' line)
+    and do nothing else. A step is (mode, command), mode as the prompt
+    shows it: "" at 'configure terminal', then "(config)",
+    "(config-router)" and so on.
+
+    The transcript must be exactly the banner, each step as
+    '<node><mode># <command>', message, and the prompt of the last mode
+    once, with nothing more and nothing less. So a command that ran in
+    another mode, a second failure (a daemon can report one without a '%'
+    while vtysh still exits 0) and a transcript that stops early all
+    fail. What the rejected command must not have changed is for the
+    caller to check."""
+    fname = topotest.get_file("".join(command + "\n" for _, command in steps))
+    try:
+        status, out, err = node.net.cmd_status("vtysh < %s" % fname, warn=False)
+    finally:
+        os.unlink(fname)
+    lines = [line.rstrip() for line in (out + err).splitlines() if line.strip()]
+    banner = banner_length(lines)
+    want = ["%s%s# %s" % (node.name, mode, command) for mode, command in steps]
+    want += [message, "%s%s#" % (node.name, steps[-1][0])]
+    assert (
+        status == 0 and banner is not None and lines[banner:] == want
+    ), "%s: vtysh exit %s, banner of %s lines, after it wanted\n%s\ngot\n%s" % (
+        node.name,
+        status,
+        banner,
+        "\n".join(want),
+        out + err,
+    )
     return out
 
 
