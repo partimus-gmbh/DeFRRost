@@ -62,6 +62,16 @@ another writer may change the configuration between them.
 ``--test`` prints the delta of the text and says that mgmtd's share is
 replaced whole: it does not show the change of the replace.
 
+mgmtd's own lines are not reloaded: its debug lines, its ``line vty``,
+``exec-timeout``, ``access-class``, password, service and logging lines, and
+the other lines mgmtd runs itself after an accepted load. The replace does
+not run them and the text stage leaves mgmtd out. A line of them that other
+daemons take as well reaches those daemons through the text stage, and mgmtd
+keeps its old value. A load by ``vtysh -b`` or a restart applies them. When
+the file has lines that running does not have after every stage, the reload
+says so and names them, ``--test`` says so as well, and a reload that writes
+the file names the lines the written file no longer has.
+
 The script computes a delta only from configurations that loaded. When
 *vtysh* does not accept the file or the ``--input`` file, it ends with
 status 1 and neither prints nor applies a delta.

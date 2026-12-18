@@ -85,6 +85,10 @@ RESULT_REFUSED = "refused"
 RESULT_UNKNOWN = "unknown"
 RESULT_TIMEOUT = "timeout"
 RESULT_FAILED = "failed"
+# The file has lines that running does not have after every stage, the file
+# not written, or written from running without them
+RESULT_NOT_APPLIED = "lines not applied"
+RESULT_SAVED_WITHOUT = "saved without lines"
 
 # What a reload hands to vtysh and gets back from it. The load of mgmtd's
 # share of a file alone, whole in place of running, its direct lines not
@@ -291,6 +295,17 @@ PREVIEW_SHARE_REPLACED = (
     " replace that mgmtd validates, this preview does not show its change."
 )
 
+# mgmtd's own lines (debug, vty and password lines, the lines mgmtd runs
+# after an accepted load) are not reloaded: the replace does not run them
+# and the text stage leaves mgmtd out. vtysh does not say which lines of a
+# file they are, so a line of the file that running lacks after every stage
+# is said to be possibly one of them.
+_NOT_RELOADED = "mgmtd's own lines such as debug and vty settings are not reloaded."
+PREVIEW_NOT_RELOADED = (
+    _NOT_RELOADED + " A line of them among the lines to add stays out of running"
+    " after --reload, and a file written after it no longer has the line."
+)
+
 _NOTHING_CHANGED = " Nothing changed."
 _SHARE_REPLACED = (
     " mgmtd's share of the file is in running, the rest of the file was not"
@@ -374,6 +389,18 @@ STAGE_TABLE = {
         " text before the failure are in running, the file was not saved.",
     ),
     (STAGE_WRITE, RESULT_OK): (0, False, False, None),
+    (STAGE_WRITE, RESULT_NOT_APPLIED): (
+        0,
+        False,
+        False,
+        _NOT_RELOADED + " Running does not have these lines of the file: {names}.",
+    ),
+    (STAGE_WRITE, RESULT_SAVED_WITHOUT): (
+        0,
+        False,
+        False,
+        _NOT_RELOADED + " The file was saved from running and no longer has: {names}.",
+    ),
     (STAGE_WRITE, RESULT_FAILED): (
         1,
         False,
@@ -399,6 +426,15 @@ def stage_decision(stage, result, names):
     if say is not None:
         say = say.format(names=", ".join(names) if names else "none named")
     return StageDecision(end, text, write, say)
+
+
+def write_result(left, due):
+    """The result of the write stage that wrote the file when due (True) or
+    left it alone: left says whether the file has lines that running does
+    not have after every stage."""
+    if not left:
+        return RESULT_OK
+    return RESULT_SAVED_WITHOUT if due else RESULT_NOT_APPLIED
 
 
 def said_lines(text):
@@ -3009,14 +3045,24 @@ def run_reload_of_file(vtysh, args):
 
     def write():
         # Make the changes persistent when the file is not the one vtysh
-        # writes, or when asked to
+        # writes, or when asked to. The lines of the file that running does
+        # not have after every stage are said, and so is a written file
+        # that no longer has them.
         target = str(args.confdir + "/frr.conf")
-        if args.overwrite or args.filename != target:
-            try:
+        due = args.overwrite or args.filename != target
+        try:
+            running = load_running(vtysh, args)
+            adds = compare_context_objects(state["newconf"], running)[0]
+            left = [
+                "\n".join(lines_to_config(keys, line, False))
+                for keys, line in adds
+                if line != "!"
+            ]
+            if due:
                 vtysh("write")
-            except VtyshException as e:
-                return RESULT_FAILED, said_lines(str(e))
-        return RESULT_OK, []
+        except VtyshException as e:
+            return RESULT_FAILED, said_lines(str(e))
+        return write_result(bool(left), due), left
 
     effects = ReloadEffects(
         read=read,
@@ -3245,6 +3291,8 @@ if __name__ == "__main__":
             reload_ok = False
         else:
             print("\n" + PREVIEW_SHARE_REPLACED)
+            if lines_to_add:
+                print(PREVIEW_NOT_RELOADED)
 
     if not reload_ok:
         sys.exit(1)
