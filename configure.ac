@@ -767,7 +767,7 @@ AC_ARG_ENABLE([pathd],
 AC_ARG_ENABLE([bgp-announce],
   AS_HELP_STRING([--disable-bgp-announce], [turn off BGP route announcement]))
 AC_ARG_ENABLE([bgp-vnc],
-  AS_HELP_STRING([--disable-bgp-vnc],[turn off BGP VNC support]))
+  AS_HELP_STRING([--enable-bgp-vnc],[ignored, BGP VNC support was removed]))
 AC_ARG_ENABLE([bgp-bmp],
   AS_HELP_STRING([--disable-bgp-bmp],[turn off BGP BMP support]))
 AC_ARG_ENABLE([snmp],
@@ -1970,9 +1970,9 @@ else
   AC_DEFINE([DISABLE_BGP_ANNOUNCE], [0], [Disable BGP installation to zebra])
 fi
 
-if test "$enable_bgp_vnc" != "no";then
-  AC_DEFINE([ENABLE_BGP_VNC], [1], [Enable BGP VNC support])
-fi
+AS_IF([test "x$enable_bgp_vnc" != "x"], [
+  AC_MSG_NOTICE([--enable-bgp-vnc and --disable-bgp-vnc are ignored: BGP VNC support was removed])
+])
 
 bgpd_bmp=false
 case "${enable_bgp_bmp}" in
@@ -2779,7 +2779,6 @@ AX_SUBST_EXPANDED([vtysh_bin])
 
 dnl various features
 AM_CONDITIONAL([SUPPORT_REALMS], [test "$enable_realms" = "yes"])
-AM_CONDITIONAL([ENABLE_BGP_VNC], [test "$enable_bgp_vnc" != "no"])
 AM_CONDITIONAL([BGP_BMP], [$bgpd_bmp])
 dnl northbound
 AM_CONDITIONAL([SQLITE3], [$SQLITE3])

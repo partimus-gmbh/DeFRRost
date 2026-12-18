@@ -85,21 +85,6 @@ struct bgp_attr_encap_subtlv {
 	uint8_t value[0]; /* will be extended */
 };
 
-#ifdef ENABLE_BGP_VNC
-/*
- * old rfp<->rfapi representation
- */
-struct bgp_tea_options {
-	struct bgp_tea_options *next;
-	uint8_t options_count;
-	uint16_t options_length; /* each TLV may be 256 in length */
-	uint8_t type;
-	uint8_t length;
-	void *value; /* pointer to data */
-};
-
-#endif
-
 enum pta_type {
 	PMSI_TNLTYPE_NO_INFO = 0,
 	PMSI_TNLTYPE_RSVP_TE_P2MP,
@@ -361,10 +346,6 @@ struct attr {
 	uint32_t rmap_table_id;
 
 	struct bgp_attr_encap_subtlv *encap_subtlvs; /* rfc5512 */
-
-#ifdef ENABLE_BGP_VNC
-	struct bgp_attr_encap_subtlv *vnc_subtlvs; /* VNC-specific */
-#endif
 
 	/* Nexthop type */
 	enum nexthop_types_t nh_type;
@@ -1169,25 +1150,6 @@ static inline void bgp_attr_set_srv6_l2service(struct attr *attr,
 		attr->extra->srv6_l2service = NULL;
 		bgp_attr_extra_put(attr);
 	}
-}
-
-static inline struct bgp_attr_encap_subtlv *
-bgp_attr_get_vnc_subtlvs(const struct attr *attr)
-{
-#ifdef ENABLE_BGP_VNC
-	return attr->vnc_subtlvs;
-#else
-	return NULL;
-#endif
-}
-
-static inline void
-bgp_attr_set_vnc_subtlvs(struct attr *attr,
-			 struct bgp_attr_encap_subtlv *vnc_subtlvs)
-{
-#ifdef ENABLE_BGP_VNC
-	attr->vnc_subtlvs = vnc_subtlvs;
-#endif
 }
 
 extern bool route_matches_soo(struct bgp_path_info *pi, struct ecommunity *soo);

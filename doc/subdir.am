@@ -117,24 +117,6 @@ EXTRA_DIST += \
 	doc/figures/fig_topologies_rs.dia \
 	doc/figures/fig_topologies_rs.png \
 	doc/figures/fig_topologies_rs.txt \
-	doc/figures/fig-vnc-commercial-route-reflector.dia \
-	doc/figures/fig-vnc-commercial-route-reflector.png \
-	doc/figures/fig-vnc-commercial-route-reflector.txt \
-	doc/figures/fig-vnc-frr-route-reflector.dia \
-	doc/figures/fig-vnc-frr-route-reflector.png \
-	doc/figures/fig-vnc-frr-route-reflector.txt \
-	doc/figures/fig-vnc-gw.dia \
-	doc/figures/fig-vnc-gw.png \
-	doc/figures/fig-vnc-gw-rr.dia \
-	doc/figures/fig-vnc-gw-rr.png \
-	doc/figures/fig-vnc-gw-rr.txt \
-	doc/figures/fig-vnc-gw.txt \
-	doc/figures/fig-vnc-mesh.dia \
-	doc/figures/fig-vnc-mesh.png \
-	doc/figures/fig-vnc-mesh.txt \
-	doc/figures/fig-vnc-redundant-route-reflectors.dia \
-	doc/figures/fig-vnc-redundant-route-reflectors.png \
-	doc/figures/fig-vnc-redundant-route-reflectors.txt \
 	doc/figures/frr-icon.svg \
 	doc/figures/frr-logo-icon.png \
 	doc/figures/frr-logo-medium.png \

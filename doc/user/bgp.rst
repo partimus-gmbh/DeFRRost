@@ -1689,10 +1689,6 @@ OSPFv3 into ``address-family ipv4 unicast`` as OSPFv3 supports IPv6.
 
 Redistribute routes from a routing table number into BGP.
 
-.. clicmd:: redistribute vnc-direct
-
-   Redistribute VNC direct (not via zebra) routes to BGP process.
-
 .. clicmd:: show bgp [<view|vrf> VRFNAME] <ipv4|ipv6> unicast redistribute [json]
 
    Display the current redistribution configuration for the specified BGP

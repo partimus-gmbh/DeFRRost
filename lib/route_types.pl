@@ -37,6 +37,14 @@ while (<STDIN>) {
 	$_ =~ s/^\s*//;
 	$_ =~ s/\s*$//;
 
+	# a reserved number: no type, name, char or keyword
+	if (/^reserved$/) {
+		my $proto = "reserved " . scalar @protos;
+		$protodetail{$proto} = { "number" => scalar @protos, "reserved" => 1 };
+		push @protos, $proto;
+		next;
+	}
+
 	# match help strings
 	if (/^(ZEBRA_ROUTE_[^\s]+)\s*,\s*"(.*)"$/) {
 		$protodetail{$1}->{'longhelp'} = $2;
@@ -90,6 +98,7 @@ push @protos, "ZEBRA_ROUTE_MAX";
 my (@protosv4, @protosv6) = ((), ());
 for (my $c = 0; $c < @protos; $c++) {
 	my $p = $protos[$c];
+	next if ($protodetail{$p}->{"reserved"});
 	printf "#define %-32s %d\n", $p, $c;
 	push @protosv4, $p if ($protodetail{$p}->{"ipv4"});
 	push @protosv6, $p if ($protodetail{$p}->{"ipv6"});
@@ -132,6 +141,7 @@ sub collect {
 	my ($daemon, $ipv4, $ipv6, $any, $ip_prot) = @_;
 	my (@names, @help) = ((), ());
 	for my $p (@protos) {
+		next if ($protodetail{$p}->{"reserved"});
 		next if ($ip_prot == 1 && $daemon eq "zebra" && $protodetail{$p}->{"cname"} eq "kernel");
 		next if ($ip_prot == 1 && $daemon eq "zebra" && $protodetail{$p}->{"cname"} eq "connected");
 		next if ($ip_prot == 1 && $daemon eq "zebra" && $protodetail{$p}->{"cname"} eq "local");
@@ -203,6 +213,7 @@ EOF
 
 for (my $c = 0; $c < @protos; $c++) {
 	my $p = $protos[$c];
+	next if ($protodetail{$p}->{"reserved"});
 	printf "  DESC_ENTRY\t(%s\t \"%s\",\t'%s' ),\n",
 	       $p.",", $protodetail{$p}->{"cname"}, $protodetail{$p}->{"char"};
 }

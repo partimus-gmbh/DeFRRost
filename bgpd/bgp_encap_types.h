@@ -42,32 +42,6 @@ typedef enum {
 /*
  * Tunnel Encapsulation Attribute subtlvs
  */
-struct bgp_tea_subtlv_encap_l2tpv3_over_ip {
-	uint32_t sessionid;
-	uint8_t cookie_length;
-	uint8_t cookie[8];
-};
-
-struct bgp_tea_subtlv_encap_gre_key {
-	uint32_t gre_key;
-};
-
-struct bgp_tea_subtlv_encap_pbb {
-	uint32_t flag_isid : 1;
-	uint32_t flag_vid : 1;
-	uint32_t isid : 24;
-	uint16_t vid : 12;
-	uint8_t macaddr[6];
-};
-
-struct bgp_tea_subtlv_proto_type {
-	uint16_t proto; /* ether-type */
-};
-
-struct bgp_tea_subtlv_color {
-	uint32_t color;
-};
-
 /* per draft-rosen-idr-tunnel-encaps */
 struct bgp_tea_subtlv_remote_endpoint {
 	uint8_t family; /* IPv4 or IPv6 */
@@ -83,12 +57,6 @@ struct bgp_tea_subtlv_remote_endpoint {
  * subtlv. Currently we only support the length for authenticator type 1.
  */
 #define BGP_ENCAP_SUBTLV_IPSEC_TA_SIZE	20
-
-struct bgp_tea_subtlv_ipsec_ta {
-	uint16_t authenticator_type;  /* only type 1 is supported so far */
-	uint8_t authenticator_length; /* octets in value field */
-	uint8_t value[BGP_ENCAP_SUBTLV_IPSEC_TA_SIZE];
-};
 
 /*
  * Subtlv valid flags
@@ -107,58 +75,6 @@ struct bgp_tea_subtlv_ipsec_ta {
 /*
  * Tunnel Type-specific APIs
  */
-struct bgp_encap_type_reserved {
-	uint32_t valid_subtlvs;
-	struct bgp_tea_subtlv_remote_endpoint st_endpoint; /* optional */
-};
-
-struct bgp_encap_type_l2tpv3_over_ip {
-	uint32_t valid_subtlvs;
-	struct bgp_tea_subtlv_encap_l2tpv3_over_ip st_encap;
-	struct bgp_tea_subtlv_proto_type st_proto;	 /* optional */
-	struct bgp_tea_subtlv_color st_color;		   /* optional */
-	struct bgp_tea_subtlv_remote_endpoint st_endpoint; /* optional */
-};
-
-struct bgp_encap_type_gre {
-	uint32_t valid_subtlvs;
-	struct bgp_tea_subtlv_encap_gre_key st_encap;      /* optional */
-	struct bgp_tea_subtlv_proto_type st_proto;	 /* optional */
-	struct bgp_tea_subtlv_color st_color;		   /* optional */
-	struct bgp_tea_subtlv_remote_endpoint st_endpoint; /* optional */
-};
-
-struct bgp_encap_type_ip_in_ip {
-	uint32_t valid_subtlvs;
-	struct bgp_tea_subtlv_proto_type st_proto;	 /* optional */
-	struct bgp_tea_subtlv_color st_color;		   /* optional */
-	struct bgp_tea_subtlv_remote_endpoint st_endpoint; /* optional */
-};
-
-struct bgp_encap_type_transmit_tunnel_endpoint {
-	uint32_t valid_subtlvs;
-	struct bgp_tea_subtlv_remote_endpoint st_endpoint; /* optional */
-	/* No subtlvs defined in spec? */
-};
-
-struct bgp_encap_type_ipsec_in_tunnel_mode {
-	uint32_t valid_subtlvs;
-	struct bgp_tea_subtlv_ipsec_ta st_ipsec_ta;	/* optional */
-	struct bgp_tea_subtlv_remote_endpoint st_endpoint; /* optional */
-};
-
-struct bgp_encap_type_ip_in_ip_tunnel_with_ipsec_transport_mode {
-	uint32_t valid_subtlvs;
-	struct bgp_tea_subtlv_ipsec_ta st_ipsec_ta;	/* optional */
-	struct bgp_tea_subtlv_remote_endpoint st_endpoint; /* optional */
-};
-
-struct bgp_encap_type_mpls_in_ip_tunnel_with_ipsec_transport_mode {
-	uint32_t valid_subtlvs;
-	struct bgp_tea_subtlv_ipsec_ta st_ipsec_ta;	/* optional */
-	struct bgp_tea_subtlv_remote_endpoint st_endpoint; /* optional */
-};
-
 #define VXLAN_ENCAP_MASK_VNID_VALID 0x80000000
 #define VXLAN_ENCAP_MASK_MAC_VALID  0x40000000
 
@@ -168,42 +84,6 @@ struct bgp_encap_type_vxlan {
 	/* draft-ietf-idr-tunnel-encaps-02 */
 	uint32_t vnid;	/* does not include V and M bit */
 	uint8_t *mac_address; /* optional */
-};
-
-struct bgp_encap_type_nvgre {
-	uint32_t valid_subtlvs;
-	struct bgp_tea_subtlv_remote_endpoint st_endpoint; /* optional */
-	/* No subtlvs defined in spec? */
-};
-
-struct bgp_encap_type_mpls {
-	uint32_t valid_subtlvs;
-	struct bgp_tea_subtlv_remote_endpoint st_endpoint; /* optional */
-	/* No subtlvs defined in spec? */
-};
-
-struct bgp_encap_type_mpls_in_gre {
-	uint32_t valid_subtlvs;
-	struct bgp_tea_subtlv_remote_endpoint st_endpoint; /* optional */
-	/* No subtlvs defined in spec? */
-};
-
-struct bgp_encap_type_vxlan_gpe {
-	uint32_t valid_subtlvs;
-	struct bgp_tea_subtlv_remote_endpoint st_endpoint; /* optional */
-	/* No subtlvs defined in spec? */
-};
-
-struct bgp_encap_type_mpls_in_udp {
-	uint32_t valid_subtlvs;
-	struct bgp_tea_subtlv_remote_endpoint st_endpoint; /* optional */
-	/* No subtlvs defined in spec? */
-};
-
-struct bgp_encap_type_pbb {
-	uint32_t valid_subtlvs;
-	struct bgp_tea_subtlv_remote_endpoint st_endpoint; /* optional */
-	struct bgp_tea_subtlv_encap_pbb st_encap;
 };
 
 static inline void encode_encap_extcomm(bgp_encap_types tnl_type,

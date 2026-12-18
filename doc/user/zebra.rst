@@ -595,7 +595,7 @@ ECMP can be inspected in zebra by doing a ``show ip route X`` command.
    eva# show ip route 4.4.4.4/32
    Codes: K - kernel route, C - connected, S - static, R - RIP,
           O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,
-          T - Table, v - VNC, V - VNC-Direct, A - Babel, D - SHARP,
+          T - Table, A - Babel, D - SHARP,
           F - PBR, f - OpenFabric,
           > - selected route, * - FIB route, q - queued, r - rejected, b - backup
           t - trapped, o - offload failure
@@ -734,7 +734,7 @@ in routing entry, and can be configured like a route:
       zebra# show ip route
       Codes: K - kernel route, C - connected, S - static, R - RIP,
       O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,
-      T - Table, v - VNC, V - VNC-Direct, A - Babel, D - SHARP,
+      T - Table, A - Babel, D - SHARP,
       F - PBR,
       > - selected route, * - FIB route
 
@@ -1222,8 +1222,7 @@ kernel.
    - sharp,
    - static,
    - ripng,
-   - table,
-   - vnc.
+   - table.
 
    If you choose any as the option that will cause all protocols that are sending
    routes to zebra.  You can specify a :dfn:`ip protocol PROTOCOL route-map ROUTEMAP`
@@ -1563,7 +1562,7 @@ zebra Terminal Mode Commands
     Router# show ip route
     Codes: K - kernel route, C - connected, L - local, S - static,
            R - RIP, O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,
-           T - Table, v - VNC, V - VNC-Direct, A - Babel, D - SHARP,
+           T - Table, A - Babel, D - SHARP,
            F - PBR, f - OpenFabric, t - Table-Direct,
            > - selected route, * - FIB route, q - queued, r - rejected, b - backup
            t - trapped, o - offload failure
@@ -1712,7 +1711,7 @@ zebra Terminal Mode Commands
       Router# show ip route failed
       Codes: K - kernel route, C - connected, L - local, S - static,
              R - RIP, O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,
-             T - Table, v - VNC, V - VNC-Direct, A - Babel, F - PBR,
+             T - Table, A - Babel, F - PBR,
              f - OpenFabric, t - Table-Direct,
              > - selected route, * - FIB route, q - queued, r - rejected, b - backup
              t - trapped, o - offload failure

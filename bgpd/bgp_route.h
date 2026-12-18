@@ -237,35 +237,6 @@ struct bgp_path_info_extra_vrfleak {
 	struct prefix nexthop_orig;
 };
 
-#ifdef ENABLE_BGP_VNC
-struct bgp_path_info_extra_vnc {
-	union {
-		struct {
-			void *rfapi_handle; /* export: NVE advertising this
-					       route */
-			struct list *local_nexthops; /* optional, for static
-							routes */
-		} export;
-
-		struct {
-			struct event *timer;
-			void *hme; /* encap monitor, if this is a VPN route */
-			struct prefix_rd
-				rd; /* import: route's route-distinguisher */
-			uint8_t un_family; /* family of cached un address, 0 if
-					     unset */
-			union {
-				struct in_addr addr4;
-				struct in6_addr addr6;
-			} un; /* cached un address */
-			time_t create_time;
-			struct prefix aux_prefix; /* AFI_L2VPN: the IP addr,
-						     if family set */
-		} import;
-	} vnc;
-};
-#endif
-
 /* Ancillary information to struct bgp_path_info,
  * used for uncommonly used data (aggregation, MPLS, etc.)
  * and lazily allocated to save memory.
@@ -288,10 +259,6 @@ struct bgp_path_info_extra {
 
 	/*For EVPN*/
 	struct bgp_path_info_extra_evpn *evpn;
-
-#ifdef ENABLE_BGP_VNC
-	struct bgp_path_info_extra_vnc *vnc;
-#endif
 
 	/* For flowspec*/
 	struct bgp_path_info_extra_fs *flowspec;
@@ -411,9 +378,6 @@ struct bgp_path_info {
 #define BGP_ROUTE_STATIC       1
 #define BGP_ROUTE_AGGREGATE    2
 #define BGP_ROUTE_REDISTRIBUTE 3
-#ifdef ENABLE_BGP_VNC
-# define BGP_ROUTE_RFP          4
-#endif
 #define BGP_ROUTE_IMPORTED     5        /* from another bgp instance/safi */
 
 	unsigned short instance;
@@ -1091,11 +1055,6 @@ extern struct bgp_dest *bgp_safi_node_lookup(struct bgp_table *table,
 extern void bgp_path_info_restore(struct bgp_dest *dest,
 				  struct bgp_path_info *path);
 
-extern int bgp_path_info_cmp_compatible(struct bgp *bgp,
-					struct bgp_path_info *new,
-					struct bgp_path_info *exist,
-					char *pfx_buf, afi_t afi, safi_t safi,
-					enum bgp_path_selection_reason *reason);
 extern void bgp_attr_add_llgr_community(struct attr *attr);
 extern void bgp_attr_add_gshut_community(struct attr *attr);
 

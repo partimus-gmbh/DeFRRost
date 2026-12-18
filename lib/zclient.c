@@ -1369,6 +1369,12 @@ static int zapi_nhg_encode(struct stream *s, int cmd, struct zapi_nhg *api_nhg)
 		return -1;
 	}
 
+	if (!zebra_route_type_valid(api_nhg->proto)) {
+		flog_err(EC_LIB_ZAPI_ENCODE, "%s: Specified route type (%u) is not a legal value",
+			 __func__, api_nhg->proto);
+		return -1;
+	}
+
 	stream_reset(s);
 	zclient_create_header(s, cmd, VRF_DEFAULT);
 
@@ -1447,15 +1453,17 @@ int zapi_route_encode(uint8_t cmd, struct stream *s, struct zapi_route *api)
 	int i;
 	int psize;
 
-	stream_reset(s);
-	zclient_create_header(s, cmd, api->vrf_id);
-
-	if (api->type >= ZEBRA_ROUTE_MAX) {
+	/* Refused before the buffer is touched */
+	if (!zebra_route_type_valid(api->type)) {
 		flog_err(EC_LIB_ZAPI_ENCODE,
 			 "%s: Specified route type (%u) is not a legal value",
 			 __func__, api->type);
 		return -1;
 	}
+
+	stream_reset(s);
+	zclient_create_header(s, cmd, api->vrf_id);
+
 	stream_putc(s, api->type);
 
 	stream_putw(s, api->instance);
@@ -1716,7 +1724,7 @@ int zapi_route_decode(struct stream *s, struct zapi_route *api)
 
 	/* Type, flags, message. */
 	STREAM_GETC(s, api->type);
-	if (api->type >= ZEBRA_ROUTE_MAX) {
+	if (!zebra_route_type_valid(api->type)) {
 		flog_err(EC_LIB_ZAPI_ENCODE,
 			 "%s: Specified route type: %d is not a legal value",
 			 __func__, api->type);
@@ -2696,6 +2704,12 @@ zebra_redistribute_send(int command, struct zclient *zclient, afi_t afi,
 			int type, unsigned short instance, vrf_id_t vrf_id)
 {
 	struct stream *s;
+
+	if (type < 0 || !zebra_route_type_valid(type)) {
+		flog_err(EC_LIB_ZAPI_ENCODE, "%s: Specified route type (%d) is not a legal value",
+			 __func__, type);
+		return ZCLIENT_SEND_FAILURE;
+	}
 
 	s = zclient->obuf;
 	stream_reset(s);
@@ -4253,6 +4267,13 @@ int zapi_labels_encode(struct stream *s, int cmd, struct zapi_labels *zl)
 {
 	struct zapi_nexthop *znh;
 
+	/* Refused before the buffer is touched */
+	if (CHECK_FLAG(zl->message, ZAPI_LABELS_FTN) && !zebra_route_type_valid(zl->route.type)) {
+		flog_err(EC_LIB_ZAPI_ENCODE, "%s: Specified route type (%u) is not a legal value",
+			 __func__, zl->route.type);
+		return -1;
+	}
+
 	stream_reset(s);
 
 	zclient_create_header(s, cmd, VRF_DEFAULT);
@@ -4358,6 +4379,13 @@ int zapi_labels_decode(struct stream *s, struct zapi_labels *zl)
 
 		STREAM_GETC(s, zl->route.type);
 		STREAM_GETW(s, zl->route.instance);
+
+		if (!zebra_route_type_valid(zl->route.type)) {
+			flog_err(EC_LIB_ZAPI_ENCODE,
+				 "%s: Specified route type (%u) is not a legal value", __func__,
+				 zl->route.type);
+			return -1;
+		}
 	}
 
 	STREAM_GETW(s, zl->nexthop_num);
@@ -4570,6 +4598,20 @@ enum zclient_send_status zapi_opaque_init(struct zclient *zclient,
 }
 
 /*
+ * The protocol of an opaque message or registration identifies a zebra
+ * client, so it must name a route type.
+ */
+static bool zapi_opaque_proto_valid(uint8_t proto, const char *caller)
+{
+	if (zebra_route_type_valid(proto))
+		return true;
+
+	flog_err(EC_LIB_ZAPI_ENCODE, "%s: Specified protocol (%u) is not a legal value", caller,
+		 proto);
+	return false;
+}
+
+/*
  * Init, header setup for opaque unicast messages.
  */
 enum zclient_send_status
@@ -4577,6 +4619,9 @@ zapi_opaque_unicast_init(struct zclient *zclient, uint32_t type, uint16_t flags,
 			 uint8_t proto, uint16_t instance, uint32_t session_id)
 {
 	struct stream *s;
+
+	if (!zapi_opaque_proto_valid(proto, __func__))
+		return ZCLIENT_SEND_FAILURE;
 
 	s = zclient->obuf;
 
@@ -4642,8 +4687,9 @@ zclient_send_opaque_unicast(struct zclient *zclient, uint32_t type,
 	s = zclient->obuf;
 
 	/* Common init */
-	zapi_opaque_unicast_init(zclient, type, flags, proto, instance,
-				 session_id);
+	if (zapi_opaque_unicast_init(zclient, type, flags, proto, instance, session_id) ==
+	    ZCLIENT_SEND_FAILURE)
+		return ZCLIENT_SEND_FAILURE;
 
 	/* Send opaque data */
 	if (datasize > 0)
@@ -4677,6 +4723,10 @@ int zclient_opaque_decode(struct stream *s, struct zapi_opaque_msg *info)
 		STREAM_GETW(s, info->dest_instance);
 		STREAM_GETL(s, info->dest_session_id);
 	}
+
+	if (!zapi_opaque_proto_valid(info->src_proto, __func__) ||
+	    !zapi_opaque_proto_valid(info->dest_proto, __func__))
+		return -1;
 
 	info->len = STREAM_READABLE(s);
 
@@ -4748,6 +4798,9 @@ int zapi_opaque_reg_decode(struct stream *s, struct zapi_opaque_reg_info *info)
 	STREAM_GETC(s, info->proto);
 	STREAM_GETW(s, info->instance);
 	STREAM_GETL(s, info->session_id);
+
+	if (!zapi_opaque_proto_valid(info->proto, __func__))
+		return -1;
 
 	return 0;
 
@@ -4975,6 +5028,21 @@ void zclient_redistribute(int command, struct zclient *zclient, afi_t afi,
 	 * information in a pair (different from the usual single protocol
 	 * instance value).
 	 */
+
+	/*
+	 * The type indexes the subscription state below, which the reconnect
+	 * code replays to zebra: refuse a number that names no route type
+	 * before any state changes. A delete for such a number has nothing
+	 * to undo.
+	 */
+	if (type < 0 || !zebra_route_type_valid(type)) {
+		if (command == ZEBRA_REDISTRIBUTE_ADD)
+			flog_err(EC_LIB_ZAPI_ENCODE,
+				 "%s: Specified route type (%d) is not a legal value", __func__,
+				 type);
+		return;
+	}
+
 	if (type == ZEBRA_ROUTE_TABLE_DIRECT) {
 		zclient_redistribute_table_direct(zclient, vrf_id, afi, instance, command);
 		return;
@@ -5342,6 +5410,9 @@ static int opaque_notif_encode_common(struct stream *s, uint32_t msg_type,
 	int ret = 0;
 	uint8_t val = 0;
 
+	if (!zapi_opaque_proto_valid(proto, __func__))
+		return -1;
+
 	stream_reset(s);
 
 	zclient_create_header(s, ZEBRA_OPAQUE_NOTIFY, VRF_DEFAULT);
@@ -5402,6 +5473,9 @@ int zclient_opaque_notif_decode(struct stream *s,
 	STREAM_GETW(s, info->instance);
 	STREAM_GETL(s, info->session_id);
 
+	if (!zapi_opaque_proto_valid(info->proto, __func__))
+		return -1;
+
 	return 0;
 
 stream_failure:
@@ -5421,9 +5495,11 @@ enum zclient_send_status zclient_opaque_request_notify(struct zclient *zclient,
 
 	s = zclient->obuf;
 
-	opaque_notif_encode_common(s, msgtype, true /* request */,
-				   true /* register */, zclient->redist_default,
-				   zclient->instance, zclient->session_id);
+	/* A refused encode leaves the earlier message in the buffer */
+	if (opaque_notif_encode_common(s, msgtype, true /* request */, true /* register */,
+				       zclient->redist_default, zclient->instance,
+				       zclient->session_id) < 0)
+		return ZCLIENT_SEND_FAILURE;
 
 	return zclient_send_message(zclient);
 }
@@ -5441,9 +5517,11 @@ enum zclient_send_status zclient_opaque_drop_notify(struct zclient *zclient,
 
 	s = zclient->obuf;
 
-	opaque_notif_encode_common(s, msgtype, true /* req */,
-				   false /* unreg */, zclient->redist_default,
-				   zclient->instance, zclient->session_id);
+	/* A refused encode leaves the earlier message in the buffer */
+	if (opaque_notif_encode_common(s, msgtype, true /* req */, false /* unreg */,
+				       zclient->redist_default, zclient->instance,
+				       zclient->session_id) < 0)
+		return ZCLIENT_SEND_FAILURE;
 
 	return zclient_send_message(zclient);
 }

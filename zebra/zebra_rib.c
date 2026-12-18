@@ -151,20 +151,6 @@ static const struct {
 	[ZEBRA_ROUTE_TABLE_DIRECT] = {ZEBRA_ROUTE_TABLE_DIRECT, ZEBRA_TABLEDIRECT_DISTANCE_DEFAULT, META_QUEUE_STATIC},
 	[ZEBRA_ROUTE_LDP] = {ZEBRA_ROUTE_LDP, ZEBRA_LDP_DISTANCE_DEFAULT,
 			     META_QUEUE_OTHER},
-	[ZEBRA_ROUTE_VNC] = {ZEBRA_ROUTE_VNC, ZEBRA_EBGP_DISTANCE_DEFAULT,
-			     META_QUEUE_BGP},
-	[ZEBRA_ROUTE_VNC_DIRECT] = {ZEBRA_ROUTE_VNC_DIRECT,
-				    ZEBRA_EBGP_DISTANCE_DEFAULT,
-				    META_QUEUE_BGP},
-	[ZEBRA_ROUTE_VNC_DIRECT_RH] = {ZEBRA_ROUTE_VNC_DIRECT_RH,
-				       ZEBRA_EBGP_DISTANCE_DEFAULT,
-				       META_QUEUE_BGP},
-	[ZEBRA_ROUTE_BGP_DIRECT] = {ZEBRA_ROUTE_BGP_DIRECT,
-				    ZEBRA_EBGP_DISTANCE_DEFAULT,
-				    META_QUEUE_BGP},
-	[ZEBRA_ROUTE_BGP_DIRECT_EXT] = {ZEBRA_ROUTE_BGP_DIRECT_EXT,
-					ZEBRA_EBGP_DISTANCE_DEFAULT,
-					META_QUEUE_BGP},
 	[ZEBRA_ROUTE_BABEL] = {ZEBRA_ROUTE_BABEL, ZEBRA_BABEL_DISTANCE_DEFAULT,
 			       META_QUEUE_NOTBGP},
 	[ZEBRA_ROUTE_SHARP] = {ZEBRA_ROUTE_SHARP, ZEBRA_SHARP_DISTANCE_DEFAULT,
@@ -239,7 +225,7 @@ struct wq_label_wrapper {
 	struct prefix p;
 	enum lsp_types_t ltype;
 	uint8_t route_type;
-	uint8_t route_instance;
+	uint16_t route_instance;
 
 	bool add_p;
 	bool replace_p;
@@ -3564,9 +3550,8 @@ uint32_t zebra_rib_meta_queue_size(void)
 	return zrouter.mq->size;
 }
 
-void mpls_ftn_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type,
-			struct prefix *prefix, uint8_t route_type,
-			uint8_t route_instance)
+void mpls_ftn_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type, struct prefix *prefix,
+			uint8_t route_type, uint16_t route_instance)
 {
 	struct wq_label_wrapper *w;
 

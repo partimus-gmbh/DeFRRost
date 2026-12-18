@@ -166,7 +166,6 @@ xref_targets = [
     for target in xref_targets
     if target
     not in [
-        "bgpd/rfp-example/rfptest/rfptest",
         "pimd/mtracebis",
         "tools/ssd",
         "vtysh/vtysh",

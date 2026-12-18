@@ -1981,6 +1981,12 @@ static int zapi_nhg_decode(struct stream *s, int cmd, struct zapi_nhg *api_nhg)
 	STREAM_GETW(s, api_nhg->proto);
 	STREAM_GETL(s, api_nhg->id);
 
+	if (!zebra_route_type_valid(api_nhg->proto)) {
+		flog_warn(EC_ZEBRA_NEXTHOP_CREATION_FAILED,
+			  "%s: Specified route type %u does not exist", __func__, api_nhg->proto);
+		return -1;
+	}
+
 	if (cmd == ZEBRA_NHG_DEL)
 		goto done;
 
@@ -2491,11 +2497,23 @@ static void zread_hello(ZAPI_HANDLER_ARGS)
 	STREAM_GETL(msg, session_id);
 	STREAM_GETC(msg, synchronous);
 
+	/*
+	 * A protocol that names no route type is refused before anything
+	 * of the session changes and before anything is sent: the session
+	 * keeps its identity and its mode and gets no initial updates.
+	 */
+	if (!zebra_route_type_valid(proto)) {
+		flog_err(EC_ZEBRA_TM_WRONG_PROTO,
+			 "client %d (%s instance %u) says hello with protocol %u, refused",
+			 client->sock, zebra_route_string(client->proto), client->instance, proto);
+		return;
+	}
+
 	if (synchronous)
 		client->synchronous = true;
 
 	/* accept only dynamic routing protocols */
-	if ((proto < ZEBRA_ROUTE_MAX) && (proto > ZEBRA_ROUTE_LOCAL)) {
+	if (zebra_route_type_valid(proto) && (proto > ZEBRA_ROUTE_LOCAL)) {
 		zlog_notice(
 			"client %d says hello and bids fair to announce only %s routes vrf=%u",
 			client->sock, zebra_route_string(proto),
@@ -2825,7 +2843,7 @@ static void zread_table_manager_connect(struct zserv *client,
 	STREAM_GETW(s, instance);
 
 	/* accept only dynamic routing protocols */
-	if ((proto >= ZEBRA_ROUTE_MAX) || (proto <= ZEBRA_ROUTE_STATIC)) {
+	if (!zebra_route_type_valid(proto) || (proto <= ZEBRA_ROUTE_STATIC)) {
 		flog_err(EC_ZEBRA_TM_WRONG_PROTO,
 			 "client %d has wrong protocol %s", client->sock,
 			 zebra_route_string(proto));
@@ -2866,7 +2884,7 @@ static void zread_label_manager_connect(struct zserv *client,
 	STREAM_GETW(s, instance);
 
 	/* accept only dynamic routing protocols */
-	if ((proto >= ZEBRA_ROUTE_MAX) || (proto <= ZEBRA_ROUTE_STATIC)) {
+	if (!zebra_route_type_valid(proto) || (proto <= ZEBRA_ROUTE_STATIC)) {
 		flog_err(EC_ZEBRA_TM_WRONG_PROTO,
 			 "client %d has wrong protocol %s", client->sock,
 			 zebra_route_string(proto));
@@ -2883,6 +2901,24 @@ static void zread_label_manager_connect(struct zserv *client,
 
 stream_failure:
 	return;
+}
+
+/*
+ * A label chunk message names the protocol and instance of its sender.
+ * They must be the identity of the session, which is the owner that the
+ * label manager records for a chunk.
+ */
+static bool zread_label_chunk_identity_ok(const struct zserv *client, uint8_t proto,
+					  unsigned short instance, const char *what)
+{
+	if (proto == client->proto && instance == client->instance)
+		return true;
+
+	flog_err(EC_ZEBRA_LM_DAEMON_MISMATCH,
+		 "%s from client %d (%s instance %u) names protocol %u instance %u, refused", what,
+		 client->sock, zebra_route_string(client->proto), client->instance, proto,
+		 instance);
+	return false;
 }
 
 static void zread_get_label_chunk(struct zserv *client, struct stream *msg,
@@ -2905,7 +2941,13 @@ static void zread_get_label_chunk(struct zserv *client, struct stream *msg,
 	STREAM_GETL(s, size);
 	STREAM_GETL(s, base);
 
-	assert(proto == client->proto && instance == client->instance);
+	/* A synchronous requester waits for an answer: send the one of a
+	 * failed allocation.
+	 */
+	if (!zread_label_chunk_identity_ok(client, proto, instance, "label chunk request")) {
+		zsend_assign_label_chunk_response(client, vrf_id, NULL);
+		return;
+	}
 
 	/* call hook to get a chunk using wrapper */
 	lm_get_chunk_call(&lmc, client, keep, size, base, vrf_id);
@@ -2930,7 +2972,9 @@ static void zread_release_label_chunk(struct zserv *client, struct stream *msg)
 	STREAM_GETL(s, start);
 	STREAM_GETL(s, end);
 
-	assert(proto == client->proto && instance == client->instance);
+	/* A release has no answer */
+	if (!zread_label_chunk_identity_ok(client, proto, instance, "label chunk release"))
+		return;
 
 	/* call hook to release a chunk using wrapper */
 	lm_release_chunk_call(client, start, end);

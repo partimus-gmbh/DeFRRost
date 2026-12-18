@@ -185,8 +185,6 @@ feature you're interested in, it should be supported on your platform.
 |    EVPN                           | :mark:`>=4.18` | :mark:`CP`   | :mark:`CP` | :mark:`CP` |
 |                                   | :mark:`†4.9`   |              |            |            |
 +-----------------------------------+----------------+--------------+------------+------------+
-|    VNC (Virtual Network Control)  | :mark:`CP`     | :mark:`CP`   | :mark:`CP` | :mark:`CP` |
-+-----------------------------------+----------------+--------------+------------+------------+
 |    Flowspec                       | :mark:`CP`     | :mark:`CP`   | :mark:`CP` | :mark:`CP` |
 +-----------------------------------+----------------+--------------+------------+------------+
 | `ldpd` (LDP)                      | :mark:`>=4.5`  | :mark:`Y`    | :mark:`N`  | :mark:`N`  |

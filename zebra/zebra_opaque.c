@@ -529,6 +529,7 @@ static void opq_send_notifications(const struct opq_msg_reg *reg,
 {
 	const struct opq_client_reg *client;
 	struct stream *msg = NULL;
+	int ret;
 
 	/* If there are any notification clients, send them a message */
 	for (client = reg->clients; client; client = client->next) {
@@ -536,19 +537,17 @@ static void opq_send_notifications(const struct opq_msg_reg *reg,
 			msg = stream_new(ZEBRA_SMALL_PACKET_SIZE);
 
 			if (registered) {
-				zclient_opaque_notif_encode(msg, reg->type,
-							    registered,
-							    server->proto,
-							    server->instance,
-							    server->session_id);
+				ret = zclient_opaque_notif_encode(msg, reg->type, registered,
+								  server->proto, server->instance,
+								  server->session_id);
 			} else {
-				zclient_opaque_notif_encode(msg, reg->type,
-							    registered, 0, 0, 0);
+				ret = zclient_opaque_notif_encode(msg, reg->type, registered, 0, 0,
+								  0);
 			}
 
 			/* Locate zebra client and enqueue message to it */
-			if (!opq_send_message(client->proto, client->instance,
-					      client->session_id, msg)) {
+			if (ret < 0 || !opq_send_message(client->proto, client->instance,
+							 client->session_id, msg)) {
 				/* Error - need to free the message */
 				stream_free(msg);
 			}
