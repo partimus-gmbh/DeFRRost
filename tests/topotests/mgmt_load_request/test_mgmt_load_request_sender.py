@@ -134,8 +134,9 @@ def submits(node):
 
 def test_busy_retried_to_its_bound(tgen):
     """A load while another one's commit runs is answered busy: vtysh
-    tries again, after its bound it prints the holder and exits 1; one
-    that is still trying when the first ends commits."""
+    says once whom it waits for and tries again, after its bound it
+    prints the holder and exits 1; one that is still trying when the
+    first ends commits."""
     r1 = tgen.gears["r1"]
     hold(r1)
     first = popen_vtysh(r1, ["-f", write_file(r1, "b1.conf", lo_text("first"))])
@@ -148,6 +149,9 @@ def test_busy_retried_to_its_bound(tgen):
         assert rc == 1, out
         got = answers(out)
         assert len(got) == 1 and got[0].startswith("load-answer busy holder=load:"), out
+        waits = [w for w in out.splitlines() if " waits: mgmtd is held by " in w]
+        assert len(waits) == 1 and waits[0].startswith("% the load of "), out
+        assert waits[0].endswith(" held by " + got[0].split("holder=")[1]), out
         assert took >= 50, "vtysh stopped trying after %.1f s" % took
 
         taken = submits(r1)

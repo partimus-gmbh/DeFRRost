@@ -198,6 +198,7 @@ struct vtysh_load_run {
 	bool request, other;	       /* the run's two halves */
 	size_t chunks, sent;	       /* the payload's chunks, those written */
 	unsigned int retries;	       /* busy answers retried */
+	bool tell;		       /* at VTYSH_LOAD_DO_WAIT: the first busy answer, shown */
 	enum vtysh_load_result result; /* the request's, once it ended */
 	int other_status;	       /* the other half's */
 	int exit;		       /* at VTYSH_LOAD_S_DONE */

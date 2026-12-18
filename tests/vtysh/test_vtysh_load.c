@@ -708,6 +708,7 @@ enum rncheck {
 	N_NOTHING_REFUSED,
 	N_LINES_AFTER,
 	N_RETRY,
+	N_TELL,
 	N_EXIT,
 	N_IGNORED,
 	N_ENDS,
@@ -720,6 +721,7 @@ static const char *const rncheck_names[N_COUNT] = {
 	"a refused capture or one over the cap writes no frame",
 	"the other daemons' lines come once, after the request's end, and only with another half",
 	"only a busy answer is sent again, after a wait, an unknown outcome never",
+	"the first busy answer is shown at its wait, no other one",
 	"the exit is the request's when it is not 0, else the other half's",
 	"an event the run does not wait for changes nothing",
 	"every run that does not loop on busy or chunks ends within the depth",
@@ -734,6 +736,7 @@ struct run_trace {
 	int n;
 	enum vtysh_load_action act[RUN_DEPTH + 2];
 	size_t sent[RUN_DEPTH + 2]; /* the run's sent with each action */
+	bool tell[RUN_DEPTH + 2];   /* the run's tell with each action */
 	struct vtysh_load_ev ev[RUN_DEPTH + 1];
 };
 
@@ -753,7 +756,8 @@ static bool run_same(const struct vtysh_load_run *a, const struct vtysh_load_run
 {
 	return a->state == b->state && a->request == b->request && a->other == b->other &&
 	       a->chunks == b->chunks && a->sent == b->sent && a->retries == b->retries &&
-	       a->result == b->result && a->other_status == b->other_status && a->exit == b->exit;
+	       a->tell == b->tell && a->result == b->result &&
+	       a->other_status == b->other_status && a->exit == b->exit;
 }
 
 /*
@@ -887,6 +891,13 @@ static void run_check_end(const struct run_trace *t, const struct vtysh_load_run
 						t->ev[i - 1].result != VTYSH_LOAD_BUSY))
 			rnhit(N_RETRY, t);
 	}
+	/* shown: the wait after the first busy answer, no other action */
+	for (int i = 0, waits = 0; i <= t->n; i++) {
+		bool first = t->act[i] == VTYSH_LOAD_DO_WAIT && !waits++;
+
+		if (t->tell[i] != first)
+			rnhit(N_TELL, t);
+	}
 	if (t->act[t->n] != VTYSH_LOAD_DO_EXIT)
 		return;
 	if (nlines != (t->other ? 1 : 0))
@@ -950,6 +961,7 @@ static void run_walk(struct run_trace *t, const struct vtysh_load_run *run)
 		t->ev[t->n] = run_events[e];
 		t->act[++t->n] = a;
 		t->sent[t->n] = next.sent;
+		t->tell[t->n] = next.tell;
 		run_walk(t, &next);
 		t->n--;
 	}
@@ -962,7 +974,7 @@ static void run_busy_bound(void)
 		struct vtysh_load_run run;
 		struct vtysh_load_ev ev = { .kind = VTYSH_LOAD_EV_CAPTURED, .len = 5 };
 		enum vtysh_load_action a;
-		unsigned int waits = 0, steps = 0;
+		unsigned int waits = 0, steps = 0, tells = 0;
 		struct run_trace t = { .request = true, .other = other };
 
 		vtysh_load_run_init(&run, true, other);
@@ -996,7 +1008,10 @@ static void run_busy_bound(void)
 				break;
 			}
 			a = vtysh_load_step(&run, &ev);
+			tells += run.tell;
 		}
+		if (tells != 1)
+			rnhit(N_TELL, &t);
 		if (a != VTYSH_LOAD_DO_EXIT || waits != VTYSH_LOAD_BUSY_BOUND || run.exit != 1 ||
 		    run.result != VTYSH_LOAD_BUSY)
 			rnhit(N_RETRY, &t);

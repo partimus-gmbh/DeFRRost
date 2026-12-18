@@ -17,6 +17,7 @@ CHECKS = [
     "run, a refused capture or one over the cap writes no frame",
     "run, the other daemons' lines come once, after the request's end, and only with another half",
     "run, only a busy answer is sent again, after a wait, an unknown outcome never",
+    "run, the first busy answer is shown at its wait, no other one",
     "run, the exit is the request's when it is not 0, else the other half's",
     "run, an event the run does not wait for changes nothing",
     "run, every run that does not loop on busy or chunks ends within the depth",
