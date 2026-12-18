@@ -424,12 +424,48 @@ def module_verdict(records):
 
 
 def report_rows(modules):
-    raise NotImplementedError
+    """(suite, router, result, paths) per router of every module; a module
+    without a record gives one row with its note."""
+    rows = []
+    for m in modules:
+        if not m["records"]:
+            rows.append((m["module"], "-", m.get("note") or "no router with mgmtd", []))
+        for r in m["records"]:
+            rows.append((m["module"], r["router"], r["result"], list(r["paths"])))
+    return rows
 
 
 def distinct_paths(modules):
-    raise NotImplementedError
+    """Each difference by its place in the schema (kind and path without
+    predicates) with the number of routers that have it, most first."""
+    routers = {}
+    for m in modules:
+        for r in m["records"]:
+            for p in r["paths"]:
+                kind, path = p.split(" ", 1)
+                key = "%s %s" % (kind, schema_path(path))
+                routers.setdefault(key, set()).add((m["module"], r["router"]))
+    return sorted(
+        ((k, len(v)) for k, v in routers.items()), key=lambda x: (-x[1], x[0])
+    )
 
 
 def format_report(modules):
-    raise NotImplementedError
+    """The report as text: one line per router (suite, router, result, then
+    its paths indented), then the distinct paths with their router count."""
+    rows = report_rows(modules)
+    lines = []
+    for suite, router, result, paths in rows:
+        lines.append("%s\t%s\t%s" % (suite, router, result))
+        lines.extend("\t\t" + p for p in paths)
+    routers = [r for r in rows if r[1] != "-"]
+    ok = sum(1 for r in routers if r[2] == RESULT_OK)
+    lines.append("")
+    lines.append(
+        "%d routers, %d %s, %d other, %d modules without a router"
+        % (len(routers), ok, RESULT_OK, len(routers) - ok, len(rows) - len(routers))
+    )
+    lines.append("")
+    lines.append("distinct paths (schema place), routers:")
+    lines.extend("%6d  %s" % (n, k) for k, n in distinct_paths(modules))
+    return "\n".join(lines) + "\n"
