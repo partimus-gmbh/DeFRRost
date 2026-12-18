@@ -1972,8 +1972,9 @@ def test_frr_reload_daemon_section_not_compared(tgen):
     assert {MODULE: services(r1)} == EXPECTED
 
 
-# A mgmtd vty socket that takes one connection and is gone at its first
-# command: mgmtd is lost while it answers and does not come back.
+# A mgmtd vty socket that takes one connection, answers its commands with
+# success and is gone when it is asked for its configuration: mgmtd is lost
+# while it answers and does not come back.
 LOST_MGMTD = r"""
 import os, socket, sys
 
@@ -1986,7 +1987,11 @@ srv.listen(5)
 conn, _ = srv.accept()
 os.unlink(path)
 srv.close()
-conn.recv(65536)
+while True:
+    line = conn.recv(65536)
+    if not line or b"write terminal" in line:
+        break
+    conn.sendall(b"\0\0\0\0")
 conn.close()
 """
 
