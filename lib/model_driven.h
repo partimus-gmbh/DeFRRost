@@ -139,6 +139,9 @@ static inline bool yang_config_json_ws(char c)
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r';
 }
 
+/* A section nests at most this many objects and arrays, its own object counted */
+#define YANG_CONFIG_JSON_DEPTH_MAX 512
+
 /*
  * Whether data, len bytes with a NUL after them, is a YANG section in strict
  * JSON (RFC 8259): one object with nothing but JSON white space before and

@@ -78,7 +78,7 @@ struct nb_config *vty_mgmt_candidate_config;
 
 void (*vty_new_mgmt_cb)(struct vty *vty);
 void (*vty_close_mgmt_cb)(struct vty *vty);
-bool (*vty_load_line_mgmt_cb)(struct vty *vty, const char *line);
+bool (*vty_load_line_mgmt_cb)(struct vty *vty, const char *line, int *ret);
 int (*nb_cli_apply_changes_mgmt_cb)(struct vty *vty, const char *xpath_base_abs);
 int (*nb_cli_apply_computed_mgmt_cb)(struct vty *vty, const char *xpath_base_abs,
 				     int (*compute)(struct vty *vty, void *arg), void *arg);
@@ -653,9 +653,7 @@ static int vty_command(struct vty *vty, char *buf)
 	if (vty->mgmt_req_pending_cmd) {
 		vty_out(vty, "%% The last command waits for its answer: this one did not run\n");
 		ret = CMD_WARNING;
-	} else if (vty_load_line_mgmt_cb && !vty_load_line_mgmt_cb(vty, buf))
-		ret = CMD_WARNING;
-	else
+	} else if (!vty_load_line_mgmt_cb || !vty_load_line_mgmt_cb(vty, buf, &ret))
 		ret = cmd_execute(vty, buf, NULL, 0);
 
 	GETRUSAGE(&after);
@@ -2721,14 +2719,6 @@ void vty_close(struct vty *vty)
 	/* a line that waits is not run */
 	vtysh_nb_wait_clear(vty);
 #endif /* VTYSH */
-
-	/*
-	 * If we reach here with pending config to commit we will be losing it
-	 * so warn the user.
-	 */
-	if (vty->mgmt_num_pending_setcfg)
-		log_err_fe_client(
-			"vty closed, uncommitted config will be lost.");
 
 	/* Drop out of configure / transaction if needed. */
 	vty_config_exit(vty);
