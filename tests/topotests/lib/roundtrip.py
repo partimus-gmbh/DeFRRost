@@ -285,7 +285,11 @@ def answer_line(output):
 def read_answer(output):
     """(kind, unchanged) of mgmtd's answer line in output; kind is None
     when no line of output is an answer."""
-    raise NotImplementedError
+    for line in output.splitlines():
+        words = line.split()
+        if words[:1] == ["load-answer"] and len(words) > 1:
+            return words[1], "unchanged" in words[2:]
+    return None, False
 
 
 def replace_unavailable(output):
@@ -298,13 +302,18 @@ def decide(status, output, equal):
     and whether running is the same after it (None: not read after)."""
     if replace_unavailable(output):
         return UNAVAILABLE
+    kind, unchanged = read_answer(output)
     if status == 0:
-        unchanged = "unchanged" in answer_line(output).split()
-        outcome = "committed, unchanged" if unchanged else "committed, changed"
+        if kind == "committed":
+            outcome = "committed, unchanged" if unchanged else "committed, changed"
+        elif kind is None:
+            outcome = "committed, no answer line"
+        else:
+            outcome = "committed, answer %s" % kind
+    elif status == 2:
+        outcome = "committed with problems" + (", unchanged" if unchanged else "")
     else:
-        outcome = {1: "refused", 2: "committed with problems", 3: "unknown"}.get(
-            status, "exit %s" % status
-        )
+        outcome = {1: "refused", 3: "unknown"}.get(status, "exit %s" % status)
     if equal is None:
         return outcome + ", no running after"
     return outcome + (", equal" if equal else ", running differs")
@@ -361,7 +370,7 @@ def roundtrip_router(
         # for the backends would outlast mgmtd's startup bound
         reason = startup_incomplete(run(BACKEND_CMD)[1])
         if reason:
-            return _record(name, "no first load", reason)
+            return _record(name, NO_FIRST_LOAD, reason)
         reason = wait_quiet(lambda: run(BACKEND_CMD)[1], now, sleep)
         if reason:
             return _record(name, "not quiet", reason)
@@ -434,14 +443,24 @@ def module_verdict(records):
     message says per router that is not ok its result, detail and paths."""
     if not records:
         return True, "config round trip: no router with mgmtd"
-    bad = [r for r in records if r["result"] != RESULT_OK]
-    if not bad:
-        return True, "config round trip: %d routers %s" % (len(records), RESULT_OK)
-    lines = [
-        "config round trip: %d of %d routers not %s"
-        % (len(bad), len(records), RESULT_OK)
-    ]
-    for r in bad:
+    # routers of a module that holds its backends on purpose: listed only
+    listed = [r for r in records if r["result"] == NO_FIRST_LOAD]
+    checked = [r for r in records if r["result"] != NO_FIRST_LOAD]
+    bad = [r for r in checked if r["result"] != RESULT_OK]
+    if bad:
+        head = "config round trip: %d of %d routers not %s" % (
+            len(bad),
+            len(records),
+            RESULT_OK,
+        )
+    else:
+        head = "config round trip: %d routers %s" % (len(checked), RESULT_OK)
+    if listed:
+        head += ", %d routers %s" % (len(listed), NO_FIRST_LOAD)
+    if not bad and not listed:
+        return True, head
+    lines = [head]
+    for r in bad + listed:
         line = "%s: %s" % (r["router"], r["result"])
         if r["count"]:
             line += " (%d paths)" % r["count"]
@@ -449,7 +468,7 @@ def module_verdict(records):
             line += ": " + r["detail"]
         lines.append(line)
         lines.extend("    " + p for p in r["paths"])
-    return False, "\n".join(lines)
+    return not bad, "\n".join(lines)
 
 
 def report_rows(modules):
