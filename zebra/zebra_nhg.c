@@ -2042,9 +2042,9 @@ void zebra_nhg_increment_ref(struct nhg_hash_entry *nhe)
 		nhg_connected_tree_increment_ref(&nhe->nhg_depends);
 }
 
-static struct nexthop *nexthop_set_resolved(afi_t afi, const struct nexthop *newhop,
-					    struct nexthop *nexthop,
-					    struct zebra_sr_policy *policy, uint32_t flags)
+struct nexthop *nexthop_set_resolved(afi_t afi, const struct nexthop *newhop,
+				     struct nexthop *nexthop, struct zebra_sr_policy *policy,
+				     uint32_t flags)
 {
 	struct nexthop *resolved_hop;
 	uint8_t num_labels = 0;

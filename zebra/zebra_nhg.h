@@ -426,6 +426,17 @@ extern void nexthop_vrf_update(struct route_node *rn, struct route_entry *re, vr
  * again.
  */
 extern void zebra_nhg_svd_changed(const struct interface *ifp);
+
+struct zebra_sr_policy;
+
+/*
+ * Resolve nexthop through newhop, a nexthop of the route its gateway
+ * matched: the nexthop built for it leaves as newhop does and is added to
+ * nexthop->resolved. With an SR policy its labels are the policy's.
+ */
+extern struct nexthop *nexthop_set_resolved(afi_t afi, const struct nexthop *newhop,
+					    struct nexthop *nexthop,
+					    struct zebra_sr_policy *policy, uint32_t flags);
 extern int nexthop_active_update(struct route_node *rn, struct route_entry *re,
 				 struct route_entry *old_re);
 
