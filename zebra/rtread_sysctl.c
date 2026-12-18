@@ -81,6 +81,12 @@ void kernel_read_pbr_rules(struct zebra_ns *zns)
 {
 }
 
+void kernel_read_tc_filters(struct zebra_dplane_ctx *ctx)
+{
+	/* no tc on this platform: nothing was read */
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_FAILURE);
+}
+
 void kernel_read_tc_qdisc(struct zebra_dplane_ctx *ctx)
 {
 	/*

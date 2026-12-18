@@ -5,8 +5,9 @@
  * A daemon that sets FRR_POLICY_BACKEND (lib/libfrr.h) and has no client
  * of mgmtd of its own gets one from frr_init() that subscribes to the
  * route-maps and the access- and prefix-lists (/frr-route-map:lib,
- * /frr-filter:lib, each where the process loaded its module) and nothing
- * else: mgmtd owns these subtrees, the
+ * /frr-filter:lib, each where the process loaded its module) and the
+ * paths the daemon names in frr_daemon_info.mgmt_config_xpaths (vrrpd's
+ * part of frr-services), nothing else: mgmtd owns these subtrees, the
  * daemon installs no commands for them (route_map_init_new() and
  * access_list_init_new() in a backend) and keeps its own text
  * configuration in its vty.
@@ -39,9 +40,14 @@ extern "C" {
 
 struct event_loop;
 
-/* Create the process's policy client (frr_init()). */
+/*
+ * Create the process's policy client (frr_init()). It subscribes the
+ * policy roots and the n paths of xpaths, a daemon's own subtrees of a
+ * module mgmtd owns (frr_daemon_info.mgmt_config_xpaths).
+ */
 extern void mgmt_be_policy_client_create(struct event_loop *loop, const char *daemon,
-					 unsigned short instance);
+					 unsigned short instance, const char *const *xpaths,
+					 size_t n);
 /* Destroy it, if there is one (frr_fini()). */
 extern void mgmt_be_policy_client_destroy(void);
 

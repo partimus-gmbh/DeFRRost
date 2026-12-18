@@ -77,6 +77,11 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-11 {
+    description
+      "redundancy-mode vrrp of an anycast set, with its vrrp container:
+       FRR's vrrpd elects the node that serves the set.";
+  }
   revision 2026-12-09 {
     description
       "domain/underlay-l3vpn: the l3vpn whose BGP instance carries the
@@ -554,8 +559,10 @@ module frr-services {
       }
       enum standby {
         description
-          "redundancy-mode external-vrrp: this node's device lacks
-           the addresses.";
+          "Another node serves the set: with redundancy-mode
+           external-vrrp this node's device lacks the addresses, with
+           redundancy-mode vrrp this node is not the VRRP master of the
+           family (vrrp/ipv4-state, vrrp/ipv6-state).";
       }
       enum no-device {
         description
@@ -638,8 +645,10 @@ module frr-services {
       }
       enum standby {
         description
-          "The source set has redundancy-mode external-vrrp and its device
-           lacks the source address: another node is active.";
+          "Another node serves the source set: with redundancy-mode
+           external-vrrp its device lacks the source address, with
+           redundancy-mode vrrp this node is not the VRRP master of its
+           IPv6 instance.";
       }
       enum no-device {
         description
@@ -658,6 +667,25 @@ module frr-services {
     description
       "Whether this node sends the router advertisements of an IRB, or
        why not.";
+  }
+
+  typedef vrrp-state {
+    type enumeration {
+      enum initialize {
+        description
+          "The instance does not run, see vrrp/state-detail.";
+      }
+      enum backup {
+        description
+          "Another node is master.";
+      }
+      enum master {
+        description
+          "This node serves the addresses.";
+      }
+    }
+    description
+      "The state of a VRRP instance (RFC 5798 section 6.4).";
   }
 
   typedef value-origin {
@@ -1549,11 +1577,19 @@ module frr-services {
               "With several anycast sets and 'unique-on-interface macvlan',
                anycast-on-svi names the set on the SVI.";
           }
-          must "dataplane/linux/unique-on-interface != 'svi' or not(anycast/ipv4)"
+          must "dataplane/linux/unique-on-interface != 'svi'"
+             + " or not(anycast[not(redundancy-mode = 'vrrp'"
+             + " and vrrp/ipv4/advertisement-family = 'ipv6')]/ipv4)"
              + " or unique/ipv4/address" {
             error-message
               "With 'unique-on-interface svi',
                IPv4 anycast addresses need a unique IPv4 address.";
+            description
+              "This node resolves hosts from its unique address. A vrrp set
+               with ipv4/advertisement-family ipv6 needs none: its IPv4
+               addresses are on their macvlan with the subnet's prefix, so
+               the master resolves hosts from there, the SVI needs no IPv4
+               address.";
           }
           must "dataplane/linux/unique-on-interface != 'svi'"
              + " or not(anycast/ipv6/link-local[. != 'auto' and . != 'none']"
@@ -2296,6 +2332,18 @@ module frr-services {
             must "ipv4 or ipv6/link-local[. != 'auto' and . != 'none'] or ipv6/address" {
               error-message "An anycast set needs at least one address.";
             }
+            must "redundancy-mode != 'vrrp' or not(ipv6/address)"
+               + " or ipv6/link-local[. != 'auto' and . != 'none']" {
+              error-message "VRRPv3 needs an IPv6 link-local for further IPv6 addresses.";
+            }
+            must "redundancy-mode != 'vrrp' or mac = 'auto'" {
+              error-message
+                "redundancy-mode vrrp uses the VRRP MAC of its group-id: leave mac at auto.";
+            }
+            must "redundancy-mode != 'vrrp'"
+               + " or ../dataplane/linux/unique-on-interface = 'svi'" {
+              error-message "redundancy-mode vrrp needs 'unique-on-interface svi'.";
+            }
 
             leaf name {
               type name-type;
@@ -2306,7 +2354,8 @@ module frr-services {
               type auto-or-mac;
               default "auto";
               description
-                "Shared MAC.";
+                "Shared MAC. With redundancy-mode vrrp only auto: the
+                 VRRP MACs of vrrp/group-id.";
             }
             leaf auto-mac-id {
               type uint8 {
@@ -2319,7 +2368,9 @@ module frr-services {
                  4.1). Only used with mac auto. Interop: this is the VRRP
                  virtual MAC scheme, so a node using VRRP for the same
                  gateway (e.g. SR OS passive VRRP) has the same MAC when
-                 auto-mac-id equals its VRID.";
+                 auto-mac-id equals its VRID. Not used with
+                 redundancy-mode vrrp, whose MACs take vrrp/group-id as
+                 last octet.";
             }
             leaf oper-mac-ipv4 {
               config false;
@@ -2410,11 +2461,207 @@ module frr-services {
                      them while its device has them. A standby node without
                      them is not misconfigured.";
                 }
+                enum vrrp {
+                  description
+                    "FRR runs VRRP (vrrpd) for the set, with the settings
+                     of vrrp: only the master serves and advertises the
+                     addresses. zebra holds the set's devices protodown
+                     on every node that is not master, also while no
+                     vrrpd is connected. The addresses stay on the
+                     devices in every VRRP state.";
+                }
               }
               default "all-active";
               description
-                "Which nodes serve the addresses. VRRP run by FRR itself
-                 follows as a later value.";
+                "Which nodes serve the addresses.";
+            }
+            container vrrp {
+              when "../redundancy-mode = 'vrrp'";
+              description
+                "VRRP (RFC 5798) of a redundancy-mode vrrp set. One set
+                 has an IPv4 and an IPv6 VRRP instance with the same
+                 group-id, priority and timers, one per address family
+                 it has, so both fail over together. Each family's
+                 device is a macvlan on the SVI with the VRRP MAC
+                 00:00:5e:00:01:<group-id> (IPv4) or
+                 00:00:5e:00:02:<group-id> (IPv6).";
+              must "not(version = '2' or ipv4/version) or ../ipv4" {
+                error-message
+                  "VRRP version 2 and ipv4/version apply to IPv4 only: the set has no IPv4 address.";
+              }
+              must "not(ipv4/version = '2' or (not(ipv4/version) and version = '2'))"
+                 + " or advertisement-interval mod 100 = 0" {
+                error-message "VRRP version 2 carries the interval in seconds.";
+              }
+              must "checksum-ipv4-pseudo-header = 'true'"
+                 + " or (../ipv4 and ipv4/advertisement-family = 'ipv4'"
+                 + " and not(ipv4/version = '2' or (not(ipv4/version) and version = '2')))" {
+                error-message
+                  "checksum-ipv4-pseudo-header only applies to VRRP version 3 for IPv4.";
+              }
+              must "ipv4/advertisement-family = 'ipv4'"
+                 + " or (../ipv4"
+                 + " and not(ipv4/version = '2' or (not(ipv4/version) and version = '2')))" {
+                error-message
+                  "ipv4 advertisement-family ipv6 needs IPv4 addresses, and the IPv6 instance speaks version 3.";
+              }
+              leaf group-id {
+                type uint8 {
+                  range "1..255";
+                }
+                mandatory true;
+                description
+                  "The virtual router ID (VRID) of both instances, and the
+                   last octet of the set's MACs. Unique among the vrrp
+                   sets of an IRB. Must equal the VRID of the peer
+                   routers.";
+              }
+              leaf version {
+                type enumeration {
+                  enum 2 {
+                    description
+                      "VRRPv2 (RFC 3768).";
+                  }
+                  enum 3 {
+                    description
+                      "VRRPv3 (RFC 5798).";
+                  }
+                }
+                default "3";
+                description
+                  "The VRRP version of the families, which ipv4/version
+                   overrides for IPv4. IPv6 always speaks 3, so 2
+                   reaches IPv4 only. Interop: SR OS speaks only VRRPv2
+                   for IPv4 and VRRPv3 for IPv6, so a set that shares a
+                   VRID with SR OS uses 2 for IPv4.";
+              }
+              leaf priority {
+                type uint8 {
+                  range "1..254";
+                }
+                default "100";
+                description
+                  "Priority in the election: the highest wins. 255, the
+                   address owner, is not offered.";
+              }
+              leaf preempt {
+                type boolean;
+                default "true";
+                description
+                  "true: a node with a higher priority takes over from a
+                   master with a lower one.";
+              }
+              leaf advertisement-interval {
+                type uint16 {
+                  range "1..4095";
+                }
+                units "centiseconds";
+                default "100";
+                description
+                  "Interval between the master's advertisements. The
+                   master down interval is three of them plus the skew
+                   time. With VRRP version 2 a whole number of seconds,
+                   which must equal the peers' interval.";
+              }
+              leaf checksum-ipv4-pseudo-header {
+                type boolean;
+                default "true";
+                description
+                  "Whether the VRRPv3 checksum of IPv4 advertisements
+                   covers the IPv4 pseudo-header, on send and receive
+                   (RFC 5798 section 5.2.8). false only for an IPv4
+                   instance at version 3. Interop: some implementations
+                   compute the VRRPv3 IPv4 checksum without the
+                   pseudo-header (vrrpd's
+                   'checksum-with-ipv4-pseudoheader').";
+              }
+              leaf admin-state {
+                type admin-state;
+                default "enable";
+                description
+                  "disable: the instances stop, a master gives up its role
+                   first (priority 0), and the set serves on no node of
+                   this configuration.";
+              }
+              container ipv4 {
+                description
+                  "The IPv4 instance.";
+                leaf version {
+                  type enumeration {
+                    enum 2 {
+                      description
+                        "VRRPv2 (RFC 3768).";
+                    }
+                    enum 3 {
+                      description
+                        "VRRPv3 (RFC 5798).";
+                    }
+                  }
+                  description
+                    "The VRRP version of the IPv4 instance. Unset:
+                     ../version.";
+                }
+                leaf advertisement-family {
+                  type enumeration {
+                    enum ipv4 {
+                      description
+                        "The IPv4 instance elects for the IPv4 addresses.
+                         Its advertisements leave from the SVI's IPv4
+                         address.";
+                    }
+                    enum ipv6 {
+                      description
+                        "No IPv4 instance. The IPv6 instance (version 3)
+                         elects for the IPv4 addresses too and its
+                         advertisements leave from the SVI's IPv6
+                         link-local, so the SVI needs no IPv4 address. The
+                         devices do not change: the IPv4 addresses keep
+                         their macvlan with 00:00:5e:00:01:<group-id>, the
+                         advertisements leave through the macvlan with
+                         00:00:5e:00:02:<group-id>, which a set without
+                         IPv6 addresses needs as well, for them alone.
+                         Without IPv6 addresses an advertisement lists
+                         none, against RFC 9568 section 5.2.5: only a
+                         node in this mode hears it. Interop: keepalived
+                         with native_ipv6 and virtual_ipaddress_excluded.";
+                    }
+                  }
+                  default "ipv4";
+                  description
+                    "Over which address family the IPv4 addresses are
+                     advertised.";
+                }
+              }
+              leaf ipv4-state {
+                config false;
+                type vrrp-state;
+                description
+                  "The state of the VRRP instance that elects for the IPv4
+                   addresses, as zebra knows it from vrrpd. Absent without
+                   IPv4 addresses.";
+              }
+              leaf ipv6-state {
+                config false;
+                type vrrp-state;
+                description
+                  "The state of the IPv6 instance, as zebra knows it from
+                   vrrpd. Absent without IPv6 addresses.";
+              }
+              leaf ipv4-version {
+                config false;
+                type uint8 {
+                  range "2..3";
+                }
+                description
+                  "The VRRP version the IPv4 instance speaks: ipv4/version,
+                   else version. Absent without an IPv4 instance.";
+              }
+              leaf state-detail {
+                config false;
+                type string;
+                description
+                  "Why a family is in initialize.";
+              }
             }
             container advertise {
               description

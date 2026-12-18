@@ -949,6 +949,21 @@ int zebra_vxlan_if_vni_table_create(struct zebra_if *zif)
 	return 0;
 }
 
+/*
+ * The VLAN of a VNI's entries in the FDB of the VXLAN device's bridge: the
+ * VNI's access VLAN on a VLAN-aware bridge, 0 on a bridge that is not,
+ * whatever PVID the port has, as such a bridge looks its entries up.
+ */
+vlanid_t zebra_vxlan_if_fdb_vid(const struct zebra_if *zif, const struct zebra_vxlan_vni *vni)
+{
+	const struct interface *br_ifp = zif ? zif->brslave_info.br_if : NULL;
+	const struct zebra_if *br_zif = br_ifp ? br_ifp->info : NULL;
+
+	if (!vni || !br_zif || !IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif))
+		return 0;
+	return vni->access_vlan;
+}
+
 struct zebra_vxlan_vni *zebra_vxlan_if_vni_find(const struct zebra_if *zif,
 						vni_t vni)
 {

@@ -1858,6 +1858,7 @@ class Router(Node):
             "sharpd": 0,
             "pbrd": 0,
             "pathd": 0,
+            "vrrpd": 0,
             "snmpd": 0,
             "mgmtd": 0,
             "snmptrapd": 0,

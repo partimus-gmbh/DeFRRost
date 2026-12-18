@@ -1656,6 +1656,61 @@ DEFPY (tc_filter_rate,
 	return CMD_SUCCESS;
 }
 
+DEFPY (tc_clsact,
+       tc_clsact_cmd,
+       "sharp tc dev IFNAME$ifname clsact [remove$remove]",
+       SHARP_STR
+       "Traffic control\n"
+       "TC interface (for qdisc, class, filter)\n"
+       "TC interface name\n"
+       "The clsact qdisc of the interface, created if missing\n"
+       "Remove it instead\n")
+{
+	struct interface *ifp;
+
+	ifp = if_lookup_vrf_all(ifname);
+	if (!ifp) {
+		vty_out(vty, "%% Can't find interface %s\n", ifname);
+		return CMD_WARNING;
+	}
+
+	if (sharp_zebra_send_tc_clsact(ifp, !remove) != 0)
+		return CMD_WARNING;
+
+	return CMD_SUCCESS;
+}
+
+DEFPY (tc_ingress_drop,
+       tc_ingress_drop_cmd,
+       "sharp tc dev IFNAME$ifname ingress preference (0-4294967295)$pref handle (0-4294967295)$handle <dst-mac X:X:X:X:X:X$mac drop|remove$remove>",
+       SHARP_STR
+       "Traffic control\n"
+       "TC interface (for qdisc, class, filter)\n"
+       "TC interface name\n"
+       "A flower filter on the ingress of the interface's clsact qdisc\n"
+       "TC filter preference\n"
+       "TC filter preference\n"
+       "TC filter handle\n"
+       "TC filter handle\n"
+       "TC filter destination MAC\n"
+       "TC filter destination MAC\n"
+       "Drop the frames it matches\n"
+       "Remove the filter\n")
+{
+	struct interface *ifp;
+
+	ifp = if_lookup_vrf_all(ifname);
+	if (!ifp) {
+		vty_out(vty, "%% Can't find interface %s\n", ifname);
+		return CMD_WARNING;
+	}
+
+	if (sharp_zebra_send_tc_drop_filter(ifp, pref, handle, remove ? NULL : &mac->eth_addr) != 0)
+		return CMD_WARNING;
+
+	return CMD_SUCCESS;
+}
+
 /* for testing builtin crash handler & backtrace */
 DEFPY(crashme_segv,
       crashme_segv_cmd,
@@ -1752,6 +1807,8 @@ void sharp_vty_init(void)
 	install_element(ENABLE_NODE, &no_sharp_interface_protodown_cmd);
 
 	install_element(ENABLE_NODE, &tc_filter_rate_cmd);
+	install_element(ENABLE_NODE, &tc_clsact_cmd);
+	install_element(ENABLE_NODE, &tc_ingress_drop_cmd);
 
 	install_element(ENABLE_NODE, &crashme_segv_cmd);
 	install_element(ENABLE_NODE, &crashme_uaf_cmd);

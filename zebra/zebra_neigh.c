@@ -32,6 +32,7 @@
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zapi_msg.h"
+#include "zebra/zebra_services.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, ZNEIGH_INFO, "Zebra neigh table");
 DEFINE_MTYPE_STATIC(ZEBRA, ZNEIGH_ENT, "Zebra neigh entry");
@@ -46,6 +47,8 @@ DEFINE_MTYPE_STATIC(ZEBRA, ZNEIGH_ENT, "Zebra neigh entry");
 #define ZEBRA_NUD_NOARP	      0x40
 #define ZEBRA_NUD_PERMANENT   0x80
 #define ZEBRA_NUD_NONE	      0x00
+/* the kernel's ndm_flags of a row of a device's own table (NTF_SELF) */
+#define ZEBRA_NTF_SELF 0x02
 
 #define ZEBRA_NTF_EXT_LEARNED 0x10
 
@@ -605,14 +608,36 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 	uint16_t ndm_state;
 	uint8_t ndm_flags;
 
+	ndm_ifindex = dplane_ctx_get_ifindex(ctx);
+	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ndm_ifindex);
+	op = dplane_ctx_get_op(ctx);
+
+	/*
+	 * The bridge's own entry of a MAC (bridge fdb ... dev BRIDGE self
+	 * local): the local delivery of an frr-services set's MAC owns it,
+	 * EVPN or not. The kernel sends a row of the bridge's forwarding
+	 * database without NTF_SELF (and with NDA_MASTER); a dump of the
+	 * bridge also lists the device's unicast and multicast address lists
+	 * as permanent NTF_SELF rows, which a macvlan above the bridge fills:
+	 * those are no entry.
+	 */
+	if (ifp && ifp->info && IS_ZEBRA_IF_BRIDGE(ifp)) {
+		bool present = op == DPLANE_OP_NEIGH_INSTALL &&
+			       (dplane_ctx_mac_get_ndm_state(ctx) & ZEBRA_NUD_PERMANENT);
+
+		if (dplane_ctx_mac_get_ndm_flags(ctx) & ZEBRA_NTF_SELF)
+			return;
+		if (op == DPLANE_OP_NEIGH_INSTALL || op == DPLANE_OP_NEIGH_DELETE)
+			zebra_services_bridge_local_seen(ifp->ifindex, dplane_ctx_mac_get_vlan(ctx),
+							 dplane_ctx_mac_get_addr(ctx), present);
+		return;
+	}
+
 	/* We only process macfdb notifications if EVPN is enabled */
 	if (!is_evpn_enabled())
 		return;
 
-	ndm_ifindex = dplane_ctx_get_ifindex(ctx);
-
 	/* The interface should exist. */
-	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ndm_ifindex);
 	if (!ifp || !ifp->info)
 		return;
 
@@ -620,7 +645,6 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 	if (!IS_ZEBRA_IF_BRIDGE_SLAVE(ifp))
 		return;
 
-	op = dplane_ctx_get_op(ctx);
 	zif = (struct zebra_if *)ifp->info;
 	br_if = zif->brslave_info.br_if;
 

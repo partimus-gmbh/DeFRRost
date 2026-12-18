@@ -1,0 +1,713 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * vrrpd as a backend of frr-services: the redundancy-mode vrrp sets.
+ *
+ * mgmtd sends the sets (their key, group-id, options and addresses), zebra
+ * sends where each VRRP instance of a set runs (ZEBRA_SVC_VRRP_BINDING:
+ * the SVI and the macvlan by ifindex, and for an IPv6 instance that elects
+ * for the IPv4 addresses too, with ipv4/advertisement-family ipv6, the
+ * macvlan of those). A set with a binding has a virtual
+ * router on the SVI, marked as the set's (vr->services). Its instances
+ * report every state to zebra (ZEBRA_SVC_VRRP_STATE) instead of asking
+ * for protodown and router advertisements: zebra holds the set's devices
+ * protodown unless the instance is master.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "darr.h"
+#include "frrevent.h"
+#include "if.h"
+#include "memory.h"
+#include "northbound.h"
+#include "vrf.h"
+#include "yang.h"
+#include "zclient.h"
+
+#include "vrrp.h"
+#include "vrrp_debug.h"
+#include "vrrp_services.h"
+#include "vrrp_zebra.h"
+
+#define L3VPN VRRP_SERVICES_L3VPN
+
+DEFINE_MTYPE_STATIC(VRRPD, VRRP_SVC_SET, "frr-services vrrp set");
+
+/* index of an instance family into the per-family arrays */
+#define FAM_IDX(family) ((family) == AF_INET6)
+
+/* What mgmtd configured of a vrrp set. */
+struct vrrp_svc_config {
+	uint8_t vrid;
+	uint8_t version; /* of the IPv4 instance, after inheritance */
+	uint8_t priority;
+	bool preempt;
+	uint16_t interval; /* centiseconds */
+	bool checksum;
+	bool enabled;
+	bool v4_on_v6;		 /* ipv4/advertisement-family ipv6 */
+	struct ipaddr *addrs[2]; /* darr per address family, the link-local first */
+};
+
+struct vrrp_svc_set {
+	struct zapi_svc_vrrp_key key; /* key.family unused */
+	bool configured;
+	bool seen; /* in the l3vpn entry being applied */
+	struct vrrp_svc_config cfg;
+	bool bound[2];
+	struct zapi_svc_vrrp_binding bind[2];
+	struct vrrp_vrouter *vr;
+	/* why the set has no virtual router, "" with one */
+	char why[ZAPI_SVC_REASON_SIZE];
+	/* the state last sent to zebra, per instance family */
+	bool sent[2];
+	struct zapi_svc_vrrp_state state[2];
+};
+
+static struct vrrp_svc_set **vrrp_svc_sets; /* darr */
+/* applies the sets that wait, after a virtual router went */
+static struct event *vrrp_svc_t_wake;
+
+static struct vrrp_svc_set *vrrp_svc_find(const char *l3vpn, const char *vpls, const char *set)
+{
+	struct vrrp_svc_set **i;
+
+	darr_foreach_p (vrrp_svc_sets, i)
+		if (!strcmp((*i)->key.l3vpn, l3vpn) && !strcmp((*i)->key.vpls, vpls) &&
+		    !strcmp((*i)->key.set, set))
+			return *i;
+	return NULL;
+}
+
+static struct vrrp_svc_set *vrrp_svc_get(const char *l3vpn, const char *vpls, const char *set)
+{
+	struct vrrp_svc_set *s = vrrp_svc_find(l3vpn, vpls, set);
+
+	if (s)
+		return s;
+	s = XCALLOC(MTYPE_VRRP_SVC_SET, sizeof(*s));
+	strlcpy(s->key.l3vpn, l3vpn, sizeof(s->key.l3vpn));
+	strlcpy(s->key.vpls, vpls, sizeof(s->key.vpls));
+	strlcpy(s->key.set, set, sizeof(s->key.set));
+	*darr_append(vrrp_svc_sets) = s;
+	return s;
+}
+
+static void vrrp_svc_config_clear(struct vrrp_svc_config *cfg)
+{
+	darr_free(cfg->addrs[0]);
+	darr_free(cfg->addrs[1]);
+	memset(cfg, 0, sizeof(*cfg));
+}
+
+static struct interface *vrrp_svc_if(ifindex_t ifindex)
+{
+	struct vrf *vrf;
+	struct interface *ifp;
+
+	if (!ifindex)
+		return NULL;
+	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
+		ifp = if_lookup_by_index(ifindex, vrf->vrf_id);
+		if (ifp)
+			return ifp;
+	}
+	return NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* the state reports                                                  */
+/* ------------------------------------------------------------------ */
+
+static void vrrp_svc_report(struct vrrp_svc_set *s, int family)
+{
+	struct zapi_svc_vrrp_state st = {};
+	const struct vrrp_router *r = NULL;
+	int idx = FAM_IDX(family);
+
+	st.key = s->key;
+	st.key.family = family;
+	/* the state is of the binding zebra sent last: zebra takes no other */
+	st.generation = s->bind[idx].generation;
+	if (s->vr)
+		r = family == AF_INET6 ? s->vr->v6 : s->vr->v4;
+	if (r && r->fsm.state == VRRP_STATE_MASTER)
+		st.state = ZAPI_SVC_VRRP_MASTER;
+	else if (r && r->fsm.state == VRRP_STATE_BACKUP)
+		st.state = ZAPI_SVC_VRRP_BACKUP;
+	else {
+		st.state = ZAPI_SVC_VRRP_INITIALIZE;
+		if (!s->configured)
+			strlcpy(st.reason, "vrrpd has no configuration of the set",
+				sizeof(st.reason));
+		else if (!s->bound[idx])
+			snprintfrr(st.reason, sizeof(st.reason), "not bound: %s",
+				   s->bind[idx].reason);
+		else if (s->why[0])
+			strlcpy(st.reason, s->why, sizeof(st.reason));
+		else if (!s->cfg.enabled)
+			strlcpy(st.reason, "admin-state disable", sizeof(st.reason));
+		else if (r && r->idle_reason)
+			strlcpy(st.reason, r->idle_reason, sizeof(st.reason));
+		else
+			strlcpy(st.reason, "not started", sizeof(st.reason));
+	}
+	if (s->sent[idx] && s->state[idx].state == st.state &&
+	    s->state[idx].generation == st.generation && !strcmp(s->state[idx].reason, st.reason))
+		return;
+	if (vrrp_zebra_svc_state_send(&st) != 0)
+		return;
+	s->state[idx] = st;
+	s->sent[idx] = true;
+}
+
+/* Report both families of a set whose instance zebra bound or had bound. */
+static void vrrp_svc_report_all(struct vrrp_svc_set *s)
+{
+	for (int idx = 0; idx < 2; idx++)
+		if (s->bound[idx] || s->sent[idx] || s->bind[idx].key.family)
+			vrrp_svc_report(s, idx ? AF_INET6 : AF_INET);
+}
+
+void vrrp_services_state_changed(struct vrrp_router *r)
+{
+	struct vrrp_svc_set *s = r->vr->services;
+
+	/* a router on its way out reports nothing: its set reports itself */
+	if (s && s->vr == r->vr)
+		vrrp_svc_report(s, r->family);
+}
+
+/* ------------------------------------------------------------------ */
+/* the virtual router of a set                                        */
+/* ------------------------------------------------------------------ */
+
+static void vrrp_svc_vr_destroy(struct vrrp_svc_set *s)
+{
+	struct vrrp_vrouter *vr = s->vr;
+
+	if (!vr)
+		return;
+	DEBUGD(&vrrp_dbg_proto, "[services] %s/%s/%s: virtual router %u on %s goes", s->key.l3vpn,
+	       s->key.vpls, s->key.set, vr->vrid, vr->ifp ? vr->ifp->name : "-");
+	/* vr->services stays: its shutdown asks zebra for no protodown */
+	s->vr = NULL;
+	vrrp_vrouter_destroy(vr);
+}
+
+/* r's addresses become want (a darr): a running instance restarts on a change */
+static void vrrp_svc_addrs(struct vrrp_vrouter *vr, struct vrrp_router *r, struct ipaddr *want)
+{
+	struct listnode *ln;
+	struct ipaddr *ip;
+	bool same = listcount(r->addrs) == darr_len(want);
+	uint i = 0;
+
+	for (ALL_LIST_ELEMENTS_RO(r->addrs, ln, ip))
+		same = same && !ipaddr_cmp(ip, &want[i++]);
+	if (same)
+		return;
+	if (r->is_active)
+		vrrp_event(r, VRRP_EVENT_SHUTDOWN);
+	while (listcount(r->addrs)) {
+		struct ipaddr gone = *(struct ipaddr *)listnode_head(r->addrs);
+
+		vrrp_del_ip(vr, &gone);
+	}
+	for (i = 0; i < darr_len(want); i++)
+		vrrp_add_ip(vr, &want[i]);
+}
+
+/* the version of the IPv4 instance becomes version: it restarts on a change */
+static void vrrp_svc_version(struct vrrp_vrouter *vr, uint8_t version)
+{
+	if (vr->v4->version == version)
+		return;
+	if (vr->v4->is_active)
+		vrrp_event(vr->v4, VRRP_EVENT_SHUTDOWN);
+	vr->version = version;
+	vr->v4->version = version;
+}
+
+/*
+ * The macvlans of an instance become dev and, for an IPv6 instance that
+ * elects for the IPv4 addresses too, dev4: a running instance restarts on
+ * a change.
+ */
+static void vrrp_svc_device(struct vrrp_router *r, struct interface *dev, struct interface *dev4)
+{
+	if (r->mvl_ifp == dev && r->mvl_ifp4 == dev4)
+		return;
+	if (r->is_active)
+		vrrp_event(r, VRRP_EVENT_SHUTDOWN);
+	r->mvl_ifp = dev;
+	r->mvl_ifp4 = dev4;
+}
+
+/*
+ * Whether the IPv6 instance elects for the IPv4 addresses becomes on: both
+ * instances restart on a change.
+ */
+static void vrrp_svc_v4_on_v6(struct vrrp_vrouter *vr, bool on)
+{
+	if (vr->v4_on_v6 == on)
+		return;
+	vrrp_event(vr->v4, VRRP_EVENT_SHUTDOWN);
+	vrrp_event(vr->v6, VRRP_EVENT_SHUTDOWN);
+	vr->v4_on_v6 = on;
+}
+
+/*
+ * The interfaces the set's bindings name: the SVI, returned, the device of
+ * each bound family and the IPv4 addresses' device of an IPv6 instance
+ * that elects for them. NULL with s->why saying what is missing.
+ */
+static struct interface *vrrp_svc_resolve(struct vrrp_svc_set *s, struct interface *devs[2],
+					  struct interface **dev4)
+{
+	struct interface *parent = NULL;
+
+	s->why[0] = '\0';
+	devs[0] = devs[1] = *dev4 = NULL;
+	for (int idx = 0; idx < 2; idx++) {
+		const struct zapi_svc_vrrp_binding *b = &s->bind[idx];
+		struct interface *p, *d4 = NULL;
+
+		if (!s->bound[idx])
+			continue;
+		p = vrrp_svc_if(b->parent);
+		devs[idx] = vrrp_svc_if(b->device);
+		/* the IPv4 addresses' macvlan, of an IPv6 instance that elects for them */
+		if (b->device4)
+			d4 = vrrp_svc_if(b->device4);
+		if (!p || !devs[idx] || (b->device4 && !d4)) {
+			snprintfrr(s->why, sizeof(s->why), "vrrpd does not know interface %u yet",
+				   !p		? b->parent
+				   : !devs[idx] ? b->device
+						: b->device4);
+			devs[idx] = NULL;
+			continue;
+		}
+		if (idx)
+			*dev4 = d4;
+		if (!parent)
+			parent = p;
+	}
+	return parent;
+}
+
+/* dev carries the VRRP MAC of the family (v6) with the configured VRID. */
+static bool vrrp_svc_mac_fits(const struct vrrp_svc_set *s, const struct interface *dev, bool v6)
+{
+	struct ethaddr want = { .octet = { 0x00, 0x00, 0x5e, 0x00, v6 ? 0x02 : 0x01,
+					   s->cfg.vrid } };
+
+	return dev->hw_addr_len == ETH_ALEN && !memcmp(dev->hw_addr, want.octet, ETH_ALEN);
+}
+
+/*
+ * The bindings agree with the configuration: both bound families name the
+ * same SVI, the IPv6 binding has the IPv4 addresses' device exactly when
+ * the IPv6 instance elects for them, and each device carries the VRRP MAC
+ * of its family with the configured group-id. Else s->why says what
+ * differs. zebra and mgmtd reach vrrpd in either order: until both agree
+ * the set runs nothing, so a state reported under a binding is of a router
+ * made from that binding and the configuration.
+ */
+static bool vrrp_svc_agrees(struct vrrp_svc_set *s, struct interface *devs[2],
+			    struct interface *dev4)
+{
+	if (s->bound[0] && s->bound[1] && s->bind[0].parent != s->bind[1].parent) {
+		snprintfrr(s->why, sizeof(s->why),
+			   "the IPv4 and IPv6 bindings name different SVIs (%u, %u)",
+			   s->bind[0].parent, s->bind[1].parent);
+		return false;
+	}
+	if (s->bound[1] && !!s->bind[1].device4 != s->cfg.v4_on_v6) {
+		snprintfrr(s->why, sizeof(s->why), "the IPv6 binding %s the IPv4 addresses' device",
+			   s->cfg.v4_on_v6 ? "lacks" : "has");
+		return false;
+	}
+	for (int idx = 0; idx < 2; idx++) {
+		if (devs[idx] && !vrrp_svc_mac_fits(s, devs[idx], idx)) {
+			snprintfrr(s->why, sizeof(s->why), "%s is not the device of group-id %u",
+				   devs[idx]->name, s->cfg.vrid);
+			return false;
+		}
+	}
+	if (dev4 && !vrrp_svc_mac_fits(s, dev4, false)) {
+		snprintfrr(s->why, sizeof(s->why), "%s is not the device of group-id %u",
+			   dev4->name, s->cfg.vrid);
+		return false;
+	}
+	return true;
+}
+
+/*
+ * The set's virtual router goes when it no longer fits the configuration
+ * and the bindings. Returns the SVI the set runs on, NULL when it does not
+ * run.
+ */
+static struct interface *vrrp_svc_release(struct vrrp_svc_set *s, struct interface *devs[2],
+					  struct interface **dev4)
+{
+	struct interface *parent = vrrp_svc_resolve(s, devs, dev4);
+
+	if (parent && s->configured && !vrrp_svc_agrees(s, devs, *dev4))
+		parent = NULL;
+	if (!s->configured || !parent ||
+	    (s->vr && (s->vr->ifp != parent || s->vr->vrid != s->cfg.vrid)))
+		vrrp_svc_vr_destroy(s);
+	return s->configured ? parent : NULL;
+}
+
+/*
+ * Bring the set's virtual router in line with its configuration and its
+ * bindings: none without a configuration, without a binding or while
+ * another virtual router holds the VRID on the SVI. The set lets go of
+ * what it no longer holds before it takes anything.
+ */
+static void vrrp_svc_apply(struct vrrp_svc_set *s)
+{
+	struct interface *parent, *devs[2], *dev4;
+	struct vrrp_vrouter *other;
+
+	parent = vrrp_svc_release(s, devs, &dev4);
+	if (!parent) {
+		vrrp_svc_report_all(s);
+		return;
+	}
+
+	if (!s->vr) {
+		other = vrrp_lookup(parent, s->cfg.vrid);
+		if (other) {
+			snprintfrr(s->why, sizeof(s->why), "group-id %u in use on %s", s->cfg.vrid,
+				   parent->name);
+			vrrp_svc_report_all(s);
+			return;
+		}
+		s->vr = vrrp_vrouter_create_services(parent, s->cfg.vrid, s->cfg.version, s);
+		if (!s->vr) {
+			snprintfrr(s->why, sizeof(s->why), "VRRP version %u is not supported",
+				   s->cfg.version);
+			vrrp_svc_report_all(s);
+			return;
+		}
+		DEBUGD(&vrrp_dbg_proto, "[services] %s/%s/%s: virtual router %u on %s",
+		       s->key.l3vpn, s->key.vpls, s->key.set, s->cfg.vrid, parent->name);
+	}
+
+	/*
+	 * A change of the version, the device or the addresses restarts the
+	 * instance it concerns, the other options apply in place.
+	 */
+	vrrp_svc_version(s->vr, s->cfg.version);
+	vrrp_set_priority(s->vr, s->cfg.priority);
+	vrrp_set_advertisement_interval(s->vr, s->cfg.interval);
+	s->vr->preempt_mode = s->cfg.preempt;
+	s->vr->checksum_with_ipv4_pseudoheader = s->cfg.checksum;
+	vrrp_svc_v4_on_v6(s->vr, s->cfg.v4_on_v6);
+	vrrp_svc_device(s->vr->v4, devs[0], NULL);
+	vrrp_svc_device(s->vr->v6, devs[1], s->cfg.v4_on_v6 ? dev4 : NULL);
+	vrrp_svc_addrs(s->vr, s->vr->v4, s->cfg.addrs[0]);
+	vrrp_svc_addrs(s->vr, s->vr->v6, s->cfg.addrs[1]);
+
+	if (!s->cfg.enabled) {
+		s->vr->shutdown = true;
+		vrrp_event(s->vr->v4, VRRP_EVENT_SHUTDOWN);
+		vrrp_event(s->vr->v6, VRRP_EVENT_SHUTDOWN);
+	} else {
+		s->vr->shutdown = false;
+		vrrp_check_start(s->vr);
+	}
+	vrrp_svc_report_all(s);
+}
+
+/* A set that has neither a configuration nor a binding goes. */
+static void vrrp_svc_gc(void)
+{
+	for (uint i = 0; i < darr_len(vrrp_svc_sets);) {
+		struct vrrp_svc_set *s = vrrp_svc_sets[i];
+
+		if (s->configured || s->bound[0] || s->bound[1] || s->vr) {
+			i++;
+			continue;
+		}
+		vrrp_svc_config_clear(&s->cfg);
+		XFREE(MTYPE_VRRP_SVC_SET, s);
+		darr_remove(vrrp_svc_sets, i);
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* zebra                                                              */
+/* ------------------------------------------------------------------ */
+
+void vrrp_services_binding(const struct zapi_svc_vrrp_binding *b)
+{
+	struct vrrp_svc_set *s = vrrp_svc_get(b->key.l3vpn, b->key.vpls, b->key.set);
+	int idx = FAM_IDX(b->key.family);
+
+	DEBUGD(&vrrp_dbg_zebra, "[services] %s/%s/%s %s: %s %u %u%s%s", b->key.l3vpn, b->key.vpls,
+	       b->key.set, family2str(b->key.family), b->bound ? "bound to" : "not bound",
+	       b->parent, b->device, b->bound ? "" : ": ", b->reason);
+	s->bind[idx] = *b;
+	s->bound[idx] = b->bound;
+	vrrp_svc_apply(s);
+	vrrp_svc_gc();
+}
+
+/*
+ * A zebra session came up: the bindings of an earlier one end here. zebra
+ * counts generations anew in every run and sends its bindings once its
+ * configuration is in, so the sets' virtual routers go now (a master says
+ * so with priority 0) and are made anew at the new zebra's bindings, from
+ * the interfaces it names. While zebra was away they ran on: the kernel
+ * kept serving with what zebra had put there.
+ */
+void vrrp_services_zebra_connected(void)
+{
+	struct vrrp_svc_set **i;
+
+	darr_foreach_p (vrrp_svc_sets, i) {
+		struct vrrp_svc_set *s = *i;
+
+		vrrp_svc_vr_destroy(s);
+		s->why[0] = '\0';
+		for (int idx = 0; idx < 2; idx++) {
+			s->bound[idx] = false;
+			s->bind[idx].bound = false;
+			s->bind[idx].generation = 0;
+			s->bind[idx].parent = s->bind[idx].device = s->bind[idx].device4 = 0;
+			strlcpy(s->bind[idx].reason, "zebra connected anew",
+				sizeof(s->bind[idx].reason));
+			/* the new zebra knows no state of this node */
+			s->sent[idx] = false;
+		}
+	}
+	/* a set mgmtd removed while zebra was away goes */
+	vrrp_svc_gc();
+	vrrp_zebra_svc_subscribe();
+}
+
+/* An interface came, went or changed: a binding may name it. */
+void vrrp_services_if_change(void)
+{
+	struct vrrp_svc_set **i;
+
+	darr_foreach_p (vrrp_svc_sets, i)
+		if ((*i)->why[0] && strstr((*i)->why, "does not know"))
+			vrrp_svc_apply(*i);
+}
+
+/*
+ * ifp is deleted: a set's virtual router on it goes now, while ifp is
+ * still there to leave. ifp is no configured interface that lives on: a
+ * set's parent is the SVI zebra bound it to. The set runs again once zebra
+ * binds it to an interface vrrpd knows.
+ */
+void vrrp_services_if_deleted(struct interface *ifp)
+{
+	struct vrrp_svc_set **i;
+
+	darr_foreach_p (vrrp_svc_sets, i) {
+		struct vrrp_svc_set *s = *i;
+
+		if (!s->vr || s->vr->ifp != ifp)
+			continue;
+		vrrp_svc_vr_destroy(s);
+		snprintfrr(s->why, sizeof(s->why), "vrrpd does not know interface %u yet",
+			   ifp->ifindex);
+		vrrp_svc_report_all(s);
+	}
+}
+
+const struct zapi_svc_vrrp_key *vrrp_services_key(const struct vrrp_vrouter *vr)
+{
+	return vr->services ? &vr->services->key : NULL;
+}
+
+/* The sets without a virtual router try again. */
+static void vrrp_svc_wake(struct event *event)
+{
+	struct vrrp_svc_set **i;
+
+	darr_foreach_p (vrrp_svc_sets, i)
+		if (!(*i)->vr && (*i)->why[0])
+			vrrp_svc_apply(*i);
+}
+
+/*
+ * A virtual router went, a set's or a classic one: a set waiting for its
+ * VRID may run. It tries from the event loop, never inside the
+ * destruction, while an interface on its way out may still be found.
+ */
+void vrrp_services_vrid_released(void)
+{
+	/* no set, none waits: also the classic routers' end at vrrp_fini() */
+	if (darr_len(vrrp_svc_sets))
+		event_add_event(master, vrrp_svc_wake, NULL, 0, &vrrp_svc_t_wake);
+}
+
+/* ------------------------------------------------------------------ */
+/* mgmtd                                                              */
+/* ------------------------------------------------------------------ */
+
+static void vrrp_svc_read(struct vrrp_svc_config *cfg, const struct lyd_node *set)
+{
+	const struct lyd_node *vrrp = yang_dnode_get(set, "vrrp");
+	const struct lyd_node *n;
+	struct ipaddr ip;
+
+	cfg->vrid = yang_dnode_get_uint8(vrrp, "group-id");
+	/* the enum names are the version numbers */
+	cfg->version = strtoul(yang_dnode_exists(vrrp, "ipv4/version")
+				       ? yang_dnode_get_string(vrrp, "ipv4/version")
+				       : yang_dnode_get_string(vrrp, "version"),
+			       NULL, 10);
+	cfg->priority = yang_dnode_get_uint8(vrrp, "priority");
+	cfg->preempt = yang_dnode_get_bool(vrrp, "preempt");
+	cfg->interval = yang_dnode_get_uint16(vrrp, "advertisement-interval");
+	cfg->checksum = yang_dnode_get_bool(vrrp, "checksum-ipv4-pseudo-header");
+	cfg->enabled = strmatch(yang_dnode_get_string(vrrp, "admin-state"), "enable");
+	cfg->v4_on_v6 = strmatch(yang_dnode_get_string(vrrp, "ipv4/advertisement-family"), "ipv6");
+
+	LY_LIST_FOR (lyd_child(set), n) {
+		if (strcmp(n->schema->name, "ipv4"))
+			continue;
+		ip.ipa_type = IPADDR_V4;
+		yang_dnode_get_ipv4(&ip.ipaddr_v4, n, NULL);
+		*darr_append(cfg->addrs[0]) = ip;
+	}
+	/* RFC 5798 section 5.2.9: the first IPv6 address is the link-local */
+	if (yang_dnode_exists(set, "ipv6")) {
+		const char *ll = yang_dnode_get_string(set, "ipv6/link-local");
+
+		if (strcmp(ll, "auto") && strcmp(ll, "none")) {
+			ip.ipa_type = IPADDR_V6;
+			inet_pton(AF_INET6, ll, &ip.ipaddr_v6);
+			*darr_append(cfg->addrs[1]) = ip;
+		}
+		LY_LIST_FOR (lyd_child(yang_dnode_get(set, "ipv6")), n) {
+			if (strcmp(n->schema->name, "address"))
+				continue;
+			ip.ipa_type = IPADDR_V6;
+			yang_dnode_get_ipv6(&ip.ipaddr_v6, n, NULL);
+			*darr_append(cfg->addrs[1]) = ip;
+		}
+	}
+}
+
+static bool vrrp_svc_config_same(const struct vrrp_svc_config *a, const struct vrrp_svc_config *b)
+{
+	if (a->vrid != b->vrid || a->version != b->version || a->priority != b->priority ||
+	    a->preempt != b->preempt || a->interval != b->interval || a->checksum != b->checksum ||
+	    a->enabled != b->enabled || a->v4_on_v6 != b->v4_on_v6)
+		return false;
+	for (int idx = 0; idx < 2; idx++) {
+		if (darr_len(a->addrs[idx]) != darr_len(b->addrs[idx]))
+			return false;
+		for (uint i = 0; i < darr_len(a->addrs[idx]); i++)
+			if (ipaddr_cmp(&a->addrs[idx][i], &b->addrs[idx][i]))
+				return false;
+	}
+	return true;
+}
+
+/*
+ * An l3vpn entry was applied: its vrrp sets are the ones of the new
+ * configuration, the others of the entry go.
+ */
+static void vrrp_services_l3vpn_finish(struct nb_cb_apply_finish_args *args)
+{
+	const char *l3vpn = yang_dnode_get_string(args->dnode, "name");
+	const struct lyd_node *vpls, *set;
+	struct vrrp_svc_set **i, **changed = NULL;
+
+	DEBUGD(&vrrp_dbg_proto, "[services] l3vpn %s %s", l3vpn,
+	       args->deleted ? "deleted" : "applied");
+	darr_foreach_p (vrrp_svc_sets, i)
+		(*i)->seen = false;
+
+	LY_LIST_FOR (args->deleted ? NULL : lyd_child(args->dnode), vpls) {
+		if (strcmp(vpls->schema->name, "vpls") || !yang_dnode_exists(vpls, "irb"))
+			continue;
+		LY_LIST_FOR (lyd_child(yang_dnode_get(vpls, "irb")), set) {
+			struct vrrp_svc_config cfg = {};
+			struct vrrp_svc_set *s;
+
+			if (strcmp(set->schema->name, "anycast") ||
+			    strcmp(yang_dnode_get_string(set, "redundancy-mode"), "vrrp"))
+				continue;
+			s = vrrp_svc_get(l3vpn, yang_dnode_get_string(vpls, "name"),
+					 yang_dnode_get_string(set, "name"));
+			s->seen = true;
+			vrrp_svc_read(&cfg, set);
+			if (s->configured && vrrp_svc_config_same(&cfg, &s->cfg)) {
+				vrrp_svc_config_clear(&cfg);
+				continue;
+			}
+			vrrp_svc_config_clear(&s->cfg);
+			s->cfg = cfg;
+			s->configured = true;
+			*darr_append(changed) = s;
+		}
+	}
+
+	darr_foreach_p (vrrp_svc_sets, i) {
+		if ((*i)->seen || !(*i)->configured || strcmp((*i)->key.l3vpn, l3vpn))
+			continue;
+		(*i)->configured = false;
+		vrrp_svc_config_clear(&(*i)->cfg);
+		*darr_append(changed) = *i;
+	}
+
+	/*
+	 * Every changed set lets go of what it no longer holds before any
+	 * takes: sets that exchange their group-ids find them free.
+	 */
+	darr_foreach_p (changed, i) {
+		struct interface *devs[2], *dev4;
+
+		vrrp_svc_release(*i, devs, &dev4);
+	}
+	darr_foreach_p (changed, i)
+		vrrp_svc_apply(*i);
+	darr_free(changed);
+	vrrp_svc_gc();
+}
+
+void vrrp_services_fini(void)
+{
+	struct vrrp_svc_set **i;
+
+	darr_foreach_p (vrrp_svc_sets, i) {
+		vrrp_svc_vr_destroy(*i);
+		vrrp_svc_config_clear(&(*i)->cfg);
+		XFREE(MTYPE_VRRP_SVC_SET, *i);
+	}
+	darr_free(vrrp_svc_sets);
+	event_cancel(&vrrp_svc_t_wake);
+}
+
+/*
+ * frr-services is zebra's module: vrrpd implements only the l3vpn
+ * entries, as objects. A change below an entry, its bridge domains and
+ * their IRBs included, is the entry's.
+ */
+const struct frr_yang_module_info frr_services_vrrpd_info = {
+	.name = "frr-services",
+	.ignore_cfg_cbs = true,
+	.nodes = {
+		{
+			.xpath = L3VPN,
+			.cbs.apply_finish = vrrp_services_l3vpn_finish,
+			.cbs.flags = F_NB_CB_FINISH_OBJECT,
+		},
+		{
+			.xpath = NULL,
+		},
+	},
+};

@@ -258,6 +258,7 @@ struct dplane_intf_info {
 
 	struct zebra_l2info_bridge binfo;
 	struct zebra_l2info_vlan vinfo;
+	struct zebra_l2info_macvlan mvlinfo;
 	struct zebra_l2info_vxlan vxinfo;
 	struct zebra_l2info_gre grinfo;
 
@@ -285,6 +286,7 @@ struct dplane_intf_info {
 #define DPLANE_INTF_NOPREFIXROUTE (1 << 5)
 #define DPLANE_INTF_TENTATIVE   (1 << 6) /* IPv6 address is tentative (DAD) */
 #define DPLANE_INTF_DADFAILED   (1 << 7)
+#define DPLANE_INTF_NODAD	  (1 << 8) /* add without DAD */
 
 	/* Interface address/prefix */
 	struct prefix prefix;
@@ -382,12 +384,18 @@ struct dplane_netconf_info {
 	enum dplane_netconf_status_e linkdown_val;
 };
 
+/*
+ * The tc operations carry the socket of the ZAPI client that asked, so
+ * that the result goes back to it. ZEBRA_TC_OWNER_ZEBRA: zebra asked.
+ */
 struct dplane_tc_qdisc_info {
+	int sock;
 	enum tc_qdisc_kind kind;
 	const char *kind_str;
 };
 
 struct dplane_tc_class_info {
+	int sock;
 	uint32_t handle;
 	enum tc_qdisc_kind kind;
 	const char *kind_str;
@@ -396,6 +404,8 @@ struct dplane_tc_class_info {
 };
 
 struct dplane_tc_filter_info {
+	int sock;
+	enum tc_filter_parent parent;
 	uint32_t handle;
 	uint16_t priority;
 	enum tc_filter_kind kind;
@@ -411,6 +421,8 @@ struct dplane_tc_filter_info {
 	uint16_t dst_port_max;
 	uint8_t dsfield;
 	uint8_t dsfield_mask;
+	struct ethaddr dst_mac;
+	enum tc_flower_action action;
 	uint32_t classid;
 };
 
@@ -455,6 +467,12 @@ struct dplane_neigh_read_info {
  * The 'startup' indication uses the generic dplane ctx 'zd_startup'
  * field; see dplane_ctx_set_startup()/dplane_ctx_get_startup().
  */
+struct dplane_tc_filter_notify_info {
+	bool deleted;
+	uint32_t chain;
+	struct tc_filter filter;
+};
+
 struct dplane_tc_qdisc_notify_info {
 	int kind; /* enum tc_qdisc_kind */
 	ifindex_t ifindex;
@@ -508,6 +526,12 @@ struct zebra_dplane_ctx {
 	 * Only meaningful in conjunction with zd_status.
 	 */
 	int zd_errno;
+
+	/*
+	 * The requester's identity of the operation, handed back with its
+	 * result: 0 for none.
+	 */
+	uint32_t zd_req_id;
 
 	/* Dplane provider id */
 	uint32_t zd_provider;
@@ -566,6 +590,7 @@ struct zebra_dplane_ctx {
 		struct dplane_macfdb_read_info macfdb_read;
 		struct dplane_neigh_read_info neigh_read;
 		struct dplane_tc_qdisc_notify_info tc_qdisc_notify;
+		struct dplane_tc_filter_notify_info tc_filter_notify;
 		struct dplane_tunnel_notify_info tunnel_notify;
 	} u;
 
@@ -786,14 +811,13 @@ static enum zebra_dplane_result lsp_update_internal(struct zebra_lsp *lsp,
 						    enum dplane_op_e op);
 static enum zebra_dplane_result pw_update_internal(struct zebra_pw *pw,
 						   enum dplane_op_e op);
-static enum zebra_dplane_result intf_addr_update_internal(
-	const struct interface *ifp, const struct connected *ifc,
-	enum dplane_op_e op);
-static enum zebra_dplane_result mac_update_common(enum dplane_op_e op, const struct interface *ifp,
-						  const struct interface *br_ifp, vlanid_t vid,
-						  const struct ethaddr *mac, vni_t vni,
-						  const struct ipaddr *vtep_ip, bool sticky,
-						  uint32_t nhg_id, uint32_t update_flags);
+static enum zebra_dplane_result intf_addr_update_internal(const struct interface *ifp,
+							  const struct connected *ifc,
+							  enum dplane_op_e op, uint32_t req_id);
+static enum zebra_dplane_result
+mac_update_common(enum dplane_op_e op, const struct interface *ifp, const struct interface *br_ifp,
+		  vlanid_t vid, const struct ethaddr *mac, vni_t vni, const struct ipaddr *vtep_ip,
+		  bool sticky, uint32_t nhg_id, uint32_t update_flags, uint32_t req_id);
 static enum zebra_dplane_result
 neigh_update_internal(enum dplane_op_e op, const struct interface *ifp,
 		      const void *link, int link_family,
@@ -1034,7 +1058,9 @@ static void dplane_ctx_free_internal(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_FDB_READ:
 	case DPLANE_OP_NEIGH_READ:
 	case DPLANE_OP_TC_QDISC_READ:
+	case DPLANE_OP_TC_FILTER_READ:
 	case DPLANE_OP_TC_QDISC_NOTIFY:
+	case DPLANE_OP_TC_FILTER_NOTIFY:
 	case DPLANE_OP_TUNNEL_NOTIFY:
 		break;
 	}
@@ -1172,6 +1198,13 @@ int dplane_ctx_get_errno(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return ctx->zd_errno;
+}
+
+uint32_t dplane_ctx_get_req_id(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->zd_req_id;
 }
 
 void dplane_ctx_set_errno(struct zebra_dplane_ctx *ctx, int err)
@@ -1368,8 +1401,12 @@ const char *dplane_op2str(enum dplane_op_e op)
 		return "NEIGH_READ";
 	case DPLANE_OP_TC_QDISC_READ:
 		return "TC_QDISC_READ";
+	case DPLANE_OP_TC_FILTER_READ:
+		return "TC_FILTER_READ";
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 		return "TC_QDISC_NOTIFY";
+	case DPLANE_OP_TC_FILTER_NOTIFY:
+		return "TC_FILTER_NOTIFY";
 	case DPLANE_OP_TUNNEL_NOTIFY:
 		return "TUNNEL_NOTIFY";
 	}
@@ -1826,6 +1863,22 @@ dplane_ctx_get_ifp_vlan_info(const struct zebra_dplane_ctx *ctx)
 	return &ctx->u.intf.vinfo;
 }
 
+void dplane_ctx_set_ifp_macvlan_info(struct zebra_dplane_ctx *ctx,
+				     const struct zebra_l2info_macvlan *info)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	ctx->u.intf.mvlinfo = *info;
+}
+
+const struct zebra_l2info_macvlan *
+dplane_ctx_get_ifp_macvlan_info(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return &ctx->u.intf.mvlinfo;
+}
+
 void dplane_ctx_set_ifp_bridge_info(struct zebra_dplane_ctx *ctx,
 				    struct zebra_l2info_bridge *binfo)
 {
@@ -2216,6 +2269,53 @@ void dplane_ctx_set_route_gw(struct zebra_dplane_ctx *ctx, const struct ipaddr *
 		memset(&ctx->u.rinfo.zd_gateway, 0, sizeof(ctx->u.rinfo.zd_gateway));
 }
 
+int dplane_ctx_tc_get_sock(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	switch (ctx->zd_op) {
+	case DPLANE_OP_TC_QDISC_INSTALL:
+	case DPLANE_OP_TC_QDISC_UNINSTALL:
+		return ctx->u.tc_qdisc.sock;
+	case DPLANE_OP_TC_CLASS_ADD:
+	case DPLANE_OP_TC_CLASS_DELETE:
+	case DPLANE_OP_TC_CLASS_UPDATE:
+		return ctx->u.tc_class.sock;
+	case DPLANE_OP_TC_FILTER_ADD:
+	case DPLANE_OP_TC_FILTER_DELETE:
+	case DPLANE_OP_TC_FILTER_UPDATE:
+		return ctx->u.tc_filter.sock;
+	default:
+		return ZEBRA_TC_OWNER_ZEBRA;
+	}
+}
+
+void dplane_ctx_tc_filter_get_filter(const struct zebra_dplane_ctx *ctx, struct tc_filter *filter)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	memset(filter, 0, sizeof(*filter));
+	filter->ifindex = ctx->zd_ifindex;
+	filter->parent = ctx->u.tc_filter.parent;
+	filter->handle = ctx->u.tc_filter.handle;
+	filter->priority = ctx->u.tc_filter.priority;
+	filter->protocol = ctx->u.tc_filter.eth_proto;
+	filter->kind = ctx->u.tc_filter.kind;
+	filter->u.flower.filter_bm = ctx->u.tc_filter.filter_bm;
+	filter->u.flower.ip_proto = ctx->u.tc_filter.ip_proto;
+	prefix_copy(&filter->u.flower.src_ip, &ctx->u.tc_filter.src_ip);
+	prefix_copy(&filter->u.flower.dst_ip, &ctx->u.tc_filter.dst_ip);
+	filter->u.flower.src_port_min = ctx->u.tc_filter.src_port_min;
+	filter->u.flower.src_port_max = ctx->u.tc_filter.src_port_max;
+	filter->u.flower.dst_port_min = ctx->u.tc_filter.dst_port_min;
+	filter->u.flower.dst_port_max = ctx->u.tc_filter.dst_port_max;
+	filter->u.flower.dsfield = ctx->u.tc_filter.dsfield;
+	filter->u.flower.dsfield_mask = ctx->u.tc_filter.dsfield_mask;
+	filter->u.flower.dst_mac = ctx->u.tc_filter.dst_mac;
+	filter->u.flower.action = ctx->u.tc_filter.action;
+	filter->u.flower.classid = ctx->u.tc_filter.classid;
+}
+
 int dplane_ctx_tc_qdisc_get_kind(const struct zebra_dplane_ctx *ctx)
 {
 	DPLANE_CTX_VALID(ctx);
@@ -2378,6 +2478,27 @@ dplane_ctx_tc_filter_get_dsfield_mask(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return ctx->u.tc_filter.dsfield_mask;
+}
+
+enum tc_filter_parent dplane_ctx_tc_filter_get_parent(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->u.tc_filter.parent;
+}
+
+const struct ethaddr *dplane_ctx_tc_filter_get_dst_mac(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return &ctx->u.tc_filter.dst_mac;
+}
+
+enum tc_flower_action dplane_ctx_tc_filter_get_action(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->u.tc_filter.action;
 }
 
 uint32_t dplane_ctx_tc_filter_get_classid(const struct zebra_dplane_ctx *ctx)
@@ -2961,6 +3082,13 @@ bool dplane_ctx_intf_is_noprefixroute(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return (ctx->u.intf.flags & DPLANE_INTF_NOPREFIXROUTE);
+}
+
+bool dplane_ctx_intf_is_nodad(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return (ctx->u.intf.flags & DPLANE_INTF_NODAD);
 }
 
 bool dplane_ctx_intf_is_secondary(const struct zebra_dplane_ctx *ctx)
@@ -4091,6 +4219,27 @@ uint32_t dplane_ctx_tc_qdisc_notify_get_major_handle(const struct zebra_dplane_c
 	return ctx->u.tc_qdisc_notify.major_handle;
 }
 
+bool dplane_ctx_tc_filter_notify_is_deleted(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->u.tc_filter_notify.deleted;
+}
+
+uint32_t dplane_ctx_tc_filter_notify_get_chain(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->u.tc_filter_notify.chain;
+}
+
+const struct tc_filter *dplane_ctx_tc_filter_notify_get_filter(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return &ctx->u.tc_filter_notify.filter;
+}
+
 enum dplane_tc_qdisc_notify_e dplane_ctx_tc_qdisc_notify_get_type(const struct zebra_dplane_ctx *ctx)
 {
 	DPLANE_CTX_VALID(ctx);
@@ -4471,6 +4620,7 @@ static int dplane_ctx_tc_qdisc_init(struct zebra_dplane_ctx *ctx,
 	ctx->zd_op = op;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_ifindex = qdisc->qdisc.ifindex;
+	ctx->u.tc_qdisc.sock = qdisc->sock;
 	ctx->u.tc_qdisc.kind = qdisc->qdisc.kind;
 	ctx->u.tc_qdisc.kind_str = tc_qdisc_kind2str(qdisc->qdisc.kind);
 
@@ -4492,6 +4642,7 @@ static int dplane_ctx_tc_class_init(struct zebra_dplane_ctx *ctx,
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_ifindex = class->class.ifindex;
 
+	ctx->u.tc_class.sock = class->sock;
 	ctx->u.tc_class.handle = class->class.handle;
 	ctx->u.tc_class.kind = class->class.kind;
 	ctx->u.tc_class.kind_str = tc_qdisc_kind2str(class->class.kind);
@@ -4515,6 +4666,8 @@ static int dplane_ctx_tc_filter_init(struct zebra_dplane_ctx *ctx,
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_ifindex = filter->filter.ifindex;
 
+	ctx->u.tc_filter.sock = filter->sock;
+	ctx->zd_req_id = filter->req_id;
 	ctx->u.tc_filter.eth_proto = filter->filter.protocol;
 	ctx->u.tc_filter.ip_proto = filter->filter.u.flower.ip_proto;
 
@@ -4530,7 +4683,10 @@ static int dplane_ctx_tc_filter_init(struct zebra_dplane_ctx *ctx,
 	ctx->u.tc_filter.dst_port_max = filter->filter.u.flower.dst_port_max;
 	ctx->u.tc_filter.dsfield = filter->filter.u.flower.dsfield;
 	ctx->u.tc_filter.dsfield_mask = filter->filter.u.flower.dsfield_mask;
+	ctx->u.tc_filter.dst_mac = filter->filter.u.flower.dst_mac;
+	ctx->u.tc_filter.action = filter->filter.u.flower.action;
 	ctx->u.tc_filter.classid = filter->filter.u.flower.classid;
+	ctx->u.tc_filter.parent = filter->filter.parent;
 
 	ctx->u.tc_filter.priority = filter->filter.priority;
 	ctx->u.tc_filter.handle = filter->filter.handle;
@@ -5292,6 +5448,17 @@ enum zebra_dplane_result dplane_tc_qdisc_install(struct zebra_tc_qdisc *qdisc)
 
 enum zebra_dplane_result dplane_tc_qdisc_uninstall(struct zebra_tc_qdisc *qdisc)
 {
+	/*
+	 * Every clsact has the handle ffff:, an operator's as well as one
+	 * zebra created, and its filters go with it: zebra never deletes one.
+	 */
+	if (qdisc->qdisc.kind == TC_QDISC_CLSACT || qdisc->qdisc.kind == TC_QDISC_INGRESS) {
+		if (IS_ZEBRA_DEBUG_DPLANE)
+			zlog_debug("%s: ifindex %d: a %s is never deleted", __func__,
+				   qdisc->qdisc.ifindex, tc_qdisc_kind2str(qdisc->qdisc.kind));
+		return ZEBRA_DPLANE_REQUEST_FAILURE;
+	}
+
 	return tc_qdisc_update_internal(DPLANE_OP_TC_QDISC_UNINSTALL, qdisc);
 }
 
@@ -5935,7 +6102,7 @@ enum zebra_dplane_result dplane_intf_addr_set(const struct interface *ifp,
 	}
 #endif
 
-	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_INSTALL);
+	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_INSTALL, 0);
 }
 
 /*
@@ -5944,12 +6111,23 @@ enum zebra_dplane_result dplane_intf_addr_set(const struct interface *ifp,
 enum zebra_dplane_result dplane_intf_addr_unset(const struct interface *ifp,
 						const struct connected *ifc)
 {
-	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_UNINSTALL);
+	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_UNINSTALL, 0);
 }
 
-static enum zebra_dplane_result intf_addr_update_internal(
-	const struct interface *ifp, const struct connected *ifc,
-	enum dplane_op_e op)
+/* An address in or out for a requester that knows its result by req_id. */
+enum zebra_dplane_result dplane_intf_addr_request(const struct interface *ifp,
+						  const struct connected *ifc, bool install,
+						  uint32_t req_id)
+{
+	return intf_addr_update_internal(ifp, ifc,
+					 install ? DPLANE_OP_ADDR_INSTALL
+						 : DPLANE_OP_ADDR_UNINSTALL,
+					 req_id);
+}
+
+static enum zebra_dplane_result intf_addr_update_internal(const struct interface *ifp,
+							  const struct connected *ifc,
+							  enum dplane_op_e op, uint32_t req_id)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	int ret = EINVAL;
@@ -5965,6 +6143,7 @@ static enum zebra_dplane_result intf_addr_update_internal(
 	ctx->zd_op = op;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_vrf_id = ifp->vrf->vrf_id;
+	ctx->zd_req_id = req_id;
 
 	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
 
@@ -5986,6 +6165,9 @@ static enum zebra_dplane_result intf_addr_update_internal(
 
 	if (CHECK_FLAG(ifc->flags, ZEBRA_IFA_SECONDARY))
 		ctx->u.intf.flags |= DPLANE_INTF_SECONDARY;
+
+	if (CHECK_FLAG(ifc->flags, ZEBRA_IFA_NODAD))
+		ctx->u.intf.flags |= DPLANE_INTF_NODAD;
 
 	if (ifc->label) {
 		size_t len;
@@ -6030,8 +6212,8 @@ static enum zebra_dplane_result intf_addr_update_internal(
  *
  * Return:	Result of the change
  */
-static enum zebra_dplane_result
-dplane_intf_update_internal(const struct interface *ifp, enum dplane_op_e op)
+static enum zebra_dplane_result dplane_intf_update_internal(const struct interface *ifp,
+							    enum dplane_op_e op, uint32_t req_id)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	int ret;
@@ -6041,6 +6223,7 @@ dplane_intf_update_internal(const struct interface *ifp, enum dplane_op_e op)
 	ctx = dplane_ctx_alloc();
 
 	ret = dplane_ctx_intf_init(ctx, op, ifp);
+	ctx->zd_req_id = req_id;
 	if (ret == AOK)
 		ret = dplane_update_enqueue(ctx);
 
@@ -6068,7 +6251,7 @@ enum zebra_dplane_result dplane_intf_add(const struct interface *ifp)
 	enum zebra_dplane_result ret = ZEBRA_DPLANE_REQUEST_FAILURE;
 
 	if (ifp)
-		ret = dplane_intf_update_internal(ifp, DPLANE_OP_INTF_INSTALL);
+		ret = dplane_intf_update_internal(ifp, DPLANE_OP_INTF_INSTALL, 0);
 	return ret;
 }
 
@@ -6080,8 +6263,14 @@ enum zebra_dplane_result dplane_intf_update(const struct interface *ifp)
 	enum zebra_dplane_result ret = ZEBRA_DPLANE_REQUEST_FAILURE;
 
 	if (ifp)
-		ret = dplane_intf_update_internal(ifp, DPLANE_OP_INTF_UPDATE);
+		ret = dplane_intf_update_internal(ifp, DPLANE_OP_INTF_UPDATE, 0);
 	return ret;
+}
+
+/* An interface update for a requester that knows its result by req_id. */
+enum zebra_dplane_result dplane_intf_update_request(const struct interface *ifp, uint32_t req_id)
+{
+	return dplane_intf_update_internal(ifp, DPLANE_OP_INTF_UPDATE, req_id);
 }
 
 /*
@@ -6144,9 +6333,8 @@ enum zebra_dplane_result dplane_rem_mac_add(const struct interface *ifp,
 		update_flags |= DPLANE_MAC_WAS_STATIC;
 
 	/* Use common helper api */
-	result = mac_update_common(DPLANE_OP_MAC_INSTALL, ifp, bridge_ifp, vid,
-				   mac, vni, vtep_ip, sticky, nhg_id,
-				   update_flags);
+	result = mac_update_common(DPLANE_OP_MAC_INSTALL, ifp, bridge_ifp, vid, mac, vni, vtep_ip,
+				   sticky, nhg_id, update_flags, 0);
 	return result;
 }
 
@@ -6164,8 +6352,8 @@ enum zebra_dplane_result dplane_rem_mac_del(const struct interface *ifp,
 	update_flags |= DPLANE_MAC_REMOTE;
 
 	/* Use common helper api */
-	result = mac_update_common(DPLANE_OP_MAC_DELETE, ifp, bridge_ifp, vid,
-				   mac, vni, vtep_ip, false, 0, update_flags);
+	result = mac_update_common(DPLANE_OP_MAC_DELETE, ifp, bridge_ifp, vid, mac, vni, vtep_ip,
+				   false, 0, update_flags, 0);
 	return result;
 }
 
@@ -6182,7 +6370,7 @@ enum zebra_dplane_result dplane_rem_mac_net_del(const struct interface *ifp,
 	uint32_t update_flags = DPLANE_MAC_REMOTE | DPLANE_MAC_SELF_ONLY;
 
 	return mac_update_common(DPLANE_OP_MAC_DELETE, ifp, bridge_ifp, 0, mac, vni, vtep_ip,
-				 false, 0, update_flags);
+				 false, 0, update_flags, 0);
 }
 
 /*
@@ -6208,7 +6396,7 @@ enum zebra_dplane_result dplane_local_mac_add(const struct interface *ifp,
 
 	/* Use common helper api */
 	result = mac_update_common(DPLANE_OP_MAC_INSTALL, ifp, bridge_ifp, vid, mac, 0, &vtep_ip,
-				   sticky, 0, update_flags);
+				   sticky, 0, update_flags, 0);
 	return result;
 }
 
@@ -6225,9 +6413,21 @@ dplane_local_mac_del(const struct interface *ifp,
 
 	/* Use common helper api */
 	result = mac_update_common(DPLANE_OP_MAC_DELETE, ifp, bridge_ifp, vid, mac, 0, &vtep_ip,
-				   false, 0, 0);
+				   false, 0, 0, 0);
 	return result;
 }
+
+enum zebra_dplane_result dplane_bridge_local_mac_update(enum dplane_op_e op,
+							const struct interface *br_ifp,
+							vlanid_t vid, const struct ethaddr *mac,
+							uint32_t req_id)
+{
+	struct ipaddr vtep_ip = { .ipa_type = IPADDR_NONE };
+
+	return mac_update_common(op, br_ifp, br_ifp, vid, mac, 0, &vtep_ip, false, 0,
+				 DPLANE_MAC_BRIDGE_LOCAL, req_id);
+}
+
 /*
  * Public api to init an empty context - either newly-allocated or
  * reset/cleared - for a MAC update.
@@ -6261,11 +6461,10 @@ void dplane_mac_init(struct zebra_dplane_ctx *ctx, const struct interface *ifp,
 /*
  * Common helper api for MAC address/vxlan updates
  */
-static enum zebra_dplane_result mac_update_common(enum dplane_op_e op, const struct interface *ifp,
-						  const struct interface *br_ifp, vlanid_t vid,
-						  const struct ethaddr *mac, vni_t vni,
-						  const struct ipaddr *vtep_ip, bool sticky,
-						  uint32_t nhg_id, uint32_t update_flags)
+static enum zebra_dplane_result
+mac_update_common(enum dplane_op_e op, const struct interface *ifp, const struct interface *br_ifp,
+		  vlanid_t vid, const struct ethaddr *mac, vni_t vni, const struct ipaddr *vtep_ip,
+		  bool sticky, uint32_t nhg_id, uint32_t update_flags, uint32_t req_id)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	int ret;
@@ -6277,6 +6476,7 @@ static enum zebra_dplane_result mac_update_common(enum dplane_op_e op, const str
 
 	ctx = dplane_ctx_alloc();
 	ctx->zd_op = op;
+	ctx->zd_req_id = req_id;
 
 	/* Common init for the ctx */
 	dplane_mac_init(ctx, ifp, br_ifp, vid, mac, vni, vtep_ip, sticky,
@@ -6998,6 +7198,26 @@ enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns)
 	return result;
 }
 
+enum zebra_dplane_result dplane_tc_filter_read(ifindex_t ifindex)
+{
+	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
+	struct zebra_dplane_ctx *ctx;
+
+	ctx = dplane_ctx_alloc();
+	ctx->zd_op = DPLANE_OP_TC_FILTER_READ;
+	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
+	ctx->zd_ifindex = ifindex;
+
+	dplane_ctx_ns_init_read(ctx, zebra_ns_get());
+
+	if (dplane_update_enqueue(ctx) == AOK)
+		result = ZEBRA_DPLANE_REQUEST_QUEUED;
+	else
+		dplane_ctx_free(&ctx);
+
+	return result;
+}
+
 enum zebra_dplane_result dplane_tc_qdisc_notify_enqueue(enum dplane_tc_qdisc_notify_e notify_type,
 							bool startup, int kind, ifindex_t ifindex,
 							uint32_t major_handle)
@@ -7013,6 +7233,25 @@ enum zebra_dplane_result dplane_tc_qdisc_notify_enqueue(enum dplane_tc_qdisc_not
 	ctx->u.tc_qdisc_notify.ifindex = ifindex;
 	ctx->u.tc_qdisc_notify.major_handle = major_handle;
 	ctx->u.tc_qdisc_notify.notify_type = notify_type;
+
+	dplane_provider_enqueue_to_zebra(ctx);
+
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+enum zebra_dplane_result dplane_tc_filter_notify_enqueue(bool deleted, bool startup, uint32_t chain,
+							 const struct tc_filter *filter)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	ctx = dplane_ctx_alloc();
+	ctx->zd_op = DPLANE_OP_TC_FILTER_NOTIFY;
+	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
+	dplane_ctx_set_startup(ctx, startup);
+
+	ctx->u.tc_filter_notify.deleted = deleted;
+	ctx->u.tc_filter_notify.chain = chain;
+	ctx->u.tc_filter_notify.filter = *filter;
 
 	dplane_provider_enqueue_to_zebra(ctx);
 
@@ -7791,6 +8030,10 @@ static void kernel_dplane_log_detail(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_TC_QDISC_READ:
 		zlog_debug("Dplane %s", dplane_op2str(dplane_ctx_get_op(ctx)));
 		break;
+	case DPLANE_OP_TC_FILTER_READ:
+		zlog_debug("Dplane %s ifindex %d", dplane_op2str(dplane_ctx_get_op(ctx)),
+			   dplane_ctx_get_ifindex(ctx));
+		break;
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 		zlog_debug("Dplane %s, ifindex %u, %s, major 0x%x, startup %d",
 			   dplane_op2str(dplane_ctx_get_op(ctx)),
@@ -7801,6 +8044,15 @@ static void kernel_dplane_log_detail(struct zebra_dplane_ctx *ctx)
 			   dplane_ctx_tc_qdisc_notify_get_major_handle(ctx),
 			   dplane_ctx_get_startup(ctx));
 		break;
+	case DPLANE_OP_TC_FILTER_NOTIFY: {
+		const struct tc_filter *f = dplane_ctx_tc_filter_notify_get_filter(ctx);
+
+		zlog_debug("Dplane %s, ifindex %u, %s, priority %u, handle 0x%08x",
+			   dplane_op2str(dplane_ctx_get_op(ctx)), f->ifindex,
+			   dplane_ctx_tc_filter_notify_is_deleted(ctx) ? "del" : "new",
+			   f->priority, f->handle);
+		break;
+	}
 	case DPLANE_OP_TUNNEL_NOTIFY:
 		zlog_debug("Dplane %s, ifindex %u, family %u, vni %u-%u, %s, startup %d",
 			   dplane_op2str(dplane_ctx_get_op(ctx)),
@@ -8004,7 +8256,9 @@ static void kernel_dplane_handle_result(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_FDB_READ:
 	case DPLANE_OP_NEIGH_READ:
 	case DPLANE_OP_TC_QDISC_READ:
+	case DPLANE_OP_TC_FILTER_READ:
 	case DPLANE_OP_TC_QDISC_NOTIFY:
+	case DPLANE_OP_TC_FILTER_NOTIFY:
 	case DPLANE_OP_TUNNEL_NOTIFY:
 		break;
 	}
@@ -8046,6 +8300,13 @@ static void kernel_dplane_process_neigh_read(struct zebra_dplane_provider *prov,
 	kernel_read_neigh(ctx);
 	if (!dplane_ctx_read_again(ctx))
 		dplane_provider_enqueue_out_ctx(prov, ctx);
+}
+
+static void kernel_dplane_process_tc_filter_read(struct zebra_dplane_provider *prov,
+						 struct zebra_dplane_ctx *ctx)
+{
+	kernel_read_tc_filters(ctx);
+	dplane_provider_enqueue_out_ctx(prov, ctx);
 }
 
 static void kernel_dplane_process_tc_qdisc_read(struct zebra_dplane_provider *prov,
@@ -8115,6 +8376,8 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 			kernel_dplane_process_neigh_read(prov, ctx);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_TC_QDISC_READ)
 			kernel_dplane_process_tc_qdisc_read(prov, ctx);
+		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_TC_FILTER_READ)
+			kernel_dplane_process_tc_filter_read(prov, ctx);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_INTF_SPEED_GET)
 			kernel_dplane_process_if_speed(prov, ctx);
 		else

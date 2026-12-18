@@ -103,17 +103,14 @@ ssize_t vrrp_pkt_adver_build(struct vrrp_pkt **pkt, struct ipaddr *src,
 			     uint16_t max_adver_int, uint8_t numip,
 			     struct ipaddr **ips, bool ipv4_ph)
 {
-	bool v6 = false;
-	size_t addrsz = 0;
+	/* the family of the instance, which may list no address */
+	bool v6 = IS_IPADDR_V6(src);
+	size_t addrsz = v6 ? sizeof(struct in6_addr) : sizeof(struct in_addr);
 
 	assert(version >= 2 && version <= 3);
-
-	if (numip > 0) {
-		v6 = IS_IPADDR_V6(ips[0]);
-		addrsz = IPADDRSZ(ips[0]);
-	}
-
 	assert(!(version == 2 && v6));
+	for (int i = 0; i < numip; i++)
+		assert(IS_IPADDR_V6(ips[i]) == v6);
 
 	size_t pktsize = VRRP_PKT_SIZE(v6 ? AF_INET6 : AF_INET, version, numip);
 
@@ -179,10 +176,9 @@ size_t vrrp_pkt_adver_dump(char *buf, size_t buflen, struct vrrp_pkt *pkt)
 	return rs;
 }
 
-ssize_t vrrp_pkt_parse_datagram(int family, int version, bool ipv4_ph,
-				struct msghdr *m, size_t read,
-				struct ipaddr *src, struct vrrp_pkt **pkt,
-				char *errmsg, size_t errmsg_len)
+ssize_t vrrp_pkt_parse_datagram(int family, int version, bool ipv4_ph, bool no_addrs,
+				struct msghdr *m, size_t read, struct ipaddr *src,
+				struct vrrp_pkt **pkt, char *errmsg, size_t errmsg_len)
 {
 	/* Source (MAC & IP), Dest (MAC & IP) TTL validation done by kernel */
 	size_t addrsz = (family == AF_INET) ? sizeof(struct in_addr)
@@ -265,6 +261,10 @@ ssize_t vrrp_pkt_parse_datagram(int family, int version, bool ipv4_ph,
 	/* Size check */
 	size_t minsize = (family == AF_INET) ? VRRP_MIN_PKT_SIZE_V4
 					     : VRRP_MIN_PKT_SIZE_V6;
+
+	/* RFC 9568 section 5.2.5: a count of 0 is ignored, but by no_addrs */
+	if (no_addrs)
+		minsize = VRRP_PKT_SIZE(family, 3, 0);
 	size_t maxsize = (family == AF_INET) ? VRRP_MAX_PKT_SIZE_V4
 					     : VRRP_MAX_PKT_SIZE_V6;
 	VRRP_PKT_VCHECK(pktsize >= minsize,
