@@ -51,9 +51,9 @@ DEBUGS = ("debug bgp neighbor-events", "debug bgp graceful-restart")
 BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 BGP_MODULE = "frr-bgp:bgp"
 
-# the lines a load sends bgpd (vtysh/vtysh_config.c, vtysh_read_file())
+# the lines a load sends bgpd (vtysh/vtysh_config.c, vtysh_read_load())
 AWAIT = "XFRR_await_configuration"
-LOCK = "configure terminal file-lock"
+CONFIGURE = "configure terminal"
 START = "XFRR_start_configuration"
 END = "XFRR_end_configuration"
 # a line of a load whose effect a test can see: it tells that the lines

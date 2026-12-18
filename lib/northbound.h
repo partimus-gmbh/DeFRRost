@@ -1505,20 +1505,6 @@ extern int nb_candidate_validate_modules(const struct nb_context *context,
 					 const struct nb_config_cbs *changes, char *errmsg,
 					 size_t errmsg_len);
 
-/*
- * One model at a time, for a validate_candidate hook: one and two are the
- * first nodes that hold something of one area (yang_dnode_first_set()) in
- * the models one_model and two_model, NULL where a model holds nothing of
- * it. When both hold something the tree is refused with a text that names
- * both models and both nodes.
- *
- * Returns:
- *    NB_OK when at most one of them holds something, NB_ERR_VALIDATION
- *    with errmsg set otherwise
- */
-extern int nb_one_model_check(const struct lyd_node *one, const char *one_model,
-			      const struct lyd_node *two, const char *two_model, const char *area,
-			      char *errmsg, size_t errmsg_len);
 
 /*
  * Validate a candidate configuration. Perform both YANG syntactic/semantic

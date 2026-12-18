@@ -353,7 +353,6 @@ Below are the XPATH prefixes for ``ripd`` as well the initialization of it's
 
     static const char *const ripd_config_xpaths[] = {
 	"/frr-filter:lib",
-	"/frr-host:host",
 	"/frr-system:system",
 	"/frr-interface:lib/interface",
 	"/frr-ripd:ripd",

@@ -38,47 +38,7 @@ CASES = [
     "schema: an algorithm of OpenSSL in a build without it",
 ]
 
-# the nodes of each side, in the order of the program's tables
-SYSTEM_HOST = [
-    "name",
-    "domain-name",
-    "allow-reserved-ranges",
-    "allow-reserved-ranges set to its default",
-]
-HOST_HOST = [
-    "allow-reserved-ranges",
-    "allow-reserved-ranges set to its default",
-]
-
-
-def pairs(area, one_model, one, two_model, two):
-    "The cases of the program's pair_cases()"
-    cases = []
-    for i in range(len(one) + len(two) - 1):
-        a = one[i] if i < len(one) else one[0]
-        b = two[0] if i < len(one) else two[i - len(one) + 1]
-        cases += [
-            "%s: %s's %s alone" % (area, one_model, a),
-            "%s: %s's %s alone" % (area, two_model, b),
-            "%s: %s's %s and %s's %s in one change"
-            % (area, one_model, a, two_model, b),
-            "%s: %s's %s, then %s's %s" % (area, one_model, a, two_model, b),
-            "%s: %s's %s, then %s's %s" % (area, two_model, b, one_model, a),
-            "%s: from %s's %s to %s's %s in one change"
-            % (area, one_model, a, two_model, b),
-            "%s: from %s's %s to %s's %s in one change"
-            % (area, two_model, b, one_model, a),
-        ]
-    return cases
-
-
-CASES += pairs("host", "frr-system", SYSTEM_HOST, "frr-host", HOST_HOST)
-
 CASES += [
-    "areas: frr-system's logging beside frr-host",
-    "areas: frr-key-chain beside frr-host",
-    "not counted: frr-system's containers written empty beside frr-host",
-    "not counted: the removal of frr-host's last setting beside frr-system",
     "lifetime: a send lifetime that ends before it starts",
     "lifetime: an accept lifetime that ends before it starts",
     "lifetime: an end before the start in another time zone",

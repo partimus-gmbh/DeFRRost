@@ -14,7 +14,9 @@
 #include "mgmtd/mgmt_ds.h"
 #include "mgmtd/mgmt_fe_adapter.h"
 #include "mgmtd/mgmt_history.h"
+#include "mgmtd/mgmt_load_rx.h"
 #include "mgmtd/mgmt_memory.h"
+#include "mgmtd/mgmt_stage_class.h"
 #include "mgmtd/mgmt_startup.h"
 
 struct debug mgmt_debug_be = { .conf = "debug mgmt backend",
@@ -98,14 +100,22 @@ void mgmt_terminate(void)
 	struct mgmt_owner_event event = { .type = MGMT_OWNER_TERMINATE };
 	struct mgmt_owner_answer answer;
 
+	/* a load or commit that ends below no longer completes it */
+	mgmt_startup_terminate();
+	/*
+	 * Each load ends once, its sender still there to hear it: refused up
+	 * to its commit's apply decision, accepted after it, its apply ended at
+	 * once. Every other commit past the decision ends the same way. Both
+	 * before mgmt_owner hears the end: what was decided is published.
+	 */
+	mgmt_load_rx_terminate();
+	mgmt_txn_end_applies();
 	/* nothing is admitted any more, the ends that come free what they held */
 	mgmt_ds_owner_step(&event, &answer, NULL);
-	mgmt_startup_terminate();
 	/*
 	 * The vtys close first, while the datastores, the frontend adapter of
 	 * their client and the transactions are there: a closing session puts
-	 * back and unlocks what it holds. A load it ends no longer completes
-	 * the startup configuration, which ended above.
+	 * back and unlocks what it holds.
 	 */
 	vty_terminate();
 	mgmt_be_client_destroy(mgmt_be_client);
@@ -114,5 +124,6 @@ void mgmt_terminate(void)
 	mgmt_be_adapter_destroy();
 	mgmt_history_destroy();
 	mgmt_ds_destroy();
+	mgmt_stage_class_fini();
 	keychain_terminate();
 }

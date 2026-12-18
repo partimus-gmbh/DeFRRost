@@ -16,11 +16,15 @@ vtysh_vtysh_SOURCES = \
 	vtysh/vtysh.c \
 	vtysh/vtysh_user.c \
 	vtysh/vtysh_config.c \
+	vtysh/vtysh_deliver.c \
+	vtysh/vtysh_load.c \
 	vtysh/vtysh_mdcli.c \
 	# end
 
 noinst_HEADERS += \
 	vtysh/vtysh.h \
+	vtysh/vtysh_deliver.h \
+	vtysh/vtysh_load.h \
 	vtysh/vtysh_mdcli.h \
 	vtysh/vtysh_user.h \
 	# end

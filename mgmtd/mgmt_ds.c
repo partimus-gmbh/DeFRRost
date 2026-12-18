@@ -166,13 +166,9 @@ static const char *const owner_events[MGMT_OWNER_EVENT_COUNT] = {
 	[MGMT_OWNER_COMMIT] = "COMMIT",
 	[MGMT_OWNER_PREPARED] = "PREPARED",
 	[MGMT_OWNER_END] = "END",
-	[MGMT_OWNER_LOAD_BEGIN] = "LOAD_BEGIN",
-	[MGMT_OWNER_TEXT_EMPTY] = "TEXT_EMPTY",
-	[MGMT_OWNER_LOAD_EXIT] = "LOAD_EXIT",
 	[MGMT_OWNER_SESSION_END] = "SESSION_END",
 	[MGMT_OWNER_INIT_BEGIN] = "INIT_BEGIN",
 	[MGMT_OWNER_INIT_END] = "INIT_END",
-	[MGMT_OWNER_READ_DONE] = "READ_DONE",
 	[MGMT_OWNER_TERMINATE] = "TERMINATE",
 	[MGMT_OWNER_CLEAN] = "CLEAN",
 };
@@ -210,13 +206,6 @@ void mgmt_ds_owner_step(const struct mgmt_owner_event *event, struct mgmt_owner_
 	}
 	/* a caller that asks for no effects gets none on the data */
 	assert(effects || !owner_data_effects(fx));
-	/*
-	 * The end of a load, wherever it comes from (its exit, the end of its
-	 * session, the end of the commit of an orphan's part, another load that
-	 * ends a failed one): the startup configuration hears it here, once.
-	 */
-	if (fx->load_ended)
-		mgmt_startup_load_end(fx->load_session, fx->load_complete);
 }
 
 void mgmt_ds_owner_apply(const struct mgmt_owner_effects *effects, struct nb_config *target,
@@ -253,28 +242,37 @@ bool mgmt_ds_md_candidate_may_differ(void)
 }
 
 /* A candidate that cannot be compared counts as different. */
+unsigned int mgmt_ds_candidate_differs(unsigned int engines)
+{
+	struct mgmt_owner_event clean = { .type = MGMT_OWNER_CLEAN };
+	struct mgmt_owner_answer answer;
+	struct lyd_node *run, *cand, *diff;
+	enum cli_engine engine;
+	unsigned int differ = 0;
+
+	FOREACH_CLI_ENGINE (engine) {
+		if (!(engines & owner.differ & CLI_ENGINE_BIT(engine)))
+			continue;
+		run = yang_dnode_dup_engine(running.root.cfg_root->dnode, engine);
+		cand = yang_dnode_dup_engine(candidate.root.cfg_root->dnode, engine);
+		diff = NULL;
+		if (lyd_diff_siblings(run, cand, 0, &diff) != LY_SUCCESS || diff)
+			differ |= CLI_ENGINE_BIT(engine);
+		else
+			clean.engines |= CLI_ENGINE_BIT(engine);
+		ly_err_clean(ly_native_ctx, NULL);
+		lyd_free_all(diff);
+		lyd_free_all(run);
+		lyd_free_all(cand);
+	}
+	if (clean.engines)
+		mgmt_ds_owner_step(&clean, &answer, NULL);
+	return differ;
+}
+
 bool mgmt_ds_md_candidate_differs(void)
 {
-	struct mgmt_owner_event clean = {
-		.type = MGMT_OWNER_CLEAN,
-		.engines = CLI_ENGINE_BIT(CLI_ENGINE_MD),
-	};
-	struct mgmt_owner_answer answer;
-	struct lyd_node *run, *cand, *diff = NULL;
-	bool differs;
-
-	if (!mgmt_ds_md_candidate_may_differ())
-		return false;
-	run = yang_dnode_dup_engine(running.root.cfg_root->dnode, CLI_ENGINE_MD);
-	cand = yang_dnode_dup_engine(candidate.root.cfg_root->dnode, CLI_ENGINE_MD);
-	differs = lyd_diff_siblings(run, cand, 0, &diff) != LY_SUCCESS || diff;
-	ly_err_clean(ly_native_ctx, NULL);
-	lyd_free_all(diff);
-	lyd_free_all(run);
-	lyd_free_all(cand);
-	if (!differs)
-		mgmt_ds_owner_step(&clean, &answer, NULL);
-	return differs;
+	return mgmt_ds_candidate_differs(CLI_ENGINE_BIT(CLI_ENGINE_MD)) != 0;
 }
 
 static enum mgmt_edit_kind edit_kind(enum nb_operation op)
@@ -333,6 +331,39 @@ enum mgmt_owner_ds mgmt_ds_owner_id(enum mgmt_ds_id ds_id)
 uint64_t mgmt_ds_holder(enum mgmt_ds_id ds_id, enum cli_engine engine)
 {
 	return owner.cell[MGMT_OWNER_CELL(mgmt_ds_owner_id(ds_id), engine)];
+}
+
+const char *mgmt_ds_holder_text(const struct mgmt_owner_answer *answer, char *buf, size_t size)
+{
+	const char *op;
+
+	switch (answer->holder) {
+	case MGMT_OWNER_HOLDER_SESSION:
+		snprintfrr(buf, size, "session %" PRIu64, answer->holder_id);
+		return buf;
+	case MGMT_OWNER_HOLDER_OP:
+		op = answer->holder_origin == MGMT_OWNER_LOAD ? "load" : "commit";
+		if (answer->holder_session)
+			snprintfrr(buf, size, "the %s txn-id %" PRIu64 " of session %" PRIu64, op,
+				   answer->holder_id, answer->holder_session);
+		else
+			snprintfrr(buf, size, "the %s txn-id %" PRIu64, op, answer->holder_id);
+		return buf;
+	case MGMT_OWNER_HOLDER_INIT:
+		return "mgmtd for the initial configuration of a backend";
+	case MGMT_OWNER_HOLDER_NONE:
+		break;
+	}
+	return NULL;
+}
+
+enum mgmt_ds_id mgmt_ds_holder_ds(const struct mgmt_owner_answer *answer, enum mgmt_ds_id dflt)
+{
+	if (answer->holder_cell >= MGMT_OWNER_CELLS)
+		return dflt;
+	return answer->holder_cell / MGMT_OWNER_ENGINE_COUNT == MGMT_OWNER_RUNNING
+		       ? MGMTD_DS_RUNNING
+		       : MGMTD_DS_CANDIDATE;
 }
 
 void mgmt_ds_set_config(struct mgmt_ds_ctx *ds_ctx, struct nb_config *config, bool updt_cmt_rec)
@@ -583,10 +614,6 @@ void mgmt_ds_status_write_one(struct vty *vty, struct mgmt_ds_ctx *ds_ctx)
 	init = ds_ctx->ds_id == MGMTD_DS_RUNNING && owner.init_readers;
 	FOREACH_CLI_ENGINE (engine) {
 		session_id = ds_ctx->config_ds ? mgmt_ds_holder(ds_ctx->ds_id, engine) : 0;
-		/* the load of a file reserves every part for its session */
-		if (ds_ctx->config_ds && !session_id && owner.load.phase != MGMT_OWNER_LOAD_NONE &&
-		    owner.load.phase != MGMT_OWNER_LOAD_FAILED)
-			session_id = owner.load.session;
 		vty_out(vty,
 			"    Locked: \t\t\t%s Session-ID: %" PRIu64 " Txn-ID: %" PRIu64
 			" Engine: %s\n",

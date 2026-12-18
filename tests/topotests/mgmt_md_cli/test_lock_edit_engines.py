@@ -11,10 +11,10 @@ Edits whose reach differs from the lock they hold.
   mgmtd locks the engine of the path and merges every sibling the data
   holds. While another session holds the model-driven candidate, the edit
   is refused whole and changes neither engine of the candidate.
-- A classic line batched with XFRR_start_configuration outside a file load,
-  while a native session holds the legacy candidate. The line is refused
-  and names the holder: it does not change the candidate the holder
-  commits next.
+- A classic line on mgmtd's vty, which commits each line at once, also
+  after XFRR_start_configuration, while a native session holds the legacy
+  candidate. The line is refused and names the holder: it does not change
+  the candidate the holder commits next.
 """
 
 import os
@@ -100,11 +100,11 @@ def test_legacy_path_edit_with_model_driven_sibling(tgen):
         reset(r1, [sid])
 
 
-def test_classic_batch_without_the_legacy_lock(tgen):
+def test_classic_line_without_the_legacy_lock(tgen):
     """A native session holds the legacy locks. A vtysh enters the
-    configuration mode without file-lock and batches a SID with
-    XFRR_start_configuration: the line is refused naming the holder, the
-    candidate does not take the SID, and the holder's commit does not
+    configuration mode and sends a SID after XFRR_start_configuration:
+    mgmtd commits the line at once, so it is refused naming the holder,
+    the candidate does not take the SID, and the holder's commit does not
     apply it."""
     r1 = tgen.gears["r1"]
     sid = "fcbb:bbbb:1:fe32::/64"
@@ -127,12 +127,12 @@ def test_classic_batch_without_the_legacy_lock(tgen):
         )
         batched = "".join(res[2:9])
         assert sid not in res[9], (
-            "batched lines without the legacy lock changed the candidate "
+            "lines without the legacy lock changed the candidate "
             "the native session holds:\n%s\n%s" % (batched, res[9])
         )
         lines = [line for line in batched.splitlines() if line.startswith("%")]
         refusals = [line for line in lines if "WARNING" not in line]
-        assert refusals, "the batched lines were not refused:\n" + batched
+        assert refusals, "the lines were not refused:\n" + batched
         assert (
             str(holder.session_id) in batched
         ), "the refusal does not name the holder %s:\n%s" % (holder.session_id, batched)

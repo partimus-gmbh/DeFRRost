@@ -15,14 +15,19 @@ applied after the file is processed.
 
 So:
 
-MGMTD matches zebra:
+vtysh -f gives mgmtd its share of a file as one load request, which commits
+whole or changes nothing: a top-level exit with lines behind it refuses the
+read, so mgmtd keeps what it had and vtysh fails, naming the line. Zebra
+gets its lines up to the exit as before. Redirected input goes line by line
+to both:
 
-one exit file:    ONE: vty -f file
-one exit redir:   ONE: vty < file
-early exit file:  ONE: vty -f file
-early exit redir: ONE: vty < file
-early end file:   ALL: vty -f file
-early end redir:  ONE: vty < file
+               mgmtd  zebra
+one exit file:    NONE   ONE: vty -f file
+one exit redir:   ONE    ONE: vty < file
+early exit file:  NONE   ONE: vty -f file
+early exit redir: ONE    ONE: vty < file
+early end file:   ALL    ALL: vty -f file
+early end redir:  ONE    ONE: vty < file
 
 Raw tests:
 
@@ -195,20 +200,32 @@ def test_mgmtd_startup(r1):
     assert result is None
 
 
+def load_refused(r1, path):
+    """vtysh -f of a file whose read an exit ends early: it fails and names
+    the exit's line. Returns its output."""
+    status, out, err = r1.cmd_status(f"vtysh -f {path}", warn=False)
+    output = out + err
+    print(output)
+    assert status != 0, f"vtysh -f took {path}:\n{output}"
+    assert "line 2: exit ends the read" in output, output
+    assert "mgmtd's share of" in output and "was not submitted" in output, output
+    return output
+
+
 def test_mgmtd_one_exit_file(r1, confdir, tempdir, logpath):
     global logbuf
 
     conf = "one-exit.conf"
-    step(f"load {conf} file with vtysh -f ")
-    output = r1.cmd_nostatus(f"vtysh -f {confdir / conf}")
+    step(f"load {conf} file with vtysh -f: mgmtd keeps what it had")
+    load_refused(r1, confdir / conf)
     logbuf = save_log_snippet(logpath, logbuf, tempdir / mapname(conf))
-    print(output)
 
-    result1 = check_map(r1, "20.1.0.0/24")
-    result2 = check_map(r1, "20.2.0.0/24")
+    # expected=False: the retry waits for the map to be missing, check_map says why
+    result1 = check_map(r1, "20.1.0.0/24", expected=False)
+    result2 = check_map(r1, "20.2.0.0/24", expected=False)
 
-    assert result1 is None, "vtysh -f didn't work before exit"
-    assert result2 is not None, "vtysh < worked after exit, unexpected"
+    assert result1 is not None, "vtysh -f committed the line before the exit"
+    assert result2 is not None, "vtysh -f committed the line after the exit"
 
 
 def test_mgmtd_one_exit_redir(r1, confdir, tempdir, logpath):
@@ -231,18 +248,13 @@ def test_mgmtd_early_exit_file(r1, confdir, tempdir, logpath):
     global logbuf
 
     conf = "early-exit.conf"
-    step(f"load {conf} file with vtysh -f ")
-    output = r1.cmd_nostatus(f"vtysh -f {confdir / conf}")
+    step(f"load {conf} file with vtysh -f: mgmtd keeps what it had")
+    load_refused(r1, confdir / conf)
     logbuf = save_log_snippet(logpath, logbuf, tempdir / mapname(conf))
-    print(output)
 
-    result1 = check_map(r1, "13.1.0.0/24")
-    result2 = check_map(r1, "13.2.0.0/24")
-    result3 = check_map(r1, "13.3.0.0/24")
-
-    assert result1 is None, "vtysh -f didn't work before exit"
-    assert result2 is not None, "vtysh -f worked after 1 exit, unexpected"
-    assert result3 is not None, "vtysh -f worked after 2 exit, unexpected"
+    for prefix in ("13.1.0.0/24", "13.2.0.0/24", "13.3.0.0/24"):
+        result = check_map(r1, prefix, expected=False)
+        assert result is not None, f"vtysh -f committed the map of {prefix} in {conf}"
 
 
 def test_mgmtd_early_exit_redir(r1, confdir, tempdir, logpath):

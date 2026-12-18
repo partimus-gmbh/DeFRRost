@@ -55,6 +55,8 @@ static int nb_cli_classic_commit(struct vty *vty)
 	char errmsg[BUFSIZ] = {0};
 	int ret;
 
+	/* staging edits its target only: the load commits it once */
+	assert(vty->type != VTY_STAGE);
 	context.client = NB_CLIENT_CLI;
 	ret = nb_candidate_commit(context, vty->candidate_config, errmsg, sizeof(errmsg));
 	switch (ret) {
@@ -181,6 +183,41 @@ void nb_cli_enqueue_change(struct vty *vty, const char *xpath,
 	change->value = value;
 }
 
+/*
+ * A failed edit primitive on a staging vty sets its sticky flag: the load
+ * refuses whatever the command's handler makes of the failure.
+ */
+static int nb_cli_stage_failed(struct vty *vty, int ret)
+{
+	if (vty->type == VTY_STAGE)
+		vty->stage_sticky = true;
+	return ret;
+}
+
+/*
+ * Staging: the command's changes go into the target the vty borrows, and
+ * that is all. No commit, no schedule, no batch.
+ */
+static int nb_cli_stage_edit(struct vty *vty, const char *xpath_base)
+{
+	bool error = false;
+	char buf[BUFSIZ];
+
+	if (vty->xpath_index > 0 &&
+	    !yang_dnode_exists(vty->candidate_config->dnode, VTY_CURR_XPATH)) {
+		vty_out(vty, "%% The object of this node is not in the configuration\n");
+		return nb_cli_stage_failed(vty, CMD_WARNING_CONFIG_FAILED);
+	}
+	nb_candidate_edit_config_changes(vty->candidate_config, vty->cfg_changes,
+					 darr_len(vty->cfg_changes), xpath_base, false, buf,
+					 sizeof(buf), &error);
+	if (error) {
+		vty_out(vty, "%s", buf);
+		return nb_cli_stage_failed(vty, CMD_WARNING_CONFIG_FAILED);
+	}
+	return CMD_SUCCESS;
+}
+
 static int nb_cli_apply_changes_internal(struct vty *vty,
 					 const char *xpath_base,
 					 bool clear_pending)
@@ -287,7 +324,10 @@ static int _nb_cli_apply_changes(struct vty *vty, const char *xpath_base, bool c
 			      xpath_base);
 
 	if (nb_cli_refuse_mgmtd_owned(vty, xpath_base_abs))
-		return CMD_WARNING_CONFIG_FAILED;
+		return nb_cli_stage_failed(vty, CMD_WARNING_CONFIG_FAILED);
+
+	if (vty->type == VTY_STAGE)
+		return nb_cli_stage_edit(vty, xpath_base_abs);
 
 	if (vty->type != VTY_FILE && nb_cli_apply_changes_mgmt_cb)
 		return nb_cli_apply_changes_mgmt_cb(vty, xpath_base_abs);
@@ -304,15 +344,20 @@ int nb_cli_apply_computed_changes(struct vty *vty, const char *xpath_base,
 	create_xpath_base_abs(vty, xpath_base_abs, sizeof(xpath_base_abs),
 			      xpath_base ? xpath_base : "");
 
-	if (vty->type != VTY_FILE && nb_cli_apply_computed_mgmt_cb)
+	if (vty->type != VTY_FILE && vty->type != VTY_STAGE && nb_cli_apply_computed_mgmt_cb)
 		return nb_cli_apply_computed_mgmt_cb(vty, xpath_base_abs, compute, arg);
 
 	/* no other writer shares this candidate while the command runs */
 	ret = compute(vty, arg);
-	if (ret != CMD_SUCCESS)
+	/* a no-op the command means is no failed edit */
+	if (ret == CMD_ERR_NOTHING_TODO)
 		return ret;
+	if (ret != CMD_SUCCESS)
+		return nb_cli_stage_failed(vty, ret);
 	if (nb_cli_refuse_mgmtd_owned(vty, xpath_base_abs))
-		return CMD_WARNING_CONFIG_FAILED;
+		return nb_cli_stage_failed(vty, CMD_WARNING_CONFIG_FAILED);
+	if (vty->type == VTY_STAGE)
+		return nb_cli_stage_edit(vty, xpath_base_abs);
 	return nb_cli_apply_changes_internal(vty, xpath_base_abs, false);
 }
 
@@ -375,6 +420,12 @@ int nb_cli_rpc(struct vty *vty, const char *xpath, struct lyd_node **output_p)
 	LY_ERR err;
 	int ret;
 	char errmsg[BUFSIZ] = {0};
+
+	/* an RPC acts at once: no line of a load does */
+	if (vty->type == VTY_STAGE) {
+		vty_out(vty, "%% An RPC has no place in a configuration load\n");
+		return nb_cli_stage_failed(vty, CMD_WARNING_CONFIG_FAILED);
+	}
 
 	nb_node = nb_node_find(xpath);
 	if (!nb_node) {

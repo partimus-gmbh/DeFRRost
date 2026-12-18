@@ -21,6 +21,7 @@ lib_libfrr_la_SOURCES = \
 	lib/buffer.c \
 	lib/checksum.c \
 	lib/command.c \
+	lib/config_load.c \
 	lib/command_graph.c \
 	lib/command_lex.l \
 	lib/command_match.c \
@@ -47,7 +48,6 @@ lib_libfrr_la_SOURCES = \
 	lib/grammar_sandbox.c \
 	lib/graph.c \
 	lib/hash.c \
-	lib/host_cli.c \
 	lib/host_nb.c \
 	lib/hook.c \
 	lib/id_alloc.c \
@@ -158,7 +158,6 @@ nodist_lib_libfrr_la_SOURCES = \
 	yang/frr-cli.yang.c \
 	yang/frr-defaults.yang.c \
 	yang/frr-filter.yang.c \
-	yang/frr-host.yang.c \
 	yang/frr-key-chain.yang.c \
 	yang/frr-interface.yang.c \
 	yang/frr-route-map.yang.c \
@@ -187,7 +186,6 @@ nodist_lib_libfrr_la_SOURCES = \
 clippy_scan += \
 	lib/libagentx.c \
 	lib/affinitymap_cli.c \
-	lib/host_cli.c \
 	lib/if.c \
 	lib/log_cli.c \
 	lib/log_vty.c \
@@ -218,6 +216,7 @@ nobase_pkginclude_HEADERS += \
 	lib/checksum.h \
 	lib/model_driven.h \
 	lib/command.h \
+	lib/config_load.h \
 	lib/command_graph.h \
 	lib/command_match.h \
 	lib/compiler.h \
