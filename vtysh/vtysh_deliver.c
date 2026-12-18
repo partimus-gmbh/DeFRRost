@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Where vtysh sends a configuration line, and the node context of the
- * recipient that takes it, without I/O (vtysh/vtysh_deliver.h).
+ * What vtysh writes to each connection of a daemon, what follows from the
+ * answer, and how a load or a configuration stops, without I/O
+ * (vtysh/vtysh_deliver.h).
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -9,63 +10,65 @@
 #include <zebra.h>
 
 #include "vtysh/vtysh_deliver.h"
+#include "vtysh/vtysh_load.h"
 
-unsigned int vtysh_deliver_targets(const struct vtysh_deliver_in *in)
+bool vtysh_conn_member(const struct vtysh_scope *scope, const struct vtysh_conn *c)
 {
-	return in->mask & ~in->excluded & ~in->capture & in->at_start & ~in->replaced;
+	return false;
 }
 
-void vtysh_deliver_decide(const struct vtysh_deliver_in *in, struct vtysh_deliver_out *out)
+void vtysh_send_plan(const struct vtysh_scope *scope, const struct vtysh_conn *c,
+		     enum vtysh_send_kind kind, struct vtysh_send_plan *plan)
 {
-	unsigned int eligible = in->mask & ~in->excluded;
-	unsigned int connect = eligible & ~in->capture;
+	memset(plan, 0, sizeof(*plan));
+}
 
+void vtysh_send_done(const struct vtysh_scope *scope, const struct vtysh_conn *c,
+		     enum vtysh_send_kind kind, const struct vtysh_send_plan *plan, bool retried,
+		     enum vtysh_send_result result, struct vtysh_send_done *done)
+{
+	memset(done, 0, sizeof(*done));
+}
+
+bool vtysh_send_next(enum vtysh_deliver_executor executor, enum vtysh_send_kind kind,
+		     enum vtysh_send_outcome outcome, enum vtysh_send_result result)
+{
+	return true;
+}
+
+void vtysh_line_add(struct vtysh_line_in *in, unsigned int bit, const struct vtysh_send_plan *plan,
+		    enum vtysh_send_outcome outcome, enum vtysh_send_result result)
+{
+}
+
+void vtysh_line_decide(const struct vtysh_line_in *in, struct vtysh_line_out *out)
+{
 	memset(out, 0, sizeof(*out));
-	out->match_mask = in->mask;
-	out->skip_excluded = in->mask & in->excluded;
-	out->capture = eligible & in->capture;
-	/* not running at the stage's start, as an absent daemon today */
-	out->skip_absent = connect & ~in->at_start;
-	/* a reconnected recipient is a new vty, in another node */
-	out->fail = connect & in->at_start & (~in->now | in->replaced);
-	out->deliver = connect & in->at_start & in->now & ~in->replaced;
-	/*
-	 * A line only excluded recipients take succeeds, vtysh's node follows
-	 * it. One whose recipients are all not running has nobody: it fails.
-	 */
-	out->no_recipient = eligible && !(eligible & ~out->skip_absent);
-	out->ok = !out->fail && !out->no_recipient;
-	out->local_handler = out->ok;
 }
 
-unsigned int vtysh_deliver_stage_recipients(unsigned int at_start, unsigned int excluded)
+enum vtysh_stop_action vtysh_stop_conn(const struct vtysh_conn *c, bool load_ends)
 {
-	return at_start & ~excluded;
+	return VTYSH_STOP_KEEP;
 }
 
-bool vtysh_deliver_conn_target(const struct vtysh_deliver_conn *conn)
+enum vtysh_stop_action vtysh_stop_end_done(enum vtysh_send_result result)
 {
-	return conn->gen_start && conn->gen_now == conn->gen_start;
+	return VTYSH_STOP_KEEP;
 }
 
-void vtysh_deliver_connections(const struct vtysh_deliver_conn *conn, unsigned int n,
-			       unsigned int bit, struct vtysh_deliver_in *in)
+int vtysh_command_stopped(int status, bool stopped, int *node)
 {
-	bool any = false, all = true;
+	return status;
+}
 
-	for (unsigned int i = 0; i < n; i++) {
-		if (!conn[i].gen_start)
-			continue;
-		any = true;
-		if (conn[i].gen_now && conn[i].gen_now != conn[i].gen_start)
-			in->replaced |= bit;
-		if (!vtysh_deliver_conn_target(&conn[i]) || !conn[i].written)
-			all = false;
-	}
-	if (any)
-		in->at_start |= bit;
-	if (any && all)
-		in->now |= bit;
+bool vtysh_configure_again(int status, bool stopped, unsigned int tries)
+{
+	return false;
+}
+
+bool vtysh_save_whole(unsigned int excluded, unsigned int unreachable)
+{
+	return true;
 }
 
 static bool config_node(enum node_type node)

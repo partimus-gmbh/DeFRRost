@@ -1,29 +1,34 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Where vtysh sends a configuration line, and the node context of the
- * recipient that takes it, without I/O.
+ * What vtysh writes to each connection of a daemon, what follows from the
+ * answer, and how a load or a configuration stops, without I/O.
  *
- * vtysh_deliver_decide(): a line goes to the recipients its command's mask
- * names, less those the stage excludes (reload's text stage leaves out
- * mgmtd, whose share it replaced already, a forked child the daemons of its
- * siblings). A recipient whose lines are captured (mgmtd's share of a load)
- * gets them into the capture instead of its connection. A recipient that
- * was not connected at the stage's start is skipped and named. One that
- * was and is gone, was replaced by a new connection (a reconnect starts a
- * new vty, in another node) or refused the write fails the line. A line
- * that no recipient can take, since all it names are not running, fails.
- * The file reader and `-c` decide alike, and the mask the command matched
- * with never changes.
+ * A line goes to the connections of the daemons its command names, as it
+ * is: vtysh writes no `exit` of its own, each daemon walks up from its own
+ * node to the node the line matches in (cmd_execute_command()). Nothing is
+ * written to a daemon this vtysh leaves out.
  *
- * vtysh_deliver_context(): vtysh walks up to a parent node for a line that
- * matches there and leaves the nodes it walks out of, but a recipient that
- * does not take the line stays where it was. vtysh tracks the node each
- * recipient is in and, before each of its lines, writes it an `exit` per
- * node until it is in the node the line matched in; at the end until
- * CONFIG_NODE. An `exit` takes a recipient to the registered parent of its
- * node (cmd_exit()), wherever the node was entered from: a node entered
- * inside another one replaces the context. A match node the recipient's
- * node does not lie in refuses the input.
+ * A load (the file reader, from its first marker to its end) and a
+ * configuration (configure to end) fix their recipients: the connections
+ * open when the load began, and those that took configure. A recipient
+ * that is lost, or connected again (a new vty, in another node, outside
+ * the configuration), stops the load and the configuration: nothing more
+ * of them is written. A connection that was not open then is absent: it
+ * gets nothing, and vtysh never connects it inside them.
+ *
+ * Outside them a lost connection is made again quietly, and a command is
+ * written once more only when nothing of it had been written: an answer
+ * that breaks off is the failure of that command, never asked again.
+ *
+ * The stop: a connection that got a marker of the load holds state the
+ * load armed (ospfd sends no Hello, bgpd holds its configuration) that
+ * only the end marker takes back, which also asks for the commit, or the
+ * close of the connection: it is closed. A recipient of the configuration
+ * gets end, and is closed when it does not take it.
+ *
+ * vtysh_deliver_context(): the node context of mgmtd's share of the text
+ * as vtysh's parser follows it: the exits of the text before a line that
+ * matched in a parent node, the node after it, and the exits at its end.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -39,82 +44,183 @@
 extern "C" {
 #endif
 
-/* ------------------------------------------------------------------ */
-/* Delivery of a line                                                  */
-/* ------------------------------------------------------------------ */
-
 enum vtysh_deliver_executor {
-	VTYSH_DELIVER_FILE,    /* the file reader (-b, -f, reload's text stage) */
-	VTYSH_DELIVER_COMMAND, /* -c */
+	VTYSH_DELIVER_FILE,    /* the file reader (-b, -f, copy) */
+	VTYSH_DELIVER_COMMAND, /* -c and the interactive shell */
 	VTYSH_DELIVER_EXECUTOR_COUNT,
 };
 
-enum vtysh_deliver_kind {
-	VTYSH_DELIVER_HEADER, /* enters a node others share (interface, vrf) */
-	VTYSH_DELIVER_CHILD,  /* a line inside a node */
-	VTYSH_DELIVER_EXIT,
-	VTYSH_DELIVER_PLAIN,
-	VTYSH_DELIVER_KIND_COUNT,
+enum vtysh_send_kind {
+	VTYSH_SEND_LINE,       /* a line of the input or a command */
+	VTYSH_SEND_CONFIGURE,  /* enters the configuration */
+	VTYSH_SEND_END,	       /* leaves it */
+	VTYSH_SEND_MARKER,     /* a marker of a load that arms state in the daemon */
+	VTYSH_SEND_MARKER_END, /* the end marker: takes that state back, asks for the commit */
+	VTYSH_SEND_QUERY,      /* asks for output (show running-config, the section) */
+	VTYSH_SEND_KIND_COUNT,
 };
 
-/*
- * Sets of recipients are bits, as the daemon masks of vtysh's commands. A
- * daemon with several connections (instances) is replaced or gone when one
- * of the connections it had at the stage's start is.
- */
-struct vtysh_deliver_in {
-	unsigned int mask;     /* the recipients the command names */
-	unsigned int excluded; /* the recipients the stage leaves out */
-	unsigned int capture;  /* the recipients whose lines go into the load */
-	unsigned int at_start; /* connected at the stage's start */
-	unsigned int replaced; /* reconnected since: not the recipient of the start */
-	unsigned int now;      /* still connected, its write succeeded */
+/* Where vtysh is when it writes. */
+struct vtysh_scope {
+	bool load;   /* a load runs */
+	bool config; /* a configuration is open */
+};
+
+/* A connection as a write finds it. */
+struct vtysh_conn {
+	bool excluded;	    /* this vtysh leaves the daemon out: nothing is written to it */
+	bool load_member;   /* open when the running load began */
+	bool cfg_member;    /* took the open configuration's configure */
+	bool remade;	    /* open, but connected again since it became a member */
+	bool armed;	    /* got a marker of the running load, not its end marker */
+	bool open;	    /* the connection is open */
+	bool can_reconnect; /* closed after it was open, and may be made again */
+};
+
+/* One of the load's or the configuration's recipients: bound to it. */
+extern bool vtysh_conn_member(const struct vtysh_scope *scope, const struct vtysh_conn *c);
+
+enum vtysh_send_action {
+	VTYSH_SEND_SKIP_EXCLUDED,
+	VTYSH_SEND_SKIP_ABSENT, /* not open, or not one of the running load's or configuration's */
+	VTYSH_SEND_WRITE,
+	VTYSH_SEND_STOP, /* a recipient is lost or remade: the load and the configuration stop */
+	VTYSH_SEND_ACTION_COUNT,
+};
+
+struct vtysh_send_plan {
+	enum vtysh_send_action action;
+	bool connect; /* WRITE: make the lost connection again first */
+	bool retry; /* WRITE: when nothing of it was written, connect again and write once more */
+};
+
+extern void vtysh_send_plan(const struct vtysh_scope *scope, const struct vtysh_conn *c,
+			    enum vtysh_send_kind kind, struct vtysh_send_plan *plan);
+
+enum vtysh_send_result {
+	VTYSH_SENT_TAKEN,	   /* CMD_SUCCESS */
+	VTYSH_SENT_WARNING,	   /* CMD_WARNING */
+	VTYSH_SENT_REFUSED,	   /* an error */
+	VTYSH_SENT_OTHER_INSTANCE, /* CMD_NOT_MY_INSTANCE */
+	VTYSH_SENT_NOTHING,	   /* nothing of it reached the socket: the connection is closed */
+	VTYSH_SENT_PART,	   /* only a part reached it: the connection is closed */
+	VTYSH_SENT_ANSWER_LOST,	   /* written, the answer broke off: the connection is closed */
+	VTYSH_SENT_RESULT_COUNT,
+};
+
+enum vtysh_send_outcome {
+	VTYSH_SENT_TOOK,
+	VTYSH_SENT_DID_NOT_TAKE, /* it answered, not with success */
+	VTYSH_SENT_NOT_ITS,	 /* another instance's line */
+	VTYSH_SENT_GONE,	 /* outside a load and a configuration, nothing written: absent */
+	VTYSH_SENT_BROKE,	 /* outside them, the command was written: it fails, never again */
+	VTYSH_SENT_ENDS,	 /* a recipient lost: the load and the configuration stop */
+	VTYSH_SENT_OUTCOME_COUNT,
+};
+
+/* What a write leaves behind. retried: the write was the plan's retry. */
+struct vtysh_send_done {
+	enum vtysh_send_outcome outcome;
+	bool retry;	 /* connect again and write once more (the plan allowed it) */
+	bool cfg_member; /* the connection is a recipient of the configuration now */
+	bool armed;	 /* it holds state of the load now */
+};
+
+extern void vtysh_send_done(const struct vtysh_scope *scope, const struct vtysh_conn *c,
+			    enum vtysh_send_kind kind, const struct vtysh_send_plan *plan,
+			    bool retried, enum vtysh_send_result result,
+			    struct vtysh_send_done *done);
+
+/* Whether the line goes on to the next connection after this outcome */
+extern bool vtysh_send_next(enum vtysh_deliver_executor executor, enum vtysh_send_kind kind,
+			    enum vtysh_send_outcome outcome, enum vtysh_send_result result);
+
+/* A line's sends to the daemons of its mask, one bit per daemon. */
+struct vtysh_line_in {
 	enum vtysh_deliver_executor executor;
-	enum vtysh_deliver_kind kind;
+	enum vtysh_send_kind kind;
+	bool sole;	    /* the command names one daemon */
+	bool last_answered; /* the last daemon written to answered other than CMD_SUCCESS */
+	unsigned int mask;  /* the daemons the command names */
+	unsigned int excluded;
+	unsigned int absent;  /* a connection was absent, or gone outside a load */
+	unsigned int written; /* a connection answered */
+	unsigned int took;
+	unsigned int refused;
+	unsigned int warned;
+	unsigned int other; /* another instance's */
+	unsigned int broke;
+	unsigned int ends;
 };
 
-struct vtysh_deliver_out {
-	unsigned int deliver;	    /* written to its connection */
-	unsigned int capture;	    /* written into the load */
-	unsigned int skip_excluded; /* left out by the stage: no line, no marker */
-	unsigned int skip_absent;   /* not connected at the stage's start: skipped, named */
-	unsigned int fail;	    /* gone or replaced since the stage's start: the line fails */
-	unsigned int match_mask;    /* the mask the command matched with */
-	bool no_recipient;	    /* all it names are not running: the line fails */
-	bool ok;		    /* the line succeeded */
-	bool local_handler;	    /* vtysh's own handler runs: its node follows the line */
+extern void vtysh_line_add(struct vtysh_line_in *in, unsigned int bit,
+			   const struct vtysh_send_plan *plan, enum vtysh_send_outcome outcome,
+			   enum vtysh_send_result result);
+
+enum vtysh_line_verdict {
+	VTYSH_LINE_OK,
+	VTYSH_LINE_WARNING,	/* a daemon answered CMD_WARNING */
+	VTYSH_LINE_REFUSED,	/* a daemon answered an error */
+	VTYSH_LINE_NO_INSTANCE, /* a daemon's instances all answered another instance's */
+	VTYSH_LINE_BROKE,	/* a daemon's answer broke off */
+	VTYSH_LINE_NO_DAEMON,	/* -c: the only daemon it names has no connection */
+	VTYSH_LINE_ENDS,	/* a recipient lost: the load and the configuration stop */
+	VTYSH_LINE_VERDICT_COUNT,
 };
+
+struct vtysh_line_out {
+	enum vtysh_line_verdict verdict;
+	bool failed;		  /* the line fails the input */
+	bool handler;		  /* vtysh's own handler runs */
+	bool undo;		  /* configure: those that took it get end */
+	unsigned int absent;	  /* daemons not running: skipped, named by the file reader */
+	unsigned int no_instance; /* daemons none of whose instances took it, named */
+};
+
+extern void vtysh_line_decide(const struct vtysh_line_in *in, struct vtysh_line_out *out);
 
 /*
- * One connection of a daemon: its generation (counted at each connect, 0
- * for none) at the stage's start and now, and whether the line's write to
- * it succeeded.
+ * The stop of a configuration, and of a load when load_ends: what a
+ * connection gets. The end marker is never sent after a stop: it asks for
+ * the commit.
  */
-struct vtysh_deliver_conn {
-	unsigned int gen_start;
-	unsigned int gen_now;
-	bool written;
+enum vtysh_stop_action {
+	VTYSH_STOP_KEEP, /* nothing of the stop is its */
+	VTYSH_STOP_END,	 /* a recipient of the configuration: end */
+	VTYSH_STOP_ABANDON, /* close the connection: the daemon drops the load and the configuration */
+	VTYSH_STOP_ACTION_COUNT,
 };
 
-/* The line is written to the connection: the very one of the stage's start */
-extern bool vtysh_deliver_conn_target(const struct vtysh_deliver_conn *conn);
+extern enum vtysh_stop_action vtysh_stop_conn(const struct vtysh_conn *c, bool load_ends);
 
-/* A daemon's n connections folded into its bit of at_start, replaced and now */
-extern void vtysh_deliver_connections(const struct vtysh_deliver_conn *conn, unsigned int n,
-				      unsigned int bit, struct vtysh_deliver_in *in);
+/* After the end of a stop: a recipient that did not take it is closed */
+extern enum vtysh_stop_action vtysh_stop_end_done(enum vtysh_send_result result);
 
-/* The recipients to write the line to, before the outcome is known */
-extern unsigned int vtysh_deliver_targets(const struct vtysh_deliver_in *in);
+/*
+ * The executor after a command whose sends stopped the configuration: its
+ * status is CMD_WARNING_CONFIG_FAILED, whatever a handler that collected
+ * answers returned, and vtysh's node is left for ENABLE_NODE, also where a
+ * `do` would put the configuration node back. node: vtysh's node after the
+ * command.
+ */
+extern int vtysh_command_stopped(int status, bool stopped, int *node);
 
-/* The outcome, with now holding the writes' results */
-extern void vtysh_deliver_decide(const struct vtysh_deliver_in *in, struct vtysh_deliver_out *out);
+/*
+ * The file reader's configure, refused with status by a daemon while
+ * nobody was lost (lock contention in mgmtd answers
+ * CMD_WARNING_CONFIG_FAILED): whether to send it again after
+ * VTYSH_LOAD_BUSY_RETRY_MS. tries: the configures sent so far. At
+ * VTYSH_LOAD_BUSY_BOUND the load fails.
+ */
+extern bool vtysh_configure_again(int status, bool stopped, unsigned int tries);
 
-/* The recipients that get the stage's configure fan-out and markers */
-extern unsigned int vtysh_deliver_stage_recipients(unsigned int at_start, unsigned int excluded);
-
-/* ------------------------------------------------------------------ */
-/* The node context of a recipient                                     */
-/* ------------------------------------------------------------------ */
+/*
+ * An integrated save writes the configuration of every daemon: a vtysh
+ * that leaves daemons out (excluded) or reaches only some or none of
+ * them (unreachable: outside -d, a dry run) does not save. A display may
+ * be partial.
+ */
+extern bool vtysh_save_whole(unsigned int excluded, unsigned int unreachable);
 
 enum vtysh_node_effect {
 	VTYSH_NODE_STAYS,
@@ -128,11 +234,11 @@ enum vtysh_node_effect {
  * node type, NODE_TYPE_MAX entries; a node's chain of parents ends in
  * CONFIG_NODE.
  *
- * Before a line of the recipient in node at that matched in node match:
- * the exits to write first, and the recipient's node after the line.
- * false: the input is refused (match is not at or above at, the line
- * leaves CONFIG_NODE, or it enters a node that is no configuration node or
- * whose parents do not end in CONFIG_NODE).
+ * Before a line in node at of the text that matched in node match: the
+ * exits the text needs first, and the node after the line. false: the
+ * input is refused (match is not at or above at, the line leaves
+ * CONFIG_NODE, or it enters a node that is no configuration node or whose
+ * parents do not end in CONFIG_NODE).
  */
 extern bool vtysh_deliver_context(const enum node_type *parent, enum node_type at,
 				  enum node_type match, enum vtysh_node_effect effect,

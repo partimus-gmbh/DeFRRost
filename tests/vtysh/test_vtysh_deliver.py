@@ -10,27 +10,55 @@ class TestVtyshDeliver(frrtest.TestMultiOut):
 
 
 # The checks of test_vtysh_deliver.c, in the order the program prints them.
-DELIVERY = [
-    "the delivery as the table says",
-    "an excluded recipient gets no line and no marker",
-    "a line only excluded recipients take succeeds and runs the local handler",
-    "both executors decide alike",
-    "the matching mask never changes",
-    "each recipient of the mask has one outcome, none outside it",
-    "a recipient gone since the start fails the line",
-    "the line kind changes nothing",
-    "a recipient absent at the start is skipped and named, never failed",
-    "a recipient replaced since the start fails the line and gets no write",
-    "a line no running recipient can take fails",
-    "the line is written to the recipients of the start that are still there only",
+SEND = [
+    "the plan and the outcome as the table says",
+    "an excluded daemon gets no write and no connect",
+    "inside a load or a configuration nobody is connected or written again",
+    "a recipient lost or connected again stops the load and the configuration",
+    "a connection that is not a recipient of the running load or configuration gets nothing",
+    "outside them a lost connection is made again quietly",
+    "a command is written again only when nothing of it was written",
+    "a command is written again at most once",
+    "outside them an answer that broke off fails the command",
+    "a closed connection holds no configuration and nothing of a load",
+    "configure taken makes a recipient, end leaves, a marker arms, the end marker disarms",
 ]
 
-CONNECTIONS = [
-    "the daemon's bits as its connections say",
-    "one instance gone fails the daemon while another is there",
-    "a connection reconnected since the start is a replaced recipient",
-    "a line is written to the connections of the start only",
-    "a connection that came up after the start gets nothing",
+LINE = [
+    "the verdict as the table says",
+    "a line goes on to the next daemon as upstream's executor does",
+    "a line a recipient was lost at stops the load and the configuration",
+    "an answer that broke off fails the line",
+    "-c fails a command whose only daemon has no connection",
+    "a line only excluded daemons take succeeds",
+    "an absent daemon is named, it never fails the line on its own",
+    "vtysh's own handler runs as upstream's executor says",
+    "a configure not taken by all is taken back",
+]
+
+STOP = [
+    "a connection the load armed is closed when the load ends",
+    "a recipient of the configuration gets end",
+    "a recipient that does not take the end is closed",
+    "a closed or remade connection gets nothing",
+    "a connection outside the configuration and the load's state gets nothing",
+    "a configure taken back while the load goes on leaves its markers",
+    "a stopped command fails, whatever its handler returned",
+    "after a stop vtysh is out of the configuration, also after a do",
+    "a command without a stop keeps its status and node",
+    "configure is sent again on contention only, nobody lost, within the bound",
+    "a save is whole only when no daemon is left out",
+]
+
+LOADS = [
+    "a daemon lost at configure in a copy leaves no daemon armed",
+    "a configure refused up to the bound fails the load and leaves no daemon armed",
+    "a daemon lost between the load's start and configure stops it",
+    "a daemon not running when the load began is absent",
+    "an answer that broke off is not asked again",
+    "a command nothing of which was written goes once more",
+    "a loss in a do inside a configuration stays a stop",
+    "the end of a load disarms and closes nobody",
 ]
 
 CONTEXT = [
@@ -51,10 +79,14 @@ SEQUENCES = [
     "a key chain entered from a key chain",
 ]
 
-for check in DELIVERY:
-    TestVtyshDeliver.okfail("delivery, %s: " % check)
-for check in CONNECTIONS:
-    TestVtyshDeliver.okfail("connections, %s: " % check)
+for check in SEND:
+    TestVtyshDeliver.okfail("send, %s: " % check)
+for check in LINE:
+    TestVtyshDeliver.okfail("line, %s: " % check)
+for check in STOP:
+    TestVtyshDeliver.okfail("stop, %s: " % check)
+for seq in LOADS:
+    TestVtyshDeliver.okfail("load %s: " % seq)
 for check in CONTEXT:
     TestVtyshDeliver.okfail("node context, %s: " % check)
 for seq in SEQUENCES:
