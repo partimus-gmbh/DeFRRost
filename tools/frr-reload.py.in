@@ -379,12 +379,22 @@ def said_lines(text):
     return [line.strip() for line in (text or "").splitlines() if line.strip()]
 
 
+ReadState = namedtuple("ReadState", ["delta"])
+ReadState.__doc__ = """What the read stage hands to the stages after it.
+delta is the (lines to add, lines to delete) of the file's text against
+running before the replace: the first pass of the text stage applies it to
+every daemon but mgmtd. Taken after the replace, a line that mgmtd and
+another daemon both take would show as present once mgmtd prints it, and
+the other daemon would never get it."""
+
 ReloadEffects = namedtuple(
     "ReloadEffects",
     ["read", "replace", "poll", "now", "sleep", "text", "write", "say"],
 )
 ReloadEffects.__doc__ = """What a reload does to the routers and the files.
-read(), text() and write() run their stage and give its (result, names).
+read() runs its stage and gives its (result, names, ReadState), the state
+None when the result is not ok. text(state) runs its stage with the read's
+ReadState, write() runs its stage, both give its (result, names).
 replace() loads mgmtd's share of the file and gives vtysh's (exit code,
 output), the code None when vtysh gave none. poll(), now() and sleep() are
 those of wait_backends_in_sync(). say(message) tells how the reload ended."""
@@ -397,11 +407,12 @@ def run_reload(effects, stages=RELOAD_STAGES):
     when every decision before it lets it run. Nothing undoes what an
     earlier stage did: a replace stays when a later stage fails."""
     runs = {STAGE_TEXT: True, STAGE_WRITE: True}
+    read = None
     for stage in stages:
         if not runs.get(stage, True):
             continue
         if stage == STAGE_READ:
-            result, names = effects.read()
+            result, names, read = effects.read()
         elif stage == STAGE_REPLACE:
             code, output = effects.replace()
             result = replace_result(code)
@@ -411,7 +422,7 @@ def run_reload(effects, stages=RELOAD_STAGES):
                 effects.poll, effects.now, effects.sleep
             )
         elif stage == STAGE_TEXT:
-            result, names = effects.text()
+            result, names = effects.text(read)
         elif stage == STAGE_WRITE:
             result, names = effects.write()
         else:
@@ -2705,10 +2716,15 @@ def exec_delete_lines(vtysh, rundir, entries):
     return exec_success
 
 
-def apply_text(vtysh, deliver, args, newconf):
+def apply_text(vtysh, deliver, args, newconf, delta):
     """Make running the text of newconf: two passes of deletes and adds,
-    read through vtysh and sent through deliver (a Vtysh with the
-    text_delivery() options). A part that fails does not stop the parts
+    sent through deliver (a Vtysh with the text_delivery() options). The
+    first pass applies delta, the (lines to add, lines to delete) of newconf
+    against running before mgmtd's share was replaced. The second pass
+    compares newconf with running read through vtysh after the first, and
+    adds what it finds missing and the adds of the first pass again: a line
+    only mgmtd takes finds no recipient and changes nothing, which is right
+    as the replace applied it. A part that fails does not stop the parts
     after it. What failed and was not recovered, in order: each part and
     what vtysh said of it, [] when every part succeeded. A failure of vtysh
     that no part handles, or of a file of the run, raises (VtyshException,
@@ -2761,11 +2777,13 @@ def apply_text(vtysh, deliver, args, newconf):
     lines_to_add_first_pass = []
 
     for x in range(2):
-        running = load_running(vtysh, args)
-        log.debug(f"Running Frr Config (Pass #{x})\n{running.get_lines()}")
-
         t0 = time.monotonic()
-        lines_to_add, lines_to_del = compare_context_objects(newconf, running)
+        if x == 0:
+            lines_to_add, lines_to_del = list(delta[0]), list(delta[1])
+        else:
+            running = load_running(vtysh, args)
+            log.debug(f"Running Frr Config (Pass #{x})\n{running.get_lines()}")
+            lines_to_add, lines_to_del = compare_context_objects(newconf, running)
         timing_print(
             "pass %d compare_context_objects: %.3fs (add=%d del=%d)"
             % (x, time.monotonic() - t0, len(lines_to_add), len(lines_to_del))
@@ -2950,10 +2968,10 @@ def run_reload_of_file(vtysh, args):
         # reload would change running, not the backend.
         result, names = sync_result(parse_backend_sync(status()))
         if result != RESULT_OK:
-            return result, names
+            return result, names, None
         try:
             if not vtysh.is_config_available():
-                return RESULT_FAILED, ["the configuration is locked"]
+                return RESULT_FAILED, ["the configuration is locked"], None
             fd, state["copy"] = tempfile.mkstemp(
                 prefix="reload-file-", suffix=".conf", dir=args.rundir
             )
@@ -2961,20 +2979,22 @@ def run_reload_of_file(vtysh, args):
                 out.write(src.read())
             newconf = Config(vtysh)
             load_config("new configuration", newconf.load_from_file, state["copy"])
+            running = load_running(vtysh, args)
+            delta = compare_context_objects(newconf, running)
         except (VtyshException, OSError) as e:
-            return RESULT_FAILED, said_lines(str(e))
+            return RESULT_FAILED, said_lines(str(e)), None
         state["newconf"] = newconf
-        return RESULT_OK, []
+        return RESULT_OK, [], ReadState(delta=delta)
 
     def replace():
         code, output = vtysh.run_file([VTYSH_LOAD_MGMTD_REPLACE], state["copy"])
         log.info("vtysh %s exited with %s:\n%s", VTYSH_LOAD_MGMTD_REPLACE, code, output)
         return code, output
 
-    def text():
+    def text(read):
         deliver = vtysh.with_options(text_delivery(args.daemon))
         try:
-            failed = apply_text(vtysh, deliver, args, state["newconf"])
+            failed = apply_text(vtysh, deliver, args, state["newconf"], read.delta)
         except (VtyshException, OSError) as e:
             return RESULT_FAILED, said_lines(str(e))
         return (RESULT_FAILED, failed) if failed else (RESULT_OK, [])
