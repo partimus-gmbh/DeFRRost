@@ -44,7 +44,8 @@ RELEASE_VALIDATE = "mgmt backend test release-validate"
 
 # The client inside the router's namespaces. argv[1]: the frames as JSON,
 # argv[2]: "read" to read every answer, "close" to close after the last
-# frame. Prints a JSON list of [frame, code, output] per answered frame.
+# frame, "wait" to read every answer and close only when stdin ends. Prints
+# a JSON list of [frame, code, output] per answered frame.
 CLIENT = r"""
 import json, socket, sys
 
@@ -70,8 +71,10 @@ for i, frame in enumerate(frames):
         break
     code, text = answer(sock)
     out.append([frame, code, text])
+print(json.dumps(out), flush=True)
+if sys.argv[2] == "wait":
+    sys.stdin.read()
 sock.close()
-print(json.dumps(out))
 """
 
 
