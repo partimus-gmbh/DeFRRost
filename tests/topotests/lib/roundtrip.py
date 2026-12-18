@@ -32,6 +32,7 @@ TEST_NAME = "test_config_roundtrip"
 RESULT_OK = "committed, unchanged, equal"
 UNAVAILABLE = "the replace is not available"
 NO_FIRST_LOAD = "no first load"
+EXPLICIT_DEFAULTS = "committed, values equal, explicit defaults differ"
 PATH_CAP = 50
 DETAIL_CAP = 1000
 QUIET_BOUND = 60
@@ -310,7 +311,7 @@ def replace_unavailable(output):
     return "unrecognized option" in output or "invalid option" in output
 
 
-def decide(status, output, equal):
+def decide(status, output, equal, values_equal=None):
     """The result of a router from the exit status and output of the replace
     and whether running is the same after it (None: not read after)."""
     if replace_unavailable(output):
@@ -502,7 +503,7 @@ def report_rows(modules):
     return rows
 
 
-def distinct_paths(modules):
+def distinct_paths(modules, explicit_defaults=False):
     """Each difference by its place in the schema (kind and path without
     predicates) with the number of routers that have it, most first."""
     routers = {}

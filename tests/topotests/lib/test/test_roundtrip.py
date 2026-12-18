@@ -429,6 +429,9 @@ class FakeRouter:
         self.running_text = running_text
         self.files = {}
         self.cmds = []
+        # leaves that hold their schema default: the trimmed copy drops them
+        self.defaults = set()
+        self.trim_status = 0
 
     def run(self, cmd):
         self.cmds.append(cmd)
@@ -441,6 +444,13 @@ class FakeRouter:
             if self.running_text is not None:
                 return 0, self.running_text, ""
             return 0, json.dumps(self.running), ""
+        if "with-defaults trim" in cmd:
+            if self.trim_status:
+                return self.trim_status, "% no data", ""
+            trimmed = copy.deepcopy(self.running)
+            for leaf in self.defaults:
+                trimmed["m:c"].pop(leaf, None)
+            return 0, json.dumps(trimmed), ""
         if "write terminal" in cmd:
             return self.write_status, "frr version x\nhostname r1\nend\n", ""
         raise AssertionError(cmd)
@@ -507,6 +517,72 @@ def test_router_keeps_what_vtysh_said_of_a_refusal():
     )
     assert rec["result"] == "refused, equal"
     assert rec["detail"] == "% line 2: bad"
+
+
+def test_router_explicit_default_dropped_is_listed():
+    # the file set dflt to its default; the written file has no line for
+    # it, the replace drops the explicit leaf: values are equal
+    router = FakeRouter()
+    router.running["m:c"]["dflt"] = "10"
+    router.defaults = {"dflt"}
+
+    def replace(path):
+        del router.running["m:c"]["dflt"]
+        return 0, "load-answer committed"
+
+    rec = run_router(router, replace)
+    assert rec["result"] == rt.EXPLICIT_DEFAULTS
+    assert rec["paths"] == ["removed /m:c/dflt"]
+    assert rec["values_equal"] is True
+    assert any("with-defaults trim" in c for c in router.cmds)
+
+
+def test_router_values_differ_beside_explicit_default():
+    router = FakeRouter()
+    router.running["m:c"]["dflt"] = "10"
+    router.defaults = {"dflt"}
+
+    def replace(path):
+        del router.running["m:c"]["dflt"]
+        router.running["m:c"]["leaf"] = "2"
+        return 0, "load-answer committed"
+
+    rec = run_router(router, replace)
+    assert rec["result"] == "committed, changed, running differs"
+    assert rec["values_equal"] is False
+    assert rec["paths"] == ["changed /m:c/leaf", "removed /m:c/dflt"]
+
+
+def test_router_trimmed_copy_unreadable_decides_on_full_copy():
+    router = FakeRouter()
+    router.running["m:c"]["dflt"] = "10"
+    router.trim_status = 1
+
+    def replace(path):
+        del router.running["m:c"]["dflt"]
+        return 0, "load-answer committed"
+
+    rec = run_router(router, replace)
+    assert rec["result"] == "committed, changed, running differs"
+    assert rec["values_equal"] is None
+
+
+def test_decide_with_values_equal():
+    for status, out, values_equal in itertools.product(
+        (0, 1, 2, 3), ANSWERS, (True, False, None)
+    ):
+        kind, _ = ANSWER_READ[out]
+        got = rt.decide(status, out, False, values_equal)
+        if "unrecognized option" in out:
+            assert got == rt.UNAVAILABLE
+        elif status == 0 and kind == "committed" and values_equal:
+            assert got == rt.EXPLICIT_DEFAULTS, (status, out)
+        else:
+            assert got == rt.decide(status, out, False), (status, out)
+        # equal full copies never look at the trimmed ones
+        assert rt.decide(status, out, True, values_equal) == rt.decide(
+            status, out, True
+        )
 
 
 def test_router_not_quiet_does_no_replace():
@@ -652,6 +728,45 @@ def test_module_verdict_lists_routers_without_first_load():
     )
     assert "r3: the replace is not available" in lines
     assert "r2: no first load: state load" in lines
+
+
+def test_module_verdict_lists_explicit_defaults():
+    ed = record("r2", rt.EXPLICIT_DEFAULTS, ["removed /m:c/dflt"])
+    ok, msg = rt.module_verdict([record("r1", rt.RESULT_OK), ed])
+    assert ok
+    lines = msg.splitlines()
+    assert lines[0] == (
+        "config round trip: 1 routers committed, unchanged, equal, "
+        "1 routers committed, values equal, explicit defaults differ"
+    )
+    assert "r2: committed, values equal, explicit defaults differ (1 paths)" in lines
+    assert "    removed /m:c/dflt" in lines
+    ok, msg = rt.module_verdict([ed, record("r3", rt.UNAVAILABLE)])
+    assert not ok
+
+
+def test_report_explicit_defaults_block():
+    modules = [
+        {
+            "module": "s1/test_s1.py",
+            "records": [
+                record("r1", rt.EXPLICIT_DEFAULTS, ["removed /m:c/i[name='a']/d"]),
+                record("r2", rt.EXPLICIT_DEFAULTS, ["removed /m:c/i[name='b']/d"]),
+                record("r3", "committed, changed, running differs", ["added /m:x"]),
+            ],
+        }
+    ]
+    assert rt.distinct_paths(modules) == [("added /m:x", 1)]
+    assert rt.distinct_paths(modules, explicit_defaults=True) == [
+        ("removed /m:c/i/d", 2)
+    ]
+    text = rt.format_report(modules).splitlines()
+    i = text.index("distinct paths (schema place), routers:")
+    j = text.index("paths that differ only in explicit defaults, routers:")
+    assert i < j
+    assert "     1  added /m:x" in text[i:j]
+    assert "     2  removed /m:c/i/d" in text[j:]
+    assert "     2  removed /m:c/i/d" not in text[i:j]
 
 
 def test_report_rows_and_distinct_paths():
