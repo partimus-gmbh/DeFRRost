@@ -11,7 +11,9 @@ it ends, not at the bound.
 - The vtysh of the load goes away inside the configuration mode of the
   load (`configure terminal file-lock`), before the end of the file.
 - mgmtd restarts alone and `vtysh -b` loads a file whose YANG section
-  mgmtd refuses: the text part is applied.
+  mgmtd refuses: the text part is applied. zebra and staticd hold nothing
+  of mgmtd's (the load before applied nothing), so running, which is not
+  whole, is their first configuration.
 """
 
 import os
@@ -29,9 +31,12 @@ sys.path.append(CWD)
 from startup_lib import (
     FRR_CONF,
     LOADED,
+    NOT_WHOLE,
+    adapter_lines,
     held_ok,
     restart_mgmtd,
     route_ok,
+    running_config,
     startup_config,
     wait_first_config,
 )
@@ -84,4 +89,8 @@ def test_refused_load(tgen):
     assert status != 0, "vtysh -b accepted the file:\n%s%s" % (out, err)
     wait_first_config(r1, timeout=20)
     assert startup_config(r1) == LOADED
+    holds = adapter_lines(r1, "Holds-Config")
+    assert holds.get("zebra") == "no" and holds.get("staticd") == "no", holds
+    state = running_config(r1)
+    assert state and state.startswith(NOT_WHOLE), state
     route_ok(r1)

@@ -432,7 +432,7 @@ def native_edit_refused(node, op, xpath, data, message, roots, unchanged=None):
 
 
 def config_loads_ok(node):
-    """Every load of /etc/frr/frr.conf ("vtysh -f") that the start of
+    """Every load of /etc/frr/frr.conf ("vtysh -f" or "-b") that the start of
     node's daemons ran since the last call exited 0, and there was one at
     least. Call it after the routers started and after every restart.
     The topotest library records the loads and fails none

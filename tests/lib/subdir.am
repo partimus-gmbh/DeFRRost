@@ -153,6 +153,17 @@ EXTRA_DIST += \
 	# end
 
 
+check_PROGRAMS += tests/lib/northbound/test_owned_paths
+tests_lib_northbound_test_owned_paths_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_owned_paths_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_owned_paths_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_owned_paths_SOURCES = tests/lib/northbound/test_owned_paths.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_owned_paths.py \
+	tests/lib/northbound/test_owned_paths.refout \
+	# end
+
+
 check_PROGRAMS += tests/lib/northbound/test_edit_undo
 tests_lib_northbound_test_edit_undo_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_northbound_test_edit_undo_CPPFLAGS = $(TESTS_CPPFLAGS)

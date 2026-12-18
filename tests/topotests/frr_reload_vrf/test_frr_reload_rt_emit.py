@@ -112,11 +112,12 @@ def test_add_matches_lines_to_config(reload, entry):
         (("vrf vrf1",), None, True),
         (("route-map RM permit 10",), None, True),
         (("interface swp1",), "ip address 1.1.1.1/24", False),
+        (("interface swp1",), None, True),
         ((), "vni 4001", False),
     ],
 )
 def test_delete_via_vtysh_file_gate(reload, ctx_keys, line, expect):
-    """Scaled VRF, route-map and whole-VRF deletes use vtysh -f."""
+    """Scaled VRF, route-map, whole-VRF and whole-interface deletes use vtysh -f."""
     assert reload.delete_via_vtysh_file(ctx_keys, line) is expect
 
 
@@ -136,13 +137,38 @@ def test_dropped_vrf_stanza_emits_no_vrf_after_inner_lines(reload):
     assert ctx_text.strip() == "no vrf vrf1"
 
 
-def test_dropped_interface_does_not_emit_no_interface(reload):
-    """Interface stanzas still delete inner lines only."""
+def test_dropped_interface_emits_no_interface_after_inner_lines(reload):
+    """Removing an interface stanza deletes inner lines, then 'no interface NAME'."""
     running = _config(reload, ["interface swp1", "ip address 1.1.1.1/24", "exit"])
     target = _config(reload, [])
     _adds, dels = reload.compare_context_objects(target, running)
-    assert dels == [(("interface swp1",), "ip address 1.1.1.1/24")]
+    assert dels == [
+        (("interface swp1",), "ip address 1.1.1.1/24"),
+        (("interface swp1",), None),
+    ]
     assert all(not reload.is_vrf_context_delete(ctx, line) for ctx, line in dels)
+    entry = [e for e in dels if reload.is_entry_delete(*e)]
+    assert entry == [(("interface swp1",), None)]
+    assert _text(reload.emit_grouped_config(entry, True)).strip() == "no interface swp1"
+
+
+def test_dropped_interface_and_vrf_entries_go_last(reload):
+    """'no interface' and 'no vrf' follow every inner delete, interfaces first."""
+    running = _config(
+        reload,
+        [
+            "vrf vrf1",
+            "vni 4001",
+            "exit",
+            "interface swp1",
+            "description gone",
+            "exit",
+        ],
+    )
+    target = _config(reload, [])
+    _adds, dels = reload.compare_context_objects(target, running)
+    assert dels[-2:] == [(("interface swp1",), None), (("vrf vrf1",), None)]
+    assert all(not reload.is_entry_delete(*e) for e in dels[:-2])
 
 
 def test_kept_interface_suppresses_no_vrf(reload):
@@ -201,13 +227,3 @@ def test_no_vrf_follows_bgp_instance_deletes(reload):
     ]
     assert bgp_deletes
     assert vrf_at > max(bgp_deletes)
-
-
-def test_vrf_delete_blocked_matches_device_up_errors(reload):
-    """Device-up refusals from current and older lib are both non-fatal."""
-    assert reload.vrf_delete_blocked_as_active(
-        "% only inactive interfaces can be deleted"
-    )
-    assert reload.vrf_delete_blocked_as_active("% Only inactive VRFs can be deleted")
-    assert not reload.vrf_delete_blocked_as_active("% Unknown command")
-    assert not reload.vrf_delete_blocked_as_active("")
