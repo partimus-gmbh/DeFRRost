@@ -348,7 +348,7 @@ void zebra_l2_vxlanif_add_update(struct interface *ifp,
 		memcpy(&zif->l2info.vxl, vxlan_info, sizeof(*vxlan_info));
 		zebra_vxlan_if_add(ifp);
 		if (IS_ZEBRA_VXLAN_IF_SVD(zif))
-			zebra_nhg_vxlan_endpoint_changed(ifp);
+			zebra_nhg_svd_changed(ifp);
 		return;
 	}
 
@@ -376,7 +376,7 @@ void zebra_l2_vxlanif_add_update(struct interface *ifp,
 	}
 
 	if (CHECK_FLAG(chgflags, ZEBRA_VXLIF_LOCAL_IP_CHANGE) && IS_ZEBRA_VXLAN_IF_SVD(zif))
-		zebra_nhg_vxlan_endpoint_changed(ifp);
+		zebra_nhg_svd_changed(ifp);
 }
 
 /*
@@ -425,7 +425,7 @@ void zebra_l2_vxlanif_del(struct interface *ifp)
 	assert(zif);
 
 	if (IS_ZEBRA_VXLAN_IF_SVD(zif))
-		zebra_nhg_vxlan_endpoint_changed(ifp);
+		zebra_nhg_svd_changed(ifp);
 	zebra_vxlan_if_del(ifp);
 }
 

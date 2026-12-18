@@ -1309,7 +1309,7 @@ int zebra_vxlan_if_down(struct interface *ifp)
 	assert(zif);
 
 	if (IS_ZEBRA_VXLAN_IF_SVD(zif))
-		zebra_nhg_vxlan_endpoint_changed(ifp);
+		zebra_nhg_svd_changed(ifp);
 
 	if (IS_ZEBRA_VXLAN_IF_VNI(zif)) {
 		vni_info = VNI_INFO_FROM_ZEBRA_IF(zif);
@@ -1416,7 +1416,7 @@ int zebra_vxlan_if_up(struct interface *ifp)
 	assert(zif);
 
 	if (IS_ZEBRA_VXLAN_IF_SVD(zif))
-		zebra_nhg_vxlan_endpoint_changed(ifp);
+		zebra_nhg_svd_changed(ifp);
 
 	if (IS_ZEBRA_VXLAN_IF_VNI(zif)) {
 		vni_info = VNI_INFO_FROM_ZEBRA_IF(zif);

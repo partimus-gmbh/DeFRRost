@@ -2251,10 +2251,10 @@ static bool nexthop_evpn_label_vni(const struct nexthop *nexthop, vni_t *vni)
 	return *vni != 0;
 }
 
-void zebra_nhg_vxlan_endpoint_changed(const struct interface *ifp)
+void zebra_nhg_svd_changed(const struct interface *ifp)
 {
 	if (IS_ZEBRA_DEBUG_NHG)
-		zlog_debug("%s: single VXLAN device %s changed, BGP routes resolve again",
+		zlog_debug("%s: single VXLAN device %s or its L3VNIs changed, BGP routes resolve again",
 			   __func__, ifp->name);
 
 	/*

@@ -421,10 +421,11 @@ extern void nexthop_vrf_update(struct route_node *rn, struct route_entry *re, vr
 
 /*
  * A single VXLAN device came, went, changed its operative state or its
- * endpoint (zebra_vxlan_if_endpoint()): downstream VNI nexthops choose
- * their device and tunnel source again.
+ * endpoint (zebra_vxlan_if_endpoint()), or an L3VNI it carries came up or
+ * went down: downstream VNI nexthops choose their device and tunnel source
+ * again.
  */
-extern void zebra_nhg_vxlan_endpoint_changed(const struct interface *ifp);
+extern void zebra_nhg_svd_changed(const struct interface *ifp);
 extern int nexthop_active_update(struct route_node *rn, struct route_entry *re,
 				 struct route_entry *old_re);
 
