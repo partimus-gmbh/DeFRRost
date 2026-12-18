@@ -175,7 +175,8 @@ struct nexthop {
 	/*
 	 * The source address of the VXLAN tunnel of an EVPN nexthop, IPADDR_NONE
 	 * unless tunnel_src_status is NEXTHOP_TUNNEL_SRC_SET. Part of the
-	 * encapsulation like the label: compared, hashed and copied with it.
+	 * encapsulation like the label: compared, hashed and copied with it
+	 * (nexthop_copy_evpn_resolution()).
 	 * zebra resolves both from the VXLAN device the nexthop leaves through;
 	 * no daemon sets them and they do not cross ZAPI.
 	 */
@@ -187,7 +188,8 @@ struct nexthop {
 	 * zebra may resolve the nexthop onto a VXLAN device of another VRF and
 	 * then rewrites vrf_id and ifindex; this keeps what it was asked, so
 	 * every resolution starts from the request and not from an earlier
-	 * answer. Identity like vrf_id: compared, hashed and copied. zebra
+	 * answer. Identity like vrf_id: compared, hashed and copied
+	 * (nexthop_copy_evpn_resolution()). zebra
 	 * fills it when it reads the nexthop from ZAPI; VRF_DEFAULT on every
 	 * nexthop that is not EVPN.
 	 */
@@ -325,6 +327,14 @@ extern unsigned int nexthop_level(const struct nexthop *nexthop);
 /* Copies to an already allocated nexthop struct */
 extern void nexthop_copy(struct nexthop *copy, const struct nexthop *nexthop,
 			 struct nexthop *rparent);
+/*
+ * Copy what zebra's resolution of an EVPN nexthop wrote onto it and the
+ * request it resolved: the tunnel source and its status, the named VRF.
+ * Every function that builds a nexthop from another one calls it, so none
+ * lists these fields itself: the copies here, and zebra's nexthop resolved
+ * through another one, which leaves as that one does.
+ */
+extern void nexthop_copy_evpn_resolution(struct nexthop *copy, const struct nexthop *nexthop);
 /* Copies to an already allocated nexthop struct, not including recurse info */
 extern void nexthop_copy_no_recurse(struct nexthop *copy,
 				    const struct nexthop *nexthop,

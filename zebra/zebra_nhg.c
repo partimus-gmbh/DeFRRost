@@ -2193,6 +2193,13 @@ struct nexthop *nexthop_set_resolved(afi_t afi, const struct nexthop *newhop,
 		SET_FLAG(resolved_hop->flags, NEXTHOP_FLAG_EVPN);
 	}
 
+	/*
+	 * A downstream VNI nexthop's tunnel goes with its label: the nexthop
+	 * resolved through it leaves from the same source, and is the same
+	 * nexthop, so it finds newhop's group.
+	 */
+	nexthop_copy_evpn_resolution(resolved_hop, newhop);
+
 	resolved_hop->rparent = nexthop;
 	_nexthop_add(&nexthop->resolved, resolved_hop);
 

@@ -1013,6 +1013,13 @@ uint32_t nexthop_hash(const struct nexthop *nexthop)
 	return key;
 }
 
+void nexthop_copy_evpn_resolution(struct nexthop *copy, const struct nexthop *nexthop)
+{
+	copy->tunnel_src = nexthop->tunnel_src;
+	copy->tunnel_src_status = nexthop->tunnel_src_status;
+	copy->named_vrf_id = nexthop->named_vrf_id;
+}
+
 void nexthop_copy_no_recurse(struct nexthop *copy,
 			     const struct nexthop *nexthop,
 			     struct nexthop *rparent)
@@ -1036,9 +1043,7 @@ void nexthop_copy_no_recurse(struct nexthop *copy,
 	memcpy(&copy->src, &nexthop->src, sizeof(nexthop->src));
 	memcpy(&copy->rmap_src, &nexthop->rmap_src, sizeof(nexthop->rmap_src));
 	memcpy(&copy->rmac, &nexthop->rmac, sizeof(nexthop->rmac));
-	copy->tunnel_src = nexthop->tunnel_src;
-	copy->tunnel_src_status = nexthop->tunnel_src_status;
-	copy->named_vrf_id = nexthop->named_vrf_id;
+	nexthop_copy_evpn_resolution(copy, nexthop);
 	copy->rparent = rparent;
 	if (nexthop->nh_label)
 		nexthop_add_labels(copy, nexthop->nh_label_type,
