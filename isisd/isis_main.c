@@ -31,6 +31,8 @@
 #include "affinitymap.h"
 #include "keychain.h"
 #include "libagentx.h"
+#include "mgmt_be_client.h"
+#include "mgmt_be_daemon.h"
 
 #include "isisd/isis_affinitymap.h"
 #include "isisd/isis_constants.h"
@@ -105,6 +107,12 @@ void sigusr1(void);
 
 static FRR_NORETURN void terminate(int i)
 {
+	/*
+	 * The client of mgmtd ends an open commit while the instances, the
+	 * circuits and the policy objects its callbacks act on still exist.
+	 */
+	mgmt_be_daemon_client_destroy();
+
 	isis_terminate();
 	isis_sr_term();
 	isis_srv6_term();
@@ -140,13 +148,10 @@ void sighup(void)
 	return;
 }
 #else
-static struct frr_daemon_info isisd_di;
+/* isisd's configuration is mgmtd's, it has no file of its own to read again. */
 void sighup(void)
 {
-	zlog_info("SIGHUP received");
-
-	/* Reload config file. */
-	vty_read_config(NULL, isisd_di.config_file, config_default);
+	zlog_info("SIGHUP received and ignored");
 }
 
 #endif
@@ -205,44 +210,15 @@ static const struct frr_yang_module_info *const isisd_yang_modules[] = {
 /* clang-format on */
 
 
-/* Max wait time for config to load before generating LSPs */
-#define ISIS_PRE_CONFIG_MAX_WAIT_SECONDS 600
-
-static void isis_config_finish(struct event *t)
-{
-	struct isis *isis;
-	struct isis_area *area;
-
-	frr_each (isis_instance_list, &im->isis, isis) {
-		frr_each (isis_area_list, &isis->area_list, area)
-			config_end_lsp_generate(area);
-	}
-}
-
-static void isis_config_end_timeout(struct event *t)
-{
-	zlog_err("IS-IS configuration end timer expired after %d seconds.",
-		 ISIS_PRE_CONFIG_MAX_WAIT_SECONDS);
-	isis_config_finish(t);
-}
-
+/* A load of configuration on a vty holds the generation of LSPs back. */
 static void isis_config_start(struct vty *vty)
 {
-	event_cancel(&t_isis_cfg);
-	event_add_timer(im->master, isis_config_end_timeout, NULL,
-			ISIS_PRE_CONFIG_MAX_WAIT_SECONDS, &t_isis_cfg);
+	isis_cfg_hold_event(ISIS_CFG_HOLD_LOAD_BEGIN);
 }
 
 static void isis_config_end(struct vty *vty)
 {
-	/* If ISIS config processing thread isn't running, then
-	 * we can return and rely it's properly handled.
-	 */
-	if (!event_is_scheduled(t_isis_cfg))
-		return;
-
-	event_cancel(&t_isis_cfg);
-	isis_config_finish(t_isis_cfg);
+	isis_cfg_hold_event(ISIS_CFG_HOLD_LOAD_END);
 }
 
 /* actual paths filled in main() */
@@ -253,6 +229,48 @@ static char *state_paths[] = {
 	state_compat_path,
 	NULL,
 };
+
+#ifndef FABRICD
+static const char *const isisd_config_xpaths[] = {
+	"/frr-isisd:isis",
+	"/frr-interface:lib",
+	"/ietf-key-chain:key-chains",
+	"/frr-affinity-map:lib",
+};
+
+static const char *const isisd_oper_xpaths[] = {
+	"/frr-isisd:isis",
+	"/frr-interface:lib/interface/state/frr-isisd:isis",
+};
+
+/*
+ * isisd as a backend of mgmtd, besides the policy roots (lib/mgmt_be_daemon.h):
+ * its instances, the interfaces with their IS-IS settings, and the key chains
+ * and affinity maps they use. It waits for this configuration before it reads
+ * anything else. fabricd stays a backend for the policy roots alone, with its
+ * own commands.
+ */
+/* The first configuration of each connection holds the generation of LSPs back. */
+static void isisd_mgmt_connected(struct mgmt_be_client *client, uintptr_t usr_data, bool connected)
+{
+	isis_cfg_hold_event(connected ? ISIS_CFG_HOLD_CONNECTED : ISIS_CFG_HOLD_LOST);
+}
+
+static void isisd_mgmt_config_init_done(struct mgmt_be_client *client, uintptr_t usr_data)
+{
+	isis_cfg_hold_event(ISIS_CFG_HOLD_FIRST_DONE);
+}
+
+static const struct mgmt_be_client_cbs isisd_mgmt_backend = {
+	.client_connect_notify = isisd_mgmt_connected,
+	.config_init_done = isisd_mgmt_config_init_done,
+	.config_first = true,
+	.config_xpaths = isisd_config_xpaths,
+	.nconfig_xpaths = array_size(isisd_config_xpaths),
+	.oper_xpaths = isisd_oper_xpaths,
+	.noper_xpaths = array_size(isisd_oper_xpaths),
+};
+#endif /* ifndef FABRICD */
 
 /* clang-format off */
 FRR_DAEMON_INFO(
@@ -269,8 +287,15 @@ FRR_DAEMON_INFO(
 #endif
 	.copyright = "Copyright (c) 2001-2002 Sampo Saaristo, Ofer Wald and Hannes Gredler",
 
+#ifdef FABRICD
 	/* the route-maps and the access- and prefix-lists come from mgmtd */
 	.flags = FRR_POLICY_BACKEND,
+#else
+	/* mgmtd reads isisd's file (python/mgmt_backends.py, "owned") */
+	.flags = FRR_NO_SPLIT_CONFIG,
+
+	.mgmt_backend = &isisd_mgmt_backend,
+#endif
 
 	.signals = isisd_signals,
 	.n_signals = array_size(isisd_signals),
@@ -345,6 +370,11 @@ int main(int argc, char **argv, char **envp)
 	 */
 	libagentx_init();
 	cmd_init_config_callbacks(isis_config_start, isis_config_end, isis_config_end);
+#ifndef FABRICD
+	/* fabricd's first configuration holds the policy lists alone */
+	if (mgmt_be_client_config_awaited(NULL))
+		isis_cfg_hold_event(ISIS_CFG_HOLD_START);
+#endif /* ifndef FABRICD */
 	isis_error_init();
 	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
 	access_list_init_new(true);
@@ -360,8 +390,8 @@ int main(int argc, char **argv, char **envp)
 	isis_vty_daemon_init();
 #endif /* FABRICD */
 #ifndef FABRICD
-	keychain_init();
-	isis_cli_init();
+	/* mgmtd owns the key chains */
+	keychain_init_new(true);
 #endif /* ifndef FABRICD */
 	isis_spf_init();
 	isis_redist_init();
