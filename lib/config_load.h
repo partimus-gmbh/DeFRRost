@@ -5,7 +5,7 @@
  *
  * A request is a begin word with the mode, the payload in numbered base64
  * chunks and a submit word with the payload's length and SHA-256 digest,
- * each one command line:
+ * each one line, its words apart by single spaces:
  *
  *   XFRR_load_begin replace|merge direct-run|direct-skip
  *   XFRR_load_chunk SEQ BASE64        SEQ from 0, 1 to 3000 bytes each
