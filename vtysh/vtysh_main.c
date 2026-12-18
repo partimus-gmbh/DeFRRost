@@ -405,21 +405,17 @@ static void log_it(const char *line)
 static int flock_fd = -1;
 
 /*
- * unopened_ok: a file that cannot be opened is not locked and is no error
- * here, the reader of the file says so and decides what follows.
+ * A file that cannot be opened is not locked and is no error here: the
+ * reader of the file says so, and its load ends at mgmtd as one that
+ * cannot be read, so that a boot does not wait for its bound.
  */
-static int vtysh_flock_config(const char *flock_file, bool unopened_ok)
+static int vtysh_flock_config(const char *flock_file)
 {
 	int count = 0;
 
 	flock_fd = open(flock_file, O_RDONLY, 0644);
-	if (flock_fd < 0 && unopened_ok)
+	if (flock_fd < 0)
 		return 0;
-	if (flock_fd < 0) {
-		fprintf(stderr, "Unable to create lock file: %s, %s\n",
-			flock_file, safe_strerror(errno));
-		return -1;
-	}
 
 	while (count < 400 && (flock(flock_fd, LOCK_EX | LOCK_NB) < 0)) {
 		count++;
@@ -800,8 +796,7 @@ int main(int argc, char **argv, char **env)
 		inputfile = frr_config;
 
 	if (inputfile || boot_flag) {
-		/* mgmtd's share alone: a file not read is the request not submitted */
-		if (vtysh_flock_config(inputfile, load_replace) < 0)
+		if (vtysh_flock_config(inputfile) < 0)
 			ret = 1;
 		else {
 			ret = vtysh_apply_config(inputfile, dryrun, !no_fork,
@@ -809,6 +804,9 @@ int main(int argc, char **argv, char **env)
 						 : boot_flag  ? VTYSH_APPLY_BOOT
 							      : VTYSH_APPLY_MERGE);
 			vtysh_unflock_config();
+			/* a file that does not open exits 1, whatever was left of its load */
+			if (ret == CMD_ERR_NO_FILE)
+				ret = 1;
 		}
 
 		if (no_error)
