@@ -31,8 +31,10 @@ static void decide_request(const struct mgmt_load_input *in, struct mgmt_load_ou
 		refuse(out, MGMT_LOAD_AT_REQUEST, MGMT_LOAD_REASON_IDLE);
 		out->gate = MGMT_GATE_DROPPED;
 		break;
-	case MGMT_LOAD_REQ_SENDER_GONE:
 	case MGMT_LOAD_REQ_WORKFLOW:
+		refuse(out, MGMT_LOAD_AT_REQUEST, MGMT_LOAD_REASON_WORKFLOW);
+		break;
+	case MGMT_LOAD_REQ_SENDER_GONE:
 	case MGMT_LOAD_REQ_COMPLETE:
 	case MGMT_LOAD_REQ_COUNT:
 		refuse(out, MGMT_LOAD_AT_REQUEST, MGMT_LOAD_REASON_SENDER_GONE);
@@ -291,5 +293,7 @@ void mgmt_gate_step(struct mgmt_gate *gate, enum mgmt_gate_event event,
 
 bool mgmt_workflow_admit(enum mgmt_workflow in, enum mgmt_workflow want)
 {
-	return true;
+	/* one at a time; the MD-CLI's lines run inside its own mode */
+	return in == MGMT_WORKFLOW_NONE ||
+	       (in == MGMT_WORKFLOW_MDCLI && want == MGMT_WORKFLOW_MDCLI);
 }

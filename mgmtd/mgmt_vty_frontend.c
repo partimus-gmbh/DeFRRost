@@ -819,33 +819,40 @@ static void vty_mgmt_load_unlock(struct vty *vty)
 	vty->mgmt_load_locks = 0;
 }
 
-bool vty_mgmt_workflow_admit(struct vty *vty, enum vty_mgmt_workflow workflow)
+const char *vty_mgmt_workflow_refusal(struct vty *vty, enum mgmt_workflow workflow)
 {
+	static char why[160];
 	const char *mode = mgmt_mdcli_session_mode(vty);
+	enum mgmt_workflow in = vty->mgmt_load ? MGMT_WORKFLOW_FILE_LOAD
+				: mode	       ? MGMT_WORKFLOW_MDCLI
+					       : MGMT_WORKFLOW_NONE;
 
-	switch (workflow) {
-	case VTY_MGMT_WORKFLOW_LOAD:
-		if (vty->mgmt_load) {
-			vty_out(vty, "%% Can't enter config; this session loads a file already\n");
-			return false;
-		}
-		if (mode) {
-			vty_out(vty,
-				"%% Can't enter config; this session is in the %s mode of the MD-CLI, leave it first\n",
-				mode);
-			return false;
-		}
-		return true;
-	case VTY_MGMT_WORKFLOW_MDCLI:
-		/* the load owns its locks and its staged lines until it ends */
-		if (vty->mgmt_load) {
-			vty_out(vty,
-				"%% This session loads a file (configure terminal file-lock), it runs no MD-CLI line until the load ends\n");
-			return false;
-		}
-		return true;
-	}
-	return false;
+	if (mgmt_workflow_admit(in, workflow))
+		return NULL;
+	if (in == MGMT_WORKFLOW_MDCLI)
+		snprintfrr(why, sizeof(why),
+			   "%s; this session is in the %s mode of the MD-CLI, leave it first",
+			   workflow == MGMT_WORKFLOW_FILE_LOAD ? "Can't enter config"
+							       : "Can't begin a configuration load",
+			   mode);
+	else if (workflow == MGMT_WORKFLOW_FILE_LOAD)
+		snprintfrr(why, sizeof(why),
+			   "Can't enter config; this session loads a file already");
+	else
+		snprintfrr(why, sizeof(why),
+			   "This session loads a file (configure terminal file-lock), it runs no %s until the load ends",
+			   workflow == MGMT_WORKFLOW_MDCLI ? "MD-CLI line"
+							   : "configuration load request");
+	return why;
+}
+
+bool vty_mgmt_workflow_admit(struct vty *vty, enum mgmt_workflow workflow)
+{
+	const char *why = vty_mgmt_workflow_refusal(vty, workflow);
+
+	if (why)
+		vty_out(vty, "%% %s\n", why);
+	return !why;
 }
 
 /*
@@ -926,7 +933,7 @@ static int vty_config_enter_mgmt(struct vty *vty, bool file_lock)
 	if (!file_lock)
 		return CMD_SUCCESS;
 
-	if (!vty_mgmt_workflow_admit(vty, VTY_MGMT_WORKFLOW_LOAD))
+	if (!vty_mgmt_workflow_admit(vty, MGMT_WORKFLOW_FILE_LOAD))
 		return CMD_WARNING_CONFIG_FAILED;
 	vty->mgmt_load_locks = 0;
 	FOREACH_CLI_ENGINE (engine) {

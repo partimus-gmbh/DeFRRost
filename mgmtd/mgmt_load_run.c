@@ -203,6 +203,9 @@ static void step_request(struct mgmt_load_run *run, enum mgmt_load_run_event eve
 		run->state = MGMT_LOAD_RUN_ADMITTING;
 		act->cancel_idle = true;
 		act->admit = true;
+	} else if (event == MGMT_LOAD_EV_WORKFLOW && idle) {
+		run->in.request = MGMT_LOAD_REQ_WORKFLOW;
+		end_unadmitted(run, act);
 	} else if (event == MGMT_LOAD_EV_MALFORMED) {
 		/* also a frame without a begin: a request that is malformed */
 		run->in.request = MGMT_LOAD_REQ_MALFORMED;
@@ -407,6 +410,7 @@ static const enum config_load_reason answer_reasons[MGMT_LOAD_REASON_COUNT] = {
 	[MGMT_LOAD_REASON_MALFORMED] = CONFIG_LOAD_REASON_REQUEST,
 	[MGMT_LOAD_REASON_IDLE] = CONFIG_LOAD_REASON_REQUEST,
 	[MGMT_LOAD_REASON_SENDER_GONE] = CONFIG_LOAD_REASON_REQUEST,
+	[MGMT_LOAD_REASON_WORKFLOW] = CONFIG_LOAD_REASON_REQUEST,
 	[MGMT_LOAD_REASON_DIRTY] = CONFIG_LOAD_REASON_DIRTY,
 	[MGMT_LOAD_REASON_TERMINATING] = CONFIG_LOAD_REASON_TERMINATING,
 	[MGMT_LOAD_REASON_LINE] = CONFIG_LOAD_REASON_CLASSIC_LINE,

@@ -18,6 +18,7 @@
 #include "mgmtd/mgmt_history.h"
 #include "mgmtd/mgmt_txn.h"
 #include "mgmtd/mgmt_ds.h"
+#include "mgmtd/mgmt_load.h"
 
 #define MGMTD_SOCKET_BUF_SIZE 65535
 #define MGMTD_MAX_COMMIT_LIST 10
@@ -27,9 +28,9 @@ extern struct debug mgmt_debug_ds;
 extern struct debug mgmt_debug_fe;
 extern struct debug mgmt_debug_txn;
 
-#define MGMT_DEBUG_BE_CHECK() DEBUG_MODE_CHECK(&mgmt_debug_be, DEBUG_MODE_ALL)
-#define MGMT_DEBUG_DS_CHECK() DEBUG_MODE_CHECK(&mgmt_debug_ds, DEBUG_MODE_ALL)
-#define MGMT_DEBUG_FE_CHECK() DEBUG_MODE_CHECK(&mgmt_debug_fe, DEBUG_MODE_ALL)
+#define MGMT_DEBUG_BE_CHECK()  DEBUG_MODE_CHECK(&mgmt_debug_be, DEBUG_MODE_ALL)
+#define MGMT_DEBUG_DS_CHECK()  DEBUG_MODE_CHECK(&mgmt_debug_ds, DEBUG_MODE_ALL)
+#define MGMT_DEBUG_FE_CHECK()  DEBUG_MODE_CHECK(&mgmt_debug_fe, DEBUG_MODE_ALL)
 #define MGMT_DEBUG_TXN_CHECK() DEBUG_MODE_CHECK(&mgmt_debug_tx, DEBUG_MODE_ALL)
 
 /* The first 1000 session IDs are reserved for backend clients IDs */
@@ -37,7 +38,7 @@ extern struct debug mgmt_debug_txn;
 #define MGMT_FE_SESSION_ID_MAX UINTPTR_MAX
 
 #define MGMT_BE_CLIENT_TO_SESSION_ID(client_id)	 ((client_id) + 1)
-#define MGMT_FE_SESSION_TO_CLIENT_ID(session_id) (assert((session_id) > 0), ((session_id)-1))
+#define MGMT_FE_SESSION_TO_CLIENT_ID(session_id) (assert((session_id) > 0), ((session_id) - 1))
 
 struct mgmt_txn;
 
@@ -91,8 +92,7 @@ extern void mgmt_reset(void);
 extern time_t mgmt_clock(void);
 
 extern int mgmt_config_write(struct vty *vty);
-extern struct vty *mgmt_vty_read_config(const char *config_file,
-					char *config_default_dir);
+extern struct vty *mgmt_vty_read_config(const char *config_file, char *config_default_dir);
 extern void mgmt_master_init(struct event_loop *master, const int buffer_size);
 
 extern void mgmt_init(void);
@@ -162,16 +162,13 @@ extern void vty_mgmt_load_drop(struct vty *vty, enum cli_engine engine);
 extern void vty_mgmt_load_fail(struct vty *vty);
 
 /*
- * The workflows a vty's session can be in, one at a time: the load of a
- * file (configure terminal file-lock to the exit of the configuration
- * mode) and the MD-CLI.
+ * Why the vty's session may not start or use workflow now
+ * (mgmt_workflow_admit(), mgmtd/mgmt_load.h), NULL when it may. A load
+ * request is no workflow the session is in here: a line beside it drops it.
  */
-enum vty_mgmt_workflow {
-	VTY_MGMT_WORKFLOW_LOAD,
-	VTY_MGMT_WORKFLOW_MDCLI,
-};
+extern const char *vty_mgmt_workflow_refusal(struct vty *vty, enum mgmt_workflow workflow);
 /* Whether the vty may start or use workflow now; on false it said why. */
-extern bool vty_mgmt_workflow_admit(struct vty *vty, enum vty_mgmt_workflow workflow);
+extern bool vty_mgmt_workflow_admit(struct vty *vty, enum mgmt_workflow workflow);
 /* engine's lock of the candidate, and the release of what the vty holds of engine */
 extern int vty_mgmt_lock_candidate(struct vty *vty, enum cli_engine engine);
 extern void vty_mgmt_unlock_for_change(struct vty *vty, enum cli_engine engine);

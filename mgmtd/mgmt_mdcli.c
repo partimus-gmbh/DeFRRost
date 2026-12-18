@@ -1097,7 +1097,7 @@ static int mdcli_execute(struct vty *vty, const char *line)
 	int n, ret;
 
 	/* every line, whatever it does: the vty may be in another workflow */
-	if (!vty_mgmt_workflow_admit(vty, VTY_MGMT_WORKFLOW_MDCLI))
+	if (!vty_mgmt_workflow_admit(vty, MGMT_WORKFLOW_MDCLI))
 		return CMD_WARNING;
 	s = session_get(vty);
 

@@ -618,6 +618,15 @@ static int load_frame(struct vty *vty, enum mgmt_load_run_event taken, int argc,
 		req = req_new(vty, MGMT_LOAD_REPLACE, false);
 	rx = config_load_rx_frame(&req->rx, line);
 	XFREE(MTYPE_TMP, line);
+	/* the session's workflow admits the request at its begin word */
+	if (rx == CONFIG_LOAD_RX_TAKEN && taken == MGMT_LOAD_EV_BEGIN) {
+		const char *why = vty_mgmt_workflow_refusal(vty, MGMT_WORKFLOW_REQUEST);
+
+		if (why) {
+			req_why(req, why);
+			taken = MGMT_LOAD_EV_WORKFLOW;
+		}
+	}
 	if (rx == CONFIG_LOAD_RX_TAKEN && taken == MGMT_LOAD_EV_BEGIN)
 		mgmt_load_run_init(&req->run,
 				   req->rx.mode == CONFIG_LOAD_MERGE ? MGMT_LOAD_MERGE
