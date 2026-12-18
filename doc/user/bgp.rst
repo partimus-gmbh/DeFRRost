@@ -2073,7 +2073,13 @@ instance the route was leaked from; else the device the route already uses.
 In a VRF without an L3VNI, a route none of these serves uses the router's only
 operational single VXLAN device. With none, or with more than one, the route
 stays inactive: no device is guessed. A VRF that has an L3VNI without a single
-VXLAN device does not use another VRF's device.
+VXLAN device does not fall back to the router's only single VXLAN device.
+
+zebra keeps one remote neighbour entry per remote VTEP address, on the device of
+the first L3VNI that imported a route from that VTEP. A second single VXLAN
+device that sends to the same remote VTEP has no neighbour entry for it, and its
+routes to that VTEP do not forward: one remote VTEP is reached through one
+single VXLAN device.
 
 The route's encapsulation carries the local address of that device (``local``
 of ``ip link add ... type vxlan``) as its tunnel source, so its packets leave
