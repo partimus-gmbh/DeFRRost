@@ -54,7 +54,6 @@ EXTRA = [
 DEFAULTS = "/frr-defaults:defaults"
 FILTER = "/frr-filter:lib"
 ROUTE_MAP = "/frr-route-map:lib"
-HOST = "/frr-host:host"
 SYSTEM = "/frr-system:system"
 FRR_KEY_CHAINS = "/frr-key-chain:key-chains"
 SERVICES = "/frr-services:services"
@@ -70,7 +69,6 @@ EXPECTED = {
         "config": {
             "/frr-affinity-map:lib",
             FILTER,
-            "/frr-host:host",
             SYSTEM,
             ROUTE_MAP,
             "/frr-router:router",
@@ -90,7 +88,6 @@ EXPECTED = {
     },
     "staticd": {
         "config": {
-            "/frr-host:host",
             SYSTEM,
             FILTER,
             "/frr-vrf:lib",
@@ -107,7 +104,6 @@ EXPECTED = {
     },
     "bgpd": {
         "config": {
-            "/frr-host:host",
             SYSTEM,
             "/frr-bgp:bgp",
             "/frr-bgp-policy:bgp-policy",
@@ -130,7 +126,6 @@ EXPECTED = {
         "config": {
             FILTER,
             DEFAULTS,
-            "/frr-host:host",
             SYSTEM,
             "/frr-interface:lib",
             L3VPN + "/vrf",
@@ -144,7 +139,6 @@ EXPECTED = {
             FILTER,
             ROUTE_MAP,
             DEFAULTS,
-            HOST,
             SYSTEM,
             FRR_KEY_CHAINS,
         },
@@ -155,7 +149,6 @@ EXPECTED = {
             FILTER,
             ROUTE_MAP,
             DEFAULTS,
-            HOST,
             SYSTEM,
             FRR_KEY_CHAINS,
         },
@@ -166,7 +159,6 @@ EXPECTED = {
             FILTER,
             ROUTE_MAP,
             DEFAULTS,
-            "/frr-host:host",
             SYSTEM,
             "/frr-isisd:isis",
             "/frr-interface:lib",
@@ -183,7 +175,6 @@ EXPECTED = {
         "config": {
             FILTER,
             DEFAULTS,
-            "/frr-host:host",
             SYSTEM,
             "/frr-bfd:bfd",
             L3VPN + "/vrf",
@@ -194,11 +185,11 @@ EXPECTED = {
         "rpc": {"/frr-system"},
     },
     "pbrd": {
-        "config": {FILTER, DEFAULTS, HOST, SYSTEM},
+        "config": {FILTER, DEFAULTS, SYSTEM},
         "rpc": {"/frr-system"},
     },
     "sharpd": {
-        "config": {FILTER, DEFAULTS, HOST, SYSTEM},
+        "config": {FILTER, DEFAULTS, SYSTEM},
         "rpc": {"/frr-system"},
     },
 }

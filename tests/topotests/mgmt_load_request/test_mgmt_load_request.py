@@ -172,7 +172,7 @@ def descriptions(node, name="running"):
 
 def same_candidate(node):
     "The candidate is running's copy."
-    for xpath in ("/frr-interface:lib", "/frr-host:host"):
+    for xpath in ("/frr-interface:lib", "/frr-system:system"):
         assert datastore(node, "candidate", xpath) == datastore(
             node, "running", xpath
         ), xpath
@@ -214,19 +214,24 @@ def test_replace(tgen):
     assert json.loads(out)["r1-eth0"].get("description") == "replaced", out
 
 
+ALLOW_RESERVED = '{"frr-system:system": {"allow-reserved-ranges": true}}'
+
+
 def test_merge(tgen):
-    """A merge adds the file to running, a leaf of mgmtd's own (frr-host)
+    """A merge adds the file to running, a leaf of mgmtd's own (frr-system)
     among it."""
     r1 = tgen.gears["r1"]
     data = payload(
-        ["interface lo", " description merged", ("x", "exit"), "allow-reserved-ranges"]
+        ["interface lo", " description merged", ("x", "exit")], ALLOW_RESERVED
     )
     code, answer, text = load(r1, data, mode="merge")
     assert answer == "load-answer committed", text
     assert code == 0, text
     assert descriptions(r1) == {"r1-eth0": "replaced", "lo": "merged"}
-    host = datastore(r1, "running", "/frr-host:host").get("frr-host:host", {})
-    assert host.get("allow-reserved-ranges") is True, host
+    system = datastore(r1, "running", "/frr-system:system")
+    assert (
+        system.get("frr-system:system", {}).get("allow-reserved-ranges") is True
+    ), system
     same_candidate(r1)
 
 
@@ -234,11 +239,39 @@ def test_unchanged(tgen):
     "A load of what running holds commits unchanged."
     r1 = tgen.gears["r1"]
     data = payload(
-        ["interface lo", " description merged", ("x", "exit"), "allow-reserved-ranges"]
+        ["interface lo", " description merged", ("x", "exit")], ALLOW_RESERVED
     )
     code, answer, text = load(r1, data, mode="merge")
     assert answer == "load-answer committed unchanged", text
     assert code == 0, text
+    assert descriptions(r1) == {"r1-eth0": "replaced", "lo": "merged"}
+
+
+def test_reserved_range_in_one_load(tgen):
+    """An address of a reserved range in the text of a file is taken when
+    the file's YANG section allows reserved ranges, and refused when the
+    file does not: the text and the section are one commit. The file is
+    running's, the address added."""
+    r1 = tgen.gears["r1"]
+    lines = ["interface r1-eth0", " description replaced", ("x", "exit")]
+    lines += ["interface lo", " description merged", ("x", "exit")]
+    address = ["interface lo", " ip address 127.3.0.1/32", ("x", "exit")]
+    code, answer, text = load(r1, payload(lines + address))
+    assert answer.startswith("load-answer refused "), text
+    assert code != 0, text
+    system = datastore(r1, "running", "/frr-system:system")
+    assert (
+        system.get("frr-system:system", {}).get("allow-reserved-ranges") is True
+    ), system
+    try:
+        code, answer, text = load(r1, payload(lines + address, ALLOW_RESERVED))
+        assert answer == "load-answer committed", text
+        assert code == 0, text
+        out = r1.vtysh_cmd("show interface lo json")
+        assert "127.3.0.1/32" in out, out
+    finally:
+        code, answer, text = load(r1, payload(lines, ALLOW_RESERVED))
+    assert answer in ("load-answer committed", "load-answer committed unchanged"), text
     assert descriptions(r1) == {"r1-eth0": "replaced", "lo": "merged"}
 
 

@@ -12,8 +12,7 @@ class TestSystemModel(frrtest.TestMultiOut):
 CASES = [
     "host: name, domain and reserved ranges set",
     "host: name changed, domain removed, reserved ranges set to the default",
-    "host: from frr-system to frr-host in one commit",
-    "host: from frr-host to frr-system in one commit",
+    "host: frr-system is the only model of the host settings",
     "host: name removed gives back the system's",
     "logging: the start option's file",
     "logging: a log file with a severity and the precision",
@@ -34,11 +33,7 @@ CASES = [
     "record format: frr-system's without a log file, the start option's file",
     "record format: changed without a log file, shown",
     "record format: changed without a log file, the live monitor's",
-] + [
-    "reserved ranges: frr-system %s, frr-host %s" % (sys, old)
-    for sys in ("unset", "false", "true")
-    for old in ("unset", "false", "true")
-]
+] + ["reserved ranges: frr-system %s" % sys for sys in ("unset", "false", "true")]
 
 for case in CASES:
     TestSystemModel.okfail(case)

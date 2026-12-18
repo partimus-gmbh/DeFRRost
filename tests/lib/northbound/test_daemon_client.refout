@@ -1,6 +1,6 @@
 == paths of its own, no policy module loaded
    before the client, first configuration awaited: no
-   config: /frr-defaults:defaults /frr-host:host /frr-system:system /frr-test-daemon:own/item/v
+   config: /frr-defaults:defaults /frr-system:system /frr-test-daemon:own/item/v
    oper: /frr-test-daemon:own
    notify: /frr-test-daemon:own/item
    rpc: /frr-system /frr-test-daemon:reset
@@ -11,7 +11,7 @@
    not owned /frr-filter:lib/access-list[type='ipv4'][name='x']
    not owned /frr-route-map:lib/route-map[name='m']
    owned /frr-defaults:defaults/profile
-   owned /frr-host:host/allow-reserved-ranges
+   owned /frr-system:system/allow-reserved-ranges
    owned /frr-system:system/logging/file/path
    not owned /frr-key-chain:key-chains/key-chain[name='k']
    the client's debug command: installed
@@ -21,7 +21,7 @@
 
 == no paths of its own, the lists and the route-maps loaded
    before the client, first configuration awaited: no
-   config: /frr-filter:lib /frr-route-map:lib /frr-defaults:defaults /frr-host:host /frr-system:system
+   config: /frr-filter:lib /frr-route-map:lib /frr-defaults:defaults /frr-system:system
    oper: none
    notify: none
    rpc: /frr-system
@@ -32,7 +32,7 @@
    owned /frr-filter:lib/access-list[type='ipv4'][name='x']
    owned /frr-route-map:lib/route-map[name='m']
    owned /frr-defaults:defaults/profile
-   owned /frr-host:host/allow-reserved-ranges
+   owned /frr-system:system/allow-reserved-ranges
    owned /frr-system:system/logging/file/path
    not owned /frr-key-chain:key-chains/key-chain[name='k']
    the client's debug command: installed
@@ -42,7 +42,7 @@
 
 == both, the lists loaded and named by the daemon too
    before the client, first configuration awaited: no
-   config: /frr-filter:lib /frr-defaults:defaults /frr-host:host /frr-system:system /frr-test-daemon:own/item/v
+   config: /frr-filter:lib /frr-defaults:defaults /frr-system:system /frr-test-daemon:own/item/v
    oper: none
    notify: none
    rpc: /frr-system
@@ -53,7 +53,7 @@
    owned /frr-filter:lib/access-list[type='ipv4'][name='x']
    not owned /frr-route-map:lib/route-map[name='m']
    owned /frr-defaults:defaults/profile
-   owned /frr-host:host/allow-reserved-ranges
+   owned /frr-system:system/allow-reserved-ranges
    owned /frr-system:system/logging/file/path
    not owned /frr-key-chain:key-chains/key-chain[name='k']
    the client's debug command: installed
@@ -63,7 +63,7 @@
 
 == its file read by mgmtd, paths of its own
    before the client, first configuration awaited: no
-   config: /frr-defaults:defaults /frr-host:host /frr-system:system /frr-test-daemon:own/item/v
+   config: /frr-defaults:defaults /frr-system:system /frr-test-daemon:own/item/v
    oper: /frr-test-daemon:own
    notify: /frr-test-daemon:own/item
    rpc: /frr-system /frr-test-daemon:reset
@@ -74,7 +74,7 @@
    not owned /frr-filter:lib/access-list[type='ipv4'][name='x']
    not owned /frr-route-map:lib/route-map[name='m']
    owned /frr-defaults:defaults/profile
-   owned /frr-host:host/allow-reserved-ranges
+   owned /frr-system:system/allow-reserved-ranges
    owned /frr-system:system/logging/file/path
    not owned /frr-key-chain:key-chains/key-chain[name='k']
    the client's debug command: installed
@@ -84,7 +84,7 @@
 
 == no paths of its own, the lists and the key chains loaded
    before the client, first configuration awaited: no
-   config: /frr-filter:lib /frr-defaults:defaults /frr-host:host /frr-system:system /frr-key-chain:key-chains
+   config: /frr-filter:lib /frr-defaults:defaults /frr-system:system /frr-key-chain:key-chains
    oper: none
    notify: none
    rpc: /frr-system
@@ -95,7 +95,7 @@
    owned /frr-filter:lib/access-list[type='ipv4'][name='x']
    not owned /frr-route-map:lib/route-map[name='m']
    owned /frr-defaults:defaults/profile
-   owned /frr-host:host/allow-reserved-ranges
+   owned /frr-system:system/allow-reserved-ranges
    owned /frr-system:system/logging/file/path
    owned /frr-key-chain:key-chains/key-chain[name='k']
    the client's debug command: installed
