@@ -80,8 +80,8 @@ lib/defaults_yang.c
 lib/defaults_yang.h
 lib/filter_rules.c
 lib/filter_rules.h
-lib/mgmt_be_policy.c
-lib/mgmt_be_policy.h
+lib/mgmt_be_daemon.c
+lib/mgmt_be_daemon.h
 lib/model_driven.c
 lib/model_driven.h
 lib/policy_hold.c
@@ -205,6 +205,7 @@ tests/bgpd/test_bmp_fanq.c
 tests/bgpd/test_rmap_set_words.c
 tests/lib/northbound/test_cli_apply.c
 tests/lib/northbound/test_config_diff.c
+tests/lib/northbound/test_daemon_client.c
 tests/lib/northbound/test_edit_undo.c
 tests/lib/northbound/test_finish_object.c
 tests/lib/northbound/test_owned_paths.c

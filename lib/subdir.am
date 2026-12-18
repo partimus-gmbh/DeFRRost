@@ -73,7 +73,7 @@ lib_libfrr_la_SOURCES = \
 	lib/md5.c \
 	lib/memory.c \
 	lib/mgmt_be_client.c \
-	lib/mgmt_be_policy.c \
+	lib/mgmt_be_daemon.c \
 	lib/mgmt_fe_client.c \
 	lib/mgmt_msg.c \
 	lib/mgmt_msg_native.c \
@@ -265,7 +265,7 @@ nobase_pkginclude_HEADERS += \
 	lib/md5.h \
 	lib/memory.h \
 	lib/mgmt_be_client.h \
-	lib/mgmt_be_policy.h \
+	lib/mgmt_be_daemon.h \
 	lib/mgmt_defines.h \
 	lib/mgmt_fe_client.h \
 	lib/mgmt_msg.h \
@@ -540,19 +540,44 @@ BUILT_SOURCES += \
 	lib/gitversion.h \
 	lib/route_types.h \
 	lib/vtysh_daemons.h \
+	lib/mgmt_backends.h \
 	# end
 
 ## force route_types.h
 $(lib_clippy_OBJECTS): lib/route_types.h
 $(lib_libfrr_la_OBJECTS): lib/route_types.h
 
-# force lib_daemons.h
-$(lib_libfrr_la_OBJECTS): lib/vtysh_daemons.h
+# Every object of the build waits for the headers lib generates, not only
+# libfrr's: mgmtd, vtysh and any other program include them, and a direct
+# or parallel build of their objects may come first. Order-only: the
+# dependency tracking rebuilds the objects that include one when it changes.
+#AUTODERP# lib_generated_headers := lib/route_types.h lib/vtysh_daemons.h lib/mgmt_backends.h
+#AUTODERP# $(sort $(foreach v,$(filter %_OBJECTS,$(.VARIABLES)),$($(v)))): | $(lib_generated_headers)
+
+# The daemons this build is configured with, rewritten only when a
+# configure changes them: the headers made from them follow a reconfigure,
+# and nothing is rebuilt when it changes nothing (as lib/gitversion.h).
+.PHONY: lib/vtysh_daemons.list.tmp
+.SILENT: lib/vtysh_daemons.list lib/vtysh_daemons.list.tmp
+CLEANFILES += lib/vtysh_daemons.list lib/vtysh_daemons.list.tmp
+lib/vtysh_daemons.list.tmp:
+	$(MKDIR_P) lib
+	echo $(vtysh_daemons) > $@
+lib/vtysh_daemons.list: lib/vtysh_daemons.list.tmp
+	cmp -s $@.tmp $@ || cp $@.tmp $@
 
 CLEANFILES += lib/vtysh_daemons.h
-lib/vtysh_daemons.h:
+lib/vtysh_daemons.h: $(top_srcdir)/vtysh/daemons.pl lib/vtysh_daemons.list
 	@$(MKDIR_P) lib
 	$(PERL) $(top_srcdir)/vtysh/daemons.pl $(vtysh_daemons) > lib/vtysh_daemons.h
+
+# the daemons mgmtd owns a part of or starts with, for lib, mgmtd and vtysh
+CLEANFILES += lib/mgmt_backends.h
+lib/mgmt_backends.h: $(top_srcdir)/python/mgmt_backends.py lib/vtysh_daemons.list
+	@$(MKDIR_P) lib
+	$(PYTHON) $(top_srcdir)/python/mgmt_backends.py --srcdir $(top_srcdir) \
+		--header $(vtysh_daemons) > $@.tmp
+	mv $@.tmp $@
 
 
 AM_YFLAGS = -d -Dapi.prefix=@BISON_OPENBRACE@cmd_yy@BISON_CLOSEBRACE@ @BISON_VERBOSE@

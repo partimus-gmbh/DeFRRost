@@ -30,6 +30,7 @@
 #include "static_srv6.h"
 
 #include "mgmt_be_client.h"
+#include "mgmt_be_daemon.h"
 
 char backup_config_file[256];
 
@@ -55,8 +56,6 @@ struct option longopts[] = { { 0 } };
 /* Master of threads. */
 struct event_loop *master;
 
-static struct mgmt_be_client *mgmt_be_client;
-
 static struct frr_daemon_info staticd_di;
 
 /* SIGHUP handler. */
@@ -73,7 +72,7 @@ static FRR_NORETURN void sigint(void)
 	/* Disable BFD events to avoid wasting processing. */
 	bfd_protocol_integration_set_shutdown(true);
 
-	mgmt_be_client_destroy(mgmt_be_client);
+	mgmt_be_daemon_client_destroy();
 
 	static_vrf_terminate();
 
@@ -123,11 +122,28 @@ static const struct frr_yang_module_info *const staticd_yang_modules[] = {
 	&ietf_srv6_types_info,
 };
 
+static const char *const staticd_config_xpaths[] = {
+	"/frr-vrf:lib",
+	"/frr-interface:lib",
+	"/frr-routing:routing/control-plane-protocols/control-plane-protocol/frr-staticd:staticd",
+};
+
+static const char *const staticd_oper_xpaths[] = {
+	"/frr-backend:clients",
+};
+
+/* staticd as a backend of mgmtd, besides the policy roots (lib/mgmt_be_daemon.h) */
+static const struct mgmt_be_client_cbs staticd_mgmt_backend = {
+	.config_xpaths = staticd_config_xpaths,
+	.nconfig_xpaths = array_size(staticd_config_xpaths),
+	.oper_xpaths = staticd_oper_xpaths,
+	.noper_xpaths = array_size(staticd_oper_xpaths),
+};
+
 /*
  * NOTE: .flags == FRR_NO_SPLIT_CONFIG to avoid reading split config, mgmtd will
  * do this for us now
  */
-
 FRR_DAEMON_INFO(staticd, STATIC,
 	.vty_port = STATIC_VTY_PORT,
 	.proghelp = "Implementation of STATIC.",
@@ -140,34 +156,10 @@ FRR_DAEMON_INFO(staticd, STATIC,
 	.yang_modules = staticd_yang_modules,
 	.n_yang_modules = array_size(staticd_yang_modules),
 
-	.flags = FRR_NO_SPLIT_CONFIG | FRR_MGMTD_BACKEND,
+	.flags = FRR_NO_SPLIT_CONFIG,
+
+	.mgmt_backend = &staticd_mgmt_backend,
 );
-
-static const char *const staticd_config_xpaths[] = {
-	"/frr-host:host",
-	"/frr-logging:logging",
-	"/frr-filter:lib",
-	"/frr-vrf:lib",
-	"/frr-interface:lib",
-	"/frr-routing:routing/control-plane-protocols/control-plane-protocol/frr-staticd:staticd",
-};
-
-static const char *const staticd_oper_xpaths[] = {
-	"/frr-backend:clients",
-};
-
-static const char *const staticd_rpc_xpaths[] = {
-	"/frr-logging",
-};
-
-struct mgmt_be_client_cbs staticd_be_client_data = {
-	.config_xpaths = staticd_config_xpaths,
-	.nconfig_xpaths = array_size(staticd_config_xpaths),
-	.oper_xpaths = staticd_oper_xpaths,
-	.noper_xpaths = array_size(staticd_oper_xpaths),
-	.rpc_xpaths = staticd_rpc_xpaths,
-	.nrpc_xpaths = array_size(staticd_rpc_xpaths),
-};
 /* clang-format on */
 
 int main(int argc, char **argv, char **envp)
@@ -205,9 +197,6 @@ int main(int argc, char **argv, char **envp)
 
 	static_zebra_init();
 	static_vty_init();
-
-	/* Initialize MGMT backend functionalities */
-	mgmt_be_client = mgmt_be_client_create("staticd", &staticd_be_client_data, 0, master);
 
 	hook_register(routing_conf_event,
 		      routing_control_plane_protocols_name_validate);

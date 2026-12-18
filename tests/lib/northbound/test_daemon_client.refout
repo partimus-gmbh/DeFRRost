@@ -1,0 +1,77 @@
+== paths of its own, no policy module loaded
+   testd, host and logging owned by mgmtd: no
+   before the client, first configuration awaited: no
+   config: /frr-defaults:defaults /frr-test-daemon:own/item/v
+   oper: /frr-test-daemon:own
+   notify: /frr-test-daemon:own/item
+   rpc: /frr-test-daemon:reset
+   config first: no, notifications: forwarded
+   connect notify: the daemon's, config init done: the daemon's
+   first configuration awaited: no
+   owned /frr-test-daemon:own/item[name='a']/v
+   not owned /frr-filter:lib/access-list[type='ipv4'][name='x']
+   not owned /frr-route-map:lib/route-map[name='m']
+   owned /frr-defaults:defaults/profile
+   the client's debug command: not installed
+   a second client: refused
+   destroyed, first configuration awaited: no
+   not owned /frr-test-daemon:own/item[name='a']/v
+
+== no paths of its own, the lists and the route-maps loaded
+   testd, host and logging owned by mgmtd: no
+   before the client, first configuration awaited: no
+   config: /frr-filter:lib /frr-route-map:lib /frr-defaults:defaults
+   oper: none
+   notify: none
+   rpc: none
+   config first: yes, notifications: not forwarded
+   connect notify: none, config init done: none
+   first configuration awaited: yes
+   not owned /frr-test-daemon:own/item[name='a']/v
+   owned /frr-filter:lib/access-list[type='ipv4'][name='x']
+   owned /frr-route-map:lib/route-map[name='m']
+   owned /frr-defaults:defaults/profile
+   the client's debug command: not installed
+   a second client: refused
+   destroyed, first configuration awaited: no
+   not owned /frr-test-daemon:own/item[name='a']/v
+
+== both, the lists loaded and named by the daemon too
+   testd, host and logging owned by mgmtd: no
+   before the client, first configuration awaited: no
+   config: /frr-filter:lib /frr-defaults:defaults /frr-test-daemon:own/item/v
+   oper: none
+   notify: none
+   rpc: none
+   config first: yes, notifications: not forwarded
+   connect notify: none, config init done: none
+   first configuration awaited: yes
+   owned /frr-test-daemon:own/item[name='a']/v
+   owned /frr-filter:lib/access-list[type='ipv4'][name='x']
+   not owned /frr-route-map:lib/route-map[name='m']
+   owned /frr-defaults:defaults/profile
+   the client's debug command: not installed
+   a second client: refused
+   destroyed, first configuration awaited: no
+   not owned /frr-test-daemon:own/item[name='a']/v
+
+== host and logging owned by mgmtd, paths of its own
+   zebra, host and logging owned by mgmtd: yes
+   before the client, first configuration awaited: no
+   config: /frr-defaults:defaults /frr-host:host /frr-logging:logging /frr-test-daemon:own/item/v
+   oper: /frr-test-daemon:own
+   notify: /frr-test-daemon:own/item
+   rpc: /frr-logging /frr-test-daemon:reset
+   config first: no, notifications: forwarded
+   connect notify: the daemon's, config init done: the daemon's
+   first configuration awaited: no
+   owned /frr-test-daemon:own/item[name='a']/v
+   not owned /frr-filter:lib/access-list[type='ipv4'][name='x']
+   not owned /frr-route-map:lib/route-map[name='m']
+   owned /frr-defaults:defaults/profile
+   the client's debug command: installed
+   a second client: refused
+   destroyed, first configuration awaited: no
+   not owned /frr-test-daemon:own/item[name='a']/v
+
+end.

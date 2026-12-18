@@ -24,6 +24,7 @@
 #include "routemap.h"
 #include "routing_nb.h"
 #include "mgmt_be_client.h"
+#include "mgmt_be_daemon.h"
 #include "libagentx.h"
 
 #include "zebra/zebra_router.h"
@@ -59,8 +60,6 @@ pid_t zebra_pid;
 
 /* Pacify zclient.o in libfrr, which expects this variable. */
 struct event_loop *master;
-
-struct mgmt_be_client *mgmt_be_client;
 
 /* Route retain mode flag. */
 int retain_mode = 0;
@@ -138,8 +137,7 @@ static void sigint(void)
 	zlog_notice("Terminating on signal");
 
 	nb_oper_cancel_all_walks();
-	mgmt_be_client_destroy(mgmt_be_client);
-	mgmt_be_client = NULL;
+	mgmt_be_daemon_client_destroy();
 
 	atomic_store_explicit(&zrouter.in_shutdown, true,
 			      memory_order_relaxed);
@@ -295,28 +293,8 @@ static const struct frr_yang_module_info *const zebra_yang_modules[] = {
 	&frr_services_info,
 };
 
-FRR_DAEMON_INFO(zebra, ZEBRA,
-	.vty_port = ZEBRA_VTY_PORT,
-	.proghelp =
-		"Daemon which manages kernel routing table management and\nredistribution between different routing protocols.",
-
-	.flags = FRR_NO_ZCLIENT | FRR_MGMTD_BACKEND,
-
-	.signals = zebra_signals,
-	.n_signals = array_size(zebra_signals),
-
-	.privs = &zserv_privs,
-
-	.yang_modules = zebra_yang_modules,
-	.n_yang_modules = array_size(zebra_yang_modules),
-);
-
 static const char *const zebra_config_xpaths[] = {
 	"/frr-affinity-map:lib",
-	"/frr-filter:lib",
-	"/frr-host:host",
-	"/frr-logging:logging",
-	"/frr-route-map:lib",
 	"/frr-zebra:zebra",
 	"/frr-interface:lib",
 	"/frr-vrf:lib",
@@ -339,19 +317,32 @@ static void zebra_mgmt_config_init_done(struct mgmt_be_client *client, uintptr_t
 	zebra_services_config_ready();
 }
 
-static const char *const zebra_rpc_xpaths[] = {
-	"/frr-logging",
-};
-
-struct mgmt_be_client_cbs zebra_be_client_data = {
+/* zebra as a backend of mgmtd, besides the policy roots (lib/mgmt_be_daemon.h) */
+static const struct mgmt_be_client_cbs zebra_mgmt_backend = {
 	.config_init_done = zebra_mgmt_config_init_done,
 	.config_xpaths = zebra_config_xpaths,
 	.nconfig_xpaths = array_size(zebra_config_xpaths),
 	.oper_xpaths = zebra_oper_xpaths,
 	.noper_xpaths = array_size(zebra_oper_xpaths),
-	.rpc_xpaths = zebra_rpc_xpaths,
-	.nrpc_xpaths = array_size(zebra_rpc_xpaths),
 };
+
+FRR_DAEMON_INFO(zebra, ZEBRA,
+	.vty_port = ZEBRA_VTY_PORT,
+	.proghelp =
+		"Daemon which manages kernel routing table management and\nredistribution between different routing protocols.",
+
+	.flags = FRR_NO_ZCLIENT,
+
+	.signals = zebra_signals,
+	.n_signals = array_size(zebra_signals),
+
+	.privs = &zserv_privs,
+
+	.yang_modules = zebra_yang_modules,
+	.n_yang_modules = array_size(zebra_yang_modules),
+
+	.mgmt_backend = &zebra_mgmt_backend,
+);
 /* clang-format on */
 
 void zebra_main_router_started(void)
@@ -505,7 +496,6 @@ int main(int argc, char **argv)
 	zebra_ns_init();
 	router_id_cmd_init();
 	zebra_vty_init();
-	mgmt_be_client = mgmt_be_client_create("zebra", &zebra_be_client_data, 0, zrouter.master);
 	access_list_init_new(true);
 	prefix_list_init();
 
