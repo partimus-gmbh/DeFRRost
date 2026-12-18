@@ -100,6 +100,75 @@ VTYSH_LOAD_EXIT = {
     3: RESULT_UNKNOWN,
 }
 
+# The line in which vtysh's load prints mgmtd's answer (lib/config_load.c):
+# "load-answer KIND [unchanged] [reason=R] [line=N] [names=A,B]
+# [holder=H]"
+LOAD_ANSWER = "load-answer"
+LOAD_ANSWER_KINDS = ("committed", "committed-with-problems", "refused", "busy")
+# What each reason of a refusal says after "mgmtd refused the file: "
+LOAD_REFUSAL_REASONS = {
+    "dirty": "the candidate has changes not committed",
+    "request": "the request is not valid",
+    "classic-line": "a line it does not take in a load",
+    "section": "its YANG section is not valid",
+    "validation": "validation failed",
+    "backend": "refused by",
+    "terminating": "mgmtd is ending",
+}
+
+
+def load_answer(line):
+    """The fields of mgmtd's answer line as a dict (kind, unchanged, reason,
+    line, names, holder), None when the line is no answer that vtysh
+    prints."""
+    words = line.split(" ")
+    if len(words) < 2 or words[0] != LOAD_ANSWER or words[1] not in LOAD_ANSWER_KINDS:
+        return None
+    answer = {"kind": words[1], "unchanged": False, "reason": None}
+    answer.update(line=None, names=[], holder=None)
+    for word in words[2:]:
+        key, eq, value = word.partition("=")
+        if not eq and key == "unchanged":
+            answer["unchanged"] = True
+        elif key == "reason" and value in LOAD_REFUSAL_REASONS:
+            answer["reason"] = value
+        elif key == "line" and value.isdigit():
+            answer["line"] = int(value)
+        elif key == "names" and value:
+            answer["names"] = value.split(",")
+        elif key == "holder" and value:
+            answer["holder"] = value
+        else:
+            return None
+    return answer
+
+
+def load_said(output):
+    """What vtysh's load of mgmtd's share said, as the names of the replace
+    stage's end: mgmtd's answer as words, vtysh's other lines as they are
+    without their "% "."""
+    names = []
+    for line in said_lines(output):
+        answer = load_answer(line)
+        if answer is None:
+            names.append(line[2:] if line.startswith("% ") else line)
+        elif answer["kind"] == "refused":
+            said = LOAD_REFUSAL_REASONS.get(answer["reason"], "refused")
+            if answer["names"]:
+                joint = " " if answer["reason"] == "backend" else " in "
+                said += joint + ", ".join(answer["names"])
+            if answer["line"]:
+                said += " at line %d" % answer["line"]
+            names.append(said)
+        elif answer["kind"] == "busy":
+            names.append("busy, held by %s" % answer["holder"])
+        elif answer["kind"] == "committed-with-problems":
+            if answer["line"]:
+                names.append("line %d" % answer["line"])
+            names.extend(answer["names"])
+    return names
+
+
 # How long a reload waits for every backend in sync after mgmtd committed
 # its share, in seconds: the bound of a configuration's wait for mgmtd
 # (VTY_NB_WAIT_SEC, lib/vty.h)
@@ -337,7 +406,7 @@ def run_reload(effects, stages=RELOAD_STAGES):
         elif stage == STAGE_REPLACE:
             code, output = effects.replace()
             result = replace_result(code)
-            names = said_lines(output)
+            names = load_said(output)
         elif stage == STAGE_IN_SYNC:
             result, names = wait_backends_in_sync(
                 effects.poll, effects.now, effects.sleep
