@@ -217,6 +217,14 @@ extern bool mgmt_load_section_divider(const char *line, enum mgmt_load_mode mode
  * word `do`, or a pipe action ("| "). A load refuses it before staging.
  */
 extern bool mgmt_load_line_reserved(const char *text);
+/*
+ * A line of the sender's vty that is a frame of a request, one of the three
+ * words: true. *whole: false when the classic executor would not hand it to
+ * its frame as sent: the word bare (it answers "incomplete" and the frame is
+ * lost) or with a pipe action (it filters the answer). A request refuses
+ * such a frame as malformed.
+ */
+extern bool mgmt_load_frame_line(const char *line, bool *whole);
 
 /* ------------------------------------------------------------------ */
 /* The direct lines                                                    */

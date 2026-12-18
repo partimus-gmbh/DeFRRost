@@ -1096,6 +1096,52 @@ static bool check_reserved(void)
 	return !hits;
 }
 
+/*
+ * The frames as the sender's vty gets them: a word of the three with its
+ * arguments is whole; a bare word or one with a pipe action is a frame the
+ * request refuses; any other line is no frame.
+ */
+static bool check_frames(void)
+{
+	static const struct {
+		const char *text;
+		bool frame, whole;
+	} lines[] = {
+		{ "XFRR_load_begin replace direct-skip", true, true },
+		{ "  XFRR_load_begin merge direct-run", true, true },
+		{ "XFRR_load_chunk 0 aGVsbG8K", true, true },
+		{ "XFRR_load_submit 6 5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03",
+		  true, true },
+		{ "XFRR_load_begin", true, false },
+		{ "XFRR_load_chunk", true, false },
+		{ "XFRR_load_chunk   ", true, false },
+		{ "XFRR_load_submit", true, false },
+		{ "XFRR_load_submit 6 abc | include x", true, false },
+		{ "XFRR_load_begin replace direct-skip | count", true, false },
+		{ "XFRR_load_chunk 0 aGVsbG8K| begin x", true, false },
+		{ "XFRR_load_chunked 0 x", false, false },
+		{ "XFRR_load_beginx", false, false },
+		{ "do XFRR_load_submit 6 abc", false, false },
+		{ "show version | include x", false, false },
+		{ "", false, false },
+	};
+	unsigned long hits = 0;
+
+	for (size_t i = 0; i < array_size(lines); i++) {
+		bool whole = !lines[i].whole;
+		bool frame = mgmt_load_frame_line(lines[i].text, &whole);
+
+		if (frame != lines[i].frame || (frame && whole != lines[i].whole)) {
+			if (!hits)
+				printf("  first: \"%s\": frame %d whole %d\n", lines[i].text,
+				       frame, whole);
+			hits++;
+		}
+	}
+	printf("frames, a bare word and a pipe action are not whole: %s\n", hits ? "failed" : "OK");
+	return !hits;
+}
+
 /* ------------------------------------------------------------------ */
 /* The section's divider                                               */
 /* ------------------------------------------------------------------ */
@@ -1292,6 +1338,7 @@ int main(void)
 	ok &= walk_outcomes();
 	ok &= walk_commit_ends();
 	ok &= check_reserved();
+	ok &= check_frames();
 	ok &= walk_direct();
 	ok &= check_divider();
 	return ok ? 0 : 1;

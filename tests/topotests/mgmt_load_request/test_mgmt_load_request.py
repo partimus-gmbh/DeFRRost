@@ -14,7 +14,7 @@ come before it as "% ..." lines. Each case checks the answer, the code of
 the command and what running and the candidate hold afterwards: a replace,
 a merge (with a leaf mgmtd applies itself), a load that changes nothing,
 a refused line, a dirty candidate, a session in a mode of the MD-CLI, a
-busy load, a sender that goes after
+frame that is bare or piped, a busy load, a sender that goes after
 its submit, the direct lines run, skipped and failing, a YANG section that
 replaces the model-driven part in a merge and one that merges, and mgmtd
 ending inside the commit of a load.
@@ -299,6 +299,30 @@ def test_mdcli_mode_refuses_a_load(tgen):
     lines = text.splitlines()
     assert lines and lines[-1] == "load-answer refused reason=request", replies
     assert code != 0, replies
+    assert descriptions(r1) == before
+    same_candidate(r1)
+
+
+def test_frame_not_whole(tgen):
+    """A bare chunk word and a submit with a pipe action are frames the
+    CLI would not hand over as sent: each refuses its request, its answer
+    is not filtered, the submit after a refused chunk commits nothing."""
+    r1 = tgen.gears["r1"]
+    before = descriptions(r1)
+    frame_list = frames(payload(replace_text("bare")))
+    replies = send(r1, frame_list[:1] + ["XFRR_load_chunk"] + frame_list[1:])
+    frame, code, text = replies[1]
+    assert frame == "XFRR_load_chunk", replies
+    assert text.splitlines()[-1:] == ["load-answer refused reason=request"], replies
+    _, answer, text = submit_answer(replies)
+    assert answer.startswith("load-answer refused"), text
+    assert descriptions(r1) == before
+
+    frame_list = frames(payload(replace_text("piped")))
+    frame_list[-1] += " | include nothing-matches-this"
+    code, answer, text = submit_answer(send(r1, frame_list))
+    assert answer == "load-answer refused reason=request", text
+    assert code != 0, text
     assert descriptions(r1) == before
     same_candidate(r1)
 

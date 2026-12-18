@@ -45,6 +45,7 @@ COMMIT_CHECKS = [
 for check in COMMIT_CHECKS:
     TestMgmtLoadRun.okfail("commit end, %s: " % check)
 TestMgmtLoadRun.okfail("reserved, a do line and a pipe action, nothing else: ")
+TestMgmtLoadRun.okfail("frames, a bare word and a pipe action are not whole: ")
 
 # The checks of the direct lines, in their order.
 DIRECT_CHECKS = [

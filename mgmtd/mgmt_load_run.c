@@ -489,6 +489,12 @@ bool mgmt_load_line_reserved(const char *text)
 	return strstr(text, "| ") != NULL;
 }
 
+bool mgmt_load_frame_line(const char *line, bool *whole)
+{
+	*whole = true;
+	return false;
+}
+
 bool mgmt_load_section_divider(const char *line, enum mgmt_load_mode mode, bool *replace)
 {
 	bool word;
