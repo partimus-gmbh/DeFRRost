@@ -1329,8 +1329,8 @@ def test_section_read_error(tgen):
     vtysh -m and vtysh -f fail with status 13, vtysh -m with the message of
     its reader, a load (-C, -f) with the one of its input, read whole before
     anything is sent: nothing of the file is applied, its text part
-    included. A reload (vtysh -m on its file) fails before it changes
-    anything, its new SID included. Running keeps T10. In the text part the
+    included. A reload (vtysh -m on its copy of the file) fails before it
+    changes anything, its new SID included. Running keeps T10. In the text part the
     reader has three lines of the file by then: a reload that took them for
     the file would remove the rest of the text (the static SID of
     r1/frr.conf) and all of frr-services, so the reload goes first there.
@@ -1344,17 +1344,20 @@ def test_section_read_error(tgen):
     sockdir = "/tmp/vtysh-staticd"
     path = "/tmp/read-error.conf"
     inject = "python3 %s %s " % (script, fifo)
-    # frr-reload's vtysh: its vtysh -m of the file reads the FIFO instead
+    # frr-reload's vtysh: its vtysh -m of its copy of the file (the only
+    # file the reload reads after the copy) reads the FIFO instead
     vtysh = r1.cmd_raises("command -v vtysh").strip()
     wrapper = (
         "#!/usr/bin/env python3\n"
         "import os, sys\n"
         "args = sys.argv[1:]\n"
-        "if '-m' in args and %r in args:\n"
-        "    args = ['{}' if a == %r else a for a in args]\n"
+        "def copy(a):\n"
+        "    return os.path.basename(a).startswith('reload-file-')\n"
+        "if '-m' in args and any(copy(a) for a in args):\n"
+        "    args = ['{}' if copy(a) else a for a in args]\n"
         "    cmd = %r.split() + ['spawn', '/tmp/part-a', '/tmp/part-b', %r]\n"
         "    os.execvp('python3', cmd + args)\n"
-        "os.execv(%r, [%r] + args)\n" % (path, path, inject, vtysh, vtysh, vtysh)
+        "os.execv(%r, [%r] + args)\n" % (inject, vtysh, vtysh, vtysh)
     )
     try:
         r1.cmd_raises("mkdir -p %s" % wrapdir)
