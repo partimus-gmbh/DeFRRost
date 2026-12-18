@@ -404,7 +404,6 @@ def test_replace_divider_kept(tgen):
         vtysh_ok(r1, "vtysh -f", status, out)
         assert services(r1) == {}, "the marked file merged instead of replacing"
     finally:
-        r1.cmd("rm -f %s.yang-rejected" % path)
         configure(r1, EXPECTED)
     assert {MODULE: services(r1)} == EXPECTED
 
@@ -2300,12 +2299,12 @@ BAD_SECTIONS = [
 
 
 def test_frr_reload_bad_section(tgen):
-    """A reload of a file whose section is no configuration is refused and
-    changes nothing, the text included, and keeps the section nowhere, not
-    in the run directory either. So is one mgmtd refuses: one that does not
-    validate, and one that equals running as Python data but not as JSON
-    (VNI 100.0 for running's 100). A reload of staticd alone is refused and
-    applies nothing."""
+    """A reload of a file whose section is no configuration is refused for
+    its section and changes nothing, the text included, and keeps the file
+    nowhere, not in the run directory either. So is one that equals running
+    as Python data but not as JSON (VNI 100.0 for running's 100). One that
+    parses but does not validate is refused for validation. A reload of
+    staticd alone is refused and applies nothing."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     new_sid = "fcbb:bbbb:1:fe50::/64"
@@ -2322,21 +2321,25 @@ def test_frr_reload_bad_section(tgen):
         return None if has_sid(r1, new_sid) else "no SID %s" % new_sid
 
     try:
-        for bad in BAD_SECTIONS + [invalid, as_float]:
-            r1.cmd("rm -f %s.yang-rejected /var/run/frr/reload-yang-*" % path)
+        section_refused = "its YANG section is not valid"
+        refusals = [(bad, section_refused) for bad in BAD_SECTIONS]
+        refusals.append((as_float, section_refused))
+        refusals.append((invalid, "validation failed"))
+        for bad, said in refusals:
+            r1.cmd("rm -f /var/run/frr/reload-*")
             r1.vtysh_cmd("configure terminal\n" + sid_text(new_sid, no=True))
             content = with_section(text + "\n" + sid_text(new_sid), bad)
             write_daemon_file(r1, path, content)
             err = reload_refused(r1, path)
-            logger.info("reload of section %r:\n%s", bad, err)
+            assert "mgmtd refused the file: " in err, (bad, err)
+            assert said in err, (bad, err)
             assert sid_there() is not None, bad
             assert {MODULE: services(r1)} == EXPECTED, bad
-            left = r1.cmd("ls /var/run/frr/ | grep reload-yang")
+            left = r1.cmd("ls /var/run/frr/ | grep '^reload-'")
             assert not left.strip(), left
 
         r1.vtysh_cmd("configure terminal\n" + sid_text(new_sid, no=True))
         static = text + "\n" + sid_text(new_sid)
-        r1.cmd("rm -f %s.yang-rejected" % path)
         write_daemon_file(r1, path, with_section(static, BAD_SECTIONS[-1]))
         status, out, err = r1.net.cmd_status(
             "%s --reload --daemon staticd %s" % (RELOAD, path), warn=False
@@ -2344,7 +2347,7 @@ def test_frr_reload_bad_section(tgen):
         assert status == 1, (out, err)
         assert "--daemon staticd is refused" in err, err
         assert sid_there() is not None
-        assert r1.cmd("ls %s.yang-rejected 2>/dev/null" % path).strip() == ""
+        assert no_sidecar(r1, path)
         assert {MODULE: services(r1)} == EXPECTED
     finally:
         r1.vtysh_cmd("configure terminal\n" + sid_text(new_sid, no=True))
