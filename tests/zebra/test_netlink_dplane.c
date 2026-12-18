@@ -1662,7 +1662,7 @@ static void qdisc_read(void)
 
 		qdisc_interrupts = interrupts[i];
 		fk_clear(qdisc_interrupted);
-		dplane_tc_qdisc_read(zebra_ns_get());
+		dplane_tc_qdisc_read(zebra_ns_get(), true);
 		dplane_tc_filter_add(&c);
 		take_results(r, 3);
 		for (int j = 0; j < 3; j++) {
@@ -1683,6 +1683,99 @@ static void qdisc_read(void)
 		/* the filter after it has a number none of the reads took */
 		assert(all_distinct(fk[FK_OUT].log, fk[FK_OUT].nlog));
 	}
+}
+
+/* the kernel interrupts every filter dump */
+static void tfilter_interrupted(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	if (h->nlmsg_type == RTM_GETTFILTER) {
+		fk_done(f, h->nlmsg_seq, NLM_F_DUMP_INTR);
+		return;
+	}
+	fk_default(f, h);
+}
+
+static bool have_result(void)
+{
+	bool have;
+
+	pthread_mutex_lock(&res_mtx);
+	have = nresults > 0;
+	pthread_mutex_unlock(&res_mtx);
+	return have;
+}
+
+static struct event *tick_ev;
+
+static void tick(struct event *ev)
+{
+	event_add_timer_msec(zrouter.master, tick, NULL, 50, &tick_ev);
+}
+
+/* zebra's main loop runs until done() is true, at most 10 s. */
+static void run_main_until(bool (*done)(void))
+{
+	int64_t end = monotime(NULL) + 10;
+	struct event ev;
+
+	tick(NULL);
+	while (!done() && monotime(NULL) < end && event_fetch(zrouter.master, &ev))
+		event_call(&ev);
+	event_cancel(&tick_ev);
+	assert(done());
+}
+
+/*
+ * zebra knows the kernel's filters only once every read of them
+ * succeeded. The startup read of the qdiscs that failed is no inventory:
+ * it is read again by itself, and once that read succeeded zebra knows
+ * them. A device's filter read that failed is none either, until it is
+ * read again: here the device is gone, so nothing is left to read.
+ * Another device's filters are known meanwhile, those of all are not.
+ */
+static void tc_reads_known(void)
+{
+	struct zebra_dplane_ctx *r[2];
+
+	qdisc_interrupts = INT_MAX;
+	fk_clear(qdisc_interrupted);
+	zebra_tc_qdisc_read(zebra_ns_get());
+	take_results(r, 2);
+	for (int j = 0; j < 2; j++)
+		if (dplane_ctx_get_op(r[j]) == DPLANE_OP_TC_QDISC_READ) {
+			assert(dplane_ctx_get_status(r[j]) == ZEBRA_DPLANE_REQUEST_FAILURE);
+			zebra_tc_qdisc_read_result(r[j]);
+		}
+	free_results(r, 2);
+	assert(!zebra_tc_filters_known());
+	assert(!zebra_tc_filters_known_on(4343));
+
+	/* read again, whole: no second end of the startup reads */
+	qdisc_interrupts = 0;
+	fk_clear(qdisc_interrupted);
+	run_main_until(have_result);
+	take_results(r, 1);
+	assert(dplane_ctx_get_op(r[0]) == DPLANE_OP_TC_QDISC_READ);
+	assert(dplane_ctx_get_status(r[0]) == ZEBRA_DPLANE_REQUEST_SUCCESS);
+	zebra_tc_qdisc_read_result(r[0]);
+	free_results(r, 1);
+	assert(zebra_tc_filters_known());
+
+	assert(zebra_tc_filters_known_on(4242) && zebra_tc_filters_known_on(4343));
+
+	fk_clear(tfilter_interrupted);
+	zebra_tc_filter_read(4242);
+	assert(!zebra_tc_filters_known());
+	assert(!zebra_tc_filters_known_on(4242) && zebra_tc_filters_known_on(4343));
+	take_results(r, 1);
+	assert(dplane_ctx_get_status(r[0]) == ZEBRA_DPLANE_REQUEST_FAILURE);
+	zebra_tc_filter_read_result(r[0]);
+	free_results(r, 1);
+	assert(!zebra_tc_filters_known());
+	assert(!zebra_tc_filters_known_on(4242) && zebra_tc_filters_known_on(4343));
+	run_main_until(zebra_tc_filters_known);
+	assert(zebra_tc_filters_known_on(4242));
+	assert(count_type(&fk[FK_OUT], RTM_GETTFILTER) == NETLINK_TABLE_TRIES);
 }
 
 /* A command without NLM_F_ACK that worked: nothing comes back, it succeeded. */
@@ -1709,6 +1802,7 @@ static const struct {
 	{ "flush_inside_update", flush_inside_update },
 	{ "srv6_setter", srv6_setter },
 	{ "qdisc_read", qdisc_read },
+	{ "tc_reads_known", tc_reads_known },
 	{ "send_failure_spares_others", send_failure_spares_others },
 	{ "startup_interrupted", startup_interrupted },
 	{ "startup_send_fails", startup_send_fails },
