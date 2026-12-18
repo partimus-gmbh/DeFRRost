@@ -1522,7 +1522,7 @@ def test_frr_reload_c_locale_text(tgen):
     process. In the C locale with Python's UTF-8 mode off, with text that is
     not ASCII (a description, a string of the section, the names of a
     prefix-list and a route-map of the section, a comment in vtysh.conf):
-    --test-reset prints its delta byte for byte, a reload adds the three
+    --test prints the text's delta and the replace, a reload adds the three
     (the description by the file of lines to add, the lists by the
     section), a reload removes them again, neither with a logging error,
     and a command goes to vtysh -c."""
@@ -1585,27 +1585,21 @@ def test_frr_reload_c_locale_text(tgen):
             problems.append("%s: status %d\n%s%s" % (what, status, out, err))
 
     try:
-        # the whole output of --test-reset: the lines to add, then the
-        # section behind the divider that asks for replacement
+        # the preview: the description among the lines to add, and that
+        # mgmtd's share is replaced whole
         now = r1.vtysh_cmd("show running-config no-header")
         write_daemon_file(r1, "/tmp/locale-running.conf", now.encode())
         write_daemon_file(r1, path, (more + "\n" + DIVIDER + "\n" + section).encode())
         status = r1.cmd(
-            "%s%s --test-reset --input /tmp/locale-running.conf --test %s"
-            " > /tmp/locale-reset.out 2> /tmp/locale-reset.err; echo $?"
+            "%s%s --input /tmp/locale-running.conf --test %s"
+            " > /tmp/locale-test.out 2> /tmp/locale-test.err; echo $?"
             % (env, RELOAD, path)
         ).strip()
-        expected = "interface lo\n%s\nexit\n%s\n%s" % (desc, REPLACE_DIVIDER, section)
-        if status != "0" or not same_bytes(
-            r1, "cat /tmp/locale-reset.out", expected.encode()
-        ):
+        out = r1.cmd("cat /tmp/locale-test.out")
+        if status != "0" or " " + desc not in out or "replaced whole" not in out:
             problems.append(
-                "--test-reset: status %s, stdout:\n%s\nstderr:\n%s"
-                % (
-                    status,
-                    r1.cmd("cat -v /tmp/locale-reset.out"),
-                    r1.cmd("cat /tmp/locale-reset.err"),
-                )
+                "--test: status %s, stdout:\n%s\nstderr:\n%s"
+                % (status, out, r1.cmd("cat /tmp/locale-test.err"))
             )
 
         reload("reload that adds", "\n".join([more, DIVIDER, policy_section]))
@@ -1943,68 +1937,12 @@ def test_running_config_without_mgmtd_answer(tgen):
     assert {MODULE: services(r1)} == EXPECTED
 
 
-def test_frr_reload_test_reset(tgen):
-    """The delta of frr-reload.py --test-reset, which the topotests' reset
-    of a router to its configuration file (lib/common_config.py) applies
-    with vtysh -f: it carries the section the file asks for, behind a divider
-    that asks for replacement. A file with an equal section adds none, a
-    changed one replaces frr-services, and a file without a section removes
-    it, as the reset replaces the configuration."""
-    r1 = tgen.gears["r1"]
-    text = text_part(r1)
-    new = copy(EXPECTED)
-    new[MODULE]["l3vpn"].append({"name": "T30", "vrf": "t30"})
-
-    def reset(content):
-        running = r1.vtysh_cmd("show running-config no-header")
-        rname = topotest.get_file(running)
-        tname = topotest.get_file(content)
-        try:
-            delta = r1.cmd_raises(
-                "/usr/lib/frr/frr-reload.py --test-reset --input %s --test %s"
-                % (rname, tname)
-            )
-        finally:
-            os.unlink(rname)
-            os.unlink(tname)
-        logger.info("delta:\n%s", delta)
-        dname = topotest.get_file(delta)
-        try:
-            status, out = vtysh_status(r1, "-f " + dname)
-        finally:
-            os.unlink(dname)
-        vtysh_ok(r1, "vtysh -f of the delta", status, out)
-        return delta
-
-    assert {MODULE: services(r1)} == EXPECTED
-    delta = reset(with_section(text, EXPECTED))
-    assert DIVIDER not in delta, delta
-    assert {MODULE: services(r1)} == EXPECTED
-
-    delta = reset(with_section(text, new))
-    assert DIVIDER + " replace" in delta.splitlines(), delta
-    assert {MODULE: services(r1)} == new
-
-    delta = reset(text + "\n")
-    assert DIVIDER + " replace" in delta.splitlines(), delta
-    assert services(r1) == {}
-    expect(check_text_config, r1)
-
-    delta = reset(text + "\n")
-    assert DIVIDER not in delta, delta
-
-    reset(with_section(text, EXPECTED))
-    assert {MODULE: services(r1)} == EXPECTED
-    expect(check_irb_resolved, r1)
-
-
 def test_frr_reload_test_target_not_loaded(tgen):
     """frr-reload.py --test computes no delta from a configuration that did
     not load. With a target that vtysh -m refuses and a running input that
-    has the text and frr-services, --test and --test --test-reset fail and
-    print nothing: a delta against the empty target would delete every line
-    and replace frr-services with {}, and the topotests' reset applies what
-    --test-reset prints. The same for a running input that vtysh -m refuses
+    has the text and frr-services, --test fails and prints nothing: a delta
+    against the empty target would delete every line. The same for a
+    running input that vtysh -m refuses
     and for one whose section is no configuration."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
@@ -2021,7 +1959,7 @@ def test_frr_reload_test_target_not_loaded(tgen):
         rname = topotest.get_file(run)
         tname = topotest.get_file(target)
         try:
-            for mode in ("--test", "--test --test-reset"):
+            for mode in ("--test",):
                 status, out, err = r1.net.cmd_status(
                     "%s %s --input %s %s" % (RELOAD, mode, rname, tname), warn=False
                 )
@@ -2069,15 +2007,15 @@ def test_frr_reload_marker_rejects_early(tgen):
     """frr-reload ends when vtysh -m refuses a line early in a large running
     configuration. The marker leaves at that line, and show running-config
     still has megabytes to write into the pipe between the two: the reload
-    must not wait for it. --test and --test --test-reset fail within the
-    timeout and print no delta, --reload fails and changes nothing."""
+    must not wait for it. --test fails within the timeout and prints no
+    delta, --reload fails and changes nothing."""
     r1 = tgen.gears["r1"]
     wrapdir = "/tmp/vtysh-big"
     path = "/tmp/big-running.conf"
     try:
         bindir(r1, wrapdir, BIG_RUNNING)
         write_daemon_file(r1, path, with_section(text_part(r1), EXPECTED))
-        for mode in ("--test", "--test --test-reset", "--reload"):
+        for mode in ("--test", "--reload"):
             # 124 is the timeout: the reload waited for show running-config
             status, out, err = r1.net.cmd_status(
                 "timeout 60 %s %s --bindir %s %s" % (RELOAD, mode, wrapdir, path),
