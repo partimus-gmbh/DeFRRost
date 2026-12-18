@@ -150,6 +150,8 @@ void txn_req_free(struct txn_req *txn_req)
 
 	TAILQ_REMOVE(&txn->reqs, txn_req, link);
 	_dbg("Removed req-id: %" PRIu64 " from request-list", txn_req->req_id);
+	/* its timer, if mgmtd ends the request before it ended (mgmt_txn_destroy()) */
+	event_cancel(&txn_req->timeout);
 
 	darr_free(txn_req->err_info);
 	TXN_DECREF(txn_req->txn);
@@ -866,16 +868,25 @@ void mgmt_txn_init(void)
 				 "Mgmt Txns by txn-id");
 }
 
+/*
+ * End every transaction. A request holds a reference on its transaction,
+ * which may be the last one: the transaction of a request whose session
+ * ended. A session holds one too, and finds its transaction by its id only:
+ * once the transaction is out of txn_id_tab, it finds nothing. The first
+ * configuration of a backend holds one that its finish releases, which
+ * never comes once its request is gone. So a transaction is held here
+ * while its requests go, and freed then whoever else held it.
+ */
 void mgmt_txn_destroy(void)
 {
-	struct mgmt_txn *txn, *next;
+	struct mgmt_txn *txn;
 	struct txn_req *txn_req, *next_req;
 
-	TAILQ_FOREACH_SAFE (txn, &txn_txns, link, next) {
-		/* Free all txn_reqs associated with this txn -- pop-first-free trips up coverity */
+	while ((txn = TAILQ_FIRST(&txn_txns))) {
+		TXN_INCREF(txn);
 		TAILQ_FOREACH_SAFE (txn_req, &txn->reqs, link, next_req)
 			txn_req_free(txn_req);
-		assert(txn->refcount == 1);
+		txn->refcount = 1;
 		TXN_DECREF(txn);
 	}
 
