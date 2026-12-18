@@ -587,6 +587,112 @@ def test_decide_with_values_equal():
         )
 
 
+def test_without_empty_blocks():
+    # an entry that holds its keys and nothing else goes, and with it what
+    # held nothing but such entries
+    tree = {
+        "m:c": {"leaf": "1", "e": [{"name": "a"}, {"name": "b", "v": "1"}]},
+        "m:only": {"e": [{"name": "a"}, {"name": "b"}]},
+    }
+    before = copy.deepcopy(tree)
+    assert rt.without_empty_blocks(tree) == {
+        "m:c": {"leaf": "1", "e": [{"name": "b", "v": "1"}]}
+    }
+    assert tree == before
+    assert rt.without_empty_blocks({}) == {}
+    assert rt.without_empty_blocks({"m:c": {"e": [{"name": "a"}]}}) == {}
+    # both leaves are needed to tell the entries apart: both are keys
+    two = {"m:c": {"e": [{"a": "1", "b": "1"}, {"a": "1", "b": "2"}]}}
+    assert rt.without_empty_blocks(two) == {}
+    # the first leaf tells them apart: the second may be a value
+    one = {"m:c": {"e": [{"a": "1", "b": "1"}, {"a": "2", "b": "1"}]}}
+    assert rt.without_empty_blocks(one) == one
+    # an entry that holds nothing but an empty entry holds nothing
+    nested = {"m:c": {"e": [{"name": "a", "sub": [{"id": "1"}]}], "leaf": "1"}}
+    assert rt.without_empty_blocks(nested) == {"m:c": {"leaf": "1"}}
+    # a container that is present and empty is a value, and so is a
+    # value of a leaf-list
+    for kept in (
+        {"m:p": {}},
+        {"m:c": {"e": [{"name": "a", "p": {}}]}},
+        {"m:c": {"e": [{"name": "a", "ll": ["x"]}]}},
+        {"m:c": {"ll": ["x", "y"]}},
+        {"m:c": {"e": [{"sub": {"v": "1"}}, {"sub": {"v": "1"}}]}},
+    ):
+        assert rt.without_empty_blocks(kept) == kept, kept
+
+
+def test_router_empty_block_dropped_is_listed():
+    # the file had an entry with nothing in it; the written file has no
+    # line for it and the replace removes the entry
+    for with_default in (False, True):
+        router = FakeRouter()
+        router.running["m:c"]["e"].append({"name": "b"})
+        if with_default:
+            router.running["m:c"]["dflt"] = "10"
+            router.defaults = {"dflt"}
+
+        def replace(path):
+            router.running["m:c"]["e"].pop()
+            router.running["m:c"].pop("dflt", None)
+            return 0, "load-answer committed"
+
+        rec = run_router(router, replace)
+        assert rec["result"] == rt.EMPTY_BLOCKS, with_default
+        assert "removed /m:c/e[name='b']" in rec["paths"]
+        assert rec["values_equal"] is False
+
+
+def test_router_value_dropped_beside_empty_block():
+    for change in ("entry", "leaf"):
+        router = FakeRouter()
+        router.running["m:c"]["e"].append({"name": "b"})
+
+        def replace(path):
+            router.running["m:c"]["e"].pop()
+            if change == "entry":
+                router.running["m:c"]["e"].pop()
+            else:
+                router.running["m:c"]["leaf"] = "2"
+            return 0, "load-answer committed"
+
+        rec = run_router(router, replace)
+        assert rec["result"] == "committed, changed, running differs", change
+
+
+def test_router_empty_block_needs_the_trimmed_copy():
+    router = FakeRouter()
+    router.running["m:c"]["e"].append({"name": "b"})
+    router.trim_status = 1
+
+    def replace(path):
+        router.running["m:c"]["e"].pop()
+        return 0, "load-answer committed"
+
+    rec = run_router(router, replace)
+    assert rec["result"] == "committed, changed, running differs"
+
+
+def test_decide_with_blocks_equal():
+    for status, out, values_equal, blocks_equal in itertools.product(
+        (0, 1, 2, 3), ANSWERS, (True, False, None), (True, False, None)
+    ):
+        kind, _ = ANSWER_READ[out]
+        got = rt.decide(status, out, False, values_equal, blocks_equal)
+        committed = status == 0 and kind == "committed"
+        if "unrecognized option" in out:
+            assert got == rt.UNAVAILABLE
+        elif committed and values_equal:
+            assert got == rt.EXPLICIT_DEFAULTS, (status, out)
+        elif committed and blocks_equal:
+            assert got == rt.EMPTY_BLOCKS, (status, out)
+        else:
+            assert got == rt.decide(status, out, False), (status, out)
+        assert rt.decide(status, out, True, values_equal, blocks_equal) == rt.decide(
+            status, out, True
+        )
+
+
 def test_router_not_quiet_does_no_replace():
     router = FakeRouter(quiet=False)
     rec = run_router(router, lambda path: (_ for _ in ()).throw(AssertionError()))
@@ -759,9 +865,7 @@ def test_report_explicit_defaults_block():
         }
     ]
     assert rt.distinct_paths(modules) == [("added /m:x", 1)]
-    assert rt.distinct_paths(modules, explicit_defaults=True) == [
-        ("removed /m:c/i/d", 2)
-    ]
+    assert rt.distinct_paths(modules, rt.EXPLICIT_DEFAULTS) == [("removed /m:c/i/d", 2)]
     text = rt.format_report(modules).splitlines()
     i = text.index("distinct paths (schema place), routers:")
     j = text.index("paths that differ only in explicit defaults, routers:")
@@ -769,6 +873,45 @@ def test_report_explicit_defaults_block():
     assert "     1  added /m:x" in text[i:j]
     assert "     2  removed /m:c/i/d" in text[j:]
     assert "     2  removed /m:c/i/d" not in text[i:j]
+
+
+def test_module_verdict_lists_empty_blocks():
+    eb = record("r2", rt.EMPTY_BLOCKS, ["removed /m:c/e[name='b']"])
+    ok, msg = rt.module_verdict([record("r1", rt.RESULT_OK), eb])
+    assert ok
+    lines = msg.splitlines()
+    assert lines[0] == (
+        "config round trip: 1 routers committed, unchanged, equal, "
+        "1 routers committed, values equal, empty blocks not written"
+    )
+    assert "r2: committed, values equal, empty blocks not written (1 paths)" in lines
+    assert "    removed /m:c/e[name='b']" in lines
+    ok, msg = rt.module_verdict([eb, record("r3", rt.UNAVAILABLE)])
+    assert not ok
+
+
+def test_report_empty_blocks_block():
+    modules = [
+        {
+            "module": "s1/test_s1.py",
+            "records": [
+                record("r1", rt.EMPTY_BLOCKS, ["removed /m:c/e[name='a']"]),
+                record("r2", rt.EMPTY_BLOCKS, ["removed /m:c/e[name='b']"]),
+                record("r3", rt.EXPLICIT_DEFAULTS, ["removed /m:c/d"]),
+                record("r4", "committed, changed, running differs", ["added /m:x"]),
+            ],
+        }
+    ]
+    assert rt.distinct_paths(modules) == [("added /m:x", 1)]
+    assert rt.distinct_paths(modules, rt.EXPLICIT_DEFAULTS) == [("removed /m:c/d", 1)]
+    assert rt.distinct_paths(modules, rt.EMPTY_BLOCKS) == [("removed /m:c/e", 2)]
+    text = rt.format_report(modules).splitlines()
+    i = text.index("paths that differ only in explicit defaults, routers:")
+    j = text.index("empty blocks not written, routers:")
+    assert i < j
+    assert "     2  removed /m:c/e" in text[j:]
+    assert "     2  removed /m:c/e" not in text[:j]
+    assert "     1  removed /m:c/d" in text[i:j]
 
 
 def test_report_rows_and_distinct_paths():
