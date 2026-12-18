@@ -2981,18 +2981,16 @@ def test_a_load_waits_for_the_initial_configuration_of_a_backend(tgen):
 
 def test_frr_reload_client_not_running(tgen):
     """sharpd can have a client of mgmtd and does not run here: a reload of
-    sharpd alone reloads sharpd's text and leaves mgmtd's share of the file
-    alone, as preview and as reload, and says so."""
+    sharpd alone is refused as for every client of mgmtd, as preview and as
+    reload, and mgmtd's share of the file stays as it was."""
     r1 = tgen.gears["r1"]
     new = copy(EXPECTED)
     new[MODULE]["l3vpn"].append({"name": "T32", "vrf": "t32"})
     fname = topotest.get_file(with_section(text_part(r1), new))
     try:
         assert "sharpd" not in [name for name, _ in r1.net.listDaemons()]
-        for mode in ("test", "reload"):
-            status, out, err = reload_daemon(r1, mode, fname, "sharpd")
-            assert "--daemon sharpd" in out + err, (mode, status, out, err)
-            assert {MODULE: services(r1)} == EXPECTED
+        refused_for(r1, fname, ["sharpd"])
+        assert {MODULE: services(r1)} == EXPECTED
     finally:
         os.unlink(fname)
     expect(check_irb_resolved, r1)

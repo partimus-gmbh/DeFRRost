@@ -539,7 +539,7 @@ mgmt_backends = load(
 CLIENTS = mgmt_backends.clients()
 # a reload replaces mgmtd's share of the file whole: a daemon that can take
 # configuration from mgmtd has no share of its own to reload alone
-REFUSED = ["mgmtd"] + [d for d in CLIENTS if d != "sharpd"]
+REFUSED = ["mgmtd"] + CLIENTS
 NOT_DAEMONS = ["ripd", "babeld", "eigrpd", "watchfrr", "vtysh", "bogus", "all"]
 
 
@@ -547,10 +547,11 @@ def test_daemon_option_none():
     assert R.daemon_option_refusal("", CLIENTS) is None
 
 
-def test_daemon_option_kept_for_sharpd():
+def test_daemon_option_refused_for_sharpd():
+    # sharpd is a client of mgmtd as well: no daemon is kept
     assert "sharpd" in CLIENTS
-    assert list(R.DAEMON_OPTION_KEPT) == ["sharpd"]
-    assert R.daemon_option_refusal("sharpd", CLIENTS) is None
+    assert "--daemon sharpd is refused" in R.daemon_option_refusal("sharpd", CLIENTS)
+    assert not hasattr(R, "DAEMON_OPTION_KEPT")
 
 
 @pytest.mark.parametrize("daemon", REFUSED)
@@ -575,7 +576,7 @@ def test_daemon_option_follows_the_clients_handed_in(daemon):
 @pytest.mark.parametrize("clients", [[], ["sharpd"], ["mgmtd"], CLIENTS], ids=repr)
 def test_daemon_option_mgmtd_and_sharpd_whatever_the_clients(clients):
     assert "without --daemon" in R.daemon_option_refusal("mgmtd", clients)
-    assert R.daemon_option_refusal("sharpd", clients) is None
+    assert R.daemon_option_refusal("sharpd", clients) is not None
 
 
 #
@@ -610,7 +611,6 @@ STAGE_NAMES = {
     "write": ["write"],
 }
 ALL_STAGES = ("read", "replace", "in sync", "text", "write")
-ONE_DAEMON_STAGES = ("read", "text", "write")
 
 
 class Run:
@@ -700,7 +700,6 @@ RUNS = list(
         READ_RESULTS, LOAD_CODES, sorted(SYNC_CASES), TEXT_RESULTS, WRITE_RESULTS
     )
 )
-ONE_DAEMON_RUNS = list(itertools.product(READ_RESULTS, TEXT_RESULTS, WRITE_RESULTS))
 
 
 def check_run(stages, read, code, sync, text, write):
@@ -726,12 +725,6 @@ def check_run(stages, read, code, sync, text, write):
 @pytest.mark.parametrize("read,code,sync,text,write", RUNS, ids=repr)
 def test_run_reload_every_stage_result(read, code, sync, text, write):
     check_run(ALL_STAGES, read, code, sync, text, write)
-
-
-@pytest.mark.parametrize("read,text,write", ONE_DAEMON_RUNS, ids=repr)
-def test_run_reload_of_one_daemon_every_stage_result(read, text, write):
-    # neither the replace nor the wait is asked for
-    check_run(ONE_DAEMON_STAGES, read, 0, "at once", text, write)
 
 
 def test_run_reload_text_gets_the_delta_of_the_read():
@@ -778,22 +771,9 @@ def test_run_reload_refuses_a_stage_it_has_not():
         Run().run(("read", "bogus"))
 
 
-@pytest.mark.parametrize("daemon", ["", "sharpd"])
-def test_reload_stages(daemon):
-    stages = R.reload_stages(daemon)
-    assert stages == (ONE_DAEMON_STAGES if daemon else ALL_STAGES)
-
-
-@pytest.mark.parametrize("daemon", REFUSED + NOT_DAEMONS)
-def test_reload_stages_of_a_refused_daemon(daemon):
-    with pytest.raises(ValueError):
-        R.reload_stages(daemon)
-
-
-def test_text_delivery():
-    # every daemon but mgmtd, or the one daemon a reload is for
-    assert R.text_delivery("") == ["--deliver-not-mgmtd"]
-    assert R.text_delivery("sharpd") == ["-d", "sharpd"]
+def test_reload_has_no_stages_of_one_daemon():
+    # a reload is never one of one daemon: no daemon is kept
+    assert not hasattr(R, "reload_stages") and not hasattr(R, "text_delivery")
 
 
 @pytest.mark.parametrize(
