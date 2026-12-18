@@ -13,7 +13,9 @@ left out, whatever the answer was. Each case runs the real vtysh: `-f`
 with and without a fork (a merge), `copy FILE running-config` (a merge),
 `-b` (a replace), a file whose share changes nothing, and a file with a
 line no command matches (nothing is submitted, the other daemons still get
-their lines).
+their lines). `--load-mgmtd-replace -f` sends mgmtd's share alone as a
+replace without its direct lines, exits 0, 2, 1 or 3, and takes no option
+that leaves mgmtd out.
 """
 
 import json
@@ -172,3 +174,61 @@ def test_boot_replaces(tgen):
     assert answers(out) == ["load-answer committed"], out
     got = descriptions(r1)
     assert got.get("r1-eth0") == "booted" and not got.get("lo"), got
+
+
+def mgmtd_running(node):
+    return node.cmd("vtysh -d mgmtd -c 'show running-config' 2>&1")
+
+
+def test_mgmtd_replace_alone(tgen):
+    """`--load-mgmtd-replace -f`: mgmtd's share alone, a replace, its
+    direct lines not run, nothing to any other daemon."""
+    r1 = tgen.gears["r1"]
+    path = write_file(
+        r1,
+        "f5.conf",
+        lo_text("alone") + "evpn mh mac-holdtime 1701\nbanner motd line replace-skip\n",
+    )
+    rc, out = vtysh_run(r1, "--load-mgmtd-replace -f %s" % path)
+    assert rc == 0, out
+    assert answers(out) == ["load-answer committed"], out
+    got = descriptions(r1)
+    assert got.get("lo") == "alone" and not got.get("r1-eth0"), got
+    zebra = r1.vtysh_cmd("show running-config zebra")
+    assert "evpn mh mac-holdtime 1701" not in zebra, zebra
+    assert "replace-skip" not in mgmtd_running(r1)
+
+    rc, out = vtysh_run(r1, "--load-mgmtd-replace -f %s" % path)
+    assert rc == 0, out
+    assert answers(out) == ["load-answer committed unchanged"], out
+
+
+def test_mgmtd_replace_not_submitted(tgen):
+    """A line no command matches, or a file that cannot be read: nothing is
+    submitted, the status is 1."""
+    r1 = tgen.gears["r1"]
+    before = descriptions(r1)
+    path = write_file(r1, "f6.conf", lo_text("never") + "no-such-command 1\n")
+    for name in (path, os.path.join(r1.gearlogdir, "no-such.conf")):
+        rc, out = vtysh_run(r1, "--load-mgmtd-replace -f %s" % name)
+        assert rc == 1, out
+        assert answers(out) == [], out
+        assert "mgmtd's share of %s was not submitted" % name in out, out
+        assert descriptions(r1) == before
+
+
+def test_mgmtd_replace_excludes_leaving_mgmtd_out(tgen):
+    "It takes no option that leaves mgmtd out, and needs a file."
+    r1 = tgen.gears["r1"]
+    path = os.path.join(r1.gearlogdir, "f5.conf")
+    for args in (
+        "--load-mgmtd-replace --deliver-not-mgmtd -f %s" % path,
+        "--load-mgmtd-replace -d zebra -f %s" % path,
+        "--load-mgmtd-replace -C -f %s" % path,
+        "--load-mgmtd-replace -b",
+        "--load-mgmtd-replace",
+    ):
+        rc, out = vtysh_run(r1, args)
+        assert rc == 1, out
+        assert answers(out) == [], out
+        assert "--load-mgmtd-replace takes -f FILE, and none of" in out, out
