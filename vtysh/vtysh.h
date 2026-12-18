@@ -176,12 +176,13 @@ void vtysh_config_dump_yang_section(void);
 void vtysh_config_discard(void);
 /*
  * Hold mgmtd's connection for a load request in the node that takes its
- * words (false: there is none, or it was lost), or let it go.
+ * words (false: there is none, or it was lost); vtysh_load_close() lets
+ * it go.
  */
-bool vtysh_load_hold(bool hold);
+bool vtysh_load_hold(void);
 /* A frame of a load request on mgmtd's held connection; answer: CONFIG_LOAD_ANSWER_MAX bytes */
 enum vtysh_load_ev_kind vtysh_load_frame(const char *frame, char *answer);
-/* Close mgmtd's held connection: a request not submitted ends there */
+/* Close mgmtd's held connection: mgmtd holds nothing of the request then */
 void vtysh_load_close(void);
 
 void vtysh_config_init(void);

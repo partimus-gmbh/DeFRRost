@@ -4803,15 +4803,13 @@ static struct vtysh_client *vtysh_load_mgmtd(void)
 	return &vtysh_client[idx];
 }
 
-bool vtysh_load_hold(bool hold)
+bool vtysh_load_hold(void)
 {
 	int idx = vtysh_client_lookup("mgmtd");
 	struct vtysh_client *mgmtd;
 
 	if (idx >= 0)
-		vtysh_client[idx].held = hold;
-	if (!hold)
-		return true;
+		vtysh_client[idx].held = true;
 	/* a new connection is in the view node, the words of a request in enable */
 	mgmtd = vtysh_load_mgmtd();
 	return mgmtd && vtysh_client_execute(mgmtd, "enable") == CMD_SUCCESS && mgmtd->fd >= 0;
@@ -4821,9 +4819,11 @@ void vtysh_load_close(void)
 {
 	int idx = vtysh_client_lookup("mgmtd");
 
-	/* mgmtd ends a begun request as dropped when its sender goes */
-	if (idx >= 0)
-		vtysh_abandon(&vtysh_client[idx]);
+	/* mgmtd ends a request it holds when its sender goes */
+	if (idx < 0)
+		return;
+	vtysh_client[idx].held = false;
+	vtysh_abandon(&vtysh_client[idx]);
 }
 
 /* The answer line of a frame's output, every other line to stderr */
@@ -4841,6 +4841,13 @@ static void vtysh_load_answer_line(void *arg, const char *line)
 enum vtysh_load_ev_kind vtysh_load_frame(const char *frame, char *answer)
 {
 	struct vtysh_client *mgmtd = vtysh_load_mgmtd();
+	struct vtysh_send_req req = {
+		.executor = VTYSH_DELIVER_COMMAND,
+		.kind = VTYSH_SEND_QUERY,
+		.callback = vtysh_load_answer_line,
+		.cbarg = answer,
+	};
+	struct vtysh_send_plan plan;
 	FILE *saved = gvty->of;
 	int rc;
 
@@ -4849,15 +4856,12 @@ enum vtysh_load_ev_kind vtysh_load_frame(const char *frame, char *answer)
 		return VTYSH_LOAD_EV_UNSENT;
 	/* the callback prints a frame's output: the answer once, at the request's end */
 	gvty->of = NULL;
-	rc = vtysh_client_send(mgmtd, frame, VTYSH_SEND_QUERY, vtysh_load_answer_line, answer);
+	/* the write on this connection as it went, not a line's verdict */
+	vtysh_send(mgmtd, frame, &req, &plan, &rc);
 	gvty->of = saved;
-	if (rc == VTYSH_NOT_SENT || rc == VTYSH_PART)
+	if (plan.action != VTYSH_SEND_WRITE)
 		return VTYSH_LOAD_EV_UNSENT;
-	if (answer[0])
-		return VTYSH_LOAD_EV_ANSWER;
-	if (rc == VTYSH_LOST || mgmtd->fd < 0)
-		return VTYSH_LOAD_EV_GONE;
-	return VTYSH_LOAD_EV_TAKEN;
+	return vtysh_load_frame_event(vtysh_send_result(rc), answer[0]);
 }
 
 /*

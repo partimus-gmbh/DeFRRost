@@ -277,10 +277,22 @@ static enum vtysh_load_action run_done(struct vtysh_load_run *run)
 }
 
 /* The request ended with result: the other daemons' lines come now */
+/*
+ * The request ended with result: mgmtd's connection is closed, so that
+ * mgmtd holds nothing of it (a busy request it would keep for another
+ * submit, a request whose frame it refused), whatever the result was.
+ */
 static enum vtysh_load_action run_request_end(struct vtysh_load_run *run,
 					      enum vtysh_load_result result)
 {
 	run->result = result;
+	run->state = VTYSH_LOAD_S_CLOSE;
+	return VTYSH_LOAD_DO_CLOSE;
+}
+
+/* mgmtd's connection was closed: the other daemons' lines come now */
+static enum vtysh_load_action run_closed(struct vtysh_load_run *run)
+{
 	/* an input that was not read gives the other daemons nothing */
 	if (!run->other || run->unread)
 		return run_done(run);
@@ -290,21 +302,23 @@ static enum vtysh_load_action run_request_end(struct vtysh_load_run *run,
 
 enum vtysh_load_ev_kind vtysh_load_frame_event(enum vtysh_send_result sent, bool answer)
 {
-	if (answer)
-		return VTYSH_LOAD_EV_ANSWER;
 	switch (sent) {
 	case VTYSH_SENT_NOTHING:
 	case VTYSH_SENT_PART:
+		/* not all of it reached mgmtd: whatever it held is not the frame */
+		return VTYSH_LOAD_EV_UNSENT;
 	case VTYSH_SENT_ANSWER_LOST:
 	case VTYSH_SENT_RESULT_COUNT:
-		return VTYSH_LOAD_EV_GONE;
+		return answer ? VTYSH_LOAD_EV_ANSWER : VTYSH_LOAD_EV_GONE;
 	case VTYSH_SENT_TAKEN:
+		return answer ? VTYSH_LOAD_EV_ANSWER : VTYSH_LOAD_EV_TAKEN;
 	case VTYSH_SENT_WARNING:
 	case VTYSH_SENT_REFUSED:
 	case VTYSH_SENT_OTHER_INSTANCE:
 		break;
 	}
-	return VTYSH_LOAD_EV_TAKEN;
+	/* the answer line is the answer, a failed status without one a refusal */
+	return answer ? VTYSH_LOAD_EV_ANSWER : VTYSH_LOAD_EV_REFUSED;
 }
 
 enum vtysh_load_action vtysh_load_run_init(struct vtysh_load_run *run, bool request, bool other)
@@ -353,11 +367,8 @@ static enum vtysh_load_action run_before_submit(struct vtysh_load_run *run,
 						const struct vtysh_load_ev *ev)
 {
 	/* a refused capture's request: only its begin, then the close */
-	if (run->drop && ev->kind == VTYSH_LOAD_EV_TAKEN) {
-		run->state = VTYSH_LOAD_S_CLOSE;
-		return VTYSH_LOAD_DO_CLOSE;
-	}
-	if (run->drop && (ev->kind == VTYSH_LOAD_EV_ANSWER || ev->kind == VTYSH_LOAD_EV_UNSENT ||
+	if (run->drop && (ev->kind == VTYSH_LOAD_EV_TAKEN || ev->kind == VTYSH_LOAD_EV_ANSWER ||
+			  ev->kind == VTYSH_LOAD_EV_REFUSED || ev->kind == VTYSH_LOAD_EV_UNSENT ||
 			  ev->kind == VTYSH_LOAD_EV_GONE))
 		return run_request_end(run, VTYSH_LOAD_NOT_SUBMITTED);
 	switch (ev->kind) {
@@ -370,9 +381,10 @@ static enum vtysh_load_action run_before_submit(struct vtysh_load_run *run,
 		return run_request_end(run, ev->result == VTYSH_LOAD_REFUSED ? VTYSH_LOAD_REFUSED
 									     : VTYSH_LOAD_UNKNOWN);
 	case VTYSH_LOAD_EV_UNSENT:
-	case VTYSH_LOAD_EV_GONE:
-		return run_request_end(run, VTYSH_LOAD_NOT_SUBMITTED);
 	case VTYSH_LOAD_EV_REFUSED:
+	case VTYSH_LOAD_EV_GONE:
+		/* a frame mgmtd did not take is followed by no other */
+		return run_request_end(run, VTYSH_LOAD_NOT_SUBMITTED);
 	case VTYSH_LOAD_EV_CAPTURED:
 	case VTYSH_LOAD_EV_CAPTURE_REFUSED:
 	case VTYSH_LOAD_EV_CONNECTED:
@@ -403,12 +415,13 @@ static enum vtysh_load_action run_submitted(struct vtysh_load_run *run,
 		}
 		return run_request_end(run, result);
 	case VTYSH_LOAD_EV_UNSENT:
+	case VTYSH_LOAD_EV_REFUSED:
+		/* not written whole, or not taken: mgmtd has no submit of it */
 		return run_request_end(run, VTYSH_LOAD_NOT_SUBMITTED);
 	case VTYSH_LOAD_EV_TAKEN:
 	case VTYSH_LOAD_EV_GONE:
 		/* written, and no answer: whether it committed is not known */
 		return run_request_end(run, VTYSH_LOAD_UNKNOWN);
-	case VTYSH_LOAD_EV_REFUSED:
 	case VTYSH_LOAD_EV_CAPTURED:
 	case VTYSH_LOAD_EV_CAPTURE_REFUSED:
 	case VTYSH_LOAD_EV_CONNECTED:
@@ -455,7 +468,7 @@ enum vtysh_load_action vtysh_load_step(struct vtysh_load_run *run, const struct 
 	case VTYSH_LOAD_S_CLOSE:
 		if (ev->kind != VTYSH_LOAD_EV_CLOSED)
 			break;
-		return run_request_end(run, VTYSH_LOAD_NOT_SUBMITTED);
+		return run_closed(run);
 	case VTYSH_LOAD_S_LINES:
 		if (ev->kind != VTYSH_LOAD_EV_DELIVERED)
 			break;

@@ -145,7 +145,7 @@ extern enum vtysh_load_pre vtysh_load_pre_next(enum vtysh_load_pre pre, bool dry
 /* ------------------------------------------------------------------ */
 
 enum vtysh_load_result {
-	VTYSH_LOAD_NOT_SUBMITTED, /* vtysh refused, or the submit was not written */
+	VTYSH_LOAD_NOT_SUBMITTED, /* vtysh refused, a frame was not written whole or not taken */
 	VTYSH_LOAD_COMMITTED,
 	VTYSH_LOAD_WITH_PROBLEMS,
 	VTYSH_LOAD_REFUSED,

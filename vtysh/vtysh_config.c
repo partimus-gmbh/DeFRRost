@@ -1006,8 +1006,8 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 			ev.status = ret;
 			break;
 		case VTYSH_LOAD_DO_CONNECT:
-			ev.kind = vtysh_load_hold(true) ? VTYSH_LOAD_EV_CONNECTED
-							: VTYSH_LOAD_EV_UNSENT;
+			ev.kind = vtysh_load_hold() ? VTYSH_LOAD_EV_CONNECTED
+						    : VTYSH_LOAD_EV_UNSENT;
 			break;
 		case VTYSH_LOAD_DO_BEGIN:
 		case VTYSH_LOAD_DO_CHUNK:
@@ -1044,7 +1044,6 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 		act = vtysh_load_step(&run, &ev);
 		if (request && !told && (act == VTYSH_LOAD_DO_LINES || act == VTYSH_LOAD_DO_EXIT)) {
 			told = true;
-			vtysh_load_hold(false);
 			vtysh_load_tell(config_file_path, &run, answer);
 		}
 	}
