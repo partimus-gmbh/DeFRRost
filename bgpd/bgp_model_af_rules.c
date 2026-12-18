@@ -460,6 +460,8 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 	 * (vpn_import_validate() in bgpd/bgp_model_rules.c)
 	 */
 	ROW_IN("vpn-leaking/import-from-instance", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/import-from-instance/evpn-route-next-hop", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/evpn-route-next-hop", FAM_VPN_LEAK, IN_NOT_VIEW),
 	/* of the VPN families, which l3vpn default alone takes (base_only) */
 	ROW_IN("retain-all-vpn-routes", FAM_VPN, BGP_MODEL_AF_IN_BASE),
 	/* the interfaces of the flowspec rules, of l3vpn default alone */
@@ -585,6 +587,9 @@ const struct bgp_model_af_row bgp_model_af_not_of_family[] = {
 	ROW_IN("vpn-leaking/flowspec-redirect-import-route-target/as4", FAM_VPN_LEAK,
 	       BGP_MODEL_AF_IN_VIEW),
 	ROW_IN("vpn-leaking/import-from-instance", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/import-from-instance/evpn-route-next-hop", FAM_VPN_LEAK,
+	       BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/evpn-route-next-hop", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
 	/*
 	 * the SRv6 SID of the global table: the schema has it in every l3vpn,
 	 * the global table is the one of l3vpn default

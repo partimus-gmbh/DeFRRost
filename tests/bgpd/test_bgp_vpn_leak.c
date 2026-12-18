@@ -25,6 +25,7 @@
 #include <zebra.h>
 
 #include "command.h"
+#include "if.h"
 #include "linklist.h"
 #include "memory.h"
 #include "prefix.h"
@@ -120,6 +121,25 @@ void __wrap_delete_vrf_tovpn_sid(struct bgp *vpn, struct bgp *vrf, afi_t afi)
 {
 	if (probe_running())
 		probe_note_call_args("delete_vrf_tovpn_sid", vrf, (uintptr_t)vpn, afi, 0, 0, 0);
+}
+
+/*
+ * The VRF devices of the VRF ids the cases give their instances, up: zebra
+ * announces a VRF with its device. A case takes them away with
+ * vrf_device_known false.
+ */
+static bool vrf_device_known = true;
+static struct interface vrf_device[] = {
+	{ .name = "vrf-dev0", .ifindex = 100, .flags = IFF_UP },
+	{ .name = "vrf-dev1", .ifindex = 101, .flags = IFF_UP },
+};
+
+struct interface *__wrap_if_get_vrf_loopback(vrf_id_t vrf_id)
+{
+	if (vrf_id == VRF_UNKNOWN || vrf_id < FAKE_VRF_ID ||
+	    vrf_id - FAKE_VRF_ID >= array_size(vrf_device))
+		return __real_if_get_vrf_loopback(vrf_id);
+	return vrf_device_known ? &vrf_device[vrf_id - FAKE_VRF_ID] : NULL;
 }
 
 bool __wrap_bgp_zebra_request_label_range(uint32_t base, uint32_t chunk_size, bool label_auto)
@@ -1482,7 +1502,9 @@ static void projection_case(void)
  * which the default instance imports: the walk that the VRF's coming
  * starts imports it into the default instance, as into a VRF instance,
  * with RED as the source of the import. RED owns the RD, BLUE exports the
- * route-target (admission).
+ * route-target (admission). The import forwards through RED's VRF device:
+ * while the VRF is known without it, the import is not valid, and the walk
+ * that the device's coming starts makes it valid.
  */
 static void late_owner_vrf_case(void)
 {
@@ -1496,13 +1518,21 @@ static void late_owner_vrf_case(void)
 	def_leak = IMPORT_RT(RT(1)) "," IMPORT_ON;
 	tree_setup();
 
-	probe_call("an accept-own route of RED's RD, RED's VRF comes afterwards");
+	probe_call("an accept-own route of RED's RD, RED's VRF comes afterwards, its device last");
 	receive(true);
 	stored(&count);
 	probe_due("before the VRF", "the paths of peer2", count, 1);
 	probe_due("before the VRF", "the imports in the default instance",
 		  imports_of(def, NULL, false, ANY_TRANSPORT), 0);
+	vrf_device_known = false;
 	red->vrf_id = FAKE_VRF_ID;
+	vpn_leak_postchange_all();
+	pi = stored(&count);
+	probe_due("before the device", "the imports in the default instance",
+		  imports_of(def, NULL, false, ANY_TRANSPORT), 1);
+	probe_due("before the device", "the valid import of peer2's path",
+		  pi ? imports_of(def, pi, true, ANY_TRANSPORT) : 0, 0);
+	vrf_device_known = true;
 	vpn_leak_postchange_all();
 	pi = stored(&count);
 	child = pi ? import_of(def, pi) : NULL;
