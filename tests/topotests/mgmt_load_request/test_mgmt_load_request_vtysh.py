@@ -217,6 +217,20 @@ def test_mgmtd_replace_not_submitted(tgen):
         assert descriptions(r1) == before
 
 
+def test_mgmtd_replace_section_not_one_object(tgen):
+    """A section with bytes behind its object: the load is refused as a
+    section refusal, the status is 1, running stays."""
+    r1 = tgen.gears["r1"]
+    before = descriptions(r1)
+    path = write_file(
+        r1, "f7.conf", lo_text("garbage") + "yang-config json\n{}GARBAGE\n"
+    )
+    rc, out = vtysh_run(r1, "--load-mgmtd-replace -f %s" % path)
+    assert answers(out) == ["load-answer refused reason=section"], out
+    assert rc == 1, out
+    assert descriptions(r1) == before
+
+
 def test_mgmtd_replace_excludes_leaving_mgmtd_out(tgen):
     "It takes no option that leaves mgmtd out, and needs a file."
     r1 = tgen.gears["r1"]

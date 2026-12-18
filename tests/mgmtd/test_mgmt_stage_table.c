@@ -22,7 +22,10 @@
  *   lines their handler declines, which fail there too;
  * - what the lookups build from the table is released by
  *   mgmt_stage_class_fini(): every memory counter is back where it was
- *   before the first lookup.
+ *   before the first lookup;
+ * - the parse of a YANG section into the data of the model-driven engine
+ *   with mgmtd's modules: one JSON object, or white space alone, and no
+ *   byte before or behind the object but white space.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -911,6 +914,67 @@ static void walk_fini(void)
 		hit(C_FINI, "a lookup after the release answers otherwise");
 }
 
+/*
+ * The bytes of a YANG section and whether mgmtd's parse takes them: one
+ * JSON object with nothing but JSON white space around it, or white space
+ * alone, which holds no data.
+ */
+struct section_case {
+	const char *name;
+	const char *data;
+	size_t len; /* 0: up to the NUL */
+	bool ok;
+};
+
+static const struct section_case section_cases[] = {
+	{ "a section of one object parses", "{}", 0, true },
+	{ "a section of one object in white space parses", " \r\n\t{}\x20\n\t\r ", 0, true },
+	{ "an empty section parses to nothing", "", 0, true },
+	{ "a section of white space parses to nothing", "\x20\n\t\r\n", 0, true },
+	{ "a section with bytes behind its object is refused", "{}GARBAGE\n", 0, false },
+	{ "a section of two objects is refused", "{}{}\n", 0, false },
+	{ "a section of two objects on two lines is refused", "{}\n{}\n", 0, false },
+	{ "a section with a divider behind its object is refused", "{}\nyang-config json\n{}\n", 0,
+	  false },
+	{ "a section with a byte order mark is refused", "\xef\xbb\xbf{}\n", 0, false },
+	{ "a section with text before its object is refused", "x{}\n", 0, false },
+	{ "a section of an array is refused", "[]\n", 0, false },
+	{ "a section of a number is refused", "0\n", 0, false },
+	{ "a section of null is refused", "null\n", 0, false },
+	{ "a section of a form feed is refused", "\f\n", 0, false },
+	{ "a section with a NUL byte is refused", "\n\0{}", 4, false },
+	{ "a section of an open object is refused", "{\n  \"frr-services:services\":\x20\n", 0,
+	  false },
+};
+
+static bool run_section(const struct section_case *c, char *why, size_t why_len)
+{
+	size_t len = c->len ? c->len : strlen(c->data);
+	struct lyd_node *tree = (struct lyd_node *)c;
+	char errmsg[BUFSIZ] = "";
+	int ret;
+
+	ret = mgmt_md_config_parse(c->data, len, "The YANG section", &tree, errmsg, sizeof(errmsg));
+	if (tree) {
+		snprintfrr(why, why_len, "the parse answered %d with data", ret);
+		lyd_free_all(tree);
+		return false;
+	}
+	if (c->ok && ret) {
+		snprintfrr(why, why_len, "refused: %s", errmsg);
+		return false;
+	}
+	if (!c->ok && !ret) {
+		snprintfrr(why, why_len, "taken");
+		return false;
+	}
+	if (!c->ok && !errmsg[0]) {
+		snprintfrr(why, why_len, "refused without a reason");
+		return false;
+	}
+	return true;
+}
+
 int main(int argc, char **argv)
 {
 	bool bad = false;
@@ -939,6 +1003,15 @@ int main(int argc, char **argv)
 		if (!ok)
 			printf("  %s\n", why);
 		printf("stage table, %s: %s\n", read_cases[i].name, ok ? "OK" : "failed");
+		bad |= !ok;
+	}
+	for (unsigned int i = 0; i < array_size(section_cases); i++) {
+		char why[BUFSIZ] = "";
+		bool ok = run_section(&section_cases[i], why, sizeof(why));
+
+		if (!ok)
+			printf("  %s\n", why);
+		printf("stage table, %s: %s\n", section_cases[i].name, ok ? "OK" : "failed");
 		bad |= !ok;
 	}
 	return bad ? 1 : 0;

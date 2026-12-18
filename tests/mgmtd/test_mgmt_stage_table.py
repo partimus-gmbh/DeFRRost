@@ -36,6 +36,22 @@ CHECKS = [
     "isis bfd fails where IS-IS is not enabled",
     "isis periodic-csnp fails where IS-IS is not enabled",
     "metric-type without a type fails, its negative form succeeds",
+    "a section of one object parses",
+    "a section of one object in white space parses",
+    "an empty section parses to nothing",
+    "a section of white space parses to nothing",
+    "a section with bytes behind its object is refused",
+    "a section of two objects is refused",
+    "a section of two objects on two lines is refused",
+    "a section with a divider behind its object is refused",
+    "a section with a byte order mark is refused",
+    "a section with text before its object is refused",
+    "a section of an array is refused",
+    "a section of a number is refused",
+    "a section of null is refused",
+    "a section of a form feed is refused",
+    "a section with a NUL byte is refused",
+    "a section of an open object is refused",
 ]
 
 for check in CHECKS:

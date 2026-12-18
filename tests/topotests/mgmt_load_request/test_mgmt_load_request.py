@@ -492,6 +492,49 @@ def test_section_merges_in_a_merge(tgen):
     assert descriptions(r1)["r1-eth0"] == "merged"
 
 
+# Sections that are no single JSON object: bytes behind the object, a
+# second object, a second divider, bytes before the object, and values that
+# are no object.
+NOT_ONE_OBJECT = [
+    "{}GARBAGE\n",
+    l3vpn_section("G1") + "GARBAGE\n",
+    "{}{}\n",
+    "{}\n" + l3vpn_section("G2") + "\n",
+    "{}\nyang-config json\n{}\n",
+    "\ufeff{}\n",
+    "x{}\n",
+    "[]\n",
+    "0\n",
+    "false\n",
+    "null\n",
+    "\f\n",
+]
+
+# Sections of one object in white space, or of white space alone
+ONE_OBJECT_OR_EMPTY = ["", " \n\t\r\n", "{}", " \n{} \n\n"]
+
+
+def test_section_one_object(tgen):
+    """A section is one JSON object with nothing but white space around it,
+    or white space alone. Anything else refuses the load as a section
+    refusal: running stays, its classic part too."""
+    r1 = tgen.gears["r1"]
+    kept = services(r1)
+    classic = descriptions(r1)
+    for section in NOT_ONE_OBJECT:
+        code, answer, text = load(r1, payload(replace_text("refused"), section))
+        assert answer == "load-answer refused reason=section", (section, text)
+        assert code != 0, text
+        assert services(r1) == kept, section
+        assert descriptions(r1) == classic, section
+    for section in ONE_OBJECT_OR_EMPTY:
+        code, answer, text = load(r1, payload([], section), mode="merge")
+        assert answer.startswith("load-answer committed"), (section, text)
+        assert services(r1) == kept, section
+        assert descriptions(r1) == classic, section
+    same_candidate(r1)
+
+
 def test_mgmtd_ends_inside_a_load(tgen):
     """mgmtd ends (SIGTERM) while the commit of a load waits for zebra: the
     sender is answered refused, terminating, and mgmtd ends cleanly."""
