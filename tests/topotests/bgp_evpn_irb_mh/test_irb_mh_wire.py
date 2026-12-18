@@ -44,13 +44,18 @@ of bgp_evpn_irb_edge/irb_wire_common.py. What a route must be here:
   ES to a VNI is not the leaf's, even where the leaf has that VNI.
 - The IRB routes carry ESI 0: their MACs are the bridge's own, on no
   Ethernet segment.
+- The IRB routes carry one ARP/ND community (RFC 9047 3.1, arp-nd-community
+  send unset is always): I set, O set on IPv6, R 0 (advertise-router-flag
+  unset).
 - hm's MAC-only and MAC/IP routes carry the ESI and no MAC Mobility
-  community (a learnt host, sequence number 0, RFC 7432 7.7). The leaf
+  community (a learnt host, sequence number 0, RFC 7432 7.7). Its IPv6
+  routes carry an ARP/ND community with O set and R 0 (hm's neighbor
+  advertisements carry no router flag), its IPv4 route none. The leaf
   that has hm only from its peer's route on the same ES advertises it too,
-  the MAC/IP routes with the proxy flag in an ARP/ND community
-  (draft-rbickhart-evpn-ip-mac-proxy-adv-02 section 4), the MAC-only
-  route without. Outside the host
-  test hm's routes are not compared: when the kernel drops an idle
+  the MAC/IP routes with the proxy flag in an ARP/ND community, the IPv4
+  one with nothing else in it (draft-rbickhart-evpn-ip-mac-proxy-adv-02
+  section 4), the MAC-only route without. Outside the host
+  tests hm's routes are not compared: when the kernel drops an idle
   neighbor entry is not up to the test, and hm's members sent with their
   own MACs before they joined hm's bond. Only those hosts' MAC-only and
   MAC/IP routes with hm's addresses or the members' link-locals are left
@@ -63,6 +68,12 @@ of bgp_evpn_irb_edge/irb_wire_common.py. What a route must be here:
   bgpd/bgp_evpn_mh.c, on, no CLI). With the ES configuration removed the
   per EVI route goes too. Nothing else of what is compared changes on
   either leaf.
+- evpn/arp-nd-community/send none or gateway-only: the leaf's hm routes
+  carry no ARP/ND community, its proxy routes one with only the proxy
+  flag, the only carrier of that flag. none: the IRB routes carry none
+  either. The peer's sync entry of hm then has no community to take R
+  from and takes the peer's default-router-flag, and with send always the
+  peer's proxy routes carry that R.
 - A router ID change of a leaf moves every RD it sends, those of the
   MAC-VRFs and of the ES routes, to the new router ID, and the routes
   under the old RDs are withdrawn.
@@ -85,7 +96,15 @@ from lib import topotest
 from lib.topogen import get_topogen
 from lib.topolog import logger
 
-from irb_edge_common import ROOT, config, edit_ok, eui64_ll
+from irb_edge_common import (
+    ROOT,
+    config,
+    edit_ok,
+    eui64_ll,
+    set_setting,
+    unique_mac,
+    zebra_neigh,
+)
 from irb_mh_common import (
     ES_IF,
     ESI,
@@ -122,6 +141,7 @@ from irb_mh_common import (
 )
 from irb_wire_common import (
     ASN,
+    arp_nd,
     check_rd,
     check_session,
     check_wire,
@@ -159,6 +179,10 @@ state = {
     "hm": {},
     # the MACs hm's bond members had before they joined the bond
     "members": [],
+    # {leaf: evpn/arp-nd-community/send} where set
+    "send": {},
+    # the leaves whose hm routes carry R
+    "hm_router": set(),
 }
 
 
@@ -270,6 +294,8 @@ def hm_want(leaf, proxy):
     flag is of a MAC-IP binding, draft-rbickhart-evpn-ip-mac-proxy-adv-02
     section 4)."""
     rd = rd_of(leaf, ES_VNI)
+    mode = state["send"].get(leaf, "always")
+    router = leaf in state["hm_router"]
     want = {}
     for ip in (None, HM_IP, HM_IP6, HM_LL):
         want.update(
@@ -281,6 +307,7 @@ def hm_want(leaf, proxy):
                 static=False,
                 esi=ESI_RAW,
                 proxy=proxy and ip is not None,
+                nd=arp_nd(ip, "host", mode, router=router),
             )
         )
     return want
@@ -292,9 +319,12 @@ def want_of(leaf):
     hm's routes while a test compares them."""
     want = {}
     rds = {vni: rd_of(leaf, vni) for vni in VNIS}
+    mode = state["send"].get(leaf, "always")
     for vni in VNIS:
         for mac, ip in irb_routes(state["mode"], leaf, vni):
-            want.update(macip_want(rds[vni], vni, mac, ip))
+            kind = "unique" if mac == unique_mac(leaf, vni) else "anycast"
+            nd = arp_nd(ip, kind, mode)
+            want.update(macip_want(rds[vni], vni, mac, ip, nd=nd))
         vtep = LEAF_LO[leaf]
         pmsi = {
             "flags": 0,
@@ -439,6 +469,81 @@ def test_host_routes():
     hm_speaks(tgen, "leaf2")
     state["hm"]["leaf2"] = False
     check_state()
+    state["hm"] = {}
+
+
+SEND = "arp-nd-community/send"
+DEFAULT_R = "arp-nd-community/default-router-flag"
+
+
+def check_hm_router(leaf, router, community):
+    """zebra's entry of hm's IPv6 address on leaf: routerFlag router,
+    arpNdCommunity whether the peer's route carried one."""
+    n = zebra_neigh(leaf, ES_VNI, HM_IP6)
+    if (
+        not n
+        or n.get("routerFlag") is not router
+        or n.get("arpNdCommunity") is not community
+    ):
+        return "%s %s: %s, expected routerFlag %s arpNdCommunity %s" % (
+            leaf.name,
+            HM_IP6,
+            n,
+            router,
+            community,
+        )
+    return None
+
+
+def hm_check(tgen):
+    """hm speaks again towards leaf1 (the kernel drops a neighbor nobody
+    used for 60 s when the machine holds many), then check_state()."""
+    hm_speaks(tgen, "leaf1")
+    check_state()
+
+
+def test_host_routes_arp_nd_settings():
+    """hm learnt by leaf1, leaf2 has it from leaf1's routes (sync entries,
+    proxy routes). leaf1 sends no ARP/ND community: leaf1's IRB and hm
+    routes carry none, leaf2's sync entry of hm has no community and takes
+    leaf2's default R (host), its proxy routes R 0. default-router-flag
+    router on leaf2: the sync entry becomes a router and leaf2 sends its
+    proxy routes again with R. leaf2 sends none, then gateway-only: its
+    proxy routes keep one ARP/ND community with only the proxy flag. Each
+    setting taken away brings back what was before."""
+    tgen = _tgen()
+    leaf1, leaf2 = tgen.gears["leaf1"], tgen.gears["leaf2"]
+    hm_speaks(tgen, "leaf1")
+    state["hm"] = {"leaf1": False, "leaf2": True}
+    hm_check(tgen)
+    expect(check_hm_router, leaf2, False, True)
+
+    set_setting(leaf1, SEND, "none", "global")
+    state["send"]["leaf1"] = "none"
+    hm_check(tgen)
+    expect(check_hm_router, leaf2, False, False)
+
+    set_setting(leaf2, DEFAULT_R, "router", "global")
+    state["hm_router"].add("leaf2")
+    expect(check_hm_router, leaf2, True, False)
+    hm_check(tgen)
+
+    for mode in ("none", "gateway-only"):
+        set_setting(leaf2, SEND, mode, "global")
+        state["send"]["leaf2"] = mode
+        hm_check(tgen)
+
+    set_setting(leaf2, SEND, None, "global")
+    del state["send"]["leaf2"]
+    hm_check(tgen)
+    set_setting(leaf2, DEFAULT_R, None, "global")
+    state["hm_router"].discard("leaf2")
+    expect(check_hm_router, leaf2, False, False)
+    hm_check(tgen)
+    set_setting(leaf1, SEND, None, "global")
+    del state["send"]["leaf1"]
+    expect(check_hm_router, leaf2, False, True)
+    hm_check(tgen)
     state["hm"] = {}
 
 

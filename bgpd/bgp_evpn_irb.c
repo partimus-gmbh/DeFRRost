@@ -105,7 +105,10 @@ static bool bgp_evpn_irb_path_vtep(const struct bgp_path_info *pi, struct ipaddr
 	return !IS_IPADDR_NONE(vtep);
 }
 
-/* Encode one peer path: VTEP, MAC, address (length 0 MAC-only), flags, seq. */
+/*
+ * Encode one peer path: VTEP, MAC, address (length 0 MAC-only), flags
+ * (whether it is static: ZEBRA_MACIP_TYPE_STICKY, _GW), seq.
+ */
 static void bgp_evpn_irb_put_path(struct stream *s, const struct bgp_path_info *pi,
 				  const struct ipaddr *vtep, const struct ethaddr *mac,
 				  const struct ipaddr *ip)
@@ -116,8 +119,6 @@ static void bgp_evpn_irb_put_path(struct stream *s, const struct bgp_path_info *
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY);
 	if (CHECK_FLAG(bgp_attr_get_evpn_flags(pi->attr), ATTR_EVPN_FLAG_DEFAULT_GW))
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_GW);
-	if (CHECK_FLAG(bgp_attr_get_evpn_flags(pi->attr), ATTR_EVPN_FLAG_ROUTER))
-		SET_FLAG(flags, ZEBRA_MACIP_TYPE_ROUTER_FLAG);
 
 	stream_put_ipaddr(s, vtep);
 	stream_put(s, mac->octet, ETH_ALEN);

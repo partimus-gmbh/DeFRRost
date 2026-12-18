@@ -27,6 +27,7 @@ routes.json is a list of objects, MAC/IP Advertisement routes (type 2)
      "ip": "10.0.100.99" (optional), "vni": 100, "rt": "65000:100",
      "static": true, "seq": 0, "default_gateway": false,
      "rmac": (optional), "esi": "03:44:38:39:ff:ff:01:00:00:01" (optional),
+     "arp_nd": [flags octets] (optional), "rmacs": [MACs] (optional),
      "nexthop": "10.20.1.9"}
 
 or IP Prefix routes (type 5, RFC 9136)
@@ -91,7 +92,11 @@ def raw_community(type_, subtype, value):
 
 def communities(r):
     """RT (RFC 4360), encapsulation (RFC 9012), MAC Mobility and default
-    gateway (RFC 7432 sections 7.7 and 7.8), Router's MAC (RFC 9135)."""
+    gateway (RFC 7432 sections 7.7 and 7.8), Router's MAC (RFC 9135), one
+    ARP/ND community (RFC 9047 2) per flags octet in r["arp_nd"] and one
+    Router's MAC community per MAC in r["rmacs"]. Those of the two lists
+    go last and in the order given: RFC 9047 3.2 and RFC 9135 8.1 name the
+    first one on the list, and ExaBGP's own constructor sorts."""
     asn, num = r["rt"].split(":")
     ecs = [
         RouteTargetASN2Number.make_route_target(int(asn), int(num)),
@@ -106,7 +111,15 @@ def communities(r):
     if r.get("rmac"):
         mac = bytes(int(b, 16) for b in r["rmac"].split(":"))
         ecs.append(raw_community(0x06, 0x03, mac))
-    return ExtendedCommunities.make_extended_communities(ecs)
+    nds = [
+        raw_community(0x06, 0x08, bytes([f]) + bytes(5)) for f in r.get("arp_nd", ())
+    ]
+    nds += [
+        raw_community(0x06, 0x03, bytes(int(b, 16) for b in m.split(":")))
+        for m in r.get("rmacs", ())
+    ]
+    packed = b"".join(bytes(c.pack()) for c in sorted(ecs) + nds)
+    return ExtendedCommunities(packed)
 
 
 def esi(r):

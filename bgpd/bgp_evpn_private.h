@@ -670,14 +670,25 @@ static inline void encode_mac_mobility_extcomm(int static_mac, uint32_t seq,
 	eval->val[7] = seq & 0xff;
 }
 
-static inline void encode_na_flag_extcomm(struct ecommunity_val *eval,
-					  bool na_flag, bool proxy)
+/*
+ * The ARP/ND community (RFC 9047 2) from a route's evpn_flags: R, O and
+ * I with ATTR_EVPN_FLAG_ARP_ND, and the proxy flag of
+ * draft-rbickhart-evpn-ip-mac-proxy-adv (flag position 5).
+ */
+static inline void encode_na_flag_extcomm(struct ecommunity_val *eval, uint8_t evpn_flags,
+					  bool proxy)
 {
 	memset(eval, 0, sizeof(*eval));
 	eval->val[0] = ECOMMUNITY_ENCODE_EVPN;
 	eval->val[1] = ECOMMUNITY_EVPN_SUBTYPE_ND;
-	if (na_flag)
-		eval->val[2] |= ECOMMUNITY_EVPN_SUBTYPE_ND_ROUTER_FLAG;
+	if (CHECK_FLAG(evpn_flags, ATTR_EVPN_FLAG_ARP_ND)) {
+		if (CHECK_FLAG(evpn_flags, ATTR_EVPN_FLAG_ROUTER))
+			eval->val[2] |= ECOMMUNITY_EVPN_SUBTYPE_ND_ROUTER_FLAG;
+		if (CHECK_FLAG(evpn_flags, ATTR_EVPN_FLAG_OVERRIDE))
+			eval->val[2] |= ECOMMUNITY_EVPN_SUBTYPE_ND_OVERRIDE_FLAG;
+		if (CHECK_FLAG(evpn_flags, ATTR_EVPN_FLAG_IMMUTABLE))
+			eval->val[2] |= ECOMMUNITY_EVPN_SUBTYPE_ND_IMMUTABLE_FLAG;
+	}
 	if (proxy)
 		eval->val[2] |= ECOMMUNITY_EVPN_SUBTYPE_PROXY_FLAG;
 }

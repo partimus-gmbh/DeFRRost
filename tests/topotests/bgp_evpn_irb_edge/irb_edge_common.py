@@ -659,3 +659,93 @@ def check_bgp_up(tgen):
         if state != "Established":
             return "spine: session to %s is %s" % (leaf, state)
     return None
+
+
+#
+# evpn-community-settings: the node, the domain dc and a bridge domain in it
+#
+
+LEVELS = ("global", "domain", "bridge-domain")
+
+
+def setting_xpath(path, level, vni=None):
+    """The xpath of evpn/<path> (e.g. arp-nd-community/send) at level:
+    global (/services/evpn), domain (domain dc) or bridge-domain (bd<vni>
+    in domain dc)."""
+    if level == "global":
+        return ROOT + "/evpn/" + path
+    if level == "domain":
+        return ROOT + "/domain[name='dc']/evpn/" + path
+    assert level == "bridge-domain", level
+    return VPLS.format(bd(vni)) + "/domain[name='dc']/evpn/" + path
+
+
+def set_setting(leaf, path, value, level, vni=None):
+    """Set evpn/<path> at level (see setting_xpath()) with a merge. None
+    removes it, set or not: the edit itself must work."""
+    if value is None:
+        edit_ok(leaf, "remove", setting_xpath(path, level, vni))
+        return
+    node = value
+    for part in reversed(path.split("/")):
+        node = {part: node}
+    if level == "global":
+        data = {MODULE: {"evpn": node}}
+    elif level == "domain":
+        data = {MODULE: {"domain": [{"name": "dc", "evpn": node}]}}
+    else:
+        assert level == "bridge-domain", level
+        data = vpls_merge(vni, {"domain": [{"name": "dc", "evpn": node}]})
+    edit_ok(leaf, "merge", ROOT, data)
+
+
+def set_levels(leaf, path, values, vni=100):
+    """values: {level: value or None} of evpn/<path>, each level set or
+    removed in its own commit, the most specific last."""
+    for level in LEVELS:
+        if level in values:
+            set_setting(leaf, path, values[level], level, vni)
+
+
+def effective(values, levels=LEVELS, default=None):
+    """The value in use and its origin, the most specific level that sets
+    it, else (default, "default")."""
+    for level in reversed(levels):
+        if values.get(level) is not None:
+            return values[level], level
+    return default, "default"
+
+
+def bd_evpn_oper(leaf, vni):
+    """l3vpn/vpls/domain[dc]/evpn of bridge domain bd<vni> with its
+    operational leaves, parsed strictly: get-data must answer JSON."""
+    out = leaf.vtysh_cmd(
+        "show mgmt get-data %s with-config json"
+        % VPLS.format(bd(vni)).replace("'", '"')
+    )
+    data = json.loads(out)
+    for l3vpn in data.get(MODULE, {}).get("l3vpn", []):
+        for v in l3vpn.get("vpls", []):
+            for dom in v.get("domain", []):
+                if dom.get("name") == "dc":
+                    return dom.get("evpn", {})
+    return {}
+
+
+def check_oper_setting(leaf, vni, container, oper, value, origin_leaf, origin):
+    """evpn/<container>/<oper> of bd<vni> is value and <origin_leaf> is
+    origin."""
+    c = bd_evpn_oper(leaf, vni).get(container, {})
+    if c.get(oper) != value or c.get(origin_leaf) != origin:
+        return "%s %s %s: %s %s, %s %s, expected %s from %s" % (
+            leaf.name,
+            bd(vni),
+            container,
+            oper,
+            c.get(oper),
+            origin_leaf,
+            c.get(origin_leaf),
+            value,
+            origin,
+        )
+    return None

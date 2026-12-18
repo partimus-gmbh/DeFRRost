@@ -1237,6 +1237,36 @@ done:
 	return len;
 }
 
+/*
+ * The ARP/ND community (RFC 9047 2): "ND:" and its flags, "ND:none"
+ * without any, so every community shows up, also one without R.
+ */
+static void ecommunity_nd_str(char *buf, size_t len, uint8_t flags)
+{
+	static const struct {
+		uint8_t flag;
+		const char *name;
+	} names[] = {
+		{ ECOMMUNITY_EVPN_SUBTYPE_ND_ROUTER_FLAG, "Router Flag" },
+		{ ECOMMUNITY_EVPN_SUBTYPE_ND_OVERRIDE_FLAG, "Override Flag" },
+		{ ECOMMUNITY_EVPN_SUBTYPE_ND_IMMUTABLE_FLAG, "Immutable Flag" },
+		{ ECOMMUNITY_EVPN_SUBTYPE_PROXY_FLAG, "Proxy" },
+	};
+	bool first = true;
+
+	strlcpy(buf, "ND:", len);
+	for (size_t i = 0; i < array_size(names); i++) {
+		if (!CHECK_FLAG(flags, names[i].flag))
+			continue;
+		if (!first)
+			strlcat(buf, ", ", len);
+		strlcat(buf, names[i].name, len);
+		first = false;
+	}
+	if (first)
+		strlcat(buf, "none", len);
+}
+
 bool ecommunity_has_route_target(struct ecommunity *ecom)
 {
 	uint32_t i;
@@ -1450,18 +1480,7 @@ static char *_ecommunity_ecom2str(struct ecommunity *ecom, int format, int filte
 					strlcat(encbuf, ", sticky MAC",
 						sizeof(encbuf));
 			} else if (*pnt == ECOMMUNITY_EVPN_SUBTYPE_ND) {
-				uint8_t flags = *++pnt;
-
-				if (CHECK_FLAG(
-					    flags,
-					    ECOMMUNITY_EVPN_SUBTYPE_ND_ROUTER_FLAG))
-					strlcpy(encbuf, "ND:Router Flag",
-						sizeof(encbuf));
-				if (CHECK_FLAG(
-					    flags,
-					    ECOMMUNITY_EVPN_SUBTYPE_PROXY_FLAG))
-					strlcpy(encbuf, "ND:Proxy",
-						sizeof(encbuf));
+				ecommunity_nd_str(encbuf, sizeof(encbuf), *++pnt);
 			} else if (*pnt
 				   == ECOMMUNITY_EVPN_SUBTYPE_ES_IMPORT_RT) {
 				struct ethaddr mac;

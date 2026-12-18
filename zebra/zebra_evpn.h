@@ -165,8 +165,8 @@ void zebra_evpn_handle_flooding_remote_vteps(struct hash_bucket *bucket, void *a
 bool zebra_evpn_flooding_head_end(const struct zebra_evpn *zevpn);
 void zebra_evpn_cleanup_all(struct hash_bucket *bucket, void *arg);
 void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t ipa_len,
-			      const struct ipaddr *ipaddr, uint8_t flags, uint32_t seq,
-			      struct ipaddr *vtep_ip, const esi_t *esi);
+			      const struct ipaddr *ipaddr, uint8_t flags, uint8_t arp_nd,
+			      uint32_t seq, struct ipaddr *vtep_ip, const esi_t *esi);
 void zebra_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr, uint16_t ipa_len,
 			      const struct ipaddr *ipaddr, struct ipaddr *vtep_ip);
 /*
@@ -177,7 +177,8 @@ void zebra_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr, uint16_t
 bool zebra_evpn_rem_macip_is_sync(uint8_t flags, const esi_t *esi);
 void zebra_evpn_rem_macip_install(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
 				  uint16_t ipa_len, const struct ipaddr *ipaddr, uint8_t flags,
-				  uint32_t seq, const struct ipaddr *vtep, const esi_t *esi);
+				  uint8_t arp_nd, uint32_t seq, const struct ipaddr *vtep,
+				  const esi_t *esi);
 void zebra_evpn_rem_macip_uninstall(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
 				    uint16_t ipa_len, const struct ipaddr *ipaddr,
 				    const struct ipaddr *vtep_ip);

@@ -163,8 +163,8 @@ struct attr_extra {
 #define ATTR_ES_PEER_ACTIVE (1 << 2)
 	/* There are one or more non-best proxy paths from ES peers */
 #define ATTR_ES_PEER_PROXY (1 << 3)
-	/* An ES peer has router bit set - only applicable if
-	 * ATTR_ES_PEER_ACTIVE is set
+	/* An ES peer's path has the ARP/ND community with the router bit
+	 * set - only applicable if ATTR_ES_PEER_ACTIVE is set
 	 */
 #define ATTR_ES_PEER_ROUTER (1 << 4)
 
@@ -176,13 +176,14 @@ struct attr_extra {
 #define ATTR_ES_L3_NHG_USE    (1 << 5)
 #define ATTR_ES_L3_NHG_ACTIVE (1 << 6)
 #define ATTR_ES_L3_NHG	      (ATTR_ES_L3_NHG_USE | ATTR_ES_L3_NHG_ACTIVE)
-	/* An ES peer's path is static (MAC Mobility sticky) or carries the
-	 * Default Gateway community - only applicable if ATTR_ES_PEER_ACTIVE
-	 * or ATTR_ES_PEER_PROXY is set: zebra decides what that means for the
-	 * sync entry, as for the peer's own route
+	/* An ES peer's path is static (MAC Mobility sticky), carries the
+	 * Default Gateway community or the ARP/ND community - only applicable
+	 * if ATTR_ES_PEER_ACTIVE or ATTR_ES_PEER_PROXY is set: zebra decides
+	 * what that means for the sync entry, as for the peer's own route
 	 */
 #define ATTR_ES_PEER_STICKY	(1 << 7)
 #define ATTR_ES_PEER_DEFAULT_GW (1 << 8)
+#define ATTR_ES_PEER_ARP_ND	(1 << 9)
 
 	uint8_t df_alg;
 
@@ -192,6 +193,16 @@ struct attr_extra {
 #define ATTR_EVPN_FLAG_DEFAULT_GW (1 << 1)
 /* NA router flag (R-bit) support in EVPN */
 #define ATTR_EVPN_FLAG_ROUTER (1 << 2)
+/*
+ * The route carries the ARP/ND community (RFC 9047), with R as
+ * ATTR_EVPN_FLAG_ROUTER says and these O and I. A local route's are
+ * zebra's choice (ZEBRA_MACIP_ARP_ND_*), a received route's are those of
+ * its community (bgp_attr_evpn_na_flag()). ATTR_EVPN_FLAG_ROUTER is never
+ * set without ATTR_EVPN_FLAG_ARP_ND.
+ */
+#define ATTR_EVPN_FLAG_ARP_ND	 (1 << 3)
+#define ATTR_EVPN_FLAG_OVERRIDE	 (1 << 4)
+#define ATTR_EVPN_FLAG_IMMUTABLE (1 << 5)
 
 	/* EVPN DF preference for DF election on local ESs */
 	uint16_t df_pref;

@@ -191,9 +191,9 @@ bgp_filter_evpn_routes_upon_martian_change(struct bgp *bgp,
 extern int bgp_evpn_local_macip_del(struct bgp *bgp, vni_t vni,
 				    struct ethaddr *mac, struct ipaddr *ip,
 					int state);
-extern int bgp_evpn_local_macip_add(struct bgp *bgp, vni_t vni,
-				    struct ethaddr *mac, struct ipaddr *ip,
-				    uint8_t flags, uint32_t seq, esi_t *esi);
+extern int bgp_evpn_local_macip_add(struct bgp *bgp, vni_t vni, struct ethaddr *mac,
+				    struct ipaddr *ip, uint8_t flags, uint8_t arp_nd, uint32_t seq,
+				    esi_t *esi);
 extern int bgp_evpn_local_l3vni_add(vni_t vni, vrf_id_t vrf_id,
 				    struct ethaddr *rmac,
 				    struct ethaddr *vrr_rmac,

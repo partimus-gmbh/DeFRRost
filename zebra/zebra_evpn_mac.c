@@ -1156,9 +1156,9 @@ void zebra_evpn_print_mac_hash_detail(struct hash_bucket *bucket, void *ctxt)
  * Inform BGP about local MACIP.
  */
 int zebra_evpn_macip_send_msg_to_client(vni_t vni, const struct ethaddr *macaddr,
-					const struct ipaddr *ip, uint8_t flags,
-					uint32_t seq, int state,
-					struct zebra_evpn_es *es, uint16_t cmd)
+					const struct ipaddr *ip, uint8_t flags, uint8_t arp_nd,
+					uint32_t seq, int state, struct zebra_evpn_es *es,
+					uint16_t cmd)
 {
 	int ipa_len;
 	struct zserv *client = NULL;
@@ -1196,6 +1196,7 @@ int zebra_evpn_macip_send_msg_to_client(vni_t vni, const struct ethaddr *macaddr
 		stream_putc(s, flags); /* sticky mac/gateway mac */
 		stream_putl(s, seq);   /* sequence number */
 		stream_put(s, esi, sizeof(esi_t));
+		stream_putc(s, arp_nd); /* ZEBRA_MACIP_ARP_ND_* */
 	} else {
 		stream_putl(s, state); /* state - active/inactive */
 	}
@@ -1207,11 +1208,10 @@ int zebra_evpn_macip_send_msg_to_client(vni_t vni, const struct ethaddr *macaddr
 	if (IS_ZEBRA_DEBUG_VXLAN) {
 		char flag_buf[MACIP_BUF_SIZE];
 
-		zlog_debug("Send MACIP %s f %s state %u MAC %pEA IP %pIA seq %u L2-VNI %u ESI %s to %s",
+		zlog_debug("Send MACIP %s f %s arp-nd 0x%x state %u MAC %pEA IP %pIA seq %u L2-VNI %u ESI %s to %s",
 			   (cmd == ZEBRA_MACIP_ADD) ? "Add" : "Del",
-			   zclient_evpn_dump_macip_flags(flags, flag_buf,
-							 sizeof(flag_buf)),
-			   state, macaddr, ip, seq, vni, es ? es->esi_str : "-",
+			   zclient_evpn_dump_macip_flags(flags, flag_buf, sizeof(flag_buf)),
+			   arp_nd, state, macaddr, ip, seq, vni, es ? es->esi_str : "-",
 			   zebra_route_string(client->proto));
 	}
 
@@ -1525,7 +1525,8 @@ int zebra_evpn_mac_send_add_to_client(const struct zebra_mac *mac)
 	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB))
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_IRB);
 
-	return zebra_evpn_macip_send_msg_to_client(mac->zevpn->vni, &mac->macaddr, NULL, flags,
+	/* a MAC-only route carries no ARP/ND community (RFC 9047 3.1) */
+	return zebra_evpn_macip_send_msg_to_client(mac->zevpn->vni, &mac->macaddr, NULL, flags, 0,
 						   mac->loc_seq, ZEBRA_NEIGH_ACTIVE, mac->es,
 						   ZEBRA_MACIP_ADD);
 }
@@ -1553,7 +1554,7 @@ int zebra_evpn_mac_send_del_to_client(const struct zebra_mac *mac, bool force)
 			state = ZEBRA_NEIGH_INACTIVE;
 	}
 
-	return zebra_evpn_macip_send_msg_to_client(mac->zevpn->vni, &mac->macaddr, NULL, 0, 0,
+	return zebra_evpn_macip_send_msg_to_client(mac->zevpn->vni, &mac->macaddr, NULL, 0, 0, 0,
 						   state, NULL, ZEBRA_MACIP_DEL);
 }
 
