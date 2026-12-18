@@ -230,10 +230,6 @@ struct zebra_evpn_mh_info {
  * this flag when the first local ES is detected.
  */
 #define ZEBRA_EVPN_MH_ADV_REACHABLE_NEIGH_ONLY (1 << 2)
-/* If EVPN MH is enabled we advertise the SVI MAC address to avoid
- * flooding of ARP replies rxed from the multi-homed host
- */
-#define ZEBRA_EVPN_MH_ADV_SVI_MAC (1 << 3)
 
 	/* RB tree of Ethernet segments (used for EVPN-MH)  */
 	struct zebra_es_rb_head es_rb_tree;
@@ -332,11 +328,6 @@ static inline bool zebra_evpn_mh_do_adv_reachable_neigh_only(void)
 	return !!(zmh_info->flags & ZEBRA_EVPN_MH_ADV_REACHABLE_NEIGH_ONLY);
 }
 
-static inline bool zebra_evpn_mh_do_adv_svi_mac(void)
-{
-	return zmh_info && (zmh_info->flags & ZEBRA_EVPN_MH_ADV_SVI_MAC);
-}
-
 /*****************************************************************************/
 extern esi_t *zero_esi;
 extern void zebra_evpn_mh_init(void);
@@ -411,9 +402,8 @@ extern bool zebra_evpn_nhg_is_local_es(uint32_t nhg_id,
 				       struct zebra_evpn_es **local_es);
 extern int zebra_evpn_mh_redirect_off(struct vty *vty, bool redirect_off);
 extern void zebra_evpn_l2_nh_show(struct vty *vty, bool uj);
-extern void zebra_evpn_acc_bd_svi_set(struct zebra_if *vlan_zif,
-				      struct zebra_if *br_zif, bool is_up);
-extern void zebra_evpn_acc_bd_svi_mac_add(struct interface *vlan_if);
+extern void zebra_evpn_acc_bd_svi_set(struct zebra_if *vlan_zif, struct zebra_if *br_zif,
+				      bool is_up);
 extern void
 zebra_evpn_access_bd_bridge_cleanup(vlanid_t vid, struct interface *br_if,
 				    struct zebra_evpn_access_bd *acc_bd);

@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * EVPN advertisement of the IRB address sets configured in frr-services.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#ifndef _ZEBRA_EVPN_ADV_H
+#define _ZEBRA_EVPN_ADV_H
+
+#include "lib/if.h"
+#include "lib/ipaddr.h"
+#include "lib/prefix.h"
+#include "lib/typesafe.h"
+#include "lib/vxlan.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * The DESIRED routes of an EVPN come from frr-services alone
+ * (zsvc_adv_desired): the unique and anycast sets of the bridge domain
+ * bound to the VNI, each address only while the device that must carry it
+ * has it and is up. The engine diffs them against the routes it applied
+ * last (cached on the zevpn) and sends only the deltas. Every config or
+ * interface event just schedules the EVPN: one event loop pass takes one
+ * device snapshot and reconciles every scheduled EVPN, so the outcome does
+ * not depend on the order of events, and reading the kernel state at that
+ * point also sees an address delete completed.
+ *
+ * Every route carries the static flag (MAC Mobility sticky, seq 0) and no
+ * Default Gateway community. Only an EVPN announced to bgpd is
+ * reconciled: the VNI-up path replays the desired set once the EVPN is
+ * announced again.
+ */
+
+struct zebra_evpn;
+struct interface;
+
+PREDECL_DLIST(zebra_evpn_adv_list);
+PREDECL_DLIST(zebra_evpn_adv_pending);
+
+/* One desired or applied route */
+struct zebra_evpn_adv_entry {
+	struct zebra_evpn_adv_list_item item;
+
+	ifindex_t ifindex;
+	struct ethaddr macaddr;
+	struct ipaddr ip; /* IPADDR_NONE on MAC-only entries */
+	bool mac_only;
+	bool unique;
+	bool anycast;
+	bool router;
+};
+
+/* Per-EVPN state, embedded in struct zebra_evpn */
+struct zebra_evpn_adv {
+	struct zebra_evpn_adv_list_head applied;
+	struct zebra_evpn_adv_pending_item pending_item;
+	bool pending;
+	bool replay;
+	/* MAC/IP routes withdrawn: domain/evpn/mac-ip/advertise disable */
+	bool mac_ip_off;
+};
+
+void zebra_evpn_adv_init(struct zebra_evpn *zevpn);
+void zebra_evpn_adv_cleanup(struct zebra_evpn *zevpn);
+
+/* Reconcile soon; replay re-sends every desired route (BGP lost them). */
+void zebra_evpn_adv_schedule(struct zebra_evpn *zevpn, bool replay);
+void zebra_evpn_adv_schedule_vni(vni_t vni);
+void zebra_evpn_adv_schedule_all(void);
+
+/* An SVI, bridge or macvlan changed (state, MAC, addresses, VRF). */
+void zebra_evpn_adv_schedule_if(struct interface *ifp);
+
+/*
+ * Whether routes of vni can go to BGP now: EVPN is enabled and the VNI is
+ * announced to BGP. Until then nothing is advertised.
+ */
+bool zebra_evpn_adv_vni_ready(vni_t vni);
+
+/* Whether a local IRB set owns the MAC, or the IP when ip is not NULL. */
+bool zebra_evpn_adv_owns(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
+			 const struct ipaddr *ip);
+
+void zebra_evpn_adv_terminate(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _ZEBRA_EVPN_ADV_H */

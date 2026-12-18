@@ -249,8 +249,9 @@ int zebra_evpn_neigh_send_add_to_client(vni_t vni, const struct ipaddr *ip,
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT);
 	}
 
-	if (CHECK_FLAG(neigh_flags, ZEBRA_NEIGH_DEF_GW))
-		SET_FLAG(flags, ZEBRA_MACIP_TYPE_GW);
+	/* An IRB address is configured: advertised with the static flag. */
+	if (CHECK_FLAG(neigh_flags, ZEBRA_NEIGH_IRB))
+		SET_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY);
 	/* Set router flag (R-bit) based on local neigh entry add */
 	if (CHECK_FLAG(neigh_flags, ZEBRA_NEIGH_ROUTER_FLAG))
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_ROUTER_FLAG);
@@ -1245,6 +1246,18 @@ int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 	bool new_bgp_ready;
 	bool is_old_mac_dup = false;
 
+	/*
+	 * An IRB address belongs to its configured set: a kernel neighbor for
+	 * it does not move it, whichever MAC it claims.
+	 */
+	n = zebra_evpn_neigh_lookup(zevpn, ip);
+	if (n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB)) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("VNI %u: ignoring kernel neigh %pIA MAC %pEA, an IRB address",
+				   zevpn->vni, ip, macaddr);
+		return 0;
+	}
+
 	/* Check if the MAC exists. */
 	zmac = zebra_evpn_mac_lookup(zevpn, macaddr);
 	if (!zmac) {
@@ -1646,13 +1659,13 @@ int zebra_evpn_remote_neigh_update(struct zebra_evpn *zevpn, struct interface *i
 	return 0;
 }
 
-/* Notify Neighbor entries to the Client, skips the GW entry */
+/* Notify Neighbor entries to the Client, skips IRB entries (zebra_evpn_adv replays them) */
 static void zebra_evpn_send_neigh_hash_entry_to_client(struct mac_walk_ctx *wctx,
 						       struct zebra_neigh *zn)
 {
 	struct zebra_mac *zmac = NULL;
 
-	if (CHECK_FLAG(zn->flags, ZEBRA_NEIGH_DEF_GW))
+	if (CHECK_FLAG(zn->flags, ZEBRA_NEIGH_IRB))
 		return;
 
 	if (CHECK_FLAG(zn->flags, ZEBRA_NEIGH_LOCAL)
@@ -1813,12 +1826,12 @@ void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object
 				vty_out(vty, " Remote VTEP: %pIA\n", &n->r_vtep_ip);
 		}
 	}
-	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_DEF_GW)) {
+	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB)) {
 		if (!json) {
-			vty_out(vty, " Flags: Default-gateway");
+			vty_out(vty, " Flags: IRB");
 			flags_present = true;
 		} else
-			json_object_boolean_true_add(json, "defaultGateway");
+			json_object_boolean_true_add(json, "irb");
 	}
 	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG)) {
 		if (!json) {
@@ -1915,9 +1928,8 @@ void zebra_evpn_print_neigh_hash(struct neigh_walk_ctx *wctx, const struct zebra
 			json_object_string_add(json_row, "type", "local");
 			json_object_string_add(json_row, "state", state_str);
 			json_object_string_add(json_row, "mac", buf1);
-			if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_DEF_GW))
-				json_object_boolean_true_add(json_row,
-							     "defaultGateway");
+			if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
+				json_object_boolean_true_add(json_row, "irb");
 			json_object_int_add(json_row, "localSequence",
 					    n->loc_seq);
 			json_object_int_add(json_row, "remoteSequence",
@@ -1963,9 +1975,8 @@ void zebra_evpn_print_neigh_hash(struct neigh_walk_ctx *wctx, const struct zebra
 			else
 				json_object_string_addf(json_row, "remoteVtep", "%pIA",
 							&n->r_vtep_ip);
-			if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_DEF_GW))
-				json_object_boolean_true_add(json_row,
-							     "defaultGateway");
+			if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
+				json_object_boolean_true_add(json_row, "irb");
 			json_object_int_add(json_row, "localSequence",
 					    n->loc_seq);
 			json_object_int_add(json_row, "remoteSequence",
@@ -2157,25 +2168,23 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vr
 	n->rem_seq = seq;
 }
 
-int zebra_evpn_neigh_gw_macip_add(struct interface *ifp,
-				  struct zebra_evpn *zevpn, struct ipaddr *ip,
-				  struct zebra_mac *mac)
+/*
+ * Make the neighbor of an IRB address local and bound to the IRB MAC: a
+ * remote entry for the same IP, e.g. a peer's route for a shared anycast
+ * address, is taken back and uninstalled. flags are the IRB flags to set
+ * (ZEBRA_NEIGH_IRB plus ZEBRA_NEIGH_SVI_IP and ZEBRA_NEIGH_ROUTER_FLAG as
+ * wanted). Nothing is sent to BGP, see zebra_evpn_adv.
+ */
+struct zebra_neigh *zebra_evpn_neigh_irb_set(struct zebra_evpn *zevpn, const struct ipaddr *ip,
+					     struct zebra_mac *mac, ifindex_t ifindex,
+					     uint32_t flags)
 {
-	struct zebra_neigh *n;
+	struct zebra_neigh *n = zebra_evpn_neigh_lookup(zevpn, ip);
 
-	assert(mac);
-
-	n = zebra_evpn_neigh_lookup(zevpn, ip);
 	if (!n) {
 		n = zebra_evpn_neigh_add(zevpn, ip, &mac->macaddr, mac, 0);
 	} else {
 		n->gr_refresh_time = monotime(NULL);
-
-		/* The neighbor may exist bound to another MAC, e.g. as a
-		 * remote neighbor created from a peer's route for the same
-		 * (anycast) IP. Re-link it to the gateway MAC and reclaim
-		 * it as local.
-		 */
 		if (n->mac != mac) {
 			zebra_evpn_local_neigh_deref_mac(n, false /* send_mac_update */);
 			zebra_evpn_local_neigh_ref_mac(n, &mac->macaddr, mac,
@@ -2184,45 +2193,17 @@ int zebra_evpn_neigh_gw_macip_add(struct interface *ifp,
 		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE)) {
 			zebra_evpn_neigh_uninstall(zevpn, n);
 			UNSET_FLAG(n->flags, ZEBRA_NEIGH_REMOTE);
-			memset(&n->r_vtep_ip.ip.addr, 0, sizeof(n->r_vtep_ip.ip));
+			memset(&n->r_vtep_ip, 0, sizeof(n->r_vtep_ip));
 		}
 	}
 
-	/* Set "local" forwarding info. */
 	SET_FLAG(n->flags, ZEBRA_NEIGH_LOCAL);
+	UNSET_FLAG(n->flags, ZEBRA_NEIGH_IRB | ZEBRA_NEIGH_SVI_IP | ZEBRA_NEIGH_ROUTER_FLAG);
+	SET_FLAG(n->flags, flags);
 	ZEBRA_NEIGH_SET_ACTIVE(n);
-	n->ifindex = ifp->ifindex;
-
-	/* Only advertise in BGP if the knob is enabled */
-	if (advertise_gw_macip_enabled(zevpn)) {
-
-		SET_FLAG(n->flags, ZEBRA_NEIGH_DEF_GW);
-		/* Set Router flag (R-bit) */
-		if (ip->ipa_type == IPADDR_V6)
-			SET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
-
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug(
-				"SVI %s(%u) L2-VNI %u, sending GW MAC %pEA IP %pIA add to BGP with flags 0x%x",
-				ifp->name, ifp->ifindex, zevpn->vni,
-				&mac->macaddr, ip, n->flags);
-
-		zebra_evpn_neigh_send_add_to_client(
-			zevpn->vni, ip, &n->emac, n->mac, n->flags, n->loc_seq);
-	} else if (advertise_svi_macip_enabled(zevpn)) {
-
-		SET_FLAG(n->flags, ZEBRA_NEIGH_SVI_IP);
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug(
-				"SVI %s(%u) L2-VNI %u, sending SVI MAC %pEA IP %pIA add to BGP with flags 0x%x",
-				ifp->name, ifp->ifindex, zevpn->vni,
-				&mac->macaddr, ip, n->flags);
-
-		zebra_evpn_neigh_send_add_to_client(
-			zevpn->vni, ip, &n->emac, n->mac, n->flags, n->loc_seq);
-	}
-
-	return 0;
+	n->ifindex = ifindex;
+	n->loc_seq = 0;
+	return n;
 }
 
 void zebra_evpn_neigh_remote_uninstall(struct zebra_evpn *zevpn,
@@ -2280,6 +2261,18 @@ int zebra_evpn_neigh_del_ip(struct zebra_evpn *zevpn, const struct ipaddr *ip)
 	n = zebra_evpn_neigh_lookup(zevpn, ip);
 	if (!n)
 		return 0;
+
+	/*
+	 * An IRB address is no kernel neighbor: a delete for it is the kernel
+	 * dropping a remote entry this node had installed before its IRB set
+	 * took the address over.
+	 */
+	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB)) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("VNI %u: ignoring kernel neigh delete of IRB address %pIA",
+				   zevpn->vni, ip);
+		return 0;
+	}
 
 	zmac = zebra_evpn_mac_lookup(zevpn, &n->emac);
 	if (!zmac) {

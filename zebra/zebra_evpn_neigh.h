@@ -67,10 +67,10 @@ struct zebra_neigh {
 #define ZEBRA_NEIGH_LOCAL 0x01
 #define ZEBRA_NEIGH_REMOTE 0x02
 #define ZEBRA_NEIGH_REMOTE_NH 0x04 /* neigh entry for remote vtep */
-/* Neighbor is an EVPN default gateway (SVI IP); it is advertised with
- * the Default Gateway extended community.
+/* Address of an IRB set configured in frr-services, owned by
+ * zebra_evpn_adv; advertised with the static flag.
  */
-#define ZEBRA_NEIGH_DEF_GW 0x08
+#define ZEBRA_NEIGH_IRB		0x08
 #define ZEBRA_NEIGH_ROUTER_FLAG 0x10
 #define ZEBRA_NEIGH_DUPLICATE 0x20
 #define ZEBRA_NEIGH_SVI_IP 0x40
@@ -294,9 +294,9 @@ void zebra_evpn_print_dad_neigh_hash_detail(struct neigh_walk_ctx *ctx,
 void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vrf *zvrf,
 				       const struct ipaddr *ipaddr, struct zebra_mac *mac,
 				       struct ipaddr *vtep_ip, uint8_t flags, uint32_t seq);
-int zebra_evpn_neigh_gw_macip_add(struct interface *ifp,
-				  struct zebra_evpn *zevpn, struct ipaddr *ip,
-				  struct zebra_mac *mac);
+struct zebra_neigh *zebra_evpn_neigh_irb_set(struct zebra_evpn *zevpn, const struct ipaddr *ip,
+					     struct zebra_mac *mac, ifindex_t ifindex,
+					     uint32_t flags);
 void zebra_evpn_neigh_remote_uninstall(struct zebra_evpn *zevpn,
 				       struct zebra_vrf *zvrf,
 				       struct zebra_neigh *n,

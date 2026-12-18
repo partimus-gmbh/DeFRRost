@@ -369,7 +369,7 @@ torbond         : 2001:db8:45::22/64, MAC: 00:00:00:00:00:22
 |--------|-------------|
 | spine1, spine2 | IPv6 unicast, L2VPN EVPN, Route Reflector role |
 | leaf1, leaf2 | IPv6 unicast, L2VPN EVPN, Route Reflector role, Peer groups |
-| torm11-22 | IPv6 unicast, L2VPN EVPN, advertise-all-vni, advertise-svi-ip |
+| torm11-22 | IPv6 unicast, L2VPN EVPN, advertise-all-vni |
 
 ### PIM6 Configuration
 
