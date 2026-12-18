@@ -110,21 +110,24 @@ enum vty_mgmt_commit {
 	VTY_MGMT_COMMIT,
 	VTY_MGMT_VALIDATE,
 	/*
-	 * Apply the changes of one command: the locks are released with the
-	 * reply, a failure puts running back over the candidate, and the commit
-	 * is not recorded in the commit history.
+	 * Apply the changes of one command: its op, admitted with its edit
+	 * (vty_mgmt_send_config_data()), holds what it took until it ends, a
+	 * failure puts running back over the candidate, and the commit is not
+	 * recorded in the commit history.
 	 */
 	VTY_MGMT_COMMIT_ONE,
 	/*
-	 * Like VTY_MGMT_COMMIT_ONE, recorded: the load of a whole file's text or
-	 * YANG section.
+	 * The commit of a part of a file load, its text or its YANG section,
+	 * recorded: its op, admitted for the session's load
+	 * (mgmt_fe_vty_op_step()), fails the load when it fails.
 	 */
 	VTY_MGMT_COMMIT_LOAD,
 };
 
 /*
- * Commit, validate or drop the changes of the candidate to the modules that
- * engine owns, see struct mgmt_msg_commit. The vty needs engine's locks.
+ * Commit or validate the changes of the candidate to the modules that engine
+ * owns, see struct mgmt_msg_commit: the op mgmt_owner admitted for the vty
+ * (mgmt_fe_vty_op_step()). Not sent: the op ends failed.
  */
 extern int vty_mgmt_send_commit_config(struct vty *vty, enum cli_engine engine,
 				       enum vty_mgmt_commit kind);
@@ -134,19 +137,28 @@ extern void vty_mgmt_resume_response(struct vty *vty, int ret);
 
 
 extern int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base, bool implicit_commit);
-/* Take engine's locks on both datastores unless the vty holds them. A
- * VTY_MGMT_COMMIT_ONE or _LOAD releases them again with its reply.
+
+struct mgmt_owner_answer;
+/*
+ * A refused operation of the vty on the part of engine (mgmt_owner's
+ * answer): the text of the LOCK it replaced, naming the datastore whose
+ * part could not be taken.
  */
-extern int vty_mgmt_lock_for_change(struct vty *vty, enum cli_engine engine);
-extern void vty_mgmt_unlock_for_change(struct vty *vty, enum cli_engine engine);
-/* engine's lock of the candidate only, and the release of running only */
+extern void vty_mgmt_refuse_op(struct vty *vty, enum cli_engine engine,
+			       const struct mgmt_owner_answer *answer);
+/*
+ * A part of a file load mgmt_owner refused (part: "text" or "YANG
+ * section"): why, in the words of the load.
+ */
+extern void vty_mgmt_refuse_part(struct vty *vty, const char *part,
+				 const struct mgmt_owner_answer *answer);
+/* engine's lock of the candidate, and the release of what the vty holds of engine */
 extern int vty_mgmt_lock_candidate(struct vty *vty, enum cli_engine engine);
-extern void vty_mgmt_unlock_running(struct vty *vty, enum cli_engine engine);
+extern void vty_mgmt_unlock_for_change(struct vty *vty, enum cli_engine engine);
 
 /* The MD-CLI engine, mgmtd/mgmt_mdcli.c */
 extern void mgmt_mdcli_init(void);
 extern void mgmt_mdcli_session_close(struct vty *vty);
-extern void mgmt_mdcli_commit_reply(struct vty *vty);
 /* True if the get-data reply was for the MD-CLI, which rendered it. */
 extern bool mgmt_mdcli_get_reply(struct vty *vty, LYD_FORMAT format, const void *result,
 				 size_t len);

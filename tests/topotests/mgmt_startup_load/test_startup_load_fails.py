@@ -16,13 +16,16 @@ it ends, not at the bound.
   whole, is their first configuration.
 """
 
+import contextlib
 import os
+import subprocess
 import sys
 
 import pytest
-from lib.mgmt_edit import backend_init_held
+from lib.mgmt_edit import running_locked
 from lib.topogen import Topogen
 from lib.topotest import write_daemon_file
+from munet.testing.util import retry
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
@@ -66,12 +69,42 @@ def tgen(request):
     tgen.stop_topology()
 
 
+@retry(retry_timeout=30, retry_sleep=0.5)
+def _wait_running_locked(node):
+    return None if running_locked(node) else "running is not locked"
+
+
+@contextlib.contextmanager
+def load_open(node):
+    """A load of a file that stays open for the block: a vtysh that talks to
+    mgmtd alone runs `configure terminal file-lock` from a pipe that stays
+    open, and goes away at the end of the block, inside the configuration
+    mode of the load."""
+    vtysh = node.net.popen(
+        ["vtysh", "-d", "mgmtd"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        vtysh.stdin.write("configure terminal file-lock\n")
+        vtysh.stdin.flush()
+        assert _wait_running_locked(node) is None, "the load holds nothing"
+        yield
+    finally:
+        vtysh.stdin.close()
+        try:
+            vtysh.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            vtysh.kill()
+
+
 def test_load_whose_vtysh_goes(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     held_ok(r1)
-    with backend_init_held(r1):
+    with load_open(r1):
         held_ok(r1)
     # the end of the session is the end of the load
     wait_first_config(r1, timeout=20)

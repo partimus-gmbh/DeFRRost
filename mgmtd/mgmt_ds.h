@@ -15,6 +15,7 @@
 
 #include "mgmtd/mgmt_be_adapter.h"
 #include "mgmtd/mgmt_fe_adapter.h"
+#include "mgmtd/mgmt_owner.h"
 
 #define MGMTD_MAX_NUM_DSNODES_PER_BATCH 128
 
@@ -179,33 +180,36 @@ extern struct mgmt_ds_ctx *mgmt_ds_get_ctx_by_id(struct mgmt_master *mm, enum mg
 extern bool mgmt_ds_is_config(struct mgmt_ds_ctx *ds_ctx);
 
 /*
- * Check if the lock of engine on a given datastore is taken. If so return
- * that session ID if session_id is not NULL. Also return txn_id if locked by
- * a config txn, which locks every engine.
+ * Who may write the candidate and running: one owner, mgmt_owner (mgmtd/mgmt_owner.h).
+ * Every writer asks it before it changes them and tells it the end of what
+ * it started. The step logs the event and its answer: a refusal for a fault
+ * of the caller's protocol aborts. The caller does the effects of the answer
+ * on the data (mgmt_ds_owner_apply()).
  */
-extern bool mgmt_ds_is_locked(struct mgmt_ds_ctx *ds_ctx, enum cli_engine engine,
-			      uint64_t *session_id, uint64_t *txn_id);
-
-/* True when a session or a commit holds the lock of engine on ds_ctx. */
-extern bool mgmt_ds_engine_is_locked(struct mgmt_ds_ctx *ds_ctx, enum cli_engine engine);
+extern void mgmt_ds_owner_step(const struct mgmt_owner_event *event,
+			       struct mgmt_owner_answer *answer,
+			       struct mgmt_owner_effects *effects);
 
 /*
- * Acquire the write lock of engine to a ds given a ds_handle. It covers the
- * modules engine owns.
+ * The effects of mgmt_owner's answer on the data, in their order: the op's
+ * target into the candidate and into running (a commit record if record),
+ * running over the candidate after an abort, the backup of an edit, running
+ * over the candidate after a failure. A caller that passes no effects to
+ * mgmt_ds_owner_step() expects none on the data. target and backup are
+ * what the operation has: the owner asks for no effect without them.
  */
-extern int mgmt_ds_lock(struct mgmt_ds_ctx *ds_ctx, enum cli_engine engine, uint64_t session_id);
+extern void mgmt_ds_owner_apply(const struct mgmt_owner_effects *effects, struct nb_config *target,
+				bool record, const struct nb_config *backup);
+extern const struct mgmt_owner *mgmt_ds_owner(void);
+
+/* mgmt_owner's name of a configuration datastore. */
+extern enum mgmt_owner_ds mgmt_ds_owner_id(enum mgmt_ds_id ds_id);
 
 /*
- * Remove the lock of engine from ds given a ds_handle
- *
- * session_id
- *    Session ID that holds the lock.
+ * The session that holds the part of engine of the configuration datastore
+ * ds_id, by its lock or for an operation. 0 when no session holds it.
  */
-extern void mgmt_ds_unlock(struct mgmt_ds_ctx *ds_ctx, enum cli_engine engine, uint64_t session_id);
-
-/* The locks of every engine, all or none of them. */
-extern int mgmt_ds_lock_all(struct mgmt_ds_ctx *ds_ctx, uint64_t session_id);
-extern void mgmt_ds_unlock_all(struct mgmt_ds_ctx *ds_ctx, uint64_t session_id);
+extern uint64_t mgmt_ds_holder(enum mgmt_ds_id ds_id, enum cli_engine engine);
 
 /*
  * Fetch northbound configuration for a given datastore context.
@@ -315,14 +319,5 @@ extern void mgmt_ds_status_write_one(struct vty *vty,
  * Dump information about all the datastores.
  */
 extern void mgmt_ds_status_write(struct vty *vty);
-
-
-/*
- * Private TXN-Lock functions.
- */
-
-extern bool mgmt_ds_is_txn_locked(struct mgmt_ds_ctx *ds_ctx, uint64_t *txn_id);
-extern uint64_t mgmt_ds_txn_lock(struct mgmt_ds_ctx *ds_ctx, uint64_t txn_id);
-extern void mgmt_ds_txn_unlock(struct mgmt_ds_ctx *ds_ctx, uint64_t txn_id);
 
 #endif /* _FRR_MGMTD_DS_H_ */
