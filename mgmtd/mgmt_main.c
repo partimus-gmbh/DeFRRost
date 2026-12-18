@@ -149,9 +149,45 @@ const struct frr_yang_module_info zebra_route_map_info = {
 };
 
 #ifdef HAVE_MGMTD_TESTC
+/*
+ * Test check for the candidate validation hook: test-object values must
+ * be unique. A quadratic scan is fine for a test module.
+ */
+static int test_config_validate_candidate(const struct nb_config *candidate,
+					  const struct nb_config_cbs *changes, char *errmsg,
+					  size_t errmsg_len)
+{
+	const struct lyd_node *root, *a, *b;
+
+	root = yang_dnode_get(candidate->dnode, "/frr-test-config:frr-test-config");
+	if (!root)
+		return NB_OK;
+
+	LY_LIST_FOR (lyd_child(root), a) {
+		if (strcmp(a->schema->name, "test-object") || !yang_dnode_exists(a, "value"))
+			continue;
+		for (b = a->next; b; b = b->next) {
+			if (strcmp(b->schema->name, "test-object") ||
+			    !yang_dnode_exists(b, "value"))
+				continue;
+			if (strmatch(yang_dnode_get_string(a, "value"),
+				     yang_dnode_get_string(b, "value"))) {
+				snprintfrr(errmsg, errmsg_len,
+					   "test-object value \"%s\" is used by \"%s\" and \"%s\"",
+					   yang_dnode_get_string(a, "value"),
+					   yang_dnode_get_string(a, "name"),
+					   yang_dnode_get_string(b, "name"));
+				return NB_ERR_VALIDATION;
+			}
+		}
+	}
+	return NB_OK;
+}
+
 static const struct frr_yang_module_info frr_test_config_info = {
 	.name = "frr-test-config",
 	.ignore_cfg_cbs = true,
+	.validate_candidate = test_config_validate_candidate,
 	.nodes = { { .xpath = NULL } },
 };
 #endif
