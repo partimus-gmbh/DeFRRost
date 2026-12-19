@@ -393,6 +393,70 @@ nodist_tests_lib_test_yang_enum_SOURCES = \
 EXTRA_DIST += tests/lib/test_yang_enum.py
 
 
+check_PROGRAMS += tests/lib/test_vrf_model_yang
+tests_lib_test_vrf_model_yang_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_vrf_model_yang_CPPFLAGS = $(TESTS_CPPFLAGS) \
+	-DVRF_MODEL_DATA=\"$(abs_top_srcdir)/tests/lib/vrf_model_data\"
+tests_lib_test_vrf_model_yang_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_vrf_model_yang_SOURCES = tests/lib/test_vrf_model_yang.c
+nodist_tests_lib_test_vrf_model_yang_SOURCES = \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-bmp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-bgp-rpki.yang.c \
+	yang/frr-router.yang.c \
+	yang/frr-services.yang.c \
+	yang/frr-static.yang.c \
+	# end
+EXTRA_DIST += \
+	tests/lib/test_vrf_model_yang.py \
+	tests/lib/vrf_model_data/valid/bgp-import-from-instance.json \
+	tests/lib/vrf_model_data/valid/bmp-monitor-other.json \
+	tests/lib/vrf_model_data/valid/ex01-plain-core.json \
+	tests/lib/vrf_model_data/valid/ex02-dc-leaf.json \
+	tests/lib/vrf_model_data/valid/ex03-global-table-evpn.json \
+	tests/lib/vrf_model_data/valid/ex04-isolated-underlay.json \
+	tests/lib/vrf_model_data/valid/ex05-steering.json \
+	tests/lib/vrf_model_data/valid/ex06-dc-gateway.json \
+	tests/lib/vrf_model_data/valid/ex07-option-a.json \
+	tests/lib/vrf_model_data/valid/ex08-option-b.json \
+	tests/lib/vrf_model_data/valid/ex09-option-c.json \
+	tests/lib/vrf_model_data/valid/ex10-shared-nested.json \
+	tests/lib/vrf_model_data/valid/rt2-irb-model-in-tenant.json \
+	tests/lib/vrf_model_data/valid/static-gateway-vrf.json \
+	tests/lib/vrf_model_data/valid/static-table-in-default.json \
+	tests/lib/vrf_model_data/valid/view-name-free.json \
+	tests/lib/vrf_model_data/valid/vpls-shared-vrf.json \
+	tests/lib/vrf_model_data/valid/vrf-key-only.json \
+	tests/lib/vrf_model_data/valid/vrf-long-name-with-linux-vrf.json \
+	tests/lib/vrf_model_data/invalid/bgp-import-from-instance-missing.json \
+	tests/lib/vrf_model_data/invalid/bmp-monitor-missing.json \
+	tests/lib/vrf_model_data/invalid/bmp-monitor-own.json \
+	tests/lib/vrf_model_data/invalid/default-with-linux-vrf.json \
+	tests/lib/vrf_model_data/invalid/domain-underlay-missing.json \
+	tests/lib/vrf_model_data/invalid/domain-underlay-plain.json \
+	tests/lib/vrf_model_data/invalid/domain-underlay-tenant.json \
+	tests/lib/vrf_model_data/invalid/domain-without-underlay-vrf.json \
+	tests/lib/vrf_model_data/invalid/irb-without-vrf.json \
+	tests/lib/vrf_model_data/invalid/l3vpn-domain-in-plain.json \
+	tests/lib/vrf_model_data/invalid/l3vpn-domain-in-underlay.json \
+	tests/lib/vrf_model_data/invalid/l3vpn-domain-missing.json \
+	tests/lib/vrf_model_data/invalid/linux-vrf-default.json \
+	tests/lib/vrf_model_data/invalid/rt2-irb-model-in-plain.json \
+	tests/lib/vrf_model_data/invalid/static-gateway-vrf-missing.json \
+	tests/lib/vrf_model_data/invalid/static-table-in-other-vrf.json \
+	tests/lib/vrf_model_data/invalid/view-named-like-linux-vrf.json \
+	tests/lib/vrf_model_data/invalid/view-named-like-vrf.json \
+	tests/lib/vrf_model_data/invalid/vpls-domain-missing.json \
+	tests/lib/vrf_model_data/invalid/vpls-vrf-missing.json \
+	tests/lib/vrf_model_data/invalid/vpls-vrf-plain.json \
+	tests/lib/vrf_model_data/invalid/vpls-vrf-underlay.json \
+	tests/lib/vrf_model_data/invalid/vrf-long-name.json \
+	tests/lib/vrf_model_data/invalid/vrf-type-unknown.json \
+	# end
+
+
 check_PROGRAMS += tests/lib/test_graph
 tests_lib_test_graph_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_graph_CPPFLAGS = $(TESTS_CPPFLAGS)

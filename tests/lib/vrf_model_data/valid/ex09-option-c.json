@@ -1,0 +1,37 @@
+{
+  "frr-services:services": {
+    "domain": [
+      {
+        "name": "opt-c",
+        "underlay-vrf": "default",
+        "transport": {
+          "vxlan": {}
+        }
+      }
+    ]
+  },
+  "frr-vrf:vrf": [
+    {
+      "name": "default",
+      "type": "underlay",
+      "frr-bgp:bgp": {
+        "autonomous-system": 64500,
+        "neighbor": [
+          {
+            "address": "203.0.113.250",
+            "remote-as": 64600,
+            "ebgp-multihop": 10,
+            "domain": [
+              "opt-c"
+            ],
+            "address-family": {
+              "l2vpn-evpn": {
+                "admin-state": "enable"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

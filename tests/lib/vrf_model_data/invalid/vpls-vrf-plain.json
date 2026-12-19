@@ -1,0 +1,78 @@
+{
+  "frr-services:services": {
+    "domain": [
+      {
+        "name": "dc",
+        "underlay-vrf": "tenant-red",
+        "transport": {
+          "vxlan": {}
+        }
+      }
+    ],
+    "vpls": [
+      {
+        "name": "web-frontend",
+        "vrf": "default",
+        "domain": [
+          {
+            "name": "dc",
+            "evpn": {
+              "vni": 100
+            }
+          }
+        ],
+        "irb": {}
+      },
+      {
+        "name": "pure-l2-backup",
+        "domain": [
+          {
+            "name": "dc",
+            "evpn": {
+              "vni": 999
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "frr-vrf:vrf": [
+    {
+      "name": "default",
+      "type": "plain"
+    },
+    {
+      "name": "tenant-red",
+      "type": "shared",
+      "linux-vrf": "red",
+      "frr-services:l3vpn": {
+        "domain": [
+          {
+            "name": "dc",
+            "evpn": {
+              "l3vni": 2001,
+              "route-target": {
+                "import": {
+                  "as2": [
+                    {
+                      "global-admin": 64500,
+                      "local-admin": 101
+                    }
+                  ]
+                },
+                "export": {
+                  "as2": [
+                    {
+                      "global-admin": 64500,
+                      "local-admin": 101
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

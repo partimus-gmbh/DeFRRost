@@ -1,0 +1,23 @@
+{
+  "frr-vrf:vrf": [
+    {
+      "name": "default",
+      "frr-static:static-routes": {
+        "route": [
+          {
+            "prefix": "10.1.0.0/16",
+            "gateway": [
+              {
+                "address": "192.0.2.1",
+                "vrf": "red"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "red"
+    }
+  ]
+}

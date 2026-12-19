@@ -1,0 +1,16 @@
+{
+  "frr-vrf:vrf": [
+    {
+      "name": "red",
+      "linux-vrf": "red-dev"
+    }
+  ],
+  "frr-bgp:bgp": {
+    "view": [
+      {
+        "name": "inspect",
+        "autonomous-system": 64501
+      }
+    ]
+  }
+}

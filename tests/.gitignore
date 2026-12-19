@@ -150,6 +150,7 @@ frr_northbound*
 /lib/test_vty_backup
 /lib/test_xref
 /lib/test_yang_enum
+/lib/test_vrf_model_yang
 /lib/test_zclient_opaque_notify
 /lib/test_zclient_refused_encode
 /lib/test_zlog

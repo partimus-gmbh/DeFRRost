@@ -1,0 +1,27 @@
+{
+  "frr-vrf:vrf": [
+    {
+      "name": "default",
+      "frr-bgp:bgp": {
+        "autonomous-system": 64500
+      }
+    },
+    {
+      "name": "red",
+      "frr-bgp:bgp": {
+        "autonomous-system": 64500,
+        "address-family": {
+          "ipv4-unicast": {
+            "vpn-leaking": {
+              "import-from-instance": [
+                {
+                  "instance": "default"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}
