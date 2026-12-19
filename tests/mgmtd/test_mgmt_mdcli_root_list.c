@@ -19,6 +19,9 @@
  *   exists, a payload of another root, of two entries or that does not
  *   parse is refused and the candidate stays as it was. A refusal of a
  *   classic root names the root.
+ * - info of /state at a list without its key values asks for the list's
+ *   path and shows the entries of the reply. A reply with a partial error
+ *   shows its data and one line that the state is incomplete.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -39,6 +42,7 @@
 #include "lib/yang.h"
 #include "mgmtd/mgmt.h"
 #include "mgmtd/mgmt_ds.h"
+#include "mgmtd/mgmt_mdcli.h"
 
 #include "root_list_module.h"
 
@@ -479,6 +483,63 @@ static void edits(void)
 	vty->mgmt_session_id = 0;
 }
 
+/* clang-format off */
+static const char state_reply[] =
+	"{\"frr-test-mixed:entry\":[\n"
+	"{\"name\":\"blue\",\"oper\":1},\n"
+	"{\"name\":\"red\",\"label\":\"r\",\"oper\":2}\n"
+	"]}\n";
+
+#define STATE_TREE							\
+	"    entry \"blue\" {\n"						\
+	"        oper 1\n"						\
+	"    }\n"							\
+	"    entry \"red\" {\n"						\
+	"        label r\n"						\
+	"        oper 2\n"						\
+	"    }\n"
+
+#define INCOMPLETE "% The state is incomplete, a part of it could not be read\n"
+/* clang-format on */
+
+/* The reply rendered as info of /state at pos shows it */
+static bool state_shows(const struct mdcli_pos *pos, const char *reply, int partial_error,
+			int want_ret, const char *want)
+{
+	int ret = mdcli_render_state(vty, LYD_JSON, reply, partial_error, pos, MDCLI_FMT_TREE,
+				     false);
+	char *out = output();
+	bool ok = ret == want_ret && !strcmp(out, want);
+
+	if (!ok)
+		printf("   state reply: result %d (want %d), output:\n%s---\n", ret, want_ret, out);
+	XFREE(MTYPE_TMP, out);
+	return ok;
+}
+
+static void state_rows(void)
+{
+	struct mdcli_session s = { .vty = vty };
+	struct mdcli_word w[MDCLI_WORDS];
+	char line[] = "/state entry", buf[64];
+	struct mdcli_leaf leaf;
+	struct mdcli_pos pos;
+	enum mdcli_walk r;
+	int i = 0, n;
+
+	n = mdcli_tokenize(line + 1, buf, w, MDCLI_WORDS);
+	mdcli_pos_root(&pos);
+	r = mdcli_walk(&s, &pos, w, n, &i, &leaf, NULL, MDCLI_SELECT_LIST);
+	check("state: info of the list without its key asks for the list's path",
+	      r == MDCLI_WALK_SELECT && pos.select && !strcmp(pos.xpath, RLM_ENTRIES));
+	check("state: a reply shows every entry",
+	      state_shows(&pos, state_reply, 0, CMD_SUCCESS, STATE_TREE));
+	check("state: a partial reply shows its data and that the state is incomplete",
+	      state_shows(&pos, state_reply, -EIO, CMD_WARNING, STATE_TREE INCOMPLETE));
+	check("state: an empty partial reply shows that the state is incomplete",
+	      state_shows(&pos, "{}", -EIO, CMD_WARNING, INCOMPLETE));
+}
+
 int main(int argc, char **argv)
 {
 	struct event_loop *master;
@@ -510,5 +571,6 @@ int main(int argc, char **argv)
 	show_info();
 	reads();
 	edits();
+	state_rows();
 	return failed;
 }

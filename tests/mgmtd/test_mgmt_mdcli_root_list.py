@@ -51,6 +51,10 @@ CASES = [
     "edit: the classic container of the module is refused by its root",
     "edit: a root the module does not have is refused",
     "edit: leave the global mode",
+    "state: info of the list without its key asks for the list's path",
+    "state: a reply shows every entry",
+    "state: a partial reply shows its data and that the state is incomplete",
+    "state: an empty partial reply shows that the state is incomplete",
 ]
 
 for case in CASES:
