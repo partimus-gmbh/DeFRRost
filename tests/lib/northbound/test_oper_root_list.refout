@@ -1,0 +1,71 @@
+== the list with lookup_next
+-- every entry: /frr-test-orl:vrf
+   result: ok
+   {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"green","oper-vrf":"vrf-green","peer":[{"addr":"10.0.1.1","up":true},{"addr":"10.0.1.2","up":false}]},{"name":"red","oper-vrf":"vrf-red","peer":[{"addr":"10.0.2.1","up":false}]},{"name":"yellow","oper-vrf":"vrf-yellow"}]}
+   yielded: no
+-- one entry: /frr-test-orl:vrf[name='green']
+   result: ok
+   {"frr-test-orl:vrf":[{"name":"green","oper-vrf":"vrf-green","peer":[{"addr":"10.0.1.1","up":true},{"addr":"10.0.1.2","up":false}]}]}
+   yielded: no
+-- a list below every entry: /frr-test-orl:vrf/peer
+   result: ok
+   {"frr-test-orl:vrf":[{"name":"blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"green","peer":[{"addr":"10.0.1.1","up":true},{"addr":"10.0.1.2","up":false}]},{"name":"red","peer":[{"addr":"10.0.2.1","up":false}]}]}
+   yielded: no
+-- a leaf below every entry: /frr-test-orl:vrf/oper-vrf
+   result: ok
+   {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue"},{"name":"green","oper-vrf":"vrf-green"},{"name":"red","oper-vrf":"vrf-red"},{"name":"yellow","oper-vrf":"vrf-yellow"}]}
+   yielded: no
+-- a predicate on a leaf that is no key: /frr-test-orl:vrf[oper-vrf='vrf-red']
+   result: ok
+   {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"green","oper-vrf":"vrf-green","peer":[{"addr":"10.0.1.1","up":true},{"addr":"10.0.1.2","up":false}]},{"name":"red","oper-vrf":"vrf-red","peer":[{"addr":"10.0.2.1","up":false}]},{"name":"yellow","oper-vrf":"vrf-yellow"}]}
+   yielded: no
+-- slow: /frr-test-orl:vrf
+   result: ok
+   {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"green","oper-vrf":"vrf-green","peer":[{"addr":"10.0.1.1","up":true},{"addr":"10.0.1.2","up":false}]},{"name":"red","oper-vrf":"vrf-red","peer":[{"addr":"10.0.2.1","up":false}]},{"name":"yellow","oper-vrf":"vrf-yellow"}]}
+   yielded: yes
+-- slow, green deletes red, inserts orange after itself and aqua before: /frr-test-orl:vrf
+   result: ok
+   {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"green","oper-vrf":"vrf-green","peer":[{"addr":"10.0.1.1","up":true},{"addr":"10.0.1.2","up":false}]},{"name":"orange","oper-vrf":"vrf-orange"},{"name":"yellow","oper-vrf":"vrf-yellow"}]}
+   yielded: yes
+-- slow, green deletes itself: /frr-test-orl:vrf
+   result: ok
+   {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"green","oper-vrf":"vrf-green","peer":[{"addr":"10.0.1.1","up":true},{"addr":"10.0.1.2","up":false}]},{"name":"red","oper-vrf":"vrf-red","peer":[{"addr":"10.0.2.1","up":false}]},{"name":"yellow","oper-vrf":"vrf-yellow"}]}
+   yielded: yes
+-- slow, the last entry inserts one after itself: /frr-test-orl:vrf
+   result: ok
+   {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"green","oper-vrf":"vrf-green","peer":[{"addr":"10.0.1.1","up":true},{"addr":"10.0.1.2","up":false}]},{"name":"red","oper-vrf":"vrf-red","peer":[{"addr":"10.0.2.1","up":false}]},{"name":"yellow","oper-vrf":"vrf-yellow"},{"name":"zinc","oper-vrf":"vrf-zinc"}]}
+   yielded: yes
+-- slow, the last entry deletes itself: /frr-test-orl:vrf
+   result: ok
+   {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"green","oper-vrf":"vrf-green","peer":[{"addr":"10.0.1.1","up":true},{"addr":"10.0.1.2","up":false}]},{"name":"red","oper-vrf":"vrf-red","peer":[{"addr":"10.0.2.1","up":false}]},{"name":"yellow","oper-vrf":"vrf-yellow"}]}
+   yielded: yes
+-- the list empty: /frr-test-orl:vrf
+   result: ok
+   no data
+   yielded: no
+
+== the list without lookup_next
+-- every entry: /frr-test-orl:vrf
+   result: ok
+   {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"green","oper-vrf":"vrf-green","peer":[{"addr":"10.0.1.1","up":true},{"addr":"10.0.1.2","up":false}]},{"name":"red","oper-vrf":"vrf-red","peer":[{"addr":"10.0.2.1","up":false}]},{"name":"yellow","oper-vrf":"vrf-yellow"}]}
+   yielded: no
+-- slow: /frr-test-orl:vrf
+   result: ok
+   {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"green","oper-vrf":"vrf-green","peer":[{"addr":"10.0.1.1","up":true},{"addr":"10.0.1.2","up":false}]},{"name":"red","oper-vrf":"vrf-red","peer":[{"addr":"10.0.2.1","up":false}]},{"name":"yellow","oper-vrf":"vrf-yellow"}]}
+   yielded: no
+-- green deletes red, inserts orange after itself: /frr-test-orl:vrf
+   result: ok
+   {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"green","oper-vrf":"vrf-green","peer":[{"addr":"10.0.1.1","up":true},{"addr":"10.0.1.2","up":false}]},{"name":"orange","oper-vrf":"vrf-orange"},{"name":"yellow","oper-vrf":"vrf-yellow"}]}
+   yielded: no
+-- green deletes itself: /frr-test-orl:vrf
+   result: internal inconsistency
+   {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"green","oper-vrf":"vrf-green","peer":[{"addr":"10.0.1.1","up":true},{"addr":"10.0.1.2","up":false}]}]}
+   yielded: no
+
+== the list answered elsewhere
+-- every entry: /frr-test-orl:vrf
+   result: ok
+   no data
+   yielded: no
+
+end.

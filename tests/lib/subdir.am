@@ -169,6 +169,16 @@ EXTRA_DIST += \
 	tests/lib/northbound/test_cb_count.refout \
 	# end
 
+check_PROGRAMS += tests/lib/northbound/test_oper_root_list
+tests_lib_northbound_test_oper_root_list_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_oper_root_list_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_oper_root_list_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_oper_root_list_SOURCES = tests/lib/northbound/test_oper_root_list.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_oper_root_list.py \
+	tests/lib/northbound/test_oper_root_list.refout \
+	# end
+
 check_PROGRAMS += tests/lib/northbound/test_default_flag
 tests_lib_northbound_test_default_flag_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_northbound_test_default_flag_CPPFLAGS = $(TESTS_CPPFLAGS)
