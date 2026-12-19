@@ -1968,12 +1968,30 @@ extern const char *nb_client_name(enum nb_client client);
  * need to be validated and not only the callbacks from the newly loaded module.
  * This is because augmentations can change the properties of the augmented
  * module, making mandatory the implementation of additional callbacks.
+ *
+ * Exits the process on a fatal error.
  */
 void nb_validate_callbacks(void);
 
 /*
+ * The checks of nb_validate_callbacks() without the exit: logs each fatal
+ * error and returns how many there are.
+ */
+extern unsigned int nb_validate_callbacks_count(void);
+
+/*
+ * The schema half of nb_init(): load the YANG modules, make the northbound
+ * nodes, load the callback tables and mark the configuration only nodes.
+ * The callbacks are not checked (nb_validate_callbacks_count()). Undone by
+ * nb_nodes_delete() and yang_terminate().
+ */
+extern void nb_load_modules(const struct frr_yang_module_info *const modules[], size_t nmodules,
+			    bool load_library);
+
+/*
  * Initialize the northbound layer. Should be called only once during the
- * daemon initialization process.
+ * daemon initialization process. Exits the process when a callback table
+ * does not fit its module (nb_validate_callbacks()).
  *
  * modules
  *    Array of YANG modules to parse and initialize.

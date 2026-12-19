@@ -3576,11 +3576,18 @@ static void nb_load_callbacks(const struct frr_yang_module_info *module)
 	}
 }
 
-void nb_validate_callbacks(void)
+unsigned int nb_validate_callbacks_count(void)
 {
 	unsigned int errors = 0;
 
 	yang_snodes_iterate(NULL, nb_node_validate, 0, &errors);
+	return errors;
+}
+
+void nb_validate_callbacks(void)
+{
+	unsigned int errors = nb_validate_callbacks_count();
+
 	if (errors > 0) {
 		flog_err(
 			EC_LIB_NB_CBS_VALIDATION,
@@ -3714,8 +3721,8 @@ static void nb_enum_unknown(const struct lysc_node *leaf, const struct lysc_type
 		 "%s: the enums of %s match definitions with and without values", __func__, path);
 }
 
-void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const modules[],
-	     size_t nmodules, bool load_library)
+void nb_load_modules(const struct frr_yang_module_info *const modules[], size_t nmodules,
+		     bool load_library)
 {
 	struct yang_module *loaded[nmodules + 3 + array_size(nb_policy_augments)];
 	size_t nloaded = 0;
@@ -3790,6 +3797,12 @@ void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const mod
 	/* Set config / oper-state flag in nb_nodes based on type and callbacks */
 	for (size_t i = 0; i < nmodules; i++)
 		nb_module_set_config_only(loaded[i]->info);
+}
+
+void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const modules[],
+	     size_t nmodules, bool load_library)
+{
+	nb_load_modules(modules, nmodules, load_library);
 
 	/* Validate northbound callbacks. */
 	nb_validate_callbacks();
