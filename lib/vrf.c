@@ -20,6 +20,7 @@
 #include "lib_errors.h"
 #include "northbound.h"
 #include "northbound_cli.h"
+#include "darr.h"
 
 /* Set by the owner (zebra). */
 bool vrf_notify_oper_changes;
@@ -1006,6 +1007,8 @@ const struct frr_yang_module_info frr_vrf_info = {
 const struct frr_yang_module_info frr_vrf_cli_info = {
 	.name = "frr-vrf",
 	.ignore_cfg_cbs = true,
+	/* the Linux VRF names of the root list, before any daemon sees them */
+	.validate_candidate = vrf_model_validate_candidate,
 	.nodes = {
 		{
 			.xpath = "/frr-vrf:lib/vrf",
@@ -1031,25 +1034,113 @@ const char *vrf_of_l3vpn(const struct lyd_node *l3vpn, bool *configured)
 
 const char *vrf_model_linux_name(const struct vrf_model_name *entry)
 {
-	return entry->name;
+	return entry->linux_vrf ? entry->linux_vrf : entry->name;
+}
+
+/* an entry in the order of its Linux name, then its name */
+struct vrf_model_name_sorted {
+	const char *linux_name;
+	const char *name;
+	size_t index;
+};
+
+static int vrf_model_name_cmp(const void *a, const void *b)
+{
+	const struct vrf_model_name_sorted *x = a, *y = b;
+	int c = strcmp(x->linux_name, y->linux_name);
+
+	return c ? c : strcmp(x->name, y->name);
 }
 
 struct vrf_model_names_check vrf_model_names_check(const struct vrf_model_name *entries, size_t n)
 {
 	struct vrf_model_names_check check = { .verdict = VRF_MODEL_NAMES_OK };
+	struct vrf_model_name_sorted *sorted;
+	size_t i;
 
+	for (i = 0; i < n; i++)
+		if (strlen(vrf_model_linux_name(&entries[i])) > VRF_LINUX_NAME_MAX) {
+			check.verdict = VRF_MODEL_NAMES_TOO_LONG;
+			check.first = i;
+			return check;
+		}
+	if (n < 2)
+		return check;
+
+	/* sorted, the entries that share a name are neighbors */
+	sorted = XCALLOC(MTYPE_TMP, n * sizeof(*sorted));
+	for (i = 0; i < n; i++) {
+		sorted[i].linux_name = vrf_model_linux_name(&entries[i]);
+		sorted[i].name = entries[i].name;
+		sorted[i].index = i;
+	}
+	qsort(sorted, n, sizeof(*sorted), vrf_model_name_cmp);
+	for (i = 1; i < n; i++)
+		if (!strcmp(sorted[i - 1].linux_name, sorted[i].linux_name)) {
+			check.verdict = VRF_MODEL_NAMES_SHARED;
+			check.first = sorted[i - 1].index;
+			check.second = sorted[i].index;
+			break;
+		}
+	XFREE(MTYPE_TMP, sorted);
 	return check;
 }
 
 const char *vrf_model_linux_vrf(const struct lyd_node *vrf, bool *configured)
 {
+	bool has = yang_dnode_exists(vrf, "linux-vrf");
+
 	if (configured)
-		*configured = false;
-	return yang_dnode_get_string(vrf, "name");
+		*configured = has;
+	return yang_dnode_get_string(vrf, has ? "linux-vrf" : "name");
+}
+
+static bool vrf_model_is_entry(const struct lyd_node *dnode)
+{
+	return dnode->schema->nodetype == LYS_LIST && !strcmp(dnode->schema->name, "vrf") &&
+	       !strcmp(dnode->schema->module->name, "frr-vrf");
 }
 
 int vrf_model_validate_candidate(const struct nb_config *candidate,
 				 const struct nb_config_cbs *changes, char *errmsg, size_t errmsg_len)
 {
-	return NB_OK;
+	struct vrf_model_name *entries = NULL;
+	struct vrf_model_names_check check;
+	const struct lyd_node *dnode;
+	int ret = NB_OK;
+
+	if (!candidate->dnode)
+		return NB_OK;
+	LY_LIST_FOR (lyd_first_sibling(candidate->dnode), dnode) {
+		struct vrf_model_name *e;
+
+		if (!vrf_model_is_entry(dnode))
+			continue;
+		e = darr_append(entries);
+		e->name = yang_dnode_get_string(dnode, "name");
+		e->linux_vrf = yang_dnode_exists(dnode, "linux-vrf")
+				       ? yang_dnode_get_string(dnode, "linux-vrf")
+				       : NULL;
+	}
+
+	check = vrf_model_names_check(entries, darr_len(entries));
+	switch (check.verdict) {
+	case VRF_MODEL_NAMES_OK:
+		break;
+	case VRF_MODEL_NAMES_TOO_LONG:
+		snprintfrr(errmsg, errmsg_len,
+			   "vrf %s: the Linux VRF name %s is longer than %d characters, set linux-vrf",
+			   entries[check.first].name, vrf_model_linux_name(&entries[check.first]),
+			   VRF_LINUX_NAME_MAX);
+		ret = NB_ERR_VALIDATION;
+		break;
+	case VRF_MODEL_NAMES_SHARED:
+		snprintfrr(errmsg, errmsg_len, "Linux VRF %s is the VRF of vrf %s and of vrf %s",
+			   vrf_model_linux_name(&entries[check.first]), entries[check.first].name,
+			   entries[check.second].name);
+		ret = NB_ERR_VALIDATION;
+		break;
+	}
+	darr_free(entries);
+	return ret;
 }
