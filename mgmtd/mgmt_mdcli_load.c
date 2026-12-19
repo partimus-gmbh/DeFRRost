@@ -129,10 +129,68 @@ static bool edit_xpath_ok(struct vty *vty, const char *xpath)
 	return true;
 }
 
+/*
+ * create names the parent of its data. A list path without its key values
+ * names the list instead: the entry goes below the list's parent, the root
+ * for a root list, and the data must be one entry of that list and nothing
+ * else. *parent is the xpath the edit takes, xpath itself for any other
+ * path. False, with a message, for data that is not one entry.
+ */
+static bool create_parent(struct vty *vty, const char *xpath, LYD_FORMAT format, const char *data,
+			  char *parent, size_t size)
+{
+	struct lyd_node *scratch = NULL, *at = NULL, *first = NULL;
+	const struct lyd_node *n;
+	const struct lysc_node *list;
+	char errmsg[BUFSIZ], name[XPATH_MAXLEN];
+	unsigned int entries = 0, others = 0;
+	struct ly_in *in = NULL;
+	LY_ERR err;
+
+	strlcpy(parent, xpath, size);
+	if (xpath[strlen(xpath) - 1] == ']')
+		return true;
+	list = lys_find_path(ly_native_ctx, NULL, xpath, 0);
+	if (!list || list->nodetype != LYS_LIST)
+		return true;
+	if (yang_xpath_pop_node(parent) || !parent[0])
+		strlcpy(parent, "/", size);
+
+	err = parent[1] ? yang_new_path2(NULL, ly_native_ctx, parent, NULL, 0, 0, &scratch, &at)
+			: LY_SUCCESS;
+	if (!err)
+		err = ly_in_new_memory(data, &in);
+	if (!err)
+		err = yang_lyd_parse_data(ly_native_ctx, at, in, format,
+					  LYD_PARSE_ONLY | LYD_PARSE_STRICT | LYD_PARSE_NO_STATE,
+					  0, &first);
+	ly_in_free(in, 0);
+	if (err) {
+		vty_out(vty, "%% %s\n", yang_print_errors(ly_native_ctx, errmsg, sizeof(errmsg)));
+		lyd_free_all(scratch ?: first);
+		return false;
+	}
+	/* below a parent its keys are no data of the edit */
+	LY_LIST_FOR (at ? lyd_child(at) : lyd_first_sibling(first), n) {
+		if (at && lysc_is_key(n->schema))
+			continue;
+		if (n->schema == list)
+			entries++;
+		else
+			others++;
+	}
+	lyd_free_all(scratch ?: first);
+	if (entries == 1 && !others)
+		return true;
+	lysc_path(list, LYSC_PATH_DATA, name, sizeof(name));
+	vty_out(vty, "%% edit create of %s takes one entry of it\n", name + 1);
+	return false;
+}
+
 int mdcli_cmd_edit(struct mdcli_session *s, const char *args)
 {
 	struct nb_config *candidate = mdcli_candidate(), *backup;
-	char word[16], xpath[XPATH_MAXLEN], xpath_created[XPATH_MAXLEN];
+	char word[16], xpath[XPATH_MAXLEN], xpath_created[XPATH_MAXLEN], at[XPATH_MAXLEN];
 	LYD_FORMAT format = LYD_JSON;
 	const char *data, *rest;
 	struct mgmt_edit_way_answer way;
@@ -180,15 +238,19 @@ int mdcli_cmd_edit(struct mdcli_session *s, const char *args)
 	}
 	if (!mdcli_may_change(s) || !edit_xpath_ok(s->vty, xpath))
 		return CMD_WARNING;
+	strlcpy(at, xpath, sizeof(at));
+	if (edit_ops[k].op == NB_OP_CREATE_EXCL &&
+	    !create_parent(s->vty, xpath, format, data, at, sizeof(at)))
+		return CMD_WARNING;
 
 	if (!mdcli_change_begin(s, false, false))
 		return CMD_WARNING;
-	way = mgmt_ds_edit_way(candidate, edit_ops[k].op, xpath, false);
+	way = mgmt_ds_edit_way(candidate, edit_ops[k].op, at, false);
 	if (way.way == MGMT_EDIT_WAY_REFUSE)
 		return change_done(s, 0, NULL,
 				   "The xpath lies outside the engines the edit is admitted for");
 	backup = way.way == MGMT_EDIT_WAY_NORMAL ? nb_config_dup(candidate) : NULL;
-	ret = nb_candidate_edit_tree(candidate, edit_ops[k].op, format, xpath, data, &created,
+	ret = nb_candidate_edit_tree(candidate, edit_ops[k].op, format, at, data, &created,
 				     xpath_created, errmsg, sizeof(errmsg));
 	ok = ret == NB_OK || ret == NB_ERR_NO_CHANGES;
 	if (!ok && !errmsg[0])
