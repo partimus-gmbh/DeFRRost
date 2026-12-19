@@ -339,6 +339,13 @@ static unsigned int nb_node_validate_cbs(const struct nb_node *nb_node)
 	bool state_optional = CHECK_FLAG(nb_node->flags, F_NB_NODE_HAS_GET_TREE) || elsewhere;
 	bool config_optional;
 
+	if (CHECK_FLAG(nb_node->flags, F_NB_NODE_REGISTERED_TWICE)) {
+		flog_err(EC_LIB_NB_CBS_VALIDATION,
+			 "callbacks for '%s' given twice by the callback tables of the process",
+			 nb_node->xpath);
+		error++;
+	}
+
 	/* A getter where the process says it answers no state. */
 	if (elsewhere &&
 	    (nb_node->cbs.get || nb_node->cbs.get_elem || nb_node->cbs.get_next ||
@@ -3611,6 +3618,13 @@ static void nb_load_callbacks(const struct frr_yang_module_info *module)
 				  module->nodes[i].xpath);
 			continue;
 		}
+
+		/* A second entry would replace the first one's callbacks. */
+		if (CHECK_FLAG(nb_node->flags, F_NB_NODE_REGISTERED)) {
+			SET_FLAG(nb_node->flags, F_NB_NODE_REGISTERED_TWICE);
+			continue;
+		}
+		SET_FLAG(nb_node->flags, F_NB_NODE_REGISTERED);
 
 		nb_node->cbs = module->nodes[i].cbs;
 		priority = module->nodes[i].priority;

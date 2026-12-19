@@ -739,6 +739,10 @@ struct nb_node {
 #define F_NB_NODE_IGNORE_CFG_CBS 0x04
 /* Ignore state callbacks for this node */
 #define F_NB_NODE_HAS_GET_TREE 0x08
+/* A callback table of the process gave the node */
+#define F_NB_NODE_REGISTERED 0x10
+/* A second entry gave the node again: an error of the process's tables */
+#define F_NB_NODE_REGISTERED_TWICE 0x20
 
 /*
  * HACK: old gcc versions (< 5.x) have a bug that prevents C99 flexible arrays
