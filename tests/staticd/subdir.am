@@ -2,6 +2,25 @@ if !STATICD
 PYTEST_IGNORE += --ignore=staticd/
 endif
 
+# staticd's modules, callback tables and mgmtd paths as the daemon loads them
+if STATICD
+check_PROGRAMS += tests/staticd/test_static_backend
+endif
+tests_staticd_test_static_backend_CFLAGS = $(TESTS_CFLAGS)
+tests_staticd_test_static_backend_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_staticd_test_static_backend_LDADD = staticd/libstatic.a $(ALL_TESTS_LDADD) $(LIBYANG_LIBS) $(UST_LIBS)
+tests_staticd_test_static_backend_SOURCES = \
+	tests/staticd/test_static_backend.c \
+	# end
+nodist_tests_staticd_test_static_backend_SOURCES = \
+	yang/frr-bfd.yang.c \
+	yang/frr-services.yang.c \
+	yang/frr-static.yang.c \
+	yang/frr-staticd.yang.c \
+	# end
+EXTRA_DIST += \
+	tests/staticd/test_static_backend.py \
+	# end
 # frr-static's schema and the rules mgmtd runs on it
 if STATICD
 check_PROGRAMS += tests/staticd/test_static_model_rules

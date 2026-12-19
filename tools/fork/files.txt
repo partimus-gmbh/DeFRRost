@@ -354,6 +354,7 @@ tests/mgmtd/test_mgmt_owner.c
 tests/mgmtd/test_mgmt_stage.c
 tests/mgmtd/test_mgmt_stage_table.c
 tests/pathd/test_srte_policy_name.c
+tests/staticd/test_static_backend.c
 tests/staticd/test_static_model_bfd_session.c
 tests/staticd/test_static_model_plan.c
 tests/staticd/test_static_model_rules.c
