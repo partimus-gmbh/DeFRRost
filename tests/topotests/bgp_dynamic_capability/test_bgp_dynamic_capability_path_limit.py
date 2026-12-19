@@ -102,27 +102,25 @@ def test_bgp_addpath_paths_limit():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.1.1",
-                                    "address-family": {
-                                        "ipv4-unicast": {
-                                            "addpath": {"receive-paths-limit": 21}
-                                        }
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.1.1",
+                                "address-family": {
+                                    "ipv4-unicast": {
+                                        "addpath": {"receive-paths-limit": 21}
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -179,7 +177,7 @@ def test_bgp_addpath_paths_limit():
     edit_ok(
         r2,
         "remove",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast/addpath/receive-paths-limit",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast/addpath/receive-paths-limit",
     )
 
     def _disable_paths_limit():

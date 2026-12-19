@@ -229,25 +229,23 @@ def test_bfd_unset_set():
     edit_ok(
         r1,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fd00:bfd::1']/bfd/enabled",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='fd00:bfd::1']/bfd/enabled",
     )
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "fd00:bfd::1", "bfd": {"enabled": True}}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "fd00:bfd::1", "bfd": {"enabled": True}}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -332,7 +330,7 @@ def test_bfd_remove_add():
     edit_ok(
         r1,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fd00:bfd::1']/bfd/enabled",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='fd00:bfd::1']/bfd/enabled",
     )
 
     def _no_session():
@@ -348,20 +346,18 @@ def test_bfd_remove_add():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "fd00:bfd::1", "bfd": {"enabled": True}}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "fd00:bfd::1", "bfd": {"enabled": True}}
+                        ]
+                    },
+                }
+            ]
         },
     )
     _expect_back_on_old_if(tgen)
@@ -380,7 +376,7 @@ def test_neighbor_remove_add():
     edit_ok(
         r1,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fd00:bfd::1']",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='fd00:bfd::1']",
     )
 
     def _gone():
@@ -399,32 +395,30 @@ def test_neighbor_remove_add():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "fd00:bfd::1",
-                                    "remote-as": 65002,
-                                    "timers": {
-                                        "keepalive": 3,
-                                        "holdtime": 9,
-                                        "connect-retry": 2,
-                                    },
-                                    "bfd": {"enabled": True, "profile": "p1"},
-                                    "address-family": {
-                                        "ipv6-unicast": {"admin-state": "enable"}
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "fd00:bfd::1",
+                                "remote-as": 65002,
+                                "timers": {
+                                    "keepalive": 3,
+                                    "holdtime": 9,
+                                    "connect-retry": 2,
+                                },
+                                "bfd": {"enabled": True, "profile": "p1"},
+                                "address-family": {
+                                    "ipv6-unicast": {"admin-state": "enable"}
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
     _expect_back_on_old_if(tgen)

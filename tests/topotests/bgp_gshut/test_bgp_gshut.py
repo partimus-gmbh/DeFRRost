@@ -253,12 +253,8 @@ def test_bgp_gshut():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
-        {
-            "frr-services:services": {
-                "l3vpn": [{"name": "vrf1", "frr-bgp:bgp": {"graceful-shutdown": True}}]
-            }
-        },
+        "/frr-vrf:vrf",
+        {"frr-vrf:vrf": [{"name": "vrf1", "frr-bgp:bgp": {"graceful-shutdown": True}}]},
     )
 
     # R1 and R3 should see no change to their routes
@@ -353,11 +349,11 @@ def test_bgp_gshut():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [{"name": "vrf1", "frr-bgp:bgp": {"graceful-shutdown": False}}]
-            }
+            "frr-vrf:vrf": [
+                {"name": "vrf1", "frr-bgp:bgp": {"graceful-shutdown": False}}
+            ]
         },
     )
 

@@ -54,7 +54,7 @@ from lib.mgmt_edit import config, edit_ok, edits_ok
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 # r1's BGP: the instance of l3vpn default
-R1_BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+R1_BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 FABRIC = R1_BGP + "/address-family/link-state/distribute-fabric-topology"
 
 
@@ -77,8 +77,8 @@ def r1_bgp_merge(r1, bgp):
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
-        {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
+        "/frr-vrf:vrf",
+        {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]},
     )
 
 

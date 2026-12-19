@@ -15,7 +15,7 @@ the prefix is a network of that l3vpn's IPv4 unicast.
 from lib.mgmt_edit import edit_ok
 
 SERVICES = "/frr-services:services"
-BGP = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 ORIGINS = {"65000:1": "origin1", "65000:2": "origin2"}
 
 
@@ -34,7 +34,7 @@ def make_origin_vrfs(router):
 
 def l3vpn(name, bgp):
     "The merge data of the BGP of the l3vpn name."
-    return {"frr-services:services": {"l3vpn": [{"name": name, "frr-bgp:bgp": bgp}]}}
+    return {"frr-vrf:vrf": [{"name": name, "frr-bgp:bgp": bgp}]}
 
 
 def vpn_network(router, prefix, rd, present):

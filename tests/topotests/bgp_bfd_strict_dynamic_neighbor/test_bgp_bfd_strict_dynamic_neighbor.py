@@ -172,20 +172,16 @@ def test_bgp_bfd_strict_dynamic_neighbor_established():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.0.2.2", "bfd": {"enabled": True}}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [{"address": "192.0.2.2", "bfd": {"enabled": True}}]
+                    },
+                }
+            ]
         },
     )
 

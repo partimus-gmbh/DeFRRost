@@ -47,7 +47,7 @@ ROUTES = 20000
 PEER = "10.0.12.2"
 OSPF_NBR = "10.254.0.2"
 BFD_DROP = "iptables {} INPUT -p udp --dport 3784 -j DROP"
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 
 def build_topo(tgen):
@@ -243,18 +243,14 @@ def _change_and_check(msg, group):
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [{"address": PEER, "group": group}]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"neighbor": [{"address": PEER, "group": group}]},
+                }
+            ]
         },
     )
 

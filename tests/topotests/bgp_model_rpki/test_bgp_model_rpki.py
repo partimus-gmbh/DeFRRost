@@ -60,9 +60,9 @@ from lib.topogen import Topogen, get_topogen
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 SERVICES = "/frr-services:services"
-BASE = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
+BASE = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 RPKI = BASE + "/frr-bgp-rpki:rpki"
-RED = SERVICES + "/l3vpn[name='red']/frr-bgp:bgp"
+RED = "/frr-vrf:vrf[name='red']/frr-bgp:bgp"
 RED_RPKI = RED + "/frr-bgp-rpki:rpki"
 MODULE = "frr-bgp-rpki:rpki"
 
@@ -761,7 +761,7 @@ def backend(router, present=True):
 
 def test_without_the_module(tgen):
     r4 = tgen.gears["r4"]
-    xpath = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp/frr-bgp-rpki:rpki"
+    xpath = "/frr-vrf:vrf[name='default']/frr-bgp:bgp/frr-bgp-rpki:rpki"
     data = {MODULE: {"cache": [cache(host="192.0.4.1")]}}
     wait_for(backend(r4), "r4's bgpd is no backend of mgmtd")
     edit_refused(r4, "merge", xpath, data, NO_MODULE, SERVICES)

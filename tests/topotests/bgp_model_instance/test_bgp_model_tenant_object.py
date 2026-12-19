@@ -35,7 +35,7 @@ from lib.topogen import Topogen
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 SERVICES = "/frr-services:services"
-L3VPN = SERVICES + "/l3vpn[name='%s']"
+L3VPN = "/frr-vrf:vrf[name='%s']"
 # the object of the base instance: the l3vpn default, its BGP below it
 DEFAULT = L3VPN % "default"
 BGP = DEFAULT + "/frr-bgp:bgp"

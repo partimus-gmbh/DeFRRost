@@ -77,26 +77,24 @@ def test_bgp_software_version():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.1.2",
-                                    "capability": {
-                                        "software-version": True,
-                                        "hostname": True,
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.1.2",
+                                "capability": {
+                                    "software-version": True,
+                                    "hostname": True,
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
     r1.vtysh_cmd("clear ip bgp 192.168.1.2")

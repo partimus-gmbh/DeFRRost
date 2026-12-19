@@ -78,7 +78,7 @@ def test_bgp_dampening_per_peer():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family",
     )
 
     def _check_bgp_dampening_history():
@@ -110,22 +110,20 @@ def test_bgp_dampening_per_peer():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {
-                                    "redistribute": [{"protocol": "connected"}]
-                                }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {
+                                "redistribute": [{"protocol": "connected"}]
                             }
-                        },
-                    }
-                ]
-            }
+                        }
+                    },
+                }
+            ]
         },
     )
 

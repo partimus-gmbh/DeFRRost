@@ -291,12 +291,10 @@ def test_two_services_swap_their_vrfs(tgen):
         "merge",
         SERVICES,
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {"name": "RED", "vrf": "blue"},
-                    {"name": "BLUE", "vrf": "red2"},
-                ]
-            }
+            "frr-vrf:vrf": [
+                {"name": "RED", "linux-vrf": "blue"},
+                {"name": "BLUE", "linux-vrf": "red2"},
+            ]
         },
     )
     wait_for(

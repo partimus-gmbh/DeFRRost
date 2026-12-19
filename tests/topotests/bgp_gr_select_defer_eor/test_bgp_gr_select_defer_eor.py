@@ -166,19 +166,17 @@ def test_second_deferral_selects_bestpath_on_eor():
         edit_ok(
             tgen.gears[name],
             "merge",
-            "/frr-services:services",
+            "/frr-vrf:vrf",
             {
-                "frr-services:services": {
-                    "l3vpn": [
-                        {"name": "default", "frr-bgp:bgp": {"admin-state": "disable"}}
-                    ]
-                }
+                "frr-vrf:vrf": [
+                    {"name": "default", "frr-bgp:bgp": {"admin-state": "disable"}}
+                ]
             },
         )
         edit_ok(
             tgen.gears[name],
             "delete",
-            "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/admin-state",
+            "/frr-vrf:vrf[name='default']/frr-bgp:bgp/admin-state",
         )
 
     def _first_deferral_done():
@@ -200,19 +198,17 @@ def test_second_deferral_selects_bestpath_on_eor():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {"name": "default", "frr-bgp:bgp": {"admin-state": "disable"}}
-                ]
-            }
+            "frr-vrf:vrf": [
+                {"name": "default", "frr-bgp:bgp": {"admin-state": "disable"}}
+            ]
         },
     )
     edit_ok(
         r1,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/admin-state",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/admin-state",
     )
 
     def _first_cycle_after_rearm():
@@ -252,14 +248,12 @@ def test_second_deferral_selects_bestpath_on_eor():
 
     # a file of the YANG section alone, giving the select-defer-time it has
     section = {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "default",
-                    "frr-bgp:bgp": {"graceful-restart": {"select-defer-time": 3600}},
-                }
-            ]
-        }
+        "frr-vrf:vrf": [
+            {
+                "name": "default",
+                "frr-bgp:bgp": {"graceful-restart": {"select-defer-time": 3600}},
+            }
+        ]
     }
     r1.vtysh_multicmd(
         "yang-config json\n" + json.dumps(section) + "\n", pretty_output=False
@@ -306,20 +300,18 @@ def test_second_deferral_selects_bestpath_on_eor():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.12.2", "admin-state": "enable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.12.2", "admin-state": "enable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
 

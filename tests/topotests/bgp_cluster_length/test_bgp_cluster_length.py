@@ -362,23 +362,21 @@ def test_bgp_client_to_client():
         [
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='10.1.3.1']/address-family",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='10.1.3.1']/address-family",
                 None,
             ),
             (
                 "merge",
-                "/frr-services:services",
+                "/frr-vrf:vrf",
                 {
-                    "frr-services:services": {
-                        "l3vpn": [
-                            {
-                                "name": "default",
-                                "frr-bgp:bgp": {
-                                    "route-reflection": {"client-to-client": False}
-                                },
-                            }
-                        ]
-                    }
+                    "frr-vrf:vrf": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "route-reflection": {"client-to-client": False}
+                            },
+                        }
+                    ]
                 },
             ),
         ],
@@ -388,23 +386,21 @@ def test_bgp_client_to_client():
         [
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='10.6.8.2']/address-family",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='10.6.8.2']/address-family",
                 None,
             ),
             (
                 "merge",
-                "/frr-services:services",
+                "/frr-vrf:vrf",
                 {
-                    "frr-services:services": {
-                        "l3vpn": [
-                            {
-                                "name": "default",
-                                "frr-bgp:bgp": {
-                                    "route-reflection": {"client-to-client": False}
-                                },
-                            }
-                        ]
-                    }
+                    "frr-vrf:vrf": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "route-reflection": {"client-to-client": False}
+                            },
+                        }
+                    ]
                 },
             ),
         ],
@@ -432,52 +428,48 @@ def test_bgp_client_to_client():
     edit_ok(
         r3,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "route-reflection": {"client-to-client": True},
-                            "neighbor": [
-                                {
-                                    "address": "10.1.3.1",
-                                    "address-family": {
-                                        "ipv4-unicast": {"route-reflector-client": True}
-                                    },
-                                }
-                            ],
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "route-reflection": {"client-to-client": True},
+                        "neighbor": [
+                            {
+                                "address": "10.1.3.1",
+                                "address-family": {
+                                    "ipv4-unicast": {"route-reflector-client": True}
+                                },
+                            }
+                        ],
+                    },
+                }
+            ]
         },
     )
 
     edit_ok(
         r6,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "route-reflection": {"client-to-client": True},
-                            "neighbor": [
-                                {
-                                    "address": "10.6.8.2",
-                                    "address-family": {
-                                        "ipv4-unicast": {"route-reflector-client": True}
-                                    },
-                                }
-                            ],
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "route-reflection": {"client-to-client": True},
+                        "neighbor": [
+                            {
+                                "address": "10.6.8.2",
+                                "address-family": {
+                                    "ipv4-unicast": {"route-reflector-client": True}
+                                },
+                            }
+                        ],
+                    },
+                }
+            ]
         },
     )
 

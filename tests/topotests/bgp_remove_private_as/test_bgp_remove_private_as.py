@@ -46,15 +46,13 @@ from functools import partial
 pytestmark = [pytest.mark.bgpd]
 
 
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 
 def services(neighbor):
     "The edit data of neighbor, a tree of a neighbor of the default instance."
     return {
-        "frr-services:services": {
-            "l3vpn": [{"name": "default", "frr-bgp:bgp": {"neighbor": [neighbor]}}]
-        }
+        "frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": {"neighbor": [neighbor]}}]
     }
 
 

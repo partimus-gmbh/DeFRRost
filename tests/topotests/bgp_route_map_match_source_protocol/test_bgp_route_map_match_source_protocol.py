@@ -154,26 +154,24 @@ def test_bgp_route_map_match_source_protocol():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {
-                                    "redistribute": [
-                                        {"protocol": "connected", "route-map": "r4"},
-                                        {"protocol": "static", "route-map": "r4"},
-                                        {"protocol": "sharp", "route-map": "r4"},
-                                    ]
-                                }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {
+                                "redistribute": [
+                                    {"protocol": "connected", "route-map": "r4"},
+                                    {"protocol": "static", "route-map": "r4"},
+                                    {"protocol": "sharp", "route-map": "r4"},
+                                ]
                             }
-                        },
-                    }
-                ]
-            }
+                        }
+                    },
+                }
+            ]
         },
     )
 

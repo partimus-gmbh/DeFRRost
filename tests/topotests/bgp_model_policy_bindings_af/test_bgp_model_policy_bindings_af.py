@@ -58,7 +58,7 @@ ABSENT = "absent"
 RMAP = "/frr-route-map:lib"
 FILTER = "/frr-filter:lib"
 POLICY = "/frr-bgp-policy:bgp-policy"
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 UNICAST = BGP + "/address-family/ipv4-unicast"
 ROOTS = [RMAP, FILTER, POLICY, BGP]
 
@@ -158,9 +158,7 @@ def prefix_lists(*pairs):
 
 def bgp(data):
     "data as the BGP of r1's default l3vpn."
-    return {
-        "frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": data}]}
-    }
+    return {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": data}]}
 
 
 def unicast(data):
@@ -658,7 +656,7 @@ def test_rib_route_map(tgen):
 
 
 SERVICES = "/frr-services:services"
-RED = SERVICES + "/l3vpn[name='RED']"
+RED = "/frr-vrf:vrf[name='RED']"
 BASE_LEAK = UNICAST + "/vpn-leaking"
 RED_LEAK = RED + "/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking"
 
@@ -672,17 +670,15 @@ def leaking(base, red):
         "address-family": {"ipv4-unicast": {"vpn-leaking": red}},
     }
     return {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "default",
-                    "frr-bgp:bgp": {
-                        "address-family": {"ipv4-unicast": {"vpn-leaking": base}}
-                    },
+        "frr-vrf:vrf": [
+            {
+                "name": "default",
+                "frr-bgp:bgp": {
+                    "address-family": {"ipv4-unicast": {"vpn-leaking": base}}
                 },
-                {"name": "RED", "vrf": "red", "frr-bgp:bgp": red_bgp},
-            ]
-        }
+            },
+            {"name": "RED", "linux-vrf": "red", "frr-bgp:bgp": red_bgp},
+        ]
     }
 
 

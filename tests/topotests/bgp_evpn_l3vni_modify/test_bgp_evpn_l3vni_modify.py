@@ -52,16 +52,17 @@ def set_l3vni(router, vni):
     edit_ok(
         router,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "vrf-blue",
-                        "domain": [{"name": "dc", "evpn": {"l3vni": vni}}],
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "vrf-blue",
+                    "type": "tenant",
+                    "frr-services:l3vpn": {
+                        "domain": [{"name": "dc", "evpn": {"l3vni": vni}}]
+                    },
+                }
+            ]
         },
     )
 

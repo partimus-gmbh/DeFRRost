@@ -117,40 +117,33 @@ def test_bgp_tcp_mss():
     edit_ok(
         router1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.255.2",
-                                    "transport": {"tcp-mss": 500},
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.255.2", "transport": {"tcp-mss": 500}}
+                        ]
+                    },
+                }
+            ]
         },
     )
     edit_ok(
         router1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "group": [{"name": "aaa", "transport": {"tcp-mss": 500}}]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "group": [{"name": "aaa", "transport": {"tcp-mss": 500}}]
+                    },
+                }
+            ]
         },
     )
     _bgp_clear_session(router1)
@@ -161,40 +154,33 @@ def test_bgp_tcp_mss():
     edit_ok(
         router2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.255.1",
-                                    "transport": {"tcp-mss": 500},
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.255.1", "transport": {"tcp-mss": 500}}
+                        ]
+                    },
+                }
+            ]
         },
     )
     edit_ok(
         router2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "group": [{"name": "aaa", "transport": {"tcp-mss": 500}}]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "group": [{"name": "aaa", "transport": {"tcp-mss": 500}}]
+                    },
+                }
+            ]
         },
     )
     _bgp_clear_session(router2)

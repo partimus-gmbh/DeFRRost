@@ -44,7 +44,7 @@ pytestmark = [
 # of a test is a commit of the tree
 SERVICES = "/frr-services:services"
 VRF1_VPN = (
-    SERVICES + "/l3vpn[name='vrf1']/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking"
+    "/frr-vrf:vrf[name='vrf1']/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking"
 )
 
 
@@ -53,18 +53,16 @@ def vrf1_vpn_commit(router, vpn):
     edit_ok(
         router,
         "merge",
-        SERVICES,
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "vrf1",
-                        "frr-bgp:bgp": {
-                            "address-family": {"ipv4-unicast": {"vpn-leaking": vpn}}
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "vrf1",
+                    "frr-bgp:bgp": {
+                        "address-family": {"ipv4-unicast": {"vpn-leaking": vpn}}
+                    },
+                }
+            ]
         },
     )
 

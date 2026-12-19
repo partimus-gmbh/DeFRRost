@@ -110,20 +110,18 @@ def test_bgp_peer_last_reset():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.12.2", "admin-state": "disable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.12.2", "admin-state": "disable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -136,23 +134,21 @@ def test_bgp_peer_last_reset():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.12.2",
-                                    "transport": {"source-interface": "r1-eth0"},
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.12.2",
+                                "transport": {"source-interface": "r1-eth0"},
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 

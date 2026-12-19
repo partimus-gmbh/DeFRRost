@@ -146,43 +146,41 @@ def test_bgp_dynamic_peer_establish_vrf_order(tgen):
         "merge",
         "/",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "autonomous-system": 65001,
-                            "router-id": "10.0.1.1",
-                            "dynamic-neighbors": {
-                                "maximum": 500,
-                                "range": [
-                                    {"prefix": "192.168.2.0/24", "group": "fabric_pg1"}
-                                ],
-                            },
-                            "group": [
-                                {
-                                    "name": "fabric_pg1",
-                                    "remote-as": "internal",
-                                    "bfd": {
-                                        "enabled": True,
-                                        "detect-multiplier": 3,
-                                        "receive-interval": 300,
-                                        "transmit-interval": 300,
-                                    },
-                                    "tcp-md5-password": "default123",
-                                    "timers": {
-                                        "advertisement-interval": 0,
-                                        "keepalive": 1,
-                                        "holdtime": 3,
-                                        "connect-retry": 3,
-                                    },
-                                    "capability": {"extended-next-hop": True},
-                                }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "autonomous-system": 65001,
+                        "router-id": "10.0.1.1",
+                        "dynamic-neighbors": {
+                            "maximum": 500,
+                            "range": [
+                                {"prefix": "192.168.2.0/24", "group": "fabric_pg1"}
                             ],
                         },
-                    }
-                ]
-            }
+                        "group": [
+                            {
+                                "name": "fabric_pg1",
+                                "remote-as": "internal",
+                                "bfd": {
+                                    "enabled": True,
+                                    "detect-multiplier": 3,
+                                    "receive-interval": 300,
+                                    "transmit-interval": 300,
+                                },
+                                "tcp-md5-password": "default123",
+                                "timers": {
+                                    "advertisement-interval": 0,
+                                    "keepalive": 1,
+                                    "holdtime": 3,
+                                    "connect-retry": 3,
+                                },
+                                "capability": {"extended-next-hop": True},
+                            }
+                        ],
+                    },
+                }
+            ]
         },
     )
 

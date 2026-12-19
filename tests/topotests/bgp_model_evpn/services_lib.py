@@ -17,7 +17,7 @@ from lib.topogen import get_topogen
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
 # The instance of the default VRF: the BGP of l3vpn default.
-BGP = ROOT + "/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 
 def with_base(tree, base):

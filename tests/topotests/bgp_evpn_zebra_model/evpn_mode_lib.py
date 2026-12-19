@@ -27,7 +27,7 @@ ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
 # The instance of the default VRF: the BGP of l3vpn default, an entry of
 # the services like the tenants.
-DEFAULT_BGP = ROOT + "/l3vpn[name='default']/frr-bgp:bgp"
+DEFAULT_BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 
 

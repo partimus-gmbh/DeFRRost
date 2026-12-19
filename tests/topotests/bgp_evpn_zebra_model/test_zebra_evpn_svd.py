@@ -54,9 +54,9 @@ pytestmark = [
 ]
 
 # The instance of the default VRF: the BGP of l3vpn default.
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 VNIS = {100: 10, 300: 30}
-RED = "/frr-services:services/l3vpn[name='RED']"
+RED = "/frr-vrf:vrf[name='RED']"
 RED_L3VNI = {
     MODULE: {
         "l3vpn": [{"name": "RED", "domain": [{"name": "dc", "evpn": {"l3vni": 300}}]}]

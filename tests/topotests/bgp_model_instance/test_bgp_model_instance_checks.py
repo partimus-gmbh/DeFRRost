@@ -23,7 +23,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 # the BGP of l3vpn default, the instance of the default VRF
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # the top of the model: the views and all-instances, never an instance
 TOP = "/frr-bgp:bgp"
 SERVICES = "/frr-services:services"

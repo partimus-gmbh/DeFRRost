@@ -148,33 +148,31 @@ def test_neighbor_made_again_ra_starts():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": ENHE_NEIGHBOR,
-                                    "remote-as": "internal",
-                                    "timers": {
-                                        "keepalive": 1,
-                                        "holdtime": 3,
-                                        "connect-retry": 1,
-                                    },
-                                    "capability": {"extended-next-hop": True},
-                                    "address-family": {
-                                        "ipv4-unicast": {"admin-state": "enable"},
-                                        "ipv6-unicast": {"admin-state": "disable"},
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": ENHE_NEIGHBOR,
+                                "remote-as": "internal",
+                                "timers": {
+                                    "keepalive": 1,
+                                    "holdtime": 3,
+                                    "connect-retry": 1,
+                                },
+                                "capability": {"extended-next-hop": True},
+                                "address-family": {
+                                    "ipv4-unicast": {"admin-state": "enable"},
+                                    "ipv6-unicast": {"admin-state": "disable"},
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 

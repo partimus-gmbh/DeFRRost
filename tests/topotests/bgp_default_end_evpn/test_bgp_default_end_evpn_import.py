@@ -44,7 +44,7 @@ AS_INIT = 65001
 AS_NEW = 65003
 
 SERVICES = "/frr-services:services"
-L3VPN = SERVICES + "/l3vpn[name='{}']"
+L3VPN = "/frr-vrf:vrf[name='{}']"
 DEFAULT_BGP = L3VPN.format("default") + "/frr-bgp:bgp"
 VRF2_IMPORT = (
     L3VPN.format("vrf2")

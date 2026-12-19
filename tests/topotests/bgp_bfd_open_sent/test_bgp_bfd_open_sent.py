@@ -99,39 +99,35 @@ def test_bfd_down_does_not_reset_open_sent():
         edit_ok(
             r2,
             "merge",
-            "/frr-services:services",
+            "/frr-vrf:vrf",
             {
-                "frr-services:services": {
-                    "l3vpn": [
-                        {
-                            "name": "default",
-                            "frr-bgp:bgp": {
-                                "neighbor": [
-                                    {"address": "192.0.2.1", "admin-state": "enable"}
-                                ]
-                            },
-                        }
-                    ]
-                }
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.0.2.1", "admin-state": "enable"}
+                            ]
+                        },
+                    }
+                ]
             },
         )
         edit_ok(
             r1,
             "merge",
-            "/frr-services:services",
+            "/frr-vrf:vrf",
             {
-                "frr-services:services": {
-                    "l3vpn": [
-                        {
-                            "name": "default",
-                            "frr-bgp:bgp": {
-                                "neighbor": [
-                                    {"address": "192.0.2.2", "admin-state": "enable"}
-                                ]
-                            },
-                        }
-                    ]
-                }
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.0.2.2", "admin-state": "enable"}
+                            ]
+                        },
+                    }
+                ]
             },
         )
 

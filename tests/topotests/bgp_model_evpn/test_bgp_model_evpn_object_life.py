@@ -57,7 +57,7 @@ ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 DOMAIN = ROOT + "/domain[name='dc']"
-L3VPN = ROOT + "/l3vpn[name='RED']"
+L3VPN = "/frr-vrf:vrf[name='RED']"
 SILENT_MAC = "00:00:5e:00:53:51"
 R2_MAC = "00:00:5e:00:53:52"
 AMBIGUOUS = "VNI 100 is carried by"

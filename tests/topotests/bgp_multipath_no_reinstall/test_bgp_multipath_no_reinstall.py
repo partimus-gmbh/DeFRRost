@@ -132,7 +132,7 @@ def _wait_r1_state(router, npaths, best, mpath_nexthops):
     assert result is None, "r1 did not converge: {}".format(result)
 
 
-UNICAST = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv4-unicast"
+UNICAST = "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family/ipv4-unicast"
 
 
 def _network(router, prefix, add):
@@ -144,13 +144,11 @@ def _network(router, prefix, add):
     edit_ok(
         router,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {"name": "default", "frr-bgp:bgp": {"address-family": family}}
-                ]
-            }
+            "frr-vrf:vrf": [
+                {"name": "default", "frr-bgp:bgp": {"address-family": family}}
+            ]
         },
     )
 

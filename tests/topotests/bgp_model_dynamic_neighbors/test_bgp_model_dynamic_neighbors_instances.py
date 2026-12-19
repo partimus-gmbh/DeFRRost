@@ -222,12 +222,8 @@ def test_a_range_of_a_tenant(tgen):
     edit_ok(
         r1,
         "merge",
-        SERVICES,
-        {
-            "frr-services:services": {
-                "l3vpn": [{"name": "blue", "vrf": "blue", "frr-bgp:bgp": tenant}]
-            }
-        },
+        "/frr-vrf:vrf",
+        {"frr-vrf:vrf": [{"name": "blue", "linux-vrf": "blue", "frr-bgp:bgp": tenant}]},
     )
     peer_to(r3, 65003, address=R1_BLUE)
     wait_for(
@@ -238,7 +234,7 @@ def test_a_range_of_a_tenant(tgen):
     edit_ok(
         r1,
         "remove",
-        SERVICES + "/l3vpn[name='blue']/frr-bgp:bgp/dynamic-neighbors",
+        "/frr-vrf:vrf[name='blue']/frr-bgp:bgp/dynamic-neighbors",
     )
     wait_for(
         told_down(r3, R1_BLUE, before, UNCONFIGURED), "r3 after the tenant's range went"

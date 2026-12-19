@@ -505,12 +505,8 @@ def r2_redistribute(r2, l3vpn, present):
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
-        {
-            "frr-services:services": {
-                "l3vpn": [{"name": l3vpn, "frr-bgp:bgp": {"address-family": family}}]
-            }
-        },
+        "/frr-vrf:vrf",
+        {"frr-vrf:vrf": [{"name": l3vpn, "frr-bgp:bgp": {"address-family": family}}]},
     )
 
 
@@ -1431,19 +1427,16 @@ def test_vlan_child_of_an_unaware_bridge_is_no_svi(tgen):
     )
 
     bd120 = {
+        "frr-vrf:vrf": [{"name": "RED", "type": "tenant"}],
         MODULE: {
-            "l3vpn": [
+            "vpls": [
                 {
-                    "name": "RED",
-                    "vpls": [
-                        {
-                            "name": "bd120",
-                            "domain": [{"name": "dc", "evpn": {"vni": 120}}],
-                        }
-                    ],
+                    "name": "bd120",
+                    "vrf": "RED",
+                    "domain": [{"name": "dc", "evpn": {"vni": 120}}],
                 }
             ]
-        }
+        },
     }
     try:
         add_bridge(r1, "br120", "RED")
@@ -1463,7 +1456,7 @@ def test_vlan_child_of_an_unaware_bridge_is_no_svi(tgen):
         del_link(r1, "br120.30")
         del_link(r1, "vxlan120")
         del_link(r1, "br120")
-        edit_ok(r1, "remove", ROOT + "/l3vpn[name='RED']/vpls[name='bd120']")
+        edit_ok(r1, "remove", ROOT + "/vpls[name='bd120']")
     expect(device_gone(r1, "vxlan120"), "vxlan120 deleted")
 
 
@@ -1481,26 +1474,27 @@ def test_l3vni_to_l2vni_binds_no_device_linked_elsewhere(tgen):
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
     l3 = {
-        MODULE: {
-            "l3vpn": [
-                {"name": "BLUE", "domain": [{"name": "dc", "evpn": {"l3vni": 4003}}]}
-            ]
-        }
+        "frr-vrf:vrf": [
+            {
+                "name": "BLUE",
+                "type": "tenant",
+                "frr-services:l3vpn": {
+                    "domain": [{"name": "dc", "evpn": {"l3vni": 4003}}]
+                },
+            }
+        ]
     }
     bd = {
+        "frr-vrf:vrf": [{"name": "BLUE", "type": "tenant"}],
         MODULE: {
-            "l3vpn": [
+            "vpls": [
                 {
-                    "name": "BLUE",
-                    "vpls": [
-                        {
-                            "name": "bd4003",
-                            "domain": [{"name": "dc", "evpn": {"vni": 4003}}],
-                        }
-                    ],
+                    "name": "bd4003",
+                    "vrf": "BLUE",
+                    "domain": [{"name": "dc", "evpn": {"vni": 4003}}],
                 }
             ]
-        }
+        },
     }
     declared = False
     try:
@@ -1527,7 +1521,11 @@ def test_l3vni_to_l2vni_binds_no_device_linked_elsewhere(tgen):
         edits_ok(
             r1,
             [
-                ("remove", ROOT + "/l3vpn[name='BLUE']/domain[name='dc']", None),
+                (
+                    "remove",
+                    "/frr-vrf:vrf[name='BLUE']/frr-services:l3vpn/domain[name='dc']",
+                    None,
+                ),
                 ("merge", ROOT, bd),
             ],
         )
@@ -1545,7 +1543,7 @@ def test_l3vni_to_l2vni_binds_no_device_linked_elsewhere(tgen):
         for dev in ("vxfor3", "d4003", "br4003"):
             del_link(r1, dev)
         if declared:
-            edit_ok(r1, "remove", ROOT + "/l3vpn[name='BLUE']")
+            edit_ok(r1, "remove", "/frr-vrf:vrf[name='BLUE']")
     expect(device_gone(r1, "vxfor3"), "vxfor3 deleted")
 
 
@@ -1555,19 +1553,16 @@ def test_l2vni_tenant_follows_its_bridge_while_its_device_is_down(tgen):
     vxlan120 down, br120 moved to BLUE: the tenant is BLUE."""
     r1 = tgen.gears["r1"]
     bd120 = {
+        "frr-vrf:vrf": [{"name": "RED", "type": "tenant"}],
         MODULE: {
-            "l3vpn": [
+            "vpls": [
                 {
-                    "name": "RED",
-                    "vpls": [
-                        {
-                            "name": "bd120",
-                            "domain": [{"name": "dc", "evpn": {"vni": 120}}],
-                        }
-                    ],
+                    "name": "bd120",
+                    "vrf": "RED",
+                    "domain": [{"name": "dc", "evpn": {"vni": 120}}],
                 }
             ]
-        }
+        },
     }
     declared = False
     try:
@@ -1592,7 +1587,7 @@ def test_l2vni_tenant_follows_its_bridge_while_its_device_is_down(tgen):
         for dev in ("vxlan120", "d120", "br120"):
             del_link(r1, dev)
         if declared:
-            edit_ok(r1, "remove", ROOT + "/l3vpn[name='RED']/vpls[name='bd120']")
+            edit_ok(r1, "remove", ROOT + "/vpls[name='bd120']")
     expect(device_gone(r1, "vxlan120"), "vxlan120 deleted")
 
 
@@ -1624,9 +1619,13 @@ def test_svi_back_in_its_vrf_takes_the_macvlan(tgen):
 
 
 BLUE_L3VNI = {
-    MODULE: {
-        "l3vpn": [{"name": "BLUE", "domain": [{"name": "dc", "evpn": {"l3vni": 4002}}]}]
-    }
+    "frr-vrf:vrf": [
+        {
+            "name": "BLUE",
+            "type": "tenant",
+            "frr-services:l3vpn": {"domain": [{"name": "dc", "evpn": {"l3vni": 4002}}]},
+        }
+    ]
 }
 
 
@@ -1751,7 +1750,7 @@ def test_ambiguous_l3vni_keeps_the_svd_next_hop_of_another(tgen):
         for dev in ("vxlan4002b", "br4002b", "vxlan4002", "br4002"):
             del_link(r1, dev)
         if blue:
-            edit_ok(r1, "remove", ROOT + "/l3vpn[name='BLUE']")
+            edit_ok(r1, "remove", "/frr-vrf:vrf[name='BLUE']")
         svd_cleanup(r1)
 
 

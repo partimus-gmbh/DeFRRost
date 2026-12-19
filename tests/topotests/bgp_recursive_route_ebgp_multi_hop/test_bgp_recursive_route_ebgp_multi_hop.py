@@ -99,7 +99,7 @@ Loopabck_IP = {
 }
 
 
-BGP_XPATH = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP_XPATH = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 
 def neighbor_merge(tgen, rname, address, leaves):
@@ -107,16 +107,14 @@ def neighbor_merge(tgen, rname, address, leaves):
     edit_ok(
         tgen.gears[rname],
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"neighbor": [dict(leaves, address=address)]},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"neighbor": [dict(leaves, address=address)]},
+                }
+            ]
         },
     )
 

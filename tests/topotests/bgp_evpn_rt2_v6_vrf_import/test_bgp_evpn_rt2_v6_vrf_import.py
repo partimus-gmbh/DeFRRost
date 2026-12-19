@@ -185,22 +185,18 @@ def _evpn_route_next_hop(value):
     if value is None:
         return [("remove", xpath, None)]
     content = {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "default",
-                    "frr-bgp:bgp": {
-                        "address-family": {
-                            "ipv4-unicast": {
-                                "vpn-leaking": {"evpn-route-next-hop": value}
-                            }
-                        }
-                    },
-                }
-            ]
-        }
+        "frr-vrf:vrf": [
+            {
+                "name": "default",
+                "frr-bgp:bgp": {
+                    "address-family": {
+                        "ipv4-unicast": {"vpn-leaking": {"evpn-route-next-hop": value}}
+                    }
+                },
+            }
+        ]
     }
-    return [("merge", "/frr-services:services", content)]
+    return [("merge", "/frr-vrf:vrf", content)]
 
 
 def test_rt2_import_vrf_preserves_ipv6_nexthop():

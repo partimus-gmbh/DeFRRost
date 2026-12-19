@@ -89,61 +89,57 @@ def test_bgp_dynamic_capability_orf():
     edit_ok(
         r1,
         "merge",
-        SERVICES,
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.1.2",
-                                    "address-family": {
-                                        "ipv4-unicast": {
-                                            "import-prefix-list": "r2",
-                                            "orf-prefix-list": {
-                                                "send": True,
-                                                "receive": True,
-                                            },
-                                        }
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.1.2",
+                                "address-family": {
+                                    "ipv4-unicast": {
+                                        "import-prefix-list": "r2",
+                                        "orf-prefix-list": {
+                                            "send": True,
+                                            "receive": True,
+                                        },
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
     edit_ok(
         r2,
         "merge",
-        SERVICES,
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.1.1",
-                                    "address-family": {
-                                        "ipv4-unicast": {
-                                            "orf-prefix-list": {
-                                                "send": True,
-                                                "receive": True,
-                                            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.1.1",
+                                "address-family": {
+                                    "ipv4-unicast": {
+                                        "orf-prefix-list": {
+                                            "send": True,
+                                            "receive": True,
                                         }
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 

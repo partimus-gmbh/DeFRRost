@@ -58,10 +58,10 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-L3VPN = ROOT + "/l3vpn[name='T10']"
+L3VPN = "/frr-vrf:vrf[name='T10']"
 VPLS = L3VPN + "/vpls[name='{}']"
 DAD = ROOT + '/domain[name="dc"]/evpn/duplicate-address-detection'
-BGP = ROOT + "/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 LEAVES = ("leaf1", "leaf2")
 LEAF_IDX = {"leaf1": 1, "leaf2": 2}
@@ -155,8 +155,8 @@ def bgp_merge(leaf, bgp):
     edit_ok(
         leaf,
         "merge",
-        ROOT,
-        {MODULE: {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
+        "/frr-vrf:vrf",
+        {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]},
     )
 
 

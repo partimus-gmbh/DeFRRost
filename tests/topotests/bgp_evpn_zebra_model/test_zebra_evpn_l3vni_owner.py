@@ -65,7 +65,7 @@ pytestmark = [
 ]
 
 # The instance of the default VRF: the BGP of l3vpn default.
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 VRF_LIB = "/frr-vrf:lib"
 LEGACY_BLUE = "configure terminal\nvrf BLUE\nvni 4001 prefix-routes-only\nexit-vrf\n"
 IGNORED = "VRF BLUE: its l3vni-id 4001 is ignored, EVPN mode model"

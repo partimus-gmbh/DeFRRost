@@ -79,7 +79,7 @@ ROUTES_KEY = {
     "received-routes": "receivedRoutes",
     "filtered-routes": "receivedRoutes",
 }
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
 
 

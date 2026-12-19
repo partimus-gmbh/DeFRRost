@@ -133,25 +133,23 @@ def test_bgp_maximum_prefix_regular_neighbor():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.1.2",
-                                    "address-family": {
-                                        "ipv4-unicast": {"prefix-limit": {"maximum": 1}}
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.1.2",
+                                "address-family": {
+                                    "ipv4-unicast": {"prefix-limit": {"maximum": 1}}
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -174,25 +172,23 @@ def test_bgp_maximum_prefix_regular_neighbor():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.1.2",
-                                    "address-family": {
-                                        "ipv4-unicast": {"prefix-limit": {"maximum": 5}}
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.1.2",
+                                "address-family": {
+                                    "ipv4-unicast": {"prefix-limit": {"maximum": 5}}
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -259,25 +255,23 @@ def test_bgp_maximum_prefix_peer_group():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "group": [
-                                {
-                                    "name": "PG",
-                                    "address-family": {
-                                        "ipv4-unicast": {"prefix-limit": {"maximum": 1}}
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "group": [
+                            {
+                                "name": "PG",
+                                "address-family": {
+                                    "ipv4-unicast": {"prefix-limit": {"maximum": 1}}
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -300,25 +294,23 @@ def test_bgp_maximum_prefix_peer_group():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "group": [
-                                {
-                                    "name": "PG",
-                                    "address-family": {
-                                        "ipv4-unicast": {"prefix-limit": {"maximum": 5}}
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "group": [
+                            {
+                                "name": "PG",
+                                "address-family": {
+                                    "ipv4-unicast": {"prefix-limit": {"maximum": 5}}
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -348,7 +340,7 @@ def test_bgp_maximum_prefix_peer_group_unset():
     edit_ok(
         r1,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/group[name='PG']/address-family",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/group[name='PG']/address-family",
     )
 
     # Wait for session to be established
@@ -365,25 +357,23 @@ def test_bgp_maximum_prefix_peer_group_unset():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.2.2",
-                                    "address-family": {
-                                        "ipv4-unicast": {"prefix-limit": {"maximum": 1}}
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.2.2",
+                                "address-family": {
+                                    "ipv4-unicast": {"prefix-limit": {"maximum": 1}}
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -406,7 +396,7 @@ def test_bgp_maximum_prefix_peer_group_unset():
     edit_ok(
         r1,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.2.2']/address-family",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.2.2']/address-family",
     )
 
     step("Verify session recovers")
@@ -464,27 +454,25 @@ def test_bgp_maximum_prefix_labeled_unicast():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.3.2",
-                                    "address-family": {
-                                        "ipv4-labeled-unicast": {
-                                            "prefix-limit": {"maximum": 1}
-                                        }
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.3.2",
+                                "address-family": {
+                                    "ipv4-labeled-unicast": {
+                                        "prefix-limit": {"maximum": 1}
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -499,27 +487,25 @@ def test_bgp_maximum_prefix_labeled_unicast():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.3.2",
-                                    "address-family": {
-                                        "ipv4-labeled-unicast": {
-                                            "prefix-limit": {"maximum": 5}
-                                        }
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.3.2",
+                                "address-family": {
+                                    "ipv4-labeled-unicast": {
+                                        "prefix-limit": {"maximum": 5}
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -552,27 +538,25 @@ def test_bgp_maximum_prefix_labeled_unicast():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.3.2",
-                                    "address-family": {
-                                        "ipv4-labeled-unicast": {
-                                            "prefix-limit": {"maximum": 10}
-                                        }
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.3.2",
+                                "address-family": {
+                                    "ipv4-labeled-unicast": {
+                                        "prefix-limit": {"maximum": 10}
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 

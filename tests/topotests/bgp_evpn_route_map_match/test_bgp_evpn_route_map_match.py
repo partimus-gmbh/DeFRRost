@@ -18,9 +18,9 @@ import functools
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
 
 ROOT = "/frr-services:services"
-BGP = ROOT + "/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # the IP-VRF of the default VRF in the domain dc
-IPVRF = ROOT + "/l3vpn[name='default']/domain[name='dc']"
+IPVRF = "/frr-vrf:vrf[name='default']/frr-services:l3vpn/domain[name='dc']"
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))

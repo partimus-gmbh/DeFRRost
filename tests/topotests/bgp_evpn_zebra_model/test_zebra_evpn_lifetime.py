@@ -62,7 +62,7 @@ pytestmark = [
 ]
 
 # The instance of the default VRF: the BGP of l3vpn default.
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 L3VPN = ROOT + "/l3vpn[name='RED']"
 BASE = {
     "frr-bgp:bgp": {

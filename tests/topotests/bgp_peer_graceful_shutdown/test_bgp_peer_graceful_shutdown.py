@@ -76,20 +76,18 @@ def test_bgp_orf():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.1.1", "graceful-shutdown": True}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.1.1", "graceful-shutdown": True}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -115,7 +113,7 @@ def test_bgp_orf():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/graceful-shutdown",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/graceful-shutdown",
     )
 
 
@@ -145,26 +143,24 @@ def test_bgp_peer_graceful_shutdown_originated_routes():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {
-                                    "network": [{"prefix": "10.30.30.2/32"}],
-                                    "redistribute": [
-                                        {"protocol": "connected"},
-                                        {"protocol": "static"},
-                                    ],
-                                }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {
+                                "network": [{"prefix": "10.30.30.2/32"}],
+                                "redistribute": [
+                                    {"protocol": "connected"},
+                                    {"protocol": "static"},
+                                ],
                             }
-                        },
-                    }
-                ]
-            }
+                        }
+                    },
+                }
+            ]
         },
     )
 
@@ -172,20 +168,18 @@ def test_bgp_peer_graceful_shutdown_originated_routes():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.2.2", "graceful-shutdown": True}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.2.2", "graceful-shutdown": True}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -234,12 +228,12 @@ def test_bgp_peer_graceful_shutdown_originated_routes():
         [
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family",
                 None,
             ),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.2.2']/graceful-shutdown",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.2.2']/graceful-shutdown",
                 None,
             ),
         ],

@@ -62,7 +62,7 @@ pytestmark = [
 ]
 
 # The instance of the default VRF: the BGP of l3vpn default.
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 SG = "zebra VxLAN multicast group"
 RETIRED_4002 = "Adding L2-VNI 4002 - transition from L3-VNI"
 LEGACY_BLUE = "configure terminal\nvrf BLUE\nvni 4001\nexit-vrf\n"

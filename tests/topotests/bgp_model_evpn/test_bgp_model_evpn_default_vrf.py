@@ -972,10 +972,8 @@ def r2_gateway_ip(r2, on):
     default instance, advertises its IP prefix routes with the gateway IP
     except VIA_GW_NET, and sends r1 VIA_GW_NET over IPv4 unicast with the
     next hop GW_IP; or none of it."""
-    r2_bgp = ROOT + "/l3vpn[name='default']/frr-bgp:bgp"
-    r2_ipv4 = (
-        ROOT + "/l3vpn[name='default']/domain[name='dc']/evpn/ip-prefix-routes/ipv4"
-    )
+    r2_bgp = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
+    r2_ipv4 = "/frr-vrf:vrf[name='default']/frr-services:l3vpn/domain[name='dc']/evpn/ip-prefix-routes/ipv4"
     if on:
         bgp = {
             "frr-bgp:bgp": {

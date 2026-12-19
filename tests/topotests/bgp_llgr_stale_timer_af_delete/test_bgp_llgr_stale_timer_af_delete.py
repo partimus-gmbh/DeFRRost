@@ -155,25 +155,23 @@ def test_bgp_llgr_stale_timer_cancelled_on_peer_af_delete():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.255.1",
-                                    "address-family": {
-                                        "ipv4-unicast": {"admin-state": "disable"}
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.255.1",
+                                "address-family": {
+                                    "ipv4-unicast": {"admin-state": "disable"}
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 

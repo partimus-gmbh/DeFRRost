@@ -139,19 +139,17 @@ def test_bgp_shutdown_no_notify():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "admin-state": "disable",
-                            "shutdown-sends-notification": False,
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "admin-state": "disable",
+                        "shutdown-sends-notification": False,
+                    },
+                }
+            ]
         },
     )
 
@@ -214,12 +212,12 @@ def test_bgp_shutdown_no_notify_recovery():
         [
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/shutdown-sends-notification",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/shutdown-sends-notification",
                 None,
             ),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/admin-state",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/admin-state",
                 None,
             ),
         ],
@@ -273,13 +271,11 @@ def test_bgp_shutdown_with_notify():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {"name": "default", "frr-bgp:bgp": {"admin-state": "disable"}}
-                ]
-            }
+            "frr-vrf:vrf": [
+                {"name": "default", "frr-bgp:bgp": {"admin-state": "disable"}}
+            ]
         },
     )
 

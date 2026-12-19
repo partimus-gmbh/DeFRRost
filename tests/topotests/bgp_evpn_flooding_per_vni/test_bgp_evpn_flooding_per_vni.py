@@ -47,7 +47,7 @@ SERVICES = "/frr-services:services"
 DOMAIN = SERVICES + "/domain[name='dc']/evpn/flooding"
 # the l3vpn of the bridge domain of each VNI of r1
 L3VPN = {10: "default", 20: "default", 30: "default", 40: "vrf-red"}
-BGP = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 
 def bd_flooding(vni):
@@ -231,11 +231,7 @@ def test_bgp_evpn_flooding_per_vni_local():
         # zebra installs the flood entries of the remote VTEPs as they come,
         # with the mode it has for their VNI at that time.
         tree = {"neighbor": [{"address": "192.168.1.2", "admin-state": "disable"}]}
-        data = {
-            "frr-services:services": {
-                "l3vpn": [{"name": "default", "frr-bgp:bgp": tree}]
-            }
-        }
+        data = {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": tree}]}
         edit_ok(r1, "merge", SERVICES, data)
         _expect_json(
             "show evpn vni json",

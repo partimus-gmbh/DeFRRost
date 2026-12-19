@@ -74,12 +74,12 @@ def r1():
     return get_topogen().gears["r1"]
 
 
-RED = "/frr-services:services/l3vpn[name='RED']/frr-bgp:bgp"
+RED = "/frr-vrf:vrf[name='RED']/frr-bgp:bgp"
 
 
 def red_tree(bgp):
     "The edit data of bgp, a tree of the BGP of RED."
-    return {"frr-services:services": {"l3vpn": [{"name": "RED", "frr-bgp:bgp": bgp}]}}
+    return {"frr-vrf:vrf": [{"name": "RED", "frr-bgp:bgp": bgp}]}
 
 
 def merge(bgp):

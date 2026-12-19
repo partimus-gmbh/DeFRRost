@@ -208,8 +208,7 @@ def set_irb_address(leaf, enable):
             [
                 (
                     "remove",
-                    "/frr-services:services/l3vpn[name='default']/vpls[name='bd%d']/irb"
-                    % vni,
+                    "/frr-services:services/vpls[name='bd%d']/irb" % vni,
                     None,
                 )
                 for vni in VNIS

@@ -147,22 +147,18 @@ def test_removed_while_zebra_is_away():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {
-                                    "redistribute": [{"protocol": "static"}]
-                                }
-                            }
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {"redistribute": [{"protocol": "static"}]}
+                        }
+                    },
+                }
+            ]
         },
     )
     has(None, BASE_STATIC, what="redistribute static given again")

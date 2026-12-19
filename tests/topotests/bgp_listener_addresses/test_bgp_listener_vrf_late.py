@@ -155,20 +155,18 @@ def test_each_address_keeps_one_socket():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "red",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "198.51.100.4", "remote-as": "external"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "red",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "198.51.100.4", "remote-as": "external"}
+                        ]
+                    },
+                }
+            ]
         },
     )
     reply = json.loads(r1.vtysh_cmd("show bgp vrf red neighbors 198.51.100.4 json"))

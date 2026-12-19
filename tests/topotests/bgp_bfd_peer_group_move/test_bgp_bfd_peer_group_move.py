@@ -38,7 +38,7 @@ from lib.mgmt_edit import edit_ok
 pytestmark = [pytest.mark.bgpd, pytest.mark.bfdd]
 
 ROUTES = 20000
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 # r1 neighbor -> r2 neighbor, multihop
 SESSIONS = {
@@ -171,18 +171,16 @@ def _r1_move(moves):
         edit_ok(
             r1,
             "merge",
-            "/frr-services:services",
+            "/frr-vrf:vrf",
             {
-                "frr-services:services": {
-                    "l3vpn": [
-                        {
-                            "name": "default",
-                            "frr-bgp:bgp": {
-                                "neighbor": [{"address": address, "group": group}]
-                            },
-                        }
-                    ]
-                }
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [{"address": address, "group": group}]
+                        },
+                    }
+                ]
             },
         )
     return peers

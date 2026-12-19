@@ -26,7 +26,7 @@ from lib.mgmt_edit import config_loads_ok, datastore, edit_ok
 
 SERVICES = "/frr-services:services"
 # the BGP of l3vpn default, the instance of the default VRF
-BGP = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # the top of the model: the views and all-instances, never an instance
 TOP = "/frr-bgp:bgp"
 # the key of the base instance in blocks()

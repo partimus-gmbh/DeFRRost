@@ -291,16 +291,14 @@ def test_bgp_aigp():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"best-path": {"compare-aigp": True}},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"best-path": {"compare-aigp": True}},
+                }
+            ]
         },
     )
 

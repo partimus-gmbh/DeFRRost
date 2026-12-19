@@ -1374,7 +1374,7 @@ def check_rebuilt_es(tgen, dut, observer, esi, originator, mac, vni, vni_count):
     return "\n".join(errors) if errors else None
 
 
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 
 def check_default_instance_absent(dut):
@@ -1415,9 +1415,7 @@ def test_evpn_mh_bgp_instance_delete_readd():
         if l3vpn["name"] == "default"
     ]
     instance = {
-        "frr-services:services": {
-            "l3vpn": [{"name": "default", "frr-bgp:bgp": default["frr-bgp:bgp"]}]
-        }
+        "frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": default["frr-bgp:bgp"]}]
     }
 
     test_fn = partial(evpn_verify_type4_route, observer, esi, originator, True)

@@ -106,20 +106,18 @@ def test_bgp_path_attribute_discard():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "10.0.0.254", "discard-attributes": [6, 8]}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "10.0.0.254", "discard-attributes": [6, 8]}
+                        ]
+                    },
+                }
+            ]
         },
     )
 

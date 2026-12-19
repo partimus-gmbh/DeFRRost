@@ -97,26 +97,24 @@ def test_bgp_maximum_prefix_invalid():
     edit_ok(
         router,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {
-                                    "distance": {
-                                        "external": 123,
-                                        "internal": 123,
-                                        "local": 123,
-                                    }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {
+                                "distance": {
+                                    "external": 123,
+                                    "internal": 123,
+                                    "local": 123,
                                 }
                             }
-                        },
-                    }
-                ]
-            }
+                        }
+                    },
+                }
+            ]
         },
     )
 

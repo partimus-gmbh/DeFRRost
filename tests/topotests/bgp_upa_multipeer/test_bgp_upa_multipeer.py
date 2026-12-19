@@ -128,8 +128,8 @@ def bgp_merge(router, bgp):
     edit_ok(
         router,
         "merge",
-        "/frr-services:services",
-        {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
+        "/frr-vrf:vrf",
+        {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]},
     )
 
 

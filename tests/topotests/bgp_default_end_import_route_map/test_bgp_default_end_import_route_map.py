@@ -40,7 +40,7 @@ pytestmark = [pytest.mark.bgpd]
 AS_NUM = 65001
 
 SERVICES = "/frr-services:services"
-L3VPN = SERVICES + "/l3vpn[name='{}']"
+L3VPN = "/frr-vrf:vrf[name='{}']"
 VRF2_LEAKING = (
     L3VPN.format("vrf2") + "/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking"
 )
@@ -109,46 +109,44 @@ def _expect(func, *args):
 def _start_edit():
     "l3vpn default and vrf2's import from it with its route-map, in one merge."
     data = {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "default",
-                    "frr-bgp:bgp": {
-                        "autonomous-system": AS_NUM,
-                        "router-id": "10.200.200.200",
-                        "ebgp-requires-policy": False,
-                        "address-family": {
-                            "ipv4-unicast": {
-                                "redistribute": [{"protocol": "connected"}],
-                                "vpn-leaking": {
-                                    "export-route-distinguisher": {
-                                        "ipv4": {
-                                            "administrator": "10.200.200.200",
-                                            "assigned-number": 1,
-                                        }
+        "frr-vrf:vrf": [
+            {
+                "name": "default",
+                "frr-bgp:bgp": {
+                    "autonomous-system": AS_NUM,
+                    "router-id": "10.200.200.200",
+                    "ebgp-requires-policy": False,
+                    "address-family": {
+                        "ipv4-unicast": {
+                            "redistribute": [{"protocol": "connected"}],
+                            "vpn-leaking": {
+                                "export-route-distinguisher": {
+                                    "ipv4": {
+                                        "administrator": "10.200.200.200",
+                                        "assigned-number": 1,
                                     }
-                                },
-                            }
-                        },
-                    },
-                },
-                {
-                    "name": "vrf2",
-                    "frr-bgp:bgp": {
-                        "address-family": {
-                            "ipv4-unicast": {
-                                "vpn-leaking": {
-                                    "import-from-instance": [{"instance": "default"}],
-                                    "import-route-map": "rm-import",
                                 }
-                            }
+                            },
                         }
                     },
                 },
-            ]
-        }
+            },
+            {
+                "name": "vrf2",
+                "frr-bgp:bgp": {
+                    "address-family": {
+                        "ipv4-unicast": {
+                            "vpn-leaking": {
+                                "import-from-instance": [{"instance": "default"}],
+                                "import-route-map": "rm-import",
+                            }
+                        }
+                    }
+                },
+            },
+        ]
     }
-    return ("merge", SERVICES, data)
+    return ("merge", "/frr-vrf:vrf", data)
 
 
 def _both_run(router):

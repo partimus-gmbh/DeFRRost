@@ -87,40 +87,36 @@ def test_bgp_dynamic_capability_role():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.1.2", "local-role": "customer"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.1.2", "local-role": "customer"}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.1.1", "local-role": "provider"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.1.1", "local-role": "provider"}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -160,7 +156,7 @@ def test_bgp_dynamic_capability_role():
     edit_ok(
         r1,
         "remove",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.2']/local-role",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.2']/local-role",
     )
 
     def _bgp_check_if_role_capability_is_absent():

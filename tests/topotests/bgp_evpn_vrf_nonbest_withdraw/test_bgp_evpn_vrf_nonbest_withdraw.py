@@ -260,7 +260,7 @@ def _network(router, asn, add):
         edit_ok(
             router,
             "remove",
-            "/frr-services:services/l3vpn[name='{}']/frr-bgp:bgp/address-family/ipv4-unicast/network[prefix='{}']".format(
+            "/frr-vrf:vrf[name='{}']/frr-bgp:bgp/address-family/ipv4-unicast/network[prefix='{}']".format(
                 VRF, PREFIX
             ),
         )

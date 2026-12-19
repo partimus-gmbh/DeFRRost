@@ -105,55 +105,51 @@ def test_bfd_strict_hold_timer_peer_delete_no_stale_crash():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": R1_NEIGHBOR,
-                                    "timers": {"keepalive": 0, "holdtime": 0},
-                                    "bfd": {
-                                        "enabled": True,
-                                        "wait-for-bfd-up": True,
-                                        "wait-for-bfd-up-time": BFD_STRICT_HOLD_TIME,
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": R1_NEIGHBOR,
+                                "timers": {"keepalive": 0, "holdtime": 0},
+                                "bfd": {
+                                    "enabled": True,
+                                    "wait-for-bfd-up": True,
+                                    "wait-for-bfd-up-time": BFD_STRICT_HOLD_TIME,
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": R2_NEIGHBOR,
-                                    "timers": {"keepalive": 0, "holdtime": 0},
-                                    "bfd": {
-                                        "enabled": True,
-                                        "wait-for-bfd-up": True,
-                                        "wait-for-bfd-up-time": BFD_STRICT_HOLD_TIME,
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": R2_NEIGHBOR,
+                                "timers": {"keepalive": 0, "holdtime": 0},
+                                "bfd": {
+                                    "enabled": True,
+                                    "wait-for-bfd-up": True,
+                                    "wait-for-bfd-up-time": BFD_STRICT_HOLD_TIME,
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 

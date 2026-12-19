@@ -100,7 +100,7 @@ VNIS = list(range(101, 111))
 
 SERVICES = "/frr-services:services"
 # r1's session to r2, in the BGP of l3vpn default
-R1_TO_R2 = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='10.0.0.2']"
+R1_TO_R2 = "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='10.0.0.2']"
 
 ROUTERS = {
     "r1": {"vtep": "10.0.0.1", "peer": "10.0.0.2"},
@@ -320,23 +320,18 @@ def test_same_imet_update_disables_her():
         edit_ok(
             r1,
             "merge",
-            SERVICES,
+            "/frr-vrf:vrf",
             {
-                "frr-services:services": {
-                    "l3vpn": [
-                        {
-                            "name": "default",
-                            "frr-bgp:bgp": {
-                                "neighbor": [
-                                    {
-                                        "address": "10.0.0.2",
-                                        "discard-attributes": [22],
-                                    }
-                                ]
-                            },
-                        }
-                    ]
-                }
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "10.0.0.2", "discard-attributes": [22]}
+                            ]
+                        },
+                    }
+                ]
             },
         )
         # Resend on the wire so discard applies even with soft-reconfig inbound.

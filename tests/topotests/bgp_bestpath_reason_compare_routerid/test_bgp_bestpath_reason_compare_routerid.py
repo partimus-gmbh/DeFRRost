@@ -181,16 +181,14 @@ def test_bgp_bestpath_reason_router_id():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"best-path": {"compare-router-id": True}},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"best-path": {"compare-router-id": True}},
+                }
+            ]
         },
     )
 

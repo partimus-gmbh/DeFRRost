@@ -68,7 +68,7 @@ CWD = None
 
 SERVICES = "/frr-services:services"
 # the instance of the default VRF: the BGP of l3vpn default
-BGP = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 
 def build_topo(tgen):

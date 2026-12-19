@@ -119,21 +119,19 @@ def test_bgp_confed_ipv4_unicast():
     edit_ok(
         tgen.gears["r2"],
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/confederation/identifier",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/confederation/identifier",
     )
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"confederation": {"identifier": 300}},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"confederation": {"identifier": 300}},
+                }
+            ]
         },
     )
 

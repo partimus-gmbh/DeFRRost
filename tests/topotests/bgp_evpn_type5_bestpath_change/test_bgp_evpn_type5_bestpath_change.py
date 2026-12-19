@@ -177,8 +177,8 @@ def _set_network(present):
     edit_ok(
         r1,
         "merge",
-        SERVICES,
-        {"frr-services:services": {"l3vpn": [{"name": VRF, "frr-bgp:bgp": network}]}},
+        "/frr-vrf:vrf",
+        {"frr-vrf:vrf": [{"name": VRF, "frr-bgp:bgp": network}]},
     )
 
 

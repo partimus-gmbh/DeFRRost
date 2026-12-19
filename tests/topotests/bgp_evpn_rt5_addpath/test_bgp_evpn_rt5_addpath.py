@@ -63,9 +63,7 @@ from lib.topotest import json_cmp_result
 from lib.mgmt_edit import edit_ok, edits_ok
 
 SERVICES = "/frr-services:services"
-R1_IPV4 = (
-    SERVICES + "/l3vpn[name='vrf100']/domain[name='dc']/evpn/ip-prefix-routes/ipv4"
-)
+R1_IPV4 = "/frr-vrf:vrf[name='vrf100']/frr-services:l3vpn/domain[name='dc']/evpn/ip-prefix-routes/ipv4"
 IMPORT_MAP = "/neighbor[address='%s']/address-family/ipv4-unicast/import-route-map"
 ADDPATH_RX = "/neighbor[address='%s']/address-family/l2vpn-evpn/addpath/receive"
 NETWORK = "/address-family/ipv4-unicast/network[prefix='10.0.0.0/24']"

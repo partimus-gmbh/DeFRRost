@@ -64,7 +64,7 @@ VIEW = {
         }
     ],
 }
-BASE = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BASE = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 
 def setup_module(mod):
@@ -92,8 +92,8 @@ def merge(router, bgp):
     edit_ok(
         router,
         "merge",
-        "/frr-services:services",
-        {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
+        "/frr-vrf:vrf",
+        {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]},
     )
 
 

@@ -141,20 +141,18 @@ def test_bgp_aggregate_nested():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {"network": [{"prefix": "10.1.2.0/24"}]}
-                            }
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {"network": [{"prefix": "10.1.2.0/24"}]}
+                        }
+                    },
+                }
+            ]
         },
     )
 
@@ -209,20 +207,18 @@ def test_bgp_aggregate_nested():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {"network": [{"prefix": "10.2.0.0/16"}]}
-                            }
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {"network": [{"prefix": "10.2.0.0/16"}]}
+                        }
+                    },
+                }
+            ]
         },
     )
 
@@ -272,12 +268,12 @@ def test_bgp_aggregate_nested():
         [
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/network[prefix='10.1.2.0/24']",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/network[prefix='10.1.2.0/24']",
                 None,
             ),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/network[prefix='10.1.1.0/24']",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/network[prefix='10.1.1.0/24']",
                 None,
             ),
         ],
@@ -319,7 +315,7 @@ def test_bgp_aggregate_nested():
     edit_ok(
         tgen.gears["r2"],
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family",
     )
 
     # Step 11: verify the outer /8 aggregate is also removed.

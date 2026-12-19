@@ -1008,7 +1008,7 @@ def test_evpn_unmapped_vlan_mac_not_in_other_vni():
         edit_ok(
             pe1,
             "remove",
-            "/frr-services:services/l3vpn[name='default']/vpls[name='bd1001']",
+            "/frr-services:services/vpls[name='bd1001']",
         )
 
 

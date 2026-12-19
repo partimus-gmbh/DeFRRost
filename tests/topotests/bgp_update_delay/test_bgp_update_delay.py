@@ -179,16 +179,14 @@ def test_bgp_update_delay():
     edit_ok(
         router2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"update-delay": {"maximum-delay": 20}},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"update-delay": {"maximum-delay": 20}},
+                }
+            ]
         },
     )
 
@@ -196,20 +194,18 @@ def test_bgp_update_delay():
     edit_ok(
         router1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.255.1", "admin-state": "disable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.255.1", "admin-state": "disable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -235,16 +231,14 @@ def test_bgp_update_delay():
     edit_ok(
         router2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"update-delay": {"establish-wait": 10}},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"update-delay": {"establish-wait": 10}},
+                }
+            ]
         },
     )
 
@@ -271,7 +265,7 @@ def test_bgp_update_delay():
     edit_ok(
         router2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/update-delay",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/update-delay",
     )
 
     # Clear neighbors on r2 and check that route install time on r2 does not delay

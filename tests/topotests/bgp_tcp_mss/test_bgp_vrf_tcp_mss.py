@@ -138,7 +138,7 @@ def tcp_mss(tgen, rname, vrf, addresses, mss):
     """The TCP MSS of the neighbors addresses of the BGP instance of vrf at
     rname: set to mss, or removed for None (a remove, as classic took the
     no form of an MSS that was not set)."""
-    base = "/frr-services:services/l3vpn[name='%s']/frr-bgp:bgp" % vrf
+    base = "/frr-vrf:vrf[name='%s']/frr-bgp:bgp" % vrf
     router = tgen.gears[rname]
     if mss is None:
         edits_ok(
@@ -156,21 +156,19 @@ def tcp_mss(tgen, rname, vrf, addresses, mss):
     edit_ok(
         router,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": vrf,
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": a, "transport": {"tcp-mss": mss}}
-                                for a in addresses
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": vrf,
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": a, "transport": {"tcp-mss": mss}}
+                            for a in addresses
+                        ]
+                    },
+                }
+            ]
         },
     )
 

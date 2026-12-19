@@ -185,20 +185,18 @@ def test_bgp_ipv6_nexthop_prefer_global_enabled():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv6-unicast": {"prefer-global-next-hop": True}
-                            }
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv6-unicast": {"prefer-global-next-hop": True}
+                        }
+                    },
+                }
+            ]
         },
     )
 
@@ -232,7 +230,7 @@ def test_bgp_ipv6_nexthop_prefer_global_disabled_again():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family",
     )
 
     verify_link_local_behavior(r2)
@@ -253,20 +251,18 @@ def test_bgp_config_save():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv6-unicast": {"prefer-global-next-hop": True}
-                            }
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv6-unicast": {"prefer-global-next-hop": True}
+                        }
+                    },
+                }
+            ]
         },
     )
 

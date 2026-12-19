@@ -52,7 +52,7 @@ LOCPRF_UNKNOWN = 200
 LOCPRF_NO_VERDICT = 50
 
 # the RPKI of r2 (r2/frr.conf): created again after a test deleted it
-RPKI = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/frr-bgp-rpki:rpki"
+RPKI = "/frr-vrf:vrf[name='default']/frr-bgp:bgp/frr-bgp-rpki:rpki"
 RPKI_CONFIG = {
     "frr-bgp-rpki:rpki": {
         "polling-period": 5,

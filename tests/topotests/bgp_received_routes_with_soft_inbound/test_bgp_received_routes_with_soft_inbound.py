@@ -112,7 +112,7 @@ def test_bgp_adj_routes_json_error_paths():
     edit_ok(
         r1,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.2']/address-family/ipv4-unicast/keep-pre-policy-routes",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.2']/address-family/ipv4-unicast/keep-pre-policy-routes",
     )
 
     def _check_adj_route_json_consistency():
@@ -162,25 +162,23 @@ def test_bgp_adj_routes_json_error_paths():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.1.2",
-                                    "address-family": {
-                                        "ipv4-unicast": {"keep-pre-policy-routes": True}
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.1.2",
+                                "address-family": {
+                                    "ipv4-unicast": {"keep-pre-policy-routes": True}
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 

@@ -214,25 +214,21 @@ def test_bgp_oad():
         [
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/group[name='PG']/aigp",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/group[name='PG']/aigp",
                 None,
             ),
             (
                 "merge",
-                "/frr-services:services",
+                "/frr-vrf:vrf",
                 {
-                    "frr-services:services": {
-                        "l3vpn": [
-                            {
-                                "name": "default",
-                                "frr-bgp:bgp": {
-                                    "neighbor": [
-                                        {"address": "192.168.2.3", "aigp": True}
-                                    ]
-                                },
-                            }
-                        ]
-                    }
+                    "frr-vrf:vrf": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "neighbor": [{"address": "192.168.2.3", "aigp": True}]
+                            },
+                        }
+                    ]
                 },
             ),
         ],

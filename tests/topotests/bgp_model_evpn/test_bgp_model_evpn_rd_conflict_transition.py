@@ -56,7 +56,7 @@ EAD_EVI_TAG = "[1]:[0]:"
 # hosts behind r2 that never send: static entries in r2's bridge
 MAC1 = "00:00:5e:00:53:31"
 MAC2 = "00:00:5e:00:53:32"
-BD_ENTRY = ROOT + "/l3vpn[name='RED']/vpls[name='bd100']/domain[name='dc']"
+BD_ENTRY = ROOT + "/vpls[name='bd100']/domain[name='dc']"
 
 BASE = {
     "frr-bgp:bgp": {

@@ -98,18 +98,14 @@ def test_bgp_default_originate_timer():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "default-originate": {"evaluation-interval": 10}
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"default-originate": {"evaluation-interval": 10}},
+                }
+            ]
         },
     )
 

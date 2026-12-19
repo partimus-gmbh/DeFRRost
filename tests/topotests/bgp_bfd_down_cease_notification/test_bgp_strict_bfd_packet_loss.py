@@ -84,56 +84,52 @@ def test_bgp_strict_bfd_packet_loss():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.255.2",
-                                    "timers": {"keepalive": 0, "holdtime": 0},
-                                    "bfd": {
-                                        "enabled": True,
-                                        "wait-for-bfd-up": True,
-                                        "wait-for-bfd-up-time": 5,
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.255.2",
+                                "timers": {"keepalive": 0, "holdtime": 0},
+                                "bfd": {
+                                    "enabled": True,
+                                    "wait-for-bfd-up": True,
+                                    "wait-for-bfd-up-time": 5,
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.255.1",
-                                    "timers": {"keepalive": 0, "holdtime": 0},
-                                    "bfd": {
-                                        "enabled": True,
-                                        "wait-for-bfd-up": True,
-                                        "wait-for-bfd-up-time": 5,
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.255.1",
+                                "timers": {"keepalive": 0, "holdtime": 0},
+                                "bfd": {
+                                    "enabled": True,
+                                    "wait-for-bfd-up": True,
+                                    "wait-for-bfd-up-time": 5,
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 

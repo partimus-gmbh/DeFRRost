@@ -55,7 +55,7 @@ def setup_module(mod):
     tgen.start_router()
 
 
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 PEER = "192.168.255.1"
 NEIGHBOR = BGP + "/neighbor[address='%s']" % PEER
 LIMIT = "address-family/ipv4-unicast/advertised-prefix-limit"
@@ -65,8 +65,8 @@ def merge(bgp):
     "The edit merging bgp into the default instance."
     return (
         "merge",
-        "/frr-services:services",
-        {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
+        "/frr-vrf:vrf",
+        {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]},
     )
 
 

@@ -262,32 +262,32 @@ def test_bgp_ipv6_table_step2():
         [
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fd00:0:4::6']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='fd00:0:4::6']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
                 None,
             ),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fd00:0:3::5']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='fd00:0:3::5']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
                 None,
             ),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fd00:0:2::4']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='fd00:0:2::4']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
                 None,
             ),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fd00:0:2::3']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='fd00:0:2::3']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
                 None,
             ),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fd00:0:2::2']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='fd00:0:2::2']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
                 None,
             ),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fd00:0:2::1']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='fd00:0:2::1']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
                 None,
             ),
         ],
@@ -333,67 +333,65 @@ def test_bgp_ipv6_table_step3():
     edit_ok(
         rr,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "fd00:0:2::1",
-                                    "address-family": {
-                                        "ipv6-unicast": {
-                                            "link-local-next-hop-unchanged": True
-                                        }
-                                    },
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "fd00:0:2::1",
+                                "address-family": {
+                                    "ipv6-unicast": {
+                                        "link-local-next-hop-unchanged": True
+                                    }
                                 },
-                                {
-                                    "address": "fd00:0:2::2",
-                                    "address-family": {
-                                        "ipv6-unicast": {
-                                            "link-local-next-hop-unchanged": True
-                                        }
-                                    },
+                            },
+                            {
+                                "address": "fd00:0:2::2",
+                                "address-family": {
+                                    "ipv6-unicast": {
+                                        "link-local-next-hop-unchanged": True
+                                    }
                                 },
-                                {
-                                    "address": "fd00:0:2::3",
-                                    "address-family": {
-                                        "ipv6-unicast": {
-                                            "link-local-next-hop-unchanged": True
-                                        }
-                                    },
+                            },
+                            {
+                                "address": "fd00:0:2::3",
+                                "address-family": {
+                                    "ipv6-unicast": {
+                                        "link-local-next-hop-unchanged": True
+                                    }
                                 },
-                                {
-                                    "address": "fd00:0:2::4",
-                                    "address-family": {
-                                        "ipv6-unicast": {
-                                            "link-local-next-hop-unchanged": True
-                                        }
-                                    },
+                            },
+                            {
+                                "address": "fd00:0:2::4",
+                                "address-family": {
+                                    "ipv6-unicast": {
+                                        "link-local-next-hop-unchanged": True
+                                    }
                                 },
-                                {
-                                    "address": "fd00:0:3::5",
-                                    "address-family": {
-                                        "ipv6-unicast": {
-                                            "link-local-next-hop-unchanged": True
-                                        }
-                                    },
+                            },
+                            {
+                                "address": "fd00:0:3::5",
+                                "address-family": {
+                                    "ipv6-unicast": {
+                                        "link-local-next-hop-unchanged": True
+                                    }
                                 },
-                                {
-                                    "address": "fd00:0:4::6",
-                                    "address-family": {
-                                        "ipv6-unicast": {
-                                            "link-local-next-hop-unchanged": True
-                                        }
-                                    },
+                            },
+                            {
+                                "address": "fd00:0:4::6",
+                                "address-family": {
+                                    "ipv6-unicast": {
+                                        "link-local-next-hop-unchanged": True
+                                    }
                                 },
-                            ]
-                        },
-                    }
-                ]
-            }
+                            },
+                        ]
+                    },
+                }
+            ]
         },
     )
 

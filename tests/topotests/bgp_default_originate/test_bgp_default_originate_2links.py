@@ -91,7 +91,7 @@ ipv6_uptime_dict = {
 
 DEFAULT_ROUTES = {"ipv4": "0.0.0.0/0", "ipv6": "0::0/0"}
 NEXT_HOP_IP = {"ipv4": "Null0", "ipv6": "Null0"}
-AF = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family"
+AF = "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family"
 
 pytestmark = [
     pytest.mark.bgpd,
@@ -1368,29 +1368,25 @@ def test_verify_bgp_default_originate_with_aggregate_summary_p1(request):
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {
-                                    "aggregate": [
-                                        {"prefix": "0.0.0.0/0", "summary-only": True}
-                                    ]
-                                },
-                                "ipv6-unicast": {
-                                    "aggregate": [
-                                        {"prefix": "::/0", "summary-only": True}
-                                    ]
-                                },
-                            }
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {
+                                "aggregate": [
+                                    {"prefix": "0.0.0.0/0", "summary-only": True}
+                                ]
+                            },
+                            "ipv6-unicast": {
+                                "aggregate": [{"prefix": "::/0", "summary-only": True}]
+                            },
+                        }
+                    },
+                }
+            ]
         },
     )
 
@@ -1667,35 +1663,33 @@ def test_verify_default_originate_with_2way_ecmp_p2(request):
         edit_ok(
             tgen.gears["r1"],
             "merge",
-            "/frr-services:services",
+            "/frr-vrf:vrf",
             {
-                "frr-services:services": {
-                    "l3vpn": [
-                        {
-                            "name": "default",
-                            "frr-bgp:bgp": {
-                                "neighbor": [
-                                    {
-                                        "address": r1_r2_ipv4_neighbor_ips[index],
-                                        "address-family": {
-                                            "ipv4-unicast": {
-                                                "default-originate": {"enabled": True}
-                                            }
-                                        },
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": r1_r2_ipv4_neighbor_ips[index],
+                                    "address-family": {
+                                        "ipv4-unicast": {
+                                            "default-originate": {"enabled": True}
+                                        }
                                     },
-                                    {
-                                        "address": r1_r2_ipv6_neighbor_ips[index],
-                                        "address-family": {
-                                            "ipv6-unicast": {
-                                                "default-originate": {"enabled": True}
-                                            }
-                                        },
+                                },
+                                {
+                                    "address": r1_r2_ipv6_neighbor_ips[index],
+                                    "address-family": {
+                                        "ipv6-unicast": {
+                                            "default-originate": {"enabled": True}
+                                        }
                                     },
-                                ]
-                            },
-                        }
-                    ]
-                }
+                                },
+                            ]
+                        },
+                    }
+                ]
             },
         )
 

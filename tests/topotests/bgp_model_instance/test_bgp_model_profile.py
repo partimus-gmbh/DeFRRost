@@ -136,17 +136,15 @@ NOT_FOLLOWED_DATACENTER = [
 
 # the bgp tree of instances_ok(), for a section that replaces the model
 TREE = {
-    "frr-services:services": {
-        "l3vpn": [
-            {
-                "name": "default",
-                "frr-bgp:bgp": {
-                    "autonomous-system": 65001,
-                    "neighbor": [{"address": "192.0.2.2", "remote-as": 65002}],
-                },
-            }
-        ]
-    },
+    "frr-vrf:vrf": [
+        {
+            "name": "default",
+            "frr-bgp:bgp": {
+                "autonomous-system": 65001,
+                "neighbor": [{"address": "192.0.2.2", "remote-as": 65002}],
+            },
+        }
+    ],
     "frr-bgp:bgp": {
         "view": [
             {

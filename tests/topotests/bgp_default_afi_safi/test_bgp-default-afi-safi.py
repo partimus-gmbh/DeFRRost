@@ -79,23 +79,18 @@ def test_bgp_default_ipv4_ipv6_unicast():
         edit_ok(
             tgen.gears["r1"],
             "merge",
-            "/frr-services:services",
+            "/frr-vrf:vrf",
             {
-                "frr-services:services": {
-                    "l3vpn": [
-                        {
-                            "name": "default",
-                            "frr-bgp:bgp": {
-                                "neighbor": [
-                                    {
-                                        "address": "192.168.255.254",
-                                        "remote-as": "external",
-                                    }
-                                ]
-                            },
-                        }
-                    ]
-                }
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.255.254", "remote-as": "external"}
+                            ]
+                        },
+                    }
+                ]
             },
         )
 
@@ -113,23 +108,18 @@ def test_bgp_default_ipv4_ipv6_unicast():
         edit_ok(
             tgen.gears["r2"],
             "merge",
-            "/frr-services:services",
+            "/frr-vrf:vrf",
             {
-                "frr-services:services": {
-                    "l3vpn": [
-                        {
-                            "name": "default",
-                            "frr-bgp:bgp": {
-                                "neighbor": [
-                                    {
-                                        "address": "192.168.255.254",
-                                        "remote-as": "external",
-                                    }
-                                ]
-                            },
-                        }
-                    ]
-                }
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.255.254", "remote-as": "external"}
+                            ]
+                        },
+                    }
+                ]
             },
         )
 
@@ -147,23 +137,18 @@ def test_bgp_default_ipv4_ipv6_unicast():
         edit_ok(
             tgen.gears["r3"],
             "merge",
-            "/frr-services:services",
+            "/frr-vrf:vrf",
             {
-                "frr-services:services": {
-                    "l3vpn": [
-                        {
-                            "name": "default",
-                            "frr-bgp:bgp": {
-                                "neighbor": [
-                                    {
-                                        "address": "192.168.255.254",
-                                        "remote-as": "external",
-                                    }
-                                ]
-                            },
-                        }
-                    ]
-                }
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.255.254", "remote-as": "external"}
+                            ]
+                        },
+                    }
+                ]
             },
         )
 
@@ -183,23 +168,18 @@ def test_bgp_default_ipv4_ipv6_unicast():
         edit_ok(
             tgen.gears["r4"],
             "merge",
-            "/frr-services:services",
+            "/frr-vrf:vrf",
             {
-                "frr-services:services": {
-                    "l3vpn": [
-                        {
-                            "name": "default",
-                            "frr-bgp:bgp": {
-                                "neighbor": [
-                                    {
-                                        "address": "192.168.255.254",
-                                        "remote-as": "external",
-                                    }
-                                ]
-                            },
-                        }
-                    ]
-                }
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.168.255.254", "remote-as": "external"}
+                            ]
+                        },
+                    }
+                ]
             },
         )
 

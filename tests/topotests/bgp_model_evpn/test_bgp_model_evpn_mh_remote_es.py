@@ -940,8 +940,8 @@ def test_aggregate_after_the_host_route_changed(tgen):
     edit_ok(
         r1,
         "merge",
-        ROOT,
-        {MODULE: {"l3vpn": [{"name": "RED", "frr-bgp:bgp": red_bgp()}]}},
+        "/frr-vrf:vrf",
+        {"frr-vrf:vrf": [{"name": "RED", "frr-bgp:bgp": red_bgp()}]},
     )
     expect(red_has(r1, AGGREGATE, True), "the aggregate of h2's host route")
     expect(red_has(r1, host, True), "h2's host route under the aggregate")
@@ -963,7 +963,7 @@ def test_aggregate_after_the_host_route_changed(tgen):
     expect(red_vpn_has(r1, [], [AGGREGATE, host]), "RED's export without a contributor")
 
     r2_med(r2, False)
-    edit_ok(r1, "remove", ROOT + "/l3vpn[name='RED']/frr-bgp:bgp")
+    edit_ok(r1, "remove", "/frr-vrf:vrf[name='RED']/frr-bgp:bgp")
     multihoming_unset(r1)
 
 

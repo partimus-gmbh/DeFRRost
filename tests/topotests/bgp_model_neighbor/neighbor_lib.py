@@ -27,7 +27,7 @@ R2 = "192.0.2.2"
 R3 = "192.0.2.3"
 
 # The instance of the default VRF: the BGP of l3vpn default.
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # The top of frr-bgp: the views and all-instances, no instance.
 TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"

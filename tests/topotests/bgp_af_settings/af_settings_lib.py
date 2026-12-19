@@ -18,7 +18,7 @@ from lib.mgmt_edit import datastore, edit_ok
 
 def bgp_xpath(l3vpn="default"):
     "The xpath of the BGP instance of l3vpn."
-    return "/frr-services:services/l3vpn[name='%s']/frr-bgp:bgp" % l3vpn
+    return "/frr-vrf:vrf[name='%s']/frr-bgp:bgp" % l3vpn
 
 
 def bgp_merge(router, bgp, l3vpn="default"):
@@ -26,8 +26,8 @@ def bgp_merge(router, bgp, l3vpn="default"):
     edit_ok(
         router,
         "merge",
-        "/frr-services:services",
-        {"frr-services:services": {"l3vpn": [{"name": l3vpn, "frr-bgp:bgp": bgp}]}},
+        "/frr-vrf:vrf",
+        {"frr-vrf:vrf": [{"name": l3vpn, "frr-bgp:bgp": bgp}]},
     )
 
 

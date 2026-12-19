@@ -59,7 +59,7 @@ def remove_bgp(router):
     edits = [
         (
             "delete",
-            "/frr-services:services/l3vpn[name='%s']/frr-bgp:bgp" % entry["name"],
+            "/frr-vrf:vrf[name='%s']/frr-bgp:bgp" % entry["name"],
             None,
         )
         for entry in running.get("frr-services:services", {}).get("l3vpn", [])
@@ -101,8 +101,8 @@ def set_password(router, vrf, peer, password):
     edit_ok(
         router,
         "merge",
-        "/frr-services:services",
-        {"frr-services:services": {"l3vpn": [{"name": name, "frr-bgp:bgp": bgp}]}},
+        "/frr-vrf:vrf",
+        {"frr-vrf:vrf": [{"name": name, "frr-bgp:bgp": bgp}]},
     )
 
 

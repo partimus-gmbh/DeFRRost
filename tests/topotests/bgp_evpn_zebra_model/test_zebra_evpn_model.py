@@ -71,7 +71,7 @@ L3VPN = ROOT + "/l3vpn[name='RED']"
 DOMAIN = ROOT + "/domain[name='dc']"
 VRF_RED = "configure terminal\nvrf RED\n"
 # The instance of the default VRF: the BGP of l3vpn default.
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # r1's BGP of l3vpn default and its one neighbor, r2 on the link (iBGP)
 BASE = {
     "frr-bgp:bgp": {

@@ -421,20 +421,18 @@ def test_bgp_ipv4_recursive_routes_when_no_mpath():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {"maximum-paths": {"ibgp": 1}}
-                            }
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {"maximum-paths": {"ibgp": 1}}
+                        }
+                    },
+                }
+            ]
         },
     )
     tgen.gears["r1"].vtysh_cmd("clear bgp ipv4 *")

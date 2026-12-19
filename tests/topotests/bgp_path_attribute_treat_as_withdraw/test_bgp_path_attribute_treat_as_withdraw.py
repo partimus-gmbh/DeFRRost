@@ -122,23 +122,21 @@ def test_bgp_path_attribute_treat_as_withdraw():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "10.0.0.1",
-                                    "treat-as-withdraw-attributes": [6, 7],
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "10.0.0.1",
+                                "treat-as-withdraw-attributes": [6, 7],
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 

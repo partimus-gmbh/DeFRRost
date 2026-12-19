@@ -664,7 +664,7 @@ def test_entry_next_to_route_target_import_refused():
             get_topogen().gears["r1"],
             [("merge", SERVICES, {"frr-services:services": {"l3vpn": [content]}})],
             "which excludes leaking with the VPN table in it",
-            [SERVICES + "/l3vpn[name='t4']", SERVICES + "/l3vpn[name='blue']"],
+            ["/frr-vrf:vrf[name='t4']", "/frr-vrf:vrf[name='blue']"],
             lambda: _expect_state("t4", "direct"),
         )
     _set_family("t4", None)

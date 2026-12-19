@@ -34,7 +34,7 @@ from instance_tables import strict_json
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 PREFIX = "10.77.0.0/24"
 
@@ -82,8 +82,8 @@ def test_nexthop_path_prefix_json(tgen):
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
-        {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
+        "/frr-vrf:vrf",
+        {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]},
     )
     try:
         # the commit reaches bgpd after mgmtd answers

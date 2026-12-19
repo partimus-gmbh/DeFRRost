@@ -29,7 +29,7 @@ from lib.mgmt_edit import datastore, edit_ok, edits_ok
 
 pytestmark = [pytest.mark.bgpd]
 
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 FIB_DELAY = "advertise-after-fib-install-delay"
 
 
@@ -71,8 +71,8 @@ def bgp_merge(router, bgp):
     edit_ok(
         router,
         "merge",
-        "/frr-services:services",
-        {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
+        "/frr-vrf:vrf",
+        {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]},
     )
 
 
@@ -323,29 +323,23 @@ def test_ip_protocol_any_fib_filter():
         pytest.skip(tgen.errors)
 
     r2 = tgen.gears["r2"]
-    install = (
-        "/frr-services:services/l3vpn[name='default']/frr-router:router/install-filter"
-    )
+    install = "/frr-vrf:vrf[name='default']/frr-router:router/install-filter"
     edits_ok(
         r2,
         [
             ("delete", install + "/ipv4/protocol[name='bgp']", None),
             (
                 "merge",
-                "/frr-services:services",
+                "/frr-vrf:vrf",
                 {
-                    "frr-services:services": {
-                        "l3vpn": [
-                            {
-                                "name": "default",
-                                "frr-router:router": {
-                                    "install-filter": {
-                                        "ipv4": {"all-protocols": "LIMIT"}
-                                    }
-                                },
-                            }
-                        ]
-                    }
+                    "frr-vrf:vrf": [
+                        {
+                            "name": "default",
+                            "frr-router:router": {
+                                "install-filter": {"ipv4": {"all-protocols": "LIMIT"}}
+                            },
+                        }
+                    ]
                 },
             ),
         ],

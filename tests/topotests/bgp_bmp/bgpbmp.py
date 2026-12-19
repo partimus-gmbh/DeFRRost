@@ -17,7 +17,7 @@ BGPD_MODEL = ("bgpd", "--model -M bmp")
 
 def bgp_xpath(l3vpn="default"):
     "The xpath of the BGP instance of an l3vpn."
-    return "/frr-services:services/l3vpn[name='%s']/frr-bgp:bgp" % l3vpn
+    return "/frr-vrf:vrf[name='%s']/frr-bgp:bgp" % l3vpn
 
 
 def bmp_xpath(l3vpn="default"):

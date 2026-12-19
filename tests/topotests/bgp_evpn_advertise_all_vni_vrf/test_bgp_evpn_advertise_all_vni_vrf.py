@@ -575,7 +575,7 @@ def test_remote_host_macs_are_programmed_in_vxlan_fdb():
             )
 
 
-DEFAULT_BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+DEFAULT_BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 NOT_OF_FAMILY = (
     "bgpd has no such setting in this address family of this instance, "
     "remove it from the configuration"

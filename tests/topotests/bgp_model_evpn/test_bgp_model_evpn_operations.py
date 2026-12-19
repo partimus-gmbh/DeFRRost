@@ -57,7 +57,7 @@ ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 DOMAIN = ROOT + "/domain[name='dc']"
-L3VPN = ROOT + "/l3vpn[name='RED']"
+L3VPN = "/frr-vrf:vrf[name='RED']"
 # the top of frr-bgp: the views and all-instances
 TOP = "/frr-bgp:bgp"
 NEIGHBOR = BGP + "/neighbor[address='192.168.1.2']"

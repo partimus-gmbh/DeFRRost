@@ -59,7 +59,7 @@ def readvertise_ipv4(router, vrfs):
     unicast' in the l2vpn evpn family of the VRF: one commit each, as a
     commit of both changes nothing."""
     for vrf in vrfs:
-        tenant = "/frr-services:services/l3vpn[name='vrf-{}']".format(vrf)
+        tenant = "/frr-vrf:vrf[name='vrf-{}']".format(vrf)
         edit_ok(
             router,
             "remove",

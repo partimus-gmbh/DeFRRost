@@ -174,16 +174,14 @@ def test_bgp_community_update_path_change():
     edit_ok(
         tgen.gears["x1"],
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"suppress-duplicate-updates": False},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"suppress-duplicate-updates": False},
+                }
+            ]
         },
     )
 

@@ -220,9 +220,7 @@ def test_bgp_flowspec():
         logger.info("Check BGP FS entry for 3::3 with redirect IP OK")
 
 
-FLOWSPEC_XPATH = (
-    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family"
-)
+FLOWSPEC_XPATH = "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family"
 
 
 def install_interfaces(router):

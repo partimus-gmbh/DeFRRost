@@ -103,20 +103,18 @@ def test_bgp_addpath_labeled_unicast():
     edit_ok(
         r3,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.35.5", "admin-state": "enable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.35.5", "admin-state": "enable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -130,20 +128,18 @@ def test_bgp_addpath_labeled_unicast():
     edit_ok(
         r3,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.35.5", "admin-state": "disable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.35.5", "admin-state": "disable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
 

@@ -1562,7 +1562,7 @@ MOVE_ACCESS_PORT = "shport0"  # dummy access port: a MAC behind it has no ESI
 MOVE_ES_PORT = "hostbond1"  # ES bond of hostd21 on both remote leaves
 MOVE_ROUTE_MAP = "MAC_MOVE_HOLD_EAD"
 SERVICES = "/frr-services:services"
-DEFAULT_BGP = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
+DEFAULT_BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # ES peers keep a synced MAC for the hold time after the active leaf drops it;
 # the default (1080s) is far longer than the test cleanup may wait.
 MOVE_MAC_HOLDTIME = 10

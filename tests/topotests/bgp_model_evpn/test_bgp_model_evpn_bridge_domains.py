@@ -46,7 +46,7 @@ H1 = "10.10.100.11"
 SILENT_MAC = "00:00:5e:00:53:21"
 LOCAL_MAC = "00:00:5e:00:53:11"
 DOMAIN = ROOT + "/domain[name='dc']"
-L3VPN = ROOT + "/l3vpn[name='RED']"
+L3VPN = "/frr-vrf:vrf[name='RED']"
 
 
 def bd_entry(vni):

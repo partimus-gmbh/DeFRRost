@@ -108,27 +108,25 @@ def test_bgp_aspath_list_policy_change():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.2.2",
-                                    "address-family": {
-                                        "ipv4-unicast": {
-                                            "import-as-path-list": "BLOCK_AS65002"
-                                        }
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.2.2",
+                                "address-family": {
+                                    "ipv4-unicast": {
+                                        "import-as-path-list": "BLOCK_AS65002"
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -219,7 +217,7 @@ def test_bgp_aspath_list_policy_change_peer_group():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.2.2']/address-family",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.2.2']/address-family",
     )
 
     # Create peer-group and configure
@@ -249,30 +247,28 @@ def test_bgp_aspath_list_policy_change_peer_group():
             ),
             (
                 "merge",
-                "/frr-services:services",
+                "/frr-vrf:vrf",
                 {
-                    "frr-services:services": {
-                        "l3vpn": [
-                            {
-                                "name": "default",
-                                "frr-bgp:bgp": {
-                                    "group": [
-                                        {
-                                            "name": "PG1",
-                                            "address-family": {
-                                                "ipv4-unicast": {
-                                                    "import-as-path-list": "PG_FILTER"
-                                                }
-                                            },
-                                        }
-                                    ],
-                                    "neighbor": [
-                                        {"address": "192.168.2.2", "group": "PG1"}
-                                    ],
-                                },
-                            }
-                        ]
-                    }
+                    "frr-vrf:vrf": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "group": [
+                                    {
+                                        "name": "PG1",
+                                        "address-family": {
+                                            "ipv4-unicast": {
+                                                "import-as-path-list": "PG_FILTER"
+                                            }
+                                        },
+                                    }
+                                ],
+                                "neighbor": [
+                                    {"address": "192.168.2.2", "group": "PG1"}
+                                ],
+                            },
+                        }
+                    ]
                 },
             ),
         ],

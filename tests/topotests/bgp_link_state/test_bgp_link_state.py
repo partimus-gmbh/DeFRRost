@@ -968,7 +968,7 @@ def test_bgp_ls_peer_deactivate():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='10.0.3.4']/address-family",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='10.0.3.4']/address-family",
     )
 
     # r2 must have withdrawn all its locally originated BGP-LS routes
@@ -1007,25 +1007,23 @@ def test_bgp_ls_peer_reactivate():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "10.0.3.4",
-                                    "address-family": {
-                                        "link-state": {"admin-state": "enable"}
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "10.0.3.4",
+                                "address-family": {
+                                    "link-state": {"admin-state": "enable"}
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -1075,7 +1073,7 @@ def test_bgp_ls_sync_on_isis_producer_registration():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='10.0.3.4']/address-family",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='10.0.3.4']/address-family",
     )
     test_func = functools.partial(check_bgp_ls_empty, r2)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
@@ -1095,25 +1093,23 @@ def test_bgp_ls_sync_on_isis_producer_registration():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "10.0.3.4",
-                                    "address-family": {
-                                        "link-state": {"admin-state": "enable"}
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "10.0.3.4",
+                                "address-family": {
+                                    "link-state": {"admin-state": "enable"}
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 

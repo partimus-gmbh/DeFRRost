@@ -37,7 +37,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 
-BGP_XPATH = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP_XPATH = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 
 def build_topo(tgen):

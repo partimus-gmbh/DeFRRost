@@ -180,12 +180,12 @@ def test_configuration_removal_convergence():
         [
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='blue']/frr-bgp:bgp/address-family",
+                "/frr-vrf:vrf[name='blue']/frr-bgp:bgp/address-family",
                 None,
             ),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family",
                 None,
             ),
         ],

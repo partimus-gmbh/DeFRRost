@@ -54,7 +54,7 @@ from bgpbmp import bmp_peer_records
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 SERVICES = "/frr-services:services"
-BASE = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
+BASE = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 BMP = BASE + "/frr-bgp-bmp:bmp"
 G1 = BMP + "/station-group[name='g1']"
 

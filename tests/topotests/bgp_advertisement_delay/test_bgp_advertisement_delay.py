@@ -273,16 +273,14 @@ def test_bgp_update_delay_with_advertisement_delay():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"update-delay": {"maximum-delay": 10}},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"update-delay": {"maximum-delay": 10}},
+                }
+            ]
         },
     )
     edit_ok(
@@ -406,7 +404,7 @@ def test_bgp_no_advertisement_delay():
             ("delete", "/frr-bgp:bgp/all-instances", None),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/update-delay",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/update-delay",
                 None,
             ),
         ],
@@ -452,19 +450,17 @@ def test_bgp_advertisement_delay_vrf_without_peers():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "vrf-quiet",
-                        "frr-bgp:bgp": {
-                            "autonomous-system": 65002,
-                            "advertisement-delay": 20,
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "vrf-quiet",
+                    "frr-bgp:bgp": {
+                        "autonomous-system": 65002,
+                        "advertisement-delay": 20,
+                    },
+                }
+            ]
         },
     )
 

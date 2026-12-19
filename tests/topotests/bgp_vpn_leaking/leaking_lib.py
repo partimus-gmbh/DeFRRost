@@ -22,8 +22,8 @@ def bgp_merge(router, l3vpn, bgp):
     edit_ok(
         router,
         "merge",
-        SERVICES,
-        {"frr-services:services": {"l3vpn": [{"name": l3vpn, "frr-bgp:bgp": bgp}]}},
+        "/frr-vrf:vrf",
+        {"frr-vrf:vrf": [{"name": l3vpn, "frr-bgp:bgp": bgp}]},
     )
 
 
@@ -88,12 +88,8 @@ def replace_rts(router, l3vpn, leaf, values, family):
             ("remove", xpath + "/" + leaf, None),
             (
                 "merge",
-                SERVICES,
-                {
-                    "frr-services:services": {
-                        "l3vpn": [{"name": l3vpn, "frr-bgp:bgp": data}]
-                    }
-                },
+                "/frr-vrf:vrf",
+                {"frr-vrf:vrf": [{"name": l3vpn, "frr-bgp:bgp": data}]},
             ),
         ],
     )

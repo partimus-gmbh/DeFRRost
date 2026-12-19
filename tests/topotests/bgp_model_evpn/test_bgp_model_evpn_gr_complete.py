@@ -67,7 +67,7 @@ MODULE = "frr-services:services"
 TOP = "/frr-bgp:bgp"
 GR = TOP + "/all-instances/graceful-restart"
 # r2's default instance
-R2_BGP = ROOT + "/l3vpn[name='default']/frr-bgp:bgp"
+R2_BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 # r2's RT-5s by the VRF they are imported into at r1
 KEPT = {"default": "10.20.9.0/24", "RED": "10.30.9.0/24"}

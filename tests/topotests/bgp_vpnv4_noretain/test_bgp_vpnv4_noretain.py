@@ -40,7 +40,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 # r1 and r2 run bgpd --model: BGP is the YANG section of their frr.conf,
 # and a change of a test is a commit of the tree
 # the instance of the default VRF: the BGP of l3vpn default
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 SERVICES = "/frr-services:services"
 
 # the vpn-leaking of IPv4 unicast of r1's vrf2 as the tree has it now, None

@@ -73,7 +73,7 @@ R7_ETH0 = "10.0.15.200"
 THIRD_PARTY_PREFIX = "10.200.0.1/32"
 THIRD_PARTY_NEXT_HOP = "10.0.15.6"
 R1_ETH1_V6 = "2001:db8:13::1"
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 R3_ETH0_V6 = "2001:db8:13::3"
 
 

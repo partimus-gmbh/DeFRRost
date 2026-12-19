@@ -177,7 +177,7 @@ from irb_wire_common import (
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 # The instance of the default VRF: the BGP of l3vpn default.
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 ESI_RAW = wire.esi_bytes(ESI)
 # RFC 7432 7.6: the six high-order octets of the ESI value

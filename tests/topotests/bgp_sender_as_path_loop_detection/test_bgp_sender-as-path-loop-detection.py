@@ -146,7 +146,7 @@ def test_remove_loop_detection_on_one_peer():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.255.2']/suppress-routes-with-peer-as",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.255.2']/suppress-routes-with-peer-as",
     )
 
     r2.vtysh_cmd(
@@ -181,26 +181,21 @@ def test_loop_detection_on_peer_group():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "group": [
-                                {
-                                    "name": "loop_group",
-                                    "suppress-routes-with-peer-as": True,
-                                }
-                            ],
-                            "neighbor": [
-                                {"address": "192.168.255.2", "group": "loop_group"}
-                            ],
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "group": [
+                            {"name": "loop_group", "suppress-routes-with-peer-as": True}
+                        ],
+                        "neighbor": [
+                            {"address": "192.168.255.2", "group": "loop_group"}
+                        ],
+                    },
+                }
+            ]
         },
     )
 

@@ -555,20 +555,16 @@ def test_pe_advertise_aggr_evpn_route():
     edit_ok(
         pe1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "vrf-purple",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {"aggregate": [aggregate]}
-                            }
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "vrf-purple",
+                    "frr-bgp:bgp": {
+                        "address-family": {"ipv4-unicast": {"aggregate": [aggregate]}}
+                    },
+                }
+            ]
         },
     )
 

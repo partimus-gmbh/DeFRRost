@@ -47,7 +47,7 @@ ALL = {A, B, D}
 RMAP = "/frr-route-map:lib"
 FILTER = "/frr-filter:lib"
 POLICY = "/frr-bgp-policy:bgp-policy"
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 ROOTS = [RMAP, FILTER, POLICY, BGP]
 
 INSTANCE = {
@@ -128,9 +128,7 @@ def as_path_list(name, regex):
 
 def bgp(data):
     "data as the BGP of r1's default l3vpn."
-    return {
-        "frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": data}]}
-    }
+    return {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": data}]}
 
 
 def family(address, data):

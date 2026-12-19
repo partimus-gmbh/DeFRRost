@@ -133,23 +133,21 @@ def test_bgp_dynamic_capability_enhe():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "2001:db8::2",
-                                    "capability": {"extended-next-hop": True},
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "2001:db8::2",
+                                "capability": {"extended-next-hop": True},
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 

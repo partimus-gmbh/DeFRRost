@@ -103,21 +103,19 @@ def test_bgp_dynamic_capability_graceful_restart():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "graceful-restart": {
-                                "restart-time": 123,
-                                "long-lived-stale-time": 5,
-                            }
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "graceful-restart": {
+                            "restart-time": 123,
+                            "long-lived-stale-time": 5,
+                        }
+                    },
+                }
+            ]
         },
     )
 
@@ -174,16 +172,14 @@ def test_bgp_dynamic_capability_graceful_restart():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"graceful-restart": {"notification": False}},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"graceful-restart": {"notification": False}},
+                }
+            ]
         },
     )
 
@@ -231,16 +227,14 @@ def test_bgp_dynamic_capability_graceful_restart():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"graceful-restart": {"mode": "disable"}},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"graceful-restart": {"mode": "disable"}},
+                }
+            ]
         },
     )
 

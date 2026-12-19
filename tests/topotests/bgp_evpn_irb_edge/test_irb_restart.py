@@ -235,7 +235,7 @@ def test_l3vpn_vrf_change():
     Back to t10 restores them."""
     tgen = _tgen()
     leaf1, spine = tgen.gears["leaf1"], tgen.gears["spine"]
-    vrf = {"frr-services:services": {"l3vpn": [{"name": "T10", "vrf": "t11"}]}}
+    vrf = {"frr-vrf:vrf": [{"name": "T10", "linux-vrf": "t11"}]}
     edit_ok(leaf1, "merge", ROOT, vrf)
     for vni in (100, 200):
         expect(check_type2, spine, leaf1, vni, (), exact=True)

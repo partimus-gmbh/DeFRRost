@@ -152,12 +152,10 @@ def blue():
 
 def services():
     return {
-        "frr-services:services": {
-            "l3vpn": [
-                {"name": "RED", "vrf": "red", "frr-bgp:bgp": red()},
-                {"name": "BLUE", "vrf": "blue", "frr-bgp:bgp": blue()},
-            ]
-        }
+        "frr-vrf:vrf": [
+            {"name": "RED", "linux-vrf": "red", "frr-bgp:bgp": red()},
+            {"name": "BLUE", "linux-vrf": "blue", "frr-bgp:bgp": blue()},
+        ]
     }
 
 

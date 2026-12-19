@@ -93,27 +93,25 @@ def test_bgp_open_notification_change_configuration():
     edit_ok(
         tgen.gears["rr"],
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.12.2", "tcp-md5-password": '8888"'}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.12.2", "tcp-md5-password": '8888"'}
+                        ]
+                    },
+                }
+            ]
         },
     )
     tgen.net["r2"].cmd("snmpwalk -v 2c -c public 127.0.0.1 .1.3.6.1.4.1.7336.4.2.1")
     edit_ok(
         tgen.gears["rr"],
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.12.2']/tcp-md5-password",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.12.2']/tcp-md5-password",
     )
 
     def _check_bgp_session():

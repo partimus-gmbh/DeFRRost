@@ -225,13 +225,11 @@ def test_ecmp_fast_convergence(request, test_type, tgen, topo):
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {"name": "default", "frr-bgp:bgp": {"fast-convergence": True}}
-                ]
-            }
+            "frr-vrf:vrf": [
+                {"name": "default", "frr-bgp:bgp": {"fast-convergence": True}}
+            ]
         },
     )
 

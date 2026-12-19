@@ -48,7 +48,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-VPLS = ROOT + "/l3vpn[name='T10']/vpls[name='{}']"
+VPLS = ROOT + "/vpls[name='{}']"
 
 LEAF_LO = {"leaf1": "10.10.10.10", "leaf2": "10.30.30.30"}
 UNIQUE_MAC = {"leaf1": "02:be:ef:00:01:64", "leaf2": "02:be:ef:00:02:64"}
@@ -373,25 +373,20 @@ def test_config_without_kernel_address():
         "merge",
         ROOT,
         {
+            "frr-vrf:vrf": [{"name": "T10", "type": "tenant"}],
             MODULE: {
-                "l3vpn": [
+                "vpls": [
                     {
-                        "name": "T10",
-                        "vpls": [
-                            {
-                                "name": "web",
-                                "irb": {
-                                    "unique": {
-                                        "ipv6": {
-                                            "address": [UNIQUE_IP6["leaf1"] + "/64"]
-                                        }
-                                    }
-                                },
+                        "name": "web",
+                        "vrf": "T10",
+                        "irb": {
+                            "unique": {
+                                "ipv6": {"address": [UNIQUE_IP6["leaf1"] + "/64"]}
                             }
-                        ],
+                        },
                     }
                 ]
-            }
+            },
         },
     )
     expect(check_set_state, leaf1, "web", "address-missing", detail=UNIQUE_IP6["leaf1"])
@@ -511,19 +506,16 @@ def test_link_local_refused():
     tgen = _tgen()
     leaf1 = tgen.gears["leaf1"]
     data = {
+        "frr-vrf:vrf": [{"name": "T10", "type": "tenant"}],
         MODULE: {
-            "l3vpn": [
+            "vpls": [
                 {
-                    "name": "T10",
-                    "vpls": [
-                        {
-                            "name": "web",
-                            "irb": {"unique": {"ipv6": {"link-local": "2001:db8::1"}}},
-                        }
-                    ],
+                    "name": "web",
+                    "vrf": "T10",
+                    "irb": {"unique": {"ipv6": {"link-local": "2001:db8::1"}}},
                 }
             ]
-        }
+        },
     }
     edit_refused(leaf1, "merge", ROOT, data, "fe80:: address", ROOT)
 
@@ -650,27 +642,24 @@ def test_missing_device_warning():
         "merge",
         ROOT,
         {
+            "frr-vrf:vrf": [{"name": "T10", "type": "tenant"}],
             MODULE: {
-                "l3vpn": [
+                "vpls": [
                     {
-                        "name": "T10",
-                        "vpls": [
-                            {
-                                "name": "web",
-                                "irb": {
-                                    "anycast": [
-                                        {
-                                            "name": "gw2",
-                                            "auto-mac-id": 2,
-                                            "ipv4": ["10.0.100.2"],
-                                        }
-                                    ]
-                                },
-                            }
-                        ],
+                        "name": "web",
+                        "vrf": "T10",
+                        "irb": {
+                            "anycast": [
+                                {
+                                    "name": "gw2",
+                                    "auto-mac-id": 2,
+                                    "ipv4": ["10.0.100.2"],
+                                }
+                            ]
+                        },
                     }
                 ]
-            }
+            },
         },
     )
     expect(

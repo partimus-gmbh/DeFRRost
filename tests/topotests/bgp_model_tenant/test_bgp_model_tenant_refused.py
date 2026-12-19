@@ -48,7 +48,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 R1 = "192.0.2.1"
 SERVICES = "/frr-services:services"
 # The instance of the default VRF, and the top that holds the views.
-BASE = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
+BASE = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 TOP = "/frr-bgp:bgp"
 
 # The texts of bgpd/bgp_model.h, behind the path of the node and ": ".
@@ -70,7 +70,7 @@ INSTANCE = {
     "neighbor": [{"address": "192.0.2.2", "remote-as": 65002}],
 }
 
-TENANT = SERVICES + "/l3vpn[name='red']/frr-bgp:bgp/"
+TENANT = "/frr-vrf:vrf[name='red']/frr-bgp:bgp/"
 IN_VIEW = "view v1: /frr-bgp:bgp/view[name='v1']/"
 PREFIX = "192.0.2.0/24"
 
@@ -80,7 +80,7 @@ BEFORE = {}
 
 def tenant(data):
     "The merge of the l3vpn red with data as its BGP."
-    return {"frr-services:services": {"l3vpn": [{"name": "red", "frr-bgp:bgp": data}]}}
+    return {"frr-vrf:vrf": [{"name": "red", "frr-bgp:bgp": data}]}
 
 
 def view(data):
@@ -412,9 +412,7 @@ def test_an_l3vpn_without_bgp_is_taken(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(
-        r1, "merge", SERVICES, {"frr-services:services": {"l3vpn": [{"name": "red"}]}}
-    )
+    edit_ok(r1, "merge", "/frr-vrf:vrf", {"frr-vrf:vrf": [{"name": "red"}]})
     assert l3vpn_names(r1) == ["default", "red"], l3vpn_names(r1)
     wait_for(no_tenant_instance(r1), "the l3vpn made a BGP instance")
 
@@ -425,11 +423,9 @@ def test_an_l3vpn_named_base_is_taken(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(
-        r1, "merge", SERVICES, {"frr-services:services": {"l3vpn": [{"name": "base"}]}}
-    )
+    edit_ok(r1, "merge", "/frr-vrf:vrf", {"frr-vrf:vrf": [{"name": "base"}]})
     assert l3vpn_names(r1) == ["base", "default", "red"], l3vpn_names(r1)
-    edit_ok(r1, "remove", SERVICES + "/l3vpn[name='base']")
+    edit_ok(r1, "remove", "/frr-vrf:vrf[name='base']")
     assert l3vpn_names(r1) == ["default", "red"], l3vpn_names(r1)
 
 

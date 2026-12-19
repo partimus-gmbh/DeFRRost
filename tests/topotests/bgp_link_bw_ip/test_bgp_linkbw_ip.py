@@ -495,7 +495,7 @@ def test_paths_with_and_without_linkbw():
     edit_ok(
         tgen.gears["r6"],
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='11.1.3.1']/address-family",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='11.1.3.1']/address-family",
     )
 
     # Check link-bandwidth change on super-spine router r1
@@ -550,18 +550,14 @@ def test_linkbw_handling_options():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "best-path": {"link-bandwidth": "skip-missing"}
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"best-path": {"link-bandwidth": "skip-missing"}},
+                }
+            ]
         },
     )
 
@@ -596,20 +592,16 @@ def test_linkbw_handling_options():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "best-path": {
-                                "link-bandwidth": "default-weight-for-missing"
-                            }
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "best-path": {"link-bandwidth": "default-weight-for-missing"}
+                    },
+                }
+            ]
         },
     )
 

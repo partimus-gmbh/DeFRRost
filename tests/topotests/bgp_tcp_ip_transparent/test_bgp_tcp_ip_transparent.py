@@ -43,7 +43,7 @@ from lib.common_config import (
 # pytest, bgp only
 pytestmark = pytest.mark.bgpd
 
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 
 def bgp_merge(router, bgp):

@@ -1114,11 +1114,11 @@ def _second_session(add):
             "address-family": {"l2vpn-evpn": {"admin-state": "enable"}},
         }
         content = {
-            "frr-services:services": {
-                "l3vpn": [{"name": "default", "frr-bgp:bgp": {"neighbor": [neighbor]}}]
-            }
+            "frr-vrf:vrf": [
+                {"name": "default", "frr-bgp:bgp": {"neighbor": [neighbor]}}
+            ]
         }
-        edits_ok(tgen.gears[name], [("merge", SERVICES, content)])
+        edits_ok(tgen.gears[name], [("merge", "/frr-vrf:vrf", content)])
 
 
 def _bgp_paths(router, vrf, prefix):
@@ -1237,15 +1237,18 @@ def test_two_paths_back_to_default():
 def _t3_imports_tenant(add):
     """t3 imports r2's tenant routes (route target 65000:3000) from EVPN
     as well, or no more."""
-    xpath = SERVICES + "/l3vpn[name='t3']/domain[name='dc']/evpn/route-target"
+    xpath = (
+        "/frr-vrf:vrf[name='t3']/frr-services:l3vpn/domain[name='dc']/evpn/route-target"
+    )
     if not add:
         edits_ok(get_topogen().gears["r1"], [("remove", xpath, None)])
         return
     content = {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "t3",
+        "frr-vrf:vrf": [
+            {
+                "name": "t3",
+                "type": "tenant",
+                "frr-services:l3vpn": {
                     "domain": [
                         {
                             "name": "dc",
@@ -1263,12 +1266,12 @@ def _t3_imports_tenant(add):
                                 }
                             },
                         }
-                    ],
-                }
-            ]
-        }
+                    ]
+                },
+            }
+        ]
     }
-    edits_ok(get_topogen().gears["r1"], [("merge", SERVICES, content)])
+    edits_ok(get_topogen().gears["r1"], [("merge", "/frr-vrf:vrf", content)])
 
 
 def _without_vrf(nexthops):

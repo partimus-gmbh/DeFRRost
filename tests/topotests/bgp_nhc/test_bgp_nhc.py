@@ -86,20 +86,18 @@ def test_bgp_r6_peers():
     edit_ok(
         r6,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "10.255.16.1", "admin-state": "enable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "10.255.16.1", "admin-state": "enable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
 

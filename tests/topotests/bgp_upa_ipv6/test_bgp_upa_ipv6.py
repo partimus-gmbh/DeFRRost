@@ -99,7 +99,7 @@ def _bgp_ipv6_prefix_json(tgen, prefix):
 
 
 AGGREGATE = "2001:db8:10::/48"
-FAMILY = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv6-unicast"
+FAMILY = "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family/ipv6-unicast"
 
 
 def _family_edit(router, family):
@@ -107,16 +107,14 @@ def _family_edit(router, family):
     edit_ok(
         router,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"address-family": {"ipv6-unicast": family}},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"address-family": {"ipv6-unicast": family}},
+                }
+            ]
         },
     )
 

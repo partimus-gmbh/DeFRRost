@@ -111,25 +111,22 @@ def test_bgp_accept_own():
     edit_ok(
         pe1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "10.10.10.101",
-                                    "address-family": {
-                                        "ipv4-vpn": {"accept-own": True}
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "type": "underlay",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "10.10.10.101",
+                                "address-family": {"ipv4-vpn": {"accept-own": True}},
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
