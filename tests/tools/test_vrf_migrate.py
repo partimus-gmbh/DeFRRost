@@ -475,3 +475,30 @@ def test_migrated_file_is_left_as_it_is():
 def test_section_that_is_no_json_refused():
     with pytest.raises(migrate.MigrateError):
         migrate.migrate_text(CLASSIC + "yang-config json\n{nope\n")
+
+
+#
+# An edit document merges into a stored configuration
+#
+
+
+def test_edit_document_sets_no_underlay():
+    doc = old({"name": "default", "domain": [{"name": "dc", "evpn": {"l3vni": 1}}]})
+    doc[SVC]["domain"] = [{"name": "dc", "evpn": {"flooding": "head-end"}}]
+    new, notes = migrate.migrate_doc(doc, complete=False)
+    assert new[SVC]["domain"] == [{"name": "dc", "evpn": {"flooding": "head-end"}}]
+    assert [e["name"] for e in new[VRF]] == ["default"]
+    assert entry(new, "default")["type"] == "tenant"
+    assert notes == []
+
+
+def test_edit_document_of_domains_alone_unchanged():
+    doc = {SVC: {"domain": [{"name": "dc", "evpn": {}}]}}
+    new, notes = migrate.migrate_doc(doc, complete=False)
+    assert new is doc and notes == []
+
+
+def test_edit_document_renames_underlay():
+    doc = {SVC: {"domain": [{"name": "dc", "underlay-l3vpn": "u"}]}}
+    new, _ = migrate.migrate_doc(doc, complete=False)
+    assert new == {SVC: {"domain": [{"name": "dc", "underlay-vrf": "u"}]}}
