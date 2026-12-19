@@ -6,7 +6,7 @@
 """
 An edit of the candidate while a commit runs whose session went.
 
-A native session edits running at the root with a SID and the l3vpn T1,
+A native session edits running at the root with a SID and the bridge domain T1,
 committed at once: the commit covers both engines. staticd keeps it
 before its validation, and the session's connection closes. mgmtd frees
 the session and its locks, the commit runs on. Then another session edits
@@ -43,7 +43,7 @@ from lock_lib import (
     ROUTING,
     contents,
     hold_validation,
-    l3vpn,
+    vpls,
     merged,
     names,
     names_in,
@@ -80,7 +80,7 @@ def skip_on_failure(tgen):
 
 def commit_of_a_lost_session(node, outcome, sid):
     """A native session commits the SID (outcome "apply") or a path to an
-    IPv4 next hop on the base SID (outcome "refuse"), with l3vpn T1,
+    IPv4 next hop on the base SID (outcome "refuse"), with the bridge domain T1,
     staticd keeps the commit before its validation and the session's
     connection closes. Returns when mgmtd freed the session and the commit
     still runs."""
@@ -122,7 +122,7 @@ def md_edit_during_lost_commit(tgen, outcome, sid):
             [
                 {"send": "/!md-cli"},
                 {"send": "edit-config global"},
-                {"send": l3vpn("T2")},
+                {"send": vpls("T2")},
                 {"shell": RELEASE_AND_END},
                 contents("candidate"),
                 contents("running"),

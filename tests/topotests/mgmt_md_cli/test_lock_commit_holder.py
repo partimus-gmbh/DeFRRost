@@ -41,7 +41,7 @@ from lock_lib import (
     ROUTING,
     contents,
     hold_validation,
-    l3vpn,
+    vpls,
     merged,
     names,
     names_in,
@@ -110,7 +110,7 @@ def test_md_edit_after_unlock_during_own_commit(tgen):
             [
                 {"send": "/!md-cli"},
                 {"send": "edit-config global"},
-                {"send": l3vpn("T2")},
+                {"send": vpls("T2")},
                 {"shell": RELEASE_AND_END},
                 contents("candidate"),
                 contents("running"),

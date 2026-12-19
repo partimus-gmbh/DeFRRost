@@ -76,31 +76,31 @@ def services(node, name="running"):
 
 
 def names(node, name="running"):
-    "The names of the l3vpn entries of a datastore."
-    return [e["name"] for e in services(node, name).get("l3vpn", [])]
+    "The names of the bridge domains of a datastore."
+    return [e["name"] for e in services(node, name).get("vpls", [])]
 
 
 def entry(name):
-    "An l3vpn entry with a VRF of the same name, as data."
-    return {"name": name, "vrf": name.lower()}
+    "A bridge domain entry, as data."
+    return {"name": name}
 
 
 def tree(*entries):
-    "frr-services with these l3vpn entries, as JSON data."
-    return {MODULE: {"l3vpn": [entry(n) for n in entries]}}
+    "frr-services with these bridge domains, as JSON data."
+    return {MODULE: {"vpls": [entry(n) for n in entries]}}
 
 
 def l3(*entries):
-    "l3vpn entries as data below frr-services."
-    return {"frr-services:l3vpn": [entry(n) for n in entries]}
+    "Bridge domain entries as data below frr-services."
+    return {"frr-services:vpls": [entry(n) for n in entries]}
 
 
 def dumps(data):
     return json.dumps(data, separators=(",", ":"))
 
 
-def l3vpn_xpath(name):
-    return ROOT + "/l3vpn[name='%s']" % name
+def vpls_xpath(name):
+    return ROOT + "/vpls[name='%s']" % name
 
 
 def commit_lines(node, lines, mode="exclusive"):
@@ -120,7 +120,7 @@ def refused(node, lines, message, mode="exclusive"):
 
 
 def set_entries(node, *entries):
-    "Make the l3vpn entries of running these."
+    "Make the bridge domains of running these."
     commit_lines(node, ["edit replace %s %s" % (ROOT, dumps(tree(*entries)))])
     assert names(node) == list(entries)
 
@@ -147,13 +147,13 @@ def test_edit_xml(tgen):
     set_entries(r1)
     xml = (
         '<services xmlns="http://frrouting.org/yang/services">'
-        "<l3vpn><name>X</name><vrf>x</vrf></l3vpn></services>"
+        "<vpls><name>X</name></vpls></services>"
     )
     commit_lines(
         r1,
         [
             "edit merge %s xml %s" % (ROOT, xml),
-            "edit merge %s json %s" % (l3vpn_xpath("J"), dumps(l3("J"))),
+            "edit merge %s json %s" % (vpls_xpath("J"), dumps(l3("J"))),
         ],
     )
     assert names(r1) == ["J", "X"] or names(r1) == ["X", "J"]
@@ -165,7 +165,7 @@ def test_edit_errors(tgen):
     set_entries(r1, "A")
     a = dumps(l3("A"))
     refused(r1, ["edit create %s %s" % (ROOT, a)], "Data already exists")
-    refused(r1, ["edit delete " + l3vpn_xpath("Z")], "Data missing")
+    refused(r1, ["edit delete " + vpls_xpath("Z")], "Data missing")
     refused(r1, ["edit merge " + ROOT], "edit merge needs data")
     refused(r1, ["edit remove %s %s" % (ROOT, a)], "edit remove takes no data")
     refused(r1, ["edit merge %s {" % ROOT], "% ")
