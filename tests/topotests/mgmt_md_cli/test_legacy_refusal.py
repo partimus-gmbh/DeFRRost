@@ -31,7 +31,7 @@ pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 ROOT = "/frr-test-config:frr-test-config"
-MESSAGE = "frr-test-config is model-driven, the MD-CLI configures it"
+MESSAGE = "frr-test-config:frr-test-config is model-driven, the MD-CLI configures it"
 
 
 @pytest.fixture(scope="module")
