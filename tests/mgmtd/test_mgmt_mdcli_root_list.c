@@ -14,6 +14,11 @@
  * - An exact read, the datastore dump and GET with exact: a path that
  *   selects one node gives that node, one that selects several a copy of
  *   them all with their parents, one that selects none nothing.
+ * - edit create of a list path without its key values creates the one
+ *   entry its payload holds, at the root for a root list: an entry that
+ *   exists, a payload of another root, of two entries or that does not
+ *   parse is refused and the candidate stays as it was. A refusal of a
+ *   classic root names the root.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -382,6 +387,98 @@ static void reads(void)
 	lyd_free_all(copy);
 }
 
+/* The candidate as JSON, to compare a refused edit's before and after */
+static char *candidate_json(void)
+{
+	struct nb_config *candidate =
+		mgmt_ds_get_nb_config(mgmt_ds_get_ctx_by_id(mm, MGMTD_DS_CANDIDATE));
+	char *json = NULL;
+
+	lyd_print_mem(&json, candidate->dnode, LYD_JSON, LYD_PRINT_SIBLINGS | LYD_PRINT_WD_ALL);
+	return json;
+}
+
+/* An edit refused with a message that starts with want, the candidate unchanged */
+static bool refused(const char *line, const char *want)
+{
+	char *before = candidate_json(), *after, *out;
+	int ret = mdcli("exec", line);
+	bool ok;
+
+	out = output();
+	after = candidate_json();
+	ok = ret != CMD_SUCCESS && !strncmp(out, want, strlen(want)) && before && after &&
+	     !strcmp(before, after);
+	if (!ok)
+		printf("   \"%s\": result %d, output:\n%s---\n", line, ret, out);
+	free(before);
+	free(after);
+	XFREE(MTYPE_TMP, out);
+	return ok;
+}
+
+#define EDIT_ENTRY "edit create /frr-test-mixed:entry json "
+#define EDIT_RED   "edit create /frr-test-mixed:entry[name='red'] json "
+#define EDIT_SUB   "edit create /frr-test-mixed:entry[name='red']/sub json "
+
+static void edits(void)
+{
+	struct nb_config *candidate =
+		mgmt_ds_get_nb_config(mgmt_ds_get_ctx_by_id(mm, MGMTD_DS_CANDIDATE));
+
+	config(THREE);
+	/* a session of its own: mgmt_owner admits the edits of a session */
+	vty->mgmt_session_id = 1;
+	check("edit: enter the global mode", run("edit-config global", CMD_SUCCESS, NULL));
+
+	check("edit create: a list path without keys creates the entry of its payload",
+	      run(EDIT_ENTRY "{\"frr-test-mixed:entry\":[{\"name\":\"yellow\",\"label\":\"y\"}]}",
+		  CMD_SUCCESS, "") &&
+		      count(RLM_ENTRIES) == 4 &&
+		      !strcmp(yang_dnode_get_string(candidate->dnode, RLM_ENTRY("yellow") "/label"),
+			      "y"));
+	check("edit create: a key-only entry is created",
+	      run(EDIT_ENTRY "{\"frr-test-mixed:entry\":[{\"name\":\"white\"}]}", CMD_SUCCESS, "") &&
+		      count(RLM_ENTRY("white")) == 1);
+	check("edit create: an entry that exists is refused, nothing changes",
+	      refused(EDIT_ENTRY
+		      "{\"frr-test-mixed:entry\":[{\"name\":\"yellow\",\"label\":\"z\"}]}",
+		      "% Data already exists"));
+	check("edit create: a payload of another root is refused, nothing changes",
+	      refused(EDIT_ENTRY "{\"frr-test-md:cfg\":{\"a\":7}}",
+		      "% edit create of frr-test-mixed:entry takes one entry of it") &&
+		      refused(EDIT_ENTRY "{\"frr-test-mixed:misc\":{\"x\":9}}",
+			      "% edit create of frr-test-mixed:entry takes one entry of it"));
+	check("edit create: a payload with two entries is refused, nothing changes",
+	      refused(EDIT_ENTRY "{\"frr-test-mixed:entry\":[{\"name\":\"a\"},{\"name\":\"b\"}]}",
+		      "% edit create of frr-test-mixed:entry takes one entry of it"));
+	check("edit create: an entry beside another root is refused, nothing changes",
+	      refused(EDIT_ENTRY
+		      "{\"frr-test-mixed:entry\":[{\"name\":\"a\"}],\"frr-test-md:cfg\":{\"a\":7}}",
+		      "% edit create of frr-test-mixed:entry takes one entry of it"));
+	check("edit create: a payload that does not parse is refused, nothing changes",
+	      refused(EDIT_ENTRY "{\"frr-test-mixed:entry\":[{\"name\":\"a\",\"kind\":\"x\"}]}",
+		      "% "));
+	check("edit create: a nested list path without keys creates one entry below its parent",
+	      run(EDIT_SUB "{\"frr-test-mixed:sub\":[{\"id\":3,\"v\":30}]}", CMD_SUCCESS, "") &&
+		      count(RLM_ENTRY("red") "/sub") == 3 &&
+		      count(RLM_ENTRY("red") "/sub[id='3'][v='30']") == 1);
+	check("edit create: a nested payload of two entries is refused, nothing changes",
+	      refused(EDIT_SUB "{\"frr-test-mixed:sub\":[{\"id\":4},{\"id\":5}]}",
+		      "% edit create of frr-test-mixed:entry/sub takes one entry of it"));
+	check("edit create: a keyed path is the parent of the data, as before",
+	      run(EDIT_RED "{\"frr-test-mixed:sub\":[{\"id\":6}]}", CMD_SUCCESS, "") &&
+		      count(RLM_ENTRY("red") "/sub[id='6']") == 1);
+	check("edit: the classic container of the module is refused by its root",
+	      refused("edit create /frr-test-mixed:lib json {\"frr-test-mixed:item\":[{\"name\":\"j\"}]}",
+		      "% frr-test-mixed:lib is not model-driven, the legacy CLI configures it"));
+	check("edit: a root the module does not have is refused",
+	      refused("edit create /frr-test-mixed:nothing json {}",
+		      "% edit needs the xpath of a node below a model-driven root"));
+	check("edit: leave the global mode", run("quit-config", CMD_SUCCESS, NULL));
+	vty->mgmt_session_id = 0;
+}
+
 int main(int argc, char **argv)
 {
 	struct event_loop *master;
@@ -412,5 +509,6 @@ int main(int argc, char **argv)
 	refusals();
 	show_info();
 	reads();
+	edits();
 	return failed;
 }

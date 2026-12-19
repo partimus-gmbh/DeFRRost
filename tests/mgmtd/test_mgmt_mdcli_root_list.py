@@ -37,6 +37,20 @@ CASES = [
     "exact: several nodes are one copy of all of them with their parents",
     "exact: no node is nothing",
     "exact: the entries of a nested list come below their one parent",
+    "edit: enter the global mode",
+    "edit create: a list path without keys creates the entry of its payload",
+    "edit create: a key-only entry is created",
+    "edit create: an entry that exists is refused, nothing changes",
+    "edit create: a payload of another root is refused, nothing changes",
+    "edit create: a payload with two entries is refused, nothing changes",
+    "edit create: an entry beside another root is refused, nothing changes",
+    "edit create: a payload that does not parse is refused, nothing changes",
+    "edit create: a nested list path without keys creates one entry below its parent",
+    "edit create: a nested payload of two entries is refused, nothing changes",
+    "edit create: a keyed path is the parent of the data, as before",
+    "edit: the classic container of the module is refused by its root",
+    "edit: a root the module does not have is refused",
+    "edit: leave the global mode",
 ]
 
 for case in CASES:
