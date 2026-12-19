@@ -252,3 +252,32 @@ def test_vrf_list_edits_replace_each_entry_and_remove_the_rest():
         ("remove", "/frr-vrf:vrf[name='default']", None),
         ("remove", "/frr-vrf:vrf[name='A']", None),
     ]
+
+
+def raises(func, *args):
+    try:
+        func(*args)
+    except AssertionError:
+        return True
+    return False
+
+
+def test_no_document_goes_to_the_keyless_list_path():
+    entry = {"frr-vrf:vrf": [{"name": "A"}]}
+    both = {"frr-services:services": {"vpls": [{"name": "b"}]}, "frr-vrf:vrf": []}
+    for op, xpath, data in (
+        ("merge", "/frr-vrf:vrf", entry),
+        ("replace", "/frr-vrf:vrf", entry),
+        ("merge", "/frr-services:services", both),
+        ("replace", "/frr-services:services", both),
+    ):
+        assert raises(mgmt_edit._session, [(op, xpath, data)]), (op, xpath)
+        assert raises(mgmt_edit._native_edit, None, op, xpath, data), (op, xpath)
+    for edit in (
+        ("create", "/frr-vrf:vrf", entry),
+        ("merge", "/frr-vrf:vrf[name='A']", entry),
+        ("merge", "/frr-services:services", {"frr-services:services": {}}),
+        ("merge", "/", both),
+        ("remove", "/frr-vrf:vrf[name='A']", None),
+    ):
+        assert mgmt_edit._session([edit])[2].startswith("edit %s " % edit[0])
