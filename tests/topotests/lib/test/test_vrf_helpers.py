@@ -13,7 +13,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../../"))
 
 # pylint: disable=C0413
-from lib import bfd_config, evpn_route_targets, router_model
+from lib import bfd_config, evpn_route_targets, mgmt_edit, router_model
 
 
 class Recorder:
@@ -145,4 +145,57 @@ def test_route_targets_commit_merges_at_the_list_or_the_services(monkeypatch):
         ("merge", "/frr-vrf:vrf"),
         ("remove", bd.path() + "/route-target"),
         ("merge", "/frr-services:services"),
+    ]
+
+
+class Node:
+    "Answers show mgmt datastore-contents with the text of a datastore."
+
+    def __init__(self, text):
+        self.text = text
+        self.cmds = []
+
+    def vtysh_cmd(self, cmd):
+        self.cmds.append(cmd)
+        return self.text
+
+
+def test_vrf_entries_reads_the_root_list():
+    node = Node('{"frr-vrf:vrf": [{"name": "default"}, {"name": "RED"}]}')
+    assert mgmt_edit.vrf_entries(node) == [{"name": "default"}, {"name": "RED"}]
+    assert node.cmds == ["show mgmt datastore-contents running xpath /frr-vrf:vrf json"]
+    assert mgmt_edit.vrf_entry(node, "RED", "candidate") == {"name": "RED"}
+    assert node.cmds[-1] == (
+        "show mgmt datastore-contents candidate xpath /frr-vrf:vrf json"
+    )
+    assert mgmt_edit.vrf_entry(node, "BLUE") == {}
+    assert mgmt_edit.vrf_entries(Node("(null)")) == []
+
+
+def test_vrf_xpath():
+    assert mgmt_edit.vrf_xpath("RED") == "/frr-vrf:vrf[name='RED']"
+    assert mgmt_edit.vrf_xpath("default", "/frr-bgp:bgp") == (
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
+    )
+
+
+def test_vrf_list_edits_replace_each_entry_and_remove_the_rest():
+    old = [{"name": "default", "type": "underlay"}, {"name": "A"}]
+    new = [{"name": "default"}, {"name": "B", "linux-vrf": "b"}]
+    assert mgmt_edit.vrf_list_edits(old, new) == [
+        ("remove", "/frr-vrf:vrf[name='A']", None),
+        (
+            "replace",
+            "/frr-vrf:vrf[name='default']",
+            {"frr-vrf:vrf": [{"name": "default"}]},
+        ),
+        (
+            "replace",
+            "/frr-vrf:vrf[name='B']",
+            {"frr-vrf:vrf": [{"name": "B", "linux-vrf": "b"}]},
+        ),
+    ]
+    assert mgmt_edit.vrf_list_edits(old, []) == [
+        ("remove", "/frr-vrf:vrf[name='default']", None),
+        ("remove", "/frr-vrf:vrf[name='A']", None),
     ]
