@@ -31,7 +31,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_edits
 
 
 def build_topo(tgen):
@@ -449,27 +449,28 @@ def test_show_bgp_redistribute_json():
         exit
         """
     )
-    edit_ok(
+    edits_ok(
         r1,
-        "merge",
-        "/frr-vrf:vrf",
-        {
-            "frr-vrf:vrf": [
-                {
-                    "name": "default",
-                    "frr-bgp:bgp": {
-                        "address-family": {
-                            "ipv4-unicast": {
-                                "redistribute-ospf-instance": [
-                                    {"instance": 1, "metric": 100},
-                                    {"instance": 2, "metric": 200},
-                                ]
+        vrf_edits(
+            "merge",
+            {
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {
+                                    "redistribute-ospf-instance": [
+                                        {"instance": 1, "metric": 100},
+                                        {"instance": 2, "metric": 200},
+                                    ]
+                                }
                             }
-                        }
-                    },
-                }
-            ]
-        },
+                        },
+                    }
+                ]
+            },
+        ),
     )
 
     step("Verify JSON output shows both OSPF instances in array")

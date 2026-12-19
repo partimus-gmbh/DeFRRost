@@ -41,7 +41,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.frr_conf_yang import yang_section
-from lib.mgmt_edit import edit_ok, native_edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok, native_edit_ok, vrf_edits
 from lib.topolog import logger
 
 # Required to instantiate the topology builder class.
@@ -99,11 +99,9 @@ def setup_module(module):
 
 def bgp_merge(router, bgp):
     "Merge bgp into the default instance of router."
-    edit_ok(
+    edits_ok(
         router,
-        "merge",
-        "/frr-vrf:vrf",
-        {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]},
+        vrf_edits("merge", {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]}),
     )
 
 

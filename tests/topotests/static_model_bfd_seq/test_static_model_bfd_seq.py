@@ -28,7 +28,14 @@ import os
 import time
 
 import pytest
-from lib.mgmt_edit import datastore, edit_ok, edits_ok, vrf_entries, vrf_list_edits
+from lib.mgmt_edit import (
+    datastore,
+    edit_ok,
+    edits_ok,
+    vrf_edits,
+    vrf_entries,
+    vrf_list_edits,
+)
 from lib.topogen import Topogen
 from lib.topotest import run_and_expect
 
@@ -90,7 +97,7 @@ def set_routes(node, *routes, name="default", vrf=None):
     edits = []
     if datastore(node, "running", path):
         edits.append(("delete", path, None))
-    edits.append(("merge", VRF, routes_of(*routes, name=name, vrf=vrf)))
+    edits.extend(vrf_edits("merge", routes_of(*routes, name=name, vrf=vrf)))
     edits_ok(node, edits)
 
 

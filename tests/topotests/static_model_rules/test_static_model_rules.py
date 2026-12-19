@@ -23,6 +23,7 @@ from lib.mgmt_edit import (
     edit_ok,
     edits_ok,
     edits_refused,
+    vrf_edits,
     vrf_entries,
     vrf_list_edits,
 )
@@ -73,7 +74,7 @@ def refused(node, tree, message, profiles=None):
             BFD,
             {"frr-bfd:bfd": {"profile": [{"name": n} for n in profiles]}},
         )
-    edits_refused(node, [("merge", VRF, static(tree))], message, [VRF])
+    edits_refused(node, vrf_edits("merge", static(tree)), message, [VRF])
 
 
 def test_source_prefix_of_length_0(tgen):

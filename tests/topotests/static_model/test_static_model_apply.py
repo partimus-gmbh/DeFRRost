@@ -26,6 +26,7 @@ from lib.mgmt_edit import (
     edit_ok,
     edit_refused,
     edits_ok,
+    vrf_edits,
     vrf_entries,
     vrf_list_edits,
 )
@@ -90,7 +91,7 @@ def set_routes(node, *entries, name="default", vrf=None):
     edits = []
     if datastore(node, "running", path):
         edits.append(("delete", path, None))
-    edits.append(("merge", VRF, vrf_entry(name, routes(*entries), vrf)))
+    edits.extend(vrf_edits("merge", vrf_entry(name, routes(*entries), vrf)))
     edits_ok(node, edits)
 
 
@@ -181,7 +182,7 @@ def test_vrf_entry_name_only(tgen):
 
     vrfs = r1.run("ip -j link show type vrf").strip()
     rib_before = rib_all()
-    edit_ok(r1, "merge", VRF, vrf_entry("T9"))
+    edits_ok(r1, vrf_edits("merge", vrf_entry("T9")))
     # a commit after it that zebra and staticd act on: once its route is
     # in the RIB, whatever the vrf entry alone did has been done
     set_routes(r1, {"prefix": mark, "blackhole": {}})
@@ -539,35 +540,36 @@ def test_table_source_specific_multicast(tgen):
     route."""
     r1 = tgen.gears["r1"]
     clear(r1)
-    edit_ok(
+    edits_ok(
         r1,
-        "merge",
-        VRF,
-        vrf_entry(
-            "default",
-            {
-                "table": [
-                    {
-                        "id": 100,
-                        "route": [
-                            {
-                                "prefix": "10.22.0.0/16",
-                                "gateway": [{"address": "10.0.1.2"}],
-                            }
-                        ],
-                    }
-                ],
-                "source-specific-route": [
-                    {
-                        "prefix": "2001:db8:22::/48",
-                        "source-prefix": "2001:db8:23::/48",
-                        "gateway": [{"address": "2001:db8:1::2"}],
-                    }
-                ],
-                "multicast-route": [
-                    {"prefix": "10.24.0.0/16", "gateway": [{"address": "10.0.1.2"}]}
-                ],
-            },
+        vrf_edits(
+            "merge",
+            vrf_entry(
+                "default",
+                {
+                    "table": [
+                        {
+                            "id": 100,
+                            "route": [
+                                {
+                                    "prefix": "10.22.0.0/16",
+                                    "gateway": [{"address": "10.0.1.2"}],
+                                }
+                            ],
+                        }
+                    ],
+                    "source-specific-route": [
+                        {
+                            "prefix": "2001:db8:22::/48",
+                            "source-prefix": "2001:db8:23::/48",
+                            "gateway": [{"address": "2001:db8:1::2"}],
+                        }
+                    ],
+                    "multicast-route": [
+                        {"prefix": "10.24.0.0/16", "gateway": [{"address": "10.0.1.2"}]}
+                    ],
+                },
+            ),
         ),
     )
     expect("table 100", lambda: gateways(r1, "10.22.0.0/16", table=100), ["10.0.1.2"])
@@ -615,9 +617,8 @@ def test_vrfs_and_leaks(tgen):
     r1.run("ip link set r1-eth1 master red")
     try:
         edits = [
-            (
+            *vrf_edits(
                 "merge",
-                VRF,
                 vrf_entry(
                     "default",
                     routes(
@@ -629,9 +630,8 @@ def test_vrfs_and_leaks(tgen):
                     ),
                 ),
             ),
-            (
+            *vrf_edits(
                 "merge",
-                VRF,
                 vrf_entry(
                     "RED",
                     routes(
@@ -671,12 +671,15 @@ def test_vrfs_and_leaks(tgen):
         )
 
         # a VRF that comes after its routes
-        edit_ok(
+        edits_ok(
             r1,
-            "merge",
-            VRF,
-            vrf_entry(
-                "BLUE", routes({"prefix": "10.28.0.0/16", "blackhole": {}}), vrf="blue"
+            vrf_edits(
+                "merge",
+                vrf_entry(
+                    "BLUE",
+                    routes({"prefix": "10.28.0.0/16", "blackhole": {}}),
+                    vrf="blue",
+                ),
             ),
         )
         # zebra does not know blue yet: the route waits in staticd
@@ -690,7 +693,7 @@ def test_vrfs_and_leaks(tgen):
 
         # the VRF of a vrf entry changed: its routes move
         make_vrf(r1, "green", 30)
-        edit_ok(r1, "merge", VRF, vrf_entry("BLUE", vrf="green"))
+        edits_ok(r1, vrf_edits("merge", vrf_entry("BLUE", vrf="green")))
         expect(
             "moved to green",
             lambda: kernel_type(r1, "10.28.0.0/16", table=30),

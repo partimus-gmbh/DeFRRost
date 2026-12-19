@@ -44,7 +44,7 @@ from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.md_cli import md_ok
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_edits
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -95,18 +95,19 @@ def bfd_timers(router, address, multiplier, rx, tx, profile=None):
     }
     if profile:
         bfd["profile"] = profile
-    edit_ok(
+    edits_ok(
         router,
-        "merge",
-        "/frr-vrf:vrf",
-        {
-            "frr-vrf:vrf": [
-                {
-                    "name": "default",
-                    "frr-bgp:bgp": {"neighbor": [{"address": address, "bfd": bfd}]},
-                }
-            ]
-        },
+        vrf_edits(
+            "merge",
+            {
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {"neighbor": [{"address": address, "bfd": bfd}]},
+                    }
+                ]
+            },
+        ),
     )
 
 
@@ -315,18 +316,19 @@ def test_staticd_leaves_bgp_s_settings_run():
 
 def bgp_bfd(bfd):
     "Merge bfd into r1's BFD settings of its BGP neighbor r2."
-    edit_ok(
+    edits_ok(
         get_topogen().gears["r1"],
-        "merge",
-        "/frr-vrf:vrf",
-        {
-            "frr-vrf:vrf": [
-                {
-                    "name": "default",
-                    "frr-bgp:bgp": {"neighbor": [{"address": R2, "bfd": bfd}]},
-                }
-            ]
-        },
+        vrf_edits(
+            "merge",
+            {
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {"neighbor": [{"address": R2, "bfd": bfd}]},
+                    }
+                ]
+            },
+        ),
     )
 
 

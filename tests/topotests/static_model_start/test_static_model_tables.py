@@ -17,7 +17,7 @@ import time
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import edit_ok, edits_ok, vrf_entries, vrf_list_edits
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_edits, vrf_entries, vrf_list_edits
 from lib.static_model import rib_static, static_reasons
 from lib.topogen import Topogen
 
@@ -150,7 +150,7 @@ def put_two_vrfs(node, prefix):
             },
         ]
     }
-    edits_ok(node, [("replace", "/frr-vrf:vrf", tree)])
+    edits_ok(node, vrf_edits("replace", tree))
 
 
 def stays(what, func, want, seconds=3):

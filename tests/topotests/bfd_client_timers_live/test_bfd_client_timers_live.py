@@ -34,7 +34,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_edits
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd]
 
@@ -131,29 +131,30 @@ def bgp_stays(before):
 
 def change(multiplier, rx, tx):
     "r1's timers for r2, one edit on the live session."
-    edit_ok(
+    edits_ok(
         get_topogen().gears["r1"],
-        "merge",
-        "/frr-vrf:vrf",
-        {
-            "frr-vrf:vrf": [
-                {
-                    "name": "default",
-                    "frr-bgp:bgp": {
-                        "neighbor": [
-                            {
-                                "address": R2,
-                                "bfd": {
-                                    "detect-multiplier": multiplier,
-                                    "receive-interval": rx,
-                                    "transmit-interval": tx,
-                                },
-                            }
-                        ]
-                    },
-                }
-            ]
-        },
+        vrf_edits(
+            "merge",
+            {
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": R2,
+                                    "bfd": {
+                                        "detect-multiplier": multiplier,
+                                        "receive-interval": rx,
+                                        "transmit-interval": tx,
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            },
+        ),
     )
 
 

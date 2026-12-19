@@ -417,7 +417,7 @@ def bgp_merge(rname, name, bgp):
     "The edit merging bgp into rname's instance name."
     return (
         "merge",
-        "/frr-vrf:vrf",
+        "/frr-vrf:vrf[name='%s']" % name,
         {"frr-vrf:vrf": [{"name": name, "frr-bgp:bgp": bgp}]},
     )
 

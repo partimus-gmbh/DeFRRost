@@ -28,6 +28,7 @@ from lib.mgmt_edit import (
     edit_refused,
     edits_ok,
     edits_refused,
+    vrf_edits,
     vrf_entries,
     vrf_list_edits,
 )
@@ -109,16 +110,14 @@ def test_blackhole_beside_forwarding_refused(tgen, blackhole, gateway, shared):
         "blackhole": blackhole,
         "gateway": [dict(address="10.0.1.2", **gateway)],
     }
-    edit_refused(
+    edits_refused(
         r1,
-        "merge",
-        VRF,
-        vrf_entry("default", [route]),
+        vrf_edits("merge", vrf_entry("default", [route])),
         "the blackhole and a next hop that forwards share " + shared,
-        VRF,
+        [VRF],
     )
     route["blackhole"] = {"distance": 250}
-    edit_ok(r1, "merge", VRF, vrf_entry("default", [route]))
+    edits_ok(r1, vrf_edits("merge", vrf_entry("default", [route])))
     clear(r1)
 
 
@@ -128,20 +127,20 @@ def test_ecmp_over_zebra_refused(tgen):
     r1 = tgen.gears["r1"]
     clear(r1)
     gws = [{"address": "10.0.1.%d" % n} for n in (2, 3, 4)]
-    edit_refused(
+    edits_refused(
         r1,
-        "merge",
-        VRF,
-        vrf_entry("default", [{"prefix": "10.0.0.0/8", "gateway": gws}]),
+        vrf_edits(
+            "merge", vrf_entry("default", [{"prefix": "10.0.0.0/8", "gateway": gws}])
+        ),
         "3 next hops share distance 1 and metric 0, zebra takes 2 in one route",
-        VRF,
+        [VRF],
     )
     gws[2]["distance"] = 2
-    edit_ok(
+    edits_ok(
         r1,
-        "merge",
-        VRF,
-        vrf_entry("default", [{"prefix": "10.0.0.0/8", "gateway": gws}]),
+        vrf_edits(
+            "merge", vrf_entry("default", [{"prefix": "10.0.0.0/8", "gateway": gws}])
+        ),
     )
     clear(r1)
 
@@ -167,13 +166,11 @@ def test_encap_source_refused(tgen, source, shown):
             }
         ],
     }
-    edit_refused(
+    edits_refused(
         r1,
-        "merge",
-        VRF,
-        vrf_entry("default", [route]),
+        vrf_edits("merge", vrf_entry("default", [route])),
         "the outer source of SRv6 is a unicast address other than ::1, not " + shown,
-        VRF,
+        [VRF],
     )
 
 
@@ -212,21 +209,21 @@ def test_bfd_profile_must_exist(tgen):
     With the profile in the same commit it is taken."""
     r1 = tgen.gears["r1"]
     bfd_clear(r1)
-    edit_refused(
+    edits_refused(
         r1,
-        "merge",
-        VRF,
-        vrf_entry("default", [monitored("10.0.0.0/8", "10.0.1.2", profile="P")]),
+        vrf_edits(
+            "merge",
+            vrf_entry("default", [monitored("10.0.0.0/8", "10.0.1.2", profile="P")]),
+        ),
         'Invalid leafref value "P"',
-        VRF,
+        [VRF],
     )
     edits_ok(
         r1,
         [
             ("merge", BFD, profiles("P")),
-            (
+            *vrf_edits(
                 "merge",
-                VRF,
                 vrf_entry(
                     "default", [monitored("10.0.0.0/8", "10.0.1.2", profile="P")]
                 ),
@@ -243,11 +240,12 @@ def test_bfd_profile_in_use_not_deleted(tgen):
     r1 = tgen.gears["r1"]
     bfd_clear(r1)
     edit_ok(r1, "merge", BFD, profiles("P", "Q"))
-    edit_ok(
+    edits_ok(
         r1,
-        "merge",
-        VRF,
-        vrf_entry("default", [monitored("10.0.0.0/8", "10.0.1.2", profile="P")]),
+        vrf_edits(
+            "merge",
+            vrf_entry("default", [monitored("10.0.0.0/8", "10.0.1.2", profile="P")]),
+        ),
     )
     # across two commits
     edit_refused(
@@ -262,9 +260,8 @@ def test_bfd_profile_in_use_not_deleted(tgen):
     edits_refused(
         r1,
         [
-            (
+            *vrf_edits(
                 "merge",
-                VRF,
                 vrf_entry(
                     "default", [monitored("10.9.0.0/16", "10.0.1.2", profile="Q")]
                 ),
@@ -300,9 +297,8 @@ def test_bfd_profile_with_a_key_chain(tgen):
         r1,
         [
             ("merge", BFD, profiles("P", authentication={"key-chain": "KC"})),
-            (
+            *vrf_edits(
                 "merge",
-                VRF,
                 vrf_entry(
                     "default", [monitored("10.0.0.0/8", "10.0.1.2", profile="P")]
                 ),
@@ -324,13 +320,13 @@ def test_bfd_on_gateways_only(tgen, kind, next_hop):
     "BFD on an interface or a blackhole is not in the schema."
     r1 = tgen.gears["r1"]
     bfd_clear(r1)
-    edit_refused(
+    edits_refused(
         r1,
-        "merge",
-        VRF,
-        vrf_entry("default", [dict(prefix="10.0.0.0/8", **next_hop)]),
+        vrf_edits(
+            "merge", vrf_entry("default", [dict(prefix="10.0.0.0/8", **next_hop)])
+        ),
         'Node "bfd" not found as a child of "%s" node' % kind,
-        VRF,
+        [VRF],
     )
 
 

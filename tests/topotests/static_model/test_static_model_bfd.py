@@ -42,6 +42,7 @@ from lib.mgmt_edit import (
     edit_ok,
     edits_ok,
     edits_refused,
+    vrf_edits,
     vrf_entries,
     vrf_list_edits,
 )
@@ -111,7 +112,7 @@ def set_routes(node, *routes, name="default", vrf=None):
     edits = []
     if datastore(node, "running", path):
         edits.append(("delete", path, None))
-    edits.append(("merge", VRF, routes_of(*routes, name=name, vrf=vrf)))
+    edits.extend(vrf_edits("merge", routes_of(*routes, name=name, vrf=vrf)))
     edits_ok(node, edits)
 
 
@@ -551,7 +552,7 @@ def test_single_hop_entry_beside_a_monitored_gateway(tgen):
             }
         ]
     }
-    edit_ok(r1, "merge", VRF, entry)
+    edits_ok(r1, vrf_edits("merge", entry))
     logger.info("sessions to %s with the entry: %s", GW, sessions_to(r1, GW))
     monitoring_works(tgen, P1, GW)
     edit_ok(
@@ -582,13 +583,10 @@ def test_one_session_two_settings_in_one_commit(tgen):
     set_profiles(r1, P={"detect-multiplier": 4}, Q={"detect-multiplier": 6})
     edits_refused(
         r1,
-        [
-            (
-                "merge",
-                VRF,
-                routes_of(via(P1, GW, {"profile": "P"}), via(P3, GW, {"profile": "Q"})),
-            )
-        ],
+        vrf_edits(
+            "merge",
+            routes_of(via(P1, GW, {"profile": "P"}), via(P3, GW, {"profile": "Q"})),
+        ),
         ONE_SESSION,
         [VRF],
         lambda: sessions_to(r1, GW) == [],
@@ -608,7 +606,7 @@ def test_one_session_second_route_later(tgen):
     expect_installed(r1, P1, [GW])
     edits_refused(
         r1,
-        [("merge", VRF, routes_of(via(P3, GW, {"profile": "Q"})))],
+        vrf_edits("merge", routes_of(via(P3, GW, {"profile": "Q"}))),
         ONE_SESSION,
         [VRF],
         same_session(r1, first, 4),
@@ -630,7 +628,7 @@ def test_one_session_setting_changed_away(tgen):
     for bfd in ({"profile": "Q"}, {"profile": "P", "source-address": "10.0.1.1"}):
         edits_refused(
             r1,
-            [("merge", VRF, routes_of(via(P3, GW, bfd)))],
+            vrf_edits("merge", routes_of(via(P3, GW, bfd))),
             ONE_SESSION,
             [VRF],
             same_session(r1, first, 4),
@@ -667,7 +665,7 @@ def test_one_session_leak_from_another_vrf(tgen):
     leak = routes_of(via(P3, GW, {"profile": "Q"}, vrf="default"), name="T1", vrf="t1")
     edits_refused(
         r1,
-        [("merge", VRF, leak)],
+        vrf_edits("merge", leak),
         ONE_SESSION,
         [VRF],
         same_session(r1, first, 4),
