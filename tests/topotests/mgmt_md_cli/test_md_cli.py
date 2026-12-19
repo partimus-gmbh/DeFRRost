@@ -597,7 +597,7 @@ def test_switch_from_md_cli(tgen):
     )
     assert "yang-config json" in out, out
     assert "Now in the legacy CLI" in out, out
-    assert "Model-driven modules are read-only here" in out, out
+    assert "Model-driven top-level nodes are read-only here" in out, out
     assert "FRRouting" in out, out
     assert out.count('/configure vrf "T10"') == 2, out
 
