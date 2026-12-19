@@ -27,10 +27,10 @@
 #include "tests/bgpd/test_bgp_cli_probe.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
-/* The BGP of l3vpn default with AS 65001 and body. */
+/* The BGP of vrf default with AS 65001 and body. */
 #define BGP(body)                                                                                 \
-	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"          \
-	"\"autonomous-system\":65001" body "}}]}}"
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"           \
+	"\"autonomous-system\":65001" body "}}]}"
 
 static struct bgp *bgp;
 

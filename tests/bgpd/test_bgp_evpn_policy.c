@@ -13,9 +13,9 @@
  *
  * The stand-ins: test_bgp_evpn_policy.h.
  *
- * The fixture, made by a commit: the domain dc with VXLAN, l3vpn default
+ * The fixture, made by a commit: the domain dc with VXLAN, vrf default
  * with BGP 65001 and router-id 10.0.0.1, its bridge domain bd100 with VNI
- * 100 in dc; the l3vpn RED with BGP and the IP-VRF of L3VNI 4000 in dc
+ * 100 in dc; the vrf RED with BGP and the IP-VRF of L3VNI 4000 in dc
  * (its VRF does not exist). Every commit writes the whole tree: the
  * settings of VNI 100, of the domain and of RED's IP-VRF as the case last
  * set them. A case that needs a live VNI sets EVPN_BD_FLAG_LIVE by hand and
@@ -252,13 +252,15 @@ static bool tree_commit(void)
 	static char text[4096];
 
 	snprintfrr(text, sizeof(text),
-		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":"
-		   "{\"vxlan\":{}},\"evpn\":{%s}}],"
-		   "\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,"
-		   "\"router-id\":\"10.0.0.1\"},\"vpls\":[{\"name\":\"bd100\",\"domain\":"
+		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":"
+		   "\"default\",\"transport\":{\"vxlan\":{}},\"evpn\":{%s}}],"
+		   "\"vpls\":[{\"name\":\"bd100\",\"domain\":"
 		   "[{\"name\":\"dc\",\"evpn\":{\"vni\":100%s}}]}]},"
-		   "{\"name\":\"RED\",\"vrf\":\"RED\",\"frr-bgp:bgp\":{\"autonomous-system\":65001},"
-		   "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4000%s}}]}]}}",
+		   "\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
+		   "\"autonomous-system\":65001,\"router-id\":\"10.0.0.1\"}},{"
+		   "\"name\":\"RED\",\"linux-vrf\":\"RED\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"
+		   "\"autonomous-system\":65001},\"frr-services:l3vpn\":{\"domain\":[{"
+		   "\"name\":\"dc\",\"evpn\":{\"l3vni\":4000%s}}]}}]}",
 		   domain_evpn[0] ? domain_evpn + 1 : "", vni_evpn, red_evpn);
 	if (model_committed(text))
 		return true;

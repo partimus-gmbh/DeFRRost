@@ -3,7 +3,7 @@
  * A bridge domain of a model bgpd waits for the RD index it claims
  * (bgpd/bgp_model_evpn.c, bgpd/bgp_rd_index.c), driven through the passes
  * of one commit as bgp_model.c runs them, on trees of the real schema, with
- * l3vpn default 65001 and no zebra:
+ * vrf default 65001 and no zebra:
  * - bd200 has the configured RD 10.0.0.2:k while the router-id is
  *   10.0.0.1: it claims nothing, and the commit reserves nothing for it;
  *   an ES fragment holds k;
@@ -29,7 +29,7 @@
  * router-id changes in it. Each commit below changes the router-id and an
  * RD of the form router-id:k, k the lowest index an allocation gives; a
  * dynamic holder (an ES fragment, a model instance takes none) allocates
- * an index after the router-id of l3vpn default is set, then the EVPN
+ * an index after the router-id of vrf default is set, then the EVPN
  * objects claim. The holder gets another index and the object holds k, as
  * a bgpd started with the final tree would have it:
  * - a new bridge domain bd300 with the RD of the new router-id;
@@ -145,7 +145,7 @@ static void check(const char *name, bool ok)
 
 /*
  * One commit of the tree with bd100 (rd auto-index 10) and bd200 with the
- * configured RD 10.0.0.2:index. The tree writes no router-id: l3vpn default
+ * configured RD 10.0.0.2:index. The tree writes no router-id: vrf default
  * runs with the one the program sets (as zebra gives one).
  */
 static void commit(unsigned int index)
@@ -154,14 +154,14 @@ static void commit(unsigned int index)
 	struct lyd_node *dnode = NULL;
 
 	snprintfrr(json, sizeof(json),
-		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}],"
-		   "\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001}},"
-		   "{\"name\":\"RED\",\"vpls\":["
-		   "{\"name\":\"bd100\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100,"
+		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}],"
+		   "\"vpls\":["
+		   "{\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100,"
 		   "\"rd\":{\"auto-index\":10}}}]},"
-		   "{\"name\":\"bd200\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":200,"
+		   "{\"name\":\"bd200\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":200,"
 		   "\"rd\":{\"ipv4\":{\"administrator\":\"10.0.0.2\",\"assigned-number\":%u}}}}]}"
-		   "]}]}}",
+		   "]},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\","
+		   "\"frr-bgp:bgp\":{\"autonomous-system\":65001}},{\"name\":\"RED\",\"type\":\"tenant\"}]}",
 		   index);
 	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,
 			       LYD_VALIDATE_NO_STATE, &dnode)) {
@@ -288,15 +288,16 @@ static uint16_t lowest_free(void)
 }
 
 /*
- * One commit of the tree of commit() (bd200 with 10.0.0.2:30) and extra,
+ * One commit of the tree of commit() (bd200 with 10.0.0.2:30), the bridge
+ * domains extra and red as the rest of the entry of RED,
  * which writes the router-id router_id (NULL: none), in the order
- * bgp_model.c runs one: the reservations, pass R, the router-id of l3vpn
+ * bgp_model.c runs one: the reservations, pass R, the router-id of vrf entry
  * default, a dynamic holder (a test holder, its index in *dynamic), the
  * EVPN objects. Whether index was reserved right after the
  * reservations of the commit's start.
  */
-static bool commit_router_id(const char *router_id, const char *extra, uint16_t index,
-			     uint16_t *dynamic, void *instance)
+static bool commit_router_id(const char *router_id, const char *extra, const char *red,
+			     uint16_t index, uint16_t *dynamic, void *instance)
 {
 	char json[2048];
 	struct lyd_node *dnode = NULL;
@@ -304,16 +305,18 @@ static bool commit_router_id(const char *router_id, const char *extra, uint16_t 
 	bool reserved;
 
 	snprintfrr(json, sizeof(json),
-		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}],"
-		   "\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001%s%s%s}},"
-		   "{\"name\":\"RED\",\"vpls\":["
-		   "{\"name\":\"bd100\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100,"
+		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}],"
+		   "\"vpls\":["
+		   "{\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100,"
 		   "\"rd\":{\"auto-index\":10}}}]},"
-		   "{\"name\":\"bd200\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":200,"
+		   "{\"name\":\"bd200\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":200,"
 		   "\"rd\":{\"ipv4\":{\"administrator\":\"10.0.0.2\",\"assigned-number\":30}}}}]}"
-		   "%s]}]}}",
-		   router_id ? ",\"router-id\":\"" : "", router_id ? router_id : "",
-		   router_id ? "\"" : "", extra);
+		   "%s]},\"frr-vrf:vrf\":[{"
+		   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
+		   "\"autonomous-system\":65001%s%s%s}},{"
+		   "\"name\":\"RED\",\"type\":\"tenant\"%s}]}",
+		   extra, router_id ? ",\"router-id\":\"" : "", router_id ? router_id : "",
+		   router_id ? "\"" : "", red);
 	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,
 			       LYD_VALIDATE_NO_STATE, &dnode)) {
 		printf("cannot parse %s: %s\n", json, ly_last_errmsg());
@@ -364,19 +367,19 @@ static void router_id_commit_cases(void)
 
 	k = lowest_free();
 	snprintfrr(extra, sizeof(extra),
-		   ",{\"name\":\"bd300\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":300,"
+		   ",{\"name\":\"bd300\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":300,"
 		   "\"rd\":{\"ipv4\":{\"administrator\":\"10.0.0.4\",\"assigned-number\":%u}}}}]}",
 		   k);
-	reserved = commit_router_id("10.0.0.4", extra, k, &d1, &inst1);
+	reserved = commit_router_id("10.0.0.4", extra, "", k, &d1, &inst1);
 	check("a new bridge domain with the RD of the commit's router-id keeps its index",
 	      reserved && instance_beside(k, d1) && reason_is(300, "none", "", "") &&
 		      held_by_tree(k) && bgp_rd_index_reserved(k));
 
 	snprintfrr(extra, sizeof(extra),
-		   ",{\"name\":\"bd300\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":300,"
+		   ",{\"name\":\"bd300\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":300,"
 		   "\"rd\":{\"ipv4\":{\"administrator\":\"10.0.0.5\",\"assigned-number\":%u}}}}]}",
 		   k);
-	reserved = commit_router_id("10.0.0.5", extra, k, &d2, &inst2);
+	reserved = commit_router_id("10.0.0.5", extra, "", k, &d2, &inst2);
 	check("an RD edited onto the commit's router-id keeps its index",
 	      reserved && instance_beside(k, d2) && reason_is(300, "none", "", "") &&
 		      held_by_tree(k));
@@ -387,10 +390,10 @@ static void router_id_commit_cases(void)
 	commit(30);
 	k = lowest_free();
 	snprintfrr(extra, sizeof(extra),
-		   "],\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4000,"
-		   "\"rd\":{\"ipv4\":{\"administrator\":\"10.0.0.6\",\"assigned-number\":%u}}}}",
+		   ",\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4000,"
+		   "\"rd\":{\"ipv4\":{\"administrator\":\"10.0.0.6\",\"assigned-number\":%u}}}}]}",
 		   k);
-	reserved = commit_router_id("10.0.0.6", extra, k, &d3, &inst3);
+	reserved = commit_router_id("10.0.0.6", "", extra, k, &d3, &inst3);
 	check("a new IP-VRF with the RD of the commit's router-id keeps its index",
 	      reserved && instance_beside(k, d3) && held_by_ipvrf(k));
 	bgp_rd_index_release(d3, &inst3);
@@ -400,10 +403,10 @@ static void router_id_commit_cases(void)
 	base->router_id_zebra = zebra_id;
 	k = lowest_free();
 	snprintfrr(extra, sizeof(extra),
-		   ",{\"name\":\"bd300\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":300,"
+		   ",{\"name\":\"bd300\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":300,"
 		   "\"rd\":{\"ipv4\":{\"administrator\":\"10.0.0.7\",\"assigned-number\":%u}}}}]}",
 		   k);
-	reserved = commit_router_id(NULL, extra, k, &d4, &inst4);
+	reserved = commit_router_id(NULL, extra, "", k, &d4, &inst4);
 	snprintfrr(rd, sizeof(rd), "10.0.0.7:%u", k);
 	if (!reserved)
 		printf("%s not reserved at the start of the commit\n", rd);
@@ -475,10 +478,13 @@ static void run_aside(void)
 static void commit_ipvrf(void)
 {
 	const char *json =
-		"{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}],"
-		"\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001}},"
-		"{\"name\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{"
-		"\"l3vni\":4000,\"rd\":{\"auto-index\":40}}}]}]}}";
+		"{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}]},"
+		"\"frr-vrf:vrf\":[{"
+		"\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
+		"\"autonomous-system\":65001}},{"
+		"\"name\":\"RED\",\"type\":\"tenant\",\"frr-services:l3vpn\":{\"domain\":[{"
+		"\"name\":\"dc\",\"evpn\":{"
+		"\"l3vni\":4000,\"rd\":{\"auto-index\":40}}}]}}]}";
 	struct lyd_node *dnode = NULL;
 
 	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,

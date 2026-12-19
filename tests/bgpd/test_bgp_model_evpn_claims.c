@@ -3,7 +3,7 @@
  * The RD index claims of the bridge domain objects of a model bgpd
  * (bgpd/bgp_model_evpn.c), driven through the passes of one commit as
  * bgp_model.c runs them (reserve, release, apply, requests) on trees of the
- * real schema, with l3vpn default 65001 and router-id 10.0.0.1 and no
+ * real schema, with vrf default 65001 and router-id 10.0.0.1 and no
  * zebra:
  * - two bridge domains swap their rd auto-index in one commit: both claims
  *   hold, each VNI derives its RD from the other's old index;
@@ -104,26 +104,47 @@ static void check(const char *name, bool ok)
  * One commit of the tree with bd100 and bd200, whose rd containers are
  * rd100 and rd200 (AUTO_RD or IPV4_RD formatted).
  */
+static void commit_json(const char *json);
+
 static void commit_rds(const char *rd100, const char *rd200)
 {
 	char json[1024];
-	struct lyd_node *dnode = NULL;
 
 	snprintfrr(json, sizeof(json),
-		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}],"
-		   "\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,"
-		   "\"router-id\":\"10.0.0.1\"}},{\"name\":\"RED\",\"vpls\":["
-		   "{\"name\":\"bd100\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100,%s}}]},"
-		   "{\"name\":\"bd200\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":200,%s}}]}"
-		   "]}]}}",
+		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}],"
+		   "\"vpls\":["
+		   "{\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100,%s}}]},"
+		   "{\"name\":\"bd200\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":200,%s}}]}"
+		   "]},\"frr-vrf:vrf\":[{"
+		   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
+		   "\"autonomous-system\":65001,\"router-id\":\"10.0.0.1\"}},{"
+		   "\"name\":\"RED\",\"type\":\"tenant\"}]}",
 		   rd100, rd200);
+	commit_json(json);
+}
+
+/* The tree of json, NULL (and the run failed) where libyang refuses it. */
+static struct lyd_node *parsed(const char *json)
+{
+	struct lyd_node *dnode = NULL;
+
 	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,
 			       LYD_VALIDATE_NO_STATE, &dnode)) {
 		printf("cannot parse %s: %s\n", json, ly_last_errmsg());
 		failed = 1;
 		lyd_free_all(dnode);
-		return;
+		return NULL;
 	}
+	return dnode;
+}
+
+/* One commit of the tree of json, through the passes bgp_model.c runs. */
+static void commit_json(const char *json)
+{
+	struct lyd_node *dnode = parsed(json);
+
+	if (!dnode)
+		return;
 	bgp_model_evpn_reserve(dnode);
 	bgp_model_evpn_release(dnode);
 	bgp_model_evpn_apply(dnode);
@@ -286,12 +307,12 @@ static void configured_rd_cases(void)
 	commit_auto_ipv4(300, 300);
 	check("one commit, the configured RD on the higher VNI: the automatic RD holds the index",
 	      vni_is(100, 300, "none") && configured_is(200, "RD conflict") &&
-		      conflict_is(200, "10.0.0.1:300", "l3vpn RED vpls bd100"));
+		      conflict_is(200, "10.0.0.1:300", "vpls bd100"));
 
 	commit_ipv4_auto(300, 300);
 	check("one commit, the configured RD on the lower VNI: the automatic RD holds the index",
 	      vni_is(200, 300, "none") && configured_is(100, "RD conflict") &&
-		      conflict_is(100, "10.0.0.1:300", "l3vpn RED vpls bd200"));
+		      conflict_is(100, "10.0.0.1:300", "vpls bd200"));
 
 	commit_ipv4_auto(300, 20);
 	check("a configured RD alone holds the index of its RD",
@@ -300,7 +321,7 @@ static void configured_rd_cases(void)
 	commit_ipv4_auto(300, 300);
 	check("an automatic RD takes its index from the configured RD that held it",
 	      vni_is(200, 300, "none") && configured_is(100, "RD conflict") &&
-		      conflict_is(100, "10.0.0.1:300", "l3vpn RED vpls bd200"));
+		      conflict_is(100, "10.0.0.1:300", "vpls bd200"));
 
 	commit_ipv4_auto(300, 20);
 	check("the automatic RD moves on: the configured RD holds the index again",

@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * What a model bgpd refuses of a candidate that ends the default instance
- * (the BGP of l3vpn default), on trees of the real schema, with a default
+ * (the BGP of vrf default), on trees of the real schema, with a default
  * instance of AS 65001 that holds the L3VNI 4000 of the IP-VRF of
- * l3vpn default, as while that IP-VRF is published:
- * - the BGP and the IP-VRF of l3vpn default removed in one commit, its
+ * vrf default, as while that IP-VRF is published:
+ * - the BGP and the IP-VRF of vrf default removed in one commit, its
  *   bridge domain kept: taken. The apply unpublishes every IP-VRF before
  *   the default instance ends, so the L3VNI the instance holds before the
  *   commit refuses nothing;
- * - the AS of l3vpn default changed: refused, the default instance stays.
+ * - the AS of vrf default changed: refused, the default instance stays.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -51,19 +51,19 @@ static void check(const char *name, bool ok)
 		failed = 1;
 }
 
-/* the domain dc and the l3vpn entries l3vpns */
-#define SVC(l3vpns)                                                                                \
-	"{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}]," \
-	"\"l3vpn\":[" l3vpns "]}}"
-/* the BGP of l3vpn default with the AS as */
+/* the domain dc over vrf default with the bridge domains vpls, and the vrf entries vrfs */
+#define SVC(vpls, vrfs)                                                                           \
+	"{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\","  \
+	"\"transport\":{\"vxlan\":{}}}]" vpls "},\"frr-vrf:vrf\":[" vrfs "]}"
+/* the BGP of vrf default with the AS as */
 #define BGP(as) ",\"frr-bgp:bgp\":{\"autonomous-system\":" as "}"
-/* the IP-VRF of l3vpn default in dc with the L3VNI 4000 */
-#define IPVRF ",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4000}}]"
+/* the IP-VRF of vrf default in dc with the L3VNI 4000 */
+#define IPVRF ",\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4000}}]}"
 /* the bridge domain bd100 in dc */
 #define BD100                                                                                     \
 	",\"vpls\":[{\"name\":\"bd100\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]"
-/* l3vpn default with body */
-#define DEFAULT(body) "{\"name\":\"default\"" body "}"
+/* vrf default, the underlay and a tenant, with body */
+#define DEFAULT(body) "{\"name\":\"default\",\"type\":\"shared\"" body "}"
 
 /* The tree of json with implicit defaults, NULL where libyang refuses it. */
 static struct lyd_node *parsed(const char *json)
@@ -107,26 +107,26 @@ static int validated(const char *old, const char *new, char *errmsg, size_t size
 	return ret;
 }
 
-#define RUNNING SVC(DEFAULT(BGP("65001") IPVRF BD100))
+#define RUNNING SVC(BD100, DEFAULT(BGP("65001") IPVRF))
 
 static void end_cases(void)
 {
 	char errmsg[1024];
 	int ret;
 
-	ret = validated(RUNNING, SVC(DEFAULT(BD100)), errmsg, sizeof(errmsg));
+	ret = validated(RUNNING, SVC(BD100, DEFAULT("")), errmsg, sizeof(errmsg));
 	if (ret != NB_OK)
 		printf("refused: %s\n", errmsg);
-	check("the BGP and the IP-VRF of l3vpn default end in one commit while the L3VNI is held",
+	check("the BGP and the IP-VRF of vrf default end in one commit while the L3VNI is held",
 	      ret == NB_OK);
 
-	ret = validated(RUNNING, SVC(DEFAULT(BGP("65002") IPVRF BD100)), errmsg, sizeof(errmsg));
+	ret = validated(RUNNING, SVC(BD100, DEFAULT(BGP("65002") IPVRF)), errmsg, sizeof(errmsg));
 	if (ret != NB_ERR_VALIDATION)
 		printf("got %d: '%s'\n", ret, errmsg);
-	check("the AS of l3vpn default changed while the instance runs is refused",
+	check("the AS of vrf default changed while the instance runs is refused",
 	      ret == NB_ERR_VALIDATION &&
 		      !strcmp(errmsg,
-			      "l3vpn default: its BGP runs with AS 65001: remove it before giving it AS 65002"));
+			      "vrf default: its BGP runs with AS 65001: remove it before giving it AS 65002"));
 }
 
 int main(int argc, char **argv)
