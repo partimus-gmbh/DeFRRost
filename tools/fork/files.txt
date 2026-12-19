@@ -259,6 +259,7 @@ tests/bgpd/test_bgp_model_policy_refs.c
 tests/bgpd/test_bgp_model_process.c
 tests/bgpd/test_bgp_model_process.h
 tests/bgpd/test_bgp_model_rpki_rules.c
+tests/bgpd/test_bgp_model_tables.c
 tests/bgpd/test_bgp_model_vpn_rules.c
 tests/bgpd/test_bgp_neighbor_cfg_rules.c
 tests/bgpd/test_bgp_neighbor_cfg_rules.h
