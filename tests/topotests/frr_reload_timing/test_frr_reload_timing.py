@@ -75,9 +75,8 @@ def _build_static_routes_conf(n_routes):
 
 
 def _static_routes(router):
-    "The number of static routes of l3vpn default that mgmtd runs."
-    services = static_model.running(router)
-    for entry in services.get("l3vpn", []):
+    "The number of static routes of vrf entry default that mgmtd runs."
+    for entry in static_model.running(router).get(static_model.VRF_LIST, []):
         if entry["name"] == "default":
             return len(entry.get(static_model.tool.TOP, {}).get("route", []))
     return 0

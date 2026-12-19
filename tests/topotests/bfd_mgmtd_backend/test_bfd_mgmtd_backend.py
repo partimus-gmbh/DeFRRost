@@ -441,8 +441,7 @@ def test_validated_first_configuration_leaves_no_mark(tgen):
 
     def with_entry(tree):
         default_bfd(tree)["single-hop"].append(entry)
-        services = tree.get(static_model.VRF, {})
-        tree[static_model.VRF] = static_model.changed(services, [route])
+        tree.update(static_model.changed(tree, [route]))
 
     with frr_conf_with(r1, [], with_entry):
         r1.net.killRouterDaemons(["mgmtd"])
