@@ -19,6 +19,9 @@ module frr-router {
   import frr-services {
     prefix frr-svc;
   }
+  import frr-vrf {
+    prefix frr-vrf;
+  }
   import frr-route-map {
     prefix frr-rm;
   }
@@ -648,7 +651,7 @@ module frr-router {
            holds a pseudowire of the device, the static one waits for
            it.";
         leaf interface {
-          type frr-svc:linux-ifname;
+          type frr-vrf:linux-ifname;
           description
             "The pseudowire device.";
         }

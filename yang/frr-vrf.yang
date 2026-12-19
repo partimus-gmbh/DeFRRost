@@ -37,9 +37,57 @@ module frr-vrf {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-19 {
+    description
+      "The typedefs name-type, linux-ifname and value-origin, from
+       frr-services.";
+  }
   revision 2019-12-06 {
     description
       "Initial revision.";
+  }
+
+  typedef name-type {
+    type string {
+      length "1..64";
+      pattern '[A-Za-z0-9][A-Za-z0-9._-]*';
+    }
+    description
+      "Name of a VRF or a service object.";
+  }
+
+  typedef linux-ifname {
+    type string {
+      length "1..15";
+      pattern '[!-.0-9;-~]+';
+      pattern '\.\.?' {
+        modifier invert-match;
+      }
+    }
+    description
+      "FRR/Linux device name: printable ASCII without space, '/' and ':',
+       not '.' or '..', at most IFNAMSIZ - 1 bytes, as the kernel takes a
+       device name. ASCII makes the length in characters the length in
+       bytes, so a name is stored and compared unchanged.";
+  }
+
+  typedef value-origin {
+    type enumeration {
+      enum configured {
+        description
+          "Set in the configuration.";
+      }
+      enum auto {
+        description
+          "Derived automatically (auto or default value).";
+      }
+      enum fallback {
+        description
+          "Taken from another object, e.g. the vrf name as Linux VRF name.";
+      }
+    }
+    description
+      "Where an operational value comes from.";
   }
 
   typedef vrf-ref {

@@ -16,6 +16,9 @@ module frr-static {
   import frr-services {
     prefix frr-svc;
   }
+  import frr-vrf {
+    prefix frr-vrf;
+  }
   import frr-bfd {
     prefix frr-bfd;
   }
@@ -305,7 +308,7 @@ module frr-static {
            interface scopes it.";
       }
       leaf interface {
-        type frr-svc:linux-ifname;
+        type frr-vrf:linux-ifname;
         description
           "The interface, also one that is not configured.";
       }
@@ -322,7 +325,7 @@ module frr-static {
       description
         "A route straight out of an interface.";
       leaf name {
-        type frr-svc:linux-ifname;
+        type frr-vrf:linux-ifname;
         description
           "The interface, also one that is not configured.";
       }

@@ -19,6 +19,9 @@ module frr-services {
   import frr-route-map {
     prefix frr-route-map;
   }
+  import frr-vrf {
+    prefix frr-vrf;
+  }
 
   frr-cli:model-driven;
 
@@ -77,6 +80,11 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-19 {
+    description
+      "The typedefs name-type, linux-ifname and value-origin move to
+       frr-vrf.";
+  }
   revision 2026-12-11 {
     description
       "redundancy-mode vrrp of an anycast set, with its vrrp container:
@@ -151,15 +159,6 @@ module frr-services {
   revision 2026-11-28 {
     description
       "Initial revision: bridge domains, IRB and passive gateways.";
-  }
-
-  typedef name-type {
-    type string {
-      length "1..64";
-      pattern '[A-Za-z0-9][A-Za-z0-9._-]*';
-    }
-    description
-      "Name of a service object.";
   }
 
   typedef auto-or-mac {
@@ -518,21 +517,6 @@ module frr-services {
       "How a bridge domain is bound to its SVI.";
   }
 
-  typedef linux-ifname {
-    type string {
-      length "1..15";
-      pattern '[!-.0-9;-~]+';
-      pattern '\.\.?' {
-        modifier invert-match;
-      }
-    }
-    description
-      "FRR/Linux device name: printable ASCII without space, '/' and ':',
-       not '.' or '..', at most IFNAMSIZ - 1 bytes, as the kernel takes a
-       device name. ASCII makes the length in characters the length in
-       bytes, so a name is stored and compared unchanged.";
-  }
-
   typedef irb-advertise-state {
     type enumeration {
       enum advertised {
@@ -696,25 +680,6 @@ module frr-services {
     }
     description
       "The state of a VRRP instance (RFC 5798 section 6.4).";
-  }
-
-  typedef value-origin {
-    type enumeration {
-      enum configured {
-        description
-          "Set in the configuration.";
-      }
-      enum auto {
-        description
-          "Derived automatically (auto or default value).";
-      }
-      enum fallback {
-        description
-          "Taken from another object, e.g. the l3vpn name as VRF name.";
-      }
-    }
-    description
-      "Where an operational value comes from.";
   }
 
   typedef rt2-irb-send {
@@ -982,7 +947,7 @@ module frr-services {
          validation refuses a commit with a second domain.";
 
       leaf name {
-        type name-type;
+        type frr-vrf:name-type;
         description
           "Domain name.";
       }
@@ -1170,13 +1135,13 @@ module frr-services {
       }
 
       leaf name {
-        type name-type;
+        type frr-vrf:name-type;
         description
           "Long, stable service name. 'default' names the default VRF:
            that l3vpn takes no vrf.";
       }
       leaf vrf {
-        type linux-ifname;
+        type frr-vrf:linux-ifname;
         must ". != 'default'" {
           error-message
             "The default VRF is the l3vpn named 'default'.";
@@ -1190,13 +1155,13 @@ module frr-services {
       }
       leaf oper-vrf {
         config false;
-        type linux-ifname;
+        type frr-vrf:linux-ifname;
         description
           "VRF name in use.";
       }
       leaf vrf-origin {
         config false;
-        type value-origin;
+        type frr-vrf:value-origin;
         description
           "Where oper-vrf comes from.";
       }
@@ -1299,7 +1264,7 @@ module frr-services {
           "A bridge domain, nested under its tenant.";
 
         leaf name {
-          type name-type;
+          type frr-vrf:name-type;
           description
             "Bridge domain name.";
         }
@@ -1418,7 +1383,7 @@ module frr-services {
                     "The O flag each anycast set of the IRB sends in this
                      domain.";
                   leaf name {
-                    type name-type;
+                    type frr-vrf:name-type;
                     description
                       "The anycast set.";
                   }
@@ -1692,7 +1657,7 @@ module frr-services {
           }
           leaf oper-svi {
             config false;
-            type linux-ifname;
+            type frr-vrf:linux-ifname;
             description
               "The SVI this bridge domain is bound to.";
           }
@@ -2147,7 +2112,7 @@ module frr-services {
             }
             leaf oper-device {
               config false;
-              type linux-ifname;
+              type frr-vrf:linux-ifname;
               description
                 "The device that sends.";
             }
@@ -2234,7 +2199,7 @@ module frr-services {
             }
             leaf mac-origin {
               config false;
-              type value-origin;
+              type frr-vrf:value-origin;
               description
                 "Where oper-mac comes from.";
             }
@@ -2366,7 +2331,7 @@ module frr-services {
             }
 
             leaf name {
-              type name-type;
+              type frr-vrf:name-type;
               description
                 "Name of the set.";
             }
@@ -2406,7 +2371,7 @@ module frr-services {
             }
             leaf mac-origin {
               config false;
-              type value-origin;
+              type frr-vrf:value-origin;
               description
                 "Where the shared MACs come from.";
             }
