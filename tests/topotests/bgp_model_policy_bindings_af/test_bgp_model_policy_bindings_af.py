@@ -36,6 +36,7 @@ from lib.mgmt_edit import (
     edits_ok,
     native_edit_ok,
     native_edit_refused,
+    vrf_entry,
     VRF_LIST,
     vrf_xpath,
 )
@@ -278,8 +279,23 @@ def steps(tgen, commits):
     )
 
 
+def typed_on(router, data):
+    """data with each vrf entry typed as its content asks, joined to the
+    type the entry has on router."""
+    data = dict(data)
+    entries = []
+    for entry in data.get(VRF_LIST, []):
+        kind = vrf_entry(router, entry["name"]).get("type")
+        entries.append(
+            dict(entry, type=kind) if kind and "type" not in entry else entry
+        )
+    if entries:
+        data[VRF_LIST] = entries
+    return typed(data)
+
+
 def merge(data):
-    return lambda r1: native_edit_ok(r1, "merge", "/", data)
+    return lambda r1: native_edit_ok(r1, "merge", "/", typed_on(r1, data))
 
 
 def remove(*xpaths):

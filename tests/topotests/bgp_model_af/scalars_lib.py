@@ -25,11 +25,19 @@ routes r1 sends) or, where neither shows it, in what r1's bgpd runs with
 import json
 import os
 
-from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok, VRF_LIST, vrf_xpath
+from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok
 from lib.topogen import Topogen
-from lib.vrf_types import typed
 
-from af_lib import BGP, MODULE, backend, established, state_text, wait_for, write_file
+from af_lib import (
+    BGP,
+    MODULE,
+    backend,
+    bgp_edit,
+    established,
+    state_text,
+    wait_for,
+    write_file,
+)
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
@@ -75,7 +83,7 @@ def announce_prefixes(router, prefixes, present=True):
     if present:
         networks = [{"prefix": prefix} for prefix in prefixes]
         family = {"address-family": {"ipv4-unicast": {"network": networks}}}
-        edits_ok(router, [("merge", BGP, {MODULE: family})])
+        edits_ok(router, [bgp_edit(router, family)])
     else:
         path = BGP + "/address-family/ipv4-unicast/network[prefix='%s']"
         edits_ok(router, [("remove", path % prefix, None) for prefix in prefixes])
@@ -117,9 +125,7 @@ def up(tgen, names):
     r1 = tgen.gears["r1"]
     config_loads_ok(r1)
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    # the instance runs the VPN families: vrf default typed as they ask
-    entry = {"name": "default", MODULE: instance(names)}
-    edit_ok(r1, "merge", vrf_xpath("default"), typed({VRF_LIST: [entry]}))
+    edits_ok(r1, [bgp_edit(r1, instance(names))])
     for name in names:
         if name in PEERS:
             wait_for(
@@ -136,7 +142,7 @@ def family(name, data):
 
 def commit(r1, data):
     "Merge data into r1's BGP of vrf default and commit it: it must succeed."
-    edit_ok(r1, "merge", BGP, {MODULE: data})
+    edits_ok(r1, [bgp_edit(r1, data)])
 
 
 def remove(r1, path):

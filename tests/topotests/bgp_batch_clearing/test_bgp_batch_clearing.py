@@ -296,7 +296,7 @@ def test_delete_bgp_during_batch_clearing():
         native_edit_ok(
             r1,
             "merge",
-            "/frr-services:services",
+            "/",
             yang_section(os.path.join(CWD, "r1/frr.conf")),
         )
 

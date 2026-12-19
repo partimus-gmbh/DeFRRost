@@ -16,8 +16,12 @@ from lib import topotest
 from lib.mgmt_edit import (
     datastore,
     edit_ok,
+    edits_ok,
+    vrf_entry,
+    VRF_LIST,
     vrf_xpath,
 )
+from lib.vrf_types import typed
 
 
 def bgp_xpath(vrf="default"):
@@ -26,13 +30,20 @@ def bgp_xpath(vrf="default"):
 
 
 def bgp_merge(router, bgp, vrf="default"):
-    "Merges bgp, the data of vrf's BGP instance, into router's model."
-    edit_ok(
-        router,
-        "merge",
-        vrf_xpath(vrf),
-        {"frr-vrf:vrf": [{"name": vrf, "frr-bgp:bgp": bgp}]},
-    )
+    """Merges bgp, the data of vrf's BGP instance, into router's model, with
+    the type of the vrf entry its families and leaks ask."""
+    edits_ok(router, [bgp_edit(router, bgp, vrf)])
+
+
+def bgp_edit(router, bgp, vrf="default"):
+    """The merge of bgp (the content of frr-bgp:bgp) into router's vrf
+    entry vrf, with the type its families and leaks ask joined to the one
+    the entry has."""
+    entry = {"name": vrf, "frr-bgp:bgp": bgp}
+    kind = vrf_entry(router, vrf).get("type")
+    if kind:
+        entry["type"] = kind
+    return ("merge", vrf_xpath(vrf), typed({VRF_LIST: [entry]}))
 
 
 def running_bgp(router, vrf="default"):

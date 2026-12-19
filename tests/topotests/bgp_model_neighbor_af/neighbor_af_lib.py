@@ -27,7 +27,7 @@ import os
 import sys
 
 from lib import topotest
-from lib.mgmt_edit import config_loads_ok, edits_ok, VRF_LIST, vrf_xpath
+from lib.mgmt_edit import config_loads_ok, edits_ok, vrf_entry, VRF_LIST, vrf_xpath
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -104,6 +104,17 @@ def backend(router, present=True):
     return check
 
 
+def bgp_edit(router, bgp, vrf="default"):
+    """The merge of bgp (the content of frr-bgp:bgp) into router's vrf
+    entry vrf, with the type its families and leaks ask joined to the one
+    the entry has."""
+    entry = {"name": vrf, "frr-bgp:bgp": bgp}
+    kind = vrf_entry(router, vrf).get("type")
+    if kind:
+        entry["type"] = kind
+    return ("merge", vrf_xpath(vrf), typed({VRF_LIST: [entry]}))
+
+
 def type_edits(bgp):
     """The merge of the type vrf default's BGP bgp ({"frr-bgp:bgp": ...})
     asks, [] where it asks none."""
@@ -140,7 +151,7 @@ def tree_of(neighbors, groups=None):
 def merge(router, data):
     """Merge data, a tree of the BGP of vrf default, into router's and
     commit it: it must succeed."""
-    edits_ok(router, [("merge", BGP, {MODULE: data})])
+    edits_ok(router, [bgp_edit(router, data)])
 
 
 def merged(data, more):
