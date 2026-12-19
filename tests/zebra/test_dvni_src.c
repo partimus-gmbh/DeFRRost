@@ -137,12 +137,8 @@ static const struct row rule[] = {
 	{ 1, ANY, ANY, ANY, ANY, DVNI_DEVICE_VRF_L3VNI },
 	{ 0, 1, ANY, ANY, ANY, DVNI_DEVICE_LABEL_L3VNI },
 	{ 0, 0, 1, ANY, ANY, DVNI_DEVICE_NAMED_VRF_L3VNI },
-	/* none offered, the VRF has an L3VNI: no fallback */
-	{ 0, 0, 0, 1, ANY, DVNI_DEVICE_NONE, NEXTHOP_TUNNEL_SRC_NO_DEVICE },
-	/* none offered, no L3VNI: the only SVD, none without one, none of several */
-	{ 0, 0, 0, 0, 0, DVNI_DEVICE_NONE, NEXTHOP_TUNNEL_SRC_NO_DEVICE },
-	{ 0, 0, 0, 0, MANY, DVNI_DEVICE_NONE, NEXTHOP_TUNNEL_SRC_AMBIGUOUS_DEVICE },
-	{ 0, 0, 0, 0, 1, DVNI_DEVICE_SOLE_SVD },
+	/* none offered: no device, whether the VRF has an L3VNI or not */
+	{ 0, 0, 0, ANY, ANY, DVNI_DEVICE_NONE, NEXTHOP_TUNNEL_SRC_NO_DEVICE },
 };
 
 /* [local][remote], each none, IPv4, IPv6 */
@@ -222,9 +218,7 @@ static bool sound(const struct dvni_src_facts *f, const struct dvni_src_outcome 
 			return false;
 		break;
 	case DVNI_DEVICE_SOLE_SVD:
-		if (any_offered || f->vrf_has_l3vni || f->svd_devices != 1)
-			return false;
-		break;
+		return false;
 	}
 	if (o->status == NEXTHOP_TUNNEL_SRC_SET)
 		return chosen_family(f, o->device) != AF_UNSPEC &&
@@ -382,19 +376,15 @@ int main(int argc, char **argv)
 	check("nothing offered in a VRF with an L3VNI: inactive, the SVDs are not asked",
 	      is(&f, DVNI_DEVICE_NONE, false, NEXTHOP_TUNNEL_SRC_NO_DEVICE));
 	f = facts(NO_OFFER, NO_OFFER, NO_OFFER, false, 1, AF_INET, AF_INET);
-	check("nothing offered in a VRF without an L3VNI: the only SVD",
-	      is(&f, DVNI_DEVICE_SOLE_SVD, true, NEXTHOP_TUNNEL_SRC_SET));
-	f = facts(NO_OFFER, NO_OFFER, NO_OFFER, false, 0, AF_UNSPEC, AF_INET);
-	check("nothing offered, no L3VNI, no SVD: inactive",
+	check("nothing offered in a VRF without an L3VNI: inactive, the node's only SVD is not taken",
 	      is(&f, DVNI_DEVICE_NONE, false, NEXTHOP_TUNNEL_SRC_NO_DEVICE));
 	f = facts(NO_OFFER, NO_OFFER, NO_OFFER, false, 2, AF_INET, AF_INET);
-	check("nothing offered, no L3VNI, several SVDs: inactive, none guessed",
-	      is(&f, DVNI_DEVICE_NONE, false, NEXTHOP_TUNNEL_SRC_AMBIGUOUS_DEVICE));
-	f = facts(NO_OFFER, NO_OFFER, NO_OFFER, false, 2, AF_INET, AF_INET);
+	check("nothing offered in a VRF without an L3VNI, several SVDs: inactive, no device",
+	      is(&f, DVNI_DEVICE_NONE, false, NEXTHOP_TUNNEL_SRC_NO_DEVICE));
+	f = facts(NO_OFFER, NO_OFFER, NO_OFFER, false, 0, AF_INET, AF_INET);
 	check("an inactive outcome leaves no device of an earlier resolution on the nexthop",
-	      applied(&f,
-		      &(struct dvni_src_outcome){ .device = DVNI_DEVICE_NONE,
-						  .status = NEXTHOP_TUNNEL_SRC_AMBIGUOUS_DEVICE }));
+	      applied(&f, &(struct dvni_src_outcome){ .device = DVNI_DEVICE_NONE,
+						      .status = NEXTHOP_TUNNEL_SRC_NO_DEVICE }));
 	f = facts(OFFER(AF_INET), NO_OFFER, NO_OFFER, true, 0, AF_UNSPEC, AF_INET6);
 	check("an active outcome without a source writes its device and no source",
 	      applied(&f,

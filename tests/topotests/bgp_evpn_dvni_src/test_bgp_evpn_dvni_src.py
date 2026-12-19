@@ -33,11 +33,11 @@ local address) imports tenant-c.
 r3 has hub3 (L3VNI 1300 on a traditional device, no SVD) and red (L3VNI
 6000 on vxlan48, local 10.10.10.3, its only SVD), both importing tenant,
 and t2 without an L3VNI, which leaks hub3's routes with their EVPN
-forwarding (evpn-route-next-hop direct). No device of hub3 or t2 serves
-them, so t2's routes take the one SVD of r3, and stay inactive when there
-are two. red's import gives vxlan48 the neighbour of r2's VTEP. At run
-time r3 gets more SVDs and the VRF y3 with the L3VNI 3000, the VNI of
-hub3's routes, on vxlan48: the routes follow without bgpd sending them.
+forwarding (evpn-route-next-hop direct). No L3VNI lends a device to hub3's
+or t2's routes: they stay inactive, with one SVD on r3 or two. red's import
+gives vxlan48 the neighbour of r2's VTEP. At run time r3 gets the VRF y3
+with the L3VNI 3000, the VNI of hub3's routes, on vxlan48, and vxlan48
+changes its local address: the routes follow without bgpd sending them.
 
 r4 and r5 are the same as r1's hub and r2's tenant over IPv6: vxlan48 local
 2001:db8:ff::4 and 2001:db8:ff::5.
@@ -633,75 +633,14 @@ def test_device_without_local_address():
 
 
 def test_l3vni_without_single_vxlan_device():
-    """hub3's L3VNI has a traditional device and no SVD: its downstream VNI
-    routes stay inactive, the single SVD of r3 is not used for a VRF that
-    has an L3VNI."""
+    """hub3's L3VNI has a traditional device and no SVD, and no L3VNI of r3
+    lends one: its downstream VNI routes stay inactive, r3's SVD is not
+    used for them."""
     tgen = _skip_on_failure()
     r3 = tgen.gears["r3"]
     prefix4, _, prefix6, _ = TENANT["tenant"]
     for prefix in (prefix4, prefix6):
         _expect_tunnel_source(r3, "hub3", prefix, False, None, "no-device")
-
-
-def test_vrf_without_l3vni_one_device():
-    """t2 has no L3VNI and no device serves its leaked routes: they take
-    r3's only SVD, vxlan48, and its local address."""
-    tgen = _skip_on_failure()
-    _check_vrf_device(
-        tgen.gears["r3"], "t2", "tenant", "vxlan48", tgen.gears["r2"], "10.10.10.3"
-    )
-
-
-def test_local_address_change():
-    """A new local address of vxlan48 at run time: t2's routes, which no
-    L3VNI of the device carries, leave from the new address."""
-    tgen = _skip_on_failure()
-    r3 = tgen.gears["r3"]
-    _run(
-        r3,
-        [
-            "ip address add 10.10.13.3/32 dev lo",
-            "ip link set dev vxlan48 type vxlan local 10.10.13.3",
-        ],
-    )
-    _check_vrf_device(r3, "t2", "tenant", "vxlan48", tgen.gears["r2"], "10.10.13.3")
-
-
-def _set_t2_import(present):
-    "Write t2's import from hub3 in both families, or take it away."
-    r3 = get_topogen().gears["r3"]
-    edits = []
-    for family in ("ipv4", "ipv6"):
-        xpath = (
-            SERVICES + "/l3vpn[name='t2']/frr-bgp:bgp/address-family/"
-            "%s-unicast/vpn-leaking/import-from-instance[instance='hub3']" % family
-        )
-        if present:
-            content = {
-                "name": "t2",
-                "frr-bgp:bgp": {
-                    "address-family": {
-                        "%s-unicast"
-                        % family: {
-                            "vpn-leaking": {
-                                "import-from-instance": [{"instance": "hub3"}]
-                            }
-                        }
-                    }
-                },
-            }
-            edits.append(
-                ("merge", SERVICES, {"frr-services:services": {"l3vpn": [content]}})
-            )
-        else:
-            edits.append(("remove", xpath, None))
-    edits_ok(r3, edits)
-
-
-SECOND_SVD = (
-    "ip link add vxlan51 type vxlan dstport 4793 local 10.10.10.3 "
-    "nolearning external ttl 64"
-)
 
 
 def _uptime(router, vrf, prefix):
@@ -718,111 +657,81 @@ def _uptime(router, vrf, prefix):
     return None
 
 
-def _t2_after_device_event(commands, active, source, status):
-    """Run commands on r3, which change its SVDs and nothing bgpd sends:
-    t2's routes follow (active through vxlan48 from source, or inactive
-    with status), and are still the routes zebra had before."""
-    tgen = _skip_on_failure()
-    r3, r2 = tgen.gears["r3"], tgen.gears["r2"]
-    prefix4, host4, prefix6, host6 = TENANT["tenant"]
-    before = {prefix: _uptime(r3, "t2", prefix) for prefix in (prefix4, prefix6)}
-    _run(r3, commands)
-    for prefix, host in ((prefix4, host4), (prefix6, host6)):
-        if active:
-            _expect_active_device(r3, "t2", prefix, "vxlan48")
-            _expect_tunnel_source(r3, "t2", prefix, True, source, "set")
-            _expect_outer_source(r3, "t2", host, r2, source)
-        else:
-            _expect_tunnel_source(r3, "t2", prefix, False, None, status)
-        after = _uptime(r3, "t2", prefix)
-        assert (
-            after >= before[prefix]
-        ), "r3: route %s in t2 was sent again (up %ss, was up %ss)" % (
-            prefix,
-            after,
-            before[prefix],
-        )
-
-
-def test_vrf_without_l3vni_second_device_added():
-    """A second SVD comes up on r3: t2's routes, which took the only SVD,
-    turn inactive, no device is guessed."""
-    _t2_after_device_event(
-        [SECOND_SVD, "ip link set dev vxlan51 up"], False, None, "ambiguous-device"
-    )
-
-
-def test_vrf_without_l3vni_second_device_down():
-    "The second SVD goes down: vxlan48 is the only one again."
-    _t2_after_device_event(["ip link set dev vxlan51 down"], True, "10.10.13.3", None)
-
-
-def test_vrf_without_l3vni_second_device_up():
-    "The second SVD comes up again: two devices, t2's routes inactive."
-    _t2_after_device_event(
-        ["ip link set dev vxlan51 up"], False, None, "ambiguous-device"
-    )
-
-
-def test_vrf_without_l3vni_second_device_removed():
-    "The second SVD is deleted: t2's routes leave vxlan48 again."
-    _t2_after_device_event(["ip link del dev vxlan51"], True, "10.10.13.3", None)
-
-
-def test_vrf_without_l3vni_device_of_another_underlay():
-    """An SVD whose underlay is in the VRF red, not in the EVPN VRF, is not
-    one more device EVPN could send through: t2's routes keep vxlan48."""
-    _t2_after_device_event(
-        [
-            "ip link add vxlan52 type vxlan dstport 4794 local 10.10.10.3 dev dred "
-            "nolearning external ttl 64",
-            "ip link set dev vxlan52 up",
-        ],
-        True,
-        "10.10.13.3",
-        None,
-    )
-    _t2_after_device_event(["ip link del dev vxlan52"], True, "10.10.13.3", None)
-
-
-def _hub3_after_l3vni_event(commands, edits, active, status):
-    """Run commands and edits on r3, which change an L3VNI of r3 and nothing
-    bgpd sends for hub3: hub3's routes follow (active through vxlan48 from
-    10.10.13.3, or inactive with status), still the routes zebra had."""
+def _after_event(commands, edits, vrfs, active, source, status):
+    """Run commands and edits on r3, which change its devices or L3VNIs and
+    nothing bgpd sends for vrfs: the routes of tenant in each of vrfs
+    follow (active through vxlan48 from source, or inactive with status),
+    and are still the routes zebra had before."""
     tgen = _skip_on_failure()
     r3 = tgen.gears["r3"]
     prefix4, _, prefix6, _ = TENANT["tenant"]
-    before = {prefix: _uptime(r3, "hub3", prefix) for prefix in (prefix4, prefix6)}
+    before = {
+        (vrf, prefix): _uptime(r3, vrf, prefix)
+        for vrf in vrfs
+        for prefix in (prefix4, prefix6)
+    }
     _run(r3, commands)
     if edits:
         edits_ok(r3, edits)
-    for prefix in (prefix4, prefix6):
+    for (vrf, prefix), was in sorted(before.items()):
         if active:
-            _expect_active_device(r3, "hub3", prefix, "vxlan48")
-            _expect_tunnel_source(r3, "hub3", prefix, True, "10.10.13.3", "set")
+            _expect_active_device(r3, vrf, prefix, "vxlan48")
+            _expect_tunnel_source(r3, vrf, prefix, True, source, "set")
         else:
-            _expect_tunnel_source(r3, "hub3", prefix, False, None, status)
-        after = _uptime(r3, "hub3", prefix)
+            _expect_tunnel_source(r3, vrf, prefix, False, None, status)
+        after = _uptime(r3, vrf, prefix)
         assert (
-            after >= before[prefix]
-        ), "r3: route %s in hub3 was sent again (up %ss, was up %ss)" % (
+            after >= was
+        ), "r3: route %s in %s was sent again (up %ss, was up %ss)" % (
             prefix,
+            vrf,
             after,
-            before[prefix],
+            was,
         )
+
+
+def test_vrf_without_l3vni_one_device():
+    """t2 has no L3VNI and no L3VNI of r3 lends a device to its leaked
+    routes: they stay inactive and say why, r3's only SVD is not taken."""
+    tgen = _skip_on_failure()
+    r3 = tgen.gears["r3"]
+    prefix4, _, prefix6, _ = TENANT["tenant"]
+    for prefix in (prefix4, prefix6):
+        _expect_tunnel_source(r3, "t2", prefix, False, None, "no-device")
+
+
+SECOND_SVD = (
+    "ip link add vxlan51 type vxlan dstport 4793 local 10.10.10.3 "
+    "nolearning external ttl 64"
+)
+
+
+def test_vrf_without_l3vni_two_devices():
+    """A second SVD comes up on r3 and goes again: t2's routes stay
+    inactive, no device is guessed."""
+    _after_event(
+        [SECOND_SVD, "ip link set dev vxlan51 up"],
+        None,
+        ["t2"],
+        False,
+        None,
+        "no-device",
+    )
+    _after_event(["ip link del dev vxlan51"], None, ["t2"], False, None, "no-device")
 
 
 def test_label_l3vni_lends_its_device():
     """The VNI of hub3's routes, 3000, becomes an L3VNI of r3 (VRF y3) on
-    vxlan48: hub3's routes leave vxlan48, the device of that L3VNI."""
+    vxlan48: hub3's routes and t2's leaked ones leave vxlan48, the device
+    of that L3VNI, from its local address."""
     tgen = _skip_on_failure()
-    _vrf(tgen.gears["r3"], "y3", 1004)
+    _vrf(tgen.gears["r3"], "y3", 1005)
     content = {
         "name": "y3",
         "domain": [{"name": "dc", "evpn": {"l3vni": 3000}}],
         "frr-bgp:bgp": {"autonomous-system": 65000, "router-id": "10.0.0.3"},
     }
-    _hub3_after_l3vni_event(
+    _after_event(
         [
             "bridge vlan add vid 601 dev br48 self",
             "bridge vlan add dev vxlan48 vid 601",
@@ -832,32 +741,40 @@ def test_label_l3vni_lends_its_device():
             "ip link set dev vlan601 up",
         ],
         [("merge", SERVICES, {"frr-services:services": {"l3vpn": [content]}})],
+        ["hub3", "t2"],
         True,
+        "10.10.10.3",
         None,
+    )
+    _check_vrf_device(
+        tgen.gears["r3"], "t2", "tenant", "vxlan48", tgen.gears["r2"], "10.10.10.3"
+    )
+
+
+def test_local_address_change():
+    """A new local address of vxlan48 at run time: hub3's and t2's routes
+    leave from it, without bgpd sending them again."""
+    tgen = _skip_on_failure()
+    _run(tgen.gears["r3"], ["ip address add 10.10.13.3/32 dev lo"])
+    _after_event(
+        ["ip link set dev vxlan48 type vxlan local 10.10.13.3"],
+        None,
+        ["hub3", "t2"],
+        True,
+        "10.10.13.3",
+        None,
+    )
+    _check_vrf_device(
+        tgen.gears["r3"], "t2", "tenant", "vxlan48", tgen.gears["r2"], "10.10.13.3"
     )
 
 
 def test_label_l3vni_down():
-    """That L3VNI goes down, vxlan48 stays up: hub3, which has an L3VNI of
-    its own without an SVD, keeps no device an earlier choice made."""
-    _hub3_after_l3vni_event(["ip link set dev vlan601 down"], None, False, "no-device")
-
-
-def test_vrf_without_l3vni_two_devices():
-    """With a second SVD on r3, t2's routes as bgpd sends them again stay
-    inactive: two devices could serve them and none is guessed."""
-    tgen = _skip_on_failure()
-    r3 = tgen.gears["r3"]
-    _run(r3, [SECOND_SVD, "ip link set dev vxlan51 up"])
-    prefix4, _, prefix6, _ = TENANT["tenant"]
-    _set_t2_import(False)
-    for prefix in (prefix4, prefix6):
-        test_func = partial(_zebra_nexthops, r3, "t2", prefix)
-        _, result = topotest.run_and_expect(test_func, None, count=60, wait=1)
-        assert result is None, "r3: route %s in t2 still there: %s" % (prefix, result)
-    _set_t2_import(True)
-    for prefix in (prefix4, prefix6):
-        _expect_tunnel_source(r3, "t2", prefix, False, None, "ambiguous-device")
+    """That L3VNI goes down, vxlan48 stays up: hub3's and t2's routes keep
+    no device an earlier choice made."""
+    _after_event(
+        ["ip link set dev vlan601 down"], None, ["hub3", "t2"], False, None, "no-device"
+    )
 
 
 def test_memory_leak():
