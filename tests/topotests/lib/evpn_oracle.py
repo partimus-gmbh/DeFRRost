@@ -17,6 +17,11 @@ How a package extends it:
   kernel entry must look.
 - A field that differs between two equal states goes into IGNORED of
   lib/evpn_state.py, with its reason, never into the comparison here.
+
+What a caller owes: three equal reads are a floor, not proof. An entry
+that comes from traffic the steps do not wait for (a host's ARP or ND, a
+learned MAC) can come later: name it, check(expect=present(...)), or wait
+for it in the steps.
 """
 
 from lib import evpn, evpn_state, topotest
@@ -194,12 +199,30 @@ def desired_actual(state):
     return lines
 
 
-def settled(router, last=None, steady=3, count=60, wait=1, poll=None):
-    """The state of router once steady reads in a row are equal (and equal
-    to last, if given), and None, else the last read and what is still
-    different or the error of the last read: a show that fails while a
-    daemon starts is read again. poll (topotest.run_and_expect unless
-    given) runs the reads, it never sleeps a fixed time."""
+def present(*wanted):
+    """An expect= of check() and settled(): the state holds every entry of
+    wanted, each a (source, instance, kind, key). It returns None when it
+    does, else one line per missing entry."""
+
+    def _present(state):
+        missing = [
+            "%s %r missing" % (source, (instance, kind, key))
+            for source, instance, kind, key in wanted
+            if (instance, kind, key) not in state[source]["entries"]
+        ]
+        return "\n".join(missing) or None
+
+    return _present
+
+
+def settled(router, last=None, expect=None, steady=3, count=60, wait=1, poll=None):
+    """The state of router once steady reads in a row hold what expect
+    (a function of a read, None when it holds) asks and are equal (and
+    equal to last, if given), and None; else the last read and what is
+    still different or missing, or the error of the last read: a show that
+    fails while a daemon starts is read again. poll
+    (topotest.run_and_expect unless given) runs the reads, it never sleeps
+    a fixed time."""
     reads = []
 
     def _steady():
@@ -208,6 +231,11 @@ def settled(router, last=None, steady=3, count=60, wait=1, poll=None):
         except evpn_state.InventoryError as err:
             reads.clear()
             return str(err)
+        if expect is not None:
+            missing = expect(reads[-1])
+            if missing:
+                reads.clear()
+                return missing
         recent = reads[-steady:]
         if last is not None and diff(last, recent[-1]):
             return "\n".join(diff(last, recent[-1]))
@@ -224,14 +252,17 @@ def settled(router, last=None, steady=3, count=60, wait=1, poll=None):
     return (reads[-1] if reads else None), result
 
 
-def check(router, steps, rebuilds=REBUILDS, count=90, wait=1, poll=None):
+def check(router, steps, rebuilds=REBUILDS, expect=None, count=90, wait=1, poll=None):
     """Run steps (callables, in order), then assert on router: zebra's
     installed entries are the kernel's, and for each rebuild the state after
-    it equals the state after the steps, entry by entry. count, wait and
-    poll go to settled()."""
+    it equals the state after the steps, entry by entry. The state after
+    the steps is read once it holds what expect asks (see present()).
+    count, wait and poll go to settled()."""
     for step in steps:
         step()
-    incremental, unsteady = settled(router, count=count, wait=wait, poll=poll)
+    incremental, unsteady = settled(
+        router, expect=expect, count=count, wait=wait, poll=poll
+    )
     assert unsteady is None, "%s: the state after the steps does not settle:\n%s" % (
         router.name,
         unsteady,
