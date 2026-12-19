@@ -1,0 +1,1 @@
+[{"dst":"10.20.0.0/24","dev":"br100","protocol":"kernel","scope":"link","prefsrc":"10.20.0.3","flags":[]},{"dst":"10.20.0.5","nhid":134,"gateway":"10.100.0.2","dev":"br2234","protocol":"bgp","metric":20,"flags":["onlink"]},{"dst":"100.0.0.21","nhid":134,"gateway":"10.100.0.2","dev":"br2234","protocol":"bgp","metric":20,"flags":["onlink"]}]

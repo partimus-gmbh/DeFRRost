@@ -1,0 +1,1 @@
+[{"ifname":"vxlan0","tunnels":[{"vlan":100,"tunid":100},{"vlan":200,"tunid":200},{"vlan":4000,"tunid":4000}]}]

@@ -1,0 +1,1 @@
+[{"vni":1000,"type":"L2","vlan":1000,"bridge":"bridge","tenantVrf":"default","vxlanInterface":"vx-1000","vxlanIfindex":8,"sviInterface":"vlan1000","sviIfindex":11,"vtepIp":"192.168.100.15","mcastGroup":"239.1.1.100","numMacs":8,"numArpNd":2,"numRemoteVteps":0}]

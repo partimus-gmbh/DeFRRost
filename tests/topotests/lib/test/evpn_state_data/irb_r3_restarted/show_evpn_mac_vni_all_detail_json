@@ -1,0 +1,1 @@
+{"100":{"numMacs":1,"macs":{"1a:2b:3c:4d:5e:05":{"type":"remote","remoteVtep":"10.100.0.2","uptime":"00:00:16","localSequence":0,"remoteSequence":0,"detectionCount":0,"isDuplicate":false,"syncNeighCount":0,"neighbors":{"active":["10.20.0.5","2001:db8:20::5","fe80::182b:3cff:fe4d:5e05"],"inactive":[]}}}}}

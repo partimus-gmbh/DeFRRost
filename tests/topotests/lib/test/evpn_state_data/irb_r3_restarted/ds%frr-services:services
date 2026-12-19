@@ -1,0 +1,1 @@
+{"frr-services:services":{"domain":[{"name":"dc","transport":{"vxlan":{}},"underlay-vrf":"default","evpn":{"resolve-gateway-ip":"enable"}}],"vpls":[{"name":"bd100","vrf":"vrf-blue","domain":[{"name":"dc","evpn":{"vni":100,"route-target":{"import":{"as2":[{"global-admin":65000,"local-admin":100}]},"export":{"as2":[{"global-admin":65000,"local-admin":100}]}}}}]}]}}
