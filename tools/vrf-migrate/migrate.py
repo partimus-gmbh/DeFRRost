@@ -35,7 +35,9 @@ The rules, on one document:
    note.
 
 A document without services/l3vpn whose domains all name underlay-vrf is
-of the new shape and is left as it is, so is a file without a section.
+of the new shape: only rule 6 applies to it (typed()), a type it has is
+kept and joined with the one its content asks. A file without a section
+is left as it is.
 """
 
 import argparse
@@ -320,6 +322,50 @@ def migrate_doc(doc, complete=True):
     return out, notes
 
 
+# what each type permits: (underlay, tenant)
+_PERMITS = {
+    None: (False, False),
+    "plain": (False, False),
+    "underlay": (True, False),
+    "tenant": (False, True),
+    "shared": (True, True),
+}
+
+
+def typed(doc):
+    """doc, a document of the new shape, with the type of each vrf entry
+    joined with what its content asks (rule 6): underlay and tenant make
+    shared, plain is not written. doc itself when no type changes, else a
+    copy: doc is not changed."""
+    entries = doc.get(VRF)
+    if not isinstance(entries, list):
+        return doc
+    svc = doc.get(SVC) or {}
+    underlays = {
+        d["underlay-vrf"]
+        for d in _domains(svc)
+        if isinstance(d, dict) and "underlay-vrf" in d
+    }
+    vpls_vrfs = set()
+    for k, v in svc.items():
+        if _local(k) == "vpls":
+            vpls_vrfs |= {e["vrf"] for e in v or [] if "vrf" in e}
+    out = []
+    for entry in entries:
+        derived = _PERMITS[entry_type(entry, underlays, vpls_vrfs)]
+        written = _PERMITS[entry.get("type")]
+        want = TYPES[(derived[0] or written[0], derived[1] or written[1])]
+        if want is None or want == entry.get("type"):
+            out.append(entry)
+        elif "type" in entry:
+            out.append(dict(entry, type=want))
+        else:
+            out.append(_with_after(entry, ("name",), "type", want))
+    if all(a is b for a, b in zip(out, entries)):
+        return doc
+    return {k: (out if k == VRF else v) for k, v in doc.items()}
+
+
 def split_text(text):
     """(the text up to and with the divider line, the section's text), or
     (text, None) for a file without a section."""
@@ -344,6 +390,8 @@ def migrate_text(text):
     if not isinstance(doc, dict):
         raise MigrateError("the YANG section is no JSON object")
     new, notes = migrate_doc(doc)
+    if new is doc:
+        new = typed(doc)
     if new is doc:
         return text, []
     if not head.endswith("\n"):
