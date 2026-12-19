@@ -38,6 +38,9 @@ or t2's routes: they stay inactive, with one SVD on r3 or two. red's import
 gives vxlan48 the neighbour of r2's VTEP. At run time r3 gets the VRF y3
 with the L3VNI 3000, the VNI of hub3's routes, on vxlan48, and vxlan48
 changes its local address: the routes follow without bgpd sending them.
+t2 also leaks the connected address of the VRF plain, a route without a
+label that no device change concerns: zebra does not send it to the
+dataplane again.
 
 r4 and r5 are the same as r1's hub and r2's tenant over IPv6: vxlan48 local
 2001:db8:ff::4 and 2001:db8:ff::5.
@@ -99,6 +102,9 @@ R2_SOURCES = [
     "10.10.13.3",
 ]
 R5_SOURCES = ["2001:db8:45::4", "2001:db8:ff::4"]
+
+# t2's route without a label: the connected address of plain, leaked into t2
+PLAIN = "192.168.34.1"
 
 
 def build_topo(tgen):
@@ -261,7 +267,7 @@ def setup_module(mod):
         _tenant_prefixes(r2, vrf, number)
     _vxlan_counters(r2, "ip", "r2-eth0", R2_SOURCES)
 
-    for table, vrf in enumerate(("hub3", "red", "t2"), start=1001):
+    for table, vrf in enumerate(("hub3", "red", "t2", "plain"), start=1001):
         _vrf(r3, vrf, table)
     _run(
         r3,
@@ -278,6 +284,7 @@ def setup_module(mod):
     _svd(r3, "vxlan48", "10.10.10.3", 4789, {600: (6000, "red")})
     _host_addresses(r3, "t2", "192.168.32.1/32", "2001:db8:32::1/128")
     _host_addresses(r3, "red", "192.168.33.1/32", "2001:db8:33::1/128")
+    _host_addresses(r3, "plain", PLAIN + "/32", "2001:db8:34::1/128")
 
     _vrf(r4, "hub", 1001)
     _svd(r4, "vxlan48", "2001:db8:ff::4", 4789, {100: (1000, "hub")})
@@ -767,6 +774,62 @@ def test_local_address_change():
     _check_vrf_device(
         tgen.gears["r3"], "t2", "tenant", "vxlan48", tgen.gears["r2"], "10.10.13.3"
     )
+
+
+def _zebra_log(router):
+    return router.net.getLog("log", "zebra") or ""
+
+
+def _route_updates(router, prefix, change, done):
+    """The times zebra hands the route prefix to the dataplane while
+    change() runs, until done() holds: its "Updating route" debug lines."""
+    router.vtysh_cmd("debug zebra rib")
+    since = len(_zebra_log(router))
+    try:
+        change()
+        _, result = topotest.run_and_expect(done, True, count=60, wait=1)
+        assert result, "%s: the change did not reach zebra" % router.name
+    finally:
+        router.vtysh_cmd("no debug zebra rib")
+    return [
+        line
+        for line in _zebra_log(router)[since:].splitlines()
+        if ")%s: Updating route" % prefix in line
+    ]
+
+
+def _sources_are(router, vrfs, source):
+    prefix4, _, prefix6, _ = TENANT["tenant"]
+    expected = [{"active": True, "tunnelSource": source, "tunnelSourceStatus": "set"}]
+    return all(
+        _tunnel_source(router, vrf, prefix) == expected
+        for vrf in vrfs
+        for prefix in (prefix4, prefix6)
+    )
+
+
+def test_unlabelled_route_kept_on_device_change():
+    """vxlan48 gets its first local address back: the downstream VNI routes
+    of hub3 and t2 follow, and t2's route without a label, which nothing of
+    that changes, is not handed to the dataplane again. zebra's own debug
+    line is read, not the kernel's view: the kernel ignores an IPv4 route
+    replaced by an equal one, and only zebra tells it was sent."""
+    tgen = _skip_on_failure()
+    r3 = tgen.gears["r3"]
+    prefix = PLAIN + "/32"
+    test_func = partial(_active_device, r3, "t2", prefix)
+    _, result = topotest.run_and_expect(test_func, ["plain"], count=60, wait=1)
+    assert result == ["plain"], "r3: t2 has no route %s through plain: %s" % (
+        prefix,
+        result,
+    )
+    updates = _route_updates(
+        r3,
+        prefix,
+        lambda: _run(r3, ["ip link set dev vxlan48 type vxlan local 10.10.10.3"]),
+        partial(_sources_are, r3, ["hub3", "t2"], "10.10.10.3"),
+    )
+    assert not updates, "r3: zebra sent t2's route %s again: %s" % (prefix, updates)
 
 
 def test_label_l3vni_down():
