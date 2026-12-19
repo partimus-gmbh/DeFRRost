@@ -31,10 +31,6 @@
 /*
  * FRR related code.
  */
-DEFINE_MGROUP(BFDD, "Bidirectional Forwarding Detection Daemon");
-DEFINE_MTYPE(BFDD, BFDD_CLIENT, "BFD client data");
-DEFINE_MTYPE(BFDD, BFDD_CLIENT_NOTIFICATION, "BFD client notification data");
-
 /* Master of threads. */
 struct event_loop *master;
 
@@ -45,20 +41,6 @@ static zebra_capabilities_t _caps_p[] = {ZCAP_BIND, ZCAP_SYS_ADMIN, ZCAP_NET_RAW
 static struct frr_daemon_info bfdd_di;
 static int bfd_process_keychain_remove(const char *keychain_name);
 static int bfd_process_keychain_update(const char *keychain_name);
-
-void socket_close(int *s)
-{
-	if (*s <= 0)
-		return;
-
-	if (close(*s) != 0) {
-		frrtrace(3, frr_bfd, socket_error, 5, 0, errno);
-		zlog_err("%s: close(%d): (%d) %s", __func__, *s, errno,
-			 strerror(errno));
-	}
-
-	*s = -1;
-}
 
 static void sigusr1_handler(void)
 {
@@ -170,27 +152,6 @@ static const struct option longopts[] = {
 /*
  * BFD daemon related code.
  */
-struct bfd_global bglobal;
-
-const struct bfd_diag_str_list diag_list[] = {
-	{.str = "control-expired", .type = BD_CONTROL_EXPIRED},
-	{.str = "echo-failed", .type = BD_ECHO_FAILED},
-	{.str = "neighbor-down", .type = BD_NEIGHBOR_DOWN},
-	{.str = "forwarding-reset", .type = BD_FORWARDING_RESET},
-	{.str = "path-down", .type = BD_PATH_DOWN},
-	{.str = "concatenated-path-down", .type = BD_CONCATPATH_DOWN},
-	{.str = "administratively-down", .type = BD_ADMIN_DOWN},
-	{.str = "reverse-concat-path-down", .type = BD_REVCONCATPATH_DOWN},
-	{.str = NULL},
-};
-
-const struct bfd_state_str_list state_list[] = {
-	{.str = "admin-down", .type = PTM_BFD_ADM_DOWN},
-	{.str = "down", .type = PTM_BFD_DOWN},
-	{.str = "init", .type = PTM_BFD_INIT},
-	{.str = "up", .type = PTM_BFD_UP},
-	{.str = NULL},
-};
 
 static void
 distributed_bfd_init(const char *arg)
