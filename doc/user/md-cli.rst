@@ -279,11 +279,11 @@ Rules of the legacy CLI
 - Every configuration command takes effect at once. There is no candidate,
   no commit and no rollback in the legacy CLI.
 
-- A command whose change reaches a model-driven module is refused before it
+- A command whose change reaches a model-driven top-level node is refused before it
   changes anything, in every daemon and in every input (a terminal,
   ``vtysh -c``, ``vtysh -f``, the startup file, a daemon's own file)::
 
-     % frr-services is model-driven, the MD-CLI configures it
+     % frr-services:services is model-driven, the MD-CLI configures it
 
   The other commands of the same input apply.
 
