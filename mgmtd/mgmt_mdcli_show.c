@@ -320,6 +320,11 @@ int mdcli_render_state(struct vty *vty, LYD_FORMAT format, const void *result, i
 		ret = CMD_WARNING;
 	}
 	lyd_free_all(tree);
+	/* what was read is shown, and that it is not all of it */
+	if (partial_error) {
+		vty_out(vty, "%% The state is incomplete, a part of it could not be read\n");
+		ret = CMD_WARNING;
+	}
 	return ret;
 }
 
