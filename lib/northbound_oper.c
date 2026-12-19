@@ -111,6 +111,10 @@ struct nb_op_yield_state {
 	char *rl_rest;			  /* the query below the list's step */
 	struct nb_op_rl_cursor rl_cursor;
 
+	/* a walk of several branches goes past one that fails */
+	enum nb_error partial; /* the error of the first branch that failed */
+	bool stopped;	       /* the finish callback ended the walk */
+
 	/* For now we support a single use of this. */
 	const struct lyd_node *user_tree;
 	void *user_tree_lock;
@@ -1912,7 +1916,7 @@ finish:
 		return;
 	}
 	/* Otherwise call the user's callback */
-	(*ys->finish)(ys_root_node(ys), ys->finish_arg, ret);
+	(*ys->finish)(ret == NB_OK ? ys_root_node(ys) : NULL, ys->finish_arg, ret);
 	nb_op_free_yield_state(ys, false);
 }
 
@@ -1995,8 +1999,10 @@ static enum nb_error nb_op_yield(struct nb_op_yield_state *ys)
 		 * it takes finish to process the batch.
 		 */
 		ret = (*ys->finish)(ys_root_node(ys), ys->finish_arg, NB_YIELD);
-		if (ret != NB_OK)
+		if (ret != NB_OK) {
+			ys->stopped = true;
 			return ret;
+		}
 		/* now trim out that data we just "finished" */
 		nb_op_trim_yield_state(ys);
 
@@ -2429,12 +2435,20 @@ static bool nb_op_is_root_list(const struct lysc_node *snode)
 	       snode->priv;
 }
 
+/* A branch of a walk of several failed: the walk goes on without it. */
+static void nb_op_branch_failed(struct nb_op_yield_state *ys, enum nb_error ret)
+{
+	flog_warn(EC_LIB_NB_OPERATIONAL_DATA, "%s: the read of %s failed (%s), the walk goes on",
+		  __func__, ys->xpath, nb_err_name(ret));
+	if (ys->partial == NB_OK)
+		ys->partial = ret;
+}
+
 /*
  * Point ys->xpath at the next branch of the walk: the next entry of the root
- * list being read, or the next root ("/"). False when there is none; *ret
- * says how the walk ends.
+ * list being read, or the next root ("/"). False when there is none.
  */
-static bool nb_op_root_walk_next(struct nb_op_yield_state *ys, enum nb_error *ret)
+static bool nb_op_root_walk_next(struct nb_op_yield_state *ys)
 {
 	for (;;) {
 		if (ys->rl_snode) {
@@ -2442,8 +2456,10 @@ static bool nb_op_root_walk_next(struct nb_op_yield_state *ys, enum nb_error *re
 			case NB_OP_RL_WALK:
 				return true;
 			case NB_OP_RL_STOPPED:
-				*ret = NB_ERR_INCONSISTENCY;
-				return false;
+				darr_in_strdup(ys->xpath,
+					       ((struct nb_node *)ys->rl_snode->priv)->xpath);
+				nb_op_branch_failed(ys, NB_ERR_INCONSISTENCY);
+				break;
 			case NB_OP_RL_DONE:
 				break;
 			}
@@ -2503,11 +2519,22 @@ static void *nb_op_root_walk_branch_finished(struct nb_op_yield_state *ys, enum 
 	do {
 		struct lyd_node *tree = ys_root_node(ys);
 
-		/* An entry gone between finding it and reading it gives nothing. */
-		if (ret == NB_ERR_NOT_FOUND && ys->rl_snode)
+		/*
+		 * A branch that fails is left out, the walk goes on unless the
+		 * caller stopped it. Not found is a branch without data.
+		 */
+		if (ret != NB_OK) {
+			if (ys->stopped)
+				break;
+			if (ret != NB_ERR_NOT_FOUND)
+				nb_op_branch_failed(ys, ret);
+			if (tree) {
+				lyd_free_all(tree);
+				ys->node_infos[0].inner = NULL;
+				tree = NULL;
+			}
 			ret = NB_OK;
-		if (ret != NB_OK)
-			break;
+		}
 
 		if (tree && nb_op_rl_empty_stem(ys, tree)) {
 			lyd_free_all(tree);
@@ -2551,7 +2578,7 @@ static void *nb_op_root_walk_branch_finished(struct nb_op_yield_state *ys, enum 
 		/*
 		 * Process next branch
 		 */
-		if (!nb_op_root_walk_next(ys, &ret))
+		if (!nb_op_root_walk_next(ys))
 			break;
 
 		ret = nb_op_walk_start(ys);
@@ -2563,8 +2590,14 @@ static void *nb_op_root_walk_branch_finished(struct nb_op_yield_state *ys, enum 
 		}
 	} while (true);
 
-	/* We are done with the top-level walk */
-	(*ys->finish)(ys->top_level_tree, ys->finish_arg, ret);
+	/*
+	 * We are done with the top-level walk: what the branches gave, with
+	 * the error of the first that failed, or the error that ended it.
+	 */
+	if (ret != NB_OK)
+		(*ys->finish)(NULL, ys->finish_arg, ret);
+	else
+		(*ys->finish)(ys->top_level_tree, ys->finish_arg, ys->partial);
 	nb_op_free_yield_state(ys, false);
 	return NULL;
 }
@@ -2597,7 +2630,7 @@ void *nb_oper_walk(const char *xpath, struct yang_translator *translator,
 	}
 
 	assert(ret != NB_YIELD);
-	(void)(*ys->finish)(ys_root_node(ys), ys->finish_arg, ret);
+	(void)(*ys->finish)(ret == NB_OK ? ys_root_node(ys) : NULL, ys->finish_arg, ret);
 	nb_op_free_yield_state(ys, false);
 	return NULL;
 }

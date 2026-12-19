@@ -1016,6 +1016,11 @@ typedef int (*nb_oper_data_cb)(const struct lysc_node *snode,
  *
  * The @tree is read-only and should not be modified or freed.
  *
+ * A walk of several branches (every root, the entries of a root list) goes
+ * past a branch that fails: the last call gives what the other branches gave
+ * in @tree with the error of the first that failed in @ret. Otherwise an
+ * error comes without a @tree.
+ *
  * When @ret is NB_YIELD and this function returns anything but NB_OK then the
  * walk will be terminated, and this function *will* be called again with @ret
  * set the non-NB_OK return value it just returned. This allows the callback
