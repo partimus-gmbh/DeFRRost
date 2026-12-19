@@ -51,6 +51,8 @@ AS_NEW = 65003
 
 VRF = "/frr-vrf:vrf"
 L3VPN = "/frr-vrf:vrf[name='{}']"
+# The default instance is the BGP of vrf default; the entry itself stays,
+# domain dc names it as its underlay-vrf.
 DEFAULT_BGP = L3VPN.format("default") + "/frr-bgp:bgp"
 VRF2_IMPORT = (
     L3VPN.format("vrf2")
@@ -210,7 +212,7 @@ def _end_and_revive(router, delete_as, revive_as, label):
         router,
         [
             ("delete", VRF2_IMPORT, None),
-            ("delete", L3VPN.format("default"), None),
+            ("delete", DEFAULT_BGP, None),
         ],
     )
     res = _expect(_instances, router, 1, None)
@@ -249,12 +251,12 @@ def test_bgp_default_end_evpn_import():
     _end_and_revive(r1, AS_NEW, AS_NEW, "P2 same-AS")
 
     # P3: vrf2 and the default in one commit
-    step("[P3] delete vrf2 and the default in one commit")
+    step("[P3] delete vrf2 and the default instance in one commit")
     edits_ok(
         r1,
         [
             ("delete", L3VPN.format("vrf2"), None),
-            ("delete", L3VPN.format("default"), None),
+            ("delete", DEFAULT_BGP, None),
         ],
     )
     res = _expect(_no_instances, r1)
