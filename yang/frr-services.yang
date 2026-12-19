@@ -720,7 +720,7 @@ module frr-services {
       enum head-end-replication {
         description
           "BUM traffic is copied to every remote VTEP of the bridge
-           domain (ingress replication, RFC 8365 section 8.3). A bridge
+           domain (ingress replication, RFC 7432 section 13.1). A bridge
            domain whose VXLAN device has a multicast group floods
            through the group instead (PIM-SM) and sends no Inclusive
            Multicast route.";
