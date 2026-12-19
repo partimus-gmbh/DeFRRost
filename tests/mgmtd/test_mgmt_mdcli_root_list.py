@@ -31,6 +31,12 @@ CASES = [
     "info: one entry in JSON and XML",
     "info: no entry in text, flat and full context",
     "info: no entry in JSON and XML",
+    "dump: a list path without keys shows every entry, the key-only one too",
+    "dump: a path of one node shows that node alone",
+    "exact: one node is the node itself, no copy",
+    "exact: several nodes are one copy of all of them with their parents",
+    "exact: no node is nothing",
+    "exact: the entries of a nested list come below their one parent",
 ]
 
 for case in CASES:

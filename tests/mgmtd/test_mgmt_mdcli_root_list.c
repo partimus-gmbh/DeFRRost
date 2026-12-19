@@ -11,6 +11,9 @@
  *   key, key-only entries included, in text, flat, full-context, JSON and
  *   XML, for three entries, one entry and none, for a root list and for a
  *   nested one. A keyed path keeps showing what is below its entry.
+ * - An exact read, the datastore dump and GET with exact: a path that
+ *   selects one node gives that node, one that selects several a copy of
+ *   them all with their parents, one that selects none nothing.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -315,6 +318,70 @@ static void show_info(void)
 		      run("info xml /configure entry", CMD_SUCCESS, ""));
 }
 
+/* The datastore dump of xpath in running, as show mgmt datastore-contents prints it */
+static char *dump(const char *xpath)
+{
+	mgmt_ds_dump_tree(vty, mgmt_ds_get_ctx_by_id(mm, MGMTD_DS_RUNNING), xpath, NULL, LYD_JSON);
+	return output();
+}
+
+static int entries_in(const char *json, const char *xpath)
+{
+	struct lyd_node *tree = NULL;
+	struct ly_set *set = NULL;
+	int n = -1;
+
+	if (!lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_ONLY | LYD_PARSE_STRICT,
+				0, &tree) &&
+	    !lyd_find_xpath(tree, xpath, &set))
+		n = set->count;
+	if (n < 0)
+		printf("   does not parse:\n%s---\n", json);
+	ly_set_free(set, NULL);
+	lyd_free_all(tree);
+	return n;
+}
+
+static void reads(void)
+{
+	struct lyd_node *node, *copy;
+	char *out, *want = NULL;
+	const char *ext = RLM_ENTRY("red") "/frr-test-mixed-aug:ext";
+
+	config(THREE);
+	out = dump(RLM_ENTRIES);
+	check("dump: a list path without keys shows every entry, the key-only one too",
+	      entries_in(out, RLM_ENTRIES) == 3 && entries_in(out, RLM_ENTRY("blue")) == 1);
+	XFREE(MTYPE_TMP, out);
+
+	out = dump(ext);
+	lyd_print_mem(&want, yang_dnode_get(running_config->dnode, ext), LYD_JSON,
+		      LYD_PRINT_WD_EXPLICIT);
+	check("dump: a path of one node shows that node alone",
+	      want && !strncmp(out, want, strlen(want)) && !strcmp(out + strlen(want), "\n"));
+	if (!want || strncmp(out, want, strlen(want)))
+		printf("   dump:\n%s---\nwant:\n%s---\n", out, want);
+	free(want);
+	XFREE(MTYPE_TMP, out);
+
+	node = mgmt_ds_exact_data(running_config->dnode, RLM_ENTRY("green"), &copy);
+	check("exact: one node is the node itself, no copy",
+	      node == yang_dnode_get(running_config->dnode, RLM_ENTRY("green")) && !copy);
+	node = mgmt_ds_exact_data(running_config->dnode, RLM_ENTRIES, &copy);
+	check("exact: several nodes are one copy of all of them with their parents",
+	      node && node == copy && yang_dnode_exists(copy, RLM_ENTRY("blue")) &&
+		      yang_dnode_exists(copy, RLM_ENTRY("red") "/sub[id='2']") &&
+		      !yang_dnode_exists(copy, RLM_MISC));
+	lyd_free_all(copy);
+	node = mgmt_ds_exact_data(running_config->dnode, RLM_ENTRY("none"), &copy);
+	check("exact: no node is nothing", !node && !copy);
+	node = mgmt_ds_exact_data(running_config->dnode, RLM_ENTRY("red") "/sub", &copy);
+	check("exact: the entries of a nested list come below their one parent",
+	      node && node == copy && !lyd_parent(node) && !node->next &&
+		      yang_dnode_exists(copy, RLM_ENTRY("red") "/sub[id='1']/v"));
+	lyd_free_all(copy);
+}
+
 int main(int argc, char **argv)
 {
 	struct event_loop *master;
@@ -344,5 +411,6 @@ int main(int argc, char **argv)
 
 	refusals();
 	show_info();
+	reads();
 	return failed;
 }

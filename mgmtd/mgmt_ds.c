@@ -53,6 +53,13 @@ static struct mgmt_ds_ctx running, candidate, oper;
 /* Who may write the candidate and running */
 static struct mgmt_owner owner;
 
+struct lyd_node *mgmt_ds_exact_data(struct lyd_node *tree, const char *xpath,
+				    struct lyd_node **copy)
+{
+	*copy = NULL;
+	return tree ? yang_dnode_get(tree, xpath) : NULL;
+}
+
 /* Dump the data tree of the specified format in the file pointed by the path */
 static int mgmt_ds_dump_in_memory(struct mgmt_ds_ctx *ds_ctx,
 				  const char *base_xpath, LYD_FORMAT format,
