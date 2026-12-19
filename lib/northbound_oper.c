@@ -2211,6 +2211,62 @@ static void nb_op_root_walk_continue(struct event *event)
 }
 
 
+/* ------------------------------------------- */
+/* The read of a root list's entries: its cursor */
+/* ------------------------------------------- */
+
+enum nb_op_rl_find nb_op_rl_find(const struct nb_op_rl_cursor *cursor, bool has_lookup_next)
+{
+	switch (cursor->state) {
+	case NB_OP_RL_START:
+		return NB_OP_RL_FIND_FIRST;
+	case NB_OP_RL_AT:
+		return has_lookup_next ? NB_OP_RL_FIND_NEXT_KEYS : NB_OP_RL_FIND_NEXT_ENTRY;
+	case NB_OP_RL_END:
+		break;
+	}
+	return NB_OP_RL_FIND_NONE;
+}
+
+static bool nb_op_rl_keys_equal(const struct yang_list_keys *a, const struct yang_list_keys *b)
+{
+	if (a->num != b->num)
+		return false;
+	for (uint i = 0; i < a->num; i++)
+		if (strcmp(a->key[i], b->key[i]))
+			return false;
+	return true;
+}
+
+enum nb_op_rl_verdict nb_op_rl_step(struct nb_op_rl_cursor *cursor, enum nb_op_rl_event event,
+				    const struct yang_list_keys *keys)
+{
+	if (cursor->state == NB_OP_RL_END)
+		return NB_OP_RL_DONE;
+
+	switch (event) {
+	case NB_OP_RL_FOUND:
+		if (cursor->state == NB_OP_RL_AT && nb_op_rl_keys_equal(&cursor->keys, keys))
+			break;
+		cursor->keys = *keys;
+		cursor->state = NB_OP_RL_AT;
+		return NB_OP_RL_WALK;
+	case NB_OP_RL_NONE:
+		cursor->state = NB_OP_RL_END;
+		return NB_OP_RL_DONE;
+	case NB_OP_RL_LOST:
+	case NB_OP_RL_FAILED:
+		break;
+	}
+	cursor->state = NB_OP_RL_END;
+	return NB_OP_RL_STOPPED;
+}
+
+bool nb_op_rl_may_yield(const struct nb_op_rl_cursor *cursor, bool has_lookup_next)
+{
+	return cursor->state == NB_OP_RL_AT && has_lookup_next;
+}
+
 static void *nb_op_root_walk_branch_finished(struct nb_op_yield_state *ys, enum nb_error ret)
 {
 	unsigned long min_us = MAX(1, NB_OP_WALK_INTERVAL_US / 50000);

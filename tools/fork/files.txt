@@ -303,6 +303,7 @@ tests/lib/northbound/test_edit_tree_del.c
 tests/lib/northbound/test_edit_undo.c
 tests/lib/northbound/test_finish_object.c
 tests/lib/northbound/test_local_apply.c
+tests/lib/northbound/test_oper_rl_cursor.c
 tests/lib/northbound/test_oper_root_list.c
 tests/lib/northbound/test_owned_paths.c
 tests/lib/northbound/test_roots_closed.c

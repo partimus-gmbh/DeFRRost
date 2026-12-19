@@ -1731,6 +1731,60 @@ extern void *nb_oper_walk(const char *xpath, struct yang_translator *translator,
 			  void *arg, nb_oper_data_finish_cb finish,
 			  void *finish_arg);
 
+/*
+ * The cursor of the read of a root list's entries. Pure: the read asks
+ * nb_op_rl_find() how to find the entry after the cursor, does so, and
+ * gives what it found to nb_op_rl_step(), which says what to do next.
+ */
+enum nb_op_rl_state {
+	NB_OP_RL_START, /* no entry read yet */
+	NB_OP_RL_AT,	/* the entry of the cursor's keys was read last */
+	NB_OP_RL_END,	/* the read of the list is over */
+};
+
+struct nb_op_rl_cursor {
+	enum nb_op_rl_state state;
+	struct yang_list_keys keys; /* NB_OP_RL_AT: the keys of the entry read last */
+};
+
+enum nb_op_rl_find {
+	NB_OP_RL_FIND_FIRST,	  /* the first entry (get_next from none) */
+	NB_OP_RL_FIND_NEXT_KEYS,  /* the entry after the cursor's keys (lookup_next) */
+	NB_OP_RL_FIND_NEXT_ENTRY, /* the cursor's entry by its keys, then the one after it */
+	NB_OP_RL_FIND_NONE,	  /* nothing to find */
+};
+
+enum nb_op_rl_event {
+	NB_OP_RL_FOUND,	 /* an entry, with its keys */
+	NB_OP_RL_NONE,	 /* no entry after the cursor */
+	NB_OP_RL_LOST,	 /* NB_OP_RL_FIND_NEXT_ENTRY: the cursor's own entry is gone */
+	NB_OP_RL_FAILED, /* the keys of the entry found could not be read */
+};
+
+enum nb_op_rl_verdict {
+	NB_OP_RL_WALK,	  /* read the entry of the cursor's keys */
+	NB_OP_RL_DONE,	  /* every entry is read */
+	NB_OP_RL_STOPPED, /* the read ends before the end of the list */
+};
+
+/* How to find the entry after the cursor. */
+extern enum nb_op_rl_find nb_op_rl_find(const struct nb_op_rl_cursor *cursor, bool has_lookup_next);
+
+/*
+ * Move the cursor by what was found (@keys for NB_OP_RL_FOUND). An entry
+ * with the keys of the cursor's own one ends the read: the list does not
+ * advance.
+ */
+extern enum nb_op_rl_verdict nb_op_rl_step(struct nb_op_rl_cursor *cursor,
+					   enum nb_op_rl_event event,
+					   const struct yang_list_keys *keys);
+
+/*
+ * May the read yield before it finds the next entry: only where the cursor
+ * finds it again by its keys alone, after an entry.
+ */
+extern bool nb_op_rl_may_yield(const struct nb_op_rl_cursor *cursor, bool has_lookup_next);
+
 /**
  * nb_oper_cancel_walk() - cancel the in progress walk.
  * @walk: value returned from nb_op_iterate_yielding()
