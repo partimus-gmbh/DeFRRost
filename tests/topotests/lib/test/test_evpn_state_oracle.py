@@ -9,9 +9,11 @@ a missing entry, an extra entry, a changed owner and a changed value each
 fail with the entry named, and zebra's entries are checked against the
 kernel's. The rebuild of the stand-in router switches it to another
 recording: irb_r3_restarted is the same router after a restart of zebra
-and bgpd.
+and bgpd. An entry that arrives late (a host's ND, after the reads were
+equal) is waited for only when the caller names it.
 """
 
+import json
 import os
 import sys
 
@@ -22,6 +24,7 @@ sys.path.append(os.path.join(CWD, "../../"))
 
 # pylint: disable=C0413
 from lib import evpn_oracle, evpn_state
+from lib.evpn_state import KERNEL, MAC, MACIP, ZEBRA
 from lib.test.evpn_state_fake import Router
 
 G_MAC = "1a:2b:3c:4d:5e:05"
@@ -30,6 +33,11 @@ VNIS = "show evpn vni detail json"
 FDB = "bridge -j fdb show"
 NEIGHS = "ip -j neigh show"
 G_ENTRY = "(('dc', 'vpls', 'bd100'), 'MAC', '%s')" % G_MAC
+BD100 = ("dc", "vpls", "bd100")
+# G's link-local address: its MAC/IP route comes when G sends ND
+G_LL = "fe80::182b:3cff:fe4d:5e05"
+ZEBRA_NEIGHS = "show evpn arp-cache vni all detail json"
+ROUTES = "show bgp l2vpn evpn route detail json"
 
 
 def _rebuild_to(recording, change=None):
@@ -55,8 +63,36 @@ def _poll(func, what, count, wait):
     return False, result
 
 
-def _check(router, rebuild, steps=()):
-    evpn_oracle.check(router, list(steps), rebuilds=(rebuild,), count=5, poll=_poll)
+def _check(router, rebuild, steps=(), **kwargs):
+    kwargs.setdefault("count", 5)
+    evpn_oracle.check(router, list(steps), rebuilds=(rebuild,), poll=_poll, **kwargs)
+
+
+class LateRouter(Router):
+    """The stand-in router whose zebra, bgpd and kernel learn G's
+    link-local MAC/IP only in its read number late + 1: a host that sends
+    ND after the reads were already equal."""
+
+    def __init__(self, name, late):
+        super().__init__(name)
+        self.late = late
+
+    def output(self, cmd):
+        text = super().output(cmd)
+        if self.asked.count(ZEBRA_NEIGHS) > self.late:
+            return text
+        data = json.loads(text)
+        if cmd == ZEBRA_NEIGHS:
+            del data["100"][G_LL]
+            data["100"]["numArpNd"] -= 1
+        elif cmd == NEIGHS:
+            data = [row for row in data if row["dst"] != G_LL]
+        elif cmd == ROUTES:
+            for routes in data.values():
+                if isinstance(routes, dict):
+                    for prefix in [p for p in routes if G_LL in p]:
+                        del routes[prefix]
+        return json.dumps(data)
 
 
 def _g_mac(change):
@@ -178,3 +214,56 @@ def test_a_kernel_entry_zebra_does_not_have_fails_with_its_name():
         "kernel MAC/IP '10.20.0.99' of ('dc', 'vpls', 'bd100') installed by "
         "zebra: zebra has none"
     ]
+
+
+def test_a_late_entry_the_caller_does_not_name_is_missed():
+    """Equal reads alone settle before G's link-local MAC/IP comes, and the
+    rebuild, which has it, differs: equal reads are a floor, not proof."""
+    with pytest.raises(AssertionError) as err:
+        _check(LateRouter("irb_r3", late=3), _rebuild_to("irb_r3"), count=10)
+    assert "zebra entry %r extra" % ((BD100, MACIP, G_LL),) in str(err.value)
+
+
+def test_a_late_entry_the_caller_names_is_waited_for():
+    "The caller names G's link-local MAC/IP: the incremental read waits for it."
+    router = LateRouter("irb_r3", late=3)
+    expect = evpn_oracle.present((ZEBRA, BD100, MACIP, G_LL))
+    _check(router, _rebuild_to("irb_r3"), count=10, expect=expect)
+    assert router.asked.count(ZEBRA_NEIGHS) > 3 + 3
+
+
+def test_what_the_caller_names_is_present_in_each_source():
+    "present() names each missing entry with its source, and None when all are."
+    state = evpn_state.read(LateRouter("irb_r3", late=1))
+    wanted = [
+        (ZEBRA, BD100, MACIP, G_LL),
+        (KERNEL, BD100, MACIP, G_LL),
+        (ZEBRA, BD100, MAC, G_MAC),
+    ]
+    missing = evpn_oracle.present(*wanted)(state)
+    assert "zebra %r" % ((BD100, MACIP, G_LL),) in missing
+    assert "kernel %r" % ((BD100, MACIP, G_LL),) in missing
+    assert G_MAC not in missing
+    assert evpn_oracle.present(*wanted)(evpn_state.read(Router("irb_r3"))) is None
+
+
+def test_an_expected_entry_that_never_comes_fails_with_its_name():
+    "The state never holds what the caller names: check() fails and names it."
+    never = (ZEBRA, BD100, MACIP, "10.20.0.77")
+    with pytest.raises(AssertionError) as err:
+        _check(
+            Router("irb_r3"),
+            _rebuild_to("irb_r3"),
+            expect=evpn_oracle.present(never),
+        )
+    assert "does not settle" in str(err.value)
+    assert "10.20.0.77" in str(err.value)
+
+
+def test_the_expected_state_still_needs_equal_reads():
+    """What the caller names is there from the first read, the rest of the
+    state changes once more: the incremental read is the one after the
+    change, so the rebuild matches."""
+    router = LateRouter("irb_r3", late=1)
+    expect = evpn_oracle.present((ZEBRA, BD100, MAC, G_MAC))
+    _check(router, _rebuild_to("irb_r3"), count=10, expect=expect)
