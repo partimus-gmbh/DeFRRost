@@ -294,6 +294,7 @@ tests/bgpd/test_bgp_vty_return.c
 tests/bgpd/test_bmp_fanq.c
 tests/bgpd/test_rmap_set_words.c
 tests/isisd/test_isis_cfg_hold.c
+tests/lib/northbound/test_cb_count.c
 tests/lib/northbound/test_cli_apply.c
 tests/lib/northbound/test_config_diff.c
 tests/lib/northbound/test_daemon_client.c

@@ -159,6 +159,16 @@ EXTRA_DIST += \
 	# end
 
 
+check_PROGRAMS += tests/lib/northbound/test_cb_count
+tests_lib_northbound_test_cb_count_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_cb_count_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_cb_count_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_cb_count_SOURCES = tests/lib/northbound/test_cb_count.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_cb_count.py \
+	tests/lib/northbound/test_cb_count.refout \
+	# end
+
 check_PROGRAMS += tests/lib/northbound/test_default_flag
 tests_lib_northbound_test_default_flag_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_northbound_test_default_flag_CPPFLAGS = $(TESTS_CPPFLAGS)

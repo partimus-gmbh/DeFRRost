@@ -688,6 +688,14 @@ struct nb_callbacks {
  */
 #define F_NB_CB_FINISH_OBJECT 0x02
 
+/*
+ * The process answers no state at or below the node: another process does.
+ * State callbacks are optional at and below it, and a getter there is an
+ * error. The node and everything below it is configuration only for the
+ * process, so its operational walks pass over it.
+ */
+#define F_NB_CB_STATE_ELSEWHERE 0x04
+
 struct nb_dependency_callbacks {
 	void (*get_dependant_xpath)(const struct lyd_node *dnode, char *xpath);
 	void (*get_dependency_xpath)(const struct lyd_node *dnode, char *xpath);
