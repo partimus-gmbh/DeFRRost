@@ -1557,7 +1557,14 @@ def test_l3vni_to_l2vni_binds_no_device_linked_elsewhere(tgen):
         for dev in ("vxfor3", "d4003", "br4003"):
             del_link(r1, dev)
         if declared:
-            edit_ok(r1, "remove", "/frr-vrf:vrf[name='BLUE']")
+            # bd4003 names BLUE: both go
+            edits_ok(
+                r1,
+                [
+                    ("remove", ROOT + "/vpls[name='bd4003']", None),
+                    ("remove", "/frr-vrf:vrf[name='BLUE']", None),
+                ],
+            )
     expect(device_gone(r1, "vxfor3"), "vxfor3 deleted")
 
 

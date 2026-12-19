@@ -38,7 +38,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from services_lib import BGP, DC, join, merge_base, with_base
+from services_lib import BGP, DC, ipvrf_tenant, join, merge_base, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -76,35 +76,22 @@ def rt5(net, plen=24):
 def red():
     """RED without a BGP container of its own: its default route and the
     subnet of bd100 under the configured RD 65000:41."""
-    return {
-        "name": "RED",
+    evpn = {
+        "rd": {"as2": {"administrator": 65000, "assigned-number": 41}},
+        "ip-prefix-routes": {
+            "ipv4": {"advertise": "enable", "originate-default-route": "enable"}
+        },
+    }
+    bd100 = {
+        "name": "bd100",
         "domain": [
             {
                 "name": "dc",
-                "evpn": {
-                    "l3vni": 4001,
-                    "rd": {"as2": {"administrator": 65000, "assigned-number": 41}},
-                    "ip-prefix-routes": {
-                        "ipv4": {
-                            "advertise": "enable",
-                            "originate-default-route": "enable",
-                        }
-                    },
-                },
-            }
-        ],
-        "vpls": [
-            {
-                "name": "bd100",
-                "domain": [
-                    {
-                        "name": "dc",
-                        "evpn": {"vni": 100, "advertise-subnet-prefix-route": "enable"},
-                    }
-                ],
+                "evpn": {"vni": 100, "advertise-subnet-prefix-route": "enable"},
             }
         ],
     }
+    return ipvrf_tenant("RED", 4001, evpn, vpls=[bd100])
 
 
 def blue(network=False):
@@ -117,20 +104,11 @@ def blue(network=False):
         family["network"] = [{"prefix": EXTRA + "/24"}]
         bgp["network-requires-rib-route"] = False
     rts = [{"global-admin": 65000, "local-admin": n} for n in (4002, 902)]
-    return {
-        "name": "BLUE",
-        "domain": [
-            {
-                "name": "dc",
-                "evpn": {
-                    "l3vni": 4002,
-                    "ip-prefix-routes": {"ipv4": {"advertise": "enable"}},
-                    "route-target": {"export": {"as2": rts}},
-                },
-            }
-        ],
-        "frr-bgp:bgp": bgp,
+    evpn = {
+        "ip-prefix-routes": {"ipv4": {"advertise": "enable"}},
+        "route-target": {"export": {"as2": rts}},
     }
+    return ipvrf_tenant("BLUE", 4002, evpn, bgp)
 
 
 def services(network=False):
