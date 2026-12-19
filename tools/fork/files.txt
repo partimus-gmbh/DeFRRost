@@ -351,10 +351,14 @@ tests/staticd/test_static_publisher.c
 tests/vrrpd/test_vrrp_vrid.c
 tests/vtysh/test_vtysh_deliver.c
 tests/vtysh/test_vtysh_load.c
+tests/zebra/test_dvni_src.c
 tests/zebra/test_fec_label.c
 tests/zebra/test_label_chunks.c
 tests/zebra/test_netlink_dplane.c
 tests/zebra/test_netlink_dump.c
+tests/zebra/test_nhg_evpn_labels.c
+tests/zebra/test_nhg_resolved.c
+tests/zebra/test_rib_update.c
 tests/zebra/test_zebra_client_session.c
 tests/zebra/test_zebra_errors.c
 tests/zebra/test_zebra_evpn_full.c
@@ -376,6 +380,8 @@ vtysh/vtysh_load.h
 vtysh/vtysh_mdcli.c
 vtysh/vtysh_mdcli.h
 zebra/netlink_reply.c
+zebra/zebra_dvni_src.c
+zebra/zebra_dvni_src.h
 zebra/zebra_evpn_adv.c
 zebra/zebra_evpn_adv.h
 zebra/zebra_evpn_full.c
@@ -388,6 +394,8 @@ zebra/zebra_fpm_conf.c
 zebra/zebra_fpm_conf.h
 zebra/zebra_pw_name.c
 zebra/zebra_pw_name.h
+zebra/zebra_rib_update.c
+zebra/zebra_rib_update.h
 zebra/zebra_router_model.c
 zebra/zebra_router_model.h
 zebra/zebra_router_nb.c

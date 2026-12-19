@@ -112,6 +112,29 @@ extern void zebra_vxlan_vni_carriers_walk(vni_t vni, const struct interface *exc
 					  void *arg);
 extern struct interface *zebra_vxlan_vni_device(vni_t vni, const struct interface *except);
 
+/*
+ * The endpoint a VXLAN device sends from: the VRF its underlay lookups
+ * use, and the source address of its packets.
+ *
+ * This is the one place a nexthop that leaves through a VXLAN device gets
+ * its tunnel source from: the resolver of downstream VNI nexthops asks
+ * here and reads no device address of its own. Today the endpoint is the
+ * device's own (its link's VRF, its local address). An endpoint configured
+ * apart from the device answers here too, with no change to its callers.
+ */
+struct zebra_vxlan_endpoint {
+	/*
+	 * the VRF of the device's link, else the device's own, VRF_UNKNOWN
+	 * for a link in another namespace
+	 */
+	vrf_id_t underlay_vrf_id;
+	/* IPADDR_NONE when the device has no local address */
+	struct ipaddr source;
+};
+
+/* false, and *ep untouched, when ifp is not a VXLAN device */
+extern bool zebra_vxlan_if_endpoint(const struct interface *ifp, struct zebra_vxlan_endpoint *ep);
+
 #ifdef __cplusplus
 }
 #endif

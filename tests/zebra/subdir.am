@@ -24,6 +24,60 @@ tests_zebra_test_lm_plugin_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_lm_plugin_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_lm_plugin_LDADD = $(ZEBRA_TEST_LDADD)
 tests_zebra_test_lm_plugin_SOURCES = tests/zebra/test_lm_plugin.c
+# the book of scheduled RIB updates: which route types a waiting walk visits
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_rib_update
+endif
+tests_zebra_test_rib_update_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_rib_update_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_rib_update_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_rib_update_SOURCES = \
+	tests/zebra/test_rib_update.c \
+	zebra/zebra_rib_update.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_rib_update.py \
+	# end
+# the EVPN labels of a route's nexthops, all of zebra but its main()
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_nhg_evpn_labels
+endif
+tests_zebra_test_nhg_evpn_labels_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_nhg_evpn_labels_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_nhg_evpn_labels_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_nhg_evpn_labels_SOURCES = tests/zebra/test_nhg_evpn_labels.c
+EXTRA_DIST += \
+	tests/zebra/test_nhg_evpn_labels.py \
+	# end
+# a nexthop resolved through another one, all of zebra but its main()
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_nhg_resolved
+endif
+tests_zebra_test_nhg_resolved_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_nhg_resolved_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_nhg_resolved_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_nhg_resolved_SOURCES = tests/zebra/test_nhg_resolved.c
+EXTRA_DIST += \
+	tests/zebra/test_nhg_resolved.py \
+	# end
+# the VXLAN device and tunnel source of a downstream VNI nexthop
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_dvni_src
+endif
+tests_zebra_test_dvni_src_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_dvni_src_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_dvni_src_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_dvni_src_SOURCES = \
+	tests/zebra/test_dvni_src.c \
+	zebra/zebra_dvni_src.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_dvni_src.py \
+	# end
 # who holds an incoming label among FECs
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_fec_label

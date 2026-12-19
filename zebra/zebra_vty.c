@@ -319,6 +319,8 @@ static void show_nexthop_detail_helper(struct vty *vty,
 				       1 /*pretty*/));
 	}
 
+	nexthop_tunnel_src_vty(vty, nexthop);
+
 	if (nexthop->weight)
 		vty_out(vty, ", weight %u", nexthop->weight);
 

@@ -222,7 +222,7 @@ extern void zebra_vxlan_vni_ambiguity_show(vni_t vni, struct vty *vty, json_obje
  */
 extern void zl3vni_svi_vrf_check(struct zebra_l3vni *zl3vni);
 
-static inline int is_l3vni_oper_up(struct zebra_l3vni *zl3vni)
+static inline int is_l3vni_oper_up(const struct zebra_l3vni *zl3vni)
 {
 	return zl3vni && zl3vni_oper_up(zl3vni);
 }

@@ -1506,8 +1506,17 @@ static bool _netlink_nexthop_encode_dvni_label(const struct nexthop *nexthop,
 			   htonll((uint64_t)out_lse[0])))
 		return false;
 
+	/*
+	 * The tunnel source zebra resolved is always of the destination's
+	 * family (zebra_dvni_src.c). Without one the kernel chooses the
+	 * address of the underlay route's interface.
+	 */
 	if (nexthop->type == NEXTHOP_TYPE_IPV4_IFINDEX) {
 		if (!nl_attr_put(nlmsg, buflen, LWTUNNEL_IP_DST, &nexthop->gate.ipv4,
+				 IPV4_MAX_BYTELEN))
+			return false;
+		if (nexthop->tunnel_src.ipa_type == IPADDR_V4 &&
+		    !nl_attr_put(nlmsg, buflen, LWTUNNEL_IP_SRC, &nexthop->tunnel_src.ipaddr_v4,
 				 IPV4_MAX_BYTELEN))
 			return false;
 
@@ -1516,10 +1525,18 @@ static bool _netlink_nexthop_encode_dvni_label(const struct nexthop *nexthop,
 			ipv4_mapped_ipv6_to_ipv4(&nexthop->gate.ipv6, &ipv4);
 			if (!nl_attr_put(nlmsg, buflen, LWTUNNEL_IP_DST, &ipv4, IPV4_MAX_BYTELEN))
 				return false;
+			if (nexthop->tunnel_src.ipa_type == IPADDR_V4 &&
+			    !nl_attr_put(nlmsg, buflen, LWTUNNEL_IP_SRC,
+					 &nexthop->tunnel_src.ipaddr_v4, IPV4_MAX_BYTELEN))
+				return false;
 
 		} else {
 			if (!nl_attr_put(nlmsg, buflen, LWTUNNEL_IP6_DST, &nexthop->gate.ipv6,
 					 IPV6_MAX_BYTELEN))
+				return false;
+			if (nexthop->tunnel_src.ipa_type == IPADDR_V6 &&
+			    !nl_attr_put(nlmsg, buflen, LWTUNNEL_IP6_SRC,
+					 &nexthop->tunnel_src.ipaddr_v6, IPV6_MAX_BYTELEN))
 				return false;
 
 			/* This FLAGS value needs to be in net order */
