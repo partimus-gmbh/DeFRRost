@@ -12,6 +12,10 @@
  *   after the one read last is read, one inserted before it is not, a
  *   deleted one is not. The same without lookup_next, where the read does
  *   not yield: an entry that deletes itself ends the read with an error.
+ * - "/": the list beside two containers of state. A container or an entry
+ *   whose read fails is left out, the others are read, and the result is
+ *   the error with what the others gave. The same for an entry of the
+ *   list read as a whole.
  * - An empty list and a list marked as answered by another process: no
  *   entry and no error.
  *
@@ -50,6 +54,10 @@ static const char module_orl[] =
 	"      leaf addr { type string; }\n"
 	"      leaf up { config false; type boolean; }\n"
 	"    }\n"
+	"  }\n"
+	"  container broken {\n"
+	"    config false;\n"
+	"    leaf w { type string; }\n"
 	"  }\n"
 	"  container box {\n"
 	"    config false;\n"
@@ -121,6 +129,9 @@ static struct {
 /* Make the read yield between entries. */
 static bool slow;
 
+/* The read of this entry, or of the broken container ("broken"), fails. */
+static const char *failing;
+
 static const void *vrf_get_next(struct nb_cb_get_next_args *args)
 {
 	const struct fvrf *v = args->list_entry;
@@ -154,9 +165,10 @@ static const void *vrf_lookup_next(struct nb_cb_lookup_entry_args *args)
 	return NULL;
 }
 
-static struct yang_data *vrf_oper_get_elem(struct nb_cb_get_elem_args *args)
+static enum nb_error vrf_oper_get(const struct nb_node *nb_node, const void *list_entry,
+				  struct lyd_node *parent)
 {
-	const struct fvrf *v = args->list_entry;
+	const struct fvrf *v = list_entry;
 	char value[64];
 
 	if (change.at && !strcmp(change.at, v->name)) {
@@ -176,8 +188,12 @@ static struct yang_data *vrf_oper_get_elem(struct nb_cb_get_elem_args *args)
 		while (monotime_since(&start, NULL) < 60 * 1000)
 			;
 	}
+	if (failing && !strcmp(failing, v->name))
+		return NB_ERR;
 	snprintfrr(value, sizeof(value), "vrf-%s", v->name);
-	return yang_data_new_string(args->xpath, value);
+	if (lyd_new_term(parent, nb_node->snode->module, nb_node->snode->name, value, false, NULL))
+		return NB_ERR_RESOURCE;
+	return NB_OK;
 }
 
 static const void *peer_get_next(struct nb_cb_get_next_args *args)
@@ -222,6 +238,17 @@ static struct yang_data *box_v_get_elem(struct nb_cb_get_elem_args *args)
 	return yang_data_new_string(args->xpath, "boxed");
 }
 
+static enum nb_error broken_w_get(const struct nb_node *nb_node, const void *list_entry,
+				  struct lyd_node *parent)
+{
+	if (failing && !strcmp(failing, "broken"))
+		return NB_ERR;
+	if (lyd_new_term(parent, nb_node->snode->module, nb_node->snode->name, "whole", false,
+			 NULL))
+		return NB_ERR_RESOURCE;
+	return NB_OK;
+}
+
 static void finish(struct nb_cb_apply_finish_args *args)
 {
 }
@@ -230,12 +257,13 @@ static void finish(struct nb_cb_apply_finish_args *args)
 
 /* clang-format off */
 #define VRF_STATE_NODES                                                                           \
-	{ .xpath = VRF "/oper-vrf", .cbs = { .get_elem = vrf_oper_get_elem } },                  \
+	{ .xpath = VRF "/oper-vrf", .cbs = { .get = vrf_oper_get } },                            \
 	{ .xpath = VRF "/peer",                                                                   \
 	  .cbs = { .get_next = peer_get_next, .get_keys = peer_get_keys,                          \
 		   .lookup_entry = peer_lookup_entry } },                                         \
 	{ .xpath = VRF "/peer/up", .cbs = { .get_elem = peer_up_get_elem } },                     \
-	{ .xpath = "/frr-test-orl:box/v", .cbs = { .get_elem = box_v_get_elem } }
+	{ .xpath = "/frr-test-orl:box/v", .cbs = { .get_elem = box_v_get_elem } },               \
+	{ .xpath = "/frr-test-orl:broken/w", .cbs = { .get = broken_w_get } }
 
 static const struct frr_yang_module_info with_lookup_next = {
 	.name = "frr-test-orl",
@@ -268,6 +296,7 @@ static const struct frr_yang_module_info elsewhere = {
 		  .cbs = { .flags = F_NB_CB_FINISH_OBJECT | F_NB_CB_STATE_ELSEWHERE,
 			   .apply_finish = finish } },
 		{ .xpath = "/frr-test-orl:box/v", .cbs = { .get_elem = box_v_get_elem } },
+		{ .xpath = "/frr-test-orl:broken/w", .cbs = { .get = broken_w_get } },
 		{ .xpath = NULL },
 	},
 };
@@ -309,6 +338,7 @@ static void read_state(const char *what, const char *xpath)
 	vrfs_reset();
 	memset(&change, 0, sizeof(change));
 	slow = false;
+	failing = NULL;
 }
 
 static void cases_with_lookup_next(void)
@@ -318,6 +348,16 @@ static void cases_with_lookup_next(void)
 	read_state("a list below every entry", VRF "/peer");
 	read_state("a leaf below every entry", VRF "/oper-vrf");
 	read_state("a predicate on a leaf that is no key", VRF "[oper-vrf='vrf-red']");
+	read_state("every root", "/");
+
+	failing = "broken";
+	read_state("every root, a container's read fails", "/");
+
+	failing = "green";
+	read_state("every root, an entry's read fails", "/");
+
+	failing = "green";
+	read_state("every entry, an entry's read fails", VRF);
 
 	slow = true;
 	read_state("slow", VRF);
@@ -369,6 +409,7 @@ static void cases_without_lookup_next(void)
 static void cases_elsewhere(void)
 {
 	read_state("every entry", VRF);
+	read_state("every root", "/");
 }
 
 static void process(const char *what, const struct frr_yang_module_info *info, void (*cases)(void))

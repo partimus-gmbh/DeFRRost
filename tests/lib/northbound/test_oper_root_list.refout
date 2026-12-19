@@ -19,6 +19,22 @@
    result: ok
    {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"green","oper-vrf":"vrf-green","peer":[{"addr":"10.0.1.1","up":true},{"addr":"10.0.1.2","up":false}]},{"name":"red","oper-vrf":"vrf-red","peer":[{"addr":"10.0.2.1","up":false}]},{"name":"yellow","oper-vrf":"vrf-yellow"}]}
    yielded: no
+-- every root: /
+   result: ok
+   {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"green","oper-vrf":"vrf-green","peer":[{"addr":"10.0.1.1","up":true},{"addr":"10.0.1.2","up":false}]},{"name":"red","oper-vrf":"vrf-red","peer":[{"addr":"10.0.2.1","up":false}]},{"name":"yellow","oper-vrf":"vrf-yellow"}],"frr-test-orl:broken":{"w":"whole"},"frr-test-orl:box":{"v":"boxed"}}
+   yielded: no
+-- every root, a container's read fails: /
+   result: generic error
+   {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"green","oper-vrf":"vrf-green","peer":[{"addr":"10.0.1.1","up":true},{"addr":"10.0.1.2","up":false}]},{"name":"red","oper-vrf":"vrf-red","peer":[{"addr":"10.0.2.1","up":false}]},{"name":"yellow","oper-vrf":"vrf-yellow"}],"frr-test-orl:box":{"v":"boxed"}}
+   yielded: no
+-- every root, an entry's read fails: /
+   result: generic error
+   {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"red","oper-vrf":"vrf-red","peer":[{"addr":"10.0.2.1","up":false}]},{"name":"yellow","oper-vrf":"vrf-yellow"}],"frr-test-orl:broken":{"w":"whole"},"frr-test-orl:box":{"v":"boxed"}}
+   yielded: no
+-- every entry, an entry's read fails: /frr-test-orl:vrf
+   result: generic error
+   {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"red","oper-vrf":"vrf-red","peer":[{"addr":"10.0.2.1","up":false}]},{"name":"yellow","oper-vrf":"vrf-yellow"}]}
+   yielded: no
 -- slow: /frr-test-orl:vrf
    result: ok
    {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"green","oper-vrf":"vrf-green","peer":[{"addr":"10.0.1.1","up":true},{"addr":"10.0.1.2","up":false}]},{"name":"red","oper-vrf":"vrf-red","peer":[{"addr":"10.0.2.1","up":false}]},{"name":"yellow","oper-vrf":"vrf-yellow"}]}
@@ -66,6 +82,10 @@
 -- every entry: /frr-test-orl:vrf
    result: ok
    no data
+   yielded: no
+-- every root: /
+   result: ok
+   {"frr-test-orl:broken":{"w":"whole"},"frr-test-orl:box":{"v":"boxed"}}
    yielded: no
 
 end.
