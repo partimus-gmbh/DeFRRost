@@ -959,7 +959,8 @@ struct yang_data *lib_vrf_state_active_get_elem(struct nb_cb_get_elem_args *args
 
 /*
  * XPath: /frr-vrf:vrf, in a process that does not apply the list. Such a
- * process subscribes to no part of it, so no change arrives.
+ * process subscribes to no part of it, or to leaves of it that its own
+ * objects read.
  */
 static void vrf_model_apply_none(struct nb_cb_apply_finish_args *args)
 {
@@ -1008,15 +1009,6 @@ const struct frr_yang_module_info frr_vrf_cli_info = {
 		},
 	}
 };
-
-const char *vrf_of_l3vpn(const struct lyd_node *l3vpn, bool *configured)
-{
-	bool has_vrf = yang_dnode_exists(l3vpn, "vrf");
-
-	if (configured)
-		*configured = has_vrf;
-	return yang_dnode_get_string(l3vpn, has_vrf ? "vrf" : "name");
-}
 
 const char *vrf_model_linux_name(const struct vrf_model_name *entry)
 {
