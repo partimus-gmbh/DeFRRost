@@ -653,6 +653,13 @@ struct bgp_model_fam_row {
 	 * vrf default, bgp_model_fam_of_instance() for the tree.
 	 */
 	bool underlay_only;
+	/*
+	 * A family of an underlay: an instance that writes it, itself or in a
+	 * neighbor, an interface neighbor, a group or the neighbor-defaults, is
+	 * the BGP of a vrf of type underlay or shared (the rules only, the apply
+	 * reads no type). The VPN and the EVPN families.
+	 */
+	bool underlay_type;
 	/* neighbor-defaults/address-family/<name>/admin-state enables it where unset */
 	bool defaults_enable;
 	/* BGP_MODEL_FAM_LEAVES_*: the leaves it has below a neighbor */

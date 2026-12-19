@@ -114,6 +114,7 @@ static const struct bgp_model_fam_row fams[BGP_MODEL_FAM_COUNT + 1] = {
 		.lists = IN_ALL_LISTS,
 		.kinds = IN_L3VPN,
 		.base_only = true,
+		.underlay_type = true,
 		.leaves = BGP_MODEL_FAM_LEAVES_VPN,
 	},
 	[BGP_MODEL_FAM_IPV6_VPN] = {
@@ -125,6 +126,7 @@ static const struct bgp_model_fam_row fams[BGP_MODEL_FAM_COUNT + 1] = {
 		.lists = IN_ALL_LISTS,
 		.kinds = IN_L3VPN,
 		.base_only = true,
+		.underlay_type = true,
 		.leaves = BGP_MODEL_FAM_LEAVES_VPN,
 	},
 	[BGP_MODEL_FAM_IPV4_FLOWSPEC] = {
@@ -158,6 +160,7 @@ static const struct bgp_model_fam_row fams[BGP_MODEL_FAM_COUNT + 1] = {
 		.lists = IN_ALL_LISTS,
 		.kinds = IN_L3VPN,
 		.base_only = true,
+		.underlay_type = true,
 		.underlay_only = true,
 		.leaves = BGP_MODEL_FAM_LEAVES_EVPN,
 	},

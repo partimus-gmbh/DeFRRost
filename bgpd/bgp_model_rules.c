@@ -4051,6 +4051,109 @@ static int vpn_import_validate(const struct lyd_node *tree, char *errmsg, size_t
 	return ret;
 }
 
+/* Whether the vrf entry of inst (the BGP of an entry) is of type one or two. */
+static bool instance_type_is(const struct lyd_node *inst, const char *one, const char *two)
+{
+	const struct lyd_node *vrf = lyd_parent(inst);
+	const char *type = yang_dnode_exists(vrf, "type") ? yang_dnode_get_string(vrf, "type")
+							  : "plain";
+
+	return !strcmp(type, one) || !strcmp(type, two);
+}
+
+/*
+ * The first node of families (an address-family container, NULL: none)
+ * that writes a family of an underlay (underlay_type of its row), NULL
+ * where none does.
+ */
+static const struct lyd_node *underlay_family_written(const struct lyd_node *families)
+{
+	const struct lyd_node *family, *node;
+
+	if (!families)
+		return NULL;
+	LY_LIST_FOR (lyd_child(families), family) {
+		if (!bgp_model_fam(bgp_model_fam_by_name(family->schema->name))->underlay_type)
+			continue;
+		node = first_set_below(family);
+		if (node)
+			return node;
+	}
+	return NULL;
+}
+
+/*
+ * What only an underlay runs in inst (the BGP of a vrf entry): the first
+ * node that writes a family of an underlay in the instance, then in a
+ * neighbor, an interface neighbor, a group or the neighbor-defaults, or a
+ * session's domain. NULL where none does.
+ */
+static const struct lyd_node *underlay_node(const struct lyd_node *inst)
+{
+	const struct lyd_node *entry, *node;
+
+	node = underlay_family_written(yang_dnode_get(inst, "address-family"));
+	if (node)
+		return node;
+	LY_LIST_FOR (lyd_child(inst), entry) {
+		if (!is_named(entry, "neighbor") && !is_named(entry, "group") &&
+		    !is_named(entry, "neighbor-defaults") &&
+		    !bgp_model_is_interface_neighbor(entry))
+			continue;
+		node = underlay_family_written(yang_dnode_get(entry, "address-family"));
+		if (!node && !is_named(entry, "neighbor-defaults"))
+			node = bgp_model_item_next(entry, "domain", NULL);
+		if (node)
+			return node;
+	}
+	return NULL;
+}
+
+/*
+ * The types of the vrf entries of tree, each with BGP in the order of the
+ * walk (bgp_model_tenant_next_bgp()), against what its BGP runs. The type
+ * gates the rules only: the apply reads no type, so a commit that changes
+ * only a type applies nothing, and a type never ends an instance.
+ * - What an underlay runs (underlay_node()) needs type underlay or shared.
+ * - Leaking with the VPN table (vpn_leaking_node() of either family, the
+ *   RD and the export route targets included) needs type tenant or shared.
+ * The first node is refused by its path. These rules run after the
+ * instances' own rules, which refuse in some instances what any type
+ * would allow (the VPN families outside vrf default, EVPN outside the
+ * underlay, a tenant's leak without the AS of vrf default), so a tree
+ * those refuse is refused for that.
+ */
+static int types_validate(const struct lyd_node *tree, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *vrf, *inst, *vpn, *node;
+	char xpath[XPATH_MAXLEN];
+	const char *text = NULL;
+	size_t f;
+
+	for (vrf = bgp_model_tenant_next_bgp(tree, NULL); vrf;
+	     vrf = bgp_model_tenant_next_bgp(tree, vrf)) {
+		inst = bgp_model_tenant_bgp(vrf);
+		node = NULL;
+		if (!instance_type_is(inst, "underlay", "shared")) {
+			node = underlay_node(inst);
+			text = BGP_MODEL_TYPE_UNDERLAY;
+		}
+		for (f = 0; !node && f < array_size(vpn_families); f++) {
+			if (instance_type_is(inst, "tenant", "shared"))
+				break;
+			vpn = vpn_leaking_of(inst, vpn_families[f]);
+			node = vpn ? vpn_leaking_node(vpn, true) : NULL;
+			text = BGP_MODEL_TYPE_TENANT;
+		}
+		if (!node)
+			continue;
+		yang_dnode_get_path(node, xpath, sizeof(xpath));
+		snprintfrr(errmsg, errmsg_len, "%s: %s", xpath, text);
+		return NB_ERR_VALIDATION;
+	}
+	return NB_OK;
+}
+
 /*
  * The EVPN settings of frr-services. Which daemon applies a setting is the table
  * of zebra/zebra_services_model.c (zsvc_evpn_rows), which mgmtd, zebra
@@ -4750,8 +4853,9 @@ static bool policy_changes_only(const struct nb_config_cbs *changes)
  * (vrfs_validate()), the addresses and the ranges that vrf default and
  * the views share, the interface
  * neighbors across the instances, the VPN leaking and the imports between
- * the instances, the EVPN settings of frr-services. Last the ranges of
- * dynamic neighbors as not built.
+ * the instances, the types of the vrf entries (types_validate()), the EVPN
+ * settings of frr-services. Last the ranges of dynamic neighbors as not
+ * built.
  */
 int bgp_model_instance_rules(const struct nb_config *candidate,
 			     const struct nb_config_cbs *changes, char *errmsg, size_t errmsg_len)
@@ -4791,6 +4895,9 @@ int bgp_model_instance_rules(const struct nb_config *candidate,
 	/* the imports between instances, after the AS of vrf default and the RDs */
 	if (ret == NB_OK)
 		ret = vpn_import_validate(tree, errmsg, errmsg_len);
+	/* the types of the vrf entries, after every rule of the instances */
+	if (ret == NB_OK)
+		ret = types_validate(tree, errmsg, errmsg_len);
 	/* the EVPN settings of frr-services, after the instances */
 	if (ret == NB_OK)
 		ret = bgp_model_evpn_rules(tree, errmsg, errmsg_len);
