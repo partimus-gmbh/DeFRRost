@@ -5,7 +5,7 @@
  * peers bgpd runs.
  *
  * The BGP of a tenant (an instance of its VRF, the
- * tree entry /frr-services:services/l3vpn/frr-bgp:bgp) takes the same
+ * tree entry /frr-vrf:vrf/frr-bgp:bgp) takes the same
  * functions where they say a view: its neighbors, interface neighbors and
  * groups, resolved inside the tenant. Its addresses are its VRF's (no
  * address is shared with another instance), its listener follows its
@@ -24,7 +24,7 @@
 /*
  * Make the peers of bgp, the default instance or a view (the instance is a
  * parameter, one code path), what the tree inst (the frr-bgp:bgp node of
- * l3vpn default or the view's entry) says of its neighbors, interface neighbors and
+ * vrf default or the view's entry) says of its neighbors, interface neighbors and
  * groups. Each neighbor of either kind is
  * resolved over its layers (bgp_model_inherited()) and compared with what
  * its peer holds; only a difference calls a setter. The session actions
@@ -37,7 +37,7 @@ extern void bgp_model_neighbors_apply(struct bgp *bgp, const struct lyd_node *in
 /*
  * The removal part of the apply alone, for every instance before any
  * instance makes a neighbor: bgp (the default instance or a view) loses the
- * configured peers that its tree entry inst (the frr-bgp:bgp node of l3vpn
+ * configured peers that its tree entry inst (the frr-bgp:bgp node of vrf
  * default or a view) names by no key. An address moves between instances of the default VRF
  * in one commit: it is free when the other instance makes it, since bgpd
  * refuses an address neighbor of one of them at an address another holds

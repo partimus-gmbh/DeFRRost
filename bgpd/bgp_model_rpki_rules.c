@@ -95,11 +95,10 @@ const struct lyd_node *bgp_model_rpki_of(const struct lyd_node *bgp)
 
 const struct lyd_node *bgp_model_rpki_first(const struct lyd_node *root)
 {
-	const struct lyd_node *l3vpn, *node;
+	const struct lyd_node *vrf, *node;
 
-	for (l3vpn = bgp_model_tenant_next(root, NULL); l3vpn;
-	     l3vpn = bgp_model_tenant_next(root, l3vpn)) {
-		node = rpki_node(yang_dnode_get(l3vpn, "frr-bgp:bgp"));
+	for (vrf = bgp_model_tenant_next(root, NULL); vrf; vrf = bgp_model_tenant_next(root, vrf)) {
+		node = rpki_node(yang_dnode_get(vrf, "frr-bgp:bgp"));
 		node = node ? first_written(node) : NULL;
 		if (node)
 			return node;
@@ -177,11 +176,11 @@ int bgp_model_rpki_cache_rules(const struct lyd_node *cache, bool ssh_built, cha
 int bgp_model_rpki_rules(const struct nb_config *candidate, const struct nb_config_cbs *changes,
 			 char *errmsg, size_t errmsg_len)
 {
-	const struct lyd_node *l3vpn, *rpki, *cache;
+	const struct lyd_node *vrf, *rpki, *cache;
 
-	for (l3vpn = bgp_model_tenant_next(candidate->dnode, NULL); l3vpn;
-	     l3vpn = bgp_model_tenant_next(candidate->dnode, l3vpn)) {
-		rpki = rpki_node(yang_dnode_get(l3vpn, "frr-bgp:bgp"));
+	for (vrf = bgp_model_tenant_next(candidate->dnode, NULL); vrf;
+	     vrf = bgp_model_tenant_next(candidate->dnode, vrf)) {
+		rpki = rpki_node(yang_dnode_get(vrf, "frr-bgp:bgp"));
 		if (!rpki)
 			continue;
 		LY_LIST_FOR (lyd_child(rpki), cache)
