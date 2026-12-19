@@ -25,14 +25,14 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edits_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from services_lib import BGP, with_base
+from services_lib import BGP, join, merge_base, tenant, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -77,10 +77,10 @@ def bd(vni, rd=None, export=None, flooding=None):
 
 def services(*bds, domain_evpn=None):
     "The domain dc and the tenant RED with the bridge domains bds."
-    domain = {"name": "dc", "transport": {"vxlan": {}}}
+    domain = {"name": "dc", "transport": {"vxlan": {}}, "underlay-vrf": "default"}
     if domain_evpn:
         domain["evpn"] = domain_evpn
-    return {MODULE: {"domain": [domain], "l3vpn": [{"name": "RED", "vpls": list(bds)}]}}
+    return join({MODULE: {"domain": [domain]}}, tenant("RED", vpls=bds))
 
 
 def add_vni(router, vni, vrf):
@@ -232,8 +232,8 @@ def check_backend(r1):
 
 
 def put(r1, tree):
-    "The services tree becomes tree beside the BGP of l3vpn default, in one commit."
-    edit_ok(r1, "replace", ROOT, with_base(tree, BASE))
+    "The services tree becomes tree beside the BGP of vrf default, in one commit."
+    edits_ok(r1, with_base(tree, BASE))
 
 
 def log_length(router):
@@ -256,7 +256,7 @@ def test_base_instance_and_bridge_domains(tgen):
     RT-3 of both and the silent host's RT-2 under their auto RDs."""
     r1 = tgen.gears["r1"]
     expect(lambda: check_backend(r1), "bgpd is no backend")
-    edit_ok(r1, "merge", BGP, BASE)
+    merge_base(r1, BASE)
     expect(lambda: check_session(tgen), "no session", count=90)
     put(r1, services(bd(100), bd(200)))
     expect(

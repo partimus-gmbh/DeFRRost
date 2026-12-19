@@ -35,14 +35,21 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import backend_init_held, edit_ok, edit_refused
+from lib.mgmt_edit import (
+    backend_init_held,
+    edit_ok,
+    edit_refused,
+    edits_ok,
+    edits_refused,
+    VRF,
+)
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from services_lib import BGP, with_base
+from services_lib import BGP, DC, ipvrf_tenant, join, merge_base, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -53,8 +60,8 @@ RED_NET = "10.10.1.0"
 BLUE_NET = "10.10.2.0"
 # what the commit rules answer to an RD of BLUE that is RED's automatic RD
 TAKEN = (
-    "rd ipv4 %s of the IP-VRF of l3vpn BLUE is the automatic RD of the"
-    " IP-VRF of l3vpn RED: the router-id of l3vpn default and the index make"
+    "rd ipv4 %s of the IP-VRF of vrf BLUE is the automatic RD of the"
+    " IP-VRF of vrf RED: the router-id of vrf default and the index make"
     " this RD: write another RD or index"
 )
 # the VRFs zebra announces: the default VRF, RED and BLUE
@@ -82,15 +89,11 @@ REDISTRIBUTE = {
 
 
 def tenant(name, l3vni, rd=None):
-    "The l3vpn name on the VRF name: its IP-VRF in dc advertising, with rd."
+    "The tenant name on the VRF name: its IP-VRF in dc advertising, with rd."
     ipvrf = {"l3vni": l3vni, "ip-prefix-routes": {"ipv4": {"advertise": "enable"}}}
     if rd:
         ipvrf["rd"] = rd
-    return {
-        "name": name,
-        "domain": [{"name": "dc", "evpn": ipvrf}],
-        "frr-bgp:bgp": REDISTRIBUTE,
-    }
+    return ipvrf_tenant(name, None, ipvrf, REDISTRIBUTE)
 
 
 def ipv4_rd(address, number):
@@ -99,12 +102,11 @@ def ipv4_rd(address, number):
 
 def services(blue_rd=None, red_rd=None):
     "The domain dc, RED with red_rd and BLUE with blue_rd (None: automatic)."
-    return {
-        MODULE: {
-            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
-            "l3vpn": [tenant("RED", 4001, red_rd), tenant("BLUE", 4002, blue_rd)],
-        }
-    }
+    return join(
+        {MODULE: {"domain": [DC]}},
+        tenant("RED", 4001, red_rd),
+        tenant("BLUE", 4002, blue_rd),
+    )
 
 
 def add_vrf(router, vrf, table):
@@ -251,20 +253,20 @@ def l3vni_has(r1, l3vni, **fields):
     return check
 
 
-def published(r1, l3vni, l3vpn):
-    "A check: the IP-VRF of l3vpn (L3VNI l3vni) is published, in no conflict."
-    return l3vni_has(r1, l3vni, modelL3vpn=l3vpn, modelReason="none", rdConflict=None)
+def published(r1, l3vni, vrf):
+    "A check: the IP-VRF of vrf (L3VNI l3vni) is published, in no conflict."
+    return l3vni_has(r1, l3vni, modelL3vpn=vrf, modelReason="none", rdConflict=None)
 
 
-def in_conflict(r1, l3vni, l3vpn, rd, holder):
-    """A check: the IP-VRF of l3vpn (L3VNI l3vni) is in RD conflict on rd,
-    which the IP-VRF of l3vpn holder holds."""
+def in_conflict(r1, l3vni, vrf, rd, holder):
+    """A check: the IP-VRF of vrf (L3VNI l3vni) is in RD conflict on rd,
+    which the IP-VRF of vrf holder holds."""
     return l3vni_has(
         r1,
         l3vni,
-        modelL3vpn=l3vpn,
+        modelL3vpn=vrf,
         modelReason="RD conflict",
-        rdConflict={"rd": rd, "heldBy": "the IP-VRF of l3vpn %s" % holder},
+        rdConflict={"rd": rd, "heldBy": "the IP-VRF of vrf %s" % holder},
     )
 
 
@@ -372,8 +374,8 @@ def test_automatic_rds_of_zebras_router_id(tgen):
     "No router-id in the tree: RED and BLUE under 10.0.0.1:<L3VNI> at r2."
     r1 = tgen.gears["r1"]
     expect(backend(r1), "bgpd is no backend")
-    edit_ok(r1, "merge", BGP, BASE)
-    edit_ok(r1, "replace", ROOT, with_base(services(), BASE))
+    merge_base(r1, BASE)
+    edits_ok(r1, with_base(services(), BASE))
     expect(lambda: check_session(tgen), "no session", count=90)
     expect(
         routes_are(tgen, ["10.0.0.1:4001"], ["10.0.0.1:4002"]), "the subnets", count=90
@@ -388,7 +390,7 @@ def test_rd_of_an_automatic_rd_in_conflict(tgen):
     before. Another RD of zebra's router ID is no automatic RD: BLUE
     publishes under it."""
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "replace", ROOT, with_base(services(ipv4_rd("10.0.0.1", 4001)), BASE))
+    edits_ok(r1, with_base(services(ipv4_rd("10.0.0.1", 4001)), BASE))
     expect(
         in_conflict(r1, 4002, "BLUE", "10.0.0.1:4001", "RED"),
         "BLUE's L3VNI does not show its conflict",
@@ -398,7 +400,7 @@ def test_rd_of_an_automatic_rd_in_conflict(tgen):
         routes_are(tgen, ["10.0.0.1:4001"], []),
         "BLUE's subnet stays at r2 without its RD",
     )
-    edit_ok(r1, "replace", ROOT, with_base(services(ipv4_rd("10.0.0.1", 4042)), BASE))
+    edits_ok(r1, with_base(services(ipv4_rd("10.0.0.1", 4042)), BASE))
     expect(published(r1, 4002, "BLUE"), "BLUE still in conflict")
     expect(routes_are(tgen, ["10.0.0.1:4001"], ["10.0.0.1:4042"]), "BLUE's own RD")
 
@@ -408,11 +410,8 @@ def test_an_automatic_rd_takes_its_index_from_a_configured_rd(tgen):
     the same RD automatic: RED holds it, BLUE is in conflict, as it would be
     had RED's come first. Both automatic again afterwards."""
     r1 = tgen.gears["r1"]
-    edit_ok(
-        r1,
-        "replace",
-        ROOT,
-        with_base(services(ipv4_rd("10.0.0.1", 4042), {"auto-index": 4042}), BASE),
+    edits_ok(
+        r1, with_base(services(ipv4_rd("10.0.0.1", 4042), {"auto-index": 4042}), BASE)
     )
     expect(
         in_conflict(r1, 4002, "BLUE", "10.0.0.1:4042", "RED"),
@@ -420,7 +419,7 @@ def test_an_automatic_rd_takes_its_index_from_a_configured_rd(tgen):
     )
     expect(published(r1, 4001, "RED"), "RED does not hold its automatic RD")
     expect(routes_are(tgen, ["10.0.0.1:4042"], []), "RED under its automatic RD")
-    edit_ok(r1, "replace", ROOT, with_base(services(), BASE))
+    edits_ok(r1, with_base(services(), BASE))
     expect(published(r1, 4002, "BLUE"), "BLUE still in conflict")
     expect(
         routes_are(tgen, ["10.0.0.1:4001"], ["10.0.0.1:4002"]),
@@ -435,7 +434,7 @@ def test_router_id_of_the_tree_rules(tgen):
     in one commit."""
     r1 = tgen.gears["r1"]
     edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": {"router-id": "10.0.0.5"}})
-    # the BGP of l3vpn default as it is now, for the trees of the services
+    # the BGP of vrf default as it is now, for the trees of the services
     base = {"frr-bgp:bgp": dict(BASE["frr-bgp:bgp"], **{"router-id": "10.0.0.5"})}
     expect(
         routes_are(tgen, ["10.0.0.5:4001"], ["10.0.0.5:4002"]),
@@ -448,21 +447,19 @@ def test_router_id_of_the_tree_rules(tgen):
             "the subnets after the refused commit",
         )
 
-    edit_refused(
+    edits_refused(
         r1,
-        "replace",
-        ROOT,
         with_base(services(ipv4_rd("10.0.0.5", 4001)), base),
         TAKEN % "10.0.0.5:4001",
-        ROOT,
+        [ROOT, VRF],
         unchanged,
     )
-    edit_ok(r1, "replace", ROOT, with_base(services(ipv4_rd("10.0.0.1", 4001)), base))
+    edits_ok(r1, with_base(services(ipv4_rd("10.0.0.1", 4001)), base))
     expect(
         routes_are(tgen, ["10.0.0.5:4001"], ["10.0.0.1:4001"]),
         "RED under the tree's router ID, BLUE under its RD",
     )
-    edit_ok(r1, "replace", ROOT, with_base(services(), base))
+    edits_ok(r1, with_base(services(), base))
     edit_ok(r1, "remove", BGP + "/router-id")
     expect(
         routes_are(tgen, ["10.0.0.1:4001"], ["10.0.0.1:4002"]),
@@ -476,7 +473,7 @@ def test_router_id_of_zebra_moves_onto_a_configured_rd(tgen):
     router ID moves to it (taken while r1 has no established peer): RED's
     automatic RD is 10.0.0.5:4001, RED keeps it and BLUE is in conflict."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    edit_ok(r1, "replace", ROOT, with_base(services(ipv4_rd("10.0.0.5", 4001)), BASE))
+    edits_ok(r1, with_base(services(ipv4_rd("10.0.0.5", 4001)), BASE))
     expect(
         routes_are(tgen, ["10.0.0.1:4001"], ["10.0.0.5:4001"]),
         "BLUE under its RD, RED under zebra's router ID",
@@ -629,11 +626,11 @@ def test_a_static_route_beside_the_ip_vrfs_route(tgen):
         "merge",
         BGP,
         STATIC,
-        "rd ipv4 10.0.0.5:4001 is the RD of the IP-VRF of l3vpn BLUE",
+        "rd ipv4 10.0.0.5:4001 is the RD of the IP-VRF of vrf BLUE",
         ROOT,
         routes_are(tgen, ["10.0.0.5:4001"], []),
     )
-    edit_ok(r1, "replace", ROOT, with_base(services(), BASE))
+    edits_ok(r1, with_base(services(), BASE))
     expect(
         routes_are(tgen, ["10.0.0.5:4001"], ["10.0.0.5:4002"]),
         "RED and BLUE under zebra's router ID",

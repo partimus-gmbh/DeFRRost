@@ -48,14 +48,14 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import edit_ok, edit_refused
+from lib.mgmt_edit import edit_refused, edits_ok, edits_refused, VRF
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from services_lib import BGP, with_base
+from services_lib import BGP, DC, ipvrf_tenant, join, merge_base, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -105,27 +105,22 @@ def rt5(net, plen=24):
 
 
 def tenant(name, l3vni, pip=None):
-    """The l3vpn name on the VRF name: its IP-VRF in dc with l3vni,
+    """The tenant name on the VRF name: its IP-VRF in dc with l3vni,
     advertise enable and the advertise-primary-ip leaves pip (None: no
     container), its BGP redistributing its connected subnet."""
     ipvrf = {"l3vni": l3vni, "ip-prefix-routes": {"ipv4": {"advertise": "enable"}}}
     if pip is not None:
         ipvrf["advertise-primary-ip"] = pip
-    return {
-        "name": name,
-        "domain": [{"name": "dc", "evpn": ipvrf}],
-        "frr-bgp:bgp": REDISTRIBUTE,
-    }
+    return ipvrf_tenant(name, None, ipvrf, REDISTRIBUTE)
 
 
 def services(red_pip=None, blue_pip=None):
     "The domain dc, RED and BLUE with their advertise-primary-ip leaves."
-    return {
-        MODULE: {
-            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
-            "l3vpn": [tenant("RED", 4001, red_pip), tenant("BLUE", 4002, blue_pip)],
-        }
-    }
+    return join(
+        {MODULE: {"domain": [DC]}},
+        tenant("RED", 4001, red_pip),
+        tenant("BLUE", 4002, blue_pip),
+    )
 
 
 def add_vrf(router, vrf, table):
@@ -317,8 +312,8 @@ def backend(r1, present=True):
 
 
 def put(r1, tree):
-    "The services tree becomes tree, beside the BGP of l3vpn default."
-    edit_ok(r1, "replace", ROOT, with_base(tree, BASE))
+    "The services tree becomes tree, beside the BGP of vrf default."
+    edits_ok(r1, with_base(tree, BASE))
 
 
 #
@@ -330,7 +325,7 @@ def test_base_instance_and_tenants(tgen):
     "RED and BLUE with advertise-primary-ip unset: both subnets at r2."
     r1 = tgen.gears["r1"]
     expect(backend(r1), "bgpd is no backend")
-    edit_ok(r1, "merge", BGP, BASE)
+    merge_base(r1, BASE)
     put(r1, services())
     expect(lambda: check_session(tgen), "no session", count=90)
     for net, rd in ((RED_NET, RED_RD), (BLUE_NET, BLUE_RD)):
@@ -759,14 +754,12 @@ def test_primary_ip_refused(tgen):
             "blue_pip": {"address": BLUE_ADDR, "mac": BLUE_MAC},
         }
         pips["%s_pip" % name.lower()] = {"address": address}
-        path = ROOT + "/l3vpn[name='%s']/domain[name='dc']" % name
-        edit_refused(
+        path = "/frr-vrf:vrf[name='%s']/frr-services:l3vpn/domain[name='dc']" % name
+        edits_refused(
             r1,
-            "replace",
-            ROOT,
             with_base(services(**pips), BASE),
             "%s/evpn/advertise-primary-ip/address: %s" % (path, PIP_ADDRESS),
-            ROOT,
+            [ROOT, VRF],
             unchanged,
         )
 
