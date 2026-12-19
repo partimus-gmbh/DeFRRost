@@ -51,6 +51,8 @@ from lib.mgmt_edit import (
     edit_refused,
     edits_ok,
     rejections,
+    vrf_edits,
+    vrf_xpath,
     vtysh_ok,
 )
 
@@ -156,7 +158,7 @@ def bgp_merge(leaf, bgp):
     edit_ok(
         leaf,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]},
     )
 
@@ -191,7 +193,7 @@ def ip_vrf(leaf, l3vni, router_id=None, families=(), vrf="T10"):
         "frr-bgp:bgp": bgp,
         "frr-services:l3vpn": {"domain": [{"name": "dc", "evpn": evpn}]},
     }
-    edit_ok(leaf, "merge", VRF, {"frr-vrf:vrf": [entry]})
+    edit_ok(leaf, "merge", vrf_xpath(vrf), {"frr-vrf:vrf": [entry]})
 
 
 def set_dad(leaf, dad):

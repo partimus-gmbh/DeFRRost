@@ -21,11 +21,14 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-SERVICES = "/frr-services:services"
 
 VTEP_A_IP = "10.0.0.10"
 VTEP_B_IP = "10.0.0.11"
@@ -144,7 +147,7 @@ def test_shared_rmac_fdb_moves_to_surviving_vtep():
     edit_ok(
         vtep_b,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("vrf-101"),
         {
             "frr-vrf:vrf": [
                 {

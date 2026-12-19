@@ -176,7 +176,7 @@ from irb_wire_common import (
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-# The instance of the default VRF: the BGP of l3vpn default.
+# The instance of the default VRF: the BGP of vrf default.
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 ESI_RAW = wire.esi_bytes(ESI)
@@ -245,7 +245,7 @@ def _tgen():
 
 
 def bgp_edit(leaf, data):
-    "A merge of data into the BGP of l3vpn default of leaf."
+    "A merge of data into the BGP of vrf default of leaf."
     edit_ok(get_topogen().gears[leaf], "merge", BGP, {"frr-bgp:bgp": data})
 
 

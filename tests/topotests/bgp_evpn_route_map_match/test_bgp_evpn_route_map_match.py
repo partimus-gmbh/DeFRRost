@@ -17,7 +17,6 @@ import functools
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
 
-ROOT = "/frr-services:services"
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # the IP-VRF of the default VRF in the domain dc
 IPVRF = "/frr-vrf:vrf[name='default']/frr-services:l3vpn/domain[name='dc']"
@@ -30,7 +29,11 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_edits,
+)
 
 
 def setup_module(mod):
@@ -133,7 +136,7 @@ def test_bgp_evpn_route_map_match_route_type2():
             machine,
             [
                 ("remove", IPVRF, None),
-                ("merge", ROOT, {"frr-services:services": {"l3vpn": [default]}}),
+                *vrf_edits("merge", {"frr-vrf:vrf": [default]}),
             ],
         )
 

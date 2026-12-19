@@ -190,11 +190,10 @@ def vrrp_oper(leaf):
     out = leaf.vtysh_cmd(
         "show mgmt get-data %s with-config json" % VPLS.format(bd(100)), isjson=True
     )
-    for l3vpn in out.get(MODULE, {}).get("l3vpn", []):
-        for v in l3vpn.get("vpls", []):
-            for a in v.get("irb", {}).get("anycast", []):
-                if a["name"] == "gw":
-                    return a.get("vrrp", {})
+    for v in out.get(MODULE, {}).get("vpls", []):
+        for a in v.get("irb", {}).get("anycast", []):
+            if a["name"] == "gw":
+                return a.get("vrrp", {})
     return {}
 
 

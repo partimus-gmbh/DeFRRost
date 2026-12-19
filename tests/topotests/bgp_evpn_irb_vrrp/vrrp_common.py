@@ -302,11 +302,10 @@ def anycast_oper(node, vni, name="gw"):
     out = node.vtysh_cmd(
         "show mgmt get-data %s with-config json" % VPLS.format(bd(vni)), isjson=True
     )
-    for l3vpn in out.get(MODULE, {}).get("l3vpn", []):
-        for v in l3vpn.get("vpls", []):
-            for a in v.get("irb", {}).get("anycast", []):
-                if a["name"] == name:
-                    return a
+    for v in out.get(MODULE, {}).get("vpls", []):
+        for a in v.get("irb", {}).get("anycast", []):
+            if a["name"] == name:
+                return a
     return {}
 
 

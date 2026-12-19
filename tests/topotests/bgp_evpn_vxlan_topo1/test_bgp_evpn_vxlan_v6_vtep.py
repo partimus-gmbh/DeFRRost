@@ -15,7 +15,7 @@ over BGP with V6 VTEPs.
 
 PE1 and PE2 run bgpd --model: their configuration is frr_v6_vtep.conf,
 BGP and EVPN its YANG section. VNI 101 is the bridge domain bd101 of
-l3vpn default.
+vrf default.
 """
 
 import os

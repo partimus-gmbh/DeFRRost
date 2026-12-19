@@ -45,7 +45,12 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    edits_ok,
+    vrf_edits,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -250,12 +255,7 @@ def _network(router, asn, add):
             "name": VRF,
             "frr-bgp:bgp": {"address-family": {"ipv4-unicast": family}},
         }
-        edit_ok(
-            router,
-            "merge",
-            "/frr-services:services",
-            {"frr-services:services": {"l3vpn": [tenant]}},
-        )
+        edits_ok(router, vrf_edits("merge", {"frr-vrf:vrf": [tenant]}))
     else:
         edit_ok(
             router,

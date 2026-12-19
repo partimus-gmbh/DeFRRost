@@ -24,7 +24,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 # r1 and r2 run bgpd --model: BGP and EVPN are the YANG section of their
 # frr.conf. r1 advertises the routes of the default VRF as EVPN prefix
-# routes from the IP-VRF of l3vpn default (L3VNI 10), r2 limits the EVPN
+# routes from the IP-VRF of vrf default (L3VNI 10), r2 limits the EVPN
 # routes it takes from r1.
 MODEL = ("r1", "r2")
 
@@ -89,7 +89,7 @@ def test_the_configuration_loads():
 
 
 def test_r1_runs_the_l3vni_of_the_default_vrf():
-    "r1's zebra and bgpd run VNI 10 as the L3VNI of l3vpn default, the routes' source."
+    "r1's zebra and bgpd run VNI 10 as the L3VNI of vrf default, the routes' source."
     tgen = get_topogen()
 
     if tgen.routers_have_failure():
