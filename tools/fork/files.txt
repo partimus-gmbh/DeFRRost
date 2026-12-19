@@ -170,6 +170,7 @@ staticd/static_publish.h
 staticd/static_publisher.c
 staticd/static_publisher.h
 staticd/static_publisher_conf.c
+tests/bfdd/test_bfd_backend.c
 tests/bfdd/test_bfd_client_regs.c
 tests/bfdd/test_bfd_discr.c
 tests/bfdd/test_bfd_hold.c

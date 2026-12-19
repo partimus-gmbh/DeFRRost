@@ -50,7 +50,7 @@ TestBfdModelRules.okfail("rules: a link-local source on a multi-hop S-BFD echo s
 TestBfdModelRules.okfail(
     "rules: link-local addresses on S-BFD sessions with multi-hop unset and false"
 )
-TestBfdModelRules.okfail("rules: a link-local multi-hop session in another l3vpn")
+TestBfdModelRules.okfail("rules: a link-local multi-hop session in another vrf")
 TestBfdModelRules.okfail("rules: an IPv4 link-local address on a multi-hop session")
 TestBfdModelRules.okfail("rules: an IPv4 link-local source on a multi-hop session")
 TestBfdModelRules.okfail(
@@ -59,8 +59,8 @@ TestBfdModelRules.okfail(
 TestBfdModelRules.okfail(
     "rules: an IPv4 link-local initiator address on a multi-hop S-BFD session"
 )
-TestBfdModelRules.okfail("rules: one S-BFD name in two l3vpns")
-TestBfdModelRules.okfail("rules: two S-BFD names in two l3vpns")
+TestBfdModelRules.okfail("rules: one S-BFD name in two vrfs")
+TestBfdModelRules.okfail("rules: two S-BFD names in two vrfs")
 TestBfdModelRules.okfail("rules: two reflector entries that overlap")
 TestBfdModelRules.okfail("rules: a single discriminator inside a reflector range")
 TestBfdModelRules.okfail("rules: two reflector entries side by side")
