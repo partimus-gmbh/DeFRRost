@@ -18,6 +18,13 @@
  *   list read as a whole.
  * - An empty list and a list marked as answered by another process: no
  *   entry and no error.
+ * - The keys of every entry, of one entry and of an entry that is not
+ *   there, a leaf that no entry has, and predicates on leaves that are no
+ *   key with a path below them (a state leaf, a configuration leaf answered
+ *   as state, no match, a nested predicate, a position), on the list and on
+ *   a list below a keyed entry, for a list with one key and one with two:
+ *   what the read gives, evaluated by the query, is what the whole list
+ *   gives evaluated by the same query.
  * - The list and the peers of an entry with lookup_next, read slowly, so
  *   that the read yields inside an entry's peers, while the entry deletes
  *   itself or is replaced by another object with its keys, with entries
@@ -70,11 +77,38 @@ static const char module_orl[] =
 	"    leaf v { type string; }\n"
 	"  }\n"
 	"}\n";
+
+static const char module_orl2[] =
+	"module frr-test-orl2 {\n"
+	"  yang-version 1.1;\n"
+	"  namespace \"urn:frr-test-orl2\";\n"
+	"  prefix t;\n"
+	"  list tunnel {\n"
+	"    key \"vrf id\";\n"
+	"    leaf vrf { type string; }\n"
+	"    leaf id { type uint32; }\n"
+	"    leaf mtu { type uint32; }\n"
+	"    leaf state { config false; type string; }\n"
+	"    list hop {\n"
+	"      config false;\n"
+	"      key addr;\n"
+	"      leaf addr { type string; }\n"
+	"      leaf up { type boolean; }\n"
+	"      leaf cost { type uint32; }\n"
+	"    }\n"
+	"  }\n"
+	"}\n";
 /* clang-format on */
 
 static struct yang_module_embed embed = {
 	.mod_name = "frr-test-orl",
 	.data = module_orl,
+	.format = LYS_IN_YANG,
+};
+
+static struct yang_module_embed embed2 = {
+	.mod_name = "frr-test-orl2",
+	.data = module_orl2,
 	.format = LYS_IN_YANG,
 };
 
@@ -354,20 +388,177 @@ static const struct frr_yang_module_info elsewhere = {
 };
 /* clang-format on */
 
+/* A list with two keys, a configuration leaf answered as state, and a list of state below. */
+struct fhop {
+	const char *addr;
+	bool up;
+	uint32_t cost;
+};
+
+struct ftunnel {
+	const char *vrf;
+	uint32_t id;
+	uint32_t mtu;
+	const char *state;
+	struct fhop hops[2];
+};
+
+static const struct ftunnel tunnels[] = {
+	{ "blue", 1, 1500, "up", { { "10.0.0.1", true, 10 }, { "10.0.0.2", false, 20 } } },
+	{ "blue", 2, 9000, "down" },
+	{ "red", 1, 1500, "up", { { "10.0.1.1", false, 5 } } },
+};
+
+static const void *tunnel_get_next(struct nb_cb_get_next_args *args)
+{
+	const struct ftunnel *t = args->list_entry;
+	size_t i = t ? (size_t)(t - tunnels) + 1 : 0;
+
+	return i < array_size(tunnels) ? &tunnels[i] : NULL;
+}
+
+static int tunnel_get_keys(struct nb_cb_get_keys_args *args)
+{
+	const struct ftunnel *t = args->list_entry;
+
+	args->keys->num = 2;
+	strlcpy(args->keys->key[0], t->vrf, sizeof(args->keys->key[0]));
+	snprintfrr(args->keys->key[1], sizeof(args->keys->key[1]), "%u", t->id);
+	return NB_OK;
+}
+
+static const void *tunnel_lookup_entry(struct nb_cb_lookup_entry_args *args)
+{
+	char id[16];
+
+	for (size_t i = 0; i < array_size(tunnels); i++) {
+		snprintfrr(id, sizeof(id), "%u", tunnels[i].id);
+		if (!strcmp(tunnels[i].vrf, args->keys->key[0]) && !strcmp(id, args->keys->key[1]))
+			return &tunnels[i];
+	}
+	return NULL;
+}
+
+static struct yang_data *tunnel_mtu_get_elem(struct nb_cb_get_elem_args *args)
+{
+	const struct ftunnel *t = args->list_entry;
+
+	return yang_data_new_uint32(args->xpath, t->mtu);
+}
+
+static struct yang_data *tunnel_state_get_elem(struct nb_cb_get_elem_args *args)
+{
+	const struct ftunnel *t = args->list_entry;
+
+	return yang_data_new_string(args->xpath, t->state);
+}
+
+static const void *hop_get_next(struct nb_cb_get_next_args *args)
+{
+	const struct ftunnel *t = args->parent_list_entry;
+	const struct fhop *h = args->list_entry;
+	size_t i = h ? (size_t)(h - t->hops) + 1 : 0;
+
+	if (i < array_size(t->hops) && t->hops[i].addr)
+		return &t->hops[i];
+	return NULL;
+}
+
+static int hop_get_keys(struct nb_cb_get_keys_args *args)
+{
+	const struct fhop *h = args->list_entry;
+
+	args->keys->num = 1;
+	strlcpy(args->keys->key[0], h->addr, sizeof(args->keys->key[0]));
+	return NB_OK;
+}
+
+static const void *hop_lookup_entry(struct nb_cb_lookup_entry_args *args)
+{
+	const struct ftunnel *t = args->parent_list_entry;
+
+	for (size_t i = 0; i < array_size(t->hops); i++)
+		if (t->hops[i].addr && !strcmp(t->hops[i].addr, args->keys->key[0]))
+			return &t->hops[i];
+	return NULL;
+}
+
+static struct yang_data *hop_addr_get_elem(struct nb_cb_get_elem_args *args)
+{
+	const struct fhop *h = args->list_entry;
+
+	return yang_data_new_string(args->xpath, h->addr);
+}
+
+static struct yang_data *hop_up_get_elem(struct nb_cb_get_elem_args *args)
+{
+	const struct fhop *h = args->list_entry;
+
+	return yang_data_new_bool(args->xpath, h->up);
+}
+
+static struct yang_data *hop_cost_get_elem(struct nb_cb_get_elem_args *args)
+{
+	const struct fhop *h = args->list_entry;
+
+	return yang_data_new_uint32(args->xpath, h->cost);
+}
+
+#define TUNNEL "/frr-test-orl2:tunnel"
+
+/* clang-format off */
+static const struct frr_yang_module_info two_keys = {
+	.name = "frr-test-orl2",
+	.nodes = {
+		{ .xpath = TUNNEL,
+		  .cbs = { .flags = F_NB_CB_FINISH_OBJECT, .apply_finish = finish,
+			   .get_next = tunnel_get_next, .get_keys = tunnel_get_keys,
+			   .lookup_entry = tunnel_lookup_entry } },
+		{ .xpath = TUNNEL "/mtu", .cbs = { .get_elem = tunnel_mtu_get_elem } },
+		{ .xpath = TUNNEL "/state", .cbs = { .get_elem = tunnel_state_get_elem } },
+		{ .xpath = TUNNEL "/hop",
+		  .cbs = { .get_next = hop_get_next, .get_keys = hop_get_keys,
+			   .lookup_entry = hop_lookup_entry } },
+		{ .xpath = TUNNEL "/hop/addr", .cbs = { .get_elem = hop_addr_get_elem } },
+		{ .xpath = TUNNEL "/hop/up", .cbs = { .get_elem = hop_up_get_elem } },
+		{ .xpath = TUNNEL "/hop/cost", .cbs = { .get_elem = hop_cost_get_elem } },
+		{ .xpath = NULL },
+	},
+};
+/* clang-format on */
+
 static struct event_loop *master;
 static bool walk_done;
+/* what the last read gave */
+static struct lyd_node *last_tree;
+static bool quiet;
+
+/* The tree as one line of JSON, "no data" for none. */
+static char *tree_text(const struct lyd_node *tree)
+{
+	uint8_t *out;
+	char *text = NULL;
+
+	if (!tree)
+		return darr_strdup("no data");
+	out = yang_print_tree(tree, LYD_JSON, LYD_PRINT_SIBLINGS | LYD_PRINT_SHRINK);
+	darr_in_strdup(text, (char *)out);
+	darr_free(out);
+	return text;
+}
 
 static enum nb_error walk_finish(const struct lyd_node *tree, void *arg, enum nb_error ret)
 {
-	uint8_t *out;
+	char *text;
 
-	printf("   result: %s\n", nb_err_name(ret));
-	if (!tree) {
-		printf("   no data\n");
-	} else {
-		out = yang_print_tree(tree, LYD_JSON, LYD_PRINT_SIBLINGS | LYD_PRINT_SHRINK);
-		printf("   %s\n", (char *)out);
-		darr_free(out);
+	if (tree)
+		assert(!lyd_dup_siblings(tree, NULL, LYD_DUP_RECURSIVE | LYD_DUP_WITH_FLAGS,
+					 &last_tree));
+	if (!quiet) {
+		text = tree_text(tree);
+		printf("   result: %s\n", nb_err_name(ret));
+		printf("   %s\n", text);
+		darr_free(text);
 	}
 	walk_done = true;
 	return NB_OK;
@@ -378,19 +569,62 @@ static void read_state(const char *what, const char *xpath)
 	struct event ev;
 	unsigned int events = 0;
 
-	printf("-- %s: %s\n", what, xpath);
+	lyd_free_all(last_tree);
+	last_tree = NULL;
+	if (!quiet)
+		printf("-- %s: %s\n", what, xpath);
 	walk_done = false;
 	nb_oper_walk(xpath, NULL, 0, false, NULL, NULL, walk_finish, NULL);
 	while (!walk_done && event_fetch(master, &ev)) {
 		event_call(&ev);
 		events++;
 	}
-	printf("   yielded: %s\n", events ? "yes" : "no");
+	if (!quiet)
+		printf("   yielded: %s\n", events ? "yes" : "no");
 	fflush(stdout);
 	vrfs_reset();
 	memset(&change, 0, sizeof(change));
 	slow = false;
 	failing = NULL;
+}
+
+/* tree evaluated by xpath: what xpath selects in it, with its parents */
+static char *evaluated(struct lyd_node *tree, const char *xpath)
+{
+	struct lyd_node *selection = NULL;
+	char *text;
+
+	if (tree)
+		assert(!yang_dnode_select(tree, xpath, &selection));
+	text = tree_text(selection);
+	lyd_free_all(selection);
+	lyd_free_all(tree);
+	return text;
+}
+
+/*
+ * Read xpath, then whole (the list as a whole): xpath evaluated on what
+ * the read of xpath gave must be xpath evaluated on the whole list.
+ */
+static void read_evaluated(const char *what, const char *xpath, const char *whole)
+{
+	char *got, *want;
+
+	read_state(what, xpath);
+	got = evaluated(last_tree, xpath);
+	last_tree = NULL;
+	quiet = true;
+	read_state(what, whole);
+	quiet = false;
+	want = evaluated(last_tree, xpath);
+	last_tree = NULL;
+	printf("   evaluated: %s\n", got);
+	if (strcmp(got, want))
+		printf("   DIFFERS, the whole list evaluated: %s\n", want);
+	else
+		printf("   the whole list evaluated: the same\n");
+	darr_free(got);
+	darr_free(want);
 }
 
 static void cases_with_lookup_next(void)
@@ -400,6 +634,27 @@ static void cases_with_lookup_next(void)
 	read_state("a list below every entry", VRF "/peer");
 	read_state("a leaf below every entry", VRF "/oper-vrf");
 	read_state("a predicate on a leaf that is no key", VRF "[oper-vrf='vrf-red']");
+
+	read_evaluated("the key of every entry", VRF "/name", VRF);
+	read_evaluated("the key of one entry", VRF "[name='green']/name", VRF);
+	read_evaluated("the key of an entry that is not there", VRF "[name='aqua']/name", VRF);
+	read_evaluated("a leaf no entry has", VRF "/linux-vrf", VRF);
+	read_evaluated("a list below every entry, by the whole list", VRF "/peer", VRF);
+	read_evaluated("a predicate on a state leaf, a list below",
+		       VRF "[oper-vrf='vrf-green']/peer", VRF);
+	read_evaluated("a predicate on a state leaf, a leaf below",
+		       VRF "[oper-vrf='vrf-red']/peer/up", VRF);
+	read_evaluated("a predicate no entry matches", VRF "[oper-vrf='vrf-none']/peer", VRF);
+	read_evaluated("a nested predicate", VRF "[peer[up='false']]/oper-vrf", VRF);
+	read_evaluated("a nested predicate with a bracket in a string",
+		       VRF "[peer[addr!=']']/up='true']/oper-vrf", VRF);
+	read_evaluated("a position", VRF "[2]/oper-vrf", VRF);
+	read_evaluated("a key and a predicate on a state leaf",
+		       VRF "[name='red'][oper-vrf='vrf-red']/peer", VRF);
+	read_evaluated("a key predicate, a list below", VRF "[name='green']/peer", VRF);
+	read_evaluated("a predicate on a list below every entry", VRF "/peer[up='false']/addr",
+		       VRF);
+
 	read_state("every root", "/");
 
 	failing = "broken";
@@ -439,6 +694,10 @@ static void cases_with_lookup_next(void)
 	for (size_t i = 0; i < array_size(vrfs); i++)
 		vrfs[i].present = false;
 	read_state("the list empty", VRF);
+
+	for (size_t i = 0; i < array_size(vrfs); i++)
+		vrfs[i].present = false;
+	read_state("the key, the list empty", VRF "/name");
 }
 
 static void cases_without_lookup_next(void)
@@ -508,6 +767,22 @@ static void cases_nested_lookup_next(void)
 	read_state("slow, green alone, green is replaced", VRF "[name='green']");
 }
 
+static void cases_two_keys(void)
+{
+	read_evaluated("one key of every entry", TUNNEL "/id", TUNNEL);
+	read_evaluated("the other key of every entry", TUNNEL "/vrf", TUNNEL);
+	read_evaluated("one key of one entry", TUNNEL "[vrf='blue'][id='2']/id", TUNNEL);
+	read_evaluated("one key given, a leaf below", TUNNEL "[vrf='blue']/state", TUNNEL);
+	read_evaluated("a predicate on a configuration leaf", TUNNEL "[mtu='1500']/state", TUNNEL);
+	read_evaluated("a predicate on a state leaf", TUNNEL "[state='down']/mtu", TUNNEL);
+	read_evaluated("a predicate on a list below a keyed entry",
+		       TUNNEL "[vrf='blue'][id='1']/hop[up='false']/cost", TUNNEL);
+	read_evaluated("a predicate on a list below every entry", TUNNEL "/hop[up='false']/cost",
+		       TUNNEL);
+	read_evaluated("a predicate on a list below every entry, no match",
+		       TUNNEL "/hop[cost>100]/up", TUNNEL);
+}
+
 static void cases_elsewhere(void)
 {
 	read_state("every entry", VRF);
@@ -528,6 +803,7 @@ static void process(const char *what, const struct frr_yang_module_info *info, v
 	lib_cmd_init();
 	debug_init();
 	yang_module_embed(&embed);
+	yang_module_embed(&embed2);
 	nb_init(master, modules, array_size(modules), false);
 	vrfs_reset();
 
@@ -564,6 +840,7 @@ int main(int argc, char **argv)
 	in_child("the list answered elsewhere", &elsewhere, cases_elsewhere);
 	in_child("the list and its peers with lookup_next", &nested_lookup_next,
 		 cases_nested_lookup_next);
+	in_child("a list with two keys", &two_keys, cases_two_keys);
 	printf("end.\n");
 	return 0;
 }
