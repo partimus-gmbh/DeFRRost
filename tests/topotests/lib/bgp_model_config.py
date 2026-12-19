@@ -8,7 +8,7 @@ bgpd started with --model.
 
 For one router, edits() reads the same input dict the classic helper
 reads and gives what one commit changes: a merge document (the modules
-frr-services and frr-bgp, RFC 7951 JSON) of what the input sets, and the
+frr-vrf, frr-services and frr-bgp, RFC 7951 JSON) of what the input sets, and the
 nodes it takes away (the input's "delete" forms). The result is the model
 state the classic lines of the helper leave: an input is read in the
 helper's order, with the classic rules of the lines it would send (which
@@ -17,8 +17,9 @@ the lines.
 
 Where an instance sits in the tree is place_instance() of
 tools/bgp-convert/model.py, loaded from the tree by its path: the base
-instance is the bgp of the l3vpn named default, a VRF's instance the bgp
-of the l3vpn of that name.
+instance is the bgp of the vrf entry default, a VRF's instance the bgp
+of the vrf entry of that name. Each vrf entry the edits change gets the
+type its content asks (lib/vrf_types.py).
 
 A key the model or this module does not build raises NotBuilt with the
 reason. The classic helper stays the path for a suite that needs one.
@@ -37,6 +38,7 @@ import json
 import os
 import sys
 
+from lib import vrf_types
 from lib.common_config import check_address_types, generate_ips, get_frr_ipv6_linklocal
 from lib.topotest import frr_unicode
 
@@ -88,7 +90,7 @@ _RT_KEY = ("global-admin", "local-admin")
 # Keys of the lists a removal names an entry of: a leaf, or a tuple of
 # leaves for a list with more than one key.
 LIST_KEYS = {
-    "l3vpn": "name",
+    "frr-vrf:vrf": "name",
     "view": "name",
     "neighbor": "address",
     "interface-neighbor": "interface",
@@ -128,8 +130,12 @@ EVPN_PEER_KEYS = {"next_hop_self", "route_maps"}
 RD_RT_REASON = "%s: %s"
 
 # The EVPN domain the helper declares where the router has none: a node
-# has at most one (frr-services).
+# has at most one (frr-services). Its underlay is the vrf entry default.
 EVPN_DOMAIN = "evpn"
+VRF_LIST = "frr-vrf:vrf"
+SERVICES = "frr-services:services"
+# The block of a vrf entry that holds its tenant's EVPN.
+TENANT = "frr-services:l3vpn"
 # What the tenant's EVPN holds of a VRF's BGP instance (its L3VNI is
 # zebra's VNI of the VRF).
 TENANT_EVPN_KEYS = ("ip-prefix-routes", "rd", "route-target")
@@ -293,7 +299,8 @@ class _Instance:
         self.removed = False
         self.deleted = set()
         self.family = None
-        # the tenant's EVPN in the domain (l3vpn/domain/evpn) and the
+        # the tenant's EVPN in the domain (the vrf entry's
+        # frr-services:l3vpn/domain/evpn) and the
         # nodes below it the input takes away
         self.evpn = {}
         self.evpn_removes = []
@@ -1134,16 +1141,31 @@ def _capability(peer, word):
 # ------------------------------------------------------------- the edits
 
 
+def _vrf_path(name):
+    return ((VRF_LIST, name),)
+
+
 def _instance_path(inst):
-    if inst.kind == "base":
-        name = tool_model.DEFAULT_L3VPN
-    else:
-        name = inst.name
-    return (
-        ("frr-services:services", None),
-        ("l3vpn", name),
-        ("frr-bgp:bgp", None),
-    )
+    name = tool_model.DEFAULT_VRF if inst.kind == "base" else inst.name
+    return _vrf_path(name) + (("frr-bgp:bgp", None),)
+
+
+def _evpn_path(name, domain):
+    "The path of the tenant EVPN of vrf entry name in domain."
+    return _vrf_path(name) + ((TENANT, None), ("domain", domain), ("evpn", None))
+
+
+def _declared_domain(doc):
+    """Declare the EVPN domain in doc, its underlay the vrf entry default
+    (made where missing)."""
+    _vrf(doc, tool_model.DEFAULT_VRF)
+    doc.setdefault(SERVICES, {})["domain"] = [
+        {
+            "name": EVPN_DOMAIN,
+            "transport": {"vxlan": {}},
+            "underlay-vrf": tool_model.DEFAULT_VRF,
+        }
+    ]
 
 
 def edits(topo, input_dict, router, tgen=None, build=False, state=None):
@@ -1158,7 +1180,7 @@ def edits(topo, input_dict, router, tgen=None, build=False, state=None):
     state is the router's model data the edits apply to: by default with
     tgen the start kept for a build, else mgmtd's running datastore. The
     edits write the RD of each import source that has none
-    (source_rds())."""
+    (source_rds()) and the type of each vrf entry they change (types())."""
     reader = _Reader(topo, router, tgen, build)
     data = input_dict.get("bgp")
     if data is None:
@@ -1173,7 +1195,7 @@ def edits(topo, input_dict, router, tgen=None, build=False, state=None):
     declare = reader.domain
     for inst in reader.instances:
         top = _instance_path(inst)
-        evpn = top[:2] + (("domain", domain or EVPN_DOMAIN), ("evpn", None))
+        evpn = _evpn_path(top[0][1], domain or EVPN_DOMAIN)
         if inst.removed:
             removes.append(top)
             if inst.kind != "base":
@@ -1184,17 +1206,16 @@ def edits(topo, input_dict, router, tgen=None, build=False, state=None):
         tool_model.place_instance(doc, inst.kind, inst.name, inst.tree())
         removes += [evpn + r for r in inst.evpn_removes]
         if inst.evpn:
-            _l3vpn(doc, top[1][1])["domain"] = [
-                {"name": evpn[2][1], "evpn": copy.deepcopy(inst.evpn)}
-            ]
+            _vrf(doc, top[0][1])[TENANT] = {
+                "domain": [{"name": evpn[2][1], "evpn": copy.deepcopy(inst.evpn)}]
+            }
             # a tenant names the domain
             declare = True
     if declare and domain is None:
-        doc.setdefault("frr-services:services", {})["domain"] = [
-            {"name": EVPN_DOMAIN, "transport": {"vxlan": {}}}
-        ]
+        _declared_domain(doc)
     source_rds(doc, removes, state or {})
     leak_base(doc, removes, state or {})
+    types(doc, removes, state or {})
     return doc, removes
 
 
@@ -1207,36 +1228,49 @@ def vni_edits(vrfs, state):
     name = domain or EVPN_DOMAIN
     doc, removes = {}, []
     for vrf in vrfs:
-        top = (("frr-services:services", None), ("l3vpn", vrf["name"]))
-        evpn = top + (("domain", name), ("evpn", None))
         if vrf.get("no_vni"):
-            removes.append(evpn + (("l3vni", None),))
+            removes.append(_evpn_path(vrf["name"], name) + (("l3vni", None),))
         if vrf.get("vni"):
-            l3vpns = doc.setdefault("frr-services:services", {}).setdefault("l3vpn", [])
-            l3vpns.append(
-                {
-                    "name": vrf["name"],
-                    "domain": [{"name": name, "evpn": {"l3vni": int(vrf["vni"])}}],
-                }
-            )
+            _vrf(doc, vrf["name"])[TENANT] = {
+                "domain": [{"name": name, "evpn": {"l3vni": int(vrf["vni"])}}]
+            }
     if doc and domain is None:
-        doc["frr-services:services"]["domain"] = [
-            {"name": EVPN_DOMAIN, "transport": {"vxlan": {}}}
-        ]
+        _declared_domain(doc)
+    types(doc, removes, state)
     return doc, removes
+
+
+def types(doc, removes, state):
+    """Add to the edits (doc, removes) on state the type of each vrf entry
+    whose content asks for more than it has (vrf_types.typed())."""
+    after = copy.deepcopy(state)
+    for path in removes:
+        _removed(after, path)
+    merge(after, doc)
+    for entry in vrf_types.typed(after).get(VRF_LIST, []):
+        if "type" not in entry:
+            continue
+        old = [e for e in after.get(VRF_LIST, []) if e["name"] == entry["name"]]
+        if old and old[0].get("type") == entry["type"]:
+            continue
+        _vrf(doc, entry["name"])["type"] = entry["type"]
 
 
 def _domain(state):
     """The name of the EVPN domain of state (model data), or None."""
-    domains = state.get("frr-services:services", {}).get("domain", [])
+    domains = state.get(SERVICES, {}).get("domain", [])
     return domains[0]["name"] if domains else None
 
 
-def _l3vpn(doc, name):
-    for entry in doc["frr-services:services"]["l3vpn"]:
+def _vrf(doc, name):
+    """The vrf entry name of doc, made where missing."""
+    entries = doc.setdefault(VRF_LIST, [])
+    for entry in entries:
         if entry["name"] == name:
             return entry
-    raise KeyError(name)
+    entry = {"name": name}
+    entries.append(entry)
+    return entry
 
 
 def router_state(tgen, router, build):
@@ -1246,16 +1280,17 @@ def router_state(tgen, router, build):
         return _read(_path(tgen, router, BUILD_FILE)) or {}
     from lib.mgmt_edit import datastore
 
-    return datastore(tgen.gears[router], "running", "/frr-services:services")
+    node = tgen.gears[router]
+    state = datastore(node, "running", "/" + VRF_LIST)
+    state.update(datastore(node, "running", "/" + SERVICES))
+    return state
 
 
 _RD = "export-route-distinguisher"
 
 
 def _rd_path(name, family):
-    return (
-        ("frr-services:services", None),
-        ("l3vpn", name),
+    return _vrf_path(name) + (
         ("frr-bgp:bgp", None),
         ("address-family", None),
         (family, None),
@@ -1265,9 +1300,9 @@ def _rd_path(name, family):
 
 
 def _rd_nodes(doc):
-    """{(l3vpn name, family): (RD, its vpn-leaking)} of doc."""
+    """{(vrf entry name, family): (RD, its vpn-leaking)} of doc."""
     out = {}
-    for entry in doc.get("frr-services:services", {}).get("l3vpn", []):
+    for entry in doc.get(VRF_LIST, []):
         afs = entry.get("frr-bgp:bgp", {}).get("address-family", {})
         for family, tree in afs.items():
             vpn = tree.get("vpn-leaking", {})
@@ -1322,14 +1357,14 @@ def source_rds(doc, removes, state):
         if now.get((name, family)) != rd:
             tree = {"address-family": {family: {"vpn-leaking": {_RD: rd}}}}
             entry = {"name": name, "frr-bgp:bgp": tree}
-            merge(doc, {"frr-services:services": {"l3vpn": [entry]}})
+            merge(doc, {VRF_LIST: [entry]})
     for name, family in sorted(set(now) - set(want)):
         removes.append(_rd_path(name, family))
 
 
 def leak_base(doc, removes, state):
     """Add to the edits (doc, removes) on state the base instance when an
-    instance of a VRF leaks and l3vpn default has no BGP: leaking goes
+    instance of a VRF leaks and vrf default has no BGP: leaking goes
     through the base instance's VPN table, which classic makes by itself
     (hidden, with the AS of the leaking instance) and the model needs
     written."""
@@ -1338,11 +1373,11 @@ def leak_base(doc, removes, state):
         _removed(after, path)
     merge(after, doc)
     asn = None
-    for entry in after.get("frr-services:services", {}).get("l3vpn", []):
+    for entry in after.get(VRF_LIST, []):
         bgp = entry.get("frr-bgp:bgp")
         if not bgp:
             continue
-        if entry["name"] == tool_model.DEFAULT_L3VPN:
+        if entry["name"] == tool_model.DEFAULT_VRF:
             return
         afs = bgp.get("address-family", {})
         if asn is None and any(t.get("vpn-leaking") for t in afs.values()):
@@ -1386,7 +1421,7 @@ def _cut(name, value, limit=EDIT_LIMIT):
         inner = limit - _size({name: {}})
         return [{name: p} for k in value for p in _cut(k, value[k], inner)]
     if isinstance(value, list):
-        key = LIST_KEYS.get(name.split(":")[-1])
+        key = LIST_KEYS.get(name, LIST_KEYS.get(name.split(":")[-1]))
         if key is not None and not isinstance(key, tuple):
             key = (key,)
         out, group = [], []
@@ -1415,11 +1450,19 @@ def _cut(name, value, limit=EDIT_LIMIT):
 
 def edit_list(doc, removes):
     """The (op, xpath, data) edits of one commit: the removals first, then
-    the merges of each module, cut to fit a vtysh line (EDIT_LIMIT)."""
+    the merges of each module, cut to fit a vtysh line (EDIT_LIMIT). A
+    merge names a list entry: each entry of the vrf list is merged at its
+    own path."""
     out = [("remove", xpath(path), None) for path in removes]
     for module, data in doc.items():
         for part in _cut(module, data):
-            out.append(("merge", "/" + module, part))
+            if module != VRF_LIST:
+                out.append(("merge", "/" + module, part))
+                continue
+            for entry in part[VRF_LIST]:
+                out.append(
+                    ("merge", xpath(_vrf_path(entry["name"])), {VRF_LIST: [entry]})
+                )
     return out
 
 
@@ -1531,13 +1574,9 @@ def _instances(data):
     """The AS of each BGP instance of model data, by the path of the
     instance."""
     out = {}
-    for entry in data.get("frr-services:services", {}).get("l3vpn", []):
+    for entry in data.get(VRF_LIST, []):
         if "frr-bgp:bgp" in entry:
-            path = (
-                ("frr-services:services", None),
-                ("l3vpn", entry["name"]),
-                ("frr-bgp:bgp", None),
-            )
+            path = _vrf_path(entry["name"]) + (("frr-bgp:bgp", None),)
             out[path] = entry["frr-bgp:bgp"].get("autonomous-system")
     for entry in data.get("frr-bgp:bgp", {}).get("view", []):
         path = (("frr-bgp:bgp", None), ("view", entry["name"]))
@@ -1554,24 +1593,15 @@ def changed_as(start, running):
         for path, asn in _instances(running).items()
         if path in want and want[path] != asn
     ]
-    base = (
-        ("frr-services:services", None),
-        ("l3vpn", tool_model.DEFAULT_L3VPN),
-        ("frr-bgp:bgp", None),
-    )
+    base = _vrf_path(tool_model.DEFAULT_VRF) + (("frr-bgp:bgp", None),)
     if base in removes:
-        # an L3VNI takes its AS from l3vpn default: the tenants' L3VNIs and
+        # an L3VNI takes its AS from vrf default: the tenants' L3VNIs and
         # what needs them go with it, the start brings them back
-        for entry in running.get("frr-services:services", {}).get("l3vpn", []):
-            for domain in entry.get("domain", []):
+        for entry in running.get(VRF_LIST, []):
+            for domain in entry.get(TENANT, {}).get("domain", []):
                 if "l3vni" not in domain.get("evpn", {}):
                     continue
-                evpn = (
-                    ("frr-services:services", None),
-                    ("l3vpn", entry["name"]),
-                    ("domain", domain["name"]),
-                    ("evpn", None),
-                )
+                evpn = _evpn_path(entry["name"], domain["name"])
                 removes += [
                     evpn + ((key, None),) for key in ("l3vni",) + TENANT_EVPN_KEYS
                 ]

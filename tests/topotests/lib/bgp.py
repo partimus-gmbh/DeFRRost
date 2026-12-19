@@ -4767,14 +4767,12 @@ def configure_bgp_soft_configuration(tgen, dut, neighbor_dict, direction):
                 }
             )
     doc = {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": bgp_model_config.tool_model.DEFAULT_L3VPN,
-                    "frr-bgp:bgp": {"neighbor": neighbors},
-                }
-            ]
-        }
+        "frr-vrf:vrf": [
+            {
+                "name": bgp_model_config.tool_model.DEFAULT_VRF,
+                "frr-bgp:bgp": {"neighbor": neighbors},
+            }
+        ]
     }
     return bgp_model_config.commit(tgen, dut, doc, [])
 
