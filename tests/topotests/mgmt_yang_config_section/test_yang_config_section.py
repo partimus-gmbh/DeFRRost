@@ -107,8 +107,9 @@ def vrf_of(data, name="T10"):
 
 
 def vrf_list(data):
-    "The vrf list of data, a section's content, as a read of the list gives it."
-    return {VRF_LIST: data[VRF_LIST]}
+    """The vrf list of data, a section's content, as a read of the list
+    gives it: mgmtd keeps the entries in the byte order of their names."""
+    return {VRF_LIST: sorted(data[VRF_LIST], key=lambda e: e["name"].encode())}
 
 
 def vpls_of(data):
