@@ -62,13 +62,17 @@ COMMUNITIES = {
 # Every built leaf, written with a value: the node, the domain dc and the
 # bridge domain bd100 of the tenant t1 with VNI 100 in it.
 BUILT = {
-    "frr-vrf:vrf": [{"name": "t1", "type": "tenant"}],
+    "frr-vrf:vrf": [
+        {"name": "default", "type": "underlay"},
+        {"name": "t1", "type": "tenant"},
+    ],
     MODULE: {
         "evpn": COMMUNITIES,
         "domain": [
             {
                 "name": "dc",
                 "transport": {"vxlan": {"admin-state": "enable"}},
+                "underlay-vrf": "default",
                 "evpn": COMMUNITIES,
             }
         ],
@@ -100,17 +104,18 @@ def domain_evpn(data):
 
 
 def tenant(data):
-    return {MODULE: {"l3vpn": [dict({"name": "t1"}, **data)]}}
+    "The vrf entry t1 with data in it."
+    return {"frr-vrf:vrf": [dict({"name": "t1"}, **data)]}
 
 
 def ipvrf(evpn):
-    return tenant({"domain": [{"name": "dc", "evpn": evpn}]})
+    return tenant({"frr-services:l3vpn": {"domain": [{"name": "dc", "evpn": evpn}]}})
 
 
 def bridge_domain(evpn):
-    return tenant(
-        {"vpls": [{"name": "bd100", "domain": [{"name": "dc", "evpn": evpn}]}]}
-    )
+    return {
+        MODULE: {"vpls": [{"name": "bd100", "domain": [{"name": "dc", "evpn": evpn}]}]}
+    }
 
 
 def prefix_routes(family, data):
@@ -164,7 +169,7 @@ NOT_BUILT_CASES = [
     ),
     (
         "tenant-rt2",
-        tenant({"evpn": ASYMMETRIC}),
+        tenant({"frr-services:l3vpn": {"evpn": ASYMMETRIC}}),
         "/frr-vrf:vrf[name='t1']/frr-services:l3vpn/evpn/rt2-irb-model/send",
     ),
     (
@@ -226,20 +231,20 @@ NOT_BUILT_CASES += [
 ]
 
 # frr-bgp's rules run before frr-services' in mgmtd (bgpd/bgp_model.h): this
-# module writes no BGP in l3vpn default, so a leaf that only bgpd applies is refused
+# module writes no BGP in vrf default, so a leaf that only bgpd applies is refused
 # for that; a bridge domain's subnet routes need the tenant's L3VNI. The path
 # is the same.
 NO_BASE = (
-    "bgpd applies this EVPN setting in the EVPN of the domain's underlay-l3vpn "
-    "(unset: l3vpn default): write its BGP with an autonomous-system"
+    "bgpd applies this EVPN setting in the EVPN of the domain's underlay-vrf: "
+    "write its BGP with an autonomous-system"
 )
 SUBNET_NO_L3VNI = (
     "subnet routes are IP prefix routes of the tenant's IP-VRF: "
-    "write l3vni in the l3vpn's entry of this domain"
+    "write l3vni in the entry of this domain of the l3vpn block of the vpls's vrf"
 )
 TENANT_NO_AS = (
-    "l3vpn t1: the BGP of an l3vpn needs an AS: "
-    "write autonomous-system in it or in l3vpn default"
+    "vrf t1: the BGP of a vrf needs an AS: "
+    "write autonomous-system in it or in vrf default"
 )
 
 
@@ -255,7 +260,17 @@ CASES = [(i, data, refusal(i, xpath)) for i, data, xpath in NOT_BUILT_CASES]
 CASES += [
     (
         "r1-second-domain",
-        {MODULE: {"domain": [{"name": "dc2", "transport": {"vxlan": {}}}]}},
+        {
+            MODULE: {
+                "domain": [
+                    {
+                        "name": "dc2",
+                        "transport": {"vxlan": {}},
+                        "underlay-vrf": "default",
+                    }
+                ]
+            }
+        },
         ONE_DOMAIN,
     ),
     (
@@ -270,22 +285,28 @@ CASES += [
         # of one user per VNI refuses
         tenant(
             {
-                "domain": [{"name": "dc", "evpn": {"l3vni": 100}}],
                 "frr-bgp:bgp": {"autonomous-system": 65000},
+                "frr-services:l3vpn": {
+                    "domain": [{"name": "dc", "evpn": {"l3vni": 100}}]
+                },
             }
         ),
-        "VNI 100 is used twice in domain dc: l3vpn t1 vpls bd100 and the L3VNI of l3vpn t1",
+        "VNI 100 is used twice in domain dc: the L3VNI of vrf t1 and vpls bd100",
     ),
     (
         "r2-two-bridge-domains",
-        tenant(
-            {
+        {
+            MODULE: {
                 "vpls": [
-                    {"name": "bd2", "domain": [{"name": "dc", "evpn": {"vni": 100}}]}
+                    {
+                        "name": "bd2",
+                        "vrf": "t1",
+                        "domain": [{"name": "dc", "evpn": {"vni": 100}}],
+                    }
                 ]
             }
-        ),
-        "VNI 100 is used twice in domain dc: l3vpn t1 vpls bd100 and l3vpn t1 vpls bd2",
+        },
+        "VNI 100 is used twice in domain dc: vpls bd100 and vpls bd2",
     ),
 ]
 IDS = [case[0] for case in CASES]
@@ -336,12 +357,11 @@ def send_in_use(router):
         data = json.loads(out)
     except ValueError:
         return None
-    for l3vpn in data.get(MODULE, {}).get("l3vpn", []):
-        for vpls in l3vpn.get("vpls", []):
-            for dom in vpls.get("domain", []):
-                if dom.get("name") == "dc":
-                    nd = dom.get("evpn", {}).get("arp-nd-community", {})
-                    return nd.get("oper-send"), nd.get("send-origin")
+    for vpls in data.get(MODULE, {}).get("vpls", []):
+        for dom in vpls.get("domain", []):
+            if dom.get("name") == "dc":
+                nd = dom.get("evpn", {}).get("arp-nd-community", {})
+                return nd.get("oper-send"), nd.get("send-origin")
     return None
 
 
@@ -365,17 +385,16 @@ def in_use(router):
         data = json.loads(out)
     except ValueError:
         return {}
-    for l3vpn in data.get(MODULE, {}).get("l3vpn", []):
-        for vpls in l3vpn.get("vpls", []):
-            for dom in vpls.get("domain", []):
-                if dom.get("name") != "dc":
-                    continue
-                got = {}
-                for container, leaves in IN_USE.items():
-                    values = dom.get("evpn", {}).get(container, {})
-                    for oper, origin in leaves:
-                        got[(container, oper)] = (values.get(oper), values.get(origin))
-                return got
+    for vpls in data.get(MODULE, {}).get("vpls", []):
+        for dom in vpls.get("domain", []):
+            if dom.get("name") != "dc":
+                continue
+            got = {}
+            for container, leaves in IN_USE.items():
+                values = dom.get("evpn", {}).get(container, {})
+                for oper, origin in leaves:
+                    got[(container, oper)] = (values.get(oper), values.get(origin))
+            return got
     return {}
 
 
