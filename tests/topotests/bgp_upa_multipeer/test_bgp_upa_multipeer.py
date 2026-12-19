@@ -108,12 +108,7 @@ from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step, kill_router_daemons, start_router_daemons
-from lib.mgmt_edit import (
-    datastore,
-    edit_ok,
-    edits_ok,
-    vrf_xpath,
-)
+from lib.mgmt_edit import datastore, edit_ok, edits_ok, typed_merge
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -127,12 +122,7 @@ NEIGHBOR_IPV4_UNICAST = (
 
 def bgp_merge(router, bgp):
     "Merges bgp into the BGP of router's default instance."
-    edit_ok(
-        router,
-        "merge",
-        vrf_xpath("default"),
-        {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]},
-    )
+    edits_ok(router, [typed_merge(router, "default", {"frr-bgp:bgp": bgp})])
 
 
 def networks(router, prefixes, present=True):

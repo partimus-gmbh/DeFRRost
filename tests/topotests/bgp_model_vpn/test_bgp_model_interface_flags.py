@@ -44,7 +44,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
-from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
+from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused, edits_ok, typed_merge
 from lib.topogen import Topogen
 from tenant_lib import (
     BGP,
@@ -300,7 +300,7 @@ def test_the_sessions_come_up(tgen):
     r1, r2, r3 = (tgen.gears[name] for name in ("r1", "r2", "r3"))
     config_loads_ok(r1)
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    edit_ok(r1, "merge", BGP, {MODULE: INSTANCE})
+    edits_ok(r1, [typed_merge(r1, "default", {MODULE: INSTANCE})])
     wait_for(established(r2, "192.0.2.1"), "r2 never reached r1")
     wait_for(established(r3, "192.0.3.1"), "r3 never reached r1")
     wait_for(r2_label_is_r1s(r2, False), "r3's route at r2 with r3's label")

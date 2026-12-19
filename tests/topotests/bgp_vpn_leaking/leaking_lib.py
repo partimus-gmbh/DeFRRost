@@ -7,11 +7,7 @@ Edits of the BGP instances of the bgp_vpn_leaking modules in mgmtd's
 model: data merged into an instance, a node of an instance removed.
 """
 
-from lib.mgmt_edit import (
-    edit_ok,
-    edits_ok,
-    vrf_xpath,
-)
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_xpath, typed_merge
 
 
 def bgp_xpath(vrf="default"):
@@ -21,12 +17,7 @@ def bgp_xpath(vrf="default"):
 
 def bgp_merge(router, vrf, bgp):
     "Merge bgp, data of vrf's BGP instance, into router's model."
-    edit_ok(
-        router,
-        "merge",
-        vrf_xpath(vrf),
-        {"frr-vrf:vrf": [{"name": vrf, "frr-bgp:bgp": bgp}]},
-    )
+    edits_ok(router, [typed_merge(router, vrf, {"frr-bgp:bgp": bgp})])
 
 
 def bgp_remove(router, vrf, path=""):

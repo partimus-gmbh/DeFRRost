@@ -11,7 +11,7 @@ The model configuration of the routers that run BMP in this suite (bgpd
 import json
 import time
 
-from lib.mgmt_edit import datastore, edit_ok, edits_ok
+from lib.mgmt_edit import datastore, edit_ok, edits_ok, typed_merge
 from lib.topolog import logger
 
 BGPD_MODEL = "--model -M bmp"
@@ -257,4 +257,7 @@ def vpn_networks(router, networks_, present=True, label=100, vrf="default"):
             }
         }
 
-    _commit(router, _merges(vrf, networks_, tree))
+    edits = _merges(vrf, networks_, tree)
+    # the VPN family asks the vrf entry for its type: the first merge writes it
+    edits[0] = typed_merge(router, vrf, edits[0][2])
+    _commit(router, edits)

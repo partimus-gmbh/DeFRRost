@@ -25,12 +25,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import (
-    datastore,
-    edit_ok,
-    edits_ok,
-    vrf_xpath,
-)
+from lib.mgmt_edit import datastore, edit_ok, edits_ok, vrf_xpath, typed_merge
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -73,12 +68,7 @@ def teardown_module(mod):
 
 def bgp_merge(router, bgp):
     "Merge bgp into the default instance of router."
-    edit_ok(
-        router,
-        "merge",
-        vrf_xpath("default"),
-        {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]},
-    )
+    edits_ok(router, [typed_merge(router, "default", {"frr-bgp:bgp": bgp})])
 
 
 def running_bgp(router):

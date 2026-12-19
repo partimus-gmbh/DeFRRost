@@ -54,6 +54,7 @@ from lib.mgmt_edit import (
     vrf_edits,
     vrf_xpath,
     vtysh_ok,
+    typed_merge,
 )
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -155,12 +156,7 @@ def classic_bgpd():
 
 def bgp_merge(leaf, bgp):
     "A merge of bgp into the BGP instance of leaf's vrf default."
-    edit_ok(
-        leaf,
-        "merge",
-        vrf_xpath("default"),
-        {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]},
-    )
+    edits_ok(leaf, [typed_merge(leaf, "default", {"frr-bgp:bgp": bgp})])
 
 
 def neighbor_set(leaf, address, path, value):
