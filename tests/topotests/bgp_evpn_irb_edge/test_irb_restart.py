@@ -7,7 +7,7 @@
 """
 Restarts and flaps under a standing IRB configuration: a bgpd restart,
 the VNI mapping, the VXLAN device and the SVIs going away and coming back, a gateway macvlan changing VRF, and
-deleting and re-adding the bridge domain, the l3vpn and the domain's
+deleting and re-adding the bridge domain, the vrf entry and the domain's
 transport. After each one leaf1 sends exactly its IRB routes again, static
 with sequence 0, and leaf2 is never disturbed.
 
@@ -34,7 +34,7 @@ from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.topogen import get_topogen
 
 from irb_edge_common import (
-    L3VPN,
+    T10,
     LEAF_LO,
     VMAC4,
     LEAVES,
@@ -192,11 +192,11 @@ def test_bridge_domain_delete_readd():
 
 
 def test_l3vpn_delete_readd():
-    """Removing the l3vpn withdraws every IRB route of both bridge domains.
+    """Removing the vrf entry withdraws every IRB route of both bridge domains.
     Adding it back advertises them again."""
     tgen = _tgen()
     leaf1, spine = tgen.gears["leaf1"], tgen.gears["spine"]
-    edit_ok(leaf1, "remove", L3VPN)
+    edit_ok(leaf1, "remove", T10)
     for vni in (100, 200):
         expect(check_type2, spine, leaf1, vni, (), exact=True)
     edit_ok(leaf1, "merge", ROOT, std_services("leaf1"))
@@ -230,7 +230,7 @@ def test_domain_admin_state():
 
 
 def test_l3vpn_vrf_change():
-    """Pointing the l3vpn at another VRF (t11, which the SVIs are not in)
+    """Pointing the vrf entry at another VRF (t11, which the SVIs are not in)
     unbinds both bridge domains (vrf-mismatch) and withdraws their routes.
     Back to t10 restores them."""
     tgen = _tgen()
@@ -240,7 +240,7 @@ def test_l3vpn_vrf_change():
     for vni in (100, 200):
         expect(check_type2, spine, leaf1, vni, (), exact=True)
     expect(check_set_state, leaf1, 100, "not-bound")
-    vrf["frr-services:services"]["l3vpn"][0]["vrf"] = "t10"
+    vrf["frr-vrf:vrf"][0]["linux-vrf"] = "t10"
     edit_ok(leaf1, "merge", ROOT, vrf)
     expect(check_std, tgen, "leaf1")
     expect(check_zebra_std, leaf1)
@@ -506,14 +506,9 @@ def vni_merge(pairs):
     "A merge setting the VNI of each (bridge domain, vni) pair, one commit."
     return {
         "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "T10",
-                    "vpls": [
-                        {"name": name, "domain": [{"name": "dc", "evpn": {"vni": vni}}]}
-                        for name, vni in pairs
-                    ],
-                }
+            "vpls": [
+                {"name": name, "domain": [{"name": "dc", "evpn": {"vni": vni}}]}
+                for name, vni in pairs
             ]
         }
     }

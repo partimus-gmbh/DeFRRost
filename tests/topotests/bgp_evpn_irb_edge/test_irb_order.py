@@ -124,9 +124,8 @@ def svi_state(leaf):
     out = json.loads(
         leaf.vtysh_cmd("show mgmt get-data %s with-config json" % VPLS.format(bd(VNI)))
     )
-    for l3vpn in out.get("frr-services:services", {}).get("l3vpn", []):
-        for v in l3vpn.get("vpls", []):
-            return v.get("irb", {}).get("svi-state")
+    for v in out.get("frr-services:services", {}).get("vpls", []):
+        return v.get("irb", {}).get("svi-state")
     return None
 
 

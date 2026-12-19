@@ -292,10 +292,7 @@ def test_remote_static_address_wins_over_local_host():
         assert check_neigh(leaf1, 100, H1_IP, "remote", umac) is None
         assert check_type2(spine, leaf1, 100, absent=[(h1mac, H1_IP)]) is None
 
-    path = ROOT + (
-        "/l3vpn[name='T10']/vpls[name='bd100']/irb/unique/ipv4/address[.='%s/24']"
-        % H1_IP
-    )
+    path = ROOT + ("/vpls[name='bd100']/irb/unique/ipv4/address[.='%s/24']" % H1_IP)
     edit_ok(leaf2, "delete", path)
     leaf2.cmd_raises("ip addr del %s/24 dev vlan100" % H1_IP)
     expect(check_type2, spine, leaf2, 100, absent=[(umac, H1_IP)])

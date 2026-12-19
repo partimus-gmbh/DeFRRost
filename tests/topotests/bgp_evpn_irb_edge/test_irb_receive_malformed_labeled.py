@@ -112,7 +112,7 @@ def labeled_family(leaf2, labeled, unicast):
             edits.append(("remove", path % (BGP, INJ_IP, family), None))
     bgp = {"neighbor": [{"address": INJ_IP, "address-family": af}]}
     entry = {"name": "default", "frr-bgp:bgp": bgp}
-    edits.append(("merge", ROOT, {MODULE: {"l3vpn": [entry]}}))
+    edits.append(("merge", "/frr-vrf:vrf", {"frr-vrf:vrf": [entry]}))
     edits_ok(leaf2, edits)
 
 
