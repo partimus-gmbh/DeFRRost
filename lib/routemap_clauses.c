@@ -757,7 +757,7 @@ const size_t routemap_readers_count = array_size(routemap_readers);
 const struct routemap_process routemap_processes[] = {
 	{ "zebra", D_ZEBRA, P_FILTER | P_RMAP | P_LISTS | P_FINFO | P_RINFO, "zebra/main.c zebra/zebra_backend.h" },
 	{ "bgpd", D_BGP, P_FILTER | P_RMAP | P_LISTS | P_FINFO | P_RINFO,
-	  "bgpd/bgp_main.c bgpd/bgpd.c" },
+	  "bgpd/bgp_main.c bgpd/bgpd.c bgpd/bgp_model.h" },
 	{ "ospfd", D_OSPF, P_FILTER | P_RMAP | P_LISTS | P_FINFO | P_RINFO |
 	  ROUTEMAP_PROC_INSTANCES, "ospfd/ospf_main.c" },
 	{ "ospf6d", D_OSPF6, P_FILTER | P_RMAP | P_LISTS | P_FINFO | P_RINFO,

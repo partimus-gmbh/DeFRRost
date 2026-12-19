@@ -52,6 +52,20 @@ struct bgp_model_all_instances_shown {
 };
 extern void bgp_model_all_instances_shown(struct bgp_model_all_instances_shown *shown);
 
+/*
+ * The YANG modules of bgpd with its callback tables, the initializer of the
+ * process's list (frr_daemon_info.yang_modules). The BGP model, with the
+ * tenants (the l3vpn entries of frr-services, which frr-bgp augments). A
+ * unit program loads the same tables. The tables of lib need filter.h,
+ * if.h, routemap.h, vrf.h and keychain.h, those of bgpd
+ * bgp_routemap_nb.h, bgp_model_bmp.h and bgp_model_rpki.h.
+ */
+#define BGP_MODEL_YANG_MODULES                                                                    \
+	&frr_filter_info, &frr_interface_info, &frr_route_map_info, &frr_vrf_info,                \
+		&frr_bgp_route_map_info, &frr_services_bgpd_info, &frr_bgp_info,                  \
+		&frr_bgp_policy_info, &frr_bgp_bmp_info, &frr_bgp_rpki_info, &frr_bfd_bgpd_info,  \
+		&frr_key_chain_validate_info
+
 extern const struct frr_yang_module_info frr_bgp_info;
 /* The l3vpn entries of frr-services, the tenants, as bgpd's objects (bgp_model.c). */
 extern const struct frr_yang_module_info frr_services_bgpd_info;
