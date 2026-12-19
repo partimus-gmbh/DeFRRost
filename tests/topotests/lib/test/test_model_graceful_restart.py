@@ -21,7 +21,7 @@ def _edits(disable_eor):
         "bgp": {"local_as": "100", "graceful-restart": {"disable-eor": disable_eor}}
     }
     doc, removes = bgp_model_config.edits(TOPO, entry, "r1", state={})
-    bgp = doc["frr-services:services"]["l3vpn"][0]["frr-bgp:bgp"]
+    bgp = doc["frr-vrf:vrf"][0]["frr-bgp:bgp"]
     return bgp.get("graceful-restart"), [bgp_model_config.xpath(r) for r in removes]
 
 
@@ -33,7 +33,7 @@ def test_disable_eor_off_goes_back_to_the_default():
     assert _edits(False) == (
         None,
         [
-            "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+            "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
             "/graceful-restart/send-end-of-rib"
         ],
     )

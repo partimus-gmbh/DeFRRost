@@ -27,7 +27,7 @@ def test_inbound_keeps_the_received_routes_of_each_neighbor(monkeypatch):
     assert result is True
     ((router, doc, removes),) = commits
     assert router == "r1" and removes == []
-    (entry,) = doc["frr-services:services"]["l3vpn"]
+    (entry,) = doc["frr-vrf:vrf"]
     assert entry["frr-bgp:bgp"]["neighbor"] == [
         {
             "address": "10.0.0.2",
