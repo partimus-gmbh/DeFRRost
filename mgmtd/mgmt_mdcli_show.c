@@ -301,6 +301,28 @@ bool mdcli_render_info(struct vty *vty, const struct lyd_node *tree, const struc
 	return true;
 }
 
+int mdcli_render_state(struct vty *vty, LYD_FORMAT format, const void *result, int partial_error,
+		       const struct mdcli_pos *pos, enum mdcli_format fmt, bool detail)
+{
+	struct lyd_node *tree = NULL;
+	uint32_t options = LYD_PARSE_ONLY;
+	int ret = CMD_SUCCESS;
+
+#ifdef LYD_PARSE_LYB_SKIP_MODULE_CHECK
+	if (format == LYD_LYB)
+		options |= LYD_PARSE_LYB_SKIP_MODULE_CHECK;
+#endif
+	if (lyd_parse_data_mem(ly_native_ctx, result, format == LYD_LYB ? LYD_LYB : LYD_JSON,
+			       options, 0, &tree)) {
+		vty_out(vty, "%% The operational data does not parse\n");
+		ret = CMD_WARNING;
+	} else if (tree && !mdcli_render_info(vty, tree, pos, fmt, detail)) {
+		ret = CMD_WARNING;
+	}
+	lyd_free_all(tree);
+	return ret;
+}
+
 /*
  * compare
  */

@@ -159,7 +159,7 @@ extern void mgmt_mdcli_session_close(struct vty *vty);
 extern const char *mgmt_mdcli_session_mode(struct vty *vty);
 /* True if the get-data reply was for the MD-CLI, which rendered it. */
 extern bool mgmt_mdcli_get_reply(struct vty *vty, LYD_FORMAT format, const void *result,
-				 size_t len);
+				 size_t len, int partial_error);
 
 /* The YANG section of the configuration file, mgmtd/mgmt_yang_section.c */
 extern void mgmt_yang_section_init(void);

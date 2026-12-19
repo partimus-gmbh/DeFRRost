@@ -175,6 +175,14 @@ extern void mdcli_complete(struct mdcli_session *s, char *line);
 /* False, with a message, when the data could not be rendered whole. */
 extern bool mdcli_render_info(struct vty *vty, const struct lyd_node *tree,
 			      const struct mdcli_pos *pos, enum mdcli_format fmt, bool detail);
+/*
+ * The reply to a read of /state at pos: result in format (JSON or LYB),
+ * rendered as info renders it. partial_error is the reply's: not 0 when a
+ * part of the state could not be read. A CMD_ value.
+ */
+extern int mdcli_render_state(struct vty *vty, LYD_FORMAT format, const void *result,
+			      int partial_error, const struct mdcli_pos *pos,
+			      enum mdcli_format fmt, bool detail);
 extern int mdcli_compare(struct mdcli_session *s, struct mdcli_word *w, int n);
 extern LY_ERR mdcli_candidate_diff(struct lyd_node **diff);
 
