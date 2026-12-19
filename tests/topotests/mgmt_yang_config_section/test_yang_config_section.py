@@ -62,31 +62,27 @@ REJECTED = CONF + ".yang-rejected"
 MAC = "02:00:00:00:64:01"
 GW = "10.0.100.1"
 
-T20 = {MODULE: {"l3vpn": [{"name": "T20", "vrf": "t20"}]}}
+T20 = {"frr-vrf:vrf": [{"name": "T20", "linux-vrf": "t20"}]}
 RELOAD = "/usr/lib/frr/frr-reload.py"
 # what frr-reload --test says of mgmtd's share of the file, whatever it holds
 SHARE_REPLACED = "mgmtd's share of the file is replaced whole"
 
 EXPECTED = {
+    "frr-vrf:vrf": [{"name": "T10", "type": "tenant", "linux-vrf": "t10"}],
     MODULE: {
         "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
-        "l3vpn": [
+        "vpls": [
             {
-                "name": "T10",
-                "vrf": "t10",
-                "vpls": [
-                    {
-                        "name": "bd100",
-                        "domain": [{"name": "dc", "evpn": {"vni": 100}}],
-                        "irb": {
-                            "unsolicited-neighbor-learning": "enable",
-                            "anycast": [{"name": "gw", "mac": MAC, "ipv4": [GW]}],
-                        },
-                    }
-                ],
+                "name": "bd100",
+                "vrf": "T10",
+                "domain": [{"name": "dc", "evpn": {"vni": 100}}],
+                "irb": {
+                    "unsolicited-neighbor-learning": "enable",
+                    "anycast": [{"name": "gw", "mac": MAC, "ipv4": [GW]}],
+                },
             }
         ],
-    }
+    },
 }
 
 
@@ -173,7 +169,7 @@ def running_config(node):
 
 def oper_vpls(node):
     "The vpls bd100 with its operational state, as mgmtd gets it from zebra."
-    xpath = ROOT + "/l3vpn[name='T10']/vpls[name='bd100']"
+    xpath = ROOT + "/vpls[name='bd100']"
     out = json.loads(node.vtysh_cmd("show mgmt get-data %s with-config json" % xpath))
     for l3vpn in out.get(MODULE, {}).get("l3vpn", []):
         for vpls in l3vpn.get("vpls", []):
@@ -2613,7 +2609,7 @@ def test_write_without_the_whole_section(tgen):
                 text, section = split(saved)
                 assert "banner motd line fake" in text.splitlines(), saved
                 assert section == {
-                    MODULE: {"l3vpn": [{"name": "F", "vrf": "f"}]}
+                    "frr-vrf:vrf": [{"name": "F", "linux-vrf": "f"}]
                 }, saved
     finally:
         stop_held(r1, fake)

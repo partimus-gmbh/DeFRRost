@@ -220,9 +220,7 @@ def default_bfd(tree):
 
 def l3vpn_default(bfd):
     "A tree to merge at the root: bfd as the frr-bfd container of l3vpn default."
-    return {
-        "frr-services:services": {"l3vpn": [{"name": "default", "frr-bfd:bfd": bfd}]}
-    }
+    return {"frr-vrf:vrf": [{"name": "default", "frr-bfd:bfd": bfd}]}
 
 
 @contextlib.contextmanager

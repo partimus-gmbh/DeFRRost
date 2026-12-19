@@ -196,9 +196,9 @@ def frr_conf_with(node, lines=(), yang=None):
 def sessions_tree(*entries):
     "The YANG section of l3vpn default with these single-hop entries."
     return {
-        "frr-services:services": {
-            "l3vpn": [{"name": "default", "frr-bfd:bfd": {"single-hop": list(entries)}}]
-        }
+        "frr-vrf:vrf": [
+            {"name": "default", "frr-bfd:bfd": {"single-hop": list(entries)}}
+        ]
     }
 
 

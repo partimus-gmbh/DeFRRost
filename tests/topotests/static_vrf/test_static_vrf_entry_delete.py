@@ -31,7 +31,7 @@ pytestmark = [pytest.mark.staticd, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-ENTRY = "/frr-services:services/l3vpn[name='%s']/frr-static:static-routes"
+ENTRY = "/frr-vrf:vrf[name='%s']/frr-static:static-routes"
 # the static routes of the configuration, as test_entry_delete() found them
 LOADED = {}
 

@@ -145,16 +145,11 @@ def test_ospf6_link_lsa_reoriginated_on_router_id_change():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-router:router": {"router-id": NEW_ROUTER_ID},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {"name": "default", "frr-router:router": {"router-id": NEW_ROUTER_ID}}
+            ]
         },
     )
 

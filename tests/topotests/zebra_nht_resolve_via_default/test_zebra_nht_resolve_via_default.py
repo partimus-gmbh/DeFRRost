@@ -379,14 +379,9 @@ def test_profile_and_leaves_in_one_transaction(tgen):
                     "merge",
                     SERVICES,
                     {
-                        "frr-services:services": {
-                            "l3vpn": [
-                                {
-                                    "name": "red",
-                                    "frr-router:router": nht_tree(SET["red"]),
-                                }
-                            ]
-                        }
+                        "frr-vrf:vrf": [
+                            {"name": "red", "frr-router:router": nht_tree(SET["red"])}
+                        ]
                     },
                 ),
             ],

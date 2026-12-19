@@ -133,9 +133,7 @@ def bfd(lines):
     bfd_config.commit(get_topogen().gears["r1"], lines)
 
 
-NEIGHBOR = (
-    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='{}']"
-)
+NEIGHBOR = "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='{}']"
 
 
 def bfd_edit(address, bfd):
@@ -143,16 +141,14 @@ def bfd_edit(address, bfd):
     edit_ok(
         get_topogen().gears["r1"],
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"neighbor": [{"address": address, "bfd": bfd}]},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"neighbor": [{"address": address, "bfd": bfd}]},
+                }
+            ]
         },
     )
 
@@ -198,18 +194,16 @@ def register_bgp_bfd(bfd):
         if leaf not in bfd
     ]
     services = {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "default",
-                    "frr-bgp:bgp": {
-                        "neighbor": [{"address": SHOP, "bfd": dict(bfd, enabled=True)}]
-                    },
-                }
-            ]
-        }
+        "frr-vrf:vrf": [
+            {
+                "name": "default",
+                "frr-bgp:bgp": {
+                    "neighbor": [{"address": SHOP, "bfd": dict(bfd, enabled=True)}]
+                },
+            }
+        ]
     }
-    edits.append(("merge", "/frr-services:services", services))
+    edits.append(("merge", "/frr-vrf:vrf", services))
     register("bgp bfd %s" % bfd, lambda: edits_ok(get_topogen().gears["r1"], edits))
 
 

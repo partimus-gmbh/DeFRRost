@@ -121,7 +121,7 @@ def _vpls(name, vni, gateways=None, domain="dc"):
 
 
 GW1 = {"name": "gw1", "ipv4": ["192.0.2.1"], "ipv6": {"link-local": "fe80::1"}}
-WEB = ROOT + "/l3vpn[name='TENANT-10']/vpls[name='web']"
+WEB = ROOT + "/vpls[name='web']"
 
 
 def _tenant10(gateways=(GW1,)):
@@ -426,7 +426,7 @@ def test_delete(tgen):
     _edit_ok(r1, "remove", WEB)
     assert _state(r1)["TENANT-10"]["vpls"] == {}
 
-    _edit_ok(r1, "remove", ROOT + "/l3vpn[name='TENANT-10']")
+    _edit_ok(r1, "remove", "/frr-vrf:vrf[name='TENANT-10']")
     assert "TENANT-10" not in _state(r1)
 
 

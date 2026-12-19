@@ -579,7 +579,7 @@ def test_table_source_specific_multicast(tgen):
     edit_ok(
         r1,
         "delete",
-        SERVICES + "/l3vpn[name='default']/frr-static:static-routes/table[id='100']",
+        "/frr-vrf:vrf[name='default']/frr-static:static-routes/table[id='100']",
     )
     expect("table route removed", lambda: kernel(r1, "10.22.0.0/16", table=100), [])
     clear(r1)
@@ -657,7 +657,7 @@ def test_vrfs_and_leaks(tgen):
         edit_refused(
             r1,
             "delete",
-            SERVICES + "/l3vpn[name='RED']",
+            "/frr-vrf:vrf[name='RED']",
             None,
             "Invalid leafref value",
             SERVICES,
@@ -692,7 +692,7 @@ def test_vrfs_and_leaks(tgen):
         expect("gone from blue", lambda: kernel(r1, "10.28.0.0/16", table=20), [])
 
         # an l3vpn deleted with its routes
-        edit_ok(r1, "delete", SERVICES + "/l3vpn[name='BLUE']")
+        edit_ok(r1, "delete", "/frr-vrf:vrf[name='BLUE']")
         expect("gone with BLUE", lambda: kernel(r1, "10.28.0.0/16", table=30), [])
 
         # the route and its leak target in one commit
@@ -705,7 +705,7 @@ def test_vrfs_and_leaks(tgen):
                     + "/l3vpn[name='default']/frr-static:static-routes/route[prefix='10.26.0.0/16']",
                     None,
                 ),
-                ("delete", SERVICES + "/l3vpn[name='RED']", None),
+                ("delete", "/frr-vrf:vrf[name='RED']", None),
             ],
         )
         expect("leak gone", lambda: kernel(r1, "10.26.0.0/16"), [])

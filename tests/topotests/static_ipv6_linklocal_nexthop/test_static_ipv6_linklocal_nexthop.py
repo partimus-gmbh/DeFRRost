@@ -162,11 +162,9 @@ def test_static_ll_nexthop_without_interface_rejected():
         "merge",
         SERVICES,
         {
-            SERVICES_MODULE: {
-                "l3vpn": [
-                    {"name": "default", "frr-static:static-routes": {"route": [route]}}
-                ]
-            }
+            "frr-vrf:vrf": [
+                {"name": "default", "frr-static:static-routes": {"route": [route]}}
+            ]
         },
         LL_ERR,
         SERVICES,

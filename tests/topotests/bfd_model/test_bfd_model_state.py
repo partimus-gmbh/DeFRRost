@@ -64,9 +64,9 @@ MHOP = L3 + " multi-hop 10.0.9.9 10.0.1.1"
 SBFD = L3 + ' sbfd "S1"'
 SBFD_ECHO = L3 + ' sbfd "E1"'
 SESSION = "/frr-bfd:bfd/session"
-L3VPN_BFD = "/frr-services:services/l3vpn[name='default']/frr-bfd:bfd"
+L3VPN_BFD = "/frr-vrf:vrf[name='default']/frr-bfd:bfd"
 NOTIFICATION = "/frr-bfd:session-state-change"
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 R2_PEER = bfd_config.single_hop("10.0.1.1", "r2-eth0")
 
 ENTRIES = [

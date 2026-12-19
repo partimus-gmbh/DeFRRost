@@ -410,15 +410,15 @@ def delete_prefix_sid(rname, prefix):
     )
 
 
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 
 def bgp_merge(rname, name, bgp):
     "The edit merging bgp into rname's instance name."
     return (
         "merge",
-        "/frr-services:services",
-        {"frr-services:services": {"l3vpn": [{"name": name, "frr-bgp:bgp": bgp}]}},
+        "/frr-vrf:vrf",
+        {"frr-vrf:vrf": [{"name": name, "frr-bgp:bgp": bgp}]},
     )
 
 
@@ -1253,7 +1253,7 @@ def test_srte_l3vpn_vrf_route_follows_sr_policy_step7():
         edits_ok(
             tgen.gears[rname],
             [
-                ("delete", "/frr-services:services/l3vpn[name='vrf1']", None),
+                ("delete", "/frr-vrf:vrf[name='vrf1']", None),
                 (
                     "delete",
                     BGP + "/neighbor[address='%s']/address-family/ipv4-vpn" % peer,

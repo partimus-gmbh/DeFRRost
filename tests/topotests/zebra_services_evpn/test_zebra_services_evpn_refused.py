@@ -45,9 +45,9 @@ NOT_BUILT = "this setting is not built yet, remove it from the configuration"
 ONE_DOMAIN = "Only one domain is supported: domain "
 
 X_DOM = ROOT + "/domain[name='dc']"
-X_IPVRF = ROOT + "/l3vpn[name='t1']/domain[name='dc']"
-X_BD = ROOT + "/l3vpn[name='t1']/vpls[name='bd100']/domain[name='dc']"
-VPLS = ROOT + '/l3vpn[name="t1"]/vpls[name="bd100"]'
+X_IPVRF = "/frr-vrf:vrf[name='t1']/frr-services:l3vpn/domain[name='dc']"
+X_BD = ROOT + "/vpls[name='bd100']/domain[name='dc']"
+VPLS = ROOT + '/vpls[name="bd100"]'
 
 COMMUNITIES = {
     "default-gateway-community": {"receive": "as-static"},
@@ -62,6 +62,7 @@ COMMUNITIES = {
 # Every built leaf, written with a value: the node, the domain dc and the
 # bridge domain bd100 of the tenant t1 with VNI 100 in it.
 BUILT = {
+    "frr-vrf:vrf": [{"name": "t1", "type": "tenant"}],
     MODULE: {
         "evpn": COMMUNITIES,
         "domain": [
@@ -71,26 +72,22 @@ BUILT = {
                 "evpn": COMMUNITIES,
             }
         ],
-        "l3vpn": [
+        "vpls": [
             {
-                "name": "t1",
-                "vpls": [
+                "name": "bd100",
+                "vrf": "t1",
+                "domain": [
                     {
-                        "name": "bd100",
-                        "domain": [
-                            {
-                                "name": "dc",
-                                "evpn": dict(
-                                    {"vni": 100, "mac-ip": {"advertise": "disable"}},
-                                    **COMMUNITIES
-                                ),
-                            }
-                        ],
+                        "name": "dc",
+                        "evpn": dict(
+                            {"vni": 100, "mac-ip": {"advertise": "disable"}},
+                            **COMMUNITIES
+                        ),
                     }
                 ],
             }
         ],
-    }
+    },
 }
 
 
@@ -168,7 +165,7 @@ NOT_BUILT_CASES = [
     (
         "tenant-rt2",
         tenant({"evpn": ASYMMETRIC}),
-        ROOT + "/l3vpn[name='t1']/evpn/rt2-irb-model/send",
+        "/frr-vrf:vrf[name='t1']/frr-services:l3vpn/evpn/rt2-irb-model/send",
     ),
     (
         "ipvrf-rd",

@@ -98,16 +98,14 @@ def bfd_timers(router, address, multiplier, rx, tx, profile=None):
     edit_ok(
         router,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"neighbor": [{"address": address, "bfd": bfd}]},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"neighbor": [{"address": address, "bfd": bfd}]},
+                }
+            ]
         },
     )
 
@@ -320,16 +318,14 @@ def bgp_bfd(bfd):
     edit_ok(
         get_topogen().gears["r1"],
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"neighbor": [{"address": R2, "bfd": bfd}]},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"neighbor": [{"address": R2, "bfd": bfd}]},
+                }
+            ]
         },
     )
 

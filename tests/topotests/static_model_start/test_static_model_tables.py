@@ -26,7 +26,7 @@ pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 SERVICES = "/frr-services:services"
-ROUTES = SERVICES + "/l3vpn[name='default']/frr-static:static-routes"
+ROUTES = "/frr-vrf:vrf[name='default']/frr-static:static-routes"
 
 
 @pytest.fixture(scope="module")
@@ -129,30 +129,28 @@ def put_two_l3vpns(node, prefix):
     10 and tag 1, the l3vpn blue in VRF blue with a blackhole of prefix at
     the same distance and metric and tag 2: one commit."""
     tree = {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "default",
-                    "frr-static:static-routes": {
-                        "table": [
-                            {
-                                "id": 10,
-                                "route": [{"prefix": prefix, "blackhole": {"tag": 1}}],
-                            }
-                        ]
-                    },
+        "frr-vrf:vrf": [
+            {
+                "name": "default",
+                "frr-static:static-routes": {
+                    "table": [
+                        {
+                            "id": 10,
+                            "route": [{"prefix": prefix, "blackhole": {"tag": 1}}],
+                        }
+                    ]
                 },
-                {
-                    "name": "blue",
-                    "vrf": "blue",
-                    "frr-static:static-routes": {
-                        "route": [{"prefix": prefix, "blackhole": {"tag": 2}}]
-                    },
+            },
+            {
+                "name": "blue",
+                "linux-vrf": "blue",
+                "frr-static:static-routes": {
+                    "route": [{"prefix": prefix, "blackhole": {"tag": 2}}]
                 },
-            ]
-        }
+            },
+        ]
     }
-    edits_ok(node, [("replace", SERVICES, tree)])
+    edits_ok(node, [("replace", "/frr-vrf:vrf", tree)])
 
 
 def stays(what, func, want, seconds=3):

@@ -113,20 +113,16 @@ def test_register_nexthops():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "10.9.1.1", "remote-as": "internal"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [{"address": "10.9.1.1", "remote-as": "internal"}]
+                    },
+                }
+            ]
         },
     )
     _expect_nht(r1, "10.9.1.1", {"sharp": None, "bgp": None}, "bgpd registration")

@@ -537,25 +537,23 @@ def test_route_map_usage():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-router:router": {
-                            "install-filter": {
-                                "ipv4": {
-                                    "protocol": [
-                                        {"name": "static", "route-map": "static"},
-                                        {"name": "sharp", "route-map": "sharp"},
-                                    ]
-                                }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-router:router": {
+                        "install-filter": {
+                            "ipv4": {
+                                "protocol": [
+                                    {"name": "static", "route-map": "static"},
+                                    {"name": "sharp", "route-map": "sharp"},
+                                ]
                             }
-                        },
-                    }
-                ]
-            }
+                        }
+                    },
+                }
+            ]
         },
     )
     sleep(4)

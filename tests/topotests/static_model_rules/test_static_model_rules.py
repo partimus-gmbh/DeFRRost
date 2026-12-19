@@ -49,11 +49,7 @@ def skip_on_failure(tgen):
 
 def static(tree):
     "The default l3vpn with the static routes tree."
-    return {
-        "frr-services:services": {
-            "l3vpn": [{"name": "default", "frr-static:static-routes": tree}]
-        }
-    }
+    return {"frr-vrf:vrf": [{"name": "default", "frr-static:static-routes": tree}]}
 
 
 def refused(node, tree, message, profiles=None):

@@ -171,22 +171,18 @@ def test_ospf_nssa_type7_recovery_bgp():
     edit_ok(
         r4,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {
-                                    "network": [{"prefix": "172.16.20.0/24"}]
-                                }
-                            }
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {"network": [{"prefix": "172.16.20.0/24"}]}
+                        }
+                    },
+                }
+            ]
         },
     )
     _, result = topotest.run_and_expect(_r1_has_bgp_route, None, count=30, wait=1)

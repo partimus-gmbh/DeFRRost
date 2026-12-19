@@ -474,7 +474,7 @@ def test_deleted_while_up(tgen, what):
     if what == "route":
         set_routes(r1, via(P3, GW))
     else:
-        edit_ok(r1, "delete", SERVICES + "/l3vpn[name='default']")
+        edit_ok(r1, "delete", "/frr-vrf:vrf[name='default']")
     no_session(r1, GW)
     expect_installed(r1, P1, [])
     reset(tgen)
@@ -534,16 +534,14 @@ def test_single_hop_entry_beside_a_monitored_gateway(tgen):
     set_routes(r1, via(P1, GW, {}))
     monitoring_works(tgen, P1, GW)
     entry = {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "default",
-                    "frr-bfd:bfd": {
-                        "single-hop": [{"address": GW, "interface": "r1-eth0"}]
-                    },
-                }
-            ]
-        }
+        "frr-vrf:vrf": [
+            {
+                "name": "default",
+                "frr-bfd:bfd": {
+                    "single-hop": [{"address": GW, "interface": "r1-eth0"}]
+                },
+            }
+        ]
     }
     edit_ok(r1, "merge", SERVICES, entry)
     logger.info("sessions to %s with the entry: %s", GW, sessions_to(r1, GW))
@@ -551,7 +549,7 @@ def test_single_hop_entry_beside_a_monitored_gateway(tgen):
     edit_ok(
         r1,
         "delete",
-        SERVICES + "/l3vpn[name='default']/frr-bfd:bfd",
+        "/frr-vrf:vrf[name='default']/frr-bfd:bfd",
     )
     logger.info("sessions to %s without the entry: %s", GW, sessions_to(r1, GW))
     monitoring_works(tgen, P1, GW)

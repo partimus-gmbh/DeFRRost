@@ -452,25 +452,23 @@ def test_show_bgp_redistribute_json():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {
-                                    "redistribute-ospf-instance": [
-                                        {"instance": 1, "metric": 100},
-                                        {"instance": 2, "metric": 200},
-                                    ]
-                                }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {
+                                "redistribute-ospf-instance": [
+                                    {"instance": 1, "metric": 100},
+                                    {"instance": 2, "metric": 200},
+                                ]
                             }
-                        },
-                    }
-                ]
-            }
+                        }
+                    },
+                }
+            ]
         },
     )
 
@@ -500,12 +498,12 @@ def test_show_bgp_redistribute_json():
         [
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/redistribute-ospf-instance[instance='2']",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/redistribute-ospf-instance[instance='2']",
                 None,
             ),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/redistribute-ospf-instance[instance='1']",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/redistribute-ospf-instance[instance='1']",
                 None,
             ),
         ],

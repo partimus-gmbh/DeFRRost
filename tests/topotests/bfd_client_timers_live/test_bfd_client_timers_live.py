@@ -134,27 +134,25 @@ def change(multiplier, rx, tx):
     edit_ok(
         get_topogen().gears["r1"],
         "merge",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": R2,
-                                    "bfd": {
-                                        "detect-multiplier": multiplier,
-                                        "receive-interval": rx,
-                                        "transmit-interval": tx,
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": R2,
+                                "bfd": {
+                                    "detect-multiplier": multiplier,
+                                    "receive-interval": rx,
+                                    "transmit-interval": tx,
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
