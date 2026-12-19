@@ -35,11 +35,11 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.common_config import shutdown_bringup_interface_in_kernel, step
-from lib.vrf_types import typed
 from lib.mgmt_edit import (
     datastore,
     edit_refused,
     edits_ok,
+    typed_on,
     vrf_edits,
 )
 from lib.topogen import Topogen, get_topogen
@@ -186,8 +186,10 @@ def _default_entry(as_num):
     }
 
 
-def _revive_edit(as_num):
-    "The default instance of as_num and vrf2's import from it, in one merge."
+def _revive_edit(router, as_num):
+    """The default instance of as_num and vrf2's import from it, in one
+    merge, typed joined to the types the entries have on router (vrf
+    default stays shared for domain dc)."""
     vrf2 = {
         "name": "vrf2",
         "frr-bgp:bgp": {
@@ -198,7 +200,8 @@ def _revive_edit(as_num):
             }
         },
     }
-    return vrf_edits("merge", typed({"frr-vrf:vrf": [_default_entry(as_num), vrf2]}))
+    doc = {"frr-vrf:vrf": [_default_entry(as_num), vrf2]}
+    return vrf_edits("merge", typed_on(router, doc))
 
 
 def _end_and_revive(router, delete_as, revive_as, label):
@@ -223,7 +226,7 @@ def _end_and_revive(router, delete_as, revive_as, label):
     step(
         "[{0}] the default comes back (AS {1}) with the import".format(label, revive_as)
     )
-    edits_ok(router, _revive_edit(revive_as))
+    edits_ok(router, _revive_edit(router, revive_as))
     res = _expect(_evpn_served_by_default, router)
     assert res is None, "[{0}] the default is not the EVPN instance: {1}".format(
         label, res
