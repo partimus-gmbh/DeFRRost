@@ -49,6 +49,7 @@ from lib.mgmt_edit import (
     edit_refused,
     edits_ok,
     edits_refused,
+    typed_merge,
 )
 from lib.topogen import Topogen
 from tenant_lib import (
@@ -287,7 +288,7 @@ def test_the_configuration_loads(tgen):
 def test_start(tgen):
     "r2's path admitted, BLUE has RED's route through it."
     r1, r2 = routers(tgen)
-    edit_ok(r1, "merge", BGP, {MODULE: INSTANCE})
+    edits_ok(r1, [typed_merge(r1, "default", {MODULE: INSTANCE})])
     edits_ok(r1, keeping_default(r1, services()))
     wait_for(established(r2, R1), "r2 never reached r1", count=90)
     wait_for(admitted(r1), "the reflected route at the start", count=90)

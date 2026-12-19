@@ -27,10 +27,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib.mgmt_edit import (
-    edit_ok,
-    vrf_xpath,
-)
+from lib.mgmt_edit import edit_ok, vrf_xpath, edits_ok, typed_merge
 from lib.topogen import Topogen
 from tenant_lib import (
     BGP,
@@ -90,7 +87,7 @@ def commit_red(r1, **leaves):
 
 def commit_base(r1):
     "The base instance with r2 as its neighbor."
-    edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": INSTANCE})
+    edits_ok(r1, [typed_merge(r1, "default", {"frr-bgp:bgp": INSTANCE})])
 
 
 def red_path(below=""):
@@ -121,7 +118,7 @@ def start(request, switches):
 
 def peer_merge(router, **leaves):
     "Merge leaves into the base instance of a CE or of r2 and commit."
-    edit_ok(router, "merge", BGP, {"frr-bgp:bgp": leaves})
+    edits_ok(router, [typed_merge(router, "default", {"frr-bgp:bgp": leaves})])
 
 
 def peer_remove(router, below):

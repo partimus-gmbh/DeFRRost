@@ -23,11 +23,7 @@ json) and in what bgpd runs with (show bgp state-text).
 
 import os
 
-from lib.mgmt_edit import (
-    config_loads_ok,
-    edit_ok,
-    vrf_xpath,
-)
+from lib.mgmt_edit import config_loads_ok, edit_ok, vrf_xpath, edits_ok, typed_merge
 from lib.topogen import Topogen
 
 from tenant_lib import (
@@ -120,7 +116,7 @@ def up(tgen):
     for router in (r1, r2):
         config_loads_ok(router)
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": INSTANCE})
+    edits_ok(r1, [typed_merge(r1, "default", {"frr-bgp:bgp": INSTANCE})])
     wait_for(established(r2, R1), "r2 never reached r1")
     for name, (vrf, asn) in TENANTS.items():
         edit_ok(r1, "merge", vrf_xpath(name), vrf_entry(name, vrf, tenant_bgp(name)))

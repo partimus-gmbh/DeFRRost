@@ -43,11 +43,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
-from lib.mgmt_edit import (
-    config_loads_ok,
-    edit_ok,
-    edits_ok,
-)
+from lib.mgmt_edit import config_loads_ok, edits_ok, typed_merge
 from lib.topogen import Topogen
 from tenant_lib import (
     BGP,
@@ -247,7 +243,7 @@ def test_the_configuration_loads(tgen):
 def test_start(tgen):
     "The static route back accept-own, in BLUE with the base instance as its source."
     r1, r2 = routers(tgen)
-    edit_ok(r1, "merge", BGP, {MODULE: INSTANCE})
+    edits_ok(r1, [typed_merge(r1, "default", {MODULE: INSTANCE})])
     edits_ok(r1, keeping_default(r1, services()))
     wait_for(established(r2, R1), "r2 never reached r1", count=90)
     wait_for(source_is(r1, "default"), "the static route at the start", count=90)

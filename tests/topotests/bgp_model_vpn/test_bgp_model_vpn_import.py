@@ -64,6 +64,7 @@ from lib.mgmt_edit import (
     edit_refused,
     edits_ok,
     edits_refused,
+    type_edits,
 )
 from lib.topogen import Topogen
 from tenant_lib import (
@@ -268,7 +269,7 @@ def commit_base(r1, vpn):
     "The vpn-leaking of the base instance (a dict, {} for none), the instance replaced."
     BASE_LEAK.clear()
     BASE_LEAK.update(vpn)
-    edit_ok(r1, "replace", BGP, base_tree())
+    edits_ok(r1, [("replace", BGP, base_tree())] + type_edits("default", base_tree()))
 
 
 def commit_both(r1, vpn, **leaks):

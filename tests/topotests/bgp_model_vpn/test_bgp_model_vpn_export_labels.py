@@ -51,10 +51,10 @@ sys.path.append(CWD)
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
 from lib.mgmt_edit import (
     config_loads_ok,
-    edit_ok,
     edit_refused,
     edits_ok,
     edits_refused,
+    type_edits,
 )
 from lib.topogen import Topogen
 from tenant_lib import (
@@ -168,7 +168,9 @@ def base_replace(r1, vpn=None):
     data = dict(INSTANCE)
     if vpn:
         data["address-family"] = {"ipv4-unicast": {"vpn-leaking": vpn}}
-    edit_ok(r1, "replace", BGP, {MODULE: data})
+    edits_ok(
+        r1, [("replace", BGP, {MODULE: data})] + type_edits("default", {MODULE: data})
+    )
 
 
 @pytest.fixture(scope="module")

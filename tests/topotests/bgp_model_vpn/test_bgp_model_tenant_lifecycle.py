@@ -50,6 +50,7 @@ from lib.mgmt_edit import (
     edit_ok,
     edit_refused,
     vrf_xpath,
+    typed_merge,
 )
 from lib.topogen import Topogen
 from tenant_lib import (
@@ -142,7 +143,7 @@ def test_the_base_session_comes_up(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": INSTANCE})
+    edits_ok(r1, [typed_merge(r1, "default", {"frr-bgp:bgp": INSTANCE})])
     wait_for(established(r2, R1), "r2 never reached r1")
     BEFORE.update(session(r2, R1))
 
@@ -410,7 +411,7 @@ def test_the_base_instance_ends_beside_a_tenant_of_its_own_as(tgen):
     wait_for(established(r2, R1, up=False), "r2 kept its session")
     assert BASE not in blocks(r1), blocks(r1)
     wait_for(same_tenants(r1, before), "the tenants changed with the base instance")
-    edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": INSTANCE})
+    edits_ok(r1, [typed_merge(r1, "default", {"frr-bgp:bgp": INSTANCE})])
     wait_for(established(r2, R1), "r2 never reached r1 again")
     wait_for(same_tenants(r1, before), "the tenants changed with the base instance")
 

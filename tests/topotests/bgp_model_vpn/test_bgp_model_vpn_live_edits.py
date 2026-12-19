@@ -36,11 +36,7 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import (
-    config_loads_ok,
-    edit_ok,
-    edits_ok,
-)
+from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok, typed_merge
 from lib.topogen import Topogen
 from tenant_lib import (
     ORIGINS,
@@ -137,7 +133,7 @@ def commit_leak(r1, **leaks):
 
 
 def base_merge(r1, data):
-    edit_ok(r1, "merge", BGP, {MODULE: data})
+    edits_ok(r1, [typed_merge(r1, "default", {MODULE: data})])
 
 
 @pytest.fixture(scope="module")

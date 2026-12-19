@@ -43,6 +43,8 @@ from lib.mgmt_edit import (
     vrf_xpath,
     vtysh_lines,
     vtysh_ok,
+    edits_ok,
+    typed_merge,
 )
 from lib.topogen import Topogen
 from tenant_lib import (
@@ -150,7 +152,9 @@ def test_the_configuration_loads(tgen):
     r1 = tgen.gears["r1"]
     config_loads_ok(r1)
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": {"autonomous-system": 65001}})
+    edits_ok(
+        r1, [typed_merge(r1, "default", {"frr-bgp:bgp": {"autonomous-system": 65001}})]
+    )
 
 
 def test_the_tenant_waits_unlinked(tgen):

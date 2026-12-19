@@ -72,6 +72,7 @@ from lib.mgmt_edit import (
     edit_refused,
     edits_ok,
     edits_refused,
+    typed_merge,
 )
 from lib.topogen import Topogen, get_topogen
 from tenant_lib import (
@@ -207,7 +208,7 @@ def commit_leak(r1, **leaks):
 
 
 def base_merge(r1, data):
-    edit_ok(r1, "merge", BGP, {MODULE: data})
+    edits_ok(r1, [typed_merge(r1, "default", {MODULE: data})])
 
 
 def mpls_forwarding(r1, value):

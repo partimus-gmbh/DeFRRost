@@ -36,7 +36,7 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import config_loads_ok, edits_ok
+from lib.mgmt_edit import config_loads_ok, edits_ok, type_edits
 from lib.topogen import Topogen
 from tenant_lib import (
     BGP,
@@ -95,7 +95,8 @@ def base_replace(r1, vpn=None):
         [
             ("replace", BGP, {MODULE: data}),
             ("replace", TOP, {MODULE: {"all-instances": ALL_INSTANCES}}),
-        ],
+        ]
+        + type_edits("default", {MODULE: data}),
     )
 
 
