@@ -394,6 +394,14 @@ nodist_tests_lib_test_yang_enum_SOURCES = \
 EXTRA_DIST += tests/lib/test_yang_enum.py
 
 
+check_PROGRAMS += tests/lib/test_vrf_lib_nodes
+tests_lib_test_vrf_lib_nodes_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_vrf_lib_nodes_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_vrf_lib_nodes_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_vrf_lib_nodes_SOURCES = tests/lib/test_vrf_lib_nodes.c
+EXTRA_DIST += tests/lib/test_vrf_lib_nodes.py
+
+
 check_PROGRAMS += tests/lib/test_vrf_model_names
 tests_lib_test_vrf_model_names_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_vrf_model_names_CPPFLAGS = $(TESTS_CPPFLAGS)

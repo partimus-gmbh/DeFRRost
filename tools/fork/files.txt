@@ -330,6 +330,7 @@ tests/lib/test_routemap_deps.c
 tests/lib/test_routemap_runtime.c
 tests/lib/test_system_model.c
 tests/lib/test_system_rules.c
+tests/lib/test_vrf_lib_nodes.c
 tests/lib/test_vrf_model_names.c
 tests/lib/test_vrf_model_yang.c
 tests/lib/test_vty_backup.c
