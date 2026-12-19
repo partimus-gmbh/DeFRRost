@@ -297,6 +297,44 @@ def datastore(node, name, xpath):
     return json.loads(out)
 
 
+VRF = "/frr-vrf:vrf"
+VRF_LIST = "frr-vrf:vrf"
+
+
+def vrf_xpath(vrf, path=""):
+    "The xpath of the entry vrf of the root list frr-vrf:vrf, and of path below it."
+    return "%s[name='%s']%s" % (VRF, vrf, path)
+
+
+def vrf_entries(node, name="running"):
+    "The entries of the root list frr-vrf:vrf in datastore name, [] for none."
+    return datastore(node, name, VRF).get(VRF_LIST, [])
+
+
+def vrf_entry(node, vrf, name="running"):
+    "The entry vrf of frr-vrf:vrf in datastore name, {} where there is none."
+    for entry in vrf_entries(node, name):
+        if entry["name"] == vrf:
+            return entry
+    return {}
+
+
+def vrf_list_edits(old, new):
+    """The edits that make the vrf list old (its entries) the list new:
+    each entry that new lacks removed, each entry of new replaced whole. An
+    edit at the list's path takes one entry, so the whole list is one edit
+    per entry."""
+    names = {entry["name"] for entry in new}
+    out = [
+        ("remove", vrf_xpath(entry["name"]), None)
+        for entry in old
+        if entry["name"] not in names
+    ]
+    for entry in new:
+        out.append(("replace", vrf_xpath(entry["name"]), {VRF_LIST: [entry]}))
+    return out
+
+
 # The rejections of a command line by a parser, vtysh's own or a daemon's
 # (vtysh/vtysh.c, lib/vty.c): the line never reached mgmtd's edit or commit.
 # They echo the line, and with it any text the line holds.
