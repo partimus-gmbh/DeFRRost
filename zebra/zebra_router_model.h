@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The router wide settings of zebra in the MD-CLI (frr-router): the module
- * as mgmtd loads it, and the readers of an l3vpn's router.
+ * as mgmtd loads it, and the readers of a vrf entry's router.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -26,9 +26,9 @@ extern const struct frr_yang_module_info frr_router_info;
 extern const char *const router_model_features[];
 
 /*
- * zebra: make every VRF zebra has hold what the l3vpns' routers of the
- * configuration tree want (zebra_router_nb.c). On a commit that changes an l3vpn's router or the
- * vrf of an l3vpn, with the new configuration. zebra_router_vrf_changed()
+ * zebra: make every VRF zebra has hold what the routers of the vrf entries
+ * of the configuration tree want (zebra_router_nb.c). On a commit that
+ * changes an entry's router or its Linux VRF, with the new configuration. zebra_router_vrf_changed()
  * for a VRF zebra gains or loses: the same with the running configuration,
  * from the event loop.
  */
@@ -39,11 +39,11 @@ extern void zebra_router_vrf_terminate(void);
 /*
  * zebra's settings of a VRF in a tree, appended to the darr *list, each
  * with its value in the tree: those of the
- * node router of an l3vpn for the l3vpn's VRF vrf, and those of every
- * l3vpn's router of root.
+ * node router of a vrf entry for the entry's Linux VRF vrf, and those of
+ * the router of every vrf entry of root.
  */
-extern void zebra_router_l3vpn_settings(const struct lyd_node *router, const char *vrf,
-					struct zvs_setting **list);
+extern void zebra_router_vrf_settings(const struct lyd_node *router, const char *vrf,
+				      struct zvs_setting **list);
 extern void zebra_router_wanted(const struct lyd_node *root, struct zvs_setting **list);
 
 #ifdef __cplusplus

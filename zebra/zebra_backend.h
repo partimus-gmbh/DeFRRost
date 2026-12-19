@@ -32,16 +32,16 @@ extern "C" {
 
 #define ZEBRA_YANG_MODULES                                                                        \
 	&frr_backend_info, &frr_filter_info, &frr_interface_info, &frr_route_map_info,            \
-		&frr_zebra_info, &frr_router_info, &frr_vrf_info, &frr_routing_info,              \
+		&frr_zebra_info, &frr_router_info, &frr_vrf_zebra_info, &frr_routing_info,        \
 		&frr_affinity_map_info, &frr_zebra_route_map_info, &frr_services_info
 
 #define ZEBRA_CONFIG_XPATHS                                                                       \
 	"/frr-affinity-map:lib", "/frr-router:router", "/frr-interface:lib", "/frr-vrf:lib",      \
-		"/frr-services:services"
+		"/frr-vrf:vrf", "/frr-services:services"
 
 #define ZEBRA_OPER_XPATHS                                                                         \
 	"/frr-backend:clients", "/frr-interface:lib/interface", "/frr-vrf:lib/vrf",               \
-		"/frr-router:router", "/frr-services:services"
+		"/frr-vrf:vrf", "/frr-router:router", "/frr-services:services"
 
 #ifdef __cplusplus
 }
