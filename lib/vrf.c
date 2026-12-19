@@ -1028,3 +1028,28 @@ const char *vrf_of_l3vpn(const struct lyd_node *l3vpn, bool *configured)
 		*configured = has_vrf;
 	return yang_dnode_get_string(l3vpn, has_vrf ? "vrf" : "name");
 }
+
+const char *vrf_model_linux_name(const struct vrf_model_name *entry)
+{
+	return entry->name;
+}
+
+struct vrf_model_names_check vrf_model_names_check(const struct vrf_model_name *entries, size_t n)
+{
+	struct vrf_model_names_check check = { .verdict = VRF_MODEL_NAMES_OK };
+
+	return check;
+}
+
+const char *vrf_model_linux_vrf(const struct lyd_node *vrf, bool *configured)
+{
+	if (configured)
+		*configured = false;
+	return yang_dnode_get_string(vrf, "name");
+}
+
+int vrf_model_validate_candidate(const struct nb_config *candidate,
+				 const struct nb_config_cbs *changes, char *errmsg, size_t errmsg_len)
+{
+	return NB_OK;
+}
