@@ -13,6 +13,8 @@
  *   only for the process.
  * - The first table without saying so: every getter it lacks is an
  *   error. A getter below a node said to be answered elsewhere is one.
+ * - A path that a table gives twice, or that two tables of the process
+ *   give, is an error: the second entry would replace the first.
  *
  * Each case runs in a process of its own: a process loads its modules
  * once.
@@ -171,6 +173,30 @@ static const struct frr_yang_module_info aug_provider = {
 	},
 };
 
+/* Answers the list and both leaves, and gives one leaf twice. */
+static const struct frr_yang_module_info list_twice = {
+	.name = "frr-test-cbl",
+	.nodes = {
+		{ .xpath = VRF,
+		  .cbs = { .flags = F_NB_CB_FINISH_OBJECT, .apply_finish = finish, LIST_GETTERS } },
+		{ .xpath = VRF "/oper-vrf", .cbs = { .get_elem = get_elem } },
+		{ .xpath = VRF "/vrf-origin", .cbs = { .get_elem = get_elem } },
+		{ .xpath = VRF "/oper-vrf", .cbs = { .get_elem = get_elem } },
+		{ .xpath = NULL },
+	},
+};
+
+/* The augment's state answered, and a leaf of the list given too. */
+static const struct frr_yang_module_info aug_claims = {
+	.name = "frr-test-cba",
+	.nodes = {
+		{ .xpath = PEER, .cbs = { LIST_GETTERS } },
+		{ .xpath = PEER "/discr", .cbs = { .get_elem = get_elem } },
+		{ .xpath = VRF "/vrf-origin", .cbs = { .get_elem = get_elem } },
+		{ .xpath = NULL },
+	},
+};
+
 static void print_config_only(const char *xpath)
 {
 	const struct nb_node *nn = nb_node_find(xpath);
@@ -248,6 +274,8 @@ int main(int argc, char **argv)
 	CASE("the list not answered and not said so, the augment held", &list_silent, &aug_held);
 	CASE("the list answered elsewhere with a getter below it", &list_elsewhere_getter,
 	     &aug_held);
+	CASE("a leaf given twice in one table", &list_twice);
+	CASE("a leaf given by two tables", &list_provider, &aug_claims);
 	printf("end.\n");
 	return 0;
 }

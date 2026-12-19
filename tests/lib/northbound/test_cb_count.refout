@@ -42,4 +42,18 @@
    /frr-test-cbl:vrf/frr-test-cba:sessions: configuration only
    /frr-test-cbl:vrf/frr-test-cba:sessions/peer: configuration only
 
+== a leaf given twice in one table
+   1 error(s)
+   /frr-test-cbl:vrf: state
+   /frr-test-cbl:vrf/oper-vrf: state
+   /frr-test-cbl:vrf/vrf-origin: state
+
+== a leaf given by two tables
+   1 error(s)
+   /frr-test-cbl:vrf: state
+   /frr-test-cbl:vrf/oper-vrf: state
+   /frr-test-cbl:vrf/vrf-origin: state
+   /frr-test-cbl:vrf/frr-test-cba:sessions: state
+   /frr-test-cbl:vrf/frr-test-cba:sessions/peer: state
+
 end.
