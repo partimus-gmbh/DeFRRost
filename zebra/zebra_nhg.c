@@ -3196,30 +3196,16 @@ done:
 	return valid;
 }
 
-/* Checks if the first nexthop is EVPN. If not, early return.
- *
- * This is used to determine if there is a mismatch between l3VNI
- * of the route's vrf and the nexthops in use's VNI labels.
- *
- * If there is a mismatch, we keep the labels as these MUST be DVNI nexthops.
- *
- * IF there is no mismatch, we remove the labels and handle the routes as
- * we have traditionally with evpn.
- */
-static bool nexthop_list_set_evpn_dvni(struct route_entry *re,
-				       struct nexthop_group *nhg)
+enum nhg_evpn_labels nexthop_list_set_evpn_dvni(struct nexthop_group *nhg, vni_t re_vrf_vni)
 {
 	struct nexthop *nexthop;
-	vni_t re_vrf_vni;
 	vni_t nh_vni;
 	bool use_dvni = false;
 
 	nexthop = nhg->nexthop;
 
-	if (!nexthop->nh_label || nexthop->nh_label_type != ZEBRA_LSP_EVPN)
-		return false;
-
-	re_vrf_vni = get_l3vni_vni(re->vrf_id);
+	if (!nexthop || !nexthop->nh_label || nexthop->nh_label_type != ZEBRA_LSP_EVPN)
+		return NHG_EVPN_LABELS_NONE;
 
 	for (; nexthop; nexthop = nexthop->next) {
 		if (!nexthop->nh_label ||
@@ -3232,13 +3218,14 @@ static bool nexthop_list_set_evpn_dvni(struct route_entry *re,
 			use_dvni = true;
 	}
 
-	/* Using traditional way, no VNI encap - remove labels */
-	if (!use_dvni) {
-		for (nexthop = nhg->nexthop; nexthop; nexthop = nexthop->next)
-			nexthop_del_labels(nexthop);
-	}
+	if (use_dvni)
+		return NHG_EVPN_LABELS_DVNI;
 
-	return use_dvni;
+	/* Using traditional way, no VNI encap - remove labels */
+	for (nexthop = nhg->nexthop; nexthop; nexthop = nexthop->next)
+		nexthop_del_labels(nexthop);
+
+	return NHG_EVPN_LABELS_REMOVED;
 }
 
 /*
@@ -3289,6 +3276,7 @@ static uint32_t nexthop_list_active_update(struct route_node *rn,
 					   struct nhg_hash_entry *nhe,
 					   bool is_backup)
 {
+	enum nhg_evpn_labels evpn_labels;
 	union g_addr prev_src;
 	struct ipaddr prev_tunnel_src;
 	enum nexthop_tunnel_src_status prev_tunnel_src_status;
@@ -3297,7 +3285,6 @@ static uint32_t nexthop_list_active_update(struct route_node *rn,
 	uint32_t counter = 0;
 	struct nexthop *nexthop;
 	struct nexthop_group *nhg = &nhe->nhg;
-	bool vni_removed = false;
 
 	nexthop = nhg->nexthop;
 
@@ -3305,7 +3292,7 @@ static uint32_t nexthop_list_active_update(struct route_node *rn,
 	re->nexthop_mtu = 0;
 
 	/* Handler for dvni evpn nexthops. Has to be done at nhg level */
-	vni_removed = !nexthop_list_set_evpn_dvni(re, nhg);
+	evpn_labels = nexthop_list_set_evpn_dvni(nhg, get_l3vni_vni(re->vrf_id));
 
 	/* Process nexthops one-by-one */
 	for ( ; nexthop; nexthop = nexthop->next) {
@@ -3356,7 +3343,8 @@ static uint32_t nexthop_list_active_update(struct route_node *rn,
 		     prev_src.ipv4.s_addr != nexthop->rmap_src.ipv4.s_addr) ||
 		    ((nexthop->type >= NEXTHOP_TYPE_IPV6 && nexthop->type < NEXTHOP_TYPE_BLACKHOLE) &&
 		     !(IPV6_ADDR_SAME(&prev_src.ipv6, &nexthop->rmap_src.ipv6))) ||
-		    CHECK_FLAG(re->status, ROUTE_ENTRY_LABELS_CHANGED) || vni_removed)
+		    CHECK_FLAG(re->status, ROUTE_ENTRY_LABELS_CHANGED) ||
+		    evpn_labels == NHG_EVPN_LABELS_REMOVED)
 			SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
 	}
 
