@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import snippet  # noqa: E402
 
 TOP = "/frr-bgp:bgp"
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 START = (
     "router bgp 65001\n"
     " no bgp ebgp-requires-policy\n"
@@ -43,15 +43,11 @@ def apply(start, *snippets):
 
 
 def merge(tree):
-    """The merge of tree into the base instance, the bgp of l3vpn default."""
+    """The merge of tree into the base instance, the bgp of vrf default."""
     return (
         "merge",
-        "/frr-services:services",
-        {
-            "frr-services:services": {
-                "l3vpn": [{"name": "default", "frr-bgp:bgp": tree}]
-            }
-        },
+        "/frr-vrf:vrf",
+        {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": tree}]},
     )
 
 
@@ -188,33 +184,29 @@ def test_the_instance_of_a_vrf_is_placed_by_the_emitter():
     assert change.edits == [
         (
             "merge",
-            "/frr-services:services",
+            "/frr-vrf:vrf",
             {
-                "frr-services:services": {
-                    "l3vpn": [
-                        {
-                            "name": "RED",
-                            "frr-bgp:bgp": {
-                                "autonomous-system": 65001,
-                                "neighbor": [{"address": "10.1.0.2", "remote-as": 3}],
-                            },
-                        }
-                    ]
-                }
+                "frr-vrf:vrf": [
+                    {
+                        "name": "RED",
+                        "frr-bgp:bgp": {
+                            "autonomous-system": 65001,
+                            "neighbor": [{"address": "10.1.0.2", "remote-as": 3}],
+                        },
+                    }
+                ]
             },
         )
     ]
 
 
-def test_an_instance_removed_is_one_delete_and_the_l3vpn_stays():
+def test_an_instance_removed_is_one_delete_and_the_vrf_entry_stays():
     start = START + "router bgp 65001 vrf RED\n neighbor 10.1.0.2 remote-as 3\n"
     change = apply(start, "no router bgp 65001 vrf RED")
-    assert change.edits == [
-        ("delete", "/frr-services:services/l3vpn[name='RED']/frr-bgp:bgp", None)
-    ]
+    assert change.edits == [("delete", "/frr-vrf:vrf[name='RED']/frr-bgp:bgp", None)]
 
 
-def test_the_base_instance_removed_is_the_bgp_of_l3vpn_default():
+def test_the_base_instance_removed_is_the_bgp_of_vrf_default():
     change = apply(START, "no router bgp 65001")
     assert change.edits == [("delete", BGP, None)]
 
@@ -304,8 +296,7 @@ VRF = (
     " exit-address-family\n"
 )
 LEAK = (
-    "/frr-services:services/l3vpn[name='RED']/frr-bgp:bgp"
-    "/address-family/ipv4-unicast/vpn-leaking/"
+    "/frr-vrf:vrf[name='RED']/frr-bgp:bgp" "/address-family/ipv4-unicast/vpn-leaking/"
 )
 
 
@@ -313,7 +304,7 @@ def test_lists_of_imported_groupings_have_their_keys():
     change = apply(
         VRF, "router bgp 1 vrf RED\n address-family ipv4 unicast\n  rt vpn import 1:3"
     )
-    leaking = change.edits[0][2]["frr-services:services"]["l3vpn"][0]["frr-bgp:bgp"]
+    leaking = change.edits[0][2]["frr-vrf:vrf"][0]["frr-bgp:bgp"]
     assert leaking["address-family"]["ipv4-unicast"]["vpn-leaking"] == {
         "import-route-target": {"as2": [{"global-admin": 1, "local-admin": 3}]}
     }
@@ -419,7 +410,7 @@ NO_IMPORT_B = "router bgp 1 vrf a\n address-family ipv4 unicast\n  no import vrf
 
 
 def _rd_num(state, name, family="ipv4-unicast"):
-    for entry in state.doc["frr-services:services"]["l3vpn"]:
+    for entry in state.doc["frr-vrf:vrf"]:
         if entry["name"] == name:
             afs = entry["frr-bgp:bgp"].get("address-family", {})
             rd = afs.get(family, {}).get("vpn-leaking", {})
@@ -428,11 +419,11 @@ def _rd_num(state, name, family="ipv4-unicast"):
     return None
 
 
-def _l3vpn_merge(entries):
+def _vrf_merge(entries):
     return (
         "merge",
-        "/frr-services:services",
-        {"frr-services:services": {"l3vpn": entries}},
+        "/frr-vrf:vrf",
+        {"frr-vrf:vrf": entries},
     )
 
 
@@ -441,7 +432,7 @@ def test_an_import_at_run_time_writes_the_rd_of_its_source_in_the_same_edit():
     change = state.apply(["configure terminal"] + IMPORT_B.split("\n"))
     rd = {"ipv4": {"administrator": "10.0.0.1", "assigned-number": 1}}
     assert change.edits == [
-        _l3vpn_merge(
+        _vrf_merge(
             [
                 {
                     "name": "a",
@@ -469,7 +460,7 @@ def test_an_import_at_run_time_writes_the_rd_of_its_source_in_the_same_edit():
         )
     ]
     assert change.notes == [
-        "RD 10.0.0.1:1 written on l3vpn b (ipv4-unicast), which another"
+        "RD 10.0.0.1:1 written on vrf b (ipv4-unicast), which another"
         " instance imports"
     ]
 
@@ -478,7 +469,7 @@ def test_an_import_removed_at_run_time_leaves_the_rd_of_its_source():
     state = snippet.State(VRFS)
     state.apply(["configure terminal"] + IMPORT_B.split("\n"))
     change = state.apply(["configure terminal"] + NO_IMPORT_B.split("\n"))
-    path = "/frr-services:services/l3vpn[name='a']/frr-bgp:bgp/address-family"
+    path = "/frr-vrf:vrf[name='a']/frr-bgp:bgp/address-family"
     assert [e[:2] for e in change.edits] == [("delete", path)]
     assert _rd_num(state, "b") == 1
     # imported again: the same RD, no edit of it
@@ -514,7 +505,7 @@ def test_the_rd_left_on_a_family_that_imports_goes():
     assert _rd_num(state, "m") == 2
     assert (
         "delete",
-        "/frr-services:services/l3vpn[name='b']/frr-bgp:bgp/address-family"
+        "/frr-vrf:vrf[name='b']/frr-bgp:bgp/address-family"
         "/ipv4-unicast/vpn-leaking/export-route-distinguisher",
         None,
     ) in change.edits
