@@ -268,7 +268,7 @@ def test_a_configured_entry_runs_with_its_own_profile_or_none():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    entry = '/configure services l3vpn "default" bfd single-hop %s "r1-eth0"' % R2
+    entry = '/configure vrf "default" bfd single-hop %s "r1-eth0"' % R2
     since = r1_session()
     md_ok(r1, ["edit-config exclusive", entry, "commit", "exit all", "quit-config"])
     want = {"detect-multiplier": 3, "transmit-interval": 300, "receive-interval": 300}

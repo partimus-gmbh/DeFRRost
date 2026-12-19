@@ -57,7 +57,7 @@ pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd, pytest.mark.mgmtd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 FE_CLIENT = CWD + "/../lib/fe_client.py"
 
-L3 = '/configure services l3vpn "default" bfd'
+L3 = '/configure vrf "default" bfd'
 SHOP_DOWN = L3 + ' single-hop 10.0.1.9 "r1-eth0"'
 SHOP_BOTH = L3 + ' single-hop 10.0.1.2 "r1-eth0"'
 MHOP = L3 + " multi-hop 10.0.9.9 10.0.1.1"
@@ -258,7 +258,7 @@ def test_state_of_each_kind(tgen):
     r1 = tgen.gears["r1"]
     defaults = {
         "vrf": "default",
-        "l3vpn": "default",
+        "vrf": "default",
         "detect-multiplier": 3,
         "desired-transmit-interval": Decimal("300"),
         "required-receive-interval": Decimal("300"),
@@ -341,7 +341,7 @@ def test_state_of_each_kind(tgen):
         "source-address": "10.0.1.1",
         "configured": True,
         "client-count": 0,
-        "l3vpn": "default",
+        "vrf": "default",
     }
     assert all(same(sbfd[0].get(k), v) for k, v in want.items()), (sbfd, want)
     entry(r1, "10.0.1.2", dict(up, kind="single-hop", configured=True))
@@ -744,14 +744,14 @@ def test_query_of_many_sessions_before_and_after_they_go(tgen):
 
 
 def test_local_discriminator_leads_to_the_state_entry(tgen):
-    """The local-discriminator of each configured entry of the l3vpn is the
+    """The local-discriminator of each configured entry of vrf default is the
     key of its session's state entry."""
     r1 = tgen.gears["r1"]
     by_key = {s["local-discriminator"]: s for s in sessions(r1)}
     bfd = get_data(r1, L3VPN_BFD + "/single-hop")
-    l3vpns = bfd.get("frr-services:services", {}).get("l3vpn", [])
-    assert len(l3vpns) == 1, bfd
-    entries = l3vpns[0].get("frr-bfd:bfd", {}).get("single-hop", [])
+    vrfs = bfd.get("frr-vrf:vrf", [])
+    assert len(vrfs) == 1, bfd
+    entries = vrfs[0].get("frr-bfd:bfd", {}).get("single-hop", [])
     assert sorted(e["address"] for e in entries) == ["10.0.1.2", "10.0.1.9"], bfd
     for e in entries:
         state = by_key.get(e.get("local-discriminator"))
@@ -759,6 +759,6 @@ def test_local_discriminator_leads_to_the_state_entry(tgen):
 
     # mgmtd marks an answer that a backend gave an error for: in XML a
     # comment says so. Only bfdd is asked below frr-bfd's nodes, zebra
-    # registered the l3vpn list and lacks frr-bfd
+    # registered the vrf list and lacks frr-bfd
     out = r1.vtysh_cmd("show mgmt get-data %s xml" % (L3VPN_BFD + "/single-hop"))
     assert "some errors occurred" not in out, out

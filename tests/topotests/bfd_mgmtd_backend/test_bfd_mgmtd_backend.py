@@ -66,7 +66,7 @@ MHOP_CLIENT_PEER = "10.0.8.8"
 SRC2 = "2001:db8:1::2"
 
 TOP = "/frr-bfd:bfd"
-L3VPNS = "/frr-services:services/l3vpn"
+VRF = "/frr-vrf:vrf"
 SESSION = TOP + "/session"
 
 
@@ -211,15 +211,15 @@ def wait_waiting_for_first_config(router, daemon="bfdd"):
 
 
 def default_bfd(tree):
-    "The frr-bfd container of l3vpn default in a YANG section's tree."
-    for l3vpn in tree["frr-services:services"]["l3vpn"]:
-        if l3vpn["name"] == "default":
-            return l3vpn.setdefault("frr-bfd:bfd", {})
-    raise AssertionError("no l3vpn default in %s" % tree)
+    "The frr-bfd container of vrf default in a YANG section's tree."
+    for entry in tree["frr-vrf:vrf"]:
+        if entry["name"] == "default":
+            return entry.setdefault("frr-bfd:bfd", {})
+    raise AssertionError("no vrf default in %s" % tree)
 
 
-def l3vpn_default(bfd):
-    "A tree to merge at the root: bfd as the frr-bfd container of l3vpn default."
+def vrf_default(bfd):
+    "A tree to merge at the root: bfd as the frr-bfd container of vrf default."
     return {"frr-vrf:vrf": [{"name": "default", "frr-bfd:bfd": bfd}]}
 
 
@@ -246,10 +246,10 @@ def frr_conf_with(router, lines=(), change=None):
 
 
 def configured_entries(router, kind):
-    "The entries of kind (single-hop, multi-hop) of l3vpn default in running."
-    for l3vpn in datastore(router, "running", L3VPNS).get("frr-services:l3vpn", []):
-        if l3vpn["name"] == "default":
-            return l3vpn.get("frr-bfd:bfd", {}).get(kind, [])
+    "The entries of kind (single-hop, multi-hop) of vrf default in running."
+    for entry in datastore(router, "running", VRF).get("frr-vrf:vrf", []):
+        if entry["name"] == "default":
+            return entry.get("frr-bfd:bfd", {}).get(kind, [])
     return []
 
 
@@ -351,7 +351,7 @@ def test_bfdd_vty_refuses_bfd_lines(tgen):
 
 def test_sessions_read_through_mgmtd(tgen):
     """The operational state of bfdd's sessions, read through mgmtd, lists
-    the single-hop and the multi-hop session of l3vpn default."""
+    the single-hop and the multi-hop session of vrf default."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
@@ -359,7 +359,7 @@ def test_sessions_read_through_mgmtd(tgen):
     found = {
         (
             s.get("kind"),
-            s.get("l3vpn"),
+            s.get("vrf"),
             s.get("address"),
             s.get("interface") or s.get("source-address"),
             s.get("configured"),
@@ -378,12 +378,12 @@ def test_sessions_read_through_mgmtd(tgen):
 
 
 # What bfdd could not run, refused by mgmtd's own rules: (id, the frr-bfd
-# container of l3vpn default, the text of the refusal).
+# container of vrf default, the text of the refusal).
 REFUSED = [
     (
         "multi-hop-link-local",
         {"multi-hop": [{"address": "fe80::1", "source-address": "fe80::2"}]},
-        "l3vpn default: bfd multi-hop fe80::1 fe80::2: "
+        "vrf default: bfd multi-hop fe80::1 fe80::2: "
         "a multi-hop session takes no link-local address (fe80::1)",
     ),
     (
@@ -419,9 +419,7 @@ def test_refused_by_mgmtd_while_bfdd_is_down(tgen, bfd, message):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     with bfdd_down(r1):
-        native_edit_refused(
-            r1, "merge", "/", l3vpn_default(bfd), message, [TOP, L3VPNS]
-        )
+        native_edit_refused(r1, "merge", "/", vrf_default(bfd), message, [TOP, VRF])
     assert wait_session(r1) is None
 
 
@@ -443,8 +441,8 @@ def test_validated_first_configuration_leaves_no_mark(tgen):
 
     def with_entry(tree):
         default_bfd(tree)["single-hop"].append(entry)
-        services = tree.get(static_model.SERVICES, {})
-        tree[static_model.SERVICES] = static_model.changed(services, [route])
+        services = tree.get(static_model.VRF, {})
+        tree[static_model.VRF] = static_model.changed(services, [route])
 
     with frr_conf_with(r1, [], with_entry):
         r1.net.killRouterDaemons(["mgmtd"])
