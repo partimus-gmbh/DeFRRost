@@ -384,6 +384,7 @@ tests/zebra/test_zebra_services_resolve.c
 tests/zebra/test_zebra_services_rules.c
 tests/zebra/test_zebra_tables.c
 tests/zebra/test_zebra_vrf_settings.c
+tests/zebra/test_zebra_vrrp_inst.c
 vrrpd/vrrp_backend.h
 vrrpd/vrrp_cli.c
 vrrpd/vrrp_services.c
@@ -426,5 +427,7 @@ zebra/zebra_services_resolve.c
 zebra/zebra_services_resolve.h
 zebra/zebra_vrf_settings.c
 zebra/zebra_vrf_settings.h
+zebra/zebra_vrrp_inst.c
+zebra/zebra_vrrp_inst.h
 # also
 # warnings wait

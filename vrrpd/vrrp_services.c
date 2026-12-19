@@ -50,6 +50,12 @@ struct vrrp_svc_config {
 	struct ipaddr *addrs[2]; /* darr per address family, the link-local first */
 };
 
+/*
+ * A set of a bridge domain with its tenant: the bridge domain names its
+ * tenant as a fixed value, one that names another is another bridge domain
+ * with other sets. zebra's bindings and vrrpd's state reports carry the
+ * whole key, so neither side takes the other's message for another set.
+ */
 struct vrrp_svc_set {
 	struct zapi_svc_vrrp_key key; /* key.family unused */
 	bool configured;
@@ -69,24 +75,33 @@ static struct vrrp_svc_set **vrrp_svc_sets; /* darr */
 /* applies the sets that wait, after a virtual router went */
 static struct event *vrrp_svc_t_wake;
 
-static struct vrrp_svc_set *vrrp_svc_find(const char *vpls, const char *set)
+/* a and b name the same set: bridge domain, tenant and set */
+static bool vrrp_svc_same_set(const struct zapi_svc_vrrp_key *a, const struct zapi_svc_vrrp_key *b)
+{
+	return !strcmp(a->vpls, b->vpls) && !strcmp(a->tenant, b->tenant) &&
+	       !strcmp(a->set, b->set);
+}
+
+struct vrrp_svc_set *vrrp_services_set_find(const char *vpls, const char *tenant, const char *set)
 {
 	struct vrrp_svc_set **i;
 
 	darr_foreach_p (vrrp_svc_sets, i)
-		if (!strcmp((*i)->key.vpls, vpls) && !strcmp((*i)->key.set, set))
+		if (!strcmp((*i)->key.vpls, vpls) && !strcmp((*i)->key.tenant, tenant) &&
+		    !strcmp((*i)->key.set, set))
 			return *i;
 	return NULL;
 }
 
-static struct vrrp_svc_set *vrrp_svc_get(const char *vpls, const char *set)
+static struct vrrp_svc_set *vrrp_svc_get(const char *vpls, const char *tenant, const char *set)
 {
-	struct vrrp_svc_set *s = vrrp_svc_find(vpls, set);
+	struct vrrp_svc_set *s = vrrp_services_set_find(vpls, tenant, set);
 
 	if (s)
 		return s;
 	s = XCALLOC(MTYPE_VRRP_SVC_SET, sizeof(*s));
 	strlcpy(s->key.vpls, vpls, sizeof(s->key.vpls));
+	strlcpy(s->key.tenant, tenant, sizeof(s->key.tenant));
 	strlcpy(s->key.set, set, sizeof(s->key.set));
 	*darr_append(vrrp_svc_sets) = s;
 	return s;
@@ -187,8 +202,8 @@ static void vrrp_svc_vr_destroy(struct vrrp_svc_set *s)
 
 	if (!vr)
 		return;
-	DEBUGD(&vrrp_dbg_proto, "[services] %s/%s: virtual router %u on %s goes", s->key.vpls,
-	       s->key.set, vr->vrid, vr->ifp ? vr->ifp->name : "-");
+	DEBUGD(&vrrp_dbg_proto, "[services] %s/%s/%s: virtual router %u on %s goes", s->key.vpls,
+	       s->key.tenant, s->key.set, vr->vrid, vr->ifp ? vr->ifp->name : "-");
 	/* vr->services stays: its shutdown asks zebra for no protodown */
 	s->vr = NULL;
 	vrrp_vrouter_destroy(vr);
@@ -256,6 +271,15 @@ static void vrrp_svc_v4_on_v6(struct vrrp_vrouter *vr, bool on)
 	vr->v4_on_v6 = on;
 }
 
+const struct zapi_svc_vrrp_binding *vrrp_services_runs_on(const struct vrrp_svc_set *s, int idx)
+{
+	const struct zapi_svc_vrrp_binding *b = &s->bind[idx];
+
+	if (!s->configured || !s->bound[idx] || !b->bound || !vrrp_svc_same_set(&b->key, &s->key))
+		return NULL;
+	return b;
+}
+
 /*
  * The interfaces the set's bindings name: the SVI, returned, the device of
  * each bound family and the IPv4 addresses' device of an IPv6 instance
@@ -269,10 +293,10 @@ static struct interface *vrrp_svc_resolve(struct vrrp_svc_set *s, struct interfa
 	s->why[0] = '\0';
 	devs[0] = devs[1] = *dev4 = NULL;
 	for (int idx = 0; idx < 2; idx++) {
-		const struct zapi_svc_vrrp_binding *b = &s->bind[idx];
+		const struct zapi_svc_vrrp_binding *b = vrrp_services_runs_on(s, idx);
 		struct interface *p, *d4 = NULL;
 
-		if (!s->bound[idx])
+		if (!b)
 			continue;
 		p = vrrp_svc_if(b->parent);
 		devs[idx] = vrrp_svc_if(b->device);
@@ -394,8 +418,8 @@ static void vrrp_svc_apply(struct vrrp_svc_set *s)
 			vrrp_svc_report_all(s);
 			return;
 		}
-		DEBUGD(&vrrp_dbg_proto, "[services] %s/%s: virtual router %u on %s", s->key.vpls,
-		       s->key.set, s->cfg.vrid, parent->name);
+		DEBUGD(&vrrp_dbg_proto, "[services] %s/%s/%s: virtual router %u on %s",
+		       s->key.vpls, s->key.tenant, s->key.set, s->cfg.vrid, parent->name);
 	}
 
 	/*
@@ -456,12 +480,12 @@ bool vrrp_svc_set_configured(const struct vrrp_svc_set *s)
 
 void vrrp_services_binding(const struct zapi_svc_vrrp_binding *b)
 {
-	struct vrrp_svc_set *s = vrrp_svc_get(b->key.vpls, b->key.set);
+	struct vrrp_svc_set *s = vrrp_svc_get(b->key.vpls, b->key.tenant, b->key.set);
 	int idx = FAM_IDX(b->key.family);
 
-	DEBUGD(&vrrp_dbg_zebra, "[services] %s/%s %s: %s %u %u%s%s", b->key.vpls, b->key.set,
-	       family2str(b->key.family), b->bound ? "bound to" : "not bound", b->parent,
-	       b->device, b->bound ? "" : ": ", b->reason);
+	DEBUGD(&vrrp_dbg_zebra, "[services] %s/%s/%s %s: %s %u %u%s%s", b->key.vpls, b->key.tenant,
+	       b->key.set, family2str(b->key.family), b->bound ? "bound to" : "not bound",
+	       b->parent, b->device, b->bound ? "" : ": ", b->reason);
 	s->bind[idx] = *b;
 	s->bound[idx] = b->bound;
 	vrrp_svc_apply(s);
@@ -633,29 +657,21 @@ static const char *vrrp_svc_tenant(const struct lyd_node *vpls)
 
 /*
  * The sets of the bridge domain vpls after a commit: those of cur (NULL
- * when the entry is gone) with their configuration, each set of the bridge
- * domain that cur lacks unconfigured. A bridge domain that changed its
- * tenant is a new one: every set it had is unconfigured first, so its
- * virtual router goes and comes again. The sets whose configuration
- * changed are appended to *changed, a renewed one possibly twice.
+ * when the entry is gone) with their configuration, under cur's tenant,
+ * each other set of the bridge domain unconfigured. A bridge domain that
+ * changed its tenant is a new one: its sets are other sets, the old
+ * tenant's go. The sets whose configuration changed are appended to
+ * *changed.
  */
-void vrrp_services_vpls_sets(const char *vpls, const struct lyd_node *old,
-			     const struct lyd_node *cur, struct vrrp_svc_set ***changed)
+void vrrp_services_vpls_sets(const char *vpls, const struct lyd_node *cur,
+			     struct vrrp_svc_set ***changed)
 {
-	const char *was = vrrp_svc_tenant(old), *is = vrrp_svc_tenant(cur);
-	bool renewed = old && cur && (!was != !is || (was && strcmp(was, is)));
+	const char *tenant = vrrp_svc_tenant(cur) ?: "";
 	const struct lyd_node *set;
 	struct vrrp_svc_set **i;
 
-	darr_foreach_p (vrrp_svc_sets, i) {
+	darr_foreach_p (vrrp_svc_sets, i)
 		(*i)->seen = false;
-		if (!renewed || !(*i)->configured || strcmp((*i)->key.vpls, vpls))
-			continue;
-		(*i)->configured = false;
-		vrrp_svc_config_clear(&(*i)->cfg);
-		vrrp_svc_vr_destroy(*i);
-		*darr_append(*changed) = *i;
-	}
 
 	LY_LIST_FOR (cur ? lyd_child(yang_dnode_get(cur, "irb")) : NULL, set) {
 		struct vrrp_svc_config cfg = {};
@@ -664,7 +680,7 @@ void vrrp_services_vpls_sets(const char *vpls, const struct lyd_node *old,
 		if (strcmp(set->schema->name, "anycast") ||
 		    strcmp(yang_dnode_get_string(set, "redundancy-mode"), "vrrp"))
 			continue;
-		s = vrrp_svc_get(vpls, yang_dnode_get_string(set, "name"));
+		s = vrrp_svc_get(vpls, tenant, yang_dnode_get_string(set, "name"));
 		s->seen = true;
 		vrrp_svc_read(&cfg, set);
 		if (s->configured && vrrp_svc_config_same(&cfg, &s->cfg)) {
@@ -686,19 +702,11 @@ void vrrp_services_vpls_sets(const char *vpls, const struct lyd_node *old,
 	}
 }
 
-/*
- * A bridge domain entry was applied: its vrrp sets are the ones of the new
- * configuration, the others of the entry go.
- */
-static void vrrp_services_vpls_finish(struct nb_cb_apply_finish_args *args)
+void vrrp_services_vpls_apply(const char *vpls, const struct lyd_node *cur)
 {
-	const char *vpls = yang_dnode_get_string(args->dnode, "name");
 	struct vrrp_svc_set **i, **changed = NULL;
 
-	DEBUGD(&vrrp_dbg_proto, "[services] vpls %s %s", vpls,
-	       args->deleted ? "deleted" : "applied");
-	vrrp_services_vpls_sets(vpls, args->deleted ? args->dnode : args->old_dnode,
-				args->deleted ? NULL : args->dnode, &changed);
+	vrrp_services_vpls_sets(vpls, cur, &changed);
 
 	/*
 	 * Every changed set lets go of what it no longer holds before any
@@ -713,6 +721,19 @@ static void vrrp_services_vpls_finish(struct nb_cb_apply_finish_args *args)
 		vrrp_svc_apply(*i);
 	darr_free(changed);
 	vrrp_svc_gc();
+}
+
+/*
+ * A bridge domain entry was applied: its vrrp sets are the ones of the new
+ * configuration, the others of the entry go.
+ */
+static void vrrp_services_vpls_finish(struct nb_cb_apply_finish_args *args)
+{
+	const char *vpls = yang_dnode_get_string(args->dnode, "name");
+
+	DEBUGD(&vrrp_dbg_proto, "[services] vpls %s %s", vpls,
+	       args->deleted ? "deleted" : "applied");
+	vrrp_services_vpls_apply(vpls, args->deleted ? NULL : args->dnode);
 }
 
 void vrrp_services_fini(void)

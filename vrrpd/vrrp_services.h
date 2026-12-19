@@ -49,13 +49,25 @@ extern void vrrp_services_vrid_released(void);
 struct lyd_node;
 struct vrrp_svc_set;
 /*
- * The sets of the bridge domain vpls from its entry in the running
- * configuration (old, NULL if new) to the one of the commit (new, NULL if
- * deleted), the changed ones appended to *changed (darr). The finish of the
- * entry releases and applies them; exposed for the unit program.
+ * The sets of the bridge domain vpls from the entry of a commit (cur, NULL
+ * if deleted), the changed ones appended to *changed (darr). Exposed for
+ * the unit program, as the next ones.
  */
-extern void vrrp_services_vpls_sets(const char *vpls, const struct lyd_node *old,
-				    const struct lyd_node *cur, struct vrrp_svc_set ***changed);
+extern void vrrp_services_vpls_sets(const char *vpls, const struct lyd_node *cur,
+				    struct vrrp_svc_set ***changed);
+/* The finish of a bridge domain entry: its sets released, then applied. */
+extern void vrrp_services_vpls_apply(const char *vpls, const struct lyd_node *cur);
+/* The set of a bridge domain, its tenant ("" for none) and its name, NULL if none. */
+extern struct vrrp_svc_set *vrrp_services_set_find(const char *vpls, const char *tenant,
+						   const char *set);
+/*
+ * The binding the set s runs its instance of family index idx (0 IPv4,
+ * 1 IPv6) on: the one zebra sent for this very set, bridge domain, tenant
+ * and set, while s is configured and the binding is bound. NULL: the
+ * instance does not run.
+ */
+extern const struct zapi_svc_vrrp_binding *vrrp_services_runs_on(const struct vrrp_svc_set *s,
+								 int idx);
 /* A set's key (family unused) and whether it is configured, for the unit program. */
 extern const struct zapi_svc_vrrp_key *vrrp_svc_set_key(const struct vrrp_svc_set *s);
 extern bool vrrp_svc_set_configured(const struct vrrp_svc_set *s);
