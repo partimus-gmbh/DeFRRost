@@ -31,7 +31,6 @@
 #include "vrrp_services.h"
 #include "vrrp_zebra.h"
 
-#define L3VPN VRRP_SERVICES_L3VPN
 
 DEFINE_MTYPE_STATIC(VRRPD, VRRP_SVC_SET, "frr-services vrrp set");
 
@@ -54,7 +53,7 @@ struct vrrp_svc_config {
 struct vrrp_svc_set {
 	struct zapi_svc_vrrp_key key; /* key.family unused */
 	bool configured;
-	bool seen; /* in the l3vpn entry being applied */
+	bool seen; /* in the bridge domain entry being applied */
 	struct vrrp_svc_config cfg;
 	bool bound[2];
 	struct zapi_svc_vrrp_binding bind[2];
@@ -70,25 +69,23 @@ static struct vrrp_svc_set **vrrp_svc_sets; /* darr */
 /* applies the sets that wait, after a virtual router went */
 static struct event *vrrp_svc_t_wake;
 
-static struct vrrp_svc_set *vrrp_svc_find(const char *l3vpn, const char *vpls, const char *set)
+static struct vrrp_svc_set *vrrp_svc_find(const char *vpls, const char *set)
 {
 	struct vrrp_svc_set **i;
 
 	darr_foreach_p (vrrp_svc_sets, i)
-		if (!strcmp((*i)->key.l3vpn, l3vpn) && !strcmp((*i)->key.vpls, vpls) &&
-		    !strcmp((*i)->key.set, set))
+		if (!strcmp((*i)->key.vpls, vpls) && !strcmp((*i)->key.set, set))
 			return *i;
 	return NULL;
 }
 
-static struct vrrp_svc_set *vrrp_svc_get(const char *l3vpn, const char *vpls, const char *set)
+static struct vrrp_svc_set *vrrp_svc_get(const char *vpls, const char *set)
 {
-	struct vrrp_svc_set *s = vrrp_svc_find(l3vpn, vpls, set);
+	struct vrrp_svc_set *s = vrrp_svc_find(vpls, set);
 
 	if (s)
 		return s;
 	s = XCALLOC(MTYPE_VRRP_SVC_SET, sizeof(*s));
-	strlcpy(s->key.l3vpn, l3vpn, sizeof(s->key.l3vpn));
 	strlcpy(s->key.vpls, vpls, sizeof(s->key.vpls));
 	strlcpy(s->key.set, set, sizeof(s->key.set));
 	*darr_append(vrrp_svc_sets) = s;
@@ -190,8 +187,8 @@ static void vrrp_svc_vr_destroy(struct vrrp_svc_set *s)
 
 	if (!vr)
 		return;
-	DEBUGD(&vrrp_dbg_proto, "[services] %s/%s/%s: virtual router %u on %s goes", s->key.l3vpn,
-	       s->key.vpls, s->key.set, vr->vrid, vr->ifp ? vr->ifp->name : "-");
+	DEBUGD(&vrrp_dbg_proto, "[services] %s/%s: virtual router %u on %s goes", s->key.vpls,
+	       s->key.set, vr->vrid, vr->ifp ? vr->ifp->name : "-");
 	/* vr->services stays: its shutdown asks zebra for no protodown */
 	s->vr = NULL;
 	vrrp_vrouter_destroy(vr);
@@ -397,8 +394,8 @@ static void vrrp_svc_apply(struct vrrp_svc_set *s)
 			vrrp_svc_report_all(s);
 			return;
 		}
-		DEBUGD(&vrrp_dbg_proto, "[services] %s/%s/%s: virtual router %u on %s",
-		       s->key.l3vpn, s->key.vpls, s->key.set, s->cfg.vrid, parent->name);
+		DEBUGD(&vrrp_dbg_proto, "[services] %s/%s: virtual router %u on %s", s->key.vpls,
+		       s->key.set, s->cfg.vrid, parent->name);
 	}
 
 	/*
@@ -443,18 +440,28 @@ static void vrrp_svc_gc(void)
 	}
 }
 
+const struct zapi_svc_vrrp_key *vrrp_svc_set_key(const struct vrrp_svc_set *s)
+{
+	return &s->key;
+}
+
+bool vrrp_svc_set_configured(const struct vrrp_svc_set *s)
+{
+	return s->configured;
+}
+
 /* ------------------------------------------------------------------ */
 /* zebra                                                              */
 /* ------------------------------------------------------------------ */
 
 void vrrp_services_binding(const struct zapi_svc_vrrp_binding *b)
 {
-	struct vrrp_svc_set *s = vrrp_svc_get(b->key.l3vpn, b->key.vpls, b->key.set);
+	struct vrrp_svc_set *s = vrrp_svc_get(b->key.vpls, b->key.set);
 	int idx = FAM_IDX(b->key.family);
 
-	DEBUGD(&vrrp_dbg_zebra, "[services] %s/%s/%s %s: %s %u %u%s%s", b->key.l3vpn, b->key.vpls,
-	       b->key.set, family2str(b->key.family), b->bound ? "bound to" : "not bound",
-	       b->parent, b->device, b->bound ? "" : ": ", b->reason);
+	DEBUGD(&vrrp_dbg_zebra, "[services] %s/%s %s: %s %u %u%s%s", b->key.vpls, b->key.set,
+	       family2str(b->key.family), b->bound ? "bound to" : "not bound", b->parent,
+	       b->device, b->bound ? "" : ": ", b->reason);
 	s->bind[idx] = *b;
 	s->bound[idx] = b->bound;
 	vrrp_svc_apply(s);
@@ -618,53 +625,80 @@ static bool vrrp_svc_config_same(const struct vrrp_svc_config *a, const struct v
 	return true;
 }
 
-/*
- * An l3vpn entry was applied: its vrrp sets are the ones of the new
- * configuration, the others of the entry go.
- */
-static void vrrp_services_l3vpn_finish(struct nb_cb_apply_finish_args *args)
+/* The tenant a bridge domain entry names, NULL for none or no entry. */
+static const char *vrrp_svc_tenant(const struct lyd_node *vpls)
 {
-	const char *l3vpn = yang_dnode_get_string(args->dnode, "name");
-	const struct lyd_node *vpls, *set;
-	struct vrrp_svc_set **i, **changed = NULL;
+	return vpls && yang_dnode_exists(vpls, "vrf") ? yang_dnode_get_string(vpls, "vrf") : NULL;
+}
 
-	DEBUGD(&vrrp_dbg_proto, "[services] l3vpn %s %s", l3vpn,
-	       args->deleted ? "deleted" : "applied");
-	darr_foreach_p (vrrp_svc_sets, i)
-		(*i)->seen = false;
-
-	LY_LIST_FOR (args->deleted ? NULL : lyd_child(args->dnode), vpls) {
-		if (strcmp(vpls->schema->name, "vpls") || !yang_dnode_exists(vpls, "irb"))
-			continue;
-		LY_LIST_FOR (lyd_child(yang_dnode_get(vpls, "irb")), set) {
-			struct vrrp_svc_config cfg = {};
-			struct vrrp_svc_set *s;
-
-			if (strcmp(set->schema->name, "anycast") ||
-			    strcmp(yang_dnode_get_string(set, "redundancy-mode"), "vrrp"))
-				continue;
-			s = vrrp_svc_get(l3vpn, yang_dnode_get_string(vpls, "name"),
-					 yang_dnode_get_string(set, "name"));
-			s->seen = true;
-			vrrp_svc_read(&cfg, set);
-			if (s->configured && vrrp_svc_config_same(&cfg, &s->cfg)) {
-				vrrp_svc_config_clear(&cfg);
-				continue;
-			}
-			vrrp_svc_config_clear(&s->cfg);
-			s->cfg = cfg;
-			s->configured = true;
-			*darr_append(changed) = s;
-		}
-	}
+/*
+ * The sets of the bridge domain vpls after a commit: those of cur (NULL
+ * when the entry is gone) with their configuration, each set of the bridge
+ * domain that cur lacks unconfigured. A bridge domain that changed its
+ * tenant is a new one: every set it had is unconfigured first, so its
+ * virtual router goes and comes again. The sets whose configuration
+ * changed are appended to *changed, a renewed one possibly twice.
+ */
+void vrrp_services_vpls_sets(const char *vpls, const struct lyd_node *old,
+			     const struct lyd_node *cur, struct vrrp_svc_set ***changed)
+{
+	const char *was = vrrp_svc_tenant(old), *is = vrrp_svc_tenant(cur);
+	bool renewed = old && cur && (!was != !is || (was && strcmp(was, is)));
+	const struct lyd_node *set;
+	struct vrrp_svc_set **i;
 
 	darr_foreach_p (vrrp_svc_sets, i) {
-		if ((*i)->seen || !(*i)->configured || strcmp((*i)->key.l3vpn, l3vpn))
+		(*i)->seen = false;
+		if (!renewed || !(*i)->configured || strcmp((*i)->key.vpls, vpls))
 			continue;
 		(*i)->configured = false;
 		vrrp_svc_config_clear(&(*i)->cfg);
-		*darr_append(changed) = *i;
+		vrrp_svc_vr_destroy(*i);
+		*darr_append(*changed) = *i;
 	}
+
+	LY_LIST_FOR (cur ? lyd_child(yang_dnode_get(cur, "irb")) : NULL, set) {
+		struct vrrp_svc_config cfg = {};
+		struct vrrp_svc_set *s;
+
+		if (strcmp(set->schema->name, "anycast") ||
+		    strcmp(yang_dnode_get_string(set, "redundancy-mode"), "vrrp"))
+			continue;
+		s = vrrp_svc_get(vpls, yang_dnode_get_string(set, "name"));
+		s->seen = true;
+		vrrp_svc_read(&cfg, set);
+		if (s->configured && vrrp_svc_config_same(&cfg, &s->cfg)) {
+			vrrp_svc_config_clear(&cfg);
+			continue;
+		}
+		vrrp_svc_config_clear(&s->cfg);
+		s->cfg = cfg;
+		s->configured = true;
+		*darr_append(*changed) = s;
+	}
+
+	darr_foreach_p (vrrp_svc_sets, i) {
+		if ((*i)->seen || !(*i)->configured || strcmp((*i)->key.vpls, vpls))
+			continue;
+		(*i)->configured = false;
+		vrrp_svc_config_clear(&(*i)->cfg);
+		*darr_append(*changed) = *i;
+	}
+}
+
+/*
+ * A bridge domain entry was applied: its vrrp sets are the ones of the new
+ * configuration, the others of the entry go.
+ */
+static void vrrp_services_vpls_finish(struct nb_cb_apply_finish_args *args)
+{
+	const char *vpls = yang_dnode_get_string(args->dnode, "name");
+	struct vrrp_svc_set **i, **changed = NULL;
+
+	DEBUGD(&vrrp_dbg_proto, "[services] vpls %s %s", vpls,
+	       args->deleted ? "deleted" : "applied");
+	vrrp_services_vpls_sets(vpls, args->deleted ? args->dnode : args->old_dnode,
+				args->deleted ? NULL : args->dnode, &changed);
 
 	/*
 	 * Every changed set lets go of what it no longer holds before any
@@ -695,17 +729,17 @@ void vrrp_services_fini(void)
 }
 
 /*
- * frr-services is zebra's module: vrrpd implements only the l3vpn
- * entries, as objects. A change below an entry, its bridge domains and
- * their IRBs included, is the entry's.
+ * frr-services is zebra's module: vrrpd implements only the bridge domain
+ * entries, as objects. A change below an entry, its IRB included, is the
+ * entry's.
  */
 const struct frr_yang_module_info frr_services_vrrpd_info = {
 	.name = "frr-services",
 	.ignore_cfg_cbs = true,
 	.nodes = {
 		{
-			.xpath = L3VPN,
-			.cbs.apply_finish = vrrp_services_l3vpn_finish,
+			.xpath = VRRP_SERVICES_VPLS,
+			.cbs.apply_finish = vrrp_services_vpls_finish,
 			.cbs.flags = F_NB_CB_FINISH_OBJECT,
 		},
 		{

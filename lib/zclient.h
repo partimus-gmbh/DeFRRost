@@ -1172,7 +1172,6 @@ extern int zapi_redistribute_snapshot_done_decode(struct stream *s, afi_t *afi, 
  * always the family of the addresses it carries.
  */
 struct zapi_svc_vrrp_key {
-	char l3vpn[ZAPI_SVC_NAMSIZ];
 	char vpls[ZAPI_SVC_NAMSIZ];
 	char set[ZAPI_SVC_NAMSIZ];
 	uint8_t family;

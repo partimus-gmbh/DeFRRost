@@ -535,7 +535,7 @@ def zebra_log(node):
     return node.cmd_raises("cat %s/zebra.log" % node.gearlogdir)
 
 
-HELD = "held by the vrrp set l3vpn T10 vpls %s anycast gw" % bd(VNI)
+HELD = "held by the vrrp set vpls %s anycast gw" % bd(VNI)
 INACTIVE = (
     "the vrrp set that held the VRID is gone, the group starts when it is applied again"
 )

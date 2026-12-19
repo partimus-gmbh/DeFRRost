@@ -418,7 +418,7 @@ def test_show_vrrp_marks_the_set():
     text; a classic virtual router carries no such mark."""
     tgen = _tgen()
     gw1 = tgen.gears["gw1"]
-    want = {"l3vpn": "T10", "vpls": bd(VNI), "anycast": "gw"}
+    want = {"vpls": bd(VNI), "anycast": "gw"}
     vr = vrrpd_router(gw1)
     assert vr and vr.get("servicesSet") == want, vr
     text = gw1.vtysh_cmd("show vrrp interface %s %d" % (SVI, GROUP_ID))

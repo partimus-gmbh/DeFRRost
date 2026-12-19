@@ -30,3 +30,17 @@ tests_vrrpd_test_vrrp_tables_SOURCES = tests/vrrpd/test_vrrp_tables.c
 EXTRA_DIST += \
 	tests/vrrpd/test_vrrp_tables.py \
 	# end
+
+# the vrrp sets of a bridge domain from its old to its new entry
+if VRRPD
+check_PROGRAMS += tests/vrrpd/test_vrrp_services_vpls
+endif
+tests_vrrpd_test_vrrp_services_vpls_CFLAGS = $(TESTS_CFLAGS)
+tests_vrrpd_test_vrrp_services_vpls_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_vrrpd_test_vrrp_services_vpls_LDADD = \
+	$(filter-out vrrpd/vrrp_main.$(OBJEXT),$(am_vrrpd_vrrpd_OBJECTS)) \
+	$(nodist_vrrpd_vrrpd_OBJECTS) $(vrrpd_vrrpd_LDADD)
+tests_vrrpd_test_vrrp_services_vpls_SOURCES = tests/vrrpd/test_vrrp_services_vpls.c
+EXTRA_DIST += \
+	tests/vrrpd/test_vrrp_services_vpls.py \
+	# end

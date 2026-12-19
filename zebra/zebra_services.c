@@ -1214,7 +1214,6 @@ static uint32_t zsvc_vrrp_generation;
 static void zsvc_vrrp_key(struct zapi_svc_vrrp_key *key, const struct zsvc_anycast *set, int family)
 {
 	memset(key, 0, sizeof(*key));
-	strlcpy(key->l3vpn, zsvc_vpls_tenant(set->vpls), sizeof(key->l3vpn));
 	strlcpy(key->vpls, set->vpls->name, sizeof(key->vpls));
 	strlcpy(key->set, set->name, sizeof(key->set));
 	key->family = family;
@@ -1560,9 +1559,8 @@ void zsvc_vrrp_state_report(struct zserv *client, const struct zapi_svc_vrrp_sta
 	struct zsvc_vpls *vpls;
 
 	if (client != zsvc_vrrp_client) {
-		zlog_warn("frr-services: VRRP state of %s/%s/%s from %s, which did not subscribe, ignored",
-			  st->key.l3vpn, st->key.vpls, st->key.set,
-			  zebra_route_string(client->proto));
+		zlog_warn("frr-services: VRRP state of %s/%s from %s, which did not subscribe, ignored",
+			  st->key.vpls, st->key.set, zebra_route_string(client->proto));
 		return;
 	}
 	/* a report counts only for the binding zebra sent last */
@@ -1570,17 +1568,16 @@ void zsvc_vrrp_state_report(struct zserv *client, const struct zapi_svc_vrrp_sta
 	if (!inst || !inst->sent || inst->stale || !inst->bind.bound ||
 	    st->generation != inst->bind.generation) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("frr-services: l3vpn %s vpls %s set %s: VRRP %s state of binding %u ignored, the binding is %u%s",
-				   st->key.l3vpn, st->key.vpls, st->key.set,
+			zlog_debug("frr-services: vpls %s set %s: VRRP %s state of binding %u ignored, the binding is %u%s",
+				   st->key.vpls, st->key.set,
 				   st->key.family == AF_INET6 ? "IPv6" : "IPv4", st->generation,
 				   inst ? inst->bind.generation : 0,
 				   inst && inst->sent && !inst->bind.bound ? " and not bound" : "");
 		return;
 	}
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("frr-services: l3vpn %s vpls %s set %s: VRRP %s instance %s%s%s",
-			   st->key.l3vpn, st->key.vpls, st->key.set,
-			   st->key.family == AF_INET6 ? "IPv6" : "IPv4",
+		zlog_debug("frr-services: vpls %s set %s: VRRP %s instance %s%s%s", st->key.vpls,
+			   st->key.set, st->key.family == AF_INET6 ? "IPv6" : "IPv4",
 			   zsvc_vrrp_state_names[st->state], st->reason[0] ? ": " : "", st->reason);
 	inst->reported = true;
 	inst->state = *st;

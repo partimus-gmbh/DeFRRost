@@ -357,6 +357,7 @@ tests/staticd/test_static_model_bfd_session.c
 tests/staticd/test_static_model_plan.c
 tests/staticd/test_static_model_rules.c
 tests/staticd/test_static_publisher.c
+tests/vrrpd/test_vrrp_services_vpls.c
 tests/vrrpd/test_vrrp_tables.c
 tests/vrrpd/test_vrrp_vrid.c
 tests/vtysh/test_vtysh_deliver.c
