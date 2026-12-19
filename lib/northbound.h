@@ -1724,6 +1724,12 @@ extern enum nb_error nb_oper_iterate_legacy(const char *xpath,
  * @finish_arg: arg to pass to @finish.
  * @tree: if non-NULL will be used to copy state data from during the walk.
  *
+ * A query whose first step is a keyed list at the root of a module, without
+ * a predicate that gives every key, reads the list's entries one by one: the
+ * walk of each is that of the query with the entry's keys. A predicate on
+ * other leaves of the list is not applied (the caller trims). A list whose
+ * state the process does not answer gives no entry.
+ *
  * Return: walk - a cookie that can be used to cancel the walk.
  */
 extern void *nb_oper_walk(const char *xpath, struct yang_translator *translator,
