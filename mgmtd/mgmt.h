@@ -166,7 +166,7 @@ extern void mgmt_yang_section_init(void);
 extern void mgmt_yang_section_free(struct vty *vty);
 /*
  * Parse JSON data (len bytes, NUL-terminated after them) that holds the
- * configuration of model-driven modules only, nothing else: one JSON object,
+ * configuration of model-driven roots only, nothing else: one JSON object,
  * or white space alone (no data). A NUL byte inside it, or a byte before or
  * behind the object but white space, is an error. On an error *tree is
  * NULL and errmsg says why, with what as the name of the data.

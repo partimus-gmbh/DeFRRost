@@ -37,7 +37,7 @@ SHOW = (
     "vtysh -c 'show mgmt datastore-contents candidate xpath /frr-interface:lib json'"
     " -c 'show mgmt datastore-contents candidate xpath %s json'" % KEY_CHAINS
 )
-NOT_MD = "a module that is not model-driven"
+NOT_MD = "of frr-interface:lib, which is not model-driven"
 OUTSIDE = "reaches modules outside the md-cli of its xpath"
 
 # The prompt's line before "admin@r1# ": its mark and its place.

@@ -11,7 +11,7 @@
  *               a record of mgmtd's commit history (show mgmt
  *               commit-history), slot 0 the newest
  *
- * Each changes the model-driven modules of the candidate and nothing else.
+ * Each changes the model-driven roots of the candidate and nothing else.
  * The user compares and commits as after any other change.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -110,21 +110,20 @@ static const struct {
 	{ "remove", NB_OP_DESTROY, false },
 };
 
-/* The xpath must name a node of a model-driven module. */
+/* The xpath must name a node below a model-driven root. */
 static bool edit_xpath_ok(struct vty *vty, const char *xpath)
 {
 	enum cli_engine engine;
-	const char *colon;
+	char root[256];
 
 	if (!yang_xpath_engine(xpath, &engine)) {
-		vty_out(vty, "%% edit needs the xpath of a node of a model-driven module: %s\n",
+		vty_out(vty, "%% edit needs the xpath of a node below a model-driven root: %s\n",
 			xpath);
 		return false;
 	}
 	if (engine != CLI_ENGINE_MD) {
-		colon = strchr(xpath, ':');
-		vty_out(vty, "%% %.*s is not model-driven, the legacy CLI configures it\n",
-			colon ? (int)(colon - xpath - 1) : 0, xpath + 1);
+		vty_out(vty, "%% %s is not model-driven, the legacy CLI configures it\n",
+			yang_xpath_top_name(xpath, root, sizeof(root)));
 		return false;
 	}
 	return true;

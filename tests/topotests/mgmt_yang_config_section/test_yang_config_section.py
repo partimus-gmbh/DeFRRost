@@ -20,7 +20,7 @@ l3vpn with a vpls and an IRB into frr-services, save, restart the daemons
 and find both parts again: the text part in the daemons, the YANG part in
 mgmtd's running datastore and in zebra's operational state. A section that
 does not parse, does not validate, holds a list key with a quote or holds a
-module that is not model-driven is refused whole: the text part still loads
+root that is not model-driven is refused whole: the text part still loads
 and the section is kept in frr.conf.yang-rejected. vtysh -C, vtysh -m and
 frr-reload.py know the section too.
 """
@@ -557,14 +557,14 @@ def test_section_does_not_validate(tgen):
 
 
 def test_section_of_legacy_module(tgen):
-    """A YANG section with configuration of a module that is not
+    """A YANG section with configuration of a root that is not
     model-driven (frr-staticd's tree has a text form) is refused whole."""
     section = copy(EXPECTED)
     section["frr-routing:routing"] = {}
     refused_section(
         tgen,
         json.dumps(section, indent=2) + "\n",
-        "holds configuration of frr-routing, which is not model-driven",
+        "holds configuration of frr-routing:routing, which is not model-driven",
     )
 
 

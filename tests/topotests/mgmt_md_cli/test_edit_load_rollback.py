@@ -185,12 +185,12 @@ def test_edit_refuses_legacy_modules(tgen):
     refused(
         r1,
         ["edit merge /frr-interface:lib %s" % dumps(iface)],
-        "frr-interface is not model-driven, the legacy CLI configures it",
+        "frr-interface:lib is not model-driven, the legacy CLI configures it",
     )
     refused(
         r1,
         ["edit replace / %s" % dumps(tree("B"))],
-        "edit needs the xpath of a node of a model-driven module",
+        "edit needs the xpath of a node below a model-driven root",
     )
     both = dict(tree("B"), **lib)
     out = md(
@@ -202,7 +202,7 @@ def test_edit_refuses_legacy_modules(tgen):
             "quit-config",
         ],
     )
-    assert "a module that is not model-driven" in out, out
+    assert "of frr-interface:lib, which is not model-driven" in out, out
     assert '"B"' not in out, out
     assert datastore(r1, "candidate", "/frr-interface:lib") == datastore(
         r1, "running", "/frr-interface:lib"
@@ -368,7 +368,7 @@ def test_load_errors(tgen):
     refused(
         r1,
         ["load merge " + FILE],
-        "holds configuration of frr-interface, which is not model-driven",
+        "holds configuration of frr-interface:lib, which is not model-driven",
     )
     refused(r1, ["load replace /tmp/no-such-file"], "Cannot read /tmp/no-such-file")
     refused(r1, ["load copy " + FILE], "load merge|replace FILE")

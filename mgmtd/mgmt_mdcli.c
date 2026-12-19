@@ -3,7 +3,7 @@
  * The MD-CLI engine.
  *
  * A model-driven CLI in the workflow of SR OS's MD-CLI for the
- * model-driven modules (lib/model_driven.h). Every command under
+ * model-driven roots (lib/model_driven.h). Every command under
  * /configure and /state comes from the compiled YANG schema: nothing here
  * knows a node of a module.
  *
@@ -15,7 +15,7 @@
  * keeps the place (the context), the configuration mode and the workflow.
  *
  * Configuration modes, on mgmtd's one candidate datastore. The locks are
- * the MD-CLI's (lib/model_driven.h): they cover the model-driven modules
+ * the MD-CLI's (lib/model_driven.h): they cover the model-driven roots
  * only and leave the legacy CLI free.
  *   exclusive  the candidate lock from entry to exit, the model-driven
  *              part of the candidate starts as running, the running lock
@@ -160,6 +160,40 @@ bool mdcli_change_begin(struct mdcli_session *s, bool replace, bool destructive)
 	return false;
 }
 
+/* The first root of a that b does not have the same, as module:name in buf */
+static const char *root_differs(const struct lyd_node *a, const struct lyd_node *b, char *buf,
+				size_t size)
+{
+	const struct lyd_node *n;
+	struct lyd_node *match;
+
+	LY_LIST_FOR (a, n) {
+		if (lyd_find_sibling_first(b, n, &match) ||
+		    lyd_compare_single(n, match,
+				       LYD_COMPARE_FULL_RECURSION | LYD_COMPARE_DEFAULTS)) {
+			snprintfrr(buf, size, "%s:%s", lyd_owner_module(n)->name, LYD_NAME(n));
+			return buf;
+		}
+	}
+	return NULL;
+}
+
+/* The classic root a change from backup to the candidate reached, NULL for none */
+static const char *legacy_root_changed(const struct nb_config *backup, char *buf, size_t size)
+{
+	struct lyd_node *before, *after;
+	const char *name;
+
+	if (!backup)
+		return NULL;
+	before = yang_dnode_dup_engine(backup->dnode, CLI_ENGINE_LEGACY);
+	after = yang_dnode_dup_engine(mdcli_candidate()->dnode, CLI_ENGINE_LEGACY);
+	name = root_differs(after, before, buf, size) ?: root_differs(before, after, buf, size);
+	lyd_free_all(before);
+	lyd_free_all(after);
+	return name;
+}
+
 bool mdcli_change_end(struct mdcli_session *s, bool ok, unsigned int changed,
 		      const struct nb_config *backup)
 {
@@ -171,12 +205,21 @@ bool mdcli_change_end(struct mdcli_session *s, bool ok, unsigned int changed,
 	};
 	struct mgmt_owner_effects effects;
 	struct mgmt_owner_answer answer;
+	const char *root = NULL;
+	char buf[256];
 
 	mgmt_ds_owner_step(&done, &answer, &effects);
-	mgmt_ds_owner_apply(&effects, NULL, false, backup);
+	/* named before the owner's effects put the candidate back */
 	if (answer.reason == MGMT_OWNER_OUT_OF_MASK)
+		root = legacy_root_changed(backup, buf, sizeof(buf));
+	mgmt_ds_owner_apply(&effects, NULL, false, backup);
+	if (answer.reason == MGMT_OWNER_OUT_OF_MASK && root)
 		vty_out(s->vty,
-			"%% The data holds configuration of a module that is not model-driven, the legacy CLI configures it\n");
+			"%% The data holds configuration of %s, which is not model-driven, the legacy CLI configures it\n",
+			root);
+	else if (answer.reason == MGMT_OWNER_OUT_OF_MASK)
+		vty_out(s->vty,
+			"%% The data holds configuration that is not model-driven, the legacy CLI configures it\n");
 	return ok && answer.verdict == MGMT_OWNER_ADMIT;
 }
 
@@ -909,7 +952,7 @@ bool mgmt_mdcli_get_reply(struct vty *vty, LYD_FORMAT format, const void *result
  * A validate or commit is mgmt_owner's op: it takes the model-driven parts
  * of candidate and running the session does not hold (the exclusive mode
  * holds the candidate's) until it ends. Nothing else is admitted on the
- * model-driven modules meanwhile.
+ * model-driven roots meanwhile.
  */
 static int cmd_commit(struct mdcli_session *s, bool validate_only)
 {

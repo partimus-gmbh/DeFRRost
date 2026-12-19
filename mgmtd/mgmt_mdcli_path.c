@@ -249,12 +249,26 @@ static void each_in(const struct lysc_node *first, enum mdcli_region region, mdc
 	}
 }
 
+struct md_root_arg {
+	mdcli_child_fn fn;
+	void *arg;
+};
+
+static void md_root_fn(const struct lysc_node *c, void *arg)
+{
+	struct md_root_arg *ra = arg;
+
+	if (yang_snode_engine(c) == CLI_ENGINE_MD)
+		ra->fn(c, ra->arg);
+}
+
 /* The children of parent, NULL for the top of a region: the model-driven
- * modules in /configure, every implemented module in /state.
+ * roots in /configure, the roots of every implemented module in /state.
  */
 void mdcli_each_child(const struct lysc_node *parent, enum mdcli_region region, mdcli_child_fn fn,
 		      void *arg)
 {
+	struct md_root_arg ra = { .fn = fn, .arg = arg };
 	const struct lys_module *module;
 	uint32_t idx = 0;
 
@@ -265,9 +279,10 @@ void mdcli_each_child(const struct lysc_node *parent, enum mdcli_region region, 
 	while ((module = ly_ctx_get_module_iter(ly_native_ctx, &idx))) {
 		if (!module->implemented || !module->compiled)
 			continue;
-		if (region == MDCLI_CONFIGURE && !yang_module_is_model_driven(module))
-			continue;
-		each_in(module->compiled->data, region, fn, arg);
+		if (region == MDCLI_CONFIGURE)
+			each_in(module->compiled->data, region, md_root_fn, &ra);
+		else
+			each_in(module->compiled->data, region, fn, arg);
 	}
 }
 
