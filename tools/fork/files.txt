@@ -293,6 +293,7 @@ tests/bgpd/test_bgp_vpn_policy.h
 tests/bgpd/test_bgp_vty_return.c
 tests/bgpd/test_bmp_fanq.c
 tests/bgpd/test_rmap_set_words.c
+tests/helpers/c/root_list_module.h
 tests/isisd/test_isis_cfg_hold.c
 tests/lib/northbound/test_cb_count.c
 tests/lib/northbound/test_cli_apply.c
@@ -317,6 +318,7 @@ tests/lib/test_key_chain_refs.c
 tests/lib/test_keychain_model.c
 tests/lib/test_keychain_time.c
 tests/lib/test_log_plan.c
+tests/lib/test_model_driven_node.c
 tests/lib/test_nb_first_node.c
 tests/lib/test_nb_implicit_defaults.c
 tests/lib/test_nb_key_quotes.c
@@ -346,6 +348,7 @@ tests/mgmtd/test_mgmt_conf_files.c
 tests/mgmtd/test_mgmt_edit_way.c
 tests/mgmtd/test_mgmt_load.c
 tests/mgmtd/test_mgmt_load_run.c
+tests/mgmtd/test_mgmt_mdcli_root_list.c
 tests/mgmtd/test_mgmt_owner.c
 tests/mgmtd/test_mgmt_stage.c
 tests/mgmtd/test_mgmt_stage_table.c
