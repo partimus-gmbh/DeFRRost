@@ -27,13 +27,15 @@ import os
 import sys
 
 from lib import topotest
-from lib.mgmt_edit import config_loads_ok, edits_ok
+from lib.mgmt_edit import config_loads_ok, edits_ok, VRF_LIST, vrf_xpath
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 # one check behind every cold-start comparison
 sys.path.append(os.path.join(CWD, "../bgp_model_af"))
+from lib.vrf_types import typed
+
 # pylint: disable=C0413
 from scalars_lib import settled
 
@@ -102,13 +104,23 @@ def backend(router, present=True):
     return check
 
 
+def type_edits(bgp):
+    """The merge of the type vrf default's BGP bgp ({"frr-bgp:bgp": ...})
+    asks, [] where it asks none."""
+    entry = typed({VRF_LIST: [dict({"name": "default"}, **bgp)]})[VRF_LIST][0]
+    if "type" not in entry:
+        return []
+    kind = {"name": "default", "type": entry["type"]}
+    return [("merge", vrf_xpath("default"), {VRF_LIST: [kind]})]
+
+
 def put(r1, tree):
     """Replace r1's BGP by tree in one commit: it must succeed. The views
     and all-instances of tree replace those of TOP (none in tree: TOP
     goes), the rest is the BGP of vrf default."""
     base = {key: value for key, value in tree.items() if key not in TOP_NODES}
     top = {key: value for key, value in tree.items() if key in TOP_NODES}
-    edits = [("replace", BGP, {MODULE: base})]
+    edits = [("replace", BGP, {MODULE: base})] + type_edits({MODULE: base})
     if top:
         edits.append(("replace", TOP, {MODULE: top}))
     else:

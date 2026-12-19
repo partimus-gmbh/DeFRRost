@@ -203,7 +203,7 @@ def test_a_vrf_leaf_alone_reaches_bgpd(tgen):
     one_apply(
         applied(r1, [("merge", vrf_xpath("RED"), vrf_entry("RED", "red2"))]), [red]
     )
-    one_apply(applied(r1, [("remove", red + "/vrf", None)]), [red])
+    one_apply(applied(r1, [("remove", red + "/linux-vrf", None)]), [red])
 
 
 def test_one_apply_for_the_base_and_a_tenant(tgen):

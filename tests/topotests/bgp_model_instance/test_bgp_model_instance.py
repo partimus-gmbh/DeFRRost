@@ -22,10 +22,14 @@ from lib.mgmt_edit import (
     edit_ok,
     edit_refused,
     edits_ok,
+    vrf_entry,
+    VRF_LIST,
+    vrf_xpath,
     vtysh_lines,
 )
 from lib.topogen import Topogen
 from lib.vty_recorder import CMD_ERR_NO_MATCH, CMD_SUCCESS
+from lib.vrf_types import typed
 from munet.testing.util import retry
 
 pytestmark = [
@@ -566,7 +570,12 @@ def test_a_default_family_of_neighbors_reaches_the_instance(tgen, name, value, l
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert line not in state_lines(r1), "%s is shown before the commit" % line
-    edit_ok(r1, "merge", BGP, {MODULE: family(name, value)})
+    # a VPN or EVPN family asks vrf default for the type underlay
+    entry = {"name": "default", MODULE: family(name, value)}
+    kind = vrf_entry(r1, "default").get("type")
+    if kind:
+        entry["type"] = kind
+    edit_ok(r1, "merge", vrf_xpath("default"), typed({VRF_LIST: [entry]}))
     assert line in state_lines(r1), state_lines(r1)
     edit_ok(r1, "delete", "%s/neighbor-defaults/address-family/%s" % (BGP, name))
     assert line not in state_lines(r1), state_lines(r1)

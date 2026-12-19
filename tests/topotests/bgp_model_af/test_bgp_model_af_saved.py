@@ -29,6 +29,7 @@ import pytest
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
+from lib.vrf_types import typed
 
 # pylint: disable=C0413
 from af_lib import (
@@ -117,7 +118,7 @@ def saved(router, tree, top=None):
     data = {"frr-vrf:vrf": [{"name": "default", MODULE: tree}]}
     if top is not None:
         data[MODULE] = top
-    section = json.dumps(data, indent=2)
+    section = json.dumps(typed(data), indent=2)
     write_file(router, CONF, "%s%s\n%s\n" % (text, DIVIDER, section))
 
 

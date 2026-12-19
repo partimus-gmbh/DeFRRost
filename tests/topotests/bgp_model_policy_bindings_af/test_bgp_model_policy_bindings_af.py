@@ -31,8 +31,16 @@ and its map into one commit go through mgmtd's native frontend
 import json
 
 import pytest
-from lib.mgmt_edit import config_loads_ok, edits_ok, native_edit_ok, native_edit_refused
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edits_ok,
+    native_edit_ok,
+    native_edit_refused,
+    VRF_LIST,
+    vrf_xpath,
+)
 from lib.topogen import Topogen
+from lib.vrf_types import typed
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -282,6 +290,16 @@ def remove(*xpaths):
     return commit
 
 
+def type_edits(bgp):
+    """The merge of the type vrf default's BGP bgp ({"frr-bgp:bgp": ...})
+    asks, [] where it asks none."""
+    entry = typed({VRF_LIST: [dict({"name": "default"}, **bgp)]})[VRF_LIST][0]
+    if "type" not in entry:
+        return []
+    kind = {"name": "default", "type": entry["type"]}
+    return [("merge", vrf_xpath("default"), {VRF_LIST: [kind]})]
+
+
 def test_sessions(tgen):
     "r1's session comes up: r2 has r1's networks, r1 has r2's routes."
     if tgen.routers_have_failure():
@@ -289,7 +307,8 @@ def test_sessions(tgen):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     for name in ("r1", "r2"):
         config_loads_ok(tgen.gears[name])
-    edits_ok(r1, [("replace", BGP, {"frr-bgp:bgp": INSTANCE})])
+    bgp = {"frr-bgp:bgp": INSTANCE}
+    edits_ok(r1, [("replace", BGP, bgp)] + type_edits(bgp))
     all_hold(
         [
             med_is(r2, N1, 0),

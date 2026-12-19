@@ -25,8 +25,9 @@ routes r1 sends) or, where neither shows it, in what r1's bgpd runs with
 import json
 import os
 
-from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok
+from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok, VRF_LIST, vrf_xpath
 from lib.topogen import Topogen
+from lib.vrf_types import typed
 
 from af_lib import BGP, MODULE, backend, established, state_text, wait_for, write_file
 
@@ -116,7 +117,9 @@ def up(tgen, names):
     r1 = tgen.gears["r1"]
     config_loads_ok(r1)
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    edit_ok(r1, "merge", BGP, {MODULE: instance(names)})
+    # the instance runs the VPN families: vrf default typed as they ask
+    entry = {"name": "default", MODULE: instance(names)}
+    edit_ok(r1, "merge", vrf_xpath("default"), typed({VRF_LIST: [entry]}))
     for name in names:
         if name in PEERS:
             wait_for(

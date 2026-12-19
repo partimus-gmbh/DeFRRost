@@ -25,7 +25,8 @@ aggregate toward its peers (reject-as-sets false).
 
 import json
 
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import config_loads_ok, edit_ok, VRF_LIST, vrf_xpath
+from lib.vrf_types import typed
 
 from af_lib import BGP, MODULE, backend, established, wait_for
 from scalars_lib import start as scalars_start
@@ -93,7 +94,9 @@ def up(tgen, names):
     r1 = tgen.gears["r1"]
     config_loads_ok(r1)
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    edit_ok(r1, "merge", BGP, {MODULE: instance(names)})
+    # the instance runs the VPN families: vrf default typed as they ask
+    entry = {"name": "default", MODULE: instance(names)}
+    edit_ok(r1, "merge", vrf_xpath("default"), typed({VRF_LIST: [entry]}))
     for name in names:
         if name in PEERS:
             wait_for(

@@ -59,7 +59,7 @@ BMP = BASE + "/frr-bgp-bmp:bmp"
 G1 = BMP + "/station-group[name='g1']"
 
 # the texts of the refusals: yang/frr-bgp-bmp.yang, bgpd/bgp_model_bmp.h
-SELF = "monitor-instance names the vrf entry that holds the station-group."
+SELF = "monitor-instance names the vrf that holds the station-group."
 TOO_LONG = "bgpd sends a text of the Initiation message in at most 255 bytes of UTF-8"
 NO_MODULE = (
     "bgpd runs without its bmp module (-M bmp), remove the BMP configuration "
