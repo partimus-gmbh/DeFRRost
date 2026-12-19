@@ -132,7 +132,7 @@ def family(name, data):
 
 
 def commit(r1, data):
-    "Merge data into r1's BGP of l3vpn default and commit it: it must succeed."
+    "Merge data into r1's BGP of vrf default and commit it: it must succeed."
     edit_ok(r1, "merge", BGP, {MODULE: data})
 
 
@@ -288,10 +288,9 @@ def section_neighbors(conf):
         return []
     start = text.index(marker) + len(marker)
     tree, _ = json.JSONDecoder().raw_decode(text[start:].lstrip())
-    services = tree.get("frr-services:services", {})
     return [
         neighbor["address"]
-        for entry in services.get("l3vpn", [])
+        for entry in tree.get("frr-vrf:vrf", [])
         for neighbor in entry.get("frr-bgp:bgp", {}).get("neighbor", [])
         if "remote-as" in neighbor
     ]

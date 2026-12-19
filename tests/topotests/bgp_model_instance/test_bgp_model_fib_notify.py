@@ -25,7 +25,7 @@ pytestmark = [
     pytest.mark.mgmtd,
 ]
 
-# the BGP of l3vpn default, the instance of the default VRF
+# the BGP of vrf default, the instance of the default VRF
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
 

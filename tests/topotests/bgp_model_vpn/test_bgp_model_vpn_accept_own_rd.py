@@ -43,7 +43,11 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    edits_ok,
+)
 from lib.topogen import Topogen
 from tenant_lib import (
     BGP,
@@ -245,7 +249,7 @@ def test_start(tgen):
     "The static route back accept-own, in BLUE with the base instance as its source."
     r1, r2 = routers(tgen)
     edit_ok(r1, "merge", BGP, {MODULE: INSTANCE})
-    edit_ok(r1, "replace", SERVICES, keeping_default(r1, services()))
+    edits_ok(r1, keeping_default(r1, services()))
     wait_for(established(r2, R1), "r2 never reached r1", count=90)
     wait_for(source_is(r1, "default"), "the static route at the start", count=90)
 
@@ -303,7 +307,7 @@ def test_an_instance_takes_the_rd(tgen):
     start with that tree. The fault kept the base instance."""
     r1, _ = routers(tgen)
     # the RD first: under 65001:1 RED's export of the prefix would be a second path
-    edit_ok(r1, "replace", SERVICES, keeping_default(r1, services(red_rd=9)))
+    edits_ok(r1, keeping_default(r1, services(red_rd=9)))
     red_has_the_prefix(r1, True)
     wait_for(collides(r1), "RED's export of the static route's RD and prefix")
     wait_for(source_is(r1, "red"), "RED took the route's RD")
@@ -315,7 +319,7 @@ def test_an_instance_gives_up_the_rd(tgen):
     source again."""
     r1, _ = routers(tgen)
     red_has_the_prefix(r1, False)
-    edit_ok(r1, "replace", SERVICES, keeping_default(r1, services()))
+    edits_ok(r1, keeping_default(r1, services()))
     wait_for(source_is(r1, "default"), "RED gave up the route's RD")
 
 
@@ -323,7 +327,7 @@ def test_cold_start(tgen):
     """write memory with RED at 65001:9 exporting the static route's
     prefix, a restart of r1's daemons: RED is the source."""
     r1, r2 = routers(tgen)
-    edit_ok(r1, "replace", SERVICES, keeping_default(r1, services(red_rd=9)))
+    edits_ok(r1, keeping_default(r1, services(red_rd=9)))
     red_has_the_prefix(r1, True)
     wait_for(collides(r1), "RED's export of the static route's RD and prefix again")
     wait_for(source_is(r1, "red"), "RED took the route's RD again")

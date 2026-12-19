@@ -150,7 +150,7 @@ def base_has(r1, prefix, present=True):
 
 
 def r2_network(r2, prefix, present):
-    """r2's VPN route prefix under BLUE's RD: the network in the l3vpn that
+    """r2's VPN route prefix under BLUE's RD: the network in the vrf entry that
     exports it, configured, or removed (a withdrawal at r1)."""
     origin_network(r2, "origin2", prefix, present)
 

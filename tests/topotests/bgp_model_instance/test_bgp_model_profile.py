@@ -300,7 +300,7 @@ def wait_backoff(router, want):
 
 def test_a_neighbor_default_follows_the_profile(tgen):
     """The connect retry backoff of neighbor-defaults, a leaf the neighbors
-    inherit: unset, the neighbors of the base instance (an l3vpn) and of
+    inherit: unset, the neighbors of the base instance (a vrf entry) and of
     the view follow the profile. Written on the base instance, its
     neighbor keeps it and the view's follows."""
     if tgen.routers_have_failure():

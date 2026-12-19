@@ -16,7 +16,7 @@ interface per name in all VRFs, and the list is keyed by the name alone).
 Topology ifflags/: r1 (AS 65001), r2 (AS 65002, on r1-eth0) and r3 (AS
 65003, on r1-eth1) run bgpd --model, r2 and r3 with IPv4 VPN sessions to
 r1. r3 announces the VPN route 10.3.1.0/24, RD 65003:1, label 3333, from
-its l3vpn origin1. r1 sends it on to r2 with a next hop of its own (eBGP).
+its vrf origin1. r1 sends it on to r2 with a next hop of its own (eBGP).
 
 What shows where:
 - bgpd's flags of an interface: the lines of the classic commands in

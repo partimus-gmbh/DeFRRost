@@ -23,7 +23,7 @@ from lib.topogen import Topogen
 R1 = "192.0.2.1"
 R2 = "192.0.2.2"
 
-# the BGP of l3vpn default, the instance of the default VRF
+# the BGP of vrf default, the instance of the default VRF
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # the top of the model: the views and all-instances, never an instance
 TOP = "/frr-bgp:bgp"
@@ -111,7 +111,7 @@ def backend(router, present=True):
 
 
 def commit(r1, data):
-    "Merge data into r1's BGP of l3vpn default and commit it: it must succeed."
+    "Merge data into r1's BGP of vrf default and commit it: it must succeed."
     edit_ok(r1, "merge", BGP, {MODULE: data})
 
 

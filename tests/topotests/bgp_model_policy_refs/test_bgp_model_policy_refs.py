@@ -156,7 +156,7 @@ def clist(*lows):
 
 
 def binding(family):
-    "The BGP of r1's default l3vpn with r2's IPv4 unicast settings family."
+    "The BGP of r1's vrf default with r2's IPv4 unicast settings family."
     return {
         "frr-vrf:vrf": [
             {

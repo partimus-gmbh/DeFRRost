@@ -412,7 +412,7 @@ def test_advertised_routes_outlast_announcements(tgen):
             }
         )
     )
-    family = data["frr-services:services"]["l3vpn"][0]["frr-bgp:bgp"]["neighbor"][0]
+    family = data["frr-vrf:vrf"][0]["frr-bgp:bgp"]["neighbor"][0]
     family["address-family"]["ipv4-unicast"]["export-route-map"] = "OUT"
     native_edit_ok(r1, "merge", "/", data)
     wait_prefixes(r3, {A, D})

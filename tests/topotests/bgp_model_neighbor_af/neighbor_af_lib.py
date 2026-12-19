@@ -42,7 +42,7 @@ R2 = "192.0.2.2"
 R1_S2 = "198.51.100.1"
 R3 = "198.51.100.3"
 
-# the BGP of l3vpn default, the instance of the default VRF
+# the BGP of vrf default, the instance of the default VRF
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # the top of the model: the views and all-instances, never an instance
 TOP = "/frr-bgp:bgp"
@@ -105,7 +105,7 @@ def backend(router, present=True):
 def put(r1, tree):
     """Replace r1's BGP by tree in one commit: it must succeed. The views
     and all-instances of tree replace those of TOP (none in tree: TOP
-    goes), the rest is the BGP of l3vpn default."""
+    goes), the rest is the BGP of vrf default."""
     base = {key: value for key, value in tree.items() if key not in TOP_NODES}
     top = {key: value for key, value in tree.items() if key in TOP_NODES}
     edits = [("replace", BGP, {MODULE: base})]
@@ -126,7 +126,7 @@ def tree_of(neighbors, groups=None):
 
 
 def merge(router, data):
-    """Merge data, a tree of the BGP of l3vpn default, into router's and
+    """Merge data, a tree of the BGP of vrf default, into router's and
     commit it: it must succeed."""
     edits_ok(router, [("merge", BGP, {MODULE: data})])
 

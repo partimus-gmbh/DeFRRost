@@ -49,7 +49,7 @@ route-leak show and bgpd's state text.
 - Refusals with bgpd running and stopped: an export without an RD,
   two tenants with one RD, two tenants with one manual label,
   leaking in a view. The refusal of a leaking tenant without the BGP of
-  l3vpn default is in test_bgp_model_vpn_export_labels.py, and the unit
+  vrf default is in test_bgp_model_vpn_export_labels.py, and the unit
   program tests/bgpd/test_bgp_model_vpn_rules holds it.
 - Cold start: r2's VPN table, RED's imports and the CEs as before.
 """
@@ -66,7 +66,13 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
-from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    edit_refused,
+    edits_ok,
+    edits_refused,
+)
 from lib.topogen import Topogen, get_topogen
 from tenant_lib import (
     ORIGINS,
@@ -84,6 +90,8 @@ from tenant_lib import (
     write_file,
 )
 from tenant_neighbor_lib import has_route, in_rib, log_length, log_since
+
+VRF = "/frr-vrf:vrf"
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -187,8 +195,8 @@ def services():
         }
         if LEAK[name]:
             bgp["address-family"] = {"ipv4-unicast": {"vpn-leaking": LEAK[name]}}
-        entries.append({"name": name, "vrf": vrf, "frr-bgp:bgp": bgp})
-    return {"frr-services:services": {"l3vpn": entries}}
+        entries.append({"name": name, "linux-vrf": vrf, "frr-bgp:bgp": bgp})
+    return {"frr-vrf:vrf": entries}
 
 
 def commit_leak(r1, **leaks):
@@ -196,7 +204,7 @@ def commit_leak(r1, **leaks):
     one commit, the others as they are: the services replaced whole."""
     for name, vpn in leaks.items():
         LEAK[name] = dict(vpn)
-    edit_ok(r1, "replace", SERVICES, keeping_default(r1, services()))
+    edits_ok(r1, keeping_default(r1, services()))
 
 
 def base_merge(r1, data):
@@ -803,13 +811,11 @@ def refused_commit(r1, root, data, message, unchanged=None):
         tree = services()
         LEAK.clear()
         LEAK.update(saved)
-        edit_refused(
+        edits_refused(
             r1,
-            "replace",
-            SERVICES,
             keeping_default(r1, tree),
             message,
-            SERVICES,
+            [VRF],
             unchanged,
         )
     else:

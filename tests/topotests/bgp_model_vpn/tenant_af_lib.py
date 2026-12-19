@@ -23,7 +23,11 @@ json) and in what bgpd runs with (show bgp state-text).
 
 import os
 
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    vrf_xpath,
+)
 from lib.topogen import Topogen
 
 from tenant_lib import (
@@ -33,7 +37,7 @@ from tenant_lib import (
     blocks,
     established,
     instance_is,
-    l3vpn,
+    vrf_entry,
     linked,
     make_vrf,
     tenant_path,
@@ -120,7 +124,7 @@ def up(tgen):
     edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": INSTANCE})
     wait_for(established(r2, R1), "r2 never reached r1")
     for name, (vrf, asn) in TENANTS.items():
-        edit_ok(r1, "merge", SERVICES, l3vpn(name, vrf, tenant_bgp(name)))
+        edit_ok(r1, "merge", vrf_xpath(name), vrf_entry(name, vrf, tenant_bgp(name)))
         wait_for(
             instance_is(r1, vrf, linked(r1, vrf, **{"as": asn})),
             "%s does not run in %s" % (name, vrf),
@@ -129,7 +133,12 @@ def up(tgen):
 
 def commit_tenant(router, name, families):
     "A merge of families (the address-family container's data) into the BGP of name."
-    edit_ok(router, "merge", SERVICES, l3vpn(name, bgp={"address-family": families}))
+    edit_ok(
+        router,
+        "merge",
+        vrf_xpath(name),
+        vrf_entry(name, bgp={"address-family": families}),
+    )
 
 
 def remove_tenant(router, name, path):

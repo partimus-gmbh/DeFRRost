@@ -7,8 +7,8 @@
 The base BGP instance through the model.
 
 r1 runs bgpd in model mode (bgpd --model): the instance is made and ended
-by a commit of the BGP of l3vpn default
-(/frr-services:services/l3vpn[name='default']/frr-bgp:bgp, the settings of
+by a commit of the BGP of vrf default
+(/frr-vrf:vrf[name='default']/frr-bgp:bgp, the settings of
 all instances at /frr-bgp:bgp), the classic `router bgp` is no command there
 and bgpd writes no BGP text.
 """
@@ -33,7 +33,7 @@ pytestmark = [
     pytest.mark.mgmtd,
 ]
 
-# the BGP of l3vpn default, the instance of the default VRF
+# the BGP of vrf default, the instance of the default VRF
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # the top of the model: the views and all-instances, never an instance
 TOP = "/frr-bgp:bgp"
@@ -135,7 +135,7 @@ def test_another_as_is_refused_while_the_instance_runs(tgen):
         "merge",
         BGP,
         {MODULE: {"autonomous-system": 65002}},
-        "l3vpn default: its BGP runs with AS 65001: remove it before giving it AS 65002",
+        "vrf default: its BGP runs with AS 65001: remove it before giving it AS 65002",
         BGP,
         unchanged=lambda: wait_local_as(r1, 65001) is None,
     )

@@ -7,7 +7,7 @@
 The interface neighbors that mgmtd refuses, with bgpd running and
 with bgpd stopped, from the same code (bgpd/bgp_model_rules.c): an
 interface neighbor of a view (out of scope: a view shares the interfaces of
-the default VRF with l3vpn default), an interface neighbor and a
+the default VRF with vrf default), an interface neighbor and a
 group of one name (bgpd looks both up by it), a leaf bgpd does not
 build yet (by its path), and the rules of every neighbor (remote-as, the
 shutdown message in bytes). Each refused commit leaves running and
@@ -39,7 +39,7 @@ INIT_FAILED = "Initial config of 'bgpd' failed"
 NOT_BUILT = "this setting is not built yet in bgpd, remove it from the configuration"
 VIEW = (
     "a view has no interface neighbors: it shares the interfaces of the default "
-    "VRF with l3vpn default, use a neighbor by its address"
+    "VRF with vrf default, use a neighbor by its address"
 )
 SAME_NAME = (
     "a group has the same name: bgpd finds a neighbor on an interface and a "

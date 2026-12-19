@@ -157,7 +157,7 @@ def prefix_lists(*pairs):
 
 
 def bgp(data):
-    "data as the BGP of r1's default l3vpn."
+    "data as the BGP of r1's vrf default."
     return {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": data}]}
 
 
@@ -655,7 +655,6 @@ def test_rib_route_map(tgen):
     )
 
 
-SERVICES = "/frr-services:services"
 RED = "/frr-vrf:vrf[name='RED']"
 BASE_LEAK = UNICAST + "/vpn-leaking"
 RED_LEAK = RED + "/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking"

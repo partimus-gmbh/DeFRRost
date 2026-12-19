@@ -34,7 +34,12 @@ sys.path.append(os.path.join(CWD, "../bgp_model_instance"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    edit_refused,
+    vrf_xpath,
+)
 from lib.topogen import Topogen
 from tenant_lib import (
     BASE,
@@ -44,7 +49,7 @@ from tenant_lib import (
     backend,
     blocks,
     instance_is,
-    l3vpn,
+    vrf_entry,
     linked,
     make_vrf,
     nested,
@@ -58,7 +63,7 @@ from test_bgp_model_instance import CHOICES, NUMBERS, ONOFF, SHARED
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 RED = "vrf red"
-WAIT_ABOVE = "l3vpn RED: %Failed: update-delay less than the establish-wait!"
+WAIT_ABOVE = "vrf RED: %Failed: update-delay less than the establish-wait!"
 
 
 @pytest.fixture(scope="module")
@@ -87,7 +92,7 @@ def base_lines(router):
 
 def commit_red(router, data):
     "A merge of data into RED's BGP."
-    edit_ok(router, "merge", SERVICES, l3vpn("RED", bgp=data))
+    edit_ok(router, "merge", vrf_xpath("RED"), vrf_entry("RED", bgp=data))
 
 
 def remove_red(router, path):
@@ -101,7 +106,12 @@ def test_the_tenant_runs(tgen):
     config_loads_ok(r1)
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
     edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": {"autonomous-system": 65001}})
-    edit_ok(r1, "merge", SERVICES, l3vpn("RED", "red", {"autonomous-system": 65010}))
+    edit_ok(
+        r1,
+        "merge",
+        vrf_xpath("RED"),
+        vrf_entry("RED", "red", {"autonomous-system": 65010}),
+    )
     wait_for(
         instance_is(r1, "red", linked(r1, "red", **{"as": 65010})),
         "RED does not run in red",
@@ -244,8 +254,8 @@ def test_a_wait_of_the_tenant_against_the_delay_of_all_instances(tgen):
     edit_refused(
         r1,
         "merge",
-        SERVICES,
-        l3vpn("RED", bgp={"update-delay": {"establish-wait": 20}}),
+        vrf_xpath("RED"),
+        vrf_entry("RED", bgp={"update-delay": {"establish-wait": 20}}),
         WAIT_ABOVE,
         SERVICES,
         unchanged=lambda: red_lines(r1) == before,

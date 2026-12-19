@@ -4,7 +4,7 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-Static EVPN IP prefix routes (RT-5) of l3vpn default: the rd lists of
+Static EVPN IP prefix routes (RT-5) of vrf default: the rd lists of
 address-family/l2vpn-evpn/network. r1 originates them, r3 receives them
 in L2VPN EVPN over its IPv4 session, r2 over its IPv6 session.
 

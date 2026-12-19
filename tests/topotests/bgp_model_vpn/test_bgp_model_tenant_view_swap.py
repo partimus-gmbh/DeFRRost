@@ -36,7 +36,14 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused, vtysh_lines, vtysh_ok
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    edit_refused,
+    vrf_xpath,
+    vtysh_lines,
+    vtysh_ok,
+)
 from lib.topogen import Topogen
 from tenant_lib import (
     BGP,
@@ -48,7 +55,7 @@ from tenant_lib import (
     blocks,
     cold_start,
     instance_is,
-    l3vpn,
+    vrf_entry,
     restart_bgpd,
     vrfs,
     wait_for,
@@ -56,10 +63,10 @@ from tenant_lib import (
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-L3VPN = SERVICES + "/l3vpn[name='%s']"
+L3VPN = "/frr-vrf:vrf[name='%s']"
 VIEW = TOP + "/view[name='%s']"
 # the error-message of the view's name in yang/frr-bgp.yang
-NO_VIEW_NAME = "The name of an l3vpn or of its VRF is no view name."
+NO_VIEW_NAME = "The name of a vrf or of its Linux VRF is no view name."
 
 
 @pytest.fixture(scope="module")
@@ -151,7 +158,12 @@ def test_the_tenant_waits_unlinked(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "merge", SERVICES, l3vpn("OLD", "blue", {"autonomous-system": 65010}))
+    edit_ok(
+        r1,
+        "merge",
+        vrf_xpath("OLD"),
+        vrf_entry("OLD", "blue", {"autonomous-system": 65010}),
+    )
     wait_for(
         instance_is(r1, "blue", {"as": 65010, "vrfId": UNLINKED}),
         "the tenant OLD waits for blue",
@@ -198,7 +210,11 @@ def test_a_view_becomes_a_tenant_in_one_commit(tgen):
         r1,
         [
             ("remove", VIEW % "blue", None),
-            ("merge", SERVICES, l3vpn("NEW", "blue", {"autonomous-system": 65020})),
+            (
+                "merge",
+                vrf_xpath("NEW"),
+                vrf_entry("NEW", "blue", {"autonomous-system": 65020}),
+            ),
         ],
     )
     wait_for(no_view(r1, "blue"), "the view blue stayed")
@@ -217,7 +233,7 @@ def test_a_tenant_moves_and_a_view_takes_its_old_vrf(tgen):
     one_commit(
         r1,
         [
-            ("merge", SERVICES, l3vpn("NEW", "green")),
+            ("merge", vrf_xpath("NEW"), vrf_entry("NEW", "green")),
             ("merge", TOP, view_as("blue", 65030)),
         ],
     )

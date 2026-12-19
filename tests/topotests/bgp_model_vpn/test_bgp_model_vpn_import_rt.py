@@ -41,7 +41,11 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    edits_ok,
+)
 from lib.topogen import Topogen
 from tenant_lib import (
     ORIGINS,
@@ -336,7 +340,7 @@ def test_the_configuration_loads(tgen):
 def test_the_instances_come_up(tgen):
     r1, r2, r3, r4 = routers(tgen)
     edit_ok(r1, "replace", BGP, {MODULE: INSTANCE})
-    edit_ok(r1, "replace", SERVICES, keeping_default(r1, services()))
+    edits_ok(r1, keeping_default(r1, services()))
     wait_for(established(r2, R1), "r2 never reached r1", count=90)
     wait_for(established(r3, "10.0.3.1"), "r3 never reached RED", count=90)
     wait_for(established(r3, R1_RED6), "r3 never reached RED in IPv6", count=90)

@@ -4,7 +4,7 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-Dynamic neighbors of the model in l3vpn default, seen at r2 and r3
+Dynamic neighbors of the model in vrf default, seen at r2 and r3
 (bgpd --model), r1 configured through mgmtd only (dynamic_lib.py):
 
 - acceptance with each kind of remote-as of the group (a number, external,

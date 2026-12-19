@@ -27,13 +27,16 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 from lib.topogen import Topogen
 from tenant_lib import (
     BGP,
     SERVICES,
     delete_vrf,
-    l3vpn,
+    vrf_entry,
     make_vrf,
     neighbor,
     session,
@@ -83,7 +86,7 @@ def red(**leaves):
 
 def commit_red(r1, **leaves):
     "Merge leaves into the BGP of RED (on the VRF red) and commit."
-    edit_ok(r1, "merge", SERVICES, l3vpn("RED", "red", red(**leaves)))
+    edit_ok(r1, "merge", vrf_xpath("RED"), vrf_entry("RED", "red", red(**leaves)))
 
 
 def commit_base(r1):

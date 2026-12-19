@@ -25,7 +25,7 @@ from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-# The instance of the default VRF: the BGP of l3vpn default.
+# The instance of the default VRF: the BGP of vrf default.
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
 
