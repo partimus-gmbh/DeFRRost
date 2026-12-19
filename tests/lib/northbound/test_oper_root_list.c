@@ -18,6 +18,12 @@
  *   list read as a whole.
  * - An empty list and a list marked as answered by another process: no
  *   entry and no error.
+ * - The list and the peers of an entry with lookup_next, read slowly, so
+ *   that the read yields inside an entry's peers, while the entry deletes
+ *   itself or is replaced by another object with its keys, with entries
+ *   after it and without: the entry's read ends without its data, the read
+ *   of the list goes on after its keys. The same for the entry alone: the
+ *   read finds nothing.
  *
  * Each table in a process of its own: a process loads its modules once.
  *
@@ -80,6 +86,8 @@ struct fpeer {
 struct fvrf {
 	const char *name;
 	bool present;
+	/* another object with the name of the entry before it, absent at first */
+	bool twin;
 	struct fpeer peers[2];
 };
 
@@ -88,6 +96,7 @@ static struct fvrf vrfs[] = {
 	{ "aqua" },
 	{ "blue", .peers = { { "10.0.0.1", true } } },
 	{ "green", .peers = { { "10.0.1.1", true }, { "10.0.1.2", false } } },
+	{ "green", .twin = true, .peers = { { "10.0.1.1", true }, { "10.0.1.2", false } } },
 	{ "orange" },
 	{ "red", .peers = { { "10.0.2.1", false } } },
 	{ "yellow" },
@@ -99,8 +108,8 @@ static void vrfs_reset(void)
 	for (size_t i = 0; i < array_size(vrfs); i++) {
 		const char *n = vrfs[i].name;
 
-		vrfs[i].present = !strcmp(n, "blue") || !strcmp(n, "green") || !strcmp(n, "red") ||
-				  !strcmp(n, "yellow");
+		vrfs[i].present = !vrfs[i].twin && (!strcmp(n, "blue") || !strcmp(n, "green") ||
+						    !strcmp(n, "red") || !strcmp(n, "yellow"));
 	}
 }
 
@@ -122,8 +131,10 @@ static void vrf_set(const char *name, bool present)
 /* What the read of one entry changes in the list, once. */
 static struct {
 	const char *at;
-	const char *del[2];
+	const char *del[3];
 	const char *ins[2];
+	/* this entry becomes its twin: another object with the same name */
+	const char *replace;
 } change;
 
 /* Make the read yield between entries. */
@@ -165,19 +176,19 @@ static const void *vrf_lookup_next(struct nb_cb_lookup_entry_args *args)
 	return NULL;
 }
 
-static enum nb_error vrf_oper_get(const struct nb_node *nb_node, const void *list_entry,
-				  struct lyd_node *parent)
+/* The read of entry v reads a node of its own: the change, slowly. */
+static void entry_read(const struct fvrf *v)
 {
-	const struct fvrf *v = list_entry;
-	char value[64];
-
 	if (change.at && !strcmp(change.at, v->name)) {
-		for (int i = 0; i < 2; i++) {
+		for (size_t i = 0; i < array_size(change.del); i++)
 			if (change.del[i])
 				vrf_set(change.del[i], false);
+		for (size_t i = 0; i < array_size(change.ins); i++)
 			if (change.ins[i])
 				vrf_set(change.ins[i], true);
-		}
+		for (size_t i = 0; change.replace && i < array_size(vrfs); i++)
+			if (!strcmp(vrfs[i].name, change.replace))
+				vrfs[i].present = vrfs[i].twin;
 		change.at = NULL;
 	}
 	if (slow) {
@@ -188,6 +199,15 @@ static enum nb_error vrf_oper_get(const struct nb_node *nb_node, const void *lis
 		while (monotime_since(&start, NULL) < 60 * 1000)
 			;
 	}
+}
+
+static enum nb_error vrf_oper_get(const struct nb_node *nb_node, const void *list_entry,
+				  struct lyd_node *parent)
+{
+	const struct fvrf *v = list_entry;
+	char value[64];
+
+	entry_read(v);
 	if (failing && !strcmp(failing, v->name))
 		return NB_ERR;
 	snprintfrr(value, sizeof(value), "vrf-%s", v->name);
@@ -204,6 +224,16 @@ static const void *peer_get_next(struct nb_cb_get_next_args *args)
 
 	if (i < array_size(v->peers) && v->peers[i].addr)
 		return &v->peers[i];
+	return NULL;
+}
+
+static const void *peer_lookup_next(struct nb_cb_lookup_entry_args *args)
+{
+	const struct fvrf *v = args->parent_list_entry;
+
+	for (size_t i = 0; i < array_size(v->peers); i++)
+		if (v->peers[i].addr && strcmp(v->peers[i].addr, args->keys->key[0]) > 0)
+			return &v->peers[i];
 	return NULL;
 }
 
@@ -230,6 +260,9 @@ static struct yang_data *peer_up_get_elem(struct nb_cb_get_elem_args *args)
 {
 	const struct fpeer *p = args->list_entry;
 
+	for (size_t i = 0; i < array_size(vrfs); i++)
+		if (p >= vrfs[i].peers && p < vrfs[i].peers + array_size(vrfs[i].peers))
+			entry_read(&vrfs[i]);
 	return yang_data_new_bool(args->xpath, p->up);
 }
 
@@ -285,6 +318,25 @@ static const struct frr_yang_module_info without_lookup_next = {
 			   .get_next = vrf_get_next, .get_keys = vrf_get_keys,
 			   .lookup_entry = vrf_lookup_entry } },
 		VRF_STATE_NODES,
+		{ .xpath = NULL },
+	},
+};
+
+/* The list and its peers with lookup_next: the read yields inside an entry. */
+static const struct frr_yang_module_info nested_lookup_next = {
+	.name = "frr-test-orl",
+	.nodes = {
+		{ .xpath = VRF,
+		  .cbs = { .flags = F_NB_CB_FINISH_OBJECT, .apply_finish = finish,
+			   .get_next = vrf_get_next, .get_keys = vrf_get_keys,
+			   .lookup_entry = vrf_lookup_entry, .lookup_next = vrf_lookup_next } },
+		{ .xpath = VRF "/oper-vrf", .cbs = { .get = vrf_oper_get } },
+		{ .xpath = VRF "/peer",
+		  .cbs = { .get_next = peer_get_next, .get_keys = peer_get_keys,
+			   .lookup_entry = peer_lookup_entry, .lookup_next = peer_lookup_next } },
+		{ .xpath = VRF "/peer/up", .cbs = { .get_elem = peer_up_get_elem } },
+		{ .xpath = "/frr-test-orl:box/v", .cbs = { .get_elem = box_v_get_elem } },
+		{ .xpath = "/frr-test-orl:broken/w", .cbs = { .get = broken_w_get } },
 		{ .xpath = NULL },
 	},
 };
@@ -406,6 +458,56 @@ static void cases_without_lookup_next(void)
 	read_state("green deletes itself", VRF);
 }
 
+/*
+ * green's oper-vrf is read before its peers, slowly: the read yields between
+ * green's two peers, after the change. green's read ends there, the read of
+ * the list goes on from green's keys.
+ */
+static void cases_nested_lookup_next(void)
+{
+	slow = true;
+	read_state("slow, the read yields inside green's peers", VRF);
+
+	slow = true;
+	change.at = "green";
+	change.del[0] = "green";
+	read_state("slow, green deletes itself before its peers", VRF);
+
+	slow = true;
+	change.at = "green";
+	change.replace = "green";
+	read_state("slow, green is replaced by another object before its peers", VRF);
+
+	slow = true;
+	change.at = "green";
+	change.del[0] = "green";
+	change.del[1] = "red";
+	change.del[2] = "yellow";
+	read_state("slow, green deletes itself and every entry after it", VRF);
+
+	slow = true;
+	change.at = "green";
+	change.replace = "green";
+	change.del[0] = "red";
+	change.del[1] = "yellow";
+	read_state("slow, green is replaced and every entry after it deleted", VRF);
+
+	slow = true;
+	change.at = "green";
+	change.del[0] = "green";
+	read_state("slow, a list below every entry, green deletes itself", VRF "/peer");
+
+	slow = true;
+	change.at = "green";
+	change.del[0] = "green";
+	read_state("slow, green alone, green deletes itself", VRF "[name='green']");
+
+	slow = true;
+	change.at = "green";
+	change.replace = "green";
+	read_state("slow, green alone, green is replaced", VRF "[name='green']");
+}
+
 static void cases_elsewhere(void)
 {
 	read_state("every entry", VRF);
@@ -460,6 +562,8 @@ int main(int argc, char **argv)
 	in_child("the list with lookup_next", &with_lookup_next, cases_with_lookup_next);
 	in_child("the list without lookup_next", &without_lookup_next, cases_without_lookup_next);
 	in_child("the list answered elsewhere", &elsewhere, cases_elsewhere);
+	in_child("the list and its peers with lookup_next", &nested_lookup_next,
+		 cases_nested_lookup_next);
 	printf("end.\n");
 	return 0;
 }

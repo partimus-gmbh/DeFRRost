@@ -88,4 +88,38 @@
    {"frr-test-orl:broken":{"w":"whole"},"frr-test-orl:box":{"v":"boxed"}}
    yielded: no
 
+== the list and its peers with lookup_next
+-- slow, the read yields inside green's peers: /frr-test-orl:vrf
+   result: ok
+   {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"green","oper-vrf":"vrf-green","peer":[{"addr":"10.0.1.1","up":true},{"addr":"10.0.1.2","up":false}]},{"name":"red","oper-vrf":"vrf-red","peer":[{"addr":"10.0.2.1","up":false}]},{"name":"yellow","oper-vrf":"vrf-yellow"}]}
+   yielded: yes
+-- slow, green deletes itself before its peers: /frr-test-orl:vrf
+   result: ok
+   {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"red","oper-vrf":"vrf-red","peer":[{"addr":"10.0.2.1","up":false}]},{"name":"yellow","oper-vrf":"vrf-yellow"}]}
+   yielded: yes
+-- slow, green is replaced by another object before its peers: /frr-test-orl:vrf
+   result: ok
+   {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"red","oper-vrf":"vrf-red","peer":[{"addr":"10.0.2.1","up":false}]},{"name":"yellow","oper-vrf":"vrf-yellow"}]}
+   yielded: yes
+-- slow, green deletes itself and every entry after it: /frr-test-orl:vrf
+   result: ok
+   {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]}]}
+   yielded: yes
+-- slow, green is replaced and every entry after it deleted: /frr-test-orl:vrf
+   result: ok
+   {"frr-test-orl:vrf":[{"name":"blue","oper-vrf":"vrf-blue","peer":[{"addr":"10.0.0.1","up":true}]}]}
+   yielded: yes
+-- slow, a list below every entry, green deletes itself: /frr-test-orl:vrf/peer
+   result: ok
+   {"frr-test-orl:vrf":[{"name":"blue","peer":[{"addr":"10.0.0.1","up":true}]},{"name":"red","peer":[{"addr":"10.0.2.1","up":false}]}]}
+   yielded: yes
+-- slow, green alone, green deletes itself: /frr-test-orl:vrf[name='green']
+   result: element not found
+   no data
+   yielded: yes
+-- slow, green alone, green is replaced: /frr-test-orl:vrf[name='green']
+   result: element not found
+   no data
+   yielded: yes
+
 end.
