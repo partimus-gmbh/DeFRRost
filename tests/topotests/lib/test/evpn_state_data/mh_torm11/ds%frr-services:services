@@ -1,0 +1,1 @@
+{"frr-services:services":{"domain":[{"name":"dc","transport":{"vxlan":{}},"underlay-vrf":"default"}],"vpls":[{"name":"bd1000","domain":[{"name":"dc","evpn":{"vni":1000}}]}]}}
