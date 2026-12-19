@@ -26,6 +26,7 @@ from lib.test.evpn_state_fake import Router
 BD = ("dc", "vpls", "bd100")
 TENANT = ("dc", "vrf", "vrf-blue")
 DOMAIN = ("dc", "domain", "dc")
+EDGE_DOMAIN = DOMAIN
 G_MAC = "1a:2b:3c:4d:5e:05"
 G_IP = "10.20.0.5"
 R2 = "10.100.0.2"
@@ -287,3 +288,143 @@ def test_the_intent_names_each_instance_and_tenant():
     assert intent.vrf_instance("default") == ("dc", "domain", "dc")
     assert intent.vrf_instance("t") == ("dc", "vrf", "t")
     assert intent.vrf_instance("other") is None
+
+
+# leaf1 of bgp_evpn_irb_edge: one VXLAN device in external mode, vxlan0, for
+# VNI 100 on VLAN 100, VNI 200 on VLAN 200 and L3VNI 4000 on VLAN 4000
+EDGE = "edge_leaf1"
+EDGE_BD100 = ("dc", "vpls", "bd100")
+EDGE_BD200 = ("dc", "vpls", "bd200")
+EDGE_T10 = ("dc", "vrf", "T10")
+LEAF2 = "10.30.30.30"
+LEAF2_RMAC = "02:be:ef:00:02:a0"
+# leaf2's own MAC in VNI 100, a remote sticky MAC on leaf1
+LEAF2_MAC100 = "02:be:ef:00:02:64"
+TUNNELS = "bridge -j vlan tunnelshow"
+LINKS = "ip -j -d link show"
+
+
+def test_a_single_vxlan_device_has_one_instance_per_vni():
+    "The VLAN to VNI map of vxlan0 names each instance, its VLAN and its SVI."
+    state = _read(EDGE)
+    instances = state[KERNEL]["instances"]
+    assert set(instances) == {EDGE_BD100, EDGE_BD200, EDGE_T10}
+    for key, vni, svi in (
+        (EDGE_BD100, 100, "vlan100"),
+        (EDGE_BD200, 200, "vlan200"),
+        (EDGE_T10, 4000, "vlan4000"),
+    ):
+        assert instances[key]["vxlan"] == "vxlan0"
+        assert instances[key]["vni"] == vni
+        assert instances[key]["vlan"] == vni
+        assert instances[key]["svi"] == svi
+        assert instances[key]["vrf"] == "t10"
+        assert instances[key]["bridge"] == "bridge"
+    assert set(state[ZEBRA]["instances"]) == set(instances)
+
+
+def test_rows_of_a_single_vxlan_device_go_to_the_instance_of_their_vni():
+    """A row of vxlan0 to a VTEP carries its VNI (src_vni), a row of the
+    bridge its VLAN: each lands in the instance the VNI or VLAN names."""
+    state = _read(EDGE)
+    instances = state[KERNEL]["instances"]
+    entries = state[KERNEL]["entries"]
+    seen = set()
+    for (key, kind, _), entry in entries.items():
+        if kind not in (MAC, RMAC, VTEP):
+            continue
+        rows = entry["value"]["rows"] if kind != VTEP else [entry["value"]]
+        for row in rows:
+            if "src_vni" in row:
+                assert row["src_vni"] == instances[key]["vni"], (key, row)
+                seen.add((key, "vni"))
+            if "vlan" in row:
+                assert row["vlan"] == instances[key]["vlan"], (key, row)
+                seen.add((key, "vlan"))
+    assert seen == {(k, w) for k in instances for w in ("vni", "vlan")}
+    assert (EDGE_BD100, VTEP, LEAF2) in entries
+    assert (EDGE_BD200, VTEP, LEAF2) in entries
+    assert (EDGE_T10, VTEP, LEAF2) not in entries
+    assert entries[(EDGE_T10, RMAC, LEAF2_RMAC)]["owners"] == ("zebra",)
+    rows = entries[(EDGE_BD100, MAC, LEAF2_MAC100)]["value"]["rows"]
+    assert {"dst": LEAF2, "src_vni": 100} in [
+        {k: row[k] for k in ("dst", "src_vni") if k in row} for row in rows
+    ]
+
+
+def test_rows_of_no_vni_are_not_read():
+    "A row of VLAN 1, or without a VLAN, on a VLAN-aware bridge is no instance's."
+    entries = _read(EDGE)[KERNEL]["entries"]
+    for (key, kind, _), entry in entries.items():
+        if kind in (MAC, RMAC):
+            for row in entry["value"]["rows"]:
+                assert "vlan" in row or "src_vni" in row, (key, row)
+                assert row.get("vlan") != 1, (key, row)
+
+
+def test_next_hops_of_a_single_vxlan_device_belong_to_the_domain():
+    """zebra keeps one next-hop neighbor per VTEP on vxlan0 for all its L3
+    instances: the domain's, in zebra and in the kernel."""
+    state = _read(EDGE)
+    for name in (ZEBRA, KERNEL):
+        entry = state[name]["entries"][(EDGE_DOMAIN, NH, LEAF2)]
+        assert entry["value"].get("routerMac", entry["value"].get("lladdr")) == (
+            LEAF2_RMAC
+        ), name
+    assert state[KERNEL]["entries"][(EDGE_DOMAIN, NH, LEAF2)]["owners"] == ("zebra",)
+    assert state[KERNEL]["entries"][(EDGE_T10, NH, LEAF2)]["owners"] == ("zebra",)
+
+
+def test_zebra_and_the_kernel_agree_on_a_single_vxlan_device():
+    "Every entry zebra installed on leaf1 is in its kernel and back."
+    # pylint: disable=import-outside-toplevel
+    from lib import evpn_oracle
+
+    assert evpn_oracle.desired_actual(_read(EDGE)) == []
+
+
+def test_a_vni_on_two_vlans_fails():
+    "vxlan0 maps VNI 100 to a second VLAN: two places for one instance."
+
+    def second(doc):
+        doc[0]["tunnels"].append({"vlan": 300, "tunid": 100})
+        return doc
+
+    router = Router(EDGE)
+    router.edit(TUNNELS, second)
+    with pytest.raises(evpn_state.InventoryError, match="bd100"):
+        evpn_state.read(router)
+
+
+def test_a_vlan_range_of_the_map_names_each_vni():
+    "A range of the VLAN to VNI map (vlanEnd, tunidEnd) maps VLAN by VLAN."
+    # pylint: disable=import-outside-toplevel
+    from lib import evpn_state_kernel
+
+    tunnels = [
+        {
+            "ifname": "vxlan0",
+            "tunnels": [{"vlan": 100, "vlanEnd": 102, "tunid": 500, "tunidEnd": 502}],
+        },
+        {"ifname": "other", "tunnels": [{"vlan": 7, "tunid": 7}]},
+    ]
+    assert evpn_state_kernel.tunnels(tunnels, "vxlan0") == {
+        100: 500,
+        101: 501,
+        102: 502,
+    }
+
+
+def test_a_vxlan_device_in_vni_filter_mode_fails():
+    "A device that maps VNIs through its VNI filter is not read: named."
+
+    def vnifilter(links):
+        for link in links:
+            if link["ifname"] == "vxlan0":
+                link["linkinfo"]["info_data"]["vnifilter"] = True
+        return links
+
+    router = Router(EDGE)
+    router.edit(LINKS, vnifilter)
+    with pytest.raises(evpn_state.InventoryError, match="vxlan0.*VNI filter"):
+        evpn_state.read(router)

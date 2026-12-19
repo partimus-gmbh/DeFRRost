@@ -11,7 +11,11 @@ command, its spaces written "_" and its slashes "%").
 The recordings: irb_r3 and irb_r3_restarted are r3 of the suite
 bgp_evpn_overlay_index_gateway_irb after its gateway tests, before and
 after a restart of zebra and bgpd. mh_torm11 is torm11 of bgp_evpn_mh after
-its ES and MAC tests.
+its ES and MAC tests. edge_leaf1 is leaf1 of bgp_evpn_irb_edge after its
+symmetric hosts tests: one VXLAN device in external mode for all VNIs.
+The three routers with a VXLAN device per VNI were recorded before the
+reader asked "show evpn next-hops svd json": their file of it holds the
+answer of a router without a single VXLAN device, "{}".
 """
 
 import json
