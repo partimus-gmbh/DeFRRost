@@ -9,6 +9,9 @@
  *   another module augments into a path: each needs its target's path.
  * - A leafref with require-instance false, one to a node of the same
  *   path, and one in state data: none needs anything.
+ * - A must and a when: each needs every node its expression reads, a
+ *   list or container above a path excepted, whose entries mgmtd sends
+ *   with the path.
  * - A path below a top-level node holds what is below it and the keys of
  *   the list entries above it, which mgmtd sends with it, and nothing else
  *   beside it. A path of a module the process does not load holds
@@ -60,6 +63,14 @@ static const char module_a[] =
 	"    container st {\n"
 	"      config false;\n"
 	"      leaf s { type leafref { path \"/c:c/c:x\"; } }\n"
+	"    }\n"
+	"    leaf checked {\n"
+	"      type string;\n"
+	"      must \"../own = /b:b/b:item[b:name = current()]/b:label\";\n"
+	"    }\n"
+	"    container guarded {\n"
+	"      when \"/c:c/c:x = 'on'\";\n"
+	"      leaf g2 { type string; }\n"
 	"    }\n"
 	"  }\n"
 	"}\n";
