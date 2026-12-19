@@ -27,7 +27,9 @@ The rules, on one document:
    ipv4-vpn or ipv6-vpn (instance, neighbor, group, interface neighbor,
    neighbor defaults) or a session's domain, or a domain names the entry
    as its underlay. tenant where the entry has an l3vpn block, a vpls
-   names it, or a unicast family leaks to or from the VPN table. Both:
+   names it, or a unicast family leaks with the VPN table (a switch on,
+   a route target, the RD, the label or the next hop of its vpn-leaking
+   container written). Both:
    shared. Neither: plain, the default, not written.
 7. A vpls name of two tenants gets the tenant's name as a prefix, with a
    note.
@@ -53,6 +55,14 @@ STATIC = "frr-static:static-routes"
 UNDERLAY_FAMILIES = ("l2vpn-evpn", "ipv4-vpn", "ipv6-vpn")
 LEAKING_FAMILIES = ("ipv4-unicast", "ipv6-unicast")
 SESSION_LISTS = ("neighbor", "group", "interface-neighbor")
+# of a vpn-leaking container, beside its two switches
+LEAKING_RT_SETS = ("import-route-target", "export-route-target")
+LEAKING_NODES = (
+    "export-label",
+    "export-next-hop",
+    "export-label-allocation",
+    "export-route-distinguisher",
+)
 
 # modules whose identities a module's defaults name, so yanglint must
 # implement them too
@@ -123,10 +133,18 @@ def _session_domain(bgp):
 
 
 def _leaks_vpn(bgp):
+    """Whether a vpn-leaking container leaks with the VPN table as bgpd's
+    type rule reads it (vpn_leaking_node() with the export side): a switch
+    written true, a route target set that holds one, or one of the nodes
+    of LEAKING_NODES written."""
     afs = bgp.get("address-family") or {}
     for fam in LEAKING_FAMILIES:
         vl = (afs.get(fam) or {}).get("vpn-leaking") or {}
         if vl.get("export-to-vpn") is True or vl.get("import-from-vpn") is True:
+            return True
+        if any(_written(vl.get(rt)) for rt in LEAKING_RT_SETS):
+            return True
+        if any(_written(vl.get(n)) for n in LEAKING_NODES):
             return True
     return False
 
