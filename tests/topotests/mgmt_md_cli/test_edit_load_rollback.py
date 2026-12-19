@@ -243,11 +243,13 @@ def default_refused(what, path=ADMIN):
 
 def admin_json(tag):
     """frr-services with the domain dc whose VXLAN admin-state is set to a
-    value other than its schema default, marked as a default with tag."""
+    value other than its schema default, marked as a default with tag. Its
+    underlay is the vrf entry default (underlay())."""
     vxlan = {"admin-state": "disable"}
     if tag:
         vxlan["@admin-state"] = DEFAULT_TAG
-    return {MODULE: {"domain": [{"name": "dc", "transport": {"vxlan": vxlan}}]}}
+    domain = {"name": "dc", "transport": {"vxlan": vxlan}, "underlay-vrf": "default"}
+    return {MODULE: {"domain": [domain]}}
 
 
 def admin_xml(tag):
@@ -255,9 +257,14 @@ def admin_xml(tag):
     return (
         '<services xmlns="http://frrouting.org/yang/services"><domain>'
         "<name>dc</name><transport><vxlan><admin-state%s>disable</admin-state>"
-        "</vxlan></transport></domain></services>"
+        "</vxlan></transport><underlay-vrf>default</underlay-vrf></domain></services>"
         % (" " + XML_TAGS[tag] if tag else "")
     )
+
+
+def underlay(node):
+    "The vrf entry default is of type underlay, as the domain dc needs it."
+    commit_lines(node, ['/configure vrf "default" type underlay'])
 
 
 def admin_of(node, name="running"):
@@ -290,6 +297,7 @@ def test_edit_default_annotation(tgen, fmt, tag):
     assert "domain" not in services(r1)
     assert services(r1, "candidate") == before
 
+    underlay(r1)
     commit_lines(r1, ["edit merge %s %s %s" % (ROOT, fmt, admin_data(fmt, None))])
     assert admin_of(r1) == "disable"
     assert names(r1) == ["A"]
@@ -311,6 +319,7 @@ def test_native_edit_default_annotation(tgen, fmt, tag):
     assert "domain" not in services(r1)
 
     data = admin_json(None) if fmt == "json" else admin_xml(None)
+    underlay(r1)
     native_edit_ok(r1, "merge", ROOT, data, fmt=fmt)
     assert admin_of(r1) == "disable"
     assert names(r1) == ["A"]

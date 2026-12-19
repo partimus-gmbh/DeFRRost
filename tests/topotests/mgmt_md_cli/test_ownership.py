@@ -88,8 +88,13 @@ def skip_on_failure(tgen):
 
 
 def vpls(name):
-    "The MD-CLI line that adds the bridge domain name."
-    return '/configure services vpls "%s"' % name
+    """The MD-CLI line that adds the bridge domain name: an edit, which
+    stays at the root, where quit-config works. A path line that ends at a
+    list entry moves into the entry."""
+    data = {"frr-services:services": {"vpls": [{"name": name}]}}
+    return "edit merge /frr-services:services " + json.dumps(
+        data, separators=(",", ":")
+    )
 
 
 def contents(name, xpath):
