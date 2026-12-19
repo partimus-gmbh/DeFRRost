@@ -980,7 +980,7 @@ const struct frr_yang_module_info frr_vrf_info = {
 		{
 			.xpath = "/frr-vrf:vrf",
 			.cbs = {
-				.flags = F_NB_CB_FINISH_OBJECT,
+				.flags = F_NB_CB_FINISH_OBJECT | F_NB_CB_STATE_ELSEWHERE,
 				.apply_finish = vrf_model_apply_none,
 			},
 		},
