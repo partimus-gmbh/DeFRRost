@@ -829,7 +829,7 @@ int vrf_sockunion_socket(const union sockunion *su, vrf_id_t vrf_id,
 /*
  * XPath: /frr-vrf:lib/vrf
  */
-static int lib_vrf_create(struct nb_cb_create_args *args)
+int lib_vrf_create(struct nb_cb_create_args *args)
 {
 	const char *vrfname;
 	struct vrf *vrfp;
@@ -847,7 +847,7 @@ static int lib_vrf_create(struct nb_cb_create_args *args)
 	return NB_OK;
 }
 
-static int lib_vrf_destroy(struct nb_cb_destroy_args *args)
+int lib_vrf_destroy(struct nb_cb_destroy_args *args)
 {
 	struct vrf *vrfp;
 
@@ -872,8 +872,7 @@ static int lib_vrf_destroy(struct nb_cb_destroy_args *args)
 	return NB_OK;
 }
 
-static void lib_vrf_cli_write(struct vty *vty, const struct lyd_node *dnode,
-			      bool show_defaults)
+void lib_vrf_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults)
 {
 	const char *name = yang_dnode_get_string(dnode, "name");
 
@@ -883,7 +882,7 @@ static void lib_vrf_cli_write(struct vty *vty, const struct lyd_node *dnode,
 	}
 }
 
-static void lib_vrf_cli_write_end(struct vty *vty, const struct lyd_node *dnode)
+void lib_vrf_cli_write_end(struct vty *vty, const struct lyd_node *dnode)
 {
 	const char *name = yang_dnode_get_string(dnode, "name");
 
@@ -891,7 +890,7 @@ static void lib_vrf_cli_write_end(struct vty *vty, const struct lyd_node *dnode)
 		vty_out(vty, "exit-vrf\n");
 }
 
-static const void *lib_vrf_get_next(struct nb_cb_get_next_args *args)
+const void *lib_vrf_get_next(struct nb_cb_get_next_args *args)
 {
 	struct vrf *vrfp = (struct vrf *)args->list_entry;
 
@@ -904,7 +903,7 @@ static const void *lib_vrf_get_next(struct nb_cb_get_next_args *args)
 	return vrfp;
 }
 
-static int lib_vrf_get_keys(struct nb_cb_get_keys_args *args)
+int lib_vrf_get_keys(struct nb_cb_get_keys_args *args)
 {
 	struct vrf *vrfp = (struct vrf *)args->list_entry;
 
@@ -914,7 +913,7 @@ static int lib_vrf_get_keys(struct nb_cb_get_keys_args *args)
 	return NB_OK;
 }
 
-static const void *lib_vrf_lookup_entry(struct nb_cb_lookup_entry_args *args)
+const void *lib_vrf_lookup_entry(struct nb_cb_lookup_entry_args *args)
 {
 	const char *vrfname = args->keys->key[0];
 
@@ -923,7 +922,7 @@ static const void *lib_vrf_lookup_entry(struct nb_cb_lookup_entry_args *args)
 	return vrf;
 }
 
-static const void *lib_vrf_lookup_next(struct nb_cb_lookup_entry_args *args)
+const void *lib_vrf_lookup_next(struct nb_cb_lookup_entry_args *args)
 {
 	const char *vrfname = args->keys->key[0];
 	struct vrf vrfkey, *vrf;
@@ -941,8 +940,7 @@ static const void *lib_vrf_lookup_next(struct nb_cb_lookup_entry_args *args)
 /*
  * XPath: /frr-vrf:lib/vrf/state/id
  */
-static struct yang_data *
-lib_vrf_state_id_get_elem(struct nb_cb_get_elem_args *args)
+struct yang_data *lib_vrf_state_id_get_elem(struct nb_cb_get_elem_args *args)
 {
 	struct vrf *vrfp = (struct vrf *)args->list_entry;
 
@@ -952,8 +950,7 @@ lib_vrf_state_id_get_elem(struct nb_cb_get_elem_args *args)
 /*
  * XPath: /frr-vrf:lib/vrf/state/active
  */
-static struct yang_data *
-lib_vrf_state_active_get_elem(struct nb_cb_get_elem_args *args)
+struct yang_data *lib_vrf_state_active_get_elem(struct nb_cb_get_elem_args *args)
 {
 	struct vrf *vrfp = (struct vrf *)args->list_entry;
 
@@ -966,38 +963,7 @@ lib_vrf_state_active_get_elem(struct nb_cb_get_elem_args *args)
 const struct frr_yang_module_info frr_vrf_info = {
 	.name = "frr-vrf",
 	.nodes = {
-		{
-			.xpath = "/frr-vrf:lib/vrf",
-			.cbs = {
-				/*
-				 * A VRF's leaves go with it, also where the
-				 * VRF object stays (its kernel device is up):
-				 * the daemons' state of each is removed.
-				 */
-				.flags = F_NB_CB_DESTROY_RECURSE,
-				.create = lib_vrf_create,
-				.destroy = lib_vrf_destroy,
-				.cli_show = lib_vrf_cli_write,
-				.cli_show_end = lib_vrf_cli_write_end,
-				.get_next = lib_vrf_get_next,
-				.get_keys = lib_vrf_get_keys,
-				.lookup_entry = lib_vrf_lookup_entry,
-				.lookup_next = lib_vrf_lookup_next,
-			},
-			.priority = NB_DFLT_PRIORITY - 2,
-		},
-		{
-			.xpath = "/frr-vrf:lib/vrf/state/id",
-			.cbs = {
-				.get_elem = lib_vrf_state_id_get_elem,
-			}
-		},
-		{
-			.xpath = "/frr-vrf:lib/vrf/state/active",
-			.cbs = {
-				.get_elem = lib_vrf_state_active_get_elem,
-			}
-		},
+		FRR_VRF_LIB_NODES,
 		{
 			.xpath = NULL,
 		},

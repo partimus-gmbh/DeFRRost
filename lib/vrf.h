@@ -324,6 +324,59 @@ extern int vrf_model_validate_candidate(const struct nb_config *candidate,
 					const struct nb_config_cbs *changes, char *errmsg,
 					size_t errmsg_len);
 
+/* lib's callbacks of the classic list /frr-vrf:lib/vrf */
+struct nb_cb_create_args;
+struct nb_cb_destroy_args;
+struct nb_cb_get_next_args;
+struct nb_cb_get_keys_args;
+struct nb_cb_lookup_entry_args;
+struct nb_cb_get_elem_args;
+struct yang_data;
+extern int lib_vrf_create(struct nb_cb_create_args *args);
+extern int lib_vrf_destroy(struct nb_cb_destroy_args *args);
+extern void lib_vrf_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
+extern void lib_vrf_cli_write_end(struct vty *vty, const struct lyd_node *dnode);
+extern const void *lib_vrf_get_next(struct nb_cb_get_next_args *args);
+extern int lib_vrf_get_keys(struct nb_cb_get_keys_args *args);
+extern const void *lib_vrf_lookup_entry(struct nb_cb_lookup_entry_args *args);
+extern const void *lib_vrf_lookup_next(struct nb_cb_lookup_entry_args *args);
+extern struct yang_data *lib_vrf_state_id_get_elem(struct nb_cb_get_elem_args *args);
+extern struct yang_data *lib_vrf_state_active_get_elem(struct nb_cb_get_elem_args *args);
+
+/*
+ * lib's nodes of frr-vrf: the classic list. A process loads one callback
+ * table per module, so a process that applies the root list /frr-vrf:vrf
+ * loads a table of its own in place of frr_vrf_info: these nodes, then its
+ * entries for the root list. A VRF's leaves go with it, also where the VRF
+ * object stays (its kernel device is up): the daemons' state of each is
+ * removed.
+ */
+#define FRR_VRF_LIB_NODES FRR_VRF_LIB_NODE_LIST, FRR_VRF_LIB_NODE_ID, FRR_VRF_LIB_NODE_ACTIVE
+#define FRR_VRF_LIB_NODE_LIST                                                                     \
+	{                                                                                         \
+		.xpath = FRR_VRF_XPATH,                                                           \
+		.cbs.flags = F_NB_CB_DESTROY_RECURSE,                                             \
+		.cbs.create = lib_vrf_create,                                                     \
+		.cbs.destroy = lib_vrf_destroy,                                                   \
+		.cbs.cli_show = lib_vrf_cli_write,                                                \
+		.cbs.cli_show_end = lib_vrf_cli_write_end,                                        \
+		.cbs.get_next = lib_vrf_get_next,                                                 \
+		.cbs.get_keys = lib_vrf_get_keys,                                                 \
+		.cbs.lookup_entry = lib_vrf_lookup_entry,                                         \
+		.cbs.lookup_next = lib_vrf_lookup_next,                                           \
+		.priority = NB_DFLT_PRIORITY - 2,                                                 \
+	}
+#define FRR_VRF_LIB_NODE_ID                                                                       \
+	{                                                                                         \
+		.xpath = FRR_VRF_XPATH "/state/id",                                               \
+		.cbs.get_elem = lib_vrf_state_id_get_elem,                                        \
+	}
+#define FRR_VRF_LIB_NODE_ACTIVE                                                                   \
+	{                                                                                         \
+		.xpath = FRR_VRF_XPATH "/state/active",                                           \
+		.cbs.get_elem = lib_vrf_state_active_get_elem,                                    \
+	}
+
 extern const struct frr_yang_module_info frr_vrf_info;
 extern const struct frr_yang_module_info frr_vrf_cli_info;
 
