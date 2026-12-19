@@ -47,8 +47,8 @@ from lib import static_model
 from lib.mgmt_edit import config, datastore, edit_ok, edits_ok
 from lib.router_model import (
     SERVICES,
-    l3vpn_router_delete,
-    l3vpn_router_merge,
+    vrf_router_delete,
+    vrf_router_merge,
 )
 from lib.topogen import Topogen
 from lib.topotest import write_daemon_file
@@ -202,7 +202,7 @@ def nht_tree(families):
 
 def set_leaves(router, vrf, families):
     "Set the leaves of families in the router of vrf's l3vpn, one commit."
-    l3vpn_router_merge(router, vrf, nht_tree(families))
+    vrf_router_merge(router, vrf, nht_tree(families))
 
 
 def held(router):
@@ -279,7 +279,7 @@ def test_unset_after_set(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     leaves = SET.pop("green")
-    l3vpn_router_delete(r1, "green", "")
+    vrf_router_delete(r1, "green", "")
     assert wait_state(r1, "traditional") is None
     held_ok(r1)
 

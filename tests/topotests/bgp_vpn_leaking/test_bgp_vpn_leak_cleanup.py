@@ -37,7 +37,7 @@ import re
 
 import pytest
 from lib import topotest
-from lib.router_model import l3vpn_router_merge
+from lib.router_model import vrf_router_merge
 from lib.topogen import Topogen, get_topogen
 
 os.sys.path.append(os.path.dirname(os.path.realpath(__file__)))
@@ -351,7 +351,7 @@ def test_router_id_from_zebra():
     expect(generated_from(r1, old), "the RD and route-targets of {}".format(old))
     old_rd = leak_state(r1)["rd"]
 
-    l3vpn_router_merge(r1, "ORANGE", {"router-id": ORANGE_NEW_ID})
+    vrf_router_merge(r1, "ORANGE", {"router-id": ORANGE_NEW_ID})
     got = zebra_orange_router_id(r1)
     assert got == ORANGE_NEW_ID, "zebra's router-id of ORANGE {}".format(got)
 

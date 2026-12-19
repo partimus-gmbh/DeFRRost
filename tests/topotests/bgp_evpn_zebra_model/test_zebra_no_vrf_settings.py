@@ -31,7 +31,7 @@ import sys
 import pytest
 from lib import topotest
 from lib.mgmt_edit import config, edit_ok
-from lib.router_model import SERVICES, install_filter, l3vpn_router_merge
+from lib.router_model import install_filter, vrf_router_merge, vrf_router_xpath
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -163,7 +163,7 @@ def test_settings_applied(tgen):
 
 def set_settings(router):
     config(router, VNI)
-    l3vpn_router_merge(router, VRF, ROUTER)
+    vrf_router_merge(router, VRF, ROUTER)
 
 
 def test_no_vrf_removes_the_settings(tgen):
@@ -175,7 +175,7 @@ def test_no_vrf_removes_the_settings(tgen):
     r1 = tgen.gears["r1"]
     at = log_length(r1)
     config(r1, "configure terminal\nno vrf %s\n" % VRF)
-    edit_ok(r1, "delete", "%s/l3vpn[name='%s']/frr-router:router" % (SERVICES, VRF))
+    edit_ok(r1, "delete", vrf_router_xpath(VRF))
     expect(check_router_id, r1, None)
     expect(check_filtered, r1, False)
     expect(check_l3vni_record, r1, False)

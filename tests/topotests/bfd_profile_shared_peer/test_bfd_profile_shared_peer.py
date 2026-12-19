@@ -526,7 +526,7 @@ def test_bfd_entries_deleted():
     expect_timers(1500)
 
     step("Delete the entries of the l3vpn: bgpd's profile slow runs the session")
-    bfd([bfd_config.remove(bfd_config.l3vpn())])
+    bfd([bfd_config.remove(bfd_config.vrf_bfd())])
     expect_timers(2000)
 
 

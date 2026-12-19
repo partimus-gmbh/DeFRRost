@@ -20,7 +20,7 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.router_model import install_filter, l3vpn_router_merge
+from lib.router_model import install_filter, vrf_router_merge
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -97,7 +97,7 @@ def test_settings_applied(tgen):
     "The router of the l3vpn RED: zebra applies it to RED."
     r1 = tgen.gears["r1"]
     expect(check_vrf, r1, "RED")
-    l3vpn_router_merge(r1, "RED", RED_ROUTER)
+    vrf_router_merge(r1, "RED", RED_ROUTER)
     expect(check_router_id, r1, "RED", RED_ID)
     expect(check_filter, r1, "RED", True)
 
@@ -125,7 +125,7 @@ def test_renamed_vrf_takes_the_new_names_settings(tgen):
     """The l3vpn BLUE sets a router-id while zebra has no VRF BLUE. RED
     renamed BLUE: BLUE holds BLUE's router-id and no filter."""
     r1 = tgen.gears["r1"]
-    l3vpn_router_merge(r1, "BLUE", {"router-id": BLUE_ID})
+    vrf_router_merge(r1, "BLUE", {"router-id": BLUE_ID})
     rename(r1, "RED", "BLUE")
     expect(check_vrf, r1, "BLUE")
     expect(check_router_id, r1, "BLUE", BLUE_ID)
