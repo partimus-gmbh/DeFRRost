@@ -32,8 +32,6 @@ extern void static_model_init(void);
 
 /* A next hop staticd holds, as the plan and the publisher see it. */
 extern void static_nexthop_plan(const struct static_nexthop *nh, struct static_plan_nh *out);
-/* the l3vpn entries of frr-services, whose VRF holds their routes */
-extern const struct frr_yang_module_info frr_services_staticd_info;
 /* frr-bfd in staticd: the profiles, held for the validation of the leafref of a gateway's */
 extern const struct frr_yang_module_info frr_bfd_staticd_info;
 
@@ -43,9 +41,8 @@ extern const struct frr_yang_module_info frr_bfd_staticd_info;
  */
 #define STATICD_YANG_MODULES                                                                      \
 	&frr_backend_info, &frr_filter_info, &frr_interface_info, &frr_vrf_info,                  \
-		&frr_routing_info, &frr_staticd_info, &ietf_srv6_types_info,                      \
-		&frr_services_staticd_info, &frr_static_info, &frr_bfd_staticd_info,              \
-		&frr_key_chain_validate_info
+		&frr_routing_info, &frr_staticd_info, &ietf_srv6_types_info, &frr_static_info,    \
+		&frr_bfd_staticd_info, &frr_key_chain_validate_info
 
 /* staticd as a backend of mgmtd, besides the policy roots (lib/mgmt_be_daemon.h) */
 extern const struct mgmt_be_client_cbs staticd_mgmt_backend;

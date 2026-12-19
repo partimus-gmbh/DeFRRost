@@ -4,7 +4,7 @@
  *
  * When a transaction is applied, the static routes of the configuration
  * before and after are collected per destination (VRF as zebra sees it,
- * table, family, RIB, prefix and source), next hop VRFs through the l3vpn
+ * table, family, RIB, prefix and source), next hop VRFs through the vrf
  * names of each tree. Every destination whose configured next hops differ
  * goes through phase A: what staticd holds there becomes what is
  * configured (static_plan_diff()), memory only, and the destination is
@@ -234,8 +234,8 @@ static void dest_apply(const struct static_pub_dest *dest, const struct static_p
 /*
  * A transaction is applied: every destination whose configured paths differ
  * between the configuration before and after goes through phase A. A whole
- * table or l3vpn deleted, two l3vpns that exchange VRFs and a leak into a
- * moved VRF are destinations that differ, a delete and a recreation of
+ * table or vrf deleted, two vrfs that exchange Linux VRFs and a leak into a
+ * moved Linux VRF are destinations that differ, a delete and a recreation of
  * equal data is none.
  */
 static int static_model_applied(const struct nb_transaction_applied_args *args)
@@ -380,17 +380,6 @@ const struct frr_yang_module_info frr_static_info = {
 	}
 };
 
-/* the l3vpn entries: their VRF */
-const struct frr_yang_module_info frr_services_staticd_info = {
-	.name = "frr-services",
-	.ignore_cfg_cbs = true,
-	.nodes = {
-		{
-			.xpath = NULL,
-		},
-	}
-};
-
 /*
  * frr-bfd in staticd: the profiles are held for the validation of the
  * leafref of a gateway's BFD profile, bfdd applies them.
@@ -409,8 +398,8 @@ static const char *const staticd_config_xpaths[] = {
 	"/frr-vrf:lib",
 	"/frr-interface:lib",
 	"/frr-routing:routing/control-plane-protocols/control-plane-protocol/frr-staticd:staticd",
-	/* the l3vpn entries with their VRF, and their routes */
-	STATIC_MODEL_L3VPN "/vrf",
+	/* the vrf entries with their Linux VRF, and their routes */
+	STATIC_MODEL_VRF "/linux-vrf",
 	STATIC_MODEL_ROUTES,
 	/*
 	 * The BFD profiles a gateway names (a leafref): staticd validates
