@@ -112,6 +112,13 @@ def vrf_list(data):
     return {VRF_LIST: sorted(data[VRF_LIST], key=lambda e: e["name"].encode())}
 
 
+def add_vrf(data, entry):
+    """Add entry to the vrf list of data, a section's content, where mgmtd
+    keeps it: in the byte order of the names."""
+    data[VRF_LIST].append(entry)
+    data[VRF_LIST].sort(key=lambda e: e["name"].encode())
+
+
 def vpls_of(data):
     "The bridge domain bd100 of data, a section's content."
     return data[MODULE]["vpls"][0]
@@ -883,7 +890,7 @@ def test_file_load_refused_with_global_edits(tgen):
     t10 = copy(EXPECTED)
     vrf_of(t10)["linux-vrf"] = "pending"
     t31 = copy(EXPECTED)
-    t31[VRF_LIST].append({"name": "T31", "linux-vrf": "t31"})
+    add_vrf(t31, {"name": "T31", "linux-vrf": "t31"})
     pending = [
         ('/configure vrf "T10" linux-vrf pending', t10),
         (vrf_line("T31"), t31),
@@ -973,9 +980,7 @@ def big_services(count):
     "frr-services with count tenants, larger than one chunk of the load."
     data = copy(EXPECTED)
     for i in range(count):
-        data[VRF_LIST].append(
-            {"name": "tenant-%03d" % i, "linux-vrf": "vrf-tenant-%03d" % i}
-        )
+        add_vrf(data, {"name": "tenant-%03d" % i, "linux-vrf": "vrf-tenant-%03d" % i})
     return data
 
 
@@ -1707,7 +1712,7 @@ def test_frr_reload(tgen):
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     new = copy(EXPECTED)
-    new[VRF_LIST].append({"name": "T30", "linux-vrf": "t30"})
+    add_vrf(new, {"name": "T30", "linux-vrf": "t30"})
 
     def reload(mode, content, daemon=None):
         fname = topotest.get_file(content)
@@ -1763,9 +1768,9 @@ def test_frr_reload_strings_as_written(tgen):
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     plain = copy(EXPECTED)
-    plain[VRF_LIST].append({"name": "T30", "linux-vrf": "t3"})
+    add_vrf(plain, {"name": "T30", "linux-vrf": "t3"})
     prefixed = copy(EXPECTED)
-    prefixed[VRF_LIST].append({"name": "T30", "linux-vrf": "frr-vrf:t3"})
+    add_vrf(prefixed, {"name": "T30", "linux-vrf": "frr-vrf:t3"})
 
     def reload(mode, data):
         fname = topotest.get_file(with_section(text, data))
@@ -1886,7 +1891,7 @@ def test_frr_reload_daemon_of_a_client(tgen):
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     new = copy(EXPECTED)
-    new[VRF_LIST].append({"name": "T31", "linux-vrf": "t31"})
+    add_vrf(new, {"name": "T31", "linux-vrf": "t31"})
     policy = copy(EXPECTED)
     policy.update(copy(POLICY))
     files = []
@@ -2130,7 +2135,7 @@ def test_frr_reload_apply_files(tgen):
     r1.vtysh_cmd("\n".join(locator + ["   no locator LAF"]))
     assert " locator LAF\n" in more, more
     new = copy(EXPECTED)
-    new[VRF_LIST].append({"name": "T31", "linux-vrf": "t31"})
+    add_vrf(new, {"name": "T31", "linux-vrf": "t31"})
     files = []
     reached = rundir + ".reached"
     release = rundir + ".release"
@@ -2294,7 +2299,7 @@ def test_frr_reload_section_equal_to_running(tgen):
         with_section(text_part(r1) + "\n" + sid_text(new_sid), section),
     )
     t31 = copy(EXPECTED)
-    t31[VRF_LIST].append({"name": "T31", "linux-vrf": "t31"})
+    add_vrf(t31, {"name": "T31", "linux-vrf": "t31"})
     try:
         res = terminal(
             r1,
@@ -2507,7 +2512,7 @@ def test_frr_reload_daemon_mgmtd(tgen):
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     new = copy(EXPECTED)
-    new[VRF_LIST].append({"name": "T30", "linux-vrf": "t30"})
+    add_vrf(new, {"name": "T30", "linux-vrf": "t30"})
     path = "/tmp/mgmtd.conf"
     write_daemon_file(r1, path, with_section(text, new))
     try:
@@ -3026,7 +3031,7 @@ def test_frr_reload_client_not_running(tgen):
     reload, and mgmtd's share of the file stays as it was."""
     r1 = tgen.gears["r1"]
     new = copy(EXPECTED)
-    new[VRF_LIST].append({"name": "T32", "linux-vrf": "t32"})
+    add_vrf(new, {"name": "T32", "linux-vrf": "t32"})
     fname = topotest.get_file(with_section(text_part(r1), new))
     try:
         assert "sharpd" not in [name for name, _ in r1.net.listDaemons()]
