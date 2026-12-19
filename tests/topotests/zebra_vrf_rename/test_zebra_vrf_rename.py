@@ -6,11 +6,11 @@
 
 """
 The kernel renames a VRF device under a running zebra: zebra's VRF takes
-the new name with what it holds. The settings of the router of an l3vpn
-follow the name, not the VRF: the renamed VRF holds what the l3vpn of its
-new name wants, never what the l3vpn of its earlier name did.
+the new name with what it holds. The settings of the router of a vrf entry
+follow the name, not the VRF: the renamed VRF holds what the vrf entry of its
+new name wants, never what the vrf entry of its earlier name did.
 
-r1 has the kernel VRF RED. The router of the l3vpn RED sets RED's
+r1 has the kernel VRF RED. The router of the vrf entry RED sets RED's
 router-id and its install filter of static routes (the route-map DENY).
 The tests run in order and each starts from the state the one before left.
 """
@@ -94,7 +94,7 @@ def rename(router, old, new):
 
 
 def test_settings_applied(tgen):
-    "The router of the l3vpn RED: zebra applies it to RED."
+    "The router of the vrf entry RED: zebra applies it to RED."
     r1 = tgen.gears["r1"]
     expect(check_vrf, r1, "RED")
     vrf_router_merge(r1, "RED", RED_ROUTER)
@@ -103,7 +103,7 @@ def test_settings_applied(tgen):
 
 
 def test_renamed_vrf_drops_the_earlier_names_settings(tgen):
-    """RED renamed BLUE, no l3vpn names BLUE: zebra takes RED's router-id
+    """RED renamed BLUE, no vrf entry names BLUE: zebra takes RED's router-id
     and filter back from it."""
     r1 = tgen.gears["r1"]
     rename(r1, "RED", "BLUE")
@@ -113,7 +113,7 @@ def test_renamed_vrf_drops_the_earlier_names_settings(tgen):
 
 
 def test_renamed_back_takes_the_settings_again(tgen):
-    "BLUE renamed RED again: zebra applies the l3vpn RED's settings again."
+    "BLUE renamed RED again: zebra applies the vrf entry RED's settings again."
     r1 = tgen.gears["r1"]
     rename(r1, "BLUE", "RED")
     expect(check_vrf, r1, "RED")
@@ -122,7 +122,7 @@ def test_renamed_back_takes_the_settings_again(tgen):
 
 
 def test_renamed_vrf_takes_the_new_names_settings(tgen):
-    """The l3vpn BLUE sets a router-id while zebra has no VRF BLUE. RED
+    """The vrf entry BLUE sets a router-id while zebra has no VRF BLUE. RED
     renamed BLUE: BLUE holds BLUE's router-id and no filter."""
     r1 = tgen.gears["r1"]
     vrf_router_merge(r1, "BLUE", {"router-id": BLUE_ID})

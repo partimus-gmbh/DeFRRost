@@ -14,7 +14,7 @@ test_evpn_pim_topo1.py: Testing evpn-pim
 
 spine, leaf1 and leaf2 run bgpd --model: BGP and EVPN are the YANG section
 of their frr.conf, the rest of their configuration its text part. Each leaf
-declares VNI 42 as the bridge domain bd42 of l3vpn default. host1 and host2
+declares VNI 42 as the layer 2 bridge domain bd42. host1 and host2
 run no BGP and keep their configuration per daemon.
 """
 

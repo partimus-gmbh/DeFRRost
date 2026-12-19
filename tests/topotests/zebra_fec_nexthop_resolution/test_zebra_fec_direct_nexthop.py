@@ -252,7 +252,7 @@ def test_reevaluation_frees_the_route_node(tgen):
     before = route_nodes(r3)
     assert before is not None, "no route node count of zebra"
     network = (
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
         "/address-family/ipv4-unicast/network[prefix='%s']" % extra
     )
     try:
