@@ -114,6 +114,32 @@ static int nb_node_new_cb(const struct lysc_node *snode, void *arg)
 	return YANG_ITER_CONTINUE;
 }
 
+/* At or below an F_NB_CB_STATE_ELSEWHERE node: another process answers its state. */
+static bool nb_node_state_elsewhere(const struct nb_node *nb_node)
+{
+	const struct lysc_node *snode;
+
+	for (snode = nb_node->snode; snode; snode = snode->parent) {
+		const struct nb_node *n = snode->priv;
+
+		if (n && CHECK_FLAG(n->cbs.flags, F_NB_CB_STATE_ELSEWHERE))
+			return true;
+	}
+	return false;
+}
+
+static void nb_node_set_config_only_subtree(const struct lysc_node *snode)
+{
+	const struct lysc_node *child;
+	struct nb_node *nb_node = snode->priv;
+
+	if (nb_node)
+		SET_FLAG(nb_node->flags, F_NB_NODE_CONFIG_ONLY);
+	if (!CHECK_FLAG(snode->nodetype, LYS_LEAF | LYS_LEAFLIST))
+		LY_LIST_FOR (lysc_node_child(snode), child)
+			nb_node_set_config_only_subtree(child);
+}
+
 /* Set the config only flags field accordingly */
 static int nb_node_set_config_only(const struct lysc_node *snode)
 {
@@ -124,6 +150,12 @@ static int nb_node_set_config_only(const struct lysc_node *snode)
 	/* A node another module put here, and that module is not loaded as ours. */
 	if (!nb_node)
 		return false;
+
+	/* The state of the subtree is not this process's to answer. */
+	if (nb_node_state_elsewhere(nb_node)) {
+		nb_node_set_config_only_subtree(snode);
+		return false;
+	}
 
 	have_oper_state = (CHECK_FLAG(snode->flags, LYS_CONFIG_R) || nb_node->cbs.get ||
 			   nb_node->cbs.get_elem || nb_node->cbs.get_next ||
@@ -303,8 +335,19 @@ static unsigned int nb_node_validate_cbs(const struct nb_node *nb_node)
 
 {
 	unsigned int error = 0;
-	bool state_optional = CHECK_FLAG(nb_node->flags, F_NB_NODE_HAS_GET_TREE);
+	bool elsewhere = nb_node_state_elsewhere(nb_node);
+	bool state_optional = CHECK_FLAG(nb_node->flags, F_NB_NODE_HAS_GET_TREE) || elsewhere;
 	bool config_optional;
+
+	/* A getter where the process says it answers no state. */
+	if (elsewhere &&
+	    (nb_node->cbs.get || nb_node->cbs.get_elem || nb_node->cbs.get_next ||
+	     nb_node->cbs.get_keys || nb_node->cbs.lookup_entry || nb_node->cbs.lookup_next)) {
+		flog_err(EC_LIB_NB_CBS_VALIDATION,
+			 "state callback for '%s', whose state another process answers",
+			 nb_node->xpath);
+		error++;
+	}
 
 	/*
 	 * An object without its reconciler would accept and drop config, also
