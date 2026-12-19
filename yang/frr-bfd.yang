@@ -88,7 +88,8 @@ module frr-bfd {
   revision 2026-12-19 {
     description
       "The sessions of a VRF are below its entry of the root list
-       frr-vrf:vrf.";
+       frr-vrf:vrf. A session's state names that entry vrf and its
+       Linux VRF linux-vrf.";
   }
   revision 2026-12-15 {
     description
@@ -812,16 +813,16 @@ module frr-bfd {
         description
           "Kind of the session.";
       }
-      leaf l3vpn {
-        type string;
-        description
-          "The l3vpn of the session's VRF, absent when no l3vpn has that
-           VRF.";
-      }
       leaf vrf {
         type string;
         description
-          "VRF of the session.";
+          "The vrf whose Linux VRF is the session's, absent when no vrf
+           has that Linux VRF.";
+      }
+      leaf linux-vrf {
+        type string;
+        description
+          "Linux VRF of the session.";
       }
       leaf address {
         type inet:ip-address-no-zone;
