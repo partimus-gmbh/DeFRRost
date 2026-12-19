@@ -118,7 +118,7 @@ A set and a classic ``vrrp`` group with the same VRID on the set's SVI follow
 one rule, whatever came first: the set holds the VRID. The classic group is
 taken and kept, its router stops and waits in Initialize without a device,
 and ``show vrrp`` gives the reason (``Inactive``, ``inactiveReason`` in JSON:
-``held by the vrrp set l3vpn L vpls V anycast S``). The stopped router
+``held by the vrrp set vpls V anycast S``). The stopped router
 withdraws its own protodown request for its macvlans: from the take on the
 devices are the set's. Once the set no longer runs there (deleted, or not
 bound by zebra) the classic router does not start by itself: zebra has
