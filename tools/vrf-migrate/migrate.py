@@ -76,11 +76,13 @@ def _local(key, module="frr-services"):
     return key[len(prefix) :] if key.startswith(prefix) else key
 
 
-def _is_old(svc):
+def _is_old(svc, complete):
     if not isinstance(svc, dict):
         return False
     if any(_local(k) == "l3vpn" for k in svc):
         return True
+    if not complete:
+        return any("underlay-l3vpn" in d for d in _domains(svc))
     return any("underlay-vrf" not in d for d in _domains(svc))
 
 
@@ -176,11 +178,15 @@ def _with_after(d, after, key, value):
     return out
 
 
-def migrate_doc(doc):
+def migrate_doc(doc, complete=True):
     """(the document of the new shape, notes). The document itself when it
-    is not of the old shape. MigrateError for one that mixes both."""
+    is not of the old shape. MigrateError for one that mixes both.
+
+    complete is false for an edit document, which is merged into a stored
+    configuration: a domain it writes without underlay-l3vpn keeps the
+    stored underlay, so it gets no underlay-vrf, and no entry is added."""
     svc = doc.get(SVC)
-    if not _is_old(svc):
+    if not _is_old(svc, complete):
         return doc, []
     if VRF in doc:
         raise MigrateError("the section has both %s and services/l3vpn" % VRF)
@@ -263,15 +269,16 @@ def migrate_doc(doc):
                     ("underlay-vrf" if dk == "underlay-l3vpn" else dk): dv
                     for dk, dv in d.items()
                 }
-            elif "underlay-vrf" not in d:
+            elif complete and "underlay-vrf" not in d:
                 after = ("transport",) if "transport" in d else ("name",)
                 d = _with_after(d, after, "underlay-vrf", "default")
-            underlays.add(d["underlay-vrf"])
+            if "underlay-vrf" in d:
+                underlays.add(d["underlay-vrf"])
             domains.append(d)
         svc_new[k] = domains
 
     names = [e["name"] for e in entries]
-    for u in sorted(underlays - set(names)):
+    for u in sorted(underlays - set(names)) if complete else ():
         if u != "default":
             raise MigrateError("a domain's underlay %s has no l3vpn entry" % u)
         entries.insert(0, {"name": "default"})
