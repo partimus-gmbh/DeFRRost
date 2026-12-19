@@ -27,6 +27,8 @@ _spec = importlib.util.spec_from_file_location("vrf_migrate", _TOOL)
 tool = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(tool)
 
+VRF_LIST = "frr-vrf:vrf"
+
 
 def typed(doc):
     """doc with the type of each vrf entry as its content asks: underlay,
@@ -34,3 +36,18 @@ def typed(doc):
     joined with the derived one (underlay and tenant: shared). doc is not
     changed."""
     return copy.deepcopy(tool.typed(doc))
+
+
+def joined(doc, kinds):
+    """typed(doc) where each vrf entry that writes no type has the type
+    kinds names for it ({name: type}, the types the entries have now)
+    joined with the derived one. doc is not changed."""
+    doc = dict(doc)
+    if VRF_LIST in doc:
+        doc[VRF_LIST] = [
+            dict(entry, type=kinds[entry["name"]])
+            if kinds.get(entry["name"]) and "type" not in entry
+            else entry
+            for entry in doc[VRF_LIST]
+        ]
+    return typed(doc)

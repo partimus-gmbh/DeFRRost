@@ -47,6 +47,7 @@ import shlex
 import subprocess
 
 from lib import topotest
+from lib.vrf_types import joined, typed
 from munet.testing.util import retry
 
 
@@ -330,6 +331,32 @@ def vrf_entry(node, vrf, name="running"):
         if entry["name"] == vrf:
             return entry
     return {}
+
+
+def typed_on(node, doc):
+    """doc with each vrf entry typed as its content asks, joined to the
+    type the entry has in node's running datastore."""
+    kinds = {e["name"]: e.get("type") for e in vrf_entries(node)}
+    return joined(doc, kinds)
+
+
+def typed_merge(node, vrf, content):
+    """The merge of content (children of a vrf entry, such as
+    {"frr-bgp:bgp": ...}) into node's vrf entry vrf, typed as its content
+    asks joined to the type the entry has."""
+    doc = {VRF_LIST: [dict({"name": vrf}, **content)]}
+    return ("merge", vrf_xpath(vrf), typed_on(node, doc))
+
+
+def type_edits(vrf, content):
+    """The merge of only the type that the vrf entry vrf with content asks,
+    [] where it asks none: for an edit that replaces a part of the entry."""
+    entry = typed({VRF_LIST: [dict({"name": vrf}, **content)]})[VRF_LIST][0]
+    if "type" not in entry:
+        return []
+    return [
+        ("merge", vrf_xpath(vrf), {VRF_LIST: [{"name": vrf, "type": entry["type"]}]})
+    ]
 
 
 SERVICES = "/frr-services:services"
