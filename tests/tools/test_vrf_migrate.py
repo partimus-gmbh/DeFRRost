@@ -456,6 +456,38 @@ def test_file_with_new_shape_unchanged_byte_for_byte():
     assert migrate.migrate_text(text) == (text, [])
 
 
+def test_new_shape_gets_the_type_its_content_asks():
+    rd = {"as2": {"administrator": 65000, "assigned-number": 1}}
+    vl = {"export-route-distinguisher": rd}
+    red = dict(
+        {"name": "red"},
+        **bgp_with(**{"address-family": {"ipv4-unicast": {"vpn-leaking": vl}}})
+    )
+    doc = {"frr-vrf:vrf": [{"name": "default"}, red]}
+    text = CLASSIC + "yang-config json\n" + json.dumps(doc) + "\n"
+    new, notes = migrate.migrate_text(text)
+    assert notes == []
+    section = json.loads(new.split("yang-config json\n")[1])
+    assert entry(section, "red")["type"] == "tenant"
+    assert list(entry(section, "red"))[:2] == ["name", "type"]
+    assert "type" not in entry(section, "default")
+    assert migrate.migrate_text(new) == (new, [])
+
+
+def test_typed_joins_a_written_type():
+    doc = {
+        "frr-vrf:vrf": [
+            {"name": "A", "type": "underlay"},
+            {"name": "B", "type": "tenant"},
+        ],
+        SVC: {"vpls": [{"name": "v", "vrf": "A"}]},
+    }
+    new = migrate.typed(doc)
+    assert [e["type"] for e in new["frr-vrf:vrf"]] == ["shared", "tenant"]
+    assert doc["frr-vrf:vrf"][0]["type"] == "underlay"
+    assert migrate.typed(new) is new
+
+
 def test_file_section_without_services_unchanged():
     text = CLASSIC + 'yang-config json\n{"frr-route-map:lib": {}}\n'
     assert migrate.migrate_text(text) == (text, [])
