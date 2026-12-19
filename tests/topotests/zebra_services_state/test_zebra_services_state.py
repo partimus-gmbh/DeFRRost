@@ -24,9 +24,9 @@ import os
 
 import pytest
 from lib import system_config, topotest, vrf_types
-from lib.mgmt_edit import VRF, VRF_LIST, config
+from lib.mgmt_edit import VRF, VRF_LIST, config, edits_refused, vrf_edits
 from lib.mgmt_edit import edit_ok as _edit_ok
-from lib.mgmt_edit import edit_refused, edits_ok, vrf_entries, vrf_list_edits
+from lib.mgmt_edit import edits_ok, vrf_entries, vrf_list_edits
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.mgmtd]
@@ -86,7 +86,7 @@ def _refused(r1, data, message):
     """Merge data (the vrf list and frr-services), expect mgmtd to refuse it
     with message and to leave the running and the candidate configuration
     as they were."""
-    edit_refused(r1, "merge", ROOT, data, message, ROOT)
+    edits_refused(r1, vrf_edits("merge", data), message, [ROOT, VRF])
 
 
 def _get(r1, xpath, top):

@@ -170,7 +170,8 @@ def datastore(node, name, xpath="/frr-interface:lib"):
     out = node.vtysh_cmd(
         "show mgmt datastore-contents %s xpath %s json" % (name, xpath)
     )
-    return json.loads(out) if out.strip() else {}
+    # mgmtd shows an empty tree as (null)
+    return json.loads(out) if out.strip() not in ("", "(null)") else {}
 
 
 def descriptions(node, name="running"):

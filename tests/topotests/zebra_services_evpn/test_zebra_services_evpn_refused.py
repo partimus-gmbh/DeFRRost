@@ -32,7 +32,15 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
+from lib.mgmt_edit import (
+    VRF,
+    config_loads_ok,
+    edit_ok,
+    edit_refused,
+    edits_ok,
+    edits_refused,
+    vrf_edits,
+)
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -463,7 +471,7 @@ def test_the_built_leaves_are_taken(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "merge", ROOT, BUILT)
+    edits_ok(r1, vrf_edits("merge", BUILT))
     wait_for(
         zebra_sends(r1, ("gateway-only", "bridge-domain")),
         "zebra did not take the bridge domain",
@@ -481,7 +489,7 @@ def test_the_built_leaves_are_taken(tgen):
     for container in IN_USE:
         edit_ok(r1, "remove", X_DOM + "/evpn/" + container)
     wait_for(zebra_uses(r1, built_in_use("global")), "the node's values")
-    edit_ok(r1, "merge", ROOT, BUILT)
+    edits_ok(r1, vrf_edits("merge", BUILT))
     wait_for(zebra_uses(r1, built_in_use("bridge-domain")), "BUILT again")
 
 
@@ -490,7 +498,7 @@ def test_refused_with_the_daemons(tgen, data, message):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_refused(r1, "merge", ROOT, data, message, ROOT)
+    edits_refused(r1, vrf_edits("merge", data), message, [ROOT, VRF])
 
 
 def test_the_transport_is_one_container(tgen):
@@ -528,7 +536,7 @@ def test_refused_while_the_daemons_are_away(tgen, data, message):
     r1 = tgen.gears["r1"]
     out = r1.vtysh_cmd("show mgmt backend-adapter all")
     assert "zebra" not in out and "bgpd" not in out, out
-    edit_refused(r1, "merge", ROOT, data, message, ROOT)
+    edits_refused(r1, vrf_edits("merge", data), message, [ROOT, VRF])
 
 
 def test_built_leaves_are_taken_while_the_daemons_are_away(tgen):
