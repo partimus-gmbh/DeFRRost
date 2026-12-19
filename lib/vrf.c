@@ -957,6 +957,14 @@ struct yang_data *lib_vrf_state_active_get_elem(struct nb_cb_get_elem_args *args
 	return yang_data_new_bool(args->xpath, CHECK_FLAG(vrfp->status, VRF_ACTIVE) ? true : false);
 }
 
+/*
+ * XPath: /frr-vrf:vrf, in a process that does not apply the list. Such a
+ * process subscribes to no part of it, so no change arrives.
+ */
+static void vrf_model_apply_none(struct nb_cb_apply_finish_args *args)
+{
+}
+
 /* clang-format off */
 
 /* cli_show callbacks are kept here for daemons not yet converted to mgmtd */
@@ -964,6 +972,18 @@ const struct frr_yang_module_info frr_vrf_info = {
 	.name = "frr-vrf",
 	.nodes = {
 		FRR_VRF_LIB_NODES,
+		/*
+		 * The root list in a process that does not apply it: an object
+		 * that applies nothing, so no configuration node below it needs
+		 * a callback.
+		 */
+		{
+			.xpath = "/frr-vrf:vrf",
+			.cbs = {
+				.flags = F_NB_CB_FINISH_OBJECT,
+				.apply_finish = vrf_model_apply_none,
+			},
+		},
 		{
 			.xpath = NULL,
 		},
