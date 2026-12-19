@@ -70,19 +70,19 @@ module frr-static {
   revision 2026-12-19 {
     description
       "Static routes are configured in the entries of the root list
-       frr-vrf:vrf.";
+       frr-vrf:vrf, and the leaf vrf of a next hop names one.";
   }
   revision 2026-12-16 {
     description
       "Initial revision.";
   }
 
-  typedef l3vpn-ref {
+  typedef vrf-ref {
     type leafref {
       path "/frr-vrf:vrf/frr-vrf:name";
     }
     description
-      "An existing l3vpn. An l3vpn named here cannot be deleted.";
+      "An existing vrf. A vrf named here cannot be deleted.";
   }
 
   grouping path-settings {
@@ -118,12 +118,12 @@ module frr-static {
     description
       "What a next hop that forwards carries.";
     uses path-settings;
-    leaf l3vpn {
-      type l3vpn-ref;
+    leaf vrf {
+      type vrf-ref;
       description
-        "The l3vpn whose VRF holds the next hop (classic
+        "The vrf whose Linux VRF holds the next hop (classic
          'nexthop-vrf'): the route leaks into that VRF. Unset: the
-         route's l3vpn.";
+         route's vrf.";
     }
     leaf weight {
       type uint16 {
