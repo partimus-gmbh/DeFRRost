@@ -52,6 +52,10 @@ extern bool yang_module_is_model_driven(const struct lys_module *module);
 /* The engine that owns module. */
 extern enum cli_engine yang_module_engine(const struct lys_module *module);
 
+struct lysc_node;
+/* The engine that owns the schema node snode. */
+extern enum cli_engine yang_snode_engine(const struct lysc_node *snode);
+
 /* The engine that owns the data tree dnode is part of, decided by the
  * module of the tree's top-level node.
  */
@@ -66,6 +70,9 @@ extern const struct lys_module *yang_xpath_module(const char *xpath);
  * False for the root and for a module that is not loaded.
  */
 extern bool yang_xpath_engine(const char *xpath, enum cli_engine *engine);
+
+/* The first node of xpath as module:name in buf, NULL for the root. */
+extern const char *yang_xpath_top_name(const char *xpath, char *buf, size_t size);
 
 /* The engines whose trees differ between a and b (with their siblings). A
  * value set explicitly differs from the same value as an implicit default.

@@ -54,6 +54,11 @@ enum cli_engine yang_module_engine(const struct lys_module *module)
 	return yang_module_is_model_driven(module) ? CLI_ENGINE_MD : CLI_ENGINE_LEGACY;
 }
 
+enum cli_engine yang_snode_engine(const struct lysc_node *snode)
+{
+	return yang_module_engine(snode->module);
+}
+
 enum cli_engine yang_dnode_engine(const struct lyd_node *dnode)
 {
 	while (lyd_parent(dnode))
@@ -89,6 +94,11 @@ bool yang_xpath_engine(const char *xpath, enum cli_engine *engine)
 		return false;
 	*engine = yang_module_engine(module);
 	return true;
+}
+
+const char *yang_xpath_top_name(const char *xpath, char *buf, size_t size)
+{
+	return NULL;
 }
 
 unsigned int yang_dnode_engines_differ(const struct lyd_node *a, const struct lyd_node *b)
