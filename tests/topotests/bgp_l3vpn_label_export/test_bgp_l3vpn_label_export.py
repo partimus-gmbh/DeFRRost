@@ -35,6 +35,7 @@ from lib.mgmt_edit import (
     config_loads_ok,
     edit_ok,
     edits_ok,
+    vrf_edits,
     vrf_xpath,
 )
 
@@ -160,10 +161,7 @@ def test_the_configuration_loads():
         config_loads_ok(router)
         with open(os.path.join(CWD, rname, "bgp.json")) as conf:
             tree = json.load(conf)
-        edits_ok(
-            router,
-            [("merge", "/" + module, {module: data}) for module, data in tree.items()],
-        )
+        edits_ok(router, vrf_edits("merge", tree))
 
 
 def check_bgp_vpn_prefix(label, rname="r1", rd=None):

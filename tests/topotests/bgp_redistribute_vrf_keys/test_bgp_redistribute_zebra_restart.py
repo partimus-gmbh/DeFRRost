@@ -117,7 +117,7 @@ def table_direct(router, op, vrf):
     edit_ok(
         router,
         op,
-        "/frr-vrf:vrf",
+        "/frr-vrf:vrf[name='%s']" % vrf,
         {"frr-vrf:vrf": [{"name": vrf, "frr-bgp:bgp": {"address-family": af}}]},
     )
 
