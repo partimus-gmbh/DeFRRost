@@ -2520,18 +2520,23 @@ static bool nb_op_root_walk_may_yield(const struct nb_op_yield_state *ys)
 }
 
 /*
- * An entry read for a path below the list that gives nothing below it: the
- * stem of the path, dropped as the walker drops its empty list entries.
+ * An entry read for a path below the list that holds no node of the path's
+ * end: the entry is no part of what the path selects.
  */
-static bool nb_op_rl_empty_stem(const struct nb_op_yield_state *ys, const struct lyd_node *tree)
+static bool nb_op_rl_empty_stem(const struct nb_op_yield_state *ys, struct lyd_node *tree)
 {
-	const struct lyd_node *child;
+	const struct lysc_node *tip;
+	struct lyd_node *node;
 
-	if (!ys->rl_snode || !ys->rl_rest || !ys->rl_rest[0] || tree->schema != ys->rl_snode)
+	if (!ys->rl_snode || !ys->rl_rest || !ys->rl_rest[0] || tree->schema != ys->rl_snode ||
+	    !darr_len(ys->schema_path))
 		return false;
-	LY_LIST_FOR (lyd_child(tree), child)
-		if (!lysc_is_key(child->schema))
+	tip = *darr_last(ys->schema_path);
+	LYD_TREE_DFS_BEGIN (tree, node) {
+		if (node->schema == tip)
 			return false;
+		LYD_TREE_DFS_END(tree, node);
+	}
 	return true;
 }
 
