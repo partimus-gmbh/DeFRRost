@@ -347,6 +347,36 @@ def test_tenant_by_vpn_leaking(leaf, fam):
     assert entry(new, "red")["type"] == "tenant"
 
 
+# bgpd's nodes of a vpn-leaking container that leak with the VPN table
+# (bgpd/bgp_model_rules.c, vpn_leaking_node() with the export side)
+LEAKING_NODES = {
+    "import-route-target": {"as2": [{"global-admin": 65000, "local-admin": 1}]},
+    "export-route-target": {"as2": [{"global-admin": 65000, "local-admin": 1}]},
+    "export-route-distinguisher": {
+        "as2": {"administrator": 65000, "assigned-number": 1}
+    },
+    "export-label": 100,
+    "export-label-allocation": "auto",
+    "export-next-hop": "192.0.2.1",
+}
+
+
+@pytest.mark.parametrize("leaf", sorted(LEAKING_NODES))
+@pytest.mark.parametrize("fam", ["ipv4-unicast", "ipv6-unicast"])
+def test_tenant_by_each_node_that_leaks(leaf, fam):
+    vl = {leaf: LEAKING_NODES[leaf]}
+    bgp = bgp_with(**{"address-family": {fam: {"vpn-leaking": vl}}})
+    new, _ = run(old({"name": "default"}, dict({"name": "red"}, **bgp)))
+    assert entry(new, "red")["type"] == "tenant"
+
+
+def test_empty_route_target_sets_leave_plain():
+    vl = {"import-route-target": {}, "export-route-target": {}}
+    bgp = bgp_with(**{"address-family": {"ipv4-unicast": {"vpn-leaking": vl}}})
+    new, _ = run(old({"name": "default"}, dict({"name": "red"}, **bgp)))
+    assert "type" not in entry(new, "red")
+
+
 def test_leaking_set_false_or_from_instance_leaves_plain():
     vl = {
         "export-to-vpn": False,
