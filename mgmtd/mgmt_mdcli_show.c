@@ -173,37 +173,24 @@ static void render_children(struct vty *vty, const struct lyd_node *first, enum 
 	}
 }
 
-/* The tree as JSON or XML: the node at xpath with its parents, or all top
- * nodes the region shows.
+/* The tree as JSON or XML: every node at xpath with its parents, or all
+ * top nodes the region shows.
  */
 static bool render_data(struct vty *vty, const struct lyd_node *tree, const struct mdcli_pos *pos,
 			enum mdcli_format fmt, bool detail)
 {
 	LYD_FORMAT format = fmt == MDCLI_FMT_XML ? LYD_XML : LYD_JSON;
 	uint32_t options = detail ? LYD_PRINT_WD_ALL : LYD_PRINT_WD_EXPLICIT;
-	struct lyd_node *dup = NULL, *top = NULL, *node = NULL;
-	struct ly_set *set = NULL;
+	struct lyd_node *top = NULL;
 	char errmsg[BUFSIZ];
 	char *out = NULL;
 	LY_ERR err = LY_SUCCESS;
 
 	if (pos->xpath[0]) {
-		/* every instance the place selects, a leaf-list's all of them */
-		if (tree)
-			err = lyd_find_xpath(tree, pos->xpath, &set);
-		for (uint32_t k = 0; !err && set && k < set->count; k++) {
-			node = set->dnodes[k];
-			/* as yang_dnode_dup(): a copy fails only when memory does */
-			err = lyd_dup_single(node, NULL, LYD_DUP_RECURSIVE | LYD_DUP_WITH_PARENTS,
-					     &dup);
-			assert(!err);
-			while (lyd_parent(dup))
-				dup = lyd_parent(dup);
-			err = yang_config_merge(&top, dup, LYD_MERGE_DESTRUCT);
-		}
-		ly_set_free(set, NULL);
+		/* every instance the place selects: a list's entries, a leaf-list's values */
+		err = yang_dnode_select(tree, pos->xpath, &top);
 		if (!err && top)
-			err = lyd_print_mem(&out, top, format, options);
+			err = lyd_print_mem(&out, top, format, options | LYD_PRINT_SIBLINGS);
 	} else if (pos->region == MDCLI_CONFIGURE) {
 		top = yang_dnode_dup_engine(tree, CLI_ENGINE_MD);
 		if (top)
@@ -228,6 +215,40 @@ static bool render_data(struct vty *vty, const struct lyd_node *tree, const stru
 	return true;
 }
 
+/*
+ * The entries of the list a place without key values selects, each with
+ * its word and key, as the children of the list's parent show them.
+ */
+static bool render_selection(struct vty *vty, const struct lyd_node *tree,
+			     const struct mdcli_pos *pos, enum mdcli_format fmt, bool detail)
+{
+	char prefix[XPATH_MAXLEN] = "", errmsg[BUFSIZ];
+	struct lyd_node *sel = NULL;
+	struct ly_set *set = NULL;
+	LY_ERR err;
+
+	/* the display path of the parent: the list's word comes with each entry */
+	if (fmt == MDCLI_FMT_FULL)
+		strlcpy(prefix, pos->disp,
+			MIN(sizeof(prefix), pos->lv[pos->depth - 1].disp_len + 1));
+	err = yang_dnode_select(tree, pos->xpath, &sel);
+	/* in the copy the entries are siblings below one parent, with its keys */
+	if (!err && sel)
+		err = lyd_find_xpath(sel, pos->xpath, &set);
+	if (err) {
+		vty_out(vty, "%% The data cannot be shown: %s\n%s", ly_strerrcode(err),
+			yang_print_errors(ly_native_ctx, errmsg, sizeof(errmsg)));
+		lyd_free_all(sel);
+		return false;
+	}
+	if (set && set->count)
+		render_children(vty, lyd_first_sibling(set->dnodes[0]), fmt, 0, prefix, detail,
+				pos->region);
+	ly_set_free(set, NULL);
+	lyd_free_all(sel);
+	return true;
+}
+
 bool mdcli_render_info(struct vty *vty, const struct lyd_node *tree, const struct mdcli_pos *pos,
 		       enum mdcli_format fmt, bool detail)
 {
@@ -238,6 +259,8 @@ bool mdcli_render_info(struct vty *vty, const struct lyd_node *tree, const struc
 
 	if (fmt == MDCLI_FMT_JSON || fmt == MDCLI_FMT_XML)
 		return render_data(vty, tree, pos, fmt, detail);
+	if (pos->select)
+		return render_selection(vty, tree, pos, fmt, detail);
 
 	if (pos->xpath[0]) {
 		err = mdcli_find(tree, pos->xpath, &node);

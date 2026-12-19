@@ -526,9 +526,10 @@ static int cmd_path(struct mdcli_session *s, struct mdcli_word *w, int n)
 	int i = 0, ret = CMD_WARNING;
 
 	path_start(s, &w, &n, &pos);
-	r = mdcli_walk(s, &pos, w, n, &i, &leaf, &changes);
+	r = mdcli_walk(s, &pos, w, n, &i, &leaf, &changes, MDCLI_SELECT_NONE);
 	switch (r) {
 	case MDCLI_WALK_ERR:
+	case MDCLI_WALK_SELECT:
 		break;
 	case MDCLI_WALK_STOP:
 		unknown_word(s->vty, &pos, w[i].s);
@@ -570,8 +571,9 @@ static int cmd_delete(struct mdcli_session *s, struct mdcli_word *w, int n)
 	int i = 0, ret = CMD_WARNING;
 
 	path_start(s, &w, &n, &pos);
-	r = mdcli_walk(s, &pos, w, n, &i, &leaf, NULL);
-	if (r == MDCLI_WALK_ERR)
+	/* a list without its key values is refused: no bulk delete */
+	r = mdcli_walk(s, &pos, w, n, &i, &leaf, NULL, MDCLI_SELECT_NONE);
+	if (r == MDCLI_WALK_ERR || r == MDCLI_WALK_SELECT)
 		return CMD_WARNING;
 	if (r == MDCLI_WALK_STOP) {
 		unknown_word(s->vty, &pos, w[i].s);
@@ -795,8 +797,8 @@ static int cmd_discard(struct mdcli_session *s, struct mdcli_word *w, int n)
 	if (!n)
 		return candidate_discard(s, true) ? CMD_SUCCESS : CMD_WARNING;
 	path_start(s, &w, &n, &pos);
-	r = mdcli_walk(s, &pos, w, n, &i, &leaf, NULL);
-	if (r == MDCLI_WALK_ERR)
+	r = mdcli_walk(s, &pos, w, n, &i, &leaf, NULL, MDCLI_SELECT_NONE);
+	if (r == MDCLI_WALK_ERR || r == MDCLI_WALK_SELECT)
 		return CMD_WARNING;
 	if (r == MDCLI_WALK_STOP || i < n) {
 		unknown_word(s->vty, &pos, w[i].s);
@@ -866,7 +868,8 @@ static int cmd_info(struct mdcli_session *s, struct mdcli_word *w, int n)
 	}
 
 	path_start(s, &w, &n, &pos);
-	r = mdcli_walk(s, &pos, w, n, &i, &leaf, NULL);
+	/* a read: a list without its key values shows every entry */
+	r = mdcli_walk(s, &pos, w, n, &i, &leaf, NULL, MDCLI_SELECT_LIST);
 	if (r == MDCLI_WALK_ERR)
 		return CMD_WARNING;
 	if (r == MDCLI_WALK_STOP || i < n) {
