@@ -14,4 +14,5 @@ TestVrfLibNodes.okfail("lib: the classic list keeps its life cycle and its state
 TestVrfLibNodes.okfail("lib: the root list is an object")
 TestVrfLibNodes.okfail("lib: the root list has no configuration callback of its own")
 TestVrfLibNodes.okfail("lib: the root list gives no state")
+TestVrfLibNodes.okfail("lib: the root list says another process answers its state")
 TestVrfLibNodes.okfail("lib: nothing below the root list has an entry")

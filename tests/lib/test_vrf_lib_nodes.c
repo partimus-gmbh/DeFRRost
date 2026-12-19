@@ -97,6 +97,8 @@ int main(int argc, char **argv)
 	result("lib: the root list gives no state",
 	       cbs && !cbs->get_next && !cbs->get_keys && !cbs->lookup_entry &&
 		       !cbs->lookup_next && !cbs->get_elem && !cbs->get);
+	result("lib: the root list says another process answers its state",
+	       cbs && CHECK_FLAG(cbs->flags, F_NB_CB_STATE_ELSEWHERE));
 	result("lib: nothing below the root list has an entry",
 	       !find(lib, "/frr-vrf:vrf/oper-vrf") && !find(lib, "/frr-vrf:vrf/vrf-origin") &&
 		       !find(lib, "/frr-vrf:vrf/type") && !find(lib, "/frr-vrf:vrf/linux-vrf"));
