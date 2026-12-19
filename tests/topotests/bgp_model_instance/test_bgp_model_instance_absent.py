@@ -27,11 +27,11 @@ from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-# the BGP of l3vpn default, the instance of the default VRF
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# the BGP of vrf default, the instance of the default VRF
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # the top of the model: the views and all-instances, never an instance
 TOP = "/frr-bgp:bgp"
-SERVICES = "/frr-services:services"
+VRF = "/frr-vrf:vrf"
 MODULE = "frr-bgp:bgp"
 
 # mgmtd's warning on a refused initial transfer (mgmtd/mgmt_txn_cfg.c)
@@ -128,7 +128,7 @@ def view(**leaves):
 
 
 def edits(base=None, top=None):
-    """The merges of one commit: base into the BGP of l3vpn default, with
+    """The merges of one commit: base into the BGP of vrf default, with
     its AS (an instance that writes a leaf needs one, its rules come after
     that), and top into /frr-bgp:bgp."""
     out = []
@@ -234,7 +234,7 @@ def test_mgmtd_refuses_while_bgpd_is_away(tgen, commit, message):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert "bgpd" not in adapters(r1)
-    edits_refused(r1, commit, message, [SERVICES, TOP])
+    edits_refused(r1, commit, message, [VRF, TOP])
 
 
 def test_mgmtd_accepts_while_bgpd_is_away(tgen):
@@ -266,6 +266,4 @@ def test_the_same_refusals_with_bgpd(tgen, commit, message):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert wait_backend(r1) is None
-    edits_refused(
-        r1, commit, message, [SERVICES, TOP], unchanged=instances_are(r1, HELD)
-    )
+    edits_refused(r1, commit, message, [VRF, TOP], unchanged=instances_are(r1, HELD))

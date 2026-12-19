@@ -13,7 +13,10 @@ sys.path.append(os.path.join(CWD, "../"))
 
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -92,23 +95,18 @@ def test_bgp_peer_solo():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "10.255.0.2",
-                                    "advertise-routes-back": False,
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "10.255.0.2", "advertise-routes-back": False}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -134,7 +132,7 @@ def test_bgp_peer_solo():
     edit_ok(
         r1,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
         "/neighbor[address='10.255.0.2']/advertise-routes-back",
     )
 

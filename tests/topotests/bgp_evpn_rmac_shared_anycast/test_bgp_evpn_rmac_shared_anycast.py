@@ -21,11 +21,14 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-SERVICES = "/frr-services:services"
 
 VTEP_A_IP = "10.0.0.10"
 VTEP_B_IP = "10.0.0.11"
@@ -144,22 +147,18 @@ def test_shared_rmac_fdb_moves_to_surviving_vtep():
     edit_ok(
         vtep_b,
         "merge",
-        SERVICES,
+        vrf_xpath("vrf-101"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "vrf-101",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {
-                                    "network": [{"prefix": "10.0.101.2/32"}]
-                                }
-                            }
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "vrf-101",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {"network": [{"prefix": "10.0.101.2/32"}]}
+                        }
+                    },
+                }
+            ]
         },
     )
     _wait_for_fdb_destination(observer, SHARED_RMAC, VTEP_B_IP)

@@ -24,7 +24,10 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -90,7 +93,7 @@ def test_bgp_default_originate_route_map():
     edit_ok(
         router,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family",
     )
 
     step("Check if we don't have 0.0.0.0/0 at R2")
@@ -102,22 +105,20 @@ def test_bgp_default_originate_route_map():
     edit_ok(
         router,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {
-                                    "redistribute": [{"protocol": "connected"}]
-                                }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {
+                                "redistribute": [{"protocol": "connected"}]
                             }
-                        },
-                    }
-                ]
-            }
+                        }
+                    },
+                }
+            ]
         },
     )
 
@@ -130,7 +131,7 @@ def test_bgp_default_originate_route_map():
     edit_ok(
         router,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family",
     )
 
     step("Check if we don't have 0.0.0.0/0 at R2 again")

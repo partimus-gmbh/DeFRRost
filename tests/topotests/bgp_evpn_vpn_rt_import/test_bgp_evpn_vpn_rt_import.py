@@ -11,8 +11,8 @@ this router exported itself, from its default instance and from a VRF.
     [r1] r1-eth0 --- r2-eth0 [r2]
 
 r1 and r2 are VTEPs with one VXLAN device each (vxlan48, VLAN to VNI
-mapping on the bridge br_default). r2 has the l3vpn hub (L3VNI 1000, SVI
-vlan100, 203.0.113.0/24 and 2001:db8:113::/64 on a dummy) and the l3vpn
+mapping on the bridge br_default). r2 has the vrf entry hub (L3VNI 1000, SVI
+vlan100, 203.0.113.0/24 and 2001:db8:113::/64 on a dummy) and the vrf entry
 blue (L3VNI 2000, SVI vlan200, 203.0.114.0/24 and 2001:db8:114::/64),
 which it advertises as EVPN IP prefix routes. r1's default instance has
 L3VNI 1000 (SVI vlan100), r1's blue has L3VNI 2000 (SVI vlan200), so each
@@ -54,7 +54,11 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import static_model
 from lib import topotest
-from lib.mgmt_edit import edits_ok, edits_refused
+from lib.mgmt_edit import (
+    edits_ok,
+    edits_refused,
+    vrf_edits,
+)
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -63,12 +67,12 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 R1_VTEP = "10.0.0.1"
 R2_VTEP = "10.0.0.2"
 LSP_LABEL = 16
-# the l3vpns of r2 with their L3VNI, VLAN and prefixes
+# the vrf entries of r2 with their L3VNI, VLAN and prefixes
 HUB = {"vni": 1000, "vid": 100, "prefixes": ("203.0.113.0/24", "2001:db8:113::/64")}
 BLUE = {"vni": 2000, "vid": 200, "prefixes": ("203.0.114.0/24", "2001:db8:114::/64")}
 T5 = {"vni": 5000, "vid": 500}
 PREFIXES = HUB["prefixes"] + BLUE["prefixes"]
-SERVICES = "/frr-services:services"
+VRF = "/frr-vrf:vrf"
 LEAF = "evpn-route-next-hop"
 FAMILIES = ("ipv4", "ipv6")
 
@@ -103,13 +107,13 @@ def _plumb_svd(router, local_vtep, vrfs):
         "ip link set dev br_default up",
         "ip link set dev vxlan48 up",
     ]
-    for l3vpn, vrf, table in vrfs:
-        vid = l3vpn["vid"]
+    for tenant, vrf, table in vrfs:
+        vid = tenant["vid"]
         commands += [
             "bridge vlan add vid %d dev br_default self" % vid,
             "bridge vlan add dev vxlan48 vid %d" % vid,
             "bridge vlan add dev vxlan48 vid %d tunnel_info id %d"
-            % (vid, l3vpn["vni"]),
+            % (vid, tenant["vni"]),
             "ip link add link br_default name vlan%d type vlan id %d" % (vid, vid),
         ]
         if vrf:
@@ -343,14 +347,14 @@ def test_source_instance_evpn_routes():
     tgen = _skip_on_failure()
     r1 = tgen.gears["r1"]
 
-    for vrf, l3vpn in ((None, HUB), ("blue", BLUE)):
-        for prefix in l3vpn["prefixes"]:
+    for vrf, tenant in ((None, HUB), ("blue", BLUE)):
+        for prefix in tenant["prefixes"]:
             expected = {
                 "installed": True,
                 "nexthops": [
                     {
                         "ip": R2_VTEP,
-                        "interfaceName": "vlan%d" % l3vpn["vid"],
+                        "interfaceName": "vlan%d" % tenant["vid"],
                         "vrf": None,
                         "labels": [],
                     }
@@ -544,8 +548,8 @@ def test_tenant_copies_with_lsp():
 
 
 def _family_leaf(vrf, family):
-    return SERVICES + (
-        "/l3vpn[name='%s']/frr-bgp:bgp/address-family/%s-unicast/vpn-leaking/%s"
+    return VRF + (
+        "[name='%s']/frr-bgp:bgp/address-family/%s-unicast/vpn-leaking/%s"
         % (vrf, family, LEAF)
     )
 
@@ -566,9 +570,7 @@ def _set_family(vrf, value):
                 }
             },
         }
-        edits.append(
-            ("merge", SERVICES, {"frr-services:services": {"l3vpn": [content]}})
-        )
+        edits.extend(vrf_edits("merge", {"frr-vrf:vrf": [content]}))
     edits_ok(get_topogen().gears["r1"], edits)
 
 
@@ -662,9 +664,9 @@ def test_entry_next_to_route_target_import_refused():
         }
         edits_refused(
             get_topogen().gears["r1"],
-            [("merge", SERVICES, {"frr-services:services": {"l3vpn": [content]}})],
+            vrf_edits("merge", {"frr-vrf:vrf": [content]}),
             "which excludes leaking with the VPN table in it",
-            [SERVICES + "/l3vpn[name='t4']", SERVICES + "/l3vpn[name='blue']"],
+            ["/frr-vrf:vrf[name='t4']", "/frr-vrf:vrf[name='blue']"],
             lambda: _expect_state("t4", "direct"),
         )
     _set_family("t4", None)

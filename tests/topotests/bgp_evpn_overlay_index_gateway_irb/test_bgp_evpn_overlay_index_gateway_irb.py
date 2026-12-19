@@ -81,7 +81,7 @@ LEAVES = ["r1", "r2", "r3"]
 VRF = "vrf-blue"
 MODULE = "frr-services:services"
 SERVICES = "/" + MODULE
-TENANT = SERVICES + "/l3vpn[name='{}']".format(VRF)
+TENANT = "/frr-vrf:vrf[name='{}']".format(VRF)
 L2VNI_SVI = "br100"
 L3VNI = 2234
 L3VNI_SVI = "br{}".format(L3VNI)
@@ -360,21 +360,16 @@ def _check_type5_received(router, prefix, gateway):
     )
 
 
-def _tenant_commit(router, tenant):
-    "Merge tenant, the entry of vrf-blue without its name, into router's tree."
-    edit_ok(
-        router,
-        "merge",
-        SERVICES,
-        {MODULE: {"l3vpn": [dict({"name": VRF}, **tenant)]}},
-    )
+def _tenant_commit(router, l3vpn):
+    "Merge vrf entry, the frr-services:l3vpn block of vrf-blue, into router's tree."
+    entry = {"name": VRF, "frr-services:l3vpn": l3vpn}
+    edit_ok(router, "merge", TENANT, {"frr-vrf:vrf": [entry]})
 
 
 def _bridge_domain_commit(router, name, evpn):
     "Merge evpn into the domain entry of vrf-blue's bridge domain name."
-    _tenant_commit(
-        router, {"vpls": [{"name": name, "domain": [{"name": "dc", "evpn": evpn}]}]}
-    )
+    vpls = {"name": name, "vrf": VRF, "domain": [{"name": "dc", "evpn": evpn}]}
+    edit_ok(router, "merge", SERVICES, {MODULE: {"vpls": [vpls]}})
 
 
 def _advertise_subnet(router, enable):
@@ -388,7 +383,7 @@ def _advertise_subnet(router, enable):
         edit_ok(
             router,
             "remove",
-            TENANT
+            SERVICES
             + "/vpls[name='bd100']/domain[name='dc']/evpn/advertise-subnet-prefix-route",
         )
 
@@ -749,7 +744,7 @@ ip link set dev vxlan200 up
 
     for rname in ["r2", "r3"]:
         # classic: no vni 200
-        edit_ok(tgen.gears[rname], "remove", TENANT + "/vpls[name='bd200']")
+        edit_ok(tgen.gears[rname], "remove", SERVICES + "/vpls[name='bd200']")
         tgen.net[rname].cmd_raises(
             "ip link del vxlan200\nip link del br200"
             + ("\nip link del dummy200" if rname == "r2" else "")

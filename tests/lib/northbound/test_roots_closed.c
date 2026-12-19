@@ -9,9 +9,14 @@
  *   another module augments into a path: each needs its target's path.
  * - A leafref with require-instance false, one to a node of the same
  *   path, and one in state data: none needs anything.
+ * - A must and a when: each needs every node its expression reads, a
+ *   list or container above a path excepted, whose entries mgmtd sends
+ *   with the path.
  * - A path below a top-level node holds what is below it and the keys of
  *   the list entries above it, which mgmtd sends with it, and nothing else
- *   beside it. A path of a module the process does not load holds
+ *   beside it. The entries above it are validated with it: the must and
+ *   the when of a list above a path, and the reference of its key, each
+ *   need what they read. A path of a module the process does not load holds
  *   nothing, and the references of a module whose paths are not taken
  *   do not count.
  *
@@ -61,6 +66,14 @@ static const char module_a[] =
 	"      config false;\n"
 	"      leaf s { type leafref { path \"/c:c/c:x\"; } }\n"
 	"    }\n"
+	"    leaf checked {\n"
+	"      type string;\n"
+	"      must \"../own = /b:b/b:item[b:name = current()]/b:label\";\n"
+	"    }\n"
+	"    container guarded {\n"
+	"      when \"/c:c/c:x = 'on'\";\n"
+	"      leaf g2 { type string; }\n"
+	"    }\n"
 	"  }\n"
 	"}\n";
 
@@ -109,11 +122,46 @@ static const char module_aug[] =
 	"  }\n"
 	"}\n";
 
+static const char module_d[] =
+	"module frr-test-rd {\n"
+	"  yang-version 1.1;\n"
+	"  namespace \"urn:frr-test-rd\";\n"
+	"  prefix d;\n"
+	"  import frr-test-rc { prefix c; }\n"
+	"  container d {\n"
+	"    list checked {\n"
+	"      key name;\n"
+	"      must \"label != 'bad'\";\n"
+	"      leaf name { type string; }\n"
+	"      leaf label { type string; }\n"
+	"      container sub {\n"
+	"        leaf s { type string; }\n"
+	"      }\n"
+	"    }\n"
+	"    list guarded {\n"
+	"      key name;\n"
+	"      when \"/c:c/c:x = 'on'\";\n"
+	"      leaf name { type string; }\n"
+	"      container sub {\n"
+	"        leaf s { type string; }\n"
+	"      }\n"
+	"    }\n"
+	"    list named {\n"
+	"      key name;\n"
+	"      leaf name { type leafref { path \"/c:c/c:x\"; } }\n"
+	"      container sub {\n"
+	"        leaf s { type string; }\n"
+	"      }\n"
+	"    }\n"
+	"  }\n"
+	"}\n";
+
 static struct yang_module_embed embeds[] = {
 	{ .mod_name = "frr-test-ra", .data = module_a, .format = LYS_IN_YANG },
 	{ .mod_name = "frr-test-rb", .data = module_b, .format = LYS_IN_YANG },
 	{ .mod_name = "frr-test-rc", .data = module_c, .format = LYS_IN_YANG },
 	{ .mod_name = "frr-test-raug", .data = module_aug, .format = LYS_IN_YANG },
+	{ .mod_name = "frr-test-rd", .data = module_d, .format = LYS_IN_YANG },
 };
 
 static const struct frr_yang_module_info info_a = {
@@ -128,13 +176,13 @@ static const struct frr_yang_module_info info_c = {
 static const struct frr_yang_module_info info_aug = {
 	.name = "frr-test-raug", .ignore_cfg_cbs = true, .nodes = { { .xpath = NULL } },
 };
+static const struct frr_yang_module_info info_d = {
+	.name = "frr-test-rd", .ignore_cfg_cbs = true, .nodes = { { .xpath = NULL } },
+};
 /* clang-format on */
 
 static const struct frr_yang_module_info *const modules[] = {
-	&info_c,
-	&info_b,
-	&info_a,
-	&info_aug,
+	&info_c, &info_b, &info_a, &info_aug, &info_d,
 };
 
 static void unreached(const char *from, const char *target, void *arg)
@@ -182,6 +230,18 @@ int main(int argc, char **argv)
 	CHECK("b and c without a", "/frr-test-rb:b", "/frr-test-rc:c");
 	CHECK("a, b, c and a module not loaded", "/frr-test-ra:a", "/frr-test-rb:b",
 	      "/frr-test-rc:c", "/frr-test-absent:z");
+
+	CHECK("d whole", "/frr-test-rd:d");
+	CHECK("d whole and c", "/frr-test-rd:d", "/frr-test-rc:c");
+	CHECK("a container below d's checked entries", "/frr-test-rd:d/checked/sub");
+	CHECK("a container below d's checked entries and their label",
+	      "/frr-test-rd:d/checked/sub", "/frr-test-rd:d/checked/label");
+	CHECK("a container below d's guarded entries", "/frr-test-rd:d/guarded/sub");
+	CHECK("a container below d's guarded entries and c", "/frr-test-rd:d/guarded/sub",
+	      "/frr-test-rc:c");
+	CHECK("a container below d's named entries", "/frr-test-rd:d/named/sub");
+	CHECK("a container below d's named entries and c", "/frr-test-rd:d/named/sub",
+	      "/frr-test-rc:c");
 
 	printf("end.\n");
 

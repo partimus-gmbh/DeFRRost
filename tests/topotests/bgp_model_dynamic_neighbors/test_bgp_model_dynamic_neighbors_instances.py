@@ -6,7 +6,7 @@
 """
 Dynamic neighbors of a view and of a tenant of the model. r1 runs mgmtd
 and bgpd in model mode; r2 (bgpd --model) shares 192.0.2.0/24 with it, r3
-(bgpd --model) shares 198.51.100.0/24 with its VRF blue, the VRF of l3vpn blue.
+(bgpd --model) shares 198.51.100.0/24 with its VRF blue, the VRF of vrf blue.
 Neither instance has a configured neighbor: only the range makes their
 listener, and its removal ends the session.
 
@@ -45,7 +45,11 @@ from dynamic_lib import (
     told_down,
     wait_for,
 )
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 from lib.topogen import Topogen
 from neighbor_lib import remove
 
@@ -54,7 +58,6 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 R1_BLUE = "198.51.100.1"
 R3_BLUE = "198.51.100.3"
 R2 = "192.0.2.2"
-SERVICES = "/frr-services:services"
 VIEW = "/frr-bgp:bgp/view[name='v1']"
 
 
@@ -222,12 +225,8 @@ def test_a_range_of_a_tenant(tgen):
     edit_ok(
         r1,
         "merge",
-        SERVICES,
-        {
-            "frr-services:services": {
-                "l3vpn": [{"name": "blue", "vrf": "blue", "frr-bgp:bgp": tenant}]
-            }
-        },
+        vrf_xpath("blue"),
+        {"frr-vrf:vrf": [{"name": "blue", "linux-vrf": "blue", "frr-bgp:bgp": tenant}]},
     )
     peer_to(r3, 65003, address=R1_BLUE)
     wait_for(
@@ -238,7 +237,7 @@ def test_a_range_of_a_tenant(tgen):
     edit_ok(
         r1,
         "remove",
-        SERVICES + "/l3vpn[name='blue']/frr-bgp:bgp/dynamic-neighbors",
+        "/frr-vrf:vrf[name='blue']/frr-bgp:bgp/dynamic-neighbors",
     )
     wait_for(
         told_down(r3, R1_BLUE, before, UNCONFIGURED), "r3 after the tenant's range went"

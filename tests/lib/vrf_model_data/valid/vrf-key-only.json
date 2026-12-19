@@ -1,0 +1,7 @@
+{
+  "frr-vrf:vrf": [
+    {
+      "name": "blue"
+    }
+  ]
+}

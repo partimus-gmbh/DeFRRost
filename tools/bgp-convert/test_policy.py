@@ -144,7 +144,7 @@ def test_the_policy_of_all_daemon_files_is_one_set_of_objects(tmp_path):
             "remark": "dummy-test-prefix-list-v6",
         },
     ]
-    bgp = doc["frr-services:services"]["l3vpn"][0]["frr-bgp:bgp"]
+    bgp = doc["frr-vrf:vrf"][0]["frr-bgp:bgp"]
     maps_in = {
         n["address"]: {
             f: v.get("import-route-map") for f, v in n["address-family"].items()
@@ -288,7 +288,7 @@ HEAD = "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n"
 def converted(text):
     new, fres = conffile.convert_text(OBJECTS + text)
     assert fres.refusals == [], fres.refusals
-    return section(new)["frr-services:services"]["l3vpn"][0]["frr-bgp:bgp"]
+    return section(new)["frr-vrf:vrf"][0]["frr-bgp:bgp"]
 
 
 def test_every_neighbor_binding_the_model_builds_is_mapped():
@@ -440,7 +440,7 @@ def test_import_vrf_route_map_is_the_import_route_map_of_the_leaking():
             OBJECTS + head + "  import vrf route-map M\n  import vrf default\n"
         )[0]
     )
-    red = doc["frr-services:services"]["l3vpn"][1]
+    red = doc["frr-vrf:vrf"][1]
     assert red["frr-bgp:bgp"]["address-family"]["ipv4-unicast"]["vpn-leaking"] == {
         "import-route-map": "M",
         "import-from-instance": [{"instance": "default"}],
@@ -454,7 +454,7 @@ def test_import_vrf_route_map_is_the_import_route_map_of_the_leaking():
             + "  route-map vpn import N\n  import vrf route-map M\n"
         )[0]
     )
-    red = doc["frr-services:services"]["l3vpn"][1]
+    red = doc["frr-vrf:vrf"][1]
     leaking = red["frr-bgp:bgp"]["address-family"]["ipv4-unicast"]["vpn-leaking"]
     assert leaking["import-route-map"] == "M"
 
@@ -530,7 +530,7 @@ def test_an_integrated_file_puts_its_policy_into_its_section():
     ]
     assert [p["name"] for p in doc["frr-filter:lib"]["prefix-list"]] == ["P"]
     assert doc["frr-bgp-policy:bgp-policy"]["as-path-list"][0]["name"] == "AP"
-    (neighbor,) = doc["frr-services:services"]["l3vpn"][0]["frr-bgp:bgp"]["neighbor"]
+    (neighbor,) = doc["frr-vrf:vrf"][0]["frr-bgp:bgp"]["neighbor"]
     assert neighbor["address-family"]["ipv4-unicast"]["import-route-map"] == "bgp-map"
 
 
@@ -558,7 +558,7 @@ def test_an_integrated_file_with_bgp_and_policy_converts_in_a_suite(tmp_path):
     sres = suite.convert_suite(str(root))
     assert sres.ok, sres.refusals
     doc = section(sres.outputs["r1/frr.conf"])
-    assert "frr-route-map:lib" in doc and "frr-services:services" in doc
+    assert "frr-route-map:lib" in doc and "frr-vrf:vrf" in doc
 
 
 # ------------------------------------------------------- the objects

@@ -7,12 +7,12 @@ Classic static routes as frr-static's model data (yang/frr-static.yang).
 
 The lines "ip route", "ipv6 route" and "ip mroute", at the top level of a
 file or in a vrf block, leave the text and come back as the static-routes
-of the l3vpn of their VRF in the YANG section at the end of the file:
+of the vrf entry of their VRF in the YANG section at the end of the file:
 
-- A route goes into the l3vpn of its VRF (its vrf option or block, the
-  default VRF without): the l3vpn whose vrf, else whose name, is the VRF.
-  A missing l3vpn is made with the VRF's name, and with vrf where the name
-  is longer than an l3vpn name may be without it.
+- A route goes into the vrf entry of its VRF (its vrf option or block, the
+  default VRF without): the entry whose linux-vrf, else whose name, is the
+  VRF. A missing entry is made with the VRF's name. A VRF whose name is
+  longer than the kernel takes has no entry: its routes are refused.
 - Next hops of one prefix are one route: a gateway, a gateway with its
   interface (gateway-on-interface), an interface, or the blackhole
   ("blackhole" and "Null0" drop silently, "reject" answers).
@@ -20,7 +20,7 @@ of the l3vpn of their VRF in the YANG section at the end of the file:
   into table N, "from" into the source-specific routes (a source
   prefix of length 0 is the plain route), "ip mroute" into
   the multicast routes.
-- nexthop-vrf names the l3vpn of that VRF (made where missing), unless it
+- nexthop-vrf names the vrf entry of that VRF (made where missing), unless it
   is the route's own VRF. distance, metric, tag, weight, label, color,
   onlink, segments with their encapsulation and bfd with its multi-hop,
   source and profile become the next hop's settings. A BFD source of
@@ -39,13 +39,12 @@ import conffile
 import model
 
 TOP = "frr-static:static-routes"
-SERVICES = "frr-services:services"
 BFD_TOP = "frr-bfd:bfd"
-DEFAULT_VRF = model.DEFAULT_L3VPN
+DEFAULT_VRF = model.DEFAULT_VRF
 DIVIDER = classic.DIVIDER
 NOTE = "!\n! Static routes are in the tree below.\n!\n"
-# the longest VRF name an l3vpn name may give without vrf
-IFNAMSIZ = 15
+# the longest interface or VRF name the kernel takes
+IFNAMSIZ = model.IFNAMSIZ
 # Keywords written short in route lines (see classic.SHORT_KEYWORDS).
 SHORT_KEYWORDS = [([], "ipv", "ipv6")]
 
@@ -60,7 +59,7 @@ TABLE_VRF = "a kernel table outside the default VRF"
 BLACKHOLE_LABEL = "a blackhole with labels"
 LABEL = "a label stack frr-static does not take"
 SEGMENT_TWICE = "a segment list that repeats a segment"
-IFNAME = "an interface name frr-services does not take"
+IFNAME = "an interface name the kernel does not take"
 COLOR = "a color on a next hop that is no gateway"
 BLACKHOLE_MIXED = "a blackhole and a next hop that forwards share distance and metric"
 TWICE = "a next hop given twice in one route"
@@ -351,6 +350,8 @@ def _is_ifname(word):
 
 
 def _build(hop, gate, ifname, flag, opts):
+    if max(len(hop.vrf), len(opts.get("nexthop-vrf", ""))) > IFNAMSIZ:
+        raise Refused(model.VRF_NAME)
     if "table" in opts:
         if hop.vrf != DEFAULT_VRF:
             raise Refused(TABLE_VRF)
@@ -485,7 +486,7 @@ def read(text):
         except classic.SectionError:
             res.refusals.append((divider, DIVIDER, classic.SECTION_NOT_JSON))
             res.section = {}
-        for entry in res.section.get(SERVICES, {}).get("l3vpn", []):
+        for entry in res.section.get(model.VRF, []):
             if TOP in entry:
                 res.refusals.append((divider, DIVIDER, SECTION_HAS_STATIC))
                 break
@@ -554,22 +555,7 @@ def _without_path(hop):
     }, hop.nexthop_vrf
 
 
-def _l3vpn(l3vpns, vrf):
-    "The l3vpn of the VRF in l3vpns, made with the VRF's name where missing."
-    for entry in l3vpns:
-        if model.l3vpn_vrf(entry) == vrf:
-            return entry
-    entry = {"name": vrf}
-    if len(vrf) > IFNAMSIZ:
-        entry["vrf"] = vrf
-    if vrf == DEFAULT_VRF:
-        l3vpns.insert(0, entry)
-    else:
-        l3vpns.append(entry)
-    return entry
-
-
-def _next_hop(hop, l3vpns):
+def _next_hop(hop, doc):
     "The model data of a next hop, its leaves in the schema's order."
     if hop.kind == "blackhole":
         out = dict(hop.key)
@@ -580,7 +566,7 @@ def _next_hop(hop, l3vpns):
         if name in hop.settings:
             out[name] = hop.settings[name]
     if hop.nexthop_vrf is not None:
-        out["l3vpn"] = _l3vpn(l3vpns, hop.nexthop_vrf)["name"]
+        out["vrf"] = model.vrf_entry(doc, hop.nexthop_vrf)["name"]
     for name in ("weight", "label", "srv6", "color", "bfd"):
         if name in hop.settings:
             out[name] = hop.settings[name]
@@ -588,14 +574,13 @@ def _next_hop(hop, l3vpns):
 
 
 def document(res, section):
-    "section with the routes of res: the l3vpns of their VRFs made where missing."
+    "section with the routes of res: the vrf entries of their VRFs made where missing."
     doc = dict(section or {})
-    l3vpns = doc.setdefault(SERVICES, {}).setdefault("l3vpn", [])
     trees = {}
     for hop in res.hops:
         if hop.vrf in res.kept_vrfs or hop.superseded:
             continue
-        entry = _l3vpn(l3vpns, hop.vrf)
+        entry = model.vrf_entry(doc, hop.vrf)
         tree = trees.setdefault(hop.vrf, {})
         trees[hop.vrf]["entry"] = entry
         if hop.lst == "table":
@@ -620,7 +605,7 @@ def document(res, section):
             if hop.source is not None:
                 route["source-prefix"] = hop.source
             routes.append(route)
-        nh = _next_hop(hop, l3vpns)
+        nh = _next_hop(hop, doc)
         if hop.kind == "blackhole":
             route["blackhole"] = nh
         else:
@@ -759,25 +744,21 @@ def _drop_empty(tree):
             del tree[lst]
 
 
-def apply_line(services, line):
-    """services, the content of frr-services:services, changed by one
-    classic route line as the classic command changes its routes: a line
-    adds its next hop, or replaces the one it names again, a "no" line
-    removes the next hop it names. A route without next hops goes, an
-    l3vpn without routes loses its static-routes. Refused for a line
-    frr-static cannot take."""
+def apply_line(doc, line):
+    """doc, a document with the vrf list, changed by one classic route
+    line as the classic command changes its routes: a line adds its next
+    hop, or replaces the one it names again, a "no" line removes the next
+    hop it names. A route without next hops goes, a vrf entry without
+    routes loses its static-routes. Refused for a line frr-static cannot
+    take."""
     words = line.split()
     delete = words[:1] == ["no"]
     if delete:
         words = words[1:]
     hop = parse(0, " ".join(words))
-    l3vpns = services.setdefault("l3vpn", [])
-    if delete:
-        entry = next((e for e in l3vpns if model.l3vpn_vrf(e) == hop.vrf), None)
-        if entry is None or TOP not in entry:
-            return services
-    else:
-        entry = _l3vpn(l3vpns, hop.vrf)
+    entry = model.vrf_entry(doc, hop.vrf, make=not delete)
+    if delete and (entry is None or TOP not in entry):
+        return doc
     tree = entry.setdefault(TOP, {})
     routes = _route_list(tree, hop, not delete)
     route = None
@@ -806,7 +787,7 @@ def apply_line(services, line):
             if hop.source is not None:
                 route["source-prefix"] = hop.source
             routes.append(route)
-        nh = _next_hop(hop, l3vpns)
+        nh = _next_hop(hop, doc)
         if hop.kind == "blackhole":
             route["blackhole"] = nh
         else:
@@ -821,7 +802,7 @@ def apply_line(services, line):
     _drop_empty(tree)
     if not tree:
         del entry[TOP]
-    return services
+    return doc
 
 
 # lines that open another block than a vrf's

@@ -33,12 +33,15 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen, TopoRouter
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.bfdd]
 
 ROUTES = 20000
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 # r1 neighbor -> r2 neighbor, multihop
 SESSIONS = {
@@ -171,18 +174,16 @@ def _r1_move(moves):
         edit_ok(
             r1,
             "merge",
-            "/frr-services:services",
+            vrf_xpath("default"),
             {
-                "frr-services:services": {
-                    "l3vpn": [
-                        {
-                            "name": "default",
-                            "frr-bgp:bgp": {
-                                "neighbor": [{"address": address, "group": group}]
-                            },
-                        }
-                    ]
-                }
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [{"address": address, "group": group}]
+                        },
+                    }
+                ]
             },
         )
     return peers

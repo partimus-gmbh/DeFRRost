@@ -26,8 +26,8 @@ R1 = "192.0.2.1"
 R2 = "192.0.2.2"
 R3 = "192.0.2.3"
 
-# The instance of the default VRF: the BGP of l3vpn default.
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# The instance of the default VRF: the BGP of vrf default.
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # The top of frr-bgp: the views and all-instances, no instance.
 TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
@@ -91,7 +91,7 @@ def backend(router, present=True):
 
 def split(data):
     """data, a tree of r1's BGP, as the edits of its parts: the nodes of
-    TOP_NODES below TOP, the others below BGP (the instance of l3vpn
+    TOP_NODES below TOP, the others below BGP (the instance of vrf entry
     default). A list of (path, data), the part data has nothing of
     left out."""
     top = {key: value for key, value in data.items() if key in TOP_NODES}
@@ -108,13 +108,13 @@ def edit_path(data):
 
 
 def commit(r1, data):
-    """Merge data (split() into the instance of l3vpn default and the top)
+    """Merge data (split() into the instance of vrf default and the top)
     of r1 and commit it in one commit: it must succeed."""
     edits_ok(r1, [("merge", path, part) for path, part in split(data)])
 
 
 def replace(r1, data):
-    """Replace r1's instance of l3vpn default and the top by data
+    """Replace r1's instance of vrf default and the top by data
     (split()) in one commit: a part data has nothing of is removed."""
     parts = dict(split(data))
     edits_ok(

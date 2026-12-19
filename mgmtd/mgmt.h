@@ -159,14 +159,14 @@ extern void mgmt_mdcli_session_close(struct vty *vty);
 extern const char *mgmt_mdcli_session_mode(struct vty *vty);
 /* True if the get-data reply was for the MD-CLI, which rendered it. */
 extern bool mgmt_mdcli_get_reply(struct vty *vty, LYD_FORMAT format, const void *result,
-				 size_t len);
+				 size_t len, int partial_error);
 
 /* The YANG section of the configuration file, mgmtd/mgmt_yang_section.c */
 extern void mgmt_yang_section_init(void);
 extern void mgmt_yang_section_free(struct vty *vty);
 /*
  * Parse JSON data (len bytes, NUL-terminated after them) that holds the
- * configuration of model-driven modules only, nothing else: one JSON object,
+ * configuration of model-driven roots only, nothing else: one JSON object,
  * or white space alone (no data). A NUL byte inside it, or a byte before or
  * behind the object but white space, is an error. On an error *tree is
  * NULL and errmsg says why, with what as the name of the data.

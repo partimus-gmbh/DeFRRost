@@ -1167,13 +1167,16 @@ extern int zapi_redistribute_snapshot_done_decode(struct stream *s, afi_t *afi, 
 #define ZAPI_SVC_REASON_SIZE 160
 
 /*
- * A VRRP instance of a redundancy-mode vrrp set: the set by its model key
- * and the address family of the instance (AF_INET, AF_INET6), which is not
- * always the family of the addresses it carries.
+ * A VRRP instance of a redundancy-mode vrrp set: the set by its model key,
+ * the tenant its bridge domain names and the address family of the
+ * instance (AF_INET, AF_INET6), which is not always the family of the
+ * addresses it carries. The tenant is a fixed value of a bridge domain: a
+ * bridge domain that names another one is another bridge domain, and its
+ * sets are other sets, with other bindings and other states.
  */
 struct zapi_svc_vrrp_key {
-	char l3vpn[ZAPI_SVC_NAMSIZ];
 	char vpls[ZAPI_SVC_NAMSIZ];
+	char tenant[ZAPI_SVC_NAMSIZ]; /* vpls/vrf, "" for none */
 	char set[ZAPI_SVC_NAMSIZ];
 	uint8_t family;
 };

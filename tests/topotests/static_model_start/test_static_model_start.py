@@ -32,8 +32,8 @@ pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-SERVICES = "/frr-services:services"
-ROUTES = SERVICES + "/l3vpn[name='default']/frr-static:static-routes"
+VRF = "/frr-vrf:vrf"
+ROUTES = "/frr-vrf:vrf[name='default']/frr-static:static-routes"
 WIDE = "10.60.0.0/16"
 GWS = ["10.0.1.2", "10.0.1.3", "10.0.2.2"]
 
@@ -136,7 +136,7 @@ OTHERS = [
 
 
 def set_static(node, routes):
-    """The static routes of the default l3vpn become the routes of the
+    """The static routes of the vrf entry default become the routes of the
     configuration file but the wide one, and routes, in one commit."""
     tree = {"route": OTHERS + routes}
     edits_ok(node, [("replace", ROUTES, {"frr-static:static-routes": tree})])
@@ -164,7 +164,7 @@ MULTICAST_ROUTE = "10.66.0.0/16"
 
 
 def set_all_kinds(node, multicast):
-    """The static routes of the default l3vpn become the routes of the
+    """The static routes of the vrf entry default become the routes of the
     configuration file but the wide one, a route in table 100 and, where
     multicast is set, a multicast route: one commit."""
     tree = {

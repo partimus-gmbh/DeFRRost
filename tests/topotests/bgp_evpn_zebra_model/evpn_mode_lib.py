@@ -20,14 +20,20 @@ import json
 import os
 
 from lib import topotest
-from lib.mgmt_edit import edits_ok
+from lib.vrf_types import typed
+from lib.mgmt_edit import (
+    VRF_LIST,
+    edits_ok,
+    vrf_edits,
+    vrf_entries,
+    vrf_list_edits,
+)
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-# The instance of the default VRF: the BGP of l3vpn default, an entry of
-# the services like the tenants.
-DEFAULT_BGP = ROOT + "/l3vpn[name='default']/frr-bgp:bgp"
+# The entry of the default VRF, whose BGP runs the EVPN sessions.
+DEFAULT = "/frr-vrf:vrf[name='default']"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 
 
@@ -45,12 +51,38 @@ def add_vni(router, vni, vrf=None):
     router.cmd_raises("ip link set vxlan%d up" % vni)
 
 
+def default_entry(bgp, entry=None):
+    """The merge of vrf default with the BGP bgp ({"frr-bgp:bgp": ...}) and
+    entry, the vrf default of a services() document: typed as its content
+    asks (underlay: its BGP runs l2vpn-evpn) joined to the type entry
+    writes."""
+    e = dict({"name": "default"}, **(entry or {}))
+    e.update(bgp)
+    return ("merge", DEFAULT, typed({VRF_LIST: [e]}))
+
+
+def merge_default_bgp(router, bgp):
+    "Merge the BGP bgp into vrf default, typed for the EVPN sessions."
+    edits_ok(router, [default_entry(bgp)])
+
+
 def services_beside_bgp(router, op, data, bgp):
-    """Replace (op "replace", data the new services) or remove (op
-    "remove", data None) router's services in one commit that keeps the BGP
-    of l3vpn default as bgp ({"frr-bgp:bgp": ...}): every service changes
-    but the instance of the default VRF. It must succeed."""
-    edits_ok(router, [(op, ROOT, data), ("merge", DEFAULT_BGP, bgp)])
+    """Replace (op "replace", data a document of vrf entries and services as
+    services() gives) or remove (op "remove", data None) router's services
+    and its vrf entries but default in one commit that keeps the BGP of vrf
+    default as bgp ({"frr-bgp:bgp": ...}): every service changes but the
+    instance of the default VRF. It must succeed."""
+    data = data or {}
+    old = [e for e in vrf_entries(router) if e["name"] != "default"]
+    new = [e for e in data.get(VRF_LIST, []) if e["name"] != "default"]
+    edits = vrf_list_edits(old, new)
+    default = [e for e in data.get(VRF_LIST, []) if e["name"] == "default"]
+    if op == "replace":
+        edits.append((op, ROOT, {MODULE: data[MODULE]}))
+    else:
+        edits.append((op, ROOT, None))
+    edits.append(default_entry(bgp, default[0] if default else None))
+    edits_ok(router, edits)
 
 
 def del_vni(router, vni):
@@ -227,19 +259,17 @@ def bridge_domain(name, vni):
     return {"name": name, "domain": [{"name": "dc", "evpn": {"vni": vni}}]}
 
 
-def services(vnis, l3vpn="RED", admin_state=None):
-    "The domain dc and the tenant l3vpn with a bridge domain per VNI."
-    domain = {"name": "dc", "transport": {"vxlan": {}}}
+def services(vnis, vrf="RED", admin_state=None):
+    """The domain dc over vrf default and a bridge domain per VNI in the
+    tenant vrf (pure layer 2 where vrf is default), with the vrf entries
+    they name typed: a document for vrf_edits()."""
+    domain = {"name": "dc", "transport": {"vxlan": {}}, "underlay-vrf": "default"}
     if admin_state:
         domain["transport"]["vxlan"]["admin-state"] = admin_state
-    return {
-        MODULE: {
-            "domain": [domain],
-            "l3vpn": [
-                {
-                    "name": l3vpn,
-                    "vpls": [bridge_domain("bd%d" % vni, vni) for vni in vnis],
-                }
-            ],
-        }
-    }
+    vplss = [bridge_domain("bd%d" % vni, vni) for vni in vnis]
+    entries = [{"name": "default", "type": "underlay"}]
+    if vrf != "default":
+        entries.append({"name": vrf, "type": "tenant"})
+        for vpls in vplss:
+            vpls["vrf"] = vrf
+    return {VRF_LIST: entries, MODULE: {"domain": [domain], "vpls": vplss}}

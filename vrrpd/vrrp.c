@@ -931,8 +931,8 @@ const char *vrrp_vrouter_held_reason(const struct vrrp_vrouter *vr, char *buf, s
 	holder = vrrp_lookup(vr->ifp, vr->vrid);
 	key = holder ? vrrp_services_key(holder) : NULL;
 	if (key)
-		snprintfrr(buf, size, "held by the vrrp set l3vpn %s vpls %s anycast %s",
-			   key->l3vpn, key->vpls, key->set);
+		snprintfrr(buf, size, "held by the vrrp set vpls %s%s%s anycast %s", key->vpls,
+			   key->tenant[0] ? " vrf " : "", key->tenant, key->set);
 	else
 		strlcpy(buf, VRRP_INACTIVE_REASON, size);
 	return buf;

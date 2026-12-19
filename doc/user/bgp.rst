@@ -122,37 +122,41 @@ configuration, and a bgpd that starts again receives all of it from mgmtd.
 The logging commands stay with bgpd: vtysh loads them from the text part of
 the configuration file.
 
-Every BGP instance except a view is the ``frr-bgp:bgp`` of an l3vpn of
-``frr-services``, which the module ``frr-bgp`` augments, and runs in the VRF
-of that l3vpn:
+Every BGP instance except a view is the ``frr-bgp:bgp`` of an entry of the
+list of VRFs ``/frr-vrf:vrf`` (:ref:`vrf-model`), which the module
+``frr-bgp`` augments, and runs in the Linux VRF of that entry:
 
 - The default instance, in the default VRF, is
-  ``/frr-services:services/l3vpn[name='default']/frr-bgp:bgp``. The l3vpn
-  named ``default`` is the default VRF and takes no ``vrf`` leaf. Only this
-  instance has the VPN, flowspec and link-state families: they are refused
-  in the other l3vpns. The EVPN family belongs to the instance of the
-  domain's underlay l3vpn, which is this one unless the domain names
-  another (:ref:`evpn-underlay-l3vpn`). Where its ``bgp``
+  ``/frr-vrf:vrf[name='default']/frr-bgp:bgp``. The entry
+  named ``default`` is the default VRF and takes no ``linux-vrf`` leaf. Only
+  this instance has the VPN, flowspec and link-state families: they are
+  refused in the other entries. The EVPN family belongs to the instance of
+  the domain's underlay VRF, which is this one unless the domain names
+  another (:ref:`evpn-underlay-vrf`). Where its ``bgp``
   writes any leaf, it needs its own ``autonomous-system``: a commit without
   one is refused.
-- The instance of any other l3vpn (a tenant) runs in the l3vpn's VRF
-  (``vrf``, else the l3vpn name). Without an ``autonomous-system`` it takes
-  the AS of ``l3vpn default``.
+- The instance of any other entry runs in the entry's Linux VRF
+  (``linux-vrf``, else the entry's name). Without an ``autonomous-system``
+  it takes the AS of ``vrf default``.
 - ``/frr-bgp:bgp`` holds only the views (``view``) and the settings for all
   instances (``all-instances``). A view runs in the default VRF with its own
-  AS. It is not named ``default`` or ``all``, nor as an l3vpn or the VRF of
-  one.
+  AS. It is not named ``default`` or ``all``, nor as an entry of the list of
+  VRFs or the Linux VRF of one.
+
+The ``type`` of an entry gates what its instance may run: the VPN and EVPN
+families and a session's ``domain`` need ``underlay`` or ``shared``, leaking
+with the VPN table needs ``tenant`` or ``shared`` (:ref:`vrf-model-type`).
 
 An instance runs while its ``bgp`` writes a leaf or has a list entry, and
-also while its l3vpn declares an L3VNI (``l3vni`` in the EVPN settings of a
-domain of the l3vpn), with nothing written in ``bgp``: such a tenant runs BGP
-with the AS of ``l3vpn default``, and ``l3vpn default`` with an L3VNI runs BGP
-and needs its own ``autonomous-system``. Where a
+also while its entry declares an L3VNI (``l3vni`` in the EVPN settings of a
+domain of the entry's ``l3vpn`` block), with nothing written in ``bgp``:
+such a tenant runs BGP with the AS of ``vrf default``, and ``vrf default``
+with an L3VNI runs BGP and needs its own ``autonomous-system``. Where a
 setting names an instance, such as ``import-from-instance`` of a family's
-``vpn-leaking``, it names the l3vpn: the default instance is ``default``.
+``vpn-leaking``, it names the entry: the default instance is ``default``.
 
 One limit applies to a tenant that imports from ``default``: a route that
-``l3vpn default`` originates by a ``network`` of its own has no next hop of
+``vrf default`` originates by a ``network`` of its own has no next hop of
 its own, and the tenant's copy of it is not installed in the tenant's table.
 Routes that ``default`` redistributes from connected interfaces or from
 static routes with a gateway are installed.
@@ -160,14 +164,14 @@ static routes with a gateway are installed.
 A neighbor exchanges the EVPN routes of the service domain named by its
 ``domain``, a session setting like ``remote-as``: a leaf-list with at most one
 entry, inherited from the neighbor's group. Unset everywhere, it is the
-only domain. Only the instance of the domain's underlay l3vpn exchanges the
-EVPN routes of a domain, a ``domain`` in a view or in another l3vpn is
+only domain. Only the instance of the domain's underlay VRF exchanges the
+EVPN routes of a domain, a ``domain`` in a view or in another entry is
 refused. EVPN of the default VRF itself
 is described in :ref:`evpn-default-vrf`.
 
-An instance takes no automatic RD index of its own. The RD of an l3vpn's
-IP-VRF comes from the EVPN settings of the l3vpn, the RDs of the VPN export
-are configured.
+An instance takes no automatic RD index of its own. The RD of an entry's
+IP-VRF comes from the EVPN settings of the entry's ``l3vpn`` block, the RDs
+of the VPN export are configured.
 
 A bgpd in model mode takes no SRv6 configuration: every SRv6 node of
 ``frr-bgp`` (``srv6``, ``srv6-sid-export``, ``export-srv6-sid``,
@@ -183,15 +187,15 @@ interface: ``export-label-allocation`` ``per-next-hop`` and
 per-VRF label (``per-vrf``, the default) and the label of a VPN network
 work.
 
-The default instance belongs to the services tree. A commit that replaces or
-removes the whole ``/frr-services:services``, or its ``l3vpn`` list, removes
-the default instance with it and ends its sessions, unless the new tree holds
-``l3vpn default`` with its ``bgp``. This holds for every way to replace the
+The default instance belongs to the list of VRFs. A commit that replaces or
+removes the whole list ``/frr-vrf:vrf`` removes the default instance with it
+and ends its sessions, unless the new tree holds ``vrf default`` with its
+``bgp``. This holds for every way to replace the
 tree: ``load replace`` and ``edit replace`` of the MD-CLI, ``frr-reload.py
 --reload`` and a ``yang-config json replace`` section
 (:ref:`md-cli-persistence`). The L3VNI counts as well: a new tree that keeps
-the L3VNI of an l3vpn and drops its ``bgp`` keeps that l3vpn's instance
-running. For ``l3vpn default`` such a tree is refused, as the instance then
+the L3VNI of an entry and drops its ``bgp`` keeps that entry's instance
+running. For ``vrf default`` such a tree is refused, as the instance then
 has no ``autonomous-system``, and the running instance and its sessions stay
 as they are. To end the default instance, remove its L3VNI with its ``bgp``.
 A tenant's instance kept by its L3VNI alone takes the ``autonomous-system`` of
@@ -219,16 +223,17 @@ with :file:`/etc/frr/bgp.json`:
 .. code-block:: json
 
    {"frr-services:services":{
-     "domain":[{"name":"dc","transport":{"vxlan":{}}}],
-     "l3vpn":[
-       {"name":"default",
-        "frr-bgp:bgp":{"autonomous-system":65000,"router-id":"192.0.2.1",
-          "neighbor":[{"address":"192.0.2.2","remote-as":"internal",
-                       "domain":["dc"],
-                       "address-family":{"l2vpn-evpn":{"admin-state":"enable"}}}]}},
-       {"name":"T10","vrf":"t10",
-        "frr-bgp:bgp":{
-          "neighbor":[{"address":"10.0.10.2","remote-as":65010}]}}]},
+     "domain":[{"name":"dc","underlay-vrf":"default",
+                "transport":{"vxlan":{}}}]},
+    "frr-vrf:vrf":[
+      {"name":"default","type":"underlay",
+       "frr-bgp:bgp":{"autonomous-system":65000,"router-id":"192.0.2.1",
+         "neighbor":[{"address":"192.0.2.2","remote-as":"internal",
+                      "domain":["dc"],
+                      "address-family":{"l2vpn-evpn":{"admin-state":"enable"}}}]}},
+      {"name":"T10","linux-vrf":"t10",
+       "frr-bgp:bgp":{
+         "neighbor":[{"address":"10.0.10.2","remote-as":65010}]}}],
     "frr-bgp:bgp":{
       "view":[{"name":"monitor","autonomous-system":65100,
                "neighbor":[{"address":"198.51.100.2","remote-as":65200}]}]}}
@@ -253,8 +258,8 @@ Defaults of the profile in model mode
 
 Some leaves of an instance and of ``neighbor-defaults`` have no fixed
 default: where the configuration does not set them, their value is the one
-of the profile of defaults (:ref:`profile`), the same in ``l3vpn`` entries
-and in views. A neighbor takes such a leaf from itself, else its group,
+of the profile of defaults (:ref:`profile`), the same in the entries of the
+list of VRFs and in views. A neighbor takes such a leaf from itself, else its group,
 else ``neighbor-defaults``, else the profile. A change of the profile
 applies at once to every such leaf that is not set, and leaves the set ones
 as they are. ``show bgp state-text`` compares with the profile that is
@@ -272,8 +277,8 @@ it is on in ``traditional`` and off in ``datacenter``. ``show bgp neighbors json
 Dynamic neighbors in model mode
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-A range of ``dynamic-neighbors`` of an instance (``l3vpn default``, a tenant
-or a view) accepts BGP sessions from every address of its ``prefix`` that is
+A range of ``dynamic-neighbors`` of an instance (``vrf default``, another entry
+of the list of VRFs or a view) accepts BGP sessions from every address of its ``prefix`` that is
 no configured neighbor. Each such session is a dynamic neighbor: a member of
 the range's ``group`` that sets nothing itself, so that it takes every
 setting of the group and, where the group sets none, of
@@ -325,14 +330,14 @@ for a range:
 - that contains or lies in another range of the same instance: an address
   finds one range and with it one group. To nest ranges, give the inner
   addresses their own neighbors.
-- that contains or lies in a range of ``l3vpn default`` or of another view,
+- that contains or lies in a range of ``vrf default`` or of another view,
   for a range of either of them: they share the listening socket of the
   default VRF and its TCP MD5 key per prefix. The text names both
-  instances. Tenants run in their own VRF: their ranges may overlap each
-  other's and those of ``l3vpn default``.
+  instances. The other entries run in their own VRF: their ranges may
+  overlap each other's and those of ``vrf default``.
 
-A range may cover configured neighbors, and a tenant keeps its ranges while
-its VRF does not exist: the listener and the keys come with the VRF.
+A range may cover configured neighbors, and an entry keeps its ranges while
+its Linux VRF does not exist: the listener and the keys come with the VRF.
 
 .. warning::
 
@@ -346,12 +351,12 @@ of the default instance, at most 50 at once:
 
 .. code-block:: json
 
-   {"frr-services:services":{"l3vpn":[{"name":"default",
+   {"frr-vrf:vrf":[{"name":"default",
      "frr-bgp:bgp":{"autonomous-system":65000,
        "group":[{"name":"LEAVES","remote-as":"external",
                       "tcp-md5-password":"secret"}],
        "dynamic-neighbors":{"maximum":50,
-         "range":[{"prefix":"192.0.2.0/24","group":"LEAVES"}]}}}]}}
+         "range":[{"prefix":"192.0.2.0/24","group":"LEAVES"}]}}}]}
 
 ``show bgp summary`` marks a dynamic neighbor with ``*`` and counts them
 against the maximum.
@@ -373,10 +378,11 @@ once, bgpd can see the loss of mgmtd before its own signal and exit with 75.
 
 A new bgpd gets its initial configuration from mgmtd: everything mgmtd's
 running datastore holds below ``/frr-bgp:bgp`` and
-``/frr-bgp-policy:bgp-policy``, the ``vrf`` and ``bgp`` of every l3vpn and the
-EVPN settings of ``frr-services`` that bgpd checks a commit against (the
-``evpn`` container and the ``domain`` list of the services, the ``evpn`` and
-``domain`` of each l3vpn and the ``domain`` of each bridge domain). Until that
+``/frr-bgp-policy:bgp-policy``, the ``name``, ``type``, ``linux-vrf`` and
+``bgp`` of every entry of the list of VRFs and the EVPN settings that bgpd
+checks a commit against (the ``evpn`` container and the ``domain`` list of
+the services, the ``evpn`` and ``domain`` of each entry's ``l3vpn`` block,
+and the ``vrf`` and ``domain`` of each bridge domain). Until that
 is complete, mgmtd sends the new bgpd no other configuration: a commit in that
 time leaves bgpd out, and the initial configuration carries the changes of
 the commit. This holds for configuration only, the notification selectors are sent at the
@@ -1945,12 +1951,12 @@ route goes by its next hop in the source instance.
 
 .. code-block:: json
 
-   {"frr-services:services":{"l3vpn":[{"name":"t2",
+   {"frr-vrf:vrf":[{"name":"t2",
      "frr-bgp:bgp":{"address-family":{"ipv4-unicast":{"vpn-leaking":{
        "evpn-route-next-hop":"direct",
        "import-from-instance":[
          {"instance":"hub","evpn-route-next-hop":"source-instance"},
-         {"instance":"dmz"}]}}}}}]}}
+         {"instance":"dmz"}]}}}}}]}
 
 Here ``t2`` leaks the EVPN routes of ``hub`` through hub's VRF device, those
 of ``dmz`` take their own EVPN forwarding.

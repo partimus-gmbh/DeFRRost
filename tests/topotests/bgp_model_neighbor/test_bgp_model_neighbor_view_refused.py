@@ -6,16 +6,16 @@
 """
 What mgmtd refuses of the neighbors of views with bgpd running and with bgpd
 stopped, from the same code (bgpd/bgp_model_rules.c). r1 (bgpd --model) runs
-the BGP of l3vpn default (AS 65001) and the view v1 (AS 65010) with the
+the BGP of vrf default (AS 65001) and the view v1 (AS 65010) with the
 neighbor r2 (remote-as external).
 
 Refused, each naming what it is about:
-- one address in l3vpn default and in a view, and in two views: they
+- one address in vrf default and in a view, and in two views: they
   share the listening socket of the default VRF and its TCP MD5 key per
   address, and one of them takes a connection from the address;
 - an interface neighbor of a view;
 - a member of a view's group that has no remote-as, beside a group
-  of the same name with remote-as in l3vpn default: the view's
+  of the same name with remote-as in vrf default: the view's
   neighbor resolves in the view.
 
 A refused commit leaves running and candidate as they were, and with
@@ -58,12 +58,12 @@ INIT_FAILED = "Initial config of 'bgpd' failed"
 
 # The texts of bgpd/bgp_model_rules.c and bgpd/bgp_model.h.
 SHARED = (
-    "l3vpn default and the views share the addresses of the default VRF, an "
+    "vrf default and the views share the addresses of the default VRF, an "
     "address is a neighbor of one of them"
 )
 VIEW_INTERFACE = (
     "a view has no interface neighbors: it shares the interfaces of the default "
-    "VRF with l3vpn default, use a neighbor by its address"
+    "VRF with vrf default, use a neighbor by its address"
 )
 REMOTE_AS = "remote-as: neither the neighbor nor its group %s sets it"
 
@@ -72,7 +72,7 @@ R4 = "192.0.2.4"
 REFUSED = [
     (
         {"neighbor": [{"address": R2, "remote-as": 65002}]},
-        "neighbor %s is in l3vpn default and in view v1: %s" % (R2, SHARED),
+        "neighbor %s is in vrf default and in view v1: %s" % (R2, SHARED),
     ),
     (
         {"view": [view("v2", 65020, neighbor=[{"address": R2, "remote-as": 65002}])]},
@@ -140,7 +140,7 @@ def test_the_configuration_loads(tgen):
 
 
 def test_the_view_neighbor_runs(tgen):
-    "l3vpn default's BGP with G (remote-as external), the view with r2."
+    "vrf default's BGP with G (remote-as external), the view with r2."
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]

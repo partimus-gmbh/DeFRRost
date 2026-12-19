@@ -3,7 +3,7 @@
  * The YANG section of the configuration file.
  *
  * "write terminal" and "write file" end with the line "yang-config json"
- * and the running configuration of the model-driven modules as JSON,
+ * and the running configuration of the model-driven roots as JSON,
  * explicit values only. Without model-driven configuration there is no
  * section, so such a configuration prints as it did before the section
  * existed.
@@ -98,8 +98,8 @@ int mgmt_md_config_parse(const char *data, size_t len, const char *what, struct 
 		if (yang_dnode_engine(node) == CLI_ENGINE_MD)
 			continue;
 		snprintfrr(errmsg, errmsg_len,
-			   "%s holds configuration of %s, which is not model-driven", what,
-			   lyd_owner_module(node)->name);
+			   "%s holds configuration of %s:%s, which is not model-driven", what,
+			   lyd_owner_module(node)->name, LYD_NAME(node));
 		lyd_free_all(*tree);
 		*tree = NULL;
 		return -1;

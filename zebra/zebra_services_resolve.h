@@ -24,9 +24,9 @@ extern "C" {
 /*
  * The objects, as nodes of a tree of frr-services:
  * - a domain: /frr-services:services/domain[name];
- * - an IP-VRF: /frr-services:services/l3vpn[name]/domain[name];
+ * - an IP-VRF: /frr-vrf:vrf[name]/frr-services:l3vpn/domain[name];
  * - a bridge domain in a domain (BD):
- *   /frr-services:services/l3vpn[name]/vpls[name]/domain[name].
+ *   /frr-services:services/vpls[name]/domain[name].
  * The domain of an IP-VRF or a BD is the domain entry its name names; a
  * name that names none reads as a domain that writes nothing.
  */
@@ -88,11 +88,11 @@ struct zsvc_mh {
 extern const struct lyd_node *zsvc_domain_named(const struct lyd_node *node, const char *name);
 
 /*
- * rt2-irb-model send of the tenant l3vpn (an l3vpn entry) in the domain
- * named domain: l3vpn/domain/evpn > l3vpn/evpn > domain/evpn >
- * services/evpn > prefer-symmetric.
+ * rt2-irb-model send of the tenant (an entry of /frr-vrf:vrf, or its
+ * frr-services:l3vpn block) in the domain named domain: l3vpn/domain/evpn >
+ * l3vpn/evpn > domain/evpn > services/evpn > prefer-symmetric.
  */
-extern enum zsvc_rt2_send zsvc_resolve_rt2_send(const struct lyd_node *l3vpn, const char *domain);
+extern enum zsvc_rt2_send zsvc_resolve_rt2_send(const struct lyd_node *tenant, const char *domain);
 
 /* flooding of a BD: BD > domain/evpn > head-end-replication. */
 extern enum zsvc_flooding zsvc_resolve_flooding(const struct lyd_node *bd);

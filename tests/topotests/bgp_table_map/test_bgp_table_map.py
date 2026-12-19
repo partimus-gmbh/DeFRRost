@@ -8,7 +8,10 @@ sys.path.append(os.path.join(CWD, "../"))
 
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -81,7 +84,7 @@ def test_bgp_table_map():
     edit_ok(
         r1,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/rib-route-map",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/rib-route-map",
     )
 
     def _bgp_without_table_map():
@@ -105,20 +108,18 @@ def test_bgp_table_map():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {"rib-route-map": "TableMap"}
-                            }
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {"rib-route-map": "TableMap"}
+                        }
+                    },
+                }
+            ]
         },
     )
 
@@ -174,27 +175,22 @@ def test_bgp_table_map_deny_after_attribute_change():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {
-                                    "network": [
-                                        {
-                                            "prefix": "10.0.0.1/32",
-                                            "route-map": "SetBlock",
-                                        }
-                                    ]
-                                }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {
+                                "network": [
+                                    {"prefix": "10.0.0.1/32", "route-map": "SetBlock"}
+                                ]
                             }
-                        },
-                    }
-                ]
-            }
+                        }
+                    },
+                }
+            ]
         },
     )
 
@@ -212,7 +208,7 @@ def test_bgp_table_map_deny_after_attribute_change():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/network[prefix='10.0.0.1/32']/route-map",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/network[prefix='10.0.0.1/32']/route-map",
     )
 
     test_func = functools.partial(_bgp_route_community, None)

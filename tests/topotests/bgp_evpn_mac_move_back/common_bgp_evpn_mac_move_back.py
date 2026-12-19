@@ -31,19 +31,21 @@
 # entries live in one FDB, told apart by the source VNI).
 #
 # PE1 and PE2 run bgpd --model: BGP and EVPN are the YANG section of their
-# frr.conf, VNIs 100 and 200 the bridge domains bd100 and bd200 of l3vpn
-# default.
+# frr.conf, VNIs 100 and 200 the pure layer 2 bridge domains bd100 and
+# bd200.
 #
 
 import functools
 import os
 import time
 
-from lib import static_model
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.frr_conf_yang import yang_section
-from lib.mgmt_edit import config_loads_ok, datastore, edit_ok
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+)
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -67,8 +69,7 @@ MODE = None
 CWD = None
 
 SERVICES = "/frr-services:services"
-# the instance of the default VRF: the BGP of l3vpn default
-BGP = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
+SERVICES_KEY = "frr-services:services"
 
 
 def build_topo(tgen):
@@ -338,25 +339,12 @@ def _reread(pe):
     again. With the model, EVPN is on while the tree declares the domain:
     the services go in one commit (zebra cleans up every VNI) and come back
     as frr.conf has them in the next (the full replay reads the FDB). The
-    BGP of l3vpn default, which holds the bridge domains, stays as running
-    has it: its sessions are not what is re-read."""
+    vrf entries, with the BGP of vrf default, stay as running has them:
+    its sessions are not what is re-read."""
     r = get_topogen().gears[pe]
-    services = yang_section(os.path.join(CWD, f"{pe}/frr.conf"))[
-        "frr-services:services"
-    ]
-    services["l3vpn"] = [
-        {k: v for k, v in e.items() if k != "frr-bgp:bgp"} for e in services["l3vpn"]
-    ]
-    base = datastore(r, "running", BGP)
-    assert "frr-bgp:bgp" in base, "%s: no BGP in l3vpn default: %s" % (pe, base)
-    only_base = {"l3vpn": [dict({"name": "default"}, **base)]}
-    edit_ok(
-        r,
-        "replace",
-        SERVICES,
-        static_model.with_routes(r, {"frr-services:services": only_base}),
-    )
-    edit_ok(r, "merge", SERVICES, {"frr-services:services": services})
+    services = yang_section(os.path.join(CWD, f"{pe}/frr.conf"))[SERVICES_KEY]
+    edit_ok(r, "remove", SERVICES)
+    edit_ok(r, "merge", SERVICES, {SERVICES_KEY: services})
 
 
 def _plant_leftover():

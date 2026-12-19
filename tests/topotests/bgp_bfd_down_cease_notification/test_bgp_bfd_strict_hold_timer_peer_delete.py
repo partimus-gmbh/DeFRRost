@@ -24,7 +24,10 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.common_config import kill_router_daemons, step
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd]
 
@@ -105,55 +108,51 @@ def test_bfd_strict_hold_timer_peer_delete_no_stale_crash():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": R1_NEIGHBOR,
-                                    "timers": {"keepalive": 0, "holdtime": 0},
-                                    "bfd": {
-                                        "enabled": True,
-                                        "wait-for-bfd-up": True,
-                                        "wait-for-bfd-up-time": BFD_STRICT_HOLD_TIME,
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": R1_NEIGHBOR,
+                                "timers": {"keepalive": 0, "holdtime": 0},
+                                "bfd": {
+                                    "enabled": True,
+                                    "wait-for-bfd-up": True,
+                                    "wait-for-bfd-up-time": BFD_STRICT_HOLD_TIME,
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": R2_NEIGHBOR,
-                                    "timers": {"keepalive": 0, "holdtime": 0},
-                                    "bfd": {
-                                        "enabled": True,
-                                        "wait-for-bfd-up": True,
-                                        "wait-for-bfd-up-time": BFD_STRICT_HOLD_TIME,
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": R2_NEIGHBOR,
+                                "timers": {"keepalive": 0, "holdtime": 0},
+                                "bfd": {
+                                    "enabled": True,
+                                    "wait-for-bfd-up": True,
+                                    "wait-for-bfd-up-time": BFD_STRICT_HOLD_TIME,
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -195,7 +194,7 @@ def test_bfd_strict_hold_timer_peer_delete_no_stale_crash():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
         "/neighbor[address='{}']".format(R2_NEIGHBOR),
     )
 

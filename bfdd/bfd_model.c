@@ -3,12 +3,12 @@
  * bfdd as a backend of mgmtd for the BFD model (frr-bfd).
  *
  * The objects (F_NB_CB_FINISH_OBJECT) are each profile and each
- * sbfd-reflector entry under /frr-bfd:bfd, and each l3vpn entry, whose
- * frr-bfd:bfd holds the sessions of its VRF: the l3vpn's vrf leaf, else its
- * name. A commit is applied once, whole, by the first finish of its
- * transaction (bfd_model_apply()). It compares the new tree with what
- * frr-bfd holds in bfdd, not with the old tree, so that a commit finds
- * nothing to give back twice:
+ * sbfd-reflector entry under /frr-bfd:bfd, and each entry of the root list
+ * /frr-vrf:vrf, whose frr-bfd:bfd holds the sessions of its Linux VRF: its
+ * linux-vrf, else its name. A commit is applied once, whole, by the first
+ * finish of its transaction (bfd_model_apply()). It compares the new tree
+ * with what frr-bfd holds in bfdd, not with the old tree, so that a commit
+ * finds nothing to give back twice:
  * 1. the sessions of entries that went, or whose identity changed (a key,
  *    a source address, the VRF, an S-BFD leaf that is not a setting), are
  *    given back, before anything is taken: a commit that replaces one entry
@@ -84,14 +84,14 @@ static void bfd_model_unheld_free(void)
 	darr_reset(unheld);
 }
 
-/* An l3vpn of frr-services: its name and its VRF. */
-struct bfd_model_l3vpn {
+/* An entry of /frr-vrf:vrf: its name and its Linux VRF. */
+struct bfd_model_vrf {
 	char name[65];
-	char vrf[VRF_NAMSIZ];
+	char linux_vrf[VRF_NAMSIZ];
 };
 
-/* the l3vpns of the configuration */
-static struct bfd_model_l3vpn *l3vpns;
+/* the vrf entries of the configuration */
+static struct bfd_model_vrf *vrfs;
 
 static void layer_ms(const struct lyd_node *e, const char *leaf, enum bfd_setting setting,
 		     struct bfd_layer *l, uint32_t *value)
@@ -241,19 +241,19 @@ static int bfd_model_entry_read(const struct lyd_node *e, void *arg)
 	return YANG_ITER_CONTINUE;
 }
 
-static int bfd_model_l3vpn_read(const struct lyd_node *l3vpn, void *arg)
+static int bfd_model_vrf_read(const struct lyd_node *vrf, void *arg)
 {
 	struct want_walk *walk = arg;
 	static const char *const lists[] = { "frr-bfd:bfd/single-hop", "frr-bfd:bfd/multi-hop",
 					     "frr-bfd:bfd/sbfd" };
-	struct bfd_model_l3vpn *known = darr_append(l3vpns);
+	struct bfd_model_vrf *known = darr_append(vrfs);
 	size_t i;
 
-	walk->vrf = vrf_of_l3vpn(l3vpn, NULL);
-	strlcpy(known->name, yang_dnode_get_string(l3vpn, "name"), sizeof(known->name));
-	strlcpy(known->vrf, walk->vrf, sizeof(known->vrf));
+	walk->vrf = vrf_model_linux_vrf(vrf, NULL);
+	strlcpy(known->name, yang_dnode_get_string(vrf, "name"), sizeof(known->name));
+	strlcpy(known->linux_vrf, walk->vrf, sizeof(known->linux_vrf));
 	for (i = 0; i < array_size(lists); i++)
-		yang_dnode_iterate(bfd_model_entry_read, walk, l3vpn, "%s", lists[i]);
+		yang_dnode_iterate(bfd_model_entry_read, walk, vrf, "%s", lists[i]);
 	return YANG_ITER_CONTINUE;
 }
 
@@ -456,9 +456,9 @@ static void bfd_model_apply(const struct lyd_node *tree)
 {
 	struct want_walk walk = {};
 
-	darr_reset(l3vpns);
+	darr_reset(vrfs);
 	if (tree)
-		yang_dnode_iterate(bfd_model_l3vpn_read, &walk, tree, BFD_MODEL_L3VPN);
+		yang_dnode_iterate(bfd_model_vrf_read, &walk, tree, BFD_MODEL_VRF);
 	bfd_model_give_back(walk.wants);
 	bfd_model_reflectors_free(tree);
 	bfd_model_profiles_apply(tree);
@@ -490,16 +490,16 @@ void bfd_model_terminate(void)
 	darr_free(held);
 	bfd_model_unheld_free();
 	darr_free(unheld);
-	darr_free(l3vpns);
+	darr_free(vrfs);
 }
 
-const char *bfd_model_l3vpn_of_vrf(const char *vrf)
+const char *bfd_model_vrf_of_linux_vrf(const char *linux_vrf)
 {
-	struct bfd_model_l3vpn *l3vpn;
+	struct bfd_model_vrf *vrf;
 
-	darr_foreach_p (l3vpns, l3vpn)
-		if (strmatch(l3vpn->vrf, vrf))
-			return l3vpn->name;
+	darr_foreach_p (vrfs, vrf)
+		if (strmatch(vrf->linux_vrf, linux_vrf))
+			return vrf->name;
 	return NULL;
 }
 
@@ -568,8 +568,8 @@ const struct frr_yang_module_info frr_bfd_info = {
 		},
 		SESSION_LEAF("local-discriminator"),
 		SESSION_LEAF("kind"),
-		SESSION_LEAF("l3vpn"),
 		SESSION_LEAF("vrf"),
+		SESSION_LEAF("linux-vrf"),
 		SESSION_LEAF("address"),
 		SESSION_LEAF("source-address"),
 		SESSION_LEAF("interface"),
@@ -678,26 +678,58 @@ const struct frr_yang_module_info frr_bfd_info = {
 };
 
 /*
- * frr-services is zebra's module: bfdd implements only the l3vpn entries,
- * as objects. Of an entry bfdd takes its vrf leaf and its frr-bfd:bfd, and
- * walks the entries for the local discriminators of their sessions.
+ * frr-vrf in bfdd: lib's nodes, and the entries of the root list as
+ * objects. Of an entry bfdd takes its linux-vrf and its frr-bfd:bfd, and
+ * walks the entries for the local discriminators of their sessions. zebra
+ * answers the entry's own state.
  */
-const struct frr_yang_module_info frr_services_bfdd_info = {
-	.name = "frr-services",
-	.ignore_cfg_cbs = true,
+const struct frr_yang_module_info frr_vrf_bfdd_info = {
+	.name = "frr-vrf",
 	.nodes = {
+		FRR_VRF_LIB_NODES,
 		{
-			.xpath = BFD_MODEL_L3VPN,
+			.xpath = BFD_MODEL_VRF,
 			.cbs = {
 				.apply_finish = bfd_model_finish,
 				.flags = F_NB_CB_FINISH_OBJECT,
-				.get_next = bfd_model_l3vpn_get_next,
+				.get_next = bfd_model_vrf_get_next,
 				.get_keys = bfd_model_entry_get_keys,
-				.lookup_entry = bfd_model_l3vpn_lookup_entry,
+				.lookup_entry = bfd_model_vrf_lookup_entry,
 			},
+		},
+		{
+			.xpath = BFD_MODEL_VRF "/oper-vrf",
+			.cbs.flags = F_NB_CB_STATE_ELSEWHERE,
+		},
+		{
+			.xpath = BFD_MODEL_VRF "/vrf-origin",
+			.cbs.flags = F_NB_CB_STATE_ELSEWHERE,
 		},
 		{
 			.xpath = NULL,
 		},
 	},
+};
+
+static const char *const bfdd_config_xpaths[] = {
+	BFD_MODEL_TOP,
+	BFD_MODEL_VRF "/linux-vrf",
+	BFD_MODEL_SESSIONS,
+};
+
+static const char *const bfdd_oper_xpaths[] = {
+	BFD_MODEL_TOP,
+	BFD_MODEL_SESSIONS,
+};
+
+/*
+ * Of a vrf entry bfdd takes the linux-vrf leaf and frr-bfd's sessions:
+ * mgmtd sends the entry itself with them, not its other nodes. The sessions
+ * that clients ask for over zebra are not configuration.
+ */
+const struct mgmt_be_client_cbs bfdd_mgmt_backend = {
+	.config_xpaths = bfdd_config_xpaths,
+	.nconfig_xpaths = array_size(bfdd_config_xpaths),
+	.oper_xpaths = bfdd_oper_xpaths,
+	.noper_xpaths = array_size(bfdd_oper_xpaths),
 };

@@ -5,9 +5,9 @@
  * - the reader loads the blocks of every loaded module and bgpd's keys
  *   without a fault;
  * - every leaf with a profile block below an instance, under the views and
- *   under the l3vpns, has a row here;
+ *   under the vrfs, has a row here;
  * - each row's leaf has the row's value in each profile, written here as
- *   text, under the views and under the l3vpns: a changed block fails;
+ *   text, under the views and under the vrfs: a changed block fails;
  * - a new instance holds the values of the profile it is made under, and
  *   the settings without a profile block hold one value in every profile.
  *
@@ -70,7 +70,7 @@ static const char *const profiles[PROFILE_MAX] = {
 /* the two places of an instance's leaves */
 static const char *const tops[] = {
 	"/frr-bgp:bgp/view/",
-	"/frr-services:services/l3vpn/frr-bgp:bgp/",
+	"/frr-vrf:vrf/frr-bgp:bgp/",
 };
 
 enum held {

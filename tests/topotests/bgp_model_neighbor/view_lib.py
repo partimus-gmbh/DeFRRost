@@ -4,7 +4,7 @@
 #
 """
 What the modules of the neighbor of views tests share, on top of
-neighbor_lib: r1 (bgpd --model) runs l3vpn default's BGP (AS 65001) and the
+neighbor_lib: r1 (bgpd --model) runs vrf default's BGP (AS 65001) and the
 view v1 (AS 65010), r2 and r3 (model) peer with r1 by remote-as
 external. Which of r1's instances talks to r2 or r3 is read at r2 or r3:
 the AS they see (remoteAs). Routes of a view are not installed in zebra:
@@ -110,7 +110,7 @@ def talks_to(router, address, asn):
 
 
 def routes(router, name=None):
-    "The IPv4 unicast prefixes of router's table, of the view name or of l3vpn default."
+    "The IPv4 unicast prefixes of router's table, of the view name or of vrf default."
     command = "show bgp ipv4 unicast json"
     if name:
         command = "show bgp view %s ipv4 unicast json" % name
@@ -118,7 +118,7 @@ def routes(router, name=None):
 
 
 def has_route(router, prefix, present=True, name=None):
-    "A check: router's table (of the view name, else of l3vpn default) has prefix or not."
+    "A check: router's table (of the view name, else of vrf default) has prefix or not."
 
     def check():
         got = routes(router, name)

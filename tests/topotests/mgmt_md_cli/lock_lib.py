@@ -48,26 +48,31 @@ WAIT_NO_TXN = (
 RELEASE_AND_END = "vtysh -d staticd -c '%s'; %s" % (RELEASE_VALIDATE, WAIT_NO_TXN)
 
 
-def l3vpn(name):
-    "The MD-CLI line that adds l3vpn name with a VRF of the same name."
-    return '/configure services l3vpn "%s" vrf %s' % (name, name.lower())
+def vpls(name):
+    """The MD-CLI line that adds the bridge domain name: an edit, which
+    stays at the root, where quit-config works. A path line that ends at a
+    list entry moves into the entry."""
+    data = {"frr-services:services": {"vpls": [{"name": name}]}}
+    return "edit merge /frr-services:services " + json.dumps(
+        data, separators=(",", ":")
+    )
 
 
 def services_data(*names):
-    "frr-services with the l3vpn entries names, as JSON data."
-    return {MODULE: {"l3vpn": [{"name": n, "vrf": n.lower()} for n in names]}}
+    "frr-services with the bridge domains names, as JSON data."
+    return {MODULE: {"vpls": [{"name": n} for n in names]}}
 
 
 def names(node, name="running"):
-    "The l3vpn names of datastore name, sorted."
+    "The bridge domain names of datastore name, sorted."
     data = datastore(node, name, ROOT).get(MODULE, {})
-    return sorted(e["name"] for e in data.get("l3vpn", []))
+    return sorted(e["name"] for e in data.get("vpls", []))
 
 
 def names_in(text):
-    "The l3vpn names in the JSON of a contents() step, sorted."
+    "The bridge domain names in the JSON of a contents() step, sorted."
     data = json.loads(text) if text.strip() not in ("", "(null)") else {}
-    return sorted(e["name"] for e in data.get(MODULE, {}).get("l3vpn", []))
+    return sorted(e["name"] for e in data.get(MODULE, {}).get("vpls", []))
 
 
 def contents(name, xpath=ROOT):

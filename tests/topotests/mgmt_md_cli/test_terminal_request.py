@@ -31,7 +31,7 @@ from lock_lib import (
     HOLD_VALIDATE,
     RELEASE_VALIDATE,
     Terminal,
-    l3vpn,
+    vpls,
     names,
     no_transaction,
     reset,
@@ -99,7 +99,7 @@ def test_line_during_an_outstanding_validate(tgen):
     hook(r1, "zebra", HOLD_VALIDATE)
     term = Terminal(r1)
     try:
-        out = term.md("edit-config global", l3vpn("T71"))
+        out = term.md("edit-config global", vpls("T71"))
         out = term.md("validate", "validate", wait=3)
         wait(lambda: zebra_keeps(r1), "zebra did not keep the validate")
         mgmtd_sound(r1)
@@ -124,7 +124,7 @@ def test_close_during_the_validate_of_the_exclusive_mode(tgen):
     hook(r1, "zebra", HOLD_VALIDATE)
     term = Terminal(r1)
     try:
-        out = term.md("edit-config exclusive", l3vpn("T72"))
+        out = term.md("edit-config exclusive", vpls("T72"))
         assert names(r1, "candidate") == ["T72"], out
         term.md("validate")
         wait(lambda: zebra_keeps(r1), "zebra did not keep the validate")

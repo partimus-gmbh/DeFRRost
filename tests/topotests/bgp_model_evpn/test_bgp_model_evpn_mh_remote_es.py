@@ -61,7 +61,13 @@ from lib.evpn import (
     evpn_verify_mh_mac,
     evpn_vxlan_dynamic_nh_fdb_reject,
 )
-from lib.mgmt_edit import config, datastore, edit_ok, edits_ok
+from lib.mgmt_edit import (
+    config,
+    datastore,
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 from lib.topogen import Topogen
 from lib.topolog import logger
 
@@ -69,7 +75,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from services_lib import BGP, with_base
+from services_lib import BGP, ipvrf_tenant, join, merge_base, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -106,15 +112,12 @@ BASE = {
 def services(multihoming=None):
     """The domain dc with the leaves multihoming of its multihoming
     container, the tenant RED with its IP-VRF and bd100."""
-    domain = {"name": "dc", "transport": {"vxlan": {}}}
+    domain = {"name": "dc", "transport": {"vxlan": {}}, "underlay-vrf": "default"}
     if multihoming:
         domain["evpn"] = {"multihoming": multihoming}
-    red = {
-        "name": "RED",
-        "domain": [{"name": "dc", "evpn": {"l3vni": 4001}}],
-        "vpls": [{"name": "bd100", "domain": [{"name": "dc", "evpn": {"vni": 100}}]}],
-    }
-    return {MODULE: {"domain": [domain], "l3vpn": [red]}}
+    bd100 = {"name": "bd100", "domain": [{"name": "dc", "evpn": {"vni": 100}}]}
+    red = ipvrf_tenant("RED", 4001, vpls=[bd100])
+    return join({MODULE: {"domain": [domain]}}, red)
 
 
 def multihoming(router, leaves):
@@ -580,8 +583,8 @@ def test_base_tenant_and_host(tgen):
     has h2's host route through the segment's group (unset: on)."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     expect(backend(r1), "bgpd is no backend")
-    edit_ok(r1, "merge", BGP, BASE)
-    edit_ok(r1, "replace", ROOT, with_base(services(), BASE))
+    merge_base(r1, BASE)
+    edits_ok(r1, with_base(services(), BASE))
     expect(lambda: check_session(tgen), "no session", count=90)
 
     mac = h2_mac(tgen)
@@ -940,8 +943,8 @@ def test_aggregate_after_the_host_route_changed(tgen):
     edit_ok(
         r1,
         "merge",
-        ROOT,
-        {MODULE: {"l3vpn": [{"name": "RED", "frr-bgp:bgp": red_bgp()}]}},
+        vrf_xpath("RED"),
+        {"frr-vrf:vrf": [{"name": "RED", "frr-bgp:bgp": red_bgp()}]},
     )
     expect(red_has(r1, AGGREGATE, True), "the aggregate of h2's host route")
     expect(red_has(r1, host, True), "h2's host route under the aggregate")
@@ -963,7 +966,7 @@ def test_aggregate_after_the_host_route_changed(tgen):
     expect(red_vpn_has(r1, [], [AGGREGATE, host]), "RED's export without a contributor")
 
     r2_med(r2, False)
-    edit_ok(r1, "remove", ROOT + "/l3vpn[name='RED']/frr-bgp:bgp")
+    edit_ok(r1, "remove", "/frr-vrf:vrf[name='RED']/frr-bgp:bgp")
     multihoming_unset(r1)
 
 

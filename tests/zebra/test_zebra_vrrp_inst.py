@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestZebraVrrpInst(frrtest.TestMultiOut):
+    program = "./test_zebra_vrrp_inst"
+
+
+# the cases of test_zebra_vrrp_inst.c, in the order it runs them
+CASES = [
+    "tenant A to B on the same devices: B's binding is new",
+    "a late master report of A's binding is not taken",
+    "A's generation under B's key is not taken",
+    "B's report of B's binding is taken",
+    "A's report before the pass that moves the set to B counts for A only",
+    "after the pass B has no state from A",
+    "the same tenant and devices keep the generation and the state",
+    "the same tenant on other devices: a new generation, the old report is not taken",
+    "tenant A to none: A's binding is withdrawn",
+    "none to A: a new binding",
+    "deleted and created again in two passes: a new generation",
+    "deleted and created again in one commit: the same bridge domain",
+    "a stale binding takes no report",
+    "a stale binding is bound anew",
+    "every start, commit, report and arrival keeps the invariants",
+]
+
+for case in CASES:
+    TestZebraVrrpInst.okfail(case)

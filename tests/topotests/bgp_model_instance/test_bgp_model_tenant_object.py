@@ -5,7 +5,7 @@
 #
 """
 The plumbing of the tenants: bgpd takes the
-l3vpn entries of frr-services from mgmtd, each entry is an object of bgpd,
+vrf entries from mgmtd, each entry is an object of bgpd,
 and a commit is applied once, by the first finish of its transaction,
 whatever objects it touches.
 
@@ -20,7 +20,7 @@ and what it runs from `show bgp state-text`. No tenant's BGP is built:
 the tenants here have no BGP, only the entry and its vrf leaf.
 
 bgpd writes its log at its next wait for events, so the lines of a
-commit are read up to a later commit of the l3vpn SYNC, whose finish line
+commit are read up to a later commit of the vrf entry SYNC, whose finish line
 comes after all of them.
 """
 
@@ -29,14 +29,19 @@ import re
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import config_loads_ok, edit_ok, vtysh_lines, vtysh_ok
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    vrf_xpath,
+    vtysh_lines,
+    vtysh_ok,
+)
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-SERVICES = "/frr-services:services"
-L3VPN = SERVICES + "/l3vpn[name='%s']"
-# the object of the base instance: the l3vpn default, its BGP below it
+L3VPN = "/frr-vrf:vrf[name='%s']"
+# the object of the base instance: the vrf entry default, its BGP below it
 DEFAULT = L3VPN % "default"
 BGP = DEFAULT + "/frr-bgp:bgp"
 
@@ -48,7 +53,7 @@ ALREADY = re.compile(
 )
 APPLIED = re.compile(r"BGP model: the commit applied in \d+ us")
 
-# the vrf of the l3vpn SYNC, a new one at each sync
+# the vrf of the vrf entry SYNC, a new one at each sync
 syncs = [0]
 
 
@@ -123,21 +128,21 @@ def one_commit(router, edits):
     assert "error" not in out.lower(), out
 
 
-def l3vpn(name, vrf=None):
-    "The merge data of the l3vpn name, with its vrf leaf where vrf is given."
+def vrf_entry(name, vrf=None):
+    "The merge data of the vrf entry name, with its linux-vrf where vrf is given."
     entry = {"name": name}
     if vrf is not None:
-        entry["vrf"] = vrf
-    return {"frr-services:services": {"l3vpn": [entry]}}
+        entry["linux-vrf"] = vrf
+    return {"frr-vrf:vrf": [entry]}
 
 
 def until_sync(router, at):
     """bgpd's apply lines from the log length at on up to the finish line of
-    a commit of the l3vpn SYNC made now: every line written before it. That
+    a commit of the vrf entry SYNC made now: every line written before it. That
     line is the first of its transaction, which is not the first transaction
     read (the one of the commit before, where SYNC may have a finish too)."""
     syncs[0] += 1
-    edit_ok(router, "merge", SERVICES, l3vpn("SYNC", "sync%d" % syncs[0]))
+    edit_ok(router, "merge", vrf_xpath("SYNC"), vrf_entry("SYNC", "sync%d" % syncs[0]))
     sync = L3VPN % "SYNC"
     got = []
 
@@ -187,18 +192,22 @@ def test_the_configuration_loads(tgen):
 
 
 def test_a_vrf_leaf_alone_reaches_bgpd(tgen):
-    "The l3vpn entry and its vrf leaf, nothing of frr-bgp: bgpd applies the commit."
+    "The vrf entry and its vrf leaf, nothing of frr-bgp: bgpd applies the commit."
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     red = L3VPN % "RED"
-    one_apply(applied(r1, [("merge", SERVICES, l3vpn("RED", "red"))]), [red])
-    one_apply(applied(r1, [("merge", SERVICES, l3vpn("RED", "red2"))]), [red])
-    one_apply(applied(r1, [("remove", red + "/vrf", None)]), [red])
+    one_apply(
+        applied(r1, [("merge", vrf_xpath("RED"), vrf_entry("RED", "red"))]), [red]
+    )
+    one_apply(
+        applied(r1, [("merge", vrf_xpath("RED"), vrf_entry("RED", "red2"))]), [red]
+    )
+    one_apply(applied(r1, [("remove", red + "/linux-vrf", None)]), [red])
 
 
 def test_one_apply_for_the_base_and_a_tenant(tgen):
-    "The base instance and an l3vpn in one commit: one apply, two finishes."
+    "The base instance and a vrf entry in one commit: one apply, two finishes."
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
@@ -206,7 +215,7 @@ def test_one_apply_for_the_base_and_a_tenant(tgen):
         r1,
         [
             ("merge", BGP, {"frr-bgp:bgp": {"autonomous-system": 65001}}),
-            ("merge", SERVICES, l3vpn("BLUE", "blue")),
+            ("merge", vrf_xpath("BLUE"), vrf_entry("BLUE", "blue")),
         ],
     )
     one_apply(got, [DEFAULT, L3VPN % "BLUE"])
@@ -214,7 +223,7 @@ def test_one_apply_for_the_base_and_a_tenant(tgen):
 
 
 def test_a_tenant_commit_leaves_the_base_alone(tgen):
-    """A commit of only an l3vpn, its vrf changed, then the l3vpn removed:
+    """A commit of only a vrf entry, its vrf changed, then the vrf entry removed:
     the deleted object's finish applies the tree being committed (it has
     the base), so the base runs on as it was."""
     if tgen.routers_have_failure():
@@ -223,19 +232,21 @@ def test_a_tenant_commit_leaves_the_base_alone(tgen):
     blue = L3VPN % "BLUE"
     before = state(r1)
     assert "router bgp 65001" in before, before
-    one_apply(applied(r1, [("merge", SERVICES, l3vpn("BLUE", "blue2"))]), [blue])
+    one_apply(
+        applied(r1, [("merge", vrf_xpath("BLUE"), vrf_entry("BLUE", "blue2"))]), [blue]
+    )
     assert state(r1) == before
     one_apply(applied(r1, [("remove", blue, None)]), [blue])
     assert state(r1) == before
 
 
 def test_bgpd_takes_the_l3vpn_entries_at_its_start(tgen):
-    """A bgpd that starts takes the base and the l3vpn entries in its first
+    """A bgpd that starts takes the base and the vrf entries in its first
     transaction: one apply, a finish of each, and it runs what it ran."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "merge", SERVICES, l3vpn("GREEN", "green"))
+    edit_ok(r1, "merge", vrf_xpath("GREEN"), vrf_entry("GREEN", "green"))
     before = state(r1)
     at = log_length(r1)
     r1.net.killRouterDaemons(["bgpd"])

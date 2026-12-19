@@ -7,39 +7,32 @@ Edits of the BGP instances of the bgp_vpn_leaking modules in mgmtd's
 model: data merged into an instance, a node of an instance removed.
 """
 
-from lib.mgmt_edit import edit_ok, edits_ok
-
-SERVICES = "/frr-services:services"
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_xpath, typed_merge
 
 
-def bgp_xpath(l3vpn="default"):
-    "The xpath of the BGP instance of l3vpn."
-    return "%s/l3vpn[name='%s']/frr-bgp:bgp" % (SERVICES, l3vpn)
+def bgp_xpath(vrf="default"):
+    "The xpath of the BGP instance of vrf."
+    return vrf_xpath(vrf, "/frr-bgp:bgp")
 
 
-def bgp_merge(router, l3vpn, bgp):
-    "Merge bgp, data of l3vpn's BGP instance, into router's model."
-    edit_ok(
-        router,
-        "merge",
-        SERVICES,
-        {"frr-services:services": {"l3vpn": [{"name": l3vpn, "frr-bgp:bgp": bgp}]}},
-    )
+def bgp_merge(router, vrf, bgp):
+    "Merge bgp, data of vrf's BGP instance, into router's model."
+    edits_ok(router, [typed_merge(router, vrf, {"frr-bgp:bgp": bgp})])
 
 
-def bgp_remove(router, l3vpn, path=""):
-    "Remove path below l3vpn's BGP instance (the instance itself without path)."
-    edit_ok(router, "remove", bgp_xpath(l3vpn) + path)
+def bgp_remove(router, vrf, path=""):
+    "Remove path below vrf's BGP instance (the instance itself without path)."
+    edit_ok(router, "remove", bgp_xpath(vrf) + path)
 
 
-def leaking(router, l3vpn, data, family="ipv4-unicast"):
-    "Merge data into the vpn-leaking container of family of l3vpn."
-    bgp_merge(router, l3vpn, {"address-family": {family: {"vpn-leaking": data}}})
+def leaking(router, vrf, data, family="ipv4-unicast"):
+    "Merge data into the vpn-leaking container of family of vrf."
+    bgp_merge(router, vrf, {"address-family": {family: {"vpn-leaking": data}}})
 
 
-def leaking_remove(router, l3vpn, path, family="ipv4-unicast"):
-    "Remove path below the vpn-leaking container of family of l3vpn."
-    bgp_remove(router, l3vpn, "/address-family/%s/vpn-leaking/%s" % (family, path))
+def leaking_remove(router, vrf, path, family="ipv4-unicast"):
+    "Remove path below the vpn-leaking container of family of vrf."
+    bgp_remove(router, vrf, "/address-family/%s/vpn-leaking/%s" % (family, path))
 
 
 def retain_all(router, on):
@@ -68,19 +61,19 @@ def rd(value):
     return {"as2": {"administrator": int(admin), "assigned-number": int(local)}}
 
 
-def export_rts(router, l3vpn, values, family="ipv4-unicast"):
-    "l3vpn exports exactly the route-targets values, in one commit."
-    replace_rts(router, l3vpn, "export-route-target", values, family)
+def export_rts(router, vrf, values, family="ipv4-unicast"):
+    "vrf exports exactly the route-targets values, in one commit."
+    replace_rts(router, vrf, "export-route-target", values, family)
 
 
-def import_rts(router, l3vpn, values, family="ipv4-unicast"):
-    "l3vpn imports exactly the route-targets values, in one commit."
-    replace_rts(router, l3vpn, "import-route-target", values, family)
+def import_rts(router, vrf, values, family="ipv4-unicast"):
+    "vrf imports exactly the route-targets values, in one commit."
+    replace_rts(router, vrf, "import-route-target", values, family)
 
 
-def replace_rts(router, l3vpn, leaf, values, family):
-    "The route-target container leaf of l3vpn holds exactly values, in one commit."
-    xpath = bgp_xpath(l3vpn) + "/address-family/%s/vpn-leaking" % family
+def replace_rts(router, vrf, leaf, values, family):
+    "The route-target container leaf of vrf holds exactly values, in one commit."
+    xpath = bgp_xpath(vrf) + "/address-family/%s/vpn-leaking" % family
     data = {"address-family": {family: {"vpn-leaking": {leaf: rts(values)}}}}
     edits_ok(
         router,
@@ -88,12 +81,8 @@ def replace_rts(router, l3vpn, leaf, values, family):
             ("remove", xpath + "/" + leaf, None),
             (
                 "merge",
-                SERVICES,
-                {
-                    "frr-services:services": {
-                        "l3vpn": [{"name": l3vpn, "frr-bgp:bgp": data}]
-                    }
-                },
+                vrf_xpath(vrf),
+                {"frr-vrf:vrf": [{"name": vrf, "frr-bgp:bgp": data}]},
             ),
         ],
     )

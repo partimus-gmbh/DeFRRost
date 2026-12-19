@@ -26,7 +26,10 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -110,7 +113,7 @@ def test_bgp_default_originate_with_default_received():
     edit_ok(
         r1,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.2']/address-family",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.2']/address-family",
     )
 
     def _bgp_advertised_default_from_r3_to_r2():
@@ -137,27 +140,25 @@ def test_bgp_default_originate_with_default_received():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.1.2",
-                                    "address-family": {
-                                        "ipv4-unicast": {
-                                            "default-originate": {"enabled": True}
-                                        }
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.1.2",
+                                "address-family": {
+                                    "ipv4-unicast": {
+                                        "default-originate": {"enabled": True}
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
     r1.vtysh_cmd("clear ip bgp *")

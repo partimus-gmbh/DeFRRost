@@ -19,6 +19,9 @@ module frr-bfd {
   import frr-services {
     prefix frr-svc;
   }
+  import frr-vrf {
+    prefix frr-vrf;
+  }
 
   frr-cli:model-driven;
 
@@ -32,9 +35,9 @@ module frr-bfd {
      RFC 7880).
 
      Places: the profiles and the S-BFD reflector are router wide,
-     under /bfd. The sessions of an l3vpn are in its VRF, under
-     services/l3vpn[name]/bfd: the l3vpn named 'default' holds the
-     sessions of the default VRF.
+     under /bfd. The sessions of a vrf are in its Linux VRF, under
+     vrf[name]/bfd: the vrf named 'default' holds the sessions of the
+     default VRF.
 
      Inheritance: a session and a profile carry the same settings at
      the same relative paths. The layers of a session are, nearest
@@ -52,7 +55,7 @@ module frr-bfd {
      such a request name the same peer, they are one session, and the
      configured settings apply.
 
-     References: a profile, a key chain and an l3vpn must exist, so an
+     References: a profile, a key chain and a vrf must exist, so an
      object in use cannot be deleted.
 
      Intervals are in milliseconds.
@@ -82,6 +85,12 @@ module frr-bfd {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-19 {
+    description
+      "The sessions of a VRF are below its entry of the root list
+       frr-vrf:vrf. A session's state names that entry vrf and its
+       Linux VRF linux-vrf.";
+  }
   revision 2026-12-15 {
     description
       "Initial revision of the fork's BFD model.";
@@ -240,7 +249,7 @@ module frr-bfd {
   }
 
   typedef interface-name-ref {
-    type frr-svc:linux-ifname;
+    type frr-vrf:linux-ifname;
     description
       "An interface name as the kernel holds it. Not checked against the
        interface configuration: kernel interfaces without configuration
@@ -804,16 +813,16 @@ module frr-bfd {
         description
           "Kind of the session.";
       }
-      leaf l3vpn {
-        type string;
-        description
-          "The l3vpn of the session's VRF, absent when no l3vpn has that
-           VRF.";
-      }
       leaf vrf {
         type string;
         description
-          "VRF of the session.";
+          "The vrf whose Linux VRF is the session's, absent when no vrf
+           has that Linux VRF.";
+      }
+      leaf linux-vrf {
+        type string;
+        description
+          "Linux VRF of the session.";
       }
       leaf address {
         type inet:ip-address-no-zone;
@@ -862,12 +871,12 @@ module frr-bfd {
     }
   }
 
-  augment "/frr-svc:services/frr-svc:l3vpn" {
+  augment "/frr-vrf:vrf" {
     description
-      "BFD sessions of an l3vpn.";
+      "BFD sessions of a vrf.";
     container bfd {
       description
-        "The configured BFD sessions in the VRF of the l3vpn.";
+        "The configured BFD sessions in the Linux VRF of the vrf.";
 
       list single-hop {
         key "address interface";
@@ -995,7 +1004,7 @@ module frr-bfd {
         key "name";
         description
           "S-BFD sessions (RFC 7880). The name is unique on the router,
-           over all l3vpns. A change of any leaf that is not a setting
+           over all VRFs. A change of any leaf that is not a setting
            (source-address, multi-hop, the mode, srv6) makes a new
            session. An S-BFD session does not authenticate: a profile's
            authentication does not reach it.";

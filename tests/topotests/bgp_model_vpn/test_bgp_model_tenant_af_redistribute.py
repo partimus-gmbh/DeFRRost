@@ -74,7 +74,10 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import static_model
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 from scalars_lib import same_tree
 from tenant_af_lib import (
     NAMES,
@@ -95,11 +98,10 @@ from tenant_af_lib import (
 )
 from tenant_lib import (
     BGP,
-    SERVICES,
     UNLINKED,
     delete_vrf,
     instance_is,
-    l3vpn,
+    vrf_entry,
     linked,
     make_vrf,
     tenant_path,
@@ -311,7 +313,7 @@ def test_a_tenant_removed_leaves_the_other(tgen):
     bgp["address-family"] = {
         "ipv4-unicast": dict(table_direct(), redistribute=[kernel(50)])
     }
-    edit_ok(r1, "merge", SERVICES, l3vpn("RED", "red", bgp))
+    edit_ok(r1, "merge", vrf_xpath("RED"), vrf_entry("RED", "red", bgp))
     wait_for(
         instance_is(r1, "red", linked(r1, "red", **{"as": 65010})), "RED is not back"
     )
@@ -334,7 +336,7 @@ def test_a_tenant_registers_when_its_vrf_appears(tgen):
             "ipv4-unicast": dict(table_direct(), redistribute=[kernel()])
         },
     }
-    edit_ok(r1, "merge", SERVICES, l3vpn("GREEN", "green", bgp))
+    edit_ok(r1, "merge", vrf_xpath("GREEN"), vrf_entry("GREEN", "green", bgp))
     wait_for(instance_is(r1, "green", {"vrfId": UNLINKED}), "GREEN does not wait")
     wait_for(
         bgp_has(r1, "green", {GREEN_KERNEL: None, DIRECT: None}),
@@ -363,7 +365,7 @@ def test_a_tenant_registers_when_its_vrf_appears(tgen):
     wait_for(bgp_has(r1, "green", want), "GREEN did not register under the new ID")
     wait_for(bgp_has(r1, "blue", {DIRECT: [0]}), "BLUE lost its route")
 
-    edit_ok(r1, "delete", "%s/l3vpn[name='GREEN']" % SERVICES)
+    edit_ok(r1, "delete", vrf_xpath("GREEN"))
     wait_for(instance_is(r1, "green", None), "GREEN's instance did not end")
     wait_for(bgp_has(r1, "blue", {DIRECT: [0]}), "BLUE lost its route with GREEN")
     kernel_route(r1, GREEN_KERNEL, GREEN_TABLE, add=False)
@@ -761,7 +763,7 @@ def test_a_table_gets_an_owner_and_loses_it(tgen):
         )
         commit_tenant(r1, "RED", {"ipv4-unicast": direct})
         base_table_direct(r1, ADOPTED_TABLE)
-        edit_ok(r1, "merge", SERVICES, l3vpn("PURPLE", "purple", purple))
+        edit_ok(r1, "merge", vrf_xpath("PURPLE"), vrf_entry("PURPLE", "purple", purple))
         wait_for(instance_is(r1, "purple", {"vrfId": UNLINKED}), "PURPLE does not wait")
         adopted_at(r1, r2, [0], "the route of a table of none")
 
@@ -793,7 +795,7 @@ def test_a_table_gets_an_owner_and_loses_it(tgen):
         kernel_route(r1, ADOPTED, ADOPTED_TABLE, add=False)
         adopted_at(r1, r2, None, "the route that left table 2003")
     finally:
-        edit_ok(r1, "remove", "%s/l3vpn[name='PURPLE']" % SERVICES)
+        edit_ok(r1, "remove", vrf_xpath("PURPLE"))
         base_table_direct(r1, ADOPTED_TABLE, add=False)
         remove_tenant(
             r1,

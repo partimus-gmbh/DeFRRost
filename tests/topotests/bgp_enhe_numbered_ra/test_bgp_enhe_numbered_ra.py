@@ -29,14 +29,16 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
 ENHE_NEIGHBOR = "2001:db8::2"
 NEIGHBOR_XPATH = (
-    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
-    "/neighbor[address='%s']" % ENHE_NEIGHBOR
+    "/frr-vrf:vrf[name='default']/frr-bgp:bgp" "/neighbor[address='%s']" % ENHE_NEIGHBOR
 )
 RA_KEYS = ("ndAdvertisedReachableTimeMsecs", "ndAdvertisedRetransmitIntervalMsecs")
 
@@ -148,33 +150,31 @@ def test_neighbor_made_again_ra_starts():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": ENHE_NEIGHBOR,
-                                    "remote-as": "internal",
-                                    "timers": {
-                                        "keepalive": 1,
-                                        "holdtime": 3,
-                                        "connect-retry": 1,
-                                    },
-                                    "capability": {"extended-next-hop": True},
-                                    "address-family": {
-                                        "ipv4-unicast": {"admin-state": "enable"},
-                                        "ipv6-unicast": {"admin-state": "disable"},
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": ENHE_NEIGHBOR,
+                                "remote-as": "internal",
+                                "timers": {
+                                    "keepalive": 1,
+                                    "holdtime": 3,
+                                    "connect-retry": 1,
+                                },
+                                "capability": {"extended-next-hop": True},
+                                "address-family": {
+                                    "ipv4-unicast": {"admin-state": "enable"},
+                                    "ipv6-unicast": {"admin-state": "disable"},
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 

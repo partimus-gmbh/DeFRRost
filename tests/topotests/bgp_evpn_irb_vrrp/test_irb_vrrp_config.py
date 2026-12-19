@@ -153,7 +153,8 @@ def model_irb(sets, uoi="svi", **kw):
 
 
 def model_merge(irb):
-    return vpls_merge(MODEL_VNI, {"domain": vpls(MODEL_VNI)["domain"], "irb": irb})
+    v = vpls(MODEL_VNI, irb)
+    return vpls_merge(MODEL_VNI, {"vrf": v["vrf"], "domain": v["domain"], "irb": irb})
 
 
 def model_refused(irb, message):
@@ -180,11 +181,10 @@ def read_vrrp(node, name="g"):
         isjson=True,
     )
     cfg = {}
-    for l3vpn in out.get(MODULE, {}).get("l3vpn", []):
-        for v in l3vpn.get("vpls", []):
-            for a in v.get("irb", {}).get("anycast", []):
-                if a["name"] == name:
-                    cfg = a.get("vrrp", {})
+    for v in out.get(MODULE, {}).get("vpls", []):
+        for a in v.get("irb", {}).get("anycast", []):
+            if a["name"] == name:
+                cfg = a.get("vrrp", {})
     return cfg, vrrp_oper(node, MODEL_VNI, name)
 
 
@@ -717,7 +717,7 @@ def test_refuse_group_id_twice(fams):
         b["ipv6"] = {"link-local": "fe80::30:2", "address": ["2001:db8:30::2"]}
     model_refused(
         model_irb([a, b]),
-        "Anycast sets a and b of l3vpn T10 vpls %s both use VRRP group-id %d"
+        "Anycast sets a and b of vpls %s both use VRRP group-id %d"
         % (bd(MODEL_VNI), GROUP_ID),
     )
 
@@ -749,8 +749,7 @@ def test_carrier_against_auto_mac_id():
     }
     model_refused(
         model_irb([a, b]),
-        "Anycast sets a and b of l3vpn T10 vpls %s both use MAC %s"
-        % (bd(MODEL_VNI), VRRP_MAC6),
+        "Anycast sets a and b of vpls %s both use MAC %s" % (bd(MODEL_VNI), VRRP_MAC6),
     )
 
 

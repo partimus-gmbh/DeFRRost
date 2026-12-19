@@ -120,7 +120,7 @@ def test_bgp_aggregate_suppress_fib():
     edit_ok(
         tgen.gears["r2"],
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family",
     )
 
     # Step 4: verify the aggregate 10.0.0.0/8 is removed from r1.

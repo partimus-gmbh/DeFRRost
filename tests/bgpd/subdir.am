@@ -304,6 +304,25 @@ EXTRA_DIST += tests/bgpd/test_bgp_model_families.py
 
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_tables
+endif
+tests_bgpd_test_bgp_model_tables_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_tables_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_tables_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_tables_SOURCES = tests/bgpd/test_bgp_model_tables.c
+# the modules bgpd loads, as bgpd embeds them
+nodist_tests_bgpd_test_bgp_model_tables_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-bgp-bmp.yang.c \
+	yang/frr-bgp-rpki.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_tables.py
+
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_profile_defaults
 endif
 tests_bgpd_test_bgp_profile_defaults_CFLAGS = $(TESTS_CFLAGS)

@@ -25,7 +25,11 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import config_loads_ok, edits_ok
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edits_ok,
+    vrf_edits,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
@@ -179,28 +183,24 @@ def _expect_leaked(pe1, expected, what):
 def _evpn_route_next_hop(value):
     "evpn-route-next-hop of the default VRF's IPv4 import, removed for None."
     xpath = (
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
         "/address-family/ipv4-unicast/vpn-leaking/evpn-route-next-hop"
     )
     if value is None:
         return [("remove", xpath, None)]
     content = {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "default",
-                    "frr-bgp:bgp": {
-                        "address-family": {
-                            "ipv4-unicast": {
-                                "vpn-leaking": {"evpn-route-next-hop": value}
-                            }
-                        }
-                    },
-                }
-            ]
-        }
+        "frr-vrf:vrf": [
+            {
+                "name": "default",
+                "frr-bgp:bgp": {
+                    "address-family": {
+                        "ipv4-unicast": {"vpn-leaking": {"evpn-route-next-hop": value}}
+                    }
+                },
+            }
+        ]
     }
-    return [("merge", "/frr-services:services", content)]
+    return vrf_edits("merge", content)
 
 
 def test_rt2_import_vrf_preserves_ipv6_nexthop():

@@ -34,6 +34,20 @@ tests_bfdd_test_bfd_hold_SOURCES = \
 	tests/bfdd/test_bfd_hold.c \
 	bfdd/bfd_hold.c \
 	# end
+# bfdd's modules, callback tables and mgmtd paths as the daemon loads them
+if BFDD
+check_PROGRAMS += tests/bfdd/test_bfd_backend
+endif
+tests_bfdd_test_bfd_backend_CFLAGS = $(TESTS_CFLAGS)
+tests_bfdd_test_bfd_backend_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bfdd_test_bfd_backend_LDADD = bfdd/libbfd.a $(ALL_TESTS_LDADD) $(LIBYANG_LIBS) $(UST_LIBS)
+tests_bfdd_test_bfd_backend_SOURCES = \
+	tests/bfdd/test_bfd_backend.c \
+	# end
+nodist_tests_bfdd_test_bfd_backend_SOURCES = \
+	yang/frr-bfd.yang.c \
+	yang/frr-services.yang.c \
+	# end
 # frr-bfd's schema and the rules mgmtd runs on it
 if BFDD
 check_PROGRAMS += tests/bfdd/test_bfd_model_rules
@@ -131,6 +145,7 @@ tests_bfdd_test_bfd_client_regs_SOURCES = \
 	bfdd/ptm_msg.c \
 	# end
 EXTRA_DIST += \
+	tests/bfdd/test_bfd_backend.py \
 	tests/bfdd/test_bfd_client_regs.py \
 	tests/bfdd/test_bfd_discr.py \
 	tests/bfdd/test_bfd_hold.py \

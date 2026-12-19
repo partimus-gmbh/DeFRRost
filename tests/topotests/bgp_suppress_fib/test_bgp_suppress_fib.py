@@ -25,11 +25,11 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import datastore, edit_ok, edits_ok
+from lib.mgmt_edit import datastore, edit_ok, edits_ok, vrf_xpath, typed_merge
 
 pytestmark = [pytest.mark.bgpd]
 
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 FIB_DELAY = "advertise-after-fib-install-delay"
 
 
@@ -68,12 +68,7 @@ def teardown_module(mod):
 
 def bgp_merge(router, bgp):
     "Merge bgp into the default instance of router."
-    edit_ok(
-        router,
-        "merge",
-        "/frr-services:services",
-        {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
-    )
+    edits_ok(router, [typed_merge(router, "default", {"frr-bgp:bgp": bgp})])
 
 
 def running_bgp(router):
@@ -323,29 +318,23 @@ def test_ip_protocol_any_fib_filter():
         pytest.skip(tgen.errors)
 
     r2 = tgen.gears["r2"]
-    install = (
-        "/frr-services:services/l3vpn[name='default']/frr-router:router/install-filter"
-    )
+    install = "/frr-vrf:vrf[name='default']/frr-router:router/install-filter"
     edits_ok(
         r2,
         [
             ("delete", install + "/ipv4/protocol[name='bgp']", None),
             (
                 "merge",
-                "/frr-services:services",
+                vrf_xpath("default"),
                 {
-                    "frr-services:services": {
-                        "l3vpn": [
-                            {
-                                "name": "default",
-                                "frr-router:router": {
-                                    "install-filter": {
-                                        "ipv4": {"all-protocols": "LIMIT"}
-                                    }
-                                },
-                            }
-                        ]
-                    }
+                    "frr-vrf:vrf": [
+                        {
+                            "name": "default",
+                            "frr-router:router": {
+                                "install-filter": {"ipv4": {"all-protocols": "LIMIT"}}
+                            },
+                        }
+                    ]
                 },
             ),
         ],

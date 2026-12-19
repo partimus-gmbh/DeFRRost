@@ -432,6 +432,7 @@ class FakeRouter:
         # leaves that hold their schema default: the trimmed copy drops them
         self.defaults = set()
         self.trim_status = 0
+        self.written = "frr version x\nhostname r1\nend\n"
 
     def run(self, cmd):
         self.cmds.append(cmd)
@@ -452,7 +453,7 @@ class FakeRouter:
                 trimmed["m:c"].pop(leaf, None)
             return 0, json.dumps(trimmed), ""
         if "write terminal" in cmd:
-            return self.write_status, "frr version x\nhostname r1\nend\n", ""
+            return self.write_status, self.written, ""
         raise AssertionError(cmd)
 
     def write_file(self, path, text):
@@ -641,6 +642,70 @@ def test_router_empty_block_dropped_is_listed():
         assert rec["result"] == rt.EMPTY_BLOCKS, with_default
         assert "removed /m:c/e[name='b']" in rec["paths"]
         assert rec["values_equal"] is False
+
+
+def test_without_empty_blocks_keeps_model_driven_members():
+    # a model-driven member is written as it is, key only entries too: it
+    # is kept whole
+    tree = {
+        "frr-vrf:vrf": [{"name": "default"}, {"name": "red"}],
+        "m:c": {"e": [{"name": "a"}]},
+    }
+    assert rt.without_empty_blocks(tree, keep={"frr-vrf:vrf"}) == {
+        "frr-vrf:vrf": [{"name": "default"}, {"name": "red"}]
+    }
+    assert rt.without_empty_blocks(tree, keep={"m:other"}) == {}
+
+
+def test_section_members():
+    text = "hostname r1\n!\nyang-config json\n" + json.dumps(
+        {"frr-vrf:vrf": [{"name": "default"}], "frr-services:services": {}}
+    )
+    assert rt.section_members(text) == {"frr-vrf:vrf", "frr-services:services"}
+    for none in (
+        "hostname r1\nend\n",
+        "yang-config json\n",
+        "yang-config json\n{nope",
+        "yang-config json\n[1]",
+    ):
+        assert rt.section_members(none) == set(), none
+
+
+def test_router_key_only_model_driven_entry_lost_is_a_difference():
+    # the written file holds the key only entry in its section; a replace
+    # that loses it changed running
+    router = FakeRouter()
+    router.running["frr-vrf:vrf"] = [{"name": "default"}, {"name": "red"}]
+    router.running["m:c"]["e"].append({"name": "b"})
+    router.written = "hostname r1\n!\nyang-config json\n" + json.dumps(
+        {"frr-vrf:vrf": router.running["frr-vrf:vrf"]}
+    )
+
+    def replace(path):
+        router.running["frr-vrf:vrf"].pop()
+        router.running["m:c"]["e"].pop()
+        return 0, "load-answer committed"
+
+    rec = run_router(router, replace)
+    assert rec["result"] == "committed, changed, running differs"
+    assert "removed /frr-vrf:vrf[name='red']" in rec["paths"]
+
+
+def test_router_empty_block_of_classic_member_beside_model_driven():
+    # the same file loses only the classic member's key only entry
+    router = FakeRouter()
+    router.running["frr-vrf:vrf"] = [{"name": "default"}]
+    router.running["m:c"]["e"].append({"name": "b"})
+    router.written = "hostname r1\n!\nyang-config json\n" + json.dumps(
+        {"frr-vrf:vrf": router.running["frr-vrf:vrf"]}
+    )
+
+    def replace(path):
+        router.running["m:c"]["e"].pop()
+        return 0, "load-answer committed"
+
+    rec = run_router(router, replace)
+    assert rec["result"] == rt.EMPTY_BLOCKS
 
 
 def test_router_value_dropped_beside_empty_block():

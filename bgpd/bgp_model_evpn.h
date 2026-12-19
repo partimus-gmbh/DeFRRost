@@ -71,15 +71,15 @@ extern bool bgp_model_evpn_vni_live(vni_t vni);
 extern bool bgp_model_evpn_ipvrf_declared(vrf_id_t vrf_id);
 
 /*
- * The IP-VRF of an l3vpn (l3vpn/domain/evpn with an l3vni) is an object of
+ * The IP-VRF of a vrf entry (its l3vpn/domain/evpn with an l3vni) is an object of
  * the tree, as a bridge domain is: declared (the service, its VRF
  * name, its L3VNI, its settings), bound (zebra's last L3VNI add of that
- * VRF), published (the l3vpn's instance holds the L3VNI: bgp->l3vni). The
- * instance of l3vpn default is the default instance, which is the EVPN
+ * VRF), published (the vrf entry's instance holds the L3VNI: bgp->l3vni). The
+ * instance of vrf default is the default instance, which is the EVPN
  * instance as well; a tenant's is the instance of its VRF. The model makes
  * and ends the instances, never zebra. An IP-VRF
  * is published only while it is declared, zebra has its L3VNI in the
- * l3vpn's VRF and the l3vpn's instance runs; it originates IP prefix
+ * vrf entry's VRF and the vrf entry's instance runs; it originates IP prefix
  * routes only while its RD also has its index (else it imports only).
  *
  * zebra's L3VNI add and delete (model mode): the object of the VRF takes
@@ -164,9 +164,9 @@ extern int bgp_model_evpn_vni_del(struct bgp *bgp, vni_t vni);
 
 /*
  * Whether the L2VNI vni links to the IP-VRF of the instance bgp_vrf
- * (model mode): its bridge domain is bound to an SVI and its l3vpn is the
+ * (model mode): its bridge domain is bound to an SVI and its vrf entry is the
  * one of that IP-VRF. zebra names the default VRF for a VNI without an
- * SVI whichever l3vpn declares it; such a VNI links to no IP-VRF, as in
+ * SVI whichever vrf entry declares it; such a VNI links to no IP-VRF, as in
  * zebra (L2 only).
  */
 extern bool bgp_model_evpn_vni_links_to(vni_t vni, const struct bgp *bgp_vrf);
@@ -219,6 +219,19 @@ extern void bgp_model_evpn_reserve(const struct lyd_node *new);
 extern void bgp_model_evpn_release(const struct lyd_node *new);
 extern void bgp_model_evpn_apply(const struct lyd_node *new);
 extern void bgp_model_evpn_requests(void);
+
+/*
+ * Whether the bridge domain object of vni that old declares stays through
+ * a commit to new: new declares vni for the same vpls, the same tenant
+ * (the vpls's vrf, none for a pure layer 2 bridge domain) and the same
+ * VRF (the tenant's linux-vrf, else its name; default without a tenant).
+ * Else the release retires the object and the apply makes it again: a
+ * tenant is a fixed value of a bridge domain, as its VNI is. The type of
+ * a vrf entry is no part of it. false where either tree does not declare
+ * vni.
+ */
+extern bool bgp_model_evpn_bd_kept(const struct lyd_node *old, const struct lyd_node *new,
+				   vni_t vni);
 
 /*
  * The router-id of the EVPN instance bgp changed, before the RDs are

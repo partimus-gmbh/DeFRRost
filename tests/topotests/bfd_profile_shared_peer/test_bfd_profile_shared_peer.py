@@ -35,7 +35,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import bfd_config, static_model, topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_edits
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd]
 
@@ -133,27 +133,24 @@ def bfd(lines):
     bfd_config.commit(get_topogen().gears["r1"], lines)
 
 
-NEIGHBOR = (
-    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='{}']"
-)
+NEIGHBOR = "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='{}']"
 
 
 def bfd_edit(address, bfd):
     "Merge bfd settings into the r1 neighbor at address."
-    edit_ok(
+    edits_ok(
         get_topogen().gears["r1"],
-        "merge",
-        "/frr-services:services",
-        {
-            "frr-services:services": {
-                "l3vpn": [
+        vrf_edits(
+            "merge",
+            {
+                "frr-vrf:vrf": [
                     {
                         "name": "default",
                         "frr-bgp:bgp": {"neighbor": [{"address": address, "bfd": bfd}]},
                     }
                 ]
-            }
-        },
+            },
+        ),
     )
 
 
@@ -198,18 +195,16 @@ def register_bgp_bfd(bfd):
         if leaf not in bfd
     ]
     services = {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "default",
-                    "frr-bgp:bgp": {
-                        "neighbor": [{"address": SHOP, "bfd": dict(bfd, enabled=True)}]
-                    },
-                }
-            ]
-        }
+        "frr-vrf:vrf": [
+            {
+                "name": "default",
+                "frr-bgp:bgp": {
+                    "neighbor": [{"address": SHOP, "bfd": dict(bfd, enabled=True)}]
+                },
+            }
+        ]
     }
-    edits.append(("merge", "/frr-services:services", services))
+    edits.extend(vrf_edits("merge", services))
     register("bgp bfd %s" % bfd, lambda: edits_ok(get_topogen().gears["r1"], edits))
 
 
@@ -531,8 +526,10 @@ def test_bfd_entries_deleted():
     )
     expect_timers(1500)
 
-    step("Delete the entries of the l3vpn: bgpd's profile slow runs the session")
-    bfd([bfd_config.remove(bfd_config.l3vpn())])
+    step(
+        "Delete the entries of the vrf entry default: bgpd's profile slow runs the session"
+    )
+    bfd([bfd_config.remove(bfd_config.vrf_bfd())])
     expect_timers(2000)
 
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The rules of frr-static that read the configuration alone. mgmtd runs
- * them on every commit that changes frr-static or the VRF of an l3vpn,
+ * them on every commit that changes frr-static or the Linux VRF of a vrf,
  * before any backend sees it.
  *
  * - The outer source of SRv6 is a unicast address other than ::1.
@@ -10,7 +10,8 @@
  * - The routes whose monitored gateways are one BFD session agree on its
  *   profile, and no two monitored gateways are tuples that bfdd can find
  *   as one session without being one tuple (static_plan_bfd_pair()),
- *   across the routes of every l3vpn whose next hops are in the same VRF.
+ *   across the routes of every vrf whose next hops are in the same Linux
+ *   VRF.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -73,9 +74,35 @@ const struct lyd_node *static_model_route_next(const struct lyd_node *routes,
 	return NULL;
 }
 
-const struct lyd_node *static_model_routes(const struct lyd_node *l3vpn)
+/* Whether node is an entry of /frr-vrf:vrf. */
+static bool is_vrf_entry(const struct lyd_node *node)
 {
-	return yang_dnode_get(l3vpn, "frr-static:static-routes");
+	return schema_is(node, "vrf") && !lyd_parent(node) &&
+	       !strcmp(node->schema->module->name, "frr-vrf");
+}
+
+const struct lyd_node *static_model_vrf_next(const struct lyd_node *root,
+					     const struct lyd_node *prev)
+{
+	const struct lyd_node *node;
+
+	if (prev) {
+		node = prev->next;
+	} else {
+		node = root;
+		while (node && lyd_parent(node))
+			node = lyd_parent(node);
+		node = node ? lyd_first_sibling(node) : NULL;
+	}
+	for (; node; node = node->next)
+		if (is_vrf_entry(node))
+			return node;
+	return NULL;
+}
+
+const struct lyd_node *static_model_routes(const struct lyd_node *vrf)
+{
+	return yang_dnode_get(vrf, "frr-static:static-routes");
 }
 
 /* The outer source of SRv6 of a next hop of route. */
@@ -102,10 +129,10 @@ static int encap_source_check(const struct lyd_node *route, char *errmsg, size_t
 	return NB_OK;
 }
 
-/* The l3vpn entry of node, a node below it. */
-static const struct lyd_node *l3vpn_of(const struct lyd_node *node)
+/* The entry of /frr-vrf:vrf of node, a node below it. */
+static const struct lyd_node *vrf_of(const struct lyd_node *node)
 {
-	while (node && !schema_is(node, "l3vpn"))
+	while (node && !is_vrf_entry(node))
 		node = lyd_parent(node);
 	return node;
 }
@@ -138,12 +165,12 @@ static void read_forwarding(const struct lyd_node *node, const char *vrf, struct
 
 	read_path(node, nh);
 	strlcpy(nh->vrf, vrf, sizeof(nh->vrf));
-	if (yang_dnode_exists(node, "l3vpn")) {
-		leak = yang_dnode_getf(node, "/frr-services:services/l3vpn[name=%pSX]",
-				       yang_dnode_get_string(node, "l3vpn"));
+	if (yang_dnode_exists(node, "vrf")) {
+		leak = yang_dnode_getf(node, STATIC_MODEL_VRF "[name=%pSX]",
+				       yang_dnode_get_string(node, "vrf"));
 		/* the leafref keeps the target; a tree not validated yet may lack it */
 		if (leak)
-			strlcpy(nh->vrf, vrf_of_l3vpn(leak, NULL), sizeof(nh->vrf));
+			strlcpy(nh->vrf, vrf_model_linux_vrf(leak, NULL), sizeof(nh->vrf));
 	}
 	if (yang_dnode_exists(node, "weight"))
 		nh->weight = yang_dnode_get_uint16(node, "weight");
@@ -188,7 +215,7 @@ static void read_bfd(const struct lyd_node *gw, struct static_plan_bfd *bfd)
 size_t static_model_read(const struct lyd_node *route, struct static_plan_nh *nhs)
 {
 	const struct lyd_node *parent = lyd_parent(route), *child;
-	const char *vrf = vrf_of_l3vpn(l3vpn_of(route), NULL);
+	const char *vrf = vrf_model_linux_vrf(vrf_of(route), NULL);
 	uint32_t table = schema_is(parent, "table") ? yang_dnode_get_uint32(parent, "id") : 0;
 	size_t n = 0;
 
@@ -441,7 +468,7 @@ static const struct monitored *overlap_below(struct monitored *const *sorted, si
 }
 
 /*
- * The monitored gateways of every l3vpn that are one BFD session agree on
+ * The monitored gateways of every vrf that are one BFD session agree on
  * its settings, and no two of them are tuples that bfdd can find as one
  * session without being one tuple (static_plan_bfd_pair()). Sorted, the
  * gateways of one VRF and address are next to each other, and so are
@@ -501,16 +528,13 @@ static int bfd_session_check(const struct monitored_list *list, char *errmsg, si
 
 int static_model_check(const struct lyd_node *root, char *errmsg, size_t errmsg_len)
 {
-	const struct lyd_node *services = yang_dnode_get(root, "/frr-services:services");
-	const struct lyd_node *l3vpn, *routes, *route, *first;
+	const struct lyd_node *vrf, *routes, *route, *first;
 	struct monitored_list monitored = {};
 	struct route_nhs r = {};
 	int ret = NB_OK;
 
-	LY_LIST_FOR (services ? lyd_child(services) : NULL, l3vpn) {
-		if (!schema_is(l3vpn, "l3vpn"))
-			continue;
-		routes = static_model_routes(l3vpn);
+	for (vrf = static_model_vrf_next(root, NULL); vrf; vrf = static_model_vrf_next(root, vrf)) {
+		routes = static_model_routes(vrf);
 		first = static_model_route_next(routes, NULL);
 		for (route = first; route && ret == NB_OK;
 		     route = static_model_route_next(routes, route)) {
@@ -539,11 +563,11 @@ int static_model_validate_candidate(const struct nb_config *candidate,
 }
 
 /*
- * The nodes of other modules whose change runs the rules: the VRF of an
- * l3vpn, which moves its routes into another VRF.
+ * The nodes of other modules whose change runs the rules: the Linux VRF
+ * of a vrf, which moves its routes into another Linux VRF.
  */
 const char *const static_model_validate_on[] = {
-	STATIC_MODEL_L3VPN "/vrf",
+	STATIC_MODEL_VRF "/linux-vrf",
 	NULL,
 };
 

@@ -53,7 +53,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import static_model
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok, typed_merge
 from lib.topotest import router_json_cmp
 from tenant_af_lib import VRFS, bgp_has, commit_tenant, start, up
 from tenant_lib import BGP, wait_for
@@ -136,7 +136,14 @@ def tables(*entries):
 
 def base_family(router, family, data):
     "A merge of data into the family of r1's base instance."
-    edit_ok(router, "merge", BGP, {"frr-bgp:bgp": {"address-family": {family: data}}})
+    edits_ok(
+        router,
+        [
+            typed_merge(
+                router, "default", {"frr-bgp:bgp": {"address-family": {family: data}}}
+            )
+        ],
+    )
 
 
 def last_update(router, prefix, vrf=None):

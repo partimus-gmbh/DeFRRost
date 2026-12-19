@@ -316,7 +316,7 @@ def test_binding_waits_for_registered_label(r1, tgen):
     edit_ok(
         tgen.gears["r3"],
         "remove",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family"
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family"
         "/ipv4-unicast/network[prefix='%s']" % B,
     )
     _present.discard(B)

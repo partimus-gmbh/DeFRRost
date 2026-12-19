@@ -4,16 +4,16 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The default VRF is the l3vpn named "default", no other: the YANG of
-frr-services refuses the VRF default for any other l3vpn and a vrf leaf in
-l3vpn default. The refusal reads the tree alone, not what zebra announces.
+The default VRF is the vrf named "default", no other: the YANG of
+frr-vrf refuses the Linux VRF default for any other vrf entry and a
+linux-vrf in vrf default. The refusal reads the tree alone, not what zebra announces.
 
-r1 runs bgpd --model, the BGP of l3vpn default and the VRF red.
+r1 runs bgpd --model, the BGP of vrf default and the VRF red.
 
 - A move of only the vrf leaf of the running tenant RED to default is
   refused. RED runs on in red, linked, with its AS and router-id, and
   zebra runs RED in red.
-- A vrf leaf in l3vpn default is refused the same.
+- A linux-vrf in vrf default is refused the same.
 - With bgpd stopped mgmtd refuses the same, and a bgpd started again takes
   mgmtd's running.
 """
@@ -29,24 +29,36 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    edit_refused,
+    edits_refused,
+    vrf_edits,
+    vrf_xpath,
+    edits_ok,
+    typed_merge,
+)
 from lib.topogen import Topogen
 from tenant_lib import (
     BGP,
-    SERVICES,
     backend,
     instance_is,
-    l3vpn,
+    vrf_entry,
     linked,
     make_vrf,
     wait_for,
 )
 
+VRF = "/frr-vrf:vrf"
+
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-# the error-messages of the musts on the l3vpn's vrf (frr-services.yang)
-VRF_IS_DEFAULT = "The default VRF is the l3vpn named 'default'."
-DEFAULT_TAKES_NO_VRF = "The l3vpn named 'default' is the default VRF and takes no vrf."
+# the error-messages of the musts on the vrf entry's vrf (frr-services.yang)
+VRF_IS_DEFAULT = "The default VRF is the vrf named 'default'."
+DEFAULT_TAKES_NO_VRF = (
+    "The vrf named 'default' is the default VRF and takes no linux-vrf."
+)
 
 
 @pytest.fixture(scope="module")
@@ -76,9 +88,9 @@ def red_unchanged(router):
         result = red_runs(router)()
         assert result is None, result
         out = router.vtysh_cmd(
-            "show mgmt get-data %s/l3vpn[name='RED']/oper-vrf json" % SERVICES
+            "show mgmt get-data %s json" % vrf_xpath("RED", "/oper-vrf")
         )
-        entries = json.loads(out).get("frr-services:services", {}).get("l3vpn", [])
+        entries = json.loads(out).get("frr-vrf:vrf", [])
         assert [e.get("oper-vrf") for e in entries] == ["red"], out
 
     return check
@@ -90,36 +102,36 @@ def test_the_tenant_runs(tgen):
     r1 = tgen.gears["r1"]
     config_loads_ok(r1)
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": {"autonomous-system": 65001}})
+    edits_ok(
+        r1, [typed_merge(r1, "default", {"frr-bgp:bgp": {"autonomous-system": 65001}})]
+    )
     wait_for(
         instance_is(r1, "default", {"as": 65001}),
-        "the BGP of l3vpn default does not run in the default VRF",
+        "the BGP of vrf default does not run in the default VRF",
     )
     edit_ok(
         r1,
         "merge",
-        SERVICES,
-        l3vpn("RED", "red", {"autonomous-system": 65010, "router-id": "10.0.1.9"}),
+        vrf_xpath("RED"),
+        vrf_entry("RED", "red", {"autonomous-system": 65010, "router-id": "10.0.1.9"}),
     )
     wait_for(red_runs(r1), "RED does not run in red")
 
 
 # the edits onto the default VRF and the refusal of each
 ONTO_DEFAULT = (
-    (l3vpn("RED", "default"), VRF_IS_DEFAULT),
-    (l3vpn("default", "blue"), DEFAULT_TAKES_NO_VRF),
+    (vrf_entry("RED", "default"), VRF_IS_DEFAULT),
+    (vrf_entry("default", "blue"), DEFAULT_TAKES_NO_VRF),
 )
 
 
 def refusals(r1):
     for data, message in ONTO_DEFAULT:
-        edit_refused(
+        edits_refused(
             r1,
-            "merge",
-            SERVICES,
-            data,
+            vrf_edits("merge", data),
             message,
-            SERVICES,
+            [VRF],
             unchanged=red_unchanged(r1),
         )
 
@@ -137,7 +149,7 @@ def test_the_same_refusals_while_bgpd_is_away(tgen):
     r1.net.killRouterDaemons(["bgpd"])
     wait_for(backend(r1, present=False), "bgpd did not stop")
     for data, message in ONTO_DEFAULT:
-        edit_refused(r1, "merge", SERVICES, data, message, SERVICES)
+        edits_refused(r1, vrf_edits("merge", data), message, [VRF])
     r1.net.startRouterDaemons(["bgpd"])
     config_loads_ok(r1)
     wait_for(backend(r1), "bgpd did not come back")

@@ -56,7 +56,7 @@ ROUTER_IDS = {"r1": "1.1.1.1", "r2": "2.2.2.2"}
 RMAP = "/frr-route-map:lib"
 FILTER = "/frr-filter:lib"
 POLICY = "/frr-bgp-policy:bgp-policy"
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 FAMILY = BGP + "/neighbor[address='%s']/address-family/ipv4-unicast" % R2
 
 INSTANCE = {
@@ -156,23 +156,18 @@ def clist(*lows):
 
 
 def binding(family):
-    "The BGP of r1's default l3vpn with r2's IPv4 unicast settings family."
+    "The BGP of r1's vrf default with r2's IPv4 unicast settings family."
     return {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "default",
-                    "frr-bgp:bgp": {
-                        "neighbor": [
-                            {
-                                "address": R2,
-                                "address-family": {"ipv4-unicast": family},
-                            }
-                        ]
-                    },
-                }
-            ]
-        }
+        "frr-vrf:vrf": [
+            {
+                "name": "default",
+                "frr-bgp:bgp": {
+                    "neighbor": [
+                        {"address": R2, "address-family": {"ipv4-unicast": family}}
+                    ]
+                },
+            }
+        ]
     }
 
 
@@ -557,19 +552,17 @@ def group_binding(name):
     "Group G with the import route-map name (None: none), r2 its member."
     family = {"import-route-map": name} if name else {}
     return {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "default",
-                    "frr-bgp:bgp": {
-                        "group": [
-                            {"name": "G", "address-family": {"ipv4-unicast": family}}
-                        ],
-                        "neighbor": [{"address": R2, "group": "G"}],
-                    },
-                }
-            ]
-        }
+        "frr-vrf:vrf": [
+            {
+                "name": "default",
+                "frr-bgp:bgp": {
+                    "group": [
+                        {"name": "G", "address-family": {"ipv4-unicast": family}}
+                    ],
+                    "neighbor": [{"address": R2, "group": "G"}],
+                },
+            }
+        ]
     }
 
 

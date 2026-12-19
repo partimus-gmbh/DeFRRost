@@ -54,9 +54,9 @@ class Proc:
 def _instances(model):
     """The AS of each BGP instance of model data, by where it lives."""
     out = {}
-    for entry in model.get("frr-services:services", {}).get("l3vpn", []):
+    for entry in model.get("frr-vrf:vrf", []):
         if "frr-bgp:bgp" in entry:
-            out["l3vpn", entry["name"]] = entry["frr-bgp:bgp"].get("autonomous-system")
+            out["vrf", entry["name"]] = entry["frr-bgp:bgp"].get("autonomous-system")
     for entry in model.get("frr-bgp:bgp", {}).get("view", []):
         out["view", entry["name"]] = entry.get("autonomous-system")
     return out
@@ -183,12 +183,12 @@ def tgen(tmp_path, monkeypatch):
         return node.commit(new)
 
     def datastore(node, name, xpath):
-        assert name == "running" and xpath == "/frr-services:services"
-        if "frr-services:services" not in node.model:
+        assert name == "running"
+        assert xpath in ("/frr-vrf:vrf", "/frr-services:services"), xpath
+        top = xpath[1:]
+        if top not in node.model:
             return {}
-        return {
-            "frr-services:services": copy.deepcopy(node.model["frr-services:services"])
-        }
+        return {top: copy.deepcopy(node.model[top])}
 
     monkeypatch.setattr(bgp_model_config, "commit", commit)
     monkeypatch.setattr(mgmt_edit, "datastore", datastore)
@@ -210,7 +210,7 @@ def test_the_start_holds_the_model_data_of_the_router(tgen):
     the whole build, its model data included."""
     r1 = tgen.add_router("r1")
     build(tgen, TOPO)
-    assert _instances(r1.model) == {("l3vpn", "default"): 100}, r1.model
+    assert _instances(r1.model) == {("vrf", "default"): 100}, r1.model
     with open(os.path.join(tgen.logdir, "r1", FRRCFG_BKUP_FILE)) as f:
         assert f.read() == r1.running()
 
@@ -230,7 +230,7 @@ def test_a_reset_takes_back_a_change_in_one_commit(tgen):
     build(tgen, TOPO)
     start = copy.deepcopy(r1.model)
     change = copy.deepcopy(start)
-    for entry in change["frr-services:services"]["l3vpn"]:
+    for entry in change["frr-vrf:vrf"]:
         entry["frr-bgp:bgp"]["router-id"] = "9.9.9.9"
     assert r1.commit(change) is True
     del r1.commits[:]
@@ -245,12 +245,12 @@ def test_a_reset_takes_back_an_instance_whose_as_changed(tgen):
     r1 = tgen.add_router("r1")
     build(tgen, TOPO)
     start = copy.deepcopy(r1.model)
-    for entry in r1.model["frr-services:services"]["l3vpn"]:
+    for entry in r1.model["frr-vrf:vrf"]:
         entry["frr-bgp:bgp"]["autonomous-system"] = 200
     del r1.commits[:]
     common_config.reset_config_on_routers(tgen)
     assert r1.model == start
-    assert ("l3vpn", "default") not in _instances(r1.commits[0])
+    assert ("vrf", "default") not in _instances(r1.commits[0])
     assert r1.commits[-1] == start
 
 
@@ -293,7 +293,7 @@ PEERS = {
 
 
 def _neighbor(model):
-    (entry,) = model["frr-services:services"]["l3vpn"]
+    (entry,) = model["frr-vrf:vrf"]
     (peer,) = entry["frr-bgp:bgp"]["neighbor"]
     return peer
 

@@ -69,13 +69,13 @@ static void due(const char *what, bool holds)
 	case_bad = true;
 }
 
-/* The l3vpn RED on the VRF RED, AS 65001. */
+/* The vrf RED on the VRF RED, AS 65001. */
 #define RED                                                                                       \
-	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"RED\",\"vrf\":\"RED\",\"frr-bgp:bgp\":{\"autonomous-system\":65001}}]}}"
-/* l3vpn default with the BGP of AS 65001. */
+	"{\"frr-vrf:vrf\":[{\"name\":\"RED\",\"type\":\"tenant\",\"linux-vrf\":\"RED\",\"frr-bgp:bgp\":{\"autonomous-system\":65001}}]}"
+/* vrf default with the BGP of AS 65001. */
 #define DEFAULT                                                                                   \
-	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"          \
-	"\"autonomous-system\":65001}}]}}"
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"           \
+	"\"autonomous-system\":65001}}]}"
 
 /* Whom the callback of this program was called for. */
 static int calls_for_gone;

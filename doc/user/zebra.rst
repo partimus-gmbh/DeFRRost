@@ -346,7 +346,7 @@ Nexthop Tracking
 ================
 
 Whether the default route may resolve a tracked nexthop is set per VRF, in
-the router of the VRF's l3vpn (:ref:`zebra-l3vpn-router`):
+the router of the VRF's entry (:ref:`zebra-vrf-router`):
 ``next-hop-tracking ipv4-resolve-via-default`` and
 ``ipv6-resolve-via-default``. Allowing this might be useful when e.g. you
 want to allow BGP to peer across the default route. A VRF that does not set
@@ -836,7 +836,7 @@ FEC nexthop entry resolution over MPLS networks
 The LSP associated with a BGP labeled route is normally restricted to
 directly-connected nexthops. If connected nexthops are not available,
 the LSP entry will not be installed. ``mpls-fec-nexthop-resolution true``
-in the router of the VRF's l3vpn (:ref:`zebra-l3vpn-router`) permits the
+in the router of the VRF's entry (:ref:`zebra-vrf-router`) permits the
 use of recursive resolution for these LSPs, similar to that available for
 IP routes.
 
@@ -1217,7 +1217,7 @@ zebra Route Filtering
 
 Zebra supports :dfn:`prefix-list` s and :ref:`route-map` s to match routes
 received from other FRR components. The install filter of a VRF, in the
-router of its l3vpn (:ref:`zebra-l3vpn-router`), decides with them which
+router of its entry (:ref:`zebra-vrf-router`), decides with them which
 routes zebra installs in the kernel: ``install-filter ipv4`` and ``ipv6``
 hold one route-map per protocol in the list ``protocol``, and
 ``all-protocols`` for every protocol without an entry. A route the
@@ -1245,7 +1245,7 @@ that sets the preferred source address, and applies the route-map to all
 
 ::
 
-   /configure services l3vpn "default" router install-filter ipv4 protocol ospf route-map "RM1"
+   /configure vrf "default" router install-filter ipv4 protocol ospf route-map "RM1"
 
 IPv6 example for OSPFv3.
 
@@ -1258,7 +1258,7 @@ IPv6 example for OSPFv3.
 
 ::
 
-   /configure services l3vpn "default" router install-filter ipv6 protocol ospf6 route-map "RM6"
+   /configure vrf "default" router install-filter ipv6 protocol ospf6 route-map "RM6"
 
 
 .. note::
@@ -1426,25 +1426,25 @@ Settings that no other section of this chapter names:
    when it has its labels and a neighbor. While LDP holds a pseudowire of
    the device, the static one waits for it.
 
-.. _zebra-l3vpn-router:
+.. _zebra-vrf-router:
 
 Settings of a VRF in the MD-CLI
 ===============================
 
-zebra's settings of a VRF are the router of the VRF's l3vpn,
-``/configure services l3vpn NAME router``, an augment of the module
-``frr-router``. The l3vpn ``default`` holds the settings of the default
-VRF. An l3vpn's VRF is its ``vrf`` leaf, else its name. An l3vpn whose VRF
-does not exist yet keeps its settings, and zebra applies them when the VRF
+zebra's settings of a VRF are the router of the VRF's entry in the list
+of VRFs (:ref:`vrf-model`), ``/configure vrf NAME router``, an augment of
+the module ``frr-router``. The entry ``default`` holds the settings of the
+default VRF. An entry's Linux VRF is its ``linux-vrf`` leaf, else its
+name. An entry whose Linux VRF does not exist yet keeps its settings, and zebra applies them when the VRF
 appears. None of these leaves has a default: unset, zebra behaves as
 described for each.
 
 ::
 
    edit-config exclusive
-   /configure services l3vpn "default" router router-id 10.0.0.1
-   /configure services l3vpn "blue" router next-hop-tracking ipv4-resolve-via-default true
-   /configure services l3vpn "blue" router install-filter ipv4 all-protocols "RM-INSTALL"
+   /configure vrf "default" router router-id 10.0.0.1
+   /configure vrf "blue" router next-hop-tracking ipv4-resolve-via-default true
+   /configure vrf "blue" router install-filter ipv4 all-protocols "RM-INSTALL"
    commit
    quit-config
 
@@ -1885,8 +1885,8 @@ Router-id
 
 Many routing protocols require a router-id to be configured. To have a
 consistent router-id across all daemons, zebra announces one per VRF: it is
-``router-id`` and ``ipv6-router-id`` of the router of the VRF's l3vpn
-(:ref:`zebra-l3vpn-router`), else one zebra chooses from the addresses of
+``router-id`` and ``ipv6-router-id`` of the router of the VRF's entry
+(:ref:`zebra-vrf-router`), else one zebra chooses from the addresses of
 the VRF.
 
 .. clicmd:: show [ip] router-id [vrf NAME]

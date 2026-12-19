@@ -47,6 +47,7 @@ import shlex
 import subprocess
 
 from lib import topotest
+from lib.vrf_types import joined, typed
 from munet.testing.util import retry
 
 
@@ -244,11 +245,24 @@ def _edit_status(node, op, xpath, data=None):
     return vtysh_lines(node, _session([(op, xpath, data)]))
 
 
+def _per_entry(op, xpath, data):
+    """A merge or a replace names a list entry: none goes to the keyless
+    path of the vrf list, and no document of the services carries the vrf
+    list beside them. vrf_edits() makes the edits of such a document."""
+    if op not in ("merge", "replace"):
+        return
+    assert xpath != VRF, "%s at %s: one edit per entry, vrf_edits()" % (op, xpath)
+    assert not (
+        xpath == SERVICES and isinstance(data, dict) and VRF_LIST in data
+    ), "%s at %s with the vrf list: vrf_edits()" % (op, xpath)
+
+
 def _session(edits):
     """The vtysh lines of one exclusive MD-CLI session that applies edits,
     a list of (op, xpath, data), and commits them in one commit."""
     lines = ["/!md-cli", "edit-config exclusive"]
     for op, xpath, data in edits:
+        _per_entry(op, xpath, data)
         line = "edit %s %s" % (op, xpath)
         if data is not None:
             line += " " + json.dumps(data, separators=(",", ":"))
@@ -295,6 +309,93 @@ def datastore(node, name, xpath):
     if out.strip() in ("", "(null)"):
         return {}
     return json.loads(out)
+
+
+VRF = "/frr-vrf:vrf"
+VRF_LIST = "frr-vrf:vrf"
+
+
+def vrf_xpath(vrf, path=""):
+    "The xpath of the entry vrf of the root list frr-vrf:vrf, and of path below it."
+    return "%s[name='%s']%s" % (VRF, vrf, path)
+
+
+def vrf_entries(node, name="running"):
+    "The entries of the root list frr-vrf:vrf in datastore name, [] for none."
+    return datastore(node, name, VRF).get(VRF_LIST, [])
+
+
+def vrf_entry(node, vrf, name="running"):
+    "The entry vrf of frr-vrf:vrf in datastore name, {} where there is none."
+    for entry in vrf_entries(node, name):
+        if entry["name"] == vrf:
+            return entry
+    return {}
+
+
+def typed_on(node, doc):
+    """doc with each vrf entry typed as its content asks, joined to the
+    type the entry has in node's running datastore."""
+    kinds = {e["name"]: e.get("type") for e in vrf_entries(node)}
+    return joined(doc, kinds)
+
+
+def typed_merge(node, vrf, content):
+    """The merge of content (children of a vrf entry, such as
+    {"frr-bgp:bgp": ...}) into node's vrf entry vrf, typed as its content
+    asks joined to the type the entry has."""
+    doc = {VRF_LIST: [dict({"name": vrf}, **content)]}
+    return ("merge", vrf_xpath(vrf), typed_on(node, doc))
+
+
+def type_edits(vrf, content):
+    """The merge of only the type that the vrf entry vrf with content asks,
+    [] where it asks none: for an edit that replaces a part of the entry."""
+    entry = typed({VRF_LIST: [dict({"name": vrf}, **content)]})[VRF_LIST][0]
+    if "type" not in entry:
+        return []
+    return [
+        ("merge", vrf_xpath(vrf), {VRF_LIST: [{"name": vrf, "type": entry["type"]}]})
+    ]
+
+
+SERVICES = "/frr-services:services"
+SERVICES_TOP = "frr-services:services"
+
+
+def vrf_edits(op, doc):
+    """The edits that apply doc with op (merge, replace): one edit per entry
+    of its root list frr-vrf:vrf at the entry's path, then one edit of its
+    frr-services:services. A merge or a replace names a list entry, as a
+    RESTCONF target does: mgmtd takes no document at the list's path
+    without keys. doc holds the vrf list, the services or both, and
+    nothing else."""
+    assert op in ("merge", "replace"), "vrf_edits() of %r" % op
+    other = set(doc) - {VRF_LIST, SERVICES_TOP}
+    assert doc and not other, "vrf_edits(): no list or services, or %s" % other
+    out = [
+        (op, vrf_xpath(entry["name"]), {VRF_LIST: [entry]})
+        for entry in doc.get(VRF_LIST, [])
+    ]
+    if SERVICES_TOP in doc:
+        out.append((op, SERVICES, {SERVICES_TOP: doc[SERVICES_TOP]}))
+    return out
+
+
+def vrf_list_edits(old, new):
+    """The edits that make the vrf list old (its entries) the list new:
+    each entry that new lacks removed, each entry of new replaced whole. An
+    edit at the list's path takes one entry, so the whole list is one edit
+    per entry."""
+    names = {entry["name"] for entry in new}
+    out = [
+        ("remove", vrf_xpath(entry["name"]), None)
+        for entry in old
+        if entry["name"] not in names
+    ]
+    for entry in new:
+        out.append(("replace", vrf_xpath(entry["name"]), {VRF_LIST: [entry]}))
+    return out
 
 
 # The rejections of a command line by a parser, vtysh's own or a daemon's
@@ -367,8 +468,8 @@ def edits_refused(node, edits, message, roots, unchanged=None):
     edits_ok(), in one commit: mgmtd must refuse it with message, the
     running and the candidate configuration below each of roots (a list
     of xpaths) are as before, and unchanged() passes as for
-    edit_refused(). For a change that spans two modules (the BGP of an
-    l3vpn and /frr-bgp:bgp, say), which no one edit holds. What a refusal
+    edit_refused(). For a change that spans two modules (the BGP of a vrf
+    entry and /frr-bgp:bgp, say), which no one edit holds. What a refusal
     is: refused()."""
     what = "edits %s" % [edit[:2] for edit in edits]
     assert message, "%s: the text of the refusal is needed" % what
@@ -404,6 +505,7 @@ def _native_edit(node, op, xpath, data, fmt="json"):
     """One native edit of running at xpath with data (a dict, or with fmt
     "xml" the XML text, None for remove and delete): fe_client's exit
     status and output."""
+    _per_entry(op, xpath, data)
     cmd = "%s --edit %s %s --format %s" % (FE_CLIENT, op, shlex.quote(xpath), fmt)
     if data is not None:
         path = os.path.join(node.gearlogdir, "native-edit." + fmt)

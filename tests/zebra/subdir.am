@@ -199,6 +199,47 @@ tests_zebra_test_zebra_client_session_SOURCES = tests/zebra/test_zebra_client_se
 EXTRA_DIST += \
 	tests/zebra/test_zebra_client_session.py \
 	# end
+# the link of a bridge domain to its tenant, every commit and pair of commits
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_bd_tenant
+endif
+tests_zebra_test_zebra_bd_tenant_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_bd_tenant_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_bd_tenant_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_bd_tenant_SOURCES = \
+	tests/zebra/test_zebra_bd_tenant.c \
+	zebra/zebra_bd_tenant.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_bd_tenant.py \
+	# end
+# zebra's records of the VRRP instances: which binding is new, which report counts
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_vrrp_inst
+endif
+tests_zebra_test_zebra_vrrp_inst_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_vrrp_inst_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_vrrp_inst_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_vrrp_inst_SOURCES = \
+	tests/zebra/test_zebra_vrrp_inst.c \
+	zebra/zebra_vrrp_inst.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_vrrp_inst.py \
+	# end
+# zebra's tables and mgmtd paths as the process loads them
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_tables
+endif
+tests_zebra_test_zebra_tables_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_tables_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_tables_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_tables_SOURCES = tests/zebra/test_zebra_tables.c
+EXTRA_DIST += \
+	tests/zebra/test_zebra_tables.py \
+	# end
 # the book of zebra's full EVPN replays: which request joins which read
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_full

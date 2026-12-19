@@ -47,7 +47,10 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import edits_ok
+from lib.mgmt_edit import (
+    edits_ok,
+    vrf_xpath,
+)
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -64,10 +67,7 @@ NNHN_ABSENT_A = "198.51.105.0/24"
 NNHN_ABSENT = "198.51.106.0/24"
 LARGE_RATIO = "198.51.107.0/24"
 UINT64_MAX = 2**64 - 1
-SERVICES = "/frr-services:services"
-LINK_BANDWIDTH = (
-    SERVICES + "/l3vpn[name='default']/frr-bgp:bgp/best-path/link-bandwidth"
-)
+LINK_BANDWIDTH = "/frr-vrf:vrf[name='default']/frr-bgp:bgp/best-path/link-bandwidth"
 
 
 def build_topo(tgen):
@@ -270,12 +270,8 @@ def _set_link_bandwidth(value):
         bgp = {"best-path": {"link-bandwidth": value}}
         edit = (
             "merge",
-            SERVICES,
-            {
-                "frr-services:services": {
-                    "l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]
-                }
-            },
+            vrf_xpath("default"),
+            {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]},
         )
     edits_ok(get_topogen().gears["r1"], [edit])
 

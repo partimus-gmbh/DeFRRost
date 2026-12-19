@@ -107,12 +107,12 @@ In this example, the SBFDInitiator on A is configured in the MD-CLI
 
 ::
 
-   /configure services l3vpn "default" bfd sbfd "a-b-d" source-address 200::A
-   /configure services l3vpn "default" bfd sbfd "a-b-d" multi-hop true
-   /configure services l3vpn "default" bfd sbfd "a-b-d" initiator address 200::D
-   /configure services l3vpn "default" bfd sbfd "a-b-d" initiator remote-discriminator 456
-   /configure services l3vpn "default" bfd sbfd "a-b-d" srv6 source-address 200::A
-   /configure services l3vpn "default" bfd sbfd "a-b-d" srv6 segment [100::B 100::D]
+   /configure vrf "default" bfd sbfd "a-b-d" source-address 200::A
+   /configure vrf "default" bfd sbfd "a-b-d" multi-hop true
+   /configure vrf "default" bfd sbfd "a-b-d" initiator address 200::D
+   /configure vrf "default" bfd sbfd "a-b-d" initiator remote-discriminator 456
+   /configure vrf "default" bfd sbfd "a-b-d" srv6 source-address 200::A
+   /configure vrf "default" bfd sbfd "a-b-d" srv6 segment [100::B 100::D]
 
 The SBFDReflector on D is a reflector entry:
 
@@ -175,10 +175,10 @@ In this example, the SBFD echo session on A is configured as:
 
 ::
 
-   /configure services l3vpn "default" bfd sbfd "a-b-d" source-address 200::A
-   /configure services l3vpn "default" bfd sbfd "a-b-d" echo
-   /configure services l3vpn "default" bfd sbfd "a-b-d" srv6 source-address 200::A
-   /configure services l3vpn "default" bfd sbfd "a-b-d" srv6 segment [100::B 100::D]
+   /configure vrf "default" bfd sbfd "a-b-d" source-address 200::A
+   /configure vrf "default" bfd sbfd "a-b-d" echo
+   /configure vrf "default" bfd sbfd "a-b-d" srv6 source-address 200::A
+   /configure vrf "default" bfd sbfd "a-b-d" srv6 segment [100::B 100::D]
 
 
    no configuration needed on D.
@@ -226,9 +226,9 @@ This packet will be routed in the topo according to the dst ip 200::A, it will g
 
 ::
 
-   /configure services l3vpn "default" bfd sbfd "a-d" source-address 200::A
-   /configure services l3vpn "default" bfd sbfd "a-d" initiator address 200::D
-   /configure services l3vpn "default" bfd sbfd "a-d" initiator remote-discriminator 456
+   /configure vrf "default" bfd sbfd "a-d" source-address 200::A
+   /configure vrf "default" bfd sbfd "a-d" initiator address 200::D
+   /configure vrf "default" bfd sbfd "a-d" initiator remote-discriminator 456
 
 
    Command used to configure the SBFDReflector on D is the same as

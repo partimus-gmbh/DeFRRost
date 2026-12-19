@@ -41,7 +41,7 @@ MULTIHOMING = "/frr-services:services/domain[name='dc']/evpn/multihoming"
 INJ_IP = "10.0.1.3"
 INJECTOR = os.path.join(CWD, "../lib/bgp_evpn_inject.py")
 INJECTED = {"process": None}
-DEFAULT_BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+DEFAULT_BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # tor1's second ES, on hostbond2 (made by its test)
 ES2_SYS_MAC = "44:38:39:ff:ff:02"
 ES2_ESI = "03:44:38:39:ff:ff:02:00:00:02"

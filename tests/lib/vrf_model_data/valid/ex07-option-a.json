@@ -1,0 +1,65 @@
+{
+  "frr-services:services": {
+    "domain": [
+      {
+        "name": "dc-a",
+        "underlay-vrf": "default",
+        "transport": {
+          "vxlan": {}
+        }
+      }
+    ]
+  },
+  "frr-vrf:vrf": [
+    {
+      "name": "default",
+      "type": "underlay"
+    },
+    {
+      "name": "tenant-red",
+      "type": "tenant",
+      "frr-services:l3vpn": {
+        "domain": [
+          {
+            "name": "dc-a",
+            "evpn": {
+              "l3vni": 2001,
+              "route-target": {
+                "import": {
+                  "as2": [
+                    {
+                      "global-admin": 64500,
+                      "local-admin": 101
+                    }
+                  ]
+                },
+                "export": {
+                  "as2": [
+                    {
+                      "global-admin": 64500,
+                      "local-admin": 101
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      },
+      "frr-bgp:bgp": {
+        "autonomous-system": 64500,
+        "neighbor": [
+          {
+            "address": "10.200.1.2",
+            "remote-as": 64600,
+            "address-family": {
+              "ipv4-unicast": {
+                "admin-state": "enable"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

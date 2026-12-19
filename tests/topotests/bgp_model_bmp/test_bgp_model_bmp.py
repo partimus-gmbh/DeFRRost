@@ -6,17 +6,17 @@
 """
 BMP configured through the model (frr-bgp-bmp), bgpd --model -M bmp.
 
-r1 starts with the tree of r1/frr.conf: in l3vpn default the station-group
+r1 starts with the tree of r1/frr.conf: in vrf default the station-group
 g1 with Adj-RIB-In pre-policy and Loc-RIB monitoring of IPv4 unicast,
 connected to the collector bmp1, and the view v1 with its own
 station-group gv, connected to bmp2. r2 (bgpd --model) is r1's neighbor in
-l3vpn default.
+vrf default.
 
 - bmp1 gets r2's Peer Up and its route pre-policy and in the Loc-RIB of
   the default instance, bmp2 the Loc-RIB of v1 and nothing of r2.
 - monitor-instance red added live: bmp1 gets the Loc-RIB of the tenant
   red, its Peer Up first. Removed live: its Peer Down.
-- Refused: monitor-instance naming the l3vpn that holds the group, naming
+- Refused: monitor-instance naming the vrf entry that holds the group, naming
   a view, and an Initiation text of more than 255 bytes. Running and
   candidate stay.
 - A bgpd started with the tree (cold start) runs the BMP state the live
@@ -24,7 +24,7 @@ l3vpn default.
 - r3 runs bgpd --model without the bmp module: a commit with BMP is
   refused while it runs. Committed while it is stopped, its start takes
   the tree, runs BGP and says in its log that BMP is not applied.
-- gv imports l3vpn default and red: commits that leave it alone send no
+- gv imports vrf default and red: commits that leave it alone send no
   Peer Up again.
 - Removing source-interface of a connection: its next attempt binds no
   address of the interface.
@@ -53,13 +53,13 @@ from bgpbmp import bmp_peer_records
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-SERVICES = "/frr-services:services"
-BASE = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
+VRF = "/frr-vrf:vrf"
+BASE = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 BMP = BASE + "/frr-bgp-bmp:bmp"
 G1 = BMP + "/station-group[name='g1']"
 
 # the texts of the refusals: yang/frr-bgp-bmp.yang, bgpd/bgp_model_bmp.h
-SELF = "monitor-instance names the l3vpn that holds the station-group."
+SELF = "monitor-instance names the vrf that holds the station-group."
 TOO_LONG = "bgpd sends a text of the Initiation message in at most 255 bytes of UTF-8"
 NO_MODULE = (
     "bgpd runs without its bmp module (-M bmp), remove the BMP configuration "
@@ -225,7 +225,7 @@ def test_station_group_of_l3vpn_default(tgen):
 
 
 def test_station_group_of_a_view(tgen):
-    "bmp2: the Loc-RIB of v1 with its route, nothing of r2 or l3vpn default."
+    "bmp2: the Loc-RIB of v1 with its route, nothing of r2 or vrf default."
 
     def check():
         if not routes(tgen, "bmp2", VIEW_ROUTE, "loc-rib"):
@@ -237,7 +237,7 @@ def test_station_group_of_a_view(tgen):
     assert got, "bmp2 logged nothing"
     assert not [m for m in got if m.get("peer_ip") == R2], "bmp2 got r2: %s" % got
     assert not [m for m in got if m.get("ip_prefix") in (R2_ROUTE, "10.0.1.1/32")], (
-        "bmp2 got routes of l3vpn default: %s" % got
+        "bmp2 got routes of vrf default: %s" % got
     )
     # bmp1 has none of the view's
     assert not routes(tgen, "bmp1", VIEW_ROUTE, "loc-rib"), "bmp1 got the view's route"
@@ -301,7 +301,7 @@ def test_refused(tgen):
             BMP,
             g1(**{"monitor-instance": leaf}),
             message,
-            SERVICES,
+            VRF,
             unchanged,
         )
     edit_refused(
@@ -310,7 +310,7 @@ def test_refused(tgen):
         BMP,
         g1(initiation={"system-name": "\u00e9" * 128}),
         "system-name has 256 bytes: " + TOO_LONG,
-        SERVICES,
+        VRF,
         unchanged,
     )
 
@@ -370,7 +370,7 @@ def test_without_the_module(tgen):
         BASE + "/frr-bgp-bmp:bmp",
         bmp,
         NO_MODULE,
-        SERVICES,
+        VRF,
     )
 
     r3.net.killRouterDaemons(["bgpd"])

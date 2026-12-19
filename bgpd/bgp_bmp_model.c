@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The BMP model (frr-bgp-bmp) in bgpd's bmp module: the bmp container of
- * each instance that runs (the BGP of an l3vpn, or a view) is applied onto
+ * each instance that runs (the BGP of a vrf entry, or a view) is applied onto
  * BMP's state through the setters the classic commands use (bgp_bmp.h).
  *
  * The apply compares the tree with what BMP holds and calls a setter where

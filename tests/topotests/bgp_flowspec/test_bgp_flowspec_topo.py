@@ -220,22 +220,20 @@ def test_bgp_flowspec():
         logger.info("Check BGP FS entry for 3::3 with redirect IP OK")
 
 
-FLOWSPEC_XPATH = (
-    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family"
-)
+FLOWSPEC_XPATH = "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family"
 
 
 def install_interfaces(router):
     """The install-interface lists of both flowspec families in mgmtd's running data."""
-    running = datastore(router, "running", "/frr-services:services")
-    for l3vpn in running.get("frr-services:services", {}).get("l3vpn", []):
-        if l3vpn["name"] == "default":
-            families = l3vpn["frr-bgp:bgp"].get("address-family", {})
+    running = datastore(router, "running", "/frr-vrf:vrf")
+    for entry in running.get("frr-vrf:vrf", []):
+        if entry["name"] == "default":
+            families = entry["frr-bgp:bgp"].get("address-family", {})
             return {
                 family: sorted(families.get(family, {}).get("install-interface", []))
                 for family in ("ipv4-flowspec", "ipv6-flowspec")
             }
-    assert False, "no l3vpn default in running: %s" % running
+    assert False, "no vrf default in running: %s" % running
 
 
 def check_flowspec_entries(router):

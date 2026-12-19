@@ -11,7 +11,7 @@ The model configuration of the routers that run BMP in this suite (bgpd
 import json
 import time
 
-from lib.mgmt_edit import datastore, edit_ok, edits_ok
+from lib.mgmt_edit import datastore, edit_ok, edits_ok, typed_merge
 from lib.topolog import logger
 
 BGPD_MODEL = "--model -M bmp"
@@ -43,19 +43,19 @@ SESSION_BYTES = 60000
 BULK_REMOVALS = 50
 
 
-def bgp_xpath(l3vpn="default"):
-    "The xpath of the BGP instance of an l3vpn."
-    return "/frr-services:services/l3vpn[name='%s']/frr-bgp:bgp" % l3vpn
+def bgp_xpath(vrf="default"):
+    "The xpath of the BGP instance of a vrf entry."
+    return "/frr-vrf:vrf[name='%s']/frr-bgp:bgp" % vrf
 
 
-def bmp_xpath(l3vpn="default"):
-    "The xpath of the BMP configuration of an l3vpn's BGP instance."
-    return bgp_xpath(l3vpn) + "/frr-bgp-bmp:bmp"
+def bmp_xpath(vrf="default"):
+    "The xpath of the BMP configuration of a vrf entry's BGP instance."
+    return bgp_xpath(vrf) + "/frr-bgp-bmp:bmp"
 
 
-def station_group_xpath(name, l3vpn="default"):
-    "The xpath of a BMP station-group of an l3vpn's BGP instance."
-    return bmp_xpath(l3vpn) + "/station-group[name='%s']" % name
+def station_group_xpath(name, vrf="default"):
+    "The xpath of a BMP station-group of a vrf entry's BGP instance."
+    return bmp_xpath(vrf) + "/station-group[name='%s']" % name
 
 
 def connect(host, port, min_retry, max_retry):
@@ -63,34 +63,32 @@ def connect(host, port, min_retry, max_retry):
     return {"host": host, "port": port, "min-retry": min_retry, "max-retry": max_retry}
 
 
-def station_group_merge(router, name, leaves, l3vpn="default"):
-    """Merge leaves into the BMP station-group name of an l3vpn and commit.
+def station_group_merge(router, name, leaves, vrf="default"):
+    """Merge leaves into the BMP station-group name of a vrf entry and commit.
     Returns the output of the commit."""
     group = {"name": name}
     group.update(leaves)
     return edit_ok(
         router,
         "merge",
-        bmp_xpath(l3vpn),
+        bmp_xpath(vrf),
         {"frr-bgp-bmp:bmp": {"station-group": [group]}},
     )
 
 
-def station_group_remove(router, name, l3vpn="default"):
-    "Remove the BMP station-group name of an l3vpn."
-    return edit_ok(router, "remove", station_group_xpath(name, l3vpn))
+def station_group_remove(router, name, vrf="default"):
+    "Remove the BMP station-group name of a vrf entry."
+    return edit_ok(router, "remove", station_group_xpath(name, vrf))
 
 
-def monitor_instance(router, group, instance, present, l3vpn="default"):
-    "Add or remove the l3vpn instance in monitor-instance of a station-group."
+def monitor_instance(router, group, instance, present, vrf="default"):
+    "Add or remove the vrf instance in monitor-instance of a station-group."
     if present:
-        return station_group_merge(
-            router, group, {"monitor-instance": [instance]}, l3vpn
-        )
+        return station_group_merge(router, group, {"monitor-instance": [instance]}, vrf)
     return edit_ok(
         router,
         "remove",
-        station_group_xpath(group, l3vpn) + "/monitor-instance[.='%s']" % instance,
+        station_group_xpath(group, vrf) + "/monitor-instance[.='%s']" % instance,
     )
 
 
@@ -126,40 +124,40 @@ def _commit(router, edits):
         _timed(router, session)
 
 
-def _family_config(router, l3vpn, family):
+def _family_config(router, vrf, family):
     """The running configuration of the container family (ipv4-unicast, ...)
-    of the address-family of an l3vpn's BGP instance, {} where it has none.
-    The l3vpn's BGP must be there."""
-    tree = datastore(router, "running", "/frr-services:services")
-    for entry in tree.get("frr-services:services", {}).get("l3vpn", []):
-        if entry.get("name") == l3vpn:
-            assert "frr-bgp:bgp" in entry, "l3vpn %s has no BGP" % l3vpn
+    of the address-family of a vrf entry's BGP instance, {} where it has none.
+    The vrf entry's BGP must be there."""
+    tree = datastore(router, "running", "/frr-vrf:vrf")
+    for entry in tree.get("frr-vrf:vrf", []):
+        if entry.get("name") == vrf:
+            assert "frr-bgp:bgp" in entry, "vrf %s has no BGP" % vrf
             return entry["frr-bgp:bgp"].get("address-family", {}).get(family, {})
-    raise AssertionError("no l3vpn %s in the running configuration" % l3vpn)
+    raise AssertionError("no vrf %s in the running configuration" % vrf)
 
 
-def _replace_family(router, l3vpn, family, config):
-    "Replace the container family of an l3vpn's BGP with config, in one commit."
+def _replace_family(router, vrf, family, config):
+    "Replace the container family of a vrf entry's BGP with config, in one commit."
     data = {"frr-bgp:" + family: config}
     assert _size(("replace", "", data)) <= EDIT_BYTES, "what stays is too large"
     _timed(
         router,
-        [("replace", bgp_xpath(l3vpn) + "/address-family/" + family, data)],
+        [("replace", bgp_xpath(vrf) + "/address-family/" + family, data)],
     )
 
 
-def _merges(l3vpn, entries, tree):
-    """Merges of entries into the BGP of an l3vpn, tree(entries) the data of
+def _merges(vrf, entries, tree):
+    """Merges of entries into the BGP of a vrf entry, tree(entries) the data of
     one, each of at most EDIT_BYTES."""
     edits, chunk = [], []
     for entry in entries:
         chunk.append(entry)
         if len(json.dumps(tree(chunk))) > EDIT_BYTES and len(chunk) > 1:
             chunk.pop()
-            edits.append(("merge", bgp_xpath(l3vpn), tree(chunk)))
+            edits.append(("merge", bgp_xpath(vrf), tree(chunk)))
             chunk = [entry]
     if chunk:
-        edits.append(("merge", bgp_xpath(l3vpn), tree(chunk)))
+        edits.append(("merge", bgp_xpath(vrf), tree(chunk)))
     return edits
 
 
@@ -171,11 +169,11 @@ def _unicast_tree(prefixes):
     return {"frr-bgp:bgp": {"address-family": families}}
 
 
-def _removals(prefixes, l3vpn):
+def _removals(prefixes, vrf):
     return [
         (
             "remove",
-            bgp_xpath(l3vpn)
+            bgp_xpath(vrf)
             + "/address-family/%s/network[prefix='%s']" % (_family(p), p),
             None,
         )
@@ -183,30 +181,28 @@ def _removals(prefixes, l3vpn):
     ]
 
 
-def networks(router, prefixes, present=True, l3vpn="default"):
-    "Add or remove the unicast networks prefixes of an l3vpn's BGP instance."
+def networks(router, prefixes, present=True, vrf="default"):
+    "Add or remove the unicast networks prefixes of a vrf entry's BGP instance."
     if present:
-        _commit(router, _merges(l3vpn, prefixes, _unicast_tree))
+        _commit(router, _merges(vrf, prefixes, _unicast_tree))
     elif len(prefixes) <= BULK_REMOVALS:
-        _commit(router, _removals(prefixes, l3vpn))
+        _commit(router, _removals(prefixes, vrf))
     else:
         for family in sorted({_family(p) for p in prefixes}):
-            config = _family_config(router, l3vpn, family)
+            config = _family_config(router, vrf, family)
             gone = {p for p in prefixes if _family(p) == family}
             config["network"] = [
                 n for n in config.get("network", []) if n["prefix"] not in gone
             ]
             if not config["network"]:
                 del config["network"]
-            _replace_family(router, l3vpn, family, config)
+            _replace_family(router, vrf, family, config)
 
 
-def change_networks(router, add, remove, l3vpn="default"):
+def change_networks(router, add, remove, vrf="default"):
     """Add the unicast networks add and remove the networks remove of an
-    l3vpn's BGP instance in one commit."""
-    return edits_ok(
-        router, _merges(l3vpn, add, _unicast_tree) + _removals(remove, l3vpn)
-    )
+    vrf's BGP instance in one commit."""
+    return edits_ok(router, _merges(vrf, add, _unicast_tree) + _removals(remove, vrf))
 
 
 def _vpn_key(rd, prefix):
@@ -218,18 +214,18 @@ def _vpn_key(rd, prefix):
     )
 
 
-def vpn_networks(router, networks_, present=True, label=100, l3vpn="default"):
+def vpn_networks(router, networks_, present=True, label=100, vrf="default"):
     """Add or remove the IPv4 VPN networks networks_, a list of (rd, prefix)
     with an RD ASN:NN, with label."""
     if not present and len(networks_) <= BULK_REMOVALS:
-        path = bgp_xpath(l3vpn) + "/address-family/ipv4-vpn/network/rd-as2"
+        path = bgp_xpath(vrf) + "/address-family/ipv4-vpn/network/rd-as2"
         _commit(
             router,
             [("remove", path + _vpn_key(rd, prefix), None) for rd, prefix in networks_],
         )
         return
     if not present:
-        config = _family_config(router, l3vpn, "ipv4-vpn")
+        config = _family_config(router, vrf, "ipv4-vpn")
         gone = set(networks_)
         stays = [
             n
@@ -242,7 +238,7 @@ def vpn_networks(router, networks_, present=True, label=100, l3vpn="default"):
             del config["network"]["rd-as2"]
         if not config["network"]:
             del config["network"]
-        _replace_family(router, l3vpn, "ipv4-vpn", config)
+        _replace_family(router, vrf, "ipv4-vpn", config)
         return
 
     def tree(chunk):
@@ -261,4 +257,7 @@ def vpn_networks(router, networks_, present=True, label=100, l3vpn="default"):
             }
         }
 
-    _commit(router, _merges(l3vpn, networks_, tree))
+    edits = _merges(vrf, networks_, tree)
+    # the VPN family asks the vrf entry for its type: the first merge writes it
+    edits[0] = typed_merge(router, vrf, edits[0][2])
+    _commit(router, edits)

@@ -44,7 +44,10 @@ from lib.common_check import ip_check_path_selection, iproute2_check_path_select
 from lib.common_config import step
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 # Required to instantiate the topology builder class.
 
@@ -421,20 +424,18 @@ def test_bgp_ipv4_recursive_routes_when_no_mpath():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {"maximum-paths": {"ibgp": 1}}
-                            }
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {"maximum-paths": {"ibgp": 1}}
+                        }
+                    },
+                }
+            ]
         },
     )
     tgen.gears["r1"].vtysh_cmd("clear bgp ipv4 *")

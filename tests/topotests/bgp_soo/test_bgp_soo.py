@@ -41,7 +41,11 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.ldpd, pytest.mark.ospfd]
 
@@ -135,32 +139,30 @@ def test_bgp_soo():
     edit_ok(
         pe2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("RED"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "RED",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.2.1",
-                                    "address-family": {
-                                        "ipv4-unicast": {
-                                            "site-of-origin": {
-                                                "as2": {
-                                                    "global-admin": 65000,
-                                                    "local-admin": 1,
-                                                }
+            "frr-vrf:vrf": [
+                {
+                    "name": "RED",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.2.1",
+                                "address-family": {
+                                    "ipv4-unicast": {
+                                        "site-of-origin": {
+                                            "as2": {
+                                                "global-admin": 65000,
+                                                "local-admin": 1,
                                             }
                                         }
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -181,29 +183,25 @@ def test_bgp_soo():
     edit_ok(
         pe2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("RED"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "RED",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.2.1",
-                                    "address-family": {
-                                        "ipv4-unicast": {
-                                            "site-of-origin": {
-                                                "as2": {"local-admin": 2}
-                                            }
-                                        }
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "RED",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.2.1",
+                                "address-family": {
+                                    "ipv4-unicast": {
+                                        "site-of-origin": {"as2": {"local-admin": 2}}
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -215,7 +213,7 @@ def test_bgp_soo():
     edit_ok(
         pe2,
         "delete",
-        "/frr-services:services/l3vpn[name='RED']/frr-bgp:bgp/neighbor[address='192.168.2.1']/address-family/ipv4-unicast/site-of-origin",
+        "/frr-vrf:vrf[name='RED']/frr-bgp:bgp/neighbor[address='192.168.2.1']/address-family/ipv4-unicast/site-of-origin",
     )
 
     test_func = functools.partial(_bgp_soo_unconfigured)
@@ -574,35 +572,29 @@ def test_bgp_soo_peer_group():
         [
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='RED']/frr-bgp:bgp/neighbor[address='192.168.2.1']/address-family/ipv4-unicast/admin-state",
+                "/frr-vrf:vrf[name='RED']/frr-bgp:bgp/neighbor[address='192.168.2.1']/address-family/ipv4-unicast/admin-state",
                 None,
             ),
             (
                 "merge",
-                "/frr-services:services",
+                vrf_xpath("RED"),
                 {
-                    "frr-services:services": {
-                        "l3vpn": [
-                            {
-                                "name": "RED",
-                                "frr-bgp:bgp": {
-                                    "group": [
-                                        {
-                                            "name": "PG",
-                                            "address-family": {
-                                                "ipv4-unicast": {
-                                                    "admin-state": "enable"
-                                                }
-                                            },
-                                        }
-                                    ],
-                                    "neighbor": [
-                                        {"address": "192.168.2.1", "group": "PG"}
-                                    ],
-                                },
-                            }
-                        ]
-                    }
+                    "frr-vrf:vrf": [
+                        {
+                            "name": "RED",
+                            "frr-bgp:bgp": {
+                                "group": [
+                                    {
+                                        "name": "PG",
+                                        "address-family": {
+                                            "ipv4-unicast": {"admin-state": "enable"}
+                                        },
+                                    }
+                                ],
+                                "neighbor": [{"address": "192.168.2.1", "group": "PG"}],
+                            },
+                        }
+                    ]
                 },
             ),
         ],
@@ -616,32 +608,30 @@ def test_bgp_soo_peer_group():
     edit_ok(
         pe2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("RED"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "RED",
-                        "frr-bgp:bgp": {
-                            "group": [
-                                {
-                                    "name": "PG",
-                                    "address-family": {
-                                        "ipv4-unicast": {
-                                            "site-of-origin": {
-                                                "as2": {
-                                                    "global-admin": 65000,
-                                                    "local-admin": 1,
-                                                }
+            "frr-vrf:vrf": [
+                {
+                    "name": "RED",
+                    "frr-bgp:bgp": {
+                        "group": [
+                            {
+                                "name": "PG",
+                                "address-family": {
+                                    "ipv4-unicast": {
+                                        "site-of-origin": {
+                                            "as2": {
+                                                "global-admin": 65000,
+                                                "local-admin": 1,
                                             }
                                         }
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
     _expect(
@@ -653,29 +643,25 @@ def test_bgp_soo_peer_group():
     edit_ok(
         pe2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("RED"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "RED",
-                        "frr-bgp:bgp": {
-                            "group": [
-                                {
-                                    "name": "PG",
-                                    "address-family": {
-                                        "ipv4-unicast": {
-                                            "site-of-origin": {
-                                                "as2": {"local-admin": 2}
-                                            }
-                                        }
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "RED",
+                    "frr-bgp:bgp": {
+                        "group": [
+                            {
+                                "name": "PG",
+                                "address-family": {
+                                    "ipv4-unicast": {
+                                        "site-of-origin": {"as2": {"local-admin": 2}}
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
     _expect(
@@ -687,29 +673,25 @@ def test_bgp_soo_peer_group():
     edit_ok(
         pe2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("RED"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "RED",
-                        "frr-bgp:bgp": {
-                            "group": [
-                                {
-                                    "name": "PG",
-                                    "address-family": {
-                                        "ipv4-unicast": {
-                                            "site-of-origin": {
-                                                "as2": {"local-admin": 1}
-                                            }
-                                        }
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "RED",
+                    "frr-bgp:bgp": {
+                        "group": [
+                            {
+                                "name": "PG",
+                                "address-family": {
+                                    "ipv4-unicast": {
+                                        "site-of-origin": {"as2": {"local-admin": 1}}
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
     _expect(
@@ -721,32 +703,30 @@ def test_bgp_soo_peer_group():
     edit_ok(
         pe2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("RED"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "RED",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.2.1",
-                                    "address-family": {
-                                        "ipv4-unicast": {
-                                            "site-of-origin": {
-                                                "as2": {
-                                                    "global-admin": 65000,
-                                                    "local-admin": 2,
-                                                }
+            "frr-vrf:vrf": [
+                {
+                    "name": "RED",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.2.1",
+                                "address-family": {
+                                    "ipv4-unicast": {
+                                        "site-of-origin": {
+                                            "as2": {
+                                                "global-admin": 65000,
+                                                "local-admin": 2,
                                             }
                                         }
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
     _expect(True, "SoO of the member does not override the SoO of the group")
@@ -755,7 +735,7 @@ def test_bgp_soo_peer_group():
     edit_ok(
         pe2,
         "delete",
-        "/frr-services:services/l3vpn[name='RED']/frr-bgp:bgp/neighbor[address='192.168.2.1']/address-family/ipv4-unicast/site-of-origin",
+        "/frr-vrf:vrf[name='RED']/frr-bgp:bgp/neighbor[address='192.168.2.1']/address-family/ipv4-unicast/site-of-origin",
     )
     _expect(
         False,
@@ -766,7 +746,7 @@ def test_bgp_soo_peer_group():
     edit_ok(
         pe2,
         "delete",
-        "/frr-services:services/l3vpn[name='RED']/frr-bgp:bgp/group[name='PG']/address-family/ipv4-unicast/site-of-origin",
+        "/frr-vrf:vrf[name='RED']/frr-bgp:bgp/group[name='PG']/address-family/ipv4-unicast/site-of-origin",
     )
     _expect(True, "SoO is not removed from the member by no on the peer-group")
 

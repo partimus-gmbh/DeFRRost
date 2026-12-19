@@ -448,9 +448,9 @@ def test_mgmt_edit_config(request):
     # the legacy modules and the root are not the MD-CLI's
     data = {"frr-interface:interface": [{"name": "eth0", "description": "d"}]}
     out = edit("create", "/frr-interface:lib", data)
-    assert "frr-interface is not model-driven" in out
+    assert "frr-interface:lib is not model-driven" in out
     out = edit("merge", "/", {"frr-vrf:lib": {"vrf": [{"name": "vrf4"}]}})
-    assert "edit needs the xpath of a node of a model-driven module" in out
+    assert "edit needs the xpath of a node below a model-driven root" in out
 
 
 def test_mgmt_edit_config_with_lock(request):

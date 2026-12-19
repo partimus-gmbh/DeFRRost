@@ -10,8 +10,8 @@ module frr-bgp-bmp {
   import frr-cli {
     prefix frr-cli;
   }
-  import frr-services {
-    prefix frr-svc;
+  import frr-vrf {
+    prefix frr-vrf;
   }
   import frr-filter {
     prefix frr-filter;
@@ -59,6 +59,11 @@ module frr-bgp-bmp {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-19 {
+    description
+      "BMP is configured in the instance of a vrf, an entry of the root
+       list frr-vrf:vrf, and monitor-instance names those entries.";
+  }
   revision 2026-12-09 {
     description
       "A view has BMP of its own, and monitor-instance names l3vpns only:
@@ -227,12 +232,12 @@ module frr-bgp-bmp {
         }
         leaf-list monitor-instance {
           type leafref {
-            path "/frr-svc:services/frr-svc:l3vpn/frr-svc:name";
+            path "/frr-vrf:vrf/frr-vrf:name";
           }
           description
             "Other instances whose peers and routes the stations also get,
-             by the name of their l3vpn ('default' for the default VRF).
-             A view is not named here: it has BMP of its own. The l3vpn
+             by the name of their vrf ('default' for the default VRF).
+             A view is not named here: it has BMP of its own. The vrf
              that holds this group cannot be named.";
         }
         list listener {
@@ -298,14 +303,14 @@ module frr-bgp-bmp {
     }
   }
 
-  augment "/frr-svc:services/frr-svc:l3vpn/frr-bgp:bgp" {
+  augment "/frr-vrf:vrf/frr-bgp:bgp" {
     description
-      "BMP of the instance of an l3vpn.";
+      "BMP of the instance of a vrf.";
     uses bmp {
       refine "bmp/station-group/monitor-instance" {
-        must "current() != ../../../../frr-svc:name" {
+        must "current() != ../../../../frr-vrf:name" {
           error-message
-            "monitor-instance names the l3vpn that holds the station-group.";
+            "monitor-instance names the vrf that holds the station-group.";
         }
       }
     }

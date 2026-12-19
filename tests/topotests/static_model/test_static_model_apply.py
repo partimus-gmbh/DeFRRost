@@ -21,14 +21,22 @@ import re
 import pytest
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
-from lib.mgmt_edit import datastore, edit_ok, edit_refused, edits_ok
+from lib.mgmt_edit import (
+    datastore,
+    edit_ok,
+    edit_refused,
+    edits_ok,
+    vrf_edits,
+    vrf_entries,
+    vrf_list_edits,
+)
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-SERVICES = "/frr-services:services"
+VRF = "/frr-vrf:vrf"
 
 
 @pytest.fixture(scope="module")
@@ -59,17 +67,17 @@ def skip_on_failure(tgen):
 #
 
 
-def l3vpn(name, routes=None, vrf=None, extra=None):
-    """An l3vpn entry, its static routes routes (the members of
+def vrf_entry(name, routes=None, vrf=None, extra=None):
+    """A vrf entry, its static routes routes (the members of
     static-routes) when given."""
     entry = {"name": name}
     if vrf:
-        entry["vrf"] = vrf
+        entry["linux-vrf"] = vrf
     if routes is not None:
         entry["frr-static:static-routes"] = routes
     if extra:
         entry.update(extra)
-    return {"frr-services:services": {"l3vpn": [entry]}}
+    return {"frr-vrf:vrf": [entry]}
 
 
 def routes(*entries):
@@ -77,19 +85,19 @@ def routes(*entries):
 
 
 def set_routes(node, *entries, name="default", vrf=None):
-    """The static routes of the l3vpn name become entries: the old ones are
+    """The static routes of the vrf entry name become entries: the old ones are
     replaced in one commit."""
-    path = SERVICES + "/l3vpn[name='%s']/frr-static:static-routes" % name
+    path = VRF + "[name='%s']/frr-static:static-routes" % name
     edits = []
     if datastore(node, "running", path):
         edits.append(("delete", path, None))
-    edits.append(("merge", SERVICES, l3vpn(name, routes(*entries), vrf)))
+    edits.extend(vrf_edits("merge", vrf_entry(name, routes(*entries), vrf)))
     edits_ok(node, edits)
 
 
 def clear(node):
-    if datastore(node, "running", SERVICES):
-        edit_ok(node, "delete", SERVICES)
+    if datastore(node, "running", VRF):
+        edits_ok(node, vrf_list_edits(vrf_entries(node), []))
 
 
 def rib(node, prefix, vrf=None, mrib=False):
@@ -153,8 +161,8 @@ def kernel_type(node, prefix, table=None):
 #
 
 
-def test_l3vpn_name_only(tgen):
-    """An l3vpn with only a name changes nothing in zebra (no VRF, no route)
+def test_vrf_entry_name_only(tgen):
+    """A vrf entry with only a name changes nothing in zebra (no VRF, no route)
     and makes no BGP instance."""
     r1 = tgen.gears["r1"]
     clear(r1)
@@ -174,9 +182,9 @@ def test_l3vpn_name_only(tgen):
 
     vrfs = r1.run("ip -j link show type vrf").strip()
     rib_before = rib_all()
-    edit_ok(r1, "merge", SERVICES, l3vpn("T9"))
+    edits_ok(r1, vrf_edits("merge", vrf_entry("T9")))
     # a commit after it that zebra and staticd act on: once its route is
-    # in the RIB, whatever the l3vpn alone did has been done
+    # in the RIB, whatever the vrf entry alone did has been done
     set_routes(r1, {"prefix": mark, "blackhole": {}})
     expect("the mark", lambda: rib(r1, mark))
     assert r1.run("ip -j link show type vrf").strip() == vrfs
@@ -532,35 +540,36 @@ def test_table_source_specific_multicast(tgen):
     route."""
     r1 = tgen.gears["r1"]
     clear(r1)
-    edit_ok(
+    edits_ok(
         r1,
-        "merge",
-        SERVICES,
-        l3vpn(
-            "default",
-            {
-                "table": [
-                    {
-                        "id": 100,
-                        "route": [
-                            {
-                                "prefix": "10.22.0.0/16",
-                                "gateway": [{"address": "10.0.1.2"}],
-                            }
-                        ],
-                    }
-                ],
-                "source-specific-route": [
-                    {
-                        "prefix": "2001:db8:22::/48",
-                        "source-prefix": "2001:db8:23::/48",
-                        "gateway": [{"address": "2001:db8:1::2"}],
-                    }
-                ],
-                "multicast-route": [
-                    {"prefix": "10.24.0.0/16", "gateway": [{"address": "10.0.1.2"}]}
-                ],
-            },
+        vrf_edits(
+            "merge",
+            vrf_entry(
+                "default",
+                {
+                    "table": [
+                        {
+                            "id": 100,
+                            "route": [
+                                {
+                                    "prefix": "10.22.0.0/16",
+                                    "gateway": [{"address": "10.0.1.2"}],
+                                }
+                            ],
+                        }
+                    ],
+                    "source-specific-route": [
+                        {
+                            "prefix": "2001:db8:22::/48",
+                            "source-prefix": "2001:db8:23::/48",
+                            "gateway": [{"address": "2001:db8:1::2"}],
+                        }
+                    ],
+                    "multicast-route": [
+                        {"prefix": "10.24.0.0/16", "gateway": [{"address": "10.0.1.2"}]}
+                    ],
+                },
+            ),
         ),
     )
     expect("table 100", lambda: gateways(r1, "10.22.0.0/16", table=100), ["10.0.1.2"])
@@ -575,11 +584,11 @@ def test_table_source_specific_multicast(tgen):
     )
     expect("multicast RIB", lambda: len(rib(r1, "10.24.0.0/16", mrib=True)), 1)
     assert rib(r1, "10.24.0.0/16") == []
-    # the table entry goes with its route, the l3vpn stays
+    # the table entry goes with its route, the vrf entry stays
     edit_ok(
         r1,
         "delete",
-        SERVICES + "/l3vpn[name='default']/frr-static:static-routes/table[id='100']",
+        "/frr-vrf:vrf[name='default']/frr-static:static-routes/table[id='100']",
     )
     expect("table route removed", lambda: kernel(r1, "10.22.0.0/16", table=100), [])
     clear(r1)
@@ -598,9 +607,9 @@ def make_vrf(node, name, table):
 
 
 def test_vrfs_and_leaks(tgen):
-    """The default l3vpn and a second one with the same prefix, a leak both
-    ways, a VRF that arrives after the configuration, a VRF of an l3vpn
-    changed, an l3vpn deleted with its routes, a leak target that cannot
+    """The vrf entry default and a second one with the same prefix, a leak both
+    ways, a VRF that arrives after the configuration, a VRF of a vrf entry
+    changed, a vrf entry deleted with its routes, a leak target that cannot
     be deleted."""
     r1 = tgen.gears["r1"]
     clear(r1)
@@ -608,30 +617,28 @@ def test_vrfs_and_leaks(tgen):
     r1.run("ip link set r1-eth1 master red")
     try:
         edits = [
-            (
+            *vrf_edits(
                 "merge",
-                SERVICES,
-                l3vpn(
+                vrf_entry(
                     "default",
                     routes(
                         {"prefix": "10.25.0.0/16", "blackhole": {}},
                         {
                             "prefix": "10.26.0.0/16",
-                            "gateway": [{"address": "10.0.2.2", "l3vpn": "RED"}],
+                            "gateway": [{"address": "10.0.2.2", "vrf": "RED"}],
                         },
                     ),
                 ),
             ),
-            (
+            *vrf_edits(
                 "merge",
-                SERVICES,
-                l3vpn(
+                vrf_entry(
                     "RED",
                     routes(
                         {"prefix": "10.25.0.0/16", "blackhole": {"action": "reject"}},
                         {
                             "prefix": "10.27.0.0/16",
-                            "gateway": [{"address": "10.0.1.2", "l3vpn": "default"}],
+                            "gateway": [{"address": "10.0.1.2", "vrf": "default"}],
                         },
                     ),
                     vrf="red",
@@ -657,19 +664,22 @@ def test_vrfs_and_leaks(tgen):
         edit_refused(
             r1,
             "delete",
-            SERVICES + "/l3vpn[name='RED']",
+            "/frr-vrf:vrf[name='RED']",
             None,
             "Invalid leafref value",
-            SERVICES,
+            VRF,
         )
 
         # a VRF that comes after its routes
-        edit_ok(
+        edits_ok(
             r1,
-            "merge",
-            SERVICES,
-            l3vpn(
-                "BLUE", routes({"prefix": "10.28.0.0/16", "blackhole": {}}), vrf="blue"
+            vrf_edits(
+                "merge",
+                vrf_entry(
+                    "BLUE",
+                    routes({"prefix": "10.28.0.0/16", "blackhole": {}}),
+                    vrf="blue",
+                ),
             ),
         )
         # zebra does not know blue yet: the route waits in staticd
@@ -681,9 +691,9 @@ def test_vrfs_and_leaks(tgen):
             "blackhole",
         )
 
-        # the VRF of an l3vpn changed: its routes move
+        # the VRF of a vrf entry changed: its routes move
         make_vrf(r1, "green", 30)
-        edit_ok(r1, "merge", SERVICES, l3vpn("BLUE", vrf="green"))
+        edits_ok(r1, vrf_edits("merge", vrf_entry("BLUE", vrf="green")))
         expect(
             "moved to green",
             lambda: kernel_type(r1, "10.28.0.0/16", table=30),
@@ -691,8 +701,8 @@ def test_vrfs_and_leaks(tgen):
         )
         expect("gone from blue", lambda: kernel(r1, "10.28.0.0/16", table=20), [])
 
-        # an l3vpn deleted with its routes
-        edit_ok(r1, "delete", SERVICES + "/l3vpn[name='BLUE']")
+        # a vrf entry deleted with its routes
+        edit_ok(r1, "delete", "/frr-vrf:vrf[name='BLUE']")
         expect("gone with BLUE", lambda: kernel(r1, "10.28.0.0/16", table=30), [])
 
         # the route and its leak target in one commit
@@ -701,11 +711,11 @@ def test_vrfs_and_leaks(tgen):
             [
                 (
                     "delete",
-                    SERVICES
-                    + "/l3vpn[name='default']/frr-static:static-routes/route[prefix='10.26.0.0/16']",
+                    VRF
+                    + "[name='default']/frr-static:static-routes/route[prefix='10.26.0.0/16']",
                     None,
                 ),
-                ("delete", SERVICES + "/l3vpn[name='RED']", None),
+                ("delete", "/frr-vrf:vrf[name='RED']", None),
             ],
         )
         expect("leak gone", lambda: kernel(r1, "10.26.0.0/16"), [])

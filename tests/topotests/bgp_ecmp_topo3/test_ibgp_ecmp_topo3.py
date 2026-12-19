@@ -37,7 +37,11 @@ from lib.common_config import (
     shutdown_bringup_interface,
     start_topology,
 )
-from lib.mgmt_edit import datastore, edit_ok
+from lib.mgmt_edit import (
+    datastore,
+    edit_ok,
+    vrf_xpath,
+)
 from lib.topolog import logger
 from lib.topojson import build_config_from_json
 from lib.bgp import create_router_bgp, verify_bgp_convergence
@@ -225,24 +229,22 @@ def test_ecmp_fast_convergence(request, test_type, tgen, topo):
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {"name": "default", "frr-bgp:bgp": {"fast-convergence": True}}
-                ]
-            }
+            "frr-vrf:vrf": [
+                {"name": "default", "frr-bgp:bgp": {"fast-convergence": True}}
+            ]
         },
     )
 
     logger.info("Ensure BGP has processed the cli")
-    output = datastore(r2, "running", "/frr-services:services")
+    output = datastore(r2, "running", "/frr-vrf:vrf")
     bgp = [
-        l3vpn.get("frr-bgp:bgp", {})
-        for l3vpn in output.get("frr-services:services", {}).get("l3vpn", [])
-        if l3vpn.get("name") == "default"
+        entry.get("frr-bgp:bgp", {})
+        for entry in output.get("frr-vrf:vrf", [])
+        if entry.get("name") == "default"
     ]
-    assert bgp, "no BGP of the default l3vpn in r2's running data: {}".format(output)
+    assert bgp, "no BGP of vrf default in r2's running data: {}".format(output)
     assert (
         bgp[0].get("fast-convergence") is True
     ), "r2 does not have fast-convergence in its running data: {}".format(output)

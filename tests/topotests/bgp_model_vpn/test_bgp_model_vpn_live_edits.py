@@ -36,13 +36,12 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok, typed_merge
 from lib.topogen import Topogen
 from tenant_lib import (
     ORIGINS,
     origin_vrfs,
     BGP,
-    SERVICES,
     backend,
     established,
     keeping_default,
@@ -122,19 +121,19 @@ def services():
         }
         if LEAK[name]:
             bgp["address-family"] = {"ipv4-unicast": {"vpn-leaking": LEAK[name]}}
-        entries.append({"name": name, "vrf": vrf, "frr-bgp:bgp": bgp})
-    return {"frr-services:services": {"l3vpn": entries}}
+        entries.append({"name": name, "linux-vrf": vrf, "frr-bgp:bgp": bgp})
+    return {"frr-vrf:vrf": entries}
 
 
 def commit_leak(r1, **leaks):
     "The vpn-leaking of the tenants named in one commit, the services replaced whole."
     for name, vpn in leaks.items():
         LEAK[name] = dict(vpn)
-    edit_ok(r1, "replace", SERVICES, keeping_default(r1, services()))
+    edits_ok(r1, keeping_default(r1, services()))
 
 
 def base_merge(r1, data):
-    edit_ok(r1, "merge", BGP, {MODULE: data})
+    edits_ok(r1, [typed_merge(r1, "default", {MODULE: data})])
 
 
 @pytest.fixture(scope="module")

@@ -25,6 +25,13 @@
 #include "bfd_plan.h"
 #include "bfd_trace.h"
 
+/* the daemon's own definitions, here so that a unit program can link the library */
+DEFINE_MGROUP(BFDD, "Bidirectional Forwarding Detection Daemon");
+DEFINE_MTYPE(BFDD, BFDD_CLIENT, "BFD client data");
+DEFINE_MTYPE(BFDD, BFDD_CLIENT_NOTIFICATION, "BFD client notification data");
+
+struct bfd_global bglobal;
+
 DEFINE_MTYPE_STATIC(BFDD, BFDD_CONFIG, "long-lived configuration memory");
 DEFINE_MTYPE_STATIC(BFDD, BFDD_PROFILE, "long-lived profile memory");
 DEFINE_MTYPE_STATIC(BFDD, BFDD_SESSION_OBSERVER, "Session observer");
@@ -700,7 +707,7 @@ void bfd_session_snapshot(const struct bfd_session *bs, struct bfd_session_snaps
 {
 	struct bfd_state_facts f = {};
 	const char *chain = bfd_session_key_chain(bs);
-	const char *l3vpn = bfd_model_l3vpn_of_vrf(bs->key.vrfname);
+	const char *vrf_entry = bfd_model_vrf_of_linux_vrf(bs->key.vrfname);
 	struct key *key = bs->kc ? bfd_keychain_key_find_active(bs->kc, bs->auth_meticulous) : NULL;
 	uint8_t i;
 
@@ -711,15 +718,15 @@ void bfd_session_snapshot(const struct bfd_session *bs, struct bfd_session_snaps
 		inet_ntop(bs->key.family, &bs->key.local, st->local, sizeof(st->local));
 	strlcpy(st->ifname, bs->key.ifname, sizeof(st->ifname));
 	strlcpy(st->name, bs->bfd_name, sizeof(st->name));
-	if (l3vpn)
-		strlcpy(st->l3vpn, l3vpn, sizeof(st->l3vpn));
+	if (vrf_entry)
+		strlcpy(st->vrf_entry, vrf_entry, sizeof(st->vrf_entry));
 	if (bs->profile_name)
 		strlcpy(st->profile, bs->profile_name, sizeof(st->profile));
 	st->key_chain = chain;
 
 	f.kind = bfd_session_kind(bs);
 	f.vrf = st->vrf;
-	f.l3vpn = l3vpn ? st->l3vpn : NULL;
+	f.vrf_entry = vrf_entry ? st->vrf_entry : NULL;
 	f.peer = st->peer;
 	f.local = st->local[0] ? st->local : NULL;
 	f.ifname = st->ifname;
@@ -3241,3 +3248,36 @@ void bfd_vrf_stop_sockets(struct bfd_vrf_global *bvrf)
 	socket_close(&bvrf->bg_echov6);
 	socket_close(&bvrf->bg_initv6);
 }
+
+void socket_close(int *s)
+{
+	if (*s <= 0)
+		return;
+
+	if (close(*s) != 0) {
+		frrtrace(3, frr_bfd, socket_error, 5, 0, errno);
+		zlog_err("%s: close(%d): (%d) %s", __func__, *s, errno, strerror(errno));
+	}
+
+	*s = -1;
+}
+
+const struct bfd_diag_str_list diag_list[] = {
+	{ .str = "control-expired", .type = BD_CONTROL_EXPIRED },
+	{ .str = "echo-failed", .type = BD_ECHO_FAILED },
+	{ .str = "neighbor-down", .type = BD_NEIGHBOR_DOWN },
+	{ .str = "forwarding-reset", .type = BD_FORWARDING_RESET },
+	{ .str = "path-down", .type = BD_PATH_DOWN },
+	{ .str = "concatenated-path-down", .type = BD_CONCATPATH_DOWN },
+	{ .str = "administratively-down", .type = BD_ADMIN_DOWN },
+	{ .str = "reverse-concat-path-down", .type = BD_REVCONCATPATH_DOWN },
+	{ .str = NULL },
+};
+
+const struct bfd_state_str_list state_list[] = {
+	{ .str = "admin-down", .type = PTM_BFD_ADM_DOWN },
+	{ .str = "down", .type = PTM_BFD_DOWN },
+	{ .str = "init", .type = PTM_BFD_INIT },
+	{ .str = "up", .type = PTM_BFD_UP },
+	{ .str = NULL },
+};

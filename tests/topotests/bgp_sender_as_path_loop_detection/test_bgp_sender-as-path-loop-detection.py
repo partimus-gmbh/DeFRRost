@@ -26,7 +26,10 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 
 pytestmark = [pytest.mark.bgpd]
@@ -146,7 +149,7 @@ def test_remove_loop_detection_on_one_peer():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.255.2']/suppress-routes-with-peer-as",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.255.2']/suppress-routes-with-peer-as",
     )
 
     r2.vtysh_cmd(
@@ -181,26 +184,21 @@ def test_loop_detection_on_peer_group():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "group": [
-                                {
-                                    "name": "loop_group",
-                                    "suppress-routes-with-peer-as": True,
-                                }
-                            ],
-                            "neighbor": [
-                                {"address": "192.168.255.2", "group": "loop_group"}
-                            ],
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "group": [
+                            {"name": "loop_group", "suppress-routes-with-peer-as": True}
+                        ],
+                        "neighbor": [
+                            {"address": "192.168.255.2", "group": "loop_group"}
+                        ],
+                    },
+                }
+            ]
         },
     )
 

@@ -78,7 +78,7 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import retry
-from lib.mgmt_edit import edit_ok, edits_ok, wait_lists_only_backend
+from lib.mgmt_edit import edit_ok, edits_ok, typed_merge, wait_lists_only_backend
 
 # Required to instantiate the topology builder class.
 
@@ -410,16 +410,15 @@ def delete_prefix_sid(rname, prefix):
     )
 
 
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 
 def bgp_merge(rname, name, bgp):
-    "The edit merging bgp into rname's instance name."
-    return (
-        "merge",
-        "/frr-services:services",
-        {"frr-services:services": {"l3vpn": [{"name": name, "frr-bgp:bgp": bgp}]}},
-    )
+    """The edit merging bgp into rname's instance name, the vrf entry typed
+    as its BGP asks (an underlay that runs a VPN family, a tenant that leaks
+    with the VPN table)."""
+    router = get_topogen().gears[rname]
+    return typed_merge(router, name, {"frr-bgp:bgp": bgp})
 
 
 def router_bgp_shutdown_neighbor(rname, neighbor):
@@ -1253,7 +1252,7 @@ def test_srte_l3vpn_vrf_route_follows_sr_policy_step7():
         edits_ok(
             tgen.gears[rname],
             [
-                ("delete", "/frr-services:services/l3vpn[name='vrf1']", None),
+                ("delete", "/frr-vrf:vrf[name='vrf1']", None),
                 (
                     "delete",
                     BGP + "/neighbor[address='%s']/address-family/ipv4-vpn" % peer,

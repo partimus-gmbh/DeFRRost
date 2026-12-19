@@ -9,7 +9,8 @@ The MD-CLI: the model-driven CLI of vtysh, in the workflow of SR OS's
 MD-CLI, generated from the YANG schema of the model-driven modules.
 
 r1 runs zebra and staticd with a text configuration and a model bgpd
-without BGP of its own. frr-services is model-driven and configured here
+without BGP of its own. frr-services and the vrf list are model-driven and
+configured here
 through the MD-CLI only: the modes (exclusive, global, read-only, private
 refused), the explicit workflow (edit-config) and the implicit one
 (configure), one-line paths, leaf-lists,
@@ -35,41 +36,48 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
+VRFS = "/frr-vrf:vrf"
+VRF_LIST = "frr-vrf:vrf"
 MAC = "02:00:00:00:64:01"
 GW = "10.0.100.1"
 
-L3VPN = '/configure services l3vpn "T10"'
-BD = L3VPN + ' vpls "bd100"'
+VRF = '/configure vrf "T10"'
+BD = '/configure services vpls "bd100"'
 
-# The frr-services object as MD-CLI lines, and as data.
+# The frr-services object and its vrf entries as MD-CLI lines, and as data.
 LINES = [
+    '/configure vrf "default" type underlay',
     '/configure services domain "dc" transport vxlan',
-    L3VPN + " vrf t10",
+    '/configure services domain "dc" underlay-vrf default',
+    VRF + " type tenant",
+    VRF + " linux-vrf t10",
+    BD + " vrf T10",
     BD + ' domain "dc" evpn vni 100',
     BD + " irb unsolicited-neighbor-learning enable",
     BD + ' irb anycast "gw" mac ' + MAC,
     BD + ' irb anycast "gw" ipv4 ' + GW,
 ]
 
-EXPECTED = {
-    "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
-    "l3vpn": [
+EXPECTED_SERVICES = {
+    "domain": [{"name": "dc", "transport": {"vxlan": {}}, "underlay-vrf": "default"}],
+    "vpls": [
         {
-            "name": "T10",
-            "vrf": "t10",
-            "vpls": [
-                {
-                    "name": "bd100",
-                    "domain": [{"name": "dc", "evpn": {"vni": 100}}],
-                    "irb": {
-                        "unsolicited-neighbor-learning": "enable",
-                        "anycast": [{"name": "gw", "mac": MAC, "ipv4": [GW]}],
-                    },
-                }
-            ],
+            "name": "bd100",
+            "vrf": "T10",
+            "domain": [{"name": "dc", "evpn": {"vni": 100}}],
+            "irb": {
+                "unsolicited-neighbor-learning": "enable",
+                "anycast": [{"name": "gw", "mac": MAC, "ipv4": [GW]}],
+            },
         }
     ],
 }
+EXPECTED_VRFS = [
+    {"name": "default", "type": "underlay"},
+    {"name": "T10", "type": "tenant", "linux-vrf": "t10"},
+]
+EXPECTED = (EXPECTED_SERVICES, {e["name"]: e for e in EXPECTED_VRFS})
+EMPTY = ({}, {})
 
 
 def dataplane(r1):
@@ -131,22 +139,34 @@ def services(node, name="running"):
     return datastore(node, name, ROOT).get(MODULE, {})
 
 
+def vrfs(node, name="running"):
+    "The vrf entries of a datastore by name, {} if it has none."
+    return {e["name"]: e for e in datastore(node, name, VRFS).get(VRF_LIST, [])}
+
+
+def config(node, name="running"):
+    "The frr-services configuration and the vrf entries of a datastore."
+    return services(node, name), vrfs(node, name)
+
+
 def configure(node, lines):
     "Commit lines in an exclusive session of their own."
     md_ok(node, ["edit-config exclusive"] + lines + ["commit", "quit-config"])
 
 
 def clear(node):
-    "Remove all of frr-services."
-    if services(node):
-        configure(node, ["delete /configure services"])
-    assert services(node) == {}
+    "Remove all of frr-services and every vrf entry, in one commit."
+    lines = ["delete /configure services"] if services(node) else []
+    lines += ['delete /configure vrf "%s"' % name for name in vrfs(node)]
+    if lines:
+        configure(node, lines)
+    assert config(node) == EMPTY
 
 
 def check_irb_resolved(node):
     out = md(node, ["info json " + BD.replace("/configure", "/state") + " irb"])
     try:
-        irb = json.loads(body(out))[MODULE]["l3vpn"][0]["vpls"][0]["irb"]
+        irb = json.loads(body(out))[MODULE]["vpls"][0]["irb"]
     except (ValueError, KeyError, IndexError):
         return "no irb state: %s" % out
     if irb.get("svi-state") != "resolved" or irb.get("oper-svi") != "vlan100":
@@ -171,7 +191,7 @@ def test_operational_mode(tgen):
     out = md_ok(r1, ["pwd", "info /configure services"])
     assert body(out) == "/", out
 
-    out = md(r1, [L3VPN])
+    out = md(r1, [VRF])
     assert "% Not in a configuration mode" in out, out
     out = md(r1, ["edit-config private"])
     assert "% The private mode is not available" in out, out
@@ -179,9 +199,9 @@ def test_operational_mode(tgen):
     assert "% Unknown mode shared" in out, out
     out = md(r1, ["configure"])
     assert "% configure exclusive|global|read-only" in out, out
-    out = md(r1, ["delete " + L3VPN])
+    out = md(r1, ["delete " + VRF])
     assert "% Not in a configuration mode" in out, out
-    assert services(r1, "candidate") == {}
+    assert config(r1, "candidate") == EMPTY
 
 
 def test_explicit_workflow(tgen):
@@ -201,8 +221,10 @@ def test_explicit_workflow(tgen):
             "validate",
             "commit",
             "compare",
-            "/configure services l3vpn T10",
+            "/configure vrf T10",
             "pwd",
+            "info flat",
+            "/configure services",
             "info flat",
             "info full-context",
             "quit-config",
@@ -212,20 +234,19 @@ def test_explicit_workflow(tgen):
     left = md_ok(
         r1, ["edit-config exclusive", "/configure services", "exit all", "quit-config"]
     )
-    assert services(r1) == EXPECTED
-    assert services(r1, "candidate") == EXPECTED
+    assert config(r1) == EXPECTED
+    assert config(r1, "candidate") == EXPECTED
     assert "Exclusive mode: changes not committed are dropped" in out, out
     assert "+   services {" in out, out
-    assert '+       l3vpn "T10" {' in out, out
-    assert "+           vrf t10" in out, out
+    assert '+   vrf "T10" {' in out, out
+    assert "+       linux-vrf t10" in out, out
     lines = [line.strip() for line in out.splitlines()]
     assert '/configure services domain "dc" transport vxlan' in lines, out
     assert "+           transport {" in out, out
-    assert '/configure services l3vpn "T10"' in lines, out
+    assert '/configure vrf "T10"' in lines, out
+    assert "linux-vrf t10" in lines, out
     assert 'vpls "bd100" irb anycast "gw" ipv4 [10.0.100.1]' in lines, out
-    assert (
-        '/configure services l3vpn "T10" vpls "bd100" domain "dc" evpn vni 100' in lines
-    ), out
+    assert '/configure services vpls "bd100" domain "dc" evpn vni 100' in lines, out
     assert rejections(out) == [
         "% quit-config works at the root, go there with exit all"
     ], out
@@ -238,20 +259,22 @@ def test_info_formats(tgen):
     r1 = tgen.gears["r1"]
     tree = body(md_ok(r1, ["info /configure services"]))
     assert tree.splitlines()[0] == '    domain "dc" {', tree
-    assert '    l3vpn "T10" {' in tree.splitlines(), tree
+    assert '    vpls "bd100" {' in tree.splitlines(), tree
+    tree = body(md_ok(r1, ["info /configure vrf"]))
+    assert 'vrf "T10" {' in [line.strip() for line in tree.splitlines()], tree
 
     data = json.loads(body(md_ok(r1, ["info json /configure services"])))
-    assert data == {MODULE: EXPECTED}, data
-    xml = body(md_ok(r1, ["info xml /configure services l3vpn T10 vrf"]))
-    assert "<vrf>t10</vrf>" in xml, xml
+    assert data == {MODULE: EXPECTED_SERVICES}, data
+    xml = body(md_ok(r1, ["info xml /configure vrf T10 linux-vrf"]))
+    assert "<linux-vrf>t10</linux-vrf>" in xml, xml
 
     plain = body(md_ok(r1, ['info /configure services domain "dc"']))
     detail = body(md_ok(r1, ['info detail /configure services domain "dc"']))
     assert "admin-state" not in plain, plain
     assert "admin-state enable" in detail, detail
 
-    leaf = body(md_ok(r1, ["info " + L3VPN + " vrf"]))
-    assert leaf == "    vrf t10", leaf
+    leaf = body(md_ok(r1, ["info " + VRF + " linux-vrf"]))
+    assert leaf == "    linux-vrf t10", leaf
     leaf = body(md_ok(r1, ["info " + BD + ' irb anycast "gw" ipv4']))
     assert leaf == "    ipv4 [10.0.100.1]", leaf
 
@@ -266,22 +289,22 @@ def test_refused_commit(tgen):
         [
             {"send": "/!md-cli"},
             {"send": "edit-config exclusive"},
-            {"send": '/configure services l3vpn "T20" vpls "bd200" domain "dc" evpn'},
+            {"send": '/configure services vpls "bd200" domain "dc" evpn'},
             {"send": "commit"},
-            {"send": "info candidate /configure services l3vpn T20"},
+            {"send": "info candidate /configure services"},
             {"send": "discard"},
-            {"send": "info candidate /configure services l3vpn T20"},
+            {"send": "info candidate /configure services"},
             {"send": "exit all"},
             {"send": "quit-config"},
         ],
     )
     assert "% Configuration failed." in res[3], res[3]
     assert 'Mandatory node "vni"' in res[3], res[3]
-    assert "*(ex)[/configure services l3vpn" in res[3], res[3]
+    assert "*(ex)[/configure services vpls" in res[3], res[3]
     assert 'vpls "bd200" {' in res[4], res[4]
     assert 'vpls "bd200" {' not in res[6], res[6]
-    assert services(r1) == EXPECTED
-    assert services(r1, "candidate") == EXPECTED
+    assert config(r1) == EXPECTED
+    assert config(r1, "candidate") == EXPECTED
 
 
 def test_leaf_list_delete_discard(tgen):
@@ -315,7 +338,7 @@ def test_leaf_list_delete_discard(tgen):
     assert "ipv4 [10.0.100.2 10.0.100.3 10.0.100.4]" in lines, out
     assert "ipv4 [10.0.100.2 10.0.100.4]" in lines, out
     assert "ipv4 [10.0.100.1]" in lines, out
-    assert "-   " + 'services l3vpn "T10" vpls "bd100" irb' in out or any(
+    assert "-   " + 'services vpls "bd100" irb' in out or any(
         line.startswith("-") and "unsolicited-neighbor-learning enable" in line
         for line in out.splitlines()
     ), out
@@ -323,7 +346,7 @@ def test_leaf_list_delete_discard(tgen):
         "Added 2, deleted 2, modified 0",
         "Added 0, deleted 0, modified 0",
     ], out
-    assert services(r1) == EXPECTED
+    assert config(r1) == EXPECTED
 
     out = md(r1, ["edit-config exclusive", "delete " + gw + " ipv4 192.0.2.99"])
     assert "% Nothing to delete: 192.0.2.99 is not set" in out, out
@@ -366,7 +389,7 @@ def test_compare_summary_counts_entries_and_presence(tgen):
     added = [line for line in out.splitlines() if line.startswith("+")]
     assert any('domain "dc2"' in line for line in added), out
     assert any("vxlan" in line for line in added), out
-    assert services(r1) == EXPECTED
+    assert config(r1) == EXPECTED
 
 
 def test_implicit_workflow(tgen):
@@ -381,7 +404,7 @@ def test_implicit_workflow(tgen):
             "/!md-cli",
             "configure exclusive",
             "pwd",
-            "services l3vpn T10",
+            "vrf T10",
             "pwd",
             "top",
             "pwd",
@@ -391,7 +414,7 @@ def test_implicit_workflow(tgen):
     lines = body(out).splitlines()
     assert status != 0, out
     assert lines[0] == "/configure", out
-    assert lines[1] == '/configure services l3vpn "T10"', out
+    assert lines[1] == '/configure vrf "T10"', out
     assert lines[2] == "/configure", out
     assert out.count(refused) == 1, out
     status, out = vtysh_lines(r1, ["/!md-cli", "configure exclusive", "/"])
@@ -401,7 +424,7 @@ def test_implicit_workflow(tgen):
         r1,
         [
             "configure exclusive",
-            "info /state services l3vpn T10 vpls bd100 irb svi-state",
+            "info /state services vpls bd100 irb svi-state",
             "exit",
             "pwd",
         ],
@@ -420,9 +443,9 @@ def test_read_only(tgen):
     its vtysh -c run, so each refused line runs on its own."""
     r1 = tgen.gears["r1"]
     for line in (
-        L3VPN + " vrf t99",
-        '/configure services l3vpn "T99"',
-        "delete " + L3VPN,
+        VRF + " linux-vrf t99",
+        '/configure vrf "T99"',
+        "delete " + VRF,
     ):
         status, out = vtysh_lines(r1, ["/!md-cli", "edit-config read-only", line])
         assert status != 0, out
@@ -430,9 +453,11 @@ def test_read_only(tgen):
     status, out = vtysh_lines(r1, ["/!md-cli", "edit-config read-only", "commit"])
     assert status != 0, out
     assert "% Not in a configuration mode that changes the candidate" in out, out
-    out = md_ok(r1, ["edit-config read-only", "info " + L3VPN + " vrf", "quit-config"])
-    assert "vrf t10" in out, out
-    assert services(r1, "candidate") == EXPECTED
+    out = md_ok(
+        r1, ["edit-config read-only", "info " + VRF + " linux-vrf", "quit-config"]
+    )
+    assert "linux-vrf t10" in out, out
+    assert config(r1, "candidate") == EXPECTED
 
 
 def test_global_mode(tgen):
@@ -444,7 +469,7 @@ def test_global_mode(tgen):
         [
             {"send": "/!md-cli"},
             {"send": "edit-config global"},
-            {"send": '/configure services l3vpn "T30" vrf t30'},
+            {"send": '/configure vrf "T30" linux-vrf t30'},
             {
                 "shell": "vtysh -c 'configure terminal'"
                 " -c 'affinity-map legacy bit-position 7'"
@@ -456,12 +481,12 @@ def test_global_mode(tgen):
     assert "Global mode" in res[1], res[1]
     assert "%" not in res[3], res[3]
     assert "%" not in res[4], res[4]
-    assert any(e["name"] == "T30" for e in services(r1)["l3vpn"])
+    assert "T30" in vrfs(r1)
     running = r1.vtysh_cmd("show running-config")
     assert "affinity-map legacy bit-position 7" in running, running
-    configure(r1, ['delete /configure services l3vpn "T30"'])
+    configure(r1, ['delete /configure vrf "T30"'])
     r1.vtysh_cmd("configure terminal\nno affinity-map legacy")
-    assert services(r1) == EXPECTED
+    assert config(r1) == EXPECTED
 
 
 def test_sessions_exclude(tgen):
@@ -477,7 +502,7 @@ def test_sessions_exclude(tgen):
             {"shell": "vtysh -c '/!md-cli' -c 'edit-config exclusive'"},
             {"send": "quit-config"},
             {"send": "edit-config exclusive"},
-            {"send": L3VPN + " vrf t11"},
+            {"send": VRF + " linux-vrf t11"},
             {"shell": "vtysh -c '/!md-cli' -c 'edit-config global'"},
             {
                 "shell": "vtysh -c '/!md-cli' -c 'edit-config read-only' -c 'quit-config'"
@@ -491,7 +516,7 @@ def test_sessions_exclude(tgen):
     # the terminal is gone: its edit is dropped, exclusive is free again,
     # once mgmtd has handled the end of the terminal's connection
     def released():
-        if services(r1, "candidate") != EXPECTED:
+        if config(r1, "candidate") != EXPECTED:
             return "the candidate holds the terminal's edit"
         status, out = vtysh_lines(
             r1, ["/!md-cli", "edit-config exclusive", "quit-config"]
@@ -558,7 +583,7 @@ def test_switch_from_md_cli(tgen):
         r1,
         [
             "edit-config exclusive",
-            L3VPN,
+            VRF,
             "//show running-config",
             "pwd",
             "//",
@@ -572,9 +597,9 @@ def test_switch_from_md_cli(tgen):
     )
     assert "yang-config json" in out, out
     assert "Now in the legacy CLI" in out, out
-    assert "Model-driven modules are read-only here" in out, out
+    assert "Model-driven top-level nodes are read-only here" in out, out
     assert "FRRouting" in out, out
-    assert out.count('/configure services l3vpn "T10"') == 2, out
+    assert out.count('/configure vrf "T10"') == 2, out
 
 
 def test_switch_from_legacy_cli(tgen):
@@ -586,7 +611,7 @@ def test_switch_from_legacy_cli(tgen):
         [
             "configure terminal",
             "interface lo",
-            "//info /configure services l3vpn T10 vrf",
+            "//info /configure vrf T10 linux-vrf",
             "description md-cli-switch",
             "/!md-cli",
             "pwd",
@@ -596,7 +621,7 @@ def test_switch_from_legacy_cli(tgen):
     )
     logger.info("%s", out)
     assert not rejections(out), out
-    assert "vrf t10" in out, out
+    assert "linux-vrf t10" in out, out
     text = r1.vtysh_cmd("show running-config")
     assert " description md-cli-switch2" in text.splitlines(), text
     r1.vtysh_cmd("configure terminal\ninterface lo\nno description")
@@ -612,9 +637,9 @@ def test_terminal(tgen):
         [
             {"send": "/!md-cli"},
             {"send": "edit-config exclusive"},
-            {"send": L3VPN + " vrf t12"},
-            {"send": L3VPN + " ?", "end": "", "until": "A bridge domain"},
-            {"send": "\x15" + L3VPN + " vr\t", "end": "", "until": "vrf "},
+            {"send": VRF + " linux-vrf t12"},
+            {"send": VRF + " ?", "end": "", "until": "linux-vrf"},
+            {"send": "\x15" + VRF + " linux-v\t", "end": "", "until": "linux-vrf "},
             {"send": "\x15discard"},
             {"send": "quit-config"},
             {"send": "configure exclusive"},
@@ -630,13 +655,12 @@ def test_terminal(tgen):
         if line.startswith("  "):
             word, _, doc = line.strip().partition(" ")
             words[word] = doc.strip()
-    assert words.get("vrf") == "FRR/Linux VRF name.", words
-    assert words.get("vpls") == "A bridge domain, nested under its tenant.", words
-    assert "vrf " in res[4], res[4]
+    assert "linux-vrf" in words and "type" in words, words
+    assert "linux-vrf " in res[4], res[4]
     assert "\n(ex)[/]\n" in res[5], res[5]
     assert "[ex:/configure]\nadmin@r1# " in res[7], res[7]
     assert res[9].endswith("<EOF>"), res[9]
-    assert services(r1, "candidate") == EXPECTED
+    assert config(r1, "candidate") == EXPECTED
 
 
 def test_prompt_after_each_line(tgen):
@@ -650,8 +674,8 @@ def test_prompt_after_each_line(tgen):
         [
             {"send": "/!md-cli"},
             {"send": "edit-config exclusive"},
-            {"send": L3VPN + " vrf t41"},
-            {"send": L3VPN + " vrf t10"},
+            {"send": VRF + " linux-vrf t41"},
+            {"send": VRF + " linux-vrf t10"},
             {"send": "commit"},
             {"send": "/configure bogus-word"},
             {"send": "/configure services"},
@@ -672,7 +696,7 @@ def test_prompt_after_each_line(tgen):
     assert "\n(ex)[/show ip]\nadmin@r1# " in res[8], res[8]
     assert "\n(ex)[/]\nadmin@r1# " in res[9], res[9]
     assert "\n[/]\nadmin@r1# " in res[10], res[10]
-    assert services(r1, "candidate") == EXPECTED
+    assert config(r1, "candidate") == EXPECTED
 
 
 def test_info_sources(tgen):
@@ -680,7 +704,7 @@ def test_info_sources(tgen):
     info intended show running, info candidate the candidate, compare
     full-context gives each changed leaf its absolute path."""
     r1 = tgen.gears["r1"]
-    vrf = L3VPN + " vrf"
+    vrf = VRF + " linux-vrf"
     out = md_ok(
         r1,
         [
@@ -696,14 +720,19 @@ def test_info_sources(tgen):
         ],
     )
     lines = [line.strip() for line in body(out).splitlines()]
-    assert lines[:4] == ["vrf t13", "vrf t10", "vrf t10", "vrf t13"], out
+    assert lines[:4] == [
+        "linux-vrf t13",
+        "linux-vrf t10",
+        "linux-vrf t10",
+        "linux-vrf t13",
+    ], out
     diff = [" ".join(line.split()) for line in lines[4:6]]
     assert diff == [
-        "- " + L3VPN + " vrf t10",
-        "+ " + L3VPN + " vrf t13",
+        "- " + VRF + " linux-vrf t10",
+        "+ " + VRF + " linux-vrf t13",
     ], out
-    assert services(r1) == EXPECTED
-    assert services(r1, "candidate") == EXPECTED
+    assert config(r1) == EXPECTED
+    assert config(r1, "candidate") == EXPECTED
 
 
 def test_commit_takes_no_arguments(tgen):
@@ -717,13 +746,13 @@ def test_commit_takes_no_arguments(tgen):
         [
             "/!md-cli",
             "edit-config exclusive",
-            '/configure services l3vpn "T60" vrf t60',
+            '/configure vrf "T60" linux-vrf t60',
             "commit confirmed 60",
         ],
     )
     assert status != 0, out
     assert "% commit takes no arguments" in out, out
-    assert services(r1) == {}, "commit confirmed committed: %s" % services(r1)
+    assert config(r1) == EMPTY, "commit confirmed committed: %s" % (config(r1),)
     for line in ("validate now", "pwd x", "top x"):
         status, out = vtysh_lines(r1, ["/!md-cli", "edit-config exclusive", line])
         assert status != 0 and "takes no arguments" in out, out
@@ -731,7 +760,7 @@ def test_commit_takes_no_arguments(tgen):
         r1, ["/!md-cli", "edit-config exclusive", "quit-config x"]
     )
     assert status != 0 and "takes no arguments" in out, out
-    assert services(r1, "candidate") == {}
+    assert config(r1, "candidate") == EMPTY
 
 
 def test_refused_line_stops_script(tgen):
@@ -744,17 +773,17 @@ def test_refused_line_stops_script(tgen):
         [
             "/!md-cli",
             "edit-config exclusive",
-            '/configure services l3vpn "T61" vrf t61',
-            '/configure services l3vpn "T61" no-such-leaf 1',
+            '/configure vrf "T61" linux-vrf t61',
+            '/configure vrf "T61" no-such-leaf 1',
             "commit",
             "quit-config",
         ],
     )
     assert status != 0, out
-    assert services(r1) == {}, "the commit after the refused line ran: %s" % services(
-        r1
+    assert config(r1) == EMPTY, "the commit after the refused line ran: %s" % (
+        config(r1),
     )
-    assert services(r1, "candidate") == {}
+    assert config(r1, "candidate") == EMPTY
 
 
 def test_mistyped_switch_stops_script(tgen):
@@ -769,7 +798,7 @@ def test_mistyped_switch_stops_script(tgen):
             [
                 "/!md-cli",
                 "edit-config exclusive",
-                '/configure services l3vpn "T61" vrf t61',
+                '/configure vrf "T61" linux-vrf t61',
                 switch,
                 "commit",
                 "quit-config",
@@ -777,18 +806,18 @@ def test_mistyped_switch_stops_script(tgen):
         )
         assert status != 0, out
         assert "/!legacy-cli or /!md-cli" in out, out
-        assert services(r1) == {}, "the commit after %s ran: %s" % (
+        assert config(r1) == EMPTY, "the commit after %s ran: %s" % (
             switch,
-            services(r1),
+            config(r1),
         )
-        assert services(r1, "candidate") == {}
+        assert config(r1, "candidate") == EMPTY
 
 
 def test_clear(tgen):
     "delete of the whole tree commits, info shows nothing."
     r1 = tgen.gears["r1"]
     clear(r1)
-    out = md_ok(r1, ["info /configure services"])
+    out = md_ok(r1, ["info /configure services", "info /configure vrf"])
     assert body(out) == "", out
 
 

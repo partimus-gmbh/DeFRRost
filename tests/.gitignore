@@ -40,6 +40,7 @@ frr_northbound*
 /bgpd/test_bgp_model_policy_refs
 /bgpd/test_bgp_model_vpn_rules
 /bgpd/test_bgp_model_families
+/bgpd/test_bgp_model_tables
 /bgpd/test_bgp_profile_defaults
 /bgpd/test_bgp_model_neighbor_rules
 /bgpd/test_bgp_neighbor_cfg_rules
@@ -94,6 +95,9 @@ frr_northbound*
 /lib/northbound/test_validate_on
 /lib/northbound/test_edit_undo
 /lib/northbound/test_default_flag
+/lib/northbound/test_cb_count
+/lib/northbound/test_oper_root_list
+/lib/northbound/test_oper_rl_cursor
 /lib/northbound/test_oper_exists
 /lib/northbound/test_yang_xpathf
 /lib/cxxcompat
@@ -147,6 +151,9 @@ frr_northbound*
 /lib/test_vty_backup
 /lib/test_xref
 /lib/test_yang_enum
+/lib/test_vrf_lib_nodes
+/lib/test_vrf_model_names
+/lib/test_vrf_model_yang
 /lib/test_zclient_opaque_notify
 /lib/test_zclient_refused_encode
 /lib/test_zlog

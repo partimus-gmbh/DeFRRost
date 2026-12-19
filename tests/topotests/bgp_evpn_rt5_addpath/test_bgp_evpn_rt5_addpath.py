@@ -60,33 +60,34 @@ from lib import topotest
 from lib.topogen import TopoRouter, Topogen, get_topogen
 from lib.topolog import logger
 from lib.topotest import json_cmp_result
-from lib.mgmt_edit import edit_ok, edits_ok
-
-SERVICES = "/frr-services:services"
-R1_IPV4 = (
-    SERVICES + "/l3vpn[name='vrf100']/domain[name='dc']/evpn/ip-prefix-routes/ipv4"
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
 )
+
+R1_IPV4 = "/frr-vrf:vrf[name='vrf100']/frr-services:l3vpn/domain[name='dc']/evpn/ip-prefix-routes/ipv4"
 IMPORT_MAP = "/neighbor[address='%s']/address-family/ipv4-unicast/import-route-map"
 ADDPATH_RX = "/neighbor[address='%s']/address-family/l2vpn-evpn/addpath/receive"
 NETWORK = "/address-family/ipv4-unicast/network[prefix='10.0.0.0/24']"
 
 
-def l3vpn(name, entry):
-    "The services data of one l3vpn entry."
-    return {"frr-services:services": {"l3vpn": [dict(entry, name=name)]}}
+def vrf_entry(name, entry):
+    "The document of the vrf entry name with the children entry."
+    return {"frr-vrf:vrf": [dict(entry, name=name)]}
 
 
 def bgp_xpath(name):
-    return SERVICES + "/l3vpn[name='%s']/frr-bgp:bgp" % name
+    return vrf_xpath(name, "/frr-bgp:bgp")
 
 
 def bgp_merge(node, name, bgp):
-    "Merge bgp into the BGP instance of l3vpn name."
-    edit_ok(node, "merge", SERVICES, l3vpn(name, {"frr-bgp:bgp": bgp}))
+    "Merge bgp into the BGP instance of vrf name."
+    edit_ok(node, "merge", vrf_xpath(name), vrf_entry(name, {"frr-bgp:bgp": bgp}))
 
 
 def peer_shutdown(node, name, peer, down=True):
-    "Shut a peer of l3vpn name's BGP instance down, or bring it back."
+    "Shut a peer of vrf name's BGP instance down, or bring it back."
     if down:
         down = {"address": peer, "admin-state": "disable"}
         bgp_merge(node, name, {"neighbor": [down]})
@@ -98,7 +99,8 @@ def peer_shutdown(node, name, peer, down=True):
 def ipv4_prefix_routes(leaves):
     "r1's vrf100 IPv4 prefix route leaves as services data."
     evpn = {"ip-prefix-routes": {"ipv4": leaves}}
-    return l3vpn("vrf100", {"domain": [{"name": "dc", "evpn": evpn}]})
+    domain = {"name": "dc", "evpn": evpn}
+    return vrf_entry("vrf100", {"frr-services:l3vpn": {"domain": [domain]}})
 
 
 def evpn_addpath(peer, addpath):
@@ -749,7 +751,9 @@ def test_bgp_evpn_rt5_addpath_transitions():
     assert result is None, "Route should go through R1 now"
 
     logger.info("Switching back to gateway-ip")
-    edit_ok(r1, "merge", SERVICES, ipv4_prefix_routes({"gateway-ip": "enable"}))
+    edit_ok(
+        r1, "merge", vrf_xpath("vrf100"), ipv4_prefix_routes({"gateway-ip": "enable"})
+    )
 
     # ensure we go back to the original state
     test_bgp_evpn_rt5_addpath_basic()
@@ -797,7 +801,12 @@ def test_bgp_evpn_rt5_addpath_route_map():
             }
         },
     )
-    edit_ok(r1, "merge", SERVICES, ipv4_prefix_routes({"export-route-map": "drop-c2"}))
+    edit_ok(
+        r1,
+        "merge",
+        vrf_xpath("vrf100"),
+        ipv4_prefix_routes({"export-route-map": "drop-c2"}),
+    )
 
     logger.info("Check IPv4 routes on R1")
     expected = EXPECTED_R1_IPV4_BASELINE
@@ -895,7 +904,11 @@ def test_bgp_evpn_rt5_addpath_route_map():
                     }
                 },
             ),
-            ("merge", SERVICES, ipv4_prefix_routes({"export-route-map": "set-pref"})),
+            (
+                "merge",
+                vrf_xpath("vrf100"),
+                ipv4_prefix_routes({"export-route-map": "set-pref"}),
+            ),
         ],
     )
 
@@ -1540,7 +1553,11 @@ def test_bgp_evpn_rt5_addpath_tx_bestpath():
             ("remove", bgp_xpath("vrf100") + IMPORT_MAP % "10.0.0.2", None),
             ("delete", "/frr-route-map:lib/route-map[name='prepend-as-65002']", None),
             ("delete", "/frr-route-map:lib/route-map[name='prepend-as-65001']", None),
-            ("merge", SERVICES, l3vpn("default", {"frr-bgp:bgp": ALL_PATHS})),
+            (
+                "merge",
+                vrf_xpath("default"),
+                vrf_entry("default", {"frr-bgp:bgp": ALL_PATHS}),
+            ),
             ("remove", bgp_xpath("default") + "/best-path/med/deterministic", None),
         ],
     )

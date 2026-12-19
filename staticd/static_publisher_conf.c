@@ -64,14 +64,14 @@ static bool schema_is(const struct lyd_node *node, const char *name)
 	return node && node->schema && !strcmp(node->schema->name, name);
 }
 
-/* The destination of route, a route entry of the l3vpn l3vpn. */
-static void dest_of(const struct lyd_node *l3vpn, const struct lyd_node *route,
+/* The destination of route, a route entry of vrf, an entry of /frr-vrf:vrf. */
+static void dest_of(const struct lyd_node *vrf, const struct lyd_node *route,
 		    struct static_pub_dest *dest)
 {
 	const struct lyd_node *parent = lyd_parent(route);
 
 	memset(dest, 0, sizeof(*dest));
-	strlcpy(dest->vrf, vrf_of_l3vpn(l3vpn, NULL), sizeof(dest->vrf));
+	strlcpy(dest->vrf, vrf_model_linux_vrf(vrf, NULL), sizeof(dest->vrf));
 	if (schema_is(parent, "table"))
 		dest->table = yang_dnode_get_uint32(parent, "id");
 	yang_dnode_get_prefix(&dest->dst, route, "prefix");
@@ -88,7 +88,7 @@ static void dest_of(const struct lyd_node *l3vpn, const struct lyd_node *route,
 	}
 }
 
-static void items_add_route(struct items *items, const struct lyd_node *l3vpn,
+static void items_add_route(struct items *items, const struct lyd_node *vrf,
 			    const struct lyd_node *route)
 {
 	struct static_pub_dest dest;
@@ -97,7 +97,7 @@ static void items_add_route(struct items *items, const struct lyd_node *l3vpn,
 
 	if (!n)
 		return;
-	dest_of(l3vpn, route, &dest);
+	dest_of(vrf, route, &dest);
 	if (items->count + n > items->size) {
 		items->size = MAX(items->size * 2, items->count + n);
 		items->items = XREALLOC(MTYPE_STATIC_PUB_CONF, items->items,
@@ -123,20 +123,16 @@ static int item_cmp(const void *pa, const void *pb)
 
 void static_pub_collect(const struct lyd_node *root, struct static_pub_conf *conf)
 {
-	const struct lyd_node *services, *l3vpn, *routes, *route;
+	const struct lyd_node *vrf, *routes, *route;
 	struct items items = {};
 
 	memset(conf, 0, sizeof(*conf));
-	services = root ? yang_dnode_get(root, "/frr-services:services") : NULL;
-	if (services)
-		LY_LIST_FOR (lyd_child(services), l3vpn) {
-			if (!schema_is(l3vpn, "l3vpn"))
-				continue;
-			routes = static_model_routes(l3vpn);
-			for (route = static_model_route_next(routes, NULL); route;
-			     route = static_model_route_next(routes, route))
-				items_add_route(&items, l3vpn, route);
-		}
+	for (vrf = static_model_vrf_next(root, NULL); vrf; vrf = static_model_vrf_next(root, vrf)) {
+		routes = static_model_routes(vrf);
+		for (route = static_model_route_next(routes, NULL); route;
+		     route = static_model_route_next(routes, route))
+			items_add_route(&items, vrf, route);
+	}
 	if (!items.count)
 		return;
 	qsort(items.items, items.count, sizeof(*items.items), item_cmp);

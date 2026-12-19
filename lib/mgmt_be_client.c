@@ -1011,6 +1011,38 @@ struct be_client_tree_data_batch_args {
 	LYD_FORMAT result_type;
 };
 
+/* Send tree as data of the reply; non-zero when it could not be printed. */
+static int be_client_send_tree_data(struct mgmt_be_client *client,
+				    const struct be_client_tree_data_batch_args *args,
+				    const struct lyd_node *tree, bool more, int8_t partial_error)
+{
+	struct mgmt_msg_tree_data *tree_msg;
+	uint8_t **darrp;
+	LY_ERR err;
+
+	tree_msg = mgmt_msg_native_alloc_msg(struct mgmt_msg_tree_data, 0,
+					     MTYPE_MSG_NATIVE_TREE_DATA);
+	tree_msg->refer_id = args->txn_id;
+	tree_msg->req_id = args->req_id;
+	tree_msg->code = MGMT_MSG_CODE_TREE_DATA;
+	tree_msg->result_type = args->result_type;
+	tree_msg->more = more;
+	tree_msg->partial_error = partial_error;
+
+	darrp = mgmt_msg_native_get_darrp(tree_msg);
+	err = yang_print_tree_append(darrp, tree, args->result_type,
+				     (LYD_PRINT_SHRINK | LYD_PRINT_WD_EXPLICIT |
+				      LYD_PRINT_SIBLINGS));
+	if (err) {
+		mgmt_msg_native_free_msg(tree_msg);
+		return -1;
+	}
+	(void)be_client_send_native_msg(client, tree_msg, mgmt_msg_native_get_msg_len(tree_msg),
+					false);
+	mgmt_msg_native_free_msg(tree_msg);
+	return 0;
+}
+
 /*
  * Process the get-tree request on our local oper state
  */
@@ -1019,14 +1051,16 @@ static enum nb_error be_client_send_tree_data_batch(const struct lyd_node *tree,
 {
 	struct be_client_tree_data_batch_args *args = arg;
 	struct mgmt_be_client *client = args->client;
-	struct mgmt_msg_tree_data *tree_msg = NULL;
 	bool more = false;
-	uint8_t **darrp;
-	LY_ERR err;
 
 	if (ret == NB_YIELD) {
 		more = true;
 		ret = NB_OK;
+	}
+	/* A walk that went past branches that failed: what the others gave, marked partial. */
+	if (ret != NB_OK && tree && !be_client_send_tree_data(client, args, tree, false, -EIO)) {
+		ret = NB_OK;
+		goto done;
 	}
 	if (ret != NB_OK) {
 		if (be_client_send_error(client, args->txn_id, args->req_id, false, -EINVAL,
@@ -1039,27 +1073,9 @@ static enum nb_error be_client_send_tree_data_batch(const struct lyd_node *tree,
 		goto done;
 	}
 
-	tree_msg = mgmt_msg_native_alloc_msg(struct mgmt_msg_tree_data, 0,
-					     MTYPE_MSG_NATIVE_TREE_DATA);
-	tree_msg->refer_id = args->txn_id;
-	tree_msg->req_id = args->req_id;
-	tree_msg->code = MGMT_MSG_CODE_TREE_DATA;
-	tree_msg->result_type = args->result_type;
-	tree_msg->more = more;
-
-	darrp = mgmt_msg_native_get_darrp(tree_msg);
-	err = yang_print_tree_append(darrp, tree, args->result_type,
-				     (LYD_PRINT_SHRINK | LYD_PRINT_WD_EXPLICIT |
-				      LYD_PRINT_SIBLINGS));
-	if (err) {
-		mgmt_msg_native_free_msg(tree_msg);
-		/* We will be called again to send the error */
+	/* We will be called again to send the error */
+	if (be_client_send_tree_data(client, args, tree, more, 0))
 		return NB_ERR;
-	}
-	(void)be_client_send_native_msg(client, tree_msg,
-					mgmt_msg_native_get_msg_len(tree_msg),
-					false);
-	mgmt_msg_native_free_msg(tree_msg);
 done:
 	if (ret != NB_OK || !more)
 		XFREE(MTYPE_MGMTD_BE_GT_CB_ARGS, args);

@@ -41,7 +41,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.frr_conf_yang import yang_section
-from lib.mgmt_edit import edit_ok, native_edit_ok
+from lib.mgmt_edit import edits_ok, native_edit_ok, vrf_edits, typed_merge
 from lib.topolog import logger
 
 # Required to instantiate the topology builder class.
@@ -99,12 +99,7 @@ def setup_module(module):
 
 def bgp_merge(router, bgp):
     "Merge bgp into the default instance of router."
-    edit_ok(
-        router,
-        "merge",
-        "/frr-services:services",
-        {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
-    )
+    edits_ok(router, [typed_merge(router, "default", {"frr-bgp:bgp": bgp})])
 
 
 def teardown_module(_mod):

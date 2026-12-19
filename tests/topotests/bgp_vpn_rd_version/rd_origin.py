@@ -7,20 +7,22 @@
 """
 r1's VPN routes and its peers on a model bgpd.
 
-r1 exports each VPN route from an l3vpn of its own per route distinguisher
+r1 exports each VPN route from a vrf entry of its own per route distinguisher
 (origin1 for 65000:1 with label 100, origin2 for 65000:2 with label 101):
-the prefix is a network of that l3vpn's IPv4 unicast.
+the prefix is a network of that vrf entry's IPv4 unicast.
 """
 
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
-SERVICES = "/frr-services:services"
-BGP = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 ORIGINS = {"65000:1": "origin1", "65000:2": "origin2"}
 
 
 def make_origin_vrfs(router):
-    """The Linux VRFs of r1's origin l3vpns, each with a dummy interface that
+    """The Linux VRFs of r1's origin vrf entries, each with a dummy interface that
     has an address, so that zebra gives the VRF a router-id. Made before the
     daemons start."""
     for number, name in enumerate(sorted(ORIGINS.values()), 1):
@@ -32,9 +34,9 @@ def make_origin_vrfs(router):
         router.cmd_raises("ip link set %s-if up" % name)
 
 
-def l3vpn(name, bgp):
-    "The merge data of the BGP of the l3vpn name."
-    return {"frr-services:services": {"l3vpn": [{"name": name, "frr-bgp:bgp": bgp}]}}
+def vrf_entry(name, bgp):
+    "The merge data of the BGP of the vrf entry name."
+    return {"frr-vrf:vrf": [{"name": name, "frr-bgp:bgp": bgp}]}
 
 
 def vpn_network(router, prefix, rd, present):
@@ -42,13 +44,13 @@ def vpn_network(router, prefix, rd, present):
     name = ORIGINS[rd]
     if present:
         tree = {"address-family": {"ipv4-unicast": {"network": [{"prefix": prefix}]}}}
-        edit_ok(router, "merge", SERVICES, l3vpn(name, tree))
+        edit_ok(router, "merge", vrf_xpath(name), vrf_entry(name, tree))
     else:
         edit_ok(
             router,
             "remove",
-            "%s/l3vpn[name='%s']/frr-bgp:bgp/address-family/ipv4-unicast"
-            "/network[prefix='%s']" % (SERVICES, name, prefix),
+            vrf_xpath(name, "/frr-bgp:bgp/address-family/ipv4-unicast")
+            + "/network[prefix='%s']" % prefix,
         )
 
 
@@ -60,11 +62,11 @@ def neighbor_up(router, address, up):
         )
     else:
         tree = {"neighbor": [{"address": address, "admin-state": "disable"}]}
-        edit_ok(router, "merge", SERVICES, l3vpn("default", tree))
+        edit_ok(router, "merge", vrf_xpath("default"), vrf_entry("default", tree))
 
 
 def advertised_prefix_limit(router, address, limit):
     "router sends address at most limit IPv4 VPN prefixes."
     af = {"ipv4-vpn": {"advertised-prefix-limit": limit}}
     tree = {"neighbor": [{"address": address, "address-family": af}]}
-    edit_ok(router, "merge", SERVICES, l3vpn("default", tree))
+    edit_ok(router, "merge", vrf_xpath("default"), vrf_entry("default", tree))

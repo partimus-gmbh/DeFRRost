@@ -81,7 +81,12 @@ from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import datastore, edits_ok
+from lib.mgmt_edit import (
+    VRF,
+    datastore,
+    edits_ok,
+    vrf_xpath,
+)
 from lib.common_config import (
     create_address_on_interface,
     required_iproute2_version,
@@ -1045,12 +1050,12 @@ SOURCE_RD = {"ipv4": {"administrator": "192.0.2.2", "assigned-number": 2}}
 
 
 def _l3vpn_xpath(vrf, path=""):
-    "The xpath of l3vpn vrf, or of path below it."
-    return SERVICES + "/l3vpn[name='%s']" % vrf + ("/" + path if path else "")
+    "The xpath of the vrf entry vrf, or of path below it."
+    return vrf_xpath(vrf, "/" + path if path else "")
 
 
 def _bgp_xpath(vrf, path):
-    "The xpath of path below the BGP of l3vpn vrf."
+    "The xpath of path below the BGP of vrf vrf."
     return _l3vpn_xpath(vrf, "frr-bgp:bgp/" + path)
 
 
@@ -1061,17 +1066,19 @@ def _af_xpath(vrf, family, path):
 
 def _domain_xpath(vrf, path):
     "The xpath of path below the EVPN of vrf in the domain."
-    return _l3vpn_xpath(vrf, "domain[name='%s']/evpn/%s" % (DOMAIN, path))
+    return _l3vpn_xpath(
+        vrf, "frr-services:l3vpn/domain[name='%s']/evpn/%s" % (DOMAIN, path)
+    )
 
 
 def _l3vpn_merge(vrf, content):
-    "A merge of content, the children of l3vpn vrf."
+    "A merge of content, the children of the vrf entry vrf."
     entry = dict(content, name=vrf)
-    return ("merge", SERVICES, {"frr-services:services": {"l3vpn": [entry]}})
+    return ("merge", _l3vpn_xpath(vrf), {"frr-vrf:vrf": [entry]})
 
 
 def _bgp_merge(vrf, bgp):
-    "A merge of bgp into the BGP of l3vpn vrf."
+    "A merge of bgp into the BGP of vrf vrf."
     return _l3vpn_merge(vrf, {"frr-bgp:bgp": bgp})
 
 
@@ -1082,7 +1089,8 @@ def _af_merge(vrf, family, content):
 
 def _domain_merge(vrf, evpn):
     "A merge of evpn into the EVPN of vrf in the domain."
-    return _l3vpn_merge(vrf, {"domain": [{"name": DOMAIN, "evpn": evpn}]})
+    domain = {"name": DOMAIN, "evpn": evpn}
+    return _l3vpn_merge(vrf, {"frr-services:l3vpn": {"domain": [domain]}})
 
 
 def _redistribute_static(vrf, family, route_map=None):
@@ -1169,18 +1177,21 @@ def _tenant_origin(vrf, asn, vni, router_id, families):
     return _l3vpn_merge(
         vrf,
         {
-            "domain": [
-                {
-                    "name": DOMAIN,
-                    "evpn": {
-                        "l3vni": vni,
-                        "rd": {"auto-index": TENANT_RD_INDEX},
-                        "ip-prefix-routes": {
-                            family: {"advertise": "enable"} for family in families
+            "type": "tenant",
+            "frr-services:l3vpn": {
+                "domain": [
+                    {
+                        "name": DOMAIN,
+                        "evpn": {
+                            "l3vni": vni,
+                            "rd": {"auto-index": TENANT_RD_INDEX},
+                            "ip-prefix-routes": {
+                                family: {"advertise": "enable"} for family in families
+                            },
                         },
-                    },
-                }
-            ],
+                    }
+                ]
+            },
             "frr-bgp:bgp": {
                 "autonomous-system": asn,
                 "router-id": router_id,
@@ -1219,15 +1230,24 @@ def _edits_quiet(router, edits):
 
 
 def _running_services(router):
-    "The services tree of mgmtd's running configuration."
-    return datastore(router, "running", SERVICES).get("frr-services:services", {})
+    """The services tree of mgmtd's running configuration and the type and
+    l3vpn block of each vrf entry."""
+    vrfs = datastore(router, "running", VRF).get("frr-vrf:vrf", [])
+    return {
+        "services": datastore(router, "running", SERVICES).get(
+            "frr-services:services", {}
+        ),
+        "vrf": {
+            e["name"]: (e.get("type"), e.get("frr-services:l3vpn", {})) for e in vrfs
+        },
+    }
 
 
 def _running_l3vpn(router, vrf):
-    "The entry of l3vpn vrf in mgmtd's running configuration, {} if none."
-    for entry in _running_services(router).get("l3vpn", []):
+    "The l3vpn block of vrf entry vrf in mgmtd's running configuration, {} if none."
+    for entry in datastore(router, "running", _l3vpn_xpath(vrf)).get("frr-vrf:vrf", []):
         if entry.get("name") == vrf:
-            return entry
+            return entry.get("frr-services:l3vpn", {})
     return {}
 
 
@@ -3540,24 +3560,32 @@ def test_l3vni_l2vni_transition_restore(tgen_and_ip_version):
     edits_ok(
         router,
         [
-            ("remove", _l3vpn_xpath("vrf1", "domain[name='%s']" % DOMAIN), None),
-            _l3vpn_merge(
-                "vrf1",
+            (
+                "remove",
+                _l3vpn_xpath("vrf1", "frr-services:l3vpn/domain[name='%s']" % DOMAIN),
+                None,
+            ),
+            (
+                "merge",
+                SERVICES,
                 {
-                    "vpls": [
-                        {
-                            "name": bridge_domain,
-                            "domain": [
-                                {
-                                    "name": DOMAIN,
-                                    "evpn": {
-                                        "vni": int(l3vni),
-                                        "rd": {"auto-index": TRANSITION_RD_INDEX},
-                                    },
-                                }
-                            ],
-                        }
-                    ]
+                    "frr-services:services": {
+                        "vpls": [
+                            {
+                                "name": bridge_domain,
+                                "vrf": "vrf1",
+                                "domain": [
+                                    {
+                                        "name": DOMAIN,
+                                        "evpn": {
+                                            "vni": int(l3vni),
+                                            "rd": {"auto-index": TRANSITION_RD_INDEX},
+                                        },
+                                    }
+                                ],
+                            }
+                        ]
+                    }
                 },
             ),
         ],
@@ -3615,8 +3643,8 @@ def test_l3vni_l2vni_transition_restore(tgen_and_ip_version):
     edits_ok(
         router,
         [
-            ("remove", _l3vpn_xpath("vrf1", "vpls[name='%s']" % bridge_domain), None),
-            _l3vpn_merge("vrf1", {"domain": ip_vrf}),
+            ("remove", SERVICES + "/vpls[name='%s']" % bridge_domain, None),
+            _l3vpn_merge("vrf1", {"frr-services:l3vpn": {"domain": ip_vrf}}),
         ],
     )
 
@@ -4615,7 +4643,7 @@ def _remove_tenant_type5_origin(router, vrf, vlan, vni, prefixes):
 
     The statics are removed while ``vrf NAME`` still exists; ``no vrf`` does
     not delete them. The tenant's L3VNI goes first and is released before
-    its l3vpn goes. The Linux device is shut down and deleted before
+    its vrf entry goes. The Linux device is shut down and deleted before
     ``no vrf``, which zebra accepts only for an inactive interface.
     """
     vxlan = "vxlan48"

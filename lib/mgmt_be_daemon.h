@@ -15,7 +15,8 @@
  * chains (/frr-key-chain:key-chains). Then to the daemon's own
  * configuration paths that are not among them. The paths
  * must be closed under their required references (a leafref that must
- * find its target): the process does not start otherwise, see
+ * find its target) and hold what their musts and whens read: the process
+ * does not start otherwise, see
  * mgmt_be_roots_unreached(). It takes the logging RPCs and installs
  * the client's debug command. mgmtd owns these subtrees: the daemon
  * installs no commands for them (frr_init() for host and logging,
@@ -69,12 +70,17 @@ extern struct mgmt_be_client *mgmt_be_daemon_client_create(struct event_loop *lo
  * Every required reference (a leafref with require-instance true, also as
  * a member of a union) in the configuration below xpaths, of the schema
  * the process loaded, whose target mgmtd does not send with xpaths (it is
- * below none of them and no key of a list above one): missing is
- * called with the paths of the reference and of its target. Returns their
- * number. An xpath of a module the process did not load holds nothing.
- * mgmt_be_daemon_client_create() refuses to go on with any: a client
- * validates what mgmtd sends it, and a reference whose target mgmtd does
- * not send would refuse every configuration that uses it.
+ * below none of them and no key of a list above one), and every node that
+ * a must or a when of that configuration reads and mgmtd does not send
+ * (a list or container above an xpath comes with it). The configuration
+ * mgmtd sends with xpaths includes the lists and containers above them
+ * and the keys of those lists: their musts, whens and references count
+ * too. For each, missing is called
+ * with the paths of the referring node and of what it needs. Returns
+ * their number. An xpath of a module the process did not load holds
+ * nothing. mgmt_be_daemon_client_create() refuses to go on with any: a
+ * client validates what mgmtd sends it, and a reference or condition whose
+ * input mgmtd does not send would refuse every configuration that uses it.
  */
 typedef void (*mgmt_be_unreached_cb)(const char *from, const char *target, void *arg);
 extern unsigned int mgmt_be_roots_unreached(const char *const *xpaths, unsigned int nxpaths,

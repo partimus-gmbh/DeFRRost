@@ -21,7 +21,11 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -232,27 +236,25 @@ def test_bgp_addpath_paths_limit_filtered_paths():
             ),
             (
                 "merge",
-                "/frr-services:services",
+                vrf_xpath("default"),
                 {
-                    "frr-services:services": {
-                        "l3vpn": [
-                            {
-                                "name": "default",
-                                "frr-bgp:bgp": {
-                                    "neighbor": [
-                                        {
-                                            "address": "192.168.1.1",
-                                            "address-family": {
-                                                "ipv4-unicast": {
-                                                    "export-as-path-list": "r1-out"
-                                                }
-                                            },
-                                        }
-                                    ]
-                                },
-                            }
-                        ]
-                    }
+                    "frr-vrf:vrf": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "neighbor": [
+                                    {
+                                        "address": "192.168.1.1",
+                                        "address-family": {
+                                            "ipv4-unicast": {
+                                                "export-as-path-list": "r1-out"
+                                            }
+                                        },
+                                    }
+                                ]
+                            },
+                        }
+                    ]
                 },
             ),
         ],
@@ -271,7 +273,7 @@ def test_bgp_addpath_paths_limit_filtered_paths():
         [
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast/export-as-path-list",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast/export-as-path-list",
                 None,
             ),
             ("delete", "/frr-bgp-policy:bgp-policy/as-path-list[name='r1-out']", None),
@@ -300,30 +302,28 @@ def test_bgp_addpath_paths_limit_best_selected():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.7.7",
-                                    "address-family": {
-                                        "ipv4-unicast": {
-                                            "addpath": {
-                                                "send": "best-selected",
-                                                "best-selected-count": 3,
-                                            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.7.7",
+                                "address-family": {
+                                    "ipv4-unicast": {
+                                        "addpath": {
+                                            "send": "best-selected",
+                                            "best-selected-count": 3,
                                         }
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -342,32 +342,28 @@ def test_bgp_addpath_paths_limit_best_selected():
         [
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.7.7']/address-family/ipv4-unicast/addpath/best-selected-count",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.7.7']/address-family/ipv4-unicast/addpath/best-selected-count",
                 None,
             ),
             (
                 "merge",
-                "/frr-services:services",
+                vrf_xpath("default"),
                 {
-                    "frr-services:services": {
-                        "l3vpn": [
-                            {
-                                "name": "default",
-                                "frr-bgp:bgp": {
-                                    "neighbor": [
-                                        {
-                                            "address": "192.168.7.7",
-                                            "address-family": {
-                                                "ipv4-unicast": {
-                                                    "addpath": {"send": "all"}
-                                                }
-                                            },
-                                        }
-                                    ]
-                                },
-                            }
-                        ]
-                    }
+                    "frr-vrf:vrf": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "neighbor": [
+                                    {
+                                        "address": "192.168.7.7",
+                                        "address-family": {
+                                            "ipv4-unicast": {"addpath": {"send": "all"}}
+                                        },
+                                    }
+                                ]
+                            },
+                        }
+                    ]
                 },
             ),
         ],
@@ -420,31 +416,29 @@ def test_bgp_addpath_paths_limit_best_selected_filtered():
             ),
             (
                 "merge",
-                "/frr-services:services",
+                vrf_xpath("default"),
                 {
-                    "frr-services:services": {
-                        "l3vpn": [
-                            {
-                                "name": "default",
-                                "frr-bgp:bgp": {
-                                    "neighbor": [
-                                        {
-                                            "address": "192.168.1.1",
-                                            "address-family": {
-                                                "ipv4-unicast": {
-                                                    "addpath": {
-                                                        "send": "best-selected",
-                                                        "best-selected-count": 3,
-                                                    },
-                                                    "export-as-path-list": "r1-out",
-                                                }
-                                            },
-                                        }
-                                    ]
-                                },
-                            }
-                        ]
-                    }
+                    "frr-vrf:vrf": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "neighbor": [
+                                    {
+                                        "address": "192.168.1.1",
+                                        "address-family": {
+                                            "ipv4-unicast": {
+                                                "addpath": {
+                                                    "send": "best-selected",
+                                                    "best-selected-count": 3,
+                                                },
+                                                "export-as-path-list": "r1-out",
+                                            }
+                                        },
+                                    }
+                                ]
+                            },
+                        }
+                    ]
                 },
             ),
         ],
@@ -461,38 +455,34 @@ def test_bgp_addpath_paths_limit_best_selected_filtered():
         [
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast/export-as-path-list",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast/export-as-path-list",
                 None,
             ),
             ("delete", "/frr-bgp-policy:bgp-policy/as-path-list[name='r1-out']", None),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast/addpath/best-selected-count",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast/addpath/best-selected-count",
                 None,
             ),
             (
                 "merge",
-                "/frr-services:services",
+                vrf_xpath("default"),
                 {
-                    "frr-services:services": {
-                        "l3vpn": [
-                            {
-                                "name": "default",
-                                "frr-bgp:bgp": {
-                                    "neighbor": [
-                                        {
-                                            "address": "192.168.1.1",
-                                            "address-family": {
-                                                "ipv4-unicast": {
-                                                    "addpath": {"send": "all"}
-                                                }
-                                            },
-                                        }
-                                    ]
-                                },
-                            }
-                        ]
-                    }
+                    "frr-vrf:vrf": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "neighbor": [
+                                    {
+                                        "address": "192.168.1.1",
+                                        "address-family": {
+                                            "ipv4-unicast": {"addpath": {"send": "all"}}
+                                        },
+                                    }
+                                ]
+                            },
+                        }
+                    ]
                 },
             ),
         ],
@@ -522,36 +512,34 @@ def test_bgp_addpath_paths_limit_dynamic_capability():
             edit_ok(
                 r7,
                 "merge",
-                "/frr-services:services",
+                vrf_xpath("default"),
                 {
-                    "frr-services:services": {
-                        "l3vpn": [
-                            {
-                                "name": "default",
-                                "frr-bgp:bgp": {
-                                    "neighbor": [
-                                        {
-                                            "address": "192.168.7.2",
-                                            "address-family": {
-                                                "ipv4-unicast": {
-                                                    "addpath": {
-                                                        "receive-paths-limit": limit
-                                                    }
+                    "frr-vrf:vrf": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "neighbor": [
+                                    {
+                                        "address": "192.168.7.2",
+                                        "address-family": {
+                                            "ipv4-unicast": {
+                                                "addpath": {
+                                                    "receive-paths-limit": limit
                                                 }
-                                            },
-                                        }
-                                    ]
-                                },
-                            }
-                        ]
-                    }
+                                            }
+                                        },
+                                    }
+                                ]
+                            },
+                        }
+                    ]
                 },
             )
         else:
             edit_ok(
                 r7,
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
                 "/neighbor[address='192.168.7.2']/address-family/ipv4-unicast"
                 "/addpath/receive-paths-limit",
             )

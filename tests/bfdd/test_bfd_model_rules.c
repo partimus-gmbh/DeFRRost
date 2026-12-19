@@ -12,10 +12,10 @@
  *   patterns, mandatory nodes and the S-BFD mode choice) with libyang's
  *   text;
  * - the rules: a link-local address on a multi-hop session (both lists,
- *   address and source address), an S-BFD name used in two l3vpns and
+ *   address and source address), an S-BFD name used in two vrfs and
  *   reflector entries that overlap;
  * - the identity of sessions: of every two entries of a small set of
- *   every kind in two l3vpns, the tree with both is refused, or the keys
+ *   every kind in two vrfs, the tree with both is refused, or the keys
  *   bfdd makes for its entries (bfd_model_entry_key()) are not one session
  *   under bfdd's relation (bfd_key_same()).
  *
@@ -41,16 +41,12 @@
 
 static struct event_loop *master;
 
-/* the modules frr-bfd imports or sits beside, without rules of their own */
-static const struct frr_yang_module_info frr_services_plain = {
-	.name = "frr-services",
-	.ignore_cfg_cbs = true,
-	.nodes = { { .xpath = NULL } },
-};
-
+/* frr-bfd and the modules it imports or sits beside, as mgmtd loads them */
 static const struct frr_yang_module_info *const modules[] = {
-	&frr_interface_cli_info, &frr_vrf_cli_info, &frr_key_chain_nb_info,
-	&frr_services_plain,	 &frr_bfd_cli_info,
+	&frr_interface_cli_info,
+	&frr_vrf_cli_info,
+	&frr_key_chain_nb_info,
+	&frr_bfd_cli_info,
 };
 
 static int failed;
@@ -78,12 +74,12 @@ struct edit {
 #define KC	    "/frr-key-chain:key-chains/key-chain[name='KC']"
 #define PROF	    "/frr-bfd:bfd/profile[name='P1']"
 #define REFL	    "/frr-bfd:bfd/sbfd-reflector"
-#define L3(name)    "/frr-services:services/l3vpn[name='" name "']/frr-bfd:bfd"
-#define DEF	    L3("default")
+#define IN(name)     "/frr-vrf:vrf[name='" name "']/frr-bfd:bfd"
+#define DEF	     IN("default")
 #define SH_LL	    DEF "/single-hop[address='fe80::2'][interface='eth0']"
 #define SH_V4	    DEF "/single-hop[address='192.0.2.2'][interface='eth1']"
 #define MH	    DEF "/multi-hop[address='2001:db8:2::2'][source-address='2001:db8:1::1']"
-#define SBFD(l3, n) l3 "/sbfd[name='" n "']"
+#define SBFD(bfd, n) bfd "/sbfd[name='" n "']"
 #define INIT1	    SBFD(DEF, "init1")
 #define ECHO1	    SBFD(DEF, "echo1")
 #define MH1	    SBFD(DEF, "mh1")
@@ -519,7 +515,7 @@ static void multi_hop_cases(void)
 		};
 
 		refused("rules: a link-local address on a multi-hop session", base, e,
-			"l3vpn default: bfd multi-hop fe80::5 2001:db8:1::1: a multi-hop session takes no link-local address (fe80::5)");
+			"vrf default: bfd multi-hop fe80::5 2001:db8:1::1: a multi-hop session takes no link-local address (fe80::5)");
 	}
 	{
 		const struct edit e[] = {
@@ -528,7 +524,7 @@ static void multi_hop_cases(void)
 		};
 
 		refused("rules: a link-local source on a multi-hop session", base, e,
-			"l3vpn default: bfd multi-hop 2001:db8:2::3 fe80::1: a multi-hop session takes no link-local address (fe80::1)");
+			"vrf default: bfd multi-hop 2001:db8:2::3 fe80::1: a multi-hop session takes no link-local address (fe80::1)");
 	}
 	{
 		const struct edit e[] = { SET(MH1 "/multi-hop", "true"), END };
@@ -543,7 +539,7 @@ static void multi_hop_cases(void)
 		accepted("rules: a multi-hop S-BFD session of global addresses", base, e);
 		refused("rules: a link-local initiator address on a multi-hop S-BFD session", base,
 			ll,
-			"l3vpn default: bfd sbfd mh2: a multi-hop session takes no link-local address (fe80::9)");
+			"vrf default: bfd sbfd mh2: a multi-hop session takes no link-local address (fe80::9)");
 	}
 	{
 		const struct edit e[] = {
@@ -555,7 +551,7 @@ static void multi_hop_cases(void)
 		};
 
 		refused("rules: a link-local source on a multi-hop S-BFD session", base, e,
-			"l3vpn default: bfd sbfd mh3: a multi-hop session takes no link-local address (fe80::1)");
+			"vrf default: bfd sbfd mh3: a multi-hop session takes no link-local address (fe80::1)");
 	}
 	{
 		const struct edit e[] = {
@@ -568,7 +564,7 @@ static void multi_hop_cases(void)
 		};
 
 		refused("rules: a link-local source on a multi-hop S-BFD echo session", base, e,
-			"l3vpn default: bfd sbfd mh4: a multi-hop session takes no link-local address (fe80::1)");
+			"vrf default: bfd sbfd mh4: a multi-hop session takes no link-local address (fe80::1)");
 	}
 	{
 		const struct edit e[] = {
@@ -587,12 +583,12 @@ static void multi_hop_cases(void)
 	}
 	{
 		const struct edit e[] = {
-			MAKE(L3("RED") "/multi-hop[address='fe80::5'][source-address='fe80::1']"),
+			MAKE(IN("RED") "/multi-hop[address='fe80::5'][source-address='fe80::1']"),
 			END,
 		};
 
-		refused("rules: a link-local multi-hop session in another l3vpn", base, e,
-			"l3vpn RED: bfd multi-hop fe80::5 fe80::1: a multi-hop session takes no link-local address (fe80::5)");
+		refused("rules: a link-local multi-hop session in another vrf", base, e,
+			"vrf RED: bfd multi-hop fe80::5 fe80::1: a multi-hop session takes no link-local address (fe80::5)");
 	}
 	{
 		const struct edit e[] = {
@@ -601,7 +597,7 @@ static void multi_hop_cases(void)
 		};
 
 		refused("rules: an IPv4 link-local address on a multi-hop session", base, e,
-			"l3vpn default: bfd multi-hop 169.254.0.5 10.0.0.1: a multi-hop session takes no link-local address (169.254.0.5)");
+			"vrf default: bfd multi-hop 169.254.0.5 10.0.0.1: a multi-hop session takes no link-local address (169.254.0.5)");
 	}
 	{
 		const struct edit e[] = {
@@ -610,7 +606,7 @@ static void multi_hop_cases(void)
 		};
 
 		refused("rules: an IPv4 link-local source on a multi-hop session", base, e,
-			"l3vpn default: bfd multi-hop 10.0.0.5 169.254.255.1: a multi-hop session takes no link-local address (169.254.255.1)");
+			"vrf default: bfd multi-hop 10.0.0.5 169.254.255.1: a multi-hop session takes no link-local address (169.254.255.1)");
 	}
 	{
 		const struct edit e[] = {
@@ -634,7 +630,7 @@ static void multi_hop_cases(void)
 
 		refused("rules: an IPv4 link-local initiator address on a multi-hop S-BFD session",
 			base, e,
-			"l3vpn default: bfd sbfd mh5: a multi-hop session takes no link-local address (169.254.9.9)");
+			"vrf default: bfd sbfd mh5: a multi-hop session takes no link-local address (169.254.9.9)");
 	}
 }
 
@@ -642,24 +638,24 @@ static void sbfd_name_cases(void)
 {
 	{
 		const struct edit e[] = {
-			SET(SBFD(L3("RED"), "init1") "/source-address", "2001:db8:1::1"),
-			SET(SBFD(L3("RED"), "init1") "/initiator/address", "2001:db8:9::9"),
-			SET(SBFD(L3("RED"), "init1") "/initiator/remote-discriminator", "7"),
+			SET(SBFD(IN("RED"), "init1") "/source-address", "2001:db8:1::1"),
+			SET(SBFD(IN("RED"), "init1") "/initiator/address", "2001:db8:9::9"),
+			SET(SBFD(IN("RED"), "init1") "/initiator/remote-discriminator", "7"),
 			END,
 		};
 
-		refused("rules: one S-BFD name in two l3vpns", base, e,
-			"bfd sbfd init1: in l3vpn RED and in l3vpn default: an S-BFD session name is unique on the router");
+		refused("rules: one S-BFD name in two vrfs", base, e,
+			"bfd sbfd init1: in vrf RED and in vrf default: an S-BFD session name is unique on the router");
 	}
 	{
 		const struct edit e[] = {
-			SET(SBFD(L3("RED"), "init2") "/source-address", "2001:db8:1::1"),
-			SET(SBFD(L3("RED"), "init2") "/initiator/address", "2001:db8:9::9"),
-			SET(SBFD(L3("RED"), "init2") "/initiator/remote-discriminator", "7"),
+			SET(SBFD(IN("RED"), "init2") "/source-address", "2001:db8:1::1"),
+			SET(SBFD(IN("RED"), "init2") "/initiator/address", "2001:db8:9::9"),
+			SET(SBFD(IN("RED"), "init2") "/initiator/remote-discriminator", "7"),
 			END,
 		};
 
-		accepted("rules: two S-BFD names in two l3vpns", base, e);
+		accepted("rules: two S-BFD names in two vrfs", base, e);
 	}
 }
 
@@ -877,9 +873,9 @@ static struct walk_entry *walk_new(void)
 	return w;
 }
 
-/* One more edit of w: the path below the l3vpn's bfd, a value or NULL. */
+/* One more edit of w: the path below the vrf's bfd, a value or NULL. */
 PRINTFRR(4, 5)
-static void walk_edit(struct walk_entry *w, const char *l3vpn, const char *value, const char *fmt,
+static void walk_edit(struct walk_entry *w, const char *vrf, const char *value, const char *fmt,
 		      ...)
 {
 	char below[160];
@@ -889,8 +885,8 @@ static void walk_edit(struct walk_entry *w, const char *l3vpn, const char *value
 	va_start(ap, fmt);
 	vsnprintfrr(below, sizeof(below), fmt, ap);
 	va_end(ap);
-	snprintfrr(w->path[w->n], sizeof(w->path[w->n]),
-		   "/frr-services:services/l3vpn[name=%pSX]/frr-bfd:bfd/%s", l3vpn, below);
+	snprintfrr(w->path[w->n], sizeof(w->path[w->n]), "/frr-vrf:vrf[name=%pSX]/frr-bfd:bfd/%s",
+		   vrf, below);
 	w->edits[w->n].xpath = w->path[w->n];
 	if (value) {
 		strlcpy(w->value[w->n], value, sizeof(w->value[w->n]));
@@ -900,7 +896,7 @@ static void walk_edit(struct walk_entry *w, const char *l3vpn, const char *value
 }
 
 /*
- * The entries: in l3vpn default and red, single-hop to an IPv4, a global
+ * The entries: in vrf default and red, single-hop to an IPv4, a global
  * and a link-local IPv6 peer on two interfaces, without a source, with one
  * and with the unspecified one; multi-hop to an IPv4 and an IPv6 peer from
  * two sources and the unspecified one; S-BFD initiators and echo sessions
@@ -909,7 +905,7 @@ static void walk_edit(struct walk_entry *w, const char *l3vpn, const char *value
  */
 static void walk_entries_make(void)
 {
-	static const char *const l3vpns[] = { "default", "red" };
+	static const char *const vrfs[] = { "default", "red" };
 	static const char *const sh_peers[] = { "192.0.2.2", "2001:db8::2", "fe80::2" };
 	static const char *const sh_sources[2][3] = { { NULL, "192.0.2.1", "0.0.0.0" },
 						      { NULL, "2001:db8::1", "::" } };
@@ -922,8 +918,8 @@ static void walk_entries_make(void)
 	char mh_name[16];
 	size_t l, p, i, s, n;
 
-	for (l = 0; l < array_size(l3vpns); l++) {
-		const char *l3 = l3vpns[l];
+	for (l = 0; l < array_size(vrfs); l++) {
+		const char *vname = vrfs[l];
 
 		for (p = 0; p < array_size(sh_peers); p++)
 			for (i = 0; i < array_size(ifnames); i++)
@@ -931,45 +927,45 @@ static void walk_entries_make(void)
 					const char *src = sh_sources[p > 0][s];
 
 					w = walk_new();
-					walk_edit(w, l3, NULL,
+					walk_edit(w, vname, NULL,
 						  "single-hop[address=%pSX][interface=%pSX]",
 						  sh_peers[p], ifnames[i]);
 					if (src)
-						walk_edit(w, l3, src,
+						walk_edit(w, vname, src,
 							  "single-hop[address=%pSX][interface=%pSX]/source-address",
 							  sh_peers[p], ifnames[i]);
 				}
 		for (p = 0; p < array_size(mh_peers); p++)
 			for (s = 0; s < 3; s++) {
 				w = walk_new();
-				walk_edit(w, l3, NULL,
+				walk_edit(w, vname, NULL,
 					  "multi-hop[address=%pSX][source-address=%pSX]",
 					  mh_peers[p], mh_sources[p][s]);
 			}
 		for (n = 1; n <= 2; n++)
 			for (s = 0; s < array_size(sbfd_sources); s++) {
 				w = walk_new();
-				walk_edit(w, l3, sbfd_sources[s],
+				walk_edit(w, vname, sbfd_sources[s],
 					  "sbfd[name='i%zu']/source-address", n);
-				walk_edit(w, l3, "2001:db8:9::9",
+				walk_edit(w, vname, "2001:db8:9::9",
 					  "sbfd[name='i%zu']/initiator/address", n);
-				walk_edit(w, l3, "7",
+				walk_edit(w, vname, "7",
 					  "sbfd[name='i%zu']/initiator/remote-discriminator", n);
 				w = walk_new();
-				walk_edit(w, l3, sbfd_sources[s],
+				walk_edit(w, vname, sbfd_sources[s],
 					  "sbfd[name='e%zu']/source-address", n);
-				walk_edit(w, l3, NULL, "sbfd[name='e%zu']/echo", n);
-				walk_edit(w, l3, "2001:db8:1::1",
+				walk_edit(w, vname, NULL, "sbfd[name='e%zu']/echo", n);
+				walk_edit(w, vname, "2001:db8:1::1",
 					  "sbfd[name='e%zu']/srv6/source-address", n);
-				walk_edit(w, l3, "2001:db8:a::1", "sbfd[name='e%zu']/srv6/segment",
-					  n);
+				walk_edit(w, vname, "2001:db8:a::1",
+					  "sbfd[name='e%zu']/srv6/segment", n);
 			}
-		snprintfrr(mh_name, sizeof(mh_name), "m-%s", l3);
+		snprintfrr(mh_name, sizeof(mh_name), "m-%s", vname);
 		w = walk_new();
-		walk_edit(w, l3, "2001:db8:1::1", "sbfd[name=%pSX]/source-address", mh_name);
-		walk_edit(w, l3, "true", "sbfd[name=%pSX]/multi-hop", mh_name);
-		walk_edit(w, l3, "2001:db8:9::9", "sbfd[name=%pSX]/initiator/address", mh_name);
-		walk_edit(w, l3, "8", "sbfd[name=%pSX]/initiator/remote-discriminator", mh_name);
+		walk_edit(w, vname, "2001:db8:1::1", "sbfd[name=%pSX]/source-address", mh_name);
+		walk_edit(w, vname, "true", "sbfd[name=%pSX]/multi-hop", mh_name);
+		walk_edit(w, vname, "2001:db8:9::9", "sbfd[name=%pSX]/initiator/address", mh_name);
+		walk_edit(w, vname, "8", "sbfd[name=%pSX]/initiator/remote-discriminator", mh_name);
 	}
 }
 
@@ -1013,16 +1009,16 @@ static int walk_key_of(const struct lyd_node *e, void *arg)
 	return YANG_ITER_CONTINUE;
 }
 
-static int walk_l3vpn_keys(const struct lyd_node *l3vpn, void *arg)
+static int walk_vrf_keys(const struct lyd_node *vrf, void *arg)
 {
 	static const char *const lists[] = { "frr-bfd:bfd/single-hop", "frr-bfd:bfd/multi-hop",
 					     "frr-bfd:bfd/sbfd" };
 	struct walk_keys *k = arg;
 	size_t i;
 
-	k->vrf = vrf_of_l3vpn(l3vpn, NULL);
+	k->vrf = vrf_model_linux_vrf(vrf, NULL);
 	for (i = 0; i < array_size(lists); i++)
-		yang_dnode_iterate(walk_key_of, k, l3vpn, "%s", lists[i]);
+		yang_dnode_iterate(walk_key_of, k, vrf, "%s", lists[i]);
 	return YANG_ITER_CONTINUE;
 }
 
@@ -1043,8 +1039,7 @@ static void identity_walk(void)
 				continue;
 			}
 			accepted++;
-			yang_dnode_iterate(walk_l3vpn_keys, &k, config->dnode,
-					   "/frr-services:services/l3vpn");
+			yang_dnode_iterate(walk_vrf_keys, &k, config->dnode, "/frr-vrf:vrf");
 			for (i = 0; i < k.n; i++)
 				for (j = i + 1; j < k.n; j++) {
 					if (!bfd_key_same(&k.key[i], &k.key[j]))

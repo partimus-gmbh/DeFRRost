@@ -3,9 +3,9 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The route targets of an EVPN instance in the tree of frr-services, for a
-router with a model bgpd: the IP-VRF of a tenant (its domain entry) or a
-bridge domain (the domain entry of a vpls).
+The route targets of an EVPN instance, for a router with a model bgpd: the
+IP-VRF of a tenant (the domain entry of its vrf entry's l3vpn block) or a
+bridge domain (the domain entry of a services/vpls entry).
 
 RouteTargets holds the route-target container of one instance as the
 tree has it and commits every change as the whole container: the old one
@@ -19,6 +19,7 @@ import copy
 from lib.mgmt_edit import edits_ok
 
 SERVICES = "/frr-services:services"
+VRF = "/frr-vrf:vrf"
 
 # the keyword arguments of RouteTargets.commit() and the state they change
 _ARGS = {
@@ -51,14 +52,14 @@ def rt_entry(text):
 
 class RouteTargets:
     """The route targets of one EVPN instance of router: the IP-VRF of the
-    tenant l3vpn (vpls None) or the bridge domain vpls of it, in the domain
-    domain. evpn holds the leaves of the instance's evpn container that a
+    tenant vrf (vpls None) or the bridge domain vpls, in the domain domain.
+    vrf is not read for a bridge domain: its entry names its vrf already. evpn holds the leaves of the instance's evpn container that a
     merge must carry (the mandatory vni of a bridge domain). The instance
     starts without a route-target container, as frr.conf has it."""
 
-    def __init__(self, router, l3vpn, vpls=None, evpn=None, domain="dc"):
+    def __init__(self, router, vrf, vpls=None, evpn=None, domain="dc"):
         self.router = router
-        self.l3vpn = l3vpn
+        self.vrf = vrf
         self.vpls = vpls
         self.evpn = dict(evpn or {})
         self.domain = domain
@@ -68,9 +69,10 @@ class RouteTargets:
 
     def path(self):
         "The xpath of the instance's evpn container."
-        path = SERVICES + "/l3vpn[name='%s']" % self.l3vpn
         if self.vpls:
-            path += "/vpls[name='%s']" % self.vpls
+            path = SERVICES + "/vpls[name='%s']" % self.vpls
+        else:
+            path = VRF + "[name='%s']/frr-services:l3vpn" % self.vrf
         return path + "/domain[name='%s']/evpn" % self.domain
 
     def container(self):
@@ -103,12 +105,15 @@ class RouteTargets:
     def data(self, evpn):
         "The tree from the module's top down to the instance's evpn container evpn."
         entry = {"name": self.domain, "evpn": evpn}
-        l3vpn = {"name": self.l3vpn}
         if self.vpls:
-            l3vpn["vpls"] = [{"name": self.vpls, "domain": [entry]}]
-        else:
-            l3vpn["domain"] = [entry]
-        return {"frr-services:services": {"l3vpn": [l3vpn]}}
+            vpls = {"name": self.vpls, "domain": [entry]}
+            return {"frr-services:services": {"vpls": [vpls]}}
+        tenant = {"name": self.vrf, "frr-services:l3vpn": {"domain": [entry]}}
+        return {"frr-vrf:vrf": [tenant]}
+
+    def top(self):
+        "The xpath a merge of data() goes to: the bridge domain's services or the vrf entry."
+        return SERVICES if self.vpls else VRF + "[name='%s']" % self.vrf
 
     def commit(self, **change):
         """Change the state and commit the route-target container: one
@@ -123,5 +128,5 @@ class RouteTargets:
             self.state[key] = list(value) if key in ("import", "export") else value
         edits = [("remove", self.path() + "/route-target", None)]
         if self.container():
-            edits.append(("merge", SERVICES, self.data(self.evpn_data())))
+            edits.append(("merge", self.top(), self.data(self.evpn_data())))
         edits_ok(self.router, edits)

@@ -35,10 +35,10 @@ pytestmark = [pytest.mark.bfdd, pytest.mark.mgmtd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 BFD = "/configure bfd"
-L3 = '/configure services l3vpn "default" bfd'
-RED = '/configure services l3vpn "RED" bfd'
+L3 = '/configure vrf "default" bfd'
+RED = '/configure vrf "RED" bfd'
 TOP = "/frr-bfd:bfd"
-L3VPNS = "/frr-services:services/l3vpn"
+VRF = "/frr-vrf:vrf"
 KEY_CHAINS = "/frr-key-chain:key-chains"
 
 # Every kind of session, a profile that names a key chain, a reflector entry.
@@ -185,12 +185,12 @@ REFUSALS = [
     (
         "multi-hop-link-local",
         [L3 + " multi-hop fe80::5 2001:db8:1::1"],
-        "l3vpn default: bfd multi-hop fe80::5 2001:db8:1::1: %s (fe80::5)" % MH_LL,
+        "vrf default: bfd multi-hop fe80::5 2001:db8:1::1: %s (fe80::5)" % MH_LL,
     ),
     (
         "multi-hop-link-local-source",
         [L3 + " multi-hop 2001:db8:2::3 fe80::1"],
-        "l3vpn default: bfd multi-hop 2001:db8:2::3 fe80::1: %s (fe80::1)" % MH_LL,
+        "vrf default: bfd multi-hop 2001:db8:2::3 fe80::1: %s (fe80::1)" % MH_LL,
     ),
     (
         "sbfd-multi-hop-link-local",
@@ -200,7 +200,7 @@ REFUSALS = [
             L3 + ' sbfd "mh2" initiator address fe80::9',
             L3 + ' sbfd "mh2" initiator remote-discriminator 9',
         ],
-        "l3vpn default: bfd sbfd mh2: %s (fe80::9)" % MH_LL,
+        "vrf default: bfd sbfd mh2: %s (fe80::9)" % MH_LL,
     ),
     (
         "sbfd-multi-hop-link-local-source",
@@ -210,16 +210,16 @@ REFUSALS = [
             L3 + ' sbfd "mh3" initiator address 2001:db8:9::9',
             L3 + ' sbfd "mh3" initiator remote-discriminator 9',
         ],
-        "l3vpn default: bfd sbfd mh3: %s (fe80::1)" % MH_LL,
+        "vrf default: bfd sbfd mh3: %s (fe80::1)" % MH_LL,
     ),
     (
-        "sbfd-name-in-two-l3vpns",
+        "sbfd-name-in-two-vrfs",
         [
             RED + ' sbfd "init1" source-address 2001:db8:1::1',
             RED + ' sbfd "init1" initiator address 2001:db8:9::9',
             RED + ' sbfd "init1" initiator remote-discriminator 7',
         ],
-        "bfd sbfd init1: in l3vpn RED and in l3vpn default: "
+        "bfd sbfd init1: in vrf RED and in vrf default: "
         "an S-BFD session name is unique on the router",
     ),
     (
@@ -320,18 +320,18 @@ def want():
     return canon(TOP_JSON), canon(SESSIONS_JSON)
 
 
-def l3vpn_entries(node, name="running"):
-    "The l3vpn entries of a datastore."
-    return datastore(node, name, L3VPNS).get("frr-services:l3vpn", [])
+def vrf_entries(node, name="running"):
+    "The vrf entries of a datastore."
+    return datastore(node, name, VRF).get("frr-vrf:vrf", [])
 
 
 def bfd_config(node, name="running"):
-    "frr-bfd's configuration of a datastore: (top, sessions of l3vpn default)."
+    "frr-bfd's configuration of a datastore: (top, sessions of vrf default)."
     top = datastore(node, name, TOP)
     sessions = {}
-    for l3vpn in l3vpn_entries(node, name):
-        if l3vpn["name"] == "default":
-            sessions = l3vpn.get("frr-bfd:bfd", {})
+    for entry in vrf_entries(node, name):
+        if entry["name"] == "default":
+            sessions = entry.get("frr-bfd:bfd", {})
     return canon(top), canon(sessions)
 
 
@@ -343,12 +343,12 @@ def configure(node, lines):
 
 
 def clear(node):
-    "No frr-bfd configuration, no l3vpn."
+    "No frr-bfd configuration, no vrf entry."
     lines = []
     if datastore(node, "running", TOP).get("frr-bfd:bfd"):
         lines.append("delete " + BFD)
-    for l3vpn in l3vpn_entries(node):
-        lines.append('delete /configure services l3vpn "%s"' % l3vpn["name"])
+    for entry in vrf_entries(node):
+        lines.append('delete /configure vrf "%s"' % entry["name"])
     if lines:
         configure(node, lines)
     assert bfd_config(node) == ({}, {})

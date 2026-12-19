@@ -35,7 +35,13 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.common_config import shutdown_bringup_interface_in_kernel, step
-from lib.mgmt_edit import datastore, edit_refused, edits_ok
+from lib.mgmt_edit import (
+    datastore,
+    edit_refused,
+    edits_ok,
+    typed_on,
+    vrf_edits,
+)
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
@@ -43,8 +49,10 @@ pytestmark = [pytest.mark.bgpd]
 AS_INIT = 65001
 AS_NEW = 65003
 
-SERVICES = "/frr-services:services"
-L3VPN = SERVICES + "/l3vpn[name='{}']"
+VRF = "/frr-vrf:vrf"
+L3VPN = "/frr-vrf:vrf[name='{}']"
+# The default instance is the BGP of vrf default; the entry itself stays,
+# domain dc names it as its underlay-vrf.
 DEFAULT_BGP = L3VPN.format("default") + "/frr-bgp:bgp"
 VRF2_IMPORT = (
     L3VPN.format("vrf2")
@@ -52,7 +60,7 @@ VRF2_IMPORT = (
     + "/import-from-instance[instance='default']"
 )
 LEAK_NEEDS_DEFAULT = (
-    "VPN leaking goes through the VPN table of l3vpn default: write its BGP"
+    "VPN leaking goes through the VPN table of vrf default: write its BGP"
 )
 
 
@@ -104,17 +112,16 @@ def _evpn_not_served(router):
 
 
 def _running_instances(router):
-    """The instances of mgmtd's running configuration: {l3vpn name: AS} of
-    every l3vpn with BGP."""
+    """The instances of mgmtd's running configuration: {vrf name: AS} of
+    every vrf entry with BGP."""
     try:
-        out = datastore(router, "running", SERVICES)
+        out = datastore(router, "running", VRF)
     except ValueError:
         return None
-    services = out.get("frr-services:services", out.get("services", {}))
     return {
-        l3vpn["name"]: l3vpn["frr-bgp:bgp"].get("autonomous-system")
-        for l3vpn in services.get("l3vpn", [])
-        if "frr-bgp:bgp" in l3vpn
+        entry["name"]: entry["frr-bgp:bgp"].get("autonomous-system")
+        for entry in out.get("frr-vrf:vrf", [])
+        if "frr-bgp:bgp" in entry
     }
 
 
@@ -154,8 +161,8 @@ def _expect(func, *args):
     return res
 
 
-def _default_l3vpn(as_num):
-    "l3vpn default as the start configuration has it, with the AS as_num."
+def _default_entry(as_num):
+    "vrf default as the start configuration has it, with the AS as_num."
     return {
         "name": "default",
         "frr-bgp:bgp": {
@@ -179,8 +186,10 @@ def _default_l3vpn(as_num):
     }
 
 
-def _revive_edit(as_num):
-    "The default instance of as_num and vrf2's import from it, in one merge."
+def _revive_edit(router, as_num):
+    """The default instance of as_num and vrf2's import from it, in one
+    merge, typed joined to the types the entries have on router (vrf
+    default stays shared for domain dc)."""
     vrf2 = {
         "name": "vrf2",
         "frr-bgp:bgp": {
@@ -191,13 +200,13 @@ def _revive_edit(as_num):
             }
         },
     }
-    data = {"frr-services:services": {"l3vpn": [_default_l3vpn(as_num), vrf2]}}
-    return ("merge", SERVICES, data)
+    doc = {"frr-vrf:vrf": [_default_entry(as_num), vrf2]}
+    return vrf_edits("merge", typed_on(router, doc))
 
 
 def _end_and_revive(router, delete_as, revive_as, label):
     step("[{0}] AS {1} cannot end while vrf2 imports from it".format(label, delete_as))
-    edit_refused(router, "delete", DEFAULT_BGP, None, LEAK_NEEDS_DEFAULT, SERVICES)
+    edit_refused(router, "delete", DEFAULT_BGP, None, LEAK_NEEDS_DEFAULT, VRF)
     res = _expect(_instances, router, 2, delete_as)
     assert res is None, "[{0}] after the refusal: {1}".format(label, res)
 
@@ -206,7 +215,7 @@ def _end_and_revive(router, delete_as, revive_as, label):
         router,
         [
             ("delete", VRF2_IMPORT, None),
-            ("delete", L3VPN.format("default"), None),
+            ("delete", DEFAULT_BGP, None),
         ],
     )
     res = _expect(_instances, router, 1, None)
@@ -217,7 +226,7 @@ def _end_and_revive(router, delete_as, revive_as, label):
     step(
         "[{0}] the default comes back (AS {1}) with the import".format(label, revive_as)
     )
-    edits_ok(router, [_revive_edit(revive_as)])
+    edits_ok(router, _revive_edit(router, revive_as))
     res = _expect(_evpn_served_by_default, router)
     assert res is None, "[{0}] the default is not the EVPN instance: {1}".format(
         label, res
@@ -245,12 +254,12 @@ def test_bgp_default_end_evpn_import():
     _end_and_revive(r1, AS_NEW, AS_NEW, "P2 same-AS")
 
     # P3: vrf2 and the default in one commit
-    step("[P3] delete vrf2 and the default in one commit")
+    step("[P3] delete vrf2 and the default instance in one commit")
     edits_ok(
         r1,
         [
             ("delete", L3VPN.format("vrf2"), None),
-            ("delete", L3VPN.format("default"), None),
+            ("delete", DEFAULT_BGP, None),
         ],
     )
     res = _expect(_no_instances, r1)

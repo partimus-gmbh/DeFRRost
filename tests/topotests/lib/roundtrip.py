@@ -222,13 +222,36 @@ def _without_empty(value):
     return value, False
 
 
-def without_empty_blocks(tree):
+def without_empty_blocks(tree, keep=()):
     """tree without the list entries that hold their keys and nothing else,
     and without what holds nothing but such entries. A written file has no
     line for them. The key of an entry is taken as the fewest leading leaves
     that tell the entries of its list apart, so an entry is kept when that
-    is fewer leaves than it holds."""
-    return _without_empty(tree)[0]
+    is fewer leaves than it holds. The top-level members named in keep are
+    written as they are (the YANG section of the file) and stay whole."""
+    out = {}
+    for name, value in tree.items():
+        if name in keep:
+            out[name] = value
+            continue
+        kept, emptied = _without_empty(value)
+        if not emptied:
+            out[name] = kept
+    return out
+
+
+def section_members(text):
+    """The top-level member names of the YANG section of a written file,
+    an empty set when it has none or it is no JSON object."""
+    lines = text.splitlines(True)
+    for i, line in enumerate(lines):
+        if line.split()[:2] == ["yang-config", "json"]:
+            try:
+                doc = json.loads("".join(lines[i + 1 :]))
+            except ValueError:
+                return set()
+            return set(doc) if isinstance(doc, dict) else set()
+    return set()
 
 
 def schema_path(path):
@@ -483,9 +506,10 @@ def roundtrip_router(
             trimmed_after = _running(run, TRIMMED_CMD)[0]
             if trimmed_after is not None:
                 values_equal = not xpath_diff(trimmed_before, trimmed_after)
+                keep = section_members(out)
                 blocks_equal = not xpath_diff(
-                    without_empty_blocks(trimmed_before),
-                    without_empty_blocks(trimmed_after),
+                    without_empty_blocks(trimmed_before, keep),
+                    without_empty_blocks(trimmed_after, keep),
                 )
         return _record(
             name,

@@ -39,7 +39,10 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen, TopoRouter
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.bfdd, pytest.mark.ospfd]
 
@@ -47,7 +50,7 @@ ROUTES = 20000
 PEER = "10.0.12.2"
 OSPF_NBR = "10.254.0.2"
 BFD_DROP = "iptables {} INPUT -p udp --dport 3784 -j DROP"
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 
 def build_topo(tgen):
@@ -243,18 +246,14 @@ def _change_and_check(msg, group):
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [{"address": PEER, "group": group}]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"neighbor": [{"address": PEER, "group": group}]},
+                }
+            ]
         },
     )
 

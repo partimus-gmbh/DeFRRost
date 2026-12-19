@@ -52,11 +52,14 @@ from lib import topotest
 from lib.common_config import step
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-SERVICES = "/frr-services:services"
 
 VRF = "vrf-a"
 PREFIX = "192.0.2.10/32"
@@ -166,10 +169,7 @@ def _config(commands):
 def _set_network(present):
     "network PREFIX of vrf-a's IPv4 unicast, or no network PREFIX, as a commit."
     r1 = get_topogen().gears["r1"]
-    ipv4 = (
-        SERVICES
-        + "/l3vpn[name='{}']/frr-bgp:bgp/address-family/ipv4-unicast".format(VRF)
-    )
+    ipv4 = vrf_xpath(VRF, "/frr-bgp:bgp/address-family/ipv4-unicast")
     if not present:
         edit_ok(r1, "remove", ipv4 + "/network[prefix='{}']".format(PREFIX))
         return
@@ -177,8 +177,8 @@ def _set_network(present):
     edit_ok(
         r1,
         "merge",
-        SERVICES,
-        {"frr-services:services": {"l3vpn": [{"name": VRF, "frr-bgp:bgp": network}]}},
+        vrf_xpath(VRF),
+        {"frr-vrf:vrf": [{"name": VRF, "frr-bgp:bgp": network}]},
     )
 
 

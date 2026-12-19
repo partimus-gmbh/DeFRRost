@@ -14,13 +14,13 @@
  * bgp_peer_in_replay() records and does nothing. The VRF-to-VRF import
  * (vrf_import_from_vrf(), vrf_unimport_from_vrf()) runs for real here.
  *
- * The fixture, made by a commit: l3vpn default with BGP 65001 and the
+ * The fixture, made by a commit: vrf default with BGP 65001 and the
  * neighbors 192.0.2.2 (accept-own in IPv4 VPN) and 192.0.2.3, both
- * enabled in IPv4 VPN; the l3vpns RED, BLUE and GREEN with BGP, whose VRFs
+ * enabled in IPv4 VPN; the vrfs RED, BLUE and GREEN with BGP, whose VRFs
  * do not exist. A case that needs RED to import gives it a VRF ID for the
  * commit under test. The route-map RM1 permit 10 is part of the tree,
  * made by the route-maps' northbound. Every commit writes the whole tree: the leak policy of each
- * l3vpn's IPv4 unicast as the case last set it.
+ * vrf's IPv4 unicast as the case last set it.
  *
  * Each case says what is due independently of the code: the calls in
  * their order, or none, and the values after the commit.
@@ -255,8 +255,8 @@ static bool rts_are(const struct ecommunity *list, const char *const *values, si
  * The tree. The leak policy of IPv4 unicast of RED, BLUE and GREEN: the
  * members of their vpn-leaking container ("" none), set by a case before
  * it commits. RED is in the tree while red_made, GREEN while green_made,
- * l3vpn default has its BGP while default_made, retain is
- * retain-all-vpn-routes of IPv4 VPN of l3vpn default.
+ * vrf default has its BGP while default_made, retain is
+ * retain-all-vpn-routes of IPv4 VPN of vrf default.
  */
 #define RD(n)                                                                                      \
 	"\"export-route-distinguisher\":{\"as2\":{\"administrator\":65001,\"assigned-number\":" #n \
@@ -284,7 +284,7 @@ static bool retain = true;
 static void l3vpn_text(char *to, size_t size, int inst)
 {
 	snprintfrr(to, size,
-		   ",{\"name\":\"%s\",\"vrf\":\"%s\",\"frr-bgp:bgp\":{\"autonomous-system\":65001"
+		   ",{\"name\":\"%s\",\"type\":\"tenant\",\"linux-vrf\":\"%s\",\"frr-bgp:bgp\":{\"autonomous-system\":65001"
 		   "%s%s%s}}",
 		   names[inst], names[inst],
 		   leak[inst][0] ? ",\"address-family\":{\"ipv4-unicast\":{\"vpn-leaking\":{" : "",
@@ -309,7 +309,7 @@ static const char *tree_text(void)
 		   retain ? ""
 			  : ",\"address-family\":{\"ipv4-vpn\":{\"retain-all-vpn-routes\":false}}");
 	snprintfrr(text, sizeof(text),
-		   "{\"frr-route-map:lib\":{\"route-map\":[{\"name\":\"RM1\",\"entry\":[{\"sequence\":10,\"action\":\"permit\"}]}]},\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\"%s}%s%s%s]}}",
+		   "{\"frr-route-map:lib\":{\"route-map\":[{\"name\":\"RM1\",\"entry\":[{\"sequence\":10,\"action\":\"permit\"}]}]},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\"%s}%s%s%s]}",
 		   default_made ? base : "", red_made ? inst[L_RED] : "", inst[L_BLUE],
 		   green_made ? inst[L_GREEN] : "");
 	return text;
@@ -713,7 +713,7 @@ static void fixture_find(void)
  * event. A new RED takes a state (the history: what it leaves behind is
  * what a later state may outlive), then another (the start), then an
  * event: a commit of each state, a commit the rules refuse (RED imports
- * from BLUE and from the VPN at once), or the end of l3vpn default's BGP
+ * from BLUE and from the VPN at once), or the end of vrf default's BGP
  * in a commit that ends every tenant's leaking with it. BLUE, the source,
  * has its RD and the export route target 65001:2 throughout.
  *

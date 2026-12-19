@@ -73,7 +73,7 @@ def skip_on_failure(tgen):
 
 def session_path(router):
     peer, ifname = PEER[router.name]
-    return '/configure services l3vpn "default" bfd single-hop %s "%s"' % (
+    return '/configure vrf "default" bfd single-hop %s "%s"' % (
         peer,
         ifname,
     )

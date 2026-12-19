@@ -4,7 +4,7 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-Static EVPN IP prefix routes (RT-5) of l3vpn default: the rd lists of
+Static EVPN IP prefix routes (RT-5) of vrf default: the rd lists of
 address-family/l2vpn-evpn/network. r1 originates them, r3 receives them
 in L2VPN EVPN over its IPv4 session, r2 over its IPv6 session.
 
@@ -30,7 +30,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from af_lib import BGP, MODULE, established
+from af_lib import BGP, MODULE, bgp_edit, established
 from lib.mgmt_edit import edit_ok, edits_ok
 from lists_lib import R2_V6, R3, start, up, vtysh_json
 from scalars_lib import commit, family, remove, restart_bgpd, wait_for
@@ -171,10 +171,10 @@ def test_the_sessions_come_up(tgen):
     up(tgen, NAMES)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
     evpn = {"address-family": {"l2vpn-evpn": {"admin-state": "enable"}}}
-    edit_ok(r3, "merge", BGP, {MODULE: {"neighbor": [dict(address=R1, **evpn)]}})
-    edit_ok(r2, "merge", BGP, {MODULE: {"neighbor": [dict(address=R1_V6, **evpn)]}})
+    edits_ok(r3, [bgp_edit(r3, {"neighbor": [dict(address=R1, **evpn)]})])
+    edits_ok(r2, [bgp_edit(r2, {"neighbor": [dict(address=R1_V6, **evpn)]})])
     peers = [dict(address=R3, **evpn), dict(address=R2_V6, **evpn)]
-    edit_ok(r1, "merge", BGP, {MODULE: {"neighbor": peers}})
+    edits_ok(r1, [bgp_edit(r1, {"neighbor": peers})])
     wait_for(established(r3, R1), "r3 never reached r1 with EVPN")
     wait_for(established(r2, R1_V6), "r2 never reached r1 with EVPN")
 
@@ -202,7 +202,7 @@ def test_an_entry_and_each_leaf_changed(tgen):
         r1,
         [
             ("remove", BGP + "/address-family/" + PATH_A + "/gateway-ip", None),
-            ("merge", BGP, {MODULE: family("l2vpn-evpn", entry_a(esi=ESI))}),
+            bgp_edit(r1, family("l2vpn-evpn", entry_a(esi=ESI))),
         ],
     )
     wait_for(r3_route_is(r3, RD_A, KEY_A, want(20, None, MAC2)), "no gateway at r3")

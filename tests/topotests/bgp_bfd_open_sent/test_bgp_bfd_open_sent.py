@@ -21,7 +21,10 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.common_config import step
 from lib.topogen import Topogen, TopoRouter, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd]
 
@@ -99,39 +102,35 @@ def test_bfd_down_does_not_reset_open_sent():
         edit_ok(
             r2,
             "merge",
-            "/frr-services:services",
+            vrf_xpath("default"),
             {
-                "frr-services:services": {
-                    "l3vpn": [
-                        {
-                            "name": "default",
-                            "frr-bgp:bgp": {
-                                "neighbor": [
-                                    {"address": "192.0.2.1", "admin-state": "enable"}
-                                ]
-                            },
-                        }
-                    ]
-                }
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.0.2.1", "admin-state": "enable"}
+                            ]
+                        },
+                    }
+                ]
             },
         )
         edit_ok(
             r1,
             "merge",
-            "/frr-services:services",
+            vrf_xpath("default"),
             {
-                "frr-services:services": {
-                    "l3vpn": [
-                        {
-                            "name": "default",
-                            "frr-bgp:bgp": {
-                                "neighbor": [
-                                    {"address": "192.0.2.2", "admin-state": "enable"}
-                                ]
-                            },
-                        }
-                    ]
-                }
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.0.2.2", "admin-state": "enable"}
+                            ]
+                        },
+                    }
+                ]
             },
         )
 

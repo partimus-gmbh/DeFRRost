@@ -294,7 +294,7 @@ def check_show_mpls_table_entry_label_not_found(router, inlabel):
 
 def check_show_bgp_vpn_ok(router, vpnv4_entries):
     """
-    Check on router that BGP l3vpn entries are present
+    Check on router that BGP vrf entries are present
     Check there is an MPLS entry bound to that BGP L3VPN entry
     Extract the Label value and check on the distributed router the BGP L3VPN entry
     If check fail, an assert is triggered.

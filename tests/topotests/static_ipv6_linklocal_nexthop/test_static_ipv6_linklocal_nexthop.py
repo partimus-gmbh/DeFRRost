@@ -50,15 +50,13 @@ sys.path.append(os.path.join(CWD, "../"))
 
 from lib import static_model
 from lib import topotest
-from lib.mgmt_edit import edit_refused
+from lib.mgmt_edit import VRF, edit_refused, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import step
 
 LL_ERR = "A link-local gateway needs its interface: gateway-on-interface."
 STATIC_PREFIX = "2001:db8:5c1::/48"
-SERVICES_MODULE = "frr-services:services"
-SERVICES = "/" + SERVICES_MODULE
 SHARP_PREFIX = "2001:db8:5c2::/128"
 
 
@@ -160,16 +158,14 @@ def test_static_ll_nexthop_without_interface_rejected():
     edit_refused(
         r1,
         "merge",
-        SERVICES,
+        vrf_xpath("default"),
         {
-            SERVICES_MODULE: {
-                "l3vpn": [
-                    {"name": "default", "frr-static:static-routes": {"route": [route]}}
-                ]
-            }
+            "frr-vrf:vrf": [
+                {"name": "default", "frr-static:static-routes": {"route": [route]}}
+            ]
         },
         LL_ERR,
-        SERVICES,
+        VRF,
     )
 
     step("Verify the route is not in the RIB")

@@ -64,7 +64,12 @@ from lib.common_config import (
 )
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import datastore, edits_ok
+from lib.mgmt_edit import (
+    datastore,
+    edits_ok,
+    vrf_edits,
+    vrf_xpath,
+)
 
 #####################################################
 ##
@@ -1561,8 +1566,8 @@ MOVE_PEER_LEAF = "torm22"
 MOVE_ACCESS_PORT = "shport0"  # dummy access port: a MAC behind it has no ESI
 MOVE_ES_PORT = "hostbond1"  # ES bond of hostd21 on both remote leaves
 MOVE_ROUTE_MAP = "MAC_MOVE_HOLD_EAD"
-SERVICES = "/frr-services:services"
-DEFAULT_BGP = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
+VRF = "/frr-vrf:vrf"
+DEFAULT_BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # ES peers keep a synced MAC for the hold time after the active leaf drops it;
 # the default (1080s) is far longer than the test cleanup may wait.
 MOVE_MAC_HOLDTIME = 10
@@ -1638,15 +1643,14 @@ def move_fdb_dump(router, esi, mac, log_mark):
 
 
 def evpn_neighbors(router, peers):
-    """The keys of router's neighbors of l3vpn default in mgmtd's running
+    """The keys of router's neighbors of vrf default in mgmtd's running
     configuration that are peers (addresses as bgpd shows them)."""
-    tree = datastore(router, "running", SERVICES)
-    l3vpns = tree.get("frr-services:services", {}).get("l3vpn", [])
+    tree = datastore(router, "running", vrf_xpath("default"))
     entries = [
         entry
-        for l3vpn in l3vpns
-        if l3vpn.get("name") == "default"
-        for entry in l3vpn.get("frr-bgp:bgp", {}).get("neighbor", [])
+        for vrf in tree.get("frr-vrf:vrf", [])
+        if vrf.get("name") == "default"
+        for entry in vrf.get("frr-bgp:bgp", {}).get("neighbor", [])
     ]
     wanted = {ip_address(peer) for peer in peers}
     return [
@@ -1712,8 +1716,8 @@ def move_hold_ead(router, hold):
             }
             for address in addresses
         ]
-        l3vpn = {"name": "default", "frr-bgp:bgp": {"neighbor": neighbors}}
-        edits.append(("merge", SERVICES, {"frr-services:services": {"l3vpn": [l3vpn]}}))
+        entry = {"name": "default", "frr-bgp:bgp": {"neighbor": neighbors}}
+        edits.append(("merge", vrf_xpath("default"), {"frr-vrf:vrf": [entry]}))
     else:
         # the bindings go with the map: a bound map is not deleted alone
         edits = [("remove", xpath, None) for xpath in binding]

@@ -59,9 +59,10 @@ struct bfd_state_counters {
 /* What the session is and holds now. Texts are NULL where it has none. */
 struct bfd_state_facts {
 	enum bfd_kind kind;
+	/* the Linux VRF */
 	const char *vrf;
-	/* the l3vpn whose VRF is the session's */
-	const char *l3vpn;
+	/* the entry of /frr-vrf:vrf whose Linux VRF is the session's */
+	const char *vrf_entry;
 	const char *peer;
 	/* the local address of the session's key, NULL for none */
 	const char *local;
@@ -152,7 +153,7 @@ struct bfd_state_entry {
 	enum bfd_kind kind;
 	bool multi_hop;
 	const char *vrf;
-	const char *l3vpn;
+	const char *vrf_entry;
 	const char *peer;
 	const char *local;
 	const char *ifname;

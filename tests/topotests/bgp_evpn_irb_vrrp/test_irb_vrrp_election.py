@@ -89,9 +89,14 @@ from vrrp_common import (
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-L3VPN = ROOT + "/l3vpn"
-# what vrrpd takes of frr-services
-VRRPD_PATHS = {L3VPN + "/vrf", L3VPN + "/vpls/irb"}
+VRF = "/frr-vrf:vrf"
+# what vrrpd takes of frr-services and of the vrf list
+VRRPD_PATHS = {
+    VRF + "/type",
+    VRF + "/linux-vrf",
+    ROOT + "/vpls/vrf",
+    ROOT + "/vpls/irb",
+}
 
 # a classic virtual router of vrrpd next to the set, on the SVI of VNI 200
 CLASSIC_VRID = 5
@@ -142,10 +147,9 @@ def vrrpd_services(node):
 def vrrpd_sets(node):
     "{(vpls name, set name): set} of the anycast sets vrrpd holds."
     sets = {}
-    for l3vpn in vrrpd_services(node).get("l3vpn", []):
-        for v in l3vpn.get("vpls", []):
-            for a in v.get("irb", {}).get("anycast", []):
-                sets[(v["name"], a["name"])] = a
+    for v in vrrpd_services(node).get("vpls", []):
+        for a in v.get("irb", {}).get("anycast", []):
+            sets[(v["name"], a["name"])] = a
     return sets
 
 
@@ -193,12 +197,12 @@ def classic_lines(node):
 
 
 def check_backend(node):
-    "mgmtd has vrrpd as a backend of its frr-services paths."
+    "mgmtd has vrrpd as a backend of its frr-services and vrf list paths."
     subs = config_subscribers(node)
     have = {x for x, names in subs.items() if "vrrpd" in names}
-    services = {x for x in have if x.startswith(ROOT)}
+    services = {x for x in have if x.startswith(ROOT) or x.startswith(VRF)}
     if services != VRRPD_PATHS:
-        return "%s: vrrpd subscribes %s of frr-services, expected %s" % (
+        return "%s: vrrpd subscribes %s, expected %s" % (
             node.name,
             sorted(services),
             sorted(VRRPD_PATHS),
@@ -224,7 +228,7 @@ def test_evpn_convergence():
 
 def test_vrrpd_subscribes_the_irbs():
     """vrrpd is a backend of mgmtd for the IRBs and the vrf leaf of the
-    l3vpn entries, and for no other path of frr-services."""
+    vrf entries, and for no other path of frr-services."""
     tgen = _tgen()
     for gw in GATEWAYS:
         expect(check_backend, tgen.gears[gw])
@@ -240,15 +244,18 @@ def test_config():
 
 
 def test_vrrpd_holds_only_the_irbs():
-    """Of frr-services vrrpd holds the l3vpn entries with their vrf and
-    the bridge domains with their IRBs, nothing else."""
+    """vrrpd holds the vrf entries with their type and Linux VRF, and the
+    bridge domains with their tenant and IRBs, nothing else."""
     tgen = _tgen()
-    svc = vrrpd_services(tgen.gears["gw1"])
-    assert set(svc) == {"l3vpn"}, svc
-    for l3vpn in svc["l3vpn"]:
-        assert set(l3vpn) <= {"name", "vrf", "vpls"}, l3vpn
-        for v in l3vpn.get("vpls", []):
-            assert set(v) <= {"name", "irb"}, v
+    out = tgen.gears["gw1"].vtysh_cmd(
+        "show configuration running json vrrpd", isjson=True
+    )
+    for entry in out.get("frr-vrf:vrf", []):
+        assert set(entry) <= {"name", "type", "linux-vrf"}, entry
+    svc = out.get(MODULE, {})
+    assert set(svc) == {"vpls"}, svc
+    for v in svc["vpls"]:
+        assert set(v) <= {"name", "vrf", "irb"}, v
 
 
 RELOAD = "/usr/lib/frr/frr-reload.py"
@@ -271,22 +278,21 @@ def running_file(node, change):
 def set_priority(data, priority):
     "Every vrrp set of the section data gets priority."
     changed = False
-    for l3vpn in data[MODULE].get("l3vpn", []):
-        for v in l3vpn.get("vpls", []):
-            for s in v.get("irb", {}).get("anycast", []):
-                if "vrrp" in s:
-                    s["vrrp"]["priority"] = priority
-                    changed = True
+    for v in data[MODULE].get("vpls", []):
+        for s in v.get("irb", {}).get("anycast", []):
+            if "vrrp" in s:
+                s["vrrp"]["priority"] = priority
+                changed = True
     assert changed, "no vrrp set in %s" % data
 
 
 def set_router_id(data, router_id):
-    "The BGP of the l3vpn default gets router_id."
-    for l3vpn in data[MODULE].get("l3vpn", []):
-        if l3vpn["name"] == "default":
-            l3vpn["frr-bgp:bgp"]["router-id"] = router_id
+    "The BGP of the vrf entry default gets router_id."
+    for entry in data["frr-vrf:vrf"]:
+        if entry["name"] == "default":
+            entry["frr-bgp:bgp"]["router-id"] = router_id
             return
-    assert False, "no l3vpn default in %s" % data
+    assert False, "no vrf default in %s" % data
 
 
 def test_reload_of_vrrpd_names_its_sets():
@@ -535,7 +541,7 @@ def zebra_log(node):
     return node.cmd_raises("cat %s/zebra.log" % node.gearlogdir)
 
 
-HELD = "held by the vrrp set l3vpn T10 vpls %s anycast gw" % bd(VNI)
+HELD = "held by the vrrp set vpls %s vrf T10 anycast gw" % bd(VNI)
 INACTIVE = (
     "the vrrp set that held the VRID is gone, the group starts when it is applied again"
 )

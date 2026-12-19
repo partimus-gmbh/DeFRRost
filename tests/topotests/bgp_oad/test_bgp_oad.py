@@ -39,7 +39,10 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edits_ok
+from lib.mgmt_edit import (
+    edits_ok,
+    vrf_xpath,
+)
 
 
 def setup_module(mod):
@@ -214,25 +217,21 @@ def test_bgp_oad():
         [
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/group[name='PG']/aigp",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/group[name='PG']/aigp",
                 None,
             ),
             (
                 "merge",
-                "/frr-services:services",
+                vrf_xpath("default"),
                 {
-                    "frr-services:services": {
-                        "l3vpn": [
-                            {
-                                "name": "default",
-                                "frr-bgp:bgp": {
-                                    "neighbor": [
-                                        {"address": "192.168.2.3", "aigp": True}
-                                    ]
-                                },
-                            }
-                        ]
-                    }
+                    "frr-vrf:vrf": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "neighbor": [{"address": "192.168.2.3", "aigp": True}]
+                            },
+                        }
+                    ]
                 },
             ),
         ],

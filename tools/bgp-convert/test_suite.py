@@ -60,9 +60,7 @@ def test_a_per_daemon_suite_moves_bgp_into_zebra_conf(tmp_path):
     assert sres.outputs["r1/bgpd.conf"] == "debug bgp updates\n"
     zebra = sres.outputs["r1/zebra.conf"]
     assert zebra.startswith("interface r1-eth0\n ip address 10.0.0.1/24\n!\n")
-    assert json.loads(zebra.split("\nyang-config json\n")[1])["frr-services:services"][
-        "l3vpn"
-    ] == [
+    assert json.loads(zebra.split("\nyang-config json\n")[1])["frr-vrf:vrf"] == [
         {
             "name": "default",
             "frr-bgp:bgp": {
@@ -410,11 +408,11 @@ def test_a_load_of_an_emptied_file_after_its_instance_goes_is_an_edit(tmp_path):
     assert "vtysh -f" not in program
     assert program.endswith(
         '    edit_ok(tgen.gears["r1"], "delete", '
-        "\"/frr-services:services/l3vpn[name='default']/frr-bgp:bgp\")\n"
-        '    edit_ok(tgen.gears["r1"], "merge", "/frr-services:services", '
-        '{"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": '
+        "\"/frr-vrf:vrf[name='default']/frr-bgp:bgp\")\n"
+        '    edit_ok(tgen.gears["r1"], "merge", "/frr-vrf:vrf", '
+        '{"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": '
         '{"autonomous-system": 1, "neighbor": [{"address": "10.0.0.2", '
-        '"remote-as": 2}]}}]}})\n'
+        '"remote-as": 2}]}}]})\n'
     )
 
 
@@ -690,7 +688,7 @@ def test_a_router_without_bgp_in_a_converted_suite_loses_its_policy(tmp_path):
 
 
 def test_policy_joins_a_section_the_file_has_already(tmp_path):
-    services = {"frr-services:services": {"l3vpn": [{"name": "default"}]}}
+    services = {"frr-vrf:vrf": [{"name": "default"}]}
     sres = _tree(
         tmp_path,
         {
@@ -705,7 +703,7 @@ def test_policy_joins_a_section_the_file_has_already(tmp_path):
         "!\n! BGP is the tree below (bgpd --model).\n!"
     )
     doc = _doc(text)
-    assert doc["frr-services:services"] == services["frr-services:services"]
+    assert doc["frr-vrf:vrf"] == services["frr-vrf:vrf"]
     assert doc["frr-filter:lib"]["access-list"][0]["name"] == "A"
 
 
@@ -854,7 +852,7 @@ def test_a_model_suite_moves_the_lists_of_bgp_into_its_section(tmp_path):
     text = out["r1/frr.conf"]
     assert "community-list" not in text.split("yang-config json")[0]
     doc = _doc(text)
-    assert "frr-services:services" in doc
+    assert "frr-vrf:vrf" in doc
     lists = doc["frr-bgp-policy:bgp-policy"]["community-list"]
     assert [c["name"] for c in lists] == ["C"]
     new = out["test_s.py"]
@@ -1017,7 +1015,7 @@ def test_the_rd_written_on_an_import_source_is_a_note_of_the_suite(tmp_path):
     sres = _suite(tmp_path, {"r1/frr.conf": text}, "    pass\n")
     assert sres.ok, sres.refusals
     assert sres.notes == [
-        "r1/frr.conf: RD 1:1 written on l3vpn b (ipv4-unicast), which another"
+        "r1/frr.conf: RD 1:1 written on vrf b (ipv4-unicast), which another"
         " instance imports"
     ]
 
@@ -1163,7 +1161,7 @@ def test_a_map_of_the_section_defined_again_in_text_differently_is_refused(
 def test_a_section_with_more_than_policy_is_refused_beside_bgp_text(tmp_path):
     import conffile
 
-    services = {"frr-services:services": {"l3vpn": [{"name": "default"}]}}
+    services = {"frr-vrf:vrf": [{"name": "default"}]}
     text = conffile.with_section(
         "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n", services
     )
@@ -1256,7 +1254,7 @@ def test_the_frr_lines_of_daemon_files_go_into_the_section_of_zebra_conf(tmp_pat
     head, doc = suite.conffile.split_section(sres.outputs["r1/zebra.conf"])
     assert head.startswith("interface r1-eth0\n") and "frr " not in head, head
     assert doc["frr-defaults:defaults"] == DATACENTER
-    assert "frr-services:services" in doc
+    assert "frr-vrf:vrf" in doc
 
 
 def test_a_profile_in_one_daemon_file_is_refused(tmp_path):

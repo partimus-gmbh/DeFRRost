@@ -65,9 +65,10 @@ sys.path.append(CWD)
 from lib import evpn_wire as wire
 from lib.topogen import get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import datastore, edit_ok, edits_ok
+from lib.mgmt_edit import VRF, datastore, edit_ok, edits_ok, vrf_edits
 
 from irb_edge_common import (
+    T10,
     HOSTS,
     LEAF_LO,
     MODULE,
@@ -304,22 +305,24 @@ def check_state(router_flag=None, unique=None, anycast=None):
 #
 
 
-T10 = ROOT + "/l3vpn[name='T10']"
 T10_BGP = T10 + "/frr-bgp:bgp"
 # the IP-VRF of t10 in domain dc
-TENANT = T10 + "/domain[name='dc']/evpn"
+TENANT = T10 + "/frr-services:l3vpn/domain[name='dc']/evpn"
 RD100 = VPLS.format(bd(100)) + "/domain[name='dc']/evpn"
 
 
-def tenant(values, leaves=LEAVES, l3vpn="T10"):
+def tenant(values, leaves=LEAVES, vrf="T10"):
     """Set the leaves of values ({path: value}, path relative to the IP-VRF
-    of l3vpn in domain dc) on each of leaves in one commit, a value None
+    of the vrf entry vrf in domain dc) on each of leaves in one commit, a value None
     removes that leaf."""
     edits = []
     node = {}
     for path, value in values.items():
         if value is None:
-            xpath = ROOT + "/l3vpn[name='%s']/domain[name='dc']/evpn/%s" % (l3vpn, path)
+            xpath = VRF + "[name='%s']/frr-services:l3vpn/domain[name='dc']/evpn/%s" % (
+                vrf,
+                path,
+            )
             edits.append(("remove", xpath, None))
             continue
         here = node
@@ -328,8 +331,9 @@ def tenant(values, leaves=LEAVES, l3vpn="T10"):
             here = here.setdefault(part, {})
         here[parts[-1]] = value
     if node:
-        entry = {"name": l3vpn, "domain": [{"name": "dc", "evpn": node}]}
-        edits.append(("merge", ROOT, {MODULE: {"l3vpn": [entry]}}))
+        block = {"domain": [{"name": "dc", "evpn": node}]}
+        entry = {"name": vrf, "frr-services:l3vpn": block}
+        edits.extend(vrf_edits("merge", {"frr-vrf:vrf": [entry]}))
     for leaf in leaves:
         edits_ok(get_topogen().gears[leaf], edits)
 
@@ -368,7 +372,7 @@ def networks(add, remove, route_map=None, leaves=LEAVES):
                 net["route-map"] = route_map
             families.setdefault(af_of(p), {"network": []})["network"].append(net)
         entry = {"name": "T10", "frr-bgp:bgp": {"address-family": families}}
-        edits.append(("merge", ROOT, {MODULE: {"l3vpn": [entry]}}))
+        edits.extend(vrf_edits("merge", {"frr-vrf:vrf": [entry]}))
     if not edits:
         return
     for leaf in leaves:
@@ -385,17 +389,6 @@ def advertise_subnet(leaf, on):
         edit_ok(gear, "remove", RD100 + "/advertise-subnet-prefix-route")
 
 
-def keep_tenant(leaf, data):
-    """data with what of leaf's running configuration of T10 is no bridge
-    domain: the IP-VRF and the BGP instance."""
-    run = datastore(leaf, "running", ROOT).get(MODULE, {})
-    have = next((e for e in run.get("l3vpn", []) if e["name"] == "T10"), {})
-    entry = next(e for e in data[MODULE]["l3vpn"] if e["name"] == "T10")
-    for key, value in have.items():
-        entry.setdefault(key, value)
-    return data
-
-
 def apply(router_flag=None, unique=None, anycast=None):
     """The IRB sets of both bridge domains on both leaves, one commit each,
     t10's IP-VRF and BGP instance as they are."""
@@ -406,11 +399,11 @@ def apply(router_flag=None, unique=None, anycast=None):
             vpls(100, irb100(leaf, router_flag, unique, anycast)),
             vpls(200, irb200(router_flag, anycast)),
         )
-        edit_ok(gear, "replace", ROOT, keep_tenant(gear, keep_bgp(gear, data)))
+        edit_ok(gear, "replace", ROOT, keep_bgp(gear, data))
 
 
 def set_router_id(leaf, rid):
-    "The router ID of leaf's l3vpn default."
+    "The router ID of leaf's vrf default."
     bgp_merge(get_topogen().gears[leaf], {"router-id": rid})
 
 
@@ -1101,10 +1094,10 @@ DEFAULTS = ("0.0.0.0/0", "::/0")
 MARKER = "10.0.100.0/24"
 
 
-def default_originate(leaf, l3vpn, value):
-    "originate-default-route of ipv4 and ipv6 of l3vpn's IP-VRF on leaf."
+def default_originate(leaf, vrf, value):
+    "originate-default-route of ipv4 and ipv6 of the IP-VRF of vrf on leaf."
     path = "ip-prefix-routes/%s/originate-default-route"
-    tenant({path % f: value for f in ("ipv4", "ipv6")}, (leaf,), l3vpn)
+    tenant({path % f: value for f in ("ipv4", "ipv6")}, (leaf,), vrf)
 
 
 def check_defaults_kept(leaf, since, rd):
@@ -1161,11 +1154,12 @@ def test_default_routes_of_a_vrf_without_l3vni():
     leaf1.cmd_raises("ip link set t11 up")
     t11 = {
         "name": "T11",
-        "vrf": "t11",
-        "domain": [{"name": "dc", "evpn": {"l3vni": 4011}}],
+        "type": "tenant",
+        "linux-vrf": "t11",
         "frr-bgp:bgp": {"autonomous-system": ASN},
+        "frr-services:l3vpn": {"domain": [{"name": "dc", "evpn": {"l3vni": 4011}}]},
     }
-    edit_ok(leaf1, "merge", ROOT, {MODULE: {"l3vpn": [t11]}})
+    edits_ok(leaf1, vrf_edits("merge", {"frr-vrf:vrf": [t11]}))
     since = peer["exabgp"].mark(LEAF_ADDR["leaf1"])
     for add in (True, False):
         default_originate("leaf1", "T11", "enable" if add else "disable")
@@ -1182,7 +1176,7 @@ def test_default_routes_of_a_vrf_without_l3vni():
         state["rt5"] = ()
         check_state()
 
-    edit_ok(leaf1, "remove", ROOT + "/l3vpn[name='T11']")
+    edit_ok(leaf1, "remove", VRF + "[name='T11']")
     leaf1.cmd_raises("ip link del t11")
     default_originate("leaf1", "T10", None)
     state["defaults"] = {}

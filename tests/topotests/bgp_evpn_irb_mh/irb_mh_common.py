@@ -56,7 +56,6 @@ set state, zebra and kernel lookups) are reused from
 bgp_evpn_irb_edge/irb_edge_common.py.
 """
 
-import copy
 import json
 import os
 import re
@@ -67,10 +66,9 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../bgp_evpn_irb_edge"))
 
 # pylint: disable=C0413,W0611
-from lib import static_model
 from lib import topotest
 from lib.evpn import evpn_zebra_es
-from lib.mgmt_edit import config_loads_ok, datastore
+from lib.mgmt_edit import config_loads_ok
 from lib.topogen import Topogen
 from lib.topolog import logger
 
@@ -410,22 +408,11 @@ def mode_services(mode, leaf):
     return services(*[vpls(vni, irb_cfg(mode, leaf, vni)) for vni in VNIS])
 
 
-# The BGP of l3vpn default, the instance of the default VRF: an entry of
-# the services that each leaf's frr.conf writes.
-DEFAULT_BGP = ROOT + "/l3vpn[name='default']/frr-bgp:bgp"
-
-
 def put_services(leaf, tree):
-    """Replace leaf's frr-services tree by tree in one commit, the BGP of
-    l3vpn default and the static routes kept as running has them: every
-    service changes but the instance of the default VRF."""
-    base = datastore(leaf, "running", DEFAULT_BGP)
-    assert "frr-bgp:bgp" in base, "%s: no BGP in l3vpn default: %s" % (leaf.name, base)
-    tree = copy.deepcopy(tree)
-    l3vpns = tree[MODULE].setdefault("l3vpn", [])
-    assert all(entry["name"] != "default" for entry in l3vpns), tree
-    l3vpns.append(dict({"name": "default"}, **base))
-    edit_ok(leaf, "replace", ROOT, static_model.with_routes(leaf, tree))
+    """Replace leaf's frr-services tree by tree in one commit. The vrf
+    entries, which hold the BGP of vrf default and the static routes, are no
+    part of it: every service changes but the instance of the default VRF."""
+    edit_ok(leaf, "replace", ROOT, tree)
 
 
 def configure(tgen, mode):

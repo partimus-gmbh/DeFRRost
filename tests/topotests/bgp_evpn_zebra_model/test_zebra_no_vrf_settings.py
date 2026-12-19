@@ -5,11 +5,11 @@
 #
 
 """
-no vrf GREEN and the removal of the router of l3vpn GREEN (its static
+no vrf GREEN and the removal of the router of vrf GREEN (its static
 routes stay) while GREEN's kernel device stays remove zebra's settings of
 GREEN, not only their
 configuration: zebra no longer applies GREEN's L3VNI record (vrf GREEN's
-vni) and the router of the l3vpn GREEN: its router-id, its install filter
+vni) and the router of the vrf entry GREEN: its router-id, its install filter
 of static routes, its mpls-fec-nexthop-resolution and its IPv4
 resolve-via-default false (the traditional profile of the topotests
 resolves over the default route unless told not to). All of them set
@@ -31,7 +31,7 @@ import sys
 import pytest
 from lib import topotest
 from lib.mgmt_edit import config, edit_ok
-from lib.router_model import SERVICES, install_filter, l3vpn_router_merge
+from lib.router_model import install_filter, vrf_router_merge, vrf_router_xpath
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -149,7 +149,7 @@ def check_applied(router, at):
 
 
 def test_settings_applied(tgen):
-    """GREEN's L3VNI record and the router of the l3vpn GREEN set: zebra
+    """GREEN's L3VNI record and the router of the vrf entry GREEN set: zebra
     applies all of it."""
     r1 = tgen.gears["r1"]
     expect(check_evpn_on, r1, evpnMode="model", declaredDomain=True)
@@ -163,11 +163,11 @@ def test_settings_applied(tgen):
 
 def set_settings(router):
     config(router, VNI)
-    l3vpn_router_merge(router, VRF, ROUTER)
+    vrf_router_merge(router, VRF, ROUTER)
 
 
 def test_no_vrf_removes_the_settings(tgen):
-    """no vrf GREEN and the router of l3vpn GREEN removed, its static
+    """no vrf GREEN and the router of vrf GREEN removed, its static
     routes kept, while GREEN's kernel device stays: zebra has no router-id of GREEN, selects its static route, has
     no L3VNI record of GREEN, resolves GREEN's next hops over the default
     route again, as the profile does, and has turned FEC nexthop resolution
@@ -175,7 +175,7 @@ def test_no_vrf_removes_the_settings(tgen):
     r1 = tgen.gears["r1"]
     at = log_length(r1)
     config(r1, "configure terminal\nno vrf %s\n" % VRF)
-    edit_ok(r1, "delete", "%s/l3vpn[name='%s']/frr-router:router" % (SERVICES, VRF))
+    edit_ok(r1, "delete", vrf_router_xpath(VRF))
     expect(check_router_id, r1, None)
     expect(check_filtered, r1, False)
     expect(check_l3vni_record, r1, False)

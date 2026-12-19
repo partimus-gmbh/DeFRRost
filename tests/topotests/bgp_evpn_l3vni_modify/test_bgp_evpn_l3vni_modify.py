@@ -41,7 +41,11 @@ sys.path.append(os.path.join(CWD, "../"))
 
 from lib import topotest
 from lib.common_config import create_address_on_interface
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    vrf_xpath,
+)
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.ospfd, pytest.mark.mgmtd]
@@ -52,16 +56,17 @@ def set_l3vni(router, vni):
     edit_ok(
         router,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("vrf-blue"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "vrf-blue",
-                        "domain": [{"name": "dc", "evpn": {"l3vni": vni}}],
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "vrf-blue",
+                    "type": "tenant",
+                    "frr-services:l3vpn": {
+                        "domain": [{"name": "dc", "evpn": {"l3vni": vni}}]
+                    },
+                }
+            ]
         },
     )
 

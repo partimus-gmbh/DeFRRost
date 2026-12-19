@@ -149,13 +149,13 @@ def applied(start, doc, removes):
 
 
 def tenants_kept(flat):
-    """flat without the l3vpn entries that hold nothing: mgmtd keeps the
-    l3vpn of a removed instance, a document of the converter has none."""
-    held = {p[:2] for p in flat if len(p) > 2}
+    """flat without the vrf entries that hold nothing: mgmtd keeps the
+    vrf entry of a removed instance, a document of the converter has none."""
+    held = {p[:1] for p in flat if len(p) > 1}
     return {
         p: v
         for p, v in flat.items()
-        if not (len(p) == 2 and p[1][0] == "l3vpn" and p not in held)
+        if not (len(p) == 1 and p[0][0] == "frr-vrf:vrf" and p not in held)
     }
 
 
@@ -284,7 +284,7 @@ def _without_inherited_admin(doc):
     converter writes the smallest set of them, the module also writes an
     activation the input names: the same families either way."""
     doc = copy.deepcopy(doc)
-    for entry in doc.get("frr-services:services", {}).get("l3vpn", []):
+    for entry in doc.get("frr-vrf:vrf", []):
         bgp = entry.get("frr-bgp:bgp")
         if not bgp:
             continue
@@ -323,7 +323,7 @@ def _implied_notation(doc, text):
     converter's reader keeps such an instance plain."""
     for m in re.finditer(r"^router bgp (\d+\.\d+)(?: vrf (\S+))?\s*$", text, re.M):
         name = m.group(2) or "default"
-        for entry in doc.get("frr-services:services", {}).get("l3vpn", []):
+        for entry in doc.get("frr-vrf:vrf", []):
             if entry["name"] == name and "frr-bgp:bgp" in entry:
                 entry["frr-bgp:bgp"].setdefault("as-notation", "dot")
 
@@ -930,7 +930,7 @@ RED_RD = {"as2": {"administrator": 100, "assigned-number": 1}}
 
 
 def _red_rd(doc):
-    for entry in doc.get("frr-services:services", {}).get("l3vpn", []):
+    for entry in doc.get("frr-vrf:vrf", []):
         if entry["name"] == "RED":
             afs = entry["frr-bgp:bgp"].get("address-family", {})
             leaking = afs.get("ipv4-unicast", {}).get("vpn-leaking", {})
@@ -986,7 +986,7 @@ def test_the_helper_writes_model_data_only():
         for name in topo["routers"]:
             if "bgp" not in topo["routers"][name]:
                 continue
-            assert "frr-services:services" in (built(name) or {}), name
+            assert "frr-vrf:vrf" in (built(name) or {}), name
             assert not os.path.exists(os.path.join(logdir, name, FRRCFG_FILE))
 
 
@@ -1031,20 +1031,18 @@ def test_a_large_start_is_committed_in_edits_vtysh_takes():
         for i in range(400)
     ]
     doc = {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "default",
-                    "frr-bgp:bgp": {"autonomous-system": 100, "neighbor": neighbors},
-                }
-            ]
-        }
+        "frr-vrf:vrf": [
+            {
+                "name": "default",
+                "frr-bgp:bgp": {"autonomous-system": 100, "neighbor": neighbors},
+            }
+        ]
     }
     edits = bgp_model_config.edit_list(copy.deepcopy(doc), [])
     assert len(edits) > 1
     total = {}
     for op, xpath, data in edits:
-        assert op == "merge" and xpath == "/frr-services:services", (op, xpath)
+        assert op == "merge" and xpath == "/frr-vrf:vrf", (op, xpath)
         assert (
             len(json.dumps(data, separators=(",", ":"))) <= bgp_model_config.EDIT_LIMIT
         )
@@ -1053,7 +1051,7 @@ def test_a_large_start_is_committed_in_edits_vtysh_takes():
 
 
 def _r1_ipv4(doc):
-    for entry in doc["frr-services:services"]["l3vpn"]:
+    for entry in doc["frr-vrf:vrf"]:
         if entry["name"] == "default":
             afs = entry["frr-bgp:bgp"]["address-family"]
             return afs["ipv4-unicast"]
@@ -1136,7 +1134,7 @@ def test_a_refused_change_is_the_helpers_answer(monkeypatch):
 
 def test_a_leaking_vrf_gets_the_base_instance():
     """An instance of a VRF that imports writes the base instance with its
-    AS when l3vpn default has no BGP, as classic makes it by itself; an
+    AS when vrf default has no BGP, as classic makes it by itself; an
     existing base instance is left as it is."""
     topo = topology(CORPUS_TOPO)
     red = {"local_as": "300", "vrf": "RED"}
@@ -1151,13 +1149,13 @@ def test_a_leaking_vrf_gets_the_base_instance():
         "r1",
         build=True,
     )
-    names = [e["name"] for e in start["frr-services:services"]["l3vpn"]]
+    names = [e["name"] for e in start["frr-vrf:vrf"]]
     assert "default" not in names, start
     doc, removes = bgp_model_config.edits(
         topo["routers"], {"bgp": [blue]}, "r1", state=start
     )
-    l3vpns = doc["frr-services:services"]["l3vpn"]
-    assert l3vpns[0] == {
+    entries = doc["frr-vrf:vrf"]
+    assert entries[0] == {
         "name": "default",
         "frr-bgp:bgp": {"autonomous-system": 300},
     }, doc
@@ -1165,7 +1163,7 @@ def test_a_leaking_vrf_gets_the_base_instance():
     validate_all([("leak-base", after)])
     doc, _ = bgp_model_config.edits(topo["routers"], {"bgp": [blue]}, "r1", state=after)
     assert "autonomous-system" not in json.dumps(
-        [e for e in doc["frr-services:services"]["l3vpn"] if e["name"] == "default"]
+        [e for e in doc["frr-vrf:vrf"] if e["name"] == "default"]
     )
 
 
@@ -1175,7 +1173,7 @@ def test_an_asdot_instance_keeps_its_notation():
     topo = topology(CORPUS_TOPO)
     dotted = {"bgp": [{"local_as": "1.100"}, {"local_as": "200", "vrf": "RED"}]}
     doc, _ = bgp_model_config.edits(topo["routers"], dotted, "r1", build=True)
-    bgps = {e["name"]: e["frr-bgp:bgp"] for e in doc["frr-services:services"]["l3vpn"]}
+    bgps = {e["name"]: e["frr-bgp:bgp"] for e in doc["frr-vrf:vrf"]}
     assert bgps["default"]["autonomous-system"] == 65636
     assert bgps["default"]["as-notation"] == "dot"
     assert "as-notation" not in bgps["RED"]

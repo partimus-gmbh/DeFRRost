@@ -5,7 +5,7 @@
 #
 
 """
-EVPN routes leaked between two l3vpn instances, an ordinary one and a
+EVPN routes leaked between two tenant VRFs, an ordinary one and a
 downstream VNI one, and the forwarding path their traffic takes, as
 evpn-route-next-hop sets it.
 
@@ -13,7 +13,7 @@ evpn-route-next-hop sets it.
                        r1-eth2 --- r2-eth1
 
 r1 and r2 are VTEPs with one VXLAN device each (vxlan48, VLAN to VNI
-mapping on the bridge br_default). r2 has the l3vpn hub (L3VNI 1000,
+mapping on the bridge br_default). r2 has the vrf entry hub (L3VNI 1000,
 SVI vlan100, 203.0.113.0/24 and 2001:db8:113::/64 on a dummy) and tenant
 (L3VNI 3000, SVI vlan300, 203.0.120.0/24 and 2001:db8:120::/64 on a
 dummy, it imports 65000:1000 too). r1 has hub (L3VNI 1000, SVI vlan100,
@@ -57,7 +57,11 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import edits_ok
+from lib.mgmt_edit import (
+    edits_ok,
+    vrf_edits,
+    vrf_xpath,
+)
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -95,7 +99,6 @@ FAMILIES = {
     },
 }
 PINGS = 3
-SERVICES = "/frr-services:services"
 LEAF = "evpn-route-next-hop"
 
 
@@ -508,10 +511,7 @@ def _expect_route_leak(vrf, value):
 
 
 def _family_xpath(vrf, family):
-    return SERVICES + "/l3vpn[name='%s']/frr-bgp:bgp/address-family/%s-unicast" % (
-        vrf,
-        family,
-    )
+    return vrf_xpath(vrf, "/frr-bgp:bgp/address-family/%s-unicast" % family)
 
 
 def _family_leaf(vrf, family):
@@ -534,7 +534,7 @@ def _merge_leaf(vrf, family, value, entry):
             "address-family": {"%s-unicast" % family: {"vpn-leaking": leaking}}
         },
     }
-    return ("merge", SERVICES, {"frr-services:services": {"l3vpn": [content]}})
+    return ("merge", vrf_xpath(vrf), {"frr-vrf:vrf": [content]})
 
 
 def _set(vrf="t2", family_value=None, entry_value=None):
@@ -1025,34 +1025,16 @@ def _t3_gateway_ip(enable):
     "t3 advertises its routes of both families with gateway-ip (or without)."
     edits = []
     for family in FAMILIES:
-        xpath = (
-            SERVICES
-            + "/l3vpn[name='t3']/domain[name='dc']/evpn/ip-prefix-routes/%s/gateway-ip"
-            % family
-        )
+        routes = "/frr-services:l3vpn/domain[name='dc']/evpn/ip-prefix-routes/" + family
         if enable:
-            content = {
-                "frr-services:services": {
-                    "l3vpn": [
-                        {
-                            "name": "t3",
-                            "domain": [
-                                {
-                                    "name": "dc",
-                                    "evpn": {
-                                        "ip-prefix-routes": {
-                                            family: {"gateway-ip": "enable"}
-                                        }
-                                    },
-                                }
-                            ],
-                        }
-                    ]
-                }
+            evpn = {"ip-prefix-routes": {family: {"gateway-ip": "enable"}}}
+            entry = {
+                "name": "t3",
+                "frr-services:l3vpn": {"domain": [{"name": "dc", "evpn": evpn}]},
             }
-            edits.append(("merge", SERVICES, content))
+            edits.append(("merge", vrf_xpath("t3"), {"frr-vrf:vrf": [entry]}))
         else:
-            edits.append(("remove", xpath, None))
+            edits.append(("remove", vrf_xpath("t3", routes + "/gateway-ip"), None))
     edits_ok(get_topogen().gears["r1"], edits)
 
 
@@ -1102,8 +1084,8 @@ def _second_session(add):
     tgen = get_topogen()
     for name, peer in (("r1", R2_SECOND), ("r2", R1_SECOND)):
         xpath = (
-            SERVICES
-            + "/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='%s']" % (peer)
+            "/frr-vrf:vrf"
+            + "[name='default']/frr-bgp:bgp/neighbor[address='%s']" % (peer)
         )
         if not add:
             edits_ok(tgen.gears[name], [("remove", xpath, None)])
@@ -1114,11 +1096,11 @@ def _second_session(add):
             "address-family": {"l2vpn-evpn": {"admin-state": "enable"}},
         }
         content = {
-            "frr-services:services": {
-                "l3vpn": [{"name": "default", "frr-bgp:bgp": {"neighbor": [neighbor]}}]
-            }
+            "frr-vrf:vrf": [
+                {"name": "default", "frr-bgp:bgp": {"neighbor": [neighbor]}}
+            ]
         }
-        edits_ok(tgen.gears[name], [("merge", SERVICES, content)])
+        edits_ok(tgen.gears[name], vrf_edits("merge", content))
 
 
 def _bgp_paths(router, vrf, prefix):
@@ -1237,15 +1219,18 @@ def test_two_paths_back_to_default():
 def _t3_imports_tenant(add):
     """t3 imports r2's tenant routes (route target 65000:3000) from EVPN
     as well, or no more."""
-    xpath = SERVICES + "/l3vpn[name='t3']/domain[name='dc']/evpn/route-target"
+    xpath = (
+        "/frr-vrf:vrf[name='t3']/frr-services:l3vpn/domain[name='dc']/evpn/route-target"
+    )
     if not add:
         edits_ok(get_topogen().gears["r1"], [("remove", xpath, None)])
         return
     content = {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "t3",
+        "frr-vrf:vrf": [
+            {
+                "name": "t3",
+                "type": "tenant",
+                "frr-services:l3vpn": {
                     "domain": [
                         {
                             "name": "dc",
@@ -1263,12 +1248,12 @@ def _t3_imports_tenant(add):
                                 }
                             },
                         }
-                    ],
-                }
-            ]
-        }
+                    ]
+                },
+            }
+        ]
     }
-    edits_ok(get_topogen().gears["r1"], [("merge", SERVICES, content)])
+    edits_ok(get_topogen().gears["r1"], vrf_edits("merge", content))
 
 
 def _without_vrf(nexthops):
