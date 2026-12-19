@@ -84,7 +84,7 @@ MODULE = "frr-bgp:bgp"
 
 
 def bgp(data):
-    "data in the BGP of l3vpn default, for a merge."
+    "data in the BGP of vrf default, for a merge."
     return {MODULE: data}
 
 

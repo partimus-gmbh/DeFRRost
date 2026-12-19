@@ -26,7 +26,11 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -108,7 +112,7 @@ def test_bgp_aspath_list_policy_change():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -247,7 +251,7 @@ def test_bgp_aspath_list_policy_change_peer_group():
             ),
             (
                 "merge",
-                "/frr-vrf:vrf",
+                vrf_xpath("default"),
                 {
                     "frr-vrf:vrf": [
                         {

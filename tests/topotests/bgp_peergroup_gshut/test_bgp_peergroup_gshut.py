@@ -40,7 +40,11 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.topotest import json_cmp
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 
 # Save the Current Working Directory to find configuration files.
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -243,7 +247,7 @@ def test_peer_group_graceful_shutdown():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -326,7 +330,7 @@ def test_peer_group_graceful_shutdown_hierarchy():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {"name": "default", "frr-bgp:bgp": {"graceful-shutdown": True}}
@@ -349,7 +353,7 @@ def test_peer_group_graceful_shutdown_hierarchy():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -377,7 +381,7 @@ def test_peer_group_graceful_shutdown_hierarchy():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {"name": "default", "frr-bgp:bgp": {"graceful-shutdown": False}}
@@ -416,7 +420,7 @@ def test_peer_group_graceful_shutdown_hierarchy():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -480,7 +484,7 @@ def test_peer_group_graceful_shutdown_move_peer():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -513,7 +517,7 @@ def test_peer_group_graceful_shutdown_move_peer():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -537,7 +541,7 @@ def test_peer_group_graceful_shutdown_move_peer():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -600,7 +604,7 @@ def test_peer_group_graceful_shutdown_move_peer():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -672,7 +676,7 @@ def test_peer_group_graceful_shutdown_preserve_after_restart():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -758,7 +762,7 @@ def test_peer_group_graceful_shutdown_originated_routes():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -826,7 +830,7 @@ def test_peer_group_graceful_shutdown_originated_routes():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -925,7 +929,7 @@ def test_peer_group_graceful_shutdown_session_stability():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {

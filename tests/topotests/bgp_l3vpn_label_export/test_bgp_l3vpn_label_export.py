@@ -31,7 +31,12 @@ from lib.common_config import (
     step,
     shutdown_bringup_interface_in_kernel,
 )
-from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 
 pytestmark = [
     pytest.mark.bgpd,
@@ -42,18 +47,17 @@ pytestmark = [
 
 # r1 and r2 run bgpd --model: BGP is the tree of rN/bgp.json, and a change
 # of a test is a commit of the tree
-SERVICES = "/frr-services:services"
 VRF1_VPN = (
     "/frr-vrf:vrf[name='vrf1']/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking"
 )
 
 
 def vrf1_vpn_commit(router, vpn):
-    "A merge of vpn into the vpn-leaking of IPv4 unicast of router's l3vpn vrf1."
+    "A merge of vpn into the vpn-leaking of IPv4 unicast of router's vrf vrf1."
     edit_ok(
         router,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("vrf1"),
         {
             "frr-vrf:vrf": [
                 {

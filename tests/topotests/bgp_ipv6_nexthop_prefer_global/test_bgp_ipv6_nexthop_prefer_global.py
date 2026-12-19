@@ -35,7 +35,11 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import datastore, edit_ok
+from lib.mgmt_edit import (
+    datastore,
+    edit_ok,
+    vrf_xpath,
+)
 
 
 def setup_module(mod):
@@ -185,7 +189,7 @@ def test_bgp_ipv6_nexthop_prefer_global_enabled():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -251,7 +255,7 @@ def test_bgp_config_save():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -267,13 +271,13 @@ def test_bgp_config_save():
     )
 
     # Check that it is in mgmtd's running configuration
-    cfg = datastore(r2, "running", "/frr-services:services")
+    cfg = datastore(r2, "running", "/frr-vrf:vrf")
     bgp = [
-        l3vpn.get("frr-bgp:bgp", {})
-        for l3vpn in cfg.get("frr-services:services", {}).get("l3vpn", [])
-        if l3vpn.get("name") == "default"
+        entry.get("frr-bgp:bgp", {})
+        for entry in cfg.get("frr-vrf:vrf", [])
+        if entry.get("name") == "default"
     ]
-    assert bgp, "no BGP of the default l3vpn in the running config: {}".format(cfg)
+    assert bgp, "no BGP of vrf default in the running config: {}".format(cfg)
     family = bgp[0].get("address-family", {}).get("ipv6-unicast", {})
     assert (
         family.get("prefer-global-next-hop") is True

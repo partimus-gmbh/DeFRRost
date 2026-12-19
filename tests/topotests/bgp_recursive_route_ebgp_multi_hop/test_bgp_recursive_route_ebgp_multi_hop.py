@@ -63,7 +63,10 @@ from lib.bgp import (
     clear_bgp,
 )
 from lib.topojson import build_config_from_json
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 
 pytestmark = [
@@ -107,7 +110,7 @@ def neighbor_merge(tgen, rname, address, leaves):
     edit_ok(
         tgen.gears[rname],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {

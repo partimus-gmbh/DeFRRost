@@ -24,7 +24,11 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -210,7 +214,7 @@ def test_bgp_ipv6_gua_to_linklocal_fallback():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -238,7 +242,7 @@ def test_bgp_ipv6_gua_to_linklocal_fallback():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -413,7 +417,7 @@ def test_bgp_explicit_ll_nht_after_clear():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -440,7 +444,7 @@ def test_bgp_explicit_ll_nht_after_clear():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -517,7 +521,7 @@ def test_bgp_explicit_ll_nht_after_remote_restart():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -534,7 +538,7 @@ def test_bgp_explicit_ll_nht_after_remote_restart():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -636,7 +640,7 @@ def test_bgp_explicit_ll_nht_no_orphan_on_peer_delete():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -745,7 +749,7 @@ def test_bgp_global_peer_ll_nexthop_nht_wrong_interface():
     edit_ok(
         r3,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -780,7 +784,7 @@ def test_bgp_global_peer_ll_nexthop_nht_wrong_interface():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -879,7 +883,7 @@ def test_bgp_ll_peer_without_interface():
     edit_ok(
         r3,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {"name": "default", "frr-bgp:bgp": {"router-id": "10.0.0.3"}}
@@ -900,7 +904,7 @@ def test_bgp_ll_peer_without_interface():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -932,7 +936,7 @@ def test_bgp_ll_peer_without_interface():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {

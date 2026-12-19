@@ -30,7 +30,10 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.topotest import platform_has_evpn
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 
 def build_topo(tgen):
@@ -79,7 +82,7 @@ def test_bgp_default_ipv4_ipv6_unicast():
         edit_ok(
             tgen.gears["r1"],
             "merge",
-            "/frr-vrf:vrf",
+            vrf_xpath("default"),
             {
                 "frr-vrf:vrf": [
                     {
@@ -108,7 +111,7 @@ def test_bgp_default_ipv4_ipv6_unicast():
         edit_ok(
             tgen.gears["r2"],
             "merge",
-            "/frr-vrf:vrf",
+            vrf_xpath("default"),
             {
                 "frr-vrf:vrf": [
                     {
@@ -137,7 +140,7 @@ def test_bgp_default_ipv4_ipv6_unicast():
         edit_ok(
             tgen.gears["r3"],
             "merge",
-            "/frr-vrf:vrf",
+            vrf_xpath("default"),
             {
                 "frr-vrf:vrf": [
                     {
@@ -168,7 +171,7 @@ def test_bgp_default_ipv4_ipv6_unicast():
         edit_ok(
             tgen.gears["r4"],
             "merge",
-            "/frr-vrf:vrf",
+            vrf_xpath("default"),
             {
                 "frr-vrf:vrf": [
                     {

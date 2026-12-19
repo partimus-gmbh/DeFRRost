@@ -39,7 +39,12 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
-from lib.mgmt_edit import datastore, edit_ok, edits_ok
+from lib.mgmt_edit import (
+    datastore,
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -116,11 +121,11 @@ def test_bgp_shutdown_no_notify():
         return None
 
     def _bgp_check_config_no_notify():
-        cfg = datastore(r1, "running", "/frr-services:services")
+        cfg = datastore(r1, "running", "/frr-vrf:vrf")
         bgp = [
-            l3vpn.get("frr-bgp:bgp", {})
-            for l3vpn in cfg.get("frr-services:services", {}).get("l3vpn", [])
-            if l3vpn.get("name") == "default"
+            entry.get("frr-bgp:bgp", {})
+            for entry in cfg.get("frr-vrf:vrf", [])
+            if entry.get("name") == "default"
         ]
         if (
             bgp
@@ -139,7 +144,7 @@ def test_bgp_shutdown_no_notify():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -271,7 +276,7 @@ def test_bgp_shutdown_with_notify():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {"name": "default", "frr-bgp:bgp": {"admin-state": "disable"}}

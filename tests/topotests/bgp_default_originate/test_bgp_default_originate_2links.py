@@ -53,7 +53,11 @@ from lib.common_config import (
     check_router_status,
 )
 from lib.checkping import check_ping
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 
 # Save the Current Working Directory to find configuration files.
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -1368,7 +1372,7 @@ def test_verify_bgp_default_originate_with_aggregate_summary_p1(request):
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -1663,7 +1667,7 @@ def test_verify_default_originate_with_2way_ecmp_p2(request):
         edit_ok(
             tgen.gears["r1"],
             "merge",
-            "/frr-vrf:vrf",
+            vrf_xpath("default"),
             {
                 "frr-vrf:vrf": [
                     {

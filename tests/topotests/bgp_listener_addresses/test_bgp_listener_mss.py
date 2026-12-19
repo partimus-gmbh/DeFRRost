@@ -35,7 +35,10 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
@@ -92,7 +95,7 @@ def merge(router, bgp):
     edit_ok(
         router,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]},
     )
 

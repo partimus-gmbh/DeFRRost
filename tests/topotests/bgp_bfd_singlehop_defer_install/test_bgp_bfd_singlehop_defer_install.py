@@ -75,7 +75,12 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_edits,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -349,46 +354,49 @@ def test_bgp_up_does_not_recreate_bfd_session():
         record_baseline()
 
     step("Bring all r1 neighbors up")
-    edit_ok(
+    edits_ok(
         r1,
-        "merge",
-        "/frr-vrf:vrf",
-        {
-            "frr-vrf:vrf": [
-                {
-                    "name": "default",
-                    "frr-bgp:bgp": {
-                        "neighbor": [
-                            {"address": "192.0.2.2", "admin-state": "enable"},
-                            {"address": "2001:db8:2::2", "admin-state": "enable"},
-                            {"address": "192.0.2.6", "admin-state": "enable"},
-                            {"address": "2001:db8:4::2", "admin-state": "enable"},
-                            {"address": "198.51.100.2", "admin-state": "enable"},
-                            {"address": "198.51.100.3", "admin-state": "enable"},
-                            {"address": "198.51.100.4", "admin-state": "enable"},
-                            {"address": "2001:db8:6::2", "admin-state": "enable"},
-                            {"address": "fe80::9:2", "admin-state": "enable"},
-                            {"address": "fe80::a:2", "admin-state": "enable"},
-                            {"address": "192.0.2.22", "admin-state": "enable"},
-                            {"address": "2001:db8:ff::3", "admin-state": "enable"},
-                            {"address": "192.0.2.26", "admin-state": "enable"},
-                        ],
-                        "interface-neighbor": [
-                            {"interface": "r1-eth7", "admin-state": "enable"},
-                            {"interface": "r1-eth8", "admin-state": "enable"},
-                            {"interface": "r1-eth11.100", "admin-state": "enable"},
-                            {"interface": "r1-eth11.101", "admin-state": "enable"},
-                        ],
+        vrf_edits(
+            "merge",
+            {
+                "frr-vrf:vrf": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.0.2.2", "admin-state": "enable"},
+                                {"address": "2001:db8:2::2", "admin-state": "enable"},
+                                {"address": "192.0.2.6", "admin-state": "enable"},
+                                {"address": "2001:db8:4::2", "admin-state": "enable"},
+                                {"address": "198.51.100.2", "admin-state": "enable"},
+                                {"address": "198.51.100.3", "admin-state": "enable"},
+                                {"address": "198.51.100.4", "admin-state": "enable"},
+                                {"address": "2001:db8:6::2", "admin-state": "enable"},
+                                {"address": "fe80::9:2", "admin-state": "enable"},
+                                {"address": "fe80::a:2", "admin-state": "enable"},
+                                {"address": "192.0.2.22", "admin-state": "enable"},
+                                {"address": "2001:db8:ff::3", "admin-state": "enable"},
+                                {"address": "192.0.2.26", "admin-state": "enable"},
+                            ],
+                            "interface-neighbor": [
+                                {"interface": "r1-eth7", "admin-state": "enable"},
+                                {"interface": "r1-eth8", "admin-state": "enable"},
+                                {"interface": "r1-eth11.100", "admin-state": "enable"},
+                                {"interface": "r1-eth11.101", "admin-state": "enable"},
+                            ],
+                        },
                     },
-                },
-                {
-                    "name": "RED",
-                    "frr-bgp:bgp": {
-                        "neighbor": [{"address": "192.0.2.18", "admin-state": "enable"}]
+                    {
+                        "name": "RED",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "192.0.2.18", "admin-state": "enable"}
+                            ]
+                        },
                     },
-                },
-            ]
-        },
+                ]
+            },
+        ),
     )
 
     def _bgp_up():
@@ -523,7 +531,7 @@ def test_bfd_config_change_while_pending():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -563,7 +571,7 @@ def test_bfd_config_change_while_pending():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -582,7 +590,7 @@ def test_bfd_config_change_while_pending():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -611,7 +619,7 @@ def test_bfd_config_change_while_pending():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -642,7 +650,7 @@ def test_bfd_config_change_while_pending():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {

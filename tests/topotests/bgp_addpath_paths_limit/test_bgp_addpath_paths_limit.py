@@ -21,7 +21,11 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -232,7 +236,7 @@ def test_bgp_addpath_paths_limit_filtered_paths():
             ),
             (
                 "merge",
-                "/frr-vrf:vrf",
+                vrf_xpath("default"),
                 {
                     "frr-vrf:vrf": [
                         {
@@ -298,7 +302,7 @@ def test_bgp_addpath_paths_limit_best_selected():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -343,7 +347,7 @@ def test_bgp_addpath_paths_limit_best_selected():
             ),
             (
                 "merge",
-                "/frr-vrf:vrf",
+                vrf_xpath("default"),
                 {
                     "frr-vrf:vrf": [
                         {
@@ -412,7 +416,7 @@ def test_bgp_addpath_paths_limit_best_selected_filtered():
             ),
             (
                 "merge",
-                "/frr-vrf:vrf",
+                vrf_xpath("default"),
                 {
                     "frr-vrf:vrf": [
                         {
@@ -462,7 +466,7 @@ def test_bgp_addpath_paths_limit_best_selected_filtered():
             ),
             (
                 "merge",
-                "/frr-vrf:vrf",
+                vrf_xpath("default"),
                 {
                     "frr-vrf:vrf": [
                         {
@@ -508,7 +512,7 @@ def test_bgp_addpath_paths_limit_dynamic_capability():
             edit_ok(
                 r7,
                 "merge",
-                "/frr-vrf:vrf",
+                vrf_xpath("default"),
                 {
                     "frr-vrf:vrf": [
                         {
@@ -535,7 +539,7 @@ def test_bgp_addpath_paths_limit_dynamic_capability():
             edit_ok(
                 r7,
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
                 "/neighbor[address='192.168.7.2']/address-family/ipv4-unicast"
                 "/addpath/receive-paths-limit",
             )

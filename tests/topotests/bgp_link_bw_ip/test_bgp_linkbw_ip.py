@@ -32,7 +32,10 @@ from lib.common_config import (
     shutdown_bringup_interface_in_kernel,
 )
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 # Required to instantiate the topology builder class.
 
@@ -550,7 +553,7 @@ def test_linkbw_handling_options():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -592,7 +595,7 @@ def test_linkbw_handling_options():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {

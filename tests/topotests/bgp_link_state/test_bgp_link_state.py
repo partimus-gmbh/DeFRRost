@@ -49,7 +49,10 @@ from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 # Required to instantiate the topology builder class.
 pytestmark = [pytest.mark.bgpd, pytest.mark.isisd]
@@ -1007,7 +1010,7 @@ def test_bgp_ls_peer_reactivate():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -1093,7 +1096,7 @@ def test_bgp_ls_sync_on_isis_producer_registration():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {

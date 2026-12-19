@@ -20,7 +20,12 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_edits,
+    vrf_xpath,
+)
 from lib.common_config import step
 
 
@@ -129,7 +134,7 @@ def test_bgp_dampening_per_peer():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -227,7 +232,7 @@ def test_bgp_dampening_clear_counts_in_aggregate():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -259,7 +264,7 @@ def test_bgp_dampening_clear_counts_in_aggregate():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -332,7 +337,7 @@ def test_bgp_debug_updates_out_peer_counts_its_group():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -394,7 +399,7 @@ def test_bgp_dampening_clear_every_form():
             "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family",
         )
         _expect({"dampeningHistoryEntry": True}, "10.10.10.10/32 is no history entry")
-        edit_ok(r2, "merge", "/frr-services:services", redistribute)
+        edits_ok(r2, vrf_edits("merge", redistribute))
         _expect(
             {"valid": True, "dampeningSuppressed": True},
             "10.10.10.10/32 is not suppressed",

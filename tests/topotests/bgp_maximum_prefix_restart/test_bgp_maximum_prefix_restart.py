@@ -44,7 +44,10 @@ from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -133,7 +136,7 @@ def test_bgp_maximum_prefix_regular_neighbor():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -172,7 +175,7 @@ def test_bgp_maximum_prefix_regular_neighbor():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -255,7 +258,7 @@ def test_bgp_maximum_prefix_peer_group():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -294,7 +297,7 @@ def test_bgp_maximum_prefix_peer_group():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -357,7 +360,7 @@ def test_bgp_maximum_prefix_peer_group_unset():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -454,7 +457,7 @@ def test_bgp_maximum_prefix_labeled_unicast():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -487,7 +490,7 @@ def test_bgp_maximum_prefix_labeled_unicast():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -538,7 +541,7 @@ def test_bgp_maximum_prefix_labeled_unicast():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {

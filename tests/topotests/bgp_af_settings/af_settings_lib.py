@@ -13,27 +13,31 @@ sleep.
 import json
 
 from lib import topotest
-from lib.mgmt_edit import datastore, edit_ok
+from lib.mgmt_edit import (
+    datastore,
+    edit_ok,
+    vrf_xpath,
+)
 
 
-def bgp_xpath(l3vpn="default"):
-    "The xpath of the BGP instance of l3vpn."
-    return "/frr-vrf:vrf[name='%s']/frr-bgp:bgp" % l3vpn
+def bgp_xpath(vrf="default"):
+    "The xpath of the BGP instance of vrf."
+    return "/frr-vrf:vrf[name='%s']/frr-bgp:bgp" % vrf
 
 
-def bgp_merge(router, bgp, l3vpn="default"):
-    "Merges bgp, the data of l3vpn's BGP instance, into router's model."
+def bgp_merge(router, bgp, vrf="default"):
+    "Merges bgp, the data of vrf's BGP instance, into router's model."
     edit_ok(
         router,
         "merge",
-        "/frr-vrf:vrf",
-        {"frr-vrf:vrf": [{"name": l3vpn, "frr-bgp:bgp": bgp}]},
+        vrf_xpath(vrf),
+        {"frr-vrf:vrf": [{"name": vrf, "frr-bgp:bgp": bgp}]},
     )
 
 
-def running_bgp(router, l3vpn="default"):
-    "l3vpn's BGP instance in router's running data ({}: none)."
-    out = datastore(router, "running", bgp_xpath(l3vpn))
+def running_bgp(router, vrf="default"):
+    "vrf's BGP instance in router's running data ({}: none)."
+    out = datastore(router, "running", bgp_xpath(vrf))
     assert out == {} or "frr-bgp:bgp" in out, "%s: no BGP in running data: %s" % (
         router.name,
         out,

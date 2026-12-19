@@ -45,7 +45,11 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
-from lib.mgmt_edit import datastore, edit_ok
+from lib.mgmt_edit import (
+    datastore,
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -107,7 +111,7 @@ def _family_edit(router, family):
     edit_ok(
         router,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -148,12 +152,12 @@ def _originate_all(router, on):
 
 def _running_aggregate(router):
     "The aggregate in mgmtd's running configuration, None without it."
-    cfg = datastore(router, "running", "/frr-services:services")
-    for l3vpn in cfg.get("frr-services:services", {}).get("l3vpn", []):
-        if l3vpn.get("name") != "default":
+    cfg = datastore(router, "running", "/frr-vrf:vrf")
+    for entry in cfg.get("frr-vrf:vrf", []):
+        if entry.get("name") != "default":
             continue
         family = (
-            l3vpn.get("frr-bgp:bgp", {})
+            entry.get("frr-bgp:bgp", {})
             .get("address-family", {})
             .get("ipv6-unicast", {})
         )

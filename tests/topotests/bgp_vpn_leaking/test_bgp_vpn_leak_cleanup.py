@@ -318,7 +318,7 @@ def test_router_id_from_zebra():
     """
     BLUE (made again) imports ORANGE, which has no RD and no
     route-target configured: both are generated from ORANGE's router-id,
-    which zebra gives (the router of the l3vpn ORANGE sets it, see
+    which zebra gives (the router of the vrf entry ORANGE sets it, see
     leak_cleanup_frr.conf).
     zebra changes it (no session holds the old one): the RD, the
     route-targets and BLUE's import

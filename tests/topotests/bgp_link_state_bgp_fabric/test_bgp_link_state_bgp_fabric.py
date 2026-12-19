@@ -49,11 +49,16 @@ from lib.common_config import (
     delete_address_on_interface,
 )
 from lib.topolog import logger
-from lib.mgmt_edit import config, edit_ok, edits_ok
+from lib.mgmt_edit import (
+    config,
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-# r1's BGP: the instance of l3vpn default
+# r1's BGP: the instance of vrf default
 R1_BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 FABRIC = R1_BGP + "/address-family/link-state/distribute-fabric-topology"
 
@@ -66,18 +71,18 @@ def r1_bgp_tree():
     tree, _ = json.JSONDecoder().raw_decode(
         text[text.index(marker) + len(marker) :].lstrip()
     )
-    for l3vpn in tree["frr-services:services"]["l3vpn"]:
-        if l3vpn["name"] == "default":
-            return l3vpn["frr-bgp:bgp"]
-    raise AssertionError("r1/frr.conf has no BGP of l3vpn default")
+    for entry in tree["frr-vrf:vrf"]:
+        if entry["name"] == "default":
+            return entry["frr-bgp:bgp"]
+    raise AssertionError("r1/frr.conf has no BGP of vrf default")
 
 
 def r1_bgp_merge(r1, bgp):
-    "Merge bgp, a tree of the BGP of r1's l3vpn default, into r1's running."
+    "Merge bgp, a tree of the BGP of r1's vrf default, into r1's running."
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]},
     )
 

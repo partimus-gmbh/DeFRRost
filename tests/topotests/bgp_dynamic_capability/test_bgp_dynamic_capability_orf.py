@@ -17,7 +17,6 @@ import functools
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-SERVICES = "/frr-services:services"
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
@@ -26,7 +25,10 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 
 def setup_module(mod):
@@ -89,7 +91,7 @@ def test_bgp_dynamic_capability_orf():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -118,7 +120,7 @@ def test_bgp_dynamic_capability_orf():
     edit_ok(
         r2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -225,8 +227,8 @@ def test_bgp_dynamic_capability_orf():
     edit_ok(
         r1,
         "delete",
-        SERVICES
-        + "/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.2']"
+        "/frr-vrf:vrf"
+        + "[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.2']"
         + "/address-family/ipv4-unicast/orf-prefix-list/receive",
     )
 
@@ -271,8 +273,8 @@ def test_bgp_dynamic_capability_orf():
     edit_ok(
         r1,
         "delete",
-        SERVICES
-        + "/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.2']"
+        "/frr-vrf:vrf"
+        + "[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.2']"
         + "/address-family/ipv4-unicast/orf-prefix-list",
     )
 

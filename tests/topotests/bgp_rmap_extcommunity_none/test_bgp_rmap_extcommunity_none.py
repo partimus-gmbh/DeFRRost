@@ -25,7 +25,10 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
 
@@ -91,7 +94,7 @@ def test_bgp_extcommunity_none():
     edit_ok(
         router,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {

@@ -13,7 +13,12 @@ and the readers of bgpd's answers. A test file that needs more routers names the
 import json
 
 from lib import topotest
-from lib.mgmt_edit import config_loads_ok, datastore, edit_ok
+from lib.mgmt_edit import (
+    config_loads_ok,
+    datastore,
+    edit_ok,
+    vrf_xpath,
+)
 from lib.topogen import Topogen
 
 R1 = "192.0.2.1"
@@ -77,7 +82,7 @@ def bgp_merge(router, bgp):
     edit_ok(
         router,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]},
     )
 

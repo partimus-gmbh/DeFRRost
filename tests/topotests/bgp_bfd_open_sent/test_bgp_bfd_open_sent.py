@@ -21,7 +21,10 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.common_config import step
 from lib.topogen import Topogen, TopoRouter, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd]
 
@@ -99,7 +102,7 @@ def test_bfd_down_does_not_reset_open_sent():
         edit_ok(
             r2,
             "merge",
-            "/frr-vrf:vrf",
+            vrf_xpath("default"),
             {
                 "frr-vrf:vrf": [
                     {
@@ -116,7 +119,7 @@ def test_bfd_down_does_not_reset_open_sent():
         edit_ok(
             r1,
             "merge",
-            "/frr-vrf:vrf",
+            vrf_xpath("default"),
             {
                 "frr-vrf:vrf": [
                     {

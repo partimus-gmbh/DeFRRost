@@ -53,7 +53,11 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import retry
-from lib.mgmt_edit import datastore, edit_ok
+from lib.mgmt_edit import (
+    datastore,
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.ospfd]
 
@@ -291,7 +295,7 @@ def test_bgp_aigp():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -363,16 +367,14 @@ def test_bgp_aigp_ebgp_peer():
 
 
 def running_default_bgp(router):
-    "The BGP of the default l3vpn in mgmtd's running configuration."
-    cfg = datastore(router, "running", "/frr-services:services")
+    "The BGP of vrf default in mgmtd's running configuration."
+    cfg = datastore(router, "running", "/frr-vrf:vrf")
     bgp = [
-        l3vpn.get("frr-bgp:bgp", {})
-        for l3vpn in cfg.get("frr-services:services", {}).get("l3vpn", [])
-        if l3vpn.get("name") == "default"
+        entry.get("frr-bgp:bgp", {})
+        for entry in cfg.get("frr-vrf:vrf", [])
+        if entry.get("name") == "default"
     ]
-    assert bgp, "{}, no BGP of the default l3vpn in running: {}".format(
-        router.name, cfg
-    )
+    assert bgp, "{}, no BGP of vrf default in running: {}".format(router.name, cfg)
     return bgp[0]
 
 

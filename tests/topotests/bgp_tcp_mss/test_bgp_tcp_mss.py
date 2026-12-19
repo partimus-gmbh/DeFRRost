@@ -35,7 +35,10 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 
 def build_topo(tgen):
@@ -117,7 +120,7 @@ def test_bgp_tcp_mss():
     edit_ok(
         router1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -134,7 +137,7 @@ def test_bgp_tcp_mss():
     edit_ok(
         router1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -154,7 +157,7 @@ def test_bgp_tcp_mss():
     edit_ok(
         router2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -171,7 +174,7 @@ def test_bgp_tcp_mss():
     edit_ok(
         router2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {

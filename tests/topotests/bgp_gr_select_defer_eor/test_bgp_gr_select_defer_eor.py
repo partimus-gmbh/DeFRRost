@@ -46,7 +46,10 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -166,7 +169,7 @@ def test_second_deferral_selects_bestpath_on_eor():
         edit_ok(
             tgen.gears[name],
             "merge",
-            "/frr-vrf:vrf",
+            vrf_xpath("default"),
             {
                 "frr-vrf:vrf": [
                     {"name": "default", "frr-bgp:bgp": {"admin-state": "disable"}}
@@ -198,7 +201,7 @@ def test_second_deferral_selects_bestpath_on_eor():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {"name": "default", "frr-bgp:bgp": {"admin-state": "disable"}}
@@ -300,7 +303,7 @@ def test_second_deferral_selects_bestpath_on_eor():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {

@@ -284,11 +284,11 @@ def check_bgp_neighbors_established(router):
 
 
 def running_default_bgp(router):
-    "The BGP of the default l3vpn in mgmtd's running configuration."
-    cfg = datastore(router, "running", "/frr-services:services")
-    for l3vpn in cfg.get("frr-services:services", {}).get("l3vpn", []):
-        if l3vpn.get("name") == "default":
-            return l3vpn.get("frr-bgp:bgp", {})
+    "The BGP of vrf default in mgmtd's running configuration."
+    cfg = datastore(router, "running", "/frr-vrf:vrf")
+    for entry in cfg.get("frr-vrf:vrf", []):
+        if entry.get("name") == "default":
+            return entry.get("frr-bgp:bgp", {})
     return {}
 
 
@@ -721,9 +721,7 @@ def test_bgp_graceful_restart():
 
                     # Try to check running config directly
                     try:
-                        running_config = datastore(
-                            router_r2, "running", "/frr-services:services"
-                        )
+                        running_config = datastore(router_r2, "running", "/frr-vrf:vrf")
                         logger.info(f"Running config of mgmtd: {running_config}")
                     except Exception as e:
                         logger.info(f"Could not check running config: {e}")

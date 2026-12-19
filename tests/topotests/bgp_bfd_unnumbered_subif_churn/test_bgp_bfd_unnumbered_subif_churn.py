@@ -55,7 +55,11 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd]
 
@@ -254,7 +258,7 @@ def test_bgp_bfd_unnumbered_subif_churn_recovery():
         edit_ok(
             r1,
             "merge",
-            "/frr-vrf:vrf",
+            vrf_xpath("default"),
             {
                 "frr-vrf:vrf": [
                     {

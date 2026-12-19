@@ -28,7 +28,10 @@ from lib import topotest
 from lib.common_config import step
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 # Required to instantiate the topology builder class.
 
@@ -264,7 +267,7 @@ def test_step6_redistribute_table_2200():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -317,7 +320,7 @@ def test_step7_reset_bgp_instance_add_kernel_route_and_add_bgp():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {

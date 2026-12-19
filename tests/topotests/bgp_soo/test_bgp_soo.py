@@ -41,7 +41,11 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.ldpd, pytest.mark.ospfd]
 
@@ -135,7 +139,7 @@ def test_bgp_soo():
     edit_ok(
         pe2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("RED"),
         {
             "frr-vrf:vrf": [
                 {
@@ -179,7 +183,7 @@ def test_bgp_soo():
     edit_ok(
         pe2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("RED"),
         {
             "frr-vrf:vrf": [
                 {
@@ -573,7 +577,7 @@ def test_bgp_soo_peer_group():
             ),
             (
                 "merge",
-                "/frr-vrf:vrf",
+                vrf_xpath("RED"),
                 {
                     "frr-vrf:vrf": [
                         {
@@ -604,7 +608,7 @@ def test_bgp_soo_peer_group():
     edit_ok(
         pe2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("RED"),
         {
             "frr-vrf:vrf": [
                 {
@@ -639,7 +643,7 @@ def test_bgp_soo_peer_group():
     edit_ok(
         pe2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("RED"),
         {
             "frr-vrf:vrf": [
                 {
@@ -669,7 +673,7 @@ def test_bgp_soo_peer_group():
     edit_ok(
         pe2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("RED"),
         {
             "frr-vrf:vrf": [
                 {
@@ -699,7 +703,7 @@ def test_bgp_soo_peer_group():
     edit_ok(
         pe2,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("RED"),
         {
             "frr-vrf:vrf": [
                 {

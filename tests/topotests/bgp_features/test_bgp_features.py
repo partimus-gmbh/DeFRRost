@@ -29,7 +29,12 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import datastore, edit_ok, edits_ok
+from lib.mgmt_edit import (
+    datastore,
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 
 # Required to instantiate the topology builder class.
 
@@ -283,7 +288,7 @@ def test_bgp_neighbors_established_failed():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -300,7 +305,7 @@ def test_bgp_neighbors_established_failed():
     edit_ok(
         tgen.gears["r4"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -356,7 +361,7 @@ def test_bgp_neighbors_established_failed():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -373,7 +378,7 @@ def test_bgp_neighbors_established_failed():
     edit_ok(
         tgen.gears["r4"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -425,7 +430,7 @@ def test_bgp_shutdown():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -727,7 +732,7 @@ def test_bgp_metric_config():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -945,7 +950,7 @@ def test_bgp_metric_config():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -1364,7 +1369,7 @@ def test_bgp_delayopen_without():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -1381,7 +1386,7 @@ def test_bgp_delayopen_without():
     edit_ok(
         tgen.gears["r4"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -1420,7 +1425,7 @@ def test_bgp_delayopen_without():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -1437,7 +1442,7 @@ def test_bgp_delayopen_without():
     edit_ok(
         tgen.gears["r4"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -1497,7 +1502,7 @@ def test_bgp_delayopen_singular():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -1514,7 +1519,7 @@ def test_bgp_delayopen_singular():
     edit_ok(
         tgen.gears["r4"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -1553,7 +1558,7 @@ def test_bgp_delayopen_singular():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -1585,7 +1590,7 @@ def test_bgp_delayopen_singular():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -1602,7 +1607,7 @@ def test_bgp_delayopen_singular():
     edit_ok(
         tgen.gears["r4"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -1681,7 +1686,7 @@ def test_bgp_delayopen_dual():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -1698,7 +1703,7 @@ def test_bgp_delayopen_dual():
     edit_ok(
         tgen.gears["r5"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -1737,7 +1742,7 @@ def test_bgp_delayopen_dual():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -1755,7 +1760,7 @@ def test_bgp_delayopen_dual():
     edit_ok(
         tgen.gears["r5"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -1794,7 +1799,7 @@ def test_bgp_delayopen_dual():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {
@@ -1811,7 +1816,7 @@ def test_bgp_delayopen_dual():
     edit_ok(
         tgen.gears["r5"],
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {
             "frr-vrf:vrf": [
                 {

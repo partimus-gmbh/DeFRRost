@@ -40,7 +40,10 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 from functools import partial
 
 pytestmark = [pytest.mark.bgpd]
@@ -394,7 +397,7 @@ def test_bgp_remove_private_as():
                 edit_ok(
                     tgen.gears[tr],
                     "merge",
-                    "/frr-services:services",
+                    vrf_xpath("default"),
                     services(neighbor),
                 )
 
@@ -476,7 +479,7 @@ def test_bgp_remove_private_as():
 
         family = {"ipv4-unicast": {"import-route-map": "r1"}}
         neighbor = {"address": "203.0.113.7", "address-family": family}
-        edit_ok(router, "merge", "/frr-services:services", services(neighbor))
+        edit_ok(router, "merge", vrf_xpath("default"), services(neighbor))
 
         """Check that 6 path have been received on R3"""
         test_func = partial(_bgp_count_1)
@@ -485,7 +488,7 @@ def test_bgp_remove_private_as():
 
         family = {"ipv4-unicast": {"import-route-map": "r1"}}
         neighbor = {"address": "203.0.113.5", "address-family": family}
-        edit_ok(router, "merge", "/frr-services:services", services(neighbor))
+        edit_ok(router, "merge", vrf_xpath("default"), services(neighbor))
 
         """Check that 6 path have been received on R3"""
         test_func = partial(_bgp_count_2)

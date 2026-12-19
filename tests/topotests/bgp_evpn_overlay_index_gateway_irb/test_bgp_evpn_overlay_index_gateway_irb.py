@@ -361,7 +361,7 @@ def _check_type5_received(router, prefix, gateway):
 
 
 def _tenant_commit(router, l3vpn):
-    "Merge l3vpn, the frr-services:l3vpn block of vrf-blue, into router's tree."
+    "Merge vrf entry, the frr-services:l3vpn block of vrf-blue, into router's tree."
     entry = {"name": VRF, "frr-services:l3vpn": l3vpn}
     edit_ok(router, "merge", TENANT, {"frr-vrf:vrf": [entry]})
 

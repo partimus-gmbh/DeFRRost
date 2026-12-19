@@ -34,7 +34,10 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
@@ -155,7 +158,7 @@ def test_each_address_keeps_one_socket():
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("red"),
         {
             "frr-vrf:vrf": [
                 {
@@ -175,8 +178,7 @@ def test_each_address_keeps_one_socket():
     edit_ok(
         r1,
         "delete",
-        "/frr-services:services/l3vpn[name='red']/frr-bgp:bgp"
-        "/neighbor[address='198.51.100.4']",
+        "/frr-vrf:vrf[name='red']/frr-bgp:bgp" "/neighbor[address='198.51.100.4']",
     )
 
 

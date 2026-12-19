@@ -23,7 +23,10 @@ import sys
 
 import pytest
 from lib import topotest, vty_recorder
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -82,7 +85,7 @@ def test_nexthop_path_prefix_json(tgen):
     edit_ok(
         r1,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath("default"),
         {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]},
     )
     try:

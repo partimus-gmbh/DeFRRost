@@ -47,7 +47,11 @@ from lib.common_config import (
     step,
     write_test_footer,
 )
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 from lib.topotest import platform_has_vrf
 
 # Global variables
@@ -156,7 +160,7 @@ def tcp_mss(tgen, rname, vrf, addresses, mss):
     edit_ok(
         router,
         "merge",
-        "/frr-vrf:vrf",
+        vrf_xpath(vrf),
         {
             "frr-vrf:vrf": [
                 {
