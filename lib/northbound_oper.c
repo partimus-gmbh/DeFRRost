@@ -2388,22 +2388,131 @@ static enum nb_op_rl_verdict nb_op_rl_next_entry(struct nb_op_yield_state *ys)
 	return verdict;
 }
 
-/* Skip a predicate "[...]" at s, quotes included; NULL when it does not end. */
+/*
+ * Skip a predicate "[...]" at s, the predicates and strings inside it
+ * included; NULL when it does not end.
+ */
 static const char *nb_op_skip_predicate(const char *s)
 {
+	uint depth = 0;
 	char quote = 0;
 
 	assert(*s == '[');
-	for (s++; *s; s++) {
+	for (; *s; s++) {
 		if (quote) {
 			if (*s == quote)
 				quote = 0;
 		} else if (*s == '\'' || *s == '"')
 			quote = *s;
-		else if (*s == ']')
+		else if (*s == '[')
+			depth++;
+		else if (*s == ']' && --depth == 0)
 			return s + 1;
 	}
 	return NULL;
+}
+
+/* Whether the first len characters of xpath name a data node, keys given for every list. */
+static bool nb_op_names_one_node(const char *xpath, size_t len)
+{
+	struct lyd_node *node = NULL;
+	uint32_t llopts = 0;
+	char *path = NULL;
+	LY_ERR err;
+
+	darr_in_strdup(path, xpath);
+	path[len] = 0;
+	ly_temp_log_options(&llopts);
+	err = yang_new_path2(NULL, ly_native_ctx, path, NULL, 0, 0, &node, NULL);
+	ly_temp_log_options(NULL);
+	darr_free(path);
+	if (node)
+		lyd_free_all(node);
+	return err == LY_SUCCESS;
+}
+
+/* Whether node is step or a node above it. */
+static bool nb_op_snode_at_or_above(const struct lysc_node *node, const struct lysc_node *step)
+{
+	for (; step; step = step->parent)
+		if (step == node)
+			return true;
+	return false;
+}
+
+/*
+ * Whether a read of a path below the last step of the first len characters
+ * of xpath gives every node the step's predicates read: the step's node, a
+ * node above it, or a key of a list among them. False when libyang cannot
+ * tell.
+ */
+static bool nb_op_predicates_read_kept(const char *xpath, size_t len)
+{
+	struct ly_set *steps = NULL, *atoms = NULL;
+	const struct lysc_node *step, *atom;
+	uint32_t llopts = 0;
+	char *path = NULL;
+	bool kept = false;
+
+	darr_in_strdup(path, xpath);
+	path[len] = 0;
+	ly_temp_log_options(&llopts);
+	if (lys_find_xpath(ly_native_ctx, NULL, path, 0, &steps) == LY_SUCCESS &&
+	    steps->count == 1 &&
+	    lys_find_xpath_atoms(ly_native_ctx, NULL, path, 0, &atoms) == LY_SUCCESS) {
+		step = steps->snodes[0];
+		kept = true;
+		for (uint32_t i = 0; kept && i < atoms->count; i++) {
+			atom = atoms->snodes[i];
+			kept = nb_op_snode_at_or_above(atom, step) ||
+			       (lysc_is_key(atom) && nb_op_snode_at_or_above(atom->parent, step));
+		}
+	}
+	ly_temp_log_options(NULL);
+	ly_set_free(steps, NULL);
+	ly_set_free(atoms, NULL);
+	darr_free(path);
+	return kept;
+}
+
+/* Whether the step name between s and end is one a plain path has. */
+static bool nb_op_step_plain(const char *s, const char *end)
+{
+	if (s == end || (end - s == 1 && *s == '.') || (end - s == 2 && !strncmp(s, "..", 2)))
+		return false;
+	for (; s < end; s++)
+		if (strchr("*()@|=<>!'\" \t", *s))
+			return false;
+	return true;
+}
+
+/*
+ * The length of xpath up to and with the first step whose predicates read
+ * a node that a read of the steps after it would not give; 0 when there is
+ * none, or xpath is no plain path of steps and predicates. The reader
+ * evaluates such a predicate on what the read gives: the read gives the
+ * step's nodes whole, the reader picks what the steps after it select.
+ */
+static size_t nb_op_filter_end(const char *xpath)
+{
+	const char *step = xpath, *name_end, *end;
+
+	if (xpath[0] != '/')
+		return 0;
+	while (*step == '/') {
+		name_end = step + 1 + strcspn(step + 1, "/[");
+		if (!nb_op_step_plain(step + 1, name_end))
+			return 0;
+		for (end = name_end; end && *end == '['; end = nb_op_skip_predicate(end))
+			;
+		if (!end || (*end && *end != '/'))
+			return 0;
+		if (end != name_end && *end == '/' &&
+		    !nb_op_predicates_read_kept(xpath, end - xpath))
+			return end - xpath;
+		step = end;
+	}
+	return 0;
 }
 
 /*
@@ -2414,10 +2523,7 @@ static bool nb_op_rl_query(struct nb_op_yield_state *ys)
 {
 	const char *xpath = ys->xpath, *end, *rest;
 	const struct nb_node *nn;
-	struct lyd_node *node = NULL;
 	char *step = NULL;
-	uint32_t llopts = 0;
-	LY_ERR err;
 
 	if (xpath[0] != '/' || xpath[1] == '/' || xpath[1] == 0)
 		return false;
@@ -2436,18 +2542,8 @@ static bool nb_op_rl_query(struct nb_op_yield_state *ys)
 		return false;
 
 	/* Predicates that make one entry: the ordinary walk. */
-	if (rest != end) {
-		darr_in_strdup(step, xpath);
-		step[rest - xpath] = 0;
-		ly_temp_log_options(&llopts);
-		err = yang_new_path2(NULL, ly_native_ctx, step, NULL, 0, 0, &node, NULL);
-		ly_temp_log_options(NULL);
-		darr_free(step);
-		if (node)
-			lyd_free_all(node);
-		if (err == LY_SUCCESS)
-			return false;
-	}
+	if (rest != end && nb_op_names_one_node(xpath, rest - xpath))
+		return false;
 
 	nb_op_rl_begin(ys, nn->snode, rest);
 	return true;
@@ -2638,6 +2734,7 @@ void *nb_oper_walk(const char *xpath, struct yang_translator *translator,
 {
 	struct nb_op_yield_state *ys;
 	enum nb_error ret;
+	size_t cut;
 
 	ys = nb_op_create_yield_state(xpath, translator, flags, should_batch,
 				      cb, cb_arg, finish, finish_arg);
@@ -2646,6 +2743,16 @@ void *nb_oper_walk(const char *xpath, struct yang_translator *translator,
 	if (!strcmp(xpath, "/") || !strcmp(xpath, "/*")) {
 		ys->walk_roots = true;
 		return nb_op_root_walk_branch_finished(ys, NB_OK);
+	}
+
+	/*
+	 * A predicate that reads what the rest of the query does not: read
+	 * what it filters whole, the reader filters.
+	 */
+	cut = nb_op_filter_end(ys->xpath);
+	if (cut) {
+		darr_setlen(ys->xpath, cut + 1);
+		ys->xpath[cut] = 0;
 	}
 
 	/* A root list's entries, one by one */
