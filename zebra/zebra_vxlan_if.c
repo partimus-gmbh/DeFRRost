@@ -40,7 +40,6 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_vxlan.h"
 #include "zebra/zebra_router.h"
-#include "zebra/zebra_nhg.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, L2_VNI, "L2 VNI");
 
@@ -1272,9 +1271,6 @@ int zebra_vxlan_if_down(struct interface *ifp)
 	zif = ifp->info;
 	assert(zif);
 
-	if (IS_ZEBRA_VXLAN_IF_SVD(zif))
-		zebra_nhg_svd_changed(ifp);
-
 	if (IS_ZEBRA_VXLAN_IF_VNI(zif)) {
 		vni_info = VNI_INFO_FROM_ZEBRA_IF(zif);
 		return zebra_vxlan_if_vni_down(ifp, &vni_info->vni);
@@ -1378,9 +1374,6 @@ int zebra_vxlan_if_up(struct interface *ifp)
 
 	zif = ifp->info;
 	assert(zif);
-
-	if (IS_ZEBRA_VXLAN_IF_SVD(zif))
-		zebra_nhg_svd_changed(ifp);
 
 	if (IS_ZEBRA_VXLAN_IF_VNI(zif)) {
 		vni_info = VNI_INFO_FROM_ZEBRA_IF(zif);

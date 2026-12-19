@@ -420,10 +420,12 @@ struct route_entry; /* Forward ref to avoid circular includes */
 extern void nexthop_vrf_update(struct route_node *rn, struct route_entry *re, vrf_id_t vrf_id);
 
 /*
- * A single VXLAN device came, went, changed its operative state or its
- * endpoint (zebra_vxlan_if_endpoint()), or an L3VNI it carries came up or
- * went down: downstream VNI nexthops choose their device and tunnel source
- * again.
+ * An SVD-backed L3VNI came up or went down, which offers its single VXLAN
+ * device to downstream VNI nexthops or takes it back, or a single VXLAN
+ * device changed its endpoint (zebra_vxlan_if_endpoint()), the tunnel
+ * source of the nexthops that leave through it: downstream VNI nexthops
+ * choose their device and tunnel source again. A device that comes, goes
+ * or changes its state does so through the L3VNIs it carries.
  */
 extern void zebra_nhg_svd_changed(const struct interface *ifp);
 
