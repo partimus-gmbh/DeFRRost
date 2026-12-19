@@ -76,7 +76,7 @@ def test_router_merge_writes_a_vrf_entry(monkeypatch):
     assert rec.edits == [
         (
             "merge",
-            "/frr-vrf:vrf",
+            "/frr-vrf:vrf[name='BLUE']",
             {
                 "frr-vrf:vrf": [
                     {"name": "BLUE", "frr-router:router": {"router-id": "1.1.1.1"}}
@@ -133,7 +133,7 @@ def test_route_targets_of_a_bridge_domain():
     }
 
 
-def test_route_targets_commit_merges_at_the_list_or_the_services(monkeypatch):
+def test_route_targets_commit_merges_at_the_entry_or_the_services(monkeypatch):
     rec = Recorder()
     monkeypatch.setattr(evpn_route_targets, "edits_ok", rec.edits_ok)
     tenant = evpn_route_targets.RouteTargets(None, "T")
@@ -142,7 +142,7 @@ def test_route_targets_commit_merges_at_the_list_or_the_services(monkeypatch):
     bd.commit(export_rts=["65000:2"])
     assert [(op, xpath) for op, xpath, _ in rec.edits] == [
         ("remove", tenant.path() + "/route-target"),
-        ("merge", "/frr-vrf:vrf"),
+        ("merge", "/frr-vrf:vrf[name='T']"),
         ("remove", bd.path() + "/route-target"),
         ("merge", "/frr-services:services"),
     ]
@@ -177,6 +177,59 @@ def test_vrf_xpath():
     assert mgmt_edit.vrf_xpath("default", "/frr-bgp:bgp") == (
         "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
     )
+
+
+def test_vrf_edits_name_each_entry():
+    doc = {
+        "frr-vrf:vrf": [
+            {"name": "default", "frr-bgp:bgp": {"global": {"local-as": 1}}},
+            {"name": "RED", "type": "tenant"},
+        ]
+    }
+    assert mgmt_edit.vrf_edits("merge", doc) == [
+        (
+            "merge",
+            "/frr-vrf:vrf[name='default']",
+            {
+                "frr-vrf:vrf": [
+                    {"name": "default", "frr-bgp:bgp": {"global": {"local-as": 1}}}
+                ]
+            },
+        ),
+        (
+            "merge",
+            "/frr-vrf:vrf[name='RED']",
+            {"frr-vrf:vrf": [{"name": "RED", "type": "tenant"}]},
+        ),
+    ]
+    assert mgmt_edit.vrf_edits("replace", {"frr-vrf:vrf": [{"name": "A"}]}) == [
+        ("replace", "/frr-vrf:vrf[name='A']", {"frr-vrf:vrf": [{"name": "A"}]})
+    ]
+
+
+def test_vrf_edits_give_the_services_an_edit_of_their_own():
+    services = {"vpls": [{"name": "bd1", "vrf": "RED"}]}
+    doc = {"frr-services:services": services, "frr-vrf:vrf": [{"name": "RED"}]}
+    assert mgmt_edit.vrf_edits("merge", doc) == [
+        ("merge", "/frr-vrf:vrf[name='RED']", {"frr-vrf:vrf": [{"name": "RED"}]}),
+        ("merge", "/frr-services:services", {"frr-services:services": services}),
+    ]
+    assert mgmt_edit.vrf_edits("merge", {"frr-services:services": services}) == [
+        ("merge", "/frr-services:services", {"frr-services:services": services})
+    ]
+
+
+def test_vrf_edits_take_no_other_module_and_no_other_op():
+    for op, doc in (
+        ("merge", {"frr-vrf:vrf": [], "frr-bgp:bgp": {}}),
+        ("merge", {}),
+        ("remove", {"frr-vrf:vrf": [{"name": "A"}]}),
+    ):
+        try:
+            mgmt_edit.vrf_edits(op, doc)
+        except AssertionError:
+            continue
+        raise AssertionError("vrf_edits(%r, %r) was taken" % (op, doc))
 
 
 def test_vrf_list_edits_replace_each_entry_and_remove_the_rest():
