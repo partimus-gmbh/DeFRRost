@@ -32,7 +32,6 @@ from lib.topogen import Topogen
 
 from tenant_lib import (
     BGP,
-    SERVICES,
     backend,
     blocks,
     established,

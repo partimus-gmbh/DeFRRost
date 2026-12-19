@@ -79,7 +79,6 @@ from tenant_lib import (
     origin_vrfs,
     BASE,
     BGP,
-    SERVICES,
     TOP,
     backend,
     blocks,
@@ -655,7 +654,7 @@ def test_label_auto_per_vrf_and_per_next_hop_refused(tgen):
 
     refused_commit(
         r1,
-        SERVICES,
+        VRF,
         {"RED": export(label="auto", **per_nh)},
         red_v4 + "/export-label-allocation: " + NOT_BUILT,
         unchanged,
@@ -769,13 +768,13 @@ def test_zebra_away_label_auto(tgen):
 
 
 def refusal_cases():
-    "The merge data below SERVICES or TOP, its root, the text, an id."
+    "The data of the vrf entries (VRF) or below TOP, its root, the text, an id."
     red_v4 = tenant_path("RED") + "/address-family/ipv4-unicast/vpn-leaking"
     no_rd = export()
     del no_rd["export-route-distinguisher"]
     return [
-        (SERVICES, {"BLUE": export(1, 102, 102)}, SHARED_RD, "r2-shared-rd"),
-        (SERVICES, {"BLUE": export(2, 102, 101)}, SHARED_LABEL, "r11-shared-label"),
+        (VRF, {"BLUE": export(1, 102, 102)}, SHARED_RD, "r2-shared-rd"),
+        (VRF, {"BLUE": export(2, 102, 101)}, SHARED_LABEL, "r11-shared-label"),
         (
             TOP,
             {
@@ -795,7 +794,7 @@ def refusal_cases():
             "vpn-leaking/export-to-vpn: " + NOT_OF_FAMILY,
             "r7-view",
         ),
-        (SERVICES, {"RED": no_rd}, red_v4 + ": " + NO_RD, "r3-export-without-rd"),
+        (VRF, {"RED": no_rd}, red_v4 + ": " + NO_RD, "r3-export-without-rd"),
     ]
 
 
@@ -804,7 +803,7 @@ CASES = refusal_cases()
 
 def refused_commit(r1, root, data, message, unchanged=None):
     "One case of CASES: a tenant change replaces the services whole."
-    if root == SERVICES:
+    if root == VRF:
         saved = {name: dict(vpn) for name, vpn in LEAK.items()}
         for name, vpn in data.items():
             LEAK[name] = vpn

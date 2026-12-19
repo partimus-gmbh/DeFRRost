@@ -43,6 +43,9 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.mgmt_edit import (
+    VRF,
+    edits_ok,
+    vrf_edits,
     config_loads_ok,
     edit_ok,
     edit_refused,
@@ -52,7 +55,6 @@ from lib.topogen import Topogen
 from tenant_lib import (
     BASE,
     BGP,
-    SERVICES,
     UNLINKED,
     backend,
     blocks,
@@ -260,7 +262,7 @@ def test_the_as_of_a_running_tenant_does_not_change(tgen):
         vrf_xpath("RED"),
         vrf_entry("RED", bgp={"autonomous-system": 65011}),
         AS_RUNS,
-        SERVICES,
+        VRF,
         unchanged=lambda: instance_is(r1, "red", {"as": 65010})(),
     )
 
@@ -313,16 +315,17 @@ def test_two_services_swap_their_vrfs(tgen):
         vrf_entry("BLUE", bgp={"autonomous-system": 65001}),
     )
     wait_for(instance_is(r1, "blue", {"as": 65001}), "BLUE with its own AS 65001")
-    edit_ok(
+    edits_ok(
         r1,
-        "merge",
-        SERVICES,
-        {
-            "frr-vrf:vrf": [
-                {"name": "RED", "linux-vrf": "blue"},
-                {"name": "BLUE", "linux-vrf": "red2"},
-            ]
-        },
+        vrf_edits(
+            "merge",
+            {
+                "frr-vrf:vrf": [
+                    {"name": "RED", "linux-vrf": "blue"},
+                    {"name": "BLUE", "linux-vrf": "red2"},
+                ]
+            },
+        ),
     )
     wait_for(
         instance_is(

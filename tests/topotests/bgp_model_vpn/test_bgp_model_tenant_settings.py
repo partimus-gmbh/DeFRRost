@@ -35,6 +35,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.mgmt_edit import (
+    VRF,
     config_loads_ok,
     edit_ok,
     edit_refused,
@@ -44,7 +45,6 @@ from lib.topogen import Topogen
 from tenant_lib import (
     BASE,
     BGP,
-    SERVICES,
     TOP,
     backend,
     blocks,
@@ -257,7 +257,7 @@ def test_a_wait_of_the_tenant_against_the_delay_of_all_instances(tgen):
         vrf_xpath("RED"),
         vrf_entry("RED", bgp={"update-delay": {"establish-wait": 20}}),
         WAIT_ABOVE,
-        SERVICES,
+        VRF,
         unchanged=lambda: red_lines(r1) == before,
     )
     edit_ok(

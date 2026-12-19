@@ -59,7 +59,6 @@ from lib.mgmt_edit import (
 from lib.topogen import Topogen
 from tenant_lib import (
     BGP,
-    SERVICES,
     backend,
     established,
     keeping_default,

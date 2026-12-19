@@ -98,7 +98,6 @@ from tenant_af_lib import (
 )
 from tenant_lib import (
     BGP,
-    SERVICES,
     UNLINKED,
     delete_vrf,
     instance_is,

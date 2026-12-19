@@ -71,7 +71,6 @@ from tenant_lib import (
     origin_vrfs,
     BASE,
     BGP,
-    SERVICES,
     TOP,
     replacing,
     backend,

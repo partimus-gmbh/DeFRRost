@@ -51,7 +51,6 @@ from tenant_lib import (
     ORIGINS,
     origin_vrfs,
     BGP,
-    SERVICES,
     backend,
     blocks,
     established,
