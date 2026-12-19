@@ -281,3 +281,34 @@ def test_no_document_goes_to_the_keyless_list_path():
         ("remove", "/frr-vrf:vrf[name='A']", None),
     ):
         assert mgmt_edit._session([edit])[2].startswith("edit %s " % edit[0])
+
+
+VPN = {"frr-bgp:bgp": {"address-family": {"ipv4-vpn": {"x": 1}}}}
+
+
+def test_typed_merge_joins_the_type_the_entry_has():
+    node = Node('{"frr-vrf:vrf": [{"name": "default", "type": "tenant"}]}')
+    op, xpath, data = mgmt_edit.typed_merge(node, "default", VPN)
+    assert (op, xpath) == ("merge", "/frr-vrf:vrf[name='default']")
+    assert data == {"frr-vrf:vrf": [dict({"name": "default", "type": "shared"}, **VPN)]}
+    node = Node("(null)")
+    _, _, data = mgmt_edit.typed_merge(node, "RED", {"linux-vrf": "red"})
+    assert data == {"frr-vrf:vrf": [{"name": "RED", "linux-vrf": "red"}]}
+
+
+def test_typed_on_joins_each_entry_with_its_type_on_the_node():
+    node = Node('{"frr-vrf:vrf": [{"name": "default", "type": "underlay"}]}')
+    doc = {"frr-vrf:vrf": [{"name": "default"}, dict({"name": "RED"}, **VPN)]}
+    out = mgmt_edit.typed_on(node, doc)
+    assert [e.get("type") for e in out["frr-vrf:vrf"]] == ["underlay", "underlay"]
+
+
+def test_type_edits_write_only_the_type_the_content_asks():
+    assert mgmt_edit.type_edits("default", VPN) == [
+        (
+            "merge",
+            "/frr-vrf:vrf[name='default']",
+            {"frr-vrf:vrf": [{"name": "default", "type": "underlay"}]},
+        )
+    ]
+    assert mgmt_edit.type_edits("default", {"frr-bgp:bgp": {}}) == []

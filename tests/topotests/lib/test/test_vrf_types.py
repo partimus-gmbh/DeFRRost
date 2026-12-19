@@ -74,3 +74,25 @@ def test_the_document_is_not_changed_and_the_order_stays():
     assert "type" not in entry
     assert list(out[VRF][0]) == ["name", "type", "linux-vrf"]
     assert vrf_types.typed({SVC: {}}) == {SVC: {}}
+
+
+def test_joined_keeps_the_type_each_entry_has():
+    evpn = {"address-family": {"l2vpn-evpn": {"x": 1}}}
+    doc = {
+        VRF: [
+            {"name": "default", "frr-bgp:bgp": evpn},
+            {"name": "A"},
+            {"name": "B", "type": "tenant"},
+            {"name": "C"},
+        ]
+    }
+    kinds = {"default": "tenant", "A": "underlay", "B": "underlay", "X": "shared"}
+    out = vrf_types.joined(doc, kinds)
+    assert {e["name"]: e.get("type") for e in out[VRF]} == {
+        "default": "shared",
+        "A": "underlay",
+        "B": "tenant",
+        "C": None,
+    }
+    assert "type" not in doc[VRF][0]
+    assert vrf_types.joined({SVC: {}}, kinds) == {SVC: {}}
