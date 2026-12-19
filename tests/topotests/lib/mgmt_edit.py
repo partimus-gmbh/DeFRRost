@@ -244,11 +244,24 @@ def _edit_status(node, op, xpath, data=None):
     return vtysh_lines(node, _session([(op, xpath, data)]))
 
 
+def _per_entry(op, xpath, data):
+    """A merge or a replace names a list entry: none goes to the keyless
+    path of the vrf list, and no document of the services carries the vrf
+    list beside them. vrf_edits() makes the edits of such a document."""
+    if op not in ("merge", "replace"):
+        return
+    assert xpath != VRF, "%s at %s: one edit per entry, vrf_edits()" % (op, xpath)
+    assert not (
+        xpath == SERVICES and isinstance(data, dict) and VRF_LIST in data
+    ), "%s at %s with the vrf list: vrf_edits()" % (op, xpath)
+
+
 def _session(edits):
     """The vtysh lines of one exclusive MD-CLI session that applies edits,
     a list of (op, xpath, data), and commits them in one commit."""
     lines = ["/!md-cli", "edit-config exclusive"]
     for op, xpath, data in edits:
+        _per_entry(op, xpath, data)
         line = "edit %s %s" % (op, xpath)
         if data is not None:
             line += " " + json.dumps(data, separators=(",", ":"))
@@ -465,6 +478,7 @@ def _native_edit(node, op, xpath, data, fmt="json"):
     """One native edit of running at xpath with data (a dict, or with fmt
     "xml" the XML text, None for remove and delete): fe_client's exit
     status and output."""
+    _per_entry(op, xpath, data)
     cmd = "%s --edit %s %s --format %s" % (FE_CLIENT, op, shlex.quote(xpath), fmt)
     if data is not None:
         path = os.path.join(node.gearlogdir, "native-edit." + fmt)
