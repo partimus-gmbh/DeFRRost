@@ -11,14 +11,19 @@ or on a VLAN-aware bridge the VLAN device of the VXLAN port's PVID) and its
 VRF (the SVI's master). A VNI no bridge domain or vrf declares is kept as
 the instance ("", "vni", VNI).
 
+A VXLAN device in external mode carries many VNIs: its VLAN to VNI map
+(bridge vlan tunnelshow) gives an instance per VLAN, its SVI the VLAN
+device of that VLAN. Its rows to a VTEP carry their VNI (src_vni), its
+rows on the bridge their VLAN. The neighbors zebra keeps on such a device,
+one per VTEP for all L3 instances, are next hops of the domain. A device
+in VNI filter mode is refused: its VNIs are not mapped by VLAN.
+
 The owner of a row is what its flags say: "zebra" for one zebra installed
 (extern_learn), "static" for a permanent or static row, "learned" for one
 the kernel learned. Rows of devices no instance uses are not EVPN state and
 not read, nor are the multicast filter rows a device keeps of itself
-("self" without a destination).
-
-A VXLAN device in external mode (one device for many VNIs) is refused:
-the reader does not map its rows to VNIs yet.
+("self" without a destination), nor the rows of a VLAN-aware bridge
+outside the VLANs of its instances (the ports' own addresses).
 """
 
 from lib.evpn_state import (
@@ -36,6 +41,7 @@ from lib.evpn_state import (
 
 LINKS = "ip -j -d link show"
 VLANS = "bridge -j -d vlan show"
+TUNNELS = "bridge -j vlan tunnelshow"
 FDB = "bridge -j fdb show"
 NEIGHS = "ip -j neigh show"
 ROUTES = ("ip -j route show vrf %s", "ip -j -6 route show vrf %s")
@@ -65,77 +71,141 @@ def _pvid(vlans, port):
     raise InventoryError("kernel: bridge port %s has no PVID" % port)
 
 
+def tunnels(entries, device):
+    """{VLAN: VNI} of the VXLAN device device, from the JSON of bridge vlan
+    tunnelshow: a range (vlanEnd, tunidEnd) maps VLAN by VLAN."""
+    result = {}
+    for entry in entries:
+        if entry.get("ifname") != device:
+            continue
+        for tunnel in entry.get("tunnels", []):
+            vlan, vni = tunnel["vlan"], tunnel["tunid"]
+            last = tunnel.get("vlanEnd", vlan)
+            if tunnel.get("tunidEnd", vni) - vni != last - vlan:
+                raise InventoryError(
+                    "%s: uneven VLAN to VNI range %r" % (device, tunnel)
+                )
+            for step in range(last - vlan + 1):
+                result[vlan + step] = vni + step
+    return result
+
+
+def _vlan_svi(links, bridge, vlan):
+    "The VLAN device of VLAN vlan on the bridge, None for none."
+    for link in links:
+        info = link.get("linkinfo", {})
+        if (
+            info.get("info_kind") == "vlan"
+            and link.get("link") == bridge
+            and info.get("info_data", {}).get("id") == vlan
+        ):
+            return link["ifname"]
+    return None
+
+
 def instances(router, intent, links):
-    """{key: devices} for every VXLAN device: devices holds vxlan, vni,
-    bridge, vlan (None on a bridge without VLAN filtering), svi and vrf."""
+    """{key: devices} for every VNI of a VXLAN device: devices holds vxlan,
+    vni, external (one device for many VNIs), local, bridge, vlan (None on
+    a bridge without VLAN filtering), svi and vrf."""
     by_name = {link["ifname"]: link for link in links}
-    vlans = None
+    shown = {}
     found = {}
+
+    def _shell(cmd):
+        if cmd not in shown:
+            shown[cmd] = shell(router, cmd)
+        return shown[cmd]
+
     for link in links:
         info = link.get("linkinfo", {})
         if info.get("info_kind") != "vxlan":
             continue
         data = info.get("info_data", {})
-        if data.get("external"):
-            raise InventoryError(
-                "%s: %s is a VXLAN device in external mode"
-                % (router.name, link["ifname"])
-            )
-        vni = data["id"]
-        if vni in intent.l2 or vni in intent.l3:
-            key = intent.instance(vni)
-        else:
-            key = ("", "vni", str(vni))
+        name = link["ifname"]
         bridge = link.get("master")
-        vlan = None
-        svi = bridge
-        if bridge is not None:
-            binfo = by_name[bridge].get("linkinfo", {}).get("info_data", {})
-            if binfo.get("vlan_filtering"):
-                if vlans is None:
-                    vlans = shell(router, VLANS)
-                vlan = _pvid(vlans, link["ifname"])
-                svi = None
-                for other in links:
-                    oinfo = other.get("linkinfo", {})
-                    if (
-                        oinfo.get("info_kind") == "vlan"
-                        and other.get("link") == bridge
-                        and oinfo.get("info_data", {}).get("id") == vlan
-                    ):
-                        svi = other["ifname"]
-        devices = {
-            "vxlan": link["ifname"],
-            "vni": vni,
-            "local": data.get("local"),
-            "bridge": bridge,
-            "vlan": vlan,
-            "svi": svi,
-            "vrf": by_name[svi].get("master") if svi in by_name else None,
-        }
-        if key in found:
+        filtering = bridge is not None and (
+            by_name[bridge]
+            .get("linkinfo", {})
+            .get("info_data", {})
+            .get("vlan_filtering")
+        )
+        if data.get("vnifilter"):
             raise InventoryError(
-                "%s: %r has two VXLAN devices, %s and %s"
-                % (router.name, key, found[key]["vxlan"], link["ifname"])
+                "%s: %s is a VXLAN device in VNI filter mode" % (router.name, name)
             )
-        found[key] = devices
+        if data.get("external"):
+            if not filtering:
+                raise InventoryError(
+                    "%s: %s is in external mode on no VLAN-aware bridge"
+                    % (router.name, name)
+                )
+            vlans = sorted(tunnels(_shell(TUNNELS), name).items())
+        elif filtering:
+            vlans = [(_pvid(_shell(VLANS), name), data["id"])]
+        else:
+            vlans = [(None, data["id"])]
+        for vlan, vni in vlans:
+            if vni in intent.l2 or vni in intent.l3:
+                key = intent.instance(vni)
+            else:
+                key = ("", "vni", str(vni))
+            svi = bridge if vlan is None else _vlan_svi(links, bridge, vlan)
+            devices = {
+                "vxlan": name,
+                "vni": vni,
+                "external": bool(data.get("external")),
+                "local": data.get("local"),
+                "bridge": bridge,
+                "vlan": vlan,
+                "svi": svi,
+                "vrf": by_name[svi].get("master") if svi in by_name else None,
+            }
+            if key in found:
+                raise InventoryError(
+                    "%s: %r is on two VXLAN devices or VLANs, %s VLAN %s and %s "
+                    "VLAN %s"
+                    % (
+                        router.name,
+                        key,
+                        found[key]["vxlan"],
+                        found[key]["vlan"],
+                        name,
+                        vlan,
+                    )
+                )
+            found[key] = devices
     return found
 
 
-def _fdb_instance(row, devices_of):
-    "The instance an FDB row belongs to, None for none."
-    if "self" in row.get("flags", []) and "dst" not in row:
-        if row["ifname"] not in [d["vxlan"] for d in devices_of.values()]:
+class _Index:
+    "Which instance a kernel row belongs to."
+
+    def __init__(self, devices_of):
+        self.by_device = {}
+        self.by_vni = {}
+        self.by_vlan = {}
+        self.external = set()
+        for key, devices in devices_of.items():
+            if devices["external"]:
+                self.external.add(devices["vxlan"])
+                self.by_vni[(devices["vxlan"], devices["vni"])] = key
+            else:
+                self.by_device[devices["vxlan"]] = key
+            if devices["bridge"] is not None:
+                self.by_vlan[(devices["bridge"], devices["vlan"])] = key
+
+    def fdb(self, row):
+        "The instance an FDB row belongs to, None for none."
+        name = row["ifname"]
+        if name in self.by_device:
+            return self.by_device[name]
+        if "self" in row.get("flags", []) and "dst" not in row:
             return None
-    for key, devices in devices_of.items():
-        if row["ifname"] == devices["vxlan"]:
-            return key
-        if devices["bridge"] is not None and (
-            row.get("master") == devices["bridge"] or row["ifname"] == devices["bridge"]
-        ):
-            if devices["vlan"] is None or row.get("vlan") in (None, devices["vlan"]):
-                return key
-    return None
+        if name in self.external and "src_vni" in row:
+            # a row of a VNI no VLAN maps is kept: zebra may have left it
+            vni = row["src_vni"]
+            return self.by_vni.get((name, vni), ("", "vni", str(vni)))
+        return self.by_vlan.get((row.get("master"), row.get("vlan")))
 
 
 def read(router, intent):
@@ -144,10 +214,11 @@ def read(router, intent):
     devices_of = instances(router, intent, shell(router, LINKS))
     for key, devices in devices_of.items():
         src.instance(key, devices)
+    index = _Index(devices_of)
 
     groups = {}
     for row in shell(router, FDB):
-        key = _fdb_instance(row, devices_of)
+        key = index.fdb(row)
         if key is not None:
             groups.setdefault((key, row["mac"]), []).append(row)
     for (key, mac), rows in groups.items():
@@ -176,13 +247,17 @@ def read(router, intent):
         devices["svi"]: key for key, devices in devices_of.items() if devices["svi"]
     }
     for row in shell(router, NEIGHS):
-        key = svis.get(row.get("dev"))
-        if key is None:
+        if row.get("dev") in index.external:
+            key, kind = intent.domain(), NH
+        elif row.get("dev") in svis:
+            key = svis[row["dev"]]
+            kind = MACIP if key[1] != "vrf" else NH
+        else:
             continue
         row = dict(row)
         ip = row.pop("dst")
         del row["dev"]
-        src.put(key, MACIP if key[1] != "vrf" else NH, ip, [row_owner(row)], row)
+        src.put(key, kind, ip, [row_owner(row)], row)
 
     for key, devices in devices_of.items():
         if key[1] != "vrf" or devices["vrf"] is None:
