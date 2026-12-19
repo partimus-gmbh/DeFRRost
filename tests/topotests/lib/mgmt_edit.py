@@ -319,6 +319,29 @@ def vrf_entry(node, vrf, name="running"):
     return {}
 
 
+SERVICES = "/frr-services:services"
+SERVICES_TOP = "frr-services:services"
+
+
+def vrf_edits(op, doc):
+    """The edits that apply doc with op (merge, replace): one edit per entry
+    of its root list frr-vrf:vrf at the entry's path, then one edit of its
+    frr-services:services. A merge or a replace names a list entry, as a
+    RESTCONF target does: mgmtd takes no document at the list's path
+    without keys. doc holds the vrf list, the services or both, and
+    nothing else."""
+    assert op in ("merge", "replace"), "vrf_edits() of %r" % op
+    other = set(doc) - {VRF_LIST, SERVICES_TOP}
+    assert doc and not other, "vrf_edits(): no list or services, or %s" % other
+    out = [
+        (op, vrf_xpath(entry["name"]), {VRF_LIST: [entry]})
+        for entry in doc.get(VRF_LIST, [])
+    ]
+    if SERVICES_TOP in doc:
+        out.append((op, SERVICES, {SERVICES_TOP: doc[SERVICES_TOP]}))
+    return out
+
+
 def vrf_list_edits(old, new):
     """The edits that make the vrf list old (its entries) the list new:
     each entry that new lacks removed, each entry of new replaced whole. An
@@ -405,8 +428,8 @@ def edits_refused(node, edits, message, roots, unchanged=None):
     edits_ok(), in one commit: mgmtd must refuse it with message, the
     running and the candidate configuration below each of roots (a list
     of xpaths) are as before, and unchanged() passes as for
-    edit_refused(). For a change that spans two modules (the BGP of an
-    l3vpn and /frr-bgp:bgp, say), which no one edit holds. What a refusal
+    edit_refused(). For a change that spans two modules (the BGP of a vrf
+    entry and /frr-bgp:bgp, say), which no one edit holds. What a refusal
     is: refused()."""
     what = "edits %s" % [edit[:2] for edit in edits]
     assert message, "%s: the text of the refusal is needed" % what

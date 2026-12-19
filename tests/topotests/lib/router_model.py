@@ -101,7 +101,7 @@ def vrf_router_merge(node, vrf, tree):
     edit_ok(
         node,
         "merge",
-        VRF,
+        "%s[name='%s']" % (VRF, vrf),
         {"frr-vrf:vrf": [{"name": vrf, "frr-router:router": tree}]},
     )
 

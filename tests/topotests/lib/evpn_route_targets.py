@@ -112,8 +112,8 @@ class RouteTargets:
         return {"frr-vrf:vrf": [tenant]}
 
     def top(self):
-        "The xpath of the top a merge of data() goes to."
-        return SERVICES if self.vpls else VRF
+        "The xpath a merge of data() goes to: the bridge domain's services or the vrf entry."
+        return SERVICES if self.vpls else VRF + "[name='%s']" % self.vrf
 
     def commit(self, **change):
         """Change the state and commit the route-target container: one
