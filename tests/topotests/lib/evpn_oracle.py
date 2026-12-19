@@ -18,10 +18,11 @@ How a package extends it:
 - A field that differs between two equal states goes into IGNORED of
   lib/evpn_state.py, with its reason, never into the comparison here.
 
-What a caller owes: three equal reads are a floor, not proof. An entry
-that comes from traffic the steps do not wait for (a host's ARP or ND, a
-learned MAC) can come later: name it, check(expect=present(...)), or wait
-for it in the steps.
+What a caller owes: three equal reads are a floor, not proof. An entry or
+a value that comes from traffic the steps do not wait for (a host's ARP or
+ND, its router flag, a learned MAC) can come later: name it in expect=
+(present() for entries, any function of a read for values) or wait for it
+in the steps.
 """
 
 from lib import evpn, evpn_state, topotest
