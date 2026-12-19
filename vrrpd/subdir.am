@@ -25,6 +25,7 @@ vrrpd_vrrpd_SOURCES = \
 noinst_HEADERS += \
 	vrrpd/vrrp.h \
 	vrrpd/vrrp_arp.h \
+	vrrpd/vrrp_backend.h \
 	vrrpd/vrrp_debug.h \
 	vrrpd/vrrp_ndisc.h \
 	vrrpd/vrrp_packet.h \

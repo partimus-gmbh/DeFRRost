@@ -153,6 +153,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_fec_label.h \
 	zebra/zebra_fpm_conf.h \
 	zebra/zebra_pw_name.h \
+	zebra/zebra_backend.h \
 	zebra/zebra_router_model.h \
 	zebra/zebra_services.h \
 	zebra/zebra_services_resolve.h \
