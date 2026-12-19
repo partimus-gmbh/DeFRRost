@@ -36,12 +36,10 @@ from lib.mgmt_edit import (
     edits_ok,
     native_edit_ok,
     native_edit_refused,
-    vrf_entry,
-    VRF_LIST,
-    vrf_xpath,
+    type_edits,
+    typed_on,
 )
 from lib.topogen import Topogen
-from lib.vrf_types import typed
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -279,21 +277,6 @@ def steps(tgen, commits):
     )
 
 
-def typed_on(router, data):
-    """data with each vrf entry typed as its content asks, joined to the
-    type the entry has on router."""
-    data = dict(data)
-    entries = []
-    for entry in data.get(VRF_LIST, []):
-        kind = vrf_entry(router, entry["name"]).get("type")
-        entries.append(
-            dict(entry, type=kind) if kind and "type" not in entry else entry
-        )
-    if entries:
-        data[VRF_LIST] = entries
-    return typed(data)
-
-
 def merge(data):
     return lambda r1: native_edit_ok(r1, "merge", "/", typed_on(r1, data))
 
@@ -306,16 +289,6 @@ def remove(*xpaths):
     return commit
 
 
-def type_edits(bgp):
-    """The merge of the type vrf default's BGP bgp ({"frr-bgp:bgp": ...})
-    asks, [] where it asks none."""
-    entry = typed({VRF_LIST: [dict({"name": "default"}, **bgp)]})[VRF_LIST][0]
-    if "type" not in entry:
-        return []
-    kind = {"name": "default", "type": entry["type"]}
-    return [("merge", vrf_xpath("default"), {VRF_LIST: [kind]})]
-
-
 def test_sessions(tgen):
     "r1's session comes up: r2 has r1's networks, r1 has r2's routes."
     if tgen.routers_have_failure():
@@ -324,7 +297,7 @@ def test_sessions(tgen):
     for name in ("r1", "r2"):
         config_loads_ok(tgen.gears[name])
     bgp = {"frr-bgp:bgp": INSTANCE}
-    edits_ok(r1, [("replace", BGP, bgp)] + type_edits(bgp))
+    edits_ok(r1, [("replace", BGP, bgp)] + type_edits("default", bgp))
     all_hold(
         [
             med_is(r2, N1, 0),

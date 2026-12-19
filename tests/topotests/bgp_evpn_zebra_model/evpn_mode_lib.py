@@ -20,6 +20,7 @@ import json
 import os
 
 from lib import topotest
+from lib.vrf_types import typed
 from lib.mgmt_edit import (
     VRF_LIST,
     edits_ok,
@@ -51,12 +52,13 @@ def add_vni(router, vni, vrf=None):
 
 
 def default_entry(bgp, entry=None):
-    """The merge of vrf default with the BGP bgp ({"frr-bgp:bgp": ...}):
-    the entry typed underlay (its BGP runs l2vpn-evpn) unless entry, the
-    vrf default of a services() document, types it."""
-    e = dict({"name": "default", "type": "underlay"}, **(entry or {}))
+    """The merge of vrf default with the BGP bgp ({"frr-bgp:bgp": ...}) and
+    entry, the vrf default of a services() document: typed as its content
+    asks (underlay: its BGP runs l2vpn-evpn) joined to the type entry
+    writes."""
+    e = dict({"name": "default"}, **(entry or {}))
     e.update(bgp)
-    return ("merge", DEFAULT, {VRF_LIST: [e]})
+    return ("merge", DEFAULT, typed({VRF_LIST: [e]}))
 
 
 def merge_default_bgp(router, bgp):

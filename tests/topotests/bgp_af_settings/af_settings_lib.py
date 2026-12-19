@@ -13,15 +13,7 @@ sleep.
 import json
 
 from lib import topotest
-from lib.mgmt_edit import (
-    datastore,
-    edit_ok,
-    edits_ok,
-    vrf_entry,
-    VRF_LIST,
-    vrf_xpath,
-)
-from lib.vrf_types import typed
+from lib.mgmt_edit import datastore, edits_ok, typed_merge
 
 
 def bgp_xpath(vrf="default"):
@@ -39,11 +31,7 @@ def bgp_edit(router, bgp, vrf="default"):
     """The merge of bgp (the content of frr-bgp:bgp) into router's vrf
     entry vrf, with the type its families and leaks ask joined to the one
     the entry has."""
-    entry = {"name": vrf, "frr-bgp:bgp": bgp}
-    kind = vrf_entry(router, vrf).get("type")
-    if kind:
-        entry["type"] = kind
-    return ("merge", vrf_xpath(vrf), typed({VRF_LIST: [entry]}))
+    return typed_merge(router, vrf, {"frr-bgp:bgp": bgp})
 
 
 def running_bgp(router, vrf="default"):

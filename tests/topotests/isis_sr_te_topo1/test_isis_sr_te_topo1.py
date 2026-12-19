@@ -78,7 +78,7 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import retry
-from lib.mgmt_edit import edit_ok, edits_ok, wait_lists_only_backend
+from lib.mgmt_edit import edit_ok, edits_ok, typed_merge, wait_lists_only_backend
 
 # Required to instantiate the topology builder class.
 
@@ -413,14 +413,12 @@ def delete_prefix_sid(rname, prefix):
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 
-def bgp_merge(rname, name, bgp, vrf_type=None):
-    """The edit merging bgp into rname's instance name, the vrf entry of
-    type vrf_type where the instance needs one (an underlay that runs a
-    VPN family, a tenant that leaks with the VPN table)."""
-    entry = {"name": name, "frr-bgp:bgp": bgp}
-    if vrf_type:
-        entry["type"] = vrf_type
-    return ("merge", "/frr-vrf:vrf[name='%s']" % name, {"frr-vrf:vrf": [entry]})
+def bgp_merge(rname, name, bgp):
+    """The edit merging bgp into rname's instance name, the vrf entry typed
+    as its BGP asks (an underlay that runs a VPN family, a tenant that leaks
+    with the VPN table)."""
+    router = get_topogen().gears[rname]
+    return typed_merge(router, name, {"frr-bgp:bgp": bgp})
 
 
 def router_bgp_shutdown_neighbor(rname, neighbor):
@@ -1166,7 +1164,6 @@ def test_srte_l3vpn_vrf_route_follows_sr_policy_step7():
                         }
                     ]
                 },
-                vrf_type="underlay",
             ),
             bgp_merge(
                 "rt6",
@@ -1190,7 +1187,6 @@ def test_srte_l3vpn_vrf_route_follows_sr_policy_step7():
                         }
                     },
                 },
-                vrf_type="tenant",
             ),
         ],
     )
@@ -1215,7 +1211,6 @@ def test_srte_l3vpn_vrf_route_follows_sr_policy_step7():
                         }
                     ]
                 },
-                vrf_type="underlay",
             ),
             bgp_merge(
                 "rt1",
@@ -1235,7 +1230,6 @@ def test_srte_l3vpn_vrf_route_follows_sr_policy_step7():
                         }
                     },
                 },
-                vrf_type="tenant",
             ),
         ],
     )

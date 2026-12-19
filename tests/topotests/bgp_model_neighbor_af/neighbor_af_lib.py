@@ -27,14 +27,13 @@ import os
 import sys
 
 from lib import topotest
-from lib.mgmt_edit import config_loads_ok, edits_ok, vrf_entry, VRF_LIST, vrf_xpath
+from lib.mgmt_edit import config_loads_ok, edits_ok, type_edits, typed_merge
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 # one check behind every cold-start comparison
 sys.path.append(os.path.join(CWD, "../bgp_model_af"))
-from lib.vrf_types import typed
 
 # pylint: disable=C0413
 from scalars_lib import settled
@@ -108,21 +107,7 @@ def bgp_edit(router, bgp, vrf="default"):
     """The merge of bgp (the content of frr-bgp:bgp) into router's vrf
     entry vrf, with the type its families and leaks ask joined to the one
     the entry has."""
-    entry = {"name": vrf, "frr-bgp:bgp": bgp}
-    kind = vrf_entry(router, vrf).get("type")
-    if kind:
-        entry["type"] = kind
-    return ("merge", vrf_xpath(vrf), typed({VRF_LIST: [entry]}))
-
-
-def type_edits(bgp):
-    """The merge of the type vrf default's BGP bgp ({"frr-bgp:bgp": ...})
-    asks, [] where it asks none."""
-    entry = typed({VRF_LIST: [dict({"name": "default"}, **bgp)]})[VRF_LIST][0]
-    if "type" not in entry:
-        return []
-    kind = {"name": "default", "type": entry["type"]}
-    return [("merge", vrf_xpath("default"), {VRF_LIST: [kind]})]
+    return typed_merge(router, vrf, {"frr-bgp:bgp": bgp})
 
 
 def put(r1, tree):
@@ -131,7 +116,7 @@ def put(r1, tree):
     goes), the rest is the BGP of vrf default."""
     base = {key: value for key, value in tree.items() if key not in TOP_NODES}
     top = {key: value for key, value in tree.items() if key in TOP_NODES}
-    edits = [("replace", BGP, {MODULE: base})] + type_edits({MODULE: base})
+    edits = [("replace", BGP, {MODULE: base})] + type_edits("default", {MODULE: base})
     if top:
         edits.append(("replace", TOP, {MODULE: top}))
     else:

@@ -19,6 +19,7 @@ from lib.mgmt_edit import (
     vrf_entries,
     vrf_list_edits,
     vrf_xpath,
+    typed_merge,
 )
 from lib.topogen import get_topogen
 from lib.vrf_types import typed
@@ -86,12 +87,7 @@ def services(*docs, domain=None):
 def base_edit(router, bgp):
     """The merge of bgp ({"frr-bgp:bgp": ...}) into router's vrf default,
     with the type its families ask joined to the one the entry has."""
-    entry = {"name": "default"}
-    kind = vrf_entry(router, "default").get("type")
-    if kind:
-        entry["type"] = kind
-    entry.update(copy.deepcopy(bgp))
-    return ("merge", DEFAULT, typed({VRF_LIST: [entry]}))
+    return typed_merge(router, "default", bgp)
 
 
 def merge_base(router, bgp):

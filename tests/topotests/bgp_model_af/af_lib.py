@@ -17,16 +17,8 @@ import json
 import os
 
 from lib import topotest
-from lib.mgmt_edit import (
-    VRF_LIST,
-    config_loads_ok,
-    edit_ok,
-    edits_ok,
-    vrf_entry,
-    vrf_xpath,
-)
+from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok, typed_merge
 from lib.topogen import Topogen
-from lib.vrf_types import typed
 
 R1 = "192.0.2.1"
 R2 = "192.0.2.2"
@@ -80,11 +72,7 @@ def bgp_edit(router, bgp, vrf="default"):
     """The merge of bgp (the content of frr-bgp:bgp) into router's vrf
     entry vrf, with the type its families and leaks ask joined to the one
     the entry has."""
-    entry = {"name": vrf, "frr-bgp:bgp": bgp}
-    kind = vrf_entry(router, vrf).get("type")
-    if kind:
-        entry["type"] = kind
-    return ("merge", vrf_xpath(vrf), typed({VRF_LIST: [entry]}))
+    return typed_merge(router, vrf, {"frr-bgp:bgp": bgp})
 
 
 def start(request, names=("r1", "r2")):

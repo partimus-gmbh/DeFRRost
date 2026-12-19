@@ -26,7 +26,6 @@ aggregate toward its peers (reject-as-sets false).
 import json
 
 from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok, VRF_LIST, vrf_xpath
-from lib.vrf_types import typed
 
 from af_lib import BGP, MODULE, backend, bgp_edit, established, wait_for
 from scalars_lib import start as scalars_start
