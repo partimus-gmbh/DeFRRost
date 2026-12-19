@@ -9,7 +9,7 @@
  *   multi-hop true) takes no link-local address, neither as its peer nor
  *   as its source: a link-local address means one link;
  * - the name of an S-BFD session is unique on the router, over all
- *   l3vpns;
+ *   vrfs;
  * - the reflector entries do not overlap (the arithmetic of
  *   sbfd_reflector_range.c).
  *
@@ -162,9 +162,10 @@ static const char *link_local_of(const struct lyd_node *dnode, const char *const
 	return NULL;
 }
 
-static const char *l3vpn_of(const struct lyd_node *dnode)
+/* The name of the entry of /frr-vrf:vrf that holds dnode. */
+static const char *vrf_of(const struct lyd_node *dnode)
 {
-	return yang_dnode_get_string(yang_dnode_get_parent(dnode, "l3vpn"), "name");
+	return yang_dnode_get_string(yang_dnode_get_parent(dnode, "vrf"), "name");
 }
 
 static int multi_hop_check_cb(const struct lyd_node *dnode, void *arg)
@@ -176,8 +177,8 @@ static int multi_hop_check_cb(const struct lyd_node *dnode, void *arg)
 	if (!addr)
 		return YANG_ITER_CONTINUE;
 	snprintfrr(check->errmsg, check->errmsg_len,
-		   "l3vpn %s: bfd multi-hop %s %s: a multi-hop session takes no link-local address (%s)",
-		   l3vpn_of(dnode), yang_dnode_get_string(dnode, "address"),
+		   "vrf %s: bfd multi-hop %s %s: a multi-hop session takes no link-local address (%s)",
+		   vrf_of(dnode), yang_dnode_get_string(dnode, "address"),
 		   yang_dnode_get_string(dnode, "source-address"), addr);
 	check->ret = NB_ERR_VALIDATION;
 	return YANG_ITER_STOP;
@@ -195,8 +196,8 @@ static int sbfd_multi_hop_check_cb(const struct lyd_node *dnode, void *arg)
 	if (!addr)
 		return YANG_ITER_CONTINUE;
 	snprintfrr(check->errmsg, check->errmsg_len,
-		   "l3vpn %s: bfd sbfd %s: a multi-hop session takes no link-local address (%s)",
-		   l3vpn_of(dnode), yang_dnode_get_string(dnode, "name"), addr);
+		   "vrf %s: bfd sbfd %s: a multi-hop session takes no link-local address (%s)",
+		   vrf_of(dnode), yang_dnode_get_string(dnode, "name"), addr);
 	check->ret = NB_ERR_VALIDATION;
 	return YANG_ITER_STOP;
 }
@@ -222,7 +223,7 @@ static int multi_hop_check(const struct lyd_node *root, char *errmsg, size_t err
 
 struct sbfd_name {
 	const char *name;
-	const char *l3vpn;
+	const char *vrf;
 };
 
 static int sbfd_name_read(const struct lyd_node *dnode, void *arg)
@@ -230,7 +231,7 @@ static int sbfd_name_read(const struct lyd_node *dnode, void *arg)
 	struct sbfd_name **names = arg;
 	struct sbfd_name one = {
 		.name = yang_dnode_get_string(dnode, "name"),
-		.l3vpn = l3vpn_of(dnode),
+		.vrf = vrf_of(dnode),
 	};
 
 	darr_push(*names, one);
@@ -242,10 +243,10 @@ static int sbfd_name_cmp(const void *a, const void *b)
 	const struct sbfd_name *x = a, *y = b;
 	int cmp = strcmp(x->name, y->name);
 
-	return cmp ? cmp : strcmp(x->l3vpn, y->l3vpn);
+	return cmp ? cmp : strcmp(x->vrf, y->vrf);
 }
 
-/* Two l3vpns with one name: the first two by l3vpn name, whatever the order of the tree. */
+/* Two vrfs with one name: the first two by vrf name, whatever the order of the tree. */
 static int sbfd_name_check(const struct lyd_node *root, char *errmsg, size_t errmsg_len)
 {
 	struct sbfd_name *names = NULL;
@@ -259,8 +260,8 @@ static int sbfd_name_check(const struct lyd_node *root, char *errmsg, size_t err
 		if (strcmp(names[i - 1].name, names[i].name))
 			continue;
 		snprintfrr(errmsg, errmsg_len,
-			   "bfd sbfd %s: in l3vpn %s and in l3vpn %s: an S-BFD session name is unique on the router",
-			   names[i].name, names[i - 1].l3vpn, names[i].l3vpn);
+			   "bfd sbfd %s: in vrf %s and in vrf %s: an S-BFD session name is unique on the router",
+			   names[i].name, names[i - 1].vrf, names[i].vrf);
 		ret = NB_ERR_VALIDATION;
 		break;
 	}
