@@ -66,7 +66,7 @@ from lib.common_config import (
 from lib.evpn_route_targets import SERVICES, RouteTargets
 from lib.frr_conf_yang import yang_section
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import VRF, config_loads_ok, edit_ok
 from lib.topolog import logger
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]

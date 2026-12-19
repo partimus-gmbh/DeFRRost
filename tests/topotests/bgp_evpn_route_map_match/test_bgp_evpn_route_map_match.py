@@ -130,13 +130,16 @@ def test_bgp_evpn_route_map_match_route_type2():
         evpn = {"vni": 10}
         if machine.name == "r2":
             evpn["rd"] = {"auto-index": 2}
-        vpls = {"name": "bd10", "domain": [{"name": "dc", "evpn": evpn}]}
-        default = {"name": "default", "vpls": [vpls]}
+        vpls = {
+            "name": "bd10",
+            "vrf": "default",
+            "domain": [{"name": "dc", "evpn": evpn}],
+        }
         edits_ok(
             machine,
             [
                 ("remove", IPVRF, None),
-                *vrf_edits("merge", {"frr-vrf:vrf": [default]}),
+                *vrf_edits("merge", {"frr-services:services": {"vpls": [vpls]}}),
             ],
         )
 

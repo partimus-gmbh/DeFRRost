@@ -52,6 +52,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from evpn_mode_lib import (
+    merge_default_bgp,
     MODULE,
     ROOT,
     add_vni,
@@ -76,8 +77,6 @@ pytestmark = [
     pytest.mark.mgmtd,
 ]
 
-# The instance of the default VRF: the BGP of vrf default.
-BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 VRF_LIB = "/frr-vrf:lib"
 LEGACY_BLUE = "configure terminal\nvrf BLUE\nvni 4001 prefix-routes-only\nexit-vrf\n"
 IGNORED = "VRF BLUE: its l3vni-id 4001 is ignored, EVPN mode model"
@@ -171,7 +170,7 @@ def test_legacy_suspended(tgen):
     expect(check_backend, r1, True)
     # br100 is in the default VRF: bd100 of vrf default is published
     edits_ok(r1, vrf_edits("merge", services((100,), vrf="default")))
-    edit_ok(r1, "merge", BGP, MODEL_BGP)
+    merge_default_bgp(r1, MODEL_BGP)
     at = log_length(r1)
     config(r1, LEGACY_BLUE)
     expect(check_evpn_on, r1, evpnMode="model", advertiseAllVni=False)

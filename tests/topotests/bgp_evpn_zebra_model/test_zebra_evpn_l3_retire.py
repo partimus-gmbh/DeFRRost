@@ -45,6 +45,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from evpn_mode_lib import (
+    merge_default_bgp,
     MODULE,
     ROOT,
     add_vni,
@@ -67,8 +68,6 @@ pytestmark = [
     pytest.mark.mgmtd,
 ]
 
-# The instance of the default VRF: the BGP of vrf default.
-BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 SG = "zebra VxLAN multicast group"
 RETIRED_4002 = "Adding L2-VNI 4002 - transition from L3-VNI"
 LEGACY_BLUE = "configure terminal\nvrf BLUE\nvni 4001\nexit-vrf\n"
@@ -192,7 +191,7 @@ def test_domain_removal_retires_l3vni_unannounced(tgen):
     add reaches bgpd."""
     r1 = tgen.gears["r1"]
     expect(check_backend, r1)
-    edit_ok(r1, "merge", BGP, MODEL_BGP)
+    merge_default_bgp(r1, MODEL_BGP)
     edits_ok(r1, vrf_edits("merge", SERVICES))
     expect(check_l3_up, r1, 4002)
     at = log_length(r1)

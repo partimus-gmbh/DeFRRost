@@ -43,6 +43,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from evpn_mode_lib import (
+    merge_default_bgp,
     MODULE,
     ROOT,
     check_evpn_on,
@@ -58,8 +59,6 @@ pytestmark = [
     pytest.mark.mgmtd,
 ]
 
-# The instance of the default VRF: the BGP of vrf default.
-BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 VNIS = {100: 10, 300: 30}
 RED = "/frr-vrf:vrf[name='RED']"
 RED_L3VNI = {
@@ -148,7 +147,7 @@ def test_l3vni_back_to_l2(tgen):
     a neighbor of vlan30 is VNI 300's."""
     r1 = tgen.gears["r1"]
     expect(check_backend, r1)
-    edit_ok(r1, "merge", BGP, MODEL_BGP)
+    merge_default_bgp(r1, MODEL_BGP)
     edits_ok(r1, vrf_edits("merge", services((100, 300))))
     expect(check_evpn_on, r1, evpnMode="model", declaredDomain=True)
     expect(check_l2_vnis, r1, [100, 300])

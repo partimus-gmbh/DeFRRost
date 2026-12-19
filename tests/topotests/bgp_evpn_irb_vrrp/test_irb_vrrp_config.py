@@ -153,7 +153,8 @@ def model_irb(sets, uoi="svi", **kw):
 
 
 def model_merge(irb):
-    return vpls_merge(MODEL_VNI, {"domain": vpls(MODEL_VNI)["domain"], "irb": irb})
+    v = vpls(MODEL_VNI, irb)
+    return vpls_merge(MODEL_VNI, {"vrf": v["vrf"], "domain": v["domain"], "irb": irb})
 
 
 def model_refused(irb, message):

@@ -82,6 +82,7 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import (
+    VRF,
     datastore,
     edits_ok,
     vrf_xpath,
@@ -1226,6 +1227,20 @@ def _edits_quiet(router, edits):
         edits_ok(router, edits)
     except AssertionError as exc:
         logger.warning("%s: cleanup edit failed: %s", router.name, exc)
+
+
+def _running_services(router):
+    """The services tree of mgmtd's running configuration and the type and
+    l3vpn block of each vrf entry."""
+    vrfs = datastore(router, "running", VRF).get("frr-vrf:vrf", [])
+    return {
+        "services": datastore(router, "running", SERVICES).get(
+            "frr-services:services", {}
+        ),
+        "vrf": {
+            e["name"]: (e.get("type"), e.get("frr-services:l3vpn", {})) for e in vrfs
+        },
+    }
 
 
 def _running_l3vpn(router, vrf):

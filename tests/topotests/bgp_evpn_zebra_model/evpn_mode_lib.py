@@ -31,9 +31,8 @@ from lib.mgmt_edit import (
 CWD = os.path.dirname(os.path.realpath(__file__))
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-# The instance of the default VRF: the BGP of vrf default, an entry of
-# the services like the tenants.
-DEFAULT_BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
+# The entry of the default VRF, whose BGP runs the EVPN sessions.
+DEFAULT = "/frr-vrf:vrf[name='default']"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 
 
@@ -51,6 +50,20 @@ def add_vni(router, vni, vrf=None):
     router.cmd_raises("ip link set vxlan%d up" % vni)
 
 
+def default_entry(bgp, entry=None):
+    """The merge of vrf default with the BGP bgp ({"frr-bgp:bgp": ...}):
+    the entry typed underlay (its BGP runs l2vpn-evpn) unless entry, the
+    vrf default of a services() document, types it."""
+    e = dict({"name": "default", "type": "underlay"}, **(entry or {}))
+    e.update(bgp)
+    return ("merge", DEFAULT, {VRF_LIST: [e]})
+
+
+def merge_default_bgp(router, bgp):
+    "Merge the BGP bgp into vrf default, typed for the EVPN sessions."
+    edits_ok(router, [default_entry(bgp)])
+
+
 def services_beside_bgp(router, op, data, bgp):
     """Replace (op "replace", data a document of vrf entries and services as
     services() gives) or remove (op "remove", data None) router's services
@@ -62,12 +75,11 @@ def services_beside_bgp(router, op, data, bgp):
     new = [e for e in data.get(VRF_LIST, []) if e["name"] != "default"]
     edits = vrf_list_edits(old, new)
     default = [e for e in data.get(VRF_LIST, []) if e["name"] == "default"]
-    edits += vrf_edits("merge", {VRF_LIST: default}) if default else []
     if op == "replace":
         edits.append((op, ROOT, {MODULE: data[MODULE]}))
     else:
         edits.append((op, ROOT, None))
-    edits.append(("merge", DEFAULT_BGP, bgp))
+    edits.append(default_entry(bgp, default[0] if default else None))
     edits_ok(router, edits)
 
 

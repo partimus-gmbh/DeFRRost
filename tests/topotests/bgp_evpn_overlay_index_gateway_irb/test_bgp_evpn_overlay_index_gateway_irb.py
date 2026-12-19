@@ -368,7 +368,7 @@ def _tenant_commit(router, l3vpn):
 
 def _bridge_domain_commit(router, name, evpn):
     "Merge evpn into the domain entry of vrf-blue's bridge domain name."
-    vpls = {"name": name, "domain": [{"name": "dc", "evpn": evpn}]}
+    vpls = {"name": name, "vrf": VRF, "domain": [{"name": "dc", "evpn": evpn}]}
     edit_ok(router, "merge", SERVICES, {MODULE: {"vpls": [vpls]}})
 
 

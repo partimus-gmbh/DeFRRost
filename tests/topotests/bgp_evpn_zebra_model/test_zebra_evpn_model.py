@@ -48,6 +48,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from evpn_mode_lib import (
+    merge_default_bgp,
     ROOT,
     add_vni,
     check_evpn_off,
@@ -75,8 +76,6 @@ H1_MAC = "00:00:5e:00:53:11"
 VPLS = ROOT + "/vpls"
 DOMAIN = ROOT + "/domain[name='dc']"
 VRF_RED = "configure terminal\nvrf RED\n"
-# The instance of the default VRF: the BGP of vrf default.
-BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # r1's BGP of vrf default and its one neighbor, r2 on the link (iBGP)
 BASE = {
     "frr-bgp:bgp": {
@@ -215,7 +214,7 @@ def test_model_bgpd_evpn_off_without_domain(tgen):
     before zebra reads its debug settings; the restart below counts it.)"""
     r1 = tgen.gears["r1"]
     expect(check_backend, r1)
-    edit_ok(r1, "merge", BGP, BASE)
+    merge_default_bgp(r1, BASE)
     expect(check_session, tgen)
     expect(check_vni_type, tgen.gears["r2"], 100, "L2")
     expect(check_evpn_off, r1)

@@ -43,6 +43,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from evpn_mode_lib import (
+    merge_default_bgp,
     ROOT,
     add_vni,
     check_evpn_off,
@@ -65,8 +66,6 @@ pytestmark = [
     pytest.mark.mgmtd,
 ]
 
-# The instance of the default VRF: the BGP of vrf default.
-BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 VPLS = ROOT + "/vpls"
 BASE = {
     "frr-bgp:bgp": {
@@ -154,7 +153,7 @@ def test_es_base_follows_retirement(tgen):
     the table it is still in (the freed VNI would become the base again)."""
     r1 = tgen.gears["r1"]
     expect(check_backend, r1)
-    edit_ok(r1, "merge", BGP, BASE)
+    merge_default_bgp(r1, BASE)
     edits_ok(r1, vrf_edits("merge", services((100,))))
     expect(check_l2_vnis, r1, [100])
     expect(check_es_base, r1, 100)
