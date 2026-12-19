@@ -338,6 +338,11 @@ CASES = [
     "schema: every leaf below a tenant's neighbor is built or refused by its path",
     "schema: every leaf below a tenant's group is built or refused by its path",
     "schema: every leaf below a tenant's interface neighbor is built or refused by its path",
+    "type: a neighbor's ipv4-vpn in a plain vrf default",
+    "type: a group's EVPN in a tenant vrf default",
+    "type: the neighbor-defaults' EVPN in a plain vrf default",
+    "type: a neighbor's ipv4-vpn and EVPN in an underlay vrf default",
+    "type: a neighbor's labeled unicast in a plain vrf default",
 ]
 
 for case in CASES:

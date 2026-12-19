@@ -82,6 +82,15 @@ CASES = [
     "EVPN route next hop: written in an importer",
     "EVPN route next hop: written in a family that imports nothing",
     "view: evpn-route-next-hop in a view",
+    "type: a plain vrf leaks with the VPN table",
+    "type: an underlay vrf imports from the VPN table",
+    "type: a plain vrf writes an export RD without the switch",
+    "type: a tenant vrf leaks with the VPN table",
+    "type: a shared vrf leaks with the VPN table",
+    "type: vrf default of type underlay leaks with the VPN table",
+    "type: the switches written false are no leaking",
+    "type: a plain vrf imports from another instance",
+    "type: the rule of the leaking comes first, a plain vrf without an RD",
 ]
 
 for case in CASES:

@@ -271,6 +271,15 @@ CASES += [
     "xpath: an instance the tree has not is a vrf of its VRF's name or a view",
     "xpath: the name of a vrf of another VRF is taken",
     "xpath: no kind of none of the three",
+    "type: ipv4-vpn of a plain vrf default",
+    "type: ipv6-vpn of a tenant vrf default",
+    "type: ipv4-vpn of an underlay vrf default",
+    "type: ipv6-vpn of a shared vrf default",
+    "type: EVPN of a plain vrf default without a domain",
+    "type: EVPN of an underlay vrf default without a domain",
+    "type: an empty VPN family is no family written",
+    "type: labeled unicast, flowspec and link state of a plain vrf default",
+    "type: the rule of the families comes first, ipv4-vpn of a plain tenant",
 ]
 
 for case in CASES:

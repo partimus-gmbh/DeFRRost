@@ -477,6 +477,15 @@ extern bool bgp_model_interface_neighbor_refused(const struct lyd_node *inst, co
 #define BGP_MODEL_NOT_OF_FAMILY                                                                   \
 	"bgpd has no such setting in this address family of this instance, remove it from the configuration"
 
+/*
+ * The refusals of the type of a vrf: what an underlay runs (a family of
+ * the row underlay_type, a session's domain) and leaking with the VPN
+ * table, which a tenant runs. The type gates the rules only.
+ */
+#define BGP_MODEL_TYPE_UNDERLAY "an underlay runs it: write type underlay or shared in the vrf"
+#define BGP_MODEL_TYPE_TENANT                                                                     \
+	"a tenant leaks with the VPN table: write type tenant or shared in the vrf"
+
 /* The refusal of a session's service domain outside vrf default. */
 #define BGP_MODEL_DOMAIN_BASE_ONLY                                                                \
 	"only the BGP of the domain's underlay-vrf exchanges the EVPN routes of a service domain, remove it from the configuration"

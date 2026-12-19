@@ -1618,6 +1618,48 @@ static void instance_xpath_cases(void)
 	lyd_free_all(tree);
 }
 
+/* vrf default of the given type, with its AS and body */
+#define BGP_TYPED(type, body)                                                                     \
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"" type "\",\"frr-bgp:bgp\":{"         \
+	"\"autonomous-system\":65001," body "}}]}"
+#define VPN4_WRITTEN AF("\"ipv4-vpn\":{\"retain-all-vpn-routes\":false}")
+#define VPN6_WRITTEN AF("\"ipv6-vpn\":{\"retain-all-vpn-routes\":false}")
+#define EVPN_WRITTEN                                                                              \
+	AF("\"l2vpn-evpn\":{\"network\":{\"rd-as2\":[{\"administrator\":65000,"                   \
+	   "\"assigned-number\":7,\"ethernet-tag\":0,\"prefix\":\"192.0.2.0/24\",\"label\":10}]}}")
+
+/*
+ * The VPN families and EVPN, written in the instance, are of a vrf of type
+ * underlay or shared; the families free in every type of vrf default
+ * (labeled unicast, flowspec, link state) have no type rule.
+ */
+static void type_cases(void)
+{
+	refused_as("type: ipv4-vpn of a plain vrf default", BGP_TYPED("plain", VPN4_WRITTEN),
+		   BASE_AF "ipv4-vpn/retain-all-vpn-routes", BGP_MODEL_TYPE_UNDERLAY);
+	refused_as("type: ipv6-vpn of a tenant vrf default", BGP_TYPED("tenant", VPN6_WRITTEN),
+		   BASE_AF "ipv6-vpn/retain-all-vpn-routes", BGP_MODEL_TYPE_UNDERLAY);
+	accepted("type: ipv4-vpn of an underlay vrf default", BGP_TYPED("underlay", VPN4_WRITTEN));
+	accepted("type: ipv6-vpn of a shared vrf default", BGP_TYPED("shared", VPN6_WRITTEN));
+	refused_as("type: EVPN of a plain vrf default without a domain",
+		   BGP_TYPED("plain", EVPN_WRITTEN), BASE_AF "l2vpn-evpn/network/rd-as2",
+		   BGP_MODEL_TYPE_UNDERLAY);
+	accepted("type: EVPN of an underlay vrf default without a domain",
+		 BGP_TYPED("underlay", EVPN_WRITTEN));
+	accepted("type: an empty VPN family is no family written",
+		 BGP_TYPED("plain", AF("\"ipv4-vpn\":{}")));
+	accepted("type: labeled unicast, flowspec and link state of a plain vrf default",
+		 BGP_TYPED("plain", AF("\"ipv4-labeled-unicast\":{\"network\":[{" P4
+				       "}]},\"ipv4-flowspec\":{"
+				       "\"install-interface\":[\"eth0\"]},\"link-state\":{"
+				       "\"distribute-fabric-topology\":{\"enabled\":true}}")));
+	not_of_family("type: the rule of the families comes first, ipv4-vpn of a plain tenant",
+		      "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"
+		      "\"autonomous-system\":65001}},{\"name\":\"t1\",\"frr-bgp:bgp\":{"
+		      "\"autonomous-system\":65001," VPN4_WRITTEN "}}]}",
+		      TENANT_AF "ipv4-vpn/retain-all-vpn-routes");
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -1641,6 +1683,7 @@ int main(int argc, char **argv)
 	tenant_family_cases();
 	l3vpn_default_cases();
 	instance_xpath_cases();
+	type_cases();
 
 	printf("end.\n");
 

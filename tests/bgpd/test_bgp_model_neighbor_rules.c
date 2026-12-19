@@ -2671,6 +2671,45 @@ static void family_session_walk_cases(void)
 				       "\"ipv4-unicast\":{\"prefix-limit\":{\"maximum\":20}}"));
 }
 
+/* vrf default of the given type, with its AS and body */
+#define BGP_TYPED(type, body)                                                                     \
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"" type "\",\"frr-bgp:bgp\":{"         \
+	"\"autonomous-system\":65001," body "}}]}"
+#define X_DEFAULT_BGP "/frr-vrf:vrf[name='default']/frr-bgp:bgp/"
+
+/*
+ * A neighbor's, a group's or the neighbor-defaults' VPN family or EVPN is
+ * of a vrf of type underlay or shared, as the instance's own.
+ */
+static void type_cases(void)
+{
+	refused("type: a neighbor's ipv4-vpn in a plain vrf default",
+		BGP_TYPED("plain", "\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{"
+				   "\"ipv4-vpn\":{\"admin-state\":\"enable\"}}}]"),
+		X_DEFAULT_BGP
+		"neighbor[address='192.0.2.2']/address-family/ipv4-vpn/admin-state: " BGP_MODEL_TYPE_UNDERLAY);
+	refused("type: a group's EVPN in a tenant vrf default",
+		BGP_TYPED("tenant", "\"group\":[{\"name\":\"G\",\"address-family\":{"
+				    "\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}]"),
+		X_DEFAULT_BGP
+		"group[name='G']/address-family/l2vpn-evpn/admin-state: " BGP_MODEL_TYPE_UNDERLAY);
+	refused("type: the neighbor-defaults' EVPN in a plain vrf default",
+		BGP_TYPED("plain", "\"neighbor-defaults\":{\"address-family\":{"
+				   "\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}"),
+		X_DEFAULT_BGP
+		"neighbor-defaults/address-family/l2vpn-evpn/admin-state: " BGP_MODEL_TYPE_UNDERLAY);
+	accepted("type: a neighbor's ipv4-vpn and EVPN in an underlay vrf default",
+		 BGP_TYPED("underlay", "\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{"
+				       "\"ipv4-vpn\":{"
+				       "\"admin-state\":\"enable\"},\"l2vpn-evpn\":{"
+				       "\"admin-state\":\"enable\"}}}]"));
+	accepted("type: a neighbor's labeled unicast in a plain vrf default",
+		 BGP_TYPED("plain", "\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{"
+				    "\"ipv4-unicast\":{"
+				    "\"admin-state\":\"disable\"},\"ipv4-labeled-unicast\":{"
+				    "\"admin-state\":\"enable\"}}}]"));
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -2726,6 +2765,7 @@ int main(int argc, char **argv)
 		     "/frr-vrf:vrf/frr-bgp:bgp/interface-neighbor",
 		     TENANT_PATH "interface-neighbor[interface='eth0']");
 
+	type_cases();
 
 	printf("end.\n");
 

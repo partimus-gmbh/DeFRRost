@@ -543,6 +543,46 @@ static void evpn_next_hop_cases(void)
 		"view v1: /frr-bgp:bgp/view[name='v1']/address-family/ipv4-unicast/vpn-leaking/evpn-route-next-hop: " BGP_MODEL_NOT_OF_FAMILY);
 }
 
+/*
+ * Leaking with the VPN table is of a vrf of type tenant or shared, the
+ * first node of it refused by its path; vrf default's own leaking too. A
+ * direct import between instances has no type rule. The rules of the
+ * leaking come first.
+ */
+#define T1_V4_EXPORT "/frr-vrf:vrf[name='t1']/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking/"
+#define DEFAULT_V4_EXPORT                                                                         \
+	"/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking/"
+static void type_cases(void)
+{
+	refused("type: a plain vrf leaks with the VPN table",
+		TREE(TENANTS(BASE("") "," TT("t1", "plain", V4(EXPORT_ALL("7", "100"))))),
+		T1_V4_EXPORT "export-to-vpn: " BGP_MODEL_TYPE_TENANT);
+	refused("type: an underlay vrf imports from the VPN table",
+		TREE(TENANTS(BASE("") "," TT("t1", "underlay", V4(IMPORT "," RT("import"))))),
+		T1_V4_EXPORT "import-from-vpn: " BGP_MODEL_TYPE_TENANT);
+	refused("type: a plain vrf writes an export RD without the switch",
+		TREE(TENANTS(BASE("") "," TT("t1", "plain", V4(RD("as2", "65001", "7"))))),
+		T1_V4_EXPORT "export-route-distinguisher: " BGP_MODEL_TYPE_TENANT);
+	accepted("type: a tenant vrf leaks with the VPN table",
+		 TREE(TENANTS(BASE("") "," TT("t1", "tenant", V4(EXPORT_ALL("7", "100"))))));
+	accepted("type: a shared vrf leaks with the VPN table",
+		 TREE(TENANTS(BASE("") "," TT("t1", "shared", V4(EXPORT_ALL("7", "100"))))));
+	refused("type: vrf default of type underlay leaks with the VPN table",
+		TREE(TENANTS(TT("default", "underlay", V4(EXPORT_ALL("7", "100"))))),
+		DEFAULT_V4_EXPORT "export-to-vpn: " BGP_MODEL_TYPE_TENANT);
+	accepted("type: the switches written false are no leaking",
+		 TREE(TENANTS(BASE(
+			 "") "," TT("t1", "plain",
+				    V4("\"export-to-vpn\":false,\"import-from-vpn\":false")))));
+	accepted("type: a plain vrf imports from another instance",
+		 TREE(TENANTS(BASE(V4(RD("as2", "65001", "9"))) "," TT("t1", "plain",
+								       V4(IMP("default"))))));
+	refused("type: the rule of the leaking comes first, a plain vrf without an RD",
+		TREE(TENANTS(BASE("") "," TT("t1", "plain",
+					     V6(EXPORT "," RT("export") "," LABEL("100"))))),
+		T1_V6 BGP_MODEL_VPN_EXPORT_NO_RD);
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -560,6 +600,7 @@ int main(int argc, char **argv)
 	import_helper_cases();
 	import_rule_cases();
 	evpn_next_hop_cases();
+	type_cases();
 
 	printf("end.\n");
 
