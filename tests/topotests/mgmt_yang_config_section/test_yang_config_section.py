@@ -73,9 +73,10 @@ RELOAD = "/usr/lib/frr/frr-reload.py"
 SHARE_REPLACED = "mgmtd's share of the file is replaced whole"
 
 EXPECTED = {
+    # mgmtd keeps the entries in the order of their names
     "frr-vrf:vrf": [
-        {"name": "default", "type": "underlay"},
         {"name": "T10", "type": "tenant", "linux-vrf": "t10"},
+        {"name": "default", "type": "underlay"},
     ],
     MODULE: {
         "domain": [
