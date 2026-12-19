@@ -1,0 +1,348 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The MD-CLI on a model-driven root list beside a classic container of the
+ * same module (tests/helpers/c/root_list_module.h), through mgmtd's own
+ * command entry, without its event loop and frontend:
+ *
+ * - /configure offers the root list and not the classic container.
+ * - A list without its key values at the end of a path: navigation,
+ *   delete and discard refuse it and change nothing, completion offers
+ *   the keys the candidate has, info shows every entry with its word and
+ *   key, key-only entries included, in text, flat, full-context, JSON and
+ *   XML, for three entries, one entry and none, for a root list and for a
+ *   nested one. A keyed path keeps showing what is below its entry.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "lib/base64.h"
+#include "lib/buffer.h"
+#include "lib/command.h"
+#include "lib/debug.h"
+#include "lib/ferr.h"
+#include "lib/frrevent.h"
+#include "lib/lib_errors.h"
+#include "lib/lib_vty.h"
+#include "lib/model_driven.h"
+#include "lib/northbound.h"
+#include "lib/vty.h"
+#include "lib/yang.h"
+#include "mgmtd/mgmt.h"
+#include "mgmtd/mgmt_ds.h"
+
+#include "root_list_module.h"
+
+/* what mgmtd's main defines, the libraries reach it */
+struct frr_daemon_info *mgmt_daemon_info;
+static struct frr_daemon_info test_di = { .name = "mgmtd", .progname = "mgmtd" };
+
+static const struct frr_yang_module_info *const modules[] = {
+	&frr_cli_info,
+	ROOT_LIST_MODULE_INFOS,
+};
+
+static int failed;
+static struct vty *vty;
+
+static void check(const char *name, bool ok)
+{
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok)
+		failed = 1;
+}
+
+/* What the vty printed since the last call, to free with XFREE(MTYPE_TMP) */
+static char *output(void)
+{
+	char *out = buffer_getstr(vty->obuf);
+
+	buffer_reset(vty->obuf);
+	return out;
+}
+
+/* A hidden command of the MD-CLI with line in base64, as vtysh sends it */
+static int mdcli(const char *what, const char *line)
+{
+	struct base64_encodestate state;
+	size_t len = strlen(line);
+	char *cmd = XMALLOC(MTYPE_TMP, strlen(what) + 32 + len * 2);
+	int w, ret;
+
+	w = sprintf(cmd, "XFRR_mdcli %s x", what);
+	base64_init_encodestate(&state);
+	w += base64_encode_block(line, len, cmd + w, &state);
+	w += base64_encode_blockend(cmd + w, &state);
+	cmd[w] = '\0';
+	ret = cmd_execute(vty, cmd, NULL, 0);
+	XFREE(MTYPE_TMP, cmd);
+	return ret;
+}
+
+/* Run line, its output compared with want (NULL: not compared) */
+static bool run(const char *line, int want_ret, const char *want)
+{
+	int ret = mdcli("exec", line);
+	char *out = output();
+	bool ok = ret == want_ret && (!want || !strcmp(out, want));
+
+	if (!ok)
+		printf("   \"%s\": result %d (want %d), output:\n%s---\n", line, ret, want_ret,
+		       out);
+	XFREE(MTYPE_TMP, out);
+	return ok;
+}
+
+/* Run line, its output parsed as data in format: the number of entries at xpath */
+static int run_data(const char *line, LYD_FORMAT format, const char *xpath)
+{
+	struct lyd_node *tree = NULL;
+	struct ly_set *set = NULL;
+	int ret = mdcli("exec", line);
+	char *out = output();
+	int n = -1;
+
+	if (ret == CMD_SUCCESS &&
+	    !lyd_parse_data_mem(ly_native_ctx, out, format, LYD_PARSE_ONLY | LYD_PARSE_STRICT, 0,
+				&tree) &&
+	    !lyd_find_xpath(tree, xpath, &set))
+		n = set->count;
+	if (n < 0)
+		printf("   \"%s\": result %d, output:\n%s---\n", line, ret, out);
+	ly_set_free(set, NULL);
+	lyd_free_all(tree);
+	XFREE(MTYPE_TMP, out);
+	return n;
+}
+
+/* The candidate and running become json */
+static void config(const char *json)
+{
+	struct nb_config *candidate =
+		mgmt_ds_get_nb_config(mgmt_ds_get_ctx_by_id(mm, MGMTD_DS_CANDIDATE));
+	struct lyd_node *tree = NULL;
+
+	if (*json && lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON,
+					LYD_PARSE_STRICT | LYD_PARSE_NO_STATE,
+					LYD_VALIDATE_NO_STATE, &tree)) {
+		printf("   the data does not parse: %s\n", ly_last_errmsg());
+		exit(1);
+	}
+	lyd_free_all(running_config->dnode);
+	running_config->dnode = tree;
+	lyd_free_all(candidate->dnode);
+	candidate->dnode = yang_dnode_dup(tree);
+}
+
+static unsigned int count(const char *xpath)
+{
+	struct nb_config *candidate =
+		mgmt_ds_get_nb_config(mgmt_ds_get_ctx_by_id(mm, MGMTD_DS_CANDIDATE));
+	struct ly_set *set = NULL;
+	unsigned int n = 0;
+
+	if (candidate->dnode && !lyd_find_xpath(candidate->dnode, xpath, &set))
+		n = set->count;
+	ly_set_free(set, NULL);
+	return n;
+}
+
+/* clang-format off */
+#define THREE								\
+	"{\"frr-test-mixed:lib\":{\"item\":[{\"name\":\"i\",\"v\":1}]},"	\
+	"\"frr-test-mixed:misc\":{\"x\":3},"				\
+	"\"frr-test-mixed:entry\":["					\
+	"{\"name\":\"blue\"},"						\
+	"{\"name\":\"green\",\"label\":\"g\"},"				\
+	"{\"name\":\"red\",\"kind\":\"tenant\",\"label\":\"r\","	\
+	"\"sub\":[{\"id\":1,\"v\":10},{\"id\":2}],"			\
+	"\"frr-test-mixed-aug:ext\":{\"x\":4}}"				\
+	"]}"
+
+#define ONE								\
+	"{\"frr-test-mixed:misc\":{\"x\":3},"				\
+	"\"frr-test-mixed:entry\":["					\
+	"{\"name\":\"red\",\"kind\":\"tenant\",\"label\":\"r\","	\
+	"\"sub\":[{\"id\":1,\"v\":10},{\"id\":2}],"			\
+	"\"frr-test-mixed-aug:ext\":{\"x\":4}}"				\
+	"]}"
+
+#define NONE "{\"frr-test-mixed:misc\":{\"x\":3}}"
+
+#define RED_TREE							\
+	"    entry \"red\" {\n"						\
+	"        kind tenant\n"						\
+	"        label r\n"						\
+	"        sub 1 {\n"						\
+	"            v 10\n"						\
+	"        }\n"							\
+	"        sub 2 {\n"						\
+	"        }\n"							\
+	"        ext {\n"						\
+	"            x 4\n"						\
+	"        }\n"							\
+	"    }\n"
+
+#define RED_FLAT(p)							\
+	"    " p "entry \"red\" kind tenant\n"				\
+	"    " p "entry \"red\" label r\n"				\
+	"    " p "entry \"red\" sub 1 v 10\n"				\
+	"    " p "entry \"red\" sub 2\n"				\
+	"    " p "entry \"red\" ext x 4\n"
+
+static const char three_tree[] =
+	"    entry \"blue\" {\n"
+	"    }\n"
+	"    entry \"green\" {\n"
+	"        label g\n"
+	"    }\n"
+	RED_TREE;
+
+static const char three_flat[] =
+	"    entry \"blue\"\n"
+	"    entry \"green\" label g\n"
+	RED_FLAT("");
+
+static const char three_full[] =
+	"    /configure entry \"blue\"\n"
+	"    /configure entry \"green\" label g\n"
+	RED_FLAT("/configure ");
+
+static const char subs_tree[] =
+	"    sub 1 {\n"
+	"        v 10\n"
+	"    }\n"
+	"    sub 2 {\n"
+	"    }\n";
+
+static const char subs_full[] =
+	"    /configure entry \"red\" sub 1 v 10\n"
+	"    /configure entry \"red\" sub 2\n";
+
+static const char red_children[] =
+	"    kind tenant\n"
+	"    label r\n"
+	"    sub 1 {\n"
+	"        v 10\n"
+	"    }\n"
+	"    sub 2 {\n"
+	"    }\n"
+	"    ext {\n"
+	"        x 4\n"
+	"    }\n";
+/* clang-format on */
+
+static void refusals(void)
+{
+	char *out;
+
+	config(THREE);
+	mdcli("complete", "/configure ");
+	out = output();
+	check("configure: the root list is offered, the classic container is not",
+	      strstr(out, "entry\t") && !strstr(out, "lib\t") && !strstr(out, "misc\t"));
+	XFREE(MTYPE_TMP, out);
+
+	check("enter the global mode", run("edit-config global", CMD_SUCCESS, NULL));
+	check("navigation: the list without its key is refused, the place stays",
+	      run("/configure entry", CMD_WARNING, "% entry needs 1 key value\n") &&
+		      run("pwd", CMD_SUCCESS, "/\n"));
+	check("delete: the list without its key is refused, nothing is deleted",
+	      run("delete /configure entry", CMD_WARNING, "% entry needs 1 key value\n") &&
+		      count(RLM_ENTRIES) == 3);
+	check("delete: a nested list without its key is refused, nothing is deleted",
+	      run("delete /configure entry red sub", CMD_WARNING, "% sub needs 1 key value\n") &&
+		      count(RLM_ENTRY("red") "/sub") == 2);
+	check("discard: the list without its key is refused",
+	      run("discard /configure entry", CMD_WARNING, "% entry needs 1 key value\n") &&
+		      count(RLM_ENTRIES) == 3);
+	check("the classic container is no element of /configure",
+	      run("/configure lib", CMD_WARNING, "% lib is no element of /configure\n"));
+	check("leave the global mode", run("quit-config", CMD_SUCCESS, NULL));
+
+	mdcli("complete", "/configure entry ");
+	out = output();
+	check("completion: the list without its key offers the keys the candidate has",
+	      !strcmp(out, "blue\tan entry of entry\n"
+			   "green\tan entry of entry\n"
+			   "red\tan entry of entry\n"));
+	if (strcmp(out,
+		   "blue\tan entry of entry\ngreen\tan entry of entry\nred\tan entry of entry\n"))
+		printf("   completion:\n%s---\n", out);
+	XFREE(MTYPE_TMP, out);
+}
+
+static void show_info(void)
+{
+	config(THREE);
+	check("info: three entries in text", run("info /configure entry", CMD_SUCCESS, three_tree));
+	check("info: three entries flat",
+	      run("info flat /configure entry", CMD_SUCCESS, three_flat));
+	check("info: three entries in full context",
+	      run("info full-context /configure entry", CMD_SUCCESS, three_full));
+	check("info: three entries in JSON, the key-only one included",
+	      run_data("info json /configure entry", LYD_JSON, RLM_ENTRIES) == 3 &&
+		      run_data("info json /configure entry", LYD_JSON, RLM_ENTRY("blue") "/*") ==
+			      1);
+	check("info: three entries in XML",
+	      run_data("info xml /configure entry", LYD_XML, RLM_ENTRIES) == 3);
+	check("info: an entry by its key shows what is below it",
+	      run("info /configure entry red", CMD_SUCCESS, red_children));
+	check("info: a nested list without its key shows its entries",
+	      run("info /configure entry red sub", CMD_SUCCESS, subs_tree) &&
+		      run("info full-context /configure entry red sub", CMD_SUCCESS, subs_full));
+	check("info: a nested list in JSON", run_data("info json /configure entry red sub",
+						      LYD_JSON, RLM_ENTRY("red") "/sub") == 2);
+
+	config(ONE);
+	check("info: one entry in text, flat and full context",
+	      run("info /configure entry", CMD_SUCCESS, RED_TREE) &&
+		      run("info flat /configure entry", CMD_SUCCESS, RED_FLAT("")) &&
+		      run("info full-context /configure entry", CMD_SUCCESS,
+			  RED_FLAT("/configure ")));
+	check("info: one entry in JSON and XML",
+	      run_data("info json /configure entry", LYD_JSON, RLM_ENTRIES) == 1 &&
+		      run_data("info xml /configure entry", LYD_XML, RLM_ENTRIES) == 1);
+
+	config(NONE);
+	check("info: no entry in text, flat and full context",
+	      run("info /configure entry", CMD_SUCCESS, "") &&
+		      run("info flat /configure entry", CMD_SUCCESS, "") &&
+		      run("info full-context /configure entry", CMD_SUCCESS, ""));
+	check("info: no entry in JSON and XML",
+	      run("info json /configure entry", CMD_SUCCESS, "{\n}\n") &&
+		      run("info xml /configure entry", CMD_SUCCESS, ""));
+}
+
+int main(int argc, char **argv)
+{
+	struct event_loop *master;
+
+	mgmt_daemon_info = &test_di;
+	master = event_master_create(NULL);
+	cmd_init(1);
+	vty_init(master, false);
+	lib_cmd_init();
+	debug_init();
+	log_ref_init();
+	lib_error_init();
+	root_list_module_embed();
+	nb_init(master, modules, array_size(modules), true);
+	mgmt_master_init(master, 0);
+	mgmt_ds_init(mm);
+	mgmt_mdcli_init();
+	/* the vtys of this program open no frontend session */
+	vty_new_mgmt_cb = NULL;
+
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	vty = vty_new();
+	vty->type = VTY_FILE;
+	vty->wfd = -1;
+	vty->node = VIEW_NODE;
+	vty->vty_buf_threshold = SIZE_MAX;
+
+	refusals();
+	show_info();
+	return failed;
+}

@@ -433,6 +433,13 @@ unsigned int yang_snode_num_keys(const struct lysc_node *snode)
 	return count;
 }
 
+LY_ERR yang_dnode_select(const struct lyd_node *tree, const char *xpath,
+			 struct lyd_node **selection)
+{
+	*selection = NULL;
+	return LY_ENOT;
+}
+
 char *yang_dnode_get_path(const struct lyd_node *dnode, char *xpath,
 			  size_t xpath_len)
 {

@@ -29,6 +29,12 @@ CASES = [
     "replace: emptying the model-driven engine keeps the classic containers",
     "differ: a change of an entry differs in the model-driven engine only",
     "differ: a change of the classic container differs in the classic engine too",
+    "select: a list path without keys selects every entry, the key-only one too",
+    "select: a keyed path selects its entry alone",
+    "select: nothing selected is no tree and no error",
+    "select: a nested list without keys selects its entries below their one parent",
+    "select: an xpath that does not parse is an error",
+    "get: an xpath that selects several nodes still finds none",
 ]
 
 for case in CASES:

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The engine of configuration decided per top-level node, on a module
- * that holds a classic container and a model-driven root list side by side
+ * The engine of configuration decided per top-level node, and the
+ * selection of every node an xpath names, on a module that holds a
+ * classic container and a model-driven root list side by side
  * (tests/helpers/c/root_list_module.h):
  *
  * - a data node, a schema node and an xpath belong to the engine of their
@@ -12,6 +13,11 @@
  *   not have belongs to no engine.
  * - the split, the replace and the comparison by engine follow the
  *   top-level nodes.
+ * - yang_dnode_select() copies every node an xpath selects with its
+ *   parents: every entry of a list for its path without keys, key-only
+ *   entries included, one entry for a keyed path, nothing for none, the
+ *   entries of a nested list below their one parent. yang_dnode_get()
+ *   keeps its contract: nothing when an xpath selects several nodes.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -102,6 +108,16 @@ static bool xpath_is(const char *xpath, enum cli_engine want)
 	return yang_xpath_engine(xpath, &engine) && engine == want;
 }
 
+static unsigned int top_count(const struct lyd_node *tree)
+{
+	const struct lyd_node *n;
+	unsigned int k = 0;
+
+	LY_LIST_FOR (tree, n)
+		k++;
+	return k;
+}
+
 static void engines(struct lyd_node *tree)
 {
 	struct lyd_node *md, *legacy, *other;
@@ -187,6 +203,39 @@ static void engines(struct lyd_node *tree)
 	lyd_free_all(other);
 }
 
+static void selection(struct lyd_node *tree)
+{
+	struct lyd_node *sel = NULL;
+	LY_ERR err;
+
+	err = yang_dnode_select(tree, RLM_ENTRIES, &sel);
+	check("select: a list path without keys selects every entry, the key-only one too",
+	      !err && top_count(sel) == 3 && has(sel, RLM_ENTRY("red") "/sub[id='2']") &&
+		      has(sel, RLM_ENTRY("blue")) && has(sel, RLM_ENTRY("green") "/label") &&
+		      !has(sel, RLM_MISC) && !has(sel, RLM_MD_CFG));
+	lyd_free_all(sel);
+
+	err = yang_dnode_select(tree, RLM_ENTRY("green"), &sel);
+	check("select: a keyed path selects its entry alone",
+	      !err && top_count(sel) == 1 && has(sel, RLM_ENTRY("green") "/label"));
+	lyd_free_all(sel);
+
+	err = yang_dnode_select(tree, RLM_ENTRY("none"), &sel);
+	check("select: nothing selected is no tree and no error", !err && !sel);
+
+	err = yang_dnode_select(tree, RLM_ENTRY("red") "/sub", &sel);
+	check("select: a nested list without keys selects its entries below their one parent",
+	      !err && top_count(sel) == 1 && count(sel, RLM_ENTRY("red") "/sub") == 2 &&
+		      !has(sel, RLM_ENTRY("red") "/label"));
+	lyd_free_all(sel);
+
+	err = yang_dnode_select(tree, "/frr-test-mixed:entry[", &sel);
+	check("select: an xpath that does not parse is an error", err && !sel);
+
+	check("get: an xpath that selects several nodes still finds none",
+	      !yang_dnode_get(tree, RLM_ENTRIES) && yang_dnode_get(tree, RLM_ENTRY("blue")));
+}
+
 int main(int argc, char **argv)
 {
 	struct lyd_node *tree;
@@ -202,8 +251,10 @@ int main(int argc, char **argv)
 
 	tree = tree_of(data);
 	check("the data parses", tree != NULL);
-	if (tree)
+	if (tree) {
 		engines(tree);
+		selection(tree);
+	}
 	lyd_free_all(tree);
 
 	nb_terminate();
