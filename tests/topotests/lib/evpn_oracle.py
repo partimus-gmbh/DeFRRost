@@ -123,16 +123,27 @@ def _mac_realized(zebra_entry, kernel, instance, mac):
         return None
     if any(o.startswith("local") for o in owners):
         entry = kernel["entries"].get((instance, MAC, mac))
-        intf = zebra_entry["value"].get("intf")
+        devices = [zebra_entry["value"].get("intf")]
+        if _own(owners):
+            # the MAC of a device above the bridge is the bridge's own row
+            devices.append(kernel["instances"].get(instance, {}).get("bridge"))
         if entry is None or not any(
-            r.get("ifname") == intf for r in entry["value"]["rows"]
+            r.get("ifname") in devices for r in entry["value"]["rows"]
         ):
-            return "no FDB row on %s: %r" % (intf, entry)
+            return "no FDB row on %s: %r" % (" or ".join(map(str, devices)), entry)
     return None
 
 
+def _own(owners):
+    "Whether an entry of zebra is an address of this node's IRB."
+    return any(o.startswith("intent irb") for o in owners)
+
+
 def _neigh_realized(zebra_entry, kernel, instance, kind, ip, mac):
-    "None if the kernel's neighbor ip has the MAC mac, else what is wrong."
+    """None if the kernel's neighbor ip has the MAC mac, else what is wrong.
+    An address of this node's IRB is no neighbor of it."""
+    if _own(zebra_entry["owners"]):
+        return None
     entry = kernel["entries"].get((instance, kind, ip))
     if entry is None:
         return "no kernel neighbor"
