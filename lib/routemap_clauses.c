@@ -777,7 +777,7 @@ const struct routemap_process routemap_processes[] = {
 	{ "sharpd", 0, P_FILTER | P_LISTS | P_FINFO, "sharpd/sharp_main.c" },
 	{ "pbrd", 0, P_FILTER | P_LISTS | P_FINFO, "pbrd/pbr_main.c" },
 	{ "staticd", 0, P_FILTER | P_LISTS | P_FINFO, "staticd/static_main.c staticd/static_model.h" },
-	{ "bfdd", 0, P_FILTER | P_LISTS | P_FINFO, "bfdd/bfdd.c" },
+	{ "bfdd", 0, P_FILTER | P_LISTS | P_FINFO, "bfdd/bfdd.c bfdd/bfd_model.h" },
 	{ "vrrpd", 0, P_FILTER | P_LISTS | P_FINFO, "vrrpd/vrrp_main.c vrrpd/vrrp_backend.h" },
 	{ "pathd", 0, P_FILTER | P_LISTS | P_FINFO, "pathd/path_main.c" },
 	/* its own access-class, applied by its local transaction */

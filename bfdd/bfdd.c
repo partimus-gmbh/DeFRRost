@@ -137,40 +137,7 @@ static struct frr_signal_t bfd_signals[] = {
 /* clang-format off */
 
 static const struct frr_yang_module_info *const bfdd_yang_modules[] = {
-	&frr_filter_info,
-	&frr_interface_info,
-	&frr_bfd_info,
-	&frr_services_bfdd_info,
-	&frr_vrf_info,
-	&frr_key_chain_nb_info,
-};
-
-/*
- * Of an l3vpn entry bfdd takes the vrf leaf and frr-bfd's sessions: mgmtd
- * sends the entry itself with them, not its other nodes.
- */
-static const char *const bfdd_config_xpaths[] = {
-	BFD_MODEL_TOP,
-	BFD_MODEL_L3VPN "/vrf",
-	BFD_MODEL_SESSIONS,
-};
-
-static const char *const bfdd_oper_xpaths[] = {
-	BFD_MODEL_TOP,
-	BFD_MODEL_SESSIONS,
-};
-
-/*
- * bfdd as a backend of mgmtd, besides the roots of every client, the key
- * chains included (lib/mgmt_be_daemon.h): its sessions, profiles and sbfd
- * reflectors.
- * The sessions that clients ask for over zebra are not configuration.
- */
-static const struct mgmt_be_client_cbs bfdd_mgmt_backend = {
-	.config_xpaths = bfdd_config_xpaths,
-	.nconfig_xpaths = array_size(bfdd_config_xpaths),
-	.oper_xpaths = bfdd_oper_xpaths,
-	.noper_xpaths = array_size(bfdd_oper_xpaths),
+	BFDD_YANG_MODULES,
 };
 
 FRR_DAEMON_INFO(bfdd, BFD,

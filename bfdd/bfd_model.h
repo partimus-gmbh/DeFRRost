@@ -9,6 +9,12 @@
 #ifndef _FRR_BFD_MODEL_H_
 #define _FRR_BFD_MODEL_H_
 
+#include "lib/filter.h"
+#include "lib/if.h"
+#include "lib/keychain.h"
+#include "lib/mgmt_be_client.h"
+#include "lib/vrf.h"
+
 #include "bfdd/bfd_hold.h"
 
 #ifdef __cplusplus
@@ -30,6 +36,21 @@ extern const struct frr_yang_module_info frr_bfd_cli_info;
 /* frr-bfd in bfdd (bfd_model.c), and the l3vpn entries of frr-services that hold its sessions. */
 extern const struct frr_yang_module_info frr_bfd_info;
 extern const struct frr_yang_module_info frr_services_bfdd_info;
+
+/*
+ * bfdd's YANG modules with their callback tables, an initializer: the
+ * daemon and the unit programs that check its tables load this one list.
+ */
+#define BFDD_YANG_MODULES                                                                         \
+	&frr_filter_info, &frr_interface_info, &frr_bfd_info, &frr_services_bfdd_info,            \
+		&frr_vrf_info, &frr_key_chain_nb_info
+
+/*
+ * bfdd as a backend of mgmtd, besides the roots of every client, the key
+ * chains included (lib/mgmt_be_daemon.h): its sessions, profiles and sbfd
+ * reflectors.
+ */
+extern const struct mgmt_be_client_cbs bfdd_mgmt_backend;
 
 /* bfdd ends: frr-bfd's records go, the sessions go with bfd_shutdown(). */
 extern void bfd_model_terminate(void);
