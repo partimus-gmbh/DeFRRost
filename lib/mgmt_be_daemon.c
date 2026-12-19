@@ -193,10 +193,56 @@ static uint exprs_unreached(const struct lysc_node *const *roots, uint nroots,
 	return count;
 }
 
+/* Whether node is a root or below one: the walk of that root's subtree visits it. */
+static bool roots_walk(const struct lysc_node *const *roots, uint nroots,
+		       const struct lysc_node *node)
+{
+	for (; node; node = node->parent)
+		for (uint i = 0; i < nroots; i++)
+			if (roots[i] == node)
+				return true;
+	return false;
+}
+
+/*
+ * What the nodes above a root read outside roots: mgmtd sends the entries
+ * above it with their keys, and the process validates them, their musts
+ * and whens, and the references of their keys. Each such node once, when
+ * no root's walk visits it.
+ */
+static uint above_unreached(const struct lysc_node *const *roots, uint nroots,
+			    const struct lysc_node *root, const struct lysc_node ***seen,
+			    mgmt_be_unreached_cb missing, void *arg)
+{
+	const struct lysc_node *node, *key, **have;
+	uint count = 0;
+	bool known;
+
+	for (node = root->parent; node; node = node->parent) {
+		if (roots_walk(roots, nroots, node))
+			break;
+		known = false;
+		darr_foreach_p (*seen, have)
+			if (*have == node)
+				known = true;
+		if (known)
+			break;
+		darr_push(*seen, node);
+		count += exprs_unreached(roots, nroots, node, missing, arg);
+		if (node->nodetype != LYS_LIST)
+			continue;
+		for (key = lysc_node_child(node); key && lysc_is_key(key); key = key->next) {
+			count += exprs_unreached(roots, nroots, key, missing, arg);
+			count += lref_unreached(roots, nroots, key, missing, arg);
+		}
+	}
+	return count;
+}
+
 uint mgmt_be_roots_unreached(const char *const *xpaths, uint nxpaths, mgmt_be_unreached_cb missing,
 			     void *arg)
 {
-	const struct lysc_node **roots = NULL;
+	const struct lysc_node **roots = NULL, **seen = NULL;
 	struct lysc_node *root, *node;
 	uint count = 0;
 
@@ -220,7 +266,9 @@ uint mgmt_be_roots_unreached(const char *const *xpaths, uint nxpaths, mgmt_be_un
 			}
 			LYSC_TREE_DFS_END(root, node);
 		}
+		count += above_unreached(roots, darr_len(roots), root, &seen, missing, arg);
 	}
+	darr_free(seen);
 	darr_free(roots);
 	return count;
 }
