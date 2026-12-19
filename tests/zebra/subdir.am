@@ -199,6 +199,20 @@ tests_zebra_test_zebra_client_session_SOURCES = tests/zebra/test_zebra_client_se
 EXTRA_DIST += \
 	tests/zebra/test_zebra_client_session.py \
 	# end
+# the link of a bridge domain to its tenant, every commit and pair of commits
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_bd_tenant
+endif
+tests_zebra_test_zebra_bd_tenant_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_bd_tenant_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_bd_tenant_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_bd_tenant_SOURCES = \
+	tests/zebra/test_zebra_bd_tenant.c \
+	zebra/zebra_bd_tenant.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_bd_tenant.py \
+	# end
 # zebra's tables and mgmtd paths as the process loads them
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_tables
