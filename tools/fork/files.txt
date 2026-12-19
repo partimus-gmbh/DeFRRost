@@ -357,6 +357,7 @@ tests/staticd/test_static_model_bfd_session.c
 tests/staticd/test_static_model_plan.c
 tests/staticd/test_static_model_rules.c
 tests/staticd/test_static_publisher.c
+tests/vrrpd/test_vrrp_tables.c
 tests/vrrpd/test_vrrp_vrid.c
 tests/vtysh/test_vtysh_deliver.c
 tests/vtysh/test_vtysh_load.c
@@ -376,6 +377,7 @@ tests/zebra/test_zebra_pw_name.c
 tests/zebra/test_zebra_router_rules.c
 tests/zebra/test_zebra_services_resolve.c
 tests/zebra/test_zebra_services_rules.c
+tests/zebra/test_zebra_tables.c
 tests/zebra/test_zebra_vrf_settings.c
 vrrpd/vrrp_backend.h
 vrrpd/vrrp_cli.c
