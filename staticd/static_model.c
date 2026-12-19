@@ -404,4 +404,31 @@ const struct frr_yang_module_info frr_bfd_staticd_info = {
 		},
 	}
 };
+
+static const char *const staticd_config_xpaths[] = {
+	"/frr-vrf:lib",
+	"/frr-interface:lib",
+	"/frr-routing:routing/control-plane-protocols/control-plane-protocol/frr-staticd:staticd",
+	/* the l3vpn entries with their VRF, and their routes */
+	STATIC_MODEL_L3VPN "/vrf",
+	STATIC_MODEL_ROUTES,
+	/*
+	 * The BFD profiles a gateway names (a leafref): staticd validates
+	 * them as mgmtd does, bfdd applies them (frr_bfd_staticd_info). The
+	 * key chains the profiles name come with every client's roots, staticd
+	 * loads frr-key-chain to validate them (frr_key_chain_validate_info).
+	 */
+	"/frr-bfd:bfd/profile",
+};
+
+static const char *const staticd_oper_xpaths[] = {
+	"/frr-backend:clients",
+};
+
+const struct mgmt_be_client_cbs staticd_mgmt_backend = {
+	.config_xpaths = staticd_config_xpaths,
+	.nconfig_xpaths = array_size(staticd_config_xpaths),
+	.oper_xpaths = staticd_oper_xpaths,
+	.noper_xpaths = array_size(staticd_oper_xpaths),
+};
 /* clang-format on */
