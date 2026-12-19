@@ -67,8 +67,6 @@ enum nexthop_tunnel_src_status {
 	NEXTHOP_TUNNEL_SRC_FAMILY_MISMATCH,
 	/* no VXLAN device can send it: the nexthop is inactive */
 	NEXTHOP_TUNNEL_SRC_NO_DEVICE,
-	/* several VXLAN devices could, none is chosen: inactive */
-	NEXTHOP_TUNNEL_SRC_AMBIGUOUS_DEVICE,
 };
 
 /* The status as a word of JSON output ("set", "no-local-address", ...) */

@@ -12,9 +12,8 @@
  * - Else the SVD of the L3VNI of the VRF the route's owner named for the
  *   nexthop (the instance it was leaked from), if that L3VNI is not the
  *   route's VNI.
- * - Else, in a VRF without an L3VNI, the node's only operative SVD. With
- *   none, or with several, none: the nexthop is inactive rather than sent
- *   through a guessed device. A VRF with an L3VNI has no such fallback.
+ * - Else none, also in a VRF without an L3VNI: the nexthop is inactive
+ *   rather than sent through a device no L3VNI lends it.
  * - The device's local address is the tunnel source when it is of the
  *   remote VTEP's family. Without a local address, or with one of the
  *   other family, the nexthop is sent without a tunnel source (the kernel
@@ -42,8 +41,6 @@ enum dvni_device {
 	DVNI_DEVICE_LABEL_L3VNI,
 	/* the SVD of the L3VNI of the VRF named for the nexthop */
 	DVNI_DEVICE_NAMED_VRF_L3VNI,
-	/* the node's only operative SVD */
-	DVNI_DEVICE_SOLE_SVD,
 };
 
 /* A device one rule of the search offers */
@@ -65,15 +62,6 @@ struct dvni_src_facts {
 	 * SVD-backed L3VNI that is not the route's VNI
 	 */
 	struct dvni_src_candidate named_vrf_l3vni;
-	/* the route's VRF has an L3VNI (configured, working or not) */
-	bool vrf_has_l3vni;
-	/*
-	 * the operative SVDs of the node whose underlay is the EVPN VRF; may
-	 * be left 0 where no rule asks for it (a device offered, or an L3VNI)
-	 */
-	unsigned int svd_devices;
-	/* the family of the local address of the only such SVD, if one */
-	int sole_local_family;
 	/* the family of the remote VTEP address, AF_UNSPEC if it has none */
 	int remote_family;
 };

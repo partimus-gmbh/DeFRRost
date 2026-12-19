@@ -237,42 +237,6 @@ bool zebra_vxlan_if_endpoint(const struct interface *ifp, struct zebra_vxlan_end
 	return true;
 }
 
-struct svd_count {
-	vrf_id_t evpn_vrf_id;
-	unsigned int count;
-	struct interface *first;
-};
-
-static int svd_count_ns(struct interface *ifp, void *arg)
-{
-	struct svd_count *c = arg;
-	struct zebra_if *zif = ifp->info;
-	struct zebra_vxlan_endpoint endpoint;
-
-	if (!zif || !IS_ZEBRA_VXLAN_IF_SVD(zif) || !vni_device_eligible(ifp) ||
-	    !if_is_operative(ifp))
-		return ZNS_WALK_CONTINUE;
-	/* a device is in the VRF of its underlay */
-	if (!zebra_vxlan_if_endpoint(ifp, &endpoint) || endpoint.underlay_vrf_id != c->evpn_vrf_id)
-		return ZNS_WALK_CONTINUE;
-	if (!c->count)
-		c->first = ifp;
-	c->count++;
-	return ZNS_WALK_CONTINUE;
-}
-
-unsigned int zebra_vxlan_svd_count(struct interface **first)
-{
-	struct svd_count c = {};
-
-	if (zrouter.evpn_vrf) {
-		c.evpn_vrf_id = zvrf_id(zrouter.evpn_vrf);
-		zebra_ns_ifp_walk_all(svd_count_ns, &c);
-	}
-	*first = c.first;
-	return c.count;
-}
-
 /*
  * Whether ifp may act on the EVPN object of vni, bound to bound: it is
  * the object's device, or the object has none and ifp alone carries vni

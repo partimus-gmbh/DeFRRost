@@ -59,12 +59,7 @@ struct dvni_src_outcome dvni_src_decide(const struct dvni_src_facts *facts)
 			return dvni_src_active(search[i].device, search[i].candidate->local_family,
 					       facts->remote_family);
 
-	if (facts->vrf_has_l3vni || facts->svd_devices == 0)
-		return dvni_src_inactive(NEXTHOP_TUNNEL_SRC_NO_DEVICE);
-	if (facts->svd_devices > 1)
-		return dvni_src_inactive(NEXTHOP_TUNNEL_SRC_AMBIGUOUS_DEVICE);
-	return dvni_src_active(DVNI_DEVICE_SOLE_SVD, facts->sole_local_family,
-			       facts->remote_family);
+	return dvni_src_inactive(NEXTHOP_TUNNEL_SRC_NO_DEVICE);
 }
 
 void dvni_src_apply(struct nexthop *nexthop, const struct dvni_src_outcome *outcome,

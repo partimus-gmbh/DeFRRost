@@ -2318,7 +2318,7 @@ static struct interface *dvni_offer(struct interface *ifp, struct dvni_src_candi
  *  2. the device of the L3VNI whose VNI is the route's, if configured here;
  *  3. the device of the L3VNI of the VRF bgpd named for the nexthop (the
  *     instance it was leaked from), if that L3VNI is not the route's VNI.
- * What is used, and the fallback when none is offered, is
+ * Which one is used, and that none offered leaves the nexthop inactive, is
  * dvni_src_decide()'s. Every fact is read as it is now: the named VRF is
  * the nexthop's request (named_vrf_id), never the device an earlier
  * resolution set. The source VRF SVI is never used: traffic sent that way
@@ -2335,7 +2335,7 @@ static bool nexthop_set_evpn_dvni_svd(vrf_id_t re_vrf_id, struct nexthop *nextho
 	struct dvni_src_outcome outcome;
 	struct dvni_src_device device = {};
 	struct zebra_vxlan_endpoint endpoint = {};
-	struct interface *offered[DVNI_DEVICE_SOLE_SVD + 1] = {};
+	struct interface *offered[DVNI_DEVICE_NAMED_VRF_L3VNI + 1] = {};
 	struct interface *ifp;
 	vrf_id_t named = nexthop->named_vrf_id;
 	vni_t nh_vni = 0;
@@ -2356,21 +2356,6 @@ static bool nexthop_set_evpn_dvni_svd(vrf_id_t re_vrf_id, struct nexthop *nextho
 				   ? l3vni_svd(zl3vni_from_vrf(named))
 				   : NULL,
 			   &facts.named_vrf_l3vni);
-
-	facts.vrf_has_l3vni = zl3vni_from_vrf(re_vrf_id) != NULL;
-	/*
-	 * The count walks every interface: it is read only where the decision
-	 * asks for it, no device offered in a VRF without an L3VNI.
-	 */
-	if (!facts.vrf_l3vni.offered && !facts.label_l3vni.offered &&
-	    !facts.named_vrf_l3vni.offered && !facts.vrf_has_l3vni)
-		facts.svd_devices = zebra_vxlan_svd_count(&offered[DVNI_DEVICE_SOLE_SVD]);
-	if (facts.svd_devices != 1)
-		offered[DVNI_DEVICE_SOLE_SVD] = NULL;
-	facts.sole_local_family = AF_UNSPEC;
-	if (offered[DVNI_DEVICE_SOLE_SVD] &&
-	    zebra_vxlan_if_endpoint(offered[DVNI_DEVICE_SOLE_SVD], &endpoint))
-		facts.sole_local_family = ipaddr_family(&endpoint.source);
 	facts.remote_family = nexthop_evpn_remote_family(nexthop);
 
 	outcome = dvni_src_decide(&facts);
@@ -3287,7 +3272,6 @@ static void nexthop_tunnel_src_changed(const struct route_node *rn, const struct
 			  VRF_LOGNAME(vrf), nexthop, nexthop_tunnel_src_status2text(status));
 		break;
 	case NEXTHOP_TUNNEL_SRC_NO_DEVICE:
-	case NEXTHOP_TUNNEL_SRC_AMBIGUOUS_DEVICE:
 		zlog_warn("%pRN vrf %s: EVPN nexthop %pNHv is inactive: %s", rn, VRF_LOGNAME(vrf),
 			  nexthop, nexthop_tunnel_src_status2text(status));
 		break;

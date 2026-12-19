@@ -7,9 +7,8 @@
  * of the facts is walked: for each of the three devices the search may be
  * offered (the L3VNI of the route's VRF, the L3VNI of the route's VNI, the
  * L3VNI of the VRF named for the nexthop) whether it is offered and the
- * family of its local address (none, IPv4, IPv6); whether the route's VRF
- * has an L3VNI; 0 to 3 operative single VXLAN devices and the family of
- * the local address of the only one; the family of the remote VTEP. Each
+ * family of its local address (none, IPv4, IPv6); the family of the remote
+ * VTEP. Each
  * outcome is compared with the rule as tables here, written apart from the
  * code under test, and checked for what holds of every outcome: an
  * inactive nexthop has no device and no source, an active one has a device
@@ -66,20 +65,16 @@ static const char *device_name(enum dvni_device device)
 		return "label L3VNI";
 	case DVNI_DEVICE_NAMED_VRF_L3VNI:
 		return "named VRF L3VNI";
-	case DVNI_DEVICE_SOLE_SVD:
-		return "sole SVD";
 	}
 	return "?";
 }
 
 static void print_facts(const struct dvni_src_facts *f)
 {
-	fprintf(stderr, "  vrf %d/%s label %d/%s named %d/%s l3vni %d svds %u sole %s remote %s",
-		f->vrf_l3vni.offered, family_name(f->vrf_l3vni.local_family),
-		f->label_l3vni.offered, family_name(f->label_l3vni.local_family),
-		f->named_vrf_l3vni.offered, family_name(f->named_vrf_l3vni.local_family),
-		f->vrf_has_l3vni, f->svd_devices, family_name(f->sole_local_family),
-		family_name(f->remote_family));
+	fprintf(stderr, "  vrf %d/%s label %d/%s named %d/%s remote %s", f->vrf_l3vni.offered,
+		family_name(f->vrf_l3vni.local_family), f->label_l3vni.offered,
+		family_name(f->label_l3vni.local_family), f->named_vrf_l3vni.offered,
+		family_name(f->named_vrf_l3vni.local_family), family_name(f->remote_family));
 }
 
 static bool is(const struct dvni_src_facts *facts, enum dvni_device device, bool active,
@@ -101,16 +96,12 @@ static bool is(const struct dvni_src_facts *facts, enum dvni_device device, bool
 #define NO_OFFER      ((struct dvni_src_candidate){ .offered = false })
 
 static struct dvni_src_facts facts(struct dvni_src_candidate vrf, struct dvni_src_candidate label,
-				   struct dvni_src_candidate named, bool l3vni, unsigned int svds,
-				   int sole, int remote)
+				   struct dvni_src_candidate named, int remote)
 {
 	struct dvni_src_facts f = {
 		.vrf_l3vni = vrf,
 		.label_l3vni = label,
 		.named_vrf_l3vni = named,
-		.vrf_has_l3vni = l3vni,
-		.svd_devices = svds,
-		.sole_local_family = sole,
 		.remote_family = remote,
 	};
 
@@ -123,22 +114,21 @@ static struct dvni_src_facts facts(struct dvni_src_candidate vrf, struct dvni_sr
  * the remote VTEP.
  */
 struct row {
-	int vrf, label, named, l3vni, svds;
+	int vrf, label, named;
 	enum dvni_device device;
 	/* the status of an inactive outcome */
 	enum nexthop_tunnel_src_status inactive;
 };
 
-#define ANY  -1
-#define MANY 2 /* 2 and more */
+#define ANY -1
 
 static const struct row rule[] = {
 	/* the search, in its order: the first device offered */
-	{ 1, ANY, ANY, ANY, ANY, DVNI_DEVICE_VRF_L3VNI },
-	{ 0, 1, ANY, ANY, ANY, DVNI_DEVICE_LABEL_L3VNI },
-	{ 0, 0, 1, ANY, ANY, DVNI_DEVICE_NAMED_VRF_L3VNI },
+	{ 1, ANY, ANY, DVNI_DEVICE_VRF_L3VNI },
+	{ 0, 1, ANY, DVNI_DEVICE_LABEL_L3VNI },
+	{ 0, 0, 1, DVNI_DEVICE_NAMED_VRF_L3VNI },
 	/* none offered: no device, whether the VRF has an L3VNI or not */
-	{ 0, 0, 0, ANY, ANY, DVNI_DEVICE_NONE, NEXTHOP_TUNNEL_SRC_NO_DEVICE },
+	{ 0, 0, 0, DVNI_DEVICE_NONE, NEXTHOP_TUNNEL_SRC_NO_DEVICE },
 };
 
 /* [local][remote], each none, IPv4, IPv6 */
@@ -153,8 +143,6 @@ static const enum nexthop_tunnel_src_status source_rule[3][3] = {
 
 static bool field_matches(int row, int value)
 {
-	if (row == MANY)
-		return value >= 2;
 	return row == ANY || row == value;
 }
 
@@ -165,9 +153,7 @@ static const struct row *rule_row(const struct dvni_src_facts *f)
 
 		if (field_matches(r->vrf, f->vrf_l3vni.offered) &&
 		    field_matches(r->label, f->label_l3vni.offered) &&
-		    field_matches(r->named, f->named_vrf_l3vni.offered) &&
-		    field_matches(r->l3vni, f->vrf_has_l3vni) &&
-		    field_matches(r->svds, (int)f->svd_devices))
+		    field_matches(r->named, f->named_vrf_l3vni.offered))
 			return r;
 	}
 	return NULL;
@@ -183,8 +169,6 @@ static int chosen_family(const struct dvni_src_facts *f, enum dvni_device device
 		return f->label_l3vni.local_family;
 	case DVNI_DEVICE_NAMED_VRF_L3VNI:
 		return f->named_vrf_l3vni.local_family;
-	case DVNI_DEVICE_SOLE_SVD:
-		return f->sole_local_family;
 	case DVNI_DEVICE_NONE:
 		break;
 	}
@@ -217,8 +201,6 @@ static bool sound(const struct dvni_src_facts *f, const struct dvni_src_outcome 
 		if (!f->named_vrf_l3vni.offered || f->vrf_l3vni.offered || f->label_l3vni.offered)
 			return false;
 		break;
-	case DVNI_DEVICE_SOLE_SVD:
-		return false;
 	}
 	if (o->status == NEXTHOP_TUNNEL_SRC_SET)
 		return chosen_family(f, o->device) != AF_UNSPEC &&
@@ -316,12 +298,9 @@ static bool one_combination(const struct dvni_src_facts *f)
 	return ok;
 }
 
-/*
- * Three candidates of 2 x 3 (offered, local family), L3VNI (2), SVDs 0 to
- * 3 (4), the family of the only SVD (3) and of the remote VTEP (3)
- */
+/* Three candidates of 2 x 3 (offered, local family), the remote VTEP's family (3) */
 #define CANDIDATES   6
-#define COMBINATIONS (CANDIDATES * CANDIDATES * CANDIDATES * 2 * 4 * 3 * 3)
+#define COMBINATIONS (CANDIDATES * CANDIDATES * CANDIDATES * 3)
 
 static struct dvni_src_candidate candidate(unsigned int i)
 {
@@ -337,13 +316,10 @@ static unsigned int every_combination(void)
 	for (unsigned int i = 0; i < COMBINATIONS; i++) {
 		unsigned int n = i;
 		int remote = families[n % 3];
-		int sole = families[(n /= 3) % 3];
-		unsigned int svds = (n /= 3) % 4;
-		bool l3vni = (n /= 4) % 2;
-		struct dvni_src_candidate named = candidate((n /= 2) % CANDIDATES);
+		struct dvni_src_candidate named = candidate((n /= 3) % CANDIDATES);
 		struct dvni_src_candidate label = candidate((n /= CANDIDATES) % CANDIDATES);
 		struct dvni_src_candidate vrf = candidate((n /= CANDIDATES) % CANDIDATES);
-		struct dvni_src_facts f = facts(vrf, label, named, l3vni, svds, sole, remote);
+		struct dvni_src_facts f = facts(vrf, label, named, remote);
 
 		if (!one_combination(&f))
 			return 0;
@@ -357,35 +333,29 @@ int main(int argc, char **argv)
 	struct dvni_src_facts f;
 	unsigned int checked;
 
-	f = facts(OFFER(AF_INET), OFFER(AF_INET6), OFFER(AF_INET6), true, 3, AF_INET6, AF_INET);
+	f = facts(OFFER(AF_INET), OFFER(AF_INET6), OFFER(AF_INET6), AF_INET);
 	check("the route's VRF's L3VNI offers its device: it wins over every other",
 	      is(&f, DVNI_DEVICE_VRF_L3VNI, true, NEXTHOP_TUNNEL_SRC_SET));
-	f = facts(NO_OFFER, OFFER(AF_INET), OFFER(AF_INET6), true, 2, AF_INET, AF_INET);
+	f = facts(NO_OFFER, OFFER(AF_INET), OFFER(AF_INET6), AF_INET);
 	check("else the L3VNI of the route's VNI lends its device, also to a VRF with an L3VNI",
 	      is(&f, DVNI_DEVICE_LABEL_L3VNI, true, NEXTHOP_TUNNEL_SRC_SET));
-	f = facts(NO_OFFER, NO_OFFER, OFFER(AF_INET6), false, 2, AF_INET, AF_INET6);
-	check("else the L3VNI of the VRF named for the nexthop, whatever the SVDs",
+	f = facts(NO_OFFER, NO_OFFER, OFFER(AF_INET6), AF_INET6);
+	check("else the L3VNI of the VRF named for the nexthop",
 	      is(&f, DVNI_DEVICE_NAMED_VRF_L3VNI, true, NEXTHOP_TUNNEL_SRC_SET));
-	f = facts(OFFER(AF_UNSPEC), NO_OFFER, NO_OFFER, true, 1, AF_INET, AF_INET);
+	f = facts(OFFER(AF_UNSPEC), NO_OFFER, NO_OFFER, AF_INET);
 	check("a device without a local address: active, no source",
 	      is(&f, DVNI_DEVICE_VRF_L3VNI, true, NEXTHOP_TUNNEL_SRC_NO_LOCAL_ADDRESS));
-	f = facts(NO_OFFER, OFFER(AF_INET6), NO_OFFER, true, 1, AF_INET, AF_INET);
+	f = facts(NO_OFFER, OFFER(AF_INET6), NO_OFFER, AF_INET);
 	check("a local address of the other family: active, no source",
 	      is(&f, DVNI_DEVICE_LABEL_L3VNI, true, NEXTHOP_TUNNEL_SRC_FAMILY_MISMATCH));
-	f = facts(NO_OFFER, NO_OFFER, NO_OFFER, true, 1, AF_INET, AF_INET);
-	check("nothing offered in a VRF with an L3VNI: inactive, the SVDs are not asked",
+	f = facts(NO_OFFER, NO_OFFER, NO_OFFER, AF_INET);
+	check("nothing offered: inactive, no device, whatever the route's VRF has",
 	      is(&f, DVNI_DEVICE_NONE, false, NEXTHOP_TUNNEL_SRC_NO_DEVICE));
-	f = facts(NO_OFFER, NO_OFFER, NO_OFFER, false, 1, AF_INET, AF_INET);
-	check("nothing offered in a VRF without an L3VNI: inactive, the node's only SVD is not taken",
-	      is(&f, DVNI_DEVICE_NONE, false, NEXTHOP_TUNNEL_SRC_NO_DEVICE));
-	f = facts(NO_OFFER, NO_OFFER, NO_OFFER, false, 2, AF_INET, AF_INET);
-	check("nothing offered in a VRF without an L3VNI, several SVDs: inactive, no device",
-	      is(&f, DVNI_DEVICE_NONE, false, NEXTHOP_TUNNEL_SRC_NO_DEVICE));
-	f = facts(NO_OFFER, NO_OFFER, NO_OFFER, false, 0, AF_INET, AF_INET);
+	f = facts(NO_OFFER, NO_OFFER, NO_OFFER, AF_INET);
 	check("an inactive outcome leaves no device of an earlier resolution on the nexthop",
 	      applied(&f, &(struct dvni_src_outcome){ .device = DVNI_DEVICE_NONE,
 						      .status = NEXTHOP_TUNNEL_SRC_NO_DEVICE }));
-	f = facts(OFFER(AF_INET), NO_OFFER, NO_OFFER, true, 0, AF_UNSPEC, AF_INET6);
+	f = facts(OFFER(AF_INET), NO_OFFER, NO_OFFER, AF_INET6);
 	check("an active outcome without a source writes its device and no source",
 	      applied(&f,
 		      &(struct dvni_src_outcome){ .device = DVNI_DEVICE_VRF_L3VNI,

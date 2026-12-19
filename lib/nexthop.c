@@ -461,8 +461,6 @@ const char *nexthop_tunnel_src_status2str(enum nexthop_tunnel_src_status status)
 		return "family-mismatch";
 	case NEXTHOP_TUNNEL_SRC_NO_DEVICE:
 		return "no-device";
-	case NEXTHOP_TUNNEL_SRC_AMBIGUOUS_DEVICE:
-		return "ambiguous-device";
 	}
 	return "unknown";
 }
@@ -480,8 +478,6 @@ const char *nexthop_tunnel_src_status2text(enum nexthop_tunnel_src_status status
 		return "the VXLAN device's local address is not of the remote VTEP's family";
 	case NEXTHOP_TUNNEL_SRC_NO_DEVICE:
 		return "no VXLAN device can send it";
-	case NEXTHOP_TUNNEL_SRC_AMBIGUOUS_DEVICE:
-		return "several VXLAN devices could send it, none is chosen";
 	}
 	return "unknown";
 }
