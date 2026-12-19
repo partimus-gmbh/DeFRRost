@@ -57,7 +57,7 @@ ROUTE_MAP = "/frr-route-map:lib"
 SYSTEM = "/frr-system:system"
 FRR_KEY_CHAINS = "/frr-key-chain:key-chains"
 SERVICES = "/frr-services:services"
-L3VPN = SERVICES + "/l3vpn"
+VRF = "/frr-vrf:vrf"
 STATICD = (
     "/frr-routing:routing/control-plane-protocols/control-plane-protocol"
     "/frr-staticd:staticd"
@@ -74,6 +74,7 @@ EXPECTED = {
             "/frr-router:router",
             "/frr-interface:lib",
             "/frr-vrf:lib",
+            VRF,
             SERVICES,
             DEFAULTS,
         },
@@ -81,6 +82,7 @@ EXPECTED = {
             "/frr-backend:clients",
             "/frr-interface:lib/interface",
             "/frr-vrf:lib/vrf",
+            VRF,
             "/frr-router:router",
             SERVICES,
         },
@@ -93,8 +95,8 @@ EXPECTED = {
             "/frr-vrf:lib",
             "/frr-interface:lib",
             STATICD,
-            L3VPN + "/vrf",
-            L3VPN + "/frr-static:static-routes",
+            VRF + "/linux-vrf",
+            VRF + "/frr-static:static-routes",
             "/frr-bfd:bfd/profile",
             FRR_KEY_CHAINS,
             DEFAULTS,
@@ -109,13 +111,14 @@ EXPECTED = {
             "/frr-bgp-policy:bgp-policy",
             FILTER,
             ROUTE_MAP,
-            L3VPN + "/vrf",
-            L3VPN + "/frr-bgp:bgp",
+            VRF + "/linux-vrf",
+            VRF + "/type",
+            VRF + "/frr-bgp:bgp",
+            VRF + "/frr-services:l3vpn",
             SERVICES + "/evpn",
             SERVICES + "/domain",
-            L3VPN + "/evpn",
-            L3VPN + "/domain",
-            L3VPN + "/vpls/domain",
+            SERVICES + "/vpls/vrf",
+            SERVICES + "/vpls/domain",
             "/frr-bfd:bfd/profile",
             FRR_KEY_CHAINS,
             DEFAULTS,
@@ -128,8 +131,10 @@ EXPECTED = {
             DEFAULTS,
             SYSTEM,
             "/frr-interface:lib",
-            L3VPN + "/vrf",
-            L3VPN + "/vpls/irb",
+            VRF + "/type",
+            VRF + "/linux-vrf",
+            SERVICES + "/vpls/vrf",
+            SERVICES + "/vpls/irb",
         },
         "oper": {"/frr-interface:lib/interface/frr-vrrpd:vrrp"},
         "rpc": {"/frr-system"},
@@ -177,11 +182,11 @@ EXPECTED = {
             DEFAULTS,
             SYSTEM,
             "/frr-bfd:bfd",
-            L3VPN + "/vrf",
-            L3VPN + "/frr-bfd:bfd",
+            VRF + "/linux-vrf",
+            VRF + "/frr-bfd:bfd",
             FRR_KEY_CHAINS,
         },
-        "oper": {"/frr-bfd:bfd", L3VPN + "/frr-bfd:bfd"},
+        "oper": {"/frr-bfd:bfd", VRF + "/frr-bfd:bfd"},
         "rpc": {"/frr-system"},
     },
     "pbrd": {

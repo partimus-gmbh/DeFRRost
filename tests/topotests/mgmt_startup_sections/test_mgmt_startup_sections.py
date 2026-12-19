@@ -76,9 +76,9 @@ def test_running_holds_every_section(tgen, router):
             "access-list": ACCESS_LISTS,
         }
         assert got == want, "running policy of %s" % router
-        l3vpn = running(node, "frr-services:services").get("l3vpn", [])
-        ases = [vrf.get("frr-bgp:bgp", {}).get("autonomous-system") for vrf in l3vpn]
-        assert ases == [AS], "running BGP instances of %s: %s" % (router, l3vpn)
+        vrfs = running(node, "frr-vrf:vrf")
+        ases = [vrf.get("frr-bgp:bgp", {}).get("autonomous-system") for vrf in vrfs]
+        assert ases == [AS], "running BGP instances of %s: %s" % (router, vrfs)
         limit = (
             running(node, "frr-bgp:bgp")
             .get("all-instances", {})
