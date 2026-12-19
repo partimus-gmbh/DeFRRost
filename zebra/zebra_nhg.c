@@ -3630,6 +3630,7 @@ int nexthop_active_update(struct route_node *rn, struct route_entry *re,
 {
 	struct nhg_hash_entry *curr_nhe, *remove;
 	uint32_t curr_active = 0, backup_active = 0;
+	uint32_t prev_mtu = re->nexthop_mtu;
 
 	if (PROTO_OWNED(re->nhe) ||
 	    CHECK_FLAG(re->nhe->flags, NEXTHOP_GROUP_RECEIVED_FROM_EXTERNAL))
@@ -3673,6 +3674,16 @@ int nexthop_active_update(struct route_node *rn, struct route_entry *re,
 			   backup_active);
 
 backups_done:
+
+	/*
+	 * The route changed when the group as resolved now is not the one it
+	 * holds, whatever part of it the loops above do not compare (the
+	 * nexthops a gateway resolves to and their tunnel source), or when the
+	 * MTU those bring changed. What the kernel has of the route stays as
+	 * it is otherwise.
+	 */
+	if (!zebra_nhg_hash_equal(curr_nhe, re->nhe) || re->nexthop_mtu != prev_mtu)
+		SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
 
 	/*
 	 * Ref or create an nhe that matches the current state of the
