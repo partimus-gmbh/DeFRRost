@@ -21,6 +21,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from irb_edge_common import (
+    T10,
     LEAVES,
     MODULE,
     ROOT,
@@ -163,7 +164,7 @@ def test_a_router_that_stops_names_nothing_new():
             leaf1,
             [
                 ("replace", ROOT, keep_bgp(leaf1, cfg)),
-                ("merge", VRF, {"frr-vrf:vrf": [{"name": "T10", "linux-vrf": vrf}]}),
+                ("merge", T10, {"frr-vrf:vrf": [{"name": "T10", "linux-vrf": vrf}]}),
             ],
         )
 

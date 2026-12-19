@@ -27,6 +27,7 @@ import pytest
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
+from lib.mgmt_edit import edits_ok, vrf_entry
 
 # pylint: disable=C0413
 from lib import topotest
@@ -196,10 +197,22 @@ def test_l3vpn_delete_readd():
     Adding it back advertises them again."""
     tgen = _tgen()
     leaf1, spine = tgen.gears["leaf1"], tgen.gears["spine"]
-    edit_ok(leaf1, "remove", T10)
+    # the bridge domains of T10 name it: they go with it
+    t10 = vrf_entry(leaf1, "T10")
+    edits_ok(
+        leaf1,
+        [("remove", VPLS.format(bd(vni)), None) for vni in (100, 200)]
+        + [("remove", T10, None)],
+    )
     for vni in (100, 200):
         expect(check_type2, spine, leaf1, vni, (), exact=True)
-    edit_ok(leaf1, "merge", ROOT, std_services("leaf1"))
+    edits_ok(
+        leaf1,
+        [
+            ("merge", T10, {"frr-vrf:vrf": [t10]}),
+            ("merge", ROOT, std_services("leaf1")),
+        ],
+    )
     expect(check_std, tgen, "leaf1")
     expect(check_zebra_std, leaf1)
 
@@ -236,12 +249,12 @@ def test_l3vpn_vrf_change():
     tgen = _tgen()
     leaf1, spine = tgen.gears["leaf1"], tgen.gears["spine"]
     vrf = {"frr-vrf:vrf": [{"name": "T10", "linux-vrf": "t11"}]}
-    edit_ok(leaf1, "merge", ROOT, vrf)
+    edit_ok(leaf1, "merge", T10, vrf)
     for vni in (100, 200):
         expect(check_type2, spine, leaf1, vni, (), exact=True)
     expect(check_set_state, leaf1, 100, "not-bound")
     vrf["frr-vrf:vrf"][0]["linux-vrf"] = "t10"
-    edit_ok(leaf1, "merge", ROOT, vrf)
+    edit_ok(leaf1, "merge", T10, vrf)
     expect(check_std, tgen, "leaf1")
     expect(check_zebra_std, leaf1)
 

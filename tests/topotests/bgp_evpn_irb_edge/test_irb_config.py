@@ -279,7 +279,9 @@ def new_vpls(irb):
     return (
         "merge",
         ROOT,
-        vpls_merge(300, {"domain": vpls(300)["domain"], "irb": irb}),
+        vpls_merge(
+            300, {"vrf": vpls(300)["vrf"], "domain": vpls(300)["domain"], "irb": irb}
+        ),
     )
 
 

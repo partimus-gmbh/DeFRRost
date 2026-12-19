@@ -65,9 +65,10 @@ sys.path.append(CWD)
 from lib import evpn_wire as wire
 from lib.topogen import get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import datastore, edit_ok, edits_ok
+from lib.mgmt_edit import VRF, datastore, edit_ok, edits_ok, vrf_edits
 
 from irb_edge_common import (
+    T10,
     HOSTS,
     LEAF_LO,
     MODULE,
@@ -332,7 +333,7 @@ def tenant(values, leaves=LEAVES, vrf="T10"):
     if node:
         block = {"domain": [{"name": "dc", "evpn": node}]}
         entry = {"name": vrf, "frr-services:l3vpn": block}
-        edits.append(("merge", VRF, {"frr-vrf:vrf": [entry]}))
+        edits.extend(vrf_edits("merge", {"frr-vrf:vrf": [entry]}))
     for leaf in leaves:
         edits_ok(get_topogen().gears[leaf], edits)
 
@@ -371,7 +372,7 @@ def networks(add, remove, route_map=None, leaves=LEAVES):
                 net["route-map"] = route_map
             families.setdefault(af_of(p), {"network": []})["network"].append(net)
         entry = {"name": "T10", "frr-bgp:bgp": {"address-family": families}}
-        edits.append(("merge", VRF, {"frr-vrf:vrf": [entry]}))
+        edits.extend(vrf_edits("merge", {"frr-vrf:vrf": [entry]}))
     if not edits:
         return
     for leaf in leaves:
@@ -1158,7 +1159,7 @@ def test_default_routes_of_a_vrf_without_l3vni():
         "frr-bgp:bgp": {"autonomous-system": ASN},
         "frr-services:l3vpn": {"domain": [{"name": "dc", "evpn": {"l3vni": 4011}}]},
     }
-    edit_ok(leaf1, "merge", VRF, {"frr-vrf:vrf": [t11]})
+    edits_ok(leaf1, vrf_edits("merge", {"frr-vrf:vrf": [t11]}))
     since = peer["exabgp"].mark(LEAF_ADDR["leaf1"])
     for add in (True, False):
         default_originate("leaf1", "T11", "enable" if add else "disable")
