@@ -73,6 +73,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_evpn_mac.c \
 	zebra/zebra_evpn_neigh.c \
 	zebra/zebra_dvni_src.c \
+	zebra/zebra_evpn_req.c \
 	zebra/zebra_rib_update.c \
 	zebra/zebra_fec_label.c \
 	zebra/zebra_mpls.c \
@@ -153,6 +154,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_evpn.h \
 	zebra/zebra_evpn_full.h \
 	zebra/zebra_dvni_src.h \
+	zebra/zebra_evpn_req.h \
 	zebra/zebra_rib_update.h \
 	zebra/zebra_fec_label.h \
 	zebra/zebra_fpm_conf.h \

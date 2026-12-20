@@ -290,3 +290,17 @@ EXTRA_DIST += \
 	tests/zebra/test_netlink_dplane.py \
 	tests/zebra/test_lm_plugin.refout \
 	# end
+# the registrations of tagged dataplane requests, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_req
+endif
+tests_zebra_test_zebra_evpn_req_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_req_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_req_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_req_SOURCES = \
+	tests/zebra/test_zebra_evpn_req.c \
+	zebra/zebra_evpn_req.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_req.py \
+	# end
