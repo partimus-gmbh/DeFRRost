@@ -10,7 +10,8 @@
 # Environment: OWNER (uid:gid for the outputs), BUILD_ROOTFS (0 or 1),
 # KERNELS (names of the kernels to prepare: a kernels/<name>.lock, or a
 # directory /kdirs/<name> with vmlinuz, config and
-# modroot/lib/modules/<release>/).
+# modroot/lib/modules/<release>/), BUILD_JOBS (parallel make jobs,
+# default: every CPU).
 
 set -Eeu -o pipefail
 trap 'echo "F: builder failed at line $LINENO: $BASH_COMMAND" >&2' ERR
@@ -27,6 +28,9 @@ SOURCE_DATE_EPOCH=$(date -u -d "${d:0:4}-${d:4:2}-${d:6:2} ${d:9:2}:${d:11:2}:${
 export SOURCE_DATE_EPOCH
 MIRROR="http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}"
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
+# for customize.sh in the chroot
+BUILD_JOBS=${BUILD_JOBS:-$(nproc)}
+export BUILD_JOBS
 
 log() { echo "=> builder: $*"; }
 

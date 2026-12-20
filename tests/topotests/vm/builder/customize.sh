@@ -19,12 +19,13 @@ mkdir -p /tmp/libyang
 tar xzf "$B/libyang-6.4.13.tar.gz" -C /tmp/libyang --strip-components=1
 cmake -S /tmp/libyang -B /tmp/libyang/build -DCMAKE_INSTALL_PREFIX=/usr \
 	-DCMAKE_BUILD_TYPE=Release -DENABLE_TESTS=OFF
-make -C /tmp/libyang/build -j "$(nproc)" install
+make -C /tmp/libyang/build -j "${BUILD_JOBS:-$(nproc)}" install
 ldconfig
 rm -rf /tmp/libyang
 
 # pytest, pytest-xdist, scapy, xmltodict at the versions of the docker
-# image, every file checked against its hash
+# image, and pytest-asyncio, which pytest.ini configures (asyncio_mode)
+# and munet's test fixtures import. Every file checked against its hash.
 python3 -m pip install --break-system-packages --no-cache-dir \
 	--require-hashes --no-deps --ignore-installed \
 	-r "$B/requirements-topotests.txt"

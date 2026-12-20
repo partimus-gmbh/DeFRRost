@@ -50,8 +50,16 @@ probe "mpls encap" n route add 198.51.100.0/24 encap mpls 200 via 10.0.0.2 dev d
 probe "seg6 encap" n -6 route add 2001:db8::/64 encap seg6 mode encap segs 2001:db8:1::1 dev d0
 probe "tc clsact" ip netns exec $ns tc qdisc add dev d0 clsact
 probe "tc flower" ip netns exec $ns tc filter add dev d0 ingress protocol ip flower ip_proto udp action drop
+probe "tc basic" ip netns exec $ns tc filter add dev d0 egress basic action pass
+probe "tc fw" ip netns exec $ns tc filter add dev d0 ingress protocol ip handle 1 fw action drop
+probe "tc u32" ip netns exec $ns tc filter add dev d0 ingress protocol ip u32 match ip dst 192.0.2.1/32 action drop
+probe "tc skbedit" ip netns exec $ns tc filter add dev d0 egress protocol ip u32 match u32 0 0 action skbedit priority 1
+probe "tc bpf" ip netns exec $ns tc filter add dev d0 ingress bpf bytecode "1,6 0 0 0," action pass
 probe "tc netem" ip netns exec $ns tc qdisc add dev v1 root netem delay 1ms
 probe "ip rule" n rule add from 10.0.0.0/24 table 10
+probe "bpf jit" grep -qx "[12]" /proc/sys/net/core/bpf_jit_enable
+probe "btf" test -s /sys/kernel/btf/vmlinux
+probe "pktgen" sh -c "modprobe pktgen && test -w /proc/net/pktgen/pgctrl"
 
 ip netns del $ns
 if [ $fails -ne 0 ]; then

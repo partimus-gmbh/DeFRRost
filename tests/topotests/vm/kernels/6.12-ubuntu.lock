@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+# 6.12 LTS close to current stable: Ubuntu mainline build of v6.12.123
+# (https://kernel.ubuntu.com/mainline/v6.12.123/), checksums from its
+# CHECKSUMS file. Format: <file> <sha256> <url>
+linux-image-unsigned-6.12.123-0612123-generic_6.12.123-0612123.202612191525_amd64.deb 8136ef4b3bd8f61363657675eab3f14527f461063092420d5d73d33cdc6a04a6 https://kernel.ubuntu.com/mainline/v6.12.123/amd64/linux-image-unsigned-6.12.123-0612123-generic_6.12.123-0612123.202612191525_amd64.deb
+linux-modules-6.12.123-0612123-generic_6.12.123-0612123.202612191525_amd64.deb e596fd72a89522dbb0e735d044b56e0ab9bc53eaeb5b9b429694d906fd2269ea https://kernel.ubuntu.com/mainline/v6.12.123/amd64/linux-modules-6.12.123-0612123-generic_6.12.123-0612123.202612191525_amd64.deb

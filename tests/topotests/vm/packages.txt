@@ -13,6 +13,8 @@
 # - The VM extras at the end replace what docker provides.
 # - The test tools at the end are used by suites but missing from the
 #   Dockerfile.
+# - The eBPF toolchain and the packet generators at the end are for
+#   tests the Dockerfile has no tools for.
 
 # Basic build requirements from documentation
 autoconf
@@ -95,3 +97,14 @@ ca-certificates
 iptables
 snmptrapd
 ssmping
+
+# eBPF dataplane and its tests: compiler for BPF programs, bpftool to
+# load and inspect them, libbpf to build loaders
+clang
+llvm
+bpftool
+libbpf-dev
+
+# Packet generators for traffic in tests (the kernel's pktgen is a
+# module): trafgen and mausezahn
+netsniff-ng
