@@ -8,6 +8,7 @@
 
 #include <zebra.h>
 
+#include "darr.h"
 #include "hash.h"
 #include "if.h"
 #include "jhash.h"
@@ -40,6 +41,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_vxlan.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
+#include "zebra/zebra_evpn_binding.h"
 #include "zebra/zebra_router.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, L2_VNI, "L2 VNI");
@@ -366,16 +368,43 @@ static void zl3vni_device_unbind(struct zebra_l3vni *zl3vni)
  * and remote VTEPs are flushed, uninstalled from the kernel with
  * uninstall. zevpn_bridge_unbind(): the binding to the bridge of its
  * device ends (the device leaves the bridge or moves to another one):
- * withdrawn, and it forgets the bridge and the VLAN. The device's
- * deletion withdraws it and frees it (zebra_evpn_vxlan_del()).
+ * withdrawn, and it forgets the bridge and the VLAN. The device's end
+ * ends it (zevpn_device_end()).
  */
-static void zevpn_withdraw(struct zebra_evpn *zevpn, bool uninstall)
+static void zevpn_take_down(struct zebra_evpn *zevpn, bool vni_delete, bool uninstall_hosts,
+			    bool uninstall_vteps)
 {
 	zebra_evpn_svi_bind(zevpn, NULL);
-	zebra_evpn_send_del_to_client(zevpn);
-	zebra_evpn_neigh_del_all(zevpn, uninstall, 0, DEL_ALL_NEIGH, NULL);
-	zebra_evpn_mac_del_all(zevpn, uninstall, 0, DEL_ALL_MAC, NULL);
-	zebra_evpn_vtep_del_all(zevpn, 1, NULL);
+	if (vni_delete)
+		zebra_evpn_send_del_to_client(zevpn);
+	zebra_evpn_neigh_del_all(zevpn, uninstall_hosts, 0, DEL_ALL_NEIGH, NULL);
+	zebra_evpn_mac_del_all(zevpn, uninstall_hosts, 0, DEL_ALL_MAC, NULL);
+	zebra_evpn_vtep_del_all(zevpn, uninstall_vteps, NULL);
+}
+
+static void zevpn_withdraw(struct zebra_evpn *zevpn, bool uninstall)
+{
+	zevpn_take_down(zevpn, true, uninstall, true);
+}
+
+/*
+ * The adapter answers which L2 instances end with ifp and how
+ * (zevpn_device_ends()): each is taken down as its answer says, bgpd
+ * told of the VNI's delete and the kernel asked to uninstall or not, and
+ * freed, in the answered order.
+ */
+void zevpn_device_end(struct interface *ifp, vni_t vni, bool freed)
+{
+	struct zevpn_end_item *ends = zevpn_device_ends(ifp, vni, freed), *e;
+
+	darr_foreach_p (ends, e) {
+		zevpn_take_down(e->zevpn, e->answer.vni_delete, e->answer.uninstall,
+				e->answer.uninstall);
+		if (zebra_evpn_vxlan_del(e->zevpn))
+			flog_err(EC_ZEBRA_VNI_DEL_FAILED, "Failed to del EVPN hash %p, IF %s(%u)",
+				 e->zevpn, ifp->name, ifp->ifindex);
+	}
+	darr_free(ends);
 }
 
 static void zevpn_bridge_unbind(struct zebra_evpn *zevpn)
@@ -390,64 +419,27 @@ static int zebra_vxlan_if_del_vni(struct interface *ifp,
 {
 	vni_t vni;
 	struct zebra_if *zif;
-	struct zebra_evpn *zevpn;
 	struct zebra_l3vni *zl3vni;
 
 	zif = ifp->info;
 	assert(zif);
 	vni = vnip->vni;
 
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("Del VNI %u intf %s(%u)", vni, ifp->name, ifp->ifindex);
+
+	/*
+	 * Every L2 instance of the VNI bound to ifp ends, in whichever table
+	 * it sits, also while EVPN is off: one survives a BGP disconnect
+	 * (zebra_evpn_bgp_cfg_clean_up()) or is made by an L3-VNI's removal.
+	 */
+	zevpn_device_end(ifp, vni, false);
+
+	/* another device's removal only changes the count */
 	zl3vni = zl3vni_lookup(vni);
-	if (zl3vni) {
-		/* another device's removal only changes the count */
-		if (zl3vni->binding->vxlan_if != ifp) {
-			if (IS_ZEBRA_DEBUG_VXLAN)
-				zlog_debug("No L3-VNI %u bound to intf %s(%u) at del", vni,
-					   ifp->name, ifp->ifindex);
-			vni_device_rebind(vni, ifp);
-			return 0;
-		}
-
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("Del L3-VNI %u intf %s(%u)", vni, ifp->name,
-				   ifp->ifindex);
-
+	if (zl3vni && zl3vni->binding->vxlan_if == ifp)
 		zl3vni_device_unbind(zl3vni);
-		vni_device_rebind(vni, ifp);
-	} else {
-
-		/* process if-del for l2-vni*/
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("Del L2-VNI %u intf %s(%u)", vni, ifp->name,
-				   ifp->ifindex);
-
-		/*
-		 * L2-VNI hash entries survive a BGP disconnect (see
-		 * zebra_evpn_bgp_cfg_clean_up()) and are created by vrf-vni
-		 * removal, so they must be freed here even when EVPN is
-		 * disabled, or they leak.
-		 */
-		zevpn = zebra_evpn_lookup(vni);
-		/* another device's removal only changes the count */
-		if (!zevpn || zevpn->binding->vxlan_if != ifp) {
-			if (IS_ZEBRA_DEBUG_VXLAN)
-				zlog_debug("No L2-VNI %u bound to intf %s(%u) at del", vni,
-					   ifp->name, ifp->ifindex);
-			vni_device_rebind(vni, ifp);
-			return 0;
-		}
-
-		zevpn_withdraw(zevpn, true);
-
-		/* Delete the hash entry. */
-		if (zebra_evpn_vxlan_del(zevpn)) {
-			flog_err(EC_ZEBRA_VNI_DEL_FAILED,
-				 "Failed to del EVPN hash %p, IF %s(%u) VNI %u",
-				 zevpn, ifp->name, ifp->ifindex, zevpn->vni);
-			return -1;
-		}
-		vni_device_rebind(vni, ifp);
-	}
+	vni_device_rebind(vni, ifp);
 	return 0;
 }
 

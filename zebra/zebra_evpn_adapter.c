@@ -7,6 +7,7 @@
 
 #include <zebra.h>
 
+#include "lib/darr.h"
 #include "lib/jhash.h"
 #include "lib/memory.h"
 
@@ -169,6 +170,63 @@ void zevpn_evpn_vrf_set(struct zebra_vrf *zvrf)
 	assert(!ans.exhausted);
 	if (ans.take)
 		selection_mark = ans.value;
+}
+
+/* ---- a device's end ---- */
+
+static enum zevpn_end_ref end_ref(const struct interface *field, const struct interface *x)
+{
+	if (!field)
+		return ZEVPN_REF_NONE;
+	return field == x ? ZEVPN_REF_X : ZEVPN_REF_OTHER;
+}
+
+static struct zevpn_end_facts end_facts(const struct zevpn_binding *b, enum zevpn_end_event event,
+					const struct interface *x, vni_t vni,
+					const struct hash *selected)
+{
+	struct zevpn_end_facts f = {
+		.event = event,
+		.kind = b->kind,
+		.vxlan = end_ref(b->vxlan_if, x),
+		.bridge = end_ref(b->bridge_if, x),
+		.svi = end_ref(b->svi_if, x),
+		.macvlan = end_ref(b->mac_vlan_if, x),
+	};
+
+	if (b->kind == ZEVPN_INST_L2) {
+		f.vni_match = b->inst.l2->vni == vni;
+		f.selected = b->table == selected;
+	}
+	return f;
+}
+
+struct zevpn_end_item *zevpn_device_ends(const struct interface *ifp, vni_t vni, bool freed)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+	const struct hash *selected = zvrf ? zvrf->evpn_table : NULL;
+	enum zevpn_end_event event = freed ? ZEVPN_END_HOOK : ZEVPN_END_VNI;
+	struct zevpn_end_item *ends = NULL, *last = NULL, *e;
+	struct zevpn_end_item item;
+	struct zevpn_end_facts facts;
+	struct zevpn_binding *b;
+
+	frr_each (zevpn_bindings, &bindings, b) {
+		facts = end_facts(b, event, ifp, vni, selected);
+		item.answer = zevpn_end_rule(&facts);
+		if (item.answer.action != ZEVPN_END_END)
+			continue;
+		assert(b->kind == ZEVPN_INST_L2);
+		item.zevpn = b->inst.l2;
+		if (item.answer.last)
+			darr_push(last, item);
+		else
+			darr_push(ends, item);
+	}
+	darr_foreach_p (last, e)
+		darr_push(ends, *e);
+	darr_free(last);
+	return ends;
 }
 
 /* ---- the facts of the remote MAC writes ---- */

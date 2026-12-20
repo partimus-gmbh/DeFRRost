@@ -141,6 +141,13 @@ struct zevpn_end_answer {
 
 extern struct zevpn_end_answer zevpn_end_rule(const struct zevpn_end_facts *facts);
 
+/* An L2 instance a device's end ends, with the rule's answer */
+struct zebra_evpn;
+struct zevpn_end_item {
+	struct zebra_evpn *zevpn;
+	struct zevpn_end_answer answer;
+};
+
 #ifdef __cplusplus
 }
 #endif

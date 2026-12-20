@@ -59,6 +59,16 @@ extern void zevpn_set_table(const struct zevpn_binding *binding, struct hash *ta
 /* The instance is withdrawn because its VLAN became unmapped */
 extern void zevpn_mark_unmapped(const struct zevpn_binding *binding);
 
+/*
+ * The L2 instances that end with device ifp: those bound to it with VNI
+ * vni, or with any VNI at the interface free hook (freed), in every
+ * table. zevpn_end_rule() decides on the facts of every binding gathered
+ * before the first end. Each with its answer, those answered first before
+ * the one answered last: a darr the caller frees.
+ */
+struct zevpn_end_item;
+extern struct zevpn_end_item *zevpn_device_ends(const struct interface *ifp, vni_t vni, bool freed);
+
 struct zebra_vrf;
 /* The only writer of zrouter.evpn_vrf */
 extern void zevpn_evpn_vrf_set(struct zebra_vrf *zvrf);

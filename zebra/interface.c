@@ -249,6 +249,11 @@ static int if_zebra_delete_hook(struct interface *ifp)
 		 */
 		if (IS_ZEBRA_IF_VXLAN(ifp) && IS_ZEBRA_VXLAN_IF_SVD(zebra_if))
 			zebra_vxlan_if_vni_table_destroy(zebra_if);
+		/*
+		 * The L2 instances still bound to it end, asking the kernel for
+		 * nothing: at shutdown no delete came before.
+		 */
+		zevpn_device_end(ifp, 0, true);
 		zebra_evpn_if_cleanup(zebra_if);
 		zebra_evpn_mac_ifp_del(ifp);
 
@@ -1560,6 +1565,9 @@ static inline void zebra_if_set_ziftype(struct interface *ifp,
 	zif->zif_slave_type = zif_slave_type;
 
 	if (zif->zif_type != zif_type) {
+		/* a VXLAN device's L2 instances end before it is another type */
+		if (zif->zif_type == ZEBRA_IF_VXLAN)
+			zebra_l2_vxlanif_del(ifp);
 		zif->zif_type = zif_type;
 		/* If the if_type has been set to bond initialize ES info
 		 * against it. XXX - note that we don't handle the case where
