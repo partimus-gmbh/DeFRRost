@@ -7,6 +7,7 @@
 
 #include <zebra.h>
 #include "command.h"
+#include "darr.h"
 #include "prefix.h"
 #include "lib/json.h"
 #include "lib/printfrr.h"
@@ -25,6 +26,8 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_evpn_cfg.h"
+#include "bgpd/bgp_evpn_domain.h"
+#include "bgpd/bgp_evpn_domain_status.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_vty.h"
@@ -3396,6 +3399,98 @@ DEFPY(show_bgp_l2vpn_evpn_es_vrf, show_bgp_l2vpn_evpn_es_vrf_cmd,
 	return CMD_SUCCESS;
 }
 
+/*
+ * One declared domain: its declarations from the registry, its state from
+ * the facts at the call. Into json by its name where json is given.
+ */
+static void show_evpn_domain(struct vty *vty, const struct bgp_evpn_domain *dom, json_object *json)
+{
+	const struct bgp *bgp;
+	struct evpn_domain_status st = bgp_model_evpn_domain_status(dom, &bgp);
+	const char *instance = bgp ? (bgp->name ? bgp->name : VRF_DEFAULT_NAME) : NULL;
+	const struct bgp_evpn_domain_link *link;
+	const struct bgp_evpn_domain_bd *bd;
+	json_object *json_dom, *json_list, *json_item;
+
+	if (!json) {
+		vty_out(vty, "Domain %s\n", dom->name);
+		vty_out(vty, "  Underlay vrf: %s, Linux VRF %s (%s)\n", dom->underlay,
+			dom->underlay_vrf, st.vrf_active ? "active" : "not active");
+		if (st.on)
+			vty_out(vty, "  State: on, in the instance of VRF %s\n", instance);
+		else
+			vty_out(vty, "  State: off, %s\n", evpn_domain_reason_str(st.reason));
+		vty_out(vty, "  Bridge domains: %u\n", darr_len(dom->bds));
+		darr_foreach_p (dom->bds, bd)
+			vty_out(vty, "    VNI %u vpls %s tenant %s VRF %s\n", bd->vni, bd->vpls,
+				bd->tenant[0] ? bd->tenant : "(none)", bd->vrf);
+		vty_out(vty, "  IP-VRF links: %u\n", darr_len(dom->links));
+		darr_foreach_p (dom->links, link)
+			vty_out(vty, "    L3VNI %u tenant %s VRF %s\n", link->l3vni, link->tenant,
+				link->vrf);
+		return;
+	}
+	json_dom = json_object_new_object();
+	json_object_string_add(json_dom, "underlayVrf", dom->underlay);
+	json_object_string_add(json_dom, "underlayLinuxVrf", dom->underlay_vrf);
+	json_object_string_add(json_dom, "state", st.on ? "on" : "off");
+	if (!st.on)
+		json_object_string_add(json_dom, "reason", evpn_domain_reason_str(st.reason));
+	if (instance)
+		json_object_string_add(json_dom, "evpnInstance", instance);
+	json_object_boolean_add(json_dom, "vrfActive", st.vrf_active);
+	json_object_int_add(json_dom, "bridgeDomainCount", darr_len(dom->bds));
+	json_object_int_add(json_dom, "linkCount", darr_len(dom->links));
+	json_list = json_object_new_array();
+	darr_foreach_p (dom->bds, bd) {
+		json_item = json_object_new_object();
+		json_object_int_add(json_item, "vni", bd->vni);
+		json_object_string_add(json_item, "vpls", bd->vpls);
+		json_object_string_add(json_item, "tenant", bd->tenant);
+		json_object_string_add(json_item, "vrf", bd->vrf);
+		json_object_array_add(json_list, json_item);
+	}
+	json_object_object_add(json_dom, "bridgeDomains", json_list);
+	json_list = json_object_new_array();
+	darr_foreach_p (dom->links, link) {
+		json_item = json_object_new_object();
+		json_object_int_add(json_item, "l3vni", link->l3vni);
+		json_object_string_add(json_item, "tenant", link->tenant);
+		json_object_string_add(json_item, "vrf", link->vrf);
+		json_object_array_add(json_list, json_item);
+	}
+	json_object_object_add(json_dom, "links", json_list);
+	json_object_object_add(json, dom->name, json_dom);
+}
+
+/*
+ * The declared domains, or the one named: read from the registry and the
+ * facts at the call, so it answers with no BGP instance too. The name comes
+ * after its own keyword, so a domain named json is selected by it.
+ */
+DEFPY(show_bgp_l2vpn_evpn_domain, show_bgp_l2vpn_evpn_domain_cmd,
+      "show bgp l2vpn evpn domain [name NAME$name] [json$uj]",
+      SHOW_STR BGP_STR L2VPN_HELP_STR EVPN_HELP_STR
+      "The declared EVPN domains\n"
+      "One domain, by its name\n"
+      "The domain's name\n" JSON_STR)
+{
+	json_object *json = uj ? json_object_new_object() : NULL;
+	const struct bgp_evpn_domain *dom;
+
+	if (name) {
+		dom = bgp_evpn_domain_find(name);
+		if (dom)
+			show_evpn_domain(vty, dom, json);
+	} else {
+		for (dom = bgp_evpn_domain_first(); dom; dom = bgp_evpn_domain_next(dom))
+			show_evpn_domain(vty, dom, json);
+	}
+	if (json)
+		vty_json(vty, json);
+	return CMD_SUCCESS;
+}
+
 DEFPY(show_bgp_l2vpn_evpn_nh,
       show_bgp_l2vpn_evpn_nh_cmd,
       "show bgp l2vpn evpn next-hops [json$uj]",
@@ -5045,6 +5140,7 @@ void bgp_ethernetvpn_init(void)
 	install_element(VIEW_NODE, &show_ip_bgp_l2vpn_evpn_all_overlay_cmd);
 
 	/* "show bgp l2vpn evpn" commands. */
+	install_element(VIEW_NODE, &show_bgp_l2vpn_evpn_domain_cmd);
 	install_element(VIEW_NODE, &show_bgp_l2vpn_evpn_es_cmd);
 	install_element(VIEW_NODE, &show_bgp_l2vpn_evpn_es_evi_cmd);
 	install_element(VIEW_NODE, &show_bgp_l2vpn_evpn_es_vrf_cmd);

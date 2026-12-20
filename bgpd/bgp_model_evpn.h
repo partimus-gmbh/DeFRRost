@@ -54,6 +54,9 @@
 #include "vxlan.h"
 #include "yang.h"
 
+#include "bgpd/bgp_evpn_domain.h"
+#include "bgpd/bgp_evpn_domain_status.h"
+
 struct bgp;
 
 /*
@@ -250,6 +253,18 @@ extern void bgp_model_evpn_vni_json(vni_t vni, json_object *json);
  * its L3VNI: why it originates nothing, its RD conflict
  */
 extern void bgp_model_evpn_vrf_json(const struct bgp *bgp_vrf, json_object *json);
+
+/*
+ * The state of the declared domain dom, from facts read at the call and
+ * kept nowhere (bgp_evpn_domain_status.h): its transport disabled in the
+ * registry, the model's instance of its underlay's Linux VRF (an automatic
+ * one is none), EVPN on there (that instance holds the EVPN role and the
+ * domain's flag), and whether bgpd knows that VRF as active, which is what
+ * zebra last told bgpd, not a reading of the kernel. *instance is the
+ * instance EVPN runs in for dom while on, else NULL.
+ */
+extern struct evpn_domain_status bgp_model_evpn_domain_status(const struct bgp_evpn_domain *dom,
+							      const struct bgp **instance);
 
 /* The hidden command `test bgp evpn zebra-replay` (ENABLE_NODE). */
 extern void bgp_model_evpn_vty_init(void);

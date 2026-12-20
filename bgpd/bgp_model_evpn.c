@@ -1850,6 +1850,23 @@ static void mevpn_registry_update(const struct lyd_node *new)
 	bgp_evpn_domain_update_end();
 }
 
+struct evpn_domain_status bgp_model_evpn_domain_status(const struct bgp_evpn_domain *dom,
+						       const struct bgp **instance)
+{
+	struct evpn_domain_facts facts = { .transport_disabled = dom->transport_disabled };
+	struct bgp *bgp = mevpn_instance_of_vrf(dom->underlay_vrf);
+	struct vrf *vrf = vrf_lookup_by_name(dom->underlay_vrf);
+	struct evpn_domain_status status;
+
+	facts.underlay_bgp_runs = bgp != NULL;
+	/* the role alone is not EVPN: off, the default instance keeps it without the flag */
+	facts.on_in_bgp = bgp && bgp == bgp_get_evpn() && bgp->evpn_model_domain;
+	facts.vrf_active = vrf && vrf_is_enabled(vrf);
+	status = evpn_domain_status(&facts);
+	*instance = status.on ? bgp : NULL;
+	return status;
+}
+
 /*
  * ip ends: unpublished, its index given back, freed; its tenant instance,
  * where it stays, gets every IP-VRF setting back to none.
