@@ -53,6 +53,9 @@ extern void zevpn_set_bridge(const struct zevpn_binding *binding, struct interfa
 extern void zevpn_set_vid(const struct zevpn_binding *binding, vlanid_t vid);
 extern void zevpn_set_svi(const struct zevpn_binding *binding, struct interface *ifp);
 extern void zevpn_set_macvlan(const struct zevpn_binding *binding, struct interface *ifp);
+/* The EVPN table an L2 instance was put in, which releases it */
+struct hash;
+extern void zevpn_set_table(const struct zevpn_binding *binding, struct hash *table);
 /* The instance is withdrawn because its VLAN became unmapped */
 extern void zevpn_mark_unmapped(const struct zevpn_binding *binding);
 

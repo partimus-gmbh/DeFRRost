@@ -144,6 +144,11 @@ void zevpn_set_macvlan(const struct zevpn_binding *binding, struct interface *if
 	b->mac_vlan_if = ifp;
 }
 
+void zevpn_set_table(const struct zevpn_binding *binding, struct hash *table)
+{
+	writable(binding)->table = table;
+}
+
 void zevpn_mark_unmapped(const struct zevpn_binding *binding)
 {
 	struct zevpn_mark_event unmapped = { .kind = ZEVPN_MARK_UNMAPPED };

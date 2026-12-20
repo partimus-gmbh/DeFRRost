@@ -900,6 +900,7 @@ struct zebra_evpn *zebra_evpn_add(vni_t vni)
 	memset(&tmp_zevpn, 0, sizeof(tmp_zevpn));
 	tmp_zevpn.vni = vni;
 	zevpn = hash_get(zvrf->evpn_table, &tmp_zevpn, zebra_evpn_alloc);
+	zevpn_set_table(zevpn->binding, zvrf->evpn_table);
 	zevpn->flood_ctrl = VXLAN_FLOOD_INHERIT_GLOBAL;
 	/* in model mode flooding and subnets from frr-services */
 	zebra_evpn_model_vni_settings(zevpn);
@@ -924,18 +925,15 @@ struct zebra_evpn *zebra_evpn_add(vni_t vni)
  */
 int zebra_evpn_del(struct zebra_evpn *zevpn)
 {
-	struct zebra_vrf *zvrf;
 	struct zebra_evpn *tmp_zevpn;
 	struct zebra_l3vni *zl3vni;
 
-	zvrf = zebra_vrf_get_evpn();
-
 	/*
 	 * A dying EVPN is no candidate for anything its destruction
-	 * re-evaluates: it leaves the table and stops being ready first, so
-	 * the ES base search below never picks it.
+	 * re-evaluates: it leaves the table that holds it and stops being
+	 * ready first, so the ES base search below never picks it.
 	 */
-	tmp_zevpn = hash_release(zvrf->evpn_table, zevpn);
+	tmp_zevpn = hash_release(zevpn->binding->table, zevpn);
 	UNSET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
 	/* the vrrp sets of its bridge domain can no longer serve */
 	zsvc_irb_devices_schedule();
