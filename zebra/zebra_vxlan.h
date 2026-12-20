@@ -42,13 +42,16 @@ extern bool zebra_evpn_on_vrf(const struct zebra_vrf *zvrf);
 
 /*
  * Why EVPN is off, for a show, read only. The EVPN VRF is checked first:
- * none (no EVPN VRF), live (a VRF in vrfs_by_name or vrfs_by_id holds it:
- * vrf names that VRF) or unlisted (no listed VRF holds it, nothing is read
- * through it). Unless unlisted, on is zebra_evpn_on() and reason, while
- * off, the first of: no domain, mode unset, mode classic, underlay VRF not
- * active, unknown. With unlisted the reason says so and on is not known.
- * model is whether the mode is model mode, as the admission of the VNIs
- * tests it, mode the mode's name.
+ * none (no EVPN VRF), live (a VRF in vrfs_by_name or vrfs_by_id holds the
+ * selection's value now: vrf names that VRF) or unlisted (no listed VRF
+ * holds it, nothing is read through it). The check compares the value
+ * only: live does not say that vrf is the VRF the selection was set to, a
+ * VRF made after that one ended can hold the same address. Unless
+ * unlisted, on is zebra_evpn_on() and reason, while off, the first of: no
+ * domain, mode unset, mode classic, underlay VRF not active, unknown.
+ * With unlisted the reason says so and on is not known. model is whether
+ * the mode is model mode, as the admission of the VNIs tests it, mode the
+ * mode's name.
  */
 enum zebra_evpn_selection {
 	ZEBRA_EVPN_SEL_NONE,

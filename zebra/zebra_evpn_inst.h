@@ -193,6 +193,9 @@ extern void zevpn_commit_plan(const struct zevpn_inst_entry *before, unsigned in
  * (n_actions) from before: each key a make is for takes the next value of
  * *counter, in the order of the actions, every other key its value in
  * before (a key before does not have is always made). *counter only grows.
+ * before and after are two inventories that share no storage. *counter is
+ * not 0 (0 marks an entry not numbered yet) and stays below UINT64_MAX at
+ * every make: the function is not defined once the counter reaches it.
  */
 extern void zevpn_inventory_number(const struct zevpn_inst_entry *before, unsigned int n_before,
 				   struct zevpn_inst_entry *after, unsigned int n_after,

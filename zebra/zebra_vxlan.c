@@ -6449,7 +6449,7 @@ bool zebra_evpn_on_vrf(const struct zebra_vrf *zvrf)
 
 void zebra_evpn_off_reason(struct zebra_evpn_why *why)
 {
-	/* the value, once: only a VRF that holds it says it has not ended */
+	/* the value, once: a listed VRF that holds it now holds no ended data */
 	const struct zebra_vrf *selected = zrouter.evpn_vrf;
 
 	*why = (struct zebra_evpn_why){
