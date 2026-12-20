@@ -19716,6 +19716,7 @@ DEFUN(show_bgp_aggregate, show_bgp_aggregate_cmd,
 /* Allocate routing table structure and install commands. */
 void bgp_route_init(void)
 {
+	bgp_copy_vty_init();
 	install_element(VIEW_NODE, &show_ip_bgp_instance_all_cmd);
 	install_element(VIEW_NODE, &show_ip_bgp_afi_safi_statistics_cmd);
 	install_element(VIEW_NODE, &show_ip_bgp_l2vpn_evpn_statistics_cmd);

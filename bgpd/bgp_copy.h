@@ -175,4 +175,7 @@ extern void bgp_copy_audit_paths(struct bgp_copy_audit *audit, struct bgp_path_i
 				 struct bgp_dest *dest, bgp_copy_found_fn found, void *arg);
 extern void bgp_copy_audit_end(struct bgp_copy_audit *audit);
 
+/* `show bgp copies [detail] [json]`: the audit, the copies it finds with detail. */
+extern void bgp_copy_vty_init(void);
+
 #endif /* _FRR_BGP_COPY_H */

@@ -7,18 +7,25 @@
 
 #include <zebra.h>
 
+#include "command.h"
 #include "hash.h"
+#include "json.h"
 #include "linklist.h"
 #include "memory.h"
 #include "table.h"
+#include "vty.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_memory.h"
+#include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
+#include "bgpd/bgp_vty.h"
+
+#include "bgpd/bgp_copy_clippy.c"
 
 DEFINE_MTYPE(BGPD, BGP_COPY_SOURCE, "BGP copy source");
 
@@ -302,4 +309,208 @@ void bgp_copy_audit(struct bgp_copy_audit *audit, bgp_copy_found_fn found, void 
 		RB_FOREACH (es, bgp_es_rb_head, &bm->mh_info->es_rb_tree)
 			copy_audit_table(&walk, es->route_table);
 	bgp_copy_audit_end(audit);
+}
+
+/* The show. */
+
+static const char *const copy_kind_names[BGP_COPY_KINDS] = {
+	[BGP_COPY_VPN_EXPORT] = "vpnExport",
+	[BGP_COPY_VRF_IMPORT] = "vrfImport",
+	[BGP_COPY_EVPN_IMPORT] = "evpnImport",
+	[BGP_COPY_ES_IMPORT] = "esImport",
+};
+
+static const char *copy_kind_name(uint8_t kind)
+{
+	return copy_kind_valid(kind) ? copy_kind_names[kind] : "none";
+}
+
+/* Where a destination is: its instance and table, the RD of a table of one RD, its prefix. */
+struct copy_place {
+	const char *vrf;
+	const char *table;
+	char rd[RD_ADDRSTRLEN];
+	const struct prefix *prefix;
+};
+
+static void copy_place_of(struct copy_place *place, struct bgp_dest *dest)
+{
+	struct bgp_table *table = bgp_dest_table(dest);
+
+	place->vrf = table->bgp ? table->bgp->name_pretty : "";
+	place->table = get_afi_safi_str(table->afi, table->safi, true);
+	place->rd[0] = '\0';
+	if (bgp_table_rd_child(table))
+		prefix_rd2str(&table->rd, place->rd, sizeof(place->rd),
+			      table->bgp ? table->bgp->asnotation : ASNOTATION_PLAIN);
+	place->prefix = bgp_dest_get_prefix(dest);
+}
+
+static struct json_object *copy_place_json(const struct copy_place *place)
+{
+	struct json_object *json = json_object_new_object();
+
+	json_object_string_add(json, "vrf", place->vrf);
+	json_object_string_add(json, "table", place->table);
+	if (place->rd[0])
+		json_object_string_add(json, "rd", place->rd);
+	json_object_string_addf(json, "prefix", "%pFX", place->prefix);
+	return json;
+}
+
+static void copy_place_vty(struct vty *vty, const struct copy_place *place)
+{
+	vty_out(vty, "%s %s %s%s%pFX", place->vrf, place->table, place->rd,
+		place->rd[0] ? " " : "", place->prefix);
+}
+
+struct copy_show {
+	struct vty *vty;
+	struct json_object *copies;
+};
+
+/*
+ * One line of the detail for a copy B found: where it is and its kind, and
+ * where its source is, read through the record while the source's
+ * destination is set, or that its source was freed while it held it.
+ */
+static void copy_show_found(const struct bgp_path_info *copy, struct bgp_dest *dest,
+			    const struct bgp_copy_link *link, void *arg)
+{
+	struct copy_show *show = arg;
+	const struct bgp_path_info *source = link ? link->record->source : NULL;
+	struct copy_place here, there;
+	struct json_object *json;
+
+	copy_place_of(&here, dest);
+	if (source && source->net)
+		copy_place_of(&there, source->net);
+	if (show->copies) {
+		json = json_object_new_object();
+		json_object_object_add(json, "copy", copy_place_json(&here));
+		if (!link) {
+			json_object_boolean_true_add(json, "sourceFreedWhileHeld");
+		} else {
+			json_object_string_add(json, "kind", copy_kind_name(link->kind));
+			if (source->net)
+				json_object_object_add(json, "source", copy_place_json(&there));
+			if (source->peer)
+				json_object_string_add(json, "sourcePeer", source->peer->host);
+		}
+		json_object_array_add(show->copies, json);
+		return;
+	}
+	vty_out(show->vty, "  ");
+	copy_place_vty(show->vty, &here);
+	if (!link) {
+		vty_out(show->vty, ": source freed while held\n");
+		return;
+	}
+	vty_out(show->vty, ", %s of ", copy_kind_name(link->kind));
+	if (source->net)
+		copy_place_vty(show->vty, &there);
+	else
+		vty_out(show->vty, "a source in no destination");
+	if (source->peer)
+		vty_out(show->vty, " from %s", source->peer->host);
+	vty_out(show->vty, "\n");
+}
+
+struct copy_number {
+	const char *name;
+	uint32_t value;
+};
+
+/* name, value pairs of one part of the result, ended by a NULL name */
+static void copy_show_part(struct vty *vty, struct json_object *json, const char *part,
+			   const struct copy_number *numbers)
+{
+	struct json_object *obj = json ? json_object_new_object() : NULL;
+	const struct copy_number *n;
+
+	if (!json)
+		vty_out(vty, "%s:\n", part);
+	for (n = numbers; n->name; n++) {
+		if (obj)
+			json_object_int_add(obj, n->name, n->value);
+		else
+			vty_out(vty, "  %-24s %u\n", n->name, n->value);
+	}
+	if (obj)
+		json_object_object_add(json, part, obj);
+}
+
+/* The errors, the events and the counts of an audit (struct bgp_copy_audit). */
+static void copy_show_result(struct vty *vty, struct json_object *json,
+			     const struct bgp_copy_audit *audit)
+{
+	const struct copy_number errors[] = {
+		{ "sourceNotNamingRecord", audit->source_not_naming },
+		{ "linkOnAnotherRecord", audit->link_record },
+		{ "linkNotOfItsCopy", audit->link_not_its_copy },
+		{ "linkParentNotSource", audit->link_parent },
+		{ "linkWithoutKind", audit->link_kind },
+		{ "recordCount", audit->record_count },
+		{ "processNumbers", audit->numbers },
+		{ "copyLinkOfAnotherPath", audit->copy_link_copy },
+		{ "copyLinkNotWalked", audit->copy_unwalked },
+		{ "copySourceNotParent", audit->copy_source },
+		{ "orphans", audit->orphans },
+		{},
+	};
+	const struct copy_number events[] = {
+		{ "relinks", audit->relinks },
+		{ "sourcesFreedWhileHeld", audit->sources_freed },
+		{ "linksOfSourcesFreed", audit->sources_freed_links },
+		{},
+	};
+	const struct copy_number counts[] = {
+		{ "records", audit->records },
+		{ "links", audit->links },
+		{ "linksVpnExport", audit->links_of_kind[BGP_COPY_VPN_EXPORT] },
+		{ "linksVrfImport", audit->links_of_kind[BGP_COPY_VRF_IMPORT] },
+		{ "linksEvpnImport", audit->links_of_kind[BGP_COPY_EVPN_IMPORT] },
+		{ "linksEsImport", audit->links_of_kind[BGP_COPY_ES_IMPORT] },
+		{ "linksNotFound", audit->links_not_found },
+		{ "sourcesRemoved", audit->sources_removed },
+		{ "secondCopies", audit->second_copies },
+		{},
+	};
+
+
+	copy_show_part(vty, json, "errors", errors);
+	copy_show_part(vty, json, "events", events);
+	copy_show_part(vty, json, "counts", counts);
+}
+
+DEFPY (show_bgp_copies,
+       show_bgp_copies_cmd,
+       "show bgp copies [detail$detail] [json$uj]",
+       SHOW_STR
+       BGP_STR
+       "The record of the copies of each source path and its audit\n"
+       "One line per copy found in a table\n"
+       JSON_STR)
+{
+	struct bgp_copy_audit a;
+	struct copy_show show = { .vty = vty };
+	struct json_object *json = uj ? json_object_new_object() : NULL;
+
+	if (detail && json)
+		show.copies = json_object_new_array();
+	else if (detail)
+		vty_out(vty, "Copies found in the tables:\n");
+	bgp_copy_audit(&a, detail ? copy_show_found : NULL, &show);
+
+	copy_show_result(vty, json, &a);
+	if (!json)
+		return CMD_SUCCESS;
+	if (show.copies)
+		json_object_object_add(json, "copies", show.copies);
+	return vty_json(vty, json);
+}
+
+void bgp_copy_vty_init(void)
+{
+	install_element(VIEW_NODE, &show_bgp_copies_cmd);
 }
