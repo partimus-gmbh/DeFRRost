@@ -970,6 +970,113 @@ static void underlay_cases(void)
 }
 
 /*
+ * The inventory of the declared EVPN instances.
+ */
+
+/* A tree of json parsed without validation, for what only a defect gives. */
+static struct lyd_node *parsed_unvalidated(const char *json)
+{
+	struct lyd_node *dnode = NULL;
+
+	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_ONLY | LYD_PARSE_STRICT, 0,
+			       &dnode)) {
+		lyd_free_all(dnode);
+		return NULL;
+	}
+	return dnode;
+}
+
+/* The inventory as text: "L2 dc/bd100 100 RED vrf-red; L3 ...", "-" for no tenant. */
+static void inventory_text(const struct zevpn_inst_entry *inv, char *buf, size_t size)
+{
+	const struct zevpn_inst_entry *e;
+	size_t len;
+
+	buf[0] = '\0';
+	darr_foreach_p (inv, e) {
+		len = strlen(buf);
+		snprintfrr(buf + len, size - len, "%s%s %s/%s %u %s %s", len ? "; " : "",
+			   e->key.kind == ZEVPN_INST_L2 ? "L2" : "L3", e->key.domain, e->key.entry,
+			   e->vni, e->tenant[0] ? e->tenant : "-", e->linux_vrf);
+	}
+}
+
+/* The inventory of the tree (validated, or not) against want. */
+static void inventory_of(const char *name, struct lyd_node *tree, const char *want)
+{
+	struct zevpn_inst_entry *inv = tree ? zsvc_inventory_build(tree) : NULL;
+	const struct zevpn_inst_entry *e;
+	char got[1024] = "unparsed";
+	bool ok;
+
+	if (tree)
+		inventory_text(inv, got, sizeof(got));
+	ok = tree && !strcmp(got, want);
+	darr_foreach_p (inv, e)
+		ok = ok && !e->incarnation;
+	if (!ok)
+		printf("got '%s' where '%s' was due\n", got, want);
+	check(name, ok);
+	darr_free(inv);
+	lyd_free_all(tree);
+}
+
+#define TENANT_RED "{\"name\":\"RED\",\"type\":\"tenant\"}"
+#define VPLS_BD100(vrf)                                                                           \
+	"\"vpls\":[{\"name\":\"bd100\"," vrf                                                      \
+	"\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]"
+/* the vpls RED of the tenant RED, VNI 100 */
+#define VPLS_RED                                                                                  \
+	"\"vpls\":[{\"name\":\"RED\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]"
+/* the vpls bd100 in the domain dc without its VNI */
+#define VPLS_NO_VNI "\"vpls\":[{\"name\":\"bd100\",\"domain\":[{\"name\":\"dc\"}]}]"
+#define RED_L3(linux, l3)                                                                         \
+	"{\"name\":\"RED\",\"type\":\"tenant\"," linux                                            \
+	"\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"dc\"" l3 "}]}}"
+
+static void inventory_cases(void)
+{
+	struct zevpn_inst_entry *inv = zsvc_inventory_build(NULL);
+
+	check("inventory: no tree, no instance", !darr_len(inv));
+	darr_free(inv);
+	inventory_of("inventory: no domain, no instance",
+		     parsed(TREE(VRF_DFLT_ENTRY "," TENANT_RED, "")), "");
+	inventory_of("inventory: a vpls without a tenant, in the default VRF",
+		     parsed(TREE(VRF_DFLT_ENTRY, DOM_ONLY "," VPLS_BD100(""))),
+		     "L2 dc/bd100 100 - default");
+	inventory_of("inventory: a vpls of the vrf entry default, the underlay, is not one without a tenant",
+		     parsed(TREE(VRF_DFLT_ENTRY, DOM_ONLY "," VPLS_BD100("\"vrf\":\"default\","))),
+		     "L2 dc/bd100 100 default default");
+	inventory_of("inventory: a vpls of the tenant RED",
+		     parsed(TREE(VRF_DFLT_ENTRY "," TENANT_RED,
+				 DOM_ONLY "," VPLS_BD100("\"vrf\":\"RED\","))),
+		     "L2 dc/bd100 100 RED RED");
+	inventory_of("inventory: the L3VNI of the vrf entry RED",
+		     parsed(TREE(VRF_DFLT_ENTRY "," RED_L3("", ",\"evpn\":{\"l3vni\":4001}"),
+				 DOM_ONLY)),
+		     "L3 dc/RED 4001 - RED");
+	inventory_of("inventory: an l3vpn domain entry without l3vni has no instance",
+		     parsed(TREE(VRF_DFLT_ENTRY "," RED_L3("", ""), DOM_ONLY)), "");
+	inventory_of("inventory: a vpls and a vrf entry of one name are two keys",
+		     parsed(TREE(VRF_DFLT_ENTRY "," RED_L3("", ",\"evpn\":{\"l3vni\":4001}"),
+				 DOM_ONLY "," VPLS_RED)),
+		     "L2 dc/RED 100 RED RED; L3 dc/RED 4001 - RED");
+	inventory_of("inventory: RED's Linux VRF set to BLUE, the vpls and the vrf entry follow",
+		     parsed(TREE(VRF_DFLT_ENTRY "," RED_L3("\"linux-vrf\":\"BLUE\",",
+							   ",\"evpn\":{\"l3vni\":4001}"),
+				 DOM_ONLY "," VPLS_BD100("\"vrf\":\"RED\","))),
+		     "L2 dc/bd100 100 RED BLUE; L3 dc/RED 4001 - BLUE");
+	/* refused by validation, so only a defect gives them */
+	inventory_of("inventory: unvalidated, a vpls whose tenant has no vrf entry is skipped",
+		     parsed_unvalidated(
+			     TREE(VRF_DFLT_ENTRY, DOM_ONLY "," VPLS_BD100("\"vrf\":\"RED\","))),
+		     "");
+	inventory_of("inventory: unvalidated, a vpls domain entry without its VNI is skipped",
+		     parsed_unvalidated(TREE(VRF_DFLT_ENTRY, DOM_ONLY "," VPLS_NO_VNI)), "");
+}
+
+/*
  * zebra loads a bridge domain's IRB when the tree has the irb node (the
  * vpls finish): a tree with the defaults libyang adds has it only where
  * it is configured.
@@ -1007,6 +1114,7 @@ int main(int argc, char **argv)
 	row_and_order_cases();
 	l3vni_cases();
 	underlay_cases();
+	inventory_cases();
 	irb_presence_cases();
 
 	printf("end.\n");
