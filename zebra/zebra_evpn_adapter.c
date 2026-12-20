@@ -229,6 +229,60 @@ struct zevpn_end_item *zevpn_device_ends(const struct interface *ifp, vni_t vni,
 	return ends;
 }
 
+/* A field cleared by the free walk: its mark through zevpn_mark_step() */
+static void field_clear(struct zevpn_binding *b, enum zevpn_mark_field field)
+{
+	switch (field) {
+	case ZEVPN_FIELD_VXLAN:
+		field_written(b, field, b->vxlan_if != NULL);
+		b->vxlan_if = NULL;
+		break;
+	case ZEVPN_FIELD_BRIDGE:
+		field_written(b, field, b->bridge_if != NULL);
+		b->bridge_if = NULL;
+		break;
+	case ZEVPN_FIELD_VLAN:
+		field_written(b, field, b->vid != 0);
+		b->vid = 0;
+		break;
+	case ZEVPN_FIELD_SVI:
+		field_written(b, field, b->svi_if != NULL);
+		b->svi_if = NULL;
+		break;
+	case ZEVPN_FIELD_MACVLAN:
+		field_written(b, field, b->mac_vlan_if != NULL);
+		b->mac_vlan_if = NULL;
+		break;
+	}
+}
+
+void zevpn_free_walk(const struct interface *ifp)
+{
+	struct zevpn_end_answer answer;
+	struct zevpn_end_facts facts;
+	struct zevpn_binding *b;
+
+	frr_each (zevpn_bindings, &bindings, b) {
+		facts = end_facts(b, ZEVPN_END_FREE_WALK, ifp, 0, NULL);
+		answer = zevpn_end_rule(&facts);
+		assert(answer.action != ZEVPN_END_VIOLATION);
+		if (answer.action != ZEVPN_END_CLEAR)
+			continue;
+		if (answer.clear_vxlan)
+			field_clear(b, ZEVPN_FIELD_VXLAN);
+		if (answer.clear_svi && b->kind == ZEVPN_INST_L2)
+			zebra_evpn_svi_bind(b->inst.l2, NULL);
+		else if (answer.clear_svi)
+			field_clear(b, ZEVPN_FIELD_SVI);
+		if (answer.clear_macvlan)
+			field_clear(b, ZEVPN_FIELD_MACVLAN);
+		if (answer.clear_bridge) {
+			field_clear(b, ZEVPN_FIELD_BRIDGE);
+			field_clear(b, ZEVPN_FIELD_VLAN);
+		}
+	}
+}
+
 /* ---- the facts of the remote MAC writes ---- */
 
 struct zevpn_facts zevpn_dev_facts(struct interface *ifp, vni_t vni)

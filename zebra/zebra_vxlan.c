@@ -5877,47 +5877,10 @@ void zebra_vxlan_macvlan_vrf_changed(struct interface *ifp)
 		zebra_vxlan_macvlan_up(ifp);
 }
 
-static void zl3vni_ifp_ref_cleanup_cb(struct hash_bucket *bucket, void *arg)
-{
-	struct zebra_l3vni *zl3vni = bucket->data;
-	const struct interface *ifp = arg;
-
-	if (zl3vni->binding->vxlan_if == ifp)
-		zevpn_set_vxlan(zl3vni->binding, NULL);
-	if (zl3vni->binding->svi_if == ifp)
-		zevpn_set_svi(zl3vni->binding, NULL);
-	if (zl3vni->binding->mac_vlan_if == ifp)
-		zevpn_set_macvlan(zl3vni->binding, NULL);
-	if (zl3vni->binding->bridge_if == ifp) {
-		zevpn_set_bridge(zl3vni->binding, NULL);
-		zevpn_set_vid(zl3vni->binding, 0);
-	}
-}
-
-static void zevpn_ifp_ref_cleanup_cb(struct hash_bucket *bucket, void *arg)
-{
-	struct zebra_evpn *zevpn = bucket->data;
-	const struct interface *ifp = arg;
-
-	if (zevpn->binding->vxlan_if == ifp)
-		zevpn_set_vxlan(zevpn->binding, NULL);
-	if (zevpn->binding->svi_if == ifp)
-		zebra_evpn_svi_bind(zevpn, NULL);
-	if (zevpn->binding->bridge_if == ifp) {
-		zevpn_set_bridge(zevpn->binding, NULL);
-		zevpn_set_vid(zevpn->binding, 0);
-	}
-}
-
+/* An interface is freed: no binding of any table names it after this */
 void zebra_vxlan_if_ref_cleanup(struct interface *ifp)
 {
-	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
-
-	if (zvrf && zvrf->evpn_table)
-		hash_iterate(zvrf->evpn_table, zevpn_ifp_ref_cleanup_cb, ifp);
-
-	if (zrouter.l3vni_table)
-		hash_iterate(zrouter.l3vni_table, zl3vni_ifp_ref_cleanup_cb, ifp);
+	zevpn_free_walk(ifp);
 }
 
 /*

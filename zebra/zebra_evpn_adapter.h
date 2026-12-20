@@ -69,6 +69,15 @@ extern void zevpn_mark_unmapped(const struct zevpn_binding *binding);
 struct zevpn_end_item;
 extern struct zevpn_end_item *zevpn_device_ends(const struct interface *ifp, vni_t vni, bool freed);
 
+/*
+ * The free walk of interface ifp, after its zebra_if is released: each
+ * binding's fields that name it are cleared, as zevpn_end_rule() answers,
+ * a bridge with its VLAN, an L2 instance's SVI unbound with its effects.
+ * An L2 binding that names it as VXLAN device, or has none, is a
+ * violation: its instance ended with its device before.
+ */
+extern void zevpn_free_walk(const struct interface *ifp);
+
 struct zebra_vrf;
 /* The only writer of zrouter.evpn_vrf */
 extern void zevpn_evpn_vrf_set(struct zebra_vrf *zvrf);
