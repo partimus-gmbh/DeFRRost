@@ -24,7 +24,8 @@ ldconfig
 rm -rf /tmp/libyang
 
 # pytest, pytest-xdist, scapy, xmltodict at the versions of the docker
-# image, every file checked against its hash
+# image, and pytest-asyncio, which pytest.ini configures (asyncio_mode)
+# and munet's test fixtures import. Every file checked against its hash.
 python3 -m pip install --break-system-packages --no-cache-dir \
 	--require-hashes --no-deps --ignore-installed \
 	-r "$B/requirements-topotests.txt"
