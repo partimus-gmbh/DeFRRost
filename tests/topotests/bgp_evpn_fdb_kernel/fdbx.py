@@ -25,6 +25,12 @@ errno. Three request shapes:
 - br: the bridge row only (NTF_MASTER without NTF_SELF on the VXLAN port).
 - dev: the VXLAN device row only (NTF_SELF without NTF_MASTER).
 
+NDA_MASTER names the bridge unless a step names another interface, an
+index, or none. A dev request with VLAN 0 and NDA_MASTER naming vxlan0 is
+the bridge-less request: DPLANE_MAC_REMOTE | DPLANE_MAC_SELF_ONLY with the
+VXLAN device passed as the bridge, which carries no NDA_VLAN and names the
+device in NDA_MASTER.
+
 The bridge read is netlink_request_specific_mac() as zebra sends it for a
 bridge key (NDA_LLADDR, NDA_VLAN, NDA_MASTER). The device read is the
 NTF_SELF read with NDA_VNI on the VXLAN device that zebra builds for the
@@ -229,7 +235,7 @@ class Harness:
 
     # -- requests -----------------------------------------------------------
 
-    def msg(self, op, mac=M, sticky=False, dst=None, vid=VLAN, vni=VNI):
+    def msg(self, op, mac=M, sticky=False, dst=None, vid=VLAN, vni=VNI, master="br0"):
         """(type, nlflags, body) of zebra's message for op."""
         br, vx = ifindex("br0"), ifindex("vxlan0")
         kind, _, what = op.partition("_")
@@ -259,7 +265,9 @@ class Harness:
             body += attr(NDA_VLAN, struct.pack("H", vid))
         if vni:
             body += attr(NDA_SRC_VNI, struct.pack("I", vni))
-        body += attr(NDA_MASTER, struct.pack("I", br))
+        if master is not None:
+            idx = master if isinstance(master, int) else ifindex(master)
+            body += attr(NDA_MASTER, struct.pack("I", idx))
         if what == "add":
             return (
                 RTM_NEWNEIGH,
@@ -274,8 +282,10 @@ class Harness:
                 return errof(fl, body)
         return None, "no ack"
 
-    def write(self, op, sticky=False, dst=None, vid=VLAN, vni=VNI):
-        typ, fl, body = self.msg(op, sticky=sticky, dst=dst, vid=vid, vni=vni)
+    def write(self, op, sticky=False, dst=None, vid=VLAN, vni=VNI, master="br0"):
+        typ, fl, body = self.msg(
+            op, sticky=sticky, dst=dst, vid=vid, vni=vni, master=master
+        )
         err, msg = self.ack(self.req.send(typ, fl, body))
         return {"errno": err, "extack": msg, "ntf": self.barrier()}
 
@@ -388,11 +398,13 @@ def step(h, verb, args):
     elif verb in ("rem_add", "br_add", "dev_add"):
         sticky, dst = args[0], args[1]
         vid = args[2] if len(args) > 2 else VLAN
-        out = h.write(verb, sticky=sticky, dst=dst, vid=vid)
+        master = args[3] if len(args) > 3 else "br0"
+        out = h.write(verb, sticky=sticky, dst=dst, vid=vid, master=master)
     elif verb in ("rem_del", "br_del", "dev_del"):
         dst = args[0] if args else None
         vid = args[1] if len(args) > 1 else VLAN
-        out = h.write(verb, dst=dst, vid=vid)
+        master = args[2] if len(args) > 2 else "br0"
+        out = h.write(verb, dst=dst, vid=vid, master=master)
     elif verb == "bread":
         out = {"answer": h.bread(*args)}
         out["ntf"] = h.barrier()
