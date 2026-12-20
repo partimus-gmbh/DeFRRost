@@ -1048,13 +1048,26 @@ void zlog_aux_init(const char *prefix, int prio_min)
 int zlog_tmpdir_open(const char *base, const char *name, uid_t uid, gid_t gid)
 {
 	char path[MAXPATHLEN];
-	int fd;
+	int basefd, fd;
 
 	if (mkdir(base, 0700) != 0 && errno != EEXIST) {
 		zlog_err("failed to mkdir \"%s\": %s", base, strerror(errno));
 		return -1;
 	}
-	chown(base, uid, gid);
+
+	/* base is in a world-writable directory and this runs before
+	 * privileges are dropped, so whatever sits at that path may have been
+	 * put there by an unprivileged user.  Take the ownership change
+	 * through a descriptor that cannot be a symlink rather than through
+	 * the path.
+	 */
+	basefd = open(base, O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC);
+	if (basefd < 0) {
+		zlog_err("failed to open \"%s\": %s", base, strerror(errno));
+		return -1;
+	}
+	fchown(basefd, uid, gid);
+	close(basefd);
 
 	snprintfrr(path, sizeof(path), "%s/%s", base, name);
 	if (mkdir(path, 0700) != 0) {
@@ -1063,9 +1076,9 @@ int zlog_tmpdir_open(const char *base, const char *name, uid_t uid, gid_t gid)
 	}
 
 #ifdef O_PATH
-	fd = open(path, O_PATH | O_RDONLY | O_CLOEXEC);
+	fd = open(path, O_PATH | O_NOFOLLOW | O_RDONLY | O_CLOEXEC);
 #else
-	fd = open(path, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+	fd = open(path, O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC);
 #endif
 	if (fd < 0) {
 		zlog_err("failed to open \"%s\": %s", path, strerror(errno));
@@ -1075,7 +1088,10 @@ int zlog_tmpdir_open(const char *base, const char *name, uid_t uid, gid_t gid)
 #ifdef AT_EMPTY_PATH
 	fchownat(fd, "", uid, gid, AT_EMPTY_PATH);
 #else
-	chown(path, uid, gid);
+	/* no AT_EMPTY_PATH means no O_PATH either, so this is a regular
+	 * descriptor that fchown() accepts
+	 */
+	fchown(fd, uid, gid);
 #endif
 	return fd;
 }
