@@ -209,7 +209,8 @@ extern void bgp_model_evpn_zebra_connected(void);
  *   objects the final tree no longer declares are unpublished and freed,
  *   and EVPN goes off where the domain or the default instance goes;
  * - apply, in pass I after the instances and interfaces, before the
- *   neighbors: EVPN on, the domain's settings, the RD index claims (all
+ *   neighbors: the registry of the declared domains (bgp_evpn_domain.h),
+ *   whether EVPN runs or not, then EVPN on, the domain's settings, the RD index claims (all
  *   releases before any claim), the objects' settings through
  *   bgp_evpn_vni_policy_apply();
  * - requests, after the release of the apply's hold: the replays the
@@ -253,7 +254,7 @@ extern void bgp_model_evpn_vrf_json(const struct bgp *bgp_vrf, json_object *json
 /* The hidden command `test bgp evpn zebra-replay` (ENABLE_NODE). */
 extern void bgp_model_evpn_vty_init(void);
 
-/* the objects freed at the end of bgpd */
+/* the objects and the registry of the domains freed at the end of bgpd */
 extern void bgp_model_evpn_terminate(void);
 
 #endif /* _FRR_BGP_MODEL_EVPN_H */

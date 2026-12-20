@@ -35,6 +35,7 @@
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_domain.h"
 #include "bgpd/bgp_evpn_cfg.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
@@ -1805,6 +1806,51 @@ static const struct mevpn_ipdecl *mevpn_ipdecl_find(struct mevpn_ipdecl *decls, 
 }
 
 /*
+ * The registry of the domains (bgp_evpn_domain.h) from new: every domain it
+ * declares, with the bridge domains and IP-VRF links that name it, as the
+ * apply reads them (mevpn_decls(), mevpn_ipdecls()), whether EVPN runs for
+ * it or not. A domain new does not declare is freed.
+ */
+static void mevpn_registry_update(const struct lyd_node *new)
+{
+	const struct lyd_node *services = new ? yang_dnode_get(new, BGP_MODEL_SERVICES) : NULL;
+	struct mevpn_decl *decls = mevpn_decls(new), *d;
+	struct mevpn_ipdecl *ipdecls = mevpn_ipdecls(new), *ipd;
+	const struct lyd_node *child, *vrf;
+	struct bgp_evpn_domain *dom;
+	const char *underlay;
+
+	bgp_evpn_domain_update_begin();
+	if (services)
+		LY_LIST_FOR (lyd_child(services), child) {
+			if (!mevpn_named(child, "domain"))
+				continue;
+			underlay = yang_dnode_exists(child, "underlay-vrf")
+					   ? yang_dnode_get_string(child, "underlay-vrf")
+					   : VRF_DEFAULT_NAME;
+			vrf = bgp_model_vrf_named(new, underlay);
+			bgp_evpn_domain_declare(yang_dnode_get_string(child, "name"), underlay,
+						vrf ? bgp_model_tenant_vrf(vrf) : VRF_DEFAULT_NAME,
+						bgp_model_value_is(child,
+								   "transport/vxlan/admin-state",
+								   "disable"));
+		}
+	darr_foreach_p (decls, d) {
+		dom = bgp_evpn_domain_find(yang_dnode_get_string(d->entry, "name"));
+		if (dom)
+			bgp_evpn_domain_add_bd(dom, d->vni, d->vpls, d->tenant, d->vrf);
+	}
+	darr_foreach_p (ipdecls, ipd) {
+		dom = bgp_evpn_domain_find(yang_dnode_get_string(ipd->entry, "name"));
+		if (dom)
+			bgp_evpn_domain_add_link(dom, ipd->l3vni, ipd->tenant, ipd->vrf);
+	}
+	darr_free(decls);
+	darr_free(ipdecls);
+	bgp_evpn_domain_update_end();
+}
+
+/*
  * ip ends: unpublished, its index given back, freed; its tenant instance,
  * where it stays, gets every IP-VRF setting back to none.
  */
@@ -2014,6 +2060,8 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 	strlcpy(mevpn.underlay_vrf, mevpn_tree_underlay_vrf(new), sizeof(mevpn.underlay_vrf));
 	base = mevpn_instance_of_vrf(mevpn.underlay_vrf);
 	mevpn_init();
+	/* the declarations, whether EVPN runs or not */
+	mevpn_registry_update(new);
 	if (!base || !mevpn_tree_on(new)) {
 		mevpn.on = false;
 		/*
@@ -2190,6 +2238,7 @@ void bgp_model_evpn_terminate(void)
 	struct mevpn_ipvrf *ip;
 	struct mevpn_bd *bd;
 
+	bgp_evpn_domain_terminate();
 	if (!mevpn.inited)
 		return;
 	event_cancel(&mevpn.t_retry);
