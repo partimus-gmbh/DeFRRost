@@ -1818,16 +1818,18 @@ static const struct mevpn_ipdecl *mevpn_ipdecl_find(struct mevpn_ipdecl *decls, 
 
 /*
  * The registry of the domains (bgp_evpn_domain.h) from new: every domain it
- * declares, with the bridge domains and IP-VRF links that name it, as the
- * apply reads them (mevpn_decls(), mevpn_ipdecls()), whether EVPN runs for
- * it or not. A domain new does not declare is freed.
+ * declares, with the bridge domains (decls, mevpn_decls() of new) and
+ * IP-VRF links (ipdecls, mevpn_ipdecls() of new) that name it, whether EVPN
+ * runs for it or not. A domain new does not declare is freed. decls and
+ * ipdecls stay the caller's.
  */
-static void mevpn_registry_update(const struct lyd_node *new)
+static void mevpn_registry_update(const struct lyd_node *new, struct mevpn_decl *decls,
+				  struct mevpn_ipdecl *ipdecls)
 {
 	const struct lyd_node *services = new ? yang_dnode_get(new, BGP_MODEL_SERVICES) : NULL;
-	struct mevpn_decl *decls = mevpn_decls(new), *d;
-	struct mevpn_ipdecl *ipdecls = mevpn_ipdecls(new), *ipd;
 	const struct lyd_node *child, *vrf;
+	struct mevpn_ipdecl *ipd;
+	struct mevpn_decl *d;
 	struct bgp_evpn_domain *dom;
 	const char *underlay;
 
@@ -1856,8 +1858,6 @@ static void mevpn_registry_update(const struct lyd_node *new)
 		if (dom)
 			bgp_evpn_domain_add_link(dom, ipd->l3vni, ipd->tenant, ipd->vrf);
 	}
-	darr_free(decls);
-	darr_free(ipdecls);
 	bgp_evpn_domain_update_end();
 }
 
@@ -2088,9 +2088,16 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 	strlcpy(mevpn.underlay_vrf, mevpn_tree_underlay_vrf(new), sizeof(mevpn.underlay_vrf));
 	base = mevpn_instance_of_vrf(mevpn.underlay_vrf);
 	mevpn_init();
-	/* the declarations, whether EVPN runs or not */
-	mevpn_registry_update(new);
+	/*
+	 * The declarations, read once: the registry holds them whether EVPN
+	 * runs or not, the apply below makes and sets their objects.
+	 */
+	decls = mevpn_decls(new);
+	ipdecls = mevpn_ipdecls(new);
+	mevpn_registry_update(new, decls, ipdecls);
 	if (!base || !mevpn_tree_on(new)) {
+		darr_free(decls);
+		darr_free(ipdecls);
 		mevpn.on = false;
 		/*
 		 * EVPN off: the role goes where bgpd keeps it without EVPN, to
@@ -2110,7 +2117,6 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 	mevpn.on = true;
 	mevpn_domain_apply(base, domain);
 
-	decls = mevpn_decls(new);
 	darr_foreach_p (decls, d) {
 		bd = mevpn_find(d->vni);
 		made = !bd;
@@ -2135,7 +2141,6 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 	 * new one asks zebra for its L3VNI add, which came before it and was
 	 * dropped.
 	 */
-	ipdecls = mevpn_ipdecls(new);
 	darr_foreach_p (ipdecls, ipd) {
 		ip = mevpn_ipvrf_find(ipd->vrf);
 		if (!ip) {
