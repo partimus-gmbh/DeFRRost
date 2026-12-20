@@ -16,6 +16,9 @@
  * - each held value changed: the underlay, the VNI of a bridge domain on
  *   the same vpls, a bridge domain's tenant and its Linux VRF, a link's
  *   L3VNI;
+ * - one apply walks the tree once for its bridge domains and once for its
+ *   IP-VRFs, with EVPN on, with its transport disabled and with its
+ *   underlay without BGP;
  * - terminate: no domain left (and nothing leaked, under ASAN).
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -164,6 +167,40 @@ static void commit(const struct tree *t)
 	lyd_free_all(dnode);
 }
 
+/*
+ * One commit of t as commit() runs it, whose apply pass alone walks the
+ * tree bds times for its bridge domains and ipvrfs times for its IP-VRFs.
+ */
+static void commit_walks(const struct tree *t, size_t *bds, size_t *ipvrfs)
+{
+	struct lyd_node *dnode = tree_node(t);
+	size_t bds_before, ipvrfs_before;
+
+	*bds = *ipvrfs = 0;
+	if (!dnode)
+		return;
+	bgp_model_evpn_reserve(dnode);
+	bgp_model_evpn_release(dnode);
+	bgp_model_evpn_decl_walks(&bds_before, &ipvrfs_before);
+	bgp_model_evpn_apply(dnode);
+	bgp_model_evpn_decl_walks(bds, ipvrfs);
+	*bds -= bds_before;
+	*ipvrfs -= ipvrfs_before;
+	bgp_model_evpn_requests();
+	lyd_free_all(dnode);
+}
+
+/* The apply of t walks the tree once for each kind of declaration. */
+static bool walks_once(const struct tree *t)
+{
+	size_t bds, ipvrfs;
+
+	commit_walks(t, &bds, &ipvrfs);
+	if (bds != 1 || ipvrfs != 1)
+		printf("  walks for the bridge domains %zu, for the IP-VRFs %zu\n", bds, ipvrfs);
+	return bds == 1 && ipvrfs == 1;
+}
+
 /* The values the registry holds for name, as one line ("none" without the domain). */
 static const char *values(const char *name)
 {
@@ -285,6 +322,20 @@ static void cases(void)
 	t.domain = NULL;
 	commit(&t);
 	check("undeclared: no domain", count() == 0 && holds("dc2", "none"));
+
+	t = on;
+	t.tenant = true;
+	t.linux_vrf = "vrf-t1";
+	t.l3vni = 1000;
+	check("EVPN on: the apply walks the tree once for each kind of declaration",
+	      walks_once(&t) && bgp_evpn_enabled(base) && holds("dc", dc_l3vni_1000));
+	t.admin = "disable";
+	check("its transport disabled: the apply walks the tree once for each kind",
+	      walks_once(&t) && !bgp_evpn_enabled(base));
+	t.admin = NULL;
+	t.underlay = "UL";
+	check("its underlay without BGP: the apply walks the tree once for each kind",
+	      walks_once(&t) && !bgp_evpn_enabled(base));
 
 	commit(&on);
 	bgp_model_evpn_terminate();

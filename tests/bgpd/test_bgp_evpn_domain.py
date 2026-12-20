@@ -24,6 +24,9 @@ CASES = [
     "a query longer than a legal name does not find one by its first characters",
     "renamed: the old name freed, the new one made",
     "undeclared: no domain",
+    "EVPN on: the apply walks the tree once for each kind of declaration",
+    "its transport disabled: the apply walks the tree once for each kind",
+    "its underlay without BGP: the apply walks the tree once for each kind",
     "terminate: no domain left",
 ]
 
