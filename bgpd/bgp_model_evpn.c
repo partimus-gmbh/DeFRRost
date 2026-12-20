@@ -301,16 +301,21 @@ static struct {
 /*
  * The instance of the VRF vrf that the model makes: the default instance
  * for the default VRF (vrf default), else the tenant's; NULL while none
- * runs.
+ * runs. One that ends (bgp_delete()) runs no longer: what it held goes
+ * with it, nothing is published into it or read from it as running.
  */
 static struct bgp *mevpn_instance_of_vrf(const char *vrf)
 {
 	struct bgp *bgp;
 
-	if (!strcmp(vrf, VRF_DEFAULT_NAME))
-		return bgp_get_default();
-	bgp = bgp_lookup_vrf_instance(vrf, true);
-	return bgp && !CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO) ? bgp : NULL;
+	if (!strcmp(vrf, VRF_DEFAULT_NAME)) {
+		bgp = bgp_get_default();
+	} else {
+		bgp = bgp_lookup_vrf_instance(vrf, true);
+		if (bgp && CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO))
+			bgp = NULL;
+	}
+	return bgp && !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) ? bgp : NULL;
 }
 
 /* The VRF of the underlay at the last apply. */

@@ -258,7 +258,7 @@ extern void bgp_model_evpn_vrf_json(const struct bgp *bgp_vrf, json_object *json
  * The state of the declared domain dom, from facts read at the call and
  * kept nowhere (bgp_evpn_domain_status.h): its transport disabled in the
  * registry, the model's instance of its underlay's Linux VRF (an automatic
- * one is none), EVPN on there (that instance holds the EVPN role and the
+ * one or one that ends is none), EVPN on there (that instance holds the EVPN role and the
  * domain's flag), and whether bgpd knows that VRF as active, which is what
  * zebra last told bgpd, not a reading of the kernel. *instance is the
  * instance EVPN runs in for dom while on, else NULL.
