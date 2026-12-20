@@ -37,6 +37,7 @@
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_evpn_adv.h"
+#include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_rcv.h"
@@ -691,6 +692,7 @@ void zebra_services_terminate(void)
 		XFREE(MTYPE_ZSVC_VRF, vrf);
 	while ((dom = zsvc_domains_pop(&zsvc_domains)))
 		XFREE(MTYPE_ZSVC_DOMAIN, dom);
+	zevpn_domain_terminate();
 	while (darr_len(zsvc_vrrp_insts))
 		zsvc_vrrp_inst_free(0);
 	darr_free(zsvc_vrrp_insts);
@@ -4960,6 +4962,8 @@ static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
 	}
 	if (!zsvc_evpn_mode_owned(args->tree, decl.mode_owned, sizeof(decl.mode_owned)))
 		decl.mode_owned[0] = '\0';
+	/* the inventory of the same tree, read by nothing the declaration drives */
+	zevpn_domain_declare(args->tree, dom, decl.enabled);
 	zebra_evpn_services_declare(&decl);
 	darr_free(decl.bds);
 	darr_free(decl.l3vnis);

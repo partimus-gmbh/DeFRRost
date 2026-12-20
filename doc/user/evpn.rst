@@ -3052,6 +3052,47 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    Display detailed information about MAC addresses for
    a specified VNI.
 
+.. clicmd:: show evpn domain [json]
+
+   Display zebra's EVPN domain of ``frr-services``, the EVPN instances it
+   declares and why each is not live. The command only reads; nothing in
+   zebra acts on what it shows.
+
+   The domain is ``on`` or ``off`` with the reason, the first of ``no
+   domain``, ``mode unset``, ``mode classic`` (the connected bgpd's EVPN
+   mode), ``underlay VRF not active``. Beside it: the mode, the transport's
+   admin-state, the underlay VRF, whether bgpd is connected, and the EVPN
+   VRF (``evpnVrf``): ``none`` (zebra then reads the default VRF's
+   tables), ``not listed`` (zebra holds an EVPN VRF that is in no VRF list,
+   the domain's state is then ``unknown``), or the VRF that holds it, with
+   its ID and whether it is the underlay.
+
+   Each declared instance (``instances``) is listed by its kind (``L2``, a
+   vpls in the domain with a VNI, or ``L3``, a vrf entry's L3VNI), domain and
+   entry, with its VNI, tenant, Linux VRF and incarnation. The incarnation
+   is a number that changes exactly when the VNI or the tenant changes or
+   the instance is declared anew, a change of the Linux VRF keeps it. The
+   state is ``live``, or ``pending`` with the first reason that holds: the
+   domain's, ``declaration not applied`` (the mode is not model mode),
+   ``transport disabled``, then for an L2 instance ``not admitted``, ``no
+   carrier`` (no VXLAN device carries the VNI), ``several carriers`` (with
+   their count), ``sole carrier linked in another namespace``, ``no EVPN
+   VRF``, ``no instance in the selected table``, ``carrier down``,
+   ``carrier not a bridge port``, ``no access VLAN`` (the carrier's bridge
+   filters VLANs and the VNI has no VLAN on the port, zebra then withdraws
+   the instance), and for an L3 instance ``Linux VRF not active``,
+   ``refused`` (not realized), ``no instance``, ``in another VRF`` (with the
+   instance's VRF) or the L3VNI's down reason. Live is a local
+   state: it says nothing about what bgpd has. An L2 instance also shows
+   ``readyForBgp`` (the instance's ready flag as it holds it) and
+   ``tenantVrf``: ``not compared`` without a tenant, an instance or a tenant
+   VRF with an ID, else ``same`` or ``different`` for the VRF the instance
+   holds (``instanceVrf``, the default VRF without an SVI).
+
+   ``strays`` lists the instances zebra holds that no entry declares
+   (``undeclared``) or, for L2, that sit in another table than the EVPN
+   VRF's (``outsideEvpnVrf``), with their VNI and VRF.
+
 .. clicmd:: show vrf [<NAME$vrf_name|all$vrf_all>] vni [json]
 
    Displays VRF to L3VNI mapping. It also displays L3VNI associated

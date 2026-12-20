@@ -977,6 +977,61 @@ struct zsvc_l3vni *zsvc_l3vni_declared(const struct lyd_node *tree)
 	return declared;
 }
 
+static struct zevpn_inst_entry *svc_inventory_add(struct zevpn_inst_entry **inv,
+						  enum zevpn_inst_kind kind,
+						  const struct lyd_node *dom, const char *entry,
+						  vni_t vni, const char *linux_vrf)
+{
+	struct zevpn_inst_entry *e = darr_append(*inv);
+
+	memset(e, 0, sizeof(*e));
+	e->key.kind = kind;
+	strlcpy(e->key.domain, yang_dnode_get_string(dom, "name"), sizeof(e->key.domain));
+	strlcpy(e->key.entry, entry, sizeof(e->key.entry));
+	e->vni = vni;
+	strlcpy(e->linux_vrf, linux_vrf, sizeof(e->linux_vrf));
+	return e;
+}
+
+struct zevpn_inst_entry *zsvc_inventory_build(const struct lyd_node *tree)
+{
+	const struct lyd_node *services = zsvc_services_of(tree), *vpls, *vrf, *dom;
+	struct zevpn_inst_entry *inv = NULL, *e;
+	const char *linux_vrf, *name;
+
+	LY_LIST_FOR (svc_children(services), vpls) {
+		if (strcmp(vpls->schema->name, "vpls"))
+			continue;
+		/* a tenant without its vrf entry declares nothing, as the services' declaration */
+		linux_vrf = zsvc_vpls_tenant_linux(vpls);
+		if (!linux_vrf)
+			continue;
+		name = yang_dnode_get_string(vpls, "name");
+		LY_LIST_FOR (lyd_child(vpls), dom) {
+			if (strcmp(dom->schema->name, "domain") ||
+			    !yang_dnode_exists(dom, "evpn/vni"))
+				continue;
+			e = svc_inventory_add(&inv, ZEVPN_INST_L2, dom, name,
+					      yang_dnode_get_uint32(dom, "evpn/vni"), linux_vrf);
+			if (yang_dnode_exists(vpls, "vrf"))
+				strlcpy(e->tenant, yang_dnode_get_string(vpls, "vrf"),
+					sizeof(e->tenant));
+		}
+	}
+	for (vrf = zsvc_vrf_first(tree); vrf; vrf = zsvc_vrf_next(vrf)) {
+		name = yang_dnode_get_string(vrf, "name");
+		LY_LIST_FOR (svc_l3vpn_child(vrf), dom) {
+			if (strcmp(dom->schema->name, "domain") ||
+			    !yang_dnode_exists(dom, "evpn/l3vni"))
+				continue;
+			svc_inventory_add(&inv, ZEVPN_INST_L3, dom, name,
+					  yang_dnode_get_uint32(dom, "evpn/l3vni"),
+					  zsvc_vrf_linux(vrf, NULL));
+		}
+	}
+	return inv;
+}
+
 /* The entry of l3s that is l3 (VRF name, VNI, owner), NULL if none. */
 static const struct zsvc_l3vni *svc_l3vni_find(const struct zsvc_l3vni *l3s,
 					       const struct zsvc_l3vni *l3)

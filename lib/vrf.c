@@ -307,6 +307,22 @@ struct vrf *vrf_lookup_by_id(vrf_id_t vrf_id)
 	return (RB_FIND(vrf_id_head, &vrfs_by_id, &vrf));
 }
 
+struct vrf *vrf_lookup_by_info(const void *info)
+{
+	uintptr_t value = (uintptr_t)info;
+	struct vrf *vrf;
+
+	if (!info)
+		return NULL;
+	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name)
+		if ((uintptr_t)vrf->info == value)
+			return vrf;
+	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id)
+		if ((uintptr_t)vrf->info == value)
+			return vrf;
+	return NULL;
+}
+
 /*
  * Enable a VRF - that is, let the VRF be ready to use.
  * The VRF_ENABLE_HOOK callback will be called to inform

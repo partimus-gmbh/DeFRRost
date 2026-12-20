@@ -971,15 +971,8 @@ int zebra_evpn_del(struct zebra_evpn *zevpn)
  */
 bool zebra_evpn_vlan_unmapped(const struct zebra_evpn *zevpn)
 {
-	const struct zebra_if *zif = zevpn->vxlan_if ? zevpn->vxlan_if->info : NULL;
-	const struct interface *br_ifp = zif ? zif->brslave_info.br_if : NULL;
-	const struct zebra_if *br_zif = br_ifp ? br_ifp->info : NULL;
-	const struct zebra_vxlan_vni *vni;
-
-	if (!br_zif || !IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif))
-		return false;
-	vni = zebra_vxlan_if_vni_find(zif, zevpn->vni);
-	return vni && !vni->access_vlan;
+	return zebra_vxlan_if_vlan_unmapped(zevpn->vxlan_if ? zevpn->vxlan_if->info : NULL,
+					    zevpn->vni);
 }
 
 vlanid_t zebra_evpn_fdb_vid(const struct zebra_evpn *zevpn)

@@ -87,6 +87,17 @@ extern struct vrf_name_head vrfs_by_name;
 
 extern struct vrf *vrf_lookup_by_id(vrf_id_t);
 extern struct vrf *vrf_lookup_by_name(const char *);
+/*
+ * The VRF in vrfs_by_name or vrfs_by_id whose info is info, NULL if none
+ * (and for NULL). It compares the values only and reads nothing through
+ * info: a daemon that keeps a pointer to its data of a VRF asks it before
+ * it reads through the pointer. A daemon frees its data only in the VRF's
+ * delete hook, which lib runs before the VRF leaves the lists, so data a
+ * listed VRF holds has not been freed. NULL does not say that the data has
+ * been freed: a VRF without a name that left vrfs_by_id while it still
+ * holds interfaces is in neither list.
+ */
+extern struct vrf *vrf_lookup_by_info(const void *info);
 extern struct vrf *vrf_get(vrf_id_t vrf_id, const char *name);
 extern struct vrf *vrf_update(vrf_id_t new_vrf_id, const char *name);
 extern const char *vrf_id_to_name(vrf_id_t vrf_id);
