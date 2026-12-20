@@ -50,6 +50,7 @@
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_trace.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_script.h"
 #include "zebra/zebra_tc.h"
@@ -5477,6 +5478,13 @@ static void rib_process_dplane_results(struct event *event)
 
 		while (ctx) {
 			zebra_rib_translate_ctx_from_dplane(ctx);
+
+			/* a tagged result goes to its requester alone */
+			if (zevpn_req_route(ctx)) {
+				dplane_ctx_fini(&ctx);
+				ctx = dplane_ctx_dequeue(&ctxlist);
+				continue;
+			}
 
 #ifdef HAVE_SCRIPTING
 			if (ret == 0)

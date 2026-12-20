@@ -36,6 +36,7 @@
 #include "zebra/rt_netlink.h"
 #include "zebra/rule_netlink.h"
 #include "zebra/zebra_dplane.h"
+#include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_tc.h"
@@ -1791,11 +1792,198 @@ static void write_without_ack(void)
 	free_results(r, 1);
 }
 
+/*
+ * Tagged MAC requests: published through the kernel provider, their
+ * results come back to the result loop's routing point and go to their
+ * registration by (class, id), once. Contexts without a class are not the
+ * router's: today's dispatch takes them.
+ */
+static struct vrf tag_vrf = { .vrf_id = VRF_DEFAULT };
+static struct interface tag_vxlan = { .name = "vxlan9", .ifindex = 21, .vrf = &tag_vrf };
+static struct interface tag_br = { .name = "br9", .ifindex = 22, .vrf = &tag_vrf };
+static const struct ethaddr tag_mac = { .octet = { 2, 0, 0, 0, 9, 1 } };
+/* 192.0.2.9, set by tag_class() */
+static struct ipaddr tag_vtep = { .ipa_type = IPADDR_V4 };
+
+static struct {
+	uint32_t id;
+	enum zebra_dplane_result status;
+	int error;
+} tag_got[4];
+static int tag_ngot;
+
+static void tag_result(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg)
+{
+	assert(tag_ngot < (int)array_size(tag_got));
+	assert(arg == &tag_got);
+	tag_got[tag_ngot].id = id;
+	tag_got[tag_ngot].status = dplane_ctx_get_status(ctx);
+	tag_got[tag_ngot].error = dplane_ctx_get_errno(ctx);
+	tag_ngot++;
+}
+
+static uint8_t tag_class(void)
+{
+	static uint8_t cls;
+
+	if (!cls) {
+		tag_vtep.ipaddr_v4.s_addr = htonl(0xc0000209);
+		cls = zevpn_req_register(tag_result, &tag_got);
+	}
+	assert(cls != 0);
+	return cls;
+}
+
+/* the results of n requests, each through the routing point as the loop does */
+static void tag_route(int n, int routed)
+{
+	struct zebra_dplane_ctx *r[4];
+	int taken = 0;
+
+	assert(n <= 4);
+	take_results(r, n);
+	for (int i = 0; i < n; i++)
+		taken += zevpn_req_route(r[i]);
+	assert(taken == routed);
+	free_results(r, n);
+}
+
+static void tag_refuse_neigh(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	if (h->nlmsg_type == RTM_NEWNEIGH)
+		fk_error(f, h, h->nlmsg_seq, -EEXIST);
+	else
+		fk_default(f, h);
+}
+
+static void tagged_mac_results(void)
+{
+	uint8_t cls = tag_class();
+	uint32_t a, b;
+
+	/* an install the kernel takes and one it refuses, each to its id */
+	fk_clear(fk_default);
+	tag_ngot = 0;
+	a = zevpn_req_mac(cls, DPLANE_OP_MAC_INSTALL, DPLANE_MAC_REMOTE, &tag_vxlan, &tag_br, 10,
+			  &tag_mac, 9, &tag_vtep, false, 0);
+	assert(a != 0);
+	tag_route(1, 1);
+	fk_clear(tag_refuse_neigh);
+	b = zevpn_req_mac(cls, DPLANE_OP_MAC_INSTALL, DPLANE_MAC_REMOTE, &tag_vxlan, &tag_br, 10,
+			  &tag_mac, 9, &tag_vtep, false, 0);
+	assert(b != 0 && b != a);
+	tag_route(1, 1);
+	assert(tag_ngot == 2);
+	assert(tag_got[0].id == a && tag_got[0].status == ZEBRA_DPLANE_REQUEST_SUCCESS);
+	assert(tag_got[1].id == b && tag_got[1].status == ZEBRA_DPLANE_REQUEST_FAILURE);
+	assert(tag_got[1].error == EEXIST);
+	assert(zevpn_req_held(cls) == 0);
+}
+
+static void tagged_mac_forgotten(void)
+{
+	uint8_t cls = tag_class();
+	uint64_t dropped = zevpn_req_discarded(cls);
+	uint32_t a;
+
+	fk_clear(fk_default);
+	tag_ngot = 0;
+	a = zevpn_req_mac(cls, DPLANE_OP_MAC_DELETE, DPLANE_MAC_REMOTE, &tag_vxlan, &tag_br, 10,
+			  &tag_mac, 9, &tag_vtep, false, 0);
+	assert(a != 0);
+	zevpn_req_forget(cls, a);
+	tag_route(1, 1);
+	assert(tag_ngot == 0);
+	assert(zevpn_req_discarded(cls) == dropped + 1);
+	assert(zevpn_req_held(cls) == 0);
+}
+
+/* The services' bridge-local entry, a remote MAC and a kernel FDB notification: no class */
+static void untagged_mac_results(void)
+{
+	struct zebra_dplane_ctx *notif = dplane_ctx_alloc();
+	struct ipaddr vtep = tag_vtep;
+
+	tag_class();
+	fk_clear(fk_default);
+	tag_ngot = 0;
+	assert(dplane_bridge_local_mac_update(DPLANE_OP_MAC_INSTALL, &tag_br, 10, &tag_mac, 77) ==
+	       ZEBRA_DPLANE_REQUEST_QUEUED);
+	assert(dplane_rem_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &vtep, false, 0, false) ==
+	       ZEBRA_DPLANE_REQUEST_QUEUED);
+	tag_route(2, 0);
+	/* a notification is built from a fresh context, as netlink parsing does */
+	dplane_ctx_set_op(notif, DPLANE_OP_NEIGH_INSTALL);
+	assert(!zevpn_req_route(notif));
+	dplane_ctx_fini(&notif);
+	assert(tag_ngot == 0);
+}
+
+/* A device-only request without a bridge: NTF_SELF, no NTF_MASTER, NDA_MASTER the device */
+static void tagged_mac_bridgeless(void)
+{
+	struct zebra_dplane_ctx *ctx;
+	uint8_t buf[512];
+	struct nlmsghdr *h = (struct nlmsghdr *)buf;
+	struct ndmsg *ndm;
+	struct rtattr *tb[NDA_MAX + 1] = {};
+	ssize_t len;
+
+	tag_class();
+	ctx = dplane_tagged_mac_ctx(DPLANE_OP_MAC_DELETE, DPLANE_MAC_REMOTE | DPLANE_MAC_SELF_ONLY,
+				    &tag_vxlan, NULL, 0, &tag_mac, 9, &tag_vtep, false, 0, 1, 5);
+	assert(ctx);
+	assert(dplane_ctx_get_tag_class(ctx) == 1 && dplane_ctx_get_tag_id(ctx) == 5);
+	len = netlink_macfdb_update_ctx(ctx, buf, sizeof(buf));
+	assert(len > 0);
+	assert(h->nlmsg_type == RTM_DELNEIGH);
+	ndm = NLMSG_DATA(h);
+	assert(ndm->ndm_flags & NTF_SELF);
+	assert(!(ndm->ndm_flags & NTF_MASTER));
+	netlink_parse_rtattr_flags(tb, NDA_MAX,
+				   (struct rtattr *)((char *)ndm + NLMSG_ALIGN(sizeof(*ndm))),
+				   h->nlmsg_len - NLMSG_LENGTH(sizeof(*ndm)), 0);
+	assert(tb[NDA_MASTER]);
+	assert(*(uint32_t *)RTA_DATA(tb[NDA_MASTER]) == (uint32_t)tag_vxlan.ifindex);
+	dplane_ctx_fini(&ctx);
+}
+
+/* Refused before publication: no id kept, nothing sent, no result */
+static void tagged_mac_refused(void)
+{
+	static const uint32_t flags[] = {
+		DPLANE_MAC_SELF_ONLY,
+		DPLANE_MAC_REMOTE | DPLANE_MAC_SELF_ONLY | DPLANE_MAC_BRIDGE_LOCAL,
+		DPLANE_MAC_REMOTE | DPLANE_MAC_SELF_ONLY,
+	};
+	static const vlanid_t vids[] = { 0, 0, 10 };
+	uint8_t cls = tag_class();
+
+	fk_clear(fk_default);
+	tag_ngot = 0;
+	for (size_t i = 0; i < array_size(flags); i++)
+		assert(zevpn_req_mac(cls, DPLANE_OP_MAC_INSTALL, flags[i], &tag_vxlan, NULL,
+				     vids[i], &tag_mac, 9, &tag_vtep, false, 0) == 0);
+	assert(zevpn_req_held(cls) == 0);
+	/* class 0 and a class nobody registered */
+	assert(zevpn_req_mac(0, DPLANE_OP_MAC_INSTALL, DPLANE_MAC_REMOTE, &tag_vxlan, &tag_br, 10,
+			     &tag_mac, 9, &tag_vtep, false, 0) == 0);
+	assert(zevpn_req_mac(cls + 1, DPLANE_OP_MAC_INSTALL, DPLANE_MAC_REMOTE, &tag_vxlan,
+			     &tag_br, 10, &tag_mac, 9, &tag_vtep, false, 0) == 0);
+	assert(fk[FK_OUT].sends == 0 && fk[FK_OUT].nlog == 0);
+	assert(tag_ngot == 0);
+}
+
 static const struct {
 	const char *name;
 	void (*run)(void);
 } scenarios[] = {
 	{ "startup_then_contexts", startup_then_contexts },
+	{ "tagged_mac_results", tagged_mac_results },
+	{ "tagged_mac_forgotten", tagged_mac_forgotten },
+	{ "untagged_mac_results", untagged_mac_results },
+	{ "tagged_mac_bridgeless", tagged_mac_bridgeless },
+	{ "tagged_mac_refused", tagged_mac_refused },
 	{ "write_without_ack", write_without_ack },
 	{ "stale_reply_in_batch", stale_reply_in_batch },
 	{ "flush_inside_update", flush_inside_update },
