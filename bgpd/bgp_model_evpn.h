@@ -266,6 +266,13 @@ extern void bgp_model_evpn_vrf_json(const struct bgp *bgp_vrf, json_object *json
 extern struct evpn_domain_status bgp_model_evpn_domain_status(const struct bgp_evpn_domain *dom,
 							      const struct bgp **instance);
 
+/*
+ * The walks of a tree for its declarations since bgpd started: for its
+ * bridge domains (bds), for its IP-VRFs (ipvrfs). For the unit test of
+ * how often one pass reads them.
+ */
+extern void bgp_model_evpn_decl_walks(size_t *bds, size_t *ipvrfs);
+
 /* The hidden command `test bgp evpn zebra-replay` (ENABLE_NODE). */
 extern void bgp_model_evpn_vty_init(void);
 

@@ -1203,6 +1203,15 @@ static bool mevpn_tree_on(const struct lyd_node *new)
 	return inst && bgp_model_instance_as(inst);
 }
 
+/* The walks of a tree for its declarations, for bgp_model_evpn_decl_walks(). */
+static size_t mevpn_decl_walks, mevpn_ipdecl_walks;
+
+void bgp_model_evpn_decl_walks(size_t *bds, size_t *ipvrfs)
+{
+	*bds = mevpn_decl_walks;
+	*ipvrfs = mevpn_ipdecl_walks;
+}
+
 /*
  * The bridge domains new declares (darr), in the order of the tree. The
  * tenant is the vpls's vrf leaf, the VRF the one of the entry it is routed
@@ -1216,6 +1225,7 @@ static struct mevpn_decl *mevpn_decls(const struct lyd_node *new)
 	const struct lyd_node *vpls, *entry, *tenant, *vrf;
 	struct mevpn_decl *decls = NULL, *d;
 
+	mevpn_decl_walks++;
 	if (!services)
 		return NULL;
 	LY_LIST_FOR (lyd_child(services), vpls) {
@@ -1773,6 +1783,7 @@ static struct mevpn_ipdecl *mevpn_ipdecls(const struct lyd_node *new)
 	const struct lyd_node *vrf, *entry;
 	struct mevpn_ipdecl *decls = NULL, *d;
 
+	mevpn_ipdecl_walks++;
 	for (vrf = bgp_model_tenant_next(new, NULL); vrf; vrf = bgp_model_tenant_next(new, vrf))
 		for (entry = bgp_model_ipvrf_next(vrf, NULL); entry;
 		     entry = bgp_model_ipvrf_next(vrf, entry)) {
