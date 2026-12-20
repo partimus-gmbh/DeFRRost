@@ -11,7 +11,10 @@
  *   MAC, not only the one of the MAC the delete names;
  * - an IP added with a host MAC, then with an SVI MAC and zebra's SVI
  *   flag: the VNI's path of the IP is an SVI address; added with the host
- *   MAC again, without the flag: it is no SVI address any more.
+ *   MAC again, without the flag: it is no SVI address any more;
+ * - the Ethernet tag: bd100's is 0, and its local MAC/IP and IMET routes
+ *   are in the global table under the key a prefix without a tag field
+ *   set has, the same key the builders give with tag 0.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -101,9 +104,9 @@ static bool global_route(struct evpn_bd *vpn, const char *mac_text, const char *
 	bool found;
 
 	addresses(mac_text, ip_text, &mac, &ip);
-	build_evpn_type2_prefix(&p, &mac, &ip);
+	build_evpn_type2_prefix(&p, vpn->eth_tag, &mac, &ip);
 	dest = bgp_evpn_global_node_lookup(base->rib[AFI_L2VPN][SAFI_EVPN], SAFI_EVPN, &p,
-					   &vpn->prd, NULL);
+					   &vpn->evi->prd, NULL);
 	if (!dest)
 		return false;
 	pi = bgp_evpn_published_path(base, dest, vpn);
@@ -122,7 +125,7 @@ static struct bgp_path_info *vni_path(struct evpn_bd *vpn, const char *ip_text)
 	struct bgp_path_info *pi;
 
 	str2ipaddr(ip_text, &ip);
-	build_evpn_type2_prefix(&p, &mac, &ip);
+	build_evpn_type2_prefix(&p, vpn->eth_tag, &mac, &ip);
 	dest = evpn_bd_node_lookup(vpn, &p, NULL);
 	if (!dest)
 		return NULL;
@@ -188,6 +191,54 @@ static void svi_cases(struct evpn_bd *vpn)
 		      vni_path(vpn, "10.10.100.60") && !vni_path_is_svi(vpn, "10.10.100.60"));
 }
 
+/* The global route of key, found as a path that is not removed. */
+static bool global_key(struct evpn_bd *vpn, const struct prefix_evpn *key)
+{
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+	bool found;
+
+	dest = bgp_evpn_global_node_lookup(base->rib[AFI_L2VPN][SAFI_EVPN], SAFI_EVPN,
+					   (struct prefix_evpn *)key, &vpn->evi->prd, NULL);
+	if (!dest)
+		return false;
+	pi = bgp_dest_get_bgp_path_info(dest);
+	found = pi && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED);
+	bgp_dest_unlock_node(dest);
+	return found;
+}
+
+static void tag_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
+{
+	struct prefix_evpn untagged, built;
+	struct ethaddr mac;
+	struct ipaddr ip;
+
+	check("bd100's Ethernet tag is 0", vpn->eth_tag == 0);
+
+	addresses("00:00:5e:00:53:31", "10.1.1.31", &mac, &ip);
+	add("00:00:5e:00:53:31", "10.1.1.31", 0);
+	memset(&untagged, 0, sizeof(untagged));
+	untagged.family = AF_EVPN;
+	untagged.prefixlen = EVPN_ROUTE_PREFIXLEN;
+	untagged.prefix.route_type = BGP_EVPN_MAC_IP_ROUTE;
+	untagged.prefix.macip_addr.mac = mac;
+	untagged.prefix.macip_addr.ip = ip;
+	build_evpn_type2_prefix(&built, vpn->eth_tag, &mac, &ip);
+	check("a local MAC/IP route has the key of a prefix without a tag",
+	      !memcmp(&built, &untagged, sizeof(built)) && global_key(vpn, &untagged));
+
+	memset(&untagged, 0, sizeof(untagged));
+	untagged.family = AF_EVPN;
+	untagged.prefixlen = EVPN_ROUTE_PREFIXLEN;
+	untagged.prefix.route_type = BGP_EVPN_IMET_ROUTE;
+	untagged.prefix.imet_addr.ip_prefix_length = IPV4_MAX_BITLEN;
+	untagged.prefix.imet_addr.ip = *vtep;
+	build_evpn_type3_prefix(&built, vpn->eth_tag, vtep);
+	check("the local IMET route has the key of a prefix without a tag",
+	      !memcmp(&built, &untagged, sizeof(built)) && global_key(vpn, &untagged));
+}
+
 int main(int argc, char **argv)
 {
 	as_t asn = 65001;
@@ -229,6 +280,7 @@ int main(int argc, char **argv)
 	if (vpn && evpn_bd_is_live(vpn) && evpn_bd_held_rd(vpn)) {
 		delete_cases(vpn);
 		svi_cases(vpn);
+		tag_cases(vpn, &vtep);
 	}
 
 	printf("end.\n");

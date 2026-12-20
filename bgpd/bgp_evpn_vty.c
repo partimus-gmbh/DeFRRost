@@ -7,6 +7,7 @@
 
 #include <zebra.h>
 #include "command.h"
+#include "darr.h"
 #include "prefix.h"
 #include "lib/json.h"
 #include "lib/printfrr.h"
@@ -25,6 +26,8 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_evpn_cfg.h"
+#include "bgpd/bgp_evpn_domain.h"
+#include "bgpd/bgp_evpn_domain_status.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_vty.h"
@@ -176,11 +179,11 @@ static void display_vrf_wildcard_import_rt(struct vty *vty,
 /* Display the list of VNIs importing routes matching one route-target,
  * with the route-target already rendered into rt_buf by the caller.
  */
-static void display_import_rt_l2vnis(struct vty *vty, struct list *vnis, const char *rt_buf,
+static void display_import_rt_l2vnis(struct vty *vty, struct list *evis, const char *rt_buf,
 				     json_object *json)
 {
 	struct listnode *node, *nnode;
-	struct evpn_bd *tmp_vpn;
+	struct evpn_evi *evi;
 	json_object *json_rt = NULL;
 	json_object *json_vnis = NULL;
 
@@ -193,11 +196,11 @@ static void display_import_rt_l2vnis(struct vty *vty, struct list *vnis, const c
 		vty_out(vty, "\nList of VNIs importing routes with this route-target:\n");
 	}
 
-	for (ALL_LIST_ELEMENTS(vnis, node, nnode, tmp_vpn)) {
+	for (ALL_LIST_ELEMENTS(evis, node, nnode, evi)) {
 		if (json)
-			json_object_array_add(json_vnis, json_object_new_int(tmp_vpn->vni));
+			json_object_array_add(json_vnis, json_object_new_int(evi->bd->vni));
 		else
-			vty_out(vty, "  %u\n", tmp_vpn->vni);
+			vty_out(vty, "  %u\n", evi->bd->vni);
 	}
 
 	if (json) {
@@ -217,7 +220,7 @@ static void display_l2vni_import_rt(struct vty *vty, struct bgp_evpn_l2vni_fq_ir
 	if (!evpn_format_rt(&irt->rt, rt_buf, sizeof(rt_buf)))
 		return;
 
-	display_import_rt_l2vnis(vty, irt->vnis, rt_buf, json);
+	display_import_rt_l2vnis(vty, irt->evis, rt_buf, json);
 }
 
 /* Display one wildcard L2VNI import route-target (matched on local-admin only)
@@ -231,7 +234,7 @@ static void display_l2vni_wildcard_import_rt(struct vty *vty,
 
 	bgp_evpn_format_wildcard_rt_local_admin(rt_buf, sizeof(rt_buf), irt->local_admin_nbo);
 
-	display_import_rt_l2vnis(vty, irt->vnis, rt_buf, json);
+	display_import_rt_l2vnis(vty, irt->evis, rt_buf, json);
 }
 
 static void bgp_evpn_show_route_rd_header(struct vty *vty, const struct prefix_rd *prd,
@@ -522,9 +525,10 @@ static void display_l2vni(struct vty *vty, struct evpn_bd *vpn, json_object *jso
 	}
 
 	display_rt_list(vty, json, "importRts", "Import Route Target",
-			&vpn->effective_wildcard_import_rts, &vpn->effective_fq_import_rts);
+			&vpn->evi->effective_wildcard_import_rts,
+			&vpn->evi->effective_fq_import_rts);
 	display_rt_list(vty, json, "exportRts", "Export Route Target", NULL,
-			&vpn->effective_fq_export_rts);
+			&vpn->evi->effective_fq_export_rts);
 
 	ecommunity_strfree(&soo_str);
 }
@@ -1092,9 +1096,10 @@ static void show_l2vni_entry(struct hash_bucket *bucket, void *args[])
 					 evpn_bd_rd_none(vpn, none, sizeof(none))));
 	}
 
-	show_vni_entry_rt_cols(vty, json, json_vni, vpn->vni, &vpn->effective_wildcard_import_rts,
-			       &vpn->effective_fq_import_rts, &vpn->effective_fq_export_rts,
-			       vpn->tenant_vrf_id);
+	show_vni_entry_rt_cols(vty, json, json_vni, vpn->vni,
+			       &vpn->evi->effective_wildcard_import_rts,
+			       &vpn->evi->effective_fq_import_rts,
+			       &vpn->evi->effective_fq_export_rts, vpn->tenant_vrf_id);
 }
 
 static int bgp_show_ethernet_vpn(struct vty *vty, struct prefix_rd *prd, enum bgp_show_type type,
@@ -1878,7 +1883,7 @@ static void evpn_show_route_vni_multicast(struct vty *vty, struct bgp *bgp,
 	}
 
 	/* See if route exists. */
-	build_evpn_type3_prefix(&p, orig_ip);
+	build_evpn_type3_prefix(&p, vpn->eth_tag, orig_ip);
 	dest = evpn_bd_node_lookup(vpn, &p, NULL);
 	if (!dest || !bgp_dest_has_bgp_path_info_data(dest)) {
 		if (!json)
@@ -1953,8 +1958,7 @@ static void evpn_show_route_vni_macip(struct vty *vty, struct bgp *bgp,
 		return;
 	}
 
-	build_evpn_type2_prefix(&p, mac ? mac : &empty_mac,
-				ip ? ip : &empty_ip);
+	build_evpn_type2_prefix(&p, vpn->eth_tag, mac ? mac : &empty_mac, ip ? ip : &empty_ip);
 
 	/* See if route exists. Look for both non-sticky and sticky. */
 	dest = evpn_bd_node_lookup(vpn, &p, NULL);
@@ -2206,7 +2210,7 @@ static void evpn_show_route_rd_macip(struct vty *vty, struct bgp *bgp,
 	safi = SAFI_EVPN;
 
 	/* See if route exists. Look for both non-sticky and sticky. */
-	build_evpn_type2_prefix(&p, mac, ip);
+	build_evpn_type2_prefix(&p, 0, mac, ip);
 	dest = bgp_safi_node_lookup(bgp->rib[afi][safi], safi,
 				    (struct prefix *)&p, prd);
 	if (!dest || !bgp_dest_has_bgp_path_info_data(dest)) {
@@ -2538,7 +2542,7 @@ static void evpn_show_route_rd_all_macip(struct vty *vty, struct bgp *bgp,
 		/* Construct an RT-2 from the user-supplied mac(ip),
 		 * then search the l2vpn evpn table for it.
 		 */
-		build_evpn_type2_prefix(&ep, mac, ip);
+		build_evpn_type2_prefix(&ep, 0, mac, ip);
 		dest = bgp_node_lookup(table, (struct prefix *)&ep);
 		if (!dest)
 			continue;
@@ -2940,7 +2944,7 @@ static const char *bgp_evpn_autort_mode_str(enum bgp_evpn_autort_cfgd autort)
 
 static void write_vni_config(struct vty *vty, struct evpn_bd *vpn)
 {
-	struct bgp_evpn_rt_config *rt_config = vpn->rt_config;
+	struct bgp_evpn_rt_config *rt_config = vpn->evi->rt_config;
 	struct bgp_evpn_cfgd_rt *cfgd_rt;
 	const char *autort_mode_str;
 	char rt_buf[RT_ADDRSTRLEN];
@@ -2948,7 +2952,7 @@ static void write_vni_config(struct vty *vty, struct evpn_bd *vpn)
 	if (evpn_bd_is_configured(vpn)) {
 		vty_out(vty, "  vni %u\n", vpn->vni);
 		if (evpn_bd_is_rd_configured(vpn))
-			vty_out(vty, "   rd %s\n", vpn->prd_pretty);
+			vty_out(vty, "   rd %s\n", vpn->evi->prd_pretty);
 
 		/* The mode of the VNI as configured: it applies whatever the
 		 * global mode becomes.
@@ -3393,6 +3397,98 @@ DEFPY(show_bgp_l2vpn_evpn_es_vrf, show_bgp_l2vpn_evpn_es_vrf_cmd,
 		bgp_evpn_es_vrf_show(vty, uj, NULL);
 	}
 
+	return CMD_SUCCESS;
+}
+
+/*
+ * One declared domain: its declarations from the registry, its state from
+ * the facts at the call. Into json by its name where json is given.
+ */
+static void show_evpn_domain(struct vty *vty, const struct bgp_evpn_domain *dom, json_object *json)
+{
+	const struct bgp *bgp;
+	struct evpn_domain_status st = bgp_model_evpn_domain_status(dom, &bgp);
+	const char *instance = bgp ? (bgp->name ? bgp->name : VRF_DEFAULT_NAME) : NULL;
+	const struct bgp_evpn_domain_link *link;
+	const struct bgp_evpn_domain_bd *bd;
+	json_object *json_dom, *json_list, *json_item;
+
+	if (!json) {
+		vty_out(vty, "Domain %s\n", dom->name);
+		vty_out(vty, "  Underlay vrf: %s, Linux VRF %s (%s)\n", dom->underlay,
+			dom->underlay_vrf, st.vrf_active ? "active" : "not active");
+		if (st.on)
+			vty_out(vty, "  State: on, in the instance of VRF %s\n", instance);
+		else
+			vty_out(vty, "  State: off, %s\n", evpn_domain_reason_str(st.reason));
+		vty_out(vty, "  Bridge domains: %u\n", darr_len(dom->bds));
+		darr_foreach_p (dom->bds, bd)
+			vty_out(vty, "    VNI %u vpls %s tenant %s VRF %s\n", bd->vni, bd->vpls,
+				bd->tenant[0] ? bd->tenant : "(none)", bd->vrf);
+		vty_out(vty, "  IP-VRF links: %u\n", darr_len(dom->links));
+		darr_foreach_p (dom->links, link)
+			vty_out(vty, "    L3VNI %u tenant %s VRF %s\n", link->l3vni, link->tenant,
+				link->vrf);
+		return;
+	}
+	json_dom = json_object_new_object();
+	json_object_string_add(json_dom, "underlayVrf", dom->underlay);
+	json_object_string_add(json_dom, "underlayLinuxVrf", dom->underlay_vrf);
+	json_object_string_add(json_dom, "state", st.on ? "on" : "off");
+	if (!st.on)
+		json_object_string_add(json_dom, "reason", evpn_domain_reason_str(st.reason));
+	if (instance)
+		json_object_string_add(json_dom, "evpnInstance", instance);
+	json_object_boolean_add(json_dom, "vrfActive", st.vrf_active);
+	json_object_int_add(json_dom, "bridgeDomainCount", darr_len(dom->bds));
+	json_object_int_add(json_dom, "linkCount", darr_len(dom->links));
+	json_list = json_object_new_array();
+	darr_foreach_p (dom->bds, bd) {
+		json_item = json_object_new_object();
+		json_object_int_add(json_item, "vni", bd->vni);
+		json_object_string_add(json_item, "vpls", bd->vpls);
+		json_object_string_add(json_item, "tenant", bd->tenant);
+		json_object_string_add(json_item, "vrf", bd->vrf);
+		json_object_array_add(json_list, json_item);
+	}
+	json_object_object_add(json_dom, "bridgeDomains", json_list);
+	json_list = json_object_new_array();
+	darr_foreach_p (dom->links, link) {
+		json_item = json_object_new_object();
+		json_object_int_add(json_item, "l3vni", link->l3vni);
+		json_object_string_add(json_item, "tenant", link->tenant);
+		json_object_string_add(json_item, "vrf", link->vrf);
+		json_object_array_add(json_list, json_item);
+	}
+	json_object_object_add(json_dom, "links", json_list);
+	json_object_object_add(json, dom->name, json_dom);
+}
+
+/*
+ * The declared domains, or the one named: read from the registry and the
+ * facts at the call, so it answers with no BGP instance too. The name comes
+ * after its own keyword, so a domain named json is selected by it.
+ */
+DEFPY(show_bgp_l2vpn_evpn_domain, show_bgp_l2vpn_evpn_domain_cmd,
+      "show bgp l2vpn evpn domain [name NAME$name] [json$uj]",
+      SHOW_STR BGP_STR L2VPN_HELP_STR EVPN_HELP_STR
+      "The declared EVPN domains\n"
+      "One domain, by its name\n"
+      "The domain's name\n" JSON_STR)
+{
+	json_object *json = uj ? json_object_new_object() : NULL;
+	const struct bgp_evpn_domain *dom;
+
+	if (name) {
+		dom = bgp_evpn_domain_find(name);
+		if (dom)
+			show_evpn_domain(vty, dom, json);
+	} else {
+		for (dom = bgp_evpn_domain_first(); dom; dom = bgp_evpn_domain_next(dom))
+			show_evpn_domain(vty, dom, json);
+	}
+	if (json)
+		vty_json(vty, json);
 	return CMD_SUCCESS;
 }
 
@@ -5045,6 +5141,7 @@ void bgp_ethernetvpn_init(void)
 	install_element(VIEW_NODE, &show_ip_bgp_l2vpn_evpn_all_overlay_cmd);
 
 	/* "show bgp l2vpn evpn" commands. */
+	install_element(VIEW_NODE, &show_bgp_l2vpn_evpn_domain_cmd);
 	install_element(VIEW_NODE, &show_bgp_l2vpn_evpn_es_cmd);
 	install_element(VIEW_NODE, &show_bgp_l2vpn_evpn_es_evi_cmd);
 	install_element(VIEW_NODE, &show_bgp_l2vpn_evpn_es_vrf_cmd);

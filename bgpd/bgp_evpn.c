@@ -58,6 +58,7 @@ DEFINE_QOBJ_TYPE(evpn_bd);
 DEFINE_QOBJ_TYPE(bgp_evpn_es);
 
 DEFINE_MTYPE_STATIC(BGPD, BGP_EVPN_INFO, "BGP EVPN instance information");
+DEFINE_MTYPE_STATIC(BGPD, EVPN_EVI, "BGP EVPN instance of a bridge domain");
 DEFINE_MTYPE_STATIC(BGPD, BGP_EVPN_RT_CONFIG, "BGP EVPN Route Target Config");
 DEFINE_MTYPE_STATIC(BGPD, BGP_EVPN_CFGD_RT, "BGP EVPN Configured Route Target");
 DEFINE_MTYPE_STATIC(BGPD, BGP_EVPN_EFFECTIVE_WILDCARD_RT,
@@ -666,7 +667,7 @@ bgp_evpn_l2vni_fq_irt_node_new(struct bgp *bgp, const struct ecommunity_val *rt)
 	irt = XCALLOC(MTYPE_BGP_EVPN_L2VNI_FQ_IRT_NODE, sizeof(struct bgp_evpn_l2vni_fq_irt_node));
 
 	memcpy(&irt->rt, rt, ECOMMUNITY_SIZE);
-	irt->vnis = list_new();
+	irt->evis = list_new();
 
 	bgp_evpn_l2vni_fq_irt_add(&bgp->l2vni_fq_irt_nodes, irt);
 
@@ -679,7 +680,7 @@ bgp_evpn_l2vni_fq_irt_node_new(struct bgp *bgp, const struct ecommunity_val *rt)
 static void bgp_evpn_l2vni_fq_irt_node_free(struct bgp *bgp, struct bgp_evpn_l2vni_fq_irt_node *irt)
 {
 	bgp_evpn_l2vni_fq_irt_del(&bgp->l2vni_fq_irt_nodes, irt);
-	list_delete(&irt->vnis);
+	list_delete(&irt->evis);
 	XFREE(MTYPE_BGP_EVPN_L2VNI_FQ_IRT_NODE, irt);
 }
 
@@ -708,7 +709,7 @@ bgp_evpn_l2vni_wildcard_irt_node_new(struct bgp *bgp, uint32_t local_admin_nbo)
 		      sizeof(struct bgp_evpn_l2vni_wildcard_irt_node));
 
 	irt->local_admin_nbo = local_admin_nbo;
-	irt->vnis = list_new();
+	irt->evis = list_new();
 
 	bgp_evpn_l2vni_wildcard_irt_add(&bgp->l2vni_wildcard_irt_nodes, irt);
 
@@ -722,7 +723,7 @@ static void bgp_evpn_l2vni_wildcard_irt_node_free(struct bgp *bgp,
 						  struct bgp_evpn_l2vni_wildcard_irt_node *irt)
 {
 	bgp_evpn_l2vni_wildcard_irt_del(&bgp->l2vni_wildcard_irt_nodes, irt);
-	list_delete(&irt->vnis);
+	list_delete(&irt->evis);
 	XFREE(MTYPE_BGP_EVPN_L2VNI_WILDCARD_IRT_NODE, irt);
 }
 
@@ -1387,7 +1388,7 @@ static void build_evpn_route_extcomm(struct evpn_bd *vpn, struct attr *attr, int
 	/* Add the export RTs for L2VNI (the effective export list is
 	 * sorted and duplicate free)
 	 */
-	frr_each (bgp_evpn_effective_fq_rt_slu, &vpn->effective_fq_export_rts, fq_rt)
+	frr_each (bgp_evpn_effective_fq_rt_slu, &vpn->evi->effective_fq_export_rts, fq_rt)
 		ecommunity_append_val_unchecked(ecom, &fq_rt->ecom_val);
 
 	/* Add the export RTs for L3VNI if told to - caller determines
@@ -1751,10 +1752,10 @@ static void evpn_delete_old_local_route(struct bgp *bgp, struct evpn_bd *vpn,
 	 * this table is a 2-level tree (RD-level + Prefix-level) similar to
 	 * L3VPN routes.
 	 */
-	global_dest = bgp_evpn_global_node_lookup(
-		bgp->rib[afi][safi], safi,
-		(const struct prefix_evpn *)bgp_dest_get_prefix(dest),
-		&vpn->prd, old_local);
+	global_dest =
+		bgp_evpn_global_node_lookup(bgp->rib[afi][safi], safi,
+					    (const struct prefix_evpn *)bgp_dest_get_prefix(dest),
+					    &vpn->evi->prd, old_local);
 	if (global_dest) {
 		/* Delete route entry in the global EVPN table. */
 		pi = delete_evpn_route_entry(bgp, afi, safi, global_dest, vpn);
@@ -2799,7 +2800,8 @@ static int update_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 		if (pi && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) && pi->extra &&
 		    pi->extra->evpn &&
 		    memcmp(evpn_type2_path_info_get_mac(pi), &p->prefix.macip_addr.mac, ETH_ALEN)) {
-			build_evpn_type2_prefix(&moved_p, evpn_type2_path_info_get_mac(pi),
+			build_evpn_type2_prefix(&moved_p, vpn->eth_tag,
+						evpn_type2_path_info_get_mac(pi),
 						&p->prefix.macip_addr.ip);
 			mac_moved = true;
 		}
@@ -2984,7 +2986,8 @@ static void delete_global_evpn_route(struct bgp *bgp, struct evpn_bd *vpn,
 	afi_t afi = AFI_L2VPN;
 	safi_t safi = SAFI_EVPN;
 
-	global_dest = bgp_evpn_global_node_lookup(bgp->rib[afi][safi], safi, p, &vpn->prd, NULL);
+	global_dest = bgp_evpn_global_node_lookup(bgp->rib[afi][safi], safi, p, &vpn->evi->prd,
+						  NULL);
 	if (!global_dest)
 		return;
 
@@ -3023,7 +3026,7 @@ static int delete_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 	if (pi && p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE &&
 	    !is_evpn_prefix_ipaddr_none(p) && pi->extra && pi->extra->evpn &&
 	    memcmp(evpn_type2_path_info_get_mac(pi), &p->prefix.macip_addr.mac, ETH_ALEN)) {
-		build_evpn_type2_prefix(&held_p, evpn_type2_path_info_get_mac(pi),
+		build_evpn_type2_prefix(&held_p, vpn->eth_tag, evpn_type2_path_info_get_mac(pi),
 					&p->prefix.macip_addr.ip);
 		delete_global_evpn_route(bgp, vpn, &held_p);
 	}
@@ -3277,7 +3280,7 @@ static void delete_global_type2_routes(struct bgp *bgp, struct evpn_bd *vpn)
 	afi = AFI_L2VPN;
 	safi = SAFI_EVPN;
 
-	table = bgp_rd_table_lookup(bgp->rib[afi][safi], &vpn->prd);
+	table = bgp_rd_table_lookup(bgp->rib[afi][safi], &vpn->evi->prd);
 	if (table) {
 		for (dest = bgp_table_top(table); dest;
 		     dest = bgp_route_next(dest)) {
@@ -3448,7 +3451,7 @@ int update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 	 */
 	if (bgp_evpn_vni_flood_mode_get(bgp, vpn)
 				== VXLAN_FLOOD_HEAD_END_REPL) {
-		build_evpn_type3_prefix(&p, &vpn->originator_ip);
+		build_evpn_type3_prefix(&p, vpn->eth_tag, &vpn->originator_ip);
 		ret = update_evpn_route(bgp, vpn, &p, 0, 0, 0, NULL);
 		if (ret)
 			return ret;
@@ -3497,7 +3500,7 @@ static int delete_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 	 */
 	delete_global_ead_evi_routes(bgp, vpn);
 
-	build_evpn_type3_prefix(&p, &vpn->originator_ip);
+	build_evpn_type3_prefix(&p, vpn->eth_tag, &vpn->originator_ip);
 
 	/*
 	 * To handle the following scenario:
@@ -3534,7 +3537,7 @@ static int bgp_evpn_mcast_grp_change(struct bgp *bgp, struct evpn_bd *vpn, struc
 	vpn->mcast_grp = mcast_grp;
 
 	if (evpn_bd_is_live(vpn)) {
-		build_evpn_type3_prefix(&p, &vpn->originator_ip);
+		build_evpn_type3_prefix(&p, vpn->eth_tag, &vpn->originator_ip);
 		delete_evpn_route(bgp, vpn, &p);
 	}
 
@@ -3598,7 +3601,7 @@ static void handle_tunnel_ip_change(struct bgp *bgp_vrf, struct bgp *bgp_evpn, s
 		/* Need to withdraw type-3 route as the originator IP is part
 		 * of the key.
 		 */
-		build_evpn_type3_prefix(&p, &vpn->originator_ip);
+		build_evpn_type3_prefix(&p, vpn->eth_tag, &vpn->originator_ip);
 		delete_evpn_route(bgp_evpn, vpn, &p);
 
 		vpn->originator_ip = *originator_ip;
@@ -4484,7 +4487,7 @@ static int is_route_matching_for_vni(struct bgp *bgp, struct evpn_bd *vpn, struc
 
 		/* See if this RT matches specified VNIs import RTs */
 		fq_irt = bgp_evpn_lookup_l2vni_fq_irt_node(bgp, eval);
-		if (fq_irt && listnode_lookup(fq_irt->vnis, vpn))
+		if (fq_irt && listnode_lookup(fq_irt->evis, vpn->evi))
 			return 1;
 
 		/* Also check for a wildcard (non-exact) match, on the
@@ -4494,7 +4497,7 @@ static int is_route_matching_for_vni(struct bgp *bgp, struct evpn_bd *vpn, struc
 		if (bgp_evpn_wildcard_rt_local_admin_from_eval(type, eval, &local_admin_nbo)) {
 			wildcard_irt = bgp_evpn_lookup_l2vni_wildcard_irt_node(bgp,
 									       local_admin_nbo);
-			if (wildcard_irt && listnode_lookup(wildcard_irt->vnis, vpn))
+			if (wildcard_irt && listnode_lookup(wildcard_irt->evis, vpn->evi))
 				return 1;
 		}
 	}
@@ -4977,17 +4980,19 @@ static int install_uninstall_route_in_vrfs(struct bgp *bgp_def, afi_t afi,
 /*
  * Install or uninstall route in matching VNIs (list).
  */
-static int install_uninstall_route_in_vnis(struct bgp *bgp, afi_t afi,
-					   safi_t safi, struct prefix_evpn *evp,
-					   struct bgp_path_info *pi,
-					   struct list *vnis, int install)
+static int install_uninstall_route_in_vnis(struct bgp *bgp, afi_t afi, safi_t safi,
+					   struct prefix_evpn *evp, struct bgp_path_info *pi,
+					   struct list *evis, int install)
 {
+	struct evpn_evi *evi;
 	struct evpn_bd *vpn;
 	struct listnode *node, *nnode;
 
-	for (ALL_LIST_ELEMENTS(vnis, node, nnode, vpn)) {
+	for (ALL_LIST_ELEMENTS(evis, node, nnode, evi)) {
 		int ret;
 
+		/* the EVI's one bridge domain, today's predicate on it */
+		vpn = evi->bd;
 		if (!evpn_bd_is_live(vpn))
 			continue;
 
@@ -5253,7 +5258,7 @@ static int bgp_evpn_install_uninstall_table(struct bgp *bgp, afi_t afi, safi_t s
 						   : NULL;
 				if (fq_irt)
 					install_uninstall_route_in_vnis(bgp, afi, safi, evp, pi,
-									fq_irt->vnis, import);
+									fq_irt->evis, import);
 			}
 
 			if (evp->prefix.route_type != BGP_EVPN_AD_ROUTE &&
@@ -5292,7 +5297,7 @@ static int bgp_evpn_install_uninstall_table(struct bgp *bgp, afi_t afi, safi_t s
 
 			if (wildcard_irt)
 				install_uninstall_route_in_vnis(bgp, afi, safi, evp, pi,
-								wildcard_irt->vnis, import);
+								wildcard_irt->evis, import);
 			if (vrf_wildcard_irt)
 				install_uninstall_route_in_vrfs(bgp, afi, safi, evp, pi,
 								vrf_wildcard_irt->vrfs, import);
@@ -5570,7 +5575,7 @@ static void update_advertise_vni_routes(struct bgp *bgp, struct evpn_bd *vpn)
 	 */
 	if (bgp_evpn_vni_flood_mode_get(bgp, vpn)
 				== VXLAN_FLOOD_HEAD_END_REPL) {
-		build_evpn_type3_prefix(&p, &vpn->originator_ip);
+		build_evpn_type3_prefix(&p, vpn->eth_tag, &vpn->originator_ip);
 		dest = evpn_bd_node_lookup(vpn, &p, NULL);
 		pi = dest ? bgp_evpn_route_get_local_path(bgp, dest, 0) : NULL;
 		if (pi) {
@@ -5626,9 +5631,9 @@ static int delete_withdraw_vni_routes(struct bgp *bgp, struct evpn_bd *vpn)
 	delete_global_type2_routes(bgp, vpn);
 
 	/* Remove type-3 route for this VNI from global table. */
-	build_evpn_type3_prefix(&p, &vpn->originator_ip);
-	global_dest = bgp_evpn_global_node_lookup(bgp->rib[afi][safi], safi, &p,
-						  &vpn->prd, NULL);
+	build_evpn_type3_prefix(&p, vpn->eth_tag, &vpn->originator_ip);
+	global_dest = bgp_evpn_global_node_lookup(bgp->rib[afi][safi], safi, &p, &vpn->evi->prd,
+						  NULL);
 	if (global_dest) {
 		/* Delete route entry in the global EVPN table. */
 		pi = delete_evpn_route_entry(bgp, afi, safi, global_dest, vpn);
@@ -5705,7 +5710,7 @@ void bgp_evpn_vni_type3_originate(struct bgp *bgp, struct evpn_bd *vpn)
 	if (!evpn_bd_is_live(vpn) ||
 	    bgp_evpn_vni_flood_mode_get(bgp, vpn) != VXLAN_FLOOD_HEAD_END_REPL)
 		return;
-	build_evpn_type3_prefix(&p, &vpn->originator_ip);
+	build_evpn_type3_prefix(&p, vpn->eth_tag, &vpn->originator_ip);
 	if (update_evpn_route(bgp, vpn, &p, 0, 0, 0, NULL))
 		flog_err(EC_BGP_EVPN_ROUTE_CREATE, "Type3 route creation failure for VNI %u",
 			 vpn->vni);
@@ -5739,7 +5744,7 @@ static void advertise_withdraw_type3(struct hash_bucket *bucket, void *data)
 		 * head-end replication leaves no RT-3).
 		 * Without one published this finds nothing.
 		 */
-		build_evpn_type3_prefix(&p, &vpn->originator_ip);
+		build_evpn_type3_prefix(&p, vpn->eth_tag, &vpn->originator_ip);
 		delete_evpn_route(bgp, vpn, &p);
 	}
 }
@@ -6528,15 +6533,16 @@ static bool evpn_export_rts_differ(struct bgp_evpn_rt_config *rt_config, as_t as
 bool bgp_evpn_l2vni_import_rts_differ(struct evpn_bd *vpn, struct bgp_evpn_rt_config *want,
 				      bool rfc8365)
 {
-	return evpn_import_rts_differ(want, vpn->vni, rfc8365, &vpn->effective_wildcard_import_rts,
-				      &vpn->effective_fq_import_rts);
+	return evpn_import_rts_differ(want, vpn->vni, rfc8365,
+				      &vpn->evi->effective_wildcard_import_rts,
+				      &vpn->evi->effective_fq_import_rts);
 }
 
 bool bgp_evpn_l2vni_export_rts_differ(struct bgp *bgp, struct evpn_bd *vpn,
 				      struct bgp_evpn_rt_config *want, bool rfc8365)
 {
 	return evpn_export_rts_differ(want, bgp->as, vpn->vni, rfc8365,
-				      &vpn->effective_fq_export_rts);
+				      &vpn->evi->effective_fq_export_rts);
 }
 
 /*
@@ -6581,12 +6587,13 @@ static void bgp_evpn_vrf_regenerate_effective_export_rts(struct bgp *bgp_vrf)
  */
 void bgp_evpn_l2vni_regenerate_effective_import_rts(struct bgp *bgp, struct evpn_bd *vpn)
 {
-	bgp_evpn_effective_wildcard_rt_list_flush(&vpn->effective_wildcard_import_rts);
-	bgp_evpn_effective_fq_rt_list_flush(&vpn->effective_fq_import_rts);
+	bgp_evpn_effective_wildcard_rt_list_flush(&vpn->evi->effective_wildcard_import_rts);
+	bgp_evpn_effective_fq_rt_list_flush(&vpn->evi->effective_fq_import_rts);
 	/* the VNI's own format */
-	evpn_effective_import_rts_fill(vpn->rt_config, vpn->vni, vpn->autort_rfc8365_import,
-				       &vpn->effective_wildcard_import_rts,
-				       &vpn->effective_fq_import_rts);
+	evpn_effective_import_rts_fill(vpn->evi->rt_config, vpn->vni,
+				       vpn->evi->autort_rfc8365_import,
+				       &vpn->evi->effective_wildcard_import_rts,
+				       &vpn->evi->effective_fq_import_rts);
 }
 
 /*
@@ -6595,10 +6602,11 @@ void bgp_evpn_l2vni_regenerate_effective_import_rts(struct bgp *bgp, struct evpn
  */
 void bgp_evpn_l2vni_regenerate_effective_export_rts(struct bgp *bgp, struct evpn_bd *vpn)
 {
-	bgp_evpn_effective_fq_rt_list_flush(&vpn->effective_fq_export_rts);
+	bgp_evpn_effective_fq_rt_list_flush(&vpn->evi->effective_fq_export_rts);
 	/* the AS of the EVPN instance, the VNI's own format */
-	evpn_effective_export_rts_fill(vpn->rt_config, bgp->as, vpn->vni,
-				       vpn->autort_rfc8365_export, &vpn->effective_fq_export_rts);
+	evpn_effective_export_rts_fill(vpn->evi->rt_config, bgp->as, vpn->vni,
+				       vpn->evi->autort_rfc8365_export,
+				       &vpn->evi->effective_fq_export_rts);
 }
 
 static void bgp_evpn_handle_export_rt_change_for_vrf(struct bgp *bgp_vrf)
@@ -7891,7 +7899,7 @@ void bgp_evpn_map_vni_to_its_rts(struct bgp *bgp, struct evpn_bd *vpn)
 	struct bgp_evpn_l2vni_wildcard_irt_node *wildcard_irt;
 	struct bgp_evpn_l2vni_fq_irt_node *fq_irt;
 
-	frr_each (bgp_evpn_effective_wildcard_rt_slu, &vpn->effective_wildcard_import_rts,
+	frr_each (bgp_evpn_effective_wildcard_rt_slu, &vpn->evi->effective_wildcard_import_rts,
 		  wildcard_rt) {
 		/* Wildcard route targets are matched on the local admin
 		 * value alone. This is to facilitate using VNI as the RT
@@ -7899,7 +7907,7 @@ void bgp_evpn_map_vni_to_its_rts(struct bgp *bgp, struct evpn_bd *vpn)
 		 */
 		wildcard_irt =
 			bgp_evpn_lookup_l2vni_wildcard_irt_node(bgp, wildcard_rt->local_admin_nbo);
-		if (wildcard_irt && listnode_lookup(wildcard_irt->vnis, vpn))
+		if (wildcard_irt && listnode_lookup(wildcard_irt->evis, vpn->evi))
 			continue; /* Already mapped. */
 
 		if (!wildcard_irt)
@@ -7908,19 +7916,19 @@ void bgp_evpn_map_vni_to_its_rts(struct bgp *bgp, struct evpn_bd *vpn)
 								     wildcard_rt->local_admin_nbo);
 
 		/* Add VNI to the hash list for this RT. */
-		listnode_add(wildcard_irt->vnis, vpn);
+		listnode_add(wildcard_irt->evis, vpn->evi);
 	}
 
-	frr_each (bgp_evpn_effective_fq_rt_slu, &vpn->effective_fq_import_rts, fq_rt) {
+	frr_each (bgp_evpn_effective_fq_rt_slu, &vpn->evi->effective_fq_import_rts, fq_rt) {
 		fq_irt = bgp_evpn_lookup_l2vni_fq_irt_node(bgp, &fq_rt->ecom_val);
-		if (fq_irt && listnode_lookup(fq_irt->vnis, vpn))
+		if (fq_irt && listnode_lookup(fq_irt->evis, vpn->evi))
 			continue; /* Already mapped. */
 
 		if (!fq_irt)
 			fq_irt = bgp_evpn_l2vni_fq_irt_node_new(bgp, &fq_rt->ecom_val);
 
 		/* Add VNI to the hash list for this RT. */
-		listnode_add(fq_irt->vnis, vpn);
+		listnode_add(fq_irt->evis, vpn->evi);
 	}
 }
 
@@ -7935,7 +7943,7 @@ void bgp_evpn_unmap_vni_from_its_rts(struct bgp *bgp, struct evpn_bd *vpn)
 	struct bgp_evpn_l2vni_wildcard_irt_node *wildcard_irt;
 	struct bgp_evpn_l2vni_fq_irt_node *fq_irt;
 
-	frr_each (bgp_evpn_effective_wildcard_rt_slu, &vpn->effective_wildcard_import_rts,
+	frr_each (bgp_evpn_effective_wildcard_rt_slu, &vpn->evi->effective_wildcard_import_rts,
 		  wildcard_rt) {
 		/* Wildcard route targets are matched on the local admin
 		 * value alone.
@@ -7946,21 +7954,21 @@ void bgp_evpn_unmap_vni_from_its_rts(struct bgp *bgp, struct evpn_bd *vpn)
 			continue; /* Not mapped */
 
 		/* Delete VNI from list for this RT. */
-		listnode_delete(wildcard_irt->vnis, vpn);
+		listnode_delete(wildcard_irt->evis, vpn->evi);
 
-		if (!listnode_head(wildcard_irt->vnis))
+		if (!listnode_head(wildcard_irt->evis))
 			bgp_evpn_l2vni_wildcard_irt_node_free(bgp, wildcard_irt);
 	}
 
-	frr_each (bgp_evpn_effective_fq_rt_slu, &vpn->effective_fq_import_rts, fq_rt) {
+	frr_each (bgp_evpn_effective_fq_rt_slu, &vpn->evi->effective_fq_import_rts, fq_rt) {
 		fq_irt = bgp_evpn_lookup_l2vni_fq_irt_node(bgp, &fq_rt->ecom_val);
 		if (!fq_irt)
 			continue; /* Not mapped */
 
 		/* Delete VNI from list for this RT. */
-		listnode_delete(fq_irt->vnis, vpn);
+		listnode_delete(fq_irt->evis, vpn->evi);
 
-		if (!listnode_head(fq_irt->vnis))
+		if (!listnode_head(fq_irt->evis))
 			bgp_evpn_l2vni_fq_irt_node_free(bgp, fq_irt);
 	}
 }
@@ -8019,10 +8027,10 @@ void bgp_evpn_derive_auto_rd(struct bgp *bgp, struct evpn_bd *vpn)
 	 * another holder has) derives no RD, not router-id:0, and originates
 	 * nothing (evpn_bd_held_rd()).
 	 */
-	form_auto_rd(bgp->router_id, vpn->rd_id, &vpn->prd);
-	if (vpn->prd_pretty)
-		XFREE(MTYPE_BGP_NAME, vpn->prd_pretty);
-	UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_RD_CFGD);
+	form_auto_rd(bgp->router_id, vpn->evi->rd_id, &vpn->evi->prd);
+	if (vpn->evi->prd_pretty)
+		XFREE(MTYPE_BGP_NAME, vpn->evi->prd_pretty);
+	UNSET_FLAG(vpn->evi->flags, EVPN_EVI_FLAG_RD_CFGD);
 }
 
 /*
@@ -8034,9 +8042,9 @@ struct prefix_rd *evpn_bd_held_rd(struct evpn_bd *vpn)
 {
 	if (!bgp_model_evpn_vni_rd_held(vpn->vni))
 		return NULL;
-	if (!evpn_bd_is_rd_configured(vpn) && !vpn->rd_id)
+	if (!evpn_bd_is_rd_configured(vpn) && !vpn->evi->rd_id)
 		return NULL;
-	return &vpn->prd;
+	return &vpn->evi->prd;
 }
 
 /*
@@ -8108,11 +8116,11 @@ static void bgp_evpn_vni_rd_index_granted(void *object, uint16_t index)
 	struct evpn_bd *vpn = object;
 	struct bgp *bgp = bgp_get_evpn();
 
-	vpn->rd_id = index;
+	vpn->evi->rd_id = index;
 	if (!bgp || evpn_bd_lookup(bgp, vpn->vni) != vpn || evpn_bd_is_rd_configured(vpn))
 		return;
 	bgp_evpn_derive_auto_rd(bgp, vpn);
-	zlog_info("VNI %u got its RD %pRDP", vpn->vni, &vpn->prd);
+	zlog_info("VNI %u got its RD %pRDP", vpn->vni, &vpn->evi->prd);
 	if (evpn_bd_is_live(vpn))
 		bgp_evpn_handle_rd_change(bgp, vpn, 0);
 }
@@ -8235,15 +8243,19 @@ struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originato
 	vpn->svi_ifindex = svi_ifindex;
 	vpn->vxlan_flood_ctrl = VXLAN_FLOOD_INHERIT_GLOBAL;
 
+	/* its EVI, before its RD and route targets are derived */
+	vpn->evi = XCALLOC(MTYPE_EVPN_EVI, sizeof(struct evpn_evi));
+	vpn->evi->bd = vpn;
+
 	/* Initialize the route-target configuration and effective lists */
-	vpn->rt_config = bgp_evpn_rt_config_new();
-	bgp_evpn_effective_wildcard_rt_slu_init(&vpn->effective_wildcard_import_rts);
-	bgp_evpn_effective_fq_rt_slu_init(&vpn->effective_fq_import_rts);
-	bgp_evpn_effective_fq_rt_slu_init(&vpn->effective_fq_export_rts);
+	vpn->evi->rt_config = bgp_evpn_rt_config_new();
+	bgp_evpn_effective_wildcard_rt_slu_init(&vpn->evi->effective_wildcard_import_rts);
+	bgp_evpn_effective_fq_rt_slu_init(&vpn->evi->effective_fq_import_rts);
+	bgp_evpn_effective_fq_rt_slu_init(&vpn->evi->effective_fq_export_rts);
 	/* the object of the VNI claims the index of its auto RD (bgp_model_evpn.c) */
 	/* a new VNI takes the format of its instance */
-	vpn->autort_rfc8365_import = bgp->autort_rfc8365_import;
-	vpn->autort_rfc8365_export = bgp->autort_rfc8365_export;
+	vpn->evi->autort_rfc8365_import = bgp->autort_rfc8365_import;
+	vpn->evi->autort_rfc8365_export = bgp->autort_rfc8365_export;
 	derive_rd_rt_for_vni(bgp, vpn);
 
 	/* Initialize EVPN route tables. */
@@ -8283,25 +8295,23 @@ void evpn_bd_free(struct bgp *bgp, struct evpn_bd *vpn)
 	bgp_table_unlock(vpn->mac_table);
 	bgp_evpn_irb_fini(vpn);
 	bgp_evpn_unmap_vni_from_its_rts(bgp, vpn);
-	bgp_evpn_rt_config_free(vpn->rt_config);
-	vpn->rt_config = NULL;
-	bgp_evpn_effective_wildcard_rt_list_flush(&vpn->effective_wildcard_import_rts);
-	bgp_evpn_effective_wildcard_rt_slu_fini(&vpn->effective_wildcard_import_rts);
-	bgp_evpn_effective_fq_rt_list_flush(&vpn->effective_fq_import_rts);
-	bgp_evpn_effective_fq_rt_slu_fini(&vpn->effective_fq_import_rts);
-	bgp_evpn_effective_fq_rt_list_flush(&vpn->effective_fq_export_rts);
-	bgp_evpn_effective_fq_rt_slu_fini(&vpn->effective_fq_export_rts);
-	bgp_rd_index_release(vpn->rd_id, vpn);
+	bgp_evpn_rt_config_free(vpn->evi->rt_config);
+	vpn->evi->rt_config = NULL;
+	bgp_evpn_effective_wildcard_rt_list_flush(&vpn->evi->effective_wildcard_import_rts);
+	bgp_evpn_effective_wildcard_rt_slu_fini(&vpn->evi->effective_wildcard_import_rts);
+	bgp_evpn_effective_fq_rt_list_flush(&vpn->evi->effective_fq_import_rts);
+	bgp_evpn_effective_fq_rt_slu_fini(&vpn->evi->effective_fq_import_rts);
+	bgp_evpn_effective_fq_rt_list_flush(&vpn->evi->effective_fq_export_rts);
+	bgp_evpn_effective_fq_rt_slu_fini(&vpn->evi->effective_fq_export_rts);
+	/* the holder of the RD index is the bridge domain */
+	bgp_rd_index_release(vpn->evi->rd_id, vpn);
 	hash_release(bgp->evpn_bd_svi_hash, vpn);
 	hash_release(bgp->evpn_bd_hash, vpn);
-	if (vpn->prd_pretty)
-		XFREE(MTYPE_BGP_NAME, vpn->prd_pretty);
+	if (vpn->evi->prd_pretty)
+		XFREE(MTYPE_BGP_NAME, vpn->evi->prd_pretty);
+	/* the EVI last: the ES cleanup above reads its RD */
+	XFREE(MTYPE_EVPN_EVI, vpn->evi);
 	QOBJ_UNREG(vpn);
-	XFREE(MTYPE_EVPN_BD, vpn);
-}
-
-static void evpn_bd_hash_free(struct evpn_bd *vpn)
-{
 	XFREE(MTYPE_EVPN_BD, vpn);
 }
 
@@ -8721,7 +8731,7 @@ int bgp_evpn_local_macip_del(struct bgp *bgp, vni_t vni, struct ethaddr *mac,
 		return -1;
 	}
 
-	build_evpn_type2_prefix(&p, mac, ip);
+	build_evpn_type2_prefix(&p, vpn->eth_tag, mac, ip);
 	if (state == ZEBRA_NEIGH_ACTIVE) {
 		/* Remove EVPN type-2 route and schedule for processing. */
 		delete_evpn_route(bgp, vpn, &p);
@@ -8756,7 +8766,7 @@ int bgp_evpn_local_macip_add(struct bgp *bgp, vni_t vni, struct ethaddr *mac, st
 	}
 
 	/* Create EVPN type-2 route and schedule for processing. */
-	build_evpn_type2_prefix(&p, mac, ip);
+	build_evpn_type2_prefix(&p, vpn->eth_tag, mac, ip);
 	if (update_evpn_route(bgp, vpn, &p, flags, arp_nd, seq, esi) == 0) {
 		struct bgp_dest *dest = evpn_bd_node_lookup(vpn, &p, NULL);
 		struct bgp_path_info *pi = dest ? bgp_evpn_local_type2_path(bgp, dest) : NULL;
@@ -9434,7 +9444,7 @@ static void bgp_evpn_local_type2_sweep(struct bgp *bgp, struct evpn_bd *vpn, boo
 			mac = t == 0 ? *evpn_type2_path_info_get_mac(pi)
 				     : key->prefix.macip_addr.mac;
 			ip = t == 0 ? key->prefix.macip_addr.ip : *evpn_type2_path_info_get_ip(pi);
-			build_evpn_type2_prefix(darr_append(stale), &mac, &ip);
+			build_evpn_type2_prefix(darr_append(stale), vpn->eth_tag, &mac, &ip);
 		}
 	}
 	darr_foreach_p (stale, p) {
@@ -9704,7 +9714,7 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 	 */
 	if (bgp_evpn_vni_flood_mode_get(bgp, vpn)
 			== VXLAN_FLOOD_HEAD_END_REPL) {
-		build_evpn_type3_prefix(&p, &vpn->originator_ip);
+		build_evpn_type3_prefix(&p, vpn->eth_tag, &vpn->originator_ip);
 		if (update_evpn_route(bgp, vpn, &p, 0, 0, 0, NULL)) {
 			flog_err(EC_BGP_EVPN_ROUTE_CREATE,
 				 "%u: Type3 route creation failure for VNI %u",
@@ -9757,14 +9767,14 @@ void bgp_evpn_cleanup(struct bgp *bgp)
 		     bgp);
 
 	while ((l2vni_fq_irt = bgp_evpn_l2vni_fq_irt_pop(&bgp->l2vni_fq_irt_nodes))) {
-		list_delete(&l2vni_fq_irt->vnis);
+		list_delete(&l2vni_fq_irt->evis);
 		XFREE(MTYPE_BGP_EVPN_L2VNI_FQ_IRT_NODE, l2vni_fq_irt);
 	}
 	bgp_evpn_l2vni_fq_irt_fini(&bgp->l2vni_fq_irt_nodes);
 
 	while ((l2vni_wildcard_irt =
 			bgp_evpn_l2vni_wildcard_irt_pop(&bgp->l2vni_wildcard_irt_nodes))) {
-		list_delete(&l2vni_wildcard_irt->vnis);
+		list_delete(&l2vni_wildcard_irt->evis);
 		XFREE(MTYPE_BGP_EVPN_L2VNI_WILDCARD_IRT_NODE, l2vni_wildcard_irt);
 	}
 	bgp_evpn_l2vni_wildcard_irt_fini(&bgp->l2vni_wildcard_irt_nodes);
@@ -9781,7 +9791,11 @@ void bgp_evpn_cleanup(struct bgp *bgp)
 	}
 	bgp_evpn_vrf_wildcard_irt_fini(&bgp->vrf_wildcard_irt_nodes);
 
-	hash_clean_and_free(&bgp->evpn_bd_svi_hash, (void (*)(void *))evpn_bd_hash_free);
+	/*
+	 * The SVI hash owns none of its entries: evpn_bd_free() releases each
+	 * and frees the bridge domain, free_vni_entry() freed every one above.
+	 */
+	hash_clean_and_free(&bgp->evpn_bd_svi_hash, NULL);
 
 	/*
 	 * Why is the evpn_bd_hash freed at the top of this function and
@@ -10196,7 +10210,7 @@ static bool bgp_evpn_is_ip_known_in_vni(struct bgp *bgp_evpn, struct evpn_bd *vp
 	if (vpn->remote_ip_hash && hash_lookup(vpn->remote_ip_hash, &tmp))
 		return true;
 
-	build_evpn_type2_prefix(&p, &mac, &ip);
+	build_evpn_type2_prefix(&p, vpn->eth_tag, &mac, &ip);
 	dest = bgp_evpn_vni_ip_node_lookup(vpn->ip_table, &p, NULL);
 	if (!dest)
 		return false;

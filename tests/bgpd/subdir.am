@@ -1446,3 +1446,33 @@ tests_bgpd_test_bgp_process_queue_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_process_queue_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_process_queue_SOURCES = tests/bgpd/test_bgp_process_queue.c
 EXTRA_DIST += tests/bgpd/test_bgp_process_queue.py
+
+
+# every row of the pure state of an EVPN domain
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_domain_status
+endif
+tests_bgpd_test_bgp_evpn_domain_status_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_domain_status_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_domain_status_SOURCES = \
+	bgpd/bgp_evpn_domain_status.c \
+	tests/bgpd/test_bgp_evpn_domain_status.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_domain_status.py
+
+
+# the registry of the EVPN domains as the apply keeps it
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_domain
+endif
+tests_bgpd_test_bgp_evpn_domain_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_domain_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_domain_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_domain_SOURCES = tests/bgpd/test_bgp_evpn_domain.c
+nodist_tests_bgpd_test_bgp_evpn_domain_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_domain.py
