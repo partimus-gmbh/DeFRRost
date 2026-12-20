@@ -19,7 +19,7 @@ mkdir -p /tmp/libyang
 tar xzf "$B/libyang-6.4.13.tar.gz" -C /tmp/libyang --strip-components=1
 cmake -S /tmp/libyang -B /tmp/libyang/build -DCMAKE_INSTALL_PREFIX=/usr \
 	-DCMAKE_BUILD_TYPE=Release -DENABLE_TESTS=OFF
-make -C /tmp/libyang/build -j "$(nproc)" install
+make -C /tmp/libyang/build -j "${BUILD_JOBS:-$(nproc)}" install
 ldconfig
 rm -rf /tmp/libyang
 

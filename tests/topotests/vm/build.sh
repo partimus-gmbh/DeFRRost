@@ -12,6 +12,8 @@
 #                 [--no-rootfs] [--no-boot-check]
 # TOPOTEST_VM_DIR must be set. Outputs go to $TOPOTEST_VM_DIR/out unless
 # --out is given, downloads are cached in $TOPOTEST_VM_DIR/downloads.
+# TOPOTEST_VM_BUILD_CPUS=N caps the builder container at N CPUs and its
+# make jobs at N, for a build beside other work on the machine.
 # --kernel-dir adds kernel NAME built elsewhere: DIR holds vmlinuz,
 # config and modroot/lib/modules/<release>/ (make modules_install
 # INSTALL_MOD_PATH=DIR/modroot). A NAME of kernels/ built this way
@@ -72,6 +74,14 @@ while [ $# -gt 0 ]; do
 	esac
 	shift
 done
+cpus=()
+if [ -n "${TOPOTEST_VM_BUILD_CPUS:-}" ]; then
+	[[ $TOPOTEST_VM_BUILD_CPUS =~ ^[1-9][0-9]*$ ]] || {
+		echo "F: TOPOTEST_VM_BUILD_CPUS wants a number of CPUs, not $TOPOTEST_VM_BUILD_CPUS" >&2
+		exit 1
+	}
+	cpus=(--cpus "$TOPOTEST_VM_BUILD_CPUS" -e BUILD_JOBS="$TOPOTEST_VM_BUILD_CPUS")
+fi
 if [ -z "$kernels" ] && [ -z "$dirkernels" ]; then
 	for f in "$VMSRC"/kernels/*.lock; do
 		kernels="$kernels $(basename "$f" .lock)"
@@ -196,7 +206,9 @@ log "all inputs verified"
 
 log "builder image $BUILDER_IMAGE"
 docker pull -q "$BUILDER_IMAGE" > /dev/null
-docker run --rm --privileged \
+# The label tells the builder of this output directory from other
+# containers on the machine (docker ps --filter label=...).
+docker run --rm --privileged --label "frr-topotest-vm.build=$out" "${cpus[@]}" \
 	-e OWNER="$(id -u):$(id -g)" -e BUILD_ROOTFS="$rootfs" -e KERNELS="$all" \
 	-v "$VMSRC:/vm:ro" -v "$dl:/dl:ro" -v "$stage:/out" "${kdirs[@]}" \
 	-v "$TOPOTEST_VM_DIR/cache/apt:/aptcache" \

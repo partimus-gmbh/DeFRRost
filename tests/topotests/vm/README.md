@@ -83,6 +83,9 @@ after every check passed, the rootfs image together with its checksum
 in `out/manifest/rootfs.img.sha256`, and the runners read `out/` under
 a shared lock, so they never see one without the other.
 
+`TOPOTEST_VM_BUILD_CPUS=N` caps the builder container at N CPUs and
+its make jobs at N, its label `frr-topotest-vm.build=<out>` tells it
+from other containers.
 `build.sh --out DIR` builds into another directory, `--kernels "NAME..."`
 builds only some kernels, `--kernel-dir NAME=DIR` adds a kernel built
 elsewhere (see below, a NAME of `kernels/` takes the place of the
