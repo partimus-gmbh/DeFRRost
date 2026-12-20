@@ -19,6 +19,9 @@
  * - one apply walks the tree once for its bridge domains and once for its
  *   IP-VRFs, with EVPN on, with its transport disabled and with its
  *   underlay without BGP;
+ * - the state of a domain while the instance of its underlay ends (vrf
+ *   default's with EVPN on, vrf UL's without it): off, its underlay BGP
+ *   not running, no instance; on again, in it, once it no longer ends;
  * - terminate: no domain left (and nothing leaked, under ASAN).
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -201,6 +204,28 @@ static bool walks_once(const struct tree *t)
 	return bds == 1 && ipvrfs == 1;
 }
 
+/*
+ * The state of name is on in instance (on), or off for reason without an
+ * instance.
+ */
+static bool state_is(const char *name, bool on, enum evpn_domain_reason reason,
+		     const struct bgp *instance)
+{
+	const struct bgp_evpn_domain *dom = bgp_evpn_domain_find(name);
+	const struct bgp *is = NULL;
+	struct evpn_domain_status st;
+
+	if (!dom) {
+		printf("  %s: no domain\n", name);
+		return false;
+	}
+	st = bgp_model_evpn_domain_status(dom, &is);
+	if (st.on != on || st.reason != reason || is != instance)
+		printf("  %s: on %d reason %s instance %s\n", name, st.on,
+		       evpn_domain_reason_str(st.reason), is ? is->name_pretty : "none");
+	return st.on == on && st.reason == reason && is == instance;
+}
+
 /* The values the registry holds for name, as one line ("none" without the domain). */
 static const char *values(const char *name)
 {
@@ -249,6 +274,8 @@ static void cases(void)
 	const struct tree on = { .domain = "dc", .underlay = "default", .vni = 100 };
 	struct tree t;
 	struct bgp_evpn_domain *dom;
+	struct bgp *ul = NULL;
+	as_t asn = 65001;
 	char longer[66];
 
 	commit(&on);
@@ -336,6 +363,31 @@ static void cases(void)
 	t.underlay = "UL";
 	check("its underlay without BGP: the apply walks the tree once for each kind",
 	      walks_once(&t) && !bgp_evpn_enabled(base));
+
+	commit(&on);
+	check("its default underlay instance running: on, in it",
+	      state_is("dc", true, EVPN_DOMAIN_REASON_NONE, base));
+	SET_FLAG(base->flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	check("its default underlay instance ending: off, its underlay BGP not running",
+	      state_is("dc", false, EVPN_DOMAIN_REASON_NO_UNDERLAY_BGP, NULL));
+	UNSET_FLAG(base->flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	check("its default underlay instance no longer ending: on, in it",
+	      state_is("dc", true, EVPN_DOMAIN_REASON_NONE, base));
+	t = on;
+	t.underlay = "UL";
+	commit(&t);
+	if (bgp_get(&ul, &asn, "UL", BGP_INSTANCE_TYPE_VRF, NULL, ASNOTATION_PLAIN) < 0 || !ul) {
+		printf("no instance UL\n");
+		failed = 1;
+	} else {
+		check("its underlay instance of vrf UL running: off, not on in it",
+		      state_is("dc", false, EVPN_DOMAIN_REASON_NOT_ON_IN_BGP, NULL));
+		SET_FLAG(ul->flags, BGP_FLAG_DELETE_IN_PROGRESS);
+		check("its underlay instance of vrf UL ending: off, its underlay BGP not running",
+		      state_is("dc", false, EVPN_DOMAIN_REASON_NO_UNDERLAY_BGP, NULL));
+		UNSET_FLAG(ul->flags, BGP_FLAG_DELETE_IN_PROGRESS);
+		bgp_delete(ul);
+	}
 
 	commit(&on);
 	bgp_model_evpn_terminate();

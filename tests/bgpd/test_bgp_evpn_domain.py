@@ -27,6 +27,11 @@ CASES = [
     "EVPN on: the apply walks the tree once for each kind of declaration",
     "its transport disabled: the apply walks the tree once for each kind",
     "its underlay without BGP: the apply walks the tree once for each kind",
+    "its default underlay instance running: on, in it",
+    "its default underlay instance ending: off, its underlay BGP not running",
+    "its default underlay instance no longer ending: on, in it",
+    "its underlay instance of vrf UL running: off, not on in it",
+    "its underlay instance of vrf UL ending: off, its underlay BGP not running",
     "terminate: no domain left",
 ]
 
