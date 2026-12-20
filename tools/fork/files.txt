@@ -416,6 +416,9 @@ zebra/zebra_bd_tenant.c
 zebra/zebra_bd_tenant.h
 zebra/zebra_dvni_src.c
 zebra/zebra_dvni_src.h
+zebra/zebra_evpn_adapter.c
+zebra/zebra_evpn_adapter.h
+zebra/zebra_evpn_adapter_dev.h
 zebra/zebra_evpn_adv.c
 zebra/zebra_evpn_adv.h
 zebra/zebra_evpn_domain.c

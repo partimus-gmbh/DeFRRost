@@ -33,6 +33,7 @@
 #include "zebra/zebra_dvni_src.h"
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_trace.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, NHG, "Nexthop Group Entry");
@@ -2294,7 +2295,7 @@ static struct interface *l3vni_svd(const struct zebra_l3vni *zl3vni)
 {
 	if (!zl3vni || !zl3vni_oper_up(zl3vni) || !IS_ZL3VNI_SVD_BACKED(zl3vni))
 		return NULL;
-	return zl3vni->vxlan_if;
+	return zl3vni->binding->vxlan_if;
 }
 
 /* A device the search offers, with the family of its local address */

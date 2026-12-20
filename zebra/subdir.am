@@ -110,6 +110,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_evpn_mh.c \
 	zebra/zebra_neigh.c \
 	zebra/zserv.c \
+	zebra/zebra_evpn_adapter.c \
 	# end
 
 clippy_scan += \
@@ -204,6 +205,8 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_l2_bridge_if.h \
 	zebra/zebra_vxlan_if.h \
 	zebra/zserv.h \
+	zebra/zebra_evpn_adapter.h \
+	zebra/zebra_evpn_adapter_dev.h \
 	# end
 
 noinst_HEADERS += \

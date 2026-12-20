@@ -37,13 +37,13 @@ static inline void zevpn_vxlan_if_set(struct zebra_evpn *zevpn,
 	struct zebra_if *zif;
 
 	if (set) {
-		if (zevpn->vxlan_if == ifp)
+		if (zevpn->binding->vxlan_if == ifp)
 			return;
-		zevpn->vxlan_if = ifp;
+		zevpn->binding->vxlan_if = ifp;
 	} else {
-		if (!zevpn->vxlan_if)
+		if (!zevpn->binding->vxlan_if)
 			return;
-		zevpn->vxlan_if = NULL;
+		zevpn->binding->vxlan_if = NULL;
 	}
 
 	if (ifp)
@@ -59,13 +59,13 @@ static inline void zevpn_bridge_if_set(struct zebra_evpn *zevpn,
 				       struct interface *ifp, bool set)
 {
 	if (set) {
-		if (zevpn->bridge_if == ifp)
+		if (zevpn->binding->bridge_if == ifp)
 			return;
-		zevpn->bridge_if = ifp;
+		zevpn->binding->bridge_if = ifp;
 	} else {
-		if (!zevpn->bridge_if)
+		if (!zevpn->binding->bridge_if)
 			return;
-		zevpn->bridge_if = NULL;
+		zevpn->binding->bridge_if = NULL;
 	}
 }
 
@@ -74,12 +74,12 @@ static inline void zl3vni_bridge_if_set(struct zebra_l3vni *zl3vni,
 					struct interface *ifp, bool set)
 {
 	if (set) {
-		if (zl3vni->bridge_if == ifp)
+		if (zl3vni->binding->bridge_if == ifp)
 			return;
-		zl3vni->bridge_if = ifp;
+		zl3vni->binding->bridge_if = ifp;
 	} else {
-		if (!zl3vni->bridge_if)
+		if (!zl3vni->binding->bridge_if)
 			return;
-		zl3vni->bridge_if = NULL;
+		zl3vni->binding->bridge_if = NULL;
 	}
 }

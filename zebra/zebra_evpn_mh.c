@@ -39,6 +39,7 @@
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_nhg.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, ZACC_BD, "Access Broadcast Domain");
@@ -783,7 +784,8 @@ void zebra_evpn_vl_vxl_ref(uint16_t vid, vni_t vni_id,
 	 * device that makes the VNI ambiguous is referenced before its add
 	 * takes the EVPN down (zebra_vxlan_vni_device())
 	 */
-	if (acc_bd->zevpn && acc_bd->zevpn->vxlan_if && acc_bd->zevpn->vxlan_if != vxlan_zif->ifp)
+	if (acc_bd->zevpn && acc_bd->zevpn->binding->vxlan_if &&
+	    acc_bd->zevpn->binding->vxlan_if != vxlan_zif->ifp)
 		acc_bd->zevpn = NULL;
 	if (acc_bd->zevpn == old_zevpn)
 		return;
