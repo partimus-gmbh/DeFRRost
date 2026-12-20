@@ -798,11 +798,11 @@ static void mevpn_claims(struct bgp *base)
 static void mevpn_rd_leave(struct bgp *base, struct mevpn_bd *bd, struct evpn_bd *vpn,
 			   struct prefix_rd *prd_was)
 {
-	*prd_was = vpn->prd;
+	*prd_was = vpn->evi->prd;
 	if (bd->rd_held && !mevpn_rd_holds(bd) && evpn_bd_is_live(vpn))
 		bgp_evpn_handle_rd_change(base, vpn, 1);
 	if (bd->rd_auto)
-		vpn->rd_id = bd->claim;
+		vpn->evi->rd_id = bd->claim;
 }
 
 /*
@@ -816,7 +816,7 @@ static void mevpn_rd_enter(struct bgp *base, struct mevpn_bd *bd, struct evpn_bd
 	bool holds = mevpn_rd_holds(bd);
 
 	if (!bd->rd_held && holds && evpn_bd_is_live(vpn) &&
-	    !memcmp(prd_was->val, vpn->prd.val, sizeof(prd_was->val)))
+	    !memcmp(prd_was->val, vpn->evi->prd.val, sizeof(prd_was->val)))
 		bgp_evpn_handle_rd_change(base, vpn, 0);
 	bd->rd_held = holds;
 }
@@ -2636,7 +2636,7 @@ bool bgp_model_evpn_vni_rd_held(vni_t vni)
 		return false;
 	/* an auto RD is derived from the VNI's rd_id (mevpn_rd_leave()) */
 	vpn = bd->rd_auto ? mevpn_vpn(bd, &bgp) : NULL;
-	return !vpn || vpn->rd_id == bd->claim;
+	return !vpn || vpn->evi->rd_id == bd->claim;
 }
 
 bool bgp_model_evpn_vni_rd_none(vni_t vni, char *buf, size_t size)

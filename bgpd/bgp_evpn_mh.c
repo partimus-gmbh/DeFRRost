@@ -584,7 +584,7 @@ static int bgp_evpn_mh_route_delete(struct bgp *bgp, struct bgp_evpn_es *es, str
 
 	if (vpn) {
 		rt_table = vpn->ip_table;
-		prd = &vpn->prd;
+		prd = &vpn->evi->prd;
 		publisher = vpn;
 	} else {
 		rt_table = es->route_table;
@@ -695,7 +695,7 @@ int delete_global_ead_evi_routes(struct bgp *bgp, struct evpn_bd *vpn)
 	safi = SAFI_EVPN;
 
 	/* Find the table of the VNI's RD in the global table */
-	table = bgp_rd_table_lookup(bgp->rib[afi][safi], &vpn->prd);
+	table = bgp_rd_table_lookup(bgp->rib[afi][safi], &vpn->evi->prd);
 	if (table) {
 		/*
 		 * Iterate over all the routes in this table and delete EAD/EVI
@@ -1044,7 +1044,7 @@ static void bgp_evpn_type1_es_route_extcomm_build(struct bgp_evpn_es_frag *es_fr
 			if (!CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
 				continue;
 			frr_each (bgp_evpn_effective_fq_rt_slu,
-				  &es_evi->vpn->effective_fq_export_rts, fq_rt)
+				  &es_evi->vpn->evi->effective_fq_export_rts, fq_rt)
 				ecommunity_append_val_unchecked(ecom, &fq_rt->ecom_val);
 		}
 	}
@@ -1073,7 +1073,7 @@ static void bgp_evpn_type1_evi_route_extcomm_build(struct bgp_evpn_es *es, struc
 	ecommunity_append_val_unchecked(ecom, &eval_tmp);
 
 	/* Add export RTs for the L2-VNI. */
-	frr_each (bgp_evpn_effective_fq_rt_slu, &vpn->effective_fq_export_rts, fq_rt)
+	frr_each (bgp_evpn_effective_fq_rt_slu, &vpn->evi->effective_fq_export_rts, fq_rt)
 		ecommunity_append_val_unchecked(ecom, &fq_rt->ecom_val);
 
 	/* Attach the extended community last: bgp_attr_set_ecommunity()

@@ -179,11 +179,11 @@ static void display_vrf_wildcard_import_rt(struct vty *vty,
 /* Display the list of VNIs importing routes matching one route-target,
  * with the route-target already rendered into rt_buf by the caller.
  */
-static void display_import_rt_l2vnis(struct vty *vty, struct list *vnis, const char *rt_buf,
+static void display_import_rt_l2vnis(struct vty *vty, struct list *evis, const char *rt_buf,
 				     json_object *json)
 {
 	struct listnode *node, *nnode;
-	struct evpn_bd *tmp_vpn;
+	struct evpn_evi *evi;
 	json_object *json_rt = NULL;
 	json_object *json_vnis = NULL;
 
@@ -196,11 +196,11 @@ static void display_import_rt_l2vnis(struct vty *vty, struct list *vnis, const c
 		vty_out(vty, "\nList of VNIs importing routes with this route-target:\n");
 	}
 
-	for (ALL_LIST_ELEMENTS(vnis, node, nnode, tmp_vpn)) {
+	for (ALL_LIST_ELEMENTS(evis, node, nnode, evi)) {
 		if (json)
-			json_object_array_add(json_vnis, json_object_new_int(tmp_vpn->vni));
+			json_object_array_add(json_vnis, json_object_new_int(evi->bd->vni));
 		else
-			vty_out(vty, "  %u\n", tmp_vpn->vni);
+			vty_out(vty, "  %u\n", evi->bd->vni);
 	}
 
 	if (json) {
@@ -220,7 +220,7 @@ static void display_l2vni_import_rt(struct vty *vty, struct bgp_evpn_l2vni_fq_ir
 	if (!evpn_format_rt(&irt->rt, rt_buf, sizeof(rt_buf)))
 		return;
 
-	display_import_rt_l2vnis(vty, irt->vnis, rt_buf, json);
+	display_import_rt_l2vnis(vty, irt->evis, rt_buf, json);
 }
 
 /* Display one wildcard L2VNI import route-target (matched on local-admin only)
@@ -234,7 +234,7 @@ static void display_l2vni_wildcard_import_rt(struct vty *vty,
 
 	bgp_evpn_format_wildcard_rt_local_admin(rt_buf, sizeof(rt_buf), irt->local_admin_nbo);
 
-	display_import_rt_l2vnis(vty, irt->vnis, rt_buf, json);
+	display_import_rt_l2vnis(vty, irt->evis, rt_buf, json);
 }
 
 static void bgp_evpn_show_route_rd_header(struct vty *vty, const struct prefix_rd *prd,
@@ -525,9 +525,10 @@ static void display_l2vni(struct vty *vty, struct evpn_bd *vpn, json_object *jso
 	}
 
 	display_rt_list(vty, json, "importRts", "Import Route Target",
-			&vpn->effective_wildcard_import_rts, &vpn->effective_fq_import_rts);
+			&vpn->evi->effective_wildcard_import_rts,
+			&vpn->evi->effective_fq_import_rts);
 	display_rt_list(vty, json, "exportRts", "Export Route Target", NULL,
-			&vpn->effective_fq_export_rts);
+			&vpn->evi->effective_fq_export_rts);
 
 	ecommunity_strfree(&soo_str);
 }
@@ -1095,9 +1096,10 @@ static void show_l2vni_entry(struct hash_bucket *bucket, void *args[])
 					 evpn_bd_rd_none(vpn, none, sizeof(none))));
 	}
 
-	show_vni_entry_rt_cols(vty, json, json_vni, vpn->vni, &vpn->effective_wildcard_import_rts,
-			       &vpn->effective_fq_import_rts, &vpn->effective_fq_export_rts,
-			       vpn->tenant_vrf_id);
+	show_vni_entry_rt_cols(vty, json, json_vni, vpn->vni,
+			       &vpn->evi->effective_wildcard_import_rts,
+			       &vpn->evi->effective_fq_import_rts,
+			       &vpn->evi->effective_fq_export_rts, vpn->tenant_vrf_id);
 }
 
 static int bgp_show_ethernet_vpn(struct vty *vty, struct prefix_rd *prd, enum bgp_show_type type,
@@ -2943,7 +2945,7 @@ static const char *bgp_evpn_autort_mode_str(enum bgp_evpn_autort_cfgd autort)
 
 static void write_vni_config(struct vty *vty, struct evpn_bd *vpn)
 {
-	struct bgp_evpn_rt_config *rt_config = vpn->rt_config;
+	struct bgp_evpn_rt_config *rt_config = vpn->evi->rt_config;
 	struct bgp_evpn_cfgd_rt *cfgd_rt;
 	const char *autort_mode_str;
 	char rt_buf[RT_ADDRSTRLEN];
@@ -2951,7 +2953,7 @@ static void write_vni_config(struct vty *vty, struct evpn_bd *vpn)
 	if (evpn_bd_is_configured(vpn)) {
 		vty_out(vty, "  vni %u\n", vpn->vni);
 		if (evpn_bd_is_rd_configured(vpn))
-			vty_out(vty, "   rd %s\n", vpn->prd_pretty);
+			vty_out(vty, "   rd %s\n", vpn->evi->prd_pretty);
 
 		/* The mode of the VNI as configured: it applies whatever the
 		 * global mode becomes.

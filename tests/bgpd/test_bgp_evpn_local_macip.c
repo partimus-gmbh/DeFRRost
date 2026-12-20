@@ -103,7 +103,7 @@ static bool global_route(struct evpn_bd *vpn, const char *mac_text, const char *
 	addresses(mac_text, ip_text, &mac, &ip);
 	build_evpn_type2_prefix(&p, &mac, &ip);
 	dest = bgp_evpn_global_node_lookup(base->rib[AFI_L2VPN][SAFI_EVPN], SAFI_EVPN, &p,
-					   &vpn->prd, NULL);
+					   &vpn->evi->prd, NULL);
 	if (!dest)
 		return false;
 	pi = bgp_evpn_published_path(base, dest, vpn);
