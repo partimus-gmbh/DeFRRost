@@ -2,8 +2,11 @@
 /*
  * The adapter of zebra's EVPN instances (zebra/zebra_evpn_adapter.c) on
  * zebra's own objects: the facts of the remote MAC writes, the two pulls
- * with their change mark, the EVPN table's setter, and the remote MAC
- * install on an instance without a VXLAN device.
+ * with their change mark, the EVPN table's setter, the remote MAC
+ * install on an instance without a VXLAN device, and the end of an L2
+ * instance with its device in every table: from the table that holds it,
+ * released by its access bridge domains, and an ended interface cleared
+ * from every binding.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -12,20 +15,32 @@
 
 #include <linux/rtnetlink.h>
 
+#include "lib/command.h"
+#include "lib/darr.h"
 #include "lib/frrevent.h"
+#include "lib/memory.h"
+#include "lib/printfrr.h"
 #include "lib/privs.h"
+#include "lib/wheel.h"
 
 #include "zebra/interface.h"
 #include "zebra/rib.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_mac.h"
+#include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_l2.h"
+#include "zebra/zebra_l2_bridge_if.h"
 #include "zebra/zebra_mpls.h"
+#include "zebra/zebra_neigh.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
+#include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_vxlan_private.h"
+#include "zebra/zebra_evpn_vxlan.h"
 #include "zebra/zserv.h"
 
 /* what zebra/main.c has for the rest of zebra */
@@ -260,21 +275,632 @@ static void install_without_device(void)
 	zebra_evpn_del(zevpn);
 }
 
+/*
+ * The end of an instance with its device, from the table that holds it.
+ * Each case has two EVPN tables of its own: other holds the instances
+ * outside the selected table, sel is selected. Devices are zebra's own,
+ * made as the kernel's link add makes them. A case reads no instance
+ * through a pointer kept from before an end: it looks instances up.
+ */
+struct tables {
+	struct zebra_vrf other, sel;
+};
+
+static void tables_make(struct tables *t)
+{
+	memset(t, 0, sizeof(*t));
+	t->other.vrf = t->sel.vrf = zvrf_default.vrf;
+	zebra_vxlan_init_tables(&t->other);
+	zebra_vxlan_init_tables(&t->sel);
+	/* EVPN is on in either while it is selected */
+	t->other.advertise_all_vni = t->sel.advertise_all_vni = 1;
+}
+
+static struct zebra_evpn *in_table(struct zebra_vrf *zvrf, vni_t vni)
+{
+	struct zebra_evpn tmp = { .vni = vni };
+
+	return zvrf->evpn_table ? hash_lookup(zvrf->evpn_table, &tmp) : NULL;
+}
+
+/* An instance of vni made in zvrf's table */
+static struct zebra_evpn *add_in(struct zebra_vrf *zvrf, vni_t vni)
+{
+	zevpn_evpn_vrf_set(zvrf);
+	return zebra_evpn_add(vni);
+}
+
+static ifindex_t next_index = 100;
+
+static struct interface *dev_new(const char *kind, enum zebra_iftype type)
+{
+	char name[IFNAMSIZ];
+	struct interface *ifp;
+	struct zebra_if *zif;
+
+	snprintfrr(name, sizeof(name), "%s%d", kind, next_index);
+	ifp = if_get_by_name(name, VRF_DEFAULT, VRF_DEFAULT_NAME);
+	if_set_index(ifp, next_index++);
+	zebra_ns_link_ifp(zebra_ns_get(), ifp);
+	zif = ifp->info;
+	zif->zif_type = type;
+	return ifp;
+}
+
+static struct interface *bridge_new(void)
+{
+	struct interface *br = dev_new("br", ZEBRA_IF_BRIDGE);
+	struct zebra_if *zif = br->info;
+
+	zif->l2info.br.bridge.vlan_aware = true;
+	zebra_l2_bridge_if_add(br);
+	return br;
+}
+
+static void enslave(struct interface *ifp, struct interface *br)
+{
+	struct zebra_if *zif = ifp->info;
+
+	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
+	zif->brslave_info.bridge_ifindex = br->ifindex;
+	zif->brslave_info.br_if = br;
+}
+
+/* A traditional VXLAN device of vni, mapped to vid in br */
+static struct interface *vxlan_new(vni_t vni, vlanid_t vid, struct interface *br)
+{
+	struct interface *vx = dev_new("vx", ZEBRA_IF_VXLAN);
+	struct zebra_if *zif = vx->info;
+
+	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
+	zif->l2info.vxl.vni_info.vni.vni = vni;
+	zif->l2info.vxl.vni_info.vni.access_vlan = vid;
+	if (br)
+		enslave(vx, br);
+	return vx;
+}
+
+/* A single VXLAN device in br, carrying no VNI yet */
+static struct interface *svd_new(struct interface *br)
+{
+	struct interface *vx = dev_new("svd", ZEBRA_IF_VXLAN);
+	struct zebra_if *zif = vx->info;
+
+	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_SVD;
+	zebra_vxlan_if_vni_table_create(zif);
+	enslave(vx, br);
+	return vx;
+}
+
+static void svd_carry(struct interface *svd, vni_t vni, vlanid_t vid)
+{
+	struct zebra_if *zif = svd->info;
+	struct zebra_vxlan_vni tmp = { .vni = vni, .access_vlan = vid };
+
+	hash_get(zif->l2info.vxl.vni_info.vni_table, &tmp, zebra_vxlan_vni_alloc);
+}
+
+/* zevpn bound to vx as a device's add binds it: device, bridge, VLAN */
+static void bind_to(struct zebra_evpn *zevpn, struct interface *vx)
+{
+	struct zebra_if *zif = vx->info;
+	struct zebra_vxlan_vni *vnip = zebra_vxlan_if_vni_find(zif, zevpn->vni);
+
+	zevpn_vxlan_if_set(zevpn, vx, true);
+	zevpn_bridge_if_set(zevpn, zif->brslave_info.br_if, true);
+	zevpn_set_vid(zevpn->binding, vnip->access_vlan);
+}
+
+static bool binding_names(const struct zevpn_binding *b, const struct interface *ifp)
+{
+	return b->vxlan_if == ifp || b->bridge_if == ifp || b->svi_if == ifp ||
+	       b->mac_vlan_if == ifp;
+}
+
+struct naming {
+	const struct interface *ifp;
+	int count;
+};
+
+static void l2_naming(struct hash_bucket *bucket, void *arg)
+{
+	const struct zebra_evpn *zevpn = bucket->data;
+	struct naming *n = arg;
+
+	n->count += binding_names(zevpn->binding, n->ifp);
+}
+
+static void l3_naming(struct hash_bucket *bucket, void *arg)
+{
+	const struct zebra_l3vni *zl3vni = bucket->data;
+	struct naming *n = arg;
+
+	n->count += binding_names(zl3vni->binding, n->ifp);
+}
+
+/* The bindings of t's tables and of the L3 table that name ifp */
+static int naming(struct tables *t, const struct interface *ifp)
+{
+	struct naming n = { .ifp = ifp };
+
+	if (t->other.evpn_table)
+		hash_iterate(t->other.evpn_table, l2_naming, &n);
+	if (t->sel.evpn_table)
+		hash_iterate(t->sel.evpn_table, l2_naming, &n);
+	hash_iterate(zrouter.l3vni_table, l3_naming, &n);
+	return n.count;
+}
+
+static int bindings_count(void *arg, struct memgroup *mg, struct memtype *mt)
+{
+	size_t *n = arg;
+
+	if (mt && !strcmp(mt->name, "EVPN instance binding"))
+		*n = mt->n_alloc;
+	return 0;
+}
+
+/* Every live binding, of every table */
+static size_t bindings_live(void)
+{
+	size_t n = 0;
+
+	qmem_walk(bindings_count, &n);
+	return n;
+}
+
+struct acc_naming {
+	uintptr_t zevpn;
+	bool found;
+};
+
+static void acc_bd_naming(struct hash_bucket *bucket, void *arg)
+{
+	const struct zebra_evpn_access_bd *acc_bd = bucket->data;
+	struct acc_naming *n = arg;
+
+	if ((uintptr_t)acc_bd->zevpn == n->zevpn)
+		n->found = true;
+}
+
+/* An access bridge domain names the instance that was at gone */
+static bool acc_bd_names(uintptr_t gone)
+{
+	struct acc_naming n = { .zevpn = gone };
+
+	hash_iterate(zrouter.mh_info->evpn_vlan_table, acc_bd_naming, &n);
+	return n.found;
+}
+
+/* bgpd's session, which counts the VNI and prefix deletes zebra sends it */
+static struct zserv bgp;
+
+static void bgp_session(void)
+{
+	if (bgp.proto)
+		return;
+	bgp.proto = ZEBRA_ROUTE_BGP;
+	bgp.sock = -1;
+	bgp.ended = true;
+	TAILQ_INIT(&bgp.gr_info_queue);
+	zserv_client_list_add_tail(&zrouter.client_list, &bgp);
+}
+
+static double seconds(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static void end_from_own_table(void)
+{
+	struct tables t, t2;
+	struct zebra_evpn *zevpn;
+	size_t before;
+	bool ok;
+
+	tables_make(&t);
+	before = bindings_live();
+	add_in(&t.other, 7001);
+	add_in(&t.sel, 7001);
+	zebra_vxlan_close_tables(&t.other);
+	zevpn = in_table(&t.sel, 7001);
+	ok = zevpn && bindings_live() == before + 1;
+	check("table: another table's close ends its instance there, the selected instance of its VNI stays, the one binding left",
+	      ok);
+	if (zevpn)
+		zebra_evpn_vxlan_del(zevpn);
+
+	tables_make(&t2);
+	before = bindings_live();
+	add_in(&t2.other, 7002);
+	zevpn_evpn_vrf_set(&t2.sel);
+	zebra_vxlan_close_tables(&t2.other);
+	check("table: another table's close ends its instance with none selected for its VNI, no binding left",
+	      bindings_live() == before);
+	zevpn_evpn_vrf_set(NULL);
+}
+
+static void access_bd_released_by_instance(void)
+{
+	struct tables t;
+	struct interface *br, *vx;
+	struct zebra_evpn *zevpn;
+	struct zebra_evpn_access_bd *acc_bd;
+	uintptr_t gone;
+	bool ok;
+
+	tables_make(&t);
+	br = bridge_new();
+	vx = vxlan_new(7101, 10, br);
+	zevpn = add_in(&t.sel, 7101);
+	bind_to(zevpn, vx);
+	gone = (uintptr_t)zevpn;
+	ok = acc_bd_names(gone);
+	/* detached from its bridge, then deleted */
+	zebra_l2if_update_bridge_slave(vx, IFINDEX_INTERNAL, ZEBRA_BRIDGE_NO_ACTION);
+	zebra_l2_vxlanif_del(vx);
+	ok = ok && !in_table(&t.sel, 7101) && !acc_bd_names(gone);
+	check("access BD: an instance whose device left its bridge and was deleted is named by none",
+	      ok);
+	if_delete(&vx);
+	if_delete(&br);
+
+	br = bridge_new();
+	vx = vxlan_new(7102, 11, br);
+	bind_to(add_in(&t.other, 7102), vx);
+	bind_to(add_in(&t.sel, 7102), vx);
+	zevpn = in_table(&t.other, 7102);
+	zebra_evpn_vxlan_del(zevpn);
+	zevpn = in_table(&t.sel, 7102);
+	acc_bd = zebra_evpn_acc_vl_find(11, br);
+	ok = zevpn && acc_bd && acc_bd->zevpn == zevpn;
+	check("access BD: the end of an instance outside the selected table on the same device leaves the selected one's",
+	      ok);
+	zebra_l2_vxlanif_del(vx);
+	if_delete(&vx);
+	if_delete(&br);
+
+	br = bridge_new();
+	vx = vxlan_new(7103, 12, br);
+	zevpn = add_in(&t.sel, 7103);
+	zebra_evpn_vl_vxl_ref(12, 7103, vx->info);
+	gone = (uintptr_t)zevpn;
+	ok = acc_bd_names(gone);
+	zebra_evpn_vxlan_del(zevpn);
+	ok = ok && !acc_bd_names(gone);
+	check("access BD: an instance without a device ended by its destructor is named by none",
+	      ok);
+	zebra_evpn_vl_vxl_deref(12, 7103, vx->info);
+	zebra_l2_vxlanif_del(vx);
+	if_delete(&vx);
+	if_delete(&br);
+	zevpn_evpn_vrf_set(NULL);
+}
+
+static void access_bd_release_cost(void)
+{
+	enum { N = 4000 };
+	static struct zebra_evpn *inst[N];
+	struct tables t;
+	struct interface *br, *vx;
+	double start, took;
+	int i;
+
+	tables_make(&t);
+	br = bridge_new();
+	vx = vxlan_new(1, 0, br);
+	zevpn_evpn_vrf_set(&t.sel);
+	for (i = 0; i < N; i++) {
+		inst[i] = zebra_evpn_add(20000 + i);
+		zebra_evpn_vl_vxl_ref(1 + i, 20000 + i, vx->info);
+	}
+	start = seconds();
+	for (i = 0; i < N; i++)
+		zebra_evpn_vxlan_del(inst[i]);
+	took = seconds() - start;
+	printf("cost: %d instances named by %d access BDs ended in %.3f s\n", N, N, took);
+	check("cost: 4000 instances named by 4000 access BDs end within 5 s", took < 5.0);
+	for (i = 0; i < N; i++)
+		zebra_evpn_vl_vxl_deref(1 + i, 20000 + i, vx->info);
+	zebra_l2_vxlanif_del(vx);
+	if_delete(&vx);
+	if_delete(&br);
+	zevpn_evpn_vrf_set(NULL);
+}
+
+static struct prefix subnet = { .family = AF_INET, .prefixlen = 24 };
+
+static void advertise_subnet(struct zebra_evpn *zevpn, struct interface *svi)
+{
+	zevpn_set_svi(zevpn->binding, svi);
+	*darr_append(zevpn->subnets) = subnet;
+	zevpn->subnets_vrf_id = VRF_DEFAULT;
+}
+
+static void device_end_in_every_table(void)
+{
+	struct tables t;
+	struct interface *br, *vx, *svi;
+	uint32_t vnidel, prefixdel;
+	bool ok;
+
+	bgp_session();
+	subnet.u.prefix4.s_addr = htonl(0x0a000000);
+
+	tables_make(&t);
+	br = bridge_new();
+	vx = vxlan_new(7201, 20, br);
+	bind_to(add_in(&t.other, 7201), vx);
+	zevpn_evpn_vrf_set(&t.sel);
+	vnidel = bgp.vnidel_cnt;
+	zebra_l2_vxlanif_del(vx);
+	ok = !naming(&t, vx) && !in_table(&t.other, 7201) && bgp.vnidel_cnt == vnidel;
+	check("device: its delete ends an instance outside the selected table, with no VNI delete",
+	      ok);
+	if_delete(&vx);
+	if_delete(&br);
+
+	br = bridge_new();
+	vx = vxlan_new(7202, 21, br);
+	bind_to(add_in(&t.other, 7202), vx);
+	bind_to(add_in(&t.sel, 7202), vx);
+	vnidel = bgp.vnidel_cnt;
+	zebra_l2_vxlanif_del(vx);
+	ok = !naming(&t, vx) && !in_table(&t.other, 7202) && !in_table(&t.sel, 7202) &&
+	     bgp.vnidel_cnt == vnidel + 1;
+	check("device: its delete ends the instances of both tables, one VNI delete", ok);
+	if_delete(&vx);
+	if_delete(&br);
+
+	br = bridge_new();
+	vx = vxlan_new(7203, 22, br);
+	svi = dev_new("svi", ZEBRA_IF_VLAN);
+	advertise_subnet(add_in(&t.other, 7203), svi);
+	bind_to(in_table(&t.other, 7203), vx);
+	advertise_subnet(add_in(&t.sel, 7203), svi);
+	bind_to(in_table(&t.sel, 7203), vx);
+	prefixdel = bgp.prefixdel_cnt;
+	zebra_l2_vxlanif_del(vx);
+	check("subnets: the delete of a device both tables' instances use deletes their shared prefix once",
+	      bgp.prefixdel_cnt == prefixdel + 1);
+	if_delete(&vx);
+	if_delete(&svi);
+	if_delete(&br);
+
+	br = bridge_new();
+	vx = svd_new(br);
+	svd_carry(vx, 7204, 24);
+	svd_carry(vx, 7205, 25);
+	bind_to(add_in(&t.other, 7204), vx);
+	bind_to(add_in(&t.other, 7205), vx);
+	bind_to(add_in(&t.sel, 7205), vx);
+	zebra_vxlan_if_vni_del(vx, 7204);
+	ok = !in_table(&t.other, 7204) && in_table(&t.other, 7205) &&
+	     in_table(&t.other, 7205)->binding->vxlan_if == vx && in_table(&t.sel, 7205) &&
+	     in_table(&t.sel, 7205)->binding->vxlan_if == vx;
+	check("device: a VNI removed from a single VXLAN device ends its instance outside the selected table, the other VNI's stay",
+	      ok);
+	zebra_l2_vxlanif_del(vx);
+	if_delete(&vx);
+	if_delete(&br);
+
+	br = bridge_new();
+	vx = vxlan_new(7206, 26, br);
+	bind_to(add_in(&t.other, 7206), vx);
+	bind_to(add_in(&t.sel, 7206), vx);
+	if_delete(&vx);
+	ok = !in_table(&t.other, 7206) && !in_table(&t.sel, 7206);
+	check("hook: a traditional device freed with no delete before ends the instances of both tables",
+	      ok);
+	if_delete(&br);
+	zevpn_evpn_vrf_set(NULL);
+}
+
+static void device_end_kernel(void)
+{
+	struct ethaddr addr = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x09 } };
+	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
+	struct tables t;
+	struct interface *br, *vx;
+	struct zebra_evpn *zevpn;
+	struct zebra_mac *mac;
+	uint32_t queued;
+
+	vtep.ipaddr_v4.s_addr = htonl(0xc0000209);
+	tables_make(&t);
+	br = bridge_new();
+	vx = vxlan_new(7207, 27, br);
+	zevpn = add_in(&t.sel, 7207);
+	bind_to(zevpn, vx);
+	zebra_evpn_vtep_add(zevpn, &vtep, VXLAN_FLOOD_HEAD_END_REPL);
+	mac = zebra_evpn_mac_add(zevpn, &addr);
+	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
+	mac->fwd_info.r_vtep_ip = vtep;
+	queued = dplane_get_in_queue_len();
+	if_delete(&vx);
+	check("kernel: a traditional device freed with no delete before ends its selected instance",
+	      !in_table(&t.sel, 7207));
+	check("kernel: that end asks the kernel for nothing", dplane_get_in_queue_len() == queued);
+	if_delete(&br);
+
+	br = bridge_new();
+	vx = svd_new(br);
+	svd_carry(vx, 7208, 28);
+	zevpn = add_in(&t.sel, 7208);
+	bind_to(zevpn, vx);
+	zebra_evpn_vtep_add(zevpn, &vtep, VXLAN_FLOOD_HEAD_END_REPL);
+	queued = dplane_get_in_queue_len();
+	if_delete(&vx);
+	check("kernel: a single VXLAN device freed ends its instance inside its VNI table's end, its VTEP delete queued",
+	      !in_table(&t.sel, 7208) && dplane_get_in_queue_len() == queued + 1);
+	if_delete(&br);
+	zevpn_evpn_vrf_set(NULL);
+}
+
+/* An interface update from the kernel: ifp now has type */
+static void link_update(struct interface *ifp, enum zebra_iftype type, struct interface *br)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+	dplane_ctx_set_op(ctx, DPLANE_OP_INTF_INSTALL);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifname(ctx, ifp->name);
+	dplane_ctx_set_ifindex(ctx, ifp->ifindex);
+	dplane_ctx_set_ifp_vrf_id(ctx, VRF_DEFAULT);
+	dplane_ctx_set_ifp_family(ctx, AF_UNSPEC);
+	dplane_ctx_set_ifp_zif_type(ctx, type);
+	dplane_ctx_set_ifp_zif_slave_type(ctx, ZEBRA_IF_SLAVE_BRIDGE);
+	dplane_ctx_set_ifp_bridge_ifindex(ctx, br->ifindex);
+	dplane_ctx_set_ifp_flags(ctx, ifp->flags);
+	zebra_if_dplane_result(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+static void device_end_by_type(void)
+{
+	struct tables t;
+	struct interface *br, *vx;
+	bool ok;
+
+	tables_make(&t);
+	br = bridge_new();
+	vx = vxlan_new(7209, 29, br);
+	SET_FLAG(vx->status, ZEBRA_INTERFACE_ACTIVE);
+	bind_to(add_in(&t.sel, 7209), vx);
+	link_update(vx, ZEBRA_IF_OTHER, br);
+	ok = !naming(&t, vx) && !in_table(&t.sel, 7209);
+	link_update(vx, ZEBRA_IF_VXLAN, br);
+	ok = ok && !naming(&t, vx) && !in_table(&t.sel, 7209);
+	check("type: a VXLAN device given another type ends its instance, the VXLAN type back makes none",
+	      ok);
+	zebra_l2_vxlanif_del(vx);
+	if_delete(&vx);
+	if_delete(&br);
+	zevpn_evpn_vrf_set(NULL);
+}
+
+static void device_end_cost(void)
+{
+	enum { N = 4000 };
+	struct tables t;
+	struct interface *br, *vx;
+	double start, took;
+	int i;
+
+	tables_make(&t);
+	br = bridge_new();
+	vx = svd_new(br);
+	for (i = 0; i < N; i++)
+		svd_carry(vx, 30000 + i, 1 + i);
+	zevpn_evpn_vrf_set(&t.sel);
+	for (i = 0; i < N; i++)
+		bind_to(zebra_evpn_add(30000 + i), vx);
+	start = seconds();
+	zebra_l2_vxlanif_del(vx);
+	took = seconds() - start;
+	printf("cost: a single VXLAN device of %d VNIs with %d instances deleted in %.3f s\n", N,
+	       N, took);
+	check("cost: a single VXLAN device of 4000 VNIs with 4000 instances is deleted within 5 s",
+	      took < 5.0 && !hashcount(t.sel.evpn_table));
+	if_delete(&vx);
+	if_delete(&br);
+	zevpn_evpn_vrf_set(NULL);
+}
+
+static void free_walk(void)
+{
+	static struct zebra_vrf zvrf_red;
+	struct tables t;
+	struct interface *br, *vx, *svi, *l3vx;
+	const struct interface *gone;
+	struct zebra_if *svi_zif;
+	struct zebra_l3vni *zl3vni;
+	uint64_t mark;
+
+	tables_make(&t);
+	br = bridge_new();
+	vx = vxlan_new(7210, 30, br);
+	svi = dev_new("svi", ZEBRA_IF_VLAN);
+	svi_zif = svi->info;
+	svi_zif->l2info.vl.vid = 30;
+	svi_zif->link = br;
+	svi_zif->link_ifindex = br->ifindex;
+	bind_to(add_in(&t.other, 7210), vx);
+	zebra_evpn_svi_bind(in_table(&t.other, 7210), svi);
+	bind_to(add_in(&t.sel, 7210), vx);
+	zebra_evpn_svi_bind(in_table(&t.sel, 7210), svi);
+
+	zvrf_red.vrf = vrf_get(42, "red");
+	zvrf_red.vrf->info = &zvrf_red;
+	l3vx = vxlan_new(7211, 0, NULL);
+	zebra_vxlan_process_vrf_vni_cmd(&zvrf_red, 7211, 0, 1);
+	zl3vni = zl3vni_lookup(7211);
+
+	/* the pointers' values only, if_delete() clears them */
+	gone = svi;
+	if_delete(&svi);
+	check("free walk: an ended SVI leaves every binding in every table", !naming(&t, gone));
+	mark = mark_of(7210);
+	gone = br;
+	if_delete(&br);
+	check("free walk: an ended bridge leaves every binding in every table, the mark greater",
+	      !naming(&t, gone) && mark_of(7210) > mark);
+	if_delete(&l3vx);
+	check("free walk: an L3 binding loses its ended VXLAN device",
+	      zl3vni && zl3vni_lookup(7211) == zl3vni && !zl3vni->binding->vxlan_if);
+
+	zebra_l2_vxlanif_del(vx);
+	if_delete(&vx);
+	zevpn_evpn_vrf_set(NULL);
+}
+
+static int no_results(struct dplane_ctx_list_head *ctxs)
+{
+	return 0;
+}
+
+/* the router advertisement wheel an interface's down stops, never run */
+static unsigned int ra_key(const void *arg)
+{
+	return 0;
+}
+
+static void ra_run(void *arg)
+{
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	zrouter.master = event_master_create("test");
 	zserv_client_list_init(&zrouter.client_list);
 	zserv_stale_client_list_init(&zrouter.stale_client_list);
+	cmd_init(1);
+	zebra_if_init();
+	zebra_dplane_init(no_results);
+	zrouter.ra_wheel = wheel_init(zrouter.master, 1000, 1, ra_key, ra_run, NULL);
 	zebra_rib_init();
 	zebra_evpn_init();
 	zebra_vxlan_init();
+	zebra_neigh_init();
 	default_vrf();
 
 	facts_of_a_device();
 	the_mark();
 	install_without_device();
+	end_from_own_table();
+	access_bd_released_by_instance();
+	access_bd_release_cost();
+	device_end_in_every_table();
+	device_end_kernel();
+	device_end_by_type();
+	device_end_cost();
+	free_walk();
 
 	printf("end.\n");
-	return failed;
+	/* the dataplane's provider and the requests it queued stay: no thread runs it */
+	_exit(failed);
 }
