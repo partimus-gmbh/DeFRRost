@@ -893,9 +893,8 @@ void zebra_evpn_access_bd_bridge_cleanup(vlanid_t vid, struct interface *br_if,
 	zebra_evpn_acc_bd_free_on_deref(acc_bd);
 }
 
-/* handle EVPN add/del */
-void zebra_evpn_vxl_evpn_set(struct zebra_if *zif, struct zebra_evpn *zevpn,
-			     bool set)
+/* An L2 instance is bound to the VXLAN device zif */
+void zebra_evpn_vxl_evpn_set(struct zebra_if *zif, struct zebra_evpn *zevpn)
 {
 	struct zebra_vxlan_vni *vni;
 	struct zebra_evpn_access_bd *acc_bd;
@@ -922,7 +921,7 @@ void zebra_evpn_vxl_evpn_set(struct zebra_if *zif, struct zebra_evpn *zevpn,
 	 * the SVI's neighbors find their EVPN by that VNI
 	 * (zebra_evpn_from_svi()). A VLAN another VNI holds stays its.
 	 */
-	if (set && vni->access_vlan) {
+	if (vni->access_vlan) {
 		if (!acc_bd)
 			acc_bd = zebra_evpn_acc_bd_alloc_on_ref(vni->access_vlan,
 								zif->brslave_info.br_if);
@@ -935,19 +934,32 @@ void zebra_evpn_vxl_evpn_set(struct zebra_if *zif, struct zebra_evpn *zevpn,
 	if (!acc_bd)
 		return;
 
-	if (set) {
-		zebra_evpn_es_set_base_evpn(zevpn);
-		if (acc_bd->zevpn != zevpn) {
-			acc_bd->zevpn = zevpn;
-			zebra_evpn_acc_bd_evpn_set(acc_bd, zevpn, NULL);
-		}
-	} else {
-		if (acc_bd->zevpn) {
-			struct zebra_evpn *old_zevpn = acc_bd->zevpn;
-			acc_bd->zevpn = NULL;
-			zebra_evpn_acc_bd_evpn_set(acc_bd, NULL, old_zevpn);
-		}
+	zebra_evpn_es_set_base_evpn(zevpn);
+	if (acc_bd->zevpn != zevpn) {
+		acc_bd->zevpn = zevpn;
+		zebra_evpn_acc_bd_evpn_set(acc_bd, zevpn, NULL);
 	}
+}
+
+static void zebra_evpn_acc_bd_evpn_release_cb(struct hash_bucket *bucket, void *arg)
+{
+	struct zebra_evpn_access_bd *acc_bd = bucket->data;
+	struct zebra_evpn *zevpn = arg;
+
+	if (acc_bd->zevpn != zevpn)
+		return;
+	acc_bd->zevpn = NULL;
+	zebra_evpn_acc_bd_evpn_set(acc_bd, NULL, zevpn);
+}
+
+/*
+ * An L2 instance ends: every access bridge domain that names it lets it
+ * go, found by the instance, whatever its device and bridge are now.
+ */
+void zebra_evpn_acc_bd_evpn_release(struct zebra_evpn *zevpn)
+{
+	if (zmh_info && zmh_info->evpn_vlan_table)
+		hash_iterate(zmh_info->evpn_vlan_table, zebra_evpn_acc_bd_evpn_release_cb, zevpn);
 }
 
 /* handle addition of new VLAN members */

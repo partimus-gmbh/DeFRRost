@@ -1056,6 +1056,7 @@ bool zebra_vxlan_bound_via(const struct interface *bound, vni_t vni, const struc
 
 int zebra_evpn_vxlan_del(struct zebra_evpn *zevpn)
 {
+	zebra_evpn_acc_bd_evpn_release(zevpn);
 	zebra_evpn_svi_bind(zevpn, NULL);
 	zevpn_set_vid(zevpn->binding, 0);
 	zevpn_vxlan_if_set(zevpn, zevpn->binding->vxlan_if, false /* set */);

@@ -960,8 +960,6 @@ int zebra_evpn_del(struct zebra_evpn *zevpn)
 	hash_clean_and_free(&zevpn->mac_table, NULL);
 
 	/* Remove references to the zevpn in the MH databases */
-	if (zevpn->binding->vxlan_if)
-		zebra_evpn_vxl_evpn_set(zevpn->binding->vxlan_if->info, zevpn, false);
 	zebra_evpn_es_evi_cleanup(zevpn);
 
 	/* Free the EVPN hash entry (released above) and allocated memory. */
