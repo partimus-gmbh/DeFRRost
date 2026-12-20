@@ -44,6 +44,8 @@ bgpd/bgp_commit_hold.c
 bgpd/bgp_commit_hold.h
 bgpd/bgp_community_wellknown.c
 bgpd/bgp_community_wellknown.h
+bgpd/bgp_copy.c
+bgpd/bgp_copy.h
 bgpd/bgp_evpn_cfg.c
 bgpd/bgp_evpn_cfg.h
 bgpd/bgp_evpn_domain.c
@@ -225,6 +227,8 @@ tests/bgpd/test_bgp_commit_hold.c
 tests/bgpd/test_bgp_commit_hold.h
 tests/bgpd/test_bgp_conditional_adv.c
 tests/bgpd/test_bgp_confed_session.c
+tests/bgpd/test_bgp_copy_core.c
+tests/bgpd/test_bgp_copy_link.c
 tests/bgpd/test_bgp_evpn_domain.c
 tests/bgpd/test_bgp_evpn_domain_status.c
 tests/bgpd/test_bgp_evpn_local_macip.c
