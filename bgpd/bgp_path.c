@@ -436,6 +436,8 @@ void bgp_path_info_copy_for_eval(struct bgp_path_info *dst, const struct bgp_pat
 	memcpy(dst, src, sizeof(*dst));
 	dst->next = NULL;
 	dst->prev = NULL;
+	/* the record of the copies of src is src's own */
+	dst->copies = NULL;
 	dst->flags_w = bgp_path_flags_for_copy(src);
 	bgp_path_info_attr_init(dst, attr);
 }

@@ -450,26 +450,20 @@ static inline struct bgp_dest *bgp_dest_parent_nolock(struct bgp_dest *dest)
 /*
  * bgp_table_top_nolock
  *
- * Gets the top dest in the table without locking it.
+ * Gets the top dest in the table without locking it: the walk past the
+ * nodes without a destination takes no lock either.
  *
  * @see bgp_table_top
  */
 static inline struct bgp_dest *
 bgp_table_top_nolock(const struct bgp_table *const table)
 {
-	struct route_node *top;
 	struct route_node *rn;
 
 	bgp_table_dest_guard(table);
-	rn = top = route_top_nolock(table->route_table);
-
-	while (rn && !rn->info) {
-		if (rn == top)
-			route_lock_node(rn);
-		rn = route_next(rn);
-	}
-	if (rn && rn != top)
-		route_unlock_node(rn);
+	rn = route_top_nolock(table->route_table);
+	while (rn && !rn->info)
+		rn = route_next_nolock(rn);
 	return rn ? rn->info : NULL;
 }
 

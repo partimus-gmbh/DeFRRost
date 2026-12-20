@@ -38,6 +38,7 @@ from lib.mgmt_edit import (
     vrf_edits,
     vrf_xpath,
 )
+from lib import bgp_copies
 
 pytestmark = [
     pytest.mark.bgpd,
@@ -162,6 +163,7 @@ def test_the_configuration_loads():
         with open(os.path.join(CWD, rname, "bgp.json")) as conf:
             tree = json.load(conf)
         edits_ok(router, vrf_edits("merge", tree))
+    bgp_copies.check("test_the_configuration_loads")
 
 
 def check_bgp_vpn_prefix(label, rname="r1", rd=None):
@@ -324,6 +326,7 @@ def test_convergence():
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "Failed to verify debug label-table state"
+    bgp_copies.check("test_convergence")
 
 
 def test_vpn_label_export_16():
@@ -360,6 +363,7 @@ def test_vpn_label_export_16():
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "Failed to verify debug label-table state"
+    bgp_copies.check("test_vpn_label_export_16")
 
 
 def test_vpn_label_export_2222():
@@ -396,6 +400,7 @@ def test_vpn_label_export_2222():
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "Failed to verify debug label-table state"
+    bgp_copies.check("test_vpn_label_export_2222")
 
 
 def test_vpn_label_export_auto():
@@ -432,6 +437,7 @@ def test_vpn_label_export_auto():
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "Failed to verify debug label-table state"
+    bgp_copies.check("test_vpn_label_export_auto")
 
 
 def test_vpn_label_export_no_auto():
@@ -484,6 +490,7 @@ def test_vpn_label_export_no_auto():
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "Failed to verify debug label-table state"
+    bgp_copies.check("test_vpn_label_export_no_auto")
 
 
 def test_vpn_label_export_auto_back():
@@ -524,6 +531,7 @@ def test_vpn_label_export_auto_back():
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "Failed to verify debug label-table state"
+    bgp_copies.check("test_vpn_label_export_auto_back")
 
 
 def test_vpn_label_export_manual_from_auto():
@@ -575,6 +583,7 @@ def test_vpn_label_export_manual_from_auto():
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "Failed to verify debug label-table state"
+    bgp_copies.check("test_vpn_label_export_manual_from_auto")
 
 
 def test_vpn_label_configure_dynamic_range():
@@ -607,6 +616,7 @@ def test_vpn_label_configure_dynamic_range():
     test_func = functools.partial(check_label_table_state, bgp_present=True)
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "Failed to verify debug label-table state"
+    bgp_copies.check("test_vpn_label_configure_dynamic_range")
 
 
 if __name__ == "__main__":
@@ -650,6 +660,7 @@ def test_vpn_label_restart_ldp():
     )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "Failed to verify LDP label chunk ranges"
+    bgp_copies.check("test_vpn_label_restart_ldp")
 
 
 def test_vpn_label_unconfigure_dynamic_range():
@@ -680,3 +691,4 @@ def test_vpn_label_unconfigure_dynamic_range():
     test_func = functools.partial(check_label_table_state, bgp_present=True)
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "Failed to see BGP label chunk"
+    bgp_copies.check("test_vpn_label_unconfigure_dynamic_range")

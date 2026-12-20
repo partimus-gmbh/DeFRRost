@@ -698,6 +698,74 @@ static void test_unique_get_next(void)
 	printf("Verified unique-mode successor\n");
 }
 
+#define WALK_MAX_NODES 32
+
+/*
+ * verify_walk_nolock
+ *
+ * A walk by route_top_nolock() and route_next_nolock() visits the nodes a
+ * walk by route_top() and route_next() visits, in the same order, and
+ * leaves the lock count of every node as it was, during the walk too.
+ */
+static void verify_walk_nolock(struct route_table *table, const char *legend)
+{
+	struct route_node *nodes[WALK_MAX_NODES];
+	unsigned int locks[WALK_MAX_NODES];
+	struct route_node *rn;
+	unsigned int count = 0;
+	unsigned int i = 0;
+
+	/* the walk with locks holds one more on the node it is at */
+	for (rn = route_top(table); rn; rn = route_next(rn)) {
+		assert(count < WALK_MAX_NODES);
+		assert(rn->lock > 0);
+		nodes[count] = rn;
+		locks[count] = rn->lock - 1;
+		count++;
+	}
+	assert(count == route_table_count(table));
+
+	for (rn = route_top_nolock(table); rn; rn = route_next_nolock(rn)) {
+		assert(i < count);
+		assert(rn == nodes[i]);
+		assert(rn->lock == locks[i]);
+		i++;
+	}
+	assert(i == count);
+
+	for (i = 0; i < count; i++)
+		assert(nodes[i]->lock == locks[i]);
+
+	printf("Verified walk without locks in %s, %u nodes\n", legend, count);
+}
+
+/*
+ * test_walk_nolock
+ *
+ * The prefixes make internal nodes in a trie (1.0.0.0/22 joins 1.0.1.0/24
+ * and 1.0.2.0/24), and a node with info both above and below another one.
+ */
+static void test_walk_nolock(void)
+{
+	struct route_table *table;
+
+	printf("\n\nTesting route_next_nolock()\n");
+
+	table = route_table_init();
+	add_nodes(table, "1.0.1.0/24", "1.0.1.0/25", "1.0.1.128/25", "1.0.2.0/24", "2.0.0.0/8",
+		  "10.0.0.0/8", "10.1.0.0/16", "10.1.1.0/24", NULL);
+	verify_walk_nolock(table, "a trie");
+	clear_table(table);
+	route_table_finish(table);
+
+	table = route_table_init();
+	route_table_set_unique_mode(table);
+	add_nodes(table, "10.1.0.0/16", "192.0.0.0/8", "10.0.0.0/8", "10.1.1.0/24", NULL);
+	verify_walk_nolock(table, "a unique-mode table");
+	clear_table(table);
+	route_table_finish(table);
+}
+
 /*
  * run_tests
  */
@@ -710,6 +778,7 @@ static void run_tests(void)
 	test_flowspec_prefix_cmp();
 	test_flowspec_prefix_match();
 	test_unique_get_next();
+	test_walk_nolock();
 }
 
 /*

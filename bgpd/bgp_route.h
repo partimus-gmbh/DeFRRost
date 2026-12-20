@@ -16,6 +16,7 @@
 #include "bgp_addpath_types.h"
 #include "bgp_rpki.h"
 #include "bgp_path.h"
+#include "bgp_copy.h"
 
 struct bgp_nexthop_cache;
 struct bgp_route_evpn;
@@ -252,6 +253,11 @@ struct bgp_path_info_extra_vrfleak {
 	 * its EVPN source does (bgp_path_forwards_by_evpn()): set by the leak.
 	 */
 	bool evpn_forwarding;
+	/*
+	 * This copy on the record of parent (bgp_copy.h): linked by the set
+	 * of parent, unlinked by the free of the extra.
+	 */
+	struct bgp_copy_link link;
 };
 
 /* Ancillary information to struct bgp_path_info,
@@ -343,6 +349,9 @@ struct bgp_path_info {
 
 	/* Extra information */
 	struct bgp_path_info_extra *extra;
+
+	/* the record of the copies that hold this path, NULL if none (bgp_copy.h) */
+	struct bgp_copy_source *copies;
 
 	/* Uptime.  */
 	time_t uptime;
@@ -986,8 +995,12 @@ struct interface;
 extern void bgp_mplsvpn_nh_label_bind_ifp_changed(struct interface *ifp);
 extern struct bgp_path_info *bgp_get_imported_bpi_ultimate(struct bgp_path_info *info);
 extern void bgp_path_info_extra_free(struct bgp_path_info_extra **extra);
-/* pi (its extra->vrfleak made) leaked from parent; bgp_path_info_extra_free() releases it */
-extern void bgp_path_info_leak_parent_set(struct bgp_path_info *pi, struct bgp_path_info *parent);
+/*
+ * pi (its extra->vrfleak made) leaked from parent as a copy of kind;
+ * bgp_path_info_extra_free() releases it
+ */
+extern void bgp_path_info_leak_parent_set(struct bgp_path_info *pi, struct bgp_path_info *parent,
+					  enum bgp_copy_kind kind);
 extern struct bgp_path_info_extra *
 bgp_path_info_extra_get(struct bgp_path_info *path);
 extern struct bgp_path_info_extra *bgp_evpn_path_info_extra_get(struct bgp_path_info *path);
