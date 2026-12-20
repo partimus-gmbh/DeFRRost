@@ -133,6 +133,12 @@ struct evpn_bd {
 	/* its EVPN instance: RD, route targets, import index entries */
 	struct evpn_evi *evi;
 
+	/*
+	 * The Ethernet tag of its local MAC/IP and IMET routes: 0, the one
+	 * bridge domain of its EVI (RFC 7432 section 6.1, VLAN-based).
+	 */
+	uint32_t eth_tag;
+
 	/* Route type 3 field */
 	struct ipaddr originator_ip;
 
@@ -847,14 +853,19 @@ static inline void ip_prefix_from_evpn_prefix(const struct prefix_evpn *evp,
 		ip_prefix_from_type5_prefix(evp, ip);
 }
 
-static inline void build_evpn_type2_prefix(struct prefix_evpn *p,
-					   struct ethaddr *mac,
-					   struct ipaddr *ip)
+/*
+ * A MAC/IP route's key of the Ethernet tag eth_tag: the one of the bridge
+ * domain the route belongs to (evpn_bd's eth_tag), 0 where no bridge
+ * domain is named (a query of the global table, a debug filter).
+ */
+static inline void build_evpn_type2_prefix(struct prefix_evpn *p, uint32_t eth_tag,
+					   struct ethaddr *mac, struct ipaddr *ip)
 {
 	memset(p, 0, sizeof(struct prefix_evpn));
 	p->family = AF_EVPN;
 	p->prefixlen = EVPN_ROUTE_PREFIXLEN;
 	p->prefix.route_type = BGP_EVPN_MAC_IP_ROUTE;
+	p->prefix.macip_addr.eth_tag = eth_tag;
 	memcpy(&p->prefix.macip_addr.mac.octet, mac->octet, ETH_ALEN);
 	p->prefix.macip_addr.ip.ipa_type = IPADDR_NONE;
 	memcpy(&p->prefix.macip_addr.ip, ip, sizeof(*ip));
@@ -886,13 +897,15 @@ build_type5_prefix_from_ip_prefix(struct prefix_evpn *evp,
 	memcpy(&evp->prefix.prefix_addr.ip, &ip, sizeof(struct ipaddr));
 }
 
-static inline void build_evpn_type3_prefix(struct prefix_evpn *p,
+/* An IMET route's key of the Ethernet tag eth_tag, as build_evpn_type2_prefix(). */
+static inline void build_evpn_type3_prefix(struct prefix_evpn *p, uint32_t eth_tag,
 					   struct ipaddr *originator_ip)
 {
 	memset(p, 0, sizeof(struct prefix_evpn));
 	p->family = AF_EVPN;
 	p->prefixlen = EVPN_ROUTE_PREFIXLEN;
 	p->prefix.route_type = BGP_EVPN_IMET_ROUTE;
+	p->prefix.imet_addr.eth_tag = eth_tag;
 	if (IS_IPADDR_V4(originator_ip))
 		p->prefix.imet_addr.ip_prefix_length = IPV4_MAX_BITLEN;
 	else if (IS_IPADDR_V6(originator_ip))

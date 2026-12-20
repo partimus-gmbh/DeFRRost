@@ -702,8 +702,7 @@ static int bgp_debug_parse_evpn_prefix(struct vty *vty, struct cmd_token **argv,
 				return CMD_WARNING;
 			}
 
-		build_evpn_type2_prefix((struct prefix_evpn *)argv_p,
-					&mac, &ip);
+		build_evpn_type2_prefix((struct prefix_evpn *)argv_p, 0, &mac, &ip);
 	} else if (evpn_type == BGP_EVPN_IMET_ROUTE) {
 		memset(&ip, 0, sizeof(ip));
 
@@ -713,8 +712,7 @@ static int bgp_debug_parse_evpn_prefix(struct vty *vty, struct cmd_token **argv,
 				return CMD_WARNING;
 			}
 
-		build_evpn_type3_prefix((struct prefix_evpn *)argv_p,
-					&ip);
+		build_evpn_type3_prefix((struct prefix_evpn *)argv_p, 0, &ip);
 	} else if (evpn_type == BGP_EVPN_IP_PREFIX_ROUTE) {
 		struct prefix ip_prefix;
 

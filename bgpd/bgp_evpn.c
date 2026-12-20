@@ -2800,7 +2800,8 @@ static int update_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 		if (pi && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) && pi->extra &&
 		    pi->extra->evpn &&
 		    memcmp(evpn_type2_path_info_get_mac(pi), &p->prefix.macip_addr.mac, ETH_ALEN)) {
-			build_evpn_type2_prefix(&moved_p, evpn_type2_path_info_get_mac(pi),
+			build_evpn_type2_prefix(&moved_p, vpn->eth_tag,
+						evpn_type2_path_info_get_mac(pi),
 						&p->prefix.macip_addr.ip);
 			mac_moved = true;
 		}
@@ -3025,7 +3026,7 @@ static int delete_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 	if (pi && p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE &&
 	    !is_evpn_prefix_ipaddr_none(p) && pi->extra && pi->extra->evpn &&
 	    memcmp(evpn_type2_path_info_get_mac(pi), &p->prefix.macip_addr.mac, ETH_ALEN)) {
-		build_evpn_type2_prefix(&held_p, evpn_type2_path_info_get_mac(pi),
+		build_evpn_type2_prefix(&held_p, vpn->eth_tag, evpn_type2_path_info_get_mac(pi),
 					&p->prefix.macip_addr.ip);
 		delete_global_evpn_route(bgp, vpn, &held_p);
 	}
@@ -3450,7 +3451,7 @@ int update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 	 */
 	if (bgp_evpn_vni_flood_mode_get(bgp, vpn)
 				== VXLAN_FLOOD_HEAD_END_REPL) {
-		build_evpn_type3_prefix(&p, &vpn->originator_ip);
+		build_evpn_type3_prefix(&p, vpn->eth_tag, &vpn->originator_ip);
 		ret = update_evpn_route(bgp, vpn, &p, 0, 0, 0, NULL);
 		if (ret)
 			return ret;
@@ -3499,7 +3500,7 @@ static int delete_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 	 */
 	delete_global_ead_evi_routes(bgp, vpn);
 
-	build_evpn_type3_prefix(&p, &vpn->originator_ip);
+	build_evpn_type3_prefix(&p, vpn->eth_tag, &vpn->originator_ip);
 
 	/*
 	 * To handle the following scenario:
@@ -3536,7 +3537,7 @@ static int bgp_evpn_mcast_grp_change(struct bgp *bgp, struct evpn_bd *vpn, struc
 	vpn->mcast_grp = mcast_grp;
 
 	if (evpn_bd_is_live(vpn)) {
-		build_evpn_type3_prefix(&p, &vpn->originator_ip);
+		build_evpn_type3_prefix(&p, vpn->eth_tag, &vpn->originator_ip);
 		delete_evpn_route(bgp, vpn, &p);
 	}
 
@@ -3600,7 +3601,7 @@ static void handle_tunnel_ip_change(struct bgp *bgp_vrf, struct bgp *bgp_evpn, s
 		/* Need to withdraw type-3 route as the originator IP is part
 		 * of the key.
 		 */
-		build_evpn_type3_prefix(&p, &vpn->originator_ip);
+		build_evpn_type3_prefix(&p, vpn->eth_tag, &vpn->originator_ip);
 		delete_evpn_route(bgp_evpn, vpn, &p);
 
 		vpn->originator_ip = *originator_ip;
@@ -5574,7 +5575,7 @@ static void update_advertise_vni_routes(struct bgp *bgp, struct evpn_bd *vpn)
 	 */
 	if (bgp_evpn_vni_flood_mode_get(bgp, vpn)
 				== VXLAN_FLOOD_HEAD_END_REPL) {
-		build_evpn_type3_prefix(&p, &vpn->originator_ip);
+		build_evpn_type3_prefix(&p, vpn->eth_tag, &vpn->originator_ip);
 		dest = evpn_bd_node_lookup(vpn, &p, NULL);
 		pi = dest ? bgp_evpn_route_get_local_path(bgp, dest, 0) : NULL;
 		if (pi) {
@@ -5630,7 +5631,7 @@ static int delete_withdraw_vni_routes(struct bgp *bgp, struct evpn_bd *vpn)
 	delete_global_type2_routes(bgp, vpn);
 
 	/* Remove type-3 route for this VNI from global table. */
-	build_evpn_type3_prefix(&p, &vpn->originator_ip);
+	build_evpn_type3_prefix(&p, vpn->eth_tag, &vpn->originator_ip);
 	global_dest = bgp_evpn_global_node_lookup(bgp->rib[afi][safi], safi, &p, &vpn->evi->prd,
 						  NULL);
 	if (global_dest) {
@@ -5709,7 +5710,7 @@ void bgp_evpn_vni_type3_originate(struct bgp *bgp, struct evpn_bd *vpn)
 	if (!evpn_bd_is_live(vpn) ||
 	    bgp_evpn_vni_flood_mode_get(bgp, vpn) != VXLAN_FLOOD_HEAD_END_REPL)
 		return;
-	build_evpn_type3_prefix(&p, &vpn->originator_ip);
+	build_evpn_type3_prefix(&p, vpn->eth_tag, &vpn->originator_ip);
 	if (update_evpn_route(bgp, vpn, &p, 0, 0, 0, NULL))
 		flog_err(EC_BGP_EVPN_ROUTE_CREATE, "Type3 route creation failure for VNI %u",
 			 vpn->vni);
@@ -5743,7 +5744,7 @@ static void advertise_withdraw_type3(struct hash_bucket *bucket, void *data)
 		 * head-end replication leaves no RT-3).
 		 * Without one published this finds nothing.
 		 */
-		build_evpn_type3_prefix(&p, &vpn->originator_ip);
+		build_evpn_type3_prefix(&p, vpn->eth_tag, &vpn->originator_ip);
 		delete_evpn_route(bgp, vpn, &p);
 	}
 }
@@ -8730,7 +8731,7 @@ int bgp_evpn_local_macip_del(struct bgp *bgp, vni_t vni, struct ethaddr *mac,
 		return -1;
 	}
 
-	build_evpn_type2_prefix(&p, mac, ip);
+	build_evpn_type2_prefix(&p, vpn->eth_tag, mac, ip);
 	if (state == ZEBRA_NEIGH_ACTIVE) {
 		/* Remove EVPN type-2 route and schedule for processing. */
 		delete_evpn_route(bgp, vpn, &p);
@@ -8765,7 +8766,7 @@ int bgp_evpn_local_macip_add(struct bgp *bgp, vni_t vni, struct ethaddr *mac, st
 	}
 
 	/* Create EVPN type-2 route and schedule for processing. */
-	build_evpn_type2_prefix(&p, mac, ip);
+	build_evpn_type2_prefix(&p, vpn->eth_tag, mac, ip);
 	if (update_evpn_route(bgp, vpn, &p, flags, arp_nd, seq, esi) == 0) {
 		struct bgp_dest *dest = evpn_bd_node_lookup(vpn, &p, NULL);
 		struct bgp_path_info *pi = dest ? bgp_evpn_local_type2_path(bgp, dest) : NULL;
@@ -9443,7 +9444,7 @@ static void bgp_evpn_local_type2_sweep(struct bgp *bgp, struct evpn_bd *vpn, boo
 			mac = t == 0 ? *evpn_type2_path_info_get_mac(pi)
 				     : key->prefix.macip_addr.mac;
 			ip = t == 0 ? key->prefix.macip_addr.ip : *evpn_type2_path_info_get_ip(pi);
-			build_evpn_type2_prefix(darr_append(stale), &mac, &ip);
+			build_evpn_type2_prefix(darr_append(stale), vpn->eth_tag, &mac, &ip);
 		}
 	}
 	darr_foreach_p (stale, p) {
@@ -9713,7 +9714,7 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 	 */
 	if (bgp_evpn_vni_flood_mode_get(bgp, vpn)
 			== VXLAN_FLOOD_HEAD_END_REPL) {
-		build_evpn_type3_prefix(&p, &vpn->originator_ip);
+		build_evpn_type3_prefix(&p, vpn->eth_tag, &vpn->originator_ip);
 		if (update_evpn_route(bgp, vpn, &p, 0, 0, 0, NULL)) {
 			flog_err(EC_BGP_EVPN_ROUTE_CREATE,
 				 "%u: Type3 route creation failure for VNI %u",
@@ -10209,7 +10210,7 @@ static bool bgp_evpn_is_ip_known_in_vni(struct bgp *bgp_evpn, struct evpn_bd *vp
 	if (vpn->remote_ip_hash && hash_lookup(vpn->remote_ip_hash, &tmp))
 		return true;
 
-	build_evpn_type2_prefix(&p, &mac, &ip);
+	build_evpn_type2_prefix(&p, vpn->eth_tag, &mac, &ip);
 	dest = bgp_evpn_vni_ip_node_lookup(vpn->ip_table, &p, NULL);
 	if (!dest)
 		return false;

@@ -1883,7 +1883,7 @@ static void evpn_show_route_vni_multicast(struct vty *vty, struct bgp *bgp,
 	}
 
 	/* See if route exists. */
-	build_evpn_type3_prefix(&p, orig_ip);
+	build_evpn_type3_prefix(&p, vpn->eth_tag, orig_ip);
 	dest = evpn_bd_node_lookup(vpn, &p, NULL);
 	if (!dest || !bgp_dest_has_bgp_path_info_data(dest)) {
 		if (!json)
@@ -1958,8 +1958,7 @@ static void evpn_show_route_vni_macip(struct vty *vty, struct bgp *bgp,
 		return;
 	}
 
-	build_evpn_type2_prefix(&p, mac ? mac : &empty_mac,
-				ip ? ip : &empty_ip);
+	build_evpn_type2_prefix(&p, vpn->eth_tag, mac ? mac : &empty_mac, ip ? ip : &empty_ip);
 
 	/* See if route exists. Look for both non-sticky and sticky. */
 	dest = evpn_bd_node_lookup(vpn, &p, NULL);
@@ -2211,7 +2210,7 @@ static void evpn_show_route_rd_macip(struct vty *vty, struct bgp *bgp,
 	safi = SAFI_EVPN;
 
 	/* See if route exists. Look for both non-sticky and sticky. */
-	build_evpn_type2_prefix(&p, mac, ip);
+	build_evpn_type2_prefix(&p, 0, mac, ip);
 	dest = bgp_safi_node_lookup(bgp->rib[afi][safi], safi,
 				    (struct prefix *)&p, prd);
 	if (!dest || !bgp_dest_has_bgp_path_info_data(dest)) {
@@ -2543,7 +2542,7 @@ static void evpn_show_route_rd_all_macip(struct vty *vty, struct bgp *bgp,
 		/* Construct an RT-2 from the user-supplied mac(ip),
 		 * then search the l2vpn evpn table for it.
 		 */
-		build_evpn_type2_prefix(&ep, mac, ip);
+		build_evpn_type2_prefix(&ep, 0, mac, ip);
 		dest = bgp_node_lookup(table, (struct prefix *)&ep);
 		if (!dest)
 			continue;
