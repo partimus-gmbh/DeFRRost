@@ -304,3 +304,17 @@ tests_zebra_test_zebra_evpn_req_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_req.py \
 	# end
+# the change mark and the device end of an EVPN binding, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_binding
+endif
+tests_zebra_test_zebra_evpn_binding_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_binding_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_binding_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_binding_SOURCES = \
+	tests/zebra/test_zebra_evpn_binding.c \
+	zebra/zebra_evpn_binding.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_binding.py \
+	# end
