@@ -1090,6 +1090,57 @@ def test_domain_bridge_domain_without_device():
     _expect_domain(pe, {"state": "live", "reason": None}, "L2", "bd200")
 
 
+BD300 = SVC + "/vpls[name='bd300']"
+
+
+def test_domain_bridge_domain_vlan_removed():
+    """bd300's VXLAN device is a port of a VLAN-aware bridge with the access
+    VLAN 30: live. The VLAN goes from the device, which stays a port of the
+    bridge: zebra withdraws the instance, pending with no access VLAN in
+    JSON and text. The VLAN comes back: live. bd300 and its devices go."""
+    tgen = _routers_have_failure()
+
+    pe = tgen.gears["pe1"]
+    vpls = {"name": "bd300", "domain": [{"name": "dc", "evpn": {"vni": 300}}]}
+    edit_ok(pe, "merge", SVC, {"frr-services:services": {"vpls": [vpls]}})
+    for cmd in (
+        "ip link add name br300 type bridge stp_state 0 vlan_filtering 1",
+        "ip link set dev br300 up",
+        "ip link add vxlan300 type vxlan id 300 local 10.0.0.1 dev pe1-eth1 "
+        "dstport 4789 nolearning",
+        "ip link set dev vxlan300 master br300",
+        "ip link set dev vxlan300 up",
+        "bridge vlan add vid 30 dev br300 self",
+        "bridge vlan del vid 1 dev vxlan300",
+        "bridge vlan add vid 30 dev vxlan300 pvid untagged",
+    ):
+        pe.run(cmd)
+    _expect_domain(
+        pe, {"state": "live", "reason": None, "readyForBgp": True}, "L2", "bd300"
+    )
+
+    pe.run("bridge vlan del vid 30 dev vxlan300")
+    _expect_domain(
+        pe,
+        {"state": "pending", "reason": "no access VLAN", "readyForBgp": False},
+        "L2",
+        "bd300",
+    )
+    text = pe.vtysh_cmd("show evpn domain")
+    line = [ln for ln in text.splitlines() if "L2 dc/bd300 VNI 300 " in ln]
+    assert len(line) == 1 and line[0].endswith(
+        ": pending, no access VLAN"
+    ), f"pe1: show evpn domain\n{text}"
+
+    pe.run("bridge vlan add vid 30 dev vxlan300 pvid untagged")
+    _expect_domain(pe, {"state": "live", "reason": None}, "L2", "bd300")
+
+    edit_ok(pe, "delete", BD300)
+    for dev in ("vxlan300", "br300"):
+        pe.run(f"ip link del {dev}")
+    _expect_domain(pe, DOMAIN_ON)
+
+
 # the incarnations of bd200 and of RED's L3VNI
 INCARNATIONS = {}
 
