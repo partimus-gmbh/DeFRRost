@@ -425,7 +425,7 @@ bool zebra_evpn_svi_bind(struct zebra_evpn *zevpn, struct interface *svi)
 	zl3vni = zl3vni_from_vrf(zevpn->vrf_id);
 	if (zl3vni)
 		listnode_delete(zl3vni->l2vnis, zevpn);
-	zevpn->binding->svi_if = svi;
+	zevpn_set_svi(zevpn->binding, svi);
 	zevpn->vrf_id = vrf_id;
 	zebra_evpn_l3vni_membership_sync(zevpn);
 	zebra_evpn_subnets_sync(zevpn);
@@ -943,7 +943,7 @@ int zebra_evpn_del(struct zebra_evpn *zevpn)
 	zl3vni = zl3vni_from_vrf(zevpn->vrf_id);
 	if (zl3vni)
 		listnode_delete(zl3vni->l2vnis, zevpn);
-	zevpn->binding->svi_if = NULL;
+	zevpn_set_svi(zevpn->binding, NULL);
 	/*
 	 * Its subnet prefixes go as deleted where it was their last producer,
 	 * on every path that destroys an EVPN.

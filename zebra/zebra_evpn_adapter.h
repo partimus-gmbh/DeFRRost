@@ -40,9 +40,82 @@ struct zevpn_binding;
  * The binding of an instance being allocated: the instance holds it until
  * zevpn_binding_end() right before its free, nobody else frees it.
  */
-extern struct zevpn_binding *zevpn_binding_start_l2(struct zebra_evpn *zevpn);
-extern struct zevpn_binding *zevpn_binding_start_l3(struct zebra_l3vni *zl3vni);
-extern void zevpn_binding_end(struct zevpn_binding **binding);
+extern const struct zevpn_binding *zevpn_binding_start_l2(struct zebra_evpn *zevpn);
+extern const struct zevpn_binding *zevpn_binding_start_l3(struct zebra_l3vni *zl3vni);
+extern void zevpn_binding_end(const struct zevpn_binding **binding);
+
+/*
+ * The only writers of a binding's fields. A write of the VXLAN device,
+ * the bridge or the VLAN with another value takes a new change mark.
+ */
+extern void zevpn_set_vxlan(const struct zevpn_binding *binding, struct interface *ifp);
+extern void zevpn_set_bridge(const struct zevpn_binding *binding, struct interface *ifp);
+extern void zevpn_set_vid(const struct zevpn_binding *binding, vlanid_t vid);
+extern void zevpn_set_svi(const struct zevpn_binding *binding, struct interface *ifp);
+extern void zevpn_set_macvlan(const struct zevpn_binding *binding, struct interface *ifp);
+/* The instance is withdrawn because its VLAN became unmapped */
+extern void zevpn_mark_unmapped(const struct zevpn_binding *binding);
+
+struct zebra_vrf;
+/* The only writer of zrouter.evpn_vrf */
+extern void zevpn_evpn_vrf_set(struct zebra_vrf *zvrf);
+
+/*
+ * What the remote MAC writes of a VXLAN device and a VNI use, each fact
+ * given wherever it exists, and the first gap in today's order. With no
+ * gap, tuple names (bridge ifindex, FDB VLAN, VXLAN ifindex, VNI), else it
+ * is all zero (NONE).
+ */
+enum zevpn_gap {
+	ZEVPN_GAP_NONE,
+	ZEVPN_GAP_NO_DEVICE,
+	ZEVPN_GAP_NO_INFO,
+	ZEVPN_GAP_NO_BRIDGE,
+	ZEVPN_GAP_NO_VNI_ENTRY,
+	ZEVPN_GAP_VLAN_UNMAPPED,
+	/* the pulls only */
+	ZEVPN_GAP_NO_INSTANCE,
+	ZEVPN_GAP_EVPN_OFF,
+};
+
+struct zevpn_tuple {
+	ifindex_t bridge;
+	vlanid_t vid;
+	ifindex_t vxlan;
+	vni_t vni;
+};
+
+struct zebra_if;
+struct zebra_vxlan_vni;
+
+struct zevpn_facts {
+	struct interface *ifp;
+	struct zebra_if *zif;
+	struct interface *br_ifp;
+	struct zebra_vxlan_vni *vnip;
+	vlanid_t fdb_vid;
+	bool vlan_unmapped;
+	enum zevpn_gap gap;
+	struct zevpn_tuple tuple;
+};
+
+extern struct zevpn_facts zevpn_dev_facts(struct interface *ifp, vni_t vni);
+/* zevpn_dev_facts() over the instance's VXLAN device and VNI */
+extern struct zevpn_facts zevpn_l2_dev_facts(const struct zebra_evpn *zevpn);
+
+/*
+ * The pulls. zevpn_l2_target(): the facts of the VNI's current instance
+ * with its change mark, the gap "no instance" or, while EVPN is off,
+ * "EVPN off" with the selection's mark. zevpn_dev_target(): the facts of
+ * the interface of that index in zebra's namespace, no mark.
+ */
+struct zevpn_target {
+	struct zevpn_facts facts;
+	uint64_t mark;
+};
+
+extern struct zevpn_target zevpn_l2_target(vni_t vni);
+extern struct zevpn_facts zevpn_dev_target(ifindex_t ifindex, vni_t vni);
 
 /*
  * The last call of zebra's EVPN end: every binding still live ends, the

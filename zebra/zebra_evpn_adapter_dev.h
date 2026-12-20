@@ -40,6 +40,9 @@ struct zevpn_binding {
 	struct interface *svi_if;
 	/* L3: the MAC-VLAN on the SVI that gives the router MAC */
 	struct interface *mac_vlan_if;
+
+	/* the change mark of its last counted change (zebra_evpn_binding.h) */
+	uint64_t mark;
 };
 
 #ifdef __cplusplus

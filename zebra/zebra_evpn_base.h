@@ -44,7 +44,7 @@ struct zebra_evpn {
 #define ZEVPN_READY_FOR_BGP (1 << 0) /* ready to be sent to BGP */
 
 	/* The devices it is realized on, see zebra_evpn_adapter.h */
-	struct zevpn_binding *binding;
+	const struct zevpn_binding *binding;
 
 	/* Flag for advertising the SVI subnet */
 	uint8_t advertise_subnet;

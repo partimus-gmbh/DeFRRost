@@ -38,7 +38,7 @@ struct zebra_l3vni {
 #define PREFIX_ROUTES_ONLY	(1 << 0) /* l3-vni used for prefix routes only */
 
 	/* The devices it is realized on, see zebra_evpn_adapter.h */
-	struct zevpn_binding *binding;
+	const struct zevpn_binding *binding;
 
 	/* Local IP */
 	struct ipaddr local_vtep_ip;
