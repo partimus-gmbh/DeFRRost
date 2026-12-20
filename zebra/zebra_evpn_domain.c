@@ -270,8 +270,12 @@ static void zevpn_l2_state(const struct zevpn_show_ctx *ctx, const struct zevpn_
 		st->reason = "carrier down";
 		return;
 	}
-	if (zif->brslave_info.bridge_ifindex == IFINDEX_INTERNAL || !zif->brslave_info.br_if)
+	if (zif->brslave_info.bridge_ifindex == IFINDEX_INTERNAL || !zif->brslave_info.br_if) {
 		st->reason = "carrier not a bridge port";
+		return;
+	}
+	if (zebra_vxlan_if_vlan_unmapped(zif, e->vni))
+		st->reason = "no access VLAN";
 }
 
 static void zevpn_l3_state(const struct zevpn_show_ctx *ctx, const struct zevpn_inst_entry *e,

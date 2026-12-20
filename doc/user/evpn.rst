@@ -3078,9 +3078,11 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    carrier`` (no VXLAN device carries the VNI), ``several carriers`` (with
    their count), ``sole carrier linked in another namespace``, ``no EVPN
    VRF``, ``no instance in the selected table``, ``carrier down``,
-   ``carrier not a bridge port``, and for an L3 instance ``Linux VRF not
-   active``, ``refused`` (not realized), ``no instance``, ``in another VRF``
-   (with the instance's VRF) or the L3VNI's down reason. Live is a local
+   ``carrier not a bridge port``, ``no access VLAN`` (the carrier's bridge
+   filters VLANs and the VNI has no VLAN on the port, zebra then withdraws
+   the instance), and for an L3 instance ``Linux VRF not active``,
+   ``refused`` (not realized), ``no instance``, ``in another VRF`` (with the
+   instance's VRF) or the L3VNI's down reason. Live is a local
    state: it says nothing about what bgpd has. An L2 instance also shows
    ``readyForBgp`` (the instance's ready flag as it holds it) and
    ``tenantVrf``: ``not compared`` without a tenant, an instance or a tenant

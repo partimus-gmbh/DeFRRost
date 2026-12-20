@@ -985,6 +985,18 @@ vlanid_t zebra_vxlan_if_fdb_vid(const struct zebra_if *zif, const struct zebra_v
 	return vni->access_vlan;
 }
 
+bool zebra_vxlan_if_vlan_unmapped(const struct zebra_if *zif, vni_t vni)
+{
+	const struct interface *br_ifp = zif ? zif->brslave_info.br_if : NULL;
+	const struct zebra_if *br_zif = br_ifp ? br_ifp->info : NULL;
+	const struct zebra_vxlan_vni *vnip;
+
+	if (!br_zif || !IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif))
+		return false;
+	vnip = zebra_vxlan_if_vni_find(zif, vni);
+	return vnip && !vnip->access_vlan;
+}
+
 struct zebra_vxlan_vni *zebra_vxlan_if_vni_find(const struct zebra_if *zif,
 						vni_t vni)
 {
