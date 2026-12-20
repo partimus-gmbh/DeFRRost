@@ -39,6 +39,16 @@ extern void zevpn_domain_terminate(void);
  */
 extern const struct zevpn_inst_key *zevpn_domain_key_of(enum zevpn_inst_kind kind, vni_t vni);
 
+struct vty;
+/*
+ * show evpn domain [json]: the domain's state, each declared instance's
+ * local state (live, or pending with the first reason that holds) and the
+ * instances zebra holds that no entry declares or that sit outside the
+ * EVPN VRF's table, computed now. It reads the EVPN VRF only after the
+ * check of zebra_evpn_off_reason(), its first call, and writes nothing.
+ */
+extern void zebra_evpn_domain_show(struct vty *vty, bool uj);
+
 #ifdef __cplusplus
 }
 #endif

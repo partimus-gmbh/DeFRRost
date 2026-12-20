@@ -35,6 +35,7 @@
 #include "lib/json.h"
 #include "lib/route_opaque.h"
 #include "zebra/zebra_vxlan.h"
+#include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_vty_clippy.c"
 #include "zebra/zserv.h"
@@ -3047,6 +3048,18 @@ DEFUN (show_evpn_vni,
 	return CMD_SUCCESS;
 }
 
+DEFPY (show_evpn_domain,
+       show_evpn_domain_cmd,
+       "show evpn domain [json]$json",
+       SHOW_STR
+       "EVPN\n"
+       "The EVPN domain, its declared instances and their state\n"
+       JSON_STR)
+{
+	zebra_evpn_domain_show(vty, !!json);
+	return CMD_SUCCESS;
+}
+
 DEFUN (show_evpn_vni_detail, show_evpn_vni_detail_cmd,
        "show evpn vni detail [json]",
        SHOW_STR
@@ -4145,6 +4158,7 @@ void zebra_vty_init(void)
 	install_element(VIEW_NODE, &show_frr_cmd);
 	install_element(VIEW_NODE, &show_evpn_global_cmd);
 	install_element(VIEW_NODE, &show_evpn_vni_cmd);
+	install_element(VIEW_NODE, &show_evpn_domain_cmd);
 	install_element(VIEW_NODE, &show_evpn_vni_detail_cmd);
 	install_element(VIEW_NODE, &show_evpn_vni_vni_cmd);
 	install_element(VIEW_NODE, &show_evpn_l2_nh_cmd);
