@@ -2571,10 +2571,9 @@ static void bgp_evpn_local_es_activate(struct bgp *bgp, struct bgp_evpn_es *es,
 }
 
 /* Process ES link oper-up by generating ES-EAD and ESR */
-static void bgp_evpn_local_es_up(struct bgp *bgp, struct bgp_evpn_es *es,
-				 bool regen_esr)
+static void bgp_evpn_local_es_up(struct bgp *bgp, struct bgp_evpn_es *es, bool regen_esr,
+				 bool regen_ead)
 {
-	bool regen_ead = false;
 	bool active = false;
 
 	if (!CHECK_FLAG(es->flags, BGP_EVPNES_OPER_UP)) {
@@ -2692,6 +2691,7 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 	struct bgp_evpn_es *es;
 	bool new_es = true;
 	bool regen_esr = false;
+	bool regen_ead = false;
 
 	/* create the new es */
 	es = bgp_evpn_es_find(esi);
@@ -2706,7 +2706,12 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 		zlog_debug("add local es %s orig-ip %pIA df_pref %u %s", es->esi_str,
 			   &originator_ip, df_pref, bypass ? "bypass" : "");
 
-	/* Handle tunnel IP (originator_ip) change for an existing local ES */
+	/*
+	 * Handle tunnel IP (originator_ip) change for an existing local ES:
+	 * the ES, EAD per ES and EAD per EVI routes carry it, and the keys of
+	 * the ES and VNI tables hold it. All are withdrawn under the old one
+	 * and originated again under the new one below.
+	 */
 	if (!new_es && !ipaddr_is_same(&es->originator_ip, &originator_ip)) {
 		if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
 			zlog_debug("local es %s tunnel-ip changed from %pIA to %pIA", es->esi_str,
@@ -2723,9 +2728,12 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 					 "%u failed to delete type-4 route for ESI %s",
 					 bgp->vrf_id, es->esi_str);
 			}
+			bgp_evpn_ead_es_route_delete(bgp, es);
 		}
+		bgp_evpn_local_type1_evi_route_del(bgp, es);
 
 		regen_esr = true;
+		regen_ead = true;
 	}
 
 	es->originator_ip = originator_ip;
@@ -2753,7 +2761,7 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 	 * can be generated even if the link is inactive.
 	 */
 	if (oper_up)
-		bgp_evpn_local_es_up(bgp, es, regen_esr);
+		bgp_evpn_local_es_up(bgp, es, regen_esr, regen_ead);
 	else
 		bgp_evpn_local_es_down(bgp, es);
 
