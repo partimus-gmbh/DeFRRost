@@ -3608,6 +3608,101 @@ static void next_hop_metric_network_case(void)
 }
 
 /*
+ * A next hop's answers go past a path that is withdrawn, kept by dampening
+ * as history or not reaped yet. The announcement that brings the path back,
+ * the same as before or another, gives it the state of its next hop as it
+ * is then: valid or not, its metric, and so its copy. RED's neighbor is an
+ * eBGP one here, RED dampens and one flap does not suppress, and its export
+ * map sets the MED to the metric.
+ */
+#define RED_EBGP_NEIGHBOR                                                                         \
+	"\"router-id\":\"192.0.2.7\",\"ebgp-requires-policy\":false,"                             \
+	"\"neighbor\":[{\"address\":\"192.0.2.9\",\"remote-as\":65009}]"
+#define DAMPING_HISTORY                                                                           \
+	"\"dampening\":{\"enabled\":true,\"half-life\":1,\"reuse-threshold\":750,"                \
+	"\"suppress-threshold\":2000,\"max-suppress-time\":1}"
+
+static void next_hop_answered_away_case(void)
+{
+	struct route_map *map = route_map_get("RED-EXPORT-IGP");
+	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
+	struct community *com = community_new();
+	struct bgp_nexthop_cache *bnc;
+	struct bgp_path_info *pi;
+
+	community_add_val(com, 0xfde90001);
+	assert(route_map_add_set(index, "metric", "igp") == RMAP_COMPILE_SUCCESS);
+	leak[I_RED] = RED_LEAKS;
+	more[I_RED] = RED_EBGP_NEIGHBOR;
+	unicast[I_RED] = DAMPING_HISTORY;
+	tree_setup();
+	red->vrf_id = FAKE_VRF_ID;
+	red_peer = lookup(red, "192.0.2.9");
+	assert(red_peer && red_peer->sort == BGP_PEER_EBGP);
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map;
+	pi = red_receive("10.25.1.0/24", NULL, NULL);
+	run_queues();
+	assert(pi && pi->nexthop && !pi->nexthop->nht_info);
+	bnc = pi->nexthop;
+
+	probe_call(
+		"a path of an unresolved next hop withdrawn, its next hop resolved, the path announced again as it was");
+	bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_VALID);
+	vpn_leak_from_vrf_update(def, red, pi);
+	red_withdraw("10.25.1.0/24");
+	run_queues();
+	probe_due("before it", "the path kept as history",
+		  !!CHECK_FLAG(pi->flags, BGP_PATH_HISTORY), true);
+	next_hop_answer(bnc, 10, BGP_NEXTHOP_CHANGED | BGP_NEXTHOP_METRIC_CHANGED);
+	probe_due("after it", "the same path", red_receive("10.25.1.0/24", NULL, NULL) == pi, true);
+	probe_due("after it", "the path kept as history or suppressed",
+		  !!CHECK_FLAG(pi->flags, BGP_PATH_UNUSEABLE), false);
+	probe_due("after it", "the path valid", !!CHECK_FLAG(pi->flags, BGP_PATH_VALID), true);
+	probe_due("after it", "the path's copies", red_copies(pi), 1);
+	probe_due("after it", "the copy's MED", copy_med(pi), 10);
+	probe_end_case("a path back from its withdrawal", "from history, its next hop resolved");
+
+	probe_call(
+		"the path withdrawn, the metric from 10 to 30, the path announced again as it was");
+	run_queues();
+	red_withdraw("10.25.1.0/24");
+	probe_due("before it", "a change of the metric to announce",
+		  !!CHECK_FLAG(pi->flags, BGP_PATH_IGP_CHANGED), false);
+	next_hop_answer(bnc, 30, BGP_NEXTHOP_METRIC_CHANGED);
+	red_receive("10.25.1.0/24", NULL, NULL);
+	probe_due("after it", "the path's metric", pi->extra ? pi->extra->igpmetric : 0, 30);
+	probe_due("after it", "a change of the metric to announce",
+		  !!CHECK_FLAG(pi->flags, BGP_PATH_IGP_CHANGED), true);
+	probe_due("after it", "the copy's MED", copy_med(pi), 30);
+	probe_end_case("a path back from its withdrawal", "from history, a new metric");
+	red_withdraw("10.25.1.0/24");
+	unicast[I_RED] = "";
+	tree_setup();
+	run_queues();
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map;
+
+	probe_call(
+		"no dampening, a path withdrawn, the metric to 40, another announcement before its reap");
+	pi = red_receive("10.25.2.0/24", NULL, NULL);
+	run_queues();
+	assert(pi && pi->nexthop);
+	bnc = pi->nexthop;
+	next_hop_answer(bnc, 20, BGP_NEXTHOP_METRIC_CHANGED);
+	probe_due("before it", "the copy's MED", copy_med(pi), 20);
+	red_withdraw("10.25.2.0/24");
+	next_hop_answer(bnc, 40, BGP_NEXTHOP_METRIC_CHANGED);
+	probe_due("after it", "the same path", red_receive("10.25.2.0/24", com, NULL) == pi, true);
+	probe_due("after it", "the path's metric", pi->extra ? pi->extra->igpmetric : 0, 40);
+	probe_due("after it", "the copy's MED", copy_med(pi), 40);
+	probe_end_case("a path back from its withdrawal", "before its reap, a new metric");
+
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+	route_map_index_delete(index, 0);
+	red_withdraw("10.25.2.0/24");
+	red_end();
+}
+
+/*
  * An export route-map reads the RPKI answer of the validator of the
  * instance the source's peer belongs to: for RED's import of a type-5 route
  * the default instance's, for RED's network RED's own. A change at a
@@ -3844,6 +3939,8 @@ int main(void)
 	next_hop_metric_case();
 	next_hop_metric_network_case();
 	copy_audit("the metric of a next hop");
+	next_hop_answered_away_case();
+	copy_audit("a path back from its withdrawal");
 	rpki_answer_case();
 	copy_audit("an RPKI answer");
 

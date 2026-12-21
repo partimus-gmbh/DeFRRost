@@ -38,6 +38,9 @@ is not selected goes out as well, one that dampening keeps does not.
   r1's next-hop table of RED lists it under 10.0.3.4. Reused, r2 has it.
 - The reverse, from 10.0.3.3 to 198.51.100.9: reused, the route has no
   copy in r1's VPN table.
+- r3 withdraws the route of the next hop 198.51.100.9, r1 keeps it as
+  history. RED's link gets an address of 198.51.100.0/24, so the next hop
+  resolves. r3 announces the route as it was: it is valid at r1, r2 has it.
 
 After every step the record of copies of r1 and r2 has no error
 (lib/bgp_copies.py).
@@ -302,6 +305,17 @@ def r1_damped_under(r1, nexthop):
     return check
 
 
+def r1_resolves(r1, nexthop):
+    "A check: r1's next-hop table of RED has nexthop as resolved."
+
+    def check():
+        out = r1.vtysh_json("show bgp vrf red nexthop %s json" % nexthop) or {}
+        entry = out.get("ipv4", {}).get(nexthop, {})
+        return None if entry.get("valid") else "%s at r1: %s" % (nexthop, entry)
+
+    return check
+
+
 def vpn_paths(router):
     "The paths of the route under RED's RD in router's VPN table ([] none, None no answer)."
     out = router.vtysh_json("show bgp ipv4 vpn rd %s %s json" % (RED_RD, ROUTE))
@@ -482,6 +496,28 @@ def test_suppressed_at_an_unresolved_next_hop(tgen):
     wait_for(r1_is(r1, "invalid"), "the route of an unresolved next hop at r1")
     wait_for(vpn_has(r2, False), "the route not valid at r2")
     bgp_copies.check("the route reused at an unresolved next hop")
+
+
+def test_next_hop_resolved_while_history(tgen):
+    """The next hop of a route kept as history resolves. The same
+    announcement again makes the route valid at r1, and r2 has it."""
+    r1, r2, r3 = routers(tgen)
+    red_damping(r1, {"enabled": False})
+    # the network as r3_announces() writes it, so its next announcement is the same
+    r3_announces(r3, False)
+    wait_for(r1_is(r1, None), "the route gone at r1")
+    r3_announces(r3, True)
+    wait_for(r1_is(r1, "invalid"), "the route of an unresolved next hop at r1")
+    red_damping(r1, NOT_SUPPRESSING)
+    r3_announces(r3, False)
+    wait_for(r1_is(r1, "history"), "the route kept as history at r1")
+    r1.cmd_raises("ip addr add 198.51.100.1/24 dev r1-eth1")
+    wait_for(r1_resolves(r1, UNRESOLVED), "the next hop resolved at r1")
+    r3_announces(r3, True)
+    wait_for(r1_is(r1, "valid"), "the route announced again at r1", count=20)
+    wait_for(vpn_has(r2, True), "the route announced again at r2")
+    bgp_copies.check("the next hop resolved while the route was history")
+    r1.cmd_raises("ip addr del 198.51.100.1/24 dev r1-eth1")
 
 
 def test_memory_leak(tgen):
