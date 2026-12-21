@@ -1344,19 +1344,28 @@ static void leak_type5_follow(struct bgp *to_bgp, struct bgp_dest *bn, struct bg
 		bgp_evpn_unexport_type5_route(to_bgp, bn, bpi, afi, safi);
 }
 
+/* What leak_write() did. */
+enum leak_write_result {
+	/* nothing: the source or its instance refuses the copy (bn still held) */
+	LEAK_WRITE_REFUSED,
+	/* nothing: the copy is as it would be written (bn still held) */
+	LEAK_WRITE_SAME,
+	/* the copy written or made, in *written */
+	LEAK_WRITE_DONE,
+};
+
 /*
  * The copy of source_bpi in bn (held): bpi rewritten, or a new one made
- * where bpi is NULL, a copy of kind, with transport for a VPN export copy.
- * Returns the copy written or made, NULL where nothing changed or nothing
- * was made (bn then still held).
+ * where bpi is NULL, a copy of kind, with transport for a VPN export copy
+ * it makes.
  */
-static struct bgp_path_info *
+static enum leak_write_result
 leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, uint8_t transport,
 	   struct attr *static_attr, /* not already interned */
 	   afi_t afi, safi_t safi, struct bgp_path_info *source_bpi, enum bgp_copy_kind kind,
 	   mpls_label_t *label, uint8_t num_labels, bool evpn_forwarding, struct bgp *bgp_orig,
 	   struct prefix *nexthop_orig, int nexthop_self_flag, int debug,
-	   const struct bgp_path_info *rmap_bpi)
+	   const struct bgp_path_info *rmap_bpi, struct bgp_path_info **written)
 {
 	const struct prefix *p = bgp_dest_get_prefix(bn);
 	struct bgp_path_info *new;
@@ -1428,7 +1437,7 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 					   __func__, to_bgp->name_pretty, source_bpi->flags,
 					   bpi->flags, p);
 			}
-			return NULL;
+			return LEAK_WRITE_REFUSED;
 		}
 
 		/* a source removed or kept as history revives no copy */
@@ -1438,7 +1447,7 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 				zlog_debug("%s: ->%s(s_flags: 0x%x b_flags: 0x%x): %pFX: Found route, removed or history, not leaking",
 					   __func__, to_bgp->name_pretty, source_bpi->flags,
 					   bpi->flags, p);
-			return NULL;
+			return LEAK_WRITE_REFUSED;
 		}
 
 		/*
@@ -1466,7 +1475,7 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 				zlog_debug("%s: ->%s: (%s:%u:%u)%pBD: Found route, no change",
 					   __func__, to_bgp->name_pretty, dv.name, dv.id,
 					   dv.table_id, bn);
-			return NULL;
+			return LEAK_WRITE_SAME;
 		}
 
 		/* If the RT was changed via extended communities as an
@@ -1534,7 +1543,8 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 
 		bgp_dest_unlock_node(bn);
 
-		return bpi;
+		*written = bpi;
+		return LEAK_WRITE_DONE;
 	}
 
 	/*
@@ -1546,7 +1556,7 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 		if (debug)
 			zlog_debug("%s: ->%s(s_flags: 0x%x): %pFX: New route, removed or history, not leaking",
 				   __func__, to_bgp->name_pretty, source_bpi->flags, p);
-		return NULL;
+		return LEAK_WRITE_REFUSED;
 	}
 
 	if (bgp_orig->vrf_id == VRF_UNKNOWN) {
@@ -1554,7 +1564,7 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 			zlog_debug("%s: ->%s(s_flags: 0x%x): %pFX: New route, origin VRF does not exist, not leaking",
 				   __func__, to_bgp->name_pretty, source_bpi->flags, p);
 		}
-		return NULL;
+		return LEAK_WRITE_REFUSED;
 	}
 
 	new = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_IMPORTED, 0, to_bgp->peer_self, static_attr, bn);
@@ -1610,7 +1620,8 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 
 	bgp_dest_unlock_node(bn);
 
-	return new;
+	*written = new;
+	return LEAK_WRITE_DONE;
 }
 
 /* The copy of source_bpi in bn (held): the one it has there, else a new one (leak_write()). */
@@ -1645,9 +1656,12 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 		break;
 	}
 
-	return leak_write(to_bgp, bn, bpi, 0, static_attr, afi, safi, source_bpi, kind, label,
-			  num_labels, evpn_forwarding, bgp_orig, nexthop_orig, nexthop_self_flag,
-			  debug, rmap_bpi);
+	struct bgp_path_info *written = NULL;
+
+	leak_write(to_bgp, bn, bpi, 0, static_attr, afi, safi, source_bpi, kind, label, num_labels,
+		   evpn_forwarding, bgp_orig, nexthop_orig, nexthop_self_flag, debug, rmap_bpi,
+		   &written);
+	return written;
 }
 
 void bgp_mplsvpn_path_nh_label_unlink(struct bgp_path_info *pi)
@@ -2165,19 +2179,24 @@ static bool vpn_leak_from_vrf_fill_srv6(struct attr *attr, struct bgp *from_bgp,
  * The copy of path_vrf in bn (held) for transport: copy rewritten (NULL: a
  * new one made), then offered to the VRFs: a route in the VPN table is
  * offered to all VRFs, which accept it by their route-target lists (the
- * originating VRF refuses it by its loop check).
+ * originating VRF refuses it by its loop check). A copy rewritten, or one
+ * found as it would be written, is of transport from then on in its
+ * record; a refused write leaves the record as it is.
  */
 static void vpn_export_write(struct attr *static_attr, struct bgp *to_bgp, struct bgp *from_bgp,
 			     afi_t afi, struct bgp_path_info *path_vrf, struct bgp_dest *bn,
 			     struct bgp_path_info *copy, uint8_t transport, int nexthop_self_flag,
 			     int debug, mpls_label_t *label, const struct bgp_path_info *rmap_bpi)
 {
-	struct bgp_path_info *new_info;
+	struct bgp_path_info *new_info = NULL;
+	enum leak_write_result result;
 
-	new_info = leak_write(to_bgp, bn, copy, transport, static_attr, afi, SAFI_MPLS_VPN,
-			      path_vrf, BGP_COPY_VPN_EXPORT, label, 1, false, from_bgp, NULL,
-			      nexthop_self_flag, debug, rmap_bpi);
-	if (new_info)
+	result = leak_write(to_bgp, bn, copy, transport, static_attr, afi, SAFI_MPLS_VPN, path_vrf,
+			    BGP_COPY_VPN_EXPORT, label, 1, false, from_bgp, NULL,
+			    nexthop_self_flag, debug, rmap_bpi, &new_info);
+	if (copy && result != LEAK_WRITE_REFUSED)
+		bgp_copy_retag(&copy->extra->vrfleak->link, transport);
+	if (result == LEAK_WRITE_DONE)
 		vpn_leak_to_vrf_update(from_bgp, new_info, NULL, path_vrf->peer);
 	else
 		bgp_dest_unlock_node(bn);
@@ -2529,7 +2548,7 @@ static void vpn_export_pass(struct bgp *to_bgp, struct bgp *from_bgp,
 			vpn_export_copy_remove(to_bgp, afi, copies[op->have]);
 			break;
 		case BGP_VPN_EXPORT_OP_RETAG:
-			bgp_copy_retag(&copies[op->have]->extra->vrfleak->link, op->transport);
+			/* the WRITE or RESTORE that follows retags it, if it writes */
 			break;
 		case BGP_VPN_EXPORT_OP_WRITE:
 		case BGP_VPN_EXPORT_OP_RESTORE:
