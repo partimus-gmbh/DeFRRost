@@ -757,6 +757,12 @@ void if_delete_update(struct interface **pifp)
 	zif = ifp->info;
 	if (zif) {
 		zebra_evpn_if_cleanup(zif);
+		/*
+		 * the reset drops the kind's part of l2info: a bridge's VLAN table
+		 * goes first, also where the struct ends under an old name
+		 */
+		if (zif->zif_type == ZEBRA_IF_BRIDGE)
+			zebra_l2_bridge_if_vlan_table_free(zif);
 		zif->zif_type = ZEBRA_IF_OTHER;
 		zif->zif_slave_type = ZEBRA_IF_SLAVE_NONE;
 		memset(&zif->l2info, 0, sizeof(union zebra_l2if_info));

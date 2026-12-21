@@ -149,6 +149,19 @@ static void zebra_l2_bridge_if_vlan_table_destroy(struct zebra_if *zif)
 	br->vlan_table = NULL;
 }
 
+/*
+ * The storage of a bridge's VLAN table, for a reset of its l2info: the
+ * access bridge domains its VLANs name are left as they are.
+ */
+void zebra_l2_bridge_if_vlan_table_free(struct zebra_if *zif)
+{
+	struct zebra_l2_bridge_if *br = BRIDGE_FROM_ZEBRA_IF(zif);
+
+	if (br->vlan_table)
+		zebra_l2_bridge_vlan_table_destroy(br->vlan_table);
+	br->vlan_table = NULL;
+}
+
 static int zebra_l2_bridge_if_vlan_table_create(struct zebra_if *zif)
 {
 	struct zebra_l2_bridge_if *br;
