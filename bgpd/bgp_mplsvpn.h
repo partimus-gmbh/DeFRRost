@@ -69,7 +69,8 @@ extern void vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi);
 extern void vpn_leak_no_retain(struct bgp *to_bgp, struct bgp *vpn_from,
 			       afi_t afi);
 /* see bgp_mplsvpn.c */
-extern void bgp_mplsvpn_path_nh_resolution_changed(struct bgp_path_info *path);
+extern void bgp_mplsvpn_path_nh_answered(struct bgp_path_info *path,
+					 const struct bgp_nexthop_cache *bnc);
 /* the sessions to zebra went: see bgp_mplsvpn.c */
 extern void bgp_mplsvpn_nh_labels_zebra_lost(void);
 extern bool vpn_leak_retain_unwanted(struct bgp *bgp, struct attr *attr, afi_t afi, safi_t safi);

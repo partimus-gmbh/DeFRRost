@@ -1854,16 +1854,43 @@ static void bgp_mplsvpn_nh_label_resolution_update(struct bgp_label_per_nexthop_
 }
 
 /*
- * The resolution of the next hop of path changed and the path stays valid
- * (bgp_nht.c). Which label the path is exported with follows from its
- * resolution: the entry of the gateway it resolves through now, or the
- * per-VRF label where it resolves through several. The export runs again
- * and binds the path as a first export would; the entry it leaves goes
- * with its last path (bgp_mplsvpn_path_nh_label_unlink()).
+ * path is a source of the export and the IGP metric its export map may read
+ * ("set metric igp") is the one of its own next hop: not a copy or an
+ * import, which writes the metric of the path it comes from. A network of
+ * another instance than the default is left out, the walk of its prefix
+ * exports it after the answer (bgp_nexthop_update()).
  */
-void bgp_mplsvpn_path_nh_resolution_changed(struct bgp_path_info *path)
+static bool bgp_mplsvpn_nh_metric_source(struct bgp_path_info *path)
 {
-	if (!bgp_mplsvpn_nh_label_source_exports(path))
+	const struct bgp_table *table = bgp_dest_table(path->net);
+
+	if (table->safi != SAFI_UNICAST || bgp_get_imported_bpi_ultimate(path) != path)
+		return false;
+	if (table->bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
+		return true;
+	return table->bgp->inst_type == BGP_INSTANCE_TYPE_VRF &&
+	       !(path->type == ZEBRA_ROUTE_BGP && path->sub_type == BGP_ROUTE_STATIC);
+}
+
+/*
+ * An answer for bnc, the next hop entry of path, which is valid before and
+ * after it (bgp_nht.c): the export runs again, once, where the answer
+ * changed what it reads.
+ *
+ * The resolution: which label the path is exported with per next hop
+ * follows from it, the entry of the gateway it resolves through now, or the
+ * per-VRF label where it resolves through several. The export binds the
+ * path as a first export would; the entry it leaves goes with its last path
+ * (bgp_mplsvpn_path_nh_label_unlink()).
+ *
+ * The metric: written to the path before this call.
+ */
+void bgp_mplsvpn_path_nh_answered(struct bgp_path_info *path, const struct bgp_nexthop_cache *bnc)
+{
+	if (!(CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED) &&
+	      bgp_mplsvpn_nh_label_source_exports(path)) &&
+	    !(CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED) &&
+	      bgp_mplsvpn_nh_metric_source(path)))
 		return;
 	vpn_leak_from_vrf_update(bgp_get_default(), bgp_dest_bgp(path->net), path);
 }

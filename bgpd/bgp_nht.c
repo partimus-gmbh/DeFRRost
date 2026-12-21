@@ -1831,14 +1831,14 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		}
 
 		/*
-		 * valid before and after, resolved anew: the per-next-hop label
-		 * of the path is the one of its new resolution (another gateway,
-		 * several, or another interface to the same gateway). The static
-		 * and redistributed routes above exported again already.
+		 * valid before and after: the per-next-hop label of the path is
+		 * the one of its new resolution (another gateway, several, or
+		 * another interface to the same gateway), and its export map may
+		 * read the new metric. The static and redistributed routes above
+		 * exported again already.
 		 */
-		if (old_path_valid && bnc_is_valid_nexthop &&
-		    CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED) && !exported_again)
-			bgp_mplsvpn_path_nh_resolution_changed(path);
+		if (old_path_valid && bnc_is_valid_nexthop && !exported_again)
+			bgp_mplsvpn_path_nh_answered(path, bnc);
 
 		if (old_path_valid != bnc_is_valid_nexthop)
 			hook_call(bgp_nht_path_update, bgp_path, path, bnc_is_valid_nexthop);
