@@ -190,6 +190,11 @@ static void bgp_pcount_adjust(struct bgp_dest *dest, struct bgp_path_info *pi)
 }
 
 /*
+ * The only writer of the flags a path's events decide. A derived copy of
+ * the path, as the VPN export copy that vpn_leak_from_vrf_update() makes,
+ * is owned by the pass that makes it: a caller that changes an input of
+ * that pass runs the pass in the same event.
+ *
  * The one write of the flags of pi that its events decide (set, unset):
  * the prefix count follows, the aggregates of the instance that owns the
  * table take the path in or out where it starts or stops being usable, and
@@ -199,9 +204,8 @@ static void bgp_pcount_adjust(struct bgp_dest *dest, struct bgp_path_info *pi)
  * it from its add on.
  *
  * The VPN export of a source of VRF or default unicast reads REMOVED,
- * HISTORY and DAMPED, and nothing here passes the source to it: a new
- * caller that changes one of them on such a source passes it in its own
- * event, after its last write. The callers that do: bgp_reuse_timer(),
+ * HISTORY and DAMPED, and nothing here passes the source to it. The
+ * callers that change them and pass the source: bgp_reuse_timer(),
  * bgp_damp_info_clear() and bgp_clear_damp_route() through
  * bgp_damp_path_released(); bgp_damp_withdraw() and bgp_damp_update()
  * through bgp_update() and bgp_withdraw(); bgp_path_info_mark_for_delete()
@@ -399,14 +403,18 @@ static void bgp_path_route_changed(struct bgp_dest *dest, struct bgp_path_info *
 }
 
 /*
+ * The only writer of a path's attribute. A derived copy of the path, as the
+ * VPN export copy that vpn_leak_from_vrf_update() makes, is owned by the
+ * pass that makes it: a caller that changes an input of that pass runs the
+ * pass in the same event.
+ *
  * The VPN export of a source of VRF or default unicast reads its attribute,
- * and nothing here passes the source to it: a new caller that writes such a
- * source passes it in its own event, after its last write. The callers that
- * do: bgp_update(), bgp_static_update(), bgp_redistribute_add() and
- * install_evpn_route_entry_in_vrf(). bgp_set_llgr_stale() and
- * bgp_redistribute_metric_set_core() write such a source without the pass.
- * The other callers write tables that are no source: EVPN, VPN, link-state
- * and the imports of a VRF.
+ * and nothing here passes the source to it. The callers that write such a
+ * source and pass it: bgp_update(), bgp_static_update(),
+ * bgp_redistribute_add() and install_evpn_route_entry_in_vrf().
+ * bgp_set_llgr_stale() and bgp_redistribute_metric_set_core() write such
+ * a source without the pass. The other callers write tables that are no
+ * source: EVPN, VPN, link-state and the imports of a VRF.
  */
 void bgp_path_attr_set(struct bgp_dest *dest, struct bgp_path_info *pi, struct attr *attr,
 		       unsigned int how)
