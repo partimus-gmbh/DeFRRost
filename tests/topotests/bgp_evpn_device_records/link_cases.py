@@ -1,0 +1,219 @@
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+The kernel's link events for device lifetimes, recorded in a router's
+namespace by linkrec.py while the cases change its devices. Each case's
+commands run in order; a marker device made and deleted after them ends the
+case's messages. The records keep every message as zebra receives it.
+"""
+
+import json
+import os
+import sys
+
+from lib import topotest
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+
+# Each case: name, commands (a command starting with "?" may be refused by the
+# kernel: its exit status is recorded, not raised).
+CASES = [
+    ("dump", []),
+    (
+        "port_mtu_down_up",
+        [
+            "ip link add br1 type bridge",
+            "ip link set br1 up",
+            "ip link add p1 type dummy",
+            "ip link set p1 master br1",
+            "ip link set p1 up",
+            "ip link set p1 mtu 1400",
+            "ip link set p1 down",
+            "ip link set p1 up",
+        ],
+    ),
+    (
+        "port_before_bridge",
+        [
+            "ip link add p2 type dummy",
+            "ip link set p2 up",
+            "ip link add br2 type bridge",
+            "ip link set br2 up",
+            "ip link set p2 master br2",
+        ],
+    ),
+    (
+        "renames",
+        [
+            "ip link add l1 type dummy",
+            "ip link set l1 up",
+            "ip link add link l1 name l1.100 type vlan id 100",
+            "ip link add vx10 type vxlan id 10 dstport 4789 local 10.0.0.1 dev l1",
+            "ip link set vx10 up",
+            "ip link set vx10 down",
+            "ip link set vx10 name vx10b",
+            "ip link set vx10b up",
+            "?ip link set vx10b name vx10c",
+            "ip link set br1 down",
+            "ip link set br1 name br1b",
+            "ip link set br1b up",
+            "?ip link set br1b name br1c",
+            "ip link set l1 down",
+            "ip link set l1 name l1b",
+            "ip link set l1b up",
+            "?ip link set l1b name l1c",
+        ],
+    ),
+    (
+        "move_detach",
+        [
+            "ip link add br3 type bridge",
+            "ip link set br3 up",
+            "ip link set p2 master br3",
+            "ip link set p2 nomaster",
+        ],
+    ),
+    (
+        "bridge_delete",
+        [
+            "ip link add br4 type bridge",
+            "ip link set br4 up",
+            "ip link add p4 type dummy",
+            "ip link set p4 master br4",
+            "ip link set p4 up",
+            "ip link del br4",
+        ],
+    ),
+    (
+        "remake_index",
+        [
+            "ip link add d7 index 777 type dummy",
+            "ip link del d7",
+            "ip link add d7b index 777 type dummy",
+        ],
+    ),
+    (
+        "lower_into_vrf",
+        [
+            "ip link add red type vrf table 10",
+            "ip link set red up",
+            "ip link add l8 type dummy",
+            "ip link add link l8 name l8.200 type vlan id 200",
+            "ip link set l8 master red",
+            "ip link set l8 nomaster",
+        ],
+    ),
+    (
+        "vxlan_link_other_ns",
+        [
+            "nsenter -t {other} -n ip link add lo9 type dummy",
+            "nsenter -t {other} -n ip link set lo9 up",
+            "nsenter -t {other} -n ip link add vx9 type vxlan id 9 dstport 4789 dev lo9",
+            "nsenter -t {other} -n ip link set vx9 netns {here}",
+            "ip link set vx9 up",
+        ],
+    ),
+    (
+        "move_to_other_ns",
+        [
+            "ip link add m10 type dummy",
+            "ip link set m10 up",
+            "ip link set m10 netns {other}",
+        ],
+    ),
+]
+
+
+def start(router, logdir):
+    """Start the recorder and the two namespace holders. Returns the state."""
+    out = os.path.join(logdir, "linkrec.jsonl")
+    proc = router.popen([sys.executable, "-I", os.path.join(CWD, "linkrec.py"), out])
+    here = router.cmd_raises("sleep 3600 > /dev/null 2>&1 & echo $!").strip()
+    other = router.cmd_raises(
+        "unshare -n sleep 3600 > /dev/null 2>&1 & echo $!"
+    ).strip()
+    st = {
+        "router": router,
+        "proc": proc,
+        "out": out,
+        "here": here,
+        "other": other,
+        "pos": 0,
+        "mark": 0,
+        "logdir": logdir,
+    }
+    # the dump comes first
+    _wait(st, lambda recs: any(r.get("dumpDone") for r in recs))
+    return st
+
+
+def stop(st):
+    st["proc"].terminate()
+    st["proc"].wait()
+    st["router"].cmd("kill %s %s" % (st["here"], st["other"]))
+
+
+def _read(st):
+    # the recorder makes the file once it runs
+    if not os.path.exists(st["out"]):
+        return []
+    with open(st["out"]) as f:
+        return [json.loads(line) for line in f if line.endswith("\n")]
+
+
+def _wait(st, cond):
+    def done():
+        return cond(_read(st))
+
+    ok, _ = topotest.run_and_expect(done, True, count=60, wait=0.5)
+    assert ok, "the recorder did not see what it waited for"
+
+
+def run_case(st, name, cmds):
+    """Run one case: its commands, then the marker. Returns its record."""
+    router = st["router"]
+    ran = []
+    for cmd in cmds:
+        may_fail = cmd.startswith("?")
+        line = cmd.lstrip("?").format(here=st["here"], other=st["other"])
+        if may_fail:
+            out = router.cmd("%s 2>&1; echo rc=$?" % line)
+            rc = int(out.strip().rsplit("rc=", 1)[1])
+        else:
+            router.cmd_raises(line)
+            rc = 0
+        ran.append({"cmd": line, "rc": rc})
+    st["mark"] += 1
+    mark = "zmark%d" % st["mark"]
+    router.cmd_raises("ip link add %s type dummy" % mark)
+    router.cmd_raises("ip link del %s" % mark)
+    _wait(
+        st,
+        lambda recs: any(
+            r.get("type") == "DELLINK" and r.get("name") == mark for r in recs
+        ),
+    )
+    recs = _read(st)
+    end = max(
+        i
+        for i, r in enumerate(recs)
+        if r.get("type") == "DELLINK" and r.get("name") == mark
+    )
+    msgs = [
+        r
+        for r in recs[st["pos"] : end + 1]
+        if not (r.get("name") or "").startswith("zmark")
+    ]
+    st["pos"] = end + 1
+    shown = {}
+    for dev in ("vx10b", "vx10c", "vx9"):
+        out = router.cmd("ip -j -d link show dev %s 2>/dev/null" % dev).strip()
+        if out:
+            shown[dev] = json.loads(out)
+    rec = {"case": name, "commands": ran, "messages": msgs, "ipShow": shown}
+    with open(os.path.join(st["logdir"], "%s.json" % name), "w") as f:
+        json.dump(rec, f, indent=1)
+    return rec
