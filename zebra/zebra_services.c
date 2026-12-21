@@ -5555,6 +5555,64 @@ static struct yang_data *zsvc_ra_pending_withdrawals_get_elem(struct nb_cb_get_e
 	return ra ? yang_data_new_uint32(args->xpath, rtadv_sender_pending(&ra->sender)) : NULL;
 }
 
+/*
+ * An address of a vrrp set on a macvlan of the SVI that has not the set's
+ * MAC for it, described into buf. The device of a former MAC keeps the
+ * addresses it had while the node served, and the node answers for them
+ * there whoever is master. So does a device that had both families once the
+ * families have a MAC each, while the node is master: hosts get either MAC.
+ * zebra changes no address a device holds for no set any more.
+ */
+static bool zsvc_vrrp_foreign_addr(const struct zsvc_vpls *vpls, const struct zsvc_anycast *set,
+				   char *buf, size_t len)
+{
+	const struct interface *svi = zsvc_vpls_svi(vpls);
+	const struct zsvc_macvlan *m;
+
+	if (!svi || set->redundancy != ZSVC_VRRP)
+		return false;
+	darr_foreach_p (zsvc_macvlans, m) {
+		struct interface *dev;
+		struct ipaddr addr = {};
+		bool v4 = memcmp(&m->mac, &set->mac4, ETH_ALEN) != 0;
+		bool v6 = memcmp(&m->mac, &set->mac6, ETH_ALEN) != 0;
+
+		if (m->link_ifindex != svi->ifindex)
+			continue;
+		dev = zsvc_if_lookup(m->ifindex);
+		if (!dev)
+			continue;
+		for (uint i = 0; v4 && i < darr_len(set->addr4) && ipaddr_is_zero(&addr); i++)
+			if (zsvc_if_has_addr(dev, AF_INET, &set->addr4[i], 0, false)) {
+				SET_IPADDR_V4(&addr);
+				addr.ipaddr_v4 = set->addr4[i];
+			}
+		for (uint i = 0; v6 && i < darr_len(set->addr6) && ipaddr_is_zero(&addr); i++)
+			if (zsvc_if_has_addr(dev, AF_INET6, &set->addr6[i], 0, false)) {
+				SET_IPADDR_V6(&addr);
+				addr.ipaddr_v6 = set->addr6[i];
+			}
+		if (v6 && ipaddr_is_zero(&addr) && set->has_ll &&
+		    zsvc_if_has_addr(dev, AF_INET6, &set->ll, 0, false)) {
+			SET_IPADDR_V6(&addr);
+			addr.ipaddr_v6 = set->ll;
+		}
+		if (ipaddr_is_zero(&addr))
+			continue;
+		if (zsvc_set_has_mac(set, &m->mac))
+			snprintfrr(buf, len,
+				   "%s (%pEA) has the set's address %pIA, which is for %pEA: remove the address",
+				   dev->name, &m->mac, &addr,
+				   IS_IPADDR_V4(&addr) ? &set->mac4 : &set->mac6);
+		else
+			snprintfrr(buf, len,
+				   "%s (%pEA) has the set's address %pIA and is not a device of the set: remove it",
+				   dev->name, &m->mac, &addr);
+		return true;
+	}
+	return false;
+}
+
 static struct yang_data *zsvc_set_state_elem(struct nb_cb_get_elem_args *args,
 					     const struct zsvc_vpls *vpls, int idx, bool detail)
 {
@@ -5567,7 +5625,8 @@ static struct yang_data *zsvc_set_state_elem(struct nb_cb_get_elem_args *args,
 	if (!detail)
 		return yang_data_new_string(args->xpath, zsvc_adv_state_names[state]);
 	/* a node that does not serve, but routes for the MAC: the first thing to know */
-	if (idx >= 0 && zsvc_delivery_detail(vpls, &vpls->anycasts[idx], why, sizeof(why)))
+	if (idx >= 0 && (zsvc_delivery_detail(vpls, &vpls->anycasts[idx], why, sizeof(why)) ||
+			 zsvc_vrrp_foreign_addr(vpls, &vpls->anycasts[idx], why, sizeof(why))))
 		return yang_data_new_string(args->xpath, why);
 	if (!zsvc_adv_state_is_mismatch(state) || !why[0])
 		return NULL;

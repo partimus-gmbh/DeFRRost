@@ -2360,7 +2360,13 @@ module frr-services {
             config false;
             type string;
             description
-              "The device or address that disagrees with the configuration.";
+              "The device or address that disagrees with the
+               configuration. For a vrrp set also a macvlan on the SVI
+               that has an address of the set and not the set's MAC for
+               it. The device of a former MAC does: this node answers
+               for the address there, whichever node is master. So does
+               a device that had both families until the set got a MAC
+               per family.";
           }
           list peer {
             config false;
