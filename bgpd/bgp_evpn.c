@@ -9333,16 +9333,16 @@ static void bgp_evpn_local_type2_mark(struct bgp *bgp, struct bgp_table *table, 
 }
 
 /*
- * zebra (re)connected: the VNI and its local MACs and neighbors came from
+ * zebra (re)connected: the local MACs and neighbors of the VNI came from
  * the old zebra. The new one replays what still exists, see
- * bgp_evpn_zebra_replay_synced().
+ * bgp_evpn_zebra_replay_synced(). Whether the VNI itself does is its
+ * bridge domain's binding (bgp_model_evpn_vnis_synced()).
  */
 static void bgp_evpn_vni_zebra_lost(struct hash_bucket *bucket, void *arg)
 {
 	struct evpn_bd *vpn = bucket->data;
 	struct bgp *bgp = arg;
 
-	SET_FLAG(vpn->flags, EVPN_BD_FLAG_ZEBRA_LOST);
 	bgp_evpn_local_type2_mark(bgp, vpn->ip_table, false);
 	bgp_evpn_local_type2_mark(bgp, vpn->mac_table, true);
 	bgp_evpn_irb_mark_stale(vpn);
@@ -9537,7 +9537,7 @@ void bgp_evpn_zebra_sync_forget(struct bgp *bgp)
  */
 void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 {
-	struct evpn_bd **vpns = NULL, **vpnp;
+	struct evpn_bd **vpns = NULL;
 	struct listnode *node, *next;
 	struct bgp *bgp_vrf;
 	bool complete;
@@ -9553,24 +9553,8 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 
 	if (bgp->evpn_bd_hash)
 		hash_iterate(bgp->evpn_bd_hash, evpn_bd_collect, &vpns);
-	darr_foreach_p (vpns, vpnp) {
-		struct evpn_bd *vpn = *vpnp;
-
-		if (!CHECK_FLAG(vpn->flags, EVPN_BD_FLAG_ZEBRA_LOST)) {
-			if (evpn_bd_is_live(vpn)) {
-				bgp_evpn_local_type2_sweep(bgp, vpn, complete);
-				bgp_evpn_irb_sweep_stale(bgp, vpn);
-			}
-			continue;
-		}
-		UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_ZEBRA_LOST);
-		if (evpn_bd_is_live(vpn)) {
-			if (bgp_debug_zebra(NULL))
-				zlog_debug("VNI %u gone with the old zebra", vpn->vni);
-			/* may free vpn; the object ends zebra's binding with it */
-			bgp_model_evpn_vni_del(bgp, vpn->vni);
-		}
-	}
+	/* the binding of each VNI's bridge domain says what the echo means to it */
+	bgp_model_evpn_vnis_synced(bgp, vpns, complete);
 	darr_free(vpns);
 
 	/* the end of an automatic instance's L3VNI deletes the instance */
@@ -9590,12 +9574,13 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 	bgp_evpn_mh_zebra_sweep_stale(bgp);
 }
 
-/*
- * Send the selected remote routes of a live VNI to zebra again: the remote
- * VTEPs (type-3) and MAC/IP routes. A re-import
- * would not do it, it skips paths whose attributes did not change.
- */
-static void bgp_evpn_vni_zebra_replay(struct bgp *bgp, struct evpn_bd *vpn)
+void bgp_evpn_vni_zebra_sweep(struct bgp *bgp, struct evpn_bd *vpn, bool complete)
+{
+	bgp_evpn_local_type2_sweep(bgp, vpn, complete);
+	bgp_evpn_irb_sweep_stale(bgp, vpn);
+}
+
+void bgp_evpn_vni_zebra_replay(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	struct bgp_dest *dest;
 
@@ -9617,11 +9602,6 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 
 	/* Lookup VNI. If present and no change, exit. */
 	vpn = evpn_bd_lookup(bgp, vni);
-	if (vpn && CHECK_FLAG(vpn->flags, EVPN_BD_FLAG_ZEBRA_LOST)) {
-		UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_ZEBRA_LOST);
-		if (evpn_bd_is_live(vpn))
-			bgp_evpn_vni_zebra_replay(bgp, vpn);
-	}
 	if (vpn) {
 		if (evpn_bd_is_live(vpn) && ipaddr_is_same(&vpn->originator_ip, originator_ip) &&
 		    IPV4_ADDR_SAME(&vpn->mcast_grp, &mcast_grp) &&

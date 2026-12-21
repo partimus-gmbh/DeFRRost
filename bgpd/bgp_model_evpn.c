@@ -38,6 +38,7 @@
 #include "bgpd/bgp_evpn_domain.h"
 #include "bgpd/bgp_evpn_cfg.h"
 #include "bgpd/bgp_evpn_mh.h"
+#include "bgpd/bgp_evpn_bd_bind.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_rd.h"
@@ -95,14 +96,21 @@ struct mevpn_bd {
 	 */
 	bool rd_held;
 
-	/* bound: zebra's last add, while zebra has the VNI */
-	bool bound;
+	/*
+	 * What zebra binds of the VNI, changed only through the step of
+	 * bgp_evpn_bd_bind.h, and the incarnation of the VNI of the EVPN
+	 * instance it describes (0: none). zebra's last add (its observation:
+	 * VTEP, tenant VRF, group, SVI) holds while the binding is present or
+	 * incompatible.
+	 */
+	struct bgp_evpn_bd_bind_state bind;
+	uint64_t incarnation;
 	struct ipaddr vtep;
 	vrf_id_t tenant_vrf_id;
 	struct in_addr mcast_grp;
 	ifindex_t svi_ifindex;
 
-	/* why it is not live, with the text shown */
+	/* why it is not live, as shown last (mevpn_reason_of()), with the text */
 	enum mevpn_reason reason;
 	char detail[160];
 	/* the RD whose index another holder has, and who */
@@ -113,12 +121,6 @@ struct mevpn_bd {
 	bool replay_wanted;
 	/* the id of the request of the object's replay asked and not done, 0: none */
 	uint32_t replay_pending;
-	/*
-	 * bgpd may have dropped what zebra sent of the object since the last
-	 * request that covers it (made since, unpublished, an add refused,
-	 * zebra reconnected): when it goes live its replay is asked.
-	 */
-	bool dropped;
 };
 
 static int mevpn_bd_cmp(const struct mevpn_bd *a, const struct mevpn_bd *b)
@@ -375,6 +377,25 @@ static struct evpn_bd *mevpn_vpn(const struct mevpn_bd *bd, struct bgp **bgpp)
 	return bgp ? evpn_bd_lookup(bgp, bd->vni) : NULL;
 }
 
+/*
+ * Where bd's binding acts: the EVPN instance (mevpn_base()) and bd's VNI
+ * in it, each NULL where there is none. An entry of the binding resolves
+ * it once, or takes it from a caller that holds both.
+ */
+struct mevpn_at {
+	struct bgp *bgp;
+	struct evpn_bd *vpn;
+};
+
+/* bd's VNI in the EVPN instance base. */
+static struct mevpn_at mevpn_at_of(struct bgp *base, const struct mevpn_bd *bd)
+{
+	return (struct mevpn_at){
+		.bgp = base,
+		.vpn = base ? evpn_bd_lookup(base, bd->vni) : NULL,
+	};
+}
+
 static bool mevpn_live(const struct mevpn_bd *bd)
 {
 	struct bgp *bgp;
@@ -385,19 +406,27 @@ static bool mevpn_live(const struct mevpn_bd *bd)
 
 /*
  * bd's VNI deleted: every local route withdrawn and every import
- * uninstalled, not live, still declared. What zebra sends of it now is
- * dropped. For an object zebra binds wrongly, or that ends; an object
- * without its RD stays live (mevpn_rd_leave()).
+ * uninstalled, not live, still declared. For an object whose binding
+ * ends, or that zebra binds wrongly; an object without its RD stays live
+ * (mevpn_rd_leave()).
  */
-static void mevpn_unpublish(struct mevpn_bd *bd)
+static void mevpn_unpublish(struct mevpn_bd *bd, struct mevpn_at *at)
 {
-	struct bgp *bgp;
-	struct evpn_bd *vpn = mevpn_vpn(bd, &bgp);
+	if (!at->vpn || !evpn_bd_is_live(at->vpn))
+		return;
+	bgp_evpn_local_vni_del(at->bgp, bd->vni);
+	/* a configured VNI stays, one the publish made goes (bgp_evpn_vni_zebra_gone()) */
+	at->vpn = evpn_bd_lookup(at->bgp, bd->vni);
+}
 
-	bd->dropped = true;
-	/* a configured VNI stays (bgp_evpn_local_vni_del()) */
-	if (vpn && evpn_bd_is_live(vpn))
-		bgp_evpn_local_vni_del(bgp, bd->vni);
+/*
+ * A request that covers bd went out: it changes only dropped. It
+ * compares no incarnation (mevpn_bind_current()): the request an entry
+ * sends among its actions leaves the binding that entry changes.
+ */
+static void mevpn_bind_request(struct mevpn_bd *bd, enum bgp_evpn_bd_bind_input input)
+{
+	bd->bind = bgp_evpn_bd_bind_step(bd->bind, input).next;
 }
 
 /* the replay ids from here up are the test hook's, bgpd's own stay below */
@@ -429,7 +458,7 @@ static void mevpn_request_all(void)
 		return;
 	frr_each (mevpn_bds, &mevpn.bds, bd) {
 		bd->replay_wanted = false;
-		bd->dropped = false;
+		mevpn_bind_request(bd, BGP_EVPN_BD_IN_COVERED);
 	}
 	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip)
 		ip->replay_wanted = false;
@@ -451,7 +480,7 @@ static void mevpn_request_object(struct mevpn_bd *bd)
 	bd->replay_wanted = false;
 	if (!mevpn.on || !bgp_zebra_evpn_connected())
 		return;
-	bd->dropped = false;
+	mevpn_bind_request(bd, BGP_EVPN_BD_IN_SENT);
 	bd->replay_pending = mevpn_next_id();
 	bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_L2VNI, bd->vni, NULL, bd->replay_pending);
 }
@@ -489,25 +518,39 @@ static bool mevpn_rd_holds(const struct mevpn_bd *bd)
 	return !bd->want_index || bd->claim == bd->want_index;
 }
 
+/* zebra's last add of bd's VNI holds: the binding is present or incompatible. */
+static bool mevpn_observed(const struct mevpn_bd *bd)
+{
+	return bd->bind.bind == BGP_EVPN_BD_PRESENT || bd->bind.bind == BGP_EVPN_BD_INCOMPATIBLE;
+}
+
 /*
- * The checks on what bd holds and zebra bound: the binding first (an
- * object zebra binds into another VRF is not live), then the RD (an
- * object without it is live and originates nothing).
+ * zebra's observation fits bd: no SVI (L2 only, any VRF), or an SVI in a
+ * VRF of the tenant's name. Else the detail says why.
  */
-static enum mevpn_reason mevpn_check(struct mevpn_bd *bd)
+static bool mevpn_compatible(struct mevpn_bd *bd)
 {
 	struct vrf *vrf;
 
-	/* no SVI: L2 only, any VRF */
-	if (bd->bound && bd->svi_ifindex) {
-		vrf = vrf_lookup_by_id(bd->tenant_vrf_id);
-		if (!vrf || strcmp(vrf->name, bd->vrf)) {
-			snprintfrr(bd->detail, sizeof(bd->detail),
-				   "its SVI is in VRF %s, the tenant's VRF is %s",
-				   vrf ? vrf->name : "unknown", bd->vrf);
-			return MEVPN_WRONG_VRF;
-		}
-	}
+	if (!bd->svi_ifindex)
+		return true;
+	vrf = vrf_lookup_by_id(bd->tenant_vrf_id);
+	if (vrf && !strcmp(vrf->name, bd->vrf))
+		return true;
+	snprintfrr(bd->detail, sizeof(bd->detail), "its SVI is in VRF %s, the tenant's VRF is %s",
+		   vrf ? vrf->name : "unknown", bd->vrf);
+	return false;
+}
+
+/*
+ * The reason shown of bd: the binding first (an object zebra binds into
+ * another VRF is not live, the detail is mevpn_compatible()'s), then the
+ * RD (an object without it is live and originates nothing).
+ */
+static enum mevpn_reason mevpn_reason_of(struct mevpn_bd *bd)
+{
+	if (bd->bind.bind == BGP_EVPN_BD_INCOMPATIBLE)
+		return MEVPN_WRONG_VRF;
 	if (!mevpn_rd_holds(bd)) {
 		snprintfrr(bd->detail, sizeof(bd->detail), "its RD %s is held by %s",
 			   bd->conflict_rd, bd->conflict_holder);
@@ -517,24 +560,144 @@ static enum mevpn_reason mevpn_check(struct mevpn_bd *bd)
 	return MEVPN_OK;
 }
 
-/*
- * bd as its identities allow, with its reason shown: unpublished where
- * zebra binds it into another VRF; else, where it is not live, a replay of
- * it asked (retry: whatever held it back may have changed) so zebra's add
- * comes again. An RD conflict keeps it live (mevpn_rd_leave()).
- */
-static void mevpn_evaluate(struct mevpn_bd *bd, bool retry)
+/* the incarnation of the VNI at, 0: none */
+static uint64_t mevpn_incarnation(const struct mevpn_at *at)
 {
-	enum mevpn_reason was = bd->reason;
-	enum mevpn_reason reason = mevpn_check(bd);
+	return at->vpn ? at->vpn->incarnation : 0;
+}
 
-	mevpn_reason_set(bd, reason);
-	if (reason == MEVPN_WRONG_VRF) {
-		mevpn_unpublish(bd);
-		return;
+/*
+ * The first part of every entry of bd's binding: a VNI of the EVPN
+ * instance that is not the one the binding describes (that one ended
+ * with its instance, a new one was made) makes it absent, with nothing
+ * to withdraw. Returns the binding before.
+ */
+static enum bgp_evpn_bd_bind mevpn_bind_current(struct mevpn_bd *bd, const struct mevpn_at *at)
+{
+	enum bgp_evpn_bd_bind was = bd->bind.bind;
+	uint64_t now = mevpn_incarnation(at);
+
+	if (bd->incarnation != now) {
+		bd->bind = bgp_evpn_bd_bind_step(bd->bind, BGP_EVPN_BD_IN_NEW_INCARNATION).next;
+		bd->incarnation = now;
 	}
-	if (!mevpn_live(bd) && (retry || was == MEVPN_WRONG_VRF))
-		bd->replay_wanted = true;
+	return was;
+}
+
+/* Whether the shown reason follows input: where it follows zebra's messages and the evaluations. */
+static bool mevpn_bind_shows(enum bgp_evpn_bd_bind_input input, enum bgp_evpn_bd_bind was,
+			     enum bgp_evpn_bd_bind now)
+{
+	switch (input) {
+	case BGP_EVPN_BD_IN_ADD_COMPATIBLE:
+	case BGP_EVPN_BD_IN_ADD_INCOMPATIBLE:
+	case BGP_EVPN_BD_IN_DEL:
+	case BGP_EVPN_BD_IN_REVALIDATE_COMPATIBLE:
+	case BGP_EVPN_BD_IN_REVALIDATE_INCOMPATIBLE:
+		return true;
+	case BGP_EVPN_BD_IN_SYNC_COMPLETE:
+	case BGP_EVPN_BD_IN_SYNC_INCOMPLETE:
+		/* the VNI is gone with the old zebra, as at zebra's delete */
+		if (was == BGP_EVPN_BD_STALE && now == BGP_EVPN_BD_ABSENT)
+			return true;
+		break;
+	case BGP_EVPN_BD_IN_RETIRE:
+		/* the object ends: it shows nothing more */
+		return false;
+	case BGP_EVPN_BD_IN_MADE:
+	case BGP_EVPN_BD_IN_ZEBRA_UP:
+	case BGP_EVPN_BD_IN_SENT:
+	case BGP_EVPN_BD_IN_COVERED:
+	case BGP_EVPN_BD_IN_NEW_INCARNATION:
+		break;
+	}
+	/* an observation that went also takes its wrong VRF */
+	return was == BGP_EVPN_BD_INCOMPATIBLE && now != BGP_EVPN_BD_INCOMPATIBLE;
+}
+
+/* bd freed with its VNI, see mevpn_retire() */
+static void mevpn_free(struct mevpn_bd *bd, const struct mevpn_at *at);
+
+/*
+ * One input of bd's binding after mevpn_bind_current() (was: the binding
+ * before it), where at says: the step, the reason shown, then the actions
+ * in their order, which read the new binding. The return value is the
+ * publish's.
+ */
+static int mevpn_bind_do(struct mevpn_bd *bd, enum bgp_evpn_bd_bind_input input,
+			 enum bgp_evpn_bd_bind was, struct mevpn_at *at)
+{
+	struct bgp_evpn_bd_bind_out out = bgp_evpn_bd_bind_step(bd->bind, input);
+	int ret = 0;
+
+	assert(!out.refused);
+	bd->bind = out.next;
+	if (mevpn_bind_shows(input, was, bd->bind.bind))
+		mevpn_reason_set(bd, mevpn_reason_of(bd));
+	for (int k = 0; k < out.n; k++) {
+		switch (out.actions[k]) {
+		case BGP_EVPN_BD_DO_PUBLISH:
+			ret = bgp_evpn_local_vni_add(at->bgp, bd->vni, &bd->vtep, bd->tenant_vrf_id,
+						     bd->mcast_grp, bd->svi_ifindex);
+			/* a publish without a VNI makes it */
+			if (!at->vpn && at->bgp)
+				at->vpn = evpn_bd_lookup(at->bgp, bd->vni);
+			/* the VNI the publish made is the one the binding describes */
+			bd->incarnation = mevpn_incarnation(at);
+			break;
+		case BGP_EVPN_BD_DO_REINSTALL:
+			if (at->vpn && evpn_bd_is_live(at->vpn))
+				bgp_evpn_vni_zebra_replay(at->bgp, at->vpn);
+			break;
+		case BGP_EVPN_BD_DO_UNPUBLISH:
+			mevpn_unpublish(bd, at);
+			break;
+		case BGP_EVPN_BD_DO_ASK:
+			mevpn_request_object(bd);
+			break;
+		case BGP_EVPN_BD_DO_WANT:
+			bd->replay_wanted = true;
+			break;
+		case BGP_EVPN_BD_DO_SWEEP_COMPLETE:
+		case BGP_EVPN_BD_DO_SWEEP_INCOMPLETE:
+			if (at->vpn)
+				bgp_evpn_vni_zebra_sweep(at->bgp, at->vpn,
+							 out.actions[k] ==
+								 BGP_EVPN_BD_DO_SWEEP_COMPLETE);
+			break;
+		case BGP_EVPN_BD_DO_FREE:
+			mevpn_free(bd, at);
+			return ret;
+		}
+	}
+	bd->incarnation = mevpn_incarnation(at);
+	return ret;
+}
+
+/* One input of bd's binding that carries no observation, where at says. */
+static int mevpn_bind(struct mevpn_bd *bd, enum bgp_evpn_bd_bind_input input, struct mevpn_at *at)
+{
+	enum bgp_evpn_bd_bind was = mevpn_bind_current(bd, at);
+
+	return mevpn_bind_do(bd, input, was, at);
+}
+
+/*
+ * bd's observation checked again where what it names may have changed (a
+ * commit, a VRF known, the retry, the router-id): a binding present or
+ * incompatible follows it. An incompatible one that fits now wants its
+ * replay, so that zebra's add comes again. An RD conflict keeps the
+ * object live (mevpn_rd_leave()). It acts where at says.
+ */
+static void mevpn_evaluate(struct mevpn_bd *bd, struct mevpn_at *at)
+{
+	enum bgp_evpn_bd_bind was = mevpn_bind_current(bd, at);
+
+	mevpn_bind_do(bd,
+		      !mevpn_observed(bd) || mevpn_compatible(bd)
+			      ? BGP_EVPN_BD_IN_REVALIDATE_COMPATIBLE
+			      : BGP_EVPN_BD_IN_REVALIDATE_INCOMPATIBLE,
+		      was, at);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1110,6 +1273,7 @@ static void mevpn_retry(struct event *event)
 {
 	struct bgp *base = mevpn_base();
 	struct mevpn_ipvrf *ip;
+	struct mevpn_at at;
 	struct mevpn_bd *bd;
 
 	if (!base || !mevpn.on)
@@ -1117,7 +1281,8 @@ static void mevpn_retry(struct event *event)
 	mevpn_claims(base);
 	frr_each (mevpn_bds, &mevpn.bds, bd) {
 		mevpn_rd_bind(base, bd);
-		mevpn_evaluate(bd, false);
+		at = mevpn_at_of(base, bd);
+		mevpn_evaluate(bd, &at);
 	}
 	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
 		mevpn_ipvrf_rd_bind(ip);
@@ -1988,22 +2153,22 @@ void bgp_model_evpn_reserve(const struct lyd_node *new)
 	bgp_rd_index_reserve_end();
 }
 
-/* bd ends: unpublished, its VNI freed, its index given back. */
-static void mevpn_retire(struct mevpn_bd *bd)
+static void mevpn_free(struct mevpn_bd *bd, const struct mevpn_at *at)
 {
-	struct bgp *bgp;
-	struct evpn_bd *vpn = mevpn_vpn(bd, &bgp);
-
-	if (vpn) {
-		mevpn_unpublish(bd);
-		vpn = evpn_bd_lookup(bgp, bd->vni);
-		/* not live now: freed */
-		if (vpn)
-			bgp_evpn_vni_unset(bgp, vpn);
-	}
+	/* not live now: freed */
+	if (at->vpn)
+		bgp_evpn_vni_unset(at->bgp, at->vpn);
 	mevpn_claim_release(bd);
 	mevpn_bds_del(&mevpn.bds, bd);
 	XFREE(MTYPE_BGP_MODEL_EVPN_BD, bd);
+}
+
+/* bd ends: unpublished, its VNI in the EVPN instance base freed, its index given back. */
+static void mevpn_retire(struct mevpn_bd *bd, struct bgp *base)
+{
+	struct mevpn_at at = mevpn_at_of(base, bd);
+
+	mevpn_bind(bd, BGP_EVPN_BD_IN_RETIRE, &at);
 }
 
 /*
@@ -2055,7 +2220,7 @@ void bgp_model_evpn_release(const struct lyd_node *new)
 		d = mevpn_decl_find(decls, bd->vni);
 		if (d && mevpn_decl_owns(d, bd->tenant, bd->vpls, bd->vrf))
 			continue;
-		mevpn_retire(bd);
+		mevpn_retire(bd, base);
 	}
 	darr_free(decls);
 	/* the IP-VRFs after the L2VNIs, which link to them */
@@ -2086,6 +2251,7 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 	struct prefix_rd prd_was;
 	struct bgp *bgp_vrf;
 	struct evpn_bd *vpn;
+	struct mevpn_at at;
 	struct mevpn_bd *bd;
 	bool made;
 
@@ -2133,8 +2299,8 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 			strlcpy(bd->vrf, d->vrf, sizeof(bd->vrf));
 			mevpn_bds_add(&mevpn.bds, bd);
 			/* zebra's add came before it, dropped: asked again */
-			bd->replay_wanted = true;
-			bd->dropped = true;
+			at = mevpn_at_of(base, bd);
+			mevpn_bind_do(bd, BGP_EVPN_BD_IN_MADE, bd->bind.bind, &at);
 			/* nothing originated yet: nothing to withdraw at its first settle */
 			bd->rd_held = true;
 		}
@@ -2180,7 +2346,8 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 		bgp_evpn_vni_policy_apply(base, vpn, &want);
 		bgp_evpn_vni_want_fini(&want);
 		mevpn_rd_enter(base, bd, vpn, &prd_was);
-		mevpn_evaluate(bd, false);
+		at = (struct mevpn_at){ .bgp = base, .vpn = vpn };
+		mevpn_evaluate(bd, &at);
 	}
 	bgp_cfg_out_fini(&out);
 	darr_free(decls);
@@ -2245,12 +2412,12 @@ void bgp_model_evpn_router_id_changed(struct bgp *bgp)
 	 * claims and originates what holds one.
 	 */
 	frr_each (mevpn_bds, &mevpn.bds, bd) {
-		struct evpn_bd *vpn = evpn_bd_lookup(bgp, bd->vni);
+		struct mevpn_at at = mevpn_at_of(bgp, bd);
 
-		if (vpn)
-			mevpn_rd_leave(bgp, bd, vpn, &prd_was);
+		if (at.vpn)
+			mevpn_rd_leave(bgp, bd, at.vpn, &prd_was);
 		bd->rd_held = mevpn_rd_holds(bd);
-		mevpn_evaluate(bd, false);
+		mevpn_evaluate(bd, &at);
 	}
 	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
 		struct bgp *bgp_vrf = mevpn_ipvrf_instance(ip);
@@ -2311,72 +2478,102 @@ bool bgp_model_evpn_vni_live(vni_t vni)
 }
 
 /*
- * bd published from zebra's binding: live, or live again with what
- * changed. The one way an object becomes live. One that goes live asks for
- * its replay where bgpd may have dropped what zebra sent of it since the
- * last request that covers it: zebra sends its MACs and neighbors once, so
- * a silent host comes back only with the replay. A request asked since
- * (by the object, or the full replay) is answered after this add, with
- * them.
+ * The object a VNI message of zebra is of: the one of the VNI, where the
+ * message's instance is the EVPN instance; an add also needs EVPN on.
+ * zebra names the underlay in the header of every VNI message, the SVI's
+ * VRF decides whether the add fits the object, not whose it is. NULL: the
+ * message is dropped. at is where the object's binding acts.
  */
-static int mevpn_publish(struct bgp *bgp, struct mevpn_bd *bd)
+static struct mevpn_bd *mevpn_of_message(struct bgp *bgp, vni_t vni, bool add, struct mevpn_at *at)
 {
-	bool was_live = mevpn_live(bd);
-	int ret = bgp_evpn_local_vni_add(bgp, bd->vni, &bd->vtep, bd->tenant_vrf_id, bd->mcast_grp,
-					 bd->svi_ifindex);
+	struct bgp *base = mevpn_base();
+	struct mevpn_bd *bd;
 
-	if (!was_live && bd->dropped && mevpn_live(bd))
-		mevpn_request_object(bd);
-	return ret;
+	if (!bgp || !base || bgp != base || (add && !mevpn.on))
+		return NULL;
+	bd = mevpn_find(vni);
+	if (bd)
+		*at = mevpn_at_of(base, bd);
+	return bd;
 }
 
+/*
+ * zebra's add: the object takes the observation and is published from it
+ * where it fits, live or live again with what changed, the one way an
+ * object becomes live. One that goes live from not being published asks
+ * for its replay where bgpd may have dropped what zebra sent of it since
+ * the last request that covers it: zebra sends its MACs and neighbors
+ * once, so a silent host comes back only with the replay. A request asked
+ * since (by the object, or the full replay) is answered after this add,
+ * with them. Without its RD it goes live and imports, it originates
+ * nothing.
+ */
 int bgp_model_evpn_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *vtep, vrf_id_t tenant_vrf_id,
 			   struct in_addr mcast_grp, ifindex_t svi_ifindex)
 {
-	struct mevpn_bd *bd = mevpn_find(vni);
-	enum mevpn_reason reason;
+	struct mevpn_at at;
+	struct mevpn_bd *bd = mevpn_of_message(bgp, vni, true, &at);
+	enum bgp_evpn_bd_bind was;
 
-	if (!bd || !mevpn.on || bgp != mevpn_base()) {
+	if (!bd) {
 		if (BGP_DEBUG(zebra, ZEBRA))
 			zlog_debug("Rx VNI ADD of VNI %u dropped, no bridge domain declares it",
 				   vni);
 		return 0;
 	}
-	bd->bound = true;
+	was = mevpn_bind_current(bd, &at);
 	bd->vtep = *vtep;
 	bd->tenant_vrf_id = tenant_vrf_id;
 	bd->mcast_grp = mcast_grp;
 	bd->svi_ifindex = svi_ifindex;
-	reason = mevpn_check(bd);
-	mevpn_reason_set(bd, reason);
-	/* without its RD it goes live and imports, it originates nothing */
-	if (reason == MEVPN_WRONG_VRF) {
-		mevpn_unpublish(bd);
-		return 0;
-	}
-	return mevpn_publish(bgp, bd);
+	return mevpn_bind_do(bd,
+			     mevpn_compatible(bd) ? BGP_EVPN_BD_IN_ADD_COMPATIBLE
+						  : BGP_EVPN_BD_IN_ADD_INCOMPATIBLE,
+			     was, &at);
 }
 
+/*
+ * zebra's delete: what zebra bound is gone with it, the RD conflict stays.
+ * What may have been dropped of it stays so: zebra sends nothing of a VNI
+ * it does not have, and what it learns after its next add follows that
+ * add.
+ */
 int bgp_model_evpn_vni_del(struct bgp *bgp, vni_t vni)
 {
-	struct mevpn_bd *bd = mevpn_find(vni);
+	struct mevpn_at at;
+	struct mevpn_bd *bd = mevpn_of_message(bgp, vni, false, &at);
 
-	if (!bd || bgp != mevpn_base()) {
+	if (!bd) {
 		if (BGP_DEBUG(zebra, ZEBRA))
 			zlog_debug("Rx VNI DEL of VNI %u dropped, no bridge domain declares it",
 				   vni);
 		return 0;
 	}
-	bd->bound = false;
-	/*
-	 * What zebra bound is gone with it, the RD conflict stays. Nothing of
-	 * it is dropped from now: zebra sends nothing of a VNI it does not
-	 * have, and what it learns after its next add follows that add.
-	 */
-	mevpn_reason_set(bd, mevpn_check(bd));
-	if (!mevpn_live(bd))
-		return 0;
-	return bgp_evpn_local_vni_del(bgp, vni);
+	return mevpn_bind(bd, BGP_EVPN_BD_IN_DEL, &at);
+}
+
+void bgp_model_evpn_vnis_synced(struct bgp *bgp, struct evpn_bd **vpns, bool complete)
+{
+	struct mevpn_at at = { .bgp = bgp };
+	enum bgp_evpn_bd_bind was;
+	struct evpn_bd **vpnp;
+	struct mevpn_bd *bd;
+
+	if (!bgp || bgp != mevpn_base())
+		return;
+	darr_foreach_p (vpns, vpnp) {
+		bd = mevpn_find((*vpnp)->vni);
+		if (!bd)
+			continue;
+		at.vpn = *vpnp;
+		was = mevpn_bind_current(bd, &at);
+		if (bd->bind.bind == BGP_EVPN_BD_STALE && bgp_debug_zebra(NULL))
+			zlog_debug("VNI %u gone with the old zebra", bd->vni);
+		mevpn_bind_do(bd,
+			      complete ? BGP_EVPN_BD_IN_SYNC_COMPLETE
+				       : BGP_EVPN_BD_IN_SYNC_INCOMPLETE,
+			      was, &at);
+	}
 }
 
 /* the replay of an object asked and not done yet */
@@ -2469,8 +2666,11 @@ void bgp_model_evpn_zebra_connected(void)
 {
 	struct mevpn_ipvrf *ip;
 	struct mevpn_bd *bd;
+	struct mevpn_at at;
+	struct bgp *base;
 
 	mevpn_init();
+	base = mevpn_base();
 	/* the requests of a zebra that went away went with it */
 	mevpn.replay_all = 0;
 	mevpn.replay_all_moved = false;
@@ -2486,9 +2686,13 @@ void bgp_model_evpn_zebra_connected(void)
 	frr_each (mevpn_bds, &mevpn.bds, bd) {
 		bd->replay_wanted = false;
 		bd->replay_pending = 0;
-		bd->bound = false;
-		/* what the new zebra holds comes with the full replay */
-		bd->dropped = true;
+		/*
+		 * A published object stays until the new zebra's add or the
+		 * echo of its full replay, without it, ends it; what the new
+		 * zebra holds comes with the full replay.
+		 */
+		at = mevpn_at_of(base, bd);
+		mevpn_bind(bd, BGP_EVPN_BD_IN_ZEBRA_UP, &at);
 	}
 	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
 		ip->replay_wanted = false;
@@ -2631,14 +2835,18 @@ void bgp_model_evpn_vrf_back(struct bgp *bgp_vrf)
 void bgp_model_evpn_vrf_known(const struct vrf *vrf)
 {
 	struct mevpn_bd *bd;
+	struct mevpn_at at;
+	struct bgp *base;
 
 	if (!mevpn.inited || !mevpn.on)
 		return;
+	base = mevpn_base();
 	frr_each (mevpn_bds, &mevpn.bds, bd) {
-		if (bd->reason != MEVPN_WRONG_VRF || strcmp(bd->vrf, vrf->name))
+		if (bd->bind.bind != BGP_EVPN_BD_INCOMPATIBLE || strcmp(bd->vrf, vrf->name))
 			continue;
 		/* zebra's add named the VRF's id before bgpd knew it: asked again */
-		mevpn_evaluate(bd, true);
+		at = mevpn_at_of(base, bd);
+		mevpn_evaluate(bd, &at);
 		if (bd->replay_wanted)
 			mevpn_request_object(bd);
 	}
@@ -2713,7 +2921,7 @@ bool bgp_model_evpn_vni_links_to(vni_t vni, const struct bgp *bgp_vrf)
 	const struct mevpn_ipvrf *ip = mevpn_ipvrf_of(bgp_vrf);
 
 	/* zebra links an L2VNI to an L3VNI only through its SVI (zebra_evpn_svi_bind()) */
-	return bd && bd->bound && bd->svi_ifindex && ip && !strcmp(bd->vrf, ip->vrf);
+	return bd && mevpn_observed(bd) && bd->svi_ifindex && ip && !strcmp(bd->vrf, ip->vrf);
 }
 
 void bgp_model_evpn_replay_done(uint8_t scope, vni_t vni, uint8_t ready, uint32_t id)
