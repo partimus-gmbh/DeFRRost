@@ -30,6 +30,18 @@ static bool mark_counted(enum zevpn_mark_field field)
 	return false;
 }
 
+static bool value_same(const struct zevpn_l2_value *a, const struct zevpn_l2_value *b)
+{
+	return a->gap == b->gap && a->tuple.bridge == b->tuple.bridge &&
+	       a->tuple.vid == b->tuple.vid && a->tuple.vxlan == b->tuple.vxlan &&
+	       a->tuple.vni == b->tuple.vni;
+}
+
+static bool source_same(const struct zevpn_source *a, const struct zevpn_source *b)
+{
+	return a->table == b->table && a->on == b->on;
+}
+
 struct zevpn_mark_answer zevpn_mark_step(uint64_t *counter, const struct zevpn_mark_event *event)
 {
 	uint64_t value;
@@ -42,8 +54,12 @@ struct zevpn_mark_answer zevpn_mark_step(uint64_t *counter, const struct zevpn_m
 		if (event->differs && mark_counted(event->field))
 			return mark_take(counter);
 		break;
-	case ZEVPN_MARK_SELECT:
-		if (event->table_changes)
+	case ZEVPN_MARK_SETTLE:
+		if (!value_same(&event->value_before, &event->value_now))
+			return mark_take(counter);
+		break;
+	case ZEVPN_MARK_SOURCE:
+		if (!source_same(&event->source_before, &event->source_now))
 			return mark_take(counter);
 		break;
 	case ZEVPN_MARK_ANSWER:

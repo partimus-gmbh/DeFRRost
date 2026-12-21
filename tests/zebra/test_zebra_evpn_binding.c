@@ -20,13 +20,18 @@
  * the free hook asks for an uninstall.
  *
  * The change mark: a breadth-first walk over every reachable state of two
- * bindings A and B, their tables and the selection, with 31 events,
- * values reduced to their order. Checked: K1 each value taken is greater
- * than every value before, K2 an answer with no live binding or with EVPN
- * off gives the selection's value, K3 at the maximum nothing is taken, K4
- * which events take a value, M1 against the last answer with a live
- * binding the mark is greater when the incarnation differs or a counted
- * change or a change of the selection came between, else equal.
+ * bindings A and B, their tables and the source (the selected table, EVPN
+ * on or off), with 37 events, values reduced to their order. Checked: K1
+ * each value taken is greater than every value before, K2 an answer with
+ * no live binding or with EVPN off gives the selection's value, K3 at the
+ * maximum nothing is taken, K4 which events take a value, M1 against the
+ * last answer with a live binding the mark is greater when the
+ * incarnation differs or a counted change, a change of what the binding
+ * answers or a change of the source came between, else equal, M3 an
+ * answer after a change of the source is greater than every answer
+ * before. V1 and S1: a settle takes a value exactly when the gap or a
+ * component of the tuple differs, a source exactly when its table or
+ * EVPN on differs, over every pair of their values.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -601,6 +606,7 @@ enum { TBL_A, TBL_B, TBL_O };
 
 struct m_state {
 	uint8_t sel;
+	uint8_t on;
 	uint8_t live[2];
 	uint64_t value[2];
 	uint64_t sel_value;
@@ -611,17 +617,23 @@ struct m_state {
 	uint8_t last_alive;
 	uint8_t last_changed;
 	uint8_t last_selchanged;
+	uint8_t last_sel;
+	uint8_t last_on;
 	uint64_t last_mark;
+	/* a change of the source since the last answer of any kind, the greatest answer */
+	uint8_t src_since;
+	uint64_t max_ans;
 };
 
 /* values renumbered by their order, the counter at the greatest */
 static void m_canon(struct m_state *s)
 {
-	uint64_t *vals[4] = { &s->value[0], &s->value[1], &s->sel_value, &s->last_mark };
-	uint64_t distinct[4];
+	uint64_t *vals[5] = { &s->value[0], &s->value[1], &s->sel_value, &s->last_mark,
+			      &s->max_ans };
+	uint64_t distinct[5];
 	int nd = 0;
 
-	for (int i = 0; i < 4; i++) {
+	for (int i = 0; i < 5; i++) {
 		bool have = false;
 
 		if (!*vals[i])
@@ -631,7 +643,7 @@ static void m_canon(struct m_state *s)
 		if (!have)
 			distinct[nd++] = *vals[i];
 	}
-	for (int i = 0; i < 4; i++) {
+	for (int i = 0; i < 5; i++) {
 		uint64_t v = *vals[i];
 		int rank = 0;
 
@@ -648,22 +660,35 @@ static uint64_t m_key(const struct m_state *s)
 {
 	uint64_t k = s->sel;
 
+	k = k * 2 + s->on;
 	k = k * 2 + s->live[0];
 	k = k * 2 + s->live[1];
-	k = k * 5 + s->value[0];
-	k = k * 5 + s->value[1];
-	k = k * 5 + s->sel_value;
-	k = k * 5 + s->counter;
+	k = k * 6 + s->value[0];
+	k = k * 6 + s->value[1];
+	k = k * 6 + s->sel_value;
+	k = k * 6 + s->counter;
 	k = k * 2 + s->has_last;
 	k = k * 2 + s->last_binding;
 	k = k * 2 + s->last_alive;
 	k = k * 2 + s->last_changed;
 	k = k * 2 + s->last_selchanged;
-	return k * 5 + s->last_mark;
+	k = k * 3 + s->last_sel;
+	k = k * 2 + s->last_on;
+	k = k * 6 + s->last_mark;
+	k = k * 2 + s->src_since;
+	return k * 6 + s->max_ans;
 }
 
-static bool k1 = true, k2 = true, k4 = true, m1 = true;
-static bool seen_undone_select, seen_equal;
+static bool k1 = true, k2 = true, k4 = true, m1 = true, m3 = true;
+static bool seen_undone_select, seen_equal, seen_settle, seen_src_answer;
+
+/* the tables of the walk, by address */
+static const char m_tables[3];
+/* two values a settle compares */
+static const struct zevpn_l2_value m_values[2] = {
+	{ .gap = ZEVPN_GAP_NONE, .tuple = { 1, 2, 3, 4 } },
+	{ .gap = ZEVPN_GAP_VLAN_UNMAPPED },
+};
 
 static struct zevpn_mark_answer m_step(struct m_state *s, struct zevpn_mark_event *ev)
 {
@@ -676,21 +701,22 @@ static void m_took(const struct m_state *before, const struct zevpn_mark_answer 
 {
 	if (a->value <= before->value[0] || a->value <= before->value[1] ||
 	    a->value <= before->sel_value || a->value <= before->last_mark ||
-	    a->value <= before->counter)
+	    a->value <= before->max_ans || a->value <= before->counter)
 		k1 = false;
 }
 
-#define M_SELECTS 3
+#define M_SOURCES 6
 #define M_LIFE	  4
 #define M_WRITES  20
+#define M_SETTLES 4
 enum {
-	M_SELECT = 0,
-	M_START = M_SELECT + M_SELECTS,
+	M_SOURCE = 0,
+	M_START = M_SOURCE + M_SOURCES,
 	M_END = M_START + 2,
 	M_WRITE = M_START + M_LIFE,
 	M_UNMAPPED = M_WRITE + M_WRITES,
-	M_ANSWER = M_UNMAPPED + 2,
-	M_ANSWER_OFF,
+	M_SETTLE = M_UNMAPPED + 2,
+	M_ANSWER = M_SETTLE + M_SETTLES,
 	M_EVENTS,
 };
 
@@ -702,20 +728,28 @@ static bool m_apply(struct m_state *s, int ev)
 	int b;
 
 	if (ev < M_START) {
-		e.kind = ZEVPN_MARK_SELECT;
-		e.table_changes = ev != s->sel;
+		int tbl = ev / 2;
+		bool on = ev % 2;
+		bool changes = tbl != s->sel || on != s->on;
+
+		e.kind = ZEVPN_MARK_SOURCE;
+		e.source_before = (struct zevpn_source){ .table = &m_tables[s->sel], .on = s->on };
+		e.source_now = (struct zevpn_source){ .table = &m_tables[tbl], .on = on };
 		a = m_step(s, &e);
-		if (a.take != e.table_changes)
+		if (a.take != changes)
 			k4 = false;
 		if (a.take) {
 			m_took(&before, &a);
 			s->sel_value = a.value;
+		}
+		/* what came between, as the walk knows it, not as the step answered */
+		if (changes) {
 			if (s->has_last)
 				s->last_selchanged = 1;
+			s->src_since = 1;
 		}
-		if (before.last_selchanged && s->sel == before.sel)
-			seen_undone_select = true;
-		s->sel = ev;
+		s->sel = tbl;
+		s->on = on;
 	} else if (ev < M_START + 2) {
 		b = ev - M_START;
 		if (s->live[b])
@@ -756,7 +790,7 @@ static bool m_apply(struct m_state *s, int ev)
 			if (s->has_last && s->last_binding == b)
 				s->last_changed = 1;
 		}
-	} else if (ev < M_ANSWER) {
+	} else if (ev < M_SETTLE) {
 		b = ev - M_UNMAPPED;
 		if (!s->live[b])
 			return false;
@@ -768,8 +802,29 @@ static bool m_apply(struct m_state *s, int ev)
 		s->value[b] = a.value;
 		if (s->has_last && s->last_binding == b)
 			s->last_changed = 1;
+	} else if (ev < M_ANSWER) {
+		int w = ev - M_SETTLE;
+		bool differs = w % 2;
+
+		b = w / 2;
+		if (!s->live[b])
+			return false;
+		e.kind = ZEVPN_MARK_SETTLE;
+		e.value_before = m_values[0];
+		e.value_now = m_values[differs];
+		a = m_step(s, &e);
+		if (a.take != differs)
+			k4 = false;
+		if (a.take) {
+			m_took(&before, &a);
+			s->value[b] = a.value;
+			if (s->has_last && s->last_binding == b) {
+				s->last_changed = 1;
+				seen_settle = true;
+			}
+		}
 	} else {
-		bool on = ev == M_ANSWER;
+		bool on = s->on;
 		int ans = s->sel == TBL_A ? BIND_A : s->sel == TBL_B ? BIND_B : -1;
 		bool live = ans >= 0 && s->live[ans];
 
@@ -780,6 +835,14 @@ static bool m_apply(struct m_state *s, int ev)
 		a = m_step(s, &e);
 		if (a.take || s->counter != before.counter)
 			k4 = false;
+		if (s->src_since && s->max_ans) {
+			if (a.value <= s->max_ans)
+				m3 = false;
+			seen_src_answer = true;
+		}
+		if (a.value > s->max_ans)
+			s->max_ans = a.value;
+		s->src_since = 0;
 		if (!live || !on) {
 			if (a.value != s->sel_value)
 				k2 = false;
@@ -796,17 +859,23 @@ static bool m_apply(struct m_state *s, int ev)
 					m1 = false;
 				if (!differs)
 					seen_equal = true;
+				/* the source changed and back between the two answers */
+				if (s->last_selchanged && s->sel == s->last_sel && on == s->last_on)
+					seen_undone_select = true;
 			}
 			s->has_last = 1;
 			s->last_binding = ans;
 			s->last_alive = 1;
 			s->last_changed = 0;
 			s->last_selchanged = 0;
+			s->last_sel = s->sel;
+			s->last_on = on;
 			s->last_mark = a.value;
 		}
 	}
 	if (!s->has_last) {
 		s->last_binding = s->last_alive = s->last_changed = s->last_selchanged = 0;
+		s->last_sel = s->last_on = 0;
 		s->last_mark = 0;
 	}
 	m_canon(s);
@@ -819,7 +888,7 @@ static void mark_walk(void)
 	struct m_state *queue;
 	uint32_t head = 0, tail = 0, cap = 1u << 18;
 	uint64_t transitions = 0;
-	struct m_state start = { .sel = TBL_O };
+	struct m_state start = { .sel = TBL_O, .on = 1 };
 	struct zevpn_mark_event e = { .kind = ZEVPN_MARK_START };
 	struct zevpn_mark_answer a;
 	uint64_t counter;
@@ -854,8 +923,8 @@ static void mark_walk(void)
 	k3 = a.take && a.value == UINT64_MAX;
 	a = zevpn_mark_step(&counter, &e);
 	k3 = k3 && !a.take && a.exhausted && counter == UINT64_MAX;
-	e.kind = ZEVPN_MARK_SELECT;
-	e.table_changes = true;
+	e.kind = ZEVPN_MARK_SOURCE;
+	e.source_now.on = true;
 	a = zevpn_mark_step(&counter, &e);
 	k3 = k3 && !a.take && a.exhausted;
 
@@ -863,12 +932,66 @@ static void mark_walk(void)
 	check("mark: an answer with no live binding or with EVPN off gives the selection's value (K2)",
 	      k2);
 	check("mark: at the counter's maximum nothing is taken (K3)", k3);
-	check("mark: a start, a counted write, the unmapped withdraw and a change of the table take a value, nothing else (K4)",
-	      k4 && M_EVENTS == 31);
-	check("mark: against the last answer with a live binding the mark is greater exactly when the incarnation, a counted change or the selection came between (M1)",
-	      m1 && seen_equal && seen_undone_select);
+	check("mark: a start, a counted write, the unmapped withdraw, a change of what a binding answers and a change of the source take a value, nothing else (K4)",
+	      k4 && M_EVENTS == 37);
+	check("mark: against the last answer with a live binding the mark is greater exactly when the incarnation, a counted change, a change of what it answers or of the source came between (M1)",
+	      m1 && seen_equal && seen_undone_select && seen_settle);
+	check("mark: an answer after a change of the source is greater than every answer before (M3)",
+	      m3 && seen_src_answer);
 	free(queue);
 	keyset_fini(&seen);
+}
+
+/* V1 and S1: the comparisons of a settle and a source, every pair */
+static void mark_compares(void)
+{
+	struct zevpn_l2_value vals[8 + 4];
+	struct zevpn_source srcs[6];
+	const struct zevpn_tuple base = { 1, 2, 3, 4 };
+	struct zevpn_mark_event e = {};
+	struct zevpn_mark_answer a;
+	uint64_t counter = 0;
+	bool v1 = true, s1 = true;
+	int n = 0;
+
+	for (int g = ZEVPN_GAP_NONE; g <= ZEVPN_GAP_EVPN_OFF; g++)
+		vals[n++] = (struct zevpn_l2_value){ .gap = g, .tuple = base };
+	for (int c = 0; c < 4; c++) {
+		vals[n] = (struct zevpn_l2_value){ .tuple = base };
+		if (c == 0)
+			vals[n].tuple.bridge = 9;
+		else if (c == 1)
+			vals[n].tuple.vid = 9;
+		else if (c == 2)
+			vals[n].tuple.vxlan = 9;
+		else
+			vals[n].tuple.vni = 9;
+		n++;
+	}
+	e.kind = ZEVPN_MARK_SETTLE;
+	for (int i = 0; i < n; i++)
+		for (int j = 0; j < n; j++) {
+			e.value_before = vals[i];
+			e.value_now = vals[j];
+			a = zevpn_mark_step(&counter, &e);
+			if (a.take != (i != j))
+				v1 = false;
+		}
+	for (int i = 0; i < 6; i++)
+		srcs[i] = (struct zevpn_source){ .table = i / 2 < 2 ? &m_tables[i / 2] : NULL,
+						 .on = i % 2 };
+	e.kind = ZEVPN_MARK_SOURCE;
+	for (int i = 0; i < 6; i++)
+		for (int j = 0; j < 6; j++) {
+			e.source_before = srcs[i];
+			e.source_now = srcs[j];
+			a = zevpn_mark_step(&counter, &e);
+			if (a.take != (i != j))
+				s1 = false;
+		}
+	check("mark: a settle takes a value exactly when the gap or a component of the tuple differs (V1)",
+	      v1);
+	check("mark: a source takes a value exactly when its table or EVPN on differs (S1)", s1);
 }
 
 int main(int argc, char **argv)
@@ -876,5 +999,6 @@ int main(int argc, char **argv)
 	end_rule_table();
 	lifetime_walk();
 	mark_walk();
+	mark_compares();
 	return failed;
 }

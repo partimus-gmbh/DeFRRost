@@ -24,11 +24,14 @@ extern "C" {
  * The change mark. Values come from one counter that starts at 0, so the
  * first value is 1, and only grows. A binding keeps the value taken at its
  * start and at each counted change: a write of its VXLAN device, bridge or
- * VLAN with a different value, and the withdraw of an instance whose VLAN
- * became unmapped. The selection keeps the value taken at each change of
- * the effective EVPN table. An answer is the greater of the answered
- * binding's and the selection's value, or the selection's with no live
- * binding or with EVPN off. A binding's end takes no value.
+ * VLAN with a different value, the withdraw of an instance whose VLAN
+ * became unmapped, and for an L2 binding each change of what its pull
+ * answers (its first gap and its tuple) from the value it last settled
+ * on, whatever wrote the facts. The selection keeps the value taken at
+ * each change of the source of the pulls: the effective EVPN table and
+ * whether EVPN is on. An answer is the greater of the answered binding's
+ * and the selection's value, or the selection's with no live binding or
+ * with EVPN off. A binding's end takes no value.
  */
 enum zevpn_mark_field {
 	ZEVPN_FIELD_VXLAN,
@@ -38,6 +41,18 @@ enum zevpn_mark_field {
 	ZEVPN_FIELD_MACVLAN,
 };
 
+/* What a pull answers for an L2 binding: its first gap and its tuple */
+struct zevpn_l2_value {
+	enum zevpn_gap gap;
+	struct zevpn_tuple tuple;
+};
+
+/* Where the pulls answer from: the effective EVPN table, EVPN on or off */
+struct zevpn_source {
+	const void *table;
+	bool on;
+};
+
 enum zevpn_mark_event_kind {
 	/* a binding starts */
 	ZEVPN_MARK_START,
@@ -45,8 +60,10 @@ enum zevpn_mark_event_kind {
 	ZEVPN_MARK_WRITE,
 	/* the withdraw of an instance whose VLAN became unmapped */
 	ZEVPN_MARK_UNMAPPED,
-	/* the EVPN table is written */
-	ZEVPN_MARK_SELECT,
+	/* an L2 binding settles: what its pull answers now against before */
+	ZEVPN_MARK_SETTLE,
+	/* the source settles: now against before */
+	ZEVPN_MARK_SOURCE,
 	/* a pull answers */
 	ZEVPN_MARK_ANSWER,
 };
@@ -56,8 +73,12 @@ struct zevpn_mark_event {
 	/* write: the field and whether the new value differs from the stored */
 	enum zevpn_mark_field field;
 	bool differs;
-	/* select: whether the effective table changes */
-	bool table_changes;
+	/* settle: the value it settled on last, the value now */
+	struct zevpn_l2_value value_before;
+	struct zevpn_l2_value value_now;
+	/* source: the source settled on last, the source now */
+	struct zevpn_source source_before;
+	struct zevpn_source source_now;
 	/* answer: whether it answers a live binding, that binding's value,
 	 * whether EVPN is on
 	 */

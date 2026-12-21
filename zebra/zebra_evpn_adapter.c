@@ -160,11 +160,12 @@ void zevpn_mark_unmapped(const struct zevpn_binding *binding)
 void zevpn_evpn_vrf_set(struct zebra_vrf *zvrf)
 {
 	struct zebra_vrf *before = zebra_vrf_get_evpn();
-	struct zevpn_mark_event select = { .kind = ZEVPN_MARK_SELECT };
+	struct zevpn_mark_event select = { .kind = ZEVPN_MARK_SOURCE };
 	struct zevpn_mark_answer ans;
 
 	zrouter.evpn_vrf = zvrf;
-	select.table_changes = zebra_vrf_get_evpn() != before;
+	select.source_before.table = before;
+	select.source_now.table = zebra_vrf_get_evpn();
 	select.selection_value = selection_mark;
 	ans = zevpn_mark_step(&mark_counter, &select);
 	assert(!ans.exhausted);
