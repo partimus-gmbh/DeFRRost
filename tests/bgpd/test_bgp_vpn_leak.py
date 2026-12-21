@@ -107,5 +107,9 @@ for case in [
     "the copy record, a UPA path",
     "the long-lived stale mark, a path and one with NO_LLGR",
     "the copy record, the long-lived stale mark",
+    "a redistribution metric, set without a registration",
+    "a redistribution metric, unset without a registration",
+    "a redistribution metric, set with a registration",
+    "the copy record, a redistribution metric",
 ]:
     TestBgpVpnLeak.okfail(case)

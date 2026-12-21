@@ -59,6 +59,7 @@
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_vpn_export.h"
 #include "bgpd/bgp_vpn_label.h"
+#include "bgpd/bgp_zebra.h"
 
 #include "tests/bgpd/test_bgp_cli_probe.h"
 #include "tests/bgpd/test_bgp_model_process.h"
@@ -3043,6 +3044,74 @@ static void llgr_stale_case(void)
 	red_end();
 }
 
+/*
+ * A redistribution metric is written into the redistributed paths held.
+ * Without a registration in zebra nothing else passes them: the copy
+ * follows the metric inside its commit. With one, the commit ends the
+ * registration and withdraws the paths, zebra sends them again: no copy
+ * of the new metric is made in between.
+ */
+#define REDIST_KERNEL		"\"redistribute\":[{\"protocol\":\"kernel\"}]"
+#define REDIST_KERNEL_METRIC(m) "\"redistribute\":[{\"protocol\":\"kernel\",\"metric\":" #m "}]"
+
+static void red_kernel_registered(bool registered)
+{
+	bgp_zclient_redist_write(red, AFI_IP, ZEBRA_ROUTE_KERNEL, 0, registered);
+}
+
+static uint64_t copy_med(const struct bgp_path_info *pi)
+{
+	struct bgp_path_info *copy = pi ? the_copy(pi) : NULL;
+
+	return copy ? copy->attr->med : 99;
+}
+
+static void redistribute_metric_case(void)
+{
+	union g_addr nexthop = { .ipv4.s_addr = htonl(0xc000020a) };
+	struct bgp_path_info *pi;
+	struct prefix p;
+
+	leak[I_RED] = RED_LEAKS;
+	tree_setup();
+	red->vrf_id = FAKE_VRF_ID;
+	unicast[I_RED] = REDIST_KERNEL;
+	tree_setup();
+	assert(str2prefix("10.20.1.0/24", &p));
+	bgp_redistribute_add(red, &p, &nexthop, 0, NEXTHOP_TYPE_IPV4, 0, BLACKHOLE_UNSPEC, 0,
+			     ZEBRA_ROUTE_KERNEL, 0, 0, 0, NULL);
+	run_queues();
+	pi = red_path("10.20.1.0/24", BGP_ROUTE_REDISTRIBUTE);
+	assert(pi);
+
+	probe_call("the redistribution metric 7 set, no registration in zebra");
+	red_kernel_registered(false);
+	probe_due("before it", "the copy's MED", copy_med(pi), 0);
+	unicast[I_RED] = REDIST_KERNEL_METRIC(7);
+	tree_setup();
+	probe_due("after it", "the path's MED", pi->attr->med, 7);
+	probe_due("after it", "the copy's MED", copy_med(pi), 7);
+	probe_end_case("a redistribution metric", "set without a registration");
+
+	probe_call("the redistribution metric unset, no registration in zebra");
+	red_kernel_registered(false);
+	unicast[I_RED] = REDIST_KERNEL;
+	tree_setup();
+	probe_due("after it", "the path's MED", pi->attr->med, 0);
+	probe_due("after it", "the copy's MED", copy_med(pi), 0);
+	probe_end_case("a redistribution metric", "unset without a registration");
+
+	probe_call("the redistribution metric 9 set, registered in zebra");
+	red_kernel_registered(true);
+	unicast[I_RED] = REDIST_KERNEL_METRIC(9);
+	tree_setup();
+	probe_due("after it", "RED's copies of the prefix", red_exports_of("10.20.1.0/24"), 0);
+	probe_end_case("a redistribution metric", "set with a registration");
+
+	red_kernel_registered(false);
+	red_end();
+}
+
 int main(void)
 {
 	model_process_startup();
@@ -3128,6 +3197,8 @@ int main(void)
 	copy_audit("a UPA path");
 	llgr_stale_case();
 	copy_audit("the long-lived stale mark");
+	redistribute_metric_case();
+	copy_audit("a redistribution metric");
 
 	model_process_shutdown();
 	return probe_failed();
