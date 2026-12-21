@@ -17,6 +17,10 @@ has the clause), where every clear also names a value that the replace or
 the add puts in, and the AS path's add an AS number the clear excludes.
 Entry 20 has the two clauses that replace the communities, the second with
 "additive".
+
+A third route comes without extended communities. Entry 12 sets a route
+target and a site of origin whose types sort the other way round than the
+two clauses run, and goes on to entry 14, which denies a route that has both.
 """
 
 import json
@@ -220,6 +224,36 @@ def test_order_after_removal(tgen, metrics, sequence, identity, leaf, value):
         ),
     )
     expect_route(r2, sequence, metric)
+
+
+def test_match_after_sets(tgen):
+    """A list with the two extended communities an earlier entry set matches
+    the route, so r2 has the other two routes and not the third."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    sent = "show bgp ipv4 unicast neighbors 192.168.1.2 advertised-routes json"
+    everything = {"10.1.0.0/24", "10.2.0.0/24", "10.3.0.0/24"}
+
+    def advertised():
+        return set(json.loads(r1.vtysh_cmd(sent)).get("advertisedRoutes", {}))
+
+    _, got = topotest.run_and_expect(advertised, everything, count=30, wait=1)
+    assert got == everything, "the routes r1 sends"
+
+    def table():
+        routes = json.loads(r2.vtysh_cmd("show bgp ipv4 unicast json"))["routes"]
+        made = {prefix: received(r2, prefix) for prefix in routes}
+        return {
+            prefix: route[1]["extended communities"]
+            for prefix, route in made.items()
+            if route
+        }
+
+    expected = {
+        prefix: attributes["extended communities"]
+        for prefix, attributes in ROUTES.values()
+    }
+    _, got = topotest.run_and_expect(table, expected, count=30, wait=1)
+    assert got == expected, "the routes r2 accepts, with their extended communities"
 
 
 def test_order_after_restart(tgen):
