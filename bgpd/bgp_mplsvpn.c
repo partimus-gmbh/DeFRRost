@@ -3278,6 +3278,9 @@ static bool vpn_leak_to_vrf_import_onevrf(struct bgp *to_bgp, struct bgp *from_b
 		new_aspath =
 			aspath_add_seq(new_aspath,
 				       path_vpn->extra->vrfleak->bgp_orig->as);
+		/* one the import map made is not interned: static_attr's own */
+		if (!static_attr.aspath->refcnt)
+			aspath_free(static_attr.aspath);
 		static_attr.aspath = new_aspath;
 	}
 
