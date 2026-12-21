@@ -30,6 +30,7 @@
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_req.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_l2_bridge_if.h"
 #include "zebra/zebra_mpls.h"
@@ -734,8 +735,8 @@ static void device_end_kernel(void)
 	zebra_evpn_vtep_add(zevpn, &vtep, VXLAN_FLOOD_HEAD_END_REPL);
 	queued = dplane_get_in_queue_len();
 	if_delete(&vx);
-	check("kernel: a single VXLAN device freed ends its instance inside its VNI table's end, its VTEP delete queued",
-	      !in_table(&t.sel, 7208) && dplane_get_in_queue_len() == queued + 1);
+	check("kernel: a single VXLAN device freed ends its instance before its VNI table, asking the kernel for nothing",
+	      !in_table(&t.sel, 7208) && dplane_get_in_queue_len() == queued);
 	if_delete(&br);
 	zevpn_evpn_vrf_set(NULL);
 }
@@ -835,6 +836,8 @@ static void free_walk(void)
 
 	zvrf_red.vrf = vrf_get(42, "red");
 	zvrf_red.vrf->info = &zvrf_red;
+	/* as zebra makes every VRF's EVPN tables */
+	zebra_vxlan_init_tables(&zvrf_red);
 	l3vx = vxlan_new(7211, 0, NULL);
 	zebra_vxlan_process_vrf_vni_cmd(&zvrf_red, 7211, 0, 1);
 	zl3vni = zl3vni_lookup(7211);
@@ -855,6 +858,273 @@ static void free_walk(void)
 	zebra_l2_vxlanif_del(vx);
 	if_delete(&vx);
 	zevpn_evpn_vrf_set(NULL);
+}
+
+/* The kind of a VXLAN device holds with its VNIs: a single device has its table */
+static bool kind_agrees(const struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+	const struct zebra_vxlan_vni_info *vi = &zif->l2info.vxl.vni_info;
+
+	return vi->iftype != ZEBRA_VXLAN_IF_SVD || vi->vni_table;
+}
+
+static void device_kind_by_type(void)
+{
+	struct tables t;
+	struct interface *br, *vx;
+	struct zebra_if *zif;
+	bool ok;
+
+	tables_make(&t);
+	br = bridge_new();
+	vx = svd_new(br);
+	svd_carry(vx, 7212, 32);
+	SET_FLAG(vx->status, ZEBRA_INTERFACE_ACTIVE);
+	bind_to(add_in(&t.sel, 7212), vx);
+	link_update(vx, ZEBRA_IF_OTHER, br);
+	ok = kind_agrees(vx) && !naming(&t, vx) && !in_table(&t.sel, 7212);
+	check("type: a single VXLAN device given another type keeps no single-device kind without its VNI table",
+	      ok);
+	/* the VXLAN type back, up: the up walks the device's VNIs */
+	if (ok) {
+		vx->flags |= IFF_UP | IFF_RUNNING;
+		link_update(vx, ZEBRA_IF_VXLAN, br);
+		ok = kind_agrees(vx) && !naming(&t, vx) && !in_table(&t.sel, 7212);
+	}
+	check("type: a single VXLAN device given the VXLAN type back and up makes no instance", ok);
+	zebra_l2_vxlanif_del(vx);
+	if_delete(&vx);
+	if_delete(&br);
+
+	br = bridge_new();
+	vx = vxlan_new(7213, 33, br);
+	SET_FLAG(vx->status, ZEBRA_INTERFACE_ACTIVE);
+	bind_to(add_in(&t.sel, 7213), vx);
+	link_update(vx, ZEBRA_IF_OTHER, br);
+	zif = vx->info;
+	check("type: a traditional VXLAN device given another type claims its VNI no more",
+	      !zif->l2info.vxl.vni_info.vni.vni && !in_table(&t.sel, 7213));
+	if_delete(&vx);
+	if_delete(&br);
+	zevpn_evpn_vrf_set(NULL);
+}
+
+/*
+ * The change mark advances at every change of what a pull answers, also
+ * where the facts change outside the binding's own writes.
+ */
+static void mark_follows_answer(void)
+{
+	struct zebra_l2info_bridge info = {};
+	struct tables t;
+	struct interface *br, *vx;
+	uint64_t m;
+	bool ok;
+
+	tables_make(&t);
+	zevpn_evpn_vrf_set(&t.sel);
+	br = bridge_new();
+	vx = vxlan_new(7301, 41, br);
+	bind_to(zebra_evpn_add(7301), vx);
+
+	zebra_l2_vxlanif_update_access_vlan(vx, 0);
+	m = mark_of(7301);
+	ok = zevpn_l2_target(7301).facts.gap == ZEVPN_GAP_VLAN_UNMAPPED;
+	zebra_l2_vxlanif_update_access_vlan(vx, 41);
+	ok = ok && zevpn_l2_target(7301).facts.gap == ZEVPN_GAP_NONE && mark_of(7301) > m;
+	check("mark: greater when an unmapped VLAN is mapped again to the same VLAN", ok);
+
+	m = mark_of(7301);
+	info.bridge.vlan_aware = false;
+	zebra_l2_bridge_add_update(br, &info);
+	ok = zevpn_l2_target(7301).facts.tuple.vid == 0 && mark_of(7301) > m;
+	m = mark_of(7301);
+	info.bridge.vlan_aware = true;
+	zebra_l2_bridge_add_update(br, &info);
+	info.bridge.vlan_aware = false;
+	zebra_l2_bridge_add_update(br, &info);
+	info.bridge.vlan_aware = true;
+	zebra_l2_bridge_add_update(br, &info);
+	ok = ok && zevpn_l2_target(7301).facts.tuple.vid == 41 && mark_of(7301) > m;
+	check("mark: greater when the bridge's VLAN filtering changes, also changed and back between two pulls",
+	      ok);
+
+	m = mark_of(7301);
+	zebra_l2_bridge_del(br);
+	ok = zevpn_l2_target(7301).facts.gap == ZEVPN_GAP_NO_BRIDGE && mark_of(7301) > m;
+	m = mark_of(7301);
+	zebra_l2_bridge_add_update(br, &info);
+	ok = ok && zevpn_l2_target(7301).facts.gap == ZEVPN_GAP_NONE && mark_of(7301) > m;
+	m = mark_of(7301);
+	zebra_l2_bridge_del(br);
+	zebra_l2_bridge_add_update(br, &info);
+	ok = ok && mark_of(7301) > m;
+	check("mark: greater when the bridge's link goes and comes, also both between two pulls",
+	      ok);
+
+	zebra_l2_vxlanif_del(vx);
+	if_delete(&vx);
+	if_delete(&br);
+	zevpn_evpn_vrf_set(NULL);
+}
+
+/* An ES of bond in br that bgpd knows */
+static struct zebra_evpn_es *es_on(struct interface *bond, struct interface *br)
+{
+	esi_t esi = { .val = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x01, 0x02, 0x03, 0x04, 0x05 } };
+	struct zebra_if *zif = bond->info;
+
+	zebra_evpn_if_init(zif);
+	enslave(bond, br);
+	zebra_evpn_es_type0_esi_update(zif, &esi);
+	if (zif->es_info.es)
+		zif->es_info.es->flags |= ZEBRA_EVPNES_READY_FOR_BGP;
+	return zif->es_info.es;
+}
+
+/* the ES-EVI of es and zevpn is one bgpd was told of */
+static bool es_evi_sent(struct zebra_evpn_es *es, struct zebra_evpn *zevpn)
+{
+	struct zebra_evpn_es_evi *es_evi = es ? zebra_evpn_es_evi_find(es, zevpn) : NULL;
+
+	return es_evi && CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_READY_FOR_BGP);
+}
+
+/* bgpd holds the instances of the selected table only: no other's end tells it anything */
+static void nothing_sent_outside_selected(void)
+{
+	struct tables t;
+	struct interface *br, *vx, *vx2, *bond, *svi;
+	struct zebra_evpn_es *es;
+	struct zebra_evpn *zevpn;
+	uint32_t del, prefixdel;
+	bool ok;
+
+	bgp_session();
+	tables_make(&t);
+	br = bridge_new();
+	vx = vxlan_new(7401, 51, br);
+	vx2 = vxlan_new(7402, 52, br);
+	bond = dev_new("bond", ZEBRA_IF_BOND);
+	es = es_on(bond, br);
+
+	/* made while the other table was selected, its ES-EVI sent then */
+	zevpn = add_in(&t.other, 7401);
+	bind_to(zevpn, vx);
+	SET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
+	zebra_evpn_vl_mbr_ref(51, bond->info);
+	ok = es_evi_sent(es, zevpn);
+	zevpn = add_in(&t.other, 7402);
+	bind_to(zevpn, vx2);
+	SET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
+	zebra_evpn_vl_mbr_ref(52, bond->info);
+	ok = ok && es_evi_sent(es, zevpn);
+
+	/* the selected table's instance of 7401 takes its access bridge domain */
+	bind_to(add_in(&t.sel, 7401), vx);
+	del = bgp.local_es_evi_del_cnt;
+	zebra_evpn_vxlan_del(in_table(&t.other, 7401));
+	ok = ok && in_table(&t.sel, 7401) && bgp.local_es_evi_del_cnt == del;
+	check("bgpd: the end of an instance outside the selected table sends no ES-EVI delete", ok);
+
+	/* 7402's access bridge domain still names the other table's instance */
+	del = bgp.local_es_evi_del_cnt;
+	zebra_evpn_vxlan_del(in_table(&t.other, 7402));
+	check("bgpd: its access bridge domain's release sends no ES-EVI delete either",
+	      !in_table(&t.other, 7402) && bgp.local_es_evi_del_cnt == del);
+
+	svi = dev_new("svi", ZEBRA_IF_VLAN);
+	zevpn_evpn_vrf_set(&t.other);
+	advertise_subnet(zebra_evpn_add(7403), svi);
+	zevpn_evpn_vrf_set(&t.sel);
+	prefixdel = bgp.prefixdel_cnt;
+	zebra_evpn_vxlan_del(in_table(&t.other, 7403));
+	check("bgpd: the end of an instance outside the selected table sends no prefix delete",
+	      !in_table(&t.other, 7403) && bgp.prefixdel_cnt == prefixdel);
+
+	zebra_evpn_vxlan_del(in_table(&t.sel, 7401));
+	zebra_l2_vxlanif_del(vx);
+	zebra_l2_vxlanif_del(vx2);
+	if_delete(&svi);
+	if_delete(&vx);
+	if_delete(&vx2);
+	zevpn_evpn_vrf_set(NULL);
+}
+
+static void result_none(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg)
+{
+}
+
+static void register_refuses_none(void)
+{
+	check("requests: a class without a result function is refused",
+	      zevpn_req_register(NULL, NULL) == ZEVPN_REQ_CLASS_NONE &&
+		      zevpn_req_register(result_none, NULL) != ZEVPN_REQ_CLASS_NONE);
+}
+
+/* bgpd's flag of the classic EVPN for zvrf, as its message sets it */
+static void classic_flag(struct zebra_vrf *zvrf, uint8_t advertise)
+{
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	struct zmsghdr hdr = { .command = ZEBRA_ADVERTISE_ALL_VNI };
+
+	stream_putc(s, advertise);
+	stream_putc(s, VXLAN_FLOOD_HEAD_END_REPL);
+	zebra_vxlan_advertise_all_vni(&bgp, &hdr, s, zvrf);
+	stream_free(s);
+}
+
+/* bgpd's session closes: the close hook's subscribers run, as zserv's close runs them */
+static void session_close(void)
+{
+	struct hookent *he;
+
+	for (he = _hook_zserv_client_close.entries; he; he = he->next)
+		((int (*)(struct zserv *))he->hookfn)(&bgp);
+}
+
+static void mark_over_evpn_off(void)
+{
+	struct interface *br, *vx;
+	uint64_t m;
+	bool ok;
+
+	bgp_session();
+	default_vrf();
+	classic_flag(&zvrf_default, 1);
+	br = bridge_new();
+	vx = vxlan_new(7501, 61, br);
+	bind_to(zebra_evpn_add(7501), vx);
+
+	/* bgpd goes without graceful restart: EVPN off, the instance kept */
+	m = mark_of(7501);
+	session_close();
+	ok = zevpn_l2_target(7501).facts.gap == ZEVPN_GAP_EVPN_OFF && in_table(&zvrf_default, 7501);
+	classic_flag(&zvrf_default, 1);
+	ok = ok && zevpn_l2_target(7501).facts.gap == ZEVPN_GAP_NONE && mark_of(7501) > m;
+	m = mark_of(7501);
+	session_close();
+	classic_flag(&zvrf_default, 1);
+	ok = ok && in_table(&zvrf_default, 7501) && mark_of(7501) > m;
+	check("mark: greater for an instance kept while EVPN went off and on in the default VRF, also between two pulls",
+	      ok);
+
+	/* the flag off: no EVPN VRF, the default one again with the flag on */
+	m = mark_of(7501);
+	classic_flag(&zvrf_default, 0);
+	ok = !zrouter.evpn_vrf && zevpn_l2_target(7501).facts.gap == ZEVPN_GAP_EVPN_OFF &&
+	     mark_of(7501) > m;
+	m = mark_of(7501);
+	classic_flag(&zvrf_default, 1);
+	ok = ok && zrouter.evpn_vrf == &zvrf_default && mark_of(7501) > m;
+	check("mark: greater when EVPN goes off to no EVPN VRF and on again in the default VRF",
+	      ok);
+
+	classic_flag(&zvrf_default, 0);
+	zebra_l2_vxlanif_del(vx);
+	if_delete(&vx);
+	if_delete(&br);
 }
 
 static int no_results(struct dplane_ctx_list_head *ctxs)
@@ -899,6 +1169,11 @@ int main(int argc, char **argv)
 	device_end_by_type();
 	device_end_cost();
 	free_walk();
+	device_kind_by_type();
+	mark_follows_answer();
+	nothing_sent_outside_selected();
+	register_refuses_none();
+	mark_over_evpn_off();
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
