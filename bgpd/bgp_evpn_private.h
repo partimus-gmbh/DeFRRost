@@ -558,6 +558,12 @@ struct bgp_evpn_info {
 	 */
 	struct ecommunity *soo;
 
+	/*
+	 * A tenant's import policy, beside its import route targets: no MAC/IP
+	 * route is imported (bgp_evpn_vrf_rt2_strip_symmetric_set())
+	 */
+	bool rt2_strip_symmetric;
+
 	/* PIP feature knob */
 	bool advertise_pip;
 	/* PIP IP (sys ip) */
@@ -1148,6 +1154,12 @@ extern void bgp_evpn_unmap_vrf_from_its_rts(struct bgp *bgp_vrf);
  */
 extern void bgp_evpn_vrf_rt_policy_apply(struct bgp *bgp_vrf, struct bgp_evpn_rt_config *want,
 					 bool rfc8365_import, bool rfc8365_export);
+/*
+ * Whether the IP-VRF bgp_vrf strips the symmetric attributes of the MAC/IP
+ * routes it receives, so imports none of them. A change moves the routes
+ * that are present, at once or at the release of the hold.
+ */
+extern void bgp_evpn_vrf_rt2_strip_symmetric_set(struct bgp *bgp_vrf, bool strip);
 extern void bgp_evpn_map_vni_to_its_rts(struct bgp *bgp, struct evpn_bd *vpn);
 extern void bgp_evpn_unmap_vni_from_its_rts(struct bgp *bgp, struct evpn_bd *vpn);
 extern void bgp_evpn_derive_auto_rt_import(struct bgp *bgp, struct evpn_bd *vpn);

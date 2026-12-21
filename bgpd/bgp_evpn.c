@@ -3805,6 +3805,16 @@ static int install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf,
 	struct ecommunity *ecom;
 	uint16_t es_flags;
 
+	/*
+	 * The one place where an IP-VRF that strips the symmetric attributes
+	 * refuses a MAC/IP route: every import comes through here, so no event
+	 * asks for the setting. The received path keeps its attributes and
+	 * labels, the bridge domain's copy does not depend on this.
+	 */
+	if (evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE &&
+	    bgp_vrf->evpn_info->rt2_strip_symmetric)
+		return uninstall_evpn_route_entry_in_vrf(bgp_vrf, evp, parent_pi);
+
 	/* Never in the VRF, however the route got here. */
 	if (bgp_evpn_route_rmac_self_check(bgp_vrf, evp, parent_pi))
 		return uninstall_evpn_route_entry_in_vrf(bgp_vrf, evp, parent_pi);
@@ -7056,6 +7066,16 @@ void bgp_evpn_vrf_rt_policy_apply(struct bgp *bgp_vrf, struct bgp_evpn_rt_config
 		if (export_moves && is_l3vni_live(bgp_vrf))
 			bgp_evpn_handle_export_rt_change_for_vrf(bgp_vrf);
 	}
+}
+
+void bgp_evpn_vrf_rt2_strip_symmetric_set(struct bgp *bgp_vrf, bool strip)
+{
+	if (bgp_vrf->evpn_info->rt2_strip_symmetric == strip)
+		return;
+	bgp_vrf->evpn_info->rt2_strip_symmetric = strip;
+	/* one walk for both directions: the import makes or removes the copies */
+	if (bgp_vrf->l3vni)
+		install_routes_for_vrf(bgp_vrf);
 }
 
 /*
