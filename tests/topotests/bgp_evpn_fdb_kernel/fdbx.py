@@ -37,6 +37,9 @@ bridge key (NDA_LLADDR, NDA_VLAN, NDA_MASTER). The device read is the
 NTF_SELF read with NDA_VNI on the VXLAN device that zebra builds for the
 zero MAC, here for a unicast MAC.
 
+A bread_then step sends the bridge read and runs a command
+before it takes the read's answer.
+
 Notifications are collected up to a barrier: a write of a marker MAC, or
 for frames the learn of a marker source address sent from the same CPU
 after them, so that no step waits for a fixed time.
@@ -319,12 +322,29 @@ class Harness:
                 if s == seq:
                     return [(typ, fl, b)]
 
-    def bread(self, vid=VLAN):
+    def bread_body(self, vid=VLAN):
         body = ndmsg(0, 0, 0) + attr(NDA_LLADDR, macb(M))
         if vid:
             body += attr(NDA_VLAN, struct.pack("H", vid))
         body += attr(NDA_MASTER, struct.pack("I", port("br0")))
-        return self.read(body)
+        return body
+
+    def bread(self, vid=VLAN):
+        return self.read(self.bread_body(vid))
+
+    def bread_then(self, cmd):
+        """The bridge read sent, then cmd run before its answer is taken:
+        the answer, the command's result and the notifications after it."""
+        seq = self.req.send(RTM_GETNEIGH, NLM_F_REQUEST, self.bread_body())
+        rc, err = sh(cmd)
+        out = []
+        for typ, fl, b in self.read_answer(seq):
+            if typ == NLMSG_ERROR:
+                e, msg = errof(fl, b)
+                out.append({"errno": e, "extack": msg})
+            else:
+                out.append(row(typ, b))
+        return {"answer": out, "rc": rc, "stderr": err, "ntf": self.barrier()}
 
     def vread(self, vni=VNI):
         body = ndmsg(port("vxlan0"), 0, NTF_SELF) + attr(NDA_LLADDR, macb(M))
@@ -420,6 +440,8 @@ def step(h, verb, args):
     elif verb == "bread":
         out = {"answer": h.bread(*args)}
         out["ntf"] = h.barrier()
+    elif verb == "bread_then":
+        out = h.bread_then(args[0])
     elif verb == "vread":
         out = {"answer": h.vread(*args)}
         out["ntf"] = h.barrier()

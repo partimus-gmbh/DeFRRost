@@ -30,6 +30,9 @@ and p2, VTEPs A and B, an fdb next hop group 10 of A and 11 of B).
   no bridge, as it does on a device in a bridge, where it leaves the
   bridge row alone. The row stays when the device joins a bridge and when
   it leaves it, and the device read answers it without a bridge.
+- A static replace over the dynamic row on the VXLAN port keeps it
+  externally learned and makes it static. A bridge read sent before the
+  replace answers the row as it was; the replace's notification follows.
 
 Each case writes what the kernel did to CASE.json in the test's log
 directory and to the log.
@@ -539,6 +542,41 @@ def test_rows_survive_a_rename_while_down(logdir, name):
     assert [drow(r) for r in vread["answer"]] == device, "%s: device read %s" % (
         name,
         vread["answer"],
+    )
+
+
+VX_STATIC_EXT = ("vxlan0", False, False, True, True)
+
+
+def test_static_replace_over_dynamic_row(logdir):
+    "A static replace over the dynamic row on the VXLAN port gives a static ext row; a read sent before it answers the row as it was."
+    name = "replace-static-over-extA"
+    _, (rec, bread) = run(
+        logdir,
+        name,
+        "extA",
+        [
+            [
+                "bread_then",
+                "bridge fdb replace %s dev vxlan0 master static vlan 100" % M,
+            ],
+            ["bread"],
+        ],
+    )
+    assert rec["rc"] == 0, "%s: %s" % (name, rec["stderr"])
+    assert [brow(r) for r in rec["answer"]] == [VX_EXT], "%s: read answer %s" % (
+        name,
+        rec["answer"],
+    )
+    ntf = [brow(r) for r in rec["ntf"] if r["kind"] == "bridge"]
+    assert ntf == [VX_STATIC_EXT], "%s: notifications %s" % (name, rec["ntf"])
+    assert rows(rec["rows"]) == ([VX_STATIC_EXT], [DEV_EXT_A]), "%s: rows %s" % (
+        name,
+        rows(rec["rows"]),
+    )
+    assert [brow(r) for r in bread["answer"]] == [VX_STATIC_EXT], "%s: read %s" % (
+        name,
+        bread["answer"],
     )
 
 
