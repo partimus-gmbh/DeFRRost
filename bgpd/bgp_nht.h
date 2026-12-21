@@ -75,7 +75,11 @@ extern void bgp_nht_registrations_lost(struct bgp *bgp);
 extern void bgp_nht_assoc_open(struct bgp *bgp);
 extern void bgp_nht_assoc_end(struct bgp *bgp, enum bgp_zebra_assoc_event ev);
 extern void bgp_nht_assoc_conn(struct bgp *bgp, enum bgp_zebra_assoc_event ev);
-/* The id an entry's registration carries in zebra, 0 for none */
+/*
+ * The id of the association under which bgpd sent the entry's registration
+ * and has not taken it back, 0 for none. Sent is not accepted: zebra may
+ * have refused the registration or removed it since.
+ */
 extern uint64_t bgp_nht_registration_id(const struct bgp_nexthop_cache *bnc);
 
 /*
