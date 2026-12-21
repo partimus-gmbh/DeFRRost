@@ -2452,12 +2452,12 @@ static void vpn_export_outcome(struct bgp *to_bgp, struct bgp *from_bgp,
 	o->verdict = BGP_VPN_EXPORT_EXPORT;
 	o->rd = &from_bgp->vpn_policy[afi].tovpn_rd;
 	/*
-	 * A path being removed, or one that dampening keeps as history, has
-	 * no copy. It went through every check before, as any source: it asks
-	 * for its label, waits for it and keeps its per-next-hop label, whose
-	 * grant exports it once it is usable again.
+	 * A path being removed, or one that dampening keeps as history or
+	 * suppresses, has no copy. It went through every check before, as any
+	 * source: it asks for its label, waits for it and keeps its
+	 * per-next-hop label, whose grant exports it once it is usable again.
 	 */
-	if (CHECK_FLAG(path_vrf->flags, BGP_PATH_REMOVED | BGP_PATH_HISTORY))
+	if (CHECK_FLAG(path_vrf->flags, BGP_PATH_UNUSEABLE))
 		return;
 	/*
 	 * A copy's transport is what bgpd reads of the path: an SRv6 L3
