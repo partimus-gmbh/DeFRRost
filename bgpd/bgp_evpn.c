@@ -9738,12 +9738,8 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 		if (!CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC))
 			continue;
 		UNSET_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC);
-		if (bgp_vrf->l3vni) {
-			if (bgp_debug_zebra(NULL))
-				zlog_debug("L3VNI %u of %s gone with the old zebra",
-					   bgp_vrf->l3vni, bgp_vrf->name_pretty);
-			bgp_model_evpn_l3vni_del(bgp_vrf->l3vni, bgp_vrf->vrf_id);
-		}
+		if (bgp_vrf->l3vni)
+			bgp_model_evpn_ipvrf_synced(bgp_vrf);
 	}
 
 	bgp_evpn_mh_zebra_sweep_stale(bgp);

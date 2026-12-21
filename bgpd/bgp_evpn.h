@@ -267,9 +267,10 @@ extern int bgp_evpn_local_l3vni_add(vni_t vni, vrf_id_t vrf_id,
 				    struct ipaddr *originator_ip, int filter,
 				    ifindex_t svi_ifindex, bool is_anycast_mac);
 /*
- * l3vni deleted from the instance bgp_vrf, where it holds it: its routes
- * withdrawn, its imports uninstalled. Whoever holds the instance deletes
- * from it: its VRF id may lead to no VRF or to another one's instance.
+ * l3vni deleted from the instance at hand, whatever its VRF id leads to.
+ * For an instance with an IP-VRF the IP-VRF's binding is the one writer of
+ * bgp->l3vni: it deletes here and steps the outcome. Any other caller ends
+ * an L3VNI that no IP-VRF publishes.
  */
 extern int bgp_evpn_local_l3vni_del_bgp(struct bgp *bgp_vrf, vni_t l3vni);
 /* The same for the instance that vrf_id leads to. */
