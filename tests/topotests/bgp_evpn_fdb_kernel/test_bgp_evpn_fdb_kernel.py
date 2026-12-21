@@ -75,6 +75,8 @@ OLD = {
     "nobr": [NOBR],
     "nobrStickyA": [NOBR, ["dev_add", True, "A"] + SELF],
     "nobrStickyNH10": [NOBR, ["dev_add", True, 10] + SELF],
+    # the bridge's own entry beside a device row
+    "localDevA": [["local_add"], ["dev_add", True, "A"]],
 }
 
 # Bridge rows as (port, local, sticky, static, ext_learn), device rows as
@@ -96,6 +98,7 @@ OLD_ROWS = {
     "nobr": ([], []),
     "nobrStickyA": ([], [DEV_STICKY_A]),
     "nobrStickyNH10": ([], [(10, True, False)]),
+    "localDevA": ([BR_LOCAL], [DEV_STICKY_A]),
 }
 
 _runs = []
@@ -485,6 +488,57 @@ def test_device_only_master_not_the_device(logdir, master):
         rec["errno"],
         rec["extack"],
         rows(rec["rows"]),
+    )
+
+
+# A bridge or a VXLAN device renamed while down: (old row, interface, new name).
+RENAME = {
+    "rename-br-localDevA": ("localDevA", "br0", "brx"),
+    "rename-vx-stickyA": ("stickyA", "vxlan0", "vxx"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(RENAME))
+def test_rows_survive_a_rename_while_down(logdir, name):
+    "A bridge or VXLAN device renamed while down keeps its index and both rows, read after the rename."
+    old, dev, new = RENAME[name]
+    _, (links0, down, ren, links1, bread, vread) = run(
+        logdir,
+        name,
+        old,
+        [
+            ["links"],
+            ["cmd", "ip link set %s down" % dev],
+            ["cmd", "ip link set %s name %s" % (dev, new)],
+            ["links"],
+            ["bread"],
+            ["vread"],
+        ],
+    )
+    for what, rec in (("down", down), ("rename", ren)):
+        assert rec["rc"] == 0, "%s %s: %s" % (name, what, rec["stderr"])
+    assert (
+        dev not in links1["links"] and links1["links"].get(new) == links0["links"][dev]
+    ), "%s: the index did not survive: before %s, after %s" % (
+        name,
+        links0["links"],
+        links1["links"],
+    )
+    bridge, device = OLD_ROWS[old]
+    bridge = [(new if r[0] == dev else r[0],) + r[1:] for r in bridge]
+    got = rows(links1["rows"])
+    assert got == (bridge, device), "%s: rows after the rename %s, expected %s" % (
+        name,
+        got,
+        (bridge, device),
+    )
+    assert [brow(r) for r in bread["answer"]] == bridge, "%s: bridge read %s" % (
+        name,
+        bread["answer"],
+    )
+    assert [drow(r) for r in vread["answer"]] == device, "%s: device read %s" % (
+        name,
+        vread["answer"],
     )
 
 

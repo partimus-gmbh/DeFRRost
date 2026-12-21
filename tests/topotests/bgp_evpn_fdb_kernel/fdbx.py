@@ -26,7 +26,8 @@ errno. Three request shapes:
 - dev: the VXLAN device row only (NTF_SELF without NTF_MASTER).
 
 NDA_MASTER names the bridge unless a step names another interface, an
-index, or none. A dev request with VLAN 0 and NDA_MASTER naming vxlan0 is
+index, or none. A step may rename br0 or vxlan0: requests, reads and the
+decoding of rows name them by the index they got at setup. A dev request with VLAN 0 and NDA_MASTER naming vxlan0 is
 the bridge-less request: DPLANE_MAC_REMOTE | DPLANE_MAC_SELF_ONLY with the
 VXLAN device passed as the bridge, which carries no NDA_VLAN and names the
 device in NDA_MASTER.
@@ -91,6 +92,15 @@ def ifindex(name):
         return socket.if_nametoindex(name)
     except OSError:
         return 0
+
+
+# The indexes of br0 and vxlan0 as setup() made them: a step may rename them.
+IDX = {}
+
+
+def port(name):
+    """The index of br0 or vxlan0 as made, of any other interface by its name."""
+    return IDX.get(name) or ifindex(name)
 
 
 def ifname(i):
@@ -186,7 +196,7 @@ def row(typ, body):
     if NDA_MASTER in a and not flags & NTF_SELF:
         r["kind"] = "bridge"
         r["vlan"] = struct.unpack("H", a[NDA_VLAN][:2])[0] if NDA_VLAN in a else 0
-    elif flags & NTF_SELF and r["dev"] == "vxlan0":
+    elif flags & NTF_SELF and ifi == IDX.get("vxlan0"):
         r["kind"] = "device"
         if NDA_DST in a:
             v = a[NDA_DST]
@@ -237,7 +247,7 @@ class Harness:
 
     def msg(self, op, mac=M, sticky=False, dst=None, vid=VLAN, vni=VNI, master="br0"):
         """(type, nlflags, body) of zebra's message for op."""
-        br, vx = ifindex("br0"), ifindex("vxlan0")
+        br, vx = port("br0"), port("vxlan0")
         kind, _, what = op.partition("_")
         state = NUD_REACHABLE
         if kind == "local":
@@ -266,7 +276,7 @@ class Harness:
         if vni:
             body += attr(NDA_SRC_VNI, struct.pack("I", vni))
         if master is not None:
-            idx = master if isinstance(master, int) else ifindex(master)
+            idx = master if isinstance(master, int) else port(master)
             body += attr(NDA_MASTER, struct.pack("I", idx))
         if what == "add":
             return (
@@ -313,11 +323,11 @@ class Harness:
         body = ndmsg(0, 0, 0) + attr(NDA_LLADDR, macb(M))
         if vid:
             body += attr(NDA_VLAN, struct.pack("H", vid))
-        body += attr(NDA_MASTER, struct.pack("I", ifindex("br0")))
+        body += attr(NDA_MASTER, struct.pack("I", port("br0")))
         return self.read(body)
 
     def vread(self, vni=VNI):
-        body = ndmsg(ifindex("vxlan0"), 0, NTF_SELF) + attr(NDA_LLADDR, macb(M))
+        body = ndmsg(port("vxlan0"), 0, NTF_SELF) + attr(NDA_LLADDR, macb(M))
         body += attr(NDA_VNI, struct.pack("I", vni))
         return self.read(body)
 
@@ -389,6 +399,8 @@ def setup():
         rc, err = sh(c)
         if rc:
             raise RuntimeError("setup: %s: %s" % (c, err))
+    for name in ("br0", "vxlan0"):
+        IDX[name] = ifindex(name)
 
 
 def step(h, verb, args):
@@ -418,6 +430,8 @@ def step(h, verb, args):
         out = h.learn(args[0])
     elif verb == "rows":
         out = {}
+    elif verb == "links":
+        out = {"links": {n: ifindex(n) for n in sorted(os.listdir("/sys/class/net"))}}
     else:
         raise ValueError(verb)
     out["step"] = [verb] + list(args)
