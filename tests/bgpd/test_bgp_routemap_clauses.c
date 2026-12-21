@@ -18,6 +18,8 @@
  *   registers the dependency under the event of the object's kind, when
  *   the northbound callbacks of frr-route-map and frr-bgp-route-map apply
  *   it (the value written to the first operand of the row);
+ * - set evpn gateway-ip leaves exactly the overlay index the attribute
+ *   names, counted by its memory type;
  * - the checks that would fail first in APPLY refuse in VALIDATE:
  *   match rpki without its rule (bgpd without -M rpki), and taken once a
  *   rule "rpki" is installed; match script exactly where scripting is not
@@ -43,8 +45,13 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_attr_evpn.h"
+#include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_network.h"
+#include "bgpd/bgp_path.h"
+#include "bgpd/bgp_route.h"
 #include "bgpd/bgp_routemap_nb.h"
 
 /* need these to link in libbgp */
@@ -424,6 +431,74 @@ static void runtime_cases(void)
 	      alone && ret == NB_ERR_VALIDATION && strstr(errmsg, "\"ip next-hop\""));
 }
 
+/* The overlay indexes held now beyond before. */
+static long overlays_since(size_t before)
+{
+	return (long)(MTYPE_BGP_EVPN_OVERLAY->n_alloc - before);
+}
+
+/* Apply map to prefix with the attribute attr. */
+static void apply_map(struct route_map *map, const struct prefix *prefix, struct attr *attr)
+{
+	struct bgp_path_info path = {};
+
+	bgp_path_info_attr_init(&path, attr);
+	assert(route_map_apply(map, prefix, &path) == RMAP_PERMITMATCH);
+}
+
+/* set evpn gateway-ip on the routes it acts on and on those it skips */
+static void gateway_ip_cases(void)
+{
+	static const char *const skipped[] = {
+		"10.1.0.0/24",
+		"[2]:[0]:[48]:[02:00:00:00:00:01]:[32]:[10.1.0.1]",
+		"[5]:[0]:[64]:[2001:db8:1::]",
+	};
+	struct route_map *map = route_map_get("GATEWAY-IP");
+	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
+	struct prefix_evpn type5 = {
+		.family = AF_EVPN,
+		.prefixlen = EVPN_ROUTE_PREFIXLEN,
+		.prefix.route_type = BGP_EVPN_IP_PREFIX_ROUTE,
+	};
+	struct prefix_evpn type2 = type5, type5_v6 = type5;
+	const struct prefix *others[3];
+	struct prefix unicast;
+	size_t before;
+	unsigned int i;
+	bool ok = true;
+
+	type5.prefix.prefix_addr.ip_prefix_length = 24;
+	assert(str2ipaddr("10.1.0.0", &type5.prefix.prefix_addr.ip) == 0);
+	type5_v6.prefix.prefix_addr.ip_prefix_length = 64;
+	assert(str2ipaddr("2001:db8:1::", &type5_v6.prefix.prefix_addr.ip) == 0);
+	type2.prefix.route_type = BGP_EVPN_MAC_IP_ROUTE;
+	assert(str2ipaddr("10.1.0.1", &type2.prefix.macip_addr.ip) == 0);
+	assert(str2prefix(skipped[0], &unicast));
+	others[0] = &unicast;
+	others[1] = (struct prefix *)&type2;
+	others[2] = (struct prefix *)&type5_v6;
+
+	assert(route_map_add_set(index, "evpn gateway-ip ipv4", "192.0.2.10") ==
+	       RMAP_COMPILE_SUCCESS);
+	before = MTYPE_BGP_EVPN_OVERLAY->n_alloc;
+
+	for (i = 0; i < array_size(others); i++) {
+		struct attr attr = {};
+
+		apply_map(map, others[i], &attr);
+		if (overlays_since(before) != 0 || bgp_attr_get_evpn_overlay(&attr)) {
+			printf("   %s: %ld overlay indexes held, 0 are due\n", skipped[i],
+			       overlays_since(before));
+			ok = false;
+		}
+		bgp_attr_flush(&attr);
+		before = MTYPE_BGP_EVPN_OVERLAY->n_alloc;
+	}
+	check("bgpd: set evpn gateway-ip allocates nothing for a route it skips", ok);
+	route_map_delete(map);
+}
+
 /* the modules of bgpd that hold route-maps, with their callbacks */
 static const struct frr_yang_module_info *const modules[] = {
 	&frr_filter_info,
@@ -463,7 +538,10 @@ int main(void)
 	match_event_cases();
 	runtime_cases();
 	boolean_operand_cases();
+	gateway_ip_cases();
 
 	printf("end.\n");
+	/* a leak report at exit ends the program without a flush */
+	fflush(stdout);
 	return failed;
 }
