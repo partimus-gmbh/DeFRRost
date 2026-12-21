@@ -117,6 +117,13 @@ CASES = [
         ],
     ),
     (
+        "startup_device_live",
+        [
+            "ip link set r1-eth0 mtu 1400",
+            "ip link set r1-eth0 mtu 1500",
+        ],
+    ),
+    (
         "move_to_other_ns",
         [
             "ip link add m10 type dummy",
@@ -207,13 +214,21 @@ def run_case(st, name, cmds):
         for r in recs[st["pos"] : end + 1]
         if not (r.get("name") or "").startswith("zmark")
     ]
+    every = [r for r in recs[st["pos"] : end + 1] if "type" in r]
     st["pos"] = end + 1
     shown = {}
     for dev in ("vx10b", "vx10c", "vx9"):
         out = router.cmd("ip -j -d link show dev %s 2>/dev/null" % dev).strip()
         if out:
             shown[dev] = json.loads(out)
-    rec = {"case": name, "commands": ran, "messages": msgs, "ipShow": shown}
+    # "messages" leaves out the marker's, "every" keeps them: zebra sees both
+    rec = {
+        "case": name,
+        "commands": ran,
+        "messages": msgs,
+        "every": every,
+        "ipShow": shown,
+    }
     with open(os.path.join(st["logdir"], "%s.json" % name), "w") as f:
         json.dump(rec, f, indent=1)
     return rec
