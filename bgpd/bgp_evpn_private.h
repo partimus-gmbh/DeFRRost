@@ -108,6 +108,13 @@ struct evpn_evi {
 
 struct evpn_bd {
 	vni_t vni;
+	/*
+	 * Which bridge domain this is among all that the process made
+	 * (bgp_evpn_incarnation_next(), never 0), fixed for its life: a later
+	 * one at the same address or of the same VNI has another. Read,
+	 * never followed.
+	 */
+	uint64_t incarnation;
 	vrf_id_t tenant_vrf_id;
 	ifindex_t svi_ifindex;
 	uint32_t flags;
@@ -1177,6 +1184,13 @@ extern const char *bgp_evpn_rd_text(char *buf, size_t size, const struct prefix_
 /* the grant functions of the RD indexes of the VNIs and the instances */
 extern void bgp_evpn_rd_index_init(void);
 extern struct evpn_bd *evpn_bd_lookup(struct bgp *bgp, vni_t vni);
+/*
+ * The incarnation of an object bgpd makes now: a bridge domain
+ * (evpn_bd_new()) or an Ethernet segment (bgp_evpn_es_new()). One counter
+ * for the process, from 1 on, never reset: a number names one object in
+ * the life of the process. 0 names none.
+ */
+extern uint64_t bgp_evpn_incarnation_next(void);
 extern struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originator_ip,
 				   vrf_id_t tenant_vrf_id, struct in_addr mcast_grp,
 				   ifindex_t svi_ifindex);

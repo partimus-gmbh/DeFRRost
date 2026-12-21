@@ -8225,6 +8225,15 @@ static void evpn_bd_relink_l3vni(struct evpn_bd *vpn)
 	evpn_bd_link_to_l3vni(vpn);
 }
 
+/* the last incarnation given (bgp_evpn_incarnation_next()) */
+static uint64_t bgp_evpn_incarnation_last;
+
+uint64_t bgp_evpn_incarnation_next(void)
+{
+	assert(bgp_evpn_incarnation_last < UINT64_MAX);
+	return ++bgp_evpn_incarnation_last;
+}
+
 /*
  * Create a new vpn - invoked upon configuration or zebra notification.
  */
@@ -8234,6 +8243,7 @@ struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originato
 	struct evpn_bd *vpn;
 
 	vpn = XCALLOC(MTYPE_EVPN_BD, sizeof(struct evpn_bd));
+	vpn->incarnation = bgp_evpn_incarnation_next();
 
 	/* Set values - RD and RT set to defaults. */
 	vpn->vni = vni;

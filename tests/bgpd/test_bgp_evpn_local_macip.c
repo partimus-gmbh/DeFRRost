@@ -14,7 +14,10 @@
  *   MAC again, without the flag: it is no SVI address any more;
  * - the Ethernet tag: bd100's is 0, and its local MAC/IP and IMET routes
  *   are in the global table under the key a prefix without a tag field
- *   set has, the same key the builders give with tag 0.
+ *   set has, the same key the builders give with tag 0;
+ * - the incarnation: bd100 has one, a bridge domain made after it (VNI 200,
+ *   from zebra) has a larger one, and bd100 keeps its own while its VNI
+ *   goes and comes back.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -239,6 +242,26 @@ static void tag_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
 	      !memcmp(&built, &untagged, sizeof(built)) && global_key(vpn, &untagged));
 }
 
+/* The incarnation of a bridge domain: given at its making, kept for its life. */
+static void incarnation_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
+{
+	struct in_addr mcast = {};
+	uint64_t number = vpn->incarnation;
+	struct evpn_bd *later = NULL;
+
+	check("bd100 has an incarnation", number != 0);
+	if (bgp_evpn_local_vni_add(base, 200, vtep, VRF_DEFAULT, mcast, 0) == 0)
+		later = evpn_bd_lookup(base, 200);
+	check("a bridge domain made after bd100 has a larger incarnation",
+	      later && later != vpn && later->incarnation > number);
+	check("bd100 keeps its incarnation while its VNI goes and comes back",
+	      bgp_evpn_local_vni_del(base, 100) == 0 && evpn_bd_lookup(base, 100) == vpn &&
+		      !evpn_bd_is_live(vpn) &&
+		      bgp_evpn_local_vni_add(base, 100, vtep, VRF_DEFAULT, mcast, 0) == 0 &&
+		      evpn_bd_lookup(base, 100) == vpn && evpn_bd_is_live(vpn) &&
+		      vpn->incarnation == number);
+}
+
 int main(int argc, char **argv)
 {
 	as_t asn = 65001;
@@ -281,6 +304,7 @@ int main(int argc, char **argv)
 		delete_cases(vpn);
 		svi_cases(vpn);
 		tag_cases(vpn, &vtep);
+		incarnation_cases(vpn, &vtep);
 	}
 
 	printf("end.\n");

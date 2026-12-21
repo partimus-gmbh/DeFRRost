@@ -21,6 +21,9 @@ CASES = [
     "bd100's Ethernet tag is 0",
     "a local MAC/IP route has the key of a prefix without a tag",
     "the local IMET route has the key of a prefix without a tag",
+    "bd100 has an incarnation",
+    "a bridge domain made after bd100 has a larger incarnation",
+    "bd100 keeps its incarnation while its VNI goes and comes back",
 ]
 
 for case in CASES:

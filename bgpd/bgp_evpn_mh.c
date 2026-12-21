@@ -2175,6 +2175,7 @@ static struct bgp_evpn_es *bgp_evpn_es_new(struct bgp *bgp, const esi_t *esi)
 	struct bgp_evpn_es *es;
 
 	es = XCALLOC(MTYPE_BGP_EVPN_ES, sizeof(struct bgp_evpn_es));
+	es->incarnation = bgp_evpn_incarnation_next();
 
 	/* set the ESI */
 	memcpy(&es->esi, esi, sizeof(esi_t));
@@ -3003,6 +3004,7 @@ static void bgp_evpn_es_show_entry_detail(struct vty *vty,
 
 		/* Add the "brief" info first */
 		bgp_evpn_es_show_entry(vty, es, json);
+		json_object_int_add(json, "incarnation", es->incarnation);
 		if (CHECK_FLAG(es->flags,
 			       (BGP_EVPNES_OPER_UP | BGP_EVPNES_ADV_EVI |
 				BGP_EVPNES_BYPASS))) {
