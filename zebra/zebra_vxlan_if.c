@@ -1427,16 +1427,22 @@ int zebra_vxlan_if_del(struct interface *ifp)
 
 	zif = ifp->info;
 	assert(zif);
+	vni_info = VNI_INFO_FROM_ZEBRA_IF(zif);
 
 	if (IS_ZEBRA_VXLAN_IF_VNI(zif)) {
-		vni_info = VNI_INFO_FROM_ZEBRA_IF(zif);
 		zebra_evpn_vl_vxl_deref(vni_info->vni.access_vlan,
 					vni_info->vni.vni, zif);
-		return zebra_vxlan_if_del_vni(ifp, &vni_info->vni);
+		zebra_vxlan_if_del_vni(ifp, &vni_info->vni);
+	} else {
+		zebra_vxlan_if_vni_table_destroy(zif);
 	}
 
-	zebra_vxlan_if_vni_table_destroy(zif);
-
+	/*
+	 * The device carries no VNI after it: its kind goes with its VNIs, so
+	 * no single VXLAN device is left without its table and no traditional
+	 * one still claims its VNI, whatever type it has next.
+	 */
+	memset(vni_info, 0, sizeof(*vni_info));
 	return 0;
 }
 
