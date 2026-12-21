@@ -171,6 +171,11 @@ def _read(st):
         return [json.loads(line) for line in f if line.endswith("\n")]
 
 
+def recorded(st):
+    """Every line the recorder has written so far, in order."""
+    return _read(st)
+
+
 def _wait(st, cond):
     def done():
         return cond(_read(st))

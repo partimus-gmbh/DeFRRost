@@ -17,13 +17,19 @@ namespace, and after each case:
   lower link and up. A port of a bridge deleted in the case may keep the
   deleted bridge as its master (bound, not live) where the kernel sent no
   detach before the bridge's delete.
-- where zebra's counts per operation and family grew exactly by the messages
-  the recorder saw that zebra's parser passes (the accepted observations are
-  established), the records and counters equal those messages replayed in
-  order on the records before the case: incarnation and attachment number the
-  same or new (new ones in the order they were given), master state and
-  liveness, start mark, facts, and the exact deltas of the class, change,
-  resolved and lost counters.
+- every message the recorder saw since a base (a show taken while zebra and the
+  recorder are at rest) that zebra's parser passes is replayed in order on the
+  base's records. Where zebra's counts per operation and family grew since the
+  base exactly by those messages, zebra has taken the same messages as the
+  replay (the accepted observations are established), and the records and
+  counters must equal the replay: incarnation and attachment number the same
+  or new (new ones in the order they were given), master state and liveness,
+  start mark, facts, and the exact deltas of the class, change, resolved and
+  lost counters. Messages that arrive late fall into both sides at once.
+- a case whose counts never match (zebra took a message the recorder's
+  filter does not model, or left one out) is logged, compared against the
+  kernel only, and the base is taken again before the next case. The number
+  of cases that establish their counts is logged and printed.
 """
 
 import json
@@ -39,7 +45,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from link_cases import CASES, run_case, start, stop
+from link_cases import CASES, recorded, run_case, start, stop
 
 pytestmark = [pytest.mark.mgmtd]
 
@@ -507,65 +513,116 @@ def test_start_dump_makes_every_record(tgen):
     assert ok, "after the start: %s" % json.dumps(res)
 
 
+NOT_SETTLED = "not settled"
+
+
+class Window:
+    """A base show and the recorder's position at it, taken while both rest."""
+
+    def __init__(self, router, st):
+        seen = {}
+
+        def at_rest():
+            before = len(recorded(st))
+            records = show(router)
+            after = len(recorded(st))
+            now = (after, family_counts(records["counters"]))
+            last = seen.get("last")
+            seen["last"] = now
+            seen["base"] = (records, after)
+            return before == after and last == now
+
+        ok, _ = topotest.run_and_expect(at_rest, True, count=30, wait=0.5)
+        assert ok, "zebra's counts or the recorder did not come to rest"
+        self.base, self.pos = seen["base"]
+        self.inc, self.att = highest(self.base, 0, 0)
+
+    def replay(self, st):
+        """Every accepted message since the base, replayed on its records."""
+        replay = Replay(self.base, self.inc, self.att)
+        for m in recorded(st)[self.pos :]:
+            if accepted(m):
+                replay.message(m)
+        return replay
+
+
+def settle(router, st, win):
+    """Poll until zebra's family counts equal the replay's, then compare.
+
+    Returns (established, diff, families): diff is the first difference seen
+    while the counts were equal, families the last counts while they were not.
+    """
+    seen = {}
+
+    def poll():
+        after = show(router)
+        replay = win.replay(st)
+        got = counter_delta(win.base["counters"], after["counters"])["families"]
+        if got != replay.delta["families"]:
+            seen["families"] = {"replay": replay.delta["families"], "show": got}
+            return NOT_SETTLED
+        diff = against_replay(replay, win.base, after, win.inc, win.att)
+        if diff is not None:
+            seen.setdefault("diff", diff)
+        return diff
+
+    ok, _ = topotest.run_and_expect(poll, None, count=30, wait=0.5)
+    established = ok or "diff" in seen
+    return established, seen.get("diff"), None if ok else seen.get("families")
+
+
 def test_records_follow_link_events(tgen, logdir):
     r1 = tgen.gears["r1"]
     results = []
-    inc_base, att_base = highest(show(r1), 0, 0)
     st = start(r1, logdir)
     try:
+        win = Window(r1, st)
         for name, cmds in CASES:
-            before = show(r1)
-            inc_base, att_base = highest(before, inc_base, att_base)
             rec = run_case(st, name, cmds)
-            msgs = [m for m in rec["every"] if accepted(m)]
-            replay = Replay(before, inc_base, att_base)
-            for m in msgs:
-                replay.message(m)
-
-            def observed():
-                after = show(r1)
-                got = counter_delta(before["counters"], after["counters"])["families"]
-                return None if got == replay.delta["families"] else got
-
-            established, got = topotest.run_and_expect(
-                observed, None, count=30, wait=0.5
+            established, diff, families = settle(r1, st, win)
+            result = {"case": name, "established": established, "replay": diff}
+            results.append(result)
+            assert (
+                diff is None
+            ), "%s: the show differs from the replayed messages: %s" % (
+                name,
+                json.dumps(diff),
             )
-            result = {"case": name, "established": established}
-            if established:
-                ok, diff = topotest.run_and_expect(
-                    lambda: against_replay(
-                        replay, before, show(r1), inc_base, att_base
-                    ),
-                    None,
-                    count=10,
-                    wait=0.5,
-                )
-                result["replay"] = diff
-                assert ok, "%s: the show differs from the replayed messages: %s" % (
+            if not established:
+                result["families"] = families
+                logger.info(
+                    "%s: accepted observations not established: %s",
                     name,
-                    json.dumps(diff),
+                    json.dumps(families),
                 )
-            else:
-                result["families"] = {"replay": replay.delta["families"], "show": got}
-                logger.info("%s: accepted observations not established: %s", name, got)
+            msgs = [m for m in rec["every"] if accepted(m)]
             exempt = exempt_ports(name, msgs)
-            ok, diff = topotest.run_and_expect(
+            ok, kdiff = topotest.run_and_expect(
                 lambda: against_kernel(name, show(r1), ip_links(r1), exempt),
                 None,
                 count=30,
                 wait=0.5,
             )
-            result["kernel"] = diff
-            results.append(result)
+            result["kernel"] = kdiff
             assert ok, "%s: the records differ from the kernel's list: %s" % (
                 name,
-                json.dumps(diff),
+                json.dumps(kdiff),
             )
-            inc_base, att_base = highest(show(r1), replay.inc, replay.att)
+            if not established:
+                win = Window(r1, st)
+                result["rebased"] = True
     finally:
         stop(st)
+        n = sum(1 for r in results if r["established"])
+        summary = "cases that establish their counts: %d of %d (not: %s)" % (
+            n,
+            len(results),
+            " ".join(r["case"] for r in results if not r["established"]) or "none",
+        )
         with open(os.path.join(logdir, "device_records.json"), "w") as f:
-            json.dump(results, f, indent=1)
+            json.dump({"summary": summary, "cases": results}, f, indent=1)
+        logger.info("%s", summary)
+        print(summary)
     logger.info("cases: %s", json.dumps(results))
 
 
