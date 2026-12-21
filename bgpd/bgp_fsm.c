@@ -797,7 +797,7 @@ static void bgp_llgr_stale_timer_expire(struct event *event)
 	bgp_graceful_restart_timer_off(peer->connection);
 }
 
-static void bgp_set_llgr_stale(struct peer *peer, afi_t afi, safi_t safi)
+void bgp_set_llgr_stale(struct peer *peer, afi_t afi, safi_t safi)
 {
 	struct bgp *bgp = peer->bgp;
 	struct bgp_path_info *pi, *next;
