@@ -111,5 +111,9 @@ for case in [
     "a redistribution metric, unset without a registration",
     "a redistribution metric, set with a registration",
     "the copy record, a redistribution metric",
+    "the base's router ID, configured",
+    "the base's router ID, unchanged",
+    "the base's router ID, from zebra",
+    "the copy record, the base's router ID",
 ]:
     TestBgpVpnLeak.okfail(case)

@@ -304,6 +304,9 @@ static const char *more[I_COUNT];
 static uint32_t inst_as[I_COUNT];
 static bool made[I_COUNT];
 static const char *def_leak;
+static const char *def_unicast;
+/* the base's router ID, NULL for none */
+static const char *def_rid;
 static bool retain;
 
 /* a, b and c joined by commas, the empty ones left out */
@@ -361,22 +364,24 @@ static void l3vpn_text(char *to, size_t size, int inst)
 static bool tree_commit(void)
 {
 	static char text[16384];
-	char inst[I_COUNT][3072], def_af[2560];
+	char inst[I_COUNT][3072], def_af[2560], rid[64] = "";
 	int i;
 
 	for (i = 0; i < I_COUNT; i++)
 		l3vpn_text(inst[i], sizeof(inst[i]), i);
-	families_text(def_af, sizeof(def_af), def_leak, NULL,
+	families_text(def_af, sizeof(def_af), def_leak, def_unicast,
 		      retain ? NULL : "\"retain-all-vpn-routes\":false");
+	if (def_rid)
+		snprintfrr(rid, sizeof(rid), "\"router-id\":\"%s\",", def_rid);
 	snprintfrr(text, sizeof(text),
-		   "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\","
-		   "\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\","
+		   "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"
+		   "\"autonomous-system\":65001,%s\"network-requires-rib-route\":false,"
 		   "\"neighbor\":["
 		   "{\"address\":\"192.0.2.2\",\"remote-as\":65001,\"address-family\":"
 		   "{\"ipv4-vpn\":{\"admin-state\":\"enable\",\"accept-own\":true}}},"
 		   "{\"address\":\"192.0.2.3\",\"remote-as\":65001,\"address-family\":"
 		   "{\"ipv4-vpn\":{\"admin-state\":\"enable\"}}}]%s}}%s%s%s%s%s]}",
-		   def_af, inst[I_RED], inst[I_BLUE], inst[I_GREEN], inst[I_ORANGE],
+		   rid, def_af, inst[I_RED], inst[I_BLUE], inst[I_GREEN], inst[I_ORANGE],
 		   inst[I_PURPLE]);
 	if (model_committed(text))
 		return true;
@@ -401,7 +406,8 @@ static void tree_clear(void)
 		inst_as[i] = 65001;
 		made[i] = i != I_PURPLE;
 	}
-	def_leak = "";
+	def_leak = def_unicast = "";
+	def_rid = "192.0.2.1";
 	retain = true;
 }
 
@@ -3112,6 +3118,129 @@ static void redistribute_metric_case(void)
 	red_end();
 }
 
+/*
+ * Every VPN copy carries the base's router ID as its originator ID: a new
+ * one, configured or told by zebra, reaches the copies of RED and of the
+ * base, each source passed once. The base exports 65001:5 under 65001:5
+ * with the label 105, its network 10.21.2.0/24; RED exports 10.21.1.0/24.
+ */
+#define DEF_LEAKS RD(5) "," EXPORT_RT(RT(5)) ",\"export-label\":105," EXPORT_ON
+
+/* The live path of the network prefix of the base. */
+static struct bgp_path_info *base_network(const char *prefix)
+{
+	struct bgp_path_info *pi, *found = NULL;
+	struct bgp_dest *dest;
+	struct prefix p;
+
+	assert(str2prefix(prefix, &p));
+	dest = bgp_node_lookup(def->rib[AFI_IP][SAFI_UNICAST], &p);
+	if (!dest)
+		return NULL;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (pi->sub_type == BGP_ROUTE_STATIC && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			found = pi;
+	bgp_dest_unlock_node(dest);
+	return found;
+}
+
+/* The copy of pi under rd_text, NULL for none or more than one. */
+static struct bgp_path_info *copy_under(const struct bgp_path_info *pi, const char *rd_text)
+{
+	const struct prefix *p = bgp_dest_get_prefix(pi->net);
+	struct bgp_path_info *child, *found = NULL;
+	struct bgp_dest *dest;
+	struct prefix_rd rd;
+	int n = 0;
+
+	assert(str2prefix_rd(rd_text, &rd));
+	dest = bgp_safi_node_lookup(def->rib[AFI_IP][SAFI_MPLS_VPN], SAFI_MPLS_VPN, p, &rd);
+	if (!dest)
+		return NULL;
+	for (child = bgp_dest_get_bgp_path_info(dest); child; child = child->next)
+		if (!CHECK_FLAG(child->flags, BGP_PATH_REMOVED) && child->extra &&
+		    child->extra->vrfleak && child->extra->vrfleak->parent == pi) {
+			found = child;
+			n++;
+		}
+	bgp_dest_unlock_node(dest);
+	return n == 1 ? found : NULL;
+}
+
+/* The copy of pi under rd_text has the originator ID id. */
+static bool originated_by(const struct bgp_path_info *pi, const char *rd_text, const char *id)
+{
+	struct bgp_path_info *copy = copy_under(pi, rd_text);
+	struct in_addr want;
+
+	assert(inet_pton(AF_INET, id, &want) == 1);
+	return copy && bgp_attr_exists(copy->attr, BGP_ATTR_ORIGINATOR_ID) &&
+	       copy->attr->originator_id.s_addr == want.s_addr;
+}
+
+static void zebra_router_id(const char *id)
+{
+	struct prefix p;
+
+	assert(str2prefix(id, &p));
+	bgp_router_id_zebra_bump(VRF_DEFAULT, &p);
+}
+
+static void router_id_case(void)
+{
+	struct bgp_path_info *red_pi, *def_pi;
+	struct in_addr same;
+
+	export_walks = true;
+	def_leak = DEF_LEAKS;
+	def_unicast = NETWORKS(NETWORK("10.21.2.0/24"));
+	red_pi = red_network_exported("10.21.1.0/24");
+	def_pi = base_network("10.21.2.0/24");
+	assert(red_pi && def_pi);
+
+	probe_call("the base's router ID 192.0.2.21 configured");
+	probe_due("before it", "RED's copy from 192.0.2.1",
+		  originated_by(red_pi, "65001:7", "192.0.2.1"), true);
+	probe_due("before it", "the base's copy from 192.0.2.1",
+		  originated_by(def_pi, "65001:5", "192.0.2.1"), true);
+	export_passes = 0;
+	def_rid = "192.0.2.21";
+	tree_setup();
+	probe_due("after it", "RED's copy from 192.0.2.21",
+		  originated_by(red_pi, "65001:7", "192.0.2.21"), true);
+	probe_due("after it", "the base's copy from 192.0.2.21",
+		  originated_by(def_pi, "65001:5", "192.0.2.21"), true);
+	probe_due("after it", "the passes of the export", export_passes, 2);
+	probe_end_case("the base's router ID", "configured");
+
+	probe_call("the base's router ID configured again, unchanged");
+	assert(inet_pton(AF_INET, "192.0.2.21", &same) == 1);
+	export_passes = 0;
+	bgp_router_id_static_set(def, same);
+	probe_due("after it", "the passes of the export", export_passes, 0);
+	probe_end_case("the base's router ID", "unchanged");
+
+	/* zebra's router ID taken once the configured one goes */
+	zebra_router_id("192.0.2.22/32");
+	def_rid = NULL;
+	tree_setup();
+	probe_call("the base's router ID 192.0.2.23 from zebra");
+	probe_due("before it", "the base's copy from 192.0.2.22",
+		  originated_by(def_pi, "65001:5", "192.0.2.22"), true);
+	export_passes = 0;
+	zebra_router_id("192.0.2.23/32");
+	probe_due("after it", "RED's copy from 192.0.2.23",
+		  originated_by(red_pi, "65001:7", "192.0.2.23"), true);
+	probe_due("after it", "the base's copy from 192.0.2.23",
+		  originated_by(def_pi, "65001:5", "192.0.2.23"), true);
+	probe_due("after it", "the passes of the export", export_passes, 2);
+	probe_end_case("the base's router ID", "from zebra");
+
+	export_walks = false;
+	red_end();
+	zebra_router_id("0.0.0.0/32");
+}
+
 int main(void)
 {
 	model_process_startup();
@@ -3199,6 +3328,8 @@ int main(void)
 	copy_audit("the long-lived stale mark");
 	redistribute_metric_case();
 	copy_audit("a redistribution metric");
+	router_id_case();
+	copy_audit("the base's router ID");
 
 	model_process_shutdown();
 	return probe_failed();
