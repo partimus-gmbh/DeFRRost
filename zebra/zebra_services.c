@@ -5123,7 +5123,8 @@ static void zsvc_vpls_load_anycast(struct zsvc_vpls *vpls, const struct lyd_node
 	set->vpls = vpls;
 	strlcpy(set->name, yang_dnode_get_string(anode, "name"), sizeof(set->name));
 	set->mac_configured = zsvc_anycast_mac(anode, false, &set->mac4);
-	zsvc_anycast_mac(anode, true, &set->mac6);
+	if (zsvc_anycast_mac(anode, true, &set->mac6))
+		set->mac_configured = true;
 	set->has4 = zsvc_anycast_has_af(anode, false);
 	set->has6 = zsvc_anycast_has_af(anode, true);
 	set->redundancy = zsvc_get_redundancy(anode);
@@ -5644,7 +5645,8 @@ static struct yang_data *zsvc_anycast_oper_mac_ipv6_get_elem(struct nb_cb_get_el
 {
 	const struct zsvc_anycast *set = args->list_entry;
 
-	if (!set->has6)
+	/* also of the address-less device an IPv4-only set advertises from */
+	if (!set->has6 && !set->vrrp_ipv4_over_ipv6)
 		return NULL;
 	return yang_data_new_mac(args->xpath, &set->mac6);
 }
