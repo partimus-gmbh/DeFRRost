@@ -1065,12 +1065,12 @@ static bool ends_in(const char *name, const char *suffix)
 /*
  * Every set row has a rank and an attribute, no match row has; the
  * names that say clear or add have that rank; the rows of one rule rank
- * alike; the order of one attribute is clear, replace, add.
+ * alike.
  */
 static void rank_cases(void)
 {
-	const struct routemap_clause *row, *del, *set, *add, *tag;
-	bool ok = true, order;
+	const struct routemap_clause *row;
+	bool ok = true;
 	size_t i, j;
 
 	for (i = 0; i < routemap_clauses_count; i++) {
@@ -1105,17 +1105,48 @@ static void rank_cases(void)
 			}
 	}
 	check("ranks: every set row has a rank and an attribute, clear and add by its name", ok);
+}
 
-	del = row_of("frr-bgp-route-map", "comm-list-delete");
-	set = row_of("frr-bgp-route-map", "set-community");
-	add = row_of("frr-bgp-route-map", "comm-list-add");
-	tag = row_of("frr-route-map", "set-tag");
-	order = del && set && add && tag && routemap_clause_set_cmp(del, set) < 0 &&
-		routemap_clause_set_cmp(set, add) < 0 && routemap_clause_set_cmp(add, del) > 0 &&
-		routemap_clause_set_cmp(set, set) == 0 && routemap_clause_set_cmp(tag, del) == 0 &&
-		routemap_clause_set_cmp(row_of("frr-route-map", "match-tag"), tag) == 0;
-	check("ranks: one attribute runs clear, replace, add; other attributes and matches have no order",
-	      order);
+/*
+ * The set rows have one total order: the rank, then the name of the
+ * identity, equal only to itself.
+ */
+static void rank_order_case(void)
+{
+	const struct routemap_clause *row, *other, *third;
+	bool ok = true;
+	size_t i, j, k;
+	int cmp;
+
+	for (i = 0; i < routemap_clauses_count; i++) {
+		row = &routemap_clauses[i];
+		if (row->kind != ROUTEMAP_CLAUSE_SET)
+			continue;
+		for (j = 0; j < routemap_clauses_count; j++) {
+			other = &routemap_clauses[j];
+			if (other->kind != ROUTEMAP_CLAUSE_SET)
+				continue;
+			cmp = routemap_clause_set_cmp(row, other);
+			if ((cmp == 0) != (i == j) ||
+			    (cmp < 0) != (routemap_clause_set_cmp(other, row) > 0) ||
+			    (row->rank != other->rank && (cmp < 0) != (row->rank < other->rank)) ||
+			    (row->rank == other->rank && strcmp(row->identity, other->identity) &&
+			     (cmp < 0) != (strcmp(row->identity, other->identity) < 0))) {
+				printf("   %s and %s: no order by rank and name\n", row->identity,
+				       other->identity);
+				ok = false;
+			}
+			for (k = 0; k < routemap_clauses_count; k++) {
+				third = &routemap_clauses[k];
+				if (third->kind == ROUTEMAP_CLAUSE_SET && cmp < 0 &&
+				    routemap_clause_set_cmp(other, third) < 0 &&
+				    routemap_clause_set_cmp(row, third) >= 0)
+					ok = false;
+			}
+		}
+	}
+	check("ranks: the set rows have one total order, the rank, then the name of the identity",
+	      ok);
 }
 
 /* The rows that share a rule, exactly two pairs. */
@@ -1383,6 +1414,7 @@ int main(int argc, char **argv)
 		operand_cases(ctx);
 		table_cases();
 		rank_cases();
+		rank_order_case();
 		shared_rule_cases();
 		context_cases();
 		reader_process_cases();

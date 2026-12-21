@@ -602,6 +602,14 @@ tests_lib_test_routemap_deps_SOURCES = tests/lib/test_routemap_deps.c
 EXTRA_DIST += tests/lib/test_routemap_deps.py
 
 
+check_PROGRAMS += tests/lib/test_routemap_set_order
+tests_lib_test_routemap_set_order_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_routemap_set_order_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_routemap_set_order_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_routemap_set_order_SOURCES = tests/lib/test_routemap_set_order.c
+EXTRA_DIST += tests/lib/test_routemap_set_order.py
+
+
 # the log destinations as a function of the settings and the start options
 check_PROGRAMS += tests/lib/test_log_plan
 tests_lib_test_log_plan_CFLAGS = $(TESTS_CFLAGS)
