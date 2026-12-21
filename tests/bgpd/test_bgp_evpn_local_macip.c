@@ -24,10 +24,11 @@
  *   withdrawal leaves it, and the next add makes a path of its own. A global path another incarnation withdrew and that
  *   waits for its processing stays withdrawn beside the new one. A static
  *   path with a zeroed EVPN extra is a network;
- * - an Ethernet segment attached to bd100 whose originator changes, then
- *   is deleted: its EAD per ES route and bd100's EAD per EVI route of it
- *   are withdrawn from the global table, and the segment made again holds
- *   the only valid EAD per ES path there.
+ * - an Ethernet segment attached to bd100 whose originator changes: its
+ *   table and bd100's hold no path of it under the old originator, its
+ *   EAD per ES route and bd100's EAD per EVI route of it carry the new one.
+ *   Then deleted: both are withdrawn from the global table, and the
+ *   segment made again holds the only valid EAD per ES path there.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -414,6 +415,32 @@ static struct bgp_dest *ead_es_dest(struct bgp_evpn_es *es)
 					   &es->es_base_frag->prd, NULL);
 }
 
+/* The valid local paths of table under p (no RD). */
+static int valid_at(struct bgp_table *table, const struct prefix_evpn *p)
+{
+	struct bgp_dest *dest = bgp_node_lookup(table, (const struct prefix *)p);
+	struct bgp_path_info *pi;
+	int n = 0;
+
+	if (!dest)
+		return 0;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (pi->peer == base->peer_self && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			n++;
+	bgp_dest_unlock_node(dest);
+	return n;
+}
+
+/* The one valid path of kind at dest goes to the VTEP vtep. */
+static bool published_to(struct bgp_dest *dest, enum bgp_evpn_publisher_kind kind,
+			 const struct ipaddr *vtep)
+{
+	struct bgp_path_info *pi;
+
+	return valid_published(dest, kind, &pi) == 1 &&
+	       IPV4_ADDR_SAME(&pi->attr->mp_nexthop_global_in, &vtep->ipaddr_v4);
+}
+
 /* The global destination of vpn's EAD per EVI route of es, locked. */
 static struct bgp_dest *ead_evi_dest(struct evpn_bd *vpn, struct bgp_evpn_es *es)
 {
@@ -441,6 +468,7 @@ static void unlock(struct bgp_dest *dest)
 static void es_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
 {
 	struct bgp_dest *es_dest, *evi_dest, *again_dest;
+	struct prefix_evpn old_es, old_evi;
 	struct bgp_path_info *pi;
 	struct bgp_evpn_es *es;
 	struct ipaddr b;
@@ -458,7 +486,20 @@ static void es_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
 	      valid_published(es_dest, BGP_EVPN_PUBLISHER_ES, NULL) == 1 &&
 		      valid_published(evi_dest, BGP_EVPN_PUBLISHER_BD, NULL) == 1);
 
+	/* the keys of its own tables under the first originator */
+	build_evpn_type1_prefix(&old_es, BGP_EVPN_AD_ES_ETH_TAG, &esi, *vtep);
+	old_es.prefix.ead_addr.frag_id = es && es->es_base_frag ? es->es_base_frag->rd_id : 0;
+	build_evpn_type1_prefix(&old_evi, BGP_EVPN_AD_EVI_ETH_TAG, &esi, *vtep);
+
 	bgp_evpn_local_es_add(base, &esi, b, true, 32767, false);
+	check("after an originator change the segment's tables hold no path under the old one",
+	      es && valid_at(es->route_table, &old_es) == 0 &&
+		      valid_at(vpn->ip_table, &old_evi) == 0);
+	check("its EAD per ES route goes to the new originator",
+	      published_to(es_dest, BGP_EVPN_PUBLISHER_ES, &b));
+	check("and bd100's EAD per EVI route of it too",
+	      published_to(evi_dest, BGP_EVPN_PUBLISHER_BD, &b));
+
 	bgp_evpn_local_es_del(base, &esi);
 	check("a deleted segment leaves no valid EAD per ES publication",
 	      es_dest && valid_published(es_dest, BGP_EVPN_PUBLISHER_ES, NULL) == 0);
