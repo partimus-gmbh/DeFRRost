@@ -30,6 +30,10 @@ CASES = [
     "a withdrawn path of another incarnation stays withdrawn beside a new one",
     "a static path with a zeroed EVPN extra is a network",
     "a static path bd100 published is no network",
+    "an Ethernet segment publishes its EAD per ES and EAD per EVI routes",
+    "a deleted segment leaves no valid EAD per ES publication",
+    "nor a valid EAD per EVI publication of bd100 for it",
+    "the segment made again holds the only valid EAD per ES path",
 ]
 
 for case in CASES:

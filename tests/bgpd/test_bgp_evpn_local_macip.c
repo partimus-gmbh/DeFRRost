@@ -23,7 +23,11 @@
  *   bd100's number, is not bd100's: its lookup finds none, bd100's
  *   withdrawal leaves it, and the next add makes a path of its own. A global path another incarnation withdrew and that
  *   waits for its processing stays withdrawn beside the new one. A static
- *   path with a zeroed EVPN extra is a network.
+ *   path with a zeroed EVPN extra is a network;
+ * - an Ethernet segment attached to bd100 whose originator changes, then
+ *   is deleted: its EAD per ES route and bd100's EAD per EVI route of it
+ *   are withdrawn from the global table, and the segment made again holds
+ *   the only valid EAD per ES path there.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -47,6 +51,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_network.h"
@@ -374,6 +379,110 @@ static void publisher_cases(struct evpn_bd *vpn)
 	check("a static path bd100 published is no network", !bgp_path_is_network(base, &network));
 }
 
+/* The valid local paths at dest of publishers of kind, and the first. */
+static int valid_published(struct bgp_dest *dest, enum bgp_evpn_publisher_kind kind,
+			   struct bgp_path_info **first)
+{
+	struct bgp_path_info *pi;
+	int n = 0;
+
+	if (first)
+		*first = NULL;
+	if (!dest)
+		return 0;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+		if (pi->peer != base->peer_self || CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) ||
+		    !pi->extra || !pi->extra->evpn || pi->extra->evpn->publisher.kind != kind)
+			continue;
+		if (first && !n)
+			*first = pi;
+		n++;
+	}
+	return n;
+}
+
+/* The global destination of es's EAD per ES route of its base fragment, locked. */
+static struct bgp_dest *ead_es_dest(struct bgp_evpn_es *es)
+{
+	struct prefix_evpn p;
+
+	if (!es || !es->es_base_frag)
+		return NULL;
+	build_evpn_type1_prefix(&p, BGP_EVPN_AD_ES_ETH_TAG, &es->esi, es->originator_ip);
+	p.prefix.ead_addr.frag_id = es->es_base_frag->rd_id;
+	return bgp_evpn_global_node_lookup(base->rib[AFI_L2VPN][SAFI_EVPN], SAFI_EVPN, &p,
+					   &es->es_base_frag->prd, NULL);
+}
+
+/* The global destination of vpn's EAD per EVI route of es, locked. */
+static struct bgp_dest *ead_evi_dest(struct evpn_bd *vpn, struct bgp_evpn_es *es)
+{
+	struct prefix_evpn p;
+
+	if (!es)
+		return NULL;
+	build_evpn_type1_prefix(&p, BGP_EVPN_AD_EVI_ETH_TAG, &es->esi, es->originator_ip);
+	return bgp_evpn_global_node_lookup(base->rib[AFI_L2VPN][SAFI_EVPN], SAFI_EVPN, &p,
+					   &vpn->evi->prd, NULL);
+}
+
+static void unlock(struct bgp_dest *dest)
+{
+	if (dest)
+		bgp_dest_unlock_node(dest);
+}
+
+/*
+ * An Ethernet segment attached to bd100 publishes under originator A, its
+ * originator changes to B while it stays up, and it is deleted: none of its
+ * publications stays valid in the global table. Made again, it holds the
+ * only valid EAD per ES path of its key.
+ */
+static void es_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
+{
+	struct bgp_dest *es_dest, *evi_dest, *again_dest;
+	struct bgp_path_info *pi;
+	struct bgp_evpn_es *es;
+	struct ipaddr b;
+	esi_t esi;
+	int n;
+
+	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &esi);
+	str2ipaddr("10.0.0.2", &b);
+	bgp_evpn_local_es_add(base, &esi, *vtep, true, 32767, false);
+	bgp_evpn_local_es_evi_add(base, &esi, vpn->vni);
+	es = bgp_evpn_es_find(&esi);
+	es_dest = ead_es_dest(es);
+	evi_dest = ead_evi_dest(vpn, es);
+	check("an Ethernet segment publishes its EAD per ES and EAD per EVI routes",
+	      valid_published(es_dest, BGP_EVPN_PUBLISHER_ES, NULL) == 1 &&
+		      valid_published(evi_dest, BGP_EVPN_PUBLISHER_BD, NULL) == 1);
+
+	bgp_evpn_local_es_add(base, &esi, b, true, 32767, false);
+	bgp_evpn_local_es_del(base, &esi);
+	check("a deleted segment leaves no valid EAD per ES publication",
+	      es_dest && valid_published(es_dest, BGP_EVPN_PUBLISHER_ES, NULL) == 0);
+	check("nor a valid EAD per EVI publication of bd100 for it",
+	      evi_dest && valid_published(evi_dest, BGP_EVPN_PUBLISHER_BD, NULL) == 0);
+
+	bgp_evpn_local_es_add(base, &esi, b, true, 32767, false);
+	bgp_evpn_local_es_evi_add(base, &esi, vpn->vni);
+	es = bgp_evpn_es_find(&esi);
+	again_dest = ead_es_dest(es);
+	n = valid_published(again_dest, BGP_EVPN_PUBLISHER_ES, &pi);
+	if (es_dest != again_dest)
+		n += valid_published(es_dest, BGP_EVPN_PUBLISHER_ES, NULL);
+	check("the segment made again holds the only valid EAD per ES path",
+	      n == 1 && pi &&
+		      bgp_evpn_publisher_same(pi->extra->evpn->publisher,
+					      bgp_evpn_publisher_es(es)));
+
+	bgp_evpn_local_es_del(base, &esi);
+	unlock(again_dest);
+	unlock(evi_dest);
+	unlock(es_dest);
+}
+
 int main(int argc, char **argv)
 {
 	as_t asn = 65001;
@@ -418,6 +527,7 @@ int main(int argc, char **argv)
 		tag_cases(vpn, &vtep);
 		incarnation_cases(vpn, &vtep);
 		publisher_cases(vpn);
+		es_cases(vpn, &vtep);
 	}
 
 	printf("end.\n");
