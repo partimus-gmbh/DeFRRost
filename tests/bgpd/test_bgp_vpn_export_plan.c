@@ -12,7 +12,8 @@
  * source has no copy, one not removed, one removed, two removed, two not
  * removed, or one not removed and one removed. The outcomes: OUT, WAIT for
  * a next hop or a label, EXPORT at A or B of MPLS, SRV6, NULL_LABEL, or
- * MPLS and SRV6. The ops are applied to a model of the copies and checked:
+ * MPLS and SRV6, and EXPORT of no transport (a source being removed or
+ * kept as history whose label is usable). The ops are applied to a model of the copies and checked:
  * each wanted key ends with exactly one copy not removed, no other key
  * with one, each wanted key chose the best copy its preference allows (so
  * an ADD, a RESTORE or a RETAG only where nothing better was there), the
@@ -22,7 +23,9 @@
  * Sequences: from no copy, every sequence of six events (the RD A or B,
  * one of the four transport shapes, a pass with the verdict EXPORT or
  * WITHDRAW, the source removed or back, its label pending or granted, the
- * reap of the removed copies), each followed by a pass. After each pass
+ * reap of the removed copies), each followed by a pass. A removed source
+ * waits for a pending label as any source does and else exports no
+ * transport. After each pass
  * the copies not removed are those a plan builds from nothing, and an
  * export of one transport that follows an export of one transport at the
  * same RD, MPLS to NULL_LABEL, NULL_LABEL to MPLS or NULL_LABEL to SRV6,
@@ -291,13 +294,16 @@ static void outcome_of(int i, struct bgp_vpn_export_outcome *o)
 	else if (i <= 2) {
 		o->verdict = BGP_VPN_EXPORT_WAIT;
 		o->wait = i == 1 ? WAIT_NH : WAIT_LBL;
-	} else {
+	} else if (i < 3 + RDS * SHAPES) {
 		o->verdict = BGP_VPN_EXPORT_EXPORT;
 		o->rd = &rds[(i - 3) / SHAPES];
 		o->keys = shapes[(i - 3) % SHAPES];
+	} else {
+		o->verdict = BGP_VPN_EXPORT_EXPORT;
+		o->rd = &rds[0];
 	}
 }
-#define OUTCOMES (3 + RDS * SHAPES)
+#define OUTCOMES (3 + RDS * SHAPES + 1)
 
 static void all_inputs(void)
 {
@@ -405,7 +411,7 @@ static void step(struct seq *s, int ev)
 			s->shape = ev - E_SHAPE0;
 	}
 
-	if (withdraw || s->removed)
+	if (withdraw)
 		o.verdict = BGP_VPN_EXPORT_OUT;
 	else if (s->pending) {
 		o.verdict = BGP_VPN_EXPORT_WAIT;
@@ -413,7 +419,7 @@ static void step(struct seq *s, int ev)
 	} else {
 		o.verdict = BGP_VPN_EXPORT_EXPORT;
 		o.rd = &rds[s->rd];
-		o.keys = shapes[s->shape];
+		o.keys = s->removed ? 0 : shapes[s->shape];
 	}
 	key = o.verdict == BGP_VPN_EXPORT_EXPORT ? single_key(o.keys) : 0;
 	for (unsigned int i = 0; i < s->m.n; i++)

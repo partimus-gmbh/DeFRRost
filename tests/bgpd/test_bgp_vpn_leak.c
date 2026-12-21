@@ -199,6 +199,17 @@ void __wrap_vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn)
 	probe_note_call_args("vpn_leak_to_vrf_withdraw", NULL, (uintptr_t)path_vpn, 0, 0, 0, 0);
 }
 
+/* The callback of the last request for RED's IPv4 export label, NULL for none. */
+static int (*red_label_request)(mpls_label_t label, void *labelid, bool allocated);
+
+void __wrap_bgp_lp_get(int type, void *labelid,
+		       int (*cbfunc)(mpls_label_t label, void *labelid, bool allocated))
+{
+	if (red && labelid == &red->vpn_policy[AFI_IP])
+		red_label_request = cbfunc;
+	__real_bgp_lp_get(type, labelid, cbfunc);
+}
+
 /*
  * The tree. Per vrf entry: the members of the vpn-leaking container of its
  * IPv4 unicast ("" none), its networks and aggregates (the other members
@@ -1680,6 +1691,52 @@ static void export_transport_kept_case(void)
 }
 
 /*
+ * A source kept as history asks for the automatic label as the export of
+ * any source does: the grant of that label exports it once it is usable
+ * again. RED's network is kept as history before RED exports, so no other
+ * source asked for the label.
+ */
+static void export_history_label_case(void)
+{
+	struct bgp_path_info *pi;
+
+	unicast[I_RED] = NETWORKS(NETWORK("10.16.8.0/24"));
+	tree_setup();
+	red->vrf_id = FAKE_VRF_ID;
+	run_queues();
+	pi = red_path("10.16.8.0/24", BGP_ROUTE_STATIC);
+	assert(pi);
+	bgp_path_info_set_flag(pi->net, pi, BGP_PATH_HISTORY);
+
+	probe_call("RED exports with an automatic label, its only network kept as history");
+	red_label_request = NULL;
+	leak[I_RED] = RD(7) "," EXPORT_RT(RT(9)) "," LABEL_AUTO "," EXPORT_ON;
+	export_walks = true;
+	tree_setup();
+	export_walks = false;
+	run_queues();
+	probe_due("after it", "the automatic label asked for", !!red_label_request, true);
+	probe_due("after it", "the prefix waiting for a label", waiting_for_label("10.16.8.0/24"),
+		  true);
+	probe_due("after it", "the network's copy", copies_of(pi, "65001:7", false), 0);
+	probe_end_case("a source and its copies", "kept as history, the automatic label asked for");
+
+	probe_call("the network usable again without an export, then the label given");
+	bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_HISTORY);
+	export_walks = true;
+	if (red_label_request)
+		red_label_request(200, &red->vpn_policy[AFI_IP], true);
+	export_walks = false;
+	run_queues();
+	probe_due("after it", "the network's copy", copies_of(pi, "65001:7", false), 1);
+	probe_due("after it", "the prefix waiting for a label", waiting_for_label("10.16.8.0/24"),
+		  false);
+	probe_end_case("a source and its copies",
+		       "back from history, exported at the label's grant");
+	red_end();
+}
+
+/*
  * The oracle: the VPN export copies of RED's sources after any sequence of
  * events are what a rebuild from RED's state gives (the exporter-wide
  * withdrawal and export of bgpd, the processing run until idle): for each
@@ -2404,6 +2461,7 @@ int main(void)
 	export_rd_changed_case();
 	export_wait_no_default_case();
 	export_transport_kept_case();
+	export_history_label_case();
 	copy_audit("a source and its copies");
 	oracle_sequences();
 	refused_import_case();

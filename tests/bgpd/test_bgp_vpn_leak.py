@@ -68,6 +68,8 @@ for case in [
     "a source and its copies, waiting, withdrawn without a default instance",
     "a source and its copies, a label value to no label, the same path",
     "a source and its copies, no label to an SRv6 SID, the same path",
+    "a source and its copies, kept as history, the automatic label asked for",
+    "a source and its copies, back from history, exported at the label's grant",
     "the copy record, a source and its copies",
     "the oracle, 200 seeded sequences",
     "an import refused, an AS loop after a change of transport",
