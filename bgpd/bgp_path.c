@@ -197,6 +197,16 @@ static void bgp_pcount_adjust(struct bgp_dest *dest, struct bgp_path_info *pi)
  * between its make and its add takes its flags here as well: its prefix
  * count goes with it into the table, the aggregates and the selection see
  * it from its add on.
+ *
+ * The VPN export of a source of VRF or default unicast reads REMOVED,
+ * HISTORY and DAMPED, and nothing here passes the source to it: a new
+ * caller that changes one of them on such a source passes it in its own
+ * event, after its last write. The callers that do: bgp_reuse_timer(),
+ * bgp_damp_info_clear() and bgp_clear_damp_route() through
+ * bgp_damp_path_released(); bgp_damp_withdraw() and bgp_damp_update()
+ * through bgp_update() and bgp_withdraw(); bgp_path_info_mark_for_delete()
+ * through the selection that reaps the path and withdraws its copies. The
+ * pass reads no other flag.
  */
 static void bgp_path_flags_write(struct bgp_dest *dest, struct bgp_path_info *pi, uint32_t set,
 				 uint32_t unset)
@@ -388,6 +398,16 @@ static void bgp_path_route_changed(struct bgp_dest *dest, struct bgp_path_info *
 	bgp_path_dest_mark(dest, pi);
 }
 
+/*
+ * The VPN export of a source of VRF or default unicast reads its attribute,
+ * and nothing here passes the source to it: a new caller that writes such a
+ * source passes it in its own event, after its last write. The callers that
+ * do: bgp_update(), bgp_static_update(), bgp_redistribute_add() and
+ * install_evpn_route_entry_in_vrf(). bgp_set_llgr_stale() and
+ * bgp_redistribute_metric_set_core() write such a source without the pass.
+ * The other callers write tables that are no source: EVPN, VPN, link-state
+ * and the imports of a VRF.
+ */
 void bgp_path_attr_set(struct bgp_dest *dest, struct bgp_path_info *pi, struct attr *attr,
 		       unsigned int how)
 {
