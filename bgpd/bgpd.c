@@ -453,6 +453,8 @@ static int bgp_router_id_set(struct bgp *bgp, const struct in_addr *id,
 		bgp_evpn_handle_router_id_update(bgp, false);
 
 	vpn_handle_router_id_update(bgp, false, is_config);
+	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
+		vpn_leak_to_vpn_router_id_follow(bgp, is_config);
 
 	if (bgp->ls_info && bgp->ls_info->enable_distribution)
 		bgp_ls_export_bgp_topology(bgp);

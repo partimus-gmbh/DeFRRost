@@ -603,6 +603,13 @@ extern void vpn_policy_routemap_event(const char *rmap_name);
 extern vrf_id_t get_first_vrf_for_redirect_with_rt(struct ecommunity *eckey);
 
 extern void vpn_leak_postchange_all(void);
+/*
+ * Every VPN copy carries the router ID of bgp_default, the default
+ * instance, as its originator ID: after a change of it every exporting
+ * family is passed, those of bgp_default that vpn_handle_router_id_update()
+ * passed with is_config already left out.
+ */
+extern void vpn_leak_to_vpn_router_id_follow(struct bgp *bgp_default, bool is_config);
 extern void vpn_handle_router_id_update(struct bgp *bgp, bool withdraw,
 					bool is_config);
 extern void bgp_vpn_leak_unimport(struct bgp *from_bgp);
