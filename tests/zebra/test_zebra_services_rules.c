@@ -666,6 +666,326 @@ static void irb_refused(const char *name, const char *const sets[3], const char 
 	refused(name, json, want);
 }
 
+/*
+ * The virtual MACs of a set, vrrp/ipv4/mac, vrrp/ipv6/mac and mac, in every
+ * combination of the leaves unset and at each kind of value.
+ */
+
+#define MAC_M	    "02:00:00:00:00:0a"
+#define MAC_N	    "02:00:00:00:00:0b"
+#define MAC_AUTO4   "00:00:5e:00:01:02"
+#define MAC_AUTO6   "00:00:5e:00:02:02"
+#define MAC_UNIQUE  "02:00:00:00:00:0c"
+#define VRRP_MODE   "\"redundancy-mode\":\"vrrp\","
+#define ADDR4	    "\"ipv4\":[\"10.0.0.1\"]"
+#define ADDR6	    "\"ipv6\":{\"link-local\":\"fe80::1\",\"address\":[\"2001:db8::1\"]}"
+#define OVER6	    "\"advertisement-family\":\"ipv6\""
+#define VRRP(more)  "\"vrrp\":{\"group-id\":2" more "},"
+#define MAC4(more)  ",\"ipv4\":{\"mac\":\"" more "\"}"
+#define MAC4O(more) ",\"ipv4\":{" OVER6 ",\"mac\":\"" more "\"}"
+#define MAC6(more)  ",\"ipv6\":{\"mac\":\"" more "\"}"
+#define MSET(body)  "{\"name\":\"gw\"," body "}"
+/* a second vrrp set, gx, with mac as its IPv4 MAC */
+#define ADDR4_GX	 "\"ipv4\":[\"10.0.0.3\"]"
+#define VRRP_GX(more)	 "\"vrrp\":{\"group-id\":3" more "},"
+#define GX(mac)		 "{\"name\":\"gx\"," VRRP_MODE VRRP_GX(MAC4(mac)) ADDR4_GX "}"
+#define PRIMARY_IP(more) "\"advertise-primary-ip\":{\"advertise\":\"enable\"," more "}"
+/* the unique set with its own MAC, both families, and the anycast sets */
+#define IRB_UMAC(umac, sets)                                                                      \
+	TREE(VRF_DFLT_ENTRY "," TENANT_BARE("t1"), DOM_ONLY                                       \
+	     ",\"vpls\":[{\"name\":\"bd100\",\"vrf\":\"t1\",\"irb\":{"                            \
+	     "\"dataplane\":{\"linux\":{\"unique-on-interface\":\"svi\"}},"                       \
+	     "\"unique\":{\"mac\":\"" umac "\",\"ipv4\":{\"address\":[\"10.0.0.2/24\"]},"         \
+	     "\"ipv6\":{\"address\":[\"2001:db8::2/64\"]}},"                                      \
+	     "\"anycast\":[" sets "]}}]")
+
+#define SAY_BOTH_FORMS                                                                            \
+	"mac is the MAC of every address family of the set: leave vrrp/ipv4/mac and vrrp/ipv6/mac at auto."
+#define SAY_IPV6_VALUE "ipv4 mac ipv6 needs ipv4 advertisement-family ipv6."
+#define SAY_NO_IPV4    "ipv4 mac needs IPv4 addresses."
+#define SAY_NO_IPV6    "ipv6 mac needs IPv6 addresses or ipv4 advertisement-family ipv6."
+#define SAY_OVER6_IPV4 "ipv4 advertisement-family ipv6 needs IPv4 addresses"
+#define SAY_ONE_DEVICE                                                                            \
+	"has one MAC for both address families: with ipv4 advertisement-family ipv4 each family elects its own master"
+
+/* the values of the enumeration, NULL for the leaf unset */
+static const char *const mac_values[] = { NULL, "auto", MAC_M };
+static const char *const mac4_values[] = { NULL, "auto", "ipv6", MAC_M, MAC_N };
+static const char *const mac6_values[] = { NULL, "auto", MAC_M, MAC_N };
+static const char *const af_values[] = { NULL, "ipv4", "ipv6" };
+
+struct mac_case {
+	bool vrrp, external;
+	bool has4, has6;
+	const char *af, *mac, *mac4, *mac6;
+};
+
+static const char *custom(const char *value)
+{
+	return value && strcmp(value, "auto") ? value : NULL;
+}
+
+static void mac_leaf(char *buf, size_t size, const char *name, const char *value)
+{
+	size_t len = strlen(buf);
+
+	if (value)
+		snprintfrr(buf + len, size - len, ",\"%s\":\"%s\"", name, value);
+}
+
+static void mac_case_json(const struct mac_case *c, char *json, size_t size)
+{
+	char set[512], in4[128] = "", in6[128] = "";
+	size_t len;
+
+	mac_leaf(in4, sizeof(in4), "advertisement-family", c->af);
+	mac_leaf(in4, sizeof(in4), "mac", c->mac4);
+	mac_leaf(in6, sizeof(in6), "mac", c->mac6);
+	snprintfrr(set, sizeof(set), "{\"name\":\"gw\"");
+	mac_leaf(set, sizeof(set), "mac", c->mac);
+	mac_leaf(set, sizeof(set), "redundancy-mode",
+		 c->vrrp       ? "vrrp"
+		 : c->external ? "external-vrrp"
+			       : "all-active");
+	len = strlen(set);
+	if (c->vrrp)
+		snprintfrr(set + len, sizeof(set) - len, ",\"vrrp\":{\"group-id\":2%s%s%s%s%s%s}",
+			   *in4 ? ",\"ipv4\":{" : "", *in4 ? in4 + 1 : "", *in4 ? "}" : "",
+			   *in6 ? ",\"ipv6\":{" : "", *in6 ? in6 + 1 : "", *in6 ? "}" : "");
+	else
+		snprintfrr(set + len, sizeof(set) - len, ",\"auto-mac-id\":2");
+	len = strlen(set);
+	snprintfrr(set + len, sizeof(set) - len, "%s%s}", c->has4 ? "," ADDR4 : "",
+		   c->has6 ? "," ADDR6 : "");
+	snprintfrr(json, size, IRB46("%s"), set);
+}
+
+/* What the table of the settings says of c: a refusal's text in say, or the MACs. */
+static unsigned int mac_case_want(const struct mac_case *c, const char *say[6], const char **mac4,
+				  const char **mac6, bool *configured)
+{
+	bool over6 = c->af && !strcmp(c->af, "ipv6"), follows = c->mac4 && !strcmp(c->mac4, "ipv6");
+	const char *m = custom(c->mac), *m4 = custom(c->mac4), *m6 = custom(c->mac6);
+	unsigned int n = 0;
+
+	*mac6 = m6 ? m6 : m ? m : MAC_AUTO6;
+	*mac4 = follows ? *mac6 : m4 ? m4 : m ? m : MAC_AUTO4;
+	*configured = m || m4 || m6;
+	if (m && (m4 || m6))
+		say[n++] = SAY_BOTH_FORMS;
+	if (follows && !over6)
+		say[n++] = SAY_IPV6_VALUE;
+	if (m4 && !c->has4)
+		say[n++] = SAY_NO_IPV4;
+	if (m6 && !c->has6 && !over6)
+		say[n++] = SAY_NO_IPV6;
+	if (over6 && !c->has4)
+		say[n++] = SAY_OVER6_IPV4;
+	if (c->vrrp && c->has4 && c->has6 && !over6 && !strcmp(*mac4, *mac6))
+		say[n++] = SAY_ONE_DEVICE;
+	return n;
+}
+
+static bool mac_case_ok(const struct mac_case *c)
+{
+	const char *say[6], *want4, *want6;
+	char json[2048], errmsg[4096], got4[ETHER_ADDR_STRLEN], got6[ETHER_ADDR_STRLEN];
+	const struct lyd_node *set;
+	struct ethaddr mac4, mac6;
+	struct lyd_node *tree;
+	bool configured, got, ok;
+	unsigned int n;
+	int ret;
+
+	mac_case_json(c, json, sizeof(json));
+	n = mac_case_want(c, say, &want4, &want6, &configured);
+	ret = rules_on(json, errmsg, sizeof(errmsg));
+	if (n) {
+		for (unsigned int i = 0; ret != NB_OK && i < n; i++)
+			if (strstr(errmsg, say[i]))
+				return true;
+		printf("%d '%s' where '%s' was due: %s\n", ret, errmsg, say[0], json);
+		return false;
+	}
+	if (ret != NB_OK) {
+		printf("refused: %s\n", errmsg);
+		return false;
+	}
+	tree = parsed(json);
+	set = yang_dnode_get(tree, X_SVC "/vpls[name='bd100']/irb/anycast[name='gw']");
+	got = zsvc_anycast_mac(set, false, &mac4);
+	got = zsvc_anycast_mac(set, true, &mac6) || got;
+	lyd_free_all(tree);
+	prefix_mac2str(&mac4, got4, sizeof(got4));
+	prefix_mac2str(&mac6, got6, sizeof(got6));
+	ok = (!c->has4 || !strcmp(got4, want4)) && !strcmp(got6, want6) && got == configured;
+	if (!ok)
+		printf("%s %s %d where %s %s %d were due: %s\n", got4, got6, got, want4, want6,
+		       configured, json);
+	return ok;
+}
+
+static void mac_table(void)
+{
+	unsigned int runs = 0, bad = 0;
+	struct mac_case c = { .vrrp = true };
+
+	for (int fam = 1; fam < 4; fam++) {
+		c.has4 = fam & 1;
+		c.has6 = fam & 2;
+		for (size_t a = 0; a < array_size(af_values); a++)
+			for (size_t i = 0; i < array_size(mac_values); i++)
+				for (size_t j = 0; j < array_size(mac4_values); j++)
+					for (size_t k = 0; k < array_size(mac6_values); k++) {
+						c.af = af_values[a];
+						c.mac = mac_values[i];
+						c.mac4 = mac4_values[j];
+						c.mac6 = mac6_values[k];
+						runs++;
+						bad += !mac_case_ok(&c);
+					}
+	}
+	printf("%u combinations, %u failed\n", runs, bad);
+	check("vmac: every combination of the leaves of a vrrp set", !bad);
+
+	runs = bad = 0;
+	for (int fam = 1; fam < 4; fam++)
+		for (int external = 0; external < 2; external++)
+			for (size_t i = 0; i < array_size(mac_values); i++) {
+				struct mac_case o = {
+					.external = external,
+					.has4 = fam & 1,
+					.has6 = fam & 2,
+					.mac = mac_values[i],
+				};
+
+				runs++;
+				bad += !mac_case_ok(&o);
+			}
+	printf("%u combinations, %u failed\n", runs, bad);
+	check("vmac: mac of an all-active and of an external-vrrp set", !bad);
+}
+
+/* The tree of json is refused with a text that holds want, whichever rule finds it. */
+static void refused_text(const char *name, const char *json, const char *want)
+{
+	char errmsg[4096];
+	int ret = rules_on(json, errmsg, sizeof(errmsg));
+	bool ok = ret != NB_OK && strstr(errmsg, want);
+
+	if (!ok)
+		printf("got %d '%s' where '%s' was due\n", ret, errmsg, want);
+	check(name, ok);
+}
+
+/* tree with mac in the place of its @ */
+static void with_mac(char *json, size_t size, const char *tree, const char *mac)
+{
+	const char *at = strchr(tree, '@');
+
+	snprintfrr(json, size, "%.*s%s%s", (int)(at - tree), tree, mac, at + 1);
+}
+
+static void mac_cases(void)
+{
+	/* no station has these MACs, whichever leaf names them */
+	static const char *const no_station[] = {
+		"00:00:00:00:00:00",
+		"ff:ff:ff:ff:ff:ff",
+		"01:00:5e:00:00:01",
+		"03:00:00:00:00:01",
+	};
+	static const struct {
+		const char *name;
+		const char *tree; /* with @ for the MAC */
+	} leaves[] = {
+		{ "vmac: no group, broadcast or zero MAC as unique/mac",
+		  IRB_UMAC("@", MSET(ADDR4)) },
+		{ "vmac: none as mac of an all-active set", IRB46(MSET("\"mac\":\"@\"," ADDR4)) },
+		{ "vmac: none as mac of an external-vrrp set",
+		  IRB46(MSET("\"redundancy-mode\":\"external-vrrp\",\"mac\":\"@\"," ADDR4)) },
+		{ "vmac: none as mac of a vrrp set",
+		  IRB46(MSET("\"mac\":\"@\"," VRRP_MODE VRRP("") ADDR4)) },
+		{ "vmac: none as vrrp/ipv4/mac", IRB46(MSET(VRRP_MODE VRRP(MAC4("@")) ADDR4)) },
+		{ "vmac: none as vrrp/ipv6/mac", IRB46(MSET(VRRP_MODE VRRP(MAC6("@")) ADDR6)) },
+		{ "vmac: none as the own router MAC",
+		  IPVRF("\"l3vni\":4001," PRIMARY_IP("\"mac\":\"@\",\"address\":\"192.0.2.1\"")) },
+	};
+
+	mac_table();
+
+	for (size_t i = 0; i < array_size(leaves); i++) {
+		char json[2048], errmsg[4096];
+		bool ok;
+
+		/* the leaf takes a MAC, an upper case one too */
+		with_mac(json, sizeof(json), leaves[i].tree, "0A:00:00:00:00:01");
+		ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_OK;
+		if (!ok)
+			printf("refused: %s\n", errmsg);
+		for (size_t j = 0; j < array_size(no_station); j++) {
+			struct lyd_node *tree;
+
+			with_mac(json, sizeof(json), leaves[i].tree, no_station[j]);
+			tree = parsed(json);
+			if (tree) {
+				printf("%s taken: %s\n", no_station[j], json);
+				ok = false;
+			}
+			lyd_free_all(tree);
+		}
+		check(leaves[i].name, ok);
+	}
+
+	refused_text("vmac: one family's MAC is the other's automatic one, a master per family",
+		     IRB46(MSET(VRRP_MODE VRRP(MAC4(MAC_AUTO6)) ADDR4 "," ADDR6)), SAY_ONE_DEVICE);
+	accepted("vmac: the same with one master for both",
+		 IRB46(MSET(VRRP_MODE VRRP(MAC4O(MAC_AUTO6)) ADDR4 "," ADDR6)));
+	accepted("vmac: a MAC of the VRRP range with another group-id",
+		 IRB46(MSET(VRRP_MODE VRRP(MAC4("00:00:5e:00:01:63")) ADDR4)));
+
+	/* the unique MAC */
+	refused("vmac: vrrp/ipv4/mac is the unique MAC",
+		IRB_UMAC(MAC_UNIQUE, MSET(VRRP_MODE VRRP(MAC4(MAC_UNIQUE)) ADDR4 "," ADDR6)),
+		"Anycast set gw of vpls bd100 uses the unique MAC " MAC_UNIQUE);
+	refused("vmac: vrrp/ipv6/mac is the unique MAC",
+		IRB_UMAC(MAC_UNIQUE, MSET(VRRP_MODE VRRP(MAC6(MAC_UNIQUE)) ADDR4 "," ADDR6)),
+		"Anycast set gw of vpls bd100 uses the unique MAC " MAC_UNIQUE);
+	refused("vmac: mac of a vrrp set is the unique MAC",
+		IRB_UMAC(MAC_UNIQUE, MSET("\"mac\":\"" MAC_UNIQUE "\"," VRRP_MODE VRRP("") ADDR4)),
+		"Anycast set gw of vpls bd100 uses the unique MAC " MAC_UNIQUE);
+	refused("vmac: the address-less carrier has the unique MAC",
+		IRB_UMAC(MAC_UNIQUE,
+			 MSET(VRRP_MODE VRRP(",\"ipv4\":{" OVER6 "}" MAC6(MAC_UNIQUE)) ADDR4)),
+		"Anycast set gw of vpls bd100 uses the unique MAC " MAC_UNIQUE);
+	refused("vmac: the carrier's automatic MAC is the unique MAC",
+		IRB_UMAC(MAC_AUTO6, MSET(VRRP_MODE VRRP(",\"ipv4\":{" OVER6 "}") ADDR4)),
+		"Anycast set gw of vpls bd100 uses the unique MAC " MAC_AUTO6);
+	accepted("vmac: other MACs than the unique one",
+		 IRB_UMAC(MAC_UNIQUE,
+			  MSET(VRRP_MODE VRRP(MAC4(MAC_M) MAC6(MAC_N)) ADDR4 "," ADDR6)));
+
+	/* the other sets of the irb */
+	refused("vmac: vrrp/ipv4/mac is an all-active set's MAC",
+		IRB46(SET("aa", MAC_M,
+			  "10.0.0.3") "," MSET(VRRP_MODE VRRP(MAC4(MAC_M)) ADDR4 "," ADDR6)),
+		"Anycast sets aa and gw of vpls bd100 both use MAC " MAC_M);
+	refused("vmac: vrrp/ipv6/mac is an external-vrrp set's MAC",
+		IRB46("{\"name\":\"ex\",\"redundancy-mode\":\"external-vrrp\",\"mac\":\"" MAC_M
+		      "\",\"ipv4\":[\"10.0.0.3\"]}," MSET(VRRP_MODE VRRP(MAC6(MAC_M)) ADDR6)),
+		"Anycast sets ex and gw of vpls bd100 both use MAC " MAC_M);
+	refused("vmac: two vrrp sets with one MAC",
+		IRB46(MSET("\"mac\":\"" MAC_M "\"," VRRP_MODE VRRP("") ADDR4) "," GX(MAC_M)),
+		"Anycast sets gw and gx of vpls bd100 both use MAC " MAC_M);
+	refused("vmac: the address-less carrier has another set's MAC",
+		IRB46(SET("aa", MAC_M, "10.0.0.3") "," MSET(
+			VRRP_MODE VRRP(",\"ipv4\":{" OVER6 "}" MAC6(MAC_M)) ADDR4)),
+		"Anycast sets aa and gw of vpls bd100 both use MAC " MAC_M);
+	accepted("vmac: a vrrp set whose MACs no other set has",
+		 IRB46(SET("aa", MAC_M,
+			   "10.0.0.3") "," MSET(VRRP_MODE VRRP(MAC4(MAC_N)) ADDR4 "," ADDR6)));
+}
+
 static void row_and_order_cases(void)
 {
 	/* built */
@@ -1045,6 +1365,7 @@ int main(int argc, char **argv)
 	not_built_rows();
 	rule_cases();
 	row_and_order_cases();
+	mac_cases();
 	l3vni_cases();
 	underlay_cases();
 	inventory_cases();

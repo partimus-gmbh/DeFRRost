@@ -9,33 +9,52 @@ and the checks of a set by its layout, for the modules that change the MACs.
 """
 
 import json
+import os
 
+from scapy.all import rdpcap
+from scapy.layers.inet6 import ICMPv6ND_NA
+from scapy.layers.l2 import ARP, Ether
+
+from irb_edge_common import keep_bgp, services, vpls
+from lib.scapy_capture import start_capture, stop_capture
+from lib.topogen import get_topogen
 from vrrp_common import (
     DELIVERY_PREF,
     GATEWAYS,
     GROUP_ID,
+    ROOT,
     ROUTED_VNI,
+    SVI,
     VLL,
     VMAC4_200,
     VNI,
     VRRP_DEV4,
     VRRP_DEV6,
+    VRRP_MODE,
+    add_macvlan,
     bridge_local,
     check_addresses,
     check_protodown,
     check_remote_mac,
     device_addrs,
+    edit_ok,
     ingress_filters,
+    irb_routed,
+    irb_vrrp,
     set_leaf,
     type2,
     vip,
     vip6,
     vrrp_oper,
+    vrrp_set,
     vrrpd_instance,
 )
 
 SET_LEAF = "irb/anycast[name=gw]/"
 ADMIN_LEAF = SET_LEAF + "vrrp/admin-state"
+# MACs outside of the VRRP range, for a set's settings
+MAC_M = "02:aa:00:00:01:01"
+MAC_N = "02:aa:00:00:01:02"
 # the addresses of the set, per family
 ADDRS = {"ipv4": (vip(VNI),), "ipv6": (vip6(VNI), VLL)}
 
@@ -88,6 +107,85 @@ class Layout:
     def macs(self):
         "The MACs the set has addresses with."
         return {self.mac[f] for f in self.families}
+
+
+class Setting:
+    """The MAC leaves of the set (mac, vrrp/ipv4/mac, vrrp/ipv6/mac, None:
+    unset) with the layout they give it."""
+
+    def __init__(self, lay, mac=None, mac4=None, mac6=None):
+        self.lay = lay
+        self.mac = mac
+        self.mac4 = mac4
+        self.mac6 = mac6
+
+    def set(self, priority, **vrrp):
+        "The set gw with these leaves at priority, vrrp more leaves of vrrp."
+        ipv4 = {"advertisement-family": "ipv6"} if self.lay.over6 else {}
+        if self.mac4:
+            ipv4["mac"] = self.mac4
+        opts = {"group-id": self.lay.vrid, "priority": priority}
+        if ipv4:
+            opts["ipv4"] = ipv4
+        if self.mac6:
+            opts["ipv6"] = {"mac": self.mac6}
+        opts.update(vrrp)
+        return vrrp_set(
+            opts,
+            v4="ipv4" in self.lay.families,
+            v6="ipv6" in self.lay.families,
+            **({"mac": self.mac} if self.mac else {})
+        )
+
+
+def configure(tgen, gw, sets, **irb):
+    "The whole services configuration of gw in one commit: sets, irb's leaves."
+    node = tgen.gears[gw]
+    data = dict(irb_vrrp(gw, sets=sets), **irb)
+    edit_ok(
+        node,
+        "replace",
+        ROOT,
+        keep_bgp(node, services(vpls(VNI, data), vpls(ROUTED_VNI, irb_routed(gw)))),
+    )
+
+
+def make_devices(node, lay):
+    "The macvlans of lay on the SVI, without addresses: a serving node's zebra adds them."
+    for dev, mac in lay.devices().items():
+        add_macvlan(node, dev, SVI, mac, mode=VRRP_MODE)
+
+
+def drop_devices(node, devs):
+    for dev in devs:
+        node.cmd_raises("ip link del dev %s" % dev)
+
+
+class NeighCapture:
+    "ARP and neighbor advertisements seen on an interface, until stop()."
+
+    count = 0
+
+    def __init__(self, node, iface):
+        NeighCapture.count += 1
+        self.node = node
+        self.path = os.path.join(
+            get_topogen().logdir, "neigh-%s-%d.pcap" % (node.name, NeighCapture.count)
+        )
+        self.proc = start_capture(node, iface, self.path, "arp or icmp6")
+
+    def stop(self):
+        """(ARP, NA): [(Ethernet source, sender MAC, sender address)] of the
+        ARP packets, [(Ethernet source, target)] of the neighbor
+        advertisements."""
+        stop_capture(self.node, self.proc, self.path)
+        arps, nas = [], []
+        for p in rdpcap(self.path):
+            if ARP in p:
+                arps.append((p[Ether].src, p[ARP].hwsrc, p[ARP].psrc))
+            elif ICMPv6ND_NA in p:
+                nas.append((p[Ether].src, p[ICMPv6ND_NA].tgt))
+        return arps, nas
 
 
 def device_mac(node, dev):
