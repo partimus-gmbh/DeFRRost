@@ -1053,6 +1053,15 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match, struct zapi_route
 	safi_t safi;
 	afi_t afi;
 
+	/* an answer made for an association that has ended */
+	if (!bgp_nht_answer_check(answer->id, bgp_zebra_assoc_living(answer->id))) {
+		if (BGP_DEBUG(nht, NHT))
+			zlog_debug("%s: answer for %pFX in VRF %u under the ended id %" PRIu64
+				   " discarded",
+				   __func__, match, vrf->vrf_id, answer->id);
+		return;
+	}
+
 	if (!vrf->info) {
 		flog_err(EC_BGP_NH_UPD,
 			 "parse nexthop update: instance not found for vrf_id %u",
@@ -1348,19 +1357,84 @@ static enum bgp_zebra_assoc_result bgp_nht_wire_send(const struct bgp_zebra_asso
  * The one sender of bgpd's next-hop registers and unregisters: prefix p of
  * the instance, with the caller's flags.
  */
+static struct bgp_zebra_assoc_ctx bgp_nht_assoc_ctx(struct bgp *bgp)
+{
+	struct bgp_zebra_assoc_ctx ctx = {};
+	struct vrf *vrf;
+
+	ctx.connected = bgp_zclient && bgp_zclient->sock >= 0;
+	ctx.known = IS_BGP_INST_KNOWN_TO_ZEBRA(bgp);
+	if (bgp->zassoc.state == BGP_ZEBRA_ASSOC_LIVING) {
+		vrf = vrf_lookup_by_id(bgp->zassoc.vrf_id);
+		ctx.named = vrf && vrf->info == bgp;
+		ctx.same_record = bgp->zassoc.vrf_id == bgp->vrf_id &&
+				  bgp->zassoc.conn == (uint32_t)bgp_zebra_num_connects();
+	}
+	return ctx;
+}
+
+/*
+ * The one sender of bgpd's next-hop registers and unregisters: prefix p of
+ * the instance, with the caller's flags, under the living id and the
+ * recorded VRF id. Without a living association nothing is sent
+ * (BGP_ZA_NOT_SENT).
+ */
 static enum bgp_zebra_assoc_result bgp_nht_zebra_send(struct bgp *bgp, const struct prefix *p,
 						      int command, bool connected,
 						      bool resolve_via_default)
 {
-	struct bgp_zebra_assoc_msg msg = {
-		.command = command,
-		.vrf_id = bgp->vrf_id,
-		.connected = connected,
-		.resolve_via_default = resolve_via_default,
-	};
+	enum bgp_zebra_assoc_event ev = command == ZEBRA_NEXTHOP_REGISTER ? BGP_ZA_REGISTER
+									  : BGP_ZA_UNREGISTER;
+	struct bgp_zebra_assoc_ctx ctx = bgp_nht_assoc_ctx(bgp);
+	enum bgp_zebra_assoc_result result = BGP_ZA_NOT_SENT;
+	struct bgp_zebra_assoc_msg msg;
 
-	prefix_copy(&msg.prefix, p);
-	return bgp_nht_wire_send(&msg, NULL);
+	if (bgp_zebra_assoc_decide_on(&bgp->zassoc, ev, p, &ctx) == BGP_ZA_SEND) {
+		bgp_zebra_assoc_msg(&bgp->zassoc, ev, p, connected, resolve_via_default, &msg);
+		result = bgp_nht_wire_send(&msg, NULL);
+	} else if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("%s: %pFX of %s not sent, no living association", __func__, p,
+			   bgp->name_pretty);
+	bgp_zebra_assoc_commit_on(&bgp->zassoc, ev, p, &ctx, result, VRF_UNKNOWN, 0);
+	return result;
+}
+
+void bgp_nht_assoc_open(struct bgp *bgp)
+{
+	struct bgp_zebra_assoc_ctx ctx = bgp_nht_assoc_ctx(bgp);
+
+	bgp_zebra_assoc_commit_on(&bgp->zassoc, BGP_ZA_OPEN, NULL, &ctx, BGP_ZA_NOT_SENT,
+				  bgp->vrf_id, (uint32_t)bgp_zebra_num_connects());
+	if (BGP_DEBUG(nht, NHT) && bgp->zassoc.state == BGP_ZEBRA_ASSOC_LIVING)
+		zlog_debug("%s: %s registers under id %" PRIu64 " in VRF %u", __func__,
+			   bgp->name_pretty, bgp->zassoc.id, bgp->zassoc.vrf_id);
+}
+
+void bgp_nht_assoc_end(struct bgp *bgp, enum bgp_zebra_assoc_event ev)
+{
+	struct bgp_zebra_assoc_ctx ctx = bgp_nht_assoc_ctx(bgp);
+
+	if (BGP_DEBUG(nht, NHT) && bgp->zassoc.state == BGP_ZEBRA_ASSOC_LIVING)
+		zlog_debug("%s: %s ends id %" PRIu64 ", %zu registrations%s", __func__,
+			   bgp->name_pretty, bgp->zassoc.id,
+			   bgp_zebra_assoc_sent_size(&bgp->zassoc),
+			   ctx.named ? "" : " left, the VRF id names another instance");
+	bgp_zebra_assoc_cancel(&bgp->zassoc, ev, &ctx, bgp_nht_wire_send, NULL);
+}
+
+void bgp_nht_assoc_conn(struct bgp *bgp, enum bgp_zebra_assoc_event ev)
+{
+	struct bgp_zebra_assoc_ctx ctx = bgp_nht_assoc_ctx(bgp);
+
+	bgp_zebra_assoc_commit_on(&bgp->zassoc, ev, NULL, &ctx, BGP_ZA_NOT_SENT, VRF_UNKNOWN, 0);
+}
+
+uint64_t bgp_nht_registration_id(const struct bgp_nexthop_cache *bnc)
+{
+	if (!CHECK_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED) || bnc->ifindex_ipv6_ll ||
+	    !bgp_zebra_assoc_sent_has(&bnc->bgp->zassoc, &bnc->prefix))
+		return 0;
+	return bnc->bgp->zassoc.id;
 }
 
 /**
@@ -1409,6 +1483,8 @@ static void sendmsg_zebra_rnh(struct bgp_nexthop_cache *bnc, int command)
 			   bnc->bgp->name_pretty);
 
 	ret = bgp_nht_zebra_send(bnc->bgp, &bnc->prefix, command, match_p, resolve_via_default);
+	if (ret == BGP_ZA_NOT_SENT)
+		return;
 	if (ret == BGP_ZA_FAILED) {
 		flog_warn(EC_BGP_ZEBRA_SEND,
 			  "sendmsg_nexthop: zclient_send_message() failed");

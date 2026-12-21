@@ -4476,6 +4476,7 @@ static struct bgp *bgp_create(as_t *as, const char *name, enum bgp_instance_type
 	bgp->inst_type = inst_type;
 	bgp->vrf_id = (inst_type == BGP_INSTANCE_TYPE_DEFAULT) ? VRF_DEFAULT
 							       : VRF_UNKNOWN;
+	bgp_zebra_assoc_init(&bgp->zassoc);
 	bgp->peer_self = peer_new(bgp, NULL, UNKNOWN);
 	XFREE(MTYPE_BGP_PEER_HOST, bgp->peer_self->host);
 	bgp->peer_self->host =
@@ -4693,6 +4694,8 @@ struct bgp *bgp_lookup_vrf_instance(const char *name, bool filter_auto)
 /* Link BGP instance to VRF. */
 void bgp_vrf_link(struct bgp *bgp, struct vrf *vrf)
 {
+	if (vrf->vrf_id != bgp->vrf_id)
+		bgp_nht_assoc_end(bgp, BGP_ZA_ID_CHANGE);
 	bgp->vrf_id = vrf->vrf_id;
 	if (vrf->info != (void *)bgp)
 		vrf->info = (void *)bgp_lock(bgp);
@@ -4701,6 +4704,8 @@ void bgp_vrf_link(struct bgp *bgp, struct vrf *vrf)
 /* Unlink BGP instance from VRF. */
 void bgp_vrf_unlink(struct bgp *bgp, struct vrf *vrf)
 {
+	if (bgp->vrf_id != VRF_UNKNOWN)
+		bgp_nht_assoc_end(bgp, BGP_ZA_ID_CHANGE);
 	bgp->vrf_id = VRF_UNKNOWN;
 	if (vrf->info == (void *)bgp) {
 		vrf->info = NULL;
@@ -5397,6 +5402,9 @@ int bgp_delete(struct bgp *bgp)
 	UNSET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING_OP_DEFERRED);
 	bgp_zebra_route_notify_sync();
 
+	/* what the cleanup left in zebra goes before anything else names the VRF id */
+	bgp_nht_assoc_end(bgp, BGP_ZA_INSTANCE_END);
+
 	/* Deregister from Zebra, if needed */
 	if (IS_BGP_INST_KNOWN_TO_ZEBRA(bgp)) {
 		if (BGP_DEBUG(zebra, ZEBRA))
@@ -5550,6 +5558,7 @@ void bgp_free(struct bgp *bgp)
 	bgp_meta_queue_free(bgp->mq);
 	bgp->mq = NULL;
 
+	bgp_zebra_assoc_fini(&bgp->zassoc);
 	XFREE(MTYPE_BGP, bgp);
 }
 

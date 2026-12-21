@@ -3502,6 +3502,17 @@ Displaying Nexthop Information
    Display information about nexthops from table that is used to check network's
    existence in the rib for network statements.
 
+   In the JSON output of both commands each entry carries
+   ``zebraRegistrationId``: the id under which zebra holds the entry's
+   registration, 0 when it holds none for this instance. An instance
+   registers its next hops under one id while it keeps its VRF id and its
+   connection to zebra. When its VRF id changes, when it is deleted and when
+   the connection ends, the id ends: bgpd first takes back from zebra what
+   it registered under that id, and discards every answer zebra made for it
+   that arrives later. The next registrations carry a new id. zebra shows
+   the id of each registration as ``registrationId`` in
+   :clicmd:`show ip nht [vrf NAME] [A.B.C.D|X:X::X:X] [mrib] [json]`.
+
 Segment-Routing IPv6
 --------------------
 

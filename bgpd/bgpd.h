@@ -51,6 +51,7 @@ struct bgp_bp_install_node {
 /* BGP_ADMIN_SHUTDOWN_MSG_LEN, which mgmtd's rules of the model read too */
 #include "bgp_model.h"
 #include "bgp_rib_key.h"
+#include "bgp_zebra_assoc.h"
 
 #include "lib/bfd.h"
 
@@ -639,6 +640,13 @@ struct bgp {
 	/* Type of instance and VRF id. */
 	enum bgp_instance_type inst_type;
 	vrf_id_t vrf_id;
+
+	/*
+	 * The association of the instance with its VRF id and the zebra
+	 * connection, which owns the lifetime id of its next-hop
+	 * registrations (bgp_nht.c).
+	 */
+	struct bgp_zebra_assoc zassoc;
 
 	/*
 	 * Which instance this is among all that the process made, from 1 on
