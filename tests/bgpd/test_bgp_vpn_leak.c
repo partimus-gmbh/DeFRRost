@@ -28,8 +28,10 @@
 #include "if.h"
 #include "linklist.h"
 #include "memory.h"
+#include "json.h"
 #include "prefix.h"
 #include "printfrr.h"
+#include "routemap.h"
 #include "sockunion.h"
 #include "vrf.h"
 #include "vty.h"
@@ -48,6 +50,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_table.h"
+#include "bgpd/bgp_vpn_label.h"
 
 #include "tests/bgpd/test_bgp_cli_probe.h"
 #include "tests/bgpd/test_bgp_model_process.h"
@@ -210,6 +213,7 @@ void __wrap_vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn)
 #define IMPORT_ON	  "\"import-from-vpn\":true"
 #define EXPORT_ON	  "\"export-to-vpn\":true"
 #define LABEL		  "\"export-label\":100"
+#define LABEL_AUTO	  "\"export-label\":\"auto\""
 #define NETWORKS(list)	  "\"network\":[" list "]"
 #define NETWORK(prefix)	  "{\"prefix\":\"" prefix "\"}"
 #define AGGREGATE	  "\"aggregate\":[{\"prefix\":\"10.11.0.0/16\",\"summary-only\":true}]"
@@ -1300,6 +1304,84 @@ static void history_path_case(void)
 }
 
 /*
+ * The route-leak show lists a prefix while one of its sources waits for its
+ * label. RED exports 65001:9 under 65001:7 with an automatic label that is
+ * not given, so its network 10.14.1.0/24 waits for it. A redistributed
+ * route of the same prefix, of origin incomplete, is denied by the export
+ * route-map. Its export, after the network's or before it, ends no wait of
+ * the network.
+ */
+
+/* RED's show lists prefix in routesWaiting, waiting for a label. */
+static bool waiting_for_label(const char *prefix)
+{
+	json_object *json = json_object_new_object(), *export, *routes, *why;
+	bool found;
+
+	bgp_vpn_label_show_json(red, AFI_IP, json);
+	found = json_object_object_get_ex(json, "labelExport", &export) &&
+		json_object_object_get_ex(export, "routesWaiting", &routes) &&
+		json_object_object_get_ex(routes, prefix, &why) &&
+		!strcmp(json_object_get_string(why), "label");
+	json_object_free(json);
+	return found;
+}
+
+static void source_wait_case(void)
+{
+	struct route_map *map = route_map_get("RED-EXPORT");
+	struct route_map_index *deny = route_map_index_get(map, RMAP_DENY, 10);
+	struct bgp_path_info *network, *redist;
+	struct bgp_dest *dest;
+	struct attr attr;
+	struct prefix p;
+
+	assert(route_map_add_match(deny, "origin", "incomplete", RMAP_EVENT_MATCH_ADDED) ==
+	       RMAP_COMPILE_SUCCESS);
+	route_map_index_get(map, RMAP_PERMIT, 20);
+	leak[I_RED] = RD(7) "," EXPORT_RT(RT(9)) "," LABEL_AUTO "," EXPORT_ON;
+	tree_setup();
+	red->vrf_id = FAKE_VRF_ID;
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map;
+	unicast[I_RED] = NETWORKS(NETWORK("10.14.1.0/24"));
+	tree_setup();
+	network = red_path("10.14.1.0/24", BGP_ROUTE_STATIC);
+	assert(network);
+
+	assert(str2prefix("10.14.1.0/24", &p));
+	dest = bgp_node_get(red->rib[AFI_IP][SAFI_UNICAST], &p);
+	bgp_attr_default_set(&attr, red, BGP_ORIGIN_INCOMPLETE);
+	redist = info_make(ZEBRA_ROUTE_STATIC, BGP_ROUTE_REDISTRIBUTE, 0, red->peer_self,
+			   bgp_attr_intern(&attr), dest);
+	bgp_path_info_add(dest, redist);
+
+	probe_call("the network exported, then the redistributed route");
+	probe_due("before it", "the prefix waiting for a label", waiting_for_label("10.14.1.0/24"),
+		  true);
+	vpn_leak_from_vrf_update(def, red, redist);
+	probe_due("after it", "the prefix waiting for a label", waiting_for_label("10.14.1.0/24"),
+		  true);
+	probe_end_case("two sources of one prefix",
+		       "the denied one exported after the waiting one");
+
+	vpn_leak_from_vrf_withdraw(def, red, network);
+	probe_call("the redistributed route exported, then the network");
+	vpn_leak_from_vrf_update(def, red, redist);
+	vpn_leak_from_vrf_update(def, red, network);
+	probe_due("after it", "the prefix waiting for a label", waiting_for_label("10.14.1.0/24"),
+		  true);
+	probe_end_case("two sources of one prefix",
+		       "the denied one exported before the waiting one");
+
+	vpn_leak_from_vrf_withdraw(def, red, redist);
+	bgp_path_info_reap(dest, redist);
+	bgp_dest_unlock_node(dest);
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+	red->vrf_id = VRF_UNKNOWN;
+	tree_reset();
+}
+
+/*
  * The import of a VPN path into a VRF that refuses the path takes back
  * every import an earlier version of it made there, of every transport.
  * PURPLE (AS 65002) imports 65001:1. A path comes with an MPLS label,
@@ -1718,6 +1800,8 @@ int main(void)
 	copy_audit("a contributor of a summary-only aggregate");
 	history_path_case();
 	copy_audit("a path kept as history");
+	source_wait_case();
+	copy_audit("two sources of one prefix");
 	refused_import_case();
 	copy_audit("an import refused");
 	projection_case();
