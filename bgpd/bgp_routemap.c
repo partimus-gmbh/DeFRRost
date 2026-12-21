@@ -3503,9 +3503,13 @@ route_set_ecommunity(void *rule, const struct prefix *prefix, void *object)
 	rcs = rule;
 	path = object;
 	attr = path->attr;
+	old_ecom = bgp_attr_get_ecommunity(attr);
 
+	/* "none": a list not interned is the attribute's, as below */
 	if (rcs->none) {
 		bgp_attr_set_ecommunity(attr, NULL);
+		if (old_ecom && !old_ecom->refcnt)
+			ecommunity_free(&old_ecom);
 		return RMAP_OKAY;
 	}
 
@@ -3513,8 +3517,6 @@ route_set_ecommunity(void *rule, const struct prefix *prefix, void *object)
 		return RMAP_OKAY;
 
 	/* We assume additive for Extended Community. */
-	old_ecom = bgp_attr_get_ecommunity(path->attr);
-
 	if (old_ecom) {
 		new_ecom =
 			ecommunity_merge(ecommunity_dup(old_ecom), rcs->ecom);
