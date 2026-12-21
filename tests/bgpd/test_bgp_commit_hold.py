@@ -17,6 +17,8 @@ for case in [
     "a withdrawal goes out at once",
     "an advertisement is recorded, published once at the release",
     "an instance or a VNI ended while held is skipped",
+    "a VNI made again while held does not take the acts of the one that ended",
+    "a VNI made again while held does only the acts it recorded",
     "an instance whose deletion began is skipped",
     "every eligible path of one prefix is published at the release under gateway-ip",
     "a path kept as history is no source under gateway-ip",

@@ -20,6 +20,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import edit_ok, vrf_xpath
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
@@ -172,6 +173,51 @@ def test_bgp_addpath_best_selected():
     assert (
         result is None
     ), "Received more/less Add-Path best paths, but should be ONLY 2+1 (real best path)"
+
+
+def test_bgp_addpath_best_selected_best_withdrawn():
+    """
+    r6's path, the best, goes away. r1 (best-selected-count 1) gets the new
+    best and the next path, r7 (best-selected-count 2) the new best and the
+    next two: the withdrawn path takes no place among the additional paths.
+    """
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+    r7 = tgen.gears["r7"]
+
+    tree = {"neighbor": [{"address": "192.168.2.6", "admin-state": "disable"}]}
+    data = {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": tree}]}
+    edit_ok(r2, "merge", vrf_xpath("default"), data)
+
+    def _received(router, neighbor, paths):
+        output = json.loads(
+            router.vtysh_cmd("show bgp ipv4 neighbors %s routes json" % neighbor)
+        )
+        expected = {
+            "routes": {
+                "172.16.16.254/32": [{"valid": True, "path": path} for path in paths]
+            },
+            "totalRoutes": 1,
+            "totalPaths": len(paths),
+        }
+        return topotest.json_cmp(output, expected)
+
+    test_func = functools.partial(
+        _received, r1, "192.168.1.2", ["65002 65005", "65002 65004"]
+    )
+    _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
+    assert result is None, "r1 should get the new best path and the next one"
+
+    test_func = functools.partial(
+        _received, r7, "192.168.7.2", ["65002 65005", "65002 65004", "65002 65003"]
+    )
+    _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
+    assert result is None, "r7 should get the new best path and the next two"
 
 
 if __name__ == "__main__":

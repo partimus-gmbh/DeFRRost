@@ -13,7 +13,9 @@
  * The fixture, made by hand, no command runs: bm with the instances EVPN
  * (the EVPN instance, bm->bgp_evpn, with an empty global EVPN table and an
  * empty VNI table) and RED (a VRF instance with L3VNI 4001 and an IPv4
- * unicast table), the VNI 100 of EVPN, live. The paths of a case are put
+ * unicast table), the VNI 100 of EVPN, live, and a second bridge domain of
+ * VNI 100 with another incarnation, which evpn_bd_lookup() answers once
+ * the first has ended inside a hold. The paths of a case are put
  * into RED's table (or, for another VRF BLUE, into the global EVPN table)
  * by hand and taken out at its end.
  *
@@ -59,6 +61,8 @@ static struct bgp evpn, red, blue;
 static struct peer evpn_self;
 static struct bgp_evpn_info red_info;
 static struct evpn_bd vni100;
+/* a bridge domain of VNI 100 made after vni100 ended */
+static struct evpn_bd vni100_again;
 /* what evpn_bd_lookup() answers for VNI 100 (NULL: the VNI ended) */
 static struct evpn_bd *vni100_answer;
 
@@ -305,6 +309,8 @@ static void fixture_make(void)
 	listnode_add(master.bgp, &evpn);
 
 	red.generation = 2;
+	/* BLUE's: 1 is EVPN's, 2 and 3 are RED's (ended_case()) */
+	blue.generation = 4;
 	red.l3vni = 4001;
 	red.l3vni_svi_ifindex = 7; /* the L3VNI is live */
 	red.evpn_info = &red_info;
@@ -312,7 +318,11 @@ static void fixture_make(void)
 	listnode_add(master.bgp, &red);
 
 	vni100.vni = 100;
+	vni100.incarnation = 1;
 	SET_FLAG(vni100.flags, EVPN_BD_FLAG_LIVE);
+	vni100_again.vni = 100;
+	vni100_again.incarnation = 2;
+	SET_FLAG(vni100_again.flags, EVPN_BD_FLAG_LIVE);
 }
 
 static void fixture_free(void)
@@ -472,6 +482,51 @@ static void ended_case(void)
 	log_due("after the release",
 		LINES("session hold", "leak hold", "leak release", "session release"));
 	case_end("an instance or a VNI ended while held is skipped");
+}
+
+/*
+ * VNI 100 ends inside the hold and a bridge domain of VNI 100 is made
+ * again: the acts recorded for the one that ended do not pass to the new
+ * one. The acts of the instances and the type-5 prefix are released.
+ */
+static void replaced_case(void)
+{
+	struct prefix p;
+
+	prefix_of(&p, "10.1.2.0/24");
+	case_start();
+	bgp_commit_hold_take();
+	update_routes_for_vni(&evpn, &vni100);
+	bgp_evpn_vni_advertise_global(&evpn, &vni100);
+	bgp_evpn_install_routes(&evpn, &vni100);
+	update_advertise_vrf_routes(&red);
+	bgp_evpn_withdraw_type5_route(&red, NULL, &p, AFI_IP, SAFI_UNICAST);
+	bgp_evpn_handle_router_id_update(&evpn, false);
+	vni100_answer = &vni100_again;
+	bgp_commit_hold_release();
+	log_due("after the release",
+		LINES("session hold", "leak hold", "withdraw 10.1.2.0/24 unsourced",
+		      "router-id EVPN", "advertise vrf RED", "withdraw 10.1.2.0/24 unsourced",
+		      "leak release", "session release"));
+	case_end("a VNI made again while held does not take the acts of the one that ended");
+}
+
+/*
+ * The bridge domain made again records acts of its own inside the same
+ * hold: the release does those, and none of the one that ended.
+ */
+static void replaced_noted_case(void)
+{
+	case_start();
+	bgp_commit_hold_take();
+	update_routes_for_vni(&evpn, &vni100);
+	bgp_evpn_install_routes(&evpn, &vni100);
+	vni100_answer = &vni100_again;
+	update_routes_for_vni(&evpn, &vni100_again);
+	bgp_commit_hold_release();
+	log_due("after the release", LINES("session hold", "leak hold", "update vni 100",
+					   "leak release", "session release"));
+	case_end("a VNI made again while held does only the acts it recorded");
 }
 
 static void deleting_case(void)
@@ -708,7 +763,7 @@ static void owner_case(void)
 	bgp_path_info_attr_init(&blue_pi, &attr0);
 	blue_pi.extra = &blue_extra;
 	blue_extra.evpn = &blue_evpn;
-	blue_evpn.publisher = &blue;
+	blue_evpn.publisher = bgp_evpn_publisher_tenant(&blue);
 	bgp_dest_set_bgp_path_info(dest, &blue_pi);
 	/* queued already: a processing needs a work queue, the program has none */
 	SET_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED);
@@ -802,6 +857,8 @@ int main(void)
 	withdrawal_case();
 	advertisement_case();
 	ended_case();
+	replaced_case();
+	replaced_noted_case();
 	deleting_case();
 	addpath_case();
 	history_case();
