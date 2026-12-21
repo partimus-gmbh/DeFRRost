@@ -235,6 +235,13 @@ static int if_zebra_delete_hook(struct interface *ifp)
 
 		zebra_l2_bridge_if_cleanup(ifp);
 		/*
+		 * The L2 instances still bound to it end first, asking the kernel
+		 * for nothing: at shutdown no delete came before, and a retained
+		 * state stays in the kernel. A single VXLAN device's VNIs end
+		 * after them, with none left to take down.
+		 */
+		zevpn_device_end(ifp, 0, true);
+		/*
 		 * Destroy any per-VXLAN-IF SVD VNI table that is still hanging
 		 * around.  In the runtime delete path this is already done via
 		 * zebra_l2_vxlanif_del() before if_delete_update() fires the
@@ -249,11 +256,6 @@ static int if_zebra_delete_hook(struct interface *ifp)
 		 */
 		if (IS_ZEBRA_IF_VXLAN(ifp) && IS_ZEBRA_VXLAN_IF_SVD(zebra_if))
 			zebra_vxlan_if_vni_table_destroy(zebra_if);
-		/*
-		 * The L2 instances still bound to it end, asking the kernel for
-		 * nothing: at shutdown no delete came before.
-		 */
-		zevpn_device_end(ifp, 0, true);
 		zebra_evpn_if_cleanup(zebra_if);
 		zebra_evpn_mac_ifp_del(ifp);
 
