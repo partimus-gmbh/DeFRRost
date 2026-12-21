@@ -6899,6 +6899,11 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 					bgp_attr_unintern_clear_reuse(attr, &attr_new);
 					goto filtered;
 				}
+				/* out of history, suppressed or not: what its export decides changed */
+				if (safi == SAFI_UNICAST &&
+				    (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
+				     bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
+					vpn_leak_from_vrf_update(bgp_get_default(), bgp, pi);
 			} else /* Duplicate - odd */
 			{
 				peer->pcount_dup[afi][safi]++;
@@ -7114,6 +7119,11 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 				reason = "maximum-prefix overflow";
 				goto filtered;
 			}
+
+			/* a suppressed source wants no copy, whatever attribute it carries now */
+			if (safi == SAFI_UNICAST && (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
+						     bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
+				vpn_leak_from_vrf_update(bgp_get_default(), bgp, pi);
 
 			bgp_dest_unlock_node(dest);
 			if (p_evpn)
