@@ -7,9 +7,14 @@
 
 #include "frrevent.h"
 #include "linklist.h"
+#include "prefix.h"
 
+#include "bgpd/bgpd.h"
 #include "bgpd/bgp_memory.h"
+#include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_revalidate.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_table.h"
 
 DEFINE_MTYPE(BGPD, BGP_REVALIDATE, "BGP prefix revalidation");
 
@@ -82,4 +87,27 @@ void bgp_revalidate_end(struct bgp *bgp)
 	FOREACH_AFI_SAFI (afi, safi)
 		if (bgp->revalidate[afi][safi])
 			bgp_revalidate_free(&bgp->revalidate[afi][safi]);
+}
+
+struct bgp *bgp_path_rpki_bgp(const struct bgp_path_info *path)
+{
+	return path->peer->bgp;
+}
+
+void bgp_revalidate_vpn_exports(struct bgp *bgp, afi_t afi, const struct prefix *p)
+{
+	struct prefix all = { .family = afi2family(afi) };
+	struct bgp_path_info *pi;
+	struct bgp_table *table;
+	struct bgp_dest *dest;
+
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) ||
+	    !vpn_leak_to_vpn_active(bgp, afi, NULL, false))
+		return;
+	table = bgp->rib[afi][SAFI_UNICAST];
+	if (!p)
+		p = &all;
+	for (dest = bgp_table_subtree_first(table, p); dest; dest = bgp_table_subtree_next(dest, p))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			vpn_leak_from_vrf_update(bgp_get_default(), bgp, pi);
 }
