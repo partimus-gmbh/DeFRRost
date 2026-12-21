@@ -94,7 +94,7 @@ const char *zsvc_vpls_tenant_linux(const struct lyd_node *vpls)
 	const struct lyd_node *vrf;
 
 	if (!yang_dnode_exists(vpls, "vrf"))
-		return VRF_DEFAULT_NAME;
+		return "";
 	vrf = zsvc_vrf_named(vpls, yang_dnode_get_string(vpls, "vrf"));
 	return vrf ? zsvc_vrf_linux(vrf, NULL) : NULL;
 }
