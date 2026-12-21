@@ -54,6 +54,7 @@
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_revalidate.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_advertise.h"
 #include "bgpd/bgp_network.h"
@@ -5136,8 +5137,7 @@ int bgp_delete(struct bgp *bgp)
 		UNSET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LABEL_AUTO);
 	}
 
-	FOREACH_AFI_SAFI (afi, safi)
-		event_cancel(&bgp->t_revalidate[afi][safi]);
+	bgp_revalidate_end(bgp);
 
 	event_cancel(&bgp->t_condition_check);
 	event_cancel(&bgp->t_startup);

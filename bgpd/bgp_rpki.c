@@ -35,6 +35,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_route.h"
+#include "bgpd/bgp_revalidate.h"
 #include "bgpd/bgp_rpki.h"
 #include "bgpd/bgp_rpki_cfg.h"
 #include "bgpd/bgp_debug.h"
@@ -57,7 +58,6 @@ DEFINE_MTYPE_STATIC(BGPD, BGP_RPKI_TEMP, "BGP RPKI Intermediate Buffer");
 DEFINE_MTYPE_STATIC(BGPD, BGP_RPKI_CACHE, "BGP RPKI Cache server");
 DEFINE_MTYPE_STATIC(BGPD, BGP_RPKI_CACHE_GROUP, "BGP RPKI Cache server group");
 DEFINE_MTYPE_STATIC(BGPD, BGP_RPKI_RTRLIB, "BGP RPKI RTRLib");
-DEFINE_MTYPE_STATIC(BGPD, BGP_RPKI_REVALIDATE, "BGP RPKI Revalidation");
 #ifdef FOUND_ASPA
 DEFINE_MTYPE_STATIC(BGPD, BGP_RPKI_ASPA, "BGP RPKI ASPA record");
 #endif
@@ -644,24 +644,16 @@ static bool rpki_safi_revalidated(safi_t safi)
 	return safi == SAFI_UNICAST || safi == SAFI_MULTICAST || safi == SAFI_LABELED_UNICAST;
 }
 
-struct rpki_revalidate_prefix {
-	struct bgp *bgp;
-	struct prefix prefix;
-	afi_t afi;
-	safi_t safi;
-};
-
-static void rpki_revalidate_prefix(struct event *event)
+/* The subtree of prefix in bgp's table of afi and safi revalidated. */
+static void rpki_revalidate_prefix(struct bgp *bgp, afi_t afi, safi_t safi,
+				   const struct prefix *prefix)
 {
-	struct rpki_revalidate_prefix *rrp = EVENT_ARG(event);
 	struct bgp_dest *node;
 
-	for (node = bgp_table_subtree_first(rrp->bgp->rib[rrp->afi][rrp->safi], &rrp->prefix);
-	     node; node = bgp_table_subtree_next(node, &rrp->prefix))
+	for (node = bgp_table_subtree_first(bgp->rib[afi][safi], prefix); node;
+	     node = bgp_table_subtree_next(node, prefix))
 		if (bgp_dest_has_bgp_path_info_data(node))
-			revalidate_bgp_node(rrp->bgp, node, rrp->afi, rrp->safi);
-
-	XFREE(MTYPE_BGP_RPKI_REVALIDATE, rrp);
+			revalidate_bgp_node(bgp, node, afi, safi);
 }
 
 static void revalidate_single_prefix(struct vrf *vrf, struct prefix prefix, afi_t afi)
@@ -678,19 +670,9 @@ static void revalidate_single_prefix(struct vrf *vrf, struct prefix prefix, afi_
 			continue;
 
 		for (safi = SAFI_UNICAST; safi < SAFI_MAX; safi++) {
-			struct bgp_table *table = bgp->rib[afi][safi];
-			struct rpki_revalidate_prefix *rrp;
-
-			if (!table || !rpki_safi_revalidated(safi))
+			if (!bgp->rib[afi][safi] || !rpki_safi_revalidated(safi))
 				continue;
-
-			rrp = XCALLOC(MTYPE_BGP_RPKI_REVALIDATE, sizeof(*rrp));
-			rrp->bgp = bgp;
-			rrp->prefix = prefix;
-			rrp->afi = afi;
-			rrp->safi = safi;
-			event_add_event(bm->master, rpki_revalidate_prefix, rrp,
-					0, &bgp->t_revalidate[afi][safi]);
+			bgp_revalidate_prefix(bgp, afi, safi, &prefix, rpki_revalidate_prefix);
 		}
 	}
 }

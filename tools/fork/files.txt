@@ -96,6 +96,8 @@ bgpd/bgp_rd_entry.c
 bgpd/bgp_rd_entry.h
 bgpd/bgp_rd_index.c
 bgpd/bgp_rd_index.h
+bgpd/bgp_revalidate.c
+bgpd/bgp_revalidate.h
 bgpd/bgp_rib_key.h
 bgpd/bgp_rpki_cfg.h
 bgpd/bgp_rpki_model.c
