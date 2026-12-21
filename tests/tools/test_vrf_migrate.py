@@ -165,6 +165,35 @@ def test_vpls_of_default_with_irb_gets_vrf_default():
     assert entry(new, "default")["type"] == "tenant"
 
 
+def subnet_routes(*values):
+    """The domain list of a bridge domain, one entry per value of
+    advertise-subnet-prefix-route, None for unset."""
+    out = []
+    for i, value in enumerate(values):
+        evpn = {"vni": 100 + i}
+        if value:
+            evpn["advertise-subnet-prefix-route"] = value
+        out.append({"name": "dc%d" % i, "evpn": evpn})
+    return out
+
+
+@pytest.mark.parametrize("values", [("enable",), (None, "enable")])
+def test_vpls_of_default_with_subnet_routes_gets_vrf_default(values):
+    "Its subnets are IP prefix routes of default: in one entry of its domains."
+    domains = subnet_routes(*values)
+    new, _ = run(old({"name": "default", "vpls": [{"name": "s", "domain": domains}]}))
+    assert new[SVC]["vpls"] == [{"name": "s", "vrf": "default", "domain": domains}]
+    assert entry(new, "default")["type"] == "tenant"
+
+
+@pytest.mark.parametrize("value", ["disable", None])
+def test_vpls_of_default_without_subnet_routes_gets_no_vrf(value):
+    domains = subnet_routes(value)
+    new, _ = run(old({"name": "default", "vpls": [{"name": "s", "domain": domains}]}))
+    assert new[SVC]["vpls"] == [{"name": "s", "domain": domains}]
+    assert "type" not in entry(new, "default")
+
+
 def test_vpls_order_follows_entries():
     doc = old(
         {"name": "A", "vpls": [{"name": "a1"}, {"name": "a2"}]},
@@ -472,6 +501,51 @@ def test_new_shape_gets_the_type_its_content_asks():
     assert list(entry(section, "red"))[:2] == ["name", "type"]
     assert "type" not in entry(section, "default")
     assert migrate.migrate_text(new) == (new, [])
+
+
+def new_shape(default_type, **vpls):
+    """A file of the new shape: vrf default with its type and its L3VNI in
+    dc, RED, and the bridge domain that has vpls's members."""
+    block = {"domain": [{"name": "dc", "evpn": {"l3vni": 4000}}]}
+    doc = {
+        VRF: [
+            {"name": "default", "type": default_type, "frr-services:l3vpn": block},
+            {"name": "RED", "type": "tenant"},
+        ],
+        SVC: {
+            "domain": [{"name": "dc", "underlay-vrf": "default"}],
+            "vpls": [{"name": "l2"}, dict({"name": "s"}, **vpls)],
+        },
+    }
+    return CLASSIC + "yang-config json\n" + json.dumps(doc, indent=2) + "\n"
+
+
+@pytest.mark.parametrize("default_type", ["shared", "underlay"])
+def test_new_shape_with_subnet_routes_gets_vrf_default(default_type):
+    """The bridge domain that advertises its subnets without a vrf names
+    default, also where default has the type it needs already. Migrated
+    again it stays as it is."""
+    domains = subnet_routes("enable")
+    new, notes = migrate.migrate_text(new_shape(default_type, domain=domains))
+    assert notes == []
+    assert new == new_shape("shared", vrf="default", domain=domains)
+    assert migrate.migrate_text(new) == (new, [])
+
+
+@pytest.mark.parametrize(
+    "vpls",
+    [
+        {"domain": subnet_routes("disable")},
+        {"domain": subnet_routes(None)},
+        {"vrf": "RED", "domain": subnet_routes("enable")},
+        {"vrf": "default", "domain": subnet_routes("enable")},
+    ],
+    ids=["disable", "unset", "tenant", "default"],
+)
+def test_new_shape_that_asks_for_no_vrf_stays(vpls):
+    "Without subnet routes, or with a vrf, a bridge domain keeps what it has."
+    text = new_shape("shared", **vpls)
+    assert migrate.migrate_text(text) == (text, [])
 
 
 def test_typed_joins_a_written_type():
