@@ -2589,13 +2589,13 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 		return false;
 	}
 
-	/* With addpath we may be asked to TX all kinds of paths so make sure
-	 * pi is valid */
-	if (!CHECK_FLAG(pi->flags, BGP_PATH_VALID)
-	    || CHECK_FLAG(pi->flags, BGP_PATH_HISTORY)
-	    || CHECK_FLAG(pi->flags, BGP_PATH_REMOVED)) {
+	/*
+	 * With Add-Path every path of the destination is asked for: one the
+	 * selection must not take (withdrawn, suppressed by dampening, without
+	 * a valid next hop) goes to nobody.
+	 */
+	if (BGP_PATH_HOLDDOWN(pi))
 		return false;
-	}
 
 	/* If this is not the bestpath then check to see if there is an enabled
 	 * addpath
