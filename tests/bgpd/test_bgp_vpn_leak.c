@@ -2942,15 +2942,20 @@ static uint64_t red_copies(const struct bgp_path_info *pi)
  * A path flagged UPA is announced to UPA neighbors only, which the VPN
  * families never have: it has no copy, whichever entry passes it.
  */
-static struct ecommunity *upa_extcommunity(void)
+static struct ecommunity *upa_extcommunity_flags(uint8_t flags)
 {
 	struct ecommunity_val eval = { .val = { ECOMMUNITY_ENCODE_OPAQUE,
-						ECOMMUNITY_OPAQUE_SUBTYPE_UPA, 0, 0, 192, 0, 2,
+						ECOMMUNITY_OPAQUE_SUBTYPE_UPA, flags, 0, 192, 0, 2,
 						9 } };
 	struct ecommunity *ecom = ecommunity_new();
 
 	ecommunity_add_val(ecom, &eval, false, false);
 	return ecom;
+}
+
+static struct ecommunity *upa_extcommunity(void)
+{
+	return upa_extcommunity_flags(0);
 }
 
 static void upa_received_case(void)
@@ -2981,6 +2986,95 @@ static void upa_received_case(void)
 	probe_end_case("a UPA path", "received, held and released");
 
 	red_withdraw("10.17.1.0/24");
+	red_end();
+}
+
+/* pi is flagged as due: as a UPA path, and with its D-bit honored. */
+static void upa_flags_due(const struct bgp_path_info *pi, bool upa, bool drop)
+{
+	probe_due("after it", "the path flagged UPA", CHECK_FLAG(pi->flags, BGP_PATH_UPA) != 0,
+		  upa);
+	probe_due("after it", "the path flagged with the D-bit",
+		  CHECK_FLAG(pi->flags, BGP_PATH_UPA_DROP) != 0, drop);
+}
+
+/*
+ * The peer announces the prefix again without the first path being reaped:
+ * whether the path is a UPA path follows each announcement, and its copy
+ * follows that.
+ */
+static void upa_replaced_case(void)
+{
+	struct bgp_path_info *pi;
+
+	red_with_neighbor();
+	pi = red_receive("10.17.2.0/24", NULL, upa_extcommunity());
+	assert(pi && red_copies(pi) == 0);
+	probe_call("a received UPA path replaced by an announcement without the community");
+	probe_due("after it", "the same path", red_receive("10.17.2.0/24", NULL, NULL) == pi, true);
+	upa_flags_due(pi, false, false);
+	probe_due("after it", "the path's copies", red_copies(pi), 1);
+	probe_end_case("a UPA path", "replaced by a route");
+
+	pi = red_receive("10.17.4.0/24", NULL, NULL);
+	assert(pi);
+	probe_call("a received route replaced by a UPA announcement");
+	probe_due("before it", "the path's copies", red_copies(pi), 1);
+	probe_due("after it", "the same path",
+		  red_receive("10.17.4.0/24", NULL, upa_extcommunity()) == pi, true);
+	upa_flags_due(pi, true, false);
+	probe_due("after it", "the path's copies", red_copies(pi), 0);
+	probe_end_case("a UPA path", "in place of a route");
+	red_withdraw("10.17.4.0/24");
+
+	pi = red_receive("10.17.5.0/24", NULL, upa_extcommunity());
+	assert(pi);
+
+	probe_call("the UPA path withdrawn and announced as a route before its reap");
+	red_withdraw("10.17.5.0/24");
+	probe_due("after it", "the same path", red_receive("10.17.5.0/24", NULL, NULL) == pi, true);
+	upa_flags_due(pi, false, false);
+	probe_due("after it", "the path's copies", red_copies(pi), 1);
+	probe_end_case("a UPA path", "withdrawn and announced again as a route");
+	red_withdraw("10.17.2.0/24");
+	red_withdraw("10.17.5.0/24");
+	red_end();
+}
+
+/*
+ * The D-bit of an announcement counts from a neighbor with UPA only, and
+ * follows each announcement as well.
+ */
+static void upa_drop_case(void)
+{
+	struct bgp_path_info *pi;
+
+	red_with_neighbor();
+	probe_call("a UPA announcement with the D-bit from a neighbor without UPA");
+	pi = red_receive("10.17.3.0/24", NULL, upa_extcommunity_flags(BGP_UPA_FLAG_DROP));
+	assert(pi);
+	upa_flags_due(pi, true, false);
+	probe_end_case("the D-bit of a UPA path", "a neighbor without UPA");
+
+	SET_FLAG(red_peer->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_UPA);
+	probe_call("a route, then a UPA announcement with the D-bit, the neighbor with UPA");
+	red_receive("10.17.3.0/24", NULL, NULL);
+	red_receive("10.17.3.0/24", NULL, upa_extcommunity_flags(BGP_UPA_FLAG_DROP));
+	upa_flags_due(pi, true, true);
+	probe_end_case("the D-bit of a UPA path", "in place of a route");
+
+	probe_call("the same announcement without the D-bit");
+	red_receive("10.17.3.0/24", NULL, upa_extcommunity());
+	upa_flags_due(pi, true, false);
+	probe_end_case("the D-bit of a UPA path", "gone from the announcement");
+
+	probe_call("the D-bit again, then a route");
+	red_receive("10.17.3.0/24", NULL, upa_extcommunity_flags(BGP_UPA_FLAG_DROP));
+	red_receive("10.17.3.0/24", NULL, NULL);
+	upa_flags_due(pi, false, false);
+	probe_end_case("the D-bit of a UPA path", "replaced by a route");
+	UNSET_FLAG(red_peer->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_UPA);
+	red_withdraw("10.17.3.0/24");
 	red_end();
 }
 
@@ -3573,6 +3667,8 @@ int main(void)
 	copy_audit("the end of an importer");
 
 	upa_received_case();
+	upa_replaced_case();
+	upa_drop_case();
 	upa_aggregate_case();
 	copy_audit("a UPA path");
 	llgr_stale_case();
