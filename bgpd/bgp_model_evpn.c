@@ -583,7 +583,9 @@ static bool mevpn_bind_shows(enum bgp_evpn_bd_bind_input input, enum bgp_evpn_bd
 	case BGP_EVPN_BD_IN_SYNC_COMPLETE:
 	case BGP_EVPN_BD_IN_SYNC_INCOMPLETE:
 		/* the VNI is gone with the old zebra, as at zebra's delete */
-		return was == BGP_EVPN_BD_STALE && now == BGP_EVPN_BD_ABSENT;
+		if (was == BGP_EVPN_BD_STALE && now == BGP_EVPN_BD_ABSENT)
+			return true;
+		break;
 	case BGP_EVPN_BD_IN_RETIRE:
 		/* the object ends: it shows nothing more */
 		return false;
