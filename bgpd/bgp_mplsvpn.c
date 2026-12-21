@@ -2331,9 +2331,8 @@ static void vpn_export_outcome(struct bgp *to_bgp, struct bgp *from_bgp,
 	if (ret != RMAP_PERMITMATCH)
 		*rmap_bpi = NULL;
 
-	new_ecom = bgp_attr_get_ecommunity(static_attr);
-	if (!ecommunity_has_route_target(new_ecom)) {
-		ecommunity_free(&new_ecom);
+	/* the attribute owns its lists: the flush frees what it names */
+	if (!ecommunity_has_route_target(bgp_attr_get_ecommunity(static_attr))) {
 		if (debug)
 			zlog_debug("%s: %s skipping: waiting for a valid export rt list.",
 				   __func__, from_bgp->name_pretty);
