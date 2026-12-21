@@ -58,6 +58,13 @@ struct hash;
 extern void zevpn_set_table(const struct zevpn_binding *binding, struct hash *table);
 /* The instance is withdrawn because its VLAN became unmapped */
 extern void zevpn_mark_unmapped(const struct zevpn_binding *binding);
+/*
+ * The facts of the L2 bindings whose device is a port of bridge br_ifp,
+ * or which name it, may have changed outside their writes (the bridge's
+ * VLAN filtering, its link going or coming): each takes a new change
+ * mark where what its pull answers changed.
+ */
+extern void zevpn_bridge_settle(const struct interface *br_ifp);
 
 /*
  * The L2 instances that end with device ifp: those bound to it with VNI
@@ -79,8 +86,14 @@ extern struct zevpn_end_item *zevpn_device_ends(const struct interface *ifp, vni
 extern void zevpn_free_walk(const struct interface *ifp);
 
 struct zebra_vrf;
-/* The only writer of zrouter.evpn_vrf */
+/* The only writer of zrouter.evpn_vrf, then zevpn_source_settle() */
 extern void zevpn_evpn_vrf_set(struct zebra_vrf *zvrf);
+/*
+ * Whether EVPN is on may have changed: the selection takes a new change
+ * mark where the source of the pulls (the effective EVPN table, EVPN on)
+ * changed since the last settle.
+ */
+extern void zevpn_source_settle(void);
 
 /*
  * What the remote MAC writes of a VXLAN device and a VNI use, each fact

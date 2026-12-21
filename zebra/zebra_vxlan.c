@@ -6802,6 +6802,9 @@ static void zebra_evpn_model_change(bool was_on, bool replay)
 	bool on = zebra_evpn_on();
 	bool live = on && def && def->evpn_table;
 
+	/* the mode, the declaration or the underlay's VRF changed whether EVPN is on */
+	zevpn_source_settle();
+
 	/*
 	 * In model mode the EVPN VRF is the declared underlay's: an EVPN VRF
 	 * elsewhere (classic's, in a VRF, or an underlay the declaration left)
@@ -7843,6 +7846,8 @@ static void zebra_evpn_vrf_cfg_cleanup(struct zebra_vrf *zvrf, bool stale_cleanu
 		zvrf->advertise_all_vni = 0;
 		zvrf->vxlan_flood_ctrl = VXLAN_FLOOD_HEAD_END_REPL;
 		zsvc_irb_devices_schedule();
+		/* EVPN went off with the flag, the instances stay */
+		zevpn_source_settle();
 	}
 
 	wctx.gr_stale_cleanup = stale_cleanup;

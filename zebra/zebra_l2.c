@@ -29,6 +29,7 @@
 #include "zebra/zebra_l2_bridge_if.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_if.h"
+#include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_nhg.h"
 
@@ -246,6 +247,8 @@ void zebra_l2_bridge_add_update(struct interface *ifp,
 
 	/* Link all slaves to this bridge */
 	map_slaves_to_bridge(ifp, 1, false, ZEBRA_BRIDGE_NO_ACTION);
+	/* its ports' EVPN instances see its VLAN filtering and its link */
+	zevpn_bridge_settle(ifp);
 }
 
 /*
@@ -257,6 +260,7 @@ void zebra_l2_bridge_del(struct interface *ifp)
 
 	/* Unlink all slaves to this bridge */
 	map_slaves_to_bridge(ifp, 0, false, ZEBRA_BRIDGE_NO_ACTION);
+	zevpn_bridge_settle(ifp);
 }
 
 void zebra_l2if_update_bridge(struct interface *ifp, uint8_t chgflags)

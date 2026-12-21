@@ -13,6 +13,7 @@
 #include "lib/vlan.h"
 
 #include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_binding.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -40,6 +41,8 @@ struct zevpn_binding {
 	struct interface *svi_if;
 	/* L3: the MAC-VLAN on the SVI that gives the router MAC */
 	struct interface *mac_vlan_if;
+	/* L2: what its pull answered when it last settled */
+	struct zevpn_l2_value answered;
 
 	/* L2: the EVPN table that holds the instance */
 	struct hash *table;

@@ -33,6 +33,8 @@ static struct zevpn_bindings_head bindings = INIT_DLIST(bindings);
 /* the change mark's counter and the selection's value */
 static uint64_t mark_counter;
 static uint64_t selection_mark;
+/* the source of the pulls when the selection last settled */
+static struct zevpn_source source_answered;
 
 static uint64_t mark_take(struct zevpn_mark_event *event)
 {
@@ -57,6 +59,8 @@ static const struct zevpn_binding *binding_start(enum zevpn_inst_kind kind)
 
 	binding->kind = kind;
 	binding->mark = mark_take(&start);
+	/* no device yet */
+	binding->answered.gap = ZEVPN_GAP_NO_DEVICE;
 	zevpn_bindings_add_tail(&bindings, binding);
 	return binding;
 }
@@ -88,6 +92,30 @@ void zevpn_binding_end(const struct zevpn_binding **binding)
 	*binding = NULL;
 }
 
+/*
+ * An L2 binding settles: a change of what its pull answers, from the facts
+ * as they are now, takes a mark through zevpn_mark_step(). The facts are
+ * read through the binding's own VXLAN device, alive while it names it.
+ */
+static void l2_settle(struct zevpn_binding *b)
+{
+	struct zevpn_mark_event settle = { .kind = ZEVPN_MARK_SETTLE };
+	struct zevpn_mark_answer ans;
+	struct zevpn_facts f;
+
+	if (b->kind != ZEVPN_INST_L2 || !b->inst.l2)
+		return;
+	f = zevpn_dev_facts(b->vxlan_if, b->inst.l2->vni);
+	settle.value_before = b->answered;
+	settle.value_now = (struct zevpn_l2_value){ .gap = f.gap, .tuple = f.tuple };
+	settle.selection_value = selection_mark;
+	ans = zevpn_mark_step(&mark_counter, &settle);
+	assert(!ans.exhausted);
+	if (ans.take)
+		b->mark = ans.value;
+	b->answered = settle.value_now;
+}
+
 /* A field write: its mark through zevpn_mark_step() */
 static void field_written(struct zevpn_binding *binding, enum zevpn_mark_field field, bool differs)
 {
@@ -111,6 +139,7 @@ void zevpn_set_vxlan(const struct zevpn_binding *binding, struct interface *ifp)
 
 	field_written(b, ZEVPN_FIELD_VXLAN, b->vxlan_if != ifp);
 	b->vxlan_if = ifp;
+	l2_settle(b);
 }
 
 void zevpn_set_bridge(const struct zevpn_binding *binding, struct interface *ifp)
@@ -119,6 +148,7 @@ void zevpn_set_bridge(const struct zevpn_binding *binding, struct interface *ifp
 
 	field_written(b, ZEVPN_FIELD_BRIDGE, b->bridge_if != ifp);
 	b->bridge_if = ifp;
+	l2_settle(b);
 }
 
 void zevpn_set_vid(const struct zevpn_binding *binding, vlanid_t vid)
@@ -127,6 +157,7 @@ void zevpn_set_vid(const struct zevpn_binding *binding, vlanid_t vid)
 
 	field_written(b, ZEVPN_FIELD_VLAN, b->vid != vid);
 	b->vid = vid;
+	l2_settle(b);
 }
 
 void zevpn_set_svi(const struct zevpn_binding *binding, struct interface *ifp)
@@ -155,22 +186,45 @@ void zevpn_mark_unmapped(const struct zevpn_binding *binding)
 	struct zevpn_mark_event unmapped = { .kind = ZEVPN_MARK_UNMAPPED };
 
 	writable(binding)->mark = mark_take(&unmapped);
+	l2_settle(writable(binding));
+}
+
+void zevpn_bridge_settle(const struct interface *br_ifp)
+{
+	const struct zebra_if *zif;
+	struct zevpn_binding *b;
+
+	frr_each (zevpn_bindings, &bindings, b) {
+		zif = b->vxlan_if ? b->vxlan_if->info : NULL;
+		if (b->bridge_if == br_ifp ||
+		    (zif && zif->brslave_info.bridge_ifindex == br_ifp->ifindex))
+			l2_settle(b);
+	}
+}
+
+void zevpn_source_settle(void)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+	struct zevpn_mark_event source = { .kind = ZEVPN_MARK_SOURCE };
+	struct zevpn_mark_answer ans;
+
+	source.source_before = source_answered;
+	source.source_now = (struct zevpn_source){
+		.table = zvrf ? zvrf->evpn_table : NULL,
+		.on = zebra_evpn_on(),
+	};
+	source.selection_value = selection_mark;
+	ans = zevpn_mark_step(&mark_counter, &source);
+	assert(!ans.exhausted);
+	if (ans.take)
+		selection_mark = ans.value;
+	source_answered = source.source_now;
 }
 
 void zevpn_evpn_vrf_set(struct zebra_vrf *zvrf)
 {
-	struct zebra_vrf *before = zebra_vrf_get_evpn();
-	struct zevpn_mark_event select = { .kind = ZEVPN_MARK_SOURCE };
-	struct zevpn_mark_answer ans;
-
 	zrouter.evpn_vrf = zvrf;
-	select.source_before.table = before;
-	select.source_now.table = zebra_vrf_get_evpn();
-	select.selection_value = selection_mark;
-	ans = zevpn_mark_step(&mark_counter, &select);
-	assert(!ans.exhausted);
-	if (ans.take)
-		selection_mark = ans.value;
+	zevpn_source_settle();
 }
 
 /* ---- a device's end ---- */
@@ -333,10 +387,13 @@ struct zevpn_target zevpn_l2_target(vni_t vni)
 	struct zevpn_mark_event answer = { .kind = ZEVPN_MARK_ANSWER };
 	struct zebra_evpn *zevpn = NULL;
 
+	/* what changed unseen by a settle is seen here */
+	zevpn_source_settle();
 	answer.evpn_on = zebra_evpn_on();
 	if (answer.evpn_on)
 		zevpn = zebra_evpn_lookup(vni);
 	if (zevpn) {
+		l2_settle(writable(zevpn->binding));
 		t.facts = zevpn_l2_dev_facts(zevpn);
 		answer.live = true;
 		answer.binding_value = zevpn->binding->mark;
