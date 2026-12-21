@@ -3872,22 +3872,10 @@ static inline uint32_t bgp_vrf_interfaces(struct bgp *bgp, bool active)
 }
 
 /* Link BGP instance to VRF. */
-static inline void bgp_vrf_link(struct bgp *bgp, struct vrf *vrf)
-{
-	bgp->vrf_id = vrf->vrf_id;
-	if (vrf->info != (void *)bgp)
-		vrf->info = (void *)bgp_lock(bgp);
-}
+extern void bgp_vrf_link(struct bgp *bgp, struct vrf *vrf);
 
 /* Unlink BGP instance from VRF. */
-static inline void bgp_vrf_unlink(struct bgp *bgp, struct vrf *vrf)
-{
-	bgp->vrf_id = VRF_UNKNOWN;
-	if (vrf->info == (void *)bgp) {
-		vrf->info = NULL;
-		bgp_unlock(bgp);
-	}
-}
+extern void bgp_vrf_unlink(struct bgp *bgp, struct vrf *vrf);
 
 static inline bool bgp_in_graceful_shutdown(struct bgp *bgp)
 {

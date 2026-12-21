@@ -33,6 +33,7 @@
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_zebra_assoc.h"
 
 extern struct zclient *bgp_zclient;
 
@@ -1326,6 +1327,42 @@ static bool make_prefix(int afi, struct bgp_path_info *pi, struct prefix *p,
 	return true;
 }
 
+/* Put one register or unregister on the wire */
+static enum bgp_zebra_assoc_result bgp_nht_wire_send(const struct bgp_zebra_assoc_msg *msg,
+						     void *arg)
+{
+	switch (zclient_send_rnh_id(bgp_zclient, msg->command, &msg->prefix, SAFI_UNICAST,
+				    msg->connected, msg->resolve_via_default, msg->vrf_id,
+				    msg->id)) {
+	case ZCLIENT_SEND_SUCCESS:
+		return BGP_ZA_OK;
+	case ZCLIENT_SEND_BUFFERED:
+		return BGP_ZA_BUFFERED;
+	case ZCLIENT_SEND_FAILURE:
+		break;
+	}
+	return BGP_ZA_FAILED;
+}
+
+/*
+ * The one sender of bgpd's next-hop registers and unregisters: prefix p of
+ * the instance, with the caller's flags.
+ */
+static enum bgp_zebra_assoc_result bgp_nht_zebra_send(struct bgp *bgp, const struct prefix *p,
+						      int command, bool connected,
+						      bool resolve_via_default)
+{
+	struct bgp_zebra_assoc_msg msg = {
+		.command = command,
+		.vrf_id = bgp->vrf_id,
+		.connected = connected,
+		.resolve_via_default = resolve_via_default,
+	};
+
+	prefix_copy(&msg.prefix, p);
+	return bgp_nht_wire_send(&msg, NULL);
+}
+
 /**
  * sendmsg_zebra_rnh -- Format and send a nexthop register/Unregister
  *   command to Zebra.
@@ -1339,7 +1376,7 @@ static void sendmsg_zebra_rnh(struct bgp_nexthop_cache *bnc, int command)
 {
 	bool match_p = false;
 	bool resolve_via_default = false;
-	int ret;
+	enum bgp_zebra_assoc_result ret;
 
 	if (!bgp_zclient)
 		return;
@@ -1371,10 +1408,8 @@ static void sendmsg_zebra_rnh(struct bgp_nexthop_cache *bnc, int command)
 			   zserv_command_string(command), &bnc->prefix,
 			   bnc->bgp->name_pretty);
 
-	ret = zclient_send_rnh(bgp_zclient, command, &bnc->prefix, SAFI_UNICAST,
-			       match_p, resolve_via_default,
-			       bnc->bgp->vrf_id);
-	if (ret == ZCLIENT_SEND_FAILURE) {
+	ret = bgp_nht_zebra_send(bnc->bgp, &bnc->prefix, command, match_p, resolve_via_default);
+	if (ret == BGP_ZA_FAILED) {
 		flog_warn(EC_BGP_ZEBRA_SEND,
 			  "sendmsg_nexthop: zclient_send_message() failed");
 		return;

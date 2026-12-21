@@ -4690,6 +4690,24 @@ struct bgp *bgp_lookup_vrf_instance(const char *name, bool filter_auto)
 	return bgp && bgp->inst_type == BGP_INSTANCE_TYPE_VRF ? bgp : NULL;
 }
 
+/* Link BGP instance to VRF. */
+void bgp_vrf_link(struct bgp *bgp, struct vrf *vrf)
+{
+	bgp->vrf_id = vrf->vrf_id;
+	if (vrf->info != (void *)bgp)
+		vrf->info = (void *)bgp_lock(bgp);
+}
+
+/* Unlink BGP instance from VRF. */
+void bgp_vrf_unlink(struct bgp *bgp, struct vrf *vrf)
+{
+	bgp->vrf_id = VRF_UNKNOWN;
+	if (vrf->info == (void *)bgp) {
+		vrf->info = NULL;
+		bgp_unlock(bgp);
+	}
+}
+
 /* Lookup BGP instance based on VRF id. */
 /* Note: Only to be used for incoming messages from Zebra. */
 struct bgp *bgp_lookup_by_vrf_id(vrf_id_t vrf_id)
