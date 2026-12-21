@@ -12,9 +12,11 @@ case's messages. The records keep every message as zebra receives it.
 
 import json
 import os
+import subprocess
 import sys
 
 from lib import topotest
+from munet.ownedproc import ns_identity, runs_program
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
@@ -134,33 +136,83 @@ CASES = [
 ]
 
 
+def _holder(router, cmd, inside, what):
+    """A sleep the router starts as a child of ours, held by its Popen.
+    Returns once that process runs sleep in a network namespace inside()
+    accepts (nsenter and unshare place it there before they exec sleep)."""
+    proc = router.popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    # an unreaped child of ours keeps its number, so /proc names it
+    def placed():
+        return runs_program(proc.pid, "sleep") and inside(ns_identity(proc.pid))
+
+    ok, _ = topotest.run_and_expect(placed, True, count=40, wait=0.25)
+    if not ok:
+        _stop_proc(proc)
+    assert ok, "%s holder pid %d not in its namespace (net %s, router %s)" % (
+        what,
+        proc.pid,
+        ns_identity(proc.pid),
+        router.net.netns_identity(),
+    )
+    return proc
+
+
+def _stop_proc(proc):
+    # Popen polls before it signals: never a reaped number
+    proc.terminate()
+    proc.wait()
+
+
 def start(router, logdir):
-    """Start the recorder and the two namespace holders. Returns the state."""
+    """Start the two namespace holders, one in the router's network
+    namespace ({here}) and one in a namespace of its own ({other}), and the
+    recorder. Returns the state."""
     out = os.path.join(logdir, "linkrec.jsonl")
-    proc = router.popen([sys.executable, "-I", os.path.join(CWD, "linkrec.py"), out])
-    here = router.cmd_raises("sleep 3600 > /dev/null 2>&1 & echo $!").strip()
-    other = router.cmd_raises(
-        "unshare -n sleep 3600 > /dev/null 2>&1 & echo $!"
-    ).strip()
-    st = {
-        "router": router,
-        "proc": proc,
-        "out": out,
-        "here": here,
-        "other": other,
-        "pos": 0,
-        "mark": 0,
-        "logdir": logdir,
-    }
-    # the dump comes first
-    _wait(st, lambda recs: any(r.get("dumpDone") for r in recs))
+    netns = router.net.netns_identity()
+    assert netns is not None, "%s holds no network namespace" % router.name
+    procs = []
+    try:
+        procs.append(_holder(router, ["sleep", "3600"], lambda ns: ns == netns, "here"))
+        procs.append(
+            _holder(
+                router,
+                ["unshare", "-n", "sleep", "3600"],
+                lambda ns: ns not in (None, netns),
+                "other",
+            )
+        )
+        procs.append(
+            router.popen([sys.executable, "-I", os.path.join(CWD, "linkrec.py"), out])
+        )
+        st = {
+            "router": router,
+            "procs": procs,
+            "out": out,
+            "here": str(procs[0].pid),
+            "other": str(procs[1].pid),
+            "pos": 0,
+            "mark": 0,
+            "logdir": logdir,
+        }
+        # the dump comes first
+        _wait(st, lambda recs: any(r.get("dumpDone") for r in recs))
+    except BaseException:
+        for proc in reversed(procs):
+            _stop_proc(proc)
+        raise
     return st
 
 
 def stop(st):
-    st["proc"].terminate()
-    st["proc"].wait()
-    st["router"].cmd("kill %s %s" % (st["here"], st["other"]))
+    # the recorder first, the holders after it
+    for proc in reversed(st["procs"]):
+        _stop_proc(proc)
 
 
 def _read(st):
