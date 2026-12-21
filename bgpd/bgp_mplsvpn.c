@@ -2239,7 +2239,7 @@ void vpn_leak_from_vrf_update(struct bgp *to_bgp,	     /* to */
 	}
 
 	/* a wait of the route is decided again below */
-	bgp_vpn_label_wait_set(from_bgp, afi, p, BGP_VPN_LABEL_WAIT_NONE);
+	bgp_vpn_label_wait_set(from_bgp, afi, path_vrf, BGP_VPN_LABEL_WAIT_NONE);
 
 	/* Is this route exportable into the VPN table? */
 	if (!is_route_injectable_into_vpn(path_vrf))
@@ -2439,7 +2439,7 @@ void vpn_leak_from_vrf_update(struct bgp *to_bgp,	     /* to */
 		 */
 		vpn_leak_from_vrf_withdraw_vpn_path(to_bgp, from_bgp, path_vrf);
 		/* the route's own wait, for the route-leak show */
-		bgp_vpn_label_wait_set(from_bgp, afi, p, label_wait);
+		bgp_vpn_label_wait_set(from_bgp, afi, path_vrf, label_wait);
 		bgp_attr_flush(&static_attr);
 		return;
 	}
@@ -2513,7 +2513,7 @@ static void vpn_leak_from_vrf_withdraw_vpn_path(struct bgp *to_bgp, struct bgp *
 	}
 
 	/* a route withdrawn waits for nothing */
-	bgp_vpn_label_wait_set(from_bgp, afi, p, BGP_VPN_LABEL_WAIT_NONE);
+	bgp_vpn_label_wait_set(from_bgp, afi, path_vrf, BGP_VPN_LABEL_WAIT_NONE);
 
 	/* Is this route exportable into the VPN table? */
 	if (!is_route_injectable_into_vpn(path_vrf))
