@@ -35,6 +35,8 @@ CASES = [
     "kernel: that end asks the kernel for nothing",
     "kernel: a single VXLAN device freed ends its instance before its VNI table, asking the kernel for nothing",
     "type: a VXLAN device given another type ends its instance, the VXLAN type back makes none",
+    "bridge: a bridge made and deleted leaves no VLAN table behind",
+    "bridge: a bridge renamed while down, then deleted, leaves no VLAN table behind",
     "cost: a single VXLAN device of 4000 VNIs with 4000 instances is deleted within 5 s",
     "free walk: an ended SVI leaves every binding in every table",
     "free walk: an ended bridge leaves every binding in every table, the mark greater",

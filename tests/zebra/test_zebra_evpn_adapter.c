@@ -800,6 +800,68 @@ static void device_end_by_type(void)
 	zevpn_evpn_vrf_set(NULL);
 }
 
+struct mt_count {
+	const char *name;
+	size_t n;
+};
+
+static int mt_counting(void *arg, struct memgroup *mg, struct memtype *mt)
+{
+	struct mt_count *c = arg;
+
+	if (mt && !strcmp(mt->name, c->name))
+		c->n += mt->n_alloc;
+	return 0;
+}
+
+/* The live allocations of the memory type called name */
+static size_t allocated(const char *name)
+{
+	struct mt_count c = { .name = name };
+
+	qmem_walk(mt_counting, &c);
+	return c.n;
+}
+
+/* A link message of the kernel for the device index called name, down */
+static void link_named(enum dplane_op_e op, const char *name, ifindex_t index,
+		       enum zebra_iftype type)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+	dplane_ctx_set_op(ctx, op);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifname(ctx, name);
+	dplane_ctx_set_ifindex(ctx, index);
+	dplane_ctx_set_ifp_vrf_id(ctx, VRF_DEFAULT);
+	dplane_ctx_set_ifp_family(ctx, AF_UNSPEC);
+	dplane_ctx_set_ifp_zif_type(ctx, type);
+	zebra_if_dplane_result(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+/*
+ * A bridge's VLAN table goes with the bridge, also where zebra ends the
+ * bridge under its old name because the device was renamed while down.
+ */
+static void bridge_vlan_table_end(void)
+{
+	size_t hashes = allocated("Hash"), index = allocated("Hash Index");
+
+	link_named(DPLANE_OP_INTF_INSTALL, "brt1", 990, ZEBRA_IF_BRIDGE);
+	link_named(DPLANE_OP_INTF_DELETE, "brt1", 990, ZEBRA_IF_BRIDGE);
+	check("bridge: a bridge made and deleted leaves no VLAN table behind",
+	      allocated("Hash") == hashes && allocated("Hash Index") == index);
+
+	link_named(DPLANE_OP_INTF_INSTALL, "brt2", 991, ZEBRA_IF_BRIDGE);
+	link_named(DPLANE_OP_INTF_INSTALL, "brt2b", 991, ZEBRA_IF_BRIDGE);
+	link_named(DPLANE_OP_INTF_DELETE, "brt2b", 991, ZEBRA_IF_BRIDGE);
+	printf("bridge: hashes %zu then %zu, hash indexes %zu then %zu\n", hashes,
+	       allocated("Hash"), index, allocated("Hash Index"));
+	check("bridge: a bridge renamed while down, then deleted, leaves no VLAN table behind",
+	      allocated("Hash") == hashes && allocated("Hash Index") == index);
+}
+
 static void device_end_cost(void)
 {
 	enum { N = 4000 };
@@ -1183,6 +1245,7 @@ int main(int argc, char **argv)
 	device_end_in_every_table();
 	device_end_kernel();
 	device_end_by_type();
+	bridge_vlan_table_end();
 	device_end_cost();
 	free_walk();
 	device_kind_by_type();
