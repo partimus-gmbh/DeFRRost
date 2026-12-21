@@ -37,8 +37,10 @@ extern void bgp_revalidate_end(struct bgp *bgp);
 extern struct bgp *bgp_path_rpki_bgp(const struct bgp_path_info *path);
 /*
  * The RPKI answers of bgp's validator may have changed for p and what it
- * covers (NULL: for every prefix) of afi: the sources of bgp's VPN export
- * pass it, an export route-map reads the answers.
+ * covers (NULL: for every prefix) of afi: every source it answers for
+ * passes its VPN export, in each instance whose export route-map reads
+ * RPKI answers. The source of a tenant's import of an EVPN route is one of
+ * the instance that received the route.
  */
 extern void bgp_revalidate_vpn_exports(struct bgp *bgp, afi_t afi, const struct prefix *p);
 
