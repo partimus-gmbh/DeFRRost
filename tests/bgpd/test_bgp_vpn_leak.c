@@ -49,10 +49,12 @@
 #include "bgpd/bgp_leak_hold.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_path.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_table.h"
+#include "bgpd/bgp_vpn_export.h"
 #include "bgpd/bgp_vpn_label.h"
 
 #include "tests/bgpd/test_bgp_cli_probe.h"
@@ -1691,6 +1693,108 @@ static void export_transport_kept_case(void)
 }
 
 /*
+ * A copy's transport is what bgpd reads of the path: an SRv6 L3 service,
+ * the source's own one that the copy inherits or the exporter's SID, else
+ * its label. The source's own service is set by hand, as a route received
+ * with one carries it.
+ */
+static void source_service(struct bgp_path_info *pi)
+{
+	struct bgp_attr_srv6_service *service;
+	struct attr attr;
+
+	service = XCALLOC(MTYPE_BGP_SRV6_SERVICE, sizeof(*service));
+	service->endpoint_behavior = SRV6_ENDPOINT_BEHAVIOR_END_DT4;
+	assert(inet_pton(AF_INET6, "2001:db8:99::1", &service->sid) == 1);
+	bgp_attr_dup_into(&attr, pi->attr);
+	bgp_attr_set_srv6_l3service(&attr, service);
+	bgp_path_attr_set(pi->net, pi, bgp_attr_intern(&attr), BGP_PATH_ATTR_SET_ROUTE);
+	bgp_attr_flush(&attr);
+}
+
+/* The transport pi's record names for the copy, 0 for none. */
+static uint8_t transport_of(const struct bgp_path_info *copy)
+{
+	return copy && copy->extra && copy->extra->vrfleak ? copy->extra->vrfleak->link.transport
+							   : 0;
+}
+
+static void export_inherited_service_case(void)
+{
+	struct bgp_path_info *pi = red_network_exported("10.16.9.0/24");
+	struct bgp_path_info *before, *after;
+	struct in6_addr own;
+
+	assert(pi);
+	before = the_copy(pi);
+	probe_call(
+		"RED's network exported with the label 100, then with an SRv6 service of its own");
+	probe_due("before it", "the copy recorded as MPLS", transport_of(before),
+		  BGP_VPN_EXPORT_MPLS);
+	source_service(pi);
+	vpn_leak_from_vrf_update(def, red, pi);
+	run_queues();
+	after = the_copy(pi);
+	probe_due("after it", "the copies with an SRv6 service", copies_of(pi, "65001:7", true), 1);
+	probe_due("after it", "the copies without", copies_of(pi, "65001:7", false), 0);
+	probe_due("after it", "a new path", after && after != before, true);
+	probe_due("after it", "the copy recorded as SRv6", transport_of(after),
+		  BGP_VPN_EXPORT_SRV6);
+	probe_end_case("a source and its copies",
+		       "an SRv6 service of its own, the copy a new path of SRv6");
+
+	probe_call("RED's SID set by hand, the network exported again");
+	before = the_copy(pi);
+	red_sid(true);
+	vpn_leak_from_vrf_update(def, red, pi);
+	run_queues();
+	after = the_copy(pi);
+	probe_due("after it", "the same path", after && after == before, true);
+	assert(inet_pton(AF_INET6, "2001:db8:99::1", &own) == 1);
+	probe_due("after it", "the copies with an SRv6 service", copies_of(pi, "65001:7", true), 1);
+	probe_due("after it", "the copies without", copies_of(pi, "65001:7", false), 0);
+	probe_due("after it", "the copy with RED's SID, not the network's own",
+		  after && bgp_attr_get_srv6_l3service(after->attr) &&
+			  memcmp(&bgp_attr_get_srv6_l3service(after->attr)->sid, &own, sizeof(own)),
+		  true);
+	probe_due("after it", "the copy recorded as SRv6", transport_of(after),
+		  BGP_VPN_EXPORT_SRV6);
+	probe_end_case("a source and its copies",
+		       "an SRv6 service of its own, a label and RED's SID, one copy");
+	red_sid(false);
+	red_end();
+}
+
+/*
+ * A take-over the write refuses changes no record: RED's copy, flagged
+ * removed and waiting for its reap, is taken over by the null label while
+ * RED's VRF is unknown.
+ */
+static void export_refused_takeover_case(void)
+{
+	struct bgp_path_info *pi = red_network_exported("10.16.10.0/24");
+	struct vpn_policy *policy = &red->vpn_policy[AFI_IP];
+	struct bgp_path_info *copy;
+
+	assert(pi);
+	copy = the_copy(pi);
+	assert(copy);
+	probe_call("RED's copy flagged removed, no label, RED's VRF unknown, then exported");
+	bgp_path_info_set_flag(copy->net, copy, BGP_PATH_REMOVED);
+	policy->tovpn_label = MPLS_LABEL_NONE;
+	red->vrf_id = VRF_UNKNOWN;
+	vpn_leak_from_vrf_update(def, red, pi);
+	probe_due("after it", "the copy still removed",
+		  !!CHECK_FLAG(copy->flags, BGP_PATH_REMOVED), true);
+	probe_due("after it", "the copy recorded as MPLS", transport_of(copy), BGP_VPN_EXPORT_MPLS);
+	probe_end_case("a source and its copies", "a take-over refused, the record unchanged");
+	red->vrf_id = FAKE_VRF_ID;
+	policy->tovpn_label = 100;
+	vpn_leak_from_vrf_update(def, red, pi);
+	red_end();
+}
+
+/*
  * A source kept as history asks for the automatic label as the export of
  * any source does: the grant of that label exports it once it is usable
  * again. RED's network is kept as history before RED exports, so no other
@@ -2462,6 +2566,8 @@ int main(void)
 	export_wait_no_default_case();
 	export_transport_kept_case();
 	export_history_label_case();
+	export_inherited_service_case();
+	export_refused_takeover_case();
 	copy_audit("a source and its copies");
 	oracle_sequences();
 	refused_import_case();
