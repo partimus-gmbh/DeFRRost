@@ -28,6 +28,7 @@
 #include "if.h"
 #include "linklist.h"
 #include "memory.h"
+#include "network.h"
 #include "json.h"
 #include "prefix.h"
 #include "printfrr.h"
@@ -1679,6 +1680,302 @@ static void export_transport_kept_case(void)
 }
 
 /*
+ * The oracle: the VPN export copies of RED's sources after any sequence of
+ * events are what a rebuild from RED's state gives (the exporter-wide
+ * withdrawal and export of bgpd, the processing run until idle): for each
+ * copy not removed its source, RD, transport, attribute and label, and
+ * each source's wait and per-next-hop label. The record's audit finds no
+ * error. Checked after each group of cases and after each event of 200
+ * seeded sequences of 10 events over RED (exporting under 65001:7 or 65001:1 with
+ * the label 100, automatic or none, an SRv6 SID or none, an export
+ * route-map denying or none, two networks, BLUE importing or not).
+ */
+struct oracle_copy {
+	const struct bgp_path_info *source;
+	struct prefix_rd rd;
+	uint8_t transport;
+	const struct attr *attr;
+	mpls_label_t label;
+};
+
+struct oracle_snapshot {
+	struct oracle_copy copies[64];
+	unsigned int n;
+	/* per source of RED: whether it waits, whether it holds a per-next-hop label */
+	const struct bgp_path_info *sources[16];
+	bool waits[16];
+	bool on_label[16];
+	unsigned int sources_n;
+};
+
+/* the copies the sequences compared, so a run that compares none shows */
+static unsigned long oracle_copies;
+
+static int oracle_copy_cmp(const void *a, const void *b)
+{
+	const struct oracle_copy *x = a, *y = b;
+
+	if (x->source != y->source)
+		return x->source < y->source ? -1 : 1;
+	if (memcmp(x->rd.val, y->rd.val, sizeof(x->rd.val)))
+		return memcmp(x->rd.val, y->rd.val, sizeof(x->rd.val));
+	return (int)x->transport - (int)y->transport;
+}
+
+static void oracle_take(struct oracle_snapshot *snap)
+{
+	struct bgp_rd_iter it;
+	struct bgp_table *table;
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+
+	memset(snap, 0, sizeof(*snap));
+	for (table = bgp_rd_first(&it, def->rib[AFI_IP][SAFI_MPLS_VPN]); table;
+	     table = bgp_rd_next(&it))
+		for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))
+			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+				if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) || !pi->extra ||
+				    !pi->extra->vrfleak || pi->extra->vrfleak->bgp_orig != red ||
+				    snap->n == array_size(snap->copies))
+					continue;
+				snap->copies[snap->n++] = (struct oracle_copy){
+					.source = pi->extra->vrfleak->parent,
+					.rd = table->rd,
+					.transport = pi->extra->vrfleak->link.transport,
+					.attr = pi->attr,
+					.label = BGP_PATH_INFO_NUM_LABELS(pi)
+							 ? pi->extra->labels->label[0]
+							 : MPLS_INVALID_LABEL,
+				};
+			}
+	qsort(snap->copies, snap->n, sizeof(snap->copies[0]), oracle_copy_cmp);
+	for (dest = bgp_table_top(red->rib[AFI_IP][SAFI_UNICAST]); dest;
+	     dest = bgp_route_next(dest))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+			if (snap->sources_n == array_size(snap->sources))
+				continue;
+			snap->sources[snap->sources_n] = pi;
+			snap->waits[snap->sources_n] = bgp_vpn_label_wait_of(red, AFI_IP, pi);
+			snap->on_label[snap->sources_n++] = CHECK_FLAG(pi->flags,
+								       BGP_PATH_MPLSVPN_LABEL_NH);
+		}
+}
+
+static bool oracle_same(const struct oracle_snapshot *a, const struct oracle_snapshot *b)
+{
+	if (a->n != b->n || a->sources_n != b->sources_n)
+		return false;
+	for (unsigned int i = 0; i < a->n; i++)
+		if (oracle_copy_cmp(&a->copies[i], &b->copies[i]) ||
+		    a->copies[i].attr != b->copies[i].attr ||
+		    a->copies[i].label != b->copies[i].label)
+			return false;
+	for (unsigned int i = 0; i < a->sources_n; i++)
+		if (a->sources[i] != b->sources[i] || a->waits[i] != b->waits[i] ||
+		    a->on_label[i] != b->on_label[i])
+			return false;
+	return true;
+}
+
+/* After what: the copies of RED against a rebuild, and the audit. */
+static bool oracle_check(const char *after)
+{
+	struct oracle_snapshot *now = XCALLOC(MTYPE_TMP, sizeof(*now));
+	struct oracle_snapshot *again = XCALLOC(MTYPE_TMP, sizeof(*again));
+	struct bgp_copy_audit audit;
+	bool same;
+
+	run_queues();
+	oracle_take(now);
+	__real_vpn_leak_from_vrf_withdraw_all(def, red, AFI_IP);
+	__real_vpn_leak_from_vrf_update_all(def, red, AFI_IP);
+	run_queues();
+	oracle_take(again);
+	same = oracle_same(now, again);
+	oracle_copies += now->n;
+	bgp_copy_audit(&audit, NULL, NULL);
+	if (!same || bgp_copy_audit_errors(&audit))
+		printf("the oracle, %s: %u copies, %u after the rebuild, %u errors of the audit\n",
+		       after, now->n, again->n, bgp_copy_audit_errors(&audit));
+	same = same && !bgp_copy_audit_errors(&audit);
+	XFREE(MTYPE_TMP, now);
+	XFREE(MTYPE_TMP, again);
+	return same;
+}
+
+/* The state of a sequence over RED. */
+static bool seq_net[2];
+static bool seq_rd1, seq_auto, seq_blue;
+
+static void seq_commit(void)
+{
+	static char networks[128];
+
+	leak[I_RED] = seq_rd1 ? (seq_auto ? RD(1) "," EXPORT_RT(RT(9)) "," LABEL_AUTO "," EXPORT_ON
+					  : RD(1) "," EXPORT_RT(RT(9)) "," LABEL "," EXPORT_ON)
+			      : (seq_auto ? RD(7) "," EXPORT_RT(RT(9)) "," LABEL_AUTO "," EXPORT_ON
+					  : RD(7) "," EXPORT_RT(RT(9)) "," LABEL "," EXPORT_ON);
+	leak[I_BLUE] = seq_blue ? IMPORT_RT(RT(9)) "," IMPORT_ON : "";
+	snprintfrr(networks, sizeof(networks), "%s%s%s%s%s",
+		   seq_net[0] || seq_net[1] ? "\"network\":[" : "",
+		   seq_net[0] ? NETWORK("10.19.1.0/24") : "", seq_net[0] && seq_net[1] ? "," : "",
+		   seq_net[1] ? NETWORK("10.19.2.0/24") : "", seq_net[0] || seq_net[1] ? "]" : "");
+	unicast[I_RED] = networks;
+	tree_setup();
+}
+
+/* Every source of RED exported, as a walk would. */
+static void seq_pass_all(void)
+{
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+
+	for (dest = bgp_table_top(red->rib[AFI_IP][SAFI_UNICAST]); dest;
+	     dest = bgp_route_next(dest))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			vpn_leak_from_vrf_update(def, red, pi);
+}
+
+/* A source of RED, the n-th, NULL for none. */
+static struct bgp_path_info *seq_source(unsigned int n)
+{
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+
+	for (dest = bgp_table_top(red->rib[AFI_IP][SAFI_UNICAST]); dest;
+	     dest = bgp_route_next(dest))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			if (!n--) {
+				bgp_dest_unlock_node(dest);
+				return pi;
+			}
+	return NULL;
+}
+
+static void seq_event(struct route_map *deny, unsigned int ev)
+{
+	struct vpn_policy *policy = &red->vpn_policy[AFI_IP];
+	struct bgp_path_info *pi;
+
+	switch (ev) {
+	case 0:
+	case 1:
+		seq_net[ev] = !seq_net[ev];
+		seq_commit();
+		return;
+	case 2:
+		/* the RD, with the walks */
+		seq_rd1 = !seq_rd1;
+		seq_commit();
+		return;
+	case 3:
+		/* the RD without the walks, then a pass of every source */
+		seq_rd1 = !seq_rd1;
+		export_walks = false;
+		seq_commit();
+		export_walks = true;
+		seq_pass_all();
+		return;
+	case 4:
+		/* the label, manual or automatic and not granted */
+		seq_auto = !seq_auto;
+		seq_commit();
+		return;
+	case 5:
+		/* no label, or the label of the configuration again */
+		vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+		policy->tovpn_label = policy->tovpn_label == MPLS_LABEL_NONE ? 100
+									     : MPLS_LABEL_NONE;
+		vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+		return;
+	case 6:
+		vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+		red_sid(!policy->tovpn_sid);
+		vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+		return;
+	case 7:
+		vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+		policy->rmap[BGP_VPN_POLICY_DIR_TOVPN] = policy->rmap[BGP_VPN_POLICY_DIR_TOVPN]
+								 ? NULL
+								 : deny;
+		vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+		return;
+	case 8:
+		/* the hold taken, every source exported under it, released */
+		vpn_leak_hold_take();
+		seq_pass_all();
+		vpn_leak_hold_release();
+		return;
+	case 9:
+	case 10:
+		/* a source flagged removed, with its withdrawal or without */
+		pi = seq_source(frr_weak_random() % 2);
+		if (!pi || CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			return;
+		bgp_path_info_set_flag(pi->net, pi, BGP_PATH_REMOVED);
+		if (ev == 9)
+			vpn_leak_from_vrf_withdraw(def, red, pi);
+		return;
+	case 11:
+		/* the removed paths of RED reaped, the processing run */
+		for (unsigned int i = 0; (pi = seq_source(i)); i++)
+			if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED)) {
+				bgp_path_info_reap(pi->net, pi);
+				i = (unsigned int)-1;
+			}
+		run_queues();
+		return;
+	case 12:
+		seq_blue = !seq_blue;
+		blue->vrf_id = seq_blue ? FAKE_VRF_ID + 1 : VRF_UNKNOWN;
+		seq_commit();
+		return;
+	}
+}
+#define SEQ_EVENTS 13
+#define SEQ_DEPTH  10
+#define SEQUENCES  200
+
+static void oracle_sequences(void)
+{
+	struct route_map *deny = route_map_get("RED-DENY");
+	unsigned int seed = 20261221, failed = 0;
+	char after[64];
+
+	route_map_index_get(deny, RMAP_DENY, 10);
+	printf("the oracle: seed %u\n", seed);
+	srandom(seed);
+	for (unsigned int n = 0; n < SEQUENCES; n++) {
+		memset(seq_net, 0, sizeof(seq_net));
+		seq_rd1 = seq_auto = seq_blue = false;
+		export_walks = true;
+		seq_net[0] = true;
+		seq_commit();
+		/* the VRF known: the exports the walk of its arrival makes */
+		red->vrf_id = FAKE_VRF_ID;
+		__real_vpn_leak_from_vrf_update_all(def, red, AFI_IP);
+		for (unsigned int d = 0; d < SEQ_DEPTH; d++) {
+			seq_event(deny, frr_weak_random() % SEQ_EVENTS);
+			snprintfrr(after, sizeof(after), "sequence %u, event %u", n, d);
+			failed += !oracle_check(after);
+		}
+		red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+		if (red->vpn_policy[AFI_IP].tovpn_sid)
+			red_sid(false);
+		export_walks = false;
+		red->vrf_id = VRF_UNKNOWN;
+		blue->vrf_id = VRF_UNKNOWN;
+		tree_reset();
+		run_queues();
+	}
+	printf("the oracle: %lu copies compared\n", oracle_copies);
+	probe_call("200 sequences of 10 events over RED");
+	probe_due("after them", "the sequences whose copies are not a rebuild's", failed, 0);
+	probe_due("after them", "some copies compared", oracle_copies > 0, true);
+	probe_end_case("the oracle", "200 seeded sequences");
+}
+
+/*
  * The import of a VPN path into a VRF that refuses the path takes back
  * every import an earlier version of it made there, of every transport.
  * PURPLE (AS 65002) imports 65001:1. A path comes with an MPLS label,
@@ -2038,6 +2335,7 @@ static void copy_audit(const char *after)
 	probe_due(after, "the copies set twice", audit.relinks, 0);
 	probe_due(after, "the sources freed while copies held them", audit.sources_freed, 0);
 	probe_due(after, "the links whose copy is in no table walked", audit.links_not_found, 0);
+	probe_due(after, "RED's copies a rebuild's", oracle_check(after), true);
 	probe_end_case("the copy record", after);
 }
 
@@ -2107,6 +2405,7 @@ int main(void)
 	export_wait_no_default_case();
 	export_transport_kept_case();
 	copy_audit("a source and its copies");
+	oracle_sequences();
 	refused_import_case();
 	copy_audit("an import refused");
 	projection_case();

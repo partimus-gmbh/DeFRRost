@@ -69,6 +69,7 @@ for case in [
     "a source and its copies, a label value to no label, the same path",
     "a source and its copies, no label to an SRv6 SID, the same path",
     "the copy record, a source and its copies",
+    "the oracle, 200 seeded sequences",
     "an import refused, an AS loop after a change of transport",
     "the copy record, an import refused",
     "a projection of an EVPN route, kept at an export route-target edit",
