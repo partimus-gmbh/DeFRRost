@@ -214,7 +214,8 @@ struct zsvc_anycast {
 	struct ethaddr mac4, mac6; /* MAC per address family */
 	bool has4, has6;	   /* addresses of the family configured */
 	enum zsvc_redundancy redundancy;
-	/* redundancy-mode vrrp: vrrp/ipv4/version or vrrp/version */
+	/* redundancy-mode vrrp: vrrp/group-id, vrrp/ipv4/version or vrrp/version */
+	uint8_t vrrp_vrid;
 	uint8_t vrrp_version4;
 	bool vrrp_ipv4_over_ipv6; /* vrrp/ipv4/advertisement-family ipv6 */
 	enum zsvc_routes routes;
@@ -1342,6 +1343,9 @@ static void zsvc_vrrp_bind(const struct zsvc_anycast *set, struct interface *svi
 
 	b->bound = false;
 	b->parent = b->device = b->device4 = 0;
+	b->vrid = 0;
+	memset(&b->mac, 0, sizeof(b->mac));
+	memset(&b->mac4, 0, sizeof(b->mac4));
 	b->reason[0] = '\0';
 	/*
 	 * A set that cannot serve has no instance: a master would keep the
@@ -1426,6 +1430,10 @@ static void zsvc_vrrp_bind(const struct zsvc_anycast *set, struct interface *svi
 	b->parent = svi->ifindex;
 	b->device = devs[0];
 	b->device4 = devs[1];
+	b->vrid = set->vrrp_vrid;
+	b->mac = *inst->macs[0];
+	if (b->device4)
+		b->mac4 = *inst->macs[1];
 }
 
 /*
@@ -5119,6 +5127,7 @@ static void zsvc_vpls_load_anycast(struct zsvc_vpls *vpls, const struct lyd_node
 					      ? yang_dnode_get_string(anode, "vrrp/ipv4/version")
 					      : yang_dnode_get_string(anode, "vrrp/version");
 
+		set->vrrp_vrid = yang_dnode_get_uint8(anode, "vrrp/group-id");
 		set->vrrp_version4 = strmatch(version, "2") ? 2 : 3;
 		set->vrrp_ipv4_over_ipv6 =
 			strmatch(yang_dnode_get_string(anode, "vrrp/ipv4/advertisement-family"),

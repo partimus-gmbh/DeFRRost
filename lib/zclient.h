@@ -1236,7 +1236,10 @@ struct zapi_svc_vrrp_key {
  * ZEBRA_SVC_VRRP_BINDING: where an instance runs. bound: parent is the
  * SVI (the VRRP parent), device the macvlan the instance advertises from,
  * device4 0 or the macvlan of the set's IPv4 addresses that an IPv6
- * instance carries. Not bound: the instance cannot run, reason says why.
+ * instance carries. vrid is the group-id zebra bound for, mac and mac4 are
+ * the virtual MACs it found device and device4 by: an interface keeps its
+ * index when its MAC changes. Not bound: the instance cannot run, reason
+ * says why.
  */
 struct zapi_svc_vrrp_binding {
 	struct zapi_svc_vrrp_key key;
@@ -1250,6 +1253,9 @@ struct zapi_svc_vrrp_binding {
 	ifindex_t parent;
 	ifindex_t device;
 	ifindex_t device4;
+	uint8_t vrid;
+	struct ethaddr mac;
+	struct ethaddr mac4;
 	char reason[ZAPI_SVC_REASON_SIZE];
 };
 
