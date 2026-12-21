@@ -1645,8 +1645,9 @@ static void rt_of_rd_case(void)
 
 /*
  * After each group of cases: the record of copies agrees with the
- * references of the copies the leak functions made (bgp_copy.h), and no
- * copy was set twice and no source freed while copies held it.
+ * references of the copies the leak functions made (bgp_copy.h), every
+ * link's copy is in a table, no copy was set twice and no source freed
+ * while copies held it.
  */
 static void copy_audit(const char *after)
 {
@@ -1657,6 +1658,7 @@ static void copy_audit(const char *after)
 	probe_due(after, "the errors", bgp_copy_audit_errors(&audit), 0);
 	probe_due(after, "the copies set twice", audit.relinks, 0);
 	probe_due(after, "the sources freed while copies held them", audit.sources_freed, 0);
+	probe_due(after, "the links whose copy is in no table walked", audit.links_not_found, 0);
 	probe_end_case("the copy record", after);
 }
 
