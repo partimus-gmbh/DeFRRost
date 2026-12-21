@@ -1041,8 +1041,8 @@ void bgp_nht_interface_events(struct peer *peer)
 				bnc->ifindex_ipv6_ll, NULL);
 }
 
-void bgp_nexthop_update(struct vrf *vrf, struct prefix *match,
-			struct zapi_route *nhr)
+void bgp_nexthop_update(struct vrf *vrf, struct prefix *match, struct zapi_route *nhr,
+			const struct zapi_nht_answer *answer)
 {
 	struct bgp_nexthop_cache_head *tree = NULL;
 	struct bgp_nexthop_cache *bnc_nhc, *bnc_gwip, *bnc_import;

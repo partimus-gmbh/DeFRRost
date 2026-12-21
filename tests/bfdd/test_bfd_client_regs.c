@@ -659,7 +659,8 @@ static void bfdd_reports_up(void)
 }
 
 /* lib's zclient has read one message zebra wrote: the client's NHT callback, as staticd's */
-static void nht_update(struct vrf *vrf, struct prefix *match, struct zapi_route *route)
+static void nht_update(struct vrf *vrf, struct prefix *match, struct zapi_route *route,
+		       const struct zapi_nht_answer *answer)
 {
 	nht_answers++;
 	bfd_nht_update(match, route);
@@ -687,6 +688,7 @@ static void zebra_resolves(vrf_id_t vrf_id, ifindex_t ifindex)
 	stream_putw(s, AF_INET);
 	stream_putc(s, IPV4_MAX_BITLEN);
 	stream_put_in_addr(s, &gateway[0]);
+	zapi_nht_answer_header_encode(s, &(struct zapi_nht_answer){});
 	stream_putc(s, ZEBRA_ROUTE_CONNECT);
 	stream_putw(s, 0);
 	stream_putc(s, 0);

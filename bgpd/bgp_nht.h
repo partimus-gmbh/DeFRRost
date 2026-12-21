@@ -9,8 +9,8 @@
 /**
  * bgp_nexthop_update() - process a nexthop update message from Zebra.
  */
-extern void bgp_nexthop_update(struct vrf *vrf, struct prefix *match,
-			       struct zapi_route *nhr);
+extern void bgp_nexthop_update(struct vrf *vrf, struct prefix *match, struct zapi_route *nhr,
+			       const struct zapi_nht_answer *answer);
 
 /**
  * bgp_find_or_add_nexthop() - lookup the nexthop cache table for the bnc

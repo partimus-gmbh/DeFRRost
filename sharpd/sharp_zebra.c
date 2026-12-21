@@ -723,8 +723,8 @@ static int sharp_debug_nexthops(struct zapi_route *api)
 	return i;
 }
 
-static void sharp_nexthop_update(struct vrf *vrf, struct prefix *matched,
-				 struct zapi_route *nhr)
+static void sharp_nexthop_update(struct vrf *vrf, struct prefix *matched, struct zapi_route *nhr,
+				 const struct zapi_nht_answer *answer)
 {
 	struct sharp_nh_tracker *nht;
 

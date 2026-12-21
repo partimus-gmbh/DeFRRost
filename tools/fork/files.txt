@@ -360,6 +360,7 @@ tests/lib/test_vty_backup.c
 tests/lib/test_vty_stage.c
 tests/lib/test_yang_enum.c
 tests/lib/test_zapi_nexthop_cmp.c
+tests/lib/test_zapi_nht.c
 tests/lib/test_zclient_opaque_notify.c
 tests/lib/test_zclient_redist_vrf.c
 tests/lib/test_zclient_refused_encode.c

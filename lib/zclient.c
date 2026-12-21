@@ -1021,18 +1021,17 @@ static void zclient_connect(struct event *t)
 	zclient_start(zclient);
 }
 
-enum zclient_send_status zclient_send_rnh(struct zclient *zclient, int command,
-					  const struct prefix *p, safi_t safi,
-					  bool connected, bool resolve_via_def,
-					  vrf_id_t vrf_id)
+/*
+ * One register or unregister: the caller's two flag bytes, SAFI, family,
+ * prefix length, address and the registration's lifetime id.
+ */
+void zapi_rnh_encode(struct stream *s, int command, const struct prefix *p, safi_t safi,
+		     bool connected, bool resolve_via_default, vrf_id_t vrf_id, uint64_t id)
 {
-	struct stream *s;
-
-	s = zclient->obuf;
 	stream_reset(s);
 	zclient_create_header(s, command, vrf_id);
 	stream_putc(s, (connected) ? 1 : 0);
-	stream_putc(s, (resolve_via_def) ? 1 : 0);
+	stream_putc(s, (resolve_via_default) ? 1 : 0);
 	stream_putw(s, safi);
 	stream_putw(s, PREFIX_FAMILY(p));
 	stream_putc(s, p->prefixlen);
@@ -1046,9 +1045,24 @@ enum zclient_send_status zclient_send_rnh(struct zclient *zclient, int command,
 	default:
 		break;
 	}
+	stream_putq(s, id);
 	stream_putw_at(s, 0, stream_get_endp(s));
+}
 
+enum zclient_send_status zclient_send_rnh_id(struct zclient *zclient, int command,
+					     const struct prefix *p, safi_t safi, bool connected,
+					     bool resolve_via_def, vrf_id_t vrf_id, uint64_t id)
+{
+	zapi_rnh_encode(zclient->obuf, command, p, safi, connected, resolve_via_def, vrf_id, id);
 	return zclient_send_message(zclient);
+}
+
+enum zclient_send_status zclient_send_rnh(struct zclient *zclient, int command,
+					  const struct prefix *p, safi_t safi, bool connected,
+					  bool resolve_via_def, vrf_id_t vrf_id)
+{
+	return zclient_send_rnh_id(zclient, command, p, safi, connected, resolve_via_def, vrf_id,
+				   0);
 }
 
 /*
@@ -2745,15 +2759,24 @@ const char *zapi_nexthop2str(const struct zapi_nexthop *znh, char *buf,
 	return buf;
 }
 
+/* The answer's header, the same for every producer */
+void zapi_nht_answer_header_encode(struct stream *s, const struct zapi_nht_answer *answer)
+{
+	stream_putc(s, answer->flags & (ZAPI_NHT_CONNECTED | ZAPI_NHT_RESOLVE_VIA_DEFAULT));
+	stream_putq(s, answer->id);
+	stream_putc(s, answer->producer);
+}
+
 /*
  * Decode the nexthop-tracking update message
  */
-static bool zapi_nexthop_update_decode(struct stream *s, struct prefix *match,
-				       struct zapi_route *nhr)
+bool zapi_nexthop_update_decode(struct stream *s, struct prefix *match, struct zapi_route *nhr,
+				struct zapi_nht_answer *answer)
 {
 	uint32_t i;
 
 	zapi_route_init(nhr);
+	memset(answer, 0, sizeof(*answer));
 
 	STREAM_GETL(s, nhr->message);
 	STREAM_GETW(s, nhr->safi);
@@ -2785,6 +2808,9 @@ static bool zapi_nexthop_update_decode(struct stream *s, struct prefix *match,
 	default:
 		break;
 	}
+	STREAM_GETC(s, answer->flags);
+	STREAM_GETQ(s, answer->id);
+	STREAM_GETC(s, answer->producer);
 	if (CHECK_FLAG(nhr->message, ZAPI_MESSAGE_SRTE))
 		STREAM_GETL(s, nhr->srte_color);
 
@@ -5090,13 +5116,14 @@ static int zclient_nexthop_update(ZAPI_CALLBACK_ARGS)
 	struct vrf *vrf = vrf_lookup_by_id(vrf_id);
 	struct prefix match;
 	struct zapi_route route;
+	struct zapi_nht_answer answer;
 
 	if (!vrf) {
 		zlog_warn("nexthop update for unknown VRF ID %u", vrf_id);
 		return 0;
 	}
 
-	if (!zapi_nexthop_update_decode(zclient->ibuf, &match, &route)) {
+	if (!zapi_nexthop_update_decode(zclient->ibuf, &match, &route, &answer)) {
 		zlog_err("failed to decode nexthop update");
 		return -1;
 	}
@@ -5104,7 +5131,7 @@ static int zclient_nexthop_update(ZAPI_CALLBACK_ARGS)
 	route.vrf_id = vrf_id;
 
 	if (zclient->nexthop_update)
-		zclient->nexthop_update(vrf, &match, &route);
+		zclient->nexthop_update(vrf, &match, &route, &answer);
 
 	return 0;
 }

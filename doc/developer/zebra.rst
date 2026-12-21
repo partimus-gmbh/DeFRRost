@@ -98,6 +98,15 @@ Version History
   and ZEBRA_CAPABILITIES no longer starts with the VRF backend byte, since
   VRFs are always VRF devices.
 
+- Version 8
+
+  ZEBRA_NEXTHOP_REGISTER and ZEBRA_NEXTHOP_UNREGISTER end each entry with
+  the registration's 64-bit lifetime id. ZEBRA_NEXTHOP_UPDATE carries, after
+  its two prefixes and before the optional color, the answered
+  registration's flags (1 byte), its id (8 bytes) and the producer of the
+  answer (1 byte: the RIB, the policy up, the policy's fallback). A client
+  that sends id 0 is answered with id 0.
+
   ZEBRA_ADVERTISE_DEFAULT_GW and ZEBRA_ADVERTISE_SVI_MACIP are removed, which
   renumbers the commands after them. zebra derives gateway advertisement from
   the frr-services configuration.

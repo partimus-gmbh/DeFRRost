@@ -1350,8 +1350,8 @@ static void zread_rnh_register(ZAPI_HANDLER_ARGS)
 	uint8_t resolve_via_default;
 	bool exist;
 	bool flag_changed = false;
-	uint8_t orig_flags;
 	safi_t safi;
+	uint64_t id;
 
 	if (IS_ZEBRA_DEBUG_NHT)
 		zlog_debug(
@@ -1398,24 +1398,14 @@ static void zread_rnh_register(ZAPI_HANDLER_ARGS)
 				p.family);
 			return;
 		}
+		STREAM_GETQ(s, id);
+		l += sizeof(id);
 		rnh = zebra_add_rnh(&p, zvrf_id(zvrf), safi, client, &exist);
 		if (!rnh)
 			return;
 
-		orig_flags = rnh->flags;
-
-		/* Set flags specific to this client's registration */
-		if (connected)
-			SET_FLAG(rnh->flags, ZEBRA_NHT_CONNECTED);
-		else
-			UNSET_FLAG(rnh->flags, ZEBRA_NHT_CONNECTED);
-
-		if (resolve_via_default)
-			SET_FLAG(rnh->flags, ZEBRA_NHT_RESOLVE_VIA_DEFAULT);
-		else
-			UNSET_FLAG(rnh->flags, ZEBRA_NHT_RESOLVE_VIA_DEFAULT);
-
-		if (orig_flags != rnh->flags)
+		/* the client's flags and lifetime id for this registration */
+		if (zebra_rnh_register_set(rnh, connected, resolve_via_default, id))
 			flag_changed = true;
 
 		/* zebra_add_rnh_client will send the update, so only evaluate
@@ -1442,6 +1432,7 @@ static void zread_rnh_unregister(ZAPI_HANDLER_ARGS)
 	struct prefix p;
 	unsigned short l = 0;
 	safi_t safi;
+	uint64_t id;
 
 	if (IS_ZEBRA_DEBUG_NHT)
 		zlog_debug(
@@ -1492,6 +1483,9 @@ static void zread_rnh_unregister(ZAPI_HANDLER_ARGS)
 				p.family);
 			return;
 		}
+		/* the id is read; the registration goes whatever its id */
+		STREAM_GETQ(s, id);
+		l += sizeof(id);
 		rnh = zebra_lookup_rnh(&p, zvrf_id(zvrf), safi, client);
 		if (rnh) {
 			client->nh_dereg_time = monotime(NULL);
