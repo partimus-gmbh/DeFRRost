@@ -57,6 +57,7 @@
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_path.h"
 #include "bgpd/bgp_rd.h"
+#include "bgpd/bgp_revalidate.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_table.h"
@@ -3414,6 +3415,57 @@ static void export_invalid_label_case(void)
 	red_end();
 }
 
+/* The import of bgp of a type-5 route of prefix, as the default instance has it from peer3. */
+struct type5_import {
+	struct bgp_dest *evpn_dest, *dest;
+	struct bgp_path_info *parent, *pi;
+};
+
+static struct type5_import type5_import_make(struct bgp *bgp, const char *prefix,
+					     const char *rd_text)
+{
+	struct prefix evp = { .family = AF_EVPN, .prefixlen = EVPN_ROUTE_PREFIXLEN };
+	struct type5_import im;
+	struct prefix_rd rd;
+	struct attr attr;
+	struct prefix p;
+
+	assert(str2prefix(prefix, &p) && str2prefix_rd(rd_text, &rd));
+	evp.u.prefix_evpn.route_type = BGP_EVPN_IP_PREFIX_ROUTE;
+	evp.u.prefix_evpn.prefix_addr.ip_prefix_length = p.prefixlen;
+	SET_IPADDR_V4(&evp.u.prefix_evpn.prefix_addr.ip);
+	evp.u.prefix_evpn.prefix_addr.ip.ipaddr_v4 = p.u.prefix4;
+	bgp_attr_default_set(&attr, def, BGP_ORIGIN_IGP);
+	attr.nexthop.s_addr = htonl(0xc0000203);
+	attr.mp_nexthop_len = 0;
+	im.evpn_dest = bgp_afi_node_get(def->rib[AFI_L2VPN][SAFI_EVPN], AFI_L2VPN, SAFI_EVPN, &evp,
+					&rd);
+	im.parent = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, peer3, bgp_attr_intern(&attr),
+			      im.evpn_dest);
+	bgp_path_info_flags_init(im.parent, BGP_PATH_VALID);
+	bgp_path_info_add(im.evpn_dest, im.parent);
+
+	im.dest = bgp_node_get(bgp->rib[AFI_IP][SAFI_UNICAST], &p);
+	im.pi = info_make(im.parent->type, BGP_ROUTE_IMPORTED, 0, im.parent->peer,
+			  bgp_attr_intern(&attr), im.dest);
+	bgp_path_info_flags_init(im.pi, BGP_PATH_VALID);
+	bgp_path_info_extra_get(im.pi)->vrfleak =
+		XCALLOC(MTYPE_BGP_ROUTE_EXTRA_VRFLEAK, sizeof(struct bgp_path_info_extra_vrfleak));
+	bgp_path_info_leak_parent_set(im.pi, im.parent, BGP_COPY_EVPN_IMPORT, 0);
+	bgp_path_info_add(im.dest, im.pi);
+	return im;
+}
+
+static void type5_import_end(struct bgp *bgp, struct type5_import *im)
+{
+	vpn_leak_from_vrf_withdraw(def, bgp, im->pi);
+	run_queues();
+	bgp_path_info_reap(im->dest, im->pi);
+	bgp_dest_unlock_node(im->dest);
+	bgp_path_info_reap(im->evpn_dest, im->parent);
+	bgp_dest_unlock_node(im->evpn_dest);
+}
+
 /*
  * RED's import of a type-5 route of 192.0.2.3, made as bgpd makes it
  * (bgp_create_evpn_bgp_path_info()). Its gateway IP not resolved leaves it
@@ -3422,40 +3474,14 @@ static void export_invalid_label_case(void)
  */
 static void export_invalid_evpn_case(void)
 {
-	struct prefix evp = { .family = AF_EVPN, .prefixlen = EVPN_ROUTE_PREFIXLEN };
-	struct bgp_dest *evpn_dest, *dest;
-	struct bgp_path_info *parent, *pi;
-	struct prefix_rd rd;
-	struct attr attr;
-	struct prefix p;
+	struct type5_import im;
+	struct bgp_path_info *pi;
 
 	leak[I_RED] = RED_LEAKS;
 	tree_setup();
 	red->vrf_id = FAKE_VRF_ID;
-
-	assert(str2prefix("10.22.3.0/24", &p) && str2prefix_rd("65001:3", &rd));
-	evp.u.prefix_evpn.route_type = BGP_EVPN_IP_PREFIX_ROUTE;
-	evp.u.prefix_evpn.prefix_addr.ip_prefix_length = p.prefixlen;
-	SET_IPADDR_V4(&evp.u.prefix_evpn.prefix_addr.ip);
-	evp.u.prefix_evpn.prefix_addr.ip.ipaddr_v4 = p.u.prefix4;
-	bgp_attr_default_set(&attr, def, BGP_ORIGIN_IGP);
-	attr.nexthop.s_addr = htonl(0xc0000203);
-	attr.mp_nexthop_len = 0;
-	evpn_dest = bgp_afi_node_get(def->rib[AFI_L2VPN][SAFI_EVPN], AFI_L2VPN, SAFI_EVPN, &evp,
-				     &rd);
-	parent = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, peer3, bgp_attr_intern(&attr),
-			   evpn_dest);
-	bgp_path_info_flags_init(parent, BGP_PATH_VALID);
-	bgp_path_info_add(evpn_dest, parent);
-
-	dest = bgp_node_get(red->rib[AFI_IP][SAFI_UNICAST], &p);
-	pi = info_make(parent->type, BGP_ROUTE_IMPORTED, 0, parent->peer, bgp_attr_intern(&attr),
-		       dest);
-	bgp_path_info_flags_init(pi, BGP_PATH_VALID);
-	bgp_path_info_extra_get(pi)->vrfleak = XCALLOC(MTYPE_BGP_ROUTE_EXTRA_VRFLEAK,
-						       sizeof(struct bgp_path_info_extra_vrfleak));
-	bgp_path_info_leak_parent_set(pi, parent, BGP_COPY_EVPN_IMPORT, 0);
-	bgp_path_info_add(dest, pi);
+	im = type5_import_make(red, "10.22.3.0/24", "65001:3");
+	pi = im.pi;
 
 	probe_call("RED's import of a type-5 route, its gateway IP resolved, exported");
 	vpn_leak_from_vrf_update(def, red, pi);
@@ -3464,18 +3490,13 @@ static void export_invalid_evpn_case(void)
 		       "an EVPN import, its gateway IP resolved");
 
 	probe_call("the import's gateway IP not resolved, exported");
-	bgp_path_info_unset_flag(dest, pi, BGP_PATH_VALID);
+	bgp_path_info_unset_flag(im.dest, pi, BGP_PATH_VALID);
 	vpn_leak_from_vrf_update(def, red, pi);
 	probe_due("after it", "the import's copy", red_copies(pi), 0);
 	probe_end_case("a source without a valid next hop",
 		       "an EVPN import, its gateway IP not resolved");
 
-	vpn_leak_from_vrf_withdraw(def, red, pi);
-	run_queues();
-	bgp_path_info_reap(dest, pi);
-	bgp_dest_unlock_node(dest);
-	bgp_path_info_reap(evpn_dest, parent);
-	bgp_dest_unlock_node(evpn_dest);
+	type5_import_end(red, &im);
 	red_end();
 }
 
@@ -3586,6 +3607,145 @@ static void next_hop_metric_network_case(void)
 	red_end();
 }
 
+/*
+ * An export route-map reads the RPKI answer of the validator of the
+ * instance the source's peer belongs to: for RED's import of a type-5 route
+ * the default instance's, for RED's network RED's own. A change at a
+ * validator passes the sources that validator answers for, whatever
+ * instance exports them, and no other. The match is a stand-in for the one
+ * of the rpki module, a validator says invalid of every prefix or of none.
+ */
+#define LABEL_BLUE "\"export-label\":101"
+
+static bool rpki_def_invalid, rpki_red_invalid;
+
+static enum route_map_cmd_result_t rpki_match(void *rule, const struct prefix *prefix, void *object)
+{
+	const struct bgp *bgp = bgp_path_rpki_bgp(object);
+
+	return (bgp == def && rpki_def_invalid) || (bgp == red && rpki_red_invalid) ? RMAP_MATCH
+										    : RMAP_NOMATCH;
+}
+
+static void *rpki_match_compile(const char *arg)
+{
+	return XSTRDUP(MTYPE_TMP, arg);
+}
+
+static void rpki_match_free(void *rule)
+{
+	XFREE(MTYPE_TMP, rule);
+}
+
+static const struct route_map_rule_cmd rpki_match_cmd = { "rpki", rpki_match, rpki_match_compile,
+							  rpki_match_free };
+
+/* The passes of the export while the change of bgp's validator for p (NULL: all) is taken. */
+static uint64_t rpki_changed(struct bgp *bgp, const char *prefix)
+{
+	struct prefix p;
+
+	if (prefix)
+		assert(str2prefix(prefix, &p));
+	export_passes = 0;
+	bgp_revalidate_vpn_exports(bgp, AFI_IP, prefix ? &p : NULL);
+	return export_passes;
+}
+
+static void rpki_answer_case(void)
+{
+	struct route_map *map = route_map_get("RED-EXPORT-RPKI"), *plain, *calls;
+	struct route_map_index *deny = route_map_index_get(map, RMAP_DENY, 10);
+	struct route_map_index *call;
+	static char called[] = "RED-EXPORT-RPKI";
+	struct type5_import im, blue_im;
+	struct bgp_path_info *network;
+
+	route_map_install_match(&rpki_match_cmd);
+	assert(route_map_add_match(deny, "rpki", "invalid", RMAP_EVENT_MATCH_ADDED) ==
+	       RMAP_COMPILE_SUCCESS);
+	route_map_index_get(map, RMAP_PERMIT, 20);
+	plain = route_map_get("RED-EXPORT-PLAIN");
+	route_map_index_get(plain, RMAP_PERMIT, 10);
+	calls = route_map_get("RED-EXPORT-CALLS");
+	call = route_map_index_get(calls, RMAP_PERMIT, 10);
+
+	leak[I_BLUE] = RD(8) "," EXPORT_RT(RT(8)) "," LABEL_BLUE "," EXPORT_ON;
+	network = red_network_exported("10.24.2.0/24");
+	blue->vrf_id = FAKE_VRF_ID + 1;
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map;
+	im = type5_import_make(red, "10.24.1.0/24", "65001:3");
+	blue_im = type5_import_make(blue, "10.24.3.0/24", "65001:3");
+	vpn_leak_from_vrf_update(def, red, im.pi);
+	vpn_leak_from_vrf_update(def, blue, blue_im.pi);
+
+	probe_call("the base's validator says invalid of the prefix of RED's import");
+	probe_due("before it", "the import's copy", red_copies(im.pi), 1);
+	probe_due("before it", "the network's copy", red_copies(network), 1);
+	rpki_def_invalid = true;
+	probe_due("after it", "the passes of the export", rpki_changed(def, "10.24.1.0/24"), 1);
+	probe_due("after it", "the import's copy", red_copies(im.pi), 0);
+	probe_due("after it", "the network's copy", red_copies(network), 1);
+	probe_end_case("an RPKI answer", "of the base for one prefix, invalid");
+
+	probe_call("the base's validator no longer says invalid of a prefix that covers it");
+	rpki_def_invalid = false;
+	probe_due("after it", "the passes of the export", rpki_changed(def, "10.24.0.0/16"), 1);
+	probe_due("after it", "the import's copy", red_copies(im.pi), 1);
+	probe_end_case("an RPKI answer", "of the base for one prefix, no longer invalid");
+
+	probe_call("the base's validator says invalid of every prefix");
+	rpki_def_invalid = true;
+	probe_due("after it", "the passes of the export", rpki_changed(def, NULL), 1);
+	probe_due("after it", "the import's copy", red_copies(im.pi), 0);
+	probe_end_case("an RPKI answer", "of the base for every prefix, invalid");
+
+	probe_call("the base's validator is stopped");
+	rpki_def_invalid = false;
+	probe_due("after it", "the passes of the export", rpki_changed(def, NULL), 1);
+	probe_due("after it", "the import's copy", red_copies(im.pi), 1);
+	probe_end_case("an RPKI answer", "of the base for every prefix, no longer invalid");
+
+	probe_call("RED's validator says invalid of every prefix");
+	rpki_red_invalid = true;
+	probe_due("after it", "the passes of the export for the import's prefix",
+		  rpki_changed(red, "10.24.1.0/24"), 0);
+	probe_due("after it", "the passes of the export", rpki_changed(red, NULL), 1);
+	probe_due("after it", "the import's copy", red_copies(im.pi), 1);
+	probe_due("after it", "the network's copy", red_copies(network), 0);
+	rpki_red_invalid = false;
+	probe_due("after its end", "the passes of the export", rpki_changed(red, "10.24.2.0/24"),
+		  1);
+	probe_due("after its end", "the network's copy", red_copies(network), 1);
+	probe_end_case("an RPKI answer", "of the exporting instance");
+
+	probe_call("the base's validator says invalid, RED's export map calls the one that asks");
+	call->nextrm = called;
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = calls;
+	rpki_def_invalid = true;
+	probe_due("after it", "the passes of the export", rpki_changed(def, NULL), 1);
+	probe_due("after it", "the import's copy", red_copies(im.pi), 0);
+	rpki_def_invalid = false;
+	rpki_changed(def, NULL);
+	probe_due("after its end", "the import's copy", red_copies(im.pi), 1);
+	probe_end_case("an RPKI answer", "read in a called map");
+	call->nextrm = NULL;
+
+	probe_call("the base's validator changes, RED's export map does not ask it");
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = plain;
+	probe_due("after it", "the passes of the export", rpki_changed(def, NULL), 0);
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+	probe_due("after it, no export map", "the passes of the export", rpki_changed(def, NULL),
+		  0);
+	probe_end_case("an RPKI answer", "not read by the export map");
+
+	type5_import_end(blue, &blue_im);
+	type5_import_end(red, &im);
+	route_map_index_delete(deny, 0);
+	blue->vrf_id = VRF_UNKNOWN;
+	red_end();
+}
+
 int main(void)
 {
 	model_process_startup();
@@ -3684,6 +3844,8 @@ int main(void)
 	next_hop_metric_case();
 	next_hop_metric_network_case();
 	copy_audit("the metric of a next hop");
+	rpki_answer_case();
+	copy_audit("an RPKI answer");
 
 	model_process_shutdown();
 	return probe_failed();

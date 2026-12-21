@@ -138,5 +138,13 @@ for case in [
     "the metric of a next hop, a network of a tenant, import-checked",
     "the metric of a next hop, a network of the base, import-checked",
     "the copy record, the metric of a next hop",
+    "an RPKI answer, of the base for one prefix, invalid",
+    "an RPKI answer, of the base for one prefix, no longer invalid",
+    "an RPKI answer, of the base for every prefix, invalid",
+    "an RPKI answer, of the base for every prefix, no longer invalid",
+    "an RPKI answer, of the exporting instance",
+    "an RPKI answer, read in a called map",
+    "an RPKI answer, not read by the export map",
+    "the copy record, an RPKI answer",
 ]:
     TestBgpVpnLeak.okfail(case)
