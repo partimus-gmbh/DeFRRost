@@ -490,14 +490,21 @@ static inline bool vpn_leak_nexthop_is_interface(const struct bgp_path_info *pi)
 	return attr->nexthop.s_addr == INADDR_ANY;
 }
 
-/* Flag if the route is injectable into VPN. This would be either a
- * non-imported route or a non-VPN imported route.
+/*
+ * Whether the route may be exported into the VPN: not a UPA path, and
+ * either a non-imported route or a non-VPN imported route. A UPA path is
+ * announced to UPA neighbors only (bgp_upa_has_extcomm() at the outbound
+ * filter), which no VPN family has: its copy would go out as a reachable
+ * route.
  */
 static inline bool is_route_injectable_into_vpn(struct bgp_path_info *pi)
 {
 	struct bgp_path_info *parent_pi;
 	struct bgp_table *table;
 	struct bgp_dest *dest;
+
+	if (bgp_upa_has_extcomm(pi))
+		return false;
 
 	if (pi->sub_type != BGP_ROUTE_IMPORTED || !pi->extra ||
 	    !pi->extra->vrfleak || !pi->extra->vrfleak->parent)
