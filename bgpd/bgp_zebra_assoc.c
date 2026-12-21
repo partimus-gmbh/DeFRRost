@@ -204,11 +204,19 @@ enum bgp_zebra_assoc_at bgp_zebra_assoc_at(const struct bgp_zebra_assoc *a, cons
 	return BGP_ZA_ENDED;
 }
 
+/* a register and an unregister name their prefix */
+static bool prefix_missing(enum bgp_zebra_assoc_event ev, const struct prefix *p)
+{
+	return !p && (ev == BGP_ZA_REGISTER || ev == BGP_ZA_UNREGISTER);
+}
+
 enum bgp_zebra_assoc_decision bgp_zebra_assoc_decide_on(const struct bgp_zebra_assoc *a,
 							enum bgp_zebra_assoc_event ev,
 							const struct prefix *p,
 							const struct bgp_zebra_assoc_ctx *ctx)
 {
+	if (prefix_missing(ev, p))
+		return BGP_ZA_ERROR;
 	return bgp_zebra_assoc_decide(bgp_zebra_assoc_at(a, p), ev, ctx);
 }
 
@@ -234,6 +242,7 @@ void bgp_zebra_assoc_commit_on(struct bgp_zebra_assoc *a, enum bgp_zebra_assoc_e
 	struct bgp_zebra_assoc_step step;
 	struct bgp_zebra_assoc_prefix key = {}, *item;
 
+	assert(!prefix_missing(ev, p));
 	step = bgp_zebra_assoc_commit(bgp_zebra_assoc_at(a, p), ev, ctx, result);
 	assert(!step.error);
 

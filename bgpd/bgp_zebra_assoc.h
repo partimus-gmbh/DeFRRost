@@ -129,14 +129,20 @@ extern enum bgp_zebra_assoc_at bgp_zebra_assoc_at(const struct bgp_zebra_assoc *
 extern bool bgp_zebra_assoc_sent_has(const struct bgp_zebra_assoc *a, const struct prefix *p);
 extern size_t bgp_zebra_assoc_sent_size(const struct bgp_zebra_assoc *a);
 
+/*
+ * The decision before a send, p the prefix in hand. A register and an
+ * unregister need it and are an error without it; every other event
+ * takes it or NULL.
+ */
 extern enum bgp_zebra_assoc_decision
 bgp_zebra_assoc_decide_on(const struct bgp_zebra_assoc *a, enum bgp_zebra_assoc_event ev,
 			  const struct prefix *p, const struct bgp_zebra_assoc_ctx *ctx);
 
 /*
- * Commit an event to the association, p the prefix in hand or NULL, and
- * vrf_id and conn the record an OPEN takes. A transition the commit
- * calls an error asserts.
+ * Commit an event to the association, p the prefix in hand as for the
+ * decision, and vrf_id and conn the record an OPEN takes. A transition
+ * the commit calls an error asserts, and so does a register or an
+ * unregister without its prefix.
  */
 extern void bgp_zebra_assoc_commit_on(struct bgp_zebra_assoc *a, enum bgp_zebra_assoc_event ev,
 				      const struct prefix *p, const struct bgp_zebra_assoc_ctx *ctx,
@@ -144,8 +150,9 @@ extern void bgp_zebra_assoc_commit_on(struct bgp_zebra_assoc *a, enum bgp_zebra_
 				      uint32_t conn);
 
 /*
- * The message of a SEND: the recorded VRF id and the living id, the
- * caller's flags for a register, zero for an unregister.
+ * The message of a SEND for the prefix p, never NULL: the recorded VRF
+ * id and the living id, the caller's flags for a register, zero for an
+ * unregister.
  */
 extern void bgp_zebra_assoc_msg(const struct bgp_zebra_assoc *a, enum bgp_zebra_assoc_event ev,
 				const struct prefix *p, bool connected, bool resolve_via_default,
