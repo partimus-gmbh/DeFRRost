@@ -2441,6 +2441,16 @@ static void vpn_export_outcome(struct bgp *to_bgp, struct bgp *from_bgp,
 	 */
 	if (CHECK_FLAG(path_vrf->flags, BGP_PATH_REMOVED | BGP_PATH_HISTORY))
 		return;
+	/*
+	 * A copy's transport is what bgpd reads of the path: an SRv6 L3
+	 * service makes it SRv6, else its label decides. A copy inherits the
+	 * source's own service, so every copy of such a source is SRv6: one
+	 * copy, written with the SID where one is set, else with the label.
+	 */
+	if (bgp_attr_get_srv6_l3service(static_attr)) {
+		o->keys = BGP_VPN_EXPORT_BIT(BGP_VPN_EXPORT_SRV6);
+		return;
+	}
 	if (label_val != MPLS_LABEL_NONE)
 		o->keys |= BGP_VPN_EXPORT_BIT(BGP_VPN_EXPORT_MPLS);
 	if (vpn_leak_from_vrf_srv6_set(from_bgp, afi))
