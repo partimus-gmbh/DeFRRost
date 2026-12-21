@@ -124,7 +124,8 @@ static void zebra_evpn_adv_hold_send(struct zebra_evpn *zevpn, const struct etha
 	uint n = darr_len(ips), off = 0;
 	struct stream *s;
 
-	if (!client)
+	/* bgpd holds no other instance of the VNI than the selected one */
+	if (!client || !zevpn_bgp_holds(zevpn))
 		return;
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("Send IRB HOLD VNI %u MAC %pEA%s addresses %u to %s", zevpn->vni, mac,

@@ -336,6 +336,8 @@ void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn)
 	struct prefix *want = NULL, *p;
 	struct connected *c;
 	bool moved = zevpn->subnets_vrf_id != zevpn->vrf_id;
+	/* an instance bgpd does not hold keeps its prefixes to itself */
+	bool bgp = zevpn_bgp_holds(zevpn);
 
 	/* an SVI in another tenant's VRF announces nothing there */
 	if (zevpn->advertise_subnet && zevpn->binding->svi_if && zebra_evpn_in_owner_vrf(zevpn)) {
@@ -355,13 +357,13 @@ void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn)
 		}
 	}
 	darr_foreach_p (zevpn->subnets, p)
-		if ((moved || !zebra_evpn_prefix_in(want, p)) &&
+		if (bgp && (moved || !zebra_evpn_prefix_in(want, p)) &&
 		    /* the last producer deletes it */
 		    !zebra_evpn_subnet_held_elsewhere(zevpn, zevpn->subnets_vrf_id, p))
 			ip_prefix_send_to_client(zevpn->subnets_vrf_id, p,
 						 ZEBRA_IP_PREFIX_ROUTE_DEL);
 	darr_foreach_p (want, p)
-		if (moved || !zebra_evpn_prefix_in(zevpn->subnets, p))
+		if (bgp && (moved || !zebra_evpn_prefix_in(zevpn->subnets, p)))
 			ip_prefix_send_to_client(zevpn->vrf_id, p, ZEBRA_IP_PREFIX_ROUTE_ADD);
 	darr_free(zevpn->subnets);
 	zevpn->subnets = want;
@@ -377,6 +379,8 @@ static void zebra_evpn_subnets_withdraw(struct zebra_evpn *zevpn)
 {
 	struct prefix *p;
 
+	if (!zevpn_bgp_holds(zevpn))
+		return;
 	darr_foreach_p (zevpn->subnets, p)
 		if (!zebra_evpn_subnet_held_elsewhere(zevpn, zevpn->subnets_vrf_id, p))
 			ip_prefix_send_to_client(zevpn->subnets_vrf_id, p,
@@ -387,6 +391,8 @@ void zebra_evpn_subnets_resend(struct zebra_evpn *zevpn)
 {
 	struct prefix *p;
 
+	if (!zevpn_bgp_holds(zevpn))
+		return;
 	darr_foreach_p (zevpn->subnets, p)
 		ip_prefix_send_to_client(zevpn->subnets_vrf_id, p, ZEBRA_IP_PREFIX_ROUTE_ADD);
 }
@@ -1000,8 +1006,8 @@ int zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 	int rc;
 
 	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
-	/* BGP may not be running. */
-	if (!client)
+	/* BGP may not be running, nor hold this instance of the VNI. */
+	if (!client || !zevpn_bgp_holds(zevpn))
 		return 0;
 
 	/*
@@ -1085,8 +1091,8 @@ int zebra_evpn_send_del_to_client(struct zebra_evpn *zevpn)
 	}
 
 	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
-	/* BGP may not be running. */
-	if (!client)
+	/* BGP may not be running, nor hold this instance of the VNI. */
+	if (!client || !zevpn_bgp_holds(zevpn))
 		return 0;
 
 	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);

@@ -2948,8 +2948,8 @@ static int zebra_evpn_es_evi_send_to_client(struct zebra_evpn_es *es,
 	struct stream *s;
 
 	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
-	/* BGP may not be running. */
-	if (!client)
+	/* BGP may not be running, nor hold this instance of the VNI. */
+	if (!client || !zevpn_bgp_holds(zevpn))
 		return 0;
 
 	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);

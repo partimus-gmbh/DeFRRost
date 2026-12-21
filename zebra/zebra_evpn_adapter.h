@@ -56,6 +56,11 @@ extern void zevpn_set_macvlan(const struct zevpn_binding *binding, struct interf
 /* The EVPN table an L2 instance was put in, which releases it */
 struct hash;
 extern void zevpn_set_table(const struct zevpn_binding *binding, struct hash *table);
+/*
+ * bgpd holds one instance of a VNI, the selected table's: whether zevpn
+ * was put in that table. Nothing of another is sent to bgpd.
+ */
+extern bool zevpn_bgp_holds(const struct zebra_evpn *zevpn);
 /* The instance is withdrawn because its VLAN became unmapped */
 extern void zevpn_mark_unmapped(const struct zevpn_binding *binding);
 /*

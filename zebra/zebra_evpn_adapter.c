@@ -181,6 +181,13 @@ void zevpn_set_table(const struct zevpn_binding *binding, struct hash *table)
 	writable(binding)->table = table;
 }
 
+bool zevpn_bgp_holds(const struct zebra_evpn *zevpn)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+
+	return zvrf && zevpn->binding->table == zvrf->evpn_table;
+}
+
 void zevpn_mark_unmapped(const struct zevpn_binding *binding)
 {
 	struct zevpn_mark_event unmapped = { .kind = ZEVPN_MARK_UNMAPPED };

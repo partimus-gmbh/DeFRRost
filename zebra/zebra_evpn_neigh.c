@@ -318,6 +318,9 @@ int zebra_evpn_neigh_send_add_to_client(const struct zebra_neigh *n)
 	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_SVI_IP))
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_SVI_IP);
 
+	/* bgpd holds no other instance of the VNI than the selected one */
+	if (!zevpn_bgp_holds(n->zevpn))
+		return 0;
 	return zebra_evpn_macip_send_msg_to_client(n->zevpn->vni, &n->emac, &n->ip, flags,
 						   zebra_evpn_neigh_arp_nd(n), n->loc_seq,
 						   ZEBRA_NEIGH_ACTIVE, n->mac ? n->mac->es : NULL,
@@ -336,6 +339,8 @@ int zebra_evpn_neigh_send_del_to_client(struct zebra_neigh *n, int state, bool f
 			return 0;
 	}
 
+	if (!zevpn_bgp_holds(n->zevpn))
+		return 0;
 	return zebra_evpn_macip_send_msg_to_client(n->zevpn->vni, &n->emac, &n->ip, 0, 0, 0, state,
 						   NULL, ZEBRA_MACIP_DEL);
 }
