@@ -34,9 +34,6 @@ struct zebra_l3vni {
 	/* vrf_id */
 	vrf_id_t vrf_id;
 
-	uint32_t filter;
-#define PREFIX_ROUTES_ONLY	(1 << 0) /* l3-vni used for prefix routes only */
-
 	/* The devices it is realized on, see zebra_evpn_adapter.h */
 	const struct zevpn_binding *binding;
 

@@ -288,28 +288,17 @@ struct zapi_svc_vrrp_state;
 extern void zsvc_vrrp_state_report(struct zserv *client, const struct zapi_svc_vrrp_state *st);
 
 /*
- * L3VNIs: who may own the L3VNI of a VRF, by VRF name. ZSVC_L3_LEGACY is
- * frr-zebra's vrf l3vni-id (realized while the connected bgpd is classic or
- * unset), ZSVC_L3_SERVICE the l3vni of a vrf entry's l3vpn block (realized in
- * model mode while EVPN is on, the domain's vxlan is enabled and the VRF is
- * active). The candidate validation keeps the two apart by VNI and by VRF
- * name on the final tree.
+ * The L3VNI of a VRF, by VRF name: the l3vni of a vrf entry's l3vpn block
+ * (realized in model mode while EVPN is on, the domain's vxlan is enabled
+ * and the VRF is active).
  */
-enum zsvc_l3_owner {
-	ZSVC_L3_LEGACY = 1,
-	ZSVC_L3_SERVICE = 2,
-};
-
 struct zsvc_l3vni {
 	char vrf[VRF_NAMSIZ + 1];
 	vni_t vni;
-	uint8_t owner;	  /* enum zsvc_l3_owner */
-	bool prefix_only; /* legacy prefix-routes-only, false for a service */
 };
 
 enum zsvc_l3op_kind {
 	ZSVC_L3OP_REMOVE, /* take the realization back */
-	ZSVC_L3OP_FILTER, /* realized, only prefix_only changes */
 	ZSVC_L3OP_ADD,	  /* realize */
 };
 
@@ -320,8 +309,8 @@ struct zsvc_l3op {
 
 /*
  * The l3vnis declared in the tree of any node of it (may be NULL): per vrf
- * entry with l3vpn/domain/evpn/l3vni, its Linux VRF and the VNI, owner
- * ZSVC_L3_SERVICE. A darr the caller frees.
+ * entry with l3vpn/domain/evpn/l3vni, its Linux VRF and the VNI. A darr the
+ * caller frees.
  */
 extern struct zsvc_l3vni *zsvc_l3vni_declared(const struct lyd_node *tree);
 
@@ -338,20 +327,9 @@ extern struct zsvc_l3vni *zsvc_l3vni_declared(const struct lyd_node *tree);
 extern struct zevpn_inst_entry *zsvc_inventory_build(const struct lyd_node *tree);
 
 /*
- * The check against the legacy L3VNIs legacy (darr, owner ZSVC_L3_LEGACY):
- * a VNI of a bridge domain or a vrf entry's l3vni that is a legacy
- * l3vni-id, and an l3vni of a vrf entry whose Linux VRF has a legacy
- * l3vni-id, are refused, in the tree of any node of it (may be NULL). The
- * candidate validation reads legacy from /frr-vrf:lib.
- */
-extern int zsvc_check_legacy_l3vnis(const struct lyd_node *tree, const struct zsvc_l3vni *legacy,
-				    char *errmsg, size_t errmsg_len);
-
-/*
  * The operations that take realized (darr) to wanted (darr), in this order:
- * every removal, then every filter change, then every add (a swap of two
- * VRFs' L3VNIs never meets itself). An entry is the same when
- * VRF name, VNI and owner match. Appended to *ops (darr).
+ * every removal, then every add (a swap of two VRFs' L3VNIs never meets
+ * itself). An entry is the same when VRF name and VNI match. Appended to *ops (darr).
  */
 extern void zsvc_l3vni_plan(const struct zsvc_l3vni *realized, const struct zsvc_l3vni *wanted,
 			    struct zsvc_l3op **ops);
@@ -359,7 +337,7 @@ extern void zsvc_l3vni_plan(const struct zsvc_l3vni *realized, const struct zsvc
 /*
  * The first node the tree of tree (any node of it, may be NULL) writes below
  * services or a vrf entry's l3vpn block that only a model bgpd's EVPN mode
- * applies (zebra logs it as ignored in the other modes): a leaf of a row bgpd alone applies, the l3vni of an IP-VRF, and
+ * applies (zebra logs it as ignored while the mode is unset): a leaf of a row bgpd alone applies, the l3vni of an IP-VRF, and
  * the settings zebra takes from the tree in model mode only (flooding,
  * duplicate-address-detection, advertise-subnet-prefix-route). Its data
  * path into path, false if there is none.

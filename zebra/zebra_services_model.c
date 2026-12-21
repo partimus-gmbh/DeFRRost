@@ -836,127 +836,6 @@ static int svc_check_one_domain(const struct lyd_node *services, char *errmsg, s
 	return NB_OK;
 }
 
-/*
- * The legacy L3VNIs of the tree of root: every /frr-vrf:lib/vrf with
- * frr-zebra:zebra/l3vni-id, owner ZSVC_L3_LEGACY, with prefix-only. A walk
- * of the data, not an xpath: a context without frr-vrf (a unit program)
- * has none. A darr the caller frees.
- */
-static struct zsvc_l3vni *svc_legacy_l3vnis(const struct lyd_node *root)
-{
-	const struct lyd_node *top, *vrf, *zebra, *leaf;
-	struct zsvc_l3vni *legacy = NULL, *l3;
-
-	for (top = root ? lyd_first_sibling(root) : NULL; top; top = top->next) {
-		if (strcmp(top->schema->module->name, "frr-vrf") ||
-		    strcmp(top->schema->name, "lib"))
-			continue;
-		LY_LIST_FOR (lyd_child(top), vrf) {
-			if (strcmp(vrf->schema->name, "vrf"))
-				continue;
-			LY_LIST_FOR (lyd_child(vrf), zebra) {
-				if (strcmp(zebra->schema->name, "zebra"))
-					continue;
-				LY_LIST_FOR (lyd_child(zebra), leaf) {
-					if (strcmp(leaf->schema->name, "l3vni-id"))
-						continue;
-					l3 = darr_append(legacy);
-					memset(l3, 0, sizeof(*l3));
-					strlcpy(l3->vrf, yang_dnode_get_string(vrf, "name"),
-						sizeof(l3->vrf));
-					l3->vni = yang_dnode_get_uint32(leaf, NULL);
-					l3->owner = ZSVC_L3_LEGACY;
-				}
-			}
-		}
-	}
-	return legacy;
-}
-
-/* The legacy L3VNI of legacy with vni, or of the VRF vrf (vni 0), NULL if none. */
-static const struct zsvc_l3vni *svc_legacy_find(const struct zsvc_l3vni *legacy, vni_t vni,
-						const char *vrf)
-{
-	const struct zsvc_l3vni *l3;
-
-	darr_foreach_p (legacy, l3)
-		if (vni ? l3->vni == vni : strmatch(l3->vrf, vrf))
-			return l3;
-	return NULL;
-}
-
-int zsvc_check_legacy_l3vnis(const struct lyd_node *tree, const struct zsvc_l3vni *legacy,
-			     char *errmsg, size_t errmsg_len)
-{
-	const struct lyd_node *vrf, *vpls, *dom;
-	const struct zsvc_l3vni *l3;
-	const char *name, *linux_vrf;
-
-	for (vrf = zsvc_vrf_first(tree); vrf; vrf = zsvc_vrf_next(vrf)) {
-		name = yang_dnode_get_string(vrf, "name");
-		linux_vrf = zsvc_vrf_linux(vrf, NULL);
-		/* the L3VNI of the tenant: its VNI and its VRF */
-		LY_LIST_FOR (svc_l3vpn_child(vrf), dom) {
-			vni_t vni;
-
-			if (strcmp(dom->schema->name, "domain") ||
-			    !yang_dnode_exists(dom, "evpn/l3vni"))
-				continue;
-			vni = yang_dnode_get_uint32(dom, "evpn/l3vni");
-			l3 = svc_legacy_find(legacy, vni, NULL);
-			if (l3) {
-				snprintfrr(errmsg, errmsg_len,
-					   "VNI %u is the L3VNI of vrf %s and the l3vni-id of VRF %s: remove one first, a VNI has one owner",
-					   vni, name, l3->vrf);
-				return NB_ERR_VALIDATION;
-			}
-			l3 = svc_legacy_find(legacy, 0, linux_vrf);
-			if (l3) {
-				snprintfrr(errmsg, errmsg_len,
-					   "VRF %s has the l3vni-id %u and the L3VNI %u of vrf %s: remove one first, a VRF has one L3VNI",
-					   linux_vrf, l3->vni, vni, name);
-				return NB_ERR_VALIDATION;
-			}
-		}
-	}
-	/* the VNI of each bridge domain */
-	LY_LIST_FOR (svc_children(zsvc_services_of(tree)), vpls) {
-		if (strcmp(vpls->schema->name, "vpls"))
-			continue;
-		LY_LIST_FOR (lyd_child(vpls), dom) {
-			vni_t vni;
-
-			if (strcmp(dom->schema->name, "domain") ||
-			    !yang_dnode_exists(dom, "evpn/vni"))
-				continue;
-			vni = yang_dnode_get_uint32(dom, "evpn/vni");
-			l3 = svc_legacy_find(legacy, vni, NULL);
-			if (l3) {
-				snprintfrr(errmsg, errmsg_len,
-					   "VNI %u of vpls %s is the l3vni-id of VRF %s: remove one first, a VNI has one owner",
-					   vni, yang_dnode_get_string(vpls, "name"), l3->vrf);
-				return NB_ERR_VALIDATION;
-			}
-		}
-	}
-	return NB_OK;
-}
-
-/*
- * A services VNI equal to a legacy l3vni-id of frr-zebra, and a vrf entry
- * with an l3vni whose VRF has a legacy l3vni-id, are refused;
- * zsvc_validate_on runs it for a change of a legacy l3vni-id alone, so the
- * conflict is refused whichever module's edit makes it.
- */
-static int svc_check_legacy_vnis(const struct lyd_node *root, char *errmsg, size_t errmsg_len)
-{
-	struct zsvc_l3vni *legacy = svc_legacy_l3vnis(root);
-	int ret = zsvc_check_legacy_l3vnis(root, legacy, errmsg, errmsg_len);
-
-	darr_free(legacy);
-	return ret;
-}
-
 struct zsvc_l3vni *zsvc_l3vni_declared(const struct lyd_node *tree)
 {
 	const struct lyd_node *vrf, *dom;
@@ -971,7 +850,6 @@ struct zsvc_l3vni *zsvc_l3vni_declared(const struct lyd_node *tree)
 			memset(l3, 0, sizeof(*l3));
 			strlcpy(l3->vrf, zsvc_vrf_linux(vrf, NULL), sizeof(l3->vrf));
 			l3->vni = yang_dnode_get_uint32(dom, "evpn/l3vni");
-			l3->owner = ZSVC_L3_SERVICE;
 		}
 	}
 	return declared;
@@ -1032,14 +910,14 @@ struct zevpn_inst_entry *zsvc_inventory_build(const struct lyd_node *tree)
 	return inv;
 }
 
-/* The entry of l3s that is l3 (VRF name, VNI, owner), NULL if none. */
+/* The entry of l3s that is l3 (VRF name, VNI), NULL if none. */
 static const struct zsvc_l3vni *svc_l3vni_find(const struct zsvc_l3vni *l3s,
 					       const struct zsvc_l3vni *l3)
 {
 	const struct zsvc_l3vni *at;
 
 	darr_foreach_p (l3s, at)
-		if (at->vni == l3->vni && at->owner == l3->owner && strmatch(at->vrf, l3->vrf))
+		if (at->vni == l3->vni && strmatch(at->vrf, l3->vrf))
 			return at;
 	return NULL;
 }
@@ -1056,16 +934,11 @@ static void svc_l3op_add(struct zsvc_l3op **ops, enum zsvc_l3op_kind kind,
 void zsvc_l3vni_plan(const struct zsvc_l3vni *realized, const struct zsvc_l3vni *wanted,
 		     struct zsvc_l3op **ops)
 {
-	const struct zsvc_l3vni *l3, *other;
+	const struct zsvc_l3vni *l3;
 
 	darr_foreach_p (realized, l3)
 		if (!svc_l3vni_find(wanted, l3))
 			svc_l3op_add(ops, ZSVC_L3OP_REMOVE, l3);
-	darr_foreach_p (wanted, l3) {
-		other = svc_l3vni_find(realized, l3);
-		if (other && other->prefix_only != l3->prefix_only)
-			svc_l3op_add(ops, ZSVC_L3OP_FILTER, l3);
-	}
 	darr_foreach_p (wanted, l3)
 		if (!svc_l3vni_find(realized, l3))
 			svc_l3op_add(ops, ZSVC_L3OP_ADD, l3);
@@ -1213,10 +1086,6 @@ int zebra_services_validate_candidate(const struct nb_config *candidate,
 
 	darr_free(vnis);
 
-	/* the VNIs of frr-services against frr-zebra's legacy L3VNIs */
-	if (ret == NB_OK)
-		ret = svc_check_legacy_vnis(tree, errmsg, errmsg_len);
-
 	/* last: a rule above names the conflict of nodes that are not built yet */
 	not_built = ret == NB_OK ? svc_evpn_first_not_built(tree) : NULL;
 	if (not_built) {
@@ -1229,12 +1098,10 @@ int zebra_services_validate_candidate(const struct nb_config *candidate,
 
 /*
  * The nodes of other modules the rules read (frr_yang_module_info.
- * validate_on): the check of the services VNIs reads the legacy L3VNI of
- * every VRF, and the entries of the root list with their Linux VRF, so a
+ * validate_on): the entries of the root list with their Linux VRF, so a
  * change of only such a node runs the rules of frr-services.
  */
 const char *const zsvc_validate_on[] = {
-	"/frr-vrf:lib/vrf/frr-zebra:zebra/l3vni-id",
 	"/frr-vrf:vrf",
 	NULL,
 };
@@ -1244,7 +1111,7 @@ const struct frr_yang_module_info frr_services_cli_info = {
 	.name = "frr-services",
 	.ignore_cfg_cbs = true,
 	.validate_candidate = zebra_services_validate_candidate,
-	/* the legacy L3VNIs, which validation compares with the services VNIs */
+	/* the root list's entries, whose Linux VRFs validation reads */
 	.validate_on = zsvc_validate_on,
 	.nodes = { { .xpath = NULL } },
 };

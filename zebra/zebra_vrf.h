@@ -138,11 +138,6 @@ struct zebra_vrf {
 	 */
 	struct hash *evpn_table;
 
-	/*
-	 * Whether EVPN is enabled or not. Only in the EVPN instance.
-	 */
-	int advertise_all_vni;
-
 	/* l3-vni info */
 	vni_t l3vni;
 

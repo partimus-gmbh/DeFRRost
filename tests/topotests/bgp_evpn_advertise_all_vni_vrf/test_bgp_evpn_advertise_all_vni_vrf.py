@@ -5,8 +5,7 @@
 #
 
 """
-Functional regression test for advertise-all-vni in a non-default
-EVPN underlay VRF.
+Functional regression test for EVPN in a non-default EVPN underlay VRF.
 
 Topology::
 

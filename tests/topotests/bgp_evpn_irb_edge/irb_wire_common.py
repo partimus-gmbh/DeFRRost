@@ -21,7 +21,6 @@ from lib.topolog import logger
 
 from irb_edge_common import (
     bgp_merge,
-    classic_bgpd,
     LEAF_LO,
     LEAVES,
     ROOT,
@@ -32,7 +31,6 @@ from irb_edge_common import (
     addr,
     any_mac,
     base_dataplane,
-    config,
     edit_ok,
     keep_bgp,
     eui64_ll,
@@ -165,34 +163,17 @@ def start_exabgp():
     wait until both sessions are up."""
     tgen = get_topogen()
     for leaf in LEAVES:
-        if not classic_bgpd():
-            neighbor = {
-                "address": EXA_IP,
-                "remote-as": ASN,
-                "transport": {"passive-mode": True},
-                "timers": {
-                    "keepalive": exabgp6_peer.KEEPALIVE,
-                    "holdtime": exabgp6_peer.HOLD,
-                },
-                "address-family": {"l2vpn-evpn": {"admin-state": "enable"}},
-            }
-            bgp_merge(tgen.gears[leaf], {"neighbor": [neighbor]})
-            continue
-        config(
-            tgen.gears[leaf],
-            "\n".join(
-                [
-                    "configure terminal",
-                    "router bgp %d" % ASN,
-                    " neighbor %s remote-as %d" % (EXA_IP, ASN),
-                    " neighbor %s passive" % EXA_IP,
-                    " neighbor %s timers %d %d"
-                    % (EXA_IP, exabgp6_peer.KEEPALIVE, exabgp6_peer.HOLD),
-                    " address-family l2vpn evpn",
-                    "  neighbor %s activate" % EXA_IP,
-                ]
-            ),
-        )
+        neighbor = {
+            "address": EXA_IP,
+            "remote-as": ASN,
+            "transport": {"passive-mode": True},
+            "timers": {
+                "keepalive": exabgp6_peer.KEEPALIVE,
+                "holdtime": exabgp6_peer.HOLD,
+            },
+            "address-family": {"l2vpn-evpn": {"admin-state": "enable"}},
+        }
+        bgp_merge(tgen.gears[leaf], {"neighbor": [neighbor]})
     peer["exabgp"].start()
     for leaf in LEAVES:
         expect(check_session, leaf, count=60)

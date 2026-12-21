@@ -24,7 +24,6 @@ Source of truth
 The knob list below is derived directly from the "install_element(VRF_NODE, ...)"
 call sites in the tree (verified, not guessed):
 
-    zebra/zebra_cli.c      vni
     staticd/static_vty.c   ip/ipv6 route (vrf forms)
     pimd/pim_cmd.c         ip pim rp, ssm/spt prefix-list, register-accept-list,
                            keep-alive-timer, ecmp[/rebalance], ssmpingd,
@@ -75,10 +74,6 @@ def vrf_name(i):
 def vrf_table_id(i):
     # Linux VRF table ids; keep clear of the main tables (<1000).
     return 1000 + i
-
-
-def vni_id(i):
-    return 10000 + i
 
 
 def rp4(i):
@@ -202,10 +197,6 @@ def _k(kid, daemons, afi, fn):
     return {"id": kid, "daemons": set(daemons), "afi": afi, "lines": fn}
 
 
-ZEBRA_KNOBS = [
-    _k("vni", ["zebra"], None, lambda i: ["vni {}".format(vni_id(i))]),
-]
-
 STATIC_KNOBS = [
     _k(
         "ip_route",
@@ -300,7 +291,7 @@ PIM6_KNOBS = [
     _k("ipv6_ssmpingd", ["pim6d"], 6, lambda i: ["ipv6 ssmpingd ::"]),
 ]
 
-ALL_KNOBS = ZEBRA_KNOBS + STATIC_KNOBS + PIM_KNOBS + PIM6_KNOBS
+ALL_KNOBS = STATIC_KNOBS + PIM_KNOBS + PIM6_KNOBS
 
 
 def _static4(i, k):
