@@ -248,13 +248,13 @@ configured or edited does not matter:
 1. The actions that clear an attribute or take values out of it:
    ``as-path-exclude``, ``comm-list-delete``, ``large-comm-list-delete``,
    ``extended-comm-list-delete`` and ``set-extcommunity-none``.
-2. The actions that replace an attribute, which are all those not named in 1
-   and 3.
-3. The actions that add to an attribute: ``as-path-prepend``,
-   ``comm-list-add``, the other ``set-extcommunity-`` actions, and the bounds
-   ``set-max-metric`` and ``set-min-metric``.
+2. The bounds of the metric: ``set-max-metric`` and ``set-min-metric``.
+3. The actions that replace an attribute, which are all those not named in 1,
+   2 and 4.
+4. The actions that add to an attribute: ``as-path-prepend``,
+   ``comm-list-add`` and the other ``set-extcommunity-`` actions.
 
-Within each of the three groups the actions run in the order of their names,
+Within each of the four groups the actions run in the order of their names,
 without the module name. For the actions that work on the same attribute this
 means:
 
@@ -268,8 +268,11 @@ means:
   hops (``ipv4-vpn-address``, ``ipv6-vpn-address``) after the next hops of the
   same address family. ``set-ipv4-nexthop`` has the place of
   ``ipv4-next-hop``: an entry takes one of the two.
+- ``set-metric`` runs after ``set-max-metric`` and ``set-min-metric`` and keeps
+  to them. A bound of an earlier entry holds as well, unless the entry sets
+  that bound itself.
 - ``set-min-metric`` runs after ``set-max-metric``: the minimum wins when it is
-  above the maximum.
+  above the maximum. Of two bounds from different entries the later one wins.
 
 For example an entry with ``comm-list-delete``, ``set-community`` and
 ``comm-list-add`` results in the communities of ``set-community`` and those of
