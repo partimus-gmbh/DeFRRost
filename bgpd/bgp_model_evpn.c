@@ -2532,7 +2532,7 @@ void bgp_model_evpn_vni_synced(struct bgp *bgp, vni_t vni, bool complete)
 	if (!bd || !bgp || bgp != mevpn_base())
 		return;
 	was = mevpn_bind_current(bd);
-	if (bd->bind.bind == BGP_EVPN_BD_STALE && BGP_DEBUG(zebra, ZEBRA))
+	if (bd->bind.bind == BGP_EVPN_BD_STALE && bgp_debug_zebra(NULL))
 		zlog_debug("VNI %u gone with the old zebra", vni);
 	mevpn_bind_do(bd, complete ? BGP_EVPN_BD_IN_SYNC_COMPLETE : BGP_EVPN_BD_IN_SYNC_INCOMPLETE,
 		      was);
