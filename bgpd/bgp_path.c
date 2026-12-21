@@ -204,13 +204,16 @@ static void bgp_pcount_adjust(struct bgp_dest *dest, struct bgp_path_info *pi)
  * it from its add on.
  *
  * The VPN export of a source of VRF or default unicast reads REMOVED,
- * HISTORY and DAMPED, and nothing here passes the source to it. The
+ * HISTORY, DAMPED and VALID, and nothing here passes the source to it. The
  * callers that change them and pass the source: bgp_reuse_timer(),
  * bgp_damp_info_clear() and bgp_clear_damp_route() through
  * bgp_damp_path_released(); bgp_damp_withdraw() and bgp_damp_update()
  * through bgp_update() and bgp_withdraw(); bgp_path_info_mark_for_delete()
- * through the selection that reaps the path and withdraws its copies. The
- * pass reads no other flag.
+ * through the selection that reaps the path and withdraws its copies. Of
+ * VALID: bgp_update_check_valid_flags() through bgp_update(), also where
+ * dampening suppresses the path; bgp_nexthop_reachability_check() through
+ * bgp_static_update(); evaluate_paths() and
+ * install_evpn_route_entry_in_vrf(). The pass reads no other flag.
  */
 static void bgp_path_flags_write(struct bgp_dest *dest, struct bgp_path_info *pi, uint32_t set,
 				 uint32_t unset)
