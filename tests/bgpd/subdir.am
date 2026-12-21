@@ -1496,3 +1496,13 @@ tests_bgpd_test_bgp_copy_link_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_copy_link_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_copy_link_SOURCES = tests/bgpd/test_bgp_copy_link.c
 EXTRA_DIST += tests/bgpd/test_bgp_copy_link.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_vpn_export_plan
+endif
+tests_bgpd_test_bgp_vpn_export_plan_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_vpn_export_plan_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_vpn_export_plan_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_vpn_export_plan_SOURCES = tests/bgpd/test_bgp_vpn_export_plan.c
+EXTRA_DIST += tests/bgpd/test_bgp_vpn_export_plan.py
