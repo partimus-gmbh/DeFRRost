@@ -27,6 +27,8 @@ from lib.mgmt_edit import (
     config_loads_ok,
     datastore,
     edit_ok,
+    native_edit_ok,
+    typed_on,
     vrf_entries,
     vrf_list_edits,
     vrf_xpath,
@@ -277,6 +279,23 @@ def restart_bgpd(router, *, peers):
     wait_for(backend(router), "bgpd did not come back")
     if peers is not NO_PEERS:
         wait_sessions_back(peers, before)
+
+
+def announce_next_hop(router, peer, address):
+    """router announces its routes to peer with the next hop address, set by
+    the export route-map NEXTHOP of peer's IPv4 unicast."""
+    action = {
+        "action": "frr-route-map:ipv4-next-hop",
+        "rmap-set-action": {"ipv4-address": address},
+    }
+    entry = {"sequence": 10, "action": "permit", "set-action": [action]}
+    family = {"ipv4-unicast": {"export-route-map": "NEXTHOP"}}
+    bgp = {"neighbor": [{"address": peer, "address-family": family}]}
+    tree = {
+        "frr-route-map:lib": {"route-map": [{"name": "NEXTHOP", "entry": [entry]}]},
+        "frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}],
+    }
+    native_edit_ok(router, "merge", "/", typed_on(router, tree))
 
 
 def neighbor(router, address):

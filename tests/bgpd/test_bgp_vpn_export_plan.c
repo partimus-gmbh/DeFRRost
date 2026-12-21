@@ -13,7 +13,8 @@
  * removed, or one not removed and one removed. The outcomes: OUT, WAIT for
  * a next hop or a label, EXPORT at A or B of MPLS, SRV6, NULL_LABEL, or
  * MPLS and SRV6, and EXPORT of no transport (a source being removed, kept
- * as history or suppressed by dampening, whose label is usable). The ops
+ * as history, suppressed by dampening or without a valid next hop, whose
+ * label is usable). The ops
  * are applied to a model of the copies and checked: each wanted key ends
  * with exactly one copy not removed, no other key
  * with one, each wanted key chose the best copy its preference allows (so

@@ -47,11 +47,14 @@
 #include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_leak_hold.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_nexthop.h"
+#include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_path.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_route.h"
@@ -3241,6 +3244,254 @@ static void router_id_case(void)
 	zebra_router_id("0.0.0.0/32");
 }
 
+/*
+ * A source without a valid next hop has no copy, whichever entry passes
+ * it, as its next hop has no forwarding: VALID is flagged by hand here as
+ * the check of a next hop leaves it. With the automatic label pending such
+ * a source asks for the label and waits, as one kept as history does.
+ */
+static void export_invalid_case(void)
+{
+	struct bgp_path_info *pi = red_network_exported("10.22.1.0/24");
+
+	assert(pi);
+	probe_call("RED's network without a valid next hop, exported");
+	probe_due("before it", "the network's copy", red_copies(pi), 1);
+	bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_VALID);
+	vpn_leak_from_vrf_update(def, red, pi);
+	probe_due("after it", "the network's copy", red_copies(pi), 0);
+	probe_end_case("a source without a valid next hop", "exported");
+
+	probe_call("the walk of RED's family over the network without a valid next hop");
+	vpn_leak_from_vrf_withdraw(def, red, pi);
+	__real_vpn_leak_from_vrf_update_all(def, red, AFI_IP);
+	probe_due("after it", "the network's copy", red_copies(pi), 0);
+	probe_end_case("a source without a valid next hop", "the walk of the family");
+
+	probe_call("an update of the network without a valid next hop held, then released");
+	vpn_leak_from_vrf_withdraw(def, red, pi);
+	vpn_leak_hold_take();
+	vpn_leak_from_vrf_update(def, red, pi);
+	vpn_leak_hold_release();
+	probe_due("after it", "the network's copy", red_copies(pi), 0);
+	probe_end_case("a source without a valid next hop", "held and released");
+
+	probe_call("RED's network with a valid next hop again, exported");
+	bgp_path_info_set_flag(pi->net, pi, BGP_PATH_VALID);
+	vpn_leak_from_vrf_update(def, red, pi);
+	probe_due("after it", "the network's copy", red_copies(pi), 1);
+	probe_end_case("a source without a valid next hop", "valid again, exported");
+	red_end();
+}
+
+static void export_invalid_label_case(void)
+{
+	struct bgp_path_info *pi;
+
+	unicast[I_RED] = NETWORKS(NETWORK("10.22.2.0/24"));
+	tree_setup();
+	red->vrf_id = FAKE_VRF_ID;
+	run_queues();
+	pi = red_path("10.22.2.0/24", BGP_ROUTE_STATIC);
+	assert(pi);
+	bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_VALID);
+
+	probe_call("RED exports with an automatic label, its only network not valid");
+	red_label_request = NULL;
+	leak[I_RED] = RD(7) "," EXPORT_RT(RT(9)) "," LABEL_AUTO "," EXPORT_ON;
+	export_walks = true;
+	tree_setup();
+	run_queues();
+	probe_due("after it", "the automatic label asked for", !!red_label_request, true);
+	probe_due("after it", "the prefix waiting for a label", waiting_for_label("10.22.2.0/24"),
+		  true);
+	probe_due("after it", "the network's copy", red_copies(pi), 0);
+	probe_end_case("a source without a valid next hop", "the automatic label asked for");
+
+	probe_call("the label given");
+	if (red_label_request)
+		red_label_request(200, &red->vpn_policy[AFI_IP], true);
+	export_walks = false;
+	run_queues();
+	probe_due("after it", "the prefix waiting for a label", waiting_for_label("10.22.2.0/24"),
+		  false);
+	probe_due("after it", "the network's copy", red_copies(pi), 0);
+	probe_end_case("a source without a valid next hop", "the label's grant");
+	red_end();
+}
+
+/*
+ * RED's import of a type-5 route of 192.0.2.3, made as bgpd makes it
+ * (bgp_create_evpn_bgp_path_info()). Its gateway IP not resolved leaves it
+ * without VALID. A copy that descends from an EVPN route is not checked for
+ * its own next hop: with a copy it would be announced.
+ */
+static void export_invalid_evpn_case(void)
+{
+	struct prefix evp = { .family = AF_EVPN, .prefixlen = EVPN_ROUTE_PREFIXLEN };
+	struct bgp_dest *evpn_dest, *dest;
+	struct bgp_path_info *parent, *pi;
+	struct prefix_rd rd;
+	struct attr attr;
+	struct prefix p;
+
+	leak[I_RED] = RED_LEAKS;
+	tree_setup();
+	red->vrf_id = FAKE_VRF_ID;
+
+	assert(str2prefix("10.22.3.0/24", &p) && str2prefix_rd("65001:3", &rd));
+	evp.u.prefix_evpn.route_type = BGP_EVPN_IP_PREFIX_ROUTE;
+	evp.u.prefix_evpn.prefix_addr.ip_prefix_length = p.prefixlen;
+	SET_IPADDR_V4(&evp.u.prefix_evpn.prefix_addr.ip);
+	evp.u.prefix_evpn.prefix_addr.ip.ipaddr_v4 = p.u.prefix4;
+	bgp_attr_default_set(&attr, def, BGP_ORIGIN_IGP);
+	attr.nexthop.s_addr = htonl(0xc0000203);
+	attr.mp_nexthop_len = 0;
+	evpn_dest = bgp_afi_node_get(def->rib[AFI_L2VPN][SAFI_EVPN], AFI_L2VPN, SAFI_EVPN, &evp,
+				     &rd);
+	parent = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, peer3, bgp_attr_intern(&attr),
+			   evpn_dest);
+	bgp_path_info_flags_init(parent, BGP_PATH_VALID);
+	bgp_path_info_add(evpn_dest, parent);
+
+	dest = bgp_node_get(red->rib[AFI_IP][SAFI_UNICAST], &p);
+	pi = info_make(parent->type, BGP_ROUTE_IMPORTED, 0, parent->peer, bgp_attr_intern(&attr),
+		       dest);
+	bgp_path_info_flags_init(pi, BGP_PATH_VALID);
+	bgp_path_info_extra_get(pi)->vrfleak = XCALLOC(MTYPE_BGP_ROUTE_EXTRA_VRFLEAK,
+						       sizeof(struct bgp_path_info_extra_vrfleak));
+	bgp_path_info_leak_parent_set(pi, parent, BGP_COPY_EVPN_IMPORT, 0);
+	bgp_path_info_add(dest, pi);
+
+	probe_call("RED's import of a type-5 route, its gateway IP resolved, exported");
+	vpn_leak_from_vrf_update(def, red, pi);
+	probe_due("after it", "the import's copy", red_copies(pi), 1);
+	probe_end_case("a source without a valid next hop",
+		       "an EVPN import, its gateway IP resolved");
+
+	probe_call("the import's gateway IP not resolved, exported");
+	bgp_path_info_unset_flag(dest, pi, BGP_PATH_VALID);
+	vpn_leak_from_vrf_update(def, red, pi);
+	probe_due("after it", "the import's copy", red_copies(pi), 0);
+	probe_end_case("a source without a valid next hop",
+		       "an EVPN import, its gateway IP not resolved");
+
+	vpn_leak_from_vrf_withdraw(def, red, pi);
+	run_queues();
+	bgp_path_info_reap(dest, pi);
+	bgp_dest_unlock_node(dest);
+	bgp_path_info_reap(evpn_dest, parent);
+	bgp_dest_unlock_node(evpn_dest);
+	red_end();
+}
+
+/*
+ * RED's export map sets the MED to the IGP metric of the source's next hop
+ * ("set metric igp"). An answer of zebra that changes only that metric
+ * passes each source of the entry once, its copy on the same entry adds no
+ * pass. A network of a tenant is passed by the walk of its prefix after the
+ * answer, not by the entry's. The answer is written into the entry by hand.
+ */
+static void next_hop_answer(struct bgp_nexthop_cache *bnc, uint32_t metric, uint16_t changes)
+{
+	SET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
+	bnc->nexthop_num = 1;
+	bnc->metric = metric;
+	bnc->change_flags = changes;
+	export_passes = 0;
+	evaluate_paths(bnc);
+}
+
+static void next_hop_metric_case(void)
+{
+	struct route_map *map = route_map_get("RED-EXPORT-IGP");
+	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
+	struct bgp_nexthop_cache *bnc;
+	struct bgp_path_info *pi;
+
+	assert(route_map_add_set(index, "metric", "igp") == RMAP_COMPILE_SUCCESS);
+	red_with_neighbor();
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map;
+	pi = red_receive("10.23.1.0/24", NULL, NULL);
+	run_queues();
+	assert(pi && pi->nexthop && !pi->nexthop->nht_info);
+	bnc = pi->nexthop;
+	next_hop_answer(bnc, 10, 0);
+	vpn_leak_from_vrf_update(def, red, pi);
+
+	probe_call("the metric of the path's next hop from 10 to 30, nothing else changed");
+	probe_due("before it", "the copy's MED", copy_med(pi), 10);
+	probe_due("before it", "the copy on the path's next hop entry",
+		  the_copy(pi) && the_copy(pi)->nexthop == bnc, true);
+	next_hop_answer(bnc, 30, BGP_NEXTHOP_METRIC_CHANGED);
+	probe_due("after it", "the copy's MED", copy_med(pi), 30);
+	probe_due("after it", "the passes of the export", export_passes, 1);
+	probe_end_case("the metric of a next hop", "changed alone");
+
+	probe_call("the metric from 30 to 40, the resolution changed as well");
+	next_hop_answer(bnc, 40, BGP_NEXTHOP_METRIC_CHANGED | BGP_NEXTHOP_CHANGED);
+	probe_due("after it", "the copy's MED", copy_med(pi), 40);
+	probe_due("after it", "the passes of the export", export_passes, 1);
+	probe_end_case("the metric of a next hop", "changed with the resolution");
+
+	probe_call("the resolution changed, the metric not");
+	next_hop_answer(bnc, 40, BGP_NEXTHOP_CHANGED);
+	probe_due("after it", "the passes of the export", export_passes, 0);
+	probe_end_case("the metric of a next hop", "unchanged, the resolution changed");
+
+	probe_call("the metric from 40 to 50, RED without an export map");
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+	vpn_leak_from_vrf_update(def, red, pi);
+	next_hop_answer(bnc, 50, BGP_NEXTHOP_METRIC_CHANGED);
+	probe_due("after it", "the copy's MED", copy_med(pi), 0);
+	probe_due("after it", "the passes of the export", export_passes, 1);
+	probe_end_case("the metric of a next hop", "changed, no export map");
+
+	route_map_index_delete(index, 0);
+	red_withdraw("10.23.1.0/24");
+	red_end();
+}
+
+/* The network pi of bgp on an entry of the import check, as with the check on. */
+static struct bgp_nexthop_cache *import_checked(struct bgp *bgp, struct bgp_path_info *pi)
+{
+	SET_FLAG(bgp->flags, BGP_FLAG_IMPORT_CHECK);
+	bgp_find_or_add_nexthop(bgp, bgp, AFI_IP, SAFI_UNICAST, pi, NULL, 0,
+				bgp_dest_get_prefix(pi->net), NULL);
+	assert(pi->nexthop && CHECK_FLAG(pi->nexthop->flags, BGP_STATIC_ROUTE));
+	return pi->nexthop;
+}
+
+static void import_check_off(struct bgp *bgp, struct bgp_path_info *pi)
+{
+	UNSET_FLAG(bgp->flags, BGP_FLAG_IMPORT_CHECK);
+	bgp_unlink_nexthop(pi);
+}
+
+static void next_hop_metric_network_case(void)
+{
+	struct bgp_path_info *red_pi, *def_pi;
+
+	def_leak = DEF_LEAKS;
+	def_unicast = NETWORKS(NETWORK("10.23.3.0/24"));
+	red_pi = red_network_exported("10.23.2.0/24");
+	def_pi = base_network("10.23.3.0/24");
+	assert(red_pi && def_pi);
+
+	probe_call("the metric of the import check's entry of RED's network");
+	next_hop_answer(import_checked(red, red_pi), 30, BGP_NEXTHOP_METRIC_CHANGED);
+	probe_due("after it", "the passes of the export", export_passes, 0);
+	probe_end_case("the metric of a next hop", "a network of a tenant, import-checked");
+	import_check_off(red, red_pi);
+
+	probe_call("the metric of the import check's entry of the base's network");
+	next_hop_answer(import_checked(def, def_pi), 30, BGP_NEXTHOP_METRIC_CHANGED);
+	probe_due("after it", "the passes of the export", export_passes, 1);
+	probe_end_case("the metric of a next hop", "a network of the base, import-checked");
+	import_check_off(def, def_pi);
+	red_end();
+}
+
 int main(void)
 {
 	model_process_startup();
@@ -3330,6 +3581,13 @@ int main(void)
 	copy_audit("a redistribution metric");
 	router_id_case();
 	copy_audit("the base's router ID");
+	export_invalid_case();
+	export_invalid_label_case();
+	export_invalid_evpn_case();
+	copy_audit("a source without a valid next hop");
+	next_hop_metric_case();
+	next_hop_metric_network_case();
+	copy_audit("the metric of a next hop");
 
 	model_process_shutdown();
 	return probe_failed();

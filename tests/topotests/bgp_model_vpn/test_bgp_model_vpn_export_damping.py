@@ -28,6 +28,13 @@ unicast. r3 announces 203.0.113.3/32.
 - The parameters changed again (the longest suppression 50 minutes), r3
   changes the MED to 70: r1 holds the route suppressed. RED's dampening
   disabled: r1 uses the route, r2 has it with MED 70.
+- A change of attribute that suppresses for about 20 seconds (half-life
+  one minute, reuse 400, suppress 450), the change being the route's next
+  hop, set by r3's outbound route-map: from 198.51.100.9, which RED does
+  not resolve, to 10.0.3.4 on RED's link. While the route is suppressed
+  r1's next-hop table of RED lists it under 10.0.3.4. Reused, r2 has it.
+- The reverse, from 10.0.3.3 to 198.51.100.9: reused, the route has no
+  copy in r1's VPN table.
 
 After every step the record of copies of r1 and r2 has no error
 (lib/bgp_copies.py).
@@ -55,6 +62,7 @@ from lib.mgmt_edit import (
 from lib.topogen import Topogen
 from tenant_lib import (
     BGP,
+    announce_next_hop,
     backend,
     established,
     keeping_default,
@@ -76,6 +84,9 @@ ROUTE = "203.0.113.3/32"
 RED_TABLE = 10
 MED = 50
 MED_AGAIN = 70
+# a next hop RED does not resolve, and another address of RED's link to r3
+UNRESOLVED = "198.51.100.9"
+ON_LINK = "10.0.3.4"
 
 INSTANCE = {
     "autonomous-system": 65001,
@@ -123,6 +134,8 @@ SUPPRESSING = damping(1, 750, 900, 1)
 LONG = damping(15, 100, 400, 60)
 # as LONG, its longest suppression shorter: a change that starts afresh
 LONG_AGAIN = damping(15, 100, 400, 50)
+# a change of attribute suppresses, for about 20 seconds
+QUICK = damping(1, 400, 450, 1)
 
 
 def red():
@@ -208,8 +221,9 @@ def r3_med(r3, med):
 
 def r1_state(r1):
     """r1's path of the route from r3 in RED: "damped" (suppressed by
-    dampening), "history" (withdrawn, kept by dampening), "valid", None
-    (none), and its MED (0 none)."""
+    dampening), "history" (withdrawn, kept by dampening), "valid",
+    "invalid" (its next hop not resolved), None (none), and its MED (0
+    none)."""
     out = r1.vtysh_json("show bgp vrf red ipv4 unicast %s json" % ROUTE)
     for path in (out or {}).get("paths", []):
         if path.get("peer", {}).get("peerId") != R3:
@@ -219,8 +233,7 @@ def r1_state(r1):
             return "damped", med
         if path.get("dampeningHistoryEntry"):
             return "history", med
-        if path.get("valid"):
-            return "valid", med
+        return "valid" if path.get("valid") else "invalid", med
     return None, 0
 
 
@@ -242,27 +255,66 @@ def r1_is(r1, want, med=None):
     return check
 
 
-def r2_paths(r2):
-    "The paths of the route under RED's RD in r2's VPN table ([] none, None no answer)."
-    out = r2.vtysh_json("show bgp ipv4 vpn rd %s %s json" % (RED_RD, ROUTE))
+def r1_reused(r1):
+    "A check: dampening does not suppress r1's path of the route anymore."
+
+    def check():
+        state, _ = r1_state(r1)
+        if state in ("valid", "invalid"):
+            return None
+        return "r1's path of %s in RED is %s" % (ROUTE, state)
+
+    return check
+
+
+def r1_damped_under(r1, nexthop):
+    """A check: dampening suppresses r1's path of the route, and r1's
+    next-hop table of RED lists it under nexthop."""
+
+    def check():
+        state, _ = r1_state(r1)
+        out = r1.vtysh_json("show bgp vrf red nexthop %s json" % nexthop) or {}
+        entry = out.get("ipv4", {}).get(nexthop, {})
+        listed = [path.get("prefix") for path in entry.get("paths", [])]
+        if state == "damped" and ROUTE in listed:
+            return None
+        return "r1's path of %s in RED is %s, the paths under %s are %s" % (
+            ROUTE,
+            state,
+            nexthop,
+            listed,
+        )
+
+    return check
+
+
+def vpn_paths(router):
+    "The paths of the route under RED's RD in router's VPN table ([] none, None no answer)."
+    out = router.vtysh_json("show bgp ipv4 vpn rd %s %s json" % (RED_RD, ROUTE))
     if out is None:
         return None
     return out.get(RED_RD, {}).get("paths", [])
 
 
-def r2_has(r2, want, med=None):
-    "A check: r2 has the route under RED's RD (want, with MED med where given) or not."
+def vpn_has(router, want, med=None):
+    """A check: router's VPN table has the route under RED's RD (want, with
+    MED med where given) or not."""
 
     def check():
-        paths = r2_paths(r2)
+        paths = vpn_paths(router)
         if paths is None:
-            return "r2 did not answer"
+            return "%s did not answer" % router.name
         meds = [path.get("metric", 0) for path in paths]
         if not want:
-            return None if not paths else "r2 has %s with the MEDs %s" % (ROUTE, meds)
+            return (
+                None
+                if not paths
+                else "%s has %s with the MEDs %s" % (router.name, ROUTE, meds)
+            )
         if len(paths) == 1 and (med is None or meds == [med]):
             return None
-        return "r2 has %d paths of %s with the MEDs %s, not one with MED %s" % (
+        return "%s has %d paths of %s with the MEDs %s, not one with MED %s" % (
+            router.name,
             len(paths),
             ROUTE,
             meds,
@@ -291,7 +343,7 @@ def test_route_exported(tgen):
     edits_ok(r1, keeping_default(r1, red()))
     wait_for(established(r2, R1), "r2 never reached r1", count=90)
     wait_for(r1_is(r1, "valid"), "r3's route at r1", count=90)
-    wait_for(r2_has(r2, True), "r3's route at r2")
+    wait_for(vpn_has(r2, True), "r3's route at r2")
     bgp_copies.check("the route exported")
 
 
@@ -301,10 +353,10 @@ def test_announced_again_out_of_history(tgen):
     r1, r2, r3 = routers(tgen)
     r3_announces(r3, False)
     wait_for(r1_is(r1, "history"), "the route kept as history at r1")
-    wait_for(r2_has(r2, False), "the route gone at r2")
+    wait_for(vpn_has(r2, False), "the route gone at r2")
     r3_announces(r3, True)
     wait_for(r1_is(r1, "valid"), "the route usable again at r1")
-    wait_for(r2_has(r2, True), "the route announced again at r2")
+    wait_for(vpn_has(r2, True), "the route announced again at r2")
     bgp_copies.check("the route announced again out of history")
 
 
@@ -313,15 +365,15 @@ def test_suppressed_then_reused(tgen):
     suppressed, and has it once r1 uses it again."""
     r1, r2, r3 = routers(tgen)
     red_damping(r1, SUPPRESSING)
-    wait_for(r2_has(r2, True), "the route at r2 with the new parameters")
+    wait_for(vpn_has(r2, True), "the route at r2 with the new parameters")
     r3_announces(r3, False)
     wait_for(r1_is(r1, "history"), "the route kept as history at r1")
     r3_announces(r3, True)
     wait_for(r1_is(r1, "damped"), "the route suppressed at r1")
-    wait_for(r2_has(r2, False), "the suppressed route at r2")
+    wait_for(vpn_has(r2, False), "the suppressed route at r2")
     bgp_copies.check("the route suppressed")
     wait_for(r1_is(r1, "valid"), "the route reused at r1", count=90)
-    wait_for(r2_has(r2, True), "the reused route at r2")
+    wait_for(vpn_has(r2, True), "the reused route at r2")
     bgp_copies.check("the route reused")
 
 
@@ -330,10 +382,10 @@ def test_changed_route_suppressed(tgen):
     r1, r2, r3 = routers(tgen)
     red_damping(r1, LONG)
     wait_for(r1_is(r1, "valid", 0), "the route usable at r1 with the new parameters")
-    wait_for(r2_has(r2, True, 0), "the route at r2 with the new parameters")
+    wait_for(vpn_has(r2, True, 0), "the route at r2 with the new parameters")
     r3_med(r3, MED)
     wait_for(r1_is(r1, "damped", MED), "the route of the new MED suppressed at r1")
-    wait_for(r2_has(r2, False), "the suppressed route at r2")
+    wait_for(vpn_has(r2, False), "the suppressed route at r2")
     bgp_copies.check("the changed route suppressed")
 
 
@@ -348,8 +400,45 @@ def test_damping_disabled(tgen):
     )
     red_damping(r1, {"enabled": False})
     wait_for(r1_is(r1, "valid", MED_AGAIN), "the route usable at r1")
-    wait_for(r2_has(r2, True, MED_AGAIN), "the route of the new MED at r2")
+    wait_for(vpn_has(r2, True, MED_AGAIN), "the route of the new MED at r2")
     bgp_copies.check("the dampening disabled")
+
+
+def test_suppressed_at_a_resolved_next_hop(tgen):
+    """The route's next hop becomes one RED resolves, a change that
+    suppresses the route: r1 tracks the new next hop while it holds the
+    route suppressed, and r2 has the route once r1 uses it again."""
+    r1, r2, r3 = routers(tgen)
+    announce_next_hop(r3, "10.0.3.1", UNRESOLVED)
+    wait_for(r1_is(r1, "invalid"), "the route of an unresolved next hop at r1")
+    red_damping(r1, QUICK)
+    announce_next_hop(r3, "10.0.3.1", ON_LINK)
+    wait_for(
+        r1_damped_under(r1, ON_LINK),
+        "the suppressed route under its new next hop at r1",
+        count=15,
+    )
+    wait_for(r1_is(r1, "valid"), "the route reused at r1", count=90)
+    wait_for(vpn_has(r2, True), "the reused route at r2")
+    bgp_copies.check("the route reused at a resolved next hop")
+
+
+def test_suppressed_at_an_unresolved_next_hop(tgen):
+    """The route's next hop becomes one RED does not resolve, a change that
+    suppresses the route: once dampening lets it go it has no copy."""
+    r1, r2, r3 = routers(tgen)
+    red_damping(r1, {"enabled": False})
+    announce_next_hop(r3, "10.0.3.1", R3)
+    wait_for(r1_is(r1, "valid"), "the route of r3's own next hop at r1")
+    wait_for(vpn_has(r2, True), "the route of r3's own next hop at r2")
+    red_damping(r1, QUICK)
+    announce_next_hop(r3, "10.0.3.1", UNRESOLVED)
+    wait_for(r1_is(r1, "damped"), "the route suppressed at r1", count=15)
+    wait_for(r1_reused(r1), "the end of the suppression at r1", count=90)
+    wait_for(vpn_has(r1, False), "the copy of a route not valid at r1", count=10)
+    wait_for(r1_is(r1, "invalid"), "the route of an unresolved next hop at r1")
+    wait_for(vpn_has(r2, False), "the route not valid at r2")
+    bgp_copies.check("the route reused at an unresolved next hop")
 
 
 def test_memory_leak(tgen):
