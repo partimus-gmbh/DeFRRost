@@ -12,12 +12,8 @@ the EVPN of an SVI's neighbor through the access bridge domain of the
 VLAN and its VNI; giving the L3VNI back cleared that VNI, and binding the
 L2VNI did not restore it.
 
-- RED's service L3VNI 300, then bd300 declared again (an L2VNI);
-- the legacy l3vni-id 300 of VRF RED while no bridge domain declares 300
-  (a model bgpd realizes no l3vni-id), then the l3vni-id removed and bd300
-  declared.
-
-Each time a neighbor of vlan30 is then a local entry of VNI 300.
+RED's service L3VNI 300, then bd300 declared again (an L2VNI): a neighbor
+of vlan30 is then a local entry of VNI 300.
 
 r1 alone runs a model bgpd: br0 with VLANs 10 (VNI 100) and 30 (VNI 300) on
 vxlan0, the SVIs vlan10 and vlan30 in VRF RED.
@@ -159,25 +155,6 @@ def test_l3vni_back_to_l2(tgen):
     edits_ok(r1, vrf_edits("merge", services((100, 300))))
     expect(check_vni_type, r1, 300, "L2")
     expect(neighbor_learned(r1, 300, "10.30.0.5", "00:00:5e:00:53:05"))
-
-
-def test_legacy_l3vni_removed_then_declared(tgen):
-    """VRF RED's legacy l3vni-id 300 with bd100 declared alone: zebra does
-    not realize it, 300 is no VNI at all. The l3vni-id removed, bd300
-    declared: VNI 300 an L2VNI, a new neighbor of vlan30 is its."""
-    r1 = tgen.gears["r1"]
-    edit_ok(r1, "remove", ROOT + "/vpls[name='bd300']")
-    config(r1, "configure terminal\nvrf RED\nvni 300\nexit-vrf\n")
-    expect(check_evpn_on, r1, evpnMode="model", declaredDomain=True)
-    expect(check_vni_type, r1, 300, None)
-    expect(check_l2_vnis, r1, [100])
-    # a bridge domain's VNI is no legacy l3vni-id: the l3vni-id goes before
-    # a bridge domain declares its VNI
-    config(r1, "configure terminal\nvrf RED\nno vni 300\nexit-vrf\n")
-    expect(check_vni_type, r1, 300, None)
-    edits_ok(r1, vrf_edits("merge", services((100, 300))))
-    expect(check_vni_type, r1, 300, "L2")
-    expect(neighbor_learned(r1, 300, "10.30.0.6", "00:00:5e:00:53:06"))
 
 
 def test_memory_leaks(tgen):

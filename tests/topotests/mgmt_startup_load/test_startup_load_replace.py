@@ -16,8 +16,8 @@ state the one before left.
 - mgmtd restarts alone and `vtysh -b -d mgmtd` loads a file that gives a
   static SID staticd holds with behavior uN the behavior uDT6: the load is
   applied, staticd has uDT6 alone.
-- Files that omit the static SIDs or zebra's `vni` of a VRF: once loaded after a restart of mgmtd, staticd and zebra no
-  longer hold them.
+- Files that omit the static SIDs or the router ID of the vrf entry red: once
+  loaded after a restart of mgmtd, staticd and zebra no longer hold them.
 - A file that omits the block of r1-eth0, which the kernel has: zebra takes
   it as its first configuration, r1-eth0 stays and loses the address.
 - A load that mgmtd refuses after a restart of mgmtd: zebra and staticd
@@ -80,8 +80,25 @@ P_FINAL = sid(2)
 UN = "uN"
 UDT6 = "uDT6 vrf default"
 IFACE = "interface r1-eth0\n ip address 192.0.2.2/24\nexit\n"
-RED_VNI = 4200
-RED_OFF = "vrf red\n vni %d\nexit-vrf\n" % RED_VNI
+RED_ID = "10.42.0.1"
+# zebra's router ID of the vrf entry red, a section that comes after every
+# CLI text of a file: vtysh reads no CLI after the divider
+RED = (
+    """!
+yang-config json
+{
+  "frr-vrf:vrf": [
+    {
+      "name": "red",
+      "frr-router:router": {
+        "router-id": "%s"
+      }
+    }
+  ]
+}
+"""
+    % RED_ID
+)
 
 
 def statics(*lines):
@@ -92,11 +109,11 @@ def statics(*lines):
     return "\n".join(sid_header() + sids + ["exit", "exit", "exit"]) + "\n"
 
 
-OLD = IFACE + RED_OFF + statics(P_MIX + " " + UN, P_GONE + " " + UN)
-GATEWAY_FOR_BLACKHOLE = IFACE + RED_OFF + statics(P_MIX + " " + UDT6, P_GONE + " " + UN)
-WITHOUT_SIDS = IFACE + RED_OFF
+OLD = IFACE + statics(P_MIX + " " + UN, P_GONE + " " + UN) + RED
+GATEWAY_FOR_BLACKHOLE = IFACE + statics(P_MIX + " " + UDT6, P_GONE + " " + UN) + RED
+WITHOUT_SIDS = IFACE + RED
 WITHOUT_RED = IFACE
-KEEP = IFACE + RED_OFF + statics(P_KEEP + " " + UN)
+KEEP = IFACE + statics(P_KEEP + " " + UN) + RED
 REFUSED = (
     statics(P_TEXT + " " + UN)
     + """!
@@ -156,19 +173,19 @@ def daemon_running(router, daemon):
         raise AssertionError("%s: no JSON (%s):\n%s" % (command, error, out))
 
 
-def red_vni(router):
-    "zebra's own leaf l3vni-id of VRF red, None where unset."
-    vrfs = daemon_running(router, "zebra").get("frr-vrf:lib", {}).get("vrf", [])
+def red_id(router):
+    "zebra's router ID of the vrf entry red, None where unset."
+    vrfs = daemon_running(router, "zebra").get("frr-vrf:vrf", [])
     for vrf in vrfs:
         if vrf.get("name") == "red":
-            return vrf.get("frr-zebra:zebra", {}).get("l3vni-id")
+            return vrf.get("frr-router:router", {}).get("router-id")
     return None
 
 
-def red_vni_ok(router, want):
+def red_id_ok(router, want):
     def check():
-        got = red_vni(router)
-        return None if got == want else "zebra's red l3vni-id %s" % got
+        got = red_id(router)
+        return None if got == want else "zebra's router ID of red %s" % got
 
     ok, why = topotest.run_and_expect(check, None, count=60, wait=0.5)
     assert ok, why
@@ -227,7 +244,7 @@ def test_first_load(tgen):
     wait_first_config(r1)
     assert startup_config(r1) == LOADED
     sids_ok(r1, {P_MIX: ["uN"], P_GONE: ["uN"]})
-    red_vni_ok(r1, RED_VNI)
+    red_id_ok(r1, RED_ID)
 
 
 def test_other_behavior_for_a_sid(tgen):
@@ -260,7 +277,7 @@ def test_omitted_vrf_setting_goes(tgen):
     restart_mgmtd(r1)
     wait_connected(r1, ["zebra", "staticd"])
     load_ok(r1, WITHOUT_RED, "vtysh -b -d mgmtd")
-    red_vni_ok(r1, None)
+    red_id_ok(r1, None)
     in_sync_ok(r1)
 
 
@@ -284,7 +301,7 @@ def test_omitted_interface_goes(tgen):
     assert "192.0.2.2/24" in kernel_addresses(r1, "r1-eth0")
     restart_mgmtd(r1)
     wait_connected(r1, ["zebra", "staticd"])
-    load_ok(r1, RED_OFF, "vtysh -b -d mgmtd")
+    load_ok(r1, RED, "vtysh -b -d mgmtd")
     in_sync_ok(r1)
 
     def check():
@@ -306,7 +323,7 @@ def test_refused_load_keeps_backends(tgen):
     # at run time, while in sync: applied
     load_ok(r1, KEEP, "vtysh -f " + FRR_CONF)
     sids_ok(r1, {P_KEEP: ["uN"]})
-    red_vni_ok(r1, RED_VNI)
+    red_id_ok(r1, RED_ID)
 
     restart_mgmtd(r1)
     wait_connected(r1, ["zebra", "staticd"])
@@ -318,7 +335,7 @@ def test_refused_load_keeps_backends(tgen):
     assert ok, why
     not_in_sync_ok(r1)
     sids_ok(r1, {P_KEEP: ["uN"], P_TEXT: []})
-    red_vni_ok(r1, RED_VNI)
+    red_id_ok(r1, RED_ID)
 
 
 def test_adapters_json(tgen):
@@ -351,7 +368,7 @@ def test_manual_edit_applies_nothing(tgen):
     )
     not_in_sync_ok(r1)
     sids_ok(r1, {P_KEEP: ["uN"], P_NEW: []})
-    red_vni_ok(r1, RED_VNI)
+    red_id_ok(r1, RED_ID)
 
 
 def test_later_load_brings_into_sync(tgen):
@@ -372,7 +389,7 @@ def test_later_load_brings_into_sync(tgen):
             P_MIX: [],
         },
     )
-    red_vni_ok(r1, None)
+    red_id_ok(r1, None)
 
 
 def test_without_a_load(tgen):
@@ -383,7 +400,7 @@ def test_without_a_load(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     load_ok(r1, KEEP, "vtysh -f " + FRR_CONF)
-    red_vni_ok(r1, RED_VNI)
+    red_id_ok(r1, RED_ID)
     r1.net.killRouterDaemons(["mgmtd", "staticd"])
     started = time.monotonic()
     error = r1.net.startRouterDaemons(["mgmtd", "staticd"], replay_config=False)
@@ -400,5 +417,5 @@ def test_without_a_load(tgen):
     state = running_config(r1)
     assert state and state.startswith(NOT_WHOLE), state
     not_in_sync_ok(r1, ["zebra"])
-    red_vni_ok(r1, RED_VNI)
+    red_id_ok(r1, RED_ID)
     assert running_config(r1) != WHOLE

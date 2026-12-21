@@ -301,10 +301,14 @@ def test_a_vrf_vni_has_the_tenant_as_its_only_owner(tmp_path):
     assert red["type"] == "tenant"
 
 
-def test_a_vrf_vni_without_bgpd_is_zebras(tmp_path):
+def test_a_vrf_vni_without_bgpd_is_the_tenants_l3vni_too(tmp_path):
     text, built = _vrf_build(tmp_path, bgpd=False)
-    assert "vni 75100" in text and "no vni 75200" in text, text
-    assert built == {}
+    assert "vni" not in text, text
+    red = _vrf(built, "RED")
+    assert red["frr-services:l3vpn"]["domain"] == [
+        {"name": DOMAIN, "evpn": {"l3vni": 75100}}
+    ]
+    assert red["type"] == "tenant"
 
 
 def test_deleting_a_vrf_instance_takes_its_evpn_settings():

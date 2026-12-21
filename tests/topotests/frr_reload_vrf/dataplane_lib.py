@@ -225,18 +225,8 @@ def gen_zebra_conf(node, num_vrfs, num_mcast_vrfs):
 
     _, pe_ip, _ = underlay(node)
     lines += ["interface {}-eth0".format(node), " ip address {}/30".format(pe_ip), "!"]
-    # One vrf stanza per VRF for fabric-owned under-vrf lines (L3VNI only).
-    # Keep a single stanza per VRF: duplicate "vrf NAME" blocks across merged
-    # sections can be misattributed by the integrated config loader. PIM RP
-    # lives under "router pim vrf" in gen_pim_conf (not deprecated under-vrf
-    # "ip pim rp"). Static routes are injected later via frr-reload.
-    for v in range(1, num_vrfs + 1):
-        lines += [
-            "vrf {}".format(vrf_name(v)),
-            " vni {}".format(l3vni(v)),
-            "exit-vrf",
-            "!",
-        ]
+    # PIM RP lives under "router pim vrf" in gen_pim_conf (not deprecated
+    # under-vrf "ip pim rp"). Static routes are injected later via frr-reload.
     # Tenant access interface addresses live in the vrf (zebra owns them).
     for v in range(1, num_vrfs + 1):
         lines += [
