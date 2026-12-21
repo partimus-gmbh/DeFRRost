@@ -4,7 +4,7 @@
  *
  * The engine keeps the set rules of an entry in one order, whatever the
  * order in which they arrive and whatever was replaced or removed in
- * between: clear, replace, add, and within a rank by the name of the
+ * between: clear, bound, replace, add, and within a rank by the name of the
  * identity (lib/routemap_clauses.h). For every group of clauses that write
  * one attribute, or read what another of the group writes, this program
  * runs every permutation of the arrivals, and after each replaces every
@@ -43,7 +43,8 @@ static const struct group groups[] = {
 	  { "extended-comm-list", "extcommunity", "extcommunity color", "extcommunity evpn rmac",
 	    "extcommunity bandwidth", "extcommunity nt", "extcommunity rt", "extcommunity soo" } },
 	{ "as-path", "AS path", { "as-path exclude", "as-path replace", "as-path prepend" } },
-	{ "metric", "metric", { "metric", "max-metric", "min-metric" } },
+	/* the metric clause reads the bounds */
+	{ "metric", "metric", { "max-metric", "min-metric", "metric" } },
 	{ "vpn-next-hop", "VPN next hop", { "ipv4 vpn next-hop", "ipv6 vpn next-hop" } },
 	{ "ipv6-next-hop-global",
 	  "global IPv6 next hop",
