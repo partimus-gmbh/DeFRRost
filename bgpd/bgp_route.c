@@ -9466,12 +9466,9 @@ void bgp_aggregate_free(struct bgp_aggregate *aggregate)
  * ============================================================================
  */
 
-bool bgp_upa_has_extcomm(struct bgp_path_info *pi)
+bool bgp_path_is_upa(const struct bgp_path_info *pi)
 {
-	if (!pi)
-		return false;
-
-	return CHECK_FLAG(pi->flags, BGP_PATH_UPA);
+	return pi && CHECK_FLAG(pi->flags, BGP_PATH_UPA);
 }
 
 bool bgp_upa_get_dbit(struct bgp_path_info *pi)
@@ -9487,7 +9484,7 @@ static bool bgp_upa_is_prefix_unreachable(struct bgp_dest *dest)
 	struct bgp_path_info *pi;
 
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-		if (bgp_upa_has_extcomm(pi))
+		if (bgp_path_is_upa(pi))
 			continue;
 		/*
 		 * NHT clears BGP_PATH_VALID synchronously when import-check
@@ -9654,7 +9651,7 @@ static void bgp_upa_self_path_sync(struct bgp *bgp, struct bgp_dest *dest, afi_t
 
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
 		if (pi->peer == bgp->peer_self && pi->type == ZEBRA_ROUTE_BGP &&
-		    bgp_upa_has_extcomm(pi) && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+		    bgp_path_is_upa(pi) && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
 			break;
 
 	if (!bgp_upa_owner(bgp, dest_p, afi, safi, &drop)) {
@@ -9985,7 +9982,7 @@ static void bgp_upa_check_prefix_aggregates(struct bgp *bgp, struct bgp_dest *de
 
 		for (pi_check = bgp_dest_get_bgp_path_info(dest); pi_check;
 		     pi_check = pi_check->next) {
-			if (bgp_upa_has_extcomm(pi_check))
+			if (bgp_path_is_upa(pi_check))
 				continue;
 
 			if (pi_check->extra && pi_check->extra->aggr_suppressors &&
@@ -19532,7 +19529,7 @@ DEFUN(show_bgp_upa, show_bgp_upa_cmd,
 				continue;
 
 			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-				if (!bgp_upa_has_extcomm(pi))
+				if (!bgp_path_is_upa(pi))
 					continue;
 
 				count++;
@@ -19610,7 +19607,7 @@ DEFUN(show_bgp_upa_statistics, show_bgp_upa_statistics_cmd,
 	if (table) {
 		for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))
 			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-				if (bgp_upa_has_extcomm(pi))
+				if (bgp_path_is_upa(pi))
 					total_upa_routes++;
 	}
 
