@@ -13,8 +13,8 @@ r1's vrf default has the IP-VRF in dc with the L3VNI 4000 (vxlan4000 in
 the bridge br4000, the default VRF's L3 SVI) and IPv4 prefix routes, its
 BGP originates 10.10.9.0/24 (network, a dummy device holds the subnet).
 Its bridge domains are bd100 (br100 with 10.10.100.1/24, an SVI with
-addresses in the default VRF, h1 behind it) and bd200 (br200 without an
-address: pure L2). The tenant RED (VRF RED) has bd300 on a VLAN-aware
+addresses in the default VRF, h1 behind it) and bd200 (br200, an SVI
+without an address). The tenant RED (VRF RED) has bd300 on a VLAN-aware
 bridge without a VLAN device: a bridge domain without an SVI.
 
 r2 is a model VTEP too, the observer: vrf default with the IP-VRF of
@@ -116,8 +116,7 @@ def services(
     unicast, red_bgp RED's BGP. default_last puts vrf default after RED
     in the list."""
     default = {"name": "default"}
-    # bridge domains of vrf default without irb: pure layer 2, no vrf
-    vplss = [vpls(vni) for vni in default_vnis or ()]
+    vplss = [dict(vpls(vni), vrf="default") for vni in default_vnis or ()]
     if bgp:
         default["frr-bgp:bgp"] = dict(BASE_BGP)
     if bgp and unicast:
@@ -595,7 +594,7 @@ def test_l3vpn_default_with_evpn(tgen):
     """The whole tree: the IP-VRF of vrf default is published in the
     default instance under its auto RD, its RT-5 reaches r2's default VRF
     and r2's reaches r1's, h1 goes out symmetric (the L3VNI's RT and
-    Router's MAC) and r2 installs its host route, the pure L2 bd200 is at
+    Router's MAC) and r2 installs its host route, bd200 without a host is at
     r2, and both bridge domains link to the default L3VNI in zebra and
     bgpd."""
     r1 = tgen.gears["r1"]
