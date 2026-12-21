@@ -12,7 +12,9 @@ Topology ibgp_pe/: r1 runs bgpd --model, base AS 65001 with r2 (PE, AS
 65001, iBGP) as its VPN neighbor on r1-eth0. The tenant RED (VRF red,
 r1-eth1) has r3 (AS 65003) as its eBGP neighbor, exports under 65001:1
 with the route target 65001:101 and the label 101, and dampens its IPv4
-unicast. r3 announces 203.0.113.3/32.
+unicast. r3 announces 203.0.113.3/32. r4 (AS 65004, r1-eth2) is another
+eBGP neighbor of RED, which r1 sends all paths over Add-Path: a path that
+is not selected goes out as well, one that dampening keeps does not.
 
 - A suppress-threshold above one penalty (half-life and longest
   suppression one minute, reuse 750, suppress 2000): r3 withdraws the
@@ -20,11 +22,12 @@ unicast. r3 announces 203.0.113.3/32.
   r1 uses it, r2 has it.
 - A suppress-threshold below one penalty (reuse 750, suppress 900): r3
   withdraws and announces again, r1 holds the route suppressed, r2 lacks
-  it. The penalty decays below the reuse (the reuse timer ticks each 10
-  seconds): r1 uses it again, r2 has it.
+  it, and so does r4 behind another route of r3. The penalty decays below
+  the reuse (the reuse timer ticks each 10 seconds): r1 uses it again, r2
+  and r4 have it.
 - A long half-life (15 minutes, reuse 100, suppress 400): r3 changes the
   route's MED to 50, a penalty of 500 that suppresses it at r1. r2 loses
-  the copy of the old MED.
+  the copy of the old MED, r4 the route.
 - The parameters changed again (the longest suppression 50 minutes), r3
   changes the MED to 70: r1 holds the route suppressed. RED's dampening
   disabled: r1 uses the route, r2 has it with MED 70.
@@ -79,8 +82,11 @@ MODULE = "frr-bgp:bgp"
 R1 = "10.0.12.1"
 R2 = "10.0.12.2"
 R3 = "10.0.3.3"
+R4 = "10.0.4.4"
 RED_RD = "65001:1"
 ROUTE = "203.0.113.3/32"
+# another route of r3: r4 has it once r1 is through with what came before
+MARKER = "203.0.113.30/32"
 RED_TABLE = 10
 MED = 50
 MED_AGAIN = 70
@@ -146,7 +152,14 @@ def red():
         "ebgp-requires-policy": False,
         "network-requires-rib-route": False,
         "neighbor-defaults": {"timers": {"connect-retry": 1}},
-        "neighbor": [{"address": R3, "remote-as": 65003}],
+        "neighbor": [
+            {"address": R3, "remote-as": 65003},
+            {
+                "address": R4,
+                "remote-as": 65004,
+                "address-family": {"ipv4-unicast": {"addpath": {"send": "all"}}},
+            },
+        ],
         "address-family": {"ipv4-unicast": unicast},
     }
     return {"frr-vrf:vrf": [{"name": "RED", "linux-vrf": "red", MODULE: bgp}]}
@@ -168,9 +181,10 @@ def tgen(request):
     r1 = tgen.gears["r1"]
     r1.cmd_raises("ip link add red type vrf table %d" % RED_TABLE)
     r1.cmd_raises("ip link set red up")
-    r1.cmd_raises("ip link set r1-eth1 master red")
-    r1.cmd_raises("ip link set r1-eth1 up")
-    r1.cmd_raises("ip addr replace 10.0.3.1/24 dev r1-eth1")
+    for link, address in (("r1-eth1", "10.0.3.1/24"), ("r1-eth2", "10.0.4.1/24")):
+        r1.cmd_raises("ip link set %s master red" % link)
+        r1.cmd_raises("ip link set %s up" % link)
+        r1.cmd_raises("ip addr replace %s dev %s" % (address, link))
     yield tgen
     tgen.stop_topology()
 
@@ -187,13 +201,13 @@ def red_damping(r1, data):
     edit_ok(r1, "merge", tenant_path("RED"), {MODULE: family})
 
 
-def r3_announces(r3, announce):
-    "r3 announces the route (announce) or withdraws it."
+def r3_announces(r3, announce, prefix=ROUTE):
+    "r3 announces the route, or another prefix, (announce) or withdraws it."
     if announce:
-        family = {"ipv4-unicast": {"network": [{"prefix": ROUTE}]}}
+        family = {"ipv4-unicast": {"network": [{"prefix": prefix}]}}
         edits_ok(r3, [("merge", BGP, {MODULE: {"address-family": family}})])
     else:
-        xpath = BGP + "/address-family/ipv4-unicast/network[prefix='%s']" % ROUTE
+        xpath = BGP + "/address-family/ipv4-unicast/network[prefix='%s']" % prefix
         edits_ok(r3, [("remove", xpath, None)])
 
 
@@ -324,6 +338,22 @@ def vpn_has(router, want, med=None):
     return check
 
 
+def r4_has(tgen, want, prefix=ROUTE):
+    "A check: r4 has the route, or another prefix, from r1 (want) or not."
+
+    def check():
+        r4 = tgen.gears["r4"]
+        out = r4.vtysh_json("show bgp ipv4 unicast %s json" % prefix)
+        if out is None:
+            return "r4 did not answer"
+        paths = out.get("paths", [])
+        if len(paths) == (1 if want else 0):
+            return None
+        return "r4 has %d paths of %s, want %s" % (len(paths), prefix, want)
+
+    return check
+
+
 def test_configuration_loads(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -344,6 +374,7 @@ def test_route_exported(tgen):
     wait_for(established(r2, R1), "r2 never reached r1", count=90)
     wait_for(r1_is(r1, "valid"), "r3's route at r1", count=90)
     wait_for(vpn_has(r2, True), "r3's route at r2")
+    wait_for(r4_has(tgen, True), "r3's route at r4", count=90)
     bgp_copies.check("the route exported")
 
 
@@ -354,15 +385,17 @@ def test_announced_again_out_of_history(tgen):
     r3_announces(r3, False)
     wait_for(r1_is(r1, "history"), "the route kept as history at r1")
     wait_for(vpn_has(r2, False), "the route gone at r2")
+    wait_for(r4_has(tgen, False), "the route gone at r4")
     r3_announces(r3, True)
     wait_for(r1_is(r1, "valid"), "the route usable again at r1")
     wait_for(vpn_has(r2, True), "the route announced again at r2")
+    wait_for(r4_has(tgen, True), "the route announced again at r4")
     bgp_copies.check("the route announced again out of history")
 
 
 def test_suppressed_then_reused(tgen):
-    """A flap suppresses the route: r2 lacks it while r1 holds it
-    suppressed, and has it once r1 uses it again."""
+    """A flap suppresses the route: r2 and r4 lack it while r1 holds it
+    suppressed, and have it once r1 uses it again."""
     r1, r2, r3 = routers(tgen)
     red_damping(r1, SUPPRESSING)
     wait_for(vpn_has(r2, True), "the route at r2 with the new parameters")
@@ -371,21 +404,30 @@ def test_suppressed_then_reused(tgen):
     r3_announces(r3, True)
     wait_for(r1_is(r1, "damped"), "the route suppressed at r1")
     wait_for(vpn_has(r2, False), "the suppressed route at r2")
+    r3_announces(r3, True, MARKER)
+    wait_for(r4_has(tgen, True, MARKER), "r3's other route at r4")
+    failed = r4_has(tgen, False)()
+    state, _ = r1_state(r1)
+    assert state == "damped", "r1's path is %s: reused before the check" % state
+    assert failed is None, "the suppressed route at r4: %s" % failed
     bgp_copies.check("the route suppressed")
     wait_for(r1_is(r1, "valid"), "the route reused at r1", count=90)
     wait_for(vpn_has(r2, True), "the reused route at r2")
+    wait_for(r4_has(tgen, True), "the reused route at r4")
     bgp_copies.check("the route reused")
 
 
 def test_changed_route_suppressed(tgen):
-    "A new MED suppresses the route at r1: r2 loses the copy of the old MED."
+    "A new MED suppresses the route at r1: r2 loses the copy of the old MED, r4 the route."
     r1, r2, r3 = routers(tgen)
     red_damping(r1, LONG)
     wait_for(r1_is(r1, "valid", 0), "the route usable at r1 with the new parameters")
     wait_for(vpn_has(r2, True, 0), "the route at r2 with the new parameters")
+    wait_for(r4_has(tgen, True), "the route at r4 with the new parameters")
     r3_med(r3, MED)
     wait_for(r1_is(r1, "damped", MED), "the route of the new MED suppressed at r1")
     wait_for(vpn_has(r2, False), "the suppressed route at r2")
+    wait_for(r4_has(tgen, False), "the suppressed route at r4")
     bgp_copies.check("the changed route suppressed")
 
 
@@ -401,6 +443,7 @@ def test_damping_disabled(tgen):
     red_damping(r1, {"enabled": False})
     wait_for(r1_is(r1, "valid", MED_AGAIN), "the route usable at r1")
     wait_for(vpn_has(r2, True, MED_AGAIN), "the route of the new MED at r2")
+    wait_for(r4_has(tgen, True), "the route of the new MED at r4")
     bgp_copies.check("the dampening disabled")
 
 
