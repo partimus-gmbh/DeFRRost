@@ -1289,12 +1289,14 @@ struct zsvc_vrrp_devs {
 	int family; /* of the instance */
 	uint n;
 	const struct ethaddr *macs[2]; /* the device it advertises from first */
+	bool ipv4_too; /* an IPv6 instance that elects for the IPv4 addresses: the last one's */
 };
 
 /*
  * The VRRP instances of a vrrp set and their devices: the IPv4 instance
  * holds the IPv4 macvlan, the IPv6 instance the IPv6 macvlan and, with
- * vrrp/ipv4/advertisement-family ipv6, the IPv4 macvlan as well. Then the
+ * vrrp/ipv4/advertisement-family ipv6, the IPv4 macvlan as well, or only
+ * one macvlan when both families have the same MAC. Then the
  * IPv6 macvlan exists also for a set without IPv6 addresses, as the
  * carrier of the advertisements: such a set has no IPv6 part, so that
  * device has no routes, no router advertisement and no delivery. The
@@ -1319,7 +1321,8 @@ static uint zsvc_vrrp_instances(const struct zsvc_anycast *set, struct zsvc_vrrp
 			.n = 1,
 			.macs = { &set->mac6 },
 		};
-		if (set->vrrp_ipv4_over_ipv6 && set->has4)
+		d->ipv4_too = set->vrrp_ipv4_over_ipv6 && set->has4;
+		if (d->ipv4_too && memcmp(&set->mac4, &set->mac6, ETH_ALEN))
 			d->macs[d->n++] = &set->mac4;
 	}
 	return n;
@@ -1328,7 +1331,8 @@ static uint zsvc_vrrp_instances(const struct zsvc_anycast *set, struct zsvc_vrrp
 /*
  * The binding of a VRRP instance of a set: the SVI and the devices of the
  * instance (zsvc_vrrp_instances()), the one it advertises from and, for an
- * IPv6 instance that elects for the IPv4 addresses, the IPv4 device. Each
+ * IPv6 instance that elects for the IPv4 addresses, the IPv4 device, which
+ * is the same one when both families have one MAC. Each
  * device is stacked on the SVI, is in the SVI's VRF, is no macvlan in
  * mode private or source and is administratively up.
  */
@@ -1429,11 +1433,12 @@ static void zsvc_vrrp_bind(const struct zsvc_anycast *set, struct interface *svi
 	b->bound = true;
 	b->parent = svi->ifindex;
 	b->device = devs[0];
-	b->device4 = devs[1];
 	b->vrid = set->vrrp_vrid;
 	b->mac = *inst->macs[0];
-	if (b->device4)
-		b->mac4 = *inst->macs[1];
+	if (inst->ipv4_too) {
+		b->device4 = devs[inst->n - 1];
+		b->mac4 = *inst->macs[inst->n - 1];
+	}
 }
 
 /*
