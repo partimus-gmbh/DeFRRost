@@ -33,6 +33,8 @@ and p2, VTEPs A and B, an fdb next hop group 10 of A and 11 of B).
 - A static replace over the dynamic row on the VXLAN port keeps it
   externally learned and makes it static. A bridge read sent before the
   replace answers the row as it was; the replace's notification follows.
+- A VXLAN device made with the index of a deleted one gets that index
+  and none of its rows; made without one, it gets an index never used.
 
 Each case writes what the kernel did to CASE.json in the test's log
 directory and to the log.
@@ -577,6 +579,91 @@ def test_static_replace_over_dynamic_row(logdir):
     assert [brow(r) for r in bread["answer"]] == [VX_STATIC_EXT], "%s: read %s" % (
         name,
         bread["answer"],
+    )
+
+
+VXLAN0_ADD = "type vxlan dstport 4789 local 10.0.0.1 nolearning external"
+VXLAN0_PORT = [
+    ["cmd", "ip link set vxlan0 master br0 addrgenmode none"],
+    ["cmd", "bridge link set dev vxlan0 vlan_tunnel on"],
+    ["cmd", "bridge link set dev vxlan0 learning off"],
+    ["cmd", "bridge vlan add vid 100 dev vxlan0"],
+    ["cmd", "bridge vlan add vid 100 dev vxlan0 tunnel_info id 100"],
+    ["cmd", "ip link set vxlan0 up"],
+]
+
+
+def test_vxlan_device_made_at_a_deleted_index(logdir):
+    "A VXLAN device made with the index of one deleted gets that index and none of its rows."
+    name = "index-reused-stickyA"
+    _, recs = run(
+        logdir,
+        name,
+        "stickyA",
+        [
+            ["links"],
+            ["cmd", "ip link del vxlan0"],
+            ["cmd", "ip link add vxlan0 index {vxlan0} %s" % VXLAN0_ADD],
+        ]
+        + VXLAN0_PORT
+        + [["links"], ["bread"], ["vread"]],
+    )
+    links0, dele, add = recs[:3]
+    links1, bread, vread = recs[-3:]
+    for rec in recs[1 : 3 + len(VXLAN0_PORT)]:
+        assert rec["rc"] == 0, "%s %s: %s" % (name, rec["step"], rec["stderr"])
+    assert rows(dele["rows"]) == ([], []), "%s: rows after the delete %s" % (
+        name,
+        rows(dele["rows"]),
+    )
+    assert (
+        links1["links"]["vxlan0"] == links0["links"]["vxlan0"]
+    ), "%s: index %s, the deleted device had %s" % (
+        name,
+        links1["links"],
+        links0["links"],
+    )
+    assert rows(links1["rows"]) == ([], []), "%s: rows of the new device %s" % (
+        name,
+        rows(links1["rows"]),
+    )
+    assert [r.get("errno") for r in bread["answer"]] == [2], "%s: bridge read %s" % (
+        name,
+        bread["answer"],
+    )
+    assert [r.get("errno") for r in vread["answer"]] == [2], "%s: device read %s" % (
+        name,
+        vread["answer"],
+    )
+
+
+def test_vxlan_device_index_not_reused_by_itself(logdir):
+    "A device made without an index after a delete gets a new one, not the deleted device's."
+    name = "index-new-none"
+    _, recs = run(
+        logdir,
+        name,
+        "none",
+        [
+            ["links"],
+            ["cmd", "ip link del vxlan0"],
+            ["cmd", "ip link add vxlan9 %s" % VXLAN0_ADD],
+            ["links"],
+            ["cmd", "ip link del vxlan9"],
+            ["cmd", "ip link add vxlan8 %s" % VXLAN0_ADD],
+            ["links"],
+        ],
+    )
+    for rec in (recs[1], recs[2], recs[4], recs[5]):
+        assert rec["rc"] == 0, "%s %s: %s" % (name, rec["step"], rec["stderr"])
+    old = recs[0]["links"]["vxlan0"]
+    first = recs[3]["links"]["vxlan9"]
+    second = recs[6]["links"]["vxlan8"]
+    assert len({old, first, second}) == 3, "%s: indexes %s, %s, %s" % (
+        name,
+        old,
+        first,
+        second,
     )
 
 

@@ -37,7 +37,8 @@ bridge key (NDA_LLADDR, NDA_VLAN, NDA_MASTER). The device read is the
 NTF_SELF read with NDA_VNI on the VXLAN device that zebra builds for the
 zero MAC, here for a unicast MAC.
 
-A bread_then step sends the bridge read and runs a command
+A command step names br0 or vxlan0 by the index setup gave it as {br0}
+or {vxlan0}. A bread_then step sends the bridge read and runs a command
 before it takes the read's answer.
 
 Notifications are collected up to a barrier: a write of a marker MAC, or
@@ -336,7 +337,7 @@ class Harness:
         """The bridge read sent, then cmd run before its answer is taken:
         the answer, the command's result and the notifications after it."""
         seq = self.req.send(RTM_GETNEIGH, NLM_F_REQUEST, self.bread_body())
-        rc, err = sh(cmd)
+        rc, err = sh(cmd.format(**IDX))
         out = []
         for typ, fl, b in self.read_answer(seq):
             if typ == NLMSG_ERROR:
@@ -446,7 +447,7 @@ def step(h, verb, args):
         out = {"answer": h.vread(*args)}
         out["ntf"] = h.barrier()
     elif verb == "cmd":
-        rc, err = sh(args[0])
+        rc, err = sh(args[0].format(**IDX))
         out = {"rc": rc, "stderr": err, "ntf": h.barrier()}
     elif verb == "learn":
         out = h.learn(args[0])
