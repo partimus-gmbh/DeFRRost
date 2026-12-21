@@ -211,11 +211,12 @@ static void bgp_pcount_adjust(struct bgp_dest *dest, struct bgp_path_info *pi)
  * through bgp_update() and bgp_withdraw(); bgp_path_info_mark_for_delete()
  * through the selection that reaps the path and withdraws its copies. Of
  * VALID: bgp_update_check_valid_flags() through bgp_update(), also where
- * dampening suppresses the path; bgp_nexthop_reachability_check() through
- * bgp_static_update(); evaluate_paths() and
- * install_evpn_route_entry_in_vrf(). Whether a source is a UPA path follows
- * its attribute (bgp_path_upa_follow()): the callers of bgp_path_attr_set()
- * pass it. No other flag decides whether a source has a copy.
+ * dampening suppresses the path or keeps it as history no longer;
+ * bgp_nexthop_reachability_check() through bgp_static_update();
+ * evaluate_paths() and install_evpn_route_entry_in_vrf(). Whether a source
+ * is a UPA path follows its attribute (bgp_path_upa_follow()): the callers
+ * of bgp_path_attr_set() pass it. No other flag decides whether a source has
+ * a copy.
  */
 static void bgp_path_flags_write(struct bgp_dest *dest, struct bgp_path_info *pi, uint32_t set,
 				 uint32_t unset)

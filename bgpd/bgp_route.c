@@ -6886,7 +6886,19 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 						   pfx_buf);
 				}
 
-				if (bgp_damp_update(pi, dest, afi, safi) != BGP_DAMP_SUPPRESSED)
+				ret = bgp_damp_update(pi, dest, afi, safi);
+				/*
+				 * The answers of its next hop went past the path while it was
+				 * history: valid or not, and its metric, are those of now, for
+				 * its exports below and for its reuse. Not for EVPN, as below
+				 * where dampening suppresses a changed path.
+				 */
+				if (safi != SAFI_EVPN)
+					bgp_update_check_valid_flags(bgp, peer, dest, p, afi, safi,
+								     pi, pi->attr,
+								     bgp_nht_param_prefix,
+								     accept_own);
+				if (ret != BGP_DAMP_SUPPRESSED)
 					bgp_process(bgp, dest, pi, afi, safi);
 				/* out of history: a source of its type-5 route again */
 				if (advertise_type5_routes_multipath(bgp, afi, safi) &&
