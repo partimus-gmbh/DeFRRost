@@ -133,6 +133,8 @@ extern int bgp_damp_update(struct bgp_path_info *path, struct bgp_dest *dest,
 extern void bgp_damp_info_free(struct bgp_damp_info *bdi,
 			       struct reuselist *list, int withdraw);
 /* Forget the dampening of every route of bdc, the dampening goes on. */
+extern void bgp_damp_path_released(struct bgp *bgp, struct bgp_dest *dest,
+				   struct bgp_path_info *pi, afi_t afi, safi_t safi);
 extern void bgp_damp_info_clear(struct bgp *bgp, struct bgp_damp_config *bdc, afi_t afi,
 				safi_t safi);
 /* The end of the dampening of bdc: its routes forgotten, its state freed. */

@@ -19097,9 +19097,13 @@ static int bgp_clear_damp_route(struct vty *vty, const char *view_name, const ch
 			continue;
 		}
 
-		bgp_process(bgp, bdi->dest, bdi->path, bdi->afi, bdi->safi);
+		struct bgp_dest *bdi_dest = bdi->dest;
+		afi_t bdi_afi = bdi->afi;
+		safi_t bdi_safi = bdi->safi;
 
-		bgp_damp_info_free(pi->extra->damp_info, NULL, 1);
+		/* the free clears the flags the pass reads */
+		bgp_damp_info_free(bdi, NULL, 1);
+		bgp_damp_path_released(bgp, bdi_dest, pi, bdi_afi, bdi_safi);
 		pi = pi_temp;
 	}
 
