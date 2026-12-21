@@ -3513,10 +3513,8 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 
 		/* Replace attr's ecommunity with aggregated version */
 		if (aggregated_ecomm) {
-			struct ecommunity *old_ecomm = NULL;
-
-			if (bgp_attr_exists(attr, BGP_ATTR_EXT_COMMUNITIES))
-				old_ecomm = bgp_attr_get_ecommunity(attr);
+			/* what the attribute names, also an empty list without the flag */
+			struct ecommunity *old_ecomm = bgp_attr_get_ecommunity(attr);
 
 			bgp_attr_set_ecommunity(attr, aggregated_ecomm);
 
