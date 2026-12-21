@@ -23,8 +23,9 @@
  * keeps one registration per number for bgpd: flags and id written at
  * each register, every accepted register answered once, an unregister
  * removes whatever its id, a VRF delete and the session's end remove
- * them, an absent VRF draws an error reply (not queued: bgpd ignores
- * it), a VRF held down ignores the message. Both directions are FIFO. A
+ * them, an absent VRF draws an error reply for a register and nothing
+ * for an unregister (not queued: bgpd ignores it), a VRF held down
+ * ignores the message. Both directions are FIFO. A
  * connection is up, closing (a write failed or zebra went: every send
  * fails, nothing is read, the disconnect callback is pending) or down. An
  * instance deleted while entries or a lib object still name it lives on as

@@ -403,6 +403,8 @@ tests/zebra/test_zebra_evpn_binding.c
 tests/zebra/test_zebra_evpn_full.c
 tests/zebra/test_zebra_evpn_inst.c
 tests/zebra/test_zebra_evpn_req.c
+tests/zebra/test_zebra_nht_no_vrf.c
+tests/zebra/test_zebra_nht_no_vrf.h
 tests/zebra/test_zebra_otable.c
 tests/zebra/test_zebra_pw_name.c
 tests/zebra/test_zebra_router_rules.c
