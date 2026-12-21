@@ -464,7 +464,8 @@ int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es, struct evp
 	struct attr *attr_new = NULL;
 	struct prefix_evpn *evp;
 	/* an EAD per EVI route is its VNI's, an ES or EAD per ES route its ES's */
-	const void *publisher = vpn ? (const void *)vpn : (const void *)es;
+	struct bgp_evpn_publisher publisher = vpn ? bgp_evpn_publisher_bd(vpn)
+						  : bgp_evpn_publisher_es(es);
 
 	*ri = NULL;
 	evp = (struct prefix_evpn *)bgp_dest_get_prefix(dest);
@@ -580,16 +581,16 @@ static int bgp_evpn_mh_route_delete(struct bgp *bgp, struct bgp_evpn_es *es, str
 	struct bgp_table *rt_table;
 	struct prefix_rd *prd;
 	/* the publisher bgp_evpn_mh_route_update() marks the route with */
-	const void *publisher;
+	struct bgp_evpn_publisher publisher;
 
 	if (vpn) {
 		rt_table = vpn->ip_table;
 		prd = &vpn->evi->prd;
-		publisher = vpn;
+		publisher = bgp_evpn_publisher_bd(vpn);
 	} else {
 		rt_table = es->route_table;
 		prd = &es_frag->prd;
-		publisher = es;
+		publisher = bgp_evpn_publisher_es(es);
 	}
 
 	/* First, locate the route node within the ESI or VNI.
@@ -663,7 +664,7 @@ static bool bgp_evpn_vni_has_local_ead_evi(struct bgp *bgp, struct evpn_bd *vpn)
 	for (dest = bgp_table_top(vpn->ip_table); dest; dest = bgp_route_next(dest)) {
 		evp = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
 		if (evp->prefix.route_type == BGP_EVPN_AD_ROUTE &&
-		    bgp_evpn_published_path(bgp, dest, vpn)) {
+		    bgp_evpn_published_path(bgp, dest, bgp_evpn_publisher_bd(vpn))) {
 			bgp_dest_unlock_node(dest);
 			return true;
 		}
@@ -707,7 +708,8 @@ int delete_global_ead_evi_routes(struct bgp *bgp, struct evpn_bd *vpn)
 			if (evp->prefix.route_type != BGP_EVPN_AD_ROUTE)
 				continue;
 
-			pi = delete_evpn_route_entry(bgp, afi, safi, bd, vpn);
+			pi = delete_evpn_route_entry(bgp, afi, safi, bd,
+						     bgp_evpn_publisher_bd(vpn));
 			if (pi)
 				bgp_process(bgp, bd, pi, afi, safi);
 		}

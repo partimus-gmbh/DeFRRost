@@ -305,6 +305,8 @@ static void fixture_make(void)
 	listnode_add(master.bgp, &evpn);
 
 	red.generation = 2;
+	/* BLUE's: 1 is EVPN's, 2 and 3 are RED's (ended_case()) */
+	blue.generation = 4;
 	red.l3vni = 4001;
 	red.l3vni_svi_ifindex = 7; /* the L3VNI is live */
 	red.evpn_info = &red_info;
@@ -708,7 +710,7 @@ static void owner_case(void)
 	bgp_path_info_attr_init(&blue_pi, &attr0);
 	blue_pi.extra = &blue_extra;
 	blue_extra.evpn = &blue_evpn;
-	blue_evpn.publisher = &blue;
+	blue_evpn.publisher = bgp_evpn_publisher_tenant(&blue);
 	bgp_dest_set_bgp_path_info(dest, &blue_pi);
 	/* queued already: a processing needs a work queue, the program has none */
 	SET_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED);

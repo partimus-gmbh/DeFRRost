@@ -1215,11 +1215,17 @@ extern void bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf);
  * path here, in the global table and in the object's own tables.
  */
 extern struct bgp_path_info *bgp_evpn_published_path(struct bgp *bgp, struct bgp_dest *dest,
-						     const void *publisher);
-extern void bgp_evpn_path_publisher_set(struct bgp_path_info *pi, const void *publisher);
+						     struct bgp_evpn_publisher publisher);
+extern void bgp_evpn_path_publisher_set(struct bgp_path_info *pi,
+					struct bgp_evpn_publisher publisher);
+/* The publisher value of a bridge domain, an Ethernet segment, a VRF instance. */
+extern struct bgp_evpn_publisher bgp_evpn_publisher_bd(const struct evpn_bd *vpn);
+extern struct bgp_evpn_publisher bgp_evpn_publisher_es(const struct bgp_evpn_es *es);
+extern struct bgp_evpn_publisher bgp_evpn_publisher_tenant(const struct bgp *bgp_vrf);
 /* publisher's local path of dest marked for deletion, NULL: it published none there */
 extern struct bgp_path_info *delete_evpn_route_entry(struct bgp *bgp, afi_t afi, safi_t safi,
-						     struct bgp_dest *dest, const void *publisher);
+						     struct bgp_dest *dest,
+						     struct bgp_evpn_publisher publisher);
 int evpn_bd_list_cmp(void *p1, void *p2);
 extern int evpn_route_select_install(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_dest *dest,
 				     struct bgp_path_info *pi);

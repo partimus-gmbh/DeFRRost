@@ -17,7 +17,13 @@
  *   set has, the same key the builders give with tag 0;
  * - the incarnation: bd100 has one, a bridge domain made after it (VNI 200,
  *   from zebra) has a larger one, and bd100 keeps its own while its VNI
- *   goes and comes back.
+ *   goes and comes back;
+ * - the publisher: bd100's local path names bd100 by kind and incarnation.
+ *   A global path of another incarnation, or of an Ethernet segment with
+ *   bd100's number, is not bd100's: its lookup finds none, bd100's
+ *   withdrawal leaves it, and the next add makes a path of its own. A global path another incarnation withdrew and that
+ *   waits for its processing stays withdrawn beside the new one. A static
+ *   path with a zeroed EVPN extra is a network.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -96,26 +102,33 @@ static void addresses(const char *mac_text, const char *ip_text, struct ethaddr 
 	str2ipaddr(ip_text, ip);
 }
 
-/* vpn's route of mac and ip in the global table is advertised. */
-static bool global_route(struct evpn_bd *vpn, const char *mac_text, const char *ip_text)
+/* The global destination of vpn's route of mac and ip, unlocked, or NULL. */
+static struct bgp_dest *global_dest(struct evpn_bd *vpn, const char *mac_text, const char *ip_text)
 {
 	struct ethaddr mac;
 	struct ipaddr ip;
 	struct prefix_evpn p;
 	struct bgp_dest *dest;
-	struct bgp_path_info *pi;
-	bool found;
 
 	addresses(mac_text, ip_text, &mac, &ip);
 	build_evpn_type2_prefix(&p, vpn->eth_tag, &mac, &ip);
 	dest = bgp_evpn_global_node_lookup(base->rib[AFI_L2VPN][SAFI_EVPN], SAFI_EVPN, &p,
 					   &vpn->evi->prd, NULL);
+	if (dest)
+		bgp_dest_unlock_node(dest);
+	return dest;
+}
+
+/* vpn's route of mac and ip in the global table is advertised. */
+static bool global_route(struct evpn_bd *vpn, const char *mac_text, const char *ip_text)
+{
+	struct bgp_dest *dest = global_dest(vpn, mac_text, ip_text);
+	struct bgp_path_info *pi;
+
 	if (!dest)
 		return false;
-	pi = bgp_evpn_published_path(base, dest, vpn);
-	found = pi && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED);
-	bgp_dest_unlock_node(dest);
-	return found;
+	pi = bgp_evpn_published_path(base, dest, bgp_evpn_publisher_bd(vpn));
+	return pi && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED);
 }
 
 /* The VNI's local path of ip, NULL where it has none or it is removed. */
@@ -132,7 +145,7 @@ static struct bgp_path_info *vni_path(struct evpn_bd *vpn, const char *ip_text)
 	dest = evpn_bd_node_lookup(vpn, &p, NULL);
 	if (!dest)
 		return NULL;
-	pi = bgp_evpn_published_path(base, dest, vpn);
+	pi = bgp_evpn_published_path(base, dest, bgp_evpn_publisher_bd(vpn));
 	bgp_dest_unlock_node(dest);
 	if (!pi || CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
 		return NULL;
@@ -262,6 +275,105 @@ static void incarnation_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
 		      vpn->incarnation == number);
 }
 
+/* The number of paths at dest. */
+static int paths_at(struct bgp_dest *dest)
+{
+	struct bgp_path_info *pi;
+	int n = 0;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		n++;
+	return n;
+}
+
+/* pi's publisher names vpn: the kind of a bridge domain, its incarnation. */
+static bool published_by(const struct bgp_path_info *pi, const struct evpn_bd *vpn)
+{
+	return pi && pi->extra && pi->extra->evpn &&
+	       pi->extra->evpn->publisher.kind == BGP_EVPN_PUBLISHER_BD &&
+	       pi->extra->evpn->publisher.number == vpn->incarnation;
+}
+
+/*
+ * A global path whose publisher is another (as one an earlier bridge
+ * domain at vpn's address published under the same RD) is not vpn's: the
+ * lookup finds none, vpn's withdrawal of the route leaves it, and vpn's
+ * next add of the route makes a path of its own beside it.
+ */
+static bool foreign_path_kept(struct evpn_bd *vpn, const char *ip_text,
+			      struct bgp_evpn_publisher other)
+{
+	struct bgp_evpn_publisher mark = bgp_evpn_publisher_bd(vpn);
+	struct bgp_path_info *pi, *mine;
+	struct bgp_dest *dest;
+
+	if (add(M1, ip_text, 0) != 0)
+		return false;
+	dest = global_dest(vpn, M1, ip_text);
+	pi = dest ? bgp_evpn_published_path(base, dest, mark) : NULL;
+	if (!pi || !published_by(pi, vpn))
+		return false;
+	pi->extra->evpn->publisher = other;
+	if (bgp_evpn_published_path(base, dest, mark))
+		return false;
+	if (del(M1, ip_text) != 0 || CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+		return false;
+	if (add(M1, ip_text, 0) != 0)
+		return false;
+	mine = bgp_evpn_published_path(base, dest, mark);
+	return mine && mine != pi && !CHECK_FLAG(mine->flags, BGP_PATH_REMOVED) &&
+	       !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
+	       bgp_evpn_publisher_same(pi->extra->evpn->publisher, other) && paths_at(dest) == 2;
+}
+
+static void publisher_cases(struct evpn_bd *vpn)
+{
+	struct bgp_evpn_publisher earlier = { .kind = BGP_EVPN_PUBLISHER_BD };
+	struct bgp_evpn_publisher es = { .kind = BGP_EVPN_PUBLISHER_ES,
+					 .number = vpn->incarnation };
+	struct bgp_path_info_extra_evpn zeroed = {};
+	struct bgp_path_info_extra extra = {};
+	struct bgp_path_info network = {};
+	struct bgp_path_info *removed, *mine;
+	struct bgp_dest *dest = NULL;
+
+	/* a number no object has: the one the next object would get */
+	earlier.number = bgp_evpn_incarnation_next();
+
+	check("bd100's local path names bd100 by kind and incarnation",
+	      add(M1, "10.10.100.70", 0) == 0 && published_by(vni_path(vpn, "10.10.100.70"), vpn));
+	check("a path of another bridge domain incarnation is not bd100's",
+	      foreign_path_kept(vpn, "10.10.100.71", earlier));
+	check("a path of an Ethernet segment with bd100's number is not bd100's",
+	      foreign_path_kept(vpn, "10.10.100.72", es));
+
+	/* withdrawn by its publisher, not processed yet (no event loop runs) */
+	removed = NULL;
+	if (add(M1, "10.10.100.73", 0) == 0 && del(M1, "10.10.100.73") == 0) {
+		dest = global_dest(vpn, M1, "10.10.100.73");
+		removed = dest ? bgp_dest_get_bgp_path_info(dest) : NULL;
+	}
+	mine = NULL;
+	if (removed && CHECK_FLAG(removed->flags, BGP_PATH_REMOVED) && published_by(removed, vpn)) {
+		removed->extra->evpn->publisher = earlier;
+		if (add(M1, "10.10.100.73", 0) == 0)
+			mine = bgp_evpn_published_path(base, dest, bgp_evpn_publisher_bd(vpn));
+	}
+	check("a withdrawn path of another incarnation stays withdrawn beside a new one",
+	      mine && mine != removed && !CHECK_FLAG(mine->flags, BGP_PATH_REMOVED) &&
+		      CHECK_FLAG(removed->flags, BGP_PATH_REMOVED) && paths_at(dest) == 2);
+
+	network.peer = base->peer_self;
+	network.type = ZEBRA_ROUTE_BGP;
+	network.sub_type = BGP_ROUTE_STATIC;
+	network.extra = &extra;
+	extra.evpn = &zeroed;
+	check("a static path with a zeroed EVPN extra is a network",
+	      bgp_path_is_network(base, &network));
+	zeroed.publisher = bgp_evpn_publisher_bd(vpn);
+	check("a static path bd100 published is no network", !bgp_path_is_network(base, &network));
+}
+
 int main(int argc, char **argv)
 {
 	as_t asn = 65001;
@@ -305,6 +417,7 @@ int main(int argc, char **argv)
 		svi_cases(vpn);
 		tag_cases(vpn, &vtep);
 		incarnation_cases(vpn, &vtep);
+		publisher_cases(vpn);
 	}
 
 	printf("end.\n");
