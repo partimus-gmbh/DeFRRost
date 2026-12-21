@@ -13,6 +13,11 @@ r3 one on port 15432 (the rtrd.py of bgp_rpki_topo1: each logs the
 connections it takes, from and to which address, and the queries).
 
 - Both VRFs connect from the section at the start.
+- red exports its network 198.51.100.0/24 to the VPN table through an
+  export route-map that denies RPKI invalid routes. r3's cache makes the
+  network invalid: the VPN table holds a copy of it while red has no
+  cache, none once the cache is back and in sync, and a copy again after
+  the cache is deleted a second time.
 - A commit that leaves rpki alone touches no connection.
 - polling-period, retry-interval, expire-interval: created, changed and
   deleted at run time, each stored without a new connection, the value in
@@ -78,6 +83,10 @@ NO_MODULE = (
     "bgpd runs without its rpki module (-M rpki), remove the RPKI configuration "
     "or start bgpd with the module"
 )
+
+# red's copy of its network in the VPN table
+RED_RD = "65002:10"
+RED_NETWORK = "198.51.100.0/24"
 
 # the RTR server of bgp_rpki_topo1, with its table vrps.csv
 RTRD = os.path.join(CWD, "../bgp_rpki_topo1/r1/rtrd.py")
@@ -337,6 +346,58 @@ def test_both_vrfs_connect_from_the_section(tgen):
 
     wait_for(prefixes, "the prefixes of r1's cache")
     assert connections(tgen, "r1", 15432)[-1] == ("192.0.2.2", "192.0.2.1")
+
+
+def red_copy(router, present):
+    "A check: router's VPN table holds one copy of red's network, or none."
+
+    def check():
+        out = show(router, "show bgp ipv4 vpn rd %s %s json" % (RED_RD, RED_NETWORK))
+        paths = out.get(RED_RD, {}).get("paths", [])
+        if len(paths) != (1 if present else 0):
+            return "%d copies of %s %s where %d were due: %s" % (
+                len(paths),
+                RED_RD,
+                RED_NETWORK,
+                1 if present else 0,
+                out,
+            )
+        return None
+
+    return check
+
+
+def red_cache_deleted(r2, what):
+    "red's only cache deleted: its connection ends."
+    edit_ok(r2, "delete", RED_RPKI + "/cache[preference='1']")
+    wait_for(no_connection(r2, "vrf10"), what)
+
+
+def red_cache_again(tgen, what):
+    "red's cache at r3 again: one new connection, in sync."
+    r2 = tgen.gears["r2"]
+    restarted(
+        tgen,
+        lambda: rpki_merge(r2, {"cache": [cache(host="192.0.3.3")]}, RED_RPKI),
+        what,
+        name="r3",
+        host="192.0.3.3",
+        vrf="vrf10",
+    )
+
+
+def test_an_rpki_answer_reaches_the_vpn_export(tgen):
+    """red's network is RPKI invalid while red's cache is in sync, so the
+    export route-map denies it. Each change of the answer reaches the copy
+    in the VPN table."""
+    r2 = tgen.gears["r2"]
+    red_cache_deleted(r2, "red without a cache")
+    wait_for(red_copy(r2, True), "red's copy while red has no cache")
+    red_cache_again(tgen, "red's cache again")
+    wait_for(red_copy(r2, False), "red's copy of an invalid network")
+    red_cache_deleted(r2, "red without a cache a second time")
+    wait_for(red_copy(r2, True), "red's copy while red has no cache again")
+    red_cache_again(tgen, "red's cache back")
 
 
 def test_a_commit_without_rpki_touches_no_connection(tgen):
