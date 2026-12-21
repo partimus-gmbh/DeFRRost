@@ -34,6 +34,7 @@ from vrrp_common import (
     add_macvlan,
     bridge_local,
     check_addresses,
+    check_delivery,
     check_protodown,
     check_remote_mac,
     device_addrs,
@@ -55,6 +56,7 @@ ADMIN_LEAF = SET_LEAF + "vrrp/admin-state"
 # MACs outside of the VRRP range, for a set's settings
 MAC_M = "02:aa:00:00:01:01"
 MAC_N = "02:aa:00:00:01:02"
+CUSTOM_MACS = (MAC_M, MAC_N)
 # the addresses of the set, per family
 ADDRS = {"ipv4": (vip(VNI),), "ipv6": (vip6(VNI), VLL)}
 
@@ -198,8 +200,11 @@ def set_device_mac(node, dev, mac):
 
 
 def check_mac_delivery(node, mac, serving):
-    """The local delivery of mac on node, whatever the handle of its filter:
-    serving the bridge's own entry, else zebra's drop filter once."""
+    """The local delivery of mac on node: serving the bridge's own entry, else
+    zebra's drop filter once, at the handle of a VRRP MAC or at whatever
+    handle was free for another one."""
+    if mac.startswith("00:00:5e:00:0"):
+        return check_delivery(node, mac, serving)
     filters = [f for f in ingress_filters(node) if f[3] == mac]
     local = bridge_local(node, mac, VNI)
     if serving:
@@ -238,6 +243,21 @@ def check_set_routes(tgen, gw, want, duts=("spine",)):
         if {m for m, _ in got} != set(want):
             return "%s at %s: %s, expected the MACs %s" % (gw, dut, got, sorted(want))
     return None
+
+
+def check_routed_macs(dut, gw, macs):
+    """dut has routes in the set's bridge domain of gw for exactly macs of the
+    MACs outside of the VRRP range that CUSTOM_MACS names."""
+    got = {k[0] for k in (type2(dut, gw, VNI) or {})} & set(CUSTOM_MACS)
+    want = set(macs) & set(CUSTOM_MACS)
+    if got != want:
+        return "%s: routes of %s, expected %s" % (gw.name, got, want)
+    return None
+
+
+def vrrp_range(macs):
+    "Those of macs that are VRRP MACs."
+    return [m for m in macs if m.startswith("00:00:5e:00:0")]
 
 
 def check_node(node, lay, role):

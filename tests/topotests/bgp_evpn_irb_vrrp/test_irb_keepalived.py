@@ -276,7 +276,7 @@ def check_wire(tgen, case, holder):
             else:
                 assert a["src"] in lls, (a, lls)
             if kw.get("use_vmac"):
-                want_mac = VRRP_MAC4 if fam == "ipv4" else VRRP_MAC6
+                want_mac = case.mac4 if fam == "ipv4" else case.mac6
             else:
                 want_mac = unique_mac(holder, VNI)
             assert a["mac"] == want_mac, (a, want_mac)
