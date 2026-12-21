@@ -437,6 +437,16 @@ static long overlays_since(size_t before)
 	return (long)(MTYPE_BGP_EVPN_OVERLAY->n_alloc - before);
 }
 
+/* Whether the overlay index of attr is the gateway IP address. */
+static bool gateway_is(struct attr *attr, const char *address)
+{
+	struct bgp_route_evpn *bre = bgp_attr_get_evpn_overlay(attr);
+	struct ipaddr gw;
+
+	assert(str2ipaddr(address, &gw) == 0);
+	return bre && bre->type == OVERLAY_INDEX_GATEWAY_IP && !ipaddr_cmp(&bre->gw_ip, &gw);
+}
+
 /* Apply map to prefix with the attribute attr. */
 static void apply_map(struct route_map *map, const struct prefix *prefix, struct attr *attr)
 {
@@ -496,6 +506,39 @@ static void gateway_ip_cases(void)
 		before = MTYPE_BGP_EVPN_OVERLAY->n_alloc;
 	}
 	check("bgpd: set evpn gateway-ip allocates nothing for a route it skips", ok);
+
+	{
+		struct attr attr = {}, received = {}, *stored;
+		struct bgp_route_evpn *bre;
+
+		/* an overlay index of the attribute's own, as a received route has it */
+		bre = XCALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(*bre));
+		bre->type = OVERLAY_INDEX_GATEWAY_IP;
+		assert(str2ipaddr("192.0.2.1", &bre->gw_ip) == 0);
+		bgp_attr_set_evpn_overlay(&attr, bre);
+		apply_map(map, (struct prefix *)&type5, &attr);
+		printf("   its own one replaced: %ld held\n", overlays_since(before));
+		check("bgpd: set evpn gateway-ip frees the overlay index of the attribute's own it replaces",
+		      gateway_is(&attr, "192.0.2.10") && overlays_since(before) == 1);
+		bgp_attr_flush(&attr);
+		before = MTYPE_BGP_EVPN_OVERLAY->n_alloc;
+
+		/* one that the interned attribute of a stored path holds */
+		bre = XCALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(*bre));
+		bre->type = OVERLAY_INDEX_GATEWAY_IP;
+		assert(str2ipaddr("192.0.2.1", &bre->gw_ip) == 0);
+		bgp_attr_set_evpn_overlay(&received, bre);
+		stored = bgp_attr_intern(&received);
+		bgp_attr_dup_into(&attr, stored);
+		apply_map(map, (struct prefix *)&type5, &attr);
+		ok = gateway_is(&attr, "192.0.2.10") && gateway_is(stored, "192.0.2.1") &&
+		     overlays_since(before) == 2;
+		bgp_attr_flush(&attr);
+		ok = ok && gateway_is(stored, "192.0.2.1") && overlays_since(before) == 1;
+		bgp_attr_unintern(&stored);
+		check("bgpd: set evpn gateway-ip leaves an interned overlay index to its holders",
+		      ok && overlays_since(before) == 0);
+	}
 	route_map_delete(map);
 }
 
