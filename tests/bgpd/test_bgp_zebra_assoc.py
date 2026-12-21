@@ -17,6 +17,8 @@ CASES = [
     "every sequence of two inputs from every state",
     "every cancellation history ends once after its sends",
     "an answer is discarded exactly when its id is nonzero and not living",
+    "a register or an unregister without a prefix is an error in every state",
+    "the commit of a register or an unregister without a prefix is refused",
 ]
 
 for case in CASES:

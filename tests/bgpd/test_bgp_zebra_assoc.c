@@ -8,12 +8,15 @@
  * - the messages and the ids with concrete values, by example;
  * - the cancellation over sets of up to three prefixes, every vector of
  *   send results up to a first failure;
- * - the answer check.
+ * - the answer check;
+ * - a register or an unregister without its prefix.
  */
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
 #include <zebra.h>
+
+#include <sys/wait.h>
 
 #include "lib/zclient.h"
 
@@ -450,6 +453,69 @@ static void answer_check(void)
 		      !bgp_nht_answer_check(5, false));
 }
 
+/* an association in each concrete state: none, living (12, 3), ended */
+static void state_at(struct bgp_zebra_assoc *a, enum bgp_zebra_assoc_state state)
+{
+	bgp_zebra_assoc_init(a);
+	if (state == BGP_ZEBRA_ASSOC_LIVING)
+		open_at(a, 12, 3);
+	else if (state == BGP_ZEBRA_ASSOC_ENDED)
+		bgp_zebra_assoc_commit_on(a, BGP_ZA_INSTANCE_END, NULL, &up, BGP_ZA_NOT_SENT, 0, 0);
+}
+
+/* the commit of ev without a prefix, in a child: true when the child aborts */
+static bool commit_aborts(enum bgp_zebra_assoc_state state, enum bgp_zebra_assoc_event ev,
+			  enum bgp_zebra_assoc_result result)
+{
+	struct bgp_zebra_assoc a;
+	int status;
+	pid_t pid;
+
+	fflush(stdout);
+	fflush(stderr);
+	pid = fork();
+	if (pid == 0) {
+		state_at(&a, state);
+		bgp_zebra_assoc_commit_on(&a, ev, NULL, &up, result, 0, 0);
+		_exit(0);
+	}
+	if (pid < 0 || waitpid(pid, &status, 0) != pid)
+		return false;
+	return WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
+}
+
+/* a register and an unregister name their prefix, in every state */
+static void missing_prefix(void)
+{
+	static const enum bgp_zebra_assoc_state states[] = {
+		BGP_ZEBRA_ASSOC_NONE,
+		BGP_ZEBRA_ASSOC_LIVING,
+		BGP_ZEBRA_ASSOC_ENDED,
+	};
+	struct bgp_zebra_assoc a;
+	bool decided = true, refused = true;
+
+	for (size_t i = 0; i < array_size(states); i++) {
+		bool living = states[i] == BGP_ZEBRA_ASSOC_LIVING;
+
+		state_at(&a, states[i]);
+		for (int ev = BGP_ZA_REGISTER; ev <= BGP_ZA_UNREGISTER; ev++) {
+			decided = decided &&
+				  bgp_zebra_assoc_decide_on(&a, ev, NULL, &up) == BGP_ZA_ERROR;
+			refused = refused && commit_aborts(states[i], ev,
+							   living ? BGP_ZA_OK : BGP_ZA_NOT_SENT);
+			if (living)
+				refused = refused && commit_aborts(states[i], ev, BGP_ZA_BUFFERED);
+		}
+		if (living)
+			bgp_zebra_assoc_commit_on(&a, BGP_ZA_INSTANCE_END, NULL, &up,
+						  BGP_ZA_NOT_SENT, 0, 0);
+		bgp_zebra_assoc_fini(&a);
+	}
+	check("a register or an unregister without a prefix is an error in every state", decided);
+	check("the commit of a register or an unregister without a prefix is refused", refused);
+}
+
 int main(int argc, char **argv)
 {
 	/* first: the ids it counts are the process's first */
@@ -458,6 +524,7 @@ int main(int argc, char **argv)
 	every_pair();
 	every_cancellation();
 	answer_check();
+	missing_prefix();
 
 	printf("end.\n");
 	return failed;
