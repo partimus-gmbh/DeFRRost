@@ -411,9 +411,9 @@ static void bgp_path_route_changed(struct bgp_dest *dest, struct bgp_path_info *
  * The VPN export of a source of VRF or default unicast reads its attribute,
  * and nothing here passes the source to it. The callers that write such a
  * source and pass it: bgp_update(), bgp_static_update(),
- * bgp_redistribute_add() and install_evpn_route_entry_in_vrf().
- * bgp_set_llgr_stale() and bgp_redistribute_metric_set_core() write such
- * a source without the pass. The other callers write tables that are no
+ * bgp_redistribute_add(), install_evpn_route_entry_in_vrf() and
+ * bgp_set_llgr_stale(). bgp_redistribute_metric_set_core() writes such a
+ * source without the pass. The other callers write tables that are no
  * source: EVPN, VPN, link-state and the imports of a VRF.
  */
 void bgp_path_attr_set(struct bgp_dest *dest, struct bgp_path_info *pi, struct attr *attr,
