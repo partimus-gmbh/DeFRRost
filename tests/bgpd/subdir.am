@@ -1466,6 +1466,16 @@ EXTRA_DIST += tests/bgpd/test_bgp_rib_iter.py
 
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_revalidate
+endif
+tests_bgpd_test_bgp_revalidate_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_revalidate_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_revalidate_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_revalidate_SOURCES = tests/bgpd/test_bgp_revalidate.c
+EXTRA_DIST += tests/bgpd/test_bgp_revalidate.py
+
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_process_queue
 endif
 tests_bgpd_test_bgp_process_queue_CFLAGS = $(TESTS_CFLAGS)
