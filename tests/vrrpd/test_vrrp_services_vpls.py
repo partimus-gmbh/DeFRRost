@@ -30,6 +30,19 @@ CASES = [
     "the bridge domain committed again unchanged",
     "the tenant's entry made again: zebra binds anew",
     "tenant T to U and back before zebra's pass",
+    "a set runs exactly on bindings that agree with its configuration",
+    "up: a set with the automatic MACs",
+    "up: a set with custom MACs",
+    "up: a set with a MAC of another group-id",
+    "up: a set with one master and the automatic MACs",
+    "up: a set with one master and custom MACs",
+    "up: a set with one master and one custom MAC",
+    "up: a classic router",
+    "held: a classic router takes a device of its MAC",
+    "held: a set takes the device of a classic router",
+    "held: a classic router leaves a set's device that comes up",
+    "held: a new classic router leaves a set's device",
+    "held: a classic router takes the device a set let go",
 ]
 
 for case in CASES:

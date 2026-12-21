@@ -9,8 +9,9 @@
  *
  * Exhaustive part: every start of the old tenant's record (none, bound and
  * not reported, bound and reported master, sent unbound, stale), every
- * commit after it (the same tenant with the same or other devices, another
- * tenant with the same or other devices or unbound, no set), every report
+ * commit after it (the same tenant with the same or other devices, with
+ * another group-id or MAC on the same devices, or unbound, another tenant
+ * with the same or other devices or unbound, no set), every report
  * vrrpd can still send (the old key and generation, the old generation
  * under the new key, the new generation under the old key, the new key and
  * generation), before or after the pass.
@@ -79,25 +80,46 @@ static void reset(void)
 	n_sent = 0;
 }
 
-/* A binding of tenant's set: bound on SVI 10 with device dev, or not bound (dev 0). */
-static struct zapi_svc_vrrp_binding binding(const char *tenant, ifindex_t dev)
+/*
+ * What zebra binds a set to: on SVI 10 the device dev and, for an instance
+ * that carries the IPv4 addresses too, dev4 (0: none), the group-id and
+ * the last octet of each device's MAC. No dev: not bound.
+ */
+struct on {
+	ifindex_t dev;
+	ifindex_t dev4;
+	uint8_t vrid;
+	uint8_t mac;
+	uint8_t mac4;
+};
+
+static const struct on nowhere = {};
+static const struct on on_11 = { 11, 21, 2, 1, 2 };
+static const struct on on_12 = { 12, 21, 2, 1, 2 };
+
+/* A binding of tenant's set to w. */
+static struct zapi_svc_vrrp_binding binding(const char *tenant, struct on w)
 {
 	struct zapi_svc_vrrp_binding b = { .key = key_of(tenant) };
 
-	b.bound = dev != 0;
+	b.bound = w.dev != 0;
 	if (b.bound) {
 		b.parent = 10;
-		b.device = dev;
+		b.device = w.dev;
+		b.device4 = w.dev4;
+		b.vrid = w.vrid;
+		b.mac.octet[5] = w.mac;
+		b.mac4.octet[5] = w.mac4;
 	} else
 		strlcpy(b.reason, "no device", sizeof(b.reason));
 	return b;
 }
 
-/* A pass with the bridge domain in tenant (NULL: it has no vrrp set) on dev. */
-static void pass(const char *tenant, ifindex_t dev)
+/* A pass with the bridge domain in tenant (NULL: it has no vrrp set) on w. */
+static void pass(const char *tenant, struct on w)
 {
 	if (tenant) {
-		struct zapi_svc_vrrp_binding b = binding(tenant, dev);
+		struct zapi_svc_vrrp_binding b = binding(tenant, w);
 		struct zsvc_vrrp_inst *inst = find(&b.key);
 
 		if (!inst) {
@@ -193,17 +215,17 @@ static void start(enum start s)
 	case START_NONE:
 		return;
 	case START_BOUND:
-		pass("A", 11);
+		pass("A", on_11);
 		return;
 	case START_MASTER:
-		pass("A", 11);
+		pass("A", on_11);
 		report("A", gen_of("A"));
 		return;
 	case START_UNBOUND:
-		pass("A", 0);
+		pass("A", nowhere);
 		return;
 	case START_STALE:
-		pass("A", 11);
+		pass("A", on_11);
 		report("A", gen_of("A"));
 		insts[0]->stale = true;
 		return;
@@ -219,7 +241,7 @@ static void named(void)
 
 	start(START_MASTER);
 	ga = gen_of("A");
-	pass("B", 11);
+	pass("B", on_11);
 	check("tenant A to B on the same devices: B's binding is new",
 	      gen_of("B") > ga && !master("B") && withdrawn("A") && !has("A"));
 	check("a late master report of A's binding is not taken", !report("A", ga) && !master("B"));
@@ -230,56 +252,89 @@ static void named(void)
 	ga = gen_of("A");
 	check("A's report before the pass that moves the set to B counts for A only",
 	      report("A", ga) && master("A"));
-	pass("B", 11);
+	pass("B", on_11);
 	check("after the pass B has no state from A", !master("B"));
 
 	start(START_MASTER);
 	ga = gen_of("A");
-	pass("A", 11);
+	pass("A", on_11);
 	check("the same tenant and devices keep the generation and the state",
 	      gen_of("A") == ga && master("A") && report("A", ga));
 
 	start(START_MASTER);
 	ga = gen_of("A");
-	pass("A", 12);
+	pass("A", on_12);
 	check("the same tenant on other devices: a new generation, the old report is not taken",
 	      gen_of("A") > ga && !master("A") && !report("A", ga));
 
+	/* an interface keeps its index when its MAC changes */
 	start(START_MASTER);
-	pass(NULL, 0);
+	ga = gen_of("A");
+	pass("A", (struct on){ 11, 21, 2, 9, 2 });
+	check("the device's MAC changes in place: a new generation, the old report is not taken",
+	      gen_of("A") > ga && !master("A") && !report("A", ga));
+
+	start(START_MASTER);
+	ga = gen_of("A");
+	pass("A", (struct on){ 11, 21, 2, 1, 9 });
+	check("the IPv4 device's MAC changes in place: a new generation, the old report is not taken",
+	      gen_of("A") > ga && !master("A") && !report("A", ga));
+
+	start(START_MASTER);
+	ga = gen_of("A");
+	pass("A", (struct on){ 11, 21, 3, 1, 2 });
+	check("the group-id changes under the same MACs: a new generation",
+	      gen_of("A") > ga && !master("A") && !report("A", ga));
+
+	start(START_MASTER);
+	pass(NULL, nowhere);
 	check("tenant A to none: A's binding is withdrawn", withdrawn("A") && n_insts == 0);
 
 	start(START_NONE);
-	pass("A", 11);
+	pass("A", on_11);
 	check("none to A: a new binding", gen_of("A") > 0 && !master("A") && n_sent == 1);
 
 	start(START_MASTER);
 	ga = gen_of("A");
-	pass(NULL, 0);
-	pass("A", 11);
+	pass(NULL, nowhere);
+	pass("A", on_11);
 	check("deleted and created again in two passes: a new generation",
 	      gen_of("A") > ga && !master("A") && !report("A", ga));
 
 	start(START_MASTER);
 	ga = gen_of("A");
-	pass("A", 11);
+	pass("A", on_11);
 	check("deleted and created again in one commit: the same bridge domain",
 	      gen_of("A") == ga && master("A"));
 
 	start(START_STALE);
 	ga = gen_of("A");
 	check("a stale binding takes no report", !report("A", ga));
-	pass("A", 11);
+	pass("A", on_11);
 	check("a stale binding is bound anew", gen_of("A") > ga && !master("A"));
 	reset();
 }
 
-/* the commits after the start: the bridge domain's tenant and its device */
+/* the commits after the start: the bridge domain's tenant and what zebra binds */
 static const struct {
 	const char *tenant; /* NULL: no set */
-	ifindex_t dev;
+	struct on on;
+	bool start; /* the binding of the starts */
 } commits[] = {
-	{ "A", 11 }, { "A", 12 }, { "B", 11 }, { "B", 12 }, { "B", 0 }, { NULL, 0 },
+	{ "A", { 11, 21, 2, 1, 2 }, true },
+	{ "A", { 12, 21, 2, 1, 2 } },
+	{ "A", { 11, 22, 2, 1, 2 } },
+	{ "A", { 11, 21, 3, 1, 2 } }, /* another group-id */
+	{ "A", { 11, 21, 2, 9, 2 } }, /* another MAC in place */
+	{ "A", { 11, 21, 2, 1, 9 } }, /* another MAC of the IPv4 device in place */
+	{ "A", { 11, 21, 3, 9, 9 } },
+	{ "A", { 11, 11, 2, 1, 1 } }, /* one device for both */
+	{ "A", { 0 } },
+	{ "B", { 11, 21, 2, 1, 2 } },
+	{ "B", { 11, 21, 2, 9, 9 } },
+	{ "B", { 12, 21, 2, 1, 2 } },
+	{ "B", { 0 } },
+	{ NULL },
 };
 
 enum which { OLD_OLD, OLD_GEN_NEW_KEY, NEW_GEN_OLD_KEY, NEW_NEW, WHICH_COUNT };
@@ -303,7 +358,7 @@ static bool exhaustive_one(enum start s, unsigned int c, enum which w, bool afte
 		rg = ga;
 		taken = report(rk, rg);
 	}
-	pass(now, commits[c].dev);
+	pass(now, commits[c].on);
 	gnew = now ? gen_of(now) : 0;
 	if (after) {
 		rg = (w == OLD_OLD || w == OLD_GEN_NEW_KEY) ? ga : gnew;
@@ -316,7 +371,7 @@ static bool exhaustive_one(enum start s, unsigned int c, enum which w, bool afte
 	 * report counts only under the key of the set as configured now and
 	 * the generation zebra sent for it, while bound.
 	 */
-	if (taken != (after ? now && !strcmp(rk, now) && rg == gnew && commits[c].dev
+	if (taken != (after ? now && !strcmp(rk, now) && rg == gnew && commits[c].on.dev
 			    : w == OLD_OLD && (s == START_BOUND || s == START_MASTER)))
 		return false;
 	/* the old tenant's record is gone with its set, withdrawn if it was bound */
@@ -331,11 +386,11 @@ static bool exhaustive_one(enum start s, unsigned int c, enum which w, bool afte
 		return !master("A") && master(now) == (after && taken);
 	}
 	/* the same tenant: the generation stays exactly while the binding does */
-	same = (s == START_BOUND || s == START_MASTER) && commits[c].dev == 11;
-	if ((gnew == ga) != same)
+	same = (s == START_BOUND || s == START_MASTER) && commits[c].start;
+	if ((gnew == ga) != (same || (s == START_UNBOUND && !commits[c].on.dev)))
 		return false;
 	return master("A") ==
-	       (commits[c].dev && ((same && (s == START_MASTER || taken)) || (after && taken)));
+	       (commits[c].on.dev && ((same && (s == START_MASTER || taken)) || (after && taken)));
 }
 
 static void exhaustive(void)

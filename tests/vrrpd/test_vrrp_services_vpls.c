@@ -14,6 +14,18 @@
  * event a set runs only on a binding zebra sent for it, of its own tenant,
  * and only the set of the tenant vrrpd has configured runs.
  *
+ * Then what a set runs on: every pair of bindings, each of the configured
+ * or of another group-id, for an instance per family or for one that
+ * elects for both, on one device or two, in every order with the
+ * configuration.
+ *
+ * Then a device that comes up: what a router that became master could not
+ * announce while the device was down goes out then, whatever MAC the device
+ * has, and only what waited for that device.
+ *
+ * Then a classic router of the group-id a set's custom MAC names: the
+ * device is the set's alone while the set holds it, whichever came first.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -25,6 +37,7 @@
 #include "frrevent.h"
 #include "lib_vty.h"
 #include "memory.h"
+#include "network.h"
 #include "northbound.h"
 #include "printfrr.h"
 #include "yang.h"
@@ -32,6 +45,7 @@
 
 #include "vrrpd/vrrp.h"
 #include "vrrpd/vrrp_backend.h"
+#include "vrrpd/vrrp_zebra.h"
 
 /* what vrrpd/vrrp_main.c has for the rest of vrrpd */
 DEFINE_MGROUP(VRRPD, "vrrpd");
@@ -59,6 +73,14 @@ static void check(const char *name, bool ok)
 	"\"unique\":{\"ipv4\":{\"address\":[\"10.0.0.2/24\"]}},"                                  \
 	"\"anycast\":[{\"name\":\"gw\",\"redundancy-mode\":\"vrrp\",\"vrrp\":{\"group-id\":2,"    \
 	"\"priority\":" prio "},\"ipv4\":[\"10.0.0.1\"]}]}"
+/* a dual-stack set with group-id 2 whose IPv4 addresses are advertised by v4_family */
+#define DUAL(v4_family)                                                                             \
+	TREE(",\"vrf\":\"T\",\"irb\":{\"dataplane\":{\"linux\":{\"unique-on-interface\":\"svi\"}}," \
+	     "\"unique\":{\"ipv4\":{\"address\":[\"10.0.0.2/24\"]},"                                \
+	     "\"ipv6\":{\"address\":[\"2001:db8::2/64\"]}},"                                        \
+	     "\"anycast\":[{\"name\":\"gw\",\"redundancy-mode\":\"vrrp\",\"vrrp\":{\"group-id\":2," \
+	     "\"ipv4\":{\"advertisement-family\":\"" v4_family "\"}},\"ipv4\":[\"10.0.0.1\"],"      \
+	     "\"ipv6\":{\"link-local\":\"fe80::1\",\"address\":[\"2001:db8::1\"]}}]}")
 #define ON_T(prio)	 TREE(",\"vrf\":\"T\"" IRB(prio))
 #define ON_U(prio)	 TREE(",\"vrf\":\"U\"" IRB(prio))
 #define ON_DEFAULT(prio) TREE(",\"vrf\":\"default\"" IRB(prio))
@@ -170,6 +192,7 @@ static void deliver(const struct event_in *e)
 	if (b.bound) {
 		b.parent = 10;
 		b.device = e->dev;
+		b.vrid = 2;
 	}
 	vrrp_services_binding(&b);
 }
@@ -298,6 +321,357 @@ static void sequences(void)
 		    (struct event_in[]){ COMMIT(ON_U("100")), COMMIT(ON_T("100")) }, 2, NULL, 0, 1);
 }
 
+/* ------------------------------------------------------------------ */
+/* the bindings a set runs on                                         */
+/* ------------------------------------------------------------------ */
+
+/* A binding of the set gw in T for a family. */
+struct offer {
+	bool bound;
+	uint8_t vrid;
+	ifindex_t parent;
+	ifindex_t device4;
+};
+
+static const struct offer offers4[] = {
+	{ false },
+	{ true, 2, 10, 0 },
+	{ true, 3, 10, 0 },
+	{ true, 2, 11, 0 },
+};
+
+/* device 12 alone, with a second one for the IPv4 addresses, for both */
+static const struct offer offers6[] = {
+	{ false },	    { true, 2, 10, 0 },	 { true, 2, 10, 13 }, { true, 2, 10, 12 },
+	{ true, 3, 10, 0 }, { true, 3, 10, 13 }, { true, 3, 10, 12 }, { true, 2, 11, 13 },
+};
+
+static void offer(const struct offer *o, int family, uint32_t gen)
+{
+	struct zapi_svc_vrrp_binding b = { .generation = gen, .bound = o->bound };
+
+	strlcpy(b.key.vpls, "bd", sizeof(b.key.vpls));
+	strlcpy(b.key.tenant, "T", sizeof(b.key.tenant));
+	strlcpy(b.key.set, "gw", sizeof(b.key.set));
+	b.key.family = family;
+	if (o->bound) {
+		b.vrid = o->vrid;
+		b.parent = o->parent;
+		b.device = family == AF_INET ? 13 : 12;
+		b.device4 = o->device4;
+	}
+	vrrp_services_binding(&b);
+}
+
+/* What the set may run: the bindings that arrived agree with the configuration. */
+static bool may_run(bool combined, const struct offer *o4, const struct offer *o6)
+{
+	if (o4 && o4->bound && o4->vrid != 2)
+		return false;
+	if (o6 && o6->bound && (o6->vrid != 2 || !!o6->device4 != combined))
+		return false;
+	return !(o4 && o4->bound && o6 && o6->bound && o4->parent != o6->parent);
+}
+
+static bool runs_as_told(bool configured, bool combined, const struct offer *o4,
+			 const struct offer *o6)
+{
+	const struct vrrp_svc_set *set = vrrp_services_set_find("bd", "T", "gw");
+	bool may = configured && may_run(combined, o4, o6);
+	bool want4 = may && o4 && o4->bound, want6 = may && o6 && o6->bound;
+
+	return (set && vrrp_services_runs_on(set, 0)) == want4 &&
+	       (set && vrrp_services_runs_on(set, 1)) == want6;
+}
+
+/*
+ * The configuration (c), the IPv4 (4) and the IPv6 (6) binding arrive as order
+ * says: after each the set runs what it may.
+ */
+static bool agreement_one(bool combined, const struct offer *bind4, const struct offer *bind6,
+			  const char *order)
+{
+	const struct offer *o4 = NULL, *o6 = NULL;
+	bool configured = false, ok = true;
+
+	clean();
+	offer(&offers6[0], AF_INET6, 99);
+	for (const char *e = order; *e; e++) {
+		if (*e == 'c') {
+			deliver(&(struct event_in)COMMIT(combined ? DUAL("ipv6") : DUAL("ipv4")));
+			configured = true;
+		} else if (*e == '4') {
+			o4 = bind4;
+			offer(o4, AF_INET, 1);
+		} else {
+			o6 = bind6;
+			offer(o6, AF_INET6, 2);
+		}
+		ok = ok && runs_as_told(configured, combined, o4, o6);
+	}
+	return ok;
+}
+
+static void agreement(void)
+{
+	static const char *const orders[] = { "c46", "c64", "4c6", "46c", "6c4", "64c" };
+	const unsigned int n4 = array_size(offers4), n6 = array_size(offers6);
+	const unsigned int n = 2 * n4 * n6 * array_size(orders);
+	unsigned int runs = 0, bad = 0;
+
+	/* every family split, IPv4 offer, IPv6 offer and order, one by one */
+	for (; runs < n; runs++) {
+		unsigned int left = runs / array_size(orders);
+		const char *order = orders[runs % array_size(orders)];
+		const struct offer *o6 = &offers6[left % n6];
+		const struct offer *o4 = &offers4[left / n6 % n4];
+		bool combined = left / n6 / n4;
+
+		if (agreement_one(combined, o4, o6, order))
+			continue;
+		bad++;
+		fprintf(stderr, "%s: IPv4 binding %td, IPv6 %td, order %s\n",
+			combined ? "combined" : "per family", o4 - offers4, o6 - offers6, order);
+	}
+	clean();
+	offer(&offers6[0], AF_INET6, 99);
+	printf("%u runs, %u failed\n", runs, bad);
+	check("a set runs exactly on bindings that agree with its configuration", !bad && runs);
+}
+
+/* ------------------------------------------------------------------ */
+/* a device that comes up                                             */
+/* ------------------------------------------------------------------ */
+
+#define MAC(...) ((struct ethaddr){ .octet = { __VA_ARGS__ } })
+#define AUTO4	 MAC(0x00, 0x00, 0x5e, 0x00, 0x01, 0x02)
+#define AUTO6	 MAC(0x00, 0x00, 0x5e, 0x00, 0x02, 0x02)
+#define MAC_M	 MAC(0x02, 0xaa, 0x00, 0x00, 0x01, 0x01)
+#define MAC_N	 MAC(0x02, 0xaa, 0x00, 0x00, 0x01, 0x02)
+/* in the VRRP range, of the group-id of no router */
+#define OTHER4 MAC(0x00, 0x00, 0x5e, 0x00, 0x01, 0x63)
+
+static struct interface *device(const char *name, ifindex_t ifindex, ifindex_t link,
+				struct ethaddr mac)
+{
+	struct interface *ifp = if_get_by_name(name, VRF_DEFAULT, VRF_DEFAULT_NAME);
+
+	if (ifp->ifindex != ifindex)
+		if_set_index(ifp, ifindex);
+	ifp->link_ifindex = link;
+	memcpy(ifp->hw_addr, mac.octet, ETH_ALEN);
+	ifp->hw_addr_len = ETH_ALEN;
+	ifp->flags = IFF_UP;
+	UNSET_FLAG(ifp->status, ZEBRA_INTERFACE_LINKDETECTION);
+	return ifp;
+}
+
+/* Everything waits, as on a router that became master while its devices are down. */
+static void all_waits(struct vrrp_vrouter *vr)
+{
+	vr->v4->advert_pending = vr->v4->garp_pending = !vr->v4_on_v6;
+	vr->v6->advert_pending = vr->v6->ndisc_pending = true;
+	vr->v6->garp_pending = vr->v4_on_v6;
+}
+
+/* What still waits: a advertisement, g gratuitous ARP, n neighbor advertisement. */
+static const char *waits(const struct vrrp_vrouter *vr, char *buf, size_t len)
+{
+	snprintfrr(buf, len, "4%s%s 6%s%s%s", vr->v4->advert_pending ? "a" : "",
+		   vr->v4->garp_pending ? "g" : "", vr->v6->advert_pending ? "a" : "",
+		   vr->v6->garp_pending ? "g" : "", vr->v6->ndisc_pending ? "n" : "");
+	return buf;
+}
+
+/* The devices up one after the other, dev4 first: what waits after each. */
+static void up_in_turn(const char *name, struct vrrp_vrouter *vr, struct interface *dev4,
+		       struct interface *dev6, const char *after4, const char *after6)
+{
+	char got4[16] = "", got6[16] = "";
+	bool ok = false;
+
+	if (vr) {
+		all_waits(vr);
+		vrrp_if_up(dev4);
+		waits(vr, got4, sizeof(got4));
+		vrrp_if_up(dev6);
+		waits(vr, got6, sizeof(got6));
+		ok = !strcmp(got4, after4) && !strcmp(got6, after6);
+	}
+	if (!ok)
+		fprintf(stderr, "%s: \"%s\" then \"%s\", expected \"%s\" then \"%s\"\n", name,
+			got4, got6, after4, after6);
+	check(name, ok);
+}
+
+/* A binding of the set gw in T on SVI 10. */
+static void bind_macs(int family, const struct interface *dev, const struct interface *dev4)
+{
+	struct zapi_svc_vrrp_binding b = {
+		.generation = 5,
+		.bound = true,
+		.vrid = 2,
+		.parent = 10,
+		.device = dev->ifindex,
+	};
+
+	strlcpy(b.key.vpls, "bd", sizeof(b.key.vpls));
+	strlcpy(b.key.tenant, "T", sizeof(b.key.tenant));
+	strlcpy(b.key.set, "gw", sizeof(b.key.set));
+	b.key.family = family;
+	memcpy(b.mac.octet, dev->hw_addr, ETH_ALEN);
+	if (dev4) {
+		b.device4 = dev4->ifindex;
+		memcpy(b.mac4.octet, dev4->hw_addr, ETH_ALEN);
+	}
+	vrrp_services_binding(&b);
+}
+
+/* The dual-stack set on devices with these MACs, one device when they are equal. */
+static void set_comes_up(const char *name, bool combined, struct ethaddr mac4, struct ethaddr mac6)
+{
+	bool one = !memcmp(&mac4, &mac6, sizeof(mac4));
+	struct interface *svi = device("svi", 10, 0, MAC(0x02, 0, 0, 0, 0, 0x10));
+	struct interface *dev6 = device("vr6", 12, 10, mac6);
+	struct interface *dev4 = one ? dev6 : device("vr4", 13, 10, mac4);
+
+	clean();
+	deliver(&(struct event_in)COMMIT(combined ? DUAL("ipv6") : DUAL("ipv4")));
+	if (!combined)
+		bind_macs(AF_INET, dev4, NULL);
+	bind_macs(AF_INET6, dev6, combined ? dev4 : NULL);
+	if (one)
+		up_in_turn(name, vrrp_lookup(svi, 2), dev4, dev6, "4 6", "4 6");
+	else
+		up_in_turn(name, vrrp_lookup(svi, 2), dev4, dev6, "4 6an", "4 6");
+	clean();
+	offer(&offers6[0], AF_INET6, 99);
+	if (vrrp_lookup(svi, 2))
+		check("the set left its router behind", false);
+}
+
+static void devices_up(void)
+{
+	struct interface *svi, *dev4, *dev6;
+	struct vrrp_vrouter *vr;
+
+	set_comes_up("up: a set with the automatic MACs", false, AUTO4, AUTO6);
+	set_comes_up("up: a set with custom MACs", false, MAC_M, MAC_N);
+	set_comes_up("up: a set with a MAC of another group-id", false, OTHER4, MAC_N);
+	set_comes_up("up: a set with one master and the automatic MACs", true, AUTO4, AUTO6);
+	set_comes_up("up: a set with one master and custom MACs", true, MAC_M, MAC_N);
+	set_comes_up("up: a set with one master and one custom MAC", true, MAC_M, MAC_M);
+
+	svi = device("svi", 10, 0, MAC(0x02, 0, 0, 0, 0, 0x10));
+	dev4 = device("vr4", 13, 10, AUTO4);
+	dev6 = device("vr6", 12, 10, AUTO6);
+	vr = vrrp_vrouter_create(svi, 2, 3);
+	if (vr) {
+		vr->v4->mvl_ifp = dev4;
+		vr->v6->mvl_ifp = dev6;
+	}
+	up_in_turn("up: a classic router", vr, dev4, dev6, "4 6an", "4 6");
+	if (vr)
+		vrrp_vrouter_destroy(vr);
+}
+
+/* ------------------------------------------------------------------ */
+/* a set and a classic router that could use the same device          */
+/* ------------------------------------------------------------------ */
+
+/* vrrpd in a session with a zebra that takes everything and says nothing */
+static bool zebra_session(void)
+{
+	char dir[] = "/tmp/test_vrrp_services_vpls.XXXXXX", path[64];
+	struct event ev;
+	bool ok;
+	int fd;
+
+	if (!mkdtemp(dir))
+		return false;
+	snprintfrr(path, sizeof(path), "%s/zserv.api", dir);
+	frr_zclient_addr(&zclient_addr, &zclient_addr_len, path);
+	fd = socket(zclient_addr.ss_family, SOCK_STREAM, 0);
+	ok = fd >= 0 && !bind(fd, (struct sockaddr *)&zclient_addr, zclient_addr_len) &&
+	     !listen(fd, 1) && !set_nonblocking(fd);
+	if (ok) {
+		vrrp_zebra_init();
+		while (accept(fd, NULL, NULL) < 0 && event_fetch(master, &ev))
+			event_call(&ev);
+	}
+	unlink(path);
+	rmdir(dir);
+	return ok;
+}
+
+/* The dual-stack set on these devices of SVI 10, an instance per family. */
+static void set_on(const struct interface *dev4, const struct interface *dev6)
+{
+	deliver(&(struct event_in)COMMIT(DUAL("ipv4")));
+	bind_macs(AF_INET, dev4, NULL);
+	bind_macs(AF_INET6, dev6, NULL);
+}
+
+static void set_off(void)
+{
+	clean();
+	offer(&offers6[0], AF_INET6, 99);
+}
+
+/* Who holds dev for IPv4: s the set (group-id 2), c the classic router. */
+static const char *holders(const struct interface *svi, const struct interface *dev)
+{
+	const struct vrrp_vrouter *set = vrrp_lookup(svi, 2);
+	const struct vrrp_vrouter *classic = vrrp_lookup(svi, OTHER4.octet[5]);
+	bool s = set && set->v4->mvl_ifp == dev, c = classic && classic->v4->mvl_ifp == dev;
+
+	return s && c ? "sc" : s ? "s" : c ? "c" : "";
+}
+
+static void check_holder(const char *name, const struct interface *svi,
+			 const struct interface *dev, const char *want)
+{
+	const char *got = holders(svi, dev);
+
+	if (strcmp(got, want))
+		fprintf(stderr, "%s: held by \"%s\", expected \"%s\"\n", name, got, want);
+	check(name, !strcmp(got, want));
+}
+
+static void set_and_classic(void)
+{
+	struct interface *svi = device("svi", 10, 0, MAC(0x02, 0, 0, 0, 0, 0x10));
+	struct interface *dev4 = device("vr4", 13, 10, OTHER4);
+	struct interface *dev6 = device("vr6", 12, 10, MAC_N);
+	struct vrrp_vrouter *classic;
+
+	set_off();
+	if (!zebra_session()) {
+		check("no zebra session", false);
+		return;
+	}
+	vrrp_ifp_create(svi);
+	vrrp_ifp_create(dev4);
+	vrrp_ifp_create(dev6);
+
+	classic = vrrp_vrouter_create(svi, OTHER4.octet[5], 3);
+	check_holder("held: a classic router takes a device of its MAC", svi, dev4, "c");
+	set_on(dev4, dev6);
+	check_holder("held: a set takes the device of a classic router", svi, dev4, "s");
+	vrrp_ifp_up(dev4);
+	check_holder("held: a classic router leaves a set's device that comes up", svi, dev4, "s");
+
+	vrrp_vrouter_destroy(classic);
+	classic = vrrp_vrouter_create(svi, OTHER4.octet[5], 3);
+	check_holder("held: a new classic router leaves a set's device", svi, dev4, "s");
+
+	set_off();
+	vrrp_ifp_up(dev4);
+	check_holder("held: a classic router takes the device a set let go", svi, dev4, "c");
+	vrrp_vrouter_destroy(classic);
+	vrrp_zebra_terminate();
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create("test");
@@ -307,6 +681,7 @@ int main(int argc, char **argv)
 	lib_cmd_init();
 	debug_init();
 	nb_load_modules(modules, array_size(modules), false);
+	vrrp_init();
 
 	commit("a new bridge domain configures its set", NULL, ON_T("100"), "T", 1, true);
 	commit("the same configuration changes nothing", ON_T("100"), ON_T("100"), "T", 0, false);
@@ -326,8 +701,11 @@ int main(int argc, char **argv)
 	commit("the bridge domain deleted unconfigures the set", ON_T("100"), NULL, "T", 1, false);
 	vrrp_services_vpls_apply("bd", NULL);
 	sequences();
+	agreement();
+	devices_up();
+	set_and_classic();
 
-	vrrp_services_fini();
+	vrrp_fini();
 	printf("end.\n");
 	return failed;
 }
