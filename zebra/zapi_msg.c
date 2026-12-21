@@ -4136,11 +4136,18 @@ static void zsend_error_msg(struct zserv *client, enum zebra_error_types error,
 	zserv_send_message(client, s);
 }
 
-static void zserv_error_no_vrf(ZAPI_HANDLER_ARGS)
+static void zserv_unknown_vrf(ZAPI_HANDLER_ARGS)
 {
 	if (IS_ZEBRA_DEBUG_PACKET && IS_ZEBRA_DEBUG_RECV)
 		zlog_debug("ZAPI message specifies unknown VRF: %d",
 			   hdr->vrf_id);
+
+	/*
+	 * A VRF's next-hop registrations end with it: taking one back has
+	 * nothing left to do and is no fault of the client.
+	 */
+	if (hdr->command == ZEBRA_NEXTHOP_UNREGISTER)
+		return;
 
 	zsend_error_msg(client, ZEBRA_NO_VRF, hdr);
 }
@@ -4292,7 +4299,7 @@ void zserv_handle_commands(struct zserv *client, struct stream_fifo *fifo)
 		/* lookup vrf */
 		zvrf = zebra_vrf_lookup_by_id(hdr.vrf_id);
 		if (!zvrf) {
-			zserv_error_no_vrf(client, &hdr, msg, zvrf);
+			zserv_unknown_vrf(client, &hdr, msg, zvrf);
 			goto continue_loop;
 		}
 

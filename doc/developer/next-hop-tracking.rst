@@ -184,8 +184,11 @@ the prefix length, the address and the registration's 64-bit lifetime id.
 zebra stores the id with the registration, replaces it at every register
 and echoes it in every ``ZEBRA_NEXTHOP_UPDATE`` it makes from the
 registration, so a client can tell the answers of a registration's lifetime
-that it has ended. A client that sends id 0 is answered with id 0. The
-address part is encoded in the following way:
+that it has ended. A client that sends id 0 is answered with id 0. A
+VRF's registrations end with it: zebra drops a ZEBRA_NEXTHOP_UNREGISTER
+for a VRF id it does not have without the ZEBRA_NO_VRF error reply and
+without counting an error, while every other request for such an id
+draws both. The address part is encoded in the following way:
 
 ::
 
