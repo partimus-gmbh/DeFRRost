@@ -142,15 +142,8 @@ static char zevpn_mode_owned[XPATH_MAXLEN];
  */
 static char zevpn_dad_path[XPATH_MAXLEN];
 #define ZEVPN_DAD_REASON "a local Ethernet segment exists, EVPN multihoming detects no duplicates"
-/*
- * frr-zebra's vrf l3vni-id records (owner ZSVC_L3_LEGACY), kept apart from
- * the realization; what is realized, of either owner
- * (zebra_evpn_l3vni_reconcile()); the legacy records logged as ignored in
- * model mode (once per VRF).
- */
-static struct zsvc_l3vni *zevpn_legacy_l3vnis;
+/* the service L3VNIs that are realized (zebra_evpn_l3vni_reconcile()) */
 static struct zsvc_l3vni *zevpn_realized_l3vnis;
-static struct zsvc_l3vni *zevpn_legacy_noted;
 /*
  * Full replays, one read at a time: who waits for which read is kept in
  * zebra/zebra_evpn_full.h.
@@ -842,10 +835,6 @@ static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 				zl3vni_down_reason2str(zl3vni_down_reason(zl3vni)));
 		if (zl3vni_down_reason(zl3vni) == ZL3VNI_AMBIGUOUS)
 			zebra_vxlan_vni_ambiguity_show(zl3vni->vni, vty, NULL);
-		vty_out(vty, "  VNI Filter: %s\n",
-			CHECK_FLAG(zl3vni->filter, PREFIX_ROUTES_ONLY)
-				? "prefix-routes-only"
-				: "none");
 		vty_out(vty, "  System MAC: %s\n",
 			zl3vni_sysmac2str(zl3vni, buf, sizeof(buf)));
 		vty_out(vty, "  Router MAC: %s\n",
@@ -884,14 +873,8 @@ static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 		json_object_string_add(
 			json, "sysMac",
 			zl3vni_sysmac2str(zl3vni, buf, sizeof(buf)));
-		json_object_string_add(
-			json, "routerMac",
-			zl3vni_rmac2str(zl3vni, buf, sizeof(buf)));
-		json_object_string_add(
-			json, "vniFilter",
-			CHECK_FLAG(zl3vni->filter, PREFIX_ROUTES_ONLY)
-				? "prefix-routes-only"
-				: "none");
+		json_object_string_add(json, "routerMac",
+				       zl3vni_rmac2str(zl3vni, buf, sizeof(buf)));
 		for (ALL_LIST_ELEMENTS(zl3vni->l2vnis, node, nnode, zevpn)) {
 			json_object_array_add(json_evpn_list,
 					      json_object_new_int(zevpn->vni));
@@ -2788,7 +2771,8 @@ static int zl3vni_send_add_to_client(struct zebra_l3vni *zl3vni)
 		local_vtep_ip.ipaddr_v4.s_addr = INADDR_ANY;
 	}
 	stream_put_ipaddr(s, &local_vtep_ip);
-	stream_put(s, &zl3vni->filter, sizeof(int));
+	/* the reserved field of the body, zero (lib/zclient.h) */
+	stream_putl(s, 0);
 	stream_putl(s, zl3vni->binding->svi_if->ifindex);
 	stream_put(s, &vrr_rmac, sizeof(struct ethaddr));
 	stream_putl(s, is_anycast_mac);
@@ -2797,12 +2781,9 @@ static int zl3vni_send_add_to_client(struct zebra_l3vni *zl3vni)
 	stream_putw_at(s, 0, stream_get_endp(s));
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("Send L3VNI ADD %u VRF %s RMAC %pEA VRR %pEA local-ip %pIA filter %s to %s",
+		zlog_debug("Send L3VNI ADD %u VRF %s RMAC %pEA VRR %pEA local-ip %pIA to %s",
 			   zl3vni->vni, vrf_id_to_name(zl3vni_vrf_id(zl3vni)), &svi_rmac,
-			   &vrr_rmac, &local_vtep_ip,
-			   CHECK_FLAG(zl3vni->filter, PREFIX_ROUTES_ONLY) ? "prefix-routes-only"
-									  : "none",
-			   zebra_route_string(client->proto));
+			   &vrr_rmac, &local_vtep_ip, zebra_route_string(client->proto));
 
 	client->l3vniadd_cnt++;
 	return zserv_send_message(client, s);
@@ -4485,19 +4466,6 @@ static void zevpn_ignored_json(json_object *json)
 {
 	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL && zevpn_mode_owned[0])
 		json_object_string_add(json, "servicesEvpnIgnored", zevpn_mode_owned);
-	if (zevpn_mode == ZAPI_EVPN_MODE_MODEL && darr_len(zevpn_legacy_l3vnis)) {
-		json_object *json_legacy = json_object_new_array();
-		const struct zsvc_l3vni *l3;
-
-		darr_foreach_p (zevpn_legacy_l3vnis, l3) {
-			json_object *json_l3 = json_object_new_object();
-
-			json_object_string_add(json_l3, "vrf", l3->vrf);
-			json_object_int_add(json_l3, "vni", l3->vni);
-			json_object_array_add(json_legacy, json_l3);
-		}
-		json_object_object_add(json, "legacyL3vniIgnored", json_legacy);
-	}
 }
 
 /* Display all global details for EVPN */
@@ -5843,37 +5811,7 @@ void zebra_vxlan_if_ref_cleanup(struct interface *ifp)
 	zevpn_free_walk(ifp);
 }
 
-/*
- * prefix-routes-only changed on the VRF's L3VNI: take the new filter and
- * tell bgpd, which then advertises the MAC/IP routes of the linked L2VNIs
- * with or without the L3VNI's label and communities. A change together
- * with a new L3VNI is taken by zebra_vxlan_process_vrf_vni_cmd().
- */
-void zebra_vxlan_vrf_vni_filter_set(struct zebra_vrf *zvrf, bool prefix_only)
-{
-	struct zebra_l3vni *zl3vni;
-
-	if (!zvrf->l3vni)
-		return;
-	zl3vni = zl3vni_lookup(zvrf->l3vni);
-	if (!zl3vni || !!CHECK_FLAG(zl3vni->filter, PREFIX_ROUTES_ONLY) == prefix_only)
-		return;
-
-	if (prefix_only)
-		SET_FLAG(zl3vni->filter, PREFIX_ROUTES_ONLY);
-	else
-		UNSET_FLAG(zl3vni->filter, PREFIX_ROUTES_ONLY);
-
-	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("vrf %s L3VNI %u filter %s", zvrf_name(zvrf), zl3vni->vni,
-			   prefix_only ? "prefix-routes-only" : "none");
-
-	if (is_l3vni_oper_up(zl3vni))
-		zl3vni_send_add_to_client(zl3vni);
-}
-
-void zebra_vxlan_process_vrf_vni_cmd(struct zebra_vrf *zvrf, vni_t vni,
-				     int filter, int add)
+void zebra_vxlan_process_vrf_vni_cmd(struct zebra_vrf *zvrf, vni_t vni, int add)
 {
 	struct zebra_l3vni *zl3vni = NULL;
 	struct zebra_vrf *zvrf_evpn = NULL;
@@ -5896,12 +5834,6 @@ void zebra_vxlan_process_vrf_vni_cmd(struct zebra_vrf *zvrf, vni_t vni,
 
 		/* associate the vrf with vni */
 		zvrf->l3vni = vni;
-
-		/* set the filter in l3vni to denote if we are using l3vni only
-		 * for prefix routes
-		 */
-		if (filter)
-			SET_FLAG(zl3vni->filter, PREFIX_ROUTES_ONLY);
 
 		/* associate with vxlan-intf;
 		 * we need to associate with the vxlan-intf first
@@ -6798,8 +6730,7 @@ static bool zevpn_decl_same(const struct zebra_evpn_decl *decl)
 	for (i = 0; i < darr_len(decl->l3vnis); i++) {
 		x = &decl->l3vnis[i];
 		y = &zevpn_declared_l3vnis[i];
-		if (x->vni != y->vni || x->owner != y->owner || x->prefix_only != y->prefix_only ||
-		    strcmp(x->vrf, y->vrf))
+		if (x->vni != y->vni || strcmp(x->vrf, y->vrf))
 			return false;
 	}
 	return true;
@@ -6874,45 +6805,16 @@ static void zevpn_l3_remove(struct zsvc_l3vni **l3s, const char *vrf)
 		darr_remove(*l3s, l3 - *l3s);
 }
 
-void zebra_evpn_legacy_l3vni_set(const char *vrf, vni_t vni, bool prefix_only)
-{
-	struct zsvc_l3vni *l3;
-
-	zevpn_l3_remove(&zevpn_legacy_l3vnis, vrf);
-	if (vni) {
-		l3 = darr_append(zevpn_legacy_l3vnis);
-		memset(l3, 0, sizeof(*l3));
-		strlcpy(l3->vrf, vrf, sizeof(l3->vrf));
-		l3->vni = vni;
-		l3->owner = ZSVC_L3_LEGACY;
-		l3->prefix_only = prefix_only;
-	}
-	zebra_evpn_l3vni_reconcile();
-}
-
-/* The prefix-only of the legacy record of the VRF vrf changed. */
-void zebra_evpn_legacy_l3vni_prefix_only(const char *vrf, bool prefix_only)
-{
-	struct zsvc_l3vni *l3 = zevpn_l3_find(zevpn_legacy_l3vnis, vrf, 0);
-
-	if (l3 && l3->prefix_only != prefix_only)
-		zebra_evpn_legacy_l3vni_set(vrf, l3->vni, prefix_only);
-}
-
 bool zebra_evpn_l3vni_admitted(vni_t vni)
 {
-	struct zsvc_l3vni *l3 = zevpn_l3_find(zevpn_realized_l3vnis, NULL, vni);
-	uint8_t owner = zevpn_mode == ZAPI_EVPN_MODE_MODEL ? ZSVC_L3_SERVICE : ZSVC_L3_LEGACY;
-
-	return l3 && l3->owner == owner;
+	return zevpn_l3_find(zevpn_realized_l3vnis, NULL, vni) != NULL;
 }
 
 /*
- * What the mode's owner wants realized: in model mode the l3vpns' L3VNIs
- * while EVPN is on, the domain's vxlan is enabled and the VRF of the name
- * is active, the default VRF's (l3vpn default) like any other; otherwise
- * the legacy records whose VRF exists (also a VRF without its device,
- * which keeps the L3VNI over a disable).
+ * What is wanted realized: in model mode the l3vpns' L3VNIs while EVPN is
+ * on, the domain's vxlan is enabled and the VRF of the name is active, the
+ * default VRF's (l3vpn default) like any other; nothing while the mode is
+ * unset.
  */
 static struct zsvc_l3vni *zevpn_l3_wanted(void)
 {
@@ -6929,26 +6831,7 @@ static struct zsvc_l3vni *zevpn_l3_wanted(void)
 		}
 		return wanted;
 	}
-	darr_foreach_p (zevpn_legacy_l3vnis, l3)
-		if (zebra_vrf_lookup_by_name(l3->vrf))
-			*darr_append(wanted) = *l3;
-	return wanted;
-}
-
-/* The legacy records model mode ignores, logged once per VRF. */
-static void zevpn_legacy_note(void)
-{
-	struct zsvc_l3vni *noted = NULL, *l3;
-
-	if (zevpn_mode == ZAPI_EVPN_MODE_MODEL)
-		darr_foreach_p (zevpn_legacy_l3vnis, l3) {
-			if (!zevpn_l3_find(zevpn_legacy_noted, NULL, l3->vni))
-				zlog_notice("VRF %s: its l3vni-id %u is ignored, EVPN mode model: frr-services gives the L3VNIs",
-					    l3->vrf, l3->vni);
-			*darr_append(noted) = *l3;
-		}
-	darr_free(zevpn_legacy_noted);
-	zevpn_legacy_noted = noted;
+	return NULL;
 }
 
 void zebra_evpn_l3vni_reconcile(void)
@@ -6961,25 +6844,15 @@ void zebra_evpn_l3vni_reconcile(void)
 	darr_foreach_p (ops, op) {
 		zvrf = zebra_vrf_lookup_by_name(op->l3.vrf);
 		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("L3VNI %u of VRF %s (%s): %s", op->l3.vni, op->l3.vrf,
-				   op->l3.owner == ZSVC_L3_SERVICE ? "frr-services" : "l3vni-id",
-				   op->kind == ZSVC_L3OP_REMOVE	  ? "taken back"
-				   : op->kind == ZSVC_L3OP_FILTER ? "prefix-routes-only changed"
-								  : "realized");
+			zlog_debug("L3VNI %u of VRF %s: %s", op->l3.vni, op->l3.vrf,
+				   op->kind == ZSVC_L3OP_REMOVE ? "taken back" : "realized");
 		switch (op->kind) {
 		case ZSVC_L3OP_REMOVE:
 			if (zvrf && zvrf->l3vni == op->l3.vni && zl3vni_lookup(op->l3.vni))
-				zebra_vxlan_process_vrf_vni_cmd(zvrf, op->l3.vni, 0, 0);
+				zebra_vxlan_process_vrf_vni_cmd(zvrf, op->l3.vni, 0);
 			l3 = zevpn_l3_find(zevpn_realized_l3vnis, NULL, op->l3.vni);
 			if (l3)
 				darr_remove(zevpn_realized_l3vnis, l3 - zevpn_realized_l3vnis);
-			break;
-		case ZSVC_L3OP_FILTER:
-			l3 = zevpn_l3_find(zevpn_realized_l3vnis, NULL, op->l3.vni);
-			if (l3)
-				l3->prefix_only = op->l3.prefix_only;
-			if (zvrf)
-				zebra_vxlan_vrf_vni_filter_set(zvrf, op->l3.prefix_only);
 			break;
 		case ZSVC_L3OP_ADD:
 			if (!zvrf || zvrf->l3vni || zl3vni_lookup(op->l3.vni)) {
@@ -6989,13 +6862,12 @@ void zebra_evpn_l3vni_reconcile(void)
 			}
 			/* admitted before it is made: its oper-up announces it */
 			*darr_append(zevpn_realized_l3vnis) = op->l3;
-			zebra_vxlan_process_vrf_vni_cmd(zvrf, op->l3.vni, op->l3.prefix_only, 1);
+			zebra_vxlan_process_vrf_vni_cmd(zvrf, op->l3.vni, 1);
 			break;
 		}
 	}
 	darr_free(ops);
 	darr_free(wanted);
-	zevpn_legacy_note();
 }
 
 void zebra_evpn_vrf_state_changed(struct zebra_vrf *zvrf)
@@ -7167,9 +7039,7 @@ void zebra_vxlan_terminate(void)
 	darr_free(zevpn_declared_bds);
 	darr_free(zevpn_reowned);
 	darr_free(zevpn_declared_l3vnis);
-	darr_free(zevpn_legacy_l3vnis);
 	darr_free(zevpn_realized_l3vnis);
-	darr_free(zevpn_legacy_noted);
 	zevpn_book_fini(&zevpn_full);
 	zevpn_adapter_terminate();
 }

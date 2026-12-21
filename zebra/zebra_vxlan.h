@@ -108,10 +108,10 @@ struct zebra_evpn_bd_decl {
  *   (the VNIs and L3VNIs admitted);
  * - bds: the bridge domains' VNIs, a darr sorted by VNI without
  *   duplicates; their flooding and subnet advertisement;
- * - l3vnis: the l3vpns' L3VNIs by VRF name (owner ZSVC_L3_SERVICE);
+ * - l3vnis: the l3vpns' L3VNIs by VRF name;
  * - dad: the domain's duplicate address detection, as one set;
  * - mode_owned: the first path only a model bgpd's mode applies (logged
- *   as ignored in the other modes), "" if none.
+ *   as ignored while the mode is unset), "" if none.
  * The callee takes the darrs (bds, l3vnis) and sets them NULL.
  */
 struct zebra_evpn_decl {
@@ -142,24 +142,15 @@ extern void zebra_evpn_dad_applied_check(void);
 
 /*
  * An L3VNI is admitted (zebra sends it to the client, replays it and
- * realizes it on an oper-up) while EVPN is on and it is realized for the
- * mode's owner: in model mode a service L3VNI, otherwise a legacy one.
+ * realizes it on an oper-up) while it is a realized service L3VNI, which
+ * it is only while EVPN is on.
  */
 extern bool zebra_evpn_l3vni_admitted(vni_t vni);
 
 /*
- * frr-zebra's vrf l3vni-id of the VRF named vrf, and its prefix-only:
- * the legacy record (vni 0: none). Realized while the connected bgpd is
- * not in model mode (zebra_evpn_l3vni_reconcile()).
- */
-extern void zebra_evpn_legacy_l3vni_set(const char *vrf, vni_t vni, bool prefix_only);
-/* The legacy record's prefix-only of the VRF named vrf, if it has one. */
-extern void zebra_evpn_legacy_l3vni_prefix_only(const char *vrf, bool prefix_only);
-
-/*
- * Realize what the mode's owner wants and take back the rest, all removals
- * before any add: after a commit of either module, a mode change, and a
- * VRF that became active or inactive.
+ * Realize the service L3VNIs that are wanted and take back the rest, all
+ * removals before any add: after a commit of frr-services, a mode change,
+ * and a VRF that became active or inactive.
  */
 extern void zebra_evpn_l3vni_reconcile(void);
 
@@ -349,9 +340,7 @@ extern int zebra_vxlan_if_update(struct interface *ifp,
 				 struct zebra_vxlan_if_update_ctx *ctx);
 extern int zebra_vxlan_if_del(struct interface *ifp);
 extern void zebra_vxlan_if_ref_cleanup(struct interface *ifp);
-extern void zebra_vxlan_process_vrf_vni_cmd(struct zebra_vrf *zvrf, vni_t vni,
-					    int filter, int add);
-extern void zebra_vxlan_vrf_vni_filter_set(struct zebra_vrf *zvrf, bool prefix_only);
+extern void zebra_vxlan_process_vrf_vni_cmd(struct zebra_vrf *zvrf, vni_t vni, int add);
 extern void zebra_vxlan_init_tables(struct zebra_vrf *zvrf);
 extern bool zebra_evpn_owner(uint8_t proto, unsigned short instance);
 extern void zebra_vxlan_close_tables(struct zebra_vrf *zvrf);

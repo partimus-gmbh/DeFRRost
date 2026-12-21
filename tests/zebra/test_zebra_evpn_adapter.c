@@ -857,7 +857,7 @@ static void free_walk(void)
 	/* as zebra makes every VRF's EVPN tables */
 	zebra_vxlan_init_tables(&zvrf_red);
 	l3vx = vxlan_new(7211, 0, NULL);
-	zebra_vxlan_process_vrf_vni_cmd(&zvrf_red, 7211, 0, 1);
+	zebra_vxlan_process_vrf_vni_cmd(&zvrf_red, 7211, 1);
 	zl3vni = zl3vni_lookup(7211);
 
 	/* the pointers' values only, if_delete() clears them */

@@ -3782,7 +3782,6 @@ static int bgp_zebra_process_local_es_evi(ZAPI_CALLBACK_ARGS)
 
 static int bgp_zebra_process_local_l3vni(ZAPI_CALLBACK_ARGS)
 {
-	int filter = 0;
 	vni_t l3vni = 0;
 	struct ethaddr svi_rmac, vrr_rmac = {.octet = {0} };
 	struct ipaddr originator_ip;
@@ -3800,7 +3799,8 @@ static int bgp_zebra_process_local_l3vni(ZAPI_CALLBACK_ARGS)
 			zlog_err("Unable to read originator ip address from stream");
 			return 0;
 		}
-		stream_get(&filter, s, sizeof(int));
+		/* the reserved field (lib/zclient.h) */
+		stream_forward_getp(s, sizeof(uint32_t));
 		svi_ifindex = stream_getl(s);
 		stream_get(&vrr_rmac, s, sizeof(struct ethaddr));
 		is_anycast_mac = stream_getl(s);

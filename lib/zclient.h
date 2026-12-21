@@ -158,6 +158,12 @@ typedef enum {
 	ZEBRA_LOCAL_ES_EVI_DEL,
 	ZEBRA_VNI_ADD,
 	ZEBRA_VNI_DEL,
+	/*
+	 * Body: uint32 VNI, the SVI's RMAC, the VTEP address (ipaddr), a
+	 * reserved uint32 (zero), uint32 the SVI's ifindex, the VRR RMAC,
+	 * uint32 whether the RMAC is an anycast MAC. A receiver skips the
+	 * reserved field.
+	 */
 	ZEBRA_L3VNI_ADD,
 	ZEBRA_L3VNI_DEL,
 	ZEBRA_REMOTE_VTEP_ADD,

@@ -17,8 +17,7 @@
  *   auto-index of an RD refused by its path until the RD's row is built;
  *   a refusal of three users of one value names the first two by name,
  *   whatever the order of the tree.
- * - a VNI against legacy L3VNIs, the L3VNIs frr-services
- *   declares, the order of their realization (removals before adds) and
+ * - the L3VNIs frr-services declares, the order of their realization (removals before adds) and
  *   the first path that only a model bgpd's mode applies.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -720,48 +719,27 @@ static void row_and_order_cases(void)
 	}
 }
 
-/* An L3VNI of owner owner for the VRF vrf. */
-static struct zsvc_l3vni l3(const char *vrf, vni_t vni, uint8_t owner, bool prefix_only)
+/* An L3VNI for the VRF vrf. */
+static struct zsvc_l3vni l3(const char *vrf, vni_t vni)
 {
-	struct zsvc_l3vni l = { .vni = vni, .owner = owner, .prefix_only = prefix_only };
+	struct zsvc_l3vni l = { .vni = vni };
 
 	strlcpy(l.vrf, vrf, sizeof(l.vrf));
 	return l;
 }
 
-/* The rule on the tree of json against the legacy L3VNI of vrf with vni. */
-static void legacy_l3vni_case(const char *name, const char *json, const char *vrf, vni_t vni,
-			      const char *want)
-{
-	struct lyd_node *tree = parsed(json);
-	struct zsvc_l3vni *legacy = NULL;
-	char errmsg[1024] = "";
-	int ret = NB_ERR;
-	bool ok;
-
-	*darr_append(legacy) = l3(vrf, vni, ZSVC_L3_LEGACY, false);
-	if (tree)
-		ret = zsvc_check_legacy_l3vnis(tree, legacy, errmsg, sizeof(errmsg));
-	ok = want ? ret == NB_ERR_VALIDATION && !strcmp(errmsg, want) : ret == NB_OK;
-	if (!ok)
-		printf("got %d '%s' where %s was due\n", ret, errmsg, want ? want : "NB_OK");
-	check(name, ok);
-	darr_free(legacy);
-	lyd_free_all(tree);
-}
-
-/* whether l3s holds a service L3VNI vni of the VRF vrf */
+/* whether l3s holds the L3VNI vni of the VRF vrf */
 static bool l3vni_in(const struct zsvc_l3vni *l3s, const char *vrf, vni_t vni)
 {
 	const struct zsvc_l3vni *l3;
 
 	darr_foreach_p (l3s, l3)
-		if (l3->vni == vni && l3->owner == ZSVC_L3_SERVICE && strmatch(l3->vrf, vrf))
+		if (l3->vni == vni && strmatch(l3->vrf, vrf))
 			return true;
 	return false;
 }
 
-/* The operations as text: "-RED/4001 +BLUE/4002 ~BLUE/4001". */
+/* The operations as text: "-RED/4001 +BLUE/4002". */
 static void ops_text(const struct zsvc_l3op *ops, char *buf, size_t size)
 {
 	const struct zsvc_l3op *op;
@@ -770,11 +748,8 @@ static void ops_text(const struct zsvc_l3op *ops, char *buf, size_t size)
 	buf[0] = '\0';
 	darr_foreach_p (ops, op) {
 		len = strlen(buf);
-		snprintfrr(buf + len, size - len, "%s%c%s/%u%s", len ? " " : "",
-			   op->kind == ZSVC_L3OP_REMOVE ? '-'
-			   : op->kind == ZSVC_L3OP_ADD	? '+'
-							: '~',
-			   op->l3.vrf, op->l3.vni, op->l3.owner == ZSVC_L3_LEGACY ? "L" : "");
+		snprintfrr(buf + len, size - len, "%s%c%s/%u", len ? " " : "",
+			   op->kind == ZSVC_L3OP_REMOVE ? '-' : '+', op->l3.vrf, op->l3.vni);
 	}
 }
 
@@ -814,35 +789,6 @@ static void l3vni_cases(void)
 	struct lyd_node *tree;
 	bool ok;
 
-	/* a VNI against legacy L3VNIs */
-	legacy_l3vni_case("legacy l3vni-id: a bridge domain's VNI that is a legacy l3vni-id",
-			  TREE(VRF_DFLT_ENTRY "," TENANT_BARE("RED"), DOM_ONLY
-			       ",\"vpls\":[{\"name\":\"bd4001\",\"vrf\":\"RED\","
-			       "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":4001}}]}]"),
-			  "BLUE", 4001,
-			  "VNI 4001 of vpls bd4001 is the l3vni-id of VRF BLUE: remove one first, a VNI has one owner");
-	legacy_l3vni_case(
-		"legacy l3vni-id: a vrf entry's L3VNI that is a legacy l3vni-id of another VRF",
-		TREE(VRF_DFLT_ENTRY "," TENANT("RED", "\"domain\":[{\"name\":\"dc\","
-						      "\"evpn\":{\"l3vni\":4001}}]"),
-		     DOM_ONLY),
-		"BLUE", 4001,
-		"VNI 4001 is the L3VNI of vrf RED and the l3vni-id of VRF BLUE: remove one first, a VNI has one owner");
-	legacy_l3vni_case(
-		"legacy l3vni-id: a vrf entry's L3VNI in a VRF with a legacy l3vni-id, by its Linux VRF",
-		TREE(VRF_DFLT_ENTRY ",{\"name\":\"RED\",\"type\":\"tenant\",\"linux-vrf\":\"BLUE\","
-				    "\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"dc\","
-				    "\"evpn\":{\"l3vni\":4005}}]}}",
-		     DOM_ONLY),
-		"BLUE", 4001,
-		"VRF BLUE has the l3vni-id 4001 and the L3VNI 4005 of vrf RED: remove one first, a VRF has one L3VNI");
-	legacy_l3vni_case("legacy l3vni-id: disjoint VNIs and VRFs pass",
-			  TREE(VRF_DFLT_ENTRY "," TENANT("RED", "\"domain\":[{\"name\":\"dc\","
-								"\"evpn\":{\"l3vni\":4002}}]"),
-			       DOM_ONLY ",\"vpls\":[{\"name\":\"bd100\",\"vrf\":\"RED\","
-					"\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]"),
-			  "BLUE", 4001, NULL);
-
 	/* the L3VNIs declared, by Linux VRF */
 	tree = parsed(
 		TREE(VRF_DFLT_ENTRY
@@ -864,36 +810,18 @@ static void l3vni_cases(void)
 	lyd_free_all(tree);
 
 	/* the realization: every removal before any add */
-	*darr_append(realized) = l3("RED", 4001, ZSVC_L3_SERVICE, false);
-	*darr_append(realized) = l3("BLUE", 4002, ZSVC_L3_SERVICE, false);
+	*darr_append(realized) = l3("RED", 4001);
+	*darr_append(realized) = l3("BLUE", 4002);
 	/* RED and BLUE swap, BLUE's VRF device is absent: BLUE is not wanted */
-	*darr_append(wanted) = l3("RED", 4002, ZSVC_L3_SERVICE, false);
+	*darr_append(wanted) = l3("RED", 4002);
 	plan_case("plan: a RED/BLUE swap with BLUE's VRF absent takes both back before RED's add",
 		  realized, wanted, "-RED/4001 -BLUE/4002 +RED/4002");
 	darr_reset(realized);
-	*darr_append(realized) = l3("RED", 4002, ZSVC_L3_SERVICE, false);
-	*darr_append(wanted) = l3("BLUE", 4001, ZSVC_L3_SERVICE, false);
+	*darr_append(realized) = l3("RED", 4002);
+	*darr_append(wanted) = l3("BLUE", 4001);
 	plan_case("plan: BLUE's VRF appears, its L3VNI is realized", realized, wanted,
 		  "+BLUE/4001");
 	plan_case("plan: nothing changed, nothing done", wanted, wanted, "");
-	darr_reset(realized);
-	darr_reset(wanted);
-
-	/* a mode change: the legacy owner's realization goes before the service's comes */
-	*darr_append(realized) = l3("BLUE", 4001, ZSVC_L3_LEGACY, true);
-	*darr_append(wanted) = l3("RED", 4002, ZSVC_L3_SERVICE, false);
-	plan_case("plan: classic to model, the legacy L3VNI taken back before the service's add",
-		  realized, wanted, "-BLUE/4001L +RED/4002");
-	plan_case("plan: model to classic, the legacy L3VNI back with its prefix-only", wanted,
-		  realized, "-RED/4002 +BLUE/4001L");
-	darr_reset(wanted);
-	*darr_append(wanted) = l3("BLUE", 4001, ZSVC_L3_LEGACY, false);
-	plan_case("plan: prefix-only changed alone is a filter change", realized, wanted,
-		  "~BLUE/4001L");
-	darr_reset(wanted);
-	*darr_append(wanted) = l3("BLUE", 4001, ZSVC_L3_SERVICE, false);
-	plan_case("plan: the same VRF and VNI of another owner is taken back and realized again",
-		  realized, wanted, "-BLUE/4001L +BLUE/4001");
 	darr_free(realized);
 	darr_free(wanted);
 
