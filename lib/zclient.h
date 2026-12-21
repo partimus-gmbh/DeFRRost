@@ -322,6 +322,15 @@ typedef enum {
 	 * daemon of another build reads every command it knows as sent.
 	 */
 	ZEBRA_TC_NOTIFY_OWNER,
+	/*
+	 * The end of the VRF inventory (no body, header VRF_DEFAULT). zebra
+	 * answers an asynchronous client's hello with ZEBRA_CAPABILITIES,
+	 * then the ZEBRA_VRF_ADDs of its inventory, then this. It ends the
+	 * list of VRF adds zebra sends in answer to the hello: a VRF add
+	 * after it is a live change. It says nothing of interfaces. A client
+	 * of a zebra that never sends it gets no end of the inventory.
+	 */
+	ZEBRA_VRF_INVENTORY_DONE,
 } zebra_message_types_t;
 
 /* ZEBRA_EVPN_MODE: where zebra takes EVPN on and the VNIs from. */
