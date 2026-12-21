@@ -9336,7 +9336,7 @@ static void bgp_evpn_local_type2_mark(struct bgp *bgp, struct bgp_table *table, 
  * zebra (re)connected: the local MACs and neighbors of the VNI came from
  * the old zebra. The new one replays what still exists, see
  * bgp_evpn_zebra_replay_synced(). Whether the VNI itself does is its
- * bridge domain's binding (bgp_model_evpn_vni_synced()).
+ * bridge domain's binding (bgp_model_evpn_vnis_synced()).
  */
 static void bgp_evpn_vni_zebra_lost(struct hash_bucket *bucket, void *arg)
 {
@@ -9537,7 +9537,7 @@ void bgp_evpn_zebra_sync_forget(struct bgp *bgp)
  */
 void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 {
-	struct evpn_bd **vpns = NULL, **vpnp;
+	struct evpn_bd **vpns = NULL;
 	struct listnode *node, *next;
 	struct bgp *bgp_vrf;
 	bool complete;
@@ -9554,8 +9554,7 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 	if (bgp->evpn_bd_hash)
 		hash_iterate(bgp->evpn_bd_hash, evpn_bd_collect, &vpns);
 	/* the binding of each VNI's bridge domain says what the echo means to it */
-	darr_foreach_p (vpns, vpnp)
-		bgp_model_evpn_vni_synced(bgp, (*vpnp)->vni, complete);
+	bgp_model_evpn_vnis_synced(bgp, vpns, complete);
 	darr_free(vpns);
 
 	/* the end of an automatic instance's L3VNI deletes the instance */
