@@ -28,7 +28,12 @@
  * reachable, the L3VNI deleted and added, the value set and unset, the
  * import route targets changed and back, the Router's MAC of a route local
  * and not. The values and the route targets also in every pair inside one
- * hold of a commit. Last the value as the commit of a tree writes it.
+ * hold of a commit. The value set and set back before the removed copies are
+ * reaped. Then routes whose copy is not what an import would make now: an IP
+ * prefix route that goes to the VPN table and has no copy in the tenant, and
+ * the MAC/IP route of a host that moved to a local Ethernet segment, which
+ * keeps the copy of before. Last the value as the commit of a tree writes it,
+ * alone and together with the import route targets.
  */
 
 #include <zebra.h>
@@ -46,6 +51,7 @@
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_hold.h"
+#include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_mac.h"
@@ -95,6 +101,10 @@ struct route {
 	/* the second label of a MAC/IP route (0: none), the label of an IP prefix route */
 	vni_t l3label;
 	const struct ethaddr *rmac;
+	/* its Ethernet segment, NULL: none */
+	const esi_t *esi;
+	/* an IP prefix route without the encapsulation, it goes to the VPN table */
+	bool vpn;
 
 	/* the received path and what it held at the last check */
 	struct bgp_path_info *pi;
@@ -263,8 +273,8 @@ static void put_nlri(struct stream *s, const struct route *r)
 	stream_putc(s, evp.prefix.route_type);
 	stream_putc(s, length);
 	stream_put(s, prd.val, 8);
-	/* ESI 0, Ethernet Tag 0 */
-	stream_put(s, NULL, 10);
+	/* the ESI, Ethernet Tag 0 */
+	stream_put(s, r->esi, ESI_BYTES);
 	stream_putl(s, 0);
 	if (r->prefix_route) {
 		stream_putc(s, p.prefixlen);
@@ -324,11 +334,13 @@ static void put_attributes(struct stream *s, const struct route *r)
 	if (!r->prefix_route)
 		put_rt(s, L2VNI);
 	put_rt(s, L3VNI);
-	/* the encapsulation VXLAN */
-	stream_putc(s, ECOMMUNITY_ENCODE_OPAQUE);
-	stream_putc(s, ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP);
-	stream_putl(s, 0);
-	stream_putw(s, BGP_ENCAP_TYPE_VXLAN);
+	if (!r->vpn) {
+		/* the encapsulation VXLAN */
+		stream_putc(s, ECOMMUNITY_ENCODE_OPAQUE);
+		stream_putc(s, ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP);
+		stream_putl(s, 0);
+		stream_putw(s, BGP_ENCAP_TYPE_VXLAN);
+	}
 	if (r->rmac) {
 		stream_putc(s, ECOMMUNITY_ENCODE_EVPN);
 		stream_putc(s, ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC);
@@ -710,6 +722,230 @@ static void hold_cases(void)
 			}
 }
 
+static void value_set(bool stripping)
+{
+	if (stripping)
+		strip();
+	else
+		accept_symmetric();
+}
+
+/* The value there and back, twice, while the copies it removed are not reaped. */
+static void unreaped_cases(void)
+{
+	char name[200];
+	bool ok;
+
+	for (int stripping = 0; stripping < 2; stripping++) {
+		restart(stripping);
+		ok = true;
+		for (int i = 0; i < 4; i++) {
+			value_set(!now.strip);
+			ok = promise(value_name(now.strip), false) && ok;
+		}
+		drain(base);
+		drain(red);
+		snprintfrr(name, sizeof(name), "%s: there and back before the copies are reaped",
+			   value_name(stripping));
+		check(name, promise("the best paths", false) && ok);
+	}
+}
+
+/* A route beside the table: received, and whether RED holds due copies of it. */
+static void beside_receive(struct route *r)
+{
+	receive(r);
+	r->pi = received(r);
+	given("the received path of a route", !!r->pi);
+}
+
+static void beside_withdraw(struct route *r)
+{
+	withdraw(r);
+	r->pi = NULL;
+}
+
+static bool beside_copies(const char *what, struct route *r, size_t n, unsigned int due)
+{
+	bool ok = true;
+
+	for (size_t i = 0; i < n; i++) {
+		if (vrf_copies(&r[i], due))
+			continue;
+		printf("  %s: the copies in the tenant of %s\n", what, r[i].name);
+		ok = false;
+	}
+	return ok;
+}
+
+/*
+ * IP prefix routes that go to the VPN table, whose tenant imports nothing
+ * from it: a change of the value is no reason to import them, and their
+ * withdrawal leaves nothing.
+ */
+static void vpn_prefix_cases(void)
+{
+	static struct route prefixes[] = {
+		{ .name = "IP prefix IPv4 for the VPN table",
+		  .prefix_route = true,
+		  .l3label = L3VNI,
+		  .rmac = &peer_rmac,
+		  .vpn = true },
+		{ .name = "IP prefix IPv6 for the VPN table",
+		  .prefix_route = true,
+		  .l3label = L3VNI,
+		  .rmac = &peer_rmac,
+		  .vpn = true },
+	};
+	/* each round its own prefixes: what one leaves behind is no copy of the next */
+	static const char *const addresses[2][2][2] = {
+		{ { "10.3.0.0/24", "2001:db8:3:0::/64" }, { "10.3.1.0/24", "2001:db8:3:1::/64" } },
+		{ { "10.3.2.0/24", "2001:db8:3:2::/64" }, { "10.3.3.0/24", "2001:db8:3:3::/64" } },
+	};
+	const size_t n = array_size(prefixes);
+	char name[200];
+	bool ok;
+
+	for (int stripping = 0; stripping < 2; stripping++)
+		for (int held = 0; held < 2; held++) {
+			restart(stripping);
+			for (size_t i = 0; i < n; i++) {
+				prefixes[i].address = addresses[stripping][held][i];
+				beside_receive(&prefixes[i]);
+			}
+			given("no copy of a route for the VPN table",
+			      beside_copies("the start", prefixes, n, 0));
+			if (held)
+				bgp_evpn_hold_take();
+			value_set(!stripping);
+			if (held)
+				bgp_evpn_hold_release();
+			ok = beside_copies(value_name(!stripping), prefixes, n, 0);
+			snprintfrr(name, sizeof(name),
+				   "%s%s: %s imports no route for the VPN table",
+				   value_name(stripping), held ? ", in one hold" : "",
+				   value_name(!stripping));
+			check(name, promise("the change", false) && ok);
+
+			for (size_t i = 0; i < n; i++)
+				beside_withdraw(&prefixes[i]);
+			ok = beside_copies("the withdrawal", prefixes, n, 0);
+			drain(base);
+			drain(red);
+			snprintfrr(name, sizeof(name), "%s%s: %s, then the route withdrawn",
+				   value_name(stripping), held ? ", in one hold" : "",
+				   value_name(!stripping));
+			check(name, beside_copies("the best paths", prefixes, n, 0) && ok);
+		}
+}
+
+/*
+ * Hosts whose peer moves them to an Ethernet segment that is local here and
+ * linked to the tenant already: an accepting tenant keeps the copies of
+ * before, a tenant that strips has none.
+ */
+static struct route moving_hosts[] = {
+	{ .name = "MAC/IP IPv4 of a moving host",
+	  .address = "10.1.1.6/32",
+	  .mac = 6,
+	  .l3label = L3VNI,
+	  .rmac = &peer_rmac },
+	{ .name = "MAC/IP IPv6 of a moving host",
+	  .address = "2001:db8:1::6/128",
+	  .mac = 6,
+	  .l3label = L3VNI,
+	  .rmac = &peer_rmac },
+};
+
+static esi_t local_esi;
+
+static void hosts_receive(const esi_t *esi)
+{
+	med++;
+	for (size_t i = 0; i < array_size(moving_hosts); i++) {
+		moving_hosts[i].esi = esi;
+		beside_receive(&moving_hosts[i]);
+	}
+}
+
+static bool host_copies(const char *what, unsigned int due)
+{
+	return beside_copies(what, moving_hosts, array_size(moving_hosts), due);
+}
+
+/* An accepting tenant with a copy of each host, which is on the local segment. */
+static void hosts_moved(void)
+{
+	restart(false);
+	hosts_receive(NULL);
+	given("a copy of each host", host_copies("the start", 1));
+	hosts_receive(&local_esi);
+	given("the hosts on the local segment",
+	      CHECK_FLAG(bgp_attr_get_es_flags(moving_hosts[0].pi->attr), ATTR_ES_IS_LOCAL));
+	given("the copies of before the move", host_copies("the move", 1));
+}
+
+static void local_segment_cases(void)
+{
+	static const struct {
+		const char *name;
+		void (*first)(void);
+		void (*second)(void);
+	} commits[] = {
+		{ "strip-symmetric alone", strip, NULL },
+		{ "strip-symmetric, then another import route target", strip, rt_other },
+		{ "another import route target, then strip-symmetric", rt_other, strip },
+		{ "accept-symmetric, then strip-symmetric", accept_symmetric, strip },
+	};
+	struct bgp_evpn_es *es;
+	struct ipaddr vtep;
+	char name[200];
+	bool ok;
+
+	str2ipaddr("192.0.2.1", &vtep);
+	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &local_esi);
+	bgp_evpn_local_es_add(base, &local_esi, vtep, true, 32767, false);
+	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI);
+	es = bgp_evpn_es_find(&local_esi);
+	given("a local segment linked to the tenant", es && listcount(es->es_vrf_list) == 1);
+
+	hosts_moved();
+	strip();
+	ok = host_copies("strip-symmetric", 0);
+	drain(base);
+	drain(red);
+	check("a host that moved to a local segment: strip-symmetric",
+	      host_copies("the best paths", 0) && promise("strip-symmetric", false) && ok);
+	accept_symmetric();
+	check("accept-symmetric while it is there", host_copies("accept-symmetric", 0));
+	hosts_receive(NULL);
+	check("the host off the segment", host_copies("the UPDATE", 1));
+
+	hosts_receive(&local_esi);
+	strip();
+	hosts_receive(NULL);
+	check("off the segment under strip-symmetric", host_copies("the UPDATE", 0));
+
+	for (size_t i = 0; i < array_size(commits); i++) {
+		hosts_moved();
+		bgp_evpn_hold_take();
+		commits[i].first();
+		if (commits[i].second)
+			commits[i].second();
+		bgp_evpn_hold_release();
+		ok = host_copies("the release", 0) && promise("the release", false);
+		snprintfrr(name, sizeof(name), "a host on a local segment, in one hold: %s",
+			   commits[i].name);
+		check(name, ok);
+	}
+
+	for (size_t i = 0; i < array_size(moving_hosts); i++)
+		beside_withdraw(&moving_hosts[i]);
+	check("the hosts withdrawn", host_copies("the withdrawal", 0));
+	bgp_evpn_local_es_evi_del(base, &local_esi, L2VNI);
+	bgp_evpn_local_es_del(base, &local_esi);
+}
+
 /* A value set while the instance has no L3VNI decides the first import of its add. */
 static void before_add_case(void)
 {
@@ -750,6 +986,41 @@ static bool committed(const char *node, const char *tenant)
 /* RED's IP-VRF, with more settings of it. */
 #define IPVRF(more)    "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4000" more "}}]"
 #define RECEIVE(value) "\"rt2-irb-model\":{\"receive\":\"" value "\"}"
+#define OTHER_RT                                                                                  \
+	"\"route-target\":{\"import\":{\"as2\":[{\"global-admin\":65001,\"local-admin\":9}]}}"
+
+/* The import route targets and the value, both changed by one commit. */
+static void commit_both_cases(void)
+{
+	static const struct {
+		const char *name;
+		const char *ipvrf;
+		bool own_rt;
+		bool strip;
+	} commits[] = {
+		{ "another import route target and strip-symmetric",
+		  IPVRF("," OTHER_RT "," RECEIVE("strip-symmetric")), false, true },
+		{ "the import route target back and accept-symmetric", IPVRF(""), true, false },
+		{ "another import route target and accept-symmetric",
+		  IPVRF("," OTHER_RT "," RECEIVE("accept-symmetric")), false, false },
+		{ "the import route target back and strip-symmetric",
+		  IPVRF("," RECEIVE("strip-symmetric")), true, true },
+		{ "another import route target and accept-symmetric after strip",
+		  IPVRF("," OTHER_RT), false, false },
+		{ "the import route target back alone", IPVRF(""), true, false },
+	};
+	char name[200];
+	bool ok;
+
+	restart(false);
+	for (size_t i = 0; i < array_size(commits); i++) {
+		ok = committed("", commits[i].ipvrf);
+		now.own_rt = commits[i].own_rt;
+		now.strip = commits[i].strip;
+		snprintfrr(name, sizeof(name), "committed: %s", commits[i].name);
+		check(name, ok && promise("the commit", false));
+	}
+}
 
 /* The value as commits write it: resolved for the IP-VRF, and gone with it. */
 static void commit_cases(void)
@@ -836,7 +1107,11 @@ int main(int argc, char **argv)
 
 	event_cases();
 	hold_cases();
+	unreaped_cases();
 	before_add_case();
+	vpn_prefix_cases();
+	local_segment_cases();
+	commit_both_cases();
 	commit_cases();
 
 	stop();

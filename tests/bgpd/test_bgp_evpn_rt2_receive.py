@@ -39,9 +39,38 @@ CHECKS += [
     for first in POLICY
     for second in POLICY
 ]
+CHECKS += ["%s: there and back before the copies are reaped" % v for v in VALUES]
 CHECKS += [
     "strip-symmetric before the L3VNI is added",
     "accept-symmetric after it",
+]
+CHECKS += [
+    "%s%s: %s%s" % (v, held, other, after)
+    for v, other in (VALUES, VALUES[::-1])
+    for held in ("", ", in one hold")
+    for after in (
+        " imports no route for the VPN table",
+        ", then the route withdrawn",
+    )
+]
+CHECKS += [
+    "a host that moved to a local segment: strip-symmetric",
+    "accept-symmetric while it is there",
+    "the host off the segment",
+    "off the segment under strip-symmetric",
+    "a host on a local segment, in one hold: strip-symmetric alone",
+    "a host on a local segment, in one hold: "
+    "strip-symmetric, then another import route target",
+    "a host on a local segment, in one hold: "
+    "another import route target, then strip-symmetric",
+    "a host on a local segment, in one hold: accept-symmetric, then strip-symmetric",
+    "the hosts withdrawn",
+    "committed: another import route target and strip-symmetric",
+    "committed: the import route target back and accept-symmetric",
+    "committed: another import route target and accept-symmetric",
+    "committed: the import route target back and strip-symmetric",
+    "committed: another import route target and accept-symmetric after strip",
+    "committed: the import route target back alone",
     "committed: strip-symmetric at the node",
     "committed: accept-symmetric of the IP-VRF over it",
     "committed: strip-symmetric of the IP-VRF",
