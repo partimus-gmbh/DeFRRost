@@ -132,14 +132,17 @@ enum routemap_clause_hook {
 
 /*
  * The order in which the set clauses of one entry run: the clauses that
- * clear an attribute before those that replace one before those that add
- * to one, whatever the order of the edits, and within a rank by the name
- * of the identity (routemap_clause_set_cmp()). A match clause has no rank.
+ * clear an attribute, then the bounds, then those that replace an
+ * attribute, then those that add to one, whatever the order of the edits,
+ * and within a rank by the name of the identity (routemap_clause_set_cmp()).
+ * A match clause has no rank.
  */
 enum routemap_set_rank {
 	ROUTEMAP_RANK_NONE = 0,
 	/* none, delete, exclude */
 	ROUTEMAP_RANK_CLEAR,
+	/* a bound that the clause which writes the attribute reads */
+	ROUTEMAP_RANK_BOUND,
 	/* a value that takes the attribute's place */
 	ROUTEMAP_RANK_REPLACE,
 	/* additive, add, prepend: a value merged into the attribute */

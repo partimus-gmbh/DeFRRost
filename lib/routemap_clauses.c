@@ -109,11 +109,11 @@ const struct routemap_clause routemap_clauses[] = {
 	  OPS("value|add-metric|subtract-metric|use-round-trip-time|add-round-trip-time|"
 	      "subtract-round-trip-time|use-igp|use-aigp"),
 	  RANK(REPLACE, "metric"), .flags = F_RIB },
-	/* a bound on the metric the other clauses leave: after them */
+	/* set-metric cuts its value to the bounds: they are set before it */
 	{ MOD_RM, "set-min-metric", CL_SET, "min-metric", D_OSPF, HOOK(SET_MIN_METRIC),
-	  OPS("min-metric"), RANK(ADD, "metric") },
+	  OPS("min-metric"), RANK(BOUND, "metric") },
 	{ MOD_RM, "set-max-metric", CL_SET, "max-metric", D_OSPF, HOOK(SET_MAX_METRIC),
-	  OPS("max-metric"), RANK(ADD, "metric") },
+	  OPS("max-metric"), RANK(BOUND, "metric") },
 	{ MOD_RM, "set-tag", CL_SET, "tag",
 	  D_BGP | D_OSPF | D_OSPF6, HOOK(SET_TAG), OPS("tag"),
 	  RANK(REPLACE, "tag"), .flags = F_RIB },
