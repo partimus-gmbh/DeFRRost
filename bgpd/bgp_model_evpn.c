@@ -1082,8 +1082,8 @@ static void mevpn_ipvrf_unpublish(const struct mevpn_ipvrf *ip)
 {
 	struct bgp *bgp = mevpn_ipvrf_instance(ip);
 
-	if (bgp && bgp->l3vni && bgp->vrf_id != VRF_UNKNOWN)
-		bgp_evpn_local_l3vni_del(bgp->l3vni, bgp->vrf_id);
+	if (bgp && bgp->l3vni)
+		bgp_evpn_local_l3vni_del_bgp(bgp, bgp->l3vni);
 }
 
 /* ip holds the index its RD uses, or its RD uses none. */
@@ -2815,7 +2815,7 @@ int bgp_model_evpn_l3vni_del(vni_t l3vni, vrf_id_t vrf_id)
 	/* a late delete of an L3VNI the instance no longer holds acts on nothing */
 	if (!bgp || bgp->l3vni != l3vni)
 		return 0;
-	return bgp_evpn_local_l3vni_del(l3vni, vrf_id);
+	return bgp_evpn_local_l3vni_del_bgp(bgp, l3vni);
 }
 
 void bgp_model_evpn_vrf_away(struct bgp *bgp_vrf)
@@ -2825,8 +2825,8 @@ void bgp_model_evpn_vrf_away(struct bgp *bgp_vrf)
 	/* zebra's binding names the VRF's id: it goes with it */
 	if (ip)
 		ip->bound = false;
-	if (bgp_vrf->l3vni && bgp_vrf->vrf_id != VRF_UNKNOWN)
-		bgp_evpn_local_l3vni_del(bgp_vrf->l3vni, bgp_vrf->vrf_id);
+	if (bgp_vrf->l3vni)
+		bgp_evpn_local_l3vni_del_bgp(bgp_vrf, bgp_vrf->l3vni);
 }
 
 void bgp_model_evpn_vrf_back(struct bgp *bgp_vrf)
