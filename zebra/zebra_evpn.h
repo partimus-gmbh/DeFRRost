@@ -19,6 +19,7 @@
 #include "zebra/interface.h"
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_evpn_base.h"
+#include "zebra/zebra_evpn_adapter_dev.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -85,7 +86,7 @@ static inline struct interface *zevpn_map_to_svi(struct zebra_evpn *zevpn, bool 
 	struct zebra_if *zif = NULL;
 	struct zebra_vxlan_vni *vni;
 
-	ifp = zevpn->vxlan_if;
+	ifp = zevpn->binding->vxlan_if;
 	if (!ifp)
 		return NULL;
 	zif = ifp->info;

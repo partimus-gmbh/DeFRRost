@@ -73,6 +73,8 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_evpn_mac.c \
 	zebra/zebra_evpn_neigh.c \
 	zebra/zebra_dvni_src.c \
+	zebra/zebra_evpn_req.c \
+	zebra/zebra_evpn_binding.c \
 	zebra/zebra_rib_update.c \
 	zebra/zebra_fec_label.c \
 	zebra/zebra_mpls.c \
@@ -109,6 +111,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_evpn_mh.c \
 	zebra/zebra_neigh.c \
 	zebra/zserv.c \
+	zebra/zebra_evpn_adapter.c \
 	# end
 
 clippy_scan += \
@@ -153,6 +156,8 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_evpn.h \
 	zebra/zebra_evpn_full.h \
 	zebra/zebra_dvni_src.h \
+	zebra/zebra_evpn_req.h \
+	zebra/zebra_evpn_binding.h \
 	zebra/zebra_rib_update.h \
 	zebra/zebra_fec_label.h \
 	zebra/zebra_fpm_conf.h \
@@ -202,6 +207,8 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_l2_bridge_if.h \
 	zebra/zebra_vxlan_if.h \
 	zebra/zserv.h \
+	zebra/zebra_evpn_adapter.h \
+	zebra/zebra_evpn_adapter_dev.h \
 	# end
 
 noinst_HEADERS += \
