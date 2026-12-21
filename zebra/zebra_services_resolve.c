@@ -99,12 +99,19 @@ static bool svc_enabled(const struct lyd_node *node, const char *path, bool unse
 	return value ? !strcmp(value, "enable") : unset;
 }
 
-enum zsvc_rt2_send zsvc_resolve_rt2_send(const struct lyd_node *tenant, const char *domain)
+/*
+ * The value of rt2-irb-model's leaf for tenant in the domain named domain,
+ * NULL where no level has one: every leaf of the container comes
+ * from the same levels, the most specific first.
+ */
+static const char *svc_rt2_value(const struct lyd_node *tenant, const char *domain,
+				 const char *leaf)
 {
-	const char *const path = "evpn/rt2-irb-model/send";
 	const struct lyd_node *l3vpn = svc_tenant_block(tenant);
 	const char *value;
+	char path[64];
 
+	snprintfrr(path, sizeof(path), "evpn/rt2-irb-model/%s", leaf);
 	value = svc_value(svc_ipvrf(l3vpn, domain), path);
 	if (!value)
 		value = svc_value(l3vpn, path);
@@ -112,6 +119,13 @@ enum zsvc_rt2_send zsvc_resolve_rt2_send(const struct lyd_node *tenant, const ch
 		value = svc_value(zsvc_domain_named(tenant, domain), path);
 	if (!value)
 		value = svc_value(svc_top(tenant), path);
+	return value;
+}
+
+enum zsvc_rt2_send zsvc_resolve_rt2_send(const struct lyd_node *tenant, const char *domain)
+{
+	const char *value = svc_rt2_value(tenant, domain, "send");
+
 	if (value && !strcmp(value, "asymmetric-only"))
 		return ZSVC_RT2_ASYMMETRIC_ONLY;
 	return ZSVC_RT2_PREFER_SYMMETRIC;
