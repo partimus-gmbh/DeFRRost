@@ -75,6 +75,7 @@ for case in [
     "a source and its copies, a take-over refused, the record unchanged",
     "the copy record, a source and its copies",
     "the extended communities of an export, the map deletes the route target",
+    "the extended communities of an export, the map sets none",
     "the copy record, the extended communities of an export",
     "the oracle, 200 seeded sequences",
     "an import refused, an AS loop after a change of transport",
