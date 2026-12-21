@@ -47,6 +47,7 @@
 #include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_leak_hold.h"
 #include "bgpd/bgp_memory.h"
@@ -2848,6 +2849,17 @@ static struct peer *lookup(struct bgp *bgp, const char *address)
 
 static struct peer *red_peer;
 
+/* The passes of the export, counted where each pass plans its copies. */
+static uint64_t export_passes;
+
+unsigned int __wrap_bgp_vpn_export_plan(const struct bgp_vpn_export_outcome *outcome,
+					const struct bgp_vpn_export_have *have, unsigned int n,
+					struct bgp_vpn_export_op *ops)
+{
+	export_passes++;
+	return __real_bgp_vpn_export_plan(outcome, have, n, ops);
+}
+
 static void red_with_neighbor(void)
 {
 	leak[I_RED] = RED_LEAKS;
@@ -2986,6 +2998,51 @@ static void upa_aggregate_case(void)
 	red_end();
 }
 
+/*
+ * The long-lived stale mark of a neighbor's paths changes their attribute:
+ * the copy of a marked path carries LLGR_STALE after the mark, one pass
+ * for it, and a path with NO_LLGR, which the mark skips, keeps its copy as
+ * it was.
+ */
+static bool has_community(const struct attr *attr, uint32_t value)
+{
+	return bgp_attr_get_community(attr) &&
+	       community_include(bgp_attr_get_community(attr), value);
+}
+
+static void llgr_stale_case(void)
+{
+	struct community *no_llgr = community_new();
+	struct bgp_path_info *plain, *kept, *copy;
+	struct attr *kept_attr;
+
+	community_add_val(no_llgr, COMMUNITY_NO_LLGR);
+	red_with_neighbor();
+	plain = red_receive("10.19.1.0/24", NULL, NULL);
+	kept = red_receive("10.19.2.0/24", no_llgr, NULL);
+	run_queues();
+	assert(plain && kept);
+	probe_call("the long-lived stale mark of the paths of RED's neighbor");
+	probe_due("before it", "the copy of the path without a community", !!the_copy(plain), true);
+	probe_due("before it", "the copy of the path with NO_LLGR", !!the_copy(kept), true);
+	kept_attr = the_copy(kept) ? the_copy(kept)->attr : NULL;
+	export_passes = 0;
+	bgp_set_llgr_stale(red_peer, AFI_IP, SAFI_UNICAST);
+	copy = the_copy(plain);
+	probe_due("after it", "the path marked", has_community(plain->attr, COMMUNITY_LLGR_STALE),
+		  true);
+	probe_due("after it", "its copy with LLGR_STALE",
+		  copy && has_community(copy->attr, COMMUNITY_LLGR_STALE), true);
+	probe_due("after it", "the passes of the export", export_passes, 1);
+	probe_due("after it", "the copy of the path with NO_LLGR as it was",
+		  the_copy(kept) && the_copy(kept)->attr == kept_attr, true);
+	probe_end_case("the long-lived stale mark", "a path and one with NO_LLGR");
+
+	red_withdraw("10.19.1.0/24");
+	red_withdraw("10.19.2.0/24");
+	red_end();
+}
+
 int main(void)
 {
 	model_process_startup();
@@ -3069,6 +3126,8 @@ int main(void)
 	upa_received_case();
 	upa_aggregate_case();
 	copy_audit("a UPA path");
+	llgr_stale_case();
+	copy_audit("the long-lived stale mark");
 
 	model_process_shutdown();
 	return probe_failed();

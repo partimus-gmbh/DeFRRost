@@ -105,5 +105,7 @@ for case in [
     "a UPA path, received, held and released",
     "a UPA path, of an aggregate, the walk of the family",
     "the copy record, a UPA path",
+    "the long-lived stale mark, a path and one with NO_LLGR",
+    "the copy record, the long-lived stale mark",
 ]:
     TestBgpVpnLeak.okfail(case)

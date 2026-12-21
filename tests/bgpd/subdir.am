@@ -1129,6 +1129,7 @@ tests_bgpd_test_bgp_vpn_leak_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_lp_get \
 	-Wl,--wrap=ecommunity_free \
 	-Wl,--wrap=bgp_attr_flush \
+	-Wl,--wrap=bgp_vpn_export_plan \
 	# end
 tests_bgpd_test_bgp_vpn_leak_SOURCES = \
 	tests/bgpd/test_bgp_cli_probe.c \
