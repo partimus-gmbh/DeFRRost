@@ -53,6 +53,21 @@ CASES = [
     "requests: a class without a result function is refused",
     "mark: greater for an instance kept while EVPN went off and on in the default VRF, also between two pulls",
     "mark: greater when EVPN goes off to no EVPN VRF and on again in the default VRF",
+    "record: a port made before its bridge is unseen, the bridge's make binds it with the same number",
+    "record: an unseen port whose master index has an unknown delete stays lost through a make there",
+    "record: an up rename keeps the incarnation and takes the name, zebra's old struct keeps the index",
+    "record: a delete under a name zebra does not know ends the record of its index",
+    "record: a delete and remake at one index gives a greater incarnation and a new number",
+    "record: a move between bridges is an attachment change, a new number, the same incarnation",
+    "record: a move into a VRF takes the VRF branch, the record bound to the VRF device's",
+    "record: AF_BRIDGE, AF_INET6 and queued update contexts change no record, each counted by family",
+    "record: a result context of zebra's own write does not reach the intake",
+    "record: a dump NEW then an identical live NEW keeps madeAtStartup and is unchanged",
+    "record: start dump contexts then an older live delete and remake give two incarnations",
+    "record: the intake alone changes no queue, request, binding or interface",
+    "cost: one master with 4000 waiting ports visits 4000 at its make, within 5 s",
+    "cost: 4000 ports on 4000 distinct masters visit 4000 in all, within 5 s",
+    "record: after terminate no record is left and a context is refused, twice changes nothing",
 ]
 
 for case in CASES:

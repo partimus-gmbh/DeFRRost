@@ -37,6 +37,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_evpn_adv.h"
+#include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_trace.h"
 #include "zebra/zebra_l2.h"
@@ -2003,9 +2004,19 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 	enum zebra_iftype zif_type = dplane_ctx_get_ifp_zif_type(ctx);
 	struct interface *ifp;
 	struct zebra_ns *zns = zebra_ns_get();
+	struct zevpn_dev_intake dev;
 
 	if (IS_ZEBRA_DEBUG_DPLANE)
 		zlog_debug("%s for %s(%u)", dplane_op2str(op), name, ifindex);
+
+	/* the record of the device by its index, before anything looks up a name */
+	dev = zevpn_dev_intake(ctx);
+	if (IS_ZEBRA_DEBUG_DPLANE)
+		zlog_debug("device record %s(%u): %s, changes 0x%x, incarnation %" PRId64
+			   " to %" PRId64,
+			   name, ifindex, zevpn_dev_class_name(dev.dev_class), dev.changes,
+			   dev.had_record ? dev.before.incarnation : 0,
+			   dev.has_record ? dev.after.incarnation : 0);
 
 	ifp = if_lookup_by_name_per_ns(zns, name);
 	if (op == DPLANE_OP_INTF_DELETE) {
