@@ -87,6 +87,17 @@ ip link add br10 up type bridge
 ip link add vxlan10 up master br10 type vxlan id 10 dstport 4789 local 10.0.0.3 nolearning
         """
     )
+    # r2 has the L2VNIs too, without an address: it knows r1's hosts from
+    # their RT-2 routes and routes to them through the L3VNI.
+    for vni in L2VNIS:
+        tgen.net["r2"].cmd(
+            """
+ip link add br{vni} up type bridge
+ip link add vxlan{vni} up master br{vni} type vxlan id {vni} dstport 4789 local 10.0.0.3 nolearning
+            """.format(
+                vni=vni
+            )
+        )
 
     for name, router in tgen.routers().items():
         router.load_frr_config(extra_daemons=[("bgpd", "--model")])
@@ -127,7 +138,7 @@ def test_bgp_evpn_route_map_set_gateway_ip():
                     ],
                 },
             },
-            "numPrefix": 9,
+            "numPrefix": 11,
         }
         return topotest.json_cmp(output, expected)
 
@@ -219,6 +230,27 @@ def _match_vni(vni):
 
 def _match_prefix_list(name):
     return ("frr-route-map:ipv4-prefix-list", "list-name", name)
+
+
+def _set_gateway(name, gateway):
+    "The edit that adds route-map name, which sets gateway as gateway IP."
+    return _route_map(
+        name,
+        [
+            {
+                "sequence": 10,
+                "action": "permit",
+                "set-action": [
+                    {
+                        "action": "frr-bgp-route-map:set-evpn-gateway-ip-ipv4",
+                        "rmap-set-action": {
+                            "frr-bgp-route-map:evpn-gateway-ip-ipv4": gateway
+                        },
+                    }
+                ],
+            }
+        ],
+    )
 
 
 def _r2_rt5_nexthops():
@@ -553,6 +585,144 @@ def test_bgp_evpn_route_map_set_rmac_nexthop_install():
     logger.info("Put set-gw-ip back on r1, its RT-5 routes do not resolve on r2")
     _r1_export_route_map("set-gw-ip")
     _expect_installed("install with set-gw-ip", state({}, rt5_installed=False))
+
+
+# The gateways of the moves below: two of r1's hosts, which r2 knows from
+# their RT-2 routes, and an address no RT-2 route has.
+GATEWAY_A = host_ip(20)
+GATEWAY_B = host_ip(30)
+GATEWAY_UNKNOWN = "192.168.40.5"
+GATEWAYS = {
+    GATEWAY_A: "gw-a",
+    GATEWAY_B: "gw-b",
+    GATEWAY_UNKNOWN: "gw-unknown",
+}
+VTEP = "10.0.0.2"
+
+
+def _r2_rt5_path():
+    """r2's one path to 10.10.10.10/32 in the VRF, the gateways that bgpd and
+    zebra track for it, and the next hops zebra installed. bgpd keys a gateway
+    IP apart from an ordinary next hop of the same address."""
+    r2 = get_topogen().gears["r2"]
+    prefix = "10.10.10.10/32"
+    paths = r2.vtysh_cmd(
+        "show bgp ipv4 unicast {} json".format(prefix), isjson=True
+    ).get("paths", [])
+    tracked = r2.vtysh_cmd("show bgp nexthop json", isjson=True).get("ipv4", {})
+    registered = r2.vtysh_cmd("show ip nht json", isjson=True)
+    registered = registered.get("default", {}).get("ipv4", {})
+    routes = r2.vtysh_cmd("show ip route {} json".format(prefix), isjson=True)
+    return {
+        "paths": [
+            {
+                "nexthop": [nh.get("ip") for nh in path.get("nexthops", [])],
+                "valid": path.get("valid", False),
+                "announced as self": path.get("announceNexthopSelf", False),
+            }
+            for path in paths
+        ],
+        "bgpd tracks": sorted(
+            gw for gw in GATEWAYS if gw + " evpn-gateway-ip" in tracked
+        ),
+        "zebra tracks": sorted(gw for gw in GATEWAYS if gw in registered),
+        "installed": sorted(
+            nh.get("ip")
+            for route in routes.get(prefix, [])
+            if route.get("installed")
+            for nh in route.get("nexthops", [])
+            if not nh.get("resolver")
+        ),
+    }
+
+
+def _r2_rt5_path_through(gateway, resolved):
+    "What _r2_rt5_path() is for a route with gateway, None for no gateway IP."
+    valid = gateway is None or resolved
+    return {
+        "paths": [
+            {
+                "nexthop": [gateway or VTEP],
+                "valid": valid,
+                "announced as self": gateway is None,
+            }
+        ],
+        "bgpd tracks": [gateway] if gateway else [],
+        "zebra tracks": [gateway] if gateway else [],
+        "installed": [gateway or VTEP] if valid else [],
+    }
+
+
+@pytest.mark.parametrize("resolve", ["enable", "disable", None])
+def test_bgp_evpn_gateway_ip_moves(resolve):
+    """
+    r1 changes the gateway IP of its RT-5 route: none, one host, another
+    host, an address that is no known host, in every order of two. r2's
+    path follows each change in place. Without a gateway IP it is valid,
+    goes to the VTEP and is announced with r2 as next hop. With one it goes
+    to the gateway, which stays the next hop when announced, and is valid
+    only where resolve-gateway-ip is enabled and the gateway is a known
+    host. Only the gateway in use is tracked.
+    """
+    tgen: Topogen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1: TopoRouter = tgen.gears["r1"]
+    r2: TopoRouter = tgen.gears["r2"]
+    leaf = "/frr-services:services/domain[name='dc']/evpn/resolve-gateway-ip"
+
+    edits_ok(r1, [_set_gateway(name, gateway) for gateway, name in GATEWAYS.items()])
+    if resolve:
+        edits_ok(
+            r2,
+            [
+                (
+                    "merge",
+                    "/frr-services:services",
+                    {
+                        "frr-services:services": {
+                            "domain": [
+                                {"name": "dc", "evpn": {"resolve-gateway-ip": resolve}}
+                            ]
+                        }
+                    },
+                )
+            ],
+        )
+
+    # each ordered pair of two of the four once
+    for gateway in [
+        None,
+        GATEWAY_A,
+        GATEWAY_B,
+        None,
+        GATEWAY_B,
+        GATEWAY_A,
+        None,
+        GATEWAY_UNKNOWN,
+        GATEWAY_A,
+        GATEWAY_UNKNOWN,
+        GATEWAY_B,
+        GATEWAY_UNKNOWN,
+        None,
+    ]:
+        logger.info("resolve-gateway-ip %s, gateway IP %s", resolve, gateway)
+        _r1_export_route_map(GATEWAYS.get(gateway))
+        expected = _r2_rt5_path_through(
+            gateway, resolve == "enable" and gateway != GATEWAY_UNKNOWN
+        )
+        _, result = topotest.run_and_expect(_r2_rt5_path, expected, count=30, wait=1)
+        assert (
+            result == expected
+        ), "resolve-gateway-ip {}, gateway IP {}: expected {}, got {}".format(
+            resolve, gateway, expected, result
+        )
+
+    _r1_export_route_map("set-gw-ip")
+    edits_ok(r1, [_no_route_map(name) for name in GATEWAYS.values()])
+    if resolve:
+        edits_ok(r2, [("delete", leaf, None)])
 
 
 if __name__ == "__main__":
