@@ -32,9 +32,8 @@ struct zebra_vxlan_if_update_ctx;
 
 /*
  * EVPN on follows the mode the connected bgpd stated (ZEBRA_EVPN_MODE):
- * classic, or unset, the classic flag (advertise-all-vni of the EVPN VRF,
- * ZEBRA_ADVERTISE_ALL_VNI); model, a domain that frr-services declares.
- * Every reader goes through zebra_evpn_on(), or zebra_evpn_on_vrf() where
+ * off while unset; model, a domain that frr-services declares whose
+ * underlay VRF is active. Every reader goes through zebra_evpn_on(), or zebra_evpn_on_vrf() where
  * a message names its VRF: on, and that VRF is the EVPN VRF.
  */
 extern bool zebra_evpn_on(void);
@@ -48,7 +47,7 @@ extern bool zebra_evpn_on_vrf(const struct zebra_vrf *zvrf);
  * only: live does not say that vrf is the VRF the selection was set to, a
  * VRF made after that one ended can hold the same address. Unless
  * unlisted, on is zebra_evpn_on() and reason, while off, the first of: no
- * domain, mode unset, mode classic, underlay VRF not active, unknown.
+ * domain, mode unset, underlay VRF not active, unknown.
  * With unlisted the reason says so and on is not known. model is whether
  * the mode is model mode, as the admission of the VNIs tests it, mode the
  * mode's name.
@@ -80,11 +79,10 @@ static inline bool is_evpn_enabled(void)
 
 /*
  * A VNI is admitted (zebra makes its zevpn and announces it) while EVPN is
- * on: in classic mode every VNI, in model mode the VNI of a bridge domain
- * of frr-services while the domain's transport/vxlan/admin-state is enable.
- * While EVPN is off zebra keeps the local zevpns classic has then (made by
- * an L3VNI to L2VNI transition, kept over a client's disconnect); EVPN
- * going on in model mode retires those not admitted.
+ * on: the VNI of a bridge domain of frr-services while the domain's
+ * transport/vxlan/admin-state is enable. While EVPN is off zebra keeps the
+ * local zevpns an L3VNI to L2VNI transition makes; EVPN going on retires
+ * those not admitted.
  */
 extern bool zebra_evpn_vni_admitted(vni_t vni);
 
@@ -170,14 +168,14 @@ extern void zebra_evpn_vrf_state_changed(struct zebra_vrf *zvrf);
 
 /*
  * The model-mode settings of a new zevpn (flooding, subnet advertisement);
- * nothing in classic mode, where bgpd's messages set them.
+ * nothing while the mode is unset.
  */
 struct zebra_evpn;
 extern void zebra_evpn_model_vni_settings(struct zebra_evpn *zevpn);
 /*
  * Whether the VRF zevpn is bound into (its SVI's) is the VRF of the l3vpn
- * that declares it, always in classic mode: only there are its subnets
- * announced and is it a member of the VRF's L3VNI.
+ * that declares it, always while the mode is unset: only there are its
+ * subnets announced and is it a member of the VRF's L3VNI.
  */
 extern bool zebra_evpn_in_owner_vrf(const struct zebra_evpn *zevpn);
 
@@ -225,9 +223,6 @@ extern void zebra_vxlan_remote_vtep_del_zapi(ZAPI_HANDLER_ARGS);
 void zebra_vxlan_remote_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep_ip,
 				 int flood_control);
 extern void zebra_vxlan_remote_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep_ip);
-extern void zebra_vxlan_flood_control(ZAPI_HANDLER_ARGS);
-extern void zebra_vxlan_advertise_subnet(ZAPI_HANDLER_ARGS);
-extern void zebra_vxlan_advertise_all_vni(ZAPI_HANDLER_ARGS);
 /* ZEBRA_EVPN_REPLAY: a client asks for the EVPN state of a scope. */
 extern void zebra_vxlan_evpn_replay(ZAPI_HANDLER_ARGS);
 /* ZEBRA_EVPN_MODE: the EVPN mode of the connected bgpd. */
@@ -235,10 +230,15 @@ extern void zebra_vxlan_evpn_mode(ZAPI_HANDLER_ARGS);
 extern void zebra_vxlan_evpn_replay_read_done(const struct zebra_dplane_ctx *ctx);
 /* A test hook: every kernel read of a full EVPN replay is taken as failed while fail is set. */
 extern void zebra_vxlan_evpn_replay_reads_fail(bool fail);
+/*
+ * A test hook: the model mode and a declaration of the domain (or none)
+ * with the underlay VRF underlay, stored as a commit stores them, the
+ * reconcile not run.
+ */
+extern void zebra_vxlan_evpn_declared_set(bool domain, const char *underlay);
 extern void zebra_vxlan_evpn_replay_sync(ZAPI_HANDLER_ARGS);
 /* Send the echo BGP waits for once nothing is pending any more. */
 extern void zebra_vxlan_evpn_replay_sync_flush(void);
-extern void zebra_vxlan_dup_addr_detection(ZAPI_HANDLER_ARGS);
 extern void zebra_vxlan_sg_replay(ZAPI_HANDLER_ARGS);
 
 extern ifindex_t get_l3vni_svi_ifindex(vrf_id_t vrf_id);

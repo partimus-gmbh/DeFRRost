@@ -104,12 +104,10 @@ static struct zebra_l3vni *zl3vni_add(vni_t vni, vrf_id_t vrf_id);
 static int zl3vni_del(struct zebra_l3vni *zl3vni);
 
 static void zevpn_build_hash_table(bool replay);
-static bool zebra_evpn_classic(void);
 /*
- * The EVPN mode the connected bgpd stated (ZEBRA_EVPN_MODE), kept across a
- * disconnect until a bgpd states another.
- * Written only by zebra_evpn_mode_set() and, for a classic bgpd that
- * never stated one, by zebra_vxlan_advertise_all_vni().
+ * The EVPN mode the connected bgpd stated (ZEBRA_EVPN_MODE): unset from
+ * zebra's start to the first accepted model mode, then model, kept across
+ * a disconnect. Written only by zebra_evpn_mode_set().
  */
 static enum zapi_evpn_mode zevpn_mode = ZAPI_EVPN_MODE_UNSET;
 /*
@@ -127,7 +125,7 @@ static char zevpn_declared_underlay[VRF_NAMSIZ] = VRF_DEFAULT_NAME;
  * and subnet advertisement; the VNIs whose owner the last commit changed
  * (retired and admitted again, so the client sees the delete, then the
  * add of the new owner); the l3vpns' L3VNIs; the domain's DAD; the first
- * path a classic bgpd ignores, which zebra logs.
+ * path not applied while the mode is unset, which zebra logs.
  */
 static struct zebra_evpn_bd_decl *zevpn_declared_bds;
 static vni_t *zevpn_reowned;
@@ -158,11 +156,6 @@ static struct zsvc_l3vni *zevpn_legacy_noted;
  * zebra/zebra_evpn_full.h.
  */
 static struct zevpn_full_book zevpn_full;
-/*
- * The client whose ADVERTISE_ALL_VNI set the classic flag: a flag kept over
- * graceful restart must not make a reconnecting bgpd miss its replay.
- */
-static struct zserv *zevpn_flag_client;
 static void zevpn_full_done(struct zebra_vrf *zvrf);
 static void zevpn_model_settings_apply(void);
 static void zevpn_l3_remove(struct zsvc_l3vni **l3s, const char *vrf);
@@ -2965,9 +2958,8 @@ static int zebra_vxlan_handle_vni_transition(struct zebra_vrf *zvrf, vni_t vni, 
 		 * While EVPN is on, an L2VNI only if admitted. A bridge
 		 * domain that declares it later admits it in the services
 		 * reconcile (zebra_evpn_services_declare()). While EVPN is
-		 * off zebra makes the local object as classic mode does;
-		 * EVPN going on in model mode retires it unless admitted
-		 * (zebra_evpn_model_change()), classic admits every VNI.
+		 * off zebra makes the local object; EVPN going on retires it
+		 * unless admitted (zebra_evpn_model_change()).
 		 */
 		/*
 		 * The L3VNI's VLAN reference goes first, on both paths: the
@@ -4541,7 +4533,6 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 		json_object_int_add(json, "numL3Vnis", num_l3vnis);
 		/* what has EVPN on, see zebra_evpn_on() */
 		json_object_string_add(json, "evpnMode", zevpn_mode2str(zevpn_mode));
-		json_object_boolean_add(json, "advertiseAllVni", zebra_evpn_classic());
 		/* the VRF that holds the EVPN objects */
 		json_object_string_add(json, "evpnVrf", zvrf_name(zebra_vrf_get_evpn()));
 		json_object_boolean_add(json, "declaredDomain", zevpn_declared_domain);
@@ -4709,9 +4700,8 @@ static void zebra_vxlan_dad_policy_changed(struct zebra_vrf *zvrf, bool old_free
 }
 
 /*
- * The DAD settings of zvrf as one set: from bgpd's message in
- * classic mode, from the domain's duplicate-address-detection in model
- * mode. Turned off, the duplicates found are cleared; a new freeze policy
+ * The DAD settings of zvrf as one set, from the domain's
+ * duplicate-address-detection. Turned off, the duplicates found are cleared; a new freeze policy
  * applies to the duplicates there are.
  */
 void zebra_vxlan_dad_apply(struct zebra_vrf *zvrf, bool detect, uint32_t time, uint32_t max_moves,
@@ -4746,36 +4736,6 @@ void zebra_vxlan_dad_apply(struct zebra_vrf *zvrf, bool detect, uint32_t time, u
 			   dup_addr_detect ? "enable" : "disable", zvrf->dad_max_moves,
 			   zvrf->dad_time, zvrf->dad_freeze ? "enable" : "disable",
 			   zvrf->dad_freeze_time);
-}
-
-void zebra_vxlan_dup_addr_detection(ZAPI_HANDLER_ARGS)
-{
-	struct stream *s;
-	int time = 0;
-	uint32_t max_moves = 0;
-	uint32_t freeze_time = 0;
-	bool dup_addr_detect = false;
-	bool freeze = false;
-
-	/* a model bgpd's DAD comes from frr-services */
-	if (zevpn_mode == ZAPI_EVPN_MODE_MODEL) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("DUPLICATE_ADDR_DETECTION from %s ignored, EVPN mode model",
-				   zebra_route_string(client->proto));
-		return;
-	}
-
-	s = msg;
-	STREAM_GETL(s, dup_addr_detect);
-	STREAM_GETL(s, time);
-	STREAM_GETL(s, max_moves);
-	STREAM_GETL(s, freeze);
-	STREAM_GETL(s, freeze_time);
-
-	zebra_vxlan_dad_apply(zvrf, dup_addr_detect, time, max_moves, freeze, freeze_time);
-
-stream_failure:
-	return;
 }
 
 /*
@@ -6090,134 +6050,6 @@ int zebra_vxlan_vrf_delete(struct zebra_vrf *zvrf)
 }
 
 /*
- * Handle message from client to specify the flooding mechanism for
- * BUM packets. The default is to do head-end (ingress) replication
- * and the other supported option is to disable it. This applies to
- * all BUM traffic and disabling it applies to both the transmit and
- * receive direction.
- */
-void zebra_vxlan_flood_control(ZAPI_HANDLER_ARGS)
-{
-	struct stream *s;
-	vni_t vni = 0;
-	enum vxlan_flood_control flood_ctrl;
-	void *args[2];
-
-	/* a model bgpd's flooding comes from frr-services */
-	if (zevpn_mode == ZAPI_EVPN_MODE_MODEL) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("VXLAN_FLOOD_CONTROL from %s ignored, EVPN mode model",
-				   zebra_route_string(client->proto));
-		return;
-	}
-
-	if (!zebra_evpn_on_vrf(zvrf)) {
-		flog_err(EC_ZEBRA_VXLAN_FLOOD_CONTROL_NON_EVPN,
-			 "EVPN flood control for non-EVPN VRF %u", zvrf_id(zvrf));
-		return;
-	}
-
-	s = msg;
-	STREAM_GETC(s, flood_ctrl);
-	STREAM_GETL(s, vni);
-
-	if (vni == VNI_MAX) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("EVPN flood control %u, currently %u", flood_ctrl,
-				   zvrf->vxlan_flood_ctrl);
-
-		zvrf->vxlan_flood_ctrl = flood_ctrl;
-	} else {
-		/* A per-VNI mode only applies to its VNI: the global mode stays
-		 * for the other VNIs.  bgpd sends it again when the VNI comes up.
-		 */
-		struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
-
-		if (!zevpn) {
-			if (IS_ZEBRA_DEBUG_VXLAN)
-				zlog_debug("EVPN flood control for unknown VNI %u", vni);
-			return;
-		}
-
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("EVPN flood control %u for VNI %u, currently %u", flood_ctrl,
-				   vni, zevpn->flood_ctrl);
-
-		zevpn->flood_ctrl = flood_ctrl;
-	}
-
-	args[0] = &vni;
-	args[1] = zvrf;
-
-	/* Install or uninstall flood entries corresponding to
-	 * remote VTEPs.
-	 */
-	hash_iterate(zvrf->evpn_table,
-		     (void (*)(struct hash_bucket *, void *))zebra_evpn_handle_flooding_remote_vteps,
-		     args);
-
-stream_failure:
-	return;
-}
-
-/*
- * Handle message from client to enable/disable advertisement of the SVI
- * subnet
- */
-void zebra_vxlan_advertise_subnet(ZAPI_HANDLER_ARGS)
-{
-	struct stream *s;
-	int advertise;
-	vni_t vni = 0;
-	struct zebra_evpn *zevpn = NULL;
-
-	/* a model bgpd's subnet advertisement comes from frr-services */
-	if (zevpn_mode == ZAPI_EVPN_MODE_MODEL) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("ADVERTISE_SUBNET from %s ignored, EVPN mode model",
-				   zebra_route_string(client->proto));
-		return;
-	}
-
-	if (!zebra_evpn_on_vrf(zvrf)) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("EVPN GW-MACIP Adv for non-EVPN VRF %u", zvrf_id(zvrf));
-		return;
-	}
-
-	s = msg;
-	STREAM_GETC(s, advertise);
-	STREAM_GETL(s, vni);
-
-	zevpn = zebra_evpn_lookup(vni);
-	if (!zevpn)
-		return;
-
-	if (zevpn->advertise_subnet == advertise)
-		return;
-
-	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("EVPN subnet Adv %s on VNI %d, currently %s",
-			   advertise ? "enabled" : "disabled", vni,
-			   zevpn->advertise_subnet ? "enabled" : "disabled");
-
-
-	zevpn->advertise_subnet = advertise;
-	zebra_evpn_subnets_sync(zevpn);
-
-stream_failure:
-	return;
-}
-
-/*
- * Handle message from client to learn (or stop learning) about VNIs and MACs.
- * When enabled, the VNI hash table will be built and MAC FDB table read;
- * when disabled, the entries should be deleted and remote VTEPs and MACs
- * uninstalled from the kernel.
- * This also informs the setting for BUM handling at the time this change
- * occurs; it is relevant only when specifying "learn".
- */
-/*
  * EVPN_REPLAY_DONE, body: uint8 complete, uint8 scope, uint32 vni (0 for scope all), uint8
  * ready (0: EVPN is off for the client, the request is kept and read when
  * it goes on), uint32 the request's id (0: a replay nobody asked for). The
@@ -6298,6 +6130,13 @@ static bool zevpn_reads_fail;
 void zebra_vxlan_evpn_replay_reads_fail(bool fail)
 {
 	zevpn_reads_fail = fail;
+}
+
+void zebra_vxlan_evpn_declared_set(bool domain, const char *underlay)
+{
+	zevpn_mode = ZAPI_EVPN_MODE_MODEL;
+	zevpn_declared_domain = domain;
+	strlcpy(zevpn_declared_underlay, underlay, sizeof(zevpn_declared_underlay));
 }
 
 void zebra_vxlan_evpn_replay_read_done(const struct zebra_dplane_ctx *ctx)
@@ -6381,14 +6220,6 @@ stream_failure:
 	return;
 }
 
-/* The classic flag: advertise-all-vni of the EVPN VRF, read unless in model mode. */
-static bool zebra_evpn_classic(void)
-{
-	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
-
-	return zevpn_mode != ZAPI_EVPN_MODE_MODEL && zvrf && zvrf->advertise_all_vni;
-}
-
 /*
  * The EVPN VRF model mode wants: the VRF of the declared underlay while it
  * is active, NULL while it is not (deleted, or not created yet).
@@ -6403,9 +6234,7 @@ static struct zebra_vrf *zevpn_underlay_zvrf(void)
 bool zebra_evpn_on(void)
 {
 	/* model mode: a declared domain whose underlay VRF is active */
-	if (zevpn_mode == ZAPI_EVPN_MODE_MODEL)
-		return zevpn_declared_domain && zevpn_underlay_zvrf();
-	return zebra_evpn_classic();
+	return zevpn_mode == ZAPI_EVPN_MODE_MODEL && zevpn_declared_domain && zevpn_underlay_zvrf();
 }
 
 bool zebra_evpn_on_vrf(const struct zebra_vrf *zvrf)
@@ -6437,8 +6266,6 @@ void zebra_evpn_off_reason(struct zebra_evpn_why *why)
 		why->reason = "no domain";
 	else if (zevpn_mode == ZAPI_EVPN_MODE_UNSET)
 		why->reason = "mode unset";
-	else if (zevpn_mode == ZAPI_EVPN_MODE_CLASSIC)
-		why->reason = "mode classic";
 	else if (!zevpn_underlay_zvrf())
 		why->reason = "underlay VRF not active";
 	else
@@ -6491,16 +6318,12 @@ bool zebra_evpn_vni_admitted(vni_t vni)
 {
 	if (!zebra_evpn_on())
 		return false;
-	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL)
-		return true;
 	return zevpn_declared_enabled && zevpn_vni_declared(vni);
 }
 
 static const char *zevpn_mode2str(enum zapi_evpn_mode mode)
 {
 	switch (mode) {
-	case ZAPI_EVPN_MODE_CLASSIC:
-		return "classic";
 	case ZAPI_EVPN_MODE_MODEL:
 		return "model";
 	case ZAPI_EVPN_MODE_UNSET:
@@ -6551,8 +6374,7 @@ static void zevpn_retire(struct zebra_evpn *zevpn, const char *why)
 }
 
 /*
- * Retire the zevpns of the VNIs not admitted (a no-op in classic mode,
- * which admits every VNI while EVPN is on), and with reowned those whose
+ * Retire the zevpns of the VNIs not admitted, and with reowned those whose
  * bridge domain the last commit changed (the client sees the delete, then
  * the add of the new owner).
  */
@@ -6583,8 +6405,7 @@ static void zevpn_subnets_resend_one(struct hash_bucket *bucket, void *arg)
 }
 
 /*
- * The full read, scope all: what setting the classic flag does, the
- * admitted VNIs (made where missing) and the L3VNIs, the ESs, the subnet
+ * The full read, scope all: the admitted VNIs (made where missing) and the L3VNIs, the ESs, the subnet
  * prefixes each VNI holds (the whole set: a difference would send
  * nothing), the local MACs and neighbors from a full read of the kernel's
  * tables, then zevpn_full_done(). One read at a time.
@@ -6627,8 +6448,7 @@ static void zevpn_full_done(struct zebra_vrf *zvrf)
 }
 
 /*
- * The replay nobody asked for that EVPN going on starts (as the classic
- * flag set does), for client: the session that gets zebra's EVPN messages,
+ * The replay nobody asked for that EVPN going on starts, for client: the session that gets zebra's EVPN messages,
  * answered with id 0. The requests kept while EVPN was off join it. A read
  * that runs has sent its adds before this, so one more follows it.
  */
@@ -6751,9 +6571,8 @@ static void zevpn_full_abort(void)
 
 /*
  * EVPN of a model bgpd went off (or its EVPN VRF moves): every VNI
- * withdrawn from the client, which did not ask for it, then cleaned up as
- * classic mode does when the flag is cleared, the ESs deleted at the
- * client, the L3VNIs cleaned up, no EVPN VRF.
+ * withdrawn from the client, which did not ask for it, then cleaned up,
+ * the ESs deleted at the client, the L3VNIs cleaned up, no EVPN VRF.
  */
 static void zevpn_went_off(struct zebra_vrf *zvrf)
 {
@@ -6777,14 +6596,13 @@ static void zevpn_went_off(struct zebra_vrf *zvrf)
 }
 
 /*
- * The transition of EVPN on, of the admitted VNIs and of the L3VNIs
- * outside the classic handler: a commit of frr-services (replay true)
+ * The transition of EVPN on, of the admitted VNIs and of the L3VNIs: a
+ * commit of frr-services (replay true)
  * or a change of the mode (replay false: the bgpd that stated the mode
  * asks for the full replay itself; a request kept while EVPN was off is
  * read now). was_on is zebra_evpn_on() before the change.
- * - Went off, or on in another VRF than the declared underlay's (a
- *   classic EVPN instance in a VRF, or the underlay that moved, or whose
- *   VRF went): zevpn_went_off() of the EVPN VRF, nothing while
+ * - Went off, or on in another VRF than the declared underlay's (the
+ *   underlay that moved, or whose VRF went): zevpn_went_off() of the EVPN VRF, nothing while
  *   there is none.
  * - The L3VNIs of the mode's owner realized, the others taken back, the
  *   model settings applied (flooding, subnet advertisement and DAD from
@@ -6807,10 +6625,8 @@ static void zebra_evpn_model_change(bool was_on, bool replay)
 
 	/*
 	 * In model mode the EVPN VRF is the declared underlay's: an EVPN VRF
-	 * elsewhere (classic's, in a VRF, or an underlay the declaration left)
-	 * ends with the objects it holds before the EVPN VRF changes,
-	 * whatever its flag says now: a GR-less disconnect clears the flag
-	 * and keeps the local EVPNs.
+	 * elsewhere (an underlay the declaration left) ends with the objects
+	 * it holds before the EVPN VRF changes.
 	 */
 	if (zvrf &&
 	    ((was_on && !on) || (zvrf != def && (was_on || zevpn_mode == ZAPI_EVPN_MODE_MODEL)))) {
@@ -6919,7 +6735,7 @@ void zebra_evpn_dad_applied_check(void)
 	zevpn_dad_not_applied_said = not_applied;
 }
 
-/* What a classic bgpd's mode ignores of the tree, said once per commit or mode change. */
+/* What the unset mode does not apply of the tree, said once per commit or mode change. */
 static void zevpn_mode_owned_log(void)
 {
 	if (zevpn_mode == ZAPI_EVPN_MODE_MODEL || !zevpn_mode_owned[0])
@@ -6929,33 +6745,12 @@ static void zevpn_mode_owned_log(void)
 }
 
 /*
- * What a classic bgpd set by message goes when a model bgpd takes over
- * (the source of a setting follows the mode of the connected bgpd): the
- * flag; the flooding modes, advertise-subnet and DAD take the tree's values
- * (zevpn_model_settings_apply()).
- */
-static void zevpn_model_defaults(struct zebra_vrf *zvrf)
-{
-	zvrf->advertise_all_vni = 0;
-	zevpn_flag_client = NULL;
-	zsvc_irb_devices_schedule();
-}
-
-/*
- * The connected bgpd stated mode:
- * - unset to classic: nothing, the flag turns EVPN on as in classic mode;
- * - unset or classic to model: the classic settings go, then the model
- *   state applies (went on if a domain is declared, stayed on if the flag
- *   kept EVPN on over a graceful restart: the zevpns not admitted retire
- *   with their kept remote state, the admitted ones keep theirs until the
- *   GR stale cleanup);
- * - model to classic: went off; the flag then turns EVPN on as in classic
- *   mode.
- * The L3VNIs change owner both ways.
+ * The connected bgpd stated the model mode: unset to model, once in
+ * zebra's life. The declaration stored while unset applies (went on if a
+ * domain is declared and its underlay VRF is active).
  */
 static void zebra_evpn_mode_set(enum zapi_evpn_mode mode)
 {
-	struct zebra_vrf *zvrf = zrouter.evpn_vrf;
 	bool was_on = zebra_evpn_on();
 
 	if (zevpn_mode == mode)
@@ -6963,8 +6758,6 @@ static void zebra_evpn_mode_set(enum zapi_evpn_mode mode)
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("EVPN mode %s, was %s, EVPN %s", zevpn_mode2str(mode),
 			   zevpn_mode2str(zevpn_mode), was_on ? "on" : "off");
-	if (mode == ZAPI_EVPN_MODE_MODEL && zvrf && zvrf->evpn_table)
-		zevpn_model_defaults(zvrf);
 	zevpn_mode = mode;
 	zebra_evpn_model_change(was_on, false);
 	zevpn_mode_owned_log();
@@ -7235,7 +7028,7 @@ void zebra_vxlan_evpn_mode(ZAPI_HANDLER_ARGS)
 			  client->synchronous ? " (synchronous)" : "");
 		return;
 	}
-	if (mode != ZAPI_EVPN_MODE_CLASSIC && mode != ZAPI_EVPN_MODE_MODEL) {
+	if (mode != ZAPI_EVPN_MODE_MODEL) {
 		zlog_warn("EVPN_MODE %u from %s is unknown, ignored", mode,
 			  zebra_route_string(client->proto));
 		return;
@@ -7296,89 +7089,6 @@ void zebra_vxlan_evpn_replay(ZAPI_HANDLER_ARGS)
 		return;
 	}
 	zevpn_replay_answer(&req);
-
-stream_failure:
-	return;
-}
-
-void zebra_vxlan_advertise_all_vni(ZAPI_HANDLER_ARGS)
-{
-	struct stream *s = NULL;
-	int advertise = 0;
-	enum vxlan_flood_control flood_ctrl;
-
-	/* A model bgpd's EVPN comes from frr-services. */
-	if (zevpn_mode == ZAPI_EVPN_MODE_MODEL) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("ADVERTISE_ALL_VNI from %s ignored, EVPN mode model",
-				   zebra_route_string(client->proto));
-		return;
-	}
-	/* A bgpd that did not state its mode is classic. */
-	/* the mode only from the client of zebra's EVPN messages */
-	if (zevpn_mode == ZAPI_EVPN_MODE_UNSET && zevpn_client_owns(client))
-		zevpn_mode = ZAPI_EVPN_MODE_CLASSIC;
-
-	/* Mismatch between EVPN VRF and current VRF (should be prevented by
-	 * bgpd's cli) */
-	if (zebra_evpn_on() && !zebra_evpn_on_vrf(zvrf))
-		return;
-
-	s = msg;
-	STREAM_GETC(s, advertise);
-	STREAM_GETC(s, flood_ctrl);
-
-	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("EVPN VRF %s(%u) VNI Adv %s, currently %s, flood control %u",
-			   zvrf_name(zvrf), zvrf_id(zvrf), advertise ? "enabled" : "disabled",
-			   zebra_evpn_on() ? "enabled" : "disabled", flood_ctrl);
-
-	if (zvrf->advertise_all_vni == advertise) {
-		/*
-		 * The flag outlived the session that set it (graceful
-		 * restart keeps it at the close, zebra_evpn_cfg_clean_up()):
-		 * the new session gets the full replay the set would give.
-		 */
-		if (advertise && zevpn_flag_client != client) {
-			if (IS_ZEBRA_DEBUG_VXLAN)
-				zlog_debug("EVPN flag kept from an earlier session, replay to %s",
-					   zebra_route_string(client->proto));
-			zevpn_flag_client = client;
-			zebra_evpn_replay_all(zvrf, client);
-		}
-		return;
-	}
-
-	zvrf->advertise_all_vni = advertise;
-	/* whether the vrrp sets can serve follows EVPN */
-	zsvc_irb_devices_schedule();
-	if (zvrf->advertise_all_vni) {
-		zevpn_evpn_vrf_set(zvrf);
-		zevpn_flag_client = client;
-
-		/* Note BUM handling */
-		zvrf->vxlan_flood_ctrl = flood_ctrl;
-
-		/* the VNIs, ESs, local MACs and neighbors, then DONE */
-		zebra_evpn_replay_all(zvrf, client);
-	} else {
-		zevpn_flag_client = NULL;
-		zevpn_full_abort();
-
-		/* Cleanup VTEPs for all EVPNs - uninstall from
-		 * kernel and free entries.
-		 */
-		hash_iterate(zvrf->evpn_table, zebra_evpn_vxlan_cleanup_all, zvrf);
-
-		/* Delete all ESs in BGP */
-		zebra_evpn_es_send_all_to_client(false /* add */);
-
-		/* cleanup all l3vnis */
-		hash_iterate(zrouter.l3vni_table, zl3vni_cleanup_all, NULL);
-
-		/* Mark as "no EVPN VRF" */
-		zevpn_evpn_vrf_set(NULL);
-	}
 
 stream_failure:
 	return;
@@ -7843,10 +7553,9 @@ static void zebra_evpn_vrf_cfg_cleanup(struct zebra_vrf *zvrf, bool stale_cleanu
 	struct l2vni_walk_ctx wctx;
 
 	if (!stale_cleanup) {
-		zvrf->advertise_all_vni = 0;
 		zvrf->vxlan_flood_ctrl = VXLAN_FLOOD_HEAD_END_REPL;
 		zsvc_irb_devices_schedule();
-		/* EVPN went off with the flag, the instances stay */
+		/* a source change no event took up yet is settled here */
 		zevpn_source_settle();
 	}
 
@@ -7938,8 +7647,7 @@ static int zebra_evpn_cfg_clean_up(struct zserv *client)
 		zebra_rib_queue_evpn_client_gone(client);
 		/*
 		 * The EVPN state belongs to bgpd's asynchronous session: it
-		 * sends the mode, the flag, the policies and the remote MACs
-		 * and VTEPs. The synchronous one (the label manager) owns
+		 * sends the mode and the remote MACs and VTEPs. The synchronous one (the label manager) owns
 		 * none of it: its close, a GR-less client by
 		 * DYNAMIC_CLIENT_GR_DISABLED(), would clean it all up while
 		 * the owner is alive (and it can close after a restarted
@@ -7950,8 +7658,6 @@ static int zebra_evpn_cfg_clean_up(struct zserv *client)
 		/* nor does a bgpd -I N (zevpn_client_owns()) */
 		if (client->instance)
 			return 0;
-		if (zevpn_flag_client == client)
-			zevpn_flag_client = NULL;
 		/* what it asked for and did not get yet goes with it, nothing of another session */
 		zevpn_book_client_gone(&zevpn_full, client);
 		if (DYNAMIC_CLIENT_GR_DISABLED(client)) {

@@ -359,7 +359,7 @@ extern void zsvc_l3vni_plan(const struct zsvc_l3vni *realized, const struct zsvc
 /*
  * The first node the tree of tree (any node of it, may be NULL) writes below
  * services or a vrf entry's l3vpn block that only a model bgpd's EVPN mode
- * applies (zebra logs it as ignored in the other modes): a leaf of a row bgpd alone applies, the l3vni of an IP-VRF, and
+ * applies (zebra logs it as ignored while the mode is unset): a leaf of a row bgpd alone applies, the l3vni of an IP-VRF, and
  * the settings zebra takes from the tree in model mode only (flooding,
  * duplicate-address-detection, advertise-subnet-prefix-route). Its data
  * path into path, false if there is none.
