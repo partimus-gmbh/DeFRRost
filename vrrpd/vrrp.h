@@ -186,7 +186,8 @@ struct vrrp_router {
 	/*
 	 * The MAC address used for the source MAC address in VRRP
 	 * advertisements, advertised in ARP requests/responses, and advertised
-	 * in ND Neighbor Advertisements.
+	 * in ND Neighbor Advertisements. The router of a vrrp set has the one
+	 * zebra bound its device with, all zero without a device.
 	 */
 	struct ethaddr vmac;
 
@@ -347,6 +348,13 @@ struct vrrp_vrouter *vrrp_vrouter_create(struct interface *ifp, uint8_t vrid,
  * set's router goes.
  */
 void vrrp_vrouter_destroy(struct vrrp_vrouter *vr);
+
+/*
+ * A vrrp set's router is about to hold dev: a classic router that holds it
+ * stops on it and lets it go. It takes the device again with the next event
+ * of it after the set let go.
+ */
+void vrrp_set_takes_device(struct interface *dev);
 
 /*
  * A commit changed the classic group of vr: an inactive router holds its

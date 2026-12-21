@@ -170,7 +170,8 @@ static bool vrrp_ifp_has_vrrp_mac(struct interface *ifp)
 }
 
 /*
- * Lookup a Virtual Router instance given a macvlan subinterface.
+ * Lookup the Virtual Router instance that could use a macvlan subinterface
+ * which no router holds.
  *
  * The VRID is extracted from the interface MAC and the 2-tuple (iface, vrid)
  * is used to look up any existing instances that match the interface. It does
@@ -223,61 +224,32 @@ static struct vrrp_vrouter *vrrp_lookup_by_if_mvl(struct interface *mvl_ifp)
 }
 
 /*
- * Lookup the Virtual Router instances configured on a particular interface.
+ * Lookup the Virtual Router instances an interface belongs to: the ones
+ * configured on it and the ones that hold it as a macvlan device of an
+ * instance.
+ *
+ * The device's MAC says nothing here: a vrrp set can have any MAC, also one
+ * with the VRID of another router. Which classic router a device no router
+ * holds could go to is vrrp_bind_pending()'s question.
  *
  * ifp
- *    Interface pointer to use to lookup. Should not be a macvlan device.
+ *    Interface pointer to use to lookup. Can be any interface.
  *
  * Returns:
- *    List of virtual routers found
+ *    List of virtual routers found, each once
  */
-static struct list *vrrp_lookup_by_if(struct interface *ifp)
+static struct list *vrrp_lookup_by_if_any(struct interface *ifp)
 {
 	struct list *l = hash_to_list(vrrp_vrouters_hash);
 	struct listnode *ln, *nn;
 	struct vrrp_vrouter *vr;
 
 	for (ALL_LIST_ELEMENTS(l, ln, nn, vr))
-		if (vr->ifp != ifp)
+		if (vr->ifp != ifp && vr->v4->mvl_ifp != ifp && vr->v6->mvl_ifp != ifp &&
+		    vr->v6->mvl_ifp4 != ifp)
 			list_delete_node(l, ln);
 
 	return l;
-}
-
-/*
- * Lookup any Virtual Router instances associated with a particular interface.
- * This is a combination of the results from vrrp_lookup_by_if_mvl and
- * vrrp_lookup_by_if.
- *
- * Suppose the system interface list looks like the following:
- *
- * eth0
- * \- eth0-v0 00:00:5e:00:01:01
- * \- eth0-v1 00:00:5e:00:02:01
- * \- eth0-v2 00:00:5e:00:01:0a
- *
- * Passing eth0-v2 to this function will give you the VRRP instance configured
- * on eth0 with VRID 10. Passing eth0-v0 or eth0-v1 will give you the VRRP
- * instance configured on eth0 with VRID 1. Passing eth0 will give you both.
- *
- * ifp
- *    Interface pointer to use to lookup. Can be any interface.
- *
- * Returns:
- *    List of virtual routers found
- */
-static struct list *vrrp_lookup_by_if_any(struct interface *ifp)
-{
-	struct vrrp_vrouter *vr;
-	struct list *vrs;
-
-	vr = vrrp_lookup_by_if_mvl(ifp);
-	vrs = vr ? list_new() : vrrp_lookup_by_if(ifp);
-
-	if (vr)
-		listnode_add(vrs, vr);
-
-	return vrs;
 }
 
 /* Configuration controllers ----------------------------------------------- */
@@ -573,8 +545,27 @@ static void vrrp_router_addr_list_del_cb(void *val)
 }
 
 /*
+ * Whether a vrrp set's router has ifp as a macvlan device of its own. The
+ * device is the set's alone then: zebra's binding names it, and the set's
+ * reports decide its protodown and its addresses. A classic router finds its
+ * device by the MAC, which a set can have too, also with another VRID.
+ */
+static bool vrrp_device_of_set(struct interface *ifp)
+{
+	struct list *vrs = vrrp_lookup_by_if_any(ifp);
+	struct vrrp_vrouter *vr;
+	struct listnode *ln;
+	bool of_set = false;
+
+	for (ALL_LIST_ELEMENTS_RO(vrs, ln, vr))
+		of_set = of_set || (vr->services && vr->ifp != ifp);
+	list_delete(&vrs);
+	return of_set;
+}
+
+/*
  * Search for a suitable macvlan subinterface we can attach to, and if found,
- * attach to it.
+ * attach to it. One that a vrrp set holds is none.
  *
  * r
  *    Router to attach to interface
@@ -607,7 +598,8 @@ static bool vrrp_attach_interface(struct vrrp_router *r)
 
 	/* an interface object whose device is gone is no candidate */
 	for (unsigned int i = 0; i < ifps_cnt; i++) {
-		if (ifps[i]->link_ifindex != r->vr->ifp->ifindex || !vrrp_if_known(ifps[i]))
+		if (ifps[i]->link_ifindex != r->vr->ifp->ifindex || !vrrp_if_known(ifps[i]) ||
+		    vrrp_device_of_set(ifps[i]))
 			ifps[i] = NULL;
 		else {
 			selection = selection ? selection : ifps[i];
@@ -750,26 +742,51 @@ static void vrrp_vrouter_take(struct vrrp_vrouter *vr)
 	vrrp_attach_interface(vr->v6);
 }
 
+/* The instance r of a classic router stops and lets go of its device: a vrrp set takes it. */
+static void vrrp_router_yield(struct vrrp_router *r)
+{
+	vrrp_event(r, VRRP_EVENT_SHUTDOWN);
+	/*
+	 * From the take on the device is the set's: zebra keeps a client's
+	 * protodown reason while the set holds a device and puts it back when
+	 * the set lets the device go. The protodown a backup or the shutdown
+	 * asked for is withdrawn, so no reason of this router outlives it.
+	 */
+	if (r->mvl_ifp)
+		vrrp_zclient_send_interface_protodown(r->mvl_ifp, false);
+	r->mvl_ifp = NULL;
+}
+
+void vrrp_set_takes_device(struct interface *dev)
+{
+	struct list *vrs = vrrp_lookup_by_if_any(dev);
+	struct vrrp_vrouter *vr;
+	struct listnode *ln;
+
+	for (ALL_LIST_ELEMENTS_RO(vrs, ln, vr)) {
+		if (vr->services || vr->ifp == dev)
+			continue;
+		zlog_info(VRRP_LOGPFX VRRP_LOGPFX_VRID
+			  "A vrrp set takes the device %s, the classic router stops on it",
+			  vr->vrid, dev->name);
+		if (vr->v4->mvl_ifp == dev)
+			vrrp_router_yield(vr->v4);
+		if (vr->v6->mvl_ifp == dev)
+			vrrp_router_yield(vr->v6);
+		/* it says that it has no device */
+		vrrp_check_start(vr);
+	}
+	list_delete(&vrs);
+}
+
 /* The classic router vr waits: it stops, lets go of its devices and leaves the table. */
 static void vrrp_vrouter_hold(struct vrrp_vrouter *vr)
 {
 	zlog_info(VRRP_LOGPFX VRRP_LOGPFX_VRID
 		  "A vrrp set holds the VRID on %s, the classic router waits",
 		  vr->vrid, vr->ifp->name);
-	vrrp_event(vr->v4, VRRP_EVENT_SHUTDOWN);
-	vrrp_event(vr->v6, VRRP_EVENT_SHUTDOWN);
-	/*
-	 * From the take on the devices are the set's: zebra keeps a client's
-	 * protodown reason while the set holds a device and puts it back when
-	 * the set lets the device go. The protodown a backup or the shutdown
-	 * asked for is withdrawn, so no reason of this router outlives it.
-	 */
-	if (vr->v4->mvl_ifp)
-		vrrp_zclient_send_interface_protodown(vr->v4->mvl_ifp, false);
-	if (vr->v6->mvl_ifp)
-		vrrp_zclient_send_interface_protodown(vr->v6->mvl_ifp, false);
-	vr->v4->mvl_ifp = NULL;
-	vr->v6->mvl_ifp = NULL;
+	vrrp_router_yield(vr->v4);
+	vrrp_router_yield(vr->v6);
 	hash_release(vrrp_vrouters_hash, vr);
 	vr->held = true;
 	*darr_append(vrrp_held_vrouters) = vr;
@@ -2197,18 +2214,14 @@ static void vrrp_if_drop(struct interface *ifp)
 	struct vrrp_vrouter *vr;
 
 	/*
-	 * You think we'd be able use vrrp_lookup_by_if_any to find interfaces?
-	 * Nah. FRR's interface management is insane. There are no ordering
-	 * guarantees about what interfaces are deleted when. Maybe this is a
-	 * macvlan and its parent was already deleted, in which case its
-	 * ifindex is now IFINDEX_INTERNAL, so ifp->link_ifindex - while still
-	 * valid - doesn't match any interface on the system, meaning we can't
-	 * use any of the vrrp_lookup* functions since they rely on finding the
-	 * base interface of what they're given by following link_ifindex.
+	 * There are no ordering guarantees about what interfaces are deleted
+	 * when. Maybe this is a macvlan and its parent was already deleted, so
+	 * its routers are found by their pointers to it, never by its
+	 * link_ifindex or MAC.
 	 *
 	 * Since we need to actually NULL out pointers in this function to
 	 * avoid a UAF - since the caller will (might) free ifp after we return
-	 * - we need to look up based on pointers.
+	 * - every router that holds it is visited.
 	 *
 	 * A services set's parent is learned from zebra, not configured: its
 	 * virtual router goes with it.
@@ -2216,7 +2229,7 @@ static void vrrp_if_drop(struct interface *ifp)
 	vrrp_services_if_deleted(ifp);
 
 	/* the routers that wait or are inactive hold no device */
-	struct list *vrs = hash_to_list(vrrp_vrouters_hash);
+	struct list *vrs = vrrp_lookup_by_if_any(ifp);
 
 	for (ALL_LIST_ELEMENTS_RO(vrs, ln, vr)) {
 		if (ifp == vr->ifp) {

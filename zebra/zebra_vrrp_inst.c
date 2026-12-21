@@ -14,7 +14,8 @@ static bool zsvc_vrrp_bind_same(const struct zapi_svc_vrrp_binding *a,
 {
 	return zapi_svc_vrrp_key_same(&a->key, &b->key) && a->bound == b->bound &&
 	       a->parent == b->parent && a->device == b->device && a->device4 == b->device4 &&
-	       !strcmp(a->reason, b->reason);
+	       a->vrid == b->vrid && !memcmp(&a->mac, &b->mac, sizeof(a->mac)) &&
+	       !memcmp(&a->mac4, &b->mac4, sizeof(a->mac4)) && !strcmp(a->reason, b->reason);
 }
 
 bool zsvc_vrrp_inst_bind(struct zsvc_vrrp_inst *inst, const struct zapi_svc_vrrp_binding *b,

@@ -244,18 +244,47 @@ static void vrrp_svc_version(struct vrrp_vrouter *vr, uint8_t version)
 }
 
 /*
- * The macvlans of an instance become dev and, for an IPv6 instance that
- * elects for the IPv4 addresses too, dev4: a running instance restarts on
- * a change.
+ * The macvlans of the instances and their virtual MACs become those of the
+ * bindings: devs per family and dev4, the IPv4 addresses' device of an IPv6
+ * instance that elects for them. The MACs are the ones zebra bound with,
+ * not those of vrrpd's copies of the devices: zebra tells its clients the
+ * new MAC of a device only with the next up or down of it. A running
+ * instance restarts on a change of either: hosts learn a MAC only from the
+ * announcements of a router that becomes master.
  */
-static void vrrp_svc_device(struct vrrp_router *r, struct interface *dev, struct interface *dev4)
+static void vrrp_svc_devices(struct vrrp_svc_set *s, struct interface *devs[2],
+			     struct interface *dev4)
 {
-	if (r->mvl_ifp == dev && r->mvl_ifp4 == dev4)
-		return;
-	if (r->is_active)
-		vrrp_event(r, VRRP_EVENT_SHUTDOWN);
-	r->mvl_ifp = dev;
-	r->mvl_ifp4 = dev4;
+	static const struct ethaddr none;
+	struct vrrp_router *v4 = s->vr->v4, *v6 = s->vr->v6;
+	const struct ethaddr *mac4 = &none, *mac6 = &none;
+	bool other4, other6;
+
+	if (dev4)
+		mac4 = &s->bind[1].mac4;
+	else if (devs[0])
+		mac4 = &s->bind[0].mac;
+	if (devs[1])
+		mac6 = &s->bind[1].mac;
+	other4 = memcmp(&v4->vmac, mac4, sizeof(*mac4)) != 0;
+	other6 = memcmp(&v6->vmac, mac6, sizeof(*mac6)) != 0;
+
+	if (v4->is_active && (v4->mvl_ifp != devs[0] || other4))
+		vrrp_event(v4, VRRP_EVENT_SHUTDOWN);
+	if (v6->is_active &&
+	    (v6->mvl_ifp != devs[1] || v6->mvl_ifp4 != dev4 || other6 || (dev4 && other4)))
+		vrrp_event(v6, VRRP_EVENT_SHUTDOWN);
+	/* a classic router of the VRID in a device's MAC can be on it */
+	for (uint i = 0; i < 2; i++)
+		if (devs[i])
+			vrrp_set_takes_device(devs[i]);
+	if (dev4)
+		vrrp_set_takes_device(dev4);
+	v4->mvl_ifp = devs[0];
+	v4->vmac = *mac4;
+	v6->mvl_ifp = devs[1];
+	v6->mvl_ifp4 = dev4;
+	v6->vmac = *mac6;
 }
 
 /*
@@ -271,19 +300,60 @@ static void vrrp_svc_v4_on_v6(struct vrrp_vrouter *vr, bool on)
 	vr->v4_on_v6 = on;
 }
 
-const struct zapi_svc_vrrp_binding *vrrp_services_runs_on(const struct vrrp_svc_set *s, int idx)
+/*
+ * The bindings agree with the configured group-id vrid and with v4_on_v6,
+ * whether the IPv6 instance elects for the IPv4 addresses: each binding is
+ * of that group-id, both name the same SVI, and the IPv6 one has the IPv4
+ * addresses' device exactly when its instance elects for them. b4, b6:
+ * NULL while the family is not bound. Else why says what differs. zebra
+ * and mgmtd reach vrrpd in either order: until both agree the set runs
+ * nothing, so a state reported under a binding is of a router made from
+ * that binding and the configuration.
+ */
+static bool vrrp_svc_agree(uint8_t vrid, bool v4_on_v6, const struct zapi_svc_vrrp_binding *b4,
+			   const struct zapi_svc_vrrp_binding *b6, char *why, size_t len)
+{
+	if ((b4 && b4->vrid != vrid) || (b6 && b6->vrid != vrid)) {
+		snprintfrr(why, len, "the binding is of group-id %u, not %u",
+			   b4 && b4->vrid != vrid ? b4->vrid : b6->vrid, vrid);
+		return false;
+	}
+	if (b4 && b6 && b4->parent != b6->parent) {
+		snprintfrr(why, len, "the IPv4 and IPv6 bindings name different SVIs (%u, %u)",
+			   b4->parent, b6->parent);
+		return false;
+	}
+	if (b6 && !!b6->device4 != v4_on_v6) {
+		snprintfrr(why, len, "the IPv6 binding %s the IPv4 addresses' device",
+			   v4_on_v6 ? "lacks" : "has");
+		return false;
+	}
+	return true;
+}
+
+/* The binding zebra sent for this very set, NULL while the family is not bound. */
+static const struct zapi_svc_vrrp_binding *vrrp_svc_bound(const struct vrrp_svc_set *s, int idx)
 {
 	const struct zapi_svc_vrrp_binding *b = &s->bind[idx];
 
-	if (!s->configured || !s->bound[idx] || !b->bound || !vrrp_svc_same_set(&b->key, &s->key))
+	return s->bound[idx] && b->bound && vrrp_svc_same_set(&b->key, &s->key) ? b : NULL;
+}
+
+const struct zapi_svc_vrrp_binding *vrrp_services_runs_on(const struct vrrp_svc_set *s, int idx)
+{
+	char why[ZAPI_SVC_REASON_SIZE];
+
+	if (!s->configured || !vrrp_svc_agree(s->cfg.vrid, s->cfg.v4_on_v6, vrrp_svc_bound(s, 0),
+					      vrrp_svc_bound(s, 1), why, sizeof(why)))
 		return NULL;
-	return b;
+	return vrrp_svc_bound(s, idx);
 }
 
 /*
  * The interfaces the set's bindings name: the SVI, returned, the device of
  * each bound family and the IPv4 addresses' device of an IPv6 instance
- * that elects for them. NULL with s->why saying what is missing.
+ * that elects for them. NULL with s->why saying what is missing, or what
+ * keeps the bindings from running (vrrp_svc_agree()).
  */
 static struct interface *vrrp_svc_resolve(struct vrrp_svc_set *s, struct interface *devs[2],
 					  struct interface **dev4)
@@ -292,6 +362,9 @@ static struct interface *vrrp_svc_resolve(struct vrrp_svc_set *s, struct interfa
 
 	s->why[0] = '\0';
 	devs[0] = devs[1] = *dev4 = NULL;
+	if (s->configured && !vrrp_svc_agree(s->cfg.vrid, s->cfg.v4_on_v6, vrrp_svc_bound(s, 0),
+					     vrrp_svc_bound(s, 1), s->why, sizeof(s->why)))
+		return NULL;
 	for (int idx = 0; idx < 2; idx++) {
 		const struct zapi_svc_vrrp_binding *b = vrrp_services_runs_on(s, idx);
 		struct interface *p, *d4 = NULL;
@@ -319,53 +392,6 @@ static struct interface *vrrp_svc_resolve(struct vrrp_svc_set *s, struct interfa
 	return parent;
 }
 
-/* dev carries the VRRP MAC of the family (v6) with the configured VRID. */
-static bool vrrp_svc_mac_fits(const struct vrrp_svc_set *s, const struct interface *dev, bool v6)
-{
-	struct ethaddr want = { .octet = { 0x00, 0x00, 0x5e, 0x00, v6 ? 0x02 : 0x01,
-					   s->cfg.vrid } };
-
-	return dev->hw_addr_len == ETH_ALEN && !memcmp(dev->hw_addr, want.octet, ETH_ALEN);
-}
-
-/*
- * The bindings agree with the configuration: both bound families name the
- * same SVI, the IPv6 binding has the IPv4 addresses' device exactly when
- * the IPv6 instance elects for them, and each device carries the VRRP MAC
- * of its family with the configured group-id. Else s->why says what
- * differs. zebra and mgmtd reach vrrpd in either order: until both agree
- * the set runs nothing, so a state reported under a binding is of a router
- * made from that binding and the configuration.
- */
-static bool vrrp_svc_agrees(struct vrrp_svc_set *s, struct interface *devs[2],
-			    struct interface *dev4)
-{
-	if (s->bound[0] && s->bound[1] && s->bind[0].parent != s->bind[1].parent) {
-		snprintfrr(s->why, sizeof(s->why),
-			   "the IPv4 and IPv6 bindings name different SVIs (%u, %u)",
-			   s->bind[0].parent, s->bind[1].parent);
-		return false;
-	}
-	if (s->bound[1] && !!s->bind[1].device4 != s->cfg.v4_on_v6) {
-		snprintfrr(s->why, sizeof(s->why), "the IPv6 binding %s the IPv4 addresses' device",
-			   s->cfg.v4_on_v6 ? "lacks" : "has");
-		return false;
-	}
-	for (int idx = 0; idx < 2; idx++) {
-		if (devs[idx] && !vrrp_svc_mac_fits(s, devs[idx], idx)) {
-			snprintfrr(s->why, sizeof(s->why), "%s is not the device of group-id %u",
-				   devs[idx]->name, s->cfg.vrid);
-			return false;
-		}
-	}
-	if (dev4 && !vrrp_svc_mac_fits(s, dev4, false)) {
-		snprintfrr(s->why, sizeof(s->why), "%s is not the device of group-id %u",
-			   dev4->name, s->cfg.vrid);
-		return false;
-	}
-	return true;
-}
-
 /*
  * The set's virtual router goes when it no longer fits the configuration
  * and the bindings. Returns the SVI the set runs on, NULL when it does not
@@ -376,8 +402,6 @@ static struct interface *vrrp_svc_release(struct vrrp_svc_set *s, struct interfa
 {
 	struct interface *parent = vrrp_svc_resolve(s, devs, dev4);
 
-	if (parent && s->configured && !vrrp_svc_agrees(s, devs, *dev4))
-		parent = NULL;
 	if (!s->configured || !parent ||
 	    (s->vr && (s->vr->ifp != parent || s->vr->vrid != s->cfg.vrid)))
 		vrrp_svc_vr_destroy(s);
@@ -423,8 +447,8 @@ static void vrrp_svc_apply(struct vrrp_svc_set *s)
 	}
 
 	/*
-	 * A change of the version, the device or the addresses restarts the
-	 * instance it concerns, the other options apply in place.
+	 * A change of the version, the device, its MAC or the addresses
+	 * restarts the instance it concerns, the other options apply in place.
 	 */
 	vrrp_svc_version(s->vr, s->cfg.version);
 	vrrp_set_priority(s->vr, s->cfg.priority);
@@ -432,8 +456,7 @@ static void vrrp_svc_apply(struct vrrp_svc_set *s)
 	s->vr->preempt_mode = s->cfg.preempt;
 	s->vr->checksum_with_ipv4_pseudoheader = s->cfg.checksum;
 	vrrp_svc_v4_on_v6(s->vr, s->cfg.v4_on_v6);
-	vrrp_svc_device(s->vr->v4, devs[0], NULL);
-	vrrp_svc_device(s->vr->v6, devs[1], s->cfg.v4_on_v6 ? dev4 : NULL);
+	vrrp_svc_devices(s, devs, dev4);
 	vrrp_svc_addrs(s->vr, s->vr->v4, s->cfg.addrs[0]);
 	vrrp_svc_addrs(s->vr, s->vr->v6, s->cfg.addrs[1]);
 

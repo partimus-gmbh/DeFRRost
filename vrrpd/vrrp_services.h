@@ -63,8 +63,8 @@ extern struct vrrp_svc_set *vrrp_services_set_find(const char *vpls, const char 
 /*
  * The binding the set s runs its instance of family index idx (0 IPv4,
  * 1 IPv6) on: the one zebra sent for this very set, bridge domain, tenant
- * and set, while s is configured and the binding is bound. NULL: the
- * instance does not run.
+ * and set, while s is configured, the binding is bound and the bindings
+ * agree with the configuration. NULL: the instance does not run.
  */
 extern const struct zapi_svc_vrrp_binding *vrrp_services_runs_on(const struct vrrp_svc_set *s,
 								 int idx);
