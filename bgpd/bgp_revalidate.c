@@ -6,40 +6,72 @@
 #include <zebra.h>
 
 #include "frrevent.h"
+#include "linklist.h"
 
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_revalidate.h"
 
 DEFINE_MTYPE(BGPD, BGP_REVALIDATE, "BGP prefix revalidation");
 
-struct bgp_revalidate_rec {
+/*
+ * The prefixes of an instance and family that wait for their event: every
+ * prefix given is in the list until the event runs its callback, so a
+ * prefix given while the event is scheduled waits with the others.
+ */
+struct bgp_revalidate {
 	struct bgp *bgp;
-	struct prefix prefix;
 	afi_t afi;
 	safi_t safi;
 	bgp_revalidate_fn fn;
+	struct list *prefixes;
+	struct event *t;
 };
+
+static void bgp_revalidate_prefix_free(void *p)
+{
+	XFREE(MTYPE_BGP_REVALIDATE, p);
+}
+
+static void bgp_revalidate_free(struct bgp_revalidate **rv)
+{
+	event_cancel(&(*rv)->t);
+	list_delete(&(*rv)->prefixes);
+	XFREE(MTYPE_BGP_REVALIDATE, *rv);
+}
 
 static void bgp_revalidate_run(struct event *event)
 {
-	struct bgp_revalidate_rec *rec = EVENT_ARG(event);
+	struct bgp_revalidate *rv = EVENT_ARG(event);
+	struct listnode *node;
+	struct prefix *p;
 
-	rec->fn(rec->bgp, rec->afi, rec->safi, &rec->prefix);
-	XFREE(MTYPE_BGP_REVALIDATE, rec);
+	/* a prefix given by a callback waits for an event of its own */
+	rv->bgp->revalidate[rv->afi][rv->safi] = NULL;
+	for (ALL_LIST_ELEMENTS_RO(rv->prefixes, node, p))
+		rv->fn(rv->bgp, rv->afi, rv->safi, p);
+	bgp_revalidate_free(&rv);
 }
 
 void bgp_revalidate_prefix(struct bgp *bgp, afi_t afi, safi_t safi, const struct prefix *p,
 			   bgp_revalidate_fn fn)
 {
-	struct bgp_revalidate_rec *rec;
+	struct bgp_revalidate **rv = &bgp->revalidate[afi][safi];
+	struct prefix *copy;
 
-	rec = XCALLOC(MTYPE_BGP_REVALIDATE, sizeof(*rec));
-	rec->bgp = bgp;
-	rec->prefix = *p;
-	rec->afi = afi;
-	rec->safi = safi;
-	rec->fn = fn;
-	event_add_event(bm->master, bgp_revalidate_run, rec, 0, &bgp->t_revalidate[afi][safi]);
+	if (!*rv) {
+		*rv = XCALLOC(MTYPE_BGP_REVALIDATE, sizeof(**rv));
+		(*rv)->bgp = bgp;
+		(*rv)->afi = afi;
+		(*rv)->safi = safi;
+		(*rv)->fn = fn;
+		(*rv)->prefixes = list_new();
+		(*rv)->prefixes->del = bgp_revalidate_prefix_free;
+		event_add_event(bm->master, bgp_revalidate_run, *rv, 0, &(*rv)->t);
+	}
+	assert((*rv)->fn == fn);
+	copy = XCALLOC(MTYPE_BGP_REVALIDATE, sizeof(*copy));
+	prefix_copy(copy, p);
+	listnode_add((*rv)->prefixes, copy);
 }
 
 void bgp_revalidate_end(struct bgp *bgp)
@@ -48,5 +80,6 @@ void bgp_revalidate_end(struct bgp *bgp)
 	safi_t safi;
 
 	FOREACH_AFI_SAFI (afi, safi)
-		event_cancel(&bgp->t_revalidate[afi][safi]);
+		if (bgp->revalidate[afi][safi])
+			bgp_revalidate_free(&bgp->revalidate[afi][safi]);
 }
