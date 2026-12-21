@@ -38,7 +38,10 @@ enum bgp_vpn_export_verdict {
 	BGP_VPN_EXPORT_OUT = 1,
 	/* nothing until its label is usable: its copies go, it waits */
 	BGP_VPN_EXPORT_WAIT,
-	/* one copy per transport of keys at rd */
+	/*
+	 * one copy per transport of keys at rd, none where keys is 0 (a
+	 * source being removed or kept as history: it keeps its label entry)
+	 */
 	BGP_VPN_EXPORT_EXPORT,
 };
 
