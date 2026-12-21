@@ -1995,6 +1995,11 @@ void zebra_if_bridge_vlans_del(struct zebra_dplane_ctx *ctx)
 	}
 }
 
+/*
+ * Every queued link message passes the device-record intake here first,
+ * before any exit that needs the interface's name. This is the one writer
+ * of the device records: code added to this function goes below the intake.
+ */
 static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 {
 	enum dplane_op_e op = dplane_ctx_get_op(ctx);
