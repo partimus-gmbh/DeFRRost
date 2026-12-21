@@ -21,9 +21,9 @@
 /*
  * The value of the leaf at path below node as the tree writes it, NULL
  * where node is NULL or has no such leaf. The leaves of the chains have no
- * schema default except services/evpn/rt2-irb-model/send, the bottom
- * of its chain, whose default is its unset value: a leaf that is there has
- * the value to take.
+ * schema default except those of services/evpn/rt2-irb-model, the bottom
+ * of their chains, whose defaults are their unset values: a leaf that is
+ * there has the value to take.
  */
 static const char *svc_value(const struct lyd_node *node, const char *path)
 {
@@ -129,6 +129,15 @@ enum zsvc_rt2_send zsvc_resolve_rt2_send(const struct lyd_node *tenant, const ch
 	if (value && !strcmp(value, "asymmetric-only"))
 		return ZSVC_RT2_ASYMMETRIC_ONLY;
 	return ZSVC_RT2_PREFER_SYMMETRIC;
+}
+
+enum zsvc_rt2_receive zsvc_resolve_rt2_receive(const struct lyd_node *tenant, const char *domain)
+{
+	const char *value = svc_rt2_value(tenant, domain, "receive");
+
+	if (value && !strcmp(value, "strip-symmetric"))
+		return ZSVC_RT2_STRIP_SYMMETRIC;
+	return ZSVC_RT2_ACCEPT_SYMMETRIC;
 }
 
 enum zsvc_flooding zsvc_resolve_flooding(const struct lyd_node *bd)

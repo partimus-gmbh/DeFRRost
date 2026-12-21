@@ -28,7 +28,7 @@
  * reachable, the L3VNI deleted and added, the value set and unset, the
  * import route targets changed and back, the Router's MAC of a route local
  * and not. The values and the route targets also in every pair inside one
- * hold of a commit.
+ * hold of a commit. Last the value as the commit of a tree writes it.
  */
 
 #include <zebra.h>
@@ -725,10 +725,11 @@ static void before_add_case(void)
 	check("accept-symmetric after it", promise("accept-symmetric", false));
 }
 
-static void start(void)
+/* The tree with node ahead of the domains of services and tenant as RED's l3vpn block. */
+static bool committed(const char *node, const char *tenant)
 {
 	static const char tree[] =
-		"{\"frr-services:services\":{\"domain\":[{"
+		"{\"frr-services:services\":{%s\"domain\":[{"
 		"\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{"
 		"}}}],\"vpls\":[{"
 		"\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{"
@@ -739,13 +740,53 @@ static void start(void)
 		"\"admin-state\":\"enable\"}}}]}},{"
 		"\"name\":\"RED\",\"linux-vrf\":\"RED\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"
 		"\"autonomous-system\":65001},\"frr-services:l3vpn\":{"
-		"\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4000}}]}}]}";
+		"%s}}]}";
+	char json[2048];
+
+	snprintfrr(json, sizeof(json), tree, node, tenant);
+	return model_committed(json);
+}
+
+/* RED's IP-VRF, with more settings of it. */
+#define IPVRF(more)    "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4000" more "}}]"
+#define RECEIVE(value) "\"rt2-irb-model\":{\"receive\":\"" value "\"}"
+
+/* The value as commits write it: resolved for the IP-VRF, and gone with it. */
+static void commit_cases(void)
+{
+	restart(false);
+	now.strip = true;
+	check("committed: strip-symmetric at the node",
+	      committed("\"evpn\":{" RECEIVE("strip-symmetric") "},", IPVRF("")) &&
+		      promise("the commit", false));
+	now.strip = false;
+	check("committed: accept-symmetric of the IP-VRF over it",
+	      committed("\"evpn\":{" RECEIVE("strip-symmetric") "},",
+			IPVRF("," RECEIVE("accept-symmetric"))) &&
+		      promise("the commit", false));
+	now.strip = true;
+	check("committed: strip-symmetric of the IP-VRF",
+	      committed("", IPVRF("," RECEIVE("strip-symmetric"))) && promise("the commit", false));
+
+	now.strip = now.l3vni = false;
+	check("committed: the IP-VRF of a stripping tenant removed",
+	      committed("", "") && !red->evpn_info->rt2_strip_symmetric &&
+		      promise("the commit", false));
+	given("the IP-VRF committed again", committed("", IPVRF("")));
+	if (!red->l3vni)
+		l3vni_add();
+	now.l3vni = red->l3vni == L3VNI;
+	check("committed: the IP-VRF back without a value", now.l3vni && promise("the add", false));
+}
+
+static void start(void)
+{
 	struct in_addr mcast = {};
 	struct ipaddr vtep;
 	union sockunion su;
 
 	vrf_get(RED_ID, "RED");
-	if (!model_committed(tree)) {
+	if (!committed("", IPVRF(""))) {
 		printf("refused: %s\n", model_refusal());
 		exit(2);
 	}
@@ -796,6 +837,7 @@ int main(int argc, char **argv)
 	event_cases();
 	hold_cases();
 	before_add_case();
+	commit_cases();
 
 	stop();
 	printf("end.\n");

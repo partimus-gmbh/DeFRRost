@@ -37,6 +37,12 @@ enum zsvc_rt2_send {
 	ZSVC_RT2_ASYMMETRIC_ONLY,
 };
 
+/* rt2-irb-model receive (typedef rt2-irb-receive) */
+enum zsvc_rt2_receive {
+	ZSVC_RT2_ACCEPT_SYMMETRIC,
+	ZSVC_RT2_STRIP_SYMMETRIC,
+};
+
 /* flooding (typedef flooding) */
 enum zsvc_flooding {
 	ZSVC_FLOOD_HEAD_END_REPLICATION,
@@ -95,6 +101,10 @@ extern const struct lyd_node *zsvc_domain_named(const struct lyd_node *node, con
  * l3vpn/evpn > domain/evpn > services/evpn > prefer-symmetric.
  */
 extern enum zsvc_rt2_send zsvc_resolve_rt2_send(const struct lyd_node *tenant, const char *domain);
+
+/* rt2-irb-model receive, from the same levels as send: else accept-symmetric. */
+extern enum zsvc_rt2_receive zsvc_resolve_rt2_receive(const struct lyd_node *tenant,
+						      const char *domain);
 
 /* flooding of a BD: BD > domain/evpn > head-end-replication. */
 extern enum zsvc_flooding zsvc_resolve_flooding(const struct lyd_node *bd);

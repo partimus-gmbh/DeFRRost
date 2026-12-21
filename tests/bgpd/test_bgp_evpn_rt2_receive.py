@@ -42,6 +42,11 @@ CHECKS += [
 CHECKS += [
     "strip-symmetric before the L3VNI is added",
     "accept-symmetric after it",
+    "committed: strip-symmetric at the node",
+    "committed: accept-symmetric of the IP-VRF over it",
+    "committed: strip-symmetric of the IP-VRF",
+    "committed: the IP-VRF of a stripping tenant removed",
+    "committed: the IP-VRF back without a value",
 ]
 for check in CHECKS:
     TestBgpEvpnRt2Receive.okfail(check)

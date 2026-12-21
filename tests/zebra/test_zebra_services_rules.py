@@ -32,7 +32,7 @@ CASES = [
 ]
 CASES += ["not built: %s" % row for row in NOT_BUILT]
 CASES += [
-    "built: the default of the node's rt2-irb-model written itself",
+    "built: the defaults of the node's rt2-irb-model written themselves",
     "built: the export route-map of each family beside the other leaves",
     "yang: an export route-map that names no route-map is refused",
     "one domain: two domains",
