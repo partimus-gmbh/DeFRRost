@@ -10027,20 +10027,23 @@ static bool aggr_suppress_map_test(struct bgp *bgp,
 	struct bgp_path_info rmap_path = {};
 	struct attr attr = {};
 	struct bgp_path_info_extra path_extra;
+	struct aspath *aspath;
 
 	/* No route map entries created, just don't match. */
 	if (aggregate->suppress_map == NULL)
 		return false;
 
+	/* the reference is given back by this pointer: the map may replace attr's */
+	aspath = aspath_empty(bgp->asnotation);
 	prep_for_rmap_apply(&rmap_path, &path_extra, pi->net, pi, bgp->peer_self, NULL, &attr);
-	attr.aspath = aspath_empty(bgp->asnotation);
+	attr.aspath = aspath;
 
 	SET_FLAG(bgp->peer_self->rmap_type, PEER_RMAP_TYPE_AGGREGATE);
 	rmr = route_map_apply(aggregate->suppress_map, p, &rmap_path);
 	bgp->peer_self->rmap_type = 0;
 
 	bgp_attr_flush(&attr);
-	aspath_unintern(&attr.aspath);
+	aspath_unintern(&aspath);
 
 	return rmr == RMAP_PERMITMATCH;
 }
