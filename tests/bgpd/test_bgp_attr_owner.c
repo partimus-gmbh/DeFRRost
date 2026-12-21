@@ -29,11 +29,14 @@
 #include "vty.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_af_cfg.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_cfg.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_path.h"
 #include "bgpd/bgp_route.h"
+#include "bgpd/bgp_table.h"
 #include "bgpd/bgp_vty.h"
 #include "tests/bgpd/test_bgp_attr_owner.h"
 #include "tests/bgpd/test_bgp_schema.h"
@@ -158,6 +161,51 @@ static void exclude_undefined_list_case(void)
 	route_map_delete(map);
 }
 
+/*
+ * An aggregate of a network of this instance with a suppress map that
+ * prepends: the map is asked again for the network, and the empty AS
+ * path its question took a reference of is given back.
+ */
+static void suppress_map_case(void)
+{
+	struct route_map *map = route_map_get("SUPPRESS-PREPEND");
+	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct aspath *empty = aspath_empty(ASNOTATION_PLAIN);
+	struct bgp_aggregate *aggregate;
+	struct bgp_dest *dest;
+	struct prefix network, aggr;
+	unsigned long before;
+
+	assert(route_map_add_set(index, "as-path prepend", "65010") == RMAP_COMPILE_SUCCESS);
+	assert(str2prefix("10.30.1.0/24", &network));
+	assert(str2prefix("10.30.0.0/16", &aggr));
+	assert(bgp_af_network_set(bgp, AFI_IP, SAFI_UNICAST, &network, NULL, NULL,
+				  MPLS_INVALID_LABEL, NULL, 0, BGP_INVALID_LABEL_INDEX, NULL, NULL,
+				  NULL, &out) == BGP_CFG_OK);
+	assert(bgp_af_aggregate_set(bgp, AFI_IP, SAFI_UNICAST, &aggr, NULL, 0, 0, BGP_ORIGIN_IGP,
+				    false, "SUPPRESS-PREPEND", false, false, 0,
+				    &out) == BGP_CFG_OK);
+	dest = bgp_node_lookup(bgp->aggregate[AFI_IP][SAFI_UNICAST], &aggr);
+	assert(dest);
+	aggregate = bgp_dest_get_bgp_aggregate_info(dest);
+	bgp_dest_unlock_node(dest);
+	assert(aggregate && aggregate->suppress_map == map);
+
+	before = empty->refcnt;
+	assert(bgp_aggregate_route(bgp, &aggr, AFI_IP, SAFI_UNICAST, aggregate));
+	due("the references of the empty AS path beyond those before the aggregate's walk",
+	    (long)(empty->refcnt - before), 0);
+	check("a suppress map that prepends gives back the empty AS path it was asked with");
+
+	assert(bgp_af_aggregate_unset(bgp, AFI_IP, SAFI_UNICAST, &aggr, &out) == BGP_CFG_OK);
+	assert(bgp_af_network_unset(bgp, AFI_IP, SAFI_UNICAST, &network, NULL,
+				    BGP_INVALID_LABEL_INDEX, NULL, &out) == BGP_CFG_OK);
+	bgp_cfg_out_fini(&out);
+	aspath_unintern(&empty);
+	route_map_delete(map);
+}
+
 int main(void)
 {
 	as_t asn = 65000;
@@ -176,6 +224,7 @@ int main(void)
 	assert(bgp_get(&bgp, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) >= 0);
 
 	exclude_undefined_list_case();
+	suppress_map_case();
 
 	printf("failures: %d\n", failed);
 	return failed;
