@@ -7120,6 +7120,17 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 				goto filtered;
 			}
 
+			/*
+			 * The path carries the new attribute: it is tracked, and valid or
+			 * not, by the next hop of that attribute, and its reuse uses it so.
+			 * Not for EVPN: the import that depends on this check comes after
+			 * this return, and the model has no dampening of EVPN.
+			 */
+			if (safi != SAFI_EVPN)
+				bgp_update_check_valid_flags(bgp, peer, dest, p, afi, safi, pi,
+							     attr_new, bgp_nht_param_prefix,
+							     accept_own);
+
 			/* a suppressed source wants no copy, whatever attribute it carries now */
 			if (safi == SAFI_UNICAST && (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
 						     bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
