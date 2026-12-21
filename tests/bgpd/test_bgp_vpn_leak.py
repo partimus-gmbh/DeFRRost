@@ -100,5 +100,10 @@ for case in [
     "the end of an importer, BLUE, the only importer of GREEN, ends",
     "the end of an importer, GREEN may export to the VPN afterwards",
     "the copy record, the end of an importer",
+    "a UPA path, received",
+    "a UPA path, received, the walk of the family",
+    "a UPA path, received, held and released",
+    "a UPA path, of an aggregate, the walk of the family",
+    "the copy record, a UPA path",
 ]:
     TestBgpVpnLeak.okfail(case)

@@ -2838,6 +2838,154 @@ static struct peer *lookup(struct bgp *bgp, const char *address)
 	return peer_lookup(bgp, &su);
 }
 
+/*
+ * The paths and events outside an update that reach RED's export: RED
+ * exports 65001:9 under 65001:7 with the label 100 (RED_LEAKS), has the
+ * router ID 192.0.2.7 and the iBGP neighbor 192.0.2.9 in IPv4 unicast.
+ */
+#define RED_NEIGHBOR                                                                              \
+	"\"router-id\":\"192.0.2.7\",\"neighbor\":[{\"address\":\"192.0.2.9\",\"remote-as\":65001}]"
+
+static struct peer *red_peer;
+
+static void red_with_neighbor(void)
+{
+	leak[I_RED] = RED_LEAKS;
+	more[I_RED] = RED_NEIGHBOR;
+	tree_setup();
+	red->vrf_id = FAKE_VRF_ID;
+	red_peer = lookup(red, "192.0.2.9");
+	assert(red_peer);
+}
+
+/* The live path of prefix in RED that from sent, flagged flag where it is not 0. */
+static struct bgp_path_info *red_path_of(const char *prefix, struct peer *from, uint32_t flag)
+{
+	struct bgp_path_info *pi, *found = NULL;
+	struct bgp_dest *dest;
+	struct prefix p;
+
+	assert(str2prefix(prefix, &p));
+	dest = bgp_node_lookup(red->rib[AFI_IP][SAFI_UNICAST], &p);
+	if (!dest)
+		return NULL;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (pi->peer == from && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
+		    (!flag || CHECK_FLAG(pi->flags, flag)))
+			found = pi;
+	bgp_dest_unlock_node(dest);
+	return found;
+}
+
+/* prefix from RED's neighbor, with the communities given (NULL: none); its path. */
+static struct bgp_path_info *red_receive(const char *prefix, struct community *com,
+					 struct ecommunity *ecom)
+{
+	struct attr attr;
+	struct prefix p;
+
+	assert(str2prefix(prefix, &p));
+	bgp_attr_default_set(&attr, red, BGP_ORIGIN_IGP);
+	attr.nexthop.s_addr = htonl(0xc0000209);
+	bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
+	attr.mp_nexthop_len = 0;
+	if (com)
+		bgp_attr_set_community(&attr, community_intern(com));
+	if (ecom)
+		bgp_attr_set_ecommunity(&attr, ecommunity_intern(ecom));
+	memset(&attr.attr_intern_reuse, 0, sizeof(attr.attr_intern_reuse));
+	attr.attr_intern_reuse.parsed_attr = &attr;
+	bgp_update(red_peer, &p, 0, &attr, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL,
+		   NULL, NULL, 0, 0, NULL, NULL);
+	bgp_attr_unintern_sub(&attr);
+	return red_path_of(prefix, red_peer, 0);
+}
+
+static void red_withdraw(const char *prefix)
+{
+	struct prefix p;
+
+	assert(str2prefix(prefix, &p));
+	bgp_withdraw(red_peer, &p, 0, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL,
+		     NULL, NULL, 0);
+}
+
+/* The copies of pi under RED's RD, 99 for no path. */
+static uint64_t red_copies(const struct bgp_path_info *pi)
+{
+	return pi ? (uint64_t)copies_of(pi, "65001:7", false) : 99;
+}
+
+/*
+ * A path flagged UPA is announced to UPA neighbors only, which the VPN
+ * families never have: it has no copy, whichever entry passes it.
+ */
+static struct ecommunity *upa_extcommunity(void)
+{
+	struct ecommunity_val eval = { .val = { ECOMMUNITY_ENCODE_OPAQUE,
+						ECOMMUNITY_OPAQUE_SUBTYPE_UPA, 0, 0, 192, 0, 2,
+						9 } };
+	struct ecommunity *ecom = ecommunity_new();
+
+	ecommunity_add_val(ecom, &eval, false, false);
+	return ecom;
+}
+
+static void upa_received_case(void)
+{
+	struct bgp_path_info *pi;
+
+	red_with_neighbor();
+	probe_call("10.17.1.0/24 from RED's neighbor with the UPA extended community");
+	pi = red_receive("10.17.1.0/24", NULL, upa_extcommunity());
+	assert(pi);
+	probe_due("after it", "the path flagged UPA", CHECK_FLAG(pi->flags, BGP_PATH_UPA) != 0,
+		  true);
+	probe_due("after it", "the path's copies", red_copies(pi), 0);
+	probe_end_case("a UPA path", "received");
+
+	probe_call("the walk of RED's family over the received UPA path");
+	vpn_leak_from_vrf_withdraw(def, red, pi);
+	__real_vpn_leak_from_vrf_update_all(def, red, AFI_IP);
+	probe_due("after it", "the path's copies", red_copies(pi), 0);
+	probe_end_case("a UPA path", "received, the walk of the family");
+
+	probe_call("an update of the received UPA path held, then the hold released");
+	vpn_leak_from_vrf_withdraw(def, red, pi);
+	vpn_leak_hold_take();
+	vpn_leak_from_vrf_update(def, red, pi);
+	vpn_leak_hold_release();
+	probe_due("after it", "the path's copies", red_copies(pi), 0);
+	probe_end_case("a UPA path", "received, held and released");
+
+	red_withdraw("10.17.1.0/24");
+	red_end();
+}
+
+#define UPA_AGGREGATE                                                                             \
+	"\"aggregate\":[{\"prefix\":\"10.18.0.0/16\","                                            \
+	"\"unreachable-prefix-announcement\":{\"enabled\":true}}]"
+
+static void upa_aggregate_case(void)
+{
+	struct bgp_path_info *upa;
+
+	red_with_neighbor();
+	unicast[I_RED] = UPA_AGGREGATE "," NETWORKS(NETWORK("10.18.1.0/24"));
+	tree_setup();
+	run_queues();
+	unicast[I_RED] = UPA_AGGREGATE;
+	tree_setup();
+	run_queues();
+	upa = red_path_of("10.18.1.0/24", red->peer_self, BGP_PATH_UPA);
+	probe_call("the walk of RED's family after its aggregate with UPA lost its contributor");
+	probe_due("before it", "the aggregate's UPA path of the contributor", !!upa, true);
+	__real_vpn_leak_from_vrf_update_all(def, red, AFI_IP);
+	probe_due("after it", "the UPA path's copies", red_copies(upa), 0);
+	probe_end_case("a UPA path", "of an aggregate, the walk of the family");
+	red_end();
+}
+
 int main(void)
 {
 	model_process_startup();
@@ -2917,6 +3065,10 @@ int main(void)
 	/* last: BLUE ends and is made again */
 	importer_end_case();
 	copy_audit("the end of an importer");
+
+	upa_received_case();
+	upa_aggregate_case();
+	copy_audit("a UPA path");
 
 	model_process_shutdown();
 	return probe_failed();
