@@ -213,7 +213,9 @@ static void bgp_pcount_adjust(struct bgp_dest *dest, struct bgp_path_info *pi)
  * VALID: bgp_update_check_valid_flags() through bgp_update(), also where
  * dampening suppresses the path; bgp_nexthop_reachability_check() through
  * bgp_static_update(); evaluate_paths() and
- * install_evpn_route_entry_in_vrf(). The pass reads no other flag.
+ * install_evpn_route_entry_in_vrf(). Whether a source is a UPA path follows
+ * its attribute (bgp_path_upa_follow()): the callers of bgp_path_attr_set()
+ * pass it. No other flag decides whether a source has a copy.
  */
 static void bgp_path_flags_write(struct bgp_dest *dest, struct bgp_path_info *pi, uint32_t set,
 				 uint32_t unset)
@@ -406,6 +408,24 @@ static void bgp_path_route_changed(struct bgp_dest *dest, struct bgp_path_info *
 }
 
 /*
+ * A path received from a peer is a UPA path or a route as the attribute it
+ * carries says. A UPA path this node originates is flagged at its make and
+ * keeps its attribute until it is replaced, and an import is never flagged.
+ */
+static void bgp_path_upa_follow(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	const struct bgp_table *table = bgp_dest_table(dest);
+	uint32_t flags;
+
+	if (pi->type != ZEBRA_ROUTE_BGP || pi->sub_type != BGP_ROUTE_NORMAL ||
+	    pi->peer == pi->peer->bgp->peer_self)
+		return;
+	flags = bgp_upa_received_flags(pi->peer, table->afi, table->safi,
+				       bgp_dest_get_prefix(dest), pi->attr);
+	bgp_path_flags_write(dest, pi, flags, (BGP_PATH_UPA | BGP_PATH_UPA_DROP) & ~flags);
+}
+
+/*
  * The only writer of a path's attribute. A derived copy of the path, as the
  * VPN export copy that vpn_leak_from_vrf_update() makes, is owned by the
  * pass that makes it: a caller that changes an input of that pass runs the
@@ -427,6 +447,7 @@ void bgp_path_attr_set(struct bgp_dest *dest, struct bgp_path_info *pi, struct a
 	bgp_path_aggregates_take(dest, pi, false);
 	bgp_attr_unintern(&pi->attr_w);
 	pi->attr_w = attr;
+	bgp_path_upa_follow(dest, pi);
 	bgp_path_aggregates_take(dest, pi, true);
 
 	if (!CHECK_FLAG(how, BGP_PATH_ATTR_SET_LOCAL))
