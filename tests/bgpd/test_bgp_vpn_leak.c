@@ -16,8 +16,8 @@
  * vrfs RED, BLUE, GREEN and ORANGE with BGP 65001, whose VRFs do not
  * exist. A case that needs an instance to import gives it a VRF ID by
  * hand, as test_bgp_vpn_policy.c does. Every commit writes the whole
- * tree: the leak policy, the networks and the aggregates of each
- * instance's IPv4 unicast as the case last set them.
+ * tree: the leak policy, the networks, the aggregates and the dampening
+ * of each instance's IPv4 unicast as the case last set them.
  *
  * Each case says what is due independently of the code.
  */
@@ -45,6 +45,7 @@
 #include "bgpd/bgp_clist.h"
 #include "bgpd/bgp_community.h"
 #include "bgpd/bgp_copy.h"
+#include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_leak_hold.h"
@@ -1890,6 +1891,212 @@ static void export_history_label_case(void)
 }
 
 /*
+ * A source that dampening suppresses has no copy, whichever pass looks at
+ * it: its export with the flag set removes the copy, its export without
+ * the flag makes it again. With the automatic label pending, a suppressed
+ * source asks for the label and waits, as one kept as history does.
+ */
+static void export_damped_case(void)
+{
+	struct bgp_path_info *pi = red_network_exported("10.18.1.0/24");
+
+	assert(pi);
+	probe_call("RED's network flagged damped, then exported");
+	probe_due("before it", "the network's copy", copies_of(pi, "65001:7", false), 1);
+	bgp_path_info_set_flag(pi->net, pi, BGP_PATH_DAMPED);
+	vpn_leak_from_vrf_update(def, red, pi);
+	run_queues();
+	probe_due("after it", "the network's copy", copies_of(pi, "65001:7", false), 0);
+	probe_end_case("a source and its copies", "damped, exported");
+
+	probe_call("RED's network no longer flagged damped, then exported");
+	bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_DAMPED);
+	vpn_leak_from_vrf_update(def, red, pi);
+	run_queues();
+	probe_due("after it", "the network's copy", copies_of(pi, "65001:7", false), 1);
+	probe_end_case("a source and its copies", "no longer damped, exported");
+	red_end();
+}
+
+static void export_damped_label_case(void)
+{
+	struct bgp_path_info *pi;
+
+	unicast[I_RED] = NETWORKS(NETWORK("10.18.2.0/24"));
+	tree_setup();
+	red->vrf_id = FAKE_VRF_ID;
+	run_queues();
+	pi = red_path("10.18.2.0/24", BGP_ROUTE_STATIC);
+	assert(pi);
+	bgp_path_info_set_flag(pi->net, pi, BGP_PATH_DAMPED);
+
+	probe_call("RED exports with an automatic label, its only network damped");
+	red_label_request = NULL;
+	leak[I_RED] = RD(7) "," EXPORT_RT(RT(9)) "," LABEL_AUTO "," EXPORT_ON;
+	export_walks = true;
+	tree_setup();
+	export_walks = false;
+	run_queues();
+	probe_due("after it", "the automatic label asked for", !!red_label_request, true);
+	probe_due("after it", "the prefix waiting for a label", waiting_for_label("10.18.2.0/24"),
+		  true);
+	probe_due("after it", "the network's copy", copies_of(pi, "65001:7", false), 0);
+	probe_end_case("a source and its copies", "damped, the automatic label asked for");
+
+	probe_call("the network no longer damped without an export, then the label given");
+	bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_DAMPED);
+	export_walks = true;
+	if (red_label_request)
+		red_label_request(200, &red->vpn_policy[AFI_IP], true);
+	export_walks = false;
+	run_queues();
+	probe_due("after it", "the network's copy", copies_of(pi, "65001:7", false), 1);
+	probe_due("after it", "the prefix waiting for a label", waiting_for_label("10.18.2.0/24"),
+		  false);
+	probe_end_case("a source and its copies",
+		       "no longer damped, exported at the label's grant");
+	red_end();
+}
+
+/*
+ * The end of a dampening passes what it lets go. RED dampens its IPv4
+ * unicast (a half-life and a longest suppression of one minute, one flap
+ * suppresses: its penalty 1000 is above 900, and stays above the reuse at
+ * 750 for the case), and exports its network. A flap, as bgpd dampens a
+ * withdrawal and the announcement after it, suppresses the network: the
+ * withdrawal takes its copy, the announcement keeps it suppressed. The
+ * clear of RED's dampening makes it usable and exports it, unless the
+ * network's peer or RED is being deleted.
+ */
+#define DAMPING                                                                                   \
+	"\"dampening\":{\"enabled\":true,\"half-life\":1,\"reuse-threshold\":750,"                \
+	"\"suppress-threshold\":900,\"max-suppress-time\":1}"
+
+static struct bgp_path_info *red_network_dampened(const char *prefix)
+{
+	static char text[256];
+
+	leak[I_RED] = RED_LEAKS;
+	tree_setup();
+	red->vrf_id = FAKE_VRF_ID;
+	snprintfrr(text, sizeof(text), NETWORKS(NETWORK("%s")) "," DAMPING, prefix);
+	unicast[I_RED] = text;
+	tree_setup();
+	run_queues();
+	return red_path(prefix, BGP_ROUTE_STATIC);
+}
+
+/* pi suppressed by a flap: dampened as withdrawn, its copy withdrawn, dampened as announced. */
+static void red_flap(struct bgp_path_info *pi)
+{
+	bgp_damp_withdraw(pi, pi->net, AFI_IP, SAFI_UNICAST, 0);
+	vpn_leak_from_vrf_withdraw(def, red, pi);
+	bgp_damp_update(pi, pi->net, AFI_IP, SAFI_UNICAST);
+}
+
+/* pi is suppressed and not kept as history. */
+static bool suppressed(const struct bgp_path_info *pi)
+{
+	return CHECK_FLAG(pi->flags, BGP_PATH_DAMPED) && !CHECK_FLAG(pi->flags, BGP_PATH_HISTORY);
+}
+
+static void red_damping_clear(void)
+{
+	bgp_damp_info_clear(red, &red->damp[AFI_IP][SAFI_UNICAST], AFI_IP, SAFI_UNICAST);
+	run_queues();
+}
+
+static void damping_end_case(void)
+{
+	struct bgp_path_info *pi = red_network_dampened("10.18.3.0/24");
+
+	assert(pi);
+	probe_call("RED's network suppressed by a flap, then RED's dampening cleared");
+	probe_due("before it", "RED's dampening",
+		  !!CHECK_FLAG(red->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_DAMPENING), true);
+	red_flap(pi);
+	probe_due("before it", "the network suppressed", suppressed(pi), true);
+	probe_due("before it", "the network's copy", copies_of(pi, "65001:7", false), 0);
+	red_damping_clear();
+	probe_due("after it", "the network suppressed", suppressed(pi), false);
+	probe_due("after it", "the network's copy", copies_of(pi, "65001:7", false), 1);
+	probe_end_case("the end of a dampening", "the clear of all its routes");
+
+	probe_call("RED's network exported, suppressed again with its copy, then exported");
+	vpn_leak_from_vrf_update(def, red, pi);
+	bgp_damp_withdraw(pi, pi->net, AFI_IP, SAFI_UNICAST, 0);
+	bgp_damp_update(pi, pi->net, AFI_IP, SAFI_UNICAST);
+	probe_due("before it", "the network suppressed", suppressed(pi), true);
+	probe_due("before it", "the network's copy", copies_of(pi, "65001:7", false), 1);
+	vpn_leak_from_vrf_update(def, red, pi);
+	run_queues();
+	probe_due("after it", "the network's copy", copies_of(pi, "65001:7", false), 0);
+	probe_end_case("the end of a dampening", "a suppressed network exported");
+	red_end();
+}
+
+/* The flap and the clear of pi, its copy there before, with what is being deleted set around the clear. */
+static void deleted_clear(struct bgp_path_info *pi, const char *what, void (*deleting)(bool))
+{
+	probe_call(what);
+	vpn_leak_from_vrf_update(def, red, pi);
+	run_queues();
+	probe_due("before it", "the network's copy", copies_of(pi, "65001:7", false), 1);
+	red_flap(pi);
+	probe_due("before it", "the network suppressed", suppressed(pi), true);
+	deleting(true);
+	bgp_damp_info_clear(red, &red->damp[AFI_IP][SAFI_UNICAST], AFI_IP, SAFI_UNICAST);
+	deleting(false);
+	run_queues();
+	probe_due("after it", "the network suppressed", suppressed(pi), false);
+	probe_due("after it", "the network's copy", copies_of(pi, "65001:7", false), 0);
+}
+
+static void peer_deleting(bool on)
+{
+	if (on)
+		SET_FLAG(red->peer_self->flags, PEER_FLAG_DELETE);
+	else
+		UNSET_FLAG(red->peer_self->flags, PEER_FLAG_DELETE);
+}
+
+static void peer_deleted(bool on)
+{
+	static enum bgp_fsm_status was;
+
+	if (on) {
+		was = red->peer_self->connection->status;
+		red->peer_self->connection->status = Deleted;
+	} else {
+		red->peer_self->connection->status = was;
+	}
+}
+
+static void instance_deleting(bool on)
+{
+	if (on)
+		SET_FLAG(red->flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	else
+		UNSET_FLAG(red->flags, BGP_FLAG_DELETE_IN_PROGRESS);
+}
+
+static void damping_end_deleted_case(void)
+{
+	struct bgp_path_info *pi = red_network_dampened("10.18.4.0/24");
+
+	assert(pi);
+	deleted_clear(pi, "RED's network suppressed, its peer being deleted at the clear",
+		      peer_deleting);
+	probe_end_case("the end of a dampening", "its peer being deleted");
+	deleted_clear(pi, "RED's network suppressed, its peer deleted at the clear", peer_deleted);
+	probe_end_case("the end of a dampening", "its peer deleted");
+	deleted_clear(pi, "RED's network suppressed, RED being deleted at the clear",
+		      instance_deleting);
+	probe_end_case("the end of a dampening", "its instance being deleted");
+	red_end();
+}
+
+/*
  * The oracle: the VPN export copies of RED's sources after any sequence of
  * events are what a rebuild from RED's state gives (the exporter-wide
  * withdrawal and export of bgpd, the processing run until idle): for each
@@ -2691,7 +2898,12 @@ int main(void)
 	export_history_label_case();
 	export_inherited_service_case();
 	export_refused_takeover_case();
+	export_damped_case();
+	export_damped_label_case();
 	copy_audit("a source and its copies");
+	damping_end_case();
+	damping_end_deleted_case();
+	copy_audit("the end of a dampening");
 	export_map_rt_case();
 	export_map_none_case();
 	copy_audit("the extended communities of an export");

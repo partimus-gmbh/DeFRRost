@@ -1,0 +1,363 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+A route of a tenant has a VPN export copy only while dampening neither
+keeps it as history nor suppresses it: each event of dampening that
+changes this passes the route to the export.
+
+Topology ibgp_pe/: r1 runs bgpd --model, base AS 65001 with r2 (PE, AS
+65001, iBGP) as its VPN neighbor on r1-eth0. The tenant RED (VRF red,
+r1-eth1) has r3 (AS 65003) as its eBGP neighbor, exports under 65001:1
+with the route target 65001:101 and the label 101, and dampens its IPv4
+unicast. r3 announces 203.0.113.3/32.
+
+- A suppress-threshold above one penalty (half-life and longest
+  suppression one minute, reuse 750, suppress 2000): r3 withdraws the
+  route, r1 keeps it as history and r2 loses it. r3 announces it again:
+  r1 uses it, r2 has it.
+- A suppress-threshold below one penalty (reuse 750, suppress 900): r3
+  withdraws and announces again, r1 holds the route suppressed, r2 lacks
+  it. The penalty decays below the reuse (the reuse timer ticks each 10
+  seconds): r1 uses it again, r2 has it.
+- A long half-life (15 minutes, reuse 100, suppress 400): r3 changes the
+  route's MED to 50, a penalty of 500 that suppresses it at r1. r2 loses
+  the copy of the old MED.
+- The parameters changed again (the longest suppression 50 minutes), r3
+  changes the MED to 70: r1 holds the route suppressed. RED's dampening
+  disabled: r1 uses the route, r2 has it with MED 70.
+
+After every step the record of copies of r1 and r2 has no error
+(lib/bgp_copies.py).
+"""
+
+import os
+import sys
+
+import pytest
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(CWD, "../"))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from lib import bgp_copies
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    edits_ok,
+    native_edit_ok,
+    type_edits,
+    typed_on,
+)
+from lib.topogen import Topogen
+from tenant_lib import (
+    BGP,
+    backend,
+    established,
+    keeping_default,
+    tenant_path,
+    wait_for,
+    ORIGINS,
+    origin_vrfs,
+)
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+TOPOLOGY = "ibgp_pe"
+MODULE = "frr-bgp:bgp"
+R1 = "10.0.12.1"
+R2 = "10.0.12.2"
+R3 = "10.0.3.3"
+RED_RD = "65001:1"
+ROUTE = "203.0.113.3/32"
+RED_TABLE = 10
+MED = 50
+MED_AGAIN = 70
+
+INSTANCE = {
+    "autonomous-system": 65001,
+    "router-id": R1,
+    "ebgp-requires-policy": False,
+    "neighbor-defaults": {"timers": {"connect-retry": 1}},
+    "neighbor": [
+        {
+            "address": R2,
+            "remote-as": 65001,
+            "address-family": {
+                "ipv4-unicast": {"admin-state": "disable"},
+                "ipv4-vpn": {"admin-state": "enable"},
+            },
+        }
+    ],
+}
+
+EXPORT = {
+    "export-to-vpn": True,
+    "export-route-distinguisher": {
+        "as2": {"administrator": 65001, "assigned-number": 1}
+    },
+    "export-route-target": {"as2": [{"global-admin": 65001, "local-admin": 101}]},
+    "export-label": 101,
+}
+
+
+def damping(half_life, reuse, suppress, max_suppress):
+    "RED's dampening enabled with these parameters (minutes and penalties)."
+    return {
+        "enabled": True,
+        "half-life": half_life,
+        "reuse-threshold": reuse,
+        "suppress-threshold": suppress,
+        "max-suppress-time": max_suppress,
+    }
+
+
+# one penalty (1000) does not suppress
+NOT_SUPPRESSING = damping(1, 750, 2000, 1)
+# one penalty suppresses, for about 25 seconds
+SUPPRESSING = damping(1, 750, 900, 1)
+# a change of attribute (500) suppresses, for longer than the test
+LONG = damping(15, 100, 400, 60)
+# as LONG, its longest suppression shorter: a change that starts afresh
+LONG_AGAIN = damping(15, 100, 400, 50)
+
+
+def red():
+    "The tree of RED: its export, its neighbor r3, its dampening."
+    unicast = {"vpn-leaking": EXPORT, "dampening": NOT_SUPPRESSING}
+    bgp = {
+        "router-id": "10.0.3.1",
+        "ebgp-requires-policy": False,
+        "network-requires-rib-route": False,
+        "neighbor-defaults": {"timers": {"connect-retry": 1}},
+        "neighbor": [{"address": R3, "remote-as": 65003}],
+        "address-family": {"ipv4-unicast": unicast},
+    }
+    return {"frr-vrf:vrf": [{"name": "RED", "linux-vrf": "red", MODULE: bgp}]}
+
+
+@pytest.fixture(scope="module")
+def tgen(request):
+    "As test_bgp_model_vpn_export_labels.py, from ibgp_pe/."
+    tgen = Topogen(
+        {"s1": ("r1", "r2"), "s2": ("r1", "r3"), "s3": ("r1", "r4")},
+        request.module.__name__,
+    )
+    tgen.start_topology()
+    origin_vrfs(tgen.gears["r2"], *ORIGINS)
+    for name, router in tgen.routers().items():
+        conf = os.path.join(CWD, TOPOLOGY, name, "frr.conf")
+        router.load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
+    tgen.start_router()
+    r1 = tgen.gears["r1"]
+    r1.cmd_raises("ip link add red type vrf table %d" % RED_TABLE)
+    r1.cmd_raises("ip link set red up")
+    r1.cmd_raises("ip link set r1-eth1 master red")
+    r1.cmd_raises("ip link set r1-eth1 up")
+    r1.cmd_raises("ip addr replace 10.0.3.1/24 dev r1-eth1")
+    yield tgen
+    tgen.stop_topology()
+
+
+def routers(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    return tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
+
+
+def red_damping(r1, data):
+    "RED's dampening becomes data, in one commit."
+    family = {"address-family": {"ipv4-unicast": {"dampening": data}}}
+    edit_ok(r1, "merge", tenant_path("RED"), {MODULE: family})
+
+
+def r3_announces(r3, announce):
+    "r3 announces the route (announce) or withdraws it."
+    if announce:
+        family = {"ipv4-unicast": {"network": [{"prefix": ROUTE}]}}
+        edits_ok(r3, [("merge", BGP, {MODULE: {"address-family": family}})])
+    else:
+        xpath = BGP + "/address-family/ipv4-unicast/network[prefix='%s']" % ROUTE
+        edits_ok(r3, [("remove", xpath, None)])
+
+
+def r3_med(r3, med):
+    "r3 announces the route with the MED med, set by the route-map MED of its network."
+    entry = {
+        "sequence": 10,
+        "action": "permit",
+        "set-action": [
+            {"action": "frr-route-map:set-metric", "rmap-set-action": {"value": med}}
+        ],
+    }
+    network = {"prefix": ROUTE, "route-map": "MED"}
+    tree = {
+        "frr-route-map:lib": {"route-map": [{"name": "MED", "entry": [entry]}]},
+        "frr-vrf:vrf": [
+            {
+                "name": "default",
+                MODULE: {"address-family": {"ipv4-unicast": {"network": [network]}}},
+            }
+        ],
+    }
+    native_edit_ok(r3, "merge", "/", typed_on(r3, tree))
+
+
+def r1_state(r1):
+    """r1's path of the route from r3 in RED: "damped" (suppressed by
+    dampening), "history" (withdrawn, kept by dampening), "valid", None
+    (none), and its MED (0 none)."""
+    out = r1.vtysh_json("show bgp vrf red ipv4 unicast %s json" % ROUTE)
+    for path in (out or {}).get("paths", []):
+        if path.get("peer", {}).get("peerId") != R3:
+            continue
+        med = path.get("metric", 0)
+        if path.get("dampeningSuppressed"):
+            return "damped", med
+        if path.get("dampeningHistoryEntry"):
+            return "history", med
+        if path.get("valid"):
+            return "valid", med
+    return None, 0
+
+
+def r1_is(r1, want, med=None):
+    "A check: r1's path of the route is in the state want (and of MED med where given)."
+
+    def check():
+        state, got = r1_state(r1)
+        if state == want and (med is None or got == med):
+            return None
+        return "r1's path of %s in RED is %s with MED %s, not %s with MED %s" % (
+            ROUTE,
+            state,
+            got,
+            want,
+            med,
+        )
+
+    return check
+
+
+def r2_paths(r2):
+    "The paths of the route under RED's RD in r2's VPN table ([] none, None no answer)."
+    out = r2.vtysh_json("show bgp ipv4 vpn rd %s %s json" % (RED_RD, ROUTE))
+    if out is None:
+        return None
+    return out.get(RED_RD, {}).get("paths", [])
+
+
+def r2_has(r2, want, med=None):
+    "A check: r2 has the route under RED's RD (want, with MED med where given) or not."
+
+    def check():
+        paths = r2_paths(r2)
+        if paths is None:
+            return "r2 did not answer"
+        meds = [path.get("metric", 0) for path in paths]
+        if not want:
+            return None if not paths else "r2 has %s with the MEDs %s" % (ROUTE, meds)
+        if len(paths) == 1 and (med is None or meds == [med]):
+            return None
+        return "r2 has %d paths of %s with the MEDs %s, not one with MED %s" % (
+            len(paths),
+            ROUTE,
+            meds,
+            med,
+        )
+
+    return check
+
+
+def test_configuration_loads(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    for router in tgen.routers().values():
+        config_loads_ok(router)
+    wait_for(backend(tgen.gears["r1"]), "bgpd is no backend of mgmtd")
+
+
+def test_route_exported(tgen):
+    "RED dampens and exports r3's route: r2 has it."
+    r1, r2, _ = routers(tgen)
+    edits_ok(
+        r1,
+        [("replace", BGP, {MODULE: INSTANCE})]
+        + type_edits("default", {MODULE: INSTANCE}),
+    )
+    edits_ok(r1, keeping_default(r1, red()))
+    wait_for(established(r2, R1), "r2 never reached r1", count=90)
+    wait_for(r1_is(r1, "valid"), "r3's route at r1", count=90)
+    wait_for(r2_has(r2, True), "r3's route at r2")
+    bgp_copies.check("the route exported")
+
+
+def test_announced_again_out_of_history(tgen):
+    """A withdrawal that does not suppress keeps the route as history; the
+    announcement again makes it usable, and r2 has it."""
+    r1, r2, r3 = routers(tgen)
+    r3_announces(r3, False)
+    wait_for(r1_is(r1, "history"), "the route kept as history at r1")
+    wait_for(r2_has(r2, False), "the route gone at r2")
+    r3_announces(r3, True)
+    wait_for(r1_is(r1, "valid"), "the route usable again at r1")
+    wait_for(r2_has(r2, True), "the route announced again at r2")
+    bgp_copies.check("the route announced again out of history")
+
+
+def test_suppressed_then_reused(tgen):
+    """A flap suppresses the route: r2 lacks it while r1 holds it
+    suppressed, and has it once r1 uses it again."""
+    r1, r2, r3 = routers(tgen)
+    red_damping(r1, SUPPRESSING)
+    wait_for(r2_has(r2, True), "the route at r2 with the new parameters")
+    r3_announces(r3, False)
+    wait_for(r1_is(r1, "history"), "the route kept as history at r1")
+    r3_announces(r3, True)
+    wait_for(r1_is(r1, "damped"), "the route suppressed at r1")
+    wait_for(r2_has(r2, False), "the suppressed route at r2")
+    bgp_copies.check("the route suppressed")
+    wait_for(r1_is(r1, "valid"), "the route reused at r1", count=90)
+    wait_for(r2_has(r2, True), "the reused route at r2")
+    bgp_copies.check("the route reused")
+
+
+def test_changed_route_suppressed(tgen):
+    "A new MED suppresses the route at r1: r2 loses the copy of the old MED."
+    r1, r2, r3 = routers(tgen)
+    red_damping(r1, LONG)
+    wait_for(r1_is(r1, "valid", 0), "the route usable at r1 with the new parameters")
+    wait_for(r2_has(r2, True, 0), "the route at r2 with the new parameters")
+    r3_med(r3, MED)
+    wait_for(r1_is(r1, "damped", MED), "the route of the new MED suppressed at r1")
+    wait_for(r2_has(r2, False), "the suppressed route at r2")
+    bgp_copies.check("the changed route suppressed")
+
+
+def test_damping_disabled(tgen):
+    """Another new MED, the route suppressed at r1. RED's dampening disabled:
+    r1 uses the route, r2 has it with the new MED."""
+    r1, r2, r3 = routers(tgen)
+    red_damping(r1, LONG_AGAIN)
+    r3_med(r3, MED_AGAIN)
+    wait_for(
+        r1_is(r1, "damped", MED_AGAIN), "the route of the new MED suppressed at r1"
+    )
+    red_damping(r1, {"enabled": False})
+    wait_for(r1_is(r1, "valid", MED_AGAIN), "the route usable at r1")
+    wait_for(r2_has(r2, True, MED_AGAIN), "the route of the new MED at r2")
+    bgp_copies.check("the dampening disabled")
+
+
+def test_memory_leak(tgen):
+    if not tgen.is_memleak_enabled():
+        pytest.skip("Memory leak test/report is disabled")
+    tgen.report_memory_leaks()
+
+
+if __name__ == "__main__":
+    args = ["-s"] + sys.argv[1:]
+    sys.exit(pytest.main(args))
