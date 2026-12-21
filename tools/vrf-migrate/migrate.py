@@ -19,7 +19,9 @@ The rules, on one document:
    leaf vrf is linux-vrf. What other modules put into it moves along.
 2. Its domain list and its evpn go into its frr-services:l3vpn block.
 3. Its vpls entries go to services/vpls with vrf naming it. A vpls of
-   default without irb is a pure layer 2 bridge domain: no vrf.
+   default is routed there with an irb or with
+   advertise-subnet-prefix-route enabled in a domain of its list. Any
+   other is a pure layer 2 bridge domain: no vrf.
 4. A services/domain names its underlay-vrf: underlay-l3vpn, else default.
    A default the document has no entry of gets one.
 5. A static next hop's l3vpn is vrf.
@@ -35,9 +37,10 @@ The rules, on one document:
    note.
 
 A document without services/l3vpn whose domains all name underlay-vrf is
-of the new shape: only rule 6 applies to it (typed()), a type it has is
-kept and joined with the one its content asks. A file without a section
-is left as it is.
+of the new shape. Two rules apply to it: a vpls without vrf that
+advertises its subnets gets vrf default (subnets_in_default()), and rule 6
+(typed()), where a type it has is kept and joined with the one its content
+asks. A file without a section is left as it is.
 """
 
 import argparse
@@ -198,6 +201,42 @@ def _with_after(d, after, key, value):
     return out
 
 
+def _advertises_subnets(vpls):
+    "A domain of the vpls has advertise-subnet-prefix-route enabled."
+    return any(
+        (d.get("evpn") or {}).get("advertise-subnet-prefix-route") == "enable"
+        for d in _domains(vpls)
+    )
+
+
+def subnets_in_default(doc):
+    """doc, a document of the new shape, with vrf default at each vpls that
+    advertises its subnets and names no vrf. doc itself when there is none,
+    else a copy: doc is not changed."""
+    svc = doc.get(SVC)
+    if not isinstance(svc, dict):
+        return doc
+    out = {}
+    changed = False
+    for k, v in svc.items():
+        if _local(k) == "vpls":
+            new = [
+                (
+                    _with_after(e, ("name",), "vrf", "default")
+                    if "vrf" not in e and _advertises_subnets(e)
+                    else e
+                )
+                for e in v or []
+            ]
+            if any(a is not b for a, b in zip(new, v or [])):
+                changed = True
+                v = new
+        out[k] = v
+    if not changed:
+        return doc
+    return {k: (out if k == SVC else v) for k, v in doc.items()}
+
+
 def migrate_doc(doc, complete=True):
     """(the document of the new shape, notes). The document itself when it
     is not of the old shape. MigrateError for one that mixes both.
@@ -264,7 +303,7 @@ def migrate_doc(doc, complete=True):
             for k, val in v.items():
                 if _local(k) == "name":
                     new["name"] = "%s-%s" % (tenant, val) if val in clashes else val
-                    if tenant != "default" or "irb" in v:
+                    if tenant != "default" or "irb" in v or _advertises_subnets(v):
                         new["vrf"] = tenant
                         vpls_vrfs.add(tenant)
                 else:
@@ -390,8 +429,7 @@ def migrate_text(text):
     if not isinstance(doc, dict):
         raise MigrateError("the YANG section is no JSON object")
     new, notes = migrate_doc(doc)
-    if new is doc:
-        new = typed(doc)
+    new = typed(subnets_in_default(new))
     if new is doc:
         return text, []
     if not head.endswith("\n"):
