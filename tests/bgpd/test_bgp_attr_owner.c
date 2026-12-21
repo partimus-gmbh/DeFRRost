@@ -10,7 +10,9 @@
  * frees what the attribute names, and a caller gives back a reference it
  * took by its own pointer, not by the attribute's.
  *
- * The instance is BGP 65000 in the default VRF, made as bgpd makes it.
+ * The instance is BGP 65000 in the default VRF, made as bgpd makes it. A
+ * case that announces a route hands it to subgroup_announce_check() with
+ * an update group of its own, whose peer is in no list of the instance.
  * While a case watches the AS paths, aspath_free() keeps what it is given
  * until the watch ends, so no address freed in the case is handed out
  * again in it; a second free of one of them is counted and does nothing.
@@ -33,10 +35,13 @@
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_cfg.h"
+#include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_path.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
+#include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_vty.h"
 #include "tests/bgpd/test_bgp_attr_owner.h"
 #include "tests/bgpd/test_bgp_schema.h"
@@ -206,6 +211,112 @@ static void suppress_map_case(void)
 	route_map_delete(map);
 }
 
+/*
+ * A UPA route of an eBGP peer announced to an eBGP peer that takes UPA,
+ * through an outbound map that sets no extended community and then a
+ * non-transitive one: the announcement strips that one, and its UPA
+ * communities replace what is left. The lists the announcement made are
+ * the attribute's, and its flush frees them.
+ */
+static void upa_announce_case(void)
+{
+	struct route_map *map = route_map_get("UPA-OUT");
+	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
+	struct peer conf = {};
+	struct peer from = {};
+	struct peer_connection conf_connection = {};
+	struct peer_connection from_connection = {};
+	struct update_group group = {};
+	struct update_subgroup subgroup = {};
+	struct bgp_path_info path = {};
+	struct ecommunity_val eval;
+	struct ecommunity *ecom;
+	struct attr attr = {};
+	struct attr announced = {};
+	struct attr *stored;
+	struct in_addr router_id;
+	struct bgp_dest *dest;
+	struct prefix p;
+	char host[] = "upa-receiver";
+	char from_host[] = "upa-sender";
+	unsigned long lists;
+	bool sent;
+
+	assert(route_map_add_set(index, "extcommunity", "none") == RMAP_COMPILE_SUCCESS);
+	assert(route_map_add_set(index, "extcommunity bandwidth", "100 non-transitive") ==
+	       RMAP_COMPILE_SUCCESS);
+
+	conf.bgp = bgp;
+	conf.connection = &conf_connection;
+	conf_connection.peer = &conf;
+	conf.as = 65020;
+	conf.local_as = 65000;
+	conf.sort = BGP_PEER_EBGP;
+	conf.host = host;
+	conf.max_packet_size = BGP_STANDARD_MESSAGE_MAX_PACKET_SIZE;
+	SET_FLAG(conf.cap, PEER_CAP_AS4_ADV | PEER_CAP_AS4_RCV);
+	SET_FLAG(conf.af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_UPA | PEER_FLAG_SEND_EXT_COMMUNITY);
+	conf.filter[AFI_IP][SAFI_UNICAST].map[RMAP_OUT].name = (char *)"UPA-OUT";
+	conf.filter[AFI_IP][SAFI_UNICAST].map[RMAP_OUT].map = map;
+	assert(inet_pton(AF_INET, "203.0.113.9", &conf.nexthop.v4) == 1);
+	from = conf;
+	from.connection = &from_connection;
+	from_connection.peer = &from;
+	from.as = 65001;
+	from.host = from_host;
+	memset(from.filter, 0, sizeof(from.filter));
+	assert(inet_pton(AF_INET, "192.0.2.61", &from.remote_id) == 1);
+
+	group.bgp = bgp;
+	group.conf = &conf;
+	group.afi = AFI_IP;
+	group.safi = SAFI_UNICAST;
+	subgroup.update_group = &group;
+
+	/* as received: the AS path of the sender, a UPA community */
+	assert(inet_pton(AF_INET, "192.0.2.5", &router_id) == 1);
+	bgp_upa_extcom_new(router_id, 0, &eval);
+	ecom = ecommunity_new();
+	ecommunity_add_val(ecom, &eval, true, false);
+	attr.origin = BGP_ORIGIN_IGP;
+	bgp_attr_set(&attr, BGP_ATTR_ORIGIN);
+	attr.aspath = aspath_str2aspath("65001", ASNOTATION_PLAIN);
+	bgp_attr_set(&attr, BGP_ATTR_AS_PATH);
+	assert(inet_pton(AF_INET, "192.0.2.61", &attr.nexthop) == 1);
+	bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
+	bgp_attr_set_ecommunity(&attr, ecom);
+	stored = bgp_attr_intern(&attr);
+
+	assert(str2prefix("10.40.1.0/24", &p));
+	dest = bgp_node_get(bgp->rib[AFI_IP][SAFI_UNICAST], &p);
+	path.lock = 1;
+	path.net = dest;
+	path.peer = &from;
+	path.type = ZEBRA_ROUTE_BGP;
+	path.sub_type = BGP_ROUTE_NORMAL;
+	bgp_path_info_flags_init(&path, BGP_PATH_VALID | BGP_PATH_UPA);
+	bgp_path_info_attr_init(&path, stored);
+	bgp_dest_set_bgp_path_info(dest, &path);
+	bgp_dest_select(dest, &path);
+
+	lists = MTYPE_ECOMMUNITY->n_alloc;
+	sent = subgroup_announce_check(dest, &path, &subgroup, &p, &announced);
+	due("the route announced", sent, true);
+	due("the announcement carries the UPA community",
+	    sent && bgp_ecommunity_has_upa(bgp_attr_get_ecommunity(&announced)), true);
+	bgp_attr_flush(&announced);
+	bgp_attr_extra_discard(&announced);
+	due("the extended community lists held beyond those before the announcement",
+	    (long)(MTYPE_ECOMMUNITY->n_alloc - lists), 0);
+	check("a UPA announcement frees the empty list its communities replace");
+
+	bgp_dest_select(dest, NULL);
+	bgp_dest_set_bgp_path_info(dest, NULL);
+	bgp_dest_unlock_node(dest);
+	bgp_attr_unintern(&stored);
+	route_map_delete(map);
+}
+
 int main(void)
 {
 	as_t asn = 65000;
@@ -225,6 +336,7 @@ int main(void)
 
 	exclude_undefined_list_case();
 	suppress_map_case();
+	upa_announce_case();
 
 	printf("failures: %d\n", failed);
 	return failed;

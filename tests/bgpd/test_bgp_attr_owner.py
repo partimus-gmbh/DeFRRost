@@ -12,6 +12,7 @@ class TestBgpAttrOwner(frrtest.TestMultiOut):
 CASES = [
     "exclude of an undefined list after a prepend frees no part of the attribute",
     "a suppress map that prepends gives back the empty AS path it was asked with",
+    "a UPA announcement frees the empty list its communities replace",
 ]
 
 for case in CASES:
