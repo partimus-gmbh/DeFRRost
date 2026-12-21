@@ -380,7 +380,9 @@ already requested to be resilient keeps its own parameters.
    table.  An alternative form of the command is ``show ip import-check`` and this
    form of the command is deprecated at this point in time.
    User can get that information as JSON string when ``json`` key word
-   at the end of cli is presented.
+   at the end of cli is presented. Each entry of ``clientList`` shows
+   ``registrationId``, the lifetime id of the client's last register (0 for a
+   client that sends none).
 
 .. clicmd:: show ip nht route-map [vrf <NAME|all>] [json]
 

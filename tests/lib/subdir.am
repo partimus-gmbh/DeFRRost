@@ -962,3 +962,16 @@ tests_lib_test_bfd_timer_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_bfd_timer_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_bfd_timer_SOURCES = tests/lib/test_bfd_timer.c
 EXTRA_DIST += tests/lib/test_bfd_timer.py
+
+# the next-hop tracking messages: registers, zebra's answers and lib's decoder;
+# all of zebra but its main()
+if ZEBRA
+check_PROGRAMS += tests/lib/test_zapi_nht
+endif
+tests_lib_test_zapi_nht_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_zapi_nht_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_zapi_nht_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_lib_test_zapi_nht_SOURCES = tests/lib/test_zapi_nht.c
+EXTRA_DIST += tests/lib/test_zapi_nht.py

@@ -114,6 +114,27 @@ tests_zebra_test_zebra_errors_SOURCES = tests/zebra/test_zebra_errors.c
 EXTRA_DIST += \
 	tests/zebra/test_zebra_errors.py \
 	# end
+# zebra's answer to a next-hop request for a VRF it does not have, all of
+# zebra but its main(); the replies to the client are recorded
+# (test_zebra_nht_no_vrf.h says how)
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_nht_no_vrf
+endif
+tests_zebra_test_zebra_nht_no_vrf_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_nht_no_vrf_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_nht_no_vrf_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_nht_no_vrf_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=zserv_send_message \
+	# end
+tests_zebra_test_zebra_nht_no_vrf_SOURCES = \
+	tests/zebra/test_zebra_nht_no_vrf.c \
+	tests/zebra/test_zebra_nht_no_vrf.h \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_nht_no_vrf.py \
+	# end
 # the rules of frr-services as mgmtd and zebra check them
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_services_rules

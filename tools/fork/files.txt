@@ -105,6 +105,8 @@ bgpd/bgp_vpn_export.c
 bgpd/bgp_vpn_export.h
 bgpd/bgp_vpn_label.c
 bgpd/bgp_vpn_label.h
+bgpd/bgp_zebra_assoc.c
+bgpd/bgp_zebra_assoc.h
 isisd/isis_cfg_hold.c
 isisd/isis_cfg_hold.h
 isisd/isis_nb_check.c
@@ -282,6 +284,8 @@ tests/bgpd/test_bgp_neighbor_cfg_rules_graceful.c
 tests/bgpd/test_bgp_neighbor_cfg_rules_lifecycle.c
 tests/bgpd/test_bgp_neighbor_cfg_rules_transport.c
 tests/bgpd/test_bgp_nhc_nexthop.c
+tests/bgpd/test_bgp_nht_vrf_link.c
+tests/bgpd/test_bgp_nht_vrf_link.h
 tests/bgpd/test_bgp_path_set.c
 tests/bgpd/test_bgp_peer_timers.c
 tests/bgpd/test_bgp_process_queue.c
@@ -307,6 +311,8 @@ tests/bgpd/test_bgp_vpn_leak.h
 tests/bgpd/test_bgp_vpn_policy.c
 tests/bgpd/test_bgp_vpn_policy.h
 tests/bgpd/test_bgp_vty_return.c
+tests/bgpd/test_bgp_zebra_assoc.c
+tests/bgpd/test_bgp_zebra_assoc_model.c
 tests/bgpd/test_bmp_fanq.c
 tests/bgpd/test_rmap_set_words.c
 tests/helpers/c/root_list_module.h
@@ -356,6 +362,7 @@ tests/lib/test_vty_backup.c
 tests/lib/test_vty_stage.c
 tests/lib/test_yang_enum.c
 tests/lib/test_zapi_nexthop_cmp.c
+tests/lib/test_zapi_nht.c
 tests/lib/test_zclient_opaque_notify.c
 tests/lib/test_zclient_redist_vrf.c
 tests/lib/test_zclient_refused_encode.c
@@ -396,6 +403,8 @@ tests/zebra/test_zebra_evpn_binding.c
 tests/zebra/test_zebra_evpn_full.c
 tests/zebra/test_zebra_evpn_inst.c
 tests/zebra/test_zebra_evpn_req.c
+tests/zebra/test_zebra_nht_no_vrf.c
+tests/zebra/test_zebra_nht_no_vrf.h
 tests/zebra/test_zebra_otable.c
 tests/zebra/test_zebra_pw_name.c
 tests/zebra/test_zebra_router_rules.c

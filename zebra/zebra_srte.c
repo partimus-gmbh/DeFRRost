@@ -81,8 +81,9 @@ struct zebra_sr_policy *zebra_sr_policy_find_by_name(char *name)
 	return NULL;
 }
 
-static int zebra_sr_policy_notify_update_client(struct zebra_sr_policy *policy,
-						struct zserv *client)
+/* The policy's answer for a registration of its endpoint */
+struct stream *zebra_sr_policy_answer_encode(const struct zebra_sr_policy *policy,
+					     const struct rnh *rnh)
 {
 	const struct zebra_nhlfe *nhlfe;
 	struct stream *s;
@@ -92,8 +93,8 @@ static int zebra_sr_policy_notify_update_client(struct zebra_sr_policy *policy,
 	struct zapi_nexthop znh;
 	int ret;
 
-	/* Get output stream. */
-	s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+	/* Get output stream: today's room for next hops after the answer's header */
+	s = stream_new(ZEBRA_NHT_POLICY_PACKET_SIZE);
 
 	zclient_create_header(s, ZEBRA_NEXTHOP_UPDATE, zvrf_id(policy->zvrf));
 
@@ -131,6 +132,7 @@ static int zebra_sr_policy_notify_update_client(struct zebra_sr_policy *policy,
 			  __func__, policy->endpoint.ipa_type);
 		frr_exit_with_buffer_flush(1);
 	}
+	zebra_rnh_answer_header(s, rnh, ZAPI_NHT_PRODUCER_POLICY_UP);
 	stream_putl(s, policy->color);
 
 	num = 0;
@@ -158,13 +160,23 @@ static int zebra_sr_policy_notify_update_client(struct zebra_sr_policy *policy,
 	stream_putw_at(s, nump, num);
 	stream_putw_at(s, 0, stream_get_endp(s));
 
-	client->nh_last_upd_time = monotime(NULL);
-	return zserv_send_message(client, s);
+	return s;
 
 failure:
 
 	stream_free(s);
-	return -1;
+	return NULL;
+}
+
+static int zebra_sr_policy_notify_update_client(struct zebra_sr_policy *policy, struct rnh *rnh)
+{
+	struct stream *s = zebra_sr_policy_answer_encode(policy, rnh);
+
+	if (!s)
+		return -1;
+
+	rnh->client->nh_last_upd_time = monotime(NULL);
+	return zserv_send_message(rnh->client, s);
 }
 
 /* Context structure for SR policy notification iterator */
@@ -183,10 +195,11 @@ static int zebra_sr_policy_notify_client_cb(struct rnh *rnh, void *arg)
 		return 0;
 
 	if (ctx->policy->status == ZEBRA_SR_POLICY_UP)
-		zebra_sr_policy_notify_update_client(ctx->policy, client);
+		zebra_sr_policy_notify_update_client(ctx->policy, rnh);
 	else
 		/* Fallback to the IGP shortest path. */
-		zebra_send_rnh_update(rnh, client, ctx->vrf_id, ctx->policy->color);
+		zebra_send_rnh_update(rnh, client, ctx->vrf_id, ctx->policy->color,
+				      ZAPI_NHT_PRODUCER_POLICY_DOWN);
 
 	return 0;
 }

@@ -1513,3 +1513,52 @@ tests_bgpd_test_bgp_vpn_export_plan_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_vpn_export_plan_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_vpn_export_plan_SOURCES = tests/bgpd/test_bgp_vpn_export_plan.c
 EXTRA_DIST += tests/bgpd/test_bgp_vpn_export_plan.py
+
+# the association with zebra: every row and pair of its transition, the
+# messages and ids, the cancellation, the answer check
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_zebra_assoc
+endif
+tests_bgpd_test_bgp_zebra_assoc_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_zebra_assoc_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_zebra_assoc_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_zebra_assoc_SOURCES = tests/bgpd/test_bgp_zebra_assoc.c
+EXTRA_DIST += tests/bgpd/test_bgp_zebra_assoc.py
+
+# the registrations with zebra over the association, searched breadth first
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_zebra_assoc_model
+endif
+tests_bgpd_test_bgp_zebra_assoc_model_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_zebra_assoc_model_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_zebra_assoc_model_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_zebra_assoc_model_SOURCES = tests/bgpd/test_bgp_zebra_assoc_model.c
+EXTRA_DIST += tests/bgpd/test_bgp_zebra_assoc_model.py
+
+# bgp_vrf_link() replacing a known VRF id while a registration is in zebra:
+# what goes to zebra and what an answer for the old id does
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_nht_vrf_link
+endif
+tests_bgpd_test_bgp_nht_vrf_link_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_nht_vrf_link_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_nht_vrf_link_LDADD = $(BGP_TEST_LDADD)
+# the zebra connection (test_bgp_nht_vrf_link.h says what each does)
+tests_bgpd_test_bgp_nht_vrf_link_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=zclient_send_rnh_id \
+	-Wl,--wrap=bgp_zebra_num_connects \
+	# end
+tests_bgpd_test_bgp_nht_vrf_link_SOURCES = \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	tests/bgpd/test_bgp_nht_vrf_link.c \
+	tests/bgpd/test_bgp_nht_vrf_link.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_nht_vrf_link_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_nht_vrf_link.py
