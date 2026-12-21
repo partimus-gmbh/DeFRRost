@@ -27,7 +27,10 @@
  * - the default instance made again: a commit finds no reason in a domain
  *   that had one and asks the full replay; an add before a commit, to a
  *   domain whose VNI went with the old instance, publishes and asks its
- *   replay, and zebra's delete then takes it down.
+ *   replay, and zebra's delete then takes it down;
+ * - a domain with wrong VRF that a commit ends logs nothing of its reason;
+ *   the echo logs a domain that went with the old zebra under zebra
+ *   debugging, and not under the debugging of a prefix.
  */
 
 #include <zebra.h>
@@ -80,6 +83,11 @@ struct request {
 static struct request requests[64];
 static unsigned int nrequests;
 
+/* the messages logged that hold the text watched (log_watch()) */
+static struct zlog_target capture;
+static const char *watched;
+static unsigned int logged;
+
 
 bool __wrap_bgp_zebra_evpn_connected(void)
 {
@@ -93,6 +101,38 @@ void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *
 	requests[nrequests++] = (struct request){ .scope = scope, .vni = vni, .id = id };
 }
 
+static void capture_log(struct zlog_target *zt, struct zlog_msg *msgs[], size_t nmsgs)
+{
+	const char *text;
+	size_t len;
+
+	for (size_t i = 0; i < nmsgs; i++) {
+		text = zlog_msg_text(msgs[i], &len);
+		if (watched && memmem(text, len, watched, strlen(watched)))
+			logged++;
+	}
+}
+
+/* Count the messages logged from here on that hold text (NULL: none). */
+static void log_watch(const char *text)
+{
+	watched = text;
+	logged = 0;
+}
+
+/* The debug command line given by the operator: whether it was taken. */
+static bool debug_command(const char *line)
+{
+	struct vty *vty = vty_new();
+	int ret;
+
+	vty->type = VTY_TERM;
+	vty->node = ENABLE_NODE;
+	ret = cmd_execute(vty, line, NULL, 0);
+	vty_close(vty);
+	return ret == CMD_SUCCESS;
+}
+
 static void check(const char *name, bool ok)
 {
 	printf("%s: %s\n", name, ok ? "OK" : "failed");
@@ -100,25 +140,9 @@ static void check(const char *name, bool ok)
 		failed = 1;
 }
 
-/* One commit of the tree with bd100 and bd200. */
-static bool commit(void)
+/* One commit of the tree json. */
+static bool commit_tree(const char *json)
 {
-	/* every line but the last ends with an opening brace */
-	const char *json = "{\"frr-services:services\":{"
-			   "\"domain\":[{"
-			   "\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{"
-			   "\"vxlan\":{}}}],\"vpls\":[{"
-			   "\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{"
-			   "\"name\":\"dc\",\"evpn\":{"
-			   "\"vni\":100,\"rd\":{"
-			   "\"auto-index\":10}}}]},{"
-			   "\"name\":\"bd200\",\"vrf\":\"RED\",\"domain\":[{"
-			   "\"name\":\"dc\",\"evpn\":{"
-			   "\"vni\":200,\"rd\":{"
-			   "\"auto-index\":20}}}]}]},\"frr-vrf:vrf\":[{"
-			   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
-			   "\"autonomous-system\":65001}},{"
-			   "\"name\":\"RED\",\"type\":\"tenant\"}]}";
 	struct lyd_node *dnode = NULL;
 
 	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,
@@ -133,6 +157,44 @@ static bool commit(void)
 	bgp_model_evpn_requests();
 	lyd_free_all(dnode);
 	return true;
+}
+
+/* One commit of the tree with bd100 and bd200. */
+static bool commit(void)
+{
+	/* every line but the last ends with an opening brace */
+	return commit_tree("{\"frr-services:services\":{"
+			   "\"domain\":[{"
+			   "\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{"
+			   "\"vxlan\":{}}}],\"vpls\":[{"
+			   "\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{"
+			   "\"name\":\"dc\",\"evpn\":{"
+			   "\"vni\":100,\"rd\":{"
+			   "\"auto-index\":10}}}]},{"
+			   "\"name\":\"bd200\",\"vrf\":\"RED\",\"domain\":[{"
+			   "\"name\":\"dc\",\"evpn\":{"
+			   "\"vni\":200,\"rd\":{"
+			   "\"auto-index\":20}}}]}]},\"frr-vrf:vrf\":[{"
+			   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
+			   "\"autonomous-system\":65001}},{"
+			   "\"name\":\"RED\",\"type\":\"tenant\"}]}");
+}
+
+/* One commit of the tree with bd200 alone: bd100 ends. */
+static bool commit_without_bd100(void)
+{
+	/* every line but the last ends with an opening brace */
+	return commit_tree("{\"frr-services:services\":{"
+			   "\"domain\":[{"
+			   "\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{"
+			   "\"vxlan\":{}}}],\"vpls\":[{"
+			   "\"name\":\"bd200\",\"vrf\":\"RED\",\"domain\":[{"
+			   "\"name\":\"dc\",\"evpn\":{"
+			   "\"vni\":200,\"rd\":{"
+			   "\"auto-index\":20}}}]}]},\"frr-vrf:vrf\":[{"
+			   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
+			   "\"autonomous-system\":65001}},{"
+			   "\"name\":\"RED\",\"type\":\"tenant\"}]}");
 }
 
 /* The default instance with its router-id. */
@@ -402,6 +464,33 @@ static void cases(void)
 	del(100);
 	check("zebra's delete then takes bd100 down", !live(100));
 	commit();
+
+	fresh();
+	add(100, BLUE_ID);
+	log_watch("is gone, it may go live");
+	ok = commit_without_bd100();
+	check("a commit ends bd100 with wrong VRF", ok && !strcmp(reason(100), "?"));
+	check("bd100's end logs nothing of its reason", logged == 0);
+	log_watch(NULL);
+	commit();
+
+	ok = debug_command("debug bgp zebra");
+	fresh();
+	reconnect();
+	log_watch("VNI 100 gone with the old zebra");
+	echo();
+	check("zebra debugging on, the echo without bd100's add logs that it went",
+	      ok && !live(100) && logged == 1);
+	ok = debug_command("debug bgp zebra prefix 192.0.2.0/24");
+	fresh();
+	reconnect();
+	log_watch("VNI 100 gone with the old zebra");
+	echo();
+	check("zebra debugging of a prefix, the echo without bd100's add takes it down",
+	      ok && !live(100));
+	check("zebra debugging of a prefix, the echo logs nothing of bd100", logged == 0);
+	log_watch(NULL);
+	debug_command("no debug bgp zebra");
 }
 
 int main(int argc, char **argv)
@@ -427,11 +516,15 @@ int main(int argc, char **argv)
 	red(RED_ID);
 	vrf_get(BLUE_ID, "BLUE");
 	str2ipaddr("10.0.0.1", &vtep);
+	capture.prio_min = LOG_DEBUG;
+	capture.logfn = capture_log;
+	zlog_target_replace(NULL, &capture);
 	if (!instance_make()) {
 		printf("no default instance\n");
 		return 1;
 	}
 	cases();
+	zlog_target_replace(&capture, NULL);
 
 	printf("end.\n");
 	bgp_model_evpn_terminate();

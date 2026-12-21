@@ -37,5 +37,10 @@ for case in [
     "the default instance made again, a commit finds no reason in bd100",
     "the default instance made again, an add in RED before a commit makes bd100 live and asks its replay",
     "zebra's delete then takes bd100 down",
+    "a commit ends bd100 with wrong VRF",
+    "bd100's end logs nothing of its reason",
+    "zebra debugging on, the echo without bd100's add logs that it went",
+    "zebra debugging of a prefix, the echo without bd100's add takes it down",
+    "zebra debugging of a prefix, the echo logs nothing of bd100",
 ]:
     TestBgpModelEvpnZebra.okfail(case)
