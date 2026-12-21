@@ -3030,16 +3030,16 @@ static int delete_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 	afi_t afi = AFI_L2VPN;
 	safi_t safi = SAFI_EVPN;
 
-	/* First, locate the route node within the VNI. If it doesn't exist,
-	 * there
-	 * is nothing further to do.
-	 * NOTE: There is no RD here.
+	/*
+	 * vpn's publication in the global table, found by its publisher, goes
+	 * also where the VNI table holds no entry under p any more.
 	 */
+	delete_global_evpn_route(bgp, vpn, p);
+
+	/* the route node within the VNI, if any (there is no RD here) */
 	dest = evpn_bd_node_lookup(vpn, p, NULL);
 	if (!dest)
 		return 0;
-
-	delete_global_evpn_route(bgp, vpn, p);
 
 	/*
 	 * The VNI table keys a MAC/IP path by its IP: the path goes below

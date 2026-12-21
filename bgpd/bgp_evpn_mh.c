@@ -569,6 +569,11 @@ int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es, struct evp
  *
  * Note: vpn is applicable only to EAD-EVI routes (NULL for EAD-ES and
  * ESR).
+ *
+ * The publication in the global table is found by its publisher under the
+ * global key, and withdrawn also where the ES or VNI table holds no entry
+ * under p: an EAD key there holds the originator, which can have changed
+ * since the route went out, the global key does not.
  */
 static int bgp_evpn_mh_route_delete(struct bgp *bgp, struct bgp_evpn_es *es, struct evpn_bd *vpn,
 				    struct bgp_evpn_es_frag *es_frag, struct prefix_evpn *p)
@@ -592,14 +597,6 @@ static int bgp_evpn_mh_route_delete(struct bgp *bgp, struct bgp_evpn_es *es, str
 		prd = &es_frag->prd;
 		publisher = bgp_evpn_publisher_es(es);
 	}
-
-	/* First, locate the route node within the ESI or VNI.
-	 * If it doesn't exist, there is nothing to do.
-	 * Note: there is no RD here.
-	 */
-	dest = bgp_node_lookup(rt_table, (struct prefix *)p);
-	if (!dest)
-		return 0;
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_RT))
 		zlog_debug(
@@ -629,6 +626,11 @@ static int bgp_evpn_mh_route_delete(struct bgp *bgp, struct bgp_evpn_es *es, str
 			bgp_process(bgp, global_dest, pi, afi, safi);
 		bgp_dest_unlock_node(global_dest);
 	}
+
+	/* the route node within the ESI or VNI, if any (there is no RD here) */
+	dest = bgp_node_lookup(rt_table, (struct prefix *)p);
+	if (!dest)
+		return 0;
 
 	/*
 	 * Delete route entry in the ESI or VNI routing table by the selection
