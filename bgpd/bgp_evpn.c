@@ -3464,7 +3464,7 @@ int update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 		return 0;
 
 	/* held, the release regenerates them (bgp_evpn_hold.h) */
-	if (bgp_evpn_hold_note(bgp, vpn->vni, BGP_EVPN_HOLD_VNI_UPDATE))
+	if (bgp_evpn_hold_note(bgp, vpn, BGP_EVPN_HOLD_VNI_UPDATE))
 		return 0;
 
 	update_type1_routes_for_evi(bgp, vpn);
@@ -4907,7 +4907,7 @@ void bgp_evpn_self_mac_changed(const struct ethaddr *mac)
 static int install_routes_for_vrf(struct bgp *bgp_vrf)
 {
 	/* held, the release installs under the final RTs */
-	if (bgp_evpn_hold_note(bgp_vrf, 0, BGP_EVPN_HOLD_VRF_INSTALL))
+	if (bgp_evpn_hold_note(bgp_vrf, NULL, BGP_EVPN_HOLD_VRF_INSTALL))
 		return 0;
 	return install_uninstall_routes_for_vrf(bgp_vrf, true);
 }
@@ -4929,7 +4929,7 @@ static int install_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 	 * for this VNI.
 	 */
 	/* held, the release installs under the final RTs */
-	if (bgp_evpn_hold_note(bgp, vpn->vni, BGP_EVPN_HOLD_VNI_INSTALL))
+	if (bgp_evpn_hold_note(bgp, vpn, BGP_EVPN_HOLD_VNI_INSTALL))
 		return 0;
 	return install_uninstall_routes_for_vni(bgp, vpn, true);
 }
@@ -5444,7 +5444,7 @@ void update_advertise_vrf_routes(struct bgp *bgp_vrf)
 		return;
 
 	/* held, the release advertises every source once */
-	if (bgp_evpn_hold_note(bgp_vrf, 0, BGP_EVPN_HOLD_VRF_ADVERTISE))
+	if (bgp_evpn_hold_note(bgp_vrf, NULL, BGP_EVPN_HOLD_VRF_ADVERTISE))
 		return;
 
 	if (advertise_type5_routes_bestpath(bgp_vrf, AFI_IP, SAFI_MPLS_VPN))
@@ -5585,7 +5585,7 @@ static void update_advertise_vni_routes(struct bgp *bgp, struct evpn_bd *vpn)
 	safi_t safi = SAFI_EVPN;
 
 	/* held, the release advertises them under the final RD */
-	if (bgp_evpn_hold_note(bgp, vpn->vni, BGP_EVPN_HOLD_VNI_ADVERTISE))
+	if (bgp_evpn_hold_note(bgp, vpn, BGP_EVPN_HOLD_VNI_ADVERTISE))
 		return;
 
 	/* no RD: the local routes stay in the VNI's tables until it has one */
@@ -7029,7 +7029,7 @@ void bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
 	 * derivation and the origination run at the release, with the router
 	 * id the transaction ends with.
 	 */
-	if (bgp_evpn_hold_note(bgp, 0, BGP_EVPN_HOLD_ROUTER_ID))
+	if (bgp_evpn_hold_note(bgp, NULL, BGP_EVPN_HOLD_ROUTER_ID))
 		return;
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
@@ -9778,7 +9778,7 @@ void bgp_evpn_flood_control_change(struct bgp *bgp)
 	 * many modes of the instance and its VNIs the transaction changes
 	 * (bgp_evpn_hold.h)
 	 */
-	if (bgp_evpn_hold_note(bgp, 0, BGP_EVPN_HOLD_FLOOD))
+	if (bgp_evpn_hold_note(bgp, NULL, BGP_EVPN_HOLD_FLOOD))
 		return;
 
 	hash_iterate(bgp->evpn_bd_hash, advertise_withdraw_type3, bgp);
