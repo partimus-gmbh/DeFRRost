@@ -1402,6 +1402,7 @@ tests_bgpd_test_bgp_commit_hold_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_evpn_vni_advertise_global \
 	-Wl,--wrap=bgp_evpn_flood_control_change \
 	-Wl,--wrap=bgp_evpn_vrf_install_routes \
+	-Wl,--wrap=bgp_evpn_vrf_rt2_receive_apply \
 	-Wl,--wrap=bgp_evpn_handle_router_id_update \
 	-Wl,--wrap=evpn_bd_lookup \
 	-Wl,--wrap=bgp_evpn_export_type5_route \
