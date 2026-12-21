@@ -35,6 +35,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_route.h"
+#include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_revalidate.h"
 #include "bgpd/bgp_rpki.h"
 #include "bgpd/bgp_rpki_cfg.h"
@@ -747,6 +748,11 @@ static void rpki_revalidate_vrf(struct rpki_vrf *rpki_vrf)
 			for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))
 				revalidate_local_routes(bgp, dest, afi, safi);
 		}
+		/*
+		 * an export route-map reads the answers: the inbound re-run
+		 * above is queued, this pass reads them with each path as it is
+		 */
+		vpn_leak_to_vpn_pass_instance(bgp);
 	}
 
 	RPKI_DEBUG("Revalidated all routes (%s)",
@@ -825,6 +831,7 @@ static void bgpd_sync_callback(struct event *event)
 
 static void revalidate_bgp_node(struct bgp *bgp, struct bgp_dest *bgp_dest, afi_t afi, safi_t safi)
 {
+	struct bgp_path_info *pi;
 	struct bgp_adj_in *ain;
 	mpls_label_t *label;
 	uint8_t num_labels;
@@ -841,6 +848,12 @@ static void revalidate_bgp_node(struct bgp *bgp, struct bgp_dest *bgp_dest, afi_
 	}
 
 	revalidate_local_routes(bgp, bgp_dest, afi, safi);
+
+	/* an export route-map reads the answer: each path passes the export */
+	if (safi == SAFI_UNICAST && (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
+				     bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
+		for (pi = bgp_dest_get_bgp_path_info(bgp_dest); pi; pi = pi->next)
+			vpn_leak_from_vrf_update(bgp_get_default(), bgp, pi);
 }
 
 static void rpki_update_cb_sync_rtr(struct rtr_pfx_table *p __attribute__((unused)),
