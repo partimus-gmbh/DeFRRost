@@ -2944,7 +2944,9 @@ incoming/outgoing directions.
    its broadcast domains and of every Ethernet segment. It reports the
    errors it finds now, each due zero: a record or a link that does not
    agree with the reference of its copy, a record without a link
-   (``recordWithoutLink``), a copy whose kind its table cannot hold
+   (``recordWithoutLink``), two VPN export copies of one source, not
+   removed, with one route distinguisher and transport
+   (``exportCopiesOfOneKey``), a copy whose kind its table cannot hold
    (``copyKindNotOfItsTable``: a VPN export
    outside an RD's table of a VPN RIB, a VRF import outside a unicast RIB,
    an EVPN import outside a unicast RIB and the tables of EVPN, an ES import

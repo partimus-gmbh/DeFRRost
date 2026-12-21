@@ -403,6 +403,17 @@ void bgp_vpn_label_wait_set(struct bgp *bgp, afi_t afi, const struct bgp_path_in
 	w->why = why;
 }
 
+bool bgp_vpn_label_wait_of(struct bgp *bgp, afi_t afi, const struct bgp_path_info *path)
+{
+	struct bgp_vpn_label_waiting key = {};
+
+	if (!bgp_vpn_label_waits || (afi != AFI_IP && afi != AFI_IP6))
+		return false;
+	key.policy = &bgp->vpn_policy[afi];
+	key.path = path;
+	return !!hash_lookup(bgp_vpn_label_waits, &key);
+}
+
 static void bgp_vpn_label_wait_flush_one(struct hash_bucket *bucket, void *arg)
 {
 	struct bgp_vpn_label_waiting *w = bucket->data;

@@ -62,6 +62,11 @@ struct bgp_copy_link {
 	/* the audit that last walked the link */
 	uint32_t mark;
 	uint8_t kind;
+	/*
+	 * Of a VPN export copy, how it forwards: its key with the RD of its
+	 * destination (enum bgp_vpn_export_transport). 0 for the other kinds.
+	 */
+	uint8_t transport;
 };
 
 /* The record of one source path: the links of its copies, at least one. */
@@ -96,10 +101,15 @@ extern void bgp_copy_link(struct bgp_copy_link *link, struct bgp_path_info *copy
  */
 extern void bgp_copy_unlink(struct bgp_copy_link *link);
 /*
- * The reap of pi from dest, first, while dest is held: a copy's link
- * leaves its record (bgp_copy_unlink()).
+ * The reap of pi from dest, first, while dest is held: a source of VPN
+ * export leaves it (vpn_leak_from_vrf_reap()), then a copy's link leaves
+ * its record (bgp_copy_unlink()).
  */
 extern void bgp_copy_reap(struct bgp_dest *dest, struct bgp_path_info *pi);
+/* A VPN export copy takes over the key of another transport. */
+extern void bgp_copy_retag(struct bgp_copy_link *link, uint8_t transport);
+/* source's record lists a copy of kind. */
+extern bool bgp_copy_has_kind(const struct bgp_path_info *source, enum bgp_copy_kind kind);
 /*
  * The free of path, first: if copies still list it, every link leaves the
  * record, the record is freed and the event counted. The copies keep their
@@ -131,7 +141,8 @@ extern struct bgp_copy_sources_head *bgp_copy_sources(void);
  * the list, an RD's table taken out of its root) counts only in
  * links_not_found. It takes no lock, hold or reference, calls nothing
  * that can free, never follows a reference to a source: it compares its
- * value. It writes only the marks of the records and links, never 0.
+ * value. It reads a copy's destination through the copy: a linked copy is
+ * in its table. It writes only the marks of the records and links, never 0.
  */
 struct bgp_copy_audit {
 	/* errors of the current state, each due zero */
@@ -142,6 +153,7 @@ struct bgp_copy_audit {
 	uint32_t link_kind;	    /* A: a link of no kind */
 	uint32_t record_count;	    /* A: a record's count is not the links walked */
 	uint32_t record_empty;	    /* A: a record without a link */
+	uint32_t export_key;	    /* A: two VPN export copies not removed of one key */
 	uint32_t numbers;	    /* A: the process-wide numbers are not the walked */
 	uint32_t copy_link_copy;    /* B: the link of a copy names another path */
 	uint32_t copy_unwalked;	    /* B: the link or its record not walked by A */
