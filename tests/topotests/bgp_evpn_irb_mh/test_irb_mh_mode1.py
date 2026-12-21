@@ -63,6 +63,13 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 MODE = 1
 
+# Seconds of traffic over a neighbor entry whose probes stay unanswered. The
+# kernel holds such an entry in DELAY for 5 s and in PROBE for 3 s. An entry
+# that is not marked as backed by the control plane fails then, a marked one
+# goes back to STALE and through the same again: 15 s reach into the second
+# PROBE.
+SYNCED_TRAFFIC = 15
+
 
 def setup_module(mod):
     if not topotest.platform_has_evpn():
@@ -112,16 +119,21 @@ def test_resolve_reply_on_peer(requester, family):
     host routed by the requester then reaches hm. The non-DF leaf2
     resolves as well as the DF.
 
-    Loss of the routed host's pings is reported, not failed: the
-    requester's kernel probes the synced entry with the shared MAC as
-    source, and the replies to those probes end at the peer as well."""
+    The requester's kernel probes the synced entry with the shared MAC as
+    source, and the replies to those probes end at the peer as well, so
+    hm stays local-inactive there. Traffic that keeps the entry in use
+    must not lose a packet over that. SYNCED_TRAFFIC says how long."""
     tgen = _tgen()
     peer = peer_of(requester)
     target = case_reply_on_peer(tgen, MODE, requester, family)
     expect(check_zebra_host, tgen.gears[peer], 100, target, active=True)
     expect(check_host_route, tgen, peer, 100, target)
-    expect(check_zebra_host, tgen.gears[requester], 100, target)
-    loss_probe(tgen, ROUTED[requester], target, "mode 1 reply on peer")
+    expect(check_zebra_host, tgen.gears[requester], 100, target, active=False)
+    what = "mode 1 reply on peer"
+    lost = loss_probe(tgen, ROUTED[requester], target, what, SYNCED_TRAFFIC)
+    assert lost == 0
+    result = check_zebra_host(tgen.gears[requester], 100, target, active=False)
+    assert result is None, result
 
 
 @pytest.mark.parametrize("family", ("ipv4", "ipv6"))
