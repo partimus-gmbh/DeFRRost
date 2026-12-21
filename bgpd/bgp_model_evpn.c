@@ -1566,9 +1566,10 @@ static enum bgp_evpn_autort_cfgd mevpn_autort(const struct lyd_node *entry, enum
 	case ZSVC_AUTORT_NEVER:
 		return BGP_EVPN_AUTORT_ADD_NEVER;
 	case ZSVC_AUTORT_IF_NO_MANUAL:
+		return BGP_EVPN_AUTORT_ADD_IF_NO_MANUAL;
+	case ZSVC_AUTORT_UNSET:
 		break;
 	}
-	/* unset and if-no-manual are the default mode */
 	return BGP_EVPN_AUTORT_NOT_CFGD;
 }
 

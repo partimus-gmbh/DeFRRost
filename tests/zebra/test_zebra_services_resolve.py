@@ -43,10 +43,9 @@ for what in ("BD", "IP-VRF"):
 for direction in ("import", "export"):
     for value in ("always", "if-no-manual", "never"):
         CASES.append("auto-route-target: %s %s" % (direction, value))
-    CASES.append(
-        "auto-route-target: %s unset, the other direction never, if-no-manual"
-        % direction
-    )
+    for other in ("the other direction never", "the other direction if-no-manual"):
+        CASES.append("auto-route-target: %s unset, %s" % (direction, other))
+    CASES.append("auto-route-target: %s unset, both unset" % direction)
 CASES += [
     "duplicate-address-detection: unset, detect with 5 moves in 180 s, no freeze",
     "duplicate-address-detection: detect disable",

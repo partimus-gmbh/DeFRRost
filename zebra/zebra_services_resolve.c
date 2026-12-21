@@ -156,9 +156,11 @@ enum zsvc_autort zsvc_resolve_autort(const struct lyd_node *entry, enum zsvc_rt_
 
 	snprintfrr(path, sizeof(path), "evpn/route-target/%s/auto-route-target", svc_rt_dir(dir));
 	value = svc_value(entry, path);
-	if (value && !strcmp(value, "always"))
+	if (!value)
+		return ZSVC_AUTORT_UNSET;
+	if (!strcmp(value, "always"))
 		return ZSVC_AUTORT_ALWAYS;
-	if (value && !strcmp(value, "never"))
+	if (!strcmp(value, "never"))
 		return ZSVC_AUTORT_NEVER;
 	return ZSVC_AUTORT_IF_NO_MANUAL;
 }

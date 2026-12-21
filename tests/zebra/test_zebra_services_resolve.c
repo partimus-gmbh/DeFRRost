@@ -10,7 +10,8 @@
  * - auto-route-target-format per direction of a bridge domain and of an
  *   IP-VRF: route-target/<dir> > domain/evpn > as-vni, the other direction's
  *   leaf not taken;
- * - auto-route-target per direction: the leaf > if-no-manual;
+ * - auto-route-target per direction: the leaf as written, an explicit
+ *   if-no-manual apart from unset;
  * - duplicate-address-detection as one set, multihoming, resolve-gateway-ip,
  *   mac-vrf-site-of-origin and advertise-subnet-prefix-route: each leaf
  *   written and unset.
@@ -415,9 +416,15 @@ static void autort_cases(void)
 			      autort_of(dir, values[v].value, NULL, &ok) == values[v].want && ok);
 		}
 		snprintfrr(name, sizeof(name),
-			   "auto-route-target: %s unset, the other direction never, if-no-manual",
+			   "auto-route-target: %s unset, the other direction never", dir_name(dir));
+		check(name, autort_of(dir, NULL, "never", &ok) == ZSVC_AUTORT_UNSET && ok);
+		snprintfrr(name, sizeof(name),
+			   "auto-route-target: %s unset, the other direction if-no-manual",
 			   dir_name(dir));
-		check(name, autort_of(dir, NULL, "never", &ok) == ZSVC_AUTORT_IF_NO_MANUAL && ok);
+		check(name, autort_of(dir, NULL, "if-no-manual", &ok) == ZSVC_AUTORT_UNSET && ok);
+		snprintfrr(name, sizeof(name), "auto-route-target: %s unset, both unset",
+			   dir_name(dir));
+		check(name, autort_of(dir, NULL, NULL, &ok) == ZSVC_AUTORT_UNSET && ok);
 	}
 }
 
