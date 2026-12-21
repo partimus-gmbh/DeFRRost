@@ -3636,6 +3636,33 @@ static void handle_tunnel_ip_change(struct bgp *bgp_vrf, struct bgp *bgp_evpn, s
 	return;
 }
 
+/*
+ * The labels of an EVPN route are not part of its attribute, and an UPDATE
+ * can change them alone. A path that copies the route into another table (a
+ * VRF, a bridge domain, the VPN table) holds a reference of its own on them.
+ * An update of such a path is only "no change" if attribute and labels are
+ * the same, and it sets both.
+ */
+static const struct bgp_labels *evpn_route_labels(const struct bgp_path_info *route)
+{
+	return BGP_PATH_INFO_NUM_LABELS(route) ? route->extra->labels : NULL;
+}
+
+static bool evpn_copy_labels_same(const struct bgp_path_info *copy,
+				  const struct bgp_path_info *route)
+{
+	const struct bgp_labels *labels = evpn_route_labels(route);
+
+	return bgp_path_info_labels_same(copy, labels ? labels->label : NULL,
+					 labels ? labels->num_labels : 0);
+}
+
+static void evpn_copy_labels_set(struct bgp_dest *dest, struct bgp_path_info *copy,
+				 const struct bgp_path_info *route)
+{
+	bgp_path_labels_set(dest, copy, evpn_route_labels(route));
+}
+
 static struct bgp_path_info *
 bgp_create_evpn_bgp_path_info(struct bgp_path_info *parent_pi,
 			      struct bgp_dest *dest, struct attr *attr)
@@ -3872,12 +3899,13 @@ static int install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf,
 		new_pi = true;
 	} else {
 		if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) && attrhash_cmp(pi->attr, &attr) &&
+		    evpn_copy_labels_same(pi, parent_pi) &&
 		    bgp_path_info_extra_same(pi, parent_pi)) {
 			bgp_dest_unlock_node(dest);
 			bgp_attr_extra_discard(&attr);
 			return 0;
 		}
-		/* The attribute has changed. */
+		/* The attribute or the labels have changed. */
 		/* Add (or update) attribute to hash. */
 		attr_new = bgp_attr_intern(&attr);
 
@@ -3903,6 +3931,7 @@ static int install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf,
 			bgp_path_info_set_flag(pi->net, pi, BGP_PATH_IGP_CHANGED);
 
 		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
+		evpn_copy_labels_set(dest, pi, parent_pi);
 		bgp_path_info_extra_propagate(pi, parent_pi);
 	}
 
@@ -4049,16 +4078,16 @@ static int install_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn_b
 
 		new_local_es = bgp_evpn_attr_is_local_es(pi->attr);
 	} else {
-		/* Return early if attributes haven't changed
+		/* Return early if attributes and labels haven't changed
 		 * and dest isn't flagged for removal.
 		 * dest will be unlocked by either
 		 * install_evpn_route_entry_in_vni_mac() or
 		 * install_evpn_route_entry_in_vni_ip()
 		 */
 		if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
-		    attrhash_cmp(pi->attr, parent_pi->attr))
+		    attrhash_cmp(pi->attr, parent_pi->attr) && evpn_copy_labels_same(pi, parent_pi))
 			return 0;
-		/* The attribute has changed. */
+		/* The attribute or the labels have changed. */
 		/* Add (or update) attribute to hash. */
 		attr_new = bgp_attr_intern(parent_pi->attr);
 
@@ -4103,6 +4132,7 @@ static int install_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn_b
 				   new_local_es ? "local" : "non-local");
 
 		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
+		evpn_copy_labels_set(dest, pi, parent_pi);
 	}
 
 	bgp_dest_set_defer_flag(dest, false);
@@ -5142,8 +5172,6 @@ static int install_uninstall_type5_route_in_vpn_rib(struct bgp *bgp, struct pref
 	struct ecommunity *ecom;
 	struct prefix_rd *prd;
 	struct prefix p = {};
-	const mpls_label_t *labels;
-	uint8_t num_labels;
 	afi_t afi;
 
 	if (!bgp_evpn_type5_route_is_vpn(evp, pi))
@@ -5202,9 +5230,6 @@ static int install_uninstall_type5_route_in_vpn_rib(struct bgp *bgp, struct pref
 		return 0;
 	}
 
-	num_labels = BGP_PATH_INFO_NUM_LABELS(pi);
-	labels = num_labels ? pi->extra->labels->label : NULL;
-
 	bgp_attr_dup_into(&attr, pi->attr);
 	ecom = ecommunity_filter(bgp_attr_get_ecommunity(&attr), bgp_evpn_filter_vpn_ecommunity,
 				 NULL);
@@ -5219,14 +5244,13 @@ static int install_uninstall_type5_route_in_vpn_rib(struct bgp *bgp, struct pref
 		bgp_evpn_path_info_extra_get(vpn_pi);
 		vpn_pi->extra->evpn->type5_originator = pi;
 
-		if (num_labels)
+		if (BGP_PATH_INFO_NUM_LABELS(pi))
 			vpn_pi->extra->labels = bgp_labels_intern(pi->extra->labels);
 
 		bgp_path_info_add(dest, vpn_pi);
 	} else {
 		if (!CHECK_FLAG(vpn_pi->flags, BGP_PATH_REMOVED) &&
-		    attrhash_cmp(vpn_pi->attr, &attr) &&
-		    bgp_path_info_labels_same(vpn_pi, labels, num_labels)) {
+		    attrhash_cmp(vpn_pi->attr, &attr) && evpn_copy_labels_same(vpn_pi, pi)) {
 			bgp_attr_extra_discard(&attr);
 			return 0;
 		}
@@ -5237,9 +5261,7 @@ static int install_uninstall_type5_route_in_vpn_rib(struct bgp *bgp, struct pref
 			bgp_path_info_restore(dest, vpn_pi);
 
 		bgp_path_attr_set(dest, vpn_pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
-
-		if (!bgp_path_info_labels_same(vpn_pi, labels, num_labels))
-			bgp_path_labels_set(dest, vpn_pi, num_labels ? pi->extra->labels : NULL);
+		evpn_copy_labels_set(dest, vpn_pi, pi);
 	}
 
 	bgp_process(bgp_vpn, dest, vpn_pi, afi, SAFI_MPLS_VPN);
