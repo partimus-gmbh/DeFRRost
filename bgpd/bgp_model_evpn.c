@@ -584,12 +584,14 @@ static bool mevpn_bind_shows(enum bgp_evpn_bd_bind_input input, enum bgp_evpn_bd
 	case BGP_EVPN_BD_IN_SYNC_INCOMPLETE:
 		/* the VNI is gone with the old zebra, as at zebra's delete */
 		return was == BGP_EVPN_BD_STALE && now == BGP_EVPN_BD_ABSENT;
+	case BGP_EVPN_BD_IN_RETIRE:
+		/* the object ends: it shows nothing more */
+		return false;
 	case BGP_EVPN_BD_IN_MADE:
 	case BGP_EVPN_BD_IN_ZEBRA_UP:
 	case BGP_EVPN_BD_IN_SENT:
 	case BGP_EVPN_BD_IN_COVERED:
 	case BGP_EVPN_BD_IN_NEW_INCARNATION:
-	case BGP_EVPN_BD_IN_RETIRE:
 		break;
 	}
 	/* an observation that went also takes its wrong VRF */
