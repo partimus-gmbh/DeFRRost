@@ -522,8 +522,12 @@ static struct zevpn_req_answer req_step(enum zevpn_req_event_kind kind, uint8_t 
 
 uint8_t zevpn_req_register(zevpn_req_result_fn result, void *arg)
 {
-	struct zevpn_req_answer ans = req_step(ZEVPN_REQ_REGISTER, 0, 0);
+	struct zevpn_req_answer ans;
 
+	/* a class whose results go nowhere would hold its ids for nothing */
+	if (!result)
+		return ZEVPN_REQ_CLASS_NONE;
+	ans = req_step(ZEVPN_REQ_REGISTER, 0, 0);
 	if (ans.verdict != ZEVPN_REQ_DONE)
 		return ZEVPN_REQ_CLASS_NONE;
 	req_classes[ans.cls].result = result;

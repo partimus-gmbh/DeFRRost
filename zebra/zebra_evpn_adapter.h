@@ -171,7 +171,7 @@ extern void zevpn_adapter_terminate(void);
  * gets an id of its class, never 0, and its one result goes to result
  * with that id, after the result loop's translation and before scripting
  * and today's dispatch. result may publish again. It must not keep the
- * context.
+ * context. A NULL result is refused: no class.
  */
 typedef void (*zevpn_req_result_fn)(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg);
 
