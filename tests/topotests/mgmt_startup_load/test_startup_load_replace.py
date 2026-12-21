@@ -109,6 +109,22 @@ def statics(*lines):
     return "\n".join(sid_header() + sids + ["exit", "exit", "exit"]) + "\n"
 
 
+# a VRF's own L3VNI in the YANG section, below the classic list
+LIB_VNI = """!
+yang-config json
+{
+  "frr-vrf:lib": {
+    "vrf": [
+      {
+        "name": "red",
+        "frr-zebra:zebra": {
+          "l3vni-id": 4242
+        }
+      }
+    ]
+  }
+}
+"""
 OLD = IFACE + statics(P_MIX + " " + UN, P_GONE + " " + UN) + RED
 GATEWAY_FOR_BLACKHOLE = IFACE + statics(P_MIX + " " + UDT6, P_GONE + " " + UN) + RED
 WITHOUT_SIDS = IFACE + RED
@@ -244,6 +260,39 @@ def test_first_load(tgen):
     wait_first_config(r1)
     assert startup_config(r1) == LOADED
     sids_ok(r1, {P_MIX: ["uN"], P_GONE: ["uN"]})
+    red_id_ok(r1, RED_ID)
+
+
+def test_vrf_vni_line_refused(tgen):
+    """A file with a VRF's own L3VNI (`vni N` in a vrf), which zebra no
+    longer has: vtysh refuses the line as an unknown command and the
+    whole file, nothing of it is applied."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    text = (
+        IFACE
+        + "vrf red\n vni 4242\nexit-vrf\n"
+        + statics(P_MIX + " " + UN, P_GONE + " " + UN, P_NEW + " " + UN)
+        + RED
+    )
+    status, out = load(r1, text, "vtysh -f " + FRR_CONF)
+    assert status != 0, "vtysh -f accepted the file:\n%s" % out
+    assert "line 5: % Unknown command" in out, out
+    sids_ok(r1, {P_MIX: ["uN"], P_GONE: ["uN"], P_NEW: []})
+    red_id_ok(r1, RED_ID)
+
+
+def test_vrf_vni_leaf_refused(tgen):
+    """A file whose YANG section has a VRF's own L3VNI (frr-zebra's
+    l3vni-id below /frr-vrf:lib): refused, nothing of it is applied."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    text = statics(P_MIX + " " + UN, P_GONE + " " + UN, P_NEW + " " + UN) + LIB_VNI
+    status, out = load(r1, text, "vtysh -f " + FRR_CONF)
+    assert status != 0, "vtysh -f accepted the file:\n%s" % out
+    sids_ok(r1, {P_MIX: ["uN"], P_GONE: ["uN"], P_NEW: []})
     red_id_ok(r1, RED_ID)
 
 
