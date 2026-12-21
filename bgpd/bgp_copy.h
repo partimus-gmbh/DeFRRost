@@ -8,16 +8,19 @@
  * hold through extra->vrfleak->parent, the list of those copies. A copy of
  * one of the four kinds below holds its source through that reference
  * (bgp_path_info_leak_parent_set()). Its link, in its extra->vrfleak, is on
- * the record of its source from the set of the reference to the free of the
- * copy's extra. The record is made with its source's first link and freed
- * with its last one, or at the free of its source while copies still list
- * it. Nothing decides by the record: it is read by the audit and the show
- * of this file.
+ * the record of its source from the set of the reference to the reap of the
+ * copy from its table (bgp_copy_reap()), or to the free of the copy's extra
+ * for a copy never added to a table. So a record lists exactly the copies
+ * in their tables, and a linked copy's destination and table are valid:
+ * the copy holds its destination from its add to its reap. The record is
+ * made with its source's first link and freed with its last one, or at the
+ * free of its source while copies still list it. Nothing decides by the
+ * record: it is read by the audit and the show of this file.
  *
  * The copy and record pointers of a link and the source pointer of a
- * record hold nothing. They stay valid because each writer runs at a free:
- * the unlink at the free of the copy's extra, the take-down of the record
- * at the free of the source.
+ * record hold nothing. They stay valid because each writer runs at a reap
+ * or a free: the unlink at the reap of the copy or the free of its extra,
+ * the take-down of the record at the free of the source.
  */
 
 #ifndef _FRR_BGP_COPY_H
@@ -59,6 +62,11 @@ struct bgp_copy_link {
 	/* the audit that last walked the link */
 	uint32_t mark;
 	uint8_t kind;
+	/*
+	 * Of a VPN export copy, how it forwards: its key with the RD of its
+	 * destination (enum bgp_vpn_export_transport). 0 for the other kinds.
+	 */
+	uint8_t transport;
 };
 
 /* The record of one source path: the links of its copies, at least one. */
@@ -93,6 +101,16 @@ extern void bgp_copy_link(struct bgp_copy_link *link, struct bgp_path_info *copy
  */
 extern void bgp_copy_unlink(struct bgp_copy_link *link);
 /*
+ * The reap of pi from dest, first, while dest is held: a source of VPN
+ * export leaves it (vpn_leak_from_vrf_reap()), then a copy's link leaves
+ * its record (bgp_copy_unlink()).
+ */
+extern void bgp_copy_reap(struct bgp_dest *dest, struct bgp_path_info *pi);
+/* A VPN export copy takes over the key of another transport. */
+extern void bgp_copy_retag(struct bgp_copy_link *link, uint8_t transport);
+/* source's record lists a copy of kind. */
+extern bool bgp_copy_has_kind(const struct bgp_path_info *source, enum bgp_copy_kind kind);
+/*
  * The free of path, first: if copies still list it, every link leaves the
  * record, the record is freed and the event counted. The copies keep their
  * references. Returns the number of links taken off, 0 for a path without
@@ -116,10 +134,15 @@ extern struct bgp_copy_sources_head *bgp_copy_sources(void);
 
 /*
  * The audit of the record against the references: direction A walks the
- * records, direction B the paths of the tables of every instance, of every
- * VNI and of every Ethernet segment. It takes no lock, hold or reference,
- * calls nothing that can free, never follows a reference to a source: it
- * compares its value. It writes only the marks of the records and links.
+ * records, direction B the paths of the RIB tables of each instance on
+ * bgpd's list (every RD's table of a two-level one), of the MAC and IP
+ * tables of each of its broadcast domains and of the table of each
+ * Ethernet segment. A copy in a table off that walk (of an instance off
+ * the list, an RD's table taken out of its root) counts only in
+ * links_not_found. It takes no lock, hold or reference, calls nothing
+ * that can free, never follows a reference to a source: it compares its
+ * value. It reads a copy's destination through the copy: a linked copy is
+ * in its table. It writes only the marks of the records and links, never 0.
  */
 struct bgp_copy_audit {
 	/* errors of the current state, each due zero */
@@ -129,11 +152,15 @@ struct bgp_copy_audit {
 	uint32_t link_parent;	    /* A: the copy's reference is not the source */
 	uint32_t link_kind;	    /* A: a link of no kind */
 	uint32_t record_count;	    /* A: a record's count is not the links walked */
+	uint32_t record_empty;	    /* A: a record without a link */
+	uint32_t export_key;	    /* A: two VPN export copies not removed of one key */
 	uint32_t numbers;	    /* A: the process-wide numbers are not the walked */
 	uint32_t copy_link_copy;    /* B: the link of a copy names another path */
 	uint32_t copy_unwalked;	    /* B: the link or its record not walked by A */
 	uint32_t copy_source;	    /* B: the record's source is not the reference */
 	uint32_t orphans;	    /* B: a reference whose link is on no record */
+	uint32_t kind_table;	    /* B: a link's kind its copy's table cannot hold */
+	uint32_t path_record;	    /* B: a path's copies names a record of another source */
 	/* events since start, each due zero */
 	uint32_t relinks;
 	uint32_t sources_freed;
@@ -167,7 +194,9 @@ extern uint32_t bgp_copy_audit_errors(const struct bgp_copy_audit *audit);
 /*
  * The steps of the audit, for a program that feeds direction B its own
  * paths: begin, direction A, then each path in the list that starts with
- * first (the paths of one destination, or one path alone), then end.
+ * first (the paths of one destination, or one path alone), then end. The
+ * kind of a link is checked against the table of dest, where dest is
+ * given.
  */
 extern void bgp_copy_audit_begin(struct bgp_copy_audit *audit);
 extern void bgp_copy_audit_records(struct bgp_copy_audit *audit);

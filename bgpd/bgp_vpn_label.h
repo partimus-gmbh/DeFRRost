@@ -118,9 +118,16 @@ enum bgp_vpn_label_wait {
 	BGP_VPN_LABEL_WAIT_LABEL,
 };
 
-/* Record (or with BGP_VPN_LABEL_WAIT_NONE forget) the wait of the route p. */
-extern void bgp_vpn_label_wait_set(struct bgp *bgp, afi_t afi, const struct prefix *p,
+/*
+ * Record (or with BGP_VPN_LABEL_WAIT_NONE forget) the wait of the source
+ * path, a route of bgp in the family afi. The wait keeps a copy of the
+ * path's prefix and compares the path by its address, never reading
+ * through it: one source of a prefix does not end the wait of another.
+ */
+extern void bgp_vpn_label_wait_set(struct bgp *bgp, afi_t afi, const struct bgp_path_info *path,
 				   enum bgp_vpn_label_wait why);
+/* path, a route of bgp in the family afi, waits. */
+extern bool bgp_vpn_label_wait_of(struct bgp *bgp, afi_t afi, const struct bgp_path_info *path);
 /* Forget the waits of the family (its exports withdrawn, the instance ends). */
 extern void bgp_vpn_label_wait_flush(struct bgp *bgp, afi_t afi);
 

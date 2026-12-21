@@ -13,3 +13,4 @@ class TestBgpCopyLink(frrtest.TestMultiOut):
 TestBgpCopyLink.onesimple("copy link: 959 orders of 8 events")
 TestBgpCopyLink.okfail("copy link: every order")
 TestBgpCopyLink.okfail("copy link: a source freed while a copy holds it")
+TestBgpCopyLink.okfail("copy link: the audit finds what is wrong")

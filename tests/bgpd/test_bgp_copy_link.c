@@ -20,15 +20,20 @@
  * on C1 as the announcement queue takes it: path and destination, given
  * back path first. The events, each once: make C1 (the hold comes with
  * it), make C3, make C2, reap S, reap C1, reap C3, reap C2, give back the
- * hold. A copy of S is made while S is in its table, C2 while C1 is. A
- * reap needs its path made and in its table. Every order is run from a
+ * hold. C1 is a copy over MPLS, C3 over SRv6. A copy of S is made while S
+ * is in its table, C2 while C1 is. A reap needs its path made and in its
+ * table. The reap of S withdraws its copies: C1 and C3, where in their
+ * table, are flagged removed. Every order is run from a
  * fresh state. After every event the audit finds no error and no event,
- * and the record of S lists exactly the copies of S still allocated, the
- * record of C1 exactly C2 while both are allocated. At the end of every
- * order every path, record, destination and table it made is freed.
+ * every link it walks has its copy in a table, and the record of S lists
+ * exactly the copies of S still in their table, the record of C1 exactly
+ * C2 while C2 is in its table. At the end of every order every path,
+ * record, destination and table it made is freed.
  *
  * Then a source freed while a copy holds it, in the form in which the
- * source left its destination's list before its free.
+ * source left its destination's list before its free, and the audit on
+ * states it finds wrong: a link of a kind its copy's table cannot hold, a
+ * path naming the record of another, a record without a link.
  */
 
 #include <zebra.h>
@@ -49,6 +54,9 @@
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
+#include "bgpd/bgp_vpn_export.h"
+
+#include "tests/bgpd/test_bgp_copy_link.h"
 
 /* the batches of clearing of an instance, as bgpd.c declares their list */
 DECLARE_DLIST(bgp_clearing_info, struct bgp_clearing_info, link);
@@ -56,6 +64,12 @@ DECLARE_DLIST(bgp_clearing_info, struct bgp_clearing_info, link);
 /* bgpd's privileges are defined in bgp_main.c, which a test program does not link */
 struct zebra_privs_t bgpd_privs = {};
 struct event_loop *master;
+
+/* the instances are frames without a process queue: the program reaps by hand */
+void __wrap_bgp_process(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi,
+			afi_t afi, safi_t safi)
+{
+}
 
 static struct bgp inst_a, inst_b, inst_def;
 static struct peer peer;
@@ -128,9 +142,13 @@ static struct bgp_table *vpn(void)
 	return inst_def.rib[AFI_IP][SAFI_MPLS_VPN];
 }
 
-/* A path in table (an RD's under an RD root), a copy of parent if parent is not NULL. */
+/*
+ * A path in table (an RD's under an RD root), a copy of parent if parent is
+ * not NULL, of kind, with transport for a VPN export copy.
+ */
 static struct bgp_path_info *path_make(struct bgp_table *table, const struct prefix_rd *rd,
-				       struct bgp_path_info *parent, enum bgp_copy_kind kind)
+				       struct bgp_path_info *parent, enum bgp_copy_kind kind,
+				       uint8_t transport)
 {
 	struct bgp_dest *dest = bgp_afi_node_get(table, table->afi, table->safi, &pfx, rd);
 	struct bgp_path_info *pi;
@@ -141,7 +159,7 @@ static struct bgp_path_info *path_make(struct bgp_table *table, const struct pre
 		bgp_path_info_extra_get(pi);
 		pi->extra->vrfleak = XCALLOC(MTYPE_BGP_ROUTE_EXTRA_VRFLEAK,
 					     sizeof(*pi->extra->vrfleak));
-		bgp_path_info_leak_parent_set(pi, parent, kind);
+		bgp_path_info_leak_parent_set(pi, parent, kind, transport);
 	}
 	bgp_path_info_add(dest, pi);
 	bgp_dest_unlock_node(dest);
@@ -203,6 +221,8 @@ enum { P_S, P_C1, P_C2, P_C3, P_COUNT };
 struct model {
 	bool made[P_COUNT];
 	bool in_table[P_COUNT];
+	/* flagged removed: the copies of S in their table at its reap */
+	bool removed[P_COUNT];
 	bool hold;
 };
 
@@ -273,6 +293,10 @@ static void model_apply(struct model *m, int e)
 		return;
 	}
 	m->in_table[reaped_of(e)] = false;
+	if (e == E_REAP_S) {
+		m->removed[P_C1] = m->in_table[P_C1];
+		m->removed[P_C3] = m->in_table[P_C3];
+	}
 }
 
 static void apply(int e)
@@ -281,17 +305,19 @@ static void apply(int e)
 
 	switch (e) {
 	case E_MAKE_C1:
-		path[P_C1] = c1 = path_make(vpn(), &prd, path[P_S], BGP_COPY_VPN_EXPORT);
+		path[P_C1] = c1 = path_make(vpn(), &prd, path[P_S], BGP_COPY_VPN_EXPORT,
+					    BGP_VPN_EXPORT_MPLS);
 		/* the announcement queue's hold */
 		hold_dest = c1->net;
 		bgp_path_info_lock(c1);
 		bgp_dest_lock_node(hold_dest);
 		return;
 	case E_MAKE_C3:
-		path[P_C3] = path_make(vpn(), &prd, path[P_S], BGP_COPY_VPN_EXPORT);
+		path[P_C3] = path_make(vpn(), &prd, path[P_S], BGP_COPY_VPN_EXPORT,
+				       BGP_VPN_EXPORT_SRV6);
 		return;
 	case E_MAKE_C2:
-		path[P_C2] = path_make(unicast(&inst_b), NULL, c1, BGP_COPY_VRF_IMPORT);
+		path[P_C2] = path_make(unicast(&inst_b), NULL, c1, BGP_COPY_VRF_IMPORT, 0);
 		return;
 	case E_GIVE_BACK:
 		bgp_path_info_unlock(c1);
@@ -307,39 +333,39 @@ static void check(const struct model *m, int step)
 	struct bgp_copy_audit audit;
 	struct bgp_path_info *want[P_COUNT];
 	char when[64];
-	int n, p;
+	int n;
 
 	snprintfrr(when, sizeof(when), "order %lu, after event %d", orders, step);
 	bgp_copy_audit(&audit, NULL, NULL);
 	due(when, "the errors of the audit", bgp_copy_audit_errors(&audit), 0);
 	due(when, "the relinks", audit.relinks, 0);
 	due(when, "the sources freed while held", audit.sources_freed, 0);
-	due(when, "the links whose copy is in no table walked", audit.links_not_found,
-	    alive(m, P_C1) && !m->in_table[P_C1]);
+	due(when, "the links whose copy is in no table walked", audit.links_not_found, 0);
 	due(when, "the second copies of one record and kind in a destination", audit.second_copies,
 	    m->in_table[P_C1] && m->in_table[P_C3]);
 
 	if (alive(m, P_S)) {
 		n = 0;
-		if (alive(m, P_C1))
+		if (m->in_table[P_C1])
 			want[n++] = path[P_C1];
-		if (alive(m, P_C3))
+		if (m->in_table[P_C3])
 			want[n++] = path[P_C3];
-		due(when, "the record of S lists its live copies", record_is(path[P_S], want, n),
-		    true);
+		due(when, "the record of S lists its copies in their table",
+		    record_is(path[P_S], want, n), true);
 	}
 	if (alive(m, P_C1)) {
 		n = 0;
-		if (alive(m, P_C2))
+		if (m->in_table[P_C2])
 			want[n++] = path[P_C2];
-		due(when, "the record of C1 lists C2 while it lives",
+		due(when, "the record of C1 lists C2 while it is in its table",
 		    record_is(path[P_C1], want, n), true);
 	}
-	n = 0;
-	for (p = 0; p < P_COUNT; p++)
-		if (alive(m, p) && path[p]->copies)
-			n++;
-	due(when, "the records", bgp_copy_counts()->records, n);
+	for (n = P_C1; n <= P_C3; n++)
+		if (m->in_table[n])
+			due(when, "a copy of S flagged removed after the reap of S",
+			    !!CHECK_FLAG(path[n]->flags, BGP_PATH_REMOVED), m->removed[n]);
+	due(when, "the records", bgp_copy_counts()->records,
+	    (m->in_table[P_C1] || m->in_table[P_C3]) + m->in_table[P_C2]);
 }
 
 static void types_due(const char *when)
@@ -357,7 +383,7 @@ static void run_order(void)
 	int i;
 
 	memset(path, 0, sizeof(path));
-	path[P_S] = path_make(unicast(&inst_a), NULL, NULL, 0);
+	path[P_S] = path_make(unicast(&inst_a), NULL, NULL, 0, 0);
 	m.made[P_S] = m.in_table[P_S] = true;
 	for (i = 0; i < order_len; i++) {
 		apply(order[i]);
@@ -415,8 +441,8 @@ static void case_source_freed_while_held(void)
 	struct bgp_table *s_table;
 	struct bgp *s_bgp;
 
-	s = path_make(unicast(&inst_a), NULL, NULL, 0);
-	c1 = path_make(vpn(), &prd, s, BGP_COPY_VPN_EXPORT);
+	s = path_make(unicast(&inst_a), NULL, NULL, 0, 0);
+	c1 = path_make(vpn(), &prd, s, BGP_COPY_VPN_EXPORT, BGP_VPN_EXPORT_MPLS);
 	s_dest = s->net;
 	s_table = bgp_dest_table(s_dest);
 	s_bgp = s_table->bgp;
@@ -444,6 +470,70 @@ static void case_source_freed_while_held(void)
 	printf("copy link: %s: %s\n", when, failed ? "failed" : "OK");
 }
 
+/*
+ * S, its copy C1 in the VPN table and C1's copy C2 in B's unicast table,
+ * then one wrong state at a time, each set back after its audit. The
+ * audit counts a link whose kind its copy's table cannot hold (a VRF
+ * import in a VPN table, an ES import in a unicast table) and a walked
+ * path whose record names another source as one error each. A record
+ * without a link counts one, and one more for the process-wide numbers it
+ * is missing from.
+ */
+static void case_audit_finds(void)
+{
+	const char *when = "the audit finds what is wrong";
+	struct bgp_copy_audit audit;
+	struct bgp_copy_source empty = {};
+	struct bgp_path_info *s, *c1, *c2;
+	struct bgp_copy_link *l1, *l2;
+
+	s = path_make(unicast(&inst_a), NULL, NULL, 0, 0);
+	c1 = path_make(vpn(), &prd, s, BGP_COPY_VPN_EXPORT, BGP_VPN_EXPORT_MPLS);
+	c2 = path_make(unicast(&inst_b), NULL, c1, BGP_COPY_VRF_IMPORT, 0);
+	l1 = &c1->extra->vrfleak->link;
+	l2 = &c2->extra->vrfleak->link;
+	bgp_copy_audit(&audit, NULL, NULL);
+	due(when, "the errors of the right state", bgp_copy_audit_errors(&audit), 0);
+
+	l1->kind = BGP_COPY_VRF_IMPORT;
+	bgp_copy_audit(&audit, NULL, NULL);
+	due(when, "the errors of a VRF import in a VPN table", bgp_copy_audit_errors(&audit), 1);
+	l1->kind = BGP_COPY_VPN_EXPORT;
+
+	l2->kind = BGP_COPY_ES_IMPORT;
+	bgp_copy_audit(&audit, NULL, NULL);
+	due(when, "the errors of an ES import in a unicast table", bgp_copy_audit_errors(&audit),
+	    1);
+	l2->kind = BGP_COPY_EVPN_IMPORT;
+	bgp_copy_audit(&audit, NULL, NULL);
+	due(when, "the errors of an EVPN import in a unicast table", bgp_copy_audit_errors(&audit),
+	    0);
+	l2->kind = BGP_COPY_VRF_IMPORT;
+
+	c2->copies = s->copies;
+	bgp_copy_audit(&audit, NULL, NULL);
+	due(when, "the errors of a path naming the record of another",
+	    bgp_copy_audit_errors(&audit), 1);
+	c2->copies = NULL;
+
+	bgp_copy_links_init(&empty.links);
+	empty.source = c2;
+	c2->copies = &empty;
+	bgp_copy_sources_add_tail(bgp_copy_sources(), &empty);
+	bgp_copy_audit(&audit, NULL, NULL);
+	due(when, "the errors of a record without a link", bgp_copy_audit_errors(&audit), 2);
+	bgp_copy_sources_del(bgp_copy_sources(), &empty);
+	bgp_copy_links_fini(&empty.links);
+	c2->copies = NULL;
+
+	path_reap(c2);
+	path_reap(c1);
+	path_reap(s);
+	run_release();
+	types_due(when);
+	printf("copy link: %s: %s\n", when, failed ? "failed" : "OK");
+}
+
 int main(void)
 {
 	struct model m = {};
@@ -455,6 +545,8 @@ int main(void)
 	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
 	bgp_attr_init();
 	peer.lock = 1;
+	/* the withdrawal at the reap of a source counts the copies it marks */
+	peer.bgp = &inst_def;
 	if (str2prefix("10.1.1.0/24", &pfx) != 1 || !str2prefix_rd("65000:1", &prd))
 		abort();
 
@@ -475,6 +567,7 @@ int main(void)
 	printf("copy link: every order: %s\n", failed ? "failed" : "OK");
 
 	case_source_freed_while_held();
+	case_audit_finds();
 
 	frame_fini(&inst_b);
 	frame_fini(&inst_a);
