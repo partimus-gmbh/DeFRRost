@@ -54,7 +54,7 @@ def setup_module(mod):
     if not topotest.platform_has_evpn():
         pytest.skip("platform does not support EVPN")
 
-    topodef = {"s1": ("c1", "r1"), "s2": ("r1", "r2")}
+    topodef = {"s1": ("c1", "r1"), "s2": ("r1", "r2"), "s3": ("r1", "r3")}
     tgen = Topogen(topodef, mod.__name__)
     tgen.start_topology()
 
@@ -109,6 +109,9 @@ ip link add vxlan{vni} up master br{vni} type vxlan id {vni} dstport 4789 local 
     # Added after start_router(), which flushes the link addresses and with
     # them any route via r2-eth0.
     tgen.net["r2"].cmd_raises("ip route add 10.20.0.0/24 via 10.0.0.2")
+    # r1's VTEP address is on its link to r2: without a route to it r3 has r1's
+    # routes and takes none for valid.
+    tgen.net["r3"].cmd_raises("ip route add 10.0.0.2/32 via 10.0.0.4")
 
 
 def teardown_module(mod):
@@ -723,6 +726,649 @@ def test_bgp_evpn_gateway_ip_moves(resolve):
     edits_ok(r1, [_no_route_map(name) for name in GATEWAYS.values()])
     if resolve:
         edits_ok(r2, [("delete", leaf, None)])
+
+
+def _r1_rds():
+    """RD of r1's RT-5 routes and of the RT-2 routes of each L2VNI."""
+    r1 = get_topogen().gears["r1"]
+    rds = {
+        vni: r1.vtysh_cmd("show bgp l2vpn evpn vni {} json".format(vni), isjson=True)[
+            "rd"
+        ]
+        for vni in L2VNIS
+    }
+    return "10.0.0.2:1", rds
+
+
+def _flatten_paths(paths):
+    for path in paths:
+        if isinstance(path, list):
+            yield from _flatten_paths(path)
+        else:
+            yield path
+
+
+def _labels(name):
+    """
+    Labels of r1's RT-2 and RT-5 routes on router name, as
+    "label1[/label2]" of the valid path, by prefix.
+    """
+    router = get_topogen().gears[name]
+    rd_rt5, rd_rt2 = _r1_rds()
+    labels = {}
+    for rd, prefixes in [(rd_rt5, [rt5(p) for p in RT5_PREFIXES])] + [
+        (rd, [rt2_macip(vni), rt2_mac_only(vni)]) for vni, rd in rd_rt2.items()
+    ]:
+        out = router.vtysh_cmd(
+            "show bgp l2vpn evpn route rd {} json".format(rd), isjson=True
+        ).get(rd, {})
+        for prefix in prefixes:
+            route = out.get(prefix, {})
+            labels[prefix] = [
+                path.get("vni")
+                for path in _flatten_paths(route.get("paths", []))
+                if path.get("valid")
+            ]
+    return labels
+
+
+def _expected_labels(macip, mac_only, rt5_label):
+    """
+    macip and mac_only map VNI -> "label1[/label2]" of its RT-2 routes,
+    rt5_label is the label of all RT-5 routes.
+    """
+    labels = {rt5(p): [rt5_label] for p in RT5_PREFIXES}
+    for vni in L2VNIS:
+        labels[rt2_macip(vni)] = [macip[vni]]
+        labels[rt2_mac_only(vni)] = [mac_only[vni]]
+    return labels
+
+
+def _every_label(rt2_labels, rt5_label):
+    "The same labels on every RT-2 route, rt5_label on every RT-5 route."
+    rt2_labels = {vni: rt2_labels for vni in L2VNIS}
+    return _expected_labels(rt2_labels, rt2_labels, rt5_label)
+
+
+# r1's own labels: RT-2 carry the L2VNI and, with an IP, L3VNI 10. RT-5
+# carry L3VNI 10.
+R1_LABELS = _expected_labels({20: "20/10", 30: "30/10"}, {20: "20", 30: "30"}, "10")
+
+
+def _expect_labels(what, expected, name="r2"):
+    _, result = topotest.run_and_expect(
+        functools.partial(_labels, name), expected, count=60, wait=1
+    )
+    assert result == expected, "{} labels {}: expected {}, got {}".format(
+        name, what, expected, result
+    )
+
+
+def _label_leaves(labels):
+    "The clauses of labels, {field: value}, as (identity, leaf, value)."
+    return [
+        ("evpn-" + field, "frr-bgp-route-map:evpn-" + field, value)
+        for field, value in labels.items()
+    ]
+
+
+def _label_entry(sequence, match=None, sets=None, following=False):
+    """A permit entry of a route-map that matches on the label fields match and
+    sets the label fields sets, both {field: value}. following: the next entry
+    is evaluated after it."""
+    entry = {"sequence": sequence, "action": "permit"}
+    if match:
+        entry["match-condition"] = [
+            {
+                "condition": "frr-bgp-route-map:" + name,
+                "rmap-match-condition": {leaf: value},
+            }
+            for name, leaf, value in _label_leaves(match)
+        ]
+    if sets:
+        entry["set-action"] = [
+            {
+                "action": "frr-bgp-route-map:set-" + name,
+                "rmap-set-action": {leaf: value},
+            }
+            for name, leaf, value in _label_leaves(sets)
+        ]
+    if following:
+        entry["exit-policy"] = "next"
+    return entry
+
+
+def _check_route_map_set_labels(router, session, leaf, before, sets, expected):
+    """
+    Put route-map set-evpn-label, which sets the label fields sets, on router
+    in leaf of session. Check that r2 sees the expected labels. Then put
+    route-map before back there, None for none, and check that r1's own labels
+    are back. r1's own routes keep their labels all along.
+    """
+    tgen: Topogen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    logger.info("Check r1's own labels")
+    _expect_labels("before", R1_LABELS)
+
+    logger.info("Apply route-map set-evpn-label on %s: %s", router.name, sets)
+    edits_ok(
+        router,
+        [
+            _route_map("set-evpn-label", [_label_entry(10, sets=sets)]),
+            _binding(session, leaf, "set-evpn-label"),
+        ],
+    )
+    _expect_labels("with {}".format(sets), expected)
+    _expect_labels("with {} on {}".format(sets, router.name), R1_LABELS, "r1")
+
+    logger.info("Revert route-map set-evpn-label on %s", router.name)
+    edits_ok(router, [_binding(session, leaf, before), _no_route_map("set-evpn-label")])
+    _expect_labels("after revert", R1_LABELS)
+
+
+# Set the L2VNI and L3VNI of all routes. MAC-only RT-2 routes get an L3VNI.
+SET_VNI = {
+    "sets": {"l2vni": 120, "l3vni": 110},
+    "expected": _every_label("120/110", "110"),
+}
+
+# Set all three MPLS Label fields. MAC-only RT-2 routes get a Label2.
+SET_MPLS_LABEL = {
+    "sets": {"rt2-mpls-label1": 121, "rt2-mpls-label2": 111, "rt5-mpls-label": 112},
+    "expected": _every_label("121/111", "112"),
+}
+
+# 0 is a value like any other, the RT-2 routes keep a Label2 of 0.
+SET_LABEL2_ZERO = {
+    "sets": {"rt2-mpls-label2": 0},
+    "expected": _expected_labels(
+        {20: "20/0", 30: "30/0"}, {20: "20/0", 30: "30/0"}, "10"
+    ),
+}
+
+# none omits the Label2 of the RT-2 routes.
+SET_LABEL2_NONE = {
+    "sets": {"rt2-mpls-label2": "none"},
+    "expected": _expected_labels({20: "20", 30: "30"}, {20: "20", 30: "30"}, "10"),
+}
+
+
+def test_bgp_evpn_route_map_set_vni_out():
+    """Override the L2VNI and L3VNI of all RT-2 and RT-5 routes, outbound on r1."""
+    _check_route_map_set_labels(get_topogen().gears["r1"], **OUT_ON_R1, **SET_VNI)
+
+
+def test_bgp_evpn_route_map_set_vni_in():
+    """Override the L2VNI and L3VNI of all RT-2 and RT-5 routes, inbound on r2."""
+    _check_route_map_set_labels(get_topogen().gears["r2"], **IN_ON_R2, **SET_VNI)
+
+
+def test_bgp_evpn_route_map_set_mpls_label_out():
+    """Override the MPLS Labels of all RT-2 and RT-5 routes, outbound on r1."""
+    _check_route_map_set_labels(
+        get_topogen().gears["r1"], **OUT_ON_R1, **SET_MPLS_LABEL
+    )
+
+
+def test_bgp_evpn_route_map_set_mpls_label_in():
+    """Override the MPLS Labels of all RT-2 and RT-5 routes, inbound on r2."""
+    _check_route_map_set_labels(get_topogen().gears["r2"], **IN_ON_R2, **SET_MPLS_LABEL)
+
+
+def test_bgp_evpn_route_map_set_mpls_label2_zero_out():
+    """Set the MPLS Label2 of all RT-2 routes to 0, outbound on r1."""
+    _check_route_map_set_labels(
+        get_topogen().gears["r1"], **OUT_ON_R1, **SET_LABEL2_ZERO
+    )
+
+
+def test_bgp_evpn_route_map_set_mpls_label2_zero_in():
+    """Set the MPLS Label2 of all RT-2 routes to 0, inbound on r2."""
+    _check_route_map_set_labels(
+        get_topogen().gears["r2"], **IN_ON_R2, **SET_LABEL2_ZERO
+    )
+
+
+def test_bgp_evpn_route_map_set_mpls_label2_none_out():
+    """Omit the MPLS Label2 of all RT-2 routes, outbound on r1."""
+    _check_route_map_set_labels(
+        get_topogen().gears["r1"], **OUT_ON_R1, **SET_LABEL2_NONE
+    )
+
+
+def test_bgp_evpn_route_map_set_mpls_label2_none_in():
+    """Omit the MPLS Label2 of all RT-2 routes, inbound on r2."""
+    _check_route_map_set_labels(
+        get_topogen().gears["r2"], **IN_ON_R2, **SET_LABEL2_NONE
+    )
+
+
+def _vni_texts(node):
+    "Every VNI text of the paths in the JSON node."
+    if isinstance(node, list):
+        return {text for item in node for text in _vni_texts(item)}
+    if isinstance(node, dict):
+        found = {node["vni"]} if isinstance(node.get("vni"), str) else set()
+        return found | _vni_texts(list(node.values()))
+    return set()
+
+
+def _r2_copies():
+    """
+    Labels of the copies r2 imported of r1's routes: of the RT-2 MAC+IP route
+    in each L2VNI and in the VRF, and of the RT-5 route in the VRF.
+    """
+    r2 = get_topogen().gears["r2"]
+    copies = {}
+    for vni, (_, mac) in L2VNIS.items():
+        copies["L2VNI {}".format(vni)] = _vni_texts(
+            r2.vtysh_cmd(
+                "show bgp l2vpn evpn route vni {} mac {} ip {} json".format(
+                    vni, mac, host_ip(vni)
+                ),
+                isjson=True,
+            )
+        )
+        copies["host {}".format(vni)] = _vni_texts(
+            r2.vtysh_cmd(
+                "show bgp ipv4 unicast {}/32 json".format(host_ip(vni)), isjson=True
+            )
+        )
+    copies["prefix"] = _vni_texts(
+        r2.vtysh_cmd("show bgp ipv4 unicast 10.10.10.10/32 json", isjson=True)
+    )
+    return copies
+
+
+def _expect_received(what, labels, macip, rt5_label):
+    """r2 has r1's routes with labels, and the copies it imported of them with
+    the same: macip maps VNI -> labels of the RT-2 routes, rt5_label is the
+    one of the RT-5 route."""
+    _expect_labels(what, labels)
+    expected = {"prefix": {rt5_label}}
+    for vni in L2VNIS:
+        expected["L2VNI {}".format(vni)] = {macip[vni]}
+        expected["host {}".format(vni)] = {macip[vni]}
+    _, result = topotest.run_and_expect(_r2_copies, expected, count=30, wait=1)
+    assert result == expected, "r2 copies {}: expected {}, got {}".format(
+        what, expected, result
+    )
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_bgp_evpn_route_map_labels_follow_the_map(keep):
+    """
+    The labels of an inbound route-map on r2, alone, change in place, go and
+    come back: r1's routes and the copies r2 imported of them have the labels
+    of the map as it stands, and the received ones when it sets none or is
+    gone. r2 keeps the routes as received (keep), or asks r1 for them again.
+    """
+    tgen: Topogen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r2 = tgen.gears["r2"]
+    received = (R1_LABELS, {20: "20/10", 30: "30/10"}, "10")
+
+    def all_with(l2vni, l3vni):
+        rt2 = "{}/{}".format(l2vni, l3vni)
+        return (_every_label(rt2, str(l3vni)), {20: rt2, 30: rt2}, str(l3vni))
+
+    def set_vnis(l2vni, l3vni):
+        sets = {"l2vni": l2vni, "l3vni": l3vni}
+        return _route_map("set-evpn-label", [_label_entry(10, sets=sets)])
+
+    edits_ok(
+        r2,
+        [
+            (
+                "merge",
+                R2_R1_EVPN,
+                {"frr-bgp:l2vpn-evpn": {"keep-pre-policy-routes": keep}},
+            )
+        ],
+    )
+    _expect_received("as received", *received)
+
+    edits_ok(
+        r2,
+        [
+            set_vnis(120, 110),
+            _binding(R2_R1_EVPN, "import-route-map", "set-evpn-label"),
+        ],
+    )
+    _expect_received("with the map", *all_with(120, 110))
+
+    edits_ok(r2, [set_vnis(130, 113)])
+    _expect_received("with other values", *all_with(130, 113))
+
+    entry = "/{}/route-map[name='set-evpn-label']/entry[sequence='10']".format(
+        ROUTE_MAPS
+    )
+    edits_ok(
+        r2,
+        [
+            (
+                "delete",
+                "{}/set-action[action='frr-bgp-route-map:set-evpn-{}']".format(
+                    entry, field
+                ),
+                None,
+            )
+            for field in ("l2vni", "l3vni")
+        ],
+    )
+    _expect_received("without the sets", *received)
+
+    edits_ok(r2, [set_vnis(130, 113)])
+    _expect_received("with the sets again", *all_with(130, 113))
+
+    edits_ok(r2, [_binding(R2_R1_EVPN, "import-route-map", None)])
+    _expect_received("without the map", *received)
+
+    edits_ok(
+        r2,
+        [
+            _no_route_map("set-evpn-label"),
+            ("delete", R2_R1_EVPN + "/keep-pre-policy-routes", None),
+        ],
+    )
+
+
+def _r2_updates_received():
+    "Number of UPDATE messages r2 received from r1."
+    r2 = get_topogen().gears["r2"]
+    out = r2.vtysh_cmd("show bgp neighbors 10.0.0.2 json", isjson=True)
+    return out["10.0.0.2"]["messageStats"]["updatesRecv"]
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_bgp_evpn_route_map_labels_change_below_the_map(keep):
+    """
+    r1 changes nothing but the labels it sends, below an inbound route-map on
+    r2 that sets labels: r2 follows in a field the map leaves alone, keeps the
+    label of the map in a field it sets, and has what r1 sends now once the map
+    is gone. r2 keeps the routes as received (keep), or asks r1 for them again.
+    """
+    tgen: Topogen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+
+    def r1_sends(l2vni, l3vni):
+        sets = {"l2vni": l2vni, "l3vni": l3vni}
+        received = _r2_updates_received()
+        edits_ok(r1, [_route_map("r1-labels", [_label_entry(10, sets=sets)])])
+
+        def _more_updates():
+            return _r2_updates_received() > received
+
+        _, result = topotest.run_and_expect(_more_updates, True, count=60, wait=1)
+        assert result is True, "r2 has no UPDATE with r1's labels {}".format(sets)
+
+    def r2_sets(**sets):
+        edits_ok(r2, [_route_map("r2-labels", [_label_entry(10, sets=sets)])])
+
+    def expect(what, l2vni, l3vni):
+        rt2 = "{}/{}".format(l2vni, l3vni)
+        _expect_received(
+            what, _every_label(rt2, str(l3vni)), {20: rt2, 30: rt2}, str(l3vni)
+        )
+
+    edits_ok(
+        r1,
+        [
+            _route_map(
+                "r1-labels", [_label_entry(10, sets={"l2vni": 130, "l3vni": 113})]
+            ),
+            _binding(R1_R2_EVPN, "export-route-map", "r1-labels"),
+        ],
+    )
+    edits_ok(
+        r2,
+        [
+            (
+                "merge",
+                R2_R1_EVPN,
+                {"frr-bgp:l2vpn-evpn": {"keep-pre-policy-routes": keep}},
+            )
+        ],
+    )
+    expect("as r1 sends them", 130, 113)
+
+    r2_sets(l2vni=120)
+    edits_ok(r2, [_binding(R2_R1_EVPN, "import-route-map", "r2-labels")])
+    expect("with the L2VNI of r2", 120, 113)
+
+    r1_sends(130, 114)
+    expect("with the L2VNI of r2 and a new L3VNI of r1", 120, 114)
+
+    r2_sets(l3vni=110)
+    expect("with both labels of r2", 120, 110)
+
+    r1_sends(140, 115)
+    expect("with both labels of r2 and new ones of r1", 120, 110)
+
+    edits_ok(r2, [_binding(R2_R1_EVPN, "import-route-map", None)])
+    expect("without the map of r2", 140, 115)
+
+    edits_ok(
+        r2,
+        [
+            _no_route_map("r2-labels"),
+            ("delete", R2_R1_EVPN + "/keep-pre-policy-routes", None),
+        ],
+    )
+    edits_ok(
+        r1,
+        [
+            _binding(R1_R2_EVPN, "export-route-map", "set-gw-ip"),
+            _no_route_map("r1-labels"),
+        ],
+    )
+    _expect_labels("after revert", R1_LABELS)
+
+
+def test_bgp_evpn_route_map_labels_per_peer():
+    """
+    r1 sends the labels of its outbound route-map to the peers of that map
+    only: r2 and r3 get those of two maps, then those of one map in one
+    update group, which change in place, then r3 gets r1's own.
+    """
+    tgen: Topogen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+    r1_r3 = SESSION.format("10.0.0.5")
+
+    def set_vnis(name, l2vni, l3vni):
+        sets = {"l2vni": l2vni, "l3vni": l3vni}
+        return _route_map(name, [_label_entry(10, sets=sets)])
+
+    _expect_labels("before", R1_LABELS)
+    _expect_labels("before", R1_LABELS, "r3")
+
+    edits_ok(
+        r1,
+        [
+            set_vnis("labels-a", 120, 110),
+            set_vnis("labels-b", 130, 113),
+            _binding(R1_R2_EVPN, "export-route-map", "labels-a"),
+            _binding(r1_r3, "export-route-map", "labels-b"),
+        ],
+    )
+    _expect_labels("of its map", _every_label("120/110", "110"))
+    _expect_labels("of its map", _every_label("130/113", "113"), "r3")
+
+    edits_ok(r1, [_binding(r1_r3, "export-route-map", "labels-a")])
+    _expect_labels("of the shared map", _every_label("120/110", "110"))
+    _expect_labels("of the shared map", _every_label("120/110", "110"), "r3")
+
+    edits_ok(r1, [set_vnis("labels-a", 140, 114)])
+    _expect_labels("of the changed map", _every_label("140/114", "114"))
+    _expect_labels("of the changed map", _every_label("140/114", "114"), "r3")
+
+    edits_ok(r1, [_binding(r1_r3, "export-route-map", None)])
+    _expect_labels("without a map", R1_LABELS, "r3")
+    _expect_labels("of the map r3 left", _every_label("140/114", "114"))
+    _expect_labels("in its own table", R1_LABELS, "r1")
+
+    edits_ok(
+        r1,
+        [
+            _binding(R1_R2_EVPN, "export-route-map", "set-gw-ip"),
+            _no_route_map("labels-a"),
+            _no_route_map("labels-b"),
+        ],
+    )
+    _expect_labels("after revert", R1_LABELS)
+
+
+def _r2_received():
+    """r1's RT-2, RT-3 and RT-5 routes with a valid path on r2."""
+    r2 = get_topogen().gears["r2"]
+    rd_rt5, rd_rt2 = _r1_rds()
+    received = []
+    for rd in [rd_rt5] + list(rd_rt2.values()):
+        out = r2.vtysh_cmd(
+            "show bgp l2vpn evpn route rd {} json".format(rd), isjson=True
+        ).get(rd, {})
+        for prefix, route in out.items():
+            if isinstance(route, dict) and any(
+                p.get("valid") for p in _flatten_paths(route.get("paths", []))
+            ):
+                received.append(prefix)
+    return sorted(received)
+
+
+# match condition -> r1's routes it matches. The RT-3 routes match none.
+MATCH_LABEL = [
+    ({"l2vni": 20}, [rt2_macip(20), rt2_mac_only(20)]),
+    (
+        {"l3vni": 10},
+        [rt2_macip(20), rt2_macip(30)] + [rt5(p) for p in RT5_PREFIXES],
+    ),
+    ({"rt2-mpls-label1": 30}, [rt2_macip(30), rt2_mac_only(30)]),
+    ({"rt2-mpls-label2": 10}, [rt2_macip(20), rt2_macip(30)]),
+    ({"rt5-mpls-label": 10}, [rt5(p) for p in RT5_PREFIXES]),
+]
+
+
+def _check_route_map_match_labels(router, session, leaf, before):
+    """
+    For each label match condition, let a route-map on router
+    only permit the routes that match it, and check that r2 has exactly
+    those of r1's routes. Routes without the label field do not match, so
+    the implicit deny drops them.
+    """
+    tgen: Topogen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    everything = _r2_received()
+    assert len(everything) == 9, "r2 has r1's routes {}".format(everything)
+
+    for match, prefixes in MATCH_LABEL:
+        logger.info("Apply route-map match-evpn-label on %s: %s", router.name, match)
+        name = "match-evpn-label-{}".format(next(iter(match)))
+        edits_ok(
+            router,
+            [
+                _route_map(name, [_label_entry(10, match=match)]),
+                _binding(session, leaf, name),
+            ],
+        )
+        expected = sorted(prefixes)
+        _, result = topotest.run_and_expect(_r2_received, expected, count=60, wait=1)
+        assert result == expected, "{}: expected {}, got {}".format(
+            match, expected, result
+        )
+
+    logger.info("Revert route-map match-evpn-label on %s", router.name)
+    edits_ok(
+        router,
+        [_binding(session, leaf, before)]
+        + [
+            _no_route_map("match-evpn-label-{}".format(field))
+            for match, _ in MATCH_LABEL
+            for field in match
+        ],
+    )
+    _, result = topotest.run_and_expect(_r2_received, everything, count=60, wait=1)
+    assert result == everything, "after revert: expected {}, got {}".format(
+        everything, result
+    )
+
+
+def test_bgp_evpn_route_map_match_label_out():
+    """Match each label field of r1's routes, outbound on r1."""
+    _check_route_map_match_labels(get_topogen().gears["r1"], **OUT_ON_R1)
+
+
+def test_bgp_evpn_route_map_match_label_in():
+    """Match each label field of r1's routes, inbound on r2."""
+    _check_route_map_match_labels(get_topogen().gears["r2"], **IN_ON_R2)
+
+
+# Entries of route-map match-after-set. Each later entry matches on a label
+# that an earlier one set or removed:
+# - 10 sets the L2VNI of all RT-2 to 120 and removes their Label2.
+# - 20 must see L2VNI 120 and sets MPLS Label1 121.
+# - 30 must not see the removed Label2 10, or it would set Label1 999.
+# - 40 must see VNI 121 with evpn-vni and adds Label2 7.
+# The RT-5 routes only match 10 and 50 and keep their label.
+MATCH_AFTER_SET = [
+    _label_entry(10, sets={"l2vni": 120, "rt2-mpls-label2": "none"}, following=True),
+    _label_entry(
+        20, match={"l2vni": 120}, sets={"rt2-mpls-label1": 121}, following=True
+    ),
+    _label_entry(30, match={"rt2-mpls-label2": 10}, sets={"rt2-mpls-label1": 999}),
+    _label_entry(40, match={"vni": 121}, sets={"rt2-mpls-label2": 7}),
+    _label_entry(50),
+]
+
+
+def _check_route_map_match_after_set(router, session, leaf, before):
+    """
+    Apply route-map match-after-set on router and check that the label
+    matches of later entries see the labels earlier entries set.
+    """
+    tgen: Topogen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    _expect_labels("before", R1_LABELS)
+
+    logger.info("Apply route-map match-after-set on %s", router.name)
+    edits_ok(
+        router,
+        [
+            _route_map("match-after-set", MATCH_AFTER_SET),
+            _binding(session, leaf, "match-after-set"),
+        ],
+    )
+    _expect_labels("with match-after-set", _every_label("121/7", "10"))
+
+    logger.info("Revert route-map match-after-set on %s", router.name)
+    edits_ok(
+        router, [_binding(session, leaf, before), _no_route_map("match-after-set")]
+    )
+    _expect_labels("after revert", R1_LABELS)
+
+
+def test_bgp_evpn_route_map_match_after_set_out():
+    """Match on labels set earlier in the route-map, outbound on r1."""
+    _check_route_map_match_after_set(get_topogen().gears["r1"], **OUT_ON_R1)
+
+
+def test_bgp_evpn_route_map_match_after_set_in():
+    """Match on labels set earlier in the route-map, inbound on r2."""
+    _check_route_map_match_after_set(get_topogen().gears["r2"], **IN_ON_R2)
 
 
 if __name__ == "__main__":

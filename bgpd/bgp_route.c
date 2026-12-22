@@ -624,7 +624,8 @@ bool bgp_path_info_nexthop_changed(struct bgp_path_info *pi, struct peer *to,
  * pi of an MPLS VPN table goes to `to` with the local label of its next hop
  * label binding (l3vpn-multi-domain-switching), not with its received one.
  */
-bool bgp_path_adv_nh_bound_label(struct bgp_path_info *pi, struct peer *to, afi_t afi, safi_t safi)
+static bool bgp_path_adv_nh_bound_label(struct bgp_path_info *pi, struct peer *to, afi_t afi,
+					safi_t safi)
 {
 	return safi == SAFI_MPLS_VPN && pi &&
 	       CHECK_FLAG(pi->flags, BGP_PATH_MPLSVPN_NH_LABEL_BIND) &&
@@ -635,16 +636,22 @@ bool bgp_path_adv_nh_bound_label(struct bgp_path_info *pi, struct peer *to, afi_
 }
 
 /*
- * The labels pi of dest goes to `to` with: the one owner of that decision.
- * The UPDATE carries them (bgp_updgrp_packet.c), the filter refuses a path
- * whose local label is not there yet (subgroup_announce_check()), and the
- * Adj-RIB-Out keeps and compares them (bgp_adj_out_set_subgroup()).
- * Compared by the received labels, a change of the local label alone
- * (switching on or off, a new label of the label manager) would be taken
- * for a duplicate UPDATE and never sent.
+ * The labels pi of dest goes to `to` with, beside the attributes attr (NULL
+ * where they are not made yet). They are decided once for an update, where it
+ * is queued (bgp_adj_out_set_subgroup()): the UPDATE carries the queued labels
+ * and the Adj-RIB-Out records them, neither asks the path again. Besides, the
+ * filter refuses a path whose local label is not there yet
+ * (subgroup_announce_check()).
+ *
+ * Every change of what is read here processes the destination again: the
+ * labels of a path (bgp_path_labels_set()), a local label and a next hop label
+ * binding (BGP_NODE_LABEL_CHANGED). Compared by the received labels, a change
+ * of the local label alone (switching on or off, a new label of the label
+ * manager) would be taken for a duplicate UPDATE and never sent.
  */
 void bgp_path_adv_labels(struct bgp_dest *dest, struct bgp_path_info *pi, struct peer *to,
-			 afi_t afi, safi_t safi, mpls_label_t *labels, uint8_t *num_labels)
+			 afi_t afi, safi_t safi, const struct attr *attr, mpls_label_t *labels,
+			 uint8_t *num_labels)
 {
 	uint8_t i;
 
@@ -660,6 +667,9 @@ void bgp_path_adv_labels(struct bgp_dest *dest, struct bgp_path_info *pi, struct
 	*num_labels = BGP_PATH_INFO_NUM_LABELS(pi);
 	for (i = 0; i < *num_labels; i++)
 		labels[i] = pi->extra->labels->label[i];
+	/* the EVPN labels the route-map towards `to` set replace them */
+	if (attr)
+		bgp_attr_evpn_labels_apply(attr, labels, num_labels);
 }
 
 /* This function sets flag BGP_NODE_SELECT_DEFER based on condition */
@@ -2621,7 +2631,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	/* If it's labeled safi, make sure the route has a valid label. */
 	if (safi == SAFI_LABELED_UNICAST) {
 		/* the labels of bgp_path_adv_labels() */
-		bgp_path_adv_labels(dest, pi, peer, afi, safi, labels, &num_labels);
+		bgp_path_adv_labels(dest, pi, peer, afi, safi, NULL, labels, &num_labels);
 		if (!bgp_is_valid_label(&labels[0])) {
 			if (bgp_debug_update(NULL, p, subgrp->update_group, 0))
 				zlog_debug("u%" PRIu64 ":s%" PRIu64 " %pFX is filtered - no label",
@@ -2644,7 +2654,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 		 * and check its validity
 		 * (the labels of bgp_path_adv_labels())
 		 */
-		bgp_path_adv_labels(dest, pi, peer, afi, safi, labels, &num_labels);
+		bgp_path_adv_labels(dest, pi, peer, afi, safi, NULL, labels, &num_labels);
 		if (!bgp_is_valid_label(&labels[0])) {
 			if (bgp_debug_update(NULL, p, subgrp->update_group, 0))
 				zlog_debug("u%" PRIu64 ":s%" PRIu64
@@ -6732,6 +6742,18 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		reason = "no import. Filtered by no bgp retain route-target all";
 		bgp_attr_flush(&new_attr);
 		goto filtered;
+	}
+
+	/*
+	 * EVPN NLRI labels set by the route-map replace the received ones,
+	 * which the Adj-RIB-In keeps: the route is compared with the stored
+	 * path below by the labels it has after the map. The attribute
+	 * carries them only from the route-map to here.
+	 */
+	if (bgp_attr_get_evpn_label_set(&new_attr)) {
+		bgp_attr_evpn_labels_take(&new_attr, bgp_labels.label, &bgp_labels.num_labels);
+		label = bgp_labels.label;
+		num_labels = bgp_labels.num_labels;
 	}
 
 	/*
