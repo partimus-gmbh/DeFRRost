@@ -353,6 +353,13 @@ static inline int vpn_leak_to_vpn_active(struct bgp *bgp_vrf, afi_t afi,
 static inline int vpn_leak_from_vpn_active(struct bgp *bgp_vrf, afi_t afi,
 					   const char **pmsg)
 {
+	/* first: no policy written into an instance that ends starts an import */
+	if (CHECK_FLAG(bgp_vrf->vpn_policy[afi].flags, BGP_VPN_POLICY_FROMVPN_ENDED)) {
+		if (pmsg)
+			*pmsg = "destination bgp instance ends";
+		return 0;
+	}
+
 	if (bgp_vrf->inst_type != BGP_INSTANCE_TYPE_VRF
 		&& bgp_vrf->inst_type != BGP_INSTANCE_TYPE_DEFAULT) {
 
@@ -631,6 +638,12 @@ extern void vpn_leak_to_vpn_router_id_follow(struct bgp *bgp_default, bool is_co
 extern void vpn_handle_router_id_update(struct bgp *bgp, bool withdraw,
 					bool is_config);
 extern void bgp_vpn_leak_unimport(struct bgp *from_bgp);
+/*
+ * bgp ends: its imports are withdrawn under the policy that made them, and
+ * from then on it imports nothing, whatever is written into its policy.
+ * Before anything of the instance is taken apart.
+ */
+extern void vpn_leak_import_end(struct bgp *bgp);
 
 extern bool bgp_mplsvpn_path_uses_valid_mpls_label(struct bgp_path_info *pi);
 extern int

@@ -5220,6 +5220,16 @@ void bgp_vpn_leak_unimport(struct bgp *from_bgp)
 	vpn_leak_hold_release();
 }
 
+void vpn_leak_import_end(struct bgp *bgp)
+{
+	afi_t afi;
+
+	for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		vpn_leak_prechange(BGP_VPN_POLICY_DIR_FROMVPN, afi, bgp_get_default(), bgp);
+		SET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_FROMVPN_ENDED);
+	}
+}
+
 /* The keys are compared to find in the tree the appropriate cache entry */
 int bgp_mplsvpn_nh_label_bind_cmp(
 	const struct bgp_mplsvpn_nh_label_bind_cache *a,
