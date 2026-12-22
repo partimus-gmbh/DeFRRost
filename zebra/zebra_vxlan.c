@@ -5815,12 +5815,12 @@ const char *zebra_evpn_underlay_name(void)
 
 /*
  * The EVPN VRF the declaration asks for: the usable VRF of the underlay's
- * name, NULL for none. The one EVPN runs in is zrouter.evpn_vrf, which
- * follows at the next pass.
+ * name, NULL for none and while zebra ends. The one EVPN runs in is
+ * zrouter.evpn_vrf, which follows at the next pass.
  */
 static struct zebra_vrf *zevpn_underlay_zvrf(void)
 {
-	const char *name = zebra_evpn_underlay_name();
+	const char *name = zebra_router_in_shutdown() ? NULL : zebra_evpn_underlay_name();
 	struct zebra_vrf *zvrf;
 	struct vrf *vrf;
 
