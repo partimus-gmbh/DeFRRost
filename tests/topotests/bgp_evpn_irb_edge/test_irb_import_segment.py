@@ -1,0 +1,115 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+The router MAC of a peer whose hosts are on a remote Ethernet segment.
+
+The host routes of a segment use a next hop group, and bgpd gives zebra the
+router MAC of each of its members from the routes of the segment's hosts. It
+is a MAC one of these routes has now: a host without one does not stand in the
+way of another that has it, and a peer that takes another router MAC is
+reached by the new one.
+
+Routes and checks: irb_import_common.py. No marker here: its route would bring
+the peer's router MAC by another way.
+"""
+
+import os
+import sys
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(CWD, "../"))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from irb_edge_common import expect
+from irb_receive_common import (
+    test_evpn_convergence,
+    pytestmark,
+    setup_module_l3vni as setup_module,
+    teardown_module,
+    INJ_IP,
+    INJ_RD,
+    check_neigh,
+)
+from irb_import_common import (
+    L2VNI,
+    OTHER_RMAC,
+    PEER_RMAC,
+    check_tenant,
+    host_route,
+    kernel_nexthop,
+    leaf2,
+    mac_of,
+    new_hosts,
+    offer,
+    prefix_of,
+    zebra_rmacs,
+)
+
+FAR_ESI = "03:44:38:39:ff:ff:09:00:00:09"
+
+
+def segment():
+    "The Ethernet A-D routes of the peer for the segment and its EVI."
+    route = {
+        "type": 1,
+        "esi": FAR_ESI,
+        "rt": "65000:%d" % L2VNI,
+        "nexthop": INJ_IP,
+    }
+    return [
+        dict(route, rd=INJ_RD % 5, etag=4294967295, vni=0),
+        dict(route, rd=INJ_RD % L2VNI, etag=0, vni=L2VNI),
+    ]
+
+
+def on_segment(hosts, rmac):
+    return [host_route(*host, rmac=rmac, esi=FAR_ESI) for host in hosts]
+
+
+def check_nexthop(rmac):
+    "zebra and the kernel send to the peer by rmac, in both families."
+    kernel = [
+        [e for e in kernel_nexthop(v6) if INJ_IP in e.split()[0]]
+        for v6 in (False, True)
+    ]
+    if zebra_rmacs() == [rmac] and all(
+        len(entries) == 1 and rmac in entries[0] for entries in kernel
+    ):
+        return None
+    return "%s, expected %s: zebra has %s, the kernel %s" % (
+        INJ_IP,
+        rmac,
+        zebra_rmacs(),
+        kernel,
+    )
+
+
+def test_host_with_a_router_mac_after_one_without():
+    "The first host of the segment has no router MAC, the next one has."
+    first, second = new_hosts(), new_hosts()
+    offer(segment() + on_segment(first, None), marker=False)
+    for number, ip in first:
+        expect(check_neigh, leaf2(), L2VNI, ip, "remote", mac_of(number))
+    offer(
+        segment() + on_segment(first, None) + on_segment(second, PEER_RMAC),
+        marker=False,
+    )
+    for _, ip in second:
+        expect(check_tenant, prefix_of(ip), True)
+    expect(check_nexthop, PEER_RMAC, count=10)
+
+
+def test_peer_takes_another_router_mac():
+    "The hosts of the segment stay, their peer sends them with another router MAC."
+    hosts = new_hosts()
+    offer(segment() + on_segment(hosts, PEER_RMAC), marker=False)
+    for _, ip in hosts:
+        expect(check_tenant, prefix_of(ip), True)
+    expect(check_nexthop, PEER_RMAC)
+    offer(segment() + on_segment(hosts, OTHER_RMAC), marker=False)
+    expect(check_nexthop, OTHER_RMAC, count=10)
