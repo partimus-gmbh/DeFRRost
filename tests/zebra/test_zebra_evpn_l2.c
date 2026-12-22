@@ -1754,6 +1754,7 @@ static void check_dones(const char *name, unsigned int first, const char *want)
 /* The domain is removed under a full read that runs, and declared again. */
 static void domain_gone_rows(void)
 {
+	uint64_t selection = zebra_evpn_selection_number();
 	unsigned int first;
 
 	both_told(false);
@@ -1774,6 +1775,8 @@ static void domain_gone_rows(void)
 	check_dones("domain gone: declared again, the read is complete", first, "done");
 	check_held("domain gone: declared again, nothing of before",
 		   "101 0 MACs, 0 VTEPs; 102 none");
+	check("domain gone: declared again, the selection has a number of its own",
+	      zebra_evpn_selection_number() > selection ? "yes" : "no", "yes");
 }
 
 /* A read of the kernel fails: the answer says so, and the next read is whole. */
@@ -1880,16 +1883,53 @@ static void segment_off(const char *when)
 	check(name, zebra_evpn_mh_do_dup_addr_detect() ? "detects" : "does not", "detects");
 }
 
+/* pimd goes, with the groups of the default VRF asked for or not */
+static void pim_gone(const char *name)
+{
+	struct zebra_vrf *def = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+	struct zserv pim = { .proto = ZEBRA_ROUTE_PIM };
+	const struct hookent *he;
+
+	SET_FLAG(def->flags, ZEBRA_PIM_SEND_VXLAN_SG);
+	/* zserv.c alone can call its hook by name */
+	for (he = _hook_zserv_client_close.entries; he; he = he->next)
+		((int (*)(struct zserv *))he->hookfn)(&pim);
+	check(name, CHECK_FLAG(def->flags, ZEBRA_PIM_SEND_VXLAN_SG) ? "told on" : "told no more",
+	      "told no more");
+}
+
+/* The segments are of no VRF: at zebra's end they go with the default one, EVPN is off by then. */
+static void segments_end(void)
+{
+	esi_t esi = { { 0x00, 9, 8, 7, 6, 5, 4, 3, 2, 1 } };
+	struct interface *port = dev_new("es-end", ZEBRA_IF_BOND, VRF_DEFAULT);
+	struct zebra_if *zif = port->info;
+
+	set_up(port, true);
+	zebra_evpn_if_init(zif);
+	zebra_evpn_es_type0_esi_update(zif, &esi);
+	zebra_vxlan_cleanup_tables(zebra_vrf_lookup_by_id(U_ID));
+	check("off: a segment stays over the end of another VRF",
+	      zebra_evpn_es_find(&esi) ? "there" : "gone", "there");
+	zebra_vxlan_cleanup_tables(zebra_vrf_lookup_by_id(VRF_DEFAULT));
+	check("off: a segment goes with the default VRF",
+	      zebra_evpn_es_find(&esi) ? "there" : "gone", "gone");
+}
+
 static void off_rows(void)
 {
 	off_shows("no domain yet");
 	segment_off("no domain yet");
+	pim_gone("off: pimd goes, no domain yet");
+	segments_end();
 	check("off: no instance is found", zebra_evpn_lookup(101) ? "one" : "none", "none");
 	both_told(false);
 	host_port = port_new();
 	mac_told(11, 1);
+	pim_gone("on: pimd goes");
 	declare_json(NO_DOMAIN_JSON);
 	off_shows("the domain gone");
+	pim_gone("off: pimd goes, the domain gone");
 	/* the domain is there, its underlay is not active */
 	vrf_device_gone("U");
 	declare_as("dc", "U", true, L3VPN_JSON("dc"), RED_BD("bd1", "101"));
