@@ -2472,6 +2472,11 @@ void bgp_evpn_path_es_local_settle(struct bgp_path_info *pi)
 		UNSET_FLAG(es_flags, ATTR_ES_IS_LOCAL);
 	bgp_attr_set_es_flags(&attr, es_flags);
 	bgp_path_attr_set(pi->net, pi, bgp_attr_intern(&attr), BGP_PATH_ATTR_SET_LOCAL);
+	/*
+	 * No neighbor is told, but the paths of a host on one segment are
+	 * selected by it: one without the proxy flag wins on a local segment.
+	 */
+	bgp_path_dest_mark(pi->net, pi);
 }
 
 /* If an ES is no longer local (or becomes local) we need to re-install
