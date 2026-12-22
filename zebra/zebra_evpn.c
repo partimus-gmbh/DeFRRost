@@ -420,9 +420,20 @@ void zebra_evpn_replay_to_client(struct zebra_evpn *zevpn)
 	zebra_evpn_subnets_resend(zevpn);
 }
 
+/*
+ * The id that stands for the VRF svi is in, here and at bgpd: two VRFs can
+ * have one id, and it leads to one of them. The other one has none.
+ */
+static vrf_id_t svi_tenant_vrf_id(const struct interface *svi)
+{
+	if (!svi)
+		return VRF_DEFAULT;
+	return vrf_lookup_by_id(svi->vrf->vrf_id) == svi->vrf ? svi->vrf->vrf_id : VRF_UNKNOWN;
+}
+
 bool zebra_evpn_svi_bind(struct zebra_evpn *zevpn, struct interface *svi)
 {
-	vrf_id_t vrf_id = svi ? svi->vrf->vrf_id : VRF_DEFAULT;
+	vrf_id_t vrf_id = svi_tenant_vrf_id(svi);
 	struct zebra_l3vni *zl3vni;
 
 	if (zevpn->binding->svi_if == svi && zevpn->vrf_id == vrf_id)
