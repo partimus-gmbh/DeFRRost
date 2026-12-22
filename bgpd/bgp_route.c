@@ -3589,6 +3589,17 @@ static void bgp_route_select_timer_expire(struct event *event)
 	bgp_do_deferred_path_selection(bgp, afi, safi);
 }
 
+/*
+ * Whether the selection of bgp sets pi aside: its peer left Established and
+ * no graceful restart retains its paths. The clearing of the peer removes pi.
+ */
+static bool bgp_path_peer_down(const struct bgp *bgp, const struct bgp_path_info *pi)
+{
+	return pi->peer && pi->peer != bgp->peer_self &&
+	       !CHECK_FLAG(pi->peer->sflags, PEER_STATUS_NSF_WAIT) &&
+	       !peer_established(pi->peer->connection);
+}
+
 void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 			struct bgp_maxpaths_cfg *mpath_cfg,
 			struct bgp_path_info_pair *result, afi_t afi,
@@ -3639,12 +3650,8 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 				continue;
 			if (BGP_PATH_HOLDDOWN(pi1))
 				continue;
-			if (pi1->peer != bgp->peer_self &&
-			    !CHECK_FLAG(pi1->peer->sflags,
-					PEER_STATUS_NSF_WAIT)) {
-				if (!peer_established(pi1->peer->connection))
-					continue;
-			}
+			if (bgp_path_peer_down(bgp, pi1))
+				continue;
 
 			new_select = pi1;
 			for (pi2 = pi1->next; pi2; pi2 = pi2->next) {
@@ -3652,10 +3659,7 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 					continue;
 				if (BGP_PATH_HOLDDOWN(pi2))
 					continue;
-				if (pi2->peer != bgp->peer_self &&
-				    !CHECK_FLAG(pi2->peer->sflags,
-						PEER_STATUS_NSF_WAIT) &&
-				    !peer_established(pi2->peer->connection))
+				if (bgp_path_peer_down(bgp, pi2))
 					continue;
 
 				if (!aspath_cmp_left(pi1->attr->aspath,
@@ -3699,10 +3703,7 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 
 	old_select = bgp_dest_selected(dest);
 	pi = bgp_dest_get_bgp_path_info(dest);
-	while (pi && (CHECK_FLAG(pi->flags, BGP_PATH_UNSORTED) ||
-		      (pi->peer != bgp->peer_self &&
-		       !CHECK_FLAG(pi->peer->sflags, PEER_STATUS_NSF_WAIT) &&
-		       !peer_established(pi->peer->connection)))) {
+	while (pi && (CHECK_FLAG(pi->flags, BGP_PATH_UNSORTED) || bgp_path_peer_down(bgp, pi))) {
 		struct bgp_path_info *next = pi->next;
 
 		/*
@@ -3786,9 +3787,7 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 			continue;
 		}
 
-		if (first->peer && first->peer != bgp->peer_self &&
-		    !CHECK_FLAG(first->peer->sflags, PEER_STATUS_NSF_WAIT) &&
-		    !peer_established(first->peer->connection)) {
+		if (bgp_path_peer_down(bgp, first)) {
 			if (debug)
 				zlog_debug("%s: (%s:%u:%u)%pBD pi %p from %s is not in established state",
 					   __func__, dv.name, dv.id, dv.table_id, dest, first,
@@ -3847,19 +3846,14 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 				continue;
 			}
 
-			if (look_thru->peer &&
-			    look_thru->peer != bgp->peer_self &&
-			    !CHECK_FLAG(look_thru->peer->sflags,
-					PEER_STATUS_NSF_WAIT))
-				if (!peer_established(
-					    look_thru->peer->connection)) {
-					if (debug)
-						zlog_debug("%s: (%s:%u:%u)%pBD non self peer %s not estab state",
-							   __func__, dv.name, dv.id, dv.table_id, dest,
-							   look_thru->peer->host);
+			if (bgp_path_peer_down(bgp, look_thru)) {
+				if (debug)
+					zlog_debug("%s: (%s:%u:%u)%pBD non self peer %s not estab state",
+						   __func__, dv.name, dv.id, dv.table_id, dest,
+						   look_thru->peer->host);
 
-					continue;
-				}
+				continue;
+			}
 
 			if (!look_thru->peer)
 				continue;
@@ -4002,11 +3996,8 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 			if (BGP_PATH_HOLDDOWN(pi))
 				continue;
 
-			if (pi->peer && pi->peer != bgp->peer_self
-			    && !CHECK_FLAG(pi->peer->sflags,
-					   PEER_STATUS_NSF_WAIT))
-				if (!peer_established(pi->peer->connection))
-					continue;
+			if (bgp_path_peer_down(bgp, pi))
+				continue;
 
 			reason = dest->reason;
 			bgp_path_info_cmp(bgp, pi, new_select, &paths_eq, mpath_cfg, debug,
@@ -4211,6 +4202,38 @@ static void bgp_process_evpn_route_injection(struct bgp *bgp, afi_t afi,
 
 	if (new_select && is_route_injectable_into_evpn(bgp, afi, safi, new_select))
 		bgp_evpn_export_type5_path(bgp, dest, new_select, afi, safi, 0);
+}
+
+/*
+ * The selection of a destination of bgp has run and written what an export
+ * route-map reads of it: the selected path, the number of its multipaths and
+ * their cumulative bandwidth. The paths this changed are passed to the VPN
+ * export: the old and the new selected path, or the unchanged one when its
+ * multipaths have another number or bandwidth (bandwidth_changed). Without an
+ * export route-map the export reads nothing of the selection. An old path
+ * that is removed or whose peer is down is not passed: its reap or the
+ * clearing of the peer withdraws its copy.
+ */
+static void bgp_process_vpn_export(struct bgp *bgp, afi_t afi, safi_t safi,
+				   struct bgp_path_info *new_select,
+				   struct bgp_path_info *old_select, bool bandwidth_changed)
+{
+	if ((afi != AFI_IP && afi != AFI_IP6) || safi != SAFI_UNICAST)
+		return;
+
+	if (bgp->inst_type != BGP_INSTANCE_TYPE_VRF && bgp->inst_type != BGP_INSTANCE_TYPE_DEFAULT)
+		return;
+
+	if (!bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN])
+		return;
+
+	if (old_select && old_select != new_select &&
+	    !CHECK_FLAG(old_select->flags, BGP_PATH_REMOVED) &&
+	    !bgp_path_peer_down(bgp, old_select))
+		vpn_leak_from_vrf_update(bgp_get_default(), bgp, old_select);
+
+	if (new_select && (new_select != old_select || bandwidth_changed))
+		vpn_leak_from_vrf_update(bgp_get_default(), bgp, new_select);
 }
 
 /*
@@ -4504,6 +4527,7 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 	struct bgp_path_info *new_select;
 	struct bgp_path_info *old_select;
 	struct bgp_path_info_pair old_and_new;
+	bool bandwidth_changed;
 	int debug = 0;
 	struct bgp_debug_vrf dv = {
 		.name = "Unknown",
@@ -4582,6 +4606,7 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 			   afi, safi);
 	old_select = old_and_new.old;
 	new_select = old_and_new.new;
+	bandwidth_changed = new_select && CHECK_FLAG(new_select->flags, BGP_PATH_LINK_BW_CHG);
 
 	if (safi == SAFI_UNICAST && is_srv6_unicast_enabled(bgp, afi))
 		bgp_srv6_unicast_register_route(bgp, afi, dest, new_select);
@@ -4653,6 +4678,7 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 		bgp_zebra_clear_route_change_flags(dest);
 		UNSET_FLAG(dest->flags, BGP_NODE_ZEBRA_ANNOUNCE_EARLY);
 		UNSET_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED);
+		bgp_process_vpn_export(bgp, afi, safi, new_select, old_select, bandwidth_changed);
 		return;
 	}
 
@@ -4738,6 +4764,8 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 
 	UNSET_FLAG(dest->flags, BGP_NODE_ZEBRA_ANNOUNCE_EARLY);
 	UNSET_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED);
+
+	bgp_process_vpn_export(bgp, afi, safi, new_select, old_select, bandwidth_changed);
 
 	/* Reap old select bgp_path_info, if it has been removed */
 	if (old_select && CHECK_FLAG(old_select->flags, BGP_PATH_REMOVED))
