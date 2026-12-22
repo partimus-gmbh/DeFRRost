@@ -37,7 +37,11 @@
  *   is deleted and made again;
  * - the domain gets another name, the L3VNI and the tenant stay;
  * - the instance lookups of a connect, a DONE and an echo do not grow with
- *   the number of IP-VRFs.
+ *   the number of IP-VRFs;
+ * - RED's entry without an L3VNI: with a written import route target it
+ *   imports what carries it, from the commit on, while its VRF is there and
+ *   EVPN runs, and asks zebra for nothing. With no route target it imports
+ *   nothing.
  */
 
 #include <zebra.h>
@@ -84,6 +88,10 @@ static bool bd200, bd300;
 static const char *domain = "dc";
 /* RED announces a default route of its own */
 static bool red_default;
+/* RED's entry in the domain without an L3VNI too, its written import route target 65001:4000 */
+static bool red_entry;
+static bool red_rt;
+static bool evpn_off;
 
 /* the connection to zebra, and the requests of replays sent over it */
 static bool connected = true;
@@ -198,19 +206,32 @@ static void debug_command(const char *line)
 	given(line, ret == CMD_SUCCESS);
 }
 
-/* The vrf entry of a tenant with its instance and, with an l3vni, its IP-VRF. */
-static void tenant_text(char *text, size_t size, const char *name, vni_t l3vni)
+/*
+ * The vrf entry of a tenant with its instance and, with an l3vni or entry,
+ * its entry in the domain. rt: the entry imports 65001:4000.
+ */
+static void tenant_text(char *text, size_t size, const char *name, vni_t l3vni, bool entry, bool rt)
 {
-	char ipvrf[256] = "";
+	char vni[32], ipvrf[384] = "";
+	const char *settings[3];
+	unsigned int n = 0;
 
+	snprintfrr(vni, sizeof(vni), "\"l3vni\":%u", l3vni);
 	if (l3vni)
+		settings[n++] = vni;
+	if (red_default && !strcmp(name, "RED"))
+		settings[n++] =
+			"\"ip-prefix-routes\":{\"ipv4\":{\"originate-default-route\":\"enable\"}}";
+	if (rt)
+		settings[n++] =
+			"\"route-target\":{\"import\":{\"as2\":[{\"global-admin\":65001,\"local-admin\":4000}]}}";
+
+	if (l3vni || entry)
 		snprintfrr(ipvrf, sizeof(ipvrf),
 			   ",\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"%s\",\"evpn\":{"
-			   "\"l3vni\":%u%s}}]}",
-			   domain, l3vni,
-			   red_default && !strcmp(name, "RED")
-				   ? ",\"ip-prefix-routes\":{\"ipv4\":{\"originate-default-route\":\"enable\"}}"
-				   : "");
+			   "%s%s%s%s%s}}]}",
+			   domain, n ? settings[0] : "", n > 1 ? "," : "",
+			   n > 1 ? settings[1] : "", n > 2 ? "," : "", n > 2 ? settings[2] : "");
 	/* every line but the last ends with an opening brace */
 	snprintfrr(text, size,
 		   ",{"
@@ -235,29 +256,37 @@ static void vpls_text(char *text, size_t size)
 		snprintfrr(text + len, size - len, entry, bd200 ? "," : "", 300, domain, 300);
 }
 
-static void commit(void)
+/* Commit the tree; false where the rules refuse it, nothing is applied then. */
+static bool committed(void)
 {
 	char red_text[512], blue_text[512] = "", green_text[512] = "", bds_text[512];
 	char text[2560];
 
-	tenant_text(red_text, sizeof(red_text), "RED", red_l3vni);
+	tenant_text(red_text, sizeof(red_text), "RED", red_l3vni, red_entry, red_rt);
 	if (three) {
-		tenant_text(blue_text, sizeof(blue_text), "BLUE", 5000);
-		tenant_text(green_text, sizeof(green_text), "GREEN", 6000);
+		tenant_text(blue_text, sizeof(blue_text), "BLUE", 5000, false, false);
+		tenant_text(green_text, sizeof(green_text), "GREEN", 6000, false, false);
 	}
 	vpls_text(bds_text, sizeof(bds_text));
 	snprintfrr(text, sizeof(text),
 		   "{\"frr-services:services\":{"
 		   "\"domain\":[{"
 		   "\"name\":\"%s\",\"underlay-vrf\":\"default\",\"transport\":{"
-		   "\"vxlan\":{}}}],\"vpls\":[%s]},\"frr-vrf:vrf\":[{"
+		   "\"vxlan\":{%s}}}],\"vpls\":[%s]},\"frr-vrf:vrf\":[{"
 		   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
 		   "\"autonomous-system\":65001,\"router-id\":\"10.0.0.1\"}}%s%s%s]}",
-		   domain, bds_text, red_text, blue_text, green_text);
+		   domain, evpn_off ? "\"admin-state\":\"disable\"" : "", bds_text, red_text,
+		   blue_text, green_text);
 	if (model_committed(text))
-		return;
+		return true;
 	printf("refused: %s\n", model_refusal());
-	exit(2);
+	return false;
+}
+
+static void commit(void)
+{
+	if (!committed())
+		exit(2);
 }
 
 /* The instance of the VRF name, one flagged automatic too. */
@@ -490,6 +519,9 @@ static void fresh(void)
 {
 	three = false;
 	bd200 = bd300 = false;
+	red_entry = false;
+	red_rt = false;
+	evpn_off = false;
 	red_l3vni = 4000;
 	given("the empty configuration", model_committed(NULL) && !red());
 	vrf_gone("RED");
@@ -897,21 +929,30 @@ static unsigned int importers(const char *prefix)
 	return n;
 }
 
+/* A remote VTEP whose routes the EVPN underlay's instance takes. */
+static struct peer *remote_vtep(void)
+{
+	union sockunion su;
+	struct peer *peer;
+
+	str2sockunion("192.0.2.1", &su);
+	peer = peer_create(&su, NULL, base, 65001, AS_SPECIFIED, NULL, true, NULL,
+			   CONNECTION_OUTGOING);
+	given("a remote VTEP's peer", peer != NULL);
+	peer->connection->status = Established;
+	return peer;
+}
+
 /*
  * Another L3VNI is declared while the VRF id of RED's instance leads to no
  * VRF, then RED is linked to its next VRF id and zebra adds that L3VNI.
  */
 static void replaced_cases(void)
 {
-	union sockunion su;
 	struct peer *peer;
 
 	live();
-	str2sockunion("192.0.2.1", &su);
-	peer = peer_create(&su, NULL, base, 65001, AS_SPECIFIED, NULL, true, NULL,
-			   CONNECTION_OUTGOING);
-	given("a remote VTEP's peer", peer != NULL);
-	peer->connection->status = Established;
+	peer = remote_vtep();
 	remote_route(peer, "198.51.100.0/24");
 	given("a route of the first L3VNI's route target imported",
 	      importers("198.51.100.0/24") == 1);
@@ -1174,6 +1215,155 @@ static void subnet_vrf_cases(void)
 	check("the SVI in the new VRF, the subnet is announced", subnet_routes() == 1);
 }
 
+/* RED's VRF is back under id, as bgp_vrf_enable() tells the model. */
+static void back(vrf_id_t id)
+{
+	red_link(id);
+	bgp_model_evpn_vrf_back(red());
+}
+
+/*
+ * RED's entry has no L3VNI and imports 65001:4000. The routes of the remote
+ * VTEP: EARLY is there before the commit, LATE comes after it.
+ */
+#define EARLY "198.51.100.0/24"
+#define LATE  "203.0.113.0/24"
+
+static void consumer_cases(void)
+{
+	struct peer *peer;
+	bool taken, had;
+
+	fresh();
+	commit_l3vni(0);
+	done();
+	echo();
+	peer = remote_vtep();
+	remote_route(peer, EARLY);
+	given("RED without an entry in the domain imports nothing", importers(EARLY) == 0);
+	nrequests = 0;
+
+	red_entry = true;
+	taken = committed();
+	check("an entry without an L3VNI and without a route target is taken", taken);
+	check("it imports nothing and asks zebra for nothing",
+	      importers(EARLY) == 0 && nrequests == 0 && holds("RED", 0));
+
+	red_rt = true;
+	taken = committed();
+	check("an entry without an L3VNI and with an import route target is taken", taken);
+	check("no L3VNI: the route that was there before the commit is imported",
+	      importers(EARLY) == 1);
+	remote_route(peer, LATE);
+	check("no L3VNI: a route that comes after the commit is imported", importers(LATE) == 1);
+	check("no L3VNI: zebra is asked for nothing", taken && nrequests == 0 && holds("RED", 0));
+	check("no L3VNI: RED's tables wait for the EVPN routes after a restart",
+	      bgp_model_evpn_ipvrf_declared(red()));
+	add(4000, RED_ID);
+	check("no L3VNI: zebra's add of one gives RED none", taken && holds("RED", 0));
+
+	/* what takes the routes says something only where they were */
+	drain(red());
+	had = importers(EARLY) == 1 && importers(LATE) == 1;
+	away();
+	check("no L3VNI: RED's VRF away takes the routes",
+	      had && importers(EARLY) == 0 && importers(LATE) == 0);
+	remote_route(peer, LATE);
+	check("no L3VNI: a route that comes while RED's VRF is away waits",
+	      had && importers(LATE) == 0);
+	drain(red());
+	back(RED_ID);
+	check("no L3VNI: RED's VRF back brings the routes, zebra is asked for nothing",
+	      importers(EARLY) == 1 && importers(LATE) == 1 && nrequests == 0);
+
+	drain(red());
+	away();
+	drain(red());
+	vrf_gone("RED");
+	vrf_get(RED_ID_NEXT, "RED");
+	back(RED_ID_NEXT);
+	check("no L3VNI: RED's VRF back under another id brings the routes",
+	      importers(EARLY) == 1 && importers(LATE) == 1);
+
+	drain(red());
+	had = importers(EARLY) == 1 && importers(LATE) == 1;
+	evpn_off = true;
+	taken = committed();
+	check("no L3VNI: EVPN off takes the routes",
+	      taken && had && importers(EARLY) == 0 && importers(LATE) == 0);
+	drain(red());
+	evpn_off = false;
+	committed();
+	remote_route(peer, LATE);
+	check("no L3VNI: EVPN on again, a route is imported", importers(LATE) == 1);
+
+	drain(red());
+	had = importers(LATE) == 1;
+	red_rt = false;
+	red_entry = false;
+	commit();
+	check("no L3VNI: the end of the entry takes the routes",
+	      had && importers(EARLY) == 0 && importers(LATE) == 0);
+	drain(red());
+	drain(base);
+}
+
+/* RED's L3VNI is taken from its entry and written again. */
+static void detach_cases(void)
+{
+	struct peer *peer;
+	bool taken;
+
+	live();
+	peer = remote_vtep();
+	remote_route(peer, EARLY);
+	given("the L3VNI's automatic route target imports", importers(EARLY) == 1);
+	drain(red());
+	red_entry = true;
+	red_l3vni = 0;
+	taken = committed();
+	check("the L3VNI taken from an entry without another setting: RED holds none",
+	      taken && holds("RED", 0));
+	check("the routes of its automatic route target are gone", importers(EARLY) == 0);
+	del(4000, RED_ID);
+	add(4000, RED_ID);
+	remote_route(peer, LATE);
+	check("zebra's late delete and add of it change nothing, no route comes in",
+	      holds("RED", 0) && importers(EARLY) == 0 && importers(LATE) == 0);
+	drain(red());
+
+	live();
+	red_entry = true;
+	red_rt = true;
+	commit();
+	peer = remote_vtep();
+	remote_route(peer, EARLY);
+	given("the written route target imports", importers(EARLY) == 1);
+	drain(red());
+	nrequests = 0;
+	red_l3vni = 0;
+	taken = committed();
+	check("the L3VNI taken from an entry with an import route target: the commit is taken",
+	      taken);
+	check("RED holds no L3VNI and keeps its route",
+	      holds("RED", 0) && importers(EARLY) == 1 && nrequests == 0);
+	remote_route(peer, LATE);
+	check("without the L3VNI a new route comes in", taken && importers(LATE) == 1);
+	drain(red());
+	del(4000, RED_ID);
+	add(4000, RED_ID);
+	check("zebra's late delete and add of the L3VNI leave the routes and give RED none",
+	      holds("RED", 0) && importers(EARLY) == 1 && importers(LATE) == 1);
+	drain(red());
+	red_l3vni = 4000;
+	commit();
+	add(4000, RED_ID);
+	check("the L3VNI written again: RED holds it and has the routes once",
+	      taken && holds("RED", 4000) && importers(EARLY) == 1 && importers(LATE) == 1);
+	drain(red());
+	drain(base);
+}
+
 int main(int argc, char **argv)
 {
 	model_process_startup();
@@ -1195,6 +1385,8 @@ int main(int argc, char **argv)
 	subnet_vrf_cases();
 	subnet_life_cases();
 	domain_cases();
+	consumer_cases();
+	detach_cases();
 
 	zlog_target_replace(&capture, NULL);
 	model_committed(NULL);
