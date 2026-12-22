@@ -20,10 +20,12 @@ it in "why".
 
 import errno
 import json
+import mmap
 import multiprocessing
 import os
 import socket
 import struct
+import subprocess
 import sys
 import time
 
@@ -53,11 +55,13 @@ from mhkx import (
     peer_ip,
     peer_mark,
     run_case,
+    sh,
 )
 
 NEWLINK, DELLINK = 16, 17
 NEWQDISC, DELQDISC, GETQDISC = 36, 37, 38
 NEWTFILTER, DELTFILTER, GETTFILTER = 44, 45, 46
+NEWACTION = 48
 NAMES = {36: "newq", 37: "delq", 44: "newf", 45: "delf", 100: "newc", 101: "delc"}
 F_REQUEST, F_ACK, F_ECHO, F_DUMP, F_DUMP_INTR = 1, 4, 8, 0x300, 0x10
 F_REPLACE, F_EXCL, F_CREATE = 0x100, 0x200, 0x400
@@ -773,7 +777,236 @@ def case_delay(rounds=30):
     return [d.st]
 
 
+def case_look(rounds=300):
+    """Right behind a write, a dump of the hook on another socket and on
+    the writing one: once the answer is read, and once the send returned
+    with its answer unread. One filter by one message, then twenty by one
+    send. Two other processes put and delete at the same hook and at
+    another device all the time. Counts the dumps that miss the write."""
+    dummy("t0", "t1")
+    d, other = Dev("t0"), Dev("t1")
+    d.qdisc("qdisc")
+    other.qdisc("qdisc")
+    r = rows()
+    d.put("jump", r["jump"])
+    done = mmap.mmap(-1, 16)
+
+    def rival(n, ifindex, row):
+        dev, i = Dev("t0", ifindex), 0
+        while True:
+            dev.put("put", row)
+            dev.delete("delete", row)
+            i += 1
+            struct.pack_into("=Q", done, 8 * n, i)
+
+    rivals = [
+        aside(set(ALL_CPUS), rival, 0, d.ifi, (EGRESS, 0, 30) + r["peer"][3:]),
+        aside(set(ALL_CPUS), rival, 1, other.ifi, (EGRESS, 17, 30) + r["bias"][3:]),
+    ]
+    reader = Dev("t0")
+
+    def held(dev):
+        # the rival's preference is not looked at
+        got = dev.held(EGRESS)
+        if isinstance(got, dict):
+            return got
+        return {f["handle"] for f in got if f["chain"] == CHAIN_DROP}
+
+    def message(row, typ, flags):
+        hook, chain, pref, handle, opts, _ = row
+        o = attr(11, chain) + (opts if typ == NEWTFILTER else b"")
+        body = tcmsg(d.ifi, hook, pref, handle, opts=o)
+        d.nl.seq += 1
+        head = struct.pack("=IHHII", 16 + len(body), typ, flags | 5, d.nl.seq, 0)
+        return head + body + b"\0" * (-len(body) % 4)
+
+    def answers(first):
+        """The errno of each message from first on, in their order."""
+        errs = {}
+        while len(errs) <= d.nl.seq - first:
+            for typ, _, seq, b in d.nl.messages():
+                if typ == 2 and seq >= first:
+                    errs[seq] = -struct.unpack("=i", b[:4])[0]
+        return [errs[k] for k in sorted(errs)]
+
+    out = []
+    try:
+        for step, size, wait in (
+            ("answered", 1, True),
+            ("sent", 1, False),
+            ("batch_answered", 20, True),
+            ("batch_sent", 20, False),
+        ):
+            batch = [
+                r["bias"][:3] + (peer_mark(i),) + r["bias"][4:] for i in range(size)
+            ]
+            keys = {"0x%x" % row[3] for row in batch}
+            missed = {"put": 0, "delete": 0}
+            errs, failed = set(), 0
+            for _ in range(rounds):
+                for what, typ, flags, want in (
+                    ("put", NEWTFILTER, F_CREATE | F_EXCL, keys),
+                    ("delete", DELTFILTER, 0, set()),
+                ):
+                    first = d.nl.seq + 1
+                    d.nl.s.send(b"".join(message(row, typ, flags) for row in batch))
+                    if wait:
+                        errs |= set(answers(first))
+                    got = held(reader)
+                    if not wait:
+                        errs |= set(answers(first))
+                    again = held(d)
+                    failed += isinstance(got, dict) + isinstance(again, dict)
+                    missed[what] += got != want or again != want
+            st = {"step": step, "missed": missed, "errno": sorted(errs)}
+            st["failed"] = failed
+            st["rivals"] = struct.unpack("=QQ", done[:16])
+            out.append(st)
+    finally:
+        for p in rivals:
+            p.kill()
+            p.join()
+    return out
+
+
+def case_no_chain():
+    """Deletes of chain 17's rows that do not carry the chain: with the
+    jump alone in chain 0, and with a filter of somebody else there at the
+    row's own preference and handle."""
+    out = []
+    r = rows()
+    for name in ("bias", "nondf"):
+        dummy("t0")
+        d = Dev("t0")
+        d.qdisc("qdisc")
+        d.st["row"] = name
+        row = r[name]
+
+        def delete(what, handle=row[3]):
+            body = tcmsg(d.ifi, EGRESS, row[2], handle)
+            d.note(what, *d.nl.ask(DELTFILTER, 0, body)[:2])
+            d.st[what + "_left"] = [
+                (f["chain"], f["pref"], f["handle"]) for f in d.held(EGRESS)
+            ]
+
+        d.put("put_jump", r["jump"])
+        d.put("put_row", row)
+        delete("delete")
+        d.delete("delete_jump", r["jump"])
+        d.put("put_other", (EGRESS, 0) + row[2:])
+        delete("delete_other")
+        d.put("put_jump_again", r["jump"])
+        delete("delete_no_handle", 0)
+        out.append(d.st)
+        must("ip link del t0")
+    return out
+
+
+def case_action():
+    """The action of a row changed and deleted by its own index, by the
+    kind and index alone: what the dump shows and what is heard."""
+    out = []
+    for name, change in (
+        ("peer", "skbedit mark 0x7/0xf continue"),
+        ("jump", "gact ok"),
+        ("bias", "gact pass"),
+    ):
+        dummy("t0")
+        d = Dev("t0")
+        ev = Nl(groups=1 << 3)
+        row = rows()[name]
+        d.qdisc("qdisc")
+        d.put("put", row)
+        err, _, got = d.nl.dump(GETTFILTER, tcmsg(d.ifi, row[0], proto=0))
+        opts = [attrs(attrs(b[20:])[2]) for _, b in got if 2 in attrs(b[20:])][0]
+        act = attrs(attrs(opts[4 if name == "bias" else 3])[1])
+        kind = act[1].rstrip(b"\0").decode()
+        index = u32(attrs(act[2])[2][:4])
+        # what came so far is over with a message of this socket's own
+        ev.dump(GETQDISC, tcmsg(d.ifi, 0, proto=0))
+        d.st["before"] = d.held(row[0])
+        rc, _, err = sh("tc actions change action %s index %d" % (change, index))
+        d.st["change"] = [rc, err]
+        d.st["after"] = d.held(row[0])
+        ev.send(GETQDISC, F_DUMP, tcmsg(d.ifi, 0, proto=0))
+        heard, done = [], False
+        while not done:
+            for typ, _, seq, _ in ev.messages():
+                done |= typ == 3 and seq == ev.seq
+                if seq != ev.seq:
+                    heard.append(typ)
+        d.st["heard"] = heard
+        rc, _, err = sh("tc actions del action %s index %d" % (kind, index))
+        d.st["delete"] = [rc, err]
+        d.st["after_delete"] = d.held(row[0])
+        d.st["row"] = name
+        out.append(d.st)
+        must("ip link del t0")
+    return out
+
+
+def case_time(devices=100, rows_each=True):
+    """The time of one look at each of many devices: a get of the qdisc
+    and a dump of each hook, with the parsing of this script and without
+    it. rows_each: six filters on each device, else a bare clsact."""
+    names = ["t%d" % i for i in range(devices)]
+    for tool, lines in (
+        ("ip", ["link add %s type dummy" % n for n in names]),
+        ("tc", ["qdisc add dev %s clsact" % n for n in names]),
+    ):
+        p = subprocess.run([tool, "-batch", "-"], input="\n".join(lines), text=True)
+        if p.returncode:
+            raise RuntimeError("setup: %s -batch" % tool)
+    r = rows()
+    devs = [Dev(n) for n in names[:1]]
+    nl = devs[0].nl
+    for n in names[1:]:
+        d = Dev.__new__(Dev)
+        d.nl, d.ifi, d.st = nl, socket.if_nametoindex(n), {"why": {}}
+        devs.append(d)
+    if rows_each:
+        for d in devs:
+            for name, row in r.items():
+                if d.put(name, row):
+                    raise RuntimeError("setup: %s" % d.st)
+
+    def parsed(d):
+        nl.ask(GETQDISC, F_ECHO, tcmsg(d.ifi, CLSACT, proto=0))
+        return sum(len(d.held(hook)) for hook in (INGRESS, EGRESS))
+
+    def bare(d):
+        # the answers are taken up to the last message and not decoded
+        for typ, flags, parent in (
+            (GETQDISC, F_ECHO | F_ACK, CLSACT),
+            (GETTFILTER, F_DUMP, INGRESS),
+            (GETTFILTER, F_DUMP, EGRESS),
+        ):
+            nl.send(typ, flags, tcmsg(d.ifi, parent, proto=0))
+            end = 2 if typ == GETQDISC else 3
+            while struct.unpack("=H", nl.s.recv(1 << 18)[4:6])[0] != end:
+                pass
+
+    st = {"devices": devices}
+    for name, look in (("parsed", parsed), ("bare", bare)):
+        ms, found = [], 0
+        for _ in range(5):
+            t = time.perf_counter()
+            found = sum(look(d) or 0 for d in devs)
+            ms.append(round((time.perf_counter() - t) * 1000, 2))
+        st[name + "_ms"] = ms
+        st[name + "_found"] = found
+    t = time.perf_counter()
+    _, _, got = nl.dump(GETQDISC, tcmsg(0, 0, proto=0))
+    st["qdisc_dump_ms"] = round((time.perf_counter() - t) * 1000, 2)
+    st["qdiscs"] = len(got)
+    return [st]
+
+
 CASES = {
+    "look": case_look,
+    "no-chain": case_no_chain,
+    "action": case_action,
+    "time": case_time,
     "delay": case_delay,
     "events": case_events,
     "shared-clsact": case_shared_clsact,

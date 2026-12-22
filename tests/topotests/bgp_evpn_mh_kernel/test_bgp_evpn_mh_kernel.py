@@ -48,7 +48,13 @@ device, with an IPv4 or an IPv6 underlay.
   preference. At a device without a clsact, and at an index without a
   device, it is empty and no error, while a put or a delete is refused.
 - A get of the qdisc of a device answers only a request with NLM_F_ECHO,
-  and every listener hears it. A dump of qdiscs is of all devices.
+  and every listener hears it. A dump of qdiscs is of all devices, on
+  7.4.0-rc4 only of the device it names.
+- A dump behind the answer of a put or a delete shows it, also under other
+  writers, and already when the send has returned.
+- A delete without the chain is one in chain 0.
+- An action changed by its own index changes the filter's dump. Only an
+  action's notification comes, no filter's.
 - A deleted clsact is notified, its filters are not. Neither is when the
   device goes. A device made at its index has no qdisc and no filter.
 - A port with mcast_to_unicast sends a copy without the group bit, which
@@ -65,6 +71,7 @@ directory and to the log.
 
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -521,6 +528,10 @@ def test_dump_of_a_hook(logdir):
 def test_qdisc_of_a_device(logdir):
     "A get and a dump of the qdisc, a create where one is, a put on each."
     steps = {s["step"]: s for s in run(logdir, "qdisc", "qdisc", script="mhtc.py")}
+    # a dump of qdiscs that names a device: 7.0.14 and 7.1.8 hold those of
+    # all devices, 7.4.0-rc4 only the device's
+    release = tuple(int(n) for n in re.findall(r"\d+", os.uname().release)[:2])
+    others = 0 if release >= (7, 4) else 1
     want = {
         # found: kind, blocks; create, create without NLM_F_EXCL, put
         "none": (None, None, 0, 0, 0),
@@ -539,9 +550,11 @@ def test_qdisc_of_a_device(logdir):
         # without NLM_F_ECHO the get says that it went well and no more
         assert st["found_get_no_echo"] == st["found_get"], name
         assert st["found_get_no_echo_answer"] == [], name
-        # the dump that names this device holds the other one too
         assert st["found_dump"]["answer"] == [0, False], name
-        assert st["found_dump"]["other_devices"] == 1, name
+        assert st["found_dump"]["other_devices"] == others, "%s on %s" % (
+            name,
+            os.uname().release,
+        )
         dumped = [q for q in st["found_dump"]["own"] if q["parent"] == "0xfffffff1"]
         assert dumped == st["found_get_answer"], name
         assert (st["create"], st["create_not_excl"]) == (create, again), name
@@ -624,6 +637,71 @@ def test_notifications(logdir):
     assert heard("device_deleted") == []
     assert st["new_device_get"] == "ENOENT"
     assert (st["qdisc_new_device"], st["new_device_filters"]) == (0, [[], []])
+
+
+def test_dump_behind_a_write(logdir):
+    "The next dump shows a put and a delete, answered or only sent."
+    steps = run(logdir, "look", "look", script="mhtc.py")
+    assert [s["step"] for s in steps] == [
+        "answered",
+        "sent",
+        "batch_answered",
+        "batch_sent",
+    ]
+    for st in steps:
+        assert (st["errno"], st["failed"]) == ([0], 0), st
+        assert st["missed"] == {"put": 0, "delete": 0}, st
+    # both other writers were at work all the time
+    for a, b in zip(steps, steps[1:]):
+        assert all(x < y for x, y in zip(a["rivals"], b["rivals"])), steps
+
+
+def test_delete_without_the_chain(logdir):
+    "It never reaches chain 17, and takes what chain 0 has at that key."
+    bias, nondf = run(logdir, "no-chain", "no-chain", script="mhtc.py")
+    jump = [0, 20, "0x60030001"]
+    for st in (bias, nondf):
+        _, chain, pref, _, handle = ROWS[st["row"]]
+        row = [chain, pref, handle]
+        assert st["delete"] == "ENOENT", st["why"]
+        assert sorted(st["delete_left"]) == [jump, row]
+        # the filter of somebody else goes, the row stays
+        assert (st["put_other"], st["delete_other"]) == (0, 0)
+        assert st["delete_other_left"] == [row]
+    # without a handle too, the bias drop's delete takes the jump
+    assert bias["delete_no_handle"] == 0
+    assert bias["delete_no_handle_left"] == [[17, 20, "0x81000000"]]
+    assert nondf["delete_no_handle"] == "ENOENT"
+
+
+def test_action_changed_by_its_index(logdir):
+    "The dump of the hook shows the new action, no filter event comes."
+    peer, jump, bias = run(logdir, "action", "action", script="mhtc.py")
+    for st, new in (
+        (peer, {"kind": "skbedit", "control": "0xffffffff", "mark": "0x7/0xf"}),
+        (jump, {"kind": "gact", "control": "0x0"}),
+        (bias, {"kind": "gact", "control": "0x0"}),
+    ):
+        (before,), (after,) = st["before"], st["after"]
+        assert st["change"] == [0, ""], st["row"]
+        assert before["actions"] != [new]
+        assert after == {**before, "actions": [new]}
+        # RTM_NEWACTION
+        assert st["heard"] == [48], st["row"]
+        # a filter's action cannot be deleted by its index
+        assert st["delete"][0] != 0, st["row"]
+        assert st["after_delete"] == st["after"]
+
+
+@pytest.mark.parametrize("devices,rows_each", [(100, True), (4000, False)])
+def test_time_of_a_look(logdir, devices, rows_each):
+    "Recorded: a get of the qdisc and a dump of both hooks, on many devices."
+    name = "time-%d" % devices
+    params = {"devices": devices, "rows_each": rows_each}
+    (st,) = run(logdir, name, "time", script="mhtc.py", **params)
+    assert st["qdiscs"] >= devices
+    assert st["parsed_found"] == (6 * devices if rows_each else 0)
+    logger.info("%s: %s ms parsed, %s ms bare", name, st["parsed_ms"], st["bare_ms"])
 
 
 def test_mark_after_the_peer_markers_delete(logdir):
