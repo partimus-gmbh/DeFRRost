@@ -29,6 +29,7 @@
 #include "lib/command.h"
 #include "lib/debug.h"
 #include "lib/frrevent.h"
+#include "lib/hash.h"
 #include "lib/if.h"
 #include "lib/lib_vty.h"
 #include "lib/northbound.h"
@@ -53,6 +54,7 @@
 #include "zebra/zebra_l2_bridge_if.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_neigh.h"
+#include "zebra/zebra_nhg.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
@@ -2208,6 +2210,194 @@ static void first_mode_rows(void)
 	check("first mode: it is announced once", sent_count() == first + 1 ? "yes" : "no", "yes");
 }
 
+/*
+ * What zebra took from the kernel at a graceful start: rows of a VTEP that
+ * nobody has said since. One of each kind, of the bridge domain and of RED's
+ * L3VNI.
+ */
+static struct ipaddr restored_vtep, restored_host;
+static struct ethaddr restored_mac = { .octet = { 2, 0, 0, 0, 9, 1 } };
+static struct ethaddr restored_rmac = { .octet = { 2, 0, 0, 0, 9, 2 } };
+
+static struct interface *bd_vx(void)
+{
+	return if_lookup_by_name("vx", VRF_DEFAULT);
+}
+
+static void restore_flood(void)
+{
+	zebra_vxlan_stale_hrep_add(bd_vx(), restored_vtep, BD_VNI);
+}
+
+static void restore_all(void)
+{
+	restore_flood();
+	zebra_vxlan_stale_remote_mac_add(bd_vx(), &restored_mac, restored_vtep, false, BD_VNI);
+	zebra_vxlan_handle_kernel_neigh_update(if_lookup_by_name("svi", RED_ID), bridge,
+					       &restored_host, &restored_mac, NUD_NOARP, true,
+					       false, false, false);
+	zebra_vxlan_stale_remote_mac_add(red_vx, &restored_rmac, restored_vtep, false, RED_L3VNI);
+	zebra_vxlan_handle_kernel_neigh_update(red_l3svi, bridge, &restored_vtep, &restored_rmac,
+					       NUD_NOARP, true, false, false, false);
+}
+
+/* bgpd's words for the kinds */
+static void say_flood(void)
+{
+	zebra_vxlan_remote_vtep_add(VRF_DEFAULT, BD_VNI, &restored_vtep, VXLAN_FLOOD_HEAD_END_REPL);
+}
+
+static void say_macip(void)
+{
+	/* bgpd says the MAC and the MAC with its address each */
+	zebra_evpn_rem_macip_add(BD_VNI, &restored_mac, 0, NULL, 0, 0, 0, &restored_vtep, zero_esi,
+				 &restored_vtep);
+	zebra_evpn_rem_macip_add(BD_VNI, &restored_mac, IPV4_MAX_BYTELEN, &restored_host, 0, 0, 0,
+				 &restored_vtep, zero_esi, &restored_vtep);
+	queue_settle();
+}
+
+static void say_prefix(void)
+{
+	struct evpn_nh_holder route = { .vrf_id = RED_ID };
+
+	str2prefix("10.9.0.0/24", &route.p);
+	zebra_vxlan_evpn_vrf_route_add(RED_ID, &restored_rmac, &restored_vtep, &route);
+	queue_settle();
+}
+
+#define ALL_RESTORED "flood MAC neighbor router-MAC next-hop"
+
+static void check_restored(const char *name, const char *want)
+{
+	const struct zebra_l3vni *l3 = zl3vni_lookup(RED_L3VNI);
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(BD_VNI);
+	const struct zebra_mac *mac;
+	char got[80] = "";
+
+	assert(l3 && zevpn);
+	if (zebra_evpn_vtep_find(zevpn, &restored_vtep))
+		strlcat(got, "flood ", sizeof(got));
+	/* a deleted one that a neighbor holds on to has no kernel row */
+	mac = zebra_evpn_mac_lookup(zevpn, &restored_mac);
+	if (mac)
+		strlcat(got, CHECK_FLAG(mac->flags, ZEBRA_MAC_AUTO) ? "held-MAC " : "MAC ",
+			sizeof(got));
+	if (zebra_evpn_neigh_lookup(zevpn, &restored_host))
+		strlcat(got, "neighbor ", sizeof(got));
+	if (hashcount(l3->rmac_table))
+		strlcat(got, "router-MAC ", sizeof(got));
+	if (zebra_neigh_db_count(l3->nh_table))
+		strlcat(got, "next-hop ", sizeof(got));
+	if (got[0])
+		got[strlen(got) - 1] = '\0';
+	check(name, got[0] ? got : "none", want);
+}
+
+/* zebra starts gracefully, with a bridge domain and an L3VNI in RED */
+static void graceful_start(void)
+{
+	assert(!str2ipaddr("192.0.2.9", &restored_vtep));
+	assert(!str2ipaddr("10.1.0.29", &restored_host));
+	red_devices();
+	declare_red(RED_L3_JSON("4001"), RED_BD_JSON("bd100", "100"));
+	/* bgpd's routes are taken on a device that is up */
+	vxlan_up(bd_vx(), true);
+	/* the timer of the grace sweeps the next hop groups too */
+	if (!zrouter.nhgs_id)
+		zrouter.nhgs_id = hash_create(zebra_nhg_id_key, zebra_nhg_hash_id_equal,
+					      "next hop groups by id");
+	zrouter.graceful_restart = true;
+	zrouter.startup_time = monotime(NULL);
+	zrouter.rib_sweep_time = 0;
+}
+
+static void restored_unsaid_rows(void)
+{
+	graceful_start();
+	restore_all();
+	check_restored("restored: every kind is taken in", ALL_RESTORED);
+	rib_sweep_route(NULL);
+	check_restored("restored: nobody said it, the end of the grace removes it", "none");
+}
+
+static void restored_flood_said_rows(void)
+{
+	graceful_start();
+	restore_all();
+	say_flood();
+	rib_sweep_route(NULL);
+	check_restored("restored: the flood entry alone is said, it alone stays", "flood");
+}
+
+/* a MAC route also stands for the flood entry of its VTEP */
+static void restored_macip_said_rows(void)
+{
+	graceful_start();
+	restore_all();
+	say_macip();
+	rib_sweep_route(NULL);
+	check_restored("restored: a MAC/IP route keeps what it is made of", "flood MAC neighbor");
+}
+
+static void restored_prefix_said_rows(void)
+{
+	graceful_start();
+	restore_all();
+	say_prefix();
+	rib_sweep_route(NULL);
+	check_restored("restored: a prefix route keeps what it is made of", "router-MAC next-hop");
+}
+
+static void restored_all_said_rows(void)
+{
+	graceful_start();
+	restore_all();
+	say_flood();
+	say_macip();
+	say_prefix();
+	rib_sweep_route(NULL);
+	check_restored("restored: all of it said again, all of it stays", ALL_RESTORED);
+}
+
+/* the kernel's delete makes zebra write the flood entry again: that is no word of bgpd */
+static void restored_flood_deleted_rows(void)
+{
+	graceful_start();
+	restore_flood();
+	zebra_vxlan_check_readd_vtep(bd_vx(), BD_VNI, &restored_vtep);
+	check_restored("restored: the kernel deletes the flood entry, zebra keeps it", "flood");
+	rib_sweep_route(NULL);
+	check_restored("restored: and it goes with the grace all the same", "none");
+}
+
+/* bgpd asks after the grace: what its read takes in has no other end */
+static void restored_late_rows(void)
+{
+	graceful_start();
+	kernel_reads_end();
+	rib_sweep_route(NULL);
+	bgpd_ask_all();
+	restore_all();
+	check_restored("restored late: the read takes every kind in", ALL_RESTORED);
+	kernel_reads_end();
+	check_restored("restored late: nobody said it, the end of the read removes it", "none");
+}
+
+static void restored_late_said_rows(void)
+{
+	graceful_start();
+	kernel_reads_end();
+	rib_sweep_route(NULL);
+	bgpd_ask_all();
+	restore_all();
+	say_flood();
+	say_macip();
+	say_prefix();
+	kernel_reads_end();
+	check_restored("restored late: said while the read runs, it stays", ALL_RESTORED);
+}
+
 static int no_results(struct dplane_ctx_list_head *ctxs)
 {
 	return 0;
@@ -2315,6 +2505,15 @@ int main(int argc, char **argv)
 	in_child("shutdown, selected: the cases ran to their end", shutdown_selected_rows);
 	in_child("segment: the cases ran to their end", segment_rows);
 	in_child("segment, moved: the cases ran to their end", segment_moved_rows);
+	in_child("restored: the cases ran to their end", restored_unsaid_rows);
+	in_child("restored, flood said: the cases ran to their end", restored_flood_said_rows);
+	in_child("restored, MAC/IP said: the cases ran to their end", restored_macip_said_rows);
+	in_child("restored, prefix said: the cases ran to their end", restored_prefix_said_rows);
+	in_child("restored, all said: the cases ran to their end", restored_all_said_rows);
+	in_child("restored, flood deleted: the cases ran to their end",
+		 restored_flood_deleted_rows);
+	in_child("restored late: the cases ran to their end", restored_late_rows);
+	in_child("restored late, said: the cases ran to their end", restored_late_said_rows);
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
