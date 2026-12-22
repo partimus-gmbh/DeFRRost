@@ -89,8 +89,8 @@ void zebra_evpn_adv_schedule_all(bool commit);
  * Note whether the bridge domain advertises MAC/IP routes now
  * (domain/evpn/mac-ip/advertise), true if that changed since the last note.
  * Who sends or withdraws the hosts by the setting notes it first, else the
- * next change is compared with a setting nothing was sent under. After a
- * change the IRB routes want a replay.
+ * next change is compared with a setting nothing was sent under. The IRB
+ * routes want a replay after a change, as they do after an announcement.
  */
 bool zebra_evpn_adv_mac_ip_changed(struct zebra_evpn *zevpn);
 

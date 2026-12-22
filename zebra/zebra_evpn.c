@@ -1089,8 +1089,7 @@ bool zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 		 * out before, and the read of the kernel that follows finds them
 		 * unchanged. The IRB routes come with zebra_evpn_adv's replay.
 		 */
-		if (zebra_evpn_adv_mac_ip_changed(zevpn))
-			zebra_evpn_adv_schedule(zevpn, true /* replay */);
+		zebra_evpn_adv_mac_ip_changed(zevpn);
 		zebra_evpn_send_mac_list_to_client(zevpn);
 		zebra_evpn_send_neigh_to_client(zevpn);
 	}
