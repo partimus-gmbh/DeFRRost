@@ -2191,6 +2191,34 @@ tests_bgpd_test_bgp_evpn_es_answer_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_es_answer_SOURCES = tests/bgpd/test_bgp_evpn_es_answer.c
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_es_answer.py
 
+# commits that end the instance of the EVPN underlay, or the default one beside it
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_evpn_underlay_end
+endif
+tests_bgpd_test_bgp_model_evpn_underlay_end_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_evpn_underlay_end_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_evpn_underlay_end_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_evpn_underlay_end_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_evpn_connected \
+	-Wl,--wrap=bgp_zebra_evpn_replay_request \
+	-Wl,--wrap=bgp_evpn_domain_apply \
+	# end
+tests_bgpd_test_bgp_model_evpn_underlay_end_SOURCES = \
+	tests/bgpd/test_bgp_model_evpn_underlay_end.c \
+	tests/bgpd/test_bgp_model_evpn_underlay_end.h \
+	tests/bgpd/test_bgp_model_evpn_zebra.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_model_evpn_underlay_end_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_evpn_underlay_end.py
+
 # the import of MAC/IP routes into an IP-VRF that strips or accepts them
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_rt2_receive
