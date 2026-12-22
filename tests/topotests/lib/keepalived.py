@@ -132,7 +132,8 @@ def _probe(node, ifname, binary):
 class Instance:
     """One vrrp_instance. vips and excluded are addresses with a prefix
     length ("10.0.1.254/24", "fe80::1"), either family. use_vmac is
-    False, True (keepalived's name, vrrp.VRID) or the vmac's name."""
+    False, True (keepalived's name, vrrp.VRID) or the vmac's name, vmac_mac
+    the MAC of a named vmac (None: the VRRP MAC of vrid and family)."""
 
     name: str
     interface: str
@@ -143,6 +144,7 @@ class Instance:
     vips: list = field(default_factory=list)
     excluded: list = field(default_factory=list)
     use_vmac: object = False
+    vmac_mac: str = None
     vmac_xmit_base: bool = False
     preempt: bool = True
     native_ipv6: bool = False
@@ -166,7 +168,8 @@ class Instance:
         if self.use_vmac is True:
             lines.append("    use_vmac")
         elif self.use_vmac:
-            lines.append("    use_vmac %s" % self.use_vmac)
+            mac = " %s" % self.vmac_mac if self.vmac_mac else ""
+            lines.append("    use_vmac %s%s" % (self.use_vmac, mac))
         if self.vmac_xmit_base:
             lines.append("    vmac_xmit_base")
         if self.vrf:

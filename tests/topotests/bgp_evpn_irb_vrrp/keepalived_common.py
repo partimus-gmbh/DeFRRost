@@ -47,7 +47,6 @@ from vrrp_common import (
     VRRP_MAC4,
     VRRP_MAC6,
     VrrpCapture,
-    check_delivery,
     check_remote_mac,
     check_routes,
     check_set_state,
@@ -70,6 +69,12 @@ from irb_edge_common import (
     ping,
     services,
     vpls,
+)
+from vrrp_mac_common import (
+    MAC_M,
+    check_mac_delivery,
+    check_routed_macs,
+    vrrp_range,
 )
 
 VRID = GROUP_ID
@@ -94,10 +99,20 @@ class Case:
     v4, v6: the set's IPv4 address (None: none), whether it has IPv6;
     devs: {MAC: name of keepalived's device with it} (empty without
     use_vmac); carriers: keepalived's further vmacs, which carry none of
-    the set's addresses; sync: the instances form one sync group."""
+    the set's addresses; sync: the instances form one sync group;
+    mac4, mac6: the set's MACs (the VRRP MACs unless given)."""
 
     def __init__(
-        self, cid, instances, v4=None, v6=False, devs=None, carriers=(), sync=False
+        self,
+        cid,
+        instances,
+        v4=None,
+        v6=False,
+        devs=None,
+        carriers=(),
+        sync=False,
+        mac4=VRRP_MAC4,
+        mac6=VRRP_MAC6,
     ):
         self.id = cid
         self.instances = instances
@@ -106,6 +121,8 @@ class Case:
         self.devs = devs or {}
         self.carriers = carriers
         self.sync = sync
+        self.mac4 = mac4
+        self.mac6 = mac6
 
     def __repr__(self):
         return self.id
@@ -124,18 +141,18 @@ class Case:
         "The set's MACs, IPv4 first."
         out = []
         if self.v4:
-            out.append(VRRP_MAC4)
+            out.append(self.mac4)
         if self.v6:
-            out.append(VRRP_MAC6)
+            out.append(self.mac6)
         return out
 
     def addresses(self):
         "{MAC: [address, ...]} of the set."
         out = {}
         if self.v4:
-            out[VRRP_MAC4] = [self.v4]
+            out[self.mac4] = [self.v4]
         if self.v6:
-            out[VRRP_MAC6] = [VLL, vip6(VNI)]
+            out[self.mac6] = [VLL, vip6(VNI)]
         return out
 
     def keepalived(self, priority, preempt=True):
@@ -155,12 +172,14 @@ class Case:
         return insts, groups
 
     def anycast(self):
-        "The external-vrrp set gw of frr-services, the MACs of the VRID."
+        "The external-vrrp set gw of frr-services, the MACs of the VRID or MAC_M."
         s = {
             "name": "gw",
             "redundancy-mode": "external-vrrp",
             "auto-mac-id": VRID,
         }
+        if self.macs() == [MAC_M]:
+            s["mac"] = MAC_M
         if self.v4:
             s["ipv4"] = [self.v4]
         if self.v6:
@@ -207,6 +226,32 @@ CASES = {
             devs={VRRP_MAC4: VMAC_EXCLUDED},
             carriers=(VMAC6,),
         ),
+        # keepalived's own MAC for a vmac, the same on the vrrp set
+        Case(
+            "ipv4-mac",
+            {"ka4": dict(vips=KA_VIP4, use_vmac=VMAC4, vmac_mac=MAC_M)},
+            v4=vip(VNI),
+            devs={MAC_M: VMAC4},
+            mac4=MAC_M,
+        ),
+        Case(
+            "ipv6-mac",
+            {"ka6": dict(vips=KA_VIP6, use_vmac=VMAC6, vmac_mac=MAC_M)},
+            v6=True,
+            devs={MAC_M: VMAC6},
+            mac6=MAC_M,
+        ),
+        Case(
+            "form-v-mac",
+            # the excluded address with use_vmac goes on the vmac with the
+            # instance's own MAC: one device for both families
+            {"ka6": dict(FORM_V["ka6"], vmac_mac=MAC_M)},
+            v4=SCENARIO,
+            devs={MAC_M: VMAC6},
+            mac4=MAC_M,
+            mac6=MAC_M,
+        ),
+        Case("form-p-mac", FORM_P, v4=SCENARIO, mac6=MAC_M),
         Case("ipv4-no-vmac", {"ka4": dict(vips=KA_VIP4)}, v4=vip(VNI)),
         Case("form-p", FORM_P, v4=SCENARIO),
     )
@@ -312,7 +357,7 @@ def check_serving(tgen, case, holder, standbys):
         if r:
             return r
         for mac in case.macs():
-            r = check_delivery(node, mac, serving)
+            r = check_mac_delivery(node, mac, serving)
             if r:
                 return r
             if not serving:
@@ -326,11 +371,9 @@ def check_serving(tgen, case, holder, standbys):
             r = check_vmac(node, name, False, plain(KA_VIP4 + KA_VIP6) + [SCENARIO])
             if r:
                 return r
-        r = check_routes(
-            spine,
-            node,
-            {VNI: case.macs() if serving else [], ROUTED_VNI: [VMAC4_200]},
-        )
+        macs = case.macs() if serving else []
+        r = check_routes(spine, node, {VNI: vrrp_range(macs), ROUTED_VNI: [VMAC4_200]})
+        r = r or check_routed_macs(spine, node, macs)
         if r:
             return r
     present = [(mac, a) for mac, al in addrs.items() for a in al if a != VLL]

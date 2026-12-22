@@ -6,6 +6,10 @@
  * the classic group included, played on a model of the routers that does
  * what the actions say.
  *
+ * Then who has a macvlan there (vrrp_dev_step()): a set bound, bound in
+ * part, not bound or gone, a classic group of its VRID or of another one,
+ * the device there or not, in every order.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -187,6 +191,135 @@ static void walk(struct model m, int *seq, int len)
 	}
 }
 
+/* ------------------------------------------------------------------ */
+/* the device                                                         */
+/* ------------------------------------------------------------------ */
+
+#define DEV_DEPTH 6
+
+enum dev_event {
+	/* zebra holds the set's device while it is there and the set is not gone */
+	DEV_SET_BOUND,
+	DEV_SET_IN_PART, /* one of its two instances is bound: it has a router */
+	DEV_SET_NOT_BOUND,
+	DEV_SET_GONE,
+	DEV_THERE,
+	DEV_GONE,
+	DEV_COMMIT, /* of the classic group */
+	DEV_EVENTS,
+};
+
+static const char *const dev_names[] = {
+	[DEV_SET_BOUND] = "set-bound",
+	[DEV_SET_IN_PART] = "set-in-part",
+	[DEV_SET_NOT_BOUND] = "set-not-bound",
+	[DEV_SET_GONE] = "set-gone",
+	[DEV_THERE] = "device-there",
+	[DEV_GONE] = "device-gone",
+	[DEV_COMMIT] = "commit",
+};
+
+struct dev_model {
+	struct vrrp_dev_use use;
+	bool same_vrid;	    /* the classic group has the set's VRID */
+	bool elsewhere;	    /* the set's devices are others, this one is the classic router's */
+	bool set, set_vrid; /* the set is configured, it has a router on the VRID */
+	bool reason;	    /* vrrpd asks for the device's protodown */
+};
+
+enum dev_rule {
+	DEV_RULE_HAS,
+	DEV_RULE_KEEPS,
+	DEV_RULE_WITHDRAWS,
+	DEV_RULES,
+};
+
+static char dev_first[DEV_RULES][256];
+static long dev_sequences;
+
+static void dev_violated(enum dev_rule rule, bool same_vrid, const int *seq, int len)
+{
+	int n;
+
+	if (dev_first[rule][0])
+		return;
+	n = snprintfrr(dev_first[rule], sizeof(dev_first[rule]),
+		       "%s VRID:", same_vrid ? "the same" : "another");
+	for (int i = 0; i < len; i++)
+		n += snprintfrr(dev_first[rule] + n, sizeof(dev_first[rule]) - n, " %s",
+				dev_names[seq[i]]);
+}
+
+static void dev_play(struct dev_model *m, enum dev_event ev, const int *seq, int len)
+{
+	struct vrrp_dev_actions a;
+	bool had = m->use.has, held = m->use.held, reason;
+
+	switch (ev) {
+	case DEV_SET_BOUND:
+	case DEV_SET_IN_PART:
+		m->set = m->set_vrid = true;
+		m->use.runs = m->use.runs && !m->same_vrid;
+		break;
+	case DEV_SET_NOT_BOUND:
+		m->set = true;
+		m->set_vrid = false;
+		break;
+	case DEV_SET_GONE:
+		m->set = m->set_vrid = false;
+		break;
+	case DEV_THERE:
+		m->use.known = true;
+		break;
+	case DEV_GONE:
+		m->use.known = m->reason = false;
+		break;
+	case DEV_COMMIT:
+		m->use.runs = !m->same_vrid || !m->set_vrid;
+		break;
+	case DEV_EVENTS:
+		assert(0);
+	}
+	m->use.held = m->set && !m->elsewhere && m->use.known;
+	m->use.taken = m->use.held && !held;
+	reason = m->reason;
+
+	a = vrrp_dev_step(&m->use);
+	if (a.classic_stop) {
+		m->use.has = false;
+		/* a router that stops leaves its device protodown */
+		m->reason = m->use.known;
+	}
+	if (a.withdraw)
+		m->reason = false;
+	if (a.classic_take) {
+		/* and one that starts is backup first */
+		m->use.has = true;
+		m->reason = true;
+	}
+
+	if (m->use.has != (m->use.known && !m->use.held && m->use.runs))
+		dev_violated(DEV_RULE_HAS, m->same_vrid, seq, len);
+	if (m->use.known && !m->use.held && (had || reason) && !m->reason)
+		dev_violated(DEV_RULE_KEEPS, m->same_vrid, seq, len);
+	if (m->use.held && m->reason)
+		dev_violated(DEV_RULE_WITHDRAWS, m->same_vrid, seq, len);
+}
+
+static void dev_walk(struct dev_model m, int *seq, int len)
+{
+	dev_sequences++;
+	if (len == DEV_DEPTH)
+		return;
+	for (int ev = 0; ev < DEV_EVENTS; ev++) {
+		struct dev_model next = m;
+
+		seq[len] = ev;
+		dev_play(&next, ev, seq, len + 1);
+		dev_walk(next, seq, len + 1);
+	}
+}
+
 static void check(const char *name, bool ok)
 {
 	printf("%s: %s\n", name, ok ? "OK" : "failed");
@@ -221,6 +354,13 @@ int main(void)
 		[RULE_ONE_ROUTER] = "never two running routers on the VRID",
 		[RULE_START_AT_APPLY] =
 			"the classic router starts only with its group's creation or a commit of it",
+	};
+	static const char *const dev_rules[] = {
+		[DEV_RULE_HAS] =
+			"a classic router has the device exactly while it is there, no set holds it and the router holds its VRID",
+		[DEV_RULE_KEEPS] =
+			"a device no set holds stays protodown when its classic router stops",
+		[DEV_RULE_WITHDRAWS] = "vrrpd asks for no protodown of a device a set holds",
 	};
 	int seq[DEPTH];
 	struct model m;
@@ -279,6 +419,20 @@ int main(void)
 	      !m.set && m.classic_running);
 	m = after((const int[]){ VRRP_VRID_SET_TAKE, VRRP_VRID_SET_TAKE, -1 });
 	check("a second set waits for the first", m.set && !m.made);
+
+	for (int i = 0; i < 4; i++)
+		dev_walk((struct dev_model){ .same_vrid = i & 1,
+					     .elsewhere = i & 2,
+					     .use.runs = true },
+			 seq, 0);
+	for (unsigned int r = 0; r < DEV_RULES; r++) {
+		snprintfrr(name, sizeof(name), "every order of up to %d events of a device: %s",
+			   DEV_DEPTH, dev_rules[r]);
+		check(name, !dev_first[r][0]);
+		if (dev_first[r][0])
+			printf("  %s\n", dev_first[r]);
+	}
+	printf("%ld sequences of a device\n", dev_sequences);
 
 	return failed;
 }

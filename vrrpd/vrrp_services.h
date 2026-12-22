@@ -35,6 +35,12 @@ struct zapi_svc_vrrp_key;
 extern void vrrp_services_state_changed(struct vrrp_router *r);
 /* ZEBRA_SVC_VRRP_BINDING from zebra */
 extern void vrrp_services_binding(const struct zapi_svc_vrrp_binding *b);
+/*
+ * zebra holds ifp for a vrrp set, bound or not: no classic router's device.
+ * From zebra's bindings alone, so between a connect and the first bindings
+ * of the new session vrrpd knows of no such device.
+ */
+extern bool vrrp_services_holds(const struct interface *ifp);
 /* The connection to zebra is up: subscribe, every state is sent again. */
 extern void vrrp_services_zebra_connected(void);
 /* An interface came or changed: a binding may name it. */
@@ -63,8 +69,8 @@ extern struct vrrp_svc_set *vrrp_services_set_find(const char *vpls, const char 
 /*
  * The binding the set s runs its instance of family index idx (0 IPv4,
  * 1 IPv6) on: the one zebra sent for this very set, bridge domain, tenant
- * and set, while s is configured and the binding is bound. NULL: the
- * instance does not run.
+ * and set, while s is configured, the binding is bound and the bindings
+ * agree with the configuration. NULL: the instance does not run.
  */
 extern const struct zapi_svc_vrrp_binding *vrrp_services_runs_on(const struct vrrp_svc_set *s,
 								 int idx);
