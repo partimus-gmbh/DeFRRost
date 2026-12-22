@@ -208,6 +208,41 @@ static void if_nhg_dependents_release(const struct interface *ifp)
 	}
 }
 
+/*
+ * zif->l2info is a union: zif_type says whose part of it holds, and what
+ * hangs off that part belongs to the kind. This is the one place that gives
+ * it back: before the kind changes, at a reset and at the interface's end.
+ * It leaves the union zeroed, so every kind starts from a zeroed part and
+ * reads nothing of the kind before it. A bridge owns its VLAN table, a
+ * single VXLAN device its VNI table, the parts of the other kinds are values.
+ */
+static void zebra_if_kind_release(struct zebra_if *zif)
+{
+	switch (zif->zif_type) {
+	case ZEBRA_IF_BRIDGE:
+		zebra_l2_bridge_if_vlan_table_free(zif);
+		break;
+	case ZEBRA_IF_VXLAN:
+		/* a traditional device's one VNI is a value in the table's place */
+		if (IS_ZEBRA_VXLAN_IF_SVD(zif))
+			zebra_vxlan_if_vni_table_destroy(zif);
+		break;
+	case ZEBRA_IF_OTHER:
+	case ZEBRA_IF_VRF:
+	case ZEBRA_IF_VLAN:
+	case ZEBRA_IF_MACVLAN:
+	case ZEBRA_IF_VETH:
+	case ZEBRA_IF_BOND:
+	case ZEBRA_IF_GRE:
+	case ZEBRA_IF_IP6GRE:
+	case ZEBRA_IF_GRETAP:
+	case ZEBRA_IF_IP6GRETAP:
+	case ZEBRA_IF_DUMMY:
+		break;
+	}
+	memset(&zif->l2info, 0, sizeof(zif->l2info));
+}
+
 /* Called when interface is deleted. */
 static int if_zebra_delete_hook(struct interface *ifp)
 {
@@ -242,21 +277,8 @@ static int if_zebra_delete_hook(struct interface *ifp)
 		 * after them, with none left to take down.
 		 */
 		zevpn_device_end(ifp, 0, true);
-		/*
-		 * Destroy any per-VXLAN-IF SVD VNI table that is still hanging
-		 * around.  In the runtime delete path this is already done via
-		 * zebra_l2_vxlanif_del() before if_delete_update() fires the
-		 * if_del hook, so this is a no-op there.  At zebra shutdown,
-		 * however, dplane delete events do not arrive, so we need to
-		 * release the VNI table here or the L2 VNI entries leak.
-		 *
-		 * Must guard on IS_ZEBRA_VXLAN_IF_SVD: for per-VNI VXLAN
-		 * interfaces vni_info->vni_table aliases the embedded
-		 * zebra_vxlan_vni struct via a union, so reading it as a hash
-		 * pointer would dereference garbage.
-		 */
-		if (IS_ZEBRA_IF_VXLAN(ifp) && IS_ZEBRA_VXLAN_IF_SVD(zebra_if))
-			zebra_vxlan_if_vni_table_destroy(zebra_if);
+		/* at shutdown no delete came before to end the kind */
+		zebra_if_kind_release(zebra_if);
 		zebra_evpn_if_cleanup(zebra_if);
 		zebra_evpn_mac_ifp_del(ifp);
 
@@ -758,15 +780,9 @@ void if_delete_update(struct interface **pifp)
 	zif = ifp->info;
 	if (zif) {
 		zebra_evpn_if_cleanup(zif);
-		/*
-		 * the reset drops the kind's part of l2info: a bridge's VLAN table
-		 * goes first, also where the struct ends under an old name
-		 */
-		if (zif->zif_type == ZEBRA_IF_BRIDGE)
-			zebra_l2_bridge_if_vlan_table_free(zif);
+		zebra_if_kind_release(zif);
 		zif->zif_type = ZEBRA_IF_OTHER;
 		zif->zif_slave_type = ZEBRA_IF_SLAVE_NONE;
-		memset(&zif->l2info, 0, sizeof(union zebra_l2if_info));
 		memset(&zif->brslave_info, 0,
 		       sizeof(struct zebra_l2info_brslave));
 		zebra_evpn_mac_ifp_del(ifp);
@@ -1574,15 +1590,16 @@ static inline void zebra_if_set_ziftype(struct interface *ifp,
 	zif->zif_slave_type = zif_slave_type;
 
 	if (zif->zif_type != zif_type) {
-		/* a VXLAN device's L2 instances end before it is another type */
+		/*
+		 * the kind ends as with a delete of its device: a VXLAN device's
+		 * L2 instances, a bridge's access BDs and the links of its ports
+		 */
 		if (zif->zif_type == ZEBRA_IF_VXLAN)
 			zebra_l2_vxlanif_del(ifp);
-		/*
-		 * l2info is a union: a device that becomes a VXLAN device carries
-		 * no VNI until its add, it reads no kind from another type's part
-		 */
-		if (zif_type == ZEBRA_IF_VXLAN)
-			memset(&zif->l2info.vxl.vni_info, 0, sizeof(zif->l2info.vxl.vni_info));
+		else if (zif->zif_type == ZEBRA_IF_BRIDGE)
+			zebra_l2_bridge_del(ifp);
+		/* a VXLAN device carries no VNI until its add */
+		zebra_if_kind_release(zif);
 		zif->zif_type = zif_type;
 		/* If the if_type has been set to bond initialize ES info
 		 * against it. XXX - note that we don't handle the case where
