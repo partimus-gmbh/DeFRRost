@@ -1433,7 +1433,7 @@ static void named_late_rows(void)
 	first = sent_count();
 	vrf_device("LATE", UNNAMED_ID, 1030);
 	check_sent("named late: the subnet follows the VRF", first,
-		   "VRF_ADD vrf 30 LATE; PREFIX_ADD vrf 30 10.1.0.0/24");
+		   "VRF_DELETE vrf 30; VRF_ADD vrf 30 LATE; PREFIX_ADD vrf 30 10.1.0.0/24");
 	check_l3("named late: the L3VNI is bound and has its member", RED_L3VNI, "in VRF 30: 100");
 }
 
@@ -1452,11 +1452,11 @@ static void table_refused_rows(void)
 		    "{\"name\":\"bd100\",\"vrf\":\"LATE\",\"domain\":[" LATE_BD_JSON "]}");
 	first = sent_count();
 	vrf_device("LATE", UNNAMED_ID, RED_TABLE);
-	check_sent("table refused: no VRF, no L3VNI and no subnet", first, "");
+	check_sent("table refused: no VRF, no L3VNI and no subnet", first, "VRF_DELETE vrf 30");
 	check_l3("table refused: the L3VNI is held", RED_L3VNI, "held:");
 	vrf_device("LATE", UNNAMED_ID, 1030);
 	snprintfrr(want, sizeof(want),
-		   "VRF_ADD vrf 30 LATE; L3VNI_ADD vrf 30 vni 4001 rmac 02:00:00:00:00:28 ip 192.0.2.1 svi %u vrr 02:00:00:00:00:28; PREFIX_ADD vrf 30 10.1.0.0/24",
+		   "VRF_DELETE vrf 30; VRF_ADD vrf 30 LATE; L3VNI_ADD vrf 30 vni 4001 rmac 02:00:00:00:00:28 ip 192.0.2.1 svi %u vrr 02:00:00:00:00:28; PREFIX_ADD vrf 30 10.1.0.0/24",
 		   svi->ifindex);
 	check_sent("table refused: with a table of its own all three", first, want);
 	check_l3("table refused: the L3VNI is bound", RED_L3VNI, "in VRF 30: 100");
