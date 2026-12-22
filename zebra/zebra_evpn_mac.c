@@ -2676,6 +2676,9 @@ static void zebra_vxlan_stale_remote_mac_add_l2vni(struct zebra_evpn *zevpn,
 		return;
 	}
 
+	/* the kernel had it before, no client has sent it: older than any sweep */
+	mac->gr_refresh_time = 0;
+
 	/* Set "remote" forwarding info. */
 	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
 	mac->fwd_info.r_vtep_ip = vtep_ip;
