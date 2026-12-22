@@ -11,8 +11,9 @@ VXLAN", bits 24 to 30 the peer VTEP's index, from its outer source
 address), drops at the ES port's egress on the mark and the group bit of
 the destination MAC, the clear of the mark at the SVI, and the bridge's
 backup port. No daemon runs: every case is mhkx.py, or mhtc.py for the tc
-messages themselves, in a fresh network namespace, on the single VXLAN device in external mode and on a per-VNI
-device, with an IPv4 or an IPv6 underlay.
+messages themselves, in a fresh network namespace, on the single VXLAN
+device in external mode and on a per-VNI device, with an IPv4 or an IPv6
+underlay. mhport.py has a port that is to be taken down.
 
 - flower's enc_src_ip matches the outer source on the single VXLAN
   device. skbedit writes the field under its mask, and with control
@@ -59,6 +60,12 @@ device, with an IPv4 or an IPv6 underlay.
   device goes. A device made at its index has no qdisc and no filter.
 - A port with mcast_to_unicast sends a copy without the group bit, which
   the drops do not see.
+- Only macvlan, macvtap and vxlan take protodown. Every other kind refuses
+  it, a reason too, and stays as it was: a veth, a bond, a member of one.
+- Protodown takes the carrier of the device itself. The far end of a
+  macvlan's lower device keeps its own. When the lower device comes up
+  again the macvlan has carrier with protodown still on, but not on
+  7.4.0-rc4.
 
 Cases whose result is only recorded log it and assert nothing beyond what
 holds: enc_src_ip on a per-VNI device, skbedit with control "pipe", a
@@ -711,6 +718,55 @@ def test_mark_after_the_peer_markers_delete(logdir):
     assert len(st["late_us"]) == 30 and None not in st["late_us"]
     logger.info("last marked frame, us after the answer: %s", st["late_us"])
     assert max(st["late_us"]) < 1000000
+
+
+TAKES_PROTODOWN = {"macvlan", "macvtap", "vxlan", "vxlan-external"}
+
+
+def test_protodown_by_kind(logdir):
+    "Which kinds of device take protodown, with and without a reason."
+    res = run(logdir, "protodown", "protodown", script="mhport.py")
+    there = {k: r for k, r in res.items() if "absent" not in r}
+    logger.info("kinds not there: %s", sorted(set(res) - set(there)))
+    assert {"veth", "dummy", "bridge", "bond", "vlan"} | TAKES_PROTODOWN <= set(there)
+    for kind, r in there.items():
+        took = [r["rc"], r["reason_rc"], r["off_rc"]]
+        if kind in TAKES_PROTODOWN:
+            assert took == [0, 0, 0], kind
+            assert r["after"] == {"protodown": True, "carrier": 0}, kind
+            assert r["off"] == {"protodown": False, "carrier": 1}, kind
+        else:
+            assert 0 not in took, kind
+            assert "not supported" in r["err"], kind
+            assert r["after"] == r["with_reason"] == r["off"] == r["before"], kind
+
+
+def test_protodown_of_a_bond_member(logdir):
+    "A bond member that refuses protodown, and one that takes it."
+    res = run(logdir, "protodown-member", "protodown-member", script="mhport.py")
+    up, held = {"protodown": False, "carrier": 1}, {"protodown": True, "carrier": 0}
+    assert len(res["refused"]["refused"]) == 1
+    assert (res["refused"]["bond"], res["refused"]["v0"]) == (1, up)
+    assert res["refused"]["v1"] == up
+    assert res["swapped"]["refused"] == []
+    # the bond loses its only link, the far end of that link does not
+    assert (res["taken"]["bond"], res["taken"]["m0"]) == (0, held)
+    assert res["taken"]["far"] == up
+    assert (res["down_up"]["bond"], res["down_up"]["m0"]) == (0, held)
+    # recorded: whether the lower device's carrier comes through protodown
+    for name, got in res["lower_flaps"].items():
+        assert [st["protodown"] for st in got] == [True] * 5, name
+        logger.info(
+            "protodown on, carrier back after a flap of %s: %s",
+            name,
+            [st["carrier"] for st in got],
+        )
+    assert res["off"]["m0"] == up
+    # another program's reason keeps it, and FRR's own is off then
+    assert "active reasons" in res["one_off"]["refused"][0]
+    assert res["one_off"]["m0"] == held
+    assert res["both_off"]["refused"] == []
+    assert (res["both_off"]["bond"], res["both_off"]["m0"]) == (1, up)
 
 
 if __name__ == "__main__":
