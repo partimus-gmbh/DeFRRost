@@ -7387,16 +7387,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 /* This BGP update is filtered.  Log the reason then update BGP
    entry.  */
 filtered:
-	if (new) {
-		bgp_unlink_nexthop(new);
-		bgp_path_info_mark_for_delete(dest, new);
-		bgp_path_info_attr_release(new);
-		bgp_path_info_extra_free(&new->extra);
-		XFREE(MTYPE_BGP_ROUTE, new);
-	}
-
-	hook_call(bgp_process, bgp, afi, safi, dest, peer, true);
-
+	/* first: evpn can be part of the attributes that end with new */
 	if (bgp_debug_update(peer, p, NULL, 1)) {
 		if (!bm->rcvd_attr_printed && bm->rcvd_attr_str[0]) {
 			zlog_debug("%pBP rcvd UPDATE w/ attr: %s", peer, bm->rcvd_attr_str);
@@ -7409,6 +7400,16 @@ filtered:
 		zlog_debug("%pBP rcvd UPDATE about %s -- DENIED due to: %s",
 			   peer, pfx_buf, reason);
 	}
+
+	if (new) {
+		bgp_unlink_nexthop(new);
+		bgp_path_info_mark_for_delete(dest, new);
+		bgp_path_info_attr_release(new);
+		bgp_path_info_extra_free(&new->extra);
+		XFREE(MTYPE_BGP_ROUTE, new);
+	}
+
+	hook_call(bgp_process, bgp, afi, safi, dest, peer, true);
 
 	if (pi) {
 		/* If this is an EVPN route, un-import it as it is now filtered.
