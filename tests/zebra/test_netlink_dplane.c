@@ -67,7 +67,7 @@ void zebra_finalize(struct event *event)
  * The fake kernel. A socket's sent messages are logged, the responder
  * queues the replies as datagrams for recvmsg().
  */
-#define FK_DGRAMS 64
+#define FK_DGRAMS 128
 #define FK_LOG	  256
 
 struct fk_msg {
@@ -90,6 +90,26 @@ struct fake_sock {
 	/* the dump whose NLMSG_DONE is still to be read, 0: none */
 	uint32_t dump_seq;
 };
+
+/*
+ * The kernel's events on FK_IN beside its ring: how many wait, each a
+ * datagram of a type zebra has no use for. EVENTS_ENDLESS: a sender that
+ * never stops. The numbers count from 1 at the first event read since
+ * events_set(), 0: none.
+ */
+#define EVENTS_ENDLESS -1
+/* the most datagrams of one reading */
+#define EVENTS_MAX 1000
+
+static struct {
+	int waiting;
+	int per_write; /* what each message sent on FK_OUT brings */
+	int fail_at;   /* in place of this event the socket has an error */
+	int cut_at;    /* this event has bytes behind its message */
+	int taken;
+	int run, run_max;     /* taken since the last write, the most between two */
+	int waiting_at_write; /* the most that waited when a write went out */
+} events;
 
 enum { FK_OUT, FK_CMD, FK_GE, FK_IN, FK_N };
 
@@ -277,15 +297,56 @@ ssize_t sendmsg(int fd, const struct msghdr *msg, int flags)
 				pthread_cond_wait(&fk_cond, &fk_mtx);
 			}
 	f->sends++;
+	if (f == &fk[FK_OUT]) {
+		if (events.run > events.run_max)
+			events.run_max = events.run;
+		events.run = 0;
+		if (events.waiting > events.waiting_at_write)
+			events.waiting_at_write = events.waiting;
+	}
 	rest = len;
 	for (h = (struct nlmsghdr *)buf; FK_MSG_OK(h, rest); h = NLMSG_NEXT(h, rest)) {
 		assert(f->nlog < FK_LOG);
 		f->log[f->nlog++] = (struct fk_msg){ h->nlmsg_type, h->nlmsg_flags, h->nlmsg_seq,
 						     h->nlmsg_len,  tc_handle(h),   f->sends };
 		fk_respond(f, h);
+		if (f == &fk[FK_OUT] && events.waiting != EVENTS_ENDLESS)
+			events.waiting += events.per_write;
 	}
+	pthread_cond_broadcast(&fk_cond);
 	pthread_mutex_unlock(&fk_mtx);
 	return len;
+}
+
+/* The next event of the kernel, as fk_take(). */
+static ssize_t events_take(void *buf, size_t len, bool peek)
+{
+	struct {
+		struct nlmsghdr h;
+		char rest[4];
+	} d = {};
+	int number = events.taken + 1;
+
+	if (!events.waiting) {
+		errno = EAGAIN;
+		return -1;
+	}
+	if (number == events.fail_at) {
+		errno = ENOBUFS;
+		return -1;
+	}
+	d.h.nlmsg_type = RTM_NEWADDRLABEL;
+	d.h.nlmsg_len = sizeof(d.h);
+	if (buf)
+		memcpy(buf, &d, sizeof(d) < len ? sizeof(d) : len);
+	if (!peek) {
+		events.taken = number;
+		if (events.waiting != EVENTS_ENDLESS)
+			events.waiting--;
+		events.run++;
+		pthread_cond_broadcast(&fk_cond);
+	}
+	return number == events.cut_at ? sizeof(d) : sizeof(d.h);
 }
 
 /* The next reply datagram of f: its length, -1 and EAGAIN if none. */
@@ -293,6 +354,8 @@ static ssize_t fk_take(struct fake_sock *f, void *buf, size_t len, bool peek)
 {
 	size_t n;
 
+	if (f->head == f->tail && f == &fk[FK_IN])
+		return events_take(buf, len, peek);
 	if (f->head == f->tail) {
 		errno = EAGAIN;
 		return -1;
@@ -393,6 +456,7 @@ static void fk_clear(void (*respond)(struct fake_sock *f, const struct nlmsghdr 
 	fk_peeks = fk_recvmsgs = 0;
 	fk_peek_fails = fk_recvmsg_fails = false;
 	fk_errno = ENOBUFS;
+	memset(&events, 0, sizeof(events));
 	pthread_mutex_unlock(&fk_mtx);
 }
 
@@ -988,6 +1052,170 @@ static void events_lost(void)
 	assert(stops_zebra(fk_default, socket_error_pending, read_events));
 	/* a datagram that could not be received is a lost event like any other */
 	assert(stops_zebra(fk_default, event_datagram_cut, read_events));
+}
+
+/* n events wait, one of them with bytes behind its message (0: none) */
+static void events_set(int n, int cut_at)
+{
+	fk_clear(fk_default);
+	pthread_mutex_lock(&fk_mtx);
+	events.waiting = n;
+	events.cut_at = cut_at;
+	pthread_mutex_unlock(&fk_mtx);
+}
+
+/*
+ * One reading of the kernel's events ends when none waits, or at its
+ * bound, and says which. An event zebra cannot read does not end it.
+ */
+static void events_read_until_empty(void)
+{
+	struct zebra_dplane_info info = { .sock = zebra_ns_get()->netlink_dplane_in.sock };
+
+	events_set(0, 0);
+	assert(kernel_dplane_read(&info) == 0 && events.taken == 0);
+	events_set(300, 0);
+	assert(kernel_dplane_read(&info) == 0 && events.taken == 300);
+	events_set(300, 7);
+	assert(kernel_dplane_read(&info) == 0 && events.taken == 300);
+	events_set(EVENTS_MAX + 5, 0);
+	assert(kernel_dplane_read(&info) == 1 && events.taken == EVENTS_MAX);
+	assert(kernel_dplane_read(&info) == 0 && events.taken == EVENTS_MAX + 5);
+}
+
+/* Wait until n events were read, false after 10 s without. */
+static bool events_taken(int n)
+{
+	struct timespec until;
+	bool taken;
+
+	clock_gettime(CLOCK_REALTIME, &until);
+	until.tv_sec += 10;
+	pthread_mutex_lock(&fk_mtx);
+	while (events.taken < n && !pthread_cond_timedwait(&fk_cond, &fk_mtx, &until))
+		;
+	taken = events.taken >= n;
+	pthread_mutex_unlock(&fk_mtx);
+	return taken;
+}
+
+/*
+ * The dplane pthread reads the events of the namespace from now on. Its
+ * socket never polls readable here, so what is read is read beside the
+ * writes.
+ */
+static void events_on(void)
+{
+	struct timespec until;
+
+	fk_clear(fk_default);
+	zebra_dplane_ns_enable(zebra_ns_get(), true);
+	/* its first request: the dplane pthread is up and has the namespace */
+	clock_gettime(CLOCK_REALTIME, &until);
+	until.tv_sec += 10;
+	pthread_mutex_lock(&fk_mtx);
+	while (!fk[FK_OUT].nlog)
+		assert(pthread_cond_timedwait(&fk_cond, &fk_mtx, &until) == 0);
+	pthread_mutex_unlock(&fk_mtx);
+}
+
+static void events_off(void)
+{
+	zebra_dplane_ns_enable(zebra_ns_get(), false);
+	fk_clear(fk_default);
+}
+
+#define EVENTS_CTXS 240 /* more than two loops of the dplane pthread */
+
+/*
+ * EVENTS_CTXS contexts that wait for the dplane pthread together. Each
+ * message of theirs brings per_write events, beside the waiting ones.
+ */
+static void events_write(int waiting, int per_write, int fail_at)
+{
+	pthread_mutex_lock(&fk_mtx);
+	fk[FK_OUT].nlog = 0;
+	pthread_mutex_unlock(&fk_mtx);
+	gate_hold();
+	for (int i = 0; i < EVENTS_CTXS; i++) {
+		struct zebra_tc_filter c = filter(1000 + i);
+
+		dplane_tc_filter_add(&c);
+	}
+	pthread_mutex_lock(&fk_mtx);
+	events.waiting = waiting;
+	events.per_write = per_write;
+	events.fail_at = fail_at;
+	events.run = events.run_max = events.waiting_at_write = 0;
+	pthread_mutex_unlock(&fk_mtx);
+	gate_open();
+}
+
+/*
+ * What the dplane pthread's own writes bring back is read behind each
+ * batch of them: when the next batch goes out, no more waits than one
+ * batch (100 contexts) brought.
+ */
+static void events_read_after_batch(void)
+{
+	struct zebra_dplane_ctx *r[EVENTS_CTXS + 1];
+
+	events_on();
+	events_write(0, 2, 0);
+	take_results(r, EVENTS_CTXS + 1);
+	assert(events_taken(2 * EVENTS_CTXS));
+	assert(events.waiting_at_write <= 2 * 100);
+	for (int i = 0; i <= EVENTS_CTXS; i++)
+		assert(dplane_ctx_get_status(r[i]) == ZEBRA_DPLANE_REQUEST_SUCCESS);
+	free_results(r, EVENTS_CTXS + 1);
+	events_off();
+}
+
+/*
+ * A sender of events that never stops: the writes go on, a reading beside
+ * them ends at its bound.
+ */
+static void events_never_end(void)
+{
+	struct zebra_dplane_ctx *r[EVENTS_CTXS + 1];
+
+	events_on();
+	events_write(EVENTS_ENDLESS, 0, 0);
+	take_results(r, EVENTS_CTXS + 1);
+	assert(events_taken(2 * EVENTS_MAX));
+	pthread_mutex_lock(&fk_mtx);
+	assert(events.run_max == EVENTS_MAX);
+	pthread_mutex_unlock(&fk_mtx);
+	free_results(r, EVENTS_CTXS + 1);
+	events_off();
+}
+
+/* Events were dropped, which the reading beside the writes finds after 50. */
+static void child_events_lost(void)
+{
+	events_on();
+	events_write(60, 0, 51);
+	events_taken(60);
+	_exit(0); /* zebra went on */
+}
+
+static void events_lost_beside_writes(void)
+{
+	assert(stops_zebra_process("child_events_lost"));
+}
+
+/* Without the namespace, as in a shutdown, the writes go out and nothing is read. */
+static void events_unread_without_ns(void)
+{
+	struct zebra_dplane_ctx *r[EVENTS_CTXS + 1];
+
+	events_on();
+	events_off();
+	events_write(10, 0, 1);
+	take_results(r, EVENTS_CTXS + 1);
+	assert(events.taken == 0);
+	free_results(r, EVENTS_CTXS + 1);
+	fk_clear(fk_default);
 }
 
 static void overrun_at_probe(void)
@@ -2780,6 +3008,11 @@ static const struct {
 	{ "overrun_at_probe", overrun_at_probe },
 	{ "overrun_at_receive", overrun_at_receive },
 	{ "events_lost", events_lost },
+	{ "events_read_until_empty", events_read_until_empty },
+	{ "events_read_after_batch", events_read_after_batch },
+	{ "events_never_end", events_never_end },
+	{ "events_lost_beside_writes", events_lost_beside_writes },
+	{ "events_unread_without_ns", events_unread_without_ns },
 	{ "reply_error_passes", reply_error_passes },
 	{ "scoped_read_asked_again", scoped_read_asked_again },
 	{ "scoped_read_keeps_errno", scoped_read_keeps_errno },
@@ -2830,6 +3063,8 @@ int main(int argc, char **argv)
 		child_netconf();
 	if (argc == 2 && !strcmp(argv[1], "child_neigh"))
 		child_neigh();
+	if (argc == 2 && !strcmp(argv[1], "child_events_lost"))
+		child_events_lost();
 
 	for (size_t i = 0; i < array_size(scenarios); i++)
 		if (argc < 2 || !strcmp(argv[1], scenarios[i].name)) {
