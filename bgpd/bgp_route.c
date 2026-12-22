@@ -7116,11 +7116,13 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 						 ecommunity_str(old_ecom),
 						 new_ecom ? ecommunity_str(new_ecom) : "none");
 
+					/*
+					 * the imports of a VPN path follow the change
+					 * itself, below: the decision of its importers
+					 * or, of a path filtered, its withdrawal
+					 */
 					if (safi == SAFI_EVPN)
-						bgp_evpn_unimport_route(
-							bgp, afi, safi, p, pi);
-					else /* SAFI_MPLS_VPN */
-						vpn_leak_to_vrf_withdraw(pi);
+						bgp_evpn_unimport_route(bgp, afi, safi, p, pi);
 				}
 				/* evpn update with new nexthop: unimport route with old VTEP entry.*/
 				else if (safi == SAFI_EVPN &&

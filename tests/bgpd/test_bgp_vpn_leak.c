@@ -994,46 +994,6 @@ static void receive_plain(bool with_rt)
 }
 
 /*
- * An UPDATE that drops the last extended community of
- * the route takes back the imports its route-targets made, as one that
- * changes them does.
- */
-static void last_extcommunity_case(void)
-{
-	struct bgp_path_info *pi, *old;
-	int count, first;
-
-	assert(str2prefix("10.10.5.0/24", &own_p));
-	receive_plain(true);
-	old = stored(&count);
-	assert(count == 1 && old->sub_type == BGP_ROUTE_NORMAL);
-
-	probe_call("the same route without extended communities");
-	probe_set_running(true);
-	first = probe_calls_total();
-	receive_plain(false);
-	probe_set_running(false);
-	pi = stored(&count);
-	probe_due("after it", "the paths of peer2", count, 1);
-	probe_due("after it", "the path kept, retain-all", pi == old, true);
-	probe_due("after it", "the imports of the route-targets it had withdrawn",
-		  called_with(first, "vpn_leak_to_vrf_withdraw", (uintptr_t)old), true);
-	probe_end_case("an UPDATE", "without its last extended community");
-
-	probe_call("the route-target again");
-	probe_set_running(true);
-	first = probe_calls_total();
-	receive_plain(true);
-	probe_set_running(false);
-	probe_due("after it", "a withdrawal of imports",
-		  calls_of(first, "vpn_leak_to_vrf_withdraw", NULL), 0);
-	probe_due("after it", "the import walk",
-		  calls_of(first, "vpn_leak_to_vrf_update", NULL) > 0, true);
-	probe_end_case("an UPDATE", "with an extended community again");
-	withdraw();
-}
-
-/*
  * The imports of VPN paths of two transports (MPLS, SRv6). Two paths
  * advertised independently (two peers) have an import each in a VRF, and
  * the withdrawal of one takes back its own import only. One path that the
@@ -1158,6 +1118,54 @@ static struct bgp_path_info *import_of(struct bgp *bgp, const struct bgp_path_in
 			found = pi;
 	bgp_dest_unlock_node(dest);
 	return found;
+}
+
+/*
+ * An UPDATE that drops the last extended community of the route takes back
+ * the imports its route-targets made, as one that changes them does: by the
+ * decision that follows the change alone, no withdrawal comes before it. RED
+ * imports 65001:1.
+ */
+static void last_extcommunity_case(void)
+{
+	struct bgp_path_info *pi, *old;
+	int count, first;
+
+	leak[I_RED] = IMPORT_RT(RT(1)) "," IMPORT_ON;
+	tree_setup();
+	red->vrf_id = FAKE_VRF_ID;
+	assert(str2prefix("10.10.5.0/24", &own_p));
+	receive_plain(true);
+	old = stored(&count);
+	assert(count == 1 && old->sub_type == BGP_ROUTE_NORMAL);
+
+	probe_call("the same route without extended communities");
+	probe_due("before it", "RED's imports of the path",
+		  imports_of(red, old, false, ANY_TRANSPORT), 1);
+	receive_plain(false);
+	pi = stored(&count);
+	probe_due("after it", "the paths of peer2", count, 1);
+	probe_due("after it", "the path kept, retain-all", pi == old, true);
+	probe_due("after it", "RED's imports of the path",
+		  imports_of(red, old, false, ANY_TRANSPORT), 0);
+	probe_end_case("an UPDATE", "without its last extended community");
+
+	probe_call("the route-target again, then the same route without it");
+	receive_plain(true);
+	probe_due("with it again", "RED's imports of the path",
+		  imports_of(red, old, false, ANY_TRANSPORT), 1);
+	probe_set_running(true);
+	first = probe_calls_total();
+	receive_plain(false);
+	probe_set_running(false);
+	probe_due("without it", "a withdrawal of imports",
+		  calls_of(first, "vpn_leak_to_vrf_withdraw", NULL), 0);
+	probe_due("without it", "the decision of the importers",
+		  called_with(first, "vpn_leak_to_vrf_update", (uintptr_t)old), true);
+	probe_end_case("an UPDATE", "with an extended community again");
+	withdraw();
+	red->vrf_id = VRF_UNKNOWN;
+	tree_reset();
 }
 
 static void two_transports_case(void)
@@ -4995,9 +5003,9 @@ static void bandwidth_given(struct bgp *bgp, struct bgp_path_info *pi, uint64_t 
 /*
  * Each imports the other's network with a bandwidth its import map sets,
  * and prefers its own: what one exports changes no selected path of the
- * other, so the event ends. The writes are that of the network, of its copy
- * and of the import, which a copy of other communities takes away and gives
- * back; each of the three tables is processed once.
+ * other, so the event ends. The writes are that of the network and of its
+ * copy, and their two tables are processed once each: the import keeps the
+ * bandwidth its map sets, so it is not written.
  */
 static void reciprocal_imports_case(void)
 {
@@ -5031,8 +5039,8 @@ static void reciprocal_imports_case(void)
 	probe_call("the bandwidth of RED's network from 1000 to 3000");
 	attr_writes = 0;
 	bandwidth_given(red, red_net, 3000);
-	probe_due("after it", "the queues run", run_queues_at_most(RUNS_LIMIT), 3);
-	probe_due("after it", "the writes of an attribute", attr_writes, 3);
+	probe_due("after it", "the queues run", run_queues_at_most(RUNS_LIMIT), 2);
+	probe_due("after it", "the writes of an attribute", attr_writes, 2);
 	probe_due("after it", "RED's network selected", is_selected(red_net), true);
 	probe_due("after it", "BLUE's network selected", is_selected(blue_net), true);
 	probe_due("after it", "the bandwidth of the copy of RED's network",

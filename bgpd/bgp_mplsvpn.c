@@ -1486,23 +1486,12 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 			return LEAK_WRITE_SAME;
 		}
 
-		/* If the RT was changed via extended communities as an
-		 * import/export list, we should withdraw implicitly the old
-		 * path from VRFs.
-		 * For instance, RT list was modified using route-maps:
-		 * route-map test permit 10
-		 *   set extcommunity rt none
+		/*
+		 * Rewrite BGP route information. A copy withdrawn before and
+		 * not reaped yet comes back. One that is live stays so,
+		 * whatever changes in it: who imports it decides again after
+		 * the write (vpn_export_write()).
 		 */
-		if (bgp_attr_exists(bpi->attr, BGP_ATTR_EXT_COMMUNITIES) &&
-		    bgp_attr_exists(new_attr, BGP_ATTR_EXT_COMMUNITIES)) {
-			if (!ecommunity_cmp(bgp_attr_get_ecommunity(bpi->attr),
-					    bgp_attr_get_ecommunity(new_attr))) {
-				vpn_leak_to_vrf_withdraw(bpi);
-				bgp_path_info_mark_for_delete(bn, bpi);
-			}
-		}
-
-		/* Rewrite BGP route information. */
 		if (CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED))
 			bgp_path_info_restore(bn, bpi);
 		bgp_path_attr_set(bn, bpi, new_attr, BGP_PATH_ATTR_SET_ROUTE);
