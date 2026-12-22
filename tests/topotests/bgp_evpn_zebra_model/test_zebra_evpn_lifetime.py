@@ -263,7 +263,8 @@ def test_unchanged_set_sends_nothing(tgen):
     """A commit of a node-level community setting changes nothing zebra
     applies of EVPN: zebra takes the declaration (said in its debug log) and
     tells bgpd nothing. A commit that declares bd200: 200 admitted, one
-    VNI_ADD."""
+    VNI_ADD, and one more for each request bgpd makes for it (it asks where
+    zebra's add was there before its own object)."""
     r1 = tgen.gears["r1"]
     before = evpn_messages(r1)
     at = log_length(r1)
@@ -280,11 +281,20 @@ def test_unchanged_set_sends_nothing(tgen):
     expect(check_log, r1, DECLARED, 1, at)
     after = evpn_messages(r1)
     assert after == before, f"r1: EVPN messages {after}, not {before}"
+    at = log_length(r1)
     edits_ok(r1, vrf_edits("merge", services((100, 200))))
     expect(check_l2_vnis, r1, [100, 200])
-    after = evpn_messages(r1)["vni"]
-    want = {"add": before["vni"]["add"] + 1, "delete": before["vni"]["delete"]}
-    assert after == want, f"r1: VNI messages {after}, not {want}"
+
+    def check_adds():
+        asked = log_count(r1, "Recv EVPN_REPLAY scope l2vni VNI 200", at)
+        after = evpn_messages(r1)["vni"]
+        want = {
+            "add": before["vni"]["add"] + 1 + asked,
+            "delete": before["vni"]["delete"],
+        }
+        return None if after == want else f"r1: VNI messages {after}, not {want}"
+
+    expect(check_adds)
 
 
 def test_memory_leaks(tgen):
