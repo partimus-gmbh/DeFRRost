@@ -308,6 +308,43 @@ def case_held():
     return res
 
 
+# -- the bridge's state of the port ------------------------------------------
+
+
+def port_state(dev):
+    return link(dev)["linkinfo"]["info_slave_data"]["state"]
+
+
+def case_blocking(state, leaf="bond"):
+    """The bridge's state of a port, set by hand, and the port's link."""
+    p = Pair("802.3ad" if leaf == "bond" else "active-backup", leaf=leaf)
+    p.watch()
+    res = {}
+
+    def step(name, *cmds, up=None):
+        """The errors of the commands and the port's state behind them,
+        once the port has carrier (or none)."""
+        errs = [e for rc, _, e in map(sh, cmds) if rc]
+        if up is not None:
+            until(lambda: carrier("b2") == up and port_state("b2") != "disabled", 3)
+        res[name] = {"state": port_state("b2"), "refused": errs}
+
+    put = "bridge link set dev b2 state %s" % state
+    step("set", put)
+    step("link_down", p.hold(2), up=0)
+    step("set_without_link", put)
+    step("link_up", p.hold(2, False), up=1)
+    step("set_again", put)
+    step("far_down", "ip link set e2 down", up=0)
+    step("far_up", "ip link set e2 up", up=1)
+    step("set_third", put)
+    step("port_down", "ip link set b2 down", up=0)
+    step("port_up", "ip link set b2 up", up=1)
+    must("ip link set br2 type bridge stp_state 1")
+    step("set_under_stp", put)
+    return res
+
+
 # -- protodown ---------------------------------------------------------------
 
 KINDS = {
@@ -431,6 +468,7 @@ def case_protodown_member():
 CASES = {
     "takeover": case_takeover,
     "held": case_held,
+    "blocking": case_blocking,
     "protodown": case_protodown,
     "protodown-member": case_protodown_member,
 }

@@ -74,6 +74,10 @@ the host behind it.
   port that has just come up. A LACP host needs LACP's own time too, at
   either rate, and with one system id on both leaves it has both links in
   one bundle and loses nothing when one goes.
+- A bridge without STP turns a port that is set to blocking to forwarding
+  within the request, and says nothing. Listening and disabled stay, until
+  the port's link comes up: it forwards then, whatever it was set to. With
+  the kernel's STP a request for a state is refused.
 
 Cases whose result is only recorded log it and assert nothing beyond what
 holds: enc_src_ip on a per-VNI device, skbedit with control "pipe", a
@@ -834,6 +838,26 @@ def test_takeover(logdir, host):
     for name in ("takeover", "return", "takeover_again"):
         assert res[name]["host_ms"] < limit, name
         assert res[name]["leaf_ms"] < limit, name
+
+
+@pytest.mark.parametrize("leaf", ["bond", "plain"])
+@pytest.mark.parametrize("state", ["blocking", "listening", "disabled"])
+def test_bridge_state_of_a_port(logdir, state, leaf):
+    "A port's bridge state set by hand, and what the port's link does to it."
+    name = "state-%s-%s" % (state, leaf)
+    res = run(logdir, name, "blocking", script="mhport.py", state=state, leaf=leaf)
+    got = {n: st["state"] for n, st in res.items()}
+    for n in ("set", "set_again", "set_third"):
+        assert res[n]["refused"] == [], n
+        assert got[n] == ("forwarding" if state == "blocking" else state), n
+    for n in ("link_down", "set_without_link", "far_down", "port_down"):
+        assert got[n] == "disabled", n
+    for n in ("link_up", "far_up", "port_up"):
+        assert got[n] == "forwarding", n
+    if state != "disabled":
+        assert len(res["set_without_link"]["refused"]) == 1
+    assert len(res["set_under_stp"]["refused"]) == 1
+    assert got["set_under_stp"] == "forwarding"
 
 
 if __name__ == "__main__":
