@@ -1,0 +1,235 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+What zebra makes of a segment's role and of its other nodes when its inputs
+come late or go, on the topology of irb_mh_common.py. leaf1 is the designated
+forwarder by its preference, leaf2 is not.
+
+- zebra starts again under a bgpd that stays, and its configuration comes
+  after bgpd has connected.
+- The node has no VTEP address left, and has one again.
+- A segment is configured on an interface that is no bond, before and after
+  the kernel has it.
+"""
+
+import os
+import signal
+import sys
+
+import pytest
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(CWD, "../"))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from lib import topotest
+from lib.common_config import kill_router_daemons
+from lib.evpn import evpn_zebra_es
+from lib.topogen import get_topogen
+from lib.topolog import logger
+
+from irb_mh_common import (
+    ESI,
+    HM_IP,
+    case_config_loads,
+    case_convergence,
+    check_es,
+    config,
+    configure,
+    expect,
+    hm_announce,
+    mode1_dataplane,
+    ping,
+    set_active,
+    start,
+    stop,
+)
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+
+def setup_module(mod):
+    if not topotest.platform_has_evpn():
+        pytest.skip("platform does not support EVPN")
+    tgen = start(mod, mode1_dataplane)
+    case_config_loads(tgen)
+    configure(tgen, 1)
+    case_convergence(tgen)
+
+
+def teardown_module(_mod):
+    stop(get_topogen())
+
+
+def start_zebra(leaf):
+    "leaf's zebra as the harness starts it, without waiting for mgmtd."
+    leaf.cmd_raises(
+        "cd %s && /usr/lib/frr/zebra --command-log-always --log file:zebra.log"
+        " --log-level debug -d </dev/null >/dev/null 2>&1" % leaf.gearlogdir
+    )
+
+
+def restart_zebra(leaf, late):
+    """leaf's zebra starts again. With late its configuration comes when bgpd
+    has been its client for a while."""
+    kill_router_daemons(leaf.tgen, leaf.name, ["zebra"], save_config=False)
+    if not late:
+        start_zebra(leaf)
+        return
+    mgmtd = leaf.claim_locked_pidfile("/var/run/frr/mgmtd.pid")
+    assert mgmtd is not None, "mgmtd does not run on %s" % leaf.name
+    assert mgmtd.signal(signal.SIGSTOP), "mgmtd on %s exited" % leaf.name
+    try:
+        start_zebra(leaf)
+
+        def connected():
+            out = leaf.cmd("vtysh -d zebra -c 'show zebra client summary'")
+            return None if "bgp" in out else "bgpd is no client of zebra: %s" % out
+
+        expect(connected, count=60)
+        # EVPN is off: what bgpd sends at the connect finds it so
+        topotest.run_and_expect(lambda: connected() is None, False, count=5, wait=1)
+    finally:
+        continued = mgmtd.signal(signal.SIGCONT)
+        mgmtd.close()
+    assert continued, "mgmtd on %s exited while it was stopped" % leaf.name
+
+
+@pytest.mark.parametrize("restart", ["none", "none-again", "at-once", "late"])
+def test_host_behind_the_other_node_after_restart(restart):
+    """leaf2 loses its port of the segment: leaf2's own host reaches the
+    segment's host through leaf1, also when leaf2's zebra has started again."""
+    tgen = get_topogen()
+    leaf1, leaf2, h2 = (tgen.gears[n] for n in ("leaf1", "leaf2", "h2"))
+
+    def reaches():
+        hm_announce(tgen)
+        return ping(h2, HM_IP)
+
+    set_active(tgen, "leaf1")
+    expect(reaches, count=60)
+    if restart in ("at-once", "late"):
+        restart_zebra(leaf2, restart == "late")
+        expect(local_again, leaf2, count=60)
+        expect(reaches, count=60)
+    leaf2.cmd_raises("ip link set hostbond1 down")
+    try:
+        expect(check_es, leaf1, True, False, True, count=60)
+        expect(reaches, count=40)
+    finally:
+        leaf2.cmd_raises("ip link set hostbond1 up")
+        expect(check_es, leaf1, True, True, True, count=60)
+        # leaf1's route comes anew, so the next case starts whole
+        for state in ("down", "up"):
+            leaf1.cmd_raises("ip link set hostbond1 " + state)
+            expect(check_es, leaf1, state == "up", True, count=60)
+        expect(check_es, leaf2, True, True, False, count=60)
+
+
+def local_again(leaf):
+    "The new zebra has its port of the segment, whatever it knows of others."
+    flags = evpn_zebra_es(leaf, ESI).get("flags", [])
+    missing = {"local", "operUp", "bridgePort", "readyForBgp"} - set(flags)
+    return "%s: segment without %s" % (leaf.name, missing) if missing else None
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["at-once", "late"])
+@pytest.mark.parametrize("name", ["leaf1", "leaf2"])
+def test_other_node_after_restart(name, late):
+    """The new zebra knows the segment's other node, and with it which of the
+    two is the designated forwarder."""
+    tgen = get_topogen()
+    leaf = tgen.gears[name]
+    restart_zebra(leaf, late)
+    try:
+        expect(check_es, leaf, True, True, name == "leaf1", count=60)
+    finally:
+        # the other node's route comes anew, so the next case starts whole
+        other = tgen.gears["leaf2" if name == "leaf1" else "leaf1"]
+        other.cmd_raises("ip link set hostbond1 down")
+        expect(check_es, other, False, True, count=30)
+        other.cmd_raises("ip link set hostbond1 up")
+        expect(check_es, leaf, True, True, name == "leaf1", count=60)
+
+
+def test_no_vtep_address():
+    """leaf2 loses its only VXLAN device's link: it has no VTEP address for the
+    segment, takes no part in the election and is not held back by it. With the
+    link again it is not the designated forwarder. The other node goes from the
+    segment with the address, and that is what runs the election."""
+    leaf = get_topogen().gears["leaf2"]
+    expect(check_es, leaf, True, True, False)
+    leaf.cmd_raises("ip link set vxlan0 down")
+    try:
+
+        def no_address():
+            out = leaf.vtysh_cmd("show evpn json", isjson=True)
+            got = out.get("esOriginatorIp")
+            return None if got == "0.0.0.0" else "originator %s" % got
+
+        expect(no_address, count=30)
+
+        def not_held():
+            es = evpn_zebra_es(leaf, ESI)
+            flags = es.get("flags", [])
+            logger.info("without an address: %s", es)
+            return "leaf2 is held back: %s" % flags if "nonDF" in flags else None
+
+        expect(not_held, count=20)
+    finally:
+        leaf.cmd_raises("ip link set vxlan0 up")
+        expect(check_es, leaf, True, True, False, count=60)
+
+
+def test_segment_on_no_bond():
+    """The same configuration on an interface that is no bond gives the same
+    answer, whether the kernel or the configuration was first."""
+    leaf = get_topogen().gears["leaf1"]
+    text = (
+        "configure terminal\ninterface %s\n evpn mh es-id %d\n"
+        " evpn mh es-sys-mac 44:38:39:ff:ff:%02d\n"
+    )
+    seen = {}
+    for n, dev, first in ((21, "nb1", True), (22, "nb2", False)):
+        if first:
+            leaf.cmd_raises("ip link add %s type dummy" % dev)
+            expect(lambda d=dev: None if known(leaf, d) else "no %s" % d)
+        config(leaf, text % (dev, n, n))
+        if not first:
+            leaf.cmd_raises("ip link add %s type dummy" % dev)
+            expect(lambda d=dev: None if known(leaf, d) else "no %s" % d)
+        esi = "03:44:38:39:ff:ff:%02d:00:00:%02x" % (n, n)
+        topotest.run_and_expect(
+            lambda e=esi: bool(evpn_zebra_es(leaf, e)), True, count=5, wait=1
+        )
+        seen[dev] = evpn_zebra_es(leaf, esi).get("flags")
+    try:
+        assert (
+            seen["nb1"] == seen["nb2"]
+        ), "segment on a dummy, kernel first: %s, configuration first: %s" % (
+            seen["nb1"],
+            seen["nb2"],
+        )
+    finally:
+        for dev in seen:
+            config(
+                leaf,
+                "configure terminal\ninterface %s\n no evpn mh es-id\n"
+                " no evpn mh es-sys-mac\n" % dev,
+            )
+            leaf.cmd_raises("ip link del %s" % dev)
+
+
+def known(leaf, dev):
+    "zebra has dev from the kernel."
+    out = leaf.vtysh_cmd("show interface %s json" % dev, isjson=True)
+    return (out or {}).get(dev, {}).get("index", 0) > 0
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main(["-s"] + sys.argv[1:]))
