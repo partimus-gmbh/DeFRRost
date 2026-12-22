@@ -414,16 +414,16 @@ void zebra_evpn_replay_to_client(struct zebra_evpn *zevpn)
 	/* as zevpn_build_vni_hash_table() announces it */
 	if (!zif || !if_is_operative(ifp) || !zif->brslave_info.br_if)
 		return;
-	zebra_evpn_send_add_to_client(zevpn);
 	/*
-	 * The ES-EVIs: a first add evaluates and sends them
-	 * (zebra_evpn_update_all_es()); after it, a READY ES-EVI is sent
-	 * again, which no evaluation does (the flag does not change).
+	 * The ES-EVIs and the hosts: a first add sends them. After it a READY
+	 * ES-EVI is sent again, which no evaluation does (the flag does not
+	 * change), and so are the hosts.
 	 */
-	if (ready)
+	if (zebra_evpn_send_add_to_client(zevpn) && ready) {
 		zebra_evpn_es_evi_resend_ready(zevpn);
-	zebra_evpn_send_mac_list_to_client(zevpn);
-	zebra_evpn_send_neigh_to_client(zevpn);
+		zebra_evpn_send_mac_list_to_client(zevpn);
+		zebra_evpn_send_neigh_to_client(zevpn);
+	}
 	zebra_evpn_adv_schedule(zevpn, true /* replay */);
 	zebra_evpn_subnets_resend(zevpn);
 }
@@ -1016,37 +1016,36 @@ vlanid_t zebra_evpn_fdb_vid(const struct zebra_evpn *zevpn)
 	return zebra_vxlan_if_fdb_vid(zif, zebra_vxlan_if_vni_find(zif, zevpn->vni));
 }
 
-int zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
+bool zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 {
 	struct zserv *client;
 	struct stream *s;
 	ifindex_t svi_index;
 	struct ipaddr local_vtep_ip;
-	int rc;
 
 	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
 	/* BGP may not be running, nor hold this instance of the VNI. */
 	if (!client || !zevpn_bgp_holds(zevpn))
-		return 0;
+		return false;
 
 	/* While EVPN is off nothing is announced: its going on does it with the replay. */
 	if (!zebra_evpn_on()) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("VNI %u: EVPN is off, not announced", zevpn->vni);
-		return 0;
+		return false;
 	}
 
 	if (zebra_evpn_vlan_unmapped(zevpn)) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("VNI %u has no VLAN on its bridge, not announced", zevpn->vni);
-		return 0;
+		return false;
 	}
 
 	if (zevpn->binding->vxlan_if &&
 	    zebra_vxlan_if_vlan_blocked(zevpn->binding->vxlan_if->info, zevpn->vni)) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("VNI %u: the kernel blocks its VLAN, not announced", zevpn->vni);
-		return 0;
+		return false;
 	}
 
 	svi_index = zevpn->binding->svi_if ? zevpn->binding->svi_if->ifindex : 0;
@@ -1075,7 +1074,7 @@ int zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 			   zebra_route_string(client->proto));
 
 	client->vniadd_cnt++;
-	rc = zserv_send_message(client, s);
+	zserv_send_message(client, s);
 
 	if (!CHECK_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP)) {
 		SET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
@@ -1085,8 +1084,17 @@ int zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 		zebra_evpn_update_all_es(zevpn);
 		/* and the vrrp sets of its bridge domain can serve */
 		zsvc_irb_devices_schedule();
+		/*
+		 * Every host learned while the EVPN was not announced: none went
+		 * out before, and the read of the kernel that follows finds them
+		 * unchanged. The IRB routes come with zebra_evpn_adv's replay.
+		 */
+		if (zebra_evpn_adv_mac_ip_changed(zevpn))
+			zebra_evpn_adv_schedule(zevpn, true /* replay */);
+		zebra_evpn_send_mac_list_to_client(zevpn);
+		zebra_evpn_send_neigh_to_client(zevpn);
 	}
-	return rc;
+	return true;
 }
 
 /*

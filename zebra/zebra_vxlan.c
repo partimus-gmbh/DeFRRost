@@ -1106,6 +1106,7 @@ static int zevpn_build_vni_hash_table(struct zebra_if *zif,
 	struct interface *br_if;
 	/* a replay, else only the VNIs admitted since */
 	bool replay = *(const bool *)arg;
+	bool announced;
 
 	ifp = zif->ifp;
 	vxl = &zif->l2info.vxl;
@@ -1206,16 +1207,15 @@ static int zevpn_build_vni_hash_table(struct zebra_if *zif,
 
 			/*
 			 * Inform BGP if intf is up and mapped to
-			 * bridge.
+			 * bridge. A first add sends the hosts itself, no
+			 * host goes without an add.
 			 */
-			if (if_is_operative(ifp) && zif->brslave_info.br_if)
-				zebra_evpn_send_add_to_client(zevpn);
-
-			/* Send Local MAC-entries to client */
-			zebra_evpn_send_mac_list_to_client(zevpn);
-
-			/* Send Loval Neighbor entries to client */
-			zebra_evpn_send_neigh_to_client(zevpn);
+			announced = zebra_evpn_send_to_client_ok(zevpn);
+			if (if_is_operative(ifp) && zif->brslave_info.br_if &&
+			    zebra_evpn_send_add_to_client(zevpn) && announced) {
+				zebra_evpn_send_mac_list_to_client(zevpn);
+				zebra_evpn_send_neigh_to_client(zevpn);
+			}
 
 			/* and the IRB routes, which those lists skip */
 			zebra_evpn_adv_schedule(zevpn, true /* replay */);

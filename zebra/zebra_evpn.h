@@ -183,7 +183,13 @@ bool zebra_evpn_vlan_unmapped(const struct zebra_evpn *zevpn);
  * and a delete that names the access VLAN finds nothing.
  */
 vlanid_t zebra_evpn_fdb_vid(const struct zebra_evpn *zevpn);
-int zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn);
+/*
+ * Tell BGP the EVPN, true if the message went out. The first time, which makes
+ * the EVPN announced (zebra_evpn_send_to_client_ok()), its local MACs and
+ * neighbors follow: until then no host of it goes to BGP. A caller that says
+ * an announced EVPN again and wants its hosts said again sends them itself.
+ */
+bool zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn);
 int zebra_evpn_send_del_to_client(struct zebra_evpn *zevpn);
 struct zebra_vtep *zebra_evpn_vtep_find(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip);
 struct zebra_vtep *zebra_evpn_vtep_add(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip,

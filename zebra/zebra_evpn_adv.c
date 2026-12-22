@@ -450,6 +450,16 @@ static void zebra_evpn_adv_withdraw_local(struct zebra_evpn *zevpn)
 		hash_iterate(zevpn->mac_table, zebra_evpn_adv_withdraw_mac_cb, zevpn);
 }
 
+bool zebra_evpn_adv_mac_ip_changed(struct zebra_evpn *zevpn)
+{
+	bool off = !zsvc_vni_mac_ip_advertise(zevpn->vni);
+
+	if (off == zevpn->adv.mac_ip_off)
+		return false;
+	zevpn->adv.mac_ip_off = off;
+	return true;
+}
+
 /*
  * domain/evpn/mac-ip/advertise switches every MAC/IP route of the bridge
  * domain, learned hosts included: withdraw them all, or replay them.
@@ -458,11 +468,11 @@ static void zebra_evpn_adv_withdraw_local(struct zebra_evpn *zevpn)
  */
 static bool zebra_evpn_adv_mac_ip_switch(struct zebra_evpn *zevpn)
 {
-	bool off = !zsvc_vni_mac_ip_advertise(zevpn->vni);
+	bool off;
 
-	if (off == zevpn->adv.mac_ip_off)
+	if (!zebra_evpn_adv_mac_ip_changed(zevpn))
 		return false;
-	zevpn->adv.mac_ip_off = off;
+	off = zevpn->adv.mac_ip_off;
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("VNI %u: MAC/IP advertisement %s", zevpn->vni,
 			   off ? "disabled" : "enabled");
