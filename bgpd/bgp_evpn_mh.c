@@ -910,7 +910,7 @@ int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi, stru
 		memcpy(&vtep_ip.ipaddr_v4, pfx, IPV4_MAX_BYTELEN);
 	} else if (ipaddr_len == IPV6_MAX_BITLEN) {
 		SET_IPADDR_V6(&vtep_ip);
-		IPV6_ADDR_COPY(&vtep_ip.ipaddr_v6, (struct in6_addr *)pfx);
+		IPV6_ADDR_COPY(&vtep_ip.ipaddr_v6, pfx);
 	}
 
 	build_evpn_type4_prefix(&p, &esi, vtep_ip);
