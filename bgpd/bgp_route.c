@@ -3562,7 +3562,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	return true;
 }
 
-static void bgp_route_select_timer_expire(struct event *event)
+void bgp_route_select_timer_expire(struct event *event)
 {
 	struct afi_safi_info *info;
 	afi_t afi;
@@ -5113,20 +5113,7 @@ static void bgp_gr_start_tier2_timer_if_required(struct bgp *bgp, afi_t afi, saf
  */
 static inline void bgp_gr_start_route_select_timer(struct bgp *bgp, afi_t afi, safi_t safi)
 {
-	struct afi_safi_info *thread_info;
-
-	thread_info = XMALLOC(MTYPE_TMP, sizeof(struct afi_safi_info));
-
-	thread_info->afi = afi;
-	thread_info->safi = safi;
-	thread_info->bgp = bgp;
-
-	/*
-	 * If there are more routes to be processed, start the
-	 * selection timer
-	 */
-	event_add_timer(bm->master, bgp_route_select_timer_expire, thread_info,
-			BGP_ROUTE_SELECT_DELAY, &bgp->gr_info[afi][safi].t_route_select);
+	(void)bgp_gr_timer_start(bgp, afi, safi, &bgp->gr_info[afi][safi].t_route_select);
 }
 
 /*

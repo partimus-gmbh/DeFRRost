@@ -1045,66 +1045,92 @@ void zlog_aux_init(const char *prefix, int prio_min)
 	hook_call(zlog_aux_init, prefix, prio_min);
 }
 
-void zlog_init(const char *progname, const char *protoname,
-	       unsigned short instance, uid_t uid, gid_t gid)
+int zlog_tmpdir_open(const char *base, const char *name, uid_t uid, gid_t gid)
 {
+	struct stat st;
+	int basefd, fd;
+
+	if (mkdir(base, 0700) != 0 && errno != EEXIST) {
+		zlog_err("failed to mkdir \"%s\": %s", base, strerror(errno));
+		return -1;
+	}
+
+	/* base is in a world-writable directory and this runs before
+	 * privileges are dropped, so whatever sits at that path may have been
+	 * put there by an unprivileged user: a symlink, or a directory that is
+	 * open to that user.  Take the owner and the mode through a descriptor
+	 * that cannot be a symlink.  Both can be refused, as for a daemon that
+	 * is not started as root and a base that a package made: name is made
+	 * in it all the same, and is used only if it is the caller's.
+	 */
+	basefd = open(base, O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC);
+	if (basefd < 0) {
+		zlog_err("failed to open \"%s\": %s", base, strerror(errno));
+		return -1;
+	}
+	fchown(basefd, uid, gid);
+	fchmod(basefd, 0700);
+
+	if (mkdirat(basefd, name, 0700) != 0) {
+		zlog_err("failed to mkdir \"%s/%s\": %s", base, name, strerror(errno));
+		close(basefd);
+		return -1;
+	}
+
+#ifdef O_PATH
+	fd = openat(basefd, name, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+#else
+	fd = openat(basefd, name, O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC);
+#endif
+	if (fd < 0)
+		zlog_err("failed to open \"%s/%s\": %s", base, name, strerror(errno));
+	close(basefd);
+	if (fd < 0)
+		return -1;
+
+	/* a base that others can write to lets them replace name */
+	if (fstat(fd, &st) != 0 || st.st_uid != geteuid()) {
+		zlog_err("\"%s/%s\" is not the directory made there", base, name);
+		close(fd);
+		return -1;
+	}
+
+#ifdef AT_EMPTY_PATH
+	fchownat(fd, "", uid, gid, AT_EMPTY_PATH);
+#else
+	/* no AT_EMPTY_PATH means no O_PATH either, so this is a regular
+	 * descriptor that fchown() accepts
+	 */
+	fchown(fd, uid, gid);
+#endif
+	return fd;
+}
+
+void zlog_init(const char *progname, const char *protoname, unsigned short instance, uid_t uid,
+	       gid_t gid)
+{
+	char name[MAXPATHLEN];
+
 	zlog_uid = uid;
 	zlog_gid = gid;
 	zlog_instance = instance;
 
 	if (instance) {
-		snprintfrr(zlog_tmpdir, sizeof(zlog_tmpdir), "%s/%s-%d.%ld",
-			   TMPBASEDIR, progname, instance, (long)getpid());
+		snprintfrr(name, sizeof(name), "%s-%d.%ld", progname, instance, (long)getpid());
 
-		zlog_prefixsz = snprintfrr(zlog_prefix, sizeof(zlog_prefix),
-					   "%s[%d]: ", protoname, instance);
+		zlog_prefixsz = snprintfrr(zlog_prefix, sizeof(zlog_prefix), "%s[%d]: ", protoname,
+					   instance);
 	} else {
-		snprintfrr(zlog_tmpdir, sizeof(zlog_tmpdir), "%s/%s.%ld",
-			   TMPBASEDIR, progname, (long)getpid());
+		snprintfrr(name, sizeof(name), "%s.%ld", progname, (long)getpid());
 
-		zlog_prefixsz = snprintfrr(zlog_prefix, sizeof(zlog_prefix),
-					   "%s: ", protoname);
+		zlog_prefixsz = snprintfrr(zlog_prefix, sizeof(zlog_prefix), "%s: ", protoname);
 	}
+	snprintfrr(zlog_tmpdir, sizeof(zlog_tmpdir), "%s/%s", TMPBASEDIR, name);
 
-	if (mkdir(TMPBASEDIR, 0700) != 0) {
-		if (errno != EEXIST) {
-			zlog_err("failed to mkdir \"%s\": %s",
-				 TMPBASEDIR, strerror(errno));
-			goto out_warn;
-		}
-	}
-	chown(TMPBASEDIR, zlog_uid, zlog_gid);
+	zlog_tmpdirfd = zlog_tmpdir_open(TMPBASEDIR, name, zlog_uid, zlog_gid);
+	if (zlog_tmpdirfd < 0)
+		zlog_err("crashlog and per-thread log buffering unavailable!");
 
-	if (mkdir(zlog_tmpdir, 0700) != 0) {
-		zlog_err("failed to mkdir \"%s\": %s",
-			 zlog_tmpdir, strerror(errno));
-		goto out_warn;
-	}
-
-#ifdef O_PATH
-	zlog_tmpdirfd = open(zlog_tmpdir,
-			     O_PATH | O_RDONLY | O_CLOEXEC);
-#else
-	zlog_tmpdirfd = open(zlog_tmpdir,
-			     O_DIRECTORY | O_RDONLY | O_CLOEXEC);
-#endif
-	if (zlog_tmpdirfd < 0) {
-		zlog_err("failed to open \"%s\": %s",
-			 zlog_tmpdir, strerror(errno));
-		goto out_warn;
-	}
-
-#ifdef AT_EMPTY_PATH
-	fchownat(zlog_tmpdirfd, "", zlog_uid, zlog_gid, AT_EMPTY_PATH);
-#else
-	chown(zlog_tmpdir, zlog_uid, zlog_gid);
-#endif
-
-	hook_call(zlog_init, progname, protoname, instance, uid, gid);
-	return;
-
-out_warn:
-	zlog_err("crashlog and per-thread log buffering unavailable!");
 	hook_call(zlog_init, progname, protoname, instance, uid, gid);
 }
 

@@ -72,6 +72,7 @@ clean-tests:
 include tests/bfdd/subdir.am
 include tests/bgpd/subdir.am
 include tests/isisd/subdir.am
+include tests/ldpd/subdir.am
 include tests/mgmtd/subdir.am
 include tests/ospfd/subdir.am
 include tests/ospf6d/subdir.am

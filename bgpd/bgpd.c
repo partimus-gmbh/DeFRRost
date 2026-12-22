@@ -5028,7 +5028,6 @@ int bgp_delete(struct bgp *bgp)
 	safi_t safi;
 	uint32_t vni_count;
 	struct evpn_bd *vpn = NULL;
-	struct graceful_restart_info *gr_info;
 	struct bgp *bgp_default = bgp_get_default();
 	struct bgp_clearing_info *cinfo;
 	struct peer_connection *connection;
@@ -5160,28 +5159,8 @@ int bgp_delete(struct bgp *bgp)
 	SET_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS);
 
 	/* Delete the graceful restart info */
-	FOREACH_AFI_SAFI (afi, safi) {
-		struct event *t;
-
-		gr_info = &bgp->gr_info[afi][safi];
-		if (!gr_info)
-			continue;
-		t = gr_info->t_select_deferral;
-		if (t) {
-			void *info = EVENT_ARG(t);
-
-			XFREE(MTYPE_TMP, info);
-		}
-		event_cancel(&gr_info->t_select_deferral);
-
-		t = gr_info->t_route_select;
-		if (t) {
-			void *info = EVENT_ARG(t);
-
-			XFREE(MTYPE_TMP, info);
-		}
-		event_cancel(&gr_info->t_route_select);
-	}
+	FOREACH_AFI_SAFI (afi, safi)
+		bgp_gr_info_timers_cancel(&bgp->gr_info[afi][safi]);
 
 	/* Delete route flap dampening configuration */
 	FOREACH_AFI_SAFI (afi, safi) {

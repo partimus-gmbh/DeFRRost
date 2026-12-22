@@ -873,6 +873,22 @@ tests_lib_test_table_SOURCES = tests/lib/test_table.c
 EXTRA_DIST += tests/lib/test_table.py
 
 
+check_PROGRAMS += tests/lib/test_event_execute_threads
+tests_lib_test_event_execute_threads_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_event_execute_threads_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_event_execute_threads_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_event_execute_threads_SOURCES = tests/lib/test_event_execute_threads.c
+EXTRA_DIST += tests/lib/test_event_execute_threads.py
+
+
+check_PROGRAMS += tests/lib/test_tmp_paths
+tests_lib_test_tmp_paths_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_tmp_paths_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_tmp_paths_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_tmp_paths_SOURCES = tests/lib/test_tmp_paths.c
+EXTRA_DIST += tests/lib/test_tmp_paths.py
+
+
 check_PROGRAMS += tests/lib/test_timer_correctness
 tests_lib_test_timer_correctness_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_timer_correctness_CPPFLAGS = $(TESTS_CPPFLAGS)

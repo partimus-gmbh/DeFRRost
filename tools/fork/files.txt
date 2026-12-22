@@ -255,6 +255,7 @@ tests/bgpd/test_bgp_evpn_stored_routes.c
 tests/bgpd/test_bgp_evpn_type5_safi.c
 tests/bgpd/test_bgp_exact_match_tables.c
 tests/bgpd/test_bgp_gr_evpn_wait.c
+tests/bgpd/test_bgp_gr_timers.c
 tests/bgpd/test_bgp_instance_cfg_rules.c
 tests/bgpd/test_bgp_instance_cfg_rules.h
 tests/bgpd/test_bgp_instance_cfg_rules_lifecycle.c
@@ -336,6 +337,10 @@ tests/bgpd/test_bmp_fanq.c
 tests/bgpd/test_rmap_set_words.c
 tests/helpers/c/root_list_module.h
 tests/isisd/test_isis_cfg_hold.c
+tests/isisd/test_isis_pdu_counter.c
+tests/isisd/test_isis_te.c
+tests/isisd/test_isis_tilfa_max_metric.c
+tests/ldpd/test_ldp_label_message.c
 tests/lib/northbound/test_cb_count.c
 tests/lib/northbound/test_cli_apply.c
 tests/lib/northbound/test_config_diff.c
@@ -353,6 +358,7 @@ tests/lib/northbound/test_runtime_check.c
 tests/lib/northbound/test_validate_on.c
 tests/lib/northbound/test_yang_xpathf.c
 tests/lib/test_config_load.c
+tests/lib/test_event_execute_threads.c
 tests/lib/test_filter_rules.c
 tests/lib/test_frrstr_xpath.c
 tests/lib/test_key_chain_refs.c
@@ -374,6 +380,7 @@ tests/lib/test_routemap_runtime.c
 tests/lib/test_routemap_set_order.c
 tests/lib/test_system_model.c
 tests/lib/test_system_rules.c
+tests/lib/test_tmp_paths.c
 tests/lib/test_vrf_id_table.c
 tests/lib/test_vrf_info.c
 tests/lib/test_vrf_lib_nodes.c
@@ -397,7 +404,10 @@ tests/mgmtd/test_mgmt_mdcli_root_list.c
 tests/mgmtd/test_mgmt_owner.c
 tests/mgmtd/test_mgmt_stage.c
 tests/mgmtd/test_mgmt_stage_table.c
+tests/ospf6d/test_lsa_type.c
 tests/ospfd/test_ospf_routemap_metric.c
+tests/ospfd/test_ospf_summary_lsid.c
+tests/ospfd/test_ospf_te.c
 tests/pathd/test_srte_policy_name.c
 tests/staticd/test_static_backend.c
 tests/staticd/test_static_model_bfd_session.c
