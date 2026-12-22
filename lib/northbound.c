@@ -28,6 +28,7 @@ DEFINE_MTYPE_STATIC(LIB, NB_NODE_XPATH, "NB XPath");
 DEFINE_MTYPE_STATIC(LIB, NB_CONFIG, "Northbound Config");
 DEFINE_MTYPE_STATIC(LIB, NB_CONFIG_ENTRY, "Northbound Config Entry");
 DEFINE_MTYPE_STATIC(LIB, NB_TRANS, "NB transaction");
+DEFINE_MTYPE_STATIC(LIB, NB_EDIT_DATA, "Northbound Edit Data");
 
 /* Running configuration - shouldn't be modified directly. */
 struct nb_config *running_config;
@@ -1484,31 +1485,37 @@ static void nb_edit_journal_end(struct nb_edit_journal *journal, bool keep)
 	darr_free(journal->entries);
 }
 
-static int nb_candidate_edit_tree_add(struct nb_config *candidate,
-				      enum nb_operation operation,
-				      LYD_FORMAT format, const char *xpath,
-				      const char *data, bool *created,
-				      char *xpath_created, char *errmsg,
-				      size_t errmsg_len)
+struct nb_edit_data {
+	enum nb_operation operation;
+	/* the edit is one of the root */
+	bool root;
+	/* the data below its parents, not in a candidate yet */
+	struct lyd_node *tree;
+	/* the first node of the data, empty for no data */
+	char xpath[XPATH_MAXLEN];
+};
+
+int nb_edit_data_parse(enum nb_operation operation, LYD_FORMAT format, const char *xpath,
+		       const char *data, struct nb_edit_data **edit, char *errmsg,
+		       size_t errmsg_len)
 {
 	struct lyd_node *tree = NULL;
 	struct lyd_node *parent = NULL;
 	struct lyd_node *dnode = NULL;
-	struct lyd_node *existing = NULL;
-	struct nb_edit_journal journal = { .config = candidate };
 	char *parent_xpath = NULL;
 	struct ly_in *in;
 	LY_ERR err;
 	bool root;
 	int ret;
 
+	*edit = NULL;
 	err = ly_in_new_memory(data, &in);
 	if (err) {
 		yang_print_errors(ly_native_ctx, errmsg, errmsg_len);
 		return NB_ERR;
 	}
 
-	root = xpath[0] == 0 || (xpath[0] == '/' && xpath[1] == 0);
+	root = nb_xpath_is_root(xpath);
 
 	/* get parent xpath if xpath is not root */
 	if (!root) {
@@ -1559,9 +1566,6 @@ static int nb_candidate_edit_tree_add(struct nb_config *candidate,
 		goto done;
 	}
 
-	/* save xpath of the created node */
-	lyd_path(dnode, LYD_PATH_STD, xpath_created, XPATH_MAXLEN);
-
 	/* verify that list keys are the same in the xpath and the data tree */
 	if (!root && (operation == NB_OP_REPLACE || operation == NB_OP_MODIFY)) {
 		if (lyd_find_path(tree, xpath, 0, NULL)) {
@@ -1591,9 +1595,70 @@ static int nb_candidate_edit_tree_add(struct nb_config *candidate,
 		}
 	}
 
+	*edit = XCALLOC(MTYPE_NB_EDIT_DATA, sizeof(**edit));
+	(*edit)->operation = operation;
+	(*edit)->root = root;
+	(*edit)->tree = tree;
+	tree = NULL;
+	/* save xpath of the created node */
+	if (dnode)
+		lyd_path(dnode, LYD_PATH_STD, (*edit)->xpath, sizeof((*edit)->xpath));
+	ret = NB_OK;
+done:
+	if (tree)
+		lyd_free_all(tree);
+	XFREE(MTYPE_TMP, parent_xpath);
+	ly_in_free(in, 0);
+
+	return ret;
+}
+
+void nb_edit_data_free(struct nb_edit_data **edit)
+{
+	if (!*edit)
+		return;
+	lyd_free_all((*edit)->tree);
+	XFREE(MTYPE_NB_EDIT_DATA, *edit);
+}
+
+unsigned int nb_edit_data_engines(const struct nb_edit_data *edit)
+{
+	const struct lyd_node *top;
+	unsigned int engines = 0;
+
+	LY_LIST_FOR (edit->tree, top)
+		engines |= CLI_ENGINE_BIT(yang_dnode_engine(top));
+	return engines;
+}
+
+bool nb_edit_data_outside(const struct nb_edit_data *edit, unsigned int engines, char *buf,
+			  size_t size)
+{
+	const struct lyd_node *top;
+
+	buf[0] = '\0';
+	LY_LIST_FOR (edit->tree, top) {
+		if (engines & CLI_ENGINE_BIT(yang_dnode_engine(top)))
+			continue;
+		snprintfrr(buf, size, "%s:%s", lyd_owner_module(top)->name, LYD_NAME(top));
+		return true;
+	}
+	return false;
+}
+
+int nb_candidate_edit_data(struct nb_config *candidate, const struct nb_edit_data *edit,
+			   bool *created, char *xpath_created, char *errmsg, size_t errmsg_len)
+{
+	struct nb_edit_journal journal = { .config = candidate };
+	struct lyd_node *existing = NULL;
+	LY_ERR err;
+
+	strlcpy(xpath_created, edit->xpath, XPATH_MAXLEN);
+
 	/* check if the node already exists in candidate */
-	existing = yang_dnode_get(candidate->dnode, xpath_created);
-	if (existing && (operation == NB_OP_CREATE_EXCL || operation == NB_OP_REPLACE)) {
+	if (edit->xpath[0])
+		existing = yang_dnode_get(candidate->dnode, edit->xpath);
+	if (existing && (edit->operation == NB_OP_CREATE_EXCL || edit->operation == NB_OP_REPLACE)) {
 		/* if the existing node is implicit default, ignore */
 		/* Q: Is this correct for CREATE_EXCL which is supposed to error
 		 * if the resouurce already exists? This is used by RESTCONF
@@ -1603,38 +1668,28 @@ static int nb_candidate_edit_tree_add(struct nb_config *candidate,
 		 */
 		if (existing->flags & LYD_DEFAULT)
 			existing = NULL;
-		if (existing && operation == NB_OP_CREATE_EXCL) {
+		if (existing && edit->operation == NB_OP_CREATE_EXCL) {
 			snprintf(errmsg, errmsg_len, "Data already exists");
-			ret = NB_ERR_EXISTS;
-			goto done;
+			return NB_ERR_EXISTS;
 		}
 	}
 
-	if (operation == NB_OP_REPLACE && root) {
+	if (edit->operation == NB_OP_REPLACE && edit->root) {
 		/* all of it goes, also when it does not hold the first of the data */
 		while (candidate->dnode)
 			nb_edit_journal_remove(&journal, candidate->dnode);
-	} else if (operation == NB_OP_REPLACE && existing) {
+	} else if (edit->operation == NB_OP_REPLACE && existing) {
 		nb_edit_journal_remove(&journal, existing);
 	}
-	err = nb_edit_journal_merge(&journal, tree);
+	err = nb_edit_journal_merge(&journal, edit->tree);
 	nb_edit_journal_end(&journal, !err);
 	if (err) {
 		yang_print_errors(ly_native_ctx, errmsg, errmsg_len);
-		ret = NB_ERR;
-		goto done;
+		return NB_ERR;
 	}
 	if (!existing)
 		*created = true;
-
-	ret = NB_OK;
-done:
-	if (tree)
-		lyd_free_all(tree);
-	XFREE(MTYPE_TMP, parent_xpath);
-	ly_in_free(in, 0);
-
-	return ret;
+	return NB_OK;
 }
 
 static int nb_candidate_edit_tree_del(struct nb_config *candidate,
@@ -1682,6 +1737,7 @@ int nb_candidate_edit_tree(struct nb_config *candidate,
 			   const char *xpath, const char *data, bool *created,
 			   char *xpath_created, char *errmsg, size_t errmsg_len)
 {
+	struct nb_edit_data *edit = NULL;
 	int ret = NB_ERR;
 
 	switch (operation) {
@@ -1689,10 +1745,11 @@ int nb_candidate_edit_tree(struct nb_config *candidate,
 	case NB_OP_CREATE:
 	case NB_OP_MODIFY:
 	case NB_OP_REPLACE:
-		ret = nb_candidate_edit_tree_add(candidate, operation, format,
-						 xpath, data, created,
-						 xpath_created, errmsg,
-						 errmsg_len);
+		ret = nb_edit_data_parse(operation, format, xpath, data, &edit, errmsg, errmsg_len);
+		if (!ret)
+			ret = nb_candidate_edit_data(candidate, edit, created, xpath_created,
+						     errmsg, errmsg_len);
+		nb_edit_data_free(&edit);
 		break;
 	case NB_OP_DESTROY:
 	case NB_OP_DELETE:

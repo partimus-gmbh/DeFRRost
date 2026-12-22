@@ -1300,6 +1300,39 @@ extern int nb_candidate_edit_tree(struct nb_config *candidate,
 				  bool *created, char *xpath_created,
 				  char *errmsg, size_t errmsg_len);
 
+/*
+ * The two halves of nb_candidate_edit_tree() for an operation with data
+ * (create exclusive, create, modify, replace), for a caller that decides
+ * between them: nb_edit_data_parse() makes the data of the edit without a
+ * look at any candidate, nb_candidate_edit_data() brings it into one.
+ */
+struct nb_edit_data;
+
+/* NB_OK with *edit, which nb_edit_data_free() frees, or an error */
+extern int nb_edit_data_parse(enum nb_operation operation, LYD_FORMAT format, const char *xpath,
+			      const char *data, struct nb_edit_data **edit, char *errmsg,
+			      size_t errmsg_len);
+extern void nb_edit_data_free(struct nb_edit_data **edit);
+
+/*
+ * The engines (CLI_ENGINE_BIT) of the data's top-level nodes: a create or
+ * a modify changes no other, a replace neither unless it is one of the
+ * root. Data at a top-level xpath can hold more than the node named there.
+ */
+extern unsigned int nb_edit_data_engines(const struct nb_edit_data *edit);
+
+/*
+ * The first top-level node of the data, as module:name in buf, that belongs
+ * to none of engines. False, with an empty buf, when there is none.
+ */
+extern bool nb_edit_data_outside(const struct nb_edit_data *edit, unsigned int engines, char *buf,
+				 size_t size);
+
+/* The results and the promise of nb_candidate_edit_tree() */
+extern int nb_candidate_edit_data(struct nb_config *candidate, const struct nb_edit_data *edit,
+				  bool *created, char *xpath_created, char *errmsg,
+				  size_t errmsg_len);
+
 /* True for the xpath of the root, the whole data tree: "" or "/". */
 extern bool nb_xpath_is_root(const char *xpath);
 
