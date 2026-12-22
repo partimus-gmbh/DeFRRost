@@ -15,6 +15,7 @@
 
 #include <linux/rtnetlink.h>
 
+#include "lib/buffer.h"
 #include "lib/command.h"
 #include "lib/darr.h"
 #include "lib/frrevent.h"
@@ -1805,6 +1806,95 @@ static void device_record_cost(void)
 }
 
 /* zebra's end: the records go, every later context is refused */
+/* What a user sees of "show evpn device" */
+static char *device_show(void)
+{
+	struct vty *vty = vty_new();
+	char *out;
+
+	vty->type = VTY_TERM;
+	vty->node = VIEW_NODE;
+	assert(cmd_execute(vty, "show evpn device", NULL, 0) == CMD_SUCCESS);
+	out = buffer_getstr(vty->obuf);
+	vty_close(vty);
+	return out;
+}
+
+/* The one line of a device in the text show, by its name */
+static bool device_line(const char *out, const char *name, char *line, size_t len)
+{
+	const char *at = strstr(out, name), *end;
+
+	if (!at || strstr(at + 1, name))
+		return false;
+	while (at > out && at[-1] != '\n')
+		at--;
+	end = at + strcspn(at, "\r\n");
+	snprintfrr(line, len, "%.*s", (int)(end - at), at);
+	return true;
+}
+
+/* The text show has the count n behind name in its line that starts with head */
+static bool device_count(const char *out, const char *head, const char *name, uint64_t n)
+{
+	const char *line = strstr(out, head);
+	char all[512], want[64];
+
+	if (!line)
+		return false;
+	snprintfrr(all, sizeof(all), "%.*s,", (int)strcspn(line, "\r\n"), line);
+	snprintfrr(want, sizeof(want), " %s %" PRIu64 ",", name, n);
+	return strstr(all, want);
+}
+
+/* An update that changes nothing but IFF_UP and IFF_RUNNING shows in the text */
+static void device_record_text(void)
+{
+	static const char *const changes[ZEVPN_DEV_CHANGES] = { "attachment", "kind",  "name",
+								"slaveType",  "flags", "link" };
+	const struct zevpn_dev_stats *st = zevpn_dev_stats();
+	char down[256] = "", up[256] = "";
+	bool lines, counts = true;
+	uint64_t updated;
+	char *out;
+
+	zebra_vty_init();
+	rec_new(5201, "txtdev", ZEBRA_IF_DUMMY, 0);
+	updated = class_count(ZEVPN_DEV_UPDATED);
+	out = device_show();
+	lines = device_line(out, "txtdev", down, sizeof(down));
+	XFREE(MTYPE_TMP, out);
+
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5201, "txtdev", ZEBRA_IF_DUMMY, 0,
+		IFF_UP | IFF_RUNNING, false);
+	out = device_show();
+	lines = lines && device_line(out, "txtdev", up, sizeof(up));
+	printf("text: down \"%s\"\ntext: up   \"%s\"\n", down, up);
+	check("text: a device that comes up has one line with its flags, up and running, another one than before",
+	      lines && class_count(ZEVPN_DEV_UPDATED) == updated + 1 && strcmp(down, up) &&
+		      strstr(down, " 0x0 ") && strstr(up, " 0x41 "));
+
+	for (int i = 0; i < ZEVPN_DEV_CLASSES; i++)
+		counts = counts &&
+			 device_count(out, "Classes:", zevpn_dev_class_name(i), st->classes[i]);
+	for (int i = 0; i < ZEVPN_DEV_CHANGES; i++)
+		counts = counts && device_count(out, "Changes:", changes[i], st->changes[i]);
+	check("text: the counters of classes and changes are the ones of the records", counts);
+	counts = device_count(out, "Family unspec:", "install",
+			      st->families[AF_UNSPEC][ZEVPN_DEV_COUNT_INSTALL]) &&
+		 device_count(out, "Family unspec:", "delete",
+			      st->families[AF_UNSPEC][ZEVPN_DEV_COUNT_DELETE]) &&
+		 device_count(out, "Family unspec:", "update",
+			      st->families[AF_UNSPEC][ZEVPN_DEV_COUNT_UPDATE]) &&
+		 device_count(out, "Family bridge:", "install",
+			      st->families[AF_BRIDGE][ZEVPN_DEV_COUNT_INSTALL]) &&
+		 device_count(out, "Unseen masters:", "resolved", st->resolved) &&
+		 device_count(out, "Unseen masters:", "lost", st->lost) &&
+		 device_count(out, "Unseen masters:", "resolverVisits", st->visits);
+	check("text: so are the counters of families and of unseen masters", counts);
+	XFREE(MTYPE_TMP, out);
+}
+
 static void device_record_terminate(void)
 {
 	struct zevpn_dev_record r;
@@ -1871,6 +1961,7 @@ int main(int argc, char **argv)
 	device_record_startup();
 	device_record_intake_alone();
 	device_record_cost();
+	device_record_text();
 	device_record_terminate();
 
 	printf("end.\n");

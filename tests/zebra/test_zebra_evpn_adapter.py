@@ -80,6 +80,9 @@ CASES = [
     "record: the intake alone changes no queue, request, binding or interface",
     "cost: one master with 4000 waiting ports visits 4000 at its make, within 5 s",
     "cost: 4000 ports on 4000 distinct masters visit 4000 in all, within 5 s",
+    "text: a device that comes up has one line with its flags, up and running, another one than before",
+    "text: the counters of classes and changes are the ones of the records",
+    "text: so are the counters of families and of unseen masters",
     "record: after terminate no record is left and a context is refused, twice changes nothing",
 ]
 
