@@ -192,7 +192,12 @@ struct ospf6_lsa_handler *ospf6_get_lsa_handler(uint16_t type)
 	if (index < array_size(lsa_handlers))
 		handler = lsa_handlers[index];
 
-	if (handler == NULL)
+	/*
+	 * The type is all 16 bits: with other U or scope bits the function
+	 * code alone does not say what the body is, and ospf6_lsa_examin()
+	 * did not check it as the body of the known type.
+	 */
+	if (handler == NULL || handler->lh_type != ntohs(type))
 		handler = &unknown_handler;
 
 	return handler;
