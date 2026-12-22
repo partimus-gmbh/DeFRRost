@@ -7,6 +7,10 @@
  * needs the copy afterwards. Every input has exactly one rule, written
  * down here apart from the code, and the answer must follow it.
  *
+ * Then every edit with its commit goes through mgmt_owner's step with that
+ * answer, once for each set of engines it may really change: a commit
+ * admitted for several engines takes those the edit changed and no other.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -60,6 +64,15 @@ static bool deletes_node(const struct mgmt_edit_way_ask *a)
 }
 
 /*
+ * An edit whose commit follows at once, admitted for more than one engine:
+ * the commit takes the engines the edit changed.
+ */
+static bool commits_changed(const struct mgmt_edit_way_ask *a)
+{
+	return a->backup_outlives && a->admitted == MGMT_OWNER_ENGINES_ALL;
+}
+
+/*
  * A rule: the inputs it speaks about, and the way it wants for them. The
  * engines are those named on the known way, else none.
  */
@@ -87,7 +100,13 @@ static bool about_root_replace(const struct mgmt_edit_way_ask *a)
 
 static bool about_data(const struct mgmt_edit_way_ask *a)
 {
-	return has_data(a) && admitted(a) && !(a->kind == MGMT_EDIT_REPLACE && a->root);
+	return has_data(a) && admitted(a) && !(a->kind == MGMT_EDIT_REPLACE && a->root) &&
+	       !commits_changed(a);
+}
+
+static bool about_data_commit(const struct mgmt_edit_way_ask *a)
+{
+	return has_data(a) && !(a->kind == MGMT_EDIT_REPLACE && a->root) && commits_changed(a);
 }
 
 static bool about_root_delete(const struct mgmt_edit_way_ask *a)
@@ -112,7 +131,12 @@ static bool about_elsewhere(const struct mgmt_edit_way_ask *a)
 
 static bool about_delete(const struct mgmt_edit_way_ask *a)
 {
-	return deletes_node(a) && admitted(a) && !found_elsewhere(a);
+	return deletes_node(a) && admitted(a) && !found_elsewhere(a) && !commits_changed(a);
+}
+
+static bool about_delete_commit(const struct mgmt_edit_way_ask *a)
+{
+	return deletes_node(a) && !found_elsewhere(a) && commits_changed(a);
 }
 
 static struct rule rules[] = {
@@ -122,6 +146,8 @@ static struct rule rules[] = {
 	{ "a replace of the root is compared", about_root_replace, MGMT_EDIT_WAY_COMPARE },
 	{ "an edit with data inside the admitted engines is known by its data", about_data,
 	  MGMT_EDIT_WAY_KNOWN },
+	{ "an edit with data and its commit, admitted for several engines, is compared",
+	  about_data_commit, MGMT_EDIT_WAY_COMPARE },
 	{ "a delete of the root is compared", about_root_delete, MGMT_EDIT_WAY_COMPARE },
 	{ "a delete of an unknown module is compared", about_unknown, MGMT_EDIT_WAY_COMPARE },
 	{ "a delete outside the admitted engines is refused", about_outside, MGMT_EDIT_WAY_REFUSE },
@@ -129,6 +155,8 @@ static struct rule rules[] = {
 	  MGMT_EDIT_WAY_COMPARE },
 	{ "a delete below the root inside the admitted engines is known by its xpath",
 	  about_delete, MGMT_EDIT_WAY_KNOWN },
+	{ "a delete below the root with its commit, admitted for several engines, is compared",
+	  about_delete_commit, MGMT_EDIT_WAY_COMPARE },
 };
 
 #define NRULES (sizeof(rules) / sizeof(rules[0]))
@@ -143,30 +171,37 @@ static void print_ask(const struct mgmt_edit_way_ask *a, struct mgmt_edit_way_an
 	       got.engines, got.copy ? ", copy" : "");
 }
 
+#define NINPUTS (MGMT_EDIT_KIND_COUNT << 10)
+
+static struct mgmt_edit_way_ask input(unsigned int n)
+{
+	unsigned int bits = n % (1u << 10);
+
+	return (struct mgmt_edit_way_ask){
+		.kind = n >> 10,
+		.root = bits & 1,
+		.xpath_known = bits & 2,
+		.xpath_engine = (bits & 4) ? MGMT_OWNER_MD : MGMT_OWNER_LEGACY,
+		.found = bits & 8,
+		.found_engine = (bits & 16) ? MGMT_OWNER_MD : MGMT_OWNER_LEGACY,
+		.admitted = (bits >> 5) & 3,
+		.data_engines = (bits >> 7) & 3,
+		.backup_outlives = bits & 512,
+	};
+}
+
 /* Every input: the rules that speak about it, and the answer's shape */
 static bool walk(void)
 {
-	struct mgmt_edit_way_ask a;
 	unsigned int partition_broken = 0, copy_broken = 0, inputs = 0;
 	bool ok = true;
 
-	for (unsigned int n = 0; n < MGMT_EDIT_KIND_COUNT << 10; n++) {
-		unsigned int bits = n % (1u << 10);
-		struct mgmt_edit_way_answer got;
+	for (unsigned int n = 0; n < NINPUTS; n++) {
+		struct mgmt_edit_way_ask a = input(n);
+		struct mgmt_edit_way_answer got = mgmt_edit_way(&a);
 		unsigned int applies = 0;
 
-		a.kind = n >> 10;
-		a.root = bits & 1;
-		a.xpath_known = bits & 2;
-		a.xpath_engine = (bits & 4) ? MGMT_OWNER_MD : MGMT_OWNER_LEGACY;
-		a.found = bits & 8;
-		a.found_engine = (bits & 16) ? MGMT_OWNER_MD : MGMT_OWNER_LEGACY;
-		a.admitted = (bits >> 5) & 3;
-		a.data_engines = (bits >> 7) & 3;
-		a.backup_outlives = bits & 512;
 		inputs++;
-
-		got = mgmt_edit_way(&a);
 
 		for (unsigned int r = 0; r < NRULES; r++) {
 			unsigned int want = rules[r].way == MGMT_EDIT_WAY_KNOWN ? named(&a) : 0;
@@ -208,8 +243,90 @@ static bool walk(void)
 	return ok && !partition_broken && !copy_broken;
 }
 
+#define SESSION 1001
+#define TXN	2001
+
+/* The engines the edit can change, whatever it finds in the candidate. */
+static unsigned int reach(const struct mgmt_edit_way_ask *a)
+{
+	if (has_data(a) && !(a->kind == MGMT_EDIT_REPLACE && a->root))
+		return a->data_engines;
+	if (deletes_node(a) && !found_elsewhere(a))
+		return BIT(a->xpath_engine);
+	return MGMT_OWNER_ENGINES_ALL;
+}
+
+/*
+ * One native edit with its commit that succeeds and changes the engines
+ * really, with pending changes of others in the candidate: false when the
+ * commit takes other engines than it may.
+ */
+static bool commit_takes(const struct mgmt_edit_way_ask *a, struct mgmt_edit_way_answer got,
+			 unsigned int really, unsigned int *took)
+{
+	struct mgmt_owner_event ev = { .type = MGMT_OWNER_EDIT,
+				       .session = SESSION,
+				       .origin = MGMT_OWNER_NATIVE_EDIT_COMMIT,
+				       .engines = a->admitted };
+	struct mgmt_owner_event done = {
+		.type = MGMT_OWNER_EDIT_DONE, .session = SESSION, .txn = TXN, .ok = true
+	};
+	struct mgmt_owner_effects fx;
+	struct mgmt_owner_answer ans;
+	struct mgmt_owner owner;
+
+	mgmt_owner_init(&owner);
+	mgmt_owner_step(&owner, &ev, &ans, &fx);
+	if (ans.verdict != MGMT_OWNER_ADMIT)
+		return false;
+	/* what mgmtd tells the owner: the difference it found, or the engines known */
+	done.changed = got.way == MGMT_EDIT_WAY_COMPARE ? really : got.engines;
+	mgmt_owner_step(&owner, &done, &ans, &fx);
+	*took = owner.op.txn ? owner.op.engines : 0;
+
+	/* outside its admission: no commit, the change is put back */
+	if (really & ~a->admitted)
+		return ans.verdict == MGMT_OWNER_REFUSED && !owner.op.txn &&
+		       fx.restore_backup == really;
+	/* one engine: its xpath asks for the commit of that one */
+	return ans.verdict == MGMT_OWNER_ADMIT && owner.op.txn == TXN &&
+	       *took == (a->admitted == MGMT_OWNER_ENGINES_ALL ? really : a->admitted);
+}
+
+static bool walk_commits(void)
+{
+	unsigned int runs = 0, broken = 0;
+
+	for (unsigned int n = 0; n < NINPUTS; n++) {
+		struct mgmt_edit_way_ask a = input(n);
+		struct mgmt_edit_way_answer got = mgmt_edit_way(&a);
+
+		if (!a.backup_outlives || !a.admitted || got.way == MGMT_EDIT_WAY_REFUSE)
+			continue;
+		for (unsigned int really = 0; really <= MGMT_OWNER_ENGINES_ALL; really++) {
+			unsigned int took = 0;
+
+			if (really & ~reach(&a))
+				continue;
+			runs++;
+			if (commit_takes(&a, got, really, &took) || broken++ >= 3)
+				continue;
+			printf("  the edit changes 0x%x, the commit takes 0x%x:", really, took);
+			print_ask(&a, got);
+		}
+	}
+	printf("rule, a commit admitted for several engines takes those the edit changed: %s\n",
+	       broken || !runs ? "failed" : "OK");
+	printf("commits %u, broken %u\n", runs, broken);
+	return runs && !broken;
+}
+
 int main(void)
 {
+	bool ok;
+
 	setvbuf(stdout, NULL, _IOLBF, 0);
-	return walk() ? 0 : 1;
+	ok = walk();
+	ok &= walk_commits();
+	return ok ? 0 : 1;
 }
