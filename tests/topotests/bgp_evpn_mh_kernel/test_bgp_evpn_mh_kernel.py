@@ -14,8 +14,9 @@ backup port. No daemon runs: every case is mhkx.py, or mhtc.py for the tc
 messages themselves, in a fresh network namespace, on the single VXLAN
 device in external mode and on a per-VNI device, with an IPv4 or an IPv6
 underlay. mhport.py has the port of a leaf that is closed or taken down,
-and the host behind it, mhvlan.py the port with a row per VLAN and
-mhswitch.py a switch below two leaves.
+and the host behind it, mhvlan.py the port with a row per VLAN, mhswitch.py
+a switch below two leaves and mhsignal.py a host that is to use one of
+them.
 
 - flower's enc_src_ip matches the outer source on the single VXLAN
   device. skbedit writes the field under its mask, and with control
@@ -108,6 +109,10 @@ mhswitch.py a switch below two leaves.
 - A socket on a trunk with a row per VLAN gets a tagged frame out only past
   the filters, or by a redirect from the ingress of another device, where
   the rows hold what is closed.
+- A host with LACP leaves the links whose LACP frames say "out of sync",
+  which a filter at the member's egress can write, and the links stay up.
+  With the short timeout written into the host's own frames a host at the
+  slow rate is as quick as one at the fast rate.
 
 Cases whose result is only recorded log it and assert nothing beyond what
 holds: enc_src_ip on a per-VNI device, skbedit with control "pipe", a
@@ -1071,6 +1076,33 @@ def test_frame_out_of_a_trunk_with_rows(logdir):
         "redirect 10": [10],
         "redirect 20": False,
     }
+
+
+SIGNALS = {
+    "sync-fast": {"signal": "sync", "rate": "fast"},
+    "sync-slow-short": {"signal": "sync", "rate": "slow", "short": True},
+    "down-fast": {"signal": "down", "rate": "fast"},
+    "down-backup": {"signal": "down", "host": "active-backup", "links": 1},
+}
+
+
+@pytest.mark.parametrize("signal", SIGNALS)
+def test_signal_to_the_host(logdir, signal):
+    "All flows of a host go to the leaf whose links do not carry the signal."
+    kind = SIGNALS[signal]
+    res = run(logdir, "signal-%s" % signal, "change", script="mhsignal.py", **kind)
+    assert res["start"]["host_ms"] is not None
+    for name in ("planned", "failure"):
+        (st,) = res[name]
+        logger.info("signal %s, %s: %s", signal, name, st)
+        # the slow rate alone takes much longer
+        for way in ("host_ms", "leaf_ms"):
+            assert st[way] is not None and st[way] < 10000, (name, way)
+    up = [1, 1] if kind["signal"] == "sync" else [0, 1]
+    assert res["planned"][0]["leaves_up"] == up
+    # a leaf that comes back with the signal gets nothing
+    for st in res["back"]:
+        assert st["nowhere_ms"] == 0 and st["leaves_up"] == [1, 1]
 
 
 if __name__ == "__main__":
