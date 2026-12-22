@@ -14,20 +14,24 @@
  *   label, one with another second label (a downstream VNI), one whose
  *   Router's MAC a case makes a local MAC, one with one label;
  * - IP prefix routes of both families.
- * All carry the route targets of bd100 and of RED's IP-VRF.
+ * All carry the route targets of bd100 and of RED's IP-VRF and one site of
+ * origin.
  *
  * The promise, checked in full after every event: a tenant that strips
  * holds no copy of a MAC/IP route and every copy of an IP prefix route
  * that its other rules let in; one that accepts holds the copy of every
  * route they let in; the bridge domain holds its copy of every MAC/IP
- * route under both values; and no event but a new UPDATE changes the
+ * route under both values. Where the site of origin of the MAC-VRFs is the
+ * routes', neither holds a copy of a MAC/IP route, and the IP prefix routes
+ * are as without it. No event but a new UPDATE changes the
  * attributes or the labels of a received path.
  *
  * Under both values as the start, every event and then every event: the
  * routes new or updated, withdrawn, their next hop unreachable and
  * reachable, the L3VNI deleted and added, the value set and unset, the
  * import route targets changed and back, the Router's MAC of a route local
- * and not. The values and the route targets also in every pair inside one
+ * and not, the site of origin of the MAC-VRFs the routes', another one and
+ * none. The values and the route targets also in every pair inside one
  * hold of a commit. The value set and set back before the removed copies are
  * reaped. Then routes whose copy is not what an import would make now: an IP
  * prefix route that goes to the VPN table and has no copy in the tenant, and
@@ -83,6 +87,8 @@ static struct {
 	bool l3vni;
 	bool strip;
 	bool own_rt;
+	/* the site of origin of the MAC-VRFs is the routes' */
+	bool own_site;
 } now;
 
 /* a second UPDATE of a route differs in its MED */
@@ -301,6 +307,15 @@ static void put_rt(struct stream *s, uint32_t number)
 	stream_putl(s, number);
 }
 
+/* The site of origin of every route. */
+static void put_site(struct stream *s)
+{
+	stream_putc(s, ECOMMUNITY_ENCODE_AS);
+	stream_putc(s, ECOMMUNITY_SITE_ORIGIN);
+	stream_putw(s, 65001);
+	stream_putl(s, 77);
+}
+
 /* The path attributes of an UPDATE that advertises r. */
 static void put_attributes(struct stream *s, const struct route *r)
 {
@@ -334,6 +349,7 @@ static void put_attributes(struct stream *s, const struct route *r)
 	if (!r->prefix_route)
 		put_rt(s, L2VNI);
 	put_rt(s, L3VNI);
+	put_site(s);
 	if (!r->vpn) {
 		/* the encapsulation VXLAN */
 		stream_putc(s, ECOMMUNITY_ENCODE_OPAQUE);
@@ -469,7 +485,7 @@ static bool bd_copies(const struct route *r, unsigned int due)
 static bool let_in(const struct route *r)
 {
 	return now.held && reachable && now.l3vni && now.own_rt &&
-	       !(mac_is_local && r->rmac == &moving_rmac);
+	       !(mac_is_local && r->rmac == &moving_rmac) && (r->prefix_route || !now.own_site);
 }
 
 /* The promise for every route after what: false and a line where it is broken. */
@@ -493,7 +509,8 @@ static bool promise(const char *what, bool update)
 		r->labels = pi && pi->extra ? pi->extra->labels : NULL;
 		if (!broken && !vrf_copies(r, let_in(r) && (r->prefix_route || !now.strip)))
 			broken = "the copies in the tenant";
-		if (!broken && !r->prefix_route && !bd_copies(r, now.held && reachable))
+		if (!broken && !r->prefix_route &&
+		    !bd_copies(r, now.held && reachable && !now.own_site))
 			broken = "the copies in the bridge domain";
 		if (!broken)
 			continue;
@@ -620,6 +637,34 @@ static void mac_not_local(void)
 	bgp_evpn_self_mac_changed(&moving_rmac);
 }
 
+/* The site of origin of the MAC-VRFs: the routes', another one, none. */
+static void site_set(const char *site)
+{
+	bgp_evpn_handle_global_macvrf_soo_change(base,
+						 site ? ecommunity_str2com(site,
+									   ECOMMUNITY_SITE_ORIGIN,
+									   0)
+						      : NULL);
+}
+
+static void site_own(void)
+{
+	site_set("65001:77");
+	now.own_site = true;
+}
+
+static void site_other(void)
+{
+	site_set("65001:78");
+	now.own_site = false;
+}
+
+static void site_none(void)
+{
+	site_set(NULL);
+	now.own_site = false;
+}
+
 struct happening {
 	const char *name;
 	void (*act)(void);
@@ -640,6 +685,9 @@ static const struct happening events[] = {
 	{ "the import route target back", rt_own },
 	{ "a Router's MAC local", mac_local },
 	{ "the Router's MAC not local", mac_not_local },
+	{ "the routes' site of origin", site_own },
+	{ "another site of origin", site_other },
+	{ "no site of origin", site_none },
 };
 
 /* One event and the promise after it, before and after the best paths ran. */
@@ -659,6 +707,7 @@ static void restart(bool stripping)
 {
 	nexthop_up();
 	mac_not_local();
+	site_none();
 	rt_own();
 	if (!now.l3vni)
 		l3vni_add();

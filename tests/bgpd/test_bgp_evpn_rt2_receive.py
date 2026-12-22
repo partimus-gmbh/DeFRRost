@@ -23,6 +23,9 @@ EVENTS = [
     "the import route target back",
     "a Router's MAC local",
     "the Router's MAC not local",
+    "the routes' site of origin",
+    "another site of origin",
+    "no site of origin",
 ]
 POLICY = [
     "strip-symmetric",
