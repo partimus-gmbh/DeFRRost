@@ -619,14 +619,15 @@ What an operator sees:
   its routes and goes on sending traffic here. ospfd and ospf6d with
   graceful restart configured treat their next start as an unplanned graceful
   restart.
-- A log that takes no line, such as a pipe that nobody reads, does not keep the
-  daemon: it ends after one second without the line, and the exit status alone
-  tells why. Only a write that the kernel does not let go, to a disk that hangs for
-  example, can hold it longer.
+- A log target that takes no line, such as a pipe that nobody reads, does not
+  keep the daemon: it ends after one second. The line has then reached some of the
+  log targets, all of them or none, so look at each. The exit status alone does not
+  tell why: bgpd ends with status 75 also when it lost its connection to mgmtd.
+  Only a write that the kernel does not let go, to a disk that hangs for example,
+  can hold the daemon longer.
 - The line can come at a moment when nobody changed anything. *Zebra* tells the
-  daemons nothing of a VRF device that is renamed while *Zebra* runs, nor of the
-  end of a VRF it holds down because its table is another VRF's. The next VRF of
-  the old name or number shows it, and each daemon ends once, then.
+  daemons nothing of a VRF device that is renamed while *Zebra* runs. The next VRF
+  of the old name or number shows it, and each daemon ends once, then.
 
 Without graceful restart the routes of the daemon are gone when it ends. With
 graceful restart in bgpd, ospfd or ospf6d *Zebra* keeps them, as after any crash,
