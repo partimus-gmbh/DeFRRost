@@ -2230,7 +2230,8 @@ module frr-bgp {
         type inet:ip-address-no-zone;
         description
           "Next hop of exported routes. Unset: this router's address
-           toward the VPN peers.";
+           toward the VPN peers. A route whose own next hop is of the
+           other address family is not exported: its copy is not valid.";
       }
       leaf export-label {
         type union {

@@ -12,13 +12,22 @@ class TestBgpZebraAssoc(frrtest.TestMultiOut):
 # the cases of test_bgp_zebra_assoc.c, in the order it runs them
 CASES = [
     "three OPENs give ids 1, 2, 3, the index holds the living ones",
-    "each SEND row's message carries the record, the living id and the flags",
+    "each SEND row's message carries the record, the living id and the question",
+    "a request per question, with its holders, across the end of the association",
     "every state by every event, context and result",
     "every sequence of two inputs from every state",
-    "every cancellation history ends once after its sends",
+    "each wrong transition breaks a row",
+    "the question of an entry, every combination of its facts",
+    "a question's prefix is masked",
+    "the entries an answer reaches, every kind and color",
+    "what an entry does when it asks, every row",
+    "the mark after every result of every row",
+    "every cancellation ends once after its sends",
     "an answer is discarded exactly when its id is nonzero and not living",
-    "a register or an unregister without a prefix is an error in every state",
-    "the commit of a register or an unregister without a prefix is refused",
+    "an event about one request without its question is an error in every state",
+    "the commit of an event about one request without its question is refused",
+    "a register nobody holds is refused in every state",
+    "a hold past the counter's end and a release without a holder are refused",
 ]
 
 for case in CASES:

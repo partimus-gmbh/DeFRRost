@@ -80,21 +80,9 @@ struct bgp_nexthop_cache *bnc_new(struct bgp_nexthop_cache_head *tree, struct pr
 	return bnc;
 }
 
-bool bnc_existing_for_prefix(struct bgp_nexthop_cache *bnc)
-{
-	struct bgp_nexthop_cache *bnc_tmp;
-
-	frr_each (bgp_nexthop_cache, bnc->tree, bnc_tmp) {
-		if (bnc_tmp == bnc)
-			continue;
-		if (prefix_cmp(&bnc->prefix, &bnc_tmp->prefix) == 0)
-			return true;
-	}
-	return false;
-}
-
 void bnc_free(struct bgp_nexthop_cache *bnc)
 {
+	bgp_nht_entry_release(bnc);
 	bnc_nexthop_free(bnc);
 	bgp_nexthop_cache_del(bnc->tree, bnc);
 	XFREE(MTYPE_BGP_NEXTHOP_CACHE, bnc);

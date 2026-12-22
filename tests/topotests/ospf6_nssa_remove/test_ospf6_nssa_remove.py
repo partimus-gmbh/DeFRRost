@@ -216,3 +216,37 @@ def test_nssa_remove_capabilities_and_asbr():
         restored()
         areas = tgen.gears["r2"].vtysh_cmd("show ipv6 ospf6 json", isjson=True)["areas"]
         assert "0.0.0.3" not in areas
+
+
+def test_nssa_default_route_registration():
+    """ospf6d has one registration of the default route in zebra while an NSSA
+    originates a default, and none after it, whether the default is taken back
+    or the area's type."""
+    tgen = get_topogen()
+    assert not tgen.routers_have_failure(), tgen.errors
+    r2 = tgen.gears["r2"]
+
+    def registered(wanted):
+        nht = json.loads(r2.vtysh_cmd("show ipv6 nht json"))
+        entry = nht.get("default", {}).get("ipv6", {}).get("::", {})
+        found = [
+            (client["nhtConnected"], client["nhtResolveViaDefault"])
+            for resolution in entry.get("resolutions", [])
+            for client in resolution["clientList"]
+            if client["protocol"] == "ospf6"
+        ]
+        return None if found == wanted else found
+
+    for command, wanted in (
+        ("area 0.0.0.3 nssa default-information-originate", [(False, True)]),
+        ("area 0.0.0.3 nssa", []),
+        ("area 0.0.0.3 nssa default-information-originate", [(False, True)]),
+        ("no area 0.0.0.3 nssa", []),
+    ):
+        configure("r2", command)
+        _, result = topotest.run_and_expect(
+            lambda: registered(wanted), None, count=20, wait=1
+        )
+        assert result is None, "after '{}': ospf6d registered {}".format(
+            command, result
+        )

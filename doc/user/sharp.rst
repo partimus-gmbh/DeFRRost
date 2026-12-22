@@ -81,7 +81,8 @@ keyword. At present, no sharp commands will be preserved in the config.
    zebra to watch for us.  This choice affects zebra's decision on what
    matches.  Connected tells zebra whether or not that we want the route
    matched against to be a static or connected route for the nexthop keyword,
-   for the import keyword connected means exact match.  The no form of
+   for the import keyword connected means exact match.  A watch replaces
+   an earlier one of the same prefix that differs in connected.  The no form of
    the command obviously turns this watching off.
 
 .. clicmd:: sharp data nexthop

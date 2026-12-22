@@ -81,6 +81,8 @@ frr_northbound*
 /bgpd/test_bgp_revalidate
 /bgpd/test_bgp_rib_iter
 /bgpd/test_bgp_process_queue
+/bgpd/test_bgp_nht_paths
+/bgpd/test_bgp_nht_question
 /isisd/test_fuzz_isis_tlv
 /isisd/test_fuzz_isis_tlv_tests.h
 /isisd/test_isis_crypto_auth
@@ -199,3 +201,5 @@ frr_northbound*
 /zebra/test_zebra_vrf_inventory
 /zebra/test_zebra_errors
 /zebra/test_zebra_nht_no_vrf
+/zebra/test_zebra_rnh_ask
+/zebra/test_zebra_rnh_key

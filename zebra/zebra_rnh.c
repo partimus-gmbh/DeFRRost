@@ -64,35 +64,58 @@ static bool compare_state(struct route_entry *r1, struct route_entry *r2);
 static void print_rnh(struct route_node *rn, struct vty *vty,
 		      json_object *json);
 static int zebra_client_cleanup_rnh(struct zserv *client);
+static void zebra_rnh_notify_protocol_clients(struct zebra_vrf *zvrf, afi_t afi,
+					      struct route_node *nrn, struct rnh *rnh,
+					      const struct prefix *resolving,
+					      struct route_entry *re);
 
 /* Sentinel client value for pseudowire RNHs (which don't have a real client) */
 static struct zserv pseudowire_client_sentinel;
 #define PSEUDOWIRE_CLIENT (&pseudowire_client_sentinel)
 
-/* Hash comparison function for rnh */
+/* The question a registration asks, one bit of ZEBRA_RNH_QUESTIONS */
+static uint8_t rnh_question(const struct rnh *rnh)
+{
+	return zebra_rnh_question(CHECK_FLAG(rnh->flags, ZEBRA_NHT_CONNECTED),
+				  CHECK_FLAG(rnh->flags, ZEBRA_NHT_RESOLVE_VIA_DEFAULT));
+}
+
+/*
+ * The order of a prefix's registrations, for the walks and the show: by what
+ * the registration recorded when it was made, never by what the session says
+ * now, as a HELLO can change that. The session and the question are the
+ * identity, rnh_find() looks for these alone.
+ */
 static int rnh_rbtree_cmp(const struct rnh *rnh1, const struct rnh *rnh2)
 {
-	uint8_t proto1, proto2;
+	int cmp;
 
-	/* Handle pseudowire sentinel */
-	if (rnh1->client == PSEUDOWIRE_CLIENT)
-		proto1 = UINT8_MAX;
-	else
-		proto1 = rnh1->client->proto;
-
-	if (rnh2->client == PSEUDOWIRE_CLIENT)
-		proto2 = UINT8_MAX;
-	else
-		proto2 = rnh2->client->proto;
-
-	if (proto1 != proto2)
-		return (proto1 < proto2) ? -1 : 1;
-
-	return rnh1->client->instance - rnh2->client->instance;
+	cmp = numcmp(rnh1->client_proto, rnh2->client_proto);
+	if (cmp)
+		return cmp;
+	cmp = numcmp(rnh1->client_instance, rnh2->client_instance);
+	if (cmp)
+		return cmp;
+	cmp = numcmp((uintptr_t)rnh1->client, (uintptr_t)rnh2->client);
+	if (cmp)
+		return cmp;
+	return numcmp(rnh_question(rnh1), rnh_question(rnh2));
 }
 
 /* Declare the hash implementation - this stays private to zebra_rnh.c */
 DECLARE_RBTREE_UNIQ(rnh_rbtree, struct rnh, rnh_rbtree_item, rnh_rbtree_cmp);
+
+/* A session's registration of a question, by a walk over the prefix's few */
+static struct rnh *rnh_find(struct rnh_container *rnhc, const struct zserv *client,
+			    uint8_t question)
+{
+	struct rnh *rnh;
+
+	frr_each (rnh_rbtree, &rnhc->rnh_rbtree, rnh)
+		if (rnh->client == client && rnh_question(rnh) == question)
+			return rnh;
+	return NULL;
+}
 
 FRR_PROFILE_KEY(resolve_via_default_ipv4, FRR_PROFILE_BOOL,
 		"/frr-vrf:vrf/frr-router:router/next-hop-tracking/ipv4-resolve-via-default");
@@ -219,14 +242,35 @@ static void zebra_rnh_store_in_routing_table(struct rnh *rnh)
 	route_unlock_node(rn);
 }
 
+struct zebra_rnh_ask_step zebra_rnh_ask_step(struct zebra_rnh_asked asked,
+					     enum zebra_rnh_ask_event ev, uint8_t question)
+{
+	struct zebra_rnh_ask_step step = { .next = asked, .answer = ZEBRA_RNH_ANSWER_NONE };
+
+	switch (ev) {
+	case ZEBRA_RNH_ASK_REGISTER:
+		step.answer = asked.last == question ? ZEBRA_RNH_ANSWER_DIRECT
+						     : ZEBRA_RNH_ANSWER_WHOLE;
+		step.next.registered |= question;
+		step.next.last = question;
+		break;
+	case ZEBRA_RNH_ASK_UNREGISTER:
+		step.next.registered &= ~question;
+		step.next.last = 0;
+		break;
+	case ZEBRA_RNH_ASK_EVENT_MAX:
+		assert(!"not an event");
+	}
+	return step;
+}
+
 struct rnh *zebra_add_rnh(struct prefix *p, vrf_id_t vrfid, safi_t safi, struct zserv *client,
-			  bool *exists)
+			  bool connected, bool resolve_via_default)
 {
 	struct route_table *table;
 	struct route_node *rn;
 	struct rnh *rnh = NULL;
 	struct rnh_container *rnhc = NULL;
-	struct rnh lookup;
 	afi_t afi = family2afi(p->family);
 
 	if (IS_ZEBRA_DEBUG_NHT) {
@@ -243,10 +287,8 @@ struct rnh *zebra_add_rnh(struct prefix *p, vrf_id_t vrfid, safi_t safi, struct 
 	if (!table) {
 		struct vrf *vrf = vrf_lookup_by_id(vrfid);
 
-		flog_warn(EC_ZEBRA_RNH_NO_TABLE,
-			  "%s(%u): Add RNH %pFX - table not found",
+		flog_warn(EC_ZEBRA_RNH_NO_TABLE, "%s(%u): Add RNH %pFX - table not found",
 			  VRF_LOGNAME(vrf), vrfid, p);
-		*exists = false;
 		return NULL;
 	}
 
@@ -269,14 +311,11 @@ struct rnh *zebra_add_rnh(struct prefix *p, vrf_id_t vrfid, safi_t safi, struct 
 	/* Use sentinel client for pseudowires (NULL client pointer) */
 	struct zserv *lookup_client = client ? client : PSEUDOWIRE_CLIENT;
 
-	/* Now look for an existing rnh for this client */
-	lookup.client = lookup_client;
-	rnh = rnh_rbtree_find(&rnhc->rnh_rbtree, &lookup);
+	/* Now look for this client's rnh of the question */
+	rnh = rnh_find(rnhc, lookup_client, zebra_rnh_question(connected, resolve_via_default));
 
-	if (rnh) {
-		*exists = true;
-	} else {
-		/* Create new rnh for this client */
+	if (!rnh) {
+		/* Create new rnh, its place in the order complete before the insert */
 		rnh = XCALLOC(MTYPE_RNH, sizeof(struct rnh));
 
 		/*
@@ -287,6 +326,13 @@ struct rnh *zebra_add_rnh(struct prefix *p, vrf_id_t vrfid, safi_t safi, struct 
 		 */
 		rnh->resolved_route.family = p->family;
 		rnh->client = lookup_client;
+		/* the pseudowires' registration is the last one of its prefix */
+		rnh->client_proto = client ? client->proto : UINT8_MAX;
+		rnh->client_instance = client ? client->instance : 0;
+		if (connected)
+			SET_FLAG(rnh->flags, ZEBRA_NHT_CONNECTED);
+		if (resolve_via_default)
+			SET_FLAG(rnh->flags, ZEBRA_NHT_RESOLVE_VIA_DEFAULT);
 		rnh->vrf_id = vrfid;
 		rnh->seqno = 0;
 		rnh->afi = afi;
@@ -294,7 +340,6 @@ struct rnh *zebra_add_rnh(struct prefix *p, vrf_id_t vrfid, safi_t safi, struct 
 		rnh->zebra_pseudowire_list = list_new();
 		rnh->node = rn;
 		rnh->filtered = false;
-		*exists = false;
 
 		/* Add to hash */
 		rnh_rbtree_add(&rnhc->rnh_rbtree, rnh);
@@ -306,12 +351,11 @@ struct rnh *zebra_add_rnh(struct prefix *p, vrf_id_t vrfid, safi_t safi, struct 
 	return rnh;
 }
 
-struct rnh *zebra_lookup_rnh(struct prefix *p, vrf_id_t vrfid, safi_t safi, struct zserv *client)
+/* The registrations of a prefix, NULL without one. The mask of p is applied. */
+static struct rnh_container *rnh_container_lookup(struct prefix *p, vrf_id_t vrfid, safi_t safi)
 {
 	struct route_table *table;
 	struct route_node *rn;
-	struct rnh_container *rnhc;
-	struct rnh lookup;
 
 	table = get_rnh_table(vrfid, family2afi(PREFIX_FAMILY(p)), safi);
 	if (!table)
@@ -326,17 +370,47 @@ struct rnh *zebra_lookup_rnh(struct prefix *p, vrf_id_t vrfid, safi_t safi, stru
 		return NULL;
 
 	route_unlock_node(rn);
+	return rn->info;
+}
 
-	rnhc = rn->info;
+struct rnh *zebra_lookup_rnh(struct prefix *p, vrf_id_t vrfid, safi_t safi, struct zserv *client,
+			     bool connected, bool resolve_via_default)
+{
+	struct rnh_container *rnhc = rnh_container_lookup(p, vrfid, safi);
+
 	if (!rnhc)
 		return NULL;
 
 	/* Use sentinel client for pseudowires (NULL client pointer) */
-	struct zserv *lookup_client = client ? client : PSEUDOWIRE_CLIENT;
+	return rnh_find(rnhc, client ? client : PSEUDOWIRE_CLIENT,
+			zebra_rnh_question(connected, resolve_via_default));
+}
 
-	/* Find the rnh for this specific client */
-	lookup.client = lookup_client;
-	return rnh_rbtree_find(&rnhc->rnh_rbtree, &lookup);
+enum zebra_rnh_ask_answer zebra_rnh_ask(struct prefix *p, vrf_id_t vrfid, safi_t safi,
+					const struct zserv *client, enum zebra_rnh_ask_event ev,
+					bool connected, bool resolve_via_default)
+{
+	struct rnh_container *rnhc = rnh_container_lookup(p, vrfid, safi);
+	struct zebra_rnh_asked asked = {};
+	struct zebra_rnh_ask_step step;
+	struct rnh *rnh;
+
+	if (rnhc)
+		frr_each (rnh_rbtree, &rnhc->rnh_rbtree, rnh) {
+			if (rnh->client != client)
+				continue;
+			asked.registered |= rnh_question(rnh);
+			if (rnh->asked_last)
+				asked.last = rnh_question(rnh);
+		}
+
+	step = zebra_rnh_ask_step(asked, ev, zebra_rnh_question(connected, resolve_via_default));
+
+	if (rnhc)
+		frr_each (rnh_rbtree, &rnhc->rnh_rbtree, rnh)
+			if (rnh->client == client)
+				rnh->asked_last = rnh_question(rnh) == step.next.last;
+	return step.answer;
 }
 
 /*
@@ -421,48 +495,25 @@ static void zebra_delete_rnh(struct rnh *rnh)
 }
 
 /*
- * A register's flags and lifetime id, stored in the registration whether
- * it is new or not. Returns whether the flags changed; the id is not part
- * of the comparison.
+ * A register's lifetime id, stored in the registration whether it is new or
+ * not. The flags are the registration's question and never change.
  */
-bool zebra_rnh_register_set(struct rnh *rnh, bool connected, bool resolve_via_default, uint64_t id)
+void zebra_rnh_register_set(struct rnh *rnh, uint64_t id)
 {
-	uint8_t orig_flags = rnh->flags;
-
-	if (connected)
-		SET_FLAG(rnh->flags, ZEBRA_NHT_CONNECTED);
-	else
-		UNSET_FLAG(rnh->flags, ZEBRA_NHT_CONNECTED);
-
-	if (resolve_via_default)
-		SET_FLAG(rnh->flags, ZEBRA_NHT_RESOLVE_VIA_DEFAULT);
-	else
-		UNSET_FLAG(rnh->flags, ZEBRA_NHT_RESOLVE_VIA_DEFAULT);
-
 	rnh->id = id;
-
-	return orig_flags != rnh->flags;
 }
 
 /*
- * This code will send to the registering client
- * the looked up rnh.
- * For a rnh that was created, there is no data
- * so it will send an empty nexthop group
- * If rnh exists then we know it has been evaluated
- * and as such it will have a resolved rnh.
+ * Answer the registering client from the stored state of its registration:
+ * the answer an evaluation gave or would give, through the client's
+ * route-map as there. Without a state it is an empty nexthop group.
  */
-void zebra_add_rnh_client(struct rnh *rnh, struct zserv *client,
-			  vrf_id_t vrf_id)
+void zebra_add_rnh_client(struct rnh *rnh, struct zserv *client, struct zebra_vrf *zvrf)
 {
-	if (IS_ZEBRA_DEBUG_NHT) {
-		struct vrf *vrf = vrf_lookup_by_id(vrf_id);
-		struct zebra_vrf *zvrf = vrf ? vrf->info : NULL;
-
-		zlog_debug("(%s:%u:%u)%pRN: Client %s registers for RNH",
-			   VRF_LOGNAME(vrf), vrf_id, zvrf ? zvrf->table_id : 0,
-			   rnh->node, zebra_route_string(client->proto));
-	}
+	if (IS_ZEBRA_DEBUG_NHT)
+		zlog_debug("(%s:%u:%u)%pRN: Client %s registers for RNH", VRF_LOGNAME(zvrf->vrf),
+			   zvrf_id(zvrf), zvrf->table_id, rnh->node,
+			   zebra_route_string(client->proto));
 
 	/* Each rnh now has a single client, so just verify it matches */
 	assert(rnh->client == client);
@@ -471,7 +522,8 @@ void zebra_add_rnh_client(struct rnh *rnh, struct zserv *client,
 	 * We always need to respond with known information,
 	 * currently multiple daemons expect this behavior
 	 */
-	zebra_send_rnh_update(rnh, client, vrf_id, 0, ZAPI_NHT_PRODUCER_RIB);
+	zebra_rnh_notify_protocol_clients(zvrf, rnh->afi, rnh->node, rnh,
+					  rnh->state ? &rnh->resolved_route : NULL, rnh->state);
 }
 
 void zebra_remove_rnh_client(struct rnh *rnh, struct zserv *client)
@@ -522,7 +574,6 @@ void zebra_register_rnh_pseudowire(vrf_id_t vrf_id, struct zebra_pw *pw,
 {
 	struct prefix nh;
 	struct rnh *rnh;
-	bool exists;
 	struct zebra_vrf *zvrf;
 
 	*nht_exists = false;
@@ -533,7 +584,7 @@ void zebra_register_rnh_pseudowire(vrf_id_t vrf_id, struct zebra_pw *pw,
 
 	addr2hostprefix(pw->af, &pw->nexthop, &nh);
 	/* Pseudowires use NULL client */
-	rnh = zebra_add_rnh(&nh, vrf_id, SAFI_UNICAST, NULL, &exists);
+	rnh = zebra_add_rnh(&nh, vrf_id, SAFI_UNICAST, NULL, false, false);
 	if (!rnh)
 		return;
 
@@ -567,24 +618,9 @@ void zebra_deregister_rnh_pseudowire(vrf_id_t vrf_id, struct zebra_pw *pw)
 int zebra_rnh_iterate_prefix(struct prefix *p, vrf_id_t vrfid, safi_t safi, rnh_iter_cb cb,
 			     void *ctx)
 {
-	struct route_table *table;
-	struct route_node *rn;
-	struct rnh_container *rnhc;
+	struct rnh_container *rnhc = rnh_container_lookup(p, vrfid, safi);
 	struct rnh *rnh;
 	int count = 0;
-	afi_t afi = family2afi(PREFIX_FAMILY(p));
-
-	table = get_rnh_table(vrfid, afi, safi);
-	if (!table)
-		return 0;
-
-	apply_mask(p);
-	rn = route_node_lookup(table, p);
-	if (!rn)
-		return 0;
-
-	rnhc = rn->info;
-	route_unlock_node(rn);
 
 	if (!rnhc)
 		return 0;
@@ -617,18 +653,17 @@ static void zebra_rnh_clear_nexthop_rnh_filters(struct route_entry *re)
  * resolving a NH.
  */
 static int zebra_rnh_apply_nht_rmap(afi_t afi, struct zebra_vrf *zvrf,
-				    struct route_node *prn,
-				    struct route_entry *re, int proto)
+				    const struct prefix *resolving, struct route_entry *re,
+				    int proto)
 {
 	int at_least_one = 0;
 	struct nexthop *nexthop;
 	route_map_result_t ret;
 
-	if (prn && re) {
+	if (resolving && re) {
 		for (nexthop = re->nhe->nhg.nexthop; nexthop;
 		     nexthop = nexthop->next) {
-			ret = zebra_nht_route_map_check(
-				afi, proto, &prn->p, zvrf, re, nexthop);
+			ret = zebra_nht_route_map_check(afi, proto, resolving, zvrf, re, nexthop);
 			if (ret != RMAP_DENYMATCH)
 				at_least_one++; /* at least one valid NH */
 			else {
@@ -641,12 +676,12 @@ static int zebra_rnh_apply_nht_rmap(afi_t afi, struct zebra_vrf *zvrf,
 }
 
 /*
- * Notify the client for this RNH about a change.
+ * Notify the client for this RNH: about a change, or at its register.
+ * resolving is the prefix of the resolving route, NULL without one.
  */
 static void zebra_rnh_notify_protocol_clients(struct zebra_vrf *zvrf, afi_t afi,
-					      struct route_node *nrn,
-					      struct rnh *rnh,
-					      struct route_node *prn,
+					      struct route_node *nrn, struct rnh *rnh,
+					      const struct prefix *resolving,
 					      struct route_entry *re)
 {
 	struct zserv *client;
@@ -657,12 +692,11 @@ static void zebra_rnh_notify_protocol_clients(struct zebra_vrf *zvrf, afi_t afi,
 		return;
 
 	if (IS_ZEBRA_DEBUG_NHT) {
-		if (prn && re) {
-			zlog_debug("(%s:%u:%u)%pRN: NH resolved over route (%s:%u:%u)%pRN for client %s",
-				   VRF_LOGNAME(zvrf->vrf), zvrf->vrf->vrf_id,
-				   zvrf->table_id, nrn, VRF_LOGNAME(zvrf->vrf),
-				   zvrf->vrf->vrf_id, zvrf->table_id, prn,
-				   zebra_route_string(client->proto));
+		if (resolving && re) {
+			zlog_debug("(%s:%u:%u)%pRN: NH resolved over route (%s:%u:%u)%pFX for client %s",
+				   VRF_LOGNAME(zvrf->vrf), zvrf->vrf->vrf_id, zvrf->table_id, nrn,
+				   VRF_LOGNAME(zvrf->vrf), zvrf->vrf->vrf_id, zvrf->table_id,
+				   resolving, zebra_route_string(client->proto));
 		} else
 			zlog_debug("(%s:%u:%u)%pRN: NH has become unresolved for client %s",
 				   VRF_LOGNAME(zvrf->vrf), zvrf->vrf->vrf_id,
@@ -670,12 +704,13 @@ static void zebra_rnh_notify_protocol_clients(struct zebra_vrf *zvrf, afi_t afi,
 				   zebra_route_string(client->proto));
 	}
 
-	if (prn && re) {
+	if (resolving && re) {
 		/* Apply route-map for this client to route resolving
 		 * this nexthop to see if it is filtered or not.
 		 */
 		zebra_rnh_clear_nexthop_rnh_filters(re);
-		num_resolving_nh = zebra_rnh_apply_nht_rmap(afi, zvrf, prn, re, client->proto);
+		num_resolving_nh = zebra_rnh_apply_nht_rmap(afi, zvrf, resolving, re,
+							    client->proto);
 		if (num_resolving_nh)
 			rnh->filtered = false;
 		else
@@ -965,6 +1000,7 @@ static void zebra_rnh_eval_nexthop_entry(struct zebra_vrf *zvrf, afi_t afi,
 					 struct route_node *prn,
 					 struct route_entry *re)
 {
+	const struct prefix *resolving = prn ? &prn->p : NULL;
 	int state_changed = 0;
 
 	/* If we're resolving over a different route, resolution has changed or
@@ -972,9 +1008,9 @@ static void zebra_rnh_eval_nexthop_entry(struct zebra_vrf *zvrf, afi_t afi,
 	 * change.
 	 */
 	zebra_rnh_remove_from_routing_table(rnh);
-	if (!prefix_same(&rnh->resolved_route, prn ? &prn->p : NULL)) {
-		if (prn)
-			prefix_copy(&rnh->resolved_route, &prn->p);
+	if (!prefix_same(&rnh->resolved_route, resolving)) {
+		if (resolving)
+			prefix_copy(&rnh->resolved_route, resolving);
 		else {
 			/*
 			 * Just quickly store the family of the resolved
@@ -1000,14 +1036,14 @@ static void zebra_rnh_eval_nexthop_entry(struct zebra_vrf *zvrf, afi_t afi,
 			struct rnh rnh_empty = *rnh;
 
 			rnh_empty.state = NULL;
-			zebra_rnh_notify_protocol_clients(zvrf, afi, nrn, &rnh_empty, prn, NULL);
+			zebra_rnh_notify_protocol_clients(zvrf, afi, nrn, &rnh_empty, resolving,
+							  NULL);
 		}
 		/* NOTE: Use the "copy" of resolving route stored in 'rnh' i.e.,
 		 * rnh->state.
 		 */
 		/* Notify registered protocol clients. */
-		zebra_rnh_notify_protocol_clients(zvrf, afi, nrn, rnh, prn,
-						  rnh->state);
+		zebra_rnh_notify_protocol_clients(zvrf, afi, nrn, rnh, resolving, rnh->state);
 
 		/* Process pseudowires attached to this nexthop */
 		zebra_rnh_process_pseudowires(zvrf->vrf->vrf_id, rnh);
@@ -1070,16 +1106,14 @@ static void zebra_rnh_clear_nhc_flag(struct zebra_vrf *zvrf, afi_t afi,
 	if (!rnhc)
 		return;
 
-	/* Just need to check one rnh since they all resolve to the same route */
-	rnh = rnh_rbtree_first(&rnhc->rnh_rbtree);
-	if (!rnh)
-		return;
+	/* Two registrations of a prefix can resolve over two routes */
+	frr_each (rnh_rbtree, &rnhc->rnh_rbtree, rnh) {
+		/* Identify route entry (RIB) resolving this tracked entry. */
+		re = zebra_rnh_resolve_nexthop_entry(zvrf, afi, nrn, rnh, &prn);
 
-	/* Identify route entry (RIB) resolving this tracked entry. */
-	re = zebra_rnh_resolve_nexthop_entry(zvrf, afi, nrn, rnh, &prn);
-
-	if (re)
-		UNSET_FLAG(re->status, ROUTE_ENTRY_LABELS_CHANGED);
+		if (re)
+			UNSET_FLAG(re->status, ROUTE_ENTRY_LABELS_CHANGED);
+	}
 }
 
 /* Evaluate all tracked entries (nexthops or routes for import into BGP)

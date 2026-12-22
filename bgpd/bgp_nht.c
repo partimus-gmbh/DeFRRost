@@ -37,8 +37,7 @@
 
 extern struct zclient *bgp_zclient;
 
-static void register_zebra_rnh(struct bgp_nexthop_cache *bnc);
-static void unregister_zebra_rnh(struct bgp_nexthop_cache *bnc);
+static void bgp_nht_entry_ask(struct bgp_nexthop_cache *bnc);
 static bool make_prefix(int afi, struct bgp_path_info *pi, struct prefix *p,
 			struct bgp *bgp_nexthop, struct bgp_path_info *pi_source);
 static void bgp_nht_ifp_initial(struct event *event);
@@ -46,8 +45,21 @@ static void bgp_nht_ifp_initial(struct event *event);
 DEFINE_HOOK(bgp_nht_path_update, (struct bgp *bgp, struct bgp_path_info *pi, bool valid),
 	    (bgp, pi, valid));
 
+/*
+ * A next hop that is the unspecified address: no route resolves it, so zebra
+ * is not asked for it and no path is valid through it. A network 0.0.0.0/32
+ * or ::/128, whose entry is in the import check table, is not one.
+ */
+static bool bnc_is_unspecified_nexthop(const struct bgp_nexthop_cache *bnc)
+{
+	return !CHECK_FLAG(bnc->flags, BGP_STATIC_ROUTE) && is_default_host_route(&bnc->prefix);
+}
+
 static int bgp_isvalid_nexthop(struct bgp_nexthop_cache *bnc)
 {
+	if (bnc && bnc_is_unspecified_nexthop(bnc))
+		return 0;
+
 	return (bgp_zebra_num_connects() == 0
 		|| (bnc && CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID)
 		    && bnc->nexthop_num > 0));
@@ -134,6 +146,9 @@ static bool bgp_isvalid_nexthop_for_l3vpn(struct bgp_nexthop_cache *bnc,
 	struct bgp_table *table;
 	bool nh_valid;
 
+	if (bnc && bnc_is_unspecified_nexthop(bnc))
+		return 0;
+
 	if (bgp_zebra_num_connects() == 0)
 		return 1;
 
@@ -202,12 +217,8 @@ static void bgp_unlink_nexthop_check(struct bgp_nexthop_cache *bnc)
 {
 	if (LIST_EMPTY(&(bnc->paths)) && !bnc->nht_info) {
 		if (BGP_DEBUG(nht, NHT))
-			zlog_debug("%s: freeing bnc %pFX(%d)(%u)(%s)", __func__,
-				   &bnc->prefix, bnc->ifindex_ipv6_ll,
-				   bnc->srte_color, bnc->bgp->name_pretty);
-		/* only unregister if this is the last nh for this prefix*/
-		if (!bnc_existing_for_prefix(bnc))
-			unregister_zebra_rnh(bnc);
+			zlog_debug("%s: freeing bnc %pFX(%d)(%u)(%s)", __func__, &bnc->prefix,
+				   bnc->ifindex_ipv6_ll, bnc->srte_color, bnc->bgp->name_pretty);
 		bnc_free(bnc);
 	}
 }
@@ -574,17 +585,11 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
 		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
 	}
-	if (peer && (bnc->ifindex_ipv6_ll != ifindex)) {
-		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
-		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
-		bnc->ifindex_ipv6_ll = ifindex;
-	}
 	if (bgp_route->inst_type == BGP_INSTANCE_TYPE_VIEW) {
 		SET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
 		SET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
-	} else if (!CHECK_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED)
-		   && !is_default_host_route(&bnc->prefix))
-		register_zebra_rnh(bnc);
+	} else
+		bgp_nht_entry_ask(bnc);
 
 	if (pi && pi->nexthop != bnc) {
 		/* Unlink from existing nexthop cache, if any. This will also
@@ -684,10 +689,8 @@ void bgp_delete_connected_nexthop(afi_t afi, struct peer *peer)
 
 	if (LIST_EMPTY(&(bnc->paths))) {
 		if (BGP_DEBUG(nht, NHT))
-			zlog_debug(
-				"Freeing connected NHT node %p for peer %s(%s)",
-				bnc, peer->host, bnc->bgp->name_pretty);
-		unregister_zebra_rnh(bnc);
+			zlog_debug("Freeing connected NHT node %p for peer %s(%s)", bnc,
+				   peer->host, bnc->bgp->name_pretty);
 		bnc_free(bnc);
 	}
 }
@@ -1062,16 +1065,68 @@ void bgp_nht_interface_events(struct peer *peer)
 				bnc->ifindex_ipv6_ll, NULL);
 }
 
+/* The question of the entry, false when it has none. Not for an entry of a view. */
+static bool bgp_nht_entry_question(const struct bgp_nexthop_cache *bnc, struct bgp_nht_question *q)
+{
+	struct bgp_nht_entry_facts facts = {
+		.scoped = bnc->ifindex_ipv6_ll != 0,
+		.unspecified = bnc_is_unspecified_nexthop(bnc),
+		.import = CHECK_FLAG(bnc->flags, BGP_STATIC_ROUTE),
+		.connected = CHECK_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED),
+		.exact = CHECK_FLAG(bnc->flags, BGP_STATIC_ROUTE_EXACT_MATCH),
+	};
+
+	return bgp_nht_question(&facts, &bnc->prefix, q);
+}
+
+static bool bgp_nht_question_same(const struct bgp_nht_question *a,
+				  const struct bgp_nht_question *b)
+{
+	return prefix_same(&a->prefix, &b->prefix) && a->connected == b->connected &&
+	       a->resolve_via_default == b->resolve_via_default;
+}
+
+/*
+ * Give zebra's answer nhr to the question answered to the entry, NULL for
+ * none. True when the entry takes it: the entry asks this question now, and
+ * the answer's color is one it follows.
+ */
+static bool bgp_nht_entry_answer(struct bgp_nexthop_cache *bnc,
+				 const struct bgp_nht_question *answered, struct zapi_route *nhr)
+{
+	struct bgp_nht_question q;
+	struct bgp_nht_taker taker = {};
+
+	if (!bnc)
+		return false;
+
+	taker.same_question = bgp_nht_entry_question(bnc, &q) &&
+			      bgp_nht_question_same(&q, answered);
+	taker.import = CHECK_FLAG(bnc->flags, BGP_STATIC_ROUTE);
+	taker.gateway = bnc->is_evpn_gwip_nexthop;
+	taker.color = bnc->srte_color;
+	if (!bgp_nht_answer_takes(&taker, nhr->srte_color))
+		return false;
+
+	bgp_process_nexthop_update(bnc, nhr, taker.import);
+	return true;
+}
+
 void bgp_nexthop_update(struct vrf *vrf, struct prefix *match, struct zapi_route *nhr,
 			const struct zapi_nht_answer *answer)
 {
+	struct bgp_nht_question answered = {
+		.connected = CHECK_FLAG(answer->flags, ZAPI_NHT_CONNECTED),
+		.resolve_via_default = CHECK_FLAG(answer->flags, ZAPI_NHT_RESOLVE_VIA_DEFAULT),
+	};
 	struct bgp_nexthop_cache_head *tree = NULL;
-	struct bgp_nexthop_cache *bnc_nhc, *bnc_gwip, *bnc_import;
+	struct bgp_nexthop_cache *bnc;
 	struct bgp *bgp, *bgp_default;
 	struct bgp_path_info *pi;
 	struct bgp_dest *dest;
 	safi_t safi;
 	afi_t afi;
+	bool taken;
 
 	/* an answer made for an association that has ended */
 	if (!bgp_nht_answer_check(answer->id, bgp_zebra_assoc_living(answer->id))) {
@@ -1091,25 +1146,24 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match, struct zapi_route
 
 	bgp = (struct bgp *)vrf->info;
 	afi = family2afi(match->family);
+	prefix_copy(&answered.prefix, match);
+	apply_mask(&answered.prefix);
 	tree = &bgp->nexthop_cache_table[afi];
 
-	/* the address may be tracked as a next hop and as a gateway IP */
-	bnc_nhc = bnc_find(tree, match, nhr->srte_color, 0, false);
-	if (bnc_nhc)
-		bgp_process_nexthop_update(bnc_nhc, nhr, false);
-	bnc_gwip = bnc_find(tree, match, nhr->srte_color, 0, true);
-	if (bnc_gwip)
-		bgp_process_nexthop_update(bnc_gwip, nhr, false);
-	if (!bnc_nhc && !bnc_gwip && BGP_DEBUG(nht, NHT))
-		zlog_debug("parse nexthop update %pFX(%u)(%s): bnc info not found for nexthop cache",
-			   &nhr->prefix, nhr->srte_color,
-			   bgp->name_pretty);
+	/*
+	 * the address may be tracked as a next hop and as a gateway IP. The
+	 * second entry is looked up after the first one's paths are evaluated:
+	 * that can end it.
+	 */
+	taken = bgp_nht_entry_answer(bnc_find(tree, match, nhr->srte_color, 0, false), &answered,
+				     nhr);
+	if (bgp_nht_entry_answer(bnc_find(tree, match, nhr->srte_color, 0, true), &answered, nhr))
+		taken = true;
 
 	tree = &bgp->import_check_table[afi];
 
-	bnc_import = bnc_find(tree, match, nhr->srte_color, 0, false);
-	if (bnc_import) {
-		bgp_process_nexthop_update(bnc_import, nhr, true);
+	if (bgp_nht_entry_answer(bnc_find(tree, match, nhr->srte_color, 0, false), &answered, nhr)) {
+		taken = true;
 
 		bgp_default = bgp_get_default();
 		safi = nhr->safi;
@@ -1126,10 +1180,7 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match, struct zapi_route
 								 bgp, pi);
 			bgp_dest_unlock_node(dest);
 		}
-	} else if (BGP_DEBUG(nht, NHT))
-		zlog_debug("parse nexthop update %pFX(%u)(%s): bnc info not found for import check",
-			   &nhr->prefix, nhr->srte_color,
-			   bgp->name_pretty);
+	}
 
 	/*
 	 * HACK: if any BGP route is dependant on an SR-policy that doesn't
@@ -1150,22 +1201,22 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match, struct zapi_route
 	 * whole table for nothing, which makes convergence O(N^2) in the
 	 * number of tracked nexthops for deployments not using SR-TE.
 	 */
-	if (nhr->srte_color == 0) {
-		struct bgp_nexthop_cache *bnc_iter;
-
-		bnc_iter = bgp_nexthop_cache_last(&bgp->nexthop_cache_table[afi]);
-		if (!bnc_iter || bnc_iter->srte_color == 0)
-			return;
-
-		frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[afi],
-			  bnc_iter) {
-			if (!prefix_same(match, &bnc_iter->prefix) ||
-			    bnc_iter->srte_color == 0)
+	tree = &bgp->nexthop_cache_table[afi];
+	bnc = nhr->srte_color == 0 ? bgp_nexthop_cache_last(tree) : NULL;
+	if (bnc && bnc->srte_color != 0) {
+		frr_each (bgp_nexthop_cache, tree, bnc) {
+			if (bnc->srte_color == 0 || !prefix_same(match, &bnc->prefix))
 				continue;
-
-			bgp_process_nexthop_update(bnc_iter, nhr, false);
+			if (bgp_nht_entry_answer(bnc, &answered, nhr))
+				taken = true;
 		}
 	}
+
+	if (!taken && BGP_DEBUG(nht, NHT))
+		zlog_debug("%s: answer for %pFX(%u)(%s)%s%s: no entry asks for it", __func__,
+			   match, nhr->srte_color, bgp->name_pretty,
+			   answered.connected ? " connected" : "",
+			   answered.resolve_via_default ? " via default" : "");
 }
 
 /*
@@ -1373,10 +1424,6 @@ static enum bgp_zebra_assoc_result bgp_nht_wire_send(const struct bgp_zebra_asso
 	return BGP_ZA_FAILED;
 }
 
-/*
- * The one sender of bgpd's next-hop registers and unregisters: prefix p of
- * the instance, with the caller's flags.
- */
 static struct bgp_zebra_assoc_ctx bgp_nht_assoc_ctx(struct bgp *bgp)
 {
 	struct bgp_zebra_assoc_ctx ctx = {};
@@ -1394,37 +1441,60 @@ static struct bgp_zebra_assoc_ctx bgp_nht_assoc_ctx(struct bgp *bgp)
 }
 
 /*
- * The one sender of bgpd's next-hop registers and unregisters: prefix p of
- * the instance, with the caller's flags, under the living id and the
+ * The one sender of bgpd's next-hop registers and unregisters, both for a
+ * request that is held: BGP_ZA_REGISTER sends its register, BGP_ZA_RELEASE
+ * takes one holder and sends its unregister with the last one, which ends
+ * the request. The message has the request's question, the living id and the
  * recorded VRF id. Without a living association nothing is sent
  * (BGP_ZA_NOT_SENT).
  */
-static enum bgp_zebra_assoc_result bgp_nht_zebra_send(struct bgp *bgp, const struct prefix *p,
-						      int command, bool connected,
-						      bool resolve_via_default)
+static enum bgp_zebra_assoc_result bgp_nht_zebra_send(struct bgp *bgp,
+						      const struct bgp_nht_request *request,
+						      enum bgp_zebra_assoc_event ev)
 {
-	enum bgp_zebra_assoc_event ev = command == ZEBRA_NEXTHOP_REGISTER ? BGP_ZA_REGISTER
-									  : BGP_ZA_UNREGISTER;
+	/* the commit of a release can free the request */
+	const struct bgp_nht_question q = request->question;
 	struct bgp_zebra_assoc_ctx ctx = bgp_nht_assoc_ctx(bgp);
 	enum bgp_zebra_assoc_result result = BGP_ZA_NOT_SENT;
+	enum bgp_zebra_assoc_decision decision;
 	struct bgp_zebra_assoc_msg msg;
 
-	if (bgp_zebra_assoc_decide_on(&bgp->zassoc, ev, p, &ctx) == BGP_ZA_SEND) {
-		bgp_zebra_assoc_msg(&bgp->zassoc, ev, p, connected, resolve_via_default, &msg);
+	decision = bgp_zebra_assoc_decide_question(&bgp->zassoc, ev, &q, &ctx);
+	if (decision == BGP_ZA_SEND) {
+		bgp_zebra_assoc_msg_question(&bgp->zassoc, ev, &q, &msg);
 		result = bgp_nht_wire_send(&msg, NULL);
-	} else if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("%s: %pFX of %s not sent, no living association", __func__, p,
+		if (BGP_DEBUG(zebra, ZEBRA))
+			zlog_debug("%s: %s %pFX%s%s (vrf %s)%s", __func__,
+				   zserv_command_string(msg.command), &msg.prefix,
+				   msg.connected ? " connected" : "",
+				   msg.resolve_via_default ? " via default" : "", bgp->name_pretty,
+				   result == BGP_ZA_FAILED ? " failed" : "");
+		if (result == BGP_ZA_FAILED)
+			flog_warn(EC_BGP_ZEBRA_SEND, "%s: zclient_send_message() failed", __func__);
+	} else if (decision == BGP_ZA_REFUSE && BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("%s: %pFX of %s not sent, no living association", __func__, &q.prefix,
 			   bgp->name_pretty);
-	bgp_zebra_assoc_commit_on(&bgp->zassoc, ev, p, &ctx, result, VRF_UNKNOWN, 0);
+
+	bgp_zebra_assoc_commit_question(&bgp->zassoc, ev, &q, &ctx, result, VRF_UNKNOWN, 0);
 	return result;
+}
+
+/* One entry more holds the request of the question q. Nothing is sent. */
+static struct bgp_nht_request *bgp_nht_request_hold(struct bgp *bgp,
+						    const struct bgp_nht_question *q)
+{
+	struct bgp_zebra_assoc_ctx ctx = bgp_nht_assoc_ctx(bgp);
+
+	return bgp_zebra_assoc_commit_question(&bgp->zassoc, BGP_ZA_HOLD, q, &ctx, BGP_ZA_NOT_SENT,
+					       VRF_UNKNOWN, 0);
 }
 
 void bgp_nht_assoc_open(struct bgp *bgp)
 {
 	struct bgp_zebra_assoc_ctx ctx = bgp_nht_assoc_ctx(bgp);
 
-	bgp_zebra_assoc_commit_on(&bgp->zassoc, BGP_ZA_OPEN, NULL, &ctx, BGP_ZA_NOT_SENT,
-				  bgp->vrf_id, (uint32_t)bgp_zebra_num_connects());
+	bgp_zebra_assoc_commit_question(&bgp->zassoc, BGP_ZA_OPEN, NULL, &ctx, BGP_ZA_NOT_SENT,
+					bgp->vrf_id, (uint32_t)bgp_zebra_num_connects());
 	if (BGP_DEBUG(nht, NHT) && bgp->zassoc.state == BGP_ZEBRA_ASSOC_LIVING)
 		zlog_debug("%s: %s registers under id %" PRIu64 " in VRF %u", __func__,
 			   bgp->name_pretty, bgp->zassoc.id, bgp->zassoc.vrf_id);
@@ -1446,144 +1516,72 @@ void bgp_nht_assoc_conn(struct bgp *bgp, enum bgp_zebra_assoc_event ev)
 {
 	struct bgp_zebra_assoc_ctx ctx = bgp_nht_assoc_ctx(bgp);
 
-	bgp_zebra_assoc_commit_on(&bgp->zassoc, ev, NULL, &ctx, BGP_ZA_NOT_SENT, VRF_UNKNOWN, 0);
+	bgp_zebra_assoc_commit_question(&bgp->zassoc, ev, NULL, &ctx, BGP_ZA_NOT_SENT, VRF_UNKNOWN,
+					0);
 }
 
 uint64_t bgp_nht_registration_id(const struct bgp_nexthop_cache *bnc)
 {
-	if (!CHECK_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED) || bnc->ifindex_ipv6_ll ||
-	    !bgp_zebra_assoc_sent_has(&bnc->bgp->zassoc, &bnc->prefix))
-		return 0;
-	return bnc->bgp->zassoc.id;
+	return bnc->request && bnc->request->sent ? bnc->bgp->zassoc.id : 0;
 }
 
-/**
- * sendmsg_zebra_rnh -- Format and send a nexthop register/Unregister
- *   command to Zebra.
- * ARGUMENTS:
- *   struct bgp_nexthop_cache *bnc -- the nexthop structure.
- *   int command -- command to send to zebra
- * RETURNS:
- *   void.
+/*
+ * The entry asks for its next hop, unless it is marked as registered: it
+ * takes the request of its question, sends a register of its own and leaves
+ * the request it held before. zebra answers every register, that is how the
+ * entry learns the state of a request that others hold already.
  */
-static void sendmsg_zebra_rnh(struct bgp_nexthop_cache *bnc, int command)
+static void bgp_nht_entry_ask(struct bgp_nexthop_cache *bnc)
 {
-	bool match_p = false;
-	bool resolve_via_default = false;
-	enum bgp_zebra_assoc_result ret;
+	struct bgp_nht_request *held = bnc->request;
+	enum bgp_zebra_assoc_result result = BGP_ZA_NOT_SENT;
+	enum bgp_nht_holds holds;
+	struct bgp_nht_question q;
+	struct bgp_nht_ask ask;
+	bool has_question;
 
-	if (!bgp_zclient)
-		return;
+	has_question = bgp_nht_entry_question(bnc, &q);
+	if (!held)
+		holds = BGP_NHT_HOLDS_NOTHING;
+	else if (has_question && bgp_nht_question_same(&held->question, &q))
+		holds = BGP_NHT_HOLDS_ITS_QUESTION;
+	else
+		holds = BGP_NHT_HOLDS_ANOTHER;
 
-	/* Don't try to register if Zebra doesn't know of this instance. */
-	if (!IS_BGP_INST_KNOWN_TO_ZEBRA(bnc->bgp)) {
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug(
-				"%s: No zebra instance to talk to, not installing NHT entry",
-				__func__);
-		return;
-	}
+	ask = bgp_nht_ask_step(holds, has_question, bnc->ifindex_ipv6_ll != 0,
+			       CHECK_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED));
+	assert(!ask.error);
 
-	if (!bgp_zebra_num_connects()) {
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug(
-				"%s: We have not connected yet, cannot send nexthops",
-				__func__);
-	}
-	if (command == ZEBRA_NEXTHOP_REGISTER) {
-		if (CHECK_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED))
-			match_p = true;
-		if (CHECK_FLAG(bnc->flags, BGP_STATIC_ROUTE_EXACT_MATCH))
-			resolve_via_default = true;
-	}
-
-	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("%s: sending cmd %s for %pFX (vrf %s)", __func__,
-			   zserv_command_string(command), &bnc->prefix,
-			   bnc->bgp->name_pretty);
-
-	ret = bgp_nht_zebra_send(bnc->bgp, &bnc->prefix, command, match_p, resolve_via_default);
-	if (ret == BGP_ZA_NOT_SENT)
-		return;
-	if (ret == BGP_ZA_FAILED) {
-		flog_warn(EC_BGP_ZEBRA_SEND,
-			  "sendmsg_nexthop: zclient_send_message() failed");
-		return;
-	}
-
-	if (command == ZEBRA_NEXTHOP_REGISTER)
-		SET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
-	else if (command == ZEBRA_NEXTHOP_UNREGISTER)
-		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
-	return;
-}
-
-/**
- * register_zebra_rnh - register a NH/route with Zebra for notification
- *    when the route or the route to the nexthop changes.
- * ARGUMENTS:
- *   struct bgp_nexthop_cache *bnc
- * RETURNS:
- *   void.
- */
-static void register_zebra_rnh(struct bgp_nexthop_cache *bnc)
-{
-	/* Check if we have already registered */
-	if (CHECK_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED))
-		return;
-
-	if (bnc->ifindex_ipv6_ll) {
-		SET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
-		/*
-		 * Explicit LL peers (conf_if set) already get validated
-		 * via bgp_nht_interface_events(), so this is a no-op
-		 * for them.  Global-address peers with LL nexthops do
-		 * not go through that path, so they need this.
-		 */
+	if (ask.hold)
+		bnc->request = bgp_nht_request_hold(bnc->bgp, &q);
+	else if (ask.release)
+		bnc->request = NULL;
+	if (ask.send_register)
+		result = bgp_nht_zebra_send(bnc->bgp, bnc->request, BGP_ZA_REGISTER);
+	if (ask.release)
+		bgp_nht_zebra_send(bnc->bgp, held, BGP_ZA_RELEASE);
+	/*
+	 * Explicit LL peers (conf_if set) already get validated via
+	 * bgp_nht_interface_events(), so this is a no-op for them.
+	 * Global-address peers with LL nexthops do not go through that path, so
+	 * they need this.
+	 */
+	if (ask.track_here)
 		event_add_event(bm->master, bgp_nht_ifp_initial, bnc->bgp, bnc->ifindex_ipv6_ll,
 				NULL);
-		return;
-	}
 
-	sendmsg_zebra_rnh(bnc, ZEBRA_NEXTHOP_REGISTER);
+	COND_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED, bgp_nht_ask_marks(&ask, result));
 }
 
-/**
- * unregister_zebra_rnh -- Unregister the route/nexthop from Zebra.
- * ARGUMENTS:
- *   struct bgp_nexthop_cache *bnc
- * RETURNS:
- *   void.
- */
-static void unregister_zebra_rnh(struct bgp_nexthop_cache *bnc)
+void bgp_nht_entry_release(struct bgp_nexthop_cache *bnc)
 {
-	struct bgp_nexthop_cache *import;
-	struct bgp_nexthop_cache *nexthop;
-	struct bgp_nexthop_cache *gwip;
+	struct bgp_nht_request *held = bnc->request;
 
-	struct bgp *bgp = bnc->bgp;
-
-	/* Check if we have already registered */
-	if (!CHECK_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED))
+	if (!held)
 		return;
 
-	if (bnc->ifindex_ipv6_ll) {
-		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
-		return;
-	}
-
-	import = bnc_find(&bgp->import_check_table[bnc->afi], &bnc->prefix, 0, 0, false);
-	nexthop = bnc_find(&bgp->nexthop_cache_table[bnc->afi], &bnc->prefix, 0, 0, false);
-	gwip = bnc_find(&bgp->nexthop_cache_table[bnc->afi], &bnc->prefix, 0, 0, true);
-
-	/*
-	 * zebra tracks the address once for all of these entries: let's not
-	 * send the unregister quite as of yet while another one is left
-	 */
-	if ((import && import != bnc) || (nexthop && nexthop != bnc) || (gwip && gwip != bnc))
-		return;
-
-	sendmsg_zebra_rnh(bnc, ZEBRA_NEXTHOP_UNREGISTER);
+	bnc->request = NULL;
+	bgp_nht_zebra_send(bnc->bgp, held, BGP_ZA_RELEASE);
 }
 
 /*
@@ -1926,9 +1924,9 @@ void bgp_nht_register_nexthops(struct bgp *bgp)
 		struct bgp_nexthop_cache *bnc;
 
 		frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[afi], bnc)
-			register_zebra_rnh(bnc);
+			bgp_nht_entry_ask(bnc);
 		frr_each (bgp_nexthop_cache, &bgp->import_check_table[afi], bnc)
-			register_zebra_rnh(bnc);
+			bgp_nht_entry_ask(bnc);
 	}
 }
 
