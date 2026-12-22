@@ -17,6 +17,7 @@
 #include "lib/vxlan.h" /* vni_t */
 #include "lib/ipaddr.h"
 #include "zebra/zebra_evpn_adv.h"
+#include "zebra/zebra_evpn_inst.h"
 #include "zebra/zebra_evpn_rcv.h"
 
 PREDECL_HASH(zebra_neigh_db);
@@ -39,6 +40,14 @@ RB_PROTOTYPE(host_rb_tree_entry, host_rb_entry, hl_entry, host_rb_entry_compare)
 struct zebra_evpn {
 	/* VNI - key */
 	vni_t vni;
+
+	/*
+	 * Its entry of the inventory, with that one's incarnation, and the
+	 * number of the selection of the EVPN VRF it was made under
+	 */
+	struct zevpn_inst_key key;
+	uint64_t incarnation;
+	uint64_t selection;
 
 	/* ES flags */
 	uint32_t flags;

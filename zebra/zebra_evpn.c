@@ -411,7 +411,7 @@ void zebra_evpn_replay_to_client(struct zebra_evpn *zevpn)
 	struct zebra_if *zif = ifp ? ifp->info : NULL;
 	bool ready = zebra_evpn_send_to_client_ok(zevpn);
 
-	/* as zevpn_build_vni_hash_table() announces it */
+	/* as a full read announces it (zevpn_l2_replay()) */
 	if (!zif || !if_is_operative(ifp) || !zif->brslave_info.br_if)
 		return;
 	/*

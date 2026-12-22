@@ -217,6 +217,7 @@ tests_zebra_test_zebra_services_rules_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_zebra_test_zebra_services_rules_SOURCES = \
 	tests/zebra/test_zebra_services_rules.c \
 	zebra/zebra_services_model.c \
+	zebra/zebra_services_resolve.c \
 	# end
 # the schema the rules read, as mgmtd and zebra embed it
 nodist_tests_zebra_test_zebra_services_rules_SOURCES = \
@@ -244,6 +245,7 @@ tests_zebra_test_zebra_router_rules_SOURCES = \
 	tests/zebra/test_zebra_router_rules.c \
 	zebra/zebra_router_model.c \
 	zebra/zebra_services_model.c \
+	zebra/zebra_services_resolve.c \
 	zebra/zebra_vrf_settings.c \
 	# end
 # the schemas, as mgmtd embeds them

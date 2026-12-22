@@ -100,44 +100,23 @@ static inline bool is_evpn_enabled(void)
  */
 extern bool zebra_evpn_vni_admitted(vni_t vni);
 
-/* A bridge domain's VNI as frr-services declares it, with what zebra applies of it. */
-struct zebra_evpn_bd_decl {
-	vni_t vni;
-	/*
-	 * "vpls <name> vrf <tenant>", "vpls <name>" without a tenant: a new
-	 * owner of the VNI retires and re-admits it
-	 */
-	char owner[160];
-	bool flood_disable; /* resolved flooding: disable */
-	bool subnet;	    /* advertise-subnet-prefix-route */
-	/*
-	 * the Linux VRF of the tenant, the only one its subnets are announced
-	 * for, "" without a tenant: they are announced for none
-	 */
-	char vrf[VRF_NAMSIZ + 1];
-};
-
 /*
  * What frr-services declares, from the whole tree of a commit
  * (zebra_services.c, once per transaction), stored in every mode, applied
  * in model mode:
  * - domain, enabled: a domain (EVPN on), its vxlan admin-state enable
  *   (the VNIs and L3VNIs admitted);
- * - bds: the bridge domains' VNIs, a darr sorted by VNI without
- *   duplicates; their flooding and subnet advertisement;
- * - l3vnis: the l3vpns' L3VNIs, for the log: the L3 instances follow the
- *   inventory (zevpn_inventory_applied());
+ * - l3vnis: the l3vpns' L3VNIs, for the log: the instances of both kinds
+ *   follow the inventory (zevpn_inventory_applied());
  * - dad: the domain's duplicate address detection, as one set;
  * - mode_owned: the first path only a model bgpd's mode applies (logged
  *   as ignored while the mode is unset), "" if none.
- * The callee takes the darr bds and sets it NULL.
  */
 struct zebra_evpn_decl {
 	bool domain;
 	bool enabled;
 	/* the VRF of the domain's underlay l3vpn, the EVPN VRF */
 	char underlay_vrf[VRF_NAMSIZ];
-	struct zebra_evpn_bd_decl *bds;
 	struct zsvc_l3vni *l3vnis;
 	struct zsvc_dad dad;
 	/* the path of the domain's DAD set, with the domain's key */

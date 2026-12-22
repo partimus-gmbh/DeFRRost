@@ -333,9 +333,13 @@ enum zevpn_l2_carrier_kind {
 struct zevpn_l2_carrier {
 	vni_t vni;
 	enum zevpn_l2_carrier_kind kind;
-	/* ONE: the device, which is compared and never read */
+	/* ONE: the device, which the plan compares and never reads */
 	const void *device;
 };
+
+/* The one with vni of n carriers in the order of their VNIs, NULL if none. */
+extern const struct zevpn_l2_carrier *zevpn_l2_carrier_find(const struct zevpn_l2_carrier *carriers,
+							    unsigned int n, vni_t vni);
 
 /* One L2 instance of the set. */
 struct zevpn_l2_elem {

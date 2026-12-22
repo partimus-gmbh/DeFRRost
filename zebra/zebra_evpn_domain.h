@@ -24,8 +24,8 @@ struct lyd_node;
  * domain entry (NULL: none, the object is freed), enabled its transport's
  * admin-state. The inventory is built from tree, the plan from the last
  * inventory to it numbers its incarnations and is logged (debug zebra
- * vxlan), nothing else runs it: what an L3 instance does is the plan of its
- * set.
+ * vxlan), nothing else runs it: what an instance does is the plan of its
+ * set, L2 or L3.
  */
 extern void zevpn_domain_declare(const struct lyd_node *tree, const struct lyd_node *dom,
 				 bool enabled);
@@ -36,14 +36,20 @@ extern void zevpn_domain_declare(const struct lyd_node *tree, const struct lyd_n
  * and not applied is not to be taken for one that is.
  */
 extern const struct zevpn_inst_entry *zevpn_inventory_applied(bool *transport);
+/*
+ * The applied entry of kind L2 with vni, NULL if none. Of two with one VNI
+ * (a defect, validation refuses it) the first by its key, as the plan of the
+ * L2 instances takes it.
+ */
+extern const struct zevpn_inst_entry *zevpn_l2_entry_applied(vni_t vni);
 /* zebra ends: the object goes, nothing is read. */
 extern void zevpn_domain_terminate(void);
 
 /*
  * The key the last commit declares for vni among the instances of kind,
  * NULL if none. Of two of one kind with one VNI (a defect, validation
- * refuses it) the L2 answer is the one the services' declaration keeps,
- * the first by its owner, the L3 answer the first in the tree.
+ * refuses it) the L2 answer is the first by its key, the L3 answer the first
+ * in the tree.
  */
 extern const struct zevpn_inst_key *zevpn_domain_key_of(enum zevpn_inst_kind kind, vni_t vni);
 

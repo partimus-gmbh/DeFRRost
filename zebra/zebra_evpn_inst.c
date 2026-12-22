@@ -426,23 +426,30 @@ static const struct zevpn_inst_entry **l2_entries(const struct zevpn_l2_world *w
 	return sorted;
 }
 
-/* The one device of vni that zebra may use, NULL if it has none. */
-static const void *l2_device(const struct zevpn_l2_world *world, vni_t vni)
+const struct zevpn_l2_carrier *zevpn_l2_carrier_find(const struct zevpn_l2_carrier *carriers,
+						     unsigned int n, vni_t vni)
 {
-	unsigned int lo = 0, hi = world->n_carriers, mid;
-	const struct zevpn_l2_carrier *c;
+	unsigned int lo = 0, hi = n, mid;
 
 	while (lo < hi) {
 		mid = lo + (hi - lo) / 2;
-		c = &world->carriers[mid];
-		if (c->vni == vni)
-			return c->kind == ZEVPN_L2_CARRIER_ONE ? c->device : NULL;
-		if (c->vni < vni)
+		if (carriers[mid].vni == vni)
+			return &carriers[mid];
+		if (carriers[mid].vni < vni)
 			lo = mid + 1;
 		else
 			hi = mid;
 	}
 	return NULL;
+}
+
+/* The one device of vni that zebra may use, NULL if it has none. */
+static const void *l2_device(const struct zevpn_l2_world *world, vni_t vni)
+{
+	const struct zevpn_l2_carrier *c;
+
+	c = zevpn_l2_carrier_find(world->carriers, world->n_carriers, vni);
+	return c && c->kind == ZEVPN_L2_CARRIER_ONE ? c->device : NULL;
 }
 
 /* Whether a selection counts for the run, and its number, 0 for one that has none yet. */

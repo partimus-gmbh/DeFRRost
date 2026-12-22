@@ -49,6 +49,8 @@ struct zebra_evpn_domain {
 	char underlay[ZEVPN_INST_NAMSIZ];
 	/* the declared instances, in the tree's order (darr) */
 	struct zevpn_inst_entry *inventory;
+	/* those of kind L2 in the order of their VNIs, a VNI once (darr) */
+	const struct zevpn_inst_entry **l2_by_vni;
 };
 
 /* At most one: validation allows one domain. */
@@ -70,8 +72,52 @@ static void zevpn_domain_free(void)
 {
 	if (!zevpn_domain)
 		return;
+	darr_free(zevpn_domain->l2_by_vni);
 	darr_free(zevpn_domain->inventory);
 	XFREE(MTYPE_ZEVPN_DOMAIN, zevpn_domain);
+}
+
+static int l2_by_vni_cmp(const void *a, const void *b)
+{
+	const struct zevpn_inst_entry *const *x = a, *const *y = b;
+	int r = numcmp((*x)->vni, (*y)->vni);
+
+	return r ? r : zevpn_inst_key_cmp(&(*x)->key, &(*y)->key);
+}
+
+/* The index of the L2 entries: of two with one VNI the first by its key has it. */
+static void l2_index_build(struct zebra_evpn_domain *dom)
+{
+	const struct zevpn_inst_entry *e, **index = NULL;
+	unsigned int i, n = 0;
+
+	darr_foreach_p (dom->inventory, e)
+		if (e->key.kind == ZEVPN_INST_L2)
+			*darr_append(index) = e;
+	if (darr_len(index) > 1)
+		qsort(index, darr_len(index), sizeof(*index), l2_by_vni_cmp);
+	for (i = 0; i < darr_len(index); i++)
+		if (!n || index[n - 1]->vni != index[i]->vni)
+			index[n++] = index[i];
+	darr_setlen(index, n);
+	darr_free(dom->l2_by_vni);
+	dom->l2_by_vni = index;
+}
+
+static const struct zevpn_inst_entry *l2_entry_of(const struct zebra_evpn_domain *dom, vni_t vni)
+{
+	unsigned int lo = 0, hi = darr_len(dom->l2_by_vni), mid;
+
+	while (lo < hi) {
+		mid = lo + (hi - lo) / 2;
+		if (dom->l2_by_vni[mid]->vni == vni)
+			return dom->l2_by_vni[mid];
+		if (dom->l2_by_vni[mid]->vni < vni)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return NULL;
 }
 
 void zevpn_domain_declare(const struct lyd_node *tree, const struct lyd_node *dom, bool enabled)
@@ -104,6 +150,7 @@ void zevpn_domain_declare(const struct lyd_node *tree, const struct lyd_node *do
 	zevpn_domain->enabled = enabled;
 	zsvc_underlay_vrf(dom, zevpn_domain->underlay, sizeof(zevpn_domain->underlay));
 	zevpn_domain->inventory = after;
+	l2_index_build(zevpn_domain);
 }
 
 const struct zevpn_inst_entry *zevpn_inventory_applied(bool *transport)
@@ -114,39 +161,30 @@ const struct zevpn_inst_entry *zevpn_inventory_applied(bool *transport)
 	return applied ? zevpn_domain->inventory : NULL;
 }
 
+const struct zevpn_inst_entry *zevpn_l2_entry_applied(vni_t vni)
+{
+	return zevpn_domain && zebra_evpn_model_mode() ? l2_entry_of(zevpn_domain, vni) : NULL;
+}
+
 void zevpn_domain_terminate(void)
 {
 	zevpn_domain_free();
 }
 
-/* The owner the services' declaration gives a bridge domain's VNI. */
-static void zevpn_l2_owner(const struct zevpn_inst_entry *e, char *buf, size_t size)
-{
-	if (e->tenant[0])
-		snprintfrr(buf, size, "vpls %s vrf %s", e->key.entry, e->tenant);
-	else
-		snprintfrr(buf, size, "vpls %s", e->key.entry);
-}
-
 const struct zevpn_inst_key *zevpn_domain_key_of(enum zevpn_inst_kind kind, vni_t vni)
 {
-	const struct zevpn_inst_entry *e, *found = NULL;
-	char owner[160], best[160];
+	const struct zevpn_inst_entry *e;
 
 	if (!zevpn_domain)
 		return NULL;
-	darr_foreach_p (zevpn_domain->inventory, e) {
-		if (e->key.kind != kind || e->vni != vni)
-			continue;
-		if (kind == ZEVPN_INST_L3)
-			return &e->key;
-		zevpn_l2_owner(e, owner, sizeof(owner));
-		if (found && strcmp(owner, best) >= 0)
-			continue;
-		found = e;
-		strlcpy(best, owner, sizeof(best));
+	if (kind == ZEVPN_INST_L2) {
+		e = l2_entry_of(zevpn_domain, vni);
+		return e ? &e->key : NULL;
 	}
-	return found ? &found->key : NULL;
+	darr_foreach_p (zevpn_domain->inventory, e)
+		if (e->key.kind == kind && e->vni == vni)
+			return &e->key;
+	return NULL;
 }
 
 /*

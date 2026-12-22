@@ -21,6 +21,7 @@
 #include "yang_wrappers.h"
 
 #include "zebra/zebra_services.h"
+#include "zebra/zebra_services_resolve.h"
 
 bool zsvc_is_vrf_entry(const struct lyd_node *dnode)
 {
@@ -917,7 +918,7 @@ struct zevpn_inst_entry *zsvc_inventory_build(const struct lyd_node *tree)
 	LY_LIST_FOR (svc_children(services), vpls) {
 		if (strcmp(vpls->schema->name, "vpls"))
 			continue;
-		/* a tenant without its vrf entry declares nothing, as the services' declaration */
+		/* a tenant without its vrf entry declares nothing */
 		linux_vrf = zsvc_vpls_tenant_linux(vpls);
 		if (!linux_vrf)
 			continue;
@@ -931,6 +932,8 @@ struct zevpn_inst_entry *zsvc_inventory_build(const struct lyd_node *tree)
 			if (yang_dnode_exists(vpls, "vrf"))
 				strlcpy(e->tenant, yang_dnode_get_string(vpls, "vrf"),
 					sizeof(e->tenant));
+			e->flood_disable = zsvc_resolve_flooding(dom) == ZSVC_FLOOD_DISABLE;
+			e->subnet = zsvc_resolve_advertise_subnet(dom);
 		}
 	}
 	for (vrf = zsvc_vrf_first(tree); vrf; vrf = zsvc_vrf_next(vrf)) {
