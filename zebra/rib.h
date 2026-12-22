@@ -190,13 +190,6 @@ struct route_entry {
 	time_t uptime;
 
 	/*
-	 * The ends of sessions zebra had counted when it took the entry,
-	 * RIB_SESSION_ENDS_NONE for one read from the kernel at its start:
-	 * see rib_taken_before_end().
-	 */
-	uint64_t session_ends;
-
-	/*
 	 * Who gave zebra the entry: the session of the client that sent it
 	 * (struct zserv's generation), RIB_SESSION_KERNEL or
 	 * RIB_SESSION_ZEBRA, see rib_session_is_stale().
@@ -641,33 +634,6 @@ static inline struct nexthop_group *rib_get_fib_nhg(struct route_entry *re)
 }
 
 /*
- * zebra counts the ends of its clients' sessions (zebra_gr.c). A route entry
- * holds the count of the moment zebra took it, whether its client sent it for
- * the first time or again unchanged, and the end of a session holds the count
- * it raised. So an entry was taken before that end or after it, also where
- * both fall into one second. The first end is the start of zebra: what
- * zebra reads from the kernel then is of the sessions before it.
- * 64 bits do not wrap.
- */
-#define RIB_SESSION_ENDS_NONE	     0
-#define RIB_SESSION_ENDS_ZEBRA_START 1
-
-/* another session ended: the count, which is that end's from now on */
-static inline uint64_t rib_session_ends_raise(uint64_t *ends)
-{
-	return ++*ends;
-}
-
-/*
- * Whether an entry taken at the count taken is older than the session's end
- * end. Nothing is older than RIB_SESSION_ENDS_NONE, a client without an end.
- */
-static inline bool rib_taken_before_end(uint64_t taken, uint64_t end)
-{
-	return taken < end;
-}
-
-/*
  * Every session of a client has a number, a later one a higher one
  * (zserv_client_identified(), 32 bits of hellos do not wrap), and a route
  * entry holds the number of the session that sent it. The end of a session
@@ -708,15 +674,12 @@ static inline uint32_t rib_session_in_place_of(uint32_t session, uint32_t replac
 	return session == RIB_SESSION_KERNEL ? replaced : session;
 }
 
-/* the ends of sessions so far, the start of zebra is the first */
-extern uint64_t zebra_gr_session_ends(void);
-
 extern void zebra_gr_process_client(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
-				    uint64_t session_end, time_t update_pending_time,
+				    int64_t stale_up_to, time_t update_pending_time,
 				    bool stale_client_cleanup);
 
 extern int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
-			  uint64_t session_end, time_t update_pending_time,
+			  int64_t stale_up_to, time_t update_pending_time,
 			  bool stale_client_cleanup);
 extern void rib_add_finished_startup(void);
 

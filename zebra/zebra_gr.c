@@ -43,18 +43,10 @@ struct zebra_gr_afi_clean {
 	afi_t afi;
 	uint8_t proto;
 	uint16_t instance;
-	uint64_t session_end;
+	int64_t stale_up_to;
 	struct event *t_gac;
 	time_t update_pending_time;
 };
-
-/* the ends of sessions zebra has counted */
-static uint64_t session_ends = RIB_SESSION_ENDS_ZEBRA_START;
-
-uint64_t zebra_gr_session_ends(void)
-{
-	return session_ends;
-}
 
 /*
  * Forward declaration.
@@ -180,7 +172,7 @@ int32_t zebra_gr_client_disconnect(struct zserv *client)
 	}
 
 	client->restart_time = monotime(&tv);
-	client->session_end = rib_session_ends_raise(&session_ends);
+	client->stale_up_to = rib_cut_raise(client->stale_up_to, client->generation);
 
 	/*
 	 * For all the GR instances the state is stale from now on. Start the
@@ -288,11 +280,11 @@ void zebra_gr_client_reconnect(struct zserv *client)
 
 	client->gr_instance_count = old_client->gr_instance_count;
 	client->restart_time = old_client->restart_time;
-	client->session_end = old_client->session_end;
+	client->stale_up_to = old_client->stale_up_to;
 	/*
 	 * The EVPN sweep keeps what was refreshed since the old session closed.
-	 * Its entries hold whole seconds, not the count of the routes: what the
-	 * old session sent in its last second is kept too.
+	 * Its entries hold whole seconds, not the session as the routes do: what
+	 * the old session sent in its last second is kept too.
 	 */
 	client->update_pending_time = old_client->restart_time;
 
@@ -410,7 +402,8 @@ void zread_client_capabilities(ZAPI_HANDLER_ARGS)
 				 * and the client does not send is stale.
 				 */
 				client->restart_time = monotime(NULL);
-				client->session_end = RIB_SESSION_ENDS_ZEBRA_START;
+				client->stale_up_to = rib_cut_raise(client->stale_up_to,
+								    RIB_CUT_ZEBRA_START);
 				zrouter.gr_stale_cleanup_time_recorded = true;
 			}
 
@@ -467,7 +460,7 @@ void zread_client_capabilities(ZAPI_HANDLER_ARGS)
 		 * Schedule for after anything already in the meta Q
 		 */
 		rib_add_gr_run(api.afi, api.vrf_id, client->proto, client->instance,
-			       client->session_end, client->update_pending_time, false);
+			       client->stale_up_to, client->update_pending_time, false);
 		zebra_gr_process_client_stale_routes(client, info);
 		break;
 	case ZEBRA_CLIENT_ROUTE_UPDATE_PENDING:
@@ -596,7 +589,7 @@ static void zebra_gr_route_stale_delete_timer_expiry(struct event *event)
 	}
 
 	/* Schedule GR info and stale client deletion */
-	rib_add_gr_run(0, info->vrf_id, client->proto, client->instance, 0, 0, true);
+	rib_add_gr_run(0, info->vrf_id, client->proto, client->instance, RIB_CUT_NONE, 0, true);
 }
 
 
@@ -607,12 +600,12 @@ static void zebra_gr_route_stale_delete_timer_expiry(struct event *event)
  * Returns true when a node is deleted else false
  */
 static bool zebra_gr_process_route_entry(struct route_node *rn, struct route_entry *re,
-					 uint64_t session_end, uint8_t proto)
+					 int64_t stale_up_to, uint8_t proto)
 {
 	struct nexthop *nexthop;
 
 	/* If the route is not refreshed after restart, delete the entry */
-	if (rib_taken_before_end(re->session_ends, session_end)) {
+	if (rib_session_is_stale(re->session, stale_up_to)) {
 		LOG_GR("GR %s: Client %s stale route %pFX is deleted", __func__,
 		       zebra_route_string(proto), &rn->p);
 		SET_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
@@ -684,7 +677,7 @@ static bool zebra_gr_unicast_stale_route_delete(struct route_table *table,
 			 */
 
 			if (re->type == gac->proto && re->instance == gac->instance &&
-			    zebra_gr_process_route_entry(rn, re, gac->session_end, gac->proto))
+			    zebra_gr_process_route_entry(rn, re, gac->stale_up_to, gac->proto))
 				n++;
 
 			/* If the max route count is reached
@@ -753,7 +746,7 @@ static int32_t zebra_gr_delete_stale_route(struct client_gr_info *info,
 	uint16_t instance;
 	struct zserv *s_client;
 	struct zserv *client;
-	uint64_t session_end;
+	int64_t stale_up_to;
 	time_t restart_time;
 
 	if ((info == NULL) || (zvrf == NULL))
@@ -767,7 +760,7 @@ static int32_t zebra_gr_delete_stale_route(struct client_gr_info *info,
 		}
 		proto = client->proto;
 		instance = client->instance;
-		session_end = client->session_end;
+		stale_up_to = client->stale_up_to;
 		restart_time = client->restart_time;
 	} else {
 		s_client = info->stale_client_ptr;
@@ -777,7 +770,7 @@ static int32_t zebra_gr_delete_stale_route(struct client_gr_info *info,
 		}
 		proto = s_client->proto;
 		instance = s_client->instance;
-		session_end = s_client->session_end;
+		stale_up_to = s_client->stale_up_to;
 		restart_time = s_client->restart_time;
 	}
 
@@ -790,7 +783,7 @@ static int32_t zebra_gr_delete_stale_route(struct client_gr_info *info,
 		 * Schedule for immediately after anything in the
 		 * meta-Q
 		 */
-		rib_add_gr_run(afi, info->vrf_id, proto, instance, session_end, restart_time,
+		rib_add_gr_run(afi, info->vrf_id, proto, instance, stale_up_to, restart_time,
 			       false);
 	}
 	return 0;
@@ -863,7 +856,7 @@ static void zebra_gr_process_client_stale_routes(struct zserv *client,
 }
 
 void zebra_gr_process_client(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
-			     uint64_t session_end, time_t update_pending_time,
+			     int64_t stale_up_to, time_t update_pending_time,
 			     bool stale_client_cleanup)
 {
 	struct zserv *client = zserv_find_client(proto, instance);
@@ -898,7 +891,7 @@ void zebra_gr_process_client(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t
 	gac->afi = afi;
 	gac->proto = proto;
 	gac->instance = instance;
-	gac->session_end = session_end;
+	gac->stale_up_to = stale_up_to;
 	gac->update_pending_time = update_pending_time;
 
 	/*

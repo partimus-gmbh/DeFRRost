@@ -3158,7 +3158,7 @@ struct meta_q_gr_run {
 	vrf_id_t vrf_id;
 	uint8_t proto;
 	uint16_t instance;
-	uint64_t session_end;
+	int64_t stale_up_to;
 	time_t update_pending_time;
 	bool stale_client_cleanup;
 };
@@ -3168,7 +3168,7 @@ static void process_subq_gr_run(struct listnode *lnode)
 	struct meta_q_gr_run *gr_run = listgetdata(lnode);
 
 	zebra_gr_process_client(gr_run->afi, gr_run->vrf_id, gr_run->proto, gr_run->instance,
-				gr_run->session_end, gr_run->update_pending_time,
+				gr_run->stale_up_to, gr_run->update_pending_time,
 				gr_run->stale_client_cleanup);
 
 	XFREE(MTYPE_WQ_WRAPPER, gr_run);
@@ -4446,7 +4446,7 @@ void rib_meta_queue_early_route_cleanup(const struct prefix *p, afi_t afi, safi_
 }
 
 int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
-		   uint64_t session_end, time_t update_pending_time, bool stale_client_cleanup)
+		   int64_t stale_up_to, time_t update_pending_time, bool stale_client_cleanup)
 {
 	struct meta_q_gr_run *gr_run;
 
@@ -4456,7 +4456,7 @@ int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
 	gr_run->proto = proto;
 	gr_run->vrf_id = vrf_id;
 	gr_run->instance = instance;
-	gr_run->session_end = session_end;
+	gr_run->stale_up_to = stale_up_to;
 	gr_run->update_pending_time = update_pending_time;
 	gr_run->stale_client_cleanup = stale_client_cleanup;
 
@@ -4514,7 +4514,6 @@ struct route_entry *zebra_rib_route_entry_new(vrf_id_t vrf_id, int type, uint16_
 	re->table = table_id;
 	re->vrf_id = vrf_id;
 	re->uptime = monotime(NULL);
-	re->session_ends = zebra_gr_session_ends();
 	/* the message of a client or of the kernel says otherwise */
 	re->session = RIB_SESSION_ZEBRA;
 	re->tag = tag;
@@ -4551,10 +4550,6 @@ int rib_add_multipath_nhe(afi_t afi, safi_t safi, struct prefix *p, struct prefi
 		return -1;
 
 	assert(!src_p || !src_p->prefixlen || afi == AFI_IP6);
-
-	/* the kernel had it before zebra started */
-	if (startup)
-		re->session_ends = RIB_SESSION_ENDS_NONE;
 
 	ere = XCALLOC(MTYPE_WQ_WRAPPER, sizeof(*ere));
 	ere->afi = afi;
@@ -4998,10 +4993,10 @@ void rib_sweep_table(struct route_table *table)
 				continue;
 
 			/*
-			 * Only what zebra read from the kernel at its
-			 * start and no client sent since.
+			 * Only what zebra has from the kernel alone, no
+			 * client sent it since zebra started.
 			 */
-			if (!rib_taken_before_end(re->session_ends, RIB_SESSION_ENDS_ZEBRA_START))
+			if (!rib_session_is_stale(re->session, RIB_CUT_ZEBRA_START))
 				continue;
 
 			/*
