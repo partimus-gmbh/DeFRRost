@@ -4979,13 +4979,13 @@ static bool zsvc_domain_enabled(const struct lyd_node *dom)
  * The declared EVPN state, from the whole tree of the commit: the domain
  * (EVPN on in model mode; validation allows one), its transport's admin-state
  * (enable admits the VNIs, disable none), the inventory of the bridge
- * domains and the L3VNIs, the vrf entries' L3VNIs by VRF name, the domain's
- * DAD and what only a model bgpd's mode applies (logged as ignored
- * otherwise). zebra_evpn_services_declare() stores it in every
- * mode and applies it in model mode only. Once per transaction, by the first
- * services finish, before that finish does anything: the finishes of the
- * domain, the vrf entry and the vpls run in the lib's order, and a VNI can
- * move between a bridge domain and a vrf entry's L3VNI in one commit.
+ * domains and the L3VNIs, the domain's DAD and what only a model bgpd's mode
+ * applies (logged as ignored otherwise). It is stored in every mode and
+ * applied in model mode only (zebra_evpn_services_declare()). Once per
+ * transaction, by the first services finish, before that finish does
+ * anything: the finishes of the domain, the vrf entry and the vpls run in
+ * the lib's order, and a VNI can move between a bridge domain and a vrf
+ * entry's L3VNI in one commit.
  */
 static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
 {
@@ -5000,7 +5000,6 @@ static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
 
 	if (args->tree)
 		dom = yang_dnode_get(args->tree, "/frr-services:services/domain");
-	decl.l3vnis = zsvc_l3vni_declared(args->tree);
 	zsvc_resolve_dad(dom, &decl.dad);
 	if (dom) {
 		yang_dnode_get_path(dom, decl.dad_path, sizeof(decl.dad_path));
@@ -5011,7 +5010,6 @@ static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
 	/* the instances follow it in the pass of the declaration */
 	zevpn_domain_declare(args->tree, dom, dom && zsvc_domain_enabled(dom));
 	zebra_evpn_services_declare(&decl);
-	darr_free(decl.l3vnis);
 }
 
 /* /services/evpn, the node level */

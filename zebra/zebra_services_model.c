@@ -874,25 +874,6 @@ static int svc_check_one_domain(const struct lyd_node *services, char *errmsg, s
 	return NB_OK;
 }
 
-struct zsvc_l3vni *zsvc_l3vni_declared(const struct lyd_node *tree)
-{
-	const struct lyd_node *vrf, *dom;
-	struct zsvc_l3vni *declared = NULL, *l3;
-
-	for (vrf = zsvc_vrf_first(tree); vrf; vrf = zsvc_vrf_next(vrf)) {
-		LY_LIST_FOR (svc_l3vpn_child(vrf), dom) {
-			if (strcmp(dom->schema->name, "domain") ||
-			    !yang_dnode_exists(dom, "evpn/l3vni"))
-				continue;
-			l3 = darr_append(declared);
-			memset(l3, 0, sizeof(*l3));
-			strlcpy(l3->vrf, zsvc_vrf_linux(vrf, NULL), sizeof(l3->vrf));
-			l3->vni = yang_dnode_get_uint32(dom, "evpn/l3vni");
-		}
-	}
-	return declared;
-}
-
 static struct zevpn_inst_entry *svc_inventory_add(struct zevpn_inst_entry **inv,
 						  enum zevpn_inst_kind kind,
 						  const struct lyd_node *dom, const char *entry,
@@ -948,40 +929,6 @@ struct zevpn_inst_entry *zsvc_inventory_build(const struct lyd_node *tree)
 		}
 	}
 	return inv;
-}
-
-/* The entry of l3s that is l3 (VRF name, VNI), NULL if none. */
-static const struct zsvc_l3vni *svc_l3vni_find(const struct zsvc_l3vni *l3s,
-					       const struct zsvc_l3vni *l3)
-{
-	const struct zsvc_l3vni *at;
-
-	darr_foreach_p (l3s, at)
-		if (at->vni == l3->vni && strmatch(at->vrf, l3->vrf))
-			return at;
-	return NULL;
-}
-
-static void svc_l3op_add(struct zsvc_l3op **ops, enum zsvc_l3op_kind kind,
-			 const struct zsvc_l3vni *l3)
-{
-	struct zsvc_l3op *op = darr_append(*ops);
-
-	op->kind = kind;
-	op->l3 = *l3;
-}
-
-void zsvc_l3vni_plan(const struct zsvc_l3vni *realized, const struct zsvc_l3vni *wanted,
-		     struct zsvc_l3op **ops)
-{
-	const struct zsvc_l3vni *l3;
-
-	darr_foreach_p (realized, l3)
-		if (!svc_l3vni_find(wanted, l3))
-			svc_l3op_add(ops, ZSVC_L3OP_REMOVE, l3);
-	darr_foreach_p (wanted, l3)
-		if (!svc_l3vni_find(realized, l3))
-			svc_l3op_add(ops, ZSVC_L3OP_ADD, l3);
 }
 
 /* The rows zebra applies from the tree in model mode only, besides bgpd's. */

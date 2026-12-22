@@ -94,17 +94,14 @@ static inline bool is_evpn_enabled(void)
 extern bool zebra_evpn_vni_admitted(vni_t vni);
 
 /*
- * What frr-services declares, from the whole tree of a commit
- * (zebra_services.c, once per transaction), stored in every mode, applied
- * in model mode:
- * - l3vnis: the l3vpns' L3VNIs, for the log: the instances of both kinds
- *   follow the inventory (zevpn_inventory_applied());
+ * What frr-services declares beside the domain and its instances
+ * (zebra_evpn_domain.h), from the whole tree of a commit (zebra_services.c,
+ * once per transaction), stored in every mode, applied in model mode:
  * - dad: the domain's duplicate address detection, as one set;
  * - mode_owned: the first path only a model bgpd's mode applies (logged
  *   as ignored while the mode is unset), "" if none.
  */
 struct zebra_evpn_decl {
-	struct zsvc_l3vni *l3vnis;
 	struct zsvc_dad dad;
 	/* the path of the domain's DAD set, with the domain's key */
 	char dad_path[XPATH_MAXLEN];

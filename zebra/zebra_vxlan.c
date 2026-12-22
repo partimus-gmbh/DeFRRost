@@ -6082,11 +6082,10 @@ void zebra_evpn_services_declare(struct zebra_evpn_decl *decl)
 	strlcpy(zevpn_mode_owned, decl->mode_owned, sizeof(zevpn_mode_owned));
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("frr-services: domain %s%s, underlay VRF %s, %u L3VNIs declared, EVPN mode %s",
+		zlog_debug("frr-services: domain %s%s, underlay VRF %s, EVPN mode %s",
 			   underlay ? "declared" : "none",
 			   !underlay || zevpn_domain_transport() ? "" : " (vxlan disabled)",
-			   underlay ? underlay : "-", darr_len(decl->l3vnis),
-			   zevpn_mode2str(zevpn_mode));
+			   underlay ? underlay : "-", zevpn_mode2str(zevpn_mode));
 	zebra_evpn_dad_applied_check();
 	/* applied in model mode only, kept for a later mode change */
 	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL)
