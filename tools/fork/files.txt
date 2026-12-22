@@ -338,6 +338,9 @@ tests/bgpd/test_rmap_set_words.c
 tests/fuzz/fuzz.c
 tests/fuzz/fuzz.h
 tests/fuzz/replay.c
+tests/fuzz/test_fuzz_isisd_pdu.c
+tests/fuzz/test_fuzz_isisd_pdu.h
+tests/fuzz/test_fuzz_isisd_tlvs.c
 tests/fuzz/test_fuzz_prefix.c
 tests/helpers/c/root_list_module.h
 tests/isisd/test_isis_cfg_hold.c
@@ -489,10 +492,10 @@ zebra/zebra_evpn_full.c
 zebra/zebra_evpn_full.h
 zebra/zebra_evpn_inst.c
 zebra/zebra_evpn_inst.h
-zebra/zebra_evpn_req.c
-zebra/zebra_evpn_req.h
 zebra/zebra_evpn_rcv.c
 zebra/zebra_evpn_rcv.h
+zebra/zebra_evpn_req.c
+zebra/zebra_evpn_req.h
 zebra/zebra_fec_label.c
 zebra/zebra_fec_label.h
 zebra/zebra_fpm_conf.c
