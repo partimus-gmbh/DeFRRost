@@ -262,11 +262,48 @@ static bool what_was_named(void)
 	return ok && nhg_fib_named(&fib, now, 2);
 }
 
+/* the kernel drops this one by itself */
+static bool second_drops(uint32_t id)
+{
+	return id == 2;
+}
+
+static bool what_was_left(void)
+{
+	struct nhg_fib_member sent[] = { { 1, 10, 100 }, { 2, 20, 200 }, { 3, 30, 300 } };
+	struct nhg_fib_member first[] = { { 1, 10, 100 } };
+	struct nhg_fib_member others[] = { { 1, 10, 100 }, { 3, 30, 300 } };
+	struct nhg_fib_member turned[] = { { 3, 30, 300 }, { 1, 10, 100 } };
+	struct nhg_fib_member more[] = { { 1, 10, 100 }, { 3, 30, 300 }, { 4, 40, 400 } };
+	struct nhg_fib fib = { .request = 5, .members = sent, .count = 3 };
+	struct nhg_fib never = {};
+	bool ok = nhg_fib_left(&fib, others, 2, second_drops);
+
+	/* nothing was lost */
+	ok &= nhg_fib_left(&fib, sent, 3, second_drops);
+	/* the kernel still has the first or the third */
+	ok &= !nhg_fib_left(&fib, first, 1, second_drops);
+	ok &= !nhg_fib_left(&fib, &others[1], 1, second_drops);
+	ok &= !nhg_fib_left(&fib, NULL, 0, second_drops);
+	/* it does not have the fourth, nor another order */
+	ok &= !nhg_fib_left(&fib, more, 3, second_drops);
+	ok &= !nhg_fib_left(&fib, turned, 2, second_drops);
+	ok &= !nhg_fib_left(&never, NULL, 0, second_drops);
+
+	/* it dropped the third too, and zebra sent it again */
+	others[1].request = 301;
+	ok &= !nhg_fib_left(&fib, others, 2, second_drops);
+	others[1].request = 300;
+	others[1].weight = 31;
+	return ok && !nhg_fib_left(&fib, others, 2, second_drops);
+}
+
 int main(int argc, char **argv)
 {
 	report("every event in every state", every_event());
 	report("every two events in every state", every_two_events());
 	report("a request names ids, weights and requests", what_was_named());
+	report("what is left of a request is known", what_was_left());
 	printf("end.\n");
 	return failed;
 }

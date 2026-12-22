@@ -12,3 +12,4 @@ class TestZebraNhgFibState(frrtest.TestMultiOut):
 TestZebraNhgFibState.okfail("every event in every state")
 TestZebraNhgFibState.okfail("every two events in every state")
 TestZebraNhgFibState.okfail("a request names ids, weights and requests")
+TestZebraNhgFibState.okfail("what is left of a request is known")
