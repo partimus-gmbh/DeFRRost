@@ -1284,7 +1284,8 @@ extern int nb_candidate_edit(struct nb_config *candidate, const struct nb_node *
  * A delete or a remove frees the one node xpath names, with its subtree,
  * or nothing: an implicit default and an xpath that names several nodes
  * are nothing to free. The root ("" or "/") is the whole tree. On every
- * result but NB_OK the candidate is unchanged.
+ * result but NB_OK the candidate is unchanged, whatever the operation: its
+ * data, their order and their flags. A caller needs no copy to undo it.
  *
  * Returns:
  *    - NB_OK on success, for a delete or a remove: it freed its node.

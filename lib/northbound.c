@@ -1284,6 +1284,206 @@ int nb_candidate_edit(struct nb_config *candidate, const struct nb_node *nb_node
 	return NB_OK;
 }
 
+/*
+ * The journal of one edit of a tree: what the edit did to the candidate,
+ * step by step. Undone from the last step to the first, the candidate is
+ * what it was, its order, values and flags included. It costs what the
+ * edit touches. Its entries point into the candidate, so nothing else may
+ * change the candidate until nb_edit_journal_end().
+ */
+enum nb_edit_step {
+	/* node was added, with what is below it */
+	NB_EDIT_ADDED,
+	/* node was taken out: the journal owns it */
+	NB_EDIT_REMOVED,
+	/* the leaf or anydata node may get another value: saved is the old one */
+	NB_EDIT_VALUE,
+	/* the inner node may get other flags: these are the old ones */
+	NB_EDIT_FLAGS,
+};
+
+struct nb_edit_entry {
+	enum nb_edit_step step;
+	struct lyd_node *node;
+	struct lyd_node *saved;
+	uint32_t flags;
+	/*
+	 * The place of a removed node: its parent and, where the user orders
+	 * the instances, the one after it or else the one before it.
+	 */
+	struct lyd_node *parent, *next, *prev;
+};
+
+struct nb_edit_journal {
+	struct nb_config *config;
+	struct nb_edit_entry *entries; /* darr */
+};
+
+static void dnode_free(struct nb_config *config, struct lyd_node *dnode)
+{
+	if (config->dnode == dnode)
+		config->dnode = dnode->next;
+	lyd_free_tree(dnode);
+}
+
+static struct nb_edit_entry *nb_edit_journal_add(struct nb_edit_journal *journal,
+						 enum nb_edit_step step, struct lyd_node *node)
+{
+	struct nb_edit_entry *entry = darr_append(journal->entries);
+
+	memset(entry, 0, sizeof(*entry));
+	entry->step = step;
+	entry->node = node;
+	return entry;
+}
+
+static void nb_edit_journal_flags(struct nb_edit_journal *journal, struct lyd_node *node)
+{
+	nb_edit_journal_add(journal, NB_EDIT_FLAGS, node)->flags = node->flags;
+}
+
+/* Take dnode out of the candidate. */
+static void nb_edit_journal_remove(struct nb_edit_journal *journal, struct lyd_node *dnode)
+{
+	struct nb_edit_entry *entry;
+	struct lyd_node *up;
+
+	/* putting it back may touch them */
+	for (up = lyd_parent(dnode); up; up = lyd_parent(up))
+		nb_edit_journal_flags(journal, up);
+
+	entry = nb_edit_journal_add(journal, NB_EDIT_REMOVED, dnode);
+	entry->parent = lyd_parent(dnode);
+	if (lysc_is_userordered(dnode->schema)) {
+		if (dnode->next && dnode->next->schema == dnode->schema)
+			entry->next = dnode->next;
+		/* the first sibling's prev is the last one */
+		else if (dnode->prev->next && dnode->prev->schema == dnode->schema)
+			entry->prev = dnode->prev;
+	}
+	if (journal->config->dnode == dnode)
+		journal->config->dnode = dnode->next;
+	lyd_unlink_tree(dnode);
+}
+
+/*
+ * libyang's merge calls it for every node of the data: with the node of
+ * the candidate it matches, before that one changes, or without src for a
+ * node it just added.
+ */
+static LY_ERR nb_edit_journal_merge_cb(struct lyd_node *dnode, const struct lyd_node *src,
+				       void *arg)
+{
+	struct nb_edit_journal *journal = arg;
+	struct lyd_node *saved = NULL;
+	LY_ERR err;
+
+	if (!src) {
+		nb_edit_journal_add(journal, NB_EDIT_ADDED, dnode);
+		return LY_SUCCESS;
+	}
+	if (dnode->schema->nodetype & (LYS_LEAF | LYS_ANYDATA)) {
+		err = lyd_dup_single(dnode, NULL, LYD_DUP_RECURSIVE | LYD_DUP_WITH_FLAGS, &saved);
+		if (err)
+			return err;
+		nb_edit_journal_add(journal, NB_EDIT_VALUE, dnode)->saved = saved;
+	} else if (dnode->schema->nodetype == LYS_CONTAINER) {
+		/* a container with implicit nodes only stops being a default */
+		nb_edit_journal_flags(journal, dnode);
+	}
+	return LY_SUCCESS;
+}
+
+/*
+ * yang_config_merge() of tree into the candidate. The merge copies what it
+ * adds: a merge that consumes its source (LYD_MERGE_DESTRUCT, libyang
+ * 5.11) keeps the sort nodes of a list's entries that were present already
+ * and then sorts the next list it adds to, also one the user orders.
+ */
+static LY_ERR nb_edit_journal_merge(struct nb_edit_journal *journal, const struct lyd_node *tree)
+{
+	struct nb_config *config = journal->config;
+	const struct lyd_node *top, *node;
+	struct lyd_node *dflt;
+	char xpath[XPATH_MAXLEN];
+
+	/* the default instance of a value that the data holds, see yang.h */
+	LY_LIST_FOR (tree, top) {
+		LYD_TREE_DFS_BEGIN (top, node) {
+			if (config->dnode && node->schema->nodetype == LYS_LEAFLIST) {
+				lyd_path(node, LYD_PATH_STD, xpath, sizeof(xpath));
+				dflt = yang_dnode_get(config->dnode, xpath);
+				if (dflt && CHECK_FLAG(dflt->flags, LYD_DEFAULT))
+					nb_edit_journal_remove(journal, dflt);
+			}
+			LYD_TREE_DFS_END(top, node);
+		}
+	}
+	return lyd_merge_module(&config->dnode, tree, NULL, nb_edit_journal_merge_cb, journal,
+				LYD_MERGE_WITH_FLAGS);
+}
+
+/* Put dnode, which is in no tree, into the candidate: it fits, it was there. */
+static void nb_edit_journal_put(struct nb_config *config, const struct nb_edit_entry *entry,
+				struct lyd_node *dnode)
+{
+	LY_ERR err;
+
+	if (entry->next)
+		err = lyd_insert_before(entry->next, dnode);
+	else if (entry->prev)
+		err = lyd_insert_after(entry->prev, dnode);
+	else if (entry->parent)
+		err = lyd_insert_child(entry->parent, dnode);
+	else
+		err = lyd_insert_sibling(config->dnode, dnode, &config->dnode);
+	assert(!err);
+}
+
+static void nb_edit_journal_undo(struct nb_edit_journal *journal)
+{
+	struct nb_config *config = journal->config;
+	struct nb_edit_entry *entry;
+
+	for (size_t i = darr_len(journal->entries); i-- > 0;) {
+		entry = &journal->entries[i];
+		switch (entry->step) {
+		case NB_EDIT_ADDED:
+			dnode_free(config, entry->node);
+			break;
+		case NB_EDIT_REMOVED:
+			nb_edit_journal_put(config, entry, entry->node);
+			break;
+		case NB_EDIT_VALUE:
+			entry->parent = lyd_parent(entry->node);
+			dnode_free(config, entry->node);
+			nb_edit_journal_put(config, entry, entry->saved);
+			break;
+		case NB_EDIT_FLAGS:
+			entry->node->flags = entry->flags;
+			break;
+		}
+	}
+	if (config->dnode)
+		config->dnode = lyd_first_sibling(config->dnode);
+}
+
+/* The edit stays or, without keep, goes. */
+static void nb_edit_journal_end(struct nb_edit_journal *journal, bool keep)
+{
+	struct nb_edit_entry *entry;
+
+	if (!keep)
+		nb_edit_journal_undo(journal);
+	else
+		darr_foreach_p (journal->entries, entry) {
+			if (entry->step == NB_EDIT_REMOVED)
+				lyd_free_tree(entry->node);
+			lyd_free_tree(entry->saved);
+		}
+	darr_free(journal->entries);
+}
+
 static int nb_candidate_edit_tree_add(struct nb_config *candidate,
 				      enum nb_operation operation,
 				      LYD_FORMAT format, const char *xpath,
@@ -1295,7 +1495,7 @@ static int nb_candidate_edit_tree_add(struct nb_config *candidate,
 	struct lyd_node *parent = NULL;
 	struct lyd_node *dnode = NULL;
 	struct lyd_node *existing = NULL;
-	struct lyd_node *ex_parent = NULL;
+	struct nb_edit_journal journal = { .config = candidate };
 	char *parent_xpath = NULL;
 	struct ly_in *in;
 	LY_ERR err;
@@ -1392,11 +1592,8 @@ static int nb_candidate_edit_tree_add(struct nb_config *candidate,
 	}
 
 	/* check if the node already exists in candidate */
-	if (operation == NB_OP_CREATE || operation == NB_OP_MODIFY)
-		existing = yang_dnode_get(candidate->dnode, xpath_created);
-	else if (operation == NB_OP_CREATE_EXCL || operation == NB_OP_REPLACE) {
-		existing = yang_dnode_get(candidate->dnode, xpath_created);
-
+	existing = yang_dnode_get(candidate->dnode, xpath_created);
+	if (existing && (operation == NB_OP_CREATE_EXCL || operation == NB_OP_REPLACE)) {
 		/* if the existing node is implicit default, ignore */
 		/* Q: Is this correct for CREATE_EXCL which is supposed to error
 		 * if the resouurce already exists? This is used by RESTCONF
@@ -1404,71 +1601,31 @@ static int nb_candidate_edit_tree_add(struct nb_config *candidate,
 		 * doesn't say POST fails if resource exists "unless it was a
 		 * default".
 		 */
-		if (existing && (existing->flags & LYD_DEFAULT))
+		if (existing->flags & LYD_DEFAULT)
 			existing = NULL;
-
-		if (existing) {
-			if (operation == NB_OP_CREATE_EXCL) {
-				snprintf(errmsg, errmsg_len,
-					 "Data already exists");
-				ret = NB_ERR_EXISTS;
-				goto done;
-			}
-
-			if (root) {
-				candidate->dnode = NULL;
-			} else {
-				/* if it's the first top-level node, update candidate */
-				if (candidate->dnode == existing)
-					candidate->dnode =
-						candidate->dnode->next;
-
-				ex_parent = lyd_parent(existing);
-				lyd_unlink_tree(existing);
-			}
+		if (existing && operation == NB_OP_CREATE_EXCL) {
+			snprintf(errmsg, errmsg_len, "Data already exists");
+			ret = NB_ERR_EXISTS;
+			goto done;
 		}
 	}
 
-	err = yang_config_merge(&candidate->dnode, tree, LYD_MERGE_DESTRUCT | LYD_MERGE_WITH_FLAGS);
-	tree = NULL; /* LYD_MERGE_DESTRUCT consumed the tree, also on an error */
+	if (existing && operation == NB_OP_REPLACE) {
+		if (root)
+			while (candidate->dnode)
+				nb_edit_journal_remove(&journal, candidate->dnode);
+		else
+			nb_edit_journal_remove(&journal, existing);
+	}
+	err = nb_edit_journal_merge(&journal, tree);
+	nb_edit_journal_end(&journal, !err);
 	if (err) {
-		/* if replace failed, restore the original node */
-		if (existing && operation == NB_OP_REPLACE) {
-			if (root) {
-				/* Restoring the whole config. */
-				candidate->dnode = existing;
-			} else if (ex_parent) {
-				/*
-				 * Restoring a nested node. Insert it as a
-				 * child.
-				 */
-				lyd_insert_child(ex_parent, existing);
-			} else {
-				/*
-				 * Restoring a top-level node. Insert it as a
-				 * sibling to candidate->dnode to make sure
-				 * the linkage is correct.
-				 */
-				lyd_insert_sibling(candidate->dnode, existing,
-						   &candidate->dnode);
-			}
-		}
 		yang_print_errors(ly_native_ctx, errmsg, errmsg_len);
 		ret = NB_ERR;
 		goto done;
-	} else {
-		if (!existing)
-			*created = true;
-		/*
-		 * Free existing node after replace.
-		 * We're using `lyd_free_siblings` here to free the whole
-		 * tree if we replaced the root node. It won't affect other
-		 * siblings if it wasn't root, because the existing node
-		 * was unlinked from the tree.
-		 */
-		if (existing && operation == NB_OP_REPLACE)
-			lyd_free_siblings(existing);
 	}
+	if (!existing)
+		*created = true;
 
 	ret = NB_OK;
 done:
@@ -1766,13 +1923,6 @@ static void nb_edit_undo_scope(struct nb_edit_undo *undo)
 		n = xpath_steps(undo->path, ends, NB_EDIT_UNDO_STEPS);
 		undo->path[n > 1 ? ends[n - 2] : 0] = '\0';
 	}
-}
-
-static void dnode_free(struct nb_config *config, struct lyd_node *dnode)
-{
-	if (config->dnode == dnode)
-		config->dnode = dnode->next;
-	lyd_free_tree(dnode);
 }
 
 /*
