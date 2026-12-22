@@ -947,6 +947,28 @@ static void bgp_graceful_stale_timer_expire(struct event *event)
 }
 
 /*
+ * Cancel a timer of struct graceful_restart_info and free its argument,
+ * a struct afi_safi_info that only the timer refers to.
+ */
+void bgp_gr_timer_cancel(struct event **timer)
+{
+	if (*timer) {
+		void *info = EVENT_ARG(*timer);
+
+		XFREE(MTYPE_TMP, info);
+	}
+	event_cancel(timer);
+}
+
+/* Cancel every timer of gr_info: each argument points to the instance. */
+void bgp_gr_info_timers_cancel(struct graceful_restart_info *gr_info)
+{
+	bgp_gr_timer_cancel(&gr_info->t_select_deferral);
+	bgp_gr_timer_cancel(&gr_info->t_select_deferral_tier2);
+	bgp_gr_timer_cancel(&gr_info->t_route_select);
+}
+
+/*
  * Start the tier-2 selection deferral timer thread for the specified AFI, SAFI,
  * mark peers from whom we need an EOR
  */
@@ -1739,12 +1761,7 @@ void bgp_gr_check_path_select(struct bgp *bgp, afi_t afi, safi_t safi)
 		 */
 		if (!BGP_SUPPRESS_FIB_ENABLED(bgp) || !bgp->gr_info[afi][safi].gr_deferred ||
 		    !bgp_fibupd_safi(safi)) {
-			if (event_is_scheduled(gr_info->t_select_deferral)) {
-				void *info = EVENT_ARG(gr_info->t_select_deferral);
-
-				XFREE(MTYPE_TMP, info);
-			}
-			event_cancel(&gr_info->t_select_deferral);
+			bgp_gr_timer_cancel(&gr_info->t_select_deferral);
 		}
 
 		/*
@@ -1752,12 +1769,7 @@ void bgp_gr_check_path_select(struct bgp *bgp, afi_t afi, safi_t safi)
 		 * then cancel the timer.
 		 */
 		if (!multihop_eors_pending) {
-			if (event_is_scheduled(gr_info->t_select_deferral_tier2)) {
-				void *info = EVENT_ARG(gr_info->t_select_deferral_tier2);
-
-				XFREE(MTYPE_TMP, info);
-			}
-			event_cancel(&gr_info->t_select_deferral_tier2);
+			bgp_gr_timer_cancel(&gr_info->t_select_deferral_tier2);
 
 			gr_info->select_defer_over_tier2 = true;
 			if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
@@ -1891,12 +1903,7 @@ static void bgp_start_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi,
 	 * cycle complete and zebra would get UPDATE_COMPLETE before the
 	 * new multihop End-of-RIB. Cancel the timer and drop its flags.
 	 */
-	if (event_is_scheduled(gr_info->t_select_deferral_tier2)) {
-		void *info = EVENT_ARG(gr_info->t_select_deferral_tier2);
-
-		XFREE(MTYPE_TMP, info);
-	}
-	event_cancel(&gr_info->t_select_deferral_tier2);
+	bgp_gr_timer_cancel(&gr_info->t_select_deferral_tier2);
 
 	gr_info->select_defer_over = false;
 	gr_info->select_defer_over_tier2 = false;
