@@ -799,7 +799,7 @@ static void format_item_ext_subtlvs(struct isis_ext_subtlvs *exts, struct sbuf *
 
 			arr_adj_json = json_object_new_array();
 			json_object_object_add(json, "lanAdjSid", arr_adj_json);
-			for (lan = (struct isis_lan_adj_sid *)exts->adj_sid.head; lan;
+			for (lan = (struct isis_lan_adj_sid *)exts->lan_sid.head; lan;
 			     lan = lan->next) {
 				if (((mtid == ISIS_MT_IPV4_UNICAST) && (lan->family != AF_INET)) ||
 				    ((mtid == ISIS_MT_IPV6_UNICAST) && (lan->family != AF_INET6)))
