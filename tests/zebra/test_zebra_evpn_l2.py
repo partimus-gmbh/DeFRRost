@@ -45,6 +45,31 @@ for case in [
     "unchanged: one entry gone, the other stays",
     "unchanged: one entry gone, one end",
     "unchanged: ran to the end",
+    "order: the bridge domains",
+    "order: the subnet's end before its bridge domain's",
+    "order: the bridge domain's end before its L3VNI's",
+    "order: the L3VNI's end before a start",
+    "order: ran to the end",
+    "order, moved: the bridge domains",
+    "order, moved: the subnet's end before its bridge domain's",
+    "order, moved: the bridge domain's end before its L3VNI's",
+    "order, moved: the L3VNI's end before a start",
+    "order, moved: ran to the end",
+]:
+    TestZebraEvpnL2.okfail(case)
+
+for first in ["the bridge domain's device", "the L3VNI's device"]:
+    for case in [
+        "full read: a bridge domain whose device is up, once",
+        "full read: the L3VNI before the bridge domain",
+        "full read: the bridge domain before the end of it",
+        "full read: a held L3VNI is not announced",
+        "full read: the bridge domain still is",
+        "full read, %s first: ran to the end" % first,
+    ]:
+        TestZebraEvpnL2.okfail(case)
+
+for case in [
     "devices: none, no instance",
     "devices: one comes, it starts, one nothing declares does not",
     "devices: and is held",

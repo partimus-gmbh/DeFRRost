@@ -9,6 +9,7 @@
  * - another entry is another instance: what bgpd told the one before it does
  *   not stay, on a device per VNI and on a single one;
  * - a commit that leaves the entry leaves the instance;
+ * - the order of what bgpd is told, in one commit and in a full read;
  * - the devices: one that goes, a second one, one zebra may not use.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -86,9 +87,11 @@ static void check(const char *name, const char *got, const char *want)
 	}
 }
 
-#define RED_ID	10
-#define BLUE_ID 20
-#define U_ID	60
+#define RED_L3VNI 4001
+#define RED_ID	  10
+#define BLUE_ID	  20
+#define U_ID	  60
+#define L3_VLAN	  40
 
 /* An interface of zebra in the VRF vrf_id, which it makes where there is none. */
 static struct interface *dev_new(const char *name, enum zebra_iftype type, vrf_id_t vrf_id)
@@ -114,6 +117,15 @@ static void vrf_device(const char *name, vrf_id_t vrf_id, uint32_t table)
 	if (renamed && vrf == had)
 		zebra_vrf_renamed(vrf);
 	zebra_vrf_device_table(vrf, table);
+}
+
+/* The VRF device goes; its VRF stays, as one the configuration holds. */
+static void vrf_device_gone(const char *name)
+{
+	struct vrf *vrf = vrf_lookup_by_name(name);
+
+	zebra_vrf_device_gone(vrf);
+	vrf_delete(vrf);
 }
 
 /*
@@ -170,6 +182,10 @@ static void declare_json(const char *json)
 	node->cbs.apply_finish(&args);
 	lyd_free_all(tree);
 }
+
+#define L3VPN_JSON(domain)                                                                        \
+	",\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"" domain                                \
+	"\",\"evpn\":{\"l3vni\":4001}}]}"
 /* a bridge domain, more: further leaves of it, evpn: further leaves of its EVPN block */
 #define BD_JSON(name, more, domain, vni, evpn)                                                    \
 	"{\"name\":\"" name "\"," more "\"domain\":[{\"name\":\"" domain                          \
@@ -213,6 +229,24 @@ static void set_up(struct interface *ifp, bool up)
 	SET_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE);
 	ifp->flags = up ? IFF_UP | IFF_RUNNING | IFF_LOWER_UP : 0;
 	assert(if_is_operative(ifp) == up);
+}
+
+static void vxlan_up(struct interface *vx, bool up)
+{
+	set_up(vx, up);
+	if (up)
+		zebra_vxlan_if_up(vx);
+	else
+		zebra_vxlan_if_down(vx);
+}
+
+static void svi_up(struct interface *svi, bool up)
+{
+	set_up(svi, up);
+	if (up)
+		zebra_vxlan_svi_up(svi, bridge);
+	else
+		zebra_vxlan_svi_down(svi, bridge);
 }
 
 /* An operative VXLAN device in the bridge that zebra was not told of yet */
@@ -278,6 +312,28 @@ static void devices_make(bool svd)
 	vx = vxlan_dev("vxs", true);
 	zebra_vxlan_if_add(vx);
 	vni_map_told(vx, 2);
+}
+
+/* a VLAN device of the bridge on the VLAN vid, up, with an address */
+static struct interface *svi_new(const char *name, vlanid_t vid, vrf_id_t vrf_id,
+				 const char *address)
+{
+	struct interface *svi = dev_new(name, ZEBRA_IF_VLAN, vrf_id);
+	struct zebra_if *zif = svi->info;
+	struct connected *c;
+	struct prefix p;
+
+	zif->link = bridge;
+	zif->link_ifindex = bridge->ifindex;
+	zif->l2info.vl.vid = vid;
+	svi->hw_addr[0] = 0x02;
+	svi->hw_addr[5] = vid;
+	svi->hw_addr_len = ETH_ALEN;
+	str2prefix(address, &p);
+	c = connected_add_by_prefix(svi, &p, NULL);
+	SET_FLAG(c->conf, ZEBRA_IFC_REAL);
+	svi_up(svi, true);
+	return svi;
 }
 
 /* zebra works off what waits in its queue */
@@ -531,6 +587,21 @@ static void unchanged_rows(void)
 	check_told("unchanged: one entry gone, one end", first, "end 101");
 }
 
+/* The devices of a bridge domain with a subnet in RED and of RED's L3VNI, l2_first: made before */
+static void routed_devices(bool l2_first)
+{
+	if (l2_first)
+		vxlan_new("vx101", 101, 11, false);
+	vxlan_new("vx-l3", RED_L3VNI, L3_VLAN, false);
+	svi_new("svi-l3", L3_VLAN, RED_ID, "10.9.0.1/32");
+	if (!l2_first)
+		vxlan_new("vx101", 101, 11, false);
+	vxlan_new("vx102", 102, 12, false);
+	svi_new("svi11", 11, RED_ID, "10.1.0.1/24");
+}
+
+#define ROUTED_BD BD_JSON("bd1", "\"vrf\":\"RED\",", "dc", "101", SUBNET_JSON)
+
 /* A position in the messages from first on: of command about vni (0: any), -1 for none */
 static int sent_pos(unsigned int first, uint16_t command, vni_t vni)
 {
@@ -540,6 +611,92 @@ static int sent_pos(unsigned int first, uint16_t command, vni_t vni)
 		if (sent_at(i)->command == command && (!vni || sent_at(i)->vni == vni))
 			return i - first;
 	return -1;
+}
+
+static void check_before(const char *name, int a, int b)
+{
+	check(name, a < 0 || b < 0 ? "not both sent" : a < b ? "before" : "behind", "before");
+}
+
+/* One commit ends and starts instances of both kinds. */
+static void order_rows(void)
+{
+	unsigned int first;
+
+	routed_devices(true);
+	declare_as("dc", "default", true, L3VPN_JSON("dc"), ROUTED_BD);
+	kernel_reads_end();
+	zebra_settle();
+	first = sent_count();
+	declare_as("dc", "default", true, "", BD("bd2", "102"));
+	zebra_settle();
+	check_told("order: the bridge domains", first, "end 101, start 102");
+	check_before("order: the subnet's end before its bridge domain's",
+		     sent_pos(first, ZEBRA_IP_PREFIX_ROUTE_DEL, 0),
+		     sent_pos(first, ZEBRA_VNI_DEL, 101));
+	check_before("order: the bridge domain's end before its L3VNI's",
+		     sent_pos(first, ZEBRA_VNI_DEL, 101),
+		     sent_pos(first, ZEBRA_L3VNI_DEL, RED_L3VNI));
+	check_before("order: the L3VNI's end before a start",
+		     sent_pos(first, ZEBRA_L3VNI_DEL, RED_L3VNI),
+		     sent_pos(first, ZEBRA_VNI_ADD, 102));
+}
+
+/* The same with an underlay that moves */
+static void order_moved_rows(void)
+{
+	unsigned int first;
+
+	routed_devices(true);
+	declare_as("dc", "default", true, L3VPN_JSON("dc"), ROUTED_BD "," BD("bd2", "102"));
+	kernel_reads_end();
+	zebra_settle();
+	first = sent_count();
+	declare_as("dc", "U", true, "", BD("bd2", "102"));
+	zebra_settle();
+	check_told("order, moved: the bridge domains", first, "end 101, end 102, start 102");
+	check_before("order, moved: the subnet's end before its bridge domain's",
+		     sent_pos(first, ZEBRA_IP_PREFIX_ROUTE_DEL, 0),
+		     sent_pos(first, ZEBRA_VNI_DEL, 101));
+	check_before("order, moved: the bridge domain's end before its L3VNI's",
+		     sent_pos(first, ZEBRA_VNI_DEL, 101),
+		     sent_pos(first, ZEBRA_L3VNI_DEL, RED_L3VNI));
+	check_before("order, moved: the L3VNI's end before a start",
+		     sent_pos(first, ZEBRA_L3VNI_DEL, RED_L3VNI),
+		     sent_pos(first, ZEBRA_VNI_ADD, 102));
+}
+
+/* bgpd asks for all: the L3 instances, then the L2 instances, whichever device came first. */
+static bool replay_l2_first;
+
+static void replay_rows(void)
+{
+	unsigned int first;
+
+	routed_devices(replay_l2_first);
+	declare_as("dc", "default", true, L3VPN_JSON("dc"), ROUTED_BD "," BD("bd2", "102"));
+	kernel_reads_end();
+	vxlan_up(if_lookup_by_name("vx102", VRF_DEFAULT), false);
+	zebra_settle();
+	first = sent_count();
+	bgpd_ask_all();
+	kernel_reads_end();
+	zebra_settle();
+	check_told("full read: a bridge domain whose device is up, once", first, "start 101");
+	check_before("full read: the L3VNI before the bridge domain",
+		     sent_pos(first, ZEBRA_L3VNI_ADD, RED_L3VNI),
+		     sent_pos(first, ZEBRA_VNI_ADD, 101));
+	check_before("full read: the bridge domain before the end of it",
+		     sent_pos(first, ZEBRA_VNI_ADD, 101),
+		     sent_pos(first, ZEBRA_EVPN_REPLAY_DONE, 0));
+	vrf_device_gone("RED");
+	zebra_settle();
+	first = sent_count();
+	bgpd_ask_all();
+	kernel_reads_end();
+	check("full read: a held L3VNI is not announced",
+	      sent_pos(first, ZEBRA_L3VNI_ADD, 0) < 0 ? "no" : "it is", "no");
+	check_told("full read: the bridge domain still is", first, "start 101");
 }
 
 /* The carriers of a VNI come and go under one declaration. */
@@ -763,6 +920,14 @@ int main(int argc, char **argv)
 	changes_all();
 	in_child("renamed with more: ran to the end", renamed_with_rows);
 	in_child("unchanged: ran to the end", unchanged_rows);
+	in_child("order: ran to the end", order_rows);
+	in_child("order, moved: ran to the end", order_moved_rows);
+	printf("-- the bridge domain's device first\n");
+	replay_l2_first = true;
+	in_child("full read, the bridge domain's device first: ran to the end", replay_rows);
+	printf("-- the L3VNI's device first\n");
+	replay_l2_first = false;
+	in_child("full read, the L3VNI's device first: ran to the end", replay_rows);
 	in_child("devices: ran to the end", device_rows);
 	in_child("foreign: ran to the end", device_foreign_rows);
 	in_child("single device: ran to the end", device_single_rows);
