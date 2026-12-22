@@ -27,13 +27,15 @@ AM_CXXFLAGS = \
 # development build, but those whose warnings wait. Upstream's files keep
 # their warnings. $< is the source of a
 # compile; in a link it is an object, which is no fork file.
+# fork_werror_c is in .fork-werror.mk, which make writes and reads again when
+# the list is newer. Its recipe removes the objects of a file new on the list.
 if DEV_BUILD
 FORK_WERROR = -Werror
 endif
-#AUTODERP# fork_files_txt := $(top_srcdir)/tools/fork/files.txt
-#AUTODERP# fork_c_files := $(filter %.c,$(shell sed -e '/^\# warnings wait$$/,$$d' -e 's/[[:space:]]*\#.*//' "$(fork_files_txt)"))
-#AUTODERP# fork_c_waiting := $(shell sed -e '1,/^\# warnings wait$$/d' -e 's/[[:space:]]*\#.*//' "$(fork_files_txt)")
-#AUTODERP# fork_werror_c := $(filter-out $(fork_c_waiting),$(fork_c_files))
+#AUTODERP# ifneq ($(FORK_WERROR),)
+#AUTODERP# include .fork-werror.mk
+#AUTODERP# .fork-werror.mk: $(top_srcdir)/tools/fork/files.txt $(top_srcdir)/tools/fork/files.sh $(top_srcdir)/tools/fork/werror-mk.sh ; @bash $(top_srcdir)/tools/fork/werror-mk.sh $(top_srcdir) $@
+#AUTODERP# endif
 #AUTODERP# override CFLAGS += $(if $(filter $(fork_werror_c),$(patsubst $(top_srcdir)/%,%,$<)),$(FORK_WERROR))
 
 # CPPFLAGS_BASE does not contain the include path for overriding assert.h,
@@ -214,12 +216,15 @@ include vtysh/subdir.am
 include tests/subdir.am
 include tests/topotests/subdir.am
 
-DISTCLEANFILES += frr.pc tools/frr.pc
+DISTCLEANFILES += frr.pc tools/frr.pc .fork-werror.mk
 tools_pkgconfigdir = @pkgconfigdir@
 tools_pkgconfig_DATA = frr.pc
 
 EXTRA_DIST += \
 	aclocal.m4 \
+	tools/fork/files.sh \
+	tools/fork/files.txt \
+	tools/fork/werror-mk.sh \
 	README.md \
 	m4/README.txt \
 	m4/libtool-whole-archive.patch \
