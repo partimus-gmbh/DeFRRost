@@ -2,8 +2,8 @@
 /*
  * zebra's EVPN domain: the declared domain of frr-services and the
  * inventory of the EVPN instances declared in it, read from the tree of
- * every services commit, beside the instances zebra makes. Nothing that
- * makes, admits, looks up or announces an instance reads it.
+ * every services commit. The L3 instances are made from it
+ * (zebra_evpn_l3.h), the L2 instances stand beside it.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -24,10 +24,18 @@ struct lyd_node;
  * domain entry (NULL: none, the object is freed), enabled its transport's
  * admin-state. The inventory is built from tree, the plan from the last
  * inventory to it numbers its incarnations and is logged (debug zebra
- * vxlan), nothing else runs it.
+ * vxlan), nothing else runs it: what an L3 instance does is the plan of its
+ * set.
  */
 extern void zevpn_domain_declare(const struct lyd_node *tree, const struct lyd_node *dom,
 				 bool enabled);
+/*
+ * The inventory that is applied (darr, both kinds, in the tree's order) and
+ * the transport's admin-state: that of the last commit, empty until bgpd
+ * stated the model mode. The only way to it: a declaration that is stored
+ * and not applied is not to be taken for one that is.
+ */
+extern const struct zevpn_inst_entry *zevpn_inventory_applied(bool *transport);
 /* zebra ends: the object goes, nothing is read. */
 extern void zevpn_domain_terminate(void);
 

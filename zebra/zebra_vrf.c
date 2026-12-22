@@ -217,10 +217,8 @@ static int zebra_vrf_enable(struct vrf *vrf)
 		zvrf->rnh_table_multicast[afi] = table;
 	}
 
-	/* Kick off any VxLAN-EVPN processing. */
-	zebra_vxlan_vrf_enable(zvrf);
-	/* an L3VNI frr-services declares for the VRF's name */
-	zebra_evpn_vrf_state_changed(zvrf);
+	/* EVPN's VRF, an L3VNI that frr-services declares for the VRF's name */
+	zebra_evpn_vrf_state_changed();
 
 	return 0;
 }
@@ -310,11 +308,8 @@ static int zebra_vrf_disable(struct vrf *vrf)
 		zlog_debug("VRF %s id %u is now inactive", zvrf_name(zvrf),
 			   zvrf_id(zvrf));
 
-	/* frr-services' L3VNI of the VRF is taken back first */
-	zebra_evpn_vrf_state_changed(zvrf);
-
-	/* Stop any VxLAN-EVPN processing. */
-	zebra_vxlan_vrf_disable(zvrf);
+	/* what EVPN has in the VRF goes, before the clients hear of its end */
+	zebra_evpn_vrf_state_changed();
 
 	rtadv_vrf_terminate(zvrf);
 
@@ -406,8 +401,6 @@ static int zebra_vrf_delete(struct vrf *vrf)
 		otable = otable_pop(&zvrf->other_tables);
 	}
 
-	/* Cleanup EVPN states for vrf */
-	zebra_vxlan_vrf_delete(zvrf);
 	zebra_routemap_vrf_delete(zvrf);
 
 	list_delete_all_node(zvrf->rid_all_sorted_list);

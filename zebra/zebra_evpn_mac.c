@@ -2725,7 +2725,9 @@ void zebra_vxlan_stale_remote_mac_add(const struct interface *ifp, struct ethadd
 			zebra_vxlan_stale_row_ambiguous(ifp, vni, macaddr, &vtep_ip);
 			return;
 		}
-		zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, macaddr, vtep_ip);
+		/* a held one takes in nothing, the row stays as it is */
+		if (zebra_evpn_l3vni_admitted(vni))
+			zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, macaddr, vtep_ip);
 		return;
 	}
 
