@@ -9201,8 +9201,18 @@ int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_r
 
 	as = bgp_evpn->as;
 
-	/* if the BGP vrf instance doesn't exist - create one */
+	/*
+	 * Another L3VNI the instance still holds goes first, with its imports
+	 * and the map of its import route targets, which would name the
+	 * instance after its end. An instance made for it goes with it.
+	 */
 	bgp_vrf = bgp_lookup_by_vrf_id(vrf_id);
+	if (bgp_vrf && bgp_vrf->l3vni && bgp_vrf->l3vni != l3vni) {
+		bgp_evpn_local_l3vni_del(bgp_vrf->l3vni, vrf_id);
+		bgp_vrf = bgp_lookup_by_vrf_id(vrf_id);
+	}
+
+	/* if the BGP vrf instance doesn't exist - create one */
 	if (!bgp_vrf) {
 		int ret = 0;
 
