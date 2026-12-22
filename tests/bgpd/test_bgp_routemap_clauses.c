@@ -20,6 +20,8 @@
  *   it (the value written to the first operand of the row);
  * - set evpn gateway-ip leaves exactly the overlay index the attribute
  *   names, counted by its memory type;
+ * - the label matches of EVPN read the field they name on the routes that
+ *   have it, coded as the encapsulation of the route says;
  * - the checks that would fail first in APPLY refuse in VALIDATE:
  *   match rpki without its rule (bgpd without -M rpki), and taken once a
  *   rule "rpki" is installed; match script exactly where scripting is not
@@ -46,7 +48,9 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_attr_evpn.h"
+#include "bgpd/bgp_encap_types.h"
 #include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_label.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_network.h"
@@ -542,6 +546,155 @@ static void gateway_ip_cases(void)
 	route_map_delete(map);
 }
 
+/*
+ * The EVPN routes that the label clauses tell apart, with the labels of
+ * each as its encapsulation codes them: a VNI fills the field, an MPLS
+ * label its upper 20 bits.
+ */
+enum label_route {
+	RT2_VXLAN,
+	RT2_MAC_VXLAN,
+	RT5_VXLAN,
+	RT2_MPLS,
+	RT2_MAC_MPLS,
+	RT5_MPLS,
+	RT1_VXLAN,
+	RT3_VXLAN,
+	UNICAST,
+	LABEL_ROUTES,
+};
+
+static const struct {
+	const char *name;
+	uint8_t type;
+	bool vxlan;
+	uint8_t num_labels;
+	uint32_t labels[2];
+} label_routes[LABEL_ROUTES] = {
+	[RT2_VXLAN] = { "type 2, VXLAN", BGP_EVPN_MAC_IP_ROUTE, true, 2, { 20, 10 } },
+	[RT2_MAC_VXLAN] = { "type 2 MAC-only, VXLAN", BGP_EVPN_MAC_IP_ROUTE, true, 1, { 20 } },
+	[RT5_VXLAN] = { "type 5, VXLAN", BGP_EVPN_IP_PREFIX_ROUTE, true, 1, { 10 } },
+	[RT2_MPLS] = { "type 2, MPLS", BGP_EVPN_MAC_IP_ROUTE, false, 2, { 20, 10 } },
+	[RT2_MAC_MPLS] = { "type 2 MAC-only, MPLS", BGP_EVPN_MAC_IP_ROUTE, false, 1, { 20 } },
+	[RT5_MPLS] = { "type 5, MPLS", BGP_EVPN_IP_PREFIX_ROUTE, false, 1, { 10 } },
+	[RT1_VXLAN] = { "type 1, VXLAN", BGP_EVPN_AD_ROUTE, true, 1, { 20 } },
+	[RT3_VXLAN] = { "type 3, VXLAN", BGP_EVPN_IMET_ROUTE, true, 0, {} },
+	[UNICAST] = { "IPv4 unicast", 0, false, 1, { 20 } },
+};
+
+/* value as a label field of an encapsulation */
+static mpls_label_t label_coded(bool vxlan, uint32_t value)
+{
+	mpls_label_t label = 0;
+
+	if (vxlan)
+		vni2label(value, &label);
+	else
+		encode_label(value, &label);
+	return label;
+}
+
+/* A route of label_routes[] as a route-map gets it. */
+struct label_path {
+	struct prefix prefix;
+	struct attr attr;
+	struct bgp_labels labels;
+	struct bgp_path_info_extra extra;
+	struct bgp_path_info path;
+};
+
+static void label_path_init(struct label_path *lp, enum label_route route)
+{
+	struct prefix_evpn *evp = (struct prefix_evpn *)&lp->prefix;
+	uint8_t i;
+
+	memset(lp, 0, sizeof(*lp));
+	if (route == UNICAST) {
+		assert(str2prefix("10.1.0.0/24", &lp->prefix));
+	} else {
+		evp->family = AF_EVPN;
+		evp->prefixlen = EVPN_ROUTE_PREFIXLEN;
+		evp->prefix.route_type = label_routes[route].type;
+	}
+	if (route == RT2_VXLAN || route == RT2_MPLS)
+		assert(str2ipaddr("10.1.0.1", &evp->prefix.macip_addr.ip) == 0);
+	if (label_routes[route].vxlan)
+		lp->attr.encap_tunneltype = BGP_ENCAP_TYPE_VXLAN;
+	lp->labels.num_labels = label_routes[route].num_labels;
+	for (i = 0; i < lp->labels.num_labels; i++)
+		lp->labels.label[i] = label_coded(label_routes[route].vxlan,
+						  label_routes[route].labels[i]);
+	lp->extra.labels = &lp->labels;
+	lp->path.extra = &lp->extra;
+	bgp_path_info_attr_init(&lp->path, &lp->attr);
+}
+
+/* Each label match on every route: the routes whose field has the value, no other. */
+static void label_match_cases(void)
+{
+#define R(route) (1U << (route))
+	static const struct {
+		const char *rule;
+		const char *value;
+		unsigned int matched;
+	} cases[] = {
+		{ "evpn l2vni", "20", R(RT2_VXLAN) | R(RT2_MAC_VXLAN) },
+		{ "evpn l2vni", "10", 0 },
+		{ "evpn l3vni", "10", R(RT2_VXLAN) | R(RT5_VXLAN) },
+		{ "evpn l3vni", "20", 0 },
+		{ "evpn l3vni", "0", 0 },
+		{ "evpn rt2-mpls-label1", "20",
+		  R(RT2_VXLAN) | R(RT2_MAC_VXLAN) | R(RT2_MPLS) | R(RT2_MAC_MPLS) },
+		{ "evpn rt2-mpls-label1", "10", 0 },
+		{ "evpn rt2-mpls-label2", "10", R(RT2_VXLAN) | R(RT2_MPLS) },
+		{ "evpn rt2-mpls-label2", "20", 0 },
+		{ "evpn rt2-mpls-label2", "0", 0 },
+		{ "evpn rt5-mpls-label", "10", R(RT5_VXLAN) | R(RT5_MPLS) },
+		{ "evpn rt5-mpls-label", "20", 0 },
+		/* the field of the MPLS label 20 read as a VNI, and the reverse */
+		{ "evpn rt2-mpls-label1", "321", 0 },
+	};
+	static const char *const refused[] = { "", "20x", "16777216", "-1" };
+	struct route_map *map = route_map_get("LABEL-MATCH");
+	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
+	struct label_path lp;
+	unsigned int i, r, matched;
+	char name[128];
+	bool ok = true;
+
+	for (i = 0; i < array_size(cases); i++) {
+		snprintfrr(name, sizeof(name), "bgpd: match %s %s: the routes with the field",
+			   cases[i].rule, cases[i].value);
+		if (route_map_add_match(index, cases[i].rule, cases[i].value,
+					RMAP_EVENT_MATCH_ADDED) != RMAP_COMPILE_SUCCESS) {
+			printf("   no rule takes it\n");
+			check(name, false);
+			continue;
+		}
+		matched = 0;
+		for (r = 0; r < LABEL_ROUTES; r++) {
+			label_path_init(&lp, r);
+			if (route_map_apply(map, &lp.prefix, &lp.path) == RMAP_PERMITMATCH)
+				matched |= R(r);
+			if (CHECK_FLAG(matched ^ cases[i].matched, R(r)))
+				printf("   %s: %d matches\n", label_routes[r].name,
+				       !!CHECK_FLAG(matched, R(r)));
+		}
+		check(name, matched == cases[i].matched);
+		route_map_delete_match(index, cases[i].rule, cases[i].value,
+				       RMAP_EVENT_MATCH_DELETED);
+	}
+	for (i = 0; i < array_size(refused); i++)
+		if (route_map_add_match(index, "evpn l2vni", refused[i], RMAP_EVENT_MATCH_ADDED) !=
+		    RMAP_COMPILE_ERROR) {
+			printf("   \"%s\" is not refused\n", refused[i]);
+			ok = false;
+		}
+	check("bgpd: match evpn l2vni: a value that is no label field is refused", ok);
+	route_map_delete(map);
+#undef R
+}
+
 /* the modules of bgpd that hold route-maps, with their callbacks */
 static const struct frr_yang_module_info *const modules[] = {
 	&frr_filter_info,
@@ -582,6 +735,7 @@ int main(void)
 	runtime_cases();
 	boolean_operand_cases();
 	gateway_ip_cases();
+	label_match_cases();
 
 	printf("end.\n");
 	/* a leak report at exit ends the program without a flush */
