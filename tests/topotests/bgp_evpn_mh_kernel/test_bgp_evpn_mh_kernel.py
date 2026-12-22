@@ -13,7 +13,8 @@ the destination MAC, the clear of the mark at the SVI, and the bridge's
 backup port. No daemon runs: every case is mhkx.py, or mhtc.py for the tc
 messages themselves, in a fresh network namespace, on the single VXLAN
 device in external mode and on a per-VNI device, with an IPv4 or an IPv6
-underlay. mhport.py has a port that is to be taken down.
+underlay. mhport.py has the port of a leaf that is taken down, and
+the host behind it.
 
 - flower's enc_src_ip matches the outer source on the single VXLAN
   device. skbedit writes the field under its mask, and with control
@@ -66,6 +67,13 @@ underlay. mhport.py has a port that is to be taken down.
   macvlan's lower device keeps its own. When the lower device comes up
   again the macvlan has carrier with protodown still on, but not on
   7.4.0-rc4.
+- A bond's member set down stays down when the bond or the bridge goes down
+  and up, and is up again once it is enslaved anew.
+- A host bond in active-backup mode uses the other leaf's link once it has
+  carrier, and stays there. Its ARP announcement can come too early for a
+  port that has just come up. A LACP host needs LACP's own time too, at
+  either rate, and with one system id on both leaves it has both links in
+  one bundle and loses nothing when one goes.
 
 Cases whose result is only recorded log it and assert nothing beyond what
 holds: enc_src_ip on a per-VNI device, skbedit with control "pipe", a
@@ -767,6 +775,65 @@ def test_protodown_of_a_bond_member(logdir):
     assert res["one_off"]["m0"] == held
     assert res["both_off"]["refused"] == []
     assert (res["both_off"]["bond"], res["both_off"]["m0"]) == (1, up)
+
+
+def test_member_held_down(logdir):
+    "What a member that was set down survives, and what brings it up."
+    res = run(logdir, "held", "held", script="mhport.py")
+    up = {n: (st["up"], st["far_carrier"]) for n, st in res.items()}
+    # a bond set down leaves its member and the far end alone
+    assert up["bond_down"] == up["bond_up"] == (True, 1)
+    for name in ("held", "bond_flap", "bridge_flap", "released"):
+        assert up[name] == (False, 0), name
+    assert up["enslaved"] == (True, 1)
+
+
+HOSTS = {
+    "backup-plain": {"host": "active-backup", "leaf": "plain"},
+    "backup-bond": {"host": "active-backup", "leaf": "bond"},
+    "lacp-fast": {"host": "802.3ad", "rate": "fast"},
+    "lacp-slow": {"host": "802.3ad", "rate": "slow"},
+    "lacp-fast-one-id": {"host": "802.3ad", "rate": "fast", "one_id": True},
+    "lacp-slow-one-id": {"host": "802.3ad", "rate": "slow", "one_id": True},
+}
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_takeover(logdir, host):
+    "The host when the link of one leaf goes and the other's comes. Times recorded."
+    kind = HOSTS[host]
+    res = run(logdir, "takeover-%s" % host, "takeover", script="mhport.py", **kind)
+    for name, st in res.items():
+        logger.info(
+            "takeover %s %s: host's frames after %s ms, leaf's after %s ms, lost"
+            " (first, last, rounds) %s and %s, all of the host's %s, ARP sent %s,"
+            " arrived %s",
+            host,
+            name,
+            st["host_ms"],
+            st["leaf_ms"],
+            st["host_lost"],
+            st["leaf_lost"],
+            st["host_lost_all"],
+            st["arp_sent"],
+            st["arp_ms"],
+        )
+    at = {n: (st["host_flows"], st["seen_from"]) for n, st in res.items()}
+    one, two = ({"1": 8, "2": 0}, [1]), ({"1": 0, "2": 8}, [2])
+    assert at["start"] == one
+    # the far end of the port that is held has no carrier
+    assert res["start"]["carrier"]["e2"] == 0
+    assert at["takeover"] == two
+    assert res["takeover"]["carrier"]["e1"] == 0
+    # both links are up: the host stays, or has one bundle over both leaves
+    both = ({"1": 4, "2": 4}, [1, 2])
+    assert at["back"] == (both if kind.get("one_id") else two)
+    assert at["return"] == one
+    assert at["takeover_again"] == two
+    limit = 10000 if kind["host"] == "802.3ad" else 2000
+    for name in ("takeover", "return", "takeover_again"):
+        assert res[name]["host_ms"] < limit, name
+        assert res[name]["leaf_ms"] < limit, name
 
 
 if __name__ == "__main__":
