@@ -737,15 +737,20 @@ static void devs_clear(void)
 {
 	struct zevpn_dev_waiters *w;
 	struct zevpn_dev *dev;
+	uint32_t bucket = 0;
 
-	while ((w = zevpn_waiters_pop(&waiters))) {
+	/* pop_all goes over the buckets once, pop from the first one each time */
+	while ((w = zevpn_waiters_pop_all(&waiters, &bucket))) {
 		while (zevpn_unseen_pop(&w->devs))
 			;
 		zevpn_unseen_fini(&w->devs);
 		XFREE(MTYPE_ZEVPN_DEV_WAITERS, w);
 	}
-	while ((dev = zevpn_devs_pop(&devs)))
+	zevpn_waiters_fini(&waiters);
+	bucket = 0;
+	while ((dev = zevpn_devs_pop_all(&devs, &bucket)))
 		XFREE(MTYPE_ZEVPN_DEV, dev);
+	zevpn_devs_fini(&devs);
 }
 
 /* the intake takes install, update and delete contexts only */
