@@ -496,7 +496,7 @@ static void in_child(const char *name, void (*rows)(void))
 #define BOTH_TOLD "101 1 MACs, 1 VTEPs; 102 1 MACs, 1 VTEPs"
 /* and a host of zebra's own on VNI 101 */
 #define BOTH_TOLD_HOST "101 2 MACs, 1 VTEPs; 102 1 MACs, 1 VTEPs"
-#define BOTH_NEW  "101 0 MACs, 0 VTEPs; 102 0 MACs, 0 VTEPs"
+#define BOTH_NEW       "101 0 MACs, 0 VTEPs; 102 0 MACs, 0 VTEPs"
 
 /* VNI 101 and 102 announced, each with a MAC and a VTEP bgpd told */
 static void both_told(bool svd)
