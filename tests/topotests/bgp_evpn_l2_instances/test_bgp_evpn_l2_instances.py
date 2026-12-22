@@ -31,6 +31,7 @@ L3VPN = "/frr-vrf:vrf[name='RED']/frr-services:l3vpn"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 L3VNI = 4001
 MOVING_MAC = "00:00:5e:00:53:aa"
+LATE_MAC = "00:00:5e:00:53:bb"
 # every show of zebra's EVPN that has a JSON form and names no object
 SHOWS = (
     "show evpn",
@@ -236,15 +237,15 @@ def check_counts(router, before, ends):
     return "VNIs (told, ended): %s, before %s, %d ends due" % (after, before, ends)
 
 
-def check_moving_mac(router, vni, there):
-    "router has the MAC that comes and goes at r2 as a remote one, or not."
+def check_remote_mac(router, vni, mac, there):
+    "router has mac as a remote one, or not."
     macs = show(router, "show evpn mac vni %d" % vni)
     if macs is None:
         return "no JSON"
-    entry = macs.get("macs", {}).get(MOVING_MAC, {})
+    entry = macs.get("macs", {}).get(mac, {})
     if there == (entry.get("type") == "remote"):
         return None
-    return "VNI %d: %s is %s" % (vni, MOVING_MAC, entry)
+    return "VNI %d: %s is %s" % (vni, mac, entry)
 
 
 def expect_followed(tgen, vnis):
@@ -254,9 +255,9 @@ def expect_followed(tgen, vnis):
     for vni in vnis:
         entry = "%s dev host%d master static" % (MOVING_MAC, vni)
         r2.cmd_raises("bridge fdb add " + entry)
-        expect(check_moving_mac, r1, vni, True)
+        expect(check_remote_mac, r1, vni, MOVING_MAC, True)
         r2.cmd_raises("bridge fdb del %s dev host%d master" % (MOVING_MAC, vni))
-        expect(check_moving_mac, r1, vni, False)
+        expect(check_remote_mac, r1, vni, MOVING_MAC, False)
     expect(check_seen, tgen, vnis)
 
 
@@ -402,13 +403,18 @@ def test_l2_and_l3_end_in_either_order(tgen):
 
 
 def test_shows_while_evpn_is_off(tgen):
-    """Without a domain EVPN is off: every show answers JSON and names no VNI
-    and no MAC, the clear is taken. The domain is back and all is as before."""
+    """Without a domain EVPN is off: every show answers, in text and in JSON,
+    and names no VNI and no MAC, the clear is taken. The domain is back and all is as before.
+    """
     r1 = tgen.gears["r1"]
     edits_ok(r1, [("delete", L3VPN, None), ("delete", SERVICES, None)])
     expect(check_seen, tgen, [])
     failed = {}
     for cmd in SHOWS:
+        # the text says no more than the JSON, and leaves zebra alive
+        out = r1.vtysh_cmd(cmd)
+        if cmd != "show evpn device" and host_mac("r2", 101) in out:
+            failed[cmd] = out
         out = r1.vtysh_cmd(cmd + " json")
         try:
             answer = json.dumps(json.loads(out))
@@ -421,6 +427,7 @@ def test_shows_while_evpn_is_off(tgen):
         if host_mac("r2", 101) in answer or '"vni": 101' in answer:
             failed[cmd] = answer
     r1.vtysh_cmd("clear evpn dup-addr vni all")
+    assert not r1.check_router_running()
     declare(r1, [BD1, BD2])
     expect(check_seen, tgen, [101, 102])
     expect(check_l3vni, r1, "Up")

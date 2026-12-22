@@ -489,6 +489,7 @@ endif
 tests_zebra_test_zebra_evpn_l2_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_evpn_l2_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_l2_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message \
+	-Wl,--wrap=zebra_evpn_add -Wl,--wrap=zebra_evpn_del \
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
 	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_nhg_svd_changed
 tests_zebra_test_zebra_evpn_l2_LDADD = \
@@ -496,6 +497,7 @@ tests_zebra_test_zebra_evpn_l2_LDADD = \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
 tests_zebra_test_zebra_evpn_l2_SOURCES = \
 	tests/zebra/test_zebra_evpn_l2.c \
+	tests/zebra/test_zebra_evpn_l2.h \
 	tests/zebra/test_zebra_evpn_bgpd.c \
 	tests/zebra/test_zebra_evpn_bgpd.h \
 	# end
