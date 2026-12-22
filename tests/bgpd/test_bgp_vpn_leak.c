@@ -2413,6 +2413,27 @@ static void seq_event(struct route_map *deny, unsigned int ev)
 #define SEQ_DEPTH  10
 #define SEQUENCES  200
 
+/*
+ * The tree of the fixture without the instances the sequences do not use:
+ * each of them costs in every commit.
+ */
+static void seq_tree_reset(void)
+{
+	tree_clear();
+	made[I_GREEN] = made[I_ORANGE] = false;
+	tree_setup();
+}
+
+/* The whole fixture again: the instances that were away are new ones. */
+static void seq_end(void)
+{
+	tree_reset();
+	run_queues();
+	green = bgp_lookup_by_name("GREEN");
+	orange = bgp_lookup_by_name("ORANGE");
+	assert(green && orange);
+}
+
 static void oracle_sequences(void)
 {
 	struct route_map *deny = route_map_get("RED-DENY");
@@ -2422,6 +2443,7 @@ static void oracle_sequences(void)
 	route_map_index_get(deny, RMAP_DENY, 10);
 	printf("the oracle: seed %u\n", seed);
 	srandom(seed);
+	seq_tree_reset();
 	for (unsigned int n = 0; n < SEQUENCES; n++) {
 		memset(seq_net, 0, sizeof(seq_net));
 		seq_rd1 = seq_auto = seq_blue = false;
@@ -2442,9 +2464,10 @@ static void oracle_sequences(void)
 		export_walks = false;
 		red->vrf_id = VRF_UNKNOWN;
 		blue->vrf_id = VRF_UNKNOWN;
-		tree_reset();
+		seq_tree_reset();
 		run_queues();
 	}
+	seq_end();
 	printf("the oracle: %lu copies compared\n", oracle_copies);
 	probe_call("200 sequences of 10 events over RED");
 	probe_due("after them", "the sequences whose copies are not a rebuild's", failed, 0);
@@ -3016,6 +3039,7 @@ static void import_sequences(void)
 	}
 	assert(str2prefix("10.21.2.0/24", &imp_p) && str2prefix_rd("65001:7", &imp_rd));
 	made[I_PURPLE] = true;
+	made[I_ORANGE] = false;
 	inst_as[I_PURPLE] = 65002;
 	tree_setup();
 	imp_purple = bgp_lookup_by_name("PURPLE");
@@ -3060,8 +3084,7 @@ static void import_sequences(void)
 	imp_commit();
 	export_walks = import_walks = false;
 	red->vrf_id = blue->vrf_id = green->vrf_id = imp_purple->vrf_id = VRF_UNKNOWN;
-	tree_reset();
-	run_queues();
+	seq_end();
 	printf("the imports: %lu compared\n", imp_compared);
 	probe_call("60 sequences of 10 events over the imports of five instances");
 	probe_due("after them", "the steps whose imports are not what is wanted", failed, 0);
