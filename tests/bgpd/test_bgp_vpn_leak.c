@@ -1211,14 +1211,14 @@ static void two_transports_case(void)
  */
 
 /* RED's live path of prefix of the subtype sub_type, NULL if none. */
-static struct bgp_path_info *red_path(const char *prefix, int sub_type)
+static struct bgp_path_info *path_in(struct bgp *bgp, const char *prefix, int sub_type)
 {
 	struct bgp_path_info *pi, *found = NULL;
 	struct bgp_dest *dest;
 	struct prefix p;
 
 	assert(str2prefix(prefix, &p));
-	dest = bgp_node_lookup(red->rib[AFI_IP][SAFI_UNICAST], &p);
+	dest = bgp_node_lookup(bgp->rib[AFI_IP][SAFI_UNICAST], &p);
 	if (!dest)
 		return NULL;
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
@@ -1226,6 +1226,11 @@ static struct bgp_path_info *red_path(const char *prefix, int sub_type)
 			found = pi;
 	bgp_dest_unlock_node(dest);
 	return found;
+}
+
+static struct bgp_path_info *red_path(const char *prefix, int sub_type)
+{
+	return path_in(red, prefix, sub_type);
 }
 
 static void aggregate_contributor_case(void)
@@ -1483,24 +1488,36 @@ static void source_wait_case(void)
  * VPN table after its processing.
  */
 
-/* The processing of every instance, until no destination waits. */
-static void run_queues(void)
+/*
+ * The processing of every instance, until no destination waits or limit
+ * queues were run (one run takes what waits in the queue of one instance).
+ * The number of queues run.
+ */
+static unsigned int run_queues_at_most(unsigned int limit)
 {
 	struct listnode *node;
 	struct bgp *bgp;
 	struct event ev = { .master = bm->master, .yield = ULONG_MAX };
-	bool busy = true;
+	unsigned int before, runs = 0;
 
 	monotime(&ev.real);
-	while (busy) {
-		busy = false;
+	do {
+		before = runs;
 		for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
-			if (bgp->process_queue && !work_queue_empty(bgp->process_queue)) {
+			if (runs < limit && bgp->process_queue &&
+			    !work_queue_empty(bgp->process_queue)) {
 				ev.arg = bgp->process_queue;
 				work_queue_run(&ev);
-				busy = true;
+				runs++;
 			}
-	}
+	} while (runs != before);
+	return runs;
+}
+
+/* The processing of every instance, until no destination waits. */
+static void run_queues(void)
+{
+	run_queues_at_most(UINT_MAX);
 }
 
 /* The copies not removed of pi under rd_text, with an SRv6 service or without. */
@@ -2948,6 +2965,16 @@ unsigned int __wrap_bgp_vpn_export_plan(const struct bgp_vpn_export_outcome *out
 	return __real_bgp_vpn_export_plan(outcome, have, n, ops);
 }
 
+/* The writes of an attribute of a path in a table. */
+static unsigned int attr_writes;
+
+void __wrap_bgp_path_attr_set(struct bgp_dest *dest, struct bgp_path_info *pi, struct attr *attr,
+			      unsigned int how)
+{
+	attr_writes++;
+	__real_bgp_path_attr_set(dest, pi, attr, how);
+}
+
 static void red_with_neighbor(void)
 {
 	leak[I_RED] = RED_LEAKS;
@@ -4233,6 +4260,208 @@ static void export_selection_multipath_case(void)
 }
 
 /*
+ * One neighbor's path that carries a bandwidth of its own: selected again
+ * or exported again without a change, nothing is passed and nothing is
+ * written. Its own bandwidth changed, its copy has the new one.
+ */
+static void export_selection_unchanged_case(void)
+{
+	struct bgp_path_info *pi;
+
+	red_with_neighbor();
+	selection_map_set("cumulative");
+	session_up(red_peer, true);
+	pi = red_receive("10.26.7.0/24", NULL, bandwidth_extcommunity(1000));
+	run_queues();
+	assert(is_selected(pi));
+
+	probe_call("the only path, of the bandwidth 1000, selected again");
+	probe_due("before it", "the bandwidth of its copy", copy_bandwidth(pi), 1000);
+	attr_writes = 0;
+	bgp_process(red, pi->net, pi, AFI_IP, SAFI_UNICAST);
+	run_selections();
+	probe_due("after it", "the passes of every source", passed_total, 0);
+	probe_due("after it", "the writes of an attribute", attr_writes, 0);
+	probe_end_case("the only path of an exported prefix", "selected again");
+
+	probe_call("the path exported again");
+	attr_writes = 0;
+	vpn_leak_from_vrf_update(def, red, pi);
+	probe_due("after it", "the queues run", run_queues_at_most(10), 0);
+	probe_due("after it", "the writes of an attribute", attr_writes, 0);
+	probe_due("after it", "the bandwidth of its copy", copy_bandwidth(pi), 1000);
+	probe_end_case("the only path of an exported prefix", "exported again");
+
+	probe_call("the bandwidth of the path from 1000 to 4000");
+	red_receive("10.26.7.0/24", NULL, bandwidth_extcommunity(4000));
+	run_queues();
+	probe_due("after it", "the bandwidth of its copy", copy_bandwidth(pi), 4000);
+	probe_end_case("the only path of an exported prefix", "another bandwidth");
+
+	red_withdraw("10.26.7.0/24");
+	run_queues();
+	session_up(red_peer, false);
+	selection_map_end();
+	red_end();
+}
+
+/*
+ * RED and BLUE have the network 10.26.8.0/24 each and import that of the
+ * other: RED exports 65001:9 under 65001:7 and imports 65001:1, BLUE exports
+ * 65001:1 under 65001:8 and imports 65001:9. Both export maps permit all.
+ */
+#define RECIPROCAL_PREFIX "10.26.8.0/24"
+#define BLUE_LEAKS                                                                                \
+	RD(8)                                                                                     \
+	"," EXPORT_RT(RT(1)) ",\"export-label\":108," EXPORT_ON "," IMPORT_RT(RT(9)) "," IMPORT_ON
+/* more queue runs than any sequence that ends takes */
+#define RUNS_LIMIT 40
+
+static void reciprocal_setup(struct route_map *export, struct route_map *red_import,
+			     struct route_map *blue_import)
+{
+	leak[I_RED] = RED_LEAKS;
+	leak[I_BLUE] = BLUE_LEAKS;
+	tree_setup();
+	red->vrf_id = FAKE_VRF_ID;
+	blue->vrf_id = FAKE_VRF_ID + 1;
+	unicast[I_RED] = unicast[I_BLUE] = NETWORKS(NETWORK(RECIPROCAL_PREFIX));
+	tree_setup();
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = export;
+	blue->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = export;
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = red_import;
+	blue->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = blue_import;
+}
+
+/* No export map reads the selection anymore: the queues run empty. */
+static void reciprocal_end(void)
+{
+	struct bgp *both[] = { red, blue };
+	unsigned int i;
+
+	for (i = 0; i < array_size(both); i++) {
+		both[i]->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+		both[i]->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
+	}
+	run_queues();
+	unicast[I_RED] = unicast[I_BLUE] = "";
+	tree_setup();
+	run_queues();
+	blue->vrf_id = VRF_UNKNOWN;
+	red_end();
+}
+
+/* pi of bgp gets the bandwidth as its own, as from its origin, and is exported. */
+static void bandwidth_given(struct bgp *bgp, struct bgp_path_info *pi, uint64_t bandwidth)
+{
+	struct attr attr;
+
+	bgp_attr_dup_into(&attr, pi->attr);
+	bgp_attr_set_ecommunity(&attr, bandwidth_extcommunity(bandwidth));
+	bgp_path_attr_set(pi->net, pi, bgp_attr_intern(&attr), BGP_PATH_ATTR_SET_ROUTE);
+	vpn_leak_from_vrf_update(def, bgp, pi);
+}
+
+/*
+ * Each imports the other's network with a bandwidth its import map sets,
+ * and prefers its own: what one exports changes no selected path of the
+ * other, so the event ends. The writes are that of the network, of its copy
+ * and of the import, which a copy of other communities takes away and gives
+ * back; each of the three tables is processed once.
+ */
+static void reciprocal_imports_case(void)
+{
+	struct route_map *permit = route_map_get("RECIPROCAL-EXPORT");
+	struct route_map_index *permit_index = route_map_index_get(permit, RMAP_PERMIT, 10);
+	struct route_map *import = route_map_get("RECIPROCAL-IMPORT");
+	struct route_map_index *import_index = route_map_index_get(import, RMAP_PERMIT, 10);
+	struct bgp_path_info *red_net, *blue_net;
+
+	assert(route_map_add_set(import_index, "weight", "1") == RMAP_COMPILE_SUCCESS);
+	assert(route_map_add_set(import_index, "extcommunity bandwidth", "8") ==
+	       RMAP_COMPILE_SUCCESS);
+	reciprocal_setup(permit, import, import);
+	red_net = path_in(red, RECIPROCAL_PREFIX, BGP_ROUTE_STATIC);
+	blue_net = path_in(blue, RECIPROCAL_PREFIX, BGP_ROUTE_STATIC);
+	assert(red_net && blue_net);
+
+	probe_call("RED and BLUE import each other's network, both of a bandwidth");
+	bandwidth_given(red, red_net, 1000);
+	bandwidth_given(blue, blue_net, 2000);
+	probe_due("after it", "the queues still busy",
+		  run_queues_at_most(RUNS_LIMIT) == RUNS_LIMIT, false);
+	probe_due("after it", "RED's network selected", is_selected(red_net), true);
+	probe_due("after it", "BLUE's network selected", is_selected(blue_net), true);
+	probe_due("after it", "RED's import of BLUE's network",
+		  !!path_in(red, RECIPROCAL_PREFIX, BGP_ROUTE_IMPORTED), true);
+	probe_due("after it", "BLUE's import of RED's network",
+		  !!path_in(blue, RECIPROCAL_PREFIX, BGP_ROUTE_IMPORTED), true);
+	probe_end_case("two VRFs that import each other's network", "made");
+
+	probe_call("the bandwidth of RED's network from 1000 to 3000");
+	attr_writes = 0;
+	bandwidth_given(red, red_net, 3000);
+	probe_due("after it", "the queues run", run_queues_at_most(RUNS_LIMIT), 3);
+	probe_due("after it", "the writes of an attribute", attr_writes, 3);
+	probe_due("after it", "RED's network selected", is_selected(red_net), true);
+	probe_due("after it", "BLUE's network selected", is_selected(blue_net), true);
+	probe_due("after it", "the bandwidth of the copy of RED's network",
+		  copy_bandwidth(red_net), 3000);
+	probe_end_case("two VRFs that import each other's network", "a bandwidth changed");
+
+	probe_call("RED's network exported and selected again");
+	attr_writes = 0;
+	vpn_leak_from_vrf_update(def, red, red_net);
+	bgp_process(red, red_net->net, red_net, AFI_IP, SAFI_UNICAST);
+	probe_due("after it", "the queues run", run_queues_at_most(RUNS_LIMIT), 1);
+	probe_due("after it", "the writes of an attribute", attr_writes, 0);
+	probe_end_case("two VRFs that import each other's network", "nothing changed");
+
+	reciprocal_end();
+	route_map_index_delete(permit_index, 0);
+	route_map_index_delete(import_index, 0);
+}
+
+/*
+ * A limit, not what is wanted: two import maps that contradict each other
+ * on what the selection of the exporter decides have no stable state. Both
+ * export maps set the bandwidth of the selected path. RED takes and prefers
+ * BLUE's network only with a bandwidth, BLUE takes and prefers RED's only
+ * without one (one extended community, the route target): each selection
+ * changes what the other takes, and the processing goes on.
+ */
+static void contradicting_imports_case(void)
+{
+	struct route_map *with = route_map_get("IMPORT-WITH-BANDWIDTH");
+	struct route_map_index *with_deny = route_map_index_get(with, RMAP_DENY, 10);
+	struct route_map_index *with_permit = route_map_index_get(with, RMAP_PERMIT, 20);
+	struct route_map *without = route_map_get("IMPORT-WITHOUT-BANDWIDTH");
+	struct route_map_index *without_permit = route_map_index_get(without, RMAP_PERMIT, 10);
+
+	assert(route_map_add_match(with_deny, "extcommunity-limit", "1", RMAP_EVENT_MATCH_ADDED) ==
+	       RMAP_COMPILE_SUCCESS);
+	assert(route_map_add_set(with_permit, "weight", "40000") == RMAP_COMPILE_SUCCESS);
+	assert(route_map_add_match(without_permit, "extcommunity-limit", "1",
+				   RMAP_EVENT_MATCH_ADDED) == RMAP_COMPILE_SUCCESS);
+	assert(route_map_add_set(without_permit, "weight", "40000") == RMAP_COMPILE_SUCCESS);
+	selection_map_set("num-multipaths");
+
+	probe_call("RED imports a network only with a bandwidth, BLUE only without");
+	reciprocal_setup(selection_map, with, without);
+	vpn_leak_from_vrf_update(def, red, path_in(red, RECIPROCAL_PREFIX, BGP_ROUTE_STATIC));
+	vpn_leak_from_vrf_update(def, blue, path_in(blue, RECIPROCAL_PREFIX, BGP_ROUTE_STATIC));
+	probe_due("after it", "the queues still busy",
+		  run_queues_at_most(RUNS_LIMIT) == RUNS_LIMIT, true);
+	probe_end_case("a limit", "two import maps that contradict each other do not settle");
+
+	selection_map_end();
+	reciprocal_end();
+	route_map_index_delete(with_deny, 0);
+	route_map_index_delete(with_permit, 0);
+	route_map_index_delete(without_permit, 0);
+}
+
+/*
  * A graceful restart defers the selection of a destination: its copies keep
  * what the receipt read, the deferred selection passes the paths.
  */
@@ -4501,6 +4730,10 @@ int main(void)
 	copy_audit("an RPKI answer");
 	export_selection_case();
 	export_selection_multipath_case();
+	export_selection_unchanged_case();
+	reciprocal_imports_case();
+	contradicting_imports_case();
+	copy_audit("two VRFs that import each other's network");
 	export_selection_deferred_case();
 	export_selection_cleared_case();
 	export_selection_upa_case();
