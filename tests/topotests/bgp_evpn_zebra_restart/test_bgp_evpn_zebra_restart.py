@@ -1,0 +1,403 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+What a graceful start of zebra (-K) leaves in the kernel.
+
+r1 and r2 are VTEPs with the L3VNI 4001 of the tenant RED and bridge domains
+with a traditional VXLAN device each. r2 announces one host per bridge domain.
+r1's zebra and bgpd die, and while they are down the kernel of r1 also gets the
+rows a VTEP 10.0.0.9 would have left, in the form zebra writes them: a flood
+entry, a MAC, a neighbor, a router MAC and an L3 next hop. No VTEP has that
+address, so nobody says these rows again.
+
+- bgpd is back before the grace ends: the rows of 10.0.0.9 go with its end;
+- bgpd is back after the grace: they go once zebra has read them;
+- a bridge domain is declared, or its device comes, after the grace: the same
+  for the rows its device has.
+
+What r2 announces stays in each case. A route of protocol bgp nobody claims
+shows that the grace is over: its end removes the route.
+"""
+
+import json
+import os
+
+import pytest
+from lib import topotest
+from lib.mgmt_edit import edit_ok
+from lib.topogen import Topogen
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+SERVICES = "/frr-services:services"
+L3VNI = 4001
+LIVE = "10.0.0.2"
+DEAD = "10.0.0.9"
+DEAD_RMAC = "02:00:00:00:09:ff"
+ZERO = "00:00:00:00:00:00"
+MARKER = "198.51.100.9"
+
+
+def host(vni, vtep):
+    "The MAC and the address of the host of bridge domain vni behind vtep."
+    n = int(vtep.rsplit(".", 1)[1])
+    third = vni // 100
+    return "02:00:00:00:%02x:%02x" % (n, third), "10.1.%d.%d" % (third, 20 + n)
+
+
+def add_bridge(router, vni, vrf_address=None):
+    "The bridge br<vni> in RED, with vrf_address the SVI of its subnet."
+    router.cmd_raises("ip link add br%d type bridge" % vni)
+    router.cmd_raises("ip link set br%d addrgenmode none" % vni)
+    # an address of its own: one taken from a port changes with the ports, and
+    # the kernel drops the neighbors of the bridge then
+    router.cmd_raises(
+        "ip link set br%d address 02:01:%02x:00:%02x:%02x"
+        % (vni, int(router.name[1:]), vni >> 8, vni & 0xFF)
+    )
+    router.cmd_raises("ip link set br%d master RED" % vni)
+    if vrf_address:
+        router.cmd_raises("ip addr add %s dev br%d" % (vrf_address, vni))
+    router.cmd_raises("ip link set br%d up" % vni)
+
+
+def add_vxlan(router, vni):
+    "The VXLAN device vxlan<vni>, in no bridge and down."
+    router.cmd_raises(
+        "ip link add vxlan%d type vxlan id %d dstport 4789 local 10.0.0.%s nolearning"
+        % (vni, vni, router.name[1:])
+    )
+    router.cmd_raises("ip link set vxlan%d addrgenmode none" % vni)
+
+
+def attach_vxlan(router, vni):
+    router.cmd_raises("ip link set vxlan%d master br%d" % (vni, vni))
+    router.cmd_raises("ip link set vxlan%d up" % vni)
+
+
+def add_host(router, vni):
+    "The host of bridge domain vni at router: on a port, with its neighbor entry."
+    mac, address = host(vni, "10.0.0.%s" % router.name[1:])
+    router.cmd_raises("ip link add h%d type dummy" % vni)
+    router.cmd_raises("ip link set h%d master br%d up" % (vni, vni))
+    router.cmd_raises("bridge fdb add %s dev h%d master static" % (mac, vni))
+    router.cmd_raises(
+        "ip neigh add %s lladdr %s dev br%d nud permanent" % (address, mac, vni)
+    )
+
+
+@pytest.fixture(scope="module")
+def tgen(request):
+    "Setup/Teardown the environment and provide tgen argument to tests"
+    if not topotest.platform_has_evpn():
+        pytest.skip("platform does not support EVPN")
+    tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
+    tgen.start_topology()
+    for name, router in tgen.routers().items():
+        router.cmd_raises("ip link add RED type vrf table 1010")
+        router.cmd_raises("ip link set RED up")
+        add_bridge(router, L3VNI)
+        add_vxlan(router, L3VNI)
+        attach_vxlan(router, L3VNI)
+        for vni in (100, 200, 300):
+            add_bridge(router, vni, "10.1.%d.%s/24" % (vni // 100, name[1:]))
+            if name == "r1" and vni == 300:
+                continue
+            add_vxlan(router, vni)
+            attach_vxlan(router, vni)
+    for vni in (100, 200, 300):
+        add_host(tgen.gears["r2"], vni)
+    for name, router in tgen.routers().items():
+        router.load_frr_config(
+            os.path.join(CWD, name, "frr.conf"), extra_daemons=[("bgpd", "--model")]
+        )
+    tgen.start_router()
+    yield tgen
+    tgen.stop_topology()
+
+
+def expect(fn, *args, count=60, wait=1):
+    "Run fn(*args) until it answers None."
+    _, result = topotest.run_and_expect(lambda: fn(*args), None, count=count, wait=wait)
+    assert result is None, result
+
+
+#
+# the kernel's rows
+#
+
+
+def fdb_rows(router, dev):
+    "The entries of the VXLAN device dev."
+    return json.loads(router.cmd_raises("bridge -j fdb show dev %s" % dev))
+
+
+def neigh_rows(router, dev):
+    return json.loads(router.cmd_raises("ip -j neigh show dev %s" % dev))
+
+
+def rows_of(router, vtep, vni):
+    """What the kernel has of the VTEP vtep for the bridge domain vni and, with
+    vni 100, for the L3VNI: {kind: row}."""
+    mac, address = host(vni, vtep)
+    rows = {}
+    for row in fdb_rows(router, "vxlan%d" % vni):
+        if row.get("dst") == vtep:
+            rows["flood" if row["mac"] == ZERO else "MAC"] = row
+        elif row["mac"] == mac and row.get("master"):
+            rows["bridge MAC"] = row
+    for row in neigh_rows(router, "br%d" % vni):
+        if row["dst"] == address and "lladdr" in row:
+            rows["neighbor"] = row
+    if vni == 100:
+        for row in fdb_rows(router, "vxlan%d" % L3VNI):
+            if row.get("dst") == vtep:
+                rows["router MAC"] = row
+        for row in neigh_rows(router, "br%d" % L3VNI):
+            if row["dst"] == vtep and "lladdr" in row:
+                rows["next hop"] = row
+    return rows
+
+
+KINDS = {"flood", "MAC", "bridge MAC", "neighbor"}
+L3_KINDS = {"router MAC", "next hop"}
+
+
+def kinds(vni):
+    return KINDS | L3_KINDS if vni == 100 else KINDS
+
+
+def check_all_rows(router, vtep, vni):
+    missing = kinds(vni) - set(rows_of(router, vtep, vni))
+    return "no %s of %s, VNI %d" % (sorted(missing), vtep, vni) if missing else None
+
+
+def check_no_rows(router, vtep, vni):
+    left = rows_of(router, vtep, vni)
+    return "left of %s, VNI %d: %s" % (vtep, vni, sorted(left)) if left else None
+
+
+def write_dead_mac(router, dev, mac):
+    for form in ("dst %s self" % DEAD, "master"):
+        form += " dynamic extern_learn"
+        router.cmd_raises("bridge fdb add %s dev %s %s" % (mac, dev, form))
+
+
+def write_dead_neigh(router, dev, address, mac):
+    router.cmd_raises(
+        "ip neigh add %s lladdr %s dev %s nud noarp extern_learn proto zebra"
+        % (address, mac, dev)
+    )
+
+
+def write_dead_flood(router, vni):
+    router.cmd_raises(
+        "bridge fdb append %s dev vxlan%d dst %s self permanent" % (ZERO, vni, DEAD)
+    )
+
+
+def write_dead_rows(router, vni):
+    "The rows zebra would have written for the VTEP DEAD, its host of vni included."
+    mac, address = host(vni, DEAD)
+    write_dead_flood(router, vni)
+    write_dead_mac(router, "vxlan%d" % vni, mac)
+    write_dead_neigh(router, "br%d" % vni, address, mac)
+    if vni == 100:
+        write_dead_mac(router, "vxlan%d" % L3VNI, DEAD_RMAC)
+        write_dead_neigh(router, "br%d" % L3VNI, DEAD, DEAD_RMAC)
+    assert check_all_rows(router, DEAD, vni) is None
+
+
+def delete_rows(router, vni):
+    "Take away what a test left of DEAD, while no zebra runs."
+    mac, address = host(vni, DEAD)
+    for kind in rows_of(router, DEAD, vni):
+        router.cmd_raises(
+            {
+                "flood": "bridge fdb del %s dev vxlan%d dst %s self"
+                % (ZERO, vni, DEAD),
+                "MAC": "bridge fdb del %s dev vxlan%d dst %s self" % (mac, vni, DEAD),
+                "bridge MAC": "bridge fdb del %s dev vxlan%d master" % (mac, vni),
+                "neighbor": "ip neigh del %s dev br%d" % (address, vni),
+                "router MAC": "bridge fdb del %s dev vxlan%d dst %s self"
+                % (DEAD_RMAC, L3VNI, DEAD),
+                "next hop": "ip neigh del %s dev br%d" % (DEAD, L3VNI),
+            }[kind]
+        )
+
+
+def shape(row):
+    "What a row says beside whose it is."
+    return {
+        key: sorted(value) if isinstance(value, list) else value
+        for key, value in row.items()
+        if key not in ("mac", "dst", "lladdr", "used", "updated", "confirmed")
+    }
+
+
+#
+# the restart
+#
+
+
+def zebra_view(router, vni):
+    "The VTEPs, MACs and neighbors zebra has for vni, for a failure's text."
+    vteps = router.vtysh_cmd("show evpn vni %d json" % vni, isjson=True)
+    macs = router.vtysh_cmd("show evpn mac vni %d json" % vni, isjson=True)
+    neighs = router.vtysh_cmd("show evpn arp-cache vni %d json" % vni, isjson=True)
+    return (
+        sorted(v["ip"] for v in vteps.get("remoteVteps", [])),
+        sorted(macs.get("macs", {})),
+        sorted(key for key, value in neighs.items() if isinstance(value, dict)),
+    )
+
+
+def check_dead_taken_in(router, vni):
+    "zebra has the restored flood entry, MAC and neighbor of DEAD."
+    mac, address = host(vni, DEAD)
+    vteps, macs, neighs = zebra_view(router, vni)
+    if DEAD in vteps and mac in macs and address in neighs:
+        return None
+    return "zebra has %s %s %s" % (vteps, macs, neighs)
+
+
+def check_live_known(router, vni):
+    "bgpd has told zebra r2's host of vni again."
+    out = router.vtysh_cmd("show bgp l2vpn evpn route type macip json", isjson=True)
+    if host(vni, LIVE)[0] not in json.dumps(out):
+        return "bgpd has no route of r2's host of VNI %d" % vni
+    return check_all_rows(router, LIVE, vni)
+
+
+def grace_marker(router):
+    router.cmd_raises("ip route add %s via 192.168.1.2 proto bgp metric 20" % MARKER)
+
+
+def check_grace_over(router):
+    rows = json.loads(router.cmd_raises("ip -j route show %s" % MARKER))
+    return "the grace is not over: %s" % rows if rows else None
+
+
+def start(router, daemon):
+    error = router.net.startRouterDaemons([daemon])
+    assert error == "", "starting %s: %s" % (daemon, error)
+
+
+def restart(router, grace, bgpd_late=False, vni=None):
+    """zebra and bgpd die, zebra first so that bgpd's end takes nothing away.
+    With vni the kernel gets the rows of DEAD meanwhile. zebra starts with
+    the grace, bgpd at once or after it."""
+    router.net.killRouterDaemons(["zebra"])
+    router.net.killRouterDaemons(["bgpd"])
+    for leftover in (100, 200):
+        delete_rows(router, leftover)
+    if vni:
+        write_dead_rows(router, vni)
+        live, dead = rows_of(router, LIVE, vni), rows_of(router, DEAD, vni)
+        for kind in kinds(vni):
+            assert shape(live[kind]) == shape(dead[kind]), kind
+    grace_marker(router)
+    # no space: zebra reads "-K 30" as -K without a time, which is 500 seconds
+    router.net.daemons_options["zebra"] = "-K%d" % grace
+    start(router, "zebra")
+    if bgpd_late:
+        expect(check_grace_over, router)
+        topotest.logger.info(
+            "after the grace, before bgpd: %s of %s, %s of %s",
+            sorted(rows_of(router, DEAD, vni or 100)),
+            DEAD,
+            sorted(rows_of(router, LIVE, vni or 100)),
+            LIVE,
+        )
+    start(router, "bgpd")
+
+
+def check_rows_gone(router, vni):
+    left = check_no_rows(router, DEAD, vni)
+    return "%s, zebra has %s" % (left, zebra_view(router, vni)) if left else None
+
+
+def settled_after_grace(router):
+    "The grace is over and r2's host of bd100 is there, from a bgpd that is back."
+    expect(check_grace_over, router)
+    expect(check_live_known, router, 100)
+
+
+def test_converged(tgen):
+    "r1 has every kind of row for r2."
+    expect(check_all_rows, tgen.gears["r1"], LIVE, 100)
+
+
+def test_bgpd_back_within_the_grace(tgen):
+    """bgpd is back long before the grace ends. zebra has taken the rows of
+    10.0.0.9 in, nobody says them again, and the end of the grace removes
+    them. What r2 announces stays."""
+    r1 = tgen.gears["r1"]
+    restart(r1, 30, vni=100)
+    expect(check_dead_taken_in, r1, 100)
+    expect(check_live_known, r1, 100)
+    assert check_grace_over(r1), "the grace ended before bgpd was back"
+    expect(check_grace_over, r1)
+    expect(check_rows_gone, r1, 100, count=20)
+    assert check_all_rows(r1, LIVE, 100) is None
+
+
+def test_bgpd_back_after_the_grace(tgen):
+    """bgpd is back when the grace is over. Its request makes zebra read the
+    kernel, and the end of the read removes what nobody said."""
+    r1 = tgen.gears["r1"]
+    restart(r1, 3, bgpd_late=True, vni=100)
+    expect(check_live_known, r1, 100)
+    expect(check_rows_gone, r1, 100, count=20)
+    expect(check_live_known, r1, 100)
+
+
+def test_bridge_domain_declared_after_the_grace(tgen):
+    """The grace is over with bgpd back. Then bd200 is declared, whose device
+    has rows of 10.0.0.9 from before."""
+    r1 = tgen.gears["r1"]
+    restart(r1, 3)
+    settled_after_grace(r1)
+    write_dead_rows(r1, 200)
+    vpls = SERVICES + "/vpls[name='bd200']"
+    edit_ok(
+        r1,
+        "merge",
+        vpls,
+        {
+            "frr-services:vpls": [
+                {
+                    "name": "bd200",
+                    "vrf": "RED",
+                    "domain": [{"name": "dc", "evpn": {"vni": 200}}],
+                }
+            ]
+        },
+    )
+    expect(check_live_known, r1, 200)
+    expect(check_rows_gone, r1, 200, count=20)
+    assert check_all_rows(r1, LIVE, 200) is None
+
+
+def test_device_after_the_grace(tgen):
+    """The same for bd300, which is declared from the start and gets its VXLAN
+    device after the grace, with rows of 10.0.0.9."""
+    r1 = tgen.gears["r1"]
+    restart(r1, 3)
+    settled_after_grace(r1)
+    mac, address = host(300, DEAD)
+    add_vxlan(r1, 300)
+    write_dead_flood(r1, 300)
+    r1.cmd_raises(
+        "bridge fdb add %s dev vxlan300 dst %s self dynamic extern_learn" % (mac, DEAD)
+    )
+    write_dead_neigh(r1, "br300", address, mac)
+    attach_vxlan(r1, 300)
+    expect(check_live_known, r1, 300)
+    expect(check_rows_gone, r1, 300, count=20)
+    assert check_all_rows(r1, LIVE, 300) is None
