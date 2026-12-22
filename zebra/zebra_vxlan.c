@@ -6245,6 +6245,33 @@ static void zebra_evpn_model_change(bool replay)
 		zebra_evpn_replay_all(asked, zserv_find_client(ZEBRA_ROUTE_BGP, 0));
 }
 
+/*
+ * One zevpn follows the VRF its SVI is in: that VRF's id, which bgpd is
+ * told, its place in the list of the tenant's L3VNI and the subnets
+ * announced into the tenant's VRF. Each compares and sends changes only.
+ */
+static void zevpn_tenant_follow(struct hash_bucket *bucket, void *arg)
+{
+	struct zebra_evpn *zevpn = bucket->data;
+	struct interface *svi = zevpn->binding->svi_if;
+
+	if (svi && zebra_evpn_svi_bind(zevpn, svi) && zevpn->binding->vxlan_if &&
+	    if_is_operative(zevpn->binding->vxlan_if))
+		zebra_evpn_send_add_to_client(zevpn);
+	zebra_evpn_l3vni_membership_sync(zevpn);
+	zebra_evpn_subnets_sync(zevpn);
+}
+
+/*
+ * After a pass that left the settings alone, every zevpn: the VRF that
+ * changed is not always the one the event was about.
+ */
+static void zevpn_tenants_follow(void)
+{
+	if (zrouter.evpn_vrf && zrouter.evpn_vrf->evpn_table)
+		hash_iterate(zrouter.evpn_vrf->evpn_table, zevpn_tenant_follow, NULL);
+}
+
 /* One zevpn's model settings; its flood entries follow a change (args as zevpn_model_settings_apply()). */
 static void zevpn_model_settings_one(struct hash_bucket *bucket, void *arg)
 {
@@ -6253,10 +6280,7 @@ static void zevpn_model_settings_one(struct hash_bucket *bucket, void *arg)
 	bool global_changed = *(bool *)((void **)arg)[2];
 
 	zebra_evpn_model_vni_settings(zevpn);
-	/* the l3vpn's VRF may have changed: the membership follows */
-	zebra_evpn_l3vni_membership_sync(zevpn);
-	/* the setting or the l3vpn's VRF may have changed, a sync sends only changes */
-	zebra_evpn_subnets_sync(zevpn);
+	zevpn_tenant_follow(bucket, NULL);
 	if (global_changed || head_end != zebra_evpn_flooding_head_end(zevpn))
 		zebra_evpn_handle_flooding_remote_vteps(bucket, arg);
 }
@@ -6276,13 +6300,14 @@ void zebra_evpn_model_vni_settings(struct zebra_evpn *zevpn)
 bool zebra_evpn_in_owner_vrf(const struct zebra_evpn *zevpn)
 {
 	const struct zebra_evpn_bd_decl *bd = zevpn_bd_decl(zevpn->vni);
-	struct vrf *vrf;
+	const struct interface *svi = zevpn->binding->svi_if;
+	const struct vrf *vrf;
 
-	/* before the names are compared: an unnamed VRF has the name "" too */
-	if (!bd || !bd->vrf[0])
+	if (!bd || !bd->vrf[0] || !svi)
 		return false;
-	vrf = vrf_lookup_by_id(zevpn->vrf_id);
-	return vrf && strmatch(vrf->name, bd->vrf);
+	/* the VRF itself: another one can have its id, and one with its name is not active yet */
+	vrf = zevpn_vrf_usable(bd->vrf);
+	return vrf && svi->vrf == vrf && zevpn->vrf_id == vrf->vrf_id;
 }
 
 /*
@@ -6444,6 +6469,7 @@ void zebra_evpn_services_declare(struct zebra_evpn_decl *decl)
 	}
 	/* an edit that changes none of it (an IRB setting, a community): no pass and its walks */
 	if (same && zevpn_l3_settled()) {
+		zevpn_tenants_follow();
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug(
 				"frr-services: the declared EVPN state is unchanged, no reconcile");
@@ -6467,6 +6493,7 @@ void zebra_evpn_vrf_state_changed(void)
 	zevpn_l3_run_plan(&run, held, asked);
 	zevpn_l3_run_ends(&run);
 	zevpn_l3_run_starts(&run);
+	zevpn_tenants_follow();
 }
 
 void zebra_vxlan_evpn_mode(ZAPI_HANDLER_ARGS)

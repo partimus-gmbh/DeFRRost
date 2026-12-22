@@ -97,9 +97,9 @@ static void zevpn_vrf_refused_note(struct zevpn_vrf_ref **refused, const char *n
 }
 
 /*
- * The operator is told of each VRF the L3 instances name, and of the
- * underlay's, that is there and not used because its id leads to another
- * VRF: once from the run that finds it so until a run that does not.
+ * The operator is told of each VRF the declaration names, the underlay's
+ * too, that is there and not used because its id leads to another VRF: once
+ * from the run that finds it so until a run that does not.
  */
 static void zevpn_vrfs_refused_log(void)
 {
@@ -114,7 +114,7 @@ static void zevpn_vrfs_refused_log(void)
 		zevpn_vrf_refused_note(&refused, underlay);
 	inventory = zevpn_inventory_applied(&transport);
 	darr_foreach_p (inventory, e)
-		if (e->key.kind == ZEVPN_INST_L3)
+		if (e->linux_vrf[0])
 			zevpn_vrf_refused_note(&refused, e->linux_vrf);
 	darr_free(zevpn_vrfs_refused);
 	zevpn_vrfs_refused = refused;
