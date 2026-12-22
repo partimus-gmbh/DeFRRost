@@ -808,6 +808,11 @@ static int zebra_vxlan_if_add_update_vni(struct zebra_if *zif,
 	vni->mcast_grp = old_vni->mcast_grp;
 	/* a VLAN that is told of below is told of the device's own reference */
 	vni->vlan_given_back = false;
+	/* the map says nothing of the state of a VLAN that stays */
+	vni->vlan_blocked = zevpn_vlan_blocked(old_vni->vlan_blocked,
+					       old_vni->access_vlan == vni->access_vlan
+						       ? ZEVPN_VLAN_TOLD_SAME
+						       : ZEVPN_VLAN_TOLD_ANOTHER);
 
 	/*
 	 * Every bridge port notification carries the whole VLAN-to-VNI map. A
@@ -978,6 +983,13 @@ bool zebra_vxlan_if_vlan_unmapped(const struct zebra_if *zif, vni_t vni)
 		return false;
 	vnip = zebra_vxlan_if_vni_find(zif, vni);
 	return vnip && !vnip->access_vlan;
+}
+
+bool zebra_vxlan_if_vlan_blocked(const struct zebra_if *zif, vni_t vni)
+{
+	const struct zebra_vxlan_vni *vnip = zebra_vxlan_if_vni_find(zif, vni);
+
+	return vnip && vnip->vlan_blocked;
 }
 
 struct zebra_vxlan_vni *zebra_vxlan_if_vni_find(const struct zebra_if *zif,

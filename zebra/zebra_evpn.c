@@ -1042,6 +1042,13 @@ int zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 		return 0;
 	}
 
+	if (zevpn->binding->vxlan_if &&
+	    zebra_vxlan_if_vlan_blocked(zevpn->binding->vxlan_if->info, zevpn->vni)) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("VNI %u: the kernel blocks its VLAN, not announced", zevpn->vni);
+		return 0;
+	}
+
 	svi_index = zevpn->binding->svi_if ? zevpn->binding->svi_if->ifindex : 0;
 
 	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);

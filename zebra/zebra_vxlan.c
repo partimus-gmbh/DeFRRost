@@ -2450,6 +2450,8 @@ static enum zl3vni_down_reason zl3vni_down_reason_why(const struct zebra_l3vni *
 	if (!zif || zif->brslave_info.bridge_ifindex == IFINDEX_INTERNAL ||
 	    !zif->brslave_info.br_if)
 		return ZL3VNI_NO_BRIDGE;
+	if (zebra_vxlan_if_vlan_blocked(zif, zl3vni->vni))
+		return ZL3VNI_VLAN_BLOCKED;
 	if (!zl3vni->binding->svi_if || !zl3vni_svi_bound(zl3vni))
 		return ZL3VNI_NO_SVI;
 	if (!if_is_operative(zl3vni->binding->svi_if))
@@ -2479,6 +2481,7 @@ static const char *const zl3vni_down_reason_names[] = {
 	[ZL3VNI_AMBIGUOUS] = "ambiguous",
 	[ZL3VNI_VXLAN_DEVICE_DOWN] = "vxlan-device-down",
 	[ZL3VNI_NO_BRIDGE] = "no-bridge",
+	[ZL3VNI_VLAN_BLOCKED] = "vlan-blocked",
 	[ZL3VNI_NO_SVI] = "no-svi",
 	[ZL3VNI_SVI_DOWN] = "svi-down",
 	[ZL3VNI_VRF_MISMATCH] = "vrf-mismatch",
@@ -7239,18 +7242,23 @@ static void vxlan_vni_state_change(struct zebra_if *zif, uint16_t id,
 
 	frrtrace(4, frr_zebra, vxlan_vni_state_change, id, zif, vnip->vni, state);
 
+	/* the fact first: what goes up asks for it, and it holds while EVPN is off */
 	switch (state) {
 	case ZEBRA_DPLANE_BR_STATE_FORWARDING:
+		vnip->vlan_blocked = zevpn_vlan_blocked(vnip->vlan_blocked,
+							ZEVPN_VLAN_TOLD_FORWARDING);
 		zebra_vxlan_if_vni_up(zif->ifp, vnip);
 		break;
 	case ZEBRA_DPLANE_BR_STATE_BLOCKING:
+		vnip->vlan_blocked = zevpn_vlan_blocked(vnip->vlan_blocked,
+							ZEVPN_VLAN_TOLD_BLOCKING);
 		zebra_vxlan_if_vni_down(zif->ifp, vnip);
 		break;
 	case ZEBRA_DPLANE_BR_STATE_DISABLED:
 	case ZEBRA_DPLANE_BR_STATE_LISTENING:
 	case ZEBRA_DPLANE_BR_STATE_LEARNING:
 	default:
-		/* Not used for anything at the moment */
+		vnip->vlan_blocked = zevpn_vlan_blocked(vnip->vlan_blocked, ZEVPN_VLAN_TOLD_OTHER);
 		break;
 	}
 }

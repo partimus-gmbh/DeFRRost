@@ -109,6 +109,12 @@ struct zebra_vxlan_vni {
 	 * gone with the VLAN.
 	 */
 	bool vlan_given_back;
+	/*
+	 * The kernel blocks the access VLAN on the device's port, moved by its
+	 * messages alone (zevpn_vlan_blocked()), whether EVPN is on or not. A
+	 * device per VNI is told of no state of its VLAN and has none.
+	 */
+	bool vlan_blocked;
 };
 
 struct zebra_vxlan_vni_array {
