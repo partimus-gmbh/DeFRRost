@@ -1379,7 +1379,7 @@ static int unpack_item_ext_subtlv_asla(uint16_t mtid, uint8_t subtlv_len, struct
 	readable -= ISIS_SUBSUBTLV_HDR_SIZE;
 	if (readable < asla->standard_apps_length + asla->user_def_apps_length) {
 		TLV_SIZE_MISMATCH(log, indent, "ASLA");
-		XFREE(MTYPE_ISIS_SUBTLV, asla);
+		isis_tlvs_del_asla_free(asla);
 		stream_forward_getp(s, readable);
 		return -1;
 	}
@@ -1390,7 +1390,7 @@ static int unpack_item_ext_subtlv_asla(uint16_t mtid, uint8_t subtlv_len, struct
 			 ASLA_APP_IDENTIFIER_BIT_MAX_LENGTH, asla->standard_apps_length,
 			 asla->user_def_apps_length);
 		stream_forward_getp(s, readable);
-		XFREE(MTYPE_ISIS_SUBTLV, asla);
+		isis_tlvs_del_asla_free(asla);
 		return -1;
 	}
 
@@ -1408,7 +1408,7 @@ static int unpack_item_ext_subtlv_asla(uint16_t mtid, uint8_t subtlv_len, struct
 		if (readable < ISIS_SUBSUBTLV_HDR_SIZE) {
 			TLV_SIZE_MISMATCH(log, indent, "ASLA Sub TLV");
 			stream_forward_getp(s, readable);
-			XFREE(MTYPE_ISIS_SUBTLV, asla);
+			isis_tlvs_del_asla_free(asla);
 			return -1;
 		}
 
@@ -1419,7 +1419,7 @@ static int unpack_item_ext_subtlv_asla(uint16_t mtid, uint8_t subtlv_len, struct
 		if (subsubtlv_len > readable) {
 			TLV_SIZE_MISMATCH(log, indent, "ASLA Sub TLV");
 			stream_forward_getp(s, readable);
-			XFREE(MTYPE_ISIS_SUBTLV, asla);
+			isis_tlvs_del_asla_free(asla);
 			return -1;
 		}
 
