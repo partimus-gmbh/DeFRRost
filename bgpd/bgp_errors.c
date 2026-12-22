@@ -606,6 +606,12 @@ static struct log_ref ferr_bgp_err[] = {
 		.suggestion = "Gather log files from the router and open an issue: this is a defect of bgpd. `show bgp copies` counts such copies as exportCopiesOfOneKey.",
 	},
 	{
+		.code = EC_BGP_COPY_IMPORT_TWICE,
+		.title = "A BGP VPN path had two imports in one VRF",
+		.description = "A path of the VPN RIB has at most one import in each VRF, however it forwards. bgpd found a second one not removed while it imported the path, kept the first and withdrew the others.",
+		.suggestion = "Gather log files from the router and open an issue: this is a defect of bgpd. `show bgp copies` counts such imports as secondImportsOfOnePath.",
+	},
+	{
 		.code = END_FERR,
 	}
 };

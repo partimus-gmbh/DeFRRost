@@ -1165,6 +1165,12 @@ tests_bgpd_test_bgp_vpn_leak_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_attr_flush \
 	-Wl,--wrap=bgp_vpn_export_plan \
 	-Wl,--wrap=bgp_path_attr_set \
+	-Wl,--wrap=bgp_path_info_mark_for_delete \
+	-Wl,--wrap=bgp_path_info_restore \
+	-Wl,--wrap=bgp_evpn_unexport_type5_route \
+	-Wl,--wrap=bgp_copy_reap \
+	-Wl,--wrap=bgp_vpn_leak_unimport \
+	-Wl,--wrap=vpn_leak_rd_changed \
 	# end
 tests_bgpd_test_bgp_vpn_leak_SOURCES = \
 	tests/bgpd/test_bgp_cli_probe.c \
@@ -1601,6 +1607,16 @@ tests_bgpd_test_bgp_vpn_export_plan_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_vpn_export_plan_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_vpn_export_plan_SOURCES = tests/bgpd/test_bgp_vpn_export_plan.c
 EXTRA_DIST += tests/bgpd/test_bgp_vpn_export_plan.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_vrf_import_plan
+endif
+tests_bgpd_test_bgp_vrf_import_plan_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_vrf_import_plan_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_vrf_import_plan_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_vrf_import_plan_SOURCES = tests/bgpd/test_bgp_vrf_import_plan.c
+EXTRA_DIST += tests/bgpd/test_bgp_vrf_import_plan.py
 
 # the association with zebra: every row and pair of its transition, the
 # messages and ids, the cancellation, the answer check

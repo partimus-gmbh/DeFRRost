@@ -14,6 +14,9 @@
  *   needs a connected next hop.
  * - The label per next hop of a VPN export is the one of the gateway and
  *   the interface the route's next hop resolves through.
+ * - A path whose new next hop is not tracked (it is the path's own prefix,
+ *   or a link-local address its neighbor may send) has nothing more to do
+ *   with the next hop before: no answer about that one decides for it.
  *
  * The process is a model bgpd without zebra (test_bgp_model_process.h) with
  * the stand-ins of test_bgp_nht_paths.h. Routes come through bgp_update(),
@@ -252,14 +255,20 @@ static void answer(struct bgp *bgp, const char *hop, bool connected, uint32_t co
 	"\"assigned-number\":7}},\"export-route-target\":{\"as2\":[{\"global-admin\":65001,"      \
 	"\"local-admin\":9}]},\"export-label\":100,\"export-to-vpn\":true}"
 
+/* RED imports the IPv6 routes of 65001:1 */
+#define RED_IMPORTS                                                                               \
+	"\"vpn-leaking\":{\"import-route-target\":{\"as2\":[{\"global-admin\":65001,"             \
+	"\"local-admin\":1}]},\"import-from-vpn\":true}"
+
 #define TREE                                                                                        \
 	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"             \
-	"\"autonomous-system\":65001,\"ebgp-requires-policy\":false,\"neighbor\":[" VPN_PEERS       \
-	"]}},"                                                                                      \
+	"\"autonomous-system\":65001,\"ebgp-requires-policy\":false,"                               \
+	"\"network-requires-rib-route\":false,\"neighbor\":[" VPN_PEERS "]}},"                      \
 	"{\"name\":\"RED\",\"type\":\"tenant\",\"linux-vrf\":\"RED\",\"frr-bgp:bgp\":{"             \
 	"\"autonomous-system\":65001,\"neighbor\":[{\"address\":\"" RED_PEER "\","                  \
 	"\"remote-as\":65001,\"address-family\":{\"ipv4-unicast\":{\"admin-state\":\"enable\"}}}]," \
-	"\"address-family\":{\"ipv4-unicast\":{" RED_LEAKS "}}}}]}"
+	"\"address-family\":{\"ipv4-unicast\":{" RED_LEAKS "},"                                     \
+	"\"ipv6-unicast\":{" RED_IMPORTS "}}}}]}"
 
 static struct peer *neighbor(struct bgp *bgp, const char *address)
 {
@@ -682,6 +691,151 @@ static void label_per_next_hop_case(void)
 	end();
 }
 
+/* ------------------------------------------------------------------ */
+/* paths that leave a next hop for one that is not tracked            */
+/* ------------------------------------------------------------------ */
+
+#define HOST	 "10.4.4.4"
+#define HOP_V6	 "2001:db8:9::9"
+#define HOST_V6	 "2001:db8:5::1"
+#define HOP_LL	 "fe80::9"
+#define VIA_X_V6 "2001:db8:a::1"
+
+static bool valid(const struct bgp_path_info *pi)
+{
+	return pi && CHECK_FLAG(pi->flags, BGP_PATH_VALID);
+}
+
+/* the paths of all next hops of bgp in afi, by its entries */
+static int tracked(struct bgp *bgp, afi_t afi)
+{
+	struct bgp_nexthop_cache *bnc;
+	int n = 0;
+
+	frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[afi], bnc)
+		n += bnc->path_count;
+	return n;
+}
+
+static void red_withdrawn(const char *prefix)
+{
+	struct prefix p;
+
+	assert(str2prefix(prefix, &p));
+	bgp_withdraw(neighbor(red, RED_PEER), &p, 0, family2afi(p.family), SAFI_UNICAST,
+		     ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, NULL, NULL, 0);
+	settle();
+}
+
+static void attr_v6(struct attr *attr, struct bgp *bgp, const char *hop, uint8_t len)
+{
+	bgp_attr_default_set(attr, bgp, BGP_ORIGIN_IGP);
+	assert(inet_pton(AF_INET6, hop, &attr->mp_nexthop_global) == 1);
+	attr->mp_nexthop_len = len;
+}
+
+/* per_next_hop: the export of the route asks for the label of its next hop, too */
+static void refused_next_hop_case(bool per_next_hop, const char *name)
+{
+	/* the routes of the case before */
+	int others = tracked(red, AFI_IP);
+
+	begin(name);
+	COND_FLAG(red->vpn_policy[AFI_IP].flags, BGP_VPN_POLICY_TOVPN_LABEL_PER_NEXTHOP,
+		  per_next_hop);
+	red_route(HOST "/32", HOP, 0);
+	answer(red, HOP, false, 0, VIA_X, ON_X);
+	check("valid through the next hop", valid(red_path(HOST "/32")));
+	red_route(HOST "/32", HOST, 0);
+	check("not through its own prefix", !valid(red_path(HOST "/32")));
+	check("no next hop is tracked for it", tracked(red, AFI_IP) == others);
+	answer(red, HOP, false, 0, VIA_X2, ON_X);
+	check("nor made valid by the next hop before", !valid(red_path(HOST "/32")));
+	answer(red, HOST, false, 0, VIA_X, ON_X);
+	check("nor by an answer about its own prefix", !valid(red_path(HOST "/32")));
+	red_route(HOST "/32", HOP, 0);
+	answer(red, HOP, false, 0, VIA_X, ON_X);
+	check("valid again through the next hop", valid(red_path(HOST "/32")));
+	red_withdrawn(HOST "/32");
+	check("nothing is left", tracked(red, AFI_IP) == others);
+	end();
+}
+
+/* the VPN route HOST_V6/128 through HOP_V6, with a label or with its own address as the SID */
+static void vpn_host_v6(bool srv6)
+{
+	struct bgp_attr_srv6_service *service;
+	struct attr attr;
+
+	attr_v6(&attr, def, HOP_V6, BGP_ATTR_NHLEN_VPNV6_GLOBAL);
+	if (srv6) {
+		service = XCALLOC(MTYPE_BGP_SRV6_SERVICE, sizeof(*service));
+		assert(inet_pton(AF_INET6, HOST_V6, &service->sid) == 1);
+		service->endpoint_behavior = SRV6_ENDPOINT_BEHAVIOR_END_DT6;
+		bgp_attr_set_srv6_l3service(&attr, bgp_attr_srv6_l3service_intern(service));
+	}
+	sent_by(neighbor(def, INTERNAL), &attr, HOST_V6 "/128", SAFI_MPLS_VPN, 0);
+	settle();
+}
+
+static void refused_import_case(void)
+{
+	struct bgp_path_info *import;
+	struct prefix_rd rd;
+	struct prefix p;
+
+	begin("an import from a label to a SID that is its own prefix, the next hop answered");
+	vpn_host_v6(false);
+	import = red_path(HOST_V6 "/128");
+	check("the import has the next hop of its VPN route",
+	      import && import->nexthop && import->nexthop == received(HOST_V6 "/128")->nexthop);
+	vpn_host_v6(true);
+	check("the same import, now of the SID",
+	      red_path(HOST_V6 "/128") == import && bgp_attr_get_srv6_l3service(import->attr));
+	check("not valid", !valid(import));
+	check("no next hop is tracked for it", import && !import->nexthop);
+	answer(def, HOP_V6, false, 0, VIA_X_V6, ON_X);
+	check("nor made valid by the next hop before", !valid(import));
+
+	assert(str2prefix(HOST_V6 "/128", &p) && str2prefix_rd("65002:1", &rd));
+	bgp_withdraw(neighbor(def, INTERNAL), &p, 0, AFI_IP6, SAFI_MPLS_VPN, ZEBRA_ROUTE_BGP,
+		     BGP_ROUTE_NORMAL, &rd, NULL, 0);
+	settle();
+	check("nothing is left", !red_path(HOST_V6 "/128") && tracked(def, AFI_IP6) == 0);
+	end();
+}
+
+/* a route of RED's neighbor through an IPv6 next hop */
+static void red_route_v6(const char *prefix, const char *hop)
+{
+	struct attr attr;
+
+	attr_v6(&attr, red, hop, BGP_ATTR_NHLEN_IPV6_GLOBAL);
+	sent_by(neighbor(red, RED_PEER), &attr, prefix, SAFI_UNICAST, 0);
+	settle();
+}
+
+static void link_local_case(void)
+{
+	struct peer *peer = neighbor(red, RED_PEER);
+
+	begin("a route whose new next hop is a link-local address, the one before lost");
+	SET_FLAG(peer->flags, PEER_FLAG_CAPABILITY_LINK_LOCAL);
+	SET_FLAG(peer->cap, PEER_CAP_LINK_LOCAL_ADV | PEER_CAP_LINK_LOCAL_RCV);
+	assert(inet_pton(AF_INET6, HOP_LL, &peer->nexthop.v6_local) == 1);
+	red_route_v6("2001:db8:6::/48", HOP_V6);
+	answer(red, HOP_V6, false, 0, VIA_X_V6, ON_X);
+	check("valid through the next hop", valid(red_path("2001:db8:6::/48")));
+	red_route_v6("2001:db8:6::/48", HOP_LL);
+	check("valid, the neighbor may send it", valid(red_path("2001:db8:6::/48")));
+	check("no next hop is tracked for it", tracked(red, AFI_IP6) == 0);
+	answer(red, HOP_V6, false, 0, NULL, 0);
+	check("nor made invalid by the next hop before", valid(red_path("2001:db8:6::/48")));
+	red_withdrawn("2001:db8:6::/48");
+	check("nothing is left", tracked(red, AFI_IP6) == 0);
+	end();
+}
+
 int main(void)
 {
 	model_process_startup();
@@ -699,6 +853,12 @@ int main(void)
 	swap_reconnect_case();
 	swap_show_case();
 	label_per_next_hop_case();
+	refused_next_hop_case(false,
+			      "a route whose new next hop is its own prefix, the one before answered");
+	refused_next_hop_case(true,
+			      "a route whose new next hop is its own prefix, a label per next hop");
+	refused_import_case();
+	link_local_case();
 
 	sessions_up(false);
 	model_process_shutdown();

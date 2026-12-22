@@ -23,8 +23,10 @@
  * hold. C1 is a copy over MPLS, C3 over SRv6. A copy of S is made while S
  * is in its table, C2 while C1 is. A reap needs its path made and in its
  * table. The reap of S withdraws its copies: C1 and C3, where in their
- * table, are flagged removed. Every order is run from a
- * fresh state. After every event the audit finds no error and no event,
+ * table, are flagged removed, and with C1 its import C2. So does the
+ * reap of C1 with C2. A copy flagged removed is imported no more: no C2 is
+ * made from it. Every order is run
+ * from a fresh state. After every event the audit finds no error and no event,
  * every link it walks has its copy in a table, and the record of S lists
  * exactly the copies of S still in their table, the record of C1 exactly
  * C2 while C2 is in its table. At the end of every order every path,
@@ -45,6 +47,7 @@
 #include "printfrr.h"
 #include "privs.h"
 #include "qobj.h"
+#include "workqueue.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
@@ -65,12 +68,13 @@ DECLARE_DLIST(bgp_clearing_info, struct bgp_clearing_info, link);
 struct zebra_privs_t bgpd_privs = {};
 struct event_loop *master;
 
-/* the instances are frames without a process queue: the program reaps by hand */
+/* the queue of each instance is a stand-in that nothing runs: the program reaps by hand */
 void __wrap_bgp_process(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi,
 			afi_t afi, safi_t safi)
 {
 }
 
+static struct work_queue process_queue;
 static struct bgp inst_a, inst_b, inst_def;
 static struct peer peer;
 static struct prefix pfx;
@@ -102,6 +106,7 @@ static void frame_init(struct bgp *bgp)
 	}
 	bgp_emptied_rd_tables_init(&bgp->emptied_rd_tables);
 	bgp_clearing_info_init(&bgp->clearing_list);
+	bgp->process_queue = &process_queue;
 	bgp_lock(bgp);
 	listnode_add(bm->bgp, bgp);
 }
@@ -113,6 +118,7 @@ static void frame_fini(struct bgp *bgp)
 
 	listnode_delete(bm->bgp, bgp);
 	SET_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	bgp->process_queue = NULL;
 	bgp_rd_tables_release_stop(bgp);
 	bgp_cleanup_routes(bgp);
 	FOREACH_AFI_SAFI (afi, safi) {
@@ -221,7 +227,7 @@ enum { P_S, P_C1, P_C2, P_C3, P_COUNT };
 struct model {
 	bool made[P_COUNT];
 	bool in_table[P_COUNT];
-	/* flagged removed: the copies of S in their table at its reap */
+	/* flagged removed: the copies withdrawn, by the reap of S or of C1, in their table then */
 	bool removed[P_COUNT];
 	bool hold;
 };
@@ -269,7 +275,7 @@ static bool enabled(const struct model *m, int e)
 	case E_MAKE_C3:
 		return !m->made[P_C3] && m->in_table[P_S];
 	case E_MAKE_C2:
-		return !m->made[P_C2] && m->in_table[P_C1];
+		return !m->made[P_C2] && m->in_table[P_C1] && !m->removed[P_C1];
 	case E_GIVE_BACK:
 		return m->hold;
 	}
@@ -296,7 +302,10 @@ static void model_apply(struct model *m, int e)
 	if (e == E_REAP_S) {
 		m->removed[P_C1] = m->in_table[P_C1];
 		m->removed[P_C3] = m->in_table[P_C3];
+		m->removed[P_C2] |= m->in_table[P_C1] && m->in_table[P_C2];
 	}
+	if (e == E_REAP_C1)
+		m->removed[P_C2] = m->in_table[P_C2];
 }
 
 static void apply(int e)
@@ -362,7 +371,7 @@ static void check(const struct model *m, int step)
 	}
 	for (n = P_C1; n <= P_C3; n++)
 		if (m->in_table[n])
-			due(when, "a copy of S flagged removed after the reap of S",
+			due(when, "a copy flagged removed",
 			    !!CHECK_FLAG(path[n]->flags, BGP_PATH_REMOVED), m->removed[n]);
 	due(when, "the records", bgp_copy_counts()->records,
 	    (m->in_table[P_C1] || m->in_table[P_C3]) + m->in_table[P_C2]);

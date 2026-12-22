@@ -19,6 +19,10 @@ CASES = [
     "two swaps after a reconnection to zebra",
     "the show tells two swaps of one next hop and label apart",
     "the labels per next hop of one address that resolves apart",
+    "a route whose new next hop is its own prefix, the one before answered",
+    "a route whose new next hop is its own prefix, a label per next hop",
+    "an import from a label to a SID that is its own prefix, the next hop answered",
+    "a route whose new next hop is a link-local address, the one before lost",
 ]
 
 for case in CASES:

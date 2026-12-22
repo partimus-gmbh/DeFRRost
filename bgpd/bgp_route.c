@@ -7116,11 +7116,13 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 						 ecommunity_str(old_ecom),
 						 new_ecom ? ecommunity_str(new_ecom) : "none");
 
+					/*
+					 * the imports of a VPN path follow the change
+					 * itself, below: the decision of its importers
+					 * or, of a path filtered, its withdrawal
+					 */
 					if (safi == SAFI_EVPN)
-						bgp_evpn_unimport_route(
-							bgp, afi, safi, p, pi);
-					else /* SAFI_MPLS_VPN */
-						vpn_leak_to_vrf_withdraw(pi);
+						bgp_evpn_unimport_route(bgp, afi, safi, p, pi);
 				}
 				/* evpn update with new nexthop: unimport route with old VTEP entry.*/
 				else if (safi == SAFI_EVPN &&
@@ -10404,12 +10406,6 @@ static bool bgp_aggregate_med_match(struct bgp_aggregate *aggregate,
 	return !aggregate->med_mismatched;
 }
 
-/**
- * Initializes and tests all routes in the aggregate address path for MED
- * values.
- *
- * \returns `true` if all MEDs are the same otherwise `false`.
- */
 /*
  * The aggregates of bgp count pi: a usable path that is neither an
  * aggregate's own route nor a route this node originates for a prefix of
@@ -10422,9 +10418,19 @@ static bool bgp_aggregate_counts(const struct bgp *bgp, const struct bgp_path_in
 	return !(CHECK_FLAG(pi->flags, BGP_PATH_UPA) && pi->peer == bgp->peer_self);
 }
 
-static bool bgp_aggregate_test_all_med(struct bgp_aggregate *aggregate,
-				       struct bgp *bgp, const struct prefix *p,
-				       afi_t afi, safi_t safi)
+/**
+ * Initializes and tests all routes in the aggregate address path for MED
+ * values.
+ *
+ * The routes are those the aggregate counts, less leaving: a path that
+ * leaves the aggregate is still in the table, usable and under its old
+ * attribute, while the aggregate gives it up. NULL if none leaves.
+ *
+ * \returns `true` if all MEDs are the same otherwise `false`.
+ */
+static bool bgp_aggregate_test_all_med(struct bgp_aggregate *aggregate, struct bgp *bgp,
+				       const struct prefix *p, afi_t afi, safi_t safi,
+				       const struct bgp_path_info *leaving)
 {
 	struct bgp_table *table = bgp->rib[afi][safi];
 	const struct prefix *dest_p;
@@ -10433,6 +10439,7 @@ static bool bgp_aggregate_test_all_med(struct bgp_aggregate *aggregate,
 	bool med_matched = true;
 
 	aggregate->med_initialized = false;
+	aggregate->med_mismatched = false;
 
 	top = bgp_node_get(table, p);
 	for (dest = bgp_node_get(table, p); dest;
@@ -10442,9 +10449,7 @@ static bool bgp_aggregate_test_all_med(struct bgp_aggregate *aggregate,
 			continue;
 
 		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-			if (BGP_PATH_HOLDDOWN(pi))
-				continue;
-			if (pi->sub_type == BGP_ROUTE_AGGREGATE)
+			if (pi == leaving || !bgp_aggregate_counts(bgp, pi))
 				continue;
 			if (!bgp_aggregate_med_match(aggregate, bgp, pi)) {
 				med_matched = false;
@@ -10463,11 +10468,11 @@ static bool bgp_aggregate_test_all_med(struct bgp_aggregate *aggregate,
 
 /**
  * Toggles the route suppression status for this aggregate address
- * configuration.
+ * configuration, of the routes that bgp_aggregate_test_all_med() tests.
  */
-void bgp_aggregate_toggle_suppressed(struct bgp_aggregate *aggregate,
-				     struct bgp *bgp, const struct prefix *p,
-				     afi_t afi, safi_t safi, bool suppress)
+static void aggr_toggle_suppressed(struct bgp_aggregate *aggregate, struct bgp *bgp,
+				   const struct prefix *p, afi_t afi, safi_t safi, bool suppress,
+				   const struct bgp_path_info *leaving)
 {
 	struct bgp_table *table = bgp->rib[afi][safi];
 	const struct prefix *dest_p;
@@ -10484,9 +10489,7 @@ void bgp_aggregate_toggle_suppressed(struct bgp_aggregate *aggregate,
 
 		for (pi = bgp_dest_get_bgp_path_info(dest); (pi != NULL) && (next = pi->next, 1);
 		     pi = next) {
-			if (BGP_PATH_HOLDDOWN(pi))
-				continue;
-			if (pi->sub_type == BGP_ROUTE_AGGREGATE)
+			if (pi == leaving || !bgp_aggregate_counts(bgp, pi))
 				continue;
 
 			/* We are toggling suppression back. */
@@ -10505,35 +10508,44 @@ void bgp_aggregate_toggle_suppressed(struct bgp_aggregate *aggregate,
 	bgp_dest_unlock_node(top);
 }
 
+void bgp_aggregate_toggle_suppressed(struct bgp_aggregate *aggregate, struct bgp *bgp,
+				     const struct prefix *p, afi_t afi, safi_t safi, bool suppress)
+{
+	aggr_toggle_suppressed(aggregate, bgp, p, afi, safi, suppress, NULL);
+}
+
 /**
  * Aggregate address MED matching incremental test: this function is called
  * when the initial aggregation occurred and we are only testing a single
- * new path.
+ * path, that the aggregate takes in or (leaves) gives up. The MED state is
+ * that of the routes it counts after that.
  *
  * In addition to testing and setting the MED validity it also installs back
  * suppressed routes (if summary is configured).
  *
  * Must not be called in `bgp_aggregate_route`.
  */
-static void bgp_aggregate_med_update(struct bgp_aggregate *aggregate,
-				     struct bgp *bgp, const struct prefix *p,
-				     afi_t afi, safi_t safi,
-				     struct bgp_path_info *pi)
+static void bgp_aggregate_med_update(struct bgp_aggregate *aggregate, struct bgp *bgp,
+				     const struct prefix *p, afi_t afi, safi_t safi,
+				     struct bgp_path_info *pi, bool leaves)
 {
+	const struct bgp_path_info *leaving = leaves ? pi : NULL;
+
 	/* MED matching disabled. */
 	if (!aggregate->match_med)
 		return;
 
-	/* Aggregation with different MED, recheck if we have got equal MEDs
-	 * now.
-	 */
-	if (aggregate->med_mismatched &&
-	    bgp_aggregate_test_all_med(aggregate, bgp, p, afi, safi) &&
-	    aggregate->summary_only)
-		bgp_aggregate_toggle_suppressed(aggregate, bgp, p, afi, safi,
-						true);
-	else
+	if (aggregate->med_mismatched) {
+		/* Aggregation with different MED, recheck if we have got equal MEDs now. */
+		if (bgp_aggregate_test_all_med(aggregate, bgp, p, afi, safi, leaving) &&
+		    aggregate->summary_only)
+			aggr_toggle_suppressed(aggregate, bgp, p, afi, safi, true, leaving);
+	} else if (!leaves) {
 		bgp_aggregate_med_match(aggregate, bgp, pi);
+	} else if (aggregate->count <= 1) {
+		/* the last one goes: the next one gives the MED to match */
+		aggregate->med_initialized = false;
+	}
 
 	/* No mismatches, just quit. */
 	if (!aggregate->med_mismatched)
@@ -10543,7 +10555,7 @@ static void bgp_aggregate_med_update(struct bgp_aggregate *aggregate,
 	if (!aggregate->summary_only)
 		return;
 
-	bgp_aggregate_toggle_suppressed(aggregate, bgp, p, afi, safi, false);
+	aggr_toggle_suppressed(aggregate, bgp, p, afi, safi, false, leaving);
 }
 
 /* Update an aggregate as routes are added/removed from the BGP table */
@@ -10570,7 +10582,7 @@ bool bgp_aggregate_route(struct bgp *bgp, const struct prefix *p, afi_t afi,
 
 	/* Initialize and test routes for MED difference. */
 	if (aggregate->match_med)
-		bgp_aggregate_test_all_med(aggregate, bgp, p, afi, safi);
+		bgp_aggregate_test_all_med(aggregate, bgp, p, afi, safi, NULL);
 
 	/*
 	 * Reset aggregate count: we might've been called from route map
@@ -10887,8 +10899,7 @@ static void bgp_add_route_to_aggregate(struct bgp *bgp,
 	 * "suppressing" twice.
 	 */
 	if (aggregate->match_med)
-		bgp_aggregate_med_update(aggregate, bgp, aggr_p, afi, safi,
-					 pinew);
+		bgp_aggregate_med_update(aggregate, bgp, aggr_p, afi, safi, pinew, false);
 
 	if (aggregate->summary_only && AGGREGATE_MED_VALID(aggregate))
 		aggr_suppress_path(aggregate, pinew);
@@ -11011,7 +11022,7 @@ static void bgp_remove_route_from_aggregate(struct bgp *bgp, const struct prefix
 	 * "unsuppressing" twice.
 	 */
 	if (aggregate->match_med)
-		bgp_aggregate_med_update(aggregate, bgp, aggr_p, afi, safi, pi);
+		bgp_aggregate_med_update(aggregate, bgp, aggr_p, afi, safi, pi, true);
 
 	if (aggregate->count > 0)
 		aggregate->count--;
