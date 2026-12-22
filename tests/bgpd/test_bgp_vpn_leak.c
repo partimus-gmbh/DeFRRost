@@ -6121,6 +6121,47 @@ static void one_med_case(void)
 }
 
 /*
+ * RED stops importing own_p, of which it has four imports that its aggregate
+ * covers: the best one has another MED and stops the summary. The first one
+ * removed changes the aggregate, which suppresses the other ones: their order
+ * must not decide which of them the walk over the prefix finds.
+ */
+static void drained_siblings_case(void)
+{
+	covering_setup(BLUE_LEAKS_NO_IMPORT, "", NULL);
+	assert(str2prefix_rd("65001:1", &own_rd) && str2prefix("10.30.4.0/24", &own_p));
+	/* a path is sorted only while its session is up */
+	session_up(peer2, true);
+	session_up(peer3, true);
+	receive_vpn(peer2, 0, false, 100, 0, NULL);
+	receive_vpn(peer2, 1, false, 101, 100, NULL);
+	receive_vpn(peer2, 2, false, 102, 100, NULL);
+	receive_vpn(peer3, 0, false, 103, 100, NULL);
+	run_queues();
+	probe_call("RED, with four imports of one prefix, imports no more");
+	probe_due("before it", "RED's valid imports", imports_of(red, NULL, true, ANY_TRANSPORT),
+		  4);
+	probe_due("before it", "the import without a MED is the first one",
+		  bgp_dest_get_bgp_path_info(import_of(red, vpn_path(peer2, 0))->net) ==
+			  import_of(red, vpn_path(peer2, 0)),
+		  true);
+	probe_due("before it", "the summary", !!red_summary(), false);
+	leak[I_RED] = RD(7) "," EXPORT_RT(RT(9)) "," LABEL "," EXPORT_ON "," IMPORT_RT(RT(1));
+	tree_setup();
+	probe_due("after it", "RED's imports", imports_of(red, NULL, false, ANY_TRANSPORT), 0);
+	probe_due("after it", "the summary", !!red_summary(), false);
+	run_queues();
+	probe_end_case("the drain of a target", "four imports of one prefix that move");
+	withdraw_vpn(peer2, 0);
+	withdraw_vpn(peer2, 1);
+	withdraw_vpn(peer2, 2);
+	withdraw_vpn(peer3, 0);
+	covering_end();
+	session_up(peer2, false);
+	session_up(peer3, false);
+}
+
+/*
  * The end of an instance that imports: from the start of its end on it has
  * no import, also when its RD goes, which decides the accept-own routes
  * under that RD again, and when something writes an import policy into it.
@@ -6366,6 +6407,8 @@ int main(void)
 	copy_audit("an import that leads back to its own path");
 	one_med_case();
 	copy_audit("an aggregate of one MED");
+	drained_siblings_case();
+	copy_audit("the drain of a target");
 	reap_selection_cases();
 	reap_clearing_cases();
 	copy_audit("the reap of a VPN path");

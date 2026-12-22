@@ -197,6 +197,8 @@ for case in [
     "an aggregate of one MED, empty in between",
     "an aggregate of one MED, two routes announced as unreachable",
     "the copy record, an aggregate of one MED",
+    "the drain of a target, four imports of one prefix that move",
+    "the copy record, the drain of a target",
     "the reap of a VPN path with imports, off its list, by the selection",
     "the reap of a VPN path with imports, on its sorted list, by the selection",
     "the reap of a VPN path with imports, the winner before, by the selection",
