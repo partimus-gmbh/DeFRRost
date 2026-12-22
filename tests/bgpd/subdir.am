@@ -1618,6 +1618,14 @@ nodist_tests_bgpd_test_bgp_evpn_policy_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_policy.py
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_vtep_address
+endif
+tests_bgpd_test_bgp_evpn_vtep_address_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_vtep_address_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_vtep_address_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_vtep_address_SOURCES = tests/bgpd/test_bgp_evpn_vtep_address.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_vtep_address.py
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_commit_hold
 endif
 tests_bgpd_test_bgp_commit_hold_CFLAGS = $(TESTS_CFLAGS)
