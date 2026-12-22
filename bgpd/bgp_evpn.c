@@ -4626,6 +4626,23 @@ static int is_route_matching_for_vni(struct bgp *bgp, struct evpn_bd *vpn, struc
 	return 0;
 }
 
+/*
+ * The route is of a MAC-VRF with the site of origin soo. Only the MAC/IP and
+ * IMET routes of a local L2VNI carry the site of origin of the MAC-VRFs: a
+ * route of another type that carries the same community comes from outside of
+ * them. The one rule for the import of a route and for a change of the site of
+ * origin, which removes what the import refuses and brings back the rest.
+ */
+static bool evpn_route_of_macvrf_soo(struct bgp_path_info *pi, const struct prefix_evpn *evp,
+				     struct ecommunity *soo)
+{
+	if (evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE &&
+	    evp->prefix.route_type != BGP_EVPN_IMET_ROUTE)
+		return false;
+
+	return route_matches_soo(pi, soo);
+}
+
 static bool bgp_evpn_route_matches_macvrf_soo(struct bgp_path_info *pi,
 					      const struct prefix_evpn *evp)
 {
@@ -4636,16 +4653,8 @@ static bool bgp_evpn_route_matches_macvrf_soo(struct bgp_path_info *pi,
 	if (!bgp_evpn || !bgp_evpn->evpn_info)
 		return false;
 
-	/* We only stamp the mac-vrf soo on routes from our local L2VNI.
-	 * No need to filter additional EVPN routes that originated outside
-	 * the MAC-VRF/L2VNI.
-	 */
-	if (evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE &&
-	    evp->prefix.route_type != BGP_EVPN_IMET_ROUTE)
-		return false;
-
 	macvrf_soo = bgp_evpn->evpn_info->soo;
-	ret = route_matches_soo(pi, macvrf_soo);
+	ret = evpn_route_of_macvrf_soo(pi, evp, macvrf_soo);
 
 	if (ret && bgp_debug_zebra(NULL)) {
 		char *ecom_str;
@@ -8630,13 +8639,6 @@ void bgp_reimport_evpn_routes_upon_macvrf_soo_change(struct bgp *bgp,
 			p = bgp_dest_get_prefix(dest);
 			evp = (struct prefix_evpn *)p;
 
-			/* On export we only add MAC-VRF SoO to RT-2/3, so we
-			 * can skip evaluation of other RTs.
-			 */
-			if (evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE &&
-			    evp->prefix.route_type != BGP_EVPN_IMET_ROUTE)
-				continue;
-
 			for (pi = bgp_dest_get_bgp_path_info(dest); pi;
 			     pi = pi->next) {
 				bool old_soo_fnd = false;
@@ -8650,8 +8652,8 @@ void bgp_reimport_evpn_routes_upon_macvrf_soo_change(struct bgp *bgp,
 				if (!CHECK_FLAG(pi->flags, BGP_PATH_VALID))
 					continue;
 
-				old_soo_fnd = route_matches_soo(pi, old_soo);
-				new_soo_fnd = route_matches_soo(pi, new_soo);
+				old_soo_fnd = evpn_route_of_macvrf_soo(pi, evp, old_soo);
+				new_soo_fnd = evpn_route_of_macvrf_soo(pi, evp, new_soo);
 
 				if (old_soo_fnd && !new_soo_fnd) {
 					if (bgp_debug_update(pi->peer, p, NULL,
@@ -8752,6 +8754,7 @@ void bgp_filter_evpn_routes_upon_martian_change(
 			     (pi != NULL) && (next = pi->next, 1); pi = next) {
 				bool affected = false;
 				const struct prefix *p;
+				const struct prefix_evpn *evp;
 
 				/* Only consider routes learned from peers */
 				if (!(pi->type == ZEBRA_ROUTE_BGP
@@ -8767,8 +8770,8 @@ void bgp_filter_evpn_routes_upon_martian_change(
 						pi->sub_type, pi->attr, dest);
 					break;
 				case BGP_MARTIAN_SOO:
-					affected = route_matches_soo(
-						pi, macvrf_soo);
+					evp = (const struct prefix_evpn *)p;
+					affected = evpn_route_of_macvrf_soo(pi, evp, macvrf_soo);
 					break;
 				case BGP_MARTIAN_IF_IP:
 				case BGP_MARTIAN_IF_MAC:
