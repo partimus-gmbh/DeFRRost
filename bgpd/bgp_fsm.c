@@ -964,6 +964,35 @@ void bgp_gr_timer_cancel(struct event **timer)
 	event_cancel(timer);
 }
 
+/*
+ * Start a timer of bgp->gr_info[afi][safi] with its argument. Every timer of
+ * struct graceful_restart_info starts here: the argument points to the
+ * instance, and bgp_delete() cancels them before it takes the routes away,
+ * so an instance that is being deleted starts none. false: not started.
+ */
+bool bgp_gr_timer_start(struct bgp *bgp, afi_t afi, safi_t safi, struct event **timer)
+{
+	struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
+	struct afi_safi_info *info;
+
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+		return false;
+
+	info = XCALLOC(MTYPE_TMP, sizeof(*info));
+	info->afi = afi;
+	info->safi = safi;
+	info->bgp = bgp;
+	info->tier2_gr = timer == &gr_info->t_select_deferral_tier2;
+
+	if (timer == &gr_info->t_route_select)
+		event_add_timer(bm->master, bgp_route_select_timer_expire, info,
+				BGP_ROUTE_SELECT_DELAY, timer);
+	else
+		event_add_timer(bm->master, bgp_graceful_deferral_timer_expire, info,
+				bgp->select_defer_time, timer);
+	return true;
+}
+
 /* Cancel every timer of gr_info: each argument points to the instance. */
 void bgp_gr_info_timers_cancel(struct graceful_restart_info *gr_info)
 {
@@ -978,8 +1007,6 @@ void bgp_gr_info_timers_cancel(struct graceful_restart_info *gr_info)
  */
 void bgp_start_tier2_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi)
 {
-	struct afi_safi_info *thread_info;
-
 	struct graceful_restart_info *gr_info = &(bgp->gr_info[afi][safi]);
 
 	/*
@@ -993,16 +1020,8 @@ void bgp_start_tier2_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi)
 		return;
 	}
 
-	/* Start the timer */
-	thread_info = XMALLOC(MTYPE_TMP, sizeof(struct afi_safi_info));
-
-	thread_info->afi = afi;
-	thread_info->safi = safi;
-	thread_info->bgp = bgp;
-	thread_info->tier2_gr = true;
-
-	event_add_timer(bm->master, bgp_graceful_deferral_timer_expire, thread_info,
-			bgp->select_defer_time, &gr_info->t_select_deferral_tier2);
+	if (!bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_select_deferral_tier2))
+		return;
 
 	/*
 	 * This stage is open again. A previous cycle can leave
@@ -1892,7 +1911,8 @@ static void bgp_gr_evaluate_mix_peer_type(struct bgp *bgp)
 static void bgp_start_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi,
 				     struct graceful_restart_info *gr_info)
 {
-	struct afi_safi_info *thread_info;
+	if (!bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_select_deferral))
+		return;
 
 	/*
 	 * Arming this timer opens a selection-deferral cycle. The first
@@ -1914,17 +1934,6 @@ static void bgp_start_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi,
 	gr_info->select_defer_tier2_required = false;
 	gr_info->route_sync = false;
 	gr_info->route_sync_tier2 = false;
-
-	/* Start the timer */
-	thread_info = XMALLOC(MTYPE_TMP, sizeof(struct afi_safi_info));
-
-	thread_info->afi = afi;
-	thread_info->safi = safi;
-	thread_info->bgp = bgp;
-	thread_info->tier2_gr = false;
-
-	event_add_timer(bm->master, bgp_graceful_deferral_timer_expire, thread_info,
-			bgp->select_defer_time, &gr_info->t_select_deferral);
 
 	gr_info->af_enabled = true;
 	bgp->gr_route_sync_pending = true;

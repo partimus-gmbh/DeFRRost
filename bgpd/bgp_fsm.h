@@ -128,6 +128,9 @@ bgp_stop_with_notify(struct peer_connection *connection, uint8_t code,
 		     uint8_t sub_code);
 extern void bgp_start_tier2_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi);
 /* End one timer of struct graceful_restart_info, or all of them, with the argument it owns. */
+extern bool bgp_gr_timer_start(struct bgp *bgp, afi_t afi, safi_t safi, struct event **timer);
+/* the end of t_route_select, in bgp_route.c with the selection it continues */
+extern void bgp_route_select_timer_expire(struct event *event);
 extern void bgp_gr_timer_cancel(struct event **timer);
 extern void bgp_gr_info_timers_cancel(struct graceful_restart_info *gr_info);
 /*
