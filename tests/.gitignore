@@ -116,6 +116,8 @@ frr_northbound*
 /lib/northbound/test_local_apply
 /lib/northbound/test_roots_closed
 /lib/northbound/test_validate_on
+/lib/northbound/test_edit_data_engines
+/lib/northbound/test_edit_tree_undo
 /lib/northbound/test_edit_undo
 /lib/northbound/test_default_flag
 /lib/northbound/test_cb_count

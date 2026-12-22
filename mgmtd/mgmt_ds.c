@@ -301,41 +301,91 @@ static enum mgmt_edit_kind edit_kind(enum nb_operation op)
 	case NB_OP_CREATE_EXCL:
 	case NB_OP_CREATE:
 	case NB_OP_MODIFY:
-	case NB_OP_REPLACE:
 		return MGMT_EDIT_DATA;
+	case NB_OP_REPLACE:
+		return MGMT_EDIT_REPLACE;
 	case NB_OP_MOVE:
 		break;
 	}
 	return MGMT_EDIT_OTHER;
 }
 
-struct mgmt_edit_way_answer mgmt_ds_edit_way(const struct nb_config *config, enum nb_operation op,
-					     const char *xpath, bool backup_outlives)
+/* data: the parsed data of an edit that has some */
+static struct mgmt_edit_way_answer edit_way(const struct nb_config *config,
+					    const struct mgmt_ds_edit *edit,
+					    const struct nb_edit_data *data)
 {
 	struct mgmt_edit_way_ask ask = {
-		.kind = edit_kind(op),
-		.root = nb_xpath_is_root(xpath),
+		.kind = edit_kind(edit->op),
+		.root = nb_xpath_is_root(edit->xpath),
+		.data_engines = data ? nb_edit_data_engines(data) : 0,
 		.admitted = owner.edit.engines,
-		.backup_outlives = backup_outlives,
+		.backup_outlives = edit->backup_outlives,
 	};
 	const struct lyd_node *dnode;
 	enum cli_engine engine;
 
 	assert(owner.edit.session);
-	if (!ask.root && yang_xpath_engine(xpath, &engine)) {
+	if (!ask.root && yang_xpath_engine(edit->xpath, &engine)) {
 		ask.xpath_known = true;
 		ask.xpath_engine = (enum mgmt_owner_engine)engine;
 	}
 	/* the node a delete frees, as lib finds it: an implicit default is none */
-	if (ask.xpath_known && (ask.kind == MGMT_EDIT_DELETE || ask.kind == MGMT_EDIT_REMOVE) &&
-	    config->dnode) {
-		dnode = yang_dnode_get(config->dnode, xpath);
+	if (ask.xpath_known && !data && config->dnode) {
+		dnode = yang_dnode_get(config->dnode, edit->xpath);
 		if (dnode && !(dnode->flags & LYD_DEFAULT)) {
 			ask.found = true;
 			ask.found_engine = (enum mgmt_owner_engine)yang_dnode_engine(dnode);
 		}
 	}
 	return mgmt_edit_way(&ask);
+}
+
+int mgmt_ds_edit_apply(struct mgmt_ds_edit *edit, char *errmsg, size_t errmsg_len)
+{
+	struct nb_config *config = candidate.root.cfg_root;
+	enum mgmt_edit_kind kind = edit_kind(edit->op);
+	struct mgmt_edit_way_answer way;
+	struct nb_edit_data *data = NULL;
+	int ret;
+
+	edit->created = false;
+	edit->xpath_created[0] = '\0';
+	edit->changed = 0;
+	edit->backup = NULL;
+	edit->outside[0] = '\0';
+
+	if (kind == MGMT_EDIT_DATA || kind == MGMT_EDIT_REPLACE) {
+		ret = nb_edit_data_parse(edit->op, edit->format, edit->xpath, edit->data, &data,
+					 errmsg, errmsg_len);
+		if (ret)
+			return ret;
+	}
+	way = edit_way(config, edit, data);
+	if (way.way == MGMT_EDIT_WAY_REFUSE) {
+		if (data)
+			nb_edit_data_outside(data, owner.edit.engines, edit->outside,
+					     sizeof(edit->outside));
+		strlcpy(errmsg, "The edit reaches modules outside the engines it is admitted for",
+			errmsg_len);
+		nb_edit_data_free(&data);
+		return NB_ERR;
+	}
+	if (way.copy)
+		edit->backup = nb_config_dup(config);
+	if (data)
+		ret = nb_candidate_edit_data(config, data, &edit->created, edit->xpath_created,
+					     errmsg, errmsg_len);
+	else
+		ret = nb_candidate_edit_tree(config, edit->op, edit->format, edit->xpath, NULL,
+					     &edit->created, edit->xpath_created, errmsg,
+					     errmsg_len);
+	nb_edit_data_free(&data);
+	if (way.way == MGMT_EDIT_WAY_COMPARE)
+		edit->changed = yang_dnode_engines_differ(edit->backup->dnode, config->dnode);
+	else if (ret == NB_OK)
+		edit->changed = way.engines;
+	return ret;
 }
 
 enum mgmt_owner_ds mgmt_ds_owner_id(enum mgmt_ds_id ds_id)

@@ -24,8 +24,9 @@
  * a reset of the model-driven part) clears it, and so does CLEAN, which a
  * caller sends when an exact comparison found the trees equal. It is never
  * clear while the candidate holds a change, it may be set while it holds
- * none (an edit undone by the next one): a decision that needs the real
- * difference compares the trees when it is set.
+ * none (an edit undone by the next one, or one that repeated what was
+ * there): a decision that needs the real difference compares the trees
+ * when it is set.
  *
  * mgmt_owner_step() is the one transition: no allocation, no I/O, no
  * global state. The state has a fixed size, mgmt_owner_encode() packs it
@@ -153,9 +154,11 @@ struct mgmt_owner_event {
 	unsigned int engines;	       /* EDIT: the engines it may change, CLEAN: found equal */
 	unsigned int dirty; /* EDIT, COMMIT: the engines whose candidate differs from running */
 	/*
-	 * EDIT_DONE: the engines whose candidate the edit changed, compared
-	 * with the backup taken right before it. A failed edit that undid
-	 * itself changed none.
+	 * EDIT_DONE: the engines whose candidate the edit changed. Exact, by a
+	 * comparison with the backup taken right before it, when the edit is
+	 * admitted for several engines and its commit follows: the commit takes
+	 * these. Else it can name an engine that the edit was free to change
+	 * and left alone. A failed edit that undid itself changed none.
 	 */
 	unsigned int changed;
 	enum mgmt_owner_result result; /* END */

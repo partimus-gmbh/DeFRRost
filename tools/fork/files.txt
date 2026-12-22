@@ -363,7 +363,9 @@ tests/lib/northbound/test_cli_apply.c
 tests/lib/northbound/test_config_diff.c
 tests/lib/northbound/test_daemon_client.c
 tests/lib/northbound/test_default_flag.c
+tests/lib/northbound/test_edit_data_engines.c
 tests/lib/northbound/test_edit_tree_del.c
+tests/lib/northbound/test_edit_tree_undo.c
 tests/lib/northbound/test_edit_undo.c
 tests/lib/northbound/test_finish_object.c
 tests/lib/northbound/test_local_apply.c
