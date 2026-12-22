@@ -624,7 +624,8 @@ bool bgp_path_info_nexthop_changed(struct bgp_path_info *pi, struct peer *to,
  * pi of an MPLS VPN table goes to `to` with the local label of its next hop
  * label binding (l3vpn-multi-domain-switching), not with its received one.
  */
-bool bgp_path_adv_nh_bound_label(struct bgp_path_info *pi, struct peer *to, afi_t afi, safi_t safi)
+static bool bgp_path_adv_nh_bound_label(struct bgp_path_info *pi, struct peer *to, afi_t afi,
+					safi_t safi)
 {
 	return safi == SAFI_MPLS_VPN && pi &&
 	       CHECK_FLAG(pi->flags, BGP_PATH_MPLSVPN_NH_LABEL_BIND) &&
@@ -636,13 +637,17 @@ bool bgp_path_adv_nh_bound_label(struct bgp_path_info *pi, struct peer *to, afi_
 
 /*
  * The labels pi of dest goes to `to` with, beside the attributes attr (NULL
- * where they are not made yet): the one owner of that decision.
- * The UPDATE carries them (bgp_updgrp_packet.c), the filter refuses a path
- * whose local label is not there yet (subgroup_announce_check()), and the
- * Adj-RIB-Out keeps and compares them (bgp_adj_out_set_subgroup()).
- * Compared by the received labels, a change of the local label alone
- * (switching on or off, a new label of the label manager) would be taken
- * for a duplicate UPDATE and never sent.
+ * where they are not made yet). They are decided once for an update, where it
+ * is queued (bgp_adj_out_set_subgroup()): the UPDATE carries the queued labels
+ * and the Adj-RIB-Out records them, neither asks the path again. Besides, the
+ * filter refuses a path whose local label is not there yet
+ * (subgroup_announce_check()).
+ *
+ * Every change of what is read here processes the destination again: the
+ * labels of a path (bgp_path_labels_set()), a local label and a next hop label
+ * binding (BGP_NODE_LABEL_CHANGED). Compared by the received labels, a change
+ * of the local label alone (switching on or off, a new label of the label
+ * manager) would be taken for a duplicate UPDATE and never sent.
  */
 void bgp_path_adv_labels(struct bgp_dest *dest, struct bgp_path_info *pi, struct peer *to,
 			 afi_t afi, safi_t safi, const struct attr *attr, mpls_label_t *labels,
