@@ -863,6 +863,269 @@ static void bridge_vlan_table_end(void)
 	      allocated("Hash") == hashes && allocated("Hash Index") == index);
 }
 
+/* A kind's facts as zebra's parser gives them, no byte of an address zero */
+static void link_facts(const char *name, ifindex_t index, enum zebra_iftype type)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+	struct zebra_l2info_bridge bridge = { .bridge.vlan_aware = 1 };
+	struct zebra_l2info_vxlan vxlan = { .vni_info.iftype = ZEBRA_VXLAN_IF_SVD };
+	struct zebra_l2info_macvlan macvlan = { .mode = ZEBRA_MACVLAN_MODE_BRIDGE };
+	struct zebra_l2info_vlan vlan = { .vid = 10 };
+	struct zebra_l2info_gre gre = {
+		.vtep_ip.ipa_type = IPADDR_V6,
+		.vtep_ip_remote.ipa_type = IPADDR_V6,
+		.ikey = 0x01020304,
+		.okey = 0x05060708,
+		.encap_flags = 0x0101,
+	};
+
+	memset(&gre.vtep_ip.ipaddr_v6, 0xfd, sizeof(gre.vtep_ip.ipaddr_v6));
+	memset(&gre.vtep_ip_remote.ipaddr_v6, 0xfc, sizeof(gre.vtep_ip_remote.ipaddr_v6));
+	dplane_ctx_set_op(ctx, DPLANE_OP_INTF_INSTALL);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifname(ctx, name);
+	dplane_ctx_set_ifindex(ctx, index);
+	dplane_ctx_set_ifp_vrf_id(ctx, VRF_DEFAULT);
+	dplane_ctx_set_ifp_family(ctx, AF_UNSPEC);
+	dplane_ctx_set_ifp_zif_type(ctx, type);
+	if (type == ZEBRA_IF_BRIDGE)
+		dplane_ctx_set_ifp_bridge_info(ctx, &bridge);
+	else if (type == ZEBRA_IF_VXLAN)
+		dplane_ctx_set_ifp_vxlan_info(ctx, &vxlan);
+	else if (type == ZEBRA_IF_VLAN)
+		dplane_ctx_set_ifp_vlan_info(ctx, &vlan);
+	else if (type == ZEBRA_IF_MACVLAN)
+		dplane_ctx_set_ifp_macvlan_info(ctx, &macvlan);
+	else if (type == ZEBRA_IF_GRE || type == ZEBRA_IF_IP6GRE || type == ZEBRA_IF_GRETAP ||
+		 type == ZEBRA_IF_IP6GRETAP)
+		dplane_ctx_set_ifp_gre_info(ctx, &gre);
+	zebra_if_dplane_result(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+static struct zebra_if *zif_of(const char *name)
+{
+	struct interface *ifp = if_lookup_by_name(name, VRF_DEFAULT);
+
+	return ifp ? ifp->info : NULL;
+}
+
+/*
+ * The kind's part of zif->l2info after an update made it one of type: what
+ * the update carried for the kind, every other byte zero
+ */
+static bool part_is_of(struct zebra_if *zif, enum zebra_iftype type)
+{
+	union zebra_l2if_info want;
+
+	memset(&want, 0, sizeof(want));
+	switch (type) {
+	case ZEBRA_IF_BRIDGE:
+		if (!zif->l2info.br.bridge.vlan_table)
+			return false;
+		want.br.bridge.vlan_aware = 1;
+		want.br.bridge.br_zif = zif;
+		want.br.bridge.vlan_table = zif->l2info.br.bridge.vlan_table;
+		break;
+	case ZEBRA_IF_VLAN:
+		want.vl.vid = 10;
+		break;
+	case ZEBRA_IF_MACVLAN:
+		want.mvl.mode = ZEBRA_MACVLAN_MODE_BRIDGE;
+		break;
+	case ZEBRA_IF_GRE:
+	case ZEBRA_IF_IP6GRE:
+	case ZEBRA_IF_GRETAP:
+	case ZEBRA_IF_IP6GRETAP:
+		/* an update takes the local address only */
+		want.gre.vtep_ip.ipa_type = IPADDR_V6;
+		memset(&want.gre.vtep_ip.ipaddr_v6, 0xfd, sizeof(want.gre.vtep_ip.ipaddr_v6));
+		break;
+	case ZEBRA_IF_VXLAN:
+		/* no VNI and no table before its add */
+	case ZEBRA_IF_OTHER:
+	case ZEBRA_IF_VRF:
+	case ZEBRA_IF_VETH:
+	case ZEBRA_IF_BOND:
+	case ZEBRA_IF_DUMMY:
+		break;
+	}
+	return !memcmp(&zif->l2info, &want, sizeof(want));
+}
+
+/* a bridge owns its VLAN table, a single VXLAN device its VNI table */
+static const enum zebra_iftype owning_kinds[] = { ZEBRA_IF_BRIDGE, ZEBRA_IF_VXLAN };
+
+/* every kind but the VRF, whose link message makes a VRF as well */
+static const enum zebra_iftype all_kinds[] = {
+	ZEBRA_IF_OTHER,	  ZEBRA_IF_VXLAN,  ZEBRA_IF_BRIDGE,    ZEBRA_IF_VLAN,
+	ZEBRA_IF_MACVLAN, ZEBRA_IF_VETH,   ZEBRA_IF_BOND,      ZEBRA_IF_GRE,
+	ZEBRA_IF_IP6GRE,  ZEBRA_IF_GRETAP, ZEBRA_IF_IP6GRETAP, ZEBRA_IF_DUMMY,
+};
+
+/* The live hash tables: each has one index */
+static size_t tables_live(void)
+{
+	return allocated("Hash Index");
+}
+
+/* Each end of a device whose kind owns a table frees the table once */
+static void kind_owner_ends(void)
+{
+	size_t tables = tables_live();
+	bool deleted = true, renamed = true, reset = true, freed = true;
+	struct interface *ifp;
+	struct zebra_if *zif;
+
+	for (size_t i = 0; i < array_size(owning_kinds); i++) {
+		link_facts("ko1", 1001, owning_kinds[i]);
+		deleted = deleted && tables_live() == tables + 1;
+		link_named(DPLANE_OP_INTF_DELETE, "ko1", 1001, owning_kinds[i]);
+		deleted = deleted && !zif_of("ko1") && tables_live() == tables;
+
+		link_facts("ko2", 1002, owning_kinds[i]);
+		link_facts("ko2b", 1002, owning_kinds[i]);
+		renamed = renamed && !zif_of("ko2") && tables_live() == tables + 1;
+		link_named(DPLANE_OP_INTF_DELETE, "ko2b", 1002, owning_kinds[i]);
+		renamed = renamed && tables_live() == tables;
+
+		/* a configured interface outlives its device, reset */
+		link_facts("ko3", 1003, owning_kinds[i]);
+		ifp = if_lookup_by_name("ko3", VRF_DEFAULT);
+		ifp->configured = true;
+		link_named(DPLANE_OP_INTF_DELETE, "ko3", 1003, owning_kinds[i]);
+		zif = zif_of("ko3");
+		reset = reset && zif && zif->zif_type == ZEBRA_IF_OTHER &&
+			part_is_of(zif, ZEBRA_IF_OTHER) && tables_live() == tables;
+		link_facts("ko3", 1003, owning_kinds[i]);
+		reset = reset && tables_live() == tables + 1;
+		ifp->configured = false;
+		link_named(DPLANE_OP_INTF_DELETE, "ko3", 1003, owning_kinds[i]);
+		reset = reset && tables_live() == tables;
+
+		/* zebra's end: no delete came before */
+		link_facts("ko4", 1004, owning_kinds[i]);
+		ifp = if_lookup_by_name("ko4", VRF_DEFAULT);
+		if_delete(&ifp);
+		freed = freed && tables_live() == tables;
+	}
+	check("kind: a deleted bridge or single VXLAN device frees its table", deleted);
+	check("kind: one renamed while down frees its table with its old name", renamed);
+	check("kind: one whose interface is configured is reset without its table, made again it has a new one",
+	      reset);
+	check("kind: one freed with no delete before frees its table", freed);
+}
+
+/* A bridge keeps its VLAN table while it is one and ends as a bridge when it is not */
+static void kind_bridge_ports(void)
+{
+	size_t tables = tables_live();
+	struct hash *table;
+	struct interface *vx;
+	struct zebra_if *zif, *vx_zif;
+	bool kept, gone[2];
+
+	for (int i = 0; i < 2; i++) {
+		/* the other kind at the same index, then at another one */
+		ifindex_t index = 1011 + 10 * i;
+
+		link_facts("kbr", index, ZEBRA_IF_BRIDGE);
+		zif = zif_of("kbr");
+		vx = vxlan_new(7301, 30, zif->ifp);
+		vx_zif = vx->info;
+		zebra_evpn_vl_vxl_ref(30, 7301, vx_zif);
+		table = zif->l2info.br.bridge.vlan_table;
+		link_facts("kbr", index, ZEBRA_IF_BRIDGE);
+		kept = zif->l2info.br.bridge.vlan_table == table &&
+		       zebra_l2_bridge_if_vni_find(zif, 30) == 7301;
+		if (!i)
+			check("kind: a bridge that stays a bridge keeps its VLAN table and its VLANs",
+			      kept);
+
+		link_facts("kbr", index + i, ZEBRA_IF_DUMMY);
+		gone[i] = kept && tables_live() == tables &&
+			  !zebra_evpn_acc_vl_find_index(30, index) && !vx_zif->brslave_info.br_if;
+		zebra_l2_vxlanif_del(vx);
+		if_delete(&vx);
+		link_named(DPLANE_OP_INTF_DELETE, "kbr", index + i, ZEBRA_IF_DUMMY);
+	}
+	check("kind: a bridge given another kind frees its VLAN table and ends its access BDs, its port has no bridge",
+	      gone[0]);
+	check("kind: the same when the other kind comes with another index", gone[1]);
+}
+
+/*
+ * A GRE device's endpoints are where a bridge's VLAN table is: the bridge
+ * that takes its name and index has a table of its own, and its rename
+ * while down frees that one
+ */
+static void kind_bridge_after_gre(void)
+{
+	size_t tables = tables_live();
+	struct zebra_if *zif;
+
+	link_facts("kga", 1040, ZEBRA_IF_IP6GRE);
+	link_facts("kga", 1040, ZEBRA_IF_BRIDGE);
+	zif = zif_of("kga");
+	check("kind: a bridge at the name and index of an ip6gre device has a VLAN table of its own",
+	      part_is_of(zif, ZEBRA_IF_BRIDGE) && tables_live() == tables + 1);
+	link_facts("kgb", 1040, ZEBRA_IF_BRIDGE);
+	link_named(DPLANE_OP_INTF_DELETE, "kgb", 1040, ZEBRA_IF_BRIDGE);
+	check("kind: renamed while down and deleted it leaves no VLAN table behind",
+	      !zif_of("kga") && tables_live() == tables);
+}
+
+/* Every change of kind: the new kind's part starts zeroed, the old kind's table is freed */
+static void kind_every_change(void)
+{
+	size_t tables = tables_live();
+	bool part = true, owned = true, left = true;
+	enum zebra_iftype from, to;
+	struct zebra_if *zif;
+
+	for (size_t i = 0; i < array_size(all_kinds); i++) {
+		for (size_t j = 0; j < array_size(all_kinds); j++) {
+			from = all_kinds[i];
+			to = all_kinds[j];
+			if (from == to)
+				continue;
+			link_facts("kch", 1050, from);
+			link_facts("kch", 1050, to);
+			zif = zif_of("kch");
+			if (!part_is_of(zif, to)) {
+				printf("kind %d to %d: a part not its own\n", from, to);
+				part = false;
+			}
+			if (tables_live() != tables + (to == ZEBRA_IF_BRIDGE)) {
+				printf("kind %d to %d: %zu tables over\n", from, to,
+				       tables_live() - tables);
+				owned = false;
+			}
+			link_named(DPLANE_OP_INTF_DELETE, "kch", 1050, to);
+			left = left && !zif_of("kch") && tables_live() == tables;
+		}
+	}
+	check("kind: after every change of kind the new kind's part has its own facts only", part);
+	check("kind: after every change of kind only a bridge has a table", owned);
+	check("kind: a delete after every change of kind leaves nothing behind", left);
+}
+
+/* A bridge zebra has as up when its delete comes is not reset, its table is gone */
+static void kind_bridge_up_deleted(void)
+{
+	size_t tables = tables_live();
+	struct interface *ifp;
+
+	link_facts("kup", 1060, ZEBRA_IF_BRIDGE);
+	ifp = if_lookup_by_name("kup", VRF_DEFAULT);
+	SET_FLAG(ifp->flags, IFF_UP);
+	link_named(DPLANE_OP_INTF_DELETE, "kup", 1060, ZEBRA_IF_BRIDGE);
+	UNSET_FLAG(ifp->flags, IFF_UP);
+	link_named(DPLANE_OP_INTF_DELETE, "kup", 1060, ZEBRA_IF_BRIDGE);
+	check("kind: a bridge deleted while up and deleted again frees its VLAN table once",
+	      !zif_of("kup") && tables_live() == tables);
+}
+
 static void device_end_cost(void)
 {
 	enum { N = 4000 };
@@ -1590,6 +1853,11 @@ int main(int argc, char **argv)
 	device_end_kernel();
 	device_end_by_type();
 	bridge_vlan_table_end();
+	kind_owner_ends();
+	kind_bridge_ports();
+	kind_bridge_after_gre();
+	kind_every_change();
+	kind_bridge_up_deleted();
 	device_end_cost();
 	free_walk();
 	device_kind_by_type();
