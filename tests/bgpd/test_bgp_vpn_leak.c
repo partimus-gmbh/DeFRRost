@@ -14,10 +14,11 @@
  * 65001 and the router-id 192.0.2.1, with the neighbors 192.0.2.2
  * (accept-own in IPv4 VPN) and 192.0.2.3, both enabled in IPv4 VPN; the
  * vrfs RED, BLUE, GREEN and ORANGE with BGP 65001, whose VRFs do not
- * exist. A case that needs an instance to import gives it a VRF ID by
- * hand, as test_bgp_vpn_policy.c does. Every commit writes the whole
- * tree: the leak policy, the networks, the aggregates and the dampening
- * of each instance's IPv4 unicast as the case last set them.
+ * exist, and PURPLE with another AS where a case needs one. A case that
+ * needs an instance to import gives it a VRF ID by hand, as
+ * test_bgp_vpn_policy.c does. Every commit writes the whole tree: the
+ * leak policy, the networks, the aggregates and the dampening of each
+ * instance's IPv4 unicast as the case last set them.
  *
  * Each case says what is due independently of the code.
  */
@@ -2443,6 +2444,74 @@ static void refused_import_case(void)
 }
 
 /*
+ * The AS path of an import. RED (AS 65001) exports a network under 65001:9,
+ * PURPLE (AS 65003) imports it and puts RED's AS in front of the path. An
+ * AS path that is not interned belongs to the attribute under way: the one
+ * PURPLE's import map makes goes when RED's AS is added to a copy of it,
+ * and an import that changes nothing leaves no AS path behind. The AS path
+ * of the VPN path, interned, stays its holders'.
+ */
+static void import_aspath_case(void)
+{
+	struct route_map *map = route_map_get("PURPLE-IMPORT-AS");
+	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
+	struct bgp_path_info *pi, *copy, *import;
+	struct prefix_rd *rd;
+	struct bgp *purple;
+	size_t paths;
+
+	made[I_PURPLE] = true;
+	inst_as[I_PURPLE] = 65003;
+	leak[I_PURPLE] = IMPORT_RT(RT(9)) "," IMPORT_ON;
+	tree_setup();
+	purple = bgp_lookup_by_name("PURPLE");
+	assert(purple && purple->as == 65003);
+	purple->vrf_id = FAKE_VRF_ID + 1;
+	pi = red_network_exported("10.18.1.0/24");
+	copy = pi ? the_copy(pi) : NULL;
+	assert(copy);
+	rd = (struct prefix_rd *)bgp_dest_rd(copy->net);
+	assert(rd && str2prefix("10.18.1.0/24", &own_p));
+	assert(route_map_add_set(index, "as-path prepend", "65030") == RMAP_COMPILE_SUCCESS);
+
+	probe_call("RED's network imported by PURPLE without a map, then again");
+	vpn_leak_to_vrf_update(def, copy, rd, NULL);
+	run_queues();
+	import = import_of(purple, copy);
+	probe_due("before it", "the AS path RED's AS alone",
+		  import && !strcmp(import->attr->aspath->str, "65001"), true);
+	paths = MTYPE_AS_PATH->n_alloc;
+	vpn_leak_to_vrf_update(def, copy, rd, NULL);
+	run_queues();
+	probe_due("after it", "the AS paths held beyond those before it",
+		  MTYPE_AS_PATH->n_alloc - paths, 0);
+	probe_due("after it", "the holders of the VPN path's AS path",
+		  copy->attr->aspath->refcnt > 0, true);
+	probe_end_case("the AS path of an import", "another AS, no import map");
+
+	purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = map;
+	probe_call("RED's network imported by PURPLE through a map that prepends, then again");
+	vpn_leak_to_vrf_update(def, copy, rd, NULL);
+	run_queues();
+	import = import_of(purple, copy);
+	probe_due("before it", "the AS path RED's AS and the one prepended",
+		  import && !strcmp(import->attr->aspath->str, "65001 65030"), true);
+	paths = MTYPE_AS_PATH->n_alloc;
+	vpn_leak_to_vrf_update(def, copy, rd, NULL);
+	run_queues();
+	probe_due("after it", "the AS paths held beyond those before it",
+		  MTYPE_AS_PATH->n_alloc - paths, 0);
+	probe_end_case("the AS path of an import", "another AS, the import map prepends");
+
+	purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
+	route_map_index_delete(index, 0);
+	red_end();
+	purple = bgp_lookup_by_name("PURPLE");
+	if (purple)
+		purple->vrf_id = VRF_UNKNOWN;
+}
+
+/*
  * A labeled EVPN IP prefix route that bgpd projects into the VPN table is
  * stored as imported, under the EVPN peer, with the EVPN route as its
  * originator (bgp_evpn.c). It is no accept-own admission: an edit of an
@@ -3913,6 +3982,8 @@ int main(void)
 	oracle_sequences();
 	refused_import_case();
 	copy_audit("an import refused");
+	import_aspath_case();
+	copy_audit("the AS path of an import");
 	projection_case();
 	copy_audit("a projection of an EVPN route");
 	late_owner_vrf_case();
