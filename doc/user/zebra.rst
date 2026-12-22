@@ -612,10 +612,17 @@ What an operator sees:
   watchfrr runs the daemon stays down until something starts it.
 - For the neighbors and for *Zebra* it is a crash of the daemon, without a core
   file: sessions close without a message to the neighbor, a BGP peer gets no
-  NOTIFICATION. A BGP peer that does graceful restart with this router keeps
+  NOTIFICATION of it. In the moment until the process is gone bgpd can still send
+  what it had queued for a neighbor before, a keepalive, or a NOTIFICATION to a
+  neighbor whose message had a broken header, and with that one tell *Zebra* whether
+  it does graceful restart. A BGP peer that does graceful restart with this router keeps
   its routes and goes on sending traffic here. ospfd and ospf6d with
   graceful restart configured treat their next start as an unplanned graceful
   restart.
+- A log that takes no line, such as a pipe that nobody reads, does not keep the
+  daemon: it ends after one second without the line, and the exit status alone
+  tells why. Only a write that the kernel does not let go, to a disk that hangs for
+  example, can hold it longer.
 - The line can come at a moment when nobody changed anything. *Zebra* tells the
   daemons nothing of a VRF device that is renamed while *Zebra* runs, nor of the
   end of a VRF it holds down because its table is another VRF's. The next VRF of

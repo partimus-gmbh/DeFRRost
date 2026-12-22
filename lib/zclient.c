@@ -290,6 +290,31 @@ void redist_del_all_instances(struct redist_proto *red)
 	list_delete(&red->instances);
 }
 
+static void zclient_vrf_end_overdue(int signo)
+{
+	_exit(VRF_ZAPI_EXIT_STATUS);
+}
+
+/*
+ * From here on the process has one second. Its last line goes to log targets
+ * that can block, a pipe nobody reads for one. A write that no signal
+ * interrupts, to a disk that hangs, holds the process for longer all the same.
+ * The process can have been started with SIGALRM ignored or blocked, and an
+ * alarm of its own is replaced. Whichever thread takes the signal ends all.
+ */
+static void zclient_vrf_end_timer(void)
+{
+	struct sigaction overdue = { .sa_handler = zclient_vrf_end_overdue };
+	sigset_t alarm_only;
+
+	sigfillset(&overdue.sa_mask);
+	sigaction(SIGALRM, &overdue, NULL);
+	sigemptyset(&alarm_only);
+	sigaddset(&alarm_only, SIGALRM);
+	pthread_sigmask(SIG_UNBLOCK, &alarm_only, NULL);
+	alarm(1);
+}
+
 /*
  * What an event of the session means for the VRFs the process knows, and the
  * line about a VRF add that contradicts them. view: the add, NULL for another
@@ -299,6 +324,10 @@ void redist_del_all_instances(struct redist_proto *red)
  * would have given one VRF's state to another. The process then ends as in a
  * crash, not by exit(): its other threads still run, and its exit handlers
  * would judge a process that nobody has taken down.
+ *
+ * Those threads run until the process is gone, as long as the line takes. bgpd's can still send to a neighbor what is queued for it, a
+ * keepalive or the answer to a broken header, and with that answer a graceful
+ * restart capability to zebra. None of it comes from the VRF add.
  */
 static enum vrf_zapi_action zclient_vrf_event(struct zclient *zclient, enum zclient_vrf_event event,
 					      const struct vrf_add_view *view)
@@ -315,6 +344,8 @@ static enum vrf_zapi_action zclient_vrf_event(struct zclient *zclient, enum zcli
 	zclient->vrf_state = result.state;
 	zclient->vrf_logged = result.logged;
 
+	if (result.action == VRF_ZAPI_END)
+		zclient_vrf_end_timer();
 	if (result.line) {
 		vrf_zapi_add_line(line, sizeof(line), view, add_case, result.action,
 				  zlog_progname ? zlog_progname : "the daemon");
