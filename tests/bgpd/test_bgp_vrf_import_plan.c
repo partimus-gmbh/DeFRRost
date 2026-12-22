@@ -9,7 +9,7 @@
  * sequence of events up to a depth, against what is due written here apart
  * from them.
  *
- * Inputs: the three operations, the path live, removed or kept as history,
+ * Inputs: the four operations, the path live, removed or kept as history,
  * a leak hold taken or not, the target in scope or not, its three answers
  * and every ordered list of up to four imports of which at most two are
  * live and at most two removed.
@@ -21,6 +21,12 @@
  * the first path, and whether it has ended. The states a depth reaches are
  * kept with the number of sequences that reach them, so each event is run
  * once per state, and the numbers printed are those of the sequences.
+ *
+ * Requests: every step of a running pass (struct vrf_import_run) from every
+ * state it reaches. Then two paths and two targets where an import that is
+ * made or removed asks for a pass of either path or a drain of either target
+ * while it is in hand, to any depth: every choice of the first of these inner
+ * requests, and every rule that answers each write in the same way for ever.
  *
  * Planted faults: each is one wrong rule in the pass or the plan, and has
  * to be found by the check named for it.
@@ -148,6 +154,8 @@ static void check_input(enum vrf_import_op op, enum vrf_import_source source, bo
 
 	if (op == VRF_IMPORT_OUT || op == VRF_IMPORT_REAP)
 		due_gate = VRF_IMPORT_GATE_REMOVE_EVERYWHERE;
+	else if (op == VRF_IMPORT_DRAIN)
+		due_gate = VRF_IMPORT_GATE_REMOVE_IN_SCOPE;
 	else if (source == VRF_IMPORT_SOURCE_REMOVED || source == VRF_IMPORT_SOURCE_HISTORY)
 		due_gate = VRF_IMPORT_GATE_REMOVE_IN_SCOPE;
 	else if (held)
@@ -225,7 +233,7 @@ static unsigned long run_list(const bool *removed, unsigned int n)
 	unsigned long inputs = 0;
 	int op, source, held, scope, answer;
 
-	for (op = VRF_IMPORT_UPDATE; op <= VRF_IMPORT_REAP; op++)
+	for (op = VRF_IMPORT_UPDATE; op <= VRF_IMPORT_DRAIN; op++)
 		for (source = VRF_IMPORT_SOURCE_LIVE; source <= VRF_IMPORT_SOURCE_HISTORY; source++)
 			for (held = 0; held < 2; held++)
 				for (scope = 0; scope < 2; scope++)
@@ -258,7 +266,7 @@ static void run_inputs(void)
 	/* a list of l live and r removed ones has (l + r)! / (l! r!) orders */
 	if (lists != 1 + 1 + 1 + 1 + 2 + 3 + 1 + 3 + 6)
 		broken("the number of lists");
-	if (inputs != 3 * 3 * 2 * 2 * 3 * lists)
+	if (inputs != 4 * 3 * 2 * 2 * 3 * lists)
 		broken("the number of inputs");
 	printf("vrf import plan: %lu inputs\n", inputs);
 }
@@ -510,11 +518,10 @@ static void imports_drop(struct model *m, int s, int t)
 
 static void drain(struct model *m, int t)
 {
-	for (unsigned int i = 0; i < m->n; i++)
-		if (m->c[i].target == t) {
-			m->c[i].removed = true;
-			m->c[i].fresh = false;
-		}
+	for (int s = 0; s < SOURCES; s++)
+		pass(m, s, VRF_IMPORT_DRAIN, t);
+	if (live(m, -1, t))
+		broken("an import left in a target that takes all back");
 }
 
 static void walk(struct model *m, int t)
@@ -946,9 +953,514 @@ static void run_faults(void)
 	fault = FAULT_NONE;
 }
 
+/* The requests that reach a running pass. */
+
+/* One step of a run against what is due. started: the op the pass was started for. */
+static void check_take(const struct vrf_import_run *before, enum vrf_import_op started,
+		       enum vrf_import_op op, bool same)
+{
+	bool out = op == VRF_IMPORT_OUT || op == VRF_IMPORT_REAP;
+	bool was_out = before->op == VRF_IMPORT_OUT || before->op == VRF_IMPORT_REAP;
+	bool stays = started == VRF_IMPORT_OUT || started == VRF_IMPORT_REAP || before->gave_up;
+	struct vrf_import_run run = *before;
+	bool recorded = vrf_import_run_take(&run, op, same);
+
+	if (recorded == (was_out && out))
+		broken("an inner request covered or recorded");
+	if (!recorded) {
+		if (memcmp(&run, before, sizeof(run)))
+			broken("a covered request that changes the run");
+		return;
+	}
+	if (!run.again || run.asks != before->asks || run.asked != before->asked ||
+	    run.gave_up != before->gave_up)
+		broken("the record of a request");
+	if (run.all != (before->all || !same))
+		broken("the targets of the next run");
+	if (stays && run.op != before->op)
+		broken("a pass of an OUT that turns into another");
+	if (stays)
+		return;
+	if (out && run.op != op)
+		broken("an OUT recorded as another request");
+	if (op == VRF_IMPORT_UPDATE && run.op != VRF_IMPORT_UPDATE)
+		broken("an UPDATE recorded as another request");
+	if (op == VRF_IMPORT_DRAIN) {
+		bool alone = before->op == VRF_IMPORT_DRAIN && same && !before->all;
+
+		if (run.op != (was_out ? before->op
+			       : alone ? VRF_IMPORT_DRAIN
+				       : VRF_IMPORT_UPDATE))
+			broken("a DRAIN recorded as another request");
+	}
+	/* it would empty the targets that do not drain */
+	if (run.op == VRF_IMPORT_DRAIN && run.all)
+		broken("a DRAIN of every target");
+}
+
+static void check_run_again(const struct vrf_import_run *before)
+{
+	struct vrf_import_run run = *before;
+	bool more = vrf_import_run_again(&run);
+
+	if (more != before->again || run.again || run.all != before->all)
+		broken("whether another run follows");
+	if (!more)
+		return;
+	if (before->op != VRF_IMPORT_UPDATE) {
+		if (run.op != before->op || run.asks != before->asks || run.asked != before->asked)
+			broken("a run that removes");
+	} else if (before->asks) {
+		if (run.op != VRF_IMPORT_UPDATE || run.asks != before->asks - 1 || run.gave_up)
+			broken("a run that asks");
+	} else if (run.op != VRF_IMPORT_OUT || run.asked != VRF_IMPORT_OUT || !run.gave_up) {
+		broken("the runs used up");
+	}
+}
+
+#define RUN_STATES 512
+
+static void run_steps(void)
+{
+	struct {
+		struct vrf_import_run run;
+		enum vrf_import_op started;
+		bool one;
+	} st[RUN_STATES] = {};
+	unsigned int n = 0, steps = 0, i, j;
+	int op, one, same;
+
+	for (op = VRF_IMPORT_UPDATE; op <= VRF_IMPORT_DRAIN; op++)
+		for (one = op == VRF_IMPORT_DRAIN; one < 2; one++) {
+			vrf_import_run_start(&st[n].run, op, !one, 3);
+			if (st[n].run.op != (enum vrf_import_op)op || st[n].run.again ||
+			    st[n].run.gave_up || st[n].run.all == one ||
+			    st[n].run.asks != (op == VRF_IMPORT_UPDATE ? 2 : 3))
+				broken("the start of a pass");
+			st[n].started = op;
+			st[n++].one = one;
+		}
+	for (i = 0; i < n; i++)
+		/* the last event is the end of the run in hand */
+		for (op = VRF_IMPORT_UPDATE; op <= VRF_IMPORT_DRAIN + 1; op++)
+			for (same = 0; same <= (st[i].one && op <= VRF_IMPORT_DRAIN); same++) {
+				struct vrf_import_run next = st[i].run;
+
+				steps++;
+				if (op <= VRF_IMPORT_DRAIN) {
+					check_take(&st[i].run, st[i].started, op, same);
+					vrf_import_run_take(&next, op, same);
+				} else {
+					check_run_again(&st[i].run);
+					vrf_import_run_again(&next);
+				}
+				for (j = 0; j < n; j++)
+					if (st[j].started == st[i].started &&
+					    st[j].one == st[i].one && st[j].run.op == next.op &&
+					    st[j].run.asked == next.asked &&
+					    st[j].run.all == next.all &&
+					    st[j].run.again == next.again &&
+					    st[j].run.asks == next.asks &&
+					    st[j].run.gave_up == next.gave_up)
+						break;
+				if (j < n)
+					continue;
+				if (n == RUN_STATES)
+					broken("too many states of a run");
+				st[n].run = next;
+				st[n].started = st[i].started;
+				st[n++].one = st[i].one;
+			}
+	printf("vrf import plan: %u steps from %u states of a running pass\n", steps, n);
+}
+
+/* The passes within passes. */
+
+enum nest_check {
+	NEST_IN_HAND,
+	NEST_ENDS,
+	NEST_GONE_NONE,
+	NEST_AS_WANTED,
+	NEST_OFF_NONE,
+	NEST_GAVE_UP_NONE,
+	NEST_CHECKS,
+};
+
+static const char *const nest_check_names[NEST_CHECKS] = {
+	[NEST_IN_HAND] = "an import in hand is left alone",
+	[NEST_ENDS] = "a pass ends",
+	[NEST_GONE_NONE] = "no import of a path that is gone",
+	[NEST_AS_WANTED] = "the imports are what is wanted at the end",
+	[NEST_OFF_NONE] = "no import in a target that drained",
+	[NEST_GAVE_UP_NONE] = "no import left by a pass that gave up",
+};
+
+enum nest_fault {
+	NEST_FAULT_NONE,
+	NEST_FAULT_AT_ONCE,
+	NEST_FAULT_DROPPED,
+	NEST_FAULT_FIRST_WINS,
+	NEST_FAULT_OUT_TURNS,
+	NEST_FAULT_NO_END,
+	NEST_FAULT_DRAIN_BARE,
+	NEST_FAULT_DRAIN_ASKED,
+	NEST_FAULTS,
+};
+
+static const struct {
+	const char *name;
+	enum nest_check check;
+} nest_faults[NEST_FAULTS] = {
+	[NEST_FAULT_AT_ONCE] = { "an inner request run at once", NEST_IN_HAND },
+	[NEST_FAULT_DROPPED] = { "an inner request dropped", NEST_AS_WANTED },
+	[NEST_FAULT_FIRST_WINS] = { "the first of two inner requests kept", NEST_AS_WANTED },
+	[NEST_FAULT_OUT_TURNS] = { "a pass of an OUT turned into an UPDATE", NEST_GONE_NONE },
+	[NEST_FAULT_NO_END] = { "a pass that may ask for ever", NEST_ENDS },
+	[NEST_FAULT_DRAIN_BARE] = { "a drain that no request of the path finds", NEST_IN_HAND },
+	[NEST_FAULT_DRAIN_ASKED] = { "a target asked while it drains", NEST_OFF_NONE },
+};
+
+/* what a write, or the caller outside, asks for */
+enum nest_event {
+	NEST_NOTHING,
+	/* a path is back or changed, for every target */
+	NEST_BACK,
+	/* a path is withdrawn, then flagged */
+	NEST_GONE = NEST_BACK + SOURCES,
+	/* a path is reaped */
+	NEST_REAPED = NEST_GONE + SOURCES,
+	/* a target decides one path again */
+	NEST_ONE = NEST_REAPED + SOURCES,
+	/* a target drains, then its import is off */
+	NEST_DRAIN = NEST_ONE + SOURCES * TARGETS,
+	NEST_EVENTS = NEST_DRAIN + TARGETS,
+};
+
+/* the inner requests chosen freely, before writes ask for nothing more */
+#define NEST_CHOICES 4
+/* the runs that ask, as the code takes them: two for each target */
+#define NEST_ASKS (2 * TARGETS)
+/* more writes than any case that ends takes, and more nesting */
+#define NEST_WRITES 20000
+#define NEST_DEPTH  64
+
+struct nest_frame {
+	/* the path of a pass, -1 for a drain */
+	int path;
+	int target;
+	struct vrf_import_run run;
+	struct nest_frame *outer;
+};
+
+static struct nest {
+	bool live[SOURCES];
+	bool wants[SOURCES][TARGETS];
+	bool on[TARGETS];
+	bool held;
+	/* the import of the path in the target: none, and flagged removed */
+	bool made[SOURCES][TARGETS];
+	bool removed[SOURCES][TARGETS];
+	bool in_hand[SOURCES][TARGETS];
+	/* an update in the hold, whose release decides every target */
+	bool noted[SOURCES];
+	/* the start or a pass that gave up left it, and nothing decided it since */
+	bool undecided[SOURCES][TARGETS];
+	struct nest_frame *running;
+	unsigned int depth;
+	unsigned int writes;
+	/* the choices: one each write, or by the path and whether it removes */
+	bool forever;
+	unsigned int choice[NEST_CHOICES];
+	unsigned int chosen;
+} nest;
+
+static enum nest_fault nest_fault;
+static bool nest_found[NEST_CHECKS];
+static bool nest_stopped;
+static unsigned int nest_deepest, nest_most_writes;
+static unsigned long nest_gave_up;
+
+static void nest_violated(enum nest_check check)
+{
+	nest_stopped = true;
+	nest_found[check] = true;
+	if (nest_fault != NEST_FAULT_NONE)
+		return;
+	printf("vrf import plan: failed: %s (%s, choices %u %u %u %u)\n", nest_check_names[check],
+	       nest.forever ? "for ever" : "chosen", nest.choice[0], nest.choice[1],
+	       nest.choice[2], nest.choice[3]);
+	exit(1);
+}
+
+static void nest_event(unsigned int event);
+
+/* A write of one import, which asks for something while it is in hand. */
+static void nest_write(int s, int t, bool remove)
+{
+	unsigned int event = NEST_NOTHING;
+
+	if (nest_stopped)
+		return;
+	if (nest.in_hand[s][t]) {
+		nest_violated(NEST_IN_HAND);
+		return;
+	}
+	if (++nest.writes == NEST_WRITES) {
+		nest_violated(NEST_ENDS);
+		return;
+	}
+	if (!remove) {
+		nest.made[s][t] = true;
+		nest.removed[s][t] = false;
+	}
+	if (nest.forever)
+		event = nest.choice[2 * s + remove];
+	else if (nest.chosen < NEST_CHOICES)
+		event = nest.choice[nest.chosen++];
+	nest.in_hand[s][t] = true;
+	nest_event(event);
+	nest.in_hand[s][t] = false;
+	/* the flag of a removed one is written last */
+	if (remove)
+		nest.removed[s][t] = true;
+}
+
+static bool nest_draining(int t)
+{
+	const struct nest_frame *f;
+
+	for (f = nest.running; f; f = f->outer)
+		if (f->path < 0 && f->target == t)
+			return true;
+	return false;
+}
+
+static void nest_run_once(const struct nest_frame *f)
+{
+	enum vrf_import_gate gate = vrf_import_gate(f->run.op,
+						    nest.live[f->path] ? VRF_IMPORT_SOURCE_LIVE
+								       : VRF_IMPORT_SOURCE_REMOVED,
+						    nest.held);
+
+	nest.noted[f->path] |= gate == VRF_IMPORT_GATE_NOTE;
+	for (int t = 0; t < TARGETS && !f->run.again && !nest_stopped; t++) {
+		enum vrf_import_answer answer = VRF_IMPORT_REFUSED;
+		struct vrf_import_plan_op ops[VRF_IMPORT_PLAN_MAX(1)];
+		struct vrf_import_have have = { .removed = nest.removed[f->path][t] };
+		bool in_scope = f->run.all || f->target == t;
+
+		if (!nest.on[t] || (nest_draining(t) && nest_fault != NEST_FAULT_DRAIN_ASKED))
+			answer = VRF_IMPORT_INACTIVE;
+		else if (nest.wants[f->path][t])
+			answer = VRF_IMPORT_WANTED;
+		if (vrf_import_plan(gate, in_scope, answer, &have, nest.made[f->path][t], ops))
+			nest_write(f->path, t, ops[0].kind == VRF_IMPORT_PLAN_REMOVE);
+	}
+}
+
+static void nest_take(struct nest_frame *f, enum vrf_import_op op, bool same)
+{
+	if (nest_fault == NEST_FAULT_DROPPED ||
+	    (nest_fault == NEST_FAULT_FIRST_WINS && f->run.again))
+		return;
+	vrf_import_run_take(&f->run, op, same);
+	if (nest_fault == NEST_FAULT_OUT_TURNS && op == VRF_IMPORT_UPDATE)
+		f->run.op = op;
+}
+
+/* The pass, in the shape it has in the code. */
+static void nest_pass(int s, enum vrf_import_op op, int only)
+{
+	struct nest_frame frame = { .path = s, .target = only, .outer = nest.running };
+	struct nest_frame *f;
+
+	if (nest_stopped)
+		return;
+	for (f = nest.running; f && nest_fault != NEST_FAULT_AT_ONCE; f = f->outer)
+		if (f->path == s) {
+			nest_take(f, op, only >= 0 && only == f->target);
+			return;
+		}
+	if (++nest.depth > NEST_DEPTH) {
+		nest_violated(NEST_ENDS);
+		return;
+	}
+	nest_deepest = MAX(nest_deepest, nest.depth);
+	nest.running = &frame;
+	vrf_import_run_start(&frame.run, op, only < 0, NEST_ASKS);
+	do {
+		nest_run_once(&frame);
+		if (nest_fault == NEST_FAULT_NO_END)
+			frame.run.asks = NEST_ASKS;
+	} while (!nest_stopped && vrf_import_run_again(&frame.run));
+	nest_gave_up += frame.run.gave_up;
+	for (int t = 0; t < TARGETS && frame.run.gave_up && !nest_stopped; t++) {
+		if (nest.made[s][t] && !nest.removed[s][t])
+			nest_violated(NEST_GAVE_UP_NONE);
+		nest.undecided[s][t] = true;
+	}
+	nest.running = frame.outer;
+	nest.depth--;
+}
+
+static void nest_drain(int t)
+{
+	struct nest_frame frame = { .path = -1, .target = t, .outer = nest.running };
+
+	nest.running = &frame;
+	for (int s = 0; s < SOURCES; s++) {
+		if (!nest.made[s][t] || nest.removed[s][t])
+			continue;
+		if (nest_fault == NEST_FAULT_DRAIN_BARE)
+			nest_write(s, t, true);
+		else
+			nest_pass(s, VRF_IMPORT_DRAIN, t);
+	}
+	nest.running = frame.outer;
+}
+
+static void nest_event(unsigned int event)
+{
+	int s, t;
+
+	if (event == NEST_NOTHING)
+		return;
+	if (event < NEST_GONE) {
+		s = event - NEST_BACK;
+		nest.live[s] = true;
+		for (t = 0; t < TARGETS; t++)
+			nest.undecided[s][t] = false;
+		nest_pass(s, VRF_IMPORT_UPDATE, -1);
+	} else if (event < NEST_ONE) {
+		bool reaped = event >= NEST_REAPED;
+
+		s = event - (reaped ? NEST_REAPED : NEST_GONE);
+		nest_pass(s, reaped ? VRF_IMPORT_REAP : VRF_IMPORT_OUT, -1);
+		nest.live[s] = false;
+	} else if (event < NEST_DRAIN) {
+		s = (event - NEST_ONE) / TARGETS;
+		t = (event - NEST_ONE) % TARGETS;
+		nest.undecided[s][t] = false;
+		nest_pass(s, VRF_IMPORT_UPDATE, t);
+	} else {
+		t = event - NEST_DRAIN;
+		nest_drain(t);
+		nest.on[t] = false;
+	}
+}
+
+/* One case from its start to its end, and what is due then. */
+static void nest_case(const struct nest *start, unsigned int event)
+{
+	nest = *start;
+	nest_stopped = false;
+	nest_event(event);
+	nest_most_writes = MAX(nest_most_writes, nest.writes);
+	if (nest_stopped)
+		return;
+	for (int s = 0; s < SOURCES; s++)
+		for (int t = 0; t < TARGETS; t++) {
+			bool has = nest.made[s][t] && !nest.removed[s][t];
+
+			if (has && !nest.live[s])
+				nest_violated(NEST_GONE_NONE);
+			else if (has && !nest.on[t] && !nest.noted[s])
+				nest_violated(NEST_OFF_NONE);
+			else if (nest.live[s] && !nest.held && !nest.undecided[s][t] &&
+				 has != (nest.on[t] && nest.wants[s][t]))
+				nest_violated(NEST_AS_WANTED);
+		}
+}
+
+/*
+ * The starts: what each target wants of each path, which paths are live, a
+ * hold or none. The first path has its imports or none yet, the second has
+ * what is wanted.
+ */
+#define NEST_STARTS (1u << (SOURCES * TARGETS + SOURCES + 2))
+
+static void nest_start(struct nest *start, unsigned int bits)
+{
+	bool have_first;
+
+	memset(start, 0, sizeof(*start));
+	for (int s = 0; s < SOURCES; s++) {
+		start->live[s] = CHECK_FLAG(bits, 1u << s);
+		for (int t = 0; t < TARGETS; t++)
+			start->wants[s][t] = CHECK_FLAG(bits, 1u << (SOURCES + s * TARGETS + t));
+	}
+	start->held = CHECK_FLAG(bits, 1u << (SOURCES + SOURCES * TARGETS));
+	have_first = CHECK_FLAG(bits, 1u << (SOURCES + SOURCES * TARGETS + 1));
+	for (int t = 0; t < TARGETS; t++) {
+		start->on[t] = true;
+		for (int s = 0; s < SOURCES; s++) {
+			bool due = start->live[s] && start->wants[s][t];
+
+			start->made[s][t] = due && (s || have_first);
+			start->undecided[s][t] = start->made[s][t] != due;
+		}
+	}
+}
+
+/* Every case, or up to the one that check finds. Returns their number. */
+static unsigned long nest_cases(bool forever, enum nest_check check)
+{
+	unsigned long cases = 0;
+	struct nest start;
+	unsigned int i;
+
+	for (unsigned int bits = 0; bits < NEST_STARTS; bits++)
+		for (unsigned int event = NEST_BACK; event < NEST_EVENTS; event++) {
+			nest_start(&start, bits);
+			start.forever = forever;
+			do {
+				cases++;
+				nest_case(&start, event);
+				if (nest_fault != NEST_FAULT_NONE && nest_found[check])
+					return cases;
+				/* the next choice, of those the case came to */
+				i = forever ? NEST_CHOICES : nest.chosen;
+				while (i && ++start.choice[i - 1] == NEST_EVENTS)
+					start.choice[--i] = NEST_NOTHING;
+			} while (i);
+		}
+	return cases;
+}
+
+static void run_nested(void)
+{
+	unsigned long cases = nest_cases(false, NEST_CHECKS);
+
+	printf("vrf import plan: %lu cases of %d inner requests, %u passes deep, %u writes at most\n",
+	       cases, NEST_CHOICES, nest_deepest, nest_most_writes);
+	nest_deepest = nest_most_writes = 0;
+	nest_gave_up = 0;
+	cases = nest_cases(true, NEST_CHECKS);
+	printf("vrf import plan: %lu cases that ask for ever, %u passes deep, %u writes at most\n",
+	       cases, nest_deepest, nest_most_writes);
+	if (!nest_gave_up)
+		broken("no pass that used its runs up");
+	for (nest_fault = NEST_FAULT_NONE + 1; nest_fault < NEST_FAULTS; nest_fault++) {
+		memset(nest_found, 0, sizeof(nest_found));
+		nest_cases(false, nest_faults[nest_fault].check);
+		if (!nest_found[nest_faults[nest_fault].check])
+			nest_cases(true, nest_faults[nest_fault].check);
+		if (!nest_found[nest_faults[nest_fault].check]) {
+			printf("vrf import plan: failed: %s is not found by: %s\n",
+			       nest_faults[nest_fault].name,
+			       nest_check_names[nest_faults[nest_fault].check]);
+			exit(1);
+		}
+		printf("vrf import plan: fault found: %s\n", nest_faults[nest_fault].name);
+	}
+	nest_fault = NEST_FAULT_NONE;
+}
+
 int main(int argc, char **argv)
 {
 	run_inputs();
+	run_steps();
+	run_nested();
 	run_sequences();
 	run_faults();
 	printf("vrf import plan: all: OK\n");
