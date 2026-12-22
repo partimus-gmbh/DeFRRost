@@ -2279,27 +2279,24 @@ static void vrrp_if_drop(struct interface *ifp)
 			 * check that
 			 */
 			assert(ifp->configured);
-		} else if (ifp == vr->v4->mvl_ifp) {
-			vrrp_event(vr->v4, VRRP_EVENT_SHUTDOWN);
-			/*
-			 * If this is a macvlan, then it wasn't explicitly
-			 * configured and will be deleted when we return from
-			 * this function, so we need to lose the reference
-			 */
-			vr->v4->mvl_ifp = NULL;
-		} else if (ifp == vr->v6->mvl_ifp) {
-			vrrp_event(vr->v6, VRRP_EVENT_SHUTDOWN);
-			/*
-			 * If this is a macvlan, then it wasn't explicitly
-			 * configured and will be deleted when we return from
-			 * this function, so we need to lose the reference
-			 */
-			vr->v6->mvl_ifp = NULL;
+			continue;
 		}
-		/* the IPv4 addresses' macvlan of an IPv6 router that elects for them */
-		if (ifp == vr->v6->mvl_ifp4) {
+		/*
+		 * If this is a macvlan, then it wasn't explicitly configured
+		 * and will be deleted when we return from this function, so we
+		 * need to lose the reference
+		 */
+		if (ifp == vr->v4->mvl_ifp) {
+			vrrp_event(vr->v4, VRRP_EVENT_SHUTDOWN);
+			vr->v4->mvl_ifp = NULL;
+		}
+		/* one macvlan can have both roles of an IPv6 router that elects for IPv4 */
+		if (ifp == vr->v6->mvl_ifp || ifp == vr->v6->mvl_ifp4) {
 			vrrp_event(vr->v6, VRRP_EVENT_SHUTDOWN);
-			vr->v6->mvl_ifp4 = NULL;
+			if (ifp == vr->v6->mvl_ifp)
+				vr->v6->mvl_ifp = NULL;
+			if (ifp == vr->v6->mvl_ifp4)
+				vr->v6->mvl_ifp4 = NULL;
 		}
 	}
 
