@@ -277,6 +277,7 @@ tests/bgpd/test_bgp_evpn_rt2_mac.c
 tests/bgpd/test_bgp_evpn_rt2_receive.c
 tests/bgpd/test_bgp_evpn_rt2_receive.h
 tests/bgpd/test_bgp_evpn_stored_routes.c
+tests/bgpd/test_bgp_evpn_tenant_import.c
 tests/bgpd/test_bgp_evpn_type5_safi.c
 tests/bgpd/test_bgp_evpn_withdraw_ahead.c
 tests/bgpd/test_bgp_evpn_withdraw_ahead.h
