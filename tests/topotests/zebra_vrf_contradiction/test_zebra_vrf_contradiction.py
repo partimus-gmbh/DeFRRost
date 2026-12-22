@@ -208,24 +208,25 @@ def check_no_vrf(r1, vrf):
 
 def test_a_vrf_zebra_held_down(r1):
     """DARK names RED's table, so zebra holds it down. A client that connects
-    is told of it all the same, but nobody hears that it goes. The daemons end
-    at the add that shows it."""
+    is told of it all the same, and hears that it goes: made again on a free
+    table it contradicts nothing."""
     vrf_device(r1, "DARK", 10)
     expect(check_vrf_id, r1, "DARK", True)
     zebra_away(r1)
     zebra_back(r1)
     expect(check_routes, r1, {10: RED, 20: BLUE})
     before = pids(r1)
+    sizes = log_sizes(r1, DAEMONS)
     r1.cmd_raises("ip link del DARK")
     expect(check_no_vrf, r1, "DARK")
+    vrf_device(r1, "DARK", 30)
+    expect(check_vrf_id, r1, "DARK", False)
+    expect(check_routes, r1, {10: RED, 20: BLUE})
     assert pids(r1) == before
-
-    contradicted(
-        r1,
-        "DARK",
-        lambda r1: vrf_device(r1, "DARK", 30),
-        {10: RED, 20: BLUE},
-    )
+    for daemon in DAEMONS:
+        assert lines_since(r1, daemon, sizes) == [], daemon
+    r1.cmd_raises("ip link del DARK")
+    expect(check_no_vrf, r1, "DARK")
 
 
 def test_nothing_contradicts(r1):
