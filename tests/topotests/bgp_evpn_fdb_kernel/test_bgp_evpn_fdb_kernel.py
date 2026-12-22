@@ -23,6 +23,9 @@ and p2, VTEPs A and B, an fdb next hop group 10 of A and 11 of B).
   shape of its notification, or ENOENT.
 - A bridge-only delete still names a row on a VLAN the VXLAN port no
   longer carries.
+- A device-only delete naming a group that does not exist removes the
+  row too, to an address or to a group, and answers ENOENT without one.
+  A deleted group takes its device rows along without a notification.
 - A read sends no notification. A frame from an access port with the MAC
   as its source moves neither a local nor a sticky row.
 - The bridge-less device-only request (no VLAN, NDA_MASTER naming the
@@ -665,6 +668,33 @@ def test_vxlan_device_index_not_reused_by_itself(logdir):
         first,
         second,
     )
+
+
+@pytest.mark.parametrize("old", ["stickyA", "stickyNH10", "devB", "nobrStickyNH10"])
+def test_device_delete_by_unknown_group(logdir, old):
+    "A device-only delete naming a group that does not exist removes the row."
+    args = SELF if old.startswith("nobr") else []
+    name = "dev-del-nh99-%s" % old
+    _, (rec, again) = run(
+        logdir, name, old, [["dev_del", 99] + args, ["dev_del", 99] + args]
+    )
+    check(name, rec, 0, OLD_ROWS[old][0], [])
+    assert kinds(rec["ntf"]) == ["device"], "%s: %s" % (name, rec["ntf"])
+    check(name + " again", again, 2, OLD_ROWS[old][0], [])
+    assert again["ntf"] == []
+
+
+def test_device_delete_by_deleted_group(logdir):
+    "The row goes with its group, a delete naming the group finds nothing."
+    name = "dev-del-nh10-gone"
+    _, (gone, rec) = run(
+        logdir, name, "stickyNH10", [["cmd", "ip nexthop del id 10"], ["dev_del", 10]]
+    )
+    assert gone["rc"] == 0, gone["stderr"]
+    # neither the device row nor anything else is notified
+    assert gone["ntf"] == [], gone["ntf"]
+    assert rows(gone["rows"]) == ([VX_STICKY], [])
+    check(name, rec, 2, [VX_STICKY], [])
 
 
 if __name__ == "__main__":
