@@ -26,6 +26,9 @@ and p2, VTEPs A and B, an fdb next hop group 10 of A and 11 of B).
 - A device-only delete naming a group that does not exist removes the
   row too, to an address or to a group, and answers ENOENT without one.
   A deleted group takes its device rows along without a notification.
+- Every change that another writer or the bridge itself makes to a bridge
+  row is notified: replaying the notifications over the rows before it
+  gives the rows after it.
 - A read sends no notification. A frame from an access port with the MAC
   as its source moves neither a local nor a sticky row.
 - The bridge-less device-only request (no VLAN, NDA_MASTER naming the
@@ -695,6 +698,162 @@ def test_device_delete_by_deleted_group(logdir):
     assert gone["ntf"] == [], gone["ntf"]
     assert rows(gone["rows"]) == ([VX_STICKY], [])
     check(name, rec, 2, [VX_STICKY], [])
+
+
+# the rows another writer finds: the steps that make them
+FOUND = {
+    "none": [],
+    "local": OLD["local"],
+    "sticky": OLD["stickyA"],
+    "ext": OLD["extA"],
+    "group": OLD["stickyNH10"],
+    "learned": [["learn", M]],
+    "static": [["cmd", "bridge fdb add %s dev p1 master static vlan 100" % M]],
+    "dynamic": [["cmd", "bridge fdb add %s dev p1 master dynamic vlan 100" % M]],
+    "portlocal": [["cmd", "bridge fdb add %s dev p1 master local vlan 100" % M]],
+}
+
+STATES = (
+    "static",
+    "dynamic",
+    "local",
+    "static sticky",
+    "dynamic extern_learn",
+    "static extern_learn",
+    "static use",
+)
+
+# writes, deletes and flushes of the key, by iproute2 and by netlink
+WRITES = (
+    [
+        ["cmd", "bridge fdb %s %s dev %s master %s vlan 100" % (v, M, p, s)]
+        for v in ("add", "replace", "append")
+        for p in ("p1", "vxlan0")
+        for s in STATES
+    ]
+    + [
+        ["ext", "p1", state, notify, norefresh]
+        for state in (0x02, 0x40)  # reachable, noarp
+        for notify, norefresh in ((1, False), (3, False), (0, True), (None, True))
+    ]
+    + [
+        ["cmd", "bridge fdb " + c]
+        for c in (
+            "replace %s dev br0 self local vlan 100" % M,
+            "replace %s dev p1 master static" % M,
+            "replace %s dev vxlan0 dst 10.0.0.3 self master static vlan 100"
+            " src_vni 100" % M,
+            "del %s dev p1 master vlan 100" % M,
+            "del %s dev vxlan0 master vlan 100" % M,
+            "del %s dev br0 self vlan 100" % M,
+            "del %s dev p1 master" % M,
+            "flush dev br0",
+            "flush dev br0 vlan 100",
+            "flush dev br0 nopermanent",
+            "flush dev p1 master",
+            "flush dev vxlan0 master",
+            "flush dev vxlan0 self",
+        )
+    ]
+    + [
+        ["cmd", "ip link set %s fdb_flush" % c]
+        for c in ("p1 type bridge_slave", "vxlan0 type bridge_slave", "br0 type bridge")
+    ]
+    + [["learn", M, "h1"], ["learn", M, "h2"]]
+)
+
+# changes of the devices, each in a namespace of its own
+CHANGES = [
+    ["cmd", c]
+    for c in (
+        "ip link set p1 down",
+        "ip link set vxlan0 down",
+        "ip link set br0 down",
+        "bridge vlan del vid 100 dev p1",
+        "bridge vlan del vid 100 dev vxlan0",
+        "bridge vlan del vid 100 dev br0 self",
+        "ip link set p1 address %s" % M,
+        "ip link set br0 address %s" % M,
+        "ip link set p1 nomaster",
+        "ip link set vxlan0 nomaster",
+        "ip link del p1",
+        "ip link del vxlan0",
+        "ip link del br0",
+    )
+]
+
+WIPE = "; ".join(
+    "bridge fdb del %s dev %s%s" % (M, dev, vlan)
+    for dev in ("p1 master", "p2 master", "vxlan0 master", "br0 self")
+    for vlan in ("", " vlan 100")
+)
+
+
+def by_vlan(bridge_rows):
+    return {r["vlan"]: brow(r) for r in bridge_rows}
+
+
+def replay(name, before, rec):
+    """Whether rec changed a bridge row. Its notifications tell it."""
+    have = by_vlan(before["bridge"])
+    after = by_vlan(rec["rows"]["bridge"])
+    changed = have != after
+    for r in rec["ntf"]:
+        if r["kind"] != "bridge":
+            continue
+        if r["msg"] == "NEW":
+            have[r["vlan"]] = brow(r)
+        else:
+            have.pop(r["vlan"], None)
+    assert have == after, "%s: %s: before %s, notified %s, after %s" % (
+        name,
+        rec["step"],
+        before["bridge"],
+        rec["ntf"],
+        rec["rows"]["bridge"],
+    )
+    return changed
+
+
+@pytest.mark.parametrize("found", list(FOUND))
+def test_foreign_writes_are_notified(logdir, found):
+    "Each write, delete, flush and learn over one row, by its notifications."
+    make, steps = FOUND[found], []
+    for w in WRITES:
+        steps += [["cmd", WIPE]] + make + [["rows"], w]
+    name = "foreign-%s" % found
+    _, recs = run(logdir, name, "none", steps)
+    n, changed = len(make) + 3, 0
+    for i in range(len(WRITES)):
+        before, rec = recs[i * n + n - 2], recs[i * n + n - 1]
+        assert bool(before["rows"]["bridge"]) == bool(make), before
+        changed += replay(name, before["rows"], rec)
+    logger.info("%s: %d of %d steps changed the row", name, changed, len(WRITES))
+    assert changed > len(WRITES) // 4
+
+
+@pytest.mark.parametrize("found", list(FOUND))
+def test_device_changes_are_notified(logdir, found):
+    "Each change of a port, a VLAN or the bridge under one row."
+    changed = 0
+    for i, c in enumerate(CHANGES):
+        name = "devchange-%s-%d" % (found, i)
+        _, recs = run(logdir, name, "none", FOUND[found] + [["rows"], c])
+        assert recs[-1]["rc"] == 0, recs[-1]
+        changed += replay(name, recs[-2]["rows"], recs[-1])
+    logger.info("%s: %d of %d changes took the row", found, changed, len(CHANGES))
+    assert changed
+
+
+def test_ageing_is_notified(logdir):
+    "A learned row that ages out."
+    name = "foreign-ageing"
+    age = "ip link set br0 type bridge ageing_time 100"
+    _, recs = run(logdir, name, "none", [["learn", M], ["cmd", age], ["gone"]])
+    assert by_vlan(recs[0]["rows"]["bridge"]) == {
+        100: ("p1", False, False, False, False)
+    }
+    assert recs[-1]["rows"]["bridge"] == []
 
 
 if __name__ == "__main__":

@@ -41,17 +41,23 @@ A command step names br0 or vxlan0 by the index setup gave it as {br0}
 or {vxlan0}. A bread_then step sends the bridge read and runs a command
 before it takes the read's answer.
 
-Notifications are collected up to a barrier: a write of a marker MAC, or
+An ext step sends another writer's bridge-only write with
+NDA_FDB_EXT_ATTRS. A gone step waits for the row's DELNEIGH.
+
+Notifications are collected up to a barrier: a write of a marker MAC on a
+bridge of its own, so that a step may flush br0 or take it down, or
 for frames the learn of a marker source address sent from the same CPU
 after them, so that no step waits for a fixed time.
 """
 
 import json
 import os
+import select
 import socket
 import struct
 import subprocess
 import sys
+import time
 
 RTM_NEWNEIGH, RTM_DELNEIGH, RTM_GETNEIGH = 28, 29, 30
 NLM_F_REQUEST, NLM_F_ACK = 1, 4
@@ -67,6 +73,7 @@ NTF_SELF, NTF_MASTER, NTF_EXT_LEARNED, NTF_STICKY = 0x02, 0x04, 0x10, 0x40
 NUD_REACHABLE, NUD_NOARP, NUD_PERMANENT = 0x02, 0x40, 0x80
 NDA_DST, NDA_LLADDR, NDA_VLAN, NDA_VNI = 1, 2, 5, 7
 NDA_MASTER, NDA_SRC_VNI, NDA_PROTOCOL, NDA_NH_ID = 9, 11, 12, 13
+NDA_FDB_EXT_ATTRS = 14
 RTPROT_ZEBRA = 11
 
 VLAN, VNI = 100, 100
@@ -238,14 +245,20 @@ class Harness:
                     got.append(r)
 
     def barrier(self):
-        """A marker write: every notification before its own came first."""
-        self.marks += 1
-        op = "local_add" if self.marks % 2 else "local_del"
-        typ, fl, body = self.msg(op, mac=MARK)
-        err, msg = self.ack(self.req.send(typ, fl, body))
-        if err:
-            raise RuntimeError("marker %s refused: %d %s" % (op, err, msg))
-        return self.collect(lambda r: r["mac"] == MARK and r["kind"] == "bridge")
+        """A marker written and deleted on the bridge brm: every
+        notification before its own came first."""
+        for typ, fl in (
+            (RTM_NEWNEIGH, NLM_F_CREATE | NLM_F_REPLACE),
+            (RTM_DELNEIGH, 0),
+        ):
+            body = ndmsg(ifindex("brm"), NUD_PERMANENT, NTF_SELF)
+            body += attr(NDA_LLADDR, macb(MARK))
+            err, msg = self.ack(
+                self.req.send(typ, fl | NLM_F_REQUEST | NLM_F_ACK, body)
+            )
+            if err:
+                raise RuntimeError("marker refused: %d %s" % (err, msg))
+        return self.collect(lambda r: r["mac"] == MARK and r["msg"] == "DEL")
 
     # -- requests -----------------------------------------------------------
 
@@ -301,6 +314,18 @@ class Harness:
             op, sticky=sticky, dst=dst, vid=vid, vni=vni, master=master
         )
         err, msg = self.ack(self.req.send(typ, fl, body))
+        return {"errno": err, "extack": msg, "ntf": self.barrier()}
+
+    def ext(self, name, state, notify=None, norefresh=False):
+        """A bridge row of M on a port by another writer, with the
+        activity bits (1 notify, 2 inactive) and "do not refresh"."""
+        nest = b"" if notify is None else attr(1, bytes([notify]))
+        nest += attr(2, b"") if norefresh else b""
+        body = ndmsg(port(name), state, NTF_MASTER) + attr(NDA_LLADDR, macb(M))
+        body += attr(NDA_VLAN, struct.pack("H", VLAN))
+        body += attr(NDA_FDB_EXT_ATTRS | 0x8000, nest)
+        fl = NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_REPLACE
+        err, msg = self.ack(self.req.send(RTM_NEWNEIGH, fl, body))
         return {"errno": err, "extack": msg, "ntf": self.barrier()}
 
     # -- reads --------------------------------------------------------------
@@ -370,13 +395,13 @@ class Harness:
 
     # -- frames -------------------------------------------------------------
 
-    def learn(self, src):
-        """A frame with source src from the host end of p1, then a marker
-        frame from the same CPU: its learn ends the step."""
+    def learn(self, src, host="h1"):
+        """A frame with source src from the host end of a port, then a
+        marker frame from the same CPU: its learn ends the step."""
         self.marks += 1
         mark = "02:00:00:00:fe:%02x" % (self.marks & 0xFF)
         s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
-        s.bind(("h1", 0))
+        s.bind((host, 0))
         for a in (src, mark):
             s.send(macb("02:00:00:00:ff:ff") + macb(a) + b"\x88\xb5" + b"\0" * 50)
         s.close()
@@ -411,6 +436,8 @@ def setup():
         "ip link set h2 up",
         "ip link set br0 up",
         "ip link set vxlan0 up",
+        "ip link add brm type bridge vlan_default_pvid 0",
+        "ip link set brm up",
         "ip nexthop add id 1 via 10.0.0.2 fdb",
         "ip nexthop add id 2 via 10.0.0.3 fdb",
         "ip nexthop add id 10 group 1 fdb",
@@ -422,6 +449,13 @@ def setup():
             raise RuntimeError("setup: %s: %s" % (c, err))
     for name in ("br0", "vxlan0"):
         IDX[name] = ifindex(name)
+    # a frame is learnt only once its port forwards
+    end = time.monotonic() + TIMEOUT_S
+    for name in ("p1", "p2"):
+        while open("/sys/class/net/%s/brport/state" % name).read().strip() != "3":
+            if time.monotonic() > end:
+                raise RuntimeError("setup: %s does not forward" % name)
+            select.select([], [], [], 0.01)
 
 
 def step(h, verb, args):
@@ -449,8 +483,12 @@ def step(h, verb, args):
     elif verb == "cmd":
         rc, err = sh(args[0].format(**IDX))
         out = {"rc": rc, "stderr": err, "ntf": h.barrier()}
+    elif verb == "ext":
+        out = h.ext(*args)
+    elif verb == "gone":
+        out = {"ntf": h.collect(lambda r: r["mac"] == M and r["msg"] == "DEL")}
     elif verb == "learn":
-        out = h.learn(args[0])
+        out = h.learn(*args)
     elif verb == "rows":
         out = {}
     elif verb == "links":
