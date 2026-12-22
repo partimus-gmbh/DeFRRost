@@ -24,6 +24,8 @@
 
 PREDECL_RBTREE_UNIQ(bgp_nexthop_cache);
 
+struct bgp_nht_request;
+
 /* BGP nexthop cache value structure. */
 struct bgp_nexthop_cache {
 	afi_t afi;
@@ -97,6 +99,12 @@ struct bgp_nexthop_cache {
 	LIST_HEAD(path_list, bgp_path_info) paths;
 	unsigned int path_count;
 	struct bgp *bgp;
+
+	/*
+	 * What the entry asks zebra, held since its last ask, NULL when it asks
+	 * nothing (bgpd/bgp_zebra_assoc.h).
+	 */
+	struct bgp_nht_request *request;
 };
 
 extern int bgp_nexthop_cache_compare(const struct bgp_nexthop_cache *a,
@@ -147,7 +155,7 @@ extern bool bgp_nexthop_self(struct bgp *bgp, afi_t afi, uint8_t type,
 extern bool bgp_hostroute_self(struct bgp *bgp, const struct prefix *p);
 extern struct bgp_nexthop_cache *bnc_new(struct bgp_nexthop_cache_head *tree, struct prefix *prefix,
 					 uint32_t srte_color, ifindex_t ifindex, bool evpn_gwip);
-extern bool bnc_existing_for_prefix(struct bgp_nexthop_cache *bnc);
+/* The one end of an entry: it leaves the request it holds */
 extern void bnc_free(struct bgp_nexthop_cache *bnc);
 extern struct bgp_nexthop_cache *bnc_find(struct bgp_nexthop_cache_head *tree,
 					  struct prefix *prefix, uint32_t srte_color,

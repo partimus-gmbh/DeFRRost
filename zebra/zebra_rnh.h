@@ -62,14 +62,27 @@ struct zebra_rnh_ask_step {
 extern struct zebra_rnh_ask_step zebra_rnh_ask_step(struct zebra_rnh_asked asked,
 						    enum zebra_rnh_ask_event ev, uint8_t question);
 
+/*
+ * The registration of a prefix by a client session, NULL for the
+ * pseudowires: one per question. zebra_add_rnh() finds or makes it.
+ */
 extern struct rnh *zebra_add_rnh(struct prefix *p, vrf_id_t vrfid, safi_t safi,
-				 struct zserv *client, bool *exists);
+				 struct zserv *client, bool connected, bool resolve_via_default);
 extern struct rnh *zebra_lookup_rnh(struct prefix *p, vrf_id_t vrfid, safi_t safi,
-				    struct zserv *client);
+				    struct zserv *client, bool connected, bool resolve_via_default);
+/*
+ * The session's message about a question of the prefix, noted on its
+ * registrations: which of them it asked last. A register's is noted once
+ * its registration exists, an unregister's before it goes. Returns how the
+ * message is answered.
+ */
+extern enum zebra_rnh_ask_answer zebra_rnh_ask(struct prefix *p, vrf_id_t vrfid, safi_t safi,
+					       const struct zserv *client,
+					       enum zebra_rnh_ask_event ev, bool connected,
+					       bool resolve_via_default);
 extern void zebra_free_rnh(struct rnh *rnh);
 extern void zebra_rnh_node_cleanup(struct route_node *node);
-extern void zebra_add_rnh_client(struct rnh *rnh, struct zserv *client,
-				 vrf_id_t vrfid);
+extern void zebra_add_rnh_client(struct rnh *rnh, struct zserv *client, struct zebra_vrf *zvrf);
 
 /* Callback function for iterating through RNHs for a prefix.
  * Return non-zero to stop iteration early.
@@ -87,8 +100,7 @@ extern struct stream *zebra_rnh_answer_encode(const struct rnh *rnh, vrf_id_t vr
 					      uint32_t srte_color, enum zapi_nht_producer producer);
 extern void zebra_rnh_answer_header(struct stream *s, const struct rnh *rnh,
 				    enum zapi_nht_producer producer);
-extern bool zebra_rnh_register_set(struct rnh *rnh, bool connected, bool resolve_via_default,
-				   uint64_t id);
+extern void zebra_rnh_register_set(struct rnh *rnh, uint64_t id);
 extern void zebra_register_rnh_pseudowire(vrf_id_t vrf_id, struct zebra_pw *pw, bool *nht_exists);
 extern void zebra_deregister_rnh_pseudowire(vrf_id_t vrf_id, struct zebra_pw *pw);
 extern void zebra_remove_rnh_client(struct rnh *rnh, struct zserv *client);
