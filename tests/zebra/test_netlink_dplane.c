@@ -2143,6 +2143,39 @@ static void link_other_masters(void)
 	}
 }
 
+/*
+ * An IFLA_MASTER too short for an index, whatever the port's kind: the
+ * message is no observation of the port, which would have no master in it
+ * or the bytes after the attribute as one. The next message is taken.
+ */
+static void link_master_short(void)
+{
+	static const char *const slave_kinds[] = { "bridge", "vrf", "bond", "team", NULL };
+	static const uint8_t bytes[sizeof(ifindex_t)] = { 0x31, 0x32, 0x33, 0x34 };
+	struct lmsg m;
+	struct zebra_dplane_ctx *ctx;
+
+	for (size_t i = 0; i < array_size(slave_kinds); i++) {
+		for (size_t len = 0; len <= sizeof(bytes); len++) {
+			lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 45, "port45", true);
+			if (slave_kinds[i])
+				lm_kinds(&m, NULL, slave_kinds[i]);
+			assert(nl_attr_put(&m.h, sizeof(m), IFLA_MASTER, bytes, len));
+			/* what a read past the attribute finds */
+			memset((uint8_t *)&m + m.h.nlmsg_len, 0x7f, sizeof(ifindex_t));
+			assert(netlink_link_change(&m.h, 0, NULL) == 0);
+			assert(have_result() == (len == sizeof(bytes)));
+			if (len < sizeof(bytes))
+				continue;
+			take_results(&ctx, 1);
+			lm_check_new(ctx, 45, AF_UNSPEC);
+			assert(!memcmp(&(ifindex_t){ dplane_ctx_get_ifp_master_ifindex(ctx) },
+				       bytes, sizeof(bytes)));
+			dplane_ctx_fini(&ctx);
+		}
+	}
+}
+
 /* The generic link of a VLAN, the typed link of a VXLAN and of a GRE device. */
 static void link_lower_links(void)
 {
@@ -2426,6 +2459,7 @@ static const struct {
 	{ "gate_reached_first", gate_reached_first },
 	{ "link_masters", link_masters },
 	{ "link_other_masters", link_other_masters },
+	{ "link_master_short", link_master_short },
 	{ "link_lower_links", link_lower_links },
 	{ "link_other_namespace", link_other_namespace },
 	{ "link_namespace_marked", link_namespace_marked },
