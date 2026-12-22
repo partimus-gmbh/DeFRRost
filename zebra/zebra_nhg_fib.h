@@ -5,8 +5,8 @@
  * The one rule: "installed" is what the dataplane said of the last request
  * sent for the group, and it counts for as long as the group is what that
  * request named. So
- * - every request has a number, and an answer counts only for the request
- *   it answers;
+ * - every request has a number, and an answer counts once and only for the
+ *   request it answers;
  * - the group remembers the members that request named: their ids, their
  *   weights and the number of each member's own request. A member the
  *   kernel dropped and zebra sent again has another number, because the

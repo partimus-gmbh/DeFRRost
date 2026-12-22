@@ -20,6 +20,10 @@ static enum nhg_fib_action send_if_needed(const struct nhg_fib_state *state, boo
 enum nhg_fib_action nhg_fib_step(struct nhg_fib_state *state, enum nhg_fib_event event,
 				 bool usable, bool named)
 {
+	/* answered already, or by somebody zebra did not ask */
+	if ((event == NHG_FIB_ACCEPTED || event == NHG_FIB_REFUSED) && !state->queued)
+		return NHG_FIB_NOTHING;
+
 	switch (event) {
 	case NHG_FIB_WANTED:
 		return send_if_needed(state, usable);
