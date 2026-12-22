@@ -1911,7 +1911,8 @@ add of its local entry has no answer yet: installing them would replace the
 entry. So a node whose kernel refuses the local entry
 keeps the peer's route, and a node attracts no traffic it would drop. While
 zebra has not read the kernel's filters yet, a set whose MAC needs a handle
-from that read advertises nothing.
+from that read advertises nothing. Its devices are protodown all the same, and
+keep the addresses they have until the filter is in.
 
 Each step waits for the kernel's answer to the one before. An answer that
 does not come within 10 s counts as lost: zebra reads the filter or the
@@ -1924,8 +1925,9 @@ request: it goes once the earlier step is confirmed. A filter, an entry or an
 address removed by hand comes back by the same rule. A protodown that a
 client (classic vrrpd, sharpd) asks for on a device of the set is recorded
 while the set holds the device and applies when the set lets it go, in one
-update: the device is never released in between. A classic vrrpd router
-withdraws its own request when the set takes its VRID. A client's cancellation
+update: the device is never released in between. vrrpd withdraws its own
+request of a classic router when zebra holds the device for a set, and for no
+other device. A client's cancellation
 while the set lets the device go is kept. zebra confirms its own protodown
 reason by that reason, not by the device's protodown flag: another program's
 reason that keeps the device down is no refusal of zebra's.
