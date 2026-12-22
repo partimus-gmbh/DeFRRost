@@ -615,9 +615,58 @@ static bool member_lost_is_told(void)
 	     ok;
 	if (ok) {
 		members = dplane_ctx_get_nhe_nh_grp(kernel.requests[0]);
-		ok = expect(members[0].weight == gateways[GW_A].weight, "it is the live one");
+		ok = expect(members[0].weight == gateways[GW_A].weight, "it is the live one") &&
+		     expect(dplane_ctx_is_skip_kernel(kernel.requests[0]),
+			    "the kernel is not asked for what it did by itself");
 	}
 	ok = settle() && kernel_has(GROUP_ID, ALL) && zebra_says_installed(GROUP_ID) && ok;
+	return release_all() && ok;
+}
+
+/*
+ * A link that is not running and yet has its carrier (it is dormant) is down
+ * for zebra, the kernel keeps its nexthops.
+ */
+static bool member_lost_for_zebra_only(void)
+{
+	struct nhg_connected *dep;
+	bool ok;
+
+	start(true, true);
+	SET_FLAG(links[LINK_B]->status, ZEBRA_INTERFACE_LINKDETECTION);
+	group_add(GROUP_ID, ALL);
+	ok = settle();
+	UNSET_FLAG(links[LINK_B]->flags, IFF_RUNNING);
+	frr_each (nhg_connected_tree, &zifs[LINK_B].nhg_dependents, dep)
+		zebra_nhg_check_valid(dep->nhe);
+	ok = settle() && ok;
+	ok = expect(kernel_find(GROUP_ID) && kernel_find(GROUP_ID)->count == 1,
+		    "the kernel's group has one member") &&
+	     zebra_says_installed(GROUP_ID) && ok;
+
+	SET_FLAG(links[LINK_B]->flags, IFF_RUNNING);
+	zebra_interface_nhg_reinstall(links[LINK_B]);
+	ok = settle() && kernel_has(GROUP_ID, ALL) && zebra_says_installed(GROUP_ID) && ok;
+	return release_all() && ok;
+}
+
+/* the kernel refused a replacement: what it took a member out of is another group */
+static bool member_lost_after_a_refusal(void)
+{
+	bool ok;
+
+	start(true, true);
+	group_add(GROUP_ID, (1U << GW_A) | (1U << GW_B1) | (1U << GW_B2));
+	ok = settle();
+	group_add(GROUP_ID, (1U << GW_A) | (1U << GW_B1));
+	kernel.refuse_next = true;
+	ok = settle() && ok;
+	kernel_link(LINK_B, false);
+	change_step();
+	ok = expect(kernel.waiting == 1 && !dplane_ctx_is_skip_kernel(kernel.requests[0]),
+		    "the kernel is asked, what it has is another group") &&
+	     ok;
+	ok = settle() && kernel_has(GROUP_ID, 1U << GW_A) && zebra_says_installed(GROUP_ID) && ok;
 	return release_all() && ok;
 }
 
@@ -1387,6 +1436,9 @@ static const struct {
 	{ "a member lost while the group is on its way leaves the others their group",
 	  member_lost_under_way },
 	{ "a group that loses a member is sent again without it", member_lost_is_told },
+	{ "a member only zebra lost is taken out by a request", member_lost_for_zebra_only },
+	{ "a member lost after a refused replacement asks the kernel again",
+	  member_lost_after_a_refusal },
 	{ "answers of before a flap install nothing", answers_of_before_a_flap },
 	{ "answers of before a flap install nothing, one member", answers_of_before_a_flap_single },
 	{ "an answer to a request that was not sent installs nothing", pretended_answer },

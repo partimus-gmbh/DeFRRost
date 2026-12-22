@@ -19,6 +19,8 @@ CASES = [
     "a member the kernel refuses leaves the others their group",
     "a member lost while the group is on its way leaves the others their group",
     "a group that loses a member is sent again without it",
+    "a member only zebra lost is taken out by a request",
+    "a member lost after a refused replacement asks the kernel again",
     "answers of before a flap install nothing",
     "answers of before a flap install nothing, one member",
     "an answer to a request that was not sent installs nothing",
