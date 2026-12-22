@@ -4468,6 +4468,7 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type,
 	}
 
 	zebra_nhg_increment_ref(new);
+	SET_FLAG(new->flags, NEXTHOP_GROUP_PROTO_HELD);
 
 	/* Capture zapi client info */
 	new->zapi_instance = instance;
@@ -4527,6 +4528,16 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type,
 	return new;
 }
 
+/* The daemon gives its reference back: true when it had one to drop. */
+static bool nhg_proto_let_go(struct nhg_hash_entry *nhe)
+{
+	if (!CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD))
+		return false;
+	UNSET_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD);
+	SET_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_RELEASED);
+	return true;
+}
+
 /* Delete NHE from upper level proto, caller must decrement ref */
 struct nhg_hash_entry *zebra_nhg_proto_del(uint32_t id, int type)
 {
@@ -4550,14 +4561,12 @@ struct nhg_hash_entry *zebra_nhg_proto_del(uint32_t id, int type)
 		return NULL;
 	}
 
-	if (CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_RELEASED)) {
+	if (!nhg_proto_let_go(nhe)) {
 		if (IS_ZEBRA_DEBUG_NHG)
-			zlog_debug("%s: id %u, already released", __func__, id);
+			zlog_debug("%s: id %u, not held by its daemon", __func__, id);
 
 		return NULL;
 	}
-
-	SET_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_RELEASED);
 
 	if (nhe->refcnt > 1) {
 		if (IS_ZEBRA_DEBUG_NHG)
@@ -4621,18 +4630,11 @@ unsigned long zebra_nhg_score_proto(int type)
 		 * This should be the last ref if we remove client routes too,
 		 * and thus should remove and free them.
 		 */
-		if (!CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_RELEASED))
+		if (nhg_proto_let_go(nhe))
 			zebra_nhg_decrement_ref(nhe);
-		else {
-
-			/* protocol sends explicit delete of nhg, the
-			 * nhe->refcount is decremented in zread_nhg_del()
-			 */
-			if (IS_ZEBRA_DEBUG_RIB_DETAILED)
-				zlog_debug(
-					"%s: nhe %u (%p) refcount %u already decremented in zread_nhg_del",
-					__func__, nhe->id, nhe, nhe->refcnt);
-		}
+		else if (IS_ZEBRA_DEBUG_RIB_DETAILED)
+			zlog_debug("%s: nhe %u (%p) refcount %u, none of them its daemon's",
+				   __func__, nhe->id, nhe, nhe->refcnt);
 	}
 
 	count = iter.found->count;

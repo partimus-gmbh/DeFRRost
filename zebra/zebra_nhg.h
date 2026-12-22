@@ -181,6 +181,13 @@ struct nhg_hash_entry {
  * by the NHG layer, not the EVPN-MH layer.
  */
 #define NEXTHOP_GROUP_STALE_FDB (1 << 11)
+
+/*
+ * A daemon holds a reference on this group. It is taken when the daemon adds
+ * the group and given back once, at its delete or at the end of its session.
+ * A group zebra read from the kernel has none until its daemon adds it.
+ */
+#define NEXTHOP_GROUP_PROTO_HELD (1 << 12)
 };
 
 /* Upper 4 bits of the NHG are reserved for indicating the NHG type */
