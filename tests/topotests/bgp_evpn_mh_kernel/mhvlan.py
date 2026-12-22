@@ -40,16 +40,29 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 # pylint: disable=C0413
 from mhkx import (
     BCAST,
+    CHAIN_DROP,
+    END as MEND,
     ETH_TEST,
+    FROM_VXLAN,
+    HOST,
+    OTHER,
     PACKET_OUTGOING,
+    PREF_NONDF,
+    TC,
+    VLAN,
+    VNI,
     filters,
     macb,
     must,
     no6,
+    peer_ip,
     run_case,
+    send as mhkx_send,
     sh,
     tagged,
+    topology,
     until,
+    vxlan,
 )
 from mhtc import (
     DROP,
@@ -573,9 +586,78 @@ def case_many(vlans=4000, ports=10, kind="own", batch=100, every=False):
     return res
 
 
+# -- behind the mark -----------------------------------------------------------
+
+CHAIN_VLAN = 18
+
+
+def case_marked(native="forwarder"):
+    """The port bond0 of an all-active segment, which this node serves for
+    VLAN 10 and not for VLAN 20, and is or is not the forwarder of the
+    native VLAN 100. Peer 1 is a member of the segment, peer 2 is not."""
+    topology()
+    vni = {VLAN: VNI, OPEN: 1010, SHUT: 1020}
+    for vid in (OPEN, SHUT):
+        for dev in ("vxlan0", "bond0", "p1"):
+            must("bridge vlan add vid %d dev %s" % (vid, dev))
+        must(
+            "bridge vlan add vid %d dev vxlan0 tunnel_info id %d" % (vid, vni[vid]),
+            "bridge fdb add %s dev bond0 master static vlan %d" % (HOST, vid),
+            "bridge fdb add %s dev bond0 master static vlan %d" % (MEND["bh1"], vid),
+        )
+    tc = TC()
+    tc.clsact("vxlan0")
+    tc.clsact("bond0")
+    tc.marker("vxlan0")
+    tc.peers("vxlan0", 4, (1, 2))
+    tc.bias("bond0", 1)
+    tc.jump("bond0")
+    add = "tc filter add dev bond0 egress "
+    tc.run(
+        add
+        + "chain %d pref %d protocol all handle 0x%x/0x%x fw action goto chain %d"
+        % (CHAIN_DROP, PREF_NONDF, FROM_VXLAN, FROM_VXLAN, CHAIN_VLAN)
+    )
+    last = add + "chain %d pref %%d protocol %%s flower %%s action %%s" % CHAIN_VLAN
+    tc.run(last % (PREF_OPEN, "802.1Q", "vlan_id %d" % SHUT, "drop"))
+    if native != "forwarder":
+        # an untagged frame has no VLAN to match: everything that is left
+        tc.run(last % (PREF_TAGGED, "802.1Q", "", "pass"))
+        tc.run(last % (PREF_REST, "all", "", "drop"))
+    tap, sent = Tap("bh1"), []
+    for vid, id_ in vni.items():
+        for peer, src in (
+            ("p1", peer_ip(4, 1)),
+            ("p2", peer_ip(4, 2)),
+            ("o", OTHER[4]),
+        ):
+            for kind, dst in (("bc", BCAST), ("uc", HOST)):
+                name = "%s %s %d" % (kind, peer, vid)
+                inner = tagged(dst, "02:00:00:00:c0:01", name)
+                sent.append(vxlan(src, inner, 4, id_))
+    mhkx_send("uph", *sent)
+    h1 = Tap("h1")
+    for vid in vni:
+        name = "bc local %d" % vid
+        tags = () if vid == VLAN else (vid,)
+        h1.put(frame(BCAST, "02:00:00:00:a1:01", name, *tags))
+    h1.put(frame(MEND["bh1"], "02:00:00:00:a1:01", "end", OPEN))
+    if not tap.until("end"):
+        raise RuntimeError("the last frame did not come")
+    tap.got.pop("end")
+    return {
+        "refused": [(c["cmd"], c["err"]) for c in tc.cmds if c["rc"]],
+        "came": {n: [t[1] for t in tags] for n, tags in sorted(tap.got.items())},
+        "rows": [
+            [f["chain"], f["pref"], f["pkts"][0]] for f in filters("bond0", "egress")
+        ],
+    }
+
+
 CASES = {
     "typeless": case_typeless,
     "many": case_many,
+    "marked": case_marked,
     "closed-vlans": case_closed_vlans,
 }
 

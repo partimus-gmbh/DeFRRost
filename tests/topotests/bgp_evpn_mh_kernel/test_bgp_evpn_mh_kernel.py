@@ -98,6 +98,8 @@ and the host behind it, and mhvlan.py the port with a row per VLAN.
   matches every 802.1Q frame.
 - A delete without a handle ends all VLANs' rows of a hook at once.
 - A filter without an action accepts, as one with an accepting action.
+- A drop for the mark can go on to a chain with one row per VLAN. There an
+  untagged frame is what is left behind the tagged ones.
 
 Cases whose result is only recorded log it and assert nothing beyond what
 holds: enc_src_ip on a per-VNI device, skbedit with control "pipe", a
@@ -1004,6 +1006,22 @@ def test_rows_of_many_vlans(logdir, kind):
     # a delete without a handle ends the preference and no other
     assert [[pref for pref, _ in hook] for hook in res["left"]] == [[18, 19]] * 2
     logger.info("%s: %s", name, {k: v for k, v in res.items() if k != "left"})
+
+
+@pytest.mark.parametrize("native", ["forwarder", "none"])
+def test_drop_per_vlan_behind_the_mark(logdir, native):
+    "The non-forwarder's drop of an all-active segment, one row per VLAN."
+    name = "marked-%s" % native
+    res = run(logdir, name, "marked", script="mhvlan.py", native=native)
+    assert res["refused"] == []
+    # known unicast from the fabric and everything from a local port pass
+    want = {"uc %s %d" % (o, v) for o in ("p1", "p2", "o") for v in (10, 20, 100)}
+    want |= {"bc local %d" % v for v in (10, 20, 100)}
+    # peer 1 has sent its broadcast to the segment itself
+    want |= {"bc %s %d" % (o, v) for o in ("p2", "o") for v in (10, 100)}
+    if native == "none":
+        want -= {"bc p2 100", "bc o 100"}
+    assert set(res["came"]) == want
 
 
 if __name__ == "__main__":
