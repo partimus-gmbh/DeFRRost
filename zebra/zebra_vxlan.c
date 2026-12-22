@@ -5839,6 +5839,14 @@ bool zebra_evpn_on(void)
 	return zrouter.evpn_vrf != NULL;
 }
 
+/* only grows, zebra_evpn_model_change() moves it with the selection */
+static uint64_t zevpn_selection_number;
+
+uint64_t zebra_evpn_selection_number(void)
+{
+	return zevpn_selection_number;
+}
+
 bool zebra_evpn_model_mode(void)
 {
 	return zevpn_mode == ZAPI_EVPN_MODE_MODEL;
@@ -6186,8 +6194,9 @@ static void zevpn_full_abort(void)
 /*
  * The L2 part of an EVPN VRF that ends (EVPN goes off, or moves to another
  * VRF): every VNI withdrawn from the client, which did not ask for it, then
- * cleaned up, the ESs deleted at the client. The L3 instances and the
- * selection follow in zebra_evpn_model_change().
+ * cleaned up, the ESs deleted at the client, and the peers it told of
+ * dropped from the segments, which stay as they are configured. The L3
+ * instances and the selection follow in zebra_evpn_model_change().
  */
 static void zevpn_went_off(struct zebra_vrf *zvrf)
 {
@@ -6202,6 +6211,9 @@ static void zevpn_went_off(struct zebra_vrf *zvrf)
 
 	/* Delete all ESs in BGP */
 	zebra_evpn_es_send_all_to_client(false /* add */);
+
+	/* no MAC of a VNI uses their next hops any more */
+	zebra_evpn_remote_es_cleanup();
 }
 
 static void zevpn_subnets_end_misplaced_one(struct hash_bucket *bucket, void *arg)
@@ -6245,8 +6257,10 @@ static void zebra_evpn_model_change(bool replay)
 	if (held && moved)
 		zevpn_went_off(held);
 	zevpn_l3_run_ends(&run);
-	if (moved)
+	if (moved) {
 		zevpn_evpn_vrf_set(asked);
+		zevpn_selection_number++;
+	}
 	if (asked)
 		zevpn_retire_unadmitted(asked, !moved);
 	darr_reset(zevpn_reowned);

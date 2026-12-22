@@ -3039,7 +3039,8 @@ void zebra_evpn_es_cleanup(void)
 
 /*
  * Remote ES VTEPs are programmed only by bgpd over ZAPI. Clear them when
- * that client disappears and GR is not holding them. Local ES and ES-EVI
+ * that client disappears and GR is not holding them, and when the EVPN VRF
+ * they were told to is not selected any more. Local ES and ES-EVI
  * state stays. bgpd does not replay these VTEPs across graceful restart,
  * so the caller leaves them installed in that case.
  */

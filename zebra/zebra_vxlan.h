@@ -39,6 +39,14 @@ struct zebra_vxlan_if_update_ctx;
  * message names its VRF: on, and that VRF is the EVPN VRF.
  */
 extern bool zebra_evpn_on(void);
+/*
+ * The number of the selection: another one with every EVPN VRF that is
+ * selected and with every end of one. What bgpd tells of remote ends
+ * belongs to the selection it is told under. All of it that zebra holds
+ * goes when that ends, so what is still queued then is dropped by its
+ * number (process_subq_evpn()).
+ */
+extern uint64_t zebra_evpn_selection_number(void);
 /* bgpd stated the model mode: what frr-services declares is applied */
 extern bool zebra_evpn_model_mode(void);
 /* the VRF name of the underlay that is applied: in model mode with a domain declared, else NULL */
