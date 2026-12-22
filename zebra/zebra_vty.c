@@ -3224,9 +3224,49 @@ static void dev_show_text(const struct zevpn_dev_record *r, void *arg)
 		snprintfrr(link, sizeof(link), "%d", r->link);
 	else
 		snprintfrr(link, sizeof(link), "%s", dev_link_str(r->link_state));
-	vty_out(vty, "%-8d %-16s %-10s %-8s %-11" PRId64 "%-9s %-24s %-10" PRId64 " %s\n",
-		r->ifindex, r->name, dev_kind_str(r->kind), dev_slave_str(r->slave_type),
-		r->incarnation, r->made_at_startup ? "yes" : "no", master, a->number, link);
+	vty_out(vty,
+		"%-8d %-16s %-10s %-8s 0x%-8x %-4s %-8s %-11" PRId64 " %-8s %-24s %-10" PRId64
+		" %s\n",
+		r->ifindex, r->name, dev_kind_str(r->kind), dev_slave_str(r->slave_type), r->flags,
+		CHECK_FLAG(r->flags, IFF_UP) ? "yes" : "no",
+		CHECK_FLAG(r->flags, IFF_RUNNING) ? "yes" : "no", r->incarnation,
+		r->made_at_startup ? "yes" : "no", master, a->number, link);
+}
+
+/* no message of the family was taken */
+static bool dev_family_unused(const uint64_t *n)
+{
+	return !n[ZEVPN_DEV_COUNT_INSTALL] && !n[ZEVPN_DEV_COUNT_DELETE] &&
+	       !n[ZEVPN_DEV_COUNT_UPDATE];
+}
+
+/* The counters of the JSON output, by the same names */
+static void dev_show_counters(struct vty *vty, const struct zevpn_dev_stats *st)
+{
+	char buf[16];
+
+	vty_out(vty, "\nCounters\n Classes:");
+	for (int i = 0; i < ZEVPN_DEV_CLASSES; i++)
+		vty_out(vty, "%s %s %" PRIu64, i ? "," : "", zevpn_dev_class_name(i),
+			st->classes[i]);
+	vty_out(vty, "\n Changes:");
+	for (int i = 0; i < ZEVPN_DEV_CHANGES; i++)
+		vty_out(vty, "%s %s %" PRIu64, i ? "," : "", dev_change_names[i], st->changes[i]);
+	vty_out(vty, "\n");
+	for (unsigned int fam = 0; fam <= UINT8_MAX; fam++) {
+		const uint64_t *n = st->families[fam];
+
+		if (dev_family_unused(n))
+			continue;
+		vty_out(vty,
+			" Family %s: install %" PRIu64 ", delete %" PRIu64 ", update %" PRIu64 "\n",
+			dev_family_str(fam, buf, sizeof(buf)), n[ZEVPN_DEV_COUNT_INSTALL],
+			n[ZEVPN_DEV_COUNT_DELETE], n[ZEVPN_DEV_COUNT_UPDATE]);
+	}
+	vty_out(vty,
+		" Unseen masters: resolved %" PRIu64 ", lost %" PRIu64 ", resolverVisits %" PRIu64
+		"\n",
+		st->resolved, st->lost, st->visits);
 }
 
 DEFPY (show_evpn_device,
@@ -3242,10 +3282,11 @@ DEFPY (show_evpn_device,
 	char buf[16];
 
 	if (!json) {
-		vty_out(vty, "%-8s %-16s %-10s %-8s %-11s%-9s %-24s %-10s %s\n", "Index", "Name",
-			"Kind", "Slave", "Incarnation", "Startup", "Master", "Attachment",
-			"Lower link");
+		vty_out(vty, "%-8s %-16s %-10s %-8s %-10s %-4s %-8s %-11s %-8s %-24s %-10s %s\n",
+			"Index", "Name", "Kind", "Slave", "Flags", "Up", "Running", "Incarnation",
+			"Startup", "Master", "Attachment", "Lower link");
 		zevpn_dev_walk(dev_show_text, vty);
+		dev_show_counters(vty, st);
 		return CMD_SUCCESS;
 	}
 	js = json_object_new_object();
@@ -3266,8 +3307,7 @@ DEFPY (show_evpn_device,
 		const uint64_t *n = st->families[fam];
 		json_object *ops;
 
-		if (!n[ZEVPN_DEV_COUNT_INSTALL] && !n[ZEVPN_DEV_COUNT_DELETE] &&
-		    !n[ZEVPN_DEV_COUNT_UPDATE])
+		if (dev_family_unused(n))
 			continue;
 		ops = json_object_new_object();
 		json_object_int_add(ops, "install", n[ZEVPN_DEV_COUNT_INSTALL]);

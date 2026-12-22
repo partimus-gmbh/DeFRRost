@@ -3352,6 +3352,9 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    ``changes`` per fact, the ``families`` per operation, and the unseen
    masters ``resolved`` and ``lost`` with the ``resolverVisits``.
 
+   The text output has the same facts, one line per device, and the
+   counters by the same names below the devices.
+
 .. clicmd:: show vrf [<NAME$vrf_name|all$vrf_all>] vni [json]
 
    Displays VRF to L3VNI mapping. It also displays L3VNI associated
