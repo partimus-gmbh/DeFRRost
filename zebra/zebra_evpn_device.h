@@ -27,6 +27,9 @@
 #include <stdint.h>
 
 #include "lib/if.h"
+#include "lib/ipaddr.h"
+#include "lib/prefix.h"
+#include "lib/vxlan.h"
 #include "zebra/interface.h"
 
 #ifdef __cplusplus
@@ -60,6 +63,59 @@ enum zevpn_link_state {
 	ZEVPN_LINK_UNKNOWN,
 	/* the lower link is in another namespace: its index means nothing here */
 	ZEVPN_LINK_OTHER_NS,
+};
+
+/* What a link message says of one fact */
+enum zevpn_fact {
+	/* it does not say, or it cannot be read */
+	ZEVPN_FACT_UNKNOWN = 0,
+	/* it was read and says that there is none */
+	ZEVPN_FACT_NONE,
+	/* a value */
+	ZEVPN_FACT_VALUE,
+};
+
+enum zevpn_filtering {
+	ZEVPN_FILTERING_UNKNOWN = 0,
+	ZEVPN_FILTERING_OFF,
+	ZEVPN_FILTERING_ON,
+};
+
+enum zevpn_vxlan_mode {
+	ZEVPN_VXLAN_MODE_UNKNOWN = 0,
+	/* the device carries the one VNI of its own data */
+	ZEVPN_VXLAN_MODE_PER_VNI,
+	/* the device takes the VNI from the packet's metadata */
+	ZEVPN_VXLAN_MODE_SINGLE,
+};
+
+/*
+ * The facts of a device's address and of its kind's own data. A value is
+ * 0 where its fact is no value. A fact of another kind than the device's
+ * is unknown. A single VXLAN device has no VNI of its own and no remote
+ * of one: both are none, and unknown while the mode is.
+ */
+struct zevpn_link_facts {
+	/* every kind: the Ethernet address */
+	enum zevpn_fact mac_fact;
+	struct ethaddr mac;
+	/* a VLAN device's id, 0 is one */
+	enum zevpn_fact vlan_id_fact;
+	vlanid_t vlan_id;
+	/* a bridge's VLAN filtering */
+	enum zevpn_filtering filtering;
+	/* a VXLAN device's */
+	enum zevpn_vxlan_mode vxlan_mode;
+	enum zevpn_fact vni_fact;
+	vni_t vni;
+	enum zevpn_fact source_fact;
+	struct ipaddr source;
+	/* the destination port, in host order */
+	enum zevpn_fact udp_port_fact;
+	uint16_t udp_port;
+	/* the IPv4 remote, a group only if it is multicast. None: no IPv4 one */
+	enum zevpn_fact remote_fact;
+	struct in_addr remote;
 };
 
 struct zevpn_dev_attachment {

@@ -15,6 +15,7 @@
 #include <fcntl.h>
 #include <sys/eventfd.h>
 #include <sys/wait.h>
+#include <net/if_arp.h>
 #include <linux/netconf.h>
 #include <linux/genetlink.h>
 #include <linux/if_link.h>
@@ -42,6 +43,7 @@
 #include "zebra/rule_netlink.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_device.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_tc.h"
@@ -2387,6 +2389,338 @@ static void link_typed_read(void)
 	dplane_ctx_fini(&ctx);
 }
 
+/* One attribute of a kind's data: octets as they are, or a number in host order */
+struct dattr {
+	enum { D_END, D_RAW, D_U16, D_U32, D_SHORT, D_LONG } form;
+	int type;
+	uint32_t num;
+	size_t len;
+	const char *raw;
+};
+
+#define RAW(t, octets) { .form = D_RAW, .type = t, .len = sizeof(octets) - 1, .raw = octets }
+#define EMPTY(t)       RAW(t, "")
+#define U16(t, v)      { .form = D_U16, .type = t, .num = v }
+#define U32(t, v)      { .form = D_U32, .type = t, .num = v }
+/* malformed: shorter than its header, longer than what is left of the nest */
+#define SHORT { .form = D_SHORT }
+#define LONG  { .form = D_LONG }
+
+#define PER_VNI	       RAW(IFLA_VXLAN_COLLECT_METADATA, "\0")
+#define SINGLE	       RAW(IFLA_VXLAN_COLLECT_METADATA, "\1")
+#define ID(v)	       U32(IFLA_VXLAN_ID, v)
+#define LOCAL(octets)  RAW(IFLA_VXLAN_LOCAL, octets)
+#define LOCAL6(octets) RAW(IFLA_VXLAN_LOCAL6, octets)
+#define PORT(octets)   RAW(IFLA_VXLAN_PORT, octets)
+#define GROUP(octets)  RAW(IFLA_VXLAN_GROUP, octets)
+#define V4	       "\x0a\0\0\1"
+#define V6	       "\x20\1\x0d\xb8\0\0\0\0\0\0\0\0\0\0\0\1"
+#define ZERO4	       "\0\0\0\0"
+#define ZERO16	       ZERO4 ZERO4 ZERO4 ZERO4
+
+struct data_row {
+	const char *kind;
+	/* no IFLA_INFO_DATA */
+	bool no_data;
+	struct dattr data[6];
+	/* the facts that are known, see facts_str() */
+	const char *want;
+};
+
+static const struct data_row data_rows[] = {
+	/* what the kernel sends for a device with one VNI and for a single one */
+	{ "vxlan",
+	  false,
+	  { ID(100), GROUP("\xef\1\1\1"), LOCAL(V4), PER_VNI, PORT("\x12\xb5") },
+	  "mode=per-vni vni=100 source=10.0.0.1 port=4789 remote=239.1.1.1" },
+	{ "vxlan",
+	  false,
+	  { ID(0), LOCAL6(V6), SINGLE, PORT("\x12\xb5") },
+	  "mode=single vni=none source=2001:db8::1 port=4789 remote=none" },
+	/* no data says nothing, empty data that there is no source */
+	{ "vxlan", true, {}, "" },
+	{ "vxlan", false, {}, "source=none" },
+	/* the mode: absent, without its octet, any octet but 0 */
+	{ "vxlan", false, { ID(100), LOCAL(V4), GROUP(V4) }, "source=10.0.0.1" },
+	{ "vxlan", false, { ID(100), EMPTY(IFLA_VXLAN_COLLECT_METADATA) }, "source=none" },
+	{ "vxlan",
+	  false,
+	  { RAW(IFLA_VXLAN_COLLECT_METADATA, "\7") },
+	  "mode=single vni=none source=none remote=none" },
+	/* a single device has no VNI and no remote of one, whatever the data says */
+	{ "vxlan",
+	  false,
+	  { SINGLE, ID(100), GROUP(V4) },
+	  "mode=single vni=none source=none remote=none" },
+	{ "vxlan",
+	  false,
+	  { SINGLE, RAW(IFLA_VXLAN_ID, "\1"), GROUP("\1") },
+	  "mode=single vni=none source=none remote=none" },
+	/* the VNI: zero, the last one, one more, too short, absent */
+	{ "vxlan", false, { PER_VNI, ID(0) }, "mode=per-vni vni=none source=none remote=none" },
+	{ "vxlan",
+	  false,
+	  { PER_VNI, ID(16777215) },
+	  "mode=per-vni vni=16777215 source=none remote=none" },
+	{ "vxlan", false, { PER_VNI, ID(16777216) }, "mode=per-vni source=none remote=none" },
+	{ "vxlan",
+	  false,
+	  { PER_VNI, RAW(IFLA_VXLAN_ID, "\1\0") },
+	  "mode=per-vni source=none remote=none" },
+	{ "vxlan", false, { PER_VNI }, "mode=per-vni source=none remote=none" },
+	/* the source: zero, a wrong length, both families */
+	{ "vxlan", false, { LOCAL(ZERO4) }, "source=none" },
+	{ "vxlan", false, { LOCAL6(ZERO16) }, "source=none" },
+	{ "vxlan", false, { LOCAL("\x0a\0\0") }, "" },
+	{ "vxlan", false, { LOCAL(V6) }, "" },
+	{ "vxlan", false, { LOCAL6(V4) }, "" },
+	{ "vxlan", false, { LOCAL6(V6), LOCAL(V4) }, "source=10.0.0.1" },
+	{ "vxlan", false, { LOCAL6(V6), LOCAL(ZERO4) }, "source=none" },
+	{ "vxlan", false, { LOCAL6(V6), LOCAL("\x0a") }, "" },
+	{ "vxlan", false, { LOCAL6(V4), LOCAL(V4) }, "source=10.0.0.1" },
+	/* the port: network order, zero, too short, the source range is another one */
+	{ "vxlan", false, { PORT("\0\1") }, "source=none port=1" },
+	{ "vxlan", false, { PORT("\1\0") }, "source=none port=256" },
+	{ "vxlan", false, { PORT("\xff\xff") }, "source=none port=65535" },
+	{ "vxlan", false, { PORT("\0\0") }, "source=none port=none" },
+	{ "vxlan", false, { PORT("\x12") }, "source=none" },
+	{ "vxlan", false, { RAW(IFLA_VXLAN_PORT_RANGE, "\1\1\1\1") }, "source=none" },
+	/* the remote: unicast, zero, a wrong length, IPv6 only */
+	{ "vxlan",
+	  false,
+	  { PER_VNI, GROUP("\x0a\0\0\x09") },
+	  "mode=per-vni source=none remote=10.0.0.9" },
+	{ "vxlan", false, { PER_VNI, GROUP(ZERO4) }, "mode=per-vni source=none remote=none" },
+	{ "vxlan", false, { PER_VNI, GROUP("\x0a\0\0") }, "mode=per-vni source=none" },
+	{ "vxlan",
+	  false,
+	  { PER_VNI, RAW(IFLA_VXLAN_GROUP6, V6) },
+	  "mode=per-vni source=none remote=none" },
+	/* a malformed attribute hides what is behind it: nothing is none by absence */
+	{ "vxlan",
+	  false,
+	  { PER_VNI, ID(100), LOCAL(V4), PORT("\x12\xb5"), SHORT },
+	  "mode=per-vni vni=100 source=10.0.0.1 port=4789" },
+	{ "vxlan",
+	  false,
+	  { PER_VNI, ID(100), LOCAL(V4), PORT("\x12\xb5"), LONG },
+	  "mode=per-vni vni=100 source=10.0.0.1 port=4789" },
+	{ "vxlan", false, { PER_VNI, SHORT, ID(100), LOCAL(V4) }, "mode=per-vni" },
+	{ "vxlan", false, { PER_VNI, LONG, ID(100), LOCAL(V4) }, "mode=per-vni" },
+	{ "vxlan", false, { PER_VNI, GROUP(V4), LOCAL6(V6), SHORT }, "mode=per-vni remote=10.0.0.1" },
+	{ "vxlan", false, { LOCAL(ZERO4), SHORT }, "source=none" },
+	{ "vxlan", false, { SINGLE, SHORT }, "mode=single vni=none remote=none" },
+	{ "vxlan", false, { SHORT }, "" },
+	{ "bridge", true, {}, "" },
+	{ "bridge", false, {}, "" },
+	{ "bridge", false, { RAW(IFLA_BR_VLAN_FILTERING, "\0") }, "filtering=off" },
+	{ "bridge", false, { RAW(IFLA_BR_VLAN_FILTERING, "\1") }, "filtering=on" },
+	{ "bridge", false, { RAW(IFLA_BR_VLAN_FILTERING, "\2") }, "" },
+	{ "bridge", false, { RAW(IFLA_BR_VLAN_FILTERING, "\xff") }, "" },
+	{ "bridge", false, { EMPTY(IFLA_BR_VLAN_FILTERING) }, "" },
+	{ "bridge", false, { RAW(IFLA_BR_VLAN_FILTERING, "\1"), SHORT }, "filtering=on" },
+	{ "bridge", false, { SHORT, RAW(IFLA_BR_VLAN_FILTERING, "\1") }, "" },
+	{ "vlan", true, {}, "" },
+	{ "vlan", false, {}, "" },
+	{ "vlan", false, { U16(IFLA_VLAN_ID, 0) }, "vlan=0" },
+	{ "vlan", false, { U16(IFLA_VLAN_ID, 100) }, "vlan=100" },
+	{ "vlan", false, { U16(IFLA_VLAN_ID, 4094) }, "vlan=4094" },
+	{ "vlan", false, { U16(IFLA_VLAN_ID, 4095) }, "" },
+	{ "vlan", false, { U16(IFLA_VLAN_ID, 4096) }, "" },
+	{ "vlan", false, { RAW(IFLA_VLAN_ID, "\1") }, "" },
+	{ "vlan", false, { SHORT, U16(IFLA_VLAN_ID, 100) }, "" },
+	/* the data of another kind is not read as one of these */
+	{ "dummy", false, { U32(IFLA_VXLAN_ID, 100), PER_VNI, LOCAL(V4) }, "" },
+	{ "macvlan", false, { U32(IFLA_MACVLAN_MODE, MACVLAN_MODE_BRIDGE) }, "" },
+};
+
+static void lm_dattr(struct lmsg *m, const struct dattr *d)
+{
+	struct rtattr *rta = NLMSG_TAIL(&m->h);
+
+	switch (d->form) {
+	case D_END:
+		break;
+	case D_RAW:
+		assert(nl_attr_put(&m->h, sizeof(*m), d->type, d->raw, d->len));
+		break;
+	case D_U16:
+		assert(nl_attr_put16(&m->h, sizeof(*m), d->type, d->num));
+		break;
+	case D_U32:
+		lm_u32(m, d->type, d->num);
+		break;
+	case D_SHORT:
+	case D_LONG:
+		rta->rta_type = IFLA_VXLAN_LOCAL;
+		rta->rta_len = d->form == D_SHORT ? 3 : 200;
+		m->h.nlmsg_len = NLMSG_ALIGN(m->h.nlmsg_len) + sizeof(*rta);
+		break;
+	}
+}
+
+/* The facts that are known, in one order, "none" or the value */
+static const char *facts_str(const struct zevpn_link_facts *f, char *buf, size_t len)
+{
+	static const char *const filterings[] = { NULL, "off", "on" };
+	static const char *const modes[] = { NULL, "per-vni", "single" };
+	size_t n = 0;
+
+	buf[0] = '\0';
+#define KNOWN(fact, name, fmt, ...)                                                               \
+	do {                                                                                      \
+		if ((fact) == ZEVPN_FACT_NONE)                                                    \
+			n += snprintfrr(buf + n, len - n, " %s=none", name);                      \
+		else if ((fact) == ZEVPN_FACT_VALUE)                                              \
+			n += snprintfrr(buf + n, len - n, " %s=" fmt, name, __VA_ARGS__);         \
+	} while (0)
+	KNOWN(f->mac_fact, "mac", "%pEA", &f->mac);
+	KNOWN(f->vlan_id_fact, "vlan", "%u", f->vlan_id);
+	if (f->filtering)
+		n += snprintfrr(buf + n, len - n, " filtering=%s", filterings[f->filtering]);
+	if (f->vxlan_mode)
+		n += snprintfrr(buf + n, len - n, " mode=%s", modes[f->vxlan_mode]);
+	KNOWN(f->vni_fact, "vni", "%u", f->vni);
+	KNOWN(f->source_fact, "source", "%pIA", &f->source);
+	KNOWN(f->udp_port_fact, "port", "%u", f->udp_port);
+	KNOWN(f->remote_fact, "remote", "%pI4", &f->remote);
+#undef KNOWN
+	return n ? buf + 1 : buf;
+}
+
+/* A fact that is no value holds no octet of one */
+static void check_no_stray_value(const struct zevpn_link_facts *f)
+{
+	static const struct ipaddr no_source;
+
+	assert(f->mac_fact == ZEVPN_FACT_VALUE || is_zero_mac(&f->mac));
+	assert(f->vlan_id_fact == ZEVPN_FACT_VALUE || !f->vlan_id);
+	assert(f->vni_fact == ZEVPN_FACT_VALUE || !f->vni);
+	assert(f->source_fact == ZEVPN_FACT_VALUE ||
+	       !memcmp(&f->source, &no_source, sizeof(no_source)));
+	assert(f->udp_port_fact == ZEVPN_FACT_VALUE || !f->udp_port);
+	assert(f->remote_fact == ZEVPN_FACT_VALUE || !f->remote.s_addr);
+}
+
+static void facts_are(struct lmsg *m, const char *what, size_t row, const char *want)
+{
+	struct zebra_dplane_ctx *ctx = lm_parse(m);
+	const struct zevpn_link_facts *f = dplane_ctx_get_ifp_link_facts(ctx);
+	char buf[256];
+	const char *have = facts_str(f, buf, sizeof(buf));
+
+	if (strcmp(have, want))
+		fprintf(stderr, "%s row %zu: \"%s\", not \"%s\"\n", what, row, have, want);
+	assert(!strcmp(have, want));
+	check_no_stray_value(f);
+	dplane_ctx_fini(&ctx);
+}
+
+/*
+ * What a link message says of a VXLAN device, a bridge and a VLAN device:
+ * each fact by its own attribute, unknown where the message does not say
+ * it or where it cannot be read.
+ */
+static void link_data_facts(void)
+{
+	struct lmsg m;
+	struct rtattr *li, *data;
+
+	for (size_t i = 0; i < array_size(data_rows); i++) {
+		const struct data_row *r = &data_rows[i];
+
+		lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 49, "dev49", true);
+		li = lm_nest(&m, IFLA_LINKINFO);
+		lm_str(&m, IFLA_INFO_KIND, r->kind);
+		if (!r->no_data) {
+			data = lm_nest(&m, IFLA_INFO_DATA);
+			for (size_t j = 0; j < array_size(r->data); j++)
+				lm_dattr(&m, &r->data[j]);
+			lm_nest_end(&m, data);
+		}
+		lm_nest_end(&m, li);
+		facts_are(&m, "data", i, r->want);
+	}
+}
+
+/*
+ * The Ethernet address of a device of any kind. An address of another
+ * length is none on a link that is not Ethernet, and unreadable on one
+ * that is.
+ */
+static void link_mac_facts(void)
+{
+	static const struct {
+		unsigned short hw_type;
+		int len;
+		const char *octets;
+		const char *want;
+	} rows[] = {
+		{ ARPHRD_ETHER, 6, "\2\0\0\0\0\1", "mac=02:00:00:00:00:01" },
+		{ ARPHRD_ETHER, 6, "\0\0\0\0\0\0", "mac=none" },
+		{ ARPHRD_ETHER, 5, "\2\0\0\0\0", "" },
+		{ ARPHRD_ETHER, 0, "", "" },
+		{ ARPHRD_ETHER, 8, "\2\0\0\0\0\1\0\0", "" },
+		{ ARPHRD_ETHER, -1, NULL, "" },
+		{ ARPHRD_LOOPBACK, 6, "\0\0\0\0\0\0", "mac=none" },
+		{ ARPHRD_IPGRE, 4, "\x0a\0\0\1", "mac=none" },
+		{ ARPHRD_INFINIBAND, 20, "\2\0\0\0\0\1\2\3\4\5\6\7\x8\x9\xa\xb\xc\xd\xe\xf",
+		  "mac=none" },
+		{ ARPHRD_INFINIBAND, 32, V6 V6, "mac=none" },
+		{ ARPHRD_IPGRE, -1, NULL, "" },
+	};
+	struct lmsg m;
+
+	for (size_t i = 0; i < array_size(rows); i++) {
+		lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 50, "dev50", true);
+		m.ifi.ifi_type = rows[i].hw_type;
+		if (rows[i].len >= 0)
+			assert(nl_attr_put(&m.h, sizeof(m), IFLA_ADDRESS, rows[i].octets,
+					   rows[i].len));
+		facts_are(&m, "address", i, rows[i].want);
+	}
+}
+
+/* A message that is no install of AF_UNSPEC with its data says no fact. */
+static void link_no_facts(void)
+{
+	static const struct {
+		uint16_t type;
+		uint8_t family;
+	} rows[] = {
+		{ RTM_NEWLINK, AF_BRIDGE },
+		{ RTM_DELLINK, AF_BRIDGE },
+		{ RTM_DELLINK, AF_UNSPEC },
+	};
+	struct lmsg m;
+
+	for (size_t i = 0; i < array_size(rows); i++) {
+		lm_init(&m, rows[i].type, rows[i].family, 51, "vxlan51", true);
+		m.ifi.ifi_type = ARPHRD_ETHER;
+		assert(nl_attr_put(&m.h, sizeof(m), IFLA_ADDRESS, "\2\0\0\0\0\1", 6));
+		lm_kind_data(&m, "vxlan", IFLA_VXLAN_ID, 51, IFLA_VXLAN_LINK, 7);
+		facts_are(&m, "message", i, "");
+	}
+}
+
+#undef RAW
+#undef EMPTY
+#undef U16
+#undef U32
+#undef SHORT
+#undef LONG
+#undef PER_VNI
+#undef SINGLE
+#undef ID
+#undef LOCAL
+#undef LOCAL6
+#undef PORT
+#undef GROUP
+#undef V4
+#undef V6
+#undef ZERO4
+#undef ZERO16
+
 /*
  * The operation and family of every message the parser passes: AF_BRIDGE
  * is an install from either message type, AF_INET6 and AF_UNSPEC follow the
@@ -2464,6 +2798,9 @@ static const struct {
 	{ "link_other_namespace", link_other_namespace },
 	{ "link_namespace_marked", link_namespace_marked },
 	{ "link_typed_read", link_typed_read },
+	{ "link_data_facts", link_data_facts },
+	{ "link_mac_facts", link_mac_facts },
+	{ "link_no_facts", link_no_facts },
 	{ "link_families", link_families },
 };
 
