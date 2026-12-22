@@ -31,6 +31,7 @@
 #include "lib/nexthop.h"
 #include "lib/nexthop_group.h"
 #include "lib/privs.h"
+#include "lib/srcdest_table.h"
 #include "lib/vrf.h"
 
 #include "zebra/interface.h"
@@ -705,6 +706,376 @@ static bool unchanged_group_is_sent_once(void)
 	return release_all() && ok;
 }
 
+/*
+ * Who holds a daemon's group: the daemon from its add to its delete or the
+ * end of its session, and every route that uses it. One route is enough here.
+ */
+static struct {
+	struct route_node *rn;
+	struct route_entry *re;
+} route;
+
+static void group_route_add(uint32_t id)
+{
+	struct nhg_hash_entry *nhe = zebra_nhg_lookup_id(id);
+	struct prefix p;
+
+	assert(nhe && !route.re);
+	assert(str2prefix("203.0.113.0/24", &p));
+	route.rn = srcdest_rnode_get(zebra_router_get_table(&zvrf_default, RT_TABLE_MAIN, AFI_IP,
+							    SAFI_UNICAST),
+				     &p, NULL);
+	route.re = zebra_rib_route_entry_new(VRF_DEFAULT, ZEBRA_ROUTE_SHARP, 0, 0, id,
+					     RT_TABLE_MAIN, 0, 0, 0, 0);
+	route_entry_update_nhe(route.re, nhe);
+	/* as rib_add_multipath_nhe() keeps what it was given */
+	route.re->nhe_received = nhe;
+	zebra_nhg_increment_ref(nhe);
+	if (!route.rn->info)
+		zebra_rib_create_dest(route.rn);
+	re_list_add_head(&rib_dest_from_rnode(route.rn)->routes, route.re);
+	zebra_nhg_install_kernel(nhe, ZEBRA_ROUTE_SHARP);
+}
+
+static void group_route_del(void)
+{
+	re_list_del(&rib_dest_from_rnode(route.rn)->routes, route.re);
+	route_entry_update_nhe(route.re, NULL);
+	zebra_rib_route_entry_free(route.re);
+	route_unlock_node(route.rn);
+	route.re = NULL;
+	route.rn = NULL;
+}
+
+/* the daemon sends the group's delete, as process_subq_nhg() takes it */
+static bool daemon_deletes(uint32_t id)
+{
+	struct nhg_hash_entry *nhe = zebra_nhg_proto_del(id, ZEBRA_ROUTE_SHARP);
+
+	if (nhe)
+		zebra_nhg_decrement_ref(nhe);
+	return nhe != NULL;
+}
+
+/* zebra starts and finds a group of a daemon in the kernel, with its members */
+static void read_from_kernel(uint32_t id)
+{
+	const struct {
+		enum gateway gw;
+		uint32_t id;
+	} members[] = { { GW_A, 5000001 }, { GW_B1, 5000002 } };
+	struct nh_grp grp[array_size(members)];
+	struct object *obj;
+	size_t i;
+
+	for (i = 0; i < array_size(members); i++) {
+		struct nexthop_group *nhg = nexthops(1U << members[i].gw);
+
+		obj = kernel_find(0);
+		obj->id = members[i].id;
+		obj->ifindex = nhg->nexthop->ifindex;
+		obj->gate = nhg->nexthop->gate.ipv4.s_addr;
+		nhg->nexthop->weight = 1;
+		zebra_nhg_kernel_find(members[i].id, nhg->nexthop, NULL, 0, VRF_DEFAULT, AFI_IP,
+				      ZEBRA_ROUTE_NHG, true, NULL);
+		nexthop_group_delete(&nhg);
+		grp[i] = (struct nh_grp){ .id = members[i].id,
+					  .weight = gateways[members[i].gw].weight };
+	}
+	obj = kernel_find(0);
+	obj->id = id;
+	obj->count = array_size(members);
+	memcpy(obj->members, grp, sizeof(grp));
+	zebra_nhg_kernel_find(id, NULL, grp, array_size(grp), VRF_DEFAULT, AFI_UNSPEC,
+			      ZEBRA_ROUTE_SHARP, true, NULL);
+}
+
+static void last_timer(struct event *event)
+{
+	bool *over = EVENT_ARG(event);
+
+	*over = true;
+}
+
+/* every timer that is due runs, those of the entries that wait are */
+static bool timers_run(void)
+{
+	struct event event, *last;
+	bool over;
+	int round;
+
+	/* the end of one entry parks its members, whose timers come after it */
+	for (round = 0; round < 4; round++) {
+		over = false;
+		last = NULL;
+		event_add_timer_msec(zrouter.master, last_timer, &over, 0, &last);
+		while (!over && event_fetch(zrouter.master, &event))
+			event_call(&event);
+		if (!settle())
+			return false;
+	}
+	return true;
+}
+
+#define READ_MASK ((1U << GW_A) | (1U << GW_B1))
+
+/* the kernel and zebra have the group, before and after the timers */
+static bool group_stays(uint32_t id, unsigned int mask)
+{
+	const struct nhg_hash_entry *nhe;
+	bool ok;
+
+	ok = settle() && expect(zebra_nhg_lookup_id(id) != NULL, "zebra has the group") &&
+	     kernel_has(id, mask);
+	nhe = zebra_nhg_lookup_id(id);
+	return ok && timers_run() &&
+	       expect(zebra_nhg_lookup_id(id) == nhe, "zebra still has it after the timers") &&
+	       kernel_has(id, mask);
+}
+
+/* after the last holder is gone nothing is left, in zebra and in the kernel */
+static bool all_goes(void)
+{
+	size_t i, left = 0;
+	bool ok;
+
+	ok = settle() && timers_run();
+	/* what was read from the kernel and nobody took goes with the sweep */
+	zebra_nhg_sweep_table(zrouter.nhgs_id, false);
+	ok = settle() && timers_run() && ok;
+	for (i = 0; i < OBJECTS; i++)
+		if (kernel.objects[i].id)
+			left++;
+	return expect(left == 0, "the kernel has nothing left, not %zu objects", left) &&
+	       expect(hashcount(zrouter.nhgs_id) == 0, "zebra has no entry left") && ok;
+}
+
+static void start_held(void)
+{
+	start(true, true);
+	zrouter.nhg_keep = 0;
+}
+
+/* read from the kernel, in use, and the daemon adds it again */
+static bool taken_back_after_a_restart(void)
+{
+	bool ok;
+
+	start_held();
+	read_from_kernel(GROUP_ID);
+	group_route_add(GROUP_ID);
+	group_add(GROUP_ID, READ_MASK);
+	ok = group_stays(GROUP_ID, READ_MASK);
+	group_route_del();
+	ok = ok && group_stays(GROUP_ID, READ_MASK);
+	daemon_deletes(GROUP_ID);
+	return all_goes() && ok;
+}
+
+/* the daemon's session ended, a route still uses the group, it is added again */
+static bool taken_back_after_a_session(void)
+{
+	bool ok;
+
+	start_held();
+	group_add(GROUP_ID, READ_MASK);
+	group_route_add(GROUP_ID);
+	ok = settle();
+	zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
+	ok = ok && group_stays(GROUP_ID, READ_MASK);
+	group_add(GROUP_ID, READ_MASK);
+	ok = ok && group_stays(GROUP_ID, READ_MASK);
+	group_route_del();
+	ok = ok && group_stays(GROUP_ID, READ_MASK);
+	daemon_deletes(GROUP_ID);
+	return all_goes() && ok;
+}
+
+/* the same after a delete that came while the route used the group */
+static bool taken_back_after_a_delete(void)
+{
+	bool ok;
+
+	start_held();
+	group_add(GROUP_ID, READ_MASK);
+	group_route_add(GROUP_ID);
+	ok = settle() && expect(daemon_deletes(GROUP_ID), "the daemon's group is deleted");
+	ok = ok && group_stays(GROUP_ID, READ_MASK);
+	group_add(GROUP_ID, READ_MASK);
+	ok = ok && group_stays(GROUP_ID, READ_MASK);
+	group_route_del();
+	ok = ok && group_stays(GROUP_ID, READ_MASK);
+	daemon_deletes(GROUP_ID);
+	return all_goes() && ok;
+}
+
+/* two sessions of the daemon end, only the first had the group */
+static bool second_session_ends(void)
+{
+	bool ok;
+
+	start_held();
+	group_add(GROUP_ID, READ_MASK);
+	group_route_add(GROUP_ID);
+	ok = settle();
+	zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
+	zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
+	zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
+	ok = ok &&
+	     expect(route.re->nhe == zebra_nhg_lookup_id(GROUP_ID),
+		    "the route's group is the one zebra has") &&
+	     group_stays(GROUP_ID, READ_MASK);
+	if (!ok)
+		return false;
+	group_route_del();
+	return all_goes();
+}
+
+/* a session of the daemon ends that never took a group of before a restart */
+static bool session_ends_without_the_group(void)
+{
+	bool ok;
+
+	start_held();
+	read_from_kernel(GROUP_ID);
+	group_route_add(GROUP_ID);
+	zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
+	zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
+	ok = expect(route.re->nhe == zebra_nhg_lookup_id(GROUP_ID),
+		    "the route's group is the one zebra has") &&
+	     group_stays(GROUP_ID, READ_MASK);
+	if (!ok)
+		return false;
+	group_route_del();
+	return all_goes();
+}
+
+/* the daemon deletes what it did not add in this life of zebra */
+static bool delete_without_an_add(void)
+{
+	bool ok;
+
+	start_held();
+	read_from_kernel(GROUP_ID);
+	group_route_add(GROUP_ID);
+	ok = expect(!daemon_deletes(GROUP_ID), "there is nothing of the daemon's to delete") &&
+	     expect(route.re->nhe == zebra_nhg_lookup_id(GROUP_ID),
+		    "the route's group is the one zebra has") &&
+	     group_stays(GROUP_ID, READ_MASK);
+	if (!ok)
+		return false;
+	group_route_del();
+	return all_goes();
+}
+
+/* what can happen to who holds the group */
+enum holder_event { ADDED, DELETED, SESSION_ENDS, ROUTE_COMES, ROUTE_GOES, TIMERS, HOLDER_EVENTS };
+
+static const char *const holder_names[HOLDER_EVENTS] = {
+	[ADDED] = "added",
+	[DELETED] = "deleted",
+	[SESSION_ENDS] = "session ends",
+	[ROUTE_COMES] = "route comes",
+	[ROUTE_GOES] = "route goes",
+	[TIMERS] = "timers",
+};
+
+#define HOLDER_DEPTH 6
+
+/* one order; the model beside it knows who holds the group */
+static bool one_order_of_holders(const enum holder_event *order, size_t depth, bool from_kernel,
+				 unsigned int *ran)
+{
+	bool held = false, used = false, ok = true;
+	unsigned int mask = READ_MASK;
+	size_t i;
+
+	start_held();
+	if (from_kernel) {
+		read_from_kernel(GROUP_ID);
+		group_route_add(GROUP_ID);
+		used = true;
+	} else {
+		group_add(GROUP_ID, mask);
+		held = true;
+	}
+
+	for (i = 0; i < depth && ok; i++) {
+		switch (order[i]) {
+		case ADDED:
+			group_add(GROUP_ID, mask);
+			held = true;
+			break;
+		case DELETED:
+			ok = expect(daemon_deletes(GROUP_ID) == held,
+				    "a delete is taken when the daemon has the group");
+			held = false;
+			break;
+		case SESSION_ENDS:
+			zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
+			held = false;
+			break;
+		case ROUTE_COMES:
+			if (used || !zebra_nhg_lookup_id(GROUP_ID))
+				break;
+			group_route_add(GROUP_ID);
+			used = true;
+			break;
+		case ROUTE_GOES:
+			if (used)
+				group_route_del();
+			used = false;
+			break;
+		case TIMERS:
+			ok = timers_run();
+			break;
+		case HOLDER_EVENTS:
+			break;
+		}
+		if (held || used)
+			ok = ok && settle() &&
+			     expect(zebra_nhg_lookup_id(GROUP_ID) != NULL, "zebra has the group") &&
+			     kernel_has(GROUP_ID, mask) &&
+			     expect(!used || route.re->nhe == zebra_nhg_lookup_id(GROUP_ID),
+				    "the route's group is the one zebra has");
+	}
+	(*ran)++;
+	if (ok && (held || used))
+		ok = group_stays(GROUP_ID, mask);
+	if (!ok) {
+		fprintf(stderr, "  %s:", from_kernel ? "read from the kernel" : "added");
+		for (i = 0; i < depth; i++)
+			fprintf(stderr, " %s,", holder_names[order[i]]);
+		fprintf(stderr, "\n");
+		return false;
+	}
+	if (used)
+		group_route_del();
+	zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
+	return all_goes();
+}
+
+static bool every_order_of_holders(void)
+{
+	enum holder_event order[HOLDER_DEPTH];
+	unsigned int ran = 0;
+	int from_kernel;
+	size_t i;
+
+	/* the first bad order ends it, what it leaves behind is not to be read */
+	for (from_kernel = 0; from_kernel < 2; from_kernel++) {
+		memset(order, 0, sizeof(order));
+		do {
+			if (!one_order_of_holders(order, HOLDER_DEPTH, from_kernel, &ran))
+				return false;
+			for (i = 0; i < HOLDER_DEPTH && ++order[i] == HOLDER_EVENTS; i++)
+				order[i] = 0;
+		} while (i < HOLDER_DEPTH);
+	}
+	fprintf(stderr, "  %u orders of holders\n", ran);
+	return ran > 1000;
+}
+
 /* the events of the walk; one that cannot happen now ends its branch */
 enum event_kind {
 	A_CHANGES,
@@ -870,6 +1241,14 @@ static const struct {
 	{ "a refused replacement is sent again", refused_replacement },
 	{ "a refused replacement is deleted in the end", refused_replacement_is_deleted },
 	{ "every order of events ends with the group as it is", every_order },
+	{ "a group read from the kernel and added again stays", taken_back_after_a_restart },
+	{ "a group added again after its session's end stays", taken_back_after_a_session },
+	{ "a group added again after its delete stays", taken_back_after_a_delete },
+	{ "the end of a session that has no group leaves the route's", second_session_ends },
+	{ "the end of a session that did not take the group back leaves the route's",
+	  session_ends_without_the_group },
+	{ "a delete of a group not taken back leaves the route's", delete_without_an_add },
+	{ "every order of holders keeps the group while it has one", every_order_of_holders },
 };
 
 static void setup(void)

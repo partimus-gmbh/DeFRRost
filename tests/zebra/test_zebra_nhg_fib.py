@@ -25,6 +25,13 @@ CASES = [
     "a refused replacement is sent again",
     "a refused replacement is deleted in the end",
     "every order of events ends with the group as it is",
+    "a group read from the kernel and added again stays",
+    "a group added again after its session's end stays",
+    "a group added again after its delete stays",
+    "the end of a session that has no group leaves the route's",
+    "the end of a session that did not take the group back leaves the route's",
+    "a delete of a group not taken back leaves the route's",
+    "every order of holders keeps the group while it has one",
 ]
 
 for case in CASES:
