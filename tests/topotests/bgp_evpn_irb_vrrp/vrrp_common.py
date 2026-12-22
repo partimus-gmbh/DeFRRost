@@ -78,6 +78,7 @@ from irb_edge_common import (
 from irb_edge_common import check_delivery as _check_delivery
 from irb_edge_common import ingress_filters as _ingress_filters
 from lib.evpn import evpn_verify_vni_remote_vteps
+from lib.held_zebra import SlowDataplane  # noqa: F401
 from lib.scapy_capture import start_capture, stop_capture
 from lib.topogen import Topogen, get_topogen
 
@@ -810,4 +811,24 @@ def senders(adverts, family):
     for a in adverts:
         if a["family"] == family:
             out.setdefault(a["src"], []).append(a)
+    return out
+
+
+def unprotected(watch, mac):
+    """The times at which the kernel of the watched node, which started not
+    serving mac (zebra's filter in, no entry of the bridge), had neither the
+    filter nor the bridge's own entry of mac: [] if never. The bridge's row
+    of mac counts as the entry while it is local, on whatever port."""
+    svi, handle = watch.ifindex[SVI], delivery_handle(mac)
+    filt, entry, out = True, False, []
+    for ev in watch.events:
+        local = watch.entry_in(ev, mac, VNI)
+        if ev[1] == "filter" and ev[3] == svi and ev[4] == handle:
+            filt = ev[2] == "new"
+        elif local is not None:
+            entry = local
+        else:
+            continue
+        if not filt and not entry:
+            out.append(ev[0])
     return out

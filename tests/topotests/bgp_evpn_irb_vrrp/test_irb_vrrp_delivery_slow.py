@@ -48,7 +48,6 @@ zebra made is neither done nor answered for that long.
 import functools
 import json
 import os
-import subprocess
 import sys
 import time
 
@@ -69,6 +68,8 @@ from vrrp_common import (
     ROOT,
     ROUTED_HOST,
     SVI,
+    SlowDataplane,
+    unprotected,
     VNI,
     VRRP_DEV4,
     VRRP_DEV6,
@@ -186,47 +187,6 @@ def check_gw(tgen, master):
     return check_master(tgen, master, extra={EX_HOLDER: {VNI: [EX_MAC]}})
 
 
-class SlowDataplane:
-    """Each message zebra's dataplane thread sends to the kernel waits
-    DELAY seconds in sendmsg() before it goes: strace holds the thread, the
-    kernel does the request only then. With thread "zebra" and syscall
-    "ppoll" zebra's main thread waits after each wakeup instead: what the
-    dataplane thread hands it meanwhile is handled in one go."""
-
-    def __init__(self, node, syscall="sendmsg", thread="zebra_dplane"):
-        pid = node.cmd_raises("cat /var/run/frr/zebra.pid").strip()
-        tid = None
-        for t in node.cmd_raises("ls /proc/%s/task" % pid).split():
-            comm = node.cmd("cat /proc/%s/task/%s/comm" % (pid, t)).strip()
-            if comm == thread:
-                tid = t
-        assert tid, "%s: no thread %s of zebra" % (node.name, thread)
-        when = "delay_enter" if syscall == "sendmsg" else "delay_exit"
-        self.node = node
-        self.proc = node.popen(
-            [
-                "strace",
-                "-p",
-                tid,
-                "-e",
-                "trace=%s" % syscall,
-                "-e",
-                "inject=%s:%s=%d" % (syscall, when, int(DELAY * 1000000)),
-                "-o",
-                "/dev/null",
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        line = self.proc.stderr.readline()
-        assert "attached" in line, "%s: strace: %s" % (node.name, line)
-
-    def stop(self):
-        self.proc.terminate()
-        self.proc.wait(timeout=60)
-
-
 def lost_entry_request(node, offset):
     """Whether zebra of node counted a request for the bridge's own entry
     of a MAC as lost after the first offset bytes of its log."""
@@ -284,24 +244,6 @@ def wait_for(fn, seconds=60):
         time.sleep(0.1)
 
 
-def unprotected(watch, mac):
-    """The times at which the kernel of the watched node, which started not
-    serving mac (zebra's filter in, no entry of the bridge), had neither the
-    filter nor the bridge's own entry of mac: [] if never."""
-    svi, br, handle = watch.ifindex[SVI], watch.ifindex["bridge"], delivery_handle(mac)
-    filt, entry, out = True, False, []
-    for ev in watch.events:
-        if ev[1] == "filter" and ev[3] == svi and ev[4] == handle:
-            filt = ev[2] == "new"
-        elif ev[1] == "fdb" and ev[3] == br and ev[4] == mac and ev[5] == VNI:
-            entry = ev[2] == "new"
-        else:
-            continue
-        if not filt and not entry:
-            out.append(ev[0])
-    return out
-
-
 def test_evpn_convergence():
     "Every node sees the other two as remote VTEPs on both VNIs."
     tgen = _tgen()
@@ -325,7 +267,7 @@ def test_reversal_waits_for_outstanding_step():
     tgen = _tgen()
     gw2 = tgen.gears["gw2"]
     watch = NetlinkWatch(gw2)
-    slow = SlowDataplane(gw2)
+    slow = SlowDataplane(gw2, DELAY)
     try:
         configure(tgen, "gw2", priority=200)
 
@@ -369,7 +311,7 @@ def test_set_removed_while_entry_outstanding():
     tgen = _tgen()
     gw2 = tgen.gears["gw2"]
     expect(lambda: None if bridge_local(gw2, EX_MAC, VNI) else "no entry", count=30)
-    slow = SlowDataplane(gw2)
+    slow = SlowDataplane(gw2, DELAY)
     try:
         gw2.cmd_raises("bridge fdb del %s dev bridge vlan %d self" % (EX_MAC, VNI))
         # zebra sees the deletion and asks again: that request waits
@@ -401,7 +343,7 @@ def test_device_made_again_at_same_ifindex():
     tgen = _tgen()
     gw2 = tgen.gears["gw2"]
     idx = device_ifindex(gw2, VRRP_DEV4)
-    slow = SlowDataplane(gw2)
+    slow = SlowDataplane(gw2, DELAY)
     try:
         configure(tgen, "gw2", priority=200)
 
@@ -459,7 +401,7 @@ def test_client_cancels_during_release():
     gw2 = tgen.gears["gw2"]
     anycast = VPLS.format(bd(VNI)) + "/irb/anycast[name='gw']"
     gw2.vtysh_cmd("sharp interface %s protodown" % VRRP_DEV4)
-    slow = SlowDataplane(gw2)
+    slow = SlowDataplane(gw2, DELAY)
     try:
         edit_ok(gw2, "remove", anycast)
         # zebra asks for sharpd's reason alone: that request waits
@@ -521,7 +463,7 @@ def test_opposite_requests_last_decides(held):
             expect(check_sharp_hold, gw2, PLAIN, count=30)
         else:
             expect(check_released, gw2, PLAIN, count=30)
-        slow = SlowDataplane(gw2)
+        slow = SlowDataplane(gw2, DELAY)
         try:
             if held:
                 gw2.vtysh_cmd("no sharp interface %s protodown" % PLAIN)
@@ -557,7 +499,7 @@ def test_flips_faster_than_the_kernel():
     master."""
     tgen = _tgen()
     gw2 = tgen.gears["gw2"]
-    slow = SlowDataplane(gw2)
+    slow = SlowDataplane(gw2, DELAY)
     try:
         configure(tgen, "gw2", priority=200)
         wait_for(lambda: vrrpd_role(gw2, "Master"), seconds=60)
@@ -592,7 +534,7 @@ def test_promotion_advertises_once_ready():
     tgen = _tgen()
     gw2, spine = tgen.gears["gw2"], tgen.gears["spine"]
     early = []
-    slow = SlowDataplane(gw2)
+    slow = SlowDataplane(gw2, DELAY)
     try:
         configure(tgen, "gw2", priority=200)
         end = time.monotonic() + 120
@@ -642,7 +584,7 @@ def test_hand_address_at_takeover(duplicate):
     if duplicate:
         h2.cmd_raises("ip -6 addr add %s/64 dev h2-eth0 nodad" % ip)
     gw2.cmd_raises("sysctl -qw net.ipv6.conf.%s.accept_dad=1" % VRRP_DEV6)
-    slow = SlowDataplane(gw2)
+    slow = SlowDataplane(gw2, DELAY)
     try:
         configure(tgen, "gw2", priority=200)
 
@@ -689,7 +631,7 @@ def test_master_address_changed_by_hand():
     ip = vip6(VNI)
     plen = device_addrs(gw1, VRRP_DEV6)[ip]
     states = []
-    slow = SlowDataplane(gw1)
+    slow = SlowDataplane(gw1, DELAY)
     try:
         gw1.cmd_raises("ip -6 addr change %s/%d dev %s" % (ip, plen, VRRP_DEV6))
 
@@ -747,7 +689,7 @@ def test_svi_deleted_in_one_batch(gw, master):
     tgen = _tgen()
     node = tgen.gears[gw]
     expect(check_gw, tgen, "gw1", count=60)
-    slow = SlowDataplane(node, "ppoll", "zebra")
+    slow = SlowDataplane(node, DELAY, "ppoll", "zebra")
     try:
         node.cmd_raises("ip link del %s" % SVI)
         time.sleep(2 * DELAY)
