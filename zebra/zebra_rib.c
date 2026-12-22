@@ -4966,6 +4966,21 @@ void rib_update(enum rib_update_event event, int type)
 			   rib_update_event2str(event));
 }
 
+/*
+ * Whether the kernel's route of re is another entry's by now. The kernel knows
+ * zebra's routes by prefix, table, protocol and metric, and zebra installs all
+ * its own with one metric: of the entries of one protocol, whatever their
+ * instance or distance, it holds the one installed last, and a delete for any
+ * of them takes that one.
+ */
+static bool rib_kernel_route_is_anothers(const rib_dest_t *dest, const struct route_entry *re)
+{
+	const struct route_entry *fib = dest->selected_fib;
+
+	return fib && fib != re && fib->type == re->type &&
+	       CHECK_FLAG(fib->status, ROUTE_ENTRY_INSTALLED | ROUTE_ENTRY_QUEUED);
+}
+
 /* Delete self installed routes after zebra is relaunched.  */
 void rib_sweep_table(struct route_table *table)
 {
@@ -5021,7 +5036,8 @@ void rib_sweep_table(struct route_table *table)
 			for (ALL_NEXTHOPS(re->nhe->nhg, nexthop))
 				SET_FLAG(nexthop->flags, NEXTHOP_FLAG_FIB);
 
-			rib_uninstall_kernel(rn, re);
+			if (!rib_kernel_route_is_anothers(rib_dest_from_rnode(rn), re))
+				rib_uninstall_kernel(rn, re);
 			rib_delnode(rn, re);
 		}
 	}
