@@ -13,6 +13,8 @@
  * - a gateway a route-map set goes with the route-map;
  * - a replay an inbound filter refuses withdraws the path and leaves the
  *   stored route as it came, for the replay without the filter.
+ * The routes of one UPDATE share its attributes, but no gateway: each has
+ * its own or none, stored and installed.
  */
 
 #include <zebra.h>
@@ -76,15 +78,17 @@ static void drain(void)
 	}
 }
 
-/* The neighbor sends the prefix with a path identifier and a gateway. */
-static void receive(uint32_t path_id, const char *gateway)
+struct sent {
+	uint32_t path_id;
+	const char *gateway; /* NULL: a route without one */
+};
+
+/* The neighbor sends one UPDATE with the prefix for each of the routes. */
+static void receive_update(const struct sent *routes, size_t count)
 {
-	struct bgp_route_evpn *evpn = XCALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(*evpn));
 	mpls_label_t label = MPLS_INVALID_LABEL;
 	struct attr attr;
 
-	evpn->type = OVERLAY_INDEX_GATEWAY_IP;
-	given("a gateway", str2ipaddr(gateway, &evpn->gw_ip) == 0);
 	bgp_attr_default_set(&attr, base, BGP_ORIGIN_IGP);
 	inet_pton(AF_INET, "192.0.2.2", &attr.nexthop);
 	attr.mp_nexthop_global_in = attr.nexthop;
@@ -93,11 +97,29 @@ static void receive(uint32_t path_id, const char *gateway)
 	/* as bgp_nlri_parse_evpn() marks the attributes of an UPDATE */
 	memset(&attr.attr_intern_reuse, 0, sizeof(attr.attr_intern_reuse));
 	attr.attr_intern_reuse.parsed_attr = &attr;
-	bgp_update(from, (struct prefix *)&prefix, path_id, &attr, AFI_L2VPN, SAFI_EVPN,
-		   ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &rd, &label, 1, 0, evpn, NULL);
+	for (size_t i = 0; i < count; i++) {
+		struct bgp_route_evpn *evpn = NULL;
+
+		if (routes[i].gateway) {
+			evpn = XCALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(*evpn));
+			evpn->type = OVERLAY_INDEX_GATEWAY_IP;
+			given("a gateway", str2ipaddr(routes[i].gateway, &evpn->gw_ip) == 0);
+		}
+		bgp_update(from, (struct prefix *)&prefix, routes[i].path_id, &attr, AFI_L2VPN,
+			   SAFI_EVPN, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &rd, &label, 1, 0, evpn,
+			   NULL);
+	}
 	memset(&attr.attr_intern_reuse, 0, sizeof(attr.attr_intern_reuse));
 	bgp_attr_unintern_sub(&attr);
 	drain();
+}
+
+/* The neighbor sends the prefix with a path identifier and a gateway. */
+static void receive(uint32_t path_id, const char *gateway)
+{
+	const struct sent route = { .path_id = path_id, .gateway = gateway };
+
+	receive_update(&route, 1);
 }
 
 static void withdraw(uint32_t path_id)
@@ -113,11 +135,16 @@ static void stored_replay(void)
 	drain();
 }
 
+/* the gateway of a path that is not there, NULL is a path without a gateway */
+static const char no_path[] = "no path";
+
 static bool gateway_is(const struct attr *attr, const char *gateway)
 {
 	const struct bgp_route_evpn *evpn = bgp_attr_get_evpn_overlay(attr);
 	struct ipaddr want;
 
+	if (!gateway)
+		return !evpn;
 	str2ipaddr(gateway, &want);
 	return evpn && evpn->type == OVERLAY_INDEX_GATEWAY_IP &&
 	       ipaddr_is_same(&evpn->gw_ip, &want);
@@ -140,12 +167,55 @@ static bool holds(uint32_t path_id, const char *installed, const char *stored)
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
 		if (pi->addpath_rx_id == path_id && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
 			break;
-	if (installed)
+	if (installed != no_path)
 		ok = ok && pi && gateway_is(pi->attr, installed);
 	else
 		ok = ok && !pi;
 	bgp_dest_unlock_node(dest);
 	return ok;
+}
+
+/* What every case leaves: the prefix gone, and with it each gateway. */
+static void none_left(const char *name, size_t overlays, uint32_t last_id)
+{
+	for (uint32_t id = 1; id <= last_id; id++)
+		withdraw(id);
+	check(name, mtype_stats_alloc(MTYPE_BGP_EVPN_OVERLAY) == overlays);
+}
+
+static void one_update(void)
+{
+	static const struct sent routes[] = {
+		{ 1, NULL }, { 2, "10.0.0.1" }, { 3, "10.0.0.2" }, { 4, NULL }, { 5, "10.0.0.1" },
+	};
+	static const struct sent twice[] = {
+		{ 1, NULL }, { 1, "10.0.0.1" }, { 1, NULL }, { 2, "10.0.0.2" }, { 2, NULL },
+	};
+	static const struct sent behind[] = { { 1, "10.0.0.1" }, { 2, NULL } };
+	size_t overlays = mtype_stats_alloc(MTYPE_BGP_EVPN_OVERLAY);
+
+	receive_update(behind, array_size(behind));
+	check("a route does not take over the gateway before it",
+	      holds(1, "10.0.0.1", "10.0.0.1") && holds(2, NULL, NULL));
+	none_left("the only gateway of an UPDATE ends with its route", overlays, 2);
+
+	receive_update(routes, array_size(routes));
+	check("the first route of an UPDATE has no gateway", holds(1, NULL, NULL));
+	check("the second one has its gateway", holds(2, "10.0.0.1", "10.0.0.1"));
+	check("the third one has its own", holds(3, "10.0.0.2", "10.0.0.2"));
+	check("a route without a gateway between them has none", holds(4, NULL, NULL));
+	check("a gateway comes again", holds(5, "10.0.0.1", "10.0.0.1"));
+	stored_replay();
+	check("a replay leaves each its gateway",
+	      holds(1, NULL, NULL) && holds(2, "10.0.0.1", "10.0.0.1") &&
+		      holds(3, "10.0.0.2", "10.0.0.2") && holds(4, NULL, NULL) &&
+		      holds(5, "10.0.0.1", "10.0.0.1"));
+	none_left("the gateways of an UPDATE end with its routes", overlays, 5);
+
+	receive_update(twice, array_size(twice));
+	check("the last word of an UPDATE on a route counts",
+	      holds(1, NULL, NULL) && holds(2, NULL, NULL));
+	none_left("a gateway the UPDATE takes back is gone", overlays, 2);
 }
 
 static void two_paths(void)
@@ -191,7 +261,7 @@ static void refused_replay(void)
 	receive(0, "10.0.0.1");
 	FILTER_LIST_IN_NAME(filter) = name;
 	stored_replay();
-	check("a refused replay leaves the stored route", holds(0, NULL, "10.0.0.1"));
+	check("a refused replay leaves the stored route", holds(0, no_path, "10.0.0.1"));
 	FILTER_LIST_IN_NAME(filter) = NULL;
 	stored_replay();
 	check("the replay without the filter brings the path back",
@@ -236,6 +306,7 @@ int main(int argc, char **argv)
 	model_process_startup();
 	start();
 
+	one_update();
 	two_paths();
 	route_map();
 	refused_replay();
