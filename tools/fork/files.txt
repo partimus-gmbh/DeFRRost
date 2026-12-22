@@ -417,6 +417,8 @@ tests/lib/test_zclient_opaque_notify.c
 tests/lib/test_zclient_redist_vrf.c
 tests/lib/test_zclient_refused_encode.c
 tests/lib/test_zclient_vrf_default.c
+tests/lib/test_zclient_vrf_end.c
+tests/lib/test_zclient_vrf_session.c
 tests/lib/test_zclient_vrf_step.c
 tests/mgmtd/test_mgmt_be_reply.c
 tests/mgmtd/test_mgmt_conf_files.c
