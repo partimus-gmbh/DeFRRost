@@ -28,6 +28,7 @@ NLM_F_REQUEST = 1
 NLM_F_DUMP = 0x300
 AF_PACKET = 17
 
+IFLA_ADDRESS = 1
 IFLA_IFNAME = 3
 IFLA_MTU = 4
 IFLA_LINK = 5
@@ -37,8 +38,15 @@ IFLA_LINK_NETNSID = 37
 IFLA_INFO_KIND = 1
 IFLA_INFO_DATA = 2
 IFLA_INFO_SLAVE_KIND = 4
+IFLA_VLAN_ID = 1
+IFLA_BR_VLAN_FILTERING = 7
 IFLA_VXLAN_ID = 1
+IFLA_VXLAN_GROUP = 2
 IFLA_VXLAN_LINK = 3
+IFLA_VXLAN_LOCAL = 4
+IFLA_VXLAN_PORT = 15
+IFLA_VXLAN_GROUP6 = 16
+IFLA_VXLAN_LOCAL6 = 17
 IFLA_VXLAN_COLLECT_METADATA = 25
 IFLA_GRE_LINK = 1
 
@@ -48,6 +56,19 @@ TYPED_LINK = {
     "gretap": IFLA_GRE_LINK,
     "ip6gre": IFLA_GRE_LINK,
     "ip6gretap": IFLA_GRE_LINK,
+}
+
+# the attributes of a kind's own data that are kept as the kernel's octets
+RAW_DATA = {
+    "bridge": {"vlanFiltering": IFLA_BR_VLAN_FILTERING},
+    "vlan": {"vlanId": IFLA_VLAN_ID},
+    "vxlan": {
+        "group": IFLA_VXLAN_GROUP,
+        "group6": IFLA_VXLAN_GROUP6,
+        "local": IFLA_VXLAN_LOCAL,
+        "local6": IFLA_VXLAN_LOCAL6,
+        "port": IFLA_VXLAN_PORT,
+    },
 }
 
 
@@ -77,7 +98,7 @@ def cstr(b):
 
 
 def link_message(mtype, body):
-    family, _, _, index, flags, change = struct.unpack_from("=BBHiII", body, 0)
+    family, _, hwtype, index, flags, change = struct.unpack_from("=BBHiII", body, 0)
     a = attrs(body[16:])
     rec = {
         "type": "NEWLINK" if mtype == RTM_NEWLINK else "DELLINK",
@@ -85,6 +106,8 @@ def link_message(mtype, body):
         "ifindex": index,
         "flags": flags,
         "change": change,
+        "hwType": hwtype,
+        "address": a[IFLA_ADDRESS].hex() if IFLA_ADDRESS in a else None,
         "name": cstr(a[IFLA_IFNAME]) if IFLA_IFNAME in a else None,
         "mtu": IFLA_MTU in a,
         "master": u32(a[IFLA_MASTER]) if IFLA_MASTER in a else None,
@@ -96,6 +119,7 @@ def link_message(mtype, body):
         "typedLink": None,
         "vni": None,
         "collectMetadata": None,
+        "raw": {},
     }
     if IFLA_LINKINFO in a:
         li = attrs(a[IFLA_LINKINFO])
@@ -109,6 +133,8 @@ def link_message(mtype, body):
             t = TYPED_LINK.get(rec["kind"])
             if t is not None and t in data:
                 rec["typedLink"] = u32(data[t])
+            for key, attr in RAW_DATA.get(rec["kind"], {}).items():
+                rec["raw"][key] = data[attr].hex() if attr in data else None
             if rec["kind"] == "vxlan":
                 if IFLA_VXLAN_ID in data:
                     rec["vni"] = u32(data[IFLA_VXLAN_ID])
