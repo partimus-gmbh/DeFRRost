@@ -49,6 +49,7 @@ frr_northbound*
 /bgpd/test_bgp_model_dynamic_apply
 /bgpd/test_bgp_model_dynamic_rules
 /bgpd/test_bgp_model_policy_refs
+/bgpd/test_bgp_model_list_rules
 /bgpd/test_bgp_model_vpn_rules
 /bgpd/test_bgp_model_families
 /bgpd/test_bgp_model_tables
@@ -84,6 +85,10 @@ frr_northbound*
 /bgpd/test_bgp_process_queue
 /bgpd/test_bgp_nht_paths
 /bgpd/test_bgp_nht_question
+/fuzz/test_fuzz_*
+!/fuzz/test_fuzz_*.c
+!/fuzz/test_fuzz_*.h
+!/fuzz/test_fuzz_*.py
 /isisd/test_fuzz_isis_tlv
 /isisd/test_fuzz_isis_tlv_tests.h
 /isisd/test_isis_crypto_auth

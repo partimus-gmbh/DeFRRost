@@ -11,8 +11,7 @@ class TestFilterRules(frrtest.TestMultiOut):
 
 CASES = [
     "lengths: mask length <= ge <= le holds, each way it breaks is found, any has none",
-    "acl: a zebra-style duplicate is found with the other's sequence, either way",
-    "acl: another action is no duplicate",
+    "acl: a zebra-style duplicate is found, another action is none",
     "acl: a cisco-style duplicate is found, other values are none",
     "acl: a mac duplicate is found",
     "acl: an ipv6 cisco-style entry is compared with its own list only",
@@ -24,6 +23,7 @@ CASES = [
     "callbacks: an ipv6 cisco-style entry beside the ipv4 list of its name is taken",
     "callbacks: two entries that differ in a value one of them has are taken",
     "callbacks: an access-list whose name holds a quote is refused",
+    "callbacks: lists of thousands of entries are taken in time",
 ]
 
 for case in CASES:

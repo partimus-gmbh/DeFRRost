@@ -32,6 +32,7 @@
 /test-suite.log
 /frr.pc
 /tools/frr.pc
+/.fork-werror.mk
 
 /Makefile
 /Makefile.in
