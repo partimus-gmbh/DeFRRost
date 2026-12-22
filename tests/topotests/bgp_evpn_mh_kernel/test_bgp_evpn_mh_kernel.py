@@ -253,6 +253,35 @@ def test_mark_at_routing(logdir, clear, rule):
         assert got == (["rL"], ["r1", "rC"])
 
 
+@pytest.mark.parametrize("where", ["svi", "macvlan", "bridge"])
+def test_clear_at_the_bridge_device(logdir, where):
+    "One clear at each hook of the bridge device serves whoever has the address."
+    (st,) = run(logdir, "bridge-clear-%s" % where, "bridge-clear", where=where)
+    assert refused(st) == []
+    assert st["barrier"]
+    routed = ["r1v4", "r1v6", "rCv4", "rCv6", "rLv4", "rLv6"]
+    assert (st["frames"]["r1h"], st["frames"]["r2h"]) == (routed, [])
+    # the two frames bridged to p1 keep bit 31, and bond0 drops them
+    assert st["bridged"] == [2, 0]
+    assert st["frames"]["h1"] == ["k1", "kC", "kM", "kN"]
+    assert st["frames"]["bh1"] == ["kM", "kN"]
+    # the socket's mark leaves as 5: only the field is cleared
+    assert st["sent"] == [2, 1]
+
+
+@pytest.mark.parametrize("where", ["svi", "macvlan", "bridge"])
+def test_no_clear_at_the_bridge_device(logdir, where):
+    "Without the clear, both marks do what the clear is there to stop."
+    name = "bridge-noclear-%s" % where
+    (st,) = run(logdir, name, "bridge-clear", where=where, hooks=[])
+    assert refused(st) == []
+    assert st["barrier"]
+    assert st["frames"]["r1h"] == ["rLv4", "rLv6"]
+    assert st["frames"]["r2h"] == ["r1v4", "r1v6", "rCv4", "rCv6"]
+    assert st["frames"]["bh1"] == ["kN"]
+    assert st["sent"] == [3, 0]
+
+
 @pytest.mark.parametrize("markers", [False, True])
 def test_mark_across_decapsulation(logdir, markers):
     "A mark of the outer frame, with and without the masked write."

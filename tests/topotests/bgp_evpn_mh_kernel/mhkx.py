@@ -61,6 +61,7 @@ OTHER = {4: "10.0.0.4", 6: "fd00::4"}
 UND_MAC = "02:00:00:00:0f:00"
 UPH_MAC = "02:00:00:00:0f:01"
 BR_MAC = "02:00:00:00:00:01"
+VMAC = "00:00:5e:00:01:64"
 HOST = "02:00:00:00:aa:01"
 BCAST = "ff:ff:ff:ff:ff:ff"
 GROUP = "01:00:00:00:00:00/01:00:00:00:00:00"
@@ -175,9 +176,13 @@ def vxlan(src, inner, af, vni=VNI):
     return eth(UND_MAC, UPH_MAC, 0x0800, udp4(src, LOCAL[4], 49152, 4789, data))
 
 
-def routed(src_ip, dst_ip, tag, src_mac="02:00:00:00:bb:01"):
-    """An IPv4 UDP frame to the SVI's MAC, to be routed."""
-    return eth(BR_MAC, src_mac, 0x0800, udp4(src_ip, dst_ip, 5000, 5001, tag.encode()))
+def routed(src_ip, dst_ip, tag, src_mac="02:00:00:00:bb:01", dst_mac=BR_MAC):
+    """A UDP frame to the SVI's MAC, to be routed."""
+    if ":" in dst_ip:
+        p = udp6(src_ip, dst_ip, 5000, 5001, tag.encode())
+        return eth(dst_mac, src_mac, 0x86DD, p)
+    p = udp4(src_ip, dst_ip, 5000, 5001, tag.encode())
+    return eth(dst_mac, src_mac, 0x0800, p)
 
 
 def summary(b):
@@ -855,33 +860,42 @@ def case_port():
     return out
 
 
-def case_route(clear=False, rule="masked"):
-    """A frame from VXLAN routed by the SVI: which table the mark picks.
-    An ip rule on bit 31 (masked) or on the whole value 0x80000000
-    sends 192.168.200.0/24 out r2 (table 100), the main table out r1."""
-    topology("ext", 4)
-    for n in ("1", "2"):
-        must("ip link add r%s type veth peer name r%sh" % (n, n))
-        no6("r" + n, "r%sh" % n)
-        must(
-            "ip addr add 192.168.20%s.1/24 dev r%s" % (n, n),
-            "ip link set r%s up" % n,
-            "ip link set r%sh up" % n,
-        )
-        # a MAC that is not r1h's or r2h's: the far end only captures
-        must(
-            "ip neigh add 192.168.20%s.2 lladdr 02:00:00:00:d0:0%s dev r%s"
-            " nud permanent" % (n, n, n)
-        )
-    fw = "0x80000000/0x80000000" if rule == "masked" else "0x80000000"
+def two_ways(svi, fwmark):
+    """The node routes 192.168.200.0/24 and fd20::/64 out r1 by the main
+    table, and out r2 by table 100, which an ip rule picks on fwmark."""
     must(
         "sysctl -qw net.ipv4.ip_forward=1",
+        "sysctl -qw net.ipv6.conf.all.forwarding=1",
         "sysctl -qw net.ipv4.conf.all.rp_filter=0",
-        "sysctl -qw net.ipv4.conf.vlan100.rp_filter=0",
-        "ip route add 192.168.200.0/24 via 192.168.201.2",
-        "ip route add 192.168.200.0/24 via 192.168.202.2 table 100",
-        "ip rule add pref 100 fwmark %s lookup 100" % fw,
+        "sysctl -qw net.ipv4.conf.%s.rp_filter=0" % svi,
     )
+    for n, table in (("1", "main"), ("2", "100")):
+        must("ip link add r%s type veth peer name r%sh" % (n, n))
+        no6("r%sh" % n)
+        must(
+            "ip addr add 192.168.20%s.1/24 dev r%s" % (n, n),
+            "ip addr add fd2%s::1/64 dev r%s nodad" % (n, n),
+            "ip link set r%s up" % n,
+            "ip link set r%sh up" % n,
+            # a MAC that is not r1h's or r2h's: the far end only captures
+            "ip neigh add 192.168.20%s.2 lladdr 02:00:00:00:d0:0%s dev r%s"
+            " nud permanent" % (n, n, n),
+            "ip neigh add fd2%s::2 lladdr 02:00:00:00:d0:0%s dev r%s"
+            " nud permanent" % (n, n, n),
+            "ip route add 192.168.200.0/24 via 192.168.20%s.2 table %s" % (n, table),
+            "ip route add fd20::/64 via fd2%s::2 dev r%s table %s" % (n, n, table),
+        )
+    must(
+        "ip rule add pref 100 fwmark %s lookup 100" % fwmark,
+        "ip -6 rule add pref 100 fwmark %s lookup 100" % fwmark,
+    )
+
+
+def case_route(clear=False, rule="masked"):
+    """A frame from VXLAN routed by the SVI: which table the mark picks.
+    The ip rule matches bit 31 (masked) or the whole value 0x80000000."""
+    topology("ext", 4)
+    two_ways("vlan100", "0x80000000/0x80000000" if rule == "masked" else "0x80000000")
     tc = TC()
     tc.clsact("vxlan0")
     tc.marker("vxlan0")
@@ -905,6 +919,91 @@ def case_route(clear=False, rule="masked"):
     }
     if clear:
         st["svi"] = filters("vlan100", "ingress")
+    cap.close()
+    return [st]
+
+
+def case_bridge_clear(where="svi", hooks=("ingress", "egress")):
+    """The clear at br0 itself, at its hooks named. The node's address is
+    on the SVI, on a macvlan of the SVI, or on br0 without VLAN filtering
+    (over a per-VNI device). Frames from VXLAN to be routed over IPv4 and
+    IPv6, BUM from VXLAN, and broadcasts of a socket of that address, one
+    marked in the field and with 5 below it, one not. bond0 is non-DF."""
+    topology("vni" if where == "bridge" else "ext", 4)
+    dev, mac = {
+        "svi": ("vlan100", BR_MAC),
+        "macvlan": ("mv100", VMAC),
+        "bridge": ("br0", BR_MAC),
+    }[where]
+    if where == "macvlan":
+        must(
+            "ip addr flush dev vlan100",
+            "ip link add link vlan100 name mv100 address %s type macvlan"
+            " mode bridge" % VMAC,
+            "bridge fdb add %s dev br0 self permanent vlan %d" % (VMAC, VLAN),
+        )
+    elif where == "bridge":
+        must(
+            "ip link del vlan100",
+            "ip link set br0 type bridge vlan_filtering 0",
+            "sysctl -qw net.ipv6.conf.br0.disable_ipv6=0",
+        )
+    if where != "svi":
+        must(
+            "ip addr add 192.168.100.1/24 brd + dev %s" % dev,
+            "ip addr add fd10::1/64 dev %s nodad" % dev,
+            "ip link set %s up" % dev,
+        )
+    two_ways(dev, "0x80000000/0x80000000")
+    tc = TC()
+    for d in ("vxlan0", "br0", "bond0", "p1"):
+        tc.clsact(d)
+    for hook in hooks:
+        tc.clear("br0", hook)
+    tc.marker("vxlan0")
+    tc.peers("vxlan0", 4, (1, 2))
+    tc.nondf("bond0")
+    tc.jump("bond0")
+    vals = [(FROM_VXLAN, FROM_VXLAN), (5, 0xFFFFFFFF)]
+    tc.probes("p1", vals)
+    cap = Cap(["bh1", "h1", "r1h", "r2h"])
+    send(
+        "uph",
+        *[
+            vxlan(vtep, routed(ip, dst, name + fam, dst_mac=mac), 4)
+            for name, vtep in (("r1", peer_ip(4, 1)), ("rC", OTHER[4]))
+            for fam, ip, dst in (
+                ("v4", "192.168.100.50", "192.168.200.50"),
+                ("v6", "fd10::50", "fd20::50"),
+            )
+        ],
+        bum_from(4, peer_ip(4, 1), "k1"),
+        bum_from(4, OTHER[4], "kC"),
+    )
+    for ip, dst, tag in (
+        ("192.168.100.60", "192.168.200.99", "rLv4"),
+        ("fd10::60", "fd20::99", "rLv6"),
+    ):
+        send("h3", routed(ip, dst, tag, "02:00:00:00:e0:03", mac))
+    st = {
+        "cmds": tc.cmds,
+        "barrier": cap.wait(
+            lambda g: {"rLv4", "rLv6"} <= {r.get("tag") for r in g["r1h"]}
+        ),
+    }
+    barrier(cap, ["bh1", "h1"])
+    st["bridged"] = probe_counts(filters("p1", "egress"), vals)
+    for mark, tag in ((FROM_VXLAN | 5, b"kM"), (0, b"kN")):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        s.setsockopt(socket.SOL_SOCKET, SO_MARK, struct.pack("I", mark))
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, dev.encode())
+        s.sendto(tag, ("192.168.100.255", 9))
+        s.close()
+    barrier(cap, ["bh1", "h1"])
+    st["frames"] = {n: cap.tags(n) for n in cap.got}
+    st["sent"] = probe_counts(filters("p1", "egress"), vals)
+    st["br0"] = {h: filters("br0", h) for h in ("ingress", "egress")}
     cap.close()
     return [st]
 
@@ -1083,6 +1182,7 @@ CASES = {
     "origin": case_origin,
     "port": case_port,
     "route": case_route,
+    "bridge-clear": case_bridge_clear,
     "decap": case_decap,
     "mixed": case_mixed,
     "order": case_order,
