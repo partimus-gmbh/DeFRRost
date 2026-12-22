@@ -79,6 +79,13 @@ enum lsa_body {
 	BODY_EXT_PREFIX_255,   /* the same with 255 */
 	BODY_EXT_PREFIX_LONG,  /* as BODY_EXT_PREFIX, the TLV claims 4 octets more */
 	BODY_INTER_AS_ASBR,    /* as BODY_INTER_AS, with Remote ASBR ID 10.0.0.9 */
+	BODY_INTER_AS_SELF,    /* the same with 10.0.0.1, the router that advertises it */
+	BODY_INTER_AS_LOOP,    /* as BODY_INTER_AS, with Remote Interface IP 10.8.0.1, its own */
+	BODY_INTER_AS_LAST,    /* as BODY_INTER_AS, the Local Interface IP is the last sub-TLV */
+	BODY_INTER_AS_LONG,    /* TE Link TLV that claims 256 octets, one unknown sub-TLV */
+	BODY_TE_ROUTER,	       /* TE Router Address TLV alone */
+	BODY_TE_ROUTER_LONG,   /* the same, the TLV claims 256 octets */
+	BODY_TE_ROUTER_LINK,   /* TE Router Address TLV, then BODY_INTER_AS */
 };
 
 enum op {
@@ -106,6 +113,8 @@ struct want {
 	const char *node_area; /* its node's area ID; NULL: no vertex expected */
 	int sid;	       /* SR SID on 10.1.0.0/24; -1: none */
 	int adj_sid;	       /* Adj-SID on edge 10.9.0.1; -1: none */
+	/* of the advertising router, NONE: not looked at */
+	enum ls_node_type node_type;
 };
 
 #define MAX_STEPS 3
@@ -126,6 +135,7 @@ struct tcase {
 #define RI(sc, b, adv, a)      UPD(sc, OPAQUE_TYPE_ROUTER_INFORMATION_LSA, b, adv, a)
 #define EXT_PREFIX(sc, adv, a) UPD(sc, OPAQUE_TYPE_EXTENDED_PREFIX_LSA, BODY_EXT_PREFIX, adv, a)
 #define EXT_LINK(sc, adv, a)   UPD(sc, OPAQUE_TYPE_EXTENDED_LINK_LSA, BODY_EXT_LINK, adv, a)
+#define INTER_AS_LSA(op, b)    op(SC_AS, OPAQUE_TYPE_INTER_AS_LSA, b, "10.0.0.1", NULL)
 #define SUBNET_ADD(adv)	       { OP_LS_SUBNET_ADD, 0, 0, 0, adv, NULL }
 
 /* Opaque LSA flooding scope */
@@ -261,6 +271,46 @@ static const struct tcase tcases[] = {
 	  POSITIVE,
 	  { UPD(SC_AS, OPAQUE_TYPE_INTER_AS_LSA, BODY_INTER_AS_ASBR, "10.0.0.1", NULL) },
 	  { HANDLED, 2, 2, LS_NODE_TYPE, "0.0.0.0", -1, -1 } },
+	{ "Inter-AS LSA whose Remote ASBR ID is its own router adds no remote vertex",
+	  BOUNDARY,
+	  { INTER_AS_LSA(UPD, BODY_INTER_AS_SELF) },
+	  { HANDLED, 1, 1, LS_NODE_TYPE, "0.0.0.0", -1, -1, ASBR } },
+	{ "deleting an Inter-AS LSA whose Remote ASBR ID is its own router keeps the ASBR",
+	  BOUNDARY,
+	  { INTER_AS_LSA(UPD, BODY_INTER_AS_SELF), INTER_AS_LSA(DEL, BODY_INTER_AS_SELF) },
+	  { HANDLED, 1, 0, LS_NODE_TYPE, "0.0.0.0", -1, -1, ASBR } },
+	{ "deleting an Inter-AS LSA whose remote interface is its own keeps the ASBR",
+	  BOUNDARY,
+	  { INTER_AS_LSA(UPD, BODY_INTER_AS_LOOP), INTER_AS_LSA(DEL, BODY_INTER_AS_LOOP) },
+	  { HANDLED, 1, 0, LS_NODE_TYPE, "0.0.0.0", -1, -1, ASBR } },
+	{ "deleting an Inter-AS LSA with a Remote ASBR ID removes the remote ASBR",
+	  POSITIVE,
+	  { INTER_AS_LSA(UPD, BODY_INTER_AS_ASBR), INTER_AS_LSA(DEL, BODY_INTER_AS_ASBR) },
+	  { HANDLED, 1, 0, LS_NODE_TYPE, "0.0.0.0", -1, -1, ASBR } },
+	{ "deleting an Inter-AS LSA behind a Router Address TLV removes its subnet",
+	  POSITIVE,
+	  { INTER_AS_LSA(UPD, BODY_TE_ROUTER_LINK), INTER_AS_LSA(DEL, BODY_TE_ROUTER_LINK) },
+	  { HANDLED, 1, 0, LS_NODE_TYPE, "0.0.0.0", -1, -1, ASBR } },
+	{ "deleting an Inter-AS LSA with the local address last removes its subnet",
+	  BOUNDARY,
+	  { INTER_AS_LSA(UPD, BODY_INTER_AS_LAST), INTER_AS_LSA(DEL, BODY_INTER_AS_LAST) },
+	  { HANDLED, 1, 0, LS_NODE_TYPE, "0.0.0.0", -1, -1, ASBR } },
+	{ "deleting a TE LSA with header only is rejected",
+	  BOUNDARY,
+	  { INTER_AS_LSA(UPD, BODY_INTER_AS), INTER_AS_LSA(DEL, BODY_HDR_ONLY) },
+	  { REJECTED, 1, 1, LS_NODE_TYPE, "0.0.0.0", -1, -1, ASBR } },
+	{ "deleting a TE LSA with a Router Address TLV alone changes nothing",
+	  BOUNDARY,
+	  { INTER_AS_LSA(UPD, BODY_INTER_AS), INTER_AS_LSA(DEL, BODY_TE_ROUTER) },
+	  { HANDLED, 1, 1, LS_NODE_TYPE, "0.0.0.0", -1, -1, ASBR } },
+	{ "deleting a TE LSA with a Router Address TLV longer than it is rejected",
+	  BOUNDARY,
+	  { INTER_AS_LSA(UPD, BODY_INTER_AS), INTER_AS_LSA(DEL, BODY_TE_ROUTER_LONG) },
+	  { REJECTED, 1, 1, LS_NODE_TYPE, "0.0.0.0", -1, -1, ASBR } },
+	{ "deleting a TE LSA with a Link TLV longer than it changes nothing",
+	  BOUNDARY,
+	  { INTER_AS_LSA(UPD, BODY_INTER_AS), INTER_AS_LSA(DEL, BODY_INTER_AS_LONG) },
+	  { HANDLED, 1, 1, LS_NODE_TYPE, "0.0.0.0", -1, -1, ASBR } },
 };
 
 static struct list *areas;
@@ -275,6 +325,7 @@ static void put16(uint8_t *p, uint16_t v)
 static size_t build_body(uint8_t *buf, enum lsa_body body)
 {
 	uint8_t *p = buf + OSPF_LSA_HEADER_SIZE;
+	uint8_t tlv[8];
 	size_t size;
 
 	switch (body) {
@@ -330,13 +381,45 @@ static size_t build_body(uint8_t *buf, enum lsa_body body)
 		p[3] += 4;
 		return size;
 	case BODY_INTER_AS_ASBR:
+	case BODY_INTER_AS_SELF:
 		size = build_body(buf, BODY_INTER_AS);
 		p[3] += 8;
 		put16(p + 20, TE_LINK_SUBTLV_RIP);
 		put16(p + 22, TE_LINK_SUBTLV_DEF_SIZE);
 		p[24] = 10;
-		p[27] = 9;
+		p[27] = body == BODY_INTER_AS_SELF ? 1 : 9;
 		return size + 8;
+	case BODY_INTER_AS_LOOP:
+		size = build_body(buf, BODY_INTER_AS);
+		p[3] += 8;
+		put16(p + 20, TE_LINK_SUBTLV_RMTIF_IPADDR);
+		put16(p + 22, TE_LINK_SUBTLV_DEF_SIZE);
+		memcpy(p + 24, p + 8, 4);
+		return size + 8;
+	case BODY_INTER_AS_LAST:
+		size = build_body(buf, BODY_INTER_AS);
+		memcpy(tlv, p + 4, sizeof(tlv));
+		memcpy(p + 4, p + 12, sizeof(tlv));
+		memcpy(p + 12, tlv, sizeof(tlv));
+		return size;
+	case BODY_INTER_AS_LONG:
+		put16(p, TE_TLV_LINK);
+		put16(p + 2, 256);
+		put16(p + 4, 0x7fff);
+		put16(p + 6, 4);
+		return OSPF_LSA_HEADER_SIZE + 12;
+	case BODY_TE_ROUTER:
+	case BODY_TE_ROUTER_LONG:
+		put16(p, TE_TLV_ROUTER_ADDR);
+		put16(p + 2, body == BODY_TE_ROUTER ? TE_LINK_SUBTLV_DEF_SIZE : 256);
+		p[4] = 10;
+		p[7] = 1;
+		return OSPF_LSA_HEADER_SIZE + 8;
+	case BODY_TE_ROUTER_LINK:
+		size = build_body(buf, BODY_INTER_AS);
+		memmove(p + 8, p, size - OSPF_LSA_HEADER_SIZE);
+		memset(p, 0, 8);
+		return build_body(buf, BODY_TE_ROUTER) + size - OSPF_LSA_HEADER_SIZE;
 	case BODY_INTER_AS:
 		/* TE Link TLV: Local Interface IP 10.8.0.1, Remote AS 65001 */
 		put16(p, TE_TLV_LINK);
@@ -478,6 +561,10 @@ static bool check_ted(const struct tcase *tc, char *why, size_t len)
 		}
 		if ((vertex->node->flags & NODE_FLAGS) != w->node_flags) {
 			snprintfrr(why, len, "node flags 0x%x", vertex->node->flags & NODE_FLAGS);
+			return false;
+		}
+		if (w->node_type != NONE && vertex->node->type != w->node_type) {
+			snprintfrr(why, len, "node type %d", vertex->node->type);
 			return false;
 		}
 		if (CHECK_FLAG(w->node_flags, LS_NODE_SR) &&

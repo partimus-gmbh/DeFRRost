@@ -37,3 +37,27 @@ TestOspfTe.okfail(
 )
 TestOspfTe.okfail("Ext-Prefix TLV longer than its LSA adds no subnet")
 TestOspfTe.okfail("Inter-AS LSA with a Remote ASBR ID adds both ASBRs")
+TestOspfTe.okfail(
+    "Inter-AS LSA whose Remote ASBR ID is its own router adds no remote vertex"
+)
+TestOspfTe.okfail(
+    "deleting an Inter-AS LSA whose Remote ASBR ID is its own router keeps the ASBR"
+)
+TestOspfTe.okfail(
+    "deleting an Inter-AS LSA whose remote interface is its own keeps the ASBR"
+)
+TestOspfTe.okfail(
+    "deleting an Inter-AS LSA with a Remote ASBR ID removes the remote ASBR"
+)
+TestOspfTe.okfail(
+    "deleting an Inter-AS LSA behind a Router Address TLV removes its subnet"
+)
+TestOspfTe.okfail(
+    "deleting an Inter-AS LSA with the local address last removes its subnet"
+)
+TestOspfTe.okfail("deleting a TE LSA with header only is rejected")
+TestOspfTe.okfail("deleting a TE LSA with a Router Address TLV alone changes nothing")
+TestOspfTe.okfail(
+    "deleting a TE LSA with a Router Address TLV longer than it is rejected"
+)
+TestOspfTe.okfail("deleting a TE LSA with a Link TLV longer than it changes nothing")
