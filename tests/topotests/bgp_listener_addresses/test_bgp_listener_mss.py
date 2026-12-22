@@ -116,6 +116,18 @@ def sessions(router, address):
     return neighbor(router, address).get("connectionsEstablished", 0)
 
 
+def established(router, address):
+    "A check: router's session to address is Established."
+
+    def check():
+        state = neighbor(router, address).get("bgpState")
+        if state == "Established":
+            return None
+        return "{} to {} is {}".format(router.name, address, state)
+
+    return check
+
+
 def synced(router, address, low, after=None):
     """A check: router's session to address is Established and sees the MSS
     of the listener it came in through: SYNCED_300 where low, else the
@@ -211,13 +223,19 @@ def test_a_neighbor_takes_the_mss_of_its_peer_group():
 
 def test_a_view_shares_the_listener():
     """The view V with the only passive peer with an MSS: the listener of
-    the default VRF carries it for the base instance's sessions too."""
+    the default VRF carries it for the base instance's sessions too. r3
+    tries to connect all the time: the kernel can take its connection
+    before the commit has set the MSS on the listener. So the session looked
+    at is one from after the first, by which the view runs."""
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
     edit_ok(r1, "merge", "/frr-bgp:bgp", {"frr-bgp:bgp": {"view": [VIEW]}})
-    wait_for(synced(r3, R1_VIEW, True), "r3 in the view V")
+    wait_for(established(r3, R1_VIEW), "r3 in the view V")
+    before = sessions(r3, R1_VIEW)
+    r3.vtysh_cmd("clear bgp {}".format(R1_VIEW))
+    wait_for(synced(r3, R1_VIEW, True, before), "r3 in the view V again")
     before = reconnect(r1, r2, V4)
     new_session(r2, before, V4, True, "the shared IPv4 listener with the view's MSS")
 
