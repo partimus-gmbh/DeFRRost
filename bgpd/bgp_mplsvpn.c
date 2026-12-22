@@ -3635,10 +3635,18 @@ void vpn_leak_to_vrf_reap(struct bgp_path_info *path_vpn)
 	vrf_import_pass(path_vpn, VRF_IMPORT_REAP, NULL);
 }
 
+/* bpi is an import of a VPN path and not flagged removed. */
+static bool vpn_leak_import_live(const struct bgp_path_info *bpi)
+{
+	return bpi->extra && bpi->extra->vrfleak && bpi->extra->vrfleak->parent &&
+	       is_pi_family_vpn(bpi->extra->vrfleak->parent) &&
+	       !CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED);
+}
+
 void vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi)
 {
 	struct bgp_dest *bn;
-	struct bgp_path_info *bpi, *next;
+	struct bgp_path_info *import, *next;
 	safi_t safi = SAFI_UNICAST;
 	int debug = BGP_DEBUG(vpn, VPN_LEAK_TO_VRF);
 	struct vrf_import_running running = {
@@ -3658,18 +3666,24 @@ void vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi)
 	 * every such import of the default instance after `no import vpn`. No
 	 * path of to_bgp's own comes back as an import (the loop check of
 	 * vrf_import_ask()).
+	 *
+	 * What follows an import that goes reaches the other paths of bn too (an
+	 * aggregate of to_bgp suppresses or frees them). So the walk of bn keeps
+	 * no place in the list, it starts from the head again after each one. It
+	 * ends: every start has a live import less, and a target that drains gets
+	 * none, no question about it is answered WANTED. Only the pass of a path
+	 * that already runs further out keeps its import for now: it has the
+	 * request, the walk goes on.
 	 */
-	for (bn = bgp_table_top(to_bgp->rib[afi][safi]); bn;
-	     bn = bgp_route_next(bn)) {
-		for (bpi = bgp_dest_get_bgp_path_info(bn);
-		     (bpi != NULL) && (next = bpi->next, 1); bpi = next) {
-			if (bpi->extra && bpi->extra->vrfleak && bpi->extra->vrfleak->parent &&
-			    is_pi_family_vpn(bpi->extra->vrfleak->parent) &&
-			    !CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED))
-				vrf_import_pass(bpi->extra->vrfleak->parent, VRF_IMPORT_DRAIN,
-						to_bgp);
+	for (bn = bgp_table_top(to_bgp->rib[afi][safi]); bn; bn = bgp_route_next(bn))
+		for (import = bgp_dest_get_bgp_path_info(bn); import; import = next) {
+			next = import->next;
+			if (!vpn_leak_import_live(import))
+				continue;
+			vrf_import_pass(import->extra->vrfleak->parent, VRF_IMPORT_DRAIN, to_bgp);
+			if (CHECK_FLAG(import->flags, BGP_PATH_REMOVED))
+				next = bgp_dest_get_bgp_path_info(bn);
 		}
-	}
 	vrf_import_running = running.outer;
 }
 
