@@ -2810,6 +2810,9 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 		}
 	}
 
+	if (same)
+		re->session = rib_session_in_place_of(re->session, same->session);
+
 	/* Set default distance by route type. */
 	if (re->distance == 0) {
 		if (same && !zebra_router_notify_on_ack())
@@ -4512,6 +4515,8 @@ struct route_entry *zebra_rib_route_entry_new(vrf_id_t vrf_id, int type, uint16_
 	re->vrf_id = vrf_id;
 	re->uptime = monotime(NULL);
 	re->session_ends = zebra_gr_session_ends();
+	/* the message of a client or of the kernel says otherwise */
+	re->session = RIB_SESSION_ZEBRA;
 	re->tag = tag;
 	re->nhe_id = nhe_id;
 
@@ -5176,6 +5181,7 @@ static void rib_process_sys_route(struct zebra_dplane_ctx *ctx)
 		/* Create route entry */
 		re = zebra_rib_route_entry_new(vrf_id, proto, 0, flags, 0, table, 0, 0, distance,
 					       0);
+		re->session = RIB_SESSION_KERNEL;
 
 		/* Create nexthop group and copy nexthops from context */
 		ng = nexthop_group_new();
@@ -5314,6 +5320,7 @@ static void rib_process_kernel_route_notif(struct zebra_dplane_ctx *ctx)
 		if (nhe_id || ng) {
 			re = zebra_rib_route_entry_new(vrf_id, proto, 0, flags, nhe_id, table,
 						       metric, mtu, distance, tag);
+			re->session = RIB_SESSION_KERNEL;
 			rib_add_multipath(afi, SAFI_UNICAST, (struct prefix *)p,
 					  (struct prefix_ipv6 *)&src_p, re, ng, startup,
 					  dplane_ctx_route_get_replace(ctx));

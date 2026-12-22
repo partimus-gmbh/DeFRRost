@@ -264,6 +264,12 @@ struct zserv {
 	 */
 	uint64_t session_end;
 	/*
+	 * The number of the client's last session that ended, this one or one
+	 * before it: a route sent by it or by an earlier one is stale
+	 * (rib_session_is_stale()). RIB_CUT_NONE for none.
+	 */
+	int64_t stale_up_to;
+	/*
 	 * Graceful restart information for
 	 * each instance
 	 */
