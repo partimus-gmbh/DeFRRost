@@ -10,7 +10,7 @@ set and delete them, committed in one exclusive MD-CLI session.
 
 from lib import topotest
 from lib.md_cli import md_ok
-from lib.mgmt_edit import refused, vtysh_lines, vtysh_ok
+from lib.mgmt_edit import refused, running_busy, vtysh_lines, vtysh_ok
 
 SYSTEM = "/configure system"
 LOGGING = SYSTEM + " logging"
@@ -57,14 +57,6 @@ def commit(node, lines):
     )
 
 
-# What mgmtd answers a session while it holds running itself: its start's
-# configuration, a backend's first configuration
-BUSY = (
-    "could not lock running DS",
-    "held by mgmtd for the initial configuration of a backend",
-)
-
-
 def commit_at_start(node, lines):
     """Commit lines as commit() does, right after mgmtd started: while mgmtd
     holds running for the configuration it sends at its start, the commit
@@ -75,7 +67,7 @@ def commit_at_start(node, lines):
 
     def committed():
         result["run"] = vtysh_lines(node, session)
-        return not any(busy in result["run"][1] for busy in BUSY)
+        return not running_busy(result["run"][1])
 
     topotest.run_and_expect(committed, True, count=30, wait=1)
     status, out = result["run"]
