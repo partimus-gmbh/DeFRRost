@@ -160,10 +160,18 @@ static const struct start starts[] = {
 };
 
 struct shape {
-	const char *name, *xpath, *json;
+	const char *name, *xpath, *data;
+	LYD_FORMAT format; /* 0: JSON */
 };
 
+static LYD_FORMAT format_of(const struct shape *shape)
+{
+	return shape->format ? shape->format : LYD_JSON;
+}
+
 #define IN "/" M "a/in"
+
+#define A(content) "<a xmlns=\"urn:frr-test-tree-undo\">" content "</a>"
 
 static const struct shape shapes[] = {
 	{ "one leaf", "/" M "a/n", "{\"" M "n\":7}" },
@@ -190,6 +198,30 @@ static const struct shape shapes[] = {
 	{ "the root", "/",
 	  "{\"" M "a\":{\"n\":3,\"ds\":[1],\"in\":{\"l\":[{\"name\":\"k\",\"v\":8}]}},"
 	  "\"" M "t\":[{\"name\":\"k\",\"v\":2}],\"" M "top\":\"new\"}" },
+	/*
+	 * Data that names one node twice: the parse takes it, only a
+	 * validation refuses it. The merge matches the node twice, also one
+	 * it has just added.
+	 */
+	{ "a leaf given twice", "/" M "a", A("<n>7</n><n>8</n>"), LYD_XML },
+	{ "a leaf given twice in JSON", "/" M "a", "{\"" M "a\":{\"n\":7,\"n\":8}}" },
+	{ "a leaf over a default given three times", "/" M "a", A("<d>7</d><d>5</d><d>8</d>"),
+	  LYD_XML },
+	{ "a root leaf given twice", "/",
+	  "<top xmlns=\"urn:frr-test-tree-undo\">new</top>"
+	  "<top xmlns=\"urn:frr-test-tree-undo\">newer</top>",
+	  LYD_XML },
+	{ "anydata given twice", "/" M "a",
+	  A("<any><k xmlns=\"urn:x\">2</k></any><any><k xmlns=\"urn:x\">3</k></any>"), LYD_XML },
+	{ "a list entry given twice", "/" M "a",
+	  "{\"" M "a\":{\"in\":{\"l\":[{\"name\":\"k\",\"v\":8},"
+	  "{\"name\":\"k\",\"v\":9,\"deep\":{\"z\":2}}]}}}" },
+	{ "a user-ordered list entry given twice", "/" M "a",
+	  "{\"" M "a\":{\"in\":{\"o\":[{\"name\":\"k\",\"v\":8},{\"name\":\"k\",\"v\":9}]}}}" },
+	{ "a leaf-list value given twice", "/" M "a",
+	  "{\"" M "a\":{\"ds\":[2,2],\"du\":[\"x\",\"x\"],\"ll\":[3,3]}}" },
+	{ "a container given twice", "/" M "a",
+	  A("<in><i>7</i></in><in><i>8</i><l><name>k</name><v>9</v></l></in>"), LYD_XML },
 };
 
 static const enum nb_operation ops[] = { NB_OP_CREATE_EXCL, NB_OP_CREATE, NB_OP_MODIFY,
@@ -252,8 +284,8 @@ static int edit(struct nb_config *candidate, enum nb_operation op, const struct 
 	if (op == NB_OP_CREATE_EXCL && !nb_xpath_is_root(xpath) &&
 	    (yang_xpath_pop_node(xpath) || !xpath[0]))
 		strlcpy(xpath, "/", sizeof(xpath));
-	return nb_candidate_edit_tree(candidate, op, LYD_JSON, xpath, shape->json, &created,
-				      xpath_created, errmsg, sizeof(errmsg));
+	return nb_candidate_edit_tree(candidate, op, format_of(shape), xpath, shape->data,
+				      &created, xpath_created, errmsg, sizeof(errmsg));
 }
 
 /* A replace of the root leaves its data and nothing else. */
@@ -317,7 +349,7 @@ static bool as_libyang(const struct shape *shape, const struct start *start)
 	struct lyd_node *want = copy_of(candidate->dnode), *tree = NULL;
 	bool ok;
 
-	if (lyd_parse_data_mem(ly_native_ctx, shape->json, LYD_JSON,
+	if (lyd_parse_data_mem(ly_native_ctx, shape->data, format_of(shape),
 			       LYD_PARSE_ONLY | LYD_PARSE_STRICT, 0, &tree) ||
 	    yang_config_merge(&want, tree, LYD_MERGE_WITH_FLAGS))
 		exit(1);
@@ -334,6 +366,7 @@ int main(int argc, char **argv)
 	int status = 0;
 	bool ok;
 
+	setvbuf(stdout, NULL, _IOLBF, 0);
 	master = event_master_create(NULL);
 	cmd_init(1);
 	cmd_hostname_set("test");

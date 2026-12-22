@@ -27,6 +27,15 @@ SHAPES = [
     ("a root leaf", False),
     ("several top-level trees", True),
     ("the root", True),
+    ("a leaf given twice", True),
+    ("a leaf given twice in JSON", True),
+    ("a leaf over a default given three times", True),
+    ("a root leaf given twice", True),
+    ("anydata given twice", True),
+    ("a list entry given twice", True),
+    ("a user-ordered list entry given twice", True),
+    ("a leaf-list value given twice", True),
+    ("a container given twice", True),
 ]
 
 for shape, merged in SHAPES:
