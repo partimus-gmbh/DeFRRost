@@ -5,6 +5,7 @@
  *                    Stephen Worley
  */
 #include <zebra.h>
+#include <linux/if.h>
 
 #include "lib/nexthop.h"
 #include "lib/nexthop_group_private.h"
@@ -1140,6 +1141,7 @@ static struct nhg_ctx *nhg_ctx_init(uint32_t id, struct nexthop *nh, struct nh_g
 
 static enum nhg_fib_action nhg_fib_event(struct nhg_hash_entry *nhe, enum nhg_fib_event event);
 static void nhg_fib_check_members(struct nhg_hash_entry *nhe);
+static void nhg_fib_member_lost(struct nhg_hash_entry *nhe);
 
 static void zebra_nhg_set_valid(struct nhg_hash_entry *nhe, bool valid)
 {
@@ -1201,11 +1203,8 @@ static void nhg_member_lost(struct nhg_hash_entry *nhe)
 	frr_each (nhg_connected_tree, &nhe->nhg_dependents, rb_node_dep) {
 		struct nhg_hash_entry *dependent = rb_node_dep->nhe;
 
-		if (ZEBRA_NHG_CREATED(dependent)) {
-			nhg_fib_check_members(dependent);
-			if (CHECK_FLAG(dependent->flags, NEXTHOP_GROUP_REINSTALL))
-				nhg_fib_event(dependent, NHG_FIB_WANTED);
-		}
+		if (ZEBRA_NHG_CREATED(dependent))
+			nhg_fib_member_lost(dependent);
 		nhg_member_lost(dependent);
 	}
 }
@@ -4051,6 +4050,43 @@ static void nhg_fib_check_members(struct nhg_hash_entry *nhe)
 		return;
 	if (!nhg_fib_named(&nhe->fib, members, nhg_fib_members_now(nhe, members)))
 		nhg_fib_event(nhe, NHG_FIB_OUTDATED);
+}
+
+/*
+ * The kernel drops the nexthops of a device that is down or has no carrier,
+ * and keeps those of one that is only not running (nh_netdev_event() in
+ * net/ipv4/nexthop.c).
+ */
+static bool nhg_dropped_by_kernel(uint32_t id)
+{
+	const struct nhg_hash_entry *nhe = zebra_nhg_lookup_id(id);
+
+	if (!nhe || !nhe->ifp)
+		return true;
+	return !CHECK_FLAG(nhe->ifp->flags, IFF_UP) ||
+	       !CHECK_FLAG(nhe->ifp->flags, IFF_RUNNING | IFF_LOWER_UP);
+}
+
+/*
+ * A member was lost: send the group without it. To the kernel only when it
+ * did not come to the same by itself, because it walks its whole FIB for
+ * each group it is made to replace.
+ */
+static void nhg_fib_member_lost(struct nhg_hash_entry *nhe)
+{
+	const uint32_t about = NEXTHOP_GROUP_INSTALLED | NEXTHOP_GROUP_QUEUED |
+			       NEXTHOP_GROUP_REINSTALL;
+	bool current = (nhe->flags & about) == NEXTHOP_GROUP_INSTALLED;
+	struct nhg_fib_member members[MULTIPATH_NUM];
+
+	nhg_fib_check_members(nhe);
+	if (!CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_REINSTALL))
+		return;
+	nhe->fib.skip_kernel = current &&
+			       nhg_fib_left(&nhe->fib, members, nhg_fib_members_now(nhe, members),
+					    nhg_dropped_by_kernel);
+	nhg_fib_event(nhe, NHG_FIB_WANTED);
+	nhe->fib.skip_kernel = false;
 }
 
 void zebra_nhg_install_kernel(struct nhg_hash_entry *nhe, uint8_t type)

@@ -4779,6 +4779,8 @@ int dplane_ctx_nexthop_init(struct zebra_dplane_ctx *ctx, enum dplane_op_e op,
 	/* Copy over nhe info */
 	ctx->u.rinfo.nhe.id = nhe->id;
 	ctx->u.rinfo.nhe.request = nhe->fib.request;
+	if (op == DPLANE_OP_NH_INSTALL && nhe->fib.skip_kernel)
+		dplane_ctx_set_skip_kernel(ctx);
 	ctx->u.rinfo.nhe.afi = nhe->afi;
 	ctx->u.rinfo.nhe.vrf_id = nhe->vrf_id;
 	ctx->u.rinfo.nhe.type = nhe->type;

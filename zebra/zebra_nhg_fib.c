@@ -70,6 +70,11 @@ enum nhg_fib_action nhg_fib_step(struct nhg_fib_state *state, enum nhg_fib_event
 	assert(!"Reached end of function we should never hit");
 }
 
+static bool same_member(const struct nhg_fib_member *a, const struct nhg_fib_member *b)
+{
+	return a->id == b->id && a->weight == b->weight && a->request == b->request;
+}
+
 bool nhg_fib_named(const struct nhg_fib *fib, const struct nhg_fib_member *members, uint16_t count)
 {
 	uint16_t i;
@@ -77,9 +82,24 @@ bool nhg_fib_named(const struct nhg_fib *fib, const struct nhg_fib_member *membe
 	if (!fib->request || fib->count != count)
 		return false;
 	for (i = 0; i < count; i++)
-		if (fib->members[i].id != members[i].id ||
-		    fib->members[i].weight != members[i].weight ||
-		    fib->members[i].request != members[i].request)
+		if (!same_member(&fib->members[i], &members[i]))
 			return false;
 	return true;
+}
+
+bool nhg_fib_left(const struct nhg_fib *fib, const struct nhg_fib_member *members, uint16_t count,
+		  bool (*dropped)(uint32_t id))
+{
+	uint16_t i, left = 0;
+
+	if (!fib->request)
+		return false;
+	/* both lists are in the order of the group's members */
+	for (i = 0; i < fib->count; i++) {
+		if (left < count && same_member(&fib->members[i], &members[left]))
+			left++;
+		else if (!dropped(fib->members[i].id))
+			return false;
+	}
+	return left == count;
 }

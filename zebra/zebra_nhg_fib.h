@@ -39,6 +39,8 @@ struct nhg_fib {
 	/* what it named, nothing for a single nexthop */
 	struct nhg_fib_member *members;
 	uint16_t count;
+	/* the kernel has what the next request names already, only others are told */
+	bool skip_kernel;
 };
 
 /* What zebra knows of the dataplane's object under a group's id. */
@@ -91,6 +93,14 @@ extern enum nhg_fib_action nhg_fib_step(struct nhg_fib_state *state, enum nhg_fi
 /* The last request named exactly these members. */
 extern bool nhg_fib_named(const struct nhg_fib *fib, const struct nhg_fib_member *members,
 			  uint16_t count);
+
+/*
+ * These members are what is left of the ones the last request named, after
+ * the kernel dropped the others by itself. dropped: the kernel does that with
+ * the nexthop of this id.
+ */
+extern bool nhg_fib_left(const struct nhg_fib *fib, const struct nhg_fib_member *members,
+			 uint16_t count, bool (*dropped)(uint32_t id));
 
 #ifdef __cplusplus
 }
