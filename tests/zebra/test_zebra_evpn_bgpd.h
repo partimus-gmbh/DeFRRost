@@ -73,6 +73,8 @@ extern void sent_text(unsigned int first, char *buf, size_t size);
 extern struct zserv *bgpd_connect(void);
 /* the session ends: the model reads nothing until the next one */
 extern void bgpd_disconnect(struct zserv *client);
+/* the same with what zebra does at a session's end, gr: with graceful restart */
+extern void bgpd_close(struct zserv *client, bool gr);
 
 /* bgpd's configuration: EVPN on in the underlay's VRF (NULL: off), an instance, an IP-VRF */
 extern void bgpd_evpn_set(const char *underlay);

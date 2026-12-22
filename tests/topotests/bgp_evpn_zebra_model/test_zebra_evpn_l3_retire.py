@@ -14,7 +14,9 @@ owns it. r1 runs a model bgpd.
   removed) leaves no instance of its VNI, and zebra announces none.
 - GREEN's service L3VNI 4003 that becomes GREEN's bridge domain in one
   commit while EVPN is on is an L2VNI with its device's multicast group and
-  the group's (S,G) and (*,G) entries.
+  the group's (S,G) and (*,G) entries. It becomes the L3VNI again in one
+  commit while its device is down, and is up once the device is.
+- zebra ends with an L3VNI that is up and one whose VRF is gone.
 
 r1 has VRF RED with the device of 4002, VRF GREEN with the device of 4003 and the multicast group 239.1.1.43, and the
 device of VNI 100. r2 is a VTEP.
@@ -263,6 +265,30 @@ def test_l3_to_l2_takes_the_mcast_group(tgen):
         zebra_allocations(r1, SG),
         entries,
     )
+
+
+def test_l2_to_l3_while_the_device_is_down(tgen):
+    """4003's device down, one commit makes the bridge domain GREEN's L3VNI
+    again: down, and up with the device."""
+    r1 = tgen.gears["r1"]
+    r1.cmd_raises("ip link set vxlan4003 down")
+    data = {
+        "frr-vrf:vrf": SERVICES["frr-vrf:vrf"] + GREEN_L3VNI["frr-vrf:vrf"],
+        MODULE: SERVICES[MODULE],
+    }
+    services_beside_bgp(r1, "replace", data, MODEL_BGP)
+    expect(check_l3_down, r1, 4003)
+    r1.cmd_raises("ip link set vxlan4003 up")
+    expect(check_l3_up, r1, 4003)
+
+
+def test_one_l3vni_held_at_the_end(tgen):
+    "GREEN's VRF goes: 4003 is down, RED's 4002 up, as zebra's end finds them."
+    r1 = tgen.gears["r1"]
+    expect(check_l3_up, r1, 4002)
+    r1.cmd_raises("ip link del GREEN")
+    expect(check_l3_down, r1, 4003)
+    expect(check_l3_up, r1, 4002)
 
 
 def test_memory_leaks(tgen):

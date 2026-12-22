@@ -18,6 +18,12 @@ L3VNI is up, whichever daemon applied the commit first.
   has it between the ends of two such replays. No commit makes a bgpd that
   lost the prefix beside a zebra that did not change, so the message itself
   is what is looked for.
+- PE2: vrf-red gets another Linux VRF, then a third one after the kernel
+  renamed the second: its L3VNI is up there, the same instance, and its
+  subnet is a type 5 route at PE1.
+- PE1: the L3VNI's SVI goes down, then the tenant's VRF goes, each while
+  bgpd is down: bgpd comes back and PE2 has no type 5 route, and has it
+  again once the device is back.
 
 The topology and the routers' frr.conf are those of
 test_bgp_evpn_l3vni_modify.py.
@@ -33,8 +39,9 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.evpn import evpn_zebra_replay_ask
-from lib.mgmt_edit import config_loads_ok, edits_ok, vrf_xpath
+from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.ospfd, pytest.mark.mgmtd]
@@ -212,6 +219,102 @@ def test_replay_while_the_l3vni_is_down(tgen):
     pe2.cmd_raises(f"ip link set {L3_SVI} up")
     expect(vni_state(pe2, L3VNI, state="Up"), "the L3VNI is up")
     expect(subnet_at(pe1, SUBNETS["PE2"]), "PE2's subnet at PE1")
+
+
+def subnet_gone(peer, subnet):
+    "the peer has no type 5 route of the subnet"
+    there = subnet_at(peer, subnet)
+
+    def check():
+        return None if there() else f"{subnet} is still there"
+
+    return check
+
+
+def red_instance_id(router):
+    "zebra's L3 instance of vrf-red, None without one"
+    dom = router.vtysh_cmd("show evpn domain json", isjson=True) or {}
+    for inst in dom.get("instances", []):
+        if inst.get("kind") == "L3" and inst.get("entry") == "vrf-red":
+            return inst.get("incarnation")
+    return None
+
+
+def session_up(router, neighbor):
+    "bgpd's session with the neighbor is up"
+
+    def check():
+        got = router.vtysh_cmd("show bgp l2vpn evpn summary json", isjson=True) or {}
+        want = {"peers": {neighbor: {"state": "Established"}}}
+        return topotest.json_cmp(got, want)
+
+    return check
+
+
+def set_linux_vrf(router, name):
+    "vrf-red's Linux VRF is name, its SVIs move there"
+    entry = {"name": "vrf-red", "type": "tenant", "linux-vrf": name}
+    edit_ok(router, "merge", vrf_xpath("vrf-red"), {"frr-vrf:vrf": [entry]})
+    for svi in ("vlan110", L3_SVI):
+        router.cmd_raises(f"ip link set {svi} master {name}")
+
+
+def test_tenant_gets_another_linux_vrf(tgen):
+    "PE2: vrf-red's Linux VRF is vrf-b, then vrf-c after the kernel renamed vrf-b"
+    pe1, pe2 = tgen.gears["PE1"], tgen.gears["PE2"]
+
+    before = red_instance_id(pe2)
+    assert before is not None, "PE2: zebra has no L3 instance of vrf-red"
+    for name, table in (("vrf-b", 1002), ("vrf-c", 1003)):
+        pe2.cmd_raises(f"ip link add {name} type vrf table {table}")
+        pe2.cmd_raises(f"ip link set {name} up")
+    set_linux_vrf(pe2, "vrf-b")
+    expect(
+        vni_state(pe2, L3VNI, state="Up", tenantVrf="vrf-b"), "the L3VNI is up in vrf-b"
+    )
+    expect(subnet_at(pe1, SUBNETS["PE2"]), "PE2's subnet at PE1 from vrf-b")
+    assert red_instance_id(pe2) == before, "PE2: vrf-red has another L3 instance"
+
+    pe2.cmd_raises("ip link set vrf-b down")
+    pe2.cmd_raises("ip link set vrf-b name vrf-b2")
+    pe2.cmd_raises("ip link set vrf-b2 up")
+    set_linux_vrf(pe2, "vrf-c")
+    expect(
+        vni_state(pe2, L3VNI, state="Up", tenantVrf="vrf-c"), "the L3VNI is up in vrf-c"
+    )
+    expect(subnet_at(pe1, SUBNETS["PE2"]), "PE2's subnet at PE1 from vrf-c")
+    assert red_instance_id(pe2) == before, "PE2: vrf-red has another L3 instance"
+
+
+def test_l3vni_down_while_bgpd_is_away(tgen):
+    "PE1: the SVI down, then the VRF gone while bgpd is down"
+    pe1, pe2 = tgen.gears["PE1"], tgen.gears["PE2"]
+
+    expect(subnet_at(pe2, SUBNETS["PE1"]), "PE1's subnet at PE2")
+    kill_router_daemons(tgen, "PE1", ["bgpd"])
+    pe1.cmd_raises(f"ip link set {L3_SVI} down")
+    expect(vni_state(pe1, L3VNI, state="Down"), "the SVI down, the L3VNI is down")
+    start_router_daemons(tgen, "PE1", ["bgpd"])
+    expect(session_up(pe2, LOOPBACKS["PE1"]), "the session with the new bgpd")
+    expect(subnet_gone(pe2, SUBNETS["PE1"]), "no subnet of a tenant that is down")
+    pe1.cmd_raises(f"ip link set {L3_SVI} up")
+    expect(subnet_at(pe2, SUBNETS["PE1"]), "the SVI up, PE1's subnet at PE2")
+
+    kill_router_daemons(tgen, "PE1", ["bgpd"])
+    pe1.cmd_raises("ip link del vrf-red")
+    expect(vni_state(pe1, L3VNI, state="Down"), "the VRF gone, the L3VNI is down")
+    start_router_daemons(tgen, "PE1", ["bgpd"])
+    expect(session_up(pe2, LOOPBACKS["PE1"]), "the session with the second new bgpd")
+    expect(subnet_gone(pe2, SUBNETS["PE1"]), "no subnet of a tenant without its VRF")
+    for command in (
+        "ip link add vrf-red type vrf table 1001",
+        "ip link set vrf-red up",
+        "ip link set vlan110 master vrf-red",
+        f"ip link set {L3_SVI} master vrf-red",
+    ):
+        pe1.cmd_raises(command)
+    expect(vni_state(pe1, L3VNI, state="Up"), "the VRF back, the L3VNI is up")
+    expect(subnet_at(pe2, SUBNETS["PE1"]), "the VRF back, PE1's subnet at PE2")
 
 
 def test_memory_leak():

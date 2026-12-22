@@ -1326,6 +1326,43 @@ def test_domain_underlay_renamed_then_deleted():
     _expect_domain(pe, {"state": "live"}, "L3", RED, count=60)
 
 
+def test_domain_vrf_renamed_into_the_underlay():
+    """The underlay VRF is made under another name, renamed to its own, and
+    then an unrelated VRF comes: EVPN is on in it, and no VNI is in the
+    default VRF."""
+    tgen = _routers_have_failure()
+
+    pe = tgen.gears["pe1"]
+    config = PE_CONFIG["pe1"]
+    pe.run(f"ip link del {UNDERLAY_VRF}")
+    off = {"state": "off", "evpnVrf.selection": "none"}
+    _, gone = topotest.run_and_expect(
+        lambda: _domain_view(pe, list(off)), off, count=30, wait=1
+    )
+    assert gone == off, f"pe1: EVPN domain {gone}, wanted {off}"
+    pe.run(f"ip link add X type vrf table {UNDERLAY_TABLE}")
+    pe.run("ip link set dev X up")
+    _, seen = topotest.run_and_expect(
+        lambda: "X" in pe.vtysh_cmd("show vrf"), True, count=30, wait=1
+    )
+    assert seen, "pe1: zebra does not know the VRF X"
+    pe.run("ip link set dev X down")
+    pe.run(f"ip link set dev X name {UNDERLAY_VRF}")
+    pe.run(f"ip link set dev {UNDERLAY_VRF} up")
+    _linux_vrf(pe, "OTHER", 1105)
+    _expect_domain(pe, {"state": "on", "evpnVrf.name": UNDERLAY_VRF})
+    dom = _domain(pe)
+    assert dom is not None, "pe1: show evpn domain json does not answer"
+    assert not dom.get("strays"), f"pe1: strays {dom.get('strays')}"
+    # the devices back in it, as a new underlay VRF gets them
+    pe.run(f"ip link del {UNDERLAY_VRF}")
+    pe.run("ip link del OTHER")
+    _prepare_underlay_linux(pe, config)
+    _wait_for_underlay_address(pe, config)
+    _expect_underlay_works(tgen)
+    _expect_domain(pe, DOMAIN_ON)
+
+
 def test_domain_tenant_linux_vrf_renamed():
     """The kernel renames RED2 to RED3 and a new VRF RED2 comes: RED's L3
     instance is bound to the new one, and down, as its SVI is in RED3. bgpd

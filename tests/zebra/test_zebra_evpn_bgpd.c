@@ -523,6 +523,17 @@ void bgpd_disconnect(struct zserv *client)
 		bgpd.session = NULL;
 }
 
+void bgpd_close(struct zserv *client, bool gr)
+{
+	const struct hookent *he;
+
+	client->gr_instance_count = gr;
+	/* zserv.c alone can call its hook by name */
+	for (he = _hook_zserv_client_close.entries; he; he = he->next)
+		((int (*)(struct zserv *))he->hookfn)(client);
+	bgpd_disconnect(client);
+}
+
 void bgpd_evpn_set(const char *underlay)
 {
 	bgpd.evpn_on = underlay != NULL;
