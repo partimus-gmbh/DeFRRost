@@ -14,7 +14,8 @@
  * - fabric replaced in one commit by the entry spine with the same Linux
  *   VRF: RED has no L3VNI until zebra adds it to the new instance, and the
  *   new instance then counts the tunnel address once for each of its
- *   users, with bd100 live and without;
+ *   users, with bd100 live and without. The same with another L3VNI for RED in
+ *   the commit, and with a spine that has its router ID from zebra;
  * - the BGP of vrf default removed while RED has an L3VNI in fabric: the
  *   default instance ends, alone and in one commit with fabric's end. The
  *   L3VNI holds it up only where it has the EVPN role;
@@ -49,8 +50,9 @@
 #define UL_ID  20
 #define UL2_ID 21
 
-#define L3VNI 4001
-#define L2VNI 100
+#define L3VNI	    4001
+#define OTHER_L3VNI 4002
+#define L2VNI	    100
 
 #define FABRIC_AS  65002
 #define SPINE_AS   65003
@@ -58,6 +60,9 @@
 #define FRAG_LIMIT 7
 
 static int failed;
+
+/* the L3VNI a commit declares for RED */
+static vni_t declared_l3vni = L3VNI;
 
 /* the connection to zebra, and the full replays asked over it */
 static bool connected = true;
@@ -118,6 +123,10 @@ static void given(const char *what, bool holds)
 #define FABRIC(linux_vrf) ENTRY("fabric", linux_vrf, 65002)
 #define SPINE(linux_vrf)  ENTRY("spine", linux_vrf, 65003)
 #define OTHER(linux_vrf)  ENTRY("other", linux_vrf, 65004)
+/* spine without a router ID: its instance runs with the one zebra gives */
+#define SPINE_WITHOUT_ID(linux_vrf)                                                               \
+	",{\"name\":\"spine\",\"linux-vrf\":\"" linux_vrf "\",\"type\":\"underlay\","             \
+	"\"frr-bgp:bgp\":{\"autonomous-system\":65003}}"
 
 /*
  * One commit: the domain dc over the entry underlay, vrf default with the
@@ -151,7 +160,7 @@ static void commit(const char *underlay, const char *default_bgp, const char *en
 		   "\"domain\":[{"
 		   "\"name\":\"dc\",\"evpn\":{"
 		   "\"l3vni\":%u}}]}}]}",
-		   underlay, settings, L2VNI, default_bgp, entries, L3VNI);
+		   underlay, settings, L2VNI, default_bgp, entries, declared_l3vni);
 	if (model_committed(text))
 		return;
 	printf("setup failed: refused: %s\n", model_refusal());
@@ -201,15 +210,31 @@ static int users(const struct bgp *base)
 	return addr ? addr->refcnt : 0;
 }
 
+/* bd100's RD begins with the router ID address. */
+static bool bd100_rd_of(struct bgp *base, const char *address)
+{
+	struct evpn_bd *vpn = evpn_bd_lookup(base, L2VNI);
+	struct in_addr id;
+
+	inet_pton(AF_INET, address, &id);
+	/* two octets of type, then the address */
+	return vpn && !memcmp(vpn->evi->prd.val + 2, &id, sizeof(id));
+}
+
 /* zebra's messages: the L3VNI of RED and bd100's VNI, in the instance base. */
-static void l3vni_add(void)
+static void l3vni_add_as(vni_t vni)
 {
 	struct ethaddr svi_rmac = { .octet = { 0x02, 0, 0, 0, 1, 1 } };
 	struct ethaddr vrr_rmac = { .octet = { 0x02, 0, 0, 0, 2, 1 } };
 	struct ipaddr addr;
 
 	tunnel_address(&addr);
-	bgp_model_evpn_l3vni_add(L3VNI, RED_ID, &svi_rmac, &vrr_rmac, &addr, 1000, false);
+	bgp_model_evpn_l3vni_add(vni, RED_ID, &svi_rmac, &vrr_rmac, &addr, 1000, false);
+}
+
+static void l3vni_add(void)
+{
+	l3vni_add_as(L3VNI);
 }
 
 static void l3vni_del(void)
@@ -299,6 +324,54 @@ static void replaced_cases(void)
 	connected = true;
 }
 
+/* The same with another change in the commit, or behind it. */
+static void replaced_beside_cases(void)
+{
+	struct prefix id = { .family = AF_INET, .prefixlen = 32 };
+	struct bgp *base;
+
+	evpn_over_fabric(true);
+	declared_l3vni = OTHER_L3VNI;
+	commit("spine", DEFAULT_BGP, SPINE("ul"));
+	base = instance("ul");
+	given("the instance of spine runs EVPN", runs("ul", SPINE_AS) && bgp_get_evpn() == base);
+	check("the entry replaced and another L3VNI for RED: one full replay is asked",
+	      full_requests == 1);
+	check("RED has neither L3VNI until zebra adds the new one",
+	      red_l3vni() == 0 && users(base) == 0);
+	l3vni_del();
+	bd100_add(base);
+	l3vni_add_as(OTHER_L3VNI);
+	check("zebra's delete of the old L3VNI and its add of the new one: RED has the new one",
+	      red_l3vni() == OTHER_L3VNI);
+	check("it and bd100 use the tunnel address of the new instance",
+	      bd100_live(base) && users(base) == 2);
+	bgp_model_evpn_l3vni_del(OTHER_L3VNI, RED_ID);
+	check("the new L3VNI gone, the tunnel address stays for bd100", users(base) == 1);
+	declared_l3vni = L3VNI;
+
+	evpn_over_fabric(true);
+	commit("spine", DEFAULT_BGP, SPINE_WITHOUT_ID("ul"));
+	base = instance("ul");
+	given("the instance of spine runs EVPN without a router ID",
+	      runs("ul", SPINE_AS) && bgp_get_evpn() == base &&
+		      base->router_id.s_addr == INADDR_ANY);
+	check("the entry replaced by one without a router ID: RED has no L3VNI", red_l3vni() == 0);
+	/* zebra answers for the router ID before it adds anything */
+	inet_pton(AF_INET, "10.0.0.7", &id.u.prefix4);
+	bgp_router_id_zebra_bump(UL_ID, &id);
+	check("zebra's router ID makes nothing live",
+	      base->router_id.s_addr == id.u.prefix4.s_addr && red_l3vni() == 0 &&
+		      !bd100_live(base) && users(base) == 0);
+	bd100_add(base);
+	l3vni_add();
+	check("RED's L3VNI and bd100 are live in the new instance then",
+	      red_l3vni() == L3VNI && bd100_live(base) && users(base) == 2);
+	check("bd100's RD is of zebra's router ID", bd100_rd_of(base, "10.0.0.7"));
+	l3vni_del();
+	check("the tunnel address stays for bd100 alone", users(base) == 1);
+}
+
 /* The BGP of vrf default removed while RED has an L3VNI. */
 static void default_cases(void)
 {
@@ -373,6 +446,7 @@ int main(int argc, char **argv)
 	vrf_get(UL2_ID, "ul2");
 
 	replaced_cases();
+	replaced_beside_cases();
 	default_cases();
 	settings_cases();
 
