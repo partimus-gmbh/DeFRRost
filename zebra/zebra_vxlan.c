@@ -2848,6 +2848,29 @@ struct l3vni_walk_ctx {
 	uint64_t gr_cleanup_time;
 };
 
+static bool zl3vni_rmac_has_nh(struct zebra_l3vni *zl3vni, const struct zebra_mac *zrmac)
+{
+	const struct zebra_neigh *n;
+
+	frr_each (zebra_neigh_db, zl3vni->nh_table, n)
+		if (!memcmp(&n->emac, &zrmac->macaddr, ETH_ALEN))
+			return true;
+	return false;
+}
+
+/*
+ * bgpd's own holds on a next hop end, those of the RIB's routes stay: the
+ * RIB sweeps its stale routes itself, and the next hop leaves with the last.
+ */
+static void zl3vni_nh_release_client(struct zebra_neigh *n)
+{
+	struct host_rb_entry *hle, *next;
+
+	RB_FOREACH_SAFE (hle, host_rb_tree_entry, &n->host_rb, next)
+		if (hle->holder.vrf_id == VRF_UNKNOWN)
+			rb_delete_host(&n->host_rb, &hle->holder);
+}
+
 /* delete and uninstall rmac hash entry */
 static void zl3vni_del_rmac_hash_entry(struct hash_bucket *bucket, void *ctx)
 {
@@ -2860,9 +2883,10 @@ static void zl3vni_del_rmac_hash_entry(struct hash_bucket *bucket, void *ctx)
 
 	/*
 	 * If we are doing stale cleanup but this RMAC is not
-	 * marked stale, then do not delete it
+	 * marked stale, or a next hop that stays has it, then do not delete it
 	 */
-	if (wctx->gr_stale_cleanup && (zrmac->gr_refresh_time >= wctx->gr_cleanup_time))
+	if (wctx->gr_stale_cleanup &&
+	    (zrmac->gr_refresh_time >= wctx->gr_cleanup_time || zl3vni_rmac_has_nh(zl3vni, zrmac)))
 		return;
 
 	zl3vni_rmac_uninstall(zl3vni, zrmac);
@@ -2878,11 +2902,16 @@ static void zl3vni_del_nh_hash_entry(struct l3vni_walk_ctx *wctx, struct zebra_n
 	zl3vni = (struct zebra_l3vni *)wctx->zl3vni;
 
 	/*
-	 * If we are doing stale cleanup but this neigh is not
-	 * marked stale, then do not delete it
+	 * If we are doing stale cleanup but this neigh is not marked stale,
+	 * or a route of the RIB has it, then do not delete it
 	 */
-	if (wctx->gr_stale_cleanup && (n->gr_refresh_time >= wctx->gr_cleanup_time))
-		return;
+	if (wctx->gr_stale_cleanup) {
+		if (n->gr_refresh_time >= wctx->gr_cleanup_time)
+			return;
+		zl3vni_nh_release_client(n);
+		if (!RB_EMPTY(host_rb_tree_entry, &n->host_rb))
+			return;
+	}
 
 	zl3vni_nh_uninstall(zl3vni, n);
 	/* with the reference to the SVD neighbor it holds */
@@ -7087,11 +7116,11 @@ static void zebra_evpn_vrf_cfg_cleanup(struct zebra_vrf *zvrf, bool stale_cleanu
 		l3wctx.gr_stale_cleanup = stale_cleanup;
 		l3wctx.gr_cleanup_time = gr_cleanup_time;
 
-		/* delete and uninstall all rmacs */
-		hash_iterate(zl3vni->rmac_table, zl3vni_del_rmac_hash_entry, &l3wctx);
 		/* delete and uninstall all next-hops */
 		frr_each_safe (zebra_neigh_db, zl3vni->nh_table, n)
 			zl3vni_del_nh_hash_entry(&l3wctx, n);
+		/* and all rmacs but those of a next hop that stays */
+		hash_iterate(zl3vni->rmac_table, zl3vni_del_rmac_hash_entry, &l3wctx);
 	}
 }
 
