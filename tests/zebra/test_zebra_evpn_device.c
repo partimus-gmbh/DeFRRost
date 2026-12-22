@@ -982,6 +982,227 @@ static void facts_table(void)
 	check("facts: no event but an authoritative NEW changes a carried fact", others_keep);
 }
 
+/*
+ * Each fact of a link message with every answer it can have. The flag, the
+ * answers and what makes two of them the same are written out here, apart
+ * from the code's.
+ */
+enum link_fact { F_MAC, F_VLAN_ID, F_FILTERING, F_MODE, F_VNI, F_SOURCE, F_PORT, F_REMOTE };
+
+#define NLINK_FACTS (F_REMOTE + 1)
+
+static const struct {
+	uint32_t flag;
+	int answers;
+} link_facts_of[NLINK_FACTS] = {
+	[F_MAC] = { 0x40, 4 },	  [F_VLAN_ID] = { 0x80, 4 },  [F_FILTERING] = { 0x100, 3 },
+	[F_MODE] = { 0x200, 3 },  [F_VNI] = { 0x400, 4 },     [F_SOURCE] = { 0x800, 6 },
+	[F_PORT] = { 0x1000, 4 }, [F_REMOTE] = { 0x2000, 4 },
+};
+
+/* Answer 0 of every fact is unknown, 1 is none where there is one */
+static void answer_set(struct zevpn_link_facts *f, enum link_fact fact, int answer)
+{
+	enum zevpn_fact known = answer == 1 ? ZEVPN_FACT_NONE : ZEVPN_FACT_VALUE;
+
+	if (answer == 0)
+		return;
+	switch (fact) {
+	case F_MAC:
+		f->mac_fact = known;
+		if (answer > 1)
+			f->mac = (struct ethaddr){ { 2, 0, 0, 0, 0, answer } };
+		break;
+	case F_VLAN_ID:
+		/* no "none": the id 0 is a value */
+		f->vlan_id_fact = ZEVPN_FACT_VALUE;
+		f->vlan_id = (answer - 1) * 10;
+		break;
+	case F_FILTERING:
+		f->filtering = answer == 1 ? ZEVPN_FILTERING_OFF : ZEVPN_FILTERING_ON;
+		break;
+	case F_MODE:
+		f->vxlan_mode = answer == 1 ? ZEVPN_VXLAN_MODE_PER_VNI : ZEVPN_VXLAN_MODE_SINGLE;
+		break;
+	case F_VNI:
+		f->vni_fact = known;
+		f->vni = answer > 1 ? answer * 100 : 0;
+		break;
+	case F_SOURCE:
+		f->source_fact = known;
+		if (answer == 2 || answer == 3) {
+			f->source.ipa_type = IPADDR_V4;
+			f->source.ipaddr_v4.s_addr = htonl(0x0a000000 + answer);
+		} else if (answer > 3) {
+			/* 4 begins with the octets of the IPv4 address of 2 */
+			f->source.ipa_type = IPADDR_V6;
+			f->source.ipaddr_v6.s6_addr[0] = 0x0a;
+			f->source.ipaddr_v6.s6_addr[3] = 2;
+			f->source.ipaddr_v6.s6_addr[15] = answer - 4;
+		}
+		break;
+	case F_PORT:
+		f->udp_port_fact = known;
+		f->udp_port = answer > 1 ? 4787 + answer : 0;
+		break;
+	case F_REMOTE:
+		f->remote_fact = known;
+		f->remote.s_addr = answer > 1 ? htonl(0xef010100 + answer) : 0;
+		break;
+	}
+}
+
+static bool links_equal(const struct zevpn_link_facts *a, const struct zevpn_link_facts *b)
+{
+	return a->mac_fact == b->mac_fact && !memcmp(&a->mac, &b->mac, sizeof(a->mac)) &&
+	       a->vlan_id_fact == b->vlan_id_fact && a->vlan_id == b->vlan_id &&
+	       a->filtering == b->filtering && a->vxlan_mode == b->vxlan_mode &&
+	       a->vni_fact == b->vni_fact && a->vni == b->vni &&
+	       a->source_fact == b->source_fact &&
+	       !memcmp(&a->source, &b->source, sizeof(a->source)) &&
+	       a->udp_port_fact == b->udp_port_fact && a->udp_port == b->udp_port &&
+	       a->remote_fact == b->remote_fact && a->remote.s_addr == b->remote.s_addr;
+}
+
+/* What the table below found, each one over all its rows */
+static struct {
+	unsigned int steps;
+	bool taken, exact, counters, others;
+} link_table;
+
+/* A NEW with the facts of told after one with the facts of old */
+static void link_row(const struct zevpn_link_facts *old, const struct zevpn_link_facts *told,
+		     uint32_t want)
+{
+	static const struct {
+		enum zevpn_dev_op op;
+		uint8_t family;
+	} no_new[] = {
+		{ ZEVPN_DEV_OP_INSTALL, AF_BRIDGE },
+		{ ZEVPN_DEV_OP_INSTALL, AF_INET6 },
+		{ ZEVPN_DEV_OP_UPDATE, AF_UNSPEC },
+	};
+	struct zevpn_dev_counters ctr = {};
+	struct zevpn_dev_event e = ev_new(1, "a", ZEBRA_IF_VXLAN, 0);
+	struct zevpn_dev_out first, out;
+
+	link_table.steps++;
+	e.facts = *old;
+	first = zevpn_dev_step(false, NULL, 0, ctr, &e);
+	e.facts = *told;
+	out = zevpn_dev_step(false, &first.record, 0, first.counters, &e);
+	link_table.taken = link_table.taken && links_equal(&first.record.facts, old) &&
+			   out.has_record && links_equal(&out.record.facts, told);
+	link_table.exact = link_table.exact && first.changes == 0 && out.changes == want &&
+			   out.dev_class == (want ? ZEVPN_DEV_UPDATED : ZEVPN_DEV_UNCHANGED);
+	link_table.counters = link_table.counters &&
+			      !memcmp(&out.counters, &first.counters, sizeof(out.counters)) &&
+			      out.record.incarnation == first.record.incarnation &&
+			      out.record.attachment.number == first.record.attachment.number &&
+			      out.action == ZEVPN_DEV_ACT_NONE;
+	for (size_t i = 0; i < array_size(no_new); i++) {
+		e.op = no_new[i].op;
+		e.family = no_new[i].family;
+		out = zevpn_dev_step(false, &first.record, 0, first.counters, &e);
+		link_table.others = link_table.others && out.changes == 0 &&
+				    out.dev_class == ZEVPN_DEV_IGNORED &&
+				    links_equal(&out.record.facts, old);
+	}
+}
+
+static uint32_t link_want(enum link_fact fact, int old, int told)
+{
+	return old == told ? 0 : link_facts_of[fact].flag;
+}
+
+/* Every pair of facts, each with every old answer and every told one */
+static void link_pair(enum link_fact a, enum link_fact b)
+{
+	int na = link_facts_of[a].answers, nb = link_facts_of[b].answers;
+
+	for (int i = 0; i < na * na * nb * nb; i++) {
+		int old_a = i % na, told_a = i / na % na;
+		int old_b = i / (na * na) % nb, told_b = i / (na * na * nb);
+		struct zevpn_link_facts old = {}, told = {};
+
+		answer_set(&old, a, old_a);
+		answer_set(&old, b, old_b);
+		answer_set(&told, a, told_a);
+		answer_set(&told, b, told_b);
+		link_row(&old, &told, link_want(a, old_a, told_a) | link_want(b, old_b, told_b));
+	}
+}
+
+static void link_facts_table(void)
+{
+	unsigned int singles = 0, pairs = 0, want_singles = 0, want_pairs = 0;
+	struct zevpn_link_facts all = {}, none = {};
+	struct zevpn_dev_counters ctr = {};
+	struct zevpn_dev_event e;
+	struct zevpn_dev_out first, out;
+	uint32_t every = 0;
+
+	link_table.taken = link_table.exact = link_table.counters = link_table.others = true;
+	for (enum link_fact f = 0; f < NLINK_FACTS; f++) {
+		int n = link_facts_of[f].answers;
+
+		want_singles += n * n;
+		for (int old = 0; old < n; old++)
+			for (int told = 0; told < n; told++) {
+				struct zevpn_link_facts o = {}, t = {};
+
+				answer_set(&o, f, old);
+				answer_set(&t, f, told);
+				link_row(&o, &t, link_want(f, old, told));
+			}
+	}
+	singles = link_table.steps;
+	check("link facts: each told answer replaces each old one, unknown too", link_table.taken);
+	check("link facts: a changed answer sets its own flag and no other, the class updated",
+	      link_table.exact);
+	for (enum link_fact a = 0; a < NLINK_FACTS; a++)
+		for (enum link_fact b = a + 1; b < NLINK_FACTS; b++) {
+			int na = link_facts_of[a].answers, nb = link_facts_of[b].answers;
+
+			want_pairs += na * na * nb * nb;
+			link_pair(a, b);
+		}
+	pairs = link_table.steps - singles;
+	printf("link facts: %u single steps, %u steps of pairs\n", singles, pairs);
+	check("link facts: two facts that change together set exactly their two flags",
+	      link_table.taken && link_table.exact);
+	check("link facts: the table has every row: 134 single ones and 7609 of pairs",
+	      singles == 134 && pairs == 7609 && singles == want_singles && pairs == want_pairs);
+	check("link facts: a change of facts gives no number and touches no other record",
+	      link_table.counters);
+	check("link facts: another family and a queued update change none of them",
+	      link_table.others);
+
+	/* every fact at once with the name, the kind and the master */
+	for (enum link_fact f = 0; f < NLINK_FACTS; f++) {
+		answer_set(&all, f, 2);
+		every |= link_facts_of[f].flag;
+	}
+	e = ev_new(1, "a", ZEBRA_IF_VXLAN, 0);
+	e.typed_link_read = true;
+	e.facts = all;
+	first = zevpn_dev_step(false, NULL, 0, ctr, &e);
+	e = ev_new(1, "b", ZEBRA_IF_DUMMY, 2);
+	out = zevpn_dev_step(false, &first.record, 0, first.counters, &e);
+	check("link facts: a NEW that says none of them makes all unknown, beside a higher class",
+	      out.changes == (every | ZEVPN_DEV_CHG_NAME | ZEVPN_DEV_CHG_KIND |
+			      ZEVPN_DEV_CHG_ATTACHMENT) &&
+		      out.dev_class == ZEVPN_DEV_ATTACHMENT &&
+		      links_equal(&out.record.facts, &none));
+
+	/* the attachment's counter at its end: the facts stay too */
+	first.counters.attachment = INT64_MAX;
+	out = zevpn_dev_step(false, &first.record, 0, first.counters, &e);
+	check("link facts: an exhausted NEW leaves every fact",
+	      out.dev_class == ZEVPN_DEV_EXHAUSTED && out.changes == 0 &&
+		      links_equal(&out.record.facts, &all));
+}
+
 static int count_class(const struct applied *ap, enum zevpn_dev_class c)
 {
 	return ap->out.dev_class == c;
@@ -1171,6 +1392,7 @@ int main(void)
 	explore();
 	counter_end();
 	facts_table();
+	link_facts_table();
 	sequences();
 	return failed;
 }

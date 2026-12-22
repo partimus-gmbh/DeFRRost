@@ -3142,8 +3142,116 @@ static const char *dev_link_str(enum zevpn_link_state state)
 }
 
 static const char *const dev_change_names[ZEVPN_DEV_CHANGES] = {
-	"attachment", "kind", "name", "slaveType", "flags", "link",
+	"attachment", "kind",	       "name",	  "slaveType",	   "flags",
+	"link",	      "mac",	       "vlanId",  "vlanFiltering", "vxlanMode",
+	"vni",	      "sourceAddress", "udpPort", "remoteAddress",
 };
+
+/* One fact as both outputs show it */
+struct dev_shown {
+	const char *name;
+	enum zevpn_fact fact;
+	/* of a value: its JSON type, a number or a boolean, and its text */
+	enum json_type type;
+	uint32_t number;
+	char text[INET6_ADDRSTRLEN];
+};
+
+/* the address, and the most a kind has of its own */
+#define DEV_SHOWN_MAX 6
+
+/* The facts a device of the record's kind has, in the order of the outputs */
+static unsigned int dev_facts_shown(const struct zevpn_dev_record *r,
+				    struct dev_shown out[DEV_SHOWN_MAX])
+{
+	const struct zevpn_link_facts *f = &r->facts;
+	unsigned int n = 0;
+
+	memset(out, 0, sizeof(*out) * DEV_SHOWN_MAX);
+	out[n].name = "mac";
+	out[n].fact = f->mac_fact;
+	out[n].type = json_type_string;
+	snprintfrr(out[n++].text, sizeof(out->text), "%pEA", &f->mac);
+
+	if (r->kind == ZEBRA_IF_VLAN) {
+		out[n].name = "vlanId";
+		out[n].fact = f->vlan_id_fact;
+		out[n].type = json_type_int;
+		out[n].number = f->vlan_id;
+		snprintfrr(out[n++].text, sizeof(out->text), "%u", f->vlan_id);
+	}
+	if (r->kind == ZEBRA_IF_BRIDGE) {
+		out[n].name = "vlanFiltering";
+		out[n].fact = f->filtering == ZEVPN_FILTERING_UNKNOWN ? ZEVPN_FACT_UNKNOWN
+								      : ZEVPN_FACT_VALUE;
+		out[n].type = json_type_boolean;
+		out[n].number = f->filtering == ZEVPN_FILTERING_ON;
+		strlcpy(out[n].text, out[n].number ? "true" : "false", sizeof(out->text));
+		n++;
+	}
+	if (r->kind != ZEBRA_IF_VXLAN)
+		return n;
+
+	out[n].name = "vxlanMode";
+	out[n].fact = f->vxlan_mode == ZEVPN_VXLAN_MODE_UNKNOWN ? ZEVPN_FACT_UNKNOWN
+								: ZEVPN_FACT_VALUE;
+	out[n].type = json_type_string;
+	strlcpy(out[n].text, f->vxlan_mode == ZEVPN_VXLAN_MODE_SINGLE ? "single" : "perVni",
+		sizeof(out->text));
+	n++;
+	out[n].name = "vni";
+	out[n].fact = f->vni_fact;
+	out[n].type = json_type_int;
+	out[n].number = f->vni;
+	snprintfrr(out[n++].text, sizeof(out->text), "%u", f->vni);
+	out[n].name = "sourceAddress";
+	out[n].fact = f->source_fact;
+	out[n].type = json_type_string;
+	snprintfrr(out[n++].text, sizeof(out->text), "%pIA", &f->source);
+	out[n].name = "udpPort";
+	out[n].fact = f->udp_port_fact;
+	out[n].type = json_type_int;
+	out[n].number = f->udp_port;
+	snprintfrr(out[n++].text, sizeof(out->text), "%u", f->udp_port);
+	out[n].name = "remoteAddress";
+	out[n].fact = f->remote_fact;
+	out[n].type = json_type_string;
+	snprintfrr(out[n++].text, sizeof(out->text), "%pI4", &f->remote);
+	return n;
+}
+
+static void dev_fact_json(json_object *d, const struct dev_shown *s)
+{
+	switch (s->fact) {
+	case ZEVPN_FACT_UNKNOWN:
+		json_object_string_add(d, s->name, "unknown");
+		return;
+	case ZEVPN_FACT_NONE:
+		json_object_object_add(d, s->name, NULL);
+		return;
+	case ZEVPN_FACT_VALUE:
+		break;
+	}
+	if (s->type == json_type_int)
+		json_object_int_add(d, s->name, s->number);
+	else if (s->type == json_type_boolean)
+		json_object_boolean_add(d, s->name, s->number);
+	else
+		json_object_string_add(d, s->name, s->text);
+}
+
+static const char *dev_fact_text(const struct dev_shown *s)
+{
+	switch (s->fact) {
+	case ZEVPN_FACT_UNKNOWN:
+		return "unknown";
+	case ZEVPN_FACT_NONE:
+		return "none";
+	case ZEVPN_FACT_VALUE:
+		break;
+	}
+	return s->text;
+}
 
 static const char *dev_family_str(unsigned int family, char *buf, size_t len)
 {
@@ -3171,6 +3279,8 @@ static void dev_show_json(const struct zevpn_dev_record *r, void *arg)
 {
 	json_object *devices = arg, *d = json_object_new_object(), *o;
 	const struct zevpn_dev_attachment *a = &r->attachment;
+	struct dev_shown shown[DEV_SHOWN_MAX];
+	unsigned int n = dev_facts_shown(r, shown);
 	char flags[16];
 
 	json_object_int_add(d, "ifindex", r->ifindex);
@@ -3206,6 +3316,8 @@ static void dev_show_json(const struct zevpn_dev_record *r, void *arg)
 	else
 		json_object_object_add(o, "ifindex", NULL);
 	json_object_object_add(d, "lowerLink", o);
+	for (unsigned int i = 0; i < n; i++)
+		dev_fact_json(d, &shown[i]);
 	json_object_array_add(devices, d);
 }
 
@@ -3213,6 +3325,8 @@ static void dev_show_text(const struct zevpn_dev_record *r, void *arg)
 {
 	struct vty *vty = arg;
 	const struct zevpn_dev_attachment *a = &r->attachment;
+	struct dev_shown shown[DEV_SHOWN_MAX];
+	unsigned int n = dev_facts_shown(r, shown);
 	char master[64] = "-", link[32];
 
 	if (a->state == ZEVPN_MASTER_BOUND)
@@ -3226,11 +3340,14 @@ static void dev_show_text(const struct zevpn_dev_record *r, void *arg)
 		snprintfrr(link, sizeof(link), "%s", dev_link_str(r->link_state));
 	vty_out(vty,
 		"%-8d %-16s %-10s %-8s 0x%-8x %-4s %-8s %-11" PRId64 " %-8s %-24s %-10" PRId64
-		" %s\n",
+		" %-14s",
 		r->ifindex, r->name, dev_kind_str(r->kind), dev_slave_str(r->slave_type), r->flags,
 		CHECK_FLAG(r->flags, IFF_UP) ? "yes" : "no",
 		CHECK_FLAG(r->flags, IFF_RUNNING) ? "yes" : "no", r->incarnation,
 		r->made_at_startup ? "yes" : "no", master, a->number, link);
+	for (unsigned int i = 0; i < n; i++)
+		vty_out(vty, " %s %s%s", shown[i].name, dev_fact_text(&shown[i]),
+			i + 1 < n ? "," : "\n");
 }
 
 /* no message of the family was taken */
@@ -3282,9 +3399,10 @@ DEFPY (show_evpn_device,
 	char buf[16];
 
 	if (!json) {
-		vty_out(vty, "%-8s %-16s %-10s %-8s %-10s %-4s %-8s %-11s %-8s %-24s %-10s %s\n",
+		vty_out(vty,
+			"%-8s %-16s %-10s %-8s %-10s %-4s %-8s %-11s %-8s %-24s %-10s %-14s %s\n",
 			"Index", "Name", "Kind", "Slave", "Flags", "Up", "Running", "Incarnation",
-			"Startup", "Master", "Attachment", "Lower link");
+			"Startup", "Master", "Attachment", "Lower link", "Facts");
 		zevpn_dev_walk(dev_show_text, vty);
 		dev_show_counters(vty, st);
 		return CMD_SUCCESS;

@@ -133,6 +133,49 @@ CASES = [
             "ip link set m10 netns {other}",
         ],
     ),
+    (
+        "bridge_filtering",
+        [
+            "ip link add br20 type bridge",
+            "ip link set br20 up",
+            "ip link set br20 type bridge vlan_filtering 1",
+            "ip link set br20 type bridge vlan_filtering 0",
+            "ip link add br21 type bridge vlan_filtering 1",
+        ],
+    ),
+    (
+        "vlan_ids",
+        [
+            "ip link add l20 type dummy",
+            "ip link set l20 address 02:00:00:00:00:20",
+            "ip link add link l20 name l20.0 type vlan id 0",
+            "ip link add link l20 name l20.4094 type vlan id 4094",
+            "ip link set l20 address 02:00:00:00:00:21",
+            "ip link add link l20 name mv20 address 02:00:00:00:00:22 type macvlan mode bridge",
+        ],
+    ),
+    (
+        "vxlan_data",
+        [
+            "ip link add vx20 type vxlan id 20 dstport 4789 local 10.0.0.1",
+            "ip link set vx20 up",
+            "ip link set vx20 type vxlan id 20 local 10.0.0.2",
+            "ip link set vx20 master br20",
+            "ip link set vx20 nomaster",
+            "ip link add vx21 type vxlan id 21 dstport 14789",
+            "ip link add vx22 type vxlan id 22 dstport 4789 local 2001:db8::1",
+            "ip link add vx23 type vxlan id 23 dstport 4789 local 10.0.0.1 remote 10.0.0.9",
+            "ip link add vx24 type vxlan id 24 dstport 4789 group 239.1.1.1 dev l20",
+            "ip link add vx25 type vxlan id 25 dstport 4789 local 2001:db8::1 remote 2001:db8::9",
+            "ip link add vx26 type vxlan id 26 dstport 0",
+            "ip link add vx27 type vxlan id 27 dstport 4789 local 0.0.0.0 remote 0.0.0.0",
+            "ip link add vx28 type vxlan id 0 dstport 4790",
+            "ip link add svd20 type vxlan dstport 4791 local 10.0.0.1 external",
+            "ip link set svd20 up",
+            "ip link set svd20 master br20",
+            "ip link add svd21 type vxlan dstport 4792 external vnifilter",
+        ],
+    ),
 ]
 
 
