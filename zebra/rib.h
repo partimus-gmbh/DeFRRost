@@ -627,6 +627,33 @@ static inline struct nexthop_group *rib_get_fib_nhg(struct route_entry *re)
 	return &(re->nhe->nhg);
 }
 
+/*
+ * zebra counts the ends of its clients' sessions (zebra_gr.c). A route entry
+ * holds the count of the moment zebra took it, whether its client sent it for
+ * the first time or again unchanged, and the end of a session holds the count
+ * it raised. So an entry was taken before that end or after it, also where
+ * both fall into one second. The first end is the start of zebra: what
+ * zebra reads from the kernel then is of the sessions before it.
+ * 64 bits do not wrap.
+ */
+#define RIB_SESSION_ENDS_NONE	     0
+#define RIB_SESSION_ENDS_ZEBRA_START 1
+
+/* another session ended: the count, which is that end's from now on */
+static inline uint64_t rib_session_ends_raise(uint64_t *ends)
+{
+	return ++*ends;
+}
+
+/*
+ * Whether an entry taken at the count taken is older than the session's end
+ * end. Nothing is older than RIB_SESSION_ENDS_NONE, a client without an end.
+ */
+static inline bool rib_taken_before_end(uint64_t taken, uint64_t end)
+{
+	return taken < end;
+}
+
 extern void zebra_gr_process_client(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint8_t instance,
 				    time_t restart_time, time_t update_pending_time,
 				    bool stale_client_cleanup);
