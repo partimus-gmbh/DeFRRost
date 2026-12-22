@@ -14,7 +14,7 @@ backup port. No daemon runs: every case is mhkx.py, or mhtc.py for the tc
 messages themselves, in a fresh network namespace, on the single VXLAN
 device in external mode and on a per-VNI device, with an IPv4 or an IPv6
 underlay. mhport.py has the port of a leaf that is closed or taken down,
-and the host behind it.
+and the host behind it, and mhvlan.py the port with a row per VLAN.
 
 - flower's enc_src_ip matches the outer source on the single VXLAN
   device. skbedit writes the field under its mask, and with control
@@ -85,6 +85,17 @@ and the host behind it.
   ends LACP.
 - The drops stay through the port's link, which the bridge answers with
   the forwarding state.
+- One filter per VLAN with the drops behind it compares the outer tag of
+  a frame, whatever the offload of tags is and whether the tag is beside
+  the frame or in it. An inner tag plays no part. A priority tag is VLAN 0,
+  and a frame of the native VLAN that has its tag is that VLAN's: each
+  needs its own row. An outer 802.1ad tag is no 802.1Q frame and goes with
+  the untagged ones. VLAN devices on the port and LLDP meet the rows too,
+  LACP on the member does not.
+- A frame that a socket sends on the port with the tag written into it
+  matches no VLAN: flower looks behind the tag then.
+- A put of a VLAN ID without the type of the frame is taken, and the filter
+  matches every 802.1Q frame.
 
 Cases whose result is only recorded log it and assert nothing beyond what
 holds: enc_src_ip on a per-VNI device, skbedit with control "pipe", a
@@ -923,6 +934,62 @@ def test_closed_port_after_its_link(logdir, leaf):
     assert res["dropped"] and res["passes"]
     assert not res["closed_passed"]
     assert res["learned"] == [False, True]
+
+
+NATIVE, OPEN, SHUT = 1, 10, 20
+
+
+def passing(names):
+    return {"%s %s" % (kind, n) for kind in ("bc", "uc") for n in names}
+
+
+@pytest.mark.parametrize("offload", [True, False], ids=["offload", "no-offload"])
+@pytest.mark.parametrize("native", [False, True], ids=["closed", "open"])
+def test_port_closed_unless_opened(logdir, native, offload):
+    "One accepting row per open VLAN, at both hooks of a bond that is a trunk."
+    name = "closed-vlans-%s-%s" % (native, offload)
+    kind = {"native_open": native, "offload": offload}
+    res = run(logdir, name, "closed-vlans", script="mhvlan.py", **kind)
+    # a bond does not give up the offload of tags it sends
+    assert [r[:2] for r in res["refused"]] == ([] if offload else [["es0", "txvlan"]])
+    # the outer tag decides, and nothing else gets through
+    tagged, rest = ["open", "open-shut"], ["untagged", "priority", "native-tagged"]
+    got = passing(tagged + (rest + ["ad-open"] if native else []))
+    assert set(res["in"]) == got
+    for n in passing(["open-shut"]):
+        assert [t[1] for t in res["in"][n]] == [OPEN, SHUT]
+    learned = {(n, OPEN) for n in tagged}
+    if native:
+        learned |= {(n, NATIVE) for n in rest + ["ad-open"]}
+    assert {tuple(r) for r in res["learned"]} == learned
+    assert set(res["out"]) == passing(tagged + (["native"] if native else []))
+    # VLAN devices on the port, and what needs no tag, share the rows
+    assert res["in_v11"] == ["bc dev-open", "uc dev-open"]
+    assert res["in_v21"] == []
+    assert bool(res["in_v12"]) == native
+    assert res["lldp_in"] == native
+    own = {"dev11 on", "dev11 off"}
+    if native:
+        own |= {"sock untagged", "sock ad-open", "sock dev-ad", "lldp"}
+    assert set(res["out_own"]) == own
+    # a tag that a socket wrote into its frame is not seen as a VLAN's
+    for n in ("sock open", "sock shut", "dev21 on", "dev21 off"):
+        assert res["errno"][n] == errno.ENOBUFS, n
+    assert res["lacp"]
+
+
+def test_port_without_rows(logdir):
+    "The same frames without a row: all of them pass."
+    res = run(logdir, "open-vlans", "closed-vlans", script="mhvlan.py", rows=False)
+    assert len(res["in"]) == 16 and len(res["out"]) == 10
+    assert res["errno"] == {}
+    assert "sock open" in res["out_own"]
+
+
+def test_vlan_match_needs_the_type(logdir):
+    "A VLAN ID put without the type of the frame is taken and not kept."
+    res = run(logdir, "typeless", "typeless", script="mhvlan.py")
+    assert res == {"with": [0, 10], "without": [0, None]}
 
 
 if __name__ == "__main__":
