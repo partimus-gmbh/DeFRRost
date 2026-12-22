@@ -10,8 +10,8 @@ on a VXLAN fabric: a mark written at the VXLAN ingress (bit 31 "from
 VXLAN", bits 24 to 30 the peer VTEP's index, from its outer source
 address), drops at the ES port's egress on the mark and the group bit of
 the destination MAC, the clear of the mark at the SVI, and the bridge's
-backup port. No daemon runs: every case is mhkx.py in a fresh network
-namespace, on the single VXLAN device in external mode and on a per-VNI
+backup port. No daemon runs: every case is mhkx.py, or mhtc.py for the tc
+messages themselves, in a fresh network namespace, on the single VXLAN device in external mode and on a per-VNI
 device, with an IPv4 or an IPv6 underlay.
 
 - flower's enc_src_ip matches the outer source on the single VXLAN
@@ -38,6 +38,19 @@ device, with an IPv4 or an IPv6 underlay.
   exist, passes and meets no later filter of chain 0.
 - On a device with a plain ingress qdisc a filter "at the egress" is
   accepted and runs at the ingress.
+- An exclusive put at a taken key is refused and changes nothing. A flower
+  put is refused with the same errno when another handle of its
+  preference has its match.
+- A delete goes by chain, preference and handle. A protocol or a kind that
+  it names must be right, a mask it cannot name. Without a handle it takes
+  the whole preference.
+- A dump of a hook without a chain holds all chains, with a bare head per
+  preference. At a device without a clsact, and at an index without a
+  device, it is empty and no error, while a put or a delete is refused.
+- A get of the qdisc of a device answers only a request with NLM_F_ECHO,
+  and every listener hears it. A dump of qdiscs is of all devices.
+- A deleted clsact is notified, its filters are not. Neither is when the
+  device goes. A device made at its index has no qdisc and no filter.
 - A port with mcast_to_unicast sends a copy without the group bit, which
   the drops do not see.
 
@@ -75,8 +88,8 @@ def logdir(pytestconfig):
     return d
 
 
-def run(logdir, name, case, **params):
-    """One case of mhkx.py in a fresh namespace. Returns its steps."""
+def run(logdir, name, case, script="mhkx.py", **params):
+    """One case of a script in a fresh namespace. Returns its steps."""
     ns = "mhkx%d-%d" % (os.getpid(), len(_runs))
     _runs.append(name)
     subprocess.run(["ip", "netns", "add", ns], check=True)
@@ -89,7 +102,7 @@ def run(logdir, name, case, **params):
                 ns,
                 sys.executable,
                 "-I",
-                os.path.join(CWD, "mhkx.py"),
+                os.path.join(CWD, script),
                 case,
                 json.dumps(params),
             ],
@@ -99,7 +112,7 @@ def run(logdir, name, case, **params):
         )
     finally:
         subprocess.run(["ip", "netns", "del", ns], check=False)
-    assert p.returncode == 0, "mhkx %s: %s" % (name, p.stderr[-600:])
+    assert p.returncode == 0, "%s %s: %s" % (script, name, p.stderr[-600:])
     res = json.loads(p.stdout)
     res["case"] = name
     res["params"] = params
@@ -364,6 +377,262 @@ def test_tc_rules(logdir):
     assert len(set(idx)) == 4
     assert rcs("enc-src-v4-v6") == [False, False]
     logger.info("shared block: %s", json.dumps(steps["shared-block"]))
+
+
+ROWS = {
+    # name: (hook, chain, preference, kind, handle)
+    "marker": ("ingress", 0, 17, "flower", "0x60000001"),
+    "peer": ("ingress", 0, 18, "flower", "0x60010001"),
+    "clear": ("ingress", 0, 22, "flower", "0x60040001"),
+    "jump": ("egress", 0, 20, "flower", "0x60030001"),
+    "bias": ("egress", 17, 20, "fw", "0x81000000"),
+    "nondf": ("egress", 17, 21, "fw", "0x80000000"),
+}
+
+
+def ident(f):
+    return (f["hook"], f["chain"], f["pref"], f["kind"], f["handle"])
+
+
+def test_exclusive_put(logdir):
+    "A put with NLM_F_EXCL at a free key, at a taken one and beside others."
+    steps = {s["row"]: s for s in run(logdir, "put", "put", script="mhtc.py")}
+    assert set(steps) == set(ROWS)
+    for name, st in steps.items():
+        want = ROWS[name]
+        assert (st["qdisc"], st["free"]) == (0, 0), name
+        assert [ident(f) for f in st["held"]] == [want]
+        # refused with the same content as with another one, nothing changed
+        assert (st["taken"], st["taken_other"]) == ("EEXIST", "EEXIST"), name
+        assert st["unchanged"], name
+        # without NLM_F_EXCL the same put writes over it
+        assert st["overwrite"] == 0, name
+        assert [ident(f) for f in st["overwritten"]] == [want]
+        assert st["overwritten"] != st["held"], name
+        # no head of the preference is left, and the key is free again
+        assert (st["delete"], st["after_delete"], st["again"]) == (0, [], 0), name
+        # flower refuses the same match under another handle
+        flower = want[3] == "flower"
+        assert st["same_match"] == ("EEXIST" if flower else 0), name
+        assert st["beside"] == st["again_beside"] == 0, name
+        assert len(st["handles"]) == (2 if flower else 3), name
+
+
+def test_delete_by_key(logdir):
+    "What a delete takes that names something else than what is there."
+    jump, bias, mask = run(logdir, "delete", "delete", script="mhtc.py")
+    want = {
+        "no_filter_at_hook": "ENOENT",
+        "wrong_kind": "EINVAL",
+        "wrong_handle": "ENOENT",
+        "wrong_protocol": "EINVAL",
+        "no_protocol": 0,
+        "wrong_pref": "ENOENT",
+        "wrong_chain": "ENOENT",
+        "right_kind": 0,
+        "no_kind": 0,
+        "no_handle": 0,
+        "no_pref": 0,
+    }
+    for st in (jump, bias):
+        own = ROWS[st["row"]][4]
+        near = "0x%x" % (int(own, 16) + 2)
+        assert {k: st[k] for k in want} == want, st["why"]
+        for t, err in want.items():
+            if t in ("no_filter_at_hook", "no_handle", "no_pref"):
+                assert st["left"][t] == [], t
+            else:
+                left = [near] if err == 0 else [near, own]
+                assert sorted(st["left"][t]) == sorted(left), t
+    # the filter there has another mask than the row whose delete is sent
+    assert [ident(f) for f in mask["held"]] == [ROWS["bias"]]
+    # a mask of all bits is not in the dump
+    assert mask["held"][0]["mask"] is None
+    assert (mask["delete"], mask["left"]) == (0, [])
+
+
+def test_dump_of_a_hook(logdir):
+    "Every chain and every key, mask and action of the rows is in one dump."
+    (st,) = run(logdir, "dump", "dump", script="mhtc.py")
+    assert [st[k] for k in ROWS] == [0] * 6
+    assert (st["peers_refused"], st["ingress_peers"]) == ([], 254)
+    proto = {"ifindex": st["egress"][0]["ifindex"], "protocol": 3, "head": False}
+
+    def flower(name, keys, control, **kw):
+        h, c, p, k, i = ROWS[name]
+        act = {"kind": "gact" if name == "jump" else "skbedit", "control": control}
+        if "mark" in kw:
+            act["mark"] = kw.pop("mark")
+        f = {"hook": h, "chain": c, "pref": p, "kind": k, "handle": i, "keys": keys}
+        return {**proto, **f, **kw, "actions": [act]}
+
+    def peer(i, v6):
+        src = "fd00::1:%x" % i if v6 else "10.0.1.%d" % i
+        full = "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff" if v6 else "255.255.255.255"
+        return flower(
+            "peer",
+            [31, 32] if v6 else [27, 28],
+            "0xffffffff",
+            mark="0x%x/0xff000000" % ((0x80 + i) << 24),
+            enc_src=[src, full],
+            pref=19 if v6 else 18,
+            handle="0x%x" % (0x60010000 + i),
+        )
+
+    def fw(name, mask):
+        h, c, p, k, i = ROWS[name]
+        f = {"hook": h, "chain": c, "pref": p, "kind": k, "handle": i, "mask": mask}
+        return {**proto, **f, "actions": [{"kind": "gact", "control": "0x2"}]}
+
+    assert st["ingress"] == [
+        flower("marker", [], "0xffffffff", mark="0x80000000/0xff000000"),
+        peer(1, False),
+        peer(127, False),
+        peer(1, True),
+        peer(127, True),
+        flower("clear", [], "0xffffffff", mark="0x0/0xff000000"),
+    ]
+    group = "01:00:00:00:00:00/01:00:00:00:00:00"
+    ours = [f for f in st["egress"] if f["kind"] != "matchall"]
+    assert ours == [
+        # 0x20000000 is "go to chain", the chain is in the low bits
+        flower("jump", [4, 5], "0x20000011", dst_mac=group),
+        fw("bias", "0xff000000"),
+        fw("nondf", "0x80000000"),
+    ]
+    other = [(f["chain"], f["pref"]) for f in st["egress"] if f["kind"] == "matchall"]
+    assert sorted(other) == [(0, 5), (3, 5)]
+    # one bare message with handle 0 per preference comes with the filters
+    assert [h[1] for h in st["ingress_heads"]] == [17, 18, 19, 22]
+    assert sorted(h[:2] for h in st["egress_heads"]) == [
+        [0, 5],
+        [0, 20],
+        [3, 5],
+        [17, 20],
+        [17, 21],
+    ]
+    assert {h[3] for h in st["egress_heads"]} == {"0x0"}
+    # a chain narrows the dump, clsact itself is no hook
+    assert st["chain_0"] == [[0, 5], [0, 20]]
+    assert st["chain_17"] == [[17, 20], [17, 21]]
+    assert (st["chain_missing"], st["parent_clsact"]) == ([], [])
+
+
+def test_qdisc_of_a_device(logdir):
+    "A get and a dump of the qdisc, a create where one is, a put on each."
+    steps = {s["step"]: s for s in run(logdir, "qdisc", "qdisc", script="mhtc.py")}
+    want = {
+        # found: kind, blocks; create, create without NLM_F_EXCL, put
+        "none": (None, None, 0, 0, 0),
+        "clsact": ("clsact", [None, None], "EEXIST", 0, 0),
+        "ingress": ("ingress", [None, None], "EEXIST", "EINVAL", 0),
+        "shared": ("clsact", [7, 8], "EEXIST", 0, "ENOTSUP"),
+    }
+    assert set(steps) == set(want)
+    for name, (kind, blocks, create, again, put) in want.items():
+        st = steps[name]
+        got = [(q["kind"], q["blocks"]) for q in st["found_get_answer"]]
+        if kind:
+            assert (st["found_get"], got) == (0, [(kind, blocks)]), name
+        else:
+            assert (st["found_get"], got) == ("ENOENT", []), name
+        # without NLM_F_ECHO the get says that it went well and no more
+        assert st["found_get_no_echo"] == st["found_get"], name
+        assert st["found_get_no_echo_answer"] == [], name
+        # the dump that names this device holds the other one too
+        assert st["found_dump"]["answer"] == [0, False], name
+        assert st["found_dump"]["other_devices"] == 1, name
+        dumped = [q for q in st["found_dump"]["own"] if q["parent"] == "0xfffffff1"]
+        assert dumped == st["found_get_answer"], name
+        assert (st["create"], st["create_not_excl"]) == (create, again), name
+        assert [q["kind"] for q in st["then_get_answer"]] == [kind or "clsact"], name
+        assert (st["put_jump"], st["delete_jump"]) == (put, put), name
+    # a read by the device shows the block's filter, with the block's name
+    assert steps["shared"]["egress"] == [[-1, "0x8", 5]]
+
+
+def test_no_clsact_and_no_device(logdir):
+    "A read finds nothing and says so without an error, a write is refused."
+    qdisc, device = run(logdir, "missing", "missing", script="mhtc.py")
+    for st, err, get in ((qdisc, "EINVAL", "ENOENT"), (device, "ENODEV", "ENODEV")):
+        assert (st["read_ingress"], st["read_egress"]) == ([], []), st["step"]
+        for name in ("marker", "bias", "jump"):
+            assert st["put_" + name] == err, st["step"]
+            assert st["delete_" + name] == err, st["step"]
+        assert st["found_get"] == get, st["step"]
+    assert device["create"] == "ENODEV"
+
+
+def test_plain_ingress_qdisc_has_one_hook(logdir):
+    "Puts at both hooks are accepted, and each hook reads as both together."
+    (st,) = run(logdir, "tc-plain-ingress", "plain-ingress", script="mhtc.py")
+    want = []
+    for name in ("marker", "jump", "bias"):
+        assert st[name] == 0
+        want.append(ROWS[name][1:])
+        for hook in ("ingress", "egress"):
+            got = st["%s_after_%s" % (hook, name)]
+            assert [ident(f)[1:] for f in got] == want, (name, hook)
+
+
+def test_clsact_of_another_writer(logdir):
+    "Its filter at preference 16 stays through the clear's put and delete."
+    (st,) = run(logdir, "shared-clsact", "shared-clsact", script="mhtc.py")
+    assert st["qdisc"] == "EEXIST"
+    assert [st[k] for k in ("put", "put_egress", "delete", "delete_egress")] == [0] * 4
+    assert st["both"] == [[16, "0x5e000164"], [22, "0x60040001"]]
+    assert st["after"] == [[16, "0x5e000164"]]
+    # the qdisc stays when its last filter goes
+    assert [q["kind"] for q in st["emptied_get_answer"]] == ["clsact"]
+
+
+def test_notifications(logdir):
+    "What another socket hears, and what a device at a used index holds."
+    (st,) = run(logdir, "events", "events", script="mhtc.py")
+
+    def heard(name):
+        # chains come and go beside their filters, by their own messages
+        return [e for e in st["events"][name] if e["event"] not in ("newc", "delc")]
+
+    def one(event, name):
+        got = heard(name)
+        assert len(got) == 1 and got[0]["event"] == event, got
+        return got[0]
+
+    for name in ("marker", "jump", "bias"):
+        assert st["put_" + name] == 0
+        e = one("newf", "put_" + name)
+        assert (e["parent"], *(e[k] for k in ("chain", "pref", "kind", "handle"))) == (
+            ROWS[name]
+        )
+        assert e["content"]
+    assert (st["put_taken"], heard("put_taken")) == ("EEXIST", [])
+    assert (st["delete_missing"], heard("delete_missing")) == ("ENOENT", [])
+    assert one("newf", "overwrite")["handle"] == ROWS["jump"][4]
+    assert one("delf", "delete_jump")["handle"] == ROWS["jump"][4]
+    # two filters go with their preference, one message without a handle comes
+    e = one("delf", "delete_no_handle")
+    assert (e["handle"], e["content"]) == ("0x0", False)
+    # a get is heard by all
+    assert one("newq", "get_qdisc")["parent"] == "clsact"
+    # the filters of a clsact go without a message of their own
+    assert one("delq", "clsact_deleted")["parent"] == "clsact"
+    assert st["after_new_clsact"] == [[], []]
+    # a shared block's filter names the block and no device
+    e = one("newf", "block_filter")
+    assert (e["dev"], e["parent"]) == (-1, "0x8")
+    assert heard("device_deleted") == []
+    assert st["new_device_get"] == "ENOENT"
+    assert (st["qdisc_new_device"], st["new_device_filters"]) == (0, [[], []])
+
+
+def test_mark_after_the_peer_markers_delete(logdir):
+    "No frame carries the mark for long once the delete is answered."
+    (st,) = run(logdir, "delay", "delay", script="mhtc.py")
+    assert (st["put"], st["delete"]) == (0, 0)
+    assert len(st["late_us"]) == 30 and None not in st["late_us"]
+    logger.info("last marked frame, us after the answer: %s", st["late_us"])
+    assert max(st["late_us"]) < 1000000
 
 
 if __name__ == "__main__":
