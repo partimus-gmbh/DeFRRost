@@ -2012,6 +2012,17 @@ static mpls_label_t vpn_leak_from_vrf_get_per_nexthop_label(afi_t afi, struct bg
 		return bgp_mplsvpn_get_vpn_label(&from_bgp->vpn_policy[afi]);
 	}
 
+	/*
+	 * Not valid and without a next hop that is tracked: it was refused as
+	 * the path's own prefix (bgp_find_or_add_nexthop()). The question below
+	 * does not name the prefix and would track it all the same.
+	 */
+	if (!pi->nexthop && !CHECK_FLAG(pi->flags, BGP_PATH_VALID)) {
+		bgp_mplsvpn_path_nh_label_unlink(pi);
+		*why = BGP_VPN_LABEL_WAIT_NEXTHOP;
+		return MPLS_INVALID_LABEL;
+	}
+
 	/* Check the next-hop reachability.
 	 * Get the bgp instance where the bgp_path_info originates.
 	 */
