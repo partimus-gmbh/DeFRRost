@@ -1090,6 +1090,125 @@ def case_order():
     return [st]
 
 
+def case_chain():
+    """At bond0's egress a jump to chain 17 while that chain does not
+    exist, holds a drop that no frame matches, holds one that the marked
+    frame matches, and is emptied again. Preference 40 of chain 0 counts
+    whatever comes past the jump."""
+    topology("ext", 4)
+    tc = TC()
+    for d in ("vxlan0", "bond0"):
+        tc.clsact(d)
+    tc.marker("vxlan0")
+    tc.peers("vxlan0", 4, (1, 2))
+    tc.run(
+        "tc filter add dev bond0 egress pref 40 protocol all matchall action continue"
+    )
+    tc.jump("bond0")
+    # other traffic of this node would count too
+    must("ip link set vlan100 down")
+    out = []
+    cap = Cap(["bh1"])
+    for step, install in (
+        ("missing", lambda: None),
+        ("no_match", lambda: tc.bias("bond0", 2)),
+        ("match", lambda: tc.nondf("bond0")),
+        (
+            "emptied",
+            lambda: [
+                tc.run("tc filter del dev bond0 egress chain 17 pref %d" % p)
+                for p in (PREF_BIAS, PREF_NONDF)
+            ],
+        ),
+    ):
+        install()
+        st = {"step": step, "cmds": tc.cmds}
+        tc.cmds = []
+        for kind, dst in (("group", BCAST), ("unicast", HOST)):
+            before = count(filters("bond0", "egress"), 40)
+            inner = tagged(dst, "02:00:00:00:c0:01", kind)
+            cap.got["bh1"] = []
+            send("uph", vxlan(peer_ip(4, 1), inner, 4))
+            barrier(cap)
+            # the barrier's own frame is unicast and counts once
+            st[kind] = {
+                "arrived": cap.tags("bh1"),
+                "past_the_jump": count(filters("bond0", "egress"), 40) - before - 1,
+            }
+        out.append(st)
+    cap.close()
+    return out
+
+
+def case_plain_ingress():
+    """p1 has a plain ingress qdisc and gets a drop "at its egress" of the
+    frames of one source. A frame of it from p1's far end, and one that
+    leaves on p1."""
+    topology("ext", 4)
+    tc = TC()
+    tc.run("tc qdisc add dev p1 ingress")
+    src = "02:00:00:00:a2:01"
+    tc.run(
+        "tc filter add dev p1 egress pref 20 protocol all flower src_mac %s"
+        " action drop" % src
+    )
+    cap = Cap(["h1", "h2"])
+    send("h1", tagged(BCAST, src, "in"))
+    barrier(cap)
+    send("h2", tagged(BCAST, src, "out"))
+    barrier(cap)
+    st = {"cmds": tc.cmds, "frames": {n: cap.tags(n) for n in cap.got}}
+    st["dropped"] = count(filters("p1", "ingress"), 20)
+    cap.close()
+    return [st]
+
+
+def case_unicast(on=True):
+    """bond0 non-DF, with a host behind it that joined 239.1.1.1, and
+    mcast_to_unicast on it on or off. A frame to that group from VXLAN."""
+    topology("ext", 4)
+    must(
+        # the bridge trusts itself as querier one response interval later
+        "ip link set br0 type bridge mcast_query_response_interval 10",
+        "ip link set br0 type bridge mcast_snooping 1 mcast_querier 1",
+        "bridge link set dev bond0 mcast_to_unicast %s" % ("on" if on else "off"),
+    )
+    tc = TC()
+    for d in ("vxlan0", "bond0"):
+        tc.clsact(d)
+    tc.marker("vxlan0")
+    tc.peers("vxlan0", 4, (1, 2))
+    tc.nondf("bond0")
+    tc.jump("bond0")
+    group = socket.inet_aton("239.1.1.1")
+    report = struct.pack("!BBH", 0x16, 0, 0) + group
+    report = report[:2] + struct.pack("!H", csum(report)) + report[4:]
+    ip = struct.pack("!BBHHHBBH", 0x45, 0, 20 + len(report), 0, 0, 1, 2, 0)
+    ip += socket.inet_aton("192.168.100.50") + group
+    ip = ip[:10] + struct.pack("!H", csum(ip)) + ip[12:]
+    dst = "01:00:5e:01:01:01"
+
+    def data(tag):
+        p = udp4("192.168.100.70", "239.1.1.1", 5000, 5001, tag.encode())
+        return vxlan(peer_ip(4, 1), eth(dst, "02:00:00:00:c0:01", 0x0800, p), 4)
+
+    send("bh1", eth(dst, HOST, 0x0800, ip + report))
+    cap = Cap(["bh1", "h1"])
+
+    def member_only():
+        # until the bridge is a querier it floods the group to every port
+        cap.got = {n: [] for n in cap.got}
+        send("uph", data("m"))
+        barrier(cap)
+        return not cap.tags("h1")
+
+    st = {"cmds": tc.cmds, "member_only": until(member_only)}
+    st["frames"] = cap.got["bh1"]
+    st["mdb"] = sh("bridge -j mdb show dev br0")[1]
+    cap.close()
+    return [st]
+
+
 def case_rules():
     """What the kernel accepts at one hook: kinds and protocols per
     preference, automatic preferences, fw masks, mark write forms, action
@@ -1187,18 +1306,21 @@ CASES = {
     "mixed": case_mixed,
     "order": case_order,
     "rules": case_rules,
+    "chain": case_chain,
+    "plain-ingress": case_plain_ingress,
+    "unicast": case_unicast,
 }
 
 
-def main():
+def run_case(cases):
     os.environ["PATH"] += ":/sbin:/usr/sbin"
     case, params = sys.argv[1], json.loads(sys.argv[2])
     # one CPU: the barrier's frames are handled after the frames before them
     os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
-    steps = CASES[case](**params)
+    steps = cases[case](**params)
     print(json.dumps({"kernel": os.uname().release, "steps": steps}))
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_case(CASES))

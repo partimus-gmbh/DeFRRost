@@ -32,6 +32,14 @@ device, with an IPv4 or an IPv6 underlay.
 - A frame from VXLAN routed by the SVI carries the mark into the ip rule
   lookup unless it is cleared at the SVI's ingress. A rule without a mask
   compares all 32 bits. A mark of the outer frame survives decapsulation.
+- One clear at the bridge device's ingress and one at its egress serve
+  the SVI, a macvlan on it and a bridge without VLAN filtering.
+- A frame that jumps to a chain without a match, or to one that does not
+  exist, passes and meets no later filter of chain 0.
+- On a device with a plain ingress qdisc a filter "at the egress" is
+  accepted and runs at the ingress.
+- A port with mcast_to_unicast sends a copy without the group bit, which
+  the drops do not see.
 
 Cases whose result is only recorded log it and assert nothing beyond what
 holds: enc_src_ip on a per-VNI device, skbedit with control "pipe", a
@@ -305,6 +313,40 @@ def test_lower_pref_first(logdir):
     (st,) = run(logdir, "order", "order")
     assert refused(st) == []
     assert (st["frames"], st["pref20"], st["pref30"]) == ([], 1, 0)
+
+
+def test_jump_without_a_match(logdir):
+    "A jump that finds no drop: the frame passes, and chain 0 is over for it."
+    steps = run(logdir, "chain", "chain")
+    assert [refused(st) for st in steps] == [[]] * 4
+    assert {st["step"]: st["group"]["arrived"] for st in steps} == {
+        "missing": ["group"],
+        "no_match": ["group"],
+        "match": [],
+        "emptied": ["group"],
+    }
+    for st in steps:
+        assert st["group"]["past_the_jump"] == 0, st["step"]
+        assert st["unicast"] == {"arrived": ["unicast"], "past_the_jump": 1}
+
+
+def test_egress_filter_on_a_plain_ingress_qdisc(logdir):
+    "It is accepted, drops what arrives and lets pass what leaves."
+    (st,) = run(logdir, "plain-ingress", "plain-ingress")
+    assert refused(st) == []
+    assert st["frames"] == {"h1": ["out"], "h2": []}
+    assert st["dropped"] == 1
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_multicast_to_unicast(logdir, on):
+    "The copy for a member has the member's MAC and passes the non-DF drop."
+    name = "unicast-%s" % ("on" if on else "off")
+    (st,) = run(logdir, name, "unicast", on=on)
+    assert refused(st) == []
+    assert st["member_only"], st["mdb"]
+    got = [(r["dst"], r["tag"]) for r in st["frames"] if "tag" in r]
+    assert got == ([("02:00:00:00:aa:01", "m")] if on else [])
 
 
 def test_tc_rules(logdir):
