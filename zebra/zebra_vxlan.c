@@ -2816,10 +2816,42 @@ static int zl3vni_send_del_to_client(struct zebra_l3vni *zl3vni)
 	return zserv_send_message(client, s);
 }
 
+static void zl3vni_rmac_install_iter(struct hash_bucket *bucket, void *arg)
+{
+	zl3vni_rmac_install(arg, bucket->data);
+}
+
+/*
+ * Write what the L3VNI has of its remote VTEPs to its devices: the next hops
+ * to the SVI, on a single VXLAN device to that one too, the router MACs to the
+ * VXLAN device. The kernel drops them from a device that goes down, and takes
+ * none for one that is down.
+ */
+static void zl3vni_remote_install(struct zebra_l3vni *zl3vni)
+{
+	struct zebra_neigh *n, *svd_nh;
+
+	frr_each (zebra_neigh_db, zl3vni->nh_table, n) {
+		/* a segment's next hop whose router MAC no route has named yet */
+		if (!is_zero_mac(&n->emac))
+			zl3vni_nh_install(zl3vni, n);
+		svd_nh = n->svd_refs ? svd_nh_lookup(&n->ip) : NULL;
+		if (svd_nh && !is_zero_mac(&svd_nh->emac))
+			svd_nh_install(zl3vni, svd_nh);
+	}
+	hash_iterate(zl3vni->rmac_table, zl3vni_rmac_install_iter, zl3vni);
+}
+
+/*
+ * The one place an L3VNI comes up, whichever of its devices was the last:
+ * its tables are what the kernel has to have, no event is told to repair it.
+ */
 void zebra_vxlan_process_l3vni_oper_up(struct zebra_l3vni *zl3vni)
 {
 	if (!zl3vni)
 		return;
+
+	zl3vni_remote_install(zl3vni);
 
 	/* send l3vni add to BGP */
 	frrtrace(3, frr_zebra, send_l3vni_oper_to_client, zl3vni->vrf_id, zl3vni->vni, 0);
