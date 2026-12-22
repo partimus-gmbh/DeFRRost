@@ -1424,21 +1424,46 @@ static LY_ERR nb_edit_journal_merge(struct nb_edit_journal *journal, const struc
 				LYD_MERGE_WITH_FLAGS);
 }
 
-/* Put dnode, which is in no tree, into the candidate: it fits, it was there. */
-static void nb_edit_journal_put(struct nb_config *config, const struct nb_edit_entry *entry,
-				struct lyd_node *dnode)
+/* Put the removed node, which is in no tree, into the candidate: it fits, it was there. */
+static void nb_edit_journal_put(struct nb_config *config, const struct nb_edit_entry *entry)
 {
 	LY_ERR err;
 
 	if (entry->next)
-		err = lyd_insert_before(entry->next, dnode);
+		err = lyd_insert_before(entry->next, entry->node);
 	else if (entry->prev)
-		err = lyd_insert_after(entry->prev, dnode);
+		err = lyd_insert_after(entry->prev, entry->node);
 	else if (entry->parent)
-		err = lyd_insert_child(entry->parent, dnode);
+		err = lyd_insert_child(entry->parent, entry->node);
 	else
-		err = lyd_insert_sibling(config->dnode, dnode, &config->dnode);
+		err = lyd_insert_sibling(config->dnode, entry->node, &config->dnode);
 	assert(!err);
+}
+
+/*
+ * Give the node its old value back. The node itself stays: data that names
+ * it twice has it in several entries, as added and as changed.
+ */
+static void nb_edit_journal_restore(struct nb_edit_entry *entry)
+{
+	struct lyd_node_term *leaf, *old;
+	struct lyd_node_any *any;
+	struct lyd_value value;
+	LY_ERR err;
+
+	if (entry->node->schema->nodetype == LYS_LEAF) {
+		leaf = (struct lyd_node_term *)entry->node;
+		old = (struct lyd_node_term *)entry->saved;
+		value = leaf->value;
+		leaf->value = old->value;
+		old->value = value;
+	} else {
+		any = (struct lyd_node_any *)entry->saved;
+		err = lyd_any_copy_value(entry->node, any->child, any->value, any->hints);
+		assert(!err);
+	}
+	entry->node->flags = entry->saved->flags;
+	lyd_free_tree(entry->saved);
 }
 
 static void nb_edit_journal_undo(struct nb_edit_journal *journal)
@@ -1453,12 +1478,10 @@ static void nb_edit_journal_undo(struct nb_edit_journal *journal)
 			dnode_free(config, entry->node);
 			break;
 		case NB_EDIT_REMOVED:
-			nb_edit_journal_put(config, entry, entry->node);
+			nb_edit_journal_put(config, entry);
 			break;
 		case NB_EDIT_VALUE:
-			entry->parent = lyd_parent(entry->node);
-			dnode_free(config, entry->node);
-			nb_edit_journal_put(config, entry, entry->saved);
+			nb_edit_journal_restore(entry);
 			break;
 		case NB_EDIT_FLAGS:
 			entry->node->flags = entry->flags;
