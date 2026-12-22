@@ -4089,10 +4089,35 @@ static void zsvc_delivery_vrrp(const struct zsvc_vpls *vpls, struct interface *s
 	}
 }
 
+/* Whether a set of the bridge domain, all-active ones aside, has mac. */
+static bool zsvc_vpls_has_mac(const struct zsvc_vpls *vpls, const struct ethaddr *mac)
+{
+	const struct zsvc_anycast *set;
+
+	darr_foreach_p (vpls->anycasts, set) {
+		struct zsvc_vrrp_devs insts[2];
+		uint n;
+
+		if (set->redundancy == ZSVC_ALL_ACTIVE)
+			continue;
+		if ((set->has4 && !memcmp(mac, &set->mac4, ETH_ALEN)) ||
+		    (set->has6 && !memcmp(mac, &set->mac6, ETH_ALEN)))
+			return true;
+		/* the carrier of the advertisements can be no part's */
+		n = set->redundancy == ZSVC_VRRP ? zsvc_vrrp_instances(set, insts) : 0;
+		for (uint i = 0; i < n; i++)
+			for (uint j = 0; j < insts[i].n; j++)
+				if (!memcmp(mac, insts[i].macs[j], ETH_ALEN))
+					return true;
+	}
+	return false;
+}
+
 /*
  * What the bridge domain's MACs want in this pass. A bridge domain without
  * binding retires its deliveries' realizations: they stop serving where
- * they were.
+ * they were. One whose MAC no set has any longer goes, with a binding or
+ * without: what zebra holds is always a configured set's.
  */
 static void zsvc_delivery_eval(struct zsvc_vpls *vpls)
 {
@@ -4101,7 +4126,7 @@ static void zsvc_delivery_eval(struct zsvc_vpls *vpls)
 
 	if (!svi) {
 		darr_foreach_p (zsvc_deliveries, i) {
-			if (!zsvc_delivery_of(*i, vpls))
+			if (!zsvc_delivery_of(*i, vpls) || !zsvc_vpls_has_mac(vpls, &(*i)->mac))
 				continue;
 			(*i)->seen = true;
 			if ((*i)->serving)
