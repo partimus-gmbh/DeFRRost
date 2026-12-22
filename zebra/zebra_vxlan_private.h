@@ -74,6 +74,10 @@ extern struct interface *zl3vni_anycast_if(const struct zebra_l3vni *zl3vni);
  */
 extern void zl3vni_remote_flush(struct zebra_l3vni *zl3vni);
 
+/* An instance made, held, and one freed, held: the L3 set's alone (zebra_evpn_l3.c). */
+extern struct zebra_l3vni *zl3vni_add(vni_t vni);
+extern void zl3vni_del(struct zebra_l3vni *zl3vni);
+
 #define IS_ZL3VNI_SVD_BACKED(zl3vni)                                                              \
 	(zl3vni->binding->vxlan_if && zl3vni->binding->vxlan_if->info &&                          \
 	 IS_ZEBRA_VXLAN_IF_SVD((struct zebra_if *)zl3vni->binding->vxlan_if->info))
@@ -163,7 +167,8 @@ static inline const char *zl3vni_sysmac2str(struct zebra_l3vni *zl3vni,
  * order, the first that fails is the reason: EVPN is on (zebra_evpn_on()),
  * the L3VNI's VRF exists, it is bound to a VXLAN device (none while several
  * carry its VNI: ambiguous, see zebra_vxlan_vni_device()) that is oper up, the
- * device is a port of a bridge, an SVI is associated that the device
+ * device is a port of a bridge and the kernel does not block the VNI's
+ * VLAN on it, an SVI is associated that the device
  * reaches on that bridge (zebra_vxlan_bound_via()) and is oper up, and the
  * SVI is in the L3VNI's VRF: an SVI of another tenant would announce the
  * L3VNI with that tenant's router MAC and route what arrives on the L3VNI
@@ -173,11 +178,15 @@ static inline const char *zl3vni_sysmac2str(struct zebra_l3vni *zl3vni,
 enum zl3vni_down_reason {
 	ZL3VNI_UP,
 	ZL3VNI_EVPN_DISABLED,
+	/* held: the domain's transport is disabled */
+	ZL3VNI_TRANSPORT_DISABLED,
+	/* held: there is no usable VRF of the Linux VRF's name */
 	ZL3VNI_NO_VRF,
 	ZL3VNI_NO_VXLAN_DEVICE,
 	ZL3VNI_AMBIGUOUS,
 	ZL3VNI_VXLAN_DEVICE_DOWN,
 	ZL3VNI_NO_BRIDGE,
+	ZL3VNI_VLAN_BLOCKED,
 	ZL3VNI_NO_SVI,
 	ZL3VNI_SVI_DOWN,
 	ZL3VNI_VRF_MISMATCH,

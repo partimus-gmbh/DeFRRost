@@ -3379,10 +3379,19 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    declares and why each is not live. The command only reads; nothing in
    zebra acts on what it shows.
 
-   The domain is ``on`` or ``off`` with the reason, the first of ``no
-   domain``, ``mode unset``, ``mode classic`` (the connected bgpd's EVPN
-   mode), ``underlay VRF not active``. Beside it: the mode, the transport's
-   admin-state, the underlay VRF, whether bgpd is connected, and the EVPN
+   The domain is ``on`` while an EVPN VRF is selected, or ``off`` with the
+   reason, the first of ``no domain``, ``mode unset`` (no bgpd stated its
+   EVPN mode yet), ``underlay VRF not active``, ``underlay VRF not found by
+   its id`` (another VRF has the same ID), ``underlay VRF not taken up yet``.
+   The selection follows the underlay VRF at every commit of the services
+   and at every VRF that becomes active or inactive. The kernel's rename of
+   a VRF is no such event: EVPN runs on in a VRF renamed away, and starts in
+   one renamed to the underlay's name, at the next of them. bgpd hears of no
+   rename: until the VRF becomes inactive once it takes what zebra sends of
+   the VRF for the VRF of the old name, also the subnets of a bridge domain
+   whose ``vrf`` has the new name. A VRF that is
+   not found by its ID is also named once in a warning in zebra's log.
+   Beside it: the mode, the transport's admin-state, the underlay VRF, whether bgpd is connected, and the EVPN
    VRF (``evpnVrf``): ``none`` (zebra then reads the default VRF's
    tables), ``not listed`` (zebra holds an EVPN VRF that is in no VRF list,
    the domain's state is then ``unknown``), or the VRF that holds it, with
@@ -3403,9 +3412,9 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    VRF``, ``no instance in the selected table``, ``carrier down``,
    ``carrier not a bridge port``, ``no access VLAN`` (the carrier's bridge
    filters VLANs and the VNI has no VLAN on the port, zebra then withdraws
-   the instance), and for an L3 instance ``Linux VRF not active``,
-   ``refused`` (not realized), ``no instance``, ``in another VRF`` (with the
-   instance's VRF) or the L3VNI's down reason. Live is a local
+   the instance), and for an L3 instance ``Linux VRF not active``, ``Linux
+   VRF not found by its id`` (another VRF has the same ID), ``Linux VRF not
+   taken up yet`` (as for the underlay) or the L3VNI's down reason. Live is a local
    state: it says nothing about what bgpd has. An L2 instance also shows
    ``readyForBgp`` (the instance's ready flag as it holds it) and
    ``tenantVrf``: ``not compared`` without a tenant, an instance or a tenant
@@ -3456,9 +3465,14 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    Displays VRF to L3VNI mapping. It also displays L3VNI associated
    router-mac, svi interface and vxlan interface, and for an L3VNI that is
    down the reason (JSON key ``downReason``, also in ``show evpn vni``):
-   ``evpn-disabled``, ``no-vrf``, ``no-vxlan-device``, ``ambiguous``,
+   ``evpn-disabled``, ``transport-disabled`` (the domain's VXLAN transport
+   is disabled), ``no-vrf`` (no VRF of the name is active, or its ID leads to
+   another one), ``no-vxlan-device``, ``ambiguous``,
    ``vxlan-device-down``, ``no-bridge`` (the VXLAN device is no port of a
-   bridge), ``no-svi`` (no SVI up on the device's bridge and VLAN),
+   bridge), ``vlan-blocked`` (the kernel blocks the VNI's VLAN on the VXLAN
+   device's port, as with spanning tree per VLAN: it stays down until the
+   kernel forwards the VLAN again), ``no-svi`` (no SVI up on the device's
+   bridge and VLAN),
    ``svi-down`` or ``vrf-mismatch`` (the SVI is in another VRF).
 
    A VNI that two or more VXLAN devices carry (Linux allows this on

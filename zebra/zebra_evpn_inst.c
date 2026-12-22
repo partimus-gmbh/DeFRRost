@@ -277,3 +277,149 @@ void zevpn_inventory_number(const struct zevpn_inst_entry *before, unsigned int 
 	darr_free(sb);
 	darr_free(sa);
 }
+
+bool zevpn_vrf_ref_same(const struct zevpn_vrf_ref *a, const struct zevpn_vrf_ref *b)
+{
+	if (!a->object || !b->object)
+		return a->object == b->object;
+	return a->object == b->object && a->id == b->id;
+}
+
+bool zevpn_vrf_facts_usable(const struct zevpn_vrf_facts *facts)
+{
+	return facts->ref.object && facts->active && facts->known && facts->found_by_id;
+}
+
+bool zevpn_l3_live(const struct zevpn_l3_elem *elem)
+{
+	return elem->vrf.object != NULL;
+}
+
+/* The VRF an entry should be bound to now, no object for none. */
+static struct zevpn_vrf_ref l3_due(const struct zevpn_l3_world *world,
+				   const struct zevpn_inst_entry *entry)
+{
+	unsigned int i;
+
+	if (!world->asked.object || !world->transport)
+		return (struct zevpn_vrf_ref){};
+	for (i = 0; i < world->n_vrfs; i++)
+		if (!strcmp(world->vrfs[i].name, entry->linux_vrf))
+			return zevpn_vrf_facts_usable(&world->vrfs[i]) ? world->vrfs[i].ref
+								       : (struct zevpn_vrf_ref){};
+	return (struct zevpn_vrf_ref){};
+}
+
+static void l3_action(struct zevpn_l3_action **phase, enum zevpn_l3_action_kind kind,
+		      const struct zevpn_l3_elem *elem)
+{
+	struct zevpn_l3_action *a = darr_append(*phase);
+
+	memset(a, 0, sizeof(*a));
+	a->kind = kind;
+	a->key = elem->entry.key;
+	a->vni = elem->entry.vni;
+	if (kind == ZEVPN_L3_LOSS || kind == ZEVPN_L3_GAIN) {
+		a->vrf = elem->vrf;
+		a->selection = elem->selection;
+	}
+}
+
+/* One key: its element before (NULL: none) and its entry (NULL: none), into the four phases. */
+static void l3_plan_key(const struct zevpn_l3_elem *before, const struct zevpn_inst_entry *entry,
+			const struct zevpn_l3_world *world, struct zevpn_l3_action **phases,
+			struct zevpn_l3_elem **after)
+{
+	struct zevpn_l3_elem *elem;
+	bool stays = before && entry && before->entry.incarnation == entry->incarnation;
+	bool same;
+
+	if (before && !stays) {
+		if (zevpn_l3_live(before))
+			l3_action(&phases[ZEVPN_L3_LOSS], ZEVPN_L3_LOSS, before);
+		l3_action(&phases[ZEVPN_L3_RETIRE], ZEVPN_L3_RETIRE, before);
+	}
+	if (!entry)
+		return;
+	elem = darr_append(*after);
+	memset(elem, 0, sizeof(*elem));
+	elem->entry = *entry;
+	elem->vrf = l3_due(world, entry);
+	if (elem->vrf.object)
+		elem->selection = world->asked;
+	if (!stays)
+		l3_action(&phases[ZEVPN_L3_MAKE], ZEVPN_L3_MAKE, elem);
+	same = stays && zevpn_vrf_ref_same(&before->vrf, &elem->vrf) &&
+	       zevpn_vrf_ref_same(&before->selection, &elem->selection);
+	if (same)
+		return;
+	if (stays && zevpn_l3_live(before))
+		l3_action(&phases[ZEVPN_L3_LOSS], ZEVPN_L3_LOSS, before);
+	if (zevpn_l3_live(elem))
+		l3_action(&phases[ZEVPN_L3_GAIN], ZEVPN_L3_GAIN, elem);
+}
+
+void zevpn_l3_plan(const struct zevpn_l3_elem *set, unsigned int n_set,
+		   const struct zevpn_l3_world *world, struct zevpn_l3_plan *plan)
+{
+	const struct zevpn_inst_entry **sorted = inv_sorted(world->entries, world->n_entries);
+	struct zevpn_l3_action *phases[ZEVPN_L3_GAIN + 1] = {}, *a;
+	unsigned int i = 0, j = 0;
+	int cmp;
+
+	memset(plan, 0, sizeof(*plan));
+	if (!zevpn_vrf_ref_same(&world->held, &world->asked))
+		plan->selection = (world->held.object ? ZEVPN_SELECTION_OFF : 0) |
+				  (world->asked.object ? ZEVPN_SELECTION_ON : 0);
+	while (i < n_set || j < world->n_entries) {
+		cmp = i == n_set ? 1
+		      : j == world->n_entries
+			      ? -1
+			      : zevpn_inst_key_cmp(&set[i].entry.key, &sorted[j]->key);
+		l3_plan_key(cmp <= 0 ? &set[i] : NULL, cmp >= 0 ? sorted[j] : NULL, world, phases,
+			    &plan->after);
+		if (cmp <= 0)
+			i++;
+		if (cmp >= 0)
+			j++;
+	}
+	for (i = 0; i < array_size(phases); i++) {
+		darr_foreach_p (phases[i], a)
+			*darr_append(plan->actions) = *a;
+		darr_free(phases[i]);
+	}
+	darr_free(sorted);
+}
+
+void zevpn_l3_plan_free(struct zevpn_l3_plan *plan)
+{
+	darr_free(plan->actions);
+	darr_free(plan->after);
+}
+
+bool zevpn_vlan_blocked(bool blocked, enum zevpn_vlan_told told)
+{
+	switch (told) {
+	case ZEVPN_VLAN_TOLD_BLOCKING:
+		return true;
+	case ZEVPN_VLAN_TOLD_FORWARDING:
+	case ZEVPN_VLAN_TOLD_ANOTHER:
+		return false;
+	case ZEVPN_VLAN_TOLD_OTHER:
+	case ZEVPN_VLAN_TOLD_SAME:
+		break;
+	}
+	return blocked;
+}
+
+struct zevpn_vlan_ref_answer zevpn_vlan_ref_step(bool given_back, enum zevpn_vlan_ref_event event,
+						 bool other_holds)
+{
+	switch (event) {
+	case ZEVPN_VLAN_REF_GIVE:
+		return (struct zevpn_vlan_ref_answer){ .given_back = true, .tell = !given_back };
+	case ZEVPN_VLAN_REF_TAKE:
+		return (struct zevpn_vlan_ref_answer){ .tell = given_back || !other_holds };
+	}
+	return (struct zevpn_vlan_ref_answer){ .given_back = given_back };
+}

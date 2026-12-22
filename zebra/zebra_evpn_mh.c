@@ -726,6 +726,22 @@ int zebra_evpn_vl_vxl_bridge_lookup(uint16_t vid, struct zebra_if *vxlan_zif)
 }
 
 
+/* The VLAN names a VNI that its device still carries. */
+static bool zebra_evpn_acc_bd_vni_active(const struct zebra_evpn_access_bd *acc_bd)
+{
+	return acc_bd->vxlan_zif && zebra_vxlan_if_vni_find(acc_bd->vxlan_zif, acc_bd->vni);
+}
+
+bool zebra_evpn_vl_other_vni_holds(uint16_t vid, vni_t vni_id, const struct zebra_if *vxlan_zif)
+{
+	const struct zebra_evpn_access_bd *acc_bd;
+
+	if (!vid || vxlan_zif->brslave_info.bridge_ifindex == IFINDEX_INTERNAL)
+		return false;
+	acc_bd = zebra_evpn_acc_vl_find_index(vid, vxlan_zif->brslave_info.bridge_ifindex);
+	return acc_bd && acc_bd->vni != vni_id && zebra_evpn_acc_bd_vni_active(acc_bd);
+}
+
 /* handle VLAN->VxLAN_IF association */
 void zebra_evpn_vl_vxl_ref(uint16_t vid, vni_t vni_id,
 			   struct zebra_if *vxlan_zif)
@@ -764,7 +780,7 @@ void zebra_evpn_vl_vxl_ref(uint16_t vid, vni_t vni_id,
 	 * increment the vni count and return else continue processing as the
 	 * VNI has changed for this VLAN and needs to be updated
 	 */
-	else if (acc_bd->vxlan_zif && zebra_vxlan_if_vni_find(acc_bd->vxlan_zif, acc_bd->vni)) {
+	else if (zebra_evpn_acc_bd_vni_active(acc_bd)) {
 		tmp_cnt = acc_bd->vni_refcnt;
 		acc_bd->vni_refcnt++;
 		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
@@ -917,7 +933,7 @@ void zebra_evpn_vxl_evpn_set(struct zebra_if *zif, struct zebra_evpn *zevpn)
 	/*
 	 * Binding an L2VNI makes or restores the access bridge domain of its
 	 * VLAN with its VNI: an L3VNI that gave the VLAN back
-	 * (zebra_vxlan_if_vni_deref()) cleared the VNI or freed the entry, and
+	 * (zebra_vxlan_if_vlan_give()) cleared the VNI or freed the entry, and
 	 * the SVI's neighbors find their EVPN by that VNI
 	 * (zebra_evpn_from_svi()). A VLAN another VNI holds stays its.
 	 */
@@ -929,6 +945,7 @@ void zebra_evpn_vxl_evpn_set(struct zebra_if *zif, struct zebra_evpn *zevpn)
 			acc_bd->vni = zevpn->vni;
 			acc_bd->vxlan_zif = zif;
 			acc_bd->vni_refcnt = 1;
+			vni->vlan_given_back = false;
 		}
 	}
 	if (!acc_bd)
@@ -3022,7 +3039,8 @@ void zebra_evpn_es_cleanup(void)
 
 /*
  * Remote ES VTEPs are programmed only by bgpd over ZAPI. Clear them when
- * that client disappears and GR is not holding them. Local ES and ES-EVI
+ * that client disappears and GR is not holding them, and when the EVPN VRF
+ * they were told to is not selected any more. Local ES and ES-EVI
  * state stays. bgpd does not replay these VTEPs across graceful restart,
  * so the caller leaves them installed in that case.
  */

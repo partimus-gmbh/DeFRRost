@@ -387,6 +387,14 @@ static void zebra_evpn_subnets_withdraw(struct zebra_evpn *zevpn)
 						 ZEBRA_IP_PREFIX_ROUTE_DEL);
 }
 
+void zebra_evpn_subnets_end_misplaced(struct zebra_evpn *zevpn)
+{
+	if (!darr_len(zevpn->subnets) || zebra_evpn_in_owner_vrf(zevpn))
+		return;
+	zebra_evpn_subnets_withdraw(zevpn);
+	darr_free(zevpn->subnets);
+}
+
 void zebra_evpn_subnets_resend(struct zebra_evpn *zevpn)
 {
 	struct prefix *p;
@@ -420,9 +428,20 @@ void zebra_evpn_replay_to_client(struct zebra_evpn *zevpn)
 	zebra_evpn_subnets_resend(zevpn);
 }
 
+/*
+ * The id that stands for the VRF svi is in, here and at bgpd: two VRFs can
+ * have one id, and it leads to one of them. The other one has none.
+ */
+static vrf_id_t svi_tenant_vrf_id(const struct interface *svi)
+{
+	if (!svi)
+		return VRF_DEFAULT;
+	return vrf_lookup_by_id(svi->vrf->vrf_id) == svi->vrf ? svi->vrf->vrf_id : VRF_UNKNOWN;
+}
+
 bool zebra_evpn_svi_bind(struct zebra_evpn *zevpn, struct interface *svi)
 {
-	vrf_id_t vrf_id = svi ? svi->vrf->vrf_id : VRF_DEFAULT;
+	vrf_id_t vrf_id = svi_tenant_vrf_id(svi);
 	struct zebra_l3vni *zl3vni;
 
 	if (zevpn->binding->svi_if == svi && zevpn->vrf_id == vrf_id)
@@ -1010,11 +1029,7 @@ int zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 	if (!client || !zevpn_bgp_holds(zevpn))
 		return 0;
 
-	/*
-	 * While EVPN is off for the connected bgpd a zevpn is local only (made
-	 * by an L3VNI to L2VNI transition, kept over a disconnect): EVPN going
-	 * on announces it with the replay.
-	 */
+	/* While EVPN is off nothing is announced: its going on does it with the replay. */
 	if (!zebra_evpn_on()) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("VNI %u: EVPN is off, not announced", zevpn->vni);
@@ -1024,6 +1039,13 @@ int zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 	if (zebra_evpn_vlan_unmapped(zevpn)) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("VNI %u has no VLAN on its bridge, not announced", zevpn->vni);
+		return 0;
+	}
+
+	if (zevpn->binding->vxlan_if &&
+	    zebra_vxlan_if_vlan_blocked(zevpn->binding->vxlan_if->info, zevpn->vni)) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("VNI %u: the kernel blocks its VLAN, not announced", zevpn->vni);
 		return 0;
 	}
 

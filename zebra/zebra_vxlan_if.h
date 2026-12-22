@@ -42,6 +42,8 @@ zebra_vxlan_if_vni_find(const struct zebra_if *zif, vni_t vni);
  * for a NULL zif, a device on no bridge or on one without VLAN filtering.
  */
 extern bool zebra_vxlan_if_vlan_unmapped(const struct zebra_if *zif, vni_t vni);
+/* Whether the kernel blocks the access VLAN of vni on zif's port. */
+extern bool zebra_vxlan_if_vlan_blocked(const struct zebra_if *zif, vni_t vni);
 extern vlanid_t zebra_vxlan_if_fdb_vid(const struct zebra_if *zif,
 				       const struct zebra_vxlan_vni *vni);
 extern struct zebra_vxlan_vni *
@@ -70,7 +72,14 @@ extern int zebra_vxlan_if_down(struct interface *ifp);
 extern int zebra_vxlan_if_vni_up(struct interface *ifp,
 				 struct zebra_vxlan_vni *vni);
 extern int zebra_vxlan_if_up(struct interface *ifp);
-extern int zebra_vxlan_if_vni_deref(struct zebra_if *zif, vni_t vni);
+/*
+ * The reference of zif on the access VLAN of its VNI vnip, for the instances
+ * of the VNI: one that no longer uses the VLAN gives it back, one that does
+ * takes it. Each is told as often as it happens, the VLAN counts the device
+ * once. vnip stays in the device's VNIs, which are the kernel's.
+ */
+extern void zebra_vxlan_if_vlan_give(struct zebra_if *zif, struct zebra_vxlan_vni *vnip);
+extern void zebra_vxlan_if_vlan_take(struct zebra_if *zif, struct zebra_vxlan_vni *vnip);
 extern int zebra_vxlan_if_vni_del(struct interface *ifp, vni_t vni);
 extern int zebra_vxlan_if_del(struct interface *ifp);
 extern int zebra_vxlan_if_vni_table_add_update(struct interface *ifp,

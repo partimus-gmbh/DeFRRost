@@ -191,6 +191,8 @@ struct wq_evpn_wrapper {
 	struct prefix prefix;
 	struct ipaddr vtep_ip;
 	struct ipaddr peer_vtep; /* of a remote MAC/IP route, for reports */
+	/* zebra_evpn_selection_number() when it was queued */
+	uint64_t selection;
 	/* the session that sent remote state (REM_*), NULL for the others */
 	const struct zserv *client;
 };
@@ -2423,7 +2425,16 @@ static void process_subq_evpn(struct listnode *lnode)
 	if (!w)
 		return;
 
-	if (w->type == WQ_EVPN_WRAPPER_TYPE_VRFROUTE) {
+	if (w->type != WQ_EVPN_WRAPPER_TYPE_VRFROUTE &&
+	    w->selection != zebra_evpn_selection_number()) {
+		/*
+		 * Remote state (REM_*) told to an EVPN VRF that is not
+		 * selected any more: that state ended with the selection.
+		 */
+		if (IS_ZEBRA_DEBUG_RIB_DETAILED)
+			zlog_debug("%s: remote EVPN %s of an earlier EVPN VRF dropped", __func__,
+				   w->add_p ? "add" : "delete");
+	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_VRFROUTE) {
 		if (w->add_p)
 			zebra_vxlan_evpn_vrf_route_add(w->vrf_id, &w->macaddr,
 						       &w->ip, &w->prefix);
@@ -3470,8 +3481,10 @@ static int rib_meta_queue_nhg_del(struct meta_queue *mq, void *data)
 
 static int rib_meta_queue_evpn_add(struct meta_queue *mq, void *data)
 {
+	struct wq_evpn_wrapper *w = data;
 	uint64_t curr, high;
 
+	w->selection = zebra_evpn_selection_number();
 	listnode_add(mq->subq[META_QUEUE_EVPN], data);
 	mq->size++;
 	atomic_fetch_add_explicit(&mq->total_metaq, 1, memory_order_relaxed);
