@@ -52,13 +52,10 @@ static bool possible(const struct nhg_fib_state *state)
 	return !state->stale || state->installed || state->queued;
 }
 
-/* an answer comes to a request, and a request is sent when none is waiting */
+/* a request is sent when none is waiting, an answer may come late or twice */
 static bool can_happen(const struct nhg_fib_state *state, enum nhg_fib_event event)
 {
 	switch (event) {
-	case NHG_FIB_ACCEPTED:
-	case NHG_FIB_REFUSED:
-		return state->queued;
 	case NHG_FIB_SENT:
 	case NHG_FIB_NOT_SENT:
 		return !state->queued;
@@ -66,6 +63,8 @@ static bool can_happen(const struct nhg_fib_state *state, enum nhg_fib_event eve
 	case NHG_FIB_OUTDATED:
 	case NHG_FIB_LOST:
 	case NHG_FIB_FORGOTTEN:
+	case NHG_FIB_ACCEPTED:
+	case NHG_FIB_REFUSED:
 		return true;
 	}
 	return false;
@@ -95,6 +94,11 @@ static bool holds(const struct nhg_fib_state *before, const struct step *step,
 	bool answer = step->event == NHG_FIB_ACCEPTED || step->event == NHG_FIB_REFUSED;
 	bool counts = !before->stale && step->named;
 	bool ok = true;
+
+	if (answer && !before->queued)
+		return is(action == NHG_FIB_NOTHING && after->installed == before->installed &&
+				  !after->queued && after->stale == before->stale,
+			  "an answer nobody waits for changes nothing", before, step);
 
 	ok &= is(possible(after), "stale is said of something", before, step);
 	ok &= is(action != NHG_FIB_SEND || step->usable, "only a usable group is sent", before,

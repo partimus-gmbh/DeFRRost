@@ -131,6 +131,8 @@ static struct {
 
 	unsigned int total; /* requests since the start of the run */
 	bool refuse_next;
+	unsigned int refuse_gateways; /* nexthops it refuses for good */
+	bool refuse_groups;
 } kernel;
 
 static struct object *kernel_find(uint32_t id)
@@ -166,6 +168,19 @@ static void kernel_drop(uint32_t id)
 	}
 }
 
+static bool kernel_refuses(const struct nexthop *nh)
+{
+	enum gateway gw;
+	struct in_addr addr;
+
+	for (gw = 0; gw < GATEWAYS; gw++) {
+		inet_pton(AF_INET, gateways[gw].address, &addr);
+		if (kernel.refuse_gateways & (1U << gw) && addr.s_addr == nh->gate.ipv4.s_addr)
+			return true;
+	}
+	return false;
+}
+
 static bool kernel_add(const struct zebra_dplane_ctx *ctx)
 {
 	uint32_t id = dplane_ctx_get_nhe_id(ctx);
@@ -177,6 +192,8 @@ static bool kernel_add(const struct zebra_dplane_ctx *ctx)
 
 	if (count) {
 		assert(count <= GATEWAYS);
+		if (kernel.refuse_groups)
+			return false;
 		for (i = 0; i < count; i++) {
 			obj = kernel_find(members[i].id);
 			if (!obj || obj->count)
@@ -184,7 +201,7 @@ static bool kernel_add(const struct zebra_dplane_ctx *ctx)
 			new.members[i] = members[i];
 		}
 	} else {
-		if (!kernel.up[nh->ifindex - LINK_IFINDEX(0)])
+		if (!kernel.up[nh->ifindex - LINK_IFINDEX(0)] || kernel_refuses(nh))
 			return false;
 		new.ifindex = nh->ifindex;
 		new.gate = nh->gate.ipv4.s_addr;
@@ -435,11 +452,11 @@ static void collect(struct hash_bucket *bucket, void *arg)
 }
 
 /* the daemon takes its groups back, the timers of all entries run out */
-static bool release_all(void)
+static void give_back(void)
 {
 	struct nhg_hash_entry *parked;
 	const uint32_t ids[] = { GROUP_ID, OTHER_GROUP_ID };
-	size_t i, left = 0;
+	size_t i;
 
 	for (i = 0; i < array_size(ids); i++) {
 		struct nhg_hash_entry *nhe = zebra_nhg_proto_del(ids[i], ZEBRA_ROUTE_SHARP);
@@ -455,6 +472,13 @@ static bool release_all(void)
 			zebra_nhg_decrement_ref(parked);
 		}
 	} while (parked);
+}
+
+static bool release_all(void)
+{
+	size_t i, left = 0;
+
+	give_back();
 	if (!settle())
 		return false;
 
@@ -683,6 +707,99 @@ static bool answer_to_the_group_before(void)
 	ok = expect(CHECK_FLAG(zebra_nhg_lookup_id(GROUP_ID)->flags, NEXTHOP_GROUP_QUEUED),
 		    "the new group still waits for its own answer");
 	ok = settle() && kernel_has(GROUP_ID, 1U << GW_A) && zebra_says_installed(GROUP_ID) && ok;
+	return release_all() && ok;
+}
+
+/* the answers to a group that is deleted since say nothing of its successor */
+static bool answers_to_a_deleted_group(void)
+{
+	bool ok;
+
+	start(true, true);
+	group_add(GROUP_ID, ALL);
+	while (kernel.waiting)
+		kernel_step();
+	give_back();
+	ok = expect(!zebra_nhg_lookup_id(GROUP_ID), "zebra has no group between the two");
+	group_add(GROUP_ID, 1U << GW_A);
+	while (kernel.answered)
+		answer_step();
+	ok = expect(CHECK_FLAG(zebra_nhg_lookup_id(GROUP_ID)->flags, NEXTHOP_GROUP_QUEUED),
+		    "the new group still waits for its own answer") &&
+	     ok;
+	ok = settle() && kernel_has(GROUP_ID, 1U << GW_A) && zebra_says_installed(GROUP_ID) && ok;
+	return release_all() && ok;
+}
+
+/* an answer that comes once more, after the kernel dropped what it was about */
+static bool answer_that_comes_twice(void)
+{
+	const unsigned int mask = (1U << GW_A) | (1U << GW_B1);
+	struct zebra_dplane_ctx *again = dplane_ctx_alloc();
+	struct nhg_hash_entry *group, *member = NULL;
+	struct nhg_connected *dep;
+	bool ok;
+
+	start(true, true);
+	group = group_add(GROUP_ID, mask);
+	frr_each (nhg_connected_tree, &group->nhg_depends, dep)
+		if (dep->nhe->ifp == links[LINK_A])
+			member = dep->nhe;
+	assert(member);
+	ok = settle();
+	assert(dplane_ctx_nexthop_init(again, DPLANE_OP_NH_INSTALL, member) == 0);
+	dplane_ctx_set_status(again, ZEBRA_DPLANE_REQUEST_SUCCESS);
+
+	kernel_link(LINK_A, false);
+	change_step();
+	zebra_nhg_dplane_result(again);
+	dplane_ctx_fini(&again);
+	ok = expect(!CHECK_FLAG(member->flags, NEXTHOP_GROUP_INSTALLED),
+		    "the second answer installs nothing") &&
+	     ok;
+	kernel_link(LINK_A, true);
+	ok = settle() && kernel_has(GROUP_ID, mask) && zebra_says_installed(GROUP_ID) && ok;
+	return release_all() && ok;
+}
+
+/* one request for each who wants it, and none without */
+static bool refused_for_good(void)
+{
+	unsigned int i, before;
+	bool ok;
+
+	start(true, true);
+	kernel.refuse_gateways = 1U << GW_B1;
+	group_add(GROUP_ID, (1U << GW_A) | (1U << GW_B1));
+	ok = settle() && kernel_has(GROUP_ID, 1U << GW_A) && zebra_says_installed(GROUP_ID);
+	/* two nexthops, the group with both and the group with the one it took */
+	ok = expect(kernel.total == 4, "four requests, not %u", kernel.total) && ok;
+	for (i = 0; i < 3; i++) {
+		before = kernel.total;
+		route_wants(GROUP_ID);
+		ok = settle() && kernel_has(GROUP_ID, 1U << GW_A) &&
+		     zebra_says_installed(GROUP_ID) && ok;
+		ok = expect(kernel.total == before + 1, "one request for the nexthop, not %u",
+			    kernel.total - before) &&
+		     ok;
+	}
+	ok = release_all() && ok;
+
+	start(true, true);
+	kernel.refuse_groups = true;
+	group_add(GROUP_ID, ALL);
+	ok = settle() && ok;
+	ok = expect(kernel.total == GATEWAYS + 1, "one request for each entry, not %u in all",
+		    kernel.total) &&
+	     ok;
+	for (i = 0; i < 3; i++) {
+		before = kernel.total;
+		route_wants(GROUP_ID);
+		ok = settle() && ok;
+		ok = expect(kernel.total == before + 1, "one request for the group, not %u",
+			    kernel.total - before) &&
+		     ok;
+	}
 	return release_all() && ok;
 }
 
@@ -1275,6 +1392,10 @@ static const struct {
 	{ "an answer to a request that was not sent installs nothing", pretended_answer },
 	{ "an answer to the group before does not install its replacement",
 	  answer_to_the_group_before },
+	{ "answers to a group deleted since do not install its successor",
+	  answers_to_a_deleted_group },
+	{ "an answer that comes twice counts once", answer_that_comes_twice },
+	{ "what is refused for good is sent once for each who wants it", refused_for_good },
 	{ "a refused replacement is sent again", refused_replacement },
 	{ "a refused replacement is deleted in the end", refused_replacement_is_deleted },
 	{ "every order of events ends with the group as it is", every_order },
