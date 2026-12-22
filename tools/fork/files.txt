@@ -533,6 +533,8 @@ zebra/zebra_fec_label.c
 zebra/zebra_fec_label.h
 zebra/zebra_fpm_conf.c
 zebra/zebra_fpm_conf.h
+zebra/zebra_nhg_fib.c
+zebra/zebra_nhg_fib.h
 zebra/zebra_pw_name.c
 zebra/zebra_pw_name.h
 zebra/zebra_rib_update.c
