@@ -3555,6 +3555,12 @@ void vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn)
 		vrf_import_pass(path_vpn, VRF_IMPORT_OUT, NULL);
 }
 
+void vpn_leak_to_vrf_reap(struct bgp_path_info *path_vpn)
+{
+	if (bgp_copy_has_kind(path_vpn, BGP_COPY_VRF_IMPORT))
+		vrf_import_pass(path_vpn, VRF_IMPORT_REAP, NULL);
+}
+
 void vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi)
 {
 	struct bgp_dest *bn;

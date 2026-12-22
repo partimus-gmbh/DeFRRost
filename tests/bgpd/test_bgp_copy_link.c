@@ -23,8 +23,9 @@
  * hold. C1 is a copy over MPLS, C3 over SRv6. A copy of S is made while S
  * is in its table, C2 while C1 is. A reap needs its path made and in its
  * table. The reap of S withdraws its copies: C1 and C3, where in their
- * table, are flagged removed, and with C1 its import C2. A copy flagged
- * removed is imported no more: no C2 is made from it. Every order is run
+ * table, are flagged removed, and with C1 its import C2. So does the
+ * reap of C1 with C2. A copy flagged removed is imported no more: no C2 is
+ * made from it. Every order is run
  * from a fresh state. After every event the audit finds no error and no event,
  * every link it walks has its copy in a table, and the record of S lists
  * exactly the copies of S still in their table, the record of C1 exactly
@@ -226,7 +227,7 @@ enum { P_S, P_C1, P_C2, P_C3, P_COUNT };
 struct model {
 	bool made[P_COUNT];
 	bool in_table[P_COUNT];
-	/* flagged removed: the copies withdrawn, by the reap of S, in their table then */
+	/* flagged removed: the copies withdrawn, by the reap of S or of C1, in their table then */
 	bool removed[P_COUNT];
 	bool hold;
 };
@@ -301,8 +302,10 @@ static void model_apply(struct model *m, int e)
 	if (e == E_REAP_S) {
 		m->removed[P_C1] = m->in_table[P_C1];
 		m->removed[P_C3] = m->in_table[P_C3];
-		m->removed[P_C2] = m->in_table[P_C1] && m->in_table[P_C2];
+		m->removed[P_C2] |= m->in_table[P_C1] && m->in_table[P_C2];
 	}
+	if (e == E_REAP_C1)
+		m->removed[P_C2] = m->in_table[P_C2];
 }
 
 static void apply(int e)

@@ -103,8 +103,9 @@ extern void bgp_copy_link(struct bgp_copy_link *link, struct bgp_path_info *copy
 extern void bgp_copy_unlink(struct bgp_copy_link *link);
 /*
  * The reap of pi from dest, first, while dest is held: a source of VPN
- * export leaves it (vpn_leak_from_vrf_reap()), then a copy's link leaves
- * its record (bgp_copy_unlink()).
+ * export leaves it (vpn_leak_from_vrf_reap()), the imports of a VPN path go
+ * (vpn_leak_to_vrf_reap()), then a copy's link leaves its record
+ * (bgp_copy_unlink()).
  */
 extern void bgp_copy_reap(struct bgp_dest *dest, struct bgp_path_info *pi);
 /* A VPN export copy takes over the key of another transport. */

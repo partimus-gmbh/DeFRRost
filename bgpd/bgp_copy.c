@@ -108,6 +108,7 @@ void bgp_copy_unlink(struct bgp_copy_link *link)
 void bgp_copy_reap(struct bgp_dest *dest, struct bgp_path_info *pi)
 {
 	vpn_leak_from_vrf_reap(dest, pi);
+	vpn_leak_to_vrf_reap(pi);
 	if (pi->extra && pi->extra->vrfleak)
 		bgp_copy_unlink(&pi->extra->vrfleak->link);
 }

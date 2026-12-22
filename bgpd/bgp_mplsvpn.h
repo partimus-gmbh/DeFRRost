@@ -104,6 +104,12 @@ extern void vpn_leak_to_vrf_update(struct bgp *from_bgp, struct bgp_path_info *p
  * once, whatever the import policies say and also in a leak hold.
  */
 extern void vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn);
+/*
+ * The reap of path_vpn, before it leaves its destination: the imports it
+ * still has go, those that no withdrawal before it took. Read from its
+ * record alone.
+ */
+extern void vpn_leak_to_vrf_reap(struct bgp_path_info *path_vpn);
 
 extern void vpn_leak_zebra_vrf_label_update(struct bgp *bgp, afi_t afi);
 extern void vpn_leak_zebra_vrf_label_withdraw(struct bgp *bgp, afi_t afi);
