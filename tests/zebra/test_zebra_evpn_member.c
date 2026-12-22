@@ -22,7 +22,9 @@
 
 #include <net/if.h>
 #include <linux/if.h>
+#include <linux/neighbour.h>
 #include <linux/rtnetlink.h>
+#include <sys/wait.h>
 
 #include "lib/command.h"
 #include "lib/debug.h"
@@ -118,9 +120,13 @@ static struct zebra_vrf *zvrf_default(void)
 /* The kernel's VRF device name with the id vrf_id and its table, as zebra takes a link of it */
 static void vrf_device(const char *name, vrf_id_t vrf_id, uint32_t table)
 {
-	struct vrf *vrf = vrf_update(vrf_id, name);
+	struct vrf *had = vrf_lookup_by_id(vrf_id), *vrf;
+	bool renamed = had && !strmatch(had->name, name);
 
+	vrf = vrf_update(vrf_id, name);
 	assert(vrf);
+	if (renamed && vrf == had)
+		zebra_vrf_renamed(vrf);
 	zebra_vrf_device_table(vrf, table);
 }
 
@@ -813,6 +819,501 @@ static void vlan_next_vni(void)
 	vxlan_free(vx2);
 }
 
+/* ------------------------------------------------------------------ */
+/* the L3 instances and the selection follow the declaration          */
+/* ------------------------------------------------------------------ */
+
+/* These cases leave the VRFs as they like: each runs in a child of its own. */
+static void in_child(const char *name, void (*rows)(void))
+{
+	int status = 0;
+	pid_t pid;
+
+	fflush(NULL);
+	pid = fork();
+	assert(pid >= 0);
+	if (!pid) {
+		rows();
+		fflush(NULL);
+		/* a status of its own for failed cases: a sanitizer's end has 1 */
+		_exit(failed ? 3 : 0);
+	}
+	waitpid(pid, &status, 0);
+	if (!WIFEXITED(status) || WEXITSTATUS(status))
+		failed = 1;
+	check(name, WIFEXITED(status) && WEXITSTATUS(status) != 1 ? "ended" : "died", "ended");
+}
+
+/* an L3VNI's instance: "none", "held:" or "in VRF 10:", and its members */
+static void check_l3(const char *name, vni_t vni, const char *want)
+{
+	const struct zebra_l3vni *l3 = zl3vni_lookup(vni);
+	char got[256] = "none";
+
+	if (l3) {
+		if (l3->vrf_id == VRF_UNKNOWN)
+			strlcpy(got, "held:", sizeof(got));
+		else
+			snprintfrr(got, sizeof(got), "in VRF %u:", l3->vrf_id);
+		members_text(vni, got, sizeof(got));
+	}
+	check(name, got, want);
+}
+
+/* a vrf entry with an L3VNI, and one over which the domain runs */
+#define TENANT_L3_JSON(name, vni)                                                                 \
+	"{\"name\":\"" name                                                                       \
+	"\",\"type\":\"tenant\",\"frr-services:l3vpn\":{\"domain\":[{\"name\":"                   \
+	"\"dc\",\"evpn\":{\"l3vni\":" vni "}}]}}"
+#define U_JSON	      "{\"name\":\"U\",\"type\":\"underlay\"}"
+#define U_DOMAIN_JSON "{\"name\":\"dc\",\"underlay-vrf\":\"U\",\"transport\":{\"vxlan\":{}}}"
+#define U_ID	      60
+
+/* as declare_red(), over the VRF U */
+static void declare_over_u(const char *red, const char *vpls)
+{
+	char json[2048];
+
+	snprintfrr(json, sizeof(json),
+		   "{\"frr-vrf:vrf\":[" DEFAULT_JSON "," U_JSON
+		   ",%s],\"frr-services:services\":{\"domain\":[" U_DOMAIN_JSON "],\"vpls\":[%s]}}",
+		   red, vpls);
+	declare_json(json);
+}
+
+/* RED's devices: the bridge domain's SVI, the L3VNI's device and SVI, which is up */
+static struct interface *red_vx, *red_l3svi;
+
+static void red_devices(void)
+{
+	svi_new(RED_ID);
+	red_vx = vxlan_new("vx-l3", false, RED_L3VNI, L3_VLAN);
+	red_l3svi = red_svi_new("svi-l3", L3_VLAN);
+	svi_up(red_l3svi, true);
+}
+
+static void members_rows(void)
+{
+	const struct zebra_l3vni *l3;
+
+	red_devices();
+	declare_red(RED_L3_JSON("4001"), RED_BD_JSON("bd100", "100"));
+	check_l3("members: a bound instance lists its bridge domain", RED_L3VNI, "in VRF 10: 100");
+	vrf_device_gone("RED");
+	check_l3("members: an instance outlives its VRF and lists none", RED_L3VNI, "held:");
+	declare_red(RED_L3_JSON("4001"), "");
+	declare_red(RED_L3_JSON("4001"), RED_BD_JSON("bd100", "100"));
+	check_l3("members: a bridge domain made again joins no held instance", RED_L3VNI, "held:");
+	vrf_device("RED", RED_ID, RED_TABLE);
+	check_l3("members: the VRF back, the list is built", RED_L3VNI, "in VRF 10: 100");
+	l3 = zl3vni_lookup(RED_L3VNI);
+	check("members: the list names the instance that is there",
+	      l3 && listcount(l3->l2vnis) == 1 &&
+			      listgetdata(listhead(l3->l2vnis)) == zebra_evpn_lookup(BD_VNI)
+		      ? "yes"
+		      : "no",
+	      "yes");
+}
+
+/* A declared L3VNI without its VRF: its devices come and go, bgpd hears nothing. */
+static void held_rows(void)
+{
+	struct ipaddr vtep = { .ipa_type = IPADDR_V4 }, nh = { .ipa_type = IPADDR_V4 };
+	struct ethaddr mac = { .octet = { 2, 0, 0, 0, 1, 1 } };
+	struct zebra_l3vni *l3;
+	unsigned int first;
+	char got[64];
+
+	red_devices();
+	inet_pton(AF_INET, "192.0.2.2", &vtep.ipaddr_v4);
+	inet_pton(AF_INET, "192.0.2.2", &nh.ipaddr_v4);
+	zrouter.graceful_restart = true;
+	declare_red(RED_L3_JSON("4001"), "");
+	vrf_device_gone("RED");
+	first = sent_count();
+	svi_up(red_l3svi, false);
+	vxlan_up(red_vx, false);
+	vxlan_up(red_vx, true);
+	svi_up(red_l3svi, true);
+	check_l3("held: the instance stays", RED_L3VNI, "held:");
+	check_sent("held: its devices' events send nothing", first, "");
+	zebra_vxlan_stale_remote_mac_add(red_vx, &mac, vtep, false, RED_L3VNI);
+	zebra_vxlan_handle_kernel_neigh_update(red_l3svi, bridge, &nh, &mac, NUD_NOARP, true,
+					       false, false, false);
+	l3 = zl3vni_lookup(RED_L3VNI);
+	snprintfrr(got, sizeof(got), "%lu router MACs, %zu next hops",
+		   l3 ? hashcount(l3->rmac_table) : 99,
+		   l3 ? zebra_neigh_db_count(l3->nh_table) : 99);
+	check("held: it takes in no router MAC and no next hop", got, "0 router MACs, 0 next hops");
+	vrf_device("RED", RED_ID, RED_TABLE);
+	zebra_vxlan_stale_remote_mac_add(red_vx, &mac, vtep, false, RED_L3VNI);
+	zebra_vxlan_handle_kernel_neigh_update(red_l3svi, bridge, &nh, &mac, NUD_NOARP, true,
+					       false, false, false);
+	l3 = zl3vni_lookup(RED_L3VNI);
+	snprintfrr(got, sizeof(got), "%lu router MACs, %zu next hops",
+		   l3 ? hashcount(l3->rmac_table) : 99,
+		   l3 ? zebra_neigh_db_count(l3->nh_table) : 99);
+	check("held: bound again it takes both in", got, "1 router MACs, 1 next hops");
+}
+
+/* A held L3VNI on a single VXLAN device: its shared next hops hear of the port, bgpd does not. */
+static void held_svd_rows(void)
+{
+	struct interface *vx = vxlan_new("vx-svd", true, 4010, 50);
+	unsigned int first, notices;
+
+	declare_red(RED_L3_JSON("4010"), "");
+	vrf_device_gone("RED");
+	first = sent_count();
+	notices = svd_notices();
+	vxlan_up(vx, false);
+	check("held: a single VXLAN device's port down is told to its next hops",
+	      svd_notices() == notices + 1 ? "once" : "not once", "once");
+	check_sent("held: and to no bgpd", first, "");
+}
+
+/* Two VRF objects with one id: the index gives the one that was there first. */
+static void identity_rows(void)
+{
+	struct vrf *blue, *dup = vrf_lookup_by_id(UNNAMED_ID);
+
+	declare_red(TENANT_L3_JSON("BLUE", "4001"), "");
+	check_l3("identity: no VRF of the name", RED_L3VNI, "held:");
+	blue = vrf_get(VRF_UNKNOWN, "BLUE");
+	SET_FLAG(blue->status, VRF_CONFIGURED);
+	vrf_device("BLUE", UNNAMED_ID, 1030);
+	assert(vrf_is_enabled(blue) && blue->vrf_id == UNNAMED_ID &&
+	       vrf_lookup_by_id(UNNAMED_ID) == dup);
+	check_l3("identity: a VRF its id does not lead to is not bound", RED_L3VNI, "held:");
+	vrf_device("DUP", UNNAMED_ID, 1031);
+	declare_red(TENANT_L3_JSON("BLUE", "4001") "," TENANT_L3_JSON("DUP", "4002"), "");
+	check_l3("identity: the VRF its id leads to is bound", 4002, "in VRF 30:");
+	check_l3("identity: the other one of the id is not", RED_L3VNI, "held:");
+	vrf_device_gone("BLUE");
+	check("identity: it goes and every other VRF is found by its id",
+	      vrf_lookup_by_id(VRF_DEFAULT) && vrf_lookup_by_id(RED_ID) &&
+			      vrf_lookup_by_id(UNNAMED_ID) == dup
+		      ? "yes"
+		      : "no",
+	      "yes");
+	check_l3("identity: the VRF bound stays bound", 4002, "in VRF 30:");
+}
+
+/* the vrf entry default with an L3VNI */
+#define L3VPN_4000_JSON "{\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4000}}]}"
+#define DEFAULT_L3_JSON                                                                           \
+	"{\"name\":\"default\",\"type\":\"shared\",\"frr-services:l3vpn\":" L3VPN_4000_JSON "}"
+
+/* The default VRF has the id 0, which is an id like any other. */
+static void default_vrf_rows(void)
+{
+	struct interface *svi;
+	unsigned int first;
+	char want[256];
+
+	vxlan_new("vx-l3", false, DFLT_L3VNI, L3_VLAN);
+	svi = dev_new("svi-l3", ZEBRA_IF_VLAN, VRF_DEFAULT);
+	((struct zebra_if *)svi->info)->link = bridge;
+	((struct zebra_if *)svi->info)->l2info.vl.vid = L3_VLAN;
+	set_up(svi, false);
+	declare_json("{\"frr-vrf:vrf\":[" DEFAULT_L3_JSON
+		     "],\"frr-services:services\":{\"domain\":[" DOMAIN_JSON "]}}");
+	check_l3("default VRF: its L3VNI is bound", DFLT_L3VNI, "in VRF 0:");
+	first = sent_count();
+	svi_up(svi, true);
+	snprintfrr(want, sizeof(want),
+		   "L3VNI_ADD vrf 0 vni 4000 rmac 00:00:00:00:00:00 ip 192.0.2.1 svi %u vrr 00:00:00:00:00:00",
+		   svi->ifindex);
+	check_sent("default VRF: and announced", first, want);
+}
+
+/* The tenant's VRF is renamed, named late, or comes back with another id. */
+static void subnet_rows(void)
+{
+	char add[256], want[1024];
+	unsigned int first;
+
+	red_devices();
+	snprintfrr(add, sizeof(add), RED_ADD_FMT, red_l3svi->ifindex);
+	declare_red(RED_L3_JSON("4001"), RED_BD_JSON("bd100", "100"));
+	/* zebra looks at the subnets of an SVI again soon after a rename */
+	first = sent_count();
+	vrf_device("RED9", RED_ID, RED_TABLE);
+	zebra_settle();
+	vrf_device("GREEN", 40, 1040);
+	check_sent("subnets: the VRF renamed and another VRF's event, each goes once", first,
+		   "PREFIX_DEL vrf 10 10.1.0.0/24; VRF_ADD vrf 40 GREEN; L3VNI_DEL vrf 10 vni 4001");
+	first = sent_count();
+	vrf_device("RED", RED_ID, RED_TABLE);
+	zebra_settle();
+	vrf_device_gone("GREEN");
+	snprintfrr(want, sizeof(want), "PREFIX_ADD vrf 10 10.1.0.0/24; %s; VRF_DELETE vrf 40", add);
+	check_sent("subnets: the name back and another VRF's event, each comes once", first, want);
+
+	first = sent_count();
+	vrf_device("RED", 11, RED_TABLE);
+	snprintfrr(want, sizeof(want),
+		   "L3VNI_DEL vrf 10 vni 4001; PREFIX_DEL vrf 10 10.1.0.0/24; VRF_DELETE vrf 10; "
+		   "VRF_ADD vrf 11 RED; L3VNI_ADD vrf 11%s; PREFIX_ADD vrf 11 10.1.0.0/24",
+		   add + strlen("L3VNI_ADD vrf 10"));
+	check_sent("subnets: another id, the old one's go first", first, want);
+}
+
+#define LATE_EVPN_JSON "{\"vni\":100,\"advertise-subnet-prefix-route\":\"enable\"}"
+#define LATE_BD_JSON   "{\"name\":\"dc\",\"evpn\":" LATE_EVPN_JSON "}"
+
+/* The name of a VRF known by its id alone comes late. */
+static void named_late_rows(void)
+{
+	unsigned int first;
+
+	svi_new(UNNAMED_ID);
+	declare_red(TENANT_L3_JSON("LATE", "4001"),
+		    "{\"name\":\"bd100\",\"vrf\":\"LATE\",\"domain\":[" LATE_BD_JSON "]}");
+	first = sent_count();
+	vrf_device("LATE", UNNAMED_ID, 1030);
+	check_sent("named late: the subnet follows the VRF", first,
+		   "VRF_ADD vrf 30 LATE; PREFIX_ADD vrf 30 10.1.0.0/24");
+	check_l3("named late: the L3VNI is bound and has its member", RED_L3VNI, "in VRF 30: 100");
+}
+
+static void session_rows(void)
+{
+	struct zserv *second;
+	unsigned int first;
+
+	red_devices();
+	declare_red(RED_L3_JSON("4001"), "");
+	/* the first session has not ended yet */
+	second = bgpd_connect();
+	first = sent_count();
+	svi_up(red_l3svi, false);
+	check_sent("sessions: an SVI down is told", first, "L3VNI_DEL vrf 10 vni 4001");
+	check("sessions: the newest session is told",
+	      sent_at(first) && sent_at(first)->to == second ? "yes" : "no", "yes");
+	first = sent_count();
+	vrf_device_gone("RED");
+	check_sent("sessions: a loss of an instance that was down is told once more", first,
+		   "L3VNI_DEL vrf 10 vni 4001; VRF_DELETE vrf 10; VRF_DELETE vrf 10");
+	first = sent_count();
+	declare_red(RED_JSON, "");
+	check_sent("sessions: the end of a held instance is not told", first, "");
+	check_l3("sessions: it ended", RED_L3VNI, "none");
+}
+
+/*
+ * RED's L3VNI is published, bgpd goes, the underlay and the L3VNI go, bgpd
+ * comes back: it keeps the L3VNI. The underlay is back with the id u_id.
+ */
+static void stale_l3vni(const char *what, vrf_id_t u_id)
+{
+	char name[128];
+	struct zserv *before = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+	unsigned int first;
+
+	red_devices();
+	vrf_device("U", U_ID, 1060);
+	declare_over_u(RED_L3_JSON("4001"), "");
+	bgpd_evpn_set("U");
+	bgpd_instance_set("RED", true);
+	bgpd_ipvrf_set("RED", RED_L3VNI);
+	bgpd_ask_all();
+	kernel_reads_end();
+	bgpd_sync();
+	snprintfrr(name, sizeof(name), "%s: the L3VNI is published", what);
+	check_red(name, "L3VNI 4001");
+	bgpd_disconnect(before);
+	vrf_device_gone("U");
+	declare_over_u(RED_JSON, "");
+	bgpd_connect();
+	first = sent_count();
+	bgpd_ask_all();
+	snprintfrr(name, sizeof(name), "%s: the underlay away, the request is kept", what);
+	check_sent(name, first, "DONE vrf 0 all vni 0 incomplete not ready");
+	snprintfrr(name, sizeof(name), "%s: bgpd has the L3VNI and no binding", what);
+	check(name, bgpd_bound("RED") || !bgpd_replay_out() ? "no" : "yes", "yes");
+	vrf_device("U", u_id, 1060);
+	kernel_reads_end();
+}
+
+static void break_rows(void)
+{
+	stale_l3vni("break", U_ID);
+	check("break: the kept request is answered", bgpd_replay_out() ? "no" : "yes", "yes");
+	check_red("break: the answer alone sweeps nothing", "L3VNI 4001");
+	bgpd_sync();
+	check_red("break: the echo of its SYNC does", "-");
+}
+
+static void break_other_id_rows(void)
+{
+	stale_l3vni("break, another id", U_ID + 1);
+	bgpd_sync();
+	check("break, another id: bgpd refuses the answer", bgpd_replay_out() ? "yes" : "no",
+	      "yes");
+	check_red("break, another id: and keeps the L3VNI", "L3VNI 4001");
+}
+
+/* no add of a VNI or an L3VNI in front of the last delete of one */
+static void check_dels_first(const char *name, unsigned int first)
+{
+	const char *got = "deletes, then adds";
+	unsigned int i, dels = 0, adds = 0;
+
+	for (i = first; i < sent_count(); i++) {
+		uint16_t command = sent_at(i)->command;
+
+		if (command == ZEBRA_VNI_ADD || command == ZEBRA_L3VNI_ADD) {
+			adds++;
+		} else if (command == ZEBRA_VNI_DEL || command == ZEBRA_L3VNI_DEL) {
+			dels++;
+			if (adds)
+				got = "an add in front of a delete";
+		}
+	}
+	if (!dels || !adds)
+		got = "not both";
+	check(name, got, "deletes, then adds");
+}
+
+static void one_commit_rows(void)
+{
+	unsigned int first;
+
+	red_devices();
+	vxlan_new("vx-new", false, 4002, 41);
+	svi_up(red_svi_new("svi-new", 41), true);
+	vxlan_new("vx-bd2", false, 101, 11);
+	vrf_device("U", U_ID, 1060);
+	declare_red(RED_L3_JSON("4001"), RED_BD_JSON("bd101", "101"));
+	kernel_reads_end();
+	first = sent_count();
+	declare_red(RED_L3_JSON("4002"), "");
+	check_dels_first("one commit: an L3VNI changed, a bridge domain retired", first);
+	declare_red(RED_L3_JSON("4001"), RED_BD_JSON("bd101", "101"));
+	first = sent_count();
+	declare_over_u(RED_L3_JSON("4002"), "");
+	check_dels_first("one commit: the underlay moved with them", first);
+	check_l3("one commit: the new L3VNI is bound", 4002, "in VRF 10:");
+	check_l3("one commit: the old one is gone", RED_L3VNI, "none");
+}
+
+static unsigned long vnis_in(const struct zebra_vrf *zvrf)
+{
+	return zvrf && zvrf->evpn_table ? hashcount(zvrf->evpn_table) : 0;
+}
+
+static void check_selected(const char *name, const char *want)
+{
+	struct zebra_vrf *zvrf = zrouter.evpn_vrf;
+	char got[64];
+
+	snprintfrr(got, sizeof(got), "%s, %s", zebra_evpn_on() ? "on" : "off",
+		   zvrf ? zvrf_name(zvrf) : "none selected");
+	check(name, got, want);
+}
+
+/* The underlay's VRF is enabled, its id leads to another VRF. */
+static void underlay_not_found_rows(void)
+{
+	struct vrf *u = vrf_get(VRF_UNKNOWN, "U");
+
+	SET_FLAG(u->status, VRF_CONFIGURED);
+	declare_over_u(RED_JSON, "");
+	vrf_device("U", UNNAMED_ID, 1060);
+	assert(vrf_is_enabled(u) && vrf_lookup_by_id(UNNAMED_ID) != u);
+	check_selected("selection: a VRF its id does not lead to is not selected",
+		       "off, none selected");
+}
+
+/* The underlay's VRF renamed away */
+static void selection_away_rows(void)
+{
+	unsigned int first;
+
+	red_devices();
+	vrf_device("U", U_ID, 1060);
+	declare_over_u(RED_L3_JSON("4001"), RED_BD_JSON("bd101", "101"));
+	kernel_reads_end();
+	check_selected("selection: the underlay's VRF is selected", "on, U");
+	vrf_device("U2", U_ID, 1060);
+	vxlan_new("vx-bd2", false, 101, 11);
+	check_selected("selection: renamed away, EVPN stays on in it", "on, U2");
+	check("selection: a device then is served in the VRF selected",
+	      vnis_in(zebra_vrf_lookup_by_id(U_ID)) == 1 && !vnis_in(zvrf_default()) ? "yes" : "no",
+	      "yes");
+	first = sent_count();
+	vrf_device("GREEN", 40, 1040);
+	check_selected("selection: a third VRF's event ends it", "off, none selected");
+	check_sent("selection: with every VNI and L3VNI", first,
+		   "VRF_ADD vrf 40 GREEN; VNI_DEL vrf 60 vni 101; L3VNI_DEL vrf 10 vni 4001");
+}
+
+static void selection_deleted_rows(void)
+{
+	vrf_device("U", U_ID, 1060);
+	declare_over_u(RED_JSON, "");
+	vrf_device("U2", U_ID, 1060);
+	vrf_device_gone("U2");
+	check_selected("selection: renamed away and deleted, none is left", "off, none selected");
+	vrf_device("U", U_ID, 1060);
+	check_selected("selection: made again it is selected", "on, U");
+}
+
+/* A VRF renamed into the underlay's name */
+static void selection_into_rows(void)
+{
+	unsigned int first;
+
+	declare_over_u(RED_JSON, RED_BD_JSON("bd101", "101"));
+	vrf_device("X", U_ID, 1060);
+	vrf_device("U", U_ID, 1060);
+	first = sent_count();
+	vxlan_new("vx-bd2", false, 101, 11);
+	check_sent("selection: renamed into the name, a device sends nothing", first, "");
+	check("selection: and makes nothing in the default VRF",
+	      vnis_in(zvrf_default()) ? "an instance" : "nothing", "nothing");
+	declare_over_u(RED_JSON, RED_BD_JSON("bd101", "101"));
+	check_selected("selection: a commit that changes nothing selects it", "on, U");
+	kernel_reads_end();
+	check_sent("selection: with one full replay", first,
+		   "VNI_ADD vrf 60 vni 101 ip 192.0.2.1 tenant 0 group 0.0.0.0 svi 0; DONE vrf 60 all vni 0 unasked");
+}
+
+/* The domain removed: nothing takes the place of an L3 instance. */
+static void domain_removed_rows(void)
+{
+	red_devices();
+	declare_red(RED_L3_JSON("4001"), "");
+	declare_json("{\"frr-vrf:vrf\":[" DEFAULT_JSON "," RED_JSON
+		     "],\"frr-services:services\":{}}");
+	check_l3("the domain removed: no L3 instance", RED_L3VNI, "none");
+	check("the domain removed: no L2 instance of its VNI",
+	      vnis_in(zvrf_default()) ? "an instance" : "nothing", "nothing");
+}
+
+/* Commits before bgpd stated the mode, then the statement */
+static void first_mode_rows(void)
+{
+	struct zmsghdr hdr = { .command = ZEBRA_EVPN_MODE };
+	struct stream *s = stream_new(16);
+	unsigned int first;
+
+	vxlan_new("vx-l3", false, 4002, 41);
+	svi_up(red_svi_new("svi-l3", 41), true);
+	declare_red(RED_L3_JSON("4001"), "");
+	declare_red(RED_JSON, "");
+	declare_red(RED_L3_JSON("4002"), "");
+	check_l3("first mode: no instance before it", 4002, "none");
+	first = sent_count();
+	stream_putc(s, ZAPI_EVPN_MODE_MODEL);
+	zebra_vxlan_evpn_mode(zserv_find_client(ZEBRA_ROUTE_BGP, 0), &hdr, s, zvrf_default());
+	stream_free(s);
+	check_l3("first mode: the last commit's instance", 4002, "in VRF 10:");
+	check_l3("first mode: none of a commit before it", RED_L3VNI, "none");
+	check("first mode: it is announced once", sent_count() == first + 1 ? "yes" : "no", "yes");
+}
+
 static int no_results(struct dplane_ctx_list_head *ctxs)
 {
 	return 0;
@@ -854,6 +1355,8 @@ int main(int argc, char **argv)
 	bgpd_connect();
 	devices_make();
 
+	in_child("first mode: the cases ran to their end", first_mode_rows);
+
 	/* before anything states the model mode, which stays from then on */
 	zevpn_evpn_vrf_set(zvrf_default());
 	undeclared("a VNI nothing declares, the mode unset");
@@ -877,6 +1380,23 @@ int main(int argc, char **argv)
 	vlan_reference(true);
 	vlan_l2_to_l3(true);
 	vlan_next_vni();
+
+	in_child("members: the cases ran to their end", members_rows);
+	in_child("held: the cases ran to their end", held_rows);
+	in_child("held, single VXLAN device: the cases ran to their end", held_svd_rows);
+	in_child("identity: the cases ran to their end", identity_rows);
+	in_child("default VRF: the cases ran to their end", default_vrf_rows);
+	in_child("subnets: the cases ran to their end", subnet_rows);
+	in_child("named late: the cases ran to their end", named_late_rows);
+	in_child("sessions: the cases ran to their end", session_rows);
+	in_child("break: the cases ran to their end", break_rows);
+	in_child("break, another id: the cases ran to their end", break_other_id_rows);
+	in_child("one commit: the cases ran to their end", one_commit_rows);
+	in_child("selection, not found: the cases ran to their end", underlay_not_found_rows);
+	in_child("selection, renamed away: the cases ran to their end", selection_away_rows);
+	in_child("selection, deleted: the cases ran to their end", selection_deleted_rows);
+	in_child("selection, renamed into: the cases ran to their end", selection_into_rows);
+	in_child("domain removed: the cases ran to their end", domain_removed_rows);
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */

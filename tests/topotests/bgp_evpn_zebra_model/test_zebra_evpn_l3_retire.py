@@ -8,8 +8,10 @@
 What becomes of an L3VNI that zebra stops realizing, and of the record that
 owns it. r1 runs a model bgpd.
 
+- RED's service L3VNI 4002 stays, down, while the transport is disabled or
+  its VRF is gone, and is up again after.
 - RED's service L3VNI 4002 retired while EVPN goes off (the whole domain
-  removed) becomes a local L2VNI that zebra does not announce to bgpd.
+  removed) leaves no instance of its VNI, and zebra announces none.
 - GREEN's service L3VNI 4003 that becomes GREEN's bridge domain in one
   commit while EVPN is on is an L2VNI with its device's multicast group and
   the group's (S,G) and (*,G) entries.
@@ -62,7 +64,6 @@ pytestmark = [
 ]
 
 SG = "zebra VxLAN multicast group"
-RETIRED_4002 = "Adding L2-VNI 4002 - transition from L3-VNI"
 MODEL_BGP = {
     "frr-bgp:bgp": {
         "autonomous-system": 65000,
@@ -160,9 +161,7 @@ def vni_adds(router):
 
 def settled(router):
     """zebra has handled what bgpd sent it so far: a VNI add it would send
-    on one of those messages is counted. The retirement's log line orders
-    only the add of the retirement's own handler, not one zebra would send
-    on a request of bgpd. The barrier asks for the scope of the add that
+    on one of those messages is counted. The barrier asks for the scope of the add that
     must not come, the L2VNI 4002."""
     result = evpn_zebra_replay_barrier(router, vni=4002)
     assert result is None, result
@@ -175,22 +174,59 @@ def check_l3_up(router, vni):
     )
 
 
-def test_domain_removal_retires_l3vni_unannounced(tgen):
-    """RED's L3VNI 4002 is realized. The services removed but for the BGP
-    of vrf default: EVPN is off, 4002 goes to a local L2VNI and no VNI
-    add reaches bgpd."""
+def check_l3_down(router, vni):
+    "zebra lists vni as an L3VNI that is down."
+    return topotest.json_cmp(
+        zebra_vni(router, vni), {"vni": vni, "type": "L3", "state": "Down"}
+    )
+
+
+def set_transport(router, state):
+    edit_ok(
+        router,
+        "merge",
+        ROOT,
+        {
+            MODULE: {
+                "domain": [
+                    {"name": "dc", "transport": {"vxlan": {"admin-state": state}}}
+                ]
+            }
+        },
+    )
+
+
+def test_l3vni_outlives_its_transport_and_vrf(tgen):
+    """RED's L3VNI 4002 is up. The domain's transport disabled, then its VRF
+    deleted: it is listed as down, and up again after each."""
     r1 = tgen.gears["r1"]
     expect(check_backend, r1)
     merge_default_bgp(r1, MODEL_BGP)
     edits_ok(r1, vrf_edits("merge", SERVICES))
     expect(check_l3_up, r1, 4002)
-    at = log_length(r1)
+    set_transport(r1, "disable")
+    expect(check_l3_down, r1, 4002)
+    set_transport(r1, "enable")
+    expect(check_l3_up, r1, 4002)
+
+    r1.cmd_raises("ip link del RED")
+    expect(check_l3_down, r1, 4002)
+    add_vrf(r1, "RED", 10)
+    r1.cmd_raises("ip link set br4002 master RED")
+    expect(check_l3_up, r1, 4002)
+
+
+def test_domain_removal_retires_l3vni_unannounced(tgen):
+    """RED's L3VNI 4002 is up. The services removed but for the BGP of vrf
+    default: EVPN is off, no instance of 4002 is left, of either kind, and
+    no VNI add reaches bgpd."""
+    r1 = tgen.gears["r1"]
+    expect(check_l3_up, r1, 4002)
     before = vni_adds(r1)
     assert before is not None, "show zebra client json has no BGP client"
     services_beside_bgp(r1, "remove", None, MODEL_BGP)
     expect(check_evpn_off, r1)
-    expect(check_log, r1, RETIRED_4002, 1, at)
-    expect(check_vni_type, r1, 4002, "L2")
+    expect(check_vni_type, r1, 4002, None)
     settled(r1)
     after = vni_adds(r1)
     assert after is not None, "show zebra client json has no BGP client"

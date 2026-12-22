@@ -441,6 +441,19 @@ void kernel_reads_end(void)
 	}
 }
 
+static unsigned int nr_svd_notices;
+
+void __wrap_zebra_nhg_svd_changed(const struct interface *ifp)
+{
+	nr_svd_notices++;
+	__real_zebra_nhg_svd_changed(ifp);
+}
+
+unsigned int svd_notices(void)
+{
+	return nr_svd_notices;
+}
+
 static void settled(struct event *event)
 {
 	*(bool *)EVENT_ARG(event) = true;

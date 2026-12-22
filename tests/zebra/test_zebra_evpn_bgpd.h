@@ -29,6 +29,7 @@
 struct stream;
 struct zserv;
 
+struct interface;
 struct zebra_dplane_ctx;
 struct zebra_ns;
 
@@ -37,6 +38,11 @@ extern int __wrap_zserv_send_message(struct zserv *client, struct stream *msg);
 extern enum zebra_dplane_result __wrap_dplane_fdb_read(struct zebra_ns *zns, uint32_t read);
 extern enum zebra_dplane_result __wrap_dplane_neigh_read(struct zebra_ns *zns, uint32_t read);
 extern uint32_t __wrap_dplane_ctx_get_evpn_replay_read(const struct zebra_dplane_ctx *ctx);
+
+/* the shared next hops of a single VXLAN device look at it again: counted, then done */
+extern void __wrap_zebra_nhg_svd_changed(const struct interface *ifp);
+extern void __real_zebra_nhg_svd_changed(const struct interface *ifp);
+extern unsigned int svd_notices(void);
 
 /* The reads zebra asked for end well, those it asks for then too. */
 extern void kernel_reads_end(void);
