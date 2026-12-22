@@ -20,7 +20,6 @@
 extern "C" {
 #endif
 
-struct hash;
 struct interface;
 struct zebra_evpn;
 struct zebra_vrf;
@@ -72,9 +71,6 @@ extern void zevpn_l2_device_end(const struct interface *ifp, vni_t vni, bool fre
  * It stays, a new bridge or VLAN announces it again.
  */
 extern void zevpn_l2_withdraw(struct zebra_evpn *zevpn, bool uninstall_hosts, bool uninstall_vteps);
-
-/* A VRF ends: whatever its table still has ends with it. */
-extern void zevpn_l2_table_end(struct hash *table);
 
 /* The instance lets go of its SVI, VLAN, device, bridge and group, and is freed. */
 extern void zebra_evpn_vxlan_del(struct zebra_evpn *zevpn);

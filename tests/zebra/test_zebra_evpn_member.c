@@ -1609,12 +1609,12 @@ static void one_commit_rows(void)
 
 static unsigned long vnis_in(const struct zebra_vrf *zvrf)
 {
-	return zvrf && zvrf->evpn_table ? hashcount(zvrf->evpn_table) : 0;
+	return zvrf && zvrf == zebra_vrf_get_evpn() ? zevpn_domain_l2_count() : 0;
 }
 
 static void check_selected(const char *name, const char *want)
 {
-	struct zebra_vrf *zvrf = zrouter.evpn_vrf;
+	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
 	char got[64];
 
 	snprintfrr(got, sizeof(got), "%s, %s", zebra_evpn_on() ? "on" : "off",
@@ -2243,11 +2243,12 @@ int main(int argc, char **argv)
 	in_child("first mode, no underlay: the cases ran to their end", first_mode_off_rows);
 
 	/* before anything states the model mode, which stays from then on */
-	zevpn_evpn_vrf_set(zvrf_default());
+	zevpn_domain_declared_set(true, VRF_DEFAULT_NAME);
+	zevpn_domain_select(zvrf_default());
 	undeclared("a VNI nothing declares, the mode unset");
 	zebra_vxlan_evpn_declared_set(false, VRF_DEFAULT_NAME);
 	undeclared("a VNI nothing declares, in model mode");
-	zevpn_evpn_vrf_set(NULL);
+	zevpn_domain_select(NULL);
 
 	declare(true, NULL, NULL);
 	table();

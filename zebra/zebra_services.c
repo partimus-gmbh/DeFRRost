@@ -4992,7 +4992,7 @@ static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
 	static uint64_t done;
 	uint64_t transaction = nb_transaction_open();
 	const struct lyd_node *dom = NULL;
-	struct zebra_evpn_decl decl = { .enabled = true };
+	struct zebra_evpn_decl decl = {};
 
 	if (transaction && transaction == done)
 		return;
@@ -5000,10 +5000,6 @@ static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
 
 	if (args->tree)
 		dom = yang_dnode_get(args->tree, "/frr-services:services/domain");
-	decl.domain = dom != NULL;
-	if (dom)
-		decl.enabled = zsvc_domain_enabled(dom);
-	zsvc_underlay_vrf(dom, decl.underlay_vrf, sizeof(decl.underlay_vrf));
 	decl.l3vnis = zsvc_l3vni_declared(args->tree);
 	zsvc_resolve_dad(dom, &decl.dad);
 	if (dom) {
@@ -5013,7 +5009,7 @@ static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
 	if (!zsvc_evpn_mode_owned(args->tree, decl.mode_owned, sizeof(decl.mode_owned)))
 		decl.mode_owned[0] = '\0';
 	/* the instances follow it in the pass of the declaration */
-	zevpn_domain_declare(args->tree, dom, decl.enabled);
+	zevpn_domain_declare(args->tree, dom, dom && zsvc_domain_enabled(dom));
 	zebra_evpn_services_declare(&decl);
 	darr_free(decl.l3vnis);
 }

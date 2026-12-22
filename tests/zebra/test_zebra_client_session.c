@@ -21,6 +21,7 @@
 
 #include "zebra/rib.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_router.h"
@@ -383,7 +384,7 @@ static void old_life_closes_alone(void)
  */
 static struct zebra_vrf zvrf_default, zvrf_red;
 
-/* the default VRF, which holds zebra's EVPN state */
+/* the default VRF, with EVPN on in it */
 static void default_vrf(void)
 {
 	struct vrf *def = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
@@ -395,6 +396,8 @@ static void default_vrf(void)
 	zvrf_default.label[AFI_IP] = zvrf_default.label[AFI_IP6] = MPLS_LABEL_NONE;
 	zebra_mpls_init_tables(&zvrf_default);
 	zebra_vxlan_init_tables(&zvrf_default);
+	zevpn_domain_declared_set(true, VRF_DEFAULT_NAME);
+	zevpn_domain_select(&zvrf_default);
 }
 
 /* run zebra's events up to and including the first one of func */

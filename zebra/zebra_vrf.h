@@ -133,11 +133,6 @@ struct zebra_vrf {
 	uint16_t mpls_flags;
 #define MPLS_FLAG_SCHEDULE_LSPS    (1 << 0)
 
-	/*
-	 * EVPN hash table. Only in the EVPN instance.
-	 */
-	struct hash *evpn_table;
-
 	/* l3-vni info */
 	vni_t l3vni;
 

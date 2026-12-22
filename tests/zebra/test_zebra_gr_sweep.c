@@ -22,6 +22,7 @@
 #include "zebra/rib.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_nhg.h"
@@ -497,12 +498,18 @@ static void restored_mac(void)
 	struct ethaddr sent = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x11 } };
 	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
 	struct interface vxlan = { .name = "vxlan1" };
-	struct zebra_evpn *zevpn = zebra_evpn_add(4444);
-	const struct zevpn_binding *unbound = zevpn->binding;
-	struct zevpn_binding bound = *unbound;
+	struct zebra_evpn *zevpn;
+	const struct zevpn_binding *unbound;
+	struct zevpn_binding bound;
 	time_t before = monotime(NULL);
 	struct zebra_mac *mac;
 
+	/* EVPN on in the default VRF */
+	zevpn_domain_declared_set(true, VRF_DEFAULT_NAME);
+	zevpn_domain_select(&zvrf_default);
+	zevpn = zebra_evpn_add(4444);
+	unbound = zevpn->binding;
+	bound = *unbound;
 	vtep.ipaddr_v4.s_addr = htonl(0xc0000204);
 	bound.vxlan_if = &vxlan;
 	zevpn->binding = &bound;

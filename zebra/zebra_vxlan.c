@@ -63,13 +63,12 @@ DEFINE_MTYPE_STATIC(ZEBRA, EVPN_VTEP, "zebra VxLAN VTEP IP");
 struct zebra_neigh_db_head svd_nh_table[1];
 
 /* static function declarations */
-static void zevpn_print_neigh_hash_all_evpn(struct hash_bucket *bucket,
-					    void **args);
+static void zevpn_print_neigh_all_evpn(struct zebra_evpn *zevpn, void *arg);
 static void zl3vni_print_nh(const struct zebra_l3vni *zl3vni, struct zebra_neigh *n,
 			    struct vty *vty, json_object *json);
 static void zl3vni_print_rmac(struct zebra_mac *zrmac, struct vty *vty,
 			      json_object *json);
-static void zevpn_print_mac_hash_all_evpn(struct hash_bucket *bucket, void *ctxt);
+static void zevpn_print_mac_all_evpn(struct zebra_evpn *zevpn, void *ctxt);
 
 /* l3-vni next-hop neigh related APIs */
 static struct zebra_neigh *zl3vni_nh_lookup(struct zebra_l3vni *zl3vni, const struct ipaddr *ip);
@@ -110,18 +109,10 @@ static void *zl3vni_alloc(void *p);
  */
 static enum zapi_evpn_mode zevpn_mode = ZAPI_EVPN_MODE_UNSET;
 /*
- * What frr-services declares, written only by zebra_evpn_services_declare()
- * in every mode, applied in model mode only: a domain (EVPN on), whether
- * its transport/vxlan/admin-state is enable (the VNIs admitted). The bridge
- * domains and the L3VNIs are in the inventory (zevpn_inventory_applied()).
- */
-static bool zevpn_declared_domain;
-static bool zevpn_declared_enabled;
-/* the VRF of the declared domain's underlay (underlay-l3vpn), the EVPN VRF of model mode */
-static char zevpn_declared_underlay[VRF_NAMSIZ] = VRF_DEFAULT_NAME;
-/*
- * The domain's DAD, and the first path not applied while the mode is unset,
- * which zebra logs.
+ * What frr-services declares beside the domain and its inventory
+ * (zebra_evpn_domain.h), written only by zebra_evpn_services_declare() in
+ * every mode, applied in model mode only: the domain's DAD, and the first
+ * path not applied while the mode is unset, which zebra logs.
  */
 static struct zsvc_dad zevpn_declared_dad = {
 	.detect = true,
@@ -320,12 +311,11 @@ static void l3vni_rmac_nh_list_nh_delete(struct zebra_l3vni *zl3vni, struct zebr
 /*
  * Print neighbors for all EVPN.
  */
-static void zevpn_print_neigh_hash_all_evpn(struct hash_bucket *bucket,
-					  void **args)
+static void zevpn_print_neigh_all_evpn(struct zebra_evpn *zevpn, void *arg)
 {
+	void **args = arg;
 	struct vty *vty;
 	json_object *json = NULL, *json_evpn = NULL;
-	struct zebra_evpn *zevpn;
 	uint32_t num_neigh;
 	struct neigh_walk_ctx wctx;
 	struct zebra_neigh *n;
@@ -335,8 +325,6 @@ static void zevpn_print_neigh_hash_all_evpn(struct hash_bucket *bucket,
 	vty = (struct vty *)args[0];
 	json = (json_object *)args[1];
 	print_dup = (uint32_t)(uintptr_t)args[2];
-
-	zevpn = (struct zebra_evpn *)bucket->data;
 
 	num_neigh = zebra_neigh_db_count(zevpn->neigh_table);
 
@@ -390,12 +378,11 @@ static void zevpn_print_neigh_hash_all_evpn(struct hash_bucket *bucket,
 /*
  * Print neighbors for all EVPNs in detail.
  */
-static void zevpn_print_neigh_hash_all_evpn_detail(struct hash_bucket *bucket,
-						 void **args)
+static void zevpn_print_neigh_all_evpn_detail(struct zebra_evpn *zevpn, void *arg)
 {
+	void **args = arg;
 	struct vty *vty;
 	json_object *json = NULL, *json_evpn = NULL;
-	struct zebra_evpn *zevpn;
 	uint32_t num_neigh;
 	struct zebra_neigh *n;
 	struct neigh_walk_ctx wctx;
@@ -406,7 +393,6 @@ static void zevpn_print_neigh_hash_all_evpn_detail(struct hash_bucket *bucket,
 	json = (json_object *)args[1];
 	print_dup = (uint32_t)(uintptr_t)args[2];
 
-	zevpn = (struct zebra_evpn *)bucket->data;
 	if (!zevpn) {
 		if (json)
 			vty_json_empty(vty, json);
@@ -527,12 +513,11 @@ static void zl3vni_print_rmac(struct zebra_mac *zrmac, struct vty *vty,
 /*
  * Print MACs for all EVPNs.
  */
-static void zevpn_print_mac_hash_all_evpn(struct hash_bucket *bucket, void *ctxt)
+static void zevpn_print_mac_all_evpn(struct zebra_evpn *zevpn, void *ctxt)
 {
 	struct vty *vty;
 	json_object *json = NULL, *json_evpn = NULL;
 	json_object *json_mac = NULL;
-	struct zebra_evpn *zevpn;
 	uint32_t num_macs;
 	struct mac_walk_ctx *wctx = ctxt;
 	char vni_str[VNI_STR_LEN];
@@ -540,7 +525,6 @@ static void zevpn_print_mac_hash_all_evpn(struct hash_bucket *bucket, void *ctxt
 	vty = wctx->vty;
 	json = wctx->json;
 
-	zevpn = (struct zebra_evpn *)bucket->data;
 	wctx->zevpn = zevpn;
 
 	/*We are iterating over a new VNI, set the count to 0*/
@@ -616,13 +600,11 @@ static void zevpn_print_mac_hash_all_evpn(struct hash_bucket *bucket, void *ctxt
 /*
  * Print MACs in detail for all EVPNs.
  */
-static void zevpn_print_mac_hash_all_evpn_detail(struct hash_bucket *bucket,
-						 void *ctxt)
+static void zevpn_print_mac_all_evpn_detail(struct zebra_evpn *zevpn, void *ctxt)
 {
 	struct vty *vty;
 	json_object *json = NULL, *json_evpn = NULL;
 	json_object *json_mac = NULL;
-	struct zebra_evpn *zevpn;
 	uint32_t num_macs;
 	struct mac_walk_ctx *wctx = ctxt;
 	char vni_str[VNI_STR_LEN];
@@ -630,7 +612,6 @@ static void zevpn_print_mac_hash_all_evpn_detail(struct hash_bucket *bucket,
 	vty = wctx->vty;
 	json = wctx->json;
 
-	zevpn = (struct zebra_evpn *)bucket->data;
 	if (!zevpn) {
 		if (json)
 			vty_json_empty(vty, json);
@@ -995,8 +976,7 @@ static void zl3vni_print_hash_detail(struct hash_bucket *bucket, void *data)
 
 	zl3vni = (struct zebra_l3vni *)bucket->data;
 
-	zebra_vxlan_print_vni(vty, zes->zvrf, zl3vni->vni,
-		use_json, json_array);
+	zebra_vxlan_print_vni(vty, zl3vni->vni, use_json, json_array);
 
 	if (!use_json)
 		vty_out(vty, "\n");
@@ -2153,7 +2133,7 @@ static enum zl3vni_down_reason zl3vni_down_reason_why(const struct zebra_l3vni *
 	if (!is_evpn_enabled())
 		return ZL3VNI_EVPN_DISABLED;
 	if (zl3vni->vrf_id == VRF_UNKNOWN)
-		return zevpn_declared_enabled ? ZL3VNI_NO_VRF : ZL3VNI_TRANSPORT_DISABLED;
+		return zevpn_domain_transport() ? ZL3VNI_NO_VRF : ZL3VNI_TRANSPORT_DISABLED;
 	if (!zl3vni->binding->vxlan_if) {
 		if (!explain)
 			return ZL3VNI_NO_VXLAN_DEVICE;
@@ -3243,8 +3223,7 @@ void zebra_vxlan_print_vrf_vni(struct vty *vty, struct zebra_vrf *zvrf,
 /*
  * Display Neighbors for a VNI (VTY command handler).
  */
-void zebra_vxlan_print_neigh_vni(struct vty *vty, struct zebra_vrf *zvrf,
-				 vni_t vni, bool use_json)
+void zebra_vxlan_print_neigh_vni(struct vty *vty, vni_t vni, bool use_json)
 {
 	struct zebra_evpn *zevpn;
 	uint32_t num_neigh;
@@ -3307,8 +3286,7 @@ void zebra_vxlan_print_neigh_vni(struct vty *vty, struct zebra_vrf *zvrf,
 /*
  * Display neighbors across all VNIs (VTY command handler).
  */
-void zebra_vxlan_print_neigh_all_vni(struct vty *vty, struct zebra_vrf *zvrf,
-				     bool print_dup, bool use_json)
+void zebra_vxlan_print_neigh_all_vni(struct vty *vty, bool print_dup, bool use_json)
 {
 	json_object *json = NULL;
 	void *args[3];
@@ -3326,10 +3304,7 @@ void zebra_vxlan_print_neigh_all_vni(struct vty *vty, struct zebra_vrf *zvrf,
 	args[1] = json;
 	args[2] = (void *)(ptrdiff_t)print_dup;
 
-	hash_iterate(zvrf->evpn_table,
-		     (void (*)(struct hash_bucket *,
-			       void *))zevpn_print_neigh_hash_all_evpn,
-		     args);
+	zevpn_l2_walk(zevpn_print_neigh_all_evpn, args);
 	if (use_json)
 		vty_json(vty, json);
 }
@@ -3337,9 +3312,7 @@ void zebra_vxlan_print_neigh_all_vni(struct vty *vty, struct zebra_vrf *zvrf,
 /*
  * Display neighbors across all VNIs in detail(VTY command handler).
  */
-void zebra_vxlan_print_neigh_all_vni_detail(struct vty *vty,
-					    struct zebra_vrf *zvrf,
-					    bool print_dup, bool use_json)
+void zebra_vxlan_print_neigh_all_vni_detail(struct vty *vty, bool print_dup, bool use_json)
 {
 	json_object *json = NULL;
 	void *args[3];
@@ -3357,10 +3330,7 @@ void zebra_vxlan_print_neigh_all_vni_detail(struct vty *vty,
 	args[1] = json;
 	args[2] = (void *)(ptrdiff_t)print_dup;
 
-	hash_iterate(zvrf->evpn_table,
-		     (void (*)(struct hash_bucket *,
-			       void *))zevpn_print_neigh_hash_all_evpn_detail,
-		     args);
+	zevpn_l2_walk(zevpn_print_neigh_all_evpn_detail, args);
 	if (use_json)
 		vty_json(vty, json);
 }
@@ -3368,9 +3338,8 @@ void zebra_vxlan_print_neigh_all_vni_detail(struct vty *vty,
 /*
  * Display specific neighbor for a VNI, if present (VTY command handler).
  */
-void zebra_vxlan_print_specific_neigh_vni(struct vty *vty,
-					  struct zebra_vrf *zvrf, vni_t vni,
-					  struct ipaddr *ip, bool use_json)
+void zebra_vxlan_print_specific_neigh_vni(struct vty *vty, vni_t vni, struct ipaddr *ip,
+					  bool use_json)
 {
 	struct zebra_evpn *zevpn;
 	struct zebra_neigh *n;
@@ -3413,8 +3382,8 @@ void zebra_vxlan_print_specific_neigh_vni(struct vty *vty,
  * Display neighbors for a VNI from specific VTEP (VTY command handler).
  * By definition, these are remote neighbors.
  */
-void zebra_vxlan_print_neigh_vni_vtep(struct vty *vty, struct zebra_vrf *zvrf, vni_t vni,
-				      struct ipaddr *vtep_ip, bool use_json)
+void zebra_vxlan_print_neigh_vni_vtep(struct vty *vty, vni_t vni, struct ipaddr *vtep_ip,
+				      bool use_json)
 {
 	struct zebra_evpn *zevpn;
 	uint32_t num_neigh;
@@ -3470,10 +3439,7 @@ void zebra_vxlan_print_neigh_vni_vtep(struct vty *vty, struct zebra_vrf *zvrf, v
  * Display Duplicate detected Neighbors for a VNI
  * (VTY command handler).
  */
-void zebra_vxlan_print_neigh_vni_dad(struct vty *vty,
-				     struct zebra_vrf *zvrf,
-				     vni_t vni,
-				     bool use_json)
+void zebra_vxlan_print_neigh_vni_dad(struct vty *vty, vni_t vni, bool use_json)
 {
 	struct zebra_evpn *zevpn;
 	uint32_t num_neigh;
@@ -3546,8 +3512,7 @@ void zebra_vxlan_print_neigh_vni_dad(struct vty *vty,
 /*
  * Display MACs for a VNI (VTY command handler).
  */
-void zebra_vxlan_print_macs_vni(struct vty *vty, struct zebra_vrf *zvrf,
-				vni_t vni, bool use_json, bool detail)
+void zebra_vxlan_print_macs_vni(struct vty *vty, vni_t vni, bool use_json, bool detail)
 {
 	struct zebra_evpn *zevpn;
 	uint32_t num_macs;
@@ -3622,8 +3587,7 @@ void zebra_vxlan_print_macs_vni(struct vty *vty, struct zebra_vrf *zvrf,
 /*
  * Display MACs for all VNIs (VTY command handler).
  */
-void zebra_vxlan_print_macs_all_vni(struct vty *vty, struct zebra_vrf *zvrf,
-				    bool print_dup, bool use_json)
+void zebra_vxlan_print_macs_all_vni(struct vty *vty, bool print_dup, bool use_json)
 {
 	struct mac_walk_ctx wctx;
 	json_object *json = NULL;
@@ -3644,7 +3608,7 @@ void zebra_vxlan_print_macs_all_vni(struct vty *vty, struct zebra_vrf *zvrf,
 	wctx.json = json;
 	wctx.top_json = json;
 	wctx.print_dup = print_dup;
-	hash_iterate(zvrf->evpn_table, zevpn_print_mac_hash_all_evpn, &wctx);
+	zevpn_l2_walk(zevpn_print_mac_all_evpn, &wctx);
 
 	if (use_json) {
 		frr_json_set_complete(json);
@@ -3655,9 +3619,7 @@ void zebra_vxlan_print_macs_all_vni(struct vty *vty, struct zebra_vrf *zvrf,
 /*
  * Display MACs in detail for all VNIs (VTY command handler).
  */
-void zebra_vxlan_print_macs_all_vni_detail(struct vty *vty,
-					   struct zebra_vrf *zvrf,
-					   bool print_dup, bool use_json)
+void zebra_vxlan_print_macs_all_vni_detail(struct vty *vty, bool print_dup, bool use_json)
 {
 	struct mac_walk_ctx wctx;
 	json_object *json = NULL;
@@ -3680,8 +3642,7 @@ void zebra_vxlan_print_macs_all_vni_detail(struct vty *vty,
 
 	wctx.top_json = json;
 
-	hash_iterate(zvrf->evpn_table, zevpn_print_mac_hash_all_evpn_detail,
-		     &wctx);
+	zevpn_l2_walk(zevpn_print_mac_all_evpn_detail, &wctx);
 
 	if (use_json) {
 		frr_json_set_complete(json);
@@ -3692,8 +3653,7 @@ void zebra_vxlan_print_macs_all_vni_detail(struct vty *vty,
 /*
  * Display MACs for all VNIs (VTY command handler).
  */
-void zebra_vxlan_print_macs_all_vni_vtep(struct vty *vty, struct zebra_vrf *zvrf,
-					 struct ipaddr *vtep_ip, bool use_json)
+void zebra_vxlan_print_macs_all_vni_vtep(struct vty *vty, struct ipaddr *vtep_ip, bool use_json)
 {
 	struct mac_walk_ctx wctx;
 	json_object *json = NULL;
@@ -3712,7 +3672,7 @@ void zebra_vxlan_print_macs_all_vni_vtep(struct vty *vty, struct zebra_vrf *zvrf
 	wctx.flags = SHOW_REMOTE_MAC_FROM_VTEP;
 	wctx.r_vtep_ip = *vtep_ip;
 	wctx.json = json;
-	hash_iterate(zvrf->evpn_table, zevpn_print_mac_hash_all_evpn, &wctx);
+	zevpn_l2_walk(zevpn_print_mac_all_evpn, &wctx);
 
 	if (use_json)
 		vty_json(vty, json);
@@ -3721,8 +3681,7 @@ void zebra_vxlan_print_macs_all_vni_vtep(struct vty *vty, struct zebra_vrf *zvrf
 /*
  * Display specific MAC for a VNI, if present (VTY command handler).
  */
-void zebra_vxlan_print_specific_mac_vni(struct vty *vty, struct zebra_vrf *zvrf,
-					vni_t vni, struct ethaddr *macaddr,
+void zebra_vxlan_print_specific_mac_vni(struct vty *vty, vni_t vni, struct ethaddr *macaddr,
 					bool use_json)
 {
 	struct zebra_evpn *zevpn;
@@ -3764,9 +3723,7 @@ void zebra_vxlan_print_specific_mac_vni(struct vty *vty, struct zebra_vrf *zvrf,
 }
 
 /* Print Duplicate MACs per VNI */
-void zebra_vxlan_print_macs_vni_dad(struct vty *vty,
-				    struct zebra_vrf *zvrf,
-				    vni_t vni, bool use_json)
+void zebra_vxlan_print_macs_vni_dad(struct vty *vty, vni_t vni, bool use_json)
 {
 	struct zebra_evpn *zevpn;
 	struct mac_walk_ctx wctx;
@@ -3942,27 +3899,17 @@ static void zevpn_clear_dup_detect(struct zebra_evpn *zevpn, struct zebra_vrf *z
 		zebra_evpn_clear_dup_neigh_hash(zevpn, n);
 }
 
-static void zevpn_clear_dup_detect_hash_vni_all(struct hash_bucket *bucket,
-					    void **args)
+static void zevpn_clear_dup_detect_one(struct zebra_evpn *zevpn, void *zvrf)
 {
-	struct zebra_evpn *zevpn = bucket->data;
-
-	if (zevpn)
-		zevpn_clear_dup_detect(zevpn, args[0]);
+	zevpn_clear_dup_detect(zevpn, zvrf);
 }
 
 int zebra_vxlan_clear_dup_detect_vni_all(struct zebra_vrf *zvrf)
 {
-	void *args[1];
-
 	if (!zebra_evpn_on())
 		return 0;
 
-	args[0] = zvrf;
-
-	hash_iterate(zvrf->evpn_table,
-		     (void (*)(struct hash_bucket *, void *))
-		     zevpn_clear_dup_detect_hash_vni_all, args);
+	zevpn_l2_walk(zevpn_clear_dup_detect_one, zvrf);
 
 	return 0;
 }
@@ -3988,8 +3935,8 @@ int zebra_vxlan_clear_dup_detect_vni(struct zebra_vrf *zvrf, vni_t vni)
 /*
  * Display MACs for a VNI from specific VTEP (VTY command handler).
  */
-void zebra_vxlan_print_macs_vni_vtep(struct vty *vty, struct zebra_vrf *zvrf, vni_t vni,
-				     struct ipaddr *vtep_ip, bool use_json)
+void zebra_vxlan_print_macs_vni_vtep(struct vty *vty, vni_t vni, struct ipaddr *vtep_ip,
+				     bool use_json)
 {
 	struct zebra_evpn *zevpn;
 	uint32_t num_macs;
@@ -4089,8 +4036,7 @@ static void zevpn_print_absent(vni_t vni, struct vty *vty, json_object *json)
 	zebra_vxlan_vni_ambiguity_show(vni, vty, json);
 }
 
-void zebra_vxlan_print_vni(struct vty *vty, struct zebra_vrf *zvrf, vni_t vni,
-			   bool use_json, json_object *json_array)
+void zebra_vxlan_print_vni(struct vty *vty, vni_t vni, bool use_json, json_object *json_array)
 {
 	json_object *json = NULL;
 	void *args[2];
@@ -4165,7 +4111,7 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 	zvrf = zebra_vrf_get_evpn();
 
 	num_l3vnis = hashcount(zrouter.l3vni_table);
-	num_l2vnis = hashcount(zvrf->evpn_table);
+	num_l2vnis = zevpn_domain_l2_count();
 	num_vnis = num_l2vnis + num_l3vnis;
 
 	if (uj) {
@@ -4175,10 +4121,10 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 		/* what has EVPN on, see zebra_evpn_on() */
 		json_object_string_add(json, "evpnMode", zevpn_mode2str(zevpn_mode));
 		/* the VRF that holds the EVPN objects */
-		json_object_string_add(json, "evpnVrf", zvrf_name(zebra_vrf_get_evpn()));
-		json_object_boolean_add(json, "declaredDomain", zevpn_declared_domain);
-		json_object_boolean_add(json, "declaredVxlanEnabled", zevpn_declared_enabled);
-		json_object_string_add(json, "declaredUnderlayVrf", zevpn_declared_underlay);
+		json_object_string_add(json, "evpnVrf", zvrf_name(zvrf));
+		json_object_boolean_add(json, "declaredDomain", zevpn_domain_declared());
+		json_object_boolean_add(json, "declaredVxlanEnabled", zevpn_domain_transport());
+		json_object_string_add(json, "declaredUnderlayVrf", zebra_evpn_underlay_name());
 		zevpn_ignored_json(json);
 		if (zebra_evpn_dad_not_applied()) {
 			json_object *json_na = json_object_new_array();
@@ -4274,8 +4220,7 @@ static int zevpn_print_ambiguous_ns(struct interface *ifp, void *arg)
 	return ZNS_WALK_CONTINUE;
 }
 
-void zebra_vxlan_print_vnis(struct vty *vty, struct zebra_vrf *zvrf,
-			    bool use_json)
+void zebra_vxlan_print_vnis(struct vty *vty, bool use_json)
 {
 	json_object *json = NULL;
 	void *args[2];
@@ -4298,10 +4243,7 @@ void zebra_vxlan_print_vnis(struct vty *vty, struct zebra_vrf *zvrf,
 	args[1] = json;
 
 	/* Display all L2-VNIs */
-	hash_iterate(
-		zvrf->evpn_table,
-		(void (*)(struct hash_bucket *, void *))zebra_evpn_print_hash,
-		args);
+	zevpn_l2_walk(zebra_evpn_print_one, args);
 
 	/* Display all L3-VNIs */
 	hash_iterate(zrouter.l3vni_table,
@@ -4315,9 +4257,8 @@ void zebra_vxlan_print_vnis(struct vty *vty, struct zebra_vrf *zvrf,
 		vty_json(vty, json);
 }
 
-static void zebra_vxlan_dad_policy_evpn(struct hash_bucket *bucket, void *arg)
+static void zebra_vxlan_dad_policy_evpn(struct zebra_evpn *zevpn, void *arg)
 {
-	struct zebra_evpn *zevpn = bucket->data;
 	bool old_freeze = *(bool *)arg;
 	struct listnode *node, *nnode;
 	struct zebra_neigh *n;
@@ -4331,13 +4272,6 @@ static void zebra_vxlan_dad_policy_evpn(struct hash_bucket *bucket, void *arg)
 	list_delete(&macs);
 	frr_each (zebra_neigh_db, zevpn->neigh_table, n)
 		zebra_evpn_neigh_dad_policy(zevpn, n, old_freeze);
-}
-
-/* The freeze policy changed, from frozen duplicates if old_freeze. */
-static void zebra_vxlan_dad_policy_changed(struct zebra_vrf *zvrf, bool old_freeze)
-{
-	if (zvrf->evpn_table)
-		hash_iterate(zvrf->evpn_table, zebra_vxlan_dad_policy_evpn, &old_freeze);
 }
 
 /*
@@ -4369,7 +4303,7 @@ void zebra_vxlan_dad_apply(struct zebra_vrf *zvrf, bool detect, uint32_t time, u
 
 	/* the duplicates follow the freeze policy they have now */
 	if (dup_addr_detect && (old_freeze != freeze || old_freeze_time != freeze_time))
-		zebra_vxlan_dad_policy_changed(zvrf, old_freeze);
+		zevpn_l2_walk(zebra_vxlan_dad_policy_evpn, &old_freeze);
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("VRF %s duplicate detect %s max_moves %u timeout %u freeze %s freeze_time %u",
@@ -4382,8 +4316,7 @@ void zebra_vxlan_dad_apply(struct zebra_vrf *zvrf, bool detect, uint32_t time, u
 /*
  * Display VNI hash table in detail(VTY command handler).
  */
-void zebra_vxlan_print_vnis_detail(struct vty *vty, struct zebra_vrf *zvrf,
-				   bool use_json)
+void zebra_vxlan_print_vnis_detail(struct vty *vty, bool use_json)
 {
 	json_object *json_array = NULL;
 	struct zebra_evpn_show zes;
@@ -4399,14 +4332,10 @@ void zebra_vxlan_print_vnis_detail(struct vty *vty, struct zebra_vrf *zvrf,
 
 	zes.vty = vty;
 	zes.json = json_array;
-	zes.zvrf = zvrf;
 	zes.use_json = use_json;
 
 	/* Display all L2-VNIs */
-	hash_iterate(zvrf->evpn_table,
-		     (void (*)(struct hash_bucket *,
-			       void *))zebra_evpn_print_hash_detail,
-		     &zes);
+	zevpn_l2_walk(zebra_evpn_print_one_detail, &zes);
 
 	/* Display all L3-VNIs */
 	hash_iterate(zrouter.l3vni_table,
@@ -5529,7 +5458,7 @@ static void zevpn_dones_flush(void)
  * behind the IRB work queued before it.
  */
 static void zevpn_replay_done_send(const void *client, bool complete, uint8_t scope, vni_t vni,
-				   bool ready, uint32_t id, struct zebra_vrf *zvrf)
+				   bool ready, uint32_t id)
 {
 	zevpn_book_done(&zevpn_full, &(struct zevpn_full_done){
 					     .complete = complete,
@@ -5537,7 +5466,7 @@ static void zevpn_replay_done_send(const void *client, bool complete, uint8_t sc
 					     .vni = vni,
 					     .ready = ready,
 					     .id = id,
-					     .vrf_id = zvrf_id(zvrf),
+					     .vrf_id = zebra_vrf_get_evpn_id(),
 					     .client = client,
 				     });
 	zevpn_dones_flush();
@@ -5570,8 +5499,7 @@ void zebra_vxlan_evpn_replay_reads_fail(bool fail)
 void zebra_vxlan_evpn_declared_set(bool domain, const char *underlay)
 {
 	zevpn_mode = ZAPI_EVPN_MODE_MODEL;
-	zevpn_declared_domain = domain;
-	strlcpy(zevpn_declared_underlay, underlay, sizeof(zevpn_declared_underlay));
+	zevpn_domain_declared_set(domain, underlay);
 }
 
 void zebra_vxlan_evpn_replay_read_done(const struct zebra_dplane_ctx *ctx)
@@ -5657,40 +5585,25 @@ stream_failure:
 
 const char *zebra_evpn_underlay_name(void)
 {
-	return zevpn_mode == ZAPI_EVPN_MODE_MODEL && zevpn_declared_domain
-		       ? zevpn_declared_underlay
-		       : NULL;
+	return zevpn_mode == ZAPI_EVPN_MODE_MODEL ? zevpn_domain_underlay() : NULL;
 }
 
 /*
  * The EVPN VRF the declaration asks for: the usable VRF of the underlay's
  * name, NULL for none and while zebra ends. The one EVPN runs in is
- * zrouter.evpn_vrf, which follows at the next pass.
+ * zebra_vrf_get_evpn(), which follows at the next pass.
  */
 static struct zebra_vrf *zevpn_underlay_zvrf(void)
 {
 	const char *name = zebra_router_in_shutdown() ? NULL : zebra_evpn_underlay_name();
-	struct zebra_vrf *zvrf;
-	struct vrf *vrf;
+	struct vrf *vrf = name ? zevpn_vrf_usable(name) : NULL;
 
-	if (!name)
-		return NULL;
-	vrf = zevpn_vrf_usable(name);
-	zvrf = vrf ? vrf->info : NULL;
-	return zvrf && zvrf->evpn_table ? zvrf : NULL;
+	return vrf ? vrf->info : NULL;
 }
 
 bool zebra_evpn_on(void)
 {
-	return zrouter.evpn_vrf != NULL;
-}
-
-/* only grows, zebra_evpn_model_change() moves it with the selection */
-static uint64_t zevpn_selection_number;
-
-uint64_t zebra_evpn_selection_number(void)
-{
-	return zevpn_selection_number;
+	return zebra_vrf_get_evpn() != NULL;
 }
 
 bool zebra_evpn_model_mode(void)
@@ -5700,14 +5613,15 @@ bool zebra_evpn_model_mode(void)
 
 bool zebra_evpn_on_vrf(const struct zebra_vrf *zvrf)
 {
-	return zebra_evpn_on() && zvrf == zrouter.evpn_vrf;
+	return zebra_evpn_on() && zvrf == zebra_vrf_get_evpn();
 }
 
 void zebra_evpn_off_reason(struct zebra_evpn_why *why)
 {
 	/* the value, once: a listed VRF that holds it now holds no ended data */
-	const struct zebra_vrf *selected = zrouter.evpn_vrf;
-	const struct vrf *underlay = vrf_lookup_by_name(zevpn_declared_underlay);
+	const struct zebra_vrf *selected = zebra_vrf_get_evpn();
+	const char *name = zevpn_domain_underlay();
+	const struct vrf *underlay = name ? vrf_lookup_by_name(name) : NULL;
 
 	*why = (struct zebra_evpn_why){
 		.model = zevpn_mode == ZAPI_EVPN_MODE_MODEL,
@@ -5724,7 +5638,7 @@ void zebra_evpn_off_reason(struct zebra_evpn_why *why)
 	why->on = zebra_evpn_on();
 	if (why->on)
 		return;
-	if (!zevpn_declared_domain)
+	if (!name)
 		why->reason = "no domain";
 	else if (zevpn_mode == ZAPI_EVPN_MODE_UNSET)
 		why->reason = "mode unset";
@@ -5759,7 +5673,7 @@ bool zebra_evpn_vni_admitted(vni_t vni)
 {
 	if (!zebra_evpn_on())
 		return false;
-	return zevpn_declared_enabled && zevpn_l2_entry_applied(vni);
+	return zevpn_domain_transport() && zevpn_l2_entry_applied(vni);
 }
 
 static const char *zevpn_mode2str(enum zapi_evpn_mode mode)
@@ -5911,7 +5825,7 @@ static void zevpn_replay_answer(const struct zevpn_full_req *req)
 		if (!zebra_evpn_on()) {
 			if (IS_ZEBRA_DEBUG_VXLAN)
 				zlog_debug("EVPN replay: EVPN is off, kept until it goes on");
-			zevpn_book_park(&zevpn_full, req->id, req->client, zvrf_id(zvrf));
+			zevpn_book_park(&zevpn_full, req->id, req->client, zebra_vrf_get_evpn_id());
 			zevpn_dones_flush();
 			return;
 		}
@@ -5933,8 +5847,7 @@ static void zevpn_replay_answer(const struct zevpn_full_req *req)
 		zevpn_replay_ipvrf(req);
 		break;
 	}
-	zevpn_replay_done_send(req->client, true, req->scope, req->vni, zebra_evpn_on(), req->id,
-			       zvrf);
+	zevpn_replay_done_send(req->client, true, req->scope, req->vni, zebra_evpn_on(), req->id);
 }
 
 /*
@@ -6009,7 +5922,7 @@ static void zevpn_subnets_end_misplaced(void)
  */
 static void zebra_evpn_model_change(bool replay)
 {
-	struct zebra_vrf *held = zrouter.evpn_vrf, *asked = zevpn_underlay_zvrf();
+	struct zebra_vrf *held = zebra_vrf_get_evpn(), *asked = zevpn_underlay_zvrf();
 	bool moved = held != asked;
 	struct zevpn_l2_plan l2;
 	struct zevpn_l3_run l3;
@@ -6022,11 +5935,8 @@ static void zebra_evpn_model_change(bool replay)
 	if (held && moved)
 		zevpn_segments_went_off();
 	zevpn_l3_run_ends(&l3);
-	if (moved) {
-		/* the number first: the adapter settles with the selection */
-		zevpn_selection_number++;
-		zevpn_evpn_vrf_set(asked);
-	}
+	if (moved)
+		zevpn_domain_select(asked);
 	zevpn_subnets_end_misplaced();
 	zevpn_l3_run_starts(&l3);
 	zevpn_model_settings_apply();
@@ -6061,17 +5971,15 @@ static void zevpn_tenants_follow(void)
 	zevpn_l2_walk(zevpn_tenant_follow, NULL);
 }
 
-/* One zevpn's model settings; its flood entries follow a change (args as zevpn_model_settings_apply()). */
-static void zevpn_model_settings_one(struct hash_bucket *bucket, void *arg)
+/* One zevpn's model settings; its flood entries follow a change, of the global flooding too. */
+static void zevpn_model_settings_one(struct zebra_evpn *zevpn, void *global_changed)
 {
-	struct zebra_evpn *zevpn = bucket->data;
 	bool head_end = zebra_evpn_flooding_head_end(zevpn);
-	bool global_changed = *(bool *)((void **)arg)[2];
 
 	zebra_evpn_model_vni_settings(zevpn);
 	zevpn_tenant_follow(zevpn, NULL);
-	if (global_changed || head_end != zebra_evpn_flooding_head_end(zevpn))
-		zebra_evpn_handle_flooding_remote_vteps(bucket, arg);
+	if (*(bool *)global_changed || head_end != zebra_evpn_flooding_head_end(zevpn))
+		zebra_evpn_handle_flooding_remote_vteps(zevpn);
 }
 
 void zebra_evpn_model_vni_settings(struct zebra_evpn *zevpn)
@@ -6106,17 +6014,15 @@ bool zebra_evpn_in_owner_vrf(const struct zebra_evpn *zevpn)
  */
 static void zevpn_model_settings_apply(void)
 {
-	struct zebra_vrf *zvrf = zrouter.evpn_vrf;
+	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
 	const struct zsvc_dad *dad = &zevpn_declared_dad;
-	vni_t all = VNI_MAX;
 	bool global_changed;
-	void *args[3] = { &all, zvrf, &global_changed };
 
-	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL || !zvrf || !zvrf->evpn_table)
+	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL || !zvrf)
 		return;
 	global_changed = zvrf->vxlan_flood_ctrl != VXLAN_FLOOD_HEAD_END_REPL;
 	zvrf->vxlan_flood_ctrl = VXLAN_FLOOD_HEAD_END_REPL;
-	hash_iterate(zvrf->evpn_table, zevpn_model_settings_one, args);
+	zevpn_l2_walk(zevpn_model_settings_one, &global_changed);
 	zebra_vxlan_dad_apply(zvrf, dad->detect, dad->detection_time, dad->max_moves, dad->freeze,
 			      dad->freeze_permanent ? 0 : dad->freeze_time);
 }
@@ -6126,7 +6032,7 @@ static bool zevpn_dad_not_applied_said;
 
 bool zebra_evpn_dad_not_applied(void)
 {
-	return zevpn_mode == ZAPI_EVPN_MODE_MODEL && zevpn_declared_domain &&
+	return zevpn_mode == ZAPI_EVPN_MODE_MODEL && zevpn_domain_declared() &&
 	       zevpn_declared_dad.detect && !zebra_evpn_mh_do_dup_addr_detect();
 }
 
@@ -6169,31 +6075,31 @@ static void zebra_evpn_mode_set(enum zapi_evpn_mode mode)
 
 void zebra_evpn_services_declare(struct zebra_evpn_decl *decl)
 {
+	const char *underlay = zevpn_domain_underlay();
+
 	zevpn_declared_dad = decl->dad;
 	strlcpy(zevpn_dad_path, decl->dad_path, sizeof(zevpn_dad_path));
-	zevpn_declared_domain = decl->domain;
-	zevpn_declared_enabled = decl->enabled;
-	strlcpy(zevpn_declared_underlay, decl->underlay_vrf, sizeof(zevpn_declared_underlay));
 	strlcpy(zevpn_mode_owned, decl->mode_owned, sizeof(zevpn_mode_owned));
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("frr-services: domain %s%s, underlay VRF %s, %u L3VNIs declared, EVPN mode %s",
-			   decl->domain ? "declared" : "none",
-			   decl->enabled ? "" : " (vxlan disabled)", zevpn_declared_underlay,
-			   darr_len(decl->l3vnis), zevpn_mode2str(zevpn_mode));
+			   underlay ? "declared" : "none",
+			   !underlay || zevpn_domain_transport() ? "" : " (vxlan disabled)",
+			   underlay ? underlay : "-", darr_len(decl->l3vnis),
+			   zevpn_mode2str(zevpn_mode));
 	zebra_evpn_dad_applied_check();
 	/* applied in model mode only, kept for a later mode change */
-	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL) {
+	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL)
 		zevpn_mode_owned_log();
-		return;
-	}
-	/* also after an edit that changes none of it: a pass over what is as it should be sends nothing */
-	zebra_evpn_model_change(true);
+	else
+		/* also after an edit that changes none of it: a pass over what is as it should be sends nothing */
+		zebra_evpn_model_change(true);
+	zevpn_domain_settle();
 }
 
 void zebra_evpn_vrf_state_changed(void)
 {
-	struct zebra_vrf *held = zrouter.evpn_vrf, *asked = zevpn_underlay_zvrf();
+	struct zebra_vrf *held = zebra_vrf_get_evpn(), *asked = zevpn_underlay_zvrf();
 	struct zevpn_l3_run run;
 
 	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL)
@@ -6288,10 +6194,7 @@ stream_failure:
 	return;
 }
 
-/*
- * Allocate EVPN hash table for this VRF and do other initialization.
- * NOTE: Currently supported only for default VRF.
- */
+/* Allocate the hash table of this VRF's multicast groups for flooding. */
 void zebra_vxlan_init_tables(struct zebra_vrf *zvrf)
 {
 	char buffer[80];
@@ -6299,26 +6202,19 @@ void zebra_vxlan_init_tables(struct zebra_vrf *zvrf)
 	if (!zvrf)
 		return;
 
-	snprintf(buffer, sizeof(buffer), "Zebra VRF EVPN Table: %s",
-		 zvrf->vrf->name);
-	zvrf->evpn_table = hash_create_size(8, zebra_evpn_hash_keymake,
-					    zebra_evpn_hash_cmp, buffer);
-
 	snprintf(buffer, sizeof(buffer), "Zebra VxLAN SG Table: %s",
 		 zvrf->vrf->name);
 	zvrf->vxlan_sg_table = hash_create_size(8, zebra_vxlan_sg_hash_key_make,
 						zebra_vxlan_sg_hash_eq, buffer);
 }
 
-/* Cleanup EVPN info, but don't free the table. */
+/* A VRF is disabled. The pass in front of it took the selection away from it. */
 void zebra_vxlan_cleanup_tables(struct zebra_vrf *zvrf)
 {
-	struct zebra_vrf *evpn_zvrf = zebra_vrf_get_evpn();
-
-	zevpn_l2_table_end(zvrf->evpn_table);
 	zebra_vxlan_cleanup_sg_table(zvrf);
 
-	if (zvrf == evpn_zvrf)
+	/* the segments are of no VRF: they go with the default one, at zebra's end */
+	if (zvrf_id(zvrf) == VRF_DEFAULT)
 		zebra_evpn_es_cleanup();
 }
 
@@ -6327,8 +6223,6 @@ void zebra_vxlan_close_tables(struct zebra_vrf *zvrf)
 {
 	if (!zvrf)
 		return;
-	zevpn_l2_table_end(zvrf->evpn_table);
-	hash_clean_and_free(&zvrf->evpn_table, NULL);
 	if (zvrf->vxlan_sg_table) {
 		zebra_vxlan_cleanup_sg_table(zvrf);
 		hash_clean_and_free(&zvrf->vxlan_sg_table, NULL);
@@ -6343,7 +6237,8 @@ void zebra_vxlan_init(void)
 
 	zebra_neigh_db_init(svd_nh_table);
 
-	zevpn_evpn_vrf_set(NULL);
+	/* the pulls answer from "none, off" */
+	zevpn_source_settle();
 	zebra_evpn_mh_init();
 	/* before the interfaces come, it counts their MACs */
 	zebra_evpn_rcv_global_init();
@@ -6734,23 +6629,22 @@ void zebra_vxlan_sg_replay(ZAPI_HANDLER_ARGS)
 }
 
 
-/* Cleanup EVPN configuration of a specific VRF */
+/* What bgpd told of the L2 instances goes, of a stale sweep what it did not tell again. */
+static void zebra_evpn_l2_cfg_cleanup(bool stale_cleanup, uint64_t gr_cleanup_time)
+{
+	struct l2vni_walk_ctx wctx = {
+		.gr_stale_cleanup = stale_cleanup,
+		.gr_cleanup_time = gr_cleanup_time,
+	};
+
+	zevpn_l2_walk(zebra_evpn_cfg_cleanup, &wctx);
+}
+
+/* The same of the L3VNI of a specific VRF */
 static void zebra_evpn_vrf_cfg_cleanup(struct zebra_vrf *zvrf, bool stale_cleanup,
 				       uint64_t gr_cleanup_time)
 {
 	struct zebra_l3vni *zl3vni = NULL;
-	struct l2vni_walk_ctx wctx;
-
-	if (!stale_cleanup) {
-		zvrf->vxlan_flood_ctrl = VXLAN_FLOOD_HEAD_END_REPL;
-		zsvc_irb_devices_schedule();
-		/* a source change no event took up yet is settled here */
-		zevpn_source_settle();
-	}
-
-	wctx.gr_stale_cleanup = stale_cleanup;
-	wctx.gr_cleanup_time = gr_cleanup_time;
-	hash_iterate(zvrf->evpn_table, zebra_evpn_cfg_cleanup, &wctx);
 
 	if (zvrf->l3vni)
 		zl3vni = zl3vni_lookup(zvrf->l3vni);
@@ -6782,6 +6676,7 @@ void zebra_evpn_stale_entries_cleanup(uint64_t gr_cleanup_time)
 
 	if (IS_ZEBRA_DEBUG_EVENT)
 		zlog_debug("EVPN-GR: Cleaning up stale entries in all VRFs");
+	zebra_evpn_l2_cfg_cleanup(true, gr_cleanup_time);
 
 	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
 		if (IS_ZEBRA_DEBUG_EVENT)
@@ -6805,6 +6700,16 @@ static int zebra_evpn_bgp_cfg_clean_up(struct zserv *client)
 	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
 		zvrf = vrf->info;
 		if (zvrf)
+			zvrf->vxlan_flood_ctrl = VXLAN_FLOOD_HEAD_END_REPL;
+	}
+	zsvc_irb_devices_schedule();
+	/* a source change no event took up yet is settled here */
+	zevpn_source_settle();
+	zebra_evpn_l2_cfg_cleanup(false, 0);
+
+	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
+		zvrf = vrf->info;
+		if (zvrf)
 			zebra_evpn_vrf_cfg_cleanup(zvrf, false, 0);
 	}
 
@@ -6815,7 +6720,9 @@ static int zebra_evpn_pim_cfg_clean_up(struct zserv *client)
 {
 	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
 
-	if (CHECK_FLAG(zvrf->flags, ZEBRA_PIM_SEND_VXLAN_SG)) {
+	if (!zvrf)
+		zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+	if (zvrf && CHECK_FLAG(zvrf->flags, ZEBRA_PIM_SEND_VXLAN_SG)) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("VxLAN SG updates to PIM, stop");
 		UNSET_FLAG(zvrf->flags, ZEBRA_PIM_SEND_VXLAN_SG);

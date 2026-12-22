@@ -39,7 +39,7 @@ static bool value_same(const struct zevpn_l2_value *a, const struct zevpn_l2_val
 
 static bool source_same(const struct zevpn_source *a, const struct zevpn_source *b)
 {
-	return a->table == b->table && a->on == b->on;
+	return a->selection == b->selection && a->on == b->on;
 }
 
 struct zevpn_mark_answer zevpn_mark_step(uint64_t *counter, const struct zevpn_mark_event *event)
@@ -71,16 +71,9 @@ struct zevpn_mark_answer zevpn_mark_step(uint64_t *counter, const struct zevpn_m
 	return (struct zevpn_mark_answer){};
 }
 
-static struct zevpn_end_answer end_of(bool selected, bool uninstall)
+static struct zevpn_end_answer end_of(bool uninstall)
 {
-	return (struct zevpn_end_answer){
-		.action = ZEVPN_END_END,
-		/* bgpd holds one VNI per number, the selected instance's */
-		.vni_delete = selected,
-		.uninstall = uninstall,
-		/* an instance outside the selected table ends first */
-		.last = selected,
-	};
+	return (struct zevpn_end_answer){ .action = ZEVPN_END_END, .uninstall = uninstall };
 }
 
 static struct zevpn_end_answer free_walk(const struct zevpn_end_facts *f)
@@ -111,12 +104,12 @@ struct zevpn_end_answer zevpn_end_rule(const struct zevpn_end_facts *facts)
 		if (facts->kind != ZEVPN_INST_L2 || facts->vxlan != ZEVPN_REF_X ||
 		    !facts->vni_match)
 			return nothing;
-		return end_of(facts->selected, true);
+		return end_of(true);
 	case ZEVPN_END_HOOK:
 		if (facts->kind != ZEVPN_INST_L2 || facts->vxlan != ZEVPN_REF_X)
 			return nothing;
 		/* at the free hook the kernel is asked for nothing */
-		return end_of(facts->selected, false);
+		return end_of(false);
 	case ZEVPN_END_FREE_WALK:
 		return free_walk(facts);
 	}

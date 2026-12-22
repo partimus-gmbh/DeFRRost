@@ -36,6 +36,7 @@
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_evpn_mh.h"
@@ -375,10 +376,8 @@ struct evpn_mh_show_ctx {
 	int detail;
 };
 
-static void zebra_evpn_es_evi_show_one_evpn_hash_cb(struct hash_bucket *bucket,
-		void *ctxt)
+static void zebra_evpn_es_evi_show_one_evpn_cb(struct zebra_evpn *zevpn, void *ctxt)
 {
-	struct zebra_evpn *zevpn = (struct zebra_evpn *)bucket->data;
 	struct evpn_mh_show_ctx *wctx = (struct evpn_mh_show_ctx *)ctxt;
 
 	zebra_evpn_es_evi_show_one_evpn(zevpn, wctx->vty,
@@ -388,10 +387,8 @@ static void zebra_evpn_es_evi_show_one_evpn_hash_cb(struct hash_bucket *bucket,
 void zebra_evpn_es_evi_show(struct vty *vty, bool uj, int detail)
 {
 	json_object *json_array = NULL;
-	struct zebra_vrf *zvrf;
 	struct evpn_mh_show_ctx wctx;
 
-	zvrf = zebra_vrf_get_evpn();
 	if (uj)
 		json_array = json_object_new_array();
 
@@ -405,8 +402,7 @@ void zebra_evpn_es_evi_show(struct vty *vty, bool uj, int detail)
 		vty_out(vty, "%-8s %-30s %-4s\n", "VNI", "ESI", "Type");
 	}
 	/* Display all L2-VNIs */
-	hash_iterate(zvrf->evpn_table, zebra_evpn_es_evi_show_one_evpn_hash_cb,
-			&wctx);
+	zevpn_l2_walk(zebra_evpn_es_evi_show_one_evpn_cb, &wctx);
 
 	if (uj)
 		vty_json(vty, json_array);
@@ -2478,10 +2474,11 @@ static void zebra_evpn_mh_dup_addr_detect_off(void)
 	if (zmh_info->flags & ZEBRA_EVPN_MH_DUP_ADDR_DETECT_OFF)
 		return;
 
+	/* the settings are the EVPN VRF's: while EVPN is off nothing is detected, and nothing to clear */
 	zvrf = zebra_vrf_get_evpn();
-	old_detect = zebra_evpn_do_dup_addr_detect(zvrf);
+	old_detect = zvrf && zebra_evpn_do_dup_addr_detect(zvrf);
 	zmh_info->flags |= ZEBRA_EVPN_MH_DUP_ADDR_DETECT_OFF;
-	new_detect = zebra_evpn_do_dup_addr_detect(zvrf);
+	new_detect = zvrf && zebra_evpn_do_dup_addr_detect(zvrf);
 
 	if (old_detect && !new_detect) {
 		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
@@ -2965,8 +2962,8 @@ static int zebra_evpn_es_evi_send_to_client(struct zebra_evpn_es *es,
 	struct stream *s;
 
 	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
-	/* BGP may not be running, nor hold this instance of the VNI. */
-	if (!client || !zevpn_bgp_holds(zevpn))
+	/* BGP may not be running. */
+	if (!client)
 		return 0;
 
 	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
@@ -3840,16 +3837,11 @@ void zebra_evpn_es_clear_base_evpn(struct zebra_evpn *zevpn)
 }
 
 /* Locate an "eligible" L2-VNI to follow */
-static int zebra_evpn_es_get_one_base_evpn_cb(struct hash_bucket *b, void *data)
+static void zebra_evpn_es_get_one_base_evpn_cb(struct zebra_evpn *zevpn, void *data)
 {
-	struct zebra_evpn *zevpn = b->data;
-
-	zebra_evpn_es_set_base_evpn(zevpn);
-
-	if (zmh_info->es_base_evpn)
-		return HASHWALK_ABORT;
-
-	return HASHWALK_CONTINUE;
+	/* the first that is eligible */
+	if (!zmh_info->es_base_evpn)
+		zebra_evpn_es_set_base_evpn(zevpn);
 }
 
 /* locate a base_evpn to follow for the purposes of common params like
@@ -3857,10 +3849,7 @@ static int zebra_evpn_es_get_one_base_evpn_cb(struct hash_bucket *b, void *data)
  */
 static void zebra_evpn_es_get_one_base_evpn(void)
 {
-	struct zebra_vrf *zvrf;
-
-	zvrf = zebra_vrf_get_evpn();
-	hash_walk(zvrf->evpn_table, zebra_evpn_es_get_one_base_evpn_cb, NULL);
+	zevpn_l2_walk(zebra_evpn_es_get_one_base_evpn_cb, NULL);
 }
 
 /*****************************************************************************

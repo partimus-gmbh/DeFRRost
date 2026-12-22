@@ -34,6 +34,8 @@
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adv.h"
+#include "zebra/zebra_evpn_domain.h"
+#include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_evpn_mac.h"
@@ -165,10 +167,10 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 /*
  * Print an EVPN hash entry - called for display of all VNIs.
  */
-void zebra_evpn_print_hash(struct hash_bucket *bucket, void *ctxt[])
+void zebra_evpn_print_one(struct zebra_evpn *zevpn, void *arg)
 {
+	void **ctxt = arg;
 	struct vty *vty;
-	struct zebra_evpn *zevpn;
 	struct zebra_vtep *zvtep;
 	uint32_t num_vteps = 0;
 	uint32_t num_macs = 0;
@@ -181,8 +183,6 @@ void zebra_evpn_print_hash(struct hash_bucket *bucket, void *ctxt[])
 
 	vty = ctxt[0];
 	json = ctxt[1];
-
-	zevpn = (struct zebra_evpn *)bucket->data;
 
 	zvtep = zevpn->vteps;
 	while (zvtep) {
@@ -232,10 +232,9 @@ void zebra_evpn_print_hash(struct hash_bucket *bucket, void *ctxt[])
 /*
  * Print an EVPN hash entry in detail - called for display of all EVPNs.
  */
-void zebra_evpn_print_hash_detail(struct hash_bucket *bucket, void *data)
+void zebra_evpn_print_one_detail(struct zebra_evpn *zevpn, void *data)
 {
 	struct vty *vty;
-	struct zebra_evpn *zevpn;
 	json_object *json_array = NULL;
 	bool use_json = false;
 	struct zebra_evpn_show *zes = data;
@@ -244,9 +243,7 @@ void zebra_evpn_print_hash_detail(struct hash_bucket *bucket, void *data)
 	json_array = zes->json;
 	use_json = zes->use_json;
 
-	zevpn = (struct zebra_evpn *)bucket->data;
-
-	zebra_vxlan_print_vni(vty, zes->zvrf, zevpn->vni, use_json, json_array);
+	zebra_vxlan_print_vni(vty, zevpn->vni, use_json, json_array);
 
 	if (!use_json)
 		vty_out(vty, "\n");
@@ -305,10 +302,9 @@ struct zebra_evpn_subnet_find {
 	bool found;
 };
 
-static void zebra_evpn_subnet_find_one(struct hash_bucket *bucket, void *arg)
+static void zebra_evpn_subnet_find_one(struct zebra_evpn *zevpn, void *arg)
 {
 	struct zebra_evpn_subnet_find *find = arg;
-	const struct zebra_evpn *zevpn = bucket->data;
 
 	if (zevpn != find->self && zevpn->subnets_vrf_id == find->vrf_id &&
 	    zebra_evpn_prefix_in(zevpn->subnets, find->p))
@@ -323,11 +319,9 @@ static void zebra_evpn_subnet_find_one(struct hash_bucket *bucket, void *arg)
 static bool zebra_evpn_subnet_held_elsewhere(const struct zebra_evpn *self, vrf_id_t vrf_id,
 					     const struct prefix *p)
 {
-	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
 	struct zebra_evpn_subnet_find find = { .self = self, .vrf_id = vrf_id, .p = p };
 
-	if (zvrf && zvrf->evpn_table)
-		hash_iterate(zvrf->evpn_table, zebra_evpn_subnet_find_one, &find);
+	zevpn_l2_walk(zebra_evpn_subnet_find_one, &find);
 	return find.found;
 }
 
@@ -336,8 +330,6 @@ void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn)
 	struct prefix *want = NULL, *p;
 	struct connected *c;
 	bool moved = zevpn->subnets_vrf_id != zevpn->vrf_id;
-	/* an instance bgpd does not hold keeps its prefixes to itself */
-	bool bgp = zevpn_bgp_holds(zevpn);
 
 	/* an SVI in another tenant's VRF announces nothing there */
 	if (zevpn->advertise_subnet && zevpn->binding->svi_if && zebra_evpn_in_owner_vrf(zevpn)) {
@@ -357,13 +349,13 @@ void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn)
 		}
 	}
 	darr_foreach_p (zevpn->subnets, p)
-		if (bgp && (moved || !zebra_evpn_prefix_in(want, p)) &&
+		if ((moved || !zebra_evpn_prefix_in(want, p)) &&
 		    /* the last producer deletes it */
 		    !zebra_evpn_subnet_held_elsewhere(zevpn, zevpn->subnets_vrf_id, p))
 			ip_prefix_send_to_client(zevpn->subnets_vrf_id, p,
 						 ZEBRA_IP_PREFIX_ROUTE_DEL);
 	darr_foreach_p (want, p)
-		if (bgp && (moved || !zebra_evpn_prefix_in(zevpn->subnets, p)))
+		if (moved || !zebra_evpn_prefix_in(zevpn->subnets, p))
 			ip_prefix_send_to_client(zevpn->vrf_id, p, ZEBRA_IP_PREFIX_ROUTE_ADD);
 	darr_free(zevpn->subnets);
 	zevpn->subnets = want;
@@ -372,15 +364,13 @@ void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn)
 
 /*
  * zevpn ends (zebra_evpn_del()): each prefix it holds is sent as deleted
- * unless another EVPN still produces it. zevpn is out of the table
+ * unless another EVPN still produces it. zevpn is out of the set
  * already, the walk does not count it.
  */
 static void zebra_evpn_subnets_withdraw(struct zebra_evpn *zevpn)
 {
 	struct prefix *p;
 
-	if (!zevpn_bgp_holds(zevpn))
-		return;
 	darr_foreach_p (zevpn->subnets, p)
 		if (!zebra_evpn_subnet_held_elsewhere(zevpn, zevpn->subnets_vrf_id, p))
 			ip_prefix_send_to_client(zevpn->subnets_vrf_id, p,
@@ -399,8 +389,6 @@ void zebra_evpn_subnets_resend(struct zebra_evpn *zevpn)
 {
 	struct prefix *p;
 
-	if (!zevpn_bgp_holds(zevpn))
-		return;
 	darr_foreach_p (zevpn->subnets, p)
 		ip_prefix_send_to_client(zevpn->subnets_vrf_id, p, ZEBRA_IP_PREFIX_ROUTE_ADD);
 }
@@ -849,27 +837,6 @@ void zebra_evpn_read_mac_neigh(struct zebra_evpn *zevpn, struct interface *ifp)
 	zebra_evpn_adv_schedule(zevpn, true /* replay */);
 }
 
-/*
- * Hash function for EVPN.
- */
-unsigned int zebra_evpn_hash_keymake(const void *p)
-{
-	const struct zebra_evpn *zevpn = p;
-
-	return (jhash_1word(zevpn->vni, 0));
-}
-
-/*
- * Compare 2 evpn hash entries.
- */
-bool zebra_evpn_hash_cmp(const void *p1, const void *p2)
-{
-	const struct zebra_evpn *zevpn1 = p1;
-	const struct zebra_evpn *zevpn2 = p2;
-
-	return (zevpn1->vni == zevpn2->vni);
-}
-
 int zebra_evpn_list_cmp(void *p1, void *p2)
 {
 	const struct zebra_evpn *zevpn1 = p1;
@@ -880,52 +847,21 @@ int zebra_evpn_list_cmp(void *p1, void *p2)
 	return (zevpn1->vni < zevpn2->vni) ? -1 : 1;
 }
 
-/*
- * Callback to allocate VNI hash entry.
- */
-void *zebra_evpn_alloc(void *p)
-{
-	const struct zebra_evpn *tmp_vni = p;
-	struct zebra_evpn *zevpn;
-
-	zevpn = XCALLOC(MTYPE_ZEVPN, sizeof(struct zebra_evpn));
-	zevpn->vni = tmp_vni->vni;
-	zevpn->binding = zevpn_binding_start_l2(zevpn);
-	return ((void *)zevpn);
-}
-
-/*
- * Look up EVPN hash entry.
- */
+/* The instance of vni, NULL if there is none; without EVPN there is none. */
 struct zebra_evpn *zebra_evpn_lookup(vni_t vni)
 {
-	struct zebra_vrf *zvrf;
-	struct zebra_evpn tmp_vni;
-	struct zebra_evpn *zevpn = NULL;
-
-	zvrf = zebra_vrf_get_evpn();
-	memset(&tmp_vni, 0, sizeof(tmp_vni));
-	tmp_vni.vni = vni;
-	zevpn = hash_lookup(zvrf->evpn_table, &tmp_vni);
-
-	return zevpn;
+	return zevpn_domain_l2_find(vni);
 }
 
-/*
- * Add EVPN hash entry.
- */
+/* A new instance of vni, which has none, in the set of the domain. */
 struct zebra_evpn *zebra_evpn_add(vni_t vni)
 {
 	char buffer[80];
-	struct zebra_vrf *zvrf;
-	struct zebra_evpn tmp_zevpn;
-	struct zebra_evpn *zevpn = NULL;
+	struct zebra_evpn *zevpn = XCALLOC(MTYPE_ZEVPN, sizeof(*zevpn));
 
-	zvrf = zebra_vrf_get_evpn();
-	memset(&tmp_zevpn, 0, sizeof(tmp_zevpn));
-	tmp_zevpn.vni = vni;
-	zevpn = hash_get(zvrf->evpn_table, &tmp_zevpn, zebra_evpn_alloc);
-	zevpn_set_table(zevpn->binding, zvrf->evpn_table);
+	zevpn->vni = vni;
+	zevpn->binding = zevpn_binding_start_l2(zevpn);
+	zevpn_domain_l2_add(zevpn);
 	zevpn->flood_ctrl = VXLAN_FLOOD_INHERIT_GLOBAL;
 	/* in model mode flooding and subnets from frr-services */
 	zebra_evpn_model_vni_settings(zevpn);
@@ -945,20 +881,17 @@ struct zebra_evpn *zebra_evpn_add(vni_t vni)
 	return zevpn;
 }
 
-/*
- * Delete EVPN hash entry.
- */
+/* The instance leaves the set and is freed. */
 int zebra_evpn_del(struct zebra_evpn *zevpn)
 {
-	struct zebra_evpn *tmp_zevpn;
 	struct zebra_l3vni *zl3vni;
 
 	/*
 	 * A dying EVPN is no candidate for anything its destruction
-	 * re-evaluates: it leaves the table that holds it and stops being
-	 * ready first, so the ES base search below never picks it.
+	 * re-evaluates: it leaves the set and stops being ready first, so
+	 * the ES base search below never picks it.
 	 */
-	tmp_zevpn = hash_release(zevpn->binding->table, zevpn);
+	zevpn_domain_l2_del(zevpn);
 	UNSET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
 	/* the vrrp sets of its bridge domain can no longer serve */
 	zsvc_irb_devices_schedule();
@@ -987,10 +920,8 @@ int zebra_evpn_del(struct zebra_evpn *zevpn)
 	/* Remove references to the zevpn in the MH databases */
 	zebra_evpn_es_evi_cleanup(zevpn);
 
-	/* Free the EVPN hash entry (released above) and allocated memory. */
-	if (tmp_zevpn)
-		zevpn_binding_end(&tmp_zevpn->binding);
-	XFREE(MTYPE_ZEVPN, tmp_zevpn);
+	zevpn_binding_end(&zevpn->binding);
+	XFREE(MTYPE_ZEVPN, zevpn);
 
 	return 0;
 }
@@ -1024,8 +955,8 @@ bool zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 	struct ipaddr local_vtep_ip;
 
 	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
-	/* BGP may not be running, nor hold this instance of the VNI. */
-	if (!client || !zevpn_bgp_holds(zevpn))
+	/* BGP may not be running. */
+	if (!client)
 		return false;
 
 	/* While EVPN is off nothing is announced: its going on does it with the replay. */
@@ -1120,8 +1051,8 @@ int zebra_evpn_send_del_to_client(struct zebra_evpn *zevpn)
 	}
 
 	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
-	/* BGP may not be running, nor hold this instance of the VNI. */
-	if (!client || !zevpn_bgp_holds(zevpn))
+	/* BGP may not be running. */
+	if (!client)
 		return 0;
 
 	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
@@ -1296,21 +1227,9 @@ bool zebra_evpn_flooding_head_end(const struct zebra_evpn *zevpn)
  * Install or uninstall flood entries in the kernel corresponding to
  * remote VTEPs. This is invoked upon change to BUM handling.
  */
-void zebra_evpn_handle_flooding_remote_vteps(struct hash_bucket *bucket, void *args[])
+void zebra_evpn_handle_flooding_remote_vteps(struct zebra_evpn *zevpn)
 {
-	struct zebra_evpn *zevpn;
 	struct zebra_vtep *zvtep;
-	vni_t vni = *(vni_t *)args[0];
-
-	zevpn = (struct zebra_evpn *)bucket->data;
-	if (!zevpn)
-		return;
-
-	/* If this is a per-VNI flooding change, then check if this is the right VNI.
-	 * Ignore if it's a global change.
-	 */
-	if (vni != VNI_MAX && zevpn->vni != vni)
-		return;
 
 	for (zvtep = zevpn->vteps; zvtep; zvtep = zvtep->next) {
 		if (zebra_evpn_flooding_head_end(zevpn))
@@ -1628,12 +1547,9 @@ void zebra_evpn_rem_macip_uninstall(struct zebra_evpn *zevpn, const struct ethad
 }
 
 /************************** EVPN BGP config management ************************/
-void zebra_evpn_cfg_cleanup(struct hash_bucket *bucket, void *ctxt)
+void zebra_evpn_cfg_cleanup(struct zebra_evpn *zevpn, void *ctxt)
 {
-	struct zebra_evpn *zevpn = NULL;
 	struct l2vni_walk_ctx *wctx = ctxt;
-
-	zevpn = (struct zebra_evpn *)bucket->data;
 
 	if (!wctx->gr_stale_cleanup) {
 		zevpn->advertise_subnet = 0;

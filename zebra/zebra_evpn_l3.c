@@ -219,7 +219,7 @@ static void zevpn_l3_gain(struct zevpn_l3_item *item, const struct zevpn_l3_acti
 	/* the plan's VRF is usable: its id leads to it */
 	assert(vrf && vrf == act->vrf.object && vrf->info);
 	zvrf = vrf->info;
-	assert(!zvrf->l3vni && zrouter.evpn_vrf == act->selection.object);
+	assert(!zvrf->l3vni && zebra_vrf_get_evpn() == act->selection.object);
 
 	/* a device that came while the instance was held may have mapped it */
 	zevpn_l3_device_clear(zl3vni);

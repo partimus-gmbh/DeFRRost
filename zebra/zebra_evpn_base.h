@@ -22,6 +22,7 @@
 
 PREDECL_HASH(zebra_neigh_db);
 PREDECL_RBTREE_UNIQ(zebra_neigh_wait);
+PREDECL_RBTREE_UNIQ(zevpn_l2_set);
 
 struct zevpn_binding;
 
@@ -32,12 +33,13 @@ RB_HEAD(host_rb_tree_entry, host_rb_entry);
 RB_PROTOTYPE(host_rb_tree_entry, host_rb_entry, hl_entry, host_rb_entry_compare);
 
 /*
- * VNI hash table
- *
- * Contains information pertaining to a VNI:
- * - the list of remote VTEPs (with this VNI)
+ * An L2 instance: what zebra holds for the VNI of a bridge domain, its
+ * hosts and remote VTEPs among it. The set of them is the EVPN domain's
+ * (zebra_evpn_domain.h).
  */
 struct zebra_evpn {
+	struct zevpn_l2_set_item set_item;
+
 	/* VNI - key */
 	vni_t vni;
 

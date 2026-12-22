@@ -8,9 +8,7 @@
 #include <zebra.h>
 
 #include "darr.h"
-#include "hash.h"
 #include "log.h"
-#include "vrf.h"
 
 #include "zebra/debug.h"
 #include "zebra/interface.h"
@@ -30,40 +28,14 @@
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_vxlan_private.h"
 
-static void l2_collect(struct hash_bucket *bucket, void *arg)
-{
-	struct zebra_evpn ***set = arg;
-
-	*darr_append(*set) = bucket->data;
-}
-
-static int l2_vni_cmp(const void *a, const void *b)
-{
-	const struct zebra_evpn *const *x = a, *const *y = b;
-
-	return numcmp((*x)->vni, (*y)->vni);
-}
-
-/* The instances in the order of their VNIs (darr) */
-static struct zebra_evpn **l2_set(void)
-{
-	struct zebra_evpn **set = NULL;
-
-	if (!zrouter.evpn_vrf)
-		return NULL;
-	hash_iterate(zrouter.evpn_vrf->evpn_table, l2_collect, &set);
-	if (darr_len(set) > 1)
-		qsort(set, darr_len(set), sizeof(*set), l2_vni_cmp);
-	return set;
-}
-
 void zevpn_l2_walk(void (*func)(struct zebra_evpn *zevpn, void *arg), void *arg)
 {
-	struct zebra_evpn **set = l2_set(), **at;
+	struct zebra_evpn *zevpn, *next;
 
-	darr_foreach_p (set, at)
-		func(*at, arg);
-	darr_free(set);
+	for (zevpn = zevpn_domain_l2_first(); zevpn; zevpn = next) {
+		next = zevpn_domain_l2_next(zevpn);
+		func(zevpn, arg);
+	}
 }
 
 static struct zevpn_l2_elem l2_elem_of(const struct zebra_evpn *zevpn)
@@ -93,22 +65,26 @@ static struct zevpn_l2_world l2_world(enum zevpn_l2_run run, struct zebra_vrf *h
 	};
 }
 
+static void l2_elem_collect(struct zebra_evpn *zevpn, void *arg)
+{
+	struct zevpn_l2_elem **elems = arg;
+
+	*darr_append(*elems) = l2_elem_of(zevpn);
+}
+
 /* The plan of a run over every VNI */
 static void l2_plan_all(struct zevpn_l2_world *world, const struct zevpn_l2_carrier *carriers,
 			struct zevpn_l2_plan *plan)
 {
-	struct zebra_evpn **set = l2_set(), **at;
 	struct zevpn_l2_elem *elems = NULL;
 
-	darr_foreach_p (set, at)
-		*darr_append(elems) = l2_elem_of(*at);
+	zevpn_l2_walk(l2_elem_collect, &elems);
 	world->entries = zevpn_inventory_applied(&world->transport);
 	world->n_entries = darr_len(world->entries);
 	world->carriers = carriers;
 	world->n_carriers = darr_len(carriers);
 	zevpn_l2_plan(elems, darr_len(elems), world, plan);
 	darr_free(elems);
-	darr_free(set);
 }
 
 void zevpn_l2_withdraw(struct zebra_evpn *zevpn, bool uninstall_hosts, bool uninstall_vteps)
@@ -140,16 +116,6 @@ static void l2_end(struct zebra_evpn *zevpn, bool uninstall)
 			   zevpn->key.entry);
 	zevpn_l2_withdraw(zevpn, uninstall, uninstall);
 	zebra_evpn_vxlan_del(zevpn);
-}
-
-static void l2_table_end_one(struct hash_bucket *bucket, void *arg)
-{
-	l2_end(bucket->data, true);
-}
-
-void zevpn_l2_table_end(struct hash *table)
-{
-	hash_iterate(table, l2_table_end_one, NULL);
 }
 
 static bool l2_announceable(const struct interface *ifp)
@@ -241,7 +207,7 @@ void zevpn_l2_pass_starts(struct zevpn_l2_plan *plan, bool apply)
 
 void zevpn_l2_run_all(const struct zevpn_l2_carrier *carriers)
 {
-	struct zevpn_l2_world world = l2_world(ZEVPN_L2_RUN_ALL, zrouter.evpn_vrf);
+	struct zevpn_l2_world world = l2_world(ZEVPN_L2_RUN_ALL, zebra_vrf_get_evpn());
 	struct zevpn_l2_plan plan;
 
 	l2_plan_all(&world, carriers, &plan);
@@ -266,7 +232,7 @@ static struct zevpn_l2_carrier l2_carrier_of(vni_t vni, const struct interface *
 
 bool zevpn_l2_run_vni(vni_t vni, const struct interface *gone)
 {
-	struct zevpn_l2_world world = l2_world(ZEVPN_L2_RUN_VNI, zrouter.evpn_vrf);
+	struct zevpn_l2_world world = l2_world(ZEVPN_L2_RUN_VNI, zebra_vrf_get_evpn());
 	const struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
 	struct zevpn_l2_elem held = {};
 	struct zevpn_l2_carrier carrier;
