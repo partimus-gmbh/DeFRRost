@@ -46,6 +46,9 @@ CHECKS += ["%s: there and back before the copies are reaped" % v for v in VALUES
 CHECKS += [
     "strip-symmetric before the L3VNI is added",
     "accept-symmetric after it",
+    "another L3VNI in the place of RED's: no copy by the old route target",
+    "and none of a new UPDATE",
+    "the first L3VNI back in its place",
 ]
 CHECKS += [
     "%s%s: %s%s" % (v, held, other, after)

@@ -1010,6 +1010,36 @@ static void before_add_case(void)
 	check("accept-symmetric after it", promise("accept-symmetric", false));
 }
 
+/*
+ * Another L3VNI in the place of the one RED holds, with no delete of it in
+ * between: RED imports by the route target of the new one alone, so nothing
+ * of it is left under the old route target when RED goes.
+ */
+static void l3vni_replaced(vni_t l3vni)
+{
+	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, 1 } };
+	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, 1 } };
+	struct ipaddr originator;
+
+	str2ipaddr("192.0.2.1", &originator);
+	bgp_evpn_local_l3vni_add(l3vni, RED_ID, &svi, &vrr, &originator, 0, 1000, false);
+	given("RED holds the L3VNI added", red->l3vni == l3vni);
+}
+
+static void replaced_cases(void)
+{
+	restart(false);
+	l3vni_replaced(L3VNI + 1);
+	now.own_rt = false;
+	check("another L3VNI in the place of RED's: no copy by the old route target",
+	      promise("the add", false));
+	routes_receive();
+	check("and none of a new UPDATE", promise("the UPDATE", true));
+	l3vni_replaced(L3VNI);
+	now.own_rt = true;
+	check("the first L3VNI back in its place", promise("the add", false));
+}
+
 /* The tree with node ahead of the domains of services and tenant as RED's l3vpn block. */
 static bool committed(const char *node, const char *tenant)
 {
@@ -1158,6 +1188,7 @@ int main(int argc, char **argv)
 	hold_cases();
 	unreaped_cases();
 	before_add_case();
+	replaced_cases();
 	vpn_prefix_cases();
 	local_segment_cases();
 	commit_both_cases();
