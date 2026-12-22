@@ -475,6 +475,7 @@ tests/zebra/test_zebra_evpn_req.c
 tests/zebra/test_zebra_gr_sweep.c
 tests/zebra/test_zebra_nhg_fib.c
 tests/zebra/test_zebra_nhg_fib.h
+tests/zebra/test_zebra_nhg_fib_state.c
 tests/zebra/test_zebra_nht_no_vrf.c
 tests/zebra/test_zebra_nht_no_vrf.h
 tests/zebra/test_zebra_otable.c

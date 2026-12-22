@@ -85,6 +85,20 @@ tests_zebra_test_zebra_nhg_fib_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_nhg_fib.py \
 	# end
+# what zebra knows of the dataplane's object under a group's id
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_nhg_fib_state
+endif
+tests_zebra_test_zebra_nhg_fib_state_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_nhg_fib_state_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_nhg_fib_state_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_nhg_fib_state_SOURCES = \
+	tests/zebra/test_zebra_nhg_fib_state.c \
+	zebra/zebra_nhg_fib.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_nhg_fib_state.py \
+	# end
 # the VXLAN device and tunnel source of a downstream VNI nexthop
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_dvni_src
