@@ -452,6 +452,8 @@ EXTRA_DIST += \
 	tests/lib/vrf_model_data/valid/rt2-irb-model-in-tenant.json \
 	tests/lib/vrf_model_data/valid/static-gateway-vrf.json \
 	tests/lib/vrf_model_data/valid/static-table-in-default.json \
+	tests/lib/vrf_model_data/valid/subnet-route-disabled-without-vrf.json \
+	tests/lib/vrf_model_data/valid/subnet-route-in-default.json \
 	tests/lib/vrf_model_data/valid/view-name-free.json \
 	tests/lib/vrf_model_data/valid/vpls-shared-vrf.json \
 	tests/lib/vrf_model_data/valid/vrf-key-only.json \
@@ -472,6 +474,7 @@ EXTRA_DIST += \
 	tests/lib/vrf_model_data/invalid/rt2-irb-model-in-plain.json \
 	tests/lib/vrf_model_data/invalid/static-gateway-vrf-missing.json \
 	tests/lib/vrf_model_data/invalid/static-table-in-other-vrf.json \
+	tests/lib/vrf_model_data/invalid/subnet-route-without-vrf.json \
 	tests/lib/vrf_model_data/invalid/view-named-like-linux-vrf.json \
 	tests/lib/vrf_model_data/invalid/view-named-like-vrf.json \
 	tests/lib/vrf_model_data/invalid/vpls-domain-missing.json \

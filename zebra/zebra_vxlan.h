@@ -96,7 +96,10 @@ struct zebra_evpn_bd_decl {
 	char owner[160];
 	bool flood_disable; /* resolved flooding: disable */
 	bool subnet;	    /* advertise-subnet-prefix-route */
-	/* the Linux VRF of the tenant, the only one its subnets are announced for */
+	/*
+	 * the Linux VRF of the tenant, the only one its subnets are announced
+	 * for, "" without a tenant: they are announced for none
+	 */
 	char vrf[VRF_NAMSIZ + 1];
 };
 
@@ -164,9 +167,9 @@ extern void zebra_evpn_vrf_state_changed(struct zebra_vrf *zvrf);
 struct zebra_evpn;
 extern void zebra_evpn_model_vni_settings(struct zebra_evpn *zevpn);
 /*
- * Whether the VRF zevpn is bound into (its SVI's) is the VRF of the l3vpn
- * that declares it, always while the mode is unset: only there are its
- * subnets announced and is it a member of the VRF's L3VNI.
+ * Whether the VRF zevpn is bound into (its SVI's) is the VRF of the tenant
+ * its bridge domain declares, never without a tenant or a declaration: only
+ * there are its subnets announced and is it a member of the VRF's L3VNI.
  */
 extern bool zebra_evpn_in_owner_vrf(const struct zebra_evpn *zevpn);
 
