@@ -393,6 +393,17 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		XFREE(MTYPE_TMP, packet);
 	}
 
+	/* the echo frame of the single-hop session, as its timer sends it */
+	bs = bfd_id_lookup(1);
+	if (bs) {
+		bs->ifp = ifp;
+		bs->local_address.sa_sin.sin_family = AF_INET;
+		bs->local_address.sa_sin.sin_addr = local4;
+		SET_FLAG(bs->flags, BFD_SESS_FLAG_MAC_SET);
+		ptm_bfd_echo_fp_snd(bs);
+		bs->ifp = NULL;
+	}
+
 	while ((bs = bfd_id_next(0))) {
 		bs->kc = NULL;
 		bfd_session_free(bs);
