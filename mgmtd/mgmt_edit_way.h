@@ -14,7 +14,12 @@
  *
  * An edit that takes the whole tree away, and one whose XPath does not
  * tell what it changes, is compared: a copy of the whole candidate is kept
- * before the edit and compared with the candidate after it.
+ * before the edit and compared with the candidate after it. So is an edit
+ * with its commit that is admitted for several engines: the commit takes
+ * all the candidate holds of each engine the edit changed, and data can
+ * name an engine and repeat what is there. The changes others have pending
+ * in that engine must not go with it. The copy is there for that edit
+ * anyway.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -70,7 +75,7 @@ struct mgmt_edit_way_ask {
 enum mgmt_edit_way {
 	/* the copy before the edit is compared with the candidate after it */
 	MGMT_EDIT_WAY_COMPARE,
-	/* no comparison: an edit that succeeds changes engines, one that fails nothing */
+	/* no comparison: an edit that succeeds changes engines at most, one that fails nothing */
 	MGMT_EDIT_WAY_KNOWN,
 	/* the edit reaches outside the engines admitted: no edit */
 	MGMT_EDIT_WAY_REFUSE,

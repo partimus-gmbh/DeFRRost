@@ -242,7 +242,7 @@ struct mgmt_ds_edit {
 	/* what mgmt_ds_edit_apply() answers */
 	bool created;
 	char xpath_created[XPATH_MAXLEN];
-	/* the engines (CLI_ENGINE_BIT) the edit changed, for mgmt_owner's EDIT_DONE */
+	/* the engines (CLI_ENGINE_BIT) for mgmt_owner's EDIT_DONE, see changed there */
 	unsigned int changed;
 	/*
 	 * The candidate before the edit, the caller frees it. NULL when

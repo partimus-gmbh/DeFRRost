@@ -13,8 +13,12 @@ static const struct mgmt_edit_way_answer compare = {
 };
 static const struct mgmt_edit_way_answer refuse = { .way = MGMT_EDIT_WAY_REFUSE };
 
+/* The edit names engines: it changes no other, and maybe none of them. */
 static struct mgmt_edit_way_answer known(const struct mgmt_edit_way_ask *ask, unsigned int engines)
 {
+	/* the commit takes what the edit changed, not what it repeats */
+	if (ask->backup_outlives && (ask->admitted & (ask->admitted - 1)))
+		return compare;
 	return (struct mgmt_edit_way_answer){
 		.way = MGMT_EDIT_WAY_KNOWN,
 		.engines = engines,
