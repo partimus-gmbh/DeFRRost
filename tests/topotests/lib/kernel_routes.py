@@ -136,8 +136,7 @@ def _freebsd_fib(table):
     if isinstance(table, int) or (isinstance(table, str) and table.isdigit()):
         return str(table)
     raise KernelRoutesError(
-        "FreeBSD routing tables are FIB numbers; %r is a Linux table name"
-        % (table,)
+        "FreeBSD routing tables are FIB numbers; %r is a Linux table name" % (table,)
     )
 
 
