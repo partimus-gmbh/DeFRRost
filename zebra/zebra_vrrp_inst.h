@@ -48,6 +48,15 @@ extern bool zsvc_vrrp_inst_bind(struct zsvc_vrrp_inst *inst, const struct zapi_s
 extern bool zsvc_vrrp_inst_report(struct zsvc_vrrp_inst *inst,
 				  const struct zapi_svc_vrrp_state *st);
 
+/*
+ * The state vrrpd reported of the binding now, which is what zebra binds
+ * the instance to by the present configuration and devices (generation
+ * unused). NULL while no report counts for it. inst is the record of now's
+ * key (NULL: none).
+ */
+extern const struct zapi_svc_vrrp_state *
+zsvc_vrrp_inst_state(const struct zsvc_vrrp_inst *inst, const struct zapi_svc_vrrp_binding *now);
+
 enum zsvc_vrrp_sweep {
 	ZSVC_VRRP_KEEP,	  /* a set had it in the pass */
 	ZSVC_VRRP_GO,	  /* no set has it, vrrpd holds no binding of it */

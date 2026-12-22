@@ -1460,7 +1460,7 @@ static void zsvc_vrrp_bindings(struct zsvc_vpls *vpls)
 		for (uint i = 0; i < n; i++) {
 			bool ipv6 = insts[i].family == AF_INET6;
 			struct zapi_svc_vrrp_key key;
-			struct zapi_svc_vrrp_binding b;
+			struct zapi_svc_vrrp_binding b = {};
 			struct zsvc_vrrp_inst *inst;
 
 			zsvc_vrrp_key(&key, set, insts[i].family);
@@ -1618,7 +1618,8 @@ static int zsvc_vrrp_client_close(struct zserv *client)
 static enum zsvc_vrrp_state zsvc_vrrp_state(const struct zsvc_anycast *set, int family, char *why,
 					    size_t whylen)
 {
-	struct zapi_svc_vrrp_key key;
+	const struct zapi_svc_vrrp_state *st;
+	struct zapi_svc_vrrp_binding now = {};
 	const struct zsvc_vrrp_inst *inst;
 
 	why[0] = '\0';
@@ -1626,17 +1627,18 @@ static enum zsvc_vrrp_state zsvc_vrrp_state(const struct zsvc_anycast *set, int 
 		snprintfrr(why, whylen, "vrrpd is not connected");
 		return ZSVC_VRRP_INITIALIZE;
 	}
-	zsvc_vrrp_key(&key, set, zsvc_vrrp_inst_family(set, family));
-	inst = zsvc_vrrp_inst_find(&key);
+	zsvc_vrrp_key(&now.key, set, zsvc_vrrp_inst_family(set, family));
+	inst = zsvc_vrrp_inst_find(&now.key);
 	if (inst && inst->sent && !inst->bind.bound) {
 		snprintfrr(why, whylen, "%s", inst->bind.reason);
 		return ZSVC_VRRP_INITIALIZE;
 	}
-	if (!inst || !inst->reported) {
+	st = zsvc_vrrp_inst_state(inst, &now);
+	if (!st) {
 		snprintfrr(why, whylen, "vrrpd reported no state");
 		return ZSVC_VRRP_INITIALIZE;
 	}
-	switch (inst->state.state) {
+	switch (st->state) {
 	case ZAPI_SVC_VRRP_MASTER:
 		return ZSVC_VRRP_MASTER;
 	case ZAPI_SVC_VRRP_BACKUP:
@@ -1644,7 +1646,7 @@ static enum zsvc_vrrp_state zsvc_vrrp_state(const struct zsvc_anycast *set, int 
 	case ZAPI_SVC_VRRP_INITIALIZE:
 		break;
 	}
-	snprintfrr(why, whylen, "%s", inst->state.reason[0] ? inst->state.reason : "initialize");
+	snprintfrr(why, whylen, "%s", st->reason[0] ? st->reason : "initialize");
 	return ZSVC_VRRP_INITIALIZE;
 }
 

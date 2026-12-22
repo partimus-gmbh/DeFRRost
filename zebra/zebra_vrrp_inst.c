@@ -47,6 +47,15 @@ bool zsvc_vrrp_inst_report(struct zsvc_vrrp_inst *inst, const struct zapi_svc_vr
 	return true;
 }
 
+const struct zapi_svc_vrrp_state *zsvc_vrrp_inst_state(const struct zsvc_vrrp_inst *inst,
+						       const struct zapi_svc_vrrp_binding *now)
+{
+	if (!inst || !inst->bind.bound || !inst->reported ||
+	    !zapi_svc_vrrp_key_same(&inst->key, &now->key))
+		return NULL;
+	return &inst->state;
+}
+
 enum zsvc_vrrp_sweep zsvc_vrrp_inst_sweep(struct zsvc_vrrp_inst *inst, uint32_t *generation)
 {
 	if (inst->seen) {
