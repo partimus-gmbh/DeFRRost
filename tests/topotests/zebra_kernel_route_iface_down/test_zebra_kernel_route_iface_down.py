@@ -134,6 +134,44 @@ def test_same_prefix_other_interface():
     expect_interfaces(r1, prefix, ["dummy5"], "with dummy4 down")
 
 
+def test_same_prefix_newer_interface():
+    "The same with the newer of the two routes dead"
+    r1 = get_topogen().gears["r1"]
+    prefix = "10.99.6.1/32"
+
+    create_interface(r1, "dummy6", "10.10.6.1/24")
+    create_interface(r1, "dummy7", "10.10.7.1/24")
+    r1.cmd_raises("ip route add {} dev dummy6 metric 100".format(prefix))
+    expect_interfaces(r1, prefix, ["dummy6"], "before the second")
+    r1.cmd_raises("ip route add {} tos 0x10 dev dummy7 metric 100".format(prefix))
+    expect_interfaces(r1, prefix, ["dummy6", "dummy7"], "with both interfaces up")
+
+    r1.cmd_raises("ip link set dev dummy7 down")
+    expect_interfaces(r1, prefix, ["dummy6"], "with dummy7 down")
+
+
+def test_two_paths_end_with_the_last():
+    "A route with two paths goes when neither is left, a live one beside it stays"
+    r1 = get_topogen().gears["r1"]
+    prefix = "10.99.8.1/32"
+    beside = "10.99.8.2/32"
+
+    create_interface(r1, "dummy8", "10.10.8.1/24")
+    create_interface(r1, "dummy9", "10.10.9.1/24")
+    paths = "nexthop dev dummy8 nexthop dev dummy9"
+    r1.cmd_raises("ip route add {} metric 100 {}".format(prefix, paths))
+    r1.cmd_raises("ip route add {} metric 100 dev dummy9".format(beside))
+    expect_interfaces(r1, prefix, ["dummy8", "dummy9"], "with both paths")
+
+    r1.cmd_raises("ip link set dev dummy8 down")
+    expect_interfaces(r1, beside, ["dummy9"], "with dummy8 down")
+    assert kernel_route_interfaces(r1, prefix), "the route went with its first path"
+
+    r1.cmd_raises("ip link set dev dummy9 down")
+    expect_interfaces(r1, prefix, [], "with both down")
+    expect_interfaces(r1, beside, [], "with both down")
+
+
 def test_memory_leak():
     "Run the memory leak test and report results."
     tgen = get_topogen()
