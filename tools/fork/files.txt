@@ -245,6 +245,7 @@ tests/bgpd/test_bgp_evpn_domain.c
 tests/bgpd/test_bgp_evpn_domain_status.c
 tests/bgpd/test_bgp_evpn_local_macip.c
 tests/bgpd/test_bgp_evpn_nexthop.c
+tests/bgpd/test_bgp_evpn_nlri_label.c
 tests/bgpd/test_bgp_evpn_policy.c
 tests/bgpd/test_bgp_evpn_policy.h
 tests/bgpd/test_bgp_evpn_type5_safi.c
