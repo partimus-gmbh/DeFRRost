@@ -78,7 +78,8 @@ extern bool bgp_model_evpn_ipvrf_declared(vrf_id_t vrf_id);
  * The IP-VRF of a vrf entry (its l3vpn/domain/evpn with an l3vni) is an object of
  * the tree, as a bridge domain is: declared (the service, its VRF
  * name, its L3VNI, its settings), bound (zebra's last L3VNI add of that
- * VRF), published (the vrf entry's instance holds the L3VNI: bgp->l3vni). The
+ * VRF), published (the vrf entry's instance holds the L3VNI: bgp->l3vni);
+ * the last two are one value (bgp_evpn_link_bind.h). The
  * instance of vrf default is the default instance, which is the EVPN
  * instance as well; a tenant's is the instance of its VRF. The model makes
  * and ends the instances, never zebra. An IP-VRF
@@ -174,6 +175,14 @@ extern int bgp_model_evpn_vni_del(struct bgp *bgp, vni_t vni);
  * add it did not bring is gone with the old zebra. None of vpns is freed.
  */
 extern void bgp_model_evpn_vnis_synced(struct bgp *bgp, struct evpn_bd **vpns, bool complete);
+
+/*
+ * The echo of zebra's full replay for the tenant instance bgp_vrf that
+ * holds an L3VNI and is marked since bgpd connected
+ * (BGP_VRF_ZEBRA_RESYNC): no add of the L3VNI reached it since, so it is
+ * gone with the old zebra. bgp_vrf is freed where it is an automatic one.
+ */
+extern void bgp_model_evpn_ipvrf_synced(struct bgp *bgp_vrf);
 
 /*
  * Whether the L2VNI vni links to the IP-VRF of the instance bgp_vrf
