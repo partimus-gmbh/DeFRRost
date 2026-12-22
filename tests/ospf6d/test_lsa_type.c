@@ -58,6 +58,35 @@ static bool received(uint16_t type, uint8_t prefixlen, size_t noctets)
 	return ok;
 }
 
+/* An LSA that is its header alone is received. */
+static bool received_empty(uint16_t type)
+{
+	struct ospf6_lsa_header *header = calloc(1, OSPF6_LSA_HEADER_SIZE);
+	bool ok;
+
+	assert(header);
+	header->type = htons(type);
+	header->length = htons(OSPF6_LSA_HEADER_SIZE);
+	ok = ospf6_lsa_examin(header, OSPF6_LSA_HEADER_SIZE, 0) == MSG_OK;
+	free(header);
+	return ok;
+}
+
+/* The list of the database has one line for an LSA of the type. */
+static bool listed(uint16_t type)
+{
+	json_object *list = json_object_new_array();
+	struct ospf6_lsa lsa;
+	bool ok;
+
+	lsa_make(&lsa, type, 33, 8);
+	ospf6_lsa_show_summary(NULL, &lsa, list, true);
+	ok = json_object_array_length(list) == 1;
+	json_object_free(list);
+	free(lsa.header);
+	return ok;
+}
+
 /* The prefix the handler of the type of the LSA reads out of it, "" for none. */
 static const char *prefix_of(uint16_t type, uint8_t prefixlen, size_t noctets)
 {
@@ -113,6 +142,15 @@ int main(void)
 		check(name, !prefix_of(unknown[i].type, 128, 0)[0] &&
 				    !prefix_of(unknown[i].type, 255, 32)[0]);
 	}
+
+	check("inter prefix, no body is refused", !received_empty(OSPF6_LSTYPE_INTER_PREFIX));
+	check("inter prefix with the U bit, no body is received",
+	      received_empty(0x8000 | OSPF6_LSTYPE_INTER_PREFIX));
+	check("function code 0x103, no body is received", received_empty(0x2103));
+
+	check("inter prefix, is listed", listed(OSPF6_LSTYPE_INTER_PREFIX));
+	check("function code 0x103, is listed", listed(0x2103));
+	check("group membership, is listed", listed(OSPF6_LSTYPE_GROUP_MEMBERSHIP));
 
 	event_master_free(master);
 	return failures;
