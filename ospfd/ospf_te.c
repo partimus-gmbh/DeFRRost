@@ -2091,8 +2091,15 @@ static void ospf_te_update_remote_asbr(struct ls_ted *ted, struct ls_edge *edge)
 
 	ospf_te_update_local_asbr(ted, edge);
 
-	/* Search if a Link State Vertex already exist */
+	/*
+	 * The TED has one vertex per router ID: a link that names its own router
+	 * as the remote ASBR has no remote vertex, as one that names none.
+	 */
 	attr = edge->attributes;
+	if (attr->standard.remote_addr.s_addr == attr->adv.id.ip.addr.s_addr)
+		return;
+
+	/* Search if a Link State Vertex already exist */
 	lnid.origin = OSPFv2;
 	lnid.id.ip.addr = attr->standard.remote_addr;
 	lnid.id.ip.area_id = attr->adv.id.ip.area_id;
@@ -2597,7 +2604,8 @@ static int ospf_te_delete_te(struct ls_ted *ted, struct ospf_lsa *lsa)
 	if (lsa_id ==  OPAQUE_TYPE_INTER_AS_LSA) {
 		ote_debug("  |- Delete remote ASBR, Edge and Subnet");
 
-		if (edge->destination) {
+		/* a link can lead back to its own router, which is no remote ASBR */
+		if (edge->destination && edge->destination != edge->source) {
 			edge->destination->status = DELETE;
 			ospf_te_export(LS_MSG_TYPE_NODE, edge->destination);
 			ls_vertex_del_all(ted, edge->destination);
