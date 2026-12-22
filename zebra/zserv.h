@@ -259,6 +259,11 @@ struct zserv {
 	time_t restart_time;
 	time_t update_pending_time;
 	/*
+	 * The count the last end of this client's session raised: its routes
+	 * taken before that end are stale (rib_taken_before_end()).
+	 */
+	uint64_t session_end;
+	/*
 	 * Graceful restart information for
 	 * each instance
 	 */

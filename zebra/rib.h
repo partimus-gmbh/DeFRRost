@@ -189,6 +189,13 @@ struct route_entry {
 	/* Uptime. */
 	time_t uptime;
 
+	/*
+	 * The ends of sessions zebra had counted when it took the entry,
+	 * RIB_SESSION_ENDS_NONE for one read from the kernel at its start:
+	 * see rib_taken_before_end().
+	 */
+	uint64_t session_ends;
+
 	struct re_opaque *opaque;
 };
 
@@ -653,12 +660,15 @@ static inline bool rib_taken_before_end(uint64_t taken, uint64_t end)
 	return taken < end;
 }
 
+/* the ends of sessions so far, the start of zebra is the first */
+extern uint64_t zebra_gr_session_ends(void);
+
 extern void zebra_gr_process_client(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
-				    time_t restart_time, time_t update_pending_time,
+				    uint64_t session_end, time_t update_pending_time,
 				    bool stale_client_cleanup);
 
 extern int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
-			  time_t restart_time, time_t update_pending_time,
+			  uint64_t session_end, time_t update_pending_time,
 			  bool stale_client_cleanup);
 extern void rib_add_finished_startup(void);
 
