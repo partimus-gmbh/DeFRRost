@@ -12,6 +12,12 @@
  * that points to the instance. A case arms one of them, ends the instance
  * with the commit of the empty tree and looks at the memory of the
  * instance, which it holds: no timer is left, and no argument.
+ *
+ * A neighbor whose session ends while it can restart waits for its restart
+ * timer, and for the long-lived stale timer of a family that has one. The
+ * end of the wait takes a neighbor of a listen range away. It has no route
+ * here, so nothing but the timer's own code can still refer to it: a use
+ * after the delete is a use of freed memory (AddressSanitizer).
  */
 
 #include <zebra.h>
@@ -135,6 +141,75 @@ static void other_instance_case(void)
 		exit(1);
 }
 
+static void turn_over(struct event *event)
+{
+	*(bool *)EVENT_ARG(event) = true;
+}
+
+/* Runs what is due in the next msec. */
+static void run_for(long msec)
+{
+	struct event *t = NULL, event;
+	bool over = false;
+
+	event_add_timer_msec(bm->master, turn_over, &over, msec, &t);
+	while (!over && event_fetch(bm->master, &event))
+		event_call(&event);
+}
+
+/* The session of peer ends as one that can restart, with a restart time of 0. */
+static void session_ends_with_restart(struct peer *peer, uint32_t llgr_stale_time)
+{
+	peer->connection->status = Established;
+	SET_FLAG(peer->sflags, PEER_STATUS_NSF_MODE);
+	SET_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT);
+	peer->nsf[AFI_IP][SAFI_UNICAST] = 1;
+	peer->llgr[AFI_IP][SAFI_UNICAST].stale_time = llgr_stale_time;
+	peer->v_gr_restart = 0;
+	bgp_stop(peer->connection);
+}
+
+static void restart_expiry_case(bool dynamic, uint32_t llgr_stale_time)
+{
+	struct bgp *bgp =
+		made(BGP(",\"group\":[{\"name\":\"PG\",\"remote-as\":65002}],"
+			 "\"neighbor\":[{\"address\":\"198.51.100.9\",\"remote-as\":65002}],"
+			 "\"dynamic-neighbors\":{\"range\":["
+			 "{\"prefix\":\"192.0.2.0/24\",\"group\":\"PG\"}]}"));
+	const char *who = dynamic ? "neighbor of a range" : "configured neighbor";
+	const char *how = llgr_stale_time ? "long-lived stale timer" : "restart timer";
+	union sockunion su;
+	struct peer *peer;
+	char line[128];
+
+	if (str2sockunion(dynamic ? "192.0.2.9" : "198.51.100.9", &su) < 0)
+		exit(1);
+	peer = dynamic ? peer_lookup_dynamic_shared(bgp, &su) : peer_lookup(bgp, &su);
+	if (!peer) {
+		printf("no %s\n", who);
+		exit(1);
+	}
+
+	session_ends_with_restart(peer, llgr_stale_time);
+	snprintfrr(line, sizeof(line), "%s, %s: waits", who, how);
+	check(line,
+	      peer_lookup(bgp, &su) == peer && event_is_scheduled(peer->connection->t_gr_restart));
+
+	run_for(llgr_stale_time * 1000 + 100);
+	if (dynamic) {
+		snprintfrr(line, sizeof(line), "%s, %s: goes with the end of the wait", who, how);
+		check(line, !peer_lookup(bgp, &su));
+	} else {
+		snprintfrr(line, sizeof(line), "%s, %s: stays, and waits no more", who, how);
+		check(line, peer_lookup(bgp, &su) == peer &&
+				    !CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT) &&
+				    !event_is_scheduled(peer->connection->t_gr_stale));
+	}
+
+	if (!model_committed(NULL))
+		exit(1);
+}
+
 int main(void)
 {
 	model_process_startup();
@@ -143,6 +218,10 @@ int main(void)
 	instance_end_case("route selection timer", ROUTE_SELECT);
 	instance_end_case("tier-2 selection deferral timer", SELECT_DEFERRAL_TIER2);
 	other_instance_case();
+	restart_expiry_case(false, 0);
+	restart_expiry_case(false, 1);
+	restart_expiry_case(true, 0);
+	restart_expiry_case(true, 1);
 
 	model_process_shutdown();
 	return failed;

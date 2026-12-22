@@ -19,3 +19,13 @@ for timer in [
     TestBgpGrTimers.okfail("%s: its argument is freed" % timer)
 
 TestBgpGrTimers.okfail("two instances: the end of the other one leaves the timer")
+
+for timer in ["restart timer", "long-lived stale timer"]:
+    TestBgpGrTimers.okfail("configured neighbor, %s: waits" % timer)
+    TestBgpGrTimers.okfail("configured neighbor, %s: stays, and waits no more" % timer)
+
+for timer in ["restart timer", "long-lived stale timer"]:
+    TestBgpGrTimers.okfail("neighbor of a range, %s: waits" % timer)
+    TestBgpGrTimers.okfail(
+        "neighbor of a range, %s: goes with the end of the wait" % timer
+    )
