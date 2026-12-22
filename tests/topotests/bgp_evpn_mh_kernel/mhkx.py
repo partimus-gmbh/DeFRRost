@@ -205,7 +205,7 @@ def summary(b):
         if dport == 4789:
             r["vni"] = struct.unpack("!I", data[4:8])[0] >> 8
             r["inner"] = summary(data[8:])
-            return r
+            return r if r["inner"] else None
         r["tag"] = data.rstrip(b"\0").decode(errors="replace")
         return r
     if et == 0x86DD and p[6] == 58 and p[40] == 135:
