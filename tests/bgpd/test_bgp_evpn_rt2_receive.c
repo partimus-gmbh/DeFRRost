@@ -37,7 +37,8 @@
  * prefix route that goes to the VPN table and has no copy in the tenant.
  * Then the hosts of a local Ethernet segment, of which no tenant holds a
  * copy: the host moved there, or the segment became local under it, with an
- * EVI or without one, or left LACP bypass. Then hosts whose segment becomes
+ * EVI or without one, or left LACP bypass, and what the tenant refers to when
+ * the bridge domain of the segment goes and is back. Then hosts whose segment becomes
  * local or ends while their routes are unreachable, left out by the site of
  * origin or stored: the received path says it once it is imported, and the
  * path selected is the one that wins with it. Then the value as the commit of
@@ -1251,7 +1252,56 @@ static void group_number_cases(void)
 	es_vrf = listgetdata(listhead(es->es_vrf_list));
 	check("a segment has two numbers or none",
 	      !es_vrf->nhg_id == !es_vrf->v6_nhg_id && by_group(es) == !!es_vrf->nhg_id);
+	bgp_evpn_local_es_evi_del(base, &local_esi, L2VNI);
+	bgp_evpn_local_es_del(base, &local_esi);
+}
 
+static void l2vni_set(bool present)
+{
+	struct in_addr mcast = {};
+	struct ipaddr vtep;
+
+	str2ipaddr("192.0.2.1", &vtep);
+	if (present)
+		bgp_model_evpn_vni_add(base, L2VNI, &vtep, RED_ID, mcast, 1100);
+	else
+		bgp_model_evpn_vni_del(base, L2VNI);
+}
+
+/*
+ * The tenant refers to a segment for as long as the segment is in a bridge
+ * domain of it that is in service. Its hosts stay out of the tenant either way.
+ */
+static void segment_reference_cases(void)
+{
+	struct bgp_evpn_es *es;
+	struct ipaddr vtep;
+
+	restart(false);
+	str2ipaddr("192.0.2.1", &vtep);
+	bgp_evpn_local_es_add(base, &local_esi, vtep, true, 32767, false);
+	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI);
+	es = bgp_evpn_es_find(&local_esi);
+	given("a segment linked to the tenant", es && listcount(es->es_vrf_list) == 1);
+	hosts_receive(&local_esi);
+	given("no copy of its hosts", host_copies("the start", 0));
+
+	l2vni_set(false);
+	check("the bridge domain of a local segment gone: the tenant does not refer to it",
+	      !evpn_bd_is_live(bd100) && listcount(es->es_vrf_list) == 0);
+	check("the bridge domain of a local segment gone: no copy of its hosts",
+	      host_copies("the delete", 0));
+	l2vni_set(true);
+	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI);
+	check("the bridge domain and its segment back: one reference of the tenant",
+	      evpn_bd_is_live(bd100) && listcount(es->es_vrf_list) == 1 &&
+		      ((struct bgp_evpn_es_vrf *)listgetdata(listhead(es->es_vrf_list)))->ref_cnt ==
+			      1);
+	check("the bridge domain and its segment back: no copy of its hosts",
+	      host_copies("the add", 0));
+
+	for (size_t i = 0; i < array_size(moving_hosts); i++)
+		beside_withdraw(&moving_hosts[i]);
 	bgp_evpn_local_es_evi_del(base, &local_esi, L2VNI);
 	bgp_evpn_local_es_del(base, &local_esi);
 }
@@ -2062,6 +2112,7 @@ int main(int argc, char **argv)
 	summary_cases();
 	group_number_cases();
 	local_segment_cases();
+	segment_reference_cases();
 	segment_change_cases();
 	segment_copies_cases();
 	segment_selection_cases();

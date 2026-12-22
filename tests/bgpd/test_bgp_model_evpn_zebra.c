@@ -191,26 +191,40 @@ static bool commit_tree(const char *json)
 	return true;
 }
 
-/* One commit of the tree with bd100 and bd200. */
+/* One commit of the tree with bd100 and bd200, each with more settings of its EVPN. */
+static bool commit_with(const char *more)
+{
+	char json[2048];
+
+	/* every line but the last ends with an opening brace */
+	snprintfrr(json, sizeof(json),
+		   "{\"frr-services:services\":{"
+		   "\"domain\":[{"
+		   "\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{"
+		   "\"vxlan\":{}}}],\"vpls\":[{"
+		   "\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{"
+		   "\"name\":\"dc\",\"evpn\":{"
+		   "\"vni\":100,\"rd\":{"
+		   "\"auto-index\":10}%s}}]},{"
+		   "\"name\":\"bd200\",\"vrf\":\"RED\",\"domain\":[{"
+		   "\"name\":\"dc\",\"evpn\":{"
+		   "\"vni\":200,\"rd\":{"
+		   "\"auto-index\":20}%s}}]}]},\"frr-vrf:vrf\":[{"
+		   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
+		   "\"autonomous-system\":65001}},{"
+		   "\"name\":\"RED\",\"type\":\"tenant\"}]}",
+		   more, more);
+	return commit_tree(json);
+}
+
 static bool commit(void)
 {
-	/* every line but the last ends with an opening brace */
-	return commit_tree("{\"frr-services:services\":{"
-			   "\"domain\":[{"
-			   "\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{"
-			   "\"vxlan\":{}}}],\"vpls\":[{"
-			   "\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{"
-			   "\"name\":\"dc\",\"evpn\":{"
-			   "\"vni\":100,\"rd\":{"
-			   "\"auto-index\":10}}}]},{"
-			   "\"name\":\"bd200\",\"vrf\":\"RED\",\"domain\":[{"
-			   "\"name\":\"dc\",\"evpn\":{"
-			   "\"vni\":200,\"rd\":{"
-			   "\"auto-index\":20}}}]}]},\"frr-vrf:vrf\":[{"
-			   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
-			   "\"autonomous-system\":65001}},{"
-			   "\"name\":\"RED\",\"type\":\"tenant\"}]}");
+	return commit_with("");
 }
+
+/* An export route target of both bridge domains. */
+#define SHARED_RT                                                                                 \
+	",\"route-target\":{\"export\":{\"as2\":[{\"global-admin\":65001,\"local-admin\":7}]}}"
 
 /* One commit of the tree with bd200 alone: bd100 ends. */
 static bool commit_without_bd100(void)
@@ -506,8 +520,10 @@ static bool ead_es_names(const char *text, vni_t vni)
 	return false;
 }
 
-/* The peer's EAD per EVI route of SEGMENT1 comes into bd100, or goes. */
-static void peer_ead_evi(bool present)
+/* A route of the peer for SEGMENT1 comes into bd100, or goes: EAD per EVI or,
+ * by its tag, EAD per ES.
+ */
+static void peer_ead(uint32_t eth_tag, bool present)
 {
 	struct evpn_bd *vpn = evpn_bd_lookup(base, 100);
 	struct attr attr = {};
@@ -518,13 +534,33 @@ static void peer_ead_evi(bool present)
 
 	str_to_esi(SEGMENT1, &esi);
 	str2ipaddr(PEER_VTEP, &ip);
-	build_evpn_type1_prefix(&p, BGP_EVPN_AD_EVI_ETH_TAG, &esi, ip);
+	build_evpn_type1_prefix(&p, eth_tag, &esi, ip);
 	attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
 	attr.mp_nexthop_global_in = ip.ipaddr_v4;
 	if (present)
 		bgp_evpn_remote_es_evi_add(base, vpn, &p, &pi);
 	else
 		bgp_evpn_remote_es_evi_del(base, vpn, &p, &pi);
+}
+
+static void peer_ead_evi(bool present)
+{
+	peer_ead(BGP_EVPN_AD_EVI_ETH_TAG, present);
+}
+
+/* A peer is active on the segment through a bridge domain. */
+static bool active_peer(const char *text)
+{
+	struct bgp_evpn_es *es = segment(text);
+	struct bgp_evpn_es_vtep *es_vtep;
+	struct listnode *node;
+
+	if (!es)
+		return false;
+	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep))
+		if (es_vtep->evi_cnt)
+			return true;
+	return false;
 }
 
 /*
@@ -858,6 +894,47 @@ static void sequences_from(enum change *sequence, unsigned int length)
 		sequences_from(sequence, length + 1);
 }
 
+/* bd100 out of service beside an active peer, LACP bypass and a shared route target. */
+static void segment_kind_cases(void)
+{
+	esi_t esi;
+	bool ok;
+
+	/* the peer's both routes: it is active on the segment */
+	all_in_service();
+	peer_ead(BGP_EVPN_AD_ES_ETH_TAG, true);
+	peer_ead_evi(true);
+	ok = active_peer(SEGMENT1) && member(SEGMENT1, 100);
+	play(SVI_WRONG);
+	check("bd100 out of service: no peer is active on a segment through it",
+	      ok && !live(100) && !active_peer(SEGMENT1));
+	check("bd100 out of service with an active peer: neither half of the ES-EVI is left",
+	      ok && !es_evi(SEGMENT1, 100));
+
+	all_in_service();
+	str_to_esi(SEGMENT1, &esi);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, true);
+	ok = CHECK_FLAG(segment(SEGMENT1)->flags, BGP_EVPNES_BYPASS) && member(SEGMENT1, 100);
+	play(PORT1_LEAVES);
+	ok = ok && !member(SEGMENT1, 100);
+	play(PORT1_JOINS);
+	check("a segment in LACP bypass gets a membership", ok && member(SEGMENT1, 100));
+	play(SVI_WRONG);
+	play(SVI_RIGHT);
+	play(ZEBRA_ANSWERS);
+	check("a segment in LACP bypass has it again with bd100 back in service",
+	      live(100) && member(SEGMENT1, 100));
+
+	ok = commit_with(SHARED_RT);
+	all_in_service();
+	ok = ok && ead_es_names(SEGMENT1, 100) && ead_es_names(SEGMENT1, 200) &&
+	     ead_es_names(SEGMENT2, 200);
+	play(SVI_WRONG);
+	check("bd100 out of service: a route target bd200 exports too stays in EAD per ES",
+	      ok && !live(100) && ead_es_names(SEGMENT1, 100));
+	commit();
+}
+
 static void membership_cases(void)
 {
 	enum change sequence[SEQUENCE_MAX];
@@ -909,6 +986,7 @@ static void membership_cases(void)
 	check("the local half of an ES-EVI ends with its marks, the peer's half stays",
 	      ok && es_evi(SEGMENT1, 100) && !member(SEGMENT1, 100) && remote_halves_clean());
 
+	segment_kind_cases();
 	sequences_from(sequence, 0);
 	printf("%u sequences\n", nsequences);
 	for (unsigned int i = 0; i < array_size(invariants); i++)

@@ -19,7 +19,7 @@ bd100 is not live (wrong VRF), and comes back with the SVI in RED.
 - The EAD per ES route carries the route targets of the other bridge
   domains alone while bd100 is out, with ead-evi-send unset, enabled and
   disabled. With bd100 the only bridge domain of the segment there is no
-  EAD per ES route.
+  EAD per ES route, and the ES route stays.
 - With an ead-es-route-target list the route keeps the list while bd100 is
   out, and there is no such route with bd100 the only bridge domain.
 - Nothing but the SVI moves: both routes and h1's MAC route with the
@@ -298,6 +298,22 @@ def ead_es_with(tgen, rts):
     return check
 
 
+def es_route_sent(tgen):
+    """A check: r1 has the segment's ES route, and r2 its."""
+    for name in ("r1", "r2"):
+        out = tgen.gears[name].vtysh_json("show bgp l2vpn evpn route type es json")
+        if out is None:
+            return "%s gave no answer" % name
+        if not any(
+            ESI in prefix
+            for entry in out.values()
+            if isinstance(entry, dict)
+            for prefix in entry
+        ):
+            return "no ES route at %s" % name
+    return None
+
+
 def local_es_evi(router, show, vni, present):
     """A check: the ES-EVIs of vni that the command show lists have the
     segment as local, or not. The answer is a JSON list."""
@@ -497,15 +513,23 @@ def test_ead_es_route_while_out(tgen, send):
 def test_ead_es_route_of_the_only_bridge_domain(tgen, leaves):
     """hostbond1 in VLAN 100 alone and bd100 out: r2 has no EAD per ES route
     of the segment, whether the domain has a list of its own for it or not.
-    It is back with bd100."""
+    Its ES route stays there. EAD per ES is back with bd100."""
     r1 = tgen.gears["r1"]
     all_in_service(tgen, leaves, vnis=(100,))
+    expect(lambda: es_route_sent(tgen), "the ES route at the start")
     bd100_out(r1)
+    expect(
+        lambda: es_route_sent(tgen),
+        "the ES route with the only bridge domain out",
+        count=5,
+    )
     expect(
         ead_es_with(tgen, None),
         "no EAD per ES route with its only bridge domain out",
         count=20,
     )
+    result = es_route_sent(tgen)
+    assert result is None, "no EAD per ES route: %s" % result
     bd100_back(r1)
     rts = OWN_RT if leaves else rts_of(r1, (100,))
     expect(ead_es_with(tgen, rts), "EAD per ES again")
