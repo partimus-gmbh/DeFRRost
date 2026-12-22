@@ -79,13 +79,32 @@ static void zebra_vrf_delete_update(struct zebra_vrf *zvrf)
 	}
 }
 
+/*
+ * The clients are told vrf_id as the number of zvrf from now on, VRF_DEFAULT
+ * for none. A number they were told before ends for all of them, with what
+ * they registered for it. One that never heard of it ignores the end.
+ */
+static void zebra_vrf_tell_number(struct zebra_vrf *zvrf, vrf_id_t vrf_id)
+{
+	if (zvrf->told_id == vrf_id)
+		return;
+
+	if (zvrf->told_id != VRF_DEFAULT) {
+		zebra_vrf_delete_update(zvrf);
+		zebra_redistribute_vrf_forget(zvrf->told_id);
+	}
+	zvrf->told_id = vrf_id;
+}
+
 void zebra_vrf_update_all(struct zserv *client)
 {
 	struct vrf *vrf;
 
 	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
-		if (vrf->vrf_id != VRF_UNKNOWN)
-			zsend_vrf_add(client, vrf_info_lookup(vrf->vrf_id));
+		if (vrf->vrf_id == VRF_UNKNOWN)
+			continue;
+		zebra_vrf_tell_number(vrf->info, vrf->vrf_id);
+		zsend_vrf_add(client, vrf->info);
 	}
 }
 
@@ -129,11 +148,16 @@ static int zebra_vrf_enable(struct vrf *vrf)
 
 	rtadv_vrf_init(zvrf);
 
-	/* Inform clients that the VRF is now active. This is an
-	 * add for the clients.
+	/*
+	 * Inform clients that the VRF is now active. This is an add for the
+	 * clients, unless its number leads to another VRF: they know that one
+	 * by it.
 	 */
+	if (vrf_lookup_by_id(vrf->vrf_id) == vrf) {
+		zebra_vrf_tell_number(zvrf, vrf->vrf_id);
+		zebra_vrf_add_update(zvrf);
+	}
 
-	zebra_vrf_add_update(zvrf);
 	/* Allocate tables */
 	for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
 		for (safi = SAFI_UNICAST; safi <= SAFI_MULTICAST; safi++)
@@ -252,10 +276,7 @@ static int zebra_vrf_disable(struct vrf *vrf)
 	/* Inform clients that the VRF is now inactive. This is a
 	 * delete for the clients.
 	 */
-	zebra_vrf_delete_update(zvrf);
-
-	/* the clients' registrations of the VRF end with it */
-	zebra_redistribute_vrf_forget(zvrf_id(zvrf));
+	zebra_vrf_tell_number(zvrf, VRF_DEFAULT);
 
 	for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
 		route_table_finish(zvrf->rnh_table[afi]);
@@ -321,6 +342,9 @@ static int zebra_vrf_delete(struct vrf *vrf)
 	if (IS_ZEBRA_DEBUG_EVENT)
 		zlog_debug("VRF %s id %u deleted", zvrf_name(zvrf),
 			   zvrf_id(zvrf));
+
+	/* a VRF held down that ends without its device */
+	zebra_vrf_tell_number(zvrf, VRF_DEFAULT);
 
 	table_manager_disable(zvrf);
 
@@ -593,6 +617,10 @@ void zebra_vrf_device_table(struct vrf *vrf, uint32_t table_id)
 	bool was_refused;
 	char reason[64 + VRF_NAMSIZ];
 
+	/* its number changed while it was down, no callback runs for that */
+	if (zvrf->told_id != vrf->vrf_id)
+		zebra_vrf_tell_number(zvrf, VRF_DEFAULT);
+
 	/* a VRF that is up keeps the table it took */
 	if (vrf_is_enabled(vrf))
 		return;
@@ -639,8 +667,13 @@ void zebra_vrf_device_gone(struct vrf *vrf)
 {
 	struct zebra_vrf *zvrf = vrf->info;
 
-	if (zvrf)
-		zvrf->refused_table_id = 0;
+	if (!zvrf)
+		return;
+
+	zvrf->refused_table_id = 0;
+	/* the end of one that is up is told when it is disabled */
+	if (!vrf_is_enabled(vrf))
+		zebra_vrf_tell_number(zvrf, VRF_DEFAULT);
 }
 
 /*
@@ -651,6 +684,10 @@ void zebra_vrf_renamed(struct vrf *vrf)
 {
 	if (IS_ZEBRA_DEBUG_EVENT)
 		zlog_debug("VRF %s renamed, id %u", vrf->name, vrf->vrf_id);
+
+	/* its clients know one held down by the old name, the add comes when it is up */
+	if (!vrf_is_enabled(vrf))
+		zebra_vrf_tell_number(vrf->info, VRF_DEFAULT);
 
 	/* the settings of an l3vpn's router follow the name, not the VRF */
 	zebra_router_vrf_changed();

@@ -203,13 +203,16 @@ int zsend_vrf_add(struct zserv *client, struct zebra_vrf *zvrf)
 	return zserv_send_message(client, s);
 }
 
-/* VRF deletion from zebra daemon. */
+/*
+ * VRF deletion from zebra daemon: the number the clients were told, the VRF
+ * may have another one by now.
+ */
 int zsend_vrf_delete(struct zserv *client, struct zebra_vrf *zvrf)
 
 {
 	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
 
-	zclient_create_header(s, ZEBRA_VRF_DELETE, zvrf_id(zvrf));
+	zclient_create_header(s, ZEBRA_VRF_DELETE, zvrf->told_id);
 	zserv_encode_vrf(s, zvrf);
 
 	client->vrfdel_cnt++;
