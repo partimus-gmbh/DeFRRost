@@ -88,6 +88,7 @@ for case in [
     "the extended communities of an export, the map sets none",
     "the copy record, the extended communities of an export",
     "the oracle, 200 seeded sequences",
+    "the oracle of the imports, 60 seeded sequences",
     "an import refused, an AS loop after a change of transport",
     "the copy record, an import refused",
     "the AS path of an import, another AS, no import map",

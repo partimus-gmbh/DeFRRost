@@ -78,10 +78,15 @@ static struct peer *peer2, *peer3;
 
 /* The stand-ins. */
 
+/* the import walks run as in bgpd, outside the probe */
+static bool import_walks;
+
 void __wrap_vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi)
 {
 	if (probe_running())
 		probe_note_call_args("vpn_leak_to_vrf_withdraw_all", to_bgp, afi, 0, 0, 0, 0);
+	else if (import_walks)
+		__real_vpn_leak_to_vrf_withdraw_all(to_bgp, afi);
 }
 
 void __wrap_vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *from_bgp, afi_t afi)
@@ -89,6 +94,8 @@ void __wrap_vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *from_bgp,
 	if (probe_running())
 		probe_note_call_args("vpn_leak_to_vrf_update_all", to_bgp, (uintptr_t)from_bgp,
 				     afi, 0, 0, 0);
+	else if (import_walks)
+		__real_vpn_leak_to_vrf_update_all(to_bgp, from_bgp, afi);
 }
 
 /* the export walks run as in bgpd, outside the probe */
@@ -158,6 +165,8 @@ static bool vrf_device_known = true;
 static struct interface vrf_device[] = {
 	{ .name = "vrf-dev0", .ifindex = 100, .flags = IFF_UP },
 	{ .name = "vrf-dev1", .ifindex = 101, .flags = IFF_UP },
+	{ .name = "vrf-dev2", .ifindex = 102, .flags = IFF_UP },
+	{ .name = "vrf-dev3", .ifindex = 103, .flags = IFF_UP },
 };
 
 struct interface *__wrap_if_get_vrf_loopback(vrf_id_t vrf_id)
@@ -2436,6 +2445,623 @@ static void oracle_sequences(void)
 }
 
 /*
+ * The oracle of the imports. Five instances import: RED by route target,
+ * BLUE by route target, GREEN by name (from RED), PURPLE (AS 65002) by
+ * route target and through an import map, and the default instance. The
+ * paths of the VPN table are RED's exported network 10.21.1.0/24 and one
+ * path each of 192.0.2.2 and 192.0.2.3 for one prefix under RED's RD. After
+ * each event
+ * - each instance has exactly one live import of each path it wants and
+ *   none of any other: counted in the tables by the reference of each
+ *   import to its path, and compared with a decision written here from what
+ *   the sequence set, not from the record or the code,
+ * - the imports are those of a rebuild (every instance drained, every
+ *   import reaped, every instance imported again), field by field.
+ */
+struct imp_copy {
+	const struct bgp *target;
+	const struct bgp_path_info *source;
+	/* held, so no other attribute gets its address */
+	struct attr *attr;
+	mpls_label_t labels[BGP_MAX_LABELS];
+	uint8_t num_labels;
+	uint32_t flags;
+	const struct bgp *bgp_orig;
+	struct prefix nexthop_orig;
+	bool evpn_forwarding;
+	uint32_t srte_color;
+	const struct peer *peer_orig;
+	/* the next-hop entry it is on, by its key */
+	bool on_nexthop;
+	struct prefix nexthop;
+	ifindex_t nexthop_ifindex;
+	uint32_t nexthop_color;
+	const struct bgp *nexthop_bgp;
+};
+
+struct imp_snapshot {
+	struct imp_copy copies[64];
+	unsigned int n;
+	/* a copy found no room */
+	bool full;
+};
+
+/* What the sequence set. */
+struct imp_received {
+	bool there;
+	/* its route target 65001:rt */
+	int rt;
+	/* its AS path has PURPLE's AS */
+	bool loops;
+	/* reflected back with ACCEPT_OWN, under RED's RD */
+	bool own;
+};
+
+static struct {
+	struct imp_received received[2];
+	bool network;
+	/* RED exports to the VPN, where GREEN does not name it */
+	bool red_exports;
+	bool red_known;
+	/* RED's RD is 65001:1, not 65001:7 */
+	bool red_rd1;
+	/* BLUE: off, 65001:1, 65001:1 and 65001:9, 65001:2 */
+	int blue;
+	/* GREEN names RED, which then exports to GREEN alone and imports nothing */
+	bool green;
+	bool purple;
+	/* PURPLE's import map: none, one that denies, one that permits */
+	int purple_map;
+	bool base;
+} imp;
+
+static struct bgp *imp_purple;
+static struct route_map *imp_maps[3];
+static struct prefix imp_p;
+static struct prefix_rd imp_rd;
+/* the imports compared, so a run that compares none shows */
+static unsigned long imp_compared;
+
+static struct bgp *imp_target(unsigned int i)
+{
+	struct bgp *const targets[] = { def, red, blue, green, imp_purple };
+
+	return targets[i];
+}
+#define IMP_TARGETS 5
+
+static struct bgp_path_info *imp_vpn_parent(const struct bgp_path_info *pi)
+{
+	struct bgp_path_info *parent;
+
+	if (pi->sub_type != BGP_ROUTE_IMPORTED || !pi->extra || !pi->extra->vrfleak)
+		return NULL;
+	parent = pi->extra->vrfleak->parent;
+	return parent && is_pi_family_vpn(parent) ? parent : NULL;
+}
+
+static int imp_copy_cmp(const void *a, const void *b)
+{
+	const struct imp_copy *x = a, *y = b;
+
+	if (x->target != y->target)
+		return x->target < y->target ? -1 : 1;
+	if (x->source != y->source)
+		return x->source < y->source ? -1 : 1;
+	return 0;
+}
+
+static void imp_take(struct imp_snapshot *snap)
+{
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+
+	memset(snap, 0, sizeof(*snap));
+	for (unsigned int i = 0; i < IMP_TARGETS; i++)
+		for (dest = bgp_table_top(imp_target(i)->rib[AFI_IP][SAFI_UNICAST]); dest;
+		     dest = bgp_route_next(dest))
+			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+				struct imp_copy *c;
+
+				if (!imp_vpn_parent(pi) || CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+					continue;
+				if (snap->n == array_size(snap->copies)) {
+					snap->full = true;
+					continue;
+				}
+				c = &snap->copies[snap->n++];
+				c->target = imp_target(i);
+				c->source = imp_vpn_parent(pi);
+				c->attr = bgp_attr_intern(pi->attr);
+				c->num_labels = BGP_PATH_INFO_NUM_LABELS(pi);
+				for (unsigned int l = 0; l < c->num_labels; l++)
+					c->labels[l] = pi->extra->labels->label[l];
+				c->flags = pi->flags & (BGP_PATH_VALID | BGP_PATH_ANNC_NH_SELF |
+							BGP_PATH_ACCEPT_OWN);
+				c->bgp_orig = pi->extra->vrfleak->bgp_orig;
+				prefix_copy(&c->nexthop_orig, &pi->extra->vrfleak->nexthop_orig);
+				c->evpn_forwarding = pi->extra->vrfleak->evpn_forwarding;
+				c->srte_color = pi->extra->srte_color;
+				c->peer_orig = pi->extra->vrfleak->peer_orig;
+				if (pi->nexthop) {
+					c->on_nexthop = true;
+					prefix_copy(&c->nexthop, &pi->nexthop->prefix);
+					c->nexthop_ifindex = pi->nexthop->ifindex_ipv6_ll;
+					c->nexthop_color = pi->nexthop->srte_color;
+					c->nexthop_bgp = pi->nexthop->bgp;
+				}
+			}
+	qsort(snap->copies, snap->n, sizeof(snap->copies[0]), imp_copy_cmp);
+}
+
+static void imp_give_back(struct imp_snapshot *snap)
+{
+	for (unsigned int i = 0; i < snap->n; i++)
+		bgp_attr_unintern(&snap->copies[i].attr);
+}
+
+/* The first field in which two imports differ, NULL for none. */
+static const char *imp_differs(const struct imp_copy *a, const struct imp_copy *b)
+{
+	if (a->target != b->target)
+		return "the target";
+	if (a->source != b->source)
+		return "the source";
+	if (a->attr != b->attr)
+		return "the attribute";
+	if (a->num_labels != b->num_labels || memcmp(a->labels, b->labels, sizeof(a->labels)))
+		return "the labels";
+	if (a->flags != b->flags)
+		return "valid, next hop self or accept-own";
+	if (a->bgp_orig != b->bgp_orig)
+		return "the source instance";
+	if (!prefix_same(&a->nexthop_orig, &b->nexthop_orig))
+		return "the next hop in the VPN";
+	if (a->evpn_forwarding != b->evpn_forwarding)
+		return "the forwarding";
+	if (a->srte_color != b->srte_color)
+		return "the color";
+	if (a->peer_orig != b->peer_orig)
+		return "the peer";
+	if (a->on_nexthop != b->on_nexthop || a->nexthop_ifindex != b->nexthop_ifindex ||
+	    a->nexthop_color != b->nexthop_color || a->nexthop_bgp != b->nexthop_bgp ||
+	    (a->on_nexthop && !prefix_same(&a->nexthop, &b->nexthop)))
+		return "the next-hop entry";
+	return NULL;
+}
+
+/* The number of paths of to's table that are imports, live or removed. */
+static unsigned int imp_left(struct bgp *to)
+{
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+	unsigned int n = 0;
+
+	for (dest = bgp_table_top(to->rib[AFI_IP][SAFI_UNICAST]); dest; dest = bgp_route_next(dest))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			n += !!imp_vpn_parent(pi);
+	return n;
+}
+
+static void imp_import_all(void)
+{
+	for (unsigned int i = 0; i < IMP_TARGETS; i++)
+		__real_vpn_leak_to_vrf_update_all(imp_target(i), def, AFI_IP);
+}
+
+/* The imports are a rebuild's. */
+static bool imp_rebuilt_same(const char *after)
+{
+	struct imp_snapshot *now = XCALLOC(MTYPE_TMP, sizeof(*now));
+	struct imp_snapshot *again = XCALLOC(MTYPE_TMP, sizeof(*again));
+	const char *differs = NULL;
+	bool same;
+
+	run_queues();
+	imp_take(now);
+	for (unsigned int i = 0; i < IMP_TARGETS; i++)
+		__real_vpn_leak_to_vrf_withdraw_all(imp_target(i), AFI_IP);
+	run_queues();
+	for (unsigned int i = 0; i < IMP_TARGETS; i++)
+		if (imp_left(imp_target(i)))
+			differs = "an import that is not reaped";
+	imp_import_all();
+	run_queues();
+	imp_take(again);
+	if (now->full || again->full)
+		differs = "more imports than the program compares";
+	for (unsigned int i = 0; !differs && now->n == again->n && i < now->n; i++)
+		differs = imp_differs(&now->copies[i], &again->copies[i]);
+	same = now->n == again->n && !differs;
+	if (!same)
+		printfrr("the imports, %s: %u, %u after the rebuild%s%s\n", after, now->n,
+			 again->n, differs ? ", different: " : "", differs ? differs : "");
+	imp_compared += now->n;
+	imp_give_back(now);
+	imp_give_back(again);
+	XFREE(MTYPE_TMP, now);
+	XFREE(MTYPE_TMP, again);
+	return same;
+}
+
+/* to wants the path pi of the VPN table: the decision, from what was set. */
+static bool imp_wants(const struct bgp *to, const struct bgp_path_info *pi)
+{
+	const struct bgp *source = pi->extra && pi->extra->vrfleak ? pi->extra->vrfleak->bgp_orig
+								   : NULL;
+	const struct imp_received *rcv = pi->peer == peer2   ? &imp.received[0]
+					 : pi->peer == peer3 ? &imp.received[1]
+							     : NULL;
+	bool own = rcv && rcv->own;
+	int rt = rcv ? rcv->rt : 9;
+
+	assert(!source == !!rcv && (!source || source == red));
+	if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED | BGP_PATH_HISTORY) || source == to)
+		return false;
+	/* the source instance, of an accept-own route the one with its RD */
+	if ((source || (own && !imp.red_rd1)) && !imp.red_known)
+		return false;
+
+	if (to == green)
+		/* the route targets of RED, and RED by its name */
+		return imp.green && source;
+	/* RED named by GREEN offers its routes to GREEN alone */
+	if (source && (imp.green || !imp.red_exports))
+		return false;
+	if (to == def)
+		return imp.base && rt == 9;
+	if (to == red)
+		return imp.red_known && !imp.green && rt == 1;
+	if (to == blue)
+		return imp.blue == 1   ? rt == 1
+		       : imp.blue == 2 ? rt == 1 || rt == 9
+		       : imp.blue == 3 ? rt == 2
+				       : false;
+	assert(to == imp_purple);
+	return imp.purple && imp.purple_map != 1 && !(rcv && rcv->loops);
+}
+
+/* The live imports of the path source in the table of to. */
+static unsigned int imp_live(struct bgp *to, const struct bgp_path_info *source)
+{
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+	unsigned int n = 0;
+
+	for (dest = bgp_table_top(to->rib[AFI_IP][SAFI_UNICAST]); dest; dest = bgp_route_next(dest))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			n += !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
+			     (source ? imp_vpn_parent(pi) == source : !!imp_vpn_parent(pi));
+	return n;
+}
+
+/* Each instance has what it wants of each path, and nothing else. */
+static bool imp_count_same(const char *after)
+{
+	struct bgp_rd_iter it;
+	struct bgp_table *table;
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+	unsigned int due[IMP_TARGETS] = {};
+	bool same = true;
+
+	for (table = bgp_rd_first(&it, def->rib[AFI_IP][SAFI_MPLS_VPN]); table;
+	     table = bgp_rd_next(&it))
+		for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))
+			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+				for (unsigned int i = 0; i < IMP_TARGETS; i++) {
+					bool wants = imp_wants(imp_target(i), pi);
+					unsigned int n = imp_live(imp_target(i), pi);
+
+					due[i] += wants;
+					if (n == wants)
+						continue;
+					printfrr("the imports, %s: %u of %pBD (%s) in %s, due %u\n",
+						 after, n, dest,
+						 pi->peer == peer2   ? "192.0.2.2"
+						 : pi->peer == peer3 ? "192.0.2.3"
+								     : "RED",
+						 imp_target(i)->name_pretty, wants);
+					same = false;
+				}
+	/* nor an import of a path that is in the table no more */
+	for (unsigned int i = 0; i < IMP_TARGETS; i++)
+		if (same && imp_live(imp_target(i), NULL) != due[i]) {
+			printfrr("the imports, %s: %u in %s, due %u\n", after,
+				 imp_live(imp_target(i), NULL), imp_target(i)->name_pretty, due[i]);
+			same = false;
+		}
+	return same;
+}
+
+static bool imp_check(const char *after)
+{
+	struct bgp_copy_audit audit;
+	bool same = imp_count_same(after);
+
+	run_queues();
+	/* the processing imports nothing and removes nothing */
+	same = imp_count_same(after) && same;
+	same = imp_rebuilt_same(after) && same;
+	bgp_copy_audit(&audit, NULL, NULL);
+	if (bgp_copy_audit_errors(&audit))
+		printfrr("the imports, %s: %u errors of the audit\n", after,
+			 bgp_copy_audit_errors(&audit));
+	return same && !bgp_copy_audit_errors(&audit);
+}
+
+/* The path of 192.0.2.2 or 192.0.2.3 that is not removed. */
+static struct bgp_path_info *imp_path(int n)
+{
+	struct bgp_dest *dest = bgp_safi_node_lookup(def->rib[AFI_IP][SAFI_MPLS_VPN],
+						     SAFI_MPLS_VPN, &imp_p, &imp_rd);
+	struct bgp_path_info *pi, *found = NULL;
+
+	if (!dest)
+		return NULL;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (pi->peer == (n ? peer3 : peer2) && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			found = pi;
+	bgp_dest_unlock_node(dest);
+	return found;
+}
+
+/* 192.0.2.2 (n 0) or 192.0.2.3 sends its path as imp.received[n] says, or withdraws it. */
+static void imp_receive(int n)
+{
+	const struct imp_received *rcv = &imp.received[n];
+	struct peer *from = n ? peer3 : peer2;
+	struct bgp_path_info *pi;
+	struct community *com;
+	struct attr attr;
+	mpls_label_t label;
+	char rt[16];
+
+	encode_label(100 + n, &label);
+	bgp_set_valid_label(&label);
+	if (!rcv->there) {
+		/* the path kept as history goes with its withdrawal here */
+		pi = imp_path(n);
+		if (pi && CHECK_FLAG(pi->flags, BGP_PATH_HISTORY))
+			bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_HISTORY);
+		bgp_withdraw(from, &imp_p, 0, AFI_IP, SAFI_MPLS_VPN, ZEBRA_ROUTE_BGP,
+			     BGP_ROUTE_NORMAL, &imp_rd, &label, 1);
+		return;
+	}
+	bgp_attr_default_set(&attr, def, BGP_ORIGIN_IGP);
+	vpn_next_hop(&attr, 0xc000020a + n);
+	if (rcv->own) {
+		attr.originator_id = def->router_id;
+		bgp_attr_set(&attr, BGP_ATTR_ORIGINATOR_ID);
+		com = community_new();
+		community_add_val(com, COMMUNITY_ACCEPT_OWN);
+		bgp_attr_set_community(&attr, community_intern(com));
+	}
+	snprintfrr(rt, sizeof(rt), "65001:%d", rcv->rt);
+	bgp_attr_set_ecommunity(&attr, ecommunity_intern(
+					       ecommunity_str2com(rt, ECOMMUNITY_ROUTE_TARGET, 0)));
+	if (rcv->loops) {
+		aspath_unintern(&attr.aspath);
+		attr.aspath = aspath_intern(aspath_str2aspath("65002", ASNOTATION_PLAIN));
+	}
+	memset(&attr.attr_intern_reuse, 0, sizeof(attr.attr_intern_reuse));
+	attr.attr_intern_reuse.parsed_attr = &attr;
+	bgp_update(from, &imp_p, 0, &attr, AFI_IP, SAFI_MPLS_VPN, ZEBRA_ROUTE_BGP,
+		   BGP_ROUTE_NORMAL, &imp_rd, &label, 1, 0, NULL, NULL);
+	bgp_attr_unintern_sub(&attr);
+}
+
+static void imp_commit(void)
+{
+	static const char *const blues[] = {
+		"",
+		IMPORT_RT(RT(1)) "," IMPORT_ON,
+		IMPORT_RT(RT(1) "," RT(9)) "," IMPORT_ON,
+		IMPORT_RT(RT(2)) "," IMPORT_ON,
+	};
+	static char red_leak[768];
+
+	snprintfrr(red_leak, sizeof(red_leak), "%s,%s%s%s", imp.red_rd1 ? RD(1) : RD(7),
+		   EXPORT_RT(RT(9)), imp.green ? "" : "," LABEL "," IMPORT_RT(RT(1)) "," IMPORT_ON,
+		   !imp.green && imp.red_exports ? "," EXPORT_ON : "");
+	leak[I_RED] = red_leak;
+	unicast[I_RED] = imp.network ? NETWORKS(NETWORK("10.21.1.0/24")) : "";
+	leak[I_BLUE] = blues[imp.blue];
+	leak[I_GREEN] = imp.green ? IMPORT_FROM(FROM("RED")) : "";
+	leak[I_PURPLE] = imp.purple ? IMPORT_RT(RT(1) "," RT(2) "," RT(9)) "," IMPORT_ON : "";
+	def_leak = imp.base ? IMPORT_RT(RT(9)) "," IMPORT_ON : "";
+	tree_setup();
+}
+
+/* RED's VRF comes or goes, with the walks that go with it. */
+static void imp_red_known(bool known)
+{
+	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+	vpn_leak_prechange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, def, red);
+	imp.red_known = known;
+	red->vrf_id = known ? FAKE_VRF_ID : VRF_UNKNOWN;
+	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+	vpn_leak_postchange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, def, red);
+}
+
+/* The events that also run inside a hold. */
+#define IMP_HELD_EVENTS 13
+static void imp_event(unsigned int ev)
+{
+	struct imp_received *rcv;
+	struct bgp_path_info *pi;
+	int n = frr_weak_random() % 2;
+
+	rcv = &imp.received[n];
+	switch (ev) {
+	case 0:
+	case 1:
+		/* a path received, or changed in its route target alone */
+		rcv->there = true;
+		rcv->rt = rcv->rt == 1 ? 2 : rcv->rt == 2 ? 9 : 1;
+		/* accept-own wants a route target that RED exports */
+		rcv->own = rcv->own && rcv->rt == 9;
+		imp_receive(n);
+		return;
+	case 2:
+		rcv->there = true;
+		rcv->rt = rcv->rt ? rcv->rt : 1;
+		rcv->loops = !rcv->loops;
+		imp_receive(n);
+		return;
+	case 3:
+		/* 192.0.2.2 reflects RED's own route, or sends one of its own */
+		rcv = &imp.received[0];
+		rcv->there = true;
+		rcv->own = !rcv->own;
+		rcv->rt = 9;
+		imp_receive(0);
+		return;
+	case 4:
+		rcv->there = false;
+		imp_receive(n);
+		return;
+	case 5:
+		imp.network = !imp.network;
+		imp_commit();
+		return;
+	case 6:
+		imp.red_exports = !imp.red_exports;
+		imp_commit();
+		return;
+	case 7:
+		imp.blue = (imp.blue + 1 + n) % 4;
+		imp_commit();
+		return;
+	case 8:
+		imp.green = !imp.green;
+		imp_commit();
+		return;
+	case 9:
+		imp.purple = !imp.purple;
+		imp_commit();
+		return;
+	case 10:
+		imp.base = !imp.base;
+		imp_commit();
+		return;
+	case 11:
+		/* the import map of PURPLE, by the writer of the policy */
+		vpn_leak_prechange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, def, imp_purple);
+		imp.purple_map = (imp.purple_map + 1 + n) % 3;
+		imp_purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] =
+			imp_maps[imp.purple_map];
+		vpn_leak_postchange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, def, imp_purple);
+		return;
+	case 12:
+		/* RED's RD, which the accept-own route names */
+		imp.red_rd1 = !imp.red_rd1;
+		imp_commit();
+		return;
+	case 13:
+		/*
+		 * RED's VRF. The other importers of an accept-own route under
+		 * RED's RD are not asked again by it: they are here.
+		 */
+		imp_red_known(!imp.red_known);
+		imp_import_all();
+		return;
+	case 14:
+		/* a path kept as history after its withdrawal, or back from it */
+		pi = imp_path(n);
+		if (!pi)
+			return;
+		if (CHECK_FLAG(pi->flags, BGP_PATH_HISTORY)) {
+			bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_HISTORY);
+			vpn_leak_to_vrf_update(def, pi, &imp_rd, pi->peer);
+		} else {
+			vpn_leak_to_vrf_withdraw(pi);
+			bgp_path_info_set_flag(pi->net, pi, BGP_PATH_HISTORY);
+		}
+		return;
+	case 15:
+		/* nothing changed: every importer decides again */
+		imp_import_all();
+		return;
+	case 16:
+		vpn_leak_hold_take();
+		imp_event(frr_weak_random() % IMP_HELD_EVENTS);
+		imp_event(frr_weak_random() % IMP_HELD_EVENTS);
+		imp_event(frr_weak_random() % IMP_HELD_EVENTS);
+		vpn_leak_hold_release();
+		return;
+	}
+}
+#define IMP_EVENTS    17
+#define IMP_SEQUENCES 60
+
+static void import_sequences(void)
+{
+	static const char *const map_names[] = { NULL, "PURPLE-DENY", "PURPLE-PERMIT" };
+	static const enum route_map_type map_types[] = { 0, RMAP_DENY, RMAP_PERMIT };
+	unsigned int seed = 20261222, failed = 0;
+	char after[80];
+
+	for (unsigned int i = 1; i < array_size(imp_maps); i++) {
+		imp_maps[i] = route_map_get(map_names[i]);
+		route_map_index_get(imp_maps[i], map_types[i], 10);
+	}
+	assert(str2prefix("10.21.2.0/24", &imp_p) && str2prefix_rd("65001:7", &imp_rd));
+	made[I_PURPLE] = true;
+	inst_as[I_PURPLE] = 65002;
+	tree_setup();
+	imp_purple = bgp_lookup_by_name("PURPLE");
+	assert(imp_purple && imp_purple->as == 65002);
+	/* what the cases before left where the stand-ins did not drain an import */
+	for (unsigned int i = 0; i < IMP_TARGETS; i++)
+		__real_vpn_leak_to_vrf_withdraw_all(imp_target(i), AFI_IP);
+	run_queues();
+
+	printf("the imports: seed %u\n", seed);
+	srandom(seed);
+	for (unsigned int n = 0; n < IMP_SEQUENCES; n++) {
+		memset(&imp, 0, sizeof(imp));
+		imp.network = imp.red_exports = imp.red_known = true;
+		imp.blue = 1;
+		export_walks = import_walks = true;
+		red->vrf_id = FAKE_VRF_ID;
+		blue->vrf_id = FAKE_VRF_ID + 1;
+		green->vrf_id = FAKE_VRF_ID + 2;
+		imp_purple->vrf_id = FAKE_VRF_ID + 3;
+		imp_commit();
+		for (unsigned int d = 0; d < SEQ_DEPTH; d++) {
+			unsigned int ev = frr_weak_random() % IMP_EVENTS;
+
+			imp_event(ev);
+			snprintfrr(after, sizeof(after), "sequence %u, step %u, event %u", n, d,
+				   ev);
+			failed += !imp_check(after);
+		}
+		imp.received[0] = imp.received[1] = (struct imp_received){};
+		imp_receive(0);
+		imp_receive(1);
+		imp_purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
+		imp.network = false;
+		imp_commit();
+		run_queues();
+		for (unsigned int i = 0; i < IMP_TARGETS; i++)
+			failed += imp_left(imp_target(i)) != 0;
+	}
+	imp.blue = 0;
+	imp.green = imp.purple = imp.base = false;
+	imp_commit();
+	export_walks = import_walks = false;
+	red->vrf_id = blue->vrf_id = green->vrf_id = imp_purple->vrf_id = VRF_UNKNOWN;
+	tree_reset();
+	run_queues();
+	printf("the imports: %lu compared\n", imp_compared);
+	probe_call("60 sequences of 10 events over the imports of five instances");
+	probe_due("after them", "the steps whose imports are not what is wanted", failed, 0);
+	probe_due("after them", "some imports compared", imp_compared > 0, true);
+	probe_end_case("the oracle of the imports", "60 seeded sequences");
+}
+
+/*
  * The import of a VPN path into a VRF that refuses the path takes back
  * every import an earlier version of it made there, of every transport.
  * PURPLE (AS 65002) imports 65001:1. A path comes with an MPLS label,
@@ -4698,6 +5324,7 @@ int main(void)
 	export_map_none_case();
 	copy_audit("the extended communities of an export");
 	oracle_sequences();
+	import_sequences();
 	refused_import_case();
 	copy_audit("an import refused");
 	import_aspath_case();

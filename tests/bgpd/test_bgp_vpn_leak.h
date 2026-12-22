@@ -18,7 +18,9 @@
  * - bgp_peer_in_replay() records (bgp of the peer, a0 the peer, a1 afi, a2
  *   safi, a3 refill, a4 the sessions held) and answers
  *   BGP_IN_REPLAY_NONE.
- * Outside a case each of the last three runs as it is.
+ * Outside a case each of the last three runs as it is, and so do the import
+ * walks (vpn_leak_to_vrf_withdraw_all(), vpn_leak_to_vrf_update_all()) and
+ * the export walks where the program has switched them on.
  * bgp_zebra_request_label_range() grants the range: the model exports to
  * the VPN only with a label. if_get_vrf_loopback() answers for a VRF id
  * of a case with that VRF's device, up, unless the case took the devices
@@ -43,7 +45,9 @@
 #include "bgpd/bgp_vpn_export.h"
 
 extern void __wrap_vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi);
+extern void __real_vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi);
 extern void __wrap_vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *from_bgp, afi_t afi);
+extern void __real_vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *from_bgp, afi_t afi);
 extern void __wrap_vpn_leak_from_vrf_withdraw_all(struct bgp *to_bgp, struct bgp *from_bgp,
 						  afi_t afi);
 extern void __wrap_vpn_leak_from_vrf_update_all(struct bgp *to_bgp, struct bgp *from_bgp,
