@@ -373,11 +373,10 @@ extern void _route_entry_dump(const char *func, union prefixconstptr pp,
 
 void zebra_rib_route_entry_free(struct route_entry *re);
 
-struct route_entry *
-zebra_rib_route_entry_new(vrf_id_t vrf_id, int type, uint8_t instance,
-			  uint32_t flags, uint32_t nhe_id, uint32_t table_id,
-			  uint32_t metric, uint32_t mtu, uint8_t distance,
-			  route_tag_t tag);
+struct route_entry *zebra_rib_route_entry_new(vrf_id_t vrf_id, int type, uint16_t instance,
+					      uint32_t flags, uint32_t nhe_id, uint32_t table_id,
+					      uint32_t metric, uint32_t mtu, uint8_t distance,
+					      route_tag_t tag);
 
 #define ZEBRA_RIB_LOOKUP_ERROR -1
 #define ZEBRA_RIB_FOUND_EXACT 0
@@ -654,11 +653,11 @@ static inline bool rib_taken_before_end(uint64_t taken, uint64_t end)
 	return taken < end;
 }
 
-extern void zebra_gr_process_client(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint8_t instance,
+extern void zebra_gr_process_client(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
 				    time_t restart_time, time_t update_pending_time,
 				    bool stale_client_cleanup);
 
-extern int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint8_t instance,
+extern int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
 			  time_t restart_time, time_t update_pending_time,
 			  bool stale_client_cleanup);
 extern void rib_add_finished_startup(void);

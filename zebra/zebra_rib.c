@@ -3154,7 +3154,7 @@ struct meta_q_gr_run {
 	afi_t afi;
 	vrf_id_t vrf_id;
 	uint8_t proto;
-	uint8_t instance;
+	uint16_t instance;
 	time_t restart_time;
 	time_t update_pending_time;
 	bool stale_client_cleanup;
@@ -3965,8 +3965,8 @@ static void rib_meta_queue_free(struct meta_queue *mq, struct list *l,
 }
 
 static void early_route_meta_queue_free(struct meta_queue *mq, struct list *l,
-					const struct zebra_vrf *zvrf,
-					uint8_t proto, uint8_t instance)
+					const struct zebra_vrf *zvrf, uint8_t proto,
+					uint16_t instance)
 {
 	struct zebra_early_route *ere;
 	struct listnode *node, *nnode;
@@ -4442,7 +4442,7 @@ void rib_meta_queue_early_route_cleanup(const struct prefix *p, afi_t afi, safi_
 	}
 }
 
-int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint8_t instance,
+int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
 		   time_t restart_time, time_t update_pending_time, bool stale_client_cleanup)
 {
 	struct meta_q_gr_run *gr_run;
@@ -4494,12 +4494,10 @@ void rib_add_finished_startup(void)
 	mq_add_handler(data, rib_meta_queue_finished_startup_add);
 }
 
-struct route_entry *zebra_rib_route_entry_new(vrf_id_t vrf_id, int type,
-					      uint8_t instance, uint32_t flags,
-					      uint32_t nhe_id,
-					      uint32_t table_id,
-					      uint32_t metric, uint32_t mtu,
-					      uint8_t distance, route_tag_t tag)
+struct route_entry *zebra_rib_route_entry_new(vrf_id_t vrf_id, int type, uint16_t instance,
+					      uint32_t flags, uint32_t nhe_id, uint32_t table_id,
+					      uint32_t metric, uint32_t mtu, uint8_t distance,
+					      route_tag_t tag)
 {
 	struct route_entry *re;
 

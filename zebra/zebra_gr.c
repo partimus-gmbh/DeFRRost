@@ -42,7 +42,7 @@ struct zebra_gr_afi_clean {
 	vrf_id_t vrf_id;
 	afi_t afi;
 	uint8_t proto;
-	uint8_t instance;
+	uint16_t instance;
 	time_t restart_time;
 	struct event *t_gac;
 	time_t update_pending_time;
@@ -848,7 +848,7 @@ static void zebra_gr_process_client_stale_routes(struct zserv *client,
 	}
 }
 
-void zebra_gr_process_client(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint8_t instance,
+void zebra_gr_process_client(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
 			     time_t restart_time, time_t update_pending_time,
 			     bool stale_client_cleanup)
 {
