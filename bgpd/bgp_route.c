@@ -3589,6 +3589,17 @@ static void bgp_route_select_timer_expire(struct event *event)
 	bgp_do_deferred_path_selection(bgp, afi, safi);
 }
 
+/*
+ * Whether the selection of bgp sets pi aside: its peer left Established and
+ * no graceful restart retains its paths. The clearing of the peer removes pi.
+ */
+static bool bgp_path_peer_down(const struct bgp *bgp, const struct bgp_path_info *pi)
+{
+	return pi->peer && pi->peer != bgp->peer_self &&
+	       !CHECK_FLAG(pi->peer->sflags, PEER_STATUS_NSF_WAIT) &&
+	       !peer_established(pi->peer->connection);
+}
+
 void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 			struct bgp_maxpaths_cfg *mpath_cfg,
 			struct bgp_path_info_pair *result, afi_t afi,
@@ -3639,12 +3650,8 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 				continue;
 			if (BGP_PATH_HOLDDOWN(pi1))
 				continue;
-			if (pi1->peer != bgp->peer_self &&
-			    !CHECK_FLAG(pi1->peer->sflags,
-					PEER_STATUS_NSF_WAIT)) {
-				if (!peer_established(pi1->peer->connection))
-					continue;
-			}
+			if (bgp_path_peer_down(bgp, pi1))
+				continue;
 
 			new_select = pi1;
 			for (pi2 = pi1->next; pi2; pi2 = pi2->next) {
@@ -3652,10 +3659,7 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 					continue;
 				if (BGP_PATH_HOLDDOWN(pi2))
 					continue;
-				if (pi2->peer != bgp->peer_self &&
-				    !CHECK_FLAG(pi2->peer->sflags,
-						PEER_STATUS_NSF_WAIT) &&
-				    !peer_established(pi2->peer->connection))
+				if (bgp_path_peer_down(bgp, pi2))
 					continue;
 
 				if (!aspath_cmp_left(pi1->attr->aspath,
@@ -3699,10 +3703,7 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 
 	old_select = bgp_dest_selected(dest);
 	pi = bgp_dest_get_bgp_path_info(dest);
-	while (pi && (CHECK_FLAG(pi->flags, BGP_PATH_UNSORTED) ||
-		      (pi->peer != bgp->peer_self &&
-		       !CHECK_FLAG(pi->peer->sflags, PEER_STATUS_NSF_WAIT) &&
-		       !peer_established(pi->peer->connection)))) {
+	while (pi && (CHECK_FLAG(pi->flags, BGP_PATH_UNSORTED) || bgp_path_peer_down(bgp, pi))) {
 		struct bgp_path_info *next = pi->next;
 
 		/*
@@ -3786,9 +3787,7 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 			continue;
 		}
 
-		if (first->peer && first->peer != bgp->peer_self &&
-		    !CHECK_FLAG(first->peer->sflags, PEER_STATUS_NSF_WAIT) &&
-		    !peer_established(first->peer->connection)) {
+		if (bgp_path_peer_down(bgp, first)) {
 			if (debug)
 				zlog_debug("%s: (%s:%u:%u)%pBD pi %p from %s is not in established state",
 					   __func__, dv.name, dv.id, dv.table_id, dest, first,
@@ -3847,19 +3846,14 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 				continue;
 			}
 
-			if (look_thru->peer &&
-			    look_thru->peer != bgp->peer_self &&
-			    !CHECK_FLAG(look_thru->peer->sflags,
-					PEER_STATUS_NSF_WAIT))
-				if (!peer_established(
-					    look_thru->peer->connection)) {
-					if (debug)
-						zlog_debug("%s: (%s:%u:%u)%pBD non self peer %s not estab state",
-							   __func__, dv.name, dv.id, dv.table_id, dest,
-							   look_thru->peer->host);
+			if (bgp_path_peer_down(bgp, look_thru)) {
+				if (debug)
+					zlog_debug("%s: (%s:%u:%u)%pBD non self peer %s not estab state",
+						   __func__, dv.name, dv.id, dv.table_id, dest,
+						   look_thru->peer->host);
 
-					continue;
-				}
+				continue;
+			}
 
 			if (!look_thru->peer)
 				continue;
@@ -4002,11 +3996,8 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 			if (BGP_PATH_HOLDDOWN(pi))
 				continue;
 
-			if (pi->peer && pi->peer != bgp->peer_self
-			    && !CHECK_FLAG(pi->peer->sflags,
-					   PEER_STATUS_NSF_WAIT))
-				if (!peer_established(pi->peer->connection))
-					continue;
+			if (bgp_path_peer_down(bgp, pi))
+				continue;
 
 			reason = dest->reason;
 			bgp_path_info_cmp(bgp, pi, new_select, &paths_eq, mpath_cfg, debug,
