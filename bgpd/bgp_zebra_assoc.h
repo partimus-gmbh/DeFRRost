@@ -49,7 +49,6 @@ enum bgp_zebra_assoc_event {
 	BGP_ZA_HOLD,	     /* an entry takes the request */
 	BGP_ZA_REGISTER,     /* a register of the request's question */
 	BGP_ZA_RELEASE,	     /* an entry leaves the request */
-	BGP_ZA_UNREGISTER,   /* an unregister of a question nobody holds */
 	BGP_ZA_ID_CHANGE,    /* the instance's VRF id is written anew */
 	BGP_ZA_INSTANCE_END, /* the instance is deleted */
 	BGP_ZA_CONN_DOWN,    /* the disconnect callback */
@@ -80,8 +79,8 @@ enum bgp_zebra_assoc_result {
 };
 
 /*
- * A request is in the table while it has a holder or is sent. id_ended
- * clears sent on every request of the association and leaves its holders.
+ * A request is in the table while it has a holder. id_ended clears sent on
+ * every request of the association and leaves its holders.
  */
 struct bgp_zebra_assoc_step {
 	struct bgp_zebra_assoc_at next;
@@ -92,7 +91,7 @@ struct bgp_zebra_assoc_step {
 
 /*
  * HOLD adds one holder and sends nothing. REGISTER sends while LIVING and
- * is refused otherwise. RELEASE takes one holder and sends the unregister
+ * is refused otherwise, without a holder it is an error. RELEASE takes one holder and sends the unregister
  * exactly when it was the last one of a sent request; the request then
  * goes, whatever the result.
  */
@@ -213,7 +212,7 @@ extern void bgp_zebra_assoc_init(struct bgp_zebra_assoc *a);
 /* An association that is not LIVING goes, without a request left */
 extern void bgp_zebra_assoc_fini(struct bgp_zebra_assoc *a);
 
-/* The request of a question, NULL when nobody holds it and it is not sent */
+/* The request of a question, NULL when nobody holds it */
 extern const struct bgp_nht_request *bgp_zebra_assoc_request(const struct bgp_zebra_assoc *a,
 							     const struct bgp_nht_question *q);
 extern void bgp_zebra_assoc_requests_each(const struct bgp_zebra_assoc *a,
@@ -226,9 +225,9 @@ extern struct bgp_zebra_assoc_at bgp_zebra_assoc_at(const struct bgp_zebra_assoc
 						    const struct bgp_nht_question *q);
 
 /*
- * The decision before a send, q the question in hand. A hold, a register,
- * a release and an unregister need it and are an error without it; every
- * other event takes it or NULL.
+ * The decision before a send, q the question in hand. A hold, a register
+ * and a release need it and are an error without it; every other event
+ * takes it or NULL.
  */
 extern enum bgp_zebra_assoc_decision
 bgp_zebra_assoc_decide_question(const struct bgp_zebra_assoc *a, enum bgp_zebra_assoc_event ev,
@@ -256,24 +255,6 @@ extern void bgp_zebra_assoc_msg_question(const struct bgp_zebra_assoc *a,
 					 enum bgp_zebra_assoc_event ev,
 					 const struct bgp_nht_question *q,
 					 struct bgp_zebra_assoc_msg *msg);
-
-/*
- * The same for the prefix p, for a caller that registers without holding:
- * the question is (p, not connected, not via the default route), whatever
- * the flags of its register are. Only the message of a register takes the
- * caller's flags.
- */
-extern bool bgp_zebra_assoc_sent_has(const struct bgp_zebra_assoc *a, const struct prefix *p);
-extern enum bgp_zebra_assoc_decision
-bgp_zebra_assoc_decide_on(const struct bgp_zebra_assoc *a, enum bgp_zebra_assoc_event ev,
-			  const struct prefix *p, const struct bgp_zebra_assoc_ctx *ctx);
-extern void bgp_zebra_assoc_commit_on(struct bgp_zebra_assoc *a, enum bgp_zebra_assoc_event ev,
-				      const struct prefix *p, const struct bgp_zebra_assoc_ctx *ctx,
-				      enum bgp_zebra_assoc_result result, vrf_id_t vrf_id,
-				      uint32_t conn);
-extern void bgp_zebra_assoc_msg(const struct bgp_zebra_assoc *a, enum bgp_zebra_assoc_event ev,
-				const struct prefix *p, bool connected, bool resolve_via_default,
-				struct bgp_zebra_assoc_msg *msg);
 
 extern bool bgp_zebra_assoc_living(uint64_t id);
 

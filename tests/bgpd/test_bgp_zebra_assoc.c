@@ -58,7 +58,6 @@ static const char *const ev_names[] = {
 	[BGP_ZA_HOLD] = "hold",
 	[BGP_ZA_REGISTER] = "register",
 	[BGP_ZA_RELEASE] = "release",
-	[BGP_ZA_UNREGISTER] = "unregister",
 	[BGP_ZA_ID_CHANGE] = "id change",
 	[BGP_ZA_INSTANCE_END] = "instance end",
 	[BGP_ZA_CONN_DOWN] = "connection down",
@@ -141,10 +140,8 @@ static bool error_row(const struct bgp_zebra_assoc_at *at, enum bgp_zebra_assoc_
 		return true;
 	if (ev == BGP_ZA_OPEN && living(at) && !ctx->same_record)
 		return true;
-	/* nobody holds what is released, somebody what is unregistered beside its holders */
-	if (ev == BGP_ZA_RELEASE && at->holders == 0)
-		return true;
-	return ev == BGP_ZA_UNREGISTER && at->holders;
+	/* an entry holds what is sent, what is registered and what is released */
+	return at->holders == 0 && (at->sent || ev == BGP_ZA_REGISTER || ev == BGP_ZA_RELEASE);
 }
 
 /* where a message belongs */
@@ -153,7 +150,7 @@ static bool sends(const struct bgp_zebra_assoc_at *at, enum bgp_zebra_assoc_even
 {
 	if (!living(at))
 		return false;
-	if (ev == BGP_ZA_REGISTER || ev == BGP_ZA_UNREGISTER)
+	if (ev == BGP_ZA_REGISTER)
 		return true;
 	if (ev == BGP_ZA_RELEASE)
 		return at->holders == 1 && at->sent;
@@ -173,13 +170,13 @@ static const char *request_breaks(const struct bgp_zebra_assoc_at *at,
 		return "the count is not the holders before, one more or one less";
 	if (s->next.sent && !living(&s->next))
 		return "a request is sent outside LIVING";
-	if (s->next.sent && !s->next.holders && at->holders)
+	if (s->next.sent && !s->next.holders)
 		return "a sent request survives its last holder";
 	if (is_end(ev))
 		sent = false;
 	else if (ev == BGP_ZA_REGISTER && went)
 		sent = true;
-	else if ((ev == BGP_ZA_UNREGISTER && went) || (ev == BGP_ZA_RELEASE && !holders))
+	else if (ev == BGP_ZA_RELEASE && !holders)
 		sent = false;
 	if (s->next.sent != sent)
 		return "sent does not follow the messages and the ends";
@@ -228,9 +225,8 @@ static const char *row_breaks(const struct transition *t, const struct bgp_zebra
 		return "an error outside the error rows";
 	if ((d == BGP_ZA_SEND) != sends(at, ev, ctx))
 		return "SEND not exactly where it belongs";
-	if ((d == BGP_ZA_REFUSE) !=
-	    (!living(at) && (ev == BGP_ZA_REGISTER || ev == BGP_ZA_UNREGISTER)))
-		return "REFUSE not exactly for a register or unregister outside LIVING";
+	if ((d == BGP_ZA_REFUSE) != (!living(at) && ev == BGP_ZA_REGISTER))
+		return "REFUSE not exactly for a register outside LIVING";
 
 	/* a result follows its decision */
 	if ((d == BGP_ZA_SEND) != (r != BGP_ZA_NOT_SENT))
@@ -268,14 +264,14 @@ static const char *rows_break(const struct transition *t, unsigned int *rows, bo
 	return why;
 }
 
-/* 16 states x 9 events x 16 contexts x 4 results */
+/* 16 states x 8 events x 16 contexts x 4 results */
 static void every_row(void)
 {
 	unsigned int rows;
 	const char *why = rows_break(&real, &rows, true);
 
 	printf("  %u rows\n", rows);
-	check("every state by every event, context and result", !why && rows == 9216);
+	check("every state by every event, context and result", !why && rows == 8192);
 }
 
 /* one sequence of two inputs, i and j, from at: NULL when it keeps the properties */
@@ -328,7 +324,7 @@ static void every_pair(void)
 			}
 	}
 	printf("  %lu sequences\n", pairs);
-	check("every sequence of two inputs from every state", !why && pairs == 5308416);
+	check("every sequence of two inputs from every state", !why && pairs == 4194304);
 }
 
 /* one wrong transition each */
@@ -633,7 +629,7 @@ static const struct bgp_zebra_assoc_ctx up = {
 
 static void open_at(struct bgp_zebra_assoc *a, vrf_id_t vrf_id, uint32_t conn)
 {
-	bgp_zebra_assoc_commit_on(a, BGP_ZA_OPEN, NULL, &up, BGP_ZA_NOT_SENT, vrf_id, conn);
+	bgp_zebra_assoc_commit_question(a, BGP_ZA_OPEN, NULL, &up, BGP_ZA_NOT_SENT, vrf_id, conn);
 }
 
 static struct bgp_nht_request *commit(struct bgp_zebra_assoc *a, enum bgp_zebra_assoc_event ev,
@@ -652,7 +648,7 @@ static bool msg_is(const struct bgp_zebra_assoc_msg *m, int command,
 	       m->resolve_via_default == via_default;
 }
 
-/* every SEND row's message for one question: a register, both unregisters, a cancellation's */
+/* every SEND row's message for one question: a register, a last release, both cancellations */
 static bool messages_of(struct bgp_zebra_assoc *a, const struct bgp_nht_question *q)
 {
 	static const enum bgp_zebra_assoc_event evs[] = { BGP_ZA_RELEASE, BGP_ZA_ID_CHANGE,
@@ -679,37 +675,11 @@ static bool messages_of(struct bgp_zebra_assoc *a, const struct bgp_nht_question
 	return ok && !commit(a, BGP_ZA_RELEASE, q, BGP_ZA_OK);
 }
 
-/* the same by prefix: the register has the caller's flags, an unregister none */
-static bool messages_by_prefix(struct bgp_zebra_assoc *a, const struct bgp_nht_question *q)
-{
-	const struct prefix *p = &q->prefix;
-	struct bgp_zebra_assoc_msg m;
-	bool ok = true;
-
-	for (int sent = 0; sent < 2; sent++) {
-		ok = ok && bgp_zebra_assoc_sent_has(a, p) == sent;
-		ok = ok && bgp_zebra_assoc_decide_on(a, BGP_ZA_REGISTER, p, &up) == BGP_ZA_SEND;
-		bgp_zebra_assoc_msg(a, BGP_ZA_REGISTER, p, q->connected, q->resolve_via_default,
-				    &m);
-		ok = ok &&
-		     msg_is(&m, ZEBRA_NEXTHOP_REGISTER, q, q->connected, q->resolve_via_default);
-		bgp_zebra_assoc_commit_on(a, BGP_ZA_REGISTER, p, &up, BGP_ZA_OK, 0, 0);
-	}
-	ok = ok && bgp_zebra_assoc_sent_size(a) == 1;
-	for (int ev = BGP_ZA_UNREGISTER; ev <= BGP_ZA_INSTANCE_END; ev++) {
-		ok = ok && bgp_zebra_assoc_decide_on(a, ev, p, &up) == BGP_ZA_SEND;
-		bgp_zebra_assoc_msg(a, ev, p, q->connected, q->resolve_via_default, &m);
-		ok = ok && msg_is(&m, ZEBRA_NEXTHOP_UNREGISTER, q, false, false);
-	}
-	bgp_zebra_assoc_commit_on(a, BGP_ZA_UNREGISTER, p, &up, BGP_ZA_OK, 0, 0);
-	return ok && !bgp_zebra_assoc_sent_has(a, p) && bgp_zebra_assoc_sent_size(a) == 0;
-}
-
 /* the ids from the counter, the index, the messages */
 static void ids_and_messages(void)
 {
 	struct bgp_zebra_assoc a, b;
-	bool ok = true, by_question = true, by_prefix = true;
+	bool ok = true, by_question = true;
 
 	bgp_zebra_assoc_init(&a);
 	bgp_zebra_assoc_init(&b);
@@ -719,12 +689,12 @@ static void ids_and_messages(void)
 	ok = ok && a.id == 1 && a.vrf_id == 12 && a.conn == 3 && bgp_zebra_assoc_living(1);
 	open_at(&b, 12, 3);
 	ok = ok && b.id == 2 && bgp_zebra_assoc_living(1) && bgp_zebra_assoc_living(2);
-	bgp_zebra_assoc_commit_on(&a, BGP_ZA_CONN_DOWN, NULL, &up, BGP_ZA_NOT_SENT, 0, 0);
+	commit(&a, BGP_ZA_CONN_DOWN, NULL, BGP_ZA_NOT_SENT);
 	ok = ok && a.state == BGP_ZEBRA_ASSOC_NONE && a.id == 0 && !bgp_zebra_assoc_living(1) &&
 	     bgp_zebra_assoc_living(2);
 	open_at(&a, 12, 3);
 	ok = ok && a.id == 3 && !bgp_zebra_assoc_living(1) && bgp_zebra_assoc_living(3);
-	bgp_zebra_assoc_commit_on(&b, BGP_ZA_INSTANCE_END, NULL, &up, BGP_ZA_NOT_SENT, 0, 0);
+	commit(&b, BGP_ZA_INSTANCE_END, NULL, BGP_ZA_NOT_SENT);
 	ok = ok && b.state == BGP_ZEBRA_ASSOC_ENDED && !bgp_zebra_assoc_living(2) &&
 	     bgp_zebra_assoc_living(3) && !bgp_zebra_assoc_living(0) && !bgp_zebra_assoc_living(4);
 	check("three OPENs give ids 1, 2, 3, the index holds the living ones", ok);
@@ -733,11 +703,9 @@ static void ids_and_messages(void)
 		struct bgp_nht_question q = question_of(1, f & 1, f & 2);
 
 		by_question = by_question && messages_of(&a, &q);
-		by_prefix = by_prefix && messages_by_prefix(&a, &q);
 	}
 	check("each SEND row's message carries the record, the living id and the question",
 	      by_question);
-	check("by prefix a register has its caller's flags, an unregister none", by_prefix);
 
 	commit(&a, BGP_ZA_INSTANCE_END, NULL, BGP_ZA_NOT_SENT);
 	bgp_zebra_assoc_fini(&a);
@@ -800,8 +768,6 @@ static void request_table(void)
 	request = commit(&a, BGP_ZA_HOLD, &first, BGP_ZA_NOT_SENT);
 	ok = ok && request && commit(&a, BGP_ZA_REGISTER, &first, BGP_ZA_NOT_SENT) == request;
 	ok = ok && !request->sent && request->holders == 1;
-	/* refused without a holder, nothing appears */
-	ok = ok && !commit(&a, BGP_ZA_REGISTER, &other, BGP_ZA_NOT_SENT);
 	open_at(&a, 12, 3);
 
 	/* the request keeps its place while others come and go */
@@ -827,13 +793,12 @@ static void request_table(void)
 			     listed(&l, i + 2, &connected, 1, false);
 	ok = ok && bgp_zebra_assoc_request(&a, &masked) == bgp_zebra_assoc_request(&a, &net) &&
 	     bgp_zebra_assoc_request(&a, &net);
-	/* by prefix is the question without flags */
-	ok = ok && !bgp_zebra_assoc_sent_has(&a, &first.prefix);
-	commit(&a, BGP_ZA_REGISTER, &first, BGP_ZA_OK);
-	ok = ok && bgp_zebra_assoc_sent_has(&a, &first.prefix);
+	/* a register marks the request of its question alone */
+	ok = ok && commit(&a, BGP_ZA_REGISTER, &first, BGP_ZA_OK) == request && request->sent &&
+	     bgp_zebra_assoc_sent_size(&a) == 2;
 
 	/* the end keeps the holders, each release frees */
-	bgp_zebra_assoc_commit_on(&a, BGP_ZA_CONN_DOWN, NULL, &up, BGP_ZA_NOT_SENT, 0, 0);
+	commit(&a, BGP_ZA_CONN_DOWN, NULL, BGP_ZA_NOT_SENT);
 	ok = ok && bgp_zebra_assoc_sent_size(&a) == 0 &&
 	     bgp_zebra_assoc_request(&a, &first) == request && request->holders == 2;
 	ok = ok && commit(&a, BGP_ZA_RELEASE, &first, BGP_ZA_NOT_SENT) == request;
@@ -890,16 +855,10 @@ static enum bgp_zebra_assoc_result record_send(const struct bgp_zebra_assoc_msg 
 	return h->nsent < h->nresults ? h->results[h->nsent++] : BGP_ZA_FAILED;
 }
 
-/* n requests, the ones of the mask sent, held or registered without a holder */
+/* n held requests, the ones of the mask sent */
 struct cancel_set {
 	unsigned int n, mask;
-	bool held;
 };
-
-static struct bgp_nht_question set_question(const struct cancel_set *set, unsigned int i)
-{
-	return set->held ? cancel_question(i) : question_of(i + 1, false, false);
-}
 
 /* the unregisters of the sent requests in table order, one per result */
 static bool in_order(const struct cancel_set *set, const struct history *h)
@@ -907,7 +866,7 @@ static bool in_order(const struct cancel_set *set, const struct history *h)
 	unsigned int k = 0;
 
 	for (unsigned int i = 0; i < set->n && k < h->nsent; i++) {
-		struct bgp_nht_question q = set_question(set, i);
+		struct bgp_nht_question q = cancel_question(i);
 
 		if (!(set->mask & (1U << i)))
 			continue;
@@ -920,10 +879,10 @@ static bool in_order(const struct cancel_set *set, const struct history *h)
 /* the end: nothing sent, every holder still there; then the holders go */
 static bool holders_kept(struct bgp_zebra_assoc *a, const struct cancel_set *set)
 {
-	bool ok = bgp_zebra_assoc_sent_size(a) == 0 && request_count(a) == (set->held ? set->n : 0);
+	bool ok = bgp_zebra_assoc_sent_size(a) == 0 && request_count(a) == set->n;
 
-	for (unsigned int i = 0; set->held && i < set->n; i++) {
-		struct bgp_nht_question q = set_question(set, i);
+	for (unsigned int i = 0; i < set->n; i++) {
+		struct bgp_nht_question q = cancel_question(i);
 		const struct bgp_nht_request *request = bgp_zebra_assoc_request(a, &q);
 
 		ok = ok && request && request->holders == 1;
@@ -947,10 +906,9 @@ static const char *cancel_history(enum bgp_zebra_assoc_event ev, const struct ca
 	open_at(&a, 12, 3);
 	/* made in the reverse order: the table's order is its own */
 	for (unsigned int i = set->n; i > 0; i--) {
-		struct bgp_nht_question q = set_question(set, i - 1);
+		struct bgp_nht_question q = cancel_question(i - 1);
 
-		if (set->held)
-			commit(&a, BGP_ZA_HOLD, &q, BGP_ZA_NOT_SENT);
+		commit(&a, BGP_ZA_HOLD, &q, BGP_ZA_NOT_SENT);
 		if (set->mask & (1U << (i - 1)))
 			commit(&a, BGP_ZA_REGISTER, &q, BGP_ZA_OK);
 	}
@@ -1019,7 +977,7 @@ static const char *set_histories(enum bgp_zebra_assoc_event ev, const struct can
 	return why ? why : w;
 }
 
-static void every_cancellation(bool held, unsigned int want, const char *name)
+static void every_cancellation(void)
 {
 	unsigned int histories = 0;
 	const char *why = NULL, *w;
@@ -1027,11 +985,8 @@ static void every_cancellation(bool held, unsigned int want, const char *name)
 	for (int ev = BGP_ZA_ID_CHANGE; ev <= BGP_ZA_INSTANCE_END; ev++)
 		for (unsigned int n = 0; n <= 3; n++)
 			for (unsigned int mask = 0; mask < (1U << n); mask++) {
-				struct cancel_set set = { n, mask, held };
+				struct cancel_set set = { n, mask };
 
-				/* without a holder only a sent request exists */
-				if (!held && mask != (1U << n) - 1)
-					continue;
 				w = set_histories(ev, &set, &histories);
 				if (w && !why)
 					why = w;
@@ -1039,7 +994,7 @@ static void every_cancellation(bool held, unsigned int want, const char *name)
 	if (why)
 		printf("  %s\n", why);
 	printf("  %u histories\n", histories);
-	check(name, !why && histories == want);
+	check("every cancellation ends once after its sends", !why && histories == 160);
 }
 
 static void answer_check(void)
@@ -1101,11 +1056,11 @@ static void refused_commits(void)
 {
 	struct bgp_nht_question q = question_of(1, false, false);
 	struct bgp_zebra_assoc a;
-	bool decided = true, refused = true;
+	bool decided = true, refused = true, unheld = true;
 
 	for (int st = BGP_ZEBRA_ASSOC_NONE; st <= BGP_ZEBRA_ASSOC_ENDED; st++) {
 		state_at(&a, st);
-		for (int ev = BGP_ZA_HOLD; ev <= BGP_ZA_UNREGISTER; ev++) {
+		for (int ev = BGP_ZA_HOLD; ev <= BGP_ZA_RELEASE; ev++) {
 			decided = decided && bgp_zebra_assoc_decide_question(&a, ev, NULL, &up) ==
 						     BGP_ZA_ERROR;
 			for (int r = 0; r < BGP_ZA_RESULT_MAX; r++)
@@ -1118,6 +1073,10 @@ static void refused_commits(void)
 	check("an event about one request without its question is an error in every state",
 	      decided);
 	check("the commit of an event about one request without its question is refused", refused);
+	for (int st = BGP_ZEBRA_ASSOC_NONE; st <= BGP_ZEBRA_ASSOC_ENDED; st++)
+		for (int r = 0; r < BGP_ZA_RESULT_MAX; r++)
+			unheld = unheld && commit_aborts(st, BGP_ZA_REGISTER, &q, 0, r);
+	check("a register nobody holds is refused in every state", unheld);
 	check("a hold past the counter's end and a release without a holder are refused",
 	      commit_aborts(BGP_ZEBRA_ASSOC_NONE, BGP_ZA_HOLD, &q, UINT32_MAX, BGP_ZA_NOT_SENT) &&
 		      !commit_aborts(BGP_ZEBRA_ASSOC_NONE, BGP_ZA_HOLD, &q, UINT32_MAX - 1,
@@ -1137,10 +1096,7 @@ int main(int argc, char **argv)
 	every_question();
 	every_taker();
 	every_ask();
-	every_cancellation(true, 160,
-			   "every cancellation of held requests ends once after its sends");
-	every_cancellation(false, 60,
-			   "every cancellation without holders ends once after its sends");
+	every_cancellation();
 	answer_check();
 	refused_commits();
 

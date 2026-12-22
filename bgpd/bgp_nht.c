@@ -1493,8 +1493,8 @@ void bgp_nht_assoc_open(struct bgp *bgp)
 {
 	struct bgp_zebra_assoc_ctx ctx = bgp_nht_assoc_ctx(bgp);
 
-	bgp_zebra_assoc_commit_on(&bgp->zassoc, BGP_ZA_OPEN, NULL, &ctx, BGP_ZA_NOT_SENT,
-				  bgp->vrf_id, (uint32_t)bgp_zebra_num_connects());
+	bgp_zebra_assoc_commit_question(&bgp->zassoc, BGP_ZA_OPEN, NULL, &ctx, BGP_ZA_NOT_SENT,
+					bgp->vrf_id, (uint32_t)bgp_zebra_num_connects());
 	if (BGP_DEBUG(nht, NHT) && bgp->zassoc.state == BGP_ZEBRA_ASSOC_LIVING)
 		zlog_debug("%s: %s registers under id %" PRIu64 " in VRF %u", __func__,
 			   bgp->name_pretty, bgp->zassoc.id, bgp->zassoc.vrf_id);
@@ -1516,7 +1516,8 @@ void bgp_nht_assoc_conn(struct bgp *bgp, enum bgp_zebra_assoc_event ev)
 {
 	struct bgp_zebra_assoc_ctx ctx = bgp_nht_assoc_ctx(bgp);
 
-	bgp_zebra_assoc_commit_on(&bgp->zassoc, ev, NULL, &ctx, BGP_ZA_NOT_SENT, VRF_UNKNOWN, 0);
+	bgp_zebra_assoc_commit_question(&bgp->zassoc, ev, NULL, &ctx, BGP_ZA_NOT_SENT, VRF_UNKNOWN,
+					0);
 }
 
 uint64_t bgp_nht_registration_id(const struct bgp_nexthop_cache *bnc)

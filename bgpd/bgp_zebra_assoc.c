@@ -59,6 +59,10 @@ enum bgp_zebra_assoc_decision bgp_zebra_assoc_decide(const struct bgp_zebra_asso
 	if (living ? !ctx->known : at->sent)
 		return BGP_ZA_ERROR;
 
+	/* a request is an entry's: none is sent without one that holds it */
+	if (at->sent && at->holders == 0)
+		return BGP_ZA_ERROR;
+
 	switch (ev) {
 	case BGP_ZA_OPEN:
 		if (at->state == BGP_ZEBRA_ASSOC_ENDED || (living && !ctx->same_record))
@@ -67,15 +71,13 @@ enum bgp_zebra_assoc_decision bgp_zebra_assoc_decide(const struct bgp_zebra_asso
 	case BGP_ZA_HOLD:
 		return at->holders == UINT32_MAX ? BGP_ZA_ERROR : BGP_ZA_NOTHING;
 	case BGP_ZA_REGISTER:
+		if (at->holders == 0)
+			return BGP_ZA_ERROR;
 		return living ? BGP_ZA_SEND : BGP_ZA_REFUSE;
 	case BGP_ZA_RELEASE:
 		if (at->holders == 0)
 			return BGP_ZA_ERROR;
 		return at->holders == 1 && at->sent ? BGP_ZA_SEND : BGP_ZA_NOTHING;
-	case BGP_ZA_UNREGISTER:
-		if (at->holders)
-			return BGP_ZA_ERROR;
-		return living ? BGP_ZA_SEND : BGP_ZA_REFUSE;
 	case BGP_ZA_ID_CHANGE:
 	case BGP_ZA_INSTANCE_END:
 		/* the cancellation of a sent request, under the id that names the instance */
@@ -133,10 +135,6 @@ struct bgp_zebra_assoc_step bgp_zebra_assoc_commit(const struct bgp_zebra_assoc_
 	case BGP_ZA_RELEASE:
 		step.next.holders--;
 		if (step.next.holders == 0)
-			step.next.sent = false;
-		break;
-	case BGP_ZA_UNREGISTER:
-		if (sent)
 			step.next.sent = false;
 		break;
 	case BGP_ZA_ID_CHANGE:
@@ -288,8 +286,7 @@ struct bgp_zebra_assoc_at bgp_zebra_assoc_at(const struct bgp_zebra_assoc *a,
 /* these events are about one request */
 static bool question_missing(enum bgp_zebra_assoc_event ev, const struct bgp_nht_question *q)
 {
-	return !q && (ev == BGP_ZA_HOLD || ev == BGP_ZA_REGISTER || ev == BGP_ZA_RELEASE ||
-		      ev == BGP_ZA_UNREGISTER);
+	return !q && (ev == BGP_ZA_HOLD || ev == BGP_ZA_REGISTER || ev == BGP_ZA_RELEASE);
 }
 
 enum bgp_zebra_assoc_decision bgp_zebra_assoc_decide_question(const struct bgp_zebra_assoc *a,
@@ -305,7 +302,7 @@ enum bgp_zebra_assoc_decision bgp_zebra_assoc_decide_question(const struct bgp_z
 	return bgp_zebra_assoc_decide(&at, ev, ctx);
 }
 
-/* the request of q as at says, in the table while it has a holder or is sent */
+/* the request of q as at says, in the table while it has a holder */
 static struct bgp_nht_request *request_write(struct bgp_zebra_assoc *a,
 					     const struct bgp_nht_question *q,
 					     const struct bgp_zebra_assoc_at *at)
@@ -314,7 +311,7 @@ static struct bgp_nht_request *request_write(struct bgp_zebra_assoc *a,
 
 	key_of(&key, q);
 	request = bgp_nht_requests_find(&a->requests, &key);
-	if (at->holders == 0 && !at->sent) {
+	if (at->holders == 0) {
 		if (request) {
 			bgp_nht_requests_del(&a->requests, request);
 			XFREE(MTYPE_BGP_NHT_REQUEST, request);
@@ -331,18 +328,13 @@ static struct bgp_nht_request *request_write(struct bgp_zebra_assoc *a,
 	return request;
 }
 
-/* the end of the id: no request is sent, one without a holder goes */
+/* the end of the id: no request is sent */
 static void requests_unsent(struct bgp_zebra_assoc *a)
 {
 	struct bgp_nht_request *request;
 
-	frr_each_safe (bgp_nht_requests, &a->requests, request) {
+	frr_each (bgp_nht_requests, &a->requests, request)
 		request->sent = false;
-		if (request->holders)
-			continue;
-		bgp_nht_requests_del(&a->requests, request);
-		XFREE(MTYPE_BGP_NHT_REQUEST, request);
-	}
 }
 
 struct bgp_nht_request *bgp_zebra_assoc_commit_question(struct bgp_zebra_assoc *a,
@@ -391,56 +383,6 @@ void bgp_zebra_assoc_msg_question(const struct bgp_zebra_assoc *a, enum bgp_zebr
 	prefix_copy(&msg->prefix, &q->prefix);
 	msg->connected = q->connected;
 	msg->resolve_via_default = q->resolve_via_default;
-}
-
-/* the question of a caller that registers without holding */
-static const struct bgp_nht_question *by_prefix(struct bgp_nht_question *q, const struct prefix *p)
-{
-	if (!p)
-		return NULL;
-	memset(q, 0, sizeof(*q));
-	prefix_copy(&q->prefix, p);
-	return q;
-}
-
-bool bgp_zebra_assoc_sent_has(const struct bgp_zebra_assoc *a, const struct prefix *p)
-{
-	struct bgp_nht_question q;
-	const struct bgp_nht_request *request = bgp_zebra_assoc_request(a, by_prefix(&q, p));
-
-	return request && request->sent;
-}
-
-enum bgp_zebra_assoc_decision bgp_zebra_assoc_decide_on(const struct bgp_zebra_assoc *a,
-							enum bgp_zebra_assoc_event ev,
-							const struct prefix *p,
-							const struct bgp_zebra_assoc_ctx *ctx)
-{
-	struct bgp_nht_question q;
-
-	return bgp_zebra_assoc_decide_question(a, ev, by_prefix(&q, p), ctx);
-}
-
-void bgp_zebra_assoc_commit_on(struct bgp_zebra_assoc *a, enum bgp_zebra_assoc_event ev,
-			       const struct prefix *p, const struct bgp_zebra_assoc_ctx *ctx,
-			       enum bgp_zebra_assoc_result result, vrf_id_t vrf_id, uint32_t conn)
-{
-	struct bgp_nht_question q;
-
-	bgp_zebra_assoc_commit_question(a, ev, by_prefix(&q, p), ctx, result, vrf_id, conn);
-}
-
-void bgp_zebra_assoc_msg(const struct bgp_zebra_assoc *a, enum bgp_zebra_assoc_event ev,
-			 const struct prefix *p, bool connected, bool resolve_via_default,
-			 struct bgp_zebra_assoc_msg *msg)
-{
-	struct bgp_nht_question q;
-
-	bgp_zebra_assoc_msg_question(a, ev, by_prefix(&q, p), msg);
-	if (ev == BGP_ZA_REGISTER) {
-		msg->connected = connected;
-		msg->resolve_via_default = resolve_via_default;
-	}
 }
 
 bool bgp_zebra_assoc_living(uint64_t id)

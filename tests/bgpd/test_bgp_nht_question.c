@@ -451,8 +451,9 @@ static struct want *want_find(struct wants *w, const struct bgp_nht_question *q)
 	return NULL;
 }
 
-/* one entry of a tree: one holder more of its question */
-static void want_entry(struct wants *w, const struct bgp_nexthop_cache *bnc, bool import)
+/* one entry of a tree: one holder more of its question, whose request it holds and no other */
+static void want_entry(struct wants *w, const struct bgp *bgp, const struct bgp_nexthop_cache *bnc,
+		       bool import)
 {
 	struct bgp_nht_entry_facts facts = {
 		.scoped = bnc->ifindex_ipv6_ll,
@@ -464,8 +465,12 @@ static void want_entry(struct wants *w, const struct bgp_nexthop_cache *bnc, boo
 	struct bgp_nht_question q;
 	struct want *want;
 
-	if (!bgp_nht_question(&facts, &bnc->prefix, &q))
+	if (!bgp_nht_question(&facts, &bnc->prefix, &q)) {
+		w->differ = w->differ || bnc->request;
 		return;
+	}
+	if (!bnc->request || bnc->request != bgp_zebra_assoc_request(&bgp->zassoc, &q))
+		w->differ = true;
 	want = want_find(w, &q);
 	if (!want) {
 		assert(w->n < array_size(w->want));
@@ -492,15 +497,18 @@ static bool requests_match(struct bgp *bgp)
 
 	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++) {
 		frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[afi], bnc)
-			want_entry(&w, bnc, false);
+			want_entry(&w, bgp, bnc, false);
 		frr_each (bgp_nexthop_cache, &bgp->import_check_table[afi], bnc)
-			want_entry(&w, bnc, true);
+			want_entry(&w, bgp, bnc, true);
 	}
 	bgp_zebra_assoc_requests_each(&bgp->zassoc, request_compared, &w);
 	return !w.differ && w.requests == w.n;
 }
 
-/* every instance's requests are its entries' questions, each held by the entries that ask it */
+/*
+ * every instance's requests are its entries' questions, each held by the entries that ask it, and
+ * each entry holds the one of its question
+ */
 static void check_requests(const char *when)
 {
 	struct listnode *node;
