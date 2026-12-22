@@ -3374,7 +3374,7 @@ static void format_item_oldstyle_ip_reach(uint16_t mtid, struct isis_item *i, st
 		json_object_object_get_ex(json, "oldIpReachStyle", &array_json);
 		if (!array_json) {
 			array_json = json_object_new_array();
-			json_object_object_add(json, "oldIpReachStyle", old_json);
+			json_object_object_add(json, "oldIpReachStyle", array_json);
 		}
 		json_object_array_add(array_json, old_json);
 		json_object_string_add(old_json, "prefix",
