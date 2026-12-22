@@ -1045,66 +1045,66 @@ void zlog_aux_init(const char *prefix, int prio_min)
 	hook_call(zlog_aux_init, prefix, prio_min);
 }
 
-void zlog_init(const char *progname, const char *protoname,
-	       unsigned short instance, uid_t uid, gid_t gid)
+int zlog_tmpdir_open(const char *base, const char *name, uid_t uid, gid_t gid)
 {
+	char path[MAXPATHLEN];
+	int fd;
+
+	if (mkdir(base, 0700) != 0 && errno != EEXIST) {
+		zlog_err("failed to mkdir \"%s\": %s", base, strerror(errno));
+		return -1;
+	}
+	chown(base, uid, gid);
+
+	snprintfrr(path, sizeof(path), "%s/%s", base, name);
+	if (mkdir(path, 0700) != 0) {
+		zlog_err("failed to mkdir \"%s\": %s", path, strerror(errno));
+		return -1;
+	}
+
+#ifdef O_PATH
+	fd = open(path, O_PATH | O_RDONLY | O_CLOEXEC);
+#else
+	fd = open(path, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+#endif
+	if (fd < 0) {
+		zlog_err("failed to open \"%s\": %s", path, strerror(errno));
+		return -1;
+	}
+
+#ifdef AT_EMPTY_PATH
+	fchownat(fd, "", uid, gid, AT_EMPTY_PATH);
+#else
+	chown(path, uid, gid);
+#endif
+	return fd;
+}
+
+void zlog_init(const char *progname, const char *protoname, unsigned short instance, uid_t uid,
+	       gid_t gid)
+{
+	char name[MAXPATHLEN];
+
 	zlog_uid = uid;
 	zlog_gid = gid;
 	zlog_instance = instance;
 
 	if (instance) {
-		snprintfrr(zlog_tmpdir, sizeof(zlog_tmpdir), "%s/%s-%d.%ld",
-			   TMPBASEDIR, progname, instance, (long)getpid());
+		snprintfrr(name, sizeof(name), "%s-%d.%ld", progname, instance, (long)getpid());
 
-		zlog_prefixsz = snprintfrr(zlog_prefix, sizeof(zlog_prefix),
-					   "%s[%d]: ", protoname, instance);
+		zlog_prefixsz = snprintfrr(zlog_prefix, sizeof(zlog_prefix), "%s[%d]: ", protoname,
+					   instance);
 	} else {
-		snprintfrr(zlog_tmpdir, sizeof(zlog_tmpdir), "%s/%s.%ld",
-			   TMPBASEDIR, progname, (long)getpid());
+		snprintfrr(name, sizeof(name), "%s.%ld", progname, (long)getpid());
 
-		zlog_prefixsz = snprintfrr(zlog_prefix, sizeof(zlog_prefix),
-					   "%s: ", protoname);
+		zlog_prefixsz = snprintfrr(zlog_prefix, sizeof(zlog_prefix), "%s: ", protoname);
 	}
+	snprintfrr(zlog_tmpdir, sizeof(zlog_tmpdir), "%s/%s", TMPBASEDIR, name);
 
-	if (mkdir(TMPBASEDIR, 0700) != 0) {
-		if (errno != EEXIST) {
-			zlog_err("failed to mkdir \"%s\": %s",
-				 TMPBASEDIR, strerror(errno));
-			goto out_warn;
-		}
-	}
-	chown(TMPBASEDIR, zlog_uid, zlog_gid);
+	zlog_tmpdirfd = zlog_tmpdir_open(TMPBASEDIR, name, zlog_uid, zlog_gid);
+	if (zlog_tmpdirfd < 0)
+		zlog_err("crashlog and per-thread log buffering unavailable!");
 
-	if (mkdir(zlog_tmpdir, 0700) != 0) {
-		zlog_err("failed to mkdir \"%s\": %s",
-			 zlog_tmpdir, strerror(errno));
-		goto out_warn;
-	}
-
-#ifdef O_PATH
-	zlog_tmpdirfd = open(zlog_tmpdir,
-			     O_PATH | O_RDONLY | O_CLOEXEC);
-#else
-	zlog_tmpdirfd = open(zlog_tmpdir,
-			     O_DIRECTORY | O_RDONLY | O_CLOEXEC);
-#endif
-	if (zlog_tmpdirfd < 0) {
-		zlog_err("failed to open \"%s\": %s",
-			 zlog_tmpdir, strerror(errno));
-		goto out_warn;
-	}
-
-#ifdef AT_EMPTY_PATH
-	fchownat(zlog_tmpdirfd, "", zlog_uid, zlog_gid, AT_EMPTY_PATH);
-#else
-	chown(zlog_tmpdir, zlog_uid, zlog_gid);
-#endif
-
-	hook_call(zlog_init, progname, protoname, instance, uid, gid);
-	return;
-
-out_warn:
-	zlog_err("crashlog and per-thread log buffering unavailable!");
 	hook_call(zlog_init, progname, protoname, instance, uid, gid);
 }
 
