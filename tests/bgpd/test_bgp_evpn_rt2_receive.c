@@ -42,7 +42,13 @@
  * the bridge domain of the segment goes and is back. Then hosts whose segment becomes
  * local or ends while their routes are unreachable, left out by the site of
  * origin or stored: the received path says it once it is imported, and the
- * path selected is the one that wins with it. Then the value as the commit of
+ * path selected is the one that wins with it. Then a segment that goes through
+ * its states (not local, its port up or down, in LACP bypass or not) under a
+ * host of this node, of a peer, of both and of two peers: what zebra was told
+ * last, what this node advertises and what the tenant holds are what they are
+ * for a host learned in the last state, and the attribute of a received path
+ * is left alone. Then the nexthop group of the segment that comes and goes
+ * under a host route of the tenant. Then the value as the commit of
  * a tree writes it, alone and together with the import route targets.
  *
  * And routes of every type that come in one UPDATE: each has the segment it
@@ -56,6 +62,8 @@
  */
 
 #include <zebra.h>
+
+#include <fcntl.h>
 
 #include "command.h"
 #include "frrevent.h"
@@ -145,6 +153,8 @@ struct route {
 	bool group;
 	/* an EAD, IMET or Ethernet segment route with address as the originator, 0: none of them */
 	uint8_t other_type;
+	/* such an EAD route is for the whole segment, not for bd100 */
+	bool per_es;
 
 	/* the received path and what it held at the last check */
 	struct bgp_path_info *pi;
@@ -278,6 +288,12 @@ static void address_of(const struct route *r, struct prefix *p)
 	given("an address of a route", str2prefix(r->address, p) == 1);
 }
 
+/* The Ethernet Tag of an EAD route. */
+static uint32_t ead_tag(const struct route *r)
+{
+	return r->per_es ? BGP_EVPN_AD_ES_ETH_TAG : BGP_EVPN_AD_EVI_ETH_TAG;
+}
+
 static void key_of(const struct route *r, struct prefix_evpn *evp, struct prefix_rd *prd)
 {
 	struct prefix p;
@@ -297,7 +313,7 @@ static void key_of(const struct route *r, struct prefix_evpn *evp, struct prefix
 	if (r->other_type == BGP_EVPN_AD_ROUTE) {
 		/* its key has no originator */
 		ipaddr_set_v4(&ip, (struct in_addr){});
-		build_evpn_type1_prefix(evp, BGP_EVPN_AD_EVI_ETH_TAG, &esi, ip);
+		build_evpn_type1_prefix(evp, ead_tag(r), &esi, ip);
 	} else if (r->other_type == BGP_EVPN_IMET_ROUTE) {
 		build_evpn_type3_prefix(evp, 0, &ip);
 		/* a received one is keyed without the length */
@@ -359,13 +375,13 @@ static void put_nlri(struct stream *s, const struct route *r)
 	stream_putc(s, evp.prefix.route_type);
 	stream_putc(s, length);
 	stream_put(s, prd.val, 8);
-	/* the ESI, Ethernet Tag 0 */
+	/* the ESI, the Ethernet Tag */
 	if (r->other_type != BGP_EVPN_IMET_ROUTE)
 		stream_put(s, r->esi, ESI_BYTES);
 	if (r->other_type != BGP_EVPN_ES_ROUTE)
-		stream_putl(s, 0);
+		stream_putl(s, ead_tag(r));
 	if (r->other_type == BGP_EVPN_AD_ROUTE) {
-		put_label(s, L2VNI);
+		put_label(s, r->per_es ? 0 : L2VNI);
 		return;
 	}
 	if (r->other_type) {
@@ -1551,6 +1567,413 @@ static void segment_selection_cases(void)
 	drain(red);
 }
 
+/*
+ * A segment in each of its states under each kind of host. What was said about
+ * the host after the segment went from one state to another is what is said
+ * about a host that is learned in the state the segment is in.
+ */
+enum segment_state { REMOTE, PORT_UP, PORT_DOWN, BYPASS_UP, BYPASS_DOWN, SEGMENT_STATES };
+
+static const char *const segment_state_names[] = {
+	[REMOTE] = "not local",
+	[PORT_UP] = "its port up",
+	[PORT_DOWN] = "its port down",
+	[BYPASS_UP] = "in LACP bypass",
+	[BYPASS_DOWN] = "in LACP bypass with its port down",
+};
+
+enum host_kind { OF_THIS_NODE, OF_A_PEER, OF_BOTH, OF_TWO_PEERS, HOST_KINDS };
+
+static const char *const host_kind_names[] = {
+	[OF_THIS_NODE] = "a host of this node",
+	[OF_A_PEER] = "a host of a peer",
+	[OF_BOTH] = "a host of this node and a peer",
+	[OF_TWO_PEERS] = "a host of two peers, one by proxy",
+};
+
+static esi_t changing_esi;
+
+static struct route changing_host[] = {
+	{ .name = "MAC/IP of a host of a changing segment",
+	  .address = "10.1.1.8/32",
+	  .mac = 8,
+	  .l3label = L3VNI,
+	  .rmac = &peer_rmac,
+	  .esi = &changing_esi },
+	{ .name = "MAC/IP by proxy of a host of a changing segment",
+	  .address = "10.1.1.8/32",
+	  .mac = 8,
+	  .l3label = L3VNI,
+	  .rmac = &peer_rmac,
+	  .esi = &changing_esi,
+	  .local_pref = 200,
+	  .proxy = true },
+};
+
+/* The last message to zebra about the changing host, as sent. */
+static struct {
+	bool sent;
+	uint16_t command;
+	uint8_t flags;
+	uint32_t seq;
+	size_t length;
+	uint8_t octets[256];
+} told;
+
+/* What this node says about the changing host. */
+struct said {
+	__typeof__(told) to_zebra;
+	/* the extended communities of its own route in the EVPN table */
+	char to_peers[512];
+	/* the tenant's copies */
+	unsigned int in_tenant;
+};
+
+enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
+{
+	struct stream *s = zclient->obuf;
+	struct zmsghdr hdr;
+	struct prefix host;
+	struct ipaddr vtep;
+	uint16_t bytes;
+	uint8_t ip[16];
+
+	if (!zapi_parse_header(s, &hdr) ||
+	    (hdr.command != ZEBRA_REMOTE_MACIP_ADD && hdr.command != ZEBRA_REMOTE_MACIP_DEL))
+		return ZCLIENT_SEND_SUCCESS;
+	stream_forward_getp(s, 4 + ETH_ALEN);
+	bytes = stream_getw(s);
+	address_of(&changing_host[0], &host);
+	if (bytes != IPV4_MAX_BYTELEN)
+		return ZCLIENT_SEND_SUCCESS;
+	stream_get(ip, s, bytes);
+	if (memcmp(ip, &host.u.prefix4, bytes))
+		return ZCLIENT_SEND_SUCCESS;
+	memset(&told, 0, sizeof(told));
+	told.sent = true;
+	told.command = hdr.command;
+	/*
+	 * A withdrawal names the VTEP of the route before it. Of a host it was
+	 * told about on this session zebra takes the one route, whatever it names.
+	 */
+	if (hdr.command == ZEBRA_REMOTE_MACIP_ADD) {
+		told.length = stream_get_endp(s);
+		given("the length of a message about a host", told.length <= sizeof(told.octets));
+		memcpy(told.octets, STREAM_DATA(s), told.length);
+		given("the VTEP of a message about a host", stream_get_ipaddr(s, &vtep));
+		told.flags = stream_getc(s);
+		told.seq = stream_getl(s);
+	}
+	return ZCLIENT_SEND_SUCCESS;
+}
+
+/* The selections of both instances and the messages about them. */
+static void drain_to_zebra(void)
+{
+	drain(base);
+	drain(red);
+	do {
+		event_cancel(&bm->t_bgp_zebra_route);
+		bgp_zclient->zebra_buffer_write_ready();
+	} while (event_is_scheduled(bm->t_bgp_zebra_route));
+}
+
+static void segment_go(enum segment_state to)
+{
+	static enum segment_state at = REMOTE;
+	struct ipaddr vtep;
+
+	str2ipaddr("192.0.2.1", &vtep);
+	if (to == REMOTE) {
+		if (at != REMOTE) {
+			bgp_evpn_local_es_evi_del(base, &changing_esi, L2VNI);
+			bgp_evpn_local_es_del(base, &changing_esi);
+		}
+	} else {
+		bgp_evpn_local_es_add(base, &changing_esi, vtep, to == PORT_UP || to == BYPASS_UP,
+				      32767, to == BYPASS_UP || to == BYPASS_DOWN);
+		if (at == REMOTE)
+			bgp_evpn_local_es_evi_add(base, &changing_esi, L2VNI);
+	}
+	at = to;
+	drain_to_zebra();
+}
+
+static void add_path_set(bool on)
+{
+	const uint32_t add_path = PEER_CAP_ADDPATH_AF_RX_ADV | PEER_CAP_ADDPATH_AF_TX_RCV;
+
+	if (on)
+		SET_FLAG(from->af_cap[AFI_L2VPN][SAFI_EVPN], add_path);
+	else
+		UNSET_FLAG(from->af_cap[AFI_L2VPN][SAFI_EVPN], add_path);
+}
+
+static void changing_host_learn(enum host_kind kind)
+{
+	struct prefix_evpn evp;
+	struct prefix_rd prd;
+
+	memset(&told, 0, sizeof(told));
+	add_path_set(kind == OF_TWO_PEERS);
+	changing_host[0].path_id = kind == OF_TWO_PEERS ? 1 : 0;
+	changing_host[1].path_id = 2;
+	if (kind != OF_THIS_NODE)
+		beside_receive(&changing_host[0]);
+	if (kind == OF_TWO_PEERS)
+		receive(&changing_host[1]);
+	if (kind == OF_THIS_NODE || kind == OF_BOTH) {
+		key_of(&changing_host[0], &evp, &prd);
+		given("a host of this node learned",
+		      !bgp_evpn_local_macip_add(base, L2VNI, &evp.prefix.macip_addr.mac,
+						&evp.prefix.macip_addr.ip, 0, 0, 0, &changing_esi));
+	}
+	drain_to_zebra();
+}
+
+static void changing_host_forget(enum host_kind kind)
+{
+	struct prefix_evpn evp;
+	struct prefix_rd prd;
+
+	if (kind == OF_THIS_NODE || kind == OF_BOTH) {
+		key_of(&changing_host[0], &evp, &prd);
+		bgp_evpn_local_macip_del(base, L2VNI, &evp.prefix.macip_addr.mac,
+					 &evp.prefix.macip_addr.ip, ZEBRA_NEIGH_ACTIVE);
+	}
+	if (kind != OF_THIS_NODE)
+		beside_withdraw(&changing_host[0]);
+	if (kind == OF_TWO_PEERS)
+		withdraw(&changing_host[1]);
+	drain_to_zebra();
+	add_path_set(false);
+}
+
+static void changing_host_said(struct said *said)
+{
+	struct bgp_path_info *pi;
+	struct prefix_evpn evp;
+	struct prefix_rd prd;
+	struct prefix host;
+	struct bgp_dest *dest;
+	char *text;
+
+	memset(said, 0, sizeof(*said));
+	said->to_zebra = told;
+
+	key_of(&changing_host[0], &evp, &prd);
+	dest = bgp_safi_node_lookup(base->rib[AFI_L2VPN][SAFI_EVPN], SAFI_EVPN,
+				    (struct prefix *)&evp, evpn_bd_held_rd(bd100));
+	for (pi = dest ? bgp_dest_get_bgp_path_info(dest) : NULL; pi; pi = pi->next) {
+		if (pi->sub_type != BGP_ROUTE_STATIC || CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			continue;
+		text = ecommunity_ecom2str(bgp_attr_get_ecommunity(pi->attr),
+					   ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
+		strlcpy(said->to_peers, text, sizeof(said->to_peers));
+		XFREE(MTYPE_ECOMMUNITY_STR, text);
+	}
+	if (dest)
+		bgp_dest_unlock_node(dest);
+
+	address_of(&changing_host[0], &host);
+	dest = bgp_node_lookup(red->rib[AFI_IP][SAFI_UNICAST], &host);
+	live_path(dest, NULL, &said->in_tenant);
+	if (dest)
+		bgp_dest_unlock_node(dest);
+}
+
+static void said_print(const char *when, const struct said *said)
+{
+	printf("  %s: zebra %s flags 0x%x seq %u, peers [%s], %u in the tenant\n", when,
+	       !said->to_zebra.sent				  ? "nothing"
+	       : said->to_zebra.command == ZEBRA_REMOTE_MACIP_ADD ? "add"
+								  : "delete",
+	       said->to_zebra.flags, said->to_zebra.seq, said->to_peers, said->in_tenant);
+}
+
+static bool said_as(const struct said *due, enum segment_state to)
+{
+	struct said said;
+
+	changing_host_said(&said);
+	if (!memcmp(&said, due, sizeof(said)))
+		return true;
+	printf("  %s\n", segment_state_names[to]);
+	said_print("said", &said);
+	said_print("due", due);
+	return false;
+}
+
+static void segment_state_cases(void)
+{
+	static struct said due[HOST_KINDS][SEGMENT_STATES];
+	const struct attr *held;
+	char name[200];
+
+	str_to_esi("03:00:00:5e:00:53:00:00:00:05", &changing_esi);
+	restart(false);
+	for (int kind = 0; kind < HOST_KINDS; kind++)
+		for (int at = 0; at < SEGMENT_STATES; at++) {
+			segment_go(at);
+			changing_host_learn(kind);
+			changing_host_said(&due[kind][at]);
+			changing_host_forget(kind);
+		}
+	given("the tenant's communities in the route of a host",
+	      !!strstr(due[OF_THIS_NODE][PORT_UP].to_peers, "65001:4000"));
+	given("none of them while the port of its segment is down",
+	      !strstr(due[OF_THIS_NODE][PORT_DOWN].to_peers, "65001:4000"));
+	given("a synchronized host on a local segment",
+	      CHECK_FLAG(due[OF_A_PEER][PORT_UP].to_zebra.flags, ZEBRA_MACIP_TYPE_SYNC_PATH));
+
+	for (int kind = 0; kind < HOST_KINDS; kind++)
+		for (int at = 0; at < SEGMENT_STATES; at++)
+			for (int to = 0; to < SEGMENT_STATES; to++) {
+				bool ok = true;
+
+				if (to == at)
+					continue;
+				segment_go(at);
+				changing_host_learn(kind);
+				segment_go(to);
+				snprintfrr(name, sizeof(name), "%s: the segment %s, then %s",
+					   host_kind_names[kind], segment_state_names[at],
+					   segment_state_names[to]);
+				check(name, said_as(&due[kind][to], to));
+				for (int next = 0; next < SEGMENT_STATES; next++) {
+					segment_go(next);
+					ok &= said_as(&due[kind][next], next);
+					segment_go(to);
+				}
+				snprintfrr(name, sizeof(name),
+					   "%s: the segment %s, then %s, then every state",
+					   host_kind_names[kind], segment_state_names[at],
+					   segment_state_names[to]);
+				check(name, ok);
+				changing_host_forget(kind);
+			}
+
+	for (int at = 0; at < SEGMENT_STATES; at++)
+		for (int to = 0; to < SEGMENT_STATES; to++) {
+			if (to == at)
+				continue;
+			segment_go(at);
+			changing_host_learn(OF_A_PEER);
+			held = changing_host[0].pi->attr;
+			segment_go(to);
+			snprintfrr(name, sizeof(name),
+				   "the attribute of a received path: the segment %s, then %s",
+				   segment_state_names[at], segment_state_names[to]);
+			check(name, received(&changing_host[0])->attr == held);
+			changing_host_forget(OF_A_PEER);
+		}
+	segment_go(REMOTE);
+}
+
+/* The tenant's only copy of r. */
+static struct bgp_path_info *tenant_copy(const struct route *r)
+{
+	struct bgp_path_info *pi;
+	struct prefix p;
+	struct bgp_dest *dest;
+	unsigned int n;
+
+	drain_to_zebra();
+	address_of(r, &p);
+	dest = bgp_node_lookup(red->rib[family2afi(p.family)][SAFI_UNICAST], &p);
+	pi = live_path(dest, r->pi, &n);
+	if (dest)
+		bgp_dest_unlock_node(dest);
+	return n == 1 ? pi : NULL;
+}
+
+static bool in_router_macs(const struct bgp_path_info *pi)
+{
+	return pi->extra && pi->extra->evpn && pi->extra->evpn->mh_info &&
+	       pi->extra->evpn->mh_info->nh_info;
+}
+
+/*
+ * The nexthop group of the segment in the tenant comes and goes with the A-D
+ * routes of the peer: the host route is the route it was, and its entry of the
+ * Router's MAC is there while the group is asked.
+ */
+static void segment_group_cases(void)
+{
+	static struct route ad_routes[] = {
+		{ .name = "A-D per segment",
+		  .address = "10.1.1.8/32",
+		  .esi = &changing_esi,
+		  .other_type = BGP_EVPN_AD_ROUTE,
+		  .per_es = true },
+		{ .name = "A-D per EVI",
+		  .address = "10.1.1.8/32",
+		  .esi = &changing_esi,
+		  .other_type = BGP_EVPN_AD_ROUTE },
+	};
+	static struct route prefix_route = { .name = "IP prefix with a segment",
+					     .address = "10.3.0.0/16",
+					     .prefix_route = true,
+					     .l3label = L3VNI,
+					     .rmac = &peer_rmac,
+					     .esi = &changing_esi };
+	struct route *host = &changing_host[0];
+	struct bgp_path_info *copy;
+	char name[200];
+	uint32_t nhg;
+
+	for (int with = 1; with >= 0; with--)
+		for (int at = REMOTE; at <= BYPASS_UP; at += BYPASS_UP - REMOTE) {
+			const char *state = segment_state_names[at];
+			const char *setting = with ? "with groups" : "without groups";
+
+			bgp_mh_info->host_routes_use_l3nhg = with;
+			segment_go(at);
+			changing_host_learn(OF_A_PEER);
+			copy = tenant_copy(host);
+			given("the tenant's copy of a host", !!copy);
+			copy->uptime = 1;
+			receive(&ad_routes[0]);
+			receive(&ad_routes[1]);
+			copy = tenant_copy(host);
+			given("the copy with the A-D routes", !!copy);
+			given("the group of the segment",
+			      bgp_evpn_path_es_use_nhg(red, copy, &nhg) == !!with &&
+				      !!nhg == !!with);
+			snprintfrr(name, sizeof(name),
+				   "%s, the segment %s: the age of a host route as the group comes",
+				   setting, state);
+			check(name, copy->uptime == 1);
+			snprintfrr(name, sizeof(name),
+				   "%s, the segment %s: the entry of the Router's MAC", setting,
+				   state);
+			check(name, in_router_macs(copy) == !!with);
+
+			copy->uptime = 1;
+			withdraw(&ad_routes[0]);
+			withdraw(&ad_routes[1]);
+			copy = tenant_copy(host);
+			given("the copy without the A-D routes", !!copy);
+			bgp_evpn_path_es_use_nhg(red, copy, &nhg);
+			given("no group of the segment", !nhg);
+			snprintfrr(name, sizeof(name),
+				   "%s, the segment %s: the age of a host route as the group goes",
+				   setting, state);
+			check(name, copy->uptime == 1);
+			changing_host_forget(OF_A_PEER);
+		}
+
+	bgp_mh_info->host_routes_use_l3nhg = BGP_EVPN_MH_USE_ES_L3NHG_DEF;
+	segment_go(BYPASS_UP);
+	beside_receive(&prefix_route);
+	copy = tenant_copy(&prefix_route);
+	check("an IP prefix route with a segment asks for no group",
+	      !copy || !in_router_macs(copy));
+	beside_withdraw(&prefix_route);
+	segment_go(REMOTE);
+	drain_to_zebra();
+}
+
 /* A value set while the instance has no L3VNI decides the first import of its add. */
 /*
  * A MAC address of this node that the neighbor has too, under the same RD and
@@ -2108,6 +2531,20 @@ static void vrf_end(const char *name)
 		bgp_unlock(held);
 }
 
+/* A session with zebra whose messages __wrap_zclient_send_message() reads. */
+static void zebra_connect(void)
+{
+	given("no session with zebra", bgp_zclient && bgp_zclient->sock < 0);
+	bgp_zclient->sock = open("/dev/null", O_WRONLY | O_CLOEXEC);
+	given("a session with zebra", bgp_zclient->sock >= 0);
+}
+
+static void zebra_disconnect(void)
+{
+	close(bgp_zclient->sock);
+	bgp_zclient->sock = -1;
+}
+
 static void stop(void)
 {
 	routes_withdraw();
@@ -2139,6 +2576,10 @@ int main(int argc, char **argv)
 	segment_copies_cases();
 	segment_selection_cases();
 	moved_mac_case();
+	zebra_connect();
+	segment_state_cases();
+	segment_group_cases();
+	zebra_disconnect();
 	commit_both_cases();
 	commit_cases();
 	one_update_cases();

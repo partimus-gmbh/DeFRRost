@@ -34,6 +34,21 @@ POLICY = [
     "the import route target back",
 ]
 
+HOSTS = [
+    "a host of this node",
+    "a host of a peer",
+    "a host of this node and a peer",
+    "a host of two peers, one by proxy",
+]
+STATES = [
+    "not local",
+    "its port up",
+    "its port down",
+    "in LACP bypass",
+    "in LACP bypass with its port down",
+]
+CHANGES = [(at, to) for at in STATES for to in STATES if at != to]
+
 # The checks in the order the program prints them.
 CHECKS = ["%s: %s, then every event" % (v, e) for v in VALUES for e in EVENTS]
 CHECKS += [
@@ -109,6 +124,29 @@ CHECKS += [
     "paths the site of origin left out from the start: each is imported once",
     "paths the site of origin left out from the start: the selection",
     "a host that moved away, its site is let in again: the path is imported once",
+]
+CHECKS += [
+    "%s: the segment %s, then %s%s" % (host, at, to, more)
+    for host in HOSTS
+    for at, to in CHANGES
+    for more in ("", ", then every state")
+]
+CHECKS += [
+    "the attribute of a received path: the segment %s, then %s" % (at, to)
+    for at, to in CHANGES
+]
+CHECKS += [
+    "%s, the segment %s: %s" % (setting, state, what)
+    for setting in ("with groups", "without groups")
+    for state in ("not local", "in LACP bypass")
+    for what in (
+        "the age of a host route as the group comes",
+        "the entry of the Router's MAC",
+        "the age of a host route as the group goes",
+    )
+]
+CHECKS += [
+    "an IP prefix route with a segment asks for no group",
     "committed: another import route target and strip-symmetric",
     "committed: the import route target back and accept-symmetric",
     "committed: another import route target and accept-symmetric",
