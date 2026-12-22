@@ -34,4 +34,5 @@ for shape, merged in SHAPES:
         TestNbEditTreeUndo.okfail("undone, %s of %s" % (operation, shape))
     if merged:
         TestNbEditTreeUndo.okfail("merged as libyang merges, %s" % shape)
+TestNbEditTreeUndo.okfail("a replace of the root leaves just its data")
 TestNbEditTreeUndo.okfail("enough runs that fail")

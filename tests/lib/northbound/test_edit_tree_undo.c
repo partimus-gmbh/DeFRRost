@@ -11,7 +11,8 @@
  * candidate must be the tree from before, node by node: the order, the
  * values and the flags (an implicit default stays one, a node that was
  * validated does not become new). A merge that runs through must give what
- * libyang's merge of a source it leaves alone gives.
+ * libyang's merge of a source it leaves alone gives, and a replace of the
+ * root its data alone.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -255,6 +256,23 @@ static int edit(struct nb_config *candidate, enum nb_operation op, const struct 
 				      xpath_created, errmsg, sizeof(errmsg));
 }
 
+/* A replace of the root leaves its data and nothing else. */
+static bool replaces_root(const char *json, const struct start *start)
+{
+	const struct shape shape = { "", "/", json };
+	struct nb_config *candidate = start_make(start);
+	struct lyd_node *want = NULL;
+	bool ok;
+
+	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_ONLY | LYD_PARSE_STRICT, 0,
+			       &want))
+		exit(1);
+	ok = edit(candidate, NB_OP_REPLACE, &shape) == NB_OK && same(want, candidate->dnode);
+	lyd_free_all(want);
+	nb_config_free(candidate);
+	return ok;
+}
+
 static unsigned int runs, failures;
 
 /* One edit on one start: false when a failed step is not undone. */
@@ -344,6 +362,16 @@ int main(int argc, char **argv)
 		printf("merged as libyang merges, %s: %s\n", shapes[i].name, ok ? "OK" : "failed");
 		status |= !ok;
 	}
+	ok = true;
+	for (size_t s = 0; s < array_size(starts); s++) {
+		/* data the start has, data it does not have, none */
+		ok &= replaces_root("{\"" M "a\":{\"n\":3}}", &starts[s]);
+		ok &= replaces_root("{\"" M "t\":[{\"name\":\"new\"}]}", &starts[s]);
+		ok &= replaces_root("{}", &starts[s]);
+	}
+	printf("a replace of the root leaves just its data: %s\n", ok ? "OK" : "failed");
+	status |= !ok;
+
 	ok = runs >= 500 && failures >= 300;
 	printf("enough runs that fail: %s\n", ok ? "OK" : "failed");
 	printf("runs %u, failed on purpose %u\n", runs, failures);
