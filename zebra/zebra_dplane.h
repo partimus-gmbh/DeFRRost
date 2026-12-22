@@ -491,6 +491,12 @@ uint32_t dplane_ctx_get_ifp_rc_bitfield(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_ifp_link_ifindex(struct zebra_dplane_ctx *ctx,
 				     ifindex_t link_ifindex);
 ifindex_t dplane_ctx_get_ifp_link_ifindex(const struct zebra_dplane_ctx *ctx);
+/* The link of an interface install is in another namespace */
+void dplane_ctx_set_ifp_link_other_ns(struct zebra_dplane_ctx *ctx, bool other_ns);
+bool dplane_ctx_get_ifp_link_other_ns(const struct zebra_dplane_ctx *ctx);
+/* A VXLAN or GRE kind's own data, which holds its link, was read in full */
+void dplane_ctx_set_ifp_typed_link_read(struct zebra_dplane_ctx *ctx, bool read);
+bool dplane_ctx_get_ifp_typed_link_read(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_ifp_family(struct zebra_dplane_ctx *ctx, uint8_t family);
 uint8_t dplane_ctx_get_ifp_family(const struct zebra_dplane_ctx *ctx);
 struct zebra_vxlan_vni_array;

@@ -36,6 +36,7 @@
 #include "lib/route_opaque.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_evpn_domain.h"
+#include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_vty_clippy.c"
 #include "zebra/zserv.h"
@@ -3060,6 +3061,268 @@ DEFPY (show_evpn_domain,
 	return CMD_SUCCESS;
 }
 
+static const char *dev_kind_str(enum zebra_iftype kind)
+{
+	switch (kind) {
+	case ZEBRA_IF_BRIDGE:
+		return "bridge";
+	case ZEBRA_IF_VLAN:
+		return "vlan";
+	case ZEBRA_IF_VXLAN:
+		return "vxlan";
+	case ZEBRA_IF_VRF:
+		return "vrf";
+	case ZEBRA_IF_VETH:
+		return "veth";
+	case ZEBRA_IF_BOND:
+		return "bond";
+	case ZEBRA_IF_MACVLAN:
+		return "macvlan";
+	case ZEBRA_IF_GRE:
+		return "gre";
+	case ZEBRA_IF_IP6GRE:
+		return "ip6gre";
+	case ZEBRA_IF_GRETAP:
+		return "gretap";
+	case ZEBRA_IF_IP6GRETAP:
+		return "ip6gretap";
+	case ZEBRA_IF_DUMMY:
+		return "dummy";
+	case ZEBRA_IF_OTHER:
+		break;
+	}
+	return "other";
+}
+
+static const char *dev_slave_str(enum zebra_slave_iftype slave)
+{
+	switch (slave) {
+	case ZEBRA_IF_SLAVE_BRIDGE:
+		return "bridge";
+	case ZEBRA_IF_SLAVE_VRF:
+		return "vrf";
+	case ZEBRA_IF_SLAVE_BOND:
+		return "bond";
+	case ZEBRA_IF_SLAVE_OTHER:
+		return "other";
+	case ZEBRA_IF_SLAVE_NONE:
+		break;
+	}
+	return "none";
+}
+
+static const char *dev_master_str(enum zevpn_master_state state)
+{
+	switch (state) {
+	case ZEVPN_MASTER_UNSEEN:
+		return "unseen";
+	case ZEVPN_MASTER_LOST:
+		return "lost";
+	case ZEVPN_MASTER_BOUND:
+		return "bound";
+	case ZEVPN_MASTER_NONE:
+		break;
+	}
+	return "none";
+}
+
+static const char *dev_link_str(enum zevpn_link_state state)
+{
+	switch (state) {
+	case ZEVPN_LINK_INDEX:
+		return "index";
+	case ZEVPN_LINK_UNKNOWN:
+		return "unknown";
+	case ZEVPN_LINK_OTHER_NS:
+		return "otherNamespace";
+	case ZEVPN_LINK_NONE:
+		break;
+	}
+	return "none";
+}
+
+static const char *const dev_change_names[ZEVPN_DEV_CHANGES] = {
+	"attachment", "kind", "name", "slaveType", "flags", "link",
+};
+
+static const char *dev_family_str(unsigned int family, char *buf, size_t len)
+{
+	switch (family) {
+	case AF_UNSPEC:
+		return "unspec";
+	case AF_INET:
+		return "inet";
+	case AF_INET6:
+		return "inet6";
+	case AF_BRIDGE:
+		return "bridge";
+	}
+	snprintfrr(buf, len, "family%u", family);
+	return buf;
+}
+
+/* a bound master's record is the live one of its index */
+static bool dev_master_live(const struct zevpn_dev_attachment *a)
+{
+	return zevpn_dev_live_incarnation(a->master) == a->incarnation;
+}
+
+static void dev_show_json(const struct zevpn_dev_record *r, void *arg)
+{
+	json_object *devices = arg, *d = json_object_new_object(), *o;
+	const struct zevpn_dev_attachment *a = &r->attachment;
+	char flags[16];
+
+	json_object_int_add(d, "ifindex", r->ifindex);
+	json_object_int_add(d, "incarnation", r->incarnation);
+	json_object_boolean_add(d, "madeAtStartup", r->made_at_startup);
+	json_object_string_add(d, "name", r->name);
+	json_object_string_add(d, "kind", dev_kind_str(r->kind));
+	json_object_string_add(d, "slaveType", dev_slave_str(r->slave_type));
+	snprintfrr(flags, sizeof(flags), "0x%x", r->flags);
+	json_object_string_add(d, "flags", flags);
+	json_object_boolean_add(d, "up", CHECK_FLAG(r->flags, IFF_UP));
+	json_object_boolean_add(d, "running", CHECK_FLAG(r->flags, IFF_RUNNING));
+	if (a->state == ZEVPN_MASTER_NONE)
+		json_object_object_add(d, "master", NULL);
+	else {
+		o = json_object_new_object();
+		json_object_int_add(o, "ifindex", a->master);
+		json_object_string_add(o, "state", dev_master_str(a->state));
+		if (a->state == ZEVPN_MASTER_BOUND) {
+			json_object_int_add(o, "incarnation", a->incarnation);
+			json_object_boolean_add(o, "live", dev_master_live(a));
+		} else {
+			json_object_object_add(o, "incarnation", NULL);
+			json_object_object_add(o, "live", NULL);
+		}
+		json_object_object_add(d, "master", o);
+	}
+	json_object_int_add(d, "attachment", a->number);
+	o = json_object_new_object();
+	json_object_string_add(o, "state", dev_link_str(r->link_state));
+	if (r->link_state == ZEVPN_LINK_INDEX)
+		json_object_int_add(o, "ifindex", r->link);
+	else
+		json_object_object_add(o, "ifindex", NULL);
+	json_object_object_add(d, "lowerLink", o);
+	json_object_array_add(devices, d);
+}
+
+static void dev_show_text(const struct zevpn_dev_record *r, void *arg)
+{
+	struct vty *vty = arg;
+	const struct zevpn_dev_attachment *a = &r->attachment;
+	char master[64] = "-", link[32];
+
+	if (a->state == ZEVPN_MASTER_BOUND)
+		snprintfrr(master, sizeof(master), "%d bound %" PRId64 "%s", a->master,
+			   a->incarnation, dev_master_live(a) ? "" : " (ended)");
+	else if (a->state != ZEVPN_MASTER_NONE)
+		snprintfrr(master, sizeof(master), "%d %s", a->master, dev_master_str(a->state));
+	if (r->link_state == ZEVPN_LINK_INDEX)
+		snprintfrr(link, sizeof(link), "%d", r->link);
+	else
+		snprintfrr(link, sizeof(link), "%s", dev_link_str(r->link_state));
+	vty_out(vty,
+		"%-8d %-16s %-10s %-8s 0x%-8x %-4s %-8s %-11" PRId64 " %-8s %-24s %-10" PRId64
+		" %s\n",
+		r->ifindex, r->name, dev_kind_str(r->kind), dev_slave_str(r->slave_type), r->flags,
+		CHECK_FLAG(r->flags, IFF_UP) ? "yes" : "no",
+		CHECK_FLAG(r->flags, IFF_RUNNING) ? "yes" : "no", r->incarnation,
+		r->made_at_startup ? "yes" : "no", master, a->number, link);
+}
+
+/* no message of the family was taken */
+static bool dev_family_unused(const uint64_t *n)
+{
+	return !n[ZEVPN_DEV_COUNT_INSTALL] && !n[ZEVPN_DEV_COUNT_DELETE] &&
+	       !n[ZEVPN_DEV_COUNT_UPDATE];
+}
+
+/* The counters of the JSON output, by the same names */
+static void dev_show_counters(struct vty *vty, const struct zevpn_dev_stats *st)
+{
+	char buf[16];
+
+	vty_out(vty, "\nCounters\n Classes:");
+	for (int i = 0; i < ZEVPN_DEV_CLASSES; i++)
+		vty_out(vty, "%s %s %" PRIu64, i ? "," : "", zevpn_dev_class_name(i),
+			st->classes[i]);
+	vty_out(vty, "\n Changes:");
+	for (int i = 0; i < ZEVPN_DEV_CHANGES; i++)
+		vty_out(vty, "%s %s %" PRIu64, i ? "," : "", dev_change_names[i], st->changes[i]);
+	vty_out(vty, "\n");
+	for (unsigned int fam = 0; fam <= UINT8_MAX; fam++) {
+		const uint64_t *n = st->families[fam];
+
+		if (dev_family_unused(n))
+			continue;
+		vty_out(vty,
+			" Family %s: install %" PRIu64 ", delete %" PRIu64 ", update %" PRIu64 "\n",
+			dev_family_str(fam, buf, sizeof(buf)), n[ZEVPN_DEV_COUNT_INSTALL],
+			n[ZEVPN_DEV_COUNT_DELETE], n[ZEVPN_DEV_COUNT_UPDATE]);
+	}
+	vty_out(vty,
+		" Unseen masters: resolved %" PRIu64 ", lost %" PRIu64 ", resolverVisits %" PRIu64
+		"\n",
+		st->resolved, st->lost, st->visits);
+}
+
+DEFPY (show_evpn_device,
+       show_evpn_device_cmd,
+       "show evpn device [json]$json",
+       SHOW_STR
+       "EVPN\n"
+       "zebra's record of every kernel device, by index\n"
+       JSON_STR)
+{
+	const struct zevpn_dev_stats *st = zevpn_dev_stats();
+	json_object *js, *o, *f;
+	char buf[16];
+
+	if (!json) {
+		vty_out(vty, "%-8s %-16s %-10s %-8s %-10s %-4s %-8s %-11s %-8s %-24s %-10s %s\n",
+			"Index", "Name", "Kind", "Slave", "Flags", "Up", "Running", "Incarnation",
+			"Startup", "Master", "Attachment", "Lower link");
+		zevpn_dev_walk(dev_show_text, vty);
+		dev_show_counters(vty, st);
+		return CMD_SUCCESS;
+	}
+	js = json_object_new_object();
+	o = json_object_new_array();
+	zevpn_dev_walk(dev_show_json, o);
+	json_object_object_add(js, "devices", o);
+	o = json_object_new_object();
+	f = json_object_new_object();
+	for (int i = 0; i < ZEVPN_DEV_CLASSES; i++)
+		json_object_int_add(f, zevpn_dev_class_name(i), st->classes[i]);
+	json_object_object_add(o, "classes", f);
+	f = json_object_new_object();
+	for (int i = 0; i < ZEVPN_DEV_CHANGES; i++)
+		json_object_int_add(f, dev_change_names[i], st->changes[i]);
+	json_object_object_add(o, "changes", f);
+	f = json_object_new_object();
+	for (unsigned int fam = 0; fam <= UINT8_MAX; fam++) {
+		const uint64_t *n = st->families[fam];
+		json_object *ops;
+
+		if (dev_family_unused(n))
+			continue;
+		ops = json_object_new_object();
+		json_object_int_add(ops, "install", n[ZEVPN_DEV_COUNT_INSTALL]);
+		json_object_int_add(ops, "delete", n[ZEVPN_DEV_COUNT_DELETE]);
+		json_object_int_add(ops, "update", n[ZEVPN_DEV_COUNT_UPDATE]);
+		json_object_object_add(f, dev_family_str(fam, buf, sizeof(buf)), ops);
+	}
+	json_object_object_add(o, "families", f);
+	json_object_int_add(o, "resolved", st->resolved);
+	json_object_int_add(o, "lost", st->lost);
+	json_object_int_add(o, "resolverVisits", st->visits);
+	json_object_object_add(js, "counters", o);
+	return vty_json(vty, js);
+}
+
 DEFUN (show_evpn_vni_detail, show_evpn_vni_detail_cmd,
        "show evpn vni detail [json]",
        SHOW_STR
@@ -4159,6 +4422,7 @@ void zebra_vty_init(void)
 	install_element(VIEW_NODE, &show_evpn_global_cmd);
 	install_element(VIEW_NODE, &show_evpn_vni_cmd);
 	install_element(VIEW_NODE, &show_evpn_domain_cmd);
+	install_element(VIEW_NODE, &show_evpn_device_cmd);
 	install_element(VIEW_NODE, &show_evpn_vni_detail_cmd);
 	install_element(VIEW_NODE, &show_evpn_vni_vni_cmd);
 	install_element(VIEW_NODE, &show_evpn_l2_nh_cmd);

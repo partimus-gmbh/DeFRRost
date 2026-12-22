@@ -416,6 +416,7 @@ tests/zebra/test_zebra_client_session.c
 tests/zebra/test_zebra_errors.c
 tests/zebra/test_zebra_evpn_adapter.c
 tests/zebra/test_zebra_evpn_binding.c
+tests/zebra/test_zebra_evpn_device.c
 tests/zebra/test_zebra_evpn_full.c
 tests/zebra/test_zebra_evpn_inst.c
 tests/zebra/test_zebra_evpn_member.c
@@ -457,6 +458,8 @@ zebra/zebra_evpn_adv.c
 zebra/zebra_evpn_adv.h
 zebra/zebra_evpn_binding.c
 zebra/zebra_evpn_binding.h
+zebra/zebra_evpn_device.c
+zebra/zebra_evpn_device.h
 zebra/zebra_evpn_domain.c
 zebra/zebra_evpn_domain.h
 zebra/zebra_evpn_full.c

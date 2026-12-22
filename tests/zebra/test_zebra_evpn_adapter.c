@@ -15,6 +15,7 @@
 
 #include <linux/rtnetlink.h>
 
+#include "lib/buffer.h"
 #include "lib/command.h"
 #include "lib/darr.h"
 #include "lib/frrevent.h"
@@ -771,6 +772,7 @@ static void link_update(struct interface *ifp, enum zebra_iftype type, struct in
 	dplane_ctx_set_ifp_zif_type(ctx, type);
 	dplane_ctx_set_ifp_zif_slave_type(ctx, ZEBRA_IF_SLAVE_BRIDGE);
 	dplane_ctx_set_ifp_bridge_ifindex(ctx, br->ifindex);
+	dplane_ctx_set_ifp_master_ifindex(ctx, br->ifindex);
 	dplane_ctx_set_ifp_flags(ctx, ifp->flags);
 	zebra_if_dplane_result(ctx);
 	dplane_ctx_fini(&ctx);
@@ -798,6 +800,331 @@ static void device_end_by_type(void)
 	if_delete(&br);
 	evpn_declared(false);
 	zevpn_evpn_vrf_set(NULL);
+}
+
+struct mt_count {
+	const char *name;
+	size_t n;
+};
+
+static int mt_counting(void *arg, struct memgroup *mg, struct memtype *mt)
+{
+	struct mt_count *c = arg;
+
+	if (mt && !strcmp(mt->name, c->name))
+		c->n += mt->n_alloc;
+	return 0;
+}
+
+/* The live allocations of the memory type called name */
+static size_t allocated(const char *name)
+{
+	struct mt_count c = { .name = name };
+
+	qmem_walk(mt_counting, &c);
+	return c.n;
+}
+
+/* A link message of the kernel for the device index called name, down */
+static void link_named(enum dplane_op_e op, const char *name, ifindex_t index,
+		       enum zebra_iftype type)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+	dplane_ctx_set_op(ctx, op);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifname(ctx, name);
+	dplane_ctx_set_ifindex(ctx, index);
+	dplane_ctx_set_ifp_vrf_id(ctx, VRF_DEFAULT);
+	dplane_ctx_set_ifp_family(ctx, AF_UNSPEC);
+	dplane_ctx_set_ifp_zif_type(ctx, type);
+	zebra_if_dplane_result(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+/*
+ * A bridge's VLAN table goes with the bridge, also where zebra ends the
+ * bridge under its old name because the device was renamed while down.
+ */
+static void bridge_vlan_table_end(void)
+{
+	size_t hashes = allocated("Hash"), index = allocated("Hash Index");
+
+	link_named(DPLANE_OP_INTF_INSTALL, "brt1", 990, ZEBRA_IF_BRIDGE);
+	link_named(DPLANE_OP_INTF_DELETE, "brt1", 990, ZEBRA_IF_BRIDGE);
+	check("bridge: a bridge made and deleted leaves no VLAN table behind",
+	      allocated("Hash") == hashes && allocated("Hash Index") == index);
+
+	link_named(DPLANE_OP_INTF_INSTALL, "brt2", 991, ZEBRA_IF_BRIDGE);
+	link_named(DPLANE_OP_INTF_INSTALL, "brt2b", 991, ZEBRA_IF_BRIDGE);
+	link_named(DPLANE_OP_INTF_DELETE, "brt2b", 991, ZEBRA_IF_BRIDGE);
+	printf("bridge: hashes %zu then %zu, hash indexes %zu then %zu\n", hashes,
+	       allocated("Hash"), index, allocated("Hash Index"));
+	check("bridge: a bridge renamed while down, then deleted, leaves no VLAN table behind",
+	      allocated("Hash") == hashes && allocated("Hash Index") == index);
+}
+
+/* A kind's facts as zebra's parser gives them, no byte of an address zero */
+static void link_facts(const char *name, ifindex_t index, enum zebra_iftype type)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+	struct zebra_l2info_bridge bridge = { .bridge.vlan_aware = 1 };
+	struct zebra_l2info_vxlan vxlan = { .vni_info.iftype = ZEBRA_VXLAN_IF_SVD };
+	struct zebra_l2info_macvlan macvlan = { .mode = ZEBRA_MACVLAN_MODE_BRIDGE };
+	struct zebra_l2info_vlan vlan = { .vid = 10 };
+	struct zebra_l2info_gre gre = {
+		.vtep_ip.ipa_type = IPADDR_V6,
+		.vtep_ip_remote.ipa_type = IPADDR_V6,
+		.ikey = 0x01020304,
+		.okey = 0x05060708,
+		.encap_flags = 0x0101,
+	};
+
+	memset(&gre.vtep_ip.ipaddr_v6, 0xfd, sizeof(gre.vtep_ip.ipaddr_v6));
+	memset(&gre.vtep_ip_remote.ipaddr_v6, 0xfc, sizeof(gre.vtep_ip_remote.ipaddr_v6));
+	dplane_ctx_set_op(ctx, DPLANE_OP_INTF_INSTALL);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifname(ctx, name);
+	dplane_ctx_set_ifindex(ctx, index);
+	dplane_ctx_set_ifp_vrf_id(ctx, VRF_DEFAULT);
+	dplane_ctx_set_ifp_family(ctx, AF_UNSPEC);
+	dplane_ctx_set_ifp_zif_type(ctx, type);
+	if (type == ZEBRA_IF_BRIDGE)
+		dplane_ctx_set_ifp_bridge_info(ctx, &bridge);
+	else if (type == ZEBRA_IF_VXLAN)
+		dplane_ctx_set_ifp_vxlan_info(ctx, &vxlan);
+	else if (type == ZEBRA_IF_VLAN)
+		dplane_ctx_set_ifp_vlan_info(ctx, &vlan);
+	else if (type == ZEBRA_IF_MACVLAN)
+		dplane_ctx_set_ifp_macvlan_info(ctx, &macvlan);
+	else if (type == ZEBRA_IF_GRE || type == ZEBRA_IF_IP6GRE || type == ZEBRA_IF_GRETAP ||
+		 type == ZEBRA_IF_IP6GRETAP)
+		dplane_ctx_set_ifp_gre_info(ctx, &gre);
+	zebra_if_dplane_result(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+static struct zebra_if *zif_of(const char *name)
+{
+	struct interface *ifp = if_lookup_by_name(name, VRF_DEFAULT);
+
+	return ifp ? ifp->info : NULL;
+}
+
+/*
+ * The kind's part of zif->l2info after an update made it one of type: what
+ * the update carried for the kind, every other byte zero
+ */
+static bool part_is_of(struct zebra_if *zif, enum zebra_iftype type)
+{
+	union zebra_l2if_info want;
+
+	memset(&want, 0, sizeof(want));
+	switch (type) {
+	case ZEBRA_IF_BRIDGE:
+		if (!zif->l2info.br.bridge.vlan_table)
+			return false;
+		want.br.bridge.vlan_aware = 1;
+		want.br.bridge.br_zif = zif;
+		want.br.bridge.vlan_table = zif->l2info.br.bridge.vlan_table;
+		break;
+	case ZEBRA_IF_VLAN:
+		want.vl.vid = 10;
+		break;
+	case ZEBRA_IF_MACVLAN:
+		want.mvl.mode = ZEBRA_MACVLAN_MODE_BRIDGE;
+		break;
+	case ZEBRA_IF_GRE:
+	case ZEBRA_IF_IP6GRE:
+	case ZEBRA_IF_GRETAP:
+	case ZEBRA_IF_IP6GRETAP:
+		/* an update takes the local address only */
+		want.gre.vtep_ip.ipa_type = IPADDR_V6;
+		memset(&want.gre.vtep_ip.ipaddr_v6, 0xfd, sizeof(want.gre.vtep_ip.ipaddr_v6));
+		break;
+	case ZEBRA_IF_VXLAN:
+		/* no VNI and no table before its add */
+	case ZEBRA_IF_OTHER:
+	case ZEBRA_IF_VRF:
+	case ZEBRA_IF_VETH:
+	case ZEBRA_IF_BOND:
+	case ZEBRA_IF_DUMMY:
+		break;
+	}
+	return !memcmp(&zif->l2info, &want, sizeof(want));
+}
+
+/* a bridge owns its VLAN table, a single VXLAN device its VNI table */
+static const enum zebra_iftype owning_kinds[] = { ZEBRA_IF_BRIDGE, ZEBRA_IF_VXLAN };
+
+/* every kind but the VRF, whose link message makes a VRF as well */
+static const enum zebra_iftype all_kinds[] = {
+	ZEBRA_IF_OTHER,	  ZEBRA_IF_VXLAN,  ZEBRA_IF_BRIDGE,    ZEBRA_IF_VLAN,
+	ZEBRA_IF_MACVLAN, ZEBRA_IF_VETH,   ZEBRA_IF_BOND,      ZEBRA_IF_GRE,
+	ZEBRA_IF_IP6GRE,  ZEBRA_IF_GRETAP, ZEBRA_IF_IP6GRETAP, ZEBRA_IF_DUMMY,
+};
+
+/* The live hash tables: each has one index */
+static size_t tables_live(void)
+{
+	return allocated("Hash Index");
+}
+
+/* Each end of a device whose kind owns a table frees the table once */
+static void kind_owner_ends(void)
+{
+	size_t tables = tables_live();
+	bool deleted = true, renamed = true, reset = true, freed = true;
+	struct interface *ifp;
+	struct zebra_if *zif;
+
+	for (size_t i = 0; i < array_size(owning_kinds); i++) {
+		link_facts("ko1", 1001, owning_kinds[i]);
+		deleted = deleted && tables_live() == tables + 1;
+		link_named(DPLANE_OP_INTF_DELETE, "ko1", 1001, owning_kinds[i]);
+		deleted = deleted && !zif_of("ko1") && tables_live() == tables;
+
+		link_facts("ko2", 1002, owning_kinds[i]);
+		link_facts("ko2b", 1002, owning_kinds[i]);
+		renamed = renamed && !zif_of("ko2") && tables_live() == tables + 1;
+		link_named(DPLANE_OP_INTF_DELETE, "ko2b", 1002, owning_kinds[i]);
+		renamed = renamed && tables_live() == tables;
+
+		/* a configured interface outlives its device, reset */
+		link_facts("ko3", 1003, owning_kinds[i]);
+		ifp = if_lookup_by_name("ko3", VRF_DEFAULT);
+		ifp->configured = true;
+		link_named(DPLANE_OP_INTF_DELETE, "ko3", 1003, owning_kinds[i]);
+		zif = zif_of("ko3");
+		reset = reset && zif && zif->zif_type == ZEBRA_IF_OTHER &&
+			part_is_of(zif, ZEBRA_IF_OTHER) && tables_live() == tables;
+		link_facts("ko3", 1003, owning_kinds[i]);
+		reset = reset && tables_live() == tables + 1;
+		ifp->configured = false;
+		link_named(DPLANE_OP_INTF_DELETE, "ko3", 1003, owning_kinds[i]);
+		reset = reset && tables_live() == tables;
+
+		/* zebra's end: no delete came before */
+		link_facts("ko4", 1004, owning_kinds[i]);
+		ifp = if_lookup_by_name("ko4", VRF_DEFAULT);
+		if_delete(&ifp);
+		freed = freed && tables_live() == tables;
+	}
+	check("kind: a deleted bridge or single VXLAN device frees its table", deleted);
+	check("kind: one renamed while down frees its table with its old name", renamed);
+	check("kind: one whose interface is configured is reset without its table, made again it has a new one",
+	      reset);
+	check("kind: one freed with no delete before frees its table", freed);
+}
+
+/* A bridge keeps its VLAN table while it is one and ends as a bridge when it is not */
+static void kind_bridge_ports(void)
+{
+	size_t tables = tables_live();
+	struct hash *table;
+	struct interface *vx;
+	struct zebra_if *zif, *vx_zif;
+	bool kept, gone[2];
+
+	for (int i = 0; i < 2; i++) {
+		/* the other kind at the same index, then at another one */
+		ifindex_t index = 1011 + 10 * i;
+
+		link_facts("kbr", index, ZEBRA_IF_BRIDGE);
+		zif = zif_of("kbr");
+		vx = vxlan_new(7301, 30, zif->ifp);
+		vx_zif = vx->info;
+		zebra_evpn_vl_vxl_ref(30, 7301, vx_zif);
+		table = zif->l2info.br.bridge.vlan_table;
+		link_facts("kbr", index, ZEBRA_IF_BRIDGE);
+		kept = zif->l2info.br.bridge.vlan_table == table &&
+		       zebra_l2_bridge_if_vni_find(zif, 30) == 7301;
+		if (!i)
+			check("kind: a bridge that stays a bridge keeps its VLAN table and its VLANs",
+			      kept);
+
+		link_facts("kbr", index + i, ZEBRA_IF_DUMMY);
+		gone[i] = kept && tables_live() == tables &&
+			  !zebra_evpn_acc_vl_find_index(30, index) && !vx_zif->brslave_info.br_if;
+		zebra_l2_vxlanif_del(vx);
+		if_delete(&vx);
+		link_named(DPLANE_OP_INTF_DELETE, "kbr", index + i, ZEBRA_IF_DUMMY);
+	}
+	check("kind: a bridge given another kind frees its VLAN table and ends its access BDs, its port has no bridge",
+	      gone[0]);
+	check("kind: the same when the other kind comes with another index", gone[1]);
+}
+
+/*
+ * A GRE device's endpoints are where a bridge's VLAN table is: the bridge
+ * that takes its name and index has a table of its own, and its rename
+ * while down frees that one
+ */
+static void kind_bridge_after_gre(void)
+{
+	size_t tables = tables_live();
+	struct zebra_if *zif;
+
+	link_facts("kga", 1040, ZEBRA_IF_IP6GRE);
+	link_facts("kga", 1040, ZEBRA_IF_BRIDGE);
+	zif = zif_of("kga");
+	check("kind: a bridge at the name and index of an ip6gre device has a VLAN table of its own",
+	      part_is_of(zif, ZEBRA_IF_BRIDGE) && tables_live() == tables + 1);
+	link_facts("kgb", 1040, ZEBRA_IF_BRIDGE);
+	link_named(DPLANE_OP_INTF_DELETE, "kgb", 1040, ZEBRA_IF_BRIDGE);
+	check("kind: renamed while down and deleted it leaves no VLAN table behind",
+	      !zif_of("kga") && tables_live() == tables);
+}
+
+/* Every change of kind: the new kind's part starts zeroed, the old kind's table is freed */
+static void kind_every_change(void)
+{
+	size_t tables = tables_live();
+	bool part = true, owned = true, left = true;
+	enum zebra_iftype from, to;
+	struct zebra_if *zif;
+
+	for (size_t i = 0; i < array_size(all_kinds); i++) {
+		for (size_t j = 0; j < array_size(all_kinds); j++) {
+			from = all_kinds[i];
+			to = all_kinds[j];
+			if (from == to)
+				continue;
+			link_facts("kch", 1050, from);
+			link_facts("kch", 1050, to);
+			zif = zif_of("kch");
+			if (!part_is_of(zif, to)) {
+				printf("kind %d to %d: a part not its own\n", from, to);
+				part = false;
+			}
+			if (tables_live() != tables + (to == ZEBRA_IF_BRIDGE)) {
+				printf("kind %d to %d: %zu tables over\n", from, to,
+				       tables_live() - tables);
+				owned = false;
+			}
+			link_named(DPLANE_OP_INTF_DELETE, "kch", 1050, to);
+			left = left && !zif_of("kch") && tables_live() == tables;
+		}
+	}
+	check("kind: after every change of kind the new kind's part has its own facts only", part);
+	check("kind: after every change of kind only a bridge has a table", owned);
+	check("kind: a delete after every change of kind leaves nothing behind", left);
+}
+
+/* A bridge zebra has as up when its delete comes is not reset, its table is gone */
+static void kind_bridge_up_deleted(void)
+{
+	size_t tables = tables_live();
+	struct interface *ifp;
+
+	link_facts("kup", 1060, ZEBRA_IF_BRIDGE);
+	ifp = if_lookup_by_name("kup", VRF_DEFAULT);
+	SET_FLAG(ifp->flags, IFF_UP);
+	link_named(DPLANE_OP_INTF_DELETE, "kup", 1060, ZEBRA_IF_BRIDGE);
+	UNSET_FLAG(ifp->flags, IFF_UP);
+	link_named(DPLANE_OP_INTF_DELETE, "kup", 1060, ZEBRA_IF_BRIDGE);
+	check("kind: a bridge deleted while up and deleted again frees its VLAN table once",
+	      !zif_of("kup") && tables_live() == tables);
 }
 
 static void device_end_cost(void)
@@ -1149,6 +1476,438 @@ static int no_results(struct dplane_ctx_list_head *ctxs)
 }
 
 /* the router advertisement wheel an interface's down stops, never run */
+/* A link context of the kernel, coherent with zebra's parser */
+static struct zebra_dplane_ctx *dev_ctx(enum dplane_op_e op, uint8_t family, ifindex_t ifindex,
+					const char *name, enum zebra_iftype kind,
+					enum zebra_slave_iftype slave, ifindex_t master,
+					uint64_t flags, bool startup)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+	dplane_ctx_set_op(ctx, op);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifname(ctx, name);
+	dplane_ctx_set_ifindex(ctx, ifindex);
+	dplane_ctx_set_ifp_vrf_id(ctx, slave == ZEBRA_IF_SLAVE_VRF ? master : VRF_DEFAULT);
+	dplane_ctx_set_ifp_family(ctx, family);
+	dplane_ctx_set_ifp_zif_type(ctx, kind);
+	dplane_ctx_set_ifp_zif_slave_type(ctx, master ? slave : ZEBRA_IF_SLAVE_NONE);
+	dplane_ctx_set_ifp_master_ifindex(ctx, master);
+	if (slave == ZEBRA_IF_SLAVE_BRIDGE)
+		dplane_ctx_set_ifp_bridge_ifindex(ctx, master);
+	dplane_ctx_set_ifp_flags(ctx, flags);
+	dplane_ctx_set_startup(ctx, startup);
+	return ctx;
+}
+
+/* The context through zebra's result loop */
+static void dev_msg(enum dplane_op_e op, uint8_t family, ifindex_t ifindex, const char *name,
+		    enum zebra_iftype kind, ifindex_t master, uint64_t flags, bool startup)
+{
+	struct zebra_dplane_ctx *ctx = dev_ctx(op, family, ifindex, name, kind,
+					       ZEBRA_IF_SLAVE_BRIDGE, master, flags, startup);
+
+	zebra_if_dplane_result(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+static void rec_new(ifindex_t ifindex, const char *name, enum zebra_iftype kind, ifindex_t master)
+{
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, ifindex, name, kind, master, 0, false);
+}
+
+static void rec_del(ifindex_t ifindex, const char *name)
+{
+	dev_msg(DPLANE_OP_INTF_DELETE, AF_UNSPEC, ifindex, name, ZEBRA_IF_OTHER, 0, 0, false);
+}
+
+struct rec_finding {
+	ifindex_t ifindex;
+	bool found;
+	struct zevpn_dev_record rec;
+};
+
+static void rec_finder(const struct zevpn_dev_record *r, void *arg)
+{
+	struct rec_finding *f = arg;
+
+	if (r->ifindex == f->ifindex) {
+		f->found = true;
+		f->rec = *r;
+	}
+}
+
+/* The record of ifindex as the show reads it, false for none */
+static bool rec_of(ifindex_t ifindex, struct zevpn_dev_record *rec)
+{
+	struct rec_finding f = { .ifindex = ifindex };
+
+	zevpn_dev_walk(rec_finder, &f);
+	if (f.found)
+		*rec = f.rec;
+	return f.found;
+}
+
+static uint64_t class_count(enum zevpn_dev_class c)
+{
+	return zevpn_dev_stats()->classes[c];
+}
+
+/* One device record per kernel index, through zebra's result loop */
+static void device_records(void)
+{
+	struct zevpn_dev_record port, br, r, before;
+	struct interface *ifp;
+	uint64_t n, resolved, lost;
+
+	/* the start dump names the bridge before its own message */
+	resolved = zevpn_dev_stats()->resolved;
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5001, "rp1", ZEBRA_IF_DUMMY, 5002, 0, true);
+	rec_of(5001, &before);
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5002, "rb1", ZEBRA_IF_BRIDGE, 0, 0, true);
+	check("record: a port made before its bridge is unseen, the bridge's make binds it with the same number",
+	      before.attachment.state == ZEVPN_MASTER_UNSEEN && rec_of(5001, &port) &&
+		      rec_of(5002, &br) && port.attachment.state == ZEVPN_MASTER_BOUND &&
+		      port.attachment.incarnation == br.incarnation &&
+		      port.attachment.number == before.attachment.number &&
+		      zevpn_dev_stats()->resolved == resolved + 1);
+
+	/* an unseen port, an unknown delete of its master, a make there */
+	lost = zevpn_dev_stats()->lost;
+	resolved = zevpn_dev_stats()->resolved;
+	n = class_count(ZEVPN_DEV_UNKNOWN_DELETE);
+	rec_new(5011, "rp2", ZEBRA_IF_DUMMY, 5012);
+	rec_del(5012, "rb2gone");
+	rec_new(5012, "rb2", ZEBRA_IF_BRIDGE, 0);
+	check("record: an unseen port whose master index has an unknown delete stays lost through a make there",
+	      rec_of(5011, &port) && port.attachment.state == ZEVPN_MASTER_LOST &&
+		      class_count(ZEVPN_DEV_UNKNOWN_DELETE) == n + 1 &&
+		      zevpn_dev_stats()->lost == lost + 1 &&
+		      zevpn_dev_stats()->resolved == resolved);
+
+	/* an up rename: zebra's old struct keeps the index */
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5021, "upa", ZEBRA_IF_DUMMY, 0, IFF_UP, false);
+	rec_of(5021, &before);
+	n = class_count(ZEVPN_DEV_RENAMED);
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5021, "upb", ZEBRA_IF_DUMMY, 0, IFF_UP, false);
+	ifp = if_lookup_by_name("upa", VRF_DEFAULT);
+	check("record: an up rename keeps the incarnation and takes the name, zebra's old struct keeps the index",
+	      rec_of(5021, &r) && r.incarnation == before.incarnation && !strcmp(r.name, "upb") &&
+		      class_count(ZEVPN_DEV_RENAMED) == n + 1 && ifp && ifp->ifindex == 5021);
+
+	/* a delete zebra cannot name */
+	rec_new(5031, "dla", ZEBRA_IF_DUMMY, 0);
+	n = class_count(ZEVPN_DEV_ENDED);
+	rec_del(5031, "dlunknown");
+	check("record: a delete under a name zebra does not know ends the record of its index",
+	      !rec_of(5031, &r) && class_count(ZEVPN_DEV_ENDED) == n + 1);
+
+	/* a delete and a remake at one index */
+	rec_new(5041, "rma", ZEBRA_IF_DUMMY, 0);
+	rec_of(5041, &before);
+	rec_del(5041, "rma");
+	rec_new(5041, "rmb", ZEBRA_IF_DUMMY, 0);
+	check("record: a delete and remake at one index gives a greater incarnation and a new number",
+	      rec_of(5041, &r) && r.incarnation > before.incarnation &&
+		      r.attachment.number > before.attachment.number);
+
+	/* a move between two bridges */
+	rec_new(5051, "mb1", ZEBRA_IF_BRIDGE, 0);
+	rec_new(5052, "mb2", ZEBRA_IF_BRIDGE, 0);
+	rec_new(5053, "mp", ZEBRA_IF_DUMMY, 5051);
+	rec_of(5053, &before);
+	n = class_count(ZEVPN_DEV_ATTACHMENT);
+	rec_new(5053, "mp", ZEBRA_IF_DUMMY, 5052);
+	rec_of(5052, &br);
+	check("record: a move between bridges is an attachment change, a new number, the same incarnation",
+	      rec_of(5053, &r) && r.attachment.state == ZEVPN_MASTER_BOUND &&
+		      r.attachment.incarnation == br.incarnation &&
+		      r.attachment.number > before.attachment.number &&
+		      r.incarnation == before.incarnation &&
+		      class_count(ZEVPN_DEV_ATTACHMENT) == n + 1);
+}
+
+/* A device moved into a VRF takes zebra's VRF move branch, the record its master */
+static void device_record_vrf_move(void)
+{
+	struct zebra_dplane_ctx *ctx;
+	struct zevpn_dev_record r, vrf;
+	struct interface *ifp;
+
+	static struct zebra_vrf zvrf_move;
+
+	zvrf_move.vrf = vrf_get(5061, "rec-red");
+	zvrf_move.vrf->info = &zvrf_move;
+	zebra_vxlan_init_tables(&zvrf_move);
+	rec_new(5061, "rec-red", ZEBRA_IF_OTHER, 0);
+	rec_new(5062, "vm1", ZEBRA_IF_DUMMY, 0);
+	ctx = dev_ctx(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5062, "vm1", ZEBRA_IF_DUMMY,
+		      ZEBRA_IF_SLAVE_VRF, 5061, 0, false);
+	zebra_if_dplane_result(ctx);
+	dplane_ctx_fini(&ctx);
+	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), 5062);
+	check("record: a move into a VRF takes the VRF branch, the record bound to the VRF device's",
+	      ifp && ifp->vrf->vrf_id == 5061 && rec_of(5062, &r) && rec_of(5061, &vrf) &&
+		      r.attachment.state == ZEVPN_MASTER_BOUND &&
+		      r.attachment.incarnation == vrf.incarnation &&
+		      r.slave_type == ZEBRA_IF_SLAVE_VRF);
+}
+
+/* Contexts that carry no facts of a device */
+static void device_record_ignored(void)
+{
+	const struct zevpn_dev_stats *st = zevpn_dev_stats();
+	struct zevpn_dev_record before, r;
+	struct zebra_dplane_ctx *ctx;
+	uint64_t ignored, bridge, inet6, update, total;
+
+	rec_new(5071, "ig", ZEBRA_IF_DUMMY, 0);
+	rec_of(5071, &before);
+	ignored = class_count(ZEVPN_DEV_IGNORED);
+	bridge = st->families[AF_BRIDGE][ZEVPN_DEV_COUNT_INSTALL];
+	inet6 = st->families[AF_INET6][ZEVPN_DEV_COUNT_INSTALL] +
+		st->families[AF_INET6][ZEVPN_DEV_COUNT_DELETE];
+	update = st->families[AF_UNSPEC][ZEVPN_DEV_COUNT_UPDATE];
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_BRIDGE, 5071, "ig", ZEBRA_IF_DUMMY, 0, IFF_UP, false);
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_INET6, 5071, "ig", ZEBRA_IF_DUMMY, 0, IFF_UP, false);
+	dev_msg(DPLANE_OP_INTF_DELETE, AF_INET6, 5071, "ig", ZEBRA_IF_DUMMY, 0, 0, false);
+	dev_msg(DPLANE_OP_INTF_UPDATE, AF_UNSPEC, 5071, "ig", ZEBRA_IF_DUMMY, 0, IFF_UP, false);
+	check("record: AF_BRIDGE, AF_INET6 and queued update contexts change no record, each counted by family",
+	      rec_of(5071, &r) && !memcmp(&r, &before, sizeof(r)) &&
+		      class_count(ZEVPN_DEV_IGNORED) == ignored + 4 &&
+		      st->families[AF_BRIDGE][ZEVPN_DEV_COUNT_INSTALL] == bridge + 1 &&
+		      st->families[AF_INET6][ZEVPN_DEV_COUNT_INSTALL] +
+				      st->families[AF_INET6][ZEVPN_DEV_COUNT_DELETE] ==
+			      inet6 + 2 &&
+		      st->families[AF_UNSPEC][ZEVPN_DEV_COUNT_UPDATE] == update + 1);
+
+	/* a result of zebra's own write is no kernel observation */
+	total = 0;
+	for (int i = 0; i < ZEVPN_DEV_CLASSES; i++)
+		total += st->classes[i];
+	ctx = dev_ctx(DPLANE_OP_INTF_UPDATE, AF_UNSPEC, 5071, "ig", ZEBRA_IF_DUMMY,
+		      ZEBRA_IF_SLAVE_NONE, 0, IFF_UP, false);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_SUCCESS);
+	zebra_if_dplane_result(ctx);
+	dplane_ctx_fini(&ctx);
+	for (int i = 0; i < ZEVPN_DEV_CLASSES; i++)
+		total -= st->classes[i];
+	check("record: a result context of zebra's own write does not reach the intake",
+	      total == 0);
+}
+
+/* The start dump, then live messages of the same index */
+static void device_record_startup(void)
+{
+	struct zevpn_dev_record dump, r;
+	uint64_t n = class_count(ZEVPN_DEV_UNCHANGED);
+
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5081, "sd1", ZEBRA_IF_DUMMY, 0, 0, true);
+	rec_of(5081, &dump);
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5081, "sd1", ZEBRA_IF_DUMMY, 0, 0, false);
+	check("record: a dump NEW then an identical live NEW keeps madeAtStartup and is unchanged",
+	      rec_of(5081, &r) && r.made_at_startup && dump.made_at_startup &&
+		      r.incarnation == dump.incarnation &&
+		      class_count(ZEVPN_DEV_UNCHANGED) == n + 1);
+
+	/* an older live delete and remake queued behind the dump */
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5082, "sd2", ZEBRA_IF_DUMMY, 0, 0, true);
+	rec_of(5082, &dump);
+	rec_del(5082, "sd2");
+	rec_new(5082, "sd2", ZEBRA_IF_DUMMY, 0);
+	check("record: start dump contexts then an older live delete and remake give two incarnations",
+	      rec_of(5082, &r) && r.incarnation > dump.incarnation && !r.made_at_startup);
+}
+
+static size_t if_count(void)
+{
+	struct vrf *vrf = vrf_lookup_by_id(VRF_DEFAULT);
+	struct interface *ifp;
+	size_t n = 0;
+
+	RB_FOREACH (ifp, if_name_head, &vrf->ifaces_by_name)
+		n++;
+	return n;
+}
+
+/* The intake alone decides nothing */
+static void device_record_intake_alone(void)
+{
+	struct zebra_dplane_ctx *ctx;
+	struct zevpn_dev_intake in;
+	uint32_t queued = dplane_get_in_queue_len();
+	size_t bindings = bindings_live();
+	uint32_t held = zevpn_req_held(0);
+	uint64_t discarded = zevpn_req_discarded(0);
+	size_t ifs = if_count();
+
+	ctx = dev_ctx(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5091, "alone", ZEBRA_IF_BRIDGE,
+		      ZEBRA_IF_SLAVE_NONE, 0, IFF_UP, false);
+	in = zevpn_dev_intake(ctx);
+	dplane_ctx_fini(&ctx);
+	ctx = dev_ctx(DPLANE_OP_INTF_DELETE, AF_UNSPEC, 5091, "alone", ZEBRA_IF_BRIDGE,
+		      ZEBRA_IF_SLAVE_NONE, 0, 0, false);
+	zevpn_dev_intake(ctx);
+	dplane_ctx_fini(&ctx);
+	check("record: the intake alone changes no queue, request, binding or interface",
+	      in.dev_class == ZEVPN_DEV_MADE && in.has_record && !in.had_record &&
+		      dplane_get_in_queue_len() == queued && bindings_live() == bindings &&
+		      zevpn_req_held(0) == held && zevpn_req_discarded(0) == discarded &&
+		      if_count() == ifs && !if_lookup_by_index_per_ns(zebra_ns_get(), 5091));
+}
+
+static void intake(enum dplane_op_e op, ifindex_t ifindex, ifindex_t master)
+{
+	struct zebra_dplane_ctx *ctx = dev_ctx(op, AF_UNSPEC, ifindex, "cost", ZEBRA_IF_DUMMY,
+					       ZEBRA_IF_SLAVE_BRIDGE, master, 0, false);
+
+	zevpn_dev_intake(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+/* The resolver walks only the waiting ports of the index it settles */
+static void device_record_cost(void)
+{
+	enum { N = 4000 };
+	const struct zevpn_dev_stats *st = zevpn_dev_stats();
+	uint64_t visits;
+	double start, took;
+	int i;
+
+	for (i = 0; i < N; i++)
+		intake(DPLANE_OP_INTF_INSTALL, 10000 + i, 9999);
+	visits = st->visits;
+	start = seconds();
+	intake(DPLANE_OP_INTF_INSTALL, 9999, 0);
+	took = seconds() - start;
+	printf("cost: one master made with %d waiting ports in %.3f s, %" PRIu64 " visits\n", N,
+	       took, st->visits - visits);
+	check("cost: one master with 4000 waiting ports visits 4000 at its make, within 5 s",
+	      st->visits - visits == N && took < 5.0);
+	for (i = 0; i < N; i++)
+		intake(DPLANE_OP_INTF_DELETE, 10000 + i, 0);
+	intake(DPLANE_OP_INTF_DELETE, 9999, 0);
+
+	for (i = 0; i < N; i++)
+		intake(DPLANE_OP_INTF_INSTALL, 20000 + i, 30000 + i);
+	visits = st->visits;
+	start = seconds();
+	for (i = 0; i < N; i++)
+		intake(DPLANE_OP_INTF_INSTALL, 30000 + i, 0);
+	took = seconds() - start;
+	printf("cost: %d masters made with one waiting port each in %.3f s, %" PRIu64 " visits\n",
+	       N, took, st->visits - visits);
+	check("cost: 4000 ports on 4000 distinct masters visit 4000 in all, within 5 s",
+	      st->visits - visits == N && took < 5.0);
+	for (i = 0; i < N; i++) {
+		intake(DPLANE_OP_INTF_DELETE, 20000 + i, 0);
+		intake(DPLANE_OP_INTF_DELETE, 30000 + i, 0);
+	}
+}
+
+/* zebra's end: the records go, every later context is refused */
+/* What a user sees of "show evpn device" */
+static char *device_show(void)
+{
+	struct vty *vty = vty_new();
+	char *out;
+
+	vty->type = VTY_TERM;
+	vty->node = VIEW_NODE;
+	assert(cmd_execute(vty, "show evpn device", NULL, 0) == CMD_SUCCESS);
+	out = buffer_getstr(vty->obuf);
+	vty_close(vty);
+	return out;
+}
+
+/* The one line of a device in the text show, by its name */
+static bool device_line(const char *out, const char *name, char *line, size_t len)
+{
+	const char *at = strstr(out, name), *end;
+
+	if (!at || strstr(at + 1, name))
+		return false;
+	while (at > out && at[-1] != '\n')
+		at--;
+	end = at + strcspn(at, "\r\n");
+	snprintfrr(line, len, "%.*s", (int)(end - at), at);
+	return true;
+}
+
+/* The text show has the count n behind name in its line that starts with head */
+static bool device_count(const char *out, const char *head, const char *name, uint64_t n)
+{
+	const char *line = strstr(out, head);
+	char all[512], want[64];
+
+	if (!line)
+		return false;
+	snprintfrr(all, sizeof(all), "%.*s,", (int)strcspn(line, "\r\n"), line);
+	snprintfrr(want, sizeof(want), " %s %" PRIu64 ",", name, n);
+	return strstr(all, want);
+}
+
+/* An update that changes nothing but IFF_UP and IFF_RUNNING shows in the text */
+static void device_record_text(void)
+{
+	static const char *const changes[ZEVPN_DEV_CHANGES] = { "attachment", "kind",  "name",
+								"slaveType",  "flags", "link" };
+	const struct zevpn_dev_stats *st = zevpn_dev_stats();
+	char down[256] = "", up[256] = "";
+	bool lines, counts = true;
+	uint64_t updated;
+	char *out;
+
+	zebra_vty_init();
+	rec_new(5201, "txtdev", ZEBRA_IF_DUMMY, 0);
+	updated = class_count(ZEVPN_DEV_UPDATED);
+	out = device_show();
+	lines = device_line(out, "txtdev", down, sizeof(down));
+	XFREE(MTYPE_TMP, out);
+
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5201, "txtdev", ZEBRA_IF_DUMMY, 0,
+		IFF_UP | IFF_RUNNING, false);
+	out = device_show();
+	lines = lines && device_line(out, "txtdev", up, sizeof(up));
+	printf("text: down \"%s\"\ntext: up   \"%s\"\n", down, up);
+	check("text: a device that comes up has one line with its flags, up and running, another one than before",
+	      lines && class_count(ZEVPN_DEV_UPDATED) == updated + 1 && strcmp(down, up) &&
+		      strstr(down, " 0x0 ") && strstr(up, " 0x41 "));
+
+	for (int i = 0; i < ZEVPN_DEV_CLASSES; i++)
+		counts = counts &&
+			 device_count(out, "Classes:", zevpn_dev_class_name(i), st->classes[i]);
+	for (int i = 0; i < ZEVPN_DEV_CHANGES; i++)
+		counts = counts && device_count(out, "Changes:", changes[i], st->changes[i]);
+	check("text: the counters of classes and changes are the ones of the records", counts);
+	counts = device_count(out, "Family unspec:", "install",
+			      st->families[AF_UNSPEC][ZEVPN_DEV_COUNT_INSTALL]) &&
+		 device_count(out, "Family unspec:", "delete",
+			      st->families[AF_UNSPEC][ZEVPN_DEV_COUNT_DELETE]) &&
+		 device_count(out, "Family unspec:", "update",
+			      st->families[AF_UNSPEC][ZEVPN_DEV_COUNT_UPDATE]) &&
+		 device_count(out, "Family bridge:", "install",
+			      st->families[AF_BRIDGE][ZEVPN_DEV_COUNT_INSTALL]) &&
+		 device_count(out, "Unseen masters:", "resolved", st->resolved) &&
+		 device_count(out, "Unseen masters:", "lost", st->lost) &&
+		 device_count(out, "Unseen masters:", "resolverVisits", st->visits);
+	check("text: so are the counters of families and of unseen masters", counts);
+	XFREE(MTYPE_TMP, out);
+}
+
+static void device_record_terminate(void)
+{
+	struct zevpn_dev_record r;
+	uint64_t refused = class_count(ZEVPN_DEV_REFUSED);
+
+	zevpn_adapter_terminate();
+	rec_new(5101, "late", ZEBRA_IF_DUMMY, 0);
+	zevpn_adapter_terminate();
+	check("record: after terminate no record is left and a context is refused, twice changes nothing",
+	      !rec_of(5001, &r) && !rec_of(5101, &r) &&
+		      class_count(ZEVPN_DEV_REFUSED) == refused + 1);
+}
+
 static unsigned int ra_key(const void *arg)
 {
 	return 0;
@@ -1183,6 +1942,12 @@ int main(int argc, char **argv)
 	device_end_in_every_table();
 	device_end_kernel();
 	device_end_by_type();
+	bridge_vlan_table_end();
+	kind_owner_ends();
+	kind_bridge_ports();
+	kind_bridge_after_gre();
+	kind_every_change();
+	kind_bridge_up_deleted();
 	device_end_cost();
 	free_walk();
 	device_kind_by_type();
@@ -1190,6 +1955,14 @@ int main(int argc, char **argv)
 	nothing_sent_outside_selected();
 	register_refuses_none();
 	mark_over_evpn_off();
+	device_records();
+	device_record_vrf_move();
+	device_record_ignored();
+	device_record_startup();
+	device_record_intake_alone();
+	device_record_cost();
+	device_record_text();
+	device_record_terminate();
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
