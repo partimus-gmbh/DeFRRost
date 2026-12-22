@@ -89,9 +89,20 @@ extern bool vpn_leak_to_vrf_no_retain_filter_check(struct bgp *from_bgp,
 						   struct attr *attr,
 						   afi_t afi);
 
+/*
+ * A path of the VPN table is new or changed: each instance has one import of
+ * it where it wants it and none elsewhere. In a leak hold the release does
+ * it, except for a path that is no route any more (removed, kept as
+ * history), whose imports go at once. Where the path is and who sent it is
+ * read from the path: from_bgp, prd and peer are not read.
+ */
 extern void vpn_leak_to_vrf_update(struct bgp *from_bgp, struct bgp_path_info *path_vpn,
 				   struct prefix_rd *prd, struct peer *peer);
 
+/*
+ * path_vpn is offered no more: every import it has, by its record, goes at
+ * once, whatever the import policies say and also in a leak hold.
+ */
 extern void vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn);
 
 extern void vpn_leak_zebra_vrf_label_update(struct bgp *bgp, afi_t afi);

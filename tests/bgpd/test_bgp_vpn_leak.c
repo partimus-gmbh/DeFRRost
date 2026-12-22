@@ -1038,9 +1038,9 @@ static void last_extcommunity_case(void)
  * advertised independently (two peers) have an import each in a VRF, and
  * the withdrawal of one takes back its own import only. One path that the
  * peer replaces by one of the other transport (the same RD, prefix and
- * path id) keeps the import of the old transport beside the new one until
- * the path is withdrawn: leak_update() does not let the one replace the
- * other. RED imports 65001:1, its VRF known while the routes come and go.
+ * path id) has one import, which follows it: the import of the old
+ * transport would forward to what the peer took back. RED imports 65001:1,
+ * its VRF known while the routes come and go.
  */
 
 #define ANY_TRANSPORT -1
@@ -1200,15 +1200,15 @@ static void two_transports_case(void)
 	pi = vpn_path(peer2, 0);
 	probe_due("after the replacement", "the one path replaced in place", pi && pi == old, true);
 	probe_due("after the replacement", "the imports of the path",
-		  imports_of(red, pi, false, ANY_TRANSPORT), 2);
+		  imports_of(red, pi, false, ANY_TRANSPORT), 1);
 	probe_due("after the replacement", "its valid SRv6 import",
 		  imports_of(red, pi, true, true), 1);
-	probe_due("after the replacement", "its MPLS import", imports_of(red, pi, false, false), 1);
+	probe_due("after the replacement", "its MPLS import", imports_of(red, pi, false, false), 0);
 	withdraw_vpn(peer2, 0);
 	probe_due("after the withdrawal", "the imports in RED",
 		  imports_of(red, NULL, false, ANY_TRANSPORT), 0);
 	probe_end_case("a VPN path replaced by another transport",
-		       "the old transport's import kept until the withdrawal");
+		       "one import, of the new transport");
 
 	red->vrf_id = VRF_UNKNOWN;
 	tree_reset();
@@ -3063,7 +3063,7 @@ static void import_sequences(void)
 
 /*
  * The import of a VPN path into a VRF that refuses the path takes back
- * every import an earlier version of it made there, of every transport.
+ * the import an earlier version of it made there, whatever its transport.
  * PURPLE (AS 65002) imports 65001:1. A path comes with an MPLS label,
  * then again with an SRv6 service and 65002 in its AS path: PURPLE
  * refuses it (an AS loop), its MPLS import goes as well.

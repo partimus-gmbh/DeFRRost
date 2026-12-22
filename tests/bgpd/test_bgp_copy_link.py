@@ -10,7 +10,7 @@ class TestBgpCopyLink(frrtest.TestMultiOut):
 
 
 # every order of the eight events the universe enables, run from a fresh state
-TestBgpCopyLink.onesimple("copy link: 959 orders of 8 events")
+TestBgpCopyLink.onesimple("copy link: 809 orders of 8 events")
 TestBgpCopyLink.okfail("copy link: every order")
 TestBgpCopyLink.okfail("copy link: a source freed while a copy holds it")
 TestBgpCopyLink.okfail("copy link: the audit finds what is wrong")

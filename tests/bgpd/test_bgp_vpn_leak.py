@@ -49,7 +49,7 @@ for case in [
     "the route target of an RD, AS 0 in asdot+",
     "the copy record, the route target of an RD",
     "two VPN paths of two transports, one withdrawn, the other keeps its import",
-    "a VPN path replaced by another transport, the old transport's import kept until the withdrawal",
+    "a VPN path replaced by another transport, one import, of the new transport",
     "the copy record, two VPN paths of two transports",
     "a contributor of a summary-only aggregate, withdrawn, not exported",
     "a contributor of a summary-only aggregate, replaced, not exported",

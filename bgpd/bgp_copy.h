@@ -14,8 +14,9 @@
  * in their tables, and a linked copy's destination and table are valid:
  * the copy holds its destination from its add to its reap. The record is
  * made with its source's first link and freed with its last one, or at the
- * free of its source while copies still list it. Nothing decides by the
- * record: it is read by the audit and the show of this file.
+ * free of its source while copies still list it. The passes of the VPN
+ * exports and of the VRF imports (bgp_mplsvpn.c) find the copies of a path
+ * by it, the audit and the show of this file read it.
  *
  * The copy and record pointers of a link and the source pointer of a
  * record hold nothing. They stay valid because each writer runs at a reap
@@ -161,6 +162,7 @@ struct bgp_copy_audit {
 	uint32_t orphans;	    /* B: a reference whose link is on no record */
 	uint32_t kind_table;	    /* B: a link's kind its copy's table cannot hold */
 	uint32_t path_record;	    /* B: a path's copies names a record of another source */
+	uint32_t import_twice;	    /* B: a second live VRF import of a source in a table */
 	/* events since start, each due zero */
 	uint32_t relinks;
 	uint32_t sources_freed;
