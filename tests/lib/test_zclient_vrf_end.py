@@ -16,6 +16,10 @@ for line in (
     "nothing is sent to zebra after the add",
     "no exit handler ran",
     "the log has the line once",
+    "a log that blocks: status 75 within two seconds",
+    "a log that blocks: nothing is sent, no exit handler ran",
+    "a log that blocks, SIGALRM off: status 75 within two seconds",
+    "a log that blocks, SIGALRM off: nothing is sent, no exit handler ran",
     "no report of a sanitizer",
 ):
     TestZclientVrfEnd.okfail(line)
