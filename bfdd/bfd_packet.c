@@ -1525,6 +1525,27 @@ static bool bfd_sbfd_echo_returned(const struct bfd_echo_pkt *bep, const struct 
 }
 
 /*
+ * The microseconds since an echo was sent, 0 for none: the time in it comes
+ * from the wire, and one that is no time or not past is not of this node.
+ */
+static uint64_t bfd_echo_rtt(const struct bfd_echo_pkt *bep)
+{
+	uint64_t sec = be64toh(bep->time_sent_sec);
+	uint64_t usec = be64toh(bep->time_sent_usec);
+	struct timeval now, sent;
+
+	monotime(&now);
+	if (usec >= 1000000 || sec > (uint64_t)now.tv_sec)
+		return 0;
+	sent.tv_sec = sec;
+	sent.tv_usec = usec;
+	if (timercmp(&sent, &now, >))
+		return 0;
+	timersub(&now, &sent, &now);
+	return (uint64_t)now.tv_sec * 1000000 + now.tv_usec;
+}
+
+/*
  * bp_bfd_echo_in: processes an BFD echo packet. On TTL == BFD_TTL_VAL
  * the packet is looped back or returns the my discriminator ID along
  * with the TTL.
@@ -1627,13 +1648,8 @@ int bp_bfd_echo_in(struct bfd_vrf_global *bvrf, int sd, uint8_t *ttl,
 	}
 
 	/* RTT Calculation: determine RTT time of IPv4 echo pkt */
-	if (sd == bvrf->bg_echo) {
-		struct timeval time_sent = {0, 0};
-
-		time_sent.tv_sec = be64toh(bep->time_sent_sec);
-		time_sent.tv_usec = be64toh(bep->time_sent_usec);
-		*my_rtt = monotime_since(&time_sent, NULL);
-	}
+	if (sd == bvrf->bg_echo)
+		*my_rtt = bfd_echo_rtt(bep);
 
 	return 0;
 }
