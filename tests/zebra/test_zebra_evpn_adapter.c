@@ -12,6 +12,7 @@
 
 #include <zebra.h>
 
+#include <linux/if.h>
 #include <linux/rtnetlink.h>
 
 #include "lib/buffer.h"
@@ -1656,7 +1657,6 @@ static void device_record_text(void)
 	uint64_t updated;
 	char *out;
 
-	zebra_vty_init();
 	rec_new(5201, "txtdev", ZEBRA_IF_DUMMY, 0);
 	updated = class_count(ZEVPN_DEV_UPDATED);
 	out = device_show();
@@ -1871,6 +1871,298 @@ static void device_record_terminate(void)
 		      class_count(ZEVPN_DEV_REFUSED) == refused + 1);
 }
 
+/*
+ * Where an instance's tunnels start and which group they flood to, as its
+ * readers have it: a link message of the VXLAN device is followed whichever
+ * other change it carries beside.
+ */
+#define EP_UP (IFF_UP | IFF_RUNNING | IFF_LOWER_UP)
+
+/* what a message says of a VXLAN device for one VNI: v6 for an IPv6 source, NULL for none */
+struct ep_says {
+	vni_t vni;
+	const char *source;
+	const char *group;
+	enum zebra_slave_iftype slave;
+	ifindex_t master;
+	uint64_t change;
+};
+
+static void ep_vxlan(ifindex_t index, const char *name, const struct ep_says *says)
+{
+	struct zebra_dplane_ctx *ctx = dev_ctx(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, index, name,
+					       ZEBRA_IF_VXLAN, says->slave, says->master, EP_UP,
+					       false);
+	struct zebra_l2info_vxlan vxlan = { .vni_info.iftype = ZEBRA_VXLAN_IF_VNI };
+	struct zevpn_link_facts f = {
+		.vxlan_mode = ZEVPN_VXLAN_MODE_PER_VNI,
+		.vni_fact = ZEVPN_FACT_VALUE,
+		.vni = says->vni,
+		.source_fact = says->source ? ZEVPN_FACT_VALUE : ZEVPN_FACT_NONE,
+		.udp_port_fact = ZEVPN_FACT_VALUE,
+		.udp_port = 4789,
+		.remote_fact = says->group ? ZEVPN_FACT_VALUE : ZEVPN_FACT_NONE,
+	};
+
+	vxlan.vni_info.vni.vni = says->vni;
+	if (says->source)
+		assert(str2ipaddr(says->source, &vxlan.vtep_ip) == 0);
+	if (says->group)
+		assert(inet_pton(AF_INET, says->group, &vxlan.vni_info.vni.mcast_grp) == 1);
+	f.source = vxlan.vtep_ip;
+	f.remote = vxlan.vni_info.vni.mcast_grp;
+	dplane_ctx_set_ifp_vxlan_info(ctx, &vxlan);
+	dplane_ctx_set_ifp_link_facts(ctx, &f);
+	dplane_ctx_set_ifp_change_flags(ctx, says->change);
+	zebra_if_dplane_result(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+static struct interface *ep_bridge(ifindex_t index, const char *name)
+{
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, index, name, ZEBRA_IF_BRIDGE, 0, EP_UP, false);
+	return if_lookup_by_index_per_ns(zebra_ns_get(), index);
+}
+
+/* An L2 instance bound to the VXLAN device of index, announced to bgpd */
+static struct zebra_evpn *ep_instance(vni_t vni, ifindex_t index)
+{
+	struct interface *vx = if_lookup_by_index_per_ns(zebra_ns_get(), index);
+	struct zebra_if *zif = vx->info;
+	struct zebra_evpn *zevpn = zebra_evpn_add(vni);
+
+	bind_to(zevpn, vx);
+	zebra_evpn_device_addr_set(zevpn, &zif->l2info.vxl.vtep_ip,
+				   zif->l2info.vxl.vni_info.vni.mcast_grp);
+	SET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
+	return zevpn;
+}
+
+/* The JSON answer of cmd has want at key, under object if that is not NULL */
+static bool ep_shows(const char *cmd, const char *object, const char *key, const char *want)
+{
+	char *out = device_show_by(cmd);
+	json_object *json = json_tokener_parse(out), *at = json, *value = NULL;
+	const char *is;
+	bool ok;
+
+	if (object && !json_object_object_get_ex(json, object, &at))
+		at = NULL;
+	if (at)
+		json_object_object_get_ex(at, key, &value);
+	is = value ? json_object_get_string(value) : "absent";
+	ok = strmatch(is, want);
+	if (!ok)
+		fprintf(stderr, "%s: %s is %s, not %s\n", cmd, key, is, want);
+	json_object_put(json);
+	XFREE(MTYPE_TMP, out);
+	return ok;
+}
+
+static void endpoint_follows_a_message(void)
+{
+	struct ep_says says = { .vni = 7601,
+				.source = "192.0.2.1",
+				.group = "239.1.1.1",
+				.slave = ZEBRA_IF_SLAVE_BRIDGE,
+				.master = 7600 };
+	static const char *const show = "show evpn vni 7601 json";
+	static struct zebra_vrf zvrf_ep;
+	bool ok;
+
+	bgp_session();
+	evpn_goes(true);
+	ep_bridge(7600, "epbr");
+	ep_vxlan(7602, "epvx", &says);
+	ep_instance(7601, 7602);
+	says.source = "192.0.2.2";
+	says.group = "239.1.1.2";
+	ep_vxlan(7602, "epvx", &says);
+	ok = ep_shows(show, NULL, "vtepIp", says.source);
+	check("endpoint: a message with a new address and group is followed",
+	      ep_shows(show, NULL, "mcastGroup", says.group) && ok);
+
+	says.source = "192.0.2.3";
+	says.group = "239.1.1.3";
+	says.change = IFF_PROMISC;
+	ep_vxlan(7602, "epvx", &says);
+	ok = ep_shows(show, NULL, "vtepIp", says.source);
+	check("endpoint: also one that says only the promiscuous flag changed",
+	      ep_shows(show, NULL, "mcastGroup", says.group) && ok);
+
+	zvrf_ep.vrf = vrf_get(7603, "ep-red");
+	zvrf_ep.vrf->info = &zvrf_ep;
+	zebra_vxlan_init_tables(&zvrf_ep);
+	rec_new(7603, "ep-red", ZEBRA_IF_OTHER, 0);
+	says.source = "192.0.2.4";
+	says.group = "239.1.1.4";
+	says.change = 0;
+	says.slave = ZEBRA_IF_SLAVE_VRF;
+	says.master = 7603;
+	ep_vxlan(7602, "epvx", &says);
+	ok = ep_shows(show, NULL, "vtepIp", says.source);
+	check("endpoint: also one that moves the device into a VRF",
+	      ep_shows(show, NULL, "mcastGroup", says.group) && ok);
+
+	zebra_evpn_vxlan_del(zebra_evpn_lookup(7601));
+	rec_del(7602, "epvx");
+	evpn_goes(false);
+}
+
+/*
+ * One router MAC behind two next hops: when the chosen one leaves, the
+ * router MAC goes to the other, also after the tunnel source changed its
+ * family since.
+ */
+static void rmac_follows_the_source_family(void)
+{
+	struct ep_says says = { .vni = 7611,
+				.source = "2001:db8::1",
+				.slave = ZEBRA_IF_SLAVE_BRIDGE,
+				.master = 7600 };
+	static const char *const show = "show evpn rmac vni 7611 json";
+	static const char *const rmac = "00:00:5e:00:53:11";
+	struct ethaddr mac = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x11 } };
+	struct ipaddr one, two;
+	struct evpn_nh_holder host1 = { .vrf_id = VRF_DEFAULT, .table_id = RT_TABLE_MAIN };
+	struct evpn_nh_holder host2 = host1;
+	struct zebra_l3vni *zl3vni;
+	struct interface *vx;
+	bool ok;
+
+	bgp_session();
+	evpn_goes(true);
+	ep_vxlan(7612, "epl3", &says);
+	vx = if_lookup_by_index_per_ns(zebra_ns_get(), 7612);
+	zl3vni = zl3vni_add(7611);
+	zl3vni->vrf_id = VRF_DEFAULT;
+	zvrf_default.l3vni = 7611;
+	zevpn_set_vxlan(zl3vni->binding, vx);
+	zevpn_set_bridge(zl3vni->binding, if_lookup_by_index_per_ns(zebra_ns_get(), 7600));
+	zevpn_set_svi(zl3vni->binding, if_lookup_by_index_per_ns(zebra_ns_get(), 7600));
+	zl3vni->local_vtep_ip = ((struct zebra_if *)vx->info)->l2info.vxl.vtep_ip;
+
+	assert(str2ipaddr("::ffff:198.51.100.1", &one) == 0);
+	assert(str2ipaddr("::ffff:198.51.100.2", &two) == 0);
+	assert(str2prefix("203.0.113.1/32", &host1.p) && str2prefix("203.0.113.2/32", &host2.p));
+	zebra_vxlan_evpn_vrf_route_add(VRF_DEFAULT, &mac, &one, &host1);
+	zebra_vxlan_evpn_vrf_route_add(VRF_DEFAULT, &mac, &two, &host2);
+	ok = ep_shows(show, rmac, "vtepIp", "::ffff:198.51.100.2");
+	check("router MAC: an IPv6 source has the last next hop as it was sent", ok);
+
+	says.source = "192.0.2.1";
+	ep_vxlan(7612, "epl3", &says);
+	check("router MAC: the source is IPv4 now",
+	      ep_shows("show evpn vni 7611 json", NULL, "localVtepIp", says.source));
+	check("router MAC: an IPv4 source has the next hop as IPv4",
+	      ep_shows(show, rmac, "vtepIp", "198.51.100.2"));
+	zebra_vxlan_evpn_vrf_route_del(VRF_DEFAULT, &two, &host2);
+	check("router MAC: the chosen next hop left, the other one takes over",
+	      ep_shows(show, rmac, "vtepIp", "198.51.100.1"));
+	zebra_vxlan_evpn_vrf_route_del(VRF_DEFAULT, &one, &host1);
+
+	rec_del(7612, "epl3");
+	zl3vni->vrf_id = VRF_UNKNOWN;
+	zl3vni_del(zl3vni);
+	zvrf_default.l3vni = 0;
+	evpn_goes(false);
+}
+
+/* The segments' originator is the address of an instance that has one */
+static void base_has_an_address(void)
+{
+	struct ep_says first = { .vni = 7621, .slave = ZEBRA_IF_SLAVE_BRIDGE, .master = 7600 };
+	struct ep_says second = {
+		.vni = 7622, .source = "192.0.2.22", .slave = ZEBRA_IF_SLAVE_BRIDGE, .master = 7600
+	};
+	static const char *const show = "show evpn json";
+
+	bgp_session();
+	evpn_goes(true);
+	ep_vxlan(7623, "epb1", &first);
+	ep_vxlan(7624, "epb2", &second);
+	zebra_evpn_es_set_base_evpn(ep_instance(7621, 7623));
+	zebra_evpn_es_set_base_evpn(ep_instance(7622, 7624));
+	check("segments: the originator is of the instance that has an address",
+	      ep_shows(show, NULL, "esOriginatorIp", "192.0.2.22"));
+
+	first.source = "192.0.2.21";
+	ep_vxlan(7623, "epb1", &first);
+	second.source = NULL;
+	ep_vxlan(7624, "epb2", &second);
+	check("segments: the instances' addresses come and go, the originator is of the one that has one",
+	      ep_shows(show, NULL, "esOriginatorIp", "192.0.2.21"));
+
+	second.source = "192.0.2.22";
+	ep_vxlan(7624, "epb2", &second);
+	first.source = NULL;
+	ep_vxlan(7623, "epb1", &first);
+	check("segments: the one they followed lost its address, the originator is of the other",
+	      ep_shows(show, NULL, "esOriginatorIp", "192.0.2.22"));
+
+	zebra_evpn_vxlan_del(zebra_evpn_lookup(7621));
+	zebra_evpn_vxlan_del(zebra_evpn_lookup(7622));
+	rec_del(7623, "epb1");
+	rec_del(7624, "epb2");
+	evpn_goes(false);
+}
+
+/*
+ * An IP address that moves to a local host with another MAC twice, with the
+ * EVPN VRF beside the default one: its settings of duplicate address
+ * detection count, not those of the VRF the VXLAN device is in.
+ */
+static bool ip_moves_here_twice(bool detect_evpn, bool detect_default)
+{
+	struct ethaddr mac = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x31 } };
+	struct ipaddr ip = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = htonl(0x0a090909) };
+	bool of_default = zvrf_default.dup_addr_detect, found;
+	struct zebra_neigh *n;
+	struct zebra_evpn *zevpn;
+	struct interface *br;
+
+	bgp_session();
+	evpn_declared(true);
+	zevpn_domain_select(&zvrf_other);
+	zvrf_other.dup_addr_detect = detect_evpn;
+	zvrf_other.dad_max_moves = 2;
+	zvrf_other.dad_time = 180;
+	zvrf_default.dup_addr_detect = detect_default;
+	zvrf_default.dad_max_moves = 2;
+	zvrf_default.dad_time = 180;
+	br = bridge_new();
+	zevpn = zebra_evpn_add(7631);
+	bind_to(zevpn, vxlan_new(7631, 60, br));
+	zevpn_set_svi(zevpn->binding, br);
+
+	zebra_evpn_local_neigh_update(zevpn, br, &ip, &mac, false, false, false);
+	for (int i = 0; i < 2; i++) {
+		n = zebra_evpn_neigh_lookup(zevpn, &ip);
+		UNSET_FLAG(n->flags, ZEBRA_NEIGH_LOCAL);
+		SET_FLAG(n->flags, ZEBRA_NEIGH_REMOTE);
+		mac.octet[5]++;
+		zebra_evpn_local_neigh_update(zevpn, br, &ip, &mac, false, false, false);
+	}
+	found = zebra_evpn_neigh_lookup(zevpn, &ip)->dad_duplicate;
+
+	zebra_evpn_neigh_del_all(zevpn, 0, 0, DEL_ALL_NEIGH, NULL);
+	zebra_evpn_mac_del_all(zevpn, 0, 0, DEL_ALL_MAC, NULL);
+	zebra_evpn_vxlan_del(zevpn);
+	zvrf_default.dup_addr_detect = of_default;
+	evpn_goes(false);
+	return found;
+}
+
+static void duplicates_by_the_evpn_vrf(void)
+{
+	check("duplicates: on in the EVPN VRF alone, a moving IP address is found",
+	      ip_moves_here_twice(true, false));
+	check("duplicates: off in the EVPN VRF alone, it is not",
+	      !ip_moves_here_twice(false, true));
+	check("duplicates: on in both, it is", ip_moves_here_twice(true, true));
+	check("duplicates: off in both, it is not", !ip_moves_here_twice(false, false));
+}
+
 static unsigned int ra_key(const void *arg)
 {
 	return 0;
@@ -1895,6 +2187,7 @@ int main(int argc, char **argv)
 	zebra_vxlan_init();
 	zebra_neigh_init();
 	default_vrf();
+	zebra_vty_init();
 
 	facts_of_a_device();
 	the_mark();
@@ -1914,6 +2207,11 @@ int main(int argc, char **argv)
 	free_walk();
 	device_kind_by_type();
 	mark_follows_answer();
+	endpoint_follows_a_message();
+	rmac_follows_the_source_family();
+	base_has_an_address();
+	/* before a segment is made: the first one turns the detection off for good */
+	duplicates_by_the_evpn_vrf();
 	register_refuses_none();
 	mark_over_evpn_off();
 	device_records();
