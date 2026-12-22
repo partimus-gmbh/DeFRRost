@@ -545,27 +545,9 @@ static void vrrp_router_addr_list_del_cb(void *val)
 }
 
 /*
- * Whether a vrrp set's router has ifp as a macvlan device of its own. The
- * device is the set's alone then: zebra's binding names it, and the set's
- * reports decide its protodown and its addresses. A classic router finds its
- * device by the MAC, which a set can have too, also with another VRID.
- */
-static bool vrrp_device_of_set(struct interface *ifp)
-{
-	struct list *vrs = vrrp_lookup_by_if_any(ifp);
-	struct vrrp_vrouter *vr;
-	struct listnode *ln;
-	bool of_set = false;
-
-	for (ALL_LIST_ELEMENTS_RO(vrs, ln, vr))
-		of_set = of_set || (vr->services && vr->ifp != ifp);
-	list_delete(&vrs);
-	return of_set;
-}
-
-/*
  * Search for a suitable macvlan subinterface we can attach to, and if found,
- * attach to it. One that a vrrp set holds is none.
+ * attach to it. One that zebra holds for a vrrp set is none: a set can have
+ * the MAC this router looks for, also with another VRID.
  *
  * r
  *    Router to attach to interface
@@ -600,7 +582,7 @@ static bool vrrp_attach_interface(struct vrrp_router *r)
 	for (unsigned int i = 0; i < ifps_cnt; i++) {
 		struct vrrp_dev_use use = {
 			.known = vrrp_if_known(ifps[i]),
-			.held = vrrp_device_of_set(ifps[i]),
+			.held = vrrp_services_holds(ifps[i]),
 			.runs = true,
 		};
 
@@ -749,34 +731,23 @@ static void vrrp_vrouter_take(struct vrrp_vrouter *vr)
 }
 
 /*
- * The instance r of a classic router stops and lets go of its device: a
- * vrrp set takes the device (runs) or the router's VRID.
+ * The instance r of a classic router stops and lets go of its device, which
+ * stays protodown: the router's addresses can be on it.
  */
-static void vrrp_router_yield(struct vrrp_router *r, bool runs)
+static void vrrp_router_yield(struct vrrp_router *r)
 {
-	struct vrrp_dev_use use = {
-		.known = true,
-		.held = runs,
-		.taken = runs,
-		.runs = runs,
-		.has = r->mvl_ifp != NULL,
-	};
-
 	vrrp_event(r, VRRP_EVENT_SHUTDOWN);
-	/*
-	 * From the take on the device is the set's: zebra keeps a client's
-	 * protodown reason while the set holds a device and puts it back when
-	 * the set lets the device go. The protodown a backup or the shutdown
-	 * asked for is withdrawn, so no reason of this router outlives it.
-	 */
-	if (vrrp_dev_step(&use).withdraw)
-		vrrp_zclient_send_interface_protodown(r->mvl_ifp, false);
 	r->mvl_ifp = NULL;
 }
 
-void vrrp_set_takes_device(struct interface *dev)
+void vrrp_device_taken(struct interface *dev)
 {
 	struct list *vrs = vrrp_lookup_by_if_any(dev);
+	struct vrrp_dev_use use = {
+		.known = vrrp_if_known(dev),
+		.held = true,
+		.taken = true,
+	};
 	struct vrrp_vrouter *vr;
 	struct listnode *ln;
 
@@ -787,13 +758,20 @@ void vrrp_set_takes_device(struct interface *dev)
 			  "A vrrp set takes the device %s, the classic router stops on it",
 			  vr->vrid, dev->name);
 		if (vr->v4->mvl_ifp == dev)
-			vrrp_router_yield(vr->v4, true);
+			vrrp_router_yield(vr->v4);
 		if (vr->v6->mvl_ifp == dev)
-			vrrp_router_yield(vr->v6, true);
+			vrrp_router_yield(vr->v6);
 		/* it says that it has no device */
 		vrrp_check_start(vr);
 	}
 	list_delete(&vrs);
+	/*
+	 * zebra holds the device protodown by itself and keeps a client's
+	 * reason to put it back when it lets the device go. What a classic
+	 * router asked for, one that waits for its VRID included, ends here.
+	 */
+	if (vrrp_dev_step(&use).withdraw)
+		vrrp_zclient_send_interface_protodown(dev, false);
 }
 
 /* The classic router vr waits: it stops, lets go of its devices and leaves the table. */
@@ -802,8 +780,8 @@ static void vrrp_vrouter_hold(struct vrrp_vrouter *vr)
 	zlog_info(VRRP_LOGPFX VRRP_LOGPFX_VRID
 		  "A vrrp set holds the VRID on %s, the classic router waits",
 		  vr->vrid, vr->ifp->name);
-	vrrp_router_yield(vr->v4, false);
-	vrrp_router_yield(vr->v6, false);
+	vrrp_router_yield(vr->v4);
+	vrrp_router_yield(vr->v6);
 	hash_release(vrrp_vrouters_hash, vr);
 	vr->held = true;
 	*darr_append(vrrp_held_vrouters) = vr;
@@ -2119,6 +2097,20 @@ static void vrrp_bind_pending(struct interface *mvl_ifp)
 		else if (mvl_ifp->hw_addr[4] == 0x02 && !vr->v6->mvl_ifp)
 			vrrp_attach_interface(vr->v6);
 	}
+}
+
+void vrrp_device_released(struct interface *dev)
+{
+	struct list *vrs;
+	struct vrrp_vrouter *vr;
+	struct listnode *ln;
+
+	vrrp_bind_pending(dev);
+	vrs = vrrp_lookup_by_if_any(dev);
+	for (ALL_LIST_ELEMENTS_RO(vrs, ln, vr))
+		if (!vr->services && vr->ifp != dev)
+			vrrp_check_start(vr);
+	list_delete(&vrs);
 }
 
 void vrrp_if_up(struct interface *ifp)

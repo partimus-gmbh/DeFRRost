@@ -72,8 +72,11 @@ struct vrrp_svc_set {
 };
 
 static struct vrrp_svc_set **vrrp_svc_sets; /* darr */
-/* applies the sets that wait, after a virtual router went */
+/* the devices zebra let go since vrrp_svc_wake() ran last, darr */
+static ifindex_t *vrrp_svc_released;
+/* vrrp_svc_wake(), after a virtual router went or zebra let a device go */
 static struct event *vrrp_svc_t_wake;
+static void vrrp_svc_wake(struct event *event);
 
 /* a and b name the same set: bridge domain, tenant and set */
 static bool vrrp_svc_same_set(const struct zapi_svc_vrrp_key *a, const struct zapi_svc_vrrp_key *b)
@@ -127,6 +130,24 @@ static struct interface *vrrp_svc_if(ifindex_t ifindex)
 			return ifp;
 	}
 	return NULL;
+}
+
+/* A set has the device of ifindex: zebra named it as held, bound or not. */
+static bool vrrp_svc_held(ifindex_t ifindex)
+{
+	struct vrrp_svc_set **s;
+
+	darr_foreach_p (vrrp_svc_sets, s)
+		for (int idx = 0; idx < 2; idx++)
+			for (uint i = 0; i < (*s)->bind[idx].n_held; i++)
+				if ((*s)->bind[idx].held[i] == ifindex)
+					return true;
+	return false;
+}
+
+bool vrrp_services_holds(const struct interface *ifp)
+{
+	return vrrp_svc_held(ifp->ifindex) && vrrp_svc_if(ifp->ifindex) == ifp;
 }
 
 /* ------------------------------------------------------------------ */
@@ -274,12 +295,6 @@ static void vrrp_svc_devices(struct vrrp_svc_set *s, struct interface *devs[2],
 	if (v6->is_active &&
 	    (v6->mvl_ifp != devs[1] || v6->mvl_ifp4 != dev4 || other6 || (dev4 && other4)))
 		vrrp_event(v6, VRRP_EVENT_SHUTDOWN);
-	/* a classic router of the VRID in a device's MAC can be on it */
-	for (uint i = 0; i < 2; i++)
-		if (devs[i])
-			vrrp_set_takes_device(devs[i]);
-	if (dev4)
-		vrrp_set_takes_device(dev4);
 	v4->mvl_ifp = devs[0];
 	v4->vmac = *mac4;
 	v6->mvl_ifp = devs[1];
@@ -471,13 +486,14 @@ static void vrrp_svc_apply(struct vrrp_svc_set *s)
 	vrrp_svc_report_all(s);
 }
 
-/* A set that has neither a configuration nor a binding goes. */
+/* A set goes that has no configuration, no binding and no device. */
 static void vrrp_svc_gc(void)
 {
 	for (uint i = 0; i < darr_len(vrrp_svc_sets);) {
 		struct vrrp_svc_set *s = vrrp_svc_sets[i];
 
-		if (s->configured || s->bound[0] || s->bound[1] || s->vr) {
+		if (s->configured || s->bound[0] || s->bound[1] || s->bind[0].n_held ||
+		    s->bind[1].n_held || s->vr) {
 			i++;
 			continue;
 		}
@@ -501,17 +517,39 @@ bool vrrp_svc_set_configured(const struct vrrp_svc_set *s)
 /* zebra                                                              */
 /* ------------------------------------------------------------------ */
 
+/*
+ * zebra says which devices it holds for the set, bound or not. That alone
+ * decides which devices are no classic router's: the classic routers leave
+ * those before the set's router takes anything, and are offered what no set
+ * has any longer from the event loop, after the bindings of the same pass.
+ */
 void vrrp_services_binding(const struct zapi_svc_vrrp_binding *b)
 {
 	struct vrrp_svc_set *s = vrrp_svc_get(b->key.vpls, b->key.tenant, b->key.set);
 	int idx = FAM_IDX(b->key.family);
+	const struct zapi_svc_vrrp_binding was = s->bind[idx];
+	bool taken[ZAPI_SVC_HELD_MAX];
 
 	DEBUGD(&vrrp_dbg_zebra, "[services] %s/%s/%s %s: %s %u %u%s%s", b->key.vpls, b->key.tenant,
 	       b->key.set, family2str(b->key.family), b->bound ? "bound to" : "not bound",
 	       b->parent, b->device, b->bound ? "" : ": ", b->reason);
+	for (uint i = 0; i < b->n_held; i++)
+		taken[i] = !vrrp_svc_held(b->held[i]);
 	s->bind[idx] = *b;
 	s->bound[idx] = b->bound;
+	for (uint i = 0; i < b->n_held; i++) {
+		struct interface *dev = taken[i] ? vrrp_svc_if(b->held[i]) : NULL;
+
+		if (dev)
+			vrrp_device_taken(dev);
+	}
 	vrrp_svc_apply(s);
+	for (uint i = 0; i < was.n_held; i++) {
+		if (vrrp_svc_held(was.held[i]))
+			continue;
+		*darr_append(vrrp_svc_released) = was.held[i];
+		event_add_event(master, vrrp_svc_wake, NULL, 0, &vrrp_svc_t_wake);
+	}
 	vrrp_svc_gc();
 }
 
@@ -537,6 +575,8 @@ void vrrp_services_zebra_connected(void)
 			s->bind[idx].bound = false;
 			s->bind[idx].generation = 0;
 			s->bind[idx].parent = s->bind[idx].device = s->bind[idx].device4 = 0;
+			/* the new zebra says anew what it holds */
+			s->bind[idx].n_held = 0;
 			strlcpy(s->bind[idx].reason, "zebra connected anew",
 				sizeof(s->bind[idx].reason));
 			/* the new zebra knows no state of this node */
@@ -585,10 +625,23 @@ const struct zapi_svc_vrrp_key *vrrp_services_key(const struct vrrp_vrouter *vr)
 	return vr->services ? &vr->services->key : NULL;
 }
 
-/* The sets without a virtual router try again. */
+/*
+ * The classic routers are offered the devices zebra let go, unless a set
+ * has one again, and the sets without a virtual router try again.
+ */
 static void vrrp_svc_wake(struct event *event)
 {
+	ifindex_t *released = vrrp_svc_released, *dev;
 	struct vrrp_svc_set **i;
+
+	vrrp_svc_released = NULL;
+	darr_foreach_p (released, dev) {
+		struct interface *ifp = vrrp_svc_if(*dev);
+
+		if (ifp && !vrrp_svc_held(*dev))
+			vrrp_device_released(ifp);
+	}
+	darr_free(released);
 
 	darr_foreach_p (vrrp_svc_sets, i)
 		if (!(*i)->vr && (*i)->why[0])
@@ -770,6 +823,7 @@ void vrrp_services_fini(void)
 	}
 	darr_free(vrrp_svc_sets);
 	event_cancel(&vrrp_svc_t_wake);
+	darr_free(vrrp_svc_released);
 }
 
 /*

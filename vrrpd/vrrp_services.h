@@ -35,6 +35,12 @@ struct zapi_svc_vrrp_key;
 extern void vrrp_services_state_changed(struct vrrp_router *r);
 /* ZEBRA_SVC_VRRP_BINDING from zebra */
 extern void vrrp_services_binding(const struct zapi_svc_vrrp_binding *b);
+/*
+ * zebra holds ifp for a vrrp set, bound or not: no classic router's device.
+ * From zebra's bindings alone, so between a connect and the first bindings
+ * of the new session vrrpd knows of no such device.
+ */
+extern bool vrrp_services_holds(const struct interface *ifp);
 /* The connection to zebra is up: subscribe, every state is sent again. */
 extern void vrrp_services_zebra_connected(void);
 /* An interface came or changed: a binding may name it. */

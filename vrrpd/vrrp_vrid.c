@@ -62,7 +62,7 @@ struct vrrp_dev_actions vrrp_dev_step(const struct vrrp_dev_use *use)
 
 	return (struct vrrp_dev_actions){
 		.classic_stop = use->has && !may,
-		.withdraw = use->has && !may,
+		.withdraw = use->known && use->held && use->taken,
 		.classic_take = !use->has && may,
 	};
 }

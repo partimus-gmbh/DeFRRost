@@ -350,11 +350,17 @@ struct vrrp_vrouter *vrrp_vrouter_create(struct interface *ifp, uint8_t vrid,
 void vrrp_vrouter_destroy(struct vrrp_vrouter *vr);
 
 /*
- * A vrrp set's router is about to hold dev: a classic router that holds it
- * stops on it and lets it go. It takes the device again with the next event
- * of it after the set let go.
+ * zebra holds dev for a vrrp set from now on: a classic router that has it
+ * stops on it and lets it go, vrrpd asks for no protodown of it.
  */
-void vrrp_set_takes_device(struct interface *dev);
+void vrrp_device_taken(struct interface *dev);
+
+/*
+ * zebra let dev go, no vrrp set has it: the classic router whose MAC it has
+ * takes it and may start. dev itself need not change with it, so no event
+ * of the interface says so.
+ */
+void vrrp_device_released(struct interface *dev);
 
 /*
  * A commit changed the classic group of vr: an inactive router holds its
