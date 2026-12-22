@@ -5352,13 +5352,18 @@ static int bgp_evpn_install_uninstall_table(struct bgp *bgp, afi_t afi, safi_t s
 					    int import, bool in_vni_rt, bool in_vrf_rt)
 {
 	struct prefix_evpn *evp = (struct prefix_evpn *)p;
-	struct attr *attr = pi->attr;
+	struct attr *attr;
 	struct bgp *bgp_evpn = bgp_get_evpn();
 	struct ecommunity *ecom;
 	uint32_t i;
 	struct prefix_evpn ad_evp;
 
-	assert(attr);
+	assert(pi->attr);
+
+	/* first: it may replace the attribute */
+	if (import && evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE)
+		bgp_evpn_path_es_local_settle(pi);
+	attr = pi->attr;
 
 	/* Only EVPN route-types 1-5 are supported currently */
 	if (!(evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE ||
