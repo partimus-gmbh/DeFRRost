@@ -14,7 +14,8 @@ backup port. No daemon runs: every case is mhkx.py, or mhtc.py for the tc
 messages themselves, in a fresh network namespace, on the single VXLAN
 device in external mode and on a per-VNI device, with an IPv4 or an IPv6
 underlay. mhport.py has the port of a leaf that is closed or taken down,
-and the host behind it, and mhvlan.py the port with a row per VLAN.
+and the host behind it, mhvlan.py the port with a row per VLAN and
+mhswitch.py a switch below two leaves.
 
 - flower's enc_src_ip matches the outer source on the single VXLAN
   device. skbedit writes the field under its mask, and with control
@@ -100,6 +101,13 @@ and the host behind it, and mhvlan.py the port with a row per VLAN.
 - A filter without an action accepts, as one with an accepting action.
 - A drop for the mark can go on to a chain with one row per VLAN. There an
   untagged frame is what is left behind the tagged ones.
+- A bridge without spanning tree moves a remote host to the port where a
+  frame with its source address comes in. A frame to an address that it has
+  at the same port goes nowhere. MVRP and topology changes are flooded like
+  any other frame and change nothing, a link that goes ends all addresses.
+- A socket on a trunk with a row per VLAN gets a tagged frame out only past
+  the filters, or by a redirect from the ingress of another device, where
+  the rows hold what is closed.
 
 Cases whose result is only recorded log it and assert nothing beyond what
 holds: enc_src_ip on a per-VNI device, skbedit with control "pipe", a
@@ -1022,6 +1030,47 @@ def test_drop_per_vlan_behind_the_mark(logdir, native):
     if native == "none":
         want -= {"bc p2 100", "bc o 100"}
     assert set(res["came"]) == want
+
+
+@pytest.mark.parametrize("first", ["broadcast", "lost", "lost-unknown"])
+def test_switch_learns_anew(logdir, first):
+    "The new leaf sends a frame of each remote host to the switch below."
+    name = "announce-%s" % first
+    res = run(logdir, name, "announce", script="mhswitch.py", first=first)
+    assert res["before"] == {"old": 50, "new": 0, "h2": 0}
+    assert res["after"] == {"old": 0, "new": 50, "h2": 0}
+    lost = first != "broadcast"
+    assert res["moved"] == 1000 - lost
+    assert res["left"] == (1 if first == "lost" else 0)
+    # one frame to all. The others go to the first one's address: without
+    # that one they go to its old port, or everywhere
+    one = [999 if lost else 1, not lost]
+    assert res["seen"]["old"] == one
+    for host in ("h1", "h2"):
+        assert res["seen"][host] == ([0, False] if first == "lost" else one)
+    logger.info("%s: sent in %s ms", name, res["sent_ms"])
+
+
+def test_switch_without_the_protocols(logdir):
+    "MVRP and spanning tree frames, and the old port's link."
+    res = run(logdir, "signs", "signs", script="mhswitch.py")
+    assert res.pop("link") == {"left": [0, 0]}
+    assert len(res) == 4
+    for name, st in res.items():
+        want = {"left": [100, 100], "forwarded": {"old": 1, "h1": 1}}
+        assert st == want, name
+
+
+def test_frame_out_of_a_trunk_with_rows(logdir):
+    "Which way a leaf gets a tagged frame out through the rows of its port."
+    assert run(logdir, "send", "send", script="mhswitch.py") == {
+        "socket 10": False,
+        "socket 20": False,
+        "bypass 10": [10],
+        "bypass 20": [20],
+        "redirect 10": [10],
+        "redirect 20": False,
+    }
 
 
 if __name__ == "__main__":
