@@ -285,6 +285,7 @@ tests/bgpd/test_bgp_model_evpn_zebra.c
 tests/bgpd/test_bgp_model_evpn_zebra.h
 tests/bgpd/test_bgp_model_families.c
 tests/bgpd/test_bgp_model_global_apply.c
+tests/bgpd/test_bgp_model_list_rules.c
 tests/bgpd/test_bgp_model_neighbor_rules.c
 tests/bgpd/test_bgp_model_policy_refs.c
 tests/bgpd/test_bgp_model_process.c
