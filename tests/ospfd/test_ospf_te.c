@@ -16,6 +16,10 @@
  * owner, Adj-SID). It then frees the TED and checks that no Link State Database
  * memory is left, so a leaked node fails the case without LeakSanitizer.
  *
+ * An edge, a subnet or a remote ASBR of the TED can come from more than one
+ * LSA. The withdrawal cases install their LSAs in the LSDB as ospfd does and
+ * compare the whole TED, and what was exported as deleted, after one LSA goes.
+ *
  * ospf_te.c is included so the static hooks can be called directly. Each
  * case runs in a child process so that a crash fails only that case.
  */
@@ -31,6 +35,12 @@
 #include "lib/memory.h"
 #include "lib/privs.h"
 #include "lib/vrf.h"
+
+/* What the last step exported as deleted, by the names a consumer finds it with */
+static char exported[256];
+
+static int export_msg(const struct ls_message *msg);
+#define ls_send_msg(zclient, msg, dst) export_msg(msg)
 
 #include "ospfd/ospf_te.c"
 
@@ -313,6 +323,264 @@ static const struct tcase tcases[] = {
 	  { HANDLED, 1, 1, LS_NODE_TYPE, "0.0.0.0", -1, -1, ASBR } },
 };
 
+/* The LSAs the withdrawal cases are made of */
+enum lsa_kind {
+	L_NONE,
+	L_ROUTER,     /* a point-to-point link at .local, a stub /32 .stub, each if set */
+	L_RI,	      /* SR-Algorithm */
+	L_TE,	      /* TE Link .local, with .remote if set, a TE metric and a delay */
+	L_INTER_AS,   /* the same in an AS-scope LSA, Remote AS 65001 and .asbr if set */
+	L_EXT_LINK,   /* Adj-SID index 20 of the link .local */
+	L_EXT_PREFIX, /* Prefix-SID index 10 of .local/32 */
+};
+
+struct lsa_step {
+	enum op op;
+	enum lsa_kind kind;
+	const char *adv_router;
+	const char *local;
+	const char *remote;
+	const char *asbr;
+	const char *stub;
+	const char *area; /* NULL: 0.0.0.0 */
+};
+
+#define MAX_LSA_STEPS 6
+
+struct wcase {
+	const char *description;
+	enum kind kind;
+	struct lsa_step steps[MAX_LSA_STEPS];
+	/*
+	 * The TED after the last step, each list in the order of its keys:
+	 * vertices "ID:type", with "/AS" and "+sr", edges
+	 * "local(source>destination ...)", subnets "prefix@vertex", with "+sid".
+	 */
+	const char *vertices;
+	const char *edges;
+	const char *subnets;
+	const char *deleted; /* exported as deleted by the last step, NULL: not looked at */
+};
+
+#define ADD(k, adv, ...) { OP_UPDATE, k, adv, __VA_ARGS__ }
+#define GO(k, adv, ...)	 { OP_DELETE, k, adv, __VA_ARGS__ }
+
+static const struct wcase wcases[] = {
+	{ "withdrawing a TE LSA keeps the edge of a Router LSA and an Adj-SID",
+	  POSITIVE,
+	  { ADD(L_ROUTER, "10.0.0.1", .local = "10.9.0.1"),
+	    ADD(L_EXT_LINK, "10.0.0.1", .local = "10.9.0.1"),
+	    ADD(L_TE, "10.0.0.1", .local = "10.9.0.1", .remote = "10.9.0.2"),
+	    GO(L_TE, "10.0.0.1", .local = "10.9.0.1", .remote = "10.9.0.2") },
+	  "10.0.0.1:standard",
+	  "10.9.0.1(10.0.0.1>- ~10.9.0.2 metric sid)",
+	  "10.9.0.1/32@10.0.0.1",
+	  "" },
+	{ "withdrawing a TE LSA keeps the edge of an Adj-SID alone",
+	  POSITIVE,
+	  { ADD(L_EXT_LINK, "10.0.0.1", .local = "10.9.0.1"),
+	    ADD(L_TE, "10.0.0.1", .local = "10.9.0.1", .remote = "10.9.0.2"),
+	    GO(L_TE, "10.0.0.1", .local = "10.9.0.1", .remote = "10.9.0.2") },
+	  "10.0.0.1:none",
+	  "10.9.0.1(10.0.0.1>- ~10.9.0.2 sid)",
+	  "",
+	  "" },
+	{ "withdrawing a TE LSA keeps the edge and the subnet of a Router LSA",
+	  POSITIVE,
+	  { ADD(L_ROUTER, "10.0.0.1", .local = "10.9.0.1"),
+	    ADD(L_TE, "10.0.0.1", .local = "10.9.0.1"), GO(L_TE, "10.0.0.1", .local = "10.9.0.1") },
+	  "10.0.0.1:standard",
+	  "10.9.0.1(10.0.0.1>- metric)",
+	  "10.9.0.1/32@10.0.0.1",
+	  "" },
+	{ "withdrawing a TE LSA keeps the subnet of a stub link",
+	  CORNER,
+	  { ADD(L_ROUTER, "10.0.0.1", .stub = "10.9.0.1"),
+	    ADD(L_TE, "10.0.0.1", .local = "10.9.0.1"), GO(L_TE, "10.0.0.1", .local = "10.9.0.1") },
+	  "10.0.0.1:standard",
+	  "",
+	  "10.9.0.1/32@10.0.0.1",
+	  NULL },
+	{ "withdrawing a TE LSA keeps the subnet of a Prefix-SID",
+	  CORNER,
+	  { ADD(L_EXT_PREFIX, "10.0.0.1", .local = "10.9.0.1"),
+	    ADD(L_TE, "10.0.0.1", .local = "10.9.0.1"), GO(L_TE, "10.0.0.1", .local = "10.9.0.1") },
+	  "10.0.0.1:none",
+	  "",
+	  "10.9.0.1/32@10.0.0.1+sid",
+	  NULL },
+	{ "withdrawing a TE LSA alone removes its edge",
+	  POSITIVE,
+	  { ADD(L_TE, "10.0.0.1", .local = "10.9.0.1"), GO(L_TE, "10.0.0.1", .local = "10.9.0.1") },
+	  "10.0.0.1:none",
+	  "",
+	  "",
+	  NULL },
+	{ "the exported deletion of an edge names it",
+	  POSITIVE,
+	  { ADD(L_TE, "10.0.0.1", .local = "10.9.0.1"), GO(L_TE, "10.0.0.1", .local = "10.9.0.1") },
+	  "10.0.0.1:none",
+	  "",
+	  "",
+	  "edge 10.9.0.1" },
+	{ "withdrawing a TE LSA after the link left the Router LSA keeps the Adj-SID alone",
+	  CORNER,
+	  { ADD(L_ROUTER, "10.0.0.1", .local = "10.9.0.1"),
+	    ADD(L_EXT_LINK, "10.0.0.1", .local = "10.9.0.1"),
+	    ADD(L_TE, "10.0.0.1", .local = "10.9.0.1"), ADD(L_ROUTER, "10.0.0.1"),
+	    GO(L_TE, "10.0.0.1", .local = "10.9.0.1") },
+	  "10.0.0.1:standard",
+	  "10.9.0.1(10.0.0.1>- sid)",
+	  "",
+	  NULL },
+	{ "a link that leaves the TE LSA first, then the Router LSA, is removed",
+	  CORNER,
+	  { ADD(L_ROUTER, "10.0.0.1", .local = "10.9.0.1"),
+	    ADD(L_TE, "10.0.0.1", .local = "10.9.0.1"), GO(L_TE, "10.0.0.1", .local = "10.9.0.1"),
+	    ADD(L_ROUTER, "10.0.0.1") },
+	  "10.0.0.1:standard",
+	  "",
+	  "",
+	  NULL },
+	{ "a link that leaves the Router LSA first, then the TE LSA, is removed",
+	  CORNER,
+	  { ADD(L_ROUTER, "10.0.0.1", .local = "10.9.0.1"),
+	    ADD(L_TE, "10.0.0.1", .local = "10.9.0.1"), ADD(L_ROUTER, "10.0.0.1"),
+	    GO(L_TE, "10.0.0.1", .local = "10.9.0.1") },
+	  "10.0.0.1:standard",
+	  "",
+	  "",
+	  NULL },
+	{ "a link whose Adj-SID goes last is removed",
+	  CORNER,
+	  { ADD(L_ROUTER, "10.0.0.1", .local = "10.9.0.1"),
+	    ADD(L_EXT_LINK, "10.0.0.1", .local = "10.9.0.1"),
+	    ADD(L_TE, "10.0.0.1", .local = "10.9.0.1"), GO(L_TE, "10.0.0.1", .local = "10.9.0.1"),
+	    ADD(L_ROUTER, "10.0.0.1"), GO(L_EXT_LINK, "10.0.0.1", .local = "10.9.0.1") },
+	  "10.0.0.1:standard",
+	  "",
+	  "",
+	  NULL },
+	{ "a link that leaves the Router LSA behind its Adj-SID is removed",
+	  CORNER,
+	  { ADD(L_ROUTER, "10.0.0.1", .local = "10.9.0.1"),
+	    ADD(L_EXT_LINK, "10.0.0.1", .local = "10.9.0.1"),
+	    ADD(L_TE, "10.0.0.1", .local = "10.9.0.1"), GO(L_TE, "10.0.0.1", .local = "10.9.0.1"),
+	    GO(L_EXT_LINK, "10.0.0.1", .local = "10.9.0.1"), ADD(L_ROUTER, "10.0.0.1") },
+	  "10.0.0.1:standard",
+	  "",
+	  "",
+	  NULL },
+	{ "a link of the Router LSA alone is removed when it leaves it",
+	  POSITIVE,
+	  { ADD(L_ROUTER, "10.0.0.1", .local = "10.9.0.1"), ADD(L_ROUTER, "10.0.0.1") },
+	  "10.0.0.1:standard",
+	  "",
+	  "",
+	  "subnet 10.9.0.1/32 edge 10.9.0.1" },
+	{ "the Router LSA of another area keeps the link",
+	  CORNER,
+	  { ADD(L_ROUTER, "10.0.0.1", .local = "10.9.0.1"),
+	    ADD(L_ROUTER, "10.0.0.1", .area = "0.0.0.1") },
+	  "10.0.0.1:standard",
+	  "10.9.0.1(10.0.0.1>- metric)",
+	  "10.9.0.1/32@10.0.0.1",
+	  "" },
+	{ "a link that leaves the Router LSA keeps the edge of its TE LSA alone",
+	  CORNER,
+	  { ADD(L_ROUTER, "10.0.0.1", .local = "10.9.0.1"),
+	    ADD(L_TE, "10.0.0.1", .local = "10.9.0.1"), ADD(L_ROUTER, "10.0.0.1") },
+	  "10.0.0.1:standard",
+	  "10.9.0.1(10.0.0.1>- te)",
+	  "",
+	  "subnet 10.9.0.1/32" },
+	{ "withdrawing an Adj-SID keeps the edge of its TE LSA",
+	  POSITIVE,
+	  { ADD(L_EXT_LINK, "10.0.0.1", .local = "10.9.0.1"),
+	    ADD(L_TE, "10.0.0.1", .local = "10.9.0.1"),
+	    GO(L_EXT_LINK, "10.0.0.1", .local = "10.9.0.1") },
+	  "10.0.0.1:none",
+	  "10.9.0.1(10.0.0.1>- te)",
+	  "",
+	  "" },
+	{ "withdrawing an Inter-AS link that names itself keeps the router at its other end",
+	  POSITIVE,
+	  { ADD(L_ROUTER, "10.0.0.9", .local = "10.8.0.9"),
+	    ADD(L_INTER_AS, "10.0.0.1", .local = "10.8.0.1", .remote = "10.8.0.9",
+		.asbr = "10.0.0.1"),
+	    GO(L_INTER_AS, "10.0.0.1", .local = "10.8.0.1", .remote = "10.8.0.9",
+	       .asbr = "10.0.0.1") },
+	  "10.0.0.1:asbr 10.0.0.9:standard",
+	  "10.8.0.9(10.0.0.9>10.0.0.1 metric)",
+	  "10.8.0.9/32@10.0.0.9",
+	  "subnet 10.8.0.1/32 edge 10.8.0.1" },
+	{ "withdrawing an Inter-AS link that names no ASBR keeps the router at its other end",
+	  BOUNDARY,
+	  { ADD(L_ROUTER, "10.0.0.9", .local = "10.8.0.9"),
+	    ADD(L_INTER_AS, "10.0.0.1", .local = "10.8.0.1", .remote = "10.8.0.9"),
+	    GO(L_INTER_AS, "10.0.0.1", .local = "10.8.0.1", .remote = "10.8.0.9") },
+	  "10.0.0.1:asbr 10.0.0.9:standard",
+	  "10.8.0.9(10.0.0.9>10.0.0.1 metric)",
+	  "10.8.0.9/32@10.0.0.9",
+	  NULL },
+	{ "withdrawing an Inter-AS link gives a router of the area its own type back",
+	  CORNER,
+	  { ADD(L_ROUTER, "10.0.0.9", .local = "10.8.0.9"),
+	    ADD(L_INTER_AS, "10.0.0.1", .local = "10.8.0.1", .asbr = "10.0.0.9"),
+	    GO(L_INTER_AS, "10.0.0.1", .local = "10.8.0.1", .asbr = "10.0.0.9") },
+	  "10.0.0.1:asbr 10.0.0.9:standard",
+	  "10.8.0.9(10.0.0.9>- metric)",
+	  "10.8.0.9/32@10.0.0.9",
+	  NULL },
+	{ "withdrawing an Inter-AS link keeps the subnet of its remote router's own LSA",
+	  CORNER,
+	  { ADD(L_ROUTER, "10.0.0.9", .stub = "10.0.0.9"),
+	    ADD(L_INTER_AS, "10.0.0.1", .local = "10.8.0.1", .asbr = "10.0.0.9"),
+	    GO(L_INTER_AS, "10.0.0.1", .local = "10.8.0.1", .asbr = "10.0.0.9") },
+	  "10.0.0.1:asbr 10.0.0.9:standard",
+	  "",
+	  "10.0.0.9/32@10.0.0.9",
+	  NULL },
+	{ "withdrawing an Inter-AS link keeps a remote router known by Router Information",
+	  CORNER,
+	  { ADD(L_RI, "10.0.0.9"),
+	    ADD(L_INTER_AS, "10.0.0.1", .local = "10.8.0.1", .asbr = "10.0.0.9"),
+	    GO(L_INTER_AS, "10.0.0.1", .local = "10.8.0.1", .asbr = "10.0.0.9") },
+	  "10.0.0.1:asbr 10.0.0.9:none+sr",
+	  "",
+	  "",
+	  NULL },
+	{ "withdrawing one of two Inter-AS links keeps their remote ASBR",
+	  POSITIVE,
+	  { ADD(L_INTER_AS, "10.0.0.1", .local = "10.8.0.1", .asbr = "10.0.0.9"),
+	    ADD(L_INTER_AS, "10.0.0.1", .local = "10.8.0.2", .asbr = "10.0.0.9"),
+	    GO(L_INTER_AS, "10.0.0.1", .local = "10.8.0.1", .asbr = "10.0.0.9") },
+	  "10.0.0.1:asbr 10.0.0.9:remote-asbr/65001",
+	  "10.8.0.2(10.0.0.1>10.0.0.9 te)",
+	  "10.0.0.9/32@10.0.0.9 10.8.0.2/32@10.0.0.1",
+	  "subnet 10.8.0.1/32 edge 10.8.0.1" },
+	{ "withdrawing both Inter-AS links removes their remote ASBR",
+	  POSITIVE,
+	  { ADD(L_INTER_AS, "10.0.0.1", .local = "10.8.0.1", .asbr = "10.0.0.9"),
+	    ADD(L_INTER_AS, "10.0.0.1", .local = "10.8.0.2", .asbr = "10.0.0.9"),
+	    GO(L_INTER_AS, "10.0.0.1", .local = "10.8.0.1", .asbr = "10.0.0.9"),
+	    GO(L_INTER_AS, "10.0.0.1", .local = "10.8.0.2", .asbr = "10.0.0.9") },
+	  "10.0.0.1:asbr",
+	  "",
+	  "",
+	  NULL },
+	{ "a Router LSA withdrawn before keeps no remote ASBR",
+	  BOUNDARY,
+	  { ADD(L_ROUTER, "10.0.0.9"), GO(L_ROUTER, "10.0.0.9"),
+	    ADD(L_INTER_AS, "10.0.0.1", .local = "10.8.0.1", .asbr = "10.0.0.9"),
+	    GO(L_INTER_AS, "10.0.0.1", .local = "10.8.0.1", .asbr = "10.0.0.9") },
+	  "10.0.0.1:asbr",
+	  "",
+	  "",
+	  "node 10.0.0.9 subnet 10.8.0.1/32 edge 10.8.0.1" },
+};
+
+static struct ospf *ospf;
 static struct list *areas;
 
 static void put16(uint8_t *p, uint16_t v)
@@ -478,6 +746,123 @@ static struct ospf_lsa *make_lsa(const struct step *s)
 	return lsa;
 }
 
+static uint8_t *put_tlv(uint8_t *p, uint16_t type, uint16_t size)
+{
+	put16(p, type);
+	put16(p + 2, size);
+	return p + TLV_HDR_SIZE;
+}
+
+static uint8_t *put_addr_tlv(uint8_t *p, uint16_t type, const char *addr)
+{
+	p = put_tlv(p, type, 4);
+	inet_pton(AF_INET, addr, p);
+	return p + 4;
+}
+
+static uint8_t *put_num_tlv(uint8_t *p, uint16_t type, uint32_t num)
+{
+	p = put_tlv(p, type, 4);
+	num = htonl(num);
+	memcpy(p, &num, sizeof(num));
+	return p + 4;
+}
+
+/* One link of a Router LSA with metric 10, the second address is the link data. */
+static uint8_t *put_router_link(uint8_t *p, uint8_t type, const char *id, const char *data)
+{
+	inet_pton(AF_INET, id, p);
+	inet_pton(AF_INET, data, p + 4);
+	p[8] = type;
+	put16(p + 10, 10);
+	return p + OSPF_ROUTER_LSA_LINK_SIZE;
+}
+
+/* The LSA of a withdrawal case. Its ID follows .local, so two links have two LSAs. */
+static struct ospf_lsa *make_step_lsa(const struct lsa_step *s)
+{
+	uint8_t buf[OSPF_MAX_LSA_SIZE] = {};
+	uint8_t *body = buf + OSPF_LSA_HEADER_SIZE, *p = body;
+	uint8_t type = OSPF_OPAQUE_AREA_LSA, opaque_type = 0;
+	struct in_addr id = {};
+	struct ospf_lsa *lsa;
+	size_t size;
+
+	switch (s->kind) {
+	case L_NONE:
+		break;
+	case L_ROUTER:
+		type = OSPF_ROUTER_LSA;
+		put16(p + 2, !!s->local + !!s->stub);
+		p += OSPF_ROUTER_LSA_MIN_SIZE;
+		if (s->local)
+			p = put_router_link(p, LSA_LINK_TYPE_POINTOPOINT, "10.0.0.2", s->local);
+		if (s->stub)
+			p = put_router_link(p, LSA_LINK_TYPE_STUB, s->stub, "255.255.255.255");
+		break;
+	case L_RI:
+		opaque_type = OPAQUE_TYPE_ROUTER_INFORMATION_LSA;
+		p = put_tlv(p, RI_SR_TLV_SR_ALGORITHM, 1) + 4;
+		break;
+	case L_INTER_AS:
+	case L_TE:
+		opaque_type = OPAQUE_TYPE_TRAFFIC_ENGINEERING_LSA;
+		p = put_addr_tlv(p + TLV_HDR_SIZE, TE_LINK_SUBTLV_LCLIF_IPADDR, s->local);
+		p = put_num_tlv(p, TE_LINK_SUBTLV_TE_METRIC, 5);
+		p = put_num_tlv(p, TE_LINK_SUBTLV_AV_DELAY, 100);
+		if (s->remote)
+			p = put_addr_tlv(p, TE_LINK_SUBTLV_RMTIF_IPADDR, s->remote);
+		if (s->kind == L_INTER_AS) {
+			type = OSPF_OPAQUE_AS_LSA;
+			opaque_type = OPAQUE_TYPE_INTER_AS_LSA;
+			p = put_num_tlv(p, TE_LINK_SUBTLV_RAS, 65001);
+		}
+		if (s->asbr)
+			p = put_addr_tlv(p, TE_LINK_SUBTLV_RIP, s->asbr);
+		put_tlv(body, TE_TLV_LINK, p - body - TLV_HDR_SIZE);
+		break;
+	case L_EXT_LINK:
+		opaque_type = OPAQUE_TYPE_EXTENDED_LINK_LSA;
+		p += build_body(buf, BODY_EXT_LINK) - OSPF_LSA_HEADER_SIZE;
+		inet_pton(AF_INET, s->local, body + 12);
+		break;
+	case L_EXT_PREFIX:
+		opaque_type = OPAQUE_TYPE_EXTENDED_PREFIX_LSA;
+		p += build_body(buf, BODY_EXT_PREFIX) - OSPF_LSA_HEADER_SIZE;
+		body[5] = IPV4_MAX_BITLEN;
+		inet_pton(AF_INET, s->local, body + 8);
+		break;
+	}
+
+	size = p - buf;
+	lsa = ospf_lsa_new_and_data(size);
+	memcpy(lsa->data, buf, size);
+	lsa->data->type = type;
+	lsa->data->length = htons(size);
+	inet_pton(AF_INET, s->adv_router, &lsa->data->adv_router);
+	if (s->local)
+		inet_pton(AF_INET, s->local, &id);
+	lsa->data->id = lsa->data->adv_router;
+	if (type != OSPF_ROUTER_LSA)
+		lsa->data->id.s_addr =
+			htonl(SET_OPAQUE_LSID(opaque_type, ntohl(id.s_addr) & 0xffffff));
+	if (type != OSPF_OPAQUE_AS_LSA)
+		lsa->area = find_area(s->area ? s->area : "0.0.0.0");
+	return lsa;
+}
+
+/* The LSDB holds the LSA when the hook is called, one that is withdrawn with MaxAge. */
+static int run_lsa_step(const struct lsa_step *s)
+{
+	struct ospf_lsa *lsa = make_step_lsa(s);
+
+	exported[0] = '\0';
+	if (s->op == OP_DELETE)
+		lsa->data->ls_age = htons(OSPF_LSA_MAXAGE);
+	ospf_lsdb_add(lsa->area ? lsa->area->lsdb : ospf->lsdb, lsa);
+	return s->op == OP_DELETE ? ospf_mpls_te_lsa_delete(lsa) : ospf_mpls_te_lsa_update(lsa);
+}
+
 static struct prefix test_prefix(void)
 {
 	struct prefix p = {};
@@ -631,9 +1016,186 @@ static int run_case(const struct tcase *tc, int fd)
 	return result;
 }
 
+static int export_msg(const struct ls_message *msg)
+{
+	size_t len = strlen(exported);
+	const char *sep = len ? " " : "";
+	char *end = exported + len;
+
+	len = sizeof(exported) - len;
+	if (msg->event != LS_MSG_EVENT_DELETE)
+		return 0;
+
+	switch (msg->type) {
+	case LS_MSG_TYPE_NODE:
+		snprintfrr(end, len, "%snode %pI4", sep, &msg->data.node->adv.id.ip.addr);
+		break;
+	case LS_MSG_TYPE_ATTRIBUTES:
+		if (CHECK_FLAG(msg->data.attr->flags, LS_ATTR_LOCAL_ADDR))
+			snprintfrr(end, len, "%sedge %pI4", sep, &msg->data.attr->standard.local);
+		else
+			snprintfrr(end, len, "%sedge without address", sep);
+		break;
+	case LS_MSG_TYPE_PREFIX:
+		snprintfrr(end, len, "%ssubnet %pFX", sep, &msg->data.prefix->pref);
+		break;
+	}
+	return 0;
+}
+
+static void print_vertex(struct fbuf *buf, const struct ls_node *node)
+{
+	static const char *const types[] = {
+		[NONE] = "none", [STANDARD] = "standard",    [ABR] = "abr",
+		[ASBR] = "asbr", [RMT_ASBR] = "remote-asbr", [PSEUDO] = "pseudo",
+	};
+	enum ls_node_type type = CHECK_FLAG(node->flags, LS_NODE_TYPE) ? node->type : NONE;
+
+	bprintfrr(buf, "%pI4:%s", &node->adv.id.ip.addr, types[type]);
+	if (CHECK_FLAG(node->flags, LS_NODE_AS_NUMBER))
+		bprintfrr(buf, "/%u", node->as_number);
+	if (CHECK_FLAG(node->flags, LS_NODE_SR))
+		bputs(buf, "+sr");
+}
+
+static void print_edge(struct fbuf *buf, const struct ls_edge *edge)
+{
+	const struct ls_attributes *attr = edge->attributes;
+	const uint32_t other = LS_ATTR_LOCAL_ADDR | LS_ATTR_NEIGH_ADDR | LS_ATTR_METRIC |
+			       LS_ATTR_ADJ_SID | LS_ATTR_BCK_ADJ_SID;
+
+	bprintfrr(buf, "%pI4(", &edge->key.k.addr);
+	if (edge->source)
+		bprintfrr(buf, "%pI4>", &edge->source->node->adv.id.ip.addr);
+	if (edge->destination)
+		bprintfrr(buf, "%pI4", &edge->destination->node->adv.id.ip.addr);
+	else
+		bputs(buf, "-");
+	if (!CHECK_FLAG(attr->flags, LS_ATTR_LOCAL_ADDR) ||
+	    !IPV4_ADDR_SAME(&attr->standard.local, &edge->key.k.addr))
+		bputs(buf, " no-local");
+	if (CHECK_FLAG(attr->flags, LS_ATTR_NEIGH_ADDR))
+		bprintfrr(buf, " ~%pI4", &attr->standard.remote);
+	if (CHECK_FLAG(attr->flags, LS_ATTR_METRIC))
+		bputs(buf, " metric");
+	if ((attr->flags & ~other) || attr->standard.te_metric || attr->extended.delay)
+		bputs(buf, " te");
+	if (CHECK_FLAG(attr->flags, LS_ATTR_ADJ_SID) && attr->adj_sid[0].sid == 20)
+		bputs(buf, " sid");
+	bputs(buf, ")");
+}
+
+/* Compare one list of the TED, or the deletions, with the row. */
+static bool check_text(const char *what, const char *got, const char *want, char *why, size_t len)
+{
+	if (!strcmp(got, want))
+		return true;
+	snprintfrr(why, len, "%s '%s', expected '%s'", what, got, want);
+	return false;
+}
+
+static bool check_whole_ted(const struct wcase *wc, char *why, size_t len)
+{
+	struct ls_ted *ted = OspfMplsTE.ted;
+	struct ls_vertex *vertex;
+	struct ls_edge *edge;
+	struct ls_subnet *subnet;
+	char text[3][256] = {};
+	struct fbuf buf[3];
+
+	for (size_t i = 0; i < array_size(buf); i++)
+		buf[i] = (struct fbuf){ .buf = text[i], .pos = text[i], .len = sizeof(text[i]) - 1 };
+
+	frr_each (vertices, &ted->vertices, vertex) {
+		if (buf[0].pos != buf[0].buf)
+			bputs(&buf[0], " ");
+		print_vertex(&buf[0], vertex->node);
+	}
+	frr_each (edges, &ted->edges, edge) {
+		if (buf[1].pos != buf[1].buf)
+			bputs(&buf[1], " ");
+		print_edge(&buf[1], edge);
+	}
+	frr_each (subnets, &ted->subnets, subnet) {
+		if (buf[2].pos != buf[2].buf)
+			bputs(&buf[2], " ");
+		bprintfrr(&buf[2], "%pFX@%pI4%s", &subnet->key,
+			  &subnet->vertex->node->adv.id.ip.addr,
+			  CHECK_FLAG(subnet->ls_pref->flags, LS_PREF_SR) ? "+sid" : "");
+	}
+
+	return check_text("vertices", text[0], wc->vertices, why, len) &&
+	       check_text("edges", text[1], wc->edges, why, len) &&
+	       check_text("subnets", text[2], wc->subnets, why, len) &&
+	       (!wc->deleted || check_text("deleted", exported, wc->deleted, why, len));
+}
+
+static int run_wcase(const struct wcase *wc, int fd)
+{
+	char why[256] = "";
+	size_t before = ls_db_allocs();
+
+	OspfMplsTE.ted = ls_ted_new(1, "OSPF", 0);
+	OspfMplsTE.enabled = true;
+	OspfMplsTE.export = true;
+
+	for (int i = 0; i < MAX_LSA_STEPS && wc->steps[i].op != OP_NONE; i++)
+		run_lsa_step(&wc->steps[i]);
+
+	check_whole_ted(wc, why, sizeof(why));
+	ls_ted_del_all(&OspfMplsTE.ted);
+	if (!why[0] && ls_db_allocs() != before)
+		snprintfrr(why, sizeof(why), "%zu Link State allocations left",
+			   ls_db_allocs() - before);
+
+	if (why[0] && write(fd, why, strlen(why)) < 0)
+		return MISMATCH;
+	return why[0] ? MISMATCH : HANDLED;
+}
+
+/* Run one case, of either table, in a child process. Returns whether it passed. */
+static bool run_child(const struct tcase *tc, const struct wcase *wc)
+{
+	enum result expected = tc ? tc->expected.result : HANDLED;
+	char detail[256] = "";
+	char why[320] = "";
+	int status, fds[2];
+	ssize_t n;
+	pid_t pid;
+
+	fflush(stdout);
+	if (pipe(fds) < 0) {
+		perror("pipe");
+		return false;
+	}
+	pid = fork();
+	if (pid == 0) {
+		close(fds[0]);
+		_exit(tc ? run_case(tc, fds[1]) : run_wcase(wc, fds[1]));
+	}
+	close(fds[1]);
+	n = read(fds[0], detail, sizeof(detail) - 1);
+	close(fds[0]);
+	if (n > 0)
+		detail[n] = '\0';
+
+	waitpid(pid, &status, 0);
+	if (WIFSIGNALED(status))
+		snprintfrr(why, sizeof(why), " (crashed: signal %d)", WTERMSIG(status));
+	else if (WEXITSTATUS(status) == MISMATCH)
+		snprintfrr(why, sizeof(why), " (TED: %s)", detail);
+	else if (WEXITSTATUS(status) != (int)expected)
+		snprintfrr(why, sizeof(why), " (got %s %d, expected %s)",
+			   result2str(WEXITSTATUS(status)), WEXITSTATUS(status),
+			   result2str(expected));
+
+	printf("[%-8s] %s ... %s%s\n", kind2str[tc ? tc->kind : wc->kind],
+	       tc ? tc->description : wc->description, why[0] ? "failed" : "OK", why);
+	return !why[0];
+}
+
 int main(int argc, char **argv)
 {
-	struct ospf *ospf;
 	struct in_addr id;
 	int failures = 0;
 
@@ -641,7 +1203,10 @@ int main(int argc, char **argv)
 	cmd_init(1);
 	zlog_aux_init("NONE: ", ZLOG_DISABLED);
 
+	/* an AS-scope LSA has no area, its OSPF instance is found by the VRF */
 	ospf = ospf_new_alloc(0, VRF_DEFAULT_NAME);
+	ospf->vrf_id = VRF_DEFAULT;
+	vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME)->info = ospf;
 	areas = ospf->areas;
 	inet_pton(AF_INET, "0.0.0.0", &id);
 	listnode_add_sort(areas, ospf_area_new(ospf, id));
@@ -650,46 +1215,11 @@ int main(int argc, char **argv)
 
 	printf("OSPF MPLS-TE TED update tests\n\n");
 
-	for (size_t i = 0; i < array_size(tcases); i++) {
-		const struct tcase *tc = &tcases[i];
-		char detail[96] = "";
-		char why[160] = "";
-		int status, fds[2];
-		ssize_t n;
-		pid_t pid;
+	for (size_t i = 0; i < array_size(tcases); i++)
+		failures += !run_child(&tcases[i], NULL);
+	for (size_t i = 0; i < array_size(wcases); i++)
+		failures += !run_child(NULL, &wcases[i]);
 
-		fflush(stdout);
-		if (pipe(fds) < 0) {
-			perror("pipe");
-			return 1;
-		}
-		pid = fork();
-		if (pid == 0) {
-			close(fds[0]);
-			_exit(run_case(tc, fds[1]));
-		}
-		close(fds[1]);
-		n = read(fds[0], detail, sizeof(detail) - 1);
-		close(fds[0]);
-		if (n > 0)
-			detail[n] = '\0';
-
-		waitpid(pid, &status, 0);
-		if (WIFSIGNALED(status))
-			snprintfrr(why, sizeof(why), " (crashed: signal %d)", WTERMSIG(status));
-		else if (WEXITSTATUS(status) == MISMATCH)
-			snprintfrr(why, sizeof(why), " (TED: %s)", detail);
-		else if (WEXITSTATUS(status) != (int)tc->expected.result)
-			snprintfrr(why, sizeof(why), " (got %s %d, expected %s)",
-				   result2str(WEXITSTATUS(status)), WEXITSTATUS(status),
-				   result2str(tc->expected.result));
-
-		printf("[%-8s] %s ... %s%s\n", kind2str[tc->kind], tc->description,
-		       why[0] ? "failed" : "OK", why);
-		if (why[0])
-			failures++;
-	}
-
-	printf("\n%d of %zu cases failed\n", failures, array_size(tcases));
+	printf("\n%d of %zu cases failed\n", failures, array_size(tcases) + array_size(wcases));
 	return failures ? 1 : 0;
 }

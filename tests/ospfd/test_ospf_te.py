@@ -61,3 +61,45 @@ TestOspfTe.okfail(
     "deleting a TE LSA with a Router Address TLV longer than it is rejected"
 )
 TestOspfTe.okfail("deleting a TE LSA with a Link TLV longer than it changes nothing")
+TestOspfTe.okfail("withdrawing a TE LSA keeps the edge of a Router LSA and an Adj-SID")
+TestOspfTe.okfail("withdrawing a TE LSA keeps the edge of an Adj-SID alone")
+TestOspfTe.okfail("withdrawing a TE LSA keeps the edge and the subnet of a Router LSA")
+TestOspfTe.okfail("withdrawing a TE LSA keeps the subnet of a stub link")
+TestOspfTe.okfail("withdrawing a TE LSA keeps the subnet of a Prefix-SID")
+TestOspfTe.okfail("withdrawing a TE LSA alone removes its edge")
+TestOspfTe.okfail("the exported deletion of an edge names it")
+TestOspfTe.okfail(
+    "withdrawing a TE LSA after the link left the Router LSA keeps the Adj-SID alone"
+)
+TestOspfTe.okfail(
+    "a link that leaves the TE LSA first, then the Router LSA, is removed"
+)
+TestOspfTe.okfail(
+    "a link that leaves the Router LSA first, then the TE LSA, is removed"
+)
+TestOspfTe.okfail("a link whose Adj-SID goes last is removed")
+TestOspfTe.okfail("a link that leaves the Router LSA behind its Adj-SID is removed")
+TestOspfTe.okfail("a link of the Router LSA alone is removed when it leaves it")
+TestOspfTe.okfail("the Router LSA of another area keeps the link")
+TestOspfTe.okfail(
+    "a link that leaves the Router LSA keeps the edge of its TE LSA alone"
+)
+TestOspfTe.okfail("withdrawing an Adj-SID keeps the edge of its TE LSA")
+TestOspfTe.okfail(
+    "withdrawing an Inter-AS link that names itself keeps the router at its other end"
+)
+TestOspfTe.okfail(
+    "withdrawing an Inter-AS link that names no ASBR keeps the router at its other end"
+)
+TestOspfTe.okfail(
+    "withdrawing an Inter-AS link gives a router of the area its own type back"
+)
+TestOspfTe.okfail(
+    "withdrawing an Inter-AS link keeps the subnet of its remote router's own LSA"
+)
+TestOspfTe.okfail(
+    "withdrawing an Inter-AS link keeps a remote router known by Router Information"
+)
+TestOspfTe.okfail("withdrawing one of two Inter-AS links keeps their remote ASBR")
+TestOspfTe.okfail("withdrawing both Inter-AS links removes their remote ASBR")
+TestOspfTe.okfail("a Router LSA withdrawn before keeps no remote ASBR")
