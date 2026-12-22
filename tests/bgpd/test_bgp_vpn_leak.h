@@ -32,7 +32,14 @@
  * community it kept, drops that pointer and runs; outside a watch both
  * run as they are. bgp_vpn_export_plan() counts the passes of the export
  * (each pass plans once) and runs, bgp_path_attr_set() counts the writes of
- * an attribute of a path in a table and runs.
+ * an attribute of a path in a table and runs. bgp_path_info_mark_for_delete(),
+ * bgp_path_info_restore() and bgp_evpn_unexport_type5_route() count what
+ * happens to the imports of a path a case watches, and run. bgp_copy_reap()
+ * records the state in which the reap finds the path a case watches, and
+ * runs. bgp_vpn_leak_unimport() and vpn_leak_rd_changed() run, then count
+ * the imports of the instance whose end a case watches, after the first a
+ * policy is written into it. vpn_leak_to_vrf_withdraw() is swallowed and
+ * counted where a case says so.
  */
 
 #ifndef _FRR_TEST_BGP_VPN_LEAK_H
@@ -99,5 +106,21 @@ extern void __wrap_bgp_path_attr_set(struct bgp_dest *dest, struct bgp_path_info
 				     struct attr *attr, unsigned int how);
 extern void __real_bgp_path_attr_set(struct bgp_dest *dest, struct bgp_path_info *pi,
 				     struct attr *attr, unsigned int how);
+extern void __wrap_bgp_path_info_mark_for_delete(struct bgp_dest *dest, struct bgp_path_info *pi);
+extern void __real_bgp_path_info_mark_for_delete(struct bgp_dest *dest, struct bgp_path_info *pi);
+extern void __wrap_bgp_path_info_restore(struct bgp_dest *dest, struct bgp_path_info *pi);
+extern void __real_bgp_path_info_restore(struct bgp_dest *dest, struct bgp_path_info *pi);
+extern void __wrap_bgp_evpn_unexport_type5_route(struct bgp *bgp, struct bgp_dest *dest,
+						 struct bgp_path_info *pi, afi_t afi, safi_t safi);
+extern void __real_bgp_evpn_unexport_type5_route(struct bgp *bgp, struct bgp_dest *dest,
+						 struct bgp_path_info *pi, afi_t afi, safi_t safi);
+extern void __wrap_bgp_copy_reap(struct bgp_dest *dest, struct bgp_path_info *pi);
+extern void __real_bgp_copy_reap(struct bgp_dest *dest, struct bgp_path_info *pi);
+extern void __wrap_bgp_vpn_leak_unimport(struct bgp *bgp);
+extern void __real_bgp_vpn_leak_unimport(struct bgp *bgp);
+extern void __wrap_vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *old_rd,
+				       const struct prefix_rd *new_rd);
+extern void __real_vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *old_rd,
+				       const struct prefix_rd *new_rd);
 
 #endif /* _FRR_TEST_BGP_VPN_LEAK_H */

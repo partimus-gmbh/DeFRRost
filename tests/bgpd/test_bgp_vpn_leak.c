@@ -73,6 +73,9 @@
 
 #define FAKE_VRF_ID 4242
 
+/* the batches of clearing of an instance, as bgpd.c declares their list */
+DECLARE_DLIST(bgp_clearing_info, struct bgp_clearing_info, link);
+
 static struct bgp *def, *red, *blue, *green, *orange;
 static struct peer *peer2, *peer3;
 
@@ -218,8 +221,16 @@ void __wrap_vpn_leak_to_vrf_update(struct bgp *from_bgp, struct bgp_path_info *p
 	probe_note_call_args("vpn_leak_to_vrf_update", from_bgp, (uintptr_t)path_vpn, 0, 0, 0, 0);
 }
 
+/* a case swallows the withdrawals from outside bgp_mplsvpn.c, counted */
+static bool outs_swallowed;
+static unsigned int outs;
+
 void __wrap_vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn)
 {
+	if (outs_swallowed) {
+		outs++;
+		return;
+	}
 	if (!probe_running()) {
 		__real_vpn_leak_to_vrf_withdraw(path_vpn);
 		return;
@@ -3026,11 +3037,94 @@ static void imp_event(unsigned int ev)
 #define IMP_EVENTS    17
 #define IMP_SEQUENCES 60
 
+/* The events that only update paths: no drain, no hold. */
+static bool imp_updates_only(unsigned int ev)
+{
+	return ev <= 4 || ev == 14 || ev == 15;
+}
+
+/*
+ * What the leak code does to the imports of one path, per instance: how
+ * often one was flagged removed, taken back, and its IP prefix route
+ * withdrawn. The wrappers count while a path is watched, and run.
+ */
+struct import_acts {
+	unsigned int flagged;
+	unsigned int restored;
+	unsigned int type5_withdrawn;
+};
+static const struct bgp_path_info *acts_source;
+static struct import_acts acts[IMP_TARGETS];
+/* the live imports of any path flagged since the last clear, by target and source */
+static struct {
+	const struct bgp *target;
+	const struct bgp_path_info *source;
+} flagged[64];
+static unsigned int flagged_total;
+
+static struct import_acts *acts_of(struct bgp_dest *dest, const struct bgp_path_info *pi)
+{
+	if (!acts_source || imp_vpn_parent(pi) != acts_source)
+		return NULL;
+	for (unsigned int i = 0; i < IMP_TARGETS; i++)
+		if (imp_target(i) && bgp_dest_table(dest)->bgp == imp_target(i))
+			return &acts[i];
+	return NULL;
+}
+
+void __wrap_bgp_path_info_mark_for_delete(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	struct import_acts *a = acts_of(dest, pi);
+
+	if (a)
+		a->flagged++;
+	if (imp_vpn_parent(pi) && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED)) {
+		if (flagged_total < array_size(flagged)) {
+			flagged[flagged_total].target = bgp_dest_table(dest)->bgp;
+			flagged[flagged_total].source = imp_vpn_parent(pi);
+		}
+		flagged_total++;
+	}
+	__real_bgp_path_info_mark_for_delete(dest, pi);
+}
+
+void __wrap_bgp_path_info_restore(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	struct import_acts *a = acts_of(dest, pi);
+
+	if (a)
+		a->restored++;
+	__real_bgp_path_info_restore(dest, pi);
+}
+
+void __wrap_bgp_evpn_unexport_type5_route(struct bgp *bgp, struct bgp_dest *dest,
+					  struct bgp_path_info *pi, afi_t afi, safi_t safi)
+{
+	struct import_acts *a = acts_of(dest, pi);
+
+	if (a)
+		a->type5_withdrawn++;
+	__real_bgp_evpn_unexport_type5_route(bgp, dest, pi, afi, safi);
+}
+
+/*
+ * The live imports flagged since the last clear that their target wants all
+ * the same. Before the processing, which can reap their sources.
+ */
+static unsigned int imp_flagged_wanted(void)
+{
+	unsigned int n = flagged_total > array_size(flagged);
+
+	for (unsigned int i = 0; i < flagged_total && i < array_size(flagged); i++)
+		n += imp_wants(flagged[i].target, flagged[i].source);
+	return n;
+}
+
 static void import_sequences(void)
 {
 	static const char *const map_names[] = { NULL, "PURPLE-DENY", "PURPLE-PERMIT" };
 	static const enum route_map_type map_types[] = { 0, RMAP_DENY, RMAP_PERMIT };
-	unsigned int seed = 20261222, failed = 0;
+	unsigned int seed = 20261222, failed = 0, kept = 0;
 	char after[80];
 
 	for (unsigned int i = 1; i < array_size(imp_maps); i++) {
@@ -3064,7 +3158,10 @@ static void import_sequences(void)
 		for (unsigned int d = 0; d < SEQ_DEPTH; d++) {
 			unsigned int ev = frr_weak_random() % IMP_EVENTS;
 
+			flagged_total = 0;
 			imp_event(ev);
+			if (imp_updates_only(ev))
+				kept += imp_flagged_wanted();
 			snprintfrr(after, sizeof(after), "sequence %u, step %u, event %u", n, d,
 				   ev);
 			failed += !imp_check(after);
@@ -3088,6 +3185,7 @@ static void import_sequences(void)
 	printf("the imports: %lu compared\n", imp_compared);
 	probe_call("60 sequences of 10 events over the imports of five instances");
 	probe_due("after them", "the steps whose imports are not what is wanted", failed, 0);
+	probe_due("after them", "the imports that stay wanted, flagged by an update", kept, 0);
 	probe_due("after them", "some imports compared", imp_compared > 0, true);
 	probe_end_case("the oracle of the imports", "60 seeded sequences");
 }
@@ -5285,6 +5383,539 @@ static void export_selection_metric_case(void)
 	red_end();
 }
 
+/* The acts on the imports of source are counted from now on, NULL: no more. */
+static void acts_watch(const struct bgp_path_info *source)
+{
+	memset(acts, 0, sizeof(acts));
+	acts_source = source;
+}
+
+/* RED and BLUE import 65001:1 under known VRFs, own_p is a prefix of its own. */
+static void two_importers(const char *prefix)
+{
+	leak[I_RED] = leak[I_BLUE] = IMPORT_RT(RT(1)) "," IMPORT_ON;
+	import_walks = true;
+	red->vrf_id = FAKE_VRF_ID;
+	blue->vrf_id = FAKE_VRF_ID + 1;
+	tree_setup();
+	assert(str2prefix_rd("65001:1", &own_rd) && str2prefix(prefix, &own_p));
+}
+
+static void two_importers_end(void)
+{
+	withdraw_vpn(peer2, 0);
+	withdraw_vpn(peer2, 1);
+	withdraw_vpn(peer3, 0);
+	run_queues();
+	tree_reset();
+	run_queues();
+	import_walks = false;
+	red->vrf_id = blue->vrf_id = VRF_UNKNOWN;
+}
+
+/*
+ * A VPN path that changes its extended communities, and stays wanted, keeps
+ * its import: nothing flags it, nothing withdraws its IP prefix route (RED
+ * advertises those with the gateway IP). Its import is withdrawn where the
+ * path is wanted no more.
+ */
+static void receive_rts(struct peer *from, const char *rts)
+{
+	struct attr attr;
+	mpls_label_t label;
+
+	bgp_attr_default_set(&attr, def, BGP_ORIGIN_IGP);
+	vpn_next_hop(&attr, 0xc000020a);
+	bgp_attr_set_ecommunity(&attr,
+				ecommunity_intern(
+					ecommunity_str2com(rts, ECOMMUNITY_ROUTE_TARGET, 0)));
+	memset(&attr.attr_intern_reuse, 0, sizeof(attr.attr_intern_reuse));
+	attr.attr_intern_reuse.parsed_attr = &attr;
+	encode_label(100, &label);
+	bgp_set_valid_label(&label);
+	bgp_update(from, &own_p, 0, &attr, AFI_IP, SAFI_MPLS_VPN, ZEBRA_ROUTE_BGP,
+		   BGP_ROUTE_NORMAL, &own_rd, &label, 1, 0, NULL, NULL);
+	bgp_attr_unintern_sub(&attr);
+}
+
+static void import_kept_case(void)
+{
+	struct bgp_path_info *pi, *import;
+	uint32_t evpn_flags = red->af_flags[AFI_L2VPN][SAFI_EVPN];
+	vni_t l3vni = red->l3vni;
+
+	two_importers("10.22.1.0/24");
+	red->l3vni = 4000;
+	SET_FLAG(red->af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP);
+
+	probe_call("a VPN path imported by RED and BLUE, then with one more route target");
+	receive_rts(peer2, "65001:1");
+	pi = vpn_path(peer2, 0);
+	assert(pi);
+	import = import_of(red, pi);
+	probe_due("before it", "RED's import", !!import, true);
+	acts_watch(pi);
+	receive_rts(peer2, "65001:1 65001:2");
+	probe_due("after it", "RED's import the same path", import && import_of(red, pi) == import,
+		  true);
+	probe_due("after it", "RED's import flagged removed", acts[1].flagged, 0);
+	probe_due("after it", "RED's import taken back", acts[1].restored, 0);
+	probe_due("after it", "its IP prefix route withdrawn", acts[1].type5_withdrawn, 0);
+	probe_due("after it", "BLUE's import flagged removed", acts[2].flagged, 0);
+	probe_end_case("an import that stays wanted", "another route target beside");
+
+	probe_call("the path again without 65001:1, then with it before its import is reaped");
+	receive_rts(peer2, "65001:2");
+	probe_due("without it", "RED's live import", !!import_of(red, pi), false);
+	probe_due("without it", "RED's import flagged removed", acts[1].flagged, 1);
+	probe_due("without it", "its IP prefix route withdrawn", acts[1].type5_withdrawn, 1);
+	probe_due("without it", "BLUE's import flagged removed", acts[2].flagged, 1);
+	receive_rts(peer2, "65001:1");
+	probe_due("with it again", "RED's import the same path",
+		  import && import_of(red, pi) == import, true);
+	probe_due("with it again", "RED's import taken back", acts[1].restored, 1);
+	acts_watch(NULL);
+	probe_end_case("an import that stays wanted", "the counters: one wanted no more");
+
+	probe_call("a hold in which the path loses 65001:1, then its release");
+	run_queues();
+	vpn_leak_hold_take();
+	receive_rts(peer2, "65001:2");
+	probe_due("in the hold", "RED's live import, of the version before", !!import_of(red, pi),
+		  true);
+	vpn_leak_hold_release();
+	probe_due("after the release", "RED's live import", !!import_of(red, pi), false);
+	probe_due("after the release", "BLUE's live import", !!import_of(blue, pi), false);
+	probe_end_case("an import that stays wanted", "a receipt in a hold");
+
+	red->l3vni = l3vni;
+	red->af_flags[AFI_L2VPN][SAFI_EVPN] = evpn_flags;
+	two_importers_end();
+}
+
+/*
+ * The reap of a VPN path withdraws the imports it still has, whatever the
+ * site that flagged it did. Each kind of reap is run on a path with two live
+ * imports, in RED and BLUE, whose withdrawal (the call before the flag) is
+ * swallowed. The state in which the reap finds the path is recorded, so the
+ * kind named is the kind run.
+ */
+static struct reap_seen {
+	const struct bgp_path_info *path;
+	unsigned int reaps;
+	/* on its destination's list, on the head that is not sorted yet */
+	bool linked;
+	bool unsorted;
+	/* its instance has a process queue */
+	bool queue;
+	/* its live imports before and after the reap's step of the copies */
+	int before;
+	int after;
+} reap_seen;
+
+/* The live imports of path on its record. */
+static int live_on_record(const struct bgp_path_info *path)
+{
+	const struct bgp_copy_link *link;
+	int n = 0;
+
+	if (path->copies)
+		frr_each (bgp_copy_links_const, &path->copies->links, link)
+			n += link->kind == BGP_COPY_VRF_IMPORT &&
+			     !CHECK_FLAG(link->copy->flags, BGP_PATH_REMOVED);
+	return n;
+}
+
+void __wrap_bgp_copy_reap(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	struct bgp_path_info *other;
+
+	if (pi != reap_seen.path) {
+		__real_bgp_copy_reap(dest, pi);
+		return;
+	}
+	reap_seen.reaps++;
+	for (other = bgp_dest_get_bgp_path_info(dest); other; other = other->next)
+		reap_seen.linked |= other == pi;
+	reap_seen.unsorted = CHECK_FLAG(pi->flags, BGP_PATH_UNSORTED);
+	reap_seen.queue = !!bgp_dest_table(dest)->bgp->process_queue;
+	reap_seen.before = live_on_record(pi);
+	__real_bgp_copy_reap(dest, pi);
+	reap_seen.after = live_on_record(pi);
+}
+
+/* The path of peer2 with two live imports, its reap watched, its withdrawal swallowed. */
+static struct bgp_path_info *reap_watched(void)
+{
+	struct bgp_path_info *pi = vpn_path(peer2, 0);
+
+	assert(pi);
+	probe_due("before it", "the live imports of the path", live_on_record(pi), 2);
+	memset(&reap_seen, 0, sizeof(reap_seen));
+	reap_seen.path = pi;
+	outs = 0;
+	outs_swallowed = true;
+	return pi;
+}
+
+/* After the reap of the watched path: two live imports before it, none after. */
+static void reap_due(const char *how)
+{
+	struct bgp_copy_audit audit;
+
+	outs_swallowed = false;
+	probe_due("at the reap", "the path reaped", reap_seen.reaps, 1);
+	probe_due("at the reap", "its live imports", reap_seen.before, 2);
+	probe_due("after the reap", "its live imports", reap_seen.after, 0);
+	reap_seen.path = NULL;
+	run_queues();
+	probe_due("after the processing", "RED's live imports",
+		  imports_of(red, NULL, false, ANY_TRANSPORT) - !!vpn_path(peer3, 0) -
+			  !!vpn_path(peer2, 1),
+		  0);
+	bgp_copy_audit(&audit, NULL, NULL);
+	probe_due("after the processing", "the errors of the audit", bgp_copy_audit_errors(&audit),
+		  0);
+	probe_due("after the processing", "the links whose copy is in no table walked",
+		  audit.links_not_found, 0);
+	probe_end_case("the reap of a VPN path with imports", how);
+}
+
+static void reap_selection_cases(void)
+{
+	struct bgp_path_info *pi;
+
+	/* the selection sets the paths of a session that is down aside */
+	session_up(peer2, true);
+	session_up(peer3, true);
+
+	two_importers("10.22.2.0/24");
+	probe_call("a path that is not the best one, withdrawn, then the selection");
+	receive_vpn(peer2, 0, false, 100, 20, NULL);
+	receive_vpn(peer3, 0, false, 100, 10, NULL);
+	run_queues();
+	pi = reap_watched();
+	probe_due("before it", "the path selected", is_selected(pi), false);
+	withdraw_vpn(peer2, 0);
+	probe_due("before the reap", "the withdrawal swallowed", outs, 1);
+	run_queues();
+	probe_due("at the reap", "the path on its destination's list", reap_seen.linked, false);
+	reap_due("off its list, by the selection");
+	two_importers_end();
+
+	/*
+	 * A path flagged removed moves to the head that is not sorted, so the
+	 * state is built: the flag is written where the path is.
+	 */
+	two_importers("10.22.3.0/24");
+	probe_call("a sorted path flagged removed, a new path compared with it");
+	receive_vpn(peer2, 0, false, 100, 20, NULL);
+	receive_vpn(peer3, 0, false, 100, 10, NULL);
+	run_queues();
+	pi = reap_watched();
+	probe_due("before it", "the path selected", is_selected(pi), false);
+	pi->flags_w |= BGP_PATH_REMOVED;
+	receive_vpn(peer2, 1, false, 100, 30, NULL);
+	run_queues();
+	probe_due("at the reap", "the path on its destination's list", reap_seen.linked, true);
+	probe_due("at the reap", "the path not sorted yet", reap_seen.unsorted, false);
+	reap_due("on its sorted list, by the selection");
+	two_importers_end();
+
+	two_importers("10.22.4.0/24");
+	probe_call("the only path, selected, withdrawn, then the selection");
+	receive_vpn(peer2, 0, false, 100, 0, NULL);
+	run_queues();
+	pi = reap_watched();
+	probe_due("before it", "the path selected", is_selected(pi), true);
+	withdraw_vpn(peer2, 0);
+	probe_due("before the reap", "the withdrawal swallowed", outs, 1);
+	run_queues();
+	probe_due("at the reap", "the path on its destination's list", reap_seen.linked, true);
+	reap_due("the winner before, by the selection");
+	two_importers_end();
+
+	session_up(peer2, false);
+	session_up(peer3, false);
+}
+
+/* The forced clearings, in states built by hand: no selection runs them. */
+static void reap_clearing_cases(void)
+{
+	struct work_queue *queue = def->process_queue;
+	struct bgp_clearing_info *cinfo;
+
+	two_importers("10.22.5.0/24");
+	probe_call("the clearing of 192.0.2.2 while bgpd ends");
+	receive_vpn(peer2, 0, false, 100, 0, NULL);
+	run_queues();
+	reap_watched();
+	bm->terminating = true;
+	bgp_clear_route(peer2, AFI_IP, SAFI_MPLS_VPN);
+	bm->terminating = false;
+	probe_due("before the reap", "a withdrawal", outs, 0);
+	reap_due("the clearing of one peer, bgpd ending");
+	two_importers_end();
+
+	two_importers("10.22.6.0/24");
+	probe_call("a batch that clears 192.0.2.2, the base without a process queue");
+	receive_vpn(peer2, 0, false, 100, 0, NULL);
+	run_queues();
+	reap_watched();
+	bgp_clearing_batch_begin(def);
+	assert(bgp_clearing_batch_add_peer(def, peer2));
+	cinfo = bgp_clearing_info_first(&def->clearing_list);
+	assert(cinfo);
+	def->process_queue = NULL;
+	bgp_clear_route_batch(cinfo);
+	def->process_queue = queue;
+	probe_due("at the reap", "the queue of the path's instance", reap_seen.queue, false);
+	probe_due("before the reap", "a withdrawal", outs, 0);
+	reap_due("a batch, no process queue");
+	two_importers_end();
+}
+
+/* Last of all: the tables of the base are cleaned while RED and BLUE import. */
+static void reap_base_end_case(void)
+{
+	two_importers("10.22.7.0/24");
+	probe_call("the tables of the base cleaned while RED and BLUE import");
+	receive_vpn(peer2, 0, false, 100, 0, NULL);
+	run_queues();
+	reap_watched();
+	SET_FLAG(def->flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	bgp_cleanup_routes(def);
+	UNSET_FLAG(def->flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	probe_due("before the reap", "a withdrawal", outs, 0);
+	reap_due("the end of the base");
+	tree_reset();
+	run_queues();
+	import_walks = false;
+	red->vrf_id = blue->vrf_id = VRF_UNKNOWN;
+}
+
+/*
+ * An import made by hand beside the one of the path: the next update of the
+ * path keeps the first and withdraws the other, and the audit counts them.
+ */
+static void second_import_case(void)
+{
+	struct bgp_path_info *pi, *import, *second;
+	struct bgp_copy_audit audit;
+	struct bgp_dest *dest;
+
+	two_importers("10.22.8.0/24");
+	receive_vpn(peer2, 0, false, 100, 0, NULL);
+	run_queues();
+	pi = vpn_path(peer2, 0);
+	import = pi ? import_of(red, pi) : NULL;
+	assert(import);
+	dest = import->net;
+	second = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_IMPORTED, 0, red->peer_self,
+			   bgp_attr_intern(import->attr), dest);
+	bgp_path_info_extra_get(second);
+	second->extra->vrfleak = XCALLOC(MTYPE_BGP_ROUTE_EXTRA_VRFLEAK,
+					 sizeof(*second->extra->vrfleak));
+	bgp_path_info_leak_parent_set(second, pi, BGP_COPY_VRF_IMPORT, 0);
+	second->extra->vrfleak->bgp_orig = bgp_lock(def);
+	bgp_path_info_add(dest, second);
+
+	probe_call("a second import of a path in RED, then the path decided again");
+	bgp_copy_audit(&audit, NULL, NULL);
+	probe_due("before it", "the errors of the audit", bgp_copy_audit_errors(&audit), 1);
+	vpn_leak_to_vrf_update(def, pi, &own_rd, peer2);
+	probe_due("after it", "RED's live imports of the path",
+		  imports_of(red, pi, false, ANY_TRANSPORT), 1);
+	probe_due("after it", "RED's import the first", import_of(red, pi) == import, true);
+	bgp_copy_audit(&audit, NULL, NULL);
+	probe_due("after it", "the errors of the audit", bgp_copy_audit_errors(&audit), 0);
+	probe_end_case("a second import of one path", "repaired by the next update");
+	two_importers_end();
+}
+
+/*
+ * The peer the import policy sees of a static VPN route is the base's own,
+ * at its first import as at every later one: PURPLE (AS 65002) sets a link
+ * bandwidth, which carries the AS of that peer.
+ */
+static bool bandwidth_of_as(const struct bgp_path_info *pi, const char *as)
+{
+	struct ecommunity *ecom = pi ? bgp_attr_get_ecommunity(pi->attr) : NULL;
+
+	return ecom && strstr(ecommunity_str(ecom), as);
+}
+
+static void static_route_peer_case(void)
+{
+	struct route_map *map = route_map_get("PURPLE-BANDWIDTH");
+	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	struct bgp *purple;
+	struct attr attr;
+
+	assert(route_map_add_set(index, "extcommunity bandwidth", "100") == RMAP_COMPILE_SUCCESS);
+	made[I_PURPLE] = true;
+	inst_as[I_PURPLE] = 65002;
+	leak[I_PURPLE] = IMPORT_RT(RT(1)) "," IMPORT_ON;
+	tree_setup();
+	purple = bgp_lookup_by_name("PURPLE");
+	assert(purple);
+	purple->vrf_id = FAKE_VRF_ID + 1;
+	purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = map;
+	assert(str2prefix_rd("65001:1", &own_rd) && str2prefix("10.22.9.0/24", &own_p));
+
+	probe_call("a static VPN route imported at its receipt, then by the walk of PURPLE");
+	reflected_attr(&attr, false);
+	dest = bgp_afi_node_get(def->rib[AFI_IP][SAFI_MPLS_VPN], AFI_IP, SAFI_MPLS_VPN, &own_p,
+				&own_rd);
+	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_STATIC, 0, def->peer_self,
+		       bgp_attr_intern(&attr), dest);
+	bgp_attr_unintern_sub(&attr);
+	bgp_path_info_flags_init(pi, BGP_PATH_VALID);
+	bgp_path_info_add(dest, pi);
+	/* as bgp_static_update() hands it: no peer */
+	vpn_leak_to_vrf_update(def, pi, &own_rd, NULL);
+	probe_due("at its receipt", "the bandwidth of the base's AS",
+		  bandwidth_of_as(import_of(purple, pi), "LB:65001:"), true);
+	__real_vpn_leak_to_vrf_update_all(purple, def, AFI_IP);
+	probe_due("after the walk", "the bandwidth of the base's AS",
+		  bandwidth_of_as(import_of(purple, pi), "LB:65001:"), true);
+	probe_end_case("the peer an import map sees", "a static VPN route");
+
+	vpn_leak_to_vrf_withdraw(pi);
+	bgp_path_info_mark_for_delete(dest, pi);
+	bgp_process(def, dest, pi, AFI_IP, SAFI_MPLS_VPN);
+	bgp_dest_unlock_node(dest);
+	run_queues();
+	purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
+	route_map_index_delete(index, 0);
+	purple->vrf_id = VRF_UNKNOWN;
+	tree_reset();
+	run_queues();
+}
+
+/*
+ * The end of an instance that imports: from the start of its end on it has
+ * no import, also when its RD goes, which decides the accept-own routes
+ * under that RD again, and when something writes an import policy into it.
+ * The tenant ends by a commit of the model, which switched its import off
+ * before, or by a call, with its import on.
+ */
+static struct bgp *ending;
+static struct ending_seen {
+	/* the live imports of the instance after each step of its end */
+	unsigned int unimported;
+	unsigned int policy_written;
+	unsigned int rd_gone;
+	unsigned int steps;
+} ending_seen;
+
+void __wrap_bgp_vpn_leak_unimport(struct bgp *bgp)
+{
+	struct vpn_policy *policy = &bgp->vpn_policy[AFI_IP];
+
+	__real_bgp_vpn_leak_unimport(bgp);
+	if (bgp != ending)
+		return;
+	ending_seen.steps++;
+	ending_seen.unimported = imp_live(bgp, NULL);
+	/* a policy as a writer of it leaves it */
+	if (!policy->rtlist[BGP_VPN_POLICY_DIR_FROMVPN])
+		policy->rtlist[BGP_VPN_POLICY_DIR_FROMVPN] =
+			ecommunity_str2com("65001:1", ECOMMUNITY_ROUTE_TARGET, 0);
+	SET_FLAG(bgp->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT);
+	vpn_leak_postchange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, def, bgp);
+	ending_seen.policy_written = imp_live(bgp, NULL);
+}
+
+void __wrap_vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *old_rd,
+				const struct prefix_rd *new_rd)
+{
+	__real_vpn_leak_rd_changed(afi, old_rd, new_rd);
+	if (!ending || afi != AFI_IP)
+		return;
+	ending_seen.steps++;
+	ending_seen.rd_gone = imp_live(ending, NULL);
+}
+
+static void importer_ends_case(void)
+{
+	struct bgp *made_by_call = NULL;
+	struct vpn_policy *policy;
+	as_t as = 65001;
+	int count;
+
+	/* by a commit */
+	two_importers("10.22.10.0/24");
+	receive_vpn(peer2, 0, false, 100, 0, NULL);
+	run_queues();
+	probe_call("vrf BLUE, which imports, removed by a commit");
+	probe_due("before it", "BLUE's live imports", imp_live(blue, NULL), 1);
+	memset(&ending_seen, 0, sizeof(ending_seen));
+	ending = blue;
+	made[I_BLUE] = false;
+	leak[I_BLUE] = "";
+	tree_setup();
+	ending = NULL;
+	probe_due("in its end", "the steps seen", ending_seen.steps, 1);
+	probe_due("in its end", "the live imports, unimported", ending_seen.unimported, 0);
+	probe_due("in its end", "the live imports, a policy written", ending_seen.policy_written,
+		  0);
+	probe_due("after it", "RED's live import", imp_live(red, NULL), 1);
+	probe_end_case("the end of an instance that imports", "by a commit");
+	made[I_BLUE] = true;
+	tree_setup();
+	blue = bgp_lookup_by_name("BLUE");
+	assert(blue);
+	blue->vrf_id = FAKE_VRF_ID + 1;
+	two_importers_end();
+
+	/*
+	 * by a call, as an instance that bgpd made itself ends: under its RD
+	 * 65001:8 there is an accept-own route, which it refuses while it has
+	 * the RD. RED exports 65001:9, which admits the route.
+	 */
+	leak[I_RED] = RD(7) "," EXPORT_RT(RT(1)) "," LABEL "," EXPORT_ON;
+	import_walks = true;
+	tree_setup();
+	assert(bgp_get(&made_by_call, &as, "BY-CALL", BGP_INSTANCE_TYPE_VRF, NULL,
+		       ASNOTATION_PLAIN) >= 0 &&
+	       made_by_call);
+	made_by_call->vrf_id = FAKE_VRF_ID + 2;
+	policy = &made_by_call->vpn_policy[AFI_IP];
+	assert(str2prefix_rd("65001:8", &policy->tovpn_rd));
+	SET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RD_SET);
+	policy->rtlist[BGP_VPN_POLICY_DIR_FROMVPN] =
+		ecommunity_str2com("65001:1", ECOMMUNITY_ROUTE_TARGET, 0);
+	SET_FLAG(made_by_call->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT);
+	assert(str2prefix_rd("65001:1", &own_rd) && str2prefix("10.22.11.0/24", &own_p));
+	receive_vpn(peer3, 0, false, 100, 0, NULL);
+	assert(str2prefix_rd("65001:8", &own_rd) && str2prefix("10.22.12.0/24", &own_p));
+	receive(true);
+	assert(stored(&count) && count == 1);
+	run_queues();
+	probe_call("an instance that bgpd made, which imports, deleted by a call");
+	probe_due("before it", "its live imports", imp_live(made_by_call, NULL), 1);
+	memset(&ending_seen, 0, sizeof(ending_seen));
+	ending = made_by_call;
+	bgp_delete(made_by_call);
+	ending = NULL;
+	probe_due("in its end", "the steps seen", ending_seen.steps, 2);
+	probe_due("in its end", "the live imports, unimported", ending_seen.unimported, 0);
+	probe_due("in its end", "the live imports, a policy written", ending_seen.policy_written,
+		  0);
+	probe_due("in its end", "the live imports, its RD gone", ending_seen.rd_gone, 0);
+	probe_end_case("the end of an instance that imports", "by a call");
+	withdraw();
+	assert(str2prefix_rd("65001:1", &own_rd) && str2prefix("10.22.11.0/24", &own_p));
+	withdraw_vpn(peer3, 0);
+	run_queues();
+	import_walks = false;
+	tree_reset();
+	run_queues();
+}
+
 int main(void)
 {
 	model_process_startup();
@@ -5401,6 +6032,18 @@ int main(void)
 	export_selection_upa_case();
 	export_selection_metric_case();
 	copy_audit("the selection of an exported prefix");
+
+	import_kept_case();
+	second_import_case();
+	static_route_peer_case();
+	copy_audit("an import kept or withdrawn");
+	reap_selection_cases();
+	reap_clearing_cases();
+	copy_audit("the reap of a VPN path");
+	importer_ends_case();
+	copy_audit("the end of an instance that imports");
+	/* the last one: it leaves the base without tables */
+	reap_base_end_case();
 
 	model_process_shutdown();
 	return probe_failed();
