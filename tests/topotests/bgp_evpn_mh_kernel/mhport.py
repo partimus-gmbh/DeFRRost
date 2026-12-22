@@ -5,7 +5,7 @@
 #
 
 """
-A port that is taken down on one of two leaves, and what the
+A port that is closed or taken down on one of two leaves, and what the
 host attached to both does then. Daemon-free.
 
 Run as root inside a fresh, empty network namespace:
@@ -42,8 +42,11 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 # pylint: disable=C0413
 from mhkx import (
     BCAST,
+    ETH_TEST,
     PACKET_OUTGOING,
     Cap,
+    filters,
+    macb,
     must,
     run_case,
     sh,
@@ -56,9 +59,16 @@ TICK_S = 0.01
 # LACP may move a port again some seconds after its link came up
 SETTLE_S = 6.0
 HOST_MAC = "02:00:00:00:cc:%02x"
+LLDP_MAC = "01:80:c2:00:00:0e"
+ETH_LLDP = 0x88CC
 ETH_SLOW = 0x8809
 ETH_ARP = 0x0806
 SYS_ID = "02:00:00:00:00:aa"
+CLOSED = (
+    "tc qdisc add dev %s clsact",
+    "tc filter add dev %s ingress pref 1 protocol all matchall action drop",
+    "tc filter add dev %s egress pref 1 protocol all matchall action drop",
+)
 
 
 def ms(seconds):
@@ -82,8 +92,22 @@ def link(dev):
     return json.loads(sh("ip -d -j link show dev %s" % dev)[1])[0]
 
 
+def close_port(dev):
+    must(*[c % dev for c in CLOSED])
+
+
+def open_port(dev):
+    must("tc qdisc del dev %s clsact" % dev)
+
+
 def etype(frame):
     return struct.unpack("!H", frame[12:14])[0]
+
+
+def learned(br, dev):
+    """The addresses a bridge learned at a port."""
+    rows = json.loads(sh("bridge -j fdb show br %s brport %s" % (br, dev))[1] or "[]")
+    return sorted({r["mac"] for r in rows if r.get("state") != "permanent"})
 
 
 class Port:
@@ -345,6 +369,107 @@ def case_blocking(state, leaf="bond"):
     return res
 
 
+# -- the closed port ---------------------------------------------------------
+
+
+def tag8021q(vid, src, tag):
+    b = tagged(BCAST, src, tag)
+    return b[:12] + struct.pack("!HH", 0x8100, vid) + b[12:]
+
+
+def lldp(src):
+    return macb(LLDP_MAC) + macb(src) + struct.pack("!H", ETH_LLDP) + b"\0" * 46
+
+
+def vlan_device(dev, vid=200):
+    must(
+        "ip link add link %s name v%s type vlan id %d" % (dev, dev, vid),
+        "ip link set v%s up" % dev,
+    )
+    return Port("v" + dev, ETH_TEST)
+
+
+def case_closed(where="b2", host="802.3ad", leaf="bond"):
+    """Everything is dropped at both hooks of a device of leaf 2 and its
+    link stays up."""
+    p = Pair(host, leaf=leaf, one_id=host == "802.3ad")
+    ends = {1, 2}
+    if host != "802.3ad":
+        until(lambda: carrier("e2"))
+        must("ip link set h0 type bond active_slave e2")
+        ends = {2}
+
+    def ready(t):
+        return set(t["up"].values()) == ends and len(t["up"]) == FLOWS
+
+    vdev = vlan_device("b2")
+    hv = Port("h0", ETH_TEST)
+    sock = {
+        "all": Port(p.member % 2),
+        "lldp": Port(p.member % 2, ETH_LLDP),
+        "far": Port("e2"),
+    }
+
+    def look(name):
+        """The VLAN device both ways, LLDP both ways, what was learned."""
+        for s in list(sock.values()) + [vdev, hv]:
+            s.take()
+        for f in range(FLOWS):
+            p.out["h0"].put(tag8021q(200, HOST_MAC % f, "vlan-in"))
+        r = {"vlan_out_errno": vdev.put(tagged(BCAST, HOST_MAC % 0x40, "vlan-out"))}
+        sock["far"].put(lldp(HOST_MAC % 0x41))
+        r["lldp_out_errno"] = sock["all"].put(lldp(HOST_MAC % 0x42))
+        r["vlan_in"] = sum(b"vlan-in" in b for b in vdev.take())
+        r["vlan_out"] = sum(b"vlan-out" in b for b in hv.take())
+        for s in ("all", "lldp"):
+            r["lldp_in_%s" % s] = sum(etype(b) == ETH_LLDP for b in sock[s].take())
+        r["lldp_out"] = sum(etype(b) == ETH_LLDP for b in sock["far"].take())
+        r["learned"] = len(learned("br2", "b2"))
+        res[name].update(r)
+
+    res = {"open": p.watch(want=ready)}
+    look("open")
+    close_port(where)
+    must("ip link set b2 type bridge_slave fdb_flush")
+    # longer than three of LACP's fast periods
+    res["closed"] = p.watch(atleast=6.0, limit=6.0)
+    look("closed")
+    open_port(where)
+    res["opened"] = p.watch(want=ready)
+    look("opened")
+    return res
+
+
+def case_closed_link(leaf="bond"):
+    """The drops of a closed port, when its link goes and comes back."""
+    p = Pair("802.3ad" if leaf == "bond" else "active-backup", leaf=leaf)
+    p.watch()
+    close_port("b2")
+    host = Port("e2", 0)
+    must(p.hold(2), "ip link set b2 down", "ip link set b2 up", p.hold(2, False))
+    res = {"carrier": until(lambda: carrier("b2") == 1, 10)}
+    res["forwarding"] = until(lambda: port_state("b2") == "forwarding")
+    seen, got = Port("h2"), []
+
+    def dropped():
+        host.put(tagged(BCAST, HOST_MAC % 0x51, "closed"))
+        return filters("b2", "ingress")[0]["pkts"][0] > 0
+
+    def passes():
+        host.put(tagged(BCAST, HOST_MAC % 0x52, "open"))
+        got.extend(seen.take())
+        return any(b"open" in b for b in got)
+
+    # a bond with carrier may take its member's frames only later
+    res["dropped"] = until(dropped, 10)
+    open_port("b2")
+    res["passes"] = until(passes, 10)
+    res["closed_passed"] = any(b"closed" in b for b in got)
+    macs = learned("br2", "b2")
+    res["learned"] = [HOST_MAC % n in macs for n in (0x51, 0x52)]
+    return res
+
+
 # -- protodown ---------------------------------------------------------------
 
 KINDS = {
@@ -468,7 +593,9 @@ def case_protodown_member():
 CASES = {
     "takeover": case_takeover,
     "held": case_held,
+    "closed": case_closed,
     "blocking": case_blocking,
+    "closed-link": case_closed_link,
     "protodown": case_protodown,
     "protodown-member": case_protodown_member,
 }

@@ -13,8 +13,8 @@ the destination MAC, the clear of the mark at the SVI, and the bridge's
 backup port. No daemon runs: every case is mhkx.py, or mhtc.py for the tc
 messages themselves, in a fresh network namespace, on the single VXLAN
 device in external mode and on a per-VNI device, with an IPv4 or an IPv6
-underlay. mhport.py has the port of a leaf that is taken down, and
-the host behind it.
+underlay. mhport.py has the port of a leaf that is closed or taken down,
+and the host behind it.
 
 - flower's enc_src_ip matches the outer source on the single VXLAN
   device. skbedit writes the field under its mask, and with control
@@ -78,6 +78,13 @@ the host behind it.
   within the request, and says nothing. Listening and disabled stay, until
   the port's link comes up: it forwards then, whatever it was set to. With
   the kernel's STP a request for a state is refused.
+- A drop of everything at both hooks of a bond leaves LACP on its member
+  alone: the host keeps the link in its bundle, or as its active one, and
+  what it sends there is lost. The bridge learns nothing and a VLAN device
+  on the bond neither gets nor sends a frame. On the member itself the drop
+  ends LACP.
+- The drops stay through the port's link, which the bridge answers with
+  the forwarding state.
 
 Cases whose result is only recorded log it and assert nothing beyond what
 holds: enc_src_ip on a per-VNI device, skbedit with control "pipe", a
@@ -88,6 +95,7 @@ Each case writes what the kernel did to NAME.json in the test's log
 directory and to the log.
 """
 
+import errno
 import json
 import os
 import re
@@ -858,6 +866,63 @@ def test_bridge_state_of_a_port(logdir, state, leaf):
         assert len(res["set_without_link"]["refused"]) == 1
     assert len(res["set_under_stp"]["refused"]) == 1
     assert got["set_under_stp"] == "forwarding"
+
+
+@pytest.mark.parametrize(
+    "where,host,leaf",
+    [
+        ("b2", "802.3ad", "bond"),
+        ("bm2", "802.3ad", "bond"),
+        ("b2", "active-backup", "bond"),
+        ("b2", "active-backup", "plain"),
+    ],
+)
+def test_closed_port(logdir, where, host, leaf):
+    "Everything dropped at both hooks of a leaf's port, or of its member."
+    name = "closed-%s-%s-%s" % (where, host, leaf)
+    kind = {"where": where, "host": host, "leaf": leaf}
+    res = run(logdir, name, "closed", script="mhport.py", **kind)
+    lacp = host == "802.3ad"
+    before = {"1": 4, "2": 4} if lacp else {"1": 0, "2": 8}
+    for n in ("open", "opened"):
+        st = res[n]
+        assert st["host_flows"] == before, n
+        assert st["vlan_in"] == before["2"], n
+        assert (st["vlan_out"], st["vlan_out_errno"]) == (1, 0), n
+        assert (st["lldp_in_all"], st["lldp_in_lldp"], st["lldp_out"]) == (1, 1, 1), n
+        assert st["learned"] >= before["2"], n
+    st = res["closed"]
+    assert st["carrier"]["e2"] == st["carrier"]["b2"] == 1
+    assert (st["learned"], st["vlan_in"], st["vlan_out"]) == (0, 0, 0)
+    assert st["vlan_out_errno"] == errno.ENOBUFS
+    # a socket for all frames sits before the drop, one for a type behind it
+    assert (st["lldp_in_all"], st["lldp_in_lldp"]) == (1, 0)
+    # what the member sends does not meet the bond's drop
+    assert st["lldp_out"] == (1 if (where, leaf) == ("b2", "bond") else 0)
+    if where == "bm2":
+        # LACP ends and the host goes to the other leaf with everything
+        assert (st["bundle"], st["lacpdus"]["2"]) == (1, 0)
+        assert (st["host_flows"], st["host_ms"] < 6000) == ({"1": 8, "2": 0}, True)
+        logger.info("%s: in the bundle again after %s ms", name, res["opened"])
+        return
+    assert st["host_flows"] == {"1": before["1"], "2": 0}
+    assert st["host_ms"] is None
+    if lacp:
+        assert st["bundle"] == 2
+        assert st["lacpdus"]["2"] >= 4
+    # it is open at once
+    assert res["opened"]["host_ms"] < 500
+
+
+@pytest.mark.parametrize("leaf", ["bond", "plain"])
+def test_closed_port_after_its_link(logdir, leaf):
+    "The port's link goes and comes back: it forwards for the bridge, not for tc."
+    name = "closed-link-%s" % leaf
+    res = run(logdir, name, "closed-link", script="mhport.py", leaf=leaf)
+    assert res["carrier"] and res["forwarding"]
+    assert res["dropped"] and res["passes"]
+    assert not res["closed_passed"]
+    assert res["learned"] == [False, True]
 
 
 if __name__ == "__main__":
