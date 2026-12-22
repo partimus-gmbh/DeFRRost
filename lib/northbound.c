@@ -1610,12 +1610,12 @@ static int nb_candidate_edit_tree_add(struct nb_config *candidate,
 		}
 	}
 
-	if (existing && operation == NB_OP_REPLACE) {
-		if (root)
-			while (candidate->dnode)
-				nb_edit_journal_remove(&journal, candidate->dnode);
-		else
-			nb_edit_journal_remove(&journal, existing);
+	if (operation == NB_OP_REPLACE && root) {
+		/* all of it goes, also when it does not hold the first of the data */
+		while (candidate->dnode)
+			nb_edit_journal_remove(&journal, candidate->dnode);
+	} else if (operation == NB_OP_REPLACE && existing) {
+		nb_edit_journal_remove(&journal, existing);
 	}
 	err = nb_edit_journal_merge(&journal, tree);
 	nb_edit_journal_end(&journal, !err);
