@@ -237,4 +237,89 @@ for case in [
 ]:
     TestZebraEvpnL2.okfail(case)
 
+for case in [
+    "domain gone: every bridge domain ends",
+    "domain gone: none is left",
+    "domain gone: the read that ran is not complete",
+    "domain gone: no EVPN VRF",
+    "domain gone: the kernel's late answer says nothing",
+    "domain gone: declared again, the request kept is answered",
+    "domain gone: declared again, the read is complete",
+    "domain gone: declared again, nothing of before",
+    "domain gone: ran to the end",
+    "read fails: the answer",
+    "read fails: the VNI with the hosts zebra has",
+    "read fails: the next one",
+    "read fails: the next one, the same",
+    "read fails: they are the same instances",
+    "read fails: ran to the end",
+]:
+    TestZebraEvpnL2.okfail(case)
+
+OFF_SHOWS = [
+    "show evpn mac vni all vtep 192.0.2.1",
+    "show evpn mac vni all vtep 192.0.2.1 json",
+    "show evpn mac vni all",
+    "show evpn mac vni all json",
+    "show evpn mac vni all detail",
+    "show evpn mac vni all detail json",
+    "show evpn mac vni all duplicate",
+    "show evpn mac vni 101",
+    "show evpn mac vni 101 json",
+    "show evpn mac vni 101 mac 02:00:00:00:01:01",
+    "show evpn mac vni 101 vtep 192.0.2.1",
+    "show evpn mac vni 101 duplicate",
+    "show evpn arp-cache vni all",
+    "show evpn arp-cache vni all json",
+    "show evpn arp-cache vni all detail",
+    "show evpn arp-cache vni all duplicate",
+    "show evpn arp-cache vni 101",
+    "show evpn arp-cache vni 101 ip 10.1.0.1",
+    "show evpn arp-cache vni 101 vtep 192.0.2.1",
+    "show evpn arp-cache vni 101 duplicate",
+    "show evpn vni",
+    "show evpn vni json",
+    "show evpn vni detail",
+    "show evpn vni 101",
+    "show evpn es-evi",
+    "show evpn es-evi json",
+    "show evpn es-evi vni 101",
+    "show evpn",
+    "show evpn json",
+    "show evpn domain",
+    "show evpn domain json",
+]
+
+
+def off_shows(when):
+    "Every show while EVPN is off, in the order the program asks."
+    for show in OFF_SHOWS:
+        TestZebraEvpnL2.okfail("off, %s: %s" % (when, show))
+
+
+off_shows("no domain yet")
+
+for case in [
+    "off, no domain yet: a segment made",
+    "off, no domain yet: with it nothing detects duplicates",
+    "off, no domain yet: without it they are detected",
+    "off: no instance is found",
+]:
+    TestZebraEvpnL2.okfail(case)
+
+off_shows("the domain gone")
+off_shows("no underlay")
+
+for case in [
+    "off: a held L3VNI is shown",
+    "off: no instance for a host",
+    "off: ran to the end",
+    "bgpd gone: before",
+    "bgpd gone: the host stays, what it told does not",
+    "bgpd gone: the next one has the host",
+    "bgpd gone with graceful restart: what it told stays",
+    "bgpd gone: ran to the end",
+]:
+    TestZebraEvpnL2.okfail(case)
+
 TestZebraEvpnL2.onesimple("end.")

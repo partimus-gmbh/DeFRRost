@@ -494,6 +494,8 @@ static void in_child(const char *name, void (*rows)(void))
 }
 
 #define BOTH_TOLD "101 1 MACs, 1 VTEPs; 102 1 MACs, 1 VTEPs"
+/* and a host of zebra's own on VNI 101 */
+#define BOTH_TOLD_HOST "101 2 MACs, 1 VTEPs; 102 1 MACs, 1 VTEPs"
 #define BOTH_NEW  "101 0 MACs, 0 VTEPs; 102 0 MACs, 0 VTEPs"
 
 /* VNI 101 and 102 announced, each with a MAC and a VTEP bgpd told */
@@ -1723,6 +1725,207 @@ static void replay_underlay_renamed_rows(void)
 	      zebra_vrf_get_evpn_id() == U_ID ? "yes" : "no", "yes");
 }
 
+/* ------------------------------------------------------------------ */
+/* the domain goes, and EVPN while it is off                          */
+/* ------------------------------------------------------------------ */
+
+/* the answers to requests for all from first on, "DONE vrf 0 all vni 0 ..." without their start */
+static void check_dones(const char *name, unsigned int first, const char *want)
+{
+	static const char head[] = "all vni 0";
+	const char *text;
+	char got[256] = "";
+	unsigned int i;
+
+	zebra_settle();
+	for (i = first; i < sent_count(); i++) {
+		if (sent_at(i)->command != ZEBRA_EVPN_REPLAY_DONE)
+			continue;
+		text = strstr(sent_at(i)->text, head);
+		if (!text)
+			continue;
+		text += strlen(head);
+		snprintfrr(got + strlen(got), sizeof(got) - strlen(got), "%sdone%s",
+			   got[0] ? ", " : "", text);
+	}
+	check(name, got, want);
+}
+
+/* The domain is removed under a full read that runs, and declared again. */
+static void domain_gone_rows(void)
+{
+	unsigned int first;
+
+	both_told(false);
+	bgpd_ask_all();
+	first = sent_count();
+	declare_json(NO_DOMAIN_JSON);
+	check_told("domain gone: every bridge domain ends", first, "end 101, end 102");
+	check_held("domain gone: none is left", "101 none; 102 none");
+	check_dones("domain gone: the read that ran is not complete", first,
+		    "done incomplete not ready");
+	check("domain gone: no EVPN VRF", zebra_evpn_on() ? "on" : "off", "off");
+	first = sent_count();
+	kernel_reads_end();
+	check_sent("domain gone: the kernel's late answer says nothing", first, "");
+	declare(RED_BD("bd1", "101"));
+	kernel_reads_end();
+	check_told("domain gone: declared again, the request kept is answered", first, "start 101");
+	check_dones("domain gone: declared again, the read is complete", first, "done");
+	check_held("domain gone: declared again, nothing of before",
+		   "101 0 MACs, 0 VTEPs; 102 none");
+}
+
+/* A read of the kernel fails: the answer says so, and the next read is whole. */
+static void read_fails_rows(void)
+{
+	unsigned int first;
+
+	both_told(false);
+	host_port = port_new();
+	mac_told(11, 1);
+	zebra_settle();
+	first = sent_count();
+	zebra_vxlan_evpn_replay_reads_fail(true);
+	bgpd_ask_all();
+	kernel_reads_end();
+	zebra_vxlan_evpn_replay_reads_fail(false);
+	check_dones("read fails: the answer", first, "done incomplete");
+	check_hosts("read fails: the VNI with the hosts zebra has", first, 101, "VNI, +1");
+	first = sent_count();
+	bgpd_ask_all();
+	kernel_reads_end();
+	check_dones("read fails: the next one", first, "done");
+	check_hosts("read fails: the next one, the same", first, 101, "VNI, +1");
+	check_held("read fails: they are the same instances", BOTH_TOLD_HOST);
+}
+
+static char *show_by(const char *cmd)
+{
+	struct vty *vty = vty_new();
+	static char *out;
+
+	vty->type = VTY_TERM;
+	vty->node = ENABLE_NODE;
+	assert(cmd_execute(vty, cmd, NULL, 0) == CMD_SUCCESS);
+	free(out);
+	out = strdup(vty->obuf ? buffer_getstr(vty->obuf) : "");
+	return out;
+}
+
+/* While EVPN is off no show has an instance to say, and none needs an EVPN VRF. */
+static void off_shows(const char *when)
+{
+	static const char *const shows[] = {
+		"show evpn mac vni all vtep 192.0.2.1",
+		"show evpn mac vni all vtep 192.0.2.1 json",
+		"show evpn mac vni all",
+		"show evpn mac vni all json",
+		"show evpn mac vni all detail",
+		"show evpn mac vni all detail json",
+		"show evpn mac vni all duplicate",
+		"show evpn mac vni 101",
+		"show evpn mac vni 101 json",
+		"show evpn mac vni 101 mac 02:00:00:00:01:01",
+		"show evpn mac vni 101 vtep 192.0.2.1",
+		"show evpn mac vni 101 duplicate",
+		"show evpn arp-cache vni all",
+		"show evpn arp-cache vni all json",
+		"show evpn arp-cache vni all detail",
+		"show evpn arp-cache vni all duplicate",
+		"show evpn arp-cache vni 101",
+		"show evpn arp-cache vni 101 ip 10.1.0.1",
+		"show evpn arp-cache vni 101 vtep 192.0.2.1",
+		"show evpn arp-cache vni 101 duplicate",
+		"show evpn vni",
+		"show evpn vni json",
+		"show evpn vni detail",
+		"show evpn vni 101",
+		"show evpn es-evi",
+		"show evpn es-evi json",
+		"show evpn es-evi vni 101",
+		"show evpn",
+		"show evpn json",
+		"show evpn domain",
+		"show evpn domain json",
+	};
+	char name[128];
+	size_t i;
+
+	for (i = 0; i < array_size(shows); i++) {
+		snprintfrr(name, sizeof(name), "off, %s: %s", when, shows[i]);
+		check(name, strstr(show_by(shows[i]), "02:00:00:00:01:01") ? "a host" : "no host",
+		      "no host");
+	}
+}
+
+/* A local segment is the first one while EVPN is off: detection of duplicates is off with it. */
+static void segment_off(const char *when)
+{
+	esi_t esi = { { 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9 } }, no_esi = {};
+	struct interface *port = dev_new("es-port", ZEBRA_IF_BOND, VRF_DEFAULT);
+	struct zebra_if *zif = port->info;
+	char name[128];
+
+	set_up(port, true);
+	zebra_evpn_if_init(zif);
+
+	snprintfrr(name, sizeof(name), "off, %s: a segment made", when);
+	check(name, zebra_evpn_mh_do_dup_addr_detect() ? "detects" : "does not", "detects");
+	zebra_evpn_es_type0_esi_update(zif, &esi);
+	snprintfrr(name, sizeof(name), "off, %s: with it nothing detects duplicates", when);
+	check(name, zebra_evpn_mh_do_dup_addr_detect() ? "detects" : "does not", "does not");
+	zebra_evpn_es_type0_esi_update(zif, &no_esi);
+	snprintfrr(name, sizeof(name), "off, %s: without it they are detected", when);
+	check(name, zebra_evpn_mh_do_dup_addr_detect() ? "detects" : "does not", "detects");
+}
+
+static void off_rows(void)
+{
+	off_shows("no domain yet");
+	segment_off("no domain yet");
+	check("off: no instance is found", zebra_evpn_lookup(101) ? "one" : "none", "none");
+	both_told(false);
+	host_port = port_new();
+	mac_told(11, 1);
+	declare_json(NO_DOMAIN_JSON);
+	off_shows("the domain gone");
+	/* the domain is there, its underlay is not active */
+	vrf_device_gone("U");
+	declare_as("dc", "U", true, L3VPN_JSON("dc"), RED_BD("bd1", "101"));
+	off_shows("no underlay");
+	check("off: a held L3VNI is shown",
+	      strstr(show_by("show evpn vni 4001"), "4001") ? "yes" : "no", "yes");
+	mac_told(11, 1);
+	zebra_settle();
+	check("off: no instance for a host", zebra_evpn_lookup(101) ? "one" : "none", "none");
+}
+
+/* bgpd goes: what it told goes, of every tenant, and what zebra has stays. */
+static void bgpd_gone_rows(void)
+{
+	unsigned int first;
+
+	both_told(false);
+	host_port = port_new();
+	mac_told(11, 1);
+	zebra_settle();
+	check_held("bgpd gone: before", BOTH_TOLD_HOST);
+	bgpd_close(bgpd_session(), false);
+	check_held("bgpd gone: the host stays, what it told does not",
+		   "101 1 MACs, 0 VTEPs; 102 0 MACs, 0 VTEPs");
+	first = sent_count();
+	bgpd_back();
+	bgpd_ask_all();
+	kernel_reads_end();
+	check_hosts("bgpd gone: the next one has the host", first, 101, "VNI, +1");
+	remote_told(101);
+	queue_settle();
+	bgpd_close(bgpd_session(), true);
+	check_held("bgpd gone with graceful restart: what it told stays",
+		   "101 2 MACs, 1 VTEPs; 102 0 MACs, 0 VTEPs");
+}
+
 static int no_results(struct dplane_ctx_list_head *ctxs)
 {
 	return 0;
@@ -1759,6 +1962,7 @@ int main(int argc, char **argv)
 	zebra_rib_init();
 	zebra_evpn_init();
 	zebra_vxlan_init();
+	zebra_vty_init();
 	zebra_neigh_init();
 	vrfs_make();
 	bgpd_connect();
@@ -1810,6 +2014,10 @@ int main(int argc, char **argv)
 	in_child("order, a shared subnet: ran to the end", order_shared_rows);
 	in_child("segments: ran to the end", order_segment_rows);
 	in_child("underlay renamed, all asked for: ran to the end", replay_underlay_renamed_rows);
+	in_child("domain gone: ran to the end", domain_gone_rows);
+	in_child("read fails: ran to the end", read_fails_rows);
+	in_child("off: ran to the end", off_rows);
+	in_child("bgpd gone: ran to the end", bgpd_gone_rows);
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
