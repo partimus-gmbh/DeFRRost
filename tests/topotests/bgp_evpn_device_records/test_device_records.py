@@ -14,7 +14,9 @@ start dump. Then the cases of link_cases.py run with the recorder in r1's
 namespace, and after each case:
 
 - the records equal the kernel's list by index, name, kind, master, slave type,
-  lower link and up. A port of a bridge deleted in the case may keep the
+  lower link, up, and what the kind's own data says: a VLAN device's id, a
+  bridge's filtering, a VXLAN device's mode, VNI, source, port and remote, and
+  every device's Ethernet address. A port of a bridge deleted in the case may keep the
   deleted bridge as its master (bound, not live) where the kernel sent no
   detach before the bridge's delete.
 - every message the recorder saw since a base (a show taken while zebra and the
@@ -32,6 +34,7 @@ namespace, and after each case:
   of cases that establish their counts is logged and printed.
 """
 
+import ipaddress
 import json
 import os
 import sys
@@ -74,7 +77,16 @@ KINDS = {
 }
 SLAVE_KINDS = {"vrf": "vrf", "bridge": "bridge", "bond": "bond"}
 TYPED_KINDS = ("vxlan", "gre", "gretap", "ip6gre", "ip6gretap")
-CHANGES = ("attachment", "kind", "name", "slaveType", "flags", "link")
+# what a link message says of a device's address and of its kind's own data
+ADDRESS_FACTS = ("mac",)
+KIND_FACTS = {
+    "vlan": ("vlanId",),
+    "bridge": ("vlanFiltering",),
+    "vxlan": ("vxlanMode", "vni", "sourceAddress", "udpPort", "remoteAddress"),
+}
+DATA_FACTS = ADDRESS_FACTS + tuple(k for keys in KIND_FACTS.values() for k in keys)
+CHANGES = ("attachment", "kind", "name", "slaveType", "flags", "link") + DATA_FACTS
+ARPHRD_ETHER = 1
 CLASSES = (
     "made",
     "ended",
@@ -129,7 +141,38 @@ def lower(index):
     )
 
 
+def mac_or_none(mac):
+    return None if mac == "00:00:00:00:00:00" else mac
+
+
 # The kernel's list, in the record's terms
+
+
+def kernel_data_facts(d, kind):
+    """The facts of the address and of the kind's own data."""
+    mac = d.get("address")
+    if mac is None:
+        facts = {"mac": "unknown"}
+    else:
+        facts = {"mac": mac_or_none(mac) if len(mac) == 17 else None}
+    data = d.get("linkinfo", {}).get("info_data")
+    if data is None:
+        facts.update({k: "unknown" for k in KIND_FACTS.get(kind, ())})
+    elif kind == "vlan":
+        facts["vlanId"] = data["id"]
+    elif kind == "bridge":
+        facts["vlanFiltering"] = bool(data["vlan_filtering"])
+    elif kind == "vxlan":
+        single = bool(data.get("external"))
+        facts["vxlanMode"] = "single" if single else "perVni"
+        facts["vni"] = None if single else data["id"] or None
+        facts["sourceAddress"] = data.get("local", data.get("local6"))
+        facts["udpPort"] = data["port"]
+        # the IPv6 ones have names of their own
+        facts["remoteAddress"] = (
+            None if single else data.get("group", data.get("remote"))
+        )
+    return facts
 
 
 def kernel_facts(devs):
@@ -162,6 +205,7 @@ def kernel_facts(devs):
             "lowerLink": link,
             "up": "UP" in d.get("flags", []),
         }
+        out[d["ifindex"]].update(kernel_data_facts(d, kind))
     return out
 
 
@@ -185,6 +229,7 @@ def against_kernel(case, records, devs, exempt):
             "lowerLink": r["lowerLink"],
             "up": r["up"],
         }
+        mine.update({key: r[key] for key in DATA_FACTS if key in r})
         if mine["master"] != k["master"] and k["master"] == 0:
             m = r["master"]
             # the fallback of a bridge's delete: no detach came before it
@@ -202,6 +247,72 @@ def against_kernel(case, records, devs, exempt):
 
 
 # The messages replayed on the records, as the note's rules give them
+
+
+def octets(value):
+    """The number of octets of a recorded attribute, -1 without it."""
+    return -1 if value is None else len(value) // 2
+
+
+def number(value, order=sys.byteorder):
+    return int.from_bytes(bytes.fromhex(value), order)
+
+
+def address_fact(value, length):
+    """An address attribute: absent and zero are none, a wrong length unknown."""
+    if value is None:
+        return None
+    if octets(value) != length:
+        return "unknown"
+    addr = ipaddress.ip_address(bytes.fromhex(value))
+    return None if addr.is_unspecified else str(addr)
+
+
+def vxlan_facts_of(m):
+    raw = m["raw"]
+    if raw["local"] is not None:
+        source = address_fact(raw["local"], 4)
+    else:
+        source = address_fact(raw["local6"], 16)
+    facts = {
+        "vxlanMode": "unknown",
+        "vni": "unknown",
+        "sourceAddress": source,
+        "udpPort": "unknown",
+        "remoteAddress": "unknown",
+    }
+    if octets(raw["port"]) >= 2:
+        facts["udpPort"] = number(raw["port"], "big") or None
+    if m["collectMetadata"]:
+        facts.update({"vxlanMode": "single", "vni": None, "remoteAddress": None})
+    elif m["collectMetadata"] == 0:
+        facts["vxlanMode"] = "perVni"
+        facts["vni"] = "unknown" if m["vni"] is None else m["vni"] or None
+        facts["remoteAddress"] = address_fact(raw["group"], 4)
+    return facts
+
+
+def data_facts_of(m, kind):
+    """The facts of the address and of the kind's own data."""
+    if octets(m["address"]) == 6:
+        mac = ":".join(m["address"][i : i + 2] for i in range(0, 12, 2))
+        facts = {"mac": mac_or_none(mac)}
+    elif m["address"] is None or m["hwType"] == ARPHRD_ETHER:
+        facts = {"mac": "unknown"}
+    else:
+        facts = {"mac": None}
+    facts.update({k: "unknown" for k in KIND_FACTS.get(kind, ())})
+    if not m["infoData"]:
+        return facts
+    if kind == "vxlan":
+        facts.update(vxlan_facts_of(m))
+    elif kind == "bridge":
+        told = {"00": False, "01": True}
+        facts["vlanFiltering"] = told.get(m["raw"]["vlanFiltering"], "unknown")
+    elif kind == "vlan" and octets(m["raw"]["vlanId"]) >= 2:
+        vid = number(m["raw"]["vlanId"])
+        facts["vlanId"] = vid if vid < 4095 else "unknown"
+    return facts
 
 
 def facts_of(m):
@@ -225,7 +336,7 @@ def facts_of(m):
     else:
         link = lower(m["link"] or 0)
     flags = m["flags"] & FLAGS_MASK
-    return {
+    facts = {
         "name": m["name"],
         "kind": kind,
         "slaveType": slave,
@@ -235,6 +346,8 @@ def facts_of(m):
         "master": m["master"] or 0,
         "lowerLink": link,
     }
+    facts.update(data_facts_of(m, kind))
+    return facts
 
 
 def accepted(m):
@@ -359,6 +472,13 @@ class Replay:
             if old[key] != f[key]:
                 changes.append(flag)
             old[key] = f[key]
+        for key in DATA_FACTS:
+            # a fact of another kind is unknown and not shown
+            if old.get(key, "unknown") != f.get(key, "unknown"):
+                changes.append(key)
+            old.pop(key, None)
+            if key in f:
+                old[key] = f[key]
         old["up"], old["running"] = f["up"], f["running"]
         for flag in changes:
             self.delta["changes"][flag] += 1
@@ -460,6 +580,12 @@ def against_replay(replay, before, after, inc_base, att_base):
         ):
             if w[key] != h.get(key):
                 diff.setdefault(index, {})[key] = [w[key], h.get(key)]
+        for key in DATA_FACTS:
+            if w.get(key, "not shown") != h.get(key, "not shown"):
+                diff.setdefault(index, {})[key] = [
+                    w.get(key, "not shown"),
+                    h.get(key, "not shown"),
+                ]
     if not new_order(incs, inc_base):
         diff["incarnations"] = {"base": inc_base, "replayAndShow": sorted(incs)}
     if not new_order(atts, att_base):
