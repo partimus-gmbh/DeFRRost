@@ -4205,6 +4205,38 @@ static void bgp_process_evpn_route_injection(struct bgp *bgp, afi_t afi,
 }
 
 /*
+ * The selection of a destination of bgp has run and written what an export
+ * route-map reads of it: the selected path, the number of its multipaths and
+ * their cumulative bandwidth. The paths this changed are passed to the VPN
+ * export: the old and the new selected path, or the unchanged one when its
+ * multipaths have another number or bandwidth (bandwidth_changed). Without an
+ * export route-map the export reads nothing of the selection. An old path
+ * that is removed or whose peer is down is not passed: its reap or the
+ * clearing of the peer withdraws its copy.
+ */
+static void bgp_process_vpn_export(struct bgp *bgp, afi_t afi, safi_t safi,
+				   struct bgp_path_info *new_select,
+				   struct bgp_path_info *old_select, bool bandwidth_changed)
+{
+	if ((afi != AFI_IP && afi != AFI_IP6) || safi != SAFI_UNICAST)
+		return;
+
+	if (bgp->inst_type != BGP_INSTANCE_TYPE_VRF && bgp->inst_type != BGP_INSTANCE_TYPE_DEFAULT)
+		return;
+
+	if (!bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN])
+		return;
+
+	if (old_select && old_select != new_select &&
+	    !CHECK_FLAG(old_select->flags, BGP_PATH_REMOVED) &&
+	    !bgp_path_peer_down(bgp, old_select))
+		vpn_leak_from_vrf_update(bgp_get_default(), bgp, old_select);
+
+	if (new_select && (new_select != old_select || bandwidth_changed))
+		vpn_leak_from_vrf_update(bgp_get_default(), bgp, new_select);
+}
+
+/*
  * Utility to determine whether a particular path_info should use
  * the IMPLICIT_NULL label. This is pretty specialized: it's only called
  * in a path where we basically _know_ this is a BGP-LU route.
@@ -4495,6 +4527,7 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 	struct bgp_path_info *new_select;
 	struct bgp_path_info *old_select;
 	struct bgp_path_info_pair old_and_new;
+	bool bandwidth_changed;
 	int debug = 0;
 	struct bgp_debug_vrf dv = {
 		.name = "Unknown",
@@ -4573,6 +4606,7 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 			   afi, safi);
 	old_select = old_and_new.old;
 	new_select = old_and_new.new;
+	bandwidth_changed = new_select && CHECK_FLAG(new_select->flags, BGP_PATH_LINK_BW_CHG);
 
 	if (safi == SAFI_UNICAST && is_srv6_unicast_enabled(bgp, afi))
 		bgp_srv6_unicast_register_route(bgp, afi, dest, new_select);
@@ -4644,6 +4678,7 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 		bgp_zebra_clear_route_change_flags(dest);
 		UNSET_FLAG(dest->flags, BGP_NODE_ZEBRA_ANNOUNCE_EARLY);
 		UNSET_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED);
+		bgp_process_vpn_export(bgp, afi, safi, new_select, old_select, bandwidth_changed);
 		return;
 	}
 
@@ -4729,6 +4764,8 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 
 	UNSET_FLAG(dest->flags, BGP_NODE_ZEBRA_ANNOUNCE_EARLY);
 	UNSET_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED);
+
+	bgp_process_vpn_export(bgp, afi, safi, new_select, old_select, bandwidth_changed);
 
 	/* Reap old select bgp_path_info, if it has been removed */
 	if (old_select && CHECK_FLAG(old_select->flags, BGP_PATH_REMOVED))
