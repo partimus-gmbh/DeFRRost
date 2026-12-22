@@ -5943,6 +5943,21 @@ int bgp_evpn_nlri_keyed_malformed(struct peer *peer, afi_t afi, safi_t safi, str
 }
 
 /*
+ * A MAC/IP route is about a host, and an all-zero or a group MAC address
+ * (broadcast is one) is no host's. In a VXLAN device's FDB the all-zero MAC
+ * stands for the flood list.
+ *
+ * RFC 7543 1.1 gives a MAC/IP route of the all-zero MAC a meaning of its
+ * own, the Unknown MAC Route (RFC 9014 3.5.1 uses it). bgpd does not
+ * implement it: whoever does lets that route pass here and keeps it from
+ * being installed as a host's.
+ */
+static bool evpn_type2_mac_is_host(const struct ethaddr *mac)
+{
+	return !is_zero_mac(mac) && !is_mcast_mac(mac);
+}
+
+/*
  * Process received EVPN type-2 route (advertise or withdraw).
  * Returns EVPN_NLRI_MALFORMED with err set when the route is malformed.
  */
@@ -6063,6 +6078,20 @@ static int process_type2_route(struct peer *peer, afi_t afi, safi_t safi, struct
 	/* Process the route. */
 	if (pass == EVPN_NLRI_VALIDATE)
 		return 0;
+
+	/*
+	 * Well formed but unusable. RFC 4271 section 6.3 wants a route that is
+	 * wrong in its meaning logged and ignored, without a NOTIFICATION, so
+	 * it is no malformed route. There is no earlier route to withdraw: the
+	 * MAC address is part of the key.
+	 */
+	if (attr && !evpn_type2_mac_is_host(&p.prefix.macip_addr.mac)) {
+		flog_warn(EC_BGP_EVPN_ROUTE_INVALID,
+			  "%u:%s - Rx EVPN Type-2 NLRI %pFX RD %pRDP: MAC address %pEA is no host's, ignored",
+			  peer->bgp->vrf_id, peer->host, &p, &prd, &p.prefix.macip_addr.mac);
+		return 0;
+	}
+
 	if (attr) {
 		bgp_attr_set_esi(attr, &esi);
 
@@ -7963,6 +7992,9 @@ enum bgp_evpn_update_disposition bgp_evpn_update_validate(struct peer *peer, str
  * bgp_evpn_nlri_keyed_malformed() in bgp_evpn_private.h.
  *
  * Not malformed in this sense:
+ * - a well-formed route that is wrong in its meaning: a type 2 route whose
+ *   MAC address is no host's, a type 3 route with a zero originating
+ *   router's IP address. It is logged and ignored (RFC 4271 6.3)
  * - an NLRI whose length runs past the end of the attribute, or an
  *   attribute that ends inside the type and length octets: the next route
  *   cannot be found, the session is reset under every setting (RFC 7606
@@ -8978,6 +9010,14 @@ int bgp_evpn_local_macip_add(struct bgp *bgp, vni_t vni, struct ethaddr *mac, st
 		flog_warn(EC_BGP_EVPN_VPN_VNI,
 			  "%u: VNI hash entry for VNI %u %s at MACIP ADD",
 			  bgp->vrf_id, vni, vpn ? "not live" : "not found");
+		return -1;
+	}
+
+	/* The kernel takes a static bridge entry of a group MAC on a port */
+	if (!evpn_type2_mac_is_host(mac)) {
+		flog_warn(EC_BGP_EVPN_ROUTE_CREATE,
+			  "%u: no Type-2 route for VNI %u: MAC address %pEA is no host's",
+			  bgp->vrf_id, vni, mac);
 		return -1;
 	}
 
