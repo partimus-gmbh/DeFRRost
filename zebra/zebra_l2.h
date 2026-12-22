@@ -102,6 +102,13 @@ struct zebra_vxlan_vni {
 	vlanid_t access_vlan; /* Access VLAN - for VLAN-aware bridge. */
 	struct in_addr mcast_grp;
 	uint16_t flags;
+	/*
+	 * The device's reference on the access VLAN (zebra_evpn_vl_vxl_ref())
+	 * is given back while the VNI has the VLAN. Moved by
+	 * zebra_vxlan_if_vlan_give() and zebra_vxlan_if_vlan_take() alone, and
+	 * gone with the VLAN.
+	 */
+	bool vlan_given_back;
 };
 
 struct zebra_vxlan_vni_array {

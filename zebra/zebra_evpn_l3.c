@@ -242,7 +242,7 @@ static void zevpn_l3_gain(struct zevpn_l3_item *item, const struct zevpn_l3_acti
 		if (vnip) {
 			zevpn_set_vid(zl3vni->binding, vnip->access_vlan);
 			/* a port that went down before the VNI was an L3VNI gave it back */
-			zebra_evpn_vl_vxl_ref(vnip->access_vlan, vnip->vni, zif);
+			zebra_vxlan_if_vlan_take(zif, vnip);
 		}
 		if (zif->brslave_info.br_if)
 			zl3vni_bridge_if_set(zl3vni, zif->brslave_info.br_if, true /* set */);
@@ -266,12 +266,13 @@ static void zevpn_l3_loss(struct zevpn_l3_item *item)
 	list_delete_all_node(zl3vni->l2vnis);
 	zevpn_l3_device_clear(zl3vni);
 	/*
-	 * The reference the gain took. An L2 instance of the VNI is bound
-	 * after every loss and takes its own.
+	 * A single VXLAN device's VLAN goes to the next VNI that has it, a
+	 * device of one VNI keeps its own. An L2 instance of the VNI is bound
+	 * after every loss.
 	 */
 	zebra_vxlan_vni_carriers(zl3vni->vni, NULL, &carriers);
-	if (carriers.count == 1)
-		zebra_vxlan_if_vni_deref(carriers.ifp[0]->info, zl3vni->vni);
+	if (carriers.count == 1 && IS_ZEBRA_VXLAN_IF_SVD((struct zebra_if *)carriers.ifp[0]->info))
+		zebra_vxlan_if_vlan_give(carriers.ifp[0]->info, carriers.vnip[0]);
 
 	zvrf->l3vni = 0;
 	zl3vni->vrf_id = VRF_UNKNOWN;
