@@ -82,15 +82,6 @@ struct zebra_vrf {
 	 */
 	uint32_t refused_table_id;
 
-	/*
-	 * The number of the VRF the clients were told, by the add when it came
-	 * up or by the VRFs that follow a hello, which name a VRF held down
-	 * too: zebra owes them its end. VRF_DEFAULT where it owes none, the
-	 * number of the default VRF never ends. Written by
-	 * zebra_vrf_tell_number() alone.
-	 */
-	vrf_id_t told_id;
-
 	/* Routing table.  */
 	struct route_table *table[AFI_MAX][SAFI_MAX];
 

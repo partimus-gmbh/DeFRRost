@@ -15,6 +15,7 @@
 #include "command.h"
 #include "memory.h"
 #include "srcdest_table.h"
+#include "typesafe.h"
 #include "vrf.h"
 #include "vty.h"
 
@@ -45,6 +46,7 @@ static void zebra_rnhtable_node_cleanup(struct route_table *table,
 
 DEFINE_MTYPE_STATIC(ZEBRA, ZEBRA_VRF, "ZEBRA VRF");
 DEFINE_MTYPE_STATIC(ZEBRA, OTHER_TABLE, "Other Table");
+DEFINE_MTYPE_STATIC(ZEBRA, ZEBRA_VRF_TOLD, "Zebra VRF number told");
 
 /* VRF information update. */
 static void zebra_vrf_add_update(struct zebra_vrf *zvrf)
@@ -80,20 +82,63 @@ static void zebra_vrf_delete_update(struct zebra_vrf *zvrf)
 }
 
 /*
- * The clients are told vrf_id as the number of zvrf from now on, VRF_DEFAULT
- * for none. A number they were told before ends for all of them, with what
- * they registered for it. One that never heard of it ignores the end.
+ * The numbers the clients were told and the VRF each was told for, by the add
+ * when a VRF came up or by the VRFs that follow a hello, which name a VRF held
+ * down too: zebra owes the clients the end of each. A number is here only
+ * while it leads to its VRF (vrf_lookup_by_id()), its end is told before
+ * another VRF can have it. The default VRF's number never ends and is not
+ * here.
  */
-static void zebra_vrf_tell_number(struct zebra_vrf *zvrf, vrf_id_t vrf_id)
+PREDECL_RBTREE_UNIQ(numbers_told);
+
+struct number_told {
+	struct numbers_told_item item;
+	vrf_id_t vrf_id;
+	const struct vrf *vrf;
+};
+
+static int number_told_cmp(const struct number_told *a, const struct number_told *b)
 {
-	if (zvrf->told_id == vrf_id)
+	return numcmp(a->vrf_id, b->vrf_id);
+}
+
+DECLARE_RBTREE_UNIQ(numbers_told, struct number_told, item, number_told_cmp);
+
+static struct numbers_told_head numbers_told = INIT_RBTREE_UNIQ(numbers_told);
+
+/* The clients are told vrf by its number, which leads to it. */
+static void zebra_vrf_number_told(const struct vrf *vrf)
+{
+	struct number_told *told;
+
+	if (vrf->vrf_id == VRF_DEFAULT)
 		return;
 
-	if (zvrf->told_id != VRF_DEFAULT) {
-		zebra_vrf_delete_update(zvrf);
-		zebra_redistribute_vrf_forget(zvrf->told_id);
-	}
-	zvrf->told_id = vrf_id;
+	told = XCALLOC(MTYPE_ZEBRA_VRF_TOLD, sizeof(*told));
+	told->vrf_id = vrf->vrf_id;
+	told->vrf = vrf;
+	if (numbers_told_add(&numbers_told, told))
+		XFREE(MTYPE_ZEBRA_VRF_TOLD, told);
+}
+
+/*
+ * The number of vrf ends for the clients, with what they registered for it. A
+ * client that never heard of it ignores the end. Nothing where no client was
+ * told the number, or it was told for another VRF.
+ */
+static int zebra_vrf_number_over(struct vrf *vrf)
+{
+	struct number_told key = { .vrf_id = vrf->vrf_id };
+	struct number_told *told = numbers_told_find(&numbers_told, &key);
+
+	if (!told || told->vrf != vrf)
+		return 0;
+
+	numbers_told_del(&numbers_told, told);
+	XFREE(MTYPE_ZEBRA_VRF_TOLD, told);
+	zebra_vrf_delete_update(vrf->info);
+	zebra_redistribute_vrf_forget(vrf->vrf_id);
+	return 0;
 }
 
 void zebra_vrf_update_all(struct zserv *client)
@@ -103,7 +148,7 @@ void zebra_vrf_update_all(struct zserv *client)
 	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
 		if (vrf->vrf_id == VRF_UNKNOWN)
 			continue;
-		zebra_vrf_tell_number(vrf->info, vrf->vrf_id);
+		zebra_vrf_number_told(vrf);
 		zsend_vrf_add(client, vrf->info);
 	}
 }
@@ -154,7 +199,7 @@ static int zebra_vrf_enable(struct vrf *vrf)
 	 * by it.
 	 */
 	if (vrf_lookup_by_id(vrf->vrf_id) == vrf) {
-		zebra_vrf_tell_number(zvrf, vrf->vrf_id);
+		zebra_vrf_number_told(vrf);
 		zebra_vrf_add_update(zvrf);
 	}
 
@@ -276,7 +321,7 @@ static int zebra_vrf_disable(struct vrf *vrf)
 	/* Inform clients that the VRF is now inactive. This is a
 	 * delete for the clients.
 	 */
-	zebra_vrf_tell_number(zvrf, VRF_DEFAULT);
+	zebra_vrf_number_over(vrf);
 
 	for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
 		route_table_finish(zvrf->rnh_table[afi]);
@@ -342,9 +387,6 @@ static int zebra_vrf_delete(struct vrf *vrf)
 	if (IS_ZEBRA_DEBUG_EVENT)
 		zlog_debug("VRF %s id %u deleted", zvrf_name(zvrf),
 			   zvrf_id(zvrf));
-
-	/* a VRF held down that ends without its device */
-	zebra_vrf_tell_number(zvrf, VRF_DEFAULT);
 
 	table_manager_disable(zvrf);
 
@@ -617,10 +659,6 @@ void zebra_vrf_device_table(struct vrf *vrf, uint32_t table_id)
 	bool was_refused;
 	char reason[64 + VRF_NAMSIZ];
 
-	/* its number changed while it was down, no callback runs for that */
-	if (zvrf->told_id != vrf->vrf_id)
-		zebra_vrf_tell_number(zvrf, VRF_DEFAULT);
-
 	/* a VRF that is up keeps the table it took */
 	if (vrf_is_enabled(vrf))
 		return;
@@ -667,13 +705,8 @@ void zebra_vrf_device_gone(struct vrf *vrf)
 {
 	struct zebra_vrf *zvrf = vrf->info;
 
-	if (!zvrf)
-		return;
-
-	zvrf->refused_table_id = 0;
-	/* the end of one that is up is told when it is disabled */
-	if (!vrf_is_enabled(vrf))
-		zebra_vrf_tell_number(zvrf, VRF_DEFAULT);
+	if (zvrf)
+		zvrf->refused_table_id = 0;
 }
 
 /*
@@ -687,7 +720,7 @@ void zebra_vrf_renamed(struct vrf *vrf)
 
 	/* its clients know one held down by the old name, the add comes when it is up */
 	if (!vrf_is_enabled(vrf))
-		zebra_vrf_tell_number(vrf->info, VRF_DEFAULT);
+		zebra_vrf_number_over(vrf);
 
 	/* the settings of an l3vpn's router follow the name, not the VRF */
 	zebra_router_vrf_changed();
@@ -763,4 +796,5 @@ void zebra_vrf_init(void)
 		 zebra_vrf_delete);
 
 	hook_register(zserv_client_close, release_daemon_table_chunks);
+	hook_register(vrf_number_ended, zebra_vrf_number_over);
 }
