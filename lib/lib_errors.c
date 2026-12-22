@@ -314,6 +314,12 @@ static struct log_ref ferr_lib_err[] = {
 		.suggestion = "Ensure that DNS is working properly and the hostname is configured in dns.  If you are still seeing this error, open an issue"
 	},
 	{
+		.code = EC_LIB_ZAPI_VRF_CONTRADICTS,
+		.title = "Contradicting VRF",
+		.description = "zebra named a VRF by a name and a number of which this daemon knows one with another partner.  The VRF device was renamed or made again, often while zebra was not running.",
+		.suggestion = "A daemon that ends at this line (exit status 75) is started again by watchfrr and then has zebra's VRFs.  Without watchfrr, start it."
+	},
+	{
 		.code = END_FERR,
 	}
 };

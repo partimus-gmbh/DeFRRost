@@ -184,8 +184,12 @@ frr_northbound*
 /lib/test_vrf_lib_nodes
 /lib/test_vrf_model_names
 /lib/test_vrf_model_yang
+/lib/test_vrf_zapi_add_case
 /lib/test_zclient_opaque_notify
 /lib/test_zclient_refused_encode
+/lib/test_zclient_vrf_end
+/lib/test_zclient_vrf_session
+/lib/test_zclient_vrf_step
 /lib/test_zlog
 /lib/test_zmq
 /ospfd/test_ospf_asbr_summary
