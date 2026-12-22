@@ -50,8 +50,8 @@ bool zsvc_vrrp_inst_report(struct zsvc_vrrp_inst *inst, const struct zapi_svc_vr
 const struct zapi_svc_vrrp_state *zsvc_vrrp_inst_state(const struct zsvc_vrrp_inst *inst,
 						       const struct zapi_svc_vrrp_binding *now)
 {
-	if (!inst || !inst->bind.bound || !inst->reported ||
-	    !zapi_svc_vrrp_key_same(&inst->key, &now->key))
+	if (!inst || !inst->reported || inst->stale || !now->bound ||
+	    !zsvc_vrrp_bind_same(&inst->bind, now))
 		return NULL;
 	return &inst->state;
 }

@@ -50,9 +50,10 @@ extern bool zsvc_vrrp_inst_report(struct zsvc_vrrp_inst *inst,
 
 /*
  * The state vrrpd reported of the binding now, which is what zebra binds
- * the instance to by the present configuration and devices (generation
- * unused). NULL while no report counts for it. inst is the record of now's
- * key (NULL: none).
+ * the instance to by the present configuration and devices (generation and
+ * held unused). NULL while no report counts for it: a commit or a device
+ * can ask for another binding before a pass makes it, the last report is
+ * of the old one then. inst is the record of now's key (NULL: none).
  */
 extern const struct zapi_svc_vrrp_state *
 zsvc_vrrp_inst_state(const struct zsvc_vrrp_inst *inst, const struct zapi_svc_vrrp_binding *now);

@@ -1612,28 +1612,34 @@ static int zsvc_vrrp_client_close(struct zserv *client)
  * The state of the VRRP instance that elects for a vrrp set's family, with
  * why it is in initialize into why. With vrrp/ipv4/advertisement-family
  * ipv6 the IPv6 instance elects for both families. Only what a connected
- * vrrpd reported counts: without it, or without a binding, the instance is
- * in initialize and the set serves on no node.
+ * vrrpd reported counts, and only of the binding the present configuration
+ * and devices ask for: else the instance is in initialize and the set
+ * serves on no node. EVPN's advertisements, the router advertisements and
+ * the deliveries ask here, in whatever order they run after a commit.
  */
 static enum zsvc_vrrp_state zsvc_vrrp_state(const struct zsvc_anycast *set, int family, char *why,
 					    size_t whylen)
 {
 	const struct zapi_svc_vrrp_state *st;
 	struct zapi_svc_vrrp_binding now = {};
-	const struct zsvc_vrrp_inst *inst;
+	struct zsvc_vrrp_devs insts[2];
+	uint n = zsvc_vrrp_instances(set, insts);
+	int elects = zsvc_vrrp_inst_family(set, family);
 
 	why[0] = '\0';
 	if (!zsvc_vrrp_client) {
 		snprintfrr(why, whylen, "vrrpd is not connected");
 		return ZSVC_VRRP_INITIALIZE;
 	}
-	zsvc_vrrp_key(&now.key, set, zsvc_vrrp_inst_family(set, family));
-	inst = zsvc_vrrp_inst_find(&now.key);
-	if (inst && inst->sent && !inst->bind.bound) {
-		snprintfrr(why, whylen, "%s", inst->bind.reason);
+	zsvc_vrrp_key(&now.key, set, elects);
+	for (uint i = 0; i < n; i++)
+		if (insts[i].family == elects)
+			zsvc_vrrp_bind(set, zsvc_vpls_svi(set->vpls), &insts[i], &now);
+	if (!now.bound) {
+		snprintfrr(why, whylen, "%s", now.reason);
 		return ZSVC_VRRP_INITIALIZE;
 	}
-	st = zsvc_vrrp_inst_state(inst, &now);
+	st = zsvc_vrrp_inst_state(zsvc_vrrp_inst_find(&now.key), &now);
 	if (!st) {
 		snprintfrr(why, whylen, "vrrpd reported no state");
 		return ZSVC_VRRP_INITIALIZE;
