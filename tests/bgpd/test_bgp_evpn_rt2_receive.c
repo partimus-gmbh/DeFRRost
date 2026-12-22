@@ -197,6 +197,16 @@ void __wrap_vpn_leak_from_vrf_withdraw(struct bgp *to_bgp, struct bgp *from_bgp,
 	__real_vpn_leak_from_vrf_withdraw(to_bgp, from_bgp, path_vrf);
 }
 
+/* the imports of the paths a neighbor sent with an identifier */
+static unsigned int imported;
+
+void __wrap_bgp_evpn_path_es_local_settle(struct bgp_path_info *pi)
+{
+	if (pi->addpath_rx_id)
+		imported++;
+	__real_bgp_evpn_path_es_local_settle(pi);
+}
+
 /* The frame. */
 
 static void check(const char *name, bool ok)
@@ -1247,6 +1257,22 @@ static void segment_selection_cases(void)
 	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
 	site_none();
 	check("a segment local since the site of origin left the paths out: the selection",
+	      selected_path(&paths[0]) == ITSELF);
+	bgp_evpn_local_es_del(base, &esi);
+
+	/* the paths come while the site of origin is theirs: the segment does not know them */
+	for (size_t i = 0; i < array_size(paths); i++)
+		withdraw(&paths[i]);
+	drain(base);
+	site_own();
+	for (size_t i = 0; i < array_size(paths); i++)
+		receive(&paths[i]);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	imported = 0;
+	site_none();
+	check("paths the site of origin left out from the start: each is imported once",
+	      imported == array_size(paths));
+	check("paths the site of origin left out from the start: the selection",
 	      selected_path(&paths[0]) == ITSELF);
 
 	for (size_t i = 0; i < array_size(paths); i++)

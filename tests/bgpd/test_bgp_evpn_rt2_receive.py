@@ -95,6 +95,8 @@ CHECKS += [
     "a segment becomes local: the path of the host itself is selected",
     "the segment ends: the preferred path is selected",
     "a segment local since the site of origin left the paths out: the selection",
+    "paths the site of origin left out from the start: each is imported once",
+    "paths the site of origin left out from the start: the selection",
     "committed: another import route target and strip-symmetric",
     "committed: the import route target back and accept-symmetric",
     "committed: another import route target and accept-symmetric",

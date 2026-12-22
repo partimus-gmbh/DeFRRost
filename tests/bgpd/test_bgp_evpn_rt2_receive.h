@@ -6,7 +6,8 @@
 /*
  * The stand-ins of test_bgp_evpn_rt2_receive.c, linked with --wrap: every
  * next hop is reachable while the program says so, and one MAC is a local
- * one while it says so. The withdrawals from a tenant are counted.
+ * one while it says so. The withdrawals from a tenant and the imports of
+ * paths with an identifier are counted.
  */
 
 #ifndef _FRR_TEST_BGP_EVPN_RT2_RECEIVE_H
@@ -26,5 +27,7 @@ extern void __real_vpn_leak_from_vrf_withdraw(struct bgp *to_bgp, struct bgp *fr
 					      struct bgp_path_info *path_vrf);
 extern void __wrap_vpn_leak_from_vrf_withdraw(struct bgp *to_bgp, struct bgp *from_bgp,
 					      struct bgp_path_info *path_vrf);
+extern void __real_bgp_evpn_path_es_local_settle(struct bgp_path_info *pi);
+extern void __wrap_bgp_evpn_path_es_local_settle(struct bgp_path_info *pi);
 
 #endif /* _FRR_TEST_BGP_EVPN_RT2_RECEIVE_H */
