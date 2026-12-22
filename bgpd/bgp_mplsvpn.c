@@ -3999,14 +3999,6 @@ static void vpn_leak_to_vpn_pass_family(struct bgp *bgp, afi_t afi)
 	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, afi, bgp_get_default(), bgp);
 }
 
-void vpn_leak_to_vpn_pass_instance(struct bgp *bgp)
-{
-	if (!vpn_leak_to_vpn_instance(bgp))
-		return;
-	vpn_leak_to_vpn_pass_family(bgp, AFI_IP);
-	vpn_leak_to_vpn_pass_family(bgp, AFI_IP6);
-}
-
 void vpn_leak_to_vpn_router_id_follow(struct bgp *bgp_default, bool is_config)
 {
 	struct listnode *node;
