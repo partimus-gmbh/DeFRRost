@@ -285,6 +285,22 @@ tests_zebra_test_zebra_vrf_inventory_SOURCES = tests/zebra/test_zebra_vrf_invent
 EXTRA_DIST += \
 	tests/zebra/test_zebra_vrf_inventory.py \
 	# end
+# what zebra tells its clients when a VRF comes, goes or changes
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_vrf_told
+endif
+tests_zebra_test_zebra_vrf_told_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_vrf_told_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_vrf_told_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=zserv_send_message -Wl,--wrap=rnh_resolve_via_default_init \
+	-Wl,--wrap=rtadv_vrf_init -Wl,--wrap=rtadv_vrf_terminate
+tests_zebra_test_zebra_vrf_told_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_vrf_told_SOURCES = tests/zebra/test_zebra_vrf_told.c
+EXTRA_DIST += \
+	tests/zebra/test_zebra_vrf_told.py \
+	# end
 # the link of a bridge domain to its tenant, every commit and pair of commits
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_bd_tenant
