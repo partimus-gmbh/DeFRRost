@@ -1602,6 +1602,16 @@ tests_bgpd_test_bgp_vpn_export_plan_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_vpn_export_plan_SOURCES = tests/bgpd/test_bgp_vpn_export_plan.c
 EXTRA_DIST += tests/bgpd/test_bgp_vpn_export_plan.py
 
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_vrf_import_plan
+endif
+tests_bgpd_test_bgp_vrf_import_plan_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_vrf_import_plan_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_vrf_import_plan_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_vrf_import_plan_SOURCES = tests/bgpd/test_bgp_vrf_import_plan.c
+EXTRA_DIST += tests/bgpd/test_bgp_vrf_import_plan.py
+
 # the association with zebra: every row and pair of its transition, the
 # messages and ids, the cancellation, the answer check
 if BGPD
