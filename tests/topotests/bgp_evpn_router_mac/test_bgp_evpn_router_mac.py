@@ -446,7 +446,7 @@ def test_route_with_a_mac_of_this_node(vrf, state):
         _expect(functools.partial(_imported, pe2), IMPORTED, "the device is gone")
 
 
-@pytest.mark.parametrize("state", ["up"])
+@pytest.mark.parametrize("state", ["up", "down"])
 def test_device_gives_the_mac_up(state):
     """The device gets another MAC and stays, or is deleted right after: this
     node has the first one no longer"""
@@ -455,7 +455,7 @@ def test_device_gives_the_mac_up(state):
         _expect(functools.partial(_imported, pe2), IMPORTED, "another MAC")
 
 
-@pytest.mark.parametrize("state", ["up"])
+@pytest.mark.parametrize("state", ["up", "down"])
 def test_device_with_a_new_mac_is_deleted(state):
     "Both at once, as a script does it: nothing of the device is left"
     with _own_mac(state=state) as pe2:
