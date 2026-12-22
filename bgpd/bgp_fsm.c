@@ -44,6 +44,7 @@
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_trace.h"
 #include "bgpd/bgp_ls.h"
+#include "bgpd/bgp_mplsvpn.h"
 
 DEFINE_HOOK(peer_backward_transition, (struct peer * peer), (peer));
 DEFINE_HOOK(peer_status_changed, (struct peer_connection * connection), (connection));
@@ -797,13 +798,15 @@ static void bgp_llgr_stale_timer_expire(struct event *event)
 	bgp_graceful_restart_timer_off(peer->connection);
 }
 
-static void bgp_set_llgr_stale(struct peer *peer, afi_t afi, safi_t safi)
+void bgp_set_llgr_stale(struct peer *peer, afi_t afi, safi_t safi)
 {
 	struct bgp *bgp = peer->bgp;
 	struct bgp_path_info *pi, *next;
 	struct bgp_rib_iter it;
 	struct bgp_dest *dest;
 	struct attr attr;
+	bool vpn_export = safi == SAFI_UNICAST && (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
+						   bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT);
 
 	for (dest = bgp_rib_first(&it, bgp->rib[afi][safi]); dest; dest = bgp_rib_next(&it))
 		for (pi = bgp_dest_get_bgp_path_info(dest); (pi != NULL) && (next = pi->next, 1);
@@ -828,6 +831,9 @@ static void bgp_set_llgr_stale(struct peer *peer, afi_t afi, safi_t safi)
 			bgp_attr_add_llgr_community(&attr);
 			bgp_path_attr_set(dest, pi, bgp_attr_intern(&attr),
 					  BGP_PATH_ATTR_SET_ROUTE);
+			/* the VPN copies carry the mark: no update follows it */
+			if (vpn_export)
+				vpn_leak_from_vrf_update(bgp_get_default(), bgp, pi);
 		}
 }
 

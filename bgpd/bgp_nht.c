@@ -365,6 +365,23 @@ static void bgp_nht_peer_radv(struct bgp_nexthop_cache *bnc)
 }
 
 /*
+ * The path whose metric the selection and the route-maps read for path (path
+ * itself, or the one it is imported from) gets the metric of the entry bnc.
+ * True when that changed it.
+ */
+static bool bgp_path_igpmetric_take(struct bgp_path_info *path, struct bgp_nexthop_cache *bnc)
+{
+	struct bgp_path_info *bpi_ultimate = bgp_get_imported_bpi_ultimate(path);
+	uint32_t before = bpi_ultimate->extra ? bpi_ultimate->extra->igpmetric : 0;
+	uint32_t metric = bgp_isvalid_nexthop(bnc) ? bnc->metric : 0;
+
+	if (metric == before)
+		return false;
+	bgp_path_info_extra_get(bpi_ultimate)->igpmetric = metric;
+	return true;
+}
+
+/*
  * A route and its nexthop might belong to different VRFs. Therefore,
  * we need both the bgp_route and bgp_nexthop pointers.
  */
@@ -374,7 +391,6 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 {
 	struct bgp_nexthop_cache_head *tree = NULL;
 	struct bgp_nexthop_cache *bnc;
-	struct bgp_path_info *bpi_ultimate;
 	struct prefix p;
 	uint32_t srte_color = 0;
 	int is_bgp_static_route = 0;
@@ -580,12 +596,16 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 		/* updates NHT pi list reference */
 		path_nh_map(pi, bnc, true);
 
-		bpi_ultimate = bgp_get_imported_bpi_ultimate(pi);
-		if (CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID) && bnc->metric)
-			(bgp_path_info_extra_get(bpi_ultimate))->igpmetric =
-				bnc->metric;
-		else if (bpi_ultimate->extra)
-			bpi_ultimate->extra->igpmetric = 0;
+		bgp_path_igpmetric_take(pi, bnc);
+	} else if (pi && bgp_get_imported_bpi_ultimate(pi) == pi) {
+		/*
+		 * The answers of the entry go past a path that is withdrawn or
+		 * kept by dampening as history: back on the same entry, it takes
+		 * the metric it missed. Not for an import or a copy: the metric
+		 * it writes is that of another path, with an entry of its own.
+		 */
+		if (bgp_path_igpmetric_take(pi, bnc))
+			bgp_path_info_set_flag(pi->net, pi, BGP_PATH_IGP_CHANGED);
 	} else if (peer) {
 		/*
 		 * Let's not accidentally save the peer data for a peer
@@ -1758,12 +1778,7 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 
 		/* Copy the metric to the path. Will be used for bestpath
 		 * computation */
-		bpi_ultimate = bgp_get_imported_bpi_ultimate(path);
-		if (bgp_isvalid_nexthop(bnc) && bnc->metric)
-			(bgp_path_info_extra_get(bpi_ultimate))->igpmetric =
-				bnc->metric;
-		else if (bpi_ultimate->extra)
-			bpi_ultimate->extra->igpmetric = 0;
+		bgp_path_igpmetric_take(path, bnc);
 
 		if (CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED) ||
 		    CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED) ||
@@ -1831,14 +1846,14 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		}
 
 		/*
-		 * valid before and after, resolved anew: the per-next-hop label
-		 * of the path is the one of its new resolution (another gateway,
-		 * several, or another interface to the same gateway). The static
-		 * and redistributed routes above exported again already.
+		 * valid before and after: the per-next-hop label of the path is
+		 * the one of its new resolution (another gateway, several, or
+		 * another interface to the same gateway), and its export map may
+		 * read the new metric. The static and redistributed routes above
+		 * exported again already.
 		 */
-		if (old_path_valid && bnc_is_valid_nexthop &&
-		    CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED) && !exported_again)
-			bgp_mplsvpn_path_nh_resolution_changed(path);
+		if (old_path_valid && bnc_is_valid_nexthop && !exported_again)
+			bgp_mplsvpn_path_nh_answered(path, bnc);
 
 		if (old_path_valid != bnc_is_valid_nexthop)
 			hook_call(bgp_nht_path_update, bgp_path, path, bnc_is_valid_nexthop);

@@ -2555,6 +2555,8 @@ static bool bgp_redistribute_metric_set_core(struct bgp *bgp, struct bgp_redist 
 {
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi, *next;
+	/* whether a written path is passed to the VPN export, -1 until one is written */
+	int vpn_export = -1;
 
 	if (set) {
 		if (red->redist_metric_flag && red->redist_metric == metric)
@@ -2580,6 +2582,20 @@ static bool bgp_redistribute_metric_set_core(struct bgp *bgp, struct bgp_redist 
 				new_attr.med = red->redist_metric;
 				bgp_path_attr_set(dest, pi, bgp_attr_intern(&new_attr),
 						  BGP_PATH_ATTR_SET_ROUTE);
+				/*
+				 * A registration ends in this commit
+				 * (bgp_redistribute_set()): the paths go with
+				 * their copies and zebra sends them again.
+				 * Without one nothing else passes them to the
+				 * VPN export.
+				 */
+				if (vpn_export < 0)
+					vpn_export = (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
+						      bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) &&
+						     !bgp_zclient_redist_registered(bgp, afi, type,
+										    red->instance);
+				if (vpn_export)
+					vpn_leak_from_vrf_update(bgp_get_default(), bgp, pi);
 			}
 		}
 	}

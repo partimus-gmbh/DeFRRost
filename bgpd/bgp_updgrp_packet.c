@@ -794,7 +794,7 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 		 * Only apply this rule for UPA-capable subgroups.
 		 */
 		if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_UPA)) {
-			bool prefix_has_upa = bgp_upa_has_extcomm(path);
+			bool prefix_has_upa = bgp_path_is_upa(path);
 
 			if (stream_empty(s)) {
 				/* First prefix in packet - set packet type */
