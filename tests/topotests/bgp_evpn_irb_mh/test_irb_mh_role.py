@@ -74,12 +74,18 @@ def start_zebra(leaf):
     )
 
 
+def load_classic(leaf):
+    "What tools/frrcommon.sh does after it started one daemon."
+    leaf.cmd_raises("vtysh -b -d zebra")
+
+
 def restart_zebra(leaf, late):
     """leaf's zebra starts again. With late its configuration comes when bgpd
     has been its client for a while."""
     kill_router_daemons(leaf.tgen, leaf.name, ["zebra"], save_config=False)
     if not late:
         start_zebra(leaf)
+        load_classic(leaf)
         return
     mgmtd = leaf.claim_locked_pidfile("/var/run/frr/mgmtd.pid")
     assert mgmtd is not None, "mgmtd does not run on %s" % leaf.name
@@ -98,6 +104,7 @@ def restart_zebra(leaf, late):
         continued = mgmtd.signal(signal.SIGCONT)
         mgmtd.close()
     assert continued, "mgmtd on %s exited while it was stopped" % leaf.name
+    load_classic(leaf)
 
 
 @pytest.mark.parametrize("restart", ["none", "none-again", "at-once", "late"])
