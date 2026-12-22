@@ -409,6 +409,17 @@ static struct list *vrrp_arp_addrs(const struct vrrp_router *r)
 	return r->vr->v4->addrs;
 }
 
+/*
+ * A router can announce mac from ifp: ifp is up and has mac. The MAC of a
+ * set's device can change in place before zebra's binding names the new one:
+ * nothing goes out with the old one, the new binding restarts the instance.
+ */
+static bool vrrp_can_announce(const struct interface *ifp, const struct ethaddr *mac)
+{
+	return if_is_operative(ifp) && ifp->hw_addr_len == ETH_ALEN &&
+	       !memcmp(ifp->hw_addr, mac->octet, ETH_ALEN);
+}
+
 static bool vrrp_has_ip(struct vrrp_vrouter *vr, struct ipaddr *ip)
 {
 	struct vrrp_router *r = ip->ipa_type == IPADDR_V4 ? vr->v4 : vr->v6;
@@ -449,17 +460,25 @@ int vrrp_add_ip(struct vrrp_vrouter *vr, struct ipaddr *ip)
 	*new = *ip;
 	listnode_add(r->addrs, new);
 
-	/* the router that elects for the address announces it */
+	/* the router that elects for the address announces it, or it waits */
 	struct vrrp_router *e = (r->family == AF_INET && vr->v4_on_v6) ? vr->v6 : r;
+	struct interface *arp_ifp = vrrp_arp_ifp(e);
 
 	if (e->fsm.state == VRRP_STATE_MASTER) {
 		switch (r->family) {
 		case AF_INET:
-			if (vrrp_arp_ifp(e))
-				vrrp_garp_send(e, vrrp_arp_ifp(e), &new->ipaddr_v4);
+			if (!arp_ifp)
+				break;
+			if (vrrp_can_announce(arp_ifp, &vr->v4->vmac))
+				vrrp_garp_send(e, arp_ifp, &new->ipaddr_v4);
+			else
+				e->garp_pending = true;
 			break;
 		case AF_INET6:
-			vrrp_ndisc_una_send(r, new);
+			if (vrrp_can_announce(r->mvl_ifp, &r->vmac))
+				vrrp_ndisc_una_send(r, new);
+			else
+				r->ndisc_pending = true;
 			break;
 		}
 	}
@@ -1683,14 +1702,14 @@ done:
  * The announcements of a router that became master, each from its own
  * device: the advertisement and the unsolicited neighbor advertisements
  * from mvl_ifp, the gratuitous ARP from the IPv4 addresses' macvlan. One
- * whose device is not up yet (protodown is still on) waits for that
- * device, vrrp_announce_pending() sends it.
+ * whose device is not up yet (protodown is still on), or has another MAC,
+ * waits for that device, vrrp_announce_pending() sends it.
  */
 static void vrrp_announce(struct vrrp_router *r)
 {
 	struct interface *arp_ifp = vrrp_arp_ifp(r);
 
-	if (if_is_operative(r->mvl_ifp)) {
+	if (vrrp_can_announce(r->mvl_ifp, &r->vmac)) {
 		vrrp_send_advertisement(r);
 		if (r->family == AF_INET6)
 			vrrp_ndisc_una_send_all(r);
@@ -1707,7 +1726,7 @@ static void vrrp_announce(struct vrrp_router *r)
 
 	if (!arp_ifp)
 		return;
-	if (if_is_operative(arp_ifp))
+	if (vrrp_can_announce(arp_ifp, &r->vr->v4->vmac))
 		vrrp_garp_send_all(r, arp_ifp, vrrp_arp_addrs(r));
 	else {
 		DEBUGD(&vrrp_dbg_proto,
@@ -1721,7 +1740,9 @@ static void vrrp_announce(struct vrrp_router *r)
 /* ifp is up: send what of r's announcements waited for ifp. */
 static void vrrp_announce_pending(struct vrrp_router *r, struct interface *ifp)
 {
-	if (ifp == r->mvl_ifp && r->advert_pending) {
+	bool own = ifp == r->mvl_ifp && vrrp_can_announce(ifp, &r->vmac);
+
+	if (own && r->advert_pending) {
 		DEBUGD(&vrrp_dbg_proto,
 		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
 		       "Interface %s up; sending pending advertisement",
@@ -1729,7 +1750,7 @@ static void vrrp_announce_pending(struct vrrp_router *r, struct interface *ifp)
 		vrrp_send_advertisement(r);
 		r->advert_pending = false;
 	}
-	if (ifp == r->mvl_ifp && r->ndisc_pending) {
+	if (own && r->ndisc_pending) {
 		DEBUGD(&vrrp_dbg_proto,
 		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
 		       "Interface %s up; sending pending Unsolicited Neighbor Advertisement",
@@ -1737,7 +1758,7 @@ static void vrrp_announce_pending(struct vrrp_router *r, struct interface *ifp)
 		vrrp_ndisc_una_send_all(r);
 		r->ndisc_pending = false;
 	}
-	if (ifp == vrrp_arp_ifp(r) && r->garp_pending) {
+	if (ifp == vrrp_arp_ifp(r) && r->garp_pending && vrrp_can_announce(ifp, &r->vr->v4->vmac)) {
 		DEBUGD(&vrrp_dbg_proto,
 		       VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
 		       "Interface %s up; sending pending gratuitous ARP",
