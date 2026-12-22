@@ -91,6 +91,8 @@ struct on {
 	uint8_t vrid;
 	uint8_t mac;
 	uint8_t mac4;
+	/* how many devices zebra holds for the set, bound or not */
+	uint8_t held;
 };
 
 static const struct on nowhere = {};
@@ -112,6 +114,8 @@ static struct zapi_svc_vrrp_binding binding(const char *tenant, struct on w)
 		b.mac4.octet[5] = w.mac4;
 	} else
 		strlcpy(b.reason, "no device", sizeof(b.reason));
+	for (b.n_held = 0; b.n_held < w.held; b.n_held++)
+		b.held[b.n_held] = 11 + b.n_held;
 	return b;
 }
 
@@ -166,6 +170,17 @@ static bool master(const char *tenant)
 	if (!inst || (inst->sent && !inst->bind.bound) || !inst->reported)
 		return false;
 	return inst->state.state == ZAPI_SVC_VRRP_MASTER;
+}
+
+/*
+ * zebra reads the state of tenant's set while the configuration and the
+ * devices ask for a binding to w: whether vrrpd's report counts for it.
+ */
+static bool counts(const char *tenant, struct on w)
+{
+	struct zapi_svc_vrrp_binding now = binding(tenant, w);
+
+	return zsvc_vrrp_inst_state(find(&now.key), &now) != NULL;
 }
 
 static bool has(const char *tenant)
@@ -315,6 +330,49 @@ static void named(void)
 	reset();
 }
 
+/* The devices zebra holds for a set, in every state of its binding. */
+static void devices_held(void)
+{
+	struct on one = on_11, two = on_11;
+	uint32_t ga;
+
+	one.held = 1;
+	two.held = 2;
+
+	start(START_NONE);
+	pass("A", (struct on){ .held = 1 });
+	check("a set that is not bound names the device zebra holds",
+	      n_sent == 1 && !sent[0].bound && sent[0].n_held == 1 && sent[0].held[0] == 11);
+	pass("A", (struct on){ .held = 1 });
+	check("the same device held is told once", n_sent == 1);
+	pass("A", nowhere);
+	check("the device let go is told, the set still not bound",
+	      n_sent == 2 && !sent[1].bound && !sent[1].n_held);
+
+	start(START_NONE);
+	pass("A", two);
+	report("A", gen_of("A"));
+	ga = gen_of("A");
+	pass("A", one);
+	check("another device held under the same binding is told",
+	      n_sent == 2 && sent[1].bound && sent[1].n_held == 1);
+	check("and leaves the generation and the master as they are",
+	      gen_of("A") == ga && sent[n_sent - 1].generation == ga && master("A"));
+	pass("A", (struct on){ .held = 1 });
+	check("a set that loses its binding names the device it keeps",
+	      n_sent == 3 && !sent[2].bound && sent[2].n_held == 1 && gen_of("A") > ga);
+	pass(NULL, nowhere);
+	check("a set that goes unbound lets its devices go",
+	      n_sent == 4 && !sent[3].bound && !sent[3].n_held && !n_insts);
+
+	start(START_NONE);
+	pass("A", two);
+	pass(NULL, nowhere);
+	check("a set that goes bound lets its devices go",
+	      n_sent == 2 && !sent[1].bound && !sent[1].n_held && !n_insts);
+	reset();
+}
+
 /* the commits after the start: the bridge domain's tenant and what zebra binds */
 static const struct {
 	const char *tenant; /* NULL: no set */
@@ -393,6 +451,29 @@ static bool exhaustive_one(enum start s, unsigned int c, enum which w, bool afte
 	       (commits[c].on.dev && ((same && (s == START_MASTER || taken)) || (after && taken)));
 }
 
+/*
+ * After a commit EVPN and the router advertisements can ask for the state
+ * before the pass binds the set anew: a report of another binding than the
+ * one the commit asks for does not count, whatever differs.
+ */
+static void before_the_pass(void)
+{
+	unsigned int bad = 0;
+
+	for (enum start s = 0; s < START_COUNT; s++)
+		for (unsigned int c = 0; c < array_size(commits); c++) {
+			bool want = s == START_MASTER && commits[c].start;
+
+			start(s);
+			if (!commits[c].tenant || counts(commits[c].tenant, commits[c].on) == want)
+				continue;
+			bad++;
+			fprintf(stderr, "start %d commit %u: expected %d\n", s, c, want);
+		}
+	reset();
+	check("a commit before its pass: a report counts only for the binding it was of", !bad);
+}
+
 static void exhaustive(void)
 {
 	unsigned int runs = 0, bad = 0;
@@ -416,6 +497,8 @@ static void exhaustive(void)
 int main(int argc, char **argv)
 {
 	named();
+	devices_held();
+	before_the_pass();
 	exhaustive();
 	printf("end.\n");
 	return failed;

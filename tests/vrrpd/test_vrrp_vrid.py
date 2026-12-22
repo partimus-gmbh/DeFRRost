@@ -37,3 +37,10 @@ for case in (
     "a second set waits for the first",
 ):
     TestVrrpVrid.okfail(case)
+for rule in (
+    "a classic router has the device exactly while it is there, no set holds it and the"
+    " router holds its VRID",
+    "a device no set holds stays protodown when its classic router stops",
+    "vrrpd asks for no protodown of a device a set holds",
+):
+    TestVrrpVrid.okfail("every order of up to 6 events of a device: %s" % rule)

@@ -28,6 +28,15 @@ CASES = [
     "deleted and created again in one commit: the same bridge domain",
     "a stale binding takes no report",
     "a stale binding is bound anew",
+    "a set that is not bound names the device zebra holds",
+    "the same device held is told once",
+    "the device let go is told, the set still not bound",
+    "another device held under the same binding is told",
+    "and leaves the generation and the master as they are",
+    "a set that loses its binding names the device it keeps",
+    "a set that goes unbound lets its devices go",
+    "a set that goes bound lets its devices go",
+    "a commit before its pass: a report counts only for the binding it was of",
     "every start, commit, report and arrival keeps the invariants",
 ]
 
