@@ -1047,7 +1047,7 @@ void zlog_aux_init(const char *prefix, int prio_min)
 
 int zlog_tmpdir_open(const char *base, const char *name, uid_t uid, gid_t gid)
 {
-	char path[MAXPATHLEN];
+	struct stat st;
 	int basefd, fd;
 
 	if (mkdir(base, 0700) != 0 && errno != EEXIST) {
@@ -1057,9 +1057,11 @@ int zlog_tmpdir_open(const char *base, const char *name, uid_t uid, gid_t gid)
 
 	/* base is in a world-writable directory and this runs before
 	 * privileges are dropped, so whatever sits at that path may have been
-	 * put there by an unprivileged user.  Take the ownership change
-	 * through a descriptor that cannot be a symlink rather than through
-	 * the path.
+	 * put there by an unprivileged user: a symlink, or a directory that is
+	 * open to that user.  Take the owner and the mode through a descriptor
+	 * that cannot be a symlink.  Both can be refused, as for a daemon that
+	 * is not started as root and a base that a package made: name is made
+	 * in it all the same, and is used only if it is the caller's.
 	 */
 	basefd = open(base, O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC);
 	if (basefd < 0) {
@@ -1067,21 +1069,29 @@ int zlog_tmpdir_open(const char *base, const char *name, uid_t uid, gid_t gid)
 		return -1;
 	}
 	fchown(basefd, uid, gid);
-	close(basefd);
+	fchmod(basefd, 0700);
 
-	snprintfrr(path, sizeof(path), "%s/%s", base, name);
-	if (mkdir(path, 0700) != 0) {
-		zlog_err("failed to mkdir \"%s\": %s", path, strerror(errno));
+	if (mkdirat(basefd, name, 0700) != 0) {
+		zlog_err("failed to mkdir \"%s/%s\": %s", base, name, strerror(errno));
+		close(basefd);
 		return -1;
 	}
 
 #ifdef O_PATH
-	fd = open(path, O_PATH | O_NOFOLLOW | O_RDONLY | O_CLOEXEC);
+	fd = openat(basefd, name, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 #else
-	fd = open(path, O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC);
+	fd = openat(basefd, name, O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC);
 #endif
-	if (fd < 0) {
-		zlog_err("failed to open \"%s\": %s", path, strerror(errno));
+	if (fd < 0)
+		zlog_err("failed to open \"%s/%s\": %s", base, name, strerror(errno));
+	close(basefd);
+	if (fd < 0)
+		return -1;
+
+	/* a base that others can write to lets them replace name */
+	if (fstat(fd, &st) != 0 || st.st_uid != geteuid()) {
+		zlog_err("\"%s/%s\" is not the directory made there", base, name);
+		close(fd);
 		return -1;
 	}
 
