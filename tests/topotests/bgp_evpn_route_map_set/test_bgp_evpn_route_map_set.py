@@ -1077,6 +1077,102 @@ def test_bgp_evpn_route_map_labels_follow_the_map(keep):
     )
 
 
+def _r2_updates_received():
+    "Number of UPDATE messages r2 received from r1."
+    r2 = get_topogen().gears["r2"]
+    out = r2.vtysh_cmd("show bgp neighbors 10.0.0.2 json", isjson=True)
+    return out["10.0.0.2"]["messageStats"]["updatesRecv"]
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_bgp_evpn_route_map_labels_change_below_the_map(keep):
+    """
+    r1 changes nothing but the labels it sends, below an inbound route-map on
+    r2 that sets labels: r2 follows in a field the map leaves alone, keeps the
+    label of the map in a field it sets, and has what r1 sends now once the map
+    is gone. r2 keeps the routes as received (keep), or asks r1 for them again.
+    """
+    tgen: Topogen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+
+    def r1_sends(l2vni, l3vni):
+        sets = {"l2vni": l2vni, "l3vni": l3vni}
+        received = _r2_updates_received()
+        edits_ok(r1, [_route_map("r1-labels", [_label_entry(10, sets=sets)])])
+
+        def _more_updates():
+            return _r2_updates_received() > received
+
+        _, result = topotest.run_and_expect(_more_updates, True, count=60, wait=1)
+        assert result is True, "r2 has no UPDATE with r1's labels {}".format(sets)
+
+    def r2_sets(**sets):
+        edits_ok(r2, [_route_map("r2-labels", [_label_entry(10, sets=sets)])])
+
+    def expect(what, l2vni, l3vni):
+        rt2 = "{}/{}".format(l2vni, l3vni)
+        _expect_received(
+            what, _every_label(rt2, str(l3vni)), {20: rt2, 30: rt2}, str(l3vni)
+        )
+
+    edits_ok(
+        r1,
+        [
+            _route_map(
+                "r1-labels", [_label_entry(10, sets={"l2vni": 130, "l3vni": 113})]
+            ),
+            _binding(R1_R2_EVPN, "export-route-map", "r1-labels"),
+        ],
+    )
+    edits_ok(
+        r2,
+        [
+            (
+                "merge",
+                R2_R1_EVPN,
+                {"frr-bgp:l2vpn-evpn": {"keep-pre-policy-routes": keep}},
+            )
+        ],
+    )
+    expect("as r1 sends them", 130, 113)
+
+    r2_sets(l2vni=120)
+    edits_ok(r2, [_binding(R2_R1_EVPN, "import-route-map", "r2-labels")])
+    expect("with the L2VNI of r2", 120, 113)
+
+    r1_sends(130, 114)
+    expect("with the L2VNI of r2 and a new L3VNI of r1", 120, 114)
+
+    r2_sets(l3vni=110)
+    expect("with both labels of r2", 120, 110)
+
+    r1_sends(140, 115)
+    expect("with both labels of r2 and new ones of r1", 120, 110)
+
+    edits_ok(r2, [_binding(R2_R1_EVPN, "import-route-map", None)])
+    expect("without the map of r2", 140, 115)
+
+    edits_ok(
+        r2,
+        [
+            _no_route_map("r2-labels"),
+            ("delete", R2_R1_EVPN + "/keep-pre-policy-routes", None),
+        ],
+    )
+    edits_ok(
+        r1,
+        [
+            _binding(R1_R2_EVPN, "export-route-map", "set-gw-ip"),
+            _no_route_map("r1-labels"),
+        ],
+    )
+    _expect_labels("after revert", R1_LABELS)
+
+
 def test_bgp_evpn_route_map_labels_per_peer():
     """
     r1 sends the labels of its outbound route-map to the peers of that map
