@@ -473,6 +473,8 @@ tests/zebra/test_zebra_evpn_device.c
 tests/zebra/test_zebra_evpn_full.c
 tests/zebra/test_zebra_evpn_inst.c
 tests/zebra/test_zebra_evpn_member.c
+tests/zebra/test_zebra_evpn_next_hop.c
+tests/zebra/test_zebra_evpn_next_hop.h
 tests/zebra/test_zebra_evpn_req.c
 tests/zebra/test_zebra_gr_sweep.c
 tests/zebra/test_zebra_nhg_fib.c
