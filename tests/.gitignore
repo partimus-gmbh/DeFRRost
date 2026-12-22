@@ -90,8 +90,11 @@ frr_northbound*
 /isisd/test_isis_cfg_hold
 /pathd/test_srte_policy_name
 /isisd/test_isis_lspdb
+/isisd/test_isis_pdu_counter
 /isisd/test_isis_remove_excess_adjs
 /isisd/test_isis_spf
+/isisd/test_isis_te
+/isisd/test_isis_tilfa_max_metric
 /isisd/test_isis_tlv_ext_reach
 /isisd/test_isis_vertex_queue
 /ldpd/test_ldp_label_message

@@ -337,6 +337,9 @@ tests/bgpd/test_bmp_fanq.c
 tests/bgpd/test_rmap_set_words.c
 tests/helpers/c/root_list_module.h
 tests/isisd/test_isis_cfg_hold.c
+tests/isisd/test_isis_pdu_counter.c
+tests/isisd/test_isis_te.c
+tests/isisd/test_isis_tilfa_max_metric.c
 tests/ldpd/test_ldp_label_message.c
 tests/lib/northbound/test_cb_count.c
 tests/lib/northbound/test_cli_apply.c
