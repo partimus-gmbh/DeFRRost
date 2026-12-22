@@ -353,6 +353,44 @@ def test_domain_renamed_is_another_instance(tgen):
         declare(r1, [BD1, BD2])
 
 
+@pytest.mark.parametrize("again", ["another tenant", "the domain renamed"])
+def test_host_behind_a_blocked_vlan(tgen, again):
+    """bd1 is another instance while the kernel blocks its VLAN on the VXLAN
+    device, and a host comes meanwhile: r2 has it once the VLAN forwards."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    if not r1.single:
+        pytest.skip("no VLAN of a device per VNI is blocked")
+    declare(r1, [BD1, BD2])
+    expect(check_seen, tgen, [101, 102])
+    host = "%s dev host%d master static vlan %d"
+    r1.cmd_raises("bridge vlan set dev vxlan0 vid 11 state blocking")
+    expect(check_remote_mac, r2, 101, host_mac("r1", 101), False)
+    if again == "another tenant":
+        # its SVI too, bgpd publishes no VNI with another tenant than its SVI
+        r1.cmd_raises("ip link set br101 master RED")
+        declare(r1, [bridge_domain("bd1", 101, "RED"), BD2])
+    else:
+        renamed = [bridge_domain("bd%d" % i, 100 + i, None, "dc2") for i in (1, 2)]
+        declare(r1, renamed, "dc2")
+    expect(check_remote_mac, r2, 102, host_mac("r1", 102), True)
+    r1.cmd_raises("bridge fdb add " + host % (LATE_MAC, 101, 11))
+    # zebra read of the one before once r2 has this one
+    r1.cmd_raises("bridge fdb add " + host % (LATE_MAC, 102, 12))
+    expect(check_remote_mac, r2, 102, LATE_MAC, True)
+    expect(check_remote_mac, r2, 101, LATE_MAC, False, count=1)
+    r1.cmd_raises("bridge vlan set dev vxlan0 vid 11 state forwarding")
+    try:
+        expect(check_remote_mac, r2, 101, LATE_MAC, True, count=30)
+    finally:
+        for vni in (101, 102):
+            entry = host % (LATE_MAC, vni, vni - 90)
+            r1.cmd_raises("bridge fdb del " + entry.replace(" static", ""))
+        r1.cmd_raises("ip link set br101 nomaster")
+        declare(r1, [BD1, BD2])
+    expect(check_remote_mac, r2, 101, LATE_MAC, False)
+    expect(check_seen, tgen, [101, 102])
+
+
 def routes_of_r1(tgen):
     "The EVPN prefixes r2 has from r1."
     routes = show(tgen.gears["r2"], "show bgp l2vpn evpn") or {}

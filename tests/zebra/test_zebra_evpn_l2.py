@@ -124,6 +124,56 @@ for case in [
     "domain again: what waited is not taken",
     "domain again: what is told now is",
     "domain again: ran to the end",
+]:
+    TestZebraEvpnL2.okfail(case)
+
+for again in ["another tenant", "the domain renamed"]:
+    for held in ["the VLAN blocked", "the device down"]:
+        for gap in ["nothing else", "all asked for", "the VNI asked for", "no bgpd"]:
+            TestZebraEvpnL2.okfail("before: both have what bgpd told")
+            TestZebraEvpnL2.okfail("hosts, %s: none before its VNI" % gap)
+            if gap == "no bgpd":
+                TestZebraEvpnL2.okfail("hosts, no bgpd: nothing is told")
+            TestZebraEvpnL2.okfail("hosts, %s: behind its VNI, once" % gap)
+            TestZebraEvpnL2.okfail("hosts, %s: bgpd has them" % gap)
+            TestZebraEvpnL2.okfail(
+                "hosts, %s, %s, %s: ran to the end" % (again, held, gap)
+            )
+
+for case in [
+    "before: both have what bgpd told",
+    "hosts, kinds: none before its VNI",
+    "hosts, kinds: those bgpd may have",
+    "hosts, kinds: ran to the end",
+    "before: both have what bgpd told",
+    "hosts, one instance: told while it is announced",
+    "hosts, one instance: the one that is there behind its VNI, once",
+    "hosts, one instance: bgpd has the one that is there",
+    "hosts, one instance: it is the same",
+    "hosts, one instance: ran to the end",
+    "before: both have what bgpd told",
+    "hosts, a new bgpd: each once behind its VNI",
+    "hosts, a new bgpd: the VNI asked for once more",
+    "hosts, a new bgpd: ran to the end",
+    "before: both have what bgpd told",
+    "hosts, one VNI asked for first: each once behind its VNI",
+    "hosts, then all: each once",
+    "hosts, one VNI asked for first: ran to the end",
+    "before: both have what bgpd told",
+    "hosts, advertise off: the VNI alone",
+    "hosts, advertise on: bgpd has the host",
+    "hosts, advertise off again: bgpd has none",
+    "hosts, advertise on behind the pass: ran to the end",
+    "before: both have what bgpd told",
+    "hosts, advertise on: bgpd has the host",
+    "hosts, advertise off again: bgpd has none",
+    "hosts, advertise on before the pass: ran to the end",
+    "before: both have what bgpd told",
+    "full read: no host of a VNI over a blocked VLAN",
+    "full read: a host of the other one, once",
+    "full read: both have their host",
+    "full read: twice asked for, twice told",
+    "full read, hosts: ran to the end",
     "Linux VRF: its subnet is told",
     "Linux VRF: no bridge domain ends or starts",
     "Linux VRF: it is the same instance",

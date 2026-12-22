@@ -184,12 +184,15 @@ int __wrap_zebra_evpn_del(struct zebra_evpn *zevpn)
 	return __real_zebra_evpn_del(zevpn);
 }
 
+/* a commit runs the finish of each bridge domain too, which has its settings */
+static bool vpls_finishes;
+
 /* A commit's declaration, given to zebra as the backend gives it a tree. */
 static void declare_json(const char *json)
 {
 	const struct nb_node *node = nb_node_find("/frr-services:services/evpn");
 	struct nb_cb_apply_finish_args args = { .deleted = true };
-	struct lyd_node *tree = NULL;
+	struct lyd_node *tree = NULL, *vpls;
 
 	/* unvalidated: the model refuses subnet routes without a tenant */
 	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_ONLY | LYD_PARSE_STRICT, 0,
@@ -200,6 +203,14 @@ static void declare_json(const char *json)
 	}
 	args.tree = tree;
 	node->cbs.apply_finish(&args);
+	node = nb_node_find("/frr-services:services/vpls");
+	vpls = vpls_finishes ? yang_dnode_get(tree, "/frr-services:services/vpls") : NULL;
+	for (; vpls; vpls = vpls->next) {
+		if (!strmatch(vpls->schema->name, "vpls"))
+			continue;
+		args = (struct nb_cb_apply_finish_args){ .dnode = vpls, .tree = tree };
+		node->cbs.apply_finish(&args);
+	}
 	lyd_free_all(tree);
 }
 
@@ -1002,6 +1013,323 @@ static void state_the_mode(void)
 	stream_free(s);
 }
 
+static void mac_gone(vlanid_t vid, uint8_t host)
+{
+	struct ethaddr mac = host_mac(host);
+
+	zebra_vxlan_local_mac_del(host_port, bridge, &mac, vid);
+}
+
+/* The kernel tells the address 10.1.0.<host> of a host on svi. */
+static void neigh_told(struct interface *svi, uint8_t host)
+{
+	struct ipaddr ip = { .ipa_type = IPADDR_V4 };
+	struct ethaddr mac = host_mac(host);
+
+	ip.ipaddr_v4.s_addr = htonl(0x0a010000 | host);
+	zebra_vxlan_handle_kernel_neigh_update(svi, bridge, &ip, &mac, NUD_REACHABLE, false, false,
+					       false, false);
+}
+
+static void bgpd_back(void)
+{
+	bgpd_connect();
+	state_the_mode();
+}
+
+#define HOST_1	   "+1, +1 10.1.0.1"
+#define BGPD_HOST1 "there: 02:00:00:00:01:01, 02:00:00:00:01:01 10.1.0.1"
+
+/* How an instance is made again: another tenant, or another domain name */
+static bool again_renamed;
+
+static void made_again(void)
+{
+	if (again_renamed)
+		declare_as("dc2", "default", true, "", DC2_BDS);
+	else
+		declare(BD_JSON("bd1", "\"vrf\":\"BLUE\",", "dc", "101", "") "," RED_BD("bd2",
+											"102"));
+}
+
+/* what is asked for or lost while the VNI is not announced */
+enum gap {
+	GAP_NOTHING,
+	GAP_ASK_ALL,
+	GAP_ASK_VNI,
+	GAP_NO_CLIENT,
+};
+
+static const char *const gap_names[] = {
+	[GAP_NOTHING] = "nothing else",
+	[GAP_ASK_ALL] = "all asked for",
+	[GAP_ASK_VNI] = "the VNI asked for",
+	[GAP_NO_CLIENT] = "no bgpd",
+};
+static enum gap gap;
+static bool gap_down;
+
+/*
+ * An instance is made while its VLAN is blocked, or its device down, and a
+ * host is learned before the VNI is announced: the host goes to bgpd behind
+ * the VNI, once.
+ */
+static void hosts_gap_rows(void)
+{
+	struct interface *vx, *svi;
+	char name[128];
+	unsigned int first;
+
+	both_told(!gap_down);
+	host_port = port_new();
+	svi = svi_new("svi11", 11, RED_ID, "10.1.0.254/24");
+	zebra_settle();
+	vx = if_lookup_by_name(gap_down ? "vx101" : "vxs", VRF_DEFAULT);
+	if (gap_down)
+		vxlan_up(vx, false);
+	else
+		vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_BLOCKING);
+	made_again();
+	zebra_settle();
+	first = sent_count();
+	mac_told(11, 1);
+	neigh_told(svi, 1);
+	zebra_settle();
+	switch (gap) {
+	case GAP_NOTHING:
+		break;
+	case GAP_ASK_ALL:
+		bgpd_ask_all();
+		kernel_reads_end();
+		break;
+	case GAP_ASK_VNI:
+		bgpd_ask_l2vni(101);
+		break;
+	case GAP_NO_CLIENT:
+		bgpd_close(bgpd_session(), false);
+		break;
+	}
+	snprintfrr(name, sizeof(name), "hosts, %s: none before its VNI", gap_names[gap]);
+	check_hosts(name, first, 101, "");
+	if (gap_down)
+		vxlan_up(vx, true);
+	else
+		vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_FORWARDING);
+	if (gap == GAP_NO_CLIENT) {
+		check_hosts("hosts, no bgpd: nothing is told", first, 101, "");
+		bgpd_back();
+		bgpd_ask_all();
+		kernel_reads_end();
+	}
+	snprintfrr(name, sizeof(name), "hosts, %s: behind its VNI, once", gap_names[gap]);
+	check_hosts(name, first, 101, "VNI, " HOST_1);
+	snprintfrr(name, sizeof(name), "hosts, %s: bgpd has them", gap_names[gap]);
+	check_bgpd_has(name, 101, BGPD_HOST1);
+}
+
+static void hosts_gap_all(void)
+{
+	char name[160];
+	unsigned int i;
+
+	for (i = 0; i < 4; i++) {
+		again_renamed = i / 2;
+		gap_down = i % 2;
+		for (gap = GAP_NOTHING; gap <= GAP_NO_CLIENT; gap++) {
+			snprintfrr(name, sizeof(name), "hosts, %s, %s, %s: ran to the end",
+				   again_renamed ? "the domain renamed" : "another tenant",
+				   gap_down ? "the device down" : "the VLAN blocked",
+				   gap_names[gap]);
+			printf("-- %s\n", name);
+			in_child(name, hosts_gap_rows);
+		}
+	}
+	again_renamed = false;
+	gap_down = false;
+	gap = GAP_NOTHING;
+}
+
+/* VNI 101 made again over its blocked VLAN, on the single device that is returned */
+static struct interface *blocked_again(void)
+{
+	struct interface *vx;
+
+	both_told(true);
+	host_port = port_new();
+	vx = if_lookup_by_name("vxs", VRF_DEFAULT);
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_BLOCKING);
+	made_again();
+	zebra_settle();
+	return vx;
+}
+
+/* Which hosts of the gap go: no frozen duplicate, no inactive one, a sticky one as sticky. */
+static void hosts_kinds_rows(void)
+{
+	struct interface *vx = blocked_again(), *svi;
+	struct ethaddr mac = host_mac(4);
+	unsigned int first = sent_count();
+
+	svi = svi_new("svi11", 11, RED_ID, "10.1.0.254/24");
+	mac_told_as(11, 2, true, false);
+	mac_told_as(11, 3, false, true);
+	mac_told(11, 4);
+	zebra_vrf_get_evpn()->dad_freeze = true;
+	zebra_evpn_mac_lookup(zebra_evpn_lookup(101), &mac)->dad_duplicate = true;
+	/* a neighbor before its MAC, and one whose MAC never comes */
+	neigh_told(svi, 5);
+	mac_told(11, 5);
+	neigh_told(svi, 6);
+	check_hosts("hosts, kinds: none before its VNI", first, 101, "");
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_FORWARDING);
+	check_hosts("hosts, kinds: those bgpd may have", first, 101,
+		    "VNI, +2 sticky, +5, +5 10.1.0.5");
+}
+
+/*
+ * The VNI is announced and withdrawn, its port comes up while the VLAN is
+ * blocked, and hosts come and go before it is announced again: the same
+ * instance.
+ */
+static void hosts_same_instance_rows(void)
+{
+	struct interface *vx;
+	const struct zebra_evpn *zevpn;
+	unsigned int first;
+
+	both_told(true);
+	host_port = port_new();
+	vx = if_lookup_by_name("vxs", VRF_DEFAULT);
+	zevpn = zebra_evpn_lookup(101);
+	first = sent_count();
+	mac_told(11, 1);
+	check_hosts("hosts, one instance: told while it is announced", first, 101, "+1");
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_BLOCKING);
+	vxlan_up(vx, true);
+	zebra_settle();
+	first = sent_count();
+	mac_told(11, 2);
+	mac_told(11, 3);
+	mac_gone(11, 3);
+	zebra_settle();
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_FORWARDING);
+	/* a host that goes is withdrawn, told or not */
+	check_hosts("hosts, one instance: the one that is there behind its VNI, once", first, 101,
+		    "-3, VNI, +2");
+	check_bgpd_has("hosts, one instance: bgpd has the one that is there", 101,
+		       "there: 02:00:00:00:01:02");
+	check("hosts, one instance: it is the same",
+	      zebra_evpn_lookup(101) == zevpn ? "yes" : "no", "yes");
+}
+
+/* A bgpd goes and another one comes while the VNI is announced. */
+static void hosts_new_bgpd_rows(void)
+{
+	unsigned int first;
+
+	both_told(true);
+	host_port = port_new();
+	mac_told(11, 1);
+	zebra_settle();
+	bgpd_close(bgpd_session(), false);
+	mac_told(11, 2);
+	bgpd_back();
+	mac_told(11, 3);
+	zebra_settle();
+	first = sent_count();
+	bgpd_ask_all();
+	kernel_reads_end();
+	check_hosts("hosts, a new bgpd: each once behind its VNI", first, 101, "VNI, +1, +2, +3");
+	first = sent_count();
+	bgpd_ask_l2vni(101);
+	check_hosts("hosts, a new bgpd: the VNI asked for once more", first, 101,
+		    "VNI, +1, +2, +3");
+}
+
+/* The request for one VNI is the first to announce it. */
+static void hosts_first_ask_rows(void)
+{
+	unsigned int first;
+
+	both_told(true);
+	host_port = port_new();
+	bgpd_close(bgpd_session(), false);
+	made_again();
+	mac_told(11, 1);
+	zebra_settle();
+	bgpd_back();
+	mac_told(11, 2);
+	zebra_settle();
+	first = sent_count();
+	bgpd_ask_l2vni(101);
+	check_hosts("hosts, one VNI asked for first: each once behind its VNI", first, 101,
+		    "VNI, +1, +2");
+	first = sent_count();
+	bgpd_ask_all();
+	kernel_reads_end();
+	check_hosts("hosts, then all: each once", first, 101, "VNI, +1, +2");
+}
+
+#define BLUE_BD1(advertise)                                                                       \
+	BD_JSON("bd1", "\"vrf\":\"BLUE\",", "dc", "101",                                          \
+		",\"mac-ip\":{\"advertise\":\"" advertise "\"}")
+
+/*
+ * mac-ip/advertise is off when the instance starts, and goes on after its
+ * VNI is announced, before zebra's pass over what it advertises (on_first)
+ * or after it.
+ */
+static bool on_first;
+
+static void hosts_advertise_rows(void)
+{
+	struct interface *vx;
+	unsigned int first;
+
+	vpls_finishes = true;
+	both_told(true);
+	host_port = port_new();
+	vx = if_lookup_by_name("vxs", VRF_DEFAULT);
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_BLOCKING);
+	declare(BLUE_BD1("disable"));
+	zebra_settle();
+	first = sent_count();
+	mac_told(11, 1);
+	zebra_settle();
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_FORWARDING);
+	if (!on_first)
+		check_hosts("hosts, advertise off: the VNI alone", first, 101, "VNI");
+	declare(BLUE_BD1("enable"));
+	check_bgpd_has("hosts, advertise on: bgpd has the host", 101, "there: 02:00:00:00:01:01");
+	declare(BLUE_BD1("disable"));
+	check_bgpd_has("hosts, advertise off again: bgpd has none", 101, "there");
+}
+
+/* A full read says a VNI and its hosts, and no host of a VNI it does not say. */
+static void replay_hosts_rows(void)
+{
+	struct interface *vx = blocked_again();
+	unsigned int first;
+
+	mac_told(11, 1);
+	mac_told(12, 2);
+	zebra_settle();
+	first = sent_count();
+	bgpd_ask_all();
+	kernel_reads_end();
+	check_hosts("full read: no host of a VNI over a blocked VLAN", first, 101, "");
+	check_hosts("full read: a host of the other one, once", first, 102, "VNI, +2");
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_FORWARDING);
+	zebra_settle();
+	first = sent_count();
+	bgpd_ask_all();
+	/* the next one is asked for while this one reads */
+	bgpd_ask_all();
+	kernel_reads_end();
+	check_bgpd_has("full read: both have their host", 101, "there: 02:00:00:00:01:01");
+	check_hosts("full read: twice asked for, twice told", first, 102, "VNI, +2, VNI, +2");
+}
+
 /* ------------------------------------------------------------------ */
 /* the first word of the mode                                         */
 /* ------------------------------------------------------------------ */
@@ -1462,6 +1790,17 @@ int main(int argc, char **argv)
 	in_child("underlay renamed: ran to the end", device_underlay_renamed_rows);
 	in_child("blocked: ran to the end", blocked_rows);
 	in_child("domain again: ran to the end", domain_again_rows);
+	hosts_gap_all();
+	in_child("hosts, kinds: ran to the end", hosts_kinds_rows);
+	in_child("hosts, one instance: ran to the end", hosts_same_instance_rows);
+	in_child("hosts, a new bgpd: ran to the end", hosts_new_bgpd_rows);
+	in_child("hosts, one VNI asked for first: ran to the end", hosts_first_ask_rows);
+	printf("-- advertise on behind the pass\n");
+	in_child("hosts, advertise on behind the pass: ran to the end", hosts_advertise_rows);
+	printf("-- advertise on before the pass\n");
+	on_first = true;
+	in_child("hosts, advertise on before the pass: ran to the end", hosts_advertise_rows);
+	in_child("full read, hosts: ran to the end", replay_hosts_rows);
 	in_child("Linux VRF: ran to the end", linux_vrf_rows);
 	in_child("subnets off: ran to the end", subnet_off_rows);
 	in_child("VLAN: ran to the end", vlan_rows);
