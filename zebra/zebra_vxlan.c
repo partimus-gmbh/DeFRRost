@@ -63,8 +63,8 @@ struct zebra_neigh_db_head svd_nh_table[1];
 /* static function declarations */
 static void zevpn_print_neigh_hash_all_evpn(struct hash_bucket *bucket,
 					    void **args);
-static void zl3vni_print_nh(struct zebra_neigh *n, struct vty *vty,
-			    json_object *json);
+static void zl3vni_print_nh(const struct zebra_l3vni *zl3vni, struct zebra_neigh *n,
+			    struct vty *vty, json_object *json);
 static void zl3vni_print_rmac(struct zebra_mac *zrmac, struct vty *vty,
 			      json_object *json);
 static void zevpn_print_mac_hash_all_evpn(struct hash_bucket *bucket, void *ctxt);
@@ -167,47 +167,41 @@ bool zebra_evpn_do_dup_addr_detect(struct zebra_vrf *zvrf)
 }
 
 /* Private functions */
-static int host_rb_entry_compare(const struct host_rb_entry *hle1,
-				 const struct host_rb_entry *hle2)
+static int host_prefix_compare(const struct prefix *p1, const struct prefix *p2)
 {
-	if (hle1->p.family < hle2->p.family)
+	if (p1->family < p2->family)
 		return -1;
 
-	if (hle1->p.family > hle2->p.family)
+	if (p1->family > p2->family)
 		return 1;
 
-	if (hle1->p.prefixlen < hle2->p.prefixlen)
+	if (p1->prefixlen < p2->prefixlen)
 		return -1;
 
-	if (hle1->p.prefixlen > hle2->p.prefixlen)
+	if (p1->prefixlen > p2->prefixlen)
 		return 1;
 
-	if (hle1->p.family == AF_INET) {
-		if (hle1->p.u.prefix4.s_addr < hle2->p.u.prefix4.s_addr)
+	if (p1->family == AF_INET) {
+		if (p1->u.prefix4.s_addr < p2->u.prefix4.s_addr)
 			return -1;
 
-		if (hle1->p.u.prefix4.s_addr > hle2->p.u.prefix4.s_addr)
+		if (p1->u.prefix4.s_addr > p2->u.prefix4.s_addr)
 			return 1;
 
 		return 0;
-	} else if (hle1->p.family == AF_INET6) {
-		return memcmp(&hle1->p.u.prefix6, &hle2->p.u.prefix6,
-			      IPV6_MAX_BYTELEN);
-	} else if (hle1->p.family == AF_EVPN) {
+	} else if (p1->family == AF_INET6) {
+		return memcmp(&p1->u.prefix6, &p2->u.prefix6, IPV6_MAX_BYTELEN);
+	} else if (p1->family == AF_EVPN) {
 		uint8_t family1;
 		uint8_t family2;
 
 		/* two (v4/v6) dummy prefixes of route_type BGP_EVPN_AD_ROUTE
 		 * are used for all nexthops associated with a non-zero ESI
 		 */
-		family1 = is_evpn_prefix_ipaddr_v4(
-				  (const struct prefix_evpn *)&hle1->p)
-				  ? AF_INET
-				  : AF_INET6;
-		family2 = is_evpn_prefix_ipaddr_v4(
-				  (const struct prefix_evpn *)&hle2->p)
-				  ? AF_INET
-				  : AF_INET6;
+		family1 = is_evpn_prefix_ipaddr_v4((const struct prefix_evpn *)p1) ? AF_INET
+										   : AF_INET6;
+		family2 = is_evpn_prefix_ipaddr_v4((const struct prefix_evpn *)p2) ? AF_INET
+										   : AF_INET6;
 
 
 		if (family1 < family2)
@@ -222,17 +216,79 @@ static int host_rb_entry_compare(const struct host_rb_entry *hle1,
 		return 0;
 	}
 }
+
+/* The routes that hold a next hop: by prefix, then by the table each is in */
+static int host_rb_entry_compare(const struct host_rb_entry *hle1, const struct host_rb_entry *hle2)
+{
+	const struct evpn_nh_holder *h1 = &hle1->holder, *h2 = &hle2->holder;
+	int ret = host_prefix_compare(&h1->p, &h2->p);
+
+	if (!ret)
+		ret = numcmp(h1->vrf_id, h2->vrf_id);
+	if (!ret)
+		ret = numcmp(h1->table_id, h2->table_id);
+	return ret;
+}
 RB_GENERATE(host_rb_tree_entry, host_rb_entry, hl_entry, host_rb_entry_compare);
 
-static uint32_t rb_host_count(struct host_rb_tree_entry *hrbe)
+/*
+ * The paths through the next hop n of zl3vni that the prefix of hle has, over
+ * all tables with a route to it. Returns the first entry of the next prefix.
+ */
+static struct host_rb_entry *nh_prefix_paths(const struct zebra_l3vni *zl3vni,
+					     const struct zebra_neigh *n,
+					     struct host_rb_entry *hle, uint32_t *paths)
 {
-	struct host_rb_entry *hle;
-	uint32_t count = 0;
+	const struct prefix *p = &hle->holder.p;
 
-	RB_FOREACH (hle, host_rb_tree_entry, hrbe)
-		count++;
+	*paths = 0;
+	do {
+		*paths += rib_evpn_next_hop_paths(zl3vni->vrf_id, &n->ip, &hle->holder, NULL);
+		hle = RB_NEXT(host_rb_tree_entry, hle);
+	} while (hle && !host_prefix_compare(p, &hle->holder.p));
+	return hle;
+}
 
+/* The prefixes with a path through the next hop n of zl3vni, and their paths */
+static uint32_t nh_prefix_count(const struct zebra_l3vni *zl3vni, struct zebra_neigh *n,
+				uint32_t *paths)
+{
+	struct host_rb_entry *hle = RB_MIN(host_rb_tree_entry, &n->host_rb);
+	uint32_t count = 0, of_prefix;
+
+	*paths = 0;
+	for (; hle; count++) {
+		hle = nh_prefix_paths(zl3vni, n, hle, &of_prefix);
+		*paths += of_prefix;
+	}
 	return count;
+}
+
+struct svd_paths_ctx {
+	const struct ipaddr *ip;
+	uint32_t paths;
+};
+
+static void svd_nh_paths_iter(struct hash_bucket *bucket, void *arg)
+{
+	struct zebra_l3vni *zl3vni = bucket->data;
+	struct svd_paths_ctx *ctx = arg;
+	struct zebra_neigh *n = zl3vni_nh_lookup(zl3vni, ctx->ip);
+	uint32_t paths;
+
+	if (!n || !n->svd_refs)
+		return;
+	nh_prefix_count(zl3vni, n, &paths);
+	ctx->paths += paths;
+}
+
+/* The paths of all L3VNIs that need the neighbor ip of the single VXLAN device */
+static uint32_t svd_nh_paths(const struct ipaddr *ip)
+{
+	struct svd_paths_ctx ctx = { .ip = ip };
+
+	hash_iterate(zrouter.l3vni_table, svd_nh_paths_iter, &ctx);
+	return ctx.paths;
 }
 
 static int l3vni_rmac_nh_list_cmp(void *p1, void *p2)
@@ -248,9 +304,8 @@ static void l3vni_rmac_nh_free(struct ipaddr *vtep_ip)
 	XFREE(MTYPE_EVPN_VTEP, vtep_ip);
 }
 
-static void l3vni_rmac_nh_list_nh_delete(struct zebra_l3vni *zl3vni,
-					 struct zebra_mac *zrmac,
-					 struct ipaddr *vtep_ip)
+static void l3vni_rmac_nh_list_nh_delete(struct zebra_l3vni *zl3vni, struct zebra_mac *zrmac,
+					 const struct ipaddr *vtep_ip)
 {
 	struct listnode *node = NULL, *nnode = NULL;
 	struct ipaddr *vtep = NULL;
@@ -397,30 +452,31 @@ static void zevpn_print_neigh_hash_all_evpn_detail(struct hash_bucket *bucket,
 		json_object_object_add(json, vni_str, json_evpn);
 }
 
-/* print a specific next hop for an l3vni */
-static void zl3vni_print_nh(struct zebra_neigh *n, struct vty *vty,
-			    json_object *json)
+/* print a specific next hop for an l3vni, or of the single VXLAN device (zl3vni NULL) */
+static void zl3vni_print_nh(const struct zebra_l3vni *zl3vni, struct zebra_neigh *n,
+			    struct vty *vty, json_object *json)
 {
 	char buf1[ETHER_ADDR_STRLEN];
 	char buf2[INET6_ADDRSTRLEN];
 	json_object *json_hosts = NULL;
 	json_object *json_prefix = NULL;
-	struct host_rb_entry *hle;
+	struct host_rb_entry *hle, *next;
+	uint32_t paths;
 
 	if (!json) {
 		vty_out(vty, "Ip: %s\n",
 			ipaddr2str(&n->ip, buf2, sizeof(buf2)));
 		vty_out(vty, "  RMAC: %s\n",
 			prefix_mac2str(&n->emac, buf1, sizeof(buf1)));
-		if (n->refcnt)
-			/* SVD neigh */
-			vty_out(vty, "  Refcount: %u\n", n->refcnt);
+		if (!zl3vni)
+			vty_out(vty, "  Refcount: %u\n", svd_nh_paths(&n->ip));
 		else {
-			vty_out(vty, "  Refcount: %d\n",
-				rb_host_count(&n->host_rb));
+			vty_out(vty, "  Refcount: %u\n", nh_prefix_count(zl3vni, n, &paths));
 			vty_out(vty, "  Prefixes:\n");
-			RB_FOREACH (hle, host_rb_tree_entry, &n->host_rb)
-				vty_out(vty, "    %pFX (paths: %d)\n", &hle->p, hle->pathcnt);
+			for (hle = RB_MIN(host_rb_tree_entry, &n->host_rb); hle; hle = next) {
+				next = nh_prefix_paths(zl3vni, n, hle, &paths);
+				vty_out(vty, "    %pFX (paths: %u)\n", &hle->holder.p, paths);
+			}
 		}
 	} else {
 		json_hosts = json_object_new_array();
@@ -429,17 +485,17 @@ static void zl3vni_print_nh(struct zebra_neigh *n, struct vty *vty,
 		json_object_string_add(
 			json, "routerMac",
 			prefix_mac2str(&n->emac, buf2, sizeof(buf2)));
-		if (n->refcnt)
-			/* SVD neigh */
-			json_object_int_add(json, "refCount", n->refcnt);
+		if (!zl3vni)
+			json_object_int_add(json, "refCount", svd_nh_paths(&n->ip));
 		else {
-			json_object_int_add(json, "refCount",
-					    rb_host_count(&n->host_rb));
-			RB_FOREACH (hle, host_rb_tree_entry, &n->host_rb) {
+			json_object_int_add(json, "refCount", nh_prefix_count(zl3vni, n, &paths));
+			for (hle = RB_MIN(host_rb_tree_entry, &n->host_rb); hle; hle = next) {
+				next = nh_prefix_paths(zl3vni, n, hle, &paths);
 				json_prefix = json_object_new_object();
 				json_object_string_add(json_prefix, "prefix",
-						       prefix2str(&hle->p, buf2, sizeof(buf2)));
-				json_object_int_add(json_prefix, "pathCount", hle->pathcnt);
+						       prefix2str(&hle->holder.p, buf2,
+								  sizeof(buf2)));
+				json_object_int_add(json_prefix, "pathCount", paths);
 				json_object_array_add(json_hosts, json_prefix);
 			}
 			json_object_object_add(json, "prefixList", json_hosts);
@@ -1277,55 +1333,32 @@ static void zebra_evpn_vxlan_cleanup_all(struct hash_bucket *bucket, void *arg)
 	zevpn_destroy(bucket->data);
 }
 
+/* holder has the next hop of the tree: once, however often it is told */
 static void rb_find_or_add_host(struct host_rb_tree_entry *hrbe,
-				const struct prefix *host)
+				const struct evpn_nh_holder *holder)
 {
-	struct host_rb_entry lookup;
+	struct host_rb_entry lookup = { .holder = *holder };
 	struct host_rb_entry *hle;
 
-	memset(&lookup, 0, sizeof(lookup));
-	memcpy(&lookup.p, host, sizeof(*host));
-
-	hle = RB_FIND(host_rb_tree_entry, hrbe, &lookup);
-	if (hle) {
-		/* never pathcount evpn A-D / MH routes because zebra is not aware
-		 * of specific paths. ADD operations are considered to be upsert
-		 * leading to path count increasing without ever decreasing. A single
-		 * DEL operation should fully remove the prefix from the next-hop.
-		 */
-		if (host->family == AF_EVPN &&
-		    ((const struct prefix_evpn *)host)->prefix.route_type == BGP_EVPN_AD_ROUTE)
-			return;
-
-		hle->pathcnt++;
+	if (RB_FIND(host_rb_tree_entry, hrbe, &lookup))
 		return;
-	}
 
 	hle = XCALLOC(MTYPE_HOST_PREFIX, sizeof(struct host_rb_entry));
-	memcpy(hle, &lookup, sizeof(lookup));
-	hle->pathcnt = 1;
+	hle->holder = *holder;
 
 	RB_INSERT(host_rb_tree_entry, hrbe, hle);
 }
 
-static void rb_delete_host(struct host_rb_tree_entry *hrbe, struct prefix *host)
+static void rb_delete_host(struct host_rb_tree_entry *hrbe, const struct evpn_nh_holder *holder)
 {
-	struct host_rb_entry lookup;
+	struct host_rb_entry lookup = { .holder = *holder };
 	struct host_rb_entry *hle;
-
-	memset(&lookup, 0, sizeof(lookup));
-	memcpy(&lookup.p, host, sizeof(*host));
 
 	hle = RB_FIND(host_rb_tree_entry, hrbe, &lookup);
 	if (hle) {
-		hle->pathcnt--;
-		if (hle->pathcnt == 0) {
-			RB_REMOVE(host_rb_tree_entry, hrbe, hle);
-			XFREE(MTYPE_HOST_PREFIX, hle);
-		}
+		RB_REMOVE(host_rb_tree_entry, hrbe, hle);
+		XFREE(MTYPE_HOST_PREFIX, hle);
 	}
-
-	return;
 }
 
 /*
@@ -1624,9 +1657,8 @@ static int zl3vni_remote_rmac_add(struct zebra_l3vni *zl3vni,
 
 
 /* handle rmac delete */
-static void zl3vni_remote_rmac_del(struct zebra_l3vni *zl3vni,
-				   struct zebra_mac *zrmac,
-				   struct ipaddr *vtep_ip)
+static void zl3vni_remote_rmac_del(struct zebra_l3vni *zl3vni, struct zebra_mac *zrmac,
+				   const struct ipaddr *vtep_ip)
 {
 	struct ipaddr ip_vtep;
 	struct ipaddr found_ip_vtep;
@@ -1660,8 +1692,9 @@ static void zl3vni_remote_rmac_del(struct zebra_l3vni *zl3vni,
 					   zl3vni->vni, vtep_ip, &zrmac->fwd_info.r_vtep_ip,
 					   &zrmac->macaddr);
 
-			frrtrace(4, frr_zebra, l3vni_remote_vtep_nh_upd, zl3vni->vni, vtep_ip,
-				 &zrmac->fwd_info.r_vtep_ip, zrmac->macaddr);
+			frrtrace(4, frr_zebra, l3vni_remote_vtep_nh_upd, zl3vni->vni,
+				 (struct ipaddr *)vtep_ip, &zrmac->fwd_info.r_vtep_ip,
+				 zrmac->macaddr);
 
 			/* install rmac in kernel */
 			zl3vni_rmac_install(zl3vni, zrmac);
@@ -1986,10 +2019,8 @@ static void zl3vni_check_del_rmac(struct zebra_l3vni *zl3vni, const struct ethad
 }
 
 /* Add remote vtep as a neigh entry */
-static int zl3vni_remote_nh_add(struct zebra_l3vni *zl3vni,
-				const struct ipaddr *vtep_ip,
-				const struct ethaddr *rmac,
-				const struct prefix *host_prefix)
+static int zl3vni_remote_nh_add(struct zebra_l3vni *zl3vni, const struct ipaddr *vtep_ip,
+				const struct ethaddr *rmac, const struct evpn_nh_holder *holder)
 {
 	struct zebra_neigh *nh = NULL;
 
@@ -2003,7 +2034,7 @@ static int zl3vni_remote_nh_add(struct zebra_l3vni *zl3vni,
 
 				zlog_debug("Failed to add NH %pIA as Neigh (RMAC %pEA L3-VNI %u (%s:%u:%u)%pFX)",
 					   vtep_ip, rmac, zl3vni->vni, zvrf_name(zvrf),
-					   zl3vni->vrf_id, zvrf ? zvrf->table_id : 0, host_prefix);
+					   zl3vni->vrf_id, zvrf ? zvrf->table_id : 0, &holder->p);
 			}
 			return -1;
 		}
@@ -2020,7 +2051,7 @@ static int zl3vni_remote_nh_add(struct zebra_l3vni *zl3vni,
 		 * prefix route.
 		 */
 		if (is_zero_mac(rmac)) {
-			rb_find_or_add_host(&nh->host_rb, host_prefix);
+			rb_find_or_add_host(&nh->host_rb, holder);
 			return 0;
 		}
 
@@ -2034,14 +2065,14 @@ static int zl3vni_remote_nh_add(struct zebra_l3vni *zl3vni,
 		 */
 		flog_warn(EC_ZEBRA_EVPN_RMAC_CONFLICT,
 			  "L3VNI %u: VTEP %pIA changed RMAC (old %pEA, new %pEA) for prefix %pFX; if this VTEP serves multiple L3VNIs/VRFs, the per-VTEP kernel neighbor entry can only hold one RMAC and traffic for other VRF(s) may be blackholed. Use a single shared system MAC per VTEP.",
-			  zl3vni->vni, vtep_ip, &nh->emac, rmac, host_prefix);
+			  zl3vni->vni, vtep_ip, &nh->emac, rmac, &holder->p);
 
 		if (IS_ZEBRA_DEBUG_VXLAN) {
 			struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(zl3vni->vrf_id);
 
 			zlog_debug("L3VNI %u RMAC change(%pEA --> %pEA) for nexthop %pIA, (%s:%u:%u)%pFX",
 				   zl3vni->vni, &nh->emac, rmac, vtep_ip, zvrf_name(zvrf),
-				   zl3vni->vrf_id, zvrf ? zvrf->table_id : 0, host_prefix);
+				   zl3vni->vrf_id, zvrf ? zvrf->table_id : 0, &holder->p);
 		}
 
 		frrtrace(5, frr_zebra, remote_nh_add_rmac_change, zl3vni->vni, &nh->emac, rmac,
@@ -2055,17 +2086,16 @@ static int zl3vni_remote_nh_add(struct zebra_l3vni *zl3vni,
 		nh->gr_refresh_time = monotime(NULL);
 	}
 
-	rb_find_or_add_host(&nh->host_rb, host_prefix);
+	rb_find_or_add_host(&nh->host_rb, holder);
 
 	return 0;
 }
 
 /* Del remote vtep as a neigh entry */
-static void zl3vni_remote_nh_del(struct zebra_l3vni *zl3vni,
-				 struct zebra_neigh *nh,
-				 struct prefix *host_prefix)
+static void zl3vni_remote_nh_del(struct zebra_l3vni *zl3vni, struct zebra_neigh *nh,
+				 const struct evpn_nh_holder *holder)
 {
-	rb_delete_host(&nh->host_rb, host_prefix);
+	rb_delete_host(&nh->host_rb, holder);
 
 	if (RB_EMPTY(host_rb_tree_entry, &nh->host_rb)) {
 		/* uninstall from kernel */
@@ -2983,7 +3013,7 @@ void zebra_vxlan_check_readd_rmac(struct interface *ifp, struct ethaddr *mac, vl
 /* handle evpn route in vrf table */
 void zebra_vxlan_evpn_vrf_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
 				    const struct ipaddr *vtep_ip,
-				    const struct prefix *host_prefix)
+				    const struct evpn_nh_holder *holder)
 {
 	struct zebra_l3vni *zl3vni = NULL;
 	struct zebra_neigh *nh;
@@ -2996,12 +3026,12 @@ void zebra_vxlan_evpn_vrf_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
 	 * add the next hop neighbor -
 	 * neigh to be installed is the ipv6 nexthop neigh
 	 */
-	zl3vni_remote_nh_add(zl3vni, vtep_ip, rmac, host_prefix);
+	zl3vni_remote_nh_add(zl3vni, vtep_ip, rmac, holder);
 
 	/* and the SVD next hop neighbor it needs */
 	nh = zl3vni_nh_lookup(zl3vni, vtep_ip);
 	if (nh)
-		zl3vni_nh_svd_hold(zl3vni, nh, rmac, host_prefix);
+		zl3vni_nh_svd_hold(zl3vni, nh, rmac, &holder->p);
 
 	/*
 	 * add the rmac - remote rmac to be installed is against the
@@ -3010,10 +3040,9 @@ void zebra_vxlan_evpn_vrf_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
 	zl3vni_remote_rmac_add(zl3vni, rmac, vtep_ip);
 }
 
-/* handle evpn vrf route delete */
-void zebra_vxlan_evpn_vrf_route_del(vrf_id_t vrf_id,
-				    struct ipaddr *vtep_ip,
-				    struct prefix *host_prefix)
+/* handle evpn vrf route delete: holder no longer has the next hop, if it had it */
+void zebra_vxlan_evpn_vrf_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_ip,
+				    const struct evpn_nh_holder *holder)
 {
 	struct zebra_l3vni *zl3vni = NULL;
 	struct zebra_neigh *nh = NULL;
@@ -3033,7 +3062,7 @@ void zebra_vxlan_evpn_vrf_route_del(vrf_id_t vrf_id,
 		zlog_debug("l3vni %u del nexthop: rmac %pEA%s vtep-ip %pIA", zl3vni->vni,
 			   &nh->emac, (zrmac ? "" : " (not-found)"), vtep_ip);
 	/* delete the next hop entry, with the last route its hold of the SVD's */
-	zl3vni_remote_nh_del(zl3vni, nh, host_prefix);
+	zl3vni_remote_nh_del(zl3vni, nh, holder);
 
 	/* delete the rmac entry */
 	if (zrmac)
@@ -3197,7 +3226,7 @@ void zebra_vxlan_print_specific_nh_l3vni(struct vty *vty, vni_t l3vni,
 		return;
 	}
 
-	zl3vni_print_nh(n, vty, json);
+	zl3vni_print_nh(zl3vni, n, vty, json);
 
 	if (use_json)
 		vty_json(vty, json);
