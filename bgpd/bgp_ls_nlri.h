@@ -895,6 +895,9 @@ DECLARE_HASH(bgp_ls_attr_hash, struct bgp_ls_attr, hash_item, bgp_ls_attr_hash_c
 extern struct bgp_ls_nlri *bgp_ls_nlri_get(struct bgp_ls_nlri_hash_head *hash, struct bgp *bgp,
 					   struct bgp_ls_nlri *nlri);
 
+/* Remove an entry from the hash table and free it */
+extern void bgp_ls_nlri_drop(struct bgp_ls *ls_info, struct bgp_ls_nlri *ls_nlri);
+
 /* Lookup NLRI in unified hash table */
 extern struct bgp_ls_nlri *bgp_ls_nlri_lookup(struct bgp_ls_nlri_hash_head *hash,
 					      struct bgp_ls_nlri *nlri);

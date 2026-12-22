@@ -1615,10 +1615,17 @@ void bgp_ls_nlri_unintern(struct bgp_ls_nlri **pls_nlri)
 	ls_nlri->refcnt--;
 
 	if (ls_nlri->refcnt == 0) {
-		bgp_ls_nlri_hash_del(&bgp->ls_info->nlri_hash, ls_nlri);
-		bgp_ls_nlri_free(ls_nlri);
+		bgp_ls_nlri_drop(bgp->ls_info, ls_nlri);
 		*pls_nlri = NULL;
 	}
+}
+
+/* The end of an entry made by bgp_ls_nlri_get(): its identifier is free again. */
+void bgp_ls_nlri_drop(struct bgp_ls *ls_info, struct bgp_ls_nlri *ls_nlri)
+{
+	bgp_ls_nlri_hash_del(&ls_info->nlri_hash, ls_nlri);
+	idalloc_free(ls_info->allocator, ls_nlri->id);
+	bgp_ls_nlri_free(ls_nlri);
 }
 
 /*
