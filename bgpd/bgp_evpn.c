@@ -8643,7 +8643,7 @@ void bgp_reimport_evpn_routes_upon_macvrf_soo_change(struct bgp *bgp,
 	safi_t safi;
 	struct bgp_dest *dest;
 	struct bgp_table *table;
-	struct bgp_path_info *pi;
+	struct bgp_path_info *pi, *nextpi;
 
 	afi = AFI_L2VPN;
 	safi = SAFI_EVPN;
@@ -8661,8 +8661,9 @@ void bgp_reimport_evpn_routes_upon_macvrf_soo_change(struct bgp *bgp,
 			p = bgp_dest_get_prefix(dest);
 			evp = (struct prefix_evpn *)p;
 
-			for (pi = bgp_dest_get_bgp_path_info(dest); pi;
-			     pi = pi->next) {
+			/* the import can move the path to the head of the list */
+			for (pi = bgp_dest_get_bgp_path_info(dest);
+			     (pi != NULL) && (nextpi = pi->next, 1); pi = nextpi) {
 				bool old_soo_fnd = false;
 				bool new_soo_fnd = false;
 
