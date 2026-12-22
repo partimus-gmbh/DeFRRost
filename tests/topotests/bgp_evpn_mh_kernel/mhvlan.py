@@ -33,6 +33,7 @@ import socket
 import struct
 import sys
 import time
+from multiprocessing import Pipe
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
@@ -57,8 +58,16 @@ from mhtc import (
     F_CREATE,
     F_EXCL,
     INGRESS,
+    DELTFILTER,
+    GETTFILTER,
+    NEWACTION,
     NEWTFILTER,
+    F_ACK,
+    F_DUMP,
+    F_REQUEST,
+    ALL_CPUS,
     Nl,
+    aside,
     action,
     attr,
     flower,
@@ -76,6 +85,7 @@ HOOKS = {"ingress": INGRESS, "egress": EGRESS}
 # held at the port es0 and at the port p1, in every VLAN
 END = {"e0": "02:00:00:00:e0:0e", "h1": "02:00:00:00:e0:01"}
 LLDP_MAC = "01:80:c2:00:00:0e"
+SOL_SOCKET, SO_SNDBUFFORCE, SO_RCVBUFFORCE = socket.SOL_SOCKET, 32, 33
 PACKET_AUXDATA, SOL_PACKET, VLAN_VALID = 8, 263, 0x10
 
 
@@ -398,8 +408,174 @@ def case_typeless():
     return res
 
 
+# -- many rows ---------------------------------------------------------------
+
+
+class Bulk(Nl):
+    """Many requests in one send."""
+
+    def __init__(self):
+        super().__init__()
+        self.s.setsockopt(SOL_SOCKET, SO_RCVBUFFORCE, 1 << 24)
+        self.s.setsockopt(SOL_SOCKET, SO_SNDBUFFORCE, 1 << 24)
+
+    def many(self, typ, flags, bodies, batch=100, every=False):
+        """Send the requests, some at a time, with an answer to each or to
+        the last one of a send. Returns the errors, {errno: how many}."""
+        errs = {}
+        for at in range(0, len(bodies), batch):
+            some, out = bodies[at : at + batch], []
+            for i, b in enumerate(some):
+                self.seq += 1
+                ack = F_ACK if every or i == len(some) - 1 else 0
+                out.append(
+                    struct.pack(
+                        "=IHHII", 16 + len(b), typ, flags | F_REQUEST | ack, self.seq, 0
+                    )
+                    + b
+                )
+            self.s.send(b"".join(out))
+            last = False
+            while not last:
+                for typ_, _, seq, b in self.messages():
+                    if typ_ != 2:
+                        continue
+                    err = -struct.unpack("=i", b[:4])[0]
+                    if err:
+                        errs[err] = errs.get(err, 0) + 1
+                    last |= seq == self.seq
+        return errs
+
+    def handles(self, ifi, hook):
+        """The dump of a hook, only looked at as far as {(pref, handle)}."""
+        self.send(GETTFILTER, F_DUMP, tcmsg(ifi, HOOKS[hook], proto=0))
+        got, size = set(), 0
+        while True:
+            for typ, _, _, b in self.messages():
+                size += len(b) + 16
+                if typ in (2, 3):
+                    return got, size
+                handle, _, info = struct.unpack("=III", b[8:20])
+                if handle:
+                    got.add((info >> 16, handle))
+
+
+def rtnl_waits(pipe):
+    """How long each request for the lock of the links took."""
+    nl, ifi, worst = Nl(), socket.if_nametoindex("lo"), 0.0
+    while True:
+        t = time.monotonic()
+        nl.ask(16, 0, struct.pack("=BxHiII", 0, 0, ifi, 0, 0) + attr(13, 1000))
+        worst = max(worst, time.monotonic() - t)
+        if pipe.poll():
+            pipe.recv()
+            pipe.send(worst)
+            worst = 0.0
+        select.select([], [], [], 0.001)
+
+
+def memory():
+    """What the kernel holds, in KiB."""
+    with open("/proc/meminfo") as f:
+        m = {r.split(":")[0]: int(r.split()[1]) for r in f}
+    return {"slab": m["Slab"], "percpu": m["Percpu"], "free": m["MemFree"]}
+
+
+def case_many(vlans=4000, ports=10, kind="own", batch=100, every=False):
+    """Rows for many VLANs at both hooks of many ports: written, changed,
+    read and deleted. Milliseconds. "one" is one port with both hooks."""
+    names = ["d%d" % i for i in range(ports)]
+    for d in names:
+        must("ip link add %s type dummy" % d, "tc qdisc add dev %s clsact" % d)
+    ifis = [socket.if_nametoindex(d) for d in names]
+    nl, near = Bulk(), Pipe()
+    child = aside(set(ALL_CPUS[1:]) or set(ALL_CPUS), rtnl_waits, near[1])
+    res = {"errors": {}, "rtnl_wait": {}}
+    put = F_CREATE | F_EXCL
+    if kind == "shared":
+        # held by a name of its own, so it stays without a filter
+        parms = struct.pack("=IIIii", SHARED, 0, 0, 0, 0)
+        one = attr(1, [attr(1, "gact"), attr(2, [attr(2, parms)])])
+        err = nl.ask(NEWACTION, put, b"\0" * 4 + attr(1, [one]))[0]
+        if err:
+            raise RuntimeError("action: %s" % errno.errorcode[err])
+
+    def bodies(typ, ifi, vids):
+        if typ == DELTFILTER:
+            return [
+                tcmsg(ifi, HOOKS[h], PREF_OPEN, H_VLAN + v, ETH_8021Q)
+                for h in HOOKS
+                for v in vids
+            ]
+        return [at_dev(ifi, row_open(h, v, kind)) for h in HOOKS for v in vids]
+
+    def step(name, fn):
+        near[0].send(0)
+        near[0].recv()
+        t = time.monotonic()
+        errs = fn()
+        res[name] = round((time.monotonic() - t) * 1000, 1)
+        near[0].send(0)
+        res["rtnl_wait"][name] = round(near[0].recv() * 1000, 1)
+        if errs:
+            res["errors"][name] = {errno.errorcode[e]: n for e, n in errs.items()}
+
+    def write(typ, some, vids):
+        # made before the clock starts
+        made = [b for i in some for b in bodies(typ, i, vids)]
+        flags = put if typ == NEWTFILTER else 0
+        return lambda: nl.many(typ, flags, made, batch, every)
+
+    def read(some):
+        def go():
+            for i in some:
+                for h in HOOKS:
+                    got, size = nl.handles(i, h)
+                    res["rows_read"] = len(got)
+                    res["dump_bytes"] = size
+
+        return go
+
+    every_vlan = list(range(2, 2 + vlans))
+    half, other = every_vlan[::2], every_vlan[1::2]
+    for i in ifis:
+        for h in HOOKS:
+            for r in closed_rows(h, [], False):
+                nl.ask(NEWTFILTER, put, at_dev(i, r))
+    before = memory()
+    step("write_one", write(NEWTFILTER, ifis[:1], every_vlan))
+    step("write_rest", write(NEWTFILTER, ifis[1:], every_vlan))
+    after = memory()
+    res["memory"] = {k: abs(after[k] - before[k]) for k in after}
+    res["bytes_per_row"] = round(
+        (before["free"] - after["free"]) * 1024 / (2 * vlans * ports)
+    )
+    step("read_one", read(ifis[:1]))
+    step("read_all", read(ifis))
+    step("close_half_one", write(DELTFILTER, ifis[:1], half))
+    step("open_half_one", write(NEWTFILTER, ifis[:1], half))
+    step("close_half_rest", write(DELTFILTER, ifis[1:], half))
+    # one half closes and the other opens, on a port that holds the first
+    step("prepare", write(DELTFILTER, ifis[:1], other))
+    step("swap_close", write(DELTFILTER, ifis[:1], half))
+    step("swap_open", write(NEWTFILTER, ifis[:1], other))
+    step("half_back", write(NEWTFILTER, ifis[:1], half))
+    step(
+        "close_all_at_once",
+        lambda: nl.many(
+            DELTFILTER,
+            0,
+            [tcmsg(ifis[0], HOOKS[h], PREF_OPEN, 0, ETH_8021Q) for h in HOOKS],
+        ),
+    )
+    res["left"] = [sorted(nl.handles(ifis[0], h)[0]) for h in HOOKS]
+    child.kill()
+    return res
+
+
 CASES = {
     "typeless": case_typeless,
+    "many": case_many,
     "closed-vlans": case_closed_vlans,
 }
 

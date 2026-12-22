@@ -96,6 +96,8 @@ and the host behind it, and mhvlan.py the port with a row per VLAN.
   matches no VLAN: flower looks behind the tag then.
 - A put of a VLAN ID without the type of the frame is taken, and the filter
   matches every 802.1Q frame.
+- A delete without a handle ends all VLANs' rows of a hook at once.
+- A filter without an action accepts, as one with an accepting action.
 
 Cases whose result is only recorded log it and assert nothing beyond what
 holds: enc_src_ip on a per-VNI device, skbedit with control "pipe", a
@@ -990,6 +992,18 @@ def test_vlan_match_needs_the_type(logdir):
     "A VLAN ID put without the type of the frame is taken and not kept."
     res = run(logdir, "typeless", "typeless", script="mhvlan.py")
     assert res == {"with": [0, 10], "without": [0, None]}
+
+
+@pytest.mark.parametrize("kind", ["own", "small", "none"])
+def test_rows_of_many_vlans(logdir, kind):
+    "4000 VLANs at both hooks of a port, in batches. The times are recorded."
+    name = "many-%s" % kind
+    res = run(logdir, name, "many", script="mhvlan.py", ports=1, kind=kind)
+    assert res["errors"] == {}
+    assert res["rows_read"] == 4002
+    # a delete without a handle ends the preference and no other
+    assert [[pref for pref, _ in hook] for hook in res["left"]] == [[18, 19]] * 2
+    logger.info("%s: %s", name, {k: v for k, v in res.items() if k != "left"})
 
 
 if __name__ == "__main__":
