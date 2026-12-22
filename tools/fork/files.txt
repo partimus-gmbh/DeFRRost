@@ -255,6 +255,7 @@ tests/bgpd/test_bgp_evpn_stored_routes.c
 tests/bgpd/test_bgp_evpn_type5_safi.c
 tests/bgpd/test_bgp_exact_match_tables.c
 tests/bgpd/test_bgp_gr_evpn_wait.c
+tests/bgpd/test_bgp_gr_timers.c
 tests/bgpd/test_bgp_instance_cfg_rules.c
 tests/bgpd/test_bgp_instance_cfg_rules.h
 tests/bgpd/test_bgp_instance_cfg_rules_lifecycle.c
