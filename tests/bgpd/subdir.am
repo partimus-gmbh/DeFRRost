@@ -1762,6 +1762,7 @@ tests_bgpd_test_bgp_model_evpn_l3vni_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
 	-Wl,--wrap=bgp_lookup_vrf_instance \
 	-Wl,--wrap=bgp_get_default \
+	-Wl,--wrap=bgp_find_or_add_nexthop \
 	# end
 tests_bgpd_test_bgp_model_evpn_l3vni_SOURCES = \
 	tests/bgpd/test_bgp_model_evpn_l3vni.c \

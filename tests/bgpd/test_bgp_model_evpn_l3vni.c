@@ -27,6 +27,9 @@
  * - VRF ids that moved: adds, deletes, the echo, a new L3VNI and a VRF away
  *   act on the instance the IP-VRF is published in, whatever VRF its id
  *   names, and no add goes where the id leads to no instance;
+ * - an L3VNI added where the instance may still hold the one declared before:
+ *   RED imports by the new one's route target alone, and no route target
+ *   leads to RED's instance after its end;
  * - the instance made again, the IP-VRF ended in every published state;
  * - the instance lookups of a connect, a DONE and an echo do not grow with
  *   the number of IP-VRFs.
@@ -40,12 +43,18 @@
 #include "printfrr.h"
 #include "vrf.h"
 #include "vty.h"
+#include "workqueue.h"
 #include "lib/zclient.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model_evpn.h"
+#include "bgpd/bgp_rd.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
 
 #include "tests/bgpd/test_bgp_model_evpn_l3vni.h"
@@ -91,6 +100,15 @@ void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *
 {
 	assert(nrequests < array_size(requests));
 	requests[nrequests++] = (struct request){ .scope = scope, .id = id };
+}
+
+/* every next hop is reachable, none is tracked */
+int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t afi,
+				   safi_t safi, struct bgp_path_info *pi, struct peer *peer,
+				   int connected_nh, const struct prefix *orig_prefix,
+				   struct bgp_path_info *source_pi)
+{
+	return 1;
 }
 
 struct bgp *__wrap_bgp_lookup_vrf_instance(const char *name, bool filter_auto)
@@ -737,6 +755,115 @@ static void lost_cases(void)
 	      holds("RED", 0));
 }
 
+/* The work queue of bgp run to its end: best paths, and removed paths reaped. */
+static void drain(struct bgp *bgp)
+{
+	struct event ev = { .arg = bgp->process_queue, .master = bm->master };
+
+	while (bgp->process_queue && !work_queue_empty(bgp->process_queue)) {
+		event_cancel(&bgp->process_queue->event);
+		work_queue_run(&ev);
+	}
+}
+
+/* An IP prefix route to prefix of a remote VTEP, with the route target of L3VNI 4000. */
+static void remote_route(struct peer *peer, const char *prefix)
+{
+	struct ecommunity_val vxlan = { .val = { ECOMMUNITY_ENCODE_OPAQUE,
+						 ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP, 0, 0, 0, 0, 0,
+						 BGP_ENCAP_TYPE_VXLAN } };
+	mpls_label_t label = {};
+	struct prefix_evpn evp = {};
+	struct attr attr = {};
+	struct ecommunity *ecom;
+	struct prefix_rd prd;
+	struct prefix p;
+
+	str2prefix(prefix, &p);
+	str2prefix_rd("192.0.2.1:1", &prd);
+	build_type5_prefix_from_ip_prefix(&evp, &p);
+	bgp_attr_default_set(&attr, base, BGP_ORIGIN_IGP);
+	inet_pton(AF_INET, "192.0.2.1", &attr.mp_nexthop_global_in);
+	attr.nexthop = attr.mp_nexthop_global_in;
+	attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
+	bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
+	ecom = ecommunity_str2com("65001:4000", ECOMMUNITY_ROUTE_TARGET, 0);
+	ecommunity_add_val(ecom, &vxlan, false, false);
+	/* interned, as an UPDATE's are */
+	bgp_attr_set_ecommunity(&attr, ecommunity_intern(ecom));
+	vni2label(4000, &label);
+	bgp_update(peer, (struct prefix *)&evp, 0, &attr, AFI_L2VPN, SAFI_EVPN, ZEBRA_ROUTE_BGP,
+		   BGP_ROUTE_NORMAL, &prd, &label, 1, 0, NULL, NULL);
+	bgp_attr_unintern_sub(&attr);
+}
+
+/* The tenant instances that have a path to prefix. */
+static unsigned int importers(const char *prefix)
+{
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	struct listnode *node;
+	unsigned int n = 0;
+	struct prefix p;
+	struct bgp *bgp;
+
+	str2prefix(prefix, &p);
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		if (bgp == base)
+			continue;
+		dest = bgp_node_lookup(bgp->rib[AFI_IP][SAFI_UNICAST], &p);
+		if (!dest)
+			continue;
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+				break;
+		bgp_dest_unlock_node(dest);
+		if (pi)
+			n++;
+	}
+	return n;
+}
+
+/*
+ * Another L3VNI is declared while the VRF id of RED's instance leads to no
+ * VRF, then RED is linked to its next VRF id and zebra adds that L3VNI.
+ */
+static void replaced_cases(void)
+{
+	union sockunion su;
+	struct peer *peer;
+
+	live();
+	str2sockunion("192.0.2.1", &su);
+	peer = peer_create(&su, NULL, base, 65001, AS_SPECIFIED, NULL, true, NULL,
+			   CONNECTION_OUTGOING);
+	given("a remote VTEP's peer", peer != NULL);
+	peer->connection->status = Established;
+	remote_route(peer, "198.51.100.0/24");
+	given("a route of the first L3VNI's route target imported",
+	      importers("198.51.100.0/24") == 1);
+	drain(red());
+
+	red_lost();
+	commit_l3vni(4001);
+	vrf_get(RED_ID_NEXT, "RED");
+	red_link(RED_ID_NEXT);
+	add(4001, RED_ID_NEXT);
+	given("RED holds the other L3VNI", holds("RED", 4001));
+	check("another L3VNI in the place of RED's: no route of the first one's route target stays",
+	      importers("198.51.100.0/24") == 0);
+	remote_route(peer, "203.0.113.0/24");
+	check("another L3VNI in the place of RED's: no route of the first one's route target comes in",
+	      importers("203.0.113.0/24") == 0);
+
+	drain(red());
+	bgp_delete(red());
+	remote_route(peer, "203.0.113.128/25");
+	check("RED's instance ended after that, a route of the first L3VNI's route target reads no instance",
+	      !red() && importers("203.0.113.128/25") == 0);
+	drain(base);
+}
+
 int main(int argc, char **argv)
 {
 	model_process_startup();
@@ -752,6 +879,7 @@ int main(int argc, char **argv)
 	life_cases();
 	lookup_cases();
 	lost_cases();
+	replaced_cases();
 
 	zlog_target_replace(&capture, NULL);
 	model_committed(NULL);

@@ -54,5 +54,8 @@ for check in [
     "a VRF away whose id leads to no instance logs no missing instance",
     "an add naming a VRF id that leads to no instance leaves RED the model's",
     "an add naming a VRF id that leads to no instance publishes nothing",
+    "another L3VNI in the place of RED's: no route of the first one's route target stays",
+    "another L3VNI in the place of RED's: no route of the first one's route target comes in",
+    "RED's instance ended after that, a route of the first L3VNI's route target reads no instance",
 ]:
     TestBgpModelEvpnL3vni.okfail(check)
