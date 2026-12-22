@@ -13,6 +13,7 @@ class TestBgpCommitHold(frrtest.TestMultiOut):
 for case in [
     "records and phases in order",
     "an object recorded twice acts once",
+    "a change of the receive setting acts once, with and without the full install",
     "without a hold every act runs at once",
     "a withdrawal goes out at once",
     "an advertisement is recorded, published once at the release",

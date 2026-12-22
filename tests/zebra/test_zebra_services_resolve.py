@@ -12,16 +12,23 @@ class TestZebraServicesResolve(frrtest.TestMultiOut):
 # the cases of test_zebra_services_resolve.c, in the order it runs them
 RT2_LEVELS = ["l3vpn/domain/evpn", "l3vpn/evpn", "domain/evpn", "services/evpn"]
 CASES = []
-for level in RT2_LEVELS:
-    for value in ("asymmetric-only", "prefer-symmetric"):
-        CASES.append("rt2-irb-model send: %s %s over the levels below" % (level, value))
-for i in range(len(RT2_LEVELS) - 1):
-    CASES.append(
-        "rt2-irb-model send: %s unset, %s decides" % (RT2_LEVELS[i], RT2_LEVELS[i + 1])
-    )
+for leaf, values in (
+    ("send", ("asymmetric-only", "prefer-symmetric")),
+    ("receive", ("strip-symmetric", "accept-symmetric")),
+):
+    model = "rt2-irb-model %s: " % leaf
+    for level in RT2_LEVELS:
+        for value in values:
+            CASES.append(model + "%s %s over the levels below" % (level, value))
+    for above, below in zip(RT2_LEVELS, RT2_LEVELS[1:]):
+        CASES.append(model + "%s unset, %s decides" % (above, below))
+    CASES += [
+        model + "every level unset, %s" % values[1],
+        model + "a tenant without an IP-VRF in the domain, l3vpn/evpn decides",
+    ]
 CASES += [
-    "rt2-irb-model send: every level unset, prefer-symmetric",
-    "rt2-irb-model send: a tenant without an IP-VRF in the domain, l3vpn/evpn decides",
+    "rt2-irb-model: receive decided above send",
+    "rt2-irb-model: send decided above receive",
     "flooding: BD disable over domain head-end-replication",
     "flooding: BD head-end-replication over domain disable",
     "flooding: BD unset, domain disable",
@@ -43,10 +50,9 @@ for what in ("BD", "IP-VRF"):
 for direction in ("import", "export"):
     for value in ("always", "if-no-manual", "never"):
         CASES.append("auto-route-target: %s %s" % (direction, value))
-    CASES.append(
-        "auto-route-target: %s unset, the other direction never, if-no-manual"
-        % direction
-    )
+    for other in ("the other direction never", "the other direction if-no-manual"):
+        CASES.append("auto-route-target: %s unset, %s" % (direction, other))
+    CASES.append("auto-route-target: %s unset, both unset" % direction)
 CASES += [
     "duplicate-address-detection: unset, detect with 5 moves in 180 s, no freeze",
     "duplicate-address-detection: detect disable",
