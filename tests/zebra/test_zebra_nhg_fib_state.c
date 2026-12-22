@@ -129,6 +129,10 @@ static bool holds(const struct nhg_fib_state *before, const struct step *step,
 
 	/* a group that needs a request and can be sent does not wait */
 	if (step->event == NHG_FIB_WANTED)
+		ok &= is(after->installed == before->installed &&
+				 after->queued == before->queued && after->stale == before->stale,
+			 "to be wanted by itself changes nothing", before, step);
+	if (step->event == NHG_FIB_WANTED)
 		ok &= is((action == NHG_FIB_SEND) ==
 				 (step->usable && !before->queued && !current(before)),
 			 "sent when wanted, unless current or on its way", before, step);
@@ -248,6 +252,8 @@ static bool what_was_named(void)
 	ok &= !nhg_fib_named(&fib, now, 1) && !nhg_fib_named(&fib, NULL, 0);
 	ok &= !nhg_fib_named(&single, now, 1);
 	ok &= !nhg_fib_named(&never, NULL, 0) && !nhg_fib_named(&never, now, 2);
+	ok &= nhg_fib_names(&fib, 2, 200) && !nhg_fib_names(&fib, 2, 201);
+	ok &= !nhg_fib_names(&fib, 3, 200) && !nhg_fib_names(&never, 1, 100);
 
 	now[1].weight = 21;
 	ok &= !nhg_fib_named(&fib, now, 2);
