@@ -1182,8 +1182,8 @@ static int zevpn_build_vni_hash_table(struct zebra_if *zif,
 			br_if = zif->brslave_info.br_if;
 			zevpn_bridge_if_set(zevpn, br_if, true /* set */);
 			vlan_if = zvni_map_to_svi(vnip->access_vlan, br_if);
-			if (vlan_if)
-				zevpn_set_vid(zevpn->binding, vnip->access_vlan);
+			/* the VLAN is the device's, an SVI on it may come later */
+			zevpn_set_vid(zevpn->binding, vnip->access_vlan);
 			zebra_evpn_svi_bind(zevpn, vlan_if);
 
 			/*
