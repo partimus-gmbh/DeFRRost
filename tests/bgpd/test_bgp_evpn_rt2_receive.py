@@ -23,6 +23,9 @@ EVENTS = [
     "the import route target back",
     "a Router's MAC local",
     "the Router's MAC not local",
+    "the routes' site of origin",
+    "another site of origin",
+    "no site of origin",
 ]
 POLICY = [
     "strip-symmetric",
@@ -43,6 +46,9 @@ CHECKS += ["%s: there and back before the copies are reaped" % v for v in VALUES
 CHECKS += [
     "strip-symmetric before the L3VNI is added",
     "accept-symmetric after it",
+    "another L3VNI in the place of RED's: no copy by the old route target",
+    "and none of a new UPDATE",
+    "the first L3VNI back in its place",
 ]
 CHECKS += [
     "%s%s: %s%s" % (v, held, other, after)
@@ -65,6 +71,11 @@ CHECKS += [
     "another import route target, then strip-symmetric",
     "a host on a local segment, in one hold: accept-symmetric, then strip-symmetric",
     "the hosts withdrawn",
+    "a segment local since its hosts were unreachable",
+    "a segment not local since its hosts were unreachable",
+    "a segment local since its hosts were received unreachable",
+    "a segment local since its hosts were left out by the site of origin",
+    "a segment local since its hosts were stored",
     "committed: another import route target and strip-symmetric",
     "committed: the import route target back and accept-symmetric",
     "committed: another import route target and accept-symmetric",

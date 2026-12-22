@@ -325,6 +325,45 @@ static void test_unlink_uses_recorded_owner(void)
 	      "deleting the member unlinks it from the owning aggregate");
 }
 
+/*
+ * The routes redistributed from an instance above 255 are refreshed as those of
+ * any other: the refresh of the instance takes a route its route map rejects
+ * from the aggregate, and leaves the route of the instance whose number has the
+ * same low octet.
+ */
+static void test_refresh_of_a_large_instance(void)
+{
+	static const unsigned short instances[] = { 257, 1 };
+	static const char *const prefixes[] = { "10.155.1.0/24", "10.155.2.0/24" };
+	struct ospf_external_aggr_rt *aggr;
+	struct ospf_redist *red;
+	struct route_map *deny;
+	struct external_info *ei[2];
+	struct ospf *ospf;
+
+	ospf = test_ospf_new();
+	aggr = test_aggr_add(ospf, "10.155.0.0/16");
+	deny = route_map_get("DENY_INSTANCE_TEST");
+	check(aggr != NULL && deny != NULL, "aggregate 10.155.0.0/16 is configured");
+	if (!aggr || !deny)
+		return;
+	for (size_t i = 0; i < array_size(instances); i++) {
+		red = ospf_redist_add(ospf, ZEBRA_ROUTE_OSPF, instances[i]);
+		ROUTEMAP_NAME(red) = XSTRDUP(MTYPE_TMP, "DENY_INSTANCE_TEST");
+		ROUTEMAP(red) = deny;
+		ei[i] = test_member_add(ospf, aggr, prefixes[i], ZEBRA_ROUTE_OSPF, instances[i], 0);
+	}
+	check(ei[0] && ei[1] && OSPF_EXTERNAL_RT_COUNT(aggr) == 2,
+	      "the aggregate has a route of instance 257 and one of instance 1");
+
+	ospf_external_lsa_refresh_type(ospf, ZEBRA_ROUTE_OSPF, 257, LSA_REFRESH_FORCE);
+	check(ei[0] && !ei[0]->aggr_route, "the refresh of instance 257 takes its route");
+	check(ei[1] && ei[1]->aggr_route == aggr, "and leaves the route of instance 1");
+
+	ospf_external_lsa_refresh_type(ospf, ZEBRA_ROUTE_OSPF, 1, LSA_REFRESH_FORCE);
+	check(OSPF_EXTERNAL_RT_COUNT(aggr) == 0, "the refresh of instance 1 takes that one");
+}
+
 int main(int argc, char **argv)
 {
 	struct ospf_external_aggr_rt *aggr;
@@ -351,6 +390,7 @@ int main(int argc, char **argv)
 	test_member_moves_to_nested_aggregate(ospf);
 	test_aggregate_release_before_member_delete();
 	test_unlink_uses_recorded_owner();
+	test_refresh_of_a_large_instance();
 
 	/* The aggregate itself is a reference holder, not an owner. */
 	check(OSPF_EXTERNAL_RT_COUNT(aggr) == 0, "aggregate holds no member reference at the end");

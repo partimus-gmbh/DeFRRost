@@ -30,7 +30,7 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
-from lib.mgmt_edit import config_rejections
+from lib.mgmt_edit import config_rejections, only_running_busy
 from lib.topogen import get_topogen
 
 from irb_edge_common import (
@@ -234,7 +234,7 @@ def test_zebra_restart_config_rejected():
             bad = config_rejections(
                 leaf1, "configure terminal\ninterface lo\n no ip address " + BAD_ADDR
             )
-            if "% could not lock running DS" in bad:
+            if only_running_busy(bad):
                 return "leaf1: mgmtd holds running: %s" % bad
             assert not bad, "leaf1: the removal was rejected: %s" % bad
             if BAD_ADDR.split("/")[0] not in running_lo(leaf1):

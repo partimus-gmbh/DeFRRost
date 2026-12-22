@@ -315,8 +315,8 @@ extern struct ospf_lsa *ospf_lsa_refresh(struct ospf *ospf, struct ospf_lsa *lsa
 
 extern void ospf_external_lsa_refresh_default(struct ospf *ospf);
 
-extern void ospf_external_lsa_refresh_type(struct ospf *ospf, uint8_t type, uint8_t instance,
-					   int force);
+extern void ospf_external_lsa_refresh_type(struct ospf *ospf, uint8_t type,
+					   unsigned short instance, int force);
 extern struct ospf_lsa *ospf_external_lsa_refresh(struct ospf *ospf, struct ospf_lsa *lsa,
 						  struct external_info *ei, int force, bool aggr);
 extern enum lsid_status ospf_lsa_unique_id(struct ospf *ospf,
