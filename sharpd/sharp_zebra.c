@@ -785,8 +785,7 @@ int sharp_zclient_create(uint32_t session_id)
 			return -1;
 	}
 
-	client = zclient_new(master, &zclient_options_default,
-			     sharp_opaque_handlers,
+	client = zclient_new(master, &zclient_options_auxiliary, sharp_opaque_handlers,
 			     array_size(sharp_opaque_handlers));
 	client->sock = -1;
 	client->session_id = session_id;
@@ -1241,7 +1240,7 @@ void sharp_zebra_init(void)
 	hook_register_prio(if_down, 0, sharp_ifp_down);
 	hook_register_prio(if_unreal, 0, sharp_ifp_destroy);
 
-	g_zclient = zclient_new(master, &zclient_options_default, sharp_handlers,
+	g_zclient = zclient_new(master, &zclient_options_vrf_state, sharp_handlers,
 				array_size(sharp_handlers));
 
 	zclient_init(g_zclient, ZEBRA_ROUTE_SHARP, 0, &sharp_privs);

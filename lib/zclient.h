@@ -458,6 +458,9 @@ struct zclient {
 	 */
 	bool auxiliary;
 
+	/* a contradicting VRF add ends the process, see struct zclient_options */
+	bool vrf_ends;
+
 	/* BFD enabled with bfd_protocol_integration_init() */
 	bool bfd_integration;
 
@@ -1055,9 +1058,18 @@ struct zclient_options {
 	 * not.  (This is also set for synchronous clients.)
 	 */
 	bool auxiliary;
+
+	/*
+	 * The daemon keeps state per VRF, so a VRF add of zebra that
+	 * contradicts what the session knows ends the process (vrf_zapi.h).
+	 * The main session of such a daemon asks for it by
+	 * zclient_options_vrf_state, zclient_options_default does not have it.
+	 */
+	bool vrf_ends;
 };
 
 extern const struct zclient_options zclient_options_default;
+extern const struct zclient_options zclient_options_vrf_state;
 extern const struct zclient_options zclient_options_sync;
 extern const struct zclient_options zclient_options_auxiliary;
 

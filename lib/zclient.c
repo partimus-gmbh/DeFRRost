@@ -45,6 +45,13 @@ static void zebra_interface_if_set_value(struct stream *s,
 const struct zclient_options zclient_options_default = {
 	.synchronous = false,
 	.auxiliary = false,
+	.vrf_ends = false,
+};
+
+const struct zclient_options zclient_options_vrf_state = {
+	.synchronous = false,
+	.auxiliary = false,
+	.vrf_ends = true,
 };
 
 const struct zclient_options zclient_options_sync = {
@@ -84,6 +91,7 @@ struct zclient *zclient_new(struct event_loop *master,
 
 	zclient->synchronous = opt->synchronous;
 	zclient->auxiliary = opt->auxiliary;
+	zclient->vrf_ends = opt->vrf_ends;
 
 	zclient->sock = -1;
 
