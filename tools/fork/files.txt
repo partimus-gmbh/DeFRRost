@@ -289,6 +289,8 @@ tests/bgpd/test_bgp_model_default_end.c
 tests/bgpd/test_bgp_model_distance.c
 tests/bgpd/test_bgp_model_dynamic_apply.c
 tests/bgpd/test_bgp_model_dynamic_rules.c
+tests/bgpd/test_bgp_model_evpn_bd_tenant.c
+tests/bgpd/test_bgp_model_evpn_bd_tenant.h
 tests/bgpd/test_bgp_model_evpn_claims.c
 tests/bgpd/test_bgp_model_evpn_claims.h
 tests/bgpd/test_bgp_model_evpn_l3vni.c
