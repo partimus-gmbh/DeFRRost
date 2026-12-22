@@ -2510,6 +2510,19 @@ of the route, behind the route type and length octets:
        octets, only the length of the route does. So a route of any
        other length has no key, however many octets it has.
 
+Two kinds of route are well formed but wrong in their meaning, and the
+setting does not apply to them: a MAC/IP Advertisement route (type 2) whose
+MAC address is all zero, a multicast or the broadcast address, and an
+Inclusive Multicast Ethernet Tag route (type 3) whose Originating Router's IP
+Address is zero. bgpd logs such a route with its neighbor and ignores it
+(:rfc:`4271` section 6.3), so a route reflector does not reflect it either.
+The other routes of the UPDATE are taken, the session stays and
+``malformedRoutesReceived`` does not count it. The type 2 route of the
+all-zero MAC address is the Unknown MAC Route of :rfc:`7543` and :rfc:`9014`,
+which FRR does not implement. bgpd also originates no type 2 route for such a
+MAC address, for example for a static bridge entry of a multicast MAC address
+on an access port.
+
 bgpd decides what an UPDATE does before it takes any of its routes: it
 checks the EVPN routes of the whole UPDATE first. ``disable-safi`` and
 ``reset-session`` act before a route of the UPDATE is taken, so a
