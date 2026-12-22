@@ -2853,6 +2853,40 @@ static int ospf_te_delete_ri(struct ls_ted *ted, struct ospf_lsa *lsa)
 	return 0;
 }
 
+/*
+ * The Extended Prefix TLV of lsa, with its prefix in pref. NULL if the LSA is
+ * not one whole TLV (the TED reads no LSA of several) or if the prefix length is
+ * none of IPv4.
+ */
+static const struct ext_tlv_prefix *ext_pref_tlv(const struct ospf_lsa *lsa, struct prefix *pref)
+{
+	const struct ext_tlv_prefix *ext;
+	size_t size;
+
+	if (lsa->size < OSPF_LSA_HEADER_SIZE + TLV_HDR_SIZE + EXT_TLV_PREFIX_SIZE) {
+		zlog_warn("Malformed EXT Prefix LSA");
+		return NULL;
+	}
+
+	ext = (const struct ext_tlv_prefix *)TLV_HDR_TOP(lsa->data);
+	size = lsa->size - (OSPF_LSA_HEADER_SIZE + TLV_HDR_SIZE);
+	if (TLV_BODY_SIZE(&ext->header) != size) {
+		ote_debug("  |- Wrong TLV size: %zu instead of %zu", TLV_BODY_SIZE(&ext->header),
+			  size);
+		return NULL;
+	}
+	if (ext->pref_length > IPV4_MAX_BITLEN) {
+		zlog_warn("Malformed EXT Prefix TLV: prefix length %u", ext->pref_length);
+		return NULL;
+	}
+
+	memset(pref, 0, sizeof(*pref));
+	pref->family = AF_INET;
+	pref->prefixlen = ext->pref_length;
+	pref->u.prefix4 = ext->address;
+	return ext;
+}
+
 /**
  * Parse Opaque Extended Prefix LSA (Type 7) TLVs and update the corresponding
  * Link State Subnet with these information (Segment Routing ID).
@@ -2871,34 +2905,14 @@ static int ospf_te_parse_ext_pref(struct ls_ted *ted, struct ospf_lsa *lsa)
 	const struct ext_tlv_prefix *ext;
 	struct ext_subtlv_prefix_sid *pref_sid;
 	uint32_t label;
-	uint16_t len, size;
-	struct tlv_header *tlvh;
+	uint16_t len;
 
 	if (!lsa->area)
 		return 0;
 
-	/* Initialize TLV browsing */
-	if (lsa->size < OSPF_LSA_HEADER_SIZE) {
-		zlog_warn("Invalid EXT Prefix LSA");
+	ext = ext_pref_tlv(lsa, &pref);
+	if (!ext)
 		return -1;
-	}
-
-	len = lsa->size - OSPF_LSA_HEADER_SIZE;
-	if (len < TLV_HDR_SIZE + EXT_TLV_PREFIX_SIZE) {
-		zlog_warn("Malformed EXT Prefix LSA");
-		return -1;
-	}
-
-	tlvh = TLV_HDR_TOP(lsa->data);
-	if (TLV_BODY_SIZE(tlvh) < EXT_TLV_PREFIX_SIZE) {
-		zlog_warn("Malformed EXT Prefix TLV");
-		return -1;
-	}
-
-	ext = (const struct ext_tlv_prefix *)tlvh;
-	pref.family = AF_INET;
-	pref.prefixlen = ext->pref_length;
-	pref.u.prefix4 = ext->address;
 
 	/* Get corresponding Subnet from Link State Data Base */
 	subnet = ls_find_subnet(ted, &pref);
@@ -2920,17 +2934,7 @@ static int ospf_te_parse_ext_pref(struct ls_ted *ted, struct ospf_lsa *lsa)
 	ote_debug("  |- Process Extended Prefix LSA %pI4 for subnet (%s:%u:%u)%pFX",
 		  &lsa->data->id, OSPF_DEBUG_VRF_ID(VRF_DEFAULT), &pref);
 
-	/*
-	 * Check Extended Prefix TLV size against LSA size
-	 * as only one TLV is allowed per LSA
-	 */
 	len = TLV_BODY_SIZE(&ext->header);
-	size = lsa->size - (OSPF_LSA_HEADER_SIZE + TLV_HDR_SIZE);
-	if (len != size || len <= 0) {
-		ote_debug("  |- Wrong TLV size: %u instead of %u",
-			  (uint32_t)len, (uint32_t)size);
-		return -1;
-	}
 
 	/* Initialize TLV browsing */
 	if (len < TLV_HDR_SIZE + EXT_TLV_PREFIX_SIZE + EXT_SUBTLV_PREFIX_SID_SIZE) {
@@ -2988,33 +2992,12 @@ static int ospf_te_delete_ext_pref(struct ls_ted *ted, struct ospf_lsa *lsa)
 	struct ls_subnet *subnet;
 	struct ls_prefix *ls_pref;
 	struct prefix pref;
-	const struct ext_tlv_prefix *ext;
-	const struct tlv_header *tlvh;
 
 	if (!lsa->area)
 		return 0;
 
-	/* Validate TLV buffer */
-	if (lsa->size < OSPF_LSA_HEADER_SIZE) {
-		zlog_warn("Invalid EXT Prefix LSA");
+	if (!ext_pref_tlv(lsa, &pref))
 		return -1;
-	}
-
-	if ((lsa->size - OSPF_LSA_HEADER_SIZE) < TLV_HDR_SIZE + EXT_TLV_PREFIX_SIZE) {
-		zlog_warn("Malformed EXT Prefix LSA");
-		return -1;
-	}
-
-	tlvh = TLV_HDR_TOP(lsa->data);
-	if (TLV_BODY_SIZE(tlvh) < EXT_TLV_PREFIX_SIZE) {
-		zlog_warn("Malformed EXT Prefix TLV");
-		return -1;
-	}
-
-	ext = (const struct ext_tlv_prefix *)tlvh;
-	pref.family = AF_INET;
-	pref.prefixlen = ext->pref_length;
-	pref.u.prefix4 = ext->address;
 
 	/* Get corresponding Subnet from Link State Data Base */
 	subnet = ls_find_subnet(ted, &pref);
