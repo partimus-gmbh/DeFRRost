@@ -74,6 +74,11 @@ enum lsa_body {
 	BODY_INTER_AS,	       /* TE Link 10.8.0.1, Remote AS 65001, no Remote ASBR ID */
 	BODY_HDR_ONLY,	       /* LSA header, no body */
 	BODY_EXT_PREFIX_SHORT, /* Extended Prefix TLV header and 4 octets, no address */
+	BODY_EXT_PREFIX_32,    /* as BODY_EXT_PREFIX, with prefix length 32 */
+	BODY_EXT_PREFIX_33,    /* the same with 33 */
+	BODY_EXT_PREFIX_255,   /* the same with 255 */
+	BODY_EXT_PREFIX_LONG,  /* as BODY_EXT_PREFIX, the TLV claims 4 octets more */
+	BODY_INTER_AS_ASBR,    /* as BODY_INTER_AS, with Remote ASBR ID 10.0.0.9 */
 };
 
 enum op {
@@ -192,7 +197,7 @@ static const struct tcase tcases[] = {
 	{ "Inter-AS LSA without a Remote ASBR ID adds no remote vertex",
 	  BOUNDARY,
 	  { UPD(SC_AS, OPAQUE_TYPE_INTER_AS_LSA, BODY_INTER_AS, "10.0.0.1", NULL) },
-	  { HANDLED, 1, 0, 0, "0.0.0.0", -1, -1 } },
+	  { HANDLED, 1, 1, LS_NODE_TYPE, "0.0.0.0", -1, -1 } },
 	{ "AS-scope RI LSA from an area router leaves its vertex unchanged",
 	  CORNER,
 	  { ROUTER("10.0.0.1", "0.0.0.1"), RI(SC_AS, BODY_RI_SR, "10.0.0.1", NULL) },
@@ -226,6 +231,36 @@ static const struct tcase tcases[] = {
 	  CORNER,
 	  { DEL(SC_AREA, OPAQUE_TYPE_ROUTER_INFORMATION_LSA, BODY_RI_SR, "10.0.0.1", "0.0.0.1") },
 	  { REJECTED, 0, 0, 0, NULL, -1, -1 } },
+	{ "Ext-Prefix LSA of a prefix length 32 updates the TED",
+	  POSITIVE,
+	  { UPD(SC_AREA, OPAQUE_TYPE_EXTENDED_PREFIX_LSA, BODY_EXT_PREFIX_32, "10.0.0.1",
+		"0.0.0.1") },
+	  { HANDLED, 1, 1, 0, "0.0.0.1", -1, -1 } },
+	{ "Ext-Prefix LSA of a prefix length 33 is rejected",
+	  BOUNDARY,
+	  { UPD(SC_AREA, OPAQUE_TYPE_EXTENDED_PREFIX_LSA, BODY_EXT_PREFIX_33, "10.0.0.1",
+		"0.0.0.1") },
+	  { REJECTED, 0, 0, 0, NULL, -1, -1 } },
+	{ "Ext-Prefix LSA of a prefix length 255 is rejected",
+	  BOUNDARY,
+	  { UPD(SC_AREA, OPAQUE_TYPE_EXTENDED_PREFIX_LSA, BODY_EXT_PREFIX_255, "10.0.0.1",
+		"0.0.0.1") },
+	  { REJECTED, 0, 0, 0, NULL, -1, -1 } },
+	{ "deleting an Ext-Prefix LSA of a prefix length 255 keeps the area prefix SID",
+	  BOUNDARY,
+	  { EXT_PREFIX(SC_AREA, "10.0.0.1", "0.0.0.1"),
+	    DEL(SC_AREA, OPAQUE_TYPE_EXTENDED_PREFIX_LSA, BODY_EXT_PREFIX_255, "10.0.0.1",
+		"0.0.0.1") },
+	  { REJECTED, 1, 1, 0, "0.0.0.1", 10, -1 } },
+	{ "Ext-Prefix TLV longer than its LSA adds no subnet",
+	  BOUNDARY,
+	  { UPD(SC_AREA, OPAQUE_TYPE_EXTENDED_PREFIX_LSA, BODY_EXT_PREFIX_LONG, "10.0.0.1",
+		"0.0.0.1") },
+	  { REJECTED, 0, 0, 0, NULL, -1, -1 } },
+	{ "Inter-AS LSA with a Remote ASBR ID adds both ASBRs",
+	  POSITIVE,
+	  { UPD(SC_AS, OPAQUE_TYPE_INTER_AS_LSA, BODY_INTER_AS_ASBR, "10.0.0.1", NULL) },
+	  { HANDLED, 2, 2, LS_NODE_TYPE, "0.0.0.0", -1, -1 } },
 };
 
 static struct list *areas;
@@ -240,6 +275,7 @@ static void put16(uint8_t *p, uint16_t v)
 static size_t build_body(uint8_t *buf, enum lsa_body body)
 {
 	uint8_t *p = buf + OSPF_LSA_HEADER_SIZE;
+	size_t size;
 
 	switch (body) {
 	case BODY_ROUTER:
@@ -283,6 +319,24 @@ static size_t build_body(uint8_t *buf, enum lsa_body body)
 		put16(p + 18, EXT_SUBTLV_ADJ_SID_SIZE);
 		p[27] = 20;
 		return OSPF_LSA_HEADER_SIZE + 28;
+	case BODY_EXT_PREFIX_32:
+	case BODY_EXT_PREFIX_33:
+	case BODY_EXT_PREFIX_255:
+		size = build_body(buf, BODY_EXT_PREFIX);
+		p[5] = body == BODY_EXT_PREFIX_32 ? 32 : body == BODY_EXT_PREFIX_33 ? 33 : 255;
+		return size;
+	case BODY_EXT_PREFIX_LONG:
+		size = build_body(buf, BODY_EXT_PREFIX);
+		p[3] += 4;
+		return size;
+	case BODY_INTER_AS_ASBR:
+		size = build_body(buf, BODY_INTER_AS);
+		p[3] += 8;
+		put16(p + 20, TE_LINK_SUBTLV_RIP);
+		put16(p + 22, TE_LINK_SUBTLV_DEF_SIZE);
+		p[24] = 10;
+		p[27] = 9;
+		return size + 8;
 	case BODY_INTER_AS:
 		/* TE Link TLV: Local Interface IP 10.8.0.1, Remote AS 65001 */
 		put16(p, TE_TLV_LINK);

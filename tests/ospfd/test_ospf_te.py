@@ -29,3 +29,11 @@ TestOspfTe.okfail("deleting an AS-scope Ext-Link LSA keeps the area Adj-SID")
 TestOspfTe.okfail("deleting an area Ext-Link LSA clears its Adj-SID")
 TestOspfTe.okfail("deleting an unknown AS-scope RI LSA is rejected")
 TestOspfTe.okfail("deleting an unknown area RI LSA is rejected")
+TestOspfTe.okfail("Ext-Prefix LSA of a prefix length 32 updates the TED")
+TestOspfTe.okfail("Ext-Prefix LSA of a prefix length 33 is rejected")
+TestOspfTe.okfail("Ext-Prefix LSA of a prefix length 255 is rejected")
+TestOspfTe.okfail(
+    "deleting an Ext-Prefix LSA of a prefix length 255 keeps the area prefix SID"
+)
+TestOspfTe.okfail("Ext-Prefix TLV longer than its LSA adds no subnet")
+TestOspfTe.okfail("Inter-AS LSA with a Remote ASBR ID adds both ASBRs")
