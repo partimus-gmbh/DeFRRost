@@ -2043,6 +2043,33 @@ static int ospf_te_delete_router_lsa(struct ls_ted *ted, struct ospf_lsa *lsa)
 	return 0;
 }
 
+/* The router that advertised the Inter-AS edge is an ASBR, and its address a Subnet. */
+static void ospf_te_update_local_asbr(struct ls_ted *ted, struct ls_edge *edge)
+{
+	struct ls_vertex *vertex = edge->source;
+	struct ls_node *lnode = vertex->node;
+	struct prefix p = {
+		.family = AF_INET,
+		.prefixlen = IPV4_MAX_BITLEN,
+		.u.prefix4 = edge->attributes->standard.local,
+	};
+
+	if (!CHECK_FLAG(lnode->flags, LS_NODE_TYPE) || lnode->type != ASBR) {
+		lnode->type = ASBR;
+		SET_FLAG(lnode->flags, LS_NODE_TYPE);
+		if (vertex->status != NEW)
+			vertex->status = UPDATE;
+	}
+
+	/* Export it if needed */
+	if (vertex->status == NEW || vertex->status == UPDATE) {
+		ospf_te_export(LS_MSG_TYPE_NODE, vertex);
+		vertex->status = SYNC;
+	}
+
+	ospf_te_update_subnet(ted, vertex, &p, edge->attributes->standard.te_metric);
+}
+
 /**
  * Create or update Remote Vertex that corresponds to the remote ASBR of the
  * foreign network if Edge is associated to an Inter-AS LSA (Type 6).
@@ -2062,6 +2089,8 @@ static void ospf_te_update_remote_asbr(struct ls_ted *ted, struct ls_edge *edge)
 	if (!ted || !edge)
 		return;
 
+	ospf_te_update_local_asbr(ted, edge);
+
 	/* Search if a Link State Vertex already exist */
 	attr = edge->attributes;
 	lnid.origin = OSPFv2;
@@ -2078,6 +2107,7 @@ static void ospf_te_update_remote_asbr(struct ls_ted *ted, struct ls_edge *edge)
 			   &lnid.id.ip.addr);
 		vertex = ls_vertex_add(ted, lnode);
 		if (!vertex) {
+			/* no IPv4 Remote ASBR ID: the edge leads nowhere in the TED */
 			ls_node_del(lnode);
 			return;
 		}
@@ -2119,12 +2149,7 @@ static void ospf_te_update_remote_asbr(struct ls_ted *ted, struct ls_edge *edge)
 		vertex->status = SYNC;
 	}
 
-	/* Update corresponding Subnets */
-	p.family = AF_INET;
-	p.prefixlen = IPV4_MAX_BITLEN;
-	p.u.prefix4 = attr->standard.local;
-	ospf_te_update_subnet(ted, edge->source, &p, attr->standard.te_metric);
-
+	/* Update corresponding Subnet */
 	p.family = AF_INET;
 	p.prefixlen = IPV4_MAX_BITLEN;
 	p.u.prefix4 = attr->standard.remote_addr;
@@ -2134,28 +2159,6 @@ static void ospf_te_update_remote_asbr(struct ls_ted *ted, struct ls_edge *edge)
 	if (edge->destination == NULL) {
 		edge->destination = vertex;
 		listnode_add_sort_nodup(vertex->incoming_edges, edge);
-	}
-
-	/* Finally set type to ASBR the node that advertised this Edge ... */
-	vertex = edge->source;
-	lnode = vertex->node;
-	if (CHECK_FLAG(lnode->flags, LS_NODE_TYPE)) {
-		if (lnode->type != ASBR) {
-			lnode->type = ASBR;
-			if (vertex->status != NEW)
-				vertex->status = UPDATE;
-		}
-	} else {
-		lnode->type = ASBR;
-		SET_FLAG(lnode->flags, LS_NODE_TYPE);
-		if (vertex->status != NEW)
-			vertex->status = UPDATE;
-	}
-
-	/* ... and Export it if needed */
-	if (vertex->status == NEW  || vertex->status == UPDATE) {
-		ospf_te_export(LS_MSG_TYPE_NODE, vertex);
-		vertex->status = SYNC;
 	}
 }
 
