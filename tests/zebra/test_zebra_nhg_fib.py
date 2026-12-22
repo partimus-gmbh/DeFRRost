@@ -21,6 +21,7 @@ CASES = [
     "a group that loses a member is sent again without it",
     "answers of before a flap install nothing",
     "answers of before a flap install nothing, one member",
+    "an answer to a request that was not sent installs nothing",
     "an answer to the group before does not install its replacement",
     "a refused replacement is sent again",
     "a refused replacement is deleted in the end",

@@ -632,6 +632,42 @@ static bool answers_of_before_a_flap_single(void)
 	return release_all() && ok;
 }
 
+/*
+ * A group only connected routes use is not sent, its answer is a pretence.
+ * When another route needs it, that answer says nothing of the real request.
+ */
+static bool pretended_answer(void)
+{
+	const unsigned int mask = 1U << GW_A;
+	struct nexthop_group *nhg = nexthops(mask);
+	struct nhg_hash_entry lookup, *nhe;
+	bool ok;
+
+	start(true, true);
+	SET_FLAG(nhg->nexthop->flags, NEXTHOP_FLAG_ACTIVE);
+	zebra_nhe_init(&lookup, AFI_IP, nhg->nexthop);
+	lookup.type = ZEBRA_ROUTE_NHG;
+	lookup.nhg.nexthop = nhg->nexthop;
+	SET_FLAG(lookup.flags, NEXTHOP_GROUP_INITIAL_DELAY_INSTALL);
+	nhe = zebra_nhg_rib_find_nhe(&lookup, AFI_IP);
+	nexthop_group_delete(&nhg);
+	zebra_nhg_increment_ref(nhe);
+	zebra_nhg_install_kernel(nhe, ZEBRA_ROUTE_CONNECT);
+	while (kernel.waiting)
+		kernel_step();
+	ok = expect(kernel_find(nhe->id) == NULL, "a connected route's group is not sent");
+
+	zebra_nhg_install_kernel(nhe, ZEBRA_ROUTE_STATIC);
+	while (kernel.answered)
+		answer_step();
+	ok = expect(CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_QUEUED),
+		    "the group still waits for its own answer") &&
+	     ok;
+	ok = settle() && kernel_has(nhe->id, mask) && zebra_says_installed(nhe->id) && ok;
+	route_del(nhe->id);
+	return release_all() && ok;
+}
+
 /* the answer to the group that was says nothing of the one that replaced it */
 static bool answer_to_the_group_before(void)
 {
@@ -1236,6 +1272,7 @@ static const struct {
 	{ "a group that loses a member is sent again without it", member_lost_is_told },
 	{ "answers of before a flap install nothing", answers_of_before_a_flap },
 	{ "answers of before a flap install nothing, one member", answers_of_before_a_flap_single },
+	{ "an answer to a request that was not sent installs nothing", pretended_answer },
 	{ "an answer to the group before does not install its replacement",
 	  answer_to_the_group_before },
 	{ "a refused replacement is sent again", refused_replacement },
