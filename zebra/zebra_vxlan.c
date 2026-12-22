@@ -6406,9 +6406,12 @@ static bool zevpn_replay_all_pending(void)
 }
 
 /*
- * Scope IP-VRF: the L3VNI of the VRF named (by name: a VRF id may be
- * reused) if its VNI is the one asked (0: any), it is admitted and oper
- * up, then the subnet prefixes of every L2VNI linked to it.
+ * Scope IP-VRF, of the VRF named (by name: a VRF id may be reused): its
+ * L3VNI if its VNI is the one asked (0: any), it is admitted and oper up,
+ * then the subnet prefixes of every L2VNI linked to it. The prefixes go
+ * out whatever VNI is asked and whether the L3VNI is up or not: a BGP
+ * instance that came after them dropped them, and the L3VNI's coming up
+ * sends the L3VNI alone.
  */
 static void zevpn_replay_ipvrf(const struct zevpn_full_req *req)
 {
@@ -6420,10 +6423,11 @@ static void zevpn_replay_ipvrf(const struct zevpn_full_req *req)
 
 	if (zebra_evpn_on() && tvrf && tvrf->l3vni)
 		zl3vni = zl3vni_lookup(tvrf->l3vni);
-	if (!zl3vni || (req->vni && zl3vni->vni != req->vni) ||
-	    !zebra_evpn_l3vni_admitted(zl3vni->vni) || !is_l3vni_oper_up(zl3vni))
+	if (!zl3vni)
 		return;
-	zl3vni_send_add_to_client(zl3vni);
+	if ((!req->vni || zl3vni->vni == req->vni) && zebra_evpn_l3vni_admitted(zl3vni->vni) &&
+	    is_l3vni_oper_up(zl3vni))
+		zl3vni_send_add_to_client(zl3vni);
 	for (ALL_LIST_ELEMENTS_RO(zl3vni->l2vnis, node, zevpn))
 		zebra_evpn_subnets_resend(zevpn);
 }
