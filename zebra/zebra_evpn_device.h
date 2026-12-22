@@ -17,6 +17,9 @@
  * that held the index. Its number is new at a make and whenever a NEW
  * changes the master's index, state or incarnation, and only then.
  *
+ * What a NEW does not say of a fact is unknown in the record: an older
+ * value is not kept, so a record says no more than its last NEW.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -140,6 +143,7 @@ struct zevpn_dev_record {
 	enum zevpn_link_state link_state;
 	/* link state index: the lower link's index, else 0 */
 	ifindex_t link;
+	struct zevpn_link_facts facts;
 };
 
 /*
@@ -164,6 +168,7 @@ struct zevpn_dev_event {
 	/* the link of the kind's own data, and the generic link */
 	ifindex_t typed_link;
 	ifindex_t generic_link;
+	struct zevpn_link_facts facts;
 };
 
 /* The last value each counter gave, 0 before the first */
@@ -202,13 +207,22 @@ enum zevpn_dev_class {
 #define ZEVPN_DEV_CLASSES (ZEVPN_DEV_REFUSED + 1)
 
 /* What a NEW of an existing record changed, one flag per dimension */
-#define ZEVPN_DEV_CHG_ATTACHMENT 0x01
-#define ZEVPN_DEV_CHG_KIND	 0x02
-#define ZEVPN_DEV_CHG_NAME	 0x04
-#define ZEVPN_DEV_CHG_SLAVE_TYPE 0x08
-#define ZEVPN_DEV_CHG_FLAGS	 0x10
-#define ZEVPN_DEV_CHG_LINK	 0x20
-#define ZEVPN_DEV_CHANGES	 6
+#define ZEVPN_DEV_CHG_ATTACHMENT 0x0001
+#define ZEVPN_DEV_CHG_KIND	 0x0002
+#define ZEVPN_DEV_CHG_NAME	 0x0004
+#define ZEVPN_DEV_CHG_SLAVE_TYPE 0x0008
+#define ZEVPN_DEV_CHG_FLAGS	 0x0010
+#define ZEVPN_DEV_CHG_LINK	 0x0020
+/* one per fact of struct zevpn_link_facts, also to and from unknown */
+#define ZEVPN_DEV_CHG_MAC	 0x0040
+#define ZEVPN_DEV_CHG_VLAN_ID	 0x0080
+#define ZEVPN_DEV_CHG_FILTERING	 0x0100
+#define ZEVPN_DEV_CHG_VXLAN_MODE 0x0200
+#define ZEVPN_DEV_CHG_VNI	 0x0400
+#define ZEVPN_DEV_CHG_SOURCE	 0x0800
+#define ZEVPN_DEV_CHG_UDP_PORT	 0x1000
+#define ZEVPN_DEV_CHG_REMOTE	 0x2000
+#define ZEVPN_DEV_CHANGES	 14
 
 enum zevpn_dev_action {
 	ZEVPN_DEV_ACT_NONE = 0,
