@@ -1502,6 +1502,36 @@ static int rmap_operands_clause(const struct lyd_node *clause, void *arg)
 }
 
 /*
+ * Two set clauses of an entry that write one field of one route: the first
+ * value would be lost (the fields are in lib/routemap_clauses.c).
+ */
+static int rmap_fields_clause(const struct lyd_node *clause, void *arg)
+{
+	struct rmap_operands_walk *walk = arg;
+	const char *value = yang_dnode_get_string(clause, "action"), *other, *field;
+	const struct routemap_clause *row = routemap_clause_by_value(value);
+	const struct lyd_node *sibling;
+
+	if (!row || !row->fields)
+		return YANG_ITER_CONTINUE;
+	LY_LIST_FOR (clause->next, sibling) {
+		if (sibling->schema != clause->schema)
+			continue;
+		other = yang_dnode_get_string(sibling, "action");
+		field = routemap_clauses_shared_field(row, routemap_clause_by_value(other));
+		if (!field)
+			continue;
+		snprintfrr(walk->errmsg, walk->errmsg_len,
+			   "route-map %s sequence %u: %s and %s both set %s, an entry holds one of them",
+			   yang_dnode_get_string(clause, "../../name"),
+			   yang_dnode_get_uint16(clause, "../sequence"), value, other, field);
+		walk->found = true;
+		return YANG_ITER_STOP;
+	}
+	return YANG_ITER_CONTINUE;
+}
+
+/*
  * The rules of an entry that read other leaves of it or of its map: a deny
  * entry goes on to no other entry (exit-policy next or goto), the map
  * does not call itself, a goto jumps forward. Circular calls through
@@ -1538,12 +1568,12 @@ static int rmap_entry_rules(const struct lyd_node *entry, void *arg)
 
 /*
  * A clause without its operand installs nothing and would make every
- * process that applies it fail the entry, and an entry that breaks
- * rmap_entry_rules() is refused by every process that applies it. mgmtd
- * holds the maps without callbacks, so the rules run on the whole
- * candidate, in mgmtd and in every process, whatever leaf the commit
- * changes: a tree is taken or refused as a fresh process would take or
- * refuse it.
+ * process that applies it fail the entry, an entry that breaks
+ * rmap_entry_rules() is refused by every process that applies it, and of
+ * two set clauses of one field one would be lost. mgmtd holds the maps
+ * without callbacks, so the rules run on the whole candidate, in mgmtd and
+ * in every process, whatever leaf the commit changes: a tree is taken or
+ * refused as a fresh process would take or refuse it.
  */
 static int rmap_validate_candidate(const struct nb_config *candidate,
 				   const struct nb_config_cbs *changes, char *errmsg,
@@ -1556,6 +1586,10 @@ static int rmap_validate_candidate(const struct nb_config *candidate,
 
 	yang_dnode_iterate(rmap_entry_rules, &walk, candidate->dnode,
 			   "/frr-route-map:lib/route-map/entry");
+	if (walk.found)
+		return NB_ERR_VALIDATION;
+	yang_dnode_iterate(rmap_fields_clause, &walk, candidate->dnode,
+			   "/frr-route-map:lib/route-map/entry/set-action");
 	if (walk.found)
 		return NB_ERR_VALIDATION;
 	yang_dnode_iterate(rmap_operands_clause, &walk, candidate->dnode,
