@@ -15,6 +15,7 @@
 #include <linux/rtnetlink.h>
 
 #include "lib/frrevent.h"
+#include "lib/if.h"
 #include "lib/privs.h"
 #include "lib/stream.h"
 #include "lib/vrf.h"
@@ -70,8 +71,58 @@ static unsigned int nsessions;
 
 __typeof__(zserv_send_message) __wrap_zserv_send_message;
 
+/*
+ * The clients of every_order(): the VRF each number is to it, as lib keeps it
+ * from the messages. A number that is given a second VRF is a contradiction.
+ */
+#define NUMBERS	  2
+#define NUMBER(i) (200U + (i))
+
+static struct watcher {
+	struct zserv client;
+	const struct vrf *knows[NUMBERS];
+	bool contradicted;
+} watchers[2];
+
+static struct watcher *watcher_of(const struct zserv *client)
+{
+	for (size_t i = 0; i < array_size(watchers); i++)
+		if (client == &watchers[i].client)
+			return &watchers[i];
+	return NULL;
+}
+
+static void watcher_hears(struct watcher *w, uint16_t command, vrf_id_t vrf_id)
+{
+	unsigned int i = vrf_id - NUMBER(0);
+	const struct vrf *vrf = vrf_lookup_by_id(vrf_id);
+
+	if (i >= NUMBERS)
+		return;
+	if (command == ZEBRA_VRF_ADD) {
+		w->contradicted = w->contradicted || (w->knows[i] && w->knows[i] != vrf);
+		w->knows[i] = vrf;
+		/* it asks for the VRF's routes, as every daemon that redistributes */
+		vrf_bitmap_set(&w->client.redist[AFI_IP][ZEBRA_ROUTE_STATIC], vrf_id);
+	} else if (command == ZEBRA_VRF_DELETE) {
+		w->knows[i] = NULL;
+	}
+}
+
 int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 {
+	struct watcher *watcher = watcher_of(client);
+
+	if (watcher) {
+		struct zmsghdr head;
+
+		stream_set_getp(msg, 0);
+		zapi_parse_header(msg, &head);
+		watcher_hears(watcher, head.command, head.vrf_id);
+		stream_free(msg);
+		return 0;
+	}
+
 	char *buf = told[client - sessions];
 	size_t used = strlen(buf);
 	char name[VRF_NAMSIZ + 1] = {};
@@ -112,29 +163,36 @@ static void check(const char *name, bool ok)
 		failed = 1;
 }
 
-/* a session after its hello, what followed the hello is forgotten */
-static struct zserv *session(bool synchronous)
+/* the client connects and says hello */
+static void says_hello(struct zserv *client, uint32_t session_id, bool synchronous)
 {
 	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
 	struct stream_fifo fifo;
-	struct zserv *client;
 
-	assert(nsessions < array_size(sessions));
-	client = &sessions[nsessions++];
 	client->sock = -1;
 	TAILQ_INIT(&client->gr_info_queue);
 	zserv_client_list_add_tail(&zrouter.client_list, client);
 
 	zclient_create_header(s, ZEBRA_HELLO, VRF_DEFAULT);
 	stream_putc(s, ZEBRA_ROUTE_BGP);
-	stream_putw(s, 0);	   /* instance */
-	stream_putl(s, nsessions); /* session id */
+	stream_putw(s, 0); /* instance */
+	stream_putl(s, session_id);
 	stream_putc(s, synchronous);
 	stream_putw_at(s, 0, stream_get_endp(s));
 	stream_fifo_init(&fifo);
 	stream_fifo_push(&fifo, s);
 	zserv_handle_commands(client, &fifo);
 	stream_fifo_deinit(&fifo);
+}
+
+/* a session after its hello, what followed the hello is forgotten */
+static struct zserv *session(bool synchronous)
+{
+	struct zserv *client;
+
+	assert(nsessions < array_size(sessions));
+	client = &sessions[nsessions++];
+	says_hello(client, nsessions, synchronous);
 	told[client - sessions][0] = '\0';
 	return client;
 }
@@ -308,6 +366,181 @@ static void registrations_of_a_held_down_vrf(void)
 	session_over(client);
 }
 
+/* the interface of a VRF whose number leads to it: lib keeps the VRF for it */
+static void port_joins(struct vrf *vrf)
+{
+	char name[IFNAMSIZ];
+
+	if (vrf_lookup_by_id(vrf->vrf_id) != vrf || !RB_EMPTY(if_name_head, &vrf->ifaces_by_name))
+		return;
+	snprintfrr(name, sizeof(name), "port%u", vrf->vrf_id);
+	if_get_by_name(name, vrf->vrf_id, vrf->name);
+}
+
+static void ports_leave(struct vrf *vrf)
+{
+	struct interface *ifp;
+
+	while ((ifp = RB_ROOT(if_name_head, &vrf->ifaces_by_name)))
+		if_delete(&ifp);
+}
+
+/* the VRF is configured by its name, and is not any more (lib_vrf_destroy()) */
+static void configured(const char *name)
+{
+	SET_FLAG(vrf_get(VRF_UNKNOWN, name)->status, VRF_CONFIGURED);
+}
+
+static void not_configured(const char *name)
+{
+	struct vrf *vrf = vrf_lookup_by_name(name);
+
+	if (!vrf || !CHECK_FLAG(vrf->status, VRF_CONFIGURED))
+		return;
+	UNSET_FLAG(vrf->status, VRF_CONFIGURED);
+	if (!vrf_is_enabled(vrf))
+		vrf_delete(vrf);
+}
+
+/*
+ * The configuration of a VRF held down goes while its device and a port of it
+ * stay. The device is another VRF's then, and the name another device's.
+ */
+static void configuration_goes_while_held_down(void)
+{
+	struct vrf *vrf, *heir;
+	struct zserv *client;
+
+	configured("KEPT");
+	vrf = device(90, "KEPT", TAKEN);
+	port_joins(vrf);
+	client = session(false);
+	vrf_bitmap_set(&client->redist[AFI_IP][ZEBRA_ROUTE_STATIC], 90);
+	not_configured("KEPT");
+	heard("the number of a VRF held down ends with the VRF's configuration", client, "-90 ");
+	check("and the registrations for it",
+	      !vrf_bitmap_check(&client->redist[AFI_IP][ZEBRA_ROUTE_STATIC], 90));
+
+	heir = device(90, "HEIR", 1090);
+	heard("the number is told as another VRF's", client, "+90 HEIR ");
+	vrf_bitmap_set(&client->redist[AFI_IP][ZEBRA_ROUTE_STATIC], 90);
+	vrf = device(91, "KEPT", 1091);
+	heard("the old VRF's next number takes nothing from the one that has its last", client,
+	      "+91 KEPT ");
+	check("nor its registrations",
+	      vrf_bitmap_check(&client->redist[AFI_IP][ZEBRA_ROUTE_STATIC], 90));
+	ports_leave(vrf);
+	device_gone(vrf);
+	device_gone(heir);
+	session_over(client);
+}
+
+/*
+ * Every order of LENGTH events of two devices and two names: the kernel names
+ * a device by any name with a free or a taken table (the end of the device
+ * before it may have been missed), the device goes, a name is not configured
+ * any more, a client connects.
+ */
+#define LENGTH 4
+enum vrf_event {
+	DEVICE, /* number, name, taken or not */
+	DEVICE_GONE = DEVICE + 8,
+	UNCONFIGURED = DEVICE_GONE + 2,
+	CLIENT = UNCONFIGURED + 2,
+	NEVENTS,
+};
+
+static const char *const names[] = { "ONE", "TWO" };
+
+static void watcher_connects(struct watcher *w)
+{
+	if (zserv_client_list_member(&zrouter.client_list, &w->client))
+		return;
+	memset(w, 0, sizeof(*w));
+	says_hello(&w->client, 1000 + (w - watchers), false);
+}
+
+static void vrf_event_happens(unsigned int ev)
+{
+	struct vrf *vrf;
+
+	if (ev < DEVICE_GONE) {
+		port_joins(device(NUMBER(ev & 1), names[(ev >> 1) & 1],
+				  ev & 4 ? TAKEN : 1200 + (ev & 1)));
+	} else if (ev < UNCONFIGURED) {
+		vrf = vrf_lookup_by_id(NUMBER(ev - DEVICE_GONE));
+		if (!vrf)
+			return;
+		ports_leave(vrf);
+		device_gone(vrf);
+	} else if (ev < CLIENT) {
+		not_configured(names[ev - UNCONFIGURED]);
+	} else {
+		watcher_connects(&watchers[1]);
+	}
+}
+
+/*
+ * What a client knows a number as is what the number leads to, it knows every
+ * VRF that is up and led to, and is registered for no number it does not know.
+ */
+static bool watcher_right(struct watcher *w)
+{
+	for (unsigned int i = 0; i < NUMBERS; i++) {
+		struct vrf *vrf = vrf_lookup_by_id(NUMBER(i));
+
+		if (w->knows[i] ? w->knows[i] != vrf : vrf && vrf_is_enabled(vrf))
+			return false;
+		if (!w->knows[i] &&
+		    vrf_bitmap_check(&w->client.redist[AFI_IP][ZEBRA_ROUTE_STATIC], NUMBER(i)))
+			return false;
+	}
+	return !w->contradicted;
+}
+
+static void every_order(void)
+{
+	unsigned int norders = 1;
+	bool ok = true;
+
+	for (int i = 0; i < LENGTH; i++)
+		norders *= NEVENTS;
+	for (unsigned int order = 0; order < norders && ok; order++) {
+		unsigned int rest = order;
+
+		configured(names[0]);
+		watcher_connects(&watchers[0]);
+		for (int i = 0; i < LENGTH && ok; i++, rest /= NEVENTS) {
+			vrf_event_happens(rest % NEVENTS);
+			for (size_t w = 0; w < array_size(watchers); w++)
+				ok = ok && (!zserv_client_list_member(&zrouter.client_list,
+								      &watchers[w].client) ||
+					    watcher_right(&watchers[w]));
+		}
+		if (!ok)
+			printf("  order %u\n", order);
+		for (size_t n = 0; n < array_size(names); n++) {
+			struct vrf *vrf = vrf_lookup_by_name(names[n]);
+
+			if (!vrf)
+				continue;
+			UNSET_FLAG(vrf->status, VRF_CONFIGURED);
+			ports_leave(vrf);
+			device_gone(vrf);
+		}
+		for (size_t w = 0; w < array_size(watchers); w++) {
+			struct zserv *client = &watchers[w].client;
+
+			if (!zserv_client_list_member(&zrouter.client_list, client))
+				continue;
+			ok = ok && !watchers[w].knows[0] && !watchers[w].knows[1];
+			vrf_bitmap_free(&client->redist[AFI_IP][ZEBRA_ROUTE_STATIC]);
+			session_over(client);
+		}
+	}
+	check("in every order of events a client knows the VRF each number leads to", ok);
+}
+
 int main(int argc, char **argv)
 {
 	/* a crash keeps the results before it */
@@ -327,6 +560,8 @@ int main(int argc, char **argv)
 	number_changes_while_up();
 	number_of_another_vrf();
 	registrations_of_a_held_down_vrf();
+	configuration_goes_while_held_down();
+	every_order();
 
 	printf("end.\n");
 	return failed;

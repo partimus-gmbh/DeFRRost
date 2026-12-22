@@ -36,6 +36,12 @@ CASES = [
     "the registrations of a VRF end with its number",
     "the VRF held down ends",
     "the registrations of a VRF held down end with its number",
+    "the number of a VRF held down ends with the VRF's configuration",
+    "and the registrations for it",
+    "the number is told as another VRF's",
+    "the old VRF's next number takes nothing from the one that has its last",
+    "nor its registrations",
+    "in every order of events a client knows the VRF each number leads to",
 ]
 
 for case in CASES:
