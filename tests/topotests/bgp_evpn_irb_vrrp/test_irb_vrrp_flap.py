@@ -256,3 +256,24 @@ def test_role_change_holds_again():
     configure(gw2, PRIORITY["gw2"])
     expect(check_master, tgen, "gw1", count=60)
     expect(check_carrier, gw2, DEVS, False)
+
+
+@pytest.mark.parametrize("cause", FLAPS)
+def test_backup_sends_nothing_with_the_sets_macs(cause):
+    """No frame leaves gw2 with a MAC of the set as source: a switch between
+    the gateways and a host would learn the MAC toward the backup."""
+    seen = through_flap(cause)
+    sent = sent_with(seen["sent"], MACS)
+    at_host = [p for p in sent if bytes(p[1]) in seen["host"]]
+    assert not sent, "gw2 sent %d frames, %d of them seen by h2: %s" % (
+        len(sent),
+        len(at_host),
+        summary(sent),
+    )
+
+
+@pytest.mark.parametrize("cause", FLAPS)
+def test_backup_devices_held_again(cause):
+    "The devices that zebra holds protodown have no carrier after the flap."
+    seen = through_flap(cause)
+    assert seen["held"] is None, "30 seconds after the flap: %s" % seen["held"]
