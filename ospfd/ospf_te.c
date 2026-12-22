@@ -2170,6 +2170,45 @@ static void ospf_te_update_remote_asbr(struct ls_ted *ted, struct ls_edge *edge)
 }
 
 /**
+ * Find the TE Link TLV of a Traffic Engineering LSA, behind the Router Address
+ * TLV if there is one. No TLV header is read that is not within the LSA.
+ *
+ * @param lsa	OSPF Link State Advertisement
+ * @param link	The TE Link TLV, NULL if the LSA has none
+ * @param len	Octets of the LSA from the TE Link TLV on
+ *
+ * @return	0 if success, -1 if the LSA is malformed
+ */
+static int te_link_tlv(const struct ospf_lsa *lsa, struct tlv_header **link, uint32_t *len)
+{
+	struct tlv_header *tlvh;
+
+	*link = NULL;
+	*len = 0;
+	if (lsa->size < OSPF_LSA_HEADER_SIZE + TLV_HDR_SIZE)
+		return -1;
+
+	tlvh = TLV_HDR_TOP(lsa->data);
+	*len = lsa->size - OSPF_LSA_HEADER_SIZE;
+
+	if (ntohs(tlvh->type) == TE_TLV_ROUTER_ADDR) {
+		/* a Router Address TLV without its address names no link */
+		if (*len == TLV_HDR_SIZE)
+			return 0;
+
+		if (!tlv_fits(tlvh, *len) || TLV_BODY_SIZE(tlvh) != TE_LINK_SUBTLV_DEF_SIZE)
+			return -1;
+
+		*len -= TLV_SIZE(tlvh);
+		tlvh = TLV_HDR_NEXT(tlvh);
+	}
+
+	if (*len >= TLV_HDR_SIZE && ntohs(tlvh->type) == TE_TLV_LINK)
+		*link = tlvh;
+	return 0;
+}
+
+/**
  * Parse Opaque Traffic Engineering LSA (Type 1) TLVs and create or update the
  * corresponding Link State Edge and Attributes. Vertex connections are also
  * updated if needed based on the remote IP address of the Edge and existing
@@ -2197,33 +2236,10 @@ static int ospf_te_parse_te(struct ls_ted *ted, struct ospf_lsa *lsa)
 	if (lsa->data->type != OSPF_OPAQUE_AS_LSA)
 		attr.adv.id.ip.area_id = lsa->area->area_id;
 
-	if (lsa->size <= OSPF_LSA_HEADER_SIZE)
-		return -1;
-
-	/* Initialize TLV browsing */
-	tlvh = TLV_HDR_TOP(lsa->data);
-
-	len = lsa->size - OSPF_LSA_HEADER_SIZE;
-
-	/* Check if TE Router-ID TLV is present */
-	if (ntohs(tlvh->type) == TE_TLV_ROUTER_ADDR) {
-		/* if TE Router-ID is alone, we are done ... */
-		if (len == TE_LINK_SUBTLV_DEF_SIZE)
-			return 0;
-
-		/* ... otherwise, skip it */
-		if (len < (TE_LINK_SUBTLV_DEF_SIZE + TLV_HDR_SIZE) ||
-		    TLV_BODY_SIZE(tlvh) != TE_LINK_SUBTLV_DEF_SIZE ||
-		    TLV_SIZE(tlvh) > len)
-			return -1;
-
-		len -= TE_LINK_SUBTLV_DEF_SIZE + TLV_HDR_SIZE;
-
-		tlvh = TLV_HDR_NEXT(tlvh);
-	}
-
 	/* Check if we have a valid TE Link TLV */
-	if ((len == 0) || (ntohs(tlvh->type) != TE_TLV_LINK))
+	if (te_link_tlv(lsa, &tlvh, &len) < 0)
+		return -1;
+	if (!tlvh)
 		return 0;
 
 	sum = sizeof(struct tlv_header);
@@ -2557,21 +2573,17 @@ static int ospf_te_delete_te(struct ls_ted *ted, struct ospf_lsa *lsa)
 	uint8_t lsa_id;
 
 	/* Initialize TLV browsing */
-	tlvh = TLV_HDR_TOP(lsa->data);
-	/* Skip Router TE ID if present */
-	if (ntohs(tlvh->type) == TE_TLV_ROUTER_ADDR)
-		tlvh = TLV_HDR_NEXT(tlvh);
-	len = TLV_BODY_SIZE(tlvh);
+	if (te_link_tlv(lsa, &tlvh, &len) < 0)
+		return -1;
+	if (!tlvh)
+		return 0;
 	sum = sizeof(struct tlv_header);
 
 	/* Browse sub-TLV to find Link ID */
 	tlvh = TLV_DATA(tlvh);
 	while (sum < len) {
-		uint32_t tlv_size = TLV_SIZE(tlvh);
-
-		if (tlv_size > len - sum) {
-			zlog_warn("Malformed TE sub-TLV size %u (remaining %u)", tlv_size,
-				  len - sum);
+		if (!tlv_fits(tlvh, len - sum)) {
+			zlog_warn("Malformed TE sub-TLV (remaining %u)", len - sum);
 			break;
 		}
 
@@ -2586,7 +2598,7 @@ static int ospf_te_delete_te(struct ls_ted *ted, struct ospf_lsa *lsa)
 			IPV4_ADDR_COPY(&key.k.addr, &addr);
 			break;
 		}
-		sum += tlv_size;
+		sum += TLV_SIZE(tlvh);
 		if (sum < len)
 			tlvh = TLV_HDR_NEXT(tlvh);
 	}
