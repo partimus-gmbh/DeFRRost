@@ -87,6 +87,18 @@ bool nhg_fib_named(const struct nhg_fib *fib, const struct nhg_fib_member *membe
 	return true;
 }
 
+bool nhg_fib_names(const struct nhg_fib *fib, uint32_t id, uint64_t request)
+{
+	uint16_t i;
+
+	if (!fib->request)
+		return false;
+	for (i = 0; i < fib->count; i++)
+		if (fib->members[i].id == id)
+			return fib->members[i].request == request;
+	return false;
+}
+
 bool nhg_fib_left(const struct nhg_fib *fib, const struct nhg_fib_member *members, uint16_t count,
 		  bool (*dropped)(uint32_t id))
 {

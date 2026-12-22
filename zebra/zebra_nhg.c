@@ -1140,7 +1140,7 @@ static struct nhg_ctx *nhg_ctx_init(uint32_t id, struct nexthop *nh, struct nh_g
 }
 
 static enum nhg_fib_action nhg_fib_event(struct nhg_hash_entry *nhe, enum nhg_fib_event event);
-static void nhg_fib_check_members(struct nhg_hash_entry *nhe);
+static void nhg_fib_member_ready(struct nhg_hash_entry *nhe, const struct nhg_hash_entry *member);
 static void nhg_fib_member_lost(struct nhg_hash_entry *nhe);
 
 static void zebra_nhg_set_valid(struct nhg_hash_entry *nhe, bool valid)
@@ -1281,13 +1281,13 @@ static void zebra_nhg_handle_uninstall(struct nhg_hash_entry *nhe)
 	zebra_nhg_free(nhe);
 }
 
-static void nhg_handle_install_one(struct nhg_connected *node)
+static void nhg_handle_install_one(struct nhg_connected *node, const struct nhg_hash_entry *member)
 {
 	struct nhg_connected *rb_node_indirect_dep = NULL;
 
 	frr_each_safe (nhg_connected_tree, &node->nhe->nhg_dependents,
 		       rb_node_indirect_dep) {
-		nhg_fib_check_members(rb_node_indirect_dep->nhe);
+		nhg_fib_member_ready(rb_node_indirect_dep->nhe, member);
 
 		if (IS_ZEBRA_DEBUG_NHG_DETAIL)
 			zlog_debug("%s nh id %u (flags 0x%x) associated dependents NHG %pNG (flags 0x%x) install",
@@ -1311,7 +1311,7 @@ static void zebra_nhg_handle_install(struct nhg_hash_entry *nhe, bool install)
 		if (install) {
 			if (CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_INSTALLED) &&
 			    CHECK_FLAG(rb_node_dep->nhe->flags, NEXTHOP_GROUP_RECURSIVE)) {
-				nhg_handle_install_one(rb_node_dep);
+				nhg_handle_install_one(rb_node_dep, nhe);
 			}
 
 			if (IS_ZEBRA_DEBUG_NHG_DETAIL)
@@ -1319,7 +1319,7 @@ static void zebra_nhg_handle_install(struct nhg_hash_entry *nhe, bool install)
 					"%s nh id %u (flags 0x%x) associated dependent NHG %pNG install",
 					__func__, nhe->id, nhe->flags,
 					rb_node_dep->nhe);
-			nhg_fib_check_members(rb_node_dep->nhe);
+			nhg_fib_member_ready(rb_node_dep->nhe, nhe);
 			zebra_nhg_install_kernel(rb_node_dep->nhe,
 						 ZEBRA_ROUTE_MAX);
 		}
@@ -4028,7 +4028,9 @@ static enum nhg_fib_action nhg_fib_event(struct nhg_hash_entry *nhe, enum nhg_fi
 	}
 
 	action = nhg_fib_step(&state, event, usable, named);
-	nhg_fib_set_state(nhe, &state);
+	/* every route asks for its group, which by itself changes nothing */
+	if (event != NHG_FIB_WANTED)
+		nhg_fib_set_state(nhe, &state);
 	if (event == NHG_FIB_FORGOTTEN)
 		nhe->fib.request = 0;
 	if (action == NHG_FIB_SEND)
@@ -4050,6 +4052,16 @@ static void nhg_fib_check_members(struct nhg_hash_entry *nhe)
 		return;
 	if (!nhg_fib_named(&nhe->fib, members, nhg_fib_members_now(nhe, members)))
 		nhg_fib_event(nhe, NHG_FIB_OUTDATED);
+}
+
+/*
+ * The dataplane took a member. Most often the group was sent with it, only
+ * otherwise all its members are gone through.
+ */
+static void nhg_fib_member_ready(struct nhg_hash_entry *nhe, const struct nhg_hash_entry *member)
+{
+	if (!nhg_fib_names(&nhe->fib, member->id, member->fib.request))
+		nhg_fib_check_members(nhe);
 }
 
 /*

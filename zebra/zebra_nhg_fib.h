@@ -94,6 +94,9 @@ extern enum nhg_fib_action nhg_fib_step(struct nhg_fib_state *state, enum nhg_fi
 extern bool nhg_fib_named(const struct nhg_fib *fib, const struct nhg_fib_member *members,
 			  uint16_t count);
 
+/* The last request named this member as it is now. */
+extern bool nhg_fib_names(const struct nhg_fib *fib, uint32_t id, uint64_t request);
+
 /*
  * These members are what is left of the ones the last request named, after
  * the kernel dropped the others by itself. dropped: the kernel does that with
