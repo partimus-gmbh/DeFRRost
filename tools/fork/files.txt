@@ -338,6 +338,8 @@ tests/bgpd/test_rmap_set_words.c
 tests/fuzz/fuzz.c
 tests/fuzz/fuzz.h
 tests/fuzz/replay.c
+tests/fuzz/test_fuzz_bfdd_packet.c
+tests/fuzz/test_fuzz_bfdd_packet.h
 tests/fuzz/test_fuzz_isisd_pdu.c
 tests/fuzz/test_fuzz_isisd_pdu.h
 tests/fuzz/test_fuzz_isisd_tlvs.c
