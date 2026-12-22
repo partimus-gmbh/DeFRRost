@@ -14,7 +14,8 @@
  * - a replay an inbound filter refuses withdraws the path and leaves the
  *   stored route as it came, for the replay without the filter.
  * The routes of one UPDATE share its attributes, but no gateway: each has
- * its own or none, stored and installed.
+ * its own or none, stored and installed. A route the maximum of the neighbor
+ * refuses is gone with its gateway, also where the refusal is logged.
  */
 
 #include <zebra.h>
@@ -26,6 +27,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_advertise.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_memory.h"
@@ -269,6 +271,38 @@ static void refused_replay(void)
 	withdraw(0);
 }
 
+/* The routes are not stored: the path that is refused is the last to hold its gateway. */
+static void over_the_maximum(void)
+{
+	size_t overlays = mtype_stats_alloc(MTYPE_BGP_EVPN_OVERLAY);
+	unsigned long debugged = term_bgp_debug_update;
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	unsigned int paths = 0;
+
+	UNSET_FLAG(from->af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_SOFT_RECONFIG);
+	receive(1, "10.0.0.1");
+	SET_FLAG(from->af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_MAX_PREFIX);
+	SET_FLAG(term_bgp_debug_update, BGP_DEBUG_UPDATE_IN);
+	receive(2, "10.0.0.2");
+	term_bgp_debug_update = debugged;
+	UNSET_FLAG(from->af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_MAX_PREFIX);
+	given("the refusal",
+	      !!CHECK_FLAG(from->af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_PREFIX_LIMIT));
+
+	dest = bgp_safi_node_lookup(base->rib[AFI_L2VPN][SAFI_EVPN], SAFI_EVPN,
+				    (struct prefix *)&prefix, &rd);
+	given("the prefix", !!dest);
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		paths++;
+	bgp_dest_unlock_node(dest);
+	check("a route over the maximum is refused with its gateway",
+	      paths == 1 && mtype_stats_alloc(MTYPE_BGP_EVPN_OVERLAY) == overlays + 1);
+	withdraw(1);
+	UNSET_FLAG(from->af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_PREFIX_LIMIT);
+	SET_FLAG(from->af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_SOFT_RECONFIG);
+}
+
 static void start(void)
 {
 	static const char tree[] =
@@ -310,6 +344,7 @@ int main(int argc, char **argv)
 	two_paths();
 	route_map();
 	refused_replay();
+	over_the_maximum();
 
 	from->connection->status = Idle;
 	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 0;

@@ -26,6 +26,7 @@ CHECKS = [
     "without it the path has the gateway received",
     "a refused replay leaves the stored route",
     "the replay without the filter brings the path back",
+    "a route over the maximum is refused with its gateway",
 ]
 for check in CHECKS:
     TestBgpEvpnStoredRoutes.okfail(check)
