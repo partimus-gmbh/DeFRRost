@@ -2810,6 +2810,9 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 		}
 	}
 
+	if (same)
+		re->session = rib_session_in_place_of(re->session, same->session);
+
 	/* Set default distance by route type. */
 	if (re->distance == 0) {
 		if (same && !zebra_router_notify_on_ack())
@@ -3154,8 +3157,8 @@ struct meta_q_gr_run {
 	afi_t afi;
 	vrf_id_t vrf_id;
 	uint8_t proto;
-	uint8_t instance;
-	time_t restart_time;
+	uint16_t instance;
+	int64_t stale_up_to;
 	time_t update_pending_time;
 	bool stale_client_cleanup;
 };
@@ -3165,7 +3168,7 @@ static void process_subq_gr_run(struct listnode *lnode)
 	struct meta_q_gr_run *gr_run = listgetdata(lnode);
 
 	zebra_gr_process_client(gr_run->afi, gr_run->vrf_id, gr_run->proto, gr_run->instance,
-				gr_run->restart_time, gr_run->update_pending_time,
+				gr_run->stale_up_to, gr_run->update_pending_time,
 				gr_run->stale_client_cleanup);
 
 	XFREE(MTYPE_WQ_WRAPPER, gr_run);
@@ -3965,8 +3968,8 @@ static void rib_meta_queue_free(struct meta_queue *mq, struct list *l,
 }
 
 static void early_route_meta_queue_free(struct meta_queue *mq, struct list *l,
-					const struct zebra_vrf *zvrf,
-					uint8_t proto, uint8_t instance)
+					const struct zebra_vrf *zvrf, uint8_t proto,
+					uint16_t instance)
 {
 	struct zebra_early_route *ere;
 	struct listnode *node, *nnode;
@@ -4442,8 +4445,8 @@ void rib_meta_queue_early_route_cleanup(const struct prefix *p, afi_t afi, safi_
 	}
 }
 
-int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint8_t instance,
-		   time_t restart_time, time_t update_pending_time, bool stale_client_cleanup)
+int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
+		   int64_t stale_up_to, time_t update_pending_time, bool stale_client_cleanup)
 {
 	struct meta_q_gr_run *gr_run;
 
@@ -4453,7 +4456,7 @@ int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint8_t instance,
 	gr_run->proto = proto;
 	gr_run->vrf_id = vrf_id;
 	gr_run->instance = instance;
-	gr_run->restart_time = restart_time;
+	gr_run->stale_up_to = stale_up_to;
 	gr_run->update_pending_time = update_pending_time;
 	gr_run->stale_client_cleanup = stale_client_cleanup;
 
@@ -4494,12 +4497,10 @@ void rib_add_finished_startup(void)
 	mq_add_handler(data, rib_meta_queue_finished_startup_add);
 }
 
-struct route_entry *zebra_rib_route_entry_new(vrf_id_t vrf_id, int type,
-					      uint8_t instance, uint32_t flags,
-					      uint32_t nhe_id,
-					      uint32_t table_id,
-					      uint32_t metric, uint32_t mtu,
-					      uint8_t distance, route_tag_t tag)
+struct route_entry *zebra_rib_route_entry_new(vrf_id_t vrf_id, int type, uint16_t instance,
+					      uint32_t flags, uint32_t nhe_id, uint32_t table_id,
+					      uint32_t metric, uint32_t mtu, uint8_t distance,
+					      route_tag_t tag)
 {
 	struct route_entry *re;
 
@@ -4513,6 +4514,8 @@ struct route_entry *zebra_rib_route_entry_new(vrf_id_t vrf_id, int type,
 	re->table = table_id;
 	re->vrf_id = vrf_id;
 	re->uptime = monotime(NULL);
+	/* the message of a client or of the kernel says otherwise */
+	re->session = RIB_SESSION_ZEBRA;
 	re->tag = tag;
 	re->nhe_id = nhe_id;
 
@@ -4963,6 +4966,21 @@ void rib_update(enum rib_update_event event, int type)
 			   rib_update_event2str(event));
 }
 
+/*
+ * Whether the kernel's route of re is another entry's by now. The kernel knows
+ * zebra's routes by prefix, table, protocol and metric, and zebra installs all
+ * its own with one metric: of the entries of one protocol, whatever their
+ * instance or distance, it holds the one installed last, and a delete for any
+ * of them takes that one.
+ */
+static bool rib_kernel_route_is_anothers(const rib_dest_t *dest, const struct route_entry *re)
+{
+	const struct route_entry *fib = dest->selected_fib;
+
+	return fib && fib != re && fib->type == re->type &&
+	       CHECK_FLAG(fib->status, ROUTE_ENTRY_INSTALLED | ROUTE_ENTRY_QUEUED);
+}
+
 /* Delete self installed routes after zebra is relaunched.  */
 void rib_sweep_table(struct route_table *table)
 {
@@ -4990,11 +5008,10 @@ void rib_sweep_table(struct route_table *table)
 				continue;
 
 			/*
-			 * If routes are older than startup_time then
-			 * we know we read them in from the kernel.
-			 * As such we can safely remove them.
+			 * Only what zebra has from the kernel alone, no
+			 * client sent it since zebra started.
 			 */
-			if (zrouter.startup_time < re->uptime)
+			if (!rib_session_is_stale(re->session, RIB_CUT_ZEBRA_START))
 				continue;
 
 			/*
@@ -5019,7 +5036,8 @@ void rib_sweep_table(struct route_table *table)
 			for (ALL_NEXTHOPS(re->nhe->nhg, nexthop))
 				SET_FLAG(nexthop->flags, NEXTHOP_FLAG_FIB);
 
-			rib_uninstall_kernel(rn, re);
+			if (!rib_kernel_route_is_anothers(rib_dest_from_rnode(rn), re))
+				rib_uninstall_kernel(rn, re);
 			rib_delnode(rn, re);
 		}
 	}
@@ -5174,6 +5192,7 @@ static void rib_process_sys_route(struct zebra_dplane_ctx *ctx)
 		/* Create route entry */
 		re = zebra_rib_route_entry_new(vrf_id, proto, 0, flags, 0, table, 0, 0, distance,
 					       0);
+		re->session = RIB_SESSION_KERNEL;
 
 		/* Create nexthop group and copy nexthops from context */
 		ng = nexthop_group_new();
@@ -5312,6 +5331,7 @@ static void rib_process_kernel_route_notif(struct zebra_dplane_ctx *ctx)
 		if (nhe_id || ng) {
 			re = zebra_rib_route_entry_new(vrf_id, proto, 0, flags, nhe_id, table,
 						       metric, mtu, distance, tag);
+			re->session = RIB_SESSION_KERNEL;
 			rib_add_multipath(afi, SAFI_UNICAST, (struct prefix *)p,
 					  (struct prefix_ipv6 *)&src_p, re, ng, startup,
 					  dplane_ctx_route_get_replace(ctx));

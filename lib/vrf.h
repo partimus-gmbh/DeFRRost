@@ -8,6 +8,7 @@
 #define _ZEBRA_VRF_H
 
 #include "openbsd-tree.h"
+#include "hook.h"
 #include "linklist.h"
 #include "qobj.h"
 #include "vty.h"
@@ -270,6 +271,14 @@ extern void vrf_install_commands(void);
 extern void vrf_disable(struct vrf *vrf);
 extern int vrf_enable(struct vrf *vrf);
 extern void vrf_delete(struct vrf *vrf);
+
+/*
+ * The number of vrf leads to it no more: vrfs_by_id has let go of it, for
+ * another number or for none, and vrf->vrf_id is still the number that ended.
+ * Whatever removes the number runs this, in the middle of it: a callback
+ * changes no VRF. Not for a VRF whose number leads to another one.
+ */
+DECLARE_HOOK(vrf_number_ended, (struct vrf *vrf), (vrf));
 
 extern bool vrf_notify_oper_changes;
 

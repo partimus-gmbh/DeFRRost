@@ -11,7 +11,9 @@
  * name) neither renames the default VRF nor gives id 0 to a VRF of that name
  * that configuration made, and a VRF add named "default" with another id
  * leaves the default VRF at id 0. vrf_update(), which zebra calls for a
- * kernel VRF device, keeps the same identity.
+ * kernel VRF device, keeps the same identity. A VRF delete with a number the
+ * client does not know changes nothing: zebra tells the end of a number to
+ * every client, whether it heard of the number or not.
  */
 
 #include <zebra.h>
@@ -40,8 +42,18 @@ static void result(const char *name, bool ok)
 		all_ok = false;
 }
 
-/* Writes a VRF add as zebra encodes it and lets the client read it. */
-static void announce(struct event_loop *master, int peer, vrf_id_t vrf_id, const char *name)
+/* the VRFs the client disabled or deleted, as its daemon hears of them */
+static unsigned int nended;
+
+static int vrf_ends(struct vrf *vrf)
+{
+	nended++;
+	return 0;
+}
+
+/* Writes a VRF message as zebra encodes it and lets the client read it. */
+static void tell(struct event_loop *master, int peer, uint16_t command, vrf_id_t vrf_id,
+		 const char *name)
 {
 	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
 	struct vrf_data data = {};
@@ -50,7 +62,7 @@ static void announce(struct event_loop *master, int peer, vrf_id_t vrf_id, const
 	ssize_t len;
 
 	strlcpy(vrfname, name, sizeof(vrfname));
-	zclient_create_header(s, ZEBRA_VRF_ADD, vrf_id);
+	zclient_create_header(s, command, vrf_id);
 	stream_put(s, &data, sizeof(data));
 	stream_put(s, vrfname, VRF_NAMSIZ);
 	stream_putw_at(s, 0, stream_get_endp(s));
@@ -67,6 +79,11 @@ static void announce(struct event_loop *master, int peer, vrf_id_t vrf_id, const
 		exit(1);
 	}
 	event_call(&ev);
+}
+
+static void announce(struct event_loop *master, int peer, vrf_id_t vrf_id, const char *name)
+{
+	tell(master, peer, ZEBRA_VRF_ADD, vrf_id, name);
 }
 
 static bool default_vrf_intact(void)
@@ -102,7 +119,7 @@ int main(int argc, char **argv)
 	zclient_addr_len = sizeof(addr);
 
 	master = event_master_create(NULL);
-	vrf_init(NULL, NULL, NULL, NULL);
+	vrf_init(NULL, NULL, vrf_ends, vrf_ends);
 	zclient = zclient_new(master, &zclient_options_default, NULL, 0);
 	zclient_init(zclient, ZEBRA_ROUTE_BGP, 0, NULL);
 	event_cancel(&zclient->t_connect);
@@ -150,6 +167,17 @@ int main(int argc, char **argv)
 	result("vrf_update() of VRF 0 with another name keeps the name default",
 	       vrf_update(VRF_DEFAULT, "core") == vrf_lookup_by_id(VRF_DEFAULT) &&
 		       default_vrf_intact() && core->vrf_id == VRF_UNKNOWN);
+
+	/* the end of a number this client never heard of, and of one that ended */
+	tell(master, peer, ZEBRA_VRF_DELETE, VRF_OTHER, "RED");
+	result("the delete of an unknown number ends no VRF",
+	       nended == 0 && vrf_lookup_by_id(VRF_RED) == red && vrf_is_enabled(red) &&
+		       vrf_lookup_by_name("core") == core && default_vrf_intact());
+	tell(master, peer, ZEBRA_VRF_DELETE, VRF_RED, "RED");
+	nended = 0;
+	tell(master, peer, ZEBRA_VRF_DELETE, VRF_RED, "RED");
+	result("the second delete of a number ends no VRF",
+	       nended == 0 && !vrf_lookup_by_id(VRF_RED) && default_vrf_intact());
 
 	zclient_stop(zclient);
 	zclient_free(zclient);

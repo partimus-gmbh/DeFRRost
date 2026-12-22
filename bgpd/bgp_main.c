@@ -393,6 +393,7 @@ static int bgp_vrf_disable(struct vrf *vrf)
 		 * would be replayed at the L3VNI's next add.
 		 */
 		bgp_evpn_zebra_prefixes_drop(bgp);
+		bgp_connected_drop(bgp);
 		bgp_vrf_unlink(bgp, vrf);
 		hook_call(bgp_hook_vrf_update, vrf, false);
 	}
