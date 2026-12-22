@@ -1210,6 +1210,62 @@ static void identity_svi_rows(void)
 	      bgpd_sent_prefix(UNNAMED_ID, SUBNET_TEXT) ? "announced" : "no", "no");
 }
 
+/* from first on bgpd is told of the bridge domain once, with this tenant VRF and SVI */
+static void check_vni_adds(const char *name, unsigned int first, vrf_id_t tenant, ifindex_t svi)
+{
+	char got[1024], want[256];
+	const struct sent *m;
+	unsigned int i;
+
+	zebra_settle();
+	got[0] = '\0';
+	for (i = first; i < sent_count(); i++) {
+		m = sent_at(i);
+		if (m->command == ZEBRA_VNI_ADD)
+			snprintfrr(got + strlen(got), sizeof(got) - strlen(got), "%s%s",
+				   got[0] ? "; " : "", m->text);
+	}
+	snprintfrr(want, sizeof(want),
+		   "VNI_ADD vrf 0 vni 100 ip 0.0.0.0 tenant %u group 0.0.0.0 svi %d", tenant, svi);
+	check(name, got, want);
+}
+
+/* BLUE gets the id of DUP: bgpd is not told that the SVI in BLUE is in DUP. */
+static void identity_bd_tenant_rows(void)
+{
+	struct interface *svi, *vx;
+	unsigned int first;
+
+	vrf_device("DUP", UNNAMED_ID, 1031);
+	SET_FLAG(vrf_get(VRF_UNKNOWN, "BLUE")->status, VRF_CONFIGURED);
+	vrf_device("BLUE", UNNAMED_ID + 1, 1030);
+	svi = svi_new(UNNAMED_ID + 1);
+	vx = if_lookup_by_name("vx", VRF_DEFAULT);
+	declare_red(TENANT_L3_JSON("DUP", "4001"),
+		    "{\"name\":\"bd100\",\"vrf\":\"DUP\",\"domain\":[" LATE_BD_JSON "]}");
+	first = sent_count();
+	vxlan_up(vx, true);
+	check_vni_adds("identity: a bridge domain is told with the VRF of its SVI", first,
+		       UNNAMED_ID + 1, svi->ifindex);
+
+	first = sent_count();
+	vrf_device("BLUE", UNNAMED_ID, 1030);
+	assert(svi->vrf == vrf_lookup_by_name("BLUE") && svi->vrf->vrf_id == UNNAMED_ID);
+	check_vni_adds("identity: that VRF refused, it is told with none, not with the other",
+		       first, VRF_UNKNOWN, svi->ifindex);
+
+	svi_up(svi, false);
+	first = sent_count();
+	svi_up(svi, true);
+	check_vni_adds("identity: nor when the SVI comes up again", first, VRF_UNKNOWN,
+		       svi->ifindex);
+
+	first = sent_count();
+	vrf_device("BLUE", UNNAMED_ID + 1, 1030);
+	check_vni_adds("identity: with an id of its own the VRF is told again", first,
+		       UNNAMED_ID + 1, svi->ifindex);
+}
+
 /* the vrf entry default with an L3VNI */
 #define L3VPN_4000_JSON "{\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4000}}]}"
 #define DEFAULT_L3_JSON                                                                           \
@@ -1719,6 +1775,8 @@ int main(int argc, char **argv)
 	in_child("identity: the cases ran to their end", identity_rows);
 	in_child("identity, an SVI: the cases ran to their end", identity_svi_rows);
 	in_child("identity, a bridge domain: the cases ran to their end", identity_bd_rows);
+	in_child("identity, a bridge domain's tenant: the cases ran to their end",
+		 identity_bd_tenant_rows);
 	in_child("default VRF: the cases ran to their end", default_vrf_rows);
 	in_child("subnets: the cases ran to their end", subnet_rows);
 	in_child("named late: the cases ran to their end", named_late_rows);
