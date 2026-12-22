@@ -2994,6 +2994,9 @@ int zapi_svc_vrrp_binding_encode(struct stream *s, const struct zapi_svc_vrrp_bi
 		stream_put(s, b->mac4.octet, sizeof(b->mac4.octet));
 	} else
 		zapi_svc_put_name(s, b->reason, sizeof(b->reason));
+	stream_putc(s, b->n_held);
+	for (uint i = 0; i < b->n_held; i++)
+		stream_putl(s, b->held[i]);
 	stream_putw_at(s, 0, stream_get_endp(s));
 	return 0;
 }
@@ -3015,9 +3018,14 @@ int zapi_svc_vrrp_binding_decode(struct stream *s, struct zapi_svc_vrrp_binding 
 		STREAM_GETC(s, b->vrid);
 		STREAM_GET(b->mac.octet, s, sizeof(b->mac.octet));
 		STREAM_GET(b->mac4.octet, s, sizeof(b->mac4.octet));
-		return 0;
-	}
-	return zapi_svc_get_name(s, b->reason, sizeof(b->reason));
+	} else if (zapi_svc_get_name(s, b->reason, sizeof(b->reason)))
+		return -1;
+	STREAM_GETC(s, b->n_held);
+	if (b->n_held > array_size(b->held))
+		return -1;
+	for (uint i = 0; i < b->n_held; i++)
+		STREAM_GETL(s, b->held[i]);
+	return 0;
 
 stream_failure:
 	return -1;

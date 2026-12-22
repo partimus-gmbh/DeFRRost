@@ -1240,13 +1240,22 @@ struct zapi_svc_vrrp_key {
  * the virtual MACs it found device and device4 by: an interface keeps its
  * index when its MAC changes. Not bound: the instance cannot run, reason
  * says why.
+ *
+ * held, in either case: the devices whose protodown zebra decides for the
+ * instance. No other router than the set's may use them. A device of the
+ * set is held also while the instance is not bound, because another device
+ * of it is missing for example, and so is one the set had before, until
+ * zebra lets it go.
  */
+#define ZAPI_SVC_HELD_MAX 16
+
 struct zapi_svc_vrrp_binding {
 	struct zapi_svc_vrrp_key key;
 	/*
-	 * zebra's number of this binding, new for every change of it and for
-	 * every new subscriber. vrrpd echoes it in its state reports: zebra
-	 * takes a report only for the binding it sent last.
+	 * zebra's number of this binding, new for every change of it, but for
+	 * one of held alone, and for every new subscriber. vrrpd echoes it in
+	 * its state reports: zebra takes a report only for the binding it sent
+	 * last.
 	 */
 	uint32_t generation;
 	bool bound;
@@ -1257,6 +1266,8 @@ struct zapi_svc_vrrp_binding {
 	struct ethaddr mac;
 	struct ethaddr mac4;
 	char reason[ZAPI_SVC_REASON_SIZE];
+	uint8_t n_held;
+	ifindex_t held[ZAPI_SVC_HELD_MAX];
 };
 
 /* ZEBRA_SVC_VRRP_STATE: the RFC 5798 state of an instance */
