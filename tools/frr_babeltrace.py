@@ -1534,6 +1534,7 @@ def parse_frr_zebra_netlink_intf_err(event):
             3: "Cannot find VNI for VID and IF for vlan state update",
             4: "Cannot find bridge-vlan IF for vlan update",
             5: "Ignoring non-vxlan IF for vlan update",
+            6: "RTM_NEWLINK with a master attribute too short for an index",
         }.get(x, f"Unknown netlink interface error {x}")
     }
     parse_event(event, field_parsers)

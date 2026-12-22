@@ -1369,6 +1369,18 @@ int netlink_link_change(struct nlmsghdr *h, int startup, void *arg)
 
 		/* the kernel's master, whatever its kind */
 		if (tb[IFLA_MASTER]) {
+			/* without a readable master the message tells nothing of the port */
+			if (RTA_PAYLOAD(tb[IFLA_MASTER]) < sizeof(master_infindex)) {
+				if (IS_ZEBRA_DEBUG_KERNEL)
+					zlog_debug("RTM_NEWLINK for interface %s(%u) with a master attribute of %zu bytes",
+						   name, ifi->ifi_index,
+						   (size_t)RTA_PAYLOAD(tb[IFLA_MASTER]));
+
+				frrtrace(3, frr_zebra, netlink_intf_err, name, ifi->ifi_index, 6);
+
+				dplane_ctx_fini(&ctx);
+				return 0;
+			}
 			master_infindex = *(ifindex_t *)RTA_DATA(tb[IFLA_MASTER]);
 			if (slave_kind && (strcmp(slave_kind, "vrf") == 0)) {
 				zif_slave_type = ZEBRA_IF_SLAVE_VRF;
