@@ -399,6 +399,7 @@ tests/mgmtd/test_mgmt_mdcli_root_list.c
 tests/mgmtd/test_mgmt_owner.c
 tests/mgmtd/test_mgmt_stage.c
 tests/mgmtd/test_mgmt_stage_table.c
+tests/ospf6d/test_lsa_type.c
 tests/ospfd/test_ospf_routemap_metric.c
 tests/ospfd/test_ospf_te.c
 tests/pathd/test_srte_policy_name.c

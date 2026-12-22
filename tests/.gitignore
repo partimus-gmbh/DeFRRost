@@ -180,6 +180,7 @@ frr_northbound*
 /ospfd/test_ospf_routemap_metric
 /ospfd/test_ospf_te
 /ospf6d/test_grace_lsa
+/ospf6d/test_lsa_type
 /ospf6d/test_lsdb
 /ospf6d/test_lsdb_clippy.c
 /pimd/test_mld_query
