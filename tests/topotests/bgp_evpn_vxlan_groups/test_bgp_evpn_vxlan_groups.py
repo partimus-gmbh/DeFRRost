@@ -1,0 +1,194 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+The multicast groups of the VXLAN devices, from zebra to pimd.
+
+r1 has the bridge domains 300 and 400, whose VXLAN devices have a multicast
+group. zebra holds one (S,G) for each and tells pimd at its connect and at
+every change. pim6d runs beside pimd: zebra knows both as clients of the same
+protocol, and only pimd asks for the groups. Each case runs with the default
+VRF as the underlay and with one of its own.
+"""
+
+import json
+import os
+
+import pytest
+from lib import topotest
+from lib.mgmt_edit import edit_ok
+from lib.topogen import Topogen
+
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.evpn,
+    pytest.mark.mgmtd,
+    pytest.mark.pimd,
+]
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+SOURCE = "10.0.0.1"
+TRANSPORT = "/frr-services:services/domain[name='dc']/transport/vxlan"
+
+
+def group(vni):
+    return "239.1.1.%d" % (vni // 10)
+
+
+def add_vxlan(router, vni):
+    router.cmd_raises(
+        "ip link add vxlan%d type vxlan id %d dstport 4789 local %s"
+        " group %s dev r1-eth1 nolearning" % (vni, vni, SOURCE, group(vni))
+    )
+    router.cmd_raises("ip link set vxlan%d master br%d addrgenmode none" % (vni, vni))
+    router.cmd_raises("ip link set vxlan%d up" % vni)
+
+
+@pytest.fixture(scope="module", params=["default", "UL"])
+def tgen(request):
+    "Setup/Teardown the environment and provide tgen argument to tests"
+    if not topotest.platform_has_evpn():
+        pytest.skip("platform does not support EVPN")
+    tgen = Topogen({"s1": ("r1",), "s2": ("r1",)}, request.module.__name__)
+    tgen.start_topology()
+    r1 = tgen.gears["r1"]
+    source_dev = "lo"
+    if request.param != "default":
+        r1.cmd_raises("ip link add %s type vrf table 1060" % request.param)
+        r1.cmd_raises("ip link set %s up" % request.param)
+        r1.cmd_raises("ip link set r1-eth1 master %s" % request.param)
+        source_dev = request.param
+    r1.cmd_raises("ip addr add %s/32 dev %s" % (SOURCE, source_dev))
+    for vni in (300, 400):
+        r1.cmd_raises("ip link add br%d type bridge" % vni)
+        r1.cmd_raises("ip link set br%d up" % vni)
+    add_vxlan(r1, 300)
+    r1.load_frr_config(
+        os.path.join(CWD, request.param, "r1/frr.conf"),
+        extra_daemons=[("bgpd", "--model"), ("pimd", ""), ("pim6d", "")],
+    )
+    tgen.start_router()
+    yield tgen
+    tgen.stop_topology()
+
+
+def expect(fn, *args, count=30, wait=1):
+    "Run fn(*args) until it answers None."
+    _, result = topotest.run_and_expect(lambda: fn(*args), None, count=count, wait=wait)
+    assert result is None, result
+
+
+def check_groups(router, *vnis):
+    "pimd has the (S,G) of exactly these VNIs, beside the (*,G)."
+    try:
+        out = json.loads(router.vtysh_cmd("show ip pim vxlan-groups json"))
+    except ValueError:
+        return "pimd gave no JSON answer"
+    got = sorted((grp, src) for grp, srcs in out.items() for src in srcs if src != "*")
+    want = sorted((group(vni), SOURCE) for vni in vnis)
+    return None if got == want else "pimd has %s, not %s" % (got, want)
+
+
+def check_pim_sessions(router, count):
+    "zebra has count sessions of a PIM daemon."
+    out = json.loads(router.vtysh_cmd("show zebra client json"))
+    got = sum(1 for client in out.get("pim", []) if client.get("asynchronous"))
+    return None if got == count else "%d PIM sessions, not %d" % (got, count)
+
+
+def check_vni(router, vni, present):
+    out = json.loads(router.vtysh_cmd("show evpn vni %d json" % vni))
+    return None if bool(out) == present else "VNI %d: %s" % (vni, out)
+
+
+def stop(router, daemon, left):
+    router.net.killRouterDaemons([daemon])
+    expect(check_pim_sessions, router, left)
+
+
+def start(router, daemon, sessions):
+    error = router.net.startRouterDaemons([daemon])
+    assert error == "", "starting %s: %s" % (daemon, error)
+    expect(check_pim_sessions, router, sessions)
+
+
+def transport(router, state):
+    edit_ok(
+        router,
+        "merge",
+        TRANSPORT,
+        {"frr-services:vxlan": {"admin-state": state}},
+    )
+
+
+def from_the_start(router, *daemons):
+    """zebra holds the group of bd300 and no other. The PIM daemons daemons
+    connect anew, in this order."""
+    transport(router, "enable")
+    router.cmd("ip link del vxlan400")
+    expect(check_vni, router, 300, True)
+    for daemon in ("pimd", "pim6d"):
+        router.net.killRouterDaemons([daemon])
+    expect(check_pim_sessions, router, 0)
+    for count, daemon in enumerate(daemons, 1):
+        start(router, daemon, count)
+
+
+def test_pimd_restarted(tgen):
+    "A pimd that connects while zebra has the group is told it."
+    r1 = tgen.gears["r1"]
+    from_the_start(r1, "pimd")
+    expect(check_groups, r1, 300)
+
+
+@pytest.mark.parametrize("last", ["pimd", "pim6d"])
+def test_group_beside_pim6d(tgen, last):
+    """A group that comes and goes while both daemons run is told to pimd,
+    whichever of the two connected last."""
+    r1 = tgen.gears["r1"]
+    from_the_start(r1, *(("pim6d", "pimd") if last == "pimd" else ("pimd", "pim6d")))
+    before = check_groups(r1, 300) is None
+    add_vxlan(r1, 400)
+    expect(check_vni, r1, 400, True)
+    expect(check_groups, r1, *((300, 400) if before else (400,)))
+    r1.cmd_raises("ip link del vxlan400")
+    expect(check_groups, r1, *((300,) if before else ()))
+
+
+def test_group_after_the_end_of_pim6d(tgen):
+    "pim6d ends, then a group comes: pimd is told."
+    r1 = tgen.gears["r1"]
+    from_the_start(r1, "pim6d", "pimd")
+    before = check_groups(r1, 300) is None
+    stop(r1, "pim6d", 1)
+    add_vxlan(r1, 400)
+    expect(check_vni, r1, 400, True)
+    expect(check_groups, r1, *((300, 400) if before else (400,)))
+
+
+def test_transport_off_and_on(tgen):
+    "The groups go with the transport and come back with it."
+    r1 = tgen.gears["r1"]
+    from_the_start(r1, "pimd")
+    transport(r1, "disable")
+    expect(check_vni, r1, 300, False)
+    expect(check_groups, r1)
+    transport(r1, "enable")
+    expect(check_vni, r1, 300, True)
+    expect(check_groups, r1, 300)
+
+
+def test_pim6d_ends_while_the_transport_is_off(tgen):
+    "The same, and pim6d ends in between."
+    r1 = tgen.gears["r1"]
+    from_the_start(r1, "pim6d", "pimd")
+    transport(r1, "disable")
+    expect(check_vni, r1, 300, False)
+    expect(check_groups, r1)
+    stop(r1, "pim6d", 1)
+    transport(r1, "enable")
+    expect(check_vni, r1, 300, True)
+    expect(check_groups, r1, 300)
