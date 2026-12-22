@@ -3386,7 +3386,10 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    The selection follows the underlay VRF at every commit of the services
    and at every VRF that becomes active or inactive. The kernel's rename of
    a VRF is no such event: EVPN runs on in a VRF renamed away, and starts in
-   one renamed to the underlay's name, at the next of them. A VRF that is
+   one renamed to the underlay's name, at the next of them. bgpd hears of no
+   rename: until the VRF becomes inactive once it takes what zebra sends of
+   the VRF for the VRF of the old name, also the subnets of a bridge domain
+   whose ``vrf`` has the new name. A VRF that is
    not found by its ID is also named once in a warning in zebra's log.
    Beside it: the mode, the transport's admin-state, the underlay VRF, whether bgpd is connected, and the EVPN
    VRF (``evpnVrf``): ``none`` (zebra then reads the default VRF's
@@ -3466,7 +3469,10 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    is disabled), ``no-vrf`` (no VRF of the name is active, or its ID leads to
    another one), ``no-vxlan-device``, ``ambiguous``,
    ``vxlan-device-down``, ``no-bridge`` (the VXLAN device is no port of a
-   bridge), ``no-svi`` (no SVI up on the device's bridge and VLAN),
+   bridge), ``vlan-blocked`` (the kernel blocks the VNI's VLAN on the VXLAN
+   device's port, as with spanning tree per VLAN: it stays down until the
+   kernel forwards the VLAN again), ``no-svi`` (no SVI up on the device's
+   bridge and VLAN),
    ``svi-down`` or ``vrf-mismatch`` (the SVI is in another VRF).
 
    A VNI that two or more VXLAN devices carry (Linux allows this on
