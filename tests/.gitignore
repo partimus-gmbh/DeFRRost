@@ -129,6 +129,7 @@ frr_northbound*
 /lib/test_checksum
 /lib/test_frrscript
 /lib/test_darr
+/lib/test_event_execute_threads
 /lib/test_frrlua
 /lib/test_frrstr_xpath
 /lib/test_graph
