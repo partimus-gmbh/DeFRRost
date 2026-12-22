@@ -15,6 +15,11 @@ What counts is the traffic of the hosts behind the leaf that lost the port:
 h1 and h3 are routed to hm by their leaf, h2 is bridged to it, each in IPv4
 and IPv6. Both ways to lose the port are taken: the bond's member goes down,
 which takes hm's carrier with it, and the bond itself goes down.
+
+A leaf without the port sees no frame of the segment's hosts. It claims
+none of them as active there, so a host that goes silent leaves EVPN while
+the port is down, and one that lives on behind the other leaf stays. These
+tests use hosts of a MAC address alone, whose frames hm sends.
 """
 
 import json
@@ -25,16 +30,19 @@ import pytest
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
+sys.path.append(os.path.join(CWD, "../bgp_evpn_irb_edge"))
 
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import get_topogen
 
+from irb_edge_common import BRIDGE_AGEING, holds
 from irb_mh_common import (
     ES_IF,
     HM_IP,
     HM_IP6,
     HM_MAC,
+    HM_MEMBER,
     HOSTS,
     LEAF_MEMBER,
     LEAVES,
@@ -43,17 +51,35 @@ from irb_mh_common import (
     case_convergence,
     check_es,
     check_es_both,
+    config,
     expect,
     hm_announce,
+    host_paths,
     mode1_dataplane,
     peer_of,
     ping,
     set_active,
     start,
     stop,
+    zebra_mac,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+# Seconds after which the bridges call a silent MAC inactive, and for which a
+# leaf keeps a MAC its peer no longer sees, in the tests of silent hosts.
+AGEING = 10
+HOLD = 20
+
+# argv: device, source MAC. Three broadcast frames of a local EtherType.
+SEND = (
+    "import socket, sys; "
+    "s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW); "
+    "s.bind((sys.argv[1], 0)); "
+    "mac = bytes.fromhex(sys.argv[2].replace(':', '')); "
+    "[s.send(bytes([255] * 6) + mac + bytes([0x88, 0xB5]) + bytes(50))"
+    " for _ in range(3)]"
+)
 
 
 def setup_module(mod):
@@ -143,6 +169,141 @@ def test_port_loss(leaf, lost):
     set_active(tgen, leaf)
     hm_announce(tgen)
     hosts_reach_hm(tgen, leaf)
+
+
+@pytest.fixture(name="ageing", scope="module")
+def fixture_ageing():
+    "Silent hosts age within seconds on both leaves."
+    tgen = _tgen()
+    leaves = [tgen.gears[leaf] for leaf in LEAVES]
+    for leaf in leaves:
+        config(leaf, "configure terminal\nevpn mh mac-holdtime %d\n" % HOLD)
+        leaf.cmd_raises(
+            "ip link set bridge type bridge ageing_time %d" % (AGEING * 100)
+        )
+    yield
+    for leaf in leaves:
+        config(leaf, "configure terminal\nno evpn mh mac-holdtime %d\n" % HOLD)
+        leaf.cmd_raises("ip link set bridge type bridge ageing_time %d" % BRIDGE_AGEING)
+
+
+def speak(tgen, leaf, mac):
+    "The host mac sends on hm's member towards leaf."
+    tgen.gears["hm"].cmd_raises(
+        '%s -c "%s" %s %s' % (sys.executable, SEND, HM_MEMBER[leaf], mac)
+    )
+
+
+def check_seen(leaf, mac, active):
+    "leaf has mac as local, active there or known from its peer only."
+    m = zebra_mac(leaf, 100, mac)
+    if not m or m.get("type") != "local" or bool(m.get("localInactive")) == active:
+        return "%s: %s is %s, expected local, active %s" % (leaf.name, mac, m, active)
+    return None
+
+
+def check_advertised(tgen, mac, leaves, present=True):
+    "Each of leaves advertises mac, or none does without present."
+    for leaf in leaves:
+        got = host_paths(tgen, leaf, 100, mac, None)
+        if (got is not None) != present:
+            return "%s: route of %s is %s, expected %s" % (leaf, mac, got, present)
+    return None
+
+
+def host_at_leaf1(tgen, mac):
+    "mac speaks towards leaf1 alone: active there, leaf2 has it from leaf1."
+    speak(tgen, "leaf1", mac)
+    expect(check_seen, tgen.gears["leaf1"], mac, True)
+    expect(check_seen, tgen.gears["leaf2"], mac, False)
+    expect(check_advertised, tgen, mac, LEAVES)
+
+
+def ports(tgen, leaves, state):
+    for leaf in leaves:
+        tgen.gears[leaf].cmd_raises("ip link set %s %s" % (ES_IF, state))
+
+
+@pytest.mark.parametrize("lost", [("leaf1",), LEAVES], ids=["one", "both"])
+def test_silent_host_is_withdrawn(ageing, lost):
+    """A host fails over to leaf2 when leaf1 loses its port, leaf2 loses its
+    own too in the second case, and the host goes silent: both leaves
+    withdraw it while the ports are down."""
+    tgen = _tgen()
+    mac = "02:00:00:aa:01:%02x" % len(lost)
+    host_at_leaf1(tgen, mac)
+    ports(tgen, ["leaf1"], "down")
+    try:
+        expect(check_es, tgen.gears["leaf1"], up=False)
+        speak(tgen, "leaf2", mac)
+        expect(check_seen, tgen.gears["leaf2"], mac, True)
+        ports(tgen, lost[1:], "down")
+        expect(
+            check_advertised,
+            tgen,
+            mac,
+            LEAVES,
+            present=False,
+            count=2 * AGEING + 2 * HOLD,
+        )
+    finally:
+        ports(tgen, lost, "up")
+    expect(check_es_both, tgen, count=60)
+
+
+def test_live_host_stays(ageing):
+    """While leaf1 has no port, a host that goes on speaking towards leaf2
+    stays advertised by leaf2, and hm stays in reach of leaf1's host, for
+    longer than a silent host is kept."""
+    tgen = _tgen()
+    mac = "02:00:00:aa:02:01"
+    h1 = tgen.gears["h1"]
+    host_at_leaf1(tgen, mac)
+    hm_announce(tgen)
+
+    def alive():
+        speak(tgen, "leaf2", mac)
+        return (
+            check_advertised(tgen, mac, ["leaf2"])
+            or ping(h1, HM_IP)
+            or ping(h1, HM_IP6)
+        )
+
+    ports(tgen, ["leaf1"], "down")
+    try:
+        expect(check_es, tgen.gears["leaf1"], up=False)
+        set_active(tgen, "leaf2")
+        expect(alive)
+        holds(alive, seconds=2 * AGEING + 2 * HOLD)
+    finally:
+        ports(tgen, ["leaf1"], "up")
+    expect(check_es_both, tgen, count=60)
+
+
+def test_host_of_the_lost_port_alone(ageing):
+    """leaf2 knows a host from leaf1 only when leaf1 loses its port. leaf1
+    withdraws it, leaf2 keeps it for the hold time, and has it as active as
+    soon as it speaks there."""
+    tgen = _tgen()
+    mac = "02:00:00:aa:03:01"
+    leaf2 = tgen.gears["leaf2"]
+    host_at_leaf1(tgen, mac)
+    ports(tgen, ["leaf1"], "down")
+    try:
+        expect(check_advertised, tgen, mac, ["leaf1"], present=False, count=HOLD)
+
+        def kept():
+            return check_seen(leaf2, mac, False) or check_advertised(
+                tgen, mac, ["leaf2"]
+            )
+
+        holds(kept, seconds=HOLD / 2)
+        speak(tgen, "leaf2", mac)
+        expect(check_seen, leaf2, mac, True, count=5)
+        expect(check_advertised, tgen, mac, ["leaf2"])
+    finally:
+        ports(tgen, ["leaf1"], "up")
+    expect(check_es_both, tgen, count=60)
 
 
 if __name__ == "__main__":
