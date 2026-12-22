@@ -72,3 +72,13 @@ tests_ospfd_test_ospf_lsa_examin_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_ospfd_test_ospf_lsa_examin_LDADD = $(OSPFD_TEST_LDADD)
 tests_ospfd_test_ospf_lsa_examin_SOURCES = tests/ospfd/test_ospf_lsa_examin.c
 EXTRA_DIST += tests/ospfd/test_ospf_lsa_examin.py
+
+# the metric of a redistributed route and its bounds, through ospfd's own clauses
+if OSPFD
+check_PROGRAMS += tests/ospfd/test_ospf_routemap_metric
+endif
+tests_ospfd_test_ospf_routemap_metric_CFLAGS = $(TESTS_CFLAGS)
+tests_ospfd_test_ospf_routemap_metric_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospfd_test_ospf_routemap_metric_LDADD = $(OSPFD_TEST_LDADD)
+tests_ospfd_test_ospf_routemap_metric_SOURCES = tests/ospfd/test_ospf_routemap_metric.c
+EXTRA_DIST += tests/ospfd/test_ospf_routemap_metric.py

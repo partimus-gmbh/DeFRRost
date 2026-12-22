@@ -455,20 +455,32 @@ const char *ecommunity_str(struct ecommunity *ecom)
 	return ecom->str;
 }
 
-/* Merge two Extended Communities Attribute structure.  */
+/*
+ * Add the values of ecom2 to ecom1 and return ecom1. The result is what an
+ * attribute with the values of both is parsed to: sorted, equal values once
+ * except the counted ones (ecommunity_add_received_val()), whatever the
+ * order of either was. ecommunity_match() and ecommunity_cmp() rely on it.
+ */
 struct ecommunity *ecommunity_merge(struct ecommunity *ecom1,
 				    struct ecommunity *ecom2)
 {
+	struct ecommunity *merged;
+	uint32_t i;
+
 	/* Extended communities with different unit sizes cannot be merged */
 	assert(ecom1->unit_size == ecom2->unit_size);
 
-	ecom1->val = XREALLOC(MTYPE_ECOMMUNITY_VAL, ecom1->val,
-			      (size_t)(ecom1->size + ecom2->size)
-				      * (size_t)ecom1->unit_size);
+	merged = ecommunity_uniq_sort_internal(ecom1, ecom1->unit_size, true);
+	for (i = 0; i < ecom2->size; i++)
+		ecommunity_add_received_val(merged, ecom2->val + i * ecom2->unit_size,
+					    ecom2->unit_size);
 
-	memcpy(ecom1->val + (ecom1->size * ecom1->unit_size), ecom2->val,
-	       (size_t)ecom2->size * (size_t)ecom1->unit_size);
-	ecom1->size += ecom2->size;
+	/* ecom1 takes the values over */
+	XFREE(MTYPE_ECOMMUNITY_VAL, ecom1->val);
+	ecom1->val = merged->val;
+	ecom1->size = merged->size;
+	merged->val = NULL;
+	ecommunity_free(&merged);
 
 	return ecom1;
 }
