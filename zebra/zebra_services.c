@@ -1441,9 +1441,13 @@ static void zsvc_vrrp_bind(const struct zsvc_anycast *set, struct interface *svi
 	}
 }
 
+static void zsvc_vrrp_held(const struct zsvc_vpls *vpls, const struct zsvc_vrrp_devs *inst,
+			   struct zapi_svc_vrrp_binding *b);
+
 /*
- * The bindings of a bridge domain's vrrp sets, after the pass resolved the
- * bridge domain: each instance whose binding changed is sent to vrrpd.
+ * The bindings of a bridge domain's vrrp sets, after the pass drove their
+ * devices: each instance whose binding or whose held devices changed is
+ * sent to vrrpd. zebra holds a device before vrrpd learns that it does.
  */
 static void zsvc_vrrp_bindings(struct zsvc_vpls *vpls)
 {
@@ -1467,6 +1471,7 @@ static void zsvc_vrrp_bindings(struct zsvc_vpls *vpls)
 			inst = zsvc_vrrp_inst_get(&key);
 			b.key = key;
 			zsvc_vrrp_bind(set, svi, &insts[i], &b);
+			zsvc_vrrp_held(vpls, &insts[i], &b);
 			if (!zsvc_vrrp_inst_bind(inst, &b, &zsvc_vrrp_generation))
 				continue;
 			if (IS_ZEBRA_DEBUG_VXLAN)
@@ -3547,6 +3552,44 @@ bool zebra_services_protodown_client(struct interface *ifp, uint32_t reason, boo
 	return true;
 }
 
+/*
+ * The devices zebra holds for an instance, into b: those whose protodown
+ * the realizations of the instance's MACs decide, the retired ones too.
+ */
+static void zsvc_vrrp_held(const struct zsvc_vpls *vpls, const struct zsvc_vrrp_devs *inst,
+			   struct zapi_svc_vrrp_binding *b)
+{
+	struct zsvc_delivery **d;
+	struct zsvc_real *r;
+
+	b->n_held = 0;
+	darr_foreach_p (zsvc_deliveries, d) {
+		bool mine = false;
+
+		for (uint i = 0; i < inst->n; i++)
+			mine = mine || !memcmp(&(*d)->mac, inst->macs[i], ETH_ALEN);
+		if (!mine || !zsvc_delivery_of(*d, vpls))
+			continue;
+		for (r = zsvc_real_next(*d, NULL); r; r = zsvc_real_next(*d, r)) {
+			const struct zsvc_kobj *o = r->vrrp && r->dev ? zsvc_dev_p(r->dev) : NULL;
+			bool named = false;
+
+			if (!o || o->want == ZSVC_P_RELEASE)
+				continue;
+			for (uint i = 0; i < b->n_held; i++)
+				named = named || b->held[i] == r->dev;
+			if (named)
+				continue;
+			if (b->n_held == array_size(b->held)) {
+				zlog_warn("frr-services: vpls %s: zebra holds more than %zu devices for a vrrp set, vrrpd is told of these only",
+					  vpls->name, array_size(b->held));
+				return;
+			}
+			b->held[b->n_held++] = r->dev;
+		}
+	}
+}
+
 /* Whether mac is a VRRP MAC: its filter's handle follows from it. */
 static bool zsvc_mac_vrrp(const struct ethaddr *mac)
 {
@@ -4798,11 +4841,13 @@ static void zsvc_irb_devices_run(struct event *ev)
 		zsvc_vpls_resolve(vpls);
 		if (vpls->ra.configured)
 			zsvc_ra_apply(vpls);
-		zsvc_vrrp_bindings(vpls);
 		zsvc_delivery_eval(vpls);
 	}
-	zsvc_vrrp_sweep();
 	zsvc_delivery_sweep();
+	frr_each (zsvc_vplss, &zsvc_vplss, vpls)
+		if (vpls->vrrp_sets)
+			zsvc_vrrp_bindings(vpls);
+	zsvc_vrrp_sweep();
 }
 
 static void zsvc_irb_devices_schedule_run(void)
