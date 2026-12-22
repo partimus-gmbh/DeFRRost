@@ -50,6 +50,11 @@ static const struct group groups[] = {
 	  "global IPv6 next hop",
 	  { "ipv6 next-hop global", "ipv6 next-hop peer-address" } },
 	{ "evpn-gateway-ip", "EVPN gateway IP", { "evpn gateway-ip ipv4", "evpn gateway-ip ipv6" } },
+	{ "evpn-label1", "EVPN MPLS Label1", { "evpn l2vni", "evpn rt2-mpls-label1" } },
+	/* the L3VNI is the Label2 of type 2 and the label of type 5 */
+	{ "evpn-l3-label",
+	  "EVPN MPLS Label2 and label of type 5",
+	  { "evpn l3vni", "evpn rt2-mpls-label2", "evpn rt5-mpls-label" } },
 	{ NULL,
 	  "next hops of all families",
 	  { "ip next-hop", "ipv4 vpn next-hop", "ipv6 next-hop local", "ipv6 next-hop global",
