@@ -406,6 +406,7 @@ tests/mgmtd/test_mgmt_stage.c
 tests/mgmtd/test_mgmt_stage_table.c
 tests/ospf6d/test_lsa_type.c
 tests/ospfd/test_ospf_routemap_metric.c
+tests/ospfd/test_ospf_summary_lsid.c
 tests/ospfd/test_ospf_te.c
 tests/pathd/test_srte_policy_name.c
 tests/staticd/test_static_backend.c
