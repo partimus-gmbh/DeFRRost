@@ -117,6 +117,47 @@ extern void vrf_zapi_add_line(char *buf, size_t len, const struct vrf_add_view *
 			      enum vrf_add_case add_case, enum vrf_zapi_action action,
 			      const char *daemon);
 
+/* What a session knows of zebra's VRFs. */
+enum zclient_vrf_state {
+	/* zebra's first VRF inventory has not ended */
+	ZCLIENT_VRF_FIRST,
+	ZCLIENT_VRF_KNOWN,
+};
+
+enum zclient_vrf_event {
+	ZCLIENT_VRF_ADD,
+	ZCLIENT_VRF_DELETE,
+	/* zebra's inventory is complete */
+	ZCLIENT_VRF_MARK,
+	/* the session closed */
+	ZCLIENT_VRF_LOST,
+};
+
+struct zclient_vrf_result {
+	enum zclient_vrf_state state;
+	/* the session has written the line of a contradiction */
+	bool logged;
+
+	enum vrf_zapi_action action;
+	/* write the line now */
+	bool line;
+};
+
+/*
+ * One event of a session. add_case is looked at for ZCLIENT_VRF_ADD only.
+ * ends: the daemon keeps state per VRF, a contradiction ends it.
+ *
+ * Such a daemon never applies a contradicting add: one after the first
+ * inventory says that zebra's VRFs are others than those the daemon has its
+ * state for, and it ends. One in the first inventory cannot come from a
+ * change, so a new process would only meet it again: it is dropped. That is
+ * why a daemon does not end again and again while zebra's VRFs stay the same.
+ */
+extern struct zclient_vrf_result zclient_vrf_step(enum zclient_vrf_state state,
+						  enum zclient_vrf_event event,
+						  enum vrf_add_case add_case, bool ends,
+						  bool logged);
+
 #ifdef __cplusplus
 }
 #endif

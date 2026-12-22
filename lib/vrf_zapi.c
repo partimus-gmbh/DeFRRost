@@ -179,3 +179,57 @@ void vrf_zapi_add_line(char *buf, size_t len, const struct vrf_add_view *view,
 
 	*fb.pos = '\0';
 }
+
+static bool vrf_add_pairs_anew(enum vrf_add_case add_case)
+{
+	switch (add_case) {
+	case VRF_ADD_IMPOSSIBLE:
+	case VRF_ADD_RENAME:
+	case VRF_ADD_OTHER_ID:
+	case VRF_ADD_HELD_ID:
+	case VRF_ADD_BOTH:
+		return true;
+	case VRF_ADD_NO_NAME:
+	case VRF_ADD_DEFAULT_NAME:
+	case VRF_ADD_NO_ID:
+	case VRF_ADD_SAME:
+	case VRF_ADD_NEW:
+	case VRF_ADD_TAKE:
+	case VRF_ADD_FIRST_NAME:
+		break;
+	}
+	return false;
+}
+
+struct zclient_vrf_result zclient_vrf_step(enum zclient_vrf_state state,
+					   enum zclient_vrf_event event,
+					   enum vrf_add_case add_case, bool ends, bool logged)
+{
+	struct zclient_vrf_result result = {
+		.state = state,
+		.logged = logged,
+		.action = VRF_ZAPI_APPLY,
+	};
+
+	switch (event) {
+	case ZCLIENT_VRF_ADD:
+		if (vrf_add_pairs_anew(add_case)) {
+			if (ends)
+				result.action = state == ZCLIENT_VRF_FIRST ? VRF_ZAPI_DROP
+									   : VRF_ZAPI_END;
+			result.line = !logged || result.action == VRF_ZAPI_END;
+		} else if (add_case == VRF_ADD_NO_ID) {
+			result.line = !logged;
+		}
+		result.logged = logged || result.line;
+		break;
+	case ZCLIENT_VRF_DELETE:
+		break;
+	case ZCLIENT_VRF_MARK:
+	/* the next zebra may be another one: what this session told may be over */
+	case ZCLIENT_VRF_LOST:
+		result.state = ZCLIENT_VRF_KNOWN;
+		break;
+	}
+	return result;
+}

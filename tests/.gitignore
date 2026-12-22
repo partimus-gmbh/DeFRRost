@@ -187,6 +187,7 @@ frr_northbound*
 /lib/test_vrf_zapi_add_case
 /lib/test_zclient_opaque_notify
 /lib/test_zclient_refused_encode
+/lib/test_zclient_vrf_step
 /lib/test_zlog
 /lib/test_zmq
 /ospfd/test_ospf_asbr_summary
