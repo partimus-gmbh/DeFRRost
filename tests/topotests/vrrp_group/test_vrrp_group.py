@@ -21,11 +21,14 @@ base interface is the VLAN device v5, the group's macvlans are vm4 and vm6.
 - What the group leaves behind when it is deleted: the operator's word on the
   device is the last one, also when another client asks for protodown. A new
   device of the same name starts without the reasons of the old one.
+- The device of the backup is held again after another program took FRR's
+  reason off, and after a flap while vrrpd or zebra was away.
 """
 
 import functools
 import json
 import os
+import signal
 import sys
 import time
 
@@ -485,6 +488,93 @@ def test_new_device_has_no_old_reasons(pair, configured):
         if configured:
             r1.cmd("ip link del dev vm4")
             config(r1, "configure terminal\nno interface vm4\n")
+
+
+def kill_daemon(node, daemon):
+    node.net.killRouterDaemons([daemon])
+
+
+def kill_zebra(node):
+    kill_daemon(node, "zebra")
+
+
+def end_zebra(node):
+    zebra = dict(node.net.listDaemons())["zebra"]
+    zebra.signal(signal.SIGTERM)
+    _, runs = topotest.run_and_expect(zebra.running, False, count=30, wait=1)
+    assert runs is False, "%s: zebra still runs" % node.name
+
+
+def start_daemon(node, daemon):
+    error = node.net.startRouterDaemons([daemon])
+    assert error == "", "%s: starting %s: %s" % (node.name, daemon, error)
+
+
+def backup_held(tgen, r2):
+    "The group of IPv4 runs, r2 is its backup with its device held."
+    start_group(tgen)
+    expect(check_held, r2, ("vm4",))
+
+
+def kernel_held(node, dev):
+    "The kernel holds dev, whatever the daemons say."
+    link = link_of(node, dev)
+    if link.get("proto_down") and "LOWER_UP" not in link["flags"]:
+        return None
+    return "%s %s: proto_down %s, flags %s" % (
+        node.name,
+        dev,
+        link.get("proto_down"),
+        link["flags"],
+    )
+
+
+def test_reason_taken_off_a_backup(pair):
+    """Another program takes FRR's reason and the flag off the device of the
+    backup, once: the device is held again."""
+    tgen, _, r2 = pair
+    backup_held(tgen, r2)
+    clear_protodown(r2, "vm4")
+    logger.info("after the clear: %s", link_of(r2, "vm4"))
+    expect(kernel_held, r2, "vm4", count=10)
+    assert check_status(r2, "v4", "Backup") is None
+    assert check_one_answers(tgen, "v4") is None
+
+
+def test_flap_without_vrrpd(pair):
+    """The base interface of the backup flaps while its vrrpd is away. vrrpd
+    comes back as backup: the device is held."""
+    tgen, _, r2 = pair
+    backup_held(tgen, r2)
+    kill_daemon(r2, "vrrpd")
+    try:
+        logger.info("without vrrpd: %s", kernel_held(r2, "vm4"))
+        flap(r2, "base")
+        logger.info("after the flap: %s", kernel_held(r2, "vm4"))
+    finally:
+        start_daemon(r2, "vrrpd")
+    group(r2, "priority 100", "ip %s" % VIP["v4"])
+    expect(check_status, r2, "v4", "Backup")
+    expect(check_held, r2, ("vm4",), count=20)
+    assert check_one_answers(tgen, "v4") is None
+
+
+@pytest.mark.parametrize("end", [end_zebra, kill_zebra], ids=["ended", "killed"])
+def test_flap_without_zebra(pair, end):
+    """zebra ends in order, or is killed: the backup's device stays held. The
+    base interface flaps, and zebra starts again: the device is held."""
+    tgen, _, r2 = pair
+    backup_held(tgen, r2)
+    end(r2)
+    try:
+        holds(kernel_held, r2, "vm4", seconds=3)
+        flap(r2, "base")
+        logger.info("after the flap: %s", kernel_held(r2, "vm4"))
+    finally:
+        start_daemon(r2, "zebra")
+    expect(check_status, r2, "v4", "Backup", count=40)
+    expect(check_held, r2, ("vm4",), count=30)
+    assert check_one_answers(tgen, "v4") is None
 
 
 def link_of(node, dev):
