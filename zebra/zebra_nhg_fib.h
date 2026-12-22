@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * What the dataplane holds of a nexthop group.
+ *
+ * The one rule: "installed" is what the dataplane said of the last request
+ * sent for the group, and it counts for as long as the group is what that
+ * request named. So
+ * - every request has a number, and an answer counts once and only for the
+ *   request it answers;
+ * - the group remembers the members that request named: their ids, their
+ *   weights and the number of each member's own request. A member the
+ *   kernel dropped and zebra sent again has another number, because the
+ *   kernel took it out of its groups when it dropped it;
+ * - when the members are no longer the ones named, the group is sent again.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#ifndef _ZEBRA_NHG_FIB_H
+#define _ZEBRA_NHG_FIB_H
+
+#include <zebra.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct nhg_fib_member {
+	uint32_t id;
+	uint16_t weight;
+	/* the member's own request when the group was sent */
+	uint64_t request;
+};
+
+/* The last request of an entry. */
+struct nhg_fib {
+	/* its number, 0 when zebra sent none that still counts */
+	uint64_t request;
+	/* what it named, nothing for a single nexthop */
+	struct nhg_fib_member *members;
+	uint16_t count;
+	/* the kernel has what the next request names already, only others are told */
+	bool skip_kernel;
+};
+
+/* What zebra knows of the dataplane's object under a group's id. */
+struct nhg_fib_state {
+	/* the dataplane has an object under the id, as far as is known */
+	bool installed;
+	/* a request is on its way, its answer is not here yet */
+	bool queued;
+	/* what the dataplane has, or was sent, is not what the group is */
+	bool stale;
+};
+
+enum nhg_fib_event {
+	/* somebody needs the group in the dataplane */
+	NHG_FIB_WANTED,
+	/* the group's members, or by another hand the object, changed since */
+	NHG_FIB_OUTDATED,
+	/* the dataplane dropped the object */
+	NHG_FIB_LOST,
+	/* what was sent and answered so far was a pretence */
+	NHG_FIB_FORGOTTEN,
+	/* a request is on its way, or could not be handed over */
+	NHG_FIB_SENT,
+	NHG_FIB_NOT_SENT,
+	/* the answer to the last request */
+	NHG_FIB_ACCEPTED,
+	NHG_FIB_REFUSED,
+};
+#define NHG_FIB_EVENTS (NHG_FIB_REFUSED + 1)
+
+/* What is left to do after an event. */
+enum nhg_fib_action {
+	NHG_FIB_NOTHING,
+	/* send the group as it is now */
+	NHG_FIB_SEND,
+	/* tell who waits for it that the group is in the dataplane */
+	NHG_FIB_TELL_INSTALLED,
+	/* tell that it is not */
+	NHG_FIB_TELL_FAILED,
+};
+
+/*
+ * Take the state over an event. usable: the group can be sent as it is now,
+ * asked for when it is wanted and at an answer. named: the last request named
+ * the members the group has now, asked for at an answer.
+ */
+extern enum nhg_fib_action nhg_fib_step(struct nhg_fib_state *state, enum nhg_fib_event event,
+					bool usable, bool named);
+
+/* The last request named exactly these members. */
+extern bool nhg_fib_named(const struct nhg_fib *fib, const struct nhg_fib_member *members,
+			  uint16_t count);
+
+/* The last request named this member as it is now. */
+extern bool nhg_fib_names(const struct nhg_fib *fib, uint32_t id, uint64_t request);
+
+/*
+ * These members are what is left of the ones the last request named, after
+ * the kernel dropped the others by itself. dropped: the kernel does that with
+ * the nexthop of this id.
+ */
+extern bool nhg_fib_left(const struct nhg_fib *fib, const struct nhg_fib_member *members,
+			 uint16_t count, bool (*dropped)(uint32_t id));
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _ZEBRA_NHG_FIB_H */
