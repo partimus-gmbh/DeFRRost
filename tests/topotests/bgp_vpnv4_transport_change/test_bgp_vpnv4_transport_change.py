@@ -12,11 +12,12 @@ the transport before would keep forwarding into a label or a SID that the
 PE has taken back.
 
 r1 runs bgpd with the tenant vrf1, which imports 65001:1. The other PE is
-the host pe2 with a speaker of its own (vpn_speaker.py): bgpd's model has no
+the host pe2 with the speaker lib/bgp_vpn_inject.py: bgpd's model has no
 SRv6 locator, so no FRR router can send the route with a SID.
 """
 
 import functools
+import json
 import os
 import subprocess
 import sys
@@ -56,12 +57,12 @@ def setup_module(mod):
     tgen.start_router()
 
     pe2 = tgen.gears["pe2"]
-    logfile = os.path.join(pe2.logdir, "pe2", "vpn_speaker.log")
+    logfile = os.path.join(pe2.logdir, "pe2", "bgp_vpn_inject.log")
     os.makedirs(os.path.dirname(logfile), exist_ok=True)
     SPEAKER["process"] = pe2.popen(
         [
             "python3",
-            os.path.join(CWD, "vpn_speaker.py"),
+            os.path.join(CWD, "../lib/bgp_vpn_inject.py"),
             "10.0.0.2",
             "10.0.0.1",
             "65001",
@@ -81,9 +82,10 @@ def teardown_module(_mod):
     get_topogen().stop_topology()
 
 
-def send(word):
+def send(**route):
+    "One UPDATE of the route PREFIX."
     process = SPEAKER["process"]
-    process.stdin.write(word + "\n")
+    process.stdin.write(json.dumps(dict(prefix=PREFIX, **route)) + "\n")
     process.stdin.flush()
 
 
@@ -121,7 +123,7 @@ def test_transport(word):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    send(word)
+    send(transport=word)
     received = wait_for(vpn_transports, [word])
     assert received == [word], "r1's VPN table has not the route sent last"
     imported = wait_for(vrf_transports, [word])
@@ -134,7 +136,7 @@ def test_withdrawn():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    send("withdraw")
+    send(withdraw=True)
     assert wait_for(vpn_transports, []) == [], "r1's VPN table keeps the route"
     assert wait_for(vrf_transports, []) == [], "vrf1 keeps the route"
 

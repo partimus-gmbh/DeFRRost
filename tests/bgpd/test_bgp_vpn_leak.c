@@ -6006,8 +6006,117 @@ static void covering_aggregates_case(void)
 	tree_setup();
 	covering_checked();
 	probe_end_case("an import that leads back to its own path", "two that contradict");
+
+	run_queues();
+	probe_call("the contradiction gone with BLUE's route, and back");
+	ce_route_lost(blue, other);
+	run_queues();
+	covering_checked();
+	other = ce_route(blue, "10.30.9.0/24", 5);
+	run_queues();
+	covering_checked();
+	probe_end_case("an import that leads back to its own path",
+		       "two that contradict, BLUE's route last");
+
+	probe_call("RED's route withdrawn, and back");
+	ce_route_lost(red, route);
+	run_queues();
+	covering_checked();
+	route = ce_route(red, "10.30.2.0/24", 10);
+	run_queues();
+	covering_checked();
+	probe_end_case("an import that leads back to its own path",
+		       "two that contradict, RED's route last");
 	ce_route_lost(red, route);
 	ce_route_lost(blue, other);
+	covering_end();
+}
+
+/* RED's summary-only aggregate 10.30.0.0/15 of one MED. */
+static struct bgp_path_info *red_summary(void)
+{
+	return path_in(red, "10.30.0.0/15", BGP_ROUTE_AGGREGATE);
+}
+
+/* A new attribute of the MED med for the route. */
+static void ce_route_med(struct bgp *bgp, struct bgp_path_info *pi, uint32_t med)
+{
+	struct attr attr = *pi->attr;
+
+	bgp_attr_set_med(&attr, med);
+	bgp_path_attr_set(pi->net, pi, bgp_attr_intern(&attr), 0);
+	vpn_leak_from_vrf_update(def, bgp, pi);
+	bgp_process(bgp, pi->net, pi, AFI_IP, SAFI_UNICAST);
+}
+
+/*
+ * An aggregate that needs one MED has its summary where the routes it covers
+ * have one, those that are left after an event: a route that leaves does not
+ * count, nor does a route this node announces as unreachable.
+ */
+#define RED_ONE_MED_UPA                                                                           \
+	"\"aggregate\":[{\"prefix\":\"10.30.0.0/15\",\"summary-only\":true,"                      \
+	"\"matching-med-only\":true,"                                                             \
+	"\"unreachable-prefix-announcement\":{\"enabled\":true}}]"
+
+static void one_med_case(void)
+{
+	struct bgp_path_info *other, *route, *third;
+
+	covering_setup(BLUE_LEAKS_NO_IMPORT, "", NULL);
+	other = ce_route(red, "10.30.1.0/24", 100);
+	route = ce_route(red, "10.30.2.0/24", 0);
+	run_queues();
+	probe_call("RED's two routes of the MEDs 100 and 0, the first one withdrawn");
+	probe_due("before it", "the summary", !!red_summary(), false);
+	probe_due("before it", "the other route suppressed", bgp_path_suppressed(route), false);
+	ce_route_lost(red, other);
+	probe_due("after it", "the summary", !!red_summary(), true);
+	probe_due("after it", "the other route suppressed", bgp_path_suppressed(route), true);
+	probe_due("after it", "the other route's VPN copy", !!vpn_child_of(route), false);
+	probe_due("after it", "the withdrawn route suppressed", bgp_path_suppressed(other), false);
+	probe_end_case("an aggregate of one MED", "the last route of another MED withdrawn");
+
+	run_queues();
+	probe_call("RED's one route, its MED from 0 to 100");
+	ce_route_med(red, route, 100);
+	probe_due("after it", "the summary", !!red_summary(), true);
+	probe_due("after it", "the route suppressed", bgp_path_suppressed(route), true);
+	probe_end_case("an aggregate of one MED", "its only route with another MED");
+
+	run_queues();
+	probe_call("RED's one route withdrawn, then one of the MED 50");
+	ce_route_lost(red, route);
+	probe_due("after the withdrawal", "the summary", !!red_summary(), false);
+	route = ce_route(red, "10.30.3.0/24", 50);
+	probe_due("after it", "the summary", !!red_summary(), true);
+	probe_due("after it", "the route suppressed", bgp_path_suppressed(route), true);
+	probe_end_case("an aggregate of one MED", "empty in between");
+	ce_route_lost(red, route);
+	covering_end();
+
+	covering_setup(BLUE_LEAKS_NO_IMPORT, "", NULL);
+	unicast[I_RED] = RED_ONE_MED_UPA;
+	tree_setup();
+	other = ce_route(red, "10.30.1.0/24", 50);
+	route = ce_route(red, "10.30.2.0/24", 100);
+	third = ce_route(red, "10.30.3.0/24", 100);
+	run_queues();
+	probe_call(
+		"RED's routes of the MEDs 50, 100 and 100, two withdrawn and announced as unreachable");
+	ce_route_lost(red, third);
+	ce_route_lost(red, other);
+	probe_due("after it", "the unreachable routes",
+		  !!red_path_of("10.30.1.0/24", red->peer_self, BGP_PATH_UPA) +
+			  !!red_path_of("10.30.3.0/24", red->peer_self, BGP_PATH_UPA),
+		  2);
+	probe_due("after it", "the summary", !!red_summary(), true);
+	probe_due("after it", "the route left suppressed", bgp_path_suppressed(route), true);
+	probe_due("after it", "an unreachable route suppressed",
+		  bgp_path_suppressed(red_path_of("10.30.1.0/24", red->peer_self, BGP_PATH_UPA)),
+		  false);
+	probe_end_case("an aggregate of one MED", "two routes announced as unreachable");
+	ce_route_lost(red, route);
 	covering_end();
 }
 
@@ -6255,6 +6364,8 @@ int main(void)
 	copy_audit("an import kept or withdrawn");
 	covering_aggregates_case();
 	copy_audit("an import that leads back to its own path");
+	one_med_case();
+	copy_audit("an aggregate of one MED");
 	reap_selection_cases();
 	reap_clearing_cases();
 	copy_audit("the reap of a VPN path");
