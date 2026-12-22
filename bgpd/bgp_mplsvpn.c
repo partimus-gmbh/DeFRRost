@@ -2939,6 +2939,34 @@ static void vrf_import_ask_done(struct vrf_import_question *q)
 }
 
 /*
+ * The passes over the imports of a path and the drains of a target that run
+ * now, the innermost first. A path has one pass at a time
+ * (struct vrf_import_run).
+ */
+struct vrf_import_running {
+	/* the path of a pass, NULL for a drain */
+	struct bgp_path_info *path_vpn;
+	/* the one target of the pass, or of the drain with its family; NULL: every one */
+	struct bgp *target;
+	afi_t afi;
+	/* of a pass */
+	struct vrf_import_run run;
+	struct vrf_import_running *outer;
+};
+static struct vrf_import_running *vrf_import_running;
+
+/* A drain of bgp takes its imports of the family back now. */
+static bool vrf_import_draining(const struct bgp *bgp, afi_t afi)
+{
+	const struct vrf_import_running *running;
+
+	for (running = vrf_import_running; running; running = running->outer)
+		if (!running->path_vpn && running->target == bgp && running->afi == afi)
+			return true;
+	return false;
+}
+
+/*
  * Whether to_bgp imports path_vpn, a path of the VPN table of from_bgp: the
  * one decision, which changes nothing. q is zero before and is filled where
  * the answer is WANTED. The RD is the one of the path's destination. from is
@@ -2964,6 +2992,9 @@ static enum vrf_import_answer vrf_import_ask(struct bgp *to_bgp, struct bgp *fro
 	route_map_result_t ret;
 	const char *debugmsg;
 
+	/* an import made behind the walk of a drain would stay */
+	if (vrf_import_draining(to_bgp, afi))
+		return VRF_IMPORT_INACTIVE;
 	/* an instance whose import is off holds none: what stopped it took them all */
 	if (!vpn_leak_from_vpn_active(to_bgp, afi, &debugmsg)) {
 		if (debug)
@@ -3280,13 +3311,6 @@ static enum vrf_import_answer vrf_import_ask(struct bgp *to_bgp, struct bgp *fro
 	return VRF_IMPORT_WANTED;
 }
 
-/* The imports of path_vpn being made or removed now, the innermost first. */
-struct vrf_import_running {
-	const struct bgp_path_info *path_vpn;
-	const struct vrf_import_running *outer;
-};
-static const struct vrf_import_running *vrf_import_running;
-
 /*
  * An import withdrawn from its VRF: flagged removed, with the IP prefix
  * route of it, and left to its reap. One flagged before is left as
@@ -3352,10 +3376,13 @@ static void vrf_import_write(struct bgp *to_bgp, struct bgp_path_info *path_vpn,
  * The imports of path_vpn in to_bgp, or in every instance where it is NULL,
  * found through the path's record and read from it now, become what the gate
  * and the answer say (vrf_import_plan()). q is the question answered WANTED.
+ * A request that run records during a write ends it after that write: the
+ * plan is of before the request.
  */
 static void vrf_import_apply(struct bgp *to_bgp, struct bgp_path_info *path_vpn,
-			     enum vrf_import_gate gate, enum vrf_import_answer answer,
-			     struct vrf_import_question *q, int debug)
+			     const struct vrf_import_run *run, enum vrf_import_gate gate,
+			     enum vrf_import_answer answer, struct vrf_import_question *q,
+			     int debug)
 {
 	struct vrf_import_have have_stack[VRF_IMPORT_HAVE_STACK];
 	struct bgp_path_info *imports_stack[VRF_IMPORT_HAVE_STACK];
@@ -3383,7 +3410,7 @@ static void vrf_import_apply(struct bgp *to_bgp, struct bgp_path_info *path_vpn,
 		}
 
 	count = vrf_import_plan(gate, true, answer, have, n, ops);
-	for (i = 0; i < count; i++) {
+	for (i = 0; i < count && !run->again; i++) {
 		struct bgp_path_info *import = NULL;
 
 		if (ops[i].kind != VRF_IMPORT_PLAN_ADD)
@@ -3413,52 +3440,41 @@ static void vrf_import_apply(struct bgp *to_bgp, struct bgp_path_info *path_vpn,
  */
 static void vpn_leak_to_vrf_update_onevrf(struct bgp *to_bgp, struct bgp *from_bgp,
 					  struct bgp_path_info *path_vpn, struct peer *from,
-					  int debug)
+					  const struct vrf_import_run *run, int debug)
 {
 	struct vrf_import_question q = {};
 	enum vrf_import_answer answer;
 
 	answer = vrf_import_ask(to_bgp, from_bgp, path_vpn, from, debug, &q);
-	vrf_import_apply(to_bgp, path_vpn, VRF_IMPORT_GATE_ASK, answer, &q, debug);
+	vrf_import_apply(to_bgp, path_vpn, run, VRF_IMPORT_GATE_ASK, answer, &q, debug);
 	if (answer == VRF_IMPORT_WANTED)
 		vrf_import_ask_done(&q);
 }
 
-/*
- * The pass over the imports of path_vpn, a path of the VPN table, for op:
- * the one function that makes, rewrites, restores and removes the imports of
- * a path, but for the drain of a whole target
- * (vpn_leak_to_vrf_withdraw_all()). The imports it has are those its record
- * lists. only is the one target an update decides, NULL for all.
- */
-static void vrf_import_pass(struct bgp_path_info *path_vpn, enum vrf_import_op op, struct bgp *only)
+/* One run of a pass, from the gate on, up to a request that it records. */
+static void vrf_import_run_once(const struct vrf_import_running *running, int debug)
 {
-	int debug = BGP_DEBUG(vpn, VPN_LEAK_TO_VRF);
-	const struct vrf_import_running *outer;
-	struct vrf_import_running running = { .path_vpn = path_vpn, .outer = vrf_import_running };
+	struct bgp_path_info *path_vpn = running->path_vpn;
+	const struct vrf_import_run *run = &running->run;
 	enum vrf_import_source source = VRF_IMPORT_SOURCE_LIVE;
+	struct bgp *only = run->all ? NULL : running->target;
 	enum vrf_import_gate gate;
 	struct listnode *node, *nnode;
 	struct bgp *from_bgp, *bgp;
 	struct peer *from;
 
-	/* no import made or removed may lead back to the imports of its own path */
-	for (outer = vrf_import_running; outer; outer = outer->outer)
-		assert(outer->path_vpn != path_vpn);
-
 	if (CHECK_FLAG(path_vpn->flags, BGP_PATH_REMOVED))
 		source = VRF_IMPORT_SOURCE_REMOVED;
 	else if (CHECK_FLAG(path_vpn->flags, BGP_PATH_HISTORY))
 		source = VRF_IMPORT_SOURCE_HISTORY;
-	gate = vrf_import_gate(op, source, vpn_leak_held());
+	gate = vrf_import_gate(run->op, source, vpn_leak_held());
 
-	vrf_import_running = &running;
 	switch (gate) {
 	case VRF_IMPORT_GATE_REMOVE_EVERYWHERE:
-		vrf_import_apply(NULL, path_vpn, gate, VRF_IMPORT_REFUSED, NULL, debug);
+		vrf_import_apply(NULL, path_vpn, run, gate, VRF_IMPORT_REFUSED, NULL, debug);
 		break;
 	case VRF_IMPORT_GATE_REMOVE_IN_SCOPE:
-		vrf_import_apply(only, path_vpn, gate, VRF_IMPORT_REFUSED, NULL, debug);
+		vrf_import_apply(only, path_vpn, run, gate, VRF_IMPORT_REFUSED, NULL, debug);
 		break;
 	case VRF_IMPORT_GATE_NOTE:
 		/*
@@ -3477,14 +3493,63 @@ static void vrf_import_pass(struct bgp_path_info *path_vpn, enum vrf_import_op o
 			       ? path_vpn->extra->vrfleak->peer_orig
 			       : path_vpn->peer;
 		if (only) {
-			vpn_leak_to_vrf_update_onevrf(only, from_bgp, path_vpn, from, debug);
+			vpn_leak_to_vrf_update_onevrf(only, from_bgp, path_vpn, from, run, debug);
 			break;
 		}
-		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
-			vpn_leak_to_vrf_update_onevrf(bgp, from_bgp, path_vpn, from, debug);
+		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
+			vpn_leak_to_vrf_update_onevrf(bgp, from_bgp, path_vpn, from, run, debug);
+			if (run->again)
+				break;
+		}
 		break;
 	}
+}
+
+/*
+ * The pass over the imports of path_vpn, a path of the VPN table, for op:
+ * the one function that makes, rewrites, restores and removes the imports of
+ * a path. The imports it has are those its record lists. only is the one
+ * target an update or a drain decides, NULL for all.
+ *
+ * What an import changes in its VRF can lead back here for the same path,
+ * through an aggregate whose summary is exported: the pass that runs takes
+ * that request (vrf_import_run_take()).
+ */
+static void vrf_import_pass(struct bgp_path_info *path_vpn, enum vrf_import_op op, struct bgp *only)
+{
+	int debug = BGP_DEBUG(vpn, VPN_LEAK_TO_VRF);
+	struct vrf_import_running running = {
+		.path_vpn = path_vpn,
+		.target = only,
+		.outer = vrf_import_running,
+	};
+	struct vrf_import_running *outer;
+
+	for (outer = vrf_import_running; outer; outer = outer->outer)
+		if (outer->path_vpn == path_vpn) {
+			vrf_import_run_take(&outer->run, op, only && only == outer->target);
+			return;
+		}
+	if (op != VRF_IMPORT_UPDATE && !bgp_copy_has_kind(path_vpn, BGP_COPY_VRF_IMPORT))
+		return;
+
+	/* an inner request can be the last use of the path */
+	bgp_path_info_lock(path_vpn);
+	vrf_import_running = &running;
+	/*
+	 * A run that starts again finds the targets before as it left them, so
+	 * each one gets a target further, or finds that the path was taken away
+	 * and brought back in between: two for each target.
+	 */
+	vrf_import_run_start(&running.run, op, !only, 2 * listcount(bm->bgp));
+	do
+		vrf_import_run_once(&running, debug);
+	while (vrf_import_run_again(&running.run));
+	if (running.run.gave_up)
+		zlog_warn("%s: %pBD: not imported until its next change, its imports take it back and forth",
+			  __func__, path_vpn->net);
 	vrf_import_running = running.outer;
+	bgp_path_info_unlock(path_vpn);
 }
 
 bool vpn_leak_to_vrf_no_retain_filter_check(struct bgp *from_bgp,
@@ -3551,14 +3616,12 @@ void vpn_leak_to_vrf_update(struct bgp *from_bgp, struct bgp_path_info *path_vpn
 
 void vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn)
 {
-	if (bgp_copy_has_kind(path_vpn, BGP_COPY_VRF_IMPORT))
-		vrf_import_pass(path_vpn, VRF_IMPORT_OUT, NULL);
+	vrf_import_pass(path_vpn, VRF_IMPORT_OUT, NULL);
 }
 
 void vpn_leak_to_vrf_reap(struct bgp_path_info *path_vpn)
 {
-	if (bgp_copy_has_kind(path_vpn, BGP_COPY_VRF_IMPORT))
-		vrf_import_pass(path_vpn, VRF_IMPORT_REAP, NULL);
+	vrf_import_pass(path_vpn, VRF_IMPORT_REAP, NULL);
 }
 
 void vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi)
@@ -3567,9 +3630,15 @@ void vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi)
 	struct bgp_path_info *bpi, *next;
 	safi_t safi = SAFI_UNICAST;
 	int debug = BGP_DEBUG(vpn, VPN_LEAK_TO_VRF);
+	struct vrf_import_running running = {
+		.target = to_bgp,
+		.afi = afi,
+		.outer = vrf_import_running,
+	};
 
 	if (debug)
 		zlog_debug("%s: entry", __func__);
+	vrf_import_running = &running;
 	/*
 	 * Walk vrf table, delete every bpi imported from a VPN path. Not by
 	 * the source instance: a path received from a VPN peer has none, and
@@ -3584,10 +3653,13 @@ void vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi)
 		for (bpi = bgp_dest_get_bgp_path_info(bn);
 		     (bpi != NULL) && (next = bpi->next, 1); bpi = next) {
 			if (bpi->extra && bpi->extra->vrfleak && bpi->extra->vrfleak->parent &&
-			    is_pi_family_vpn(bpi->extra->vrfleak->parent))
-				vrf_import_remove(bpi, debug);
+			    is_pi_family_vpn(bpi->extra->vrfleak->parent) &&
+			    !CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED))
+				vrf_import_pass(bpi->extra->vrfleak->parent, VRF_IMPORT_DRAIN,
+						to_bgp);
 		}
 	}
+	vrf_import_running = running.outer;
 }
 
 /*
