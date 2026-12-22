@@ -584,6 +584,62 @@ Some commands in relationship to VRF:
    the default vrf and default table.  If prefix is specified dump the
    number of prefix routes.
 
+.. _zebra-vrf-contradiction:
+
+A VRF that got another name or number
+-------------------------------------
+
+A daemon finds the state it keeps for a VRF by the VRF's name and by its number,
+the interface index of the VRF device. When the device is renamed, or deleted
+and made again, one of the two changes. While *Zebra* does not run, the daemons
+do not hear of that, and when *Zebra* is back it names a VRF that contradicts
+what they remember. To go on would put the routes of one VRF into another one. So
+the daemon writes one line to its log and ends at once, with exit status 75:
+
+::
+
+   VRF add "GREEN" id 10 contradicts VRF "RED" id 10: bgpd ends now, a new bgpd takes zebra's VRFs (exit status 75)
+
+This holds for bgpd, staticd, ospfd, ospf6d, isisd, pimd, pim6d, pbrd, bfdd,
+vrrpd and sharpd. ldpd, pathd and fabricd keep no state per VRF: they write the
+line with ``goes on`` at its end and run on. A VRF that is only added or only
+deleted while *Zebra* is away contradicts nothing.
+
+What an operator sees:
+
+- :ref:`watchfrr` starts the daemon again, and the new process takes the VRFs
+  as *Zebra* has them. It does not end for the same VRFs again. Where no
+  watchfrr runs the daemon stays down until something starts it.
+- For the neighbors and for *Zebra* it is a crash of the daemon, without a core
+  file: sessions close without a message to the neighbor, a BGP peer gets no
+  NOTIFICATION. A BGP peer that does graceful restart with this router keeps
+  its routes and goes on sending traffic here. ospfd and ospf6d with
+  graceful restart configured treat their next start as an unplanned graceful
+  restart.
+- The line can come at a moment when nobody changed anything. *Zebra* tells the
+  daemons nothing of a VRF device that is renamed while *Zebra* runs, nor of the
+  end of a VRF it holds down because its table is another VRF's. The next VRF of
+  the old name or number shows it, and each daemon ends once, then.
+
+Without graceful restart the routes of the daemon are gone when it ends. With
+graceful restart in bgpd, ospfd or ospf6d *Zebra* keeps them, as after any crash,
+and here some of them can be wrong: the routes of the old RED stand in the table
+of GREEN, which has RED's number now, and traffic of GREEN follows them. A new
+daemon takes over the routes of the VRFs it still has. It does not
+remove the ones in GREEN's table, those go when the stale time ends:
+
+- For bgpd the stale time is 500 seconds unless ``rib-stale-time`` is set, the
+  leaf of ``graceful-restart`` in the ``bgp`` of the VRF, or of
+  ``all-instances`` for all of them (1 to 3600 seconds). A short time bounds
+  how long a wrong route can stay. It must be longer than bgpd needs to start and to
+  learn its routes, or a graceful restart loses them.
+- For ospfd and ospf6d it is the grace period (``grace-period`` of
+  ``graceful-restart``).
+
+A route whose VRF is gone when the stale time ends is not reached by it.
+A restart of *Zebra* without its option ``--graceful_restart`` removes all routes that
+no daemon has.
+
 .. _zebra-table-allocation:
 
 Table Allocation
