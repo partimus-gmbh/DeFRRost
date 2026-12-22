@@ -20,6 +20,16 @@ for timer in [
 
 TestBgpGrTimers.okfail("two instances: the end of the other one leaves the timer")
 
+TestBgpGrTimers.okfail("routes end behind the timers: the table completed")
+TestBgpGrTimers.okfail("routes end behind the timers: no argument is left")
+TestBgpGrTimers.okfail("routes end behind the timers: no timer is started")
+TestBgpGrTimers.okfail("instance that is there: the selection deferral starts")
+TestBgpGrTimers.okfail("instance that is there: the timers show their own names")
+TestBgpGrTimers.okfail("instance that ended: no selection deferral starts")
+TestBgpGrTimers.okfail("instance that ended: no wait is open")
+TestBgpGrTimers.okfail("instance that ended: no tier-2 selection deferral starts")
+TestBgpGrTimers.okfail("instance that ended: no tier-2 wait is open")
+
 for timer in ["restart timer", "long-lived stale timer"]:
     TestBgpGrTimers.okfail("configured neighbor, %s: waits" % timer)
     TestBgpGrTimers.okfail("configured neighbor, %s: stays, and waits no more" % timer)

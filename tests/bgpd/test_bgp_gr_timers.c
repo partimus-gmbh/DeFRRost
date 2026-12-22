@@ -13,6 +13,11 @@
  * with the commit of the empty tree and looks at the memory of the
  * instance, which it holds: no timer is left, and no argument.
  *
+ * The end of the instance takes its routes away behind the end of its
+ * timers, and the last route of a table can complete the selection of
+ * another one, which walks the instances that still have deferred routes.
+ * An instance that ends starts no timer, by that walk or by itself.
+ *
  * A neighbor whose session ends while it can restart waits for its restart
  * timer, and for the long-lived stale timer of a family that has one. The
  * end of the wait takes a neighbor of a listen range away. It has no route
@@ -27,7 +32,10 @@
 #include "sockunion.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_path.h"
+#include "bgpd/bgp_route.h"
 
 #include "tests/bgpd/test_bgp_model_process.h"
 
@@ -114,6 +122,136 @@ static void instance_end_case(const char *name, enum armed which)
 	/* what is left would run on the freed instance: end here */
 	if (!gone)
 		exit(1);
+	bgp_unlock(bgp);
+}
+
+static bool any_scheduled(struct bgp *bgp)
+{
+	afi_t afi;
+	safi_t safi;
+
+	FOREACH_AFI_SAFI (afi, safi) {
+		struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
+
+		if (gr_info->t_select_deferral || gr_info->t_select_deferral_tier2 ||
+		    gr_info->t_route_select)
+			return true;
+	}
+	return false;
+}
+
+/* No timer of bgp is scheduled. One that is goes here: it would run on freed memory. */
+static void none_scheduled(const char *name, struct bgp *bgp)
+{
+	afi_t afi;
+	safi_t safi;
+
+	check(name, !any_scheduled(bgp));
+	FOREACH_AFI_SAFI (afi, safi)
+		bgp_gr_info_timers_cancel(&bgp->gr_info[afi][safi]);
+}
+
+/* A selected path of the neighbor of bgp for prefix, as the selection leaves it. */
+static void selected_path(struct bgp *bgp, const char *prefix)
+{
+	struct attr attr = {};
+	struct prefix p;
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+
+	if (!str2prefix(prefix, &p))
+		exit(1);
+	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
+	dest = bgp_afi_node_get(bgp->rib[AFI_IP][SAFI_UNICAST], AFI_IP, SAFI_UNICAST, &p, NULL);
+	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, listnode_head(bgp->peer),
+		       bgp_attr_intern(&attr), dest);
+	bgp_path_info_add(dest, pi);
+	bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
+	bgp_dest_select(dest, pi);
+	bgp_dest_unlock_node(dest);
+	bgp_attr_flush(&attr);
+}
+
+/*
+ * The instance has the EVPN role, whose own wait is over. Its IPv4 table is
+ * selected, its IPv6 table waits for an End-of-RIB with a deferred route: the
+ * end of the last IPv4 route completes that table, and the completion walks
+ * the tables with deferred routes.
+ */
+static void walk_at_the_end_case(void)
+{
+	struct bgp *bgp =
+		made(BGP(",\"neighbor\":[{\"address\":\"198.51.100.9\",\"remote-as\":65002}]"));
+	struct graceful_restart_info *ip = &bgp->gr_info[AFI_IP][SAFI_UNICAST];
+	struct graceful_restart_info *ip6 = &bgp->gr_info[AFI_IP6][SAFI_UNICAST];
+	struct graceful_restart_info *evpn = &bgp->gr_info[AFI_L2VPN][SAFI_EVPN];
+	size_t args = mtype_stats_alloc(MTYPE_TMP);
+
+	bgp_set_evpn(bgp);
+	evpn->af_enabled = true;
+	evpn->select_defer_over = true;
+	evpn->route_sync = true;
+	evpn->route_sync_tier2 = true;
+
+	ip->af_enabled = true;
+	ip->select_defer_over = true;
+	selected_path(bgp, "192.0.2.0/24");
+
+	ip6->af_enabled = true;
+	ip6->gr_deferred = 1;
+	arm(bgp, &ip6->t_select_deferral);
+	bgp->gr_route_sync_pending = true;
+
+	bgp_lock(bgp);
+	if (!model_committed(NULL))
+		exit(1);
+	check("routes end behind the timers: the table completed", ip->route_sync);
+	check("routes end behind the timers: no argument is left",
+	      mtype_stats_alloc(MTYPE_TMP) == args);
+	none_scheduled("routes end behind the timers: no timer is started", bgp);
+	bgp_unlock(bgp);
+}
+
+/* "show event timers" prints name for timer. */
+static bool named(const struct event *timer, const char *name)
+{
+	return timer && !strcmp(timer->xref->funcname, name);
+}
+
+/* An instance that ended starts none of its deferral timers. */
+static void start_after_the_end_case(void)
+{
+	struct bgp *bgp = made(BGP(""));
+	struct graceful_restart_info *gr_info = &bgp->gr_info[AFI_IP][SAFI_UNICAST];
+
+	bgp_gr_start_all_deferral_timers(bgp);
+	check("instance that is there: the selection deferral starts",
+	      event_is_scheduled(gr_info->t_select_deferral) && gr_info->af_enabled &&
+		      bgp->gr_route_sync_pending);
+
+	bgp_start_tier2_deferral_timer(bgp, AFI_IP, SAFI_UNICAST);
+	gr_info->gr_deferred = 1;
+	bgp_do_deferred_path_selection(bgp, AFI_IP, SAFI_UNICAST);
+	check("instance that is there: the timers show their own names",
+	      named(gr_info->t_select_deferral, "bgp_graceful_deferral_timer_expire") &&
+		      named(gr_info->t_select_deferral_tier2,
+			    "bgp_graceful_deferral_timer_expire") &&
+		      named(gr_info->t_route_select, "bgp_route_select_timer_expire"));
+
+	bgp_lock(bgp);
+	if (!model_committed(NULL))
+		exit(1);
+	gr_info->af_enabled = false;
+	gr_info->select_defer_tier2_required = false;
+	bgp->gr_route_sync_pending = false;
+	bgp_gr_start_all_deferral_timers(bgp);
+	none_scheduled("instance that ended: no selection deferral starts", bgp);
+	check("instance that ended: no wait is open",
+	      !gr_info->af_enabled && !bgp->gr_route_sync_pending);
+
+	bgp_start_tier2_deferral_timer(bgp, AFI_IP, SAFI_UNICAST);
+	none_scheduled("instance that ended: no tier-2 selection deferral starts", bgp);
+	check("instance that ended: no tier-2 wait is open", !gr_info->select_defer_tier2_required);
 	bgp_unlock(bgp);
 }
 
@@ -218,6 +356,8 @@ int main(void)
 	instance_end_case("route selection timer", ROUTE_SELECT);
 	instance_end_case("tier-2 selection deferral timer", SELECT_DEFERRAL_TIER2);
 	other_instance_case();
+	walk_at_the_end_case();
+	start_after_the_end_case();
 	restart_expiry_case(false, 0);
 	restart_expiry_case(false, 1);
 	restart_expiry_case(true, 0);
