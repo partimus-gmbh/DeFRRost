@@ -598,8 +598,14 @@ static bool vrrp_attach_interface(struct vrrp_router *r)
 
 	/* an interface object whose device is gone is no candidate */
 	for (unsigned int i = 0; i < ifps_cnt; i++) {
-		if (ifps[i]->link_ifindex != r->vr->ifp->ifindex || !vrrp_if_known(ifps[i]) ||
-		    vrrp_device_of_set(ifps[i]))
+		struct vrrp_dev_use use = {
+			.known = vrrp_if_known(ifps[i]),
+			.held = vrrp_device_of_set(ifps[i]),
+			.runs = true,
+		};
+
+		if (ifps[i]->link_ifindex != r->vr->ifp->ifindex ||
+		    !vrrp_dev_step(&use).classic_take)
 			ifps[i] = NULL;
 		else {
 			selection = selection ? selection : ifps[i];
@@ -742,9 +748,20 @@ static void vrrp_vrouter_take(struct vrrp_vrouter *vr)
 	vrrp_attach_interface(vr->v6);
 }
 
-/* The instance r of a classic router stops and lets go of its device: a vrrp set takes it. */
-static void vrrp_router_yield(struct vrrp_router *r)
+/*
+ * The instance r of a classic router stops and lets go of its device: a
+ * vrrp set takes the device (runs) or the router's VRID.
+ */
+static void vrrp_router_yield(struct vrrp_router *r, bool runs)
 {
+	struct vrrp_dev_use use = {
+		.known = true,
+		.held = runs,
+		.taken = runs,
+		.runs = runs,
+		.has = r->mvl_ifp != NULL,
+	};
+
 	vrrp_event(r, VRRP_EVENT_SHUTDOWN);
 	/*
 	 * From the take on the device is the set's: zebra keeps a client's
@@ -752,7 +769,7 @@ static void vrrp_router_yield(struct vrrp_router *r)
 	 * the set lets the device go. The protodown a backup or the shutdown
 	 * asked for is withdrawn, so no reason of this router outlives it.
 	 */
-	if (r->mvl_ifp)
+	if (vrrp_dev_step(&use).withdraw)
 		vrrp_zclient_send_interface_protodown(r->mvl_ifp, false);
 	r->mvl_ifp = NULL;
 }
@@ -770,9 +787,9 @@ void vrrp_set_takes_device(struct interface *dev)
 			  "A vrrp set takes the device %s, the classic router stops on it",
 			  vr->vrid, dev->name);
 		if (vr->v4->mvl_ifp == dev)
-			vrrp_router_yield(vr->v4);
+			vrrp_router_yield(vr->v4, true);
 		if (vr->v6->mvl_ifp == dev)
-			vrrp_router_yield(vr->v6);
+			vrrp_router_yield(vr->v6, true);
 		/* it says that it has no device */
 		vrrp_check_start(vr);
 	}
@@ -785,8 +802,8 @@ static void vrrp_vrouter_hold(struct vrrp_vrouter *vr)
 	zlog_info(VRRP_LOGPFX VRRP_LOGPFX_VRID
 		  "A vrrp set holds the VRID on %s, the classic router waits",
 		  vr->vrid, vr->ifp->name);
-	vrrp_router_yield(vr->v4);
-	vrrp_router_yield(vr->v6);
+	vrrp_router_yield(vr->v4, false);
+	vrrp_router_yield(vr->v6, false);
 	hash_release(vrrp_vrouters_hash, vr);
 	vr->held = true;
 	*darr_append(vrrp_held_vrouters) = vr;
