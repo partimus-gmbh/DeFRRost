@@ -335,6 +335,8 @@ tests/bgpd/test_bgp_zebra_assoc.c
 tests/bgpd/test_bgp_zebra_assoc_model.c
 tests/bgpd/test_bmp_fanq.c
 tests/bgpd/test_rmap_set_words.c
+tests/fuzz/bgp_world.c
+tests/fuzz/bgp_world.h
 tests/fuzz/fuzz.c
 tests/fuzz/fuzz.h
 tests/fuzz/replay.c
@@ -343,7 +345,12 @@ tests/fuzz/test_fuzz_bfdd_packet.h
 tests/fuzz/test_fuzz_isisd_pdu.c
 tests/fuzz/test_fuzz_isisd_pdu.h
 tests/fuzz/test_fuzz_isisd_tlvs.c
+tests/fuzz/test_fuzz_bgp_attr.c
+tests/fuzz/test_fuzz_bgp_nlri.c
+tests/fuzz/test_fuzz_bgp_open.c
+tests/fuzz/test_fuzz_bgp_update.c
 tests/fuzz/test_fuzz_prefix.c
+tests/fuzz/test_fuzz_vrrp.c
 tests/helpers/c/root_list_module.h
 tests/isisd/test_isis_cfg_hold.c
 tests/isisd/test_isis_pdu_counter.c
