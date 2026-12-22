@@ -36,7 +36,9 @@
  * reaped. Then routes whose copy is not what an import would make now: an IP
  * prefix route that goes to the VPN table and has no copy in the tenant, and
  * the MAC/IP route of a host that moved to a local Ethernet segment, which
- * keeps the copy of before. Last the value as the commit of a tree writes it,
+ * keeps the copy of before. Then hosts whose segment becomes local or ends
+ * while their routes are unreachable, left out by the site of origin or
+ * stored: the received path says it once it is imported. Last the value as the commit of a tree writes it,
  * alone and together with the import route targets.
  */
 
@@ -554,7 +556,20 @@ static void routes_withdraw(void)
 	now.held = false;
 }
 
-/* The next hop of the routes held, as evaluate_paths() acts on a change. */
+/* The next hop of a received path, as evaluate_paths() acts on a change. */
+static void path_nexthop_set(struct bgp_path_info *pi, bool up)
+{
+	if (up) {
+		bgp_path_info_set_flag(pi->net, pi, BGP_PATH_VALID);
+		bgp_evpn_import_route(base, AFI_L2VPN, SAFI_EVPN, bgp_dest_get_prefix(pi->net), pi);
+	} else {
+		bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_VALID);
+		bgp_evpn_unimport_route(base, AFI_L2VPN, SAFI_EVPN, bgp_dest_get_prefix(pi->net),
+					pi);
+	}
+}
+
+/* The next hop of the routes held. */
 static void nexthop_set(bool up)
 {
 	bool change = reachable != up;
@@ -563,17 +578,8 @@ static void nexthop_set(bool up)
 	for (size_t i = 0; change && i < array_size(routes); i++) {
 		struct bgp_path_info *pi = received(&routes[i]);
 
-		if (!pi)
-			continue;
-		if (up) {
-			bgp_path_info_set_flag(pi->net, pi, BGP_PATH_VALID);
-			bgp_evpn_import_route(base, AFI_L2VPN, SAFI_EVPN,
-					      bgp_dest_get_prefix(pi->net), pi);
-		} else {
-			bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_VALID);
-			bgp_evpn_unimport_route(base, AFI_L2VPN, SAFI_EVPN,
-						bgp_dest_get_prefix(pi->net), pi);
-		}
+		if (pi)
+			path_nexthop_set(pi, up);
 	}
 }
 
@@ -995,6 +1001,88 @@ static void local_segment_cases(void)
 	bgp_evpn_local_es_del(base, &local_esi);
 }
 
+/* The hosts with their next hop unreachable or reachable. */
+static void hosts_nexthop_set(bool up)
+{
+	for (size_t i = 0; i < array_size(moving_hosts); i++)
+		path_nexthop_set(moving_hosts[i].pi, up);
+}
+
+/* The received path of each host says whether its segment is local to this node. */
+static bool hosts_segment_local(bool local)
+{
+	for (size_t i = 0; i < array_size(moving_hosts); i++) {
+		struct bgp_path_info *pi = received(&moving_hosts[i]);
+
+		if (!pi || bgp_evpn_attr_is_local_es(pi->attr) != local)
+			return false;
+	}
+	return true;
+}
+
+/*
+ * A segment that becomes local or ends while the routes of its hosts cannot
+ * take note: they say what it is once they are imported.
+ */
+static void segment_change_cases(void)
+{
+	esi_t esi;
+	struct ipaddr vtep;
+
+	str2ipaddr("192.0.2.1", &vtep);
+	str_to_esi("03:00:00:5e:00:53:00:00:00:02", &esi);
+	restart(false);
+	hosts_receive(&esi);
+	given("the hosts on a remote segment", hosts_segment_local(false));
+
+	hosts_nexthop_set(false);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	hosts_nexthop_set(true);
+	check("a segment local since its hosts were unreachable", hosts_segment_local(true));
+
+	hosts_nexthop_set(false);
+	bgp_evpn_local_es_del(base, &esi);
+	hosts_nexthop_set(true);
+	check("a segment not local since its hosts were unreachable", hosts_segment_local(false));
+
+	for (size_t i = 0; i < array_size(moving_hosts); i++)
+		beside_withdraw(&moving_hosts[i]);
+	drain(base);
+	drain(red);
+	reachable = false;
+	hosts_receive(&esi);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	reachable = true;
+	hosts_nexthop_set(true);
+	check("a segment local since its hosts were received unreachable",
+	      hosts_segment_local(true));
+	bgp_evpn_local_es_del(base, &esi);
+
+	for (size_t i = 0; i < array_size(moving_hosts); i++)
+		beside_withdraw(&moving_hosts[i]);
+	drain(base);
+	drain(red);
+	site_own();
+	hosts_receive(&esi);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	site_none();
+	check("a segment local since its hosts were left out by the site of origin",
+	      hosts_segment_local(true));
+	bgp_evpn_local_es_del(base, &esi);
+
+	SET_FLAG(from->af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_SOFT_RECONFIG);
+	hosts_receive(&esi);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	given("the hosts on a segment that is local now", hosts_segment_local(true));
+	given("the replay", bgp_soft_reconfig_in(from, AFI_L2VPN, SAFI_EVPN));
+	check("a segment local since its hosts were stored", hosts_segment_local(true));
+
+	for (size_t i = 0; i < array_size(moving_hosts); i++)
+		beside_withdraw(&moving_hosts[i]);
+	UNSET_FLAG(from->af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_SOFT_RECONFIG);
+	bgp_evpn_local_es_del(base, &esi);
+}
+
 /* A value set while the instance has no L3VNI decides the first import of its add. */
 static void before_add_case(void)
 {
@@ -1191,6 +1279,7 @@ int main(int argc, char **argv)
 	replaced_cases();
 	vpn_prefix_cases();
 	local_segment_cases();
+	segment_change_cases();
 	commit_both_cases();
 	commit_cases();
 
