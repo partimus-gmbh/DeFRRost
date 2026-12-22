@@ -734,12 +734,15 @@ static void attr_v6(struct attr *attr, struct bgp *bgp, const char *hop, uint8_t
 	attr->mp_nexthop_len = len;
 }
 
-static void refused_next_hop_case(void)
+/* per_next_hop: the export of the route asks for the label of its next hop, too */
+static void refused_next_hop_case(bool per_next_hop, const char *name)
 {
 	/* the routes of the case before */
 	int others = tracked(red, AFI_IP);
 
-	begin("a route whose new next hop is its own prefix, the one before answered");
+	begin(name);
+	COND_FLAG(red->vpn_policy[AFI_IP].flags, BGP_VPN_POLICY_TOVPN_LABEL_PER_NEXTHOP,
+		  per_next_hop);
 	red_route(HOST "/32", HOP, 0);
 	answer(red, HOP, false, 0, VIA_X, ON_X);
 	check("valid through the next hop", valid(red_path(HOST "/32")));
@@ -748,6 +751,8 @@ static void refused_next_hop_case(void)
 	check("no next hop is tracked for it", tracked(red, AFI_IP) == others);
 	answer(red, HOP, false, 0, VIA_X2, ON_X);
 	check("nor made valid by the next hop before", !valid(red_path(HOST "/32")));
+	answer(red, HOST, false, 0, VIA_X, ON_X);
+	check("nor by an answer about its own prefix", !valid(red_path(HOST "/32")));
 	red_route(HOST "/32", HOP, 0);
 	answer(red, HOP, false, 0, VIA_X, ON_X);
 	check("valid again through the next hop", valid(red_path(HOST "/32")));
@@ -848,7 +853,10 @@ int main(void)
 	swap_reconnect_case();
 	swap_show_case();
 	label_per_next_hop_case();
-	refused_next_hop_case();
+	refused_next_hop_case(false,
+			      "a route whose new next hop is its own prefix, the one before answered");
+	refused_next_hop_case(true,
+			      "a route whose new next hop is its own prefix, a label per next hop");
 	refused_import_case();
 	link_local_case();
 
