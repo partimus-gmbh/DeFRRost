@@ -139,6 +139,12 @@ void zebra_evpn_l3vni_membership_sync(struct zebra_evpn *zevpn);
  * None is sent for a VRF zebra_evpn_in_owner_vrf() refuses.
  */
 void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn);
+/*
+ * Withdraw the subnets BGP has of a VNI that zebra_evpn_in_owner_vrf()
+ * refuses now. A pass does it before an L3VNI is announced: BGP originates
+ * what it has of a VRF with that VRF's L3VNI.
+ */
+void zebra_evpn_subnets_end_misplaced(struct zebra_evpn *zevpn);
 /* Send BGP every subnet prefix it has of the VNI again (a replay). */
 void zebra_evpn_subnets_resend(struct zebra_evpn *zevpn);
 /*

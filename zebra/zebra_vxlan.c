@@ -6201,6 +6201,17 @@ static void zevpn_went_off(struct zebra_vrf *zvrf)
 	zebra_evpn_es_send_all_to_client(false /* add */);
 }
 
+static void zevpn_subnets_end_misplaced_one(struct hash_bucket *bucket, void *arg)
+{
+	zebra_evpn_subnets_end_misplaced(bucket->data);
+}
+
+static void zevpn_subnets_end_misplaced(void)
+{
+	if (zrouter.evpn_vrf && zrouter.evpn_vrf->evpn_table)
+		hash_iterate(zrouter.evpn_vrf->evpn_table, zevpn_subnets_end_misplaced_one, NULL);
+}
+
 /*
  * The pass after a change of what is declared, of the mode, or of a VRF:
  * the EVPN VRF, the L3 instances and the L2 instances as the declaration
@@ -6211,7 +6222,8 @@ static void zevpn_went_off(struct zebra_vrf *zvrf)
  * - the L2 instances and ESs of an EVPN VRF that goes off;
  * - the L3 instances that lose their VRF or end;
  * - the selection;
- * - the L2 instances whose VNI is not admitted or has a new owner;
+ * - the L2 instances whose VNI is not admitted or has a new owner, and the
+ *   subnets of those that are not in their tenant's VRF;
  * - the L3 instances that start or get a VRF;
  * - the settings of those that stay (flooding, subnets, DAD);
  * - the full read where EVPN went on, with replay or a request kept while
@@ -6235,6 +6247,7 @@ static void zebra_evpn_model_change(bool replay)
 	if (asked)
 		zevpn_retire_unadmitted(asked, !moved);
 	darr_reset(zevpn_reowned);
+	zevpn_subnets_end_misplaced();
 	zevpn_l3_run_starts(&run);
 	zevpn_model_settings_apply();
 	if (!asked)
@@ -6492,6 +6505,7 @@ void zebra_evpn_vrf_state_changed(void)
 	}
 	zevpn_l3_run_plan(&run, held, asked);
 	zevpn_l3_run_ends(&run);
+	zevpn_subnets_end_misplaced();
 	zevpn_l3_run_starts(&run);
 	zevpn_tenants_follow();
 }

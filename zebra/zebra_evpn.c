@@ -387,6 +387,14 @@ static void zebra_evpn_subnets_withdraw(struct zebra_evpn *zevpn)
 						 ZEBRA_IP_PREFIX_ROUTE_DEL);
 }
 
+void zebra_evpn_subnets_end_misplaced(struct zebra_evpn *zevpn)
+{
+	if (!darr_len(zevpn->subnets) || zebra_evpn_in_owner_vrf(zevpn))
+		return;
+	zebra_evpn_subnets_withdraw(zevpn);
+	darr_free(zevpn->subnets);
+}
+
 void zebra_evpn_subnets_resend(struct zebra_evpn *zevpn)
 {
 	struct prefix *p;
