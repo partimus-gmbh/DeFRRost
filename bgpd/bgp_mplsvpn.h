@@ -624,6 +624,23 @@ extern void bgp_mplsvpn_nh_label_bind_register_local_label(
 	struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi);
 mpls_label_t bgp_mplsvpn_nh_label_bind_get_label(struct bgp_path_info *pi);
 
+/*
+ * What names a swap: the label received in the BGP Update, and everything
+ * the resolution of the path's next hop depends on, copied from the next hop
+ * cache entry of the path. A swap forwards to one resolution. Two entries of
+ * one address (of two colors, or one that needs a connected route) can have
+ * two, so their paths have two swaps, also with the same received label.
+ */
+struct bgp_mplsvpn_nh_label_bind_key {
+	struct prefix nexthop;
+	uint32_t srte_color;
+	/* the interface of a link-local next hop, IFINDEX_INTERNAL for none */
+	ifindex_t ifindex;
+	/* only a connected route resolves the next hop */
+	bool connected;
+	mpls_label_t orig_label;
+};
+
 /* used to bind a local label to the (label, nexthop) values
  * from an incoming BGP mplsvpn update
  */
@@ -632,12 +649,8 @@ struct bgp_mplsvpn_nh_label_bind_cache {
 	/* RB-tree entry. */
 	struct bgp_mplsvpn_nh_label_bind_cache_item entry;
 
-	/* The nexthop and the vpn label are the key of the list.
-	 * Only received BGP MPLSVPN updates may use that structure.
-	 * orig_label is the original label received from the BGP Update.
-	 */
-	struct prefix nexthop;
-	mpls_label_t orig_label;
+	/* Only received BGP MPLSVPN updates may use that structure. */
+	struct bgp_mplsvpn_nh_label_bind_key key;
 
 	/* resolved interface for the paths */
 	struct nexthop *nh;
@@ -655,7 +668,7 @@ struct bgp_mplsvpn_nh_label_bind_cache {
 	 * is enabled: a new_label value is allocated:
 	 * - The new_label value is sent in the advertised BGP update,
 	 * instead of the label value.
-	 * - An MPLS entry is set to swap <new_label> with <orig_label>.
+	 * - An MPLS entry is set to swap <new_label> with <key.orig_label>.
 	 */
 	mpls_label_t new_label;
 
@@ -682,10 +695,10 @@ void bgp_mplsvpn_nh_label_bind_free(
 
 struct bgp_mplsvpn_nh_label_bind_cache *
 bgp_mplsvpn_nh_label_bind_new(struct bgp_mplsvpn_nh_label_bind_cache_head *tree,
-			      struct prefix *p, mpls_label_t orig_label);
-struct bgp_mplsvpn_nh_label_bind_cache *bgp_mplsvpn_nh_label_bind_find(
-	struct bgp_mplsvpn_nh_label_bind_cache_head *tree, struct prefix *p,
-	mpls_label_t orig_label);
+			      const struct bgp_mplsvpn_nh_label_bind_key *key);
+struct bgp_mplsvpn_nh_label_bind_cache *
+bgp_mplsvpn_nh_label_bind_find(struct bgp_mplsvpn_nh_label_bind_cache_head *tree,
+			       const struct bgp_mplsvpn_nh_label_bind_key *key);
 void bgp_mplsvpn_nexthop_init(void);
 extern void sid_register(struct bgp *bgp, const struct in6_addr *sid,
 			 const char *locator_name);
