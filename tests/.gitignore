@@ -94,6 +94,7 @@ frr_northbound*
 /isisd/test_isis_spf
 /isisd/test_isis_tlv_ext_reach
 /isisd/test_isis_vertex_queue
+/ldpd/test_ldp_label_message
 /lib/cli/test_cli
 /lib/cli/test_cli_clippy.c
 /lib/cli/test_commands
