@@ -72,6 +72,13 @@ CASES = [
     "are refused",
     "mgmtd: an entry with a goto forward and a call of another map is taken",
     "mgmtd: a permit entry with exit-policy next that becomes a deny is refused",
+    "mgmtd: two set clauses of one EVPN label field are refused in one entry, "
+    "both and the field named",
+    "mgmtd: a set clause that joins one of its EVPN label field is refused",
+    "mgmtd: a set clause of an EVPN label field is taken alone",
+    "mgmtd: the set clauses of different EVPN label fields are taken in one entry",
+    "ranks: two set clauses that replace one attribute are refused in one entry, "
+    "never meet or go by name",
     "mgmtd: a BGP list below /frr-filter:lib is refused, the message names bgp-policy",
 ]
 

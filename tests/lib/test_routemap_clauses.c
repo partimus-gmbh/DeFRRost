@@ -546,6 +546,191 @@ static void mgmtd_entry_cases(void)
 	check("mgmtd: a permit entry with exit-policy next that becomes a deny is refused", became);
 }
 
+#define RM_F		 "/frr-route-map:lib/route-map[name='F']/entry[sequence='10']"
+#define RM_F_SET(action) RM_F "/set-action[action='frr-bgp-route-map:set-evpn-" action "']"
+#define RM_F_LABEL(field, value)                                                                  \
+	{ NB_OP_MODIFY, RM_F_SET(field) "/rmap-set-action/frr-bgp-route-map:evpn-" field, value }
+
+/* Whether the refusal errmsg names the set clauses of the fields a and b, and the field. */
+static bool names_the_pair(const char *errmsg, const char *a, const char *b, const char *field)
+{
+	char name[2][64];
+
+	snprintfrr(name[0], sizeof(name[0]), "frr-bgp-route-map:set-evpn-%s ", a);
+	snprintfrr(name[1], sizeof(name[1]), "frr-bgp-route-map:set-evpn-%s ", b);
+	return strstr(errmsg, "route-map F sequence 10") && strstr(errmsg, name[0]) &&
+	       strstr(errmsg, name[1]) && strstr(errmsg, field);
+}
+
+/*
+ * The set clauses of the EVPN label fields. Two that write one field of
+ * one route are refused in an entry, in whichever order they arrive and
+ * also when the second joins an entry that has the first. The clauses of
+ * two fields are taken together, and each clause alone.
+ */
+static void mgmtd_label_field_cases(void)
+{
+	const struct {
+		const char *a, *b, *field;
+		struct tree_edit edits[4];
+	} pairs[] = {
+		{ "l2vni",
+		  "rt2-mpls-label1",
+		  "the MPLS Label1 of EVPN type-2 routes",
+		  { { NB_OP_MODIFY, RM_F "/action", "permit" },
+		    RM_F_LABEL("l2vni", "20"),
+		    RM_F_LABEL("rt2-mpls-label1", "21") } },
+		{ "l3vni",
+		  "rt2-mpls-label2",
+		  "the MPLS Label2 of EVPN type-2 routes",
+		  { { NB_OP_MODIFY, RM_F "/action", "permit" },
+		    RM_F_LABEL("l3vni", "10"),
+		    RM_F_LABEL("rt2-mpls-label2", "none") } },
+		{ "l3vni",
+		  "rt5-mpls-label",
+		  "the MPLS Label of EVPN type-5 routes",
+		  { { NB_OP_MODIFY, RM_F "/action", "permit" },
+		    RM_F_LABEL("l3vni", "10"),
+		    RM_F_LABEL("rt5-mpls-label", "11") } },
+	};
+	const struct tree_edit vnis[] = {
+		{ NB_OP_MODIFY, RM_F "/action", "permit" },
+		RM_F_LABEL("l2vni", "20"),
+		RM_F_LABEL("l3vni", "10"),
+		{},
+	};
+	const struct tree_edit mpls_labels[] = {
+		{ NB_OP_MODIFY, RM_F "/action", "permit" },
+		RM_F_LABEL("rt2-mpls-label1", "21"),
+		RM_F_LABEL("rt2-mpls-label2", "11"),
+		RM_F_LABEL("rt5-mpls-label", "12"),
+		{},
+	};
+	bool together = true, joins = true, alone = true, taken;
+	struct tree_edit edits[4] = {}, one[3] = {}, second[2] = {};
+	char errmsg[BUFSIZ];
+	size_t i, first;
+
+	for (i = 0; i < array_size(pairs); i++)
+		for (first = 1; first <= 2; first++) {
+			edits[0] = one[0] = pairs[i].edits[0];
+			edits[1] = one[1] = pairs[i].edits[first];
+			edits[2] = second[0] = pairs[i].edits[3 - first];
+
+			alone &= validate_edits(NULL, one, errmsg, sizeof(errmsg)) == NB_OK;
+			together &= validate_edits(NULL, edits, errmsg, sizeof(errmsg)) != NB_OK &&
+				    names_the_pair(errmsg, pairs[i].a, pairs[i].b, pairs[i].field);
+			running_holds(one);
+			joins &= validate_edits(NULL, second, errmsg, sizeof(errmsg)) != NB_OK &&
+				 names_the_pair(errmsg, pairs[i].a, pairs[i].b, pairs[i].field);
+			running_holds(NULL);
+		}
+	taken = validate_edits(NULL, vnis, errmsg, sizeof(errmsg)) == NB_OK &&
+		validate_edits(NULL, mpls_labels, errmsg, sizeof(errmsg)) == NB_OK;
+	check("mgmtd: two set clauses of one EVPN label field are refused in one entry, both and the field named",
+	      together);
+	check("mgmtd: a set clause that joins one of its EVPN label field is refused", joins);
+	check("mgmtd: a set clause of an EVPN label field is taken alone", alone);
+	check("mgmtd: the set clauses of different EVPN label fields are taken in one entry",
+	      taken);
+}
+
+/* Two set clauses that replace one attribute. */
+struct clause_pair {
+	const char *a, *b;
+	bool seen;
+};
+
+/* The pair of a and b in the list pairs of n, NULL for none. */
+static struct clause_pair *pair_of(struct clause_pair *pairs, size_t n,
+				   const struct routemap_clause *a, const struct routemap_clause *b)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		if ((!strcmp(pairs[i].a, a->identity) && !strcmp(pairs[i].b, b->identity)) ||
+		    (!strcmp(pairs[i].a, b->identity) && !strcmp(pairs[i].b, a->identity)))
+			return &pairs[i];
+	return NULL;
+}
+
+/*
+ * Whether an entry with the set clauses a and b is refused for the two of
+ * them: by the rule they share, or by a refusal that names both. They have
+ * no operands here, the refusal for that names one clause.
+ */
+static bool pair_refused(const struct routemap_clause *a, const struct routemap_clause *b)
+{
+	char xpath[2][XPATH_MAXLEN], name[2][128], errmsg[BUFSIZ];
+	const struct routemap_clause *rows[2] = { a, b };
+	const struct tree_edit edits[] = {
+		{ NB_OP_MODIFY, RM_F "/action", "permit" },
+		{ NB_OP_CREATE, xpath[0], NULL },
+		{ NB_OP_CREATE, xpath[1], NULL },
+		{},
+	};
+	size_t i;
+
+	if (routemap_clauses_share_rule(a, b))
+		return true;
+	for (i = 0; i < 2; i++) {
+		snprintfrr(name[i], sizeof(name[i]), "%s:%s", rows[i]->module, rows[i]->identity);
+		snprintfrr(xpath[i], sizeof(xpath[i]), RM_F "/set-action[action=%pSX]", name[i]);
+	}
+	return validate_edits(NULL, edits, errmsg, sizeof(errmsg)) != NB_OK &&
+	       strstr(errmsg, name[0]) && strstr(errmsg, name[1]);
+}
+
+/*
+ * Every two set clauses of one daemon that replace one attribute: one entry
+ * cannot hold both, or they are written down here, as a pair that never
+ * acts on one route or as one of which the later name wins
+ * (test_routemap_set_order.c). A new clause has to be one of the three.
+ */
+static void replace_pair_case(void)
+{
+	/* the fields of two route types, the gateways of two address families */
+	struct clause_pair never_meet[] = {
+		{ "set-evpn-rt2-mpls-label2", "set-evpn-rt5-mpls-label" },
+		{ "set-evpn-gateway-ip-ipv4", "set-evpn-gateway-ip-ipv6" },
+	};
+	struct clause_pair later_name_wins[] = {
+		{ "comm-list-replace", "set-community" },
+		{ "ipv4-vpn-address", "ipv6-vpn-address" },
+		{ "ipv6-nexthop-global", "ipv6-peer-address" },
+	};
+	const struct routemap_clause *a, *b;
+	struct clause_pair *apart, *ordered;
+	bool ok = true;
+	size_t i, j;
+
+	for (i = 0; i < routemap_clauses_count; i++)
+		for (j = i + 1; j < routemap_clauses_count; j++) {
+			a = &routemap_clauses[i];
+			b = &routemap_clauses[j];
+			if (a->rank != ROUTEMAP_RANK_REPLACE || b->rank != ROUTEMAP_RANK_REPLACE ||
+			    strcmp(a->attribute, b->attribute) || !(a->daemons & b->daemons))
+				continue;
+			apart = pair_of(never_meet, array_size(never_meet), a, b);
+			ordered = pair_of(later_name_wins, array_size(later_name_wins), a, b);
+			if (apart)
+				apart->seen = true;
+			if (ordered)
+				ordered->seen = true;
+			if (pair_refused(a, b) + !!apart + !!ordered != 1) {
+				printf("   %s:%s and %s:%s: not one of refused, never meeting, ordered by name\n",
+				       a->module, a->identity, b->module, b->identity);
+				ok = false;
+			}
+		}
+	for (i = 0; i < array_size(never_meet); i++)
+		ok &= never_meet[i].seen;
+	for (i = 0; i < array_size(later_name_wins); i++)
+		ok &= later_name_wins[i].seen;
+	check("ranks: two set clauses that replace one attribute are refused in one entry, never meet or go by name",
+	      ok);
+}
+
 #define BGP_LIB_LIST(list) "/frr-filter:lib/frr-bgp-filter:" list "[name='C']/entry[sequence='10']"
 
 /*
@@ -1427,6 +1612,8 @@ int main(int argc, char **argv)
 							   NULL) == 0);
 		mgmtd_filter_cases();
 		mgmtd_entry_cases();
+		mgmtd_label_field_cases();
+		replace_pair_case();
 		mgmtd_bgp_filter_cases();
 		printf("end.\n");
 	}

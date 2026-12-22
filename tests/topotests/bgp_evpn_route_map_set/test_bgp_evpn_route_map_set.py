@@ -20,7 +20,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import edits_ok
+from lib.mgmt_edit import edits_ok, edits_refused
 from lib.topogen import TopoRouter, Topogen, get_topogen
 from lib.topolog import logger
 
@@ -943,6 +943,65 @@ def test_bgp_evpn_route_map_set_mpls_label2_none_in():
     _check_route_map_set_labels(
         get_topogen().gears["r2"], **IN_ON_R2, **SET_LABEL2_NONE
     )
+
+
+# Two set clauses that write one label field of one route, and the field.
+LABEL_PAIRS = [
+    (
+        {"l2vni": 120, "rt2-mpls-label1": 121},
+        "the MPLS Label1 of EVPN type-2 routes",
+    ),
+    (
+        {"l3vni": 110, "rt2-mpls-label2": 111},
+        "the MPLS Label2 of EVPN type-2 routes",
+    ),
+    (
+        {"l3vni": 110, "rt2-mpls-label2": "none"},
+        "the MPLS Label2 of EVPN type-2 routes",
+    ),
+    (
+        {"l3vni": 110, "rt5-mpls-label": 112},
+        "the MPLS Label of EVPN type-5 routes",
+    ),
+]
+
+
+def test_bgp_evpn_route_map_set_label_pairs():
+    """
+    Two set clauses that write the same label field are refused in one entry,
+    together and when the second joins an entry that has the first. Each
+    clause alone and the clauses of different fields are taken.
+    """
+    tgen: Topogen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+    name = "label-pair"
+
+    for sets, field in LABEL_PAIRS:
+        logger.info("Refuse the set clauses %s in one entry", sets)
+        message = "route-map {} sequence 10: {} both set {}".format(
+            name,
+            " and ".join("frr-bgp-route-map:set-evpn-" + label for label in sets),
+            field,
+        )
+        both = _route_map(name, [_label_entry(10, sets=sets)])
+        edits_refused(r1, [both], message, ["/" + ROUTE_MAPS])
+
+        for label, value in sets.items():
+            alone = _route_map(name, [_label_entry(10, sets={label: value})])
+            edits_ok(r1, [alone])
+            edits_refused(r1, [both], message, ["/" + ROUTE_MAPS])
+            edits_ok(r1, [_no_route_map(name)])
+
+    for sets in (
+        {"rt2-mpls-label2": 111, "rt5-mpls-label": 112},
+        {"l2vni": 120, "l3vni": 110},
+    ):
+        logger.info("Take the set clauses %s in one entry", sets)
+        edits_ok(r1, [_route_map(name, [_label_entry(10, sets=sets)])])
+        edits_ok(r1, [_no_route_map(name)])
 
 
 def _vni_texts(node):

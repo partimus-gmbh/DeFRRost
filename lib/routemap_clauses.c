@@ -55,6 +55,10 @@
 #define OPS(o)	    .operands = o
 #define RANK(r, a)  .rank = ROUTEMAP_RANK_##r, .attribute = a
 #define F_RIB	    ROUTEMAP_CLAUSE_F_RIB_SET
+/* the label fields of EVPN a set clause writes */
+#define RT2_LABEL1 ROUTEMAP_FIELD_EVPN_RT2_LABEL1
+#define RT2_LABEL2 ROUTEMAP_FIELD_EVPN_RT2_LABEL2
+#define RT5_LABEL  ROUTEMAP_FIELD_EVPN_RT5_LABEL
 /* the operands of the three community-list matches */
 #define COMM_LIST_MATCH                                                                           \
 	"comm-list/comm-list-name ?comm-list/comm-list-name-exact-match "                         \
@@ -266,15 +270,15 @@ const struct routemap_clause routemap_clauses[] = {
 	 * l3vni its Label2 and the label of type 5.
 	 */
 	{ MOD_BGP, "set-evpn-l2vni", CL_SET, "evpn l2vni", D_BGP, OPS("evpn-l2vni"),
-	  RANK(REPLACE, "evpn-label1") },
+	  RANK(REPLACE, "evpn-label1"), .fields = RT2_LABEL1 },
 	{ MOD_BGP, "set-evpn-l3vni", CL_SET, "evpn l3vni", D_BGP, OPS("evpn-l3vni"),
-	  RANK(REPLACE, "evpn-l3-label") },
+	  RANK(REPLACE, "evpn-l3-label"), .fields = RT2_LABEL2 | RT5_LABEL },
 	{ MOD_BGP, "set-evpn-rt2-mpls-label1", CL_SET, "evpn rt2-mpls-label1", D_BGP,
-	  OPS("evpn-rt2-mpls-label1"), RANK(REPLACE, "evpn-label1") },
+	  OPS("evpn-rt2-mpls-label1"), RANK(REPLACE, "evpn-label1"), .fields = RT2_LABEL1 },
 	{ MOD_BGP, "set-evpn-rt2-mpls-label2", CL_SET, "evpn rt2-mpls-label2", D_BGP,
-	  OPS("evpn-rt2-mpls-label2"), RANK(REPLACE, "evpn-l3-label") },
+	  OPS("evpn-rt2-mpls-label2"), RANK(REPLACE, "evpn-l3-label"), .fields = RT2_LABEL2 },
 	{ MOD_BGP, "set-evpn-rt5-mpls-label", CL_SET, "evpn rt5-mpls-label", D_BGP,
-	  OPS("evpn-rt5-mpls-label"), RANK(REPLACE, "evpn-l3-label") },
+	  OPS("evpn-rt5-mpls-label"), RANK(REPLACE, "evpn-l3-label"), .fields = RT5_LABEL },
 	{ MOD_BGP, "set-extcommunity-evpn-rmac", CL_SET, "extcommunity evpn rmac", D_BGP,
 	  OPS("extcommunity-evpn-rmac"), RANK(ADD, "extcommunity") },
 	{ MOD_BGP, "set-l3vpn-nexthop-encapsulation", CL_SET, "l3vpn next-hop encapsulation",
@@ -583,6 +587,20 @@ bool routemap_clauses_share_rule(const struct routemap_clause *a, const struct r
 {
 	return a && b && a != b && a->kind == b->kind && !strcmp(a->rule, b->rule) &&
 	       (a->daemons & b->daemons);
+}
+
+const char *routemap_clauses_shared_field(const struct routemap_clause *a,
+					  const struct routemap_clause *b)
+{
+	unsigned int shared = a && b && a != b ? a->fields & b->fields : 0;
+
+	if (CHECK_FLAG(shared, ROUTEMAP_FIELD_EVPN_RT2_LABEL1))
+		return "the MPLS Label1 of EVPN type-2 routes";
+	if (CHECK_FLAG(shared, ROUTEMAP_FIELD_EVPN_RT2_LABEL2))
+		return "the MPLS Label2 of EVPN type-2 routes";
+	if (CHECK_FLAG(shared, ROUTEMAP_FIELD_EVPN_RT5_LABEL))
+		return "the MPLS Label of EVPN type-5 routes";
+	return NULL;
 }
 
 /* clang-format off */
