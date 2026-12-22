@@ -17,6 +17,7 @@ struct zclient;
 
 /* For vrf_bitmap_t. */
 #include "vrf.h"
+#include "vrf_zapi.h"
 
 /* For union g_addr */
 #include "nexthop.h"
@@ -458,8 +459,14 @@ struct zclient {
 	 */
 	bool auxiliary;
 
-	/* a contradicting VRF add ends the process, see struct zclient_options */
+	/*
+	 * What a VRF add of zebra is compared with, on the main session of a
+	 * daemon alone: whether a contradiction ends the process, whether the
+	 * first inventory is over, and whether the line has been written.
+	 */
 	bool vrf_ends;
+	enum zclient_vrf_state vrf_state;
+	bool vrf_logged;
 
 	/* BFD enabled with bfd_protocol_integration_init() */
 	bool bfd_integration;

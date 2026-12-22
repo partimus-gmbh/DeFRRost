@@ -290,6 +290,43 @@ void redist_del_all_instances(struct redist_proto *red)
 	list_delete(&red->instances);
 }
 
+/*
+ * What an event of the session means for the VRFs the process knows, and the
+ * line about a VRF add that contradicts them. view: the add, NULL for another
+ * event. Does not return where the add ends the process.
+ *
+ * A VRF add is asked for here before any handler sees it: a handler that ran
+ * would have given one VRF's state to another. The process then ends as in a
+ * crash, not by exit(): its other threads still run, and its exit handlers
+ * would judge a process that nobody has taken down.
+ */
+static enum vrf_zapi_action zclient_vrf_event(struct zclient *zclient, enum zclient_vrf_event event,
+					      const struct vrf_add_view *view)
+{
+	enum vrf_add_case add_case = view ? vrf_zapi_add_case(view) : VRF_ADD_NO_NAME;
+	struct zclient_vrf_result result;
+	char line[512];
+
+	if (zclient->auxiliary)
+		return VRF_ZAPI_APPLY;
+
+	result = zclient_vrf_step(zclient->vrf_state, event, add_case, zclient->vrf_ends,
+				  zclient->vrf_logged);
+	zclient->vrf_state = result.state;
+	zclient->vrf_logged = result.logged;
+
+	if (result.line) {
+		vrf_zapi_add_line(line, sizeof(line), view, add_case, result.action,
+				  zlog_progname ? zlog_progname : "the daemon");
+		flog_err(EC_LIB_ZAPI_VRF_CONTRADICTS, "%s", line);
+	}
+	if (result.action == VRF_ZAPI_END) {
+		zlog_tls_buffer_flush();
+		_exit(VRF_ZAPI_EXIT_STATUS);
+	}
+	return result.action;
+}
+
 /* Stop zebra client services. */
 void zclient_stop(struct zclient *zclient)
 {
@@ -304,6 +341,9 @@ void zclient_stop(struct zclient *zclient)
 	event_cancel(&zclient->t_connect);
 	event_cancel(&zclient->t_write);
 	event_cancel(&zclient->t_disconnected);
+
+	if (zclient->sock >= 0)
+		zclient_vrf_event(zclient, ZCLIENT_VRF_LOST, NULL);
 
 	/* Reset streams. */
 	stream_reset(zclient->ibuf);
@@ -5179,6 +5219,74 @@ static zclient_handler *const lib_handlers[] = {
 	[ZEBRA_INTERFACE_BFD_DEST_UPDATE] = zclient_bfd_session_update,
 };
 
+/* A VRF add as it came and what the VRF tables have for it. */
+static enum vrf_zapi_action zclient_vrf_add_admit(struct zclient *zclient, vrf_id_t vrf_id)
+{
+	struct stream *s = zclient->ibuf;
+	size_t name_at = stream_get_getp(s) + sizeof(struct vrf_data);
+	char name[VRF_NAMSIZ + 1] = {};
+	struct vrf_add_view view = {
+		.vrf_id = vrf_id,
+		.name = name,
+	};
+	const char *known_as;
+	struct vrf *named, *holder;
+
+	/* the handler refuses a message that is too short */
+	if (stream_get_endp(s) < name_at + VRF_NAMSIZ)
+		return VRF_ZAPI_APPLY;
+	stream_get_from(name, s, name_at, VRF_NAMSIZ);
+
+	known_as = vrf_zapi_add_name(vrf_id, name);
+	named = known_as ? vrf_lookup_by_name(known_as) : NULL;
+	holder = vrf_id != VRF_UNKNOWN ? vrf_lookup_by_id(vrf_id) : NULL;
+
+	view.by_name.vrf_id = VRF_UNKNOWN;
+	if (named) {
+		view.by_name.present = true;
+		view.by_name.enabled = vrf_is_enabled(named);
+		view.by_name.vrf_id = named->vrf_id;
+		view.by_name.found_by_id = vrf_lookup_by_id(named->vrf_id) == named;
+	}
+	if (holder) {
+		view.by_id.holder = holder == named ? VRF_ADD_HOLDER_SAME : VRF_ADD_HOLDER_OTHER;
+		view.by_id.name = holder->name;
+		view.by_id.found_by_name = vrf_lookup_by_name(holder->name) == holder;
+	}
+
+	return zclient_vrf_event(zclient, ZCLIENT_VRF_ADD, &view);
+}
+
+/* Whether the handlers get the message. Does not return where it ends the process. */
+static bool zclient_admits(struct zclient *zclient, uint16_t command, vrf_id_t vrf_id)
+{
+	switch (command) {
+	case ZEBRA_VRF_ADD:
+		if (zclient->auxiliary)
+			return true;
+		return zclient_vrf_add_admit(zclient, vrf_id) == VRF_ZAPI_APPLY;
+	case ZEBRA_VRF_DELETE:
+		return zclient_vrf_event(zclient, ZCLIENT_VRF_DELETE, NULL) == VRF_ZAPI_APPLY;
+	case ZEBRA_VRF_INVENTORY_DONE:
+		return zclient_vrf_event(zclient, ZCLIENT_VRF_MARK, NULL) == VRF_ZAPI_APPLY;
+	default:
+		return true;
+	}
+}
+
+static void zclient_handle(struct zclient *zclient, uint16_t command, uint16_t length,
+			   vrf_id_t vrf_id)
+{
+	if (zclient->message_hold)
+		zclient->message_hold(true);
+	if (!zclient->auxiliary && command < array_size(lib_handlers) && lib_handlers[command])
+		lib_handlers[command](command, zclient, length, vrf_id);
+	if (command < zclient->n_handlers && zclient->handlers[command])
+		zclient->handlers[command](command, zclient, length, vrf_id);
+	if (zclient->message_hold)
+		zclient->message_hold(false);
+}
+
 /* Zebra client message read function. */
 static void zclient_read(struct event *event)
 {
@@ -5281,15 +5389,8 @@ static void zclient_read(struct event *event)
 		zlog_debug("zclient %p command %s VRF %u", zclient,
 			   zserv_command_string(command), vrf_id);
 
-	if (zclient->message_hold)
-		zclient->message_hold(true);
-	if (!zclient->auxiliary && command < array_size(lib_handlers) &&
-	    lib_handlers[command])
-		lib_handlers[command](command, zclient, length, vrf_id);
-	if (command < zclient->n_handlers && zclient->handlers[command])
-		zclient->handlers[command](command, zclient, length, vrf_id);
-	if (zclient->message_hold)
-		zclient->message_hold(false);
+	if (zclient_admits(zclient, command, vrf_id))
+		zclient_handle(zclient, command, length, vrf_id);
 
 	if (zclient->sock < 0)
 		/* Connection was closed during packet processing. */
