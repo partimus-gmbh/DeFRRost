@@ -219,6 +219,28 @@ static void zebra_rnh_store_in_routing_table(struct rnh *rnh)
 	route_unlock_node(rn);
 }
 
+struct zebra_rnh_ask_step zebra_rnh_ask_step(struct zebra_rnh_asked asked,
+					     enum zebra_rnh_ask_event ev, uint8_t question)
+{
+	struct zebra_rnh_ask_step step = { .next = asked, .answer = ZEBRA_RNH_ANSWER_NONE };
+
+	switch (ev) {
+	case ZEBRA_RNH_ASK_REGISTER:
+		step.answer = asked.last == question ? ZEBRA_RNH_ANSWER_DIRECT
+						     : ZEBRA_RNH_ANSWER_WHOLE;
+		step.next.registered |= question;
+		step.next.last = question;
+		break;
+	case ZEBRA_RNH_ASK_UNREGISTER:
+		step.next.registered &= ~question;
+		step.next.last = 0;
+		break;
+	case ZEBRA_RNH_ASK_EVENT_MAX:
+		assert(!"not an event");
+	}
+	return step;
+}
+
 struct rnh *zebra_add_rnh(struct prefix *p, vrf_id_t vrfid, safi_t safi, struct zserv *client,
 			  bool *exists)
 {

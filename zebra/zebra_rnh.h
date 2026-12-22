@@ -17,6 +17,51 @@ extern "C" {
 
 extern void zebra_rnh_init(void);
 
+/*
+ * A client's question about a prefix is the pair of flags of its register:
+ * four questions, one bit each.
+ */
+#define ZEBRA_RNH_QUESTIONS 4
+
+static inline uint8_t zebra_rnh_question(bool connected, bool resolve_via_default)
+{
+	return 1 << ((connected ? 1 : 0) + (resolve_via_default ? 2 : 0));
+}
+
+/* What one client session has asked about one prefix of a VRF and SAFI */
+struct zebra_rnh_asked {
+	uint8_t registered; /* the questions registered */
+	uint8_t last;	    /* one of them, if the session's last message was its register, or 0 */
+};
+
+enum zebra_rnh_ask_event {
+	ZEBRA_RNH_ASK_REGISTER,
+	ZEBRA_RNH_ASK_UNREGISTER,
+	ZEBRA_RNH_ASK_EVENT_MAX,
+};
+
+enum zebra_rnh_ask_answer {
+	ZEBRA_RNH_ANSWER_NONE,	 /* an unregister has no answer */
+	ZEBRA_RNH_ANSWER_DIRECT, /* from the stored state of the one registration */
+	ZEBRA_RNH_ANSWER_WHOLE,	 /* the whole prefix is evaluated by force */
+};
+
+struct zebra_rnh_ask_step {
+	struct zebra_rnh_asked next;
+	enum zebra_rnh_ask_answer answer;
+};
+
+/*
+ * A register or an unregister of a question, for one session and one
+ * prefix. A register that repeats the session's last message about the
+ * prefix is answered directly. Every other register evaluates the whole
+ * prefix, which also refreshes what else depends on it. An unregister ends
+ * the question it names, if the session has it, and is the last message
+ * whatever it names.
+ */
+extern struct zebra_rnh_ask_step zebra_rnh_ask_step(struct zebra_rnh_asked asked,
+						    enum zebra_rnh_ask_event ev, uint8_t question);
+
 extern struct rnh *zebra_add_rnh(struct prefix *p, vrf_id_t vrfid, safi_t safi,
 				 struct zserv *client, bool *exists);
 extern struct rnh *zebra_lookup_rnh(struct prefix *p, vrf_id_t vrfid, safi_t safi,
