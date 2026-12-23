@@ -159,6 +159,12 @@ struct bgp_dest {
 
 	/* the entry of the queue to zebra, while there is something to tell */
 	struct bgp_bp_install_node *za_inode;
+	/*
+	 * The table zebra was last told to install the route in, 0 for the
+	 * one of the VRF. Not for an EVPN route.
+	 */
+	uint32_t za_table;
+	bool za_told;
 
 	uint64_t version;
 

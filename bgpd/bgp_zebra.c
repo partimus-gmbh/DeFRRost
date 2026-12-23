@@ -1674,6 +1674,33 @@ static void bgp_debug_zebra_nh(struct zapi_route *api)
 	}
 }
 
+/* The route of dest goes from the table of zebra it is in. */
+static enum zclient_send_status bgp_zebra_send_withdraw(struct bgp_dest *dest, struct bgp *bgp,
+							uint32_t table_id)
+{
+	struct bgp_table *table = bgp_dest_table(dest);
+	const struct prefix *p = bgp_dest_get_prefix(dest);
+	struct zapi_route api;
+
+	zapi_route_init(&api);
+	api.vrf_id = bgp->vrf_id;
+	api.type = ZEBRA_ROUTE_BGP;
+	api.safi = table->safi;
+	api.prefix = *p;
+
+	if (table_id) {
+		SET_FLAG(api.message, ZAPI_MESSAGE_TABLEID);
+		api.tableid = table_id;
+	}
+
+	if (bgp_debug_zebra(p))
+		zlog_debug("Tx route delete %s (table id %u) %pFX", bgp->name_pretty, api.tableid,
+			   &api.prefix);
+
+	dest->za_told = false;
+	return zclient_route_send(ZEBRA_ROUTE_DELETE, bgp_zclient, &api);
+}
+
 enum zclient_send_status bgp_zebra_announce_actual(struct bgp_dest *dest,
 						   struct bgp_path_info *info, struct bgp *bgp)
 {
@@ -1837,6 +1864,11 @@ enum zclient_send_status bgp_zebra_announce_actual(struct bgp_dest *dest,
 			   __func__, p, (allow_recursion ? "" : "NOT "));
 	}
 
+	/* a route of another table is another route to zebra */
+	if (dest->za_told && dest->za_table != api.tableid)
+		bgp_zebra_send_withdraw(dest, bgp, dest->za_table);
+	dest->za_told = true;
+	dest->za_table = api.tableid;
 	return zclient_route_send(ZEBRA_ROUTE_ADD, bgp_zclient, &api);
 }
 
@@ -1929,7 +1961,6 @@ enum zclient_send_status bgp_zebra_withdraw_actual(struct bgp_dest *dest,
 						   struct bgp_path_info *info,
 						   struct bgp *bgp)
 {
-	struct zapi_route api;
 	struct peer *peer;
 	struct bgp_table *table = bgp_dest_table(dest);
 	const struct prefix *p = bgp_dest_get_prefix(dest);
@@ -1941,22 +1972,9 @@ enum zclient_send_status bgp_zebra_withdraw_actual(struct bgp_dest *dest,
 		return ZCLIENT_SEND_SUCCESS;
 	}
 
-	zapi_route_init(&api);
-	api.vrf_id = bgp->vrf_id;
-	api.type = ZEBRA_ROUTE_BGP;
-	api.safi = table->safi;
-	api.prefix = *p;
-
-	if (info->attr->rmap_table_id) {
-		SET_FLAG(api.message, ZAPI_MESSAGE_TABLEID);
-		api.tableid = info->attr->rmap_table_id;
-	}
-
-	if (bgp_debug_zebra(p))
-		zlog_debug("Tx route delete %s (table id %u) %pFX",
-			   bgp->name_pretty, api.tableid, &api.prefix);
-
-	return zclient_route_send(ZEBRA_ROUTE_DELETE, bgp_zclient, &api);
+	/* the attributes of the path can be newer than what zebra was told */
+	return bgp_zebra_send_withdraw(dest, bgp,
+				       dest->za_told ? dest->za_table : info->attr->rmap_table_id);
 }
 
 /*
