@@ -2759,6 +2759,8 @@ struct zebra_early_route {
 	bool deletion;
 	bool fromkernel;
 	bool replace;
+	/* the kernel dropped it meanwhile, its delete waits behind it */
+	bool dropped;
 };
 
 static void early_route_memory_free(struct zebra_early_route *ere)
@@ -5076,8 +5078,59 @@ static void rib_update_handle_vrf_all_types(enum rib_update_event event, rib_upd
 		rib_update_table_types(zrt->table, event, types);
 }
 
+/* Whether the kernel can still have a route of its own for p with the nexthops nhg. */
+static bool rib_kernel_has_way_out(const struct prefix *p, const struct nexthop_group *nhg)
+{
+	const struct nexthop *nh;
+	struct interface *ifp;
+
+	for (ALL_NEXTHOPS_PTR(nhg, nh)) {
+		if (!nh->ifindex || nh->type == NEXTHOP_TYPE_BLACKHOLE)
+			return true;
+		ifp = if_lookup_by_index(nh->ifindex, nh->vrf_id);
+		/* no IPv4 route stays when the last IPv4 address goes */
+		if (ifp && if_is_up(ifp) &&
+		    (p->family != AF_INET || if_has_connected_with_family(ifp, AF_INET)))
+			return true;
+	}
+	return false;
+}
+
+/*
+ * The kernel drops its own routes with a device, and with the last IPv4 address
+ * of one, and says nothing. The walk over the tables finds those that are in
+ * one. For a route that still waits in the queue the delete the kernel did not
+ * send is queued behind it, so what comes later is not touched.
+ */
+static void rib_early_routes_dropped(enum rib_update_event event)
+{
+	struct zebra_early_route *ere;
+	const struct nhg_hash_entry *nhe;
+	struct listnode *node;
+
+	if ((event != RIB_UPDATE_INTERFACE_DOWN &&
+	     event != RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED) ||
+	    zebra_router_in_shutdown())
+		return;
+
+	for (ALL_LIST_ELEMENTS_RO(zrouter.mq->subq[META_QUEUE_EARLY_ROUTE], node, ere)) {
+		const struct route_entry *re = ere->re;
+
+		if (ere->deletion || ere->dropped || !rib_route_is_kernels(re))
+			continue;
+		nhe = re->nhe_id ? zebra_nhg_lookup_id(re->nhe_id) : ere->re_nhe;
+		if (!nhe || rib_kernel_has_way_out(&ere->p, &nhe->nhg))
+			continue;
+		ere->dropped = true;
+		rib_delete(ere->afi, ere->safi, re->vrf_id, re->type, re->instance, re->flags,
+			   &ere->p, ere->src_p_provided ? &ere->src_p : NULL, nhe->nhg.nexthop, 0,
+			   re->table, re->metric, re->distance, true);
+	}
+}
+
 void rib_update_handle_vrf_all(enum rib_update_event event, int rtype)
 {
+	rib_early_routes_dropped(event);
 	rib_update_handle_vrf_all_types(event, rib_update_types_of(rtype));
 }
 
@@ -5092,6 +5145,7 @@ static void rib_update_handler(struct event *thread)
 {
 	enum rib_update_event event = EVENT_VAL(thread);
 
+	rib_early_routes_dropped(event);
 	rib_update_handle_vrf_all_types(event, rib_update_run(&rib_update_pending[event]));
 }
 
