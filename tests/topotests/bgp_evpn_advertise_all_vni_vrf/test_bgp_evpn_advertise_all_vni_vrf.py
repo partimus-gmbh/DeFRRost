@@ -1008,25 +1008,26 @@ def test_underlay_vrf_deleted_and_created():
             "bgpVni": False,
         },
     )
-    # zebra's domain while the VRF is gone, checked once EVPN runs again
+    # zebra's domain while the VRF is gone
     off = {
         "state": "off",
         "reason": "underlay VRF not active",
         "evpnVrf.selection": "none",
     }
-    _, domain_off = topotest.run_and_expect(
-        lambda: _domain_view(pe, list(off)), off, count=10, wait=1
-    )
-    pending = {
-        "state": "pending",
-        "reason": "underlay VRF not active",
-        "incarnation": BD100_INCARNATION.get("pe1"),
-    }
-    bd100_off = _domain_view(pe, list(pending), "L2", "bd100")
-    _prepare_underlay_linux(pe, config)
-    _wait_for_underlay_address(pe, config)
-    _expect_underlay_works(tgen)
-    assert domain_off == off, f"pe1: EVPN domain {domain_off}, wanted {off}"
+    try:
+        topotest.expect_within(
+            lambda: _domain_view(pe, list(off)), off, 10, desc="pe1: EVPN domain"
+        )
+        pending = {
+            "state": "pending",
+            "reason": "underlay VRF not active",
+            "incarnation": BD100_INCARNATION.get("pe1"),
+        }
+        bd100_off = _domain_view(pe, list(pending), "L2", "bd100")
+    finally:
+        _prepare_underlay_linux(pe, config)
+        _wait_for_underlay_address(pe, config)
+        _expect_underlay_works(tgen)
     assert bd100_off == pending, f"pe1: bd100 {bd100_off}, wanted {pending}"
     _expect_domain(pe, DOMAIN_ON)
     _expect_domain(
@@ -1053,13 +1054,15 @@ def test_domain_underlay_renamed_and_back():
         "evpnVrf.name": UNDERLAY_VRF + "2",
         "evpnVrf.isUnderlay": False,
     }
-    _, renamed = topotest.run_and_expect(
-        lambda: _domain_view(pe, list(away)), away, count=10, wait=1
-    )
-    pe.run(f"ip link set dev {UNDERLAY_VRF}2 name {UNDERLAY_VRF}")
-    pe.run(f"ip link set dev {UNDERLAY_VRF} up")
-    _expect_underlay_works(tgen)
-    assert renamed == away, f"pe1: EVPN domain {renamed}, wanted {away}"
+    try:
+        # the rename itself is what zebra follows, not something after it
+        topotest.expect_within(
+            lambda: _domain_view(pe, list(away)), away, 10, desc="pe1: EVPN domain"
+        )
+    finally:
+        pe.run(f"ip link set dev {UNDERLAY_VRF}2 name {UNDERLAY_VRF}")
+        pe.run(f"ip link set dev {UNDERLAY_VRF} up")
+        _expect_underlay_works(tgen)
     _expect_domain(pe, DOMAIN_ON)
 
 
@@ -1090,21 +1093,23 @@ def test_domain_bridge_domain_without_device():
 
     pe = tgen.gears["pe1"]
     edit_ok(pe, "merge", SVC, _bd200())
-    _, none = topotest.run_and_expect(
-        lambda: _domain_view(pe, ["state", "reason"], "L2", "bd200"),
-        {"state": "pending", "reason": "no carrier"},
-        count=10,
-        wait=1,
-    )
-    pe.run("ip link add name br200 type bridge stp_state 0")
-    pe.run("ip link set dev br200 up")
-    pe.run(
-        "ip link add vxlan200 type vxlan id 200 local 10.0.0.1 dev pe1-eth1 "
-        "dstport 4789 nolearning"
-    )
-    pe.run("ip link set dev vxlan200 master br200")
-    pe.run("ip link set dev vxlan200 up")
-    assert none == {"state": "pending", "reason": "no carrier"}, f"pe1: bd200 {none}"
+    try:
+        topotest.expect_within(
+            lambda: _domain_view(pe, ["state", "reason"], "L2", "bd200"),
+            {"state": "pending", "reason": "no carrier"},
+            10,
+            desc="pe1: bd200",
+        )
+    finally:
+        # the tests after this one need the device
+        pe.run("ip link add name br200 type bridge stp_state 0")
+        pe.run("ip link set dev br200 up")
+        pe.run(
+            "ip link add vxlan200 type vxlan id 200 local 10.0.0.1 dev pe1-eth1 "
+            "dstport 4789 nolearning"
+        )
+        pe.run("ip link set dev vxlan200 master br200")
+        pe.run("ip link set dev vxlan200 up")
     _expect_domain(pe, {"state": "live", "reason": None}, "L2", "bd200")
 
 
