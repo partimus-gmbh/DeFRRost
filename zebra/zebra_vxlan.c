@@ -2399,6 +2399,14 @@ static inline void zl3vni_get_vrr_rmac(struct zebra_l3vni *zl3vni,
 		memcpy(rmac->octet, zl3vni->binding->mac_vlan_if->hw_addr, ETH_ALEN);
 }
 
+bool zl3vni_told(const struct zebra_l3vni *zl3vni)
+{
+	/* the newest session, the one the messages go to */
+	const struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+
+	return client && zl3vni->told_session && zl3vni->told_session == client->generation;
+}
+
 /*
  * Inform BGP about l3-vni.
  */
@@ -2474,7 +2482,7 @@ static int zl3vni_send_add_to_client(struct zebra_l3vni *zl3vni)
 			   &vrr_rmac, &source, zebra_route_string(client->proto));
 
 	client->l3vniadd_cnt++;
-	zl3vni->told = true;
+	zl3vni->told_session = client->generation;
 	return zserv_send_message(client, s);
 }
 
@@ -2486,7 +2494,7 @@ static int zl3vni_send_del_to_client(struct zebra_l3vni *zl3vni)
 	struct stream *s = NULL;
 	struct zserv *client = NULL;
 
-	zl3vni->told = false;
+	zl3vni->told_session = 0;
 
 	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
 	/* BGP may not be running. */
@@ -6784,7 +6792,6 @@ static int zebra_evpn_cfg_clean_up(struct zserv *client)
 			return 0;
 		/* what it asked for and did not get yet goes with it, nothing of another session */
 		zevpn_book_client_gone(&zevpn_full, client);
-		zevpn_told_end();
 		if (DYNAMIC_CLIENT_GR_DISABLED(client)) {
 			if (IS_ZEBRA_DEBUG_EVENT)
 				zlog_debug(

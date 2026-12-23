@@ -225,16 +225,7 @@ static bool up_but_for_pair(const struct zevpn_binding *b)
 static bool told(const struct zevpn_binding *b)
 {
 	return b->kind == ZEVPN_INST_L2 ? zebra_evpn_send_to_client_ok(b->inst.l2)
-					: b->inst.l3->told;
-}
-
-void zevpn_told_end(void)
-{
-	struct zevpn_binding *b;
-
-	frr_each (zevpn_bindings, &bindings, b)
-		if (b->kind == ZEVPN_INST_L3)
-			b->inst.l3->told = false;
+					: zl3vni_told(b->inst.l3);
 }
 
 static bool device_is_single(const struct interface *ifp)
