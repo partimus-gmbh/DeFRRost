@@ -1021,6 +1021,25 @@ def test_rows_of_many_vlans(logdir, kind):
     logger.info("%s: %s", name, {k: v for k, v in res.items() if k != "left"})
 
 
+def test_rows_of_a_port_that_is_down(logdir):
+    """The rows stay while a bond loses its carrier or is taken down, they are
+    written and read there, and one delete a hook ends those of a preference."""
+    res = run(logdir, "port-down", "port-down", script="mhvlan.py")
+    rest = [[3, 3], [[5, 18, 19]] * 2]
+    full = [[4003, 4003], [[5, 17, 18, 19]] * 2]
+    back = res.pop("back")
+    assert back == {"seen": True, "held": rest}
+    for state, st in res.items():
+        assert st["seen"], state
+        assert st["kept"] == (rest if state == "UP" else full), state
+        assert st.get("ended", [0, 0]) == [0, 0], state
+        assert st["put"] == {} and st["held"] == full, state
+        assert st["message"] == [0, 0] and st["after_message"] == rest, state
+        assert st["command"] == [0, 0] and st["after_command"] == rest, state
+        assert st["again"] == ["ENOENT"] * 2, state
+        logger.info("%s: %s", state, {k: v for k, v in st.items() if k[-3:] == "_ms"})
+
+
 @pytest.mark.parametrize("native", ["forwarder", "none"])
 def test_drop_per_vlan_behind_the_mark(logdir, native):
     "The non-forwarder's drop of an all-active segment, one row per VLAN."

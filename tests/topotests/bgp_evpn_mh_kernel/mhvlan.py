@@ -586,6 +586,81 @@ def case_many(vlans=4000, ports=10, kind="own", batch=100, every=False):
     return res
 
 
+def case_port_down(vlans=4000):
+    """Rows for many VLANs at both hooks of a bond, written and read while
+    it is up, without a carrier and taken down, and all rows of a
+    preference taken by one delete for each hook: by a message, and by a
+    command. Milliseconds. A row of somebody else stands before them."""
+    must(
+        "ip link add es0 type bond mode 802.3ad miimon 100",
+        "ip link add bm type veth peer name e0",
+    )
+    no6("es0", "bm", "e0")
+    must("ip link set bm master es0")
+    must(*["ip link set %s up" % d for d in ("es0", "e0")])
+    must("tc qdisc add dev es0 clsact")
+    for h in HOOKS:
+        must("tc filter add dev es0 %s pref 5 protocol ip matchall action ok" % h)
+    ifi, nl, out = socket.if_nametoindex("es0"), Bulk(), {}
+    fixed = [at_dev(ifi, r) for h in HOOKS for r in closed_rows(h, [], False)]
+    for r in fixed:
+        nl.ask(NEWTFILTER, F_CREATE | F_EXCL, r)
+    vids = range(2, 2 + vlans)
+    puts = [at_dev(ifi, row_open(h, v)) for h in HOOKS for v in vids]
+
+    def carrier():
+        return json.loads(sh("ip -j link show es0")[1])[0]["operstate"]
+
+    def write():
+        return nl.many(NEWTFILTER, F_CREATE | F_EXCL, puts)
+
+    def held():
+        got = [nl.handles(ifi, h)[0] for h in HOOKS]
+        prefs = [sorted({p for p, _ in g}) for g in got]
+        return [len(g) for g in got], prefs
+
+    def message():
+        dels = [tcmsg(ifi, HOOKS[h], PREF_OPEN, 0, ETH_8021Q) for h in HOOKS]
+        return [nl.ask(DELTFILTER, 0, d)[0] for d in dels]
+
+    def command():
+        run = "tc filter del dev es0 %s pref %d"
+        return [sh(run % (h, PREF_OPEN))[0] for h in HOOKS]
+
+    def clock(st, name, fn):
+        t = time.monotonic()
+        res = fn()
+        st[name + "_ms"] = round((time.monotonic() - t) * 1000, 1)
+        return res
+
+    for state, cmd in (
+        ("UP", None),
+        ("DOWN", "ip link set e0 down"),
+        ("off", "ip link set es0 down"),
+    ):
+        if cmd:
+            # written before the port goes: they are there all the same
+            write()
+            must(cmd)
+        st = out[state] = {}
+        st["seen"] = until(lambda: carrier() == (state if cmd is None else "DOWN"), 10)
+        st["kept"] = held()
+        if cmd:
+            st["ended"] = message()
+        st["put"] = clock(st, "put", write)
+        st["held"] = clock(st, "read", held)
+        st["message"] = clock(st, "message", message)
+        st["after_message"] = held()
+        write()
+        st["command"] = clock(st, "command", command)
+        st["after_command"] = held()
+        # nothing is left of the preference
+        st["again"] = [errno.errorcode.get(e, e) for e in message()]
+    must("ip link set es0 up", "ip link set e0 up")
+    out["back"] = {"seen": until(lambda: carrier() == "UP", 10), "held": held()}
+    return out
+
+
 # -- behind the mark -----------------------------------------------------------
 
 CHAIN_VLAN = 18
@@ -657,6 +732,7 @@ def case_marked(native="forwarder"):
 CASES = {
     "typeless": case_typeless,
     "many": case_many,
+    "port-down": case_port_down,
     "marked": case_marked,
     "closed-vlans": case_closed_vlans,
 }
