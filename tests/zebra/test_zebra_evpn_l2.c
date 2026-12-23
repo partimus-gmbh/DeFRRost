@@ -48,6 +48,7 @@
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_l2_bridge_if.h"
@@ -1990,6 +1991,54 @@ static void off_shows(const char *when)
 	}
 }
 
+static bool unset_no_bgpd;
+
+/*
+ * Run before the mode is stated: a commit takes the domain away, bgpd is
+ * connected or was never there.
+ */
+static void unset_no_domain_rows(void)
+{
+	unsigned int first;
+
+	vxlan_new("vx101", 101, 11, false);
+	host_port = port_new();
+	if (unset_no_bgpd)
+		bgpd_disconnect(bgpd_session());
+	else
+		bgpd_evpn_set("default");
+	declare(BD("bd1", "101"));
+	zebra_settle();
+	first = sent_count();
+	declare_json(NO_DOMAIN_JSON);
+	check("mode unset, the domain gone: no domain", zevpn_domain_declared() ? "one" : "none",
+	      "none");
+	/* what reads the domain: a second such commit, the kernel, the shows */
+	declare_json(NO_DOMAIN_JSON);
+	mac_told(11, 1);
+	vxlan_new("vx102", 102, 12, false);
+	zebra_settle();
+	off_shows("the domain gone, the mode unset");
+	check_held("mode unset, the domain gone: no instance", "101 none; 102 none");
+	check("mode unset, the domain gone: nothing is sent",
+	      sent_count() == first ? "nothing" : "a message", "nothing");
+	if (unset_no_bgpd) {
+		bgpd_connect();
+		bgpd_evpn_set("default");
+	}
+	first = sent_count();
+	state_the_mode();
+	check_held("mode unset, the domain gone: the mode comes, no instance",
+		   "101 none; 102 none");
+	check_told("mode unset, the domain gone: the mode comes, nothing is told", first, "");
+	check("mode unset, the domain gone: the mode comes, EVPN is off",
+	      zebra_evpn_on() ? "on" : "off", "off");
+	declare(BD("bd1", "101"));
+	check_told("mode unset, the domain gone: declared again, it starts", first, "start 101");
+	check_held("mode unset, the domain gone: declared again, one instance",
+		   "101 0 MACs, 0 VTEPs; 102 none");
+}
+
 /* A local segment is the first one while EVPN is off: detection of duplicates is off with it. */
 static void segment_off(const char *when)
 {
@@ -2441,6 +2490,62 @@ static const char *ep_df(void)
 	return CHECK_FLAG(ep_es->flags, ZEBRA_EVPNES_NON_DF) ? "blocks" : "forwards";
 }
 
+/* The messages about a VNI, a segment and a segment's VNI ("evi") from first on, in order */
+static void check_segment_sent(const char *name, unsigned int first, const char *want)
+{
+	static const struct {
+		uint16_t command;
+		const char *text;
+	} said[] = {
+		{ ZEBRA_VNI_ADD, "start" },	   { ZEBRA_VNI_DEL, "end" },
+		{ ZEBRA_LOCAL_ES_ADD, "segment" }, { ZEBRA_LOCAL_ES_DEL, "no segment" },
+		{ ZEBRA_LOCAL_ES_EVI_ADD, "evi" }, { ZEBRA_LOCAL_ES_EVI_DEL, "no evi" },
+	};
+	char got[512] = "";
+	const struct sent *m;
+	unsigned int i;
+	size_t j;
+
+	zebra_settle();
+	for (i = first; i < sent_count(); i++) {
+		m = sent_at(i);
+		for (j = 0; j < array_size(said); j++) {
+			if (m->command != said[j].command)
+				continue;
+			snprintfrr(got + strlen(got), sizeof(got) - strlen(got), "%s%s",
+				   got[0] ? ", " : "", said[j].text);
+			if (m->vni)
+				snprintfrr(got + strlen(got), sizeof(got) - strlen(got), " %u",
+					   m->vni);
+		}
+	}
+	check(name, got, want);
+}
+
+/* The domain is renamed on a node with a segment, whose VLAN is that of VNI 101. */
+static bool renamed_svd;
+
+static void renamed_segment_rows(void)
+{
+	unsigned int first;
+
+	both_told(renamed_svd);
+	first = sent_count();
+	ep_segment();
+	check_segment_sent("renamed, a segment: before, it is told", first, "segment, evi");
+	check_base("renamed, a segment: before, the base", "101 192.0.2.1");
+	first = sent_count();
+	declare_as("dc2", "default", true, "", DC2_BDS);
+	check_segment_sent("renamed, a segment: it goes once and comes once", first,
+			   "no evi, end 101, no segment, end 102, start 101, segment, evi, start 102");
+	check_base("renamed, a segment: the base again", "101 192.0.2.1");
+	check("renamed, a segment: its peer still forwards", ep_df(), "blocks");
+	check_held("renamed, a segment: both VNIs are new", BOTH_NEW);
+	first = sent_count();
+	declare_as("dc2", "default", true, "", DC2_BDS);
+	check_segment_sent("renamed, a segment: the same commit again sends nothing", first, "");
+}
+
 /* A link message of a device in the bridge, its address is source */
 static void ep_source(const struct interface *vx, vni_t vni, bool single, const char *source)
 {
@@ -2753,11 +2858,21 @@ int main(int argc, char **argv)
 	printf("-- a bgpd that outlived the last zebra\n");
 	bgpd_outlived = true;
 	in_child("first mode, bgpd outlived the last zebra: ran to the end", first_mode_rows);
+	printf("-- the mode unset, a bgpd\n");
+	in_child("mode unset, the domain gone, a bgpd: ran to the end", unset_no_domain_rows);
+	printf("-- the mode unset, no bgpd yet\n");
+	unset_no_bgpd = true;
+	in_child("mode unset, the domain gone, no bgpd yet: ran to the end", unset_no_domain_rows);
 	state_the_mode();
 	kernel_reads_end();
 
 	changes_all();
 	in_child("renamed with more: ran to the end", renamed_with_rows);
+	printf("-- a device per VNI\n");
+	in_child("renamed, a segment, a device per VNI: ran to the end", renamed_segment_rows);
+	printf("-- a single device\n");
+	renamed_svd = true;
+	in_child("renamed, a segment, a single device: ran to the end", renamed_segment_rows);
 	in_child("unchanged: ran to the end", unchanged_rows);
 	in_child("order: ran to the end", order_rows);
 	in_child("order, moved: ran to the end", order_moved_rows);

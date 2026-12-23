@@ -9,6 +9,47 @@ class TestZebraEvpnL2(frrtest.TestMultiOut):
     program = "./test_zebra_evpn_l2"
 
 
+OFF_SHOWS = [
+    "show evpn mac vni all vtep 192.0.2.1",
+    "show evpn mac vni all vtep 192.0.2.1 json",
+    "show evpn mac vni all",
+    "show evpn mac vni all json",
+    "show evpn mac vni all detail",
+    "show evpn mac vni all detail json",
+    "show evpn mac vni all duplicate",
+    "show evpn mac vni 101",
+    "show evpn mac vni 101 json",
+    "show evpn mac vni 101 mac 02:00:00:00:01:01",
+    "show evpn mac vni 101 vtep 192.0.2.1",
+    "show evpn mac vni 101 duplicate",
+    "show evpn arp-cache vni all",
+    "show evpn arp-cache vni all json",
+    "show evpn arp-cache vni all detail",
+    "show evpn arp-cache vni all duplicate",
+    "show evpn arp-cache vni 101",
+    "show evpn arp-cache vni 101 ip 10.1.0.1",
+    "show evpn arp-cache vni 101 vtep 192.0.2.1",
+    "show evpn arp-cache vni 101 duplicate",
+    "show evpn vni",
+    "show evpn vni json",
+    "show evpn vni detail",
+    "show evpn vni 101",
+    "show evpn es-evi",
+    "show evpn es-evi json",
+    "show evpn es-evi vni 101",
+    "show evpn",
+    "show evpn json",
+    "show evpn domain",
+    "show evpn domain json",
+]
+
+
+def off_shows(when):
+    "Every show while EVPN is off, in the order the program asks."
+    for show in OFF_SHOWS:
+        TestZebraEvpnL2.okfail("off, %s: %s" % (when, show))
+
+
 for bgpd in ["a new bgpd", "bgpd outlived the last zebra"]:
     for case in [
         "first mode: no instance",
@@ -22,6 +63,21 @@ for bgpd in ["a new bgpd", "bgpd outlived the last zebra"]:
         "first mode: all asked for, the end behind them",
         "first mode: in step",
         "first mode, %s: ran to the end" % bgpd,
+    ]:
+        TestZebraEvpnL2.okfail(case)
+
+for bgpd in ["a bgpd", "no bgpd yet"]:
+    TestZebraEvpnL2.okfail("mode unset, the domain gone: no domain")
+    off_shows("the domain gone, the mode unset")
+    for case in [
+        "mode unset, the domain gone: no instance",
+        "mode unset, the domain gone: nothing is sent",
+        "mode unset, the domain gone: the mode comes, no instance",
+        "mode unset, the domain gone: the mode comes, nothing is told",
+        "mode unset, the domain gone: the mode comes, EVPN is off",
+        "mode unset, the domain gone: declared again, it starts",
+        "mode unset, the domain gone: declared again, one instance",
+        "mode unset, the domain gone, %s: ran to the end" % bgpd,
     ]:
         TestZebraEvpnL2.okfail(case)
 
@@ -51,6 +107,24 @@ for case in [
     "renamed, the transport enabled: both are new",
     "renamed, the transport enabled: both start",
     "renamed with more: ran to the end",
+]:
+    TestZebraEvpnL2.okfail(case)
+
+for device in ["a device per VNI", "a single device"]:
+    for case in [
+        "before: both have what bgpd told",
+        "renamed, a segment: before, it is told",
+        "renamed, a segment: before, the base",
+        "renamed, a segment: it goes once and comes once",
+        "renamed, a segment: the base again",
+        "renamed, a segment: its peer still forwards",
+        "renamed, a segment: both VNIs are new",
+        "renamed, a segment: the same commit again sends nothing",
+        "renamed, a segment, %s: ran to the end" % device,
+    ]:
+        TestZebraEvpnL2.okfail(case)
+
+for case in [
     "before: both have what bgpd told",
     "unchanged: the same tree again sends nothing",
     "unchanged: nor in another order",
@@ -282,47 +356,6 @@ for case in [
     "read fails: ran to the end",
 ]:
     TestZebraEvpnL2.okfail(case)
-
-OFF_SHOWS = [
-    "show evpn mac vni all vtep 192.0.2.1",
-    "show evpn mac vni all vtep 192.0.2.1 json",
-    "show evpn mac vni all",
-    "show evpn mac vni all json",
-    "show evpn mac vni all detail",
-    "show evpn mac vni all detail json",
-    "show evpn mac vni all duplicate",
-    "show evpn mac vni 101",
-    "show evpn mac vni 101 json",
-    "show evpn mac vni 101 mac 02:00:00:00:01:01",
-    "show evpn mac vni 101 vtep 192.0.2.1",
-    "show evpn mac vni 101 duplicate",
-    "show evpn arp-cache vni all",
-    "show evpn arp-cache vni all json",
-    "show evpn arp-cache vni all detail",
-    "show evpn arp-cache vni all duplicate",
-    "show evpn arp-cache vni 101",
-    "show evpn arp-cache vni 101 ip 10.1.0.1",
-    "show evpn arp-cache vni 101 vtep 192.0.2.1",
-    "show evpn arp-cache vni 101 duplicate",
-    "show evpn vni",
-    "show evpn vni json",
-    "show evpn vni detail",
-    "show evpn vni 101",
-    "show evpn es-evi",
-    "show evpn es-evi json",
-    "show evpn es-evi vni 101",
-    "show evpn",
-    "show evpn json",
-    "show evpn domain",
-    "show evpn domain json",
-]
-
-
-def off_shows(when):
-    "Every show while EVPN is off, in the order the program asks."
-    for show in OFF_SHOWS:
-        TestZebraEvpnL2.okfail("off, %s: %s" % (when, show))
-
 
 off_shows("no domain yet")
 
