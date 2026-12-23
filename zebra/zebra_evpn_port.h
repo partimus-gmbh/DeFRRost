@@ -179,11 +179,11 @@ struct zevpn_port_part {
 	/* asked again since when and why, none while there is no doubt */
 	enum zevpn_port_why why;
 	int64_t doubt_since;
-	/* of the last answer if it was not taken */
-	enum zevpn_port_bad bad;
+	/* of the last answer if it was the kernel's error */
 	int error;
-	/* unreadable answers since the last one that was taken */
+	/* unreadable answers since the last one that was taken, and why the last of them was */
 	uint32_t unreadable;
+	enum zevpn_port_bad bad;
 
 	/* when the last question that reached the port was sent */
 	bool asked;

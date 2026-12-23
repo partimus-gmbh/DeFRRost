@@ -481,9 +481,9 @@ static void not_taken(struct zevpn_port_part *part, const struct zevpn_port_verd
 	if (!part->why)
 		part->doubt_since = now;
 	part->why = verdict->why;
-	part->bad = verdict->bad;
 	part->error = verdict->error;
 	if (verdict->why == ZEVPN_PORT_WHY_UNREADABLE) {
+		part->bad = verdict->bad;
 		out->tell_unreadable = !part->unreadable;
 		if (part->unreadable < UINT32_MAX)
 			part->unreadable++;
