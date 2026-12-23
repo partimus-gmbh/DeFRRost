@@ -31,7 +31,6 @@
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_mh.h"
-#include "zebra/zebra_nhg.h"
 
 /* definitions */
 
@@ -376,9 +375,6 @@ void zebra_l2_vxlanif_add_update(struct interface *ifp,
 		ctx.chgflags = chgflags;
 		zebra_vxlan_if_update(ifp, &ctx);
 	}
-
-	if (CHECK_FLAG(chgflags, ZEBRA_VXLIF_LOCAL_IP_CHANGE) && IS_ZEBRA_VXLAN_IF_SVD(zif))
-		zebra_nhg_svd_changed(ifp);
 }
 
 /*

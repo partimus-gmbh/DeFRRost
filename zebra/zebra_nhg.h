@@ -454,10 +454,10 @@ extern enum nhg_evpn_labels nexthop_list_set_evpn_dvni(struct nexthop_group *nhg
 
 /*
  * An SVD-backed L3VNI came up or went down, which offers its single VXLAN
- * device to downstream VNI nexthops or takes it back, or a single VXLAN
- * device changed its endpoint (zebra_vxlan_if_endpoint()), the tunnel
- * source of the nexthops that leave through it: downstream VNI nexthops
- * choose their device and tunnel source again. A device that comes, goes
+ * device to downstream VNI nexthops or takes it back, or it holds another
+ * source (zevpn_ep_look()), the tunnel source of the nexthops that leave
+ * through the device it lends: downstream VNI nexthops choose their device
+ * and tunnel source again. A device that comes, goes
  * or changes its state does so through the L3VNIs it carries.
  */
 extern void zebra_nhg_svd_changed(const struct interface *ifp);
