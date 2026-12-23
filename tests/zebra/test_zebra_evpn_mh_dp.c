@@ -931,6 +931,8 @@ static bool ledger_empty(const struct ledger *l)
 
 enum answer {
 	ANSWER_FAILED,
+	/* the qdisc or the device went between two questions: what is there now is not told */
+	ANSWER_CHANGED,
 	ANSWER_NO_DEVICE,
 	ANSWER_NO_QDISC,
 	/* a filter alone, then two pairs */
@@ -981,13 +983,13 @@ static void ledger_write(struct ledger *l, const struct happening *h)
 		l->seen = false;
 		return;
 	}
-	if (!l->here && h->kind == ZEVPN_DP_EVIDENCE_LOOK && h->answer == ANSWER_FAILED)
+	if (!l->here && h->kind == ZEVPN_DP_EVIDENCE_LOOK && h->answer <= ANSWER_CHANGED)
 		return;
 	l->here = true;
 	l->record = h->record;
 	if (h->kind == ZEVPN_DP_EVIDENCE_PUT)
 		l->plain |= 1u << h->put;
-	if (h->kind != ZEVPN_DP_EVIDENCE_LOOK || h->answer == ANSWER_FAILED)
+	if (h->kind != ZEVPN_DP_EVIDENCE_LOOK || h->answer <= ANSWER_CHANGED)
 		return;
 	l->old_drop = (shows & drops) && (l->old_drop || !l->looked);
 	l->seen = true;
@@ -1007,7 +1009,9 @@ static void answers_make(void)
 		answers[i].place = ZEBRA_TC_PLACE_CLSACT;
 		if (i == ANSWER_FAILED)
 			answers[i].error = EIO;
-		if (i == ANSWER_NO_DEVICE)
+		if (i == ANSWER_CHANGED)
+			answers[i].error = EAGAIN;
+		if (i == ANSWER_NO_DEVICE || i == ANSWER_CHANGED)
 			answers[i].place = ZEBRA_TC_PLACE_NO_DEVICE;
 		if (i == ANSWER_NO_QDISC)
 			answers[i].place = ZEBRA_TC_PLACE_NONE;
@@ -1138,9 +1142,12 @@ static bool evidence_failed_look(void)
 	const struct happening never[] = { LISTED(1), LOOK(1, ANSWER_FAILED) };
 	const struct happening after[] = { LISTED(1), LOOK(1, SHOWS(SHOWN_BIAS_3)),
 					   LOOK(1, ANSWER_FAILED) };
+	const struct happening changed[] = { LISTED(1), LOOK(1, SHOWS(SHOWN_BIAS_3)),
+					     LOOK(1, ANSWER_CHANGED) };
 
 	return evidence_after(never, array_size(never), everything, false) &&
-	       evidence_after(after, array_size(after), effects[SHOWN_BIAS_3].plain, false);
+	       evidence_after(after, array_size(after), effects[SHOWN_BIAS_3].plain, false) &&
+	       evidence_after(changed, array_size(changed), effects[SHOWN_BIAS_3].plain, false);
 }
 
 /* On a bridge it cannot mark, or it would wait for itself to go. */
