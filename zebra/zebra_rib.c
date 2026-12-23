@@ -55,6 +55,7 @@
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_script.h"
 #include "zebra/zebra_tc.h"
+#include "zebra/zserv.h"
 
 DEFINE_MGROUP(ZEBRA, "zebra");
 
@@ -3225,6 +3226,13 @@ static void process_subq_finished_startup(struct listnode *lnode)
 	zebra_main_router_started();
 }
 
+/* An item left the meta queue: there is room for the client that waits. */
+static void meta_queue_item_gone(struct meta_queue *mq)
+{
+	mq->size--;
+	zserv_wake_waiting();
+}
+
 /*
  * Examine the specified subqueue; process one entry and return 1 if
  * there is a node, return 0 otherwise.
@@ -3299,7 +3307,7 @@ static wq_item_status meta_queue_process(struct work_queue *dummy, void *data)
 
 	for (i = 0; i < MQ_SIZE; i++)
 		if (process_subq(mq->subq[i], i)) {
-			mq->size--;
+			meta_queue_item_gone(mq);
 			break;
 		}
 	return mq->size ? WQ_REQUEUE : WQ_SUCCESS;
@@ -3467,7 +3475,7 @@ static int rib_meta_queue_nhg_process(struct meta_queue *mq, void *data,
 	for (ALL_LIST_ELEMENTS(mq->subq[qindex], node, nnode, ow)) {
 		if (ow->type == WQ_NHG_WRAPPER_TYPE_NHG && ow->u.nhe->id == nhe->id) {
 			list_delete_node(mq->subq[qindex], node);
-			mq->size--;
+			meta_queue_item_gone(mq);
 			atomic_fetch_sub_explicit(&mq->total_metaq, 1, memory_order_relaxed);
 			atomic_fetch_sub_explicit(&mq->total_subq[qindex], 1, memory_order_relaxed);
 			zebra_nhg_free(ow->u.nhe);
@@ -3927,7 +3935,7 @@ void zebra_rib_queue_evpn_client_gone(const struct zserv *client)
 			continue;
 		XFREE(MTYPE_WQ_WRAPPER, w);
 		list_delete_node(l, node);
-		zrouter.mq->size--;
+		meta_queue_item_gone(zrouter.mq);
 		n++;
 	}
 	if (n && IS_ZEBRA_DEBUG_RIB_DETAILED)
@@ -3972,7 +3980,7 @@ static void evpn_meta_queue_free(struct meta_queue *mq, struct list *l,
 		XFREE(MTYPE_WQ_WRAPPER, w);
 
 		list_delete_node(l, node);
-		mq->size--;
+		meta_queue_item_gone(mq);
 	}
 }
 
@@ -4004,7 +4012,7 @@ static void nhg_meta_queue_free(struct meta_queue *mq, struct list *l,
 		XFREE(MTYPE_WQ_WRAPPER, w);
 
 		list_delete_node(l, node);
-		mq->size--;
+		meta_queue_item_gone(mq);
 	}
 }
 
@@ -4027,7 +4035,7 @@ static void early_label_meta_queue_free(struct meta_queue *mq, struct list *l,
 		node->data = NULL;
 		XFREE(MTYPE_WQ_WRAPPER, w);
 		list_delete_node(l, node);
-		mq->size--;
+		meta_queue_item_gone(mq);
 	}
 }
 
@@ -4060,7 +4068,7 @@ static void rib_meta_queue_free(struct meta_queue *mq, struct list *l,
 		route_unlock_node(rnode);
 		node->data = NULL;
 		list_delete_node(l, node);
-		mq->size--;
+		meta_queue_item_gone(mq);
 	}
 }
 
@@ -4082,7 +4090,7 @@ static void early_route_meta_queue_free(struct meta_queue *mq, struct list *l,
 		early_route_memory_free(ere);
 		node->data = NULL;
 		list_delete_node(l, node);
-		mq->size--;
+		meta_queue_item_gone(mq);
 	}
 }
 
@@ -4099,7 +4107,7 @@ static void rib_meta_queue_gr_run_free(struct meta_queue *mq, struct list *l,
 		XFREE(MTYPE_WQ_WRAPPER, gr_run);
 		node->data = NULL;
 		list_delete_node(l, node);
-		mq->size--;
+		meta_queue_item_gone(mq);
 	}
 }
 
@@ -4114,7 +4122,7 @@ static void rib_meta_queue_finished_startup_free(struct meta_queue *mq, struct l
 		XFREE(MTYPE_WQ_WRAPPER, data);
 		node->data = NULL;
 		list_delete_node(l, node);
-		mq->size--;
+		meta_queue_item_gone(mq);
 	}
 }
 
@@ -4528,7 +4536,7 @@ void rib_meta_queue_early_route_cleanup(const struct prefix *p, afi_t afi, safi_
 			list_delete_node(zrouter.mq->subq[META_QUEUE_EARLY_ROUTE], node);
 
 			/* Update counters */
-			zrouter.mq->size--;
+			meta_queue_item_gone(zrouter.mq);
 			atomic_fetch_sub_explicit(&zrouter.mq->total_metaq, 1,
 						  memory_order_relaxed);
 			atomic_fetch_sub_explicit(&zrouter.mq->total_subq[META_QUEUE_EARLY_ROUTE],
