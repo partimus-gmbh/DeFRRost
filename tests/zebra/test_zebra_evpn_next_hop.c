@@ -17,6 +17,7 @@
  * the L3VNI that comes up has it there again without a word of bgpd.
  * The last entry gone, nothing is left, and a next hop read from the kernel
  * that no entry names leaves with the sweep.
+ * A next hop that a sweep ends leaves its router MAC like a withdrawn one.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -155,6 +156,16 @@ static void kernel_remove(const struct interface *ifp, bool neighbor, const stru
 		row->ifp = NULL;
 }
 
+/* The remote MACs written, "=ADDRESS" for a row and "-ADDRESS" for its end, joined by " " */
+static char mac_writes[512];
+
+static void mac_written(char how, const struct ipaddr *vtep_ip)
+{
+	size_t n = strlen(mac_writes);
+
+	snprintfrr(mac_writes + n, sizeof(mac_writes) - n, "%s%c%pIA", n ? " " : "", how, vtep_ip);
+}
+
 /* zebra's writes to the dataplane, in place of its own functions (-Wl,--wrap) */
 enum zebra_dplane_result __wrap_dplane_rem_mac_add(const struct interface *ifp,
 						   const struct interface *bridge_ifp,
@@ -163,6 +174,7 @@ enum zebra_dplane_result __wrap_dplane_rem_mac_add(const struct interface *ifp,
 						   uint32_t nhg_id, bool was_static)
 {
 	kernel_write(ifp, false, mac);
+	mac_written('=', vtep_ip);
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
 
@@ -172,6 +184,7 @@ enum zebra_dplane_result __wrap_dplane_rem_mac_del(const struct interface *ifp,
 						   vni_t vni, struct ipaddr *vtep_ip)
 {
 	kernel_remove(ifp, false, mac);
+	mac_written('-', vtep_ip);
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
 
@@ -879,10 +892,161 @@ static void rows(const char *device)
 	check_next_hop(device, "a sweep, no route has named it", NOTHING);
 }
 
-/* The devices of one run stay: each kind runs in a child of its own. */
-static void in_child(const char *device)
+/* the next hops of one router MAC in a sweep, for IPv4 and IPv6 VTEPs */
+static const char *const swept[][3] = {
+	{ "198.51.100.1", "198.51.100.2", "198.51.100.3" },
+	{ "2001:db8::1", "2001:db8::2", "2001:db8::3" },
+};
+
+/* bgpd's word that a segment of RED has nh behind RMAC_A, or no longer */
+static void segment_hold(const char *nh, bool add)
 {
-	char title[64];
+	struct prefix_evpn p = { .family = AF_EVPN, .prefixlen = sizeof(struct evpn_addr) * 8 };
+	struct evpn_nh_holder holder = { .vrf_id = VRF_UNKNOWN };
+	struct ethaddr mac;
+	struct ipaddr vtep;
+
+	assert(str2ipaddr(nh, &vtep) == 0);
+	p.prefix.route_type = BGP_EVPN_AD_ROUTE;
+	p.prefix.ead_addr.ip.ipa_type = IPADDR_V4;
+	prefix_copy(&holder.p, &p);
+	prefix_str2mac(RMAC_A, &mac);
+	if (add)
+		zebra_vxlan_evpn_vrf_route_add(RED_ID, &mac, &vtep, &holder);
+	else
+		zebra_vxlan_evpn_vrf_route_del(RED_ID, &vtep, &holder);
+}
+
+/* zebra reads nh behind RMAC_A from the kernel, a neighbor of the SVI */
+static void kernel_reads(const char *nh)
+{
+	struct ethaddr mac;
+	struct ipaddr vtep;
+
+	assert(str2ipaddr(nh, &vtep) == 0);
+	prefix_str2mac(RMAC_A, &mac);
+	zrouter.graceful_restart = true;
+	zebra_vxlan_handle_kernel_neigh_update(red_svi, bridge, &vtep, &mac, NUD_NOARP, true,
+					       false, false, false);
+	zrouter.graceful_restart = false;
+}
+
+static void rmac_ages(struct hash_bucket *bucket, void *arg)
+{
+	struct zebra_mac *zrmac = bucket->data;
+
+	zrmac->gr_refresh_time = 0;
+}
+
+/* bgpd comes back: all of the L3VNI is older than the time returned, what it tells is not */
+static uint64_t bgpd_restarts(struct zebra_l3vni *zl3vni)
+{
+	struct zebra_neigh *n;
+
+	frr_each (zebra_neigh_db, zl3vni->nh_table, n)
+		n->gr_refresh_time = 0;
+	hash_iterate(zl3vni->rmac_table, rmac_ages, NULL);
+	return 1;
+}
+
+/* what zebra wrote of router MACs since the last look */
+static void sweep_wrote(const char *device, const char *family, const char *name, const char *want)
+{
+	char text[128];
+
+	snprintfrr(text, sizeof(text), "%s: router MAC, %s: %s", device, family, name);
+	check(text, mac_writes, want);
+	mac_writes[0] = '\0';
+}
+
+/*
+ * A next hop that bgpd did not tell again leaves its router MAC with the
+ * sweep, as one that is withdrawn does: the row never goes to it later, and
+ * leaves it if it is there.
+ */
+static void rmac_sweeps(const char *device)
+{
+	struct zebra_l3vni *zl3vni;
+	struct interface *vx;
+	struct ethaddr mac;
+	struct ipaddr row;
+	uint64_t restart;
+
+	declare_red();
+	vx = vxlan_new("vx-sweep", is_svd(device), RED_L3VNI, RED_VLAN);
+	svi_up(red_svi, true);
+	vxlan_up(vx, true);
+	zl3vni = zl3vni_lookup(RED_L3VNI);
+	assert(is_l3vni_oper_up(zl3vni));
+	prefix_str2mac(RMAC_A, &mac);
+
+	for (unsigned int i = 0; i < array_size(swept); i++) {
+		const char *const *nh = swept[i];
+		const char *family = i ? "IPv6" : "IPv4";
+		char second[64], third[64], gone_second[64], gone_first[64];
+
+		snprintfrr(second, sizeof(second), "=%s", nh[1]);
+		snprintfrr(third, sizeof(third), "=%s", nh[2]);
+		snprintfrr(gone_first, sizeof(gone_first), "-%s", nh[0]);
+		snprintfrr(gone_second, sizeof(gone_second), "-%s", nh[1]);
+
+		/* the first is not told again */
+		for (unsigned int j = 0; j < 3; j++)
+			segment_hold(nh[j], true);
+		restart = bgpd_restarts(zl3vni);
+		segment_hold(nh[1], true);
+		segment_hold(nh[2], true);
+		mac_writes[0] = '\0';
+		zebra_evpn_stale_entries_cleanup(restart);
+		sweep_wrote(device, family, "a sweep ends one that is not chosen", "");
+		segment_hold(nh[2], false);
+		sweep_wrote(device, family, "then the chosen one leaves", second);
+		segment_hold(nh[1], false);
+		sweep_wrote(device, family, "then the last one leaves", gone_second);
+
+		/* the row went to one that the sweep ends */
+		for (unsigned int j = 0; j < 3; j++)
+			segment_hold(nh[j], true);
+		restart = bgpd_restarts(zl3vni);
+		segment_hold(nh[2], true);
+		segment_hold(nh[0], true);
+		segment_hold(nh[0], false);
+		mac_writes[0] = '\0';
+		zebra_evpn_stale_entries_cleanup(restart);
+		sweep_wrote(device, family, "a sweep ends the chosen one", third);
+		segment_hold(nh[2], false);
+		mac_writes[0] = '\0';
+
+		/* the only one that was told again left before the sweep */
+		segment_hold(nh[0], true);
+		segment_hold(nh[1], true);
+		restart = bgpd_restarts(zl3vni);
+		segment_hold(nh[1], true);
+		segment_hold(nh[1], false);
+		mac_writes[0] = '\0';
+		zebra_evpn_stale_entries_cleanup(restart);
+		sweep_wrote(device, family, "a sweep ends the last one", gone_first);
+		zl3vni_remote_flush(zl3vni);
+		mac_writes[0] = '\0';
+
+		/* two next hops from before zebra's start, which no route has told yet */
+		assert(str2ipaddr(nh[0], &row) == 0);
+		zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &mac, row);
+		kernel_reads(nh[0]);
+		kernel_reads(nh[1]);
+		segment_hold(nh[1], false);
+		sweep_wrote(device, family, "one of two read from the kernel leaves", "");
+		segment_hold(nh[0], false);
+		sweep_wrote(device, family, "the other one read from the kernel leaves",
+			    gone_first);
+		zl3vni_remote_flush(zl3vni);
+	}
+}
+
+/* The devices of one run stay: each kind runs in a child of its own. */
+static void in_child(const char *device, void (*cases)(const char *device), const char *what)
+{
+	char title[128];
 	int status = 0;
 	pid_t pid;
 
@@ -890,7 +1054,7 @@ static void in_child(const char *device)
 	pid = fork();
 	assert(pid >= 0);
 	if (!pid) {
-		rows(device);
+		cases(device);
 		fflush(NULL);
 		/* a status of its own for failed cases: a sanitizer's end has 1 */
 		_exit(failed ? 3 : 0);
@@ -898,7 +1062,7 @@ static void in_child(const char *device)
 	waitpid(pid, &status, 0);
 	if (!WIFEXITED(status) || WEXITSTATUS(status))
 		failed = 1;
-	snprintfrr(title, sizeof(title), "%s: the cases ran to their end", device);
+	snprintfrr(title, sizeof(title), "%s: the cases%s ran to their end", device, what);
 	check(title, WIFEXITED(status) && WEXITSTATUS(status) != 1 ? "ended" : "died", "ended");
 }
 
@@ -950,9 +1114,11 @@ int main(int argc, char **argv)
 	zebra_vxlan_evpn_declared_set(false, VRF_DEFAULT_NAME);
 	zrouter.mgmt_config_ready = true;
 
-	in_child(OWN_DEVICE);
-	in_child(SVD);
-	in_child(SVD_DOWNSTREAM);
+	in_child(OWN_DEVICE, rows, "");
+	in_child(SVD, rows, "");
+	in_child(SVD_DOWNSTREAM, rows, "");
+	in_child(OWN_DEVICE, rmac_sweeps, " of a sweep");
+	in_child(SVD, rmac_sweeps, " of a sweep");
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

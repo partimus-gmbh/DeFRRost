@@ -57,3 +57,19 @@ for device in ["own device", "svd", "svd, another VNI"]:
         # a device of its own has no next hops of a single device
         if device != "own device" or case != "the show has the device's paths":
             TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
+
+for device in ["own device", "svd"]:
+    for family in ["IPv4", "IPv6"]:
+        for case in [
+            "a sweep ends one that is not chosen",
+            "then the chosen one leaves",
+            "then the last one leaves",
+            "a sweep ends the chosen one",
+            "a sweep ends the last one",
+            "one of two read from the kernel leaves",
+            "the other one read from the kernel leaves",
+        ]:
+            TestZebraEvpnNextHop.okfail(
+                "%s: router MAC, %s: %s" % (device, family, case)
+            )
+    TestZebraEvpnNextHop.okfail("%s: the cases of a sweep ran to their end" % device)
