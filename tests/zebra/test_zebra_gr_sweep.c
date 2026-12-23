@@ -458,7 +458,10 @@ static void large_instance(void)
 	/* one without graceful restart loses its routes with its session, not instance 45's */
 	link_entry(17, entry(ZEBRA_ROUTE_OSPF, 301, 0, RIB_SESSION_ZEBRA));
 	link_entry(18, entry(ZEBRA_ROUTE_OSPF, 45, 0, RIB_SESSION_ZEBRA));
-	rib_score_proto_table(ZEBRA_ROUTE_OSPF, 301, table());
+	rib_sweep_client(&(struct rib_sweep){ .proto = ZEBRA_ROUTE_OSPF,
+					      .instance = 301,
+					      .cut = RIB_CUT_ALL },
+			 0);
 	check("the end of an instance above 255 takes its routes", !present(17));
 	check("the end of an instance above 255 keeps those of another one", present(18));
 }

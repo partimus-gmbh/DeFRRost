@@ -216,6 +216,8 @@ enum wq_label_types {
 struct wq_label_wrapper {
 	enum wq_label_types type;
 	vrf_id_t vrf_id;
+	/* the number of the session that said it, RIB_SESSION_ZEBRA for zebra's own */
+	uint32_t session;
 
 	struct prefix p;
 	enum lsp_types_t ltype;
@@ -2824,6 +2826,18 @@ static void early_route_memory_free(struct zebra_early_route *ere)
 	XFREE(MTYPE_WQ_WRAPPER, ere);
 }
 
+/* The table gets a route of the VRF, see struct rib_table_info. */
+static void rib_table_route_enters(struct route_table *table, vrf_id_t vrf_id)
+{
+	struct rib_table_info *info = rib_table_info(table);
+
+	if (!info->has_routes)
+		info->routes_vrf = vrf_id;
+	else if (info->routes_vrf != vrf_id)
+		info->has_several_vrfs = true;
+	info->has_routes = true;
+}
+
 static void process_subq_early_route_add(struct zebra_early_route *ere)
 {
 	struct route_entry *re = ere->re;
@@ -3006,6 +3020,7 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 	}
 
 	SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
+	rib_table_route_enters(table, re->vrf_id);
 	rib_addnode(rn, re);
 
 	dest = rib_dest_from_rnode(rn);
@@ -3682,6 +3697,7 @@ void mpls_ftn_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type, struct pr
 
 	w->type = WQ_LABEL_FTN_UNINSTALL;
 	w->vrf_id = zvrf->vrf->vrf_id;
+	w->session = RIB_SESSION_ZEBRA;
 	w->p = *prefix;
 	w->ltype = type;
 	w->route_type = route_type;
@@ -3695,13 +3711,14 @@ void mpls_ftn_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type, struct pr
 }
 
 void mpls_zapi_labels_process(bool add_p, bool replace_p, struct zebra_vrf *zvrf,
-			      const struct zapi_labels *zl)
+			      const struct zapi_labels *zl, uint32_t session)
 {
 	struct wq_label_wrapper *w;
 
 	w = XCALLOC(MTYPE_WQ_WRAPPER, sizeof(struct wq_label_wrapper));
 	w->type = WQ_LABEL_LABELS_PROCESS;
 	w->vrf_id = zvrf->vrf->vrf_id;
+	w->session = session;
 	w->add_p = add_p;
 	w->replace_p = replace_p;
 	w->zl = *zl;
@@ -3710,6 +3727,28 @@ void mpls_zapi_labels_process(bool add_p, bool replace_p, struct zebra_vrf *zvrf
 		zlog_debug("Early Label Handling: Labels Process");
 
 	mq_add_handler(w, early_label_meta_queue_add);
+}
+
+/*
+ * The session ends, and its entries with it. An add applied after that would
+ * make one nobody ends, or put a label of the life before on a route the next
+ * session said. A delete is done: it names what the session itself said.
+ */
+void mpls_zapi_labels_client_gone(const struct zserv *client)
+{
+	struct list *l = zrouter.mq ? zrouter.mq->subq[META_QUEUE_EARLY_LABEL] : NULL;
+	struct listnode *node, *nnode;
+	struct wq_label_wrapper *w;
+
+	if (!l)
+		return;
+	for (ALL_LIST_ELEMENTS(l, node, nnode, w)) {
+		if (w->session != zserv_client_number(client) || !w->add_p)
+			continue;
+		XFREE(MTYPE_WQ_WRAPPER, w);
+		list_delete_node(l, node);
+		meta_queue_item_gone(zrouter.mq);
+	}
 }
 
 /* Add route_node to work queue and schedule processing */
@@ -4179,18 +4218,13 @@ static void rib_meta_queue_free(struct meta_queue *mq, struct list *l,
 }
 
 static void early_route_meta_queue_free(struct meta_queue *mq, struct list *l,
-					const struct zebra_vrf *zvrf, uint8_t proto,
-					uint16_t instance)
+					const struct zebra_vrf *zvrf)
 {
 	struct zebra_early_route *ere;
 	struct listnode *node, *nnode;
 
 	for (ALL_LIST_ELEMENTS(l, node, nnode, ere)) {
 		if (zvrf && ere->re->vrf_id != zvrf->vrf->vrf_id)
-			continue;
-
-		if (proto != ZEBRA_ROUTE_ALL &&
-		    (proto != ere->re->type || instance != ere->re->instance))
 			continue;
 
 		early_route_memory_free(ere);
@@ -4250,8 +4284,7 @@ void meta_queue_free(struct meta_queue *mq, struct zebra_vrf *zvrf)
 			evpn_meta_queue_free(mq, mq->subq[i], zvrf);
 			break;
 		case META_QUEUE_EARLY_ROUTE:
-			early_route_meta_queue_free(mq, mq->subq[i], zvrf,
-						    ZEBRA_ROUTE_ALL, 0);
+			early_route_meta_queue_free(mq, mq->subq[i], zvrf);
 			break;
 		case META_QUEUE_EARLY_LABEL:
 			early_label_meta_queue_free(mq, mq->subq[i], zvrf);
@@ -5407,46 +5440,113 @@ void rib_sweep_route(struct event *t)
 	zsend_redistribute_snapshot_ends_release();
 }
 
-/* Remove specific by protocol routes from 'table'. */
-unsigned long rib_score_proto_table(uint8_t proto, unsigned short instance,
-				    struct route_table *table)
+static bool rib_sweep_is_for(const struct rib_sweep *sweep, afi_t afi, safi_t safi)
 {
+	if (sweep->afi != AFI_UNSPEC && sweep->afi != afi)
+		return false;
+	return sweep->safis == RIB_SWEEP_EVERY_SAFI ||
+	       (sweep->safis == RIB_SWEEP_UNICAST) == (safi == SAFI_UNICAST);
+}
+
+static bool rib_sweep_is_for_vrf(const struct rib_sweep *sweep, vrf_id_t vrf_id)
+{
+	return !sweep->of_vrf || sweep->of_vrf(sweep, vrf_id);
+}
+
+/* whether the client's entry is stale, in a family and a VRF the sweep is for */
+static bool rib_sweep_takes(const struct rib_sweep *sweep, const struct route_entry *re)
+{
+	return re->type == sweep->proto && re->instance == sweep->instance &&
+	       rib_session_is_stale(re->session, sweep->cut);
+}
+
+static unsigned long rib_sweep_table_of_client(const struct rib_sweep *sweep,
+					       struct route_table *table, unsigned long max)
+{
+	struct rib_table_info *info = rib_table_info(table);
+	struct route_entry *re, *next;
+	struct nexthop *nexthop;
 	struct route_node *rn;
-	struct route_entry *re;
-	struct route_entry *next;
+	bool has_routes = false, has_several_vrfs = false, meant = false;
+	vrf_id_t vrf_id = VRF_UNKNOWN;
 	unsigned long n = 0;
 
-	if (table)
-		for (rn = route_top(table); rn; rn = srcdest_route_next(rn))
-			RNODE_FOREACH_RE_SAFE (rn, re, next) {
-				if (CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
-					continue;
-				if (re->type == proto
-				    && re->instance == instance) {
-					rib_delnode(rn, re);
-					n++;
-				}
+	for (rn = route_top(table); rn; rn = srcdest_route_next(rn)) {
+		RNODE_FOREACH_RE_SAFE (rn, re, next) {
+			if (!has_routes || re->vrf_id != vrf_id) {
+				has_several_vrfs = has_routes;
+				has_routes = true;
+				vrf_id = re->vrf_id;
+				meant = rib_sweep_is_for_vrf(sweep, vrf_id);
 			}
+			if (!meant || CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED) ||
+			    !rib_sweep_takes(sweep, re))
+				continue;
+			/* one that zebra read from the kernel is not marked as installed */
+			if (CHECK_FLAG(re->flags, ZEBRA_FLAG_SELFROUTE)) {
+				SET_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
+				for (ALL_NEXTHOPS(re->nhe->nhg, nexthop))
+					SET_FLAG(nexthop->flags, NEXTHOP_FLAG_FIB);
+			}
+			rib_delnode(rn, re);
+			if (++n == max) {
+				route_unlock_node(rn);
+				return n;
+			}
+		}
+	}
+
+	/* the whole table was seen: what it has is known again */
+	info->has_routes = has_routes;
+	info->has_several_vrfs = has_several_vrfs;
+	info->routes_vrf = vrf_id;
+	return n;
+}
+
+unsigned long rib_sweep_client(const struct rib_sweep *sweep, unsigned long max)
+{
+	struct zebra_router_table *zrt;
+	unsigned long n = 0;
+
+	RB_FOREACH (zrt, zebra_router_table_head, &zrouter.tables) {
+		struct rib_table_info *info = rib_table_info(zrt->table);
+
+		if (!rib_sweep_is_for(sweep, zrt->afi, zrt->safi))
+			continue;
+		/* a walk over each table of each VRF would cost all routes at each sweep */
+		if (!info->has_several_vrfs &&
+		    !(info->zvrf && rib_sweep_is_for_vrf(sweep, zvrf_id(info->zvrf))) &&
+		    !(info->has_routes && rib_sweep_is_for_vrf(sweep, info->routes_vrf)))
+			continue;
+		n += rib_sweep_table_of_client(sweep, zrt->table, max ? max - n : 0);
+		if (max && n == max)
+			break;
+	}
+
 	return n;
 }
 
 /*
- * Remove the routes of a client, by protocol and instance: those still
- * queued and those of every table zebra has, of every VRF, AFI and SAFI
- * and the other tables, which zrouter.tables holds each once.
+ * A delete stays: it names what the session itself said, for nothing of a
+ * session is heard any more once the next one said HELLO.
  */
-unsigned long rib_score_proto(uint8_t proto, unsigned short instance)
+void rib_sweep_client_queued(const struct rib_sweep *sweep)
 {
-	struct zebra_router_table *zrt;
-	unsigned long cnt = 0;
+	struct list *l = zrouter.mq ? zrouter.mq->subq[META_QUEUE_EARLY_ROUTE] : NULL;
+	struct listnode *node, *nnode;
+	struct zebra_early_route *ere;
 
-	early_route_meta_queue_free(zrouter.mq, zrouter.mq->subq[META_QUEUE_EARLY_ROUTE], NULL,
-				    proto, instance);
-
-	RB_FOREACH (zrt, zebra_router_table_head, &zrouter.tables)
-		cnt += rib_score_proto_table(proto, instance, zrt->table);
-
-	return cnt;
+	if (!l)
+		return;
+	for (ALL_LIST_ELEMENTS(l, node, nnode, ere)) {
+		if (ere->deletion || !rib_sweep_is_for(sweep, ere->afi, ere->safi) ||
+		    !rib_sweep_takes(sweep, ere->re) ||
+		    !rib_sweep_is_for_vrf(sweep, ere->re->vrf_id))
+			continue;
+		early_route_memory_free(ere);
+		list_delete_node(l, node);
+		meta_queue_item_gone(zrouter.mq);
+	}
 }
 
 /* Close RIB and clean up kernel routes. */

@@ -353,6 +353,15 @@ struct rib_table_info {
 	afi_t afi;
 	safi_t safi;
 	uint32_t table_id;
+
+	/*
+	 * Whose routes entered it: a table has routes of other VRFs than zvrf
+	 * when a route names it by its number. routes_vrf is the VRF of all of
+	 * them, unless there are several.
+	 */
+	bool has_routes;
+	bool has_several_vrfs;
+	vrf_id_t routes_vrf;
 };
 
 enum rib_tables_iter_state {
@@ -458,10 +467,35 @@ extern void rib_sweep_table(struct route_table *table);
 extern void rib_close_table(struct route_table *table);
 extern void zebra_rib_init(void);
 extern void zebra_rib_terminate(void);
-extern unsigned long rib_score_proto(uint8_t proto, unsigned short instance);
-extern unsigned long rib_score_proto_table(uint8_t proto,
-					   unsigned short instance,
-					   struct route_table *table);
+/* the SAFIs a sweep is for: graceful restart keeps unicast routes only */
+enum rib_sweep_safis {
+	RIB_SWEEP_EVERY_SAFI,
+	RIB_SWEEP_UNICAST,
+	RIB_SWEEP_NOT_UNICAST,
+};
+
+/*
+ * Which routes of a client a sweep takes: those that no session behind the cut
+ * said (rib_session_is_stale()), by the VRF the route is of. The table says
+ * nothing: a route can be in one of another VRF, or of none.
+ */
+struct rib_sweep {
+	uint8_t proto;
+	uint16_t instance;
+	int64_t cut;
+	/* IPv4 or IPv6, AFI_UNSPEC for both */
+	afi_t afi;
+	enum rib_sweep_safis safis;
+	/* whether it is for the routes of vrf_id, NULL: for those of each VRF */
+	bool (*of_vrf)(const struct rib_sweep *sweep, vrf_id_t vrf_id);
+	/* the one VRF, where of_vrf asks for it */
+	vrf_id_t vrf_id;
+};
+
+/* Take the routes, at most max of them if that is not 0. Returns how many went. */
+extern unsigned long rib_sweep_client(const struct rib_sweep *sweep, unsigned long max);
+/* Take the adds of such routes that still wait in the queue. */
+extern void rib_sweep_client_queued(const struct rib_sweep *sweep);
 
 extern int rib_queue_add(struct route_node *rn);
 

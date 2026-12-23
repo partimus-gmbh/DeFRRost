@@ -44,7 +44,7 @@
 #include "lib/json.h"
 
 #include "zebra/debug.h"          /* for various debugging macros */
-#include "zebra/rib.h"            /* for rib_score_proto */
+#include "zebra/rib.h"            /* for rib_sweep_client */
 #include "zebra/zapi_msg.h"       /* for zserv_handle_commands */
 #include "zebra/zebra_vrf.h"      /* for zebra_vrf_lookup_by_id, zvrf */
 #include "zebra/zserv.h"          /* for zserv */
@@ -653,10 +653,11 @@ DEFINE_KOOH(zserv_client_close, (struct zserv *client), (client));
 
 /*
  * The session of a zebra client ends: what it set up in zebra goes, at
- * the moment it ends. The cleanups go by protocol and instance (the RIB,
- * the NHGs, the label chunks), so they must not wait for a later free of
+ * the moment it ends. Some cleanups go by protocol and instance (the NHGs,
+ * the label chunks), so they must not wait for a later free of
  * the object: a successor of the same protocol and instance may connect
- * meanwhile, and its state would go with them.
+ * meanwhile, and its state would go with them. The routes go by the number of
+ * the session.
  *
  * - Deregister related internal resources (the client close hook)
  * - The VRF labels of the client's protocol go with its MPLS entries,
@@ -669,6 +670,14 @@ DEFINE_KOOH(zserv_client_close, (struct zserv *client), (client));
  */
 static void zserv_client_end(struct zserv *client)
 {
+	struct rib_sweep sweep = {
+		.proto = client->proto,
+		.instance = client->instance,
+		.cut = zserv_client_number(client),
+	};
+
+	/* the hooks take what is applied */
+	mpls_zapi_labels_client_gone(client);
 	hook_call(zserv_client_close, client);
 
 	if (!client->synchronous)
@@ -683,8 +692,8 @@ static void zserv_client_end(struct zserv *client)
 
 		if (DYNAMIC_CLIENT_GR_DISABLED(client)) {
 			if (!client->synchronous) {
-				nroutes = rib_score_proto(client->proto,
-							  client->instance);
+				rib_sweep_client_queued(&sweep);
+				nroutes = rib_sweep_client(&sweep, 0);
 			}
 			zlog_notice(
 				"client %d disconnected %lu %s routes removed from the rib",
@@ -712,6 +721,11 @@ static void zserv_client_end(struct zserv *client)
 	if (IS_ZEBRA_DEBUG_EVENT)
 		zlog_debug("%s: client %s restart enabled", __func__,
 			   zebra_route_string(client->proto));
+
+	/* nobody says that another family is complete, so nobody would end it */
+	sweep.safis = RIB_SWEEP_NOT_UNICAST;
+	rib_sweep_client_queued(&sweep);
+	rib_sweep_client(&sweep, 0);
 	if (zebra_gr_client_disconnect(client) < 0)
 		flog_err(EC_ZEBRA_GR_DISCONNECT_FAIL,
 			 "%s: GR enabled but could not handle disconnect event", __func__);

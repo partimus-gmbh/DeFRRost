@@ -2752,7 +2752,8 @@ static void zread_mpls_labels_add(ZAPI_HANDLER_ARGS)
 	if (zapi_labels_validate(&zl) < 0)
 		return;
 
-	mpls_zapi_labels_process(true /*add*/, false /*replace*/, zvrf, &zl);
+	mpls_zapi_labels_process(true /*add*/, false /*replace*/, zvrf, &zl,
+				 zserv_client_number(client));
 }
 
 /*
@@ -2782,7 +2783,8 @@ static void zread_mpls_labels_delete(ZAPI_HANDLER_ARGS)
 	if (!mpls_enabled)
 		return;
 
-	mpls_zapi_labels_process(false /*add*/, false /*replace*/, zvrf, &zl);
+	mpls_zapi_labels_process(false /*add*/, false /*replace*/, zvrf, &zl,
+				 zserv_client_number(client));
 }
 
 /*
@@ -2818,7 +2820,8 @@ static void zread_mpls_labels_replace(ZAPI_HANDLER_ARGS)
 	if (zapi_labels_validate(&zl) < 0)
 		return;
 
-	mpls_zapi_labels_process(true /*add*/, true /*replace*/, zvrf, &zl);
+	mpls_zapi_labels_process(true /*add*/, true /*replace*/, zvrf, &zl,
+				 zserv_client_number(client));
 }
 
 static void zread_sr_policy_set(ZAPI_HANDLER_ARGS)

@@ -57,8 +57,6 @@ static int32_t zebra_gr_delete_stale_routes(struct client_gr_info *info);
 static void zebra_gr_process_client_stale_routes(struct zserv *client,
 						 struct client_gr_info *info);
 static void zebra_gr_delete_stale_route_table_afi(struct event *event);
-static bool zebra_gr_unicast_stale_route_delete(struct route_table *table,
-						struct zebra_gr_afi_clean *gac, bool no_max);
 
 /*
  * Debug macros.
@@ -483,14 +481,14 @@ void zread_client_capabilities(ZAPI_HANDLER_ARGS)
 /*
  * Function to check if GR is enabled for a given VRF
  */
-static bool zebra_gr_enabled_for_vrf(struct zebra_gr_afi_clean *gac, vrf_id_t vrf_id)
+static bool zebra_gr_enabled_for_vrf(uint8_t proto, uint16_t instance, vrf_id_t vrf_id)
 {
 	struct client_gr_info *info = NULL;
-	struct zserv *client = zserv_find_client(gac->proto, gac->instance);
+	struct zserv *client = zserv_find_client(proto, instance);
 
 	/* If active client doesn't exist, fall back to stale client if present. */
 	if (!client)
-		client = zebra_gr_find_stale_client(gac->proto, gac->instance);
+		client = zebra_gr_find_stale_client(proto, instance);
 	if (!client)
 		return false;
 
@@ -515,52 +513,19 @@ static struct zebra_vrf *zebra_gr_evpn_vrf(void)
 	return zvrf ? zvrf : zebra_vrf_lookup_by_id(VRF_DEFAULT);
 }
 
-/* Cleans up stale ipv4 and ipv6 unicast routes that
- * were imported from default EVPN VRF into GR disabled
- * destination VRF and installed in kernel in that
- * destination VRF.
- */
-static void zebra_gr_cleanup_of_non_gr_vrf(struct zebra_gr_afi_clean *gac)
+static bool zebra_gr_is_the_vrf(const struct rib_sweep *sweep, vrf_id_t vrf_id)
 {
-	struct vrf *vrf;
-	struct zebra_vrf *zvrf;
-	struct route_table *table;
-	afi_t afi;
+	return vrf_id == sweep->vrf_id;
+}
 
-	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
-		zvrf = vrf->info;
-		if (!zvrf)
-			continue;
-
-		/*
-		 * Skip if this is default EVPN VRF
-		 */
-		if (zvrf == zebra_gr_evpn_vrf())
-			continue;
-
-		/*
-		 * If GR is enabled for this VRF, then zebra
-		 * would have done the stale cleanup when BGP
-		 * indicated UPDATE_COMPLETE for this VRF for
-		 * all gr-enabled afi-safis. So skip such VRFs.
-		 */
-		if (zebra_gr_enabled_for_vrf(gac, vrf->vrf_id))
-			continue;
-
-		for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
-			table = zvrf->table[afi][SAFI_UNICAST];
-			if (!table)
-				continue;
-
-			LOG_GR("EVPN-GR: Cleaning up imported stale afi:%d unicast routes in %s(%u)",
-			       afi, vrf->name, vrf->vrf_id);
-
-			/*
-			 * Cleanup stale unicast routes
-			 */
-			zebra_gr_unicast_stale_route_delete(table, gac, true);
-		}
-	}
+/*
+ * What bgpd imported from the EVPN VRF into another one: with graceful restart
+ * of its own there the end of that restart sweeps it.
+ */
+static bool zebra_gr_is_import_vrf(const struct rib_sweep *sweep, vrf_id_t vrf_id)
+{
+	return vrf_id != sweep->vrf_id &&
+	       !zebra_gr_enabled_for_vrf(sweep->proto, sweep->instance, vrf_id);
 }
 
 /*
@@ -596,33 +561,6 @@ static void zebra_gr_route_stale_delete_timer_expiry(struct event *event)
 		       info->stale_over);
 }
 
-
-/*
- * Function to process to check if route entry is stale
- * or has been updated.
- *
- * Returns true when a node is deleted else false
- */
-static bool zebra_gr_process_route_entry(struct route_node *rn, struct route_entry *re,
-					 int64_t stale_up_to, uint8_t proto)
-{
-	struct nexthop *nexthop;
-
-	/* If the route is not refreshed after restart, delete the entry */
-	if (rib_session_is_stale(re->session, stale_up_to)) {
-		LOG_GR("GR %s: Client %s stale route %pFX is deleted", __func__,
-		       zebra_route_string(proto), &rn->p);
-		SET_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
-		for (ALL_NEXTHOPS(re->nhe->nhg, nexthop))
-			SET_FLAG(nexthop->flags, NEXTHOP_FLAG_FIB);
-
-		rib_delnode(rn, re);
-
-		return true;
-	}
-
-	return false;
-}
 
 /*
  * The stale time of a client was over in a VRF, and the queue came to that.
@@ -667,51 +605,20 @@ static bool zebra_gr_should_reschedule(const struct zebra_gr_afi_clean *gac)
 	return false;
 }
 
-static bool zebra_gr_unicast_stale_route_delete(struct route_table *table,
-						struct zebra_gr_afi_clean *gac, bool no_max)
-{
-	struct route_node *rn;
-	struct route_entry *re, *next;
-	uint32_t n = 0;
-
-	for (rn = route_top(table); rn; rn = srcdest_route_next(rn)) {
-		RNODE_FOREACH_RE_SAFE (rn, re, next) {
-			if (CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
-				continue;
-
-			/* If the route refresh is received
-			 * after restart then do not delete
-			 * the route
-			 */
-
-			if (re->type == gac->proto && re->instance == gac->instance &&
-			    zebra_gr_process_route_entry(rn, re, gac->stale_up_to, gac->proto))
-				n++;
-
-			/* If the max route count is reached
-			 * then timer thread will be restarted
-			 * Store the current prefix and afi
-			 */
-			if ((n >= ZEBRA_MAX_STALE_ROUTE_COUNT) &&
-			    zebra_gr_should_reschedule(gac) && !no_max) {
-				LOG_GR("GR: Stale routes deleted %d. Restarting timer.", n);
-				event_add_timer(
-					zrouter.master,
-					zebra_gr_delete_stale_route_table_afi,
-					gac, ZEBRA_DEFAULT_STALE_UPDATE_DELAY,
-					&gac->t_gac);
-				return true;
-			}
-		}
-	}
-	return false;
-}
-
 static void zebra_gr_delete_stale_route_table_afi(struct event *event)
 {
 	struct zebra_gr_afi_clean *gac = EVENT_ARG(event);
-	struct route_table *table;
 	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(gac->vrf_id);
+	struct rib_sweep sweep = {
+		.proto = gac->proto,
+		.instance = gac->instance,
+		.cut = gac->stale_up_to,
+		.afi = gac->afi,
+		.safis = RIB_SWEEP_UNICAST,
+		.of_vrf = zebra_gr_is_the_vrf,
+		.vrf_id = gac->vrf_id,
+	};
+	unsigned long max;
 
 	if (!zvrf)
 		goto done;
@@ -723,19 +630,23 @@ static void zebra_gr_delete_stale_route_table_afi(struct event *event)
 	if (gac->afi == AFI_L2VPN) {
 		/* the EVPN state and its imports are its owner's to sweep */
 		if (zvrf == zebra_gr_evpn_vrf() && zebra_evpn_owner(gac->proto, gac->instance)) {
-			zebra_gr_cleanup_of_non_gr_vrf(gac);
+			sweep.afi = AFI_UNSPEC;
+			sweep.of_vrf = zebra_gr_is_import_vrf;
+			rib_sweep_client(&sweep, 0);
 			zebra_evpn_stale_entries_cleanup(gac->stale_up_to);
 		}
 		goto done;
 	}
 
-	table = zvrf->table[gac->afi][SAFI_UNICAST];
-	if (!table)
-		goto done;
-
-	/* Return if timer was restarted */
-	if (zebra_gr_unicast_stale_route_delete(table, gac, false))
+	/* many routes go in turns, unless nothing is left that would wait for them */
+	max = zebra_gr_should_reschedule(gac) ? ZEBRA_MAX_STALE_ROUTE_COUNT : 0;
+	if (max && rib_sweep_client(&sweep, max) == max) {
+		event_add_timer(zrouter.master, zebra_gr_delete_stale_route_table_afi, gac,
+				ZEBRA_DEFAULT_STALE_UPDATE_DELAY, &gac->t_gac);
 		return;
+	}
+	if (!max)
+		rib_sweep_client(&sweep, 0);
 
 done:
 	XFREE(MTYPE_ZEBRA_GR, gac);
