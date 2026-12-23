@@ -525,6 +525,16 @@ uint32_t zebra_nhg_id_key(const void *arg)
 	return nhe->id;
 }
 
+/*
+ * An EVPN nexthop is reached with the router MAC its route came with. Routes
+ * through one VTEP can have different ones, each keeps its own. Any other
+ * nexthop has none.
+ */
+static bool nexthop_same_rmac(const struct nexthop *nh1, const struct nexthop *nh2)
+{
+	return !memcmp(&nh1->rmac, &nh2->rmac, ETH_ALEN);
+}
+
 /* Helper with common nhg/nhe nexthop comparison logic */
 static bool nhg_compare_nexthops(const struct nexthop *nh1,
 				 const struct nexthop *nh2)
@@ -559,17 +569,7 @@ static bool nhg_compare_nexthops(const struct nexthop *nh1,
 	    != CHECK_FLAG(nh2->flags, NEXTHOP_FLAG_ACTIVE))
 		return false;
 
-	if (!nexthop_same(nh1, nh2))
-		return false;
-
-	/*
-	 * An EVPN nexthop is reached with the router MAC its route came with.
-	 * Routes through one VTEP can have different ones, each keeps its own.
-	 */
-	if (memcmp(&nh1->rmac, &nh2->rmac, ETH_ALEN))
-		return false;
-
-	return true;
+	return nexthop_same(nh1, nh2) && nexthop_same_rmac(nh1, nh2);
 }
 
 bool zebra_nhg_hash_equal(const void *arg1, const void *arg2)
@@ -3506,7 +3506,8 @@ static bool zebra_nhg_nexthop_compare(const struct nexthop *nhop,
 			 * then we know that we can skip both the old and new nexthops.
 			 */
 			if (!CHECK_FLAG(nhop->flags, NEXTHOP_FLAG_ACTIVE) &&
-			    nexthop_same_no_ifindex(nhop, old_nhop)) {
+			    nexthop_same_no_ifindex(nhop, old_nhop) &&
+			    nexthop_same_rmac(nhop, old_nhop)) {
 				if (IS_ZEBRA_DEBUG_NHG_DETAIL)
 					zlog_debug("%s: (%s:%u:%u)%pRN new is not active going to the next one",
 						   __func__, vrf_name, vrf_id, table_id, rn);
@@ -3516,7 +3517,7 @@ static bool zebra_nhg_nexthop_compare(const struct nexthop *nhop,
 			continue;
 		}
 
-		if (nexthop_same(nhop, old_nhop)) {
+		if (nexthop_same(nhop, old_nhop) && nexthop_same_rmac(nhop, old_nhop)) {
 			struct nexthop *new_recursive, *old_recursive;
 
 			if (IS_ZEBRA_DEBUG_NHG_DETAIL)
@@ -3527,7 +3528,8 @@ static bool zebra_nhg_nexthop_compare(const struct nexthop *nhop,
 			old_recursive = old_nhop->resolved;
 
 			while (new_recursive && old_recursive) {
-				if (!nexthop_same(new_recursive, old_recursive)) {
+				if (!nexthop_same(new_recursive, old_recursive) ||
+				    !nexthop_same_rmac(new_recursive, old_recursive)) {
 					same = false;
 					break;
 				}
