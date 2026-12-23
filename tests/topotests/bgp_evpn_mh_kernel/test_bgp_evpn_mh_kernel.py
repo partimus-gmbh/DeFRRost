@@ -947,7 +947,7 @@ def test_closed_port_after_its_link(logdir, leaf):
     "The port's link goes and comes back: it forwards for the bridge, not for tc."
     name = "closed-link-%s" % leaf
     res = run(logdir, name, "closed-link", script="mhport.py", leaf=leaf)
-    assert res["carrier"] and res["forwarding"]
+    assert res["seen"] and res["carrier"] and res["forwarding"]
     assert res["dropped"] and res["passes"]
     assert not res["closed_passed"]
     assert res["learned"] == [False, True]

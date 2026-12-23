@@ -440,14 +440,24 @@ def case_closed(where="b2", host="802.3ad", leaf="bond"):
     return res
 
 
+def member(dev):
+    """The state of a bond's member as the bonding driver last saw it, and how
+    often the driver saw it lose its link."""
+    data = link(dev)["linkinfo"]["info_slave_data"]
+    return data["mii_status"], data["link_failure_count"]
+
+
 def case_closed_link(leaf="bond"):
     """The drops of a closed port, when its link goes and comes back."""
     p = Pair("802.3ad" if leaf == "bond" else "active-backup", leaf=leaf)
     p.watch()
     close_port("b2")
     host = Port("e2", 0)
-    must(p.hold(2), "ip link set b2 down", "ip link set b2 up", p.hold(2, False))
-    res = {"carrier": until(lambda: carrier("b2") == 1, 10)}
+    must(p.hold(2))
+    # a bond whose driver did not see the loss may stay without a carrier
+    res = {"seen": leaf != "bond" or until(lambda: member("bm2")[0] == "DOWN")}
+    must("ip link set b2 down", "ip link set b2 up", p.hold(2, False))
+    res["carrier"] = until(lambda: carrier("b2") == 1, 10)
     res["forwarding"] = until(lambda: port_state("b2") == "forwarding")
     seen, got = Port("h2"), []
 
