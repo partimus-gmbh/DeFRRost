@@ -18,6 +18,10 @@
  * - with a limit that only warns every route is taken;
  * - a field that cannot be read to its end leaves the routes before the
  *   error with their attributes, and nothing else holds these;
+ * - the NOTIFICATION of the refusal is the last one of the session: what comes
+ *   until the session is down, an UPDATE with an error, a NOTIFICATION of the
+ *   neighbor, the end of the hold time or a shutdown, sends no other, keeps
+ *   no route for a graceful restart and leaves the reason of the reset;
  * - a route stored before the policy (Adj-RIB-In) takes no part of the
  *   attributes away from the route itself or from those after it.
  *
@@ -56,6 +60,7 @@
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
+#include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_vty.h"
 #include "tests/bgpd/test_bgp_schema.h"
@@ -146,6 +151,19 @@ int __wrap_bgp_event_update(struct peer_connection *connection, enum bgp_fsm_eve
 {
 	told = event;
 	return FSM_PEER_NOOP;
+}
+
+/* No thread writes, reads or sends a KEEPALIVE: a stop has none to end. */
+void __wrap_bgp_writes_off(struct peer_connection *connection)
+{
+}
+
+void __wrap_bgp_reads_off(struct peer_connection *connection)
+{
+}
+
+void __wrap_bgp_keepalives_off(struct peer_connection *connection)
+{
 }
 
 /* The NOTIFICATIONs the neighbor got so far, nothing else is sent to it. */
@@ -482,6 +500,168 @@ static void cut_field(enum wire_family fam)
 	bgp_rib_iter_done(&it);
 }
 
+/*
+ * Graceful restart with NOTIFICATIONs (RFC 8538) is agreed on, the routes of
+ * the neighbor are kept over a session that ends without a hard reset.
+ */
+static void graceful(void)
+{
+	SET_FLAG(peer->cap, PEER_CAP_GRACEFUL_RESTART_N_BIT_ADV);
+	SET_FLAG(peer->cap, PEER_CAP_GRACEFUL_RESTART_N_BIT_RCV);
+	SET_FLAG(peer->sflags, PEER_STATUS_NSF_MODE);
+}
+
+/* The session ends by the first NOTIFICATION sent, the hard reset of the limit. */
+static void due_hard_reset(void)
+{
+	due("NOTIFICATIONs", notifications(), 1);
+	due("the routes are kept for a graceful restart",
+	    !!CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT), false);
+	due("reason of the reset", peer->last_reset, PEER_DOWN_CEASE_PRX_COUNT);
+	due("code of the NOTIFICATION shown", peer->notify.code, BGP_NOTIFY_CEASE);
+	due("subcode of the NOTIFICATION shown", peer->notify.subcode, BGP_NOTIFY_CEASE_MAX_PREFIX);
+	due("the NOTIFICATION shown is a hard reset", peer->notify.hard_reset, true);
+}
+
+/* The second route of fam is over the limit: a hard reset. */
+static void hard_reset(enum wire_family fam)
+{
+	const struct routes two = { fam, 1, 2 };
+
+	graceful();
+	enable(fam, 1);
+	receive(10, false, &none, &two, &none);
+	due_hard_reset();
+}
+
+/* An UPDATE that was read before the session is down has an error that ends a session. */
+static void error_after_hard_reset(enum wire_family fam, const uint8_t *update, size_t size)
+{
+	hard_reset(fam);
+	if (fam != EVPN)
+		enable(EVPN, 0);
+	receive_message(BGP_MSG_UPDATE, update, size);
+	due("the later UPDATE ends the session", told, BGP_Stop);
+	due_hard_reset();
+}
+
+static void framing_after_hard_reset(enum wire_family fam)
+{
+	/* no withdrawn routes, attributes of 64 octets where 1 is left */
+	static const uint8_t update[] = { 0, 0, 0, 64, 0 };
+
+	error_after_hard_reset(fam, update, sizeof(update));
+}
+
+static void attribute_after_hard_reset(enum wire_family fam)
+{
+	/* MP_UNREACH_NLRI twice */
+	static const uint8_t update[] = {
+		0, 0, 0, 12, 0x80, 15, 3, 0, 1, 1, 0x80, 15, 3, 0, 1, 1,
+	};
+
+	error_after_hard_reset(fam, update, sizeof(update));
+}
+
+static void evpn_after_hard_reset(enum wire_family fam)
+{
+	/* an EVPN route of 200 octets in MP_UNREACH_NLRI where 1 is left */
+	static const uint8_t update[] = {
+		0, 0, 0, 9, 0x80, 15, 6, 0, 25, 70, 3, 200, 0,
+	};
+
+	error_after_hard_reset(fam, update, sizeof(update));
+}
+
+static void nlri_after_hard_reset(enum wire_family fam)
+{
+	/* a withdrawn IPv4 prefix of 33 bits */
+	static const uint8_t update[] = { 0, 6, 33, 10, 0, 0, 0, 0, 0, 0 };
+
+	if (fam != UNICAST)
+		enable(UNICAST, 0);
+	error_after_hard_reset(fam, update, sizeof(update));
+}
+
+/* The neighbor sent a NOTIFICATION of its own that is no hard reset. */
+static void notification_after_hard_reset(enum wire_family fam)
+{
+	static const uint8_t reset[] = { BGP_NOTIFY_CEASE, BGP_NOTIFY_CEASE_ADMIN_RESET };
+
+	hard_reset(fam);
+	receive_message(BGP_MSG_NOTIFY, reset, sizeof(reset));
+	due("the NOTIFICATION ends the session", told, Receive_NOTIFICATION_message);
+	due_hard_reset();
+}
+
+/* The hold time ends: the session is stopped. */
+static void hold_time_after_hard_reset(enum wire_family fam)
+{
+	hard_reset(fam);
+	__real_bgp_event_update(peer->connection, Hold_Timer_expired);
+	due("the connection is closed", peer->connection->fd, -1);
+	due_hard_reset();
+}
+
+/* The operator shuts the neighbor down, at once and at the end of a commit. */
+static void shutdown_after_hard_reset(enum wire_family fam)
+{
+	hard_reset(fam);
+	peer_flag_set(peer, PEER_FLAG_SHUTDOWN);
+	due_hard_reset();
+}
+
+static void commit_after_hard_reset(enum wire_family fam)
+{
+	hard_reset(fam);
+	bgp_session_hold();
+	due("the reset is left to the end of the commit",
+	    bgp_session_record(peer, BGP_SESSION_RESET, PEER_DOWN_NONE), true);
+	bgp_session_release();
+	due_hard_reset();
+}
+
+/*
+ * Without NOTIFICATIONs in the graceful restart none keeps the routes. The
+ * neighbor's close, which was noticed first, does not do it after one.
+ */
+static void close_after_notification(enum wire_family fam)
+{
+	struct event event;
+
+	SET_FLAG(peer->sflags, PEER_STATUS_NSF_MODE);
+	SET_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART_HELPER);
+	enable(fam, 0);
+	bgp_enqueue_conn_err(bgp, peer->connection, TCP_connection_closed);
+	bgp_notify_send(peer->connection, BGP_NOTIFY_CEASE, BGP_NOTIFY_CEASE_CONFIG_CHANGE);
+	while (told != TCP_connection_closed && event_fetch(master, &event))
+		event_call(&event);
+	due("NOTIFICATIONs", notifications(), 1);
+	due("the routes are kept for a graceful restart",
+	    !!CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT), false);
+	due("reason of the reset", peer->last_reset, PEER_DOWN_CEASE_CONFIG_CHANGE);
+}
+
+/* The next session and another connection of the neighbor send one of their own. */
+static void next_session(enum wire_family fam)
+{
+	struct peer_connection *other = bgp_peer_connection_new(peer, NULL, CONNECTION_INCOMING);
+	int fd = dup(peer->connection->fd);
+
+	hard_reset(fam);
+	other->status = OpenConfirm;
+	other->fd = fd;
+	bgp_notify_send(other, BGP_NOTIFY_CEASE, BGP_NOTIFY_CEASE_COLLISION_RESOLUTION);
+	due("NOTIFICATIONs with that of the other connection", notifications(), 2);
+
+	bgp_stop(peer->connection);
+	due("the connection is closed", peer->connection->fd, -1);
+	peer->connection->status = Established;
+	peer->connection->fd = fd;
+	bgp_notify_send(peer->connection, BGP_NOTIFY_CEASE, BGP_NOTIFY_CEASE_ADMIN_RESET);
+	due("NOTIFICATIONs with that of the next session", notifications(), 3);
+}
+
 /* What the attributes of a stored route have of the UPDATE. */
 static void due_extras(const char *where, const struct attr *attr)
 {
@@ -596,6 +776,8 @@ int main(void)
 
 	peer = peer_create_accept(bgp, NULL);
 	peer->host = (char *)"neighbor";
+	SET_FLAG(peer->flags, PEER_FLAG_CONFIG_NODE);
+	peer->established = 1;
 	peer->connection = bgp_peer_connection_new(peer, NULL, UNKNOWN);
 	peer->connection->status = Established;
 	peer->sort = BGP_PEER_IBGP;
@@ -632,6 +814,29 @@ int main(void)
 	for (i = 0; i < array_size(single); i++)
 		failed += !run(cut_field, single[i],
 			       "a field cut short leaves the attributes to the stored routes");
+
+	for (i = 0; i < array_size(single); i++)
+		failed += !run(framing_after_hard_reset, single[i],
+			       "an UPDATE with wrong lengths leaves a hard reset");
+	for (i = 0; i < array_size(single); i++)
+		failed += !run(attribute_after_hard_reset, single[i],
+			       "an UPDATE with a wrong attribute leaves a hard reset");
+	for (i = 0; i < array_size(single); i++)
+		failed += !run(evpn_after_hard_reset, single[i],
+			       "an UPDATE with a wrong EVPN field leaves a hard reset");
+	for (i = 0; i < array_size(single); i++)
+		failed += !run(nlri_after_hard_reset, single[i],
+			       "an UPDATE with a wrong prefix leaves a hard reset");
+	failed += !run(notification_after_hard_reset, UNICAST,
+		       "a NOTIFICATION of the neighbor leaves a hard reset");
+	failed += !run(hold_time_after_hard_reset, UNICAST,
+		       "the end of the hold time leaves a hard reset");
+	failed += !run(shutdown_after_hard_reset, UNICAST, "a shutdown leaves a hard reset");
+	failed += !run(commit_after_hard_reset, UNICAST,
+		       "a reset at the end of a commit leaves a hard reset");
+	failed += !run(close_after_notification, UNICAST,
+		       "the neighbor's close after a NOTIFICATION keeps no route");
+	failed += !run(next_session, UNICAST, "every session has a NOTIFICATION of its own");
 
 	printf("failures: %d\n", failed);
 	return failed != 0;
