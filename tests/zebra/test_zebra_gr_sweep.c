@@ -1770,6 +1770,99 @@ static void every_kind(void)
 	zevpn_domain_select(NULL);
 }
 
+/* a session says two of each kind, an old one too as long as zebra hears it */
+static void heard_ones_say(struct zserv *const *lives, unsigned int n)
+{
+	for (unsigned int i = 0; i < n; i++)
+		if (lives[i] && zserv_client_is_newest(lives[i]))
+			says_kinds(lives[i], 2);
+}
+
+#define NLIVES 3
+
+/*
+ * bgpd starts up to three times, each time with graceful restart in other VRFs
+ * (two bits of restarts), and is gone. Each step is the end of the life of that
+ * number, or with NLIVES the next start.
+ */
+static bool nothing_is_left(unsigned int restarts, const unsigned int *steps)
+{
+	struct zserv *lives[NLIVES], *stale;
+	unsigned int first = nsessions, started = 0;
+	bool ok = true;
+
+	for (unsigned int step = 0; step < 2 * NLIVES; step++) {
+		if (steps[step] == NLIVES) {
+			lives[started] = kinds_session(restarts >> (2 * started) & 3);
+			started++;
+		} else {
+			session_closes(lives[steps[step]]);
+			lives[steps[step]] = NULL;
+		}
+		heard_ones_say(lives, started);
+		queue_is_emptied();
+	}
+	/* nobody comes back: what is kept has a stale time that ends it */
+	while ((stale = zserv_stale_client_list_first(&zrouter.stale_client_list))) {
+		if (!stale_time_runs(stale)) {
+			printf("  restarts in %x: a stale client without a stale time\n", restarts);
+			return false;
+		}
+		stale_time_over(stale);
+		queue_is_emptied();
+	}
+	queue_runs();
+	for (enum kind kind = 0; kind < NKINDS; kind++) {
+		if (!kind_there(kind, 0) && !kind_there(kind, 1))
+			continue;
+		printf("  restarts in %x, order", restarts);
+		for (unsigned int step = 0; step < 2 * NLIVES; step++)
+			printf(" %u", steps[step]);
+		printf(": %s\n", kind_names[kind]);
+		ok = false;
+	}
+	nsessions = first;
+	return ok;
+}
+
+/* each order of the starts and the ends, a life starts behind the one before it */
+static unsigned int each_order_of_lives(unsigned int *steps, unsigned int step,
+					unsigned int started, unsigned int ended,
+					unsigned int *wrong)
+{
+	unsigned int n = 0;
+
+	if (step == 2 * NLIVES) {
+		for (unsigned int restarts = 0; restarts < 1U << (2 * NLIVES); restarts++, n++)
+			*wrong += !nothing_is_left(restarts, steps);
+		return n;
+	}
+	if (started < NLIVES) {
+		steps[step] = NLIVES;
+		n += each_order_of_lives(steps, step + 1, started + 1, ended, wrong);
+	}
+	for (unsigned int i = 0; i < started; i++) {
+		if (ended & 1U << i)
+			continue;
+		steps[step] = i;
+		n += each_order_of_lives(steps, step + 1, started, ended | 1U << i, wrong);
+	}
+	return n;
+}
+
+static void bgpd_never_comes_back(void)
+{
+	unsigned int steps[2 * NLIVES], wrong = 0, n;
+
+	zrouter.ribq->spec.hold = 0;
+	zevpn_domain_select(&zvrf_default);
+	kinds_evpn = zebra_evpn_add(5556);
+	n = each_order_of_lives(steps, 0, 0, 0, &wrong);
+	printf("  %u orders, %u wrong\n", n, wrong);
+	check("nothing is left of a bgpd that never comes back", n == 15 * 64 && !wrong);
+	zevpn_domain_select(NULL);
+}
+
 /* ospfd restarts in one of two VRFs: it has graceful restart there only */
 static void restart_in_one_vrf(void)
 {
@@ -1802,6 +1895,7 @@ static void routes_by_their_vrf(void)
 	old_session_closes_last();
 	restart_in_one_vrf();
 	in_a_process(every_kind);
+	in_a_process(bgpd_never_comes_back);
 }
 
 /* the client gives graceful restart up in the VRF and takes it again while the end waits */

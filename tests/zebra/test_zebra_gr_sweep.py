@@ -88,6 +88,7 @@ CASES = [
     "a session leaves no route of a VRF without it",
     "the end of a session leaves what the restart of its VRF will end",
     "the end of the restart leaves what the next session said",
+    "nothing is left of a bgpd that never comes back",
     "in every order of sessions the end of a stale time ends its own restart alone",
 ]
 
