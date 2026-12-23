@@ -1868,11 +1868,8 @@ static int evpn_route_select_install_now(struct bgp *bgp, struct evpn_bd *vpn,
 	    && !CHECK_FLAG(old_select->flags, BGP_PATH_ATTR_CHANGED)
 	    && !bgp_addpath_is_addpath_used(&bgp->tx_addpath, afi, safi)) {
 		if (bgp_zebra_has_route_changed(old_select)) {
-			/* BP is disabled when  BGP instance is being deleted or
-			 * GR is in progress.
-			 */
-			if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) ||
-			    CHECK_FLAG(bgp->gr_info[afi][safi].flags, BGP_GR_SKIP_BP))
+			/* an instance that ends has no queue */
+			if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 				ret = evpn_zebra_install(bgp, vpn,
 							 (const struct prefix_evpn *)
 								 bgp_dest_get_prefix(dest),
@@ -1910,8 +1907,7 @@ static int evpn_route_select_install_now(struct bgp *bgp, struct evpn_bd *vpn,
 	if (new_select && new_select->type == ZEBRA_ROUTE_BGP
 	    && (new_select->sub_type == BGP_ROUTE_IMPORTED ||
 			bgp_evpn_attr_is_sync(new_select->attr))) {
-		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) ||
-		    CHECK_FLAG(bgp->gr_info[afi][safi].flags, BGP_GR_SKIP_BP))
+		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 			ret = evpn_zebra_install(bgp, vpn,
 						 (const struct prefix_evpn *)bgp_dest_get_prefix(
 							 dest),
@@ -1942,8 +1938,7 @@ static int evpn_route_select_install_now(struct bgp *bgp, struct evpn_bd *vpn,
 		    (old_select->sub_type == BGP_ROUTE_IMPORTED ||
 		     bgp_evpn_attr_is_sync(old_select->attr))) {
 			if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) ||
-			    CHECK_FLAG(bgp->flags, BGP_FLAG_VNI_DOWN) ||
-			    CHECK_FLAG(bgp->gr_info[afi][safi].flags, BGP_GR_SKIP_BP))
+			    CHECK_FLAG(bgp->flags, BGP_FLAG_VNI_DOWN))
 				ret = evpn_zebra_uninstall(bgp, vpn,
 							   (const struct prefix_evpn *)
 								   bgp_dest_get_prefix(dest),

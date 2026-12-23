@@ -27,7 +27,10 @@ PREDECL_LIST(bgp_emptied_rd_tables);
 PREDECL_HASH(bgp_upa_prefix_hash);
 
 enum bgp_bp_install_type {
+	/* ptr: the destination */
 	BGP_BP_INSTALL_ROUTE,
+	/* ptr: struct bgp_gr_item, the word of a table behind its routes */
+	BGP_BP_INSTALL_GR_WORD,
 };
 
 struct bgp_bp_install_node {
@@ -514,14 +517,16 @@ struct graceful_restart_info {
 	/* Route update completed */
 	bool route_sync;
 	bool select_defer_over;
-	uint8_t flags;
-/* Flag to skip backpressure logic for GR */
-#define BGP_GR_SKIP_BP (1 << 0)
 	bool select_defer_tier2_required;
 	bool select_defer_over_tier2;
 	bool route_sync_tier2;
 	/* what zebra still has to hear of the table (bgp_gr_words.h) */
 	struct bgp_gr_word zebra_word;
+	/* and where it is on its way, NULL: in no queue */
+	struct bgp_gr_item *zebra_item;
+	/* the mark behind the last selection, and that it had its turn */
+	struct bgp_gr_item *own_item;
+	bool own_served;
 };
 
 enum global_mode {

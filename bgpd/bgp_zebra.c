@@ -2010,18 +2010,17 @@ static struct bgp_bp_install_node *bgp_zebra_announce_pop_priority(void)
 	return inode;
 }
 
+/*
+ * An entry that has to go early moves to the early list. None moves back: it
+ * would stand behind the word that says it was sent.
+ */
 static void bgp_zebra_announce_inode_requeue(struct bgp_bp_install_node *inode, bool want_early)
 {
-	if (inode->early_queue == want_early)
+	if (inode->early_queue || !want_early)
 		return;
-	if (inode->early_queue) {
-		zebra_announce_del(&bm->zebra_announce_early_head, inode);
-		zebra_announce_add_tail(&bm->zebra_announce_head, inode);
-	} else {
-		zebra_announce_del(&bm->zebra_announce_head, inode);
-		zebra_announce_add_tail(&bm->zebra_announce_early_head, inode);
-	}
-	inode->early_queue = want_early;
+	zebra_announce_del(&bm->zebra_announce_head, inode);
+	zebra_announce_add_tail(&bm->zebra_announce_early_head, inode);
+	inode->early_queue = true;
 }
 
 /* The entry of a destination, off its list, goes. */
@@ -2047,8 +2046,16 @@ static void bgp_zebra_announce_drop_from(struct zebra_announce_head *head, const
 	struct bgp_bp_install_node *inode;
 
 	frr_each_safe (zebra_announce, head, inode) {
-		if (inode->type != BGP_BP_INSTALL_ROUTE)
+		if (inode->type == BGP_BP_INSTALL_GR_WORD) {
+			struct bgp_gr_item *item = inode->ptr;
+
+			if (vpn || item->bgp != bgp)
+				continue;
+			zebra_announce_del(head, inode);
+			bgp_gr_item_free(item);
+			XFREE(MTYPE_BGP_BP_INSTALL_NODE, inode);
 			continue;
+		}
 		if (vpn ? inode->vpn != vpn : bgp_dest_table(inode->ptr)->bgp != bgp)
 			continue;
 		zebra_announce_del(head, inode);
@@ -2129,15 +2136,18 @@ static void bgp_handle_route_announcements_to_zebra(struct event *e)
 		if (!inode)
 			break;
 
-		if (inode->type != BGP_BP_INSTALL_ROUTE) {
+		switch (inode->type) {
+		case BGP_BP_INSTALL_ROUTE:
+			/* a change that comes while it is served gets an entry of its own */
+			((struct bgp_dest *)inode->ptr)->za_inode = NULL;
+			status = bgp_zebra_announce_serve(inode);
+			bgp_zebra_announce_inode_free(inode);
+			break;
+		case BGP_BP_INSTALL_GR_WORD:
+			status = bgp_gr_entry_turn(inode->ptr);
 			XFREE(MTYPE_BGP_BP_INSTALL_NODE, inode);
-			count++;
-			continue;
+			break;
 		}
-		/* a change that comes while it is served gets an entry of its own */
-		((struct bgp_dest *)inode->ptr)->za_inode = NULL;
-		status = bgp_zebra_announce_serve(inode);
-		bgp_zebra_announce_inode_free(inode);
 
 		if (status == ZCLIENT_SEND_BUFFERED)
 			break;
@@ -2151,6 +2161,18 @@ static void bgp_handle_route_announcements_to_zebra(struct event *e)
 		event_add_event(bm->master,
 				bgp_handle_route_announcements_to_zebra, NULL,
 				0, &bm->t_bgp_zebra_route);
+}
+
+/* The word of a table goes behind all routes that wait to be sent. */
+void bgp_zebra_announce_gr_word(struct bgp_gr_item *item)
+{
+	struct bgp_bp_install_node *inode = XCALLOC(MTYPE_BGP_BP_INSTALL_NODE, sizeof(*inode));
+
+	inode->type = BGP_BP_INSTALL_GR_WORD;
+	inode->ptr = item;
+	zebra_announce_add_tail(&bm->zebra_announce_head, inode);
+	event_add_event(bm->master, bgp_handle_route_announcements_to_zebra, NULL, 0,
+			&bm->t_bgp_zebra_route);
 }
 
 /*
@@ -5275,9 +5297,10 @@ int bgp_zebra_send_capabilities(struct bgp *bgp, bool disable)
  * hear it at all is asked before (bgp_gr_words.c). A failure is one of the
  * connection: the next one hears it.
  */
-int bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
-		     enum zserv_client_capabilities type)
+enum zclient_send_status bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
+					  enum zserv_client_capabilities type)
 {
+	enum zclient_send_status status;
 	struct zapi_cap api = {
 		.cap = type,
 		.afi = afi,
@@ -5286,23 +5309,23 @@ int bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
 	};
 
 	if (!bgp_zebra_gr_can_tell(bgp))
-		return BGP_GR_FAILURE;
+		return ZCLIENT_SEND_FAILURE;
 
 	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
 		zlog_debug("%s: %s afi: %u safi: %u Command %s", __func__, bgp->name_pretty, afi,
 			   safi, zserv_gr_client_cap_string(type));
 
-	if (zclient_capabilities_send(ZEBRA_CLIENT_CAPABILITIES, bgp_zclient, &api) ==
-	    ZCLIENT_SEND_FAILURE) {
+	status = zclient_capabilities_send(ZEBRA_CLIENT_CAPABILITIES, bgp_zclient, &api);
+	if (status == ZCLIENT_SEND_FAILURE) {
 		if (BGP_DEBUG(zebra, ZEBRA))
 			zlog_debug("%s: %s error sending capability", __func__, bgp->name_pretty);
-		return BGP_GR_FAILURE;
+		return status;
 	}
 
 	frrtrace(4, frr_bgp, gr_zebra_update, bgp->name_pretty, afi, safi,
 		 zserv_gr_client_cap_string(type));
 
-	return BGP_GR_SUCCESS;
+	return status;
 }
 
 /* Send RIB stale timer update */

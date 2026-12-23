@@ -7,6 +7,8 @@
 
 #include <zebra.h>
 
+#include "memory.h"
+
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_fsm.h"
@@ -14,6 +16,8 @@
 #include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_zebra.h"
+
+DEFINE_MTYPE_STATIC(BGPD, BGP_GR_ITEM, "BGP graceful restart queue item");
 
 bool bgp_gr_restarter(const struct bgp *bgp)
 {
@@ -61,13 +65,54 @@ static bool complete_can_go(struct bgp *bgp, afi_t afi, safi_t safi)
 	       bgp_zebra_gr_can_tell(bgp);
 }
 
+static struct bgp_gr_item *item_new(struct bgp *bgp, afi_t afi, safi_t safi,
+				    struct bgp_gr_item **holder)
+{
+	struct bgp_gr_item *item = XCALLOC(MTYPE_BGP_GR_ITEM, sizeof(*item));
+
+	SET_FLAG(item->dest.flags, BGP_NODE_MARK);
+	item->bgp = bgp;
+	item->afi = afi;
+	item->safi = safi;
+	item->holder = holder;
+	*holder = item;
+	return item;
+}
+
+static void item_let_go(struct bgp_gr_item **holder)
+{
+	if (*holder)
+		(*holder)->holder = NULL;
+	*holder = NULL;
+}
+
+void bgp_gr_item_free(struct bgp_gr_item *item)
+{
+	if (item->holder)
+		*item->holder = NULL;
+	XFREE(MTYPE_BGP_GR_ITEM, item);
+}
+
+/*
+ * Behind a selection of the table: until this mark has its turn, copies of its
+ * routes can still wait for theirs in the tables of other instances.
+ */
+static void own_mark_put(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	struct graceful_restart_info *gr_info = info_of(bgp, afi, safi);
+
+	item_let_go(&gr_info->own_item);
+	gr_info->own_served = false;
+	bgp_process_mark(bgp, &item_new(bgp, afi, safi, &gr_info->own_item)->dest);
+}
+
 static bool own_ended(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	const struct graceful_restart_info *gr_info = info_of(bgp, afi, safi);
 	const struct bgp_gr_own own = {
 		.opened = gr_info->af_enabled,
 		.complete = gr_info->route_sync_tier2,
-		.mark_served = true,
+		.mark_served = gr_info->own_served,
 		.can_open = bgp_gr_wait_can_open(bgp),
 		.waits_for_evpn = bgp_gr_waits_for_evpn(bgp, afi, safi),
 		.timer_runs = event_is_scheduled(gr_info->t_select_deferral) ||
@@ -84,6 +129,8 @@ static bool word_due(struct bgp *bgp, afi_t afi, safi_t safi)
 	const struct bgp_gr_due due = {
 		.hearer = BGP_GR_ZEBRA,
 		.own_ended = own_ended(bgp, afi, safi),
+		/* bgp_zebra_route_install() passes no route on meanwhile, but EVPN's */
+		.held_back = bgp->main_zebra_update_hold && afi != AFI_L2VPN,
 		.told = info_of(bgp, afi, safi)->zebra_word.told,
 		.pending_can_go = pending_can_go(bgp, afi, safi),
 		.complete_can_go = complete_can_go(bgp, afi, safi),
@@ -92,44 +139,85 @@ static bool word_due(struct bgp *bgp, afi_t afi, safi_t safi)
 	return bgp_gr_word_due(&due);
 }
 
-static void word_step(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_word_event event,
-		      bool due)
+static enum zclient_send_status word_step(struct bgp *bgp, afi_t afi, safi_t safi,
+					  enum bgp_gr_word_event event, bool due)
 {
-	struct bgp_gr_word *word = &info_of(bgp, afi, safi)->zebra_word;
+	struct graceful_restart_info *gr_info = info_of(bgp, afi, safi);
+	enum zclient_send_status sent = ZCLIENT_SEND_SUCCESS;
 
-	switch (bgp_gr_word_step(word, BGP_GR_ZEBRA, event, due)) {
+	switch (bgp_gr_word_step(&gr_info->zebra_word, BGP_GR_ZEBRA, event, due)) {
 	case BGP_GR_ACT_NONE:
-	case BGP_GR_ACT_LET_GO:
 	case BGP_GR_ACT_ASK_NEIGHBORS:
 		break;
-	case BGP_GR_ACT_SEND_PENDING:
-		if (bgp_zebra_update(bgp, afi, safi, ZEBRA_CLIENT_ROUTE_UPDATE_PENDING))
-			word_step(bgp, afi, safi, BGP_GR_WORD_SEND_FAILED, false);
+	case BGP_GR_ACT_LET_GO:
+		item_let_go(&gr_info->zebra_item);
 		break;
 	case BGP_GR_ACT_PUT_MARK:
-		word_step(bgp, afi, safi, BGP_GR_WORD_MARK_TURN, due);
+		bgp_process_mark(bgp, &item_new(bgp, afi, safi, &gr_info->zebra_item)->dest);
 		break;
 	case BGP_GR_ACT_PUT_ENTRY:
-		word_step(bgp, afi, safi, BGP_GR_WORD_ENTRY_TURN, due);
+		bgp_zebra_announce_gr_word(item_new(bgp, afi, safi, &gr_info->zebra_item));
+		break;
+	case BGP_GR_ACT_SEND_PENDING:
+		sent = bgp_zebra_update(bgp, afi, safi, ZEBRA_CLIENT_ROUTE_UPDATE_PENDING);
 		break;
 	case BGP_GR_ACT_SEND_COMPLETE:
-		if (bgp_zebra_update(bgp, afi, safi, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE))
-			word_step(bgp, afi, safi, BGP_GR_WORD_SEND_FAILED, false);
+		sent = bgp_zebra_update(bgp, afi, safi, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
 		break;
 	}
+	if (sent == ZCLIENT_SEND_FAILURE)
+		(void)word_step(bgp, afi, safi, BGP_GR_WORD_SEND_FAILED, false);
+
+	return sent;
+}
+
+void bgp_gr_mark_turn(struct bgp_dest *dest)
+{
+	struct bgp_gr_item *item = container_of(dest, struct bgp_gr_item, dest);
+	struct bgp_gr_item **holder = item->holder;
+	struct bgp *bgp = item->bgp;
+	afi_t afi = item->afi;
+	safi_t safi = item->safi;
+
+	bgp_gr_item_free(item);
+	if (!holder)
+		return;
+
+	if (holder == &info_of(bgp, afi, safi)->own_item) {
+		info_of(bgp, afi, safi)->own_served = true;
+		bgp_gr_words_ask();
+		return;
+	}
+	(void)word_step(bgp, afi, safi, BGP_GR_WORD_MARK_TURN, word_due(bgp, afi, safi));
+}
+
+enum zclient_send_status bgp_gr_entry_turn(struct bgp_gr_item *item)
+{
+	bool held = item->holder;
+	struct bgp *bgp = item->bgp;
+	afi_t afi = item->afi;
+	safi_t safi = item->safi;
+
+	bgp_gr_item_free(item);
+	if (!held)
+		return ZCLIENT_SEND_SUCCESS;
+
+	return word_step(bgp, afi, safi, BGP_GR_WORD_ENTRY_TURN, word_due(bgp, afi, safi));
 }
 
 static void word_tell_pending(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	if (info_of(bgp, afi, safi)->zebra_word.state == BGP_GR_WORD_OWED &&
 	    pending_can_go(bgp, afi, safi))
-		word_step(bgp, afi, safi, BGP_GR_WORD_PENDING_CAN_GO, false);
+		(void)word_step(bgp, afi, safi, BGP_GR_WORD_PENDING_CAN_GO, false);
 }
 
 void bgp_gr_words_open(struct bgp *bgp, afi_t afi, safi_t safi)
 {
+	item_let_go(&info_of(bgp, afi, safi)->own_item);
+	info_of(bgp, afi, safi)->own_served = false;
 	if (zebra_has_table(afi, safi)) {
-		word_step(bgp, afi, safi, BGP_GR_WORD_OPENS, false);
+		(void)word_step(bgp, afi, safi, BGP_GR_WORD_OPENS, false);
 		word_tell_pending(bgp, afi, safi);
 	}
 	bgp_gr_words_ask();
@@ -138,8 +226,15 @@ void bgp_gr_words_open(struct bgp *bgp, afi_t afi, safi_t safi)
 void bgp_gr_words_completed(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	if (zebra_has_table(afi, safi) && !info_of(bgp, afi, safi)->af_enabled)
-		word_step(bgp, afi, safi, BGP_GR_WORD_COMPLETED_UNOPENED, false);
-	bgp_gr_words_ask();
+		(void)word_step(bgp, afi, safi, BGP_GR_WORD_COMPLETED_UNOPENED, false);
+	own_mark_put(bgp, afi, safi);
+}
+
+void bgp_gr_words_selected(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	/* one that is not complete yet gets its mark when it is */
+	if (info_of(bgp, afi, safi)->route_sync_tier2)
+		own_mark_put(bgp, afi, safi);
 }
 
 static void relation_ends(struct bgp *bgp)
@@ -149,7 +244,7 @@ static void relation_ends(struct bgp *bgp)
 
 	FOREACH_AFI_SAFI_GR (afi, safi)
 		if (zebra_has_table(afi, safi))
-			word_step(bgp, afi, safi, BGP_GR_WORD_RELATION_ENDS, false);
+			(void)word_step(bgp, afi, safi, BGP_GR_WORD_RELATION_ENDS, false);
 }
 
 void bgp_gr_relation_begins(struct bgp *bgp)
@@ -185,11 +280,13 @@ static void words_look(struct event *e)
 		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 			continue;
 		FOREACH_AFI_SAFI_GR (afi, safi) {
-			if (info_of(bgp, afi, safi)->zebra_word.state != BGP_GR_WORD_OWED)
+			if (info_of(bgp, afi, safi)->zebra_word.state == BGP_GR_WORD_NONE)
 				continue;
 			word_tell_pending(bgp, afi, safi);
-			if (word_due(bgp, afi, safi))
-				word_step(bgp, afi, safi, BGP_GR_WORD_DUE, true);
+			(void)word_step(bgp, afi, safi,
+					word_due(bgp, afi, safi) ? BGP_GR_WORD_DUE
+								 : BGP_GR_WORD_NOT_YET,
+					false);
 		}
 	}
 }
@@ -207,9 +304,11 @@ void bgp_gr_words_instance_ends(struct bgp *bgp)
 	afi_t afi;
 	safi_t safi;
 
-	FOREACH_AFI_SAFI_GR (afi, safi)
+	FOREACH_AFI_SAFI_GR (afi, safi) {
+		item_let_go(&info_of(bgp, afi, safi)->own_item);
 		if (zebra_has_table(afi, safi))
-			word_step(bgp, afi, safi, BGP_GR_WORD_INSTANCE_ENDS, false);
+			(void)word_step(bgp, afi, safi, BGP_GR_WORD_INSTANCE_ENDS, false);
+	}
 	bgp_gr_words_ask();
 }
 

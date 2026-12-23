@@ -18,7 +18,10 @@
 #ifndef _FRR_BGP_GR_WORDS_H
 #define _FRR_BGP_GR_WORDS_H
 
+#include "zclient.h"
+
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_table.h"
 
 /*
  * Whether bgp restarts gracefully, by its own mode or by that of a neighbor.
@@ -31,6 +34,8 @@ extern bool bgp_gr_restarter(const struct bgp *bgp);
 extern void bgp_gr_words_open(struct bgp *bgp, afi_t afi, safi_t safi);
 /* A table is complete, also one that never waited. */
 extern void bgp_gr_words_completed(struct bgp *bgp, afi_t afi, safi_t safi);
+/* What a table deferred is selected. Its copies stand in the queues of others. */
+extern void bgp_gr_words_selected(struct bgp *bgp, afi_t afi, safi_t safi);
 
 /* zebra has a record of bgp from now on. Before the first route goes there. */
 extern void bgp_gr_relation_begins(struct bgp *bgp);
@@ -38,6 +43,28 @@ extern void bgp_gr_relation_begins(struct bgp *bgp);
 extern void bgp_gr_relation_ends(struct bgp *bgp);
 
 extern void bgp_gr_words_ask(void);
+
+/*
+ * What stands in a queue for a table: in the selection queue of its instance a
+ * mark (dest is no destination of a table), in the queue to zebra the entry of
+ * a word. It never moves, so it has its turn behind everything that was queued
+ * before. The table holds the pointer to it and lets go of it when it stands
+ * for nothing any more, then its turn does nothing.
+ */
+struct bgp_gr_item {
+	struct bgp_dest dest;
+	struct bgp *bgp;
+	afi_t afi;
+	safi_t safi;
+	/* the pointer of the table to this item, NULL: the table let go */
+	struct bgp_gr_item **holder;
+};
+
+/* The turn of a mark and that of an entry. Both free the item. */
+extern void bgp_gr_mark_turn(struct bgp_dest *dest);
+extern enum zclient_send_status bgp_gr_entry_turn(struct bgp_gr_item *item);
+/* An item goes with its queue. */
+extern void bgp_gr_item_free(struct bgp_gr_item *item);
 
 /* bgp ends and owes nothing. */
 extern void bgp_gr_words_instance_ends(struct bgp *bgp);

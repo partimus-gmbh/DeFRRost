@@ -4542,6 +4542,8 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 			if (bgp_fibupd_safi(safi))
 				bgp_zebra_announce_table(bgp, afi, safi);
 		}
+		/* behind them */
+		bgp_gr_words_ask();
 
 		/* When both update-delay and advertisement-delay are
 		 * configured, advertisements are released at
@@ -4621,14 +4623,8 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 			if (bgp_fibupd_safi(safi)
 			    && !bgp_option_check(BGP_OPT_NO_FIB)) {
 				if (bgp_zebra_announce_eligible(new_select)) {
-					if (CHECK_FLAG(bgp->gr_info[afi][safi].flags,
-						       BGP_GR_SKIP_BP)) {
-						bgp_zebra_update_fib_install_pending(dest, bgp,
-										     true);
-						bgp_zebra_announce_actual(dest, old_select, bgp);
-					} else
-						bgp_zebra_route_install(dest, old_select, bgp,
-									true, NULL, false);
+					bgp_zebra_route_install(dest, old_select, bgp, true, NULL,
+								false);
 				}
 			}
 		}
@@ -4713,21 +4709,11 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 	if (bgp_fibupd_safi(safi) && (bgp->inst_type != BGP_INSTANCE_TYPE_VIEW)
 	    && !bgp_option_check(BGP_OPT_NO_FIB)) {
 		if (new_select && bgp_zebra_announce_eligible(new_select)) {
-			if (CHECK_FLAG(bgp->gr_info[afi][safi].flags, BGP_GR_SKIP_BP)) {
-				bgp_zebra_update_fib_install_pending(dest, bgp, true);
-				bgp_zebra_announce_actual(dest, new_select, bgp);
-			} else
-				bgp_zebra_route_install(dest, new_select, bgp, true, NULL, false);
+			bgp_zebra_route_install(dest, new_select, bgp, true, NULL, false);
 		} else {
 			/* Withdraw the route from the kernel. */
-			if (old_select && bgp_zebra_announce_eligible(old_select)) {
-				if (CHECK_FLAG(bgp->gr_info[afi][safi].flags, BGP_GR_SKIP_BP)) {
-					bgp_zebra_update_fib_install_pending(dest, bgp, false);
-					bgp_zebra_withdraw_actual(dest, old_select, bgp);
-				} else
-					bgp_zebra_route_install(dest, old_select, bgp, false, NULL,
-								false);
-			}
+			if (old_select && bgp_zebra_announce_eligible(old_select))
+				bgp_zebra_route_install(dest, old_select, bgp, false, NULL, false);
 		}
 	}
 
@@ -5348,6 +5334,7 @@ void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi)
 	 */
 	if (!bgp->gr_info[afi][safi].gr_deferred) {
 		bgp_process_gr_deferral_complete(bgp, afi, safi);
+		bgp_gr_words_selected(bgp, afi, safi);
 	} else {
 		/*
 		 * Check if there are more routes to be processed
@@ -5395,7 +5382,14 @@ static void process_subq_early_route(struct bgp_dest *dest)
  */
 static void process_subq_other_route(struct bgp_dest *dest)
 {
-	struct bgp_table *table = bgp_dest_table(dest);
+	struct bgp_table *table;
+
+	if (CHECK_FLAG(dest->flags, BGP_NODE_MARK)) {
+		bgp_gr_mark_turn(dest);
+		return;
+	}
+
+	table = bgp_dest_table(dest);
 
 	if (bgp_debug_bestpath(dest)) {
 		struct bgp_debug_vrf dv = bgp_debug_vrf_get(table->bgp);
@@ -5519,7 +5513,7 @@ static int other_route_meta_queue_add(struct meta_queue *mq, void *data)
 	enum meta_queue_indexes qindex = META_QUEUE_OTHER_ROUTE;
 	struct bgp_dest *dest = data;
 
-	if (bgp_debug_bestpath(dest)) {
+	if (!CHECK_FLAG(dest->flags, BGP_NODE_MARK) && bgp_debug_bestpath(dest)) {
 		struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
 
 		zlog_debug("(%s:%u:%u)%pBD queued into sub-queue %s", dv.name, dv.id,
@@ -5580,6 +5574,11 @@ int other_route_process(struct bgp *bgp, struct bgp_dest *dest)
 	return mq_add_handler(bgp, dest, other_route_meta_queue_add);
 }
 
+void bgp_process_mark(struct bgp *bgp, struct bgp_dest *mark)
+{
+	(void)mq_add_handler(bgp, mark, other_route_meta_queue_add);
+}
+
 int eoiu_marker_process(struct bgp *bgp, struct bgp_dest *dest)
 {
 	if (!dest) {
@@ -5616,7 +5615,14 @@ static struct meta_queue *meta_queue_new(void)
  */
 static void bgp_process_dest_cancel(struct bgp_dest *dest)
 {
-	struct bgp_table *table = bgp_dest_table(dest);
+	struct bgp_table *table;
+
+	if (CHECK_FLAG(dest->flags, BGP_NODE_MARK)) {
+		bgp_gr_item_free(container_of(dest, struct bgp_gr_item, dest));
+		return;
+	}
+
+	table = bgp_dest_table(dest);
 
 	UNSET_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED);
 	UNSET_FLAG(dest->flags, BGP_NODE_ZEBRA_ANNOUNCE_EARLY);

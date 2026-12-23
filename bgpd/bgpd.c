@@ -5019,6 +5019,9 @@ int bgp_delete(struct bgp *bgp)
 
 	assert(bgp);
 
+	/* nothing in the queues stands for a table of bgp any more */
+	bgp_gr_words_instance_ends(bgp);
+
 	/*
 	 * Iterate the pending dest list and remove all the dest pertaining to
 	 * the bgp under delete.
@@ -5150,7 +5153,6 @@ int bgp_delete(struct bgp *bgp)
 	/* Delete the graceful restart info */
 	FOREACH_AFI_SAFI (afi, safi)
 		bgp_gr_info_timers_cancel(&bgp->gr_info[afi][safi]);
-	bgp_gr_words_instance_ends(bgp);
 
 	/* Delete route flap dampening configuration */
 	FOREACH_AFI_SAFI (afi, safi) {

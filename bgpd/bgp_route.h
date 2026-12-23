@@ -1266,6 +1266,13 @@ extern bool bgp_gr_wait_open(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_g
 			     bool neighbors);
 extern void bgp_gr_installation_wait_over(struct bgp *bgp, afi_t afi, safi_t safi);
 extern void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi);
+/*
+ * Puts mark, no destination of a table (BGP_NODE_MARK), at the end of the
+ * selection queue of bgp: bgp_gr_mark_turn() is called behind all that is
+ * queued there now. It stands with the ordinary routes: the lists are served
+ * strictly in order, and in one of its own it could wait for ever.
+ */
+extern void bgp_process_mark(struct bgp *bgp, struct bgp_dest *mark);
 extern bool bgp_gr_wait_can_open(struct bgp *bgp);
 extern bool bgp_gr_evpn_wait_ended(void);
 extern void bgp_gr_evpn_wait_check(void);

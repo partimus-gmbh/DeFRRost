@@ -38,6 +38,7 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_gr_table.h"
+#include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_vty.h"
@@ -100,12 +101,36 @@ static void instance(struct bgp *bgp, const char *name, enum bgp_instance_type t
 	listnode_add(bm->bgp, bgp);
 }
 
+/* the marks in the selection queues, which no instance has here */
+static struct bgp_dest_queue marks = STAILQ_HEAD_INITIALIZER(marks);
+
+void __wrap_bgp_process_mark(struct bgp *bgp, struct bgp_dest *mark)
+{
+	STAILQ_INSERT_TAIL(&marks, mark, pq);
+}
+
+static void marks_go(void (*turn)(struct bgp_dest *mark))
+{
+	struct bgp_dest *mark;
+
+	while ((mark = STAILQ_FIRST(&marks))) {
+		STAILQ_REMOVE_HEAD(&marks, pq);
+		turn(mark);
+	}
+}
+
+static void mark_dropped(struct bgp_dest *mark)
+{
+	bgp_gr_item_free(container_of(mark, struct bgp_gr_item, dest));
+}
+
 /* every instance as a graceful restarter whose waits did not open yet */
 static void reset(void)
 {
 	struct bgp *all[] = { &evpn, &red, &blue };
 
 	event_cancel(&bm->t_gr_words);
+	marks_go(mark_dropped);
 	for (size_t i = 0; i < array_size(all); i++) {
 		afi_t afi;
 		safi_t safi;
@@ -697,12 +722,12 @@ bool __wrap_bgp_zebra_gr_can_tell(const struct bgp *bgp)
 /* how often zebra was told that a table waits */
 static unsigned int pending_said;
 
-int __wrap_bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
-			    enum zserv_client_capabilities type)
+enum zclient_send_status __wrap_bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
+						 enum zserv_client_capabilities type)
 {
 	pending_said += type == ZEBRA_CLIENT_ROUTE_UPDATE_PENDING;
 	if (!table.runs || bgp != &red || afi != AFI_IP || safi != SAFI_UNICAST)
-		return BGP_GR_SUCCESS;
+		return ZCLIENT_SEND_SUCCESS;
 
 	table.pending = type == ZEBRA_CLIENT_ROUTE_UPDATE_PENDING;
 	table.complete = type == ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE;
@@ -710,7 +735,7 @@ int __wrap_bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
 		table.wrong = "complete with a route left to select";
 	else if (table.complete && table_waits_for_zebra() && !table.gives_up)
 		table.wrong = "complete before zebra answered";
-	return BGP_GR_SUCCESS;
+	return ZCLIENT_SEND_SUCCESS;
 }
 
 /* The time of a timer has come. false: it does not run. */
@@ -724,6 +749,18 @@ static bool expired(struct event **timer)
 	event_cancel(timer);
 	event_call(&event);
 	return true;
+}
+
+/* what is asked for goes through the queues, until zebra heard all of it */
+static void words_go(void)
+{
+	bool more;
+
+	do {
+		more = expired(&bm->t_gr_words) || !STAILQ_EMPTY(&marks);
+		marks_go(bgp_gr_mark_turn);
+		more |= expired(&bm->t_bgp_zebra_route);
+	} while (more);
 }
 
 static void table_gets(struct bgp_dest *dest, bool defers)
@@ -810,7 +847,7 @@ static bool table_happens(enum table_event now)
 
 		table.gives_up = true;
 		ran = expired(&gr_info->t_fib_install);
-		(void)expired(&bm->t_gr_words);
+		words_go();
 		table.gives_up = false;
 		return ran;
 	}
@@ -900,14 +937,14 @@ static bool table_order(int order, bool late_l3vni, char *what, size_t len)
 			strlcat(what, ", ", len);
 		strlcat(what, table_event_names[now], len);
 		/* and what zebra hears of it */
-		(void)expired(&bm->t_gr_words);
+		words_go();
 		if (!table.wrong && !table_can_end())
 			table.wrong = "nothing ends its wait";
 	}
 	if (can && !table.wrong && !table.complete) {
 		/* a neighbor can open the wait of a table without one until all others ended */
 		table_other_families_end();
-		(void)expired(&bm->t_gr_words);
+		words_go();
 	}
 	if (can && !table.wrong && !table.complete)
 		table.wrong = "zebra does not hear that it is complete";
@@ -1191,6 +1228,8 @@ int main(void)
 	bm = &test_bm;
 	bm->master = master;
 	bm->bgp = list_new();
+	zebra_announce_init(&bm->zebra_announce_head);
+	zebra_announce_init(&bm->zebra_announce_early_head);
 	instance(&evpn, "VRF default", BGP_INSTANCE_TYPE_DEFAULT, VRF_DEFAULT, 4000);
 	instance(&red, "VRF RED", BGP_INSTANCE_TYPE_VRF, 3, RED_L3VNI);
 	instance(&blue, "VRF BLUE", BGP_INSTANCE_TYPE_VRF, 4, 0);
