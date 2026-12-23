@@ -326,6 +326,7 @@ tests/bgpd/test_bgp_nht_question.h
 tests/bgpd/test_bgp_nht_vrf_link.c
 tests/bgpd/test_bgp_nht_vrf_link.h
 tests/bgpd/test_bgp_path_set.c
+tests/bgpd/test_bgp_peer_family_clear.c
 tests/bgpd/test_bgp_peer_timers.c
 tests/bgpd/test_bgp_process_queue.c
 tests/bgpd/test_bgp_profile_defaults.c
