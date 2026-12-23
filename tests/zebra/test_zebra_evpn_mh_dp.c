@@ -908,7 +908,7 @@ static struct effect ledger_effect(const struct ledger *l)
 {
 	struct effect sum = {}, all = EVERYTHING;
 
-	if (!l->seen)
+	if (l->here && !l->seen)
 		return all;
 	for (unsigned int i = 0; i < 2 * SHOWNS; i++) {
 		const struct effect *one = i < SHOWNS ? &effects[i].plain
@@ -957,6 +957,12 @@ static unsigned int answer_shows(enum answer answer)
 	return answer < ANSWER_SHOWS ? 0 : 1u << (answer - ANSWER_SHOWS);
 }
 
+/* nothing is there any more, but the number was looked at, whichever device has it next */
+static void ledger_leave(struct ledger *l)
+{
+	*l = (struct ledger){ .looked = l->looked };
+}
+
 static void ledger_write(struct ledger *l, const struct happening *h)
 {
 	const unsigned int drops = 1u << SHOWN_NON_DF | 1u << SHOWN_NON_DF_AS_KNOWN;
@@ -965,7 +971,7 @@ static void ledger_write(struct ledger *l, const struct happening *h)
 	if (h->kind == ZEVPN_DP_EVIDENCE_ENDED) {
 		l->record = 0;
 		if (l->here && ledger_empty(l))
-			*l = (struct ledger){};
+			ledger_leave(l);
 		return;
 	}
 	/* a new device: nothing that was known holds */
@@ -977,8 +983,7 @@ static void ledger_write(struct ledger *l, const struct happening *h)
 	}
 	if (!l->here && h->kind == ZEVPN_DP_EVIDENCE_LOOK && h->answer == ANSWER_FAILED)
 		return;
-	if (!l->here)
-		*l = (struct ledger){ .here = true };
+	l->here = true;
 	l->record = h->record;
 	if (h->kind == ZEVPN_DP_EVIDENCE_PUT)
 		l->plain |= 1u << h->put;
@@ -990,7 +995,7 @@ static void ledger_write(struct ledger *l, const struct happening *h)
 	l->plain = h->bridge ? 0 : shows;
 	l->bridge = h->bridge ? shows : 0;
 	if (!h->record && ledger_empty(l))
-		*l = (struct ledger){};
+		ledger_leave(l);
 }
 
 static struct zebra_tc_look answers[ANSWERS];
@@ -1032,7 +1037,8 @@ static bool ledger_right(const struct ledger *l, const struct zevpn_dp_evidence 
 	const struct zevpn_dp_evidence_dev *dev = zevpn_dp_evidence_find(e, 7);
 
 	if (!l->here)
-		return !dev && !darr_len(e->devs);
+		return !dev || (!dev->record && dev->seen && !dev->old_drop &&
+				dev->looked == l->looked && effect_same(dev, ledger_effect(l)));
 	return dev && dev->ifindex == 7 && dev->record == l->record && dev->seen == l->seen &&
 	       dev->looked == l->looked && dev->old_drop == l->old_drop &&
 	       effect_same(dev, ledger_effect(l));
@@ -1109,6 +1115,7 @@ static bool evidence_after(const struct happening *h, unsigned int count, struct
 }
 
 #define LISTED(r)      { ZEVPN_DP_EVIDENCE_LISTED, r }
+#define ENDED	       { ZEVPN_DP_EVIDENCE_ENDED }
 #define PUT(what)      { ZEVPN_DP_EVIDENCE_PUT, 1, false, what }
 #define LOOK(r, a)     { ZEVPN_DP_EVIDENCE_LOOK, r, false, 0, a }
 #define BRIDGE_LOOK(a) { ZEVPN_DP_EVIDENCE_LOOK, 1, true, 0, a }
@@ -1161,10 +1168,14 @@ static bool evidence_old_drop(void)
 	const struct happening gone[] = { LISTED(1), LOOK(1, SHOWS(SHOWN_NON_DF)),
 					  LOOK(1, SHOWS(SHOWN_JUMP)), PUT(SHOWN_NON_DF),
 					  LOOK(1, SHOWS(SHOWN_NON_DF)) };
+	/* another device got the number of one that had none */
+	const struct happening again[] = { LISTED(1), LOOK(1, ANSWER_NO_QDISC), ENDED, LISTED(2),
+					   LOOK(2, SHOWS(SHOWN_NON_DF)) };
 
 	return evidence_after(with, array_size(with), only_drop, true) &&
 	       evidence_after(without, array_size(without), only_drop, false) &&
-	       evidence_after(gone, array_size(gone), only_drop, false);
+	       evidence_after(gone, array_size(gone), only_drop, false) &&
+	       evidence_after(again, array_size(again), only_drop, false);
 }
 
 /* The look was sent to the device before. */

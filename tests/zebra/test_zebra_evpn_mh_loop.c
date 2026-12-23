@@ -4965,6 +4965,39 @@ static bool searches(unsigned int count, const unsigned int window[], const unsi
 	return !red;
 }
 
+/* paths the search found once: the start, then each act and the steps in front of it */
+static const struct {
+	unsigned int kind;
+	unsigned int count;
+	unsigned int acts[3][2];
+} found[] = {
+	/* the bond is made again during a pass, under a drop this run puts there */
+	{ 1, 3, { { ACT_NEW_PORT, 16 }, { ACT_FOREIGN, 4 }, { ACT_NUMBER_REUSED, 3 } } },
+	{ 1, 3, { { ACT_NEW_PORT, 16 }, { ACT_FOREIGN, 4 }, { ACT_ROLE, 3 } } },
+};
+
+static bool paths_found(void)
+{
+	static struct sys s;
+	unsigned int i, n;
+
+	red = 0;
+	for (i = 0; i < array_size(found) && !red; i++) {
+		search_base(&s, found[i].kind & 1, found[i].kind / 2 == 1, found[i].kind / 2 == 2);
+		for (n = 0; n < found[i].count; n++) {
+			steps(&s, found[i].acts[n][1]);
+			act_do(&s, found[i].acts[n][0]);
+		}
+		steps(&s, 1);
+		heal(&s);
+		settle(&s);
+		zebra_fini(&s);
+		if (red)
+			printf("path %u: %s\n", i, red_text);
+	}
+	return !red;
+}
+
 static bool one_act(void)
 {
 	return searches(1, (const unsigned int[]){ 90 }, (const unsigned int[]){ 1 });
@@ -5004,6 +5037,7 @@ int main(void)
 	check("search: one act of others", one_act());
 	check("search: two acts of others", two_acts());
 	check("search: three acts of others", three_acts());
+	check("search: the paths it found once", paths_found());
 	every_fault();
 	printf("%lu worlds, %lu to their end, %lu passes, %lu steps, %lu verdicts\n", worlds,
 	       settled, passes_seen, steps_seen, verdicts_seen);

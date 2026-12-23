@@ -30,6 +30,7 @@ for case in [
     "search: one act of others",
     "search: two acts of others",
     "search: three acts of others",
+    "search: the paths it found once",
     "fault: an old drop is left out of the state, condition 1",
     "fault: a marker on an access port is left out, condition 1",
     "fault: an access port that cannot be read is left out, condition 1",
