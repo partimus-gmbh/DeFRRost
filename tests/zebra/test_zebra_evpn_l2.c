@@ -294,7 +294,7 @@ static struct interface *vxlan_dev(const char *name, bool single)
 	inet_pton(AF_INET, "192.0.2.1", &zif->l2info.vxl.vtep_ip.ipaddr_v4);
 	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
 	zif->brslave_info.bridge_ifindex = bridge->ifindex;
-	zif->brslave_info.br_if = bridge;
+	zebra_l2_port_bridge_set(zif, bridge);
 	zif->l2info.vxl.vni_info.iftype = single ? ZEBRA_VXLAN_IF_SVD : ZEBRA_VXLAN_IF_VNI;
 	set_up(vx, true);
 	return vx;
@@ -920,7 +920,7 @@ static struct interface *port_new(void)
 
 	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
 	zif->brslave_info.bridge_ifindex = bridge->ifindex;
-	zif->brslave_info.br_if = bridge;
+	zebra_l2_port_bridge_set(zif, bridge);
 	set_up(port, true);
 	return port;
 }
@@ -1568,7 +1568,7 @@ static void device_bridge_late_rows(void)
 	unsigned int first;
 
 	zif->brslave_info.bridge_ifindex = IFINDEX_INTERNAL;
-	zif->brslave_info.br_if = NULL;
+	zebra_l2_port_bridge_set(zif, NULL);
 	zif->l2info.vxl.vni_info.vni.vni = 101;
 	declare(BD("bd1", "101"));
 	kernel_reads_end();

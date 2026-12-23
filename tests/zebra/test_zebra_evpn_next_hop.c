@@ -372,7 +372,7 @@ static struct interface *vxlan_new(const char *name, bool svd, vni_t vni, vlanid
 	inet_pton(AF_INET, "192.0.2.1", &zif->l2info.vxl.vtep_ip.ipaddr_v4);
 	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
 	zif->brslave_info.bridge_ifindex = bridge->ifindex;
-	zif->brslave_info.br_if = bridge;
+	zebra_l2_port_bridge_set(zif, bridge);
 	set_up(vx, true);
 	if (!svd) {
 		zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;

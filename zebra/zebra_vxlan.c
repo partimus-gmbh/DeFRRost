@@ -2264,8 +2264,8 @@ struct zebra_l3vni *zl3vni_from_vrf(vrf_id_t vrf_id)
 	return zl3vni_lookup(zvrf->l3vni);
 }
 
-/* loop through all vxlan-interface */
-static int zl3vni_from_svi_ns(struct interface *tmp_if, void *_in_param)
+/* whether a port of the SVI's bridge is the device of an L3VNI */
+static int zl3vni_from_svi_port(struct interface *tmp_if, void *_in_param)
 {
 	int found = 0;
 	vni_t vni_id = 0;
@@ -2359,10 +2359,8 @@ static struct zebra_l3vni *zl3vni_from_svi(struct interface *ifp,
 	if (ifp != br_if)
 		return NULL;
 
-	/* See if this interface (or interface plus VLAN Id) maps to a VxLAN */
-	/* TODO: Optimize with a hash. */
-
-	zebra_ns_ifp_walk_all(zl3vni_from_svi_ns, &in_param);
+	/* See if this interface maps to a VxLAN: ask the bridge's ports */
+	zebra_l2_bridge_port_walk(br_if, zl3vni_from_svi_port, &in_param);
 
 	return in_param.zl3vni;
 }

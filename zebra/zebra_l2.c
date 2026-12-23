@@ -34,7 +34,66 @@
 
 /* definitions */
 
+static int brport_cmp(const struct zebra_if *a, const struct zebra_if *b)
+{
+	return numcmp(a->ifp->ifindex, b->ifp->ifindex);
+}
+
+DECLARE_RBTREE_NONUNIQ(zebra_brports, struct zebra_if, brport_item, brport_cmp);
+
 /* static function declarations */
+
+/*
+ * The one writer of a port's pointer to its bridge: with it goes the port's
+ * entry in the ports of that bridge, so a question about one bridge is asked
+ * of its ports and not of every interface there is.
+ */
+void zebra_l2_port_bridge_set(struct zebra_if *zif, struct interface *br_if)
+{
+	struct interface *old = zif->brslave_info.br_if;
+	struct zebra_if *br_zif;
+
+	if (old == br_if)
+		return;
+
+	if (old) {
+		br_zif = old->info;
+		zebra_brports_del(br_zif->brports, zif);
+	}
+
+	zif->brslave_info.br_if = br_if;
+	if (br_if) {
+		br_zif = br_if->info;
+		zebra_brports_add(br_zif->brports, zif);
+	}
+}
+
+/*
+ * The bridge goes: none of its ports points to it any longer. Their
+ * bridge_ifindex stays, they are linked again if the bridge reappears.
+ */
+void zebra_l2_bridge_ports_release(struct zebra_if *br_zif)
+{
+	struct zebra_if *zif;
+
+	while ((zif = zebra_brports_first(br_zif->brports)))
+		zebra_l2_port_bridge_set(zif, NULL);
+	zebra_brports_fini(br_zif->brports);
+}
+
+/*
+ * The ports of the bridge br_if, by ifindex, until func says ZNS_WALK_STOP.
+ * func moves no port.
+ */
+void zebra_l2_bridge_port_walk(struct interface *br_if,
+			       int (*func)(struct interface *ifp, void *arg), void *arg)
+{
+	struct zebra_if *br_zif = br_if->info, *zif;
+
+	frr_each (zebra_brports, br_zif->brports, zif)
+		if (func(zif->ifp, arg) == ZNS_WALK_STOP)
+			break;
+}
 
 /* Private functions */
 static void map_slaves_to_bridge(struct interface *br_if, int link,
@@ -62,7 +121,7 @@ static void map_slaves_to_bridge(struct interface *br_if, int link,
 
 			if (link) {
 				if (br_slave->bridge_ifindex == br_if->ifindex) {
-					br_slave->br_if = br_if;
+					zebra_l2_port_bridge_set(zif, br_if);
 					if (update_slave) {
 						zebra_l2if_update_bridge_slave(ifp,
 									       br_slave->bridge_ifindex,
@@ -71,28 +130,22 @@ static void map_slaves_to_bridge(struct interface *br_if, int link,
 				}
 			} else {
 				if (br_slave->br_if == br_if)
-					br_slave->br_if = NULL;
+					zebra_l2_port_bridge_set(zif, NULL);
 			}
 		}
 	}
 }
 
 /* Public functions */
-void zebra_l2_map_slave_to_bridge(struct zebra_l2info_brslave *br_slave,
-				  struct zebra_ns *zns)
+void zebra_l2_map_slave_to_bridge(struct zebra_if *zif, struct zebra_ns *zns)
 {
 	struct interface *br_if;
 
 	/* TODO: Handle change of master */
 	assert(zns);
-	br_if = if_lookup_by_index_per_ns(zns, br_slave->bridge_ifindex);
+	br_if = if_lookup_by_index_per_ns(zns, zif->brslave_info.bridge_ifindex);
 	if (br_if)
-		br_slave->br_if = br_if;
-}
-
-void zebra_l2_unmap_slave_from_bridge(struct zebra_l2info_brslave *br_slave)
-{
-	br_slave->br_if = NULL;
+		zebra_l2_port_bridge_set(zif, br_if);
 }
 
 /* If any of the bond members are in bypass state the bond is placed
@@ -463,7 +516,7 @@ void zebra_l2if_update_bridge_slave(struct interface *ifp, ifindex_t bridge_ifin
 	zif->brslave_info.bridge_ifindex = bridge_ifindex;
 	/* Set up or remove link with master */
 	if (bridge_ifindex != IFINDEX_INTERNAL) {
-		zebra_l2_map_slave_to_bridge(&zif->brslave_info, zebra_ns_get());
+		zebra_l2_map_slave_to_bridge(zif, zebra_ns_get());
 		/* In the case of VxLAN, invoke the handler for EVPN. */
 		if (zif->zif_type == ZEBRA_IF_VXLAN)
 			zebra_vxlan_if_update(ifp, &ctx);
@@ -482,9 +535,8 @@ void zebra_l2if_update_bridge_slave(struct interface *ifp, ifindex_t bridge_ifin
 
 		/* Remove the zif from all access-BD member lists while
 		 * brslave_info.br_if is still valid. zebra_evpn_vl_mbr_deref
-		 * needs br_if to locate the acc_bd; once
-		 * zebra_l2_unmap_slave_from_bridge clears br_if, the deref
-		 * can no longer find the acc_bd and the zif would be left
+		 * needs br_if to locate the acc_bd; once br_if is cleared,
+		 * the deref can no longer find the acc_bd and the zif would be left
 		 * as a dangling pointer on acc_bd->mbr_zifs.
 		 */
 		if (bf_is_inited(zif->vlan_bitmap)) {
@@ -495,7 +547,7 @@ void zebra_l2if_update_bridge_slave(struct interface *ifp, ifindex_t bridge_ifin
 			}
 		}
 
-		zebra_l2_unmap_slave_from_bridge(&zif->brslave_info);
+		zebra_l2_port_bridge_set(zif, NULL);
 	}
 }
 
