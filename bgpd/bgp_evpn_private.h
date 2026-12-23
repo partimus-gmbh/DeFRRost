@@ -117,6 +117,12 @@ struct evpn_bd {
 	uint64_t incarnation;
 	vrf_id_t tenant_vrf_id;
 	ifindex_t svi_ifindex;
+	/*
+	 * The one that has the entry of svi_ifindex in the SVI hash after this
+	 * one: bridge domains with the same SVI, while it passes from one to
+	 * another, have it in the order they came.
+	 */
+	struct evpn_bd *svi_next;
 	uint32_t flags;
 #define EVPN_BD_FLAG_CFGD    0x1 /* VNI is user configured */
 #define EVPN_BD_FLAG_LIVE    0x2 /* VNI is "live" */

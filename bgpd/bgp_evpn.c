@@ -8563,7 +8563,7 @@ void evpn_bd_free(struct bgp *bgp, struct evpn_bd *vpn)
 	bgp_evpn_effective_fq_rt_slu_fini(&vpn->evi->effective_fq_export_rts);
 	/* the holder of the RD index is the bridge domain */
 	bgp_rd_index_release(vpn->evi->rd_id, vpn);
-	hash_release(bgp->evpn_bd_svi_hash, vpn);
+	evpn_bd_unlink_from_svi_hash(bgp, vpn);
 	hash_release(bgp->evpn_bd_hash, vpn);
 	if (vpn->evi->prd_pretty)
 		XFREE(MTYPE_BGP_NAME, vpn->evi->prd_pretty);
@@ -10354,20 +10354,52 @@ static struct evpn_bd *evpn_bd_svi_hash_lookup(struct bgp *bgp, ifindex_t svi)
 	return vpn;
 }
 
+/*
+ * vpn, in no entry of the hash, has the SVI it names: it holds the entry, or
+ * waits behind those that have the same SVI. An SVI that passes from one
+ * bridge domain to another can be added for the new one before the old one
+ * goes.
+ */
 static void evpn_bd_link_to_svi_hash(struct bgp *bgp, struct evpn_bd *vpn)
 {
+	struct evpn_bd *at;
+
 	if (vpn->svi_ifindex == 0)
 		return;
 
-	(void)hash_get(bgp->evpn_bd_svi_hash, vpn, hash_alloc_intern);
+	at = hash_get(bgp->evpn_bd_svi_hash, vpn, hash_alloc_intern);
+	if (at == vpn)
+		return;
+	while (at->svi_next)
+		at = at->svi_next;
+	at->svi_next = vpn;
 }
 
+/*
+ * vpn has the SVI it names no more. Only its holder ends an entry: the next
+ * one that waits takes it, and the gateway IPs it knows are checked again.
+ */
 static void evpn_bd_unlink_from_svi_hash(struct bgp *bgp, struct evpn_bd *vpn)
 {
+	struct evpn_bd *next = vpn->svi_next, *at;
+
 	if (vpn->svi_ifindex == 0)
 		return;
 
+	vpn->svi_next = NULL;
+	at = evpn_bd_svi_hash_lookup(bgp, vpn->svi_ifindex);
+	if (at != vpn) {
+		while (at && at->svi_next != vpn)
+			at = at->svi_next;
+		if (at)
+			at->svi_next = next;
+		return;
+	}
 	hash_release(bgp->evpn_bd_svi_hash, vpn);
+	if (!next)
+		return;
+	(void)hash_get(bgp->evpn_bd_svi_hash, next, hash_alloc_intern);
+	evpn_bd_gateways_reevaluate(next, next->bgp_vrf);
 }
 
 void bgp_evpn_show_vni_svi_hash(struct hash_bucket *bucket, void *args)
