@@ -215,8 +215,10 @@ void __wrap_rib_delete(afi_t afi, safi_t safi, vrf_id_t vrf_id, int type, unsign
 
 /* zebra makes way for its own route */
 void __wrap_rib_meta_queue_early_route_cleanup(const struct prefix *p, afi_t afi, safi_t safi,
-					       vrf_id_t vrf_id, uint32_t table, int type)
+					       vrf_id_t vrf_id, uint32_t table, int type,
+					       ifindex_t ifindex)
 {
+	assert(ifindex == IFINDEX);
 	claims += safi == SAFI_UNICAST;
 	if (fault != KERNEL_KEPT)
 		rib_forget(rib_find(vrf_id, safi, type, p));

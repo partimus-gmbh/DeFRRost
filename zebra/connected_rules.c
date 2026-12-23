@@ -132,18 +132,24 @@ ifindex_t connected_route_ifindex(const struct nexthop *nh)
 enum connected_kernel_route connected_kernel_route(struct vrf *vrf, const struct prefix *p,
 						   ifindex_t ifindex)
 {
-	enum connected_kernel_route route = CONNECTED_KERNEL_KEEP;
+	struct interface *ifp = ifindex ? if_lookup_by_index(ifindex, vrf->vrf_id) : NULL;
 	const struct connected *ifc;
-	struct interface *ifp;
+	bool known = false;
 
-	FOR_ALL_INTERFACES (vrf, ifp) {
-		if (connected_subnet_asked(ifp, p))
-			return CONNECTED_KERNEL_DROP;
-		if (!ifindex || ifp->ifindex != ifindex)
+	if (!ifp)
+		return CONNECTED_KERNEL_KEEP;
+	if (connected_subnet_source(ifp, p, NULL))
+		return CONNECTED_KERNEL_DROP;
+
+	frr_each (if_connected_const, ifp->connected, ifc) {
+		if (!connected_in_subnet(ifc, p))
 			continue;
-		frr_each (if_connected_const, ifp->connected, ifc)
-			if (connected_in_subnet(ifc, p))
-				route = CONNECTED_KERNEL_ADOPT;
+		/* it goes by the kernel's route, one that is not usable yet can wait */
+		if (connected_usable(ifc))
+			return CONNECTED_KERNEL_ADOPT;
+		known = true;
 	}
-	return route;
+	if (!known)
+		return CONNECTED_KERNEL_KEEP;
+	return connected_subnet_asked(ifp, p) ? CONNECTED_KERNEL_DROP : CONNECTED_KERNEL_ADOPT;
 }

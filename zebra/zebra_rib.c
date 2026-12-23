@@ -4574,8 +4574,10 @@ static int rib_meta_queue_early_route_add(struct meta_queue *mq, void *data)
 	return 0;
 }
 
+/* The routes of route_type for p that are on link of ifindex leave the queue. */
 void rib_meta_queue_early_route_cleanup(const struct prefix *p, afi_t afi, safi_t safi,
-					vrf_id_t vrf_id, uint32_t table, int route_type)
+					vrf_id_t vrf_id, uint32_t table, int route_type,
+					ifindex_t ifindex)
 {
 	struct listnode *node, *nnode;
 	struct zebra_early_route *ere;
@@ -4584,7 +4586,8 @@ void rib_meta_queue_early_route_cleanup(const struct prefix *p, afi_t afi, safi_
 	for (ALL_LIST_ELEMENTS(zrouter.mq->subq[META_QUEUE_EARLY_ROUTE], node, nnode, ere)) {
 		/* Check if this entry matches the prefix and route type */
 		if (prefix_same(&ere->p, p) && ere->re->type == route_type && ere->afi == afi &&
-		    ere->safi == safi && ere->re->vrf_id == vrf_id && ere->re->table == table) {
+		    ere->safi == safi && ere->re->vrf_id == vrf_id && ere->re->table == table &&
+		    ere->re_nhe && connected_route_ifindex(ere->re_nhe->nhg.nexthop) == ifindex) {
 			/* Remove from the list */
 			list_delete_node(zrouter.mq->subq[META_QUEUE_EARLY_ROUTE], node);
 

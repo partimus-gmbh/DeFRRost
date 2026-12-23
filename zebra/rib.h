@@ -514,7 +514,8 @@ extern void zebra_rib_queue_evpn_client_gone(const struct zserv *client);
 extern void meta_queue_free(struct meta_queue *mq, struct zebra_vrf *zvrf);
 extern int zebra_rib_labeled_unicast(struct route_entry *re);
 extern void rib_meta_queue_early_route_cleanup(const struct prefix *p, afi_t afi, safi_t safi,
-					       vrf_id_t vrf_id, uint32_t table, int route_type);
+					       vrf_id_t vrf_id, uint32_t table, int route_type,
+					       ifindex_t ifindex);
 extern struct route_table *rib_table_ipv6;
 
 extern uint32_t zebra_rib_meta_queue_size(void);

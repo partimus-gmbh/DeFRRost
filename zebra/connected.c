@@ -36,43 +36,36 @@
  * This can happen during processing if we happen to receive events in a slightly
  * unexpected order.  This is similar to code in the other direction where if we
  * have a kernel route don't install it if it perfectly matches a connected route.
+ * A route of the kernel over another interface, or through a gateway, stays.
  */
-static void connected_remove_kernel_for_connected(afi_t afi, safi_t safi, struct zebra_vrf *zvrf,
-						  struct prefix *p, struct nexthop *nh)
+static void connected_subnet_claim(const struct interface *ifp, const struct prefix *p)
 {
-	struct route_node *rn;
+	struct zebra_vrf *zvrf = ifp->vrf->info;
+	afi_t afi = family2afi(p->family);
+	struct route_table *table = zebra_vrf_table(afi, SAFI_UNICAST, ifp->vrf->vrf_id);
+	const struct nexthop *nh;
 	struct route_entry *re;
-	rib_dest_t *dest;
-	struct route_table *table = zebra_vrf_table(afi, SAFI_UNICAST, zvrf->vrf->vrf_id);
+	struct route_node *rn;
 
 	/*
 	 * Needs to be early as that the actual route_node may not exist yet
 	 */
-	rib_meta_queue_early_route_cleanup(p, afi, safi, zvrf->vrf->vrf_id, zvrf->table_id,
-					   ZEBRA_ROUTE_KERNEL);
+	rib_meta_queue_early_route_cleanup(p, afi, SAFI_UNICAST, ifp->vrf->vrf_id, zvrf->table_id,
+					   ZEBRA_ROUTE_KERNEL, ifp->ifindex);
 
-	if (!table)
-		return;
-
-	rn = route_node_match(table, p);
+	rn = table ? route_node_lookup(table, p) : NULL;
 	if (!rn)
 		return;
 
-	if (!prefix_same(&rn->p, p))
-		goto done;
-
-	dest = rib_dest_from_rnode(rn);
-	if (!dest || !dest->selected_fib)
-		goto done;
-
-	re = dest->selected_fib;
-	if (re->type != ZEBRA_ROUTE_KERNEL)
-		goto done;
-
-	rib_delete(afi, SAFI_UNICAST, zvrf->vrf->vrf_id, ZEBRA_ROUTE_KERNEL, re->instance,
-		   re->flags, p, NULL, nh, 0, zvrf->table_id, re->metric, re->distance, false);
-
-done:
+	RNODE_FOREACH_RE (rn, re) {
+		nh = re->nhe->nhg.nexthop;
+		if (re->type != ZEBRA_ROUTE_KERNEL || CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED) ||
+		    connected_route_ifindex(nh) != ifp->ifindex)
+			continue;
+		rib_delete(afi, SAFI_UNICAST, ifp->vrf->vrf_id, ZEBRA_ROUTE_KERNEL, re->instance,
+			   re->flags, p, NULL, nh, 0, zvrf->table_id, re->metric, re->distance,
+			   false);
+	}
 	route_unlock_node(rn);
 }
 
@@ -109,21 +102,6 @@ static void connected_route_tell(const struct interface *ifp, int type, struct p
 			rib_delete(afi, safis[i], ifp->vrf->vrf_id, type, 0, 0, p, NULL, &nh, 0,
 				   zvrf->table_id, 0, 0, false);
 	}
-}
-
-/* The kernel's own routes for the subnet make way for the connected one. */
-static void connected_subnet_claim(struct interface *ifp, struct prefix *subnet)
-{
-	struct nexthop nh = {
-		.type = NEXTHOP_TYPE_IFINDEX,
-		.ifindex = ifp->ifindex,
-		.vrf_id = ifp->vrf->vrf_id,
-		.weight = 1,
-	};
-	afi_t afi = family2afi(subnet->family);
-
-	connected_remove_kernel_for_connected(afi, SAFI_UNICAST, ifp->vrf->info, subnet, &nh);
-	connected_remove_kernel_for_connected(afi, SAFI_MULTICAST, ifp->vrf->info, subnet, &nh);
 }
 
 /* What the subnet and the host of an address call for, at one moment. */
@@ -371,12 +349,12 @@ void connected_up(struct interface *ifp, struct connected *ifc)
 		before.host_from = NULL;
 
 	/*
-	 * So if we have a kernel route that would match this connected route,
-	 * let's just go ahead and remove it now. That is so for an address in
-	 * duplicate address detection too: we don't want upper level protocols
-	 * to be using it either since the prefix is still tentative.
+	 * A kernel route that would match the connected route makes way when that
+	 * is told. For an address in duplicate address detection none is told, and
+	 * the kernel's goes all the same: we don't want upper level protocols to be
+	 * using it either since the prefix is still tentative.
 	 */
-	if (after.has_subnet && connected_subnet_asked(ifp, &after.subnet))
+	if (after.has_subnet && !after.subnet_from && connected_subnet_asked(ifp, &after.subnet))
 		connected_subnet_claim(ifp, &after.subnet);
 
 	if (IS_ZEBRA_DEBUG_KERNEL &&
