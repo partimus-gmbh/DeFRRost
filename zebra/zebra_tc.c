@@ -536,6 +536,13 @@ void zebra_tc_qdisc_handle_notify(struct zebra_dplane_ctx *ctx)
 		return;
 	}
 
+	if (notify_type == DPLANE_TC_QDISC_NOTIFY_NEW && !startup &&
+	    (kind == TC_QDISC_INGRESS ||
+	     (kind == TC_QDISC_CLSACT && dplane_ctx_tc_qdisc_notify_has_block(ctx)))) {
+		hook_call(zebra_tc_ingress_added, ifindex);
+		return;
+	}
+
 	/* the filters of a device that holds ingress filters, for their users */
 	if (notify_type == DPLANE_TC_QDISC_NOTIFY_NEW && startup &&
 	    (kind == TC_QDISC_CLSACT || kind == TC_QDISC_INGRESS)) {
