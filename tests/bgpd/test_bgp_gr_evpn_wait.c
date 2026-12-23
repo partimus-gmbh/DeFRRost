@@ -213,6 +213,33 @@ static void every_order(void)
 	}
 }
 
+/*
+ * The tables of RED have a deferred route each and End-of-RIB of all their
+ * neighbors while the EVPN wait is open: their own wait has ended, and the
+ * end of the EVPN wait selects the routes.
+ */
+static void evpn_wait_ends_behind_own(bool suppress)
+{
+	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		struct graceful_restart_info *gr_info = &red.gr_info[afi][SAFI_UNICAST];
+
+		reset();
+		if (suppress)
+			SET_FLAG(red.flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
+		evpn.gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled = true;
+		bgp_gr_start_all_deferral_timers(&red);
+		gr_info->gr_deferred = 1;
+		bgp_gr_check_path_select(&red, afi, SAFI_UNICAST);
+		due("RED's own wait over", gr_info->select_defer_over, true);
+		due("RED's own timer",
+		    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING((&red), afi, SAFI_UNICAST), false);
+		due("RED selected in the EVPN wait", !!gr_info->t_route_select, false);
+		wait_done(&evpn, AFI_L2VPN, SAFI_EVPN);
+		bgp_process_gr_deferral_complete(&evpn, AFI_L2VPN, SAFI_EVPN);
+		due("RED selected at the end of the EVPN wait", !!gr_info->t_route_select, true);
+	}
+}
+
 int main(void)
 {
 	master = event_master_create(NULL);
@@ -358,6 +385,14 @@ int main(void)
 	wait_done(&blue, AFI_IP, SAFI_UNICAST);
 	route_goes(&blue, AFI_IP, SAFI_UNICAST, true);
 	due("BLUE IPv4 complete", completed(&blue, AFI_IP, SAFI_UNICAST), true);
+	end();
+
+	begin("the end of the EVPN wait selects the imports");
+	evpn_wait_ends_behind_own(false);
+	end();
+
+	begin("the end of the EVPN wait selects the imports, fib suppress");
+	evpn_wait_ends_behind_own(true);
 	end();
 
 	begin("an open wait can end in every order of events");
