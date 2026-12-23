@@ -2227,11 +2227,16 @@ static void vpn_export_write(struct attr *static_attr, struct bgp *to_bgp, struc
 	result = leak_write(to_bgp, bn, copy, transport, static_attr, afi, SAFI_MPLS_VPN, path_vrf,
 			    BGP_COPY_VPN_EXPORT, label, 1, false, from_bgp, NULL,
 			    nexthop_self_flag, debug, rmap_bpi, &new_info);
-	if (copy && result != LEAK_WRITE_REFUSED)
+	if (result == LEAK_WRITE_REFUSED)
+		return;
+	if (copy)
 		bgp_copy_retag(&copy->extra->vrfleak->link, transport);
-	if (result != LEAK_WRITE_REFUSED)
-		vpn_leak_to_vrf_update(from_bgp, result == LEAK_WRITE_SAME ? copy : new_info, NULL,
-				       path_vrf->peer);
+	else
+		copy = new_info;
+	/* announced from here on: with a label that zebra has */
+	if (CHECK_FLAG(copy->flags, BGP_PATH_VALID))
+		bgp_vpn_label_zebra_ensure(from_bgp, afi);
+	vpn_leak_to_vrf_update(from_bgp, copy, NULL, path_vrf->peer);
 }
 
 /* A VPN export copy withdrawn from the VRFs that imported it and from its table. */
