@@ -132,6 +132,18 @@ for device in ["own device", "svd"]:
     TestZebraEvpnNextHop.okfail("%s: the cases of a sweep ran to their end" % device)
 
 for device in ["own device", "svd"]:
+    for case in [
+        "router MAC: a sweep, two forms: a route's next hop",
+        "router MAC: a sweep, two forms: another route's, mapped",
+        "router MAC, two forms: a segment has the same as IPv4",
+        "router MAC, two forms: the sweep ends the segment's, the first is chosen",
+        "router MAC: a sweep, two forms: the mapped one leaves, the row stays",
+        "router MAC: a sweep, two forms: the last one leaves",
+        "the cases of two forms ran to their end",
+    ]:
+        TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
+
+for device in ["own device", "svd"]:
     for family in ["IPv4", "IPv6", "mapped IPv4"]:
         for order in ["the row first", "the row between", "the row last"]:
             for case in [

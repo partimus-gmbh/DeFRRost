@@ -491,24 +491,26 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 				: zif->brslave_info.br_if;
 		rebind = CHECK_FLAG(chgflags, ZEBRA_VXLIF_VLAN_CHANGE) ||
 			 (CHECK_FLAG(chgflags, ZEBRA_VXLIF_MASTER_CHANGE) &&
-			  (!br_if ||
-			   (zl3vni->binding->bridge_if && zl3vni->binding->bridge_if != br_if)));
+			  (!br_if || (zl3vni->binding->bridge_if &&
+				      !zevpn_on_bridge(zl3vni->binding, br_if))));
 		if (rebind)
 			zl3vni_bridge_unbind(zl3vni);
 		if (!br_if && CHECK_FLAG(chgflags, ZEBRA_VXLIF_MASTER_CHANGE))
 			return 0;
 
+		/* bgpd has the router MAC of before, also of one that is down now */
 		if (CHECK_FLAG(chgflags, ZEBRA_VXLIF_MASTER_MAC_CHANGE) &&
-		    if_is_operative(ifp) && is_l3vni_oper_up(zl3vni)) {
+		    (zl3vni->told || is_l3vni_oper_up(zl3vni))) {
 			zebra_vxlan_process_l3vni_oper_down(zl3vni);
-			zebra_vxlan_process_l3vni_oper_up(zl3vni);
+			if (is_l3vni_oper_up(zl3vni))
+				zebra_vxlan_process_l3vni_oper_up(zl3vni);
 			return 0;
 		}
 
 		/* behind the end of the old binding, before the new one */
 		zevpn_ep_look(zl3vni->binding, ZEVPN_EP_BY_LOOK);
 
-		moved = zl3vni->binding->bridge_if != br_if;
+		moved = !zevpn_on_bridge(zl3vni->binding, br_if);
 		zevpn_set_vid(zl3vni->binding, vnip->access_vlan);
 		zl3vni_bridge_if_set(zl3vni, br_if, true /* set */);
 
@@ -549,7 +551,7 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 		 * neighbors) goes with it. A moved device is bound to the new
 		 * bridge below.
 		 */
-		moved = zevpn->binding->bridge_if != zif->brslave_info.br_if;
+		moved = !zevpn_on_bridge(zevpn->binding, zif->brslave_info.br_if);
 		if (CHECK_FLAG(chgflags, ZEBRA_VXLIF_MASTER_CHANGE)) {
 			br_if = zif->brslave_info.bridge_ifindex == IFINDEX_INTERNAL
 					? NULL
@@ -558,7 +560,7 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 				zevpn_bridge_unbind(zevpn);
 				return 0;
 			}
-			if (zevpn->binding->bridge_if && zevpn->binding->bridge_if != br_if)
+			if (zevpn->binding->bridge_if && !zevpn_on_bridge(zevpn->binding, br_if))
 				zevpn_bridge_unbind(zevpn);
 		}
 

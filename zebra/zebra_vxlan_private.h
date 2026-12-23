@@ -43,6 +43,12 @@ struct zebra_l3vni {
 	 * written for. zevpn_ep_look() alone writes it.
 	 */
 	struct zevpn_ep_pair pair;
+	/*
+	 * bgpd was told of it in this session, with the pair, and not of its
+	 * end since. It says what has to be withdrawn, whether the L3VNI is up
+	 * says what may be announced.
+	 */
+	bool told;
 
 	/* list of L2 VNIs associated with the L3 VNI */
 	struct list *l2vnis;
