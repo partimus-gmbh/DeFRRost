@@ -1866,6 +1866,8 @@ tests_bgpd_test_bgp_model_evpn_bd_tenant_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_evpn_es_evi_vrf_ref \
 	-Wl,--wrap=bgp_evpn_es_evi_vrf_deref \
 	-Wl,--wrap=hash_iterate \
+	-Wl,--wrap=bgp_lookup_vrf_instance \
+	-Wl,--wrap=evpn_bd_lookup \
 	# end
 tests_bgpd_test_bgp_model_evpn_bd_tenant_SOURCES = \
 	tests/bgpd/test_bgp_model_evpn_bd_tenant.c \

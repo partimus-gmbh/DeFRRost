@@ -840,28 +840,10 @@ def test_zebra_restarted(tgen):
     default_vrf_whole(tgen)
 
 
-def zebra_l2vnis_of_l3vni(r1, want, l3vni=4000):
-    """A check: r1's zebra runs the L3VNI l3vni and links exactly the
-    L2VNIs want to it."""
-
-    def check():
-        zebra = show(r1, "show evpn vni %d json" % l3vni)
-        if zebra.get("type") != "L3":
-            return "r1's zebra runs no L3VNI %d: %s" % (l3vni, zebra)
-        got = sorted(zebra.get("l2Vnis", []))
-        return None if got == sorted(want) else "L2VNIs of %d: %s" % (l3vni, got)
-
-    return check
-
-
 def bd100_layer_2_only(tgen):
     """bd100 is live with br100 in the default VRF, r2 has r1's RT-3 of its
     VNI (r2 has no VNI 100 itself) and h1's MAC/IP route, and it is routed
-    nowhere: in no member list of zebra, its subnet not at r2.
-
-    Of the default L3VNI only zebra's list is asserted, not bgpd's list nor
-    the labels of h1's route: bgpd takes the tenant from the VRF of zebra's
-    VNI message, which is the SVI's."""
+    nowhere: in no member list of zebra or bgpd, its subnet not at r2."""
     r1 = tgen.gears["r1"]
     expect(vni_at_r1(r1, 100, "default", "br100"), "bd100 at r1")
 
@@ -876,7 +858,7 @@ def bd100_layer_2_only(tgen):
         return None if h1_path_at_r2(tgen) else "r2 selects no MAC/IP route of h1"
 
     expect(h1_route, "h1 at r2")
-    expect(zebra_l2vnis_of_l3vni(r1, [200]), "bd100 without a tenant is routed")
+    expect(l2vnis_of_l3vni(r1, [200]), "bd100 without a tenant is routed")
     expect(rt5_at_r2(tgen, BD100_NET, []), "bd100's subnet at r2 without a tenant")
 
 
@@ -930,7 +912,7 @@ def test_bridge_domain_loses_its_tenant(tgen):
 def test_bridge_domain_loses_its_tenant_before_its_svi_moves(tgen):
     """bd200 of RED loses its vrf while its SVI stays in VRF RED: bgpd
     withdraws the VNI for the wrong VRF, r2 loses r1 as its VTEP, and no
-    L3VNI of zebra has it. The SVI moves to the default VRF: published
+    L3VNI of zebra or bgpd has it. The SVI moves to the default VRF: published
     again, and routed nowhere."""
     r1 = tgen.gears["r1"]
     r1.cmd_raises("ip link set br200 master RED")
@@ -947,13 +929,13 @@ def test_bridge_domain_loses_its_tenant_before_its_svi_moves(tgen):
         "bd200 without a tenant, its SVI in RED",
     )
     expect(r1_vtep_at_r2(tgen, 200, present=False), "r1 as a VTEP of VNI 200 at r2")
-    expect(zebra_l2vnis_of_l3vni(r1, [], RED_L3VNI), "bd200 still in RED's L3VNI")
-    expect(zebra_l2vnis_of_l3vni(r1, [100]), "bd200 in the default L3VNI")
+    expect(l2vnis_of_l3vni(r1, [], RED_L3VNI), "bd200 still in RED's L3VNI")
+    expect(l2vnis_of_l3vni(r1, [100]), "bd200 in the default L3VNI")
     r1.cmd_raises("ip link set br200 nomaster")
     r1.cmd_raises("ip link set br200 up")
     expect(vni_at_r1(r1, 200, "default", "br200"), "bd200 with its SVI in default")
     expect(r1_vtep_at_r2(tgen, 200), "r1 as a VTEP of VNI 200 at r2 again")
-    expect(zebra_l2vnis_of_l3vni(r1, [100]), "bd200 without a tenant is routed")
+    expect(l2vnis_of_l3vni(r1, [100]), "bd200 without a tenant is routed")
     put(r1, services())
     default_vrf_whole(tgen)
 

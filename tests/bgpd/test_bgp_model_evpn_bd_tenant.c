@@ -25,11 +25,16 @@
  * - a tenant's bridge domain: its SVI and VRF changed by one message, the
  *   L3VNI withdrawn, its tenant changed, its tenant's instance ended;
  * - zebra connected again: with the same state in both orders, with an L3VNI
- *   that a commit declared or changed while zebra was away;
+ *   that a commit declared or changed while zebra was away: the bridge domain
+ *   is linked to it at its own add, not before;
+ * - a gateway IP of a prefix route that a local MAC/IP route alone makes
+ *   known: resolved exactly while the bridge domain is linked and routed;
+ * - two tenants, each with a Linux VRF of the other's name;
  * - the EVPN instance made again: a VNI zebra has not added to it yet;
  * - states made by hand that no message of zebra leads to: the instance of
  *   the tenant is ending, the VRF id of the tenant leads to no instance;
- * - an L3VNI's add visits the bridge domains of its own tenant only.
+ * - an L3VNI's add visits the bridge domains of its own tenant only and
+ *   searches its instance once.
  * The program ends with bridge domains linked.
  */
 
@@ -44,6 +49,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_cfg.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_nexthop.h"
@@ -74,10 +80,17 @@ struct tenant {
 	vni_t l3vni;
 	/* without its BGP instance */
 	bool no_bgp;
+	/* the name of its Linux VRF, NULL: its own */
+	const char *linux_vrf;
 };
 static struct tenant dflt = { .name = "default", .vrf_id = VRF_DEFAULT };
 static struct tenant red = { .name = "RED", .vrf_id = RED_ID };
 static struct tenant blue = { .name = "BLUE", .vrf_id = BLUE_ID };
+
+static const char *linux_vrf(const struct tenant *tenant)
+{
+	return tenant->linux_vrf ? tenant->linux_vrf : tenant->name;
+}
 
 /* a bridge domain of the tree: whether it is there, its vrf (NULL: none) */
 struct domain {
@@ -99,6 +112,12 @@ static uint32_t full_id;
 static unsigned int nlinked;
 static unsigned int nunlinked;
 static unsigned int visited;
+/* the searches of an instance by its name, each a walk of all instances */
+static unsigned int searches;
+/* the VNIs looked up since lookups_on was set, in their order */
+static bool lookups_on;
+static vni_t looked_up[256];
+static unsigned int nlooked_up;
 
 /* the tree of the next commit as JSON */
 static char tree[1024 * 1024];
@@ -133,6 +152,19 @@ void __wrap_hash_iterate(struct hash *hash, void (*func)(struct hash_bucket *, v
 	if (base && hash == base->evpn_bd_hash)
 		visited += hashcount(hash);
 	__real_hash_iterate(hash, func, arg);
+}
+
+struct bgp *__wrap_bgp_lookup_vrf_instance(const char *name, bool filter_auto)
+{
+	searches++;
+	return __real_bgp_lookup_vrf_instance(name, filter_auto);
+}
+
+struct evpn_bd *__wrap_evpn_bd_lookup(struct bgp *bgp, vni_t vni)
+{
+	if (lookups_on && nlooked_up < array_size(looked_up))
+		looked_up[nlooked_up++] = vni;
+	return __real_evpn_bd_lookup(bgp, vni);
 }
 
 static void check(const char *name, bool ok)
@@ -182,7 +214,7 @@ static void tree_add_tenant(const struct tenant *tenant)
 	if (is_default)
 		tree_add("\"type\":\"shared\"");
 	else
-		tree_add("\"linux-vrf\":\"%s\",\"type\":\"tenant\"", tenant->name);
+		tree_add("\"linux-vrf\":\"%s\",\"type\":\"tenant\"", linux_vrf(tenant));
 	if (!tenant->no_bgp)
 		tree_add(",\"frr-bgp:bgp\":{\"autonomous-system\":65001%s}",
 			 is_default ? ",\"router-id\":\"10.0.0.1\"" : "");
@@ -195,7 +227,7 @@ static void tree_add_tenant(const struct tenant *tenant)
 
 static vni_t many_vni(unsigned int t, unsigned int b)
 {
-	return 1000 + t * many_bds + b;
+	return 20000 + t * many_bds + b;
 }
 
 static struct tenant many_tenant(unsigned int t, char name[static 16])
@@ -257,7 +289,7 @@ static void declare(vni_t vni, const char *vrf)
 static struct bgp *instance(const struct tenant *tenant)
 {
 	return tenant->vrf_id == VRF_DEFAULT ? bgp_get_default()
-					     : bgp_lookup_by_name_filter(tenant->name, false);
+					     : bgp_lookup_by_name_filter(linux_vrf(tenant), false);
 }
 
 /* zebra's add of vni with the SVI svi (0: none) in the VRF vrf_id, and its delete. */
@@ -372,6 +404,7 @@ static void counts_reset(void)
 	nlinked = 0;
 	nunlinked = 0;
 	visited = 0;
+	searches = 0;
 }
 
 /*
@@ -413,6 +446,10 @@ static void fresh(void)
 	red.l3vni = 4001;
 	blue.l3vni = 4002;
 	red.no_bgp = false;
+	red.vrf_id = RED_ID;
+	red.linux_vrf = NULL;
+	blue.vrf_id = BLUE_ID;
+	blue.linux_vrf = NULL;
 	many_tenants = 0;
 	connected = true;
 }
@@ -591,7 +628,8 @@ static void connect_l3vni_cases(void)
 	reconnect();
 	l3vni_add(&red);
 	given("RED's L3VNI published", instance(&red)->l3vni == 4001 && live(100));
-	check("an L3VNI declared while zebra was away, its add: linked to it", linked(100, &red));
+	check("an L3VNI declared while zebra was away, its add before the bridge domain's: linked to none",
+	      linked(100, NULL));
 	add(100, RED_ID);
 	echo();
 	given("bd100 live after the replay", live(100));
@@ -626,6 +664,97 @@ static void connect_l3vni_cases(void)
 	echo();
 	check("an L3VNI declared while zebra was away, added after the bridge domain: linked to it",
 	      linked(100, &red));
+}
+
+/*
+ * nht's answer for the gateway IP 10.10.100.11 of a prefix route of RED,
+ * over bd100's SVI or over the one of RED's L3VNI: reachable, and resolved
+ * as bgpd says now.
+ */
+static struct bgp_nexthop_cache *gateway_answer(ifindex_t ifindex)
+{
+	struct bgp *bgp = instance(&red);
+	struct bgp_nexthop_cache *bnc;
+	struct prefix p;
+
+	str2prefix("10.10.100.11/32", &p);
+	bnc = bnc_new(&bgp->nexthop_cache_table[AFI_IP], &p, 0, 0, true);
+	bnc->bgp = bgp;
+	bnc->nexthop = nexthop_new();
+	bnc->nexthop->type = NEXTHOP_TYPE_IPV4_IFINDEX;
+	bnc->nexthop->ifindex = ifindex;
+	SET_FLAG(bnc->flags, bgp_evpn_is_gateway_ip_resolved(bnc) ? BGP_NEXTHOP_VALID
+								  : BGP_NEXTHOP_EVPN_INCOMPLETE);
+	return bnc;
+}
+
+static bool resolved(const struct bgp_nexthop_cache *bnc)
+{
+	return CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID) &&
+	       !CHECK_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
+}
+
+/* A host of bd100 that zebra reported is the gateway of a prefix route of RED. */
+static void gateway_cases(void)
+{
+	struct ethaddr mac = { .octet = { 0x02, 0, 0, 0, 3, 1 } };
+	struct bgp_nexthop_cache *bnc;
+	struct ipaddr ip;
+	esi_t esi = {};
+
+	str2ipaddr("10.10.100.11", &ip);
+	fresh_red();
+	bgp_evpn_resolve_overlay_index_set(base);
+	given("the host added", bgp_evpn_local_macip_add(base, 100, &mac, &ip, 0, 0, 0, &esi) == 0);
+
+	bnc = gateway_answer(SVI(red.l3vni));
+	given("resolved over the SVI of RED's L3VNI", resolved(bnc));
+	add_svi(100, 0, VRF_DEFAULT);
+	given("bd100 live without an SVI", live(100) && linked(100, NULL));
+	check("a gateway known locally, its bridge domain loses its SVI: unresolved at once",
+	      !resolved(bnc));
+	add(100, RED_ID);
+	given("bd100 linked to RED", linked(100, &red));
+	check("a gateway known locally, its bridge domain gets its SVI: resolved at once",
+	      resolved(bnc));
+	bnc_free(bnc);
+
+	bnc = gateway_answer(SVI(100));
+	given("resolved over bd100's SVI", resolved(bnc));
+	l3vni_del(&red);
+	given("bd100 linked to none", live(100) && linked(100, NULL));
+	check("a gateway known locally, RED's L3VNI withdrawn: unresolved at once", !resolved(bnc));
+	l3vni_add(&red);
+	given("bd100 linked to RED", linked(100, &red));
+	check("a gateway known locally, RED's L3VNI back: resolved at once", resolved(bnc));
+	add_svi(100, SVI(200), RED_ID);
+	given("bd100 linked to RED with another SVI", linked(100, &red));
+	check("a gateway known locally, its bridge domain gets another SVI: unresolved at once",
+	      !resolved(bnc));
+	bnc_free(bnc);
+
+	bgp_evpn_resolve_overlay_index_unset(base);
+}
+
+/* The vrf entry RED has the Linux VRF BLUE, the entry BLUE the Linux VRF RED. */
+static void crossed_names_case(void)
+{
+	fresh();
+	red.linux_vrf = "BLUE";
+	red.vrf_id = BLUE_ID;
+	blue.linux_vrf = "RED";
+	blue.vrf_id = RED_ID;
+	declare(100, "RED");
+	declare(200, "BLUE");
+	commit();
+	echo();
+	l3vni_add(&red);
+	add(100, red.vrf_id);
+	add(200, blue.vrf_id);
+	l3vni_add(&blue);
+	given("both live", live(100) && live(200));
+	check("each of two tenants has the Linux VRF of the other's name: linked by the vrf entry",
+	      linked(100, &red) && linked(200, &blue));
 }
 
 /* The EVPN instance ends and is made again: its VNIs are new, zebra has added none. */
@@ -679,12 +808,32 @@ static void by_hand_cases(void)
 	vrf_gone("GREEN");
 }
 
+/*
+ * The VNIs looked up are the ones of the tenant t, each as often as the
+ * others: its RD asks for it too.
+ */
+static bool visited_own(unsigned int t)
+{
+	unsigned int seen;
+
+	if (!nlooked_up || nlooked_up % many_bds || nlooked_up == array_size(looked_up))
+		return false;
+	for (unsigned int b = 0; b < many_bds; b++) {
+		seen = 0;
+		for (unsigned int i = 0; i < nlooked_up; i++)
+			seen += looked_up[i] == many_vni(t, b);
+		if (seen != nlooked_up / many_bds)
+			return false;
+	}
+	return true;
+}
+
 /* The L3VNIs of tenants added after their bridge domains, bds of each. */
 static void walk_case(unsigned int tenants, unsigned int per_tenant)
 {
 	struct timeval start;
 	struct tenant tenant;
-	bool ok = true;
+	bool ok = true, own = true;
 	char name[16];
 
 	fresh();
@@ -703,11 +852,15 @@ static void walk_case(unsigned int tenants, unsigned int per_tenant)
 	monotime(&start);
 	for (unsigned int t = 0; t < tenants; t++) {
 		tenant = many_tenant(t, name);
+		nlooked_up = 0;
+		lookups_on = true;
 		l3vni_add(&tenant);
+		lookups_on = false;
+		own = own && visited_own(t);
 	}
-	printf("%u L3VNIs added, %u bridge domains of each: %u visited, %u linked, %" PRId64
+	printf("%u L3VNIs added, %u bridge domains of each: %u visited by walks of all, %u linked, %u searches of an instance, %" PRId64
 	       " us\n",
-	       tenants, per_tenant, visited, nlinked, monotime_since(&start, NULL));
+	       tenants, per_tenant, visited, nlinked, searches, monotime_since(&start, NULL));
 	for (unsigned int t = 0; t < tenants; t++) {
 		tenant = many_tenant(t, name);
 		for (unsigned int b = 0; b < per_tenant; b++)
@@ -717,6 +870,15 @@ static void walk_case(unsigned int tenants, unsigned int per_tenant)
 	check("many tenants: each bridge domain linked to its own", ok);
 	check("many tenants: an L3VNI's add visits no bridge domain of another",
 	      visited <= tenants * per_tenant);
+	check("many tenants: an L3VNI's add looks up the bridge domains of its tenant alike and no other",
+	      own);
+	check("many tenants: an L3VNI's add searches its instance once", searches <= tenants);
+	counts_reset();
+	for (unsigned int t = 0; t < tenants; t++)
+		for (unsigned int b = 0; b < per_tenant; b++)
+			add(many_vni(t, b), MANY_ID + t);
+	check("many tenants: an add that changes nothing searches no instance and changes no link",
+	      searches == 0 && nlinked == 0 && nunlinked == 0);
 	given("the empty configuration", model_committed(NULL));
 	base = NULL;
 	for (unsigned int t = 0; t < tenants; t++) {
@@ -734,9 +896,11 @@ int main(int argc, char **argv)
 	tenant_cases();
 	connect_cases();
 	connect_l3vni_cases();
+	gateway_cases();
+	crossed_names_case();
 	remade_cases();
 	by_hand_cases();
-	walk_case(20, 10);
+	walk_case(100, 40);
 
 	/* bgpd ends with links in place */
 	fresh_red();
