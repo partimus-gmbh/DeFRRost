@@ -13,8 +13,12 @@
 
 #include <zebra.h>
 
+#include "lib/if.h"
+
 #include "zebra/zebra_dplane.h"
 
+extern __typeof__(if_lookup_by_index) __real_if_lookup_by_index;
+extern __typeof__(if_lookup_by_index) __wrap_if_lookup_by_index;
 extern __typeof__(dplane_nexthop_add) __wrap_dplane_nexthop_add;
 extern __typeof__(dplane_route_add) __wrap_dplane_route_add;
 extern __typeof__(dplane_route_update) __wrap_dplane_route_update;

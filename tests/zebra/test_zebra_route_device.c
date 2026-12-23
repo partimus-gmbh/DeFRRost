@@ -3,7 +3,8 @@
  * The routes over a device that goes down and comes back, of a daemon that
  * does not send them again, over a model of the kernel: what zebra says of a
  * route is so, a route comes back with its device, and one the kernel has kept
- * is not written again.
+ * is not written again. A walk over the routes looks up each device once,
+ * however many routes go over it.
  *
  * The kernel of the model does what net/ipv4 does as far as it matters here:
  * a route goes with the last of its next hops, without a message. A next hop
@@ -89,6 +90,18 @@ static struct {
 } kernel;
 
 static struct route_entry *routes[ROUTES];
+
+static unsigned int lookups[DEVICES];
+
+struct interface *__wrap_if_lookup_by_index(ifindex_t ifindex, vrf_id_t vrf_id)
+{
+	enum device device;
+
+	for (device = 0; device < DEVICES; device++)
+		if (ifindex == IFINDEX(device))
+			lookups[device]++;
+	return __real_if_lookup_by_index(ifindex, vrf_id);
+}
 
 static bool route_uses(enum route route, enum device device)
 {
@@ -415,10 +428,66 @@ static void every_order(bool objects)
 	}
 }
 
+/* the most lookups of one device in a walk over the tables */
+static unsigned int lookups_of_walk(enum rib_update_event event)
+{
+	enum device device;
+	unsigned int most = 0;
+
+	memset(lookups, 0, sizeof(lookups));
+	rib_update_handle_vrf_all(event, ZEBRA_ROUTE_KERNEL);
+	for (device = 0; device < DEVICES; device++)
+		most = MAX(most, lookups[device]);
+	return most;
+}
+
+/* Several routes go over each device, and one over both. */
+static int one_lookup_each(void)
+{
+	struct {
+		const char *name;
+		unsigned int most;
+	} walks[] = {
+		{ "at a device's loss" },
+		{ "at a device's return" },
+		{ "for the kernel's own routes" },
+	};
+	enum route route;
+	int failed = 0;
+	size_t i;
+
+	start(true);
+	devices[DEVICE_A]->flags = 0;
+	walks[0].most = lookups_of_walk(RIB_UPDATE_INTERFACE_DOWN);
+	devices[DEVICE_A]->flags = DEVICE_UP;
+
+	for (route = 0; route < ROUTES; route++)
+		UNSET_FLAG(routes[route]->status, ROUTE_ENTRY_INSTALLED);
+	walks[1].most = lookups_of_walk(RIB_UPDATE_KERNEL);
+	zebra_settles();
+
+	for (route = 0; route < ROUTES; route++)
+		routes[route]->type = ZEBRA_ROUTE_KERNEL;
+	walks[2].most = lookups_of_walk(RIB_UPDATE_INTERFACE_DOWN);
+	for (route = 0; route < ROUTES; route++)
+		routes[route]->type = ZEBRA_ROUTE_BGP;
+
+	for (i = 0; i < array_size(walks); i++) {
+		printf("a walk %s looks up each device once: %s\n", walks[i].name,
+		       walks[i].most == 1 ? "OK" : "failed");
+		if (walks[i].most != 1) {
+			fprintf(stderr, "  not so: %u times\n", walks[i].most);
+			failed = 1;
+		}
+	}
+	return failed;
+}
+
 static void setup(void)
 {
 	static const char *const names[DEVICES] = { "a", "b" };
 	enum device device;
+	struct connected *ifc;
 	enum route route;
 	struct vrf *vrf;
 
@@ -448,6 +517,15 @@ static void setup(void)
 		kernel.flags[device] = DEVICE_UP;
 		zifs[device].ifp = devices[device];
 		nhg_connected_tree_init(&zifs[device].nhg_dependents);
+
+		/* the kernel keeps its own routes of a device with an address */
+		ifc = connected_new();
+		ifc->ifp = devices[device];
+		ifc->address = prefix_new();
+		ifc->address->family = AF_INET;
+		ifc->address->prefixlen = 24;
+		ifc->address->u.prefix4.s_addr = htonl(0xc0000202 + (device << 8));
+		if_connected_add_tail(devices[device]->connected, ifc);
 	}
 	for (route = 0; route < ROUTES; route++)
 		route_sent(route);
@@ -472,6 +550,7 @@ int main(int argc, char **argv)
 			failed |= broken[mode][promise];
 		}
 	}
+	failed |= one_lookup_each();
 	printf("end.\n");
 	return failed;
 }

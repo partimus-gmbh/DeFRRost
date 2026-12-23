@@ -17,6 +17,14 @@ PROMISES = [
     "a route is not sent before its group",
 ]
 
+WALKS = [
+    "at a device's loss",
+    "at a device's return",
+    "for the kernel's own routes",
+]
+
 for mode in ("next hops in the routes", "next hops as objects"):
     for promise in PROMISES:
         TestZebraRouteDevice.okfail("%s: %s" % (mode, promise))
+for walk in WALKS:
+    TestZebraRouteDevice.okfail("a walk %s looks up each device once" % walk)
