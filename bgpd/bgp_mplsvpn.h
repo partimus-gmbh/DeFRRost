@@ -626,6 +626,12 @@ static inline bool is_srv6_vpn_enabled(struct bgp *bgp)
 extern void vpn_policy_routemap_event(const char *rmap_name);
 
 /*
+ * The peer the import policy sees of a path of the VPN table: of a local
+ * export the peer of its source, else the path's own.
+ */
+extern struct peer *vpn_leak_policy_peer(const struct bgp_path_info *path_vpn);
+
+/*
  * What a route-map of a VPN policy can read beside the route and the objects
  * its clauses name: inputs that change without the route or the map. Who
  * changes one asks the policies whose map reads it again.
@@ -646,6 +652,22 @@ enum bgp_vpn_map_input {
  * gets its line here and in tests/bgpd/test_bgp_routemap_clauses.c.
  */
 extern bool bgp_vpn_map_reads(const struct route_map *map, enum bgp_vpn_map_input input);
+/* Whether bgp imports from the VPN table of afi by a map that reads input. */
+extern bool vpn_leak_import_reads(struct bgp *bgp, afi_t afi, enum bgp_vpn_map_input input);
+/*
+ * input changed, for whom is not said: every export and every import of
+ * every instance whose map reads it is decided again, the exports first, at
+ * the release of a leak hold of its own (nested in the caller's). Nothing is
+ * withdrawn first and no peer is asked to send again. The caller has written
+ * the input.
+ */
+extern void vpn_leak_map_input_changed(enum bgp_vpn_map_input input);
+/*
+ * input changed for path_vpn, a path of the VPN table: its import is decided
+ * again in each instance whose import map reads the input. In a leak hold
+ * the path is noted for the release, which decides it everywhere.
+ */
+extern void vpn_leak_path_ask_readers(struct bgp_path_info *path_vpn, enum bgp_vpn_map_input input);
 
 extern vrf_id_t get_first_vrf_for_redirect_with_rt(struct ecommunity *eckey);
 

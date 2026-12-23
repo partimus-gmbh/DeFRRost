@@ -401,20 +401,14 @@ static void vpn_leak_hold_import_vpn_routes(struct list *routes, afi_t afi, stru
 	struct bgp_path_info *pi;
 	struct bgp_dest *dest;
 	struct listnode *node;
-	struct peer *orig_peer;
 
 	for (ALL_LIST_ELEMENTS_RO(routes, node, route)) {
 		dest = bgp_safi_node_lookup(bgp_vpn->rib[afi][SAFI_MPLS_VPN], SAFI_MPLS_VPN,
 					    &route->p, &route->prd);
 		if (!dest)
 			continue;
-		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-			/* as vpn_leak_to_vrf_update_all() hands it */
-			orig_peer = pi->peer;
-			if (pi->extra && pi->extra->vrfleak && pi->extra->vrfleak->peer_orig)
-				orig_peer = pi->extra->vrfleak->peer_orig;
-			vpn_leak_to_vrf_update(bgp_vpn, pi, &route->prd, orig_peer);
-		}
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			vpn_leak_to_vrf_update(bgp_vpn, pi, &route->prd, vpn_leak_policy_peer(pi));
 		bgp_dest_unlock_node(dest);
 	}
 }

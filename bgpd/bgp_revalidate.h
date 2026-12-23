@@ -8,7 +8,7 @@
  * that learns that its answer for a prefix may have changed (RPKI) gives
  * the prefix here, and its callback runs for it from an event of the
  * instance and family. And what of the RPKI module's answers the rest of
- * bgpd has to know: whose validator answers for a path, and the VPN exports
+ * bgpd has to know: whose validator answers for a path, and the VPN policies
  * that read an answer.
  */
 
@@ -37,11 +37,13 @@ extern void bgp_revalidate_end(struct bgp *bgp);
 extern struct bgp *bgp_path_rpki_bgp(const struct bgp_path_info *path);
 /*
  * The RPKI answers of bgp's validator may have changed for p and what it
- * covers (NULL: for every prefix) of afi: every source it answers for
- * passes its VPN export, in each instance whose export route-map reads
- * RPKI answers. The source of a tenant's import of an EVPN route is one of
- * the instance that received the route.
+ * covers of afi: every source it answers for passes its VPN export in each
+ * instance whose export route-map reads RPKI answers, then every path of the
+ * VPN table its import in each instance whose import route-map does. The
+ * source of a tenant's import of an EVPN route is one of the instance that
+ * received the route. When every answer may have changed:
+ * vpn_leak_map_input_changed().
  */
-extern void bgp_revalidate_vpn_exports(struct bgp *bgp, afi_t afi, const struct prefix *p);
+extern void bgp_revalidate_vpn_policies(struct bgp *bgp, afi_t afi, const struct prefix *p);
 
 #endif /* _FRR_BGP_REVALIDATE_H */

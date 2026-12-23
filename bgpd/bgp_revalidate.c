@@ -94,17 +94,15 @@ struct bgp *bgp_path_rpki_bgp(const struct bgp_path_info *path)
 	return path->peer->bgp;
 }
 
-void bgp_revalidate_vpn_exports(struct bgp *bgp, afi_t afi, const struct prefix *p)
+/* The unicast sources of the exports whose map reads the answer. */
+static void bgp_revalidate_vpn_exports(struct bgp *bgp, afi_t afi, const struct prefix *p)
 {
-	struct prefix all = { .family = afi2family(afi) };
 	struct bgp_path_info *pi;
 	struct bgp_table *table;
 	struct bgp_dest *dest;
 	struct listnode *node;
 	struct bgp *from;
 
-	if (!p)
-		p = &all;
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, from)) {
 		if (CHECK_FLAG(from->flags, BGP_FLAG_DELETE_IN_PROGRESS) ||
 		    !bgp_vpn_map_reads(from->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN],
@@ -118,4 +116,45 @@ void bgp_revalidate_vpn_exports(struct bgp *bgp, afi_t afi, const struct prefix 
 				if (bgp_path_rpki_bgp(pi) == bgp)
 					vpn_leak_from_vrf_update(bgp_get_default(), from, pi);
 	}
+}
+
+static bool bgp_revalidate_vpn_imports_read(afi_t afi)
+{
+	struct listnode *node;
+	struct bgp *to;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, to))
+		if (vpn_leak_import_reads(to, afi, BGP_VPN_MAP_RPKI))
+			return true;
+	return false;
+}
+
+/*
+ * The paths of the VPN table for the imports whose map reads the answer. An
+ * import can lead through an aggregate back into the VPN table: the next
+ * path is read after the import of one.
+ */
+static void bgp_revalidate_vpn_imports(struct bgp *bgp, afi_t afi, const struct prefix *p)
+{
+	struct bgp *bgp_vpn = bgp_get_default();
+	struct bgp_path_info *pi;
+	struct bgp_table *table;
+	struct bgp_rd_iter it;
+	struct bgp_dest *dest;
+
+	if (!bgp_vpn || !bgp_revalidate_vpn_imports_read(afi))
+		return;
+	for (table = bgp_rd_first(&it, bgp_vpn->rib[afi][SAFI_MPLS_VPN]); table;
+	     table = bgp_rd_next(&it))
+		for (dest = bgp_table_subtree_first(table, p); dest;
+		     dest = bgp_table_subtree_next(dest, p))
+			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+				if (vpn_leak_policy_peer(pi)->bgp == bgp)
+					vpn_leak_path_ask_readers(pi, BGP_VPN_MAP_RPKI);
+}
+
+void bgp_revalidate_vpn_policies(struct bgp *bgp, afi_t afi, const struct prefix *p)
+{
+	bgp_revalidate_vpn_exports(bgp, afi, p);
+	bgp_revalidate_vpn_imports(bgp, afi, p);
 }

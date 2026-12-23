@@ -3447,6 +3447,13 @@ static void vpn_leak_to_vrf_update_onevrf(struct bgp *to_bgp, struct bgp *from_b
 		vrf_import_ask_done(&q);
 }
 
+struct peer *vpn_leak_policy_peer(const struct bgp_path_info *path_vpn)
+{
+	if (path_vpn->extra && path_vpn->extra->vrfleak && path_vpn->extra->vrfleak->peer_orig)
+		return path_vpn->extra->vrfleak->peer_orig;
+	return path_vpn->peer;
+}
+
 /* One run of a pass, from the gate on, up to a request that it records. */
 static void vrf_import_run_once(const struct vrf_import_running *running, int debug)
 {
@@ -3483,11 +3490,7 @@ static void vrf_import_run_once(const struct vrf_import_running *running, int de
 		break;
 	case VRF_IMPORT_GATE_ASK:
 		from_bgp = bgp_dest_table(path_vpn->net)->bgp;
-		/* the peer the import policy sees is, of a local export, its source's */
-		from = path_vpn->extra && path_vpn->extra->vrfleak &&
-				       path_vpn->extra->vrfleak->peer_orig
-			       ? path_vpn->extra->vrfleak->peer_orig
-			       : path_vpn->peer;
+		from = vpn_leak_policy_peer(path_vpn);
 		if (only) {
 			vpn_leak_to_vrf_update_onevrf(only, from_bgp, path_vpn, from, run, debug);
 			break;
@@ -3846,6 +3849,69 @@ bool bgp_vpn_map_reads(const struct route_map *map, enum bgp_vpn_map_input input
 				return true;
 	}
 	return false;
+}
+
+static bool vpn_leak_export_reads(struct bgp *bgp, afi_t afi, enum bgp_vpn_map_input input)
+{
+	return !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) &&
+	       bgp_vpn_map_reads(bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN], input) &&
+	       vpn_leak_to_vpn_active(bgp, afi, NULL, false);
+}
+
+bool vpn_leak_import_reads(struct bgp *bgp, afi_t afi, enum bgp_vpn_map_input input)
+{
+	return !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) &&
+	       bgp_vpn_map_reads(bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN], input) &&
+	       vpn_leak_from_vpn_active(bgp, afi, NULL);
+}
+
+/* The default instance, NULL also while it is deleted: its VPN table is being emptied. */
+static struct bgp *vpn_leak_table_instance(void)
+{
+	struct bgp *bgp_vpn = bgp_get_default();
+
+	return bgp_vpn && !CHECK_FLAG(bgp_vpn->flags, BGP_FLAG_DELETE_IN_PROGRESS) ? bgp_vpn : NULL;
+}
+
+void vpn_leak_map_input_changed(enum bgp_vpn_map_input input)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+	afi_t afi;
+
+	if (!vpn_leak_table_instance())
+		return;
+	vpn_leak_hold_take();
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
+			if (vpn_leak_export_reads(bgp, afi, input))
+				vpn_leak_hold_note(bgp, afi, BGP_VPN_POLICY_DIR_TOVPN, true, false);
+			if (vpn_leak_import_reads(bgp, afi, input))
+				vpn_leak_hold_note(bgp, afi, BGP_VPN_POLICY_DIR_FROMVPN, true,
+						   false);
+		}
+	vpn_leak_hold_release();
+}
+
+void vpn_leak_path_ask_readers(struct bgp_path_info *path_vpn, enum bgp_vpn_map_input input)
+{
+	afi_t afi = bgp_dest_table(path_vpn->net)->afi;
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	if (!vpn_leak_table_instance())
+		return;
+	/* the pass for one target can be the last use of the path */
+	bgp_path_info_lock(path_vpn);
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
+		if (!vpn_leak_import_reads(bgp, afi, input))
+			continue;
+		vrf_import_pass(path_vpn, VRF_IMPORT_UPDATE, bgp);
+		/* noted once, the release asks every target */
+		if (vpn_leak_held())
+			break;
+	}
+	bgp_path_info_unlock(path_vpn);
 }
 
 /*

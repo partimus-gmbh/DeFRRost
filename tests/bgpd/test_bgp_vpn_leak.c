@@ -4589,8 +4589,9 @@ static void next_hop_answered_away_case(void)
  * An export route-map reads the RPKI answer of the validator of the
  * instance the source's peer belongs to: for RED's import of a type-5 route
  * the default instance's, for RED's network RED's own. A change at a
- * validator passes the sources that validator answers for, whatever
- * instance exports them, and no other. The match is a stand-in for the one
+ * validator for a prefix passes the sources that validator answers for,
+ * whatever instance exports them, and no other. When every answer may have
+ * changed, every source of an export whose map asks is passed. The match is a stand-in for the one
  * of the rpki module, a validator says invalid of every prefix or of none.
  */
 #define LABEL_BLUE "\"export-label\":101"
@@ -4618,15 +4619,24 @@ static void rpki_match_free(void *rule)
 static const struct route_map_rule_cmd rpki_match_cmd = { "rpki", rpki_match, rpki_match_compile,
 							  rpki_match_free };
 
-/* The passes of the export while the change of bgp's validator for p (NULL: all) is taken. */
+/* The passes of the export while the change of bgp's validator for prefix is taken. */
 static uint64_t rpki_changed(struct bgp *bgp, const char *prefix)
 {
 	struct prefix p;
 
-	if (prefix)
-		assert(str2prefix(prefix, &p));
+	assert(str2prefix(prefix, &p));
 	export_passes = 0;
-	bgp_revalidate_vpn_exports(bgp, AFI_IP, prefix ? &p : NULL);
+	bgp_revalidate_vpn_policies(bgp, AFI_IP, &p);
+	return export_passes;
+}
+
+/* The same when every answer of a validator may have changed: whose is not said. */
+static uint64_t rpki_all_changed(void)
+{
+	export_passes = 0;
+	export_walks = true;
+	vpn_leak_map_input_changed(BGP_VPN_MAP_RPKI);
+	export_walks = false;
 	return export_passes;
 }
 
@@ -4674,13 +4684,13 @@ static void rpki_answer_case(void)
 
 	probe_call("the base's validator says invalid of every prefix");
 	rpki_def_invalid = true;
-	probe_due("after it", "the passes of the export", rpki_changed(def, NULL), 1);
+	probe_due("after it", "the passes of the export", rpki_all_changed(), 2);
 	probe_due("after it", "the import's copy", red_copies(im.pi), 0);
 	probe_end_case("an RPKI answer", "of the base for every prefix, invalid");
 
 	probe_call("the base's validator is stopped");
 	rpki_def_invalid = false;
-	probe_due("after it", "the passes of the export", rpki_changed(def, NULL), 1);
+	probe_due("after it", "the passes of the export", rpki_all_changed(), 2);
 	probe_due("after it", "the import's copy", red_copies(im.pi), 1);
 	probe_end_case("an RPKI answer", "of the base for every prefix, no longer invalid");
 
@@ -4688,7 +4698,7 @@ static void rpki_answer_case(void)
 	rpki_red_invalid = true;
 	probe_due("after it", "the passes of the export for the import's prefix",
 		  rpki_changed(red, "10.24.1.0/24"), 0);
-	probe_due("after it", "the passes of the export", rpki_changed(red, NULL), 1);
+	probe_due("after it", "the passes of the export", rpki_all_changed(), 2);
 	probe_due("after it", "the import's copy", red_copies(im.pi), 1);
 	probe_due("after it", "the network's copy", red_copies(network), 0);
 	rpki_red_invalid = false;
@@ -4701,20 +4711,19 @@ static void rpki_answer_case(void)
 	call->nextrm = called;
 	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = calls;
 	rpki_def_invalid = true;
-	probe_due("after it", "the passes of the export", rpki_changed(def, NULL), 1);
+	probe_due("after it", "the passes of the export", rpki_all_changed(), 2);
 	probe_due("after it", "the import's copy", red_copies(im.pi), 0);
 	rpki_def_invalid = false;
-	rpki_changed(def, NULL);
+	rpki_all_changed();
 	probe_due("after its end", "the import's copy", red_copies(im.pi), 1);
 	probe_end_case("an RPKI answer", "read in a called map");
 	call->nextrm = NULL;
 
 	probe_call("the base's validator changes, RED's export map does not ask it");
 	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = plain;
-	probe_due("after it", "the passes of the export", rpki_changed(def, NULL), 0);
+	probe_due("after it", "the passes of the export", rpki_all_changed(), 0);
 	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
-	probe_due("after it, no export map", "the passes of the export", rpki_changed(def, NULL),
-		  0);
+	probe_due("after it, no export map", "the passes of the export", rpki_all_changed(), 0);
 	probe_end_case("an RPKI answer", "not read by the export map");
 
 	type5_import_end(blue, &blue_im);
