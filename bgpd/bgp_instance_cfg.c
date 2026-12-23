@@ -324,6 +324,9 @@ bool bgp_instance_gr_tell_zebra(struct bgp *bgp)
 {
 	bool wanted = bgp_gr_restarter(bgp);
 
+	/* its record has ended (bgp_gr_words_instance_ends()), or stays for the next bgpd */
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+		return true;
 	if (wanted == (bgp->present_zebra_gr_state == ZEBRA_GR_ENABLE))
 		return true;
 

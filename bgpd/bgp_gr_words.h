@@ -79,7 +79,7 @@ extern void bgp_gr_item_free(struct bgp_gr_item *item);
  */
 extern void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, json_object *json);
 
-/* bgp ends and owes nothing. */
+/* bgp ends and owes nothing. zebra has no record of it any more, unless bgpd ends. */
 extern void bgp_gr_words_instance_ends(struct bgp *bgp);
 /* bgpd ends. */
 extern void bgp_gr_words_finish(void);

@@ -660,6 +660,13 @@ void bgp_gr_words_instance_ends(struct bgp *bgp)
 	afi_t afi;
 	safi_t safi;
 
+	/*
+	 * zebra can have routes of the life before that this one got no word of:
+	 * without the record they go. When bgpd ends they are for the next one.
+	 */
+	if (!bm->terminating && bgp->present_zebra_gr_state == ZEBRA_GR_ENABLE)
+		(void)bgp_zebra_send_capabilities(bgp, true);
+
 	FOREACH_AFI_SAFI (afi, safi) {
 		if (!neighbors_have_word(afi, safi))
 			continue;
