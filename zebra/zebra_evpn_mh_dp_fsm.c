@@ -65,13 +65,15 @@ void zevpn_role_decide(const struct zevpn_role_facts *facts, struct zevpn_role_a
 		answer->reason = ZEVPN_ROLE_REMOTE;
 		return;
 	}
-	if (facts->bypass || ipaddr_is_zero(&facts->originator)) {
+	/* without an address there is no election, but the first one keeps the port closed */
+	if (facts->bypass || (!facts->delay && ipaddr_is_zero(&facts->originator))) {
 		answer->role = ZEVPN_ROLE_DF;
 		answer->reason = facts->bypass ? ZEVPN_ROLE_BYPASS : ZEVPN_ROLE_NOT_READY;
 		return;
 	}
 
-	role_peers(facts, answer);
+	if (!ipaddr_is_zero(&facts->originator))
+		role_peers(facts, answer);
 	if (!facts->up || facts->delay) {
 		answer->role = ZEVPN_ROLE_NOT_DF;
 		answer->reason = facts->up ? ZEVPN_ROLE_DELAY : ZEVPN_ROLE_DOWN;
