@@ -1,0 +1,409 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The VXLAN device's rows of MACs, from zebra's tables to the dataplane.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "lib/debug.h"
+#include "lib/frrevent.h"
+#include "lib/hash.h"
+#include "lib/json.h"
+#include "lib/linklist.h"
+#include "lib/monotime.h"
+#include "lib/vty.h"
+
+#include "zebra/debug.h"
+#include "zebra/interface.h"
+#include "zebra/zebra_dplane.h"
+#include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_adapter_dev.h"
+#include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_mac.h"
+#include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_rcv.h"
+#include "zebra/zebra_router.h"
+#include "zebra/zebra_vxlan_private.h"
+
+static struct {
+	struct zfdb_dev_table table;
+	bool made;
+	/* zebra has ended, the last kicks of its tables find nothing */
+	bool over;
+	uint8_t req_class;
+	struct event *due;
+	struct event *turn;
+} dev_rows;
+
+/* ---- the claims ---- */
+
+/* The instance is bound to the device of the key, that has a bridge and the VNI */
+static bool claim_bound(const struct zevpn_binding *binding, const struct zfdb_dev_key *key)
+{
+	struct zevpn_facts facts;
+
+	if (!binding || !binding->vxlan_if || binding->vxlan_if->ifindex != key->ifindex)
+		return false;
+	facts = zevpn_dev_facts(binding->vxlan_if, key->vni);
+	return facts.br_ifp && facts.vnip;
+}
+
+static bool claim_mac(const struct zfdb_dev_key *key, struct zfdb_dev_claim *claim)
+{
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(key->vni);
+	struct zebra_mac *mac;
+
+	mac = zevpn && zevpn->mac_table ? zebra_evpn_mac_lookup(zevpn, &key->mac) : NULL;
+	if (!mac)
+		return false;
+
+	claim->owner = ZFDB_DEV_OWNER_MAC;
+	claim->bound = claim_bound(zevpn->binding, key);
+	claim->frozen = zebra_evpn_mac_frozen(mac);
+	claim->is_static = zebra_evpn_rcv_mac_is_remote_static(zevpn, mac);
+	claim->peer_static = zebra_evpn_mac_is_static(mac);
+	claim->sequence = mac->rem_seq;
+	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) {
+		claim->place = ZFDB_DEV_PLACE_LOCAL;
+	} else if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE)) {
+		claim->place = ZFDB_DEV_PLACE_REMOTE;
+		claim->vtep = mac->fwd_info.r_vtep_ip;
+	}
+	if (mac->es) {
+		claim->has_segment = true;
+		claim->group_active = CHECK_FLAG(mac->es->flags, ZEBRA_EVPNES_NHG_ACTIVE);
+		claim->group = mac->es->nhg_id;
+		claim->segment_by_network = zebra_evpn_es_local_mac_via_network_port(mac->es);
+	}
+	return true;
+}
+
+static bool claim_router_mac(const struct zfdb_dev_key *key, struct zfdb_dev_claim *claim)
+{
+	struct zebra_l3vni *zl3vni = zl3vni_lookup(key->vni);
+	const struct zebra_mac *zrmac;
+
+	zrmac = zl3vni && zl3vni->rmac_table ? zl3vni_rmac_lookup(zl3vni, &key->mac) : NULL;
+	if (!zrmac)
+		return false;
+
+	claim->owner = ZFDB_DEV_OWNER_ROUTER_MAC;
+	claim->bound = claim_bound(zl3vni->binding, key);
+	if (CHECK_FLAG(zrmac->flags, ZEBRA_MAC_REMOTE))
+		claim->place = ZFDB_DEV_PLACE_REMOTE;
+	claim->vtep = zl3vni_rmac_row(zl3vni, zrmac);
+	return true;
+}
+
+/* ---- what the table asks for ---- */
+
+static int64_t now_usec(void)
+{
+	struct timeval now;
+
+	monotime(&now);
+	return (int64_t)now.tv_sec * 1000000 + now.tv_usec;
+}
+
+static int64_t call_now(void *arg)
+{
+	return now_usec();
+}
+
+static bool call_device_lives(void *arg, ifindex_t ifindex, int64_t incarnation)
+{
+	return incarnation && zevpn_dev_live_incarnation(ifindex) == incarnation;
+}
+
+static struct zfdb_dev_wish call_wish(void *arg, const struct zfdb_dev_key *key)
+{
+	struct zfdb_dev_claim claims[2] = {};
+	unsigned int n = 0;
+
+	if (claim_mac(key, &claims[n]))
+		n++;
+	if (claim_router_mac(key, &claims[n]))
+		n++;
+	return zfdb_dev_wish(claims, n);
+}
+
+static uint32_t call_send(void *arg, const struct zfdb_dev_key *key,
+			  const struct zfdb_dev_wish *wish, bool ours)
+{
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("device row of MAC %pEA VNI %u on %u: VTEP %pIA group %u%s%s",
+			   &key->mac, key->vni, key->ifindex, &wish->vtep, wish->group,
+			   wish->is_static ? " static" : "",
+			   wish->to == ZFDB_DEV_TO_NONE ? ", none wished" : "");
+	return zevpn_req_fdb_dev(dev_rows.req_class, key, wish, ours);
+}
+
+static void call_forget(void *arg, uint32_t request)
+{
+	zevpn_req_forget(dev_rows.req_class, request);
+}
+
+static void send_due(struct event *event)
+{
+	zfdb_dev_table_send_due(&dev_rows.table);
+}
+
+static void call_wake(void *arg)
+{
+	if (!event_is_scheduled(dev_rows.due))
+		event_add_event(zrouter.master, send_due, NULL, 0, &dev_rows.due);
+}
+
+static void take_turn(struct event *event)
+{
+	zfdb_dev_table_turn(&dev_rows.table);
+}
+
+static void call_wake_at(void *arg, int64_t when)
+{
+	int64_t left = when - now_usec();
+
+	event_cancel(&dev_rows.turn);
+	/* rounded up: a turn before its time finds nothing */
+	event_add_timer_msec(zrouter.master, take_turn, NULL, left > 0 ? left / 1000 + 1 : 0,
+			     &dev_rows.turn);
+}
+
+static void call_refused(void *arg, const struct zfdb_dev_key *key,
+			 const struct zfdb_dev_wish *wish, int err)
+{
+	const struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), key->ifindex);
+
+	zlog_warn("The kernel refused the VXLAN entry of MAC %pEA VNI %u on %s to VTEP %pIA nexthop group %u: %s. It is tried again, further ones with this error are counted only",
+		  &key->mac, key->vni, ifp ? ifp->name : "a device zebra does not have",
+		  &wish->vtep, wish->group, safe_strerror(err));
+}
+
+static const struct zfdb_dev_calls calls = {
+	.now = call_now,
+	.device_lives = call_device_lives,
+	.wish = call_wish,
+	.send = call_send,
+	.forget = call_forget,
+	.wake = call_wake,
+	.wake_at = call_wake_at,
+	.refused = call_refused,
+};
+
+static void answered(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg)
+{
+	const struct dplane_fdb_dev *op = dplane_ctx_get_fdb_dev(ctx);
+
+	zfdb_dev_table_answer(&dev_rows.table, &op->key, id, &op->result);
+}
+
+/* NULL once zebra has ended */
+static struct zfdb_dev_table *table_get(void)
+{
+	if (dev_rows.over)
+		return NULL;
+	if (!dev_rows.made) {
+		zfdb_dev_table_init(&dev_rows.table, &calls, NULL);
+		dev_rows.req_class = zevpn_req_register(answered, NULL);
+		dev_rows.made = true;
+	}
+	return &dev_rows.table;
+}
+
+/* ---- the kicks ---- */
+
+static struct zfdb_dev_key key_of(const struct interface *ifp, vni_t vni, const struct ethaddr *mac)
+{
+	struct zfdb_dev_key key = { .vni = vni };
+
+	if (ifp && ifp->ifindex > 0) {
+		key.ifindex = ifp->ifindex;
+		key.incarnation = zevpn_dev_live_incarnation(ifp->ifindex);
+	}
+	if (mac)
+		key.mac = *mac;
+	return key;
+}
+
+void zfdb_dev_kick(const struct interface *ifp, vni_t vni, const struct ethaddr *mac)
+{
+	struct zfdb_dev_table *table = table_get();
+	struct zfdb_dev_key key = key_of(ifp, vni, mac);
+
+	if (table && key.incarnation)
+		zfdb_dev_table_kick(table, &key);
+}
+
+void zfdb_dev_kick_es(const struct zebra_evpn_es *es)
+{
+	struct zebra_mac *mac;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->mac_list, node, mac))
+		zebra_evpn_mac_fwd_changed(mac);
+}
+
+struct kick_walk {
+	const struct interface *ifp;
+	vni_t vni;
+};
+
+static void kick_mac(struct hash_bucket *bucket, void *arg)
+{
+	const struct zebra_mac *mac = bucket->data;
+	const struct kick_walk *walk = arg;
+
+	if (mac->by_device)
+		zfdb_dev_kick(walk->ifp, walk->vni, &mac->macaddr);
+}
+
+static void kick_router_mac(struct hash_bucket *bucket, void *arg)
+{
+	const struct zebra_mac *zrmac = bucket->data;
+	const struct kick_walk *walk = arg;
+
+	zfdb_dev_kick(walk->ifp, walk->vni, &zrmac->macaddr);
+}
+
+void zfdb_dev_kick_instance(const struct zevpn_binding *binding, const struct interface *ifp)
+{
+	struct zfdb_dev_table *table = table_get();
+	struct kick_walk walk = { .ifp = ifp };
+	struct zfdb_dev_key key;
+	struct hash *macs;
+
+	walk.vni = binding->kind == ZEVPN_INST_L2 ? binding->inst.l2->vni : binding->inst.l3->vni;
+	key = key_of(ifp, walk.vni, NULL);
+	if (!table || !key.incarnation)
+		return;
+	/* those that are in no table any more */
+	zfdb_dev_table_kick_vni(table, key.ifindex, key.incarnation, key.vni);
+
+	macs = binding->kind == ZEVPN_INST_L2 ? binding->inst.l2->mac_table
+					      : binding->inst.l3->rmac_table;
+	if (macs)
+		hash_iterate(macs, binding->kind == ZEVPN_INST_L2 ? kick_mac : kick_router_mac,
+			     &walk);
+}
+
+void zfdb_dev_kick_device(const struct interface *ifp)
+{
+	zevpn_bindings_walk(ifp, zfdb_dev_kick_instance);
+}
+
+void zfdb_dev_write(const struct interface *ifp, vni_t vni, const struct ethaddr *mac)
+{
+	struct zfdb_dev_table *table = table_get();
+	struct zfdb_dev_key key = key_of(ifp, vni, mac);
+
+	if (table && key.incarnation)
+		zfdb_dev_table_write(table, &key);
+}
+
+void zfdb_dev_send_due(void)
+{
+	struct zfdb_dev_table *table = table_get();
+
+	if (table)
+		zfdb_dev_table_send_due(table);
+}
+
+const struct zfdb_dev_obj *zfdb_dev_find(const struct interface *ifp, vni_t vni,
+					 const struct ethaddr *mac)
+{
+	struct zfdb_dev_table *table = table_get();
+	struct zfdb_dev_key key = key_of(ifp, vni, mac);
+
+	return table && key.incarnation ? zfdb_dev_table_find(table, &key) : NULL;
+}
+
+/* ---- the show ---- */
+
+static const char *row_state(const struct zfdb_dev_obj *obj)
+{
+	if (!obj)
+		return "none";
+	if (obj->state == ZFDB_DEV_DUE || obj->state == ZFDB_DEV_OUT)
+		return "waiting";
+	return zfdb_dev_outcome_name(obj->last.outcome);
+}
+
+void zfdb_dev_show(struct vty *vty, struct json_object *json, const struct interface *ifp,
+		   vni_t vni, const struct ethaddr *mac)
+{
+	const struct zfdb_dev_obj *obj = zfdb_dev_find(ifp, vni, mac);
+	bool answered = obj && obj->last.outcome != ZFDB_DEV_OUTCOME_NONE;
+	int err = answered ? obj->last.err : 0;
+	int64_t now = now_usec();
+	int64_t since = answered ? (now - obj->since) / 1000000 : 0;
+	int64_t next = -1;
+	struct json_object *json_row;
+
+	if (obj && obj->state == ZFDB_DEV_HOLD)
+		next = obj->next_try > now ? (obj->next_try - now) / 1000 : 0;
+
+	if (json) {
+		json_row = json_object_new_object();
+		json_object_string_add(json_row, "state", row_state(obj));
+		if (err) {
+			json_object_int_add(json_row, "errno", err);
+			json_object_string_add(json_row, "error", safe_strerror(err));
+		}
+		if (answered)
+			json_object_int_add(json_row, "answeredSecondsAgo", since);
+		if (next >= 0)
+			json_object_int_add(json_row, "nextTryMsecs", next);
+		json_object_object_add(json, "vxlanRow", json_row);
+		return;
+	}
+
+	vty_out(vty, " VXLAN device's entry: %s", row_state(obj));
+	if (err)
+		vty_out(vty, " (%s)", safe_strerror(err));
+	if (answered)
+		vty_out(vty, ", answered %" PRId64 " s ago", since);
+	if (next >= 0)
+		vty_out(vty, ", next try in %" PRId64 " ms", next);
+	vty_out(vty, "\n");
+}
+
+unsigned int zfdb_dev_open(const struct interface *ifp, vni_t vni)
+{
+	struct zfdb_dev_table *table = table_get();
+	struct zfdb_dev_key key = key_of(ifp, vni, NULL);
+
+	return table && key.incarnation
+		       ? zfdb_dev_table_open(table, key.ifindex, key.incarnation, vni)
+		       : 0;
+}
+
+/* ---- the ends ---- */
+
+void zfdb_dev_device_ended(ifindex_t ifindex, int64_t incarnation)
+{
+	if (dev_rows.made)
+		zfdb_dev_table_device_ended(&dev_rows.table, ifindex, incarnation);
+}
+
+void zfdb_dev_stop(void)
+{
+	struct zfdb_dev_table *table = table_get();
+
+	if (table)
+		zfdb_dev_table_stop(table);
+	event_cancel(&dev_rows.due);
+	event_cancel(&dev_rows.turn);
+}
+
+void zfdb_dev_terminate(void)
+{
+	event_cancel(&dev_rows.due);
+	event_cancel(&dev_rows.turn);
+	if (dev_rows.made)
+		zfdb_dev_table_fini(&dev_rows.table);
+	dev_rows.made = false;
+	dev_rows.over = true;
+}

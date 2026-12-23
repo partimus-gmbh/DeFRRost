@@ -442,17 +442,27 @@ struct zfdb_dev_do zfdb_dev_step(struct zfdb_dev_obj *obj, const struct zfdb_dev
 
 /* ---- the table ---- */
 
-static int entry_cmp(const struct zfdb_dev_entry *a, const struct zfdb_dev_entry *b)
+static int key_cmp(const struct zfdb_dev_key *a, const struct zfdb_dev_key *b)
 {
-	int ret = numcmp(a->key.ifindex, b->key.ifindex);
+	int ret = numcmp(a->ifindex, b->ifindex);
 
 	if (!ret)
-		ret = numcmp(a->key.incarnation, b->key.incarnation);
+		ret = numcmp(a->incarnation, b->incarnation);
 	if (!ret)
-		ret = numcmp(a->key.vni, b->key.vni);
+		ret = numcmp(a->vni, b->vni);
 	if (!ret)
-		ret = memcmp(&a->key.mac, &b->key.mac, sizeof(a->key.mac));
+		ret = memcmp(&a->mac, &b->mac, sizeof(a->mac));
 	return ret;
+}
+
+bool zfdb_dev_key_same(const struct zfdb_dev_key *a, const struct zfdb_dev_key *b)
+{
+	return !key_cmp(a, b);
+}
+
+static int entry_cmp(const struct zfdb_dev_entry *a, const struct zfdb_dev_entry *b)
+{
+	return key_cmp(&a->key, &b->key);
 }
 
 static int entry_held_cmp(const struct zfdb_dev_entry *a, const struct zfdb_dev_entry *b)
@@ -570,7 +580,9 @@ static bool entry_of(const struct zfdb_dev_entry *entry, ifindex_t ifindex, int6
 	return entry && entry->key.ifindex == ifindex && entry->key.incarnation == incarnation;
 }
 
-void zfdb_dev_table_kick(struct zfdb_dev_table *table, const struct zfdb_dev_key *key)
+/* The entry behind the kick, NULL if there is none */
+static struct zfdb_dev_entry *table_kick(struct zfdb_dev_table *table,
+					 const struct zfdb_dev_key *key)
 {
 	struct zfdb_dev_event ev = { .kind = ZFDB_DEV_EV_KICK };
 	struct zfdb_dev_entry *entry;
@@ -578,18 +590,48 @@ void zfdb_dev_table_kick(struct zfdb_dev_table *table, const struct zfdb_dev_key
 
 	/* a flood entry or a group's is no row of a station */
 	if (table->stopped || is_zero_mac(&key->mac) || is_mcast_mac(&key->mac))
-		return;
+		return NULL;
 	entry = entry_find(table, key);
 	if (!entry) {
 		if (!table->calls->device_lives(table->arg, key->ifindex, key->incarnation))
-			return;
+			return NULL;
 		ev.device_lives = true;
 		entry = XCALLOC(MTYPE_ZFDB_DEV, sizeof(*entry));
 		entry->key = *key;
 		zfdb_dev_rows_add(&table->rows, entry);
 	}
-	entry_step(table, entry, &ev, &todo);
-	table->calls->wake(table->arg);
+	return entry_step(table, entry, &ev, &todo) ? entry : NULL;
+}
+
+void zfdb_dev_table_kick(struct zfdb_dev_table *table, const struct zfdb_dev_key *key)
+{
+	if (table_kick(table, key))
+		table->calls->wake(table->arg);
+}
+
+void zfdb_dev_table_write(struct zfdb_dev_table *table, const struct zfdb_dev_key *key)
+{
+	struct zfdb_dev_entry *entry = table_kick(table, key);
+
+	if (!entry)
+		return;
+	entry_send(table, entry);
+	table_wake_at(table);
+}
+
+unsigned int zfdb_dev_table_open(struct zfdb_dev_table *table, ifindex_t ifindex,
+				 int64_t incarnation, vni_t vni)
+{
+	struct zfdb_dev_entry *entry = entry_find_from(table, ifindex, incarnation, vni);
+	unsigned int n = 0;
+
+	while (entry_of(entry, ifindex, incarnation) && entry->key.vni == vni) {
+		if (entry->obj.state != ZFDB_DEV_SETTLED ||
+		    entry->obj.last.outcome != ZFDB_DEV_STANDS)
+			n++;
+		entry = zfdb_dev_rows_next(&table->rows, entry);
+	}
+	return n;
 }
 
 void zfdb_dev_table_kick_vni(struct zfdb_dev_table *table, ifindex_t ifindex, int64_t incarnation,
@@ -602,16 +644,6 @@ void zfdb_dev_table_kick_vni(struct zfdb_dev_table *table, ifindex_t ifindex, in
 		zfdb_dev_table_kick(table, &entry->key);
 		entry = zfdb_dev_rows_next(&table->rows, entry);
 	}
-}
-
-void zfdb_dev_table_send_key(struct zfdb_dev_table *table, const struct zfdb_dev_key *key)
-{
-	struct zfdb_dev_entry *entry = entry_find(table, key);
-
-	if (!entry || entry->obj.state != ZFDB_DEV_DUE)
-		return;
-	entry_send(table, entry);
-	table_wake_at(table);
 }
 
 void zfdb_dev_table_send_due(struct zfdb_dev_table *table)

@@ -711,8 +711,13 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 
 
 		if (IS_ZEBRA_IF_VXLAN(ifp)) {
-			if (!dst_present)
+			if (!dst_present) {
+				/* to a segment's group, the bridge's entry has no group */
+				if (nhg_id &&
+				    (CHECK_FLAG(ndm_flags, ZEBRA_NTF_EXT_LEARNED) || sticky))
+					zebra_vxlan_leftover_of_local_mac(ifp, vni, &mac);
 				return;
+			}
 
 			if (vni_mcast_grp) {
 				if (IS_IPADDR_V4(vtep_ip)) {

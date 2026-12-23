@@ -3434,6 +3434,31 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    Display detailed information about MAC addresses for
    a specified VNI.
 
+.. clicmd:: show evpn mac vni (1-16777215) mac X:X:X:X:X:X [json]
+
+   Display one MAC address of a VNI.
+
+   A MAC behind the network has two entries in the kernel, one in the bridge
+   and one in the VXLAN device, which names the VTEP or the nexthop group of an
+   Ethernet segment. ``vxlanRow`` says what became of the device's:
+
+   - ``stands``: the kernel has the entry that zebra wants.
+   - ``waiting``: the kernel has not answered yet.
+   - ``refused``: the kernel does not take the entry, ``errno`` and ``error``
+     say why. Frames to the MAC are flooded.
+   - ``notKnown``: the kernel gave no clear answer.
+   - ``noKernel``: another dataplane has the entry in the kernel's place.
+   - ``none``: zebra has nothing to write. The MAC is on this node, it is a
+     duplicate that is frozen, its segment has no VTEP, or the entry is one from
+     before a graceful restart.
+
+   A write that was refused or has no clear answer is tried again, at first
+   after 200 ms and later every 10 seconds, and ``nextTryMsecs`` says when.
+   The first refusal of a kind is a warning in the log.
+
+   ``numVxlanRowsOpen`` of ``show evpn mac vni (1-16777215) json`` is the
+   number of entries that do not stand.
+
 .. clicmd:: show evpn vni (1-16777215) [json]
 
    Display one L2VNI or L3VNI: its VXLAN device, bridge, SVI and tenant, and

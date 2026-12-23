@@ -250,6 +250,8 @@ struct zfdb_dev_key {
 	struct ethaddr mac;
 };
 
+extern bool zfdb_dev_key_same(const struct zfdb_dev_key *a, const struct zfdb_dev_key *b);
+
 /* The pause behind a failure doubles from ZEVPN_PACE_HOLD_FIRST up to here */
 #define ZFDB_DEV_PAUSE_MAX 10000000
 
@@ -398,8 +400,8 @@ extern void zfdb_dev_table_kick(struct zfdb_dev_table *table, const struct zfdb_
 /* The same for each object of the device's VNI */
 extern void zfdb_dev_table_kick_vni(struct zfdb_dev_table *table, ifindex_t ifindex,
 				    int64_t incarnation, vni_t vni);
-/* Send the operation of one key now, if it is due */
-extern void zfdb_dev_table_send_key(struct zfdb_dev_table *table, const struct zfdb_dev_key *key);
+/* A kick, and the operation is sent now: something else goes behind it */
+extern void zfdb_dev_table_write(struct zfdb_dev_table *table, const struct zfdb_dev_key *key);
 /* Send all that is due */
 extern void zfdb_dev_table_send_due(struct zfdb_dev_table *table);
 /* The timer: send what has been on hold for long enough, the oldest first */
@@ -415,6 +417,9 @@ extern void zfdb_dev_table_stop(struct zfdb_dev_table *table);
 extern const struct zfdb_dev_obj *zfdb_dev_table_find(struct zfdb_dev_table *table,
 						      const struct zfdb_dev_key *key);
 extern size_t zfdb_dev_table_count(const struct zfdb_dev_table *table);
+/* How many objects of the device's VNI are not known to have their row, or none */
+extern unsigned int zfdb_dev_table_open(struct zfdb_dev_table *table, ifindex_t ifindex,
+					int64_t incarnation, vni_t vni);
 
 #ifdef __cplusplus
 }

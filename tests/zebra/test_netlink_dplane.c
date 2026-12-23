@@ -2344,7 +2344,7 @@ static void tagged_mac_bridgeless(void)
 				    &tag_vxlan, NULL, 0, &tag_mac, 9, &tag_vtep, false, 0, 1, 5);
 	assert(ctx);
 	assert(dplane_ctx_get_tag_class(ctx) == 1 && dplane_ctx_get_tag_id(ctx) == 5);
-	len = netlink_macfdb_update_ctx(ctx, buf, sizeof(buf));
+	len = netlink_macfdb_update_ctx(ctx, NETLINK_MACFDB_BRIDGE, buf, sizeof(buf));
 	assert(len > 0);
 	assert(h->nlmsg_type == RTM_DELNEIGH);
 	ndm = NLMSG_DATA(h);
@@ -4277,6 +4277,419 @@ static void fdb_dev_order(void)
 	free_results(r, 8);
 }
 
+/*
+ * Operations on several MACs, from 1 on by the last byte. This kernel keeps
+ * the rows itself: whether there is one, its VTEP, and whether it has
+ * zebra's marks. What it says to a write is an errno per MAC.
+ */
+#define FDB_MACS 200
+
+static struct fdb_dev_mac {
+	uint8_t vtep; /* the last byte of 10.0.0.x, 0: no row */
+	bool foreign;
+	int refuses;
+} fdb_macs[FDB_MACS];
+
+/* the messages about rows as they came, the bridge's and neighbors too */
+static struct fdb_many_msg {
+	uint8_t mac;
+	bool bridge; /* not the device's row */
+	uint16_t type;
+	uint16_t flags;
+	int send;
+} fdb_many[2 * FDB_MACS];
+static int fdb_nmany;
+/* the answer to this MAC's next message is lost and the socket says so, 0: none */
+static uint8_t fdb_many_lose;
+/* the row of this MAC comes without its end, 0: none */
+static uint8_t fdb_many_cut;
+
+static void fdb_many_row(struct fake_sock *f, uint32_t seq, uint8_t mac)
+{
+	const struct fdb_dev_mac *row = &fdb_macs[mac];
+	char hex[sizeof(fdb_row_address)];
+
+	/* its state and its flags, the MAC, the address */
+	snprintfrr(hex, sizeof(hex),
+		   "0700000007000000%s0a00020000005e0002%02x0000080001000a0000%02x08000b0064000000",
+		   row->foreign ? "80000201" : "02001201", mac, row->vtep);
+	fdb_reply_row(f, seq, hex);
+	if (mac == fdb_many_cut)
+		fk_cut(f);
+}
+
+static void fdb_many_kernel(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	const struct ndmsg *ndm = NLMSG_DATA(h);
+	struct rtattr *tb[NDA_MAX + 1];
+	struct fdb_dev_mac *row;
+	uint8_t mac;
+	bool other;
+	int err = 0;
+
+	if (h->nlmsg_type != RTM_GETNEIGH && h->nlmsg_type != RTM_NEWNEIGH &&
+	    h->nlmsg_type != RTM_DELNEIGH) {
+		fk_default(f, h);
+		return;
+	}
+	netlink_parse_rtattr(tb, NDA_MAX,
+			     (struct rtattr *)((char *)ndm + NLMSG_ALIGN(sizeof(*ndm))),
+			     h->nlmsg_len - NLMSG_LENGTH(sizeof(*ndm)));
+	assert(tb[NDA_LLADDR]);
+	mac = ((const uint8_t *)RTA_DATA(tb[NDA_LLADDR]))[5];
+	assert(fdb_nmany < (int)array_size(fdb_many) && mac < FDB_MACS);
+	other = ndm->ndm_family != AF_BRIDGE || (ndm->ndm_flags & NTF_MASTER);
+	fdb_many[fdb_nmany++] = (struct fdb_many_msg){ mac, other, h->nlmsg_type, h->nlmsg_flags,
+						       f->sends };
+	if (other) {
+		fk_default(f, h);
+		return;
+	}
+
+	if (mac == fdb_many_lose) {
+		/* behind the answers that wait */
+		fk_recvmsg_fail_at = fk_recvmsgs + 1 + (f->tail + FK_DGRAMS - f->head) % FK_DGRAMS;
+		fdb_many_lose = 0;
+		return;
+	}
+	row = &fdb_macs[mac];
+	if (h->nlmsg_type == RTM_NEWNEIGH) {
+		if (row->vtep && (h->nlmsg_flags & NLM_F_EXCL))
+			err = EEXIST;
+		else if (row->refuses)
+			err = row->refuses;
+		else
+			*row = (struct fdb_dev_mac){
+				.vtep = ((const uint8_t *)RTA_DATA(tb[NDA_DST]))[3],
+			};
+	} else if (!row->vtep) {
+		err = ENOENT;
+	} else if (h->nlmsg_type == RTM_DELNEIGH) {
+		row->vtep = 0;
+	} else {
+		fdb_many_row(f, h->nlmsg_seq, mac);
+		return;
+	}
+	/* as Linux does: a write that is taken is answered only if that is asked for */
+	if (err || (h->nlmsg_flags & NLM_F_ACK))
+		fk_error(f, h, h->nlmsg_seq, -err);
+}
+
+static void fdb_many_reset(void)
+{
+	fk_clear(fdb_many_kernel);
+	memset(fdb_macs, 0, sizeof(fdb_macs));
+	fdb_nmany = 0;
+	fdb_many_lose = 0;
+	fdb_many_cut = 0;
+}
+
+/* The row of the MAC to 10.0.0.vtep, 0: none, with the MAC as the request's number */
+static void fdb_many_send(uint8_t mac, uint8_t vtep, bool ours)
+{
+	struct zfdb_dev_key key = fdb_key;
+	struct zfdb_dev_wish wish = {};
+	struct zebra_dplane_ctx *ctx;
+
+	key.mac.octet[5] = mac;
+	if (vtep) {
+		wish = fdb_wish_address("10.0.0.0");
+		wish.vtep.ipaddr_v4.s_addr |= htonl(vtep);
+	}
+	ctx = dplane_tagged_fdb_dev_ctx(&key, &wish, ours, 1, mac);
+	assert(ctx);
+	dplane_tagged_enqueue(&ctx);
+}
+
+static void fdb_many_bridge(uint8_t mac, bool add)
+{
+	struct ethaddr addr = fdb_key.mac;
+	enum zebra_dplane_result ret;
+
+	addr.octet[5] = mac;
+	if (add)
+		ret = dplane_rem_mac_add(&tag_vxlan, &tag_br, 10, &addr, 9, &tag_vtep, false, 0,
+					 false);
+	else
+		ret = dplane_rem_mac_del(&tag_vxlan, &tag_br, 10, &addr, 9, &tag_vtep);
+	assert(ret == ZEBRA_DPLANE_REQUEST_QUEUED);
+}
+
+/* How the operation on the MAC ended, which has one result among the n */
+static enum zfdb_dev_outcome fdb_many_outcome(struct zebra_dplane_ctx **r, int n, uint8_t mac)
+{
+	enum zfdb_dev_outcome outcome = ZFDB_DEV_OUTCOME_NONE;
+
+	for (int i = 0; i < n; i++)
+		if (dplane_ctx_get_op(r[i]) == DPLANE_OP_FDB_DEV_SET &&
+		    dplane_ctx_get_tag_id(r[i]) == mac) {
+			assert(outcome == ZFDB_DEV_OUTCOME_NONE);
+			outcome = fdb_answer(r[i], mac).outcome;
+		}
+	return outcome;
+}
+
+/*
+ * Operations on different MACs go to the kernel together: the first message
+ * of each in one call, then the next of each that needs one. The bridge's
+ * rows queued between them come behind the last. The kernel is asked for an
+ * answer by the last message of a call alone, or by a look.
+ */
+static void fdb_dev_together(void)
+{
+	static const struct {
+		struct fdb_dev_mac row;
+		uint8_t vtep;
+		bool ours;
+		enum zfdb_dev_outcome outcome;
+		uint8_t left;
+		uint16_t msgs[4];
+	} macs[] = {
+		{ {}, 3, false, ZFDB_DEV_STANDS, 3, { RTM_NEWNEIGH } },
+		{ { 3 }, 3, true, ZFDB_DEV_STANDS, 3, { RTM_GETNEIGH } },
+		{ { 2 }, 3, true, ZFDB_DEV_STANDS, 3, { RTM_GETNEIGH, RTM_NEWNEIGH } },
+		{ {}, 3, true, ZFDB_DEV_STANDS, 3, { RTM_GETNEIGH, RTM_NEWNEIGH } },
+		{ { 2, true },
+		  3,
+		  false,
+		  ZFDB_DEV_STANDS,
+		  3,
+		  { RTM_NEWNEIGH, RTM_GETNEIGH, RTM_DELNEIGH, RTM_NEWNEIGH } },
+		{ { .refuses = ENOSPC },
+		  3,
+		  false,
+		  ZFDB_DEV_REFUSED,
+		  0,
+		  { RTM_NEWNEIGH, RTM_GETNEIGH } },
+		{ { 2, .refuses = EINVAL },
+		  3,
+		  true,
+		  ZFDB_DEV_REFUSED,
+		  0,
+		  { RTM_GETNEIGH, RTM_NEWNEIGH, RTM_DELNEIGH } },
+		{ { 2 }, 0, true, ZFDB_DEV_NO_ROW, 0, { RTM_DELNEIGH } },
+		{ { 2, true }, 0, false, ZFDB_DEV_LEFT, 2, { RTM_GETNEIGH } },
+	};
+	const int n = array_size(macs);
+	struct zebra_dplane_ctx *r[2 * array_size(macs) + 1];
+	int bridge = 0, first, last;
+
+	fdb_many_reset();
+	for (int i = 0; i < n; i++)
+		fdb_macs[i + 1] = macs[i].row;
+	gate_hold();
+	for (int i = 0; i < n; i++) {
+		fdb_many_send(i + 1, macs[i].vtep, macs[i].ours);
+		fdb_many_bridge(i + 1, true);
+	}
+	gate_open();
+	take_results(r, 2 * n + 1);
+
+	first = fdb_many[0].send;
+	last = first;
+	for (int i = 0; i < fdb_nmany; i++) {
+		const struct fdb_many_msg *m = &fdb_many[i];
+
+		if (m->bridge) {
+			bridge++;
+			continue;
+		}
+		assert(!bridge);
+		last = m->send;
+		/* the last of a call, or one that is answered anyway */
+		assert(!!(m->flags & NLM_F_ACK) ==
+		       ((fdb_many[i + 1].bridge || fdb_many[i + 1].send != m->send) &&
+			m->type != RTM_GETNEIGH));
+	}
+	assert(bridge == n);
+	assert(last - first == 3);
+
+	for (int i = 0; i < n; i++) {
+		int asked = 0;
+
+		for (int j = 0; j < fdb_nmany; j++)
+			if (!fdb_many[j].bridge && fdb_many[j].mac == i + 1) {
+				assert(fdb_many[j].type == macs[i].msgs[asked]);
+				assert(fdb_many[j].send == first + asked);
+				asked++;
+			}
+		assert(asked == 4 || !macs[i].msgs[asked]);
+		assert(fdb_many_outcome(r, 2 * n + 1, i + 1) == macs[i].outcome);
+		assert(fdb_macs[i + 1].vtep == macs[i].left);
+	}
+	free_results(r, 2 * n + 1);
+}
+
+/*
+ * What goes in front of what: a second operation on a MAC behind the first
+ * with the bridge's row between them, the bridge's rows queued in front of
+ * all operations, and a group behind the operation in front of it and in
+ * front of the one behind it.
+ */
+static void fdb_dev_together_order(void)
+{
+	struct zebra_dplane_ctx *r[5];
+	const struct fk_msg *log = fk[FK_OUT].log;
+	const struct fdb_many_msg *m = fdb_many;
+
+	/* the same MAC again */
+	fdb_many_reset();
+	gate_hold();
+	fdb_many_send(1, 3, false);
+	fdb_many_send(2, 3, false);
+	fdb_many_bridge(1, true);
+	fdb_many_send(1, 0, false);
+	gate_open();
+	take_results(r, 5);
+	assert(fdb_nmany == 5);
+	assert(m[0].mac == 1 && m[1].mac == 2 && m[0].send == m[1].send);
+	assert(m[2].bridge && m[2].send > m[1].send);
+	assert(m[3].mac == 1 && m[3].type == RTM_GETNEIGH && m[4].type == RTM_DELNEIGH);
+	assert(!fdb_macs[1].vtep && fdb_macs[2].vtep == 3);
+	free_results(r, 5);
+
+	/* the bridge's rows go first where they were queued first */
+	fdb_many_reset();
+	fdb_macs[1].vtep = fdb_macs[2].vtep = 3;
+	gate_hold();
+	fdb_many_bridge(1, false);
+	fdb_many_bridge(2, false);
+	fdb_many_send(1, 0, true);
+	fdb_many_send(2, 0, true);
+	gate_open();
+	take_results(r, 5);
+	assert(fdb_nmany == 4 && m[0].bridge && m[1].bridge && !m[2].bridge && !m[3].bridge);
+	assert(m[2].send == m[3].send);
+	free_results(r, 5);
+
+	/* a neighbor is passed as the bridge's rows are */
+	fdb_many_reset();
+	gate_hold();
+	fdb_many_send(1, 3, false);
+	assert(dplane_rem_neigh_add(&tag_br, &tag_vtep, &tag_mac, DPLANE_NTF_EXT_LEARNED, false) ==
+	       ZEBRA_DPLANE_REQUEST_QUEUED);
+	fdb_many_send(2, 3, false);
+	gate_open();
+	take_results(r, 4);
+	assert(fdb_nmany == 3 && m[0].send == m[1].send && !m[1].bridge && m[2].bridge);
+	free_results(r, 4);
+
+	/* a group passes no operation and is passed by none */
+	fdb_many_reset();
+	fdb_macs[1].vtep = 2;
+	gate_hold();
+	fdb_many_send(1, 0, true);
+	fdb_many_bridge(1, true);
+	assert(dplane_nh_fdb_del(41) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	fdb_many_send(2, 3, false);
+	gate_open();
+	take_results(r, 5);
+	assert(fk[FK_OUT].nlog == 5);
+	assert(log[1].type == RTM_DELNEIGH && log[2].type == RTM_NEWNEIGH);
+	assert(log[3].type == RTM_DELNEXTHOP && log[4].type == RTM_NEWNEIGH);
+	assert(fdb_macs[2].vtep == 3);
+	free_results(r, 5);
+}
+
+static bool fail_puts(const struct nlmsghdr *h)
+{
+	return h->nlmsg_type == RTM_NEWNEIGH && (h->nlmsg_flags & NLM_F_REPLACE);
+}
+
+/*
+ * An answer that is lost is lost for the operations that wait for one: those
+ * answered before go on. A write whose silence says "taken" says nothing
+ * once the socket failed.
+ */
+static void fdb_dev_together_lost(void)
+{
+	struct zebra_dplane_ctx *r[5];
+
+	/*
+	 * looks: the third is not answered, or its answer is cut. The first two
+	 * are followed by a put, with the fourth one's answer still unread.
+	 */
+	for (int cut = 0; cut < 2; cut++) {
+		fdb_many_reset();
+		gate_hold();
+		if (cut)
+			fdb_many_cut = 3;
+		else
+			fdb_many_lose = 3;
+		for (int i = 1; i <= 4; i++) {
+			fdb_macs[i].vtep = 2;
+			fdb_many_send(i, 3, true);
+		}
+		gate_open();
+		take_results(r, 5);
+		fk_recvmsg_fail_at = 0;
+		for (int i = 1; i <= 4; i++) {
+			assert(fdb_many_outcome(r, 5, i) ==
+			       (i < 3 ? ZFDB_DEV_STANDS : ZFDB_DEV_NOT_KNOWN));
+			assert(fdb_macs[i].vtep == (i < 3 ? 3 : 2));
+		}
+		free_results(r, 5);
+	}
+
+	/* creates: one is refused, and the last, which is to say that all were read, has no answer */
+	fdb_many_reset();
+	fdb_macs[2].refuses = ENOSPC;
+	gate_hold();
+	fdb_many_lose = 3;
+	for (int i = 1; i <= 3; i++)
+		fdb_many_send(i, 3, false);
+	gate_open();
+	take_results(r, 4);
+	fk_recvmsg_fail_at = 0;
+	assert(fdb_many_outcome(r, 4, 1) == ZFDB_DEV_NOT_KNOWN);
+	assert(fdb_many_outcome(r, 4, 2) == ZFDB_DEV_REFUSED);
+	assert(fdb_many_outcome(r, 4, 3) == ZFDB_DEV_NOT_KNOWN);
+	free_results(r, 4);
+
+	/* a call that is not sent is no answer to any of its messages */
+	fdb_many_reset();
+	fdb_macs[1].vtep = 2;
+	fdb_macs[2].vtep = 2;
+	fdb_macs[3].vtep = 3;
+	fk_send_fails = fail_puts;
+	gate_hold();
+	for (int i = 1; i <= 3; i++)
+		fdb_many_send(i, 3, true);
+	gate_open();
+	take_results(r, 4);
+	fk_send_fails = NULL;
+	assert(fdb_many_outcome(r, 4, 1) == ZFDB_DEV_NOT_KNOWN);
+	assert(fdb_many_outcome(r, 4, 2) == ZFDB_DEV_NOT_KNOWN);
+	assert(fdb_many_outcome(r, 4, 3) == ZFDB_DEV_STANDS);
+	free_results(r, 4);
+}
+
+/* More operations than one call takes, or one round of the provider */
+static void fdb_dev_together_many(void)
+{
+	static struct zebra_dplane_ctx *r[FDB_MACS];
+	int in_call = 0, calls = 0;
+
+	fdb_many_reset();
+	gate_hold();
+	for (int i = 1; i < FDB_MACS; i++)
+		fdb_many_send(i, 3, false);
+	gate_open();
+	take_results(r, FDB_MACS);
+	assert(fdb_nmany == FDB_MACS - 1);
+	for (int i = 0; i < fdb_nmany; i++) {
+		if (!i || fdb_many[i].send != fdb_many[i - 1].send) {
+			in_call = 0;
+			calls++;
+		}
+		in_call++;
+		assert(in_call <= 64 && fdb_many[i].mac == i + 1);
+		assert(fdb_many_outcome(r, FDB_MACS, i + 1) == ZFDB_DEV_STANDS);
+	}
+	assert(calls <= 8);
+	free_results(r, FDB_MACS);
+}
+
 /* A provider in front of the kernel, and one behind it that counts what passes. */
 static enum { FRONT_PASS, FRONT_SKIP, FRONT_FAIL } front;
 static int behind;
@@ -4477,6 +4890,10 @@ static const struct {
 	{ "fdb_dev_rows", fdb_dev_rows },
 	{ "fdb_dev_errors", fdb_dev_errors },
 	{ "fdb_dev_order", fdb_dev_order },
+	{ "fdb_dev_together", fdb_dev_together },
+	{ "fdb_dev_together_order", fdb_dev_together_order },
+	{ "fdb_dev_together_lost", fdb_dev_together_lost },
+	{ "fdb_dev_together_many", fdb_dev_together_many },
 	{ "port_vlans_other_providers", port_vlans_other_providers },
 	{ "tc_own_other_providers", tc_own_other_providers },
 	{ "fdb_dev_other_providers", fdb_dev_other_providers },

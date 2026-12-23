@@ -4264,8 +4264,8 @@ void kernel_read_macfdb(struct zebra_dplane_ctx *ctx)
 /*
  * Netlink-specific handler for MAC updates using dataplane context object.
  */
-ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, void *data,
-				  size_t datalen)
+ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, enum netlink_macfdb_rows rows,
+				  void *data, size_t datalen)
 {
 	struct ipaddr vtep_ip;
 	vlanid_t vid;
@@ -4306,6 +4306,8 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, void *data,
 			nfy = true;
 		if (update_flags & DPLANE_MAC_SELF_ONLY)
 			flags &= ~NTF_MASTER;
+		else if (rows == NETLINK_MACFDB_BRIDGE)
+			flags &= ~NTF_SELF;
 	} else if (update_flags & DPLANE_MAC_BRIDGE_LOCAL) {
 		/* bridge fdb add MAC dev BRIDGE self local [vlan VID] */
 		flags = NTF_SELF;
@@ -4803,11 +4805,17 @@ static ssize_t netlink_neigh_msg_encoder(struct zebra_dplane_ctx *ctx,
  * Update MAC, using dataplane context object.
  */
 
+/* of a remote MAC the bridge's row, the device's has kernel_fdb_dev_set() */
+static ssize_t netlink_macfdb_kernel_encoder(struct zebra_dplane_ctx *ctx, void *data,
+					     size_t datalen)
+{
+	return netlink_macfdb_update_ctx(ctx, NETLINK_MACFDB_BRIDGE, data, datalen);
+}
+
 enum netlink_msg_status netlink_put_mac_update_msg(struct nl_batch *bth,
 						   struct zebra_dplane_ctx *ctx)
 {
-	return netlink_batch_add_msg(bth, ctx, netlink_macfdb_update_ctx,
-				     false);
+	return netlink_batch_add_msg(bth, ctx, netlink_macfdb_kernel_encoder, false);
 }
 
 enum netlink_msg_status
@@ -5096,7 +5104,7 @@ enum netlink_msg_status netlink_put_nh_fdb_update_msg(struct nl_batch *bth,
  */
 union fdb_dev_buf {
 	struct nlmsghdr n;
-	char data[256];
+	char data[NLMSG_ALIGN(256)];
 };
 
 static size_t netlink_fdb_dev_encode(const struct dplane_fdb_dev *op, enum zfdb_dev_msg msg,
@@ -5123,7 +5131,6 @@ static size_t netlink_fdb_dev_encode(const struct dplane_fdb_dev *op, enum zfdb_
 		return req->n.nlmsg_len;
 	}
 
-	req->n.nlmsg_flags |= NLM_F_ACK;
 	if (!nl_attr_put8(&req->n, sizeof(*req), NDA_PROTOCOL, RTPROT_ZEBRA) ||
 	    !nl_attr_put32(&req->n, sizeof(*req), NDA_SRC_VNI, op->key.vni))
 		return 0;
@@ -5147,30 +5154,23 @@ static size_t netlink_fdb_dev_encode(const struct dplane_fdb_dev *op, enum zfdb_
 	return req->n.nlmsg_len;
 }
 
-/* What a look is asked for and what it found */
-struct fdb_dev_look {
-	const struct zfdb_dev_key *key;
-	struct zfdb_dev_row *row;
-	bool found;
-};
-
-/* The row of a look. One that cannot be read is no answer */
-static int netlink_fdb_dev_row(struct nlmsghdr *h, int startup, void *arg)
+/* The row that answers a look at key, false if it cannot be read */
+static bool netlink_fdb_dev_row(struct nlmsghdr *h, const struct zfdb_dev_key *key,
+				struct zfdb_dev_row *found)
 {
 	int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(struct ndmsg));
 	const struct ndmsg *ndm = NLMSG_DATA(h);
-	struct fdb_dev_look *look = arg;
 	struct zfdb_dev_row row = {};
 	struct rtattr *tb[NDA_MAX + 1];
 	size_t dst;
 
 	if (h->nlmsg_type != RTM_NEWNEIGH || len < 0)
-		return 0;
+		return false;
 	netlink_parse_rtattr_flags(tb, NDA_MAX, NDA_RTA(ndm), len, NLA_F_NESTED);
-	if (ndm->ndm_family != AF_BRIDGE || ndm->ndm_ifindex != look->key->ifindex ||
-	    !tb[NDA_LLADDR] || RTA_PAYLOAD(tb[NDA_LLADDR]) != ETH_ALEN ||
-	    memcmp(RTA_DATA(tb[NDA_LLADDR]), &look->key->mac, ETH_ALEN))
-		return 0;
+	if (ndm->ndm_family != AF_BRIDGE || ndm->ndm_ifindex != key->ifindex || !tb[NDA_LLADDR] ||
+	    RTA_PAYLOAD(tb[NDA_LLADDR]) != ETH_ALEN ||
+	    memcmp(RTA_DATA(tb[NDA_LLADDR]), &key->mac, ETH_ALEN))
+		return false;
 
 	row.extern_learn = ndm->ndm_flags & NTF_EXT_LEARNED;
 	row.sticky = ndm->ndm_flags & NTF_STICKY;
@@ -5182,13 +5182,13 @@ static int netlink_fdb_dev_row(struct nlmsghdr *h, int startup, void *arg)
 
 	if (tb[NDA_NH_ID]) {
 		if (RTA_PAYLOAD(tb[NDA_NH_ID]) != sizeof(uint32_t))
-			return 0;
+			return false;
 		row.to = ZFDB_DEV_TO_GROUP;
 		row.group = *(uint32_t *)RTA_DATA(tb[NDA_NH_ID]);
 	} else if (tb[NDA_DST]) {
 		dst = RTA_PAYLOAD(tb[NDA_DST]);
 		if (dst != IPV4_MAX_BYTELEN && dst != IPV6_MAX_BYTELEN)
-			return 0;
+			return false;
 		row.to = ZFDB_DEV_TO_ADDRESS;
 		if (dst == IPV4_MAX_BYTELEN)
 			SET_IPADDR_V4(&row.vtep);
@@ -5196,9 +5196,8 @@ static int netlink_fdb_dev_row(struct nlmsghdr *h, int startup, void *arg)
 			SET_IPADDR_V6(&row.vtep);
 		memcpy(&row.vtep.ip.addr, RTA_DATA(tb[NDA_DST]), dst);
 	}
-	*look->row = row;
-	look->found = true;
-	return 0;
+	*found = row;
+	return true;
 }
 
 static const char *const fdb_dev_msg_names[] = {
@@ -5208,65 +5207,136 @@ static const char *const fdb_dev_msg_names[] = {
 	[ZFDB_DEV_MSG_DELETE] = "delete",
 };
 
-/* Send one message of an operation and read what the kernel says to it */
-static struct zfdb_dev_answer fdb_dev_ask(struct nlsock *nl,
-					  const struct zebra_dplane_info *dp_info,
-					  const struct dplane_fdb_dev *op, enum zfdb_dev_msg msg)
+/* The most operations that go to the kernel together */
+#define FDB_DEV_TOGETHER 64
+
+/* One of them, with the message that is out and what the kernel said to it */
+struct fdb_dev_run {
+	struct dplane_fdb_dev *set;
+	struct zfdb_dev_operation op;
+	enum zfdb_dev_msg msg;
+	/* the number of the next message, reserved with the context */
+	uint32_t seq;
+	struct zfdb_dev_answer answer;
+};
+
+/*
+ * The kernel's errno, never whether the socket's reader takes it for a
+ * failure: that one lets some pass.
+ */
+static void fdb_dev_said(void *owner, struct nlmsghdr *h, int err)
 {
-	struct zfdb_dev_answer answer = { .kind = ZFDB_DEV_ANSWER_LOST };
-	struct fdb_dev_look look = { .key = &op->key, .row = &answer.row };
-	struct netlink_read rd = netlink_read_reserved(dp_info, NETLINK_EXPECT_ONE);
-	union fdb_dev_buf req;
-	int err = 0;
+	struct fdb_dev_run *run = owner;
 
-	/* the operation's result tells of an error, who asked for it logs that */
-	rd.errors_told = true;
-	if (!netlink_fdb_dev_encode(op, msg, &req) || netlink_request(nl, &req, &rd) < 0)
-		return answer;
-	netlink_parse_read(netlink_fdb_dev_row, nl, dp_info, &rd, false, &look, &err);
-
-	/*
-	 * The kernel's errno, never what the reader returns: it lets some pass.
-	 * It makes one up where the kernel said nothing.
-	 */
-	if (rd.answered && err) {
-		answer.kind = ZFDB_DEV_ANSWER_ERROR;
-		answer.err = abs(err);
-	} else if (netlink_read_result(&rd) == 0) {
-		if (msg != ZFDB_DEV_MSG_LOOK)
-			answer.kind = ZFDB_DEV_ANSWER_TAKEN;
-		else if (look.found)
-			answer.kind = ZFDB_DEV_ANSWER_ROW;
+	if (err) {
+		run->answer.kind = ZFDB_DEV_ANSWER_ERROR;
+		run->answer.err = err;
+	} else if (run->msg != ZFDB_DEV_MSG_LOOK) {
+		run->answer.kind = ZFDB_DEV_ANSWER_TAKEN;
+	} else if (netlink_fdb_dev_row(h, &run->set->key, &run->answer.row)) {
+		run->answer.kind = ZFDB_DEV_ANSWER_ROW;
 	}
-	if (IS_ZEBRA_DEBUG_KERNEL)
-		zlog_debug("Tx %s IF %u MAC %pEA VNI %u device row, %s %pIA nhg %u%s: %s",
-			   nl_msg_type_to_str(req.n.nlmsg_type), op->key.ifindex, &op->key.mac,
-			   op->key.vni, fdb_dev_msg_names[msg], &op->wish.vtep, op->wish.group,
-			   op->wish.is_static ? " sticky" : "",
-			   answer.kind == ZFDB_DEV_ANSWER_LOST	  ? "no answer"
-			   : answer.kind == ZFDB_DEV_ANSWER_ERROR ? safe_strerror(answer.err)
-								  : "ok");
-	return answer;
 }
 
-void kernel_fdb_dev_set(struct zebra_dplane_ctx *ctx)
+static void fdb_dev_log(const struct fdb_dev_run *run)
 {
-	/* a copy: each message has a number of its own, reserved with the context */
-	struct zebra_dplane_info dp_info = *dplane_ctx_get_ns(ctx);
-	struct nlsock *nl = kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx));
-	struct dplane_fdb_dev *op = dplane_ctx_get_fdb_dev(ctx);
-	struct zfdb_dev_operation run = { .wish = op->wish, .ours = op->ours };
-	struct zfdb_dev_answer answer;
-	enum zfdb_dev_msg msg;
+	const struct zfdb_dev_key *key = &run->set->key;
+	const struct zfdb_dev_wish *wish = &run->op.wish;
 
-	if (!nl) {
-		op->result.outcome = ZFDB_DEV_NOT_KNOWN;
-		return;
+	zlog_debug("Tx IF %u MAC %pEA VNI %u device row, seq %u, %s %pIA nhg %u%s: %s",
+		   key->ifindex, &key->mac, key->vni, run->seq, fdb_dev_msg_names[run->msg],
+		   &wish->vtep, wish->group, wish->is_static ? " sticky" : "",
+		   run->answer.kind == ZFDB_DEV_ANSWER_LOST    ? "no answer"
+		   : run->answer.kind == ZFDB_DEV_ANSWER_ERROR ? safe_strerror(run->answer.err)
+							       : "ok");
+}
+
+/*
+ * The next message of each operation that has one, all in one call, and
+ * what the kernel says to them. False if no operation has one. The kernel
+ * works on the messages in their order, and only the last write asks for an
+ * answer: once that is there, one in front of it without an error was taken.
+ */
+static bool fdb_dev_round(struct nlsock *nl, struct fdb_dev_run *runs, size_t n)
+{
+	static union fdb_dev_buf buf[FDB_DEV_TOGETHER];
+	struct netlink_batch_msg msgs[FDB_DEV_TOGETHER];
+	struct nlmsghdr *last = NULL;
+	size_t len = 0, asked = 0, i;
+	bool more = false, all;
+
+	for (i = 0; i < n; i++) {
+		struct fdb_dev_run *run = &runs[i];
+		union fdb_dev_buf *req = (union fdb_dev_buf *)((char *)buf + len);
+
+		if (run->msg == ZFDB_DEV_MSG_END)
+			continue;
+		more = true;
+		run->answer = (struct zfdb_dev_answer){ .kind = ZFDB_DEV_ANSWER_LOST };
+		if (!netlink_fdb_dev_encode(run->set, run->msg, req))
+			continue;
+		last = &req->n;
+		last->nlmsg_seq = run->seq;
+		msgs[asked++] = (struct netlink_batch_msg){
+			.seq = run->seq,
+			.owner = run,
+			.offset = len,
+		};
+		len += NLMSG_ALIGN(last->nlmsg_len);
 	}
-	for (msg = zfdb_dev_next(&run, NULL); msg != ZFDB_DEV_MSG_END;
-	     msg = zfdb_dev_next(&run, &answer)) {
-		answer = fdb_dev_ask(nl, &dp_info, op, msg);
-		dp_info.seq++;
+	if (!more)
+		return false;
+
+	if (last && last->nlmsg_type != RTM_GETNEIGH)
+		last->nlmsg_flags |= NLM_F_ACK;
+	all = asked && netlink_talk_together(nl, buf, len, msgs, asked, fdb_dev_said) == 0;
+	for (i = 0; all && i < asked; i++) {
+		struct fdb_dev_run *run = msgs[i].owner;
+
+		if (run->answer.kind == ZFDB_DEV_ANSWER_LOST && run->msg != ZFDB_DEV_MSG_LOOK)
+			run->answer.kind = ZFDB_DEV_ANSWER_TAKEN;
 	}
-	op->result = run.result;
+
+	for (i = 0; i < n; i++) {
+		if (runs[i].msg == ZFDB_DEV_MSG_END)
+			continue;
+		if (IS_ZEBRA_DEBUG_KERNEL)
+			fdb_dev_log(&runs[i]);
+		runs[i].msg = zfdb_dev_next(&runs[i].op, &runs[i].answer);
+		runs[i].seq++;
+	}
+	return true;
+}
+
+void kernel_fdb_dev_set(struct dplane_ctx_list_head *ctxs)
+{
+	static struct fdb_dev_run runs[FDB_DEV_TOGETHER];
+	struct zebra_dplane_ctx *ctx = dplane_ctx_get_head(ctxs);
+	struct nlsock *nl;
+	size_t n, i;
+
+	while (ctx) {
+		/* all contexts are of the one namespace zebra has */
+		nl = kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx));
+		for (n = 0; ctx && n < array_size(runs); n++) {
+			struct fdb_dev_run *run = &runs[n];
+
+			*run = (struct fdb_dev_run){
+				.set = dplane_ctx_get_fdb_dev(ctx),
+				.seq = dplane_ctx_get_ns(ctx)->seq,
+			};
+			run->op.wish = run->set->wish;
+			run->op.ours = run->set->ours;
+			run->msg = zfdb_dev_next(&run->op, NULL);
+			ctx = dplane_ctx_get_next(ctxs, ctx);
+		}
+		while (nl && fdb_dev_round(nl, runs, n))
+			;
+		for (i = 0; i < n; i++) {
+			if (nl)
+				runs[i].set->result = runs[i].op.result;
+			else
+				runs[i].set->result.outcome = ZFDB_DEV_NOT_KNOWN;
+		}
+	}
 }

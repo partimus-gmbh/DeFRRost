@@ -474,8 +474,8 @@ tests/vrrpd/test_vrrp_tables.c
 tests/vrrpd/test_vrrp_vrid.c
 tests/vtysh/test_vtysh_deliver.c
 tests/vtysh/test_vtysh_load.c
-tests/zebra/test_evpn_fdb_dev.c
 tests/zebra/test_dvni_src.c
+tests/zebra/test_evpn_fdb_dev.c
 tests/zebra/test_fec_label.c
 tests/zebra/test_label_chunks.c
 tests/zebra/test_netlink_dplane.c
@@ -493,6 +493,7 @@ tests/zebra/test_zebra_evpn_bgpd.h
 tests/zebra/test_zebra_evpn_binding.c
 tests/zebra/test_zebra_evpn_device.c
 tests/zebra/test_zebra_evpn_endpoint.c
+tests/zebra/test_zebra_evpn_fdb_wire.c
 tests/zebra/test_zebra_evpn_full.c
 tests/zebra/test_zebra_evpn_inst.c
 tests/zebra/test_zebra_evpn_l2.c
@@ -566,6 +567,8 @@ zebra/zebra_evpn_endpoint.c
 zebra/zebra_evpn_endpoint.h
 zebra/zebra_evpn_fdb.c
 zebra/zebra_evpn_fdb.h
+zebra/zebra_evpn_fdb_wire.c
+zebra/zebra_evpn_fdb_wire.h
 zebra/zebra_evpn_full.c
 zebra/zebra_evpn_full.h
 zebra/zebra_evpn_inst.c
