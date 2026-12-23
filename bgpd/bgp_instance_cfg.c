@@ -23,6 +23,7 @@
 #include "bgpd/bgp_conditional_adv.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_io.h"
 #include "bgpd/bgp_mplsvpn.h"
@@ -320,22 +321,12 @@ enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp)
 /* See bgp_instance_cfg.h. */
 bool bgp_instance_gr_tell_zebra(struct bgp *bgp)
 {
-	struct listnode *node, *nnode;
-	struct peer *peer;
-	bool gr_router_detected = false;
+	bool wanted = bgp_gr_restarter(bgp);
 
-	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-		if (CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART))
-			gr_router_detected = true;
-	}
-	if (gr_router_detected && bgp->present_zebra_gr_state == ZEBRA_GR_DISABLE) {
-		if (bgp_zebra_send_capabilities(bgp, false))
-			return false;
-	} else if (!gr_router_detected && bgp->present_zebra_gr_state == ZEBRA_GR_ENABLE) {
-		if (bgp_zebra_send_capabilities(bgp, true))
-			return false;
-	}
-	return true;
+	if (wanted == (bgp->present_zebra_gr_state == ZEBRA_GR_ENABLE))
+		return true;
+
+	return bgp_zebra_send_capabilities(bgp, !wanted) == BGP_GR_SUCCESS;
 }
 
 struct bgp_gr_mode_step bgp_instance_gr_mode_command(struct bgp *bgp,

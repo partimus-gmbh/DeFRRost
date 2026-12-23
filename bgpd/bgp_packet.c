@@ -47,6 +47,7 @@
 #include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_io.h"
+#include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_keepalives.h"
 #include "bgpd/bgp_flowspec.h"
 #include "bgpd/bgp_unreach.h"
@@ -1173,8 +1174,7 @@ static void bgp_notify_send_internal(struct peer_connection *connection,
 		SET_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT);
 
 	bgp_peer_gr_flags_update(peer);
-	BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(peer->bgp,
-							  peer->bgp->peer);
+	bgp_instance_gr_tell_zebra(peer->bgp);
 
 	bgp_write_notify(connection);
 }
@@ -3131,8 +3131,7 @@ static int bgp_notify_receive(struct peer_connection *connection, bgp_size_t siz
 		SET_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT);
 
 	bgp_peer_gr_flags_update(peer);
-	BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(peer->bgp,
-							  peer->bgp->peer);
+	bgp_instance_gr_tell_zebra(peer->bgp);
 
 	return Receive_NOTIFICATION_message;
 }

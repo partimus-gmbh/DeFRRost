@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * What a restarting bgpd still has to say of its tables: the words of
+ * bgp_gr_table.h, with the messages behind them.
+ *
+ * zebra holds a record of graceful restart for each VRF of a client, from the
+ * message that asks for it until the connection, the VRF or the record itself
+ * ends. That span is the relation of an instance. What zebra was told belongs
+ * to it: in the next one it has to be told again (bgp_gr_relation_begins(),
+ * bgp_gr_relation_ends()).
+ *
+ * bgp_gr_words_ask() asks for a look at all words, in an event of its own. It
+ * is called wherever a word can become due.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#ifndef _FRR_BGP_GR_WORDS_H
+#define _FRR_BGP_GR_WORDS_H
+
+#include "bgpd/bgpd.h"
+
+/*
+ * Whether bgp restarts gracefully, by its own mode or by that of a neighbor.
+ * zebra has a record of the instance if and only if it does, and only then a
+ * table of it waits.
+ */
+extern bool bgp_gr_restarter(const struct bgp *bgp);
+
+/* The wait of a table opened: its words are owed, zebra hears that it waits. */
+extern void bgp_gr_words_open(struct bgp *bgp, afi_t afi, safi_t safi);
+/* A table is complete, also one that never waited. */
+extern void bgp_gr_words_completed(struct bgp *bgp, afi_t afi, safi_t safi);
+
+/* zebra has a record of bgp from now on. Before the first route goes there. */
+extern void bgp_gr_relation_begins(struct bgp *bgp);
+/* zebra has none any more: nothing that it was told of bgp counts. */
+extern void bgp_gr_relation_ends(struct bgp *bgp);
+
+extern void bgp_gr_words_ask(void);
+
+/* bgp ends and owes nothing. */
+extern void bgp_gr_words_instance_ends(struct bgp *bgp);
+/* bgpd ends. */
+extern void bgp_gr_words_finish(void);
+
+#endif /* _FRR_BGP_GR_WORDS_H */

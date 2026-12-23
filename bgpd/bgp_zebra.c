@@ -34,6 +34,8 @@
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_gr_words.h"
+#include "bgpd/bgp_instance_cfg.h"
 /* bgp_interface_name_flags() */
 #include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_debug.h"
@@ -3474,6 +3476,9 @@ static void bgp_zebra_connected(struct zclient *zclient)
 
 		bgp_zebra_instance_register(bgp);
 
+		/* what waits is told in front of the routes that end the wait */
+		bgp_instance_gr_tell_zebra(bgp);
+
 		/* EVPN state, replayed as zebra learns what it depends on */
 		bgp_evpn_zebra_connected(bgp);
 
@@ -3483,9 +3488,8 @@ static void bgp_zebra_connected(struct zclient *zclient)
 
 			bgp_zebra_announce_table(bgp, afi, safi);
 		}
-
-		BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(bgp, bgp->peer);
 	}
+	bgp_gr_words_ask();
 
 	/*
 	 * bgpd asks for zebra's EVPN state at every connect, after the marks
@@ -3581,6 +3585,8 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 		 */
 		bgp_nht_registrations_lost(bgp);
 		bgp_nht_assoc_conn(bgp, BGP_ZA_CONN_DOWN);
+		/* and its record of a graceful restart went with the connection */
+		bgp_gr_relation_ends(bgp);
 
 		/* zebra has lost the registration with its link-state database */
 		bgp_ls_registration_lost(bgp);
@@ -5212,146 +5218,84 @@ static bool bgp_zebra_gr_record_of(const struct bgp *bgp)
 	return bgp->inst_type != BGP_INSTANCE_TYPE_VIEW;
 }
 
-/* Send capabilities to RIB */
-int bgp_zebra_send_capabilities(struct bgp *bgp, bool disable)
+/*
+ * Whether zebra can be told something of the graceful restart of bgp: there is
+ * a connection, and bgp has a VRF there. It is told as soon as both are.
+ */
+bool bgp_zebra_gr_can_tell(const struct bgp *bgp)
 {
-	struct zapi_cap api;
-	int ret = BGP_GR_SUCCESS;
-
-	if (!bgp_zebra_gr_record_of(bgp))
-		return BGP_GR_SUCCESS;
-
-	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("%s: Sending %sable for %s", __func__,
-			   disable ? "dis" : "en", bgp->name_pretty);
-
-	if (bgp_zclient == NULL) {
-		if (BGP_DEBUG(zebra, ZEBRA) || BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-			zlog_debug("%s: %s zclient invalid", __func__,
-				   bgp->name_pretty);
-		return BGP_GR_FAILURE;
-	}
-
-	if (bgp->vrf_id == VRF_UNKNOWN) {
-		if (BGP_DEBUG(zebra, ZEBRA) || BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-			zlog_debug("%s: %s VRF ID invalid", __func__, bgp->name_pretty);
-		return BGP_GR_FAILURE;
-	}
-
-
-	/* Check if the client is connected */
-	if ((bgp_zclient->sock < 0) || event_is_scheduled(bgp_zclient->t_connect)) {
-		if (BGP_DEBUG(zebra, ZEBRA) || BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-			zlog_debug("%s: %s client not connected", __func__,
-				   bgp->name_pretty);
-		return BGP_GR_FAILURE;
-	}
-
-	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("%s(%d): Sending GR capability %s to zebra",
-			   bgp->name_pretty, bgp->vrf_id,
-			   disable ? "disabled" : "enabled");
-
-	/* Check if capability is already sent. If the flag force is set
-	 * send the capability since this can be initial bgp configuration
-	 */
-	memset(&api, 0, sizeof(api));
-	if (disable) {
-		api.cap = ZEBRA_CLIENT_GR_DISABLE;
-		api.vrf_id = bgp->vrf_id;
-	} else {
-		api.cap = ZEBRA_CLIENT_GR_CAPABILITIES;
-		api.stale_removal_time = bgp->rib_stale_time;
-		api.vrf_id = bgp->vrf_id;
-	}
-
-	if (zclient_capabilities_send(ZEBRA_CLIENT_CAPABILITIES, bgp_zclient, &api)
-	    == ZCLIENT_SEND_FAILURE) {
-		zlog_err("%s(%d): Error sending GR capability to zebra",
-			 bgp->name_pretty, bgp->vrf_id);
-		ret = BGP_GR_FAILURE;
-	} else {
-		if (disable)
-			bgp->present_zebra_gr_state = ZEBRA_GR_DISABLE;
-		else
-			bgp->present_zebra_gr_state = ZEBRA_GR_ENABLE;
-
-		if (BGP_DEBUG(zebra, ZEBRA) || BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-			zlog_debug("%s: %s send capability success", __func__, bgp->name_pretty);
-
-		frrtrace(3, frr_bgp, gr_send_capabilities, bgp->name_pretty, bgp->vrf_id, disable);
-
-		ret = BGP_GR_SUCCESS;
-	}
-	return ret;
+	return bgp_zebra_gr_record_of(bgp) && bgp->vrf_id != VRF_UNKNOWN && bgp_zclient &&
+	       bgp_zclient->sock >= 0 && !event_is_scheduled(bgp_zclient->t_connect);
 }
 
-/* Send route update pesding or completed status to RIB for the
- * specific AFI, SAFI
+/*
+ * Ask zebra for a record of the graceful restart of bgp, or to drop the one it
+ * has. The relation begins or ends with it. Without a connection or a VRF
+ * nothing is sent and nothing failed.
+ */
+int bgp_zebra_send_capabilities(struct bgp *bgp, bool disable)
+{
+	struct zapi_cap api = {
+		.cap = disable ? ZEBRA_CLIENT_GR_DISABLE : ZEBRA_CLIENT_GR_CAPABILITIES,
+		.stale_removal_time = disable ? 0 : bgp->rib_stale_time,
+		.vrf_id = bgp->vrf_id,
+	};
+
+	if (!bgp_zebra_gr_can_tell(bgp)) {
+		if (BGP_DEBUG(zebra, ZEBRA) || BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
+			zlog_debug("%s: %s has no zebra to tell", __func__, bgp->name_pretty);
+		return BGP_GR_SUCCESS;
+	}
+
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("%s(%d): Sending GR capability %s to zebra", bgp->name_pretty,
+			   bgp->vrf_id, disable ? "disabled" : "enabled");
+
+	if (zclient_capabilities_send(ZEBRA_CLIENT_CAPABILITIES, bgp_zclient, &api) ==
+	    ZCLIENT_SEND_FAILURE) {
+		zlog_err("%s(%d): Error sending GR capability to zebra", bgp->name_pretty,
+			 bgp->vrf_id);
+		return BGP_GR_FAILURE;
+	}
+
+	if (BGP_DEBUG(zebra, ZEBRA) || BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
+		zlog_debug("%s: %s send capability success", __func__, bgp->name_pretty);
+	frrtrace(3, frr_bgp, gr_send_capabilities, bgp->name_pretty, bgp->vrf_id, disable);
+
+	if (disable)
+		bgp_gr_relation_ends(bgp);
+	else
+		bgp_gr_relation_begins(bgp);
+
+	return BGP_GR_SUCCESS;
+}
+
+/*
+ * Tell zebra that a table waits, or that it is complete. Whether zebra is to
+ * hear it at all is asked before (bgp_gr_words.c). A failure is one of the
+ * connection: the next one hears it.
  */
 int bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
 		     enum zserv_client_capabilities type)
 {
-	struct zapi_cap api = {0};
+	struct zapi_cap api = {
+		.cap = type,
+		.afi = afi,
+		.safi = safi,
+		.vrf_id = bgp->vrf_id,
+	};
 
-	if (!bgp_zebra_gr_record_of(bgp))
-		return BGP_GR_SUCCESS;
-
-	/*
-	 * For non-default VRF do not communicate UPDATE_PENDING or
-	 * UPDATE_COMPLTETE for l2vpn evpn AFI SAFI.
-	 */
-	if (IS_L2VPN_AFI_IN_NON_DEFAULT_VRF(bgp, afi, safi)) {
-		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-			zlog_debug("%s: %s afi: %u safi: %u Command %s ignore", __func__,
-				   bgp->name_pretty, afi, safi, zserv_gr_client_cap_string(type));
-
-		return BGP_GR_SUCCESS;
-	}
-
-	/*
-	 * SAFI_UNREACH has no forwarding state (purely control-plane UI-RIB).
-	 * No need to communicate route sync status to zebra.
-	 */
-	if (safi == SAFI_UNREACH) {
-		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-			zlog_debug("%s: %s afi: %u safi: UNREACH Command %s ignore (no FIB)",
-				   __func__, bgp->name_pretty, afi,
-				   zserv_gr_client_cap_string(type));
-
-		return BGP_GR_SUCCESS;
-	}
+	if (!bgp_zebra_gr_can_tell(bgp))
+		return BGP_GR_FAILURE;
 
 	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-		zlog_debug("%s: %s afi: %u safi: %u Command %s", __func__,
-			   bgp->name_pretty, afi, safi,
-			   zserv_gr_client_cap_string(type));
+		zlog_debug("%s: %s afi: %u safi: %u Command %s", __func__, bgp->name_pretty, afi,
+			   safi, zserv_gr_client_cap_string(type));
 
-	if (bgp_zclient == NULL) {
+	if (zclient_capabilities_send(ZEBRA_CLIENT_CAPABILITIES, bgp_zclient, &api) ==
+	    ZCLIENT_SEND_FAILURE) {
 		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("%s: %s zclient == NULL, invalid", __func__,
-				   bgp->name_pretty);
-		return BGP_GR_FAILURE;
-	}
-
-	/* Check if the client is connected */
-	if ((bgp_zclient->sock < 0) || event_is_scheduled(bgp_zclient->t_connect)) {
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("%s: %s client not connected", __func__,
-				   bgp->name_pretty);
-		return BGP_GR_FAILURE;
-	}
-
-	api.afi = afi;
-	api.safi = safi;
-	api.vrf_id = bgp->vrf_id;
-	api.cap = type;
-
-	if (zclient_capabilities_send(ZEBRA_CLIENT_CAPABILITIES, bgp_zclient, &api)
-	    == ZCLIENT_SEND_FAILURE) {
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("%s: %s error sending capability", __func__,
-				   bgp->name_pretty);
+			zlog_debug("%s: %s error sending capability", __func__, bgp->name_pretty);
 		return BGP_GR_FAILURE;
 	}
 
@@ -5360,7 +5304,6 @@ int bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
 
 	return BGP_GR_SUCCESS;
 }
-
 
 /* Send RIB stale timer update */
 int bgp_zebra_stale_timer_update(struct bgp *bgp)

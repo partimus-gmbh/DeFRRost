@@ -1266,6 +1266,7 @@ extern bool bgp_gr_wait_open(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_g
 			     bool neighbors);
 extern void bgp_gr_installation_wait_over(struct bgp *bgp, afi_t afi, safi_t safi);
 extern void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi);
+extern bool bgp_gr_wait_can_open(struct bgp *bgp);
 extern bool bgp_gr_evpn_wait_ended(void);
 extern void bgp_gr_evpn_wait_check(void);
 extern void bgp_gr_peerless_start(struct bgp *bgp);

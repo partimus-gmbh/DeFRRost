@@ -37,6 +37,7 @@
 #include "bgpd/bgp_nhc.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_gr_table.h"
+#include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_debug.h"
@@ -4778,22 +4779,9 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
  * deferral never opens: also not for an instance that became a restarter
  * after that, in the same startup window.
  */
-static bool bgp_gr_wait_can_open(struct bgp *bgp)
+bool bgp_gr_wait_can_open(struct bgp *bgp)
 {
-	struct listnode *node;
-	struct peer *peer;
-
-	if (!bgp_gr_select_deferral_applicable(bgp))
-		return false;
-
-	if (bgp_global_gr_mode_get(bgp) == GLOBAL_GR)
-		return true;
-
-	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
-		if (CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART))
-			return true;
-
-	return false;
+	return bgp_gr_select_deferral_applicable(bgp) && bgp_gr_restarter(bgp);
 }
 
 /*
@@ -4927,7 +4915,7 @@ bool bgp_gr_wait_open(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_opene
 		gr_info->route_sync_tier2 = false;
 		gr_info->af_enabled = true;
 		bgp->gr_route_sync_pending = true;
-		bgp_zebra_update(bgp, afi, safi, ZEBRA_CLIENT_ROUTE_UPDATE_PENDING);
+		bgp_gr_words_open(bgp, afi, safi);
 		if (!neighbors)
 			return true;
 		(void)bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_select_deferral);
@@ -4994,10 +4982,10 @@ static void bgp_gr_table_go_on(struct bgp *bgp, afi_t afi, safi_t safi, bool ins
 
 	bgp_send_delayed_eor(bgp);
 
-	/* Send route processing complete message to RIB */
+	/* zebra hears of it */
 	if (hold == BGP_GR_HOLD_NONE) {
-		bgp_zebra_update(bgp, afi, safi, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
 		bgp->gr_info[afi][safi].route_sync_tier2 = true;
+		bgp_gr_words_completed(bgp, afi, safi);
 	}
 
 	bgp->gr_info[afi][safi].route_sync = true;
@@ -5052,14 +5040,16 @@ void bgp_gr_evpn_wait_check(void)
 {
 	struct bgp *bgp_evpn = bgp_get_evpn();
 
+	/* what changed can end what a word waits for, whatever the EVPN wait does */
+	bgp_gr_words_ask();
+
 	if (!bgp_gr_evpn_wait_ended())
 		return;
 
 	if (bgp_evpn &&
 	    bgp_gr_table_hold_get(bgp_evpn, AFI_L2VPN, SAFI_EVPN, false) == BGP_GR_HOLD_NONE) {
-		bgp_zebra_update(bgp_evpn, AFI_L2VPN, SAFI_EVPN,
-				 ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
 		bgp_evpn->gr_info[AFI_L2VPN][SAFI_EVPN].route_sync_tier2 = true;
+		bgp_gr_words_completed(bgp_evpn, AFI_L2VPN, SAFI_EVPN);
 	}
 
 	bgp_evpn_handle_deferred_bestpath_for_vrfs();

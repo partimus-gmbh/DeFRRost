@@ -42,6 +42,7 @@
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_keepalives.h"
 #include "bgpd/bgp_io.h"
+#include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_trace.h"
@@ -297,7 +298,7 @@ static struct peer *peer_xfer_conn(struct peer *from_peer)
 	peer->remote_id = from_peer->remote_id;
 	peer->max_packet_size = from_peer->max_packet_size;
 
-	BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(bgp, bgp->peer);
+	bgp_instance_gr_tell_zebra(bgp);
 
 	if (bgp_peer_gr_mode_get(peer) == PEER_DISABLE) {
 
@@ -2795,7 +2796,7 @@ bgp_reconnect(struct peer_connection *connection)
 		return ret;
 
 	/* Send graceful restart capability */
-	BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(bgp, bgp->peer);
+	bgp_instance_gr_tell_zebra(bgp);
 
 	return bgp_start(connection);
 }

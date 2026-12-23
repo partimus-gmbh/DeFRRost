@@ -18,6 +18,7 @@
 #include "srv6.h"
 #include "iana_afi.h"
 #include "asn.h"
+#include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_zebra_slot.h"
 
 PREDECL_LIST(zebra_announce);
@@ -182,6 +183,9 @@ struct bgp_master {
 
 	uint64_t updgrp_idspace;
 	uint64_t subgrp_idspace;
+
+	/* a look at what a graceful restart still has to say (bgp_gr_words.h) */
+	struct event *t_gr_words;
 
 	/* timer to dampen route map changes */
 	struct event *t_rmap_update; /* Handle route map updates */
@@ -516,6 +520,8 @@ struct graceful_restart_info {
 	bool select_defer_tier2_required;
 	bool select_defer_over_tier2;
 	bool route_sync_tier2;
+	/* what zebra still has to hear of the table (bgp_gr_words.h) */
+	struct bgp_gr_word zebra_word;
 };
 
 enum global_mode {
@@ -3494,7 +3500,6 @@ extern void bgp_shutdown_disable(struct bgp *bgp);
 
 extern void bgp_close(void);
 extern void bgp_free(struct bgp *bgp);
-void bgp_gr_apply_running_config(void);
 extern void bgp_gr_start_peers(void);
 
 /* BGP GR */
@@ -3507,26 +3512,6 @@ int bgp_enqueue_conn_err(struct bgp *bgp, struct peer_connection *connection,
 struct peer_connection *bgp_dequeue_conn_err(struct bgp *bgp, bool *more_p);
 void bgp_conn_err_reschedule(struct bgp *bgp);
 static inline bool bgp_gr_supported_for_afi_safi(afi_t afi, safi_t safi);
-
-#define BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(_bgp, _peer_list)    \
-	do {                                                                   \
-		struct peer *peer_loop;                                        \
-		bool gr_router_detected = false;                               \
-		struct listnode *node = {0};                                   \
-		for (ALL_LIST_ELEMENTS_RO(_peer_list, node, peer_loop)) {      \
-			if (CHECK_FLAG(peer_loop->flags,                       \
-				       PEER_FLAG_GRACEFUL_RESTART))            \
-				gr_router_detected = true;                     \
-		}                                                              \
-		if (gr_router_detected                                         \
-		    && _bgp->present_zebra_gr_state == ZEBRA_GR_DISABLE) {     \
-			bgp_zebra_send_capabilities(_bgp, false);              \
-		} else if (!gr_router_detected                                 \
-			   && _bgp->present_zebra_gr_state                     \
-				      == ZEBRA_GR_ENABLE) {                    \
-			bgp_zebra_send_capabilities(_bgp, true);               \
-		}                                                              \
-	} while (0)
 
 static inline struct bgp *bgp_lock(struct bgp *bgp)
 {

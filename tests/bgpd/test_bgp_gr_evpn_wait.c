@@ -93,6 +93,7 @@ static void instance(struct bgp *bgp, const char *name, enum bgp_instance_type t
 	bgp->l3vni = l3vni;
 	bgp->peer = list_new();
 	bgp->global_gr_present_state = GLOBAL_GR;
+	bgp->present_zebra_gr_state = ZEBRA_GR_ENABLE;
 	bgp->select_defer_time = 3600;
 	FOREACH_AFI_SAFI_GR (afi, safi)
 		bgp->rib[afi][safi] = bgp_table_init(bgp, afi, safi);
@@ -104,6 +105,7 @@ static void reset(void)
 {
 	struct bgp *all[] = { &evpn, &red, &blue };
 
+	event_cancel(&bm->t_gr_words);
 	for (size_t i = 0; i < array_size(all); i++) {
 		afi_t afi;
 		safi_t safi;
@@ -687,6 +689,11 @@ static bool table_waits_for_zebra(void)
 		table.import != table.answered);
 }
 
+bool __wrap_bgp_zebra_gr_can_tell(const struct bgp *bgp)
+{
+	return true;
+}
+
 /* how often zebra was told that a table waits */
 static unsigned int pending_said;
 
@@ -803,6 +810,7 @@ static bool table_happens(enum table_event now)
 
 		table.gives_up = true;
 		ran = expired(&gr_info->t_fib_install);
+		(void)expired(&bm->t_gr_words);
 		table.gives_up = false;
 		return ran;
 	}
@@ -837,6 +845,19 @@ static bool table_can_end(void)
 	       BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING((&red), AFI_IP, SAFI_UNICAST) ||
 	       event_is_scheduled(red.gr_info[AFI_IP][SAFI_UNICAST].t_fib_install) ||
 	       bgp_gr_waits_for_evpn(&red, AFI_IP, SAFI_UNICAST);
+}
+
+static void table_other_families_end(void)
+{
+	afi_t afi;
+	safi_t safi;
+
+	FOREACH_AFI_SAFI_GR (afi, safi) {
+		if (afi == AFI_IP && safi == SAFI_UNICAST)
+			continue;
+		red.gr_info[afi][safi].select_defer_over = true;
+		bgp_do_deferred_path_selection(&red, afi, safi);
+	}
 }
 
 /* false: the order cannot happen */
@@ -878,8 +899,15 @@ static bool table_order(int order, bool late_l3vni, char *what, size_t len)
 		if (i)
 			strlcat(what, ", ", len);
 		strlcat(what, table_event_names[now], len);
+		/* and what zebra hears of it */
+		(void)expired(&bm->t_gr_words);
 		if (!table.wrong && !table_can_end())
 			table.wrong = "nothing ends its wait";
+	}
+	if (can && !table.wrong && !table.complete) {
+		/* a neighbor can open the wait of a table without one until all others ended */
+		table_other_families_end();
+		(void)expired(&bm->t_gr_words);
 	}
 	if (can && !table.wrong && !table.complete)
 		table.wrong = "zebra does not hear that it is complete";
