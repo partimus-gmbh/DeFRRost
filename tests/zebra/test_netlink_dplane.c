@@ -14,8 +14,10 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/eventfd.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <net/if_arp.h>
+#include <linux/if_bridge.h>
 #include <linux/netconf.h>
 #include <linux/genetlink.h>
 #include <linux/if_link.h>
@@ -142,6 +144,60 @@ static int fk_peeks, fk_recvmsgs;
 static bool fk_peek_fails, fk_recvmsg_fails;
 /* the errno of a send, a probe or a receive made to fail: ENOBUFS from fk_clear() on */
 static int fk_errno = ENOBUFS;
+
+/*
+ * The monotonic clock as zebra reads it: held at clock_usec, which only the
+ * fake kernel and the scenario move, or the system's.
+ */
+static pthread_mutex_t clock_mtx = PTHREAD_MUTEX_INITIALIZER;
+static bool clock_held;
+static int64_t clock_usec;
+
+int clock_gettime(clockid_t id, struct timespec *ts)
+{
+	int64_t usec;
+	bool held;
+
+	pthread_mutex_lock(&clock_mtx);
+	held = clock_held;
+	usec = clock_usec;
+	pthread_mutex_unlock(&clock_mtx);
+	if (id != CLOCK_MONOTONIC || !held)
+		return syscall(SYS_clock_gettime, id, ts);
+	ts->tv_sec = usec / 1000000;
+	ts->tv_nsec = usec % 1000000 * 1000;
+	return 0;
+}
+
+/* Move the held clock on. The time it has now. */
+static int64_t clock_move(int64_t usec)
+{
+	int64_t now;
+
+	pthread_mutex_lock(&clock_mtx);
+	clock_usec += usec;
+	now = clock_usec;
+	pthread_mutex_unlock(&clock_mtx);
+	return now;
+}
+
+static void clock_hold(void)
+{
+	struct timeval now;
+
+	monotime(&now);
+	pthread_mutex_lock(&clock_mtx);
+	clock_usec = now.tv_sec * 1000000LL + now.tv_usec;
+	clock_held = true;
+	pthread_mutex_unlock(&clock_mtx);
+}
+
+static void clock_release(void)
+{
+	pthread_mutex_lock(&clock_mtx);
+	clock_held = false;
+	pthread_mutex_unlock(&clock_mtx);
+}
 
 static struct fake_sock *fk_of(int fd)
 {
@@ -3074,6 +3130,442 @@ static void link_families(void)
 	}
 }
 
+/*
+ * What the kernel answers about the VLANs of a bridge port: msgs messages
+ * for each read, then how it ends. The messages have bytes that name the
+ * port, the read and the message, and an odd length: nothing on the way
+ * to zebra looks into them. A request takes usec of the held clock.
+ */
+enum pv_end { PV_DONE, PV_NO_END, PV_ERROR_IN_DONE, PV_ERROR };
+
+struct pv_kernel_port {
+	ifindex_t ifindex;
+	int msgs;
+	int64_t usec;
+	/* the read with another end than PV_DONE, 0 or 1 */
+	int bad_read;
+	enum pv_end end;
+	int err;
+};
+
+static const struct pv_kernel_port *pv_ports;
+static size_t pv_nports;
+/* the indexes asked for */
+static ifindex_t pv_asked[FK_LOG];
+static int pv_nasked;
+
+struct pv_msg {
+	struct br_vlan_msg bvm;
+	uint8_t bytes[7];
+};
+
+static struct pv_msg pv_msg_of(ifindex_t ifindex, int read, int msg)
+{
+	struct pv_msg m = { .bvm = { .family = AF_BRIDGE, .ifindex = ifindex } };
+
+	memset(m.bytes, 0xe0 + read, sizeof(m.bytes));
+	m.bytes[0] = ifindex;
+	m.bytes[6] = msg;
+	return m;
+}
+
+#define PV_MSG_LEN (sizeof(struct br_vlan_msg) + 7)
+
+static void port_vlans(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	const struct br_vlan_msg *bvm = NLMSG_DATA(h);
+	const struct pv_kernel_port *p = NULL;
+	int read = 0;
+
+	if (h->nlmsg_type != RTM_GETVLAN) {
+		fk_default(f, h);
+		return;
+	}
+	/* one port's whole table, and no attribute that asks for more */
+	assert((h->nlmsg_flags & NLM_F_DUMP) == NLM_F_DUMP);
+	assert(h->nlmsg_len == NLMSG_LENGTH(sizeof(*bvm)) && bvm->family == AF_BRIDGE);
+	for (int i = 0; i < pv_nasked; i++)
+		read += pv_asked[i] == (ifindex_t)bvm->ifindex;
+	pv_asked[pv_nasked++] = bvm->ifindex;
+	for (size_t i = 0; i < pv_nports; i++)
+		if (pv_ports[i].ifindex == (ifindex_t)bvm->ifindex)
+			p = &pv_ports[i];
+	assert(p && read < DPLANE_PORT_VLAN_READS);
+	clock_move(p->usec);
+	for (int i = 0; i < p->msgs; i++) {
+		struct pv_msg m = pv_msg_of(p->ifindex, read, i);
+
+		fk_reply(f, RTM_NEWVLAN, NLM_F_MULTI, h->nlmsg_seq, &m, PV_MSG_LEN);
+	}
+	switch (read == p->bad_read ? p->end : PV_DONE) {
+	case PV_DONE:
+		fk_done(f, h->nlmsg_seq, 0);
+		break;
+	case PV_NO_END:
+		break;
+	case PV_ERROR_IN_DONE:
+		fk_done_err(f, h->nlmsg_seq, -p->err);
+		break;
+	case PV_ERROR:
+		fk_error(f, h, h->nlmsg_seq, -p->err);
+		break;
+	}
+}
+
+/* Ask for the n ports of the kernel. */
+static void pv_ask(const struct pv_kernel_port *ports, size_t n)
+{
+	struct dplane_port_vlan_ask asks[DPLANE_PORT_VLAN_PORTS];
+
+	assert(n <= array_size(asks));
+	pv_ports = ports;
+	pv_nports = n;
+	pv_nasked = 0;
+	for (size_t i = 0; i < n; i++)
+		asks[i] =
+			(struct dplane_port_vlan_ask){ .ifindex = ports[i].ifindex,
+						       .incarnation = INT64_MAX - ports[i].ifindex,
+						       .attachment = 1000 + ports[i].ifindex };
+	assert(dplane_port_vlan_read(asks, n) == ZEBRA_DPLANE_REQUEST_QUEUED);
+}
+
+/* The ports of an answer, each the one asked for. */
+static struct dplane_port_vlan *pv_answer(struct zebra_dplane_ctx *ctx)
+{
+	struct dplane_port_vlan *ports;
+	unsigned int n;
+
+	assert(dplane_ctx_get_op(ctx) == DPLANE_OP_PORT_VLAN_READ);
+	ports = dplane_ctx_get_port_vlans(ctx, &n);
+	assert(n == pv_nports);
+	for (unsigned int i = 0; i < n; i++) {
+		assert(ports[i].ask.ifindex == pv_ports[i].ifindex);
+		assert(ports[i].ask.incarnation == INT64_MAX - pv_ports[i].ifindex);
+		assert(ports[i].ask.attachment == 1000 + (int64_t)pv_ports[i].ifindex);
+	}
+	return ports;
+}
+
+/* The read is whole and has the kernel's messages, byte for byte. */
+static void pv_whole(const struct dplane_port_vlan *p, int read, int msgs)
+{
+	const struct dplane_port_vlan_dump *d = &p->reads[read];
+	const struct nlmsghdr *h = (const struct nlmsghdr *)d->msgs;
+	size_t rest = d->len;
+
+	assert(d->asked && d->answered && d->err == 0);
+	for (int i = 0; i < msgs; i++) {
+		struct pv_msg want = pv_msg_of(p->ask.ifindex, read, i);
+
+		assert(rest >= NLMSG_SPACE(PV_MSG_LEN));
+		assert(h->nlmsg_type == RTM_NEWVLAN && h->nlmsg_len == NLMSG_LENGTH(PV_MSG_LEN));
+		assert(!memcmp(NLMSG_DATA(h), &want, PV_MSG_LEN));
+		h = (const struct nlmsghdr *)((const char *)h + NLMSG_SPACE(PV_MSG_LEN));
+		rest -= NLMSG_SPACE(PV_MSG_LEN);
+	}
+	assert(rest == 0);
+}
+
+static void pv_not_reached(const struct dplane_port_vlan *p)
+{
+	assert(!timerisset(&p->began));
+	for (int i = 0; i < DPLANE_PORT_VLAN_READS; i++)
+		assert(!p->reads[i].asked && !p->reads[i].err && !p->reads[i].len);
+}
+
+static int pv_count_blocks(void *arg, struct memgroup *mg, struct memtype *mt)
+{
+	if (mt && !strcmp(mt->name, "DPlane port VLANs"))
+		*(size_t *)arg = mt->n_alloc;
+	return 0;
+}
+
+static size_t pv_blocks(void)
+{
+	size_t n = SIZE_MAX;
+
+	qmem_walk(pv_count_blocks, &n);
+	return n;
+}
+
+/*
+ * Two ports, one with an answer of three messages: each is read twice, the
+ * second time right behind the first, with a number of its own for each
+ * request. zebra gets the messages as the kernel sent them, when each
+ * port's first read began and what the reads took. They are freed with the
+ * context, whoever looked at them.
+ */
+static void port_vlans_read_twice(void)
+{
+	static const struct pv_kernel_port ports[] = {
+		{ .ifindex = 7, .msgs = 3, .usec = 100 },
+		{ .ifindex = 9, .msgs = 0, .usec = 30 },
+	};
+	const struct fk_msg *log = fk[FK_OUT].log;
+	struct dplane_port_vlan *p;
+	struct zebra_dplane_ctx *r[1];
+	struct timeval apart;
+	int64_t began;
+
+	fk_clear(port_vlans);
+	clock_hold();
+	began = clock_move(0);
+	pv_ask(ports, array_size(ports));
+	take_results(r, 1);
+	clock_release();
+	p = pv_answer(r[0]);
+	assert(pv_nasked == 4);
+	assert(pv_asked[0] == 7 && pv_asked[1] == 7 && pv_asked[2] == 9 && pv_asked[3] == 9);
+	for (int i = 1; i < 4; i++)
+		assert(log[i].seq == log[0].seq + i);
+	for (int i = 0; i < 2; i++) {
+		pv_whole(&p[0], i, 3);
+		pv_whole(&p[1], i, 0);
+	}
+	assert(p[0].began.tv_sec * 1000000LL + p[0].began.tv_usec == began);
+	timersub(&p[1].began, &p[0].began, &apart);
+	assert(apart.tv_sec == 0 && apart.tv_usec == 200);
+	assert(dplane_ctx_get_port_vlan_read_usec(r[0]) == 260);
+	/* the ports and the two reads with messages */
+	assert(pv_blocks() == 3);
+	free_results(r, 1);
+	assert(pv_blocks() == 0);
+}
+
+/*
+ * The most ports of one question have 64 numbers, reserved when it is
+ * asked: the next context's number is behind them, and they do not go over
+ * the number 0 when the count starts anew.
+ */
+static void port_vlans_numbers(void)
+{
+	struct zebra_ns *zns = zebra_ns_get();
+	struct pv_kernel_port ports[DPLANE_PORT_VLAN_PORTS] = {};
+	const int requests = DPLANE_PORT_VLAN_PORTS * DPLANE_PORT_VLAN_READS;
+	const struct fk_msg *log = fk[FK_OUT].log;
+	struct zebra_tc_filter c = filter(11);
+	struct zebra_dplane_ctx *r[2];
+
+	for (size_t i = 0; i < array_size(ports); i++)
+		ports[i].ifindex = 7 + i;
+	for (int wrap = 0; wrap < 2; wrap++) {
+		if (wrap)
+			zns->netlink_dplane_out.seq = UINT32_MAX - 10;
+		fk_clear(port_vlans);
+		clock_hold();
+		pv_ask(ports, array_size(ports));
+		dplane_tc_filter_add(&c);
+		take_results(r, 2);
+		clock_release();
+		assert(fk[FK_OUT].nlog == requests + 1);
+		assert(all_distinct(log, requests + 1));
+		for (int i = 0; i <= requests; i++)
+			assert(log[i].seq == log[0].seq + i);
+		assert(!wrap || log[0].seq == 1);
+		free_results(r, 2);
+	}
+}
+
+/*
+ * No port is started once the reads took 3 ms, but the first one is read
+ * whatever it takes. The others come back as not reached.
+ */
+static void port_vlans_time(void)
+{
+	static const struct {
+		int64_t usec; /* of one request */
+		size_t ports, reached;
+	} rows[] = {
+		{ 0, 32, 32 },	{ 1000, 5, 2 }, { 1500, 5, 1 }, { 1499, 5, 2 },
+		{ 46, 32, 32 }, { 50, 32, 30 }, { 9000, 3, 1 }, { 9000, 1, 1 },
+	};
+	struct pv_kernel_port ports[DPLANE_PORT_VLAN_PORTS];
+	struct zebra_dplane_ctx *r[1];
+
+	for (size_t i = 0; i < array_size(rows); i++) {
+		struct dplane_port_vlan *p;
+
+		for (size_t n = 0; n < rows[i].ports; n++)
+			ports[n] = (struct pv_kernel_port){ .ifindex = 7 + n,
+							    .msgs = 1,
+							    .usec = rows[i].usec };
+		fk_clear(port_vlans);
+		clock_hold();
+		pv_ask(ports, rows[i].ports);
+		take_results(r, 1);
+		clock_release();
+		p = pv_answer(r[0]);
+		for (size_t n = 0; n < rows[i].ports; n++) {
+			if (n >= rows[i].reached) {
+				pv_not_reached(&p[n]);
+				continue;
+			}
+			pv_whole(&p[n], 0, 1);
+			pv_whole(&p[n], 1, 1);
+		}
+		assert(pv_nasked == 2 * (int)rows[i].reached);
+		assert(dplane_ctx_get_port_vlan_read_usec(r[0]) ==
+		       2 * (int64_t)rows[i].reached * rows[i].usec);
+		free_results(r, 1);
+	}
+}
+
+/*
+ * A read that ends with an error, or without an end, has the errno and no
+ * message, and says which of the two it was. It is not asked again, also for an errno that can pass, and no
+ * second read follows a first one that failed. The port behind it is read
+ * as ever: what was left of the broken answer is off the socket.
+ */
+static void port_vlans_read_fails(void)
+{
+	static const struct {
+		enum pv_end end;
+		int err, want;
+		bool answered;
+	} rows[] = {
+		{ PV_NO_END, 0, EIO, false },
+		{ PV_ERROR_IN_DONE, EIO, EIO, true },
+		{ PV_ERROR, EIO, EIO, true },
+		{ PV_ERROR_IN_DONE, EINVAL, EINVAL, true },
+		{ PV_ERROR_IN_DONE, ENODEV, ENODEV, true },
+		{ PV_ERROR_IN_DONE, EINTR, EINTR, true },
+		{ PV_ERROR, EINVAL, EINVAL, true },
+		{ PV_ERROR, EOPNOTSUPP, EOPNOTSUPP, true },
+		{ PV_ERROR, EBUSY, EBUSY, true },
+	};
+	struct zebra_dplane_ctx *r[1];
+
+	for (size_t i = 0; i < array_size(rows); i++)
+		for (int bad = 0; bad < 2; bad++) {
+			const struct pv_kernel_port ports[] = {
+				{ .ifindex = 7,
+				  .msgs = 2,
+				  .bad_read = bad,
+				  .end = rows[i].end,
+				  .err = rows[i].err },
+				{ .ifindex = 9, .msgs = 1 },
+			};
+			struct dplane_port_vlan *p;
+
+			fk_clear(port_vlans);
+			clock_hold();
+			pv_ask(ports, array_size(ports));
+			take_results(r, 1);
+			clock_release();
+			p = pv_answer(r[0]);
+			assert(p[0].reads[bad].asked && p[0].reads[bad].err == -rows[i].want);
+			assert(p[0].reads[bad].answered == rows[i].answered);
+			assert(p[0].reads[bad].len == 0);
+			if (bad)
+				pv_whole(&p[0], 0, 2);
+			else
+				assert(!p[0].reads[1].asked);
+			pv_whole(&p[1], 0, 1);
+			pv_whole(&p[1], 1, 1);
+			assert(pv_nasked == bad + 3);
+			free_results(r, 1);
+		}
+}
+
+/* The question waits 15 s behind a write: that is no time of its reads. */
+static void port_vlans_wait_in_queue(void)
+{
+	static const struct pv_kernel_port ports[] = { { .ifindex = 7, .msgs = 1, .usec = 40 } };
+	struct zebra_dplane_ctx *r[2];
+	int64_t asked;
+
+	fk_clear(port_vlans);
+	clock_hold();
+	gate_hold();
+	asked = clock_move(0);
+	pv_ask(ports, array_size(ports));
+	clock_move(15 * 1000000);
+	gate_open();
+	take_results(r, 2);
+	clock_release();
+	for (int i = 0; i < 2; i++) {
+		const struct dplane_port_vlan *p;
+
+		if (dplane_ctx_get_op(r[i]) != DPLANE_OP_PORT_VLAN_READ)
+			continue;
+		p = pv_answer(r[i]);
+		assert(p->began.tv_sec * 1000000LL + p->began.tv_usec == asked + 15 * 1000000);
+		assert(dplane_ctx_get_port_vlan_read_usec(r[i]) == 80);
+	}
+	free_results(r, 2);
+}
+
+/* A provider in front of the kernel, and one behind it that counts what passes. */
+static enum { FRONT_PASS, FRONT_SKIP, FRONT_FAIL } front;
+static int behind;
+
+static int front_process(struct zebra_dplane_provider *prov)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	while ((ctx = dplane_provider_dequeue_in_ctx(prov))) {
+		if (front == FRONT_SKIP)
+			dplane_ctx_set_skip_kernel(ctx);
+		if (front == FRONT_FAIL)
+			dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_FAILURE);
+		dplane_provider_enqueue_out_ctx(prov, ctx);
+	}
+	return 0;
+}
+
+static int behind_process(struct zebra_dplane_provider *prov)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	while ((ctx = dplane_provider_dequeue_in_ctx(prov))) {
+		behind++;
+		dplane_provider_enqueue_out_ctx(prov, ctx);
+	}
+	return 0;
+}
+
+/*
+ * The answer does not pass the providers behind the kernel. A question
+ * that a provider in front keeps from the kernel, or fails, comes back
+ * once as well, with no port reached. The last scenario: a provider
+ * cannot be taken out again.
+ */
+static void port_vlans_other_providers(void)
+{
+	static const struct pv_kernel_port ports[] = { { .ifindex = 7, .msgs = 1 },
+						       { .ifindex = 9, .msgs = 1 } };
+	struct zebra_dplane_ctx *r[1];
+
+	dplane_provider_register("front", DPLANE_PRIO_PRE_KERNEL, DPLANE_PROV_FLAGS_DEFAULT, NULL,
+				 front_process, NULL, NULL, NULL);
+	dplane_provider_register("behind", DPLANE_PRIO_POSTPROCESS, DPLANE_PROV_FLAGS_DEFAULT,
+				 NULL, behind_process, NULL, NULL, NULL);
+	for (front = FRONT_PASS; front <= FRONT_FAIL; front++) {
+		struct dplane_port_vlan *p;
+
+		behind = 0;
+		fk_clear(port_vlans);
+		clock_hold();
+		pv_ask(ports, array_size(ports));
+		take_results(r, 1);
+		clock_release();
+		p = pv_answer(r[0]);
+		for (int i = 0; i < 2; i++) {
+			if (front != FRONT_PASS) {
+				pv_not_reached(&p[i]);
+				continue;
+			}
+			pv_whole(&p[i], 0, 1);
+			pv_whole(&p[i], 1, 1);
+		}
+		assert(pv_nasked == (front == FRONT_PASS ? 4 : 0));
+		assert(dplane_ctx_get_port_vlan_read_usec(r[0]) == 0);
+		assert(behind == (front == FRONT_SKIP));
+		free_results(r, 1);
+	}
+	front = FRONT_PASS;
+}
+
 static const struct {
 	const char *name;
 	void (*run)(void);
@@ -3124,6 +3616,12 @@ static const struct {
 	{ "link_mac_facts", link_mac_facts },
 	{ "link_no_facts", link_no_facts },
 	{ "link_families", link_families },
+	{ "port_vlans_read_twice", port_vlans_read_twice },
+	{ "port_vlans_numbers", port_vlans_numbers },
+	{ "port_vlans_time", port_vlans_time },
+	{ "port_vlans_read_fails", port_vlans_read_fails },
+	{ "port_vlans_wait_in_queue", port_vlans_wait_in_queue },
+	{ "port_vlans_other_providers", port_vlans_other_providers },
 };
 
 /* All scenarios in order, or the one named by the argument. */
