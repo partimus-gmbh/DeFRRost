@@ -410,6 +410,29 @@ extern void zebra_nhg_install_kernel(struct nhg_hash_entry *nhe, uint8_t type);
 extern void zebra_nhg_uninstall_kernel(struct nhg_hash_entry *nhe);
 extern void zebra_interface_nhg_reinstall(struct interface *ifp);
 
+/*
+ * The devices a walk over the routes came by. Many routes go over few devices,
+ * and each is looked up once. Good for one walk only, in which no device comes
+ * or goes.
+ */
+PREDECL_HASH(nhg_walk_devices);
+struct nhg_walk_device;
+
+struct nhg_walk {
+	struct nhg_walk_devices_head devices;
+	const struct nhg_walk_device *last;
+};
+
+extern void zebra_nhg_walk_start(struct nhg_walk *walk);
+extern void zebra_nhg_walk_end(struct nhg_walk *walk);
+extern struct interface *zebra_nhg_walk_interface(struct nhg_walk *walk,
+						  const struct nexthop *nexthop);
+
+extern bool zebra_nhg_kernel_keeps_route(struct nhg_walk *walk, const struct nhg_hash_entry *nhe);
+extern bool zebra_nhg_kernel_keeps_its_route(struct nhg_walk *walk,
+					     const struct nhg_hash_entry *nhe, int family);
+extern bool zebra_nhg_has_way_out(struct nhg_walk *walk, const struct nhg_hash_entry *nhe);
+
 /* Forward ref of dplane update context type */
 struct zebra_dplane_ctx;
 extern void zebra_nhg_dplane_result(struct zebra_dplane_ctx *ctx);

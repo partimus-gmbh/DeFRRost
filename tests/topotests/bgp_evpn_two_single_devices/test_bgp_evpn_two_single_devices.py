@@ -353,35 +353,22 @@ def test_l3vni_moves_to_the_other_device(remote):
 
 def test_devices_go_down_and_up_without_bgpd():
     """The same while bgpd of pe1 is away for a graceful restart: nobody sends
-    a route again, what a device gets when it is up is what zebra has. A tenant
-    whose device was down forwards again when bgpd is back. The last of the
-    cases: one after it would test as well how bgpd selects its routes after a
-    restart"""
+    a route again, what a device gets when it is up is what zebra has. The last
+    of the cases: one after it would test as well how bgpd selects its routes
+    after a restart"""
     tgen = get_topogen()
     pe1 = tgen.gears["pe1"]
     remotes = {"pe2": _two_macs("pe2"), "pe3": _two_macs("pe3")}
     for remote, macs in remotes.items():
         _start(remote, macs, ("red", "blue"))
-    want = {remote: _by_device(macs) for remote, macs in remotes.items()}
-    good = []
-
-    def look():
-        got = {remote: _neighbors(remote) for remote in remotes}
-        if got != want:
-            good.clear()
-            return got
-        good.append(got)
-        return want if len(good) >= READS else "%d good looks" % len(good)
-
     kill_router_daemons(tgen, "pe1", ["bgpd"])
     for remote, macs in remotes.items():
         _expect(remote, "bgpd is down", _by_device(macs), TENANTS)
     for data in TENANTS.values():
         device = data["device"]
         _at_once(pe1, ["ip link set %s down" % device, "ip link set %s up" % device])
-        good.clear()
-        ok, got = topotest.run_and_expect(look, want, count=40, wait=1)
-        assert ok, "%s was down: %s, not %s" % (device, got, want)
+        for remote, macs in remotes.items():
+            _expect(remote, "%s was down" % device, _by_device(macs), TENANTS)
     start_router_daemons(tgen, "pe1", ["bgpd"])
     for remote, macs in remotes.items():
         _expect(remote, "bgpd is back", _by_device(macs), TENANTS, count=90)

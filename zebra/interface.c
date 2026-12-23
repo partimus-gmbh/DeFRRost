@@ -1344,15 +1344,6 @@ static void zebra_if_addr_update_ctx(struct zebra_dplane_ctx *ctx,
 					      addr->prefixlen);
 	}
 
-	/*
-	 * Linux kernel does not send route delete on interface down/IPv4 last addr del
-	 * so we have to re-process routes it owns (i.e. kernel routes)
-	 * See rib_update_handle_kernel_route_down_possibility for more details
-	 */
-	if (op != DPLANE_OP_INTF_ADDR_ADD && addr->family == AF_INET &&
-	    !if_has_connected_with_family(ifp, AF_INET))
-		rib_update(RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED, ZEBRA_ROUTE_ALL);
-
 	zebra_services_addr_seen(ifp, addr, op == DPLANE_OP_INTF_ADDR_ADD, flags);
 }
 
