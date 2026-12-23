@@ -31,9 +31,8 @@
  * only once they are installed. After each event:
  *
  * - a tier that has ended does not open again, also not at the end of a load;
- * - the timer of the first tier runs no longer than its tier, or than the
- *   installations that it waits for, so it defers no route of a table that is
- *   complete;
+ * - the timer of the first tier runs no longer than its tier, so it defers no
+ *   route of a table that waits for installations or is complete;
  * - when nothing but the timers goes on, each expires once at most and the
  *   table is complete.
  */
@@ -477,8 +476,7 @@ static const char *tier_event_wrong(struct tiers *t, bool first_over, bool secon
 	if (second_over && (!gr_info->select_defer_over_tier2 ||
 			    event_is_scheduled(gr_info->t_select_deferral_tier2)))
 		return "the second tier is open again";
-	if (event_is_scheduled(gr_info->t_select_deferral) && gr_info->select_defer_over &&
-	    !gr_info->gr_deferred && !gr_info->gr_route_fib_install_pending_cnt)
+	if (event_is_scheduled(gr_info->t_select_deferral) && gr_info->select_defer_over)
 		return "the first timer runs on";
 	return NULL;
 }
@@ -497,6 +495,10 @@ static const char *timers_left_wrong(struct tiers *t)
 	expired(&gr_info->t_select_deferral_tier2);
 	if (BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(t->bgp, t->afi, t->safi))
 		return "the second timer starts itself again";
+	/* zebra does not answer for the route it was given */
+	expired(&gr_info->t_fib_install);
+	if (event_is_scheduled(gr_info->t_fib_install))
+		return "the timer of the installations starts itself again";
 	/* the end of the instance's other waits completes an EVPN table that opened none */
 	if (t->afi == AFI_L2VPN && !gr_info->af_enabled)
 		return NULL;

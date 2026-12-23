@@ -1247,6 +1247,41 @@ extern int bgp_show_table_rd(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t
 			     struct bgp_table *table, struct prefix_rd *prd,
 			     enum bgp_show_type type, void *output_arg,
 			     uint16_t show_flags);
+
+/* What a table of a restarting instance still has open. */
+struct bgp_gr_table {
+	/* zebra heard that the table is complete */
+	bool complete;
+	/* the wait for the directly connected neighbors ended, and that for all */
+	bool first_tier_over;
+	bool tiers_over;
+	/* zebra has not answered for every route yet, and is still waited for */
+	bool installing;
+	/* deferred destinations are left */
+	bool deferred;
+	/* the EVPN wait is open, and the table is held by it */
+	bool evpn_wait;
+};
+
+/* What keeps a table open. Each has its own end, in brackets. */
+enum bgp_gr_table_hold {
+	/* the End-of-RIBs (or the timers of the two tiers) */
+	BGP_GR_HOLD_NEIGHBORS,
+	/* the answers of zebra (or t_fib_install) */
+	BGP_GR_HOLD_INSTALLATION,
+	/* the selection (t_route_select, or the end of what defers) */
+	BGP_GR_HOLD_SELECTION,
+	/* the EVPN wait (its End-of-RIBs or timers) */
+	BGP_GR_HOLD_EVPN,
+	/* nothing: zebra is told that the table is complete */
+	BGP_GR_HOLD_NONE,
+	/* nothing, and zebra knows */
+	BGP_GR_COMPLETE,
+};
+
+extern enum bgp_gr_table_hold bgp_gr_table_hold(const struct bgp_gr_table *table);
+extern void bgp_gr_table_open(struct bgp *bgp, afi_t afi, safi_t safi);
+extern void bgp_gr_installation_wait_over(struct bgp *bgp, afi_t afi, safi_t safi);
 extern void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi);
 extern bool bgp_gr_evpn_wait_ended(void);
 extern void bgp_gr_evpn_wait_check(void);
