@@ -31,6 +31,14 @@ CASES = [
     "EVPN off: the SYNC waiting for its echo is dropped",
     "a DONE names the VRF of the read that answered it",
     'a "not ready" DONE names the VRF it answers for',
+    "every order: a commit, a VRF event, the start and an ALL leave the underlay asked for selected",
+    "every order: at rest the tables were read for the selection and no request waits",
+    "every order: no read while EVPN is off, before the start is over or the configuration is read",
+    "every order: an ALL gets ready once, from a read begun after it, and not ready each time EVPN is off with it",
+    "every order: no more reads than selections and requests",
+    "every order: a session gets nothing another one asked for",
+    "every order: a session that is there when a new selection is read gets a ready of that read",
+    "every order: no answer is kept for nobody",
 ]
 
 for case in CASES:

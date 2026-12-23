@@ -17,6 +17,7 @@
 #include <zebra.h>
 
 #include "darr.h"
+#include "jhash.h"
 #include "printfrr.h"
 #include "zclient.h"
 
@@ -601,6 +602,547 @@ static void parked_done_names_its_vrf(void)
 	zevpn_book_fini(&book);
 }
 
+/*
+ * Every order of events: when zebra reads the kernel's tables for whom.
+ *
+ * The world below is what zebra_vxlan.c holds beside the book, and the
+ * places of zebra_vxlan.c where a read can begin, without their I/O. The
+ * kernel answers a read at an event of its own, the advertisement engine is
+ * idle. Every sequence of up to SEQ_MAX events runs from zebra's start, then
+ * every event once more from each state the longest of them reach. The rules
+ * are checked by a witness that keeps its own record of what began, what was
+ * asked and what was answered.
+ */
+enum happening {
+	EV_STARTED,    /* zebra has read the kernel at its start, clients can connect */
+	EV_COMPLETE,   /* zebra's configuration is read */
+	EV_LEAVE,      /* a commit that leaves the underlay as it is */
+	EV_MOVE,       /* a commit or a VRF event: there is an underlay, another one than before */
+	EV_END,	       /* a commit or a VRF event: there is none */
+	EV_CONNECT,    /* a bgpd connects */
+	EV_DISCONNECT, /* it goes */
+	EV_ALL,	       /* it asks for everything */
+	EV_RENAME_ALL, /* another VRF got the underlay's name, no pass saw it. Then as EV_ALL */
+	EV_SYNC,       /* it asks for an echo */
+	EV_READ_OK,    /* the kernel reads of the running read end well */
+	EV_READ_BAD,   /* one of them fails for good */
+	EV_MAX,
+};
+
+static const char *const event_names[EV_MAX] = {
+	"started",    "complete", "commit",	"move", "end",	   "connect",
+	"disconnect", "ALL",	  "rename+ALL", "SYNC", "read ok", "read bad",
+};
+
+#define SEQ_MAX 7
+
+enum rule {
+	RULE_SELECTED,
+	RULE_REST,
+	RULE_EARLY,
+	RULE_ANSWER,
+	RULE_COUNT,
+	RULE_OWNER,
+	RULE_NEW,
+	RULE_NOBODY,
+	RULE_MAX,
+};
+
+static const char *const rule_names[RULE_MAX] = {
+	"every order: a commit, a VRF event, the start and an ALL leave the underlay asked for selected",
+	"every order: at rest the tables were read for the selection and no request waits",
+	"every order: no read while EVPN is off, before the start is over or the configuration is read",
+	"every order: an ALL gets ready once, from a read begun after it, and not ready each time EVPN is off with it",
+	"every order: no more reads than selections and requests",
+	"every order: a session gets nothing another one asked for",
+	"every order: a session that is there when a new selection is read gets a ready of that read",
+	"every order: no answer is kept for nobody",
+};
+
+/* The shortest sequence that breaks each rule, with what was seen. */
+static char rule_broken[RULE_MAX][512];
+
+/* An ALL as the witness knows it. */
+struct ask {
+	uint32_t id;
+	/* the session that asked, by its number */
+	unsigned int session;
+	/* the reads begun before it came */
+	uint32_t reads;
+	/* zebra answered it once at least, or had to */
+	bool seen;
+	unsigned int ready, not_ready, want_not_ready;
+};
+
+struct world {
+	/* zebra */
+	struct zevpn_full_book book;
+	bool started, complete;
+	/* a bgpd stated the mode, once in zebra's life */
+	bool mode;
+	/* the VRF the declaration and the VRFs of now ask for, the one selected; 0: none */
+	vrf_id_t asked, held;
+	/* the number of the selection, 0: none; the last one given */
+	uint32_t selection, selections;
+	/* the session that is there, NULL: none */
+	const void *live;
+
+	/* the witness */
+	unsigned int session;
+	struct ask asks[SEQ_MAX + 1];
+	unsigned int n_asks;
+	uint32_t last_id, sync_id;
+	uint32_t reads, read_for;
+	/* the read whose ready the session that is there has to get, 0: none */
+	uint32_t owed;
+
+	enum happening seq[SEQ_MAX + 1];
+	unsigned int n_seq;
+};
+
+static void PRINTFRR(3, 4) broken(const struct world *w, enum rule which, const char *fmt, ...)
+{
+	char *out = rule_broken[which];
+	size_t size = sizeof(rule_broken[which]);
+	unsigned int i;
+	va_list ap;
+
+	if (out[0])
+		return;
+	for (i = 0; i < w->n_seq; i++)
+		csnprintfrr(out, size, "%s%s", i ? ", " : "", event_names[w->seq[i]]);
+	csnprintfrr(out, size, ": ");
+	va_start(ap, fmt);
+	vsnprintfrr(out + strlen(out), size - strlen(out), fmt, ap);
+	va_end(ap);
+}
+
+static void witness_begin(struct world *w)
+{
+	w->reads++;
+	if (!w->selection || !w->started || !w->complete)
+		broken(w, RULE_EARLY, "a read began with selection %u, started %d, complete %d",
+		       w->selection, w->started, w->complete);
+	if (w->reads > w->selections + w->n_asks)
+		broken(w, RULE_COUNT, "%u reads for %u selections and %u requests", w->reads,
+		       w->selections, w->n_asks);
+	w->owed = w->live && w->read_for != w->selection ? w->reads : 0;
+	w->read_for = w->selection;
+}
+
+static void witness_done(struct world *w, const struct zevpn_full_done *done)
+{
+	struct ask *ask = NULL;
+	unsigned int i;
+
+	if (done->ready)
+		w->owed = 0;
+	if (!done->id)
+		return;
+	for (i = 0; i < w->n_asks; i++)
+		if (w->asks[i].id == done->id)
+			ask = &w->asks[i];
+	if (!ask || ask->session != w->session) {
+		broken(w, RULE_OWNER, "session %u got the answer of request %u", w->session,
+		       done->id);
+		return;
+	}
+	if (!done->ready) {
+		ask->not_ready++;
+		return;
+	}
+	ask->ready++;
+	if (ask->ready > 1 || w->reads <= ask->reads)
+		broken(w, RULE_ANSWER,
+		       "request %u got ready %u times, the last from read %u, %u began before it",
+		       ask->id, ask->ready, w->reads, ask->reads);
+}
+
+/* The running read ended and its answers are out. */
+static void witness_end(struct world *w)
+{
+	if (w->owed)
+		broken(w, RULE_NEW, "read %u of selection %u ended without a ready to session %u",
+		       w->owed, w->read_for, w->session);
+	w->owed = 0;
+}
+
+static bool nobodys(const struct world *w, const struct zevpn_full_waiter *waiters)
+{
+	const struct zevpn_full_waiter *waiter;
+
+	darr_foreach_p (waiters, waiter)
+		if (!waiter->client || waiter->client != w->live)
+			return true;
+	return false;
+}
+
+/* After the event ev, with the selection before it. */
+static void witness_event(struct world *w, enum happening ev, uint32_t before)
+{
+	bool rest = w->selection && w->complete && !w->book.running;
+	struct ask *ask;
+	unsigned int i;
+
+	if (w->started && w->held != w->asked &&
+	    (ev == EV_STARTED || ev == EV_LEAVE || ev == EV_MOVE || ev == EV_END || ev == EV_ALL ||
+	     ev == EV_RENAME_ALL))
+		broken(w, RULE_SELECTED, "VRF %u is asked for, %u is selected", w->asked, w->held);
+	if (rest && w->read_for != w->selection)
+		broken(w, RULE_REST, "selection %u, the last read was for %u", w->selection,
+		       w->read_for);
+	if (nobodys(w, w->book.waiters) || nobodys(w, w->book.parked))
+		broken(w, RULE_NOBODY, "an answer is kept for a session that is not there");
+
+	for (i = 0; w->live && i < w->n_asks; i++) {
+		ask = &w->asks[i];
+		if (ask->session != w->session)
+			continue;
+		if (rest && !ask->ready)
+			broken(w, RULE_REST, "request %u waits and nothing runs", ask->id);
+		if (!w->complete || (ask->ready && ask->not_ready == ask->want_not_ready))
+			continue;
+		if (!ask->seen)
+			ask->want_not_ready += !w->selection;
+		else if (before && before != w->selection)
+			ask->want_not_ready++;
+		ask->seen = true;
+		if (ask->not_ready != ask->want_not_ready)
+			broken(w, RULE_ANSWER,
+			       "request %u got not ready %u times, EVPN was off with it %u times",
+			       ask->id, ask->not_ready, ask->want_not_ready);
+	}
+}
+
+/* zevpn_dones_flush() */
+static void world_dones_flush(struct world *w)
+{
+	struct zevpn_full_done *dones = zevpn_book_take_dones(&w->book, w->live), *done;
+
+	darr_foreach_p (dones, done)
+		witness_done(w, done);
+	darr_free(dones);
+}
+
+/* zevpn_full_run() */
+static void world_run(struct world *w)
+{
+	zevpn_book_begin(&w->book, w->live, w->held);
+	witness_begin(w);
+	zevpn_book_read_sent(&w->book, true);
+	zevpn_book_read_sent(&w->book, true);
+}
+
+/* zevpn_full_done() */
+static void world_read_end(struct world *w)
+{
+	bool more = zevpn_book_end(&w->book);
+
+	world_dones_flush(w);
+	witness_end(w);
+	if (more)
+		world_run(w);
+}
+
+/* zevpn_replay_answer(), scope all */
+static void world_answer(struct world *w, const struct zevpn_full_req *req)
+{
+	if (!w->held) {
+		zevpn_book_park(&w->book, req->id, req->client, w->held);
+		world_dones_flush(w);
+		return;
+	}
+	if (zevpn_book_request(&w->book, req->id, req->client, req->stamp))
+		world_run(w);
+}
+
+/* zevpn_replays_flush() */
+static void world_replays_flush(struct world *w)
+{
+	struct zevpn_full_req *reqs, *req;
+
+	if (!w->complete || !darr_len(w->book.held))
+		return;
+	reqs = zevpn_book_take_held(&w->book, w->live);
+	darr_foreach_p (reqs, req)
+		world_answer(w, req);
+	darr_free(reqs);
+}
+
+/* zebra_evpn_model_change() */
+static void world_pass(struct world *w, bool replay)
+{
+	vrf_id_t asked = w->mode ? w->asked : 0;
+
+	if (w->held == asked)
+		return;
+	if (w->held) {
+		zevpn_book_abort(&w->book);
+		world_dones_flush(w);
+		w->owed = 0;
+	}
+	w->held = asked;
+	w->selection = asked ? ++w->selections : 0;
+	if (asked && ((replay && !darr_len(w->book.held)) || darr_len(w->book.parked)) &&
+	    zevpn_book_start(&w->book, w->live, zevpn_book_stamp(&w->book)))
+		world_run(w);
+}
+
+/* zebra_main_router_started() */
+static void world_started(struct world *w)
+{
+	w->started = true;
+}
+
+/* zebra_evpn_services_declare(), zebra_evpn_vrf_state_changed() */
+static void world_commit(struct world *w)
+{
+	if (w->mode)
+		world_pass(w, true);
+}
+
+/* A session, whose first word is the mode: zebra_evpn_mode_set() */
+static void world_connect(struct world *w)
+{
+	if (w->mode)
+		return;
+	w->mode = true;
+	world_pass(w, false);
+}
+
+/* zebra_vxlan_evpn_replay() */
+static void world_all(struct world *w, uint32_t id)
+{
+	const struct zevpn_full_req req = {
+		.scope = ZAPI_EVPN_REPLAY_ALL,
+		.id = id,
+		.stamp = zevpn_book_stamp(&w->book),
+		.client = w->live,
+	};
+
+	if (w->complete)
+		world_answer(w, &req);
+	else
+		zevpn_book_hold(&w->book, &req);
+}
+
+/* zebra_vxlan_evpn_replay_sync() and its flush */
+static void world_sync_flush(struct world *w)
+{
+	uint32_t id;
+
+	world_replays_flush(w);
+	if (w->held && w->complete && zevpn_book_take_sync(&w->book, w->live, &id) &&
+	    id != w->sync_id)
+		broken(w, RULE_OWNER, "session %u got the echo of SYNC %u, its last is %u",
+		       w->session, id, w->sync_id);
+}
+
+/* The two kernel reads of the running read end, one of them for good without its result. */
+static void world_kernel_reads(struct world *w, bool ok)
+{
+	uint32_t read = zevpn_book_read_id(&w->book);
+
+	zevpn_book_read_done(&w->book, read, true);
+	while (zevpn_book_read_done(&w->book, read, ok) == ZEVPN_BOOK_READ_RETRY)
+		zevpn_book_read_sent(&w->book, true);
+	if (zevpn_book_reads_done(&w->book))
+		world_read_end(w);
+}
+
+/* False: ev cannot come now. */
+static bool world_event(struct world *w, enum happening ev)
+{
+	uint32_t before = w->selection;
+
+	switch (ev) {
+	case EV_STARTED:
+		if (w->started)
+			return false;
+		break;
+	case EV_COMPLETE:
+	case EV_LEAVE:
+	case EV_MOVE:
+	case EV_END:
+		break;
+	case EV_CONNECT:
+		if (!w->started || w->live)
+			return false;
+		break;
+	case EV_DISCONNECT:
+	case EV_ALL:
+	case EV_RENAME_ALL:
+	case EV_SYNC:
+		if (!w->live)
+			return false;
+		break;
+	case EV_READ_OK:
+	case EV_READ_BAD:
+		if (!w->book.running)
+			return false;
+		break;
+	case EV_MAX:
+		return false;
+	}
+	w->seq[w->n_seq++] = ev;
+
+	switch (ev) {
+	case EV_STARTED:
+		world_started(w);
+		break;
+	case EV_COMPLETE:
+		w->complete = true;
+		world_sync_flush(w);
+		break;
+	case EV_MOVE:
+		w->asked = w->asked == UNDERLAY ? NEW_UNDERLAY : UNDERLAY;
+		world_commit(w);
+		break;
+	case EV_END:
+		w->asked = 0;
+		world_commit(w);
+		break;
+	case EV_LEAVE:
+		world_commit(w);
+		break;
+	case EV_CONNECT:
+		w->live = ++w->session % 2 ? A : B;
+		w->sync_id = 0;
+		world_connect(w);
+		break;
+	case EV_DISCONNECT:
+		zevpn_book_client_gone(&w->book, w->live);
+		w->live = NULL;
+		w->owed = 0;
+		break;
+	case EV_RENAME_ALL:
+		w->asked = w->asked == UNDERLAY ? NEW_UNDERLAY : UNDERLAY;
+		fallthrough;
+	case EV_ALL:
+		w->asks[w->n_asks++] = (struct ask){
+			.id = ++w->last_id,
+			.session = w->session,
+			.reads = w->reads,
+		};
+		world_all(w, w->last_id);
+		break;
+	case EV_SYNC:
+		if (w->held) {
+			w->sync_id = ++w->last_id;
+			zevpn_book_sync(&w->book, w->live, w->sync_id);
+			world_sync_flush(w);
+		}
+		break;
+	case EV_READ_OK:
+	case EV_READ_BAD:
+		world_kernel_reads(w, ev == EV_READ_OK);
+		break;
+	case EV_MAX:
+		break;
+	}
+	witness_event(w, ev, before);
+	return true;
+}
+
+/* What of the state decides what comes: numbers as distances, ids left out. */
+static uint32_t world_key(const struct world *w)
+{
+	const struct zevpn_full_waiter *waiter;
+	const struct zevpn_full_req *req;
+	const struct ask *ask;
+	char key[1024] = "";
+	unsigned int i;
+
+	csnprintfrr(key, sizeof(key), "%d%d%d %u %u %d %u %d%d %d %d", w->started, w->complete,
+		    w->mode, w->asked, w->held, w->read_for == w->selection,
+		    w->live ? 1 + w->session % 2 : 0, w->book.running,
+		    w->book.client && w->book.client == w->live, w->owed != 0,
+		    w->sync_id && darr_len(w->book.syncs));
+	csnprintfrr(key, sizeof(key), " %u", w->selections + w->n_asks - w->reads);
+	darr_foreach_p (w->book.waiters, waiter)
+		csnprintfrr(key, sizeof(key), " w%u.%d.%d", w->book.sent - waiter->after,
+			    waiter->client == w->live, waiter->id != 0);
+	darr_foreach_p (w->book.parked, waiter)
+		csnprintfrr(key, sizeof(key), " p%d.%d", waiter->client == w->live,
+			    waiter->id != 0);
+	darr_foreach_p (w->book.held, req)
+		csnprintfrr(key, sizeof(key), " h%u", w->book.sent - req->stamp);
+	for (i = 0; i < w->n_asks; i++) {
+		ask = &w->asks[i];
+		if (w->live && ask->session == w->session && !ask->ready)
+			csnprintfrr(key, sizeof(key), " a%d.%u", ask->seen, w->reads - ask->reads);
+	}
+	return jhash(key, strlen(key), 0x5eed);
+}
+
+/* The keys of the states the longest sequences reached. */
+#define KEYS_MAX (1U << 18)
+static uint32_t keys[KEYS_MAX];
+static unsigned int n_keys;
+
+static bool key_new(uint32_t key)
+{
+	uint32_t at = key % KEYS_MAX;
+
+	key = key ? key : 1;
+	while (keys[at] && keys[at] != key)
+		at = (at + 1) % KEYS_MAX;
+	if (keys[at])
+		return false;
+	keys[at] = key;
+	assert(++n_keys < KEYS_MAX / 2);
+	return true;
+}
+
+/* seq (n events) from the start; false: its last event cannot come. */
+static bool world_replay(struct world *w, const enum happening *seq, unsigned int n)
+{
+	bool ok = true;
+	unsigned int i;
+
+	*w = (struct world){};
+	for (i = 0; ok && i < n; i++)
+		ok = world_event(w, seq[i]);
+	return ok;
+}
+
+/* Every sequence of len events that begins with the n events of seq, which can come. */
+static void sequences(enum happening *seq, unsigned int n, unsigned int len, unsigned int *count)
+{
+	struct world w;
+	bool deeper;
+	int ev;
+
+	for (ev = 0; ev < EV_MAX; ev++) {
+		seq[n] = ev;
+		deeper = world_replay(&w, seq, n + 1);
+		if (deeper && n + 1 == len) {
+			(*count)++;
+			deeper = len == SEQ_MAX && key_new(world_key(&w));
+		}
+		zevpn_book_fini(&w.book);
+		if (deeper)
+			sequences(seq, n + 1, n + 1 == len ? len + 1 : len, count);
+	}
+}
+
+static void every_order(void)
+{
+	enum happening seq[SEQ_MAX + 1];
+	unsigned int len, count = 0;
+	int rule;
+
+	/* the short ones first: what is kept of a broken rule is its shortest sequence */
+	for (len = 1; len <= SEQ_MAX; len++)
+		sequences(seq, 0, len, &count);
+	printf("%u sequences, %u states behind the longest\n", count, n_keys);
+	for (rule = 0; rule < RULE_MAX; rule++) {
+		if (rule_broken[rule][0])
+			printf("%s\n", rule_broken[rule]);
+		check(rule_names[rule], !rule_broken[rule][0]);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	request_after_the_adds();
@@ -623,6 +1165,7 @@ int main(int argc, char **argv)
 	sync_dropped_when_evpn_goes_off();
 	done_names_the_vrf_of_its_read();
 	parked_done_names_its_vrf();
+	every_order();
 
 	printf("end.\n");
 	return failed;
