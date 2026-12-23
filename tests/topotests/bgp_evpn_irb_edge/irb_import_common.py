@@ -18,10 +18,13 @@ The tests of a module do not depend on each other: none is skipped because
 another one failed.
 """
 
+import functools
 import ipaddress
 import itertools
 import os
 import sys
+
+import pytest
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
@@ -29,8 +32,9 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.topogen import get_topogen
+from lib.topotest import expect_within
 
-from irb_edge_common import expect
+from irb_edge_common import bgp_merge, edit_ok, expect, neighbor_set
 from irb_receive_common import (
     INJ_IP,
     INJ_RD,
@@ -49,7 +53,15 @@ BROADCAST = "ff:ff:ff:ff:ff:ff"
 # tunnel types of the encapsulation community
 RESERVED, GRE, VXLAN, MPLS = 0, 2, 8, 10
 
+ROUTE_MAPS = "frr-route-map:lib"
+IMPORT_MAP = "address-family/l2vpn-evpn/import-route-map"
+
 numbers = itertools.count(1)
+
+
+def soon(fn, *args, **kwargs):
+    "fn(*args, **kwargs) is None within 10 s."
+    expect_within(functools.partial(fn, *args, **kwargs), None, 10)
 
 
 def leaf2():
@@ -75,12 +87,13 @@ def communities(targets, encaps, rmac):
     return ecom.hex()
 
 
-def built(kind, vni, value, ecom):
-    "One route for the injector from the octets of its NLRI."
+def built(kind, number, value, ecom):
+    """One route for the injector from the octets of its NLRI, under its route
+    distinguisher of that number."""
     nlri = b"\x00\x01" + ipaddress.ip_address(INJ_IP).packed
-    nlri += vni.to_bytes(2, "big") + value
+    nlri += number.to_bytes(2, "big") + value
     return {
-        "rd": INJ_RD % vni,
+        "rd": INJ_RD % number,
         "nlri": (bytes([kind, len(nlri)]) + nlri).hex(),
         "ecom": ecom,
         "nexthop": INJ_IP,
@@ -91,9 +104,12 @@ def mac_of(number):
     return "02:aa:00:00:08:%02x" % number
 
 
-def host_route(number, ip, label2=L3VNI, rmac=PEER_RMAC, encaps=(VXLAN,), esi=None):
+def host_route(
+    number, ip, label2=L3VNI, rmac=PEER_RMAC, encaps=(VXLAN,), esi=None, rd=L2VNI
+):
     """The MAC/IP route of the host ip with the MAC of number. label2: the
-    second label, None: it has one label."""
+    second label, None: it has one label. rd: the number of its route
+    distinguisher."""
     address = ipaddress.ip_address(ip).packed
     # the ESI, Ethernet Tag 0
     value = (octets(esi) if esi else bytes(10)) + bytes(4)
@@ -101,7 +117,7 @@ def host_route(number, ip, label2=L3VNI, rmac=PEER_RMAC, encaps=(VXLAN,), esi=No
     value += L2VNI.to_bytes(3, "big")
     if label2 is not None:
         value += label2.to_bytes(3, "big")
-    return built(2, L2VNI, value, communities((L2VNI, L3VNI), encaps, rmac))
+    return built(2, rd, value, communities((L2VNI, L3VNI), encaps, rmac))
 
 
 def prefix_route(
@@ -170,6 +186,24 @@ def kernel_nexthop(v6=False):
     )
 
 
+def check_peer_rmac(rmac):
+    "The kernel sends to the injector's tunnel address by rmac, in both families."
+    for v6 in (False, True):
+        have = [e for e in kernel_nexthop(v6) if INJ_IP in e.split()[0]]
+        if len(have) != 1 or rmac not in have[0]:
+            return (
+                "the next hop %s on the SVI, expected %s, IPv%d: %s, zebra has %s"
+                % (
+                    INJ_IP,
+                    rmac,
+                    6 if v6 else 4,
+                    have,
+                    zebra_rmacs(),
+                )
+            )
+    return None
+
+
 def check_tenant(prefix, present):
     """bgpd has (or has not) a path to prefix in t10, zebra and the kernel a
     route. The answer to a wrong one says what forwards it."""
@@ -205,3 +239,48 @@ def check_tenant(prefix, present):
             [nh for r in routes for nh in r.get("nexthops", [])],
         )
     )
+
+
+@pytest.fixture
+def import_map():
+    """import_map(route_type, (leaf, value), ...) lets the injector's routes of
+    route_type ("macip", "prefix") through a route-map that sets each leaf to
+    its value, in this order. The other routes pass unchanged."""
+    # the neighbor is there, and has no route
+    offer([], marker=False)
+    name = "set-at-import"
+
+    def bind(route_type, *sets):
+        kind = "frr-bgp-route-map:evpn-route-type"
+        entries = [
+            {
+                "sequence": 10 * number,
+                "action": "permit",
+                "exit-policy": "next",
+                "match-condition": [
+                    {"condition": kind, "rmap-match-condition": {kind: route_type}}
+                ],
+                "set-action": [
+                    {
+                        "action": "frr-bgp-route-map:set-" + leaf,
+                        "rmap-set-action": {"frr-bgp-route-map:" + leaf: value},
+                    }
+                ],
+            }
+            for number, (leaf, value) in enumerate(sets, 1)
+        ]
+        entries.append({"sequence": 1000, "action": "permit"})
+        edit_ok(
+            leaf2(),
+            "merge",
+            "/" + ROUTE_MAPS,
+            {ROUTE_MAPS: {"route-map": [{"name": name, "entry": entries}]}},
+        )
+        family = {"l2vpn-evpn": {"import-route-map": name}}
+        bgp_merge(
+            leaf2(), {"neighbor": [{"address": INJ_IP, "address-family": family}]}
+        )
+
+    yield bind
+    neighbor_set(leaf2(), INJ_IP, IMPORT_MAP, None)
+    edit_ok(leaf2(), "delete", "/%s/route-map[name='%s']" % (ROUTE_MAPS, name))

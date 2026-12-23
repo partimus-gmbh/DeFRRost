@@ -28,14 +28,13 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from irb_edge_common import bgp_merge, edit_ok, expect, neighbor_set
+from irb_edge_common import expect
 from irb_receive_common import (
     test_evpn_convergence,
     pytestmark,
     setup_module_l3vni as setup_module,
     teardown_module,
     ESI,
-    INJ_IP,
 )
 from irb_import_common import (
     GRE,
@@ -47,16 +46,15 @@ from irb_import_common import (
     ZERO,
     check_tenant,
     host_route,
+    import_map,
     leaf2,
     new_hosts,
     new_prefixes,
     offer,
     prefix_of,
     prefix_route,
+    soon,
 )
-
-ROUTE_MAPS = "frr-route-map:lib"
-IMPORT_MAP = "address-family/l2vpn-evpn/import-route-map"
 
 
 @pytest.mark.parametrize(
@@ -91,7 +89,7 @@ def test_not_imported(form):
     prefixes = new_prefixes()
     offer(prefix_route(prefix, **form) for prefix in prefixes)
     for prefix in prefixes:
-        expect(check_tenant, prefix, False, count=10)
+        soon(check_tenant, prefix, False)
 
 
 def l3vni_comes_back():
@@ -118,7 +116,7 @@ def test_vpn_prefix_route_when_the_l3vni_comes_back():
     the tenant asks again, as at its receipt."""
     _, prefixes = l3vni_comes_back()
     for prefix in prefixes:
-        expect(check_tenant, prefix, False, count=10)
+        soon(check_tenant, prefix, False)
 
 
 def test_vpn_prefix_route_withdrawn_after_it():
@@ -126,71 +124,28 @@ def test_vpn_prefix_route_withdrawn_after_it():
     host, prefixes = l3vni_comes_back()
     offer([host])
     for prefix in prefixes:
-        expect(check_tenant, prefix, False, count=10)
-
-
-@pytest.fixture
-def import_map():
-    """import_map(action, leaf, value) lets the injector's IP prefix routes
-    through a route-map that sets value. The other routes pass unchanged."""
-    # the neighbor is there, and has no route
-    offer([], marker=False)
-    name = "set-at-import"
-
-    def bind(action, leaf, value):
-        kind = "frr-bgp-route-map:evpn-route-type"
-        entries = [
-            {
-                "sequence": 10,
-                "action": "permit",
-                "match-condition": [
-                    {"condition": kind, "rmap-match-condition": {kind: "prefix"}}
-                ],
-                "set-action": [
-                    {
-                        "action": "frr-bgp-route-map:" + action,
-                        "rmap-set-action": {"frr-bgp-route-map:" + leaf: value},
-                    }
-                ],
-            },
-            {"sequence": 20, "action": "permit"},
-        ]
-        edit_ok(
-            leaf2(),
-            "merge",
-            "/" + ROUTE_MAPS,
-            {ROUTE_MAPS: {"route-map": [{"name": name, "entry": entries}]}},
-        )
-        family = {"l2vpn-evpn": {"import-route-map": name}}
-        bgp_merge(
-            leaf2(), {"neighbor": [{"address": INJ_IP, "address-family": family}]}
-        )
-
-    yield bind
-    neighbor_set(leaf2(), INJ_IP, IMPORT_MAP, None)
-    edit_ok(leaf2(), "delete", "/%s/route-map[name='%s']" % (ROUTE_MAPS, name))
+        soon(check_tenant, prefix, False)
 
 
 def test_policy_sets_a_group_router_mac(import_map):
     """A route that comes with a group router MAC is treated as withdrawn.
     One that gets it from the inbound policy is no route of the tenant
     either."""
-    import_map("set-extcommunity-evpn-rmac", "extcommunity-evpn-rmac", MULTICAST)
+    import_map("prefix", ("extcommunity-evpn-rmac", MULTICAST))
     prefixes = new_prefixes()
     offer(prefix_route(prefix) for prefix in prefixes)
     for prefix in prefixes:
-        expect(check_tenant, prefix, False, count=10)
+        soon(check_tenant, prefix, False)
 
 
 @pytest.mark.parametrize("family", [4, 6], ids=["ipv4", "ipv6"])
 def test_policy_sets_a_gateway_of_zero(import_map, family):
     "A gateway IP of zero is none, and nothing resolves it: no route."
     v6 = family == 6
-    gateway = "evpn-gateway-ip-ipv%d" % family
-    import_map("set-" + gateway, gateway, "::" if v6 else "0.0.0.0")
+    import_map("prefix", ("evpn-gateway-ip-ipv%d" % family, "::" if v6 else "0.0.0.0"))
     prefix = new_prefixes()[v6]
     offer([prefix_route(prefix)])
-    expect(check_tenant, prefix, False, count=10)
+    soon(check_tenant, prefix, False)
 
 
 def test_group_router_mac_is_withdrawn():
