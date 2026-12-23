@@ -28,6 +28,7 @@
 
 #include "zebra/rib.h"
 #include "zebra/zapi_msg.h"
+#include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
@@ -117,6 +118,25 @@ void __wrap_zserv_handle_commands(struct zserv *client, struct stream_fifo *fifo
 			zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, 1, &vtep, 0, client);
 		stream_free(msg);
 	}
+}
+
+/* What the dataplane still has in front of it. */
+static uint32_t dplane_queue_len;
+
+__typeof__(dplane_get_in_queue_len) __wrap_dplane_get_in_queue_len;
+uint32_t __wrap_dplane_get_in_queue_len(void)
+{
+	return dplane_queue_len;
+}
+
+/* where the dataplane's pthread hands back what is done */
+static int (*hand_back)(struct dplane_ctx_list_head *done);
+
+__typeof__(zebra_dplane_init) __wrap_zebra_dplane_init, __real_zebra_dplane_init;
+void __wrap_zebra_dplane_init(int (*fp)(struct dplane_ctx_list_head *))
+{
+	hand_back = fp;
+	__real_zebra_dplane_init(fp);
 }
 
 static void end_round(struct event *event)
@@ -473,6 +493,66 @@ static void limit_is_raised(void)
 	stop();
 }
 
+static void run_queue_once(void)
+{
+	struct event ev;
+	bool ran = false;
+
+	while (!ran && event_fetch(zrouter.master, &ev)) {
+		ran = !strcmp(ev.xref->funcname, "work_queue_run");
+		event_call(&ev);
+	}
+}
+
+/*
+ * The meta queue stops in front of a full dataplane. It goes on when the
+ * dataplane hands back what is done, the timer of the queue is far away.
+ */
+static void dataplane_makes_room(void)
+{
+	unsigned int retry = zrouter.ribq->spec.retry, hold = zrouter.ribq->spec.hold;
+	struct dplane_ctx_list_head done;
+
+	dplane_ctx_q_init(&done);
+	zrouter.ribq->spec.retry = 600000;
+	zrouter.ribq->spec.hold = 0;
+	start(1, 4);
+	send_messages(&peers[0], 10, 1);
+	run_until_idle();
+
+	dplane_queue_len = UINT32_MAX;
+	work_queue_unplug(zrouter.ribq);
+	run_queue_once();
+	hand_back(&done);
+	run_until_idle();
+	check("the queue waits while the dataplane is full",
+	      zebra_rib_meta_queue_size() == 4 && peers[0].handled == 4);
+
+	dplane_queue_len = 0;
+	hand_back(&done);
+	for (unsigned int i = 0; i < ROUNDS; i++)
+		run_zebra();
+	check("the queue goes on when the dataplane hands back work",
+	      zebra_rib_meta_queue_size() == 0 && peers[0].handled == 10 && !disorder);
+
+	/* a queue that is stopped by hand stays so */
+	send_messages(&peers[0], 4, 1);
+	dplane_queue_len = UINT32_MAX;
+	run_zebra();
+	work_queue_plug(zrouter.ribq);
+	work_queue_unplug(zrouter.ribq);
+	run_queue_once();
+	work_queue_plug(zrouter.ribq);
+	dplane_queue_len = 0;
+	hand_back(&done);
+	run_until_idle();
+	check("a plugged queue stays plugged",
+	      !work_queue_is_scheduled(zrouter.ribq) && zebra_rib_meta_queue_size() == 4);
+	stop();
+	zrouter.ribq->spec.retry = retry;
+	zrouter.ribq->spec.hold = hold;
+}
+
 /*
  * Every order of up to depth of these, on n clients. After each: zebra
  * comes to rest, at rest nobody waits while there is room, and with the
@@ -636,6 +716,7 @@ int main(int argc, char **argv)
 	close_of_others();
 	messages_without_work();
 	limit_is_raised();
+	dataplane_makes_room();
 	every_order("every order of four steps on two clients", 2, 4);
 	every_order("every order of three steps on three clients", 3, 3);
 

@@ -23,6 +23,9 @@ CASES = [
     "the others keep their place when a waiting client goes",
     "messages that queue nothing all go on with the first room",
     "a higher limit counts from the next item done",
+    "the queue waits while the dataplane is full",
+    "the queue goes on when the dataplane hands back work",
+    "a plugged queue stays plugged",
     "every order of four steps on two clients",
     "every order of three steps on three clients",
 ]
