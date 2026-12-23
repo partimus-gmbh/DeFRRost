@@ -79,6 +79,11 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-23 {
+    description
+      "undeclared-vni: the VNIs of the kernel's VXLAN devices that
+       nobody declares.";
+  }
   revision 2026-12-21 {
     description
       "rt2-irb-model/receive: whether a tenant imports the MAC/IP routes
@@ -2754,6 +2759,35 @@ module frr-services {
             }
           }
         }
+      }
+    }
+
+    list undeclared-vni {
+      config false;
+      key "vni";
+      description
+        "The VNIs that a VXLAN device of the kernel carries and that no
+         bridge domain and no tenant declares, also of a domain whose
+         transport is disabled. They are not served: nothing is
+         advertised or received for them. The list is computed when it is
+         read, against the configuration that is applied.
+
+         For a device that takes the VNI from each packet's metadata these
+         are the VNIs mapped to a VLAN of its bridge port, as last seen.
+         VNIs that are only in its VNI filter are not in the list.
+
+         No entry can also mean that there is no configuration applied
+         yet, or that the VLANs of such a device were not seen yet.
+         'show evpn' says which of them it is.";
+      leaf vni {
+        type vni;
+        description
+          "The VNI.";
+      }
+      leaf-list device {
+        type string;
+        description
+          "The names of the VXLAN devices that carry it.";
       }
     }
   }
