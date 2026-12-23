@@ -1918,23 +1918,49 @@ static void ep_vxlan(ifindex_t index, const char *name, const struct ep_says *sa
 	dplane_ctx_fini(&ctx);
 }
 
+/* The destination zebra last asked the kernel for with a remote MAC address */
+static struct ipaddr ep_mac_dst;
+
+__typeof__(dplane_rem_mac_add) __real_dplane_rem_mac_add;
+__typeof__(dplane_rem_mac_add) __wrap_dplane_rem_mac_add;
+
+enum zebra_dplane_result __wrap_dplane_rem_mac_add(const struct interface *ifp,
+						   const struct interface *bridge_ifp,
+						   vlanid_t vid, const struct ethaddr *mac,
+						   vni_t vni, struct ipaddr *vtep_ip, bool sticky,
+						   uint32_t nhg_id, bool was_static)
+{
+	ep_mac_dst = *vtep_ip;
+	return __real_dplane_rem_mac_add(ifp, bridge_ifp, vid, mac, vni, vtep_ip, sticky, nhg_id,
+					 was_static);
+}
+
+static bool ep_mac_to(const char *want)
+{
+	char buf[INET6_ADDRSTRLEN];
+	struct ipaddr ip;
+
+	assert(str2ipaddr(want, &ip) == 0);
+	if (!ipaddr_is_same(&ip, &ep_mac_dst))
+		fprintf(stderr, "the kernel was asked for %s, not %s\n",
+			ipaddr2str(&ep_mac_dst, buf, sizeof(buf)), want);
+	return ipaddr_is_same(&ip, &ep_mac_dst);
+}
+
 static struct interface *ep_bridge(ifindex_t index, const char *name)
 {
 	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, index, name, ZEBRA_IF_BRIDGE, 0, EP_UP, false);
 	return if_lookup_by_index_per_ns(zebra_ns_get(), index);
 }
 
-/* An L2 instance bound to the VXLAN device of index, announced to bgpd */
+/* An L2 instance on the VXLAN device of index. A replay takes the device's address and announces it. */
 static struct zebra_evpn *ep_instance(vni_t vni, ifindex_t index)
 {
-	struct interface *vx = if_lookup_by_index_per_ns(zebra_ns_get(), index);
-	struct zebra_if *zif = vx->info;
 	struct zebra_evpn *zevpn = zebra_evpn_add(vni);
 
-	bind_to(zevpn, vx);
-	zebra_evpn_device_addr_set(zevpn, &zif->l2info.vxl.vtep_ip,
-				   zif->l2info.vxl.vni_info.vni.mcast_grp);
-	SET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
+	bind_to(zevpn, if_lookup_by_index_per_ns(zebra_ns_get(), index));
+	zevpn_l2_replay();
+	assert(CHECK_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP));
 	return zevpn;
 }
 
@@ -1968,6 +1994,7 @@ static void endpoint_follows_a_message(void)
 				.master = 7600 };
 	static const char *const show = "show evpn vni 7601 json";
 	static struct zebra_vrf zvrf_ep;
+	uint32_t adds, dels;
 	bool ok;
 
 	bgp_session();
@@ -1999,9 +2026,20 @@ static void endpoint_follows_a_message(void)
 	says.change = 0;
 	says.slave = ZEBRA_IF_SLAVE_VRF;
 	says.master = 7603;
+	adds = bgp.vniadd_cnt;
+	dels = bgp.vnidel_cnt;
 	ep_vxlan(7602, "epvx", &says);
+	check("endpoint: one that moves the device into a VRF tells bgpd nothing yet",
+	      bgp.vniadd_cnt == adds && bgp.vnidel_cnt == dels);
+	check("endpoint: the show has the address the device has now",
+	      ep_shows(show, "endpoint", "source", says.source));
+	/* the kernel sends the same without a change behind it */
+	ep_vxlan(7602, "epvx", &says);
+	check("endpoint: the next message withdraws the instance from the bridge it left",
+	      bgp.vnidel_cnt == dels + 1 &&
+		      !CHECK_FLAG(zebra_evpn_lookup(7601)->flags, ZEVPN_READY_FOR_BGP));
 	ok = ep_shows(show, NULL, "vtepIp", says.source);
-	check("endpoint: also one that moves the device into a VRF",
+	check("endpoint: and the instance has the new address and group",
 	      ep_shows(show, NULL, "mcastGroup", says.group) && ok);
 
 	zebra_evpn_vxlan_del(zebra_evpn_lookup(7601));
@@ -2027,20 +2065,16 @@ static void rmac_follows_the_source_family(void)
 	struct evpn_nh_holder host1 = { .vrf_id = VRF_DEFAULT, .table_id = RT_TABLE_MAIN };
 	struct evpn_nh_holder host2 = host1;
 	struct zebra_l3vni *zl3vni;
-	struct interface *vx;
 	bool ok;
 
 	bgp_session();
 	evpn_goes(true);
-	ep_vxlan(7612, "epl3", &says);
-	vx = if_lookup_by_index_per_ns(zebra_ns_get(), 7612);
 	zl3vni = zl3vni_add(7611);
 	zl3vni->vrf_id = VRF_DEFAULT;
 	zvrf_default.l3vni = 7611;
-	zevpn_set_vxlan(zl3vni->binding, vx);
-	zevpn_set_bridge(zl3vni->binding, if_lookup_by_index_per_ns(zebra_ns_get(), 7600));
-	zevpn_set_svi(zl3vni->binding, if_lookup_by_index_per_ns(zebra_ns_get(), 7600));
-	zl3vni->local_vtep_ip = ((struct zebra_if *)vx->info)->l2info.vxl.vtep_ip;
+	/* the device comes and takes the L3VNI, its bridge is the SVI */
+	ep_vxlan(7612, "epl3", &says);
+	assert(is_l3vni_oper_up(zl3vni));
 
 	assert(str2ipaddr("::ffff:198.51.100.1", &one) == 0);
 	assert(str2ipaddr("::ffff:198.51.100.2", &two) == 0);
@@ -2048,17 +2082,20 @@ static void rmac_follows_the_source_family(void)
 	zebra_vxlan_evpn_vrf_route_add(VRF_DEFAULT, &mac, &one, &host1);
 	zebra_vxlan_evpn_vrf_route_add(VRF_DEFAULT, &mac, &two, &host2);
 	ok = ep_shows(show, rmac, "vtepIp", "::ffff:198.51.100.2");
-	check("router MAC: an IPv6 source has the last next hop as it was sent", ok);
+	check("router MAC: an IPv6 source has the last next hop as it was sent",
+	      ep_mac_to("::ffff:198.51.100.2") && ok);
 
 	says.source = "192.0.2.1";
 	ep_vxlan(7612, "epl3", &says);
 	check("router MAC: the source is IPv4 now",
 	      ep_shows("show evpn vni 7611 json", NULL, "localVtepIp", says.source));
+	ok = ep_shows(show, rmac, "vtepIp", "198.51.100.2");
 	check("router MAC: an IPv4 source has the next hop as IPv4",
-	      ep_shows(show, rmac, "vtepIp", "198.51.100.2"));
+	      ep_mac_to("198.51.100.2") && ok);
 	zebra_vxlan_evpn_vrf_route_del(VRF_DEFAULT, &two, &host2);
+	ok = ep_shows(show, rmac, "vtepIp", "198.51.100.1");
 	check("router MAC: the chosen next hop left, the other one takes over",
-	      ep_shows(show, rmac, "vtepIp", "198.51.100.1"));
+	      ep_mac_to("198.51.100.1") && ok);
 	zebra_vxlan_evpn_vrf_route_del(VRF_DEFAULT, &one, &host1);
 
 	rec_del(7612, "epl3");
@@ -2081,8 +2118,8 @@ static void base_has_an_address(void)
 	evpn_goes(true);
 	ep_vxlan(7623, "epb1", &first);
 	ep_vxlan(7624, "epb2", &second);
-	zebra_evpn_es_set_base_evpn(ep_instance(7621, 7623));
-	zebra_evpn_es_set_base_evpn(ep_instance(7622, 7624));
+	ep_instance(7621, 7623);
+	ep_instance(7622, 7624);
 	check("segments: the originator is of the instance that has an address",
 	      ep_shows(show, NULL, "esOriginatorIp", "192.0.2.22"));
 

@@ -164,9 +164,9 @@ def _expect(func, want, what, count=60):
     assert ok, "%s: %s, not %s" % (what, got, want)
 
 
-def _next_hops(pe, kind, text):
+def _next_hops(pe, kind, text, rd=None):
     """The next hops pe's bgpd has for the EVPN routes of type kind whose
-    prefix has text, sorted"""
+    prefix has text, sorted. Of all route distinguishers, or of rd alone"""
     found = set()
 
     def walk(node):
@@ -179,13 +179,19 @@ def _next_hops(pe, kind, text):
             for value in node:
                 walk(value)
 
-    for rd in _show(pe, "show bgp l2vpn evpn route").values():
-        if not isinstance(rd, dict):
+    for name, routes in _show(pe, "show bgp l2vpn evpn route").items():
+        if not isinstance(routes, dict) or rd not in (None, name):
             continue
-        for prefix, entry in rd.items():
+        for prefix, entry in routes.items():
             if prefix.startswith("[%d]:" % kind) and text in prefix:
                 walk(entry)
     return sorted(found)
+
+
+def _imet_of(pe, origin, vni):
+    "The next hops pe has for the multicast route of origin's VNI"
+    rd = _show(origin, "show bgp l2vpn evpn vni %d" % vni).get("rd")
+    return _next_hops(pe, 3, "", rd) if rd else None
 
 
 def _vni(pe, vni, key):
@@ -219,12 +225,17 @@ def test_routes_have_the_devices_addresses():
     tgen = get_topogen()
     pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
 
-    for vni, source in ((100, "10.0.0.1"), (200, "10.0.0.11"), (300, "10.0.0.12")):
+    for vni, source in (
+        (100, "10.0.0.1"),
+        (200, "10.0.0.11"),
+        (300, "10.0.0.12"),
+        (301, "10.0.0.12"),
+    ):
         _expect(functools.partial(_vni, pe1, vni, "vtepIp"), source, "VNI %d" % vni)
         _expect(
-            functools.partial(_next_hops, pe2, 3, _imet(source)),
+            functools.partial(_imet_of, pe2, pe1, vni),
             [source],
-            "pe2's multicast route from %s" % source,
+            "pe2's multicast route of VNI %d" % vni,
         )
     _expect(functools.partial(_next_hops, pe2, 2, MAC1), ["10.0.0.1"], "MAC of VNI 100")
 
@@ -239,11 +250,17 @@ def test_address_of_a_device_changes():
     _expect(
         functools.partial(_next_hops, pe2, 2, MAC1), ["10.0.0.21"], "MAC of VNI 100"
     )
+    _expect(
+        functools.partial(_imet_of, pe2, pe1, 100),
+        ["10.0.0.21"],
+        "pe2's multicast route of VNI 100",
+    )
     assert _settled_adds(pe1) - before == 1, "one VNI_ADD for the one VNI"
 
 
 def test_address_of_a_single_device_changes():
-    """One message to bgpd for each of its VNIs"""
+    """One message to bgpd for each of its VNIs: each has the new address at the
+    peer, so each was announced, and there are no more messages than VNIs"""
     tgen = get_topogen()
     pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
 
@@ -253,11 +270,11 @@ def test_address_of_a_single_device_changes():
         _expect(
             functools.partial(_vni, pe1, vni, "vtepIp"), "10.0.0.22", "VNI %d" % vni
         )
-    _expect(
-        functools.partial(_next_hops, pe2, 3, _imet("10.0.0.22")),
-        ["10.0.0.22"],
-        "pe2's multicast route from 10.0.0.22",
-    )
+        _expect(
+            functools.partial(_imet_of, pe2, pe1, vni),
+            ["10.0.0.22"],
+            "pe2's multicast route of VNI %d" % vni,
+        )
     _expect(
         functools.partial(_next_hops, pe2, 3, _imet("10.0.0.12")),
         [],
@@ -267,28 +284,31 @@ def test_address_of_a_single_device_changes():
 
 
 def test_address_goes_and_comes_back():
+    """Without an address the routes stay, from bgpd's router ID. The address
+    that comes back is another one, so it can only be the device's"""
     tgen = get_topogen()
     pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
 
     pe1.cmd_raises("ip link set vx100 type vxlan local 0.0.0.0")
     _expect(
-        lambda: _next_hops(pe2, 2, MAC1) != ["10.0.0.21"],
-        True,
-        "MAC of VNI 100 leaves the address that is gone",
+        functools.partial(_next_hops, pe2, 2, MAC1),
+        ["10.0.0.1"],
+        "MAC of VNI 100 from the router ID",
     )
-    pe1.cmd_raises("ip link set vx100 type vxlan local 10.0.0.1")
-    _expect(functools.partial(_next_hops, pe2, 2, MAC1), ["10.0.0.1"], "MAC of VNI 100")
+    for source in ("10.0.0.21", "10.0.0.1"):
+        pe1.cmd_raises("ip link set vx100 type vxlan local " + source)
+        _expect(functools.partial(_vni, pe1, 100, "vtepIp"), source, "VNI 100")
+        _expect(functools.partial(_next_hops, pe2, 2, MAC1), [source], "MAC of VNI 100")
 
 
 def _pim_groups(pe):
-    "The (source, group) pairs PIM has from zebra"
+    "The (source, group) pairs PIM has from zebra, the source * of a parent too"
     out = _show(pe, "show ip pim vxlan-groups")
     return sorted(
         (source, group)
         for group, sources in out.items()
         if isinstance(sources, dict)
         for source in sources
-        if source != "*"
     )
 
 
@@ -309,7 +329,11 @@ def test_pim_has_the_groups_of_the_vnis():
     ):
         pe1.cmd_raises("ip link set " + change)
         _expect(functools.partial(pairs, 200), want, "VNI 200 after " + change)
-        _expect(functools.partial(_pim_groups, pe1), [want], "PIM after " + change)
+        _expect(
+            functools.partial(_pim_groups, pe1),
+            [("*", want[1]), want],
+            "PIM after " + change,
+        )
 
 
 def _set_detection(pes, detect):
@@ -368,6 +392,12 @@ def _rmac(pe):
     return out.get("vtepIp") or out.get(RMAC["pe2"], {}).get("vtepIp")
 
 
+def _rmac_row(pe):
+    "The VTEPs of that router MAC in the kernel's table of vx500"
+    rows = json.loads(pe.cmd_raises("bridge -j fdb show dev vx500"))
+    return [r["dst"] for r in rows if r.get("mac") == RMAC["pe2"] and "dst" in r]
+
+
 def _hops(pe):
     "The VTEPs of red's next hops, an IPv4-mapped one as IPv4"
     found = set()
@@ -403,6 +433,7 @@ def test_router_mac_after_the_source_family_changed():
     _expect(lambda: _rmac(pe1) in both, True, "router MAC with an IPv4 VTEP")
 
     chosen = _rmac(pe1)
+    _expect(functools.partial(_rmac_row, pe1), [chosen], "the kernel's router MAC")
     other = [hop for hop in both if hop != chosen][0]
     gone = tgen.gears["pe" + chosen[-1]]
     gone.cmd_raises("ip link set %s-eth0 down" % gone.name)
@@ -410,6 +441,7 @@ def test_router_mac_after_the_source_family_changed():
         functools.partial(_hops, pe1), [other], "next hops of red with one VTEP gone"
     )
     assert _rmac(pe1) == other, "the router MAC leads to the VTEP that is left"
+    _expect(functools.partial(_rmac_row, pe1), [other], "the kernel's router MAC")
     gone.cmd_raises("ip link set %s-eth0 up" % gone.name)
     _expect(functools.partial(_hops, pe1), both, "next hops of red with both VTEPs")
 
@@ -460,9 +492,9 @@ def test_show_says_where_the_tunnel_runs():
 
 
 def test_segment_when_the_address_it_follows_goes():
-    """The routes of a segment carry the address of an instance that has one.
-    The last case: the first segment turns duplicate address detection off
-    until zebra ends"""
+    """The routes of a segment carry the address of an instance that has one,
+    and it is the one zebra names. The last case: the first segment turns
+    duplicate address detection off until zebra ends"""
     tgen = get_topogen()
     pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
     devices = {"10.0.0.1": "vx100", "10.0.0.11": "vx200", "10.0.0.22": "svd"}
@@ -497,11 +529,11 @@ def test_segment_when_the_address_it_follows_goes():
     others.remove(old)
 
     def route():
-        hops = _next_hops(pe2, 4, ESI)
-        return "another" if len(hops) == 1 and hops[0] in others else hops
+        hops, now = _next_hops(pe2, 4, ESI), followed()
+        return now in others and hops == [now] or (now, hops)
 
-    what = "pe2's route of the segment from another address"
-    _expect(route, "another", what, count=30)
+    what = "zebra's address of the segment and pe2's route of it"
+    _expect(route, True, what, count=30)
 
 
 def test_memory_leak():

@@ -477,6 +477,7 @@ check_PROGRAMS += tests/zebra/test_zebra_evpn_adapter
 endif
 tests_zebra_test_zebra_evpn_adapter_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_evpn_adapter_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_adapter_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_rem_mac_add
 tests_zebra_test_zebra_evpn_adapter_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
