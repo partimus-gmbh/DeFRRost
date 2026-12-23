@@ -172,6 +172,8 @@ lib/vrf_zapi.c
 lib/vrf_zapi.h
 lib/yang_enum.c
 lib/yang_enum.h
+lib/zapi_evpn.c
+lib/zapi_evpn.h
 mgmtd/mgmt_be_reply.c
 mgmtd/mgmt_be_reply.h
 mgmtd/mgmt_conf_files.c
@@ -497,6 +499,7 @@ tests/lib/test_vty_backup.c
 tests/lib/test_vty_stage.c
 tests/lib/test_work_queue_free.c
 tests/lib/test_yang_enum.c
+tests/lib/test_zapi_evpn.c
 tests/lib/test_zapi_nexthop_cmp.c
 tests/lib/test_zapi_nht.c
 tests/lib/test_zclient_opaque_notify.c
