@@ -1925,8 +1925,13 @@ static int evpn_route_select_install_now(struct bgp *bgp, struct evpn_bd *vpn,
 			evpn_delete_old_local_route(bgp, vpn, dest,
 					old_select, new_select);
 	} else {
+		/*
+		 * The peer's route, or a local one that told zebra of a peer
+		 * that has the host of the segment too.
+		 */
 		if (old_select && old_select->type == ZEBRA_ROUTE_BGP &&
-		    old_select->sub_type == BGP_ROUTE_IMPORTED) {
+		    (old_select->sub_type == BGP_ROUTE_IMPORTED ||
+		     bgp_evpn_attr_is_sync(old_select->attr))) {
 			if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) ||
 			    CHECK_FLAG(bgp->flags, BGP_FLAG_VNI_DOWN) ||
 			    CHECK_FLAG(bgp->gr_info[afi][safi].flags, BGP_GR_SKIP_BP))
@@ -2357,6 +2362,8 @@ static void bgp_evpn_get_sync_info(struct bgp *bgp, const esi_t *esi, struct bgp
  * This is need for MM sequence number syncing and proxy advertisement.
  * Note: The local path can only exist as a best path in the
  * VPN route table. It will take precedence over all sync paths.
+ * A segment in LACP bypass is not local, its hosts have no sync info: zebra
+ * would take it for a peer's own route, and nothing would take that back.
  */
 static void update_evpn_route_entry_sync_info(struct bgp *bgp,
 					      struct bgp_dest *dest,
@@ -2373,7 +2380,8 @@ static void update_evpn_route_entry_sync_info(struct bgp *bgp,
 		return;
 
 	esi = bgp_evpn_attr_get_esi(attr);
-	if (bgp_evpn_is_esi_valid(esi)) {
+	if (bgp_evpn_is_esi_valid(esi) &&
+	    (!setup_sync || CHECK_FLAG(bgp_attr_get_es_flags(attr), ATTR_ES_IS_LOCAL))) {
 		if (setup_sync) {
 			uint32_t max_sync_seq = 0;
 			bool active_on_peer = false;
