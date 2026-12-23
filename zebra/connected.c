@@ -504,14 +504,14 @@ static bool connected_table(vrf_id_t vrf_id, uint32_t table_id)
 	return zvrf && (table_id == zvrf->table_id || table_id == RT_TABLE_MAIN);
 }
 
-/* The kernel has a route of its own for p, its first nexthop is nh (NULL: not known). */
+/* The kernel has a route of its own for p, with the nexthops nh (NULL: not known). */
 enum connected_kernel_route connected_kernel_route_comes(vrf_id_t vrf_id, uint32_t table_id,
 							 const struct prefix *p,
 							 const struct nexthop *nh)
 {
 	if (!connected_table(vrf_id, table_id))
 		return CONNECTED_KERNEL_KEEP;
-	return connected_kernel_route(vrf_lookup_by_id(vrf_id), p, nh ? nh->ifindex : 0);
+	return connected_kernel_route(vrf_lookup_by_id(vrf_id), p, connected_route_ifindex(nh));
 }
 
 /*
@@ -523,7 +523,7 @@ void connected_kernel_route_goes(vrf_id_t vrf_id, uint32_t table_id, afi_t afi,
 				 const struct prefix *p, const struct prefix_ipv6 *src_p,
 				 const struct nexthop *nh, uint32_t metric)
 {
-	if (!nh || !nh->ifindex || !connected_table(vrf_id, table_id))
+	if (!connected_route_ifindex(nh) || !connected_table(vrf_id, table_id))
 		return;
 	rib_delete(afi, SAFI_UNICAST, vrf_id, ZEBRA_ROUTE_CONNECT, 0, 0, p, src_p, nh, 0, table_id,
 		   metric, 0, true);

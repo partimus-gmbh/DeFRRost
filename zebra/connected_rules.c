@@ -124,6 +124,11 @@ bool connected_subnet_asked(const struct interface *ifp, const struct prefix *su
 	return false;
 }
 
+ifindex_t connected_route_ifindex(const struct nexthop *nh)
+{
+	return nh && !nh->next && nh->type == NEXTHOP_TYPE_IFINDEX ? nh->ifindex : 0;
+}
+
 enum connected_kernel_route connected_kernel_route(struct vrf *vrf, const struct prefix *p,
 						   ifindex_t ifindex)
 {

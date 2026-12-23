@@ -1695,18 +1695,23 @@ static void zebra_rib_fixup_system(struct route_node *rn)
 	}
 }
 
+static bool rib_route_is_kernels(const struct route_entry *re);
+
 /* Route comparison logic, with various special cases. */
 static bool rib_compare_routes(const struct route_entry *re1, const struct route_entry *re2,
 			       bool replace)
 {
-	if (re1->type != re2->type)
+	bool kernels = rib_route_is_kernels(re1) && rib_route_is_kernels(re2);
+
+	/* the kernel replaces its own route also where zebra takes one for a connected one */
+	if (re1->type != re2->type && !(kernels && replace))
 		return false;
 
 	if (re1->instance != re2->instance)
 		return false;
 
-	if ((re1->type == ZEBRA_ROUTE_KERNEL || re1->type == ZEBRA_ROUTE_STATIC) &&
-	    re1->metric != re2->metric)
+	/* The kernel has a route of its own for each metric. */
+	if ((kernels || re1->type == ZEBRA_ROUTE_STATIC) && re1->metric != re2->metric)
 		return false;
 
 	if (re1->type == ZEBRA_ROUTE_KERNEL && !replace)
@@ -1716,10 +1721,8 @@ static bool rib_compare_routes(const struct route_entry *re1, const struct route
 	    re1->distance != re2->distance)
 		return false;
 
-	/* The kernel has a connected route of its own for each metric. */
-	if (CHECK_FLAG(re1->status, ROUTE_ENTRY_KERNEL_CONNECTED) &&
-	    CHECK_FLAG(re2->status, ROUTE_ENTRY_KERNEL_CONNECTED) && re1->metric != re2->metric)
-		return false;
+	if (kernels && replace)
+		return true;
 
 	/* We support multiple connected routes: this supports multiple
 	 * v6 link-locals, and we also support multiple addresses in the same
