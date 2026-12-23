@@ -56,6 +56,9 @@ static void check(const char *name, bool ok)
 		failed = 1;
 }
 
+/* a segment of peers, not one of this node */
+static const esi_t segment = { .val = { 0x03, 0x00, 0x00, 0x5e, 0x00, 0x53, 0xaa, 0, 0, 1 } };
+
 /* the session objects of the test, never freed */
 static struct zserv sessions[512];
 static unsigned int nsessions;
@@ -616,6 +619,119 @@ static void handed_over_restart_sweeps_evpn_state(void)
 	unlist(new);
 }
 
+/* client reports one path of a peer for a gateway MAC, by which it wants to compare it */
+static void say_gateway_path(struct zserv *client, const struct ethaddr *mac,
+			     const struct ipaddr *vtep)
+{
+	struct stream_fifo *fifo = stream_fifo_new();
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+
+	zclient_create_header(s, ZEBRA_REMOTE_MACIP_PEERS, VRF_DEFAULT);
+	stream_putl(s, 4444);
+	stream_put(s, mac, ETH_ALEN);
+	stream_putw(s, 1);
+	stream_putc(s, 1); /* complete */
+	stream_put_ipaddr(s, vtep);
+	stream_put(s, mac, ETH_ALEN);
+	stream_putw(s, 0); /* no address */
+	stream_putc(s, 0);
+	stream_putl(s, 0);
+	stream_putw_at(s, 0, stream_get_endp(s));
+	stream_fifo_push(fifo, s);
+	zserv_handle_commands(client, fifo);
+	stream_fifo_free(fifo);
+}
+
+/* what client says of EVPN: a host, a peer of a segment and a path of a gateway MAC */
+struct evpn_words {
+	struct ethaddr host, gateway;
+	struct ipaddr vtep;
+};
+
+static void say_evpn(struct zserv *client, struct zebra_evpn *zevpn, struct evpn_words *w)
+{
+	zebra_evpn_rcv_remote_add(zevpn, &w->host, NULL, 0, 0, 0, &w->vtep, zero_esi, &w->vtep,
+				  zserv_client_number(client));
+	zebra_evpn_remote_es_add(&segment, &w->vtep, true, 0, 0, zserv_client_number(client));
+	say_gateway_path(client, &w->gateway, &w->vtep);
+}
+
+static bool peers_have(const struct ipaddr *vtep)
+{
+	const struct zebra_evpn_es *es = zebra_evpn_es_find(&segment);
+	const struct zebra_evpn_es_vtep *es_vtep;
+	const struct listnode *node;
+
+	if (es)
+		for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep))
+			if (ipaddr_is_same(&es_vtep->vtep_ip, vtep))
+				return true;
+	return false;
+}
+
+/* how many of the three zebra still has, the host as a route it keeps */
+static unsigned int evpn_has(struct zebra_evpn *zevpn, struct evpn_words *w)
+{
+	return zebra_evpn_rcv_names(zevpn, &w->host, NULL, RIB_CUT_NONE) + peers_have(&w->vtep) +
+	       !!zebra_evpn_rcv_paths(zevpn, &w->gateway);
+}
+
+/*
+ * What bgpd said of EVPN before it restarted and does not say again goes with
+ * the end of the restart: also a route zebra only keeps, a peer of a segment
+ * and a peer's path of a gateway MAC. And a session that closes behind its
+ * successor takes what it said itself, nothing of the new one's.
+ */
+static void what_a_life_said_goes_with_it(void)
+{
+	struct evpn_words before = {
+		.host = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x11 } },
+		.gateway = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x12 } },
+		.vtep = { .ipa_type = IPADDR_V4 },
+	};
+	struct evpn_words now = {
+		.host = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x21 } },
+		.gateway = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x22 } },
+		.vtep = { .ipa_type = IPADDR_V4 },
+	};
+	struct zserv *old, *new;
+	struct zebra_evpn *zevpn;
+
+	default_vrf();
+	zevpn = zebra_evpn_add(4444);
+	before.vtep.ipaddr_v4.s_addr = htonl(0xc0000211);
+	now.vtep.ipaddr_v4.s_addr = htonl(0xc0000221);
+
+	old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	gr_capable(old);
+	say_evpn(old, zevpn, &before);
+	say_evpn(old, zevpn, &now);
+	check("bgpd said a host, a segment's peer and a gateway's path",
+	      evpn_has(zevpn, &before) == 3 && evpn_has(zevpn, &now) == 3);
+	unlist(old);
+	zebra_gr_client_disconnect(old);
+	new = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	zebra_gr_client_reconnect(new);
+	say_evpn(new, zevpn, &now);
+	evpn_update(new, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
+	run_events_to("zebra_gr_delete_stale_route_table_afi");
+	check("what it did not say again behind its restart goes", evpn_has(zevpn, &before) == 0);
+	check("what it said again stays", evpn_has(zevpn, &now) == 3);
+	unlist(new);
+
+	/* without graceful restart, the end of the old session is seen last */
+	old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	say_evpn(old, zevpn, &before);
+	new = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	say_evpn(new, zevpn, &now);
+	unlist(old);
+	close_hooks(old);
+	check("a session that closes last takes what it said", evpn_has(zevpn, &before) == 0);
+	check("a session that closes last leaves what the new one said",
+	      evpn_has(zevpn, &now) == 3);
+	unlist(new);
+}
+
 static bool stale_listed(struct zserv *client)
 {
 	struct zserv *s;
@@ -809,10 +925,12 @@ int main(int argc, char **argv)
 	zserv_stale_client_list_init(&zrouter.stale_client_list);
 	zebra_rib_init();
 	zebra_evpn_init();
+	zebra_vxlan_init();
 
 	/* first: it runs zebra's events, and no other case left a timer */
 	another_protocols_restart_keeps_evpn_state();
 	handed_over_restart_sweeps_evpn_state();
+	what_a_life_said_goes_with_it();
 	second_close_under_the_inherited_timer();
 	lookup_finds_the_newest();
 	numbers_follow_the_connections(true);
