@@ -280,11 +280,29 @@ def test_start(tgen):
     expect(selected(r1, SRC_NET, "DST"), "the leaked route", count=60)
 
 
+def nothing_left(r1):
+    "A check that every word of a restart is given and no table of r1 waits."
+
+    def check():
+        vrfs = show(r1, "show bgp vrfs json")["vrfs"]
+        for vrf in ("SRC", "DST", "RED", "default"):
+            for table in vrfs[vrf]["gracefulRestartTables"]:
+                said = (table.get("zebraWord", "none"), table["neighborWord"])
+                if said != ("none", "none") or "waitsFor" in table:
+                    return "%s: %s" % (vrf, table)
+        return None
+
+    return check
+
+
 @pytest.mark.parametrize("sends", [True, False], ids=["end-of-rib", "none"])
 def test_bgpd_sleeps(tgen, sends):
     """r1 sends End-of-RIB or is not to: with nothing to do bgpd uses no
-    processor time, in a session that is new."""
+    processor time, in a session that is new. The VRFs without a neighbor became
+    restarters by a commit: until bgpd has run for 120 s a neighbor of theirs
+    could still come and begin a wait, and End-of-RIB waits for that."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    expect(nothing_left(r1), "what r1 waits for", count=130)
     log = Log(r2, "bgpd")
     leaf = {"graceful-restart": {"send-end-of-rib": sends}}
     edit_ok(r1, "merge", DEFAULT_BGP, {"frr-bgp:bgp": leaf})
@@ -388,17 +406,7 @@ def test_show_names_what_a_table_waits_for(options):
 
 def test_show_has_nothing_left(tgen):
     "Behind the last restart every word is given and no table waits."
-
-    def nothing_left():
-        vrfs = show(tgen.gears["r1"], "show bgp vrfs json")["vrfs"]
-        for vrf in ("SRC", "DST", "RED", "default"):
-            for table in vrfs[vrf]["gracefulRestartTables"]:
-                said = (table.get("zebraWord", "none"), table["neighborWord"])
-                if said != ("none", "none") or "waitsFor" in table:
-                    return "%s: %s" % (vrf, table)
-        return None
-
-    expect(nothing_left, "the show", count=10)
+    expect(nothing_left(tgen.gears["r1"]), "the show", count=10)
 
 
 def test_memory_leaks(tgen):
