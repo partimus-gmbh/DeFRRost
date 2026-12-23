@@ -9,7 +9,7 @@ class TestZebraEvpnNextHop(frrtest.TestMultiOut):
     program = "./test_zebra_evpn_next_hop"
 
 
-for device in ["own device", "svd"]:
+for device in ["own device", "svd", "svd, another VNI"]:
     for case in [
         "a route",
         "it is replaced",
@@ -47,5 +47,5 @@ for device in ["own device", "svd"]:
         "the cases ran to their end",
     ]:
         # a device of its own has no next hops of a single device
-        if device == "svd" or case != "the show has the device's paths":
+        if device != "own device" or case != "the show has the device's paths":
             TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
