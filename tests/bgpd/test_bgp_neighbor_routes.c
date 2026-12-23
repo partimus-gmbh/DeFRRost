@@ -16,6 +16,17 @@
  * - the selected path changes;
  * - the selected path is announced again;
  * - what is queued is sent.
+ *
+ * Three routes and two neighbors that are configured alike and may have two
+ * routes each: the first neighbor has route 3 and route 1, for it was up when
+ * they came in this order, and has no room for route 2. The second one is not
+ * up. Which routes a neighbor has at its maximum depends on what it had
+ * before, so the two have an update group each. This goes through every
+ * sequence of MAX_STEPS events:
+ *
+ * - a route changes, or comes, or goes;
+ * - the second neighbor comes up, once more too, and gets the table;
+ * - what is queued is sent.
  */
 
 #include <zebra.h>
@@ -47,8 +58,12 @@ struct event_loop *master;
 #define ROUTES	   3
 #define PATHS	   2
 #define PATH_STEPS 5
+#define MAX_STEPS  4
+#define MAX_OUT	   2
 
 enum path_step { P_FIRST, P_SECOND, P_NONE, P_CHANGE, P_AGAIN, P_SEND, P_COUNT };
+
+enum max_step { S_CHANGE, S_GO = S_CHANGE + ROUTES, S_UP = S_GO + ROUTES, S_SENT, S_COUNT };
 
 struct neighbor {
 	struct peer *peer;
@@ -58,7 +73,7 @@ struct neighbor {
 
 static as_t asn = 65000;
 static struct bgp *bgp;
-static struct neighbor neighbors[1];
+static struct neighbor neighbors[2];
 static struct bgp_dest *dests[ROUTES];
 static struct bgp_path_info *paths[ROUTES][PATHS];
 static uint32_t med;
@@ -122,6 +137,8 @@ static void send_queued(void)
 	for (size_t i = 0; i < array_size(neighbors); i++) {
 		struct peer_af *paf = peer_af_find(neighbors[i].peer, AFI_IP, SAFI_UNICAST);
 
+		if (!PAF_SUBGRP(paf))
+			continue;
 		while (subgroup_withdraw_packet(PAF_SUBGRP(paf)))
 			;
 		while (subgroup_update_packet(PAF_SUBGRP(paf)))
@@ -130,7 +147,7 @@ static void send_queued(void)
 	for (size_t i = 0; i < array_size(neighbors); i++) {
 		struct peer_af *paf = peer_af_find(neighbors[i].peer, AFI_IP, SAFI_UNICAST);
 
-		while (paf->next_pkt_to_send->buffer) {
+		while (PAF_SUBGRP(paf) && paf->next_pkt_to_send->buffer) {
 			update_read(&neighbors[i], paf->next_pkt_to_send->buffer);
 			bpacket_queue_advance_peer(paf);
 		}
@@ -267,6 +284,113 @@ static bool path_steps(uint32_t maximum, bool counted)
 	return !wrong;
 }
 
+/* the routes a neighbor has are selected ones, as many as it may have */
+static void max_sent(struct neighbor *n, const char *who)
+{
+	char what[64];
+	size_t have = 0;
+
+	for (size_t i = 0; i < ROUTES; i++) {
+		have += !!n->has[i];
+		if (!n->has[i])
+			continue;
+		snprintfrr(what, sizeof(what), "the MED of route %zu at the %s neighbor", i + 1,
+			   who);
+		due(what, n->has[i], selected_med(i));
+	}
+	snprintfrr(what, sizeof(what), "the count of the %s neighbor", who);
+	due(what, subgroup(n)->pscount, have);
+	if (have > MAX_OUT)
+		due("too many routes", have, MAX_OUT);
+}
+
+static void max_step_do(enum max_step step)
+{
+	struct neighbor *second = &neighbors[1];
+
+	if (step < S_GO) {
+		path_make(step - S_CHANGE, 0);
+		selection(step - S_CHANGE, paths[step - S_CHANGE][0]);
+	} else if (step < S_UP) {
+		selection(step - S_GO, NULL);
+	} else if (step == S_UP) {
+		neighbor_up(second, MAX_OUT);
+		subgroup_announce_table(subgroup(second));
+		due("a shared update group",
+		    subgroup(second)->update_group == subgroup(&neighbors[0])->update_group, false);
+	} else {
+		send_queued();
+		max_sent(&neighbors[0], "first");
+		if (subgroup(second))
+			max_sent(second, "second");
+	}
+}
+
+static void max_step_name(char *buf, size_t len, enum max_step step)
+{
+	size_t at = strlen(buf);
+
+	if (step < S_GO)
+		snprintfrr(buf + at, len - at, "%u changes", step - S_CHANGE + 1);
+	else if (step < S_UP)
+		snprintfrr(buf + at, len - at, "%u goes", step - S_GO + 1);
+	else
+		strlcat(buf, step == S_UP ? "the second neighbor comes up" : "sent", len);
+}
+
+static bool max_steps(void)
+{
+	size_t total = 1, wrong = 0;
+	char text[1024] = "";
+
+	for (size_t i = 0; i < MAX_STEPS; i++)
+		total *= S_COUNT;
+	for (size_t number = 0; number < total; number++) {
+		enum max_step steps[MAX_STEPS];
+		size_t rest = number, done = 0;
+
+		for (size_t i = 0; i < MAX_STEPS; i++, rest /= S_COUNT)
+			steps[i] = rest % S_COUNT;
+
+		for (size_t i = 0; i < ROUTES; i++)
+			bgp_dest_select(dests[i], NULL);
+		update_group_remove_peer_afs(neighbors[1].peer);
+		neighbor_up(&neighbors[0], MAX_OUT);
+		max_step_do(S_CHANGE + 2);
+		max_step_do(S_CHANGE);
+		max_step_do(S_SENT);
+		max_step_do(S_CHANGE + 1);
+		assert(!bad[0] && neighbors[0].has[0] && neighbors[0].has[2]);
+
+		while (done < MAX_STEPS && !bad[0])
+			max_step_do(steps[done++]);
+		if (!bad[0])
+			max_step_do(S_SENT);
+		if (bad[0] && !wrong++) {
+			for (size_t i = 0; i < done; i++) {
+				max_step_name(text, sizeof(text), steps[i]);
+				strlcat(text, i + 1 < done ? ", " : ":", sizeof(text));
+			}
+			strlcat(text, bad, sizeof(text));
+		}
+		bad[0] = '\0';
+	}
+	for (size_t i = 0; i < ROUTES; i++)
+		bgp_dest_select(dests[i], NULL);
+	if (wrong)
+		printf("  %zu of %zu sequences. The first: %s\n", wrong, total, text);
+	return !wrong;
+}
+
+static void sessions(enum bgp_fsm_status status)
+{
+	for (size_t i = 0; i < array_size(neighbors); i++) {
+		update_group_remove_peer_afs(neighbors[i].peer);
+		neighbors[i].peer->afc_nego[AFI_IP][SAFI_UNICAST] = status == Established;
+		neighbors[i].peer->connection->status = status;
+	}
+}
+
 static void start(void)
 {
 	if (bgp_get(&bgp, &asn, NULL, BGP_INSTANCE_TYPE_DEFAULT, NULL, ASNOTATION_PLAIN) < 0)
@@ -317,12 +441,13 @@ int main(int argc, char **argv)
 	bgp_pthreads_run();
 	start();
 
+	sessions(Established);
+	ok &= result("two neighbors with a maximum of 2", max_steps());
+	sessions(Idle);
+
 	/* set before the session is up: a change resets it */
 	bgp_addpath_set_peer_type(neighbors[0].peer, AFI_IP, SAFI_UNICAST, BGP_ADDPATH_ALL, 0);
-	for (size_t i = 0; i < array_size(neighbors); i++) {
-		neighbors[i].peer->afc_nego[AFI_IP][SAFI_UNICAST] = 1;
-		neighbors[i].peer->connection->status = Established;
-	}
+	sessions(Established);
 	path_make(0, 0);
 	path_make(0, 1);
 	ok &= result("two paths, the neighbor takes one", path_steps(0, false));
@@ -332,10 +457,7 @@ int main(int argc, char **argv)
 	ok &= result("two paths, the neighbor takes one, the count", path_steps(0, true));
 	ok &= result("two paths, the neighbor takes one, a maximum of 1", path_steps(1, false));
 
-	for (size_t i = 0; i < array_size(neighbors); i++) {
-		update_group_remove_peer_afs(neighbors[i].peer);
-		neighbors[i].peer->connection->status = Idle;
-	}
+	sessions(Idle);
 	for (size_t i = 0; i < ROUTES; i++)
 		bgp_dest_unlock_node(dests[i]);
 	bgp_delete(bgp);
