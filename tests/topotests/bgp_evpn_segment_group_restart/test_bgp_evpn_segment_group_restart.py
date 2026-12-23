@@ -29,6 +29,7 @@ import itertools
 import json
 import os
 import signal
+import struct
 import sys
 import time
 
@@ -84,6 +85,9 @@ LOW_FIRST = (Learned("red", "low"), Learned("red", "high"))
 HIGH_FIRST = (Learned("red", "high"), Learned("red", "low"))
 RED_FIRST = (Learned("red", "low"), Learned("blue", "low"))
 BLUE_FIRST = (Learned("blue", "low"), Learned("red", "low"))
+
+# the other hosts of a segment that has many
+CROWD = 2000
 
 # the packets from the sender of a tenant to the host of a segment
 Flow = collections.namedtuple("Flow", "tenant segment family")
@@ -208,15 +212,27 @@ def _passes(seconds):
 # what the leaves send
 
 
+def _hosts(segment, crowd):
+    "The addresses of the hosts of segment, those of a crowd first."
+    hosts = [
+        (
+            "02:aa:01:00:%02x:%02x" % divmod(i, 256),
+            ("10.101.%d.%d" % divmod(i, 256), "2001:db8:101::%x" % (i + 1)),
+        )
+        for i in range(crowd)
+    ]
+    return hosts + [(segment.mac, segment.hosts)]
+
+
 def _prefixes(last):
     "The networks of a tenant that only one leaf has, by the end of its address."
     return "10.200.%d.0/24" % last, "2001:db8:200:%d::/64" % last
 
 
-def _routes(learned, gone=(), prefixes=False):
+def _routes(learned, crowd=0, gone=(), prefixes=False):
     """Of each leaf of a segment the A-D route of the segment, and for each
-    tenant the A-D route of its bridge domain and the MAC/IP routes of the host.
-    The leaves gone have none. With
+    tenant the A-D route of its bridge domain and the MAC/IP routes of the host
+    and of a crowd of others before it. The leaves gone have none. With
     prefixes each leaf has an IP Prefix route of its own too, for each family."""
     routes = []
     for name, segment in SEGMENTS.items():
@@ -240,10 +256,14 @@ def _routes(learned, gone=(), prefixes=False):
                 routes.append((rd, nlri, target, vtep))
                 target += wire.rt_ec(ASN, tenant.l3vni)
                 target += wire.router_mac_ec("02:aa:00:00:00:%02d" % last)
-                for host in segment.hosts:
+                for mac, host in (
+                    (mac, host)
+                    for mac, hosts in _hosts(segment, crowd)
+                    for host in hosts
+                ):
                     nlri = wire.type2_nlri(
                         rd,
-                        segment.mac,
+                        mac,
                         host,
                         label1=tenant.l2vni,
                         label2=tenant.l3vni,
@@ -294,6 +314,42 @@ def _received(node):
 def _has(node, learned, count=90, **options):
     want = len(_routes(_of(node, learned), **options))
     _expect(lambda: _received(node), want, "the routes of " + node, count=count)
+
+
+def _attribute(flags, kind, value):
+    "A path attribute with a length of two octets."
+    return struct.pack("!BBH", flags | 0x10, kind, len(value)) + value
+
+
+def _update(attributes):
+    body = struct.pack("!HH", 0, len(attributes)) + attributes
+    return b"\xff" * 16 + struct.pack("!HB", 19 + len(body), 2) + body
+
+
+def _swap(node, withdrawn, announced):
+    """In one go and in this order: the withdrawal of routes and other routes.
+    ExaBGP sends the messages as they are and does not know the routes."""
+    evpn = struct.pack("!HB", 25, 70)
+    old = b"".join(bytes.fromhex(route["nlri"]) for route in withdrawn)
+    messages = [_update(_attribute(0x80, 15, evpn + old))]
+    together = collections.defaultdict(bytes)
+    for route in announced:
+        together[route["nexthop"], route["ecom"]] += bytes.fromhex(route["nlri"])
+    for (nexthop, communities), new in together.items():
+        reach = evpn + b"\x04" + wire.ip_bytes(nexthop) + b"\x00" + new
+        messages.append(
+            _update(
+                _attribute(0x40, 1, b"\x00")
+                + _attribute(0x40, 2, b"")
+                + _attribute(0x40, 5, struct.pack("!I", 100))
+                + _attribute(0x80, 14, reach)
+                + _attribute(0xC0, 16, bytes.fromhex(communities))
+            )
+        )
+    raw = injectors[node].routes + ".raw"
+    with open(raw + ".new", "w", encoding="utf-8") as f:
+        f.write("".join(message.hex() + "\n" for message in messages))
+    os.rename(raw + ".new", raw)
 
 
 # where the packets go
@@ -595,6 +651,35 @@ def test_a_leaf_of_a_segment_fails(when):
     report = "%d of %d packets lost, the last after %.1f s" % (lost, sent, last)
     logger.info("%s: %s", when, report)
     assert last < 2, report
+
+
+@pytest.mark.parametrize(
+    "begins",
+    [Learned("red", "high"), Learned("blue", "low")],
+    ids=["in-the-tenant", "in-another-tenant"],
+)
+def test_a_segment_begins_while_another_one_ends(begins):
+    """The A-D routes of a segment go, those of another one come right behind
+    them, and bgpd runs. The hosts of the first segment are many, so zebra has
+    their routes of before while it has the other segment."""
+    ends = Learned("red", "low")
+    _learn((ends,), crowd=CROWD)
+    since = time.time()
+    try:
+        _swap(
+            "p1",
+            [route for route in _routes((ends,)) if route["nlri"].startswith("01")],
+            _routes((begins,)),
+        )
+        _expect(lambda: _forwards((begins,)), None, "the packets to the new segment")
+        _groups("with the new segment")
+        _passes(5)
+        astray = _astray((ends, begins), since)
+    finally:
+        # ExaBGP knows of the new segment too, and withdraws it in the end
+        _send("p1", (begins,))
+        _expect(lambda: _received("p1"), len(_routes((begins,))), "the routes of p1")
+    assert not astray, "\n".join(astray)
 
 
 def test_a_neighbor_without_graceful_restart():
