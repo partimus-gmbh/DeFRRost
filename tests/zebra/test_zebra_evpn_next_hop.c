@@ -17,6 +17,8 @@
  * the L3VNI that comes up has it there again without a word of bgpd.
  * The last entry gone, nothing is left, and a next hop read from the kernel
  * that no entry names leaves with the sweep.
+ * An entry has the router MAC its route came with, also when it takes the
+ * place of one with another.
  * A next hop that a sweep ends leaves its router MAC like a withdrawn one.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -100,6 +102,7 @@ static void check(const char *name, const char *got, const char *want)
 #define BLUE_ID	   20
 #define BLUE_TABLE 1020
 #define VTEP	   "192.0.2.2"
+#define OTHER_VTEP "192.0.2.3"
 #define RMAC_A	   "02:00:00:00:02:0a"
 #define RMAC_B	   "02:00:00:00:02:0b"
 #define GATEWAY	   "10.3.0.2" /* in P2 */
@@ -375,6 +378,21 @@ static void queue_settle(void)
 		event_call(&event);
 }
 
+/* bgpd's next hop of tenant: vtep behind rmac, over the tenant's SVI */
+static struct nexthop *evpn_nexthop(const char *vtep, struct interface *svi, vrf_id_t tenant,
+				    const char *rmac)
+{
+	struct nexthop *nh;
+	struct in_addr ip;
+
+	inet_pton(AF_INET, vtep, &ip);
+	nh = nexthop_from_ipv4_ifindex(&ip, NULL, svi->ifindex, svi->vrf->vrf_id);
+	SET_FLAG(nh->flags, NEXTHOP_FLAG_ONLINK | NEXTHOP_FLAG_EVPN);
+	nh->named_vrf_id = tenant;
+	prefix_str2mac(rmac, &nh->rmac);
+	return nh;
+}
+
 /* bgpd's route of a VRF to prefix through VTEP in RED, as its message makes it */
 static void route_add_in(vrf_id_t vrf_id, uint32_t table, const char *prefix, const char *rmac,
 			 uint32_t metric)
@@ -384,16 +402,11 @@ static void route_add_in(vrf_id_t vrf_id, uint32_t table, const char *prefix, co
 							   0, 200, 0);
 	struct nexthop_group *ng = nexthop_group_new();
 	struct nexthop *nh;
-	struct in_addr vtep;
 	mpls_label_t label;
 	struct prefix p;
 
 	str2prefix(prefix, &p);
-	inet_pton(AF_INET, VTEP, &vtep);
-	nh = nexthop_from_ipv4_ifindex(&vtep, NULL, red_svi->ifindex, RED_ID);
-	SET_FLAG(nh->flags, NEXTHOP_FLAG_ONLINK | NEXTHOP_FLAG_EVPN);
-	nh->named_vrf_id = RED_ID;
-	prefix_str2mac(rmac, &nh->rmac);
+	nh = evpn_nexthop(VTEP, red_svi, RED_ID, rmac);
 	if (downstream_vni) {
 		vni2label(downstream_vni, &label);
 		nexthop_add_labels(nh, ZEBRA_LSP_EVPN, 1, &label);
@@ -521,6 +534,70 @@ static void route_del_in(vrf_id_t vrf_id, uint32_t table, const char *prefix)
 static void route_del(const char *prefix)
 {
 	route_del_in(RED_ID, RED_TABLE, prefix);
+}
+
+/* The router MACs that the entry of bgpd's route to prefix in RED holds, joined by " " */
+static void check_entry(const char *device, const char *name, const char *prefix, const char *want)
+{
+	char title[128], got[128] = "";
+	const struct nexthop *nh;
+	struct route_entry *re;
+	struct route_node *rn;
+	struct prefix p;
+
+	str2prefix(prefix, &p);
+	rn = route_node_lookup(red_table(), &p);
+	RNODE_FOREACH_RE (rn, re) {
+		if (re->type != ZEBRA_ROUTE_BGP || CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
+			continue;
+		for (ALL_NEXTHOPS(re->nhe->nhg, nh))
+			snprintfrr(got + strlen(got), sizeof(got) - strlen(got), "%s%pEA",
+				   got[0] ? " " : "", &nh->rmac);
+	}
+	if (rn)
+		route_unlock_node(rn);
+	snprintfrr(title, sizeof(title), "%s: %s", device, name);
+	check(title, got, want);
+}
+
+/*
+ * A route of another instance of bgpd to prefix through VTEP comes and goes:
+ * the L3VNI is told anew what the entry that is left holds.
+ */
+static void route_look(const char *prefix, const char *rmac)
+{
+	struct route_entry *re = zebra_rib_route_entry_new(RED_ID, ZEBRA_ROUTE_BGP, 1,
+							   ZEBRA_FLAG_EVPN_ROUTE, 0, RED_TABLE, 0,
+							   0, 250, 0);
+	struct nexthop_group *ng = nexthop_group_new();
+	struct prefix p;
+
+	str2prefix(prefix, &p);
+	nexthop_group_add_sorted(ng, evpn_nexthop(VTEP, red_svi, RED_ID, rmac));
+	rib_add_multipath(AFI_IP, SAFI_UNICAST, &p, NULL, re, ng, false, true);
+	queue_settle();
+	rib_delete(AFI_IP, SAFI_UNICAST, RED_ID, ZEBRA_ROUTE_BGP, 1, 0, &p, NULL, NULL, 0,
+		   RED_TABLE, 0, 0, false);
+	queue_settle();
+}
+
+/*
+ * bgpd's route of RED to prefix through VTEP and, leaked from BLUE, through
+ * another one, which is behind RMAC_A
+ */
+static void two_paths_add(const char *prefix, struct interface *other, const char *rmac)
+{
+	struct route_entry *re = zebra_rib_route_entry_new(RED_ID, ZEBRA_ROUTE_BGP, 0,
+							   ZEBRA_FLAG_EVPN_ROUTE, 0, RED_TABLE, 0,
+							   0, 200, 0);
+	struct nexthop_group *ng = nexthop_group_new();
+	struct prefix p;
+
+	str2prefix(prefix, &p);
+	nexthop_group_add_sorted(ng, evpn_nexthop(VTEP, red_svi, RED_ID, rmac));
+	nexthop_group_add_sorted(ng, evpn_nexthop(OTHER_VTEP, other, BLUE_ID, RMAC_A));
+	rib_add_multipath(AFI_IP, SAFI_UNICAST, &p, NULL, re, ng, false, true);
+	queue_settle();
 }
 
 /* bgpd's word that a segment of RED has the next hop VTEP, or no longer */
@@ -751,7 +828,9 @@ static void rows(const char *device)
 {
 	bool svd = is_svd(device);
 	struct interface *vx = vxlan_new("vx-l3", svd, RED_L3VNI, RED_VLAN);
+	struct interface *other = dev_new("svi-other", ZEBRA_IF_VLAN, RED_ID);
 
+	set_up(other, true);
 	downstream_vni = strmatch(device, SVD_DOWNSTREAM) ? OTHER_VNI : 0;
 	svi_up(red_svi, true);
 	declare_red();
@@ -773,8 +852,21 @@ static void rows(const char *device)
 
 	route_add(P1, RMAC_B, 3);
 	check_next_hop(device, "another router MAC", ONE(RMAC_B));
+	check_entry(device, "another router MAC, the entry has it", P1, RMAC_B);
+	route_look(P1, RMAC_B);
+	check_next_hop(device, "another router MAC, a later look", ONE(RMAC_B));
 	route_del(P1);
 	check_next_hop(device, "the last one is gone", NOTHING);
+
+	/* another router MAC for a path that is not usable at the moment, beside one that is */
+	svi_up(red_svi, false);
+	two_paths_add(P1, other, RMAC_A);
+	two_paths_add(P1, other, RMAC_B);
+	svi_up(red_svi, true);
+	rib_update_table(red_table(), RIB_UPDATE_OTHER, ZEBRA_ROUTE_BGP);
+	queue_settle();
+	check_entry(device, "one path was down, it has another router MAC", P1, RMAC_B " " RMAC_A);
+	route_del(P1);
 
 	route_add(P1, RMAC_A, 1);
 	svi_up(red_svi, false);
