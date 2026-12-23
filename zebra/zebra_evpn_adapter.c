@@ -11,6 +11,7 @@
 #include "lib/jhash.h"
 #include "lib/json.h"
 #include "lib/memory.h"
+#include "lib/monotime.h"
 #include "lib/vty.h"
 
 #include "zebra/interface.h"
@@ -902,10 +903,11 @@ void zevpn_adapter_terminate(void)
 /*
  * The records of kernel devices. The table and its reverse index of
  * unseen attachments by master index are private: outside this file a
- * record is read through zevpn_dev_walk() alone.
+ * record is read through zevpn_dev_walk() and zevpn_port_view_of() alone.
  */
 DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_DEV, "EVPN kernel device record");
 DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_DEV_WAITERS, "EVPN device records waiting on a master");
+DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_PORT, "EVPN VXLAN port");
 
 PREDECL_HASH(zevpn_devs);
 PREDECL_DLIST(zevpn_unseen);
@@ -916,6 +918,14 @@ struct zevpn_dev {
 	/* in its master's waiters while its attachment is unseen */
 	struct zevpn_unseen_item unseen;
 	struct zevpn_dev_record rec;
+	/* a VXLAN device in a bridge: its VLANs, and its place in port_parts */
+	struct zevpn_port_part *port;
+	unsigned int port_at;
+	/*
+	 * the counter was at its end when the attachment changed: the record
+	 * keeps an attachment that is over, so it has no port any more
+	 */
+	bool port_refused;
 };
 
 /* the records unseen to one master index */
@@ -1032,6 +1042,249 @@ static void waiters_settle(enum zevpn_dev_action action, ifindex_t master, int64
 	XFREE(MTYPE_ZEVPN_DEV_WAITERS, w);
 }
 
+/*
+ * The VLANs of the VXLAN ports. What to do is decided in zebra_evpn_port.c,
+ * here are the parts, the question that is out and the timer of the next.
+ */
+
+/* every part, in no order */
+static const struct zevpn_port_part **port_parts;
+static struct zevpn_port_loop port_loop;
+/* computes the next question: at once after an event, else when one is due */
+static struct event *t_ports;
+static bool ports_awake;
+
+static void ports_ask(struct event *event);
+
+static int64_t usec_of(const struct timeval *tv)
+{
+	return tv->tv_sec * INT64_C(1000000) + tv->tv_usec;
+}
+
+static int64_t now_usec(void)
+{
+	struct timeval now;
+
+	monotime(&now);
+	return usec_of(&now);
+}
+
+/* A part or the loop changed: once for all that is handled until then */
+static void ports_wake(void)
+{
+	if (ports_awake || port_loop.stopped)
+		return;
+	ports_awake = true;
+	event_cancel(&t_ports);
+	event_add_event(zrouter.master, ports_ask, NULL, 0, &t_ports);
+}
+
+static void port_free(struct zevpn_dev *dev)
+{
+	if (!dev->port)
+		return;
+	zevpn_port_end(dev->port);
+	XFREE(MTYPE_ZEVPN_PORT, dev->port);
+}
+
+static void port_end(struct zevpn_dev *dev)
+{
+	const struct zevpn_port_part *last;
+
+	if (!dev->port)
+		return;
+	/* the last one takes its place */
+	last = *darr_last(port_parts);
+	port_parts[dev->port_at] = last;
+	dev_find(last->id.ifindex)->port_at = dev->port_at;
+	darr_pop(port_parts);
+	port_free(dev);
+	ports_wake();
+}
+
+static void port_make(struct zevpn_dev *dev)
+{
+	const struct zevpn_port_id id = {
+		.ifindex = dev->rec.ifindex,
+		.incarnation = dev->rec.incarnation,
+		.attachment = dev->rec.attachment.number,
+	};
+
+	dev->port = XCALLOC(MTYPE_ZEVPN_PORT, sizeof(*dev->port));
+	zevpn_port_make(dev->port, &id, now_usec());
+	dev->port_at = darr_len(port_parts);
+	darr_push(port_parts, dev->port);
+	ports_wake();
+}
+
+/* The record took a link message: its part is the one of its attachment */
+static void port_follow(struct zevpn_dev *dev, enum zevpn_dev_class dev_class)
+{
+	const struct zevpn_dev_record *rec = &dev->rec;
+	bool is_port;
+
+	switch (dev_class) {
+	case ZEVPN_DEV_MADE:
+	case ZEVPN_DEV_ATTACHMENT:
+	case ZEVPN_DEV_KIND:
+	case ZEVPN_DEV_RENAMED:
+	case ZEVPN_DEV_UPDATED:
+	case ZEVPN_DEV_UNCHANGED:
+		break;
+	case ZEVPN_DEV_EXHAUSTED:
+		dev->port_refused = true;
+		break;
+	case ZEVPN_DEV_ENDED:
+	case ZEVPN_DEV_UNKNOWN_DELETE:
+	case ZEVPN_DEV_IGNORED:
+	case ZEVPN_DEV_INVALID:
+	case ZEVPN_DEV_REFUSED:
+		return;
+	}
+	is_port = !dev->port_refused && rec->kind == ZEBRA_IF_VXLAN &&
+		  rec->slave_type == ZEBRA_IF_SLAVE_BRIDGE &&
+		  rec->attachment.state != ZEVPN_MASTER_NONE;
+	if (dev->port && (!is_port || dev->port->id.attachment != rec->attachment.number))
+		port_end(dev);
+	if (is_port && !dev->port)
+		port_make(dev);
+}
+
+void zevpn_port_bell(ifindex_t ifindex)
+{
+	struct zevpn_port_event event = { .type = ZEVPN_PORT_EV_BELL };
+	struct zevpn_dev *dev = dev_find(ifindex);
+
+	if (!dev || !dev->port)
+		return;
+	zevpn_port_step(dev->port, &event, port_loop.sent, now_usec());
+	ports_wake();
+}
+
+static struct zevpn_port_read port_read(ifindex_t ifindex, const struct dplane_port_vlan_dump *dump)
+{
+	struct zevpn_port_read read = {};
+
+	/* it is not whole: its error is of the read, not an answer of the kernel */
+	if (!dump->asked || !dump->answered)
+		return read;
+	read.ended = true;
+	read.error = -dump->err;
+	if (!read.error)
+		read.bad = zevpn_port_read(ifindex, dump->msgs, dump->len, &read.facts);
+	return read;
+}
+
+/* What the question that was sent at that time brought for one of its ports */
+static void port_answered(const struct dplane_port_vlan *answer, bool any_reached, int64_t sent,
+			  int64_t now)
+{
+	const struct zevpn_port_id id = {
+		.ifindex = answer->ask.ifindex,
+		.incarnation = answer->ask.incarnation,
+		.attachment = answer->ask.attachment,
+	};
+	struct zevpn_dev *dev = dev_find(id.ifindex);
+	struct zevpn_port_read first, second;
+	struct zevpn_port_verdict verdict;
+	struct zevpn_port_event event;
+	struct zevpn_port_out out;
+
+	if (!dev || !zevpn_port_named(dev->port, &id))
+		return;
+	first = port_read(id.ifindex, &answer->reads[0]);
+	second = port_read(id.ifindex, &answer->reads[1]);
+	verdict = zevpn_port_pair(&first, &second);
+	event = zevpn_port_result(answer->reads[0].asked, any_reached, &verdict,
+				  usec_of(&answer->began));
+	if (event.type == ZEVPN_PORT_EV_TAKEN) {
+		event.facts = first.facts;
+		memset(&first.facts, 0, sizeof(first.facts));
+	}
+	out = zevpn_port_step(dev->port, &event, sent, now);
+	zevpn_port_facts_free(&first.facts);
+	zevpn_port_facts_free(&second.facts);
+	if (out.tell_unreadable)
+		zlog_warn("The VLANs of %s(%d) cannot be read: %s. What was last seen of them stays",
+			  dev->rec.name, id.ifindex, zevpn_port_bad_name(dev->port->bad));
+}
+
+/* The one end of a question, however it came back */
+static void question_back(const struct dplane_port_vlan *answers, unsigned int count,
+			  int64_t read_time)
+{
+	int64_t sent = port_loop.sent, now = now_usec();
+	bool any_reached = false;
+
+	zevpn_port_back(&port_loop, read_time, now);
+	for (unsigned int i = 0; i < count; i++)
+		any_reached = any_reached || answers[i].reads[0].asked;
+	for (unsigned int i = 0; i < count; i++)
+		port_answered(&answers[i], any_reached, sent, now);
+	ports_wake();
+}
+
+void zevpn_port_answer(struct zebra_dplane_ctx *ctx)
+{
+	unsigned int count;
+	const struct dplane_port_vlan *answers = dplane_ctx_get_port_vlans(ctx, &count);
+
+	question_back(answers, count, dplane_ctx_get_port_vlan_read_usec(ctx));
+}
+
+static void ports_ask(struct event *event)
+{
+	struct zevpn_port_event asked = { .type = ZEVPN_PORT_EV_ASKED };
+	struct dplane_port_vlan unread[ZEVPN_PORT_ASK_MAX] = {};
+	struct dplane_port_vlan_ask asks[ZEVPN_PORT_ASK_MAX];
+	int64_t now = now_usec();
+	struct zevpn_port_ask next;
+
+	static_assert(ZEVPN_PORT_ASK_MAX <= DPLANE_PORT_VLAN_PORTS,
+		      "a question has room for the ports of an ask");
+
+	ports_awake = false;
+	if (zebra_router_in_shutdown())
+		port_loop.stopped = true;
+	zevpn_port_next(&port_loop, port_parts, darr_len(port_parts), now, &next);
+	if (!next.count) {
+		if (next.at != INT64_MAX) {
+			struct timeval wait = { .tv_sec = (next.at - now) / 1000000,
+						.tv_usec = (next.at - now) % 1000000 };
+
+			event_add_timer_tv(zrouter.master, ports_ask, NULL, &wait, &t_ports);
+		}
+		return;
+	}
+	for (unsigned int i = 0; i < next.count; i++) {
+		const struct zevpn_port_id *id = &port_parts[next.which[i]]->id;
+
+		asks[i] = (struct dplane_port_vlan_ask){ .ifindex = id->ifindex,
+							 .incarnation = id->incarnation,
+							 .attachment = id->attachment };
+		unread[i].ask = asks[i];
+		zevpn_port_step(dev_find(id->ifindex)->port, &asked, now, now);
+	}
+	zevpn_port_sent(&port_loop, now);
+	if (dplane_port_vlan_read(asks, next.count) != ZEBRA_DPLANE_REQUEST_QUEUED)
+		question_back(unread, next.count, 0);
+}
+
+bool zevpn_port_view_of(ifindex_t ifindex, struct zevpn_port_view *view)
+{
+	const struct zevpn_dev *dev = dev_find(ifindex);
+
+	if (!dev || dev->rec.kind != ZEBRA_IF_VXLAN)
+		return false;
+	*view = (struct zevpn_port_view){
+		.device = &dev->rec,
+		.master = dev_record(dev->rec.attachment.master, NULL),
+		.part = dev->port,
+		.refused = dev->port_refused,
+	};
+	return true;
+}
+
 static void devs_clear(void)
 {
 	struct zevpn_dev_waiters *w;
@@ -1047,9 +1300,14 @@ static void devs_clear(void)
 	}
 	zevpn_waiters_fini(&waiters);
 	bucket = 0;
-	while ((dev = zevpn_devs_pop_all(&devs, &bucket)))
+	while ((dev = zevpn_devs_pop_all(&devs, &bucket))) {
+		port_free(dev);
 		XFREE(MTYPE_ZEVPN_DEV, dev);
+	}
 	zevpn_devs_fini(&devs);
+	darr_free(port_parts);
+	port_loop.stopped = true;
+	event_cancel(&t_ports);
 }
 
 /* the intake takes install, update and delete contexts only */
@@ -1136,13 +1394,18 @@ struct zevpn_dev_intake zevpn_dev_intake(const struct zebra_dplane_ctx *ctx)
 			dev->rec = out.record;
 		}
 		unseen_join(dev);
+		port_follow(dev, out.dev_class);
 	} else if (dev) {
 		unseen_leave(dev);
+		port_end(dev);
 		zevpn_devs_del(&devs, dev);
 		XFREE(MTYPE_ZEVPN_DEV, dev);
 	}
 	if (out.action == ZEVPN_DEV_ACT_RESOLVE || out.action == ZEVPN_DEV_ACT_INVALIDATE)
 		waiters_settle(out.action, out.action_ifindex, out.action_incarnation);
+	/* the bridge's messages about its port, which the step passes over */
+	if (ev.family == AF_BRIDGE)
+		zevpn_port_bell(ev.ifindex);
 
 	in.dev_class = out.dev_class;
 	in.changes = out.changes;

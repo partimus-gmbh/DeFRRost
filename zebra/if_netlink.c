@@ -1917,13 +1917,12 @@ int netlink_vlan_change(struct nlmsghdr *h, int startup, void *arg)
 	return 0;
 }
 
-/**
- * netlink_request_vlan() - Request vlan information from the kernel
- * @zns:	Zebra namespace
- * @family:	AF_* netlink family
- * @type:	RTM_* type
- *
- * Return:	Result status
+/*
+ * The VLANs of the bridge port t->arg, or those of every device if it is 0.
+ * The attribute asks for statistics, which zebra does not read. Without them
+ * the kernel tells VLANs that are alike as one range, and for that it takes a
+ * VLAN without a tunnel id as one with 0: VNI 1 behind it is then lost, and 2,
+ * 3 and so on behind that. With them each VLAN is told alone.
  */
 static int netlink_request_vlan(const struct netlink_table *t, struct netlink_read *rd)
 {
@@ -1939,6 +1938,7 @@ static int netlink_request_vlan(const struct netlink_table *t, struct netlink_re
 	req.n.nlmsg_flags = NLM_F_ROOT | NLM_F_MATCH | NLM_F_REQUEST;
 	req.n.nlmsg_len = NLMSG_LENGTH(sizeof(struct br_vlan_msg));
 	req.bvm.family = t->family;
+	req.bvm.ifindex = t->arg;
 
 	if (!nl_attr_put32(&req.n, sizeof(req), BRIDGE_VLANDB_DUMP_FLAGS,
 			   BRIDGE_VLANDB_DUMPF_STATS)) {
@@ -1948,6 +1948,62 @@ static int netlink_request_vlan(const struct netlink_table *t, struct netlink_re
 	}
 
 	return netlink_request(t->nl, &req, rd);
+}
+
+/* Only copies: what the messages say is for the main pthread to judge. */
+static int netlink_port_vlans_keep(struct nlmsghdr *h, int startup, void *arg)
+{
+	dplane_port_vlan_dump_add(arg, h);
+	return 0;
+}
+
+/* No other port is started once the reads of a context took this long. */
+#define PORT_VLAN_READ_USEC 3000
+
+void kernel_read_port_vlans(struct zebra_dplane_ctx *ctx)
+{
+	const struct zebra_dplane_info *dp_info = dplane_ctx_get_ns(ctx);
+	struct netlink_table t = {
+		.what = "a port's VLANs",
+		.nl = kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx)),
+		.dp_info = dp_info,
+		.seq = dp_info->seq,
+		.request = netlink_request_vlan,
+		.family = AF_BRIDGE,
+		.type = RTM_GETVLAN,
+		.filter = netlink_port_vlans_keep,
+		.once = true,
+	};
+	struct dplane_port_vlan *ports;
+	struct timeval began, now;
+	unsigned int count;
+
+	/* no socket: no port is reached */
+	if (!t.nl)
+		return;
+
+	ports = dplane_ctx_get_port_vlans(ctx, &count);
+	monotime(&began);
+	for (unsigned int i = 0; i < count; i++) {
+		monotime(&now);
+		if (i && timeval_elapsed(now, began) >= PORT_VLAN_READ_USEC)
+			break;
+		ports[i].began = now;
+		t.arg = ports[i].ask.ifindex;
+		for (int n = 0; n < DPLANE_PORT_VLAN_READS; n++) {
+			struct dplane_port_vlan_dump *dump = &ports[i].reads[n];
+
+			t.seq = dp_info->seq + i * DPLANE_PORT_VLAN_READS + n;
+			t.filter_arg = dump;
+			t.answered = &dump->answered;
+			dump->asked = true;
+			dump->err = netlink_table_read(&t);
+			/* one failed read fails the pair */
+			if (dump->err)
+				break;
+		}
+	}
+	dplane_ctx_set_port_vlan_read_usec(ctx, monotime_since(&began, NULL));
 }
 
 /*

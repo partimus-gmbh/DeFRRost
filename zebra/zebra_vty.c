@@ -3273,12 +3273,120 @@ static bool dev_master_live(const struct zevpn_dev_attachment *a)
 	return zevpn_dev_live_incarnation(a->master) == a->incarnation;
 }
 
+/* Milliseconds since a time of the monotonic clock */
+static int64_t dev_msec_ago(int64_t usec)
+{
+	struct timeval now;
+
+	monotime(&now);
+	return (now.tv_sec * INT64_C(1000000) + now.tv_usec - usec) / 1000;
+}
+
+/* The VLANs of a VXLAN port, null for what was not seen or is not so */
+static void dev_port_json(json_object *d, const struct zevpn_port_view *view)
+{
+	const struct zevpn_port_part *part = view->part;
+	bool seen = part && part->seen;
+	json_object *port = json_object_new_object(), *o, *rows = NULL;
+
+	json_object_object_add(d, "port", port);
+	json_object_string_add(port, "standing",
+			       zevpn_port_standing_name(zevpn_port_standing(view)));
+	json_object_boolean_add(port, "seen", seen);
+	if (seen)
+		json_object_int_add(port, "seenMsecAgo", dev_msec_ago(part->seen_at));
+	else
+		json_object_object_add(port, "seenMsecAgo", NULL);
+
+	o = NULL;
+	if (part && part->why) {
+		o = json_object_new_object();
+		json_object_string_add(o, "why", zevpn_port_why_name(part->why));
+		json_object_int_add(o, "msecAgo", dev_msec_ago(part->doubt_since));
+	}
+	json_object_object_add(port, "askedAgain", o);
+	o = NULL;
+	if (part && part->unreadable) {
+		o = json_object_new_object();
+		json_object_int_add(o, "count", part->unreadable);
+		json_object_string_add(o, "what", zevpn_port_bad_name(part->bad));
+	}
+	json_object_object_add(port, "unreadable", o);
+	if (part && part->error)
+		json_object_string_add(port, "error", safe_strerror(part->error));
+	else
+		json_object_object_add(port, "error", NULL);
+
+	if (seen && part->facts.pvid)
+		json_object_int_add(port, "pvid", part->facts.pvid);
+	else
+		json_object_object_add(port, "pvid", NULL);
+	if (seen)
+		rows = json_object_new_array();
+	for (uint32_t i = 0; seen && i < part->facts.count; i++) {
+		const struct zevpn_port_row *row = &part->facts.rows[i];
+
+		o = json_object_new_object();
+		json_object_int_add(o, "vlan", row->vlan);
+		json_object_int_add(o, "end", row->end);
+		if (row->vni)
+			json_object_int_add(o, "vni", row->vni);
+		else
+			json_object_object_add(o, "vni", NULL);
+		json_object_string_add(o, "state", zevpn_vlan_state_name(row->state));
+		json_object_array_add(rows, o);
+	}
+	json_object_object_add(port, "vlans", rows);
+}
+
+/* The same as text: a line for the port and one for each row, all indented */
+static void dev_port_text(struct vty *vty, const struct zevpn_port_view *view)
+{
+	const struct zevpn_port_part *part = view->part;
+
+	vty_out(vty, "  Port: %s", zevpn_port_standing_name(zevpn_port_standing(view)));
+	if (!part) {
+		vty_out(vty, "\n");
+		return;
+	}
+	if (part->seen)
+		vty_out(vty, ", seen %" PRId64 " ms ago", dev_msec_ago(part->seen_at));
+	else
+		vty_out(vty, ", not seen yet");
+	if (part->why)
+		vty_out(vty, ", asked again since %" PRId64 " ms: %s",
+			dev_msec_ago(part->doubt_since), zevpn_port_why_name(part->why));
+	if (part->error)
+		vty_out(vty, " (%s)", safe_strerror(part->error));
+	if (part->unreadable)
+		vty_out(vty, ", unreadable %u times: %s", part->unreadable,
+			zevpn_port_bad_name(part->bad));
+	if (part->seen && part->facts.pvid)
+		vty_out(vty, ", PVID %u", part->facts.pvid);
+	else if (part->seen)
+		vty_out(vty, ", PVID none");
+	vty_out(vty, "\n");
+	for (uint32_t i = 0; i < part->facts.count; i++) {
+		const struct zevpn_port_row *row = &part->facts.rows[i];
+
+		vty_out(vty, "    VLAN %u", row->vlan);
+		if (row->end != row->vlan)
+			vty_out(vty, "-%u", row->end);
+		if (row->vni)
+			vty_out(vty, " VNI %u", row->vni);
+		if (row->vni && row->end != row->vlan)
+			vty_out(vty, "-%u", row->vni + row->end - row->vlan);
+		vty_out(vty, " %s\n", zevpn_vlan_state_name(row->state));
+	}
+}
+
 static void dev_show_json(const struct zevpn_dev_record *r, void *arg)
 {
 	json_object *devices = arg, *d = json_object_new_object(), *o;
 	const struct zevpn_dev_attachment *a = &r->attachment;
 	struct dev_shown shown[DEV_SHOWN_MAX];
 	unsigned int n = dev_facts_shown(r, shown);
+	struct zevpn_port_view view;
 	char flags[16];
 
 	json_object_int_add(d, "ifindex", r->ifindex);
@@ -3316,6 +3424,8 @@ static void dev_show_json(const struct zevpn_dev_record *r, void *arg)
 	json_object_object_add(d, "lowerLink", o);
 	for (unsigned int i = 0; i < n; i++)
 		dev_fact_json(d, &shown[i]);
+	if (zevpn_port_view_of(r->ifindex, &view))
+		dev_port_json(d, &view);
 	json_object_array_add(devices, d);
 }
 
@@ -3325,6 +3435,7 @@ static void dev_show_text(const struct zevpn_dev_record *r, void *arg)
 	const struct zevpn_dev_attachment *a = &r->attachment;
 	struct dev_shown shown[DEV_SHOWN_MAX];
 	unsigned int n = dev_facts_shown(r, shown);
+	struct zevpn_port_view view;
 	char master[64] = "-", link[32];
 
 	if (a->state == ZEVPN_MASTER_BOUND)
@@ -3346,6 +3457,8 @@ static void dev_show_text(const struct zevpn_dev_record *r, void *arg)
 	for (unsigned int i = 0; i < n; i++)
 		vty_out(vty, " %s %s%s", shown[i].name, dev_fact_text(&shown[i]),
 			i + 1 < n ? "," : "\n");
+	if (zevpn_port_view_of(r->ifindex, &view))
+		dev_port_text(vty, &view);
 }
 
 /* no message of the family was taken */

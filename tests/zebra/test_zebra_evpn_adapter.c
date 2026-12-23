@@ -12,7 +12,9 @@
 
 #include <zebra.h>
 
+#include <sys/syscall.h>
 #include <linux/if.h>
+#include <linux/if_bridge.h>
 #include <linux/rtnetlink.h>
 
 #include "lib/buffer.h"
@@ -21,6 +23,8 @@
 #include "lib/frrevent.h"
 #include "lib/json.h"
 #include "lib/memory.h"
+#include "lib/monotime.h"
+#include "lib/netlink_parser.h"
 #include "lib/printfrr.h"
 #include "lib/privs.h"
 #include "lib/wheel.h"
@@ -1858,6 +1862,652 @@ static void device_record_kind_facts(void)
 	      device_shows("fbrdev", untold));
 }
 
+/*
+ * The VLANs of a VXLAN port. The monotonic clock stands still and only the
+ * case moves it, each question of zebra is held here, and its answer goes
+ * through zebra's result loop when the case gives it.
+ */
+static bool clock_held;
+static int64_t clock_usec;
+
+int clock_gettime(clockid_t id, struct timespec *ts)
+{
+	if (id != CLOCK_MONOTONIC || !clock_held)
+		return syscall(SYS_clock_gettime, id, ts);
+	ts->tv_sec = clock_usec / 1000000;
+	ts->tv_nsec = clock_usec % 1000000 * 1000;
+	return 0;
+}
+
+static struct {
+	/* how many questions there were, and the last one */
+	int count;
+	unsigned int ports;
+	struct dplane_port_vlan_ask asks[DPLANE_PORT_VLAN_PORTS];
+	/* the dataplane takes none */
+	bool refused;
+} question;
+
+/* What the context that goes through the result loop has */
+static struct {
+	struct dplane_port_vlan ports[DPLANE_PORT_VLAN_PORTS];
+	unsigned int count;
+	int64_t usec;
+} answer;
+
+__typeof__(dplane_port_vlan_read) __wrap_dplane_port_vlan_read;
+__typeof__(dplane_ctx_get_port_vlans) __wrap_dplane_ctx_get_port_vlans;
+__typeof__(dplane_ctx_get_port_vlan_read_usec) __wrap_dplane_ctx_get_port_vlan_read_usec;
+
+enum zebra_dplane_result __wrap_dplane_port_vlan_read(const struct dplane_port_vlan_ask *asks,
+						      unsigned int count)
+{
+	question.count++;
+	question.ports = count;
+	memcpy(question.asks, asks, count * sizeof(*asks));
+	return question.refused ? ZEBRA_DPLANE_REQUEST_FAILURE : ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+struct dplane_port_vlan *__wrap_dplane_ctx_get_port_vlans(struct zebra_dplane_ctx *ctx,
+							  unsigned int *count)
+{
+	*count = answer.count;
+	return answer.ports;
+}
+
+int64_t __wrap_dplane_ctx_get_port_vlan_read_usec(const struct zebra_dplane_ctx *ctx)
+{
+	return answer.usec;
+}
+
+static void sentinel(struct event *event)
+{
+	*(bool *)EVENT_ARG(event) = true;
+}
+
+/* Everything zebra has to do at this time */
+static void port_run(void)
+{
+	/* an event can add one: the result loop, then the next question */
+	for (int i = 0; i < 5; i++) {
+		struct event event;
+		bool done = false;
+
+		event_add_event(zrouter.master, sentinel, &done, 0, NULL);
+		while (!done && event_fetch(zrouter.master, &event))
+			event_call(&event);
+	}
+}
+
+static void port_wait(int64_t usec)
+{
+	clock_usec += usec;
+	port_run();
+}
+
+/* A read of one VLAN, with a tunnel id or, below 0, none */
+struct one_vlan {
+	vlanid_t vlan;
+	int64_t id;
+};
+
+static char port_msgs[DPLANE_PORT_VLAN_READS][256];
+
+static void port_read_of(int read, ifindex_t ifindex, const struct one_vlan *v, int err)
+{
+	struct dplane_port_vlan_dump *dump = &answer.ports[0].reads[read];
+	struct nlmsghdr *h = (struct nlmsghdr *)port_msgs[read];
+	struct br_vlan_msg *bvm = NLMSG_DATA(h);
+	struct bridge_vlan_info info = {};
+	struct rtattr *entry, *tunnel;
+
+	dump->asked = true;
+	dump->answered = true;
+	dump->err = err;
+	if (err)
+		return;
+	memset(h, 0, sizeof(port_msgs[read]));
+	h->nlmsg_len = NLMSG_LENGTH(sizeof(*bvm));
+	h->nlmsg_type = RTM_NEWVLAN;
+	bvm->family = AF_BRIDGE;
+	bvm->ifindex = ifindex;
+	info.vid = v->vlan;
+	if (v->vlan) {
+		entry = nl_attr_nest(h, sizeof(port_msgs[read]), BRIDGE_VLANDB_ENTRY);
+		nl_attr_put(h, sizeof(port_msgs[read]), BRIDGE_VLANDB_ENTRY_INFO, &info,
+			    sizeof(info));
+		nl_attr_put8(h, sizeof(port_msgs[read]), BRIDGE_VLANDB_ENTRY_STATE,
+			     BR_STATE_FORWARDING);
+		if (v->id >= 0) {
+			tunnel = nl_attr_nest(h, sizeof(port_msgs[read]),
+					      BRIDGE_VLANDB_ENTRY_TUNNEL_INFO);
+			nl_attr_put32(h, sizeof(port_msgs[read]), BRIDGE_VLANDB_TINFO_ID, v->id);
+			nl_attr_nest_end(h, tunnel);
+		}
+		nl_attr_nest_end(h, entry);
+	}
+	dump->msgs = port_msgs[read];
+	dump->len = NLMSG_ALIGN(h->nlmsg_len);
+}
+
+/* The last question comes back, its reads took usec */
+static void port_back(int64_t usec)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+	dplane_ctx_set_op(ctx, DPLANE_OP_PORT_VLAN_READ);
+	answer.usec = usec;
+	dplane_provider_enqueue_to_zebra(ctx);
+	port_run();
+}
+
+/* What the last question asked, with no port read */
+static void port_unread(void)
+{
+	memset(&answer, 0, sizeof(answer));
+	answer.count = question.ports;
+	for (unsigned int i = 0; i < question.ports; i++)
+		answer.ports[i].ask = question.asks[i];
+}
+
+/* The first port of the last question was read, both reads say v or have err */
+static void port_answer(const struct one_vlan *v, int err, int64_t usec)
+{
+	port_unread();
+	monotime(&answer.ports[0].began);
+	for (int i = 0; i < DPLANE_PORT_VLAN_READS; i++)
+		if (!i || !err)
+			port_read_of(i, question.asks[0].ifindex, v, err);
+	port_back(usec);
+}
+
+/* Something of a device's "port" in the JSON show, NULL for null or nothing */
+static const char *port_says(const char *name, const char *key, const char *of)
+{
+	static char said[512];
+	char *out = device_show_by("show evpn device json");
+	json_object *js = json_tokener_parse(out), *devs, *v;
+	const char *is = NULL;
+
+	assert(js && json_object_object_get_ex(js, "devices", &devs));
+	for (size_t i = 0; i < json_object_array_length(devs); i++) {
+		json_object *d = json_object_array_get_idx(devs, i);
+
+		json_object_object_get_ex(d, "name", &v);
+		if (strcmp(json_object_get_string(v), name))
+			continue;
+		if (json_object_object_get_ex(d, "port", &v) &&
+		    json_object_object_get_ex(v, key, &v) && v &&
+		    (!of || (json_object_object_get_ex(v, of, &v) && v))) {
+			strlcpy(said, json_object_to_json_string(v), sizeof(said));
+			is = said;
+		}
+	}
+	json_object_put(js);
+	XFREE(MTYPE_TMP, out);
+	return is;
+}
+
+static bool port_is(const char *name, const char *key, const char *of, const char *want)
+{
+	const char *is = port_says(name, key, of);
+
+	if (is && want && !strcmp(is, want))
+		return true;
+	if (!is && !want)
+		return true;
+	printf("%s: %s is %s, not %s\n", name, key, is ? is : "null", want ? want : "null");
+	return false;
+}
+
+#define ROWS_NONE "[ ]"
+#define ROW(vlan, vni)                                                                            \
+	"[ { \"vlan\": " vlan ", \"end\": " vlan ", \"vni\": " vni                                \
+	", \"state\": \"forwarding\" } ]"
+
+/* Not seen, or these rows with no reason to doubt them */
+static bool port_seen(const char *name, const char *rows)
+{
+	return port_is(name, "seen", NULL, rows ? "true" : "false") &&
+	       port_is(name, "vlans", NULL, rows) &&
+	       (!rows || port_is(name, "askedAgain", NULL, NULL));
+}
+
+/* zebra asked once more since then, for this one port */
+static bool port_asked(int before, ifindex_t ifindex)
+{
+	return question.count == before + 1 && question.ports == 1 &&
+	       question.asks[0].ifindex == ifindex;
+}
+
+/* A message about the VLANs of a port, by the result loop */
+static void port_bell(enum dplane_op_e op, ifindex_t ifindex)
+{
+	struct zebra_vxlan_vlan_array *none = XCALLOC(MTYPE_VLAN_CHANGE_ARR, sizeof(*none));
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+	dplane_ctx_set_op(ctx, op);
+	dplane_ctx_set_vlan_ifindex(ctx, ifindex);
+	dplane_ctx_set_vxlan_vlan_array(ctx, none);
+	dplane_provider_enqueue_to_zebra(ctx);
+	port_run();
+}
+
+#define PORT_BR	 6001
+#define PORT_BR2 6002
+#define PORT_VX	 6003
+#define PORT_VX2 6004
+
+static const struct one_vlan vlan_10 = { 10, 1 }, vlan_20 = { 20, 2020 }, vlan_zero = { 30, 0 };
+
+static void port_seen_and_asked_again(void)
+{
+	struct zevpn_dev_record r;
+	int before = question.count;
+	bool ok;
+
+	rec_new(PORT_BR, "pbr1", ZEBRA_IF_BRIDGE, 0);
+	rec_new(PORT_BR2, "pbr2", ZEBRA_IF_BRIDGE, 0);
+	rec_new(PORT_VX, "pvx", ZEBRA_IF_VXLAN, 0);
+	port_run();
+	check("port: a VXLAN device in no bridge is not asked for",
+	      question.count == before && port_is("pvx", "standing", NULL, "\"none\"") &&
+		      port_seen("pvx", NULL) && !port_says("pbr1", "standing", NULL));
+
+	rec_new(PORT_VX, "pvx", ZEBRA_IF_VXLAN, PORT_BR);
+	port_run();
+	assert(rec_of(PORT_VX, &r));
+	check("port: one that joins a bridge is asked for at once, by its numbers, and is not seen yet",
+	      port_asked(before, PORT_VX) && question.asks[0].incarnation == r.incarnation &&
+		      question.asks[0].attachment == r.attachment.number &&
+		      port_is("pvx", "standing", NULL, "\"current\"") && port_seen("pvx", NULL));
+	port_answer(&vlan_10, 0, 1000);
+	check("port: an answer whose two reads say the same is what was seen",
+	      port_seen("pvx", ROW("10", "1")));
+
+	/* each message about it, by the way it comes */
+	ok = true;
+	for (int i = 0; i < 3; i++) {
+		before = question.count;
+		if (i == 0)
+			port_bell(DPLANE_OP_VLAN_INSTALL, PORT_VX);
+		else if (i == 1)
+			port_bell(DPLANE_OP_VLAN_DELETE, PORT_VX);
+		else
+			dev_msg(DPLANE_OP_INTF_INSTALL, AF_BRIDGE, PORT_VX, "pvx", ZEBRA_IF_VXLAN,
+				PORT_BR, 0, false);
+		port_run();
+		ok = ok && port_is("pvx", "askedAgain", "why", "\"a message\"") &&
+		     question.count == before;
+		port_wait(99999);
+		ok = ok && question.count == before;
+		port_wait(1);
+		ok = ok && port_asked(before, PORT_VX);
+		port_answer(i % 2 ? &vlan_10 : &vlan_20, 0, 1000);
+		ok = ok && port_seen("pvx", i % 2 ? ROW("10", "1") : ROW("20", "2020"));
+	}
+	check("port: each kind of message about it has it asked again 100 ms after it was asked",
+	      ok);
+
+	before = question.count;
+	port_wait(29999999);
+	ok = question.count == before;
+	port_wait(1);
+	check("port: without a message it is asked again after 30 s",
+	      ok && port_asked(before, PORT_VX));
+	port_answer(&(struct one_vlan){}, 0, 1000);
+	check("port: one without VLANs is seen and has none", port_seen("pvx", ROWS_NONE));
+}
+
+/* Answers that are not taken: the record stays, and the port has its hold */
+static void port_not_taken(void)
+{
+	int before;
+	char *show;
+	bool ok;
+
+	port_wait(30000000);
+	port_answer(&vlan_10, 0, 1000);
+	port_wait(30000000);
+	before = question.count;
+	port_answer(&vlan_zero, 0, 1000);
+	ok = port_is("pvx", "vlans", NULL, ROW("10", "1")) &&
+	     port_is("pvx", "askedAgain", "why", "\"unreadable\"") &&
+	     port_is("pvx", "unreadable", "count", "1") &&
+	     port_is("pvx", "unreadable", "what", "\"a tunnel id outside 1 to 16777215\"");
+	port_bell(DPLANE_OP_VLAN_INSTALL, PORT_VX);
+	port_wait(199999);
+	ok = ok && question.count == before;
+	port_wait(1);
+	check("port: an answer that cannot be read leaves the record, a message does not cut its hold",
+	      ok && port_asked(before, PORT_VX));
+
+	port_answer(NULL, -EOPNOTSUPP, 1000);
+	ok = port_is("pvx", "vlans", NULL, ROW("10", "1")) &&
+	     port_is("pvx", "askedAgain", "why", "\"an error of the kernel\"") &&
+	     port_is("pvx", "error", NULL, "\"Operation not supported\"");
+	for (int i = 0; i < 4; i++) {
+		int64_t hold = MIN(400000 << i, 1000000);
+
+		before = question.count;
+		port_wait(hold - 1);
+		ok = ok && question.count == before;
+		port_wait(1);
+		ok = ok && port_asked(before, PORT_VX);
+		port_answer(NULL, -EOPNOTSUPP, 1000);
+	}
+	check("port: a kernel that refuses the request is asked once a second", ok);
+
+	/* the same errno: the kernel's own, or that of a second read without an end */
+	port_wait(1000000);
+	port_unread();
+	port_read_of(0, PORT_VX, &vlan_20, 0);
+	port_read_of(1, PORT_VX, &vlan_20, -EIO);
+	port_back(1000);
+	ok = port_is("pvx", "askedAgain", "why", "\"an error of the kernel\"") &&
+	     port_is("pvx", "error", NULL, "\"Input\\/output error\"");
+	port_wait(1000000);
+	port_unread();
+	port_read_of(0, PORT_VX, &vlan_20, 0);
+	port_read_of(1, PORT_VX, &vlan_20, -EIO);
+	answer.ports[0].reads[1].answered = false;
+	port_back(1000);
+	check("port: a read without its end is told apart from an error with the same number",
+	      ok && port_is("pvx", "askedAgain", "why", "\"an answer that is not whole\"") &&
+		      port_is("pvx", "error", NULL, NULL));
+	port_wait(1000000);
+	port_unread();
+	port_read_of(0, PORT_VX, &vlan_20, 0);
+	port_read_of(1, PORT_VX, &vlan_10, 0);
+	port_back(1000);
+	ok = port_is("pvx", "askedAgain", "why", "\"two reads that differ\"") &&
+	     port_is("pvx", "vlans", NULL, ROW("10", "1"));
+	show = device_show_by("show evpn device");
+	check("port: why answers could not be read is told until one is taken, whatever came behind them",
+	      port_is("pvx", "unreadable", "count", "1") &&
+		      port_is("pvx", "unreadable", "what",
+			      "\"a tunnel id outside 1 to 16777215\"") &&
+		      strstr(show, "unreadable 1 times: a tunnel id outside 1 to 16777215"));
+	XFREE(MTYPE_TMP, show);
+	port_wait(1000000);
+	port_answer(&vlan_20, 0, 1000);
+	check("port: two reads that differ are not taken, the next answer is",
+	      ok && port_seen("pvx", ROW("20", "2020")) &&
+		      port_is("pvx", "unreadable", NULL, NULL));
+}
+
+/* A question ends once, however it comes back */
+static void port_question_ends(void)
+{
+	int before;
+	bool ok;
+
+	port_wait(30000000);
+	before = question.count;
+	port_unread();
+	port_back(0);
+	ok = port_is("pvx", "askedAgain", "why", "\"not read\"") &&
+	     port_is("pvx", "vlans", NULL, ROW("20", "2020"));
+	port_wait(199999);
+	ok = ok && question.count == before;
+	question.refused = true;
+	port_wait(1);
+	check("port: a question that a provider skipped ends, its port has a hold",
+	      ok && question.count == before + 1);
+
+	before = question.count;
+	ok = port_is("pvx", "askedAgain", "why", "\"not read\"");
+	port_wait(399999);
+	ok = ok && question.count == before;
+	question.refused = false;
+	port_wait(1);
+	check("port: so does one that could not be queued", ok && port_asked(before, PORT_VX));
+
+	/* another port while the question waits behind a queue */
+	before = question.count;
+	rec_new(PORT_VX2, "pvy", ZEBRA_IF_VXLAN, PORT_BR);
+	port_wait(15000000);
+	ok = question.count == before;
+	port_answer(&vlan_20, 0, 5000);
+	ok = ok && question.count == before;
+	port_wait(19999);
+	ok = ok && question.count == before;
+	port_wait(1);
+	check("port: behind 15 s in a queue the pause is four times the read time",
+	      ok && port_asked(before, PORT_VX2));
+
+	/* the device goes while the question names it */
+	before = question.count;
+	rec_del(PORT_VX2, "pvy");
+	port_bell(DPLANE_OP_VLAN_INSTALL, PORT_VX);
+	port_wait(1000000);
+	ok = question.count == before;
+	port_answer(&vlan_10, 0, 1000);
+	port_wait(4000);
+	check("port: a question whose only port is gone ends, the next one goes out",
+	      ok && port_asked(before, PORT_VX) &&
+		      port_is("pvx", "vlans", NULL, ROW("20", "2020")));
+	port_answer(&vlan_20, 0, 1000);
+}
+
+/* The port that was read is gone, the other one was not reached */
+static void port_reached_is_gone(void)
+{
+	int before;
+	bool ok;
+
+	port_wait(30000000);
+	port_answer(&vlan_20, 0, 1000);
+	rec_new(PORT_VX2, "pvy", ZEBRA_IF_VXLAN, PORT_BR);
+	port_wait(4000);
+	port_answer(&vlan_20, 0, 1000);
+	port_wait(30000000);
+	ok = question.ports == 2 && question.asks[0].ifindex == PORT_VX;
+	before = question.count;
+	port_unread();
+	port_read_of(0, PORT_VX, &vlan_20, 0);
+	port_read_of(1, PORT_VX, &vlan_20, 0);
+	rec_del(PORT_VX, "pvx");
+	port_back(1000);
+	ok = ok && port_is("pvy", "askedAgain", NULL, NULL) && question.count == before;
+	port_wait(4000);
+	check("port: one that was not reached has no hold, also if the one that was read is gone",
+	      ok && port_asked(before, PORT_VX2));
+	port_answer(&vlan_20, 0, 1000);
+	rec_del(PORT_VX2, "pvy");
+	rec_new(PORT_VX, "pvx", ZEBRA_IF_VXLAN, PORT_BR);
+	port_wait(4000);
+	port_answer(&vlan_20, 0, 1000);
+}
+
+static void port_moves(void)
+{
+	int before;
+	bool ok;
+
+	/* the kernel moved the device, its message about that is still to come */
+	port_wait(30000000);
+	port_answer(&vlan_10, 0, 1000);
+	ok = port_seen("pvx", ROW("10", "1"));
+	port_wait(30000000);
+	before = question.count;
+	rec_new(PORT_VX, "pvx", ZEBRA_IF_VXLAN, PORT_BR2);
+	port_run();
+	ok = ok && port_seen("pvx", NULL) && question.count == before;
+	port_answer(&vlan_10, 0, 1000);
+	check("port: a new attachment is not seen yet, and the answer about the old one is dropped",
+	      ok && port_seen("pvx", NULL) && port_is("pvx", "standing", NULL, "\"current\""));
+	port_wait(4000);
+	ok = port_asked(before, PORT_VX);
+	port_answer(&vlan_20, 0, 1000);
+	check("port: it is asked for right behind that", ok && port_seen("pvx", ROW("20", "2020")));
+
+	/* it leaves the bridge and comes back while a question is out */
+	port_wait(30000000);
+	rec_new(PORT_VX, "pvx", ZEBRA_IF_VXLAN, 0);
+	ok = port_seen("pvx", NULL) && port_is("pvx", "standing", NULL, "\"none\"");
+	rec_new(PORT_VX, "pvx", ZEBRA_IF_VXLAN, PORT_BR2);
+	port_answer(&vlan_10, 0, 1000);
+	check("port: one that left and came back gets no answer from before",
+	      ok && port_seen("pvx", NULL));
+	port_wait(4000);
+	port_answer(&vlan_20, 0, 1000);
+
+	rec_del(PORT_BR2, "pbr2");
+	check("port: when its bridge is gone it is ended",
+	      port_is("pvx", "standing", NULL, "\"ended\""));
+	rec_new(PORT_BR2, "pbr3", ZEBRA_IF_DUMMY, 0);
+	rec_new(PORT_VX, "pvx", ZEBRA_IF_VXLAN, PORT_BR2);
+	check("port: with a master that is no bridge its facts contradict each other",
+	      port_is("pvx", "standing", NULL, "\"contradiction\""));
+	rec_new(PORT_VX, "pvx", ZEBRA_IF_VXLAN, 6100);
+	check("port: with a master that zebra has no record of it waits",
+	      port_is("pvx", "standing", NULL, "\"waiting\""));
+	port_run();
+	if (question.ports)
+		port_answer(&vlan_20, 0, 1000);
+}
+
+/* The counter of attachments at its end, as long as the case wants it */
+static bool no_number;
+
+__typeof__(zevpn_dev_step) __real_zevpn_dev_step;
+__typeof__(zevpn_dev_step) __wrap_zevpn_dev_step;
+
+struct zevpn_dev_out __wrap_zevpn_dev_step(bool terminated, const struct zevpn_dev_record *record,
+					   int64_t master_incarnation,
+					   struct zevpn_dev_counters counters,
+					   const struct zevpn_dev_event *event)
+{
+	struct zevpn_dev_counters real = counters;
+	struct zevpn_dev_out out;
+
+	if (no_number)
+		counters.attachment = INT64_MAX;
+	out = __real_zevpn_dev_step(terminated, record, master_incarnation, counters, event);
+	if (no_number)
+		out.counters = real;
+	return out;
+}
+
+static void port_refused(void)
+{
+	int before;
+	bool ok;
+
+	rec_new(PORT_VX, "pvx", ZEBRA_IF_VXLAN, PORT_BR);
+	port_wait(30000000);
+	port_answer(&vlan_10, 0, 1000);
+	ok = port_seen("pvx", ROW("10", "1"));
+	before = question.count;
+	no_number = true;
+	rec_new(PORT_VX, "pvx", ZEBRA_IF_VXLAN, 6100);
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_BRIDGE, PORT_VX, "pvx", ZEBRA_IF_VXLAN, 6100, 0, false);
+	port_wait(60000000);
+	check("port: an attachment that gets no number is refused and nothing is kept or asked",
+	      ok && port_is("pvx", "standing", NULL, "\"refused\"") && port_seen("pvx", NULL) &&
+		      question.count == before);
+	rec_new(PORT_VX, "pvx", ZEBRA_IF_VXLAN, PORT_BR);
+	port_wait(60000000);
+	check("port: back in the bridge of its record it stays refused",
+	      port_is("pvx", "standing", NULL, "\"refused\"") && port_seen("pvx", NULL) &&
+		      question.count == before);
+	no_number = false;
+	rec_del(PORT_VX, "pvx");
+	rec_new(PORT_VX, "pvx", ZEBRA_IF_VXLAN, PORT_BR);
+	port_run();
+	check("port: a device made with numbers again is a port again, not seen yet",
+	      port_is("pvx", "standing", NULL, "\"current\"") && port_seen("pvx", NULL) &&
+		      port_asked(before, PORT_VX));
+	port_answer(&vlan_10, 0, 1000);
+}
+
+/* More ports than one question names: every one is asked in turn */
+static void port_many(void)
+{
+	enum { MANY = 100 };
+	int asked[MANY] = {};
+	int64_t start;
+	bool ok = true;
+	char name[16];
+
+	for (int i = 0; i < MANY; i++) {
+		snprintfrr(name, sizeof(name), "pm%d", i);
+		rec_new(6200 + i, name, ZEBRA_IF_VXLAN, PORT_BR);
+	}
+	port_wait(4000);
+	start = clock_usec;
+	for (int n = 0; n < 200 && question.ports; n++) {
+		int before = question.count;
+
+		ok = ok && question.ports <= DPLANE_PORT_VLAN_PORTS;
+		if (question.asks[0].ifindex >= 6200)
+			asked[question.asks[0].ifindex - 6200]++;
+		/* only the first one was read */
+		port_answer(&vlan_10, 0, 1000);
+		port_wait(4000);
+		if (question.count == before)
+			break;
+	}
+	for (int i = 0; i < MANY; i++)
+		ok = ok && asked[i] == 1;
+	check("port: of 100 ports each is asked once, one after the other",
+	      ok && clock_usec - start <= (MANY + 10) * 4000);
+	for (int i = 0; i < MANY; i++) {
+		snprintfrr(name, sizeof(name), "pm%d", i);
+		rec_del(6200 + i, name);
+	}
+	port_run();
+}
+
+/* zebra ends with a question out, its answer in the queue and one due */
+static void port_end_of_zebra(void)
+{
+	int before;
+
+	port_wait(30000000);
+	before = question.count;
+	port_unread();
+	atomic_store_explicit(&zrouter.in_shutdown, true, memory_order_relaxed);
+	port_back(1000);
+	rec_new(PORT_VX2, "pvy", ZEBRA_IF_VXLAN, PORT_BR);
+	port_wait(60000000);
+	check("port: no question goes out once zebra shuts down", question.count == before);
+}
+
+static void vxlan_walker(const struct zevpn_dev_record *r, void *arg)
+{
+	struct zevpn_dev_record **found = arg;
+
+	if (r->kind == ZEBRA_IF_VXLAN)
+		*darr_append(*found) = *r;
+}
+
+static void vxlan_ports(void)
+{
+	struct zevpn_dev_record *left = NULL, *r;
+	struct timeval now;
+
+	/* the ports of the cases before are not asked for */
+	zevpn_dev_walk(vxlan_walker, &left);
+	darr_foreach_p (left, r)
+		rec_del(r->ifindex, r->name);
+	darr_free(left);
+
+	monotime(&now);
+	clock_usec = now.tv_sec * INT64_C(1000000) + now.tv_usec;
+	clock_held = true;
+	port_run();
+	port_seen_and_asked_again();
+	port_not_taken();
+	port_question_ends();
+	port_reached_is_gone();
+	port_moves();
+	port_refused();
+	port_many();
+	port_end_of_zebra();
+}
+
 static void device_record_terminate(void)
 {
 	struct zevpn_dev_record r;
@@ -2303,6 +2953,7 @@ int main(int argc, char **argv)
 	device_record_text();
 	device_record_vxlan_facts();
 	device_record_kind_facts();
+	vxlan_ports();
 	device_record_terminate();
 
 	printf("end.\n");

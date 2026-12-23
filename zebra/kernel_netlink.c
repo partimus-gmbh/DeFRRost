@@ -811,7 +811,8 @@ static int netlink_recv_msg(struct nlsock *nl, struct msghdr *msg)
  * sent, NULL if not known: the echo carries no more than the header.
  */
 static bool netlink_error_is_expected(const struct nlsock *nl, const struct nlmsghdr *hdr,
-				      const struct nlmsghdr *req, int errnum, bool is_cmd)
+				      const struct nlmsghdr *req, int errnum, bool is_cmd,
+				      bool startup)
 {
 	int msg_type = hdr->nlmsg_type;
 
@@ -834,6 +835,13 @@ static bool netlink_error_is_expected(const struct nlsock *nl, const struct nlms
 		case RTM_DELTUNNEL:
 		case RTM_GETTUNNEL:
 			return -errnum == EOPNOTSUPP;
+		case RTM_GETVLAN:
+			/*
+			 * a port that has just left its bridge, a kernel without
+			 * the dump: who asks has the errno and tells of it. The
+			 * read at the start does not tell the kernel's words
+			 */
+			return !startup;
 		case RTM_NEWQDISC:
 			/* a create only where none is (a clsact) found one */
 			return -errnum == EEXIST && (hdr->nlmsg_flags & NLM_F_EXCL);
@@ -891,6 +899,8 @@ static int netlink_parse_error(const struct nlsock *nl, struct nlmsghdr *h,
 	struct nlmsgerr *err = (struct nlmsgerr *)NLMSG_DATA(h);
 	int errnum = err->error;
 	int msg_type = err->msg.nlmsg_type;
+	/* else the type is a number of generic netlink's, which can be the same */
+	bool rtnl = nl->proto == NETLINK_ROUTE;
 	bool expected;
 
 	if (nl_errno)
@@ -910,7 +920,7 @@ static int netlink_parse_error(const struct nlsock *nl, struct nlmsghdr *h,
 	 * Parse the extended information before we actually handle it. At this
 	 * point in time we do not do anything other than report the issue.
 	 */
-	expected = errnum && netlink_error_is_expected(nl, &err->msg, req, errnum, is_cmd);
+	expected = errnum && netlink_error_is_expected(nl, &err->msg, req, errnum, is_cmd, startup);
 
 	if (h->nlmsg_flags & NLM_F_ACK_TLVS)
 		netlink_parse_extended_ack(h, nl->proto, expected);
@@ -953,9 +963,8 @@ static int netlink_parse_error(const struct nlsock *nl, struct nlmsghdr *h,
 	 * link-local.  The kernel should have already deleted the neighbor so
 	 * do not log these as an error.
 	 */
-	if (msg_type == RTM_DELNEIGH
-	    || (is_cmd && msg_type == RTM_NEWROUTE
-		&& (-errnum == ESRCH || -errnum == ENETUNREACH))) {
+	if (rtnl && (msg_type == RTM_DELNEIGH || (is_cmd && msg_type == RTM_NEWROUTE &&
+						  (-errnum == ESRCH || -errnum == ENETUNREACH)))) {
 		/*
 		 * This is known to happen in some situations, don't log as
 		 * error.
@@ -966,8 +975,7 @@ static int netlink_parse_error(const struct nlsock *nl, struct nlmsghdr *h,
 				   nl_msg_type_to_str_sock(msg_type, nl->proto), msg_type,
 				   err->msg.nlmsg_seq, err->msg.nlmsg_pid);
 	} else {
-		if ((msg_type != RTM_GETNEXTHOP && msg_type != RTM_GETVLAN) ||
-		    !startup)
+		if (!rtnl || !startup || (msg_type != RTM_GETNEXTHOP && msg_type != RTM_GETVLAN))
 			flog_err(EC_ZEBRA_UNEXPECTED_MESSAGE,
 				 "%s error: %s, type=%s(%u), seq=%u, pid=%u", nl->name,
 				 safe_strerror(-errnum),
@@ -1188,10 +1196,11 @@ int netlink_read_entry(netlink_parse_filter_t filter, struct nlsock *nl,
 
 int netlink_table_read(const struct netlink_table *t)
 {
+	const int most = t->once ? 1 : NETLINK_TABLE_TRIES;
 	struct netlink_table_buf b = {};
 	int err = 0;
 
-	for (int tries = 0; tries < NETLINK_TABLE_TRIES; tries++) {
+	for (int tries = 0; tries < most; tries++) {
 		struct netlink_read rd = { .seq = t->seq + tries, .expect = NETLINK_EXPECT_TABLE };
 		int sent;
 
@@ -1199,6 +1208,8 @@ int netlink_table_read(const struct netlink_table *t)
 		sent = t->request(t, &rd);
 		err = netlink_read_reply(netlink_table_collect, t->nl, t->dp_info, &rd, sent,
 					 t->startup, &b);
+		if (t->answered)
+			*t->answered = rd.answered;
 		if (!err) {
 			/* the whole table: now its entries count */
 			for (size_t at = 0; at < b.len;) {
@@ -1217,6 +1228,8 @@ int netlink_table_read(const struct netlink_table *t)
 			break;
 		if (!rd.done)
 			netlink_table_settle(t->nl, rd.seq);
+		if (t->once)
+			break;
 		if (tries + 1 < NETLINK_TABLE_TRIES)
 			zlog_info("%s: read %d of %s did not get the kernel's whole table (%s), reading it again",
 				  t->nl->name, tries + 1, t->what, safe_strerror(-err));
@@ -1704,6 +1717,7 @@ static enum netlink_msg_status nl_put_msg(struct nl_batch *bth,
 	case DPLANE_OP_NEIGH_READ:
 	case DPLANE_OP_TC_QDISC_READ:
 	case DPLANE_OP_TC_FILTER_READ:
+	case DPLANE_OP_PORT_VLAN_READ:
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 	case DPLANE_OP_TC_FILTER_NOTIFY:
 	case DPLANE_OP_TUNNEL_NOTIFY:

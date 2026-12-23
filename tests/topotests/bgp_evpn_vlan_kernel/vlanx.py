@@ -23,19 +23,30 @@ JSON object: the kernel release and one record per step.
   messages are not looked at.
 - read PORT: RTM_GETVLAN for this one interface, a name or an index. The
   record has the rows, the number of messages, the error at the end and
-  whether a message had NLM_F_DUMP_INTR.
+  whether a message had NLM_F_DUMP_INTR. It keeps the answer itself in
+  "bytes": each netlink message in base64, the end mark or the error too.
+- read_plain PORT: the same request on a socket without strict checking.
+- read_zebra PORT: the request as zebra sends it, without strict checking
+  and with the attribute that asks for statistics.
 - read_then PORT CMD...: the same request, but CMD runs after the first
   message of the answer was taken. The rest of the answer follows, then
   the messages CMD caused.
+- tunnel VID ID [LAST LASTID]: maps a VLAN, or the VLANs VID to LAST, to a
+  tunnel ID as it is given, whatever its size. The record has the errno.
 - links PORT: the bridge family's link dump with VLANs, decoded for PORT.
 - storm SEED BURSTS MOVES FULL: a second process changes the VLANs 2 to
   FULL + 1 of vx0, and with MOVES moves it between br0 and br1, while this
   one reads the port again as long as a message names it. The record
   counts what the answers were worth, see storm().
+- pairs SEED BURSTS MOVES FULL: the same changes without a pause, and this
+  process reads the port twice in a row as zebra does, see pairs().
+
+The record of a read has the microseconds it took in "usec".
 
 A row is [first VLAN, last VLAN, flags, state, first VNI or null].
 """
 
+import base64
 import json
 import os
 import random
@@ -44,6 +55,7 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 
 RTM_NEWLINK, RTM_DELLINK, RTM_GETLINK, RTM_SETLINK = 16, 17, 18, 19
 RTM_NEWVLAN, RTM_DELVLAN, RTM_GETVLAN = 112, 113, 114
@@ -54,14 +66,16 @@ NETLINK_GET_STRICT_CHK = 12
 SO_RCVBUFFORCE = 33
 RTNLGRP_LINK, RTNLGRP_BRVLAN = 1, 33
 AF_BRIDGE = 7
-NLA_TYPE_MASK = 0x3FFF
+NLA_TYPE_MASK, NLA_F_NESTED = 0x3FFF, 0x8000
 
 IFLA_MASTER, IFLA_TXQLEN, IFLA_AF_SPEC, IFLA_EXT_MASK = 10, 13, 26, 29
 RTEXT_FILTER_BRVLAN = 2
 IFLA_BRIDGE_VLAN_INFO, IFLA_BRIDGE_VLAN_TUNNEL_INFO = 2, 3
 BRIDGE_VLANDB_ENTRY = 1
+DUMP_FLAGS, DUMPF_STATS = 1, 1
 ENTRY_INFO, ENTRY_RANGE, ENTRY_STATE, ENTRY_TUNNEL = 1, 2, 3, 4
-TINFO_ID = 1
+TINFO_ID, TINFO_VID, TINFO_FLAGS = 1, 2, 3
+VINFO_RANGE_BEGIN, VINFO_RANGE_END = 8, 16
 
 NAMES = {
     RTM_NEWLINK: "NEWLINK",
@@ -92,12 +106,18 @@ def attrs(b):
         o += (ln + 3) & ~3
 
 
-def messages(d):
+def whole_messages(d):
     o = 0
     while o + 16 <= len(d):
-        ln, t, fl, seq, _ = struct.unpack_from("IHHII", d, o)
-        yield t, fl, seq, d[o + 16 : o + ln]
+        ln = struct.unpack_from("I", d, o)[0]
+        yield d[o : o + ln]
         o += (ln + 3) & ~3
+
+
+def messages(d):
+    for m in whole_messages(d):
+        _, t, fl, seq, _ = struct.unpack_from("IHHII", m)
+        yield t, fl, seq, m[16:]
 
 
 def sh(cmd, stdin=None):
@@ -156,12 +176,16 @@ def link_vlans(body):
 class Request:
     """One request at a time, with its own sequence number."""
 
-    def __init__(self):
+    def __init__(self, strict=True, stats=False):
+        self.stats = stats
         self.s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0)
-        self.s.setsockopt(SOL_NETLINK, NETLINK_GET_STRICT_CHK, 1)
+        if strict:
+            self.s.setsockopt(SOL_NETLINK, NETLINK_GET_STRICT_CHK, 1)
         self.s.bind((0, 0))
         self.s.settimeout(TIMEOUT_S)
         self.seq = 0
+        self.taken = []
+        self.usec = 0
 
     def send(self, typ, flags, body):
         self.seq += 1
@@ -172,16 +196,21 @@ class Request:
 
     def dump(self, typ, body, between=None):
         """The bodies of a dump, its error and its interrupted mark. What
-        between does happens after the first message was taken."""
+        between does happens after the first message was taken. The
+        datagrams are in taken, the time from the request to the end in usec."""
         out, intr = [], False
+        self.taken = []
+        began = time.monotonic_ns()
         self.send(typ, NLM_F_DUMP, body)
         while True:
-            for t, fl, seq, b in messages(self.s.recv(1 << 20)):
+            self.taken.append(self.s.recv(1 << 20))
+            for t, fl, seq, b in messages(self.taken[-1]):
                 if seq != self.seq:
                     continue
                 intr = intr or bool(fl & NLM_F_DUMP_INTR)
                 if t in (NLMSG_DONE, NLMSG_ERROR):
                     err = struct.unpack_from("i", b)[0] if len(b) >= 4 else 0
+                    self.usec = (time.monotonic_ns() - began) // 1000
                     return out, -err, intr
                 out.append(b)
             if between:
@@ -191,6 +220,8 @@ class Request:
     def port(self, ifindex, between=None):
         """RTM_GETVLAN for one interface."""
         body = struct.pack("BBHI", AF_BRIDGE, 0, 0, ifindex)
+        if self.stats:
+            body += attr(DUMP_FLAGS, struct.pack("I", DUMPF_STATS))
         msgs, err, intr = self.dump(RTM_GETVLAN, body, between)
         rows = [r for b in msgs for r in vlan_rows(b)]
         named = sorted({struct.unpack_from("I", b, 4)[0] for b in msgs})
@@ -201,6 +232,34 @@ class Request:
             "intr": intr,
             "named": [ifname(i) for i in named],
         }
+
+    def port_bytes(self, ifindex, between=None):
+        """The same, with the kernel's messages as they came and the time."""
+        ans = self.port(ifindex, between)
+        ans["usec"] = self.usec
+        ans["bytes"] = [
+            base64.b64encode(m).decode() for d in self.taken for m in whole_messages(d)
+        ]
+        return ans
+
+    def tunnel(self, ifindex, vid, tid, last=None, last_tid=None):
+        """Maps VLANs to tunnel IDs. bridge(8) checks an ID, this does not."""
+        ends = [(vid, tid, 0)]
+        if last is not None:
+            ends = [(vid, tid, VINFO_RANGE_BEGIN), (last, last_tid, VINFO_RANGE_END)]
+        spec = b""
+        for v, i, flags in ends:
+            info = attr(TINFO_ID, struct.pack("I", i))
+            info += attr(TINFO_VID, struct.pack("H", v))
+            info += attr(TINFO_FLAGS, struct.pack("H", flags))
+            spec += attr(IFLA_BRIDGE_VLAN_TUNNEL_INFO | NLA_F_NESTED, info)
+        body = struct.pack("BBHiII", AF_BRIDGE, 0, 0, ifindex, 0, 0)
+        body += attr(IFLA_AF_SPEC | NLA_F_NESTED, spec)
+        self.send(RTM_SETLINK, NLM_F_ACK, body)
+        for t, _, seq, b in messages(self.s.recv(1 << 20)):
+            if t == NLMSG_ERROR and seq == self.seq:
+                return -struct.unpack_from("i", b)[0]
+        raise RuntimeError("no answer to the mapping")
 
     def link(self, ifindex):
         body = struct.pack("BBHiII", AF_BRIDGE, 0, 0, 0, 0, 0)
@@ -217,6 +276,10 @@ class Request:
         for _, _, _, b in messages(self.s.recv(1 << 20)):
             if struct.unpack_from("i", b)[0]:
                 raise RuntimeError("the marker could not be set")
+
+
+def as_zebra():
+    return Request(strict=False, stats=True)
 
 
 class Listener:
@@ -412,6 +475,58 @@ def storm(req, lis, seed, bursts, moves, full):
     return out
 
 
+def pairs(req, seed, bursts, moves, full):
+    """Reads vx0 twice in a row, again and again, while a writer changes it
+    without a pause. A pair is equal if both answers say the same of each
+    VLAN, however the kernel cut the ranges. The last pair is read at rest."""
+    go_r, go_w = os.pipe()
+    done_r, done_w = os.pipe()
+    child = os.fork()
+    if child == 0:
+        writer(seed, bursts, moves, full, go_r, done_w)
+    os.write(go_w, b"g" * bursts)
+    vx0 = index("vx0")
+    want = {v for v in range(2, full + 2) if kept(v)}
+    out = dict.fromkeys("pairs equal torn equal_torn failed intr".split(), 0)
+    left = bursts
+
+    def facts(ans):
+        return [
+            (v, r[2] & 2, r[3], None if r[4] is None else r[4] + v - r[0])
+            for r in ans["rows"]
+            for v in range(r[0], r[1] + 1)
+        ]
+
+    def read():
+        """Whether both answers say the same, and the second one's VLANs."""
+        two = [req.port(vx0), req.port(vx0)]
+        said = [facts(a) for a in two]
+        torn = []
+        for rows in said:
+            vids = [r[0] for r in rows]
+            missing = not moves and not want <= set(vids)
+            torn.append(missing or len(vids) != len(set(vids)))
+        failed = any(a["errno"] for a in two)
+        same = said[0] == said[1] and not failed
+        out["pairs"] += 1
+        out["equal"] += same
+        out["torn"] += any(torn)
+        out["equal_torn"] += same and torn[0]
+        out["failed"] += failed
+        out["intr"] += any(a["intr"] for a in two)
+        return same, said[1]
+
+    while left:
+        while left and select.select([done_r], [], [], 0)[0]:
+            left -= len(os.read(done_r, left))
+        read()
+    if os.waitpid(child, 0)[1]:
+        raise RuntimeError("the writer failed")
+    first, second = read(), read()
+    out["right_at_rest"] = first[0] and first == second
+    return out
+
+
 def setup():
     for c in [
         "ip link add mark type dummy",
@@ -441,16 +556,28 @@ def step(req, lis, verb, args):
         lis.reopen()
         return {"rc": rc, "stderr": err[:200]}
     if verb == "read":
-        return req.port(index(args[0]))
+        return req.port_bytes(index(args[0]))
+    if verb == "read_plain":
+        return Request(strict=False).port_bytes(index(args[0]))
+    if verb == "read_zebra":
+        return as_zebra().port_bytes(index(args[0]))
+    if verb == "tunnel":
+        return {"errno": req.tunnel(index("vx0"), *args)}
     if verb == "read_then":
         rcs = []
-        ans = req.port(index(args[0]), lambda: rcs.extend(sh(c)[0] for c in args[1:]))
+        ans = req.port_bytes(
+            index(args[0]), lambda: rcs.extend(sh(c)[0] for c in args[1:])
+        )
         ans.update({"rcs": rcs, "ntf": lis.barrier()})
         return ans
     if verb == "links":
         return req.link(index(args[0]))
     if verb == "storm":
         return storm(req, lis, *args)
+    if verb == "pairs":
+        ans = pairs(as_zebra(), *args)
+        lis.reopen()
+        return ans
     raise ValueError(verb)
 
 
