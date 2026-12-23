@@ -50,6 +50,12 @@ struct zebra_l3vni {
 	struct zebra_neigh_db_head nh_table[1];
 
 	/*
+	 * Those of nh_table whose router MAC is not in rmac_table. Any other is
+	 * in the nh_list of its router MAC, see zl3vni_rmac_nh_join().
+	 */
+	struct zebra_neigh_wait_head nh_waiting[1];
+
+	/*
 	 * The SVI last seen in another VRF than vrf_id, and the VRFs it was
 	 * warned for since it was last seen in vrf_id (darr), see
 	 * zl3vni_svi_vrf_check(). IFINDEX_INTERNAL: none.
