@@ -498,10 +498,12 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 		if (!br_if && CHECK_FLAG(chgflags, ZEBRA_VXLIF_MASTER_CHANGE))
 			return 0;
 
+		/* bgpd has the router MAC of before, also of one that is down now */
 		if (CHECK_FLAG(chgflags, ZEBRA_VXLIF_MASTER_MAC_CHANGE) &&
-		    if_is_operative(ifp) && is_l3vni_oper_up(zl3vni)) {
+		    (zl3vni->told || is_l3vni_oper_up(zl3vni))) {
 			zebra_vxlan_process_l3vni_oper_down(zl3vni);
-			zebra_vxlan_process_l3vni_oper_up(zl3vni);
+			if (is_l3vni_oper_up(zl3vni))
+				zebra_vxlan_process_l3vni_oper_up(zl3vni);
 			return 0;
 		}
 

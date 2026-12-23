@@ -779,6 +779,8 @@ static bool look(unsigned int i, enum zevpn_ep_announcer announcer, bool bind)
 		.bound = d,
 		.settled = settled(i) || on(FAULT_NO_WAIT) || (bind && on(FAULT_BIND_TAKES_PAIR)),
 		.up = is_up(i),
+		/* the mark of an L2 instance outlives the session */
+		.told = is_l3(i) ? in->told : in->ready,
 		.selected = w->selected,
 		.single = walk->single,
 		.announcer = announcer,
@@ -802,8 +804,13 @@ static bool look(unsigned int i, enum zevpn_ep_announcer announcer, bool bind)
 
 	for (unsigned int e = 0; e < l.count; e++) {
 		switch (l.effects[e]) {
-		case ZEVPN_EP_L3_WITHDRAW:
-			told_del(i);
+		case ZEVPN_EP_WITHDRAW:
+			if (is_l3(i)) {
+				told_del(i);
+			} else {
+				l2_withdraw(i);
+				in->svi = BR_NONE;
+			}
 			break;
 		case ZEVPN_EP_PIM_LEAVE:
 			must("in between: PIM gets back an entry that was taken",
@@ -831,6 +838,7 @@ static bool look(unsigned int i, enum zevpn_ep_announcer announcer, bool bind)
 			run.in_look = false;
 			break;
 		case ZEVPN_EP_ANNOUNCE:
+			in->svi = svi_now(i);
 			if (!is_l3(i))
 				l2_send_add(i);
 			else if (l3_up(i))

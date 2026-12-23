@@ -2401,7 +2401,7 @@ static void ep_address_rows(void)
 		 "+101 " EP_A " " EP_H " svi 701 vrf 10");
 	first = sent_count();
 	link_message(&ep_l3);
-	check_ep("address: so is an L3VNI", first, "-4001, +4001 " EP_A " svi 705");
+	check_ep("address: so is an L3VNI", first, "+4001 " EP_A " svi 705");
 
 	first = sent_count();
 	ep_101.source = NULL;

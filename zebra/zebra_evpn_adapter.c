@@ -19,6 +19,7 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_binding.h"
+#include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_l3.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_req.h"
@@ -216,7 +217,25 @@ static bool up_but_for_pair(const struct zevpn_binding *b)
 	if (b->kind == ZEVPN_INST_L3)
 		return zl3vni_up_but_for_pair(b->inst.l3);
 	zif = b->vxlan_if ? b->vxlan_if->info : NULL;
-	return zebra_evpn_on() && zif && zif->brslave_info.br_if && if_is_operative(b->vxlan_if);
+	return zebra_evpn_on() && zif && zif->brslave_info.br_if && if_is_operative(b->vxlan_if) &&
+	       !zebra_vxlan_if_vlan_unmapped(zif, binding_vni(b)) &&
+	       !zebra_vxlan_if_vlan_blocked(zif, binding_vni(b));
+}
+
+/* Whether bgpd has the instance: it was announced, and not withdrawn since */
+static bool told(const struct zevpn_binding *b)
+{
+	return b->kind == ZEVPN_INST_L2 ? zebra_evpn_send_to_client_ok(b->inst.l2)
+					: b->inst.l3->told;
+}
+
+void zevpn_told_end(void)
+{
+	struct zevpn_binding *b;
+
+	frr_each (zevpn_bindings, &bindings, b)
+		if (b->kind == ZEVPN_INST_L3)
+			b->inst.l3->told = false;
 }
 
 static bool device_is_single(const struct interface *ifp)
@@ -226,16 +245,22 @@ static bool device_is_single(const struct interface *ifp)
 	return record && record->facts.vxlan_mode == ZEVPN_VXLAN_MODE_SINGLE;
 }
 
+/*
+ * The SVI and the tenant go out with the pair. No link message maps them when
+ * the bridge begins or stops to filter VLANs, so they are mapped here.
+ */
 static void announce_by_look(const struct zevpn_binding *b)
 {
 	bool announced;
 
 	if (b->kind == ZEVPN_INST_L3) {
+		zl3vni_device_map(b->inst.l3);
 		if (zl3vni_oper_up(b->inst.l3))
 			zebra_vxlan_process_l3vni_oper_up(b->inst.l3);
 		return;
 	}
 	announced = zebra_evpn_send_to_client_ok(b->inst.l2);
+	zebra_evpn_svi_bind(b->inst.l2, zevpn_map_to_svi(b->inst.l2, false));
 	/* the IRB routes follow a first add, its hosts go with it */
 	if (zebra_evpn_send_add_to_client(b->inst.l2) && !announced)
 		zebra_evpn_adv_schedule(b->inst.l2, true /* replay */);
@@ -253,6 +278,7 @@ static bool ep_look(const struct zevpn_binding *b, enum zevpn_ep_announcer annou
 		.bound = b->vxlan_if,
 		.settled = zevpn_ep_bridge_settled(b),
 		.up = up_but_for_pair(b),
+		.told = told(b),
 		.selected = zebra_evpn_on(),
 		.single = device_is_single(device),
 		.announcer = announcer,
@@ -268,8 +294,11 @@ static bool ep_look(const struct zevpn_binding *b, enum zevpn_ep_announcer annou
 
 	for (unsigned int i = 0; i < look.count; i++) {
 		switch (look.effects[i]) {
-		case ZEVPN_EP_L3_WITHDRAW:
-			zebra_vxlan_process_l3vni_oper_down(b->inst.l3);
+		case ZEVPN_EP_WITHDRAW:
+			if (b->kind == ZEVPN_INST_L3)
+				zebra_vxlan_process_l3vni_oper_down(b->inst.l3);
+			else
+				zevpn_l2_withdraw(b->inst.l2, true, true);
 			break;
 		case ZEVPN_EP_PIM_LEAVE:
 			zebra_vxlan_sg_deref(&look.before.source, look.before.group);
