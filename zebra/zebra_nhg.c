@@ -3514,6 +3514,10 @@ static bool zebra_nhg_nexthop_compare(const struct nexthop *nhop,
 					zlog_debug("%s: (%s:%u:%u)%pRN new is not active going to the next one",
 						   __func__, vrf_name, vrf_id, table_id, rn);
 				nhop = nhop->next;
+			} else if (CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_EVPN)) {
+				/* not one of the new route, which would hold it from here on */
+				same = false;
+				break;
 			}
 			old_nhop = old_nhop->next;
 			continue;
@@ -3572,7 +3576,7 @@ static bool zebra_nhg_nexthop_compare(const struct nexthop *nhop,
 		same = false;
 	else if (old_nhop) {
 		while (old_nhop) {
-			if (CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_ACTIVE))
+			if (CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_ACTIVE | NEXTHOP_FLAG_EVPN))
 				break;
 			old_nhop = old_nhop->next;
 		}
