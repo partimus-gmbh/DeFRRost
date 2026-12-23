@@ -33,6 +33,8 @@
  * - the instance made again, the IP-VRF ended in every published state;
  * - a subnet whose bridge domain a commit ends before zebra says so, with the
  *   L3VNI replaced by the same commit and without;
+ * - the subnet of a bridge domain that zebra has not added, and one whose VRF
+ *   is deleted and made again;
  * - the domain gets another name, the L3VNI and the tenant stay;
  * - the instance lookups of a connect, a DONE and an echo do not grow with
  *   the number of IP-VRFs.
@@ -426,6 +428,7 @@ static void away(void)
 
 	bgp_model_evpn_vrf_away(bgp);
 	bgp_evpn_instance_down(bgp);
+	bgp_evpn_zebra_prefixes_drop(bgp);
 	bgp_vrf_unlink(bgp, vrf);
 }
 
@@ -924,19 +927,28 @@ static void add_bd(vni_t vni)
 #define SUBNET "192.0.2.0/24"
 
 /*
- * zebra's word on the subnet of the bridge domain vni, in RED: bgpd takes it as
- * the handler of the message does (bgp_zebra_process_local_ip_prefix()).
+ * zebra's word on the subnet of the bridge domain vni, in the VRF of the id: bgpd
+ * takes it as the handler of the message does (bgp_zebra_process_local_ip_prefix()),
+ * which finds the instance by that id or drops the message.
  */
-static void subnet(vni_t vni, bool up)
+static void subnet_in(vrf_id_t vrf_id, vni_t vni, bool up)
 {
+	struct bgp *bgp_vrf = bgp_lookup_by_vrf_id(vrf_id);
 	struct prefix p;
 
+	if (!bgp_vrf)
+		return;
 	str2prefix(SUBNET, &p);
-	bgp_evpn_zebra_prefix_seen(red(), &p, up);
+	bgp_evpn_zebra_prefix_seen(bgp_vrf, &p, up);
 	if (up)
-		bgp_evpn_advertise_type5_route(red(), NULL, &p, NULL, AFI_IP, SAFI_UNICAST, 0);
+		bgp_evpn_advertise_type5_route(bgp_vrf, NULL, &p, NULL, AFI_IP, SAFI_UNICAST, 0);
 	else
-		bgp_evpn_type5_unsourced_withdraw(red(), &p);
+		bgp_evpn_type5_unsourced_withdraw(bgp_vrf, &p);
+}
+
+static void subnet(vni_t vni, bool up)
+{
+	subnet_in(RED_ID, vni, up);
 }
 
 /* The IP prefix routes of the subnet that bgpd announces, whatever their RD. */
@@ -1022,6 +1034,55 @@ static void subnet_cases(void)
 	      subnet_routes() == 1);
 }
 
+/*
+ * A bridge domain has its subnet from its SVI, whether zebra has added its VNI or
+ * not: it does not while the VXLAN device is down or missing.
+ */
+static void subnet_unpublished_cases(void)
+{
+	live();
+	bd200 = true;
+	commit();
+	subnet(200, true);
+	check("the subnet of a bridge domain zebra has not added is announced",
+	      subnet_routes() == 1);
+	commit_l3vni(4001);
+	del(4000, RED_ID);
+	add(4001, RED_ID);
+	given("RED holds the other L3VNI", holds("RED", 4001));
+	check("another L3VNI's add announces it again, the bridge domain still not added",
+	      subnet_routes() == 1);
+	add_bd(200);
+	bgp_model_evpn_vni_del(base, 200);
+	check("it stays announced when zebra takes the bridge domain's VNI away",
+	      subnet_routes() == 1);
+	bd200 = false;
+	commit();
+	check("a commit that removes the bridge domain zebra has not added withdraws it",
+	      subnet_routes() == 0);
+}
+
+/*
+ * RED's Linux VRF is deleted and made again. zebra's delete of the subnet names the
+ * id that is gone, and no add comes before the SVI is in the new VRF.
+ */
+static void subnet_vrf_cases(void)
+{
+	live_subnet();
+	del(4000, RED_ID);
+	away();
+	vrf_gone("RED");
+	subnet_in(RED_ID, 200, false);
+	check("the subnet is not announced while its VRF is away", subnet_routes() == 0);
+	vrf_get(RED_ID_NEXT, "RED");
+	red_link(RED_ID_NEXT);
+	add(4000, RED_ID_NEXT);
+	given("RED holds its L3VNI in the new VRF", holds("RED", 4000));
+	check("the VRF back without the SVI, the subnet is not announced", subnet_routes() == 0);
+	subnet_in(RED_ID_NEXT, 200, true);
+	check("the SVI in the new VRF, the subnet is announced", subnet_routes() == 1);
+}
+
 int main(int argc, char **argv)
 {
 	model_process_startup();
@@ -1039,6 +1100,8 @@ int main(int argc, char **argv)
 	lost_cases();
 	replaced_cases();
 	subnet_cases();
+	subnet_unpublished_cases();
+	subnet_vrf_cases();
 	domain_cases();
 
 	zlog_target_replace(&capture, NULL);
