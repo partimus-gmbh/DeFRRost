@@ -1258,6 +1258,7 @@ static int zl3vni_rmac_uninstall(struct zebra_l3vni *zl3vni,
 	const struct interface *br_ifp;
 	struct ipaddr row = zl3vni_rmac_row(zl3vni, zrmac);
 	vlanid_t vid;
+	bool no_vlan = false;
 	enum zebra_dplane_result res;
 
 	if (!(CHECK_FLAG(zrmac->flags, ZEBRA_MAC_REMOTE))
@@ -1297,12 +1298,22 @@ static int zl3vni_rmac_uninstall(struct zebra_l3vni *zl3vni,
 	br_zif = (const struct zebra_if *)br_ifp->info;
 	if (!br_zif || !IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif))
 		vid = 0;
+	else
+		no_vlan = !vid && IS_ZEBRA_VXLAN_IF_SVD(zif);
 
 	frrtrace(5, frr_zebra, evpn_dplane_remote_rmac_del, zrmac, &row, vni->vni, vid,
 		 zl3vni->binding->vxlan_if);
 
-	res = dplane_rem_mac_del(zl3vni->binding->vxlan_if, br_ifp, vid, &zrmac->macaddr, vni->vni,
-				 &row);
+	/*
+	 * On a single device a delete without a VLAN would reach the VLANs of
+	 * other VNIs, see zebra_evpn_rem_mac_uninstall(): FPM alone is told.
+	 */
+	if (no_vlan)
+		res = dplane_rem_mac_net_del(zl3vni->binding->vxlan_if, br_ifp, &zrmac->macaddr,
+					     vni->vni, &row);
+	else
+		res = dplane_rem_mac_del(zl3vni->binding->vxlan_if, br_ifp, vid, &zrmac->macaddr,
+					 vni->vni, &row);
 	if (res != ZEBRA_DPLANE_REQUEST_FAILURE)
 		return 0;
 	else
@@ -6736,6 +6747,21 @@ static void zebra_evpn_vrf_cfg_cleanup(struct zebra_vrf *zvrf, bool stale_cleanu
 }
 
 /*
+ * zebra takes rows in for as long as it runs after a graceful start: a device,
+ * a bridge domain or bgpd can come after the grace, whose sweep is over then.
+ * What came later is swept a second after its first row. That needs no word
+ * from the reads: no row waits for another one, and what a read brings behind
+ * the sweep starts the second again.
+ */
+#define ZEVPN_LATE_SWEEP_SEC 1
+static struct event *zevpn_late_sweep_timer;
+
+static void zebra_evpn_late_sweep(struct event *event)
+{
+	zebra_evpn_stale_entries_cleanup(zrouter.startup_time);
+}
+
+/*
  * An entry read from the kernel at a graceful start is nobody's until its
  * owner says it: older than any sweep. The kernel's row can go unnoticed
  * before that, so the first word on it writes the row, changed or not.
@@ -6743,6 +6769,11 @@ static void zebra_evpn_vrf_cfg_cleanup(struct zebra_vrf *zvrf, bool stale_cleanu
 void zebra_evpn_restored(uint64_t *refreshed)
 {
 	*refreshed = 0;
+	/* the sweep of the grace is still to come, or none is wanted any more */
+	if (!zrouter.rib_sweep_time || zebra_router_in_shutdown())
+		return;
+	event_add_timer(zrouter.master, zebra_evpn_late_sweep, NULL, ZEVPN_LATE_SWEEP_SEC,
+			&zevpn_late_sweep_timer);
 }
 
 bool zebra_evpn_is_restored(uint64_t refreshed)

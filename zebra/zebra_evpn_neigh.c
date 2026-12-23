@@ -993,6 +993,7 @@ void zebra_evpn_neigh_del_all(struct zebra_evpn *zevpn, int uninstall, int upd_c
 			      uint32_t flags, struct l2vni_walk_ctx *l2_wctx)
 {
 	struct zebra_neigh *n;
+	struct zebra_mac *mac;
 
 	frr_each_safe (zebra_neigh_db, zevpn->neigh_table, n) {
 		bool hit_local = (flags & DEL_LOCAL_NEIGH) && (n->flags & ZEBRA_NEIGH_LOCAL);
@@ -1023,7 +1024,11 @@ void zebra_evpn_neigh_del_all(struct zebra_evpn *zevpn, int uninstall, int upd_c
 				zebra_evpn_neigh_uninstall(zevpn, n);
 		}
 
+		mac = n->mac;
 		zebra_evpn_neigh_del(zevpn, n);
+		/* as at a withdrawal: a MAC held for it alone goes with it */
+		if (uninstall && hit_remote && mac)
+			zebra_evpn_deref_ip2mac(zevpn, mac);
 	}
 }
 
@@ -1726,10 +1731,16 @@ static void zebra_evpn_stale_remote_neigh_add(struct zebra_evpn *zevpn,
 	/* Check if the MAC exists. */
 	zmac = zebra_evpn_mac_lookup(zevpn, macaddr);
 	if (!zmac) {
+		/*
+		 * Its row was not read yet, was swept before this one or is
+		 * not there. Dropped, the neighbor's own row would stay for good.
+		 */
+		zmac = zebra_evpn_mac_add_auto(zevpn, macaddr);
+		if (!zmac)
+			return;
 		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("EVPN-GR: zmac for MAC %pEA not found. L2VNI %u", macaddr,
-				   zevpn->vni);
-		return;
+			zlog_debug("EVPN-GR: MAC %pEA held for neighbor %pIA. L2VNI %u", macaddr,
+				   ip, zevpn->vni);
 	}
 
 	/* New neighbor - create */

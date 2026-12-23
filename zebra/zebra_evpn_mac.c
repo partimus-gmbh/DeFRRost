@@ -2703,7 +2703,7 @@ static void zebra_vxlan_stale_remote_mac_add_l2vni(struct zebra_evpn *zevpn,
 	struct zebra_mac *mac;
 
 	mac = zebra_evpn_mac_lookup(zevpn, macaddr);
-	if (mac) {
+	if (mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL | ZEBRA_MAC_REMOTE)) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("EVPN-GR: Remote %sMAC %pEA (%p) zevpn %p,VTEP %pIA L2VNI %d exists",
 				   sticky ? "sticky " : "", macaddr, mac, zevpn, &vtep_ip,
@@ -2716,8 +2716,9 @@ static void zebra_vxlan_stale_remote_mac_add_l2vni(struct zebra_evpn *zevpn,
 	if (zfdb_dev_find(zevpn->binding->vxlan_if, zevpn->vni, macaddr))
 		return;
 
-	/* Create remote MAC entry in table*/
-	mac = zebra_evpn_mac_add(zevpn, macaddr);
+	/* Create remote MAC entry in table, or let the one held for neighbors take the row in */
+	if (!mac)
+		mac = zebra_evpn_mac_add(zevpn, macaddr);
 	if (!mac) {
 		zlog_debug("EVPN-GR: Failed to add remote MAC %pEA, VTEP %pIA, L2VNI %d", macaddr,
 			   &vtep_ip, zevpn->vni);
@@ -2727,6 +2728,7 @@ static void zebra_vxlan_stale_remote_mac_add_l2vni(struct zebra_evpn *zevpn,
 	zebra_evpn_restored(&mac->gr_refresh_time);
 
 	/* Set "remote" forwarding info. */
+	UNSET_FLAG(mac->flags, ZEBRA_MAC_AUTO);
 	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
 	mac->fwd_info.r_vtep_ip = vtep_ip;
 	/* the row is the one that was read, nothing is to be done about it */
