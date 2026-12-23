@@ -377,7 +377,8 @@ def test_host_behind_a_blocked_vlan(tgen, again):
     # zebra read of the one before once r2 has this one
     r1.cmd_raises("bridge fdb add " + host % (LATE_MAC, 102, 12))
     expect(check_remote_mac, r2, 102, LATE_MAC, True)
-    expect(check_remote_mac, r2, 101, LATE_MAC, False, count=1)
+    # one look: a MAC that was sent and withdrawn again must not pass
+    assert check_remote_mac(r2, 101, LATE_MAC, False) is None
     r1.cmd_raises("bridge vlan set dev vxlan0 vid 11 state forwarding")
     try:
         expect(check_remote_mac, r2, 101, LATE_MAC, True, count=30)
