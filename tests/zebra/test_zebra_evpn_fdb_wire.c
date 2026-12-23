@@ -644,6 +644,8 @@ static void one_change(void)
 
 static void default_gateway(void)
 {
+	struct ipaddr ip = vtep(7);
+
 	route(7, ZEBRA_MACIP_TYPE_GW, zero_esi);
 	check("a default gateway's MAC", "dev .7, put", ".7", "settled");
 	gateway_static = true;
@@ -655,6 +657,19 @@ static void default_gateway(void)
 	check("gateways are not static", "dev .7", ".7", "settled");
 	route_goes();
 	check("the gateway goes", "del, dev none", "none", "none");
+
+	zebra_evpn_rcv_remote_add(evpn, &addr, NULL, ZEBRA_MACIP_TYPE_GW, 0, ++sequence, &ip,
+				  zero_esi, &ip);
+	check("a default gateway with its route", "dev .7, put", ".7", "settled");
+	gateway_static = true;
+	zebra_evpn_rcv_settings_reconcile();
+	check("gateways are static, one write for its route", "dev .7 static, put", ".7 static",
+	      "settled");
+	gateway_static = false;
+	zebra_evpn_rcv_settings_reconcile();
+	check("gateways are not static, one write again", "+del, dev .7, put", ".7", "settled");
+	zebra_evpn_rcv_remote_del(evpn, &addr, NULL, &ip);
+	check("the gateway goes with its route", "del, dev none", "none", "none");
 }
 
 /* Rows of the kernel that zebra reads */
