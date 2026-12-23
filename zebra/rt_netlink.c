@@ -4264,8 +4264,8 @@ void kernel_read_macfdb(struct zebra_dplane_ctx *ctx)
 /*
  * Netlink-specific handler for MAC updates using dataplane context object.
  */
-ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, void *data,
-				  size_t datalen)
+ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, enum netlink_macfdb_rows rows,
+				  void *data, size_t datalen)
 {
 	struct ipaddr vtep_ip;
 	vlanid_t vid;
@@ -4306,6 +4306,8 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, void *data,
 			nfy = true;
 		if (update_flags & DPLANE_MAC_SELF_ONLY)
 			flags &= ~NTF_MASTER;
+		else if (rows == NETLINK_MACFDB_BRIDGE)
+			flags &= ~NTF_SELF;
 	} else if (update_flags & DPLANE_MAC_BRIDGE_LOCAL) {
 		/* bridge fdb add MAC dev BRIDGE self local [vlan VID] */
 		flags = NTF_SELF;
@@ -4803,11 +4805,17 @@ static ssize_t netlink_neigh_msg_encoder(struct zebra_dplane_ctx *ctx,
  * Update MAC, using dataplane context object.
  */
 
+/* of a remote MAC the bridge's row, the device's has kernel_fdb_dev_set() */
+static ssize_t netlink_macfdb_kernel_encoder(struct zebra_dplane_ctx *ctx, void *data,
+					     size_t datalen)
+{
+	return netlink_macfdb_update_ctx(ctx, NETLINK_MACFDB_BRIDGE, data, datalen);
+}
+
 enum netlink_msg_status netlink_put_mac_update_msg(struct nl_batch *bth,
 						   struct zebra_dplane_ctx *ctx)
 {
-	return netlink_batch_add_msg(bth, ctx, netlink_macfdb_update_ctx,
-				     false);
+	return netlink_batch_add_msg(bth, ctx, netlink_macfdb_kernel_encoder, false);
 }
 
 enum netlink_msg_status

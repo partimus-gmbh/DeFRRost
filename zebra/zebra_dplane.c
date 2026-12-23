@@ -6452,9 +6452,9 @@ enum zebra_dplane_result dplane_rem_mac_del(const struct interface *ifp,
 }
 
 /*
- * Enqueue the delete of the VXLAN device's own FDB entry for a remote MAC,
- * leaving the bridge's entries alone - used when the bridge's entry for the
- * MAC is already a local one.
+ * Enqueue the news that the VXLAN device's own FDB entry for a remote MAC goes
+ * alone, for the providers behind the kernel: it passes the kernel by, whose
+ * row DPLANE_OP_FDB_DEV_SET removes.
  */
 enum zebra_dplane_result dplane_rem_mac_net_del(const struct interface *ifp,
 						const struct interface *bridge_ifp,
@@ -6687,6 +6687,10 @@ mac_update_common(enum dplane_op_e op, const struct interface *ifp, const struct
 	/* Common init for the ctx */
 	dplane_mac_init(ctx, ifp, br_ifp, vid, mac, vni, vtep_ip, sticky,
 			nhg_id, update_flags);
+
+	/* the kernel's row of the device has DPLANE_OP_FDB_DEV_SET alone */
+	if (CHECK_FLAG(update_flags, DPLANE_MAC_SELF_ONLY))
+		dplane_ctx_set_skip_kernel(ctx);
 
 	/* Enqueue for processing on the dplane pthread */
 	ret = dplane_update_enqueue(ctx);

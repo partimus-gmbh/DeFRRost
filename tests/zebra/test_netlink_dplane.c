@@ -2344,7 +2344,7 @@ static void tagged_mac_bridgeless(void)
 				    &tag_vxlan, NULL, 0, &tag_mac, 9, &tag_vtep, false, 0, 1, 5);
 	assert(ctx);
 	assert(dplane_ctx_get_tag_class(ctx) == 1 && dplane_ctx_get_tag_id(ctx) == 5);
-	len = netlink_macfdb_update_ctx(ctx, buf, sizeof(buf));
+	len = netlink_macfdb_update_ctx(ctx, NETLINK_MACFDB_BRIDGE, buf, sizeof(buf));
 	assert(len > 0);
 	assert(h->nlmsg_type == RTM_DELNEIGH);
 	ndm = NLMSG_DATA(h);

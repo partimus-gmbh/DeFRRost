@@ -52,6 +52,7 @@
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_router_model.h"
 #include "zebra/zebra_evpn_adv.h"
+#include "zebra/zebra_evpn_fdb_wire.h"
 
 #define ZEBRA_PTM_SUPPORT
 
@@ -201,6 +202,12 @@ static void sigint(void)
 	 * routes for removal from the kernel, unless ZEBRA_VRF_RETAIN is set.
 	 */
 	vrf_iterate(vrf_disable);
+
+	/*
+	 * The answers of the dataplane are not read any more: what the VXLAN
+	 * devices have of remote MACs is written once more, retain mode or not.
+	 */
+	zfdb_dev_stop();
 
 	/* Indicate that all new dplane work has been enqueued. When that
 	 * work is complete, the dataplane will enqueue an event
