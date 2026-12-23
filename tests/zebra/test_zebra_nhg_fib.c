@@ -1612,6 +1612,113 @@ static bool every_order_of_sessions(void)
 	return ran == 200000;
 }
 
+/*
+ * What zebra says of the numbers it holds no group of, in its last answer to a
+ * hello or word of a setting: the first and the last one, 0 0 when it says none.
+ */
+static struct {
+	unsigned int messages;
+	uint32_t first, last;
+} told;
+
+__typeof__(zserv_send_message) __wrap_zserv_send_message;
+
+int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
+{
+	/* the setting of MPLS, the multipath number, two more settings */
+	const size_t numbers = ZEBRA_HEADER_SIZE + 1 + 4 + 1 + 1;
+
+	if (stream_getw_from(msg, ZEBRA_HEADER_SIZE - 2) == ZEBRA_CAPABILITIES) {
+		told.messages++;
+		told.first = told.last = 0;
+		if (stream_get_endp(msg) >= numbers + 8) {
+			told.first = stream_getl_from(msg, numbers);
+			told.last = stream_getl_from(msg, numbers + 4);
+		}
+	}
+	stream_free(msg);
+	return 0;
+}
+
+/* a session says hello as proto */
+static void says_hello(uint8_t proto)
+{
+	struct zserv *client = &sessions[nsessions++];
+	struct stream_fifo *fifo = stream_fifo_new();
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+
+	client->stale_up_to = RIB_CUT_NONE;
+	client->sock = -1;
+	client->busy_count = 1;
+	TAILQ_INIT(&client->gr_info_queue);
+	zserv_client_connected(client);
+	zclient_create_header(s, ZEBRA_HELLO, VRF_DEFAULT);
+	stream_putc(s, proto);
+	stream_putw(s, 0);
+	stream_putl(s, 0);
+	stream_putc(s, 0);
+	stream_putw_at(s, 0, stream_get_endp(s));
+	stream_fifo_push(fifo, s);
+	memset(&told, 0, sizeof(told));
+	zserv_handle_commands(client, fifo);
+	stream_fifo_free(fifo);
+}
+
+/* the numbers of SHARP from its place first to last were told */
+static bool numbers_told(const char *when, uint32_t first, uint32_t last)
+{
+	uint32_t start = zclient_get_nhg_start(ZEBRA_ROUTE_SHARP);
+
+	return expect(told.messages == 1, "%s: one message, not %u", when, told.messages) &&
+	       expect(told.first == start + first && told.last == start + last,
+		      "%s: %u to %u, not %d to %d", when, first, last, (int)(told.first - start),
+		      (int)(told.last - start));
+}
+
+/*
+ * The answer to a hello names a stretch of the protocol's numbers in which
+ * zebra has no group, whoever's it is, and none on its way.
+ */
+static bool free_numbers_are_told(void)
+{
+	const uint32_t start = zclient_get_nhg_start(ZEBRA_ROUTE_SHARP);
+	const uint32_t eighth = ZEBRA_NHG_PROTO_SPACING / 8;
+	struct zserv *client;
+	bool ok;
+
+	start_held();
+	says_hello(ZEBRA_ROUTE_SHARP);
+	ok = numbers_told("no group", 0, eighth - 1);
+
+	client = session_starts(true);
+	session_says(client, start + 7, READ_MASK);
+	queue_runs();
+	says_hello(ZEBRA_ROUTE_SHARP);
+	ok = numbers_told("a group", 8, 8 + eighth - 1) && ok;
+
+	client = session_starts(true);
+	session_says(client, start + 9, READ_MASK);
+	says_hello(ZEBRA_ROUTE_SHARP);
+	ok = numbers_told("a group on its way", 10, 10 + eighth - 1) && ok;
+	queue_runs();
+
+	read_from_kernel(start + 11);
+	says_hello(ZEBRA_ROUTE_SHARP);
+	ok = numbers_told("a group of the kernel", 12, 12 + eighth - 1) && ok;
+
+	/* a word of a setting is no answer to a hello, zebra may not know the protocol */
+	restart_is_over();
+	while ((client = zserv_client_list_first(&zrouter.client_list)))
+		zserv_client_list_del(&zrouter.client_list, client);
+	client = session_starts(false);
+	memset(&told, 0, sizeof(told));
+	told.first = 1;
+	zsend_capabilities_all_clients();
+	return expect(told.messages == 1 && !told.first && !told.last,
+		      "a setting: no numbers, not %u to %u", told.first, told.last) &&
+	       ok;
+}
+
 /* the events of the walk; one that cannot happen now ends its branch */
 enum event_kind {
 	A_CHANGES,
@@ -1801,6 +1908,7 @@ static const struct {
 	{ "the same with graceful restart", add_behind_the_end_of_a_restarting_one },
 	{ "every order of two sessions: only a living one holds the group",
 	  every_order_of_sessions },
+	{ "the answer to a hello tells numbers without a group", free_numbers_are_told },
 };
 
 static void setup(void)

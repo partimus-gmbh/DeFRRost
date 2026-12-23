@@ -43,6 +43,7 @@ CASES = [
     "a group added behind the end of its session is there for a route alone",
     "the same with graceful restart",
     "every order of two sessions: only a living one holds the group",
+    "the answer to a hello tells numbers without a group",
 ]
 
 for case in CASES:
