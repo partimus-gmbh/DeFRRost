@@ -11,6 +11,8 @@
 #include <zebra.h>
 
 #include <linux/rtnetlink.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
 
 #include "lib/frrevent.h"
 #include "lib/monotime.h"
@@ -322,6 +324,76 @@ static void second_end(void)
 	check("a second end before the first sweep: what only the second session sent goes",
 	      !present(6));
 	check("a second end before the first sweep: what the third session sent stays", present(7));
+}
+
+/*
+ * The client's next session switches graceful restart off before it said that
+ * its routes are complete: nobody else would sweep what it did not send again.
+ */
+static void switched_off_in_the_restart(void)
+{
+	struct zserv *client = session(ZEBRA_ROUTE_BGP, 5);
+	struct stream *s = stream_new(64);
+
+	sends(client, 40);
+	sends(client, 41);
+	session_ends(client);
+	client = session(ZEBRA_ROUTE_BGP, 5);
+	sends(client, 40);
+	stream_putl(s, ZEBRA_CLIENT_GR_DISABLE);
+	stream_putl(s, VRF_DEFAULT);
+	zread_client_capabilities(client, NULL, s, NULL);
+	stream_free(s);
+	run_events_to("zebra_gr_delete_stale_route_table_afi");
+	check("graceful restart switched off in a restart: what was not sent again goes",
+	      !present(41));
+	check("graceful restart switched off in a restart: what was sent again stays", present(40));
+}
+
+/*
+ * The client says that its IPv4 routes are complete and never speaks of its
+ * IPv6 routes: the stale time is what ends the restart for those.
+ */
+static void one_family_complete(void)
+{
+	struct zserv *client = session(ZEBRA_ROUTE_BGP, 6);
+	struct client_gr_info *info;
+
+	sends(client, 42);
+	session_ends(client);
+	client = session(ZEBRA_ROUTE_BGP, 6);
+	routes_complete(client);
+	info = TAILQ_FIRST(&client->gr_info_queue);
+	check("the stale time runs on behind the end of one family of two",
+	      info && info->t_stale_removal);
+}
+
+/*
+ * Two sessions of one client are there at once, the newer one ends first and
+ * is kept for its restart, then the older one ends. In a process of its own:
+ * whether it lives through that.
+ */
+static void older_session_ends_last(void)
+{
+	pid_t pid = fork();
+	int status = 0;
+
+	if (pid == 0) {
+		struct rlimit no_core = {};
+		struct zserv *older, *newer;
+
+		setrlimit(RLIMIT_CORE, &no_core);
+		older = session(ZEBRA_ROUTE_BGP, 7);
+		sends(older, 43);
+		newer = session(ZEBRA_ROUTE_BGP, 7);
+		sends(newer, 44);
+		session_ends(newer);
+		session_ends(older);
+		_exit(present(44) ? 0 : 1);
+	}
+	check("an older session may end behind the newer one that is kept",
+	      pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) &&
+		      WEXITSTATUS(status) == 0);
 }
 
 /* two instances of one daemon end one after the other */
@@ -1140,6 +1212,9 @@ int main(int argc, char **argv)
 	next_session();
 	no_next_session();
 	second_end();
+	switched_off_in_the_restart();
+	one_family_complete();
+	older_session_ends_last();
 	two_instances();
 	large_instance();
 	zebra_restarted();
