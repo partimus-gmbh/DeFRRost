@@ -11,6 +11,7 @@
 #include <linux/pkt_cls.h>
 #include <linux/pkt_sched.h>
 #include <linux/tc_act/tc_gact.h>
+#include <linux/tc_act/tc_skbedit.h>
 #include <netinet/if_ether.h>
 #include <sys/socket.h>
 
@@ -156,6 +157,8 @@ static uint32_t tc_filter_parent_handle(enum tc_filter_parent parent)
 		return TC_H_MAKE(TC_QDISC_MAJOR_ZEBRA, 0);
 	case TC_FILTER_PARENT_CLSACT_INGRESS:
 		return TC_H_MAKE(TC_H_CLSACT, TC_H_MIN_INGRESS);
+	case TC_FILTER_PARENT_CLSACT_EGRESS:
+		return TC_H_MAKE(TC_H_CLSACT, TC_H_MIN_EGRESS);
 	case TC_FILTER_PARENT_OTHER:
 		break;
 	}
@@ -791,8 +794,9 @@ static int netlink_request_qdiscs(const struct netlink_table *t, struct netlink_
 	return netlink_request(t->nl, &req, rd);
 }
 
-/* Request the ingress filters of the device t->arg */
-static int netlink_request_filters(const struct netlink_table *t, struct netlink_read *rd)
+/* Request the filters at a hook of the device t->arg */
+static int netlink_request_filters_at(const struct netlink_table *t, struct netlink_read *rd,
+				      enum tc_filter_parent hook)
 {
 	struct {
 		struct nlmsghdr n;
@@ -805,9 +809,19 @@ static int netlink_request_filters(const struct netlink_table *t, struct netlink
 	req.n.nlmsg_len = NLMSG_LENGTH(sizeof(struct tcmsg));
 	req.tc.tcm_family = t->family;
 	req.tc.tcm_ifindex = t->arg;
-	req.tc.tcm_parent = tc_filter_parent_handle(TC_FILTER_PARENT_CLSACT_INGRESS);
+	req.tc.tcm_parent = tc_filter_parent_handle(hook);
 
 	return netlink_request(t->nl, &req, rd);
+}
+
+static int netlink_request_filters(const struct netlink_table *t, struct netlink_read *rd)
+{
+	return netlink_request_filters_at(t, rd, TC_FILTER_PARENT_CLSACT_INGRESS);
+}
+
+static int netlink_request_filters_egress(const struct netlink_table *t, struct netlink_read *rd)
+{
+	return netlink_request_filters_at(t, rd, TC_FILTER_PARENT_CLSACT_EGRESS);
 }
 
 int netlink_qdisc_change(struct nlmsghdr *h, int startup, void *arg)
@@ -847,7 +861,8 @@ int netlink_qdisc_change(struct nlmsghdr *h, int startup, void *arg)
 	 * thread.
 	 */
 	dplane_tc_qdisc_notify_enqueue(notify_type, !!startup, kind, tcm->tcm_ifindex,
-				       TC_H_MAJ(tcm->tcm_handle));
+				       TC_H_MAJ(tcm->tcm_handle),
+				       tb[TCA_INGRESS_BLOCK] || tb[TCA_EGRESS_BLOCK]);
 
 	return 0;
 }
@@ -892,6 +907,8 @@ static enum tc_filter_parent tc_filter_parent_of(uint32_t handle)
 {
 	if (handle == tc_filter_parent_handle(TC_FILTER_PARENT_CLSACT_INGRESS))
 		return TC_FILTER_PARENT_CLSACT_INGRESS;
+	if (handle == tc_filter_parent_handle(TC_FILTER_PARENT_CLSACT_EGRESS))
+		return TC_FILTER_PARENT_CLSACT_EGRESS;
 	if (handle == tc_filter_parent_handle(TC_FILTER_PARENT_ZEBRA_HTB))
 		return TC_FILTER_PARENT_ZEBRA_HTB;
 
@@ -1013,6 +1030,711 @@ int netlink_tfilter_change(struct nlmsghdr *h, int startup, void *arg)
 	dplane_tc_filter_notify_enqueue(h->nlmsg_type == RTM_DELTFILTER, !!startup, chain, &filter);
 
 	return 0;
+}
+
+/*
+ * zebra's own filters at the hooks of a clsact (zebra_tc_ident.h)
+ */
+
+struct tc_req {
+	struct nlmsghdr n;
+	struct tcmsg t;
+	char buf[];
+};
+
+static bool tc_req_init(struct tc_req *req, size_t datalen, uint16_t type, uint16_t flags,
+			ifindex_t ifindex)
+{
+	if (datalen < sizeof(*req))
+		return false;
+	memset(req, 0, sizeof(*req));
+	req->n.nlmsg_len = NLMSG_LENGTH(sizeof(struct tcmsg));
+	req->n.nlmsg_flags = NLM_F_REQUEST | flags;
+	req->n.nlmsg_type = type;
+	req->t.tcm_family = AF_UNSPEC;
+	req->t.tcm_ifindex = ifindex;
+	return true;
+}
+
+static const char *tc_own_kind(const struct zebra_tc_own *own)
+{
+	return own->kind == ZEBRA_TC_KIND_FW ? "fw" : "flower";
+}
+
+/* The key and the kind, which every write names whole. */
+static bool tc_own_req(const struct zebra_tc_own *own, struct tc_req *req, size_t datalen,
+		       uint16_t type, uint16_t flags, ifindex_t ifindex)
+{
+	const char *kind = tc_own_kind(own);
+
+	/* a 0 is a wildcard to the kernel */
+	assert(own->kind != ZEBRA_TC_KIND_OTHER && own->key.pref && own->key.protocol &&
+	       own->key.handle);
+	if (!tc_req_init(req, datalen, type, flags, ifindex))
+		return false;
+	req->t.tcm_parent = tc_filter_parent_handle(own->key.parent);
+	req->t.tcm_info = TC_H_MAKE((uint32_t)own->key.pref << 16, htons(own->key.protocol));
+	req->t.tcm_handle = own->key.handle;
+	return nl_attr_put(&req->n, datalen, TCA_KIND, kind, strlen(kind) + 1) &&
+	       nl_attr_put32(&req->n, datalen, TCA_CHAIN, own->key.chain);
+}
+
+static bool tc_own_put_action(struct nlmsghdr *n, size_t datalen, int type,
+			      const struct zebra_tc_content *c)
+{
+	/* without counters per CPU, which nobody reads */
+	const struct nla_bitfield32 flags = { .value = TCA_ACT_FLAGS_NO_PERCPU_STATS,
+					      .selector = TCA_ACT_FLAGS_NO_PERCPU_STATS };
+	const bool mark = c->act == ZEBRA_TC_ACT_MARK;
+	const char *kind = mark ? "skbedit" : "gact";
+	struct rtattr *acts, *act, *opts;
+
+	acts = nl_attr_nest(n, datalen, type);
+	act = acts ? nl_attr_nest(n, datalen, 1) : NULL;
+	if (!act || !nl_attr_put(n, datalen, TCA_ACT_KIND, kind, strlen(kind) + 1) ||
+	    !nl_attr_put(n, datalen, TCA_ACT_FLAGS, &flags, sizeof(flags)))
+		return false;
+	opts = nl_attr_nest(n, datalen, TCA_ACT_OPTIONS);
+	if (!opts)
+		return false;
+	if (mark) {
+		const struct tc_skbedit parms = { .action = TC_ACT_UNSPEC };
+
+		if (!nl_attr_put(n, datalen, TCA_SKBEDIT_PARMS, &parms, sizeof(parms)) ||
+		    !nl_attr_put32(n, datalen, TCA_SKBEDIT_MARK, c->mark) ||
+		    !nl_attr_put32(n, datalen, TCA_SKBEDIT_MASK, c->mark_mask))
+			return false;
+	} else {
+		const struct tc_gact parms = { .action = c->act == ZEBRA_TC_ACT_JUMP
+								 ? TC_ACT_GOTO_CHAIN | (int)c->chain
+								 : TC_ACT_SHOT };
+
+		if (!nl_attr_put(n, datalen, TCA_GACT_PARMS, &parms, sizeof(parms)))
+			return false;
+	}
+	nl_attr_nest_end(n, opts);
+	nl_attr_nest_end(n, act);
+	nl_attr_nest_end(n, acts);
+	return true;
+}
+
+static const uint8_t tc_mac_group[ETH_ALEN] = { 0x01 };
+static const uint8_t tc_mac_whole[ETH_ALEN] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+
+static bool tc_own_put_match(struct nlmsghdr *n, size_t datalen, const struct zebra_tc_content *c)
+{
+	struct in6_addr whole;
+
+	switch (c->match) {
+	case ZEBRA_TC_MATCH_OTHER:
+		return false;
+	case ZEBRA_TC_MATCH_ALL:
+		return true;
+	case ZEBRA_TC_MATCH_GROUP:
+		return nl_attr_put(n, datalen, TCA_FLOWER_KEY_ETH_DST, tc_mac_group, ETH_ALEN) &&
+		       nl_attr_put(n, datalen, TCA_FLOWER_KEY_ETH_DST_MASK, tc_mac_group, ETH_ALEN);
+	case ZEBRA_TC_MATCH_MAC:
+		return nl_attr_put(n, datalen, TCA_FLOWER_KEY_ETH_DST, &c->mac, ETH_ALEN) &&
+		       nl_attr_put(n, datalen, TCA_FLOWER_KEY_ETH_DST_MASK, tc_mac_whole, ETH_ALEN);
+	case ZEBRA_TC_MATCH_TUNNEL_SRC:
+		memset(&whole, 0xff, sizeof(whole));
+		if (IS_IPADDR_V4(&c->tunnel_src))
+			return nl_attr_put(n, datalen, TCA_FLOWER_KEY_ENC_IPV4_SRC,
+					   &c->tunnel_src.ipaddr_v4, IPV4_MAX_BYTELEN) &&
+			       nl_attr_put(n, datalen, TCA_FLOWER_KEY_ENC_IPV4_SRC_MASK, &whole,
+					   IPV4_MAX_BYTELEN);
+		return nl_attr_put(n, datalen, TCA_FLOWER_KEY_ENC_IPV6_SRC,
+				   &c->tunnel_src.ipaddr_v6, IPV6_MAX_BYTELEN) &&
+		       nl_attr_put(n, datalen, TCA_FLOWER_KEY_ENC_IPV6_SRC_MASK, &whole,
+				   IPV6_MAX_BYTELEN);
+	case ZEBRA_TC_MATCH_VLAN:
+		return nl_attr_put16(n, datalen, TCA_FLOWER_KEY_ETH_TYPE, htons(c->vlan_ethtype)) &&
+		       nl_attr_put16(n, datalen, TCA_FLOWER_KEY_VLAN_ID, c->vid);
+	case ZEBRA_TC_MATCH_MARK:
+		return nl_attr_put32(n, datalen, TCA_FW_MASK, c->fw_mask);
+	}
+	return false;
+}
+
+size_t netlink_tc_own_put(const struct zebra_tc_own *own, ifindex_t ifindex, void *data,
+			  size_t datalen)
+{
+	const bool fw = own->kind == ZEBRA_TC_KIND_FW;
+	struct tc_req *req = data;
+	struct rtattr *nest;
+
+	/* what a look tells of a filter that zebra cannot write */
+	assert(own->content.act != ZEBRA_TC_ACT_OTHER &&
+	       own->content.match != ZEBRA_TC_MATCH_OTHER &&
+	       fw == (own->content.match == ZEBRA_TC_MATCH_MARK));
+	if (!tc_own_req(own, req, datalen, RTM_NEWTFILTER, NLM_F_CREATE | NLM_F_EXCL, ifindex))
+		return 0;
+	nest = nl_attr_nest(&req->n, datalen, TCA_OPTIONS);
+	if (!nest || !tc_own_put_match(&req->n, datalen, &own->content) ||
+	    !tc_own_put_action(&req->n, datalen, fw ? TCA_FW_ACT : TCA_FLOWER_ACT, &own->content))
+		return 0;
+	nl_attr_nest_end(&req->n, nest);
+	return NLMSG_ALIGN(req->n.nlmsg_len);
+}
+
+size_t netlink_tc_own_delete(const struct zebra_tc_own *own, ifindex_t ifindex, void *data,
+			     size_t datalen)
+{
+	struct tc_req *req = data;
+
+	if (!tc_own_req(own, req, datalen, RTM_DELTFILTER, 0, ifindex))
+		return 0;
+	return NLMSG_ALIGN(req->n.nlmsg_len);
+}
+
+size_t netlink_tc_clsact_put(ifindex_t ifindex, void *data, size_t datalen)
+{
+	static const char kind[] = "clsact";
+	struct tc_req *req = data;
+
+	if (!tc_req_init(req, datalen, RTM_NEWQDISC, NLM_F_CREATE | NLM_F_EXCL, ifindex))
+		return 0;
+	req->t.tcm_parent = TC_H_CLSACT;
+	req->t.tcm_handle = TC_H_MAKE(TC_H_CLSACT, 0);
+	if (!nl_attr_put(&req->n, datalen, TCA_KIND, kind, sizeof(kind)))
+		return 0;
+	return NLMSG_ALIGN(req->n.nlmsg_len);
+}
+
+size_t netlink_tc_place_get(ifindex_t ifindex, void *data, size_t datalen)
+{
+	struct tc_req *req = data;
+
+	/* without the echo the kernel answers a get with nothing */
+	if (!tc_req_init(req, datalen, RTM_GETQDISC, NLM_F_ECHO, ifindex))
+		return 0;
+	req->t.tcm_parent = TC_H_CLSACT;
+	return NLMSG_ALIGN(req->n.nlmsg_len);
+}
+
+/*
+ * The attributes of a filter in a look. Unlike netlink_parse_rtattr() this
+ * tells an attribute beyond max (*unknown) and one that is cut (false).
+ */
+static bool tc_look_attrs(struct rtattr **tb, int max, struct rtattr *rta, int len, bool *unknown)
+{
+	memset(tb, 0, sizeof(*tb) * (max + 1));
+	for (; RTA_OK(rta, len); rta = RTA_NEXT(rta, len)) {
+		int type = rta->rta_type & NLA_TYPE_MASK;
+
+		if (type > max)
+			*unknown = true;
+		else
+			tb[type] = rta;
+	}
+	return len <= 0;
+}
+
+static bool tc_look_nested(struct rtattr **tb, int max, const struct rtattr *nest, bool *unknown)
+{
+	return tc_look_attrs(tb, max, RTA_DATA(nest), RTA_PAYLOAD(nest), unknown);
+}
+
+static bool tc_look_u32(const struct rtattr *rta, uint32_t *value)
+{
+	if (RTA_PAYLOAD(rta) < sizeof(*value))
+		return false;
+	memcpy(value, RTA_DATA(rta), sizeof(*value));
+	return true;
+}
+
+/* Whether the attribute is the string word, or any string if that is NULL. */
+static bool tc_look_str(const struct rtattr *rta, const char *word)
+{
+	if (!RTA_PAYLOAD(rta) || !memchr(RTA_DATA(rta), '\0', RTA_PAYLOAD(rta)))
+		return false;
+	return !word || !strcmp(RTA_DATA(rta), word);
+}
+
+/*
+ * The last attributes known here, newer than those of the header this is built
+ * with: how many devices hold an action, and a warning of a driver's.
+ */
+#define TC_LOOK_ACT_MAX 10
+#define TC_LOOK_MAX	16
+_Static_assert(TCA_ACT_MAX <= TC_LOOK_ACT_MAX && TCA_MAX <= TC_LOOK_MAX,
+	       "attributes nobody has looked at");
+
+/*
+ * One action: what it does as far as zebra writes such a one, and what it
+ * does to the mark. false: it cannot be read.
+ */
+static bool tc_look_action(struct zebra_tc_seen *seen, const struct rtattr *rta,
+			   enum zebra_tc_marks *marks)
+{
+	/* the actions that leave the mark as it is, whatever they hold */
+	static const char *const quiet[] = { "gact", "mirred", "police", "vlan", "tunnel_key" };
+	struct zebra_tc_content *c = &seen->content;
+	struct rtattr *a[TC_LOOK_ACT_MAX + 1];
+
+	*marks = ZEBRA_TC_MARKS_UNREADABLE;
+	if (!tc_look_nested(a, TC_LOOK_ACT_MAX, rta, &seen->unknown) || !a[TCA_ACT_KIND] ||
+	    !tc_look_str(a[TCA_ACT_KIND], NULL))
+		return false;
+	for (size_t i = 0; i < array_size(quiet); i++)
+		if (tc_look_str(a[TCA_ACT_KIND], quiet[i]))
+			*marks = ZEBRA_TC_MARKS_NOT;
+	if (!a[TCA_ACT_OPTIONS])
+		return false;
+
+	if (tc_look_str(a[TCA_ACT_KIND], "gact")) {
+		struct rtattr *g[TCA_GACT_MAX + 1];
+		struct tc_gact parms;
+
+		if (!tc_look_nested(g, TCA_GACT_MAX, a[TCA_ACT_OPTIONS], &seen->unknown) ||
+		    !g[TCA_GACT_PARMS] || RTA_PAYLOAD(g[TCA_GACT_PARMS]) < sizeof(parms))
+			return false;
+		memcpy(&parms, RTA_DATA(g[TCA_GACT_PARMS]), sizeof(parms));
+		if (g[TCA_GACT_PROB])
+			return true;
+		if (parms.action == TC_ACT_SHOT)
+			c->act = ZEBRA_TC_ACT_DROP;
+		else if (TC_ACT_EXT_CMP(parms.action, TC_ACT_GOTO_CHAIN)) {
+			c->act = ZEBRA_TC_ACT_JUMP;
+			c->chain = parms.action & TC_ACT_EXT_VAL_MASK;
+		}
+		return true;
+	}
+	if (tc_look_str(a[TCA_ACT_KIND], "skbedit")) {
+		struct rtattr *s[TCA_SKBEDIT_MAX + 1];
+		struct tc_skbedit parms;
+		uint32_t mask = UINT32_MAX;
+		bool more = false;
+
+		if (!tc_look_nested(s, TCA_SKBEDIT_MAX, a[TCA_ACT_OPTIONS], &seen->unknown) ||
+		    !s[TCA_SKBEDIT_PARMS] || RTA_PAYLOAD(s[TCA_SKBEDIT_PARMS]) < sizeof(parms))
+			return false;
+		memcpy(&parms, RTA_DATA(s[TCA_SKBEDIT_PARMS]), sizeof(parms));
+		if (!s[TCA_SKBEDIT_MARK]) {
+			*marks = ZEBRA_TC_MARKS_NOT;
+			return true;
+		}
+		if (!tc_look_u32(s[TCA_SKBEDIT_MARK], &c->mark) ||
+		    (s[TCA_SKBEDIT_MASK] && !tc_look_u32(s[TCA_SKBEDIT_MASK], &mask)))
+			return false;
+		c->mark_mask = mask;
+		*marks = zebra_tc_marks_of(mask);
+		for (int t = TCA_SKBEDIT_UNSPEC + 1; t <= TCA_SKBEDIT_MAX; t++)
+			more |= s[t] && t != TCA_SKBEDIT_TM && t != TCA_SKBEDIT_PARMS &&
+				t != TCA_SKBEDIT_MARK && t != TCA_SKBEDIT_MASK &&
+				t != TCA_SKBEDIT_PAD;
+		if (parms.action == TC_ACT_UNSPEC && !more)
+			c->act = ZEBRA_TC_ACT_MARK;
+	}
+	return true;
+}
+
+/*
+ * The actions of a filter. Only a single one is what zebra writes, and of
+ * two that write the mark nobody can say here what is left in it.
+ */
+static void tc_look_actions(struct zebra_tc_seen *seen, const struct rtattr *rta)
+{
+	struct zebra_tc_content *c = &seen->content;
+	struct rtattr *acts[TCA_ACT_MAX_PRIO + 1];
+	unsigned int count = 0;
+	bool more = false, read;
+
+	seen->marks = ZEBRA_TC_MARKS_UNREADABLE;
+	if (!tc_look_nested(acts, TCA_ACT_MAX_PRIO, rta, &more) || more)
+		return;
+	seen->marks = ZEBRA_TC_MARKS_NOT;
+	for (int i = 0; i <= TCA_ACT_MAX_PRIO; i++) {
+		enum zebra_tc_marks marks;
+
+		if (!acts[i])
+			continue;
+		read = tc_look_action(seen, acts[i], &marks);
+		if (++count > 1 || !read)
+			c->act = ZEBRA_TC_ACT_OTHER;
+		if (seen->marks == ZEBRA_TC_MARKS_NOT)
+			seen->marks = marks;
+		else if (marks != ZEBRA_TC_MARKS_NOT)
+			seen->marks = ZEBRA_TC_MARKS_UNREADABLE;
+	}
+}
+
+/* A flower filter's match, ZEBRA_TC_MATCH_OTHER unless zebra writes such a one. */
+static void tc_look_flower(struct zebra_tc_seen *seen, struct rtattr **o)
+{
+	struct zebra_tc_content *c = &seen->content;
+	const struct rtattr *key = NULL, *mask = NULL;
+	enum zebra_tc_match match = ZEBRA_TC_MATCH_ALL;
+	uint32_t flags = 0;
+	uint16_t vid;
+
+	for (int t = TCA_FLOWER_UNSPEC + 1; t <= TCA_FLOWER_MAX; t++) {
+		if (!o[t])
+			continue;
+		switch (t) {
+		case TCA_FLOWER_ACT:
+		case TCA_FLOWER_IN_HW_COUNT:
+		case TCA_FLOWER_KEY_ETH_DST_MASK:
+		case TCA_FLOWER_KEY_ENC_IPV4_SRC_MASK:
+		case TCA_FLOWER_KEY_ENC_IPV6_SRC_MASK:
+			continue;
+		case TCA_FLOWER_FLAGS:
+			/* of what is told about hardware only this counts */
+			if (!tc_look_u32(o[t], &flags) || CHECK_FLAG(flags, TCA_CLS_FLAGS_SKIP_SW))
+				return;
+			continue;
+		case TCA_FLOWER_KEY_ETH_TYPE:
+			if (RTA_PAYLOAD(o[t]) < sizeof(c->vlan_ethtype) ||
+			    !o[TCA_FLOWER_KEY_VLAN_ID])
+				return;
+			continue;
+		case TCA_FLOWER_KEY_ETH_DST:
+		case TCA_FLOWER_KEY_ENC_IPV4_SRC:
+		case TCA_FLOWER_KEY_ENC_IPV6_SRC:
+		case TCA_FLOWER_KEY_VLAN_ID:
+			/* zebra's have one key */
+			if (key)
+				return;
+			key = o[t];
+			mask = t == TCA_FLOWER_KEY_VLAN_ID ? NULL : o[t + 1];
+			match = t == TCA_FLOWER_KEY_ETH_DST   ? ZEBRA_TC_MATCH_MAC
+				: t == TCA_FLOWER_KEY_VLAN_ID ? ZEBRA_TC_MATCH_VLAN
+							      : ZEBRA_TC_MATCH_TUNNEL_SRC;
+			continue;
+		default:
+			return;
+		}
+	}
+
+	if (match == ZEBRA_TC_MATCH_MAC) {
+		if (!mask || RTA_PAYLOAD(key) < ETH_ALEN || RTA_PAYLOAD(mask) < ETH_ALEN)
+			return;
+		if (!memcmp(RTA_DATA(mask), tc_mac_group, ETH_ALEN)) {
+			if (memcmp(RTA_DATA(key), tc_mac_group, ETH_ALEN))
+				return;
+			match = ZEBRA_TC_MATCH_GROUP;
+		} else if (!memcmp(RTA_DATA(mask), tc_mac_whole, ETH_ALEN))
+			memcpy(&c->mac, RTA_DATA(key), ETH_ALEN);
+		else
+			return;
+	} else if (match == ZEBRA_TC_MATCH_TUNNEL_SRC) {
+		const bool v4 = key == o[TCA_FLOWER_KEY_ENC_IPV4_SRC];
+		const size_t len = v4 ? IPV4_MAX_BYTELEN : IPV6_MAX_BYTELEN;
+		struct in6_addr whole;
+
+		memset(&whole, 0xff, sizeof(whole));
+		if (!mask || RTA_PAYLOAD(key) < len || RTA_PAYLOAD(mask) < len ||
+		    memcmp(RTA_DATA(mask), &whole, len))
+			return;
+		c->tunnel_src.ipa_type = v4 ? IPADDR_V4 : IPADDR_V6;
+		memcpy(&c->tunnel_src.ip, RTA_DATA(key), len);
+	} else if (match == ZEBRA_TC_MATCH_VLAN) {
+		if (RTA_PAYLOAD(key) < sizeof(vid))
+			return;
+		memcpy(&vid, RTA_DATA(key), sizeof(vid));
+		c->vid = vid;
+		if (o[TCA_FLOWER_KEY_ETH_TYPE]) {
+			memcpy(&vid, RTA_DATA(o[TCA_FLOWER_KEY_ETH_TYPE]), sizeof(vid));
+			c->vlan_ethtype = ntohs(vid);
+		}
+	}
+	c->match = match;
+}
+
+static void tc_look_fw(struct zebra_tc_seen *seen, struct rtattr **o)
+{
+	/* the kernel does not tell the mask of all bits */
+	uint32_t mask = UINT32_MAX;
+
+	for (int t = TCA_FW_UNSPEC + 1; t <= TCA_FW_MAX; t++)
+		if (o[t] && t != TCA_FW_ACT && t != TCA_FW_MASK)
+			return;
+	if (o[TCA_FW_MASK] && !tc_look_u32(o[TCA_FW_MASK], &mask))
+		return;
+	seen->content.fw_mask = mask;
+	seen->content.match = ZEBRA_TC_MATCH_MARK;
+}
+
+/* What a filter holds, by the attributes of its kind. */
+static void tc_look_content(struct zebra_tc_seen *seen, const struct rtattr *kind,
+			    const struct rtattr *options)
+{
+	/* the kinds of others whose actions can be read too */
+	static const struct {
+		const char *kind;
+		int max;
+		int act;
+	} kinds[] = {
+		{ "flower", TCA_FLOWER_MAX, TCA_FLOWER_ACT },
+		{ "fw", TCA_FW_MAX, TCA_FW_ACT },
+		{ "matchall", TCA_MATCHALL_MAX, TCA_MATCHALL_ACT },
+		{ "u32", TCA_U32_MAX, TCA_U32_ACT },
+		{ "basic", TCA_BASIC_MAX, TCA_BASIC_ACT },
+	};
+	struct rtattr *o[TCA_FLOWER_MAX + 1];
+
+	/* the kernel's largest set of options, for which there is room */
+	assert(TCA_FLOWER_MAX >= TCA_U32_MAX && TCA_FLOWER_MAX >= TCA_MATCHALL_MAX &&
+	       TCA_FLOWER_MAX >= TCA_BASIC_MAX && TCA_FLOWER_MAX >= TCA_FW_MAX);
+
+	seen->marks = ZEBRA_TC_MARKS_UNREADABLE;
+	for (size_t i = 0; i < array_size(kinds); i++) {
+		if (!tc_look_str(kind, kinds[i].kind))
+			continue;
+		if (!tc_look_nested(o, kinds[i].max, options, &seen->unknown))
+			return;
+		if (o[kinds[i].act])
+			tc_look_actions(seen, o[kinds[i].act]);
+		else
+			seen->marks = ZEBRA_TC_MARKS_NOT;
+		if (seen->kind == ZEBRA_TC_KIND_FLOWER)
+			tc_look_flower(seen, o);
+		else if (seen->kind == ZEBRA_TC_KIND_FW)
+			tc_look_fw(seen, o);
+		return;
+	}
+}
+
+static int tc_look_fail(struct zebra_tc_look *look)
+{
+	if (!look->error)
+		look->error = EBADMSG;
+	return -1;
+}
+
+int netlink_tc_look_place(struct nlmsghdr *h, int startup, void *arg)
+{
+	struct zebra_tc_look *look = ((struct tc_look_read *)arg)->look;
+	struct rtattr *tb[TC_LOOK_MAX + 1];
+	const struct tcmsg *t = NLMSG_DATA(h);
+	uint32_t block = 0;
+	bool unknown = false;
+
+	if (h->nlmsg_type != RTM_NEWQDISC || h->nlmsg_len < NLMSG_LENGTH(sizeof(*t)) ||
+	    t->tcm_ifindex != look->ifindex || t->tcm_parent != TC_H_CLSACT ||
+	    !tc_look_attrs(tb, TC_LOOK_MAX, TCA_RTA(t), TCA_PAYLOAD(h), &unknown) || !tb[TCA_KIND])
+		return tc_look_fail(look);
+
+	if (tb[TCA_INGRESS_BLOCK]) {
+		if (!tc_look_u32(tb[TCA_INGRESS_BLOCK], &block))
+			return tc_look_fail(look);
+		look->shared_ingress = !!block;
+	}
+	if (tb[TCA_EGRESS_BLOCK]) {
+		if (!tc_look_u32(tb[TCA_EGRESS_BLOCK], &block))
+			return tc_look_fail(look);
+		look->shared_egress = !!block;
+	}
+	if (tc_look_str(tb[TCA_KIND], "clsact"))
+		look->place = ZEBRA_TC_PLACE_CLSACT;
+	else if (tc_look_str(tb[TCA_KIND], "ingress"))
+		look->place = ZEBRA_TC_PLACE_INGRESS;
+	else
+		return tc_look_fail(look);
+	return 0;
+}
+
+void netlink_tc_look_hook(struct tc_look_read *r, enum tc_filter_parent hook)
+{
+	r->hook = hook;
+	r->head_held = false;
+	r->filled = false;
+}
+
+static bool tc_look_same_group(const struct zebra_tc_key *a, const struct zebra_tc_key *b)
+{
+	return a->chain == b->chain && a->pref == b->pref;
+}
+
+/* A head that no filter came behind stands for the preference. */
+void netlink_tc_look_hook_end(struct tc_look_read *r)
+{
+	if (r->head_held)
+		zebra_tc_look_add(r->look, &r->head);
+	r->head_held = false;
+}
+
+int netlink_tc_look_filter(struct nlmsghdr *h, int startup, void *arg)
+{
+	struct tc_look_read *r = arg;
+	struct zebra_tc_look *look = r->look;
+	const struct tcmsg *t = NLMSG_DATA(h);
+	struct rtattr *tb[TC_LOOK_MAX + 1];
+	struct zebra_tc_seen seen = {};
+
+	if (h->nlmsg_type != RTM_NEWTFILTER || h->nlmsg_len < NLMSG_LENGTH(sizeof(*t)) ||
+	    t->tcm_ifindex != look->ifindex ||
+	    !tc_look_attrs(tb, TC_LOOK_MAX, TCA_RTA(t), TCA_PAYLOAD(h), &seen.unknown) ||
+	    !tb[TCA_KIND] || !tc_look_str(tb[TCA_KIND], NULL) || !tb[TCA_CHAIN] ||
+	    !tc_look_u32(tb[TCA_CHAIN], &seen.key.chain))
+		return tc_look_fail(look);
+	/*
+	 * On a plain ingress qdisc the kernel tells the hook that a request
+	 * named last, whoever sent it.
+	 */
+	if (look->place != ZEBRA_TC_PLACE_INGRESS &&
+	    t->tcm_parent != tc_filter_parent_handle(r->hook))
+		return tc_look_fail(look);
+
+	seen.key.parent = r->hook;
+	seen.key.pref = TC_H_MAJ(t->tcm_info) >> 16;
+	seen.key.protocol = ntohs(TC_H_MIN(t->tcm_info));
+	seen.key.handle = t->tcm_handle;
+	if (tc_look_str(tb[TCA_KIND], "flower"))
+		seen.kind = ZEBRA_TC_KIND_FLOWER;
+	else if (tc_look_str(tb[TCA_KIND], "fw"))
+		seen.kind = ZEBRA_TC_KIND_FW;
+
+	if (!tb[TCA_OPTIONS] && !seen.key.handle) {
+		if (r->filled && tc_look_same_group(&r->filled_key, &seen.key))
+			return 0;
+		netlink_tc_look_hook_end(r);
+		r->head = seen;
+		r->head_held = true;
+		return 0;
+	}
+
+	if (r->head_held && tc_look_same_group(&r->head.key, &seen.key))
+		r->head_held = false;
+	netlink_tc_look_hook_end(r);
+	r->filled = true;
+	r->filled_key = seen.key;
+	if (tb[TCA_OPTIONS])
+		tc_look_content(&seen, tb[TCA_KIND], tb[TCA_OPTIONS]);
+	else
+		seen.marks = ZEBRA_TC_MARKS_UNREADABLE;
+	zebra_tc_look_add(look, &seen);
+	return 0;
+}
+
+/* The largest request: a filter with the two addresses of an IPv6 match. */
+union tc_own_buf {
+	struct nlmsghdr n;
+	char data[512];
+};
+
+/*
+ * Send the request of rd with an acknowledgement and read what comes back: 0
+ * or a negative errno.
+ */
+static int tc_own_talk(struct nlsock *nl, const struct zebra_dplane_info *dp_info,
+		       union tc_own_buf *req, size_t len, struct netlink_read *rd,
+		       netlink_parse_filter_t filter, void *arg)
+{
+	int err = 0;
+
+	if (!len)
+		return -EMSGSIZE;
+	req->n.nlmsg_flags |= NLM_F_ACK;
+	if (netlink_request(nl, req, rd) < 0)
+		return rd->sock_err ? -rd->sock_err : -EINVAL;
+	netlink_parse_read(filter, nl, dp_info, rd, false, arg, &err);
+	return err ? err : netlink_read_result(rd);
+}
+
+/*
+ * What stands at the ingress place. The kernel's word that nothing does, or
+ * that there is no such device, is an answer. The place comes as a message of
+ * its own before the acknowledgement: that alone answers nothing.
+ */
+static void tc_own_place(struct nlsock *nl, const struct zebra_dplane_info *dp_info,
+			 struct tc_look_read *r)
+{
+	struct netlink_read rd = netlink_read_reserved(dp_info, NETLINK_EXPECT_ONE);
+	struct zebra_tc_look *look = r->look;
+	union tc_own_buf req;
+	int err;
+
+	err = tc_own_talk(nl, dp_info, &req, netlink_tc_place_get(look->ifindex, &req, sizeof(req)),
+			  &rd, netlink_tc_look_place, r);
+	if (err == -ENOENT)
+		look->place = ZEBRA_TC_PLACE_NONE;
+	else if (err == -ENODEV)
+		look->place = ZEBRA_TC_PLACE_NO_DEVICE;
+	else if (err)
+		look->error = -err;
+	else if (look->place == ZEBRA_TC_PLACE_UNKNOWN && !look->error)
+		look->error = ENODATA;
+	else {
+		/* the acknowledgement, so that it is not left on the socket */
+		rd = netlink_read_reserved(dp_info, NETLINK_EXPECT_ONE);
+		netlink_parse_read(netlink_talk_filter, nl, dp_info, &rd, false, NULL, &err);
+	}
+}
+
+/* All filters of a hook, with NETLINK_TABLE_TRIES numbers from seq on. */
+static void tc_own_hook(struct nlsock *nl, const struct zebra_dplane_info *dp_info, uint32_t seq,
+			enum tc_filter_parent hook, struct tc_look_read *r)
+{
+	struct netlink_table t = {
+		.what = "the tc filters of a hook",
+		.nl = nl,
+		.dp_info = dp_info,
+		.seq = seq,
+		.request = hook == TC_FILTER_PARENT_CLSACT_EGRESS ? netlink_request_filters_egress
+								  : netlink_request_filters,
+		.family = AF_UNSPEC,
+		.type = RTM_GETTFILTER,
+		.arg = r->look->ifindex,
+		.filter = netlink_tc_look_filter,
+		.filter_arg = r,
+	};
+	int err;
+
+	netlink_tc_look_hook(r, hook);
+	err = netlink_table_read(&t);
+	if (err && !r->look->error)
+		r->look->error = -err;
+	netlink_tc_look_hook_end(r);
+}
+
+static void tc_own_look(struct nlsock *nl, const struct zebra_dplane_info *dp_info,
+			struct zebra_tc_look *look)
+{
+	struct tc_look_read r = { .look = look };
+
+	tc_own_place(nl, dp_info, &r);
+	/* no question about filters tells that there is no qdisc */
+	if (look->error ||
+	    (look->place != ZEBRA_TC_PLACE_CLSACT && look->place != ZEBRA_TC_PLACE_INGRESS))
+		return;
+	if (!look->shared_ingress)
+		tc_own_hook(nl, dp_info, dp_info->seq + 1, TC_FILTER_PARENT_CLSACT_INGRESS, &r);
+	if (!look->error && !look->shared_egress && look->place == ZEBRA_TC_PLACE_CLSACT)
+		tc_own_hook(nl, dp_info, dp_info->seq + 1 + NETLINK_TABLE_TRIES,
+			    TC_FILTER_PARENT_CLSACT_EGRESS, &r);
+}
+
+void kernel_tc_own(struct zebra_dplane_ctx *ctx)
+{
+	const struct zebra_dplane_info *dp_info = dplane_ctx_get_ns(ctx);
+	struct nlsock *nl = kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx));
+	struct netlink_read rd = netlink_read_reserved(dp_info, NETLINK_EXPECT_ONE);
+	struct dplane_tc_own *own = dplane_ctx_get_tc_own(ctx);
+	union tc_own_buf req;
+	size_t len = 0;
+
+	/* no socket: the kernel is not asked */
+	if (!nl)
+		return;
+
+	switch (own->ask) {
+	case DPLANE_TC_OWN_LOOK:
+		own->look.ifindex = own->ifindex;
+		tc_own_look(nl, dp_info, &own->look);
+		own->error = own->look.error;
+		return;
+	case DPLANE_TC_OWN_PUT:
+		len = netlink_tc_own_put(&own->filter, own->ifindex, &req, sizeof(req));
+		break;
+	case DPLANE_TC_OWN_DELETE:
+		len = netlink_tc_own_delete(&own->filter, own->ifindex, &req, sizeof(req));
+		break;
+	case DPLANE_TC_OWN_CLSACT:
+		len = netlink_tc_clsact_put(own->ifindex, &req, sizeof(req));
+		break;
+	}
+	own->error = -tc_own_talk(nl, dp_info, &req, len, &rd, netlink_talk_filter, NULL);
 }
 
 void kernel_read_tc_filters(struct zebra_dplane_ctx *ctx)

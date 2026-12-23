@@ -27,6 +27,7 @@ DEFINE_MTYPE_STATIC(ZEBRA, TC_FILTER, "TC filter");
 
 DEFINE_HOOK(zebra_tc_filter_event, (const struct zebra_tc_filter_event *event), (event));
 DEFINE_HOOK(zebra_tc_ingress_deleted, (ifindex_t ifindex), (ifindex));
+DEFINE_HOOK(zebra_tc_ingress_added, (ifindex_t ifindex), (ifindex));
 DEFINE_HOOK(zebra_tc_result, (const struct zebra_tc_result *result), (result));
 DEFINE_HOOK(zebra_tc_filter_read_done, (ifindex_t ifindex, bool done), (ifindex, done));
 DEFINE_HOOK(zebra_tc_reads_done, (), ());
@@ -535,6 +536,13 @@ void zebra_tc_qdisc_handle_notify(struct zebra_dplane_ctx *ctx)
 		return;
 	}
 
+	if (notify_type == DPLANE_TC_QDISC_NOTIFY_NEW && !startup &&
+	    (kind == TC_QDISC_INGRESS ||
+	     (kind == TC_QDISC_CLSACT && dplane_ctx_tc_qdisc_notify_has_block(ctx)))) {
+		hook_call(zebra_tc_ingress_added, ifindex);
+		return;
+	}
+
 	/* the filters of a device that holds ingress filters, for their users */
 	if (notify_type == DPLANE_TC_QDISC_NOTIFY_NEW && startup &&
 	    (kind == TC_QDISC_CLSACT || kind == TC_QDISC_INGRESS)) {
@@ -567,6 +575,8 @@ static const char *tc_filter_parent2str(enum tc_filter_parent parent)
 		return "zebra-htb";
 	case TC_FILTER_PARENT_CLSACT_INGRESS:
 		return "clsact-ingress";
+	case TC_FILTER_PARENT_CLSACT_EGRESS:
+		return "clsact-egress";
 	case TC_FILTER_PARENT_OTHER:
 		break;
 	}

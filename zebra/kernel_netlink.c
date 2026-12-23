@@ -842,6 +842,12 @@ static bool netlink_error_is_expected(const struct nlsock *nl, const struct nlms
 			 * read at the start does not tell the kernel's words
 			 */
 			return !startup;
+		case RTM_GETQDISC:
+			/* a look at a device that has none, or that is gone */
+			return -errnum == ENOENT || -errnum == ENODEV;
+		case RTM_NEWTFILTER:
+			/* zebra's own, put where the key is free: who asked has the errno */
+			return !!(hdr->nlmsg_flags & NLM_F_EXCL);
 		case RTM_NEWQDISC:
 			/* a create only where none is (a clsact) found one */
 			return -errnum == EEXIST && (hdr->nlmsg_flags & NLM_F_EXCL);
@@ -1718,6 +1724,7 @@ static enum netlink_msg_status nl_put_msg(struct nl_batch *bth,
 	case DPLANE_OP_TC_QDISC_READ:
 	case DPLANE_OP_TC_FILTER_READ:
 	case DPLANE_OP_PORT_VLAN_READ:
+	case DPLANE_OP_TC_OWN:
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 	case DPLANE_OP_TC_FILTER_NOTIFY:
 	case DPLANE_OP_TUNNEL_NOTIFY:

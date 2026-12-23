@@ -273,6 +273,14 @@ extern uint32_t zevpn_req_mac(uint8_t cls, enum dplane_op_e op, uint32_t update_
 			      vlanid_t vid, const struct ethaddr *mac, vni_t vni,
 			      const struct ipaddr *vtep_ip, bool sticky, uint32_t nhg_id);
 
+/*
+ * The same for one request about zebra's own tc filters at the hooks of the
+ * device ifindex: filter for a put and a delete, else NULL. The answer is in
+ * dplane_ctx_get_tc_own() of the result's context.
+ */
+extern uint32_t zevpn_req_tc(uint8_t cls, enum dplane_tc_own_ask ask, ifindex_t ifindex,
+			     const struct zebra_tc_own *filter);
+
 /* The requester lost interest in id: its result is counted and dropped */
 extern void zevpn_req_forget(uint8_t cls, uint32_t id);
 

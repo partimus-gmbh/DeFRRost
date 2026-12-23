@@ -9804,6 +9804,13 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 	}
 
 	bgp_evpn_mh_zebra_sweep_stale(bgp);
+
+	/*
+	 * zebra refuses the VTEPs of a segment while its EVPN is off, and the
+	 * connect can be before its configuration. It echoes only when it has
+	 * read that, and the VTEPs of VNIs it no longer has are gone by now.
+	 */
+	bgp_evpn_mh_zebra_replay_es(bgp);
 }
 
 void bgp_evpn_vni_zebra_sweep(struct bgp *bgp, struct evpn_bd *vpn, bool complete)
