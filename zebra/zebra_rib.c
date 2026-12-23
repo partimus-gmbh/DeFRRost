@@ -3223,7 +3223,9 @@ static void process_subq_finished_startup(struct listnode *lnode)
 	void *data = listgetdata(lnode);
 
 	XFREE(MTYPE_WQ_WRAPPER, data);
-	zebra_main_router_started();
+	/* events go on for a while after zebra was told to end */
+	if (!zebra_router_in_shutdown())
+		zebra_main_router_started();
 }
 
 /* An item left the meta queue: there is room for the client that waits. */
@@ -4122,7 +4124,8 @@ static void rib_meta_queue_gr_run_free(struct meta_queue *mq, struct list *l,
 	struct listnode *node, *nnode;
 
 	for (ALL_LIST_ELEMENTS(l, node, nnode, gr_run)) {
-		if (zvrf && zvrf->vrf->vrf_id != gr_run->vrf_id)
+		/* what is left of a client goes also when the VRF is gone by then */
+		if (zvrf && (gr_run->stale_client_cleanup || zvrf->vrf->vrf_id != gr_run->vrf_id))
 			continue;
 
 		XFREE(MTYPE_WQ_WRAPPER, gr_run);
@@ -4132,8 +4135,7 @@ static void rib_meta_queue_gr_run_free(struct meta_queue *mq, struct list *l,
 	}
 }
 
-static void rib_meta_queue_finished_startup_free(struct meta_queue *mq, struct list *l,
-						 struct zebra_vrf *zvrf)
+static void rib_meta_queue_finished_startup_free(struct meta_queue *mq, struct list *l)
 {
 	struct listnode *node, *nnode;
 	void *data;
@@ -4147,6 +4149,10 @@ static void rib_meta_queue_finished_startup_free(struct meta_queue *mq, struct l
 	}
 }
 
+/*
+ * The items of a VRF that ends go, with NULL the whole queue. An item that is
+ * no VRF's stays: zebra or a client waits for it whichever VRF ends.
+ */
 void meta_queue_free(struct meta_queue *mq, struct zebra_vrf *zvrf)
 {
 	enum meta_queue_indexes i;
@@ -4179,7 +4185,8 @@ void meta_queue_free(struct meta_queue *mq, struct zebra_vrf *zvrf)
 			rib_meta_queue_gr_run_free(mq, mq->subq[i], zvrf);
 			break;
 		case META_QUEUE_FINISHED_STARTUP:
-			rib_meta_queue_finished_startup_free(mq, mq->subq[i], zvrf);
+			if (!zvrf)
+				rib_meta_queue_finished_startup_free(mq, mq->subq[i]);
 			break;
 		}
 		if (!zvrf)
