@@ -1765,6 +1765,27 @@ static void kernel_read(struct zebra_l3vni *zl3vni, struct interface *vx, const 
 	mac_writes[0] = '\0';
 }
 
+/*
+ * The L3VNI's VLAN is gone when a router MAC ends: a delete without a VLAN
+ * takes the MAC from all VLANs of the port. On a single device those are the
+ * VLANs of other VNIs.
+ */
+static void rmac_no_vlan(const char *device)
+{
+	struct interface *vx;
+
+	declare_red();
+	vx = vxlan_new("vx-no-vlan", is_svd(device), RED_L3VNI, RED_VLAN);
+	svi_up(red_svi, true);
+	vxlan_up(vx, true);
+	assert(is_l3vni_oper_up(zl3vni_lookup(RED_L3VNI)));
+
+	rmac_step(device, "no VLAN: a route's next hop", NH_1, RMAC_A, "=" NH_1);
+	zebra_vxlan_if_vni_find(vx->info, RED_L3VNI)->access_vlan = 0;
+	zevpn_set_vid(zl3vni_lookup(RED_L3VNI)->binding, 0);
+	rmac_step(device, "no VLAN: it leaves", NH_1, NULL, is_svd(device) ? "" : "-" NH_1);
+}
+
 static void rmac_reads(const char *device)
 {
 	struct zebra_l3vni *zl3vni;
@@ -2233,6 +2254,8 @@ int main(int argc, char **argv)
 	in_child(SVD, rmac_sweeps, " of a sweep");
 	in_child(OWN_DEVICE, rmac_sweep_forms, " of two forms");
 	in_child(SVD, rmac_sweep_forms, " of two forms");
+	in_child(OWN_DEVICE, rmac_no_vlan, " of no VLAN");
+	in_child(SVD, rmac_no_vlan, " of no VLAN");
 	in_child(OWN_DEVICE, rmac_reads, " of a read");
 	in_child(SVD, rmac_reads, " of a read");
 	in_child(OWN_DEVICE, down_rows, " of a down");

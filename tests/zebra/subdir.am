@@ -752,6 +752,11 @@ endif
 tests_zebra_test_zebra_evpn_member_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_evpn_member_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_member_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message \
+	-Wl,--wrap=dplane_vtep_add -Wl,--wrap=dplane_vtep_delete \
+	-Wl,--wrap=dplane_rem_mac_add -Wl,--wrap=dplane_rem_mac_del \
+	-Wl,--wrap=dplane_rem_mac_net_del -Wl,--wrap=_event_add_timer \
+	-Wl,--wrap=dplane_tagged_enqueue \
+	-Wl,--wrap=dplane_rem_neigh_add -Wl,--wrap=dplane_rem_neigh_delete \
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
 	-Wl,--wrap=dplane_fdb_read_for_bridge -Wl,--wrap=dplane_neigh_read_for_vlan \
 	-Wl,--wrap=dplane_ctx_get_macfdb_read_ifindex \
@@ -762,6 +767,7 @@ tests_zebra_test_zebra_evpn_member_LDADD = \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
 tests_zebra_test_zebra_evpn_member_SOURCES = \
 	tests/zebra/test_zebra_evpn_member.c \
+	tests/zebra/test_zebra_evpn_member.h \
 	tests/zebra/test_zebra_evpn_bgpd.c \
 	tests/zebra/test_zebra_evpn_bgpd.h \
 	# end

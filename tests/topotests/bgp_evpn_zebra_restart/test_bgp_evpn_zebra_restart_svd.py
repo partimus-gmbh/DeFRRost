@@ -43,7 +43,7 @@ from test_bgp_evpn_zebra_restart import (
     LIVE,
     SERVICES,
     ZERO,
-    check_dead_taken_in,
+    check_taken_in,
     check_grace_over,
     expect,
     fdb_rows,
@@ -283,7 +283,7 @@ def test_bgpd_back_within_the_grace(tgen):
     them, but for the shared next hop. What r2 announces stays."""
     r1 = tgen.gears["r1"]
     restart(r1, 30, vni=100)
-    expect(check_dead_taken_in, r1, 100)
+    expect(check_taken_in, r1, DEAD, 100)
     expect(check_live_known, r1, 100)
     assert check_grace_over(r1), "the grace ended before bgpd was back"
     expect(check_grace_over, r1)

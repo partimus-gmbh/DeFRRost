@@ -215,20 +215,20 @@ def write_dead_rows(router, vni):
     assert check_all_rows(router, DEAD, vni) is None
 
 
-def delete_rows(router, vni):
-    "Take away what a test left of DEAD, while no zebra runs."
-    mac, address = host(vni, DEAD)
-    for kind in rows_of(router, DEAD, vni):
+def delete_rows(router, vni, vtep=DEAD):
+    "Take away the rows of vtep, by hand."
+    mac, address = host(vni, vtep)
+    for kind, row in rows_of(router, vtep, vni).items():
         router.cmd_raises(
             {
                 "flood": "bridge fdb del %s dev vxlan%d dst %s self"
-                % (ZERO, vni, DEAD),
-                "MAC": "bridge fdb del %s dev vxlan%d dst %s self" % (mac, vni, DEAD),
+                % (ZERO, vni, vtep),
+                "MAC": "bridge fdb del %s dev vxlan%d dst %s self" % (mac, vni, vtep),
                 "bridge MAC": "bridge fdb del %s dev vxlan%d master" % (mac, vni),
                 "neighbor": "ip neigh del %s dev br%d" % (address, vni),
                 "router MAC": "bridge fdb del %s dev vxlan%d dst %s self"
-                % (DEAD_RMAC, L3VNI, DEAD),
-                "next hop": "ip neigh del %s dev br%d" % (DEAD, L3VNI),
+                % (row.get("mac"), L3VNI, vtep),
+                "next hop": "ip neigh del %s dev br%d" % (vtep, L3VNI),
             }[kind]
         )
 
@@ -259,11 +259,11 @@ def zebra_view(router, vni):
     )
 
 
-def check_dead_taken_in(router, vni):
-    "zebra has the restored flood entry, MAC and neighbor of DEAD."
-    mac, address = host(vni, DEAD)
+def check_taken_in(router, vtep, vni):
+    "zebra has the restored flood entry, MAC and neighbor of vtep."
+    mac, address = host(vni, vtep)
     vteps, macs, neighs = zebra_view(router, vni)
-    if DEAD in vteps and mac in macs and address in neighs:
+    if vtep in vteps and mac in macs and address in neighs:
         return None
     return "zebra has %s %s %s" % (vteps, macs, neighs)
 
@@ -375,7 +375,7 @@ def test_bgpd_back_within_the_grace(tgen):
     them. What r2 announces stays."""
     r1 = tgen.gears["r1"]
     restart(r1, 30, vni=100)
-    expect(check_dead_taken_in, r1, 100)
+    expect(check_taken_in, r1, DEAD, 100)
     expect(check_live_known, r1, 100)
     assert check_grace_over(r1), "the grace ended before bgpd was back"
     expect(check_grace_over, r1)
@@ -433,6 +433,26 @@ def test_without_bgpd(tgen, kernel_routes):
             r1.net.killRouterDaemons(["zebra"])
             r1.cmd_raises("ip route flush proto 99")
             start(r1, "zebra")
+        start(r1, "bgpd")
+    expect(check_live_known, r1, 100)
+
+
+def test_rows_deleted_before_bgpd_is_back(tgen):
+    """zebra has taken the rows of 10.0.0.2 in, then somebody deletes them. bgpd
+    comes and says what zebra has already: each row is written again."""
+    r1 = tgen.gears["r1"]
+    r1.net.killRouterDaemons(["zebra"])
+    r1.net.killRouterDaemons(["bgpd"])
+    for leftover in (100, 200):
+        delete_rows(r1, leftover)
+    r1.net.daemons_options["zebra"] = "-K60"
+    start(r1, "zebra", replay_config=False)
+    try:
+        expect(check_taken_in, r1, LIVE, 100, count=30)
+        delete_rows(r1, 100, LIVE)
+        left = set(rows_of(r1, LIVE, 100))
+        assert not {"MAC", "bridge MAC"} & left, "deleted by hand, left: %s" % left
+    finally:
         start(r1, "bgpd")
     expect(check_live_known, r1, 100)
 

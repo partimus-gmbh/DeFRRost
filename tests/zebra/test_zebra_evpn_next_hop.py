@@ -144,6 +144,14 @@ for device in ["own device", "svd"]:
         TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
 
 for device in ["own device", "svd"]:
+    for case in [
+        "router MAC: no VLAN: a route's next hop",
+        "router MAC: no VLAN: it leaves",
+        "the cases of no VLAN ran to their end",
+    ]:
+        TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
+
+for device in ["own device", "svd"]:
     for family in ["IPv4", "IPv6", "mapped IPv4"]:
         for order in ["the row first", "the row between", "the row last"]:
             for case in [
