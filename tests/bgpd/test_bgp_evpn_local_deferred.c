@@ -29,6 +29,10 @@
  * then what zebra has counts when it is out. What zebra knows of a peer that
  * has the host of the segment too goes with the last peer's route.
  *
+ * A peer's route that goes in the wait leaves its row until the end, as long as
+ * the peer has not said all it has. Behind its End-of-RIB the row goes with the
+ * last route of the host, but for one on a segment.
+ *
  * Every sequence begins in the wait, with A selected before it or with no
  * route. It runs for a MAC, for an address, for an address whose routes are
  * all on one segment of this node, and for an address whose routes are all
@@ -69,6 +73,8 @@
 #include "tests/bgpd/test_bgp_model_process.h"
 
 #define STEPS 5
+/* of those behind the peer's End-of-RIB: one less keeps the run short */
+#define STEPS_ALL_SAID 4
 #define VNI   100
 
 /* The routes of the host, and none of them. */
@@ -142,6 +148,8 @@ static struct {
 	bool bypass;
 	/* the queue goes out behind every second event */
 	bool slow;
+	/* the peer's End-of-RIB came */
+	bool all_said;
 } now;
 
 static char bad[512];
@@ -562,6 +570,9 @@ static void check(enum step step, enum who row_before)
 	} else if ((step == S_LOCAL_GOES || step == S_LOCAL_INACTIVE) && row == LOCAL) {
 		/* a route taken before the wait is the best there is */
 		row = now.selected == LOCAL ? NONE : now.selected;
+	} else if ((step == S_A_GOES || step == S_B_GOES) && now.all_said &&
+		   now.kind != K_SEGMENT && !now.a && !now.b && row != LOCAL) {
+		row = NONE;
 	}
 	due("the local route in the bridge domain", local_in_bd(), !!now.local);
 	due("the local route in the global table", local_in_global(), !!now.local);
@@ -666,6 +677,7 @@ static void step_do(enum step step, bool keep)
  * are still to run.
  */
 struct sequence {
+	size_t length;
 	enum step steps[STEPS];
 	uint32_t others[STEPS];
 	/* the places before this one are given, the rest takes the first event that can happen */
@@ -690,7 +702,7 @@ static void sequence_run(struct sequence *seq, bool selected_before)
 		step_do(S_A_COMES, false);
 	wait_open();
 	bad_steps = 0;
-	for (size_t i = 0; i < STEPS && !bad[0]; i++) {
+	for (size_t i = 0; i < seq->length && !bad[0]; i++) {
 		if (i >= seq->given) {
 			seq->others[i] = 0;
 			for (enum step step = 0; step < S_COUNT; step++)
@@ -698,7 +710,7 @@ static void sequence_run(struct sequence *seq, bool selected_before)
 					seq->others[i] |= 1U << step;
 			take_first(seq, i);
 		}
-		step_do(seq->steps[i], now.slow && i % 2 == 0 && i + 1 < STEPS);
+		step_do(seq->steps[i], now.slow && i % 2 == 0 && i + 1 < seq->length);
 		bad_steps = i + 1;
 	}
 	if (!bad[0] && now.waits)
@@ -743,14 +755,19 @@ static bool sequence_next(struct sequence *seq, size_t ran)
 
 static void sequence_cases(void)
 {
-	for (size_t run = 0; run < 2 * K_COUNT; run++) {
+	for (size_t run = 0; run < 4 * K_COUNT; run++) {
 		size_t ran = 0, wrong = 0;
 		char first[1024] = "";
 
-		now.slow = run >= K_COUNT;
+		now.slow = run / K_COUNT % 2;
+		now.all_said = run >= 2 * K_COUNT;
+		COND_FLAG(from->af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_EOR_RECEIVED,
+			  now.all_said);
 		now.kind = run % K_COUNT;
 		for (size_t before = 0; before < 2; before++) {
-			struct sequence seq = {};
+			struct sequence seq = {
+				.length = now.all_said ? STEPS_ALL_SAID : STEPS,
+			};
 
 			do {
 				sequence_run(&seq, before);
@@ -771,9 +788,9 @@ static void sequence_cases(void)
 				bad[0] = '\0';
 			} while (sequence_next(&seq, bad_steps));
 		}
-		printf("evpn local deferred, every sequence of events of %s%s: %s\n",
+		printf("evpn local deferred, every sequence of events of %s%s%s: %s\n",
 		       kind_names[now.kind], now.slow ? ", a slow queue" : "",
-		       wrong ? "failed" : "OK");
+		       now.all_said ? ", behind End-of-RIB" : "", wrong ? "failed" : "OK");
 		if (wrong) {
 			printf("  %zu of %zu sequences. The first: %s\n", wrong, ran, first);
 			failed = 1;
