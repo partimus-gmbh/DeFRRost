@@ -209,6 +209,7 @@ for case in [
     "a walk over the paths of a prefix, the long-lived stale mark, 4 paths",
     "a walk over the paths of a prefix, RED's own ones, its VRF down",
     "the copy record, a walk over the paths of a prefix",
+    "a walk over the paths of a prefix, each step changes another one",
     "the order of the paths of a prefix, freed, the oldest external path",
     "the order of the paths of a prefix, freed, the best path per AS",
     "the order of the paths of a prefix, freed, a stale best path",

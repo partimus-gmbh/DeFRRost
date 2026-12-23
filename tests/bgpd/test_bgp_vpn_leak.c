@@ -59,6 +59,7 @@
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_path.h"
+#include "bgpd/bgp_path_walk.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_revalidate.h"
 #include "bgpd/bgp_route.h"
@@ -6681,6 +6682,149 @@ static void tied_changes_case(void)
 	tied_end();
 }
 
+/* The steps of a walk over the paths of a destination, each marks or reaps another path. */
+enum walk_step {
+	STEP_NEXT,
+	STEP_FIRST,
+	STEP_LAST,
+	STEP_ALL,
+	STEP_REAP_NEXT,
+	STEP_ADD,
+	STEP_LEAVE
+};
+
+static const struct {
+	const char *name;
+	enum walk_step step;
+	/* the path ids the walk gives */
+	unsigned int gives;
+} walk_steps[] = {
+	{ "marks the next path", STEP_NEXT, 12345 },
+	{ "marks the first path", STEP_FIRST, 12345 },
+	{ "marks the last path", STEP_LAST, 12345 },
+	{ "marks every path", STEP_ALL, 12345 },
+	{ "removes and reaps the next path", STEP_REAP_NEXT, 135 },
+	{ "adds a path", STEP_ADD, 12345 },
+	{ "leaves the walk at the third path", STEP_LEAVE, 123 },
+};
+
+static void walk_step(struct bgp_dest *dest, struct bgp_path_info *pi, enum walk_step step)
+{
+	uint32_t id = pi->addpath_rx_id, other;
+
+	switch (step) {
+	case STEP_NEXT:
+		if (id < 5)
+			tied_mark(dest, id + 1);
+		break;
+	case STEP_FIRST:
+		tied_mark(dest, 1);
+		break;
+	case STEP_LAST:
+		tied_mark(dest, 5);
+		break;
+	case STEP_ALL:
+		for (other = 1; other <= 5; other++)
+			tied_mark(dest, other);
+		break;
+	case STEP_REAP_NEXT:
+		if (id == 5)
+			break;
+		pi = tied_path(dest, id + 1);
+		bgp_path_info_mark_for_delete(dest, pi);
+		bgp_path_info_reap(dest, pi);
+		break;
+	case STEP_ADD:
+		if (id == 1)
+			tied_receive(0, 6, BGP_ORIGIN_IGP, "65010", NULL);
+		break;
+	case STEP_LEAVE:
+		break;
+	}
+}
+
+#define MANY_PATHS 4000
+
+/* The paths of dest that are not locked held times. */
+static unsigned int locked_otherwise(struct bgp_dest *dest, unsigned int held)
+{
+	struct bgp_path_info *pi;
+	unsigned int n = 0;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		n += (unsigned int)pi->lock != held;
+	return n;
+}
+
+/*
+ * A walk each step of which changes another path gives every path once, in
+ * the order of the list at its start, but one that was reaped, and holds no
+ * path after it.
+ */
+static void path_walk_case(void)
+{
+	struct bgp_path_info *pi, *last, *last_before;
+	struct bgp_path_walk walk;
+	struct bgp_dest *dest;
+	unsigned int i, order, held, other;
+	uint32_t id;
+
+	for (i = 0; i < array_size(walk_steps); i++) {
+		tied_setup(RED_NEIGHBOR, "");
+		tied_neighbor(0, "192.0.2.9", "192.0.2.9");
+		for (id = 5; id; id--) {
+			tied_receive(0, id, BGP_ORIGIN_IGP, "65010", NULL);
+			run_queues();
+		}
+		dest = tied_dest();
+		probe_call(walk_steps[i].name);
+		probe_due("before it", "the order of the paths", id_order(dest), 12345);
+		held = bgp_dest_get_bgp_path_info(dest)->lock;
+		probe_due("before it", "the paths with another lock", locked_otherwise(dest, held),
+			  0);
+		order = 0;
+		bgp_path_walk_start(&walk, dest);
+		while ((pi = bgp_path_walk_next(&walk))) {
+			order = order * 10 + pi->addpath_rx_id;
+			walk_step(dest, pi, walk_steps[i].step);
+			if (walk_steps[i].step == STEP_LEAVE && pi->addpath_rx_id == 3)
+				break;
+		}
+		bgp_path_walk_end(&walk);
+		probe_due("after it", "the paths it gave", order, walk_steps[i].gives);
+		probe_due("after it", "the paths with another lock", locked_otherwise(dest, held),
+			  0);
+		run_queues();
+		tied_end();
+	}
+	probe_end_case("a walk over the paths of a prefix", "each step changes another one");
+
+	tied_setup(RED_NEIGHBOR, "");
+	tied_neighbor(0, "192.0.2.9", "192.0.2.9");
+	for (id = 0; id < MANY_PATHS; id++)
+		tied_receive(0, id, BGP_ORIGIN_IGP, "65010", NULL);
+	dest = tied_dest();
+	probe_call("many paths, each step marks the last one of the list");
+	held = bgp_dest_get_bgp_path_info(dest)->lock;
+	for (last = bgp_dest_get_bgp_path_info(dest); last->next; last = last->next)
+		;
+	order = other = 0;
+	id = MANY_PATHS;
+	bgp_path_walk_start(&walk, dest);
+	while ((pi = bgp_path_walk_next(&walk))) {
+		other += pi->addpath_rx_id != --id;
+		order++;
+		last_before = last->prev ? last->prev : last;
+		bgp_path_dest_mark(dest, last);
+		last = last_before;
+	}
+	probe_due("after it", "the paths it gave", order, MANY_PATHS);
+	probe_due("after it", "the paths out of their turn", other, 0);
+	probe_due("after it", "the paths with another lock", locked_otherwise(dest, held), 0);
+	probe_end_case("a walk over the paths of a prefix", "many paths");
+	tied_end();
+}
+
 /*
  * The order in which a selection takes the paths of a destination: a path
  * that is added goes to the head of the list, and so does a path that is
@@ -7134,6 +7278,7 @@ int main(void)
 	copy_audit("the drain of a target");
 	walked_siblings_cases();
 	copy_audit("a walk over the paths of a prefix");
+	path_walk_case();
 	freed_oldest_case();
 	freed_best_per_as_case();
 	freed_stale_case();
