@@ -11,6 +11,8 @@ import functools
 import json
 import os
 import signal
+import subprocess
+import threading
 import time
 
 from scapy.all import rdpcap
@@ -318,3 +320,85 @@ def flap(node, layer):
             functools.partial(has_carrier, node, BASE), up, count=200, wait=0.1
         )
         assert got == up, "%s: carrier of %s is %s" % (node.name, BASE, got)
+
+
+class GatewayWatch:
+    """Which of r1 and r2 answers for the group's IPv4 address, ten times a
+    second, from now until stop()."""
+
+    def __init__(self, tgen):
+        self.lines = {}
+        self.procs = {}
+        for name in ("r1", "r2", "h1"):
+            args = ["python3", "-I", os.path.join(CWD, "arp_probe.py")]
+            args += ["ask" if name == "h1" else "sent", BASE, VIP["v4"]]
+            proc = tgen.gears[name].popen(
+                args,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            line = proc.stdout.readline()
+            assert line, "probe on %s: %s" % (name, proc.stderr.read())
+            self.lines[name] = [] if "ready" in line else [json.loads(line)]
+            reader = threading.Thread(target=self._read, args=(name, proc), daemon=True)
+            self.procs[name] = (proc, reader)
+            reader.start()
+
+    def _read(self, name, proc):
+        for line in proc.stdout:
+            self.lines[name].append(json.loads(line))
+
+    def stop(self):
+        "[(time of the request, names of the routers that answered it)]"
+        for name in ("h1", "r1", "r2"):
+            proc, reader = self.procs[name]
+            if proc.stdin.closed:
+                continue
+            if name == "h1":
+                proc.stdin.close()
+                proc.wait(timeout=30)
+                # the answers to the last requests
+                time.sleep(0.5)
+            else:
+                proc.stdin.close()
+            assert proc.wait(timeout=30) == 0, "probe on %s: %s" % (
+                name,
+                proc.stderr.read(),
+            )
+            reader.join(timeout=30)
+        rows = [(line["time"], line["host"], set()) for line in self.lines["h1"]]
+        for name in ("r1", "r2"):
+            for line in self.lines[name]:
+                for when, host, who in rows:
+                    if host == line["host"] and 0 <= line["time"] - when < 5:
+                        who.add(name)
+        return [(when, sorted(who)) for when, _, who in rows]
+
+
+def between(rows, begin, end=None):
+    "The rows of the requests sent from begin to end."
+    return [r for r in rows if r[0] >= begin and (end is None or r[0] < end)]
+
+
+def longest(rows, count):
+    "The longest time in seconds for which count routers answered each request."
+    most, since = 0.0, None
+    for when, who in rows:
+        if len(who) != count:
+            since = None
+            continue
+        since = when if since is None else since
+        most = max(most, when - since + 0.1)
+    return round(most, 1)
+
+
+def summary(rows):
+    "How long the gateway was away and answered twice, and who answered last."
+    return "away %.1f s, answered twice %.1f s, of %d requests, at the end by %s" % (
+        longest(rows, 0),
+        longest(rows, 2),
+        len(rows),
+        rows[-1][1] if rows else None,
+    )
