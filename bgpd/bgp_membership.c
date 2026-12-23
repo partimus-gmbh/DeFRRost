@@ -14,6 +14,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_membership.h"
+#include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_updgrp.h"
 
 DEFINE_MTYPE_STATIC(BGPD, BGP_MEMBERSHIP, "BGP group membership");
@@ -140,6 +141,12 @@ void peer_membership_set(struct peer *peer, struct bgp_membership *membership)
 		update_group_adjust_peer(paf);
 		peer_on_policy_change(peer, afi, safi, 0);
 	}
+
+	/*
+	 * That run stores the same routes, so nothing follows for the VPN
+	 * policies that read the name.
+	 */
+	vpn_leak_map_input_changed(BGP_VPN_MAP_PEER_GROUP);
 }
 
 void peer_membership_drop(struct peer *peer)
