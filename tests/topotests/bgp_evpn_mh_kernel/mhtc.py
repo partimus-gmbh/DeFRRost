@@ -569,6 +569,43 @@ def case_qdisc():
     return out
 
 
+def case_gone():
+    """The ingress place of a device that never had a qdisc, of one whose
+    clsact or plain ingress qdisc was deleted, and of a new device at the
+    index of such a one: the answer to a get, what another socket hears of
+    the delete and of the get, the filters, and an exclusive create."""
+    out = []
+
+    def look(step, d, ev):
+        d.st["step"] = step
+        d.st["heard_before"] = ev.since()
+        qdiscs(d, "gone")
+        d.st["heard_get"] = ev.since()
+        d.st["filters"] = [d.read(INGRESS), d.read(EGRESS)]
+        d.qdisc("create")
+        qdiscs(d, "then")
+        out.append(d.st)
+
+    for kind in (None, "clsact", "ingress"):
+        dummy("t0")
+        d = Dev("t0")
+        ev = Events({d.ifi: "t0"})
+        if kind:
+            d.qdisc("made", kind)
+            d.put("put", rows()["marker"])
+            ev.since()
+            must("tc qdisc del dev t0 " + kind)
+        look(kind or "never", d, ev)
+        if kind:
+            # the device goes without a qdisc, as after the delete above
+            must("tc qdisc del dev t0 clsact", "ip link del t0")
+            must("ip link add t0 index %d type dummy" % d.ifi)
+            ev.since()
+            look(kind + "_new_device", Dev("t0"), ev)
+        must("ip link del t0", "ip link del bell")
+    return out
+
+
 def case_missing():
     """Reads, puts and deletes at a device without a clsact, and at an
     index that no device has."""
@@ -1129,6 +1166,7 @@ CASES = {
     "shared-clsact": case_shared_clsact,
     "dump": case_dump,
     "qdisc": case_qdisc,
+    "gone": case_gone,
     "missing": case_missing,
     "plain-ingress": case_plain_ingress,
     "put": case_put,
