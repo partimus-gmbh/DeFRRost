@@ -2327,32 +2327,6 @@ void bgp_remove_ecommunity_from_aggregate(struct bgp_aggregate *aggregate,
 	}
 }
 
-void bgp_remove_ecomm_from_aggregate_hash(struct bgp_aggregate *aggregate,
-					  struct ecommunity *ecommunity)
-{
-
-	struct ecommunity *aggr_ecommunity = NULL;
-	struct ecommunity *ret_ecomm = NULL;
-
-	if ((!aggregate)
-	    || (!aggregate->ecommunity_hash)
-	    || (!ecommunity))
-		return;
-
-	/* Look-up the ecommunity in the hash.
-	 */
-	aggr_ecommunity = bgp_aggr_ecommunity_lookup(aggregate, ecommunity);
-	if (aggr_ecommunity) {
-		aggr_ecommunity->refcnt--;
-
-		if (aggr_ecommunity->refcnt == 0) {
-			ret_ecomm = hash_release(aggregate->ecommunity_hash,
-						 aggr_ecommunity);
-			ecommunity_free(&ret_ecomm);
-		}
-	}
-}
-
 struct ecommunity *
 ecommunity_add_origin_validation_state(enum rpki_states rpki_state,
 				       struct ecommunity *old)

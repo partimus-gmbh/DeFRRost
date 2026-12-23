@@ -164,9 +164,6 @@ extern void bgp_compute_aggregate_aspath_hash(struct bgp_aggregate *aggregate,
 extern void bgp_compute_aggregate_aspath_val(struct bgp_aggregate *aggregate);
 extern void bgp_remove_aspath_from_aggregate(struct bgp_aggregate *aggregate,
 					     struct aspath *aspath);
-extern void bgp_remove_aspath_from_aggregate_hash(
-						struct bgp_aggregate *aggregate,
-						struct aspath *aspath);
 
 extern void bgp_aggr_aspath_remove(void *arg);
 extern struct aspath *aspath_delete_as_set_seq(struct aspath *aspath);

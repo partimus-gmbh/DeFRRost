@@ -654,28 +654,3 @@ void bgp_remove_lcommunity_from_aggregate(struct bgp_aggregate *aggregate,
 		}
 	}
 }
-
-void bgp_remove_lcomm_from_aggregate_hash(struct bgp_aggregate *aggregate,
-					  struct lcommunity *lcommunity)
-{
-	struct lcommunity *aggr_lcommunity = NULL;
-	struct lcommunity *ret_lcomm = NULL;
-
-	if ((!aggregate)
-	    || (!aggregate->lcommunity_hash)
-	    || (!lcommunity))
-		return;
-
-	/* Look-up the lcommunity in the hash.
-	 */
-	aggr_lcommunity = bgp_aggr_lcommunity_lookup(aggregate, lcommunity);
-	if (aggr_lcommunity) {
-		aggr_lcommunity->refcnt--;
-
-		if (aggr_lcommunity->refcnt == 0) {
-			ret_lcomm = hash_release(aggregate->lcommunity_hash,
-						 aggr_lcommunity);
-			lcommunity_free(&ret_lcomm);
-		}
-	}
-}

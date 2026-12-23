@@ -2520,32 +2520,6 @@ void bgp_remove_aspath_from_aggregate(struct bgp_aggregate *aggregate,
 	}
 }
 
-void bgp_remove_aspath_from_aggregate_hash(struct bgp_aggregate *aggregate,
-					   struct aspath *aspath)
-{
-	struct aspath *aggr_aspath = NULL;
-	struct aspath *ret_aspath = NULL;
-
-	if ((!aggregate)
-	    || (!aggregate->aspath_hash)
-	    || (!aspath))
-		return;
-
-	/* Look-up the aspath in the hash.
-	 */
-	aggr_aspath = bgp_aggr_aspath_lookup(aggregate, aspath);
-	if (aggr_aspath) {
-		aggr_aspath->refcnt--;
-
-		if (aggr_aspath->refcnt == 0) {
-			ret_aspath = hash_release(aggregate->aspath_hash,
-						  aggr_aspath);
-			aspath_free(ret_aspath);
-			ret_aspath = NULL;
-		}
-	}
-}
-
 struct aspath *aspath_delete_as_set_seq(struct aspath *aspath)
 {
 	struct assegment *seg, *prev, *next;
