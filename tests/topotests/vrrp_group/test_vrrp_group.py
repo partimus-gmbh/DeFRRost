@@ -45,6 +45,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.link_watch import LinkWatch, brief, let_go
 from lib.mgmt_edit import config
 from lib.scapy_capture import start_capture, stop_capture
 from lib.topogen import get_topogen
@@ -360,7 +361,8 @@ def test_flap_without_vrrpd(pair):
 @pytest.mark.parametrize("end", [end_zebra, kill_zebra], ids=["ended", "killed"])
 def test_flap_without_zebra(pair, end):
     """zebra ends in order, or is killed: the backup's device stays held. The
-    base interface flaps, and zebra starts again: the device is held."""
+    base interface flaps, and zebra starts again: the device is held, and no link
+    message from before zebra's start shows it without protodown."""
     tgen, _, r2 = pair
     backup_held(tgen, r2)
     end(r2)
@@ -369,9 +371,14 @@ def test_flap_without_zebra(pair, end):
         flap(r2, "base")
         logger.info("after the flap: %s", kernel_held(r2, "vm4"))
     finally:
+        links, begin = LinkWatch(r2, "vm4"), time.time()
         start_daemon(r2, "zebra")
-    expect(check_status, r2, "v4", "Backup", count=40)
-    expect(check_held, r2, ("vm4",), count=30)
+    try:
+        expect(check_status, r2, "v4", "Backup", count=40)
+        expect(check_held, r2, ("vm4",), count=30)
+    finally:
+        records = links.stop()
+    assert not let_go(records), brief(records, begin)
     assert check_one_answers(tgen, "v4") is None
 
 
