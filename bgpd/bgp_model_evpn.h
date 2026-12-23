@@ -266,9 +266,9 @@ extern void bgp_model_evpn_requests(void);
 
 /*
  * Whether the bridge domain object of vni that old declares stays through
- * a commit to new: new declares vni for the same vpls, the same tenant
- * (the vpls's vrf, none for a pure layer 2 bridge domain) and the same
- * VRF (the tenant's linux-vrf, else its name; default without a tenant).
+ * a commit to new: new declares vni in the same EVPN domain for the same
+ * vpls, the same tenant (the vpls's vrf, none for a pure layer 2 bridge
+ * domain) and the same VRF (the tenant's linux-vrf, else its name; default without a tenant).
  * Else the release retires the object and the apply makes it again: a
  * tenant is a fixed value of a bridge domain, as its VNI is. The type of
  * a vrf entry is no part of it. false where either tree does not declare

@@ -82,9 +82,11 @@ struct mevpn_bd {
 	vni_t vni;
 
 	/*
-	 * declared: the service, the vrf entry its vpls names (empty for a
-	 * pure layer 2 bridge domain), the name of the VRF its SVI is in
+	 * declared: the domain, the service, the vrf entry its vpls names
+	 * (empty for a pure layer 2 bridge domain), the name of the VRF its
+	 * SVI is in
 	 */
+	char domain[MEVPN_NAMSIZ];
 	char tenant[MEVPN_NAMSIZ];
 	char vpls[MEVPN_NAMSIZ];
 	char vrf[VRF_NAMSIZ];
@@ -163,6 +165,7 @@ DECLARE_SKIPLIST_UNIQ(mevpn_bds_tenant, struct mevpn_bd, tenant_item, mevpn_bd_t
 /* One bridge domain the tree declares in the domain. */
 struct mevpn_decl {
 	vni_t vni;
+	const char *domain;
 	/* the vrf entry its vpls names, "" for none */
 	const char *tenant;
 	const char *vpls;
@@ -186,7 +189,8 @@ struct mevpn_ipvrf {
 	struct mevpn_ipvrfs_l3vni_item l3vni_item;
 	char vrf[VRF_NAMSIZ];
 
-	/* declared: the service (the vrf entry), its L3VNI, its RD as a bridge domain's */
+	/* declared: the domain, the service (the vrf entry), its L3VNI, its RD as a bridge domain's */
+	char domain[MEVPN_NAMSIZ];
 	char tenant[MEVPN_NAMSIZ];
 	vni_t l3vni;
 	bool rd_auto;
@@ -259,6 +263,7 @@ DECLARE_SKIPLIST_UNIQ(mevpn_ipvrfs_l3vni, struct mevpn_ipvrf, l3vni_item, mevpn_
 /* One IP-VRF the tree declares: a tenant's domain entry with an l3vni. */
 struct mevpn_ipdecl {
 	vni_t l3vni;
+	const char *domain;
 	/* the name of the vrf entry */
 	const char *tenant;
 	const char *vrf;
@@ -1605,8 +1610,9 @@ void bgp_model_evpn_decl_walks(size_t *bds, size_t *ipvrfs)
  * The bridge domains new declares (darr), in the order of the tree. The
  * tenant is the vpls's vrf leaf, the VRF the one of the entry it is routed
  * in (bgp_model_bd_tenant()), the default one for a layer 2 only bridge
- * domain, whose SVI if any belongs there. A change of the tenant or of its VRF is a new declaration for
- * the VNI: its object is retired and made again (bgp_model_evpn_release()).
+ * domain, whose SVI if any belongs there. A change of the EVPN domain, of
+ * the tenant or of its VRF is a new declaration for the VNI: its object is
+ * retired and made again (bgp_model_evpn_release()).
  */
 static struct mevpn_decl *mevpn_decls(const struct lyd_node *new)
 {
@@ -1627,6 +1633,7 @@ static struct mevpn_decl *mevpn_decls(const struct lyd_node *new)
 				continue;
 			d = darr_appendz(decls);
 			d->vni = yang_dnode_get_uint32(entry, "evpn/vni");
+			d->domain = yang_dnode_get_string(entry, "name");
 			d->tenant = tenant ? yang_dnode_get_string(tenant, NULL) : "";
 			d->vpls = yang_dnode_get_string(vpls, "name");
 			d->vrf = vrf ? bgp_model_tenant_vrf(vrf) : VRF_DEFAULT_NAME;
@@ -2185,6 +2192,7 @@ static struct mevpn_ipdecl *mevpn_ipdecls(const struct lyd_node *new)
 				continue;
 			d = darr_appendz(decls);
 			d->l3vni = yang_dnode_get_uint32(entry, "evpn/l3vni");
+			d->domain = yang_dnode_get_string(entry, "name");
 			d->tenant = yang_dnode_get_string(vrf, "name");
 			d->vrf = bgp_model_tenant_vrf(vrf);
 			d->vrf_node = vrf;
@@ -2295,9 +2303,9 @@ static void mevpn_ipvrf_free(struct mevpn_ipvrf *ip, const struct mevpn_ipvrf_at
 
 /*
  * Before the instances end: the IP-VRFs the final tree no longer declares,
- * or declares for another service or another L3VNI, end (the new L3VNI is
- * a new binding: the object is made again and published at zebra's add of
- * it). The others keep what they published until the apply writes their
+ * or declares in another EVPN domain, for another service or for another
+ * L3VNI, end (that is a new binding: the object is made again and
+ * published at zebra's add of it). The others keep what they published until the apply writes their
  * settings: their RD, route targets and IP prefix route families change
  * there, each in one transition under the hold of the commit.
  */
@@ -2311,7 +2319,8 @@ static void mevpn_ipvrfs_release(const struct lyd_node *new, bool keep)
 		qsort(decls, darr_len(decls), sizeof(*decls), mevpn_ipdecl_cmp);
 	frr_each_safe (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
 		d = mevpn_ipdecl_find(decls, ip->vrf);
-		if (d && !strcmp(d->tenant, ip->tenant) && d->l3vni == ip->l3vni)
+		if (d && !strcmp(d->domain, ip->domain) && !strcmp(d->tenant, ip->tenant) &&
+		    d->l3vni == ip->l3vni)
 			continue;
 		mevpn_ipvrf_retire(ip);
 	}
@@ -2402,13 +2411,15 @@ static void mevpn_retire(struct mevpn_bd *bd, struct bgp *base)
 }
 
 /*
- * Whether d declares the object of the service vpls with the tenant and
- * the VRF it was made for. A change of any is a new owner.
+ * Whether d declares the object of the service vpls in the EVPN domain,
+ * with the tenant and the VRF it was made for. A change of any is a new
+ * owner, as zebra ends its instance and makes another.
  */
-static bool mevpn_decl_owns(const struct mevpn_decl *d, const char *tenant, const char *vpls,
-			    const char *vrf)
+static bool mevpn_decl_owns(const struct mevpn_decl *d, const char *domain, const char *tenant,
+			    const char *vpls, const char *vrf)
 {
-	return !strcmp(d->tenant, tenant) && !strcmp(d->vpls, vpls) && !strcmp(d->vrf, vrf);
+	return !strcmp(d->domain, domain) && !strcmp(d->tenant, tenant) &&
+	       !strcmp(d->vpls, vpls) && !strcmp(d->vrf, vrf);
 }
 
 bool bgp_model_evpn_bd_kept(const struct lyd_node *old, const struct lyd_node *new, vni_t vni)
@@ -2421,7 +2432,7 @@ bool bgp_model_evpn_bd_kept(const struct lyd_node *old, const struct lyd_node *n
 	mevpn_decls_sort(is);
 	o = mevpn_decl_find(was, vni);
 	n = mevpn_decl_find(is, vni);
-	kept = o && n && mevpn_decl_owns(n, o->tenant, o->vpls, o->vrf);
+	kept = o && n && mevpn_decl_owns(n, o->domain, o->tenant, o->vpls, o->vrf);
 	darr_free(was);
 	darr_free(is);
 	return kept;
@@ -2447,14 +2458,15 @@ void bgp_model_evpn_release(const struct lyd_node *new, const struct bgp_model_c
 	mevpn_decls_sort(decls);
 	/*
 	 * An object the final tree no longer declares, or declares for
-	 * another service or VRF (a new owner: retired and made again),
-	 * ends here, before the tenants and the default instance end. So
-	 * does every object where the EVPN instance does not go on: it was
-	 * published there, and the withdrawal needs that instance.
+	 * another domain, service or VRF (a new owner: retired and made
+	 * again), ends here, before the tenants and the default instance
+	 * end. So does every object where the EVPN instance does not go
+	 * on: it was published there, and the withdrawal needs that
+	 * instance.
 	 */
 	frr_each_safe (mevpn_bds, &mevpn.bds, bd) {
 		d = mevpn_decl_find(decls, bd->vni);
-		if (d && mevpn_decl_owns(d, bd->tenant, bd->vpls, bd->vrf))
+		if (d && mevpn_decl_owns(d, bd->domain, bd->tenant, bd->vpls, bd->vrf))
 			continue;
 		mevpn_retire(bd, base);
 	}
@@ -2530,6 +2542,7 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 		if (made) {
 			bd = XCALLOC(MTYPE_BGP_MODEL_EVPN_BD, sizeof(*bd));
 			bd->vni = d->vni;
+			strlcpy(bd->domain, d->domain, sizeof(bd->domain));
 			strlcpy(bd->tenant, d->tenant, sizeof(bd->tenant));
 			strlcpy(bd->vpls, d->vpls, sizeof(bd->vpls));
 			strlcpy(bd->vrf, d->vrf, sizeof(bd->vrf));
@@ -2555,6 +2568,7 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 		if (!ip) {
 			ip = XCALLOC(MTYPE_BGP_MODEL_EVPN_IPVRF, sizeof(*ip));
 			strlcpy(ip->vrf, ipd->vrf, sizeof(ip->vrf));
+			strlcpy(ip->domain, ipd->domain, sizeof(ip->domain));
 			strlcpy(ip->tenant, ipd->tenant, sizeof(ip->tenant));
 			ip->l3vni = ipd->l3vni;
 			ip->vrf_id = VRF_UNKNOWN;
