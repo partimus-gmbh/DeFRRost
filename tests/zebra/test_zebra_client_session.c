@@ -162,7 +162,7 @@ static void gr_to_the_next_asynchronous_session(void)
 	gr_capable(old);
 	ok = old->gr_instance_count == 1 && !TAILQ_EMPTY(&old->gr_info_queue);
 	unlist(old);
-	ok = ok && zebra_gr_client_disconnect(old) == 0;
+	ok = ok && zebra_gr_client_disconnect(old);
 
 	lm = session(ZEBRA_ROUTE_BGP, 0, 1, true);
 	zebra_gr_client_reconnect(lm);
@@ -172,8 +172,7 @@ static void gr_to_the_next_asynchronous_session(void)
 	new = session(ZEBRA_ROUTE_BGP, 0, 0, false);
 	zebra_gr_client_reconnect(new);
 	info = TAILQ_FIRST(&new->gr_info_queue);
-	ok = info && new->gr_instance_count == 1 && info->stale_client_ptr == new &&
-	     info->client_ptr == new && !info->stale_client;
+	ok = info && new->gr_instance_count == 1 && info->client == new && !info->record.away;
 	check("the next asynchronous session takes the graceful restart state as its client", ok);
 	unlist(lm);
 	unlist(new);
@@ -589,7 +588,7 @@ static void another_protocols_restart_keeps_evpn_state(void)
 
 	ospf = session(ZEBRA_ROUTE_OSPF, 0, 0, false);
 	gr_capable(ospf);
-	zebra_gr_process_client(AFI_L2VPN, VRF_DEFAULT, ZEBRA_ROUTE_OSPF, 0, 100, false);
+	zebra_gr_process_client(AFI_L2VPN, VRF_DEFAULT, ZEBRA_ROUTE_OSPF, 0, 100, 0, false);
 	run_events_to("zebra_gr_delete_stale_route_table_afi");
 	check("another protocol's graceful restart keeps bgpd's remote MACs",
 	      zebra_evpn_mac_lookup(zevpn, &addr) == mac);
@@ -597,7 +596,7 @@ static void another_protocols_restart_keeps_evpn_state(void)
 
 	bgp = session(ZEBRA_ROUTE_BGP, 0, 0, false);
 	gr_capable(bgp);
-	zebra_gr_process_client(AFI_L2VPN, VRF_DEFAULT, ZEBRA_ROUTE_BGP, 0, 100, false);
+	zebra_gr_process_client(AFI_L2VPN, VRF_DEFAULT, ZEBRA_ROUTE_BGP, 0, 100, 0, false);
 	run_events_to("zebra_gr_delete_stale_route_table_afi");
 	check("bgpd's own graceful restart sweeps its remote MACs it did not refresh",
 	      !zebra_evpn_mac_lookup(zevpn, &addr));

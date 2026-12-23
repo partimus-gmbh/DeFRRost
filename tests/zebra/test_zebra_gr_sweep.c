@@ -1067,7 +1067,7 @@ static bool imported_route_goes(struct zebra_vrf *underlay, struct zebra_vrf *te
 		zevpn_domain_select(NULL);
 	next = session(ZEBRA_ROUTE_BGP, 0);
 	gr_capable_in(next, vrf_id);
-	zebra_gr_process_client(AFI_L2VPN, vrf_id, ZEBRA_ROUTE_BGP, 0, zserv_client_number(old),
+	zebra_gr_process_client(AFI_L2VPN, vrf_id, ZEBRA_ROUTE_BGP, 0, zserv_client_number(old), 0,
 				false);
 	run_events_to("zebra_gr_delete_stale_route_table_afi");
 	gone = CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED);

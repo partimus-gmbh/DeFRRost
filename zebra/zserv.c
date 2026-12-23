@@ -726,11 +726,7 @@ static void zserv_client_end(struct zserv *client)
 	sweep.safis = RIB_SWEEP_NOT_UNICAST;
 	rib_sweep_client_queued(&sweep);
 	rib_sweep_client(&sweep, 0);
-	if (zebra_gr_client_disconnect(client) < 0)
-		flog_err(EC_ZEBRA_GR_DISCONNECT_FAIL,
-			 "%s: GR enabled but could not handle disconnect event", __func__);
-	else
-		client->gr_stale = true;
+	client->gr_stale = zebra_gr_client_disconnect(client);
 }
 
 /*
@@ -1513,8 +1509,8 @@ static void zebra_show_client_detail(struct vty *vty, struct zserv *client, json
 
 					json_object_int_add(json_afi_item, "afi", afi);
 					json_object_boolean_add(json_afi_item, "routeSync",
-								info->route_sync[afi]);
-					if (!info->route_sync[afi])
+								zebra_gr_is_complete(info, afi));
+					if (!zebra_gr_is_complete(info, afi))
 						route_sync_done = false;
 					json_object_array_add(json_afis, json_afi_item);
 				}
@@ -1640,7 +1636,7 @@ static void zebra_show_client_detail(struct vty *vty, struct zserv *client, json
 			}
 			for (afi = AFI_IP; afi < AFI_MAX; afi++) {
 				if (info->af_enabled[afi]) {
-					if (info->route_sync[afi])
+					if (zebra_gr_is_complete(info, afi))
 						vty_out(vty, "AFI %d enabled, route sync DONE\n",
 							afi);
 					else {
@@ -1704,8 +1700,8 @@ static void zebra_show_stale_client_detail(struct vty *vty, struct zserv *client
 		}
 
 		if (ZEBRA_CLIENT_GR_ENABLED(info->capabilities)) {
-			if (info->stale_client_ptr) {
-				s = (struct zserv *)(info->stale_client_ptr);
+			if (info->client) {
+				s = info->client;
 				uptime = monotime(NULL);
 				uptime -= s->restart_time;
 
@@ -1817,8 +1813,9 @@ struct zserv *zserv_find_client_session(uint8_t proto, unsigned short instance,
 
 bool zserv_client_is_newest(const struct zserv *client)
 {
-	return client ==
-	       zserv_find_client_session(client->proto, client->instance, client->session_id);
+	return client == zserv_find_client_session(client->proto, client->instance,
+						   client->session_id) &&
+	       !zebra_gr_is_older_than_stale(client);
 }
 
 /* This command is for debugging purpose. */

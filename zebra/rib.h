@@ -745,10 +745,14 @@ static inline uint32_t rib_session_in_place_of(uint32_t session, uint32_t replac
 }
 
 extern void zebra_gr_process_client(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
-				    int64_t stale_up_to, uint64_t stale_over);
+				    int64_t stale_up_to, uint64_t stale_over, bool with_record);
 
+/*
+ * zebra_gr_process_client() behind all that waits in the queue. with_record: only
+ * if the client has graceful restart in the VRF by then.
+ */
 extern int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
-			  int64_t stale_up_to, uint64_t stale_over);
+			  int64_t stale_up_to, uint64_t stale_over, bool with_record);
 extern void rib_add_finished_startup(void);
 
 extern void zebra_vty_init(void);

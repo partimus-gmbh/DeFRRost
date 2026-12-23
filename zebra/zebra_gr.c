@@ -53,9 +53,7 @@ struct zebra_gr_afi_clean {
  */
 static struct zserv *zebra_gr_find_stale_client(uint8_t proto, uint16_t instance);
 static void zebra_gr_route_stale_delete_timer_expiry(struct event *event);
-static int32_t zebra_gr_delete_stale_routes(struct client_gr_info *info);
-static void zebra_gr_process_client_stale_routes(struct zserv *client,
-						 struct client_gr_info *info);
+static struct zebra_vrf *zebra_gr_evpn_vrf(void);
 static void zebra_gr_delete_stale_route_table_afi(struct event *event);
 
 /*
@@ -93,7 +91,6 @@ void zebra_gr_stale_client_cleanup(void)
 			if (event_is_scheduled(info->t_stale_removal)) {
 				event_cancel(&info->t_stale_removal);
 				info->do_delete = true;
-				info->stale_client = true;
 				/* Process the stale routes */
 				event_execute(
 					zrouter.master,
@@ -104,47 +101,163 @@ void zebra_gr_stale_client_cleanup(void)
 	}
 }
 
-/*
- * A helper function to create client info.
- */
-static struct client_gr_info *zebra_gr_client_info_create(struct zserv *client)
+/* The client's record of a VRF, NULL if graceful restart is off there. */
+static struct client_gr_info *zebra_gr_client_info_find(struct zserv *client, vrf_id_t vrf_id)
 {
 	struct client_gr_info *info;
 
-	info = XCALLOC(MTYPE_ZEBRA_GR, sizeof(struct client_gr_info));
-
-	info->stale_client_ptr = client;
-
-	TAILQ_INSERT_TAIL(&(client->gr_info_queue), info, gr_info);
-	info->client_ptr = client;
+	TAILQ_FOREACH (info, &client->gr_info_queue, gr_info)
+		if (info->vrf_id == vrf_id)
+			break;
 	return info;
+}
+
+static void zebra_gr_client_info_add(struct zserv *client, struct client_gr_info *info)
+{
+	TAILQ_INSERT_TAIL(&client->gr_info_queue, info, gr_info);
+	info->client = client;
+	client->gr_instance_count++;
+}
+
+static void zebra_gr_client_info_remove(struct zserv *client, struct client_gr_info *info)
+{
+	TAILQ_REMOVE(&client->gr_info_queue, info, gr_info);
+	if (client->gr_instance_count)
+		client->gr_instance_count--;
 }
 
 /* The client's record of a VRF ends, and its timer with it. */
 static void zebra_gr_client_info_free(struct zserv *client, struct client_gr_info *info)
 {
-	TAILQ_REMOVE(&client->gr_info_queue, info, gr_info);
+	zebra_gr_client_info_remove(client, info);
 	event_cancel(&info->t_stale_removal);
 	XFREE(MTYPE_ZEBRA_GR, info);
 }
 
-/*
- * A helper function to delete and destroy client info.
- */
-static void zebra_gr_client_info_delete(struct zserv *client,
-					struct client_gr_info *info)
+/* The record of a client that is away has ended: with the last one the client goes. */
+static void zebra_gr_stale_client_over(struct zserv *client)
 {
-	struct vrf *vrf = vrf_lookup_by_id(info->vrf_id);
+	if (client->gr_instance_count)
+		return;
 
-	LOG_GR("%s: Instance info is being deleted for client %s vrf %s(%u)",
-	       __func__, zebra_route_string(client->proto), VRF_LOGNAME(vrf),
-	       info->vrf_id);
+	LOG_GR("%s: Stale client %s is being deleted", __func__, zebra_route_string(client->proto));
+	zserv_stale_client_list_del(&zrouter.stale_client_list, client);
+	zserv_client_delete(client);
+}
 
-	/* Delete all the stale routes. */
-	info->do_delete = true;
-	zebra_gr_delete_stale_routes(info);
+static const afi_t zebra_gr_afis[ZEBRA_GR_NFAMILIES] = {
+	[ZEBRA_GR_IPV4] = AFI_IP,
+	[ZEBRA_GR_IPV6] = AFI_IP6,
+	[ZEBRA_GR_EVPN] = AFI_L2VPN,
+};
 
-	zebra_gr_client_info_free(client, info);
+/* The family whose end of a restart a client says with afi, ZEBRA_GR_NFAMILIES for none. */
+static enum zebra_gr_family zebra_gr_family_of(afi_t afi)
+{
+	enum zebra_gr_family family;
+
+	for (family = 0; family < ZEBRA_GR_NFAMILIES; family++)
+		if (zebra_gr_afis[family] == afi)
+			break;
+	return family;
+}
+
+bool zebra_gr_is_complete(const struct client_gr_info *info, afi_t afi)
+{
+	enum zebra_gr_family family = zebra_gr_family_of(afi);
+
+	return family != ZEBRA_GR_NFAMILIES && info->record.complete[family];
+}
+
+/*
+ * Something happened to the client's record of a VRF: do what the record says.
+ * The record can be gone behind it, and a client that is away with it.
+ */
+static void zebra_gr_event_in_vrf(struct client_gr_info *info, enum zebra_gr_event event,
+				  enum zebra_gr_family family)
+{
+	static uint64_t stale_times_over;
+	struct zserv *client = info->client;
+	struct zebra_vrf *evpn = zebra_gr_evpn_vrf();
+	bool guards_evpn = evpn && zvrf_id(evpn) == info->vrf_id &&
+			   zebra_evpn_owner(client->proto, client->instance);
+	struct zebra_gr_todo todo = zebra_gr_record_step(&info->record, event, family, guards_evpn);
+
+	/* behind all that is in the queue, the record need not be there then */
+	for (family = 0; family < ZEBRA_GR_NFAMILIES; family++)
+		if (CHECK_FLAG(todo.sweep, 1 << family) && zebra_vrf_lookup_by_id(info->vrf_id))
+			rib_add_gr_run(zebra_gr_afis[family], info->vrf_id, client->proto,
+				       client->instance, client->stale_up_to, 0,
+				       event == ZEBRA_GR_DISABLED);
+
+	if (todo.timer_starts) {
+		info->stale_over = 0;
+		event_add_timer(zrouter.master, zebra_gr_route_stale_delete_timer_expiry, info,
+				info->stale_removal_time, &info->t_stale_removal);
+	}
+	if (todo.timer_stops)
+		event_cancel(&info->t_stale_removal);
+	if (todo.end_waits) {
+		info->stale_over = ++stale_times_over;
+		rib_add_gr_run(0, info->vrf_id, client->proto, client->instance, RIB_CUT_NONE,
+			       info->stale_over, false);
+	}
+	if (todo.ends) {
+		bool away = info->record.away;
+
+		zebra_gr_client_info_free(client, info);
+		if (away)
+			zebra_gr_stale_client_over(client);
+	}
+}
+
+/*
+ * The session of a client that connected behind this one, or the client that
+ * is left of it when it ended first. NULL: this one is the last.
+ */
+static struct zserv *zebra_gr_successor(const struct zserv *client)
+{
+	struct zserv *next = zserv_find_client(client->proto, client->instance);
+
+	if (next && zserv_client_number(next) > zserv_client_number(client))
+		return next;
+	next = zebra_gr_find_stale_client(client->proto, client->instance);
+	return next && next->stale_up_to >= zserv_client_number(client) ? next : NULL;
+}
+
+bool zebra_gr_is_older_than_stale(const struct zserv *client)
+{
+	struct zserv *stale = zebra_gr_find_stale_client(client->proto, client->instance);
+
+	return stale && stale->stale_up_to >= zserv_client_number(client);
+}
+
+/*
+ * The end of a session is seen behind the one that came after it: what it said
+ * is stale, and the records of the later one say what ends that. Where the
+ * later one has no record this one's goes on there.
+ */
+static void zebra_gr_records_go_to(struct zserv *next, struct zserv *client)
+{
+	struct client_gr_info *info, *ninfo;
+	bool away = zserv_find_client(next->proto, next->instance) != next;
+
+	next->restart_time = client->restart_time;
+	next->stale_up_to = rib_cut_raise(next->stale_up_to, zserv_client_number(client));
+	TAILQ_FOREACH_SAFE (info, &next->gr_info_queue, gr_info, ninfo)
+		zebra_gr_event_in_vrf(info, ZEBRA_GR_OLDER_SESSION_ENDS, 0);
+
+	while ((info = TAILQ_FIRST(&client->gr_info_queue))) {
+		if (zebra_gr_client_info_find(next, info->vrf_id)) {
+			zebra_gr_client_info_free(client, info);
+			continue;
+		}
+		zebra_gr_client_info_remove(client, info);
+		zebra_gr_client_info_add(next, info);
+		zebra_gr_event_in_vrf(info, ZEBRA_GR_SESSION_ENDS, 0);
+		if (!away)
+			zebra_gr_event_in_vrf(info, ZEBRA_GR_SESSION_BACK, 0);
+	}
 }
 
 /*
@@ -154,92 +267,26 @@ static void zebra_gr_client_info_delete(struct zserv *client,
  * went with the session (zserv_client_end()), and its label manager
  * session closed with it, giving its label chunks back: an entry kept
  * stale could forward a label the label manager gives another client.
+ *
+ * Returns whether the client stays, on the list of the stale ones. It does not
+ * when a later session of it is there or was there: that has its records then.
  */
-int32_t zebra_gr_client_disconnect(struct zserv *client)
+bool zebra_gr_client_disconnect(struct zserv *client)
 {
-	struct zserv *stale_client;
-	struct timeval tv;
-	struct client_gr_info *info = NULL;
+	struct zserv *next = zebra_gr_successor(client);
+	struct client_gr_info *info;
 
-	/* Find the stale client */
-	stale_client = zebra_gr_find_stale_client(client->proto, client->instance);
-
-	/*
-	 * We should never be here.
-	 */
-	if (stale_client) {
-		LOG_GR("%s: Stale client %s exist, we should not be here!",
-		       __func__, zebra_route_string(client->proto));
-		assert(0);
+	client->restart_time = monotime(NULL);
+	if (next) {
+		zebra_gr_records_go_to(next, client);
+		return false;
 	}
 
-	client->restart_time = monotime(&tv);
 	client->stale_up_to = rib_cut_raise(client->stale_up_to, zserv_client_number(client));
-
-	/*
-	 * For all the GR instances the state is stale from now on. Start the
-	 * stale removal timer, unless one inherited from an earlier session
-	 * of this restart runs: it ends the restart.
-	 */
-	TAILQ_FOREACH (info, &client->gr_info_queue, gr_info) {
-		if (!ZEBRA_CLIENT_GR_ENABLED(info->capabilities))
-			continue;
-		info->stale_client_ptr = client;
-		info->stale_client = true;
-		if (info->t_stale_removal == NULL) {
-			struct vrf *vrf = vrf_lookup_by_id(info->vrf_id);
-
-			/* an end that waits is that of an earlier restart */
-			info->stale_over = 0;
-			event_add_timer(zrouter.master, zebra_gr_route_stale_delete_timer_expiry,
-					info, info->stale_removal_time, &info->t_stale_removal);
-			LOG_GR("%s: Client %s vrf %s(%u) Stale timer update to %d",
-			       __func__, zebra_route_string(client->proto),
-			       VRF_LOGNAME(vrf), info->vrf_id,
-			       info->stale_removal_time);
-		}
-	}
-
+	TAILQ_FOREACH (info, &client->gr_info_queue, gr_info)
+		zebra_gr_event_in_vrf(info, ZEBRA_GR_SESSION_ENDS, 0);
 	zserv_stale_client_list_add_tail(&zrouter.stale_client_list, client);
-
-	return 0;
-}
-
-/*
- * Function to delete stale client
- */
-static void zebra_gr_delete_stale_client(struct client_gr_info *info)
-{
-	struct zserv *s_client = NULL;
-
-	s_client = info->stale_client_ptr;
-
-	if (!s_client || !info->stale_client)
-		return;
-
-	/*
-	 * If there are bgp instances with the stale delete timer pending
-	 * then stale client is not deleted
-	 */
-	if ((s_client->gr_instance_count > 0) && info->gr_enable)
-		s_client->gr_instance_count--;
-
-	zebra_gr_client_info_free(s_client, info);
-
-	LOG_GR("%s: Client %s gr count %d", __func__,
-	       zebra_route_string(s_client->proto),
-	       s_client->gr_instance_count);
-
-	if (s_client->gr_instance_count > 0)
-		return;
-
-	LOG_GR("%s: Stale client %s is being deleted", __func__,
-	       zebra_route_string(s_client->proto));
-
-	while ((info = TAILQ_FIRST(&s_client->gr_info_queue)))
-		zebra_gr_client_info_free(s_client, info);
-	zserv_stale_client_list_del(&zrouter.stale_client_list, s_client);
-	zserv_client_delete(s_client);
+	return true;
 }
 
 /*
@@ -274,11 +321,10 @@ void zebra_gr_client_reconnect(struct zserv *client)
 	/* Find the stale client */
 	old_client = zebra_gr_find_stale_client(client->proto, client->instance);
 
-	/* Copy the timers */
-	if (!old_client)
+	/* one that connected before the end of that is no successor of it */
+	if (!old_client || zebra_gr_is_older_than_stale(client))
 		return;
 
-	client->gr_instance_count = old_client->gr_instance_count;
 	client->restart_time = old_client->restart_time;
 	client->stale_up_to = old_client->stale_up_to;
 
@@ -286,16 +332,10 @@ void zebra_gr_client_reconnect(struct zserv *client)
 	       zebra_route_string(old_client->proto),
 	       old_client->gr_instance_count);
 
-	if (TAILQ_FIRST(&old_client->gr_info_queue)) {
-		TAILQ_CONCAT(&client->gr_info_queue, &old_client->gr_info_queue,
-			     gr_info);
-		TAILQ_INIT(&old_client->gr_info_queue);
-	}
-
-	TAILQ_FOREACH (info, &client->gr_info_queue, gr_info) {
-		info->stale_client_ptr = client;
-		info->client_ptr = client;
-		info->stale_client = false;
+	while ((info = TAILQ_FIRST(&old_client->gr_info_queue))) {
+		zebra_gr_client_info_remove(old_client, info);
+		zebra_gr_client_info_add(client, info);
+		zebra_gr_event_in_vrf(info, ZEBRA_GR_SESSION_BACK, 0);
 	}
 
 	/* Delete the stale client */
@@ -312,10 +352,17 @@ void zebra_gr_client_final_shutdown(struct zserv *client)
 {
 	struct client_gr_info *info;
 
-	while (!TAILQ_EMPTY(&client->gr_info_queue)) {
-		info = TAILQ_FIRST(&client->gr_info_queue);
-		zebra_gr_client_info_delete(client, info);
-	}
+	while ((info = TAILQ_FIRST(&client->gr_info_queue)))
+		zebra_gr_client_info_free(client, info);
+}
+
+/* whether the client spoke of a family and has not said that it is complete, for the show */
+static bool zebra_gr_waits(const struct client_gr_info *info)
+{
+	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++)
+		if (info->af_enabled[afi] && !zebra_gr_is_complete(info, afi))
+			return true;
+	return false;
 }
 
 /*
@@ -325,6 +372,7 @@ void zebra_gr_client_final_shutdown(struct zserv *client)
 void zread_client_capabilities(ZAPI_HANDLER_ARGS)
 {
 	struct zapi_cap api;
+	enum zebra_gr_family family;
 	struct client_gr_info *info = NULL;
 	struct stream *s;
 	struct vrf *vrf;
@@ -353,11 +401,7 @@ void zread_client_capabilities(ZAPI_HANDLER_ARGS)
 		return;
 	}
 
-	/* Find the bgp information for the specified vrf id */
-	TAILQ_FOREACH (info, &client->gr_info_queue, gr_info) {
-		if (info->vrf_id == api.vrf_id)
-			break;
-	}
+	info = zebra_gr_client_info_find(client, api.vrf_id);
 
 	/*
 	 * If the command is delete, then cancel the stale timer and
@@ -375,19 +419,15 @@ void zread_client_capabilities(ZAPI_HANDLER_ARGS)
 		frrtrace(3, frr_zebra, gr_client_capability, api.cap, api.vrf_id,
 			 client->gr_instance_count);
 
-		if ((info->gr_enable) && (client->gr_instance_count > 0))
-			client->gr_instance_count--;
-
-		zebra_gr_client_info_delete(client, info);
+		zebra_gr_event_in_vrf(info, ZEBRA_GR_DISABLED, 0);
 		break;
 	case ZEBRA_CLIENT_GR_CAPABILITIES:
-		/* Allocate bgp info */
-		if (!info)
-			info = zebra_gr_client_info_create(client);
-
-		/* Update other parameters */
-		if (!info->gr_enable) {
-			client->gr_instance_count++;
+		if (!info) {
+			info = XCALLOC(MTYPE_ZEBRA_GR, sizeof(*info));
+			info->capabilities = api.cap;
+			info->stale_removal_time = api.stale_removal_time;
+			info->vrf_id = api.vrf_id;
+			zebra_gr_client_info_add(client, info);
 
 			/*
 			 * What zebra read from the kernel at its start and the
@@ -405,11 +445,6 @@ void zread_client_capabilities(ZAPI_HANDLER_ARGS)
 
 			frrtrace(3, frr_zebra, gr_client_capability, api.cap, api.vrf_id,
 				 client->gr_instance_count);
-
-			info->capabilities = api.cap;
-			info->stale_removal_time = api.stale_removal_time;
-			info->vrf_id = api.vrf_id;
-			info->gr_enable = true;
 		}
 		break;
 	case ZEBRA_CLIENT_RIB_STALE_TIME:
@@ -445,14 +480,15 @@ void zread_client_capabilities(ZAPI_HANDLER_ARGS)
 
 		frrtrace(4, frr_zebra, gr_client_update, api.cap, info->vrf_id, api.afi, api.safi);
 
-		info->route_sync[api.afi] = true;
-
-		/*
-		 * Schedule for after anything already in the meta Q
-		 */
-		rib_add_gr_run(api.afi, api.vrf_id, client->proto, client->instance,
-			       client->stale_up_to, 0);
-		zebra_gr_process_client_stale_routes(client, info);
+		family = zebra_gr_family_of(api.afi);
+		if (family == ZEBRA_GR_NFAMILIES)
+			return;
+		zebra_gr_event_in_vrf(info, ZEBRA_GR_COMPLETE, family);
+		if (!zebra_gr_waits(info))
+			info->route_sync_done_time = monotime(NULL);
+		frrtrace(4, frr_zebra, gr_process_client_stale_routes,
+			 zebra_route_string(client->proto), VRF_LOGNAME(vrf), api.afi,
+			 zebra_gr_waits(info));
 		break;
 	case ZEBRA_CLIENT_ROUTE_UPDATE_PENDING:
 		if (!info) {
@@ -468,7 +504,11 @@ void zread_client_capabilities(ZAPI_HANDLER_ARGS)
 			frrtrace(4, frr_zebra, gr_client_update, api.cap, info->vrf_id, api.afi,
 				 api.safi);
 
+			family = zebra_gr_family_of(api.afi);
+			if (family == ZEBRA_GR_NFAMILIES)
+				return;
 			info->af_enabled[api.afi] = true;
+			zebra_gr_event_in_vrf(info, ZEBRA_GR_PENDING, family);
 		}
 		break;
 	}
@@ -478,26 +518,24 @@ void zread_client_capabilities(ZAPI_HANDLER_ARGS)
  * Stale route handling
  */
 
+/* The client that has the records: its last session, or what is left of that. */
+static struct zserv *zebra_gr_client_of(uint8_t proto, uint16_t instance)
+{
+	struct zserv *client = zserv_find_client(proto, instance);
+
+	return client && !zebra_gr_is_older_than_stale(client)
+		       ? client
+		       : zebra_gr_find_stale_client(proto, instance);
+}
+
 /*
  * Function to check if GR is enabled for a given VRF
  */
 static bool zebra_gr_enabled_for_vrf(uint8_t proto, uint16_t instance, vrf_id_t vrf_id)
 {
-	struct client_gr_info *info = NULL;
-	struct zserv *client = zserv_find_client(proto, instance);
+	struct zserv *client = zebra_gr_client_of(proto, instance);
 
-	/* If active client doesn't exist, fall back to stale client if present. */
-	if (!client)
-		client = zebra_gr_find_stale_client(proto, instance);
-	if (!client)
-		return false;
-
-	TAILQ_FOREACH (info, &client->gr_info_queue, gr_info) {
-		if (info->vrf_id == vrf_id && info->gr_enable)
-			return true;
-	}
-
-	return false;
+	return client && zebra_gr_client_info_find(client, vrf_id);
 }
 
 /*
@@ -528,39 +566,22 @@ static bool zebra_gr_is_import_vrf(const struct rib_sweep *sweep, vrf_id_t vrf_i
 	       !zebra_gr_enabled_for_vrf(sweep->proto, sweep->instance, vrf_id);
 }
 
-/*
- * Delete all the stale routes that have not been refreshed
- * post restart.
- */
+/* The stale time is over: all goes that the client did not send again. */
 static void zebra_gr_route_stale_delete_timer_expiry(struct event *event)
 {
-	static uint64_t stale_times_over;
 	struct client_gr_info *info = EVENT_ARG(event);
-	struct zserv *client;
-	struct vrf *vrf = vrf_lookup_by_id(info->vrf_id);
-
-	if (zrouter.graceful_restart)
-		client = (struct zserv *)info->client_ptr;
-	else
-		client = (struct zserv *)info->stale_client_ptr;
+	struct zserv *client = info->client;
 
 	LOG_GR("%s: Cleaning up stale routes for client %s vrf %s(%u) ", __func__,
-	       zebra_route_string(client->proto), VRF_LOGNAME(vrf), info->vrf_id);
+	       zebra_route_string(client->proto), VRF_LOGNAME(vrf_lookup_by_id(info->vrf_id)),
+	       info->vrf_id);
 
-	zebra_gr_delete_stale_routes(info);
+	zebra_gr_event_in_vrf(info, ZEBRA_GR_TIME_OVER, 0);
 
 	/* If we're shutting down, free synchronously to avoid leaks. */
-	if (zebra_router_in_shutdown()) {
-		zebra_gr_delete_stale_client(info);
-		return;
-	}
-
-	/* Schedule GR info and stale client deletion */
-	info->stale_over = ++stale_times_over;
-	rib_add_gr_run(0, info->vrf_id, client->proto, client->instance, RIB_CUT_NONE,
-		       info->stale_over);
+	if (zebra_router_in_shutdown())
+		zebra_gr_event_in_vrf(info, ZEBRA_GR_END_DUE, 0);
 }
-
 
 /*
  * The stale time of a client was over in a VRF, and the queue came to that.
@@ -570,18 +591,17 @@ static void zebra_gr_route_stale_delete_timer_expiry(struct event *event)
 static void zebra_gr_delete_stale_info_client(struct event *event)
 {
 	struct zebra_gr_afi_clean *gac = EVENT_ARG(event);
-	struct zserv *s_client = zebra_gr_find_stale_client(gac->proto, gac->instance);
+	struct zserv *client = zebra_gr_client_of(gac->proto, gac->instance);
+	struct client_gr_info *info;
 
-	if (s_client) {
-		struct client_gr_info *info;
-
-		TAILQ_FOREACH (info, &s_client->gr_info_queue, gr_info) {
+	if (!client)
+		frrtrace(3, frr_zebra, gr_client_not_found, gac->vrf_id, gac->afi, 1);
+	else
+		TAILQ_FOREACH (info, &client->gr_info_queue, gr_info)
 			if (info->stale_over == gac->stale_over) {
-				zebra_gr_delete_stale_client(info);
+				zebra_gr_event_in_vrf(info, ZEBRA_GR_END_DUE, 0);
 				break;
 			}
-		}
-	}
 
 	XFREE(MTYPE_ZEBRA_GR, gac);
 }
@@ -592,17 +612,9 @@ static bool zebra_gr_should_reschedule(const struct zebra_gr_afi_clean *gac)
 	struct zserv *client;
 	struct client_gr_info *info;
 
-	client = zserv_find_client(gac->proto, gac->instance);
-	if (!client)
-		client = zebra_gr_find_stale_client(gac->proto, gac->instance);
-	if (!client)
-		return false;
-
-	TAILQ_FOREACH (info, &client->gr_info_queue, gr_info) {
-		if (info->vrf_id == gac->vrf_id)
-			return !info->do_delete;
-	}
-	return false;
+	client = zebra_gr_client_of(gac->proto, gac->instance);
+	info = client ? zebra_gr_client_info_find(client, gac->vrf_id) : NULL;
+	return info && !info->do_delete;
 }
 
 static void zebra_gr_delete_stale_route_table_afi(struct event *event)
@@ -652,152 +664,12 @@ done:
 	XFREE(MTYPE_ZEBRA_GR, gac);
 }
 
-/*
- * This function walks through the route table for all vrf and deletes
- * the stale routes for the restarted client specified by the protocol
- * type
- */
-static int32_t zebra_gr_delete_stale_route(struct client_gr_info *info,
-					   struct zebra_vrf *zvrf)
-{
-	afi_t afi;
-	uint8_t proto;
-	uint16_t instance;
-	struct zserv *s_client;
-	struct zserv *client;
-	int64_t stale_up_to;
-
-	if ((info == NULL) || (zvrf == NULL))
-		return -1;
-
-	if (zrouter.graceful_restart) {
-		client = info->client_ptr;
-		if (client == NULL) {
-			LOG_GR("%s: client not present", __func__);
-			return -1;
-		}
-		proto = client->proto;
-		instance = client->instance;
-		stale_up_to = client->stale_up_to;
-	} else {
-		s_client = info->stale_client_ptr;
-		if (s_client == NULL) {
-			LOG_GR("%s: Stale client not present", __func__);
-			return -1;
-		}
-		proto = s_client->proto;
-		instance = s_client->instance;
-		stale_up_to = s_client->stale_up_to;
-	}
-
-	LOG_GR("%s: Client %s %s(%u) stale routes are scheduled for deletion", __func__,
-	       zebra_route_string(proto), zvrf->vrf->name, zvrf->vrf->vrf_id);
-
-	/* Process routes for all AFI */
-	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-		/*
-		 * Schedule for immediately after anything in the
-		 * meta-Q
-		 */
-		rib_add_gr_run(afi, info->vrf_id, proto, instance, stale_up_to, 0);
-	}
-	return 0;
-}
-
-/*
- * Delete the stale routes when client is restarted and routes are not
- * refreshed within the stale timeout
- */
-static int32_t zebra_gr_delete_stale_routes(struct client_gr_info *info)
-{
-	struct zebra_vrf *zvrf;
-	uint64_t cnt = 0;
-
-	if (info == NULL)
-		return -1;
-
-	zvrf = zebra_vrf_lookup_by_id(info->vrf_id);
-	if (zvrf == NULL) {
-		LOG_GR("%s: Invalid VRF entry %u", __func__, info->vrf_id);
-		return -1;
-	}
-
-	cnt = zebra_gr_delete_stale_route(info, zvrf);
-	return cnt;
-}
-
-/*
- * This function checks if route update for all AFI, SAFI is completed
- * and cancels the stale timer
- */
-static void zebra_gr_process_client_stale_routes(struct zserv *client,
-						 struct client_gr_info *info)
-{
-	afi_t afi;
-
-	if (info == NULL)
-		return;
-
-	/* Check if route update completed for all AFI, SAFI */
-	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-		if (info->af_enabled[afi] && !info->route_sync[afi]) {
-			struct vrf *vrf = vrf_lookup_by_id(info->vrf_id);
-
-			LOG_GR("%s: Client %s vrf: %s(%u) route update not completed for AFI %d",
-			       __func__, zebra_route_string(client->proto),
-			       VRF_LOGNAME(vrf), info->vrf_id, afi);
-			frrtrace(4, frr_zebra, gr_process_client_stale_routes,
-				 zebra_route_string(client->proto), VRF_LOGNAME(vrf), afi, 1);
-			return;
-		}
-	}
-
-	/*
-	 * Route update completed for all AFI, SAFI
-	 * Also perform the cleanup if FRR itself is gracefully restarting.
-	 */
-	info->route_sync_done_time = monotime(NULL);
-	if (event_is_scheduled(info->t_stale_removal) || zrouter.graceful_restart) {
-		struct vrf *vrf = vrf_lookup_by_id(info->vrf_id);
-
-		LOG_GR("%s: Client %s route update complete for all AFI/SAFI in vrf %s(%d)",
-		       __func__, zebra_route_string(client->proto),
-		       VRF_LOGNAME(vrf), info->vrf_id);
-		event_cancel(&info->t_stale_removal);
-
-		frrtrace(4, frr_zebra, gr_process_client_stale_routes,
-			 zebra_route_string(client->proto), VRF_LOGNAME(vrf), afi, 0);
-	}
-}
-
 void zebra_gr_process_client(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
-			     int64_t stale_up_to, uint64_t stale_over)
+			     int64_t stale_up_to, uint64_t stale_over, bool with_record)
 {
-	struct zserv *client = zserv_find_client(proto, instance);
-	struct client_gr_info *info = NULL;
 	struct zebra_gr_afi_clean *gac;
 
-	if (!client) {
-		/*
-		 * Active client doesn't exist. May be it's already been
-		 * unlinked from zrouter.client_list in zserv_close_client(),
-		 * which could happen when client goes down. See if stale client
-		 * exists
-		 */
-		client = zebra_gr_find_stale_client(proto, instance);
-		if (!client) {
-			LOG_GR("GR: %s: Neither active nor stale client found", __func__);
-			frrtrace(3, frr_zebra, gr_client_not_found, vrf_id, afi, 1);
-			return;
-		}
-	}
-
-	TAILQ_FOREACH (info, &client->gr_info_queue, gr_info) {
-		if (info->vrf_id == vrf_id)
-			break;
-	}
-
-	if (info == NULL)
+	if (with_record && !zebra_gr_enabled_for_vrf(proto, instance, vrf_id))
 		return;
 
 	gac = XCALLOC(MTYPE_ZEBRA_GR, sizeof(*gac));

@@ -24,6 +24,7 @@
 #include "lib/workqueue.h"    /* for work_queue */
 #include "lib/hook.h"         /* for DECLARE_HOOK, DECLARE_KOOH */
 /* clang-format on */
+#include "zebra/zebra_gr_record.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -52,24 +53,22 @@ struct client_gr_info {
 	uint32_t stale_removal_time;
 	enum zserv_client_capabilities capabilities;
 
-	/* GR commands */
+	/* zebra ends, no sweep waits for another turn */
 	bool do_delete;
-	bool gr_enable;
-	bool stale_client;
 
-	/* Route sync and enable flags for AFI/SAFI */
+	/* what is stale of the client in the VRF, and what ends that */
+	struct zebra_gr_record record;
+	/* the families the client said it will be complete in, for the show */
 	bool af_enabled[AFI_MAX];
-	bool route_sync[AFI_MAX];
 
-	/* Book keeping */
-	void *stale_client_ptr;
+	/* the session that has the record, or what is left of the client */
+	struct zserv *client;
 	struct event *t_stale_removal;
 	/*
 	 * The stale time that is over, whose end waits in the meta queue. No two
 	 * have one number, 0: none since the timer was started last.
 	 */
 	uint64_t stale_over;
-	void *client_ptr;
 	time_t route_sync_done_time;
 
 	TAILQ_ENTRY(client_gr_info) gr_info;
@@ -459,7 +458,8 @@ static inline uint32_t zserv_client_number(const struct zserv *client)
 
 /*
  * Whether client is the session that a lookup of its protocol, instance and
- * session id finds: none of its daemon connected behind it and said HELLO.
+ * session id finds, and none that connected behind it ended before and is kept
+ * for its restart: none of its daemon connected behind it and said HELLO.
  */
 extern bool zserv_client_is_newest(const struct zserv *client);
 
@@ -503,9 +503,13 @@ FRR_NORETURN void zebra_finalize(struct event *event);
  * Graceful restart functions.
  */
 extern void zebra_gr_client_final_shutdown(struct zserv *client);
-extern int zebra_gr_client_disconnect(struct zserv *client);
+extern bool zebra_gr_client_disconnect(struct zserv *client);
 extern void zebra_gr_client_reconnect(struct zserv *client);
 extern void zebra_gr_stale_client_cleanup(void);
+/* Whether zebra keeps the state of a session of the client that connected behind this one. */
+extern bool zebra_gr_is_older_than_stale(const struct zserv *client);
+/* Whether the session that has the record said that the family is complete. */
+extern bool zebra_gr_is_complete(const struct client_gr_info *info, afi_t afi);
 extern void zread_client_capabilities(struct zserv *client, struct zmsghdr *hdr,
 				      struct stream *msg,
 				      struct zebra_vrf *zvrf);
