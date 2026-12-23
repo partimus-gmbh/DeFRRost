@@ -41,6 +41,7 @@ DEFINE_MTYPE_STATIC(ZEBRA, DP_PROV, "Zebra DPlane Provider");
 DEFINE_MTYPE_STATIC(ZEBRA, DP_NETFILTER, "Zebra Netfilter Internal Object");
 DEFINE_MTYPE_STATIC(ZEBRA, DP_NS, "DPlane NSes");
 DEFINE_MTYPE_STATIC(ZEBRA, DP_PORT_VLANS, "DPlane port VLANs");
+DEFINE_MTYPE_STATIC(ZEBRA, DP_TC_OWN, "DPlane own tc filters");
 
 DEFINE_MTYPE(ZEBRA, VLAN_CHANGE_ARR, "Vlan Change Array");
 
@@ -53,7 +54,7 @@ DEFINE_MTYPE(ZEBRA, VLAN_CHANGE_ARR, "Vlan Change Array");
  * are made. The minor version (at least) should be updated when new APIs
  * are introduced.
  */
-static uint32_t zdplane_version = MAKE_FRRVERSION(5, 1, 0);
+static uint32_t zdplane_version = MAKE_FRRVERSION(5, 2, 0);
 
 /* Control for collection of extra interface info with route updates; a plugin
  * can enable the extra info via a dplane api.
@@ -614,6 +615,7 @@ struct zebra_dplane_ctx {
 		struct dplane_macfdb_read_info macfdb_read;
 		struct dplane_neigh_read_info neigh_read;
 		struct dplane_port_vlan_read_info port_vlan_read;
+		struct dplane_tc_own *tc_own;
 		struct dplane_tc_qdisc_notify_info tc_qdisc_notify;
 		struct dplane_tc_filter_notify_info tc_filter_notify;
 		struct dplane_tunnel_notify_info tunnel_notify;
@@ -1094,6 +1096,10 @@ static void dplane_ctx_free_internal(struct zebra_dplane_ctx *ctx)
 				      ctx->u.port_vlan_read.ports[i].reads[n].msgs);
 		XFREE(MTYPE_DP_PORT_VLANS, ctx->u.port_vlan_read.ports);
 		break;
+	case DPLANE_OP_TC_OWN:
+		zebra_tc_look_fini(&ctx->u.tc_own->look);
+		XFREE(MTYPE_DP_TC_OWN, ctx->u.tc_own);
+		break;
 	}
 }
 
@@ -1450,6 +1456,8 @@ const char *dplane_op2str(enum dplane_op_e op)
 		return "TC_FILTER_READ";
 	case DPLANE_OP_PORT_VLAN_READ:
 		return "PORT_VLAN_READ";
+	case DPLANE_OP_TC_OWN:
+		return "TC_OWN";
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 		return "TC_QDISC_NOTIFY";
 	case DPLANE_OP_TC_FILTER_NOTIFY:
@@ -4324,6 +4332,13 @@ void dplane_port_vlan_dump_add(struct dplane_port_vlan_dump *dump, const struct 
 	dump->len += len;
 }
 
+struct dplane_tc_own *dplane_ctx_get_tc_own(struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->u.tc_own;
+}
+
 ifindex_t dplane_ctx_get_neigh_read_ifindex(const struct zebra_dplane_ctx *ctx)
 {
 	DPLANE_CTX_VALID(ctx);
@@ -6522,6 +6537,37 @@ struct zebra_dplane_ctx *dplane_tagged_mac_ctx(enum dplane_op_e op, uint32_t upd
 	return ctx;
 }
 
+struct zebra_dplane_ctx *dplane_tagged_tc_ctx(enum dplane_tc_own_ask ask, ifindex_t ifindex,
+					      const struct zebra_tc_own *filter, uint8_t tag_class,
+					      uint32_t tag_id)
+{
+	const bool write = ask == DPLANE_TC_OWN_PUT || ask == DPLANE_TC_OWN_DELETE;
+	struct zebra_dplane_ctx *ctx;
+	struct dplane_tc_own *own;
+
+	assert(write == !!filter);
+	if (tag_class == 0)
+		return NULL;
+
+	ctx = dplane_ctx_alloc();
+	ctx->zd_op = DPLANE_OP_TC_OWN;
+	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
+	ctx->zd_tag_class = tag_class;
+	ctx->zd_tag_id = tag_id;
+	/* a look asks for the qdisc and then for the filters of two hooks */
+	dplane_ctx_ns_init_requests(ctx, zebra_ns_get(),
+				    ask == DPLANE_TC_OWN_LOOK ? 1 + 2 * NETLINK_TABLE_TRIES : 1);
+
+	own = XCALLOC(MTYPE_DP_TC_OWN, sizeof(*own));
+	own->ask = ask;
+	own->ifindex = ifindex;
+	own->error = ENODATA;
+	if (filter)
+		own->filter = *filter;
+	ctx->u.tc_own = own;
+	return ctx;
+}
+
 /*
  * Publish a tagged request: it is on the update list when this returns,
  * whatever the wake-up of the dataplane answers, and its result comes
@@ -6530,9 +6576,14 @@ struct zebra_dplane_ctx *dplane_tagged_mac_ctx(enum dplane_op_e op, uint32_t upd
 void dplane_tagged_enqueue(struct zebra_dplane_ctx **pctx)
 {
 	struct zebra_dplane_ctx *ctx = *pctx;
+	const bool mac = ctx->zd_op != DPLANE_OP_TC_OWN;
+	int ret;
 
 	*pctx = NULL;
-	if (dplane_update_enqueue(ctx) != AOK)
+	ret = dplane_update_enqueue(ctx);
+	if (!mac)
+		return;
+	if (ret != AOK)
 		atomic_fetch_add_explicit(&zdplane_info.dg_mac_errors, 1, memory_order_relaxed);
 	atomic_fetch_add_explicit(&zdplane_info.dg_macs_in, 1, memory_order_relaxed);
 }
@@ -8164,6 +8215,10 @@ static void kernel_dplane_log_detail(struct zebra_dplane_ctx *ctx)
 			   dplane_op2str(dplane_ctx_get_op(ctx)), ctx->u.port_vlan_read.count,
 			   ctx->u.port_vlan_read.ports[0].ask.ifindex);
 		break;
+	case DPLANE_OP_TC_OWN:
+		zlog_debug("Dplane %s ask %d, ifindex %d", dplane_op2str(dplane_ctx_get_op(ctx)),
+			   ctx->u.tc_own->ask, ctx->u.tc_own->ifindex);
+		break;
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 		zlog_debug("Dplane %s, ifindex %u, %s, major 0x%x, startup %d",
 			   dplane_op2str(dplane_ctx_get_op(ctx)),
@@ -8384,6 +8439,7 @@ static void kernel_dplane_handle_result(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_TC_QDISC_READ:
 	case DPLANE_OP_TC_FILTER_READ:
 	case DPLANE_OP_PORT_VLAN_READ:
+	case DPLANE_OP_TC_OWN:
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 	case DPLANE_OP_TC_FILTER_NOTIFY:
 	case DPLANE_OP_TUNNEL_NOTIFY:
@@ -8436,6 +8492,11 @@ static void kernel_dplane_process_neigh_read(struct zebra_dplane_provider *prov,
 static void kernel_dplane_process_port_vlan_read(struct zebra_dplane_ctx *ctx)
 {
 	kernel_read_port_vlans(ctx);
+	dplane_provider_enqueue_to_zebra(ctx);
+}
+
+static void kernel_dplane_process_tc_own(struct zebra_dplane_ctx *ctx)
+{
 	dplane_provider_enqueue_to_zebra(ctx);
 }
 
@@ -8517,6 +8578,8 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 			kernel_dplane_process_tc_filter_read(prov, ctx);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_PORT_VLAN_READ)
 			kernel_dplane_process_port_vlan_read(ctx);
+		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_TC_OWN)
+			kernel_dplane_process_tc_own(ctx);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_INTF_SPEED_GET)
 			kernel_dplane_process_if_speed(prov, ctx);
 		else

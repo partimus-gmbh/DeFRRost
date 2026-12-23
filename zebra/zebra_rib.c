@@ -5769,6 +5769,9 @@ static void rib_process_dplane_results(struct event *event)
 			case DPLANE_OP_PORT_VLAN_READ:
 				zevpn_port_answer(ctx);
 				break;
+			case DPLANE_OP_TC_OWN:
+				/* a tagged one, its requester had it above */
+				break;
 			} /* Dispatch by op code */
 
 			dplane_ctx_fini(&ctx);
