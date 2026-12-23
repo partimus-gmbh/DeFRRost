@@ -19155,8 +19155,8 @@ static int bgp_clear_damp_route(struct vty *vty, const char *view_name, const ch
 	int ret;
 	struct prefix match;
 	struct bgp_dest *dest;
+	struct bgp_path_walk walk;
 	struct bgp_path_info *pi;
-	struct bgp_path_info *pi_temp;
 	struct bgp *bgp = bgp_clear_damp_instance(vty, view_name);
 
 	if (bgp == NULL)
@@ -19180,20 +19180,12 @@ static int bgp_clear_damp_route(struct vty *vty, const char *view_name, const ch
 		return CMD_SUCCESS;
 	}
 
-	pi = bgp_dest_get_bgp_path_info(dest);
-	while (pi) {
-		if (!(pi->extra && pi->extra->damp_info)) {
-			pi = pi->next;
-			continue;
-		}
+	bgp_path_walk_start(&walk, dest);
+	while ((pi = bgp_path_walk_next(&walk))) {
+		struct bgp_damp_info *bdi = pi->extra ? pi->extra->damp_info : NULL;
 
-		pi_temp = pi->next;
-		struct bgp_damp_info *bdi = pi->extra->damp_info;
-
-		if (bdi->lastrecord != BGP_RECORD_UPDATE) {
-			pi = pi_temp;
+		if (!bdi || bdi->lastrecord != BGP_RECORD_UPDATE)
 			continue;
-		}
 
 		struct bgp_dest *bdi_dest = bdi->dest;
 		afi_t bdi_afi = bdi->afi;
@@ -19202,7 +19194,6 @@ static int bgp_clear_damp_route(struct vty *vty, const char *view_name, const ch
 		/* the free clears the flags the pass reads */
 		bgp_damp_info_free(bdi, NULL, 1);
 		bgp_damp_path_released(bgp, bdi_dest, pi, bdi_afi, bdi_safi);
-		pi = pi_temp;
 	}
 
 	bgp_dest_unlock_node(dest);
