@@ -24,6 +24,7 @@
 #include "zebra/zebra_evpn_l3.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_req.h"
+#include "zebra/zebra_evpn_undeclared_wire.h"
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
@@ -1274,6 +1275,8 @@ static void port_answered(const struct dplane_port_vlan *answer, bool any_reache
 	out = zevpn_port_step(dev->port, &event, sent, now);
 	zevpn_port_facts_free(&first.facts);
 	zevpn_port_facts_free(&second.facts);
+	if (out.changed)
+		zevpn_undeclared_bell();
 	if (out.tell_unreadable)
 		zlog_warn("The VLANs of %s(%d) cannot be read: %s. What was last seen of them stays",
 			  dev->rec.name, id.ifindex, zevpn_port_bad_name(dev->port->bad));

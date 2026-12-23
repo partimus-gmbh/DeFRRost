@@ -38,6 +38,7 @@
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_undeclared_wire.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_trace.h"
 #include "zebra/zebra_l2.h"
@@ -2423,6 +2424,20 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 }
 
 /*
+ * A record that says which VNIs the kernel carries was made, changed or
+ * ended: that of a VXLAN device, or of a bridge, which its ports wait for.
+ */
+static bool zebra_if_carries_vnis(const struct zevpn_dev_intake *dev)
+{
+	bool was = dev->had_record &&
+		   (dev->before.kind == ZEBRA_IF_VXLAN || dev->before.kind == ZEBRA_IF_BRIDGE);
+	bool is = dev->has_record &&
+		  (dev->after.kind == ZEBRA_IF_VXLAN || dev->after.kind == ZEBRA_IF_BRIDGE);
+
+	return (was || is) && (dev->changes || dev->had_record != dev->has_record);
+}
+
+/*
  * Every queued link message passes the device-record intake here first,
  * before any exit that needs the interface's name. This is the one writer
  * of the device records: code added to this function goes below the intake.
@@ -2445,6 +2460,9 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 			   name, ifindex, zevpn_dev_class_name(dev.dev_class), dev.changes,
 			   dev.had_record ? dev.before.incarnation : 0,
 			   dev.has_record ? dev.after.incarnation : 0);
+
+	if (zebra_if_carries_vnis(&dev))
+		zevpn_undeclared_bell();
 
 	zebra_if_dplane_ifp_apply(ctx);
 
