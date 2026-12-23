@@ -423,6 +423,20 @@ tests_zebra_test_zebra_gr_sweep_SOURCES = tests/zebra/test_zebra_gr_sweep.c
 EXTRA_DIST += \
 	tests/zebra/test_zebra_gr_sweep.py \
 	# end
+# what the record of a client's restart says in every order of events
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_gr_record
+endif
+tests_zebra_test_zebra_gr_record_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_gr_record_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_gr_record_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_gr_record_SOURCES = \
+	tests/zebra/test_zebra_gr_record.c \
+	zebra/zebra_gr_record.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_gr_record.py \
+	# end
 # which VRFs zebra names to a client at its hello and in its interface dump
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_vrf_inventory
