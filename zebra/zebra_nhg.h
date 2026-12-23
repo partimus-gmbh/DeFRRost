@@ -428,7 +428,10 @@ extern void zebra_nhg_walk_end(struct nhg_walk *walk);
 extern struct interface *zebra_nhg_walk_interface(struct nhg_walk *walk,
 						  const struct nexthop *nexthop);
 
-extern bool zebra_nhg_kernel_keeps_route(struct nhg_walk *walk, const struct nhg_hash_entry *nhe);
+extern bool zebra_nhg_lost_since(struct nhg_hash_entry *nhe, uint32_t asked);
+extern void zebra_nhg_route_refused(struct nhg_hash_entry *nhe);
+extern bool zebra_nhg_kernel_keeps_route(struct nhg_walk *walk, struct nhg_hash_entry *nhe,
+					 uint32_t asked);
 extern bool zebra_nhg_kernel_keeps_its_route(struct nhg_walk *walk,
 					     const struct nhg_hash_entry *nhe, int family,
 					     uint32_t given_at);

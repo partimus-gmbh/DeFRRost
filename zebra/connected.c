@@ -26,6 +26,7 @@
 #include "zebra/connected_rules.h"
 #include "zebra/rtadv.h"
 #include "zebra/zebra_mpls.h"
+#include "zebra/zebra_nhg.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_trace.h"
@@ -130,6 +131,17 @@ static struct connected_routes connected_routes_of(const struct connected *ifc,
 }
 
 /*
+ * The gateways of a subnet of ifp can be reached now. The groups that go on
+ * without one of them get it back, the routes by it are asked for.
+ */
+static void connected_subnet_comes(struct interface *ifp)
+{
+	if (if_is_operative(ifp))
+		zebra_interface_nhg_reinstall(ifp);
+	rib_update(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
+}
+
+/*
  * An address of ifp changed. The RIB hears of what is other than before, and
  * hears of a connected or local route from nowhere else.
  */
@@ -152,7 +164,7 @@ static void connected_routes_changed(struct interface *ifp, struct connected_rou
 	 */
 	if (subnet && after->subnet_from &&
 	    !(after->subnet.family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&after->subnet.u.prefix6)))
-		rib_update(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
+		connected_subnet_comes(ifp);
 	if (host)
 		connected_route_tell(ifp, ZEBRA_ROUTE_LOCAL, &after->host, after->host_from, 0);
 
