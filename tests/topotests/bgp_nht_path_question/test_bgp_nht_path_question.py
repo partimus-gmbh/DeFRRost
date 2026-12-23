@@ -379,6 +379,24 @@ def test_answer_while_the_vrf_of_the_source_is_down(r1):
         expect(partial(all_valid, r1, FAR_PREFIX, "blue", "vpn", "red"))
 
 
+def test_refused_copy_leaves_its_entry(r1):
+    """While the device of the source's VRF is down the source keeps its entry,
+    and its refused copies are on none: it does not depend on when a copy was
+    made. The device comes back and so do the copies, on the source's entry."""
+    copies = [("blue", "unicast", FAR_PREFIX), ("red", "unicast", FAR_PREFIX)]
+    with far_route(r1):
+        together = holders(r1, FAR)
+        assert all(copy in together for copy in copies), together
+        r1.cmd_raises("ip link set blue down")
+        try:
+            expect(partial(usable, r1, FAR_PREFIX, "red", False))
+            expect(partial(same, partial(holders, r1, FAR), copies[:1]))
+        finally:
+            r1.cmd_raises("ip link set blue up")
+        expect(partial(all_valid, r1, FAR_PREFIX, "blue", "vpn", "red"))
+        expect(partial(same, partial(holders, r1, FAR), together))
+
+
 def import_map(r1, name):
     """The import route-map of r4 in blue, None to unset it. r1 keeps the
     routes as received, r4 is not asked for them again."""
