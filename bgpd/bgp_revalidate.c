@@ -8,7 +8,6 @@
 #include "frrevent.h"
 #include "linklist.h"
 #include "prefix.h"
-#include "routemap.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_memory.h"
@@ -95,26 +94,6 @@ struct bgp *bgp_path_rpki_bgp(const struct bgp_path_info *path)
 	return path->peer->bgp;
 }
 
-/*
- * Whether the VPN export of afi of bgp reads an RPKI answer: the matches of
- * the rpki module, or a call of another map, which may.
- */
-static bool bgp_vpn_export_reads_rpki(const struct bgp *bgp, afi_t afi)
-{
-	const struct route_map *map = bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN];
-	const struct route_map_index *index;
-	const struct route_map_rule *rule;
-
-	for (index = map ? map->head : NULL; index; index = index->next) {
-		if (index->nextrm)
-			return true;
-		for (rule = index->match_list.head; rule; rule = rule->next)
-			if (strmatch(rule->cmd->str, "rpki") || strmatch(rule->cmd->str, "aspa"))
-				return true;
-	}
-	return false;
-}
-
 void bgp_revalidate_vpn_exports(struct bgp *bgp, afi_t afi, const struct prefix *p)
 {
 	struct prefix all = { .family = afi2family(afi) };
@@ -128,7 +107,8 @@ void bgp_revalidate_vpn_exports(struct bgp *bgp, afi_t afi, const struct prefix 
 		p = &all;
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, from)) {
 		if (CHECK_FLAG(from->flags, BGP_FLAG_DELETE_IN_PROGRESS) ||
-		    !bgp_vpn_export_reads_rpki(from, afi) ||
+		    !bgp_vpn_map_reads(from->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN],
+				       BGP_VPN_MAP_RPKI) ||
 		    !vpn_leak_to_vpn_active(from, afi, NULL, false))
 			continue;
 		table = from->rib[afi][SAFI_UNICAST];

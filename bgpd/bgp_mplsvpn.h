@@ -625,6 +625,28 @@ static inline bool is_srv6_vpn_enabled(struct bgp *bgp)
 
 extern void vpn_policy_routemap_event(const char *rmap_name);
 
+/*
+ * What a route-map of a VPN policy can read beside the route and the objects
+ * its clauses name: inputs that change without the route or the map. Who
+ * changes one asks the policies whose map reads it again.
+ */
+enum bgp_vpn_map_input {
+	/* the group of the policy's peer, by name */
+	BGP_VPN_MAP_PEER_GROUP,
+	/* the default local preference of that peer's instance */
+	BGP_VPN_MAP_LOCAL_PREF,
+	/* the answers of that instance's RPKI validator */
+	BGP_VPN_MAP_RPKI,
+};
+
+/*
+ * Whether map reads input. It can say yes where the clause does not come to
+ * it, never no where a clause reads it: a map that calls another reads
+ * everything. No map (NULL) reads nothing. A new clause that reads an input
+ * gets its line here and in tests/bgpd/test_bgp_routemap_clauses.c.
+ */
+extern bool bgp_vpn_map_reads(const struct route_map *map, enum bgp_vpn_map_input input);
+
 extern vrf_id_t get_first_vrf_for_redirect_with_rt(struct ecommunity *eckey);
 
 extern void vpn_leak_postchange_all(void);

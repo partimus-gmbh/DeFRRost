@@ -3806,6 +3806,48 @@ void vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *vpn_from,
 				vrf_import_pass(bpi, VRF_IMPORT_UPDATE, to_bgp);
 }
 
+static bool bgp_vpn_match_reads(const struct route_map_rule *rule, enum bgp_vpn_map_input input)
+{
+	const char *name = rule->cmd->str;
+
+	switch (input) {
+	case BGP_VPN_MAP_PEER_GROUP:
+		return strmatch(name, "peer") || strmatch(name, "src-peer");
+	case BGP_VPN_MAP_RPKI:
+		return strmatch(name, "rpki") || strmatch(name, "aspa");
+	case BGP_VPN_MAP_LOCAL_PREF:
+		return false;
+	}
+	return false;
+}
+
+static bool bgp_vpn_set_reads(const struct route_map_rule *rule, enum bgp_vpn_map_input input)
+{
+	const char *value = rule->rule_str;
+
+	/* a relative preference starts from the default where the route has none */
+	return input == BGP_VPN_MAP_LOCAL_PREF && strmatch(rule->cmd->str, "local-preference") &&
+	       value && (value[0] == '+' || value[0] == '-');
+}
+
+bool bgp_vpn_map_reads(const struct route_map *map, enum bgp_vpn_map_input input)
+{
+	const struct route_map_index *index;
+	const struct route_map_rule *rule;
+
+	for (index = map ? map->head : NULL; index; index = index->next) {
+		if (index->nextrm)
+			return true;
+		for (rule = index->match_list.head; rule; rule = rule->next)
+			if (bgp_vpn_match_reads(rule, input))
+				return true;
+		for (rule = index->set_list.head; rule; rule = rule->next)
+			if (bgp_vpn_set_reads(rule, input))
+				return true;
+	}
+	return false;
+}
+
 /*
  * This function is called for definition/deletion/change to a route-map
  */
