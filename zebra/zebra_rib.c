@@ -388,14 +388,15 @@ char *zebra_rib_dump_re_status(const struct route_entry *re, char *buf, size_t l
 		return buf;
 	}
 
-	snprintfrr(buf, len, "%s%s%s%s%s%s%s",
+	snprintfrr(buf, len, "%s%s%s%s%s%s%s%s",
 		   CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED) ? "Removed " : "",
 		   CHECK_FLAG(re->status, ROUTE_ENTRY_CHANGED) ? "Changed " : "",
 		   CHECK_FLAG(re->status, ROUTE_ENTRY_LABELS_CHANGED) ? "Label Changed " : "",
 		   CHECK_FLAG(re->status, ROUTE_ENTRY_QUEUED) ? "Queued " : "",
 		   CHECK_FLAG(re->status, ROUTE_ENTRY_ROUTE_REPLACING) ? "Replacing " : "",
 		   CHECK_FLAG(re->status, ROUTE_ENTRY_INSTALLED) ? "Installed " : "",
-		   CHECK_FLAG(re->status, ROUTE_ENTRY_FAILED) ? "Failed " : "");
+		   CHECK_FLAG(re->status, ROUTE_ENTRY_FAILED) ? "Failed " : "",
+		   CHECK_FLAG(re->status, ROUTE_ENTRY_KERNEL_CONNECTED) ? "Kernel's " : "");
 	return buf;
 }
 
@@ -1709,6 +1710,11 @@ static bool rib_compare_routes(const struct route_entry *re1, const struct route
 	    re1->distance != re2->distance)
 		return false;
 
+	/* The kernel has a connected route of its own for each metric. */
+	if (CHECK_FLAG(re1->status, ROUTE_ENTRY_KERNEL_CONNECTED) &&
+	    CHECK_FLAG(re2->status, ROUTE_ENTRY_KERNEL_CONNECTED) && re1->metric != re2->metric)
+		return false;
+
 	/* We support multiple connected routes: this supports multiple
 	 * v6 link-locals, and we also support multiple addresses in the same
 	 * subnet on a single interface.
@@ -2765,7 +2771,7 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 	struct route_table *table;
 	struct nhg_hash_entry *nhe = NULL;
 	struct route_node *rn;
-	struct route_entry *same = NULL, *first_same = NULL;
+	struct route_entry *same = NULL, *first_same = NULL, *old;
 	int same_count = 0;
 	rib_dest_t *dest;
 
@@ -2944,12 +2950,21 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 	rib_addnode(rn, re);
 
 	dest = rib_dest_from_rnode(rn);
-	/* Free implicit route.*/
-	if (same) {
-		if (dest && same == dest->selected_fib)
-			SET_FLAG(same->status, ROUTE_ENTRY_ROUTE_REPLACING);
+	/*
+	 * Free the implicit route. That of an address takes the place of every
+	 * one the kernel has for the interface.
+	 */
+	RNODE_FOREACH_RE (rn, old) {
+		if (old == re || CHECK_FLAG(old->status, ROUTE_ENTRY_REMOVED))
+			continue;
+		if (old != same && !(CHECK_FLAG(old->status, ROUTE_ENTRY_KERNEL_CONNECTED) &&
+				     rib_compare_routes(re, old, ere->replace)))
+			continue;
 
-		rib_delnode(rn, same);
+		if (dest && old == dest->selected_fib)
+			SET_FLAG(old->status, ROUTE_ENTRY_ROUTE_REPLACING);
+
+		rib_delnode(rn, old);
 	}
 
 	/* See if we can remove some RE entries that are queued for
@@ -3049,6 +3064,11 @@ static void process_subq_early_route_delete(struct zebra_early_route *ere)
 
 		if ((re->type == ZEBRA_ROUTE_KERNEL || re->type == ZEBRA_ROUTE_STATIC) &&
 		    re->metric != ere->re->metric)
+			continue;
+		/* the kernel deletes the one of a metric, and none of an address */
+		if (re->type == ZEBRA_ROUTE_CONNECT &&
+		    (ere->fromkernel != !!CHECK_FLAG(re->status, ROUTE_ENTRY_KERNEL_CONNECTED) ||
+		     (ere->fromkernel && re->metric != ere->re->metric)))
 			continue;
 		if ((re->type == ZEBRA_ROUTE_CONNECT ||
 		     re->type == ZEBRA_ROUTE_LOCAL) &&
@@ -4758,6 +4778,7 @@ int rib_add_multipath(afi_t afi, safi_t safi, struct prefix *p, struct prefix_ip
 			break;
 		case CONNECTED_KERNEL_ADOPT:
 			re->type = ZEBRA_ROUTE_CONNECT;
+			SET_FLAG(re->status, ROUTE_ENTRY_KERNEL_CONNECTED);
 			break;
 		case CONNECTED_KERNEL_DROP:
 			zebra_nhg_free(n);
@@ -4817,7 +4838,7 @@ void rib_delete(afi_t afi, safi_t safi, vrf_id_t vrf_id, int type,
 		early_route_memory_free(ere);
 
 	if (fromkernel && type == ZEBRA_ROUTE_KERNEL && safi == SAFI_UNICAST)
-		connected_kernel_route_goes(vrf_id, table_id, afi, p, nh);
+		connected_kernel_route_goes(vrf_id, table_id, afi, p, src_p, nh, metric);
 }
 
 
