@@ -688,7 +688,21 @@ static void an_instance_ends(void)
 	ends(&red, AFI_IP, SAFI_UNICAST);
 	bgp_gr_words_instance_ends(&red);
 	bgp_process_queue_cancel(&red);
-	zebra_hears("behind its end", "");
+	/* zebra still has routes of the life before that bgpd knows nothing of */
+	zebra_hears("behind its end", "no-record@3");
+	SET_FLAG(red.flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	bgp_instance_gr_tell_zebra(&red);
+	zebra_hears("when its neighbors go", "");
+	UNSET_FLAG(red.flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	end();
+
+	begin("the end of bgpd leaves zebra its records");
+	bgp_instance_gr_tell_zebra(&red);
+	zebra_hears("before", "record@3");
+	bm->terminating = true;
+	bgp_gr_words_instance_ends(&red);
+	bm->terminating = false;
+	zebra_hears("behind the end", "");
 	end();
 }
 

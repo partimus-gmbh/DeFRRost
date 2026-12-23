@@ -41,6 +41,7 @@ for case in [
     "the neighbors of all instances are asked behind the restart",
     "End-of-RIB is configured when all has ended",
     "an instance that ends owes nothing",
+    "the end of bgpd leaves zebra its records",
 ]:
     TestBgpGrWords.onesimple("gr words, %s: OK" % case)
 
