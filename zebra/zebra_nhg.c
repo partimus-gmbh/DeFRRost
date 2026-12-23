@@ -5014,6 +5014,45 @@ void zebra_nhg_leaf_gone(struct interface *ifp, const struct ipaddr *leaf,
 	darr_free(ids);
 }
 
+static void zebra_nhg_number(uint32_t id, void *arg)
+{
+	uint32_t **held = arg;
+
+	*darr_append(*held) = id;
+}
+
+static void zebra_nhg_number_of(struct hash_bucket *bucket, void *arg)
+{
+	const struct nhg_hash_entry *nhe = bucket->data;
+
+	if (PROTO_OWNED(nhe))
+		zebra_nhg_number(nhe->id, arg);
+}
+
+static int zebra_nhg_number_cmp(const void *a, const void *b)
+{
+	return numcmp(*(const uint32_t *)a, *(const uint32_t *)b);
+}
+
+struct nhg_window zebra_nhg_free_window(uint8_t proto)
+{
+	uint32_t start = zclient_get_nhg_start(proto);
+	struct nhg_window range = { start, start + ZEBRA_NHG_PROTO_SPACING - 1 }, window;
+	uint32_t *held = NULL;
+
+	hash_iterate(zrouter.nhgs_id, zebra_nhg_number_of, &held);
+	rib_queued_nhgs(zebra_nhg_number, &held);
+	if (held)
+		qsort(held, darr_len(held), sizeof(*held), zebra_nhg_number_cmp);
+	window = nhg_window(held, darr_len(held), range, ZEBRA_NHG_PROTO_SPACING / 8);
+	darr_free(held);
+
+	if (IS_ZEBRA_DEBUG_NHG)
+		zlog_debug("%s: %s, no group from %u to %u", __func__, zebra_route_string(proto),
+			   window.first, window.last);
+	return window;
+}
+
 struct nhg_session_iter {
 	int type;
 	uint16_t instance;

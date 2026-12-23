@@ -508,6 +508,8 @@ extern int rib_queue_nhg_ctx_add(struct nhg_ctx *ctx);
 /* Enqueue incoming nhg from proto daemon for processing */
 extern int rib_queue_nhe_add(struct nhg_hash_entry *nhe);
 extern int rib_queue_nhe_del(struct nhg_hash_entry *nhe);
+/* The number of each group of a daemon whose add waits. */
+extern void rib_queued_nhgs(void (*cb)(uint32_t id, void *arg), void *arg);
 
 /*
  * bgpd's own hold on an EVPN next hop, for a segment. The routes of the RIB

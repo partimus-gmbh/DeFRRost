@@ -3809,6 +3809,16 @@ int rib_queue_nhe_del(struct nhg_hash_entry *nhe)
 	return mq_add_handler(nhe, rib_meta_queue_nhg_del);
 }
 
+void rib_queued_nhgs(void (*cb)(uint32_t id, void *arg), void *arg)
+{
+	const struct wq_nhg_wrapper *w;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(zrouter.mq->subq[META_QUEUE_NHG], node, w))
+		if (w->type == WQ_NHG_WRAPPER_TYPE_NHG && !w->deletion)
+			cb(w->u.nhe->id, arg);
+}
+
 /*
  * Enqueue evpn route for processing
  */

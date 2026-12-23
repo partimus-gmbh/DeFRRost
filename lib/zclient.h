@@ -23,6 +23,7 @@ struct zclient;
 #include "nexthop.h"
 /* For resilience */
 #include "nexthop_group.h"
+#include "nhg_numbers.h"
 
 /* For union pw_protocol_fields */
 #include "pw.h"
@@ -412,6 +413,12 @@ struct zclient_capabilities {
 	uint32_t ecmp;
 	bool mpls_enabled;
 	bool v6_with_v4_nexthop;
+	/*
+	 * Numbers of the daemon's range (zclient_get_nhg_start()) that zebra had
+	 * no next-hop group of when it answered the hello, see nhg_window(). None
+	 * in a message that is no answer to one, and when it has all.
+	 */
+	struct nhg_window nhg_window;
 };
 
 /* Graceful Restart Capabilities message */

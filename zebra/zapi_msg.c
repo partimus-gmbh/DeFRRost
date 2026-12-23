@@ -2581,7 +2581,8 @@ stream_failure:
 	return;
 }
 
-static void zsend_capabilities(struct zserv *client, struct zebra_vrf *zvrf)
+static void zsend_capabilities(struct zserv *client, struct zebra_vrf *zvrf,
+			       struct nhg_window window)
 {
 	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
 
@@ -2590,6 +2591,8 @@ static void zsend_capabilities(struct zserv *client, struct zebra_vrf *zvrf)
 	stream_putl(s, zrouter.zav.multipath_num);
 	stream_putc(s, zrouter.zav.v6_with_v4_nexthop);
 	stream_putc(s, zrouter.graceful_restart);
+	stream_putl(s, window.first);
+	stream_putl(s, window.last);
 	stream_putw_at(s, 0, stream_get_endp(s));
 	zserv_send_message(client, s);
 }
@@ -2605,7 +2608,8 @@ void zsend_capabilities_all_clients(void)
 		if (client->synchronous)
 			continue;
 
-		zsend_capabilities(client, zvrf);
+		/* it may not have said yet which daemon it is */
+		zsend_capabilities(client, zvrf, (struct nhg_window){});
 	}
 }
 
@@ -2667,7 +2671,8 @@ static void zread_hello(ZAPI_HANDLER_ARGS)
 	}
 
 	if (!client->synchronous) {
-		zsend_capabilities(client, zvrf);
+		/* from here on zebra hears no older session about groups */
+		zsend_capabilities(client, zvrf, zebra_nhg_free_window(client->proto));
 		zebra_vrf_update_all(client);
 		zsend_vrf_inventory_done(client);
 	}

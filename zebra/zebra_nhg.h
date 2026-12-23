@@ -405,6 +405,13 @@ void zebra_nhg_leaf_gone(struct interface *ifp, const struct ipaddr *leaf,
 			 bool (*needed)(const struct nexthop *nh, void *arg), void *arg);
 
 /*
+ * The longest stretch of the numbers of a protocol that zebra has no group of,
+ * nor one on its way: whoever made them, with a route or without. An eighth of
+ * the numbers at most, so that several lives of a daemon have room.
+ */
+struct nhg_window zebra_nhg_free_window(uint8_t proto);
+
+/*
  * Del NHE.
  *
  * Returns deleted NHE on success, otherwise NULL.
