@@ -133,6 +133,8 @@ struct route {
 	uint32_t local_pref;
 	/* the neighbor knows the host by proxy */
 	bool proxy;
+	/* a MAC/IP route of a MAC alone under bd100's own RD: its MAC Mobility sequence number */
+	uint32_t mobility;
 
 	/* the received path and what it held at the last check */
 	struct bgp_path_info *pi;
@@ -287,12 +289,15 @@ static void key_of(const struct route *r, struct prefix_evpn *evp, struct prefix
 		evp->prefix.route_type = BGP_EVPN_MAC_IP_ROUTE;
 		evp->prefix.macip_addr.mac =
 			(struct ethaddr){ .octet = { 0x02, 0, 0, 0, 4, r->mac } };
-		evp->prefix.macip_addr.ip = ip;
+		if (!r->mobility)
+			evp->prefix.macip_addr.ip = ip;
 	}
 	memset(prd, 0, sizeof(*prd));
 	prd->family = AF_UNSPEC;
 	prd->prefixlen = 64;
 	rd_octets(prd->val, r);
+	if (r->mobility)
+		*prd = *evpn_bd_held_rd(bd100);
 }
 
 /* The wire. */
@@ -316,6 +321,8 @@ static void put_nlri(struct stream *s, const struct route *r)
 	bytes = p.family == AF_INET ? 4 : 16;
 	if (r->prefix_route)
 		length = 8 + 10 + 4 + 1 + bytes + bytes + 3;
+	else if (r->mobility)
+		length = 8 + 10 + 4 + 1 + 6 + 1 + 3;
 	else
 		length = 8 + 10 + 4 + 1 + 6 + 1 + bytes + 3 + (r->l3label ? 3 : 0);
 	if (r->path_id)
@@ -337,8 +344,8 @@ static void put_nlri(struct stream *s, const struct route *r)
 	}
 	stream_putc(s, 48);
 	stream_put(s, &evp.prefix.macip_addr.mac, ETH_ALEN);
-	stream_putc(s, bytes * 8);
-	stream_put(s, &p.u, bytes);
+	stream_putc(s, r->mobility ? 0 : bytes * 8);
+	stream_put(s, &p.u, r->mobility ? 0 : bytes);
 	put_label(s, L2VNI);
 	if (r->l3label)
 		put_label(s, r->l3label);
@@ -406,6 +413,12 @@ static void put_attributes(struct stream *s, const struct route *r)
 		stream_putc(s, ECOMMUNITY_ENCODE_EVPN);
 		stream_putc(s, ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC);
 		stream_put(s, r->rmac, ETH_ALEN);
+	}
+	if (r->mobility) {
+		stream_putc(s, ECOMMUNITY_ENCODE_EVPN);
+		stream_putc(s, ECOMMUNITY_EVPN_SUBTYPE_MACMOBILITY);
+		stream_putw(s, 0);
+		stream_putl(s, r->mobility);
 	}
 	if (r->proxy) {
 		stream_putc(s, ECOMMUNITY_ENCODE_EVPN);
@@ -1368,6 +1381,53 @@ static void segment_selection_cases(void)
 }
 
 /* A value set while the instance has no L3VNI decides the first import of its add. */
+/*
+ * A MAC address of this node that the neighbor has too, under the same RD and
+ * more recently. The site of origin left the neighbor's path out, so the local
+ * one is selected in the bridge domain. Let in again, the neighbor's path wins
+ * there, and the local one goes to the head of the global list to be withdrawn.
+ */
+static void moved_mac_case(void)
+{
+	static struct route path = { .name = "MAC of a host that moved",
+				     .address = "10.1.1.8/32",
+				     .mac = 8,
+				     .path_id = 1,
+				     .mobility = 5 };
+	const uint32_t add_path = PEER_CAP_ADDPATH_AF_RX_ADV | PEER_CAP_ADDPATH_AF_TX_RCV;
+	struct bgp_path_info *pi;
+	struct ipaddr no_ip = {};
+	struct prefix_evpn evp;
+	struct prefix_rd prd;
+	struct bgp_dest *dest;
+	esi_t no_esi = {};
+
+	restart(false);
+	site_own();
+	key_of(&path, &evp, &prd);
+	bgp_evpn_local_macip_add(base, L2VNI, &evp.prefix.macip_addr.mac, &no_ip, 0, 0, 0, &no_esi);
+	drain(base);
+	SET_FLAG(from->af_cap[AFI_L2VPN][SAFI_EVPN], add_path);
+	receive(&path);
+	drain(base);
+	dest = bgp_safi_node_lookup(base->rib[AFI_L2VPN][SAFI_EVPN], SAFI_EVPN,
+				    (struct prefix *)&evp, &prd);
+	pi = dest ? bgp_dest_get_bgp_path_info(dest) : NULL;
+	given("the neighbor's path ahead of the local one",
+	      pi && pi->peer == from && pi->next && pi->next->peer == base->peer_self);
+	bgp_dest_unlock_node(dest);
+
+	imported = 0;
+	site_none();
+	check("a host that moved away, its site is let in again: the path is imported once",
+	      imported == 1);
+
+	withdraw(&path);
+	UNSET_FLAG(from->af_cap[AFI_L2VPN][SAFI_EVPN], add_path);
+	bgp_evpn_local_macip_del(base, L2VNI, &evp.prefix.macip_addr.mac, &no_ip, 0);
+	drain(base);
+}
+
 static void before_add_case(void)
 {
 	bool ok;
@@ -1766,6 +1826,7 @@ int main(int argc, char **argv)
 	segment_change_cases();
 	segment_copies_cases();
 	segment_selection_cases();
+	moved_mac_case();
 	commit_both_cases();
 	commit_cases();
 	own_index_cases();

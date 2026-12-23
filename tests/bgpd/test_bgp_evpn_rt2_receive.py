@@ -98,6 +98,7 @@ CHECKS += [
     "a segment local since the site of origin left the paths out: the selection",
     "paths the site of origin left out from the start: each is imported once",
     "paths the site of origin left out from the start: the selection",
+    "a host that moved away, its site is let in again: the path is imported once",
     "committed: another import route target and strip-symmetric",
     "committed: the import route target back and accept-symmetric",
     "committed: another import route target and accept-symmetric",
