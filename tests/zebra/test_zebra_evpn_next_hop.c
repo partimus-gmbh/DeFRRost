@@ -84,6 +84,24 @@ void zebra_finalize(struct event *event)
 
 static int failed;
 
+/* The seconds that zebra's clock is ahead, in place of its own (-Wl,--wrap) */
+static time_t clock_ahead;
+
+int __wrap_clock_gettime(clockid_t id, struct timespec *ts)
+{
+	int ret = __real_clock_gettime(id, ts);
+
+	ts->tv_sec += clock_ahead;
+	return ret;
+}
+
+/* bgpd comes back: all that zebra has is older than the time returned, what is told then is not */
+static uint64_t bgpd_restarts(void)
+{
+	clock_ahead += 10;
+	return monotime(NULL);
+}
+
 static void check(const char *name, const char *got, const char *want)
 {
 	bool ok = strmatch(got, want);
@@ -892,6 +910,7 @@ static void rows(const char *device)
 	bool svd = is_svd(device);
 	struct interface *vx = vxlan_new("vx-l3", svd, RED_L3VNI, RED_VLAN);
 	struct interface *other = dev_new("svi-other", ZEBRA_IF_VLAN, RED_ID);
+	uint64_t restart;
 
 	set_up(other, true);
 	downstream_vni = strmatch(device, SVD_DOWNSTREAM) ? OTHER_VNI : 0;
@@ -1018,6 +1037,30 @@ static void rows(const char *device)
 	zebra_evpn_stale_entries_cleanup(monotime(NULL) + 1);
 	check_next_hop(device, "a sweep, only a segment had named it", NOTHING);
 
+	/* a segment that is not told again beside a route that is, and one that is */
+	segment_next_hop(true);
+	route_add(P1, RMAC_A, 1);
+	restart = bgpd_restarts();
+	route_add(P1, RMAC_A, 2);
+	zebra_evpn_stale_entries_cleanup(restart);
+	check_next_hop(device, "a sweep, a route is told again and a segment is not", ONE(RMAC_A));
+	route_del(P1);
+	check_next_hop(device, "a sweep, then the route is gone too", NOTHING);
+	segment_next_hop(true);
+	route_add(P1, RMAC_A, 1);
+	restart = bgpd_restarts();
+	route_add(P1, RMAC_A, 2);
+	route_del(P1);
+	zebra_evpn_stale_entries_cleanup(restart);
+	check_next_hop(device, "a sweep, the route was told again and went before", NOTHING);
+	segment_next_hop(true);
+	restart = bgpd_restarts();
+	segment_next_hop(true);
+	zebra_evpn_stale_entries_cleanup(restart);
+	check_next_hop(device, "a sweep, a segment is told again", ONE(RMAC_A));
+	segment_next_hop(false);
+	check_next_hop(device, "a sweep, then the segment is gone", NOTHING);
+
 	/* a static route to P1, through bgpd's route to P2 */
 	route_add(P2, RMAC_A, 1);
 	route_installed(P2);
@@ -1111,24 +1154,6 @@ static void kernel_reads(const char *nh)
 	zrouter.graceful_restart = false;
 }
 
-static void rmac_ages(struct hash_bucket *bucket, void *arg)
-{
-	struct zebra_mac *zrmac = bucket->data;
-
-	zrmac->gr_refresh_time = 0;
-}
-
-/* bgpd comes back: all of the L3VNI is older than the time returned, what it tells is not */
-static uint64_t bgpd_restarts(struct zebra_l3vni *zl3vni)
-{
-	struct zebra_neigh *n;
-
-	frr_each (zebra_neigh_db, zl3vni->nh_table, n)
-		n->gr_refresh_time = 0;
-	hash_iterate(zl3vni->rmac_table, rmac_ages, NULL);
-	return 1;
-}
-
 /* what zebra wrote of router MACs since the last look */
 static void sweep_wrote(const char *device, const char *family, const char *name, const char *want)
 {
@@ -1173,7 +1198,7 @@ static void rmac_sweeps(const char *device)
 		/* the first is not told again */
 		for (unsigned int j = 0; j < 3; j++)
 			segment_hold(nh[j], true);
-		restart = bgpd_restarts(zl3vni);
+		restart = bgpd_restarts();
 		segment_hold(nh[1], true);
 		segment_hold(nh[2], true);
 		mac_writes[0] = '\0';
@@ -1187,7 +1212,7 @@ static void rmac_sweeps(const char *device)
 		/* the row went to one that the sweep ends */
 		for (unsigned int j = 0; j < 3; j++)
 			segment_hold(nh[j], true);
-		restart = bgpd_restarts(zl3vni);
+		restart = bgpd_restarts();
 		segment_hold(nh[2], true);
 		segment_hold(nh[0], true);
 		segment_hold(nh[0], false);
@@ -1200,7 +1225,7 @@ static void rmac_sweeps(const char *device)
 		/* the only one that was told again left before the sweep */
 		segment_hold(nh[0], true);
 		segment_hold(nh[1], true);
-		restart = bgpd_restarts(zl3vni);
+		restart = bgpd_restarts();
 		segment_hold(nh[1], true);
 		segment_hold(nh[1], false);
 		mac_writes[0] = '\0';
@@ -1213,7 +1238,7 @@ static void rmac_sweeps(const char *device)
 		snprintfrr(first, sizeof(first), "=%s", nh[0]);
 		route_hold(nh[0], true);
 		segment_hold(nh[1], true);
-		restart = bgpd_restarts(zl3vni);
+		restart = bgpd_restarts();
 		mac_writes[0] = '\0';
 		zebra_evpn_stale_entries_cleanup(restart);
 		sweep_wrote(device, family, "a sweep ends a segment's, a route's is left", first);
