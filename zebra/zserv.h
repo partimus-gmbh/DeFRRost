@@ -110,11 +110,20 @@ struct zserv {
 	bool delete_pending;
 
 	/*
-	 * The sessions one life of a daemon opened (its ordinary session, its
-	 * label manager session): they share fate, the close of one closes
-	 * the others (zserv_close_client()). Given at the HELLO
-	 * (zserv_client_identified()), 0 for a session that names no
-	 * protocol. Main pthread only.
+	 * The place of the session in the order of the connections: a later
+	 * one has a higher number, whenever the HELLOs are handled. It marks
+	 * what the session says (rib_session_is_stale()). Given when the
+	 * session is listed (zserv_client_connected()), 0 before that.
+	 */
+	uint32_t number;
+
+	/*
+	 * The name of the daemon's life the session is of. The sessions of one
+	 * life (its ordinary session, its label manager session) share fate, the
+	 * close of one closes the others (zserv_close_client()). Given at the
+	 * HELLO (zserv_client_identified()), 0 for a session that names no
+	 * protocol. A name only: a life with a lower one can be the later one.
+	 * Main pthread only.
 	 */
 	uint32_t generation;
 
@@ -435,8 +444,8 @@ extern void zserv_release_client(struct zserv *client);
 extern void zserv_close_client(struct zserv *client);
 
 /*
- * A session is there: its daemon connected. It is the last of the client list
- * from now on, which is in the order of the connections.
+ * A session is there: its daemon connected. It gets its number and is the last
+ * of the client list from now on, which is in the order of the numbers.
  */
 extern void zserv_client_connected(struct zserv *client);
 
@@ -446,15 +455,22 @@ extern void zserv_client_connected(struct zserv *client);
  */
 static inline uint32_t zserv_client_number(const struct zserv *client)
 {
-	return client->generation;
+	return client->number;
 }
 
 /*
- * The session said who it is (its HELLO named a protocol): it joins the
- * sessions of the daemon's life of the same protocol and instance, or
- * starts a new life when that life has a session of its session id
- * already (the daemon restarted while the old sessions are listed).
- * Calls zserv_client_hello.
+ * Whether client is the session that a lookup of its protocol, instance and
+ * session id finds: none of its daemon connected behind it and said HELLO.
+ */
+extern bool zserv_client_is_newest(const struct zserv *client);
+
+/*
+ * The session said who it is (its HELLO named a protocol): it joins the life
+ * of the session of its protocol and instance that connected last before it,
+ * or if that life has a session of its session id already (the daemon
+ * restarted while the old sessions are listed), the life of the first one
+ * behind it. If that one has too, it starts a life. The HELLOs can be handled
+ * in another order than the connections came. Calls zserv_client_hello.
  */
 extern void zserv_client_identified(struct zserv *client);
 

@@ -843,35 +843,44 @@ static void zserv_close_session(struct zserv *client)
 		zserv_client_free(client);
 }
 
-/* the last generation given, 0 is none */
-static uint32_t zserv_generation_last;
+/* Whether the life generation has a listed session of session_id. Under client_mutex. */
+static bool zserv_life_has(uint32_t generation, uint32_t session_id)
+{
+	struct zserv *client;
+
+	frr_each (zserv_client_list, &zrouter.client_list, client)
+		if (client->generation == generation && client->session_id == session_id)
+			return true;
+	return false;
+}
 
 void zserv_client_identified(struct zserv *client)
 {
+	/* the last name given, 0 is none */
+	static uint32_t last;
 	struct zserv *other;
-	uint32_t newest = 0;
+	uint32_t before = 0, behind = 0;
 
 	if (client->generation)
 		return;
 
 	frr_with_mutex (&client_mutex) {
-		frr_each (zserv_client_list, &zrouter.client_list, other)
-			if (other != client && other->generation && other->proto == client->proto &&
-			    other->instance == client->instance && other->generation > newest)
-				newest = other->generation;
-
-		/* a second session of one id is a new life of the daemon */
-		frr_each (zserv_client_list, &zrouter.client_list, other)
-			if (other != client && newest && other->generation == newest &&
-			    other->session_id == client->session_id)
-				newest = 0;
-
-		if (!newest) {
-			if (!++zserv_generation_last)
-				++zserv_generation_last;
-			newest = zserv_generation_last;
+		frr_each (zserv_client_list, &zrouter.client_list, other) {
+			if (!other->generation || other->proto != client->proto ||
+			    other->instance != client->instance)
+				continue;
+			if (other->number < client->number)
+				before = other->generation;
+			else if (!behind)
+				behind = other->generation;
 		}
-		client->generation = newest;
+
+		if (before && !zserv_life_has(before, client->session_id))
+			client->generation = before;
+		else if (behind && !zserv_life_has(behind, client->session_id))
+			client->generation = behind;
+		else
+			client->generation = ++last;
 	}
 	hook_call(zserv_client_hello, client);
 }
@@ -933,7 +942,11 @@ static void zserv_handle_client_fail(struct event *event)
 
 void zserv_client_connected(struct zserv *client)
 {
+	/* the last number given, 0 is none: 32 bits of connections do not wrap */
+	static uint32_t last;
+
 	frr_with_mutex (&client_mutex) {
+		client->number = ++last;
 		zserv_client_list_add_tail(&zrouter.client_list, client);
 	}
 }
@@ -1786,6 +1799,12 @@ struct zserv *zserv_find_client_session(uint8_t proto, unsigned short instance,
 
 	return client;
 
+}
+
+bool zserv_client_is_newest(const struct zserv *client)
+{
+	return client ==
+	       zserv_find_client_session(client->proto, client->instance, client->session_id);
 }
 
 /* This command is for debugging purpose. */

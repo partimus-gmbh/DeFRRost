@@ -202,7 +202,7 @@ struct route_entry {
 
 	/*
 	 * Who gave zebra the entry: the session of the client that sent it
-	 * (struct zserv's generation), RIB_SESSION_KERNEL or
+	 * (struct zserv's number), RIB_SESSION_KERNEL or
 	 * RIB_SESSION_ZEBRA, see rib_session_is_stale().
 	 */
 	uint32_t session;
@@ -669,8 +669,8 @@ static inline struct nexthop_group *rib_get_fib_nhg(struct route_entry *re)
 
 /*
  * Every session of a client has a number, a later one a higher one
- * (zserv_client_identified(), 32 bits of hellos do not wrap), and a route
- * entry holds the number of the session that sent it. The end of a session
+ * (zserv_client_connected()), and a route entry holds the number of the
+ * session that sent it. The end of a session
  * makes stale what that session sent and the ones before it: the cut of a
  * client is the number of its last session that ended, and a sweep takes what
  * is at or below the cut. So a session keeps its routes whatever it sends
