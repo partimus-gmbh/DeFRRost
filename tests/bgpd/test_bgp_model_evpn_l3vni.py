@@ -64,5 +64,8 @@ for check in [
     "zebra's late delete of the subnet after it leaves no route",
     "a commit that replaces the L3VNI alone announces the subnet under the other one",
     "a subnet two bridge domains have stays when a commit removes one",
+    "a domain of another name takes the L3VNI of the IP-VRF that was published",
+    "a domain of another name asks the IP-VRF's replay",
+    "zebra's delete and add after its own commit publish it",
 ]:
     TestBgpModelEvpnL3vni.okfail(check)

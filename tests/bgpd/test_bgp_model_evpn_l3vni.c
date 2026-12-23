@@ -33,6 +33,7 @@
  * - the instance made again, the IP-VRF ended in every published state;
  * - a subnet whose bridge domain a commit ends before zebra says so, with the
  *   L3VNI replaced by the same commit and without;
+ * - the domain gets another name, the L3VNI and the tenant stay;
  * - the instance lookups of a connect, a DONE and an echo do not grow with
  *   the number of IP-VRFs.
  */
@@ -76,6 +77,8 @@ static vni_t red_l3vni;
 static bool three;
 /* and the bridge domains of RED, bd200 (VNI 200) and bd300 (VNI 300) */
 static bool bd200, bd300;
+/* the name of the EVPN domain */
+static const char *domain = "dc";
 
 /* the connection to zebra, and the requests of replays sent over it */
 static bool connected = true;
@@ -190,9 +193,9 @@ static void tenant_text(char *text, size_t size, const char *name, vni_t l3vni)
 
 	if (l3vni)
 		snprintfrr(ipvrf, sizeof(ipvrf),
-			   ",\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"dc\",\"evpn\":{"
+			   ",\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"%s\",\"evpn\":{"
 			   "\"l3vni\":%u}}]}",
-			   l3vni);
+			   domain, l3vni);
 	/* every line but the last ends with an opening brace */
 	snprintfrr(text, size,
 		   ",{"
@@ -206,15 +209,15 @@ static void vpls_text(char *text, size_t size)
 {
 	static const char entry[] = "%s{"
 				    "\"name\":\"bd%u\",\"vrf\":\"RED\",\"domain\":[{"
-				    "\"name\":\"dc\",\"evpn\":{"
+				    "\"name\":\"%s\",\"evpn\":{"
 				    "\"vni\":%u}}]}";
 	int len = 0;
 
 	text[0] = '\0';
 	if (bd200)
-		len = snprintfrr(text, size, entry, "", 200, 200);
+		len = snprintfrr(text, size, entry, "", 200, domain, 200);
 	if (bd300)
-		snprintfrr(text + len, size - len, entry, bd200 ? "," : "", 300, 300);
+		snprintfrr(text + len, size - len, entry, bd200 ? "," : "", 300, domain, 300);
 }
 
 static void commit(void)
@@ -231,11 +234,11 @@ static void commit(void)
 	snprintfrr(text, sizeof(text),
 		   "{\"frr-services:services\":{"
 		   "\"domain\":[{"
-		   "\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{"
+		   "\"name\":\"%s\",\"underlay-vrf\":\"default\",\"transport\":{"
 		   "\"vxlan\":{}}}],\"vpls\":[%s]},\"frr-vrf:vrf\":[{"
 		   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
 		   "\"autonomous-system\":65001,\"router-id\":\"10.0.0.1\"}}%s%s%s]}",
-		   bds_text, red_text, blue_text, green_text);
+		   domain, bds_text, red_text, blue_text, green_text);
 	if (model_committed(text))
 		return;
 	printf("refused: %s\n", model_refusal());
@@ -890,6 +893,23 @@ static void replaced_cases(void)
 	drain(base);
 }
 
+/* The domain of RED's IP-VRF gets another name: it is another IP-VRF. */
+static void domain_cases(void)
+{
+	live();
+	domain = "dc2";
+	commit();
+	check("a domain of another name takes the L3VNI of the IP-VRF that was published",
+	      !holds("RED", 4000));
+	check("a domain of another name asks the IP-VRF's replay",
+	      asked(ZAPI_EVPN_REPLAY_IPVRF) == 1);
+	del(4000, RED_ID);
+	add(4000, RED_ID);
+	check("zebra's delete and add after its own commit publish it", holds("RED", 4000));
+	domain = "dc";
+	commit();
+}
+
 /* zebra's add of the bridge domain vni, its SVI in RED. */
 static void add_bd(vni_t vni)
 {
@@ -1019,6 +1039,7 @@ int main(int argc, char **argv)
 	lost_cases();
 	replaced_cases();
 	subnet_cases();
+	domain_cases();
 
 	zlog_target_replace(&capture, NULL);
 	model_committed(NULL);

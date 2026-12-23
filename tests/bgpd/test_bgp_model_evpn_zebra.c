@@ -42,7 +42,10 @@
  *   their memberships, EAD per EVI and EAD per ES routes while bd100 is out
  *   of service and after it; then every sequence of up to four changes of a
  *   small model of zebra (SVI, VNI, ports, a segment, the peer's route, the
- *   connection, the answer) and zebra's answers, against the invariants.
+ *   connection, the answer) and zebra's answers, against the invariants;
+ * - the tenant or the domain of a bridge domain gets another name in one of
+ *   the two daemons first: bgpd's object is another one, and zebra's answer
+ *   to its request ends the wait also when zebra does not have it yet.
  */
 
 #include <zebra.h>
@@ -347,6 +350,39 @@ static bool commit_without_bd100(void)
 			   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
 			   "\"autonomous-system\":65001}},{"
 			   "\"name\":\"RED\",\"type\":\"tenant\"}]}");
+}
+
+/*
+ * One commit of the tree with bd100 and bd200 in the domain, and the vrf of bd100,
+ * NULL for none.
+ */
+static bool commit_named(const char *domain, const char *bd100_vrf)
+{
+	char vrf[64] = "";
+	char text[1024];
+
+	if (bd100_vrf)
+		snprintfrr(vrf, sizeof(vrf), ",\"vrf\":\"%s\"", bd100_vrf);
+	/* every line but the last ends with an opening brace */
+	snprintfrr(text, sizeof(text),
+		   "{\"frr-services:services\":{"
+		   "\"domain\":[{"
+		   "\"name\":\"%s\",\"underlay-vrf\":\"default\",\"transport\":{"
+		   "\"vxlan\":{}}}],\"vpls\":[{"
+		   "\"name\":\"bd100\"%s,\"domain\":[{"
+		   "\"name\":\"%s\",\"evpn\":{"
+		   "\"vni\":100,\"rd\":{"
+		   "\"auto-index\":10}}}]},{"
+		   "\"name\":\"bd200\",\"vrf\":\"RED\",\"domain\":[{"
+		   "\"name\":\"%s\",\"evpn\":{"
+		   "\"vni\":200,\"rd\":{"
+		   "\"auto-index\":20}}}]}]},\"frr-vrf:vrf\":[{"
+		   "\"name\":\"default\",\"type\":\"%s\",\"frr-bgp:bgp\":{"
+		   "\"autonomous-system\":65001}},{"
+		   "\"name\":\"RED\",\"type\":\"tenant\"}]}",
+		   domain, vrf, domain, domain,
+		   bd100_vrf && !strcmp(bd100_vrf, "default") ? "shared" : "underlay");
+	return commit_tree(text);
 }
 
 /* The default instance with its router-id. */
@@ -1531,6 +1567,83 @@ static void cases(void)
 	debug_command("no debug bgp zebra");
 }
 
+/*
+ * zebra's add of its instance of vni, which has the vrf tenant ("" for none) and an
+ * SVI in tenant_vrf_id. The message says the VRF of the SVI and not the tenant.
+ */
+static void add_of_tenant(vni_t vni, const char *tenant, vrf_id_t tenant_vrf_id)
+{
+	add(vni, tenant_vrf_id);
+}
+
+static void stop_waiting(struct event *event)
+{
+	*(bool *)EVENT_ARG(event) = true;
+}
+
+/* bgpd's events for ms milliseconds */
+static void run_for(long ms)
+{
+	struct event event;
+	bool over = false;
+
+	event_add_timer_msec(master, stop_waiting, &over, ms, NULL);
+	while (!over && event_fetch(master, &event))
+		event_call(&event);
+}
+
+/* The names of an instance that a commit changes: the tenant and the domain. */
+static void name_cases(void)
+{
+	uint32_t request;
+	bool ok;
+
+	/* zebra commits first */
+	commit_named("dc", NULL);
+	fresh();
+	add_of_tenant(100, "", VRF_DEFAULT);
+	check("an add without a tenant makes bd100 without vrf live", live(100));
+	del(100);
+	add_of_tenant(100, "default", VRF_DEFAULT);
+	check("an add of the tenant default leaves bd100 without vrf down", !live(100));
+	commit_named("dc", "default");
+	nrequests = 0;
+	add_of_tenant(100, "default", VRF_DEFAULT);
+	check("bgpd's own commit of vrf default then makes it live", live(100));
+	commit();
+
+	/* bgpd commits first */
+	fresh();
+	ok = live(100) && live(200);
+	commit_named("dc2", "RED");
+	check("a domain of another name ends the bridge domains that were live",
+	      ok && !live(100) && !live(200));
+	check("a domain of another name asks the replay of its bridge domains",
+	      asked_l2(100) == 1 && asked_l2(200) == 1);
+	del(100);
+	add(100, RED_ID);
+	check("zebra's delete and add after its own commit make bd100 live", live(100));
+	commit();
+
+	/* zebra answers a request for an instance it has under another name */
+	fresh();
+	reconnect();
+	add(100, RED_ID);
+	add(200, RED_ID);
+	commit_named("dc", "default");
+	request = last_id(ZAPI_EVPN_REPLAY_L2VNI, 100);
+	check("bd100 of another tenant asks its replay and waits for it",
+	      !live(100) && request && pending(100));
+	bgp_model_evpn_replay_done(ZAPI_EVPN_REPLAY_L2VNI, 100, 0, request);
+	check("the DONE of an instance zebra does not have ends the wait", !pending(100));
+	bgp_model_evpn_replay_all_done(base->vrf_id, 1, false, last_id(ZAPI_EVPN_REPLAY_ALL, 0));
+	nrequests = 0;
+	run_for(1500);
+	check("a full replay that was incomplete after it is asked again", asked_full() == 1);
+	commit();
+	fresh();
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
@@ -1565,6 +1678,7 @@ int main(int argc, char **argv)
 	foreign_vrf_cases();
 	replay_open_cases();
 	membership_cases();
+	name_cases();
 	zlog_target_replace(&capture, NULL);
 
 	printf("end.\n");
