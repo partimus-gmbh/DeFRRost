@@ -748,19 +748,27 @@ def r2_end_of_rib(r2, send, vrf="default"):
 
 def r1_mode(r1, where):
     """r1 is a graceful restarter by the mode of all instances ("instances"),
-    of its neighbor r2 ("neighbor") or not at all (None)."""
+    of its neighbor r2 in vrf default ("neighbor"), of r2 and of RED ("tenant")
+    or not at all (None). zebra keeps RED's routes in a restart by the first and
+    the third: a neighbor of vrf default says nothing about RED."""
+    red = ("remove", RED_BGP + "/graceful-restart/mode", None)
     edits = [
         ("remove", ALL + "/graceful-restart/mode", None),
         ("remove", NEIGHBOR + "/graceful-restart/mode", None),
+        red,
     ]
     gr = {"graceful-restart": {"mode": "restarter"}}
     if where == "instances":
         edits = [("merge", "/frr-bgp:bgp", {"frr-bgp:bgp": {"all-instances": gr}})]
         edits.append(("remove", NEIGHBOR + "/graceful-restart/mode", None))
-    elif where == "neighbor":
+        edits.append(red)
+    elif where in ("neighbor", "tenant"):
         edits = [("remove", ALL + "/graceful-restart/mode", None)]
         bgp = {"neighbor": [dict(gr, address=R2)]}
         edits.append(("merge", DEFAULT_BGP, {"frr-bgp:bgp": bgp}))
+        if where == "tenant":
+            red = ("merge", RED_BGP, {"frr-bgp:bgp": gr})
+        edits.append(red)
     edits_ok(r1, edits)
 
 

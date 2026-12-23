@@ -12,7 +12,11 @@ zebra keeps the routes of a bgpd that stopped when it has a graceful
 restart record of the VRF, which bgpd makes with its first message. A zebra
 that started again, and a VRF that came back with another number, have none
 before bgpd makes it again. Each case first looks for the record and then
-stops bgpd: the kernel keeps r2's routes, MACs and RED's import.
+stops bgpd: the kernel keeps r2's routes and MACs.
+
+RED's routes stay only if RED is a restarter itself. With graceful restart at
+the neighbor of vrf default alone they go when bgpd stops, and the EVPN state,
+which is that of vrf default, stays.
 """
 
 import os
@@ -44,6 +48,7 @@ from gr_complete_lib import (
     show,
     start,
     start_bgpd,
+    tenant_rows,
     topology,
     zebra_complete,
     zebra_record,
@@ -103,11 +108,13 @@ def zebra_backend_gone(r1):
     return check
 
 
-def kept_without_bgpd(tgen):
-    """r1's bgpd stops: the kernel keeps all rows of r2 for ten seconds. bgpd
-    starts again."""
+def kept_without_bgpd(tgen, where):
+    """r1's bgpd, a restarter by where, stops: the kernel keeps all rows of r2
+    for ten seconds, but RED's go if RED is no restarter. bgpd starts again."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    holds = r1_holds(r1, SIZE, gone=True)
+    red_stays = where != "neighbor"
+    expect(r1_holds(r1, SIZE, gone=True), "before the stop of bgpd", count=60)
+    holds = r1_holds(r1, SIZE, gone=True, tenant=red_stays)
     r2_end_of_rib(r2, False)
     r1.net.killRouterDaemons(["bgpd"])
     try:
@@ -117,6 +124,8 @@ def kept_without_bgpd(tgen):
             lambda: holds() is None, False, count=10, wait=1
         )
         assert held, "with bgpd stopped: %s" % holds()
+        left = tenant_rows(r1)
+        assert red_stays or not left, "RED is no restarter: %s" % left
     finally:
         start_bgpd(r1)
         expect(session_up(tgen), "the session after the start", count=90)
@@ -157,12 +166,12 @@ def test_start(tgen):
     assert zebra_record(tgen.gears["r1"], "default") is None, "a record by default"
 
 
-@pytest.mark.parametrize("where", ["instances", "neighbor"])
+@pytest.mark.parametrize("where", ["instances", "neighbor", "tenant"])
 def test_kept_before_zebra_restarts(tgen, where):
     "The rows stay in a restart of bgpd at a zebra that ran all the time."
     restarter(tgen, where)
     expect(has_record(tgen.gears["r1"], "default"), "as a restarter", count=10)
-    kept_without_bgpd(tgen)
+    kept_without_bgpd(tgen, where)
 
 
 @pytest.mark.parametrize("where", ["instances", "neighbor"])
@@ -175,22 +184,23 @@ def test_record_at_a_new_zebra(tgen, where):
     expect(has_record(r1, "default"), "after zebra's start", count=20)
 
 
-@pytest.mark.parametrize("where", ["instances", "neighbor"])
+@pytest.mark.parametrize("where", ["instances", "neighbor", "tenant"])
 def test_kept_after_zebra_restarted(tgen, where):
     "zebra starts again, then bgpd stops: the rows stay."
     r1 = tgen.gears["r1"]
     restarter(tgen, where)
     restart_zebra(r1)
     expect(r1_holds(r1, SIZE, gone=True), "after zebra's start", count=90)
-    kept_without_bgpd(tgen)
+    kept_without_bgpd(tgen, where)
 
 
-def test_kept_with_a_record_said_since(tgen):
+@pytest.mark.parametrize("where", ["neighbor", "tenant"])
+def test_kept_with_a_record_said_since(tgen, where):
     """zebra starts again and BLUE, whose neighbor never comes, becomes a
     restarter too. Then bgpd stops: the rows stay, vrf default was a restarter
-    all the time."""
+    all the time, and RED with it or not."""
     r1 = tgen.gears["r1"]
-    restarter(tgen, "neighbor")
+    restarter(tgen, where)
     restart_zebra(r1)
     expect(r1_holds(r1, SIZE, gone=True), "after zebra's start", count=90)
     r1.cmd_raises("ip link add BLUE type vrf table 20")
@@ -206,7 +216,7 @@ def test_kept_with_a_record_said_since(tgen):
         gr = {"graceful-restart": {"mode": "restarter"}}
         edit_ok(r1, "merge", BLUE + "/frr-bgp:bgp", {"frr-bgp:bgp": gr})
         expect(has_record(r1, "BLUE"), "BLUE is a restarter", count=20)
-        kept_without_bgpd(tgen)
+        kept_without_bgpd(tgen, where)
     finally:
         edit_ok(r1, "remove", BLUE)
         r1.cmd_raises("ip link del BLUE")
@@ -226,7 +236,7 @@ def test_vrf_comes_back(tgen):
     "RED goes and comes back with another number: zebra has its record."
     r1 = tgen.gears["r1"]
     restarter(tgen, "instances")
-    kept_without_bgpd(tgen)
+    kept_without_bgpd(tgen, "instances")
     expect(has_record(r1, "RED"), "RED's record", count=20)
     r1.cmd_raises("ip link del RED")
     r1.cmd_raises("ip link add RED type vrf table 10")
