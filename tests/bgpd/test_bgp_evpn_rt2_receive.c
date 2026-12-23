@@ -40,14 +40,21 @@
  * EVI or without one, or left LACP bypass. Then hosts whose segment becomes
  * local or ends while their routes are unreachable, left out by the site of
  * origin or stored: the received path says it once it is imported, and the
- * path selected is the one that wins with it. Last the value as the commit of
+ * path selected is the one that wins with it. Then the value as the commit of
  * a tree writes it, alone and together with the import route targets.
+ *
+ * Last the tenant BLUE, with an L3VNI of its own, which imports RED's routes
+ * and advertises them as its own IP prefix routes: the overlay index and the
+ * segment of a received route say how to reach the VTEP or the gateway of that
+ * route. The route that BLUE originates has none of them, but the gateway IP
+ * that BLUE's own setting gives it, and the received route keeps its own.
  */
 
 #include <zebra.h>
 
 #include "command.h"
 #include "frrevent.h"
+#include "if.h"
 #include "printfrr.h"
 #include "stream.h"
 #include "vrf.h"
@@ -75,11 +82,13 @@
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
-#define RED_ID 10
-#define L2VNI  100
-#define L3VNI  4000
+#define RED_ID	   10
+#define BLUE_ID	   20
+#define L2VNI	   100
+#define L3VNI	   4000
+#define BLUE_L3VNI 4001
 
-static struct bgp *base, *red;
+static struct bgp *base, *red, *blue;
 static struct evpn_bd *bd100;
 static struct peer *from;
 static int failed;
@@ -114,6 +123,8 @@ struct route {
 	const struct ethaddr *rmac;
 	/* its Ethernet segment, NULL: none */
 	const esi_t *esi;
+	/* the gateway IP of an IP prefix route, NULL: none */
+	const char *gateway;
 	/* an IP prefix route without the encapsulation, it goes to the VPN table */
 	bool vpn;
 	/* one of the neighbor's paths of the route, 0: its only one */
@@ -318,8 +329,9 @@ static void put_nlri(struct stream *s, const struct route *r)
 	if (r->prefix_route) {
 		stream_putc(s, p.prefixlen);
 		stream_put(s, &p.u, bytes);
-		/* no gateway IP */
-		stream_put(s, NULL, bytes);
+		memset(&p, 0, sizeof(p));
+		given("a gateway IP", !r->gateway || str2prefix(r->gateway, &p) == 1);
+		stream_put(s, &p.u, bytes);
 		put_label(s, r->l3label);
 		return;
 	}
@@ -1401,7 +1413,9 @@ static void replaced_cases(void)
 }
 
 /* The tree with node ahead of the domains of services and tenant as RED's l3vpn block. */
-static bool committed(const char *node, const char *tenant)
+/* node: more of the services, unicast: of RED's BGP, tenant: RED's L3VPN, others: more vrfs */
+static bool tree_committed(const char *node, const char *unicast, const char *tenant,
+			   const char *others)
 {
 	static const char tree[] =
 		"{\"frr-services:services\":{%s\"domain\":[{"
@@ -1414,12 +1428,17 @@ static bool committed(const char *node, const char *tenant)
 		"\"address\":\"192.0.2.2\",\"remote-as\":65001,\"address-family\":{\"l2vpn-evpn\":{"
 		"\"admin-state\":\"enable\"}}}]}},{"
 		"\"name\":\"RED\",\"linux-vrf\":\"RED\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"
-		"\"autonomous-system\":65001},\"frr-services:l3vpn\":{"
-		"%s}}]}";
-	char json[2048];
+		"\"autonomous-system\":65001%s},\"frr-services:l3vpn\":{"
+		"%s}}%s]}";
+	char json[4096];
 
-	snprintfrr(json, sizeof(json), tree, node, tenant);
+	snprintfrr(json, sizeof(json), tree, node, unicast, tenant, others);
 	return model_committed(json);
+}
+
+static bool committed(const char *node, const char *tenant)
+{
+	return tree_committed(node, "", tenant, "");
 }
 
 /* RED's IP-VRF, with more settings of it. */
@@ -1489,6 +1508,193 @@ static void commit_cases(void)
 	check("committed: the IP-VRF back without a value", now.l3vni && promise("the add", false));
 }
 
+/* RED can be imported from, BLUE's two families do: its import and its routes with settings */
+static bool blue_committed(const char *import, const char *advertise)
+{
+	static const char rd[] = "\"vpn-leaking\":{\"export-route-distinguisher\":{\"as2\":{"
+				 "\"administrator\":65001,\"assigned-number\":10}}}";
+	static const char import_from[] =
+		"\"vpn-leaking\":{\"import-from-instance\":[{\"instance\":\"RED\"%s}]}";
+	static const char advertised[] = "{\"advertise\":\"enable\"%s}";
+	static const char tenant[] =
+		",{\"name\":\"BLUE\",\"linux-vrf\":\"BLUE\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"
+		"\"autonomous-system\":65001,\"address-family\":{"
+		"\"ipv4-unicast\":{%s},\"ipv6-unicast\":{%s}}},\"frr-services:l3vpn\":{"
+		"\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001,\"ip-prefix-routes\":{"
+		"\"ipv4\":%s,\"ipv6\":%s}}}]}}";
+	char red_bgp[512], blue_from[256], blue_routes[256], json[2048];
+
+	snprintfrr(red_bgp, sizeof(red_bgp),
+		   ",\"address-family\":{\"ipv4-unicast\":{%s},\"ipv6-unicast\":{%s}}", rd, rd);
+	snprintfrr(blue_from, sizeof(blue_from), import_from, import);
+	snprintfrr(blue_routes, sizeof(blue_routes), advertised, advertise);
+	snprintfrr(json, sizeof(json), tenant, blue_from, blue_from, blue_routes, blue_routes);
+	return tree_committed("", red_bgp, IPVRF(""), json);
+}
+
+static void drain_all(void)
+{
+	/* RED's copy, its export to BLUE, BLUE's route in the global table */
+	drain(base);
+	drain(red);
+	drain(blue);
+	drain(base);
+}
+
+/* The IP prefix route that BLUE originates for the prefix or the host of r */
+static struct bgp_path_info *blue_route(const struct route *r, struct prefix_evpn *evp,
+					struct prefix_rd *prd)
+{
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	struct prefix p;
+	unsigned int n;
+
+	address_of(r, &p);
+	build_type5_prefix_from_ip_prefix(evp, &p);
+	*prd = *bgp_evpn_vrf_held_rd(blue);
+	dest = bgp_safi_node_lookup(base->rib[AFI_L2VPN][SAFI_EVPN], SAFI_EVPN,
+				    (struct prefix *)evp, prd);
+	pi = live_path(dest, NULL, &n);
+	if (dest)
+		bgp_dest_unlock_node(dest);
+	return pi;
+}
+
+/* The IP prefix route pi has esi and gateway (NULL: zero) on the wire */
+static bool index_sent(struct bgp_path_info *pi, const struct prefix_evpn *evp,
+		       const struct prefix_rd *prd, const esi_t *esi, const char *gateway)
+{
+	static const esi_t no_esi;
+	bool v4 = IS_IPADDR_V4(&evp->prefix.prefix_addr.ip);
+	size_t bytes = v4 ? 4 : 16;
+	struct prefix gw = {};
+	mpls_label_t label = {};
+	const uint8_t *octets;
+	struct stream *s;
+	bool ok;
+
+	if (!pi)
+		return false;
+	given("a gateway IP", !gateway || str2prefix(gateway, &gw) == 1);
+	s = stream_new(BGP_MAX_PACKET_SIZE);
+	bgp_evpn_encode_prefix(s, (const struct prefix *)evp, prd, &label, 1, pi->attr, false, 0);
+	/* the type, the length and the RD, the ESI, the Ethernet Tag, the prefix */
+	octets = STREAM_DATA(s) + 2 + 8;
+	ok = !memcmp(octets, esi ? esi : &no_esi, ESI_BYTES) &&
+	     !memcmp(octets + ESI_BYTES + 4 + 1 + bytes, &gw.u, bytes);
+	stream_free(s);
+	return ok;
+}
+
+static void own_index_check(const char *what, struct route *r, const char *gateway)
+{
+	static const esi_t no_esi;
+	struct bgp_path_info *pi;
+	struct prefix_evpn evp;
+	struct prefix_rd prd;
+	char name[200];
+
+	pi = blue_route(r, &evp, &prd);
+	snprintfrr(name, sizeof(name), "%s: %s, BLUE advertises it", what, r->name);
+	check(name, !!pi);
+	snprintfrr(name, sizeof(name), "%s: %s, BLUE's route has its own overlay index", what,
+		   r->name);
+	check(name, index_sent(pi, &evp, &prd, NULL, gateway));
+	snprintfrr(name, sizeof(name), "%s: %s, BLUE's route has no segment", what, r->name);
+	check(name, pi && !memcmp(bgp_attr_get_esi(pi->attr), &no_esi, ESI_BYTES) &&
+			    !bgp_attr_get_es_flags(pi->attr));
+	if (!r->prefix_route)
+		return;
+	key_of(r, &evp, &prd);
+	snprintfrr(name, sizeof(name), "%s: %s, the received route keeps its own", what, r->name);
+	check(name, index_sent(received(r), &evp, &prd, r->esi, r->gateway));
+}
+
+static void blue_l3vni_add(void)
+{
+	struct ethaddr mac = { .octet = { 0x02, 0, 0, 0, 1, 2 } };
+	struct ipaddr originator;
+
+	str2ipaddr("192.0.2.1", &originator);
+	bgp_model_evpn_l3vni_add(BLUE_L3VNI, BLUE_ID, &mac, &mac, &originator, 1001, false);
+}
+
+/* RED's VRF device: what BLUE imports from RED leaves through it */
+static void red_device_make(void)
+{
+	struct interface *ifp = if_get_by_name("RED", RED_ID, "RED");
+
+	if_set_index(ifp, 110);
+	ifp->status = ZEBRA_INTERFACE_ACTIVE | ZEBRA_INTERFACE_VRF_LOOPBACK;
+	ifp->flags = IFF_UP;
+	given("RED's VRF device", if_get_vrf_loopback(RED_ID) == ifp && if_is_operative(ifp));
+}
+
+static void own_index_cases(void)
+{
+	static esi_t esi;
+	static struct route from_peer[] = {
+		{ .name = "an IPv4 prefix with a segment",
+		  .address = "10.6.1.0/24",
+		  .prefix_route = true,
+		  .l3label = L3VNI,
+		  .rmac = &peer_rmac,
+		  .esi = &esi },
+		{ .name = "an IPv6 prefix with a segment",
+		  .address = "2001:db8:6:1::/64",
+		  .prefix_route = true,
+		  .l3label = L3VNI,
+		  .rmac = &peer_rmac,
+		  .esi = &esi },
+		{ .name = "an IPv4 prefix with a gateway",
+		  .address = "10.6.2.0/24",
+		  .prefix_route = true,
+		  .l3label = L3VNI,
+		  .gateway = "10.1.1.77" },
+		{ .name = "an IPv6 prefix with a gateway",
+		  .address = "2001:db8:6:2::/64",
+		  .prefix_route = true,
+		  .l3label = L3VNI,
+		  .gateway = "2001:db8:1::77" },
+		{ .name = "a host on a segment",
+		  .address = "10.1.1.9/32",
+		  .mac = 9,
+		  .l3label = L3VNI,
+		  .rmac = &peer_rmac,
+		  .esi = &esi },
+	};
+
+	given("a segment", str_to_esi("03:00:00:5e:00:53:00:00:00:09", &esi));
+	red_device_make();
+	vrf_get(BLUE_ID, "BLUE");
+	if (!blue_committed("", "")) {
+		printf("refused: %s\n", model_refusal());
+		exit(2);
+	}
+	blue = bgp_lookup_by_vrf_id(BLUE_ID);
+	given("the instance of BLUE", !!blue);
+	blue_l3vni_add();
+	given("BLUE holds its L3VNI", blue->l3vni == BLUE_L3VNI);
+
+	for (size_t i = 0; i < array_size(from_peer); i++)
+		receive(&from_peer[i]);
+	drain_all();
+	for (size_t i = 0; i < array_size(from_peer); i++)
+		own_index_check("BLUE imports from RED", &from_peer[i], NULL);
+
+	/* the next hop of BLUE's copy, RED's VTEP or gateway, is the gateway IP BLUE asks for */
+	given("BLUE's gateway-ip committed",
+	      blue_committed(",\"evpn-route-next-hop\":\"direct\"", ",\"gateway-ip\":\"enable\""));
+	drain_all();
+	own_index_check("BLUE has gateway-ip", &from_peer[0], "192.0.2.2");
+	own_index_check("BLUE has gateway-ip", &from_peer[2], from_peer[2].gateway);
+
+	for (size_t i = 0; i < array_size(from_peer); i++)
+		withdraw(&from_peer[i]);
+	drain_all();
+}
+
 static void start(void)
 {
 	struct in_addr mcast = {};
@@ -1522,21 +1728,26 @@ static void start(void)
 	SET_FLAG(from->cap, PEER_CAP_AS4_ADV);
 }
 
+static void vrf_end(const char *name)
+{
+	struct vrf *vrf = vrf_lookup_by_name(name);
+	struct bgp *held = vrf->info;
+
+	vrf_delete(vrf);
+	if (held)
+		bgp_unlock(held);
+}
+
 static void stop(void)
 {
-	struct vrf *vrf = vrf_lookup_by_name("RED");
-	struct bgp *held;
-
 	routes_withdraw();
 	drain(base);
 	drain(red);
 	from->connection->status = Idle;
 	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 0;
 	model_committed(NULL);
-	held = vrf->info;
-	vrf_delete(vrf);
-	if (held)
-		bgp_unlock(held);
+	vrf_end("BLUE");
+	vrf_end("RED");
 }
 
 int main(int argc, char **argv)
@@ -1557,6 +1768,7 @@ int main(int argc, char **argv)
 	segment_selection_cases();
 	commit_both_cases();
 	commit_cases();
+	own_index_cases();
 
 	stop();
 	printf("end.\n");

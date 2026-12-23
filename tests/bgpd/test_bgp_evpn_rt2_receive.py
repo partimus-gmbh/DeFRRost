@@ -110,5 +110,29 @@ CHECKS += [
     "committed: the IP-VRF of a stripping tenant removed",
     "committed: the IP-VRF back without a value",
 ]
+for what, sources in (
+    (
+        "BLUE imports from RED",
+        (
+            "an IPv4 prefix with a segment",
+            "an IPv6 prefix with a segment",
+            "an IPv4 prefix with a gateway",
+            "an IPv6 prefix with a gateway",
+            "a host on a segment",
+        ),
+    ),
+    (
+        "BLUE has gateway-ip",
+        ("an IPv4 prefix with a segment", "an IPv4 prefix with a gateway"),
+    ),
+):
+    for source in sources:
+        CHECKS += [
+            "%s: %s, BLUE advertises it" % (what, source),
+            "%s: %s, BLUE's route has its own overlay index" % (what, source),
+            "%s: %s, BLUE's route has no segment" % (what, source),
+        ]
+        if source != "a host on a segment":
+            CHECKS.append("%s: %s, the received route keeps its own" % (what, source))
 for check in CHECKS:
     TestBgpEvpnRt2Receive.okfail(check)
