@@ -27,6 +27,10 @@
  *	while ((pi = bgp_path_walk_next(&walk)))
  *		...
  *
+ * A walk for the paths of one peer starts with bgp_path_walk_start_peer(). It
+ * runs once per peer over a whole table where many sessions go at once, so it
+ * takes a lock on the paths of its peer only, not on those of all the others.
+ *
  * The caller holds a lock on dest from the start to the end of the walk. A
  * walk that is left early ends with bgp_path_walk_end().
  */
@@ -36,6 +40,7 @@
 
 struct bgp_dest;
 struct bgp_path_info;
+struct peer;
 
 /* Most destinations have no more paths than this: their walks allocate nothing. */
 #define BGP_PATH_WALK_FEW 8
@@ -50,6 +55,8 @@ struct bgp_path_walk {
 };
 
 extern void bgp_path_walk_start(struct bgp_path_walk *walk, struct bgp_dest *dest);
+extern void bgp_path_walk_start_peer(struct bgp_path_walk *walk, struct bgp_dest *dest,
+				     const struct peer *peer);
 /* The next path, allocated until the next call. NULL ends the walk. */
 extern struct bgp_path_info *bgp_path_walk_next(struct bgp_path_walk *walk);
 /* Once more after the end it does nothing. */

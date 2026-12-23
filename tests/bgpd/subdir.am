@@ -1190,6 +1190,7 @@ tests_bgpd_test_bgp_vpn_leak_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_vpn_export_plan \
 	-Wl,--wrap=bgp_path_info_add_with_caller \
 	-Wl,--wrap=bgp_path_info_unsorted \
+	-Wl,--wrap=bgp_path_info_lock \
 	-Wl,--wrap=bgp_path_attr_set \
 	-Wl,--wrap=bgp_path_info_mark_for_delete \
 	-Wl,--wrap=bgp_path_info_restore \

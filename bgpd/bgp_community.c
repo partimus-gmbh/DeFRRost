@@ -916,34 +916,3 @@ void bgp_remove_community_from_aggregate(struct bgp_aggregate *aggregate,
 
 	community_free(&copy);
 }
-
-void bgp_remove_comm_from_aggregate_hash(struct bgp_aggregate *aggregate,
-		struct community *community)
-{
-
-	struct community *aggr_community = NULL;
-	struct community *ret_comm = NULL;
-	struct community *copy;
-
-	if ((!aggregate) || (!aggregate->community_hash))
-		return;
-
-	community = bgp_aggr_community_key(community, &copy);
-	if (!community)
-		return;
-
-	/* Look-up the community in the hash.
-	 */
-	aggr_community = bgp_aggr_community_lookup(aggregate, community);
-	if (aggr_community) {
-		aggr_community->refcnt--;
-
-		if (aggr_community->refcnt == 0) {
-			ret_comm = hash_release(aggregate->community_hash,
-						aggr_community);
-			community_free(&ret_comm);
-		}
-	}
-
-	community_free(&copy);
-}
