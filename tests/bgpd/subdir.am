@@ -579,7 +579,7 @@ tests_bgpd_test_bgp_update_attr_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_update_attr_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_update_attr_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_find_or_add_nexthop \
-	-Wl,--wrap=bgp_notify_send_with_data \
+	-Wl,--wrap=bgp_event_update \
 	# end
 tests_bgpd_test_bgp_update_attr_SOURCES = \
 	tests/bgpd/test_bgp_update_attr.c \

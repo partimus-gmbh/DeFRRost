@@ -32,6 +32,7 @@ CASES = [
     (SINGLE, "every route has the attributes of its UPDATE, Adj-RIB-In kept"),
     (SINGLE, "nothing is taken of an UPDATE after the refusal"),
     (WITHDRAWN, "a withdrawal is taken beside a refused route"),
+    (WITHDRAWN, "a withdrawal is taken in an UPDATE after the refusal"),
     (SINGLE, "every route is taken over a limit that only warns"),
     (SINGLE, "a field cut short leaves the attributes to the stored routes"),
 ]
