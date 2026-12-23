@@ -1721,6 +1721,105 @@ static void rec_facts(ifindex_t ifindex, const char *name, enum zebra_iftype kin
 	dplane_ctx_fini(&ctx);
 }
 
+/* what the hook told: the device, and which of the two records there was */
+static struct {
+	unsigned int count;
+	ifindex_t ifindex;
+	bool had, has;
+	int64_t before, after;
+} told_change;
+
+static int change_told(ifindex_t ifindex, const struct zevpn_dev_intake *in)
+{
+	told_change.count++;
+	told_change.ifindex = ifindex;
+	told_change.had = in->had_record;
+	told_change.has = in->has_record;
+	told_change.before = in->before.incarnation;
+	told_change.after = in->after.incarnation;
+	return 0;
+}
+
+/* Exactly one change was told since the last call, of this device */
+static bool change_is(ifindex_t ifindex, bool had, bool has)
+{
+	bool is = told_change.count == 1 && told_change.ifindex == ifindex &&
+		  told_change.had == had && told_change.has == has;
+
+	told_change.count = 0;
+	return is;
+}
+
+static bool change_none(void)
+{
+	bool none = !told_change.count;
+
+	told_change.count = 0;
+	return none;
+}
+
+/* What moves a device to another bridge, or can, is told, and nothing else */
+static void device_record_told(void)
+{
+	struct zevpn_link_facts facts = { .vxlan_mode = ZEVPN_VXLAN_MODE_UNKNOWN };
+	const struct zevpn_dev_record *r;
+	int64_t made;
+	bool ok;
+
+	hook_register(zevpn_dev_changed, change_told);
+	told_change.count = 0;
+
+	rec_new(5801, "tb1", ZEBRA_IF_BRIDGE, 0);
+	ok = change_is(5801, false, true);
+	rec_new(5803, "tp", ZEBRA_IF_DUMMY, 5802);
+	ok = change_is(5803, false, true) && ok;
+	r = zevpn_dev_record_of(5803);
+	ok = ok && r && r->ifindex == 5803 && !strcmp(r->name, "tp") && !zevpn_dev_record_of(5802);
+	check("record: a device that is made is told, and its record is found by its index", ok);
+
+	rec_new(5802, "tb2", ZEBRA_IF_BRIDGE, 0);
+	check("record: a bridge that comes behind its port is told alone",
+	      change_is(5802, false, true));
+
+	rec_new(5803, "tp", ZEBRA_IF_DUMMY, 5802);
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5803, "tp", ZEBRA_IF_DUMMY, 5802, IFF_UP, false);
+	check("record: a message that says the same, or another flag, is not told", change_none());
+
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5803, "tp2", ZEBRA_IF_DUMMY, 5802, IFF_UP,
+		false);
+	ok = change_is(5803, true, true);
+	rec_new(5803, "tp2", ZEBRA_IF_DUMMY, 5801);
+	ok = change_is(5803, true, true) && ok;
+	rec_new(5803, "tp2", ZEBRA_IF_DUMMY, 0);
+	ok = change_is(5803, true, true) && ok;
+	rec_new(5803, "tp2", ZEBRA_IF_BOND, 0);
+	ok = change_is(5803, true, true) && ok;
+	check("record: another name, bridge, none, or another kind is told", ok);
+
+	rec_facts(5804, "tv", ZEBRA_IF_VXLAN, &facts);
+	ok = change_is(5804, false, true);
+	facts.vxlan_mode = ZEVPN_VXLAN_MODE_SINGLE;
+	rec_facts(5804, "tv", ZEBRA_IF_VXLAN, &facts);
+	ok = change_is(5804, true, true) && ok;
+	check("record: the mode of a VXLAN device is told", ok);
+
+	made = zevpn_dev_record_of(5803)->incarnation;
+	rec_del(5803, "tp2");
+	ok = told_change.before == made && change_is(5803, true, false) &&
+	     !zevpn_dev_record_of(5803);
+	rec_new(5803, "tp3", ZEBRA_IF_BOND, 0);
+	ok = ok && told_change.after > made && change_is(5803, false, true);
+	rec_del(5899, "nobody");
+	check("record: an end is told, one of a device without a record is not",
+	      ok && change_none());
+
+	rec_del(5803, "tp3");
+	rec_del(5804, "tv");
+	rec_del(5801, "tb1");
+	rec_del(5802, "tb2");
+	hook_unregister(zevpn_dev_changed, change_told);
+}
+
 #define NSHOWN 8
 
 /* The facts in the order of both outputs */
@@ -3145,6 +3244,7 @@ int main(int argc, char **argv)
 	device_record_text();
 	device_record_vxlan_facts();
 	device_record_kind_facts();
+	device_record_told();
 	vxlan_ports();
 	device_record_terminate();
 
