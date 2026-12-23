@@ -2329,8 +2329,8 @@ static void untagged_mac_results(void)
 	assert(tag_ngot == 0);
 }
 
-/* A device-only request without a bridge: NTF_SELF, no NTF_MASTER, NDA_MASTER the device */
-static void tagged_mac_bridgeless(void)
+/* The device's row that goes alone, as FPM is told: NTF_SELF, no NTF_MASTER */
+static void device_only_mac(void)
 {
 	struct zebra_dplane_ctx *ctx;
 	uint8_t buf[512];
@@ -2339,12 +2339,12 @@ static void tagged_mac_bridgeless(void)
 	struct rtattr *tb[NDA_MAX + 1] = {};
 	ssize_t len;
 
-	tag_class();
-	ctx = dplane_tagged_mac_ctx(DPLANE_OP_MAC_DELETE, DPLANE_MAC_REMOTE | DPLANE_MAC_SELF_ONLY,
-				    &tag_vxlan, NULL, 0, &tag_mac, 9, &tag_vtep, false, 0, 1, 5);
-	assert(ctx);
-	assert(dplane_ctx_get_tag_class(ctx) == 1 && dplane_ctx_get_tag_id(ctx) == 5);
-	len = netlink_macfdb_update_ctx(ctx, NETLINK_MACFDB_BRIDGE, buf, sizeof(buf));
+	fk_clear(fk_default);
+	assert(dplane_rem_mac_net_del(&tag_vxlan, &tag_br, &tag_mac, 9, &tag_vtep) ==
+	       ZEBRA_DPLANE_REQUEST_QUEUED);
+	take_results(&ctx, 1);
+	assert(!fk[FK_OUT].nlog && dplane_ctx_is_skip_kernel(ctx));
+	len = netlink_macfdb_update_ctx(ctx, NETLINK_MACFDB_BOTH, buf, sizeof(buf));
 	assert(len > 0);
 	assert(h->nlmsg_type == RTM_DELNEIGH);
 	ndm = NLMSG_DATA(h);
@@ -2354,26 +2354,34 @@ static void tagged_mac_bridgeless(void)
 				   (struct rtattr *)((char *)ndm + NLMSG_ALIGN(sizeof(*ndm))),
 				   h->nlmsg_len - NLMSG_LENGTH(sizeof(*ndm)), 0);
 	assert(tb[NDA_MASTER]);
-	assert(*(uint32_t *)RTA_DATA(tb[NDA_MASTER]) == (uint32_t)tag_vxlan.ifindex);
-	dplane_ctx_fini(&ctx);
+	assert(*(uint32_t *)RTA_DATA(tb[NDA_MASTER]) == (uint32_t)tag_br.ifindex);
+	free_results(&ctx, 1);
 }
 
-/* Refused before publication: no id kept, nothing sent, no result */
+/*
+ * Refused before publication: no id kept, nothing sent, no result. The
+ * device's row alone is not this request's, with a bridge or without.
+ */
 static void tagged_mac_refused(void)
 {
 	static const uint32_t flags[] = {
+		DPLANE_MAC_REMOTE | DPLANE_MAC_SELF_ONLY,
 		DPLANE_MAC_SELF_ONLY,
 		DPLANE_MAC_REMOTE | DPLANE_MAC_SELF_ONLY | DPLANE_MAC_BRIDGE_LOCAL,
-		DPLANE_MAC_REMOTE | DPLANE_MAC_SELF_ONLY,
+		DPLANE_MAC_REMOTE,
 	};
-	static const vlanid_t vids[] = { 0, 0, 10 };
+	static const struct interface *const bridges[] = { NULL, &tag_br };
 	uint8_t cls = tag_class();
 
 	fk_clear(fk_default);
 	tag_ngot = 0;
 	for (size_t i = 0; i < array_size(flags); i++)
-		assert(zevpn_req_mac(cls, DPLANE_OP_MAC_INSTALL, flags[i], &tag_vxlan, NULL,
-				     vids[i], &tag_mac, 9, &tag_vtep, false, 0) == 0);
+		for (size_t j = 0; j < array_size(bridges); j++) {
+			if (flags[i] == DPLANE_MAC_REMOTE && bridges[j])
+				continue;
+			assert(zevpn_req_mac(cls, DPLANE_OP_MAC_INSTALL, flags[i], &tag_vxlan,
+					     bridges[j], 0, &tag_mac, 9, &tag_vtep, false, 0) == 0);
+		}
 	assert(zevpn_req_held(cls) == 0);
 	/* class 0 and a class nobody registered */
 	assert(zevpn_req_mac(0, DPLANE_OP_MAC_INSTALL, DPLANE_MAC_REMOTE, &tag_vxlan, &tag_br, 10,
@@ -4999,7 +5007,7 @@ static const struct {
 	{ "tagged_mac_results", tagged_mac_results },
 	{ "tagged_mac_forgotten", tagged_mac_forgotten },
 	{ "untagged_mac_results", untagged_mac_results },
-	{ "tagged_mac_bridgeless", tagged_mac_bridgeless },
+	{ "device_only_mac", device_only_mac },
 	{ "tagged_mac_refused", tagged_mac_refused },
 	{ "write_without_ack", write_without_ack },
 	{ "stale_reply_in_batch", stale_reply_in_batch },
