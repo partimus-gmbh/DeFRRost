@@ -9,6 +9,22 @@
 
 #include "bgpd/bgp_gr_table.h"
 
+bool bgp_gr_wait_opens(enum bgp_gr_opener opener, const struct bgp_gr_wait *wait)
+{
+	switch (opener) {
+	case BGP_GR_OPENER_LOAD:
+		return !wait->first_tier_over && !wait->first_timer_runs;
+	case BGP_GR_OPENER_NEIGHBOR:
+		return !wait->first_timer_runs && (!wait->first_tier_over || !wait->opened);
+	case BGP_GR_OPENER_EVPN_WAIT:
+		return !wait->opened && !wait->own_wait_to_come;
+	case BGP_GR_OPENER_SECOND_TIER:
+		return !wait->second_tier_over && !wait->second_timer_runs && !wait->complete;
+	}
+
+	return false;
+}
+
 /*
  * What keeps the wait of a table open, whoever ended its last part: the
  * neighbors, a route left to select or one that zebra has not answered for, or
@@ -32,4 +48,102 @@ enum bgp_gr_table_hold bgp_gr_table_hold(const struct bgp_gr_table *table)
 	if (table->evpn_wait)
 		return BGP_GR_HOLD_EVPN;
 	return BGP_GR_HOLD_NONE;
+}
+
+bool bgp_gr_own_ended(const struct bgp_gr_own *own)
+{
+	if (own->waits_for_evpn || own->timer_runs)
+		return false;
+
+	return own->opened ? own->complete && own->mark_served : !own->can_open;
+}
+
+bool bgp_gr_word_due(const struct bgp_gr_due *due)
+{
+	if (!due->own_ended || due->feeds_open)
+		return false;
+
+	if (due->hearer == BGP_GR_NEIGHBORS)
+		return !due->feeds_owing;
+
+	return !due->held_back && due->complete_can_go && (due->told || !due->pending_can_go);
+}
+
+/* The word has to be said (again), nothing in a queue stands for it. */
+static enum bgp_gr_word_action word_owed(struct bgp_gr_word *word)
+{
+	bool in_queue = word->state == BGP_GR_WORD_MARKED || word->state == BGP_GR_WORD_QUEUED;
+
+	word->state = BGP_GR_WORD_OWED;
+	word->told = false;
+	return in_queue ? BGP_GR_ACT_LET_GO : BGP_GR_ACT_NONE;
+}
+
+static enum bgp_gr_word_action word_moves(struct bgp_gr_word *word, enum bgp_gr_word_state state,
+					  enum bgp_gr_word_action action)
+{
+	word->state = state;
+	return action;
+}
+
+enum bgp_gr_word_action bgp_gr_word_step(struct bgp_gr_word *word, enum bgp_gr_hearer hearer,
+					 enum bgp_gr_word_event event, bool due)
+{
+	const bool zebra = hearer == BGP_GR_ZEBRA;
+	enum bgp_gr_word_action action;
+
+	switch (event) {
+	case BGP_GR_WORD_OPENS:
+		return word_owed(word);
+	case BGP_GR_WORD_COMPLETED_UNOPENED:
+		if (zebra && word->state == BGP_GR_WORD_NONE)
+			word->state = BGP_GR_WORD_OWED;
+		return BGP_GR_ACT_NONE;
+	case BGP_GR_WORD_NOT_YET:
+		if (word->state == BGP_GR_WORD_MARKED || word->state == BGP_GR_WORD_QUEUED)
+			return word_moves(word, BGP_GR_WORD_OWED, BGP_GR_ACT_LET_GO);
+		if (!zebra && word->state == BGP_GR_WORD_NONE)
+			word->state = BGP_GR_WORD_OWED;
+		return BGP_GR_ACT_NONE;
+	case BGP_GR_WORD_PENDING_CAN_GO:
+		if (!zebra || word->state != BGP_GR_WORD_OWED || word->told)
+			return BGP_GR_ACT_NONE;
+		word->told = true;
+		return BGP_GR_ACT_SEND_PENDING;
+	case BGP_GR_WORD_SEND_FAILED:
+		return zebra ? word_owed(word) : BGP_GR_ACT_NONE;
+	case BGP_GR_WORD_DUE:
+		if (word->state != BGP_GR_WORD_OWED)
+			return BGP_GR_ACT_NONE;
+		return word_moves(word, BGP_GR_WORD_MARKED, BGP_GR_ACT_PUT_MARK);
+	case BGP_GR_WORD_MARK_TURN:
+		if (word->state != BGP_GR_WORD_MARKED)
+			return BGP_GR_ACT_NONE;
+		if (!due)
+			return word_moves(word, BGP_GR_WORD_OWED, BGP_GR_ACT_NONE);
+		if (zebra)
+			return word_moves(word, BGP_GR_WORD_QUEUED, BGP_GR_ACT_PUT_ENTRY);
+		return word_moves(word, BGP_GR_WORD_NONE, BGP_GR_ACT_ASK_NEIGHBORS);
+	case BGP_GR_WORD_ENTRY_TURN:
+		if (word->state != BGP_GR_WORD_QUEUED)
+			return BGP_GR_ACT_NONE;
+		if (!due)
+			return word_moves(word, BGP_GR_WORD_OWED, BGP_GR_ACT_NONE);
+		return word_moves(word, BGP_GR_WORD_NONE, BGP_GR_ACT_SEND_COMPLETE);
+	case BGP_GR_WORD_RELATION_ENDS:
+		if (!zebra)
+			return BGP_GR_ACT_NONE;
+		if (word->state != BGP_GR_WORD_NONE)
+			return word_owed(word);
+		word->told = false;
+		return BGP_GR_ACT_NONE;
+	case BGP_GR_WORD_INSTANCE_ENDS:
+		action = word_owed(word);
+		word->state = BGP_GR_WORD_NONE;
+		return action;
+	case BGP_GR_WORD_EVENT_MAX:
+		break;
+	}
+
+	return BGP_GR_ACT_NONE;
 }
