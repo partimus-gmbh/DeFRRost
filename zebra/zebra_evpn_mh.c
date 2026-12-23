@@ -2026,6 +2026,19 @@ static void zebra_evpn_es_vtep_add(struct zebra_evpn_es *es, struct ipaddr *vtep
 	zebra_evpn_es_port_sync(es, __func__);
 }
 
+/* Whether the group of the segment's peers stays without es_vtep */
+static bool zebra_evpn_es_nhg_outlasts(const struct zebra_evpn_es *es,
+				       const struct zebra_evpn_es_vtep *es_vtep)
+{
+	const struct zebra_evpn_es_vtep *other;
+	const struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, other))
+		if (other != es_vtep && other->nh)
+			return true;
+	return false;
+}
+
 static void zebra_evpn_es_vtep_del(struct zebra_evpn_es *es, struct ipaddr *vtep_ip)
 {
 	struct zebra_evpn_es_vtep *es_vtep;
@@ -2036,8 +2049,10 @@ static void zebra_evpn_es_vtep_del(struct zebra_evpn_es *es, struct ipaddr *vtep
 		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 			zlog_debug("es %s vtep %pIA del", es->esi_str, vtep_ip);
 		es_vtep->flags |= ZEBRA_EVPNES_VTEP_DEL_IN_PROG;
-		/* the role goes first: the group tells the port when it was the last peer */
+		/* the port goes first, the group behind it. The last peer's group tells the port */
 		zebra_evpn_es_role_update(es, __func__);
+		if (zebra_evpn_es_nhg_outlasts(es, es_vtep))
+			zebra_evpn_es_port_sync(es, __func__);
 		zebra_evpn_es_vtep_free(es_vtep);
 		zebra_evpn_es_port_sync(es, __func__);
 	}
