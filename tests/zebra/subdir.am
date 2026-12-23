@@ -1541,6 +1541,28 @@ EXTRA_DIST += \
 	# end
 
 if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_l2_nhg
+endif
+tests_zebra_test_zebra_evpn_l2_nhg_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_l2_nhg_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_l2_nhg_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=dplane_nh_fdb_add -Wl,--wrap=dplane_nhg_fdb_add \
+	-Wl,--wrap=dplane_nh_fdb_del -Wl,--wrap=dplane_nexthop_delete \
+	-Wl,--wrap=dplane_ctx_get_op -Wl,--wrap=dplane_ctx_get_status \
+	-Wl,--wrap=dplane_ctx_get_fdb_nh_id -Wl,--wrap=dplane_ctx_get_fdb_nh_vtep_ip \
+	-Wl,--wrap=dplane_ctx_get_fdb_nh_grp_count
+tests_zebra_test_zebra_evpn_l2_nhg_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_evpn_l2_nhg_SOURCES = \
+	tests/zebra/test_zebra_evpn_l2_nhg.c \
+	tests/zebra/test_zebra_evpn_l2_nhg.h \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_l2_nhg.py \
+	# end
+
+if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_next_hop
 endif
 tests_zebra_test_zebra_evpn_next_hop_CFLAGS = $(TESTS_CFLAGS)

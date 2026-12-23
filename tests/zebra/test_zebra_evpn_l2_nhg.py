@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestZebraEvpnL2Nhg(frrtest.TestMultiOut):
+    program = "./test_zebra_evpn_l2_nhg"
+
+
+for case in [
+    "a segment comes, the deletes of the one before wait",
+    "waiting deletes: ran to its end",
+    "a segment comes, the deletes of the one before are refused",
+    "refused deletes: ran to its end",
+    "a segment comes and goes, its numbers are used again",
+    "numbers: ran to its end",
+]:
+    TestZebraEvpnL2Nhg.okfail(case)
+
+for order in [
+    "read, configured, swept, a peer",
+    "read, configured, a peer, swept",
+    "configured, read, swept, a peer",
+    "configured, read, a peer, swept",
+]:
+    for case in [
+        "the first segment after the sweep",
+        "a second segment",
+        "ran to its end",
+    ]:
+        TestZebraEvpnL2Nhg.okfail("%s: %s" % (order, case))
+
+for case in [
+    "configured, read, swept, the other segment's peer, a peer",
+    "the other segment first: ran to its end",
+]:
+    TestZebraEvpnL2Nhg.okfail(case)
