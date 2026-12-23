@@ -1341,13 +1341,13 @@ static void rb_find_or_add_host(struct host_rb_tree_entry *hrbe,
 	struct host_rb_entry lookup = { .holder = *holder };
 	struct host_rb_entry *hle;
 
-	if (RB_FIND(host_rb_tree_entry, hrbe, &lookup))
-		return;
-
-	hle = XCALLOC(MTYPE_HOST_PREFIX, sizeof(struct host_rb_entry));
-	hle->holder = *holder;
-
-	RB_INSERT(host_rb_tree_entry, hrbe, hle);
+	hle = RB_FIND(host_rb_tree_entry, hrbe, &lookup);
+	if (!hle) {
+		hle = XCALLOC(MTYPE_HOST_PREFIX, sizeof(struct host_rb_entry));
+		hle->holder = *holder;
+		RB_INSERT(host_rb_tree_entry, hrbe, hle);
+	}
+	hle->gr_refresh_time = monotime(NULL);
 }
 
 static void rb_delete_host(struct host_rb_tree_entry *hrbe, const struct evpn_nh_holder *holder)
@@ -2798,15 +2798,17 @@ struct l3vni_walk_ctx {
 };
 
 /*
- * bgpd's own holds on a next hop end, those of the RIB's routes stay: the
- * RIB sweeps its stale routes itself, and the next hop leaves with the last.
+ * bgpd's own holds on a next hop end that it did not tell again since
+ * cleanup_time, whatever a route with the next hop did. Those of the RIB's
+ * routes stay: the RIB sweeps its stale routes itself, and the next hop leaves
+ * with the last.
  */
-static void zl3vni_nh_release_client(struct zebra_neigh *n)
+static void zl3vni_nh_release_client(struct zebra_neigh *n, uint64_t cleanup_time)
 {
 	struct host_rb_entry *hle, *next;
 
 	RB_FOREACH_SAFE (hle, host_rb_tree_entry, &n->host_rb, next)
-		if (hle->holder.vrf_id == VRF_UNKNOWN)
+		if (hle->holder.vrf_id == VRF_UNKNOWN && hle->gr_refresh_time < cleanup_time)
 			rb_delete_host(&n->host_rb, &hle->holder);
 }
 
@@ -2841,15 +2843,17 @@ static void zl3vni_del_nh_hash_entry(struct l3vni_walk_ctx *wctx, struct zebra_n
 	zl3vni = (struct zebra_l3vni *)wctx->zl3vni;
 
 	/*
-	 * If we are doing stale cleanup but this neigh is not marked stale,
-	 * or a route of the RIB has it, then do not delete it
+	 * A stale cleanup leaves a next hop that somebody still has, and one
+	 * that nobody had yet, from the kernel, unless that is stale itself.
 	 */
 	if (wctx->gr_stale_cleanup) {
-		if (n->gr_refresh_time >= wctx->gr_cleanup_time)
+		if (!RB_EMPTY(host_rb_tree_entry, &n->host_rb)) {
+			zl3vni_nh_release_client(n, wctx->gr_cleanup_time);
+			if (!RB_EMPTY(host_rb_tree_entry, &n->host_rb))
+				return;
+		} else if (n->gr_refresh_time >= wctx->gr_cleanup_time) {
 			return;
-		zl3vni_nh_release_client(n);
-		if (!RB_EMPTY(host_rb_tree_entry, &n->host_rb))
-			return;
+		}
 	}
 
 	zl3vni_nh_uninstall(zl3vni, n);
