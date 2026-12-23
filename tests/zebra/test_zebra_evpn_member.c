@@ -4551,17 +4551,23 @@ static void remote_mac(const char *bd, const char *tenant, vni_t vni)
 	stream_free(s);
 }
 
-/* bgpd's message of the router MAC of a segment's next hop for RED's L3VNI vni. The message says the VRF. */
-static void segment_next_hop(vni_t vni)
+/*
+ * bgpd's message of the router MAC of a segment's next hop for RED's L3VNI vni, or of
+ * its end. The message says the VRF.
+ */
+static void segment_next_hop(vni_t vni, bool add)
 {
-	struct zmsghdr hdr = { .command = ZEBRA_EVPN_REMOTE_NH_ADD };
+	struct zmsghdr hdr = {
+		.command = add ? ZEBRA_EVPN_REMOTE_NH_ADD : ZEBRA_EVPN_REMOTE_NH_DEL,
+	};
 	struct stream *s = stream_new(256);
 	struct ipaddr nh;
 
 	str2ipaddr(TOLD_VTEP, &nh);
 	stream_putl(s, RED_ID);
 	stream_put(s, &nh, sizeof(nh));
-	stream_put(s, &told_mac, sizeof(told_mac));
+	if (add)
+		stream_put(s, &told_mac, sizeof(told_mac));
 	hdr.length = stream_get_endp(s);
 	zebra_evpn_proc_remote_nh(zserv_find_client(ZEBRA_ROUTE_BGP, 0), &hdr, s, zvrf_default());
 	stream_free(s);
@@ -4675,11 +4681,11 @@ static void told_l3_rows(void)
 
 	red_devices();
 	declare_red(RED_L3_JSON("4001"), "");
-	segment_next_hop(RED_L3VNI);
+	segment_next_hop(RED_L3VNI, true);
 	check_named_next_hop("named, L3VNI: it has the next hop", RED_L3VNI,
 			     "1 router MACs, 1 next hops");
 	declare_red(RED_L3_JSON("4001"), "");
-	segment_next_hop(RED_L3VNI);
+	segment_next_hop(RED_L3VNI, true);
 	vx2 = vxlan_new("vx-l3-2", false, 4002, L3_VLAN + 1);
 	svi_up(red_svi_new("svi-l3-2", L3_VLAN + 1), true);
 	vxlan_up(vx2, true);
@@ -4687,6 +4693,55 @@ static void told_l3_rows(void)
 	check_l3("named, L3VNI: the other one is bound", 4002, "in VRF 10:");
 	check_named_next_hop("named, queued: the L3VNI that replaced it does not have the next hop",
 			     4002, "0 router MACs, 0 next hops");
+}
+
+/*
+ * bgpd's session ends while what it told waits in zebra's queue. An add goes with the
+ * session, or stays with it for graceful restart. A delete is the session's last word on
+ * what graceful restart keeps.
+ */
+static void told_session(const char *how, bool gr)
+{
+	struct zserv *session = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+	char name[128];
+
+	told_devices();
+	red_devices();
+	declare_red(RED_L3_JSON("4001"), BD100);
+	kernel_reads_end();
+	queue_settle();
+	snprintfrr(name, sizeof(name), "named, %s: the L3VNI has nothing before", how);
+	check_named_next_hop(name, RED_L3VNI, "0 router MACs, 0 next hops");
+
+	remote_mac("bd100", "RED", 100);
+	segment_next_hop(RED_L3VNI, true);
+	bgpd_close(session, gr);
+	snprintfrr(name, sizeof(name), "named, %s: the MAC that waited is %s", how,
+		   gr ? "kept" : "not there");
+	check_named(name, 100, gr ? "the MAC" : "no MAC");
+	snprintfrr(name, sizeof(name), "named, %s: the next hop that waited is %s", how,
+		   gr ? "kept" : "not there");
+	check_named_next_hop(name, RED_L3VNI,
+			     gr ? "1 router MACs, 1 next hops" : "0 router MACs, 0 next hops");
+
+	session = bgpd_connect();
+	segment_next_hop(RED_L3VNI, true);
+	snprintfrr(name, sizeof(name), "named, %s: the next session's next hop is", how);
+	check_named_next_hop(name, RED_L3VNI, "1 router MACs, 1 next hops");
+	segment_next_hop(RED_L3VNI, false);
+	bgpd_close(session, gr);
+	snprintfrr(name, sizeof(name), "named, %s: its delete that waited takes it away", how);
+	check_named_next_hop(name, RED_L3VNI, "0 router MACs, 0 next hops");
+}
+
+static void told_session_rows(void)
+{
+	told_session("session end", false);
+}
+
+static void told_session_gr_rows(void)
+{
+	told_session("session end, graceful restart", true);
 }
 
 /*
@@ -4922,6 +4977,9 @@ int main(int argc, char **argv)
 	in_child("named, read late: the cases ran to their end", told_read_rows);
 	in_child("named, VNIs exchanged: the cases ran to their end", told_exchange_rows);
 	in_child("named, L3VNI: the cases ran to their end", told_l3_rows);
+	in_child("named, session end: the cases ran to their end", told_session_rows);
+	in_child("named, session end, graceful restart: the cases ran to their end",
+		 told_session_gr_rows);
 	in_child("asked: the cases ran to their end", asked_rows);
 
 	printf("end.\n");
