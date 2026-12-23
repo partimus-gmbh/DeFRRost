@@ -3279,6 +3279,25 @@ static unsigned int process_subq(struct list *subq,
 	return 1;
 }
 
+/* The meta queue stopped since the dataplane had too much in front of it. */
+static bool meta_queue_blocked;
+
+/*
+ * The dataplane handed back what is done, so it took work from its queue:
+ * a meta queue that waits for that goes on now, not when its timer ends.
+ */
+static void meta_queue_resume(void)
+{
+	if (!meta_queue_blocked || dplane_get_in_queue_len() > dplane_get_in_queue_limit())
+		return;
+
+	/* not one that is plugged */
+	if (!work_queue_is_scheduled(zrouter.ribq))
+		return;
+	event_cancel(&zrouter.ribq->event);
+	event_add_event(zrouter.master, work_queue_run, zrouter.ribq, 0, &zrouter.ribq->event);
+}
+
 /* Dispatch the meta queue by picking and processing the next node from
  * a non-empty sub-queue with lowest priority. wq is equal to zebra->ribq and
  * data is pointed to the meta queue structure.
@@ -3302,8 +3321,10 @@ static wq_item_status meta_queue_process(struct work_queue *dummy, void *data)
 		if (work_queue_empty(zrouter.ribq))
 			work_queue_add(zrouter.ribq, zrouter.mq);
 
+		meta_queue_blocked = true;
 		return WQ_QUEUE_BLOCKED;
 	}
+	meta_queue_blocked = false;
 
 	for (i = 0; i < MQ_SIZE; i++)
 		if (process_subq(mq->subq[i], i)) {
@@ -5801,6 +5822,8 @@ static void rib_process_dplane_results(struct event *event)
 	if (fs)
 		frrscript_delete(fs);
 #endif
+
+	meta_queue_resume();
 
 	if (work_left_to_do)
 		dplane_results_event_add();
