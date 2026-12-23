@@ -13,7 +13,9 @@
  *   VRF: the second alone decides;
  * - a VNI nothing declares;
  * - a tenant whose BGP instance comes after its subnet prefixes;
- * - the VNI and the count of the VLAN an L3VNI's device reaches.
+ * - the VNI and the count of the VLAN an L3VNI's device reaches;
+ * - what bgpd told of an instance that a commit ends before zebra applies it,
+ *   and a request for the replay of one zebra does not have.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -4518,6 +4520,191 @@ static void longest_names_rows(void)
 }
 
 /* zebra's modules with its callbacks, as zebra/main.c has them */
+/* the remote MAC and the segment's next hop bgpd tells */
+static const struct ethaddr told_mac = { .octet = { 2, 0, 0, 0, 1, 2 } };
+#define TOLD_VTEP "192.0.2.2"
+
+/*
+ * bgpd's message of a remote MAC for its bridge domain bd of the tenant, with the VNI
+ * vni. zebra reads it, its queue does not run yet. The message says the VNI alone.
+ */
+static void remote_mac(const char *bd, const char *tenant, vni_t vni)
+{
+	struct zmsghdr hdr = { .command = ZEBRA_REMOTE_MACIP_ADD };
+	struct stream *s = stream_new(256);
+	struct ipaddr vtep;
+	esi_t esi = {};
+
+	str2ipaddr(TOLD_VTEP, &vtep);
+	stream_putl(s, vni);
+	stream_put(s, told_mac.octet, ETH_ALEN);
+	stream_putw(s, 0);
+	stream_put_ipaddr(s, &vtep);
+	stream_putc(s, 0);
+	stream_putl(s, 0);
+	stream_put(s, &esi, sizeof(esi));
+	stream_putc(s, 0);
+	stream_put_ipaddr(s, &vtep);
+	hdr.length = stream_get_endp(s);
+	zebra_vxlan_remote_macip_add(zserv_find_client(ZEBRA_ROUTE_BGP, 0), &hdr, s,
+				     zvrf_default());
+	stream_free(s);
+}
+
+/* bgpd's message of the router MAC of a segment's next hop for RED's L3VNI vni. The message says the VRF. */
+static void segment_next_hop(vni_t vni)
+{
+	struct zmsghdr hdr = { .command = ZEBRA_EVPN_REMOTE_NH_ADD };
+	struct stream *s = stream_new(256);
+	struct ipaddr nh;
+
+	str2ipaddr(TOLD_VTEP, &nh);
+	stream_putl(s, RED_ID);
+	stream_put(s, &nh, sizeof(nh));
+	stream_put(s, &told_mac, sizeof(told_mac));
+	hdr.length = stream_get_endp(s);
+	zebra_evpn_proc_remote_nh(zserv_find_client(ZEBRA_ROUTE_BGP, 0), &hdr, s, zvrf_default());
+	stream_free(s);
+}
+
+/* The queue runs to its end: whether the instance of vni has the remote MAC then. */
+static void check_named(const char *name, vni_t vni, const char *want)
+{
+	struct zebra_evpn *zevpn;
+
+	queue_settle();
+	zevpn = zebra_evpn_lookup(vni);
+	check(name,
+	      !zevpn					? "no instance"
+	      : zebra_evpn_mac_lookup(zevpn, &told_mac) ? "the MAC"
+							: "no MAC",
+	      want);
+}
+
+/* and whether the L3VNI vni has the router MAC and the next hop */
+static void check_named_next_hop(const char *name, vni_t vni, const char *want)
+{
+	const struct zebra_l3vni *l3;
+	char got[64] = "no L3VNI";
+
+	queue_settle();
+	l3 = zl3vni_lookup(vni);
+	if (l3)
+		snprintfrr(got, sizeof(got), "%lu router MACs, %zu next hops",
+			   hashcount(l3->rmac_table), zebra_neigh_db_count(l3->nh_table));
+	check(name, got, want);
+}
+
+#define BD100 RED_BD_JSON("bd100", "100")
+
+/* bd100 of RED on its VXLAN device, which is up, and nothing in it */
+static void told_devices(void)
+{
+	svi_new(RED_ID);
+	declare_red(RED_JSON, BD100);
+	vxlan_up(if_lookup_by_name("vx", VRF_DEFAULT), true);
+	kernel_reads_end();
+	queue_settle();
+}
+
+/*
+ * A remote MAC of bd100 waits in zebra's queue, or in the connection to bgpd, while
+ * commits end that bridge domain. It is of the instance bgpd told it for and of no
+ * later one of the VNI.
+ */
+static void told_queued_rows(void)
+{
+	told_devices();
+	remote_mac("bd100", "RED", 100);
+	check_named("named, queued: the instance is the same, it has the MAC", 100, "the MAC");
+	declare_red(RED_JSON, "");
+	declare_red(RED_JSON, BD100);
+	kernel_reads_end();
+	check_named("named, queued: the instance made again has nothing", 100, "no MAC");
+
+	remote_mac("bd100", "RED", 100);
+	declare_red(RED_JSON, "");
+	declare_red(RED_JSON, BD100);
+	check_named("named, queued: bd100 removed and made again does not have the MAC", 100,
+		    "no MAC");
+}
+
+static void told_tenant_rows(void)
+{
+	told_devices();
+	remote_mac("bd100", "RED", 100);
+	declare_red(RED_JSON, TENANT_BD_JSON("default", "bd100", "100"));
+	check_named("named, queued: bd100 of another tenant does not have the MAC", 100, "no MAC");
+}
+
+/* The message is still in the connection when the commit comes: zebra reads it after that. */
+static void told_read_rows(void)
+{
+	told_devices();
+	declare_red(RED_JSON, TENANT_BD_JSON("default", "bd100", "100"));
+	kernel_reads_end();
+	check_named("named, read after the commit: bd100 of another tenant is there", 100,
+		    "no MAC");
+	remote_mac("bd100", "RED", 100);
+	check_named("named, read after the commit: bd100 of another tenant does not have the MAC",
+		    100, "no MAC");
+}
+
+static void told_exchange_rows(void)
+{
+	struct interface *vx200;
+
+	told_devices();
+	vx200 = vxlan_new("vx200", false, 200, 20);
+	declare_red(RED_JSON, BD100 "," RED_BD_JSON("bd200", "200"));
+	vxlan_up(vx200, true);
+	kernel_reads_end();
+	queue_settle();
+	remote_mac("bd100", "RED", 100);
+	declare_red(RED_JSON, RED_BD_JSON("bd100", "200") "," RED_BD_JSON("bd200", "100"));
+	check_named("named, queued: the bridge domain that got the VNI does not have the MAC", 100,
+		    "no MAC");
+	check_named("named, queued: nor does the one it was told for, under its other VNI", 200,
+		    "no MAC");
+}
+
+/* The same for the router MAC of a segment's next hop, of RED's L3VNI. */
+static void told_l3_rows(void)
+{
+	struct interface *vx2;
+
+	red_devices();
+	declare_red(RED_L3_JSON("4001"), "");
+	segment_next_hop(RED_L3VNI);
+	check_named_next_hop("named, L3VNI: it has the next hop", RED_L3VNI,
+			     "1 router MACs, 1 next hops");
+	declare_red(RED_L3_JSON("4001"), "");
+	segment_next_hop(RED_L3VNI);
+	vx2 = vxlan_new("vx-l3-2", false, 4002, L3_VLAN + 1);
+	svi_up(red_svi_new("svi-l3-2", L3_VLAN + 1), true);
+	vxlan_up(vx2, true);
+	declare_red(RED_L3_JSON("4002"), "");
+	check_l3("named, L3VNI: the other one is bound", 4002, "in VRF 10:");
+	check_named_next_hop("named, queued: the L3VNI that replaced it does not have the next hop",
+			     4002, "0 router MACs, 0 next hops");
+}
+
+/*
+ * bgpd's commit made another instance, which zebra does not have yet or has under the
+ * name of the one before: its request for a replay is answered all the same, with no
+ * more than the DONE.
+ */
+static void asked_rows(void)
+{
+	unsigned int first;
+
+	told_devices();
+	first = sent_count();
+	bgpd_ask_l2(300);
+	check_sent("asked, an instance zebra does not have: the answer comes at once", first,
+		   "DONE vrf 0 l2vni vni 300");
+}
+
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
 #define FLUSH_HOSTS 3000
@@ -4730,6 +4917,12 @@ int main(int argc, char **argv)
 		 every_order_l3_turns_rows);
 	in_child("subnet, VRF gone: the cases ran to their end", subnet_vrf_gone_rows);
 	in_child("longest names: the cases ran to their end", longest_names_rows);
+	in_child("named, queued: the cases ran to their end", told_queued_rows);
+	in_child("named, another tenant: the cases ran to their end", told_tenant_rows);
+	in_child("named, read late: the cases ran to their end", told_read_rows);
+	in_child("named, VNIs exchanged: the cases ran to their end", told_exchange_rows);
+	in_child("named, L3VNI: the cases ran to their end", told_l3_rows);
+	in_child("asked: the cases ran to their end", asked_rows);
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
