@@ -5046,7 +5046,7 @@ static void port_vlans_other_providers(void)
 		}
 		assert(pv_nasked == (front == FRONT_PASS ? 4 : 0));
 		assert(dplane_ctx_get_port_vlan_read_usec(r[0]) == 0);
-		assert(behind == (front == FRONT_SKIP));
+		assert(!behind);
 		free_results(r, 1);
 	}
 	front = FRONT_PASS;
@@ -5074,7 +5074,7 @@ static void tc_own_other_providers(void)
 		assert(tc_own_answer(r[1], 2)->look.place ==
 		       (front == FRONT_PASS ? ZEBRA_TC_PLACE_CLSACT : ZEBRA_TC_PLACE_UNKNOWN));
 		assert(!fk[FK_OUT].nlog == (front != FRONT_PASS));
-		assert(behind == (front == FRONT_SKIP ? 2 : 0));
+		assert(!behind);
 		free_results(r, 2);
 	}
 	front = FRONT_PASS;
