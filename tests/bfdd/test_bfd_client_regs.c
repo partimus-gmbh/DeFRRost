@@ -3,6 +3,11 @@
  * The registrations a client's library (lib/bfd.c) keeps for its users of
  * BFD sessions, read off the messages it sends to bfdd.
  *
+ * The program has lib/bfd.c in itself: a sequence that comes to a place where
+ * an earlier one stood, with nothing scheduled, everything the same in lib
+ * and in the program and as many events to go, ends there, as the rest of it
+ * ran already.
+ *
  * The program is the client's zebra and bfdd: lib's zclient connects to a
  * socket of the program, the program reads lib's messages with bfdd's
  * decoder (bfdd/ptm_msg.c) and answers as zebra and bfdd would. Every
@@ -54,6 +59,7 @@
 
 #include <zebra.h>
 
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -68,6 +74,9 @@
 #include "lib/stream.h"
 #include "lib/vrf.h"
 #include "lib/zclient.h"
+
+/* the whole state of lib's part is read here, see struct place */
+#include "lib/bfd.c"
 
 #include "bfdd/ptm_msg.h"
 
@@ -368,8 +377,12 @@ static void bfdd_read(void)
 
 	if (!s)
 		s = stream_new(ZEBRA_MAX_PACKET_SIZ);
-	while ((n = read(zebra_end, buf + have, sizeof(buf) - have)) > 0)
-		have += n;
+	/* a read that leaves room has taken all there is */
+	do {
+		n = read(zebra_end, buf + have, sizeof(buf) - have);
+		if (n > 0)
+			have += n;
+	} while (n > 0 && have == sizeof(buf));
 
 	while (have - at >= ZEBRA_HEADER_SIZE) {
 		uint16_t len, command;
@@ -1002,29 +1015,208 @@ static void sequence_end(void)
 		fail("bfdd holds a registration after all users went");
 }
 
-/* One sequence from the start, all users monitoring, to the end, all users gone. */
-static void sequence_run(const int *seq, int steps)
+/*
+ * Where a sequence stands while nothing is scheduled: all that lib keeps
+ * (each user's session, the list's order, the cache entries), all that the
+ * program keeps and reads again. Only two things are said in other words:
+ * the number of a registration by the registration that has it, if there is
+ * one, and the time of a report by whether there was one.
+ */
+struct place {
+	/* the events still to run */
+	int left;
+	struct {
+		struct bfd_session_arg args;
+		struct bfd_session_status bss;
+		bool changed;
+		enum bfd_session_state heard;
+		enum bfd_session_event lastev;
+		bool installed;
+		bool auto_source;
+		int source;
+		/* the place in lib's list */
+		int nth;
+	} sessions[USERS_MAX];
+	struct {
+		vrf_id_t vrf_id;
+		struct prefix address;
+		struct prefix source;
+		bool valid;
+		size_t refcount;
+	} sources[USERS_MAX];
+	bool lib_shuts_down;
+	struct {
+		int gw;
+		enum shape shape;
+		bool configured;
+		bool requested;
+		bool alt;
+		bool steady;
+		int reg;
+		enum bfd_session_state heard;
+	} users[USERS_MAX];
+	int was[GATEWAYS];
+	struct {
+		struct bfd_key key;
+		struct tuple tuple;
+	} regs[REGS_MAX];
+	int nregs;
+	bool shut_down;
+	bool entry_held;
+	enum resolution entry_resolution;
+};
+
+static int reg_of(unsigned int serial)
 {
-	sequence_begin();
-	for (int i = 0; i < steps && !fault; i++)
-		event_do(seq[i]);
-	sequence_end();
+	for (int i = 0; i < nregs; i++)
+		if (regs[i].serial == serial)
+			return i;
+	return -1;
+}
+
+/* For users that have nothing scheduled. False: a message of lib is on its way. */
+static bool place_of(struct place *at, int left)
+{
+	struct bfd_source_cache *source, *held;
+	struct bfd_session_params *bsp;
+	int unread, n;
+
+	if (ioctl(zebra_end, FIONREAD, &unread) != 0 || unread)
+		return false;
+	memset(at, 0, sizeof(*at));
+	at->left = left;
+	for (int u = 0; u < sp->users; u++) {
+		bsp = users[u].bsp;
+		at->sessions[u].args = bsp->args;
+		at->sessions[u].bss.state = bsp->bss.state;
+		at->sessions[u].bss.previous_state = bsp->bss.previous_state;
+		at->sessions[u].bss.remote_cbit = bsp->bss.remote_cbit;
+		at->sessions[u].bss.last_event = bsp->bss.last_event != 0;
+		at->sessions[u].changed = bsp->changed;
+		at->sessions[u].heard = bsp->heard;
+		at->sessions[u].lastev = bsp->lastev;
+		at->sessions[u].installed = bsp->installed;
+		at->sessions[u].auto_source = bsp->auto_source;
+		held = bsp->source_cache;
+		at->sessions[u].source = -1;
+		n = 0;
+		SLIST_FOREACH (source, &bsglobal.source_list, entry) {
+			if (source == held)
+				at->sessions[u].source = n;
+			n++;
+		}
+		n = 0;
+		TAILQ_FOREACH (bsp, &bsglobal.bsplist, entry) {
+			if (bsp == users[u].bsp)
+				at->sessions[u].nth = n;
+			n++;
+		}
+		at->users[u].gw = users[u].gw;
+		at->users[u].shape = users[u].shape;
+		at->users[u].configured = users[u].configured;
+		at->users[u].requested = users[u].requested;
+		at->users[u].alt = users[u].alt;
+		at->users[u].steady = users[u].steady;
+		at->users[u].reg = reg_of(users[u].serial);
+		at->users[u].heard = users[u].heard;
+	}
+	n = 0;
+	SLIST_FOREACH (source, &bsglobal.source_list, entry) {
+		if (n == USERS_MAX)
+			return false;
+		at->sources[n].vrf_id = source->vrf_id;
+		at->sources[n].address = source->address;
+		at->sources[n].source = source->source;
+		at->sources[n].valid = source->valid;
+		at->sources[n].refcount = source->refcount;
+		n++;
+	}
+	at->lib_shuts_down = bsglobal.shutting_down;
+	for (int g = 0; g < GATEWAYS; g++)
+		at->was[g] = was_serial[g] ? reg_of(was_serial[g]) : -2;
+	for (int i = 0; i < nregs; i++) {
+		at->regs[i].key = regs[i].key;
+		at->regs[i].tuple = regs[i].tuple;
+	}
+	at->nregs = nregs;
+	at->shut_down = shut_down;
+	at->entry_held = entry_held;
+	at->entry_resolution = entry_resolution;
+	return true;
+}
+
+/* The places of the space's sequences so far, in chains by their hash. */
+#define CHAINS 4096
+static struct seen {
+	struct seen *next;
+	uint32_t hash;
+	struct place at;
+} *chains[CHAINS];
+
+/* Whether an earlier sequence stood where this one stands; it is there from now on. */
+static bool place_seen(int left)
+{
+	struct seen *old, *new;
+
+	for (int u = 0; u < sp->users; u++)
+		if (users[u].bsp->installev)
+			return false;
+	new = XCALLOC(MTYPE_TMP, sizeof(*new));
+	if (!place_of(&new->at, left)) {
+		XFREE(MTYPE_TMP, new);
+		return false;
+	}
+	new->hash = jhash(&new->at, sizeof(new->at), 0);
+	for (old = chains[new->hash % CHAINS]; old; old = old->next)
+		if (old->hash == new->hash && !memcmp(&old->at, &new->at, sizeof(new->at))) {
+			XFREE(MTYPE_TMP, new);
+			return true;
+		}
+	new->next = chains[new->hash % CHAINS];
+	chains[new->hash % CHAINS] = new;
+	return false;
 }
 
 /*
- * Every sequence of the space's steps whose first event is first; the first
- * sequence of each fault is printed. Returns the number of sequences.
+ * One sequence from the start, all users monitoring, to the end, all users
+ * gone. The first `known` events are those of the sequence before. Returns
+ * how many events ran: fewer than steps at a place that was seen.
  */
-static unsigned long space_run(int first, bool *ok)
+static int sequence_run(const int *seq, int steps, int known)
 {
-	int seq[STEPS_MAX] = { first };
+	int ran = steps;
+
+	sequence_begin();
+	for (int i = 0; i < steps && !fault; i++) {
+		event_do(seq[i]);
+		if (i >= known && i + 1 < steps && !fault && place_seen(steps - i - 1)) {
+			ran = i + 1;
+			break;
+		}
+	}
+	sequence_end();
+	return ran;
+}
+
+/*
+ * Every sequence of the space's steps; the first sequence of each fault is
+ * printed. Returns the number of sequences.
+ */
+static unsigned long space_run(bool *ok)
+{
+	int seq[STEPS_MAX] = {};
 	unsigned long count = 0;
 	const char *seen[FAULTS] = {};
-	int steps = sp->steps;
+	int steps = sp->steps, known = 0;
 
 	for (;;) {
-		sequence_run(seq, steps);
-		count++;
+		int ran = sequence_run(seq, steps, known);
+		unsigned long same = 1;
+
+		/* those that begin with the events that ran */
+		for (int i = ran; i < steps; i++)
+			same *= nevents();
+		count += same;
 		for (int k = 0; fault && k < FAULTS; k++) {
 			if (seen[k] == fault)
 				break;
@@ -1036,13 +1228,14 @@ static unsigned long space_run(int first, bool *ok)
 			}
 		}
 
-		/* the next sequence with the same first event */
-		int i = steps - 1;
+		/* the next sequence */
+		int i = ran - 1;
 
-		while (i >= 1 && ++seq[i] == nevents())
+		while (i >= 0 && ++seq[i] == nevents())
 			seq[i--] = 0;
-		if (i < 1)
+		if (i < 0)
 			break;
+		known = i;
 	}
 	return count;
 }
@@ -1073,6 +1266,8 @@ static void world_make(void)
 	inet_pton(AF_INET, "10.0.9.1", &source_s);
 	inet_pton(AF_INET, "10.0.8.1", &source_t);
 
+	/* the CPU time of each event is of no use here, and costs two system calls */
+	cputime_enabled = false;
 	loop = event_master_create(NULL);
 	vrf_init(NULL, NULL, NULL, NULL);
 	if_set_index(if_get_by_name("eth0", VRF_DEFAULT, VRF_DEFAULT_NAME), 2);
@@ -1328,14 +1523,13 @@ static unsigned long first_reports_run(bool *ok)
 	return count;
 }
 
-/* one child: a space's sequences with one first event */
+/* one child: a space's sequences, or a named one */
 struct job {
 	pid_t pid;
 	int status;
 	FILE *out;
 	int space;
-	/* the first event of the space's sequences, or a scenario */
-	int first;
+	/* the named sequence, -1 for the space's own */
 	int scenario;
 	/* the first reports after tuple changes instead */
 	bool first_reports;
@@ -1349,17 +1543,11 @@ static void scenario_run(const struct scenario *sc, bool *ok)
 		seq[steps] = sc->seq[steps] >= LOOP
 				     ? sp->users * per_user() + sc->seq[steps] - LOOP
 				     : sc->seq[steps];
-	sequence_run(seq, steps);
+	sequence_run(seq, steps, steps);
 	if (fault) {
 		*ok = false;
 		sequence_print(seq, steps);
 	}
-}
-
-static int job_events(int s)
-{
-	sp = &spaces[s];
-	return sp->steps ? nevents() : 0;
 }
 
 static void job_child(const struct job *j)
@@ -1376,7 +1564,7 @@ static void job_child(const struct job *j)
 		scenario_run(&scenarios[j->scenario], &ok);
 		count = 1;
 	} else
-		count = space_run(j->first, &ok);
+		count = space_run(&ok);
 	printf("count %lu\n", count);
 	fflush(stdout);
 	/* no exit handlers: the parent's world is not the child's */
@@ -1478,7 +1666,7 @@ static bool first_reports_report(struct job *j)
 	return ok;
 }
 
-/* A space's result over all its jobs: the number of sequences, the first sequence of each fault. */
+/* A space's result: the number of sequences, the first sequence of each fault. */
 static bool space_report(int s, struct job *jobs, int njobs)
 {
 	char seen[FAULTS][128] = {};
@@ -1530,8 +1718,8 @@ int main(int argc, char **argv)
 	jobs[njobs++] =
 		(struct job){ .space = SINGLE_HOP_2, .scenario = -1, .first_reports = true };
 	for (int s = 0; s < (int)array_size(spaces); s++)
-		for (int e = 0; e < job_events(s); e++)
-			jobs[njobs++] = (struct job){ .space = s, .first = e, .scenario = -1 };
+		if (spaces[s].steps)
+			jobs[njobs++] = (struct job){ .space = s, .scenario = -1 };
 
 	if (!jobs_run(jobs, njobs, cpus < 2 ? 2 : cpus > 16 ? 16 : cpus))
 		return 1;

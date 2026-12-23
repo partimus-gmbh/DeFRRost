@@ -45,6 +45,8 @@
 #ifndef _FRR_TEST_BGP_VPN_LEAK_H
 #define _FRR_TEST_BGP_VPN_LEAK_H
 
+#include "northbound.h"
+
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_ecommunity.h"
@@ -130,5 +132,12 @@ extern void __wrap_vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *old_rd
 				       const struct prefix_rd *new_rd);
 extern void __real_vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *old_rd,
 				       const struct prefix_rd *new_rd);
+/* asked once for each tree the program commits */
+extern int __wrap_bgp_model_instance_rules(const struct nb_config *candidate,
+					   const struct nb_config_cbs *changes, char *errmsg,
+					   size_t errmsg_len);
+extern int __real_bgp_model_instance_rules(const struct nb_config *candidate,
+					   const struct nb_config_cbs *changes, char *errmsg,
+					   size_t errmsg_len);
 
 #endif /* _FRR_TEST_BGP_VPN_LEAK_H */

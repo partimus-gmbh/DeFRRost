@@ -573,35 +573,60 @@ static void check(enum step step, enum who row_before)
 		due("a peer in the row of zebra", now.peer, false);
 }
 
-/*
- * False: the event can not happen here. The queue stays for the next event:
- * keep.
- */
-static bool step_do(enum step step, bool keep)
+/* Whether the event can happen here. */
+static bool step_possible(enum step step)
+{
+	switch (step) {
+	case S_A_COMES:
+		return !now.a;
+	case S_A_GOES:
+		return now.a;
+	case S_B_COMES:
+		return !now.b;
+	case S_B_GOES:
+		return now.b;
+	case S_LOCAL_1:
+	case S_LOCAL_3:
+	case S_RD:
+		return true;
+	case S_LOCAL_GOES:
+		return now.local;
+	case S_LOCAL_INACTIVE:
+		return now.local && now.kind != K_MAC && now.kind != K_STATIC;
+	case S_BYPASS:
+		return now.kind == K_SEGMENT;
+	case S_WAIT:
+		return !now.waits;
+	case S_END:
+		return now.waits;
+	case S_COUNT:
+		break;
+	}
+	assert(!"no such event");
+}
+
+/* An event that can happen here. The queue stays for the next event: keep. */
+static void step_do(enum step step, bool keep)
 {
 	enum who row = row_told();
 
 	switch (step) {
 	case S_A_COMES:
-	case S_B_COMES: {
-		bool *there = step == S_A_COMES ? &now.a : &now.b;
-
-		if (*there)
-			return false;
-		*there = true;
-		receive(step == S_A_COMES ? A : B);
+		now.a = true;
+		receive(A);
 		break;
-	}
+	case S_B_COMES:
+		now.b = true;
+		receive(B);
+		break;
 	case S_A_GOES:
-	case S_B_GOES: {
-		bool *there = step == S_A_GOES ? &now.a : &now.b;
-
-		if (!*there)
-			return false;
-		*there = false;
-		withdraw(step == S_A_GOES ? A : B);
+		now.a = false;
+		withdraw(A);
 		break;
-	}
+	case S_B_GOES:
+		now.b = false;
+		withdraw(B);
+		break;
 	case S_LOCAL_1:
 		local_tell(1);
 		break;
@@ -609,35 +634,21 @@ static bool step_do(enum step step, bool keep)
 		local_tell(3);
 		break;
 	case S_LOCAL_GOES:
-		if (!now.local)
-			return false;
 		local_gone();
 		break;
 	case S_LOCAL_INACTIVE:
-		/* a word that is late is what it is about */
-		if (!now.local || !now.slow || now.kind == K_MAC || now.kind == K_STATIC)
-			return false;
 		local_inactive();
 		break;
 	case S_RD:
-		/* nothing for zebra: the late queue has it on a segment alone */
-		if (now.slow && now.kind != K_SEGMENT)
-			return false;
 		rd_changes();
 		break;
 	case S_BYPASS:
-		if (now.kind != K_SEGMENT)
-			return false;
 		bypass_set(!now.bypass);
 		break;
 	case S_WAIT:
-		if (now.waits)
-			return false;
 		wait_open();
 		break;
 	case S_END:
-		if (!now.waits)
-			return false;
 		wait_end();
 		break;
 	case S_COUNT:
@@ -647,26 +658,50 @@ static bool step_do(enum step step, bool keep)
 	if (!keep)
 		queue_out();
 	check(step, row);
-	return true;
+}
+
+/*
+ * A sequence of events, and at each place the later ones that could happen
+ * there too: the sequences that begin the same way and go on with one of them
+ * are still to run.
+ */
+struct sequence {
+	enum step steps[STEPS];
+	uint32_t others[STEPS];
+	/* the places before this one are given, the rest takes the first event that can happen */
+	size_t given;
+};
+
+static void take_first(struct sequence *seq, size_t at)
+{
+	seq->steps[at] = ffs(seq->others[at]) - 1;
+	seq->others[at] &= ~(1U << seq->steps[at]);
 }
 
 /*
  * One sequence from an open wait, and back to nothing. What was selected
  * before the wait began is nothing, or A.
  */
-static bool sequence_run(const enum step *steps, bool selected_before)
+static void sequence_run(struct sequence *seq, bool selected_before)
 {
 	enum who selected;
-	bool taken = true;
 
 	if (selected_before)
 		step_do(S_A_COMES, false);
 	wait_open();
-	for (size_t i = 0; i < STEPS && taken && !bad[0]; i++) {
-		taken = step_do(steps[i], now.slow && i % 2 == 0 && i + 1 < STEPS);
+	bad_steps = 0;
+	for (size_t i = 0; i < STEPS && !bad[0]; i++) {
+		if (i >= seq->given) {
+			seq->others[i] = 0;
+			for (enum step step = 0; step < S_COUNT; step++)
+				if (step_possible(step))
+					seq->others[i] |= 1U << step;
+			take_first(seq, i);
+		}
+		step_do(seq->steps[i], now.slow && i % 2 == 0 && i + 1 < STEPS);
 		bad_steps = i + 1;
 	}
-	if (taken && !bad[0] && now.waits)
+	if (!bad[0] && now.waits)
 		step_do(S_END, false);
 
 	if (now.waits)
@@ -680,7 +715,7 @@ static bool sequence_run(const enum step *steps, bool selected_before)
 		bypass_set(false);
 	drain();
 	queue_out();
-	if (taken && !bad[0]) {
+	if (!bad[0]) {
 		due("the row of zebra in the end", now.row, NONE);
 		due("a peer in the row of zebra in the end", now.peer, false);
 	}
@@ -688,45 +723,54 @@ static bool sequence_run(const enum step *steps, bool selected_before)
 	now.selected = now.row = NONE;
 	given("nothing left of a sequence",
 	      !deferred(&selected) && selected == NONE && !local_in_bd() && !local_in_global());
-	return taken;
+}
+
+/*
+ * The next sequence, after one that ran up to its first `ran` events: the
+ * last place where another event could happen gets it. False: there is none.
+ */
+static bool sequence_next(struct sequence *seq, size_t ran)
+{
+	for (size_t i = ran; i > 0; i--) {
+		if (!seq->others[i - 1])
+			continue;
+		take_first(seq, i - 1);
+		seq->given = i;
+		return true;
+	}
+	return false;
 }
 
 static void sequence_cases(void)
 {
 	for (size_t run = 0; run < 2 * K_COUNT; run++) {
-		size_t total = 2, ran = 0, wrong = 0;
+		size_t ran = 0, wrong = 0;
 		char first[1024] = "";
-		size_t kinds;
 
 		now.slow = run >= K_COUNT;
 		now.kind = run % K_COUNT;
-		kinds = now.kind == K_SEGMENT ? S_COUNT : S_BYPASS;
-		for (size_t i = 0; i < STEPS; i++)
-			total *= kinds;
-		for (size_t number = 0; number < total; number++) {
-			enum step steps[STEPS];
-			bool selected_before = number % 2;
-			size_t rest = number / 2;
+		for (size_t before = 0; before < 2; before++) {
+			struct sequence seq = {};
 
-			for (size_t i = 0; i < STEPS; i++, rest /= kinds)
-				steps[i] = rest % kinds;
-			if (sequence_run(steps, selected_before))
+			do {
+				sequence_run(&seq, before);
 				ran++;
-			if (!bad[0])
-				continue;
-			if (!wrong++) {
-				if (selected_before)
-					strlcat(first, "with A selected before: ", sizeof(first));
-				for (size_t i = 0; i < bad_steps; i++)
-					snprintfrr(first + strlen(first),
-						   sizeof(first) - strlen(first), "%s%s",
-						   i ? ", " : "", step_names[steps[i]]);
-				strlcat(first, ":", sizeof(first));
-				strlcat(first, bad, sizeof(first));
-			}
-			bad[0] = '\0';
+				if (!bad[0])
+					continue;
+				if (!wrong++) {
+					if (before)
+						strlcat(first,
+							"with A selected before: ", sizeof(first));
+					for (size_t i = 0; i < bad_steps; i++)
+						snprintfrr(first + strlen(first),
+							   sizeof(first) - strlen(first), "%s%s",
+							   i ? ", " : "", step_names[seq.steps[i]]);
+					strlcat(first, ":", sizeof(first));
+					strlcat(first, bad, sizeof(first));
+				}
+				bad[0] = '\0';
+			} while (sequence_next(&seq, bad_steps));
 		}
-		given("sequences of the host", ran > 0);
 		printf("evpn local deferred, every sequence of events of %s%s: %s\n",
 		       kind_names[now.kind], now.slow ? ", a slow queue" : "",
 		       wrong ? "failed" : "OK");

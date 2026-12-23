@@ -869,6 +869,11 @@ static struct world world_of(int i)
 	return (struct world){ i / (N_VRF_PAIRS * 2), i / 2 % N_VRF_PAIRS, i % 2 };
 }
 
+static int index_of(const struct world *w)
+{
+	return (w->decl * N_VRF_PAIRS + w->vrfs) * 2 + w->mode;
+}
+
 static bool vrf_state_same(const struct vrf_state *a, const struct vrf_state *b)
 {
 	return a->kind == b->kind &&
@@ -1230,6 +1235,40 @@ static void run(struct zstate *z, const struct world *w0, const struct world *w1
 	zevpn_l3_plan_free(&plan);
 }
 
+/*
+ * Where a walk stood in a world: zebra, the numbering, and what the world
+ * says of itself. From two such places that are the same, byte by byte, the
+ * rest goes the same way, so the walk goes on from the first alone.
+ */
+struct place {
+	struct zstate z;
+	struct numbered numbered;
+	struct zevpn_vrf_ref asked, bound[2];
+};
+
+static void place_of(struct place *at, const struct zstate *z, const struct numbered *numbered,
+		     const struct world *w)
+{
+	memset(at, 0, sizeof(*at));
+	at->z = *z;
+	at->numbered = *numbered;
+	at->asked = asked_in(w);
+	at->bound[0] = bound_in(w, 0);
+	at->bound[1] = bound_in(w, 1);
+}
+
+/* Whether the place is one of *seen, a dynamic array, and one of them from now on. */
+static bool place_seen(struct place **seen, const struct place *at)
+{
+	const struct place *old;
+
+	darr_foreach_p (*seen, old)
+		if (!memcmp(old, at, sizeof(*at)))
+			return true;
+	*darr_append(*seen) = *at;
+	return false;
+}
+
 /* the world after event e of w, false for no event of w */
 #define N_EVENTS (N_DECLS + N_VRF_PAIRS + 1)
 
@@ -1263,10 +1302,13 @@ static void from_nothing(struct zstate *z, const struct world *w, unsigned long 
 
 static void l3_events(void)
 {
+	static unsigned long long after[N_WORLDS];
+	static struct place *seen[N_WORLDS];
 	unsigned long long cells = 0, sequences = 0, refused = 0;
 	struct zstate z0, z1, z2;
 	struct world w0, w1, w2;
 	bool sequences_ok, ok;
+	struct place at;
 	int i, e1, e2;
 
 	violated = false;
@@ -1302,6 +1344,12 @@ static void l3_events(void)
 				continue;
 			z1 = z0;
 			run(&z1, &w0, &w1, &numbered2[w0.decl][w1.decl], sequences);
+			place_of(&at, &z1, &numbered2[w0.decl][w1.decl], &w1);
+			if (place_seen(&seen[index_of(&w1)], &at)) {
+				sequences += after[index_of(&w1)];
+				continue;
+			}
+			after[index_of(&w1)] = 0;
 			for (e2 = 0; e2 < N_EVENTS; e2++) {
 				if (!event_of(&w1, e2, &w2))
 					continue;
@@ -1309,9 +1357,12 @@ static void l3_events(void)
 				run(&z2, &w1, &w2, &numbered3[w0.decl][w1.decl][w2.decl],
 				    sequences);
 				sequences++;
+				after[index_of(&w1)]++;
 			}
 		}
 	}
+	for (i = 0; i < N_WORLDS; i++)
+		darr_free(seen[i]);
 	sequences_ok = !violated && sequences == 7529360;
 	if (!sequences_ok)
 		fprintf(stderr, "cells %llu, sequences %llu\n", cells, sequences);
@@ -1324,15 +1375,23 @@ static void l3_events(void)
  */
 static void l3_pairs(void)
 {
+	/* per declaration and mode, which the pairs read of the first world beside its place */
+	static struct place *seen[N_DECLS][2];
 	unsigned long long pairs = 0;
 	struct world w0, w1;
 	struct zstate z0, z1;
+	struct place at;
 	int i, j;
 
 	violated = false;
 	for (i = 0; i < N_WORLDS; i++) {
 		w0 = world_of(i);
 		from_nothing(&z0, &w0, i);
+		place_of(&at, &z0, &numbered1[w0.decl], &w0);
+		if (place_seen(&seen[w0.decl][w0.mode], &at)) {
+			pairs += w0.mode ? N_WORLDS / 2 : N_WORLDS;
+			continue;
+		}
 		for (j = 0; j < N_WORLDS; j++) {
 			w1 = world_of(j);
 			/* the mode never goes back */
@@ -1342,6 +1401,10 @@ static void l3_pairs(void)
 			run(&z1, &w0, &w1, &numbered2[w0.decl][w1.decl], pairs);
 			pairs++;
 		}
+	}
+	for (i = 0; i < N_DECLS; i++) {
+		darr_free(seen[i][0]);
+		darr_free(seen[i][1]);
 	}
 	check("binding: every world to every world in one run", !violated && pairs == 6571200);
 }
@@ -1852,25 +1915,66 @@ static void l2_from_nothing(const struct l2_space *space, struct l2_state *z,
 		violation(space->name, "a second run acts", w->inv);
 }
 
-/* Every world to every world in one run. */
+/* What a settled world is for the runs from it, beside its inventory. */
+struct l2_place {
+	struct l2_state z;
+	int selection;
+	int due[2];
+	const void *device[2];
+};
+
+static bool l2_state_eq(const struct l2_state *a, const struct l2_state *b)
+{
+	return a->held == b->held && a->number == b->number && a->next == b->next &&
+	       l2_elems_eq(a->set, a->n_set, b->set, b->n_set);
+}
+
+static bool l2_place_eq(const struct l2_place *a, const struct l2_place *b)
+{
+	return l2_state_eq(&a->z, &b->z) && a->selection == b->selection &&
+	       a->due[0] == b->due[0] && a->due[1] == b->due[1] && a->device[0] == b->device[0] &&
+	       a->device[1] == b->device[1];
+}
+
+/*
+ * Every world to every world in one run. Many worlds of an inventory are the
+ * same once zebra settled in them (a carrier that does not count, a VNI that
+ * no bridge domain has): the runs from them are the same as well, and made
+ * from the first of them.
+ */
 static void l2_pairs(const struct l2_space *space, const char *name, unsigned long long want)
 {
 	int per_inv = space->n_worlds / space->n_invs, i, j, a, b;
 	struct l2_call call = { .run = ZEVPN_L2_RUN_PASS };
 	struct zevpn_inst_entry entries[2];
+	struct l2_place seen[150];
 	unsigned long long pairs = 0;
 	struct zevpn_l2_plan plan;
 	struct l2_state z0, z1;
 	struct l2_world w0, w1;
+	unsigned int n, k, n_seen = 0;
 	const char *wrong;
-	unsigned int n;
 
+	assert(per_inv <= (int)array_size(seen));
 	violated = false;
 	for (i = 0; i < space->n_worlds; i++) {
 		w0 = l2_world_of(space, i);
 		a = i / per_inv;
 		assert(a == w0.inv);
 		l2_from_nothing(space, &z0, &w0);
+		if (i % per_inv == 0)
+			n_seen = 0;
+		seen[n_seen].z = z0;
+		seen[n_seen].selection = w0.selection;
+		for (k = 0; k < 2; k++)
+			seen[n_seen].due[k] = l2_due_in(space, &w0, k, &seen[n_seen].device[k]);
+		for (k = 0; k < n_seen && !l2_place_eq(&seen[k], &seen[n_seen]); k++)
+			;
+		if (k < n_seen) {
+			pairs += space->n_worlds;
+			continue;
+		}
+		n_seen++;
 		for (b = 0; b < space->n_invs; b++) {
 			const uint64_t *incarnations = space->second[a][b].stored;
 
@@ -1895,12 +1999,6 @@ static void l2_pairs(const struct l2_space *space, const char *name, unsigned lo
 	if (pairs != want)
 		fprintf(stderr, "%s: %llu pairs\n", space->name, pairs);
 	check(name, !violated && pairs == want);
-}
-
-static bool l2_state_eq(const struct l2_state *a, const struct l2_state *b)
-{
-	return a->held == b->held && a->number == b->number &&
-	       l2_elems_eq(a->set, a->n_set, b->set, b->n_set);
 }
 
 /*
