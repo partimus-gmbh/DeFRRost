@@ -1557,9 +1557,14 @@ void netlink_tc_look_hook(struct tc_look_read *r, enum tc_filter_parent hook)
 	r->filled = false;
 }
 
-static bool tc_look_same_group(const struct zebra_tc_key *a, const struct zebra_tc_key *b)
+/*
+ * A preference of a chain has one protocol and one kind at a time. With others
+ * it is a new one, which came while the kernel told its filters.
+ */
+static bool tc_look_same_group(const struct zebra_tc_seen *a, const struct zebra_tc_seen *b)
 {
-	return a->chain == b->chain && a->pref == b->pref;
+	return a->key.chain == b->key.chain && a->key.pref == b->key.pref &&
+	       a->key.protocol == b->key.protocol && a->kind == b->kind;
 }
 
 /* A head that no filter came behind stands for the preference. */
@@ -1602,7 +1607,7 @@ int netlink_tc_look_filter(struct nlmsghdr *h, int startup, void *arg)
 		seen.kind = ZEBRA_TC_KIND_FW;
 
 	if (!tb[TCA_OPTIONS] && !seen.key.handle) {
-		if (r->filled && tc_look_same_group(&r->filled_key, &seen.key))
+		if (r->filled && tc_look_same_group(&r->filled_by, &seen))
 			return 0;
 		netlink_tc_look_hook_end(r);
 		r->head = seen;
@@ -1610,11 +1615,11 @@ int netlink_tc_look_filter(struct nlmsghdr *h, int startup, void *arg)
 		return 0;
 	}
 
-	if (r->head_held && tc_look_same_group(&r->head.key, &seen.key))
+	if (r->head_held && tc_look_same_group(&r->head, &seen))
 		r->head_held = false;
 	netlink_tc_look_hook_end(r);
 	r->filled = true;
-	r->filled_key = seen.key;
+	r->filled_by = seen;
 	if (tb[TCA_OPTIONS])
 		tc_look_content(&seen, tb[TCA_KIND], tb[TCA_OPTIONS]);
 	else
