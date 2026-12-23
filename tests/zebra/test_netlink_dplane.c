@@ -1478,7 +1478,9 @@ static void table_refused_in_words(struct fake_sock *f, const struct nlmsghdr *h
 /*
  * The kernel refuses a dump of VLANs with an error message, as for a port
  * that has just left its bridge: the read has the errno and zebra logs no
- * error, its asker tells of it. A refused neighbor dump is logged, the
+ * error, its asker tells of it. So it is with a device that has no qdisc or
+ * is gone, but not with the qdiscs of all devices, which are read as at the
+ * start. A refused neighbor dump is logged, the
  * errno and the kernel's words. Of a dump of VLANs at the start, for which
  * nobody else tells the words, these are. A family of generic netlink can
  * have the number of any of these types: its errors are logged as ever.
@@ -1497,6 +1499,10 @@ static void vlan_read_refused_quietly(void)
 		{ false, RTM_GETNEIGH, false, EINVAL, 2 },
 		{ false, RTM_GETVLAN, false, EINVAL, 0 },
 		{ false, RTM_GETVLAN, true, EINVAL, 1 },
+		{ false, RTM_GETQDISC, false, ENOENT, 0 },
+		{ false, RTM_GETQDISC, false, ENODEV, 0 },
+		{ false, RTM_GETQDISC, true, ENOENT, 2 },
+		{ false, RTM_GETQDISC, true, ENODEV, 2 },
 		{ false, RTM_GETNEXTHOP, true, EINVAL, 1 },
 		{ false, RTM_DELNEIGH, false, EINVAL, 1 },
 		{ false, RTM_NEWROUTE, false, ESRCH, 1 },
