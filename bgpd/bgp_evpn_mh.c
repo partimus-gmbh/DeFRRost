@@ -3441,6 +3441,23 @@ static struct bgp_evpn_es_vrf *bgp_evpn_es_vrf_find(struct bgp_evpn_es *es,
 	return RB_FIND(bgp_es_vrf_rb_head, &bgp_vrf->es_vrf_rb_tree, &es_vrf);
 }
 
+/*
+ * The numbers of the L3 NHGs of an ES-VRF, both or none: zebra may not have said
+ * yet which are free, or all are taken. The host routes go by next hop then
+ * (bgp_evpn_es_vrf_use_nhg()). Returns whether it has numbers.
+ */
+static bool bgp_evpn_es_vrf_nhg_ids_draw(struct bgp_evpn_es_vrf *es_vrf)
+{
+	es_vrf->nhg_id = bgp_nhg_id_alloc();
+	es_vrf->v6_nhg_id = es_vrf->nhg_id ? bgp_nhg_id_alloc() : 0;
+	if (es_vrf->v6_nhg_id)
+		return true;
+
+	bgp_nhg_id_free(es_vrf->nhg_id);
+	es_vrf->nhg_id = 0;
+	return false;
+}
+
 /* allocate a new ES-VRF and setup L3NHG for it */
 static struct bgp_evpn_es_vrf *bgp_evpn_es_vrf_create(struct bgp_evpn_es *es,
 						      struct bgp *bgp_vrf)
@@ -3462,8 +3479,7 @@ static struct bgp_evpn_es_vrf *bgp_evpn_es_vrf_create(struct bgp_evpn_es *es,
 	listnode_add(es->es_vrf_list, &es_vrf->es_listnode);
 
 	/* setup the L3 NHG id for the ES */
-	es_vrf->nhg_id = bgp_nhg_id_alloc();
-	es_vrf->v6_nhg_id = bgp_nhg_id_alloc();
+	bgp_evpn_es_vrf_nhg_ids_draw(es_vrf);
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
 		zlog_debug("es %s vrf %u nhg %u v6_nhg %d create", es->esi_str,
@@ -3613,6 +3629,7 @@ void bgp_evpn_es_evi_vrf_ref(struct evpn_bd *vpn)
  *   all the PEs attached to the VRF are down) do not install the route
  *   in zebra.
  * - if L3NHG has been activated install the route via that L3NHG
+ * - if it has no number for the L3NHG, as 1.
  */
 void bgp_evpn_es_vrf_use_nhg(struct bgp *bgp_vrf, const esi_t *esi, bool *use_l3nhg,
 			     bool *is_l3nhg_active, struct bgp_evpn_es_vrf **es_vrf_p)
@@ -3628,7 +3645,8 @@ void bgp_evpn_es_vrf_use_nhg(struct bgp *bgp_vrf, const esi_t *esi, bool *use_l3
 		return;
 
 	es_vrf = bgp_evpn_es_vrf_find(es, bgp_vrf);
-	if (!es_vrf)
+	/* without a number there is no group, now or later: not one that is not active */
+	if (!es_vrf || !es_vrf->nhg_id)
 		return;
 
 	*use_l3nhg = true;
@@ -5829,6 +5847,27 @@ static void bgp_evpn_es_vrf_paths_reinstall(struct bgp_evpn_es_vrf *es_vrf)
 			continue;
 		bgp_evpn_route_entry_install_if_vrf_match(es_vrf->bgp_vrf, es_info->pi, 1);
 	}
+}
+
+void bgp_evpn_mh_nhg_window_told(struct nhg_window window)
+{
+	struct bgp_evpn_es *es;
+	struct bgp_evpn_es_vrf *es_vrf;
+	struct listnode *node;
+
+	if (!bgp_nhg_window_told(window))
+		return;
+
+	RB_FOREACH (es, bgp_es_rb_head, &bgp_mh_info->es_rb_tree)
+		for (ALL_LIST_ELEMENTS_RO(es->es_vrf_list, node, es_vrf)) {
+			if (es_vrf->nhg_id || !bgp_evpn_es_vrf_nhg_ids_draw(es_vrf) ||
+			    !bgp_mh_info->host_routes_use_l3nhg)
+				continue;
+			/* as when the setting goes on: first the group, then its routes */
+			if (CHECK_FLAG(es_vrf->flags, BGP_EVPNES_VRF_NHG_ACTIVE))
+				bgp_evpn_l3nhg_zebra_add(es_vrf);
+			bgp_evpn_es_vrf_paths_reinstall(es_vrf);
+		}
 }
 
 /*

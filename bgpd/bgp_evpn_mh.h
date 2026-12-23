@@ -492,6 +492,12 @@ extern void bgp_evpn_mh_config_reset(void);
  * per EAD-ES fragment. Equal to the setting: nothing.
  */
 extern void bgp_evpn_mh_use_l3nhg_change(bool use);
+
+/*
+ * zebra said of which numbers it has no group. The first ones count for bgpd's
+ * life: the L3 NHGs that have no number yet get theirs.
+ */
+extern void bgp_evpn_mh_nhg_window_told(struct nhg_window window);
 extern void bgp_evpn_mh_evi_per_es_frag_change(uint32_t limit);
 
 #endif /* _FRR_BGP_EVPN_MH_H */

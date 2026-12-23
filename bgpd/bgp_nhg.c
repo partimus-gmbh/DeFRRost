@@ -18,8 +18,8 @@
  * PS: Currently EVPN host routes is the only app using L3 NHG for fast
  * failover of remote ES links.
  ***************************************************************************/
-static bitfield_t bgp_nh_id_bitmap;
-static uint32_t bgp_nhg_start;
+/* The one owner of the numbers: one means the same group as long as bgpd lives */
+static struct nhg_numbers bgp_nhg_numbers;
 
 /* XXX - currently we do nothing on the callbacks */
 static void bgp_nhg_add_cb(const char *name)
@@ -52,7 +52,6 @@ static void bgp_nhg_zebra_init(void)
 		return;
 
 	bgp_nhg_zebra_inited = true;
-	bgp_nhg_start = zclient_get_nhg_start(ZEBRA_ROUTE_BGP);
 	nexthop_group_init(bgp_nhg_add_cb, bgp_nhg_modify_cb,
 			   bgp_nhg_add_nexthop_cb, bgp_nhg_del_nexthop_cb,
 			   bgp_nhg_del_cb);
@@ -60,40 +59,37 @@ static void bgp_nhg_zebra_init(void)
 
 void bgp_nhg_init(void)
 {
-	uint32_t id_max;
-
-	id_max = MIN(ZEBRA_NHG_PROTO_SPACING - 1, 16 * 1024);
-	bf_init(bgp_nh_id_bitmap, id_max);
-	bf_assign_zero_index(bgp_nh_id_bitmap);
-
-	if (BGP_DEBUG(nht, NHT) || BGP_DEBUG(evpn_mh, EVPN_MH_ES))
-		zlog_debug("bgp nhg range %u - %u", bgp_nhg_start + 1,
-			   bgp_nhg_start + id_max);
+	/* zebra says the numbers, bgp_nhg_window_told() */
+	bgp_nhg_numbers = (struct nhg_numbers){};
 }
 
 void bgp_nhg_finish(void)
 {
-	bf_free(bgp_nh_id_bitmap);
+	nhg_numbers_fini(&bgp_nhg_numbers);
+}
+
+bool bgp_nhg_window_told(struct nhg_window window)
+{
+	if (!nhg_numbers_told(&bgp_nhg_numbers, window))
+		return false;
+
+	if (BGP_DEBUG(nht, NHT) || BGP_DEBUG(evpn_mh, EVPN_MH_ES))
+		zlog_debug("bgp nhg range %u - %u", window.first, window.last);
+	return true;
+}
+
+struct nhg_window bgp_nhg_window(void)
+{
+	return bgp_nhg_numbers.window;
 }
 
 uint32_t bgp_nhg_id_alloc(void)
 {
-	uint32_t nhg_id = 0;
-
 	bgp_nhg_zebra_init();
-	bf_assign_index(bgp_nh_id_bitmap, nhg_id);
-	if (nhg_id)
-		nhg_id += bgp_nhg_start;
-
-	return nhg_id;
+	return nhg_numbers_draw(&bgp_nhg_numbers);
 }
 
 void bgp_nhg_id_free(uint32_t nhg_id)
 {
-	if (!nhg_id || (nhg_id <= bgp_nhg_start))
-		return;
-
-	nhg_id -= bgp_nhg_start;
-
-	bf_release_index(bgp_nh_id_bitmap, nhg_id);
+	nhg_numbers_give_back(&bgp_nhg_numbers, nhg_id);
 }
