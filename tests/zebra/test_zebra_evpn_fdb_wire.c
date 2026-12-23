@@ -39,6 +39,7 @@
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
+#include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
@@ -160,6 +161,24 @@ __typeof__(zsvc_vni_default_gateway_as_static) __wrap_zsvc_vni_default_gateway_a
 bool __wrap_zsvc_vni_default_gateway_as_static(vni_t vni)
 {
 	return gateway_static;
+}
+
+__typeof__(zsvc_adv_begin) __wrap_zsvc_adv_begin, __real_zsvc_adv_begin;
+__typeof__(zsvc_adv_warn_delay) __wrap_zsvc_adv_warn_delay;
+
+/* a disagreement of the services waits for its warning, and one was looked for */
+static bool warning_waits, warning_due;
+
+void __wrap_zsvc_adv_begin(bool all, bool commit)
+{
+	if (all)
+		warning_due = true;
+	__real_zsvc_adv_begin(all, commit);
+}
+
+long __wrap_zsvc_adv_warn_delay(void)
+{
+	return warning_waits ? 0 : -1;
 }
 
 static int count_objects(void *arg, struct memgroup *mg, struct memtype *mt)
@@ -791,6 +810,15 @@ static void other_mac_answered(struct event *event)
 	event_add_event(zrouter.master, other_mac_answered, NULL, 0, NULL);
 }
 
+static void vni_advertised(struct event *event)
+{
+	busy = !warning_due && busy_msec() < 2500;
+	if (!busy)
+		return;
+	zebra_evpn_adv_schedule(evpn, false);
+	event_add_event(zrouter.master, vni_advertised, NULL, 0, NULL);
+}
+
 /* zebra's loop puts what is ready in front of timers that are due */
 static void turns(void)
 {
@@ -832,6 +860,11 @@ static void turns(void)
 	answer();
 	ops[0] = '\0';
 	check("the two MACs go", "", "none", "none");
+
+	warning_waits = true;
+	busy_with(vni_advertised);
+	warning_waits = false;
+	result("a warning is due while VNIs are advertised again", warning_due);
 }
 
 static void zebra_stops(void)

@@ -121,6 +121,7 @@ for case in [
     "a refused MAC has its turn while others are answered",
     "an earlier turn does not wait for a later one",
     "the two MACs go",
+    "a warning is due while VNIs are advertised again",
     "a route before the stop",
     "the stop sends what is due",
     "a change behind the stop",
