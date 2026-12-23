@@ -6569,9 +6569,9 @@ struct zebra_dplane_ctx *dplane_tagged_tc_ctx(enum dplane_tc_own_ask ask, ifinde
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_tag_class = tag_class;
 	ctx->zd_tag_id = tag_id;
-	/* a look asks for the qdisc and then for the filters of two hooks */
+	/* a look asks for the qdisc, for the filters of two hooks and for the qdisc again */
 	dplane_ctx_ns_init_requests(ctx, zebra_ns_get(),
-				    ask == DPLANE_TC_OWN_LOOK ? 1 + 2 * NETLINK_TABLE_TRIES : 1);
+				    ask == DPLANE_TC_OWN_LOOK ? 2 + 2 * NETLINK_TABLE_TRIES : 1);
 
 	own = XCALLOC(MTYPE_DP_TC_OWN, sizeof(*own));
 	own->ask = ask;

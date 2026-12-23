@@ -241,7 +241,8 @@ struct zebra_tc_look {
 	/*
 	 * 0: the look is whole. Else an errno, and the rest is not to be used.
 	 * EBADMSG for an answer that could not be read, EIO for one that did not
-	 * come, ENODATA if the kernel was not asked.
+	 * come, ENODATA if the kernel was not asked, EAGAIN if another qdisc
+	 * stood there at the end than at the start.
 	 */
 	int error;
 	enum zebra_tc_place place;
@@ -259,6 +260,9 @@ struct zebra_tc_look {
 	unsigned int others_count;
 	unsigned int others_marking;
 };
+
+/* Whether both looks found the same at the ingress place, a shared block too. */
+bool zebra_tc_look_same_place(const struct zebra_tc_look *a, const struct zebra_tc_look *b);
 
 /* Take a filter that was read into the look: its row, or somebody else's. */
 void zebra_tc_look_add(struct zebra_tc_look *look, struct zebra_tc_seen *seen);

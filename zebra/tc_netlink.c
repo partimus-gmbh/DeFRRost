@@ -1649,22 +1649,23 @@ static int tc_own_talk(struct nlsock *nl, const struct zebra_dplane_info *dp_inf
 }
 
 /*
- * What stands at the ingress place. The kernel's word that nothing does, or
+ * What stands at the ingress place, into look->place, asked with the number
+ * seq. The kernel's word that nothing does, or
  * that there is no such device, is an answer. The place comes as a message of
  * its own before the acknowledgement. That alone says that nothing stands there
  * any more: a device that had a qdisc there keeps the place when it is deleted,
  * and the kernel leaves an empty one out of what it tells.
  */
-static void tc_own_place(struct nlsock *nl, const struct zebra_dplane_info *dp_info,
-			 struct tc_look_read *r)
+static void tc_own_place(struct nlsock *nl, const struct zebra_dplane_info *dp_info, uint32_t seq,
+			 struct zebra_tc_look *look)
 {
-	struct netlink_read rd = netlink_read_reserved(dp_info, NETLINK_EXPECT_ONE);
-	struct zebra_tc_look *look = r->look;
+	struct netlink_read rd = { .seq = seq, .expect = NETLINK_EXPECT_ONE };
+	struct tc_look_read r = { .look = look };
 	union tc_own_buf req;
 	int err;
 
 	err = tc_own_talk(nl, dp_info, &req, netlink_tc_place_get(look->ifindex, &req, sizeof(req)),
-			  &rd, netlink_tc_look_place, r);
+			  &rd, netlink_tc_look_place, &r);
 	if (err == -ENOENT)
 		look->place = ZEBRA_TC_PLACE_NONE;
 	else if (err == -ENODEV)
@@ -1675,7 +1676,7 @@ static void tc_own_place(struct nlsock *nl, const struct zebra_dplane_info *dp_i
 		look->place = ZEBRA_TC_PLACE_NONE;
 	else {
 		/* the acknowledgement, so that it is not left on the socket */
-		rd = netlink_read_reserved(dp_info, NETLINK_EXPECT_ONE);
+		rd = (struct netlink_read){ .seq = seq, .expect = NETLINK_EXPECT_ONE };
 		netlink_parse_read(netlink_talk_filter, nl, dp_info, &rd, false, NULL, &err);
 	}
 }
@@ -1706,21 +1707,41 @@ static void tc_own_hook(struct nlsock *nl, const struct zebra_dplane_info *dp_in
 	netlink_tc_look_hook_end(r);
 }
 
+/*
+ * The questions of a look are several, and the qdisc says how the filters are
+ * read and which hooks there are. So it is asked for again behind them: if
+ * another one stands there now, nobody can say whose filters were read.
+ * Somebody who puts the first one back meanwhile is not noticed here, the
+ * kernel tells every listener of the qdiscs that went.
+ */
 static void tc_own_look(struct nlsock *nl, const struct zebra_dplane_info *dp_info,
 			struct zebra_tc_look *look)
 {
+	const uint32_t hooks_seq = dp_info->seq + 1;
+	struct zebra_tc_look again = { .ifindex = look->ifindex };
 	struct tc_look_read r = { .look = look };
+	bool ingress, egress;
 
-	tc_own_place(nl, dp_info, &r);
+	tc_own_place(nl, dp_info, dp_info->seq, look);
 	/* no question about filters tells that there is no qdisc */
 	if (look->error ||
 	    (look->place != ZEBRA_TC_PLACE_CLSACT && look->place != ZEBRA_TC_PLACE_INGRESS))
 		return;
-	if (!look->shared_ingress)
-		tc_own_hook(nl, dp_info, dp_info->seq + 1, TC_FILTER_PARENT_CLSACT_INGRESS, &r);
-	if (!look->error && !look->shared_egress && look->place == ZEBRA_TC_PLACE_CLSACT)
-		tc_own_hook(nl, dp_info, dp_info->seq + 1 + NETLINK_TABLE_TRIES,
+	ingress = !look->shared_ingress;
+	egress = !look->shared_egress && look->place == ZEBRA_TC_PLACE_CLSACT;
+	if (ingress)
+		tc_own_hook(nl, dp_info, hooks_seq, TC_FILTER_PARENT_CLSACT_INGRESS, &r);
+	if (!look->error && egress)
+		tc_own_hook(nl, dp_info, hooks_seq + NETLINK_TABLE_TRIES,
 			    TC_FILTER_PARENT_CLSACT_EGRESS, &r);
+	if (look->error || (!ingress && !egress))
+		return;
+
+	tc_own_place(nl, dp_info, hooks_seq + 2 * NETLINK_TABLE_TRIES, &again);
+	if (again.error)
+		look->error = again.error;
+	else if (!zebra_tc_look_same_place(look, &again))
+		look->error = EAGAIN;
 }
 
 void kernel_tc_own(struct zebra_dplane_ctx *ctx)
