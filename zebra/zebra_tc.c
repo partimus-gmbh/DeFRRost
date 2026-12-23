@@ -775,6 +775,7 @@ static void zebra_tc_qdisc_ask(bool startup)
 		zebra_tc_qdisc_reads--;
 	zebra_tc_qdisc_failed = true;
 	zebra_tc_reread_arm();
+	hook_call(zebra_tc_qdiscs_listed, false);
 }
 
 void zebra_tc_qdisc_read(struct zebra_ns *zns)
@@ -833,8 +834,7 @@ void zebra_tc_qdisc_read_result(struct zebra_dplane_ctx *ctx)
 		zebra_tc_qdisc_failed = true;
 		zebra_tc_reread_arm();
 	}
-	if (done)
-		hook_call(zebra_tc_qdiscs_listed, true);
+	hook_call(zebra_tc_qdiscs_listed, done);
 	zebra_tc_qdisc_read_ended();
 }
 
