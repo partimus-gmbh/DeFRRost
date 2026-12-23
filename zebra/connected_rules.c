@@ -123,3 +123,22 @@ bool connected_subnet_asked(const struct interface *ifp, const struct prefix *su
 	}
 	return false;
 }
+
+enum connected_kernel_route connected_kernel_route(struct vrf *vrf, const struct prefix *p,
+						   ifindex_t ifindex)
+{
+	enum connected_kernel_route route = CONNECTED_KERNEL_KEEP;
+	const struct connected *ifc;
+	struct interface *ifp;
+
+	FOR_ALL_INTERFACES (vrf, ifp) {
+		if (connected_subnet_asked(ifp, p))
+			return CONNECTED_KERNEL_DROP;
+		if (!ifindex || ifp->ifindex != ifindex)
+			continue;
+		frr_each (if_connected_const, ifp->connected, ifc)
+			if (connected_in_subnet(ifc, p))
+				route = CONNECTED_KERNEL_ADOPT;
+	}
+	return route;
+}

@@ -15,10 +15,21 @@
 
 #include "lib/if.h"
 #include "lib/prefix.h"
+#include "lib/vrf.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* what becomes of a route for a prefix that the kernel has of its own */
+enum connected_kernel_route {
+	/* no address is in the way: a kernel route */
+	CONNECTED_KERNEL_KEEP,
+	/* it does for an address that asks for no route: the connected route */
+	CONNECTED_KERNEL_ADOPT,
+	/* zebra makes the connected route itself */
+	CONNECTED_KERNEL_DROP,
+};
 
 /* The subnet of an address. False: it has none (0.0.0.0/0, a tunnel's). */
 extern bool connected_subnet(const struct connected *ifc, struct prefix *subnet);
@@ -47,6 +58,10 @@ extern bool connected_subnet_asked(const struct interface *ifp, const struct pre
 
 /* The metric the connected route has from ifc. */
 extern uint32_t connected_metric(const struct connected *ifc);
+
+/* The kernel has a route for p in vrf, out of the interface ifindex (0: of no single one). */
+extern enum connected_kernel_route connected_kernel_route(struct vrf *vrf, const struct prefix *p,
+							  ifindex_t ifindex);
 
 #ifdef __cplusplus
 }

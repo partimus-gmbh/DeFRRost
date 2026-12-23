@@ -6,6 +6,8 @@
 
 #include <zebra.h>
 
+#include <linux/rtnetlink.h>
+
 #include "prefix.h"
 #include "linklist.h"
 #include "if.h"
@@ -492,6 +494,42 @@ void connected_down(struct interface *ifp, struct connected *ifc)
 	SET_FLAG(ifc->conf, ZEBRA_IFC_DOWN);
 	after = connected_routes_of(ifc, NULL);
 	connected_routes_changed(ifp, &before, &after);
+}
+
+/* The routes of addresses are in the table of their VRF, and in no other. */
+static bool connected_table(vrf_id_t vrf_id, uint32_t table_id)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(vrf_id);
+
+	return zvrf && (table_id == zvrf->table_id || table_id == RT_TABLE_MAIN);
+}
+
+/* The kernel has a route of its own for p, its first nexthop is nh (NULL: not known). */
+enum connected_kernel_route connected_kernel_route_comes(vrf_id_t vrf_id, uint32_t table_id,
+							 const struct prefix *p,
+							 const struct nexthop *nh)
+{
+	if (!connected_table(vrf_id, table_id))
+		return CONNECTED_KERNEL_KEEP;
+	return connected_kernel_route(vrf_lookup_by_id(vrf_id), p, nh ? nh->ifindex : 0);
+}
+
+/*
+ * The kernel deleted a route of its own for p. Where it did for the connected
+ * route of an address that asks for none, that goes with it.
+ */
+void connected_kernel_route_goes(vrf_id_t vrf_id, uint32_t table_id, afi_t afi,
+				 const struct prefix *p, const struct nexthop *nh)
+{
+	struct interface *ifp;
+
+	if (!nh || !nh->ifindex || !connected_table(vrf_id, table_id))
+		return;
+	ifp = if_lookup_by_index(nh->ifindex, vrf_id);
+	if (!ifp || connected_subnet_source(ifp, p, NULL))
+		return;
+	rib_delete(afi, SAFI_UNICAST, vrf_id, ZEBRA_ROUTE_CONNECT, 0, 0, p, NULL, nh, 0, table_id,
+		   0, 0, false);
 }
 
 static void connected_delete_helper(struct connected *ifc, struct prefix *p)
