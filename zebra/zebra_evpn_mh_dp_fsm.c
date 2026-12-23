@@ -8,6 +8,8 @@
 
 #include <zebra.h>
 
+#include "lib/darr.h"
+
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
 
 static bool role_peer_wins(const struct zevpn_role_facts *facts, const struct zevpn_role_peer *peer)
@@ -128,4 +130,82 @@ bool zevpn_es_port_step(struct zevpn_es_port *told, const struct zevpn_role_answ
 	}
 	*told = want;
 	return !es_port_same(&was, &want);
+}
+
+void zevpn_dp_evidence_step(struct zevpn_dp_evidence *evidence,
+			    const struct zevpn_dp_evidence_event *event)
+{
+}
+
+const struct zevpn_dp_evidence_dev *zevpn_dp_evidence_find(const struct zevpn_dp_evidence *evidence,
+							   ifindex_t ifindex)
+{
+	return NULL;
+}
+
+ifindex_t *zevpn_dp_list(const struct zevpn_dp_facts *facts,
+			 const struct zevpn_dp_evidence *evidence)
+{
+	return NULL;
+}
+
+int64_t zevpn_dp_index_step(struct zevpn_dp_indexes *indexes, const struct zevpn_dp_facts *facts,
+			    const struct zevpn_dp_evidence *evidence,
+			    const struct zevpn_dp_pass *pass)
+{
+	return 0;
+}
+
+uint8_t zevpn_dp_index_of(const struct zevpn_dp_indexes *indexes, const struct ipaddr *vtep)
+{
+	return 0;
+}
+
+void zevpn_dp_plan_fini(struct zevpn_dp_plan *plan)
+{
+	darr_free(plan->writes);
+	darr_free(plan->needing);
+}
+
+void zevpn_dp_decide(struct zevpn_dp_plan *plan, const struct zevpn_dp_view *view, int64_t now)
+{
+	memset(plan, 0, sizeof(*plan));
+}
+
+bool zevpn_dp_start_peers(const struct zevpn_dp_facts *facts,
+			  const struct zevpn_dp_evidence *evidence)
+{
+	return false;
+}
+
+void zevpn_dp_loop_init(struct zevpn_dp_loop *loop, int64_t now)
+{
+	memset(loop, 0, sizeof(*loop));
+	loop->started = now;
+	loop->wake = now;
+}
+
+void zevpn_dp_loop_fini(struct zevpn_dp_loop *loop)
+{
+	darr_free(loop->devs);
+	darr_free(loop->sent);
+}
+
+enum zevpn_dp_todo zevpn_dp_loop_step(struct zevpn_dp_loop *loop,
+				      const struct zevpn_dp_loop_event *event,
+				      const struct zevpn_dp_start *start, int64_t now)
+{
+	return ZEVPN_DP_TODO_NONE;
+}
+
+enum zevpn_dp_state zevpn_dp_reason_state(enum zevpn_dp_reason_kind kind)
+{
+	return ZEVPN_DP_NOT_ENFORCED;
+}
+
+void zevpn_dp_verdict(struct zevpn_dp_verdict *verdict, const struct zevpn_dp_view *view,
+		      const struct zevpn_dp_es *es, int64_t now)
+{
+	memset(verdict, 0, sizeof(*verdict));
+	verdict->state = ZEVPN_DP_NOT_ENFORCED;
 }
