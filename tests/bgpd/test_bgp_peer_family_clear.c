@@ -14,7 +14,8 @@
  * In each of the four RIBs (IPv4 and IPv6, unicast and VPN) the neighbor has
  * one prefix by EVPN alone, one by EVPN and by the family itself, and one by
  * the family alone. What the family ends is what the neighbor sent in it.
- * The copies follow the EVPN routes. The default VRF imports the VPN paths,
+ * The copies follow the EVPN routes, and the neighbor's prefix count of the
+ * family is without them. The default VRF imports the VPN paths,
  * received and copies, and each import follows its path.
  */
 
@@ -503,6 +504,46 @@ static void evpn_cases(const struct rib *rib)
 	check(rib, "the end of the session removes both", copies_gone(rib) && received_gone(rib));
 }
 
+/* The paths of the neighbor in rib, copies and received, lose their next hop or have it again. */
+static void next_hops(const struct rib *rib, bool valid)
+{
+	for (enum sent_by by = BY_EVPN; by < SENT_BY_MAX; by++)
+		for (unsigned int copy = 0; copy < 2; copy++) {
+			struct bgp_path_info *pi = path_of(rib, by, copy);
+
+			if (pi && valid)
+				bgp_path_info_set_flag(pi->net, pi, BGP_PATH_VALID);
+			else if (pi)
+				bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_VALID);
+		}
+}
+
+/* The prefix count of the neighbor, which its limit asks, is what it sent in the family. */
+static void count_case(const struct rib *rib)
+{
+	const uint32_t *count = &from->pcount[rib->afi][rib->safi];
+
+	all_received();
+	check(rib, "the prefix count has what was received", *count == 2);
+	next_hops(rib, false);
+	check(rib, "the prefix count stays without a next hop", *count == 2);
+	next_hops(rib, true);
+	drain();
+	check(rib, "the prefix count stays with the next hop back", *count == 2);
+	family_withdraw(rib, BY_BOTH);
+	drain();
+	check(rib, "the prefix count is without a route withdrawn beside a copy", *count == 1);
+	bgp_clear_route_remove(from, rib->afi, rib->safi);
+	drain();
+	check(rib, "the prefix count has nothing after the end of the family", *count == 0);
+
+	all_received();
+	evpn_withdraw(rib, BY_EVPN);
+	evpn_withdraw(rib, BY_BOTH);
+	drain();
+	check(rib, "the prefix count stays when the EVPN routes go", *count == 2);
+}
+
 #define VPN_IMPORT                                                                                \
 	"\"vpn-leaking\":{\"import-from-vpn\":true,\"import-route-target\":{\"as2\":[{"           \
 	"\"global-admin\":65001,\"local-admin\":9}]}}"
@@ -558,6 +599,7 @@ int main(int argc, char **argv)
 		family_ended_case(&ribs[i]);
 		long_lived_case(&ribs[i]);
 		evpn_cases(&ribs[i]);
+		count_case(&ribs[i]);
 		if (ribs[i].safi == SAFI_MPLS_VPN)
 			vpn_import_case(&ribs[i]);
 	}

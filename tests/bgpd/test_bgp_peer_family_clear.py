@@ -40,6 +40,12 @@ CHECKS = (
         "the end of the EVPN family removes the copies",
         "the end of the EVPN family leaves what was received",
         "the end of the session removes both",
+        "the prefix count has what was received",
+        "the prefix count stays without a next hop",
+        "the prefix count stays with the next hop back",
+        "the prefix count is without a route withdrawn beside a copy",
+        "the prefix count has nothing after the end of the family",
+        "the prefix count stays when the EVPN routes go",
     ]
 )
 VPN_CHECKS = [
