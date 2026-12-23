@@ -14,6 +14,42 @@
 extern void bgp_nexthop_update(struct vrf *vrf, struct prefix *match, struct zapi_route *nhr,
 			       const struct zapi_nht_answer *answer);
 
+/*
+ * What is known of a next hop that zebra resolves. Only zebra's answer makes
+ * it reachable. That its one device went down is seen here before zebra has
+ * a new answer: the next hop is not reachable then, and the answer is kept.
+ */
+enum bgp_nht_reach {
+	/* no route, or no answer yet to what the entry asks now */
+	BGP_NHT_REACH_NONE,
+	BGP_NHT_REACH_ANSWERED,
+	/* answered, and the device of the answer is down */
+	BGP_NHT_REACH_DEVICE_DOWN,
+	BGP_NHT_REACH_MAX,
+};
+
+/* the device: the only one that the resolution the entry holds goes through */
+enum bgp_nht_reach_event {
+	BGP_NHT_EV_ANSWER_ROUTE,
+	BGP_NHT_EV_ANSWER_NONE,
+	BGP_NHT_EV_DEVICE_DOWN,
+	BGP_NHT_EV_DEVICE_UP,
+	/* the answer is not about what the entry asks now, or its VRF is gone */
+	BGP_NHT_EV_ANSWER_ENDED,
+	BGP_NHT_EV_MAX,
+};
+
+struct bgp_nht_reach_step {
+	enum bgp_nht_reach next;
+	/* the resolution the entry holds ends, before an answer brings a new one */
+	bool drop;
+	/* reachability follows the device: the paths and the neighbor take it */
+	bool changed;
+};
+
+extern struct bgp_nht_reach_step bgp_nht_reach_step(enum bgp_nht_reach reach,
+						    enum bgp_nht_reach_event ev);
+
 /**
  * bgp_find_or_add_nexthop() - lookup the nexthop cache table for the bnc
  *  object. If not found, create a new object and register with ZEBRA for
