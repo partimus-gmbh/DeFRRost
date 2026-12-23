@@ -794,8 +794,9 @@ static int netlink_request_qdiscs(const struct netlink_table *t, struct netlink_
 	return netlink_request(t->nl, &req, rd);
 }
 
-/* Request the ingress filters of the device t->arg */
-static int netlink_request_filters(const struct netlink_table *t, struct netlink_read *rd)
+/* Request the filters at a hook of the device t->arg */
+static int netlink_request_filters_at(const struct netlink_table *t, struct netlink_read *rd,
+				      enum tc_filter_parent hook)
 {
 	struct {
 		struct nlmsghdr n;
@@ -808,9 +809,19 @@ static int netlink_request_filters(const struct netlink_table *t, struct netlink
 	req.n.nlmsg_len = NLMSG_LENGTH(sizeof(struct tcmsg));
 	req.tc.tcm_family = t->family;
 	req.tc.tcm_ifindex = t->arg;
-	req.tc.tcm_parent = tc_filter_parent_handle(TC_FILTER_PARENT_CLSACT_INGRESS);
+	req.tc.tcm_parent = tc_filter_parent_handle(hook);
 
 	return netlink_request(t->nl, &req, rd);
+}
+
+static int netlink_request_filters(const struct netlink_table *t, struct netlink_read *rd)
+{
+	return netlink_request_filters_at(t, rd, TC_FILTER_PARENT_CLSACT_INGRESS);
+}
+
+static int netlink_request_filters_egress(const struct netlink_table *t, struct netlink_read *rd)
+{
+	return netlink_request_filters_at(t, rd, TC_FILTER_PARENT_CLSACT_EGRESS);
 }
 
 int netlink_qdisc_change(struct nlmsghdr *h, int startup, void *arg)
@@ -1593,6 +1604,136 @@ int netlink_tc_look_filter(struct nlmsghdr *h, int startup, void *arg)
 		seen.marks = ZEBRA_TC_MARKS_UNREADABLE;
 	zebra_tc_look_add(look, &seen);
 	return 0;
+}
+
+/* The largest request: a filter with the two addresses of an IPv6 match. */
+union tc_own_buf {
+	struct nlmsghdr n;
+	char data[512];
+};
+
+/*
+ * Send the request of rd with an acknowledgement and read what comes back: 0
+ * or a negative errno.
+ */
+static int tc_own_talk(struct nlsock *nl, const struct zebra_dplane_info *dp_info,
+		       union tc_own_buf *req, size_t len, struct netlink_read *rd,
+		       netlink_parse_filter_t filter, void *arg)
+{
+	int err = 0;
+
+	if (!len)
+		return -EMSGSIZE;
+	req->n.nlmsg_flags |= NLM_F_ACK;
+	if (netlink_request(nl, req, rd) < 0)
+		return rd->sock_err ? -rd->sock_err : -EINVAL;
+	netlink_parse_read(filter, nl, dp_info, rd, false, arg, &err);
+	return err ? err : netlink_read_result(rd);
+}
+
+/*
+ * What stands at the ingress place. The kernel's word that nothing does, or
+ * that there is no such device, is an answer. The place comes as a message of
+ * its own before the acknowledgement: that alone answers nothing.
+ */
+static void tc_own_place(struct nlsock *nl, const struct zebra_dplane_info *dp_info,
+			 struct tc_look_read *r)
+{
+	struct netlink_read rd = netlink_read_reserved(dp_info, NETLINK_EXPECT_ONE);
+	struct zebra_tc_look *look = r->look;
+	union tc_own_buf req;
+	int err;
+
+	err = tc_own_talk(nl, dp_info, &req, netlink_tc_place_get(look->ifindex, &req, sizeof(req)),
+			  &rd, netlink_tc_look_place, r);
+	if (err == -ENOENT)
+		look->place = ZEBRA_TC_PLACE_NONE;
+	else if (err == -ENODEV)
+		look->place = ZEBRA_TC_PLACE_NO_DEVICE;
+	else if (err)
+		look->error = -err;
+	else if (look->place == ZEBRA_TC_PLACE_UNKNOWN && !look->error)
+		look->error = ENODATA;
+	else {
+		/* the acknowledgement, so that it is not left on the socket */
+		rd = netlink_read_reserved(dp_info, NETLINK_EXPECT_ONE);
+		netlink_parse_read(netlink_talk_filter, nl, dp_info, &rd, false, NULL, &err);
+	}
+}
+
+/* All filters of a hook, with NETLINK_TABLE_TRIES numbers from seq on. */
+static void tc_own_hook(struct nlsock *nl, const struct zebra_dplane_info *dp_info, uint32_t seq,
+			enum tc_filter_parent hook, struct tc_look_read *r)
+{
+	struct netlink_table t = {
+		.what = "the tc filters of a hook",
+		.nl = nl,
+		.dp_info = dp_info,
+		.seq = seq,
+		.request = hook == TC_FILTER_PARENT_CLSACT_EGRESS ? netlink_request_filters_egress
+								  : netlink_request_filters,
+		.family = AF_UNSPEC,
+		.type = RTM_GETTFILTER,
+		.arg = r->look->ifindex,
+		.filter = netlink_tc_look_filter,
+		.filter_arg = r,
+	};
+	int err;
+
+	netlink_tc_look_hook(r, hook);
+	err = netlink_table_read(&t);
+	if (err && !r->look->error)
+		r->look->error = -err;
+	netlink_tc_look_hook_end(r);
+}
+
+static void tc_own_look(struct nlsock *nl, const struct zebra_dplane_info *dp_info,
+			struct zebra_tc_look *look)
+{
+	struct tc_look_read r = { .look = look };
+
+	tc_own_place(nl, dp_info, &r);
+	/* no question about filters tells that there is no qdisc */
+	if (look->error ||
+	    (look->place != ZEBRA_TC_PLACE_CLSACT && look->place != ZEBRA_TC_PLACE_INGRESS))
+		return;
+	if (!look->shared_ingress)
+		tc_own_hook(nl, dp_info, dp_info->seq + 1, TC_FILTER_PARENT_CLSACT_INGRESS, &r);
+	if (!look->error && !look->shared_egress && look->place == ZEBRA_TC_PLACE_CLSACT)
+		tc_own_hook(nl, dp_info, dp_info->seq + 1 + NETLINK_TABLE_TRIES,
+			    TC_FILTER_PARENT_CLSACT_EGRESS, &r);
+}
+
+void kernel_tc_own(struct zebra_dplane_ctx *ctx)
+{
+	const struct zebra_dplane_info *dp_info = dplane_ctx_get_ns(ctx);
+	struct nlsock *nl = kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx));
+	struct netlink_read rd = netlink_read_reserved(dp_info, NETLINK_EXPECT_ONE);
+	struct dplane_tc_own *own = dplane_ctx_get_tc_own(ctx);
+	union tc_own_buf req;
+	size_t len = 0;
+
+	/* no socket: the kernel is not asked */
+	if (!nl)
+		return;
+
+	switch (own->ask) {
+	case DPLANE_TC_OWN_LOOK:
+		own->look.ifindex = own->ifindex;
+		tc_own_look(nl, dp_info, &own->look);
+		own->error = own->look.error;
+		return;
+	case DPLANE_TC_OWN_PUT:
+		len = netlink_tc_own_put(&own->filter, own->ifindex, &req, sizeof(req));
+		break;
+	case DPLANE_TC_OWN_DELETE:
+		len = netlink_tc_own_delete(&own->filter, own->ifindex, &req, sizeof(req));
+		break;
+	case DPLANE_TC_OWN_CLSACT:
+		len = netlink_tc_clsact_put(own->ifindex, &req, sizeof(req));
+		break;
+	}
+	own->error = -tc_own_talk(nl, dp_info, &req, len, &rd, netlink_talk_filter, NULL);
 }
 
 void kernel_read_tc_filters(struct zebra_dplane_ctx *ctx)

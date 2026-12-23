@@ -842,6 +842,12 @@ static bool netlink_error_is_expected(const struct nlsock *nl, const struct nlms
 			 * read at the start does not tell the kernel's words
 			 */
 			return !startup;
+		case RTM_GETQDISC:
+			/* a look at a device that has none, or that is gone */
+			return -errnum == ENOENT || -errnum == ENODEV;
+		case RTM_NEWTFILTER:
+			/* zebra's own, put where the key is free: who asked has the errno */
+			return !!(hdr->nlmsg_flags & NLM_F_EXCL);
 		case RTM_NEWQDISC:
 			/* a create only where none is (a clsact) found one */
 			return -errnum == EEXIST && (hdr->nlmsg_flags & NLM_F_EXCL);

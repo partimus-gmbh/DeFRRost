@@ -8497,6 +8497,7 @@ static void kernel_dplane_process_port_vlan_read(struct zebra_dplane_ctx *ctx)
 
 static void kernel_dplane_process_tc_own(struct zebra_dplane_ctx *ctx)
 {
+	kernel_tc_own(ctx);
 	dplane_provider_enqueue_to_zebra(ctx);
 }
 
