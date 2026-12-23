@@ -213,6 +213,18 @@ static bool look_good(const struct zebra_tc_look *look)
 	return !look->error && look->place != ZEBRA_TC_PLACE_UNKNOWN;
 }
 
+/*
+ * What the look shows is what the device of now has. Not so if another one had
+ * its number when the pass asked: then nobody has looked at this one.
+ */
+static bool look_of_dev(const struct zevpn_dp_facts *facts, const struct zevpn_dp_pass *pass,
+			const struct zebra_tc_look *look)
+{
+	const struct zevpn_dp_dev *dev = facts_dev(facts, look->ifindex);
+
+	return !dev || pass->records[look - pass->looks] == dev->record;
+}
+
 /* ---- the content of a filter that was seen ---- */
 
 /* It is what its row writes. A peer marker's address is taken as it is. */
@@ -563,14 +575,17 @@ static bool vtep_is_peer(const struct zevpn_dp_facts *facts, const struct ipaddr
  * The address the peer markers of the pass give the index, NULL if there is
  * none or if they give two.
  */
-static const struct ipaddr *index_shown(const struct zevpn_dp_pass *pass, uint8_t index)
+static const struct ipaddr *index_shown(const struct zevpn_dp_facts *facts,
+					const struct zevpn_dp_pass *pass, uint8_t index)
 {
 	const struct ipaddr *vtep = NULL;
 
 	for (unsigned int i = 0; i < pass->look_count; i++) {
 		const struct zebra_tc_look *look = &pass->looks[i];
 
-		for (unsigned int j = 0; look_good(look) && j < darr_len(look->own); j++) {
+		for (unsigned int j = 0;
+		     look_good(look) && look_of_dev(facts, pass, look) && j < darr_len(look->own);
+		     j++) {
 			const struct zebra_tc_seen *seen = &look->own[j];
 
 			if (seen->id.row != ZEBRA_TC_ROW_PEER_MARKER || seen->id.index != index ||
@@ -661,7 +676,7 @@ int64_t zevpn_dp_index_step(struct zevpn_dp_indexes *indexes, const struct zevpn
 
 		if (!vtep_none(&indexes->idx[i].vtep))
 			continue;
-		vtep = index_shown(pass, i);
+		vtep = index_shown(facts, pass, i);
 		if (vtep && !zevpn_dp_index_of(indexes, vtep))
 			indexes->idx[i].vtep = *vtep;
 	}
@@ -904,7 +919,8 @@ static void ctx_devs(struct dp_ctx *ctx)
 		struct dp_dev dev = { .dev = &facts->devs[i] };
 
 		dev.look = pass_look(ctx->view->pass, facts->devs[i].ifindex);
-		if (dev.look && !look_good(dev.look))
+		if (dev.look &&
+		    (!look_good(dev.look) || !look_of_dev(facts, ctx->view->pass, dev.look)))
 			dev.look = NULL;
 		dev.cleared = dev.look && dev.dev->kind == ZEVPN_DP_KIND_BRIDGE &&
 			      look_cleared(dev.look);
@@ -936,7 +952,10 @@ static void ctx_disputed(struct dp_ctx *ctx)
 	for (unsigned int i = 0; i < pass->look_count; i++) {
 		const struct zebra_tc_look *look = &pass->looks[i];
 
-		for (unsigned int j = 0; look_good(look) && j < darr_len(look->own); j++) {
+		for (unsigned int j = 0;
+		     look_good(look) && look_of_dev(ctx->view->facts, pass, look) &&
+		     j < darr_len(look->own);
+		     j++) {
 			const struct zebra_tc_seen *seen = &look->own[j];
 
 			if (seen->id.row == ZEBRA_TC_ROW_PEER_MARKER && seen_of_row(seen) &&
@@ -1265,7 +1284,8 @@ void zevpn_dp_decide(struct zevpn_dp_plan *plan, const struct zevpn_dp_view *vie
 	ctx_init(&ctx, view);
 	for (unsigned int i = 0; i < view->pass->look_count; i++) {
 		const struct zebra_tc_look *look = &view->pass->looks[i];
-		struct zevpn_dp_write *writes = look_good(look) ? plan_dev(&ctx, look) : NULL;
+		bool counts = look_good(look) && look_of_dev(view->facts, view->pass, look);
+		struct zevpn_dp_write *writes = counts ? plan_dev(&ctx, look) : NULL;
 		bool uncleared = dp_dev_uncleared(&ctx, ctx_dev(&ctx, look->ifindex));
 
 		if (darr_len(writes))
@@ -1708,6 +1728,21 @@ static struct zevpn_dp_reason *judge_say(struct judge *j, enum zevpn_dp_reason_k
 	return reason;
 }
 
+/* A filter for the device before it can hit the one that has the number now. */
+static bool dev_replaced(const struct zevpn_dp_evidence_dev *known, const struct zevpn_dp_dev *dev)
+{
+	return dev && known->record != dev->record && !could_nothing(known);
+}
+
+/* NULL: the last pass did not ask the device. One that failed is one. */
+static const struct zebra_tc_look *judge_look(const struct judge *j, ifindex_t ifindex)
+{
+	const struct zevpn_dp_pass *pass = j->view->pass;
+	const struct zebra_tc_look *look = pass_look(pass, ifindex);
+
+	return look && (!look_good(look) || look_of_dev(j->view->facts, pass, look)) ? look : NULL;
+}
+
 /* The port, its bridge, the VXLAN devices there, and what else could mark or drop there. */
 static void judge_devs(struct judge *j)
 {
@@ -1725,7 +1760,7 @@ static void judge_devs(struct judge *j)
 		const struct zevpn_dp_evidence_dev *known = &evidence->devs[i];
 		const struct zevpn_dp_dev *dev = facts_dev(facts, known->ifindex);
 
-		if (!known->mark && !known->drop)
+		if (!known->mark && !known->drop && !dev_replaced(known, dev))
 			continue;
 		/* one that nobody can place is in this bridge, if there is one */
 		if (dev && dev->bridge_known ? !bridge || dev->bridge != bridge
@@ -1778,7 +1813,7 @@ static void judge_unreadable(struct judge *j, bool start)
 	enum zevpn_dp_qdiscs qdiscs = j->view->evidence->qdiscs;
 
 	for (unsigned int i = 0; i < darr_len(j->devs); i++) {
-		const struct zebra_tc_look *look = pass_look(j->view->pass, j->devs[i]);
+		const struct zebra_tc_look *look = judge_look(j, j->devs[i]);
 		const struct zevpn_dp_loop_dev *dev = loop_dev(j->view->loop, j->devs[i]);
 		struct zevpn_dp_reason *reason;
 
@@ -1879,7 +1914,7 @@ static bool judge_stray_seen(struct judge *j, const struct zebra_tc_look *look,
 static void judge_strays(struct judge *j)
 {
 	for (unsigned int i = 0; i < darr_len(j->devs); i++) {
-		const struct zebra_tc_look *look = pass_look(j->view->pass, j->devs[i]);
+		const struct zebra_tc_look *look = judge_look(j, j->devs[i]);
 
 		for (unsigned int k = 0; look && look_good(look) && k < darr_len(look->own); k++)
 			if (judge_stray_seen(j, look, &look->own[k]))
@@ -1893,7 +1928,7 @@ static void judge_known(struct judge *j)
 		judge_say(j, ZEVPN_DP_REASON_NOT_KNOWN, j->es->port);
 	for (unsigned int i = 0; i < darr_len(j->devs); i++) {
 		const struct dp_dev *dev = ctx_dev(&j->ctx, j->devs[i]);
-		const struct zebra_tc_look *look = pass_look(j->view->pass, j->devs[i]);
+		const struct zebra_tc_look *look = judge_look(j, j->devs[i]);
 
 		if (dp_dev_unknown(dev) || !look ||
 		    (look_good(look) && look->place == ZEBRA_TC_PLACE_NO_DEVICE))
@@ -1941,7 +1976,7 @@ static void judge_missing(struct judge *j, bool clears)
 {
 	for (unsigned int i = 0; i < darr_len(j->wants); i++) {
 		const struct dp_want *want = &j->wants[i];
-		const struct zebra_tc_look *look = pass_look(j->view->pass, want->ifindex);
+		const struct zebra_tc_look *look = judge_look(j, want->ifindex);
 		bool clear = want->ifindex == j->bridge->dev->ifindex;
 		struct zevpn_dp_reason *reason;
 
@@ -1959,7 +1994,7 @@ static void judge_missing(struct judge *j, bool clears)
 static void judge_hook(struct judge *j, ifindex_t ifindex, enum tc_filter_parent hook,
 		       enum zevpn_dp_reason_kind kind)
 {
-	const struct zebra_tc_look *look = pass_look(j->view->pass, ifindex);
+	const struct zebra_tc_look *look = judge_look(j, ifindex);
 	bool ingress = hook == TC_FILTER_PARENT_CLSACT_INGRESS;
 	struct zevpn_dp_reason *reason = NULL;
 	unsigned int i;
@@ -2013,7 +2048,7 @@ static void judge_attributes(struct judge *j)
 {
 	for (unsigned int i = 0; i < darr_len(j->wants); i++) {
 		const struct dp_want *want = &j->wants[i];
-		const struct zebra_tc_look *look = pass_look(j->view->pass, want->ifindex);
+		const struct zebra_tc_look *look = judge_look(j, want->ifindex);
 		const struct zebra_tc_seen *seen;
 		struct zevpn_dp_reason *reason;
 
