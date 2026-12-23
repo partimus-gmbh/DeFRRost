@@ -4154,6 +4154,12 @@ struct interface *zebra_nhg_walk_interface(struct nhg_walk *walk, const struct n
 	return device->ifp;
 }
 
+/* seq is a number zebra_router_get_next_sequence() gave before it gave the other. 0: never */
+static bool sequence_is_before(uint32_t seq, uint32_t other)
+{
+	return other && (int32_t)(seq - other) < 0;
+}
+
 /*
  * Whether the kernel keeps a route through the entry as its devices are now.
  * A route goes with the last of its nexthops, and only IPv6 tells of it. What
@@ -4189,12 +4195,13 @@ bool zebra_nhg_kernel_keeps_route(struct nhg_walk *walk, const struct nhg_hash_e
 /*
  * Whether the kernel keeps a route of its own, for a prefix of the family,
  * through the entry. It goes with the last of its nexthops, those of an object
- * with the object. Only an IPv4 route that carries its nexthops itself goes
- * with the last IPv4 address of their device too: it can be there without one
- * when nobody took one away (fib_inetaddr_event() in net/ipv4/fib_frontend.c).
+ * with the object. A nexthop that an IPv4 route carries itself goes with the
+ * last IPv4 address of its device too, until an address or the link comes
+ * back. Nothing was taken from a route given after that, or over a device that
+ * never had one (fib_inetaddr_event() in net/ipv4/fib_frontend.c).
  */
 bool zebra_nhg_kernel_keeps_its_route(struct nhg_walk *walk, const struct nhg_hash_entry *nhe,
-				      int family)
+				      int family, uint32_t given_at)
 {
 	bool object = CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_RECEIVED_FROM_EXTERNAL);
 	const struct zebra_if *zif;
@@ -4209,7 +4216,8 @@ bool zebra_nhg_kernel_keeps_its_route(struct nhg_walk *walk, const struct nhg_ha
 		if (!device_keeps_nexthop(ifp, object))
 			continue;
 		zif = ifp->info;
-		if (family != AF_INET || object || !zif || !zif->ipv4_lost ||
+		if (family != AF_INET || object || !zif ||
+		    !sequence_is_before(given_at, zif->ipv4_lost_at) ||
 		    if_has_connected_with_family(ifp, AF_INET))
 			return true;
 	}

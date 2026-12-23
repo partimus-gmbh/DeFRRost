@@ -581,7 +581,9 @@ void connected_delete_ipv4(struct interface *ifp, int flags,
 	if (!if_has_connected_with_family(ifp, AF_INET)) {
 		struct zebra_if *zif = ifp->info;
 
-		zif->ipv4_lost = true;
+		/* of a device that is down they are gone already */
+		if (if_is_up(ifp))
+			zif->ipv4_lost_at = zebra_router_get_next_sequence();
 		rib_update(RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED, ZEBRA_ROUTE_ALL);
 	}
 }

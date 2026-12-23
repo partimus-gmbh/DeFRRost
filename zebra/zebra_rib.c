@@ -4691,6 +4691,7 @@ struct route_entry *zebra_rib_route_entry_new(vrf_id_t vrf_id, int type, uint16_
 	re->session = RIB_SESSION_ZEBRA;
 	re->tag = tag;
 	re->nhe_id = nhe_id;
+	re->given_at = zebra_router_get_next_sequence();
 
 	return re;
 }
@@ -4929,7 +4930,7 @@ static void rib_update_handle_kernel_route_down_possibility(struct nhg_walk *wal
 	const struct prefix *p;
 	const struct prefix_ipv6 *src_p;
 
-	if (zebra_nhg_kernel_keeps_its_route(walk, re->nhe, rn->p.family))
+	if (zebra_nhg_kernel_keeps_its_route(walk, re->nhe, rn->p.family, re->given_at))
 		return;
 
 	srcdest_rnode_prefixes(rn, &p, (const struct prefix **)&src_p);
@@ -5076,28 +5077,14 @@ static void rib_early_routes_dropped(struct nhg_walk *walk, enum rib_update_even
 		if (ere->deletion || ere->dropped || !rib_route_is_kernels(re))
 			continue;
 		nhe = re->nhe_id ? zebra_nhg_lookup_id(re->nhe_id) : ere->re_nhe;
-		if (!nhe || zebra_nhg_kernel_keeps_its_route(walk, nhe, ere->p.family))
+		if (!nhe ||
+		    zebra_nhg_kernel_keeps_its_route(walk, nhe, ere->p.family, re->given_at))
 			continue;
 		ere->dropped = true;
 		rib_delete(ere->afi, ere->safi, re->vrf_id, re->type, re->instance, re->flags,
 			   &ere->p, ere->src_p_provided ? &ere->src_p : NULL, nhe->nhg.nexthop, 0,
 			   re->table, re->metric, re->distance, true);
 	}
-}
-
-/* The walk for the devices that lost their last IPv4 address is done. */
-static void rib_ipv4_lost_done(void)
-{
-	struct interface *ifp;
-	struct zebra_if *zif;
-	struct vrf *vrf;
-
-	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id)
-		FOR_ALL_INTERFACES (vrf, ifp) {
-			zif = ifp->info;
-			if (zif)
-				zif->ipv4_lost = false;
-		}
 }
 
 static void rib_update_handle_vrf_all_types(enum rib_update_event event, rib_update_types_t types)
@@ -5115,8 +5102,6 @@ static void rib_update_handle_vrf_all_types(enum rib_update_event event, rib_upd
 	RB_FOREACH (zrt, zebra_router_table_head, &zrouter.tables)
 		rib_update_table_types(&walk, zrt->table, event, types);
 	zebra_nhg_walk_end(&walk);
-	if (event == RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED)
-		rib_ipv4_lost_done();
 }
 
 void rib_update_handle_vrf_all(enum rib_update_event event, int rtype)
