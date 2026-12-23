@@ -86,8 +86,26 @@ Besides the common invocation options (:ref:`common-invocation-options`), the
 
 .. option:: -s <SIZE>, --nl-bufsize <SIZE>
 
-   Allow zebra to modify the default receive buffer size to SIZE
-   in bytes.
+   Set the receive buffer size of zebra's netlink sockets to SIZE bytes.
+   The default is 90000000, which is also what the packaged
+   ``/etc/frr/daemons`` passes. A SIZE below 4194304 is taken with a
+   warning, 0 leaves the sockets the kernel's own default size
+   (``net.core.rmem_default``). zebra does not start with a SIZE that is no
+   number or is above 2147483647. ``show zebra`` shows the size zebra asked
+   for.
+
+   The buffer holds the kernel's messages that zebra has not read yet, and
+   takes memory only while messages wait in it. When a burst overruns it,
+   for example many MAC addresses, neighbors or routes that change at once,
+   the kernel drops events and does not send them again. zebra then logs
+   ``lost events of the kernel`` and stops, and reads the kernel's state
+   anew when it is started again. Use a larger SIZE when that happens.
+
+   zebra may exceed the kernel's limit ``net.core.rmem_max`` because it has
+   the capability ``CAP_NET_ADMIN``. Without it, for example in an
+   unprivileged container, the kernel silently cuts the size to that limit, and the limit has to be raised with
+   sysctl. The kernel reserves twice the size for its own bookkeeping, so
+   ``ss -A netlink -p -m`` shows double the value (``rb``).
 
 .. option:: --v6-with-v4-nexthops
 

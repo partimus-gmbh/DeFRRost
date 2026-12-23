@@ -7720,7 +7720,8 @@ dplane_provider_dequeue_out_ctx(struct zebra_dplane_provider *prov)
 
 /*
  * Callback when an OS (netlink) incoming event read is ready. This runs
- * in the dplane pthread.
+ * in the dplane pthread. What is over the bound of one reading waits for
+ * the next one, here or after the next writes (dplane_thread_loop()).
  */
 static void dplane_incoming_read(struct event *event)
 {
@@ -8785,6 +8786,7 @@ static void dplane_thread_loop(struct event *event)
 	struct dplane_ctx_list_head error_list;
 	struct zebra_dplane_provider *prov, *next_prov;
 	struct zebra_dplane_ctx *ctx;
+	struct dplane_zns_info *zi;
 	int limit, counter, error_counter;
 	uint64_t curr, out_curr, high;
 	bool reschedule = false;
@@ -9052,6 +9054,16 @@ static void dplane_thread_loop(struct event *event)
 	(zdplane_info.dg_results_cb)(&work_list);
 
 	dplane_ctx_list_init(&work_list);
+
+	/*
+	 * The kernel answers many of the writes with events, and this pthread
+	 * is the one that takes them off their socket: read them before the
+	 * next writes, else they pile up there until the kernel drops some.
+	 * No entry: not started yet, or a shutdown has stopped the reading.
+	 */
+	zi = zdplane_info.dg_zns;
+	if (zdplane_info.dg_run && zi)
+		kernel_dplane_read(&zi->info);
 }
 
 /*
