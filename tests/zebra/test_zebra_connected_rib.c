@@ -389,6 +389,58 @@ static void without_a_carrier(const struct family *f)
 	address(f, false, false);
 }
 
+static void walked_so_far(struct event *event)
+{
+	*(bool *)EVENT_ARG(event) = true;
+}
+
+/* Whether zebra goes through the tables for an address: the kernel's route shows that it did. */
+static bool walks_for(const struct family *f, const char *addr)
+{
+	struct prefix p;
+	struct event ev;
+	bool over = false, walks;
+
+	assert(str2prefix(addr, &p));
+	UNSET_FLAG(ifp->flags, IFF_RUNNING);
+	kernel_route(f, LOW, true);
+	SET_FLAG(ifp->flags, IFF_RUNNING);
+	assert(!goes_by(f));
+
+	if (p.family == AF_INET)
+		connected_add_ipv4(ifp, 0, &p.u.prefix4, p.prefixlen, NULL, NULL, ASKED);
+	else
+		connected_add_ipv6(ifp, 0, &p.u.prefix6, NULL, p.prefixlen, NULL, ASKED);
+	/* a walk that was asked for is before this one in the line */
+	event_add_event(zrouter.master, walked_so_far, &over, 0, NULL);
+	while (!over && event_fetch(zrouter.master, &ev))
+		event_call(&ev);
+	settle();
+	walks = goes_by(f) == LOW;
+
+	if (p.family == AF_INET)
+		connected_delete_ipv4(ifp, 0, &p.u.prefix4, p.prefixlen, NULL);
+	else
+		connected_delete_ipv6(ifp, &p.u.prefix6, NULL, p.prefixlen);
+	settle();
+	kernel_route(f, LOW, false);
+	return walks;
+}
+
+/*
+ * The kernel refuses a gateway until its subnet is there. One that is
+ * link-local goes by its device, and each device has such an address.
+ */
+static void walk_for_an_address(const struct family *f)
+{
+	address(f, false, true);
+	check(f->name, "an address with a subnet asks for a walk",
+	      walks_for(f, f->af == AF_INET ? "198.51.100.1/24" : "2001:db8:1::1/64"));
+	if (f->af == AF_INET6)
+		check(f->name, "a link-local address asks for none", !walks_for(f, "fe80::1/64"));
+	address(f, false, false);
+}
+
 /* Only IPv6 has routes for packets from a prefix. */
 static void from_a_prefix(const struct family *f)
 {
@@ -791,6 +843,7 @@ int main(int argc, char **argv)
 		beside_an_address(&families[i]);
 		dropped_in_silence(&families[i]);
 		without_a_carrier(&families[i]);
+		walk_for_an_address(&families[i]);
 		if (families[i].af == AF_INET6)
 			from_a_prefix(&families[i]);
 		every_order(&families[i]);

@@ -46,6 +46,8 @@ CARRIER = [
     "the kernel's is gone by again when the carrier is back",
 ]
 
+LINK_LOCAL = ["a link-local address asks for none"]
+
 FROM_A_PREFIX = [
     "a route from a prefix is one beside the other",
     "it goes with the kernel's",
@@ -92,7 +94,9 @@ for family in ["IPv4", "IPv6"]:
         "the route of an address goes with the address alone",
     ]:
         TestZebraConnectedRib.okfail("%s: %s" % (family, case))
-    for case in CARRIER + (FROM_A_PREFIX if family == "IPv6" else []):
+    for case in CARRIER + ["an address with a subnet asks for a walk"]:
+        TestZebraConnectedRib.okfail("%s: %s" % (family, case))
+    for case in LINK_LOCAL + FROM_A_PREFIX if family == "IPv6" else []:
         TestZebraConnectedRib.okfail("%s: %s" % (family, case))
     TestZebraConnectedRib.okfail(
         "%s: every order: a connected route for each the kernel has, or the address's"
