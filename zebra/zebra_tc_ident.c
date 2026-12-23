@@ -224,6 +224,12 @@ bool zebra_tc_mh_reserved(const struct tc_filter *f, bool delete)
 	       (f->protocol == TC_PROTOCOL_ALL || !f->protocol);
 }
 
+bool zebra_tc_look_same_place(const struct zebra_tc_look *a, const struct zebra_tc_look *b)
+{
+	return a->place == b->place && a->shared_ingress == b->shared_ingress &&
+	       a->shared_egress == b->shared_egress;
+}
+
 void zebra_tc_look_add(struct zebra_tc_look *look, struct zebra_tc_seen *seen)
 {
 	enum tc_filter_parent hook;

@@ -3268,6 +3268,7 @@ static void ep_segment_move_rows(void)
 
 /* what the dataplane was told of a segment's port since the last check */
 static char port_told[512];
+static ifindex_t port_told_of;
 
 __typeof__(dplane_br_port_update) __wrap_dplane_br_port_update;
 
@@ -3281,6 +3282,7 @@ enum zebra_dplane_result __wrap_dplane_br_port_update(const struct interface *if
 	snprintfrr(port_told + used, sizeof(port_told) - used, "%s%s, %u peers%s",
 		   used ? " | " : "", non_df ? "closed" : "open", sph_filter_cnt,
 		   backup_nhg_id ? ", group" : "");
+	port_told_of = ifp->ifindex;
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
 
@@ -3378,6 +3380,44 @@ static void check_segment_peers(const char *name, const char *want)
 
 	snprintfrr(got, sizeof(got), "%u", listcount(ep_es->es_vtep_list));
 	check(name, got, want);
+}
+
+/* The segment's bond is down and gets another name, also one that has a segment of its own */
+static bool rename_to_segment;
+
+static void segment_rename_rows(void)
+{
+	const ifindex_t index = 740;
+	esi_t other = { { 0x00, 9, 8, 7, 6, 5, 4, 3, 2, 1 } };
+	struct link_says says = { .name = "bond-new",
+				  .ifindex = index,
+				  .bond = true,
+				  .in = bridge->ifindex,
+				  .down = true };
+	struct interface *bond;
+
+	vxlan_new("vx101", 101, 11, false);
+	declare(BD("bd1", "101"));
+	kernel_reads_end();
+	ep_segment();
+	bond = ep_es->zif->ifp;
+	zebra_ns_unlink_ifp(bond);
+	if_set_index(bond, index);
+	zebra_ns_link_ifp(zebra_ns_get(), bond);
+	zebra_evpn_es_df_pref_update(ep_es->zif, EVPN_MH_DF_PREF_DEFAULT - 1);
+	port_told[0] = '\0';
+	set_up(bond, false);
+	if (rename_to_segment)
+		zebra_evpn_es_type0_esi_update(if_get_by_name("bond-new", VRF_DEFAULT, NULL)->info,
+					       &other);
+	check_port("renamed bond: before", "");
+
+	port_told_of = 0;
+	link_message(&says);
+	check_port("renamed bond: what its port was told is taken back, then the new segment",
+		   rename_to_segment ? "open, 0 peers | closed, 0 peers" : "open, 0 peers");
+	snprintfrr(port_told, sizeof(port_told), "%d", port_told_of);
+	check_port("renamed bond: the device was told by its number", "740");
 }
 
 /* EVPN moved, the VRF it was in is still there, and so is bgpd's instance in it. */
@@ -3735,6 +3775,9 @@ int main(int argc, char **argv)
 	ep_no_bgpd = false;
 	in_child("segment moves: ran to the end", ep_segment_move_rows);
 	in_child("segment's port: ran to the end", segment_port_rows);
+	in_child("renamed bond: ran to the end", segment_rename_rows);
+	rename_to_segment = true;
+	in_child("renamed bond: ran to the end", segment_rename_rows);
 	in_child("other VRF: ran to the end", intake_moved_rows);
 	in_child("session: ran to the end", ep_session_rows);
 	in_child("many: ran to the end", ep_many_rows);
