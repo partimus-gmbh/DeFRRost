@@ -5339,15 +5339,18 @@ void kernel_fdb_dev_set(struct dplane_ctx_list_head *ctxs)
 			};
 			run->op.wish = run->set->wish;
 			run->op.ours = run->set->ours;
-			run->msg = zfdb_dev_next(&run->op, NULL);
+			if (dplane_ctx_is_skip_kernel(ctx))
+				run->op.result.outcome = ZFDB_DEV_NO_KERNEL;
+			else
+				run->msg = zfdb_dev_next(&run->op, NULL);
 			ctx = dplane_ctx_get_next(ctxs, ctx);
 		}
 		while (nl && fdb_dev_round(nl, runs, n))
 			;
 		for (i = 0; i < n; i++) {
-			if (nl)
-				runs[i].set->result = runs[i].op.result;
-			else
+			runs[i].set->result = runs[i].op.result;
+			/* there is no socket */
+			if (runs[i].msg != ZFDB_DEV_MSG_END)
 				runs[i].set->result.outcome = ZFDB_DEV_NOT_KNOWN;
 		}
 	}

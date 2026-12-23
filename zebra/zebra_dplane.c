@@ -8682,22 +8682,22 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 		if (IS_ZEBRA_DEBUG_DPLANE_DETAIL)
 			kernel_dplane_log_detail(ctx);
 
+		if (!kernel_dplane_fdb_dev_passes(ctx))
+			kernel_dplane_flush_fdb_dev(prov, &fdb_dev_list);
+
 		/*
 		 * A previous provider plugin may have asked to skip the
 		 * kernel update. Route through work_list so the FIFO order
 		 * (and therefore NHG dependency order) is preserved when
-		 * the ctx is forwarded to downstream providers like FPM.
+		 * the ctx is forwarded to downstream providers like FPM. An
+		 * operation on a device's row goes with the others of its kind.
 		 */
-		if (dplane_ctx_is_skip_kernel(ctx)) {
+		if (dplane_ctx_is_skip_kernel(ctx) &&
+		    dplane_ctx_get_op(ctx) != DPLANE_OP_FDB_DEV_SET) {
 			dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_SUCCESS);
-			if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_DEV_SET)
-				ctx->u.fdb_dev.result.outcome = ZFDB_DEV_NO_KERNEL;
 			dplane_ctx_list_add_tail(&work_list, ctx);
 			continue;
 		}
-
-		if (!kernel_dplane_fdb_dev_passes(ctx))
-			kernel_dplane_flush_fdb_dev(prov, &fdb_dev_list);
 
 		if ((dplane_ctx_get_op(ctx) == DPLANE_OP_IPTABLE_ADD
 		     || dplane_ctx_get_op(ctx) == DPLANE_OP_IPTABLE_DELETE))
