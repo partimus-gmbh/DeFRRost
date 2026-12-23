@@ -1214,6 +1214,55 @@ static bool leak_import_of_received(safi_t safi, const struct bgp_path_info *sou
 	       vpn_leak_path_received(bgp_dest_table(source_bpi->net)->bgp, source_bpi);
 }
 
+/*
+ * The nexthop is invalid if its VRF device is down, or not known: a copy
+ * leaked through the source's VRF forwards through it. For the default VRF
+ * that is the loopback, which counts where it is known: an export of the
+ * default instance has a label in zebra only while it is up. An import of a
+ * route that a peer sent forwards to the peer's next hop by the peer's
+ * label, whatever the loopback is.
+ */
+static bool leak_copy_device_up(const struct bgp_path_info *copy, safi_t safi)
+{
+	const struct bgp *from = copy->extra->vrfleak->bgp_orig;
+	struct interface *ifp;
+
+	if (leak_import_of_received(safi, copy->extra->vrfleak->parent, from))
+		return true;
+	ifp = if_get_vrf_loopback(from->vrf_id);
+	return ifp ? if_is_up(ifp) : from->vrf_id == VRF_DEFAULT;
+}
+
+bool vpn_leak_copy_forwards(struct bgp_path_info *copy)
+{
+	const struct bgp_table *table = bgp_dest_table(copy->net);
+	struct bgp *from;
+
+	if (copy->sub_type != BGP_ROUTE_IMPORTED || !copy->extra || !copy->extra->vrfleak ||
+	    !copy->extra->vrfleak->bgp_orig || !copy->extra->vrfleak->parent)
+		return true;
+	from = copy->extra->vrfleak->bgp_orig;
+	if (from->vrf_id == VRF_UNKNOWN || !leak_copy_device_up(copy, table->safi))
+		return false;
+
+	/*
+	 * If you are using SRv6 VPN instead of MPLS, it need to check
+	 * the SID allocation. If the sid is not allocated, the rib
+	 * will be invalid.
+	 * If the SID per VRF is not available, also consider the rib as
+	 * invalid.
+	 */
+	return (!bgp_srv6_locator_is_configured(table->bgp) &&
+		!bgp_srv6_locator_is_configured(from)) ||
+	       is_pi_srv6_valid(copy, from, table->afi, table->safi);
+}
+
+/*
+ * Whether the copy bpi is valid: by what it forwards through
+ * (vpn_leak_copy_forwards(), which every later answer about its next hop asks
+ * too), then by its next hop, which is tracked from here on. Its source, the
+ * instance of it and its attribute are in bpi.
+ */
 static bool leak_update_nexthop_valid(struct bgp *to_bgp, struct bgp_dest *bn,
 				      struct attr *new_attr, afi_t afi,
 				      safi_t safi,
@@ -1225,7 +1274,6 @@ static bool leak_update_nexthop_valid(struct bgp *to_bgp, struct bgp_dest *bn,
 	struct bgp_path_info *bpi_ultimate;
 	struct bgp *bgp_nexthop;
 	struct bgp_table *table;
-	struct interface *ifp;
 	bool nh_valid;
 	char buff[10] = {};
 
@@ -1239,23 +1287,8 @@ static bool leak_update_nexthop_valid(struct bgp *to_bgp, struct bgp_dest *bn,
 	 */
 	bgp_nexthop = bgp_orig;
 
-	/* The nexthop is invalid if its VRF does not exist */
-	if (bgp_nexthop->vrf_id == VRF_UNKNOWN)
+	if (!vpn_leak_copy_forwards(bpi))
 		return false;
-
-	/*
-	 * The nexthop is invalid if its VRF device is down, or not known: a
-	 * copy leaked through the source's VRF forwards through it. For the
-	 * default VRF that is the loopback, which counts where it is known: an
-	 * export of the default instance has a label in zebra only while it is
-	 * up. An import of a route that a peer sent forwards to the peer's next
-	 * hop by the peer's label, whatever the loopback is.
-	 */
-	if (!leak_import_of_received(safi, source_bpi, bgp_nexthop)) {
-		ifp = if_get_vrf_loopback(bgp_nexthop->vrf_id);
-		if (ifp ? !if_is_up(ifp) : bgp_nexthop->vrf_id != VRF_DEFAULT)
-			return false;
-	}
 
 	/*
 	 * No nexthop tracking for redistributed routes, for routes leaked
@@ -1299,18 +1332,6 @@ static bool leak_update_nexthop_valid(struct bgp *to_bgp, struct bgp_dest *bn,
 		 */
 		nh_valid = bgp_find_or_add_nexthop(to_bgp, bgp_nexthop, afi, safi, bpi, NULL, 0, p,
 						   bpi_ultimate);
-
-	/*
-	 * If you are using SRv6 VPN instead of MPLS, it need to check
-	 * the SID allocation. If the sid is not allocated, the rib
-	 * will be invalid.
-	 * If the SID per VRF is not available, also consider the rib as
-	 * invalid.
-	 */
-	if ((bgp_srv6_locator_is_configured(to_bgp) ||
-	     bgp_srv6_locator_is_configured(bgp_nexthop)) &&
-	    nh_valid)
-		nh_valid = is_pi_srv6_valid(bpi, bgp_nexthop, afi, safi);
 
 	if (debug) {
 		if (bgp_attr_get_srv6_l3service(bpi->attr) || bgp_attr_get_srv6_vpn(bpi->attr))

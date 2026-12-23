@@ -673,6 +673,14 @@ extern vrf_id_t get_first_vrf_for_redirect_with_rt(struct ecommunity *eckey);
 
 extern void vpn_leak_postchange_all(void);
 /*
+ * Whether what the copy forwards through is there: the VRF of its source,
+ * the device of that VRF where the copy needs it, and the SID of an SRv6
+ * export. The one rule for whoever sets BGP_PATH_VALID on a copy that the VPN
+ * leaking made: the leaking itself and an answer about the next hop. True
+ * for every other path.
+ */
+extern bool vpn_leak_copy_forwards(struct bgp_path_info *copy);
+/*
  * Every VPN copy carries the router ID of bgp_default, the default
  * instance, as its originator ID: after a change of it every exporting
  * family is passed, those of bgp_default that vpn_handle_router_id_update()
