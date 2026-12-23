@@ -533,7 +533,7 @@ def test_second_device_while_zebra_is_away(tgen):
         assert hrep_to_r2(r1, "vxlan100"), "the kernel lost the flood entry"
         assert r2_mac_to_r2(r1, "vxlan100"), "the kernel lost r2's MAC"
         add_vni(r1, 100, "RED", suffix="b", port=4790)
-        r1.net.daemons_options["zebra"] = (options + " -K 60").strip()
+        r1.net.daemons_options["zebra"] = (options + " -K60").strip()
         error = r1.net.startRouterDaemons(["zebra"])
         assert error == "", "starting zebra: %s" % error
         expect(
