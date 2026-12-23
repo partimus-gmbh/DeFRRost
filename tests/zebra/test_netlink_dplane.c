@@ -3822,6 +3822,35 @@ static void tc_writes(void)
 	}
 }
 
+/* A request of a class: its result goes to the class once, or is dropped. */
+static void tc_request_routed(void)
+{
+	const struct zebra_tc_own jump = tck_filter(1);
+	const uint8_t cls = tag_class();
+	const uint64_t dropped = zevpn_req_discarded(cls);
+	uint32_t look, put;
+
+	tck_reset("clsact");
+	tag_ngot = 0;
+	put = zevpn_req_tc(cls, DPLANE_TC_OWN_PUT, 5, &jump);
+	look = zevpn_req_tc(cls, DPLANE_TC_OWN_LOOK, 5, NULL);
+	assert(put && look && put != look && zevpn_req_held(cls) == 2);
+	tag_route(2, 2);
+	assert(tag_ngot == 2 && tag_got[0].id == put && tag_got[1].id == look);
+	assert(!zevpn_req_held(cls));
+
+	look = zevpn_req_tc(cls, DPLANE_TC_OWN_LOOK, 5, NULL);
+	zevpn_req_forget(cls, look);
+	tag_route(1, 1);
+	assert(tag_ngot == 2 && zevpn_req_discarded(cls) == dropped + 1);
+
+	/* no class of anybody: nothing is sent */
+	tck_reset("clsact");
+	assert(!zevpn_req_tc(0, DPLANE_TC_OWN_LOOK, 5, NULL));
+	assert(!zevpn_req_tc(cls + 1, DPLANE_TC_OWN_LOOK, 5, NULL));
+	assert(!fk[FK_OUT].nlog);
+}
+
 /* A provider in front of the kernel, and one behind it that counts what passes. */
 static enum { FRONT_PASS, FRONT_SKIP, FRONT_FAIL } front;
 static int behind;
@@ -3980,6 +4009,7 @@ static const struct {
 	{ "tc_look_places", tc_look_places },
 	{ "tc_look_fails", tc_look_fails },
 	{ "tc_writes", tc_writes },
+	{ "tc_request_routed", tc_request_routed },
 	{ "port_vlans_other_providers", port_vlans_other_providers },
 	{ "tc_own_other_providers", tc_own_other_providers },
 };
