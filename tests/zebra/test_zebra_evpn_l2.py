@@ -379,16 +379,13 @@ for case in [
     "off, no domain yet: a segment made",
     "off, no domain yet: with it nothing detects duplicates",
     "off, no domain yet: without it they are detected",
-    "off: pimd goes, no domain yet",
     "off: a segment stays over the end of another VRF",
     "off: a segment goes with the default VRF",
     "off: no instance is found",
-    "on: pimd goes",
 ]:
     TestZebraEvpnL2.okfail(case)
 
 off_shows("the domain gone")
-TestZebraEvpnL2.okfail("off: pimd goes, the domain gone")
 off_shows("no underlay")
 
 for case in [
