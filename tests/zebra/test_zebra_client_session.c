@@ -22,6 +22,7 @@
 
 #include "zebra/rib.h"
 #include "zebra/zapi_msg.h"
+#include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_mac.h"
@@ -47,6 +48,24 @@ void zebra_finalize(struct event *event)
 	_exit(1);
 }
 
+/* what a sweep may end in one turn */
+static unsigned int turn_rows = 5000;
+
+__typeof__(unsigned int(void)) __wrap_zebra_evpn_sweep_rows;
+
+unsigned int __wrap_zebra_evpn_sweep_rows(void)
+{
+	return turn_rows;
+}
+
+__typeof__(dplane_get_in_queue_len) __wrap_dplane_get_in_queue_len;
+
+/* nothing takes from the dataplane's queue here, a full one would stop zebra's */
+uint32_t __wrap_dplane_get_in_queue_len(void)
+{
+	return 0;
+}
+
 static int failed;
 
 static void check(const char *name, bool ok)
@@ -60,7 +79,7 @@ static void check(const char *name, bool ok)
 static const esi_t segment = { .val = { 0x03, 0x00, 0x00, 0x5e, 0x00, 0x53, 0xaa, 0, 0, 1 } };
 
 /* the session objects of the test, never freed */
-static struct zserv sessions[512];
+static struct zserv sessions[4096];
 static unsigned int nsessions;
 
 /*
@@ -373,6 +392,44 @@ static void numbers_follow_the_connections(bool label_manager_first)
 	check(label_manager_first ? "each life has its two sessions, the label manager first"
 				  : "each life has its two sessions, the label manager last",
 	      lives);
+}
+
+/*
+ * The same for three lives, a daemon that is slow to start for the third time
+ * among them: life by life, in any order, and each life with either session
+ * first, at the connections and at the HELLOs.
+ */
+static void three_lives(void)
+{
+	static const unsigned int turns[][3] = { { 0, 1, 2 }, { 0, 2, 1 }, { 1, 0, 2 },
+						 { 1, 2, 0 }, { 2, 0, 1 }, { 2, 1, 0 } };
+	bool whole = true;
+
+	for (unsigned int order = 0; order < array_size(turns) * 8 * 8; order++) {
+		const unsigned int *turn = turns[order / 64];
+		struct zserv *s[3][2];
+		uint32_t name[3];
+
+		for (unsigned int life = 0; life < 3; life++) {
+			unsigned int first = order >> life & 1;
+
+			s[life][first] = connection();
+			s[life][!first] = connection();
+		}
+		for (unsigned int nth = 0; nth < 3; nth++) {
+			unsigned int life = turn[nth], first = order >> (3 + life) & 1;
+
+			hello(s[life][first], ZEBRA_ROUTE_BGP, 0, first, first == 1);
+			hello(s[life][!first], ZEBRA_ROUTE_BGP, 0, !first, first == 0);
+			name[nth] = s[life][0]->generation;
+			whole = whole && s[life][1]->generation == name[nth];
+			for (unsigned int before = 0; before < nth; before++)
+				whole = whole && name[before] != name[nth];
+		}
+		for (unsigned int i = 0; i < 6; i++)
+			unlist(s[i / 2][i % 2]);
+	}
+	check("each of three lives has its two sessions", whole);
 }
 
 /* the sessions whose close hooks ran, in the order they ran */
@@ -742,6 +799,149 @@ static bool stale_listed(struct zserv *client)
 	return false;
 }
 
+/* rows of a sweep: hosts, the odd ones peers of the segment */
+#define NTURN_ROWS 8
+
+static struct ipaddr turn_row_vtep(unsigned int row)
+{
+	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
+
+	vtep.ipaddr_v4.s_addr = htonl(0xc0000230 + row);
+	return vtep;
+}
+
+static struct ethaddr turn_row_host(unsigned int row)
+{
+	return (struct ethaddr){ .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x30 + row } };
+}
+
+static void say_turn_rows(struct zserv *client, struct zebra_evpn *zevpn, unsigned int rows)
+{
+	for (unsigned int row = 0; row < NTURN_ROWS; row++) {
+		struct ipaddr vtep = turn_row_vtep(row);
+		struct ethaddr host = turn_row_host(row);
+
+		if (!CHECK_FLAG(rows, 1 << row))
+			continue;
+		if (row % 2)
+			zebra_evpn_remote_es_add(&segment, &vtep, true, 0, 0,
+						 zserv_client_number(client));
+		else
+			zebra_evpn_rcv_remote_add(zevpn, &host, NULL, 0, 0, 0, &vtep, zero_esi,
+						  &vtep, zserv_client_number(client));
+	}
+}
+
+static unsigned int turn_rows_there(struct zebra_evpn *zevpn)
+{
+	unsigned int rows = 0;
+
+	for (unsigned int row = 0; row < NTURN_ROWS; row++) {
+		struct ipaddr vtep = turn_row_vtep(row);
+		struct ethaddr host = turn_row_host(row);
+
+		if (row % 2 ? peers_have(&vtep)
+			    : zebra_evpn_rcv_names(zevpn, &host, NULL, RIB_CUT_NONE))
+			rows |= 1 << row;
+	}
+	return rows;
+}
+
+/* the next session of bgpd takes the restart of the one before over */
+static struct zserv *next_session(void)
+{
+	struct zserv *client = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+
+	zebra_gr_client_reconnect(client);
+	gr_capable(client);
+	return client;
+}
+
+/* its session ends, zebra keeps what it said */
+static void goes_for_a_restart(struct zserv *client)
+{
+	unlist(client);
+	close_hooks(client);
+	zebra_gr_client_disconnect(client);
+}
+
+/* what bgpd does between two turns of a sweep */
+enum between { SAYS_ONE_MORE, CLOSES, CLOSES_AND_COMES_BACK, NBETWEEN };
+
+/* the sweep behind a restart with event in front of its turn at, of row where it is about one */
+static bool sweep_in_turns(struct zebra_evpn *zevpn, enum between event, unsigned int at,
+			   unsigned int row)
+{
+	const unsigned int all = (1 << NTURN_ROWS) - 1, again = 0x49;
+	struct zserv *client = next_session();
+	unsigned int want = again, first;
+
+	say_turn_rows(client, zevpn, all);
+	goes_for_a_restart(client);
+	client = next_session();
+	say_turn_rows(client, zevpn, again);
+	evpn_update(client, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
+	run_events_to("zebra_gr_delete_stale_route_table_afi");
+	first = turn_rows_there(zevpn);
+
+	for (unsigned int turn = 0; turn < 2 * NTURN_ROWS; turn++) {
+		if (turn == at)
+			switch (event) {
+			case SAYS_ONE_MORE:
+				say_turn_rows(client, zevpn, 1 << row);
+				want |= 1 << row;
+				break;
+			case CLOSES:
+				goes_for_a_restart(client);
+				break;
+			case CLOSES_AND_COMES_BACK:
+				goes_for_a_restart(client);
+				client = next_session();
+				say_turn_rows(client, zevpn, 1 << row);
+				want = 1 << row;
+				evpn_update(client, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
+				run_events_to("zebra_gr_delete_stale_route_table_afi");
+				break;
+			case NBETWEEN:
+				break;
+			}
+		/* the next turn, if one is due */
+		zebra_evpn_stale_entries_cleanup(RIB_CUT_NONE);
+	}
+	if (event != CLOSES)
+		goes_for_a_restart(client);
+	return first != again && turn_rows_there(zevpn) == want;
+}
+
+/*
+ * A sweep that takes more than one turn, and bgpd goes on between two of them:
+ * it says a row that is still to be swept, or one that went, it closes with
+ * graceful restart, or it is back from that and completes too. What the last
+ * complete session said stays, and nothing else.
+ */
+static void sweeps_of_more_than_one_turn(void)
+{
+	static const char *const names[NBETWEEN] = {
+		"a sweep in turns leaves what bgpd says between two of them",
+		"a sweep in turns takes nothing of a session that closes between two of them",
+		"a sweep in turns goes on with the next restart that completes",
+	};
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(4444);
+
+	turn_rows = 2;
+	for (enum between event = 0; event < NBETWEEN; event++) {
+		bool ok = true;
+
+		for (unsigned int at = 0; at < NTURN_ROWS; at++)
+			for (unsigned int row = 0; row < NTURN_ROWS; row++)
+				ok = sweep_in_turns(zevpn, event, at, row) && ok;
+		check(names[event], ok);
+	}
+	turn_rows = 5000;
+	unstale(zserv_stale_client_list_first(&zrouter.stale_client_list));
+	zebra_evpn_stale_entries_cleanup(RIB_CUT_ALL);
+}
+
 /*
  * bgpd's new session took over a restart whose stale timer runs, and
  * closes too before it completes. The timer it inherited ends the
@@ -920,6 +1120,8 @@ static void vrf_label_goes_with_its_session(void)
 
 int main(int argc, char **argv)
 {
+	/* a crash keeps the results before it */
+	setvbuf(stdout, NULL, _IOLBF, 0);
 	zrouter.master = event_master_create("test");
 	zserv_client_list_init(&zrouter.client_list);
 	zserv_stale_client_list_init(&zrouter.stale_client_list);
@@ -931,10 +1133,12 @@ int main(int argc, char **argv)
 	another_protocols_restart_keeps_evpn_state();
 	handed_over_restart_sweeps_evpn_state();
 	what_a_life_said_goes_with_it();
+	sweeps_of_more_than_one_turn();
 	second_close_under_the_inherited_timer();
 	lookup_finds_the_newest();
 	numbers_follow_the_connections(true);
 	numbers_follow_the_connections(false);
+	three_lives();
 	gr_to_the_next_asynchronous_session();
 	queued_remote_work_of_a_closed_session();
 
