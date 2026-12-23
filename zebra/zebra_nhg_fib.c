@@ -174,3 +174,27 @@ bool nhg_fib_holds(struct nhg_fib *fib, bool (*dropped)(uint32_t id))
 	}
 	return holds;
 }
+
+uint16_t nhg_kept_left(bool said, bool used, struct nhg_kept_member *members, uint16_t count,
+		       uint32_t gone)
+{
+	uint16_t i, at = count;
+	bool other = false;
+
+	if (said || !used)
+		return count;
+
+	for (i = 0; i < count; i++) {
+		if (members[i].id == gone)
+			at = i;
+		else if (members[i].held)
+			other = true;
+	}
+	/* no member of it, or a later word holds it again */
+	if (at == count || members[at].held || !other)
+		return count;
+
+	for (i = at; i + 1 < count; i++)
+		members[i] = members[i + 1];
+	return count - 1;
+}
