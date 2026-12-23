@@ -2064,8 +2064,9 @@ static void zl3vni_remote_nh_del(struct zebra_l3vni *zl3vni, struct zebra_neigh 
 
 /*
  * The SVD neighbor of the L3VNI next hop n, whose L3VNI is on a single VXLAN
- * device: made or updated to the router MAC of the route to host_prefix. The
- * next hop holds one reference to it, however many routes use the next hop.
+ * device: made with the router MAC of n, which it can have from the kernel, or
+ * updated to that of the route to host_prefix, if that names one. The next hop
+ * holds one reference to it, however many routes use the next hop.
  */
 static void zl3vni_nh_svd_hold(struct zebra_l3vni *zl3vni, struct zebra_neigh *n,
 			       const struct ethaddr *rmac, const struct prefix *host_prefix)
@@ -2081,7 +2082,7 @@ static void zl3vni_nh_svd_hold(struct zebra_l3vni *zl3vni, struct zebra_neigh *n
 	/* Create the SVD next hop entry, or update its mac, if necessary. */
 	nh = n->svd_nh ? n->svd_nh : svd_nh_lookup(zl3vni->binding->vxlan_if, vtep_ip);
 	if (!nh) {
-		nh = svd_nh_add(zl3vni->binding->vxlan_if, vtep_ip, rmac);
+		nh = svd_nh_add(zl3vni->binding->vxlan_if, vtep_ip, &n->emac);
 	} else if (memcmp(&nh->emac, rmac, ETH_ALEN) != 0 && !is_zero_mac(rmac)) {
 		/*
 		 * The same VTEP-IP is advertising a different RMAC for a
