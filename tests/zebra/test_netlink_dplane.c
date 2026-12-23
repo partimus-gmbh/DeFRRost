@@ -3851,6 +3851,75 @@ static void tc_request_routed(void)
 	assert(!fk[FK_OUT].nlog);
 }
 
+/*
+ * The kernel tells of a new qdisc: who looks at the hooks of the device hears
+ * of one that takes filters otherwise than a plain clsact, and of no other. The
+ * qdiscs of the read at the start are told by that read.
+ */
+static ifindex_t tcq_added, tcq_deleted;
+
+static int tcq_added_cb(ifindex_t ifindex)
+{
+	assert(!tcq_added);
+	tcq_added = ifindex;
+	return 0;
+}
+
+static int tcq_deleted_cb(ifindex_t ifindex)
+{
+	assert(!tcq_deleted);
+	tcq_deleted = ifindex;
+	return 0;
+}
+
+static void tc_qdisc_events(void)
+{
+	static const char *const kinds[] = { "clsact", "ingress", "noqueue", "fq_codel" };
+
+	hook_register(zebra_tc_ingress_added, tcq_added_cb);
+	hook_register(zebra_tc_ingress_deleted, tcq_deleted_cb);
+	fk_clear(fk_default);
+	/* bits: 1 deleted, 2 a block at the ingress, 4 one at the egress, 8 at the start */
+	for (size_t k = 0; k < array_size(kinds); k++)
+		for (int how = 0; how < 16; how++) {
+			const bool del = how & 1, blocks = how & 6, start = how & 8;
+			const bool hooks = k < 2;
+			struct zebra_dplane_ctx *r[1];
+			union {
+				struct nlmsghdr n;
+				char data[256];
+			} m = {};
+			struct tcmsg *t = NLMSG_DATA(&m.n);
+
+			/* a read has no deleted ones */
+			if (del && start)
+				continue;
+			m.n.nlmsg_type = del ? RTM_DELQDISC : RTM_NEWQDISC;
+			m.n.nlmsg_len = NLMSG_LENGTH(sizeof(*t));
+			t->tcm_ifindex = 5;
+			nl_attr_put(&m.n, sizeof(m), TCA_KIND, kinds[k], strlen(kinds[k]) + 1);
+			if (how & 2)
+				nl_attr_put32(&m.n, sizeof(m), TCA_INGRESS_BLOCK, 7);
+			if (how & 4)
+				nl_attr_put32(&m.n, sizeof(m), TCA_EGRESS_BLOCK, 8);
+			tcq_added = tcq_deleted = 0;
+			assert(!netlink_qdisc_change(&m.n, start, NULL));
+			take_results(r, 1);
+			zebra_tc_qdisc_handle_notify(r[0]);
+			free_results(r, 1);
+			assert(tcq_added ==
+			       (hooks && !del && !start && (k == 1 || blocks) ? 5 : 0));
+			assert(tcq_deleted == (hooks && del ? 5 : 0));
+			/* the start reads the filters of a device that can have some */
+			if (start && hooks) {
+				take_results(r, 1);
+				free_results(r, 1);
+			}
+		}
+	hook_unregister(zebra_tc_ingress_added, tcq_added_cb);
+	hook_unregister(zebra_tc_ingress_deleted, tcq_deleted_cb);
+}
+
 /* A provider in front of the kernel, and one behind it that counts what passes. */
 static enum { FRONT_PASS, FRONT_SKIP, FRONT_FAIL } front;
 static int behind;
@@ -4010,6 +4079,7 @@ static const struct {
 	{ "tc_look_fails", tc_look_fails },
 	{ "tc_writes", tc_writes },
 	{ "tc_request_routed", tc_request_routed },
+	{ "tc_qdisc_events", tc_qdisc_events },
 	{ "port_vlans_other_providers", port_vlans_other_providers },
 	{ "tc_own_other_providers", tc_own_other_providers },
 };
