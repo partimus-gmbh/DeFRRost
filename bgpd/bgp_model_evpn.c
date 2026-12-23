@@ -541,19 +541,25 @@ static bool mevpn_observed(const struct mevpn_bd *bd)
 	return bd->bind.bind == BGP_EVPN_BD_PRESENT || bd->bind.bind == BGP_EVPN_BD_INCOMPATIBLE;
 }
 
+/* vrf_id is the number of bd's VRF now. */
+static bool mevpn_vrf_is_own(const struct mevpn_bd *bd, vrf_id_t vrf_id)
+{
+	const struct vrf *vrf = vrf_lookup_by_id(vrf_id);
+
+	return vrf && !strcmp(vrf->name, bd->vrf);
+}
+
 /*
  * zebra's observation fits bd: no SVI (L2 only, any VRF), or an SVI in a
  * VRF of the tenant's name. Else the detail says why.
  */
 static bool mevpn_compatible(struct mevpn_bd *bd)
 {
-	struct vrf *vrf;
+	const struct vrf *vrf;
 
-	if (!bd->svi_ifindex)
+	if (!bd->svi_ifindex || mevpn_vrf_is_own(bd, bd->tenant_vrf_id))
 		return true;
 	vrf = vrf_lookup_by_id(bd->tenant_vrf_id);
-	if (vrf && !strcmp(vrf->name, bd->vrf))
-		return true;
 	snprintfrr(bd->detail, sizeof(bd->detail), "its SVI is in VRF %s, the tenant's VRF is %s",
 		   vrf ? vrf->name : "unknown", bd->vrf);
 	return false;
@@ -3096,13 +3102,15 @@ enum bgp_evpn_bd_link_reason bgp_model_evpn_bd_link(const struct evpn_bd *vpn, s
 	const struct mevpn_ipvrf *ip = bd && bd->tenant[0] ? mevpn_ipvrf_find(bd->vrf) : NULL;
 	/*
 	 * Routed is the SVI of bgpd's own VNI: zebra's last add outlives the
-	 * VNI it was about. The L3VNI is the one the instance holds: the
+	 * VNI it was about. The SVI was seen in a VRF by its number: it counts
+	 * while that is the number of the tenant's VRF, which can go and be
+	 * back under another one before zebra adds the VNI again. The L3VNI is the one the instance holds: the
 	 * IP-VRF's binding takes the outcome of an add only after it.
 	 */
 	struct bgp_evpn_bd_link_in in = {
 		.bind = bd ? bd->bind.bind : BGP_EVPN_BD_ABSENT,
 		.tenant = bd ? bd->tenant : "",
-		.routed = vpn->svi_ifindex != 0,
+		.routed = bd && vpn->svi_ifindex && mevpn_vrf_is_own(bd, vpn->tenant_vrf_id),
 		.linked = vpn->bgp_vrf,
 	};
 
