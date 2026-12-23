@@ -112,13 +112,13 @@ static bool es_port_same(const struct zevpn_es_port *a, const struct zevpn_es_po
 }
 
 bool zevpn_es_port_step(struct zevpn_es_port *told, const struct zevpn_role_answer *answer,
-			ifindex_t bridge, uint32_t backup_nhg)
+			ifindex_t port, ifindex_t bridge, uint32_t backup_nhg)
 {
-	struct zevpn_es_port want = { .bridge = bridge }, was = *told;
+	struct zevpn_es_port want = { .port = port, .bridge = bridge }, was = *told;
 
-	if (was.bridge != bridge)
+	if (was.port != port || was.bridge != bridge)
 		memset(&was, 0, sizeof(was));
-	if (bridge != IFINDEX_INTERNAL) {
+	if (port != IFINDEX_INTERNAL && bridge != IFINDEX_INTERNAL) {
 		want.non_df = answer->role == ZEVPN_ROLE_NOT_DF;
 		want.backup_nhg = backup_nhg;
 		if (!zevpn_role_too_many_peers(answer)) {

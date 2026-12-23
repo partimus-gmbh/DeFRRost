@@ -1939,7 +1939,7 @@ static void zebra_evpn_es_port_sync(struct zebra_evpn_es *es, const char *caller
 	    CHECK_FLAG(es->flags, ZEBRA_EVPNES_NHG_ACTIVE))
 		backup_nhg_id = es->nhg_id;
 
-	if (!zevpn_es_port_step(&es->port_told, role, bridge, backup_nhg_id))
+	if (!zevpn_es_port_step(&es->port_told, role, es->zif->ifp->ifindex, bridge, backup_nhg_id))
 		return;
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 		zlog_debug("es %s br-port dplane update by %s: %s, %u peers, backup nhg %u",

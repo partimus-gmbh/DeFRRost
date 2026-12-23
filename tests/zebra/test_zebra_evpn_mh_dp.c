@@ -42,6 +42,7 @@ enum fault {
 	/* the port */
 	FAULT_BACKUP_LATE,
 	FAULT_BRIDGE_KEEPS,
+	FAULT_DEVICE_KEEPS,
 	FAULT_NEVER_AGAIN,
 };
 
@@ -374,6 +375,8 @@ struct world {
 	bool local, bypass, up, delay, ready, group;
 	uint8_t peer[2];
 	uint8_t bridge;
+	/* the device, 0: the kernel has none */
+	uint8_t device;
 	/* what zebra holds, and what the kernel's port has */
 	struct zevpn_role_answer role;
 	struct zevpn_es_port told, kernel;
@@ -383,8 +386,9 @@ struct world {
 /* a peer: 0 absent, then without a route, weaker, stronger, another algorithm */
 #define PEER_STATES 5
 #define BRIDGES	    3
-#define WORLDS	    (64 * PEER_STATES * PEER_STATES * BRIDGES)
-#define EVENTS	    (6 + 2 * PEER_STATES + BRIDGES)
+#define DEVICES	    3
+#define WORLDS	    (64 * PEER_STATES * PEER_STATES * BRIDGES * DEVICES)
+#define EVENTS	    (6 + 2 * PEER_STATES + BRIDGES + DEVICES)
 
 static bool port_same(const struct zevpn_es_port *a, const struct zevpn_es_port *b)
 {
@@ -417,7 +421,7 @@ static bool world_settle(struct world *w, bool refused)
 		.df_pref = 2,
 		.peers = peers,
 	};
-	ifindex_t bridge = w->bridge;
+	ifindex_t device = w->device, bridge = w->bridge;
 	uint32_t backup = w->local && w->group ? 77 : 0;
 	struct zevpn_es_port was = w->told;
 	unsigned int i;
@@ -434,13 +438,16 @@ static bool world_settle(struct world *w, bool refused)
 		uint32_t late = w->late_backup;
 
 		w->late_backup = backup;
-		tell = zevpn_es_port_step(&w->told, &w->role, bridge, late);
+		tell = zevpn_es_port_step(&w->told, &w->role, device, bridge, late);
 	} else if (fault == FAULT_BRIDGE_KEEPS) {
-		tell = zevpn_es_port_step(&w->told, &w->role, bridge ? 1 : 0, backup);
+		tell = zevpn_es_port_step(&w->told, &w->role, device, bridge ? 1 : 0, backup);
+	} else if (fault == FAULT_DEVICE_KEEPS) {
+		tell = zevpn_es_port_step(&w->told, &w->role, device ? 1 : 0, bridge, backup);
 	} else {
-		tell = zevpn_es_port_step(&w->told, &w->role, bridge, backup);
+		tell = zevpn_es_port_step(&w->told, &w->role, device, bridge, backup);
 	}
-	if (fault == FAULT_NEVER_AGAIN && was.bridge == w->told.bridge && was.peer_count)
+	if (fault == FAULT_NEVER_AGAIN && was.bridge == w->told.bridge &&
+	    was.port == w->told.port && was.peer_count)
 		tell = false;
 	if (tell && !refused)
 		w->kernel = w->told;
@@ -454,7 +461,7 @@ static bool world_right(const struct world *w)
 	bool filters = w->local && !w->bypass && w->ready;
 	bool stronger = w->peer[0] >= 3 || w->peer[1] >= 3;
 
-	if (!w->bridge)
+	if (!w->bridge || !w->device)
 		return true;
 	want.non_df = filters && (!w->up || w->delay || stronger);
 	want.backup_nhg = w->local && w->group ? 77 : 0;
@@ -479,9 +486,17 @@ static void world_event(struct world *w, unsigned int event)
 		return;
 	}
 	event -= 2 * PEER_STATES;
-	if (w->bridge != event)
+	if (event < BRIDGES) {
+		if (w->bridge != event)
+			memset(&w->kernel, 0, sizeof(w->kernel));
+		w->bridge = event;
+		return;
+	}
+	/* the kernel's device of the name is another one, zebra saw no end of the one before */
+	event -= BRIDGES;
+	if (w->device != event)
 		memset(&w->kernel, 0, sizeof(w->kernel));
-	w->bridge = event;
+	w->device = event;
 }
 
 static unsigned long steps;
@@ -496,7 +511,7 @@ static bool world_step(struct world *w, unsigned int event)
 	world_event(w, event);
 	before = w->kernel;
 	told = world_settle(w, false);
-	if (told && (!w->bridge || port_same(&before, &w->kernel)))
+	if (told && (!w->bridge || !w->device || port_same(&before, &w->kernel)))
 		return false;
 	return world_right(w);
 }
@@ -516,7 +531,9 @@ static struct world world_nth(unsigned int n)
 	w.peer[0] = n % PEER_STATES;
 	n /= PEER_STATES;
 	w.peer[1] = n % PEER_STATES;
-	w.bridge = n / PEER_STATES;
+	n /= PEER_STATES;
+	w.bridge = n % BRIDGES;
+	w.device = n / BRIDGES;
 	world_settle(&w, false);
 	return w;
 }
@@ -584,16 +601,16 @@ static bool eleventh_peer(void)
 		peers[i] = peer_kind(2 | 4, 20 + i);
 	f.peer_count = 10;
 	decide(&f, &answer);
-	if (!zevpn_es_port_step(&told, &answer, 1, 0) || told.peer_count != 10)
+	if (!zevpn_es_port_step(&told, &answer, 1, 1, 0) || told.peer_count != 10)
 		return false;
 	f.peer_count = 11;
 	decide(&f, &answer);
-	if (!zevpn_es_port_step(&told, &answer, 1, 0) || told.peer_count != 0 ||
+	if (!zevpn_es_port_step(&told, &answer, 1, 1, 0) || told.peer_count != 0 ||
 	    addr_last(&told.peers[0]))
 		return false;
 	peers[3].leaving = true;
 	decide(&f, &answer);
-	return zevpn_es_port_step(&told, &answer, 1, 0) && told.peer_count == 10 &&
+	return zevpn_es_port_step(&told, &answer, 1, 1, 0) && told.peer_count == 10 &&
 	       addr_last(&told.peers[3]) == 24;
 }
 
@@ -655,6 +672,7 @@ int main(void)
 	check_fault("fault: the backup group is told one change late", FAULT_BACKUP_LATE,
 		    two_events);
 	check_fault("fault: another bridge is not seen", FAULT_BRIDGE_KEEPS, two_events);
+	check_fault("fault: another device is not seen", FAULT_DEVICE_KEEPS, two_events);
 	check_fault("fault: a port with peers is not told again", FAULT_NEVER_AGAIN, two_events);
 	return failed;
 }
