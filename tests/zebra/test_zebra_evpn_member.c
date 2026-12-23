@@ -4258,6 +4258,54 @@ static void ra_run(void *arg)
 {
 }
 
+#define BD100 RED_BD_JSON("bd100", "100")
+
+/* The kernel moves an SVI to another VRF: what if_handle_vrf_change() does for its instances */
+static void svi_moved(struct interface *svi, vrf_id_t vrf_id)
+{
+	bool l3vni_up = zebra_vxlan_svi_l3vni_up(svi);
+
+	if_update_to_new_vrf(svi, vrf_id);
+	zebra_vxlan_svi_vrf_changed(svi, l3vni_up);
+}
+
+/*
+ * RED's Linux VRF is deleted and made again. The kernel takes the SVI of bd100 out of
+ * it first. zebra's delete of the subnet comes in front of the end of the VRF, also
+ * where that is all zebra hears: bgpd reads it while its instance has the id it names.
+ */
+static void subnet_vrf_gone_rows(void)
+{
+	struct interface *svi = svi_new(RED_ID);
+	unsigned int first;
+
+	declare_red(RED_JSON, BD100);
+	zebra_settle();
+	check("subnet, VRF gone: it is told before",
+	      bgpd_sent_prefix(RED_ID, SUBNET_TEXT) ? "yes" : "no", "yes");
+	first = sent_count();
+	svi_moved(svi, VRF_DEFAULT);
+	vrf_device_gone("RED");
+	zebra_settle();
+	check_sent("subnet, VRF gone: its delete is in front of the VRF's end", first,
+		   "PREFIX_DEL vrf 10 10.1.0.0/24; VRF_DELETE vrf 10");
+	first = sent_count();
+	vrf_device("RED", BLUE_ID, RED_TABLE);
+	zebra_settle();
+	check_sent("subnet, VRF gone: the name back without the SVI, nothing is told of it", first,
+		   "VRF_ADD vrf 44 RED");
+	first = sent_count();
+	svi_moved(svi, BLUE_ID);
+	zebra_settle();
+	check_sent("subnet, VRF gone: the SVI in the new VRF, it is told again", first,
+		   "PREFIX_ADD vrf 44 10.1.0.0/24");
+	first = sent_count();
+	vrf_device_gone("RED");
+	zebra_settle();
+	check_sent("subnet, VRF gone: the SVI in it to the end, the delete is in front too", first,
+		   "PREFIX_DEL vrf 44 10.1.0.0/24; VRF_DELETE vrf 44");
+}
+
 /* zebra's modules with its callbacks, as zebra/main.c has them */
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
@@ -4467,6 +4515,7 @@ int main(int argc, char **argv)
 		 every_order_flood_turns_rows);
 	in_child("every order, an L3VNI, in turns: the cases ran to their end",
 		 every_order_l3_turns_rows);
+	in_child("subnet, VRF gone: the cases ran to their end", subnet_vrf_gone_rows);
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */

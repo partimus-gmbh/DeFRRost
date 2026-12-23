@@ -519,5 +519,11 @@ for case in [
     "every order, an L3VNI, in turns: a row read between two turns of a sweep has its second",
     "every order, an L3VNI, in turns: what bgpd chose for the flooding stays",
     "every order, an L3VNI, in turns: the cases ran to their end",
+    "subnet, VRF gone: it is told before",
+    "subnet, VRF gone: its delete is in front of the VRF's end",
+    "subnet, VRF gone: the name back without the SVI, nothing is told of it",
+    "subnet, VRF gone: the SVI in the new VRF, it is told again",
+    "subnet, VRF gone: the SVI in it to the end, the delete is in front too",
+    "subnet, VRF gone: the cases ran to their end",
 ]:
     TestZebraEvpnMember.okfail(case)
