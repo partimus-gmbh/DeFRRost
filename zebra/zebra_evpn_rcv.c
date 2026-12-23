@@ -548,17 +548,43 @@ void zebra_evpn_rcv_remote_add(struct zebra_evpn *zevpn, const struct ethaddr *m
 	zebra_evpn_rcv_route_apply(zevpn, r, had ? &old : NULL);
 }
 
+/*
+ * Whether there is an entry without a route kept for it that the withdrawal of
+ * ip on mac, or of mac alone, is about: one of a peer that goes to vtep. The
+ * row of a MAC is not meant by an address on it that zebra does not have.
+ */
+static bool zebra_evpn_rcv_entry_is_of(struct zebra_evpn *zevpn, const struct ethaddr *mac,
+				       const struct ipaddr *ip, const struct ipaddr *vtep)
+{
+	const struct zebra_neigh *n;
+	const struct zebra_mac *zmac;
+
+	if (ip) {
+		n = zebra_evpn_neigh_lookup(zevpn, ip);
+		return n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) &&
+		       !memcmp(&n->emac, mac, ETH_ALEN) && ipaddr_is_same(&n->r_vtep_ip, vtep);
+	}
+	zmac = zebra_evpn_mac_lookup(zevpn, mac);
+	return zmac && CHECK_FLAG(zmac->flags, ZEBRA_MAC_REMOTE) &&
+	       ipaddr_is_same(&zmac->fwd_info.r_vtep_ip, vtep);
+}
+
 void zebra_evpn_rcv_remote_del(struct zebra_evpn *zevpn, const struct ethaddr *mac,
-			       const struct ipaddr *ip, const struct ipaddr *vtep)
+			       const struct ipaddr *ip, const struct ipaddr *vtep, uint32_t session)
 {
 	struct zebra_evpn_rcv_route *r = zebra_evpn_rcv_route_find(zevpn, mac, ip);
 	uint16_t ipa_len = ip ? zebra_evpn_rcv_ipa_len(ip) : 0;
 
 	/* nothing kept (an entry from before a graceful restart): take it out */
 	if (!r) {
-		zebra_evpn_rem_macip_uninstall(zevpn, mac, ipa_len, ip, vtep);
+		if (zebra_evpn_rcv_entry_is_of(zevpn, mac, ip, vtep))
+			zebra_evpn_rem_macip_uninstall(zevpn, mac, ipa_len, ip, vtep);
 		return;
 	}
+	/* bgpd knows nothing of what an earlier session said: only that vtep lost the host */
+	if (r->session < session &&
+	    (memcmp(&r->mac, mac, ETH_ALEN) || !ipaddr_is_same(&r->vtep, vtep)))
+		return;
 	/* BGP has no path for the prefix any more: the kept route goes */
 	if (!memcmp(&r->mac, mac, ETH_ALEN)) {
 		if (r->applied != ZEBRA_EVPN_RCV_NONE)
@@ -995,7 +1021,8 @@ void zebra_evpn_rcv_sweep(struct zebra_evpn *zevpn, int64_t cut, unsigned int *l
 			continue;
 		zebra_evpn_sweep_row_ends(left);
 		zebra_evpn_rcv_remote_del(zevpn, &gone.mac,
-					  IS_IPADDR_NONE(&gone.ip) ? NULL : &gone.ip, &gone.vtep);
+					  IS_IPADDR_NONE(&gone.ip) ? NULL : &gone.ip, &gone.vtep,
+					  gone.session);
 	}
 
 	frr_each_safe (zebra_evpn_rcv_macs, &zevpn->rcv.macs, m) {

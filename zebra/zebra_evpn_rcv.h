@@ -217,9 +217,15 @@ extern bool zebra_evpn_rcv_names(struct zebra_evpn *zevpn, const struct ethaddr 
  */
 extern void zebra_evpn_rcv_sweep(struct zebra_evpn *zevpn, int64_t cut, unsigned int *left);
 
-/* BGP withdrew a peer route, see above. */
+/*
+ * BGP withdrew a peer route, see above: the session's own goes whatever the
+ * VTEP is. What an earlier session said, or the kernel had, stays unless it is
+ * the route of that MAC to that VTEP. bgpd withdraws it in the wait of its
+ * restart, before it knows who else has the host.
+ */
 extern void zebra_evpn_rcv_remote_del(struct zebra_evpn *zevpn, const struct ethaddr *mac,
-				      const struct ipaddr *ip, const struct ipaddr *vtep);
+				      const struct ipaddr *ip, const struct ipaddr *vtep,
+				      uint32_t session);
 
 /*
  * This node took or gave up mac (ip NULL) or ip (mac NULL): take out the

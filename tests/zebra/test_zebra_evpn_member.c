@@ -2657,7 +2657,7 @@ static void send_mac_alone(void)
 static void withdraw_unsaid_address(void)
 {
 	zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, IPV4_MAX_BYTELEN, &restored_host,
-				 &restored_vtep);
+				 &restored_vtep, 1);
 	queue_settle();
 }
 
@@ -3181,7 +3181,7 @@ static void static_mac_ends(bool restored, bool neighbor, const char *ended, con
 	if (restored)
 		grace_ends();
 	else
-		zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, 0, NULL, &restored_vtep);
+		zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, 0, NULL, &restored_vtep, 1);
 	check_moved(ended, first, neighbor ? "held, not told" : "none, not told");
 	host_talks_here();
 	check_moved(local, first, "local, told");
@@ -3226,11 +3226,11 @@ static void static_mac_address_last_rows(void)
 				 &restored_vtep, 1);
 	local_neighbor_told();
 	first = sent_count();
-	zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, 0, NULL, &restored_vtep);
+	zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, 0, NULL, &restored_vtep, 1);
 	check_moved("a peer's static MAC, its address withdrawn last: that one holds it first",
 		    first, "remote, not told");
 	zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, IPV4_MAX_BYTELEN, &restored_host,
-				 &restored_vtep);
+				 &restored_vtep, 1);
 	check_moved("a peer's static MAC, its address withdrawn last: the neighbor holds it",
 		    first, "held, not told");
 	host_talks_here();
@@ -3425,7 +3425,7 @@ static bool may_withdraw_mac(void)
 static void withdraw_mac(void)
 {
 	walked.mac = false;
-	zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, 0, NULL, &restored_vtep);
+	zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, 0, NULL, &restored_vtep, 1);
 }
 
 /* also one that was never said, when the peer took it back while bgpd still held the word */
@@ -3433,7 +3433,7 @@ static void withdraw_address(void)
 {
 	walked.address = false;
 	zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, IPV4_MAX_BYTELEN, &restored_host,
-				 &restored_vtep);
+				 &restored_vtep, 1);
 }
 
 static bool may_lose_mac(void)

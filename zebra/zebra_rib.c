@@ -2636,7 +2636,8 @@ static void process_subq_evpn(struct listnode *lnode)
 						 w->arp_nd, w->seq, &w->vtep_ip, &w->esi,
 						 &w->peer_vtep, w->session);
 		else
-			zebra_evpn_rem_macip_del(w->vni, &w->macaddr, ipa_len, &w->ip, &w->vtep_ip);
+			zebra_evpn_rem_macip_del(w->vni, &w->macaddr, ipa_len, &w->ip, &w->vtep_ip,
+						 w->session);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_REM_VTEP) {
 		if (w->add_p)
 			zebra_vxlan_remote_vtep_add(w->vrf_id, w->vni, &w->vtep_ip, w->flags,
@@ -2823,12 +2824,16 @@ struct zebra_early_route {
 	bool dropped;
 	/* the delete is for the entry given then, and for no later one. 0: for any */
 	uint64_t of_given_at;
+	/* a deletion that names the leaf it is about, the session that did (re->session) */
+	struct nexthop *leaf;
 };
 
 static void early_route_memory_free(struct zebra_early_route *ere)
 {
 	if (ere->re_nhe)
 		zebra_nhg_free(ere->re_nhe);
+	if (ere->leaf)
+		nexthop_free(ere->leaf);
 
 	zebra_rib_route_entry_free(ere->re);
 	XFREE(MTYPE_WQ_WRAPPER, ere);
@@ -3073,6 +3078,22 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 	XFREE(MTYPE_WQ_WRAPPER, ere);
 }
 
+/*
+ * Whether the deletion is about the route. One that names a leaf is a word
+ * about what goes to that leaf: the session's own route is meant in any case,
+ * one an earlier session left, or the kernel had, only if it goes nowhere else.
+ */
+static bool early_route_delete_means(const struct zebra_early_route *ere,
+				     const struct route_entry *re)
+{
+	const struct nexthop *nh = re->nhe->nhg.nexthop;
+
+	if (!ere->leaf || re->session >= ere->re->session)
+		return true;
+	return nh && !nh->next && nh->type == ere->leaf->type &&
+	       !nexthop_g_addr_cmp(nh->type, &nh->gate, &ere->leaf->gate);
+}
+
 static void process_subq_early_route_delete(struct zebra_early_route *ere)
 {
 	struct route_table *table;
@@ -3144,6 +3165,8 @@ static void process_subq_early_route_delete(struct zebra_early_route *ere)
 			continue;
 		if (CHECK_FLAG(re->flags, ZEBRA_FLAG_RR_USE_DISTANCE) &&
 		    ere->re->distance != re->distance)
+			continue;
+		if (!early_route_delete_means(ere, re))
 			continue;
 
 		if ((re->type == ZEBRA_ROUTE_KERNEL || re->type == ZEBRA_ROUTE_STATIC) &&
@@ -4937,6 +4960,24 @@ int rib_add_multipath(afi_t afi, safi_t safi, struct prefix *p, struct prefix_ip
 	}
 
 	return ret;
+}
+
+void rib_delete_by_leaf(afi_t afi, safi_t safi, vrf_id_t vrf_id, int type, unsigned short instance,
+			const struct prefix *p, uint32_t table_id, const struct nexthop *leaf,
+			uint32_t session)
+{
+	struct zebra_early_route *ere = XCALLOC(MTYPE_WQ_WRAPPER, sizeof(*ere));
+
+	ere->afi = afi;
+	ere->safi = safi;
+	ere->p = *p;
+	ere->re = zebra_rib_route_entry_new(vrf_id, type, instance, 0, 0, table_id, 0, 0, 0, 0);
+	ere->re->session = session;
+	ere->leaf = nexthop_dup(leaf, NULL);
+	ere->deletion = true;
+
+	if (mq_add_handler(ere, rib_meta_queue_early_route_add) == -1)
+		early_route_memory_free(ere);
 }
 
 static void rib_delete_given_at(afi_t afi, safi_t safi, vrf_id_t vrf_id, int type,
