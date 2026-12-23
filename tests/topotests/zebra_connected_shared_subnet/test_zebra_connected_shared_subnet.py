@@ -23,7 +23,7 @@ Each case runs with IPv4 (a primary and a secondary address) and with IPv6:
   comes back while it is away
 - the first address has no route of its own in the kernel (noprefixroute), and
   a route somebody adds for its subnet is the connected one until it is deleted
-  or goes with the link or the last address
+  or goes with the link or the last address, and while there is a carrier
 - one IPv4 address with two prefix lengths
 - IPv6 with duplicate address detection
 - the first address has no route of its own in the kernel, and a route is added
@@ -394,6 +394,30 @@ def test_route_added_goes_with_the_link(tgen, af):
     case.check("route added again", case.a)
     case.delete(case.a)
     case.check("last address deleted")
+    case.done()
+
+
+@BOTH
+@pytest.mark.parametrize("added", ["with a carrier", "without a carrier"])
+def test_route_added_and_the_carrier(tgen, af, added):
+    """The address has no route of its own in the kernel. The one added by hand
+    stays there without a carrier, and the kernel tells nothing of it when the
+    carrier goes and comes."""
+    case = Case(tgen, af)
+    subnet = str(ipaddress.ip_interface(case.a).network)
+    case.add(case.a, "noprefixroute")
+    if added == "with a carrier":
+        case.ip("route add %s dev %s metric 100" % (subnet, case.ifname))
+        case.check("route added", case.a)
+        case.r1.cmd_raises("ip link set %s carrier off" % case.ifname)
+        case.check("carrier lost", case.a)
+    else:
+        case.r1.cmd_raises("ip link set %s carrier off" % case.ifname)
+        case.check("carrier lost", case.a)
+        case.ip("route add %s dev %s metric 100" % (subnet, case.ifname))
+        case.check("route added", case.a)
+    case.r1.cmd_raises("ip link set %s carrier on" % case.ifname)
+    case.check("carrier back", case.a)
     case.done()
 
 

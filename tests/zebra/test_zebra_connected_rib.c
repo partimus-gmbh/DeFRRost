@@ -226,6 +226,27 @@ static uint32_t selected(const struct family *f)
 	return re ? re->metric : 0;
 }
 
+/*
+ * The metric of the connected route that is selected, 0: of none. What was in
+ * the FIB stays there until the dataplane answers, which it does not here.
+ */
+static uint32_t goes_by(const struct family *f)
+{
+	struct route_table *table = zebra_vrf_table(family2afi(f->af), SAFI_UNICAST, VRF_DEFAULT);
+	struct prefix p = subnet_of(f);
+	struct route_node *rn = route_node_lookup(table, &p);
+	struct route_entry *re;
+	uint32_t metric = 0;
+
+	if (!rn)
+		return 0;
+	RNODE_FOREACH_RE (rn, re)
+		if (CHECK_FLAG(re->flags, ZEBRA_FLAG_SELECTED))
+			metric = re->metric;
+	route_unlock_node(rn);
+	return metric;
+}
+
 /* Two routes of the kernel, and the one that is told first, or last, goes first. */
 static void two_kernel_routes(const struct family *f)
 {
@@ -339,6 +360,33 @@ static void dropped_in_silence(const struct family *f)
 	      connected_routes(f) == BIT(ASKED));
 	SET_FLAG(ifp->flags, IFF_UP);
 	address(f, true, false);
+}
+
+/*
+ * The kernel keeps its route when the device loses the carrier, and tells
+ * nothing when that is back. A route can also be told before its device is up.
+ */
+static void without_a_carrier(const struct family *f)
+{
+	address(f, false, true);
+	UNSET_FLAG(ifp->flags, IFF_RUNNING);
+	kernel_route(f, LOW, true);
+	check(f->name, "the kernel's is not gone by without a carrier",
+	      connected_routes(f) == BIT(LOW) && !goes_by(f));
+	SET_FLAG(ifp->flags, IFF_RUNNING);
+	walk(RIB_UPDATE_KERNEL);
+	check(f->name, "the kernel's is gone by with a carrier", goes_by(f) == LOW);
+
+	UNSET_FLAG(ifp->flags, IFF_RUNNING);
+	walk(RIB_UPDATE_INTERFACE_DOWN);
+	walk(RIB_UPDATE_KERNEL);
+	check(f->name, "the kernel's stays without being gone by when the carrier is lost",
+	      connected_routes(f) == BIT(LOW) && !goes_by(f));
+	SET_FLAG(ifp->flags, IFF_RUNNING);
+	walk(RIB_UPDATE_KERNEL);
+	check(f->name, "the kernel's is gone by again when the carrier is back", goes_by(f) == LOW);
+	kernel_route(f, LOW, false);
+	address(f, false, false);
 }
 
 /* Only IPv6 has routes for packets from a prefix. */
@@ -742,6 +790,7 @@ int main(int argc, char **argv)
 		two_kernel_routes(&families[i]);
 		beside_an_address(&families[i]);
 		dropped_in_silence(&families[i]);
+		without_a_carrier(&families[i]);
 		if (families[i].af == AF_INET6)
 			from_a_prefix(&families[i]);
 		every_order(&families[i]);

@@ -39,6 +39,13 @@ WITHOUT_ADDRESS = {
     "IPv6": "the kernel's stays without one",
 }
 
+CARRIER = [
+    "the kernel's is not gone by without a carrier",
+    "the kernel's is gone by with a carrier",
+    "the kernel's stays without being gone by when the carrier is lost",
+    "the kernel's is gone by again when the carrier is back",
+]
+
 FROM_A_PREFIX = [
     "a route from a prefix is one beside the other",
     "it goes with the kernel's",
@@ -85,7 +92,7 @@ for family in ["IPv4", "IPv6"]:
         "the route of an address goes with the address alone",
     ]:
         TestZebraConnectedRib.okfail("%s: %s" % (family, case))
-    for case in FROM_A_PREFIX if family == "IPv6" else []:
+    for case in CARRIER + (FROM_A_PREFIX if family == "IPv6" else []):
         TestZebraConnectedRib.okfail("%s: %s" % (family, case))
     TestZebraConnectedRib.okfail(
         "%s: every order: a connected route for each the kernel has, or the address's"
