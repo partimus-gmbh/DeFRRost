@@ -1,0 +1,507 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+The hosts of Ethernet segments while bgpd restarts gracefully.
+
+The host route of a host on a segment goes to a next-hop group of bgpd, one
+for each segment and tenant, and the group goes to the leaves of the segment.
+Over a graceful restart of bgpd zebra keeps the route and the group. Whatever
+bgpd says of its segments in the meantime, and in what order, the packets of a
+host go to the leaves of its own segment, in its own tenant.
+
+r1 has the tenants red and blue. The leaves are addresses of p1 and p2, which
+count the VXLAN packets that come to them. Their routes are routes of ExaBGP on
+the same node. Behind p1 is the segment "low", behind p2 the segment "high",
+by the order of their identifiers. A host of each tenant sends to the hosts of
+the segments all the time. Both tenants have the same addresses.
+
+red has two BGP neighbors: c1, whose link one test brings up, and one that is
+never there. While none is up, red waits for none.
+"""
+
+import collections
+import json
+import os
+import signal
+import sys
+import time
+
+import pytest
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(CWD, "../"))
+
+# pylint: disable=C0413
+from lib import evpn_wire as wire
+from lib import exabgp6_peer, topotest
+from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.mgmt_edit import config_loads_ok, edit_ok, vrf_xpath
+from lib.topogen import Topogen, get_topogen
+from lib.topolog import logger
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
+
+ASN = 65000
+SOURCE = "10.0.4.1"
+
+Tenant = collections.namedtuple("Tenant", "l2vni l3vni table sender")
+TENANTS = {
+    "red": Tenant(100, 1000, 1001, "10.3.0.3"),
+    "blue": Tenant(200, 2000, 1002, "10.3.0.4"),
+}
+Segment = collections.namedtuple("Segment", "node esi vteps mac host")
+SEGMENTS = {
+    "low": Segment(
+        "p1",
+        "03:02:00:00:00:00:01:00:00:01",
+        ("10.0.4.11", "10.0.4.12"),
+        "02:aa:00:00:01:11",
+        "10.100.0.11",
+    ),
+    "high": Segment(
+        "p2",
+        "03:02:00:00:00:00:01:00:00:02",
+        ("10.0.4.21", "10.0.4.22"),
+        "02:aa:00:00:01:21",
+        "10.100.0.21",
+    ),
+}
+SESSION = {"p1": "10.0.4.9", "p2": "10.0.4.10"}
+# the neighbor of red that a test brings up
+C1 = "10.11.0.2"
+
+# the segments of the tenants in the order in which r1 learns them
+Learned = collections.namedtuple("Learned", "tenant segment")
+LOW_FIRST = (Learned("red", "low"), Learned("red", "high"))
+HIGH_FIRST = (Learned("red", "high"), Learned("red", "low"))
+RED_FIRST = (Learned("red", "low"), Learned("blue", "low"))
+BLUE_FIRST = (Learned("blue", "low"), Learned("red", "low"))
+
+injectors = {}
+processes = []
+
+
+def build_topo(tgen):
+    "r1 with the two nodes of the leaves on one network, and a host of each tenant."
+    tgen.add_router("r1")
+    switch = tgen.add_switch("s1")
+    switch.add_link(tgen.gears["r1"], nodeif="r1-eth0")
+    for node, address in SESSION.items():
+        tgen.add_host(node, address + "/24", "via " + SOURCE)
+        switch.add_link(tgen.gears[node], nodeif=node + "-eth0")
+    for name, tenant in TENANTS.items():
+        tgen.add_host("h" + name, tenant.sender + "/24", "via 10.3.0.1")
+        tgen.add_link(
+            tgen.gears["r1"], tgen.gears["h" + name], "r1-" + name, "h%s-eth0" % name
+        )
+    tgen.add_router("c1")
+    tgen.add_link(tgen.gears["r1"], tgen.gears["c1"], "r1-c1", "c1-eth0")
+
+
+def _vni_lines(name, vni):
+    "The bridge, an SVI of the tenant, and its VXLAN device."
+    return (
+        "ip link add br%d type bridge stp_state 0" % vni,
+        "ip link set br%d addrgenmode none" % vni,
+        "ip link set br%d master %s" % (vni, name),
+        "ip link set br%d up" % vni,
+        "ip link add vx%d type vxlan id %d dstport 4789 local %s nolearning"
+        % (vni, vni, SOURCE),
+        "ip link set vx%d master br%d addrgenmode none" % (vni, vni),
+        "bridge link set dev vx%d learning off" % vni,
+        "ip link set vx%d up" % vni,
+    )
+
+
+def _popen(node, *arguments):
+    path = os.path.join(CWD, "frames.py")
+    processes.append(node.popen([sys.executable, path] + list(arguments)))
+
+
+def _record(node):
+    "The packets that came to node."
+    return os.path.join(get_topogen().logdir, "frames-%s.txt" % node)
+
+
+def setup_module(mod):
+    if not exabgp6_peer.installed():
+        pytest.skip("ExaBGP 6 is not installed in /opt/exabgp6")
+    tgen = Topogen(build_topo, mod.__name__)
+    tgen.start_topology()
+
+    r1 = tgen.gears["r1"]
+    for name, tenant in TENANTS.items():
+        for command in (
+            (
+                "ip link add %s type vrf table %d" % (name, tenant.table),
+                "ip link set %s up" % name,
+                "ip link set r1-%s master %s" % (name, name),
+            )
+            + _vni_lines(name, tenant.l2vni)
+            + _vni_lines(name, tenant.l3vni)
+        ):
+            r1.cmd_raises(command)
+    r1.cmd_raises("ip link set r1-c1 master red")
+    r1.cmd_raises("sysctl -w net.ipv4.ip_forward=1")
+    # a leaf is chosen by the ports too
+    r1.cmd_raises("sysctl -w net.ipv4.fib_multipath_hash_policy=1")
+    for router in tgen.routers().values():
+        router.load_frr_config(
+            os.path.join(CWD, router.name, "frr.conf"),
+            extra_daemons=[("bgpd", "--model")],
+        )
+    tgen.start_router()
+    _c1_link("down")
+
+    for segment in SEGMENTS.values():
+        node = tgen.gears[segment.node]
+        for vtep in segment.vteps:
+            node.cmd_raises("ip addr add %s/24 dev %s-eth0" % (vtep, segment.node))
+        _popen(node, "receive", _record(segment.node))
+    for name in TENANTS:
+        hosts = [segment.host for segment in SEGMENTS.values()]
+        _popen(tgen.gears["h" + name], "send", "h%s-eth0" % name, *hosts)
+
+
+def teardown_module(_mod):
+    for injector in injectors.values():
+        injector.stop()
+    for process in processes:
+        process.terminate()
+        process.wait()
+    get_topogen().stop_topology()
+
+
+def _r1():
+    # a case that failed leaves nothing behind for the next one: none is skipped
+    return get_topogen().gears["r1"]
+
+
+def _expect(check, want, what, count=60):
+    _, got = topotest.run_and_expect(check, want, count=count, wait=1)
+    assert got == want, "%s: %s, not %s" % (what, got, want)
+
+
+def _passes(seconds):
+    there = time.monotonic()
+    _expect(lambda: time.monotonic() - there > seconds, True, "%d s pass" % seconds)
+
+
+# what the leaves send
+
+
+def _routes(learned):
+    """Of each leaf of a segment the A-D route of the segment, and for each
+    tenant the A-D route of its bridge domain and the MAC/IP route of the host."""
+    routes = []
+    for name, segment in SEGMENTS.items():
+        tenants = [TENANTS[row.tenant] for row in learned if row.segment == name]
+        esi = wire.esi_bytes(segment.esi)
+        for vtep in segment.vteps if tenants else ():
+            last = int(vtep.rsplit(".", 1)[1])
+            rd = "10.255.0.%d:1" % last
+            targets = b"".join(
+                wire.rt_ec(ASN, tenant.l2vni) + wire.rt_ec(ASN, tenant.l3vni)
+                for tenant in tenants
+            )
+            nlri = wire.type1_nlri(rd, esi, wire.MAX_ET, 0)
+            routes.append((rd, nlri, targets + wire.esi_label_ec(), vtep))
+            for tenant in tenants:
+                rd = "10.255.0.%d:%d" % (last, tenant.l2vni)
+                target = wire.rt_ec(ASN, tenant.l2vni)
+                nlri = wire.type1_nlri(rd, esi, 0, tenant.l2vni)
+                routes.append((rd, nlri, target, vtep))
+                nlri = wire.type2_nlri(
+                    rd,
+                    segment.mac,
+                    segment.host,
+                    label1=tenant.l2vni,
+                    label2=tenant.l3vni,
+                    esi=esi,
+                )
+                target += wire.rt_ec(ASN, tenant.l3vni)
+                target += wire.router_mac_ec("02:aa:00:00:00:%02d" % last)
+                routes.append((rd, nlri, target, vtep))
+    return [
+        {
+            "rd": rd,
+            "nlri": nlri.hex(),
+            "ecom": (communities + wire.encap_ec()).hex(),
+            "nexthop": vtep,
+        }
+        for rd, nlri, communities, vtep in routes
+    ]
+
+
+def _of(node, learned):
+    "What of learned is behind node."
+    return [row for row in learned if SEGMENTS[row.segment].node == node]
+
+
+def _send(node, learned):
+    "The routes of node alone, by updates of the session that is there."
+    injector = injectors[node]
+    loaded = injector.routes + ".loaded"
+    with open(injector.routes, "w", encoding="utf-8") as f:
+        f.write(json.dumps(_routes(learned)))
+    if os.path.exists(loaded):
+        os.unlink(loaded)
+    injector.proc.send_signal(signal.SIGUSR1)
+    _expect(lambda: os.path.exists(loaded), True, "ExaBGP reads its routes")
+
+
+def _received(node):
+    "The number of EVPN routes bgpd has from node, None without a session."
+    out = _r1().vtysh_cmd("show bgp l2vpn evpn summary json", isjson=True)
+    peer = out.get("peers", {}).get(SESSION[node], {})
+    return peer.get("pfxRcd") if peer.get("state") == "Established" else None
+
+
+def _has(node, learned, count=90):
+    want = len(_routes(_of(node, learned)))
+    _expect(lambda: _received(node), want, "the routes of " + node, count=count)
+
+
+# where the packets go
+
+
+def _packets(since):
+    """The packets from the time since on: for each tenant and segment the VTEP
+    and the VNI each came to, with the times."""
+    flows = {
+        (tenant.sender, segment.host): Learned(name, where)
+        for name, tenant in TENANTS.items()
+        for where, segment in SEGMENTS.items()
+    }
+    found = collections.defaultdict(lambda: collections.defaultdict(list))
+    for node in SESSION:
+        with open(_record(node), encoding="utf-8") as f:
+            lines = f.read().split("\n")[:-1]
+        for line in lines:
+            when, vtep, vni, source, destination = line.split()
+            if float(when) >= since and (source, destination) in flows:
+                flow = flows[(source, destination)]
+                found[flow][(vtep, int(vni))].append(float(when))
+    return found
+
+
+def _own(flow):
+    "Where the packets of flow belong."
+    l3vni = TENANTS[flow.tenant].l3vni
+    return {(vtep, l3vni) for vtep in SEGMENTS[flow.segment].vteps}
+
+
+def _forwards(learned):
+    "None while the packets of the last second went to the own leaves, to each."
+    packets = _packets(time.time() - 1)
+    for flow in learned:
+        if set(packets[flow]) != _own(flow):
+            return "%s: %s" % (flow, sorted(packets[flow]))
+    return None
+
+
+def _astray(learned, since):
+    "The packets that came to a leaf or in a tenant that is not theirs."
+    report = []
+    for flow, places in _packets(since).items():
+        for place, times in sorted(places.items()):
+            if flow in learned and place not in _own(flow):
+                report.append(
+                    "%d packets of %s to the host of %s at %s in VNI %d, from %.1f s to %.1f s"
+                    % (
+                        (len(times), flow.tenant, flow.segment)
+                        + place
+                        + (min(times) - since, max(times) - since)
+                    )
+                )
+    return report
+
+
+def _groups(when):
+    "For the log: the groups of the segments."
+    text = _r1().vtysh_cmd("show bgp l2vpn evpn es-vrf json")
+    logger.info("groups %s: %s", when, text)
+
+
+# the restart
+
+
+def _selected(flow):
+    "Whether bgpd selected the route of the host."
+    host = SEGMENTS[flow.segment].host
+    out = _r1().vtysh_cmd(
+        "show bgp vrf %s ipv4 unicast %s/32 json" % (flow.tenant, host), isjson=True
+    )
+    return any("bestpath" in path for path in out.get("paths", []))
+
+
+def _learn(learned, without_restart=()):
+    """r1 learns the segments one after the other. The nodes without_restart do
+    not have the Graceful Restart capability."""
+    tgen = get_topogen()
+    for node, address in SESSION.items():
+        injectors[node] = exabgp6_peer.Peer(
+            tgen.gears[node],
+            tgen.logdir,
+            "exabgp-" + node,
+            address,
+            [SOURCE],
+            manual_eor=node not in without_restart,
+        )
+        injectors[node].start()
+        _has(node, ())
+        if node not in without_restart:
+            injectors[node].end_of_rib()
+    for count, row in enumerate(learned):
+        there = learned[: count + 1]
+        node = SEGMENTS[row.segment].node
+        _send(node, _of(node, there))
+        _has(node, there)
+        _expect(lambda there=there: _forwards(there), None, "the packets")
+    _groups("before the restart")
+
+
+def _restart():
+    "bgpd is killed and starts. The time before it."
+    since = time.time()
+    kill_router_daemons(get_topogen(), "r1", ["bgpd"], save_config=False)
+    return since
+
+
+def _start():
+    start_router_daemons(get_topogen(), "r1", ["bgpd"])
+
+
+def _finish(learned, since):
+    "The routes are selected again. No packet since since went astray."
+    for row in learned:
+        _expect(lambda row=row: _selected(row), True, "%s is selected" % (row,))
+    _groups("after the restart")
+    _passes(2)
+    _expect(lambda: _forwards(learned), None, "the packets in the end")
+    astray = _astray(learned, since)
+    assert not astray, "\n".join(astray)
+
+
+@pytest.fixture(name="clean", autouse=True)
+def fixture_clean():
+    "Every test begins without a segment."
+    yield
+    for node, injector in injectors.items():
+        if injector.proc:
+            _expect(lambda node=node: _received(node) is None, False, "the session")
+            _send(node, ())
+            _has(node, ())
+            injector.stop()
+
+
+# the tests
+
+
+def test_the_configuration_loads():
+    for router in get_topogen().routers().values():
+        config_loads_ok(router)
+
+
+@pytest.mark.parametrize(
+    "learned",
+    [LOW_FIRST, HIGH_FIRST, RED_FIRST, BLUE_FIRST],
+    ids=["low-first", "high-first", "red-first", "blue-first"],
+)
+def test_all_neighbors_come_back(learned):
+    "The neighbors are there again at once and send what they sent before."
+    _learn(learned)
+    since = _restart()
+    _start()
+    for node in SESSION:
+        _has(node, learned)
+    for node in SESSION:
+        injectors[node].end_of_rib()
+    _finish(learned, since)
+
+
+def _c1_link(state):
+    get_topogen().gears["c1"].cmd_raises("ip link set c1-eth0 " + state)
+
+
+def _c1_restarts():
+    """Whether c1 said in its last OPEN that it restarted, None without a session:
+    then red does not wait for it."""
+    out = _r1().vtysh_cmd("show bgp vrf red neighbors %s json" % C1, isjson=True)
+    c1 = out.get(C1, {})
+    if c1.get("bgpState") != "Established":
+        return None
+    return bool(c1.get("neighborCapabilities", {}).get("rBitReceived"))
+
+
+def _c1_is_up_for_long():
+    """The time in which c1 says that it restarted begins again, with the
+    restart-time of its frr.conf, and ends."""
+    c1 = get_topogen().gears["c1"]
+    for state in ("disable", "enable"):
+        entry = {"name": "default", "frr-bgp:bgp": {"admin-state": state}}
+        edit_ok(c1, "merge", vrf_xpath("default"), {"frr-vrf:vrf": [entry]})
+    _passes(6)
+
+    def says_no():
+        if _c1_restarts() is True:
+            c1.vtysh_cmd("clear bgp *")
+        return _c1_restarts()
+
+    _expect(says_no, False, "c1 says that it did not restart")
+
+
+def test_a_neighbor_of_the_tenant_is_down():
+    """The leaves are there again, and c1. The routes of red wait for the other
+    neighbor in red, until the time of the wait is over."""
+    _learn(HIGH_FIRST)
+    _c1_link("up")
+    try:
+        _c1_is_up_for_long()
+        since = _restart()
+        # c1 comes when bgpd has its configuration, so bgpd knows of the other
+        _c1_link("down")
+        _start()
+        for node in SESSION:
+            _has(node, HIGH_FIRST)
+        _c1_link("up")
+        _expect(_c1_restarts, False, "c1 is there and did not restart")
+        for node in SESSION:
+            injectors[node].end_of_rib()
+        _finish(HIGH_FIRST, since)
+    finally:
+        _c1_link("down")
+
+
+def test_a_neighbor_without_graceful_restart():
+    """p1 does not have the capability, so its routes are selected at once. p2 is
+    late, and until it comes r1 has the kept routes of its segment."""
+    _learn(HIGH_FIRST, without_restart=("p1",))
+    p2 = get_topogen().gears["p2"]
+    rule = "INPUT -p tcp --sport 179 -j DROP"
+    since = _restart()
+    p2.cmd_raises("iptables -A " + rule)
+    try:
+        _start()
+        _has("p1", HIGH_FIRST)
+        _passes(5)
+    finally:
+        p2.cmd_raises("iptables -D " + rule)
+    _has("p2", HIGH_FIRST)
+    injectors["p2"].end_of_rib()
+    _finish(HIGH_FIRST, since)
+
+
+def test_memory_leak():
+    tgen = get_topogen()
+    if not tgen.is_memleak_enabled():
+        pytest.skip("Memory leak test/report is disabled")
+    tgen.report_memory_leaks()
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main(["-s"] + sys.argv[1:]))
