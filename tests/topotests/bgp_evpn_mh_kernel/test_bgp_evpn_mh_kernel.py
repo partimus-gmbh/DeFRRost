@@ -953,6 +953,24 @@ def test_closed_port_after_its_link(logdir, leaf):
     assert res["learned"] == [False, True]
 
 
+def test_carrier_behind_an_unseen_loss(logdir):
+    """The bonding driver has two answers when a bond comes up before its member.
+    If it saw the member's loss, the carrier returns. If it did not, and picked
+    the aggregator while the member was down, none is active: the bond stays
+    without a carrier, with its member up and LACP settled, until the bond or
+    the member goes down once more."""
+    first, *others = run(logdir, "unseen-loss", "unseen-loss", script="mhport.py")
+    assert (first["seen"], first["back"]) == (1, True)
+    stuck = [st for st in others if not st["back"]]
+    assert [(st["way"], st["healed"]) for st in stuck] == [
+        ("member", True),
+        ("bond", True),
+    ]
+    for st in stuck:
+        assert st["seen"] == 0
+        assert st["after"] == {"carrier": 0, "aggregator": False, "member": "UP"}
+
+
 NATIVE, OPEN, SHUT = 1, 10, 20
 
 

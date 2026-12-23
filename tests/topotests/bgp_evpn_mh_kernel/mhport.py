@@ -480,6 +480,71 @@ def case_closed_link(leaf="bond"):
     return res
 
 
+# -- the bond's carrier behind a loss that nobody saw ----------------------
+
+
+def case_unseen_loss(rounds=30):
+    """The member and the bond of leaf 2 go down, the bond comes back first and
+    the member right behind it, with LACP settled before. Once the driver is
+    let see the loss. In the other rounds all of it goes in one batch: whether the
+    driver sees the loss, and whether it picks the aggregator before or behind
+    the member's return, is chance then. Ends when each of the two ways back
+    was needed once."""
+    p = Pair("802.3ad")
+    ways = {
+        "bond": ("ip link set b2 down", "ip link set b2 up"),
+        "member": (p.hold(2), p.hold(2, False)),
+    }
+    # two more commands behind the bond's: without them the member is often
+    # back before the bond picks, with more the driver often sees the loss
+    around = ("bm2 down", "b2 down", "b2 up", "b2 up", "b2 up", "bm2 up")
+    batch = "printf 'link set %s\\n' | ip -batch -" % "\\nlink set ".join(around)
+
+    def seen():
+        return until(lambda: member("bm2")[0] == "DOWN")
+
+    def state():
+        return {
+            "carrier": carrier("b2"),
+            "aggregator": "ad_info" in link("b2")["linkinfo"]["info_data"],
+            "member": member("bm2")[0],
+        }
+
+    def back(limit):
+        """Whole, and 300 ms later still: the driver looks every 100 ms."""
+        whole = {"carrier": 1, "aggregator": True, "member": "UP"}
+
+        def steady():
+            if state() != whole:
+                return False
+            select.select([], [], [], 0.3)
+            return state() == whole
+
+        return until(steady, limit)
+
+    res = []
+    while ways and len(res) < rounds:
+        p.watch()
+        before = member("bm2")[1]
+        if res:
+            must(batch)
+        else:
+            must(p.hold(2))
+            seen()
+            must(*["ip link set %s" % c for c in around[1:]])
+        st = {"back": back(5), "after": state(), "way": None}
+        st["seen"] = member("bm2")[1] - before
+        res.append(st)
+        if not st["back"]:
+            st["way"], (down, up) = ways.popitem()
+            must(down)
+            if st["way"] == "member":
+                seen()
+            must(up)
+            st["healed"] = back(5)
+    return res
+
+
 # -- protodown ---------------------------------------------------------------
 
 KINDS = {
@@ -606,6 +671,7 @@ CASES = {
     "closed": case_closed,
     "blocking": case_blocking,
     "closed-link": case_closed_link,
+    "unseen-loss": case_unseen_loss,
     "protodown": case_protodown,
     "protodown-member": case_protodown_member,
 }
