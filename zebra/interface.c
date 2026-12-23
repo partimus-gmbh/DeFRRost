@@ -2012,12 +2012,8 @@ void zebra_if_bridge_vlans_del(struct zebra_dplane_ctx *ctx)
 	}
 }
 
-/*
- * Every queued link message passes the device-record intake here first,
- * before any exit that needs the interface's name. This is the one writer
- * of the device records: code added to this function goes below the intake.
- */
-static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
+/* A link message at the interface it names, the record of the device has it already */
+static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 {
 	enum dplane_op_e op = dplane_ctx_get_op(ctx);
 	const char *name = dplane_ctx_get_ifname(ctx);
@@ -2026,19 +2022,6 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 	enum zebra_iftype zif_type = dplane_ctx_get_ifp_zif_type(ctx);
 	struct interface *ifp;
 	struct zebra_ns *zns = zebra_ns_get();
-	struct zevpn_dev_intake dev;
-
-	if (IS_ZEBRA_DEBUG_DPLANE)
-		zlog_debug("%s for %s(%u)", dplane_op2str(op), name, ifindex);
-
-	/* the record of the device by its index, before anything looks up a name */
-	dev = zevpn_dev_intake(ctx);
-	if (IS_ZEBRA_DEBUG_DPLANE)
-		zlog_debug("device record %s(%u): %s, changes 0x%x, incarnation %" PRId64
-			   " to %" PRId64,
-			   name, ifindex, zevpn_dev_class_name(dev.dev_class), dev.changes,
-			   dev.had_record ? dev.before.incarnation : 0,
-			   dev.has_record ? dev.after.incarnation : 0);
 
 	ifp = if_lookup_by_name_per_ns(zns, name);
 	if (op == DPLANE_OP_INTF_DELETE) {
@@ -2437,6 +2420,41 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 			zif->carrier_changes = cchanges;
 		}
 	}
+}
+
+/*
+ * Every queued link message passes the device-record intake here first,
+ * before any exit that needs the interface's name. This is the one writer
+ * of the device records: code added to this function goes below the intake.
+ */
+static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
+{
+	enum dplane_op_e op = dplane_ctx_get_op(ctx);
+	const char *name = dplane_ctx_get_ifname(ctx);
+	ifindex_t ifindex = dplane_ctx_get_ifindex(ctx);
+	struct zevpn_dev_intake dev;
+
+	if (IS_ZEBRA_DEBUG_DPLANE)
+		zlog_debug("%s for %s(%u)", dplane_op2str(op), name, ifindex);
+
+	/* the record of the device by its index, before anything looks up a name */
+	dev = zevpn_dev_intake(ctx);
+	if (IS_ZEBRA_DEBUG_DPLANE)
+		zlog_debug("device record %s(%u): %s, changes 0x%x, incarnation %" PRId64
+			   " to %" PRId64,
+			   name, ifindex, zevpn_dev_class_name(dev.dev_class), dev.changes,
+			   dev.had_record ? dev.before.incarnation : 0,
+			   dev.has_record ? dev.after.incarnation : 0);
+
+	zebra_if_dplane_ifp_apply(ctx);
+
+	/*
+	 * However it was applied, also where that ended early: the EVPN
+	 * instances on a VXLAN device follow its address and its bridge.
+	 */
+	if (op != DPLANE_OP_INTF_DELETE && ((dev.had_record && dev.before.kind == ZEBRA_IF_VXLAN) ||
+					    (dev.has_record && dev.after.kind == ZEBRA_IF_VXLAN)))
+		zevpn_ep_link_message(ifindex);
 }
 
 void zebra_if_dplane_result(struct zebra_dplane_ctx *ctx)

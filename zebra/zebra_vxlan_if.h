@@ -73,6 +73,8 @@ extern int zebra_vxlan_if_down(struct interface *ifp);
 extern int zebra_vxlan_if_vni_up(struct interface *ifp,
 				 struct zebra_vxlan_vni *vni);
 extern int zebra_vxlan_if_up(struct interface *ifp);
+/* The bridge of the VXLAN device ifp was made after it became its port: vni is bound to it. */
+extern void zebra_vxlan_if_bridge_seen(struct interface *ifp, vni_t vni);
 /*
  * The reference of zif on the access VLAN of its VNI vnip, for the instances
  * of the VNI: one that no longer uses the VLAN gives it back, one that does

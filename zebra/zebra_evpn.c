@@ -110,8 +110,8 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 			(zevpn->binding->svi_if ? zevpn->binding->svi_if->name : ""));
 		vty_out(vty, " SVI ifIndex: %u\n",
 			(zevpn->binding->svi_if ? zevpn->binding->svi_if->ifindex : 0));
-		vty_out(vty, " Local VTEP IP: %pIA\n", &zevpn->local_vtep_ip);
-		vty_out(vty, " Mcast group: %pI4\n", &zevpn->mcast_grp);
+		vty_out(vty, " Local VTEP IP: %pIA\n", &zevpn->pair.source);
+		vty_out(vty, " Mcast group: %pI4\n", &zevpn->pair.group);
 	} else {
 		json_object_string_add(json, "vxlanInterface", zevpn->binding->vxlan_if->name);
 		json_object_int_add(json, "vxlanIfindex", zevpn->binding->vxlan_if->ifindex);
@@ -119,8 +119,8 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 			json_object_string_add(json, "sviInterface", zevpn->binding->svi_if->name);
 			json_object_int_add(json, "sviIfindex", zevpn->binding->svi_if->ifindex);
 		}
-		json_object_string_addf(json, "vtepIp", "%pIA", &zevpn->local_vtep_ip);
-		json_object_string_addf(json, "mcastGroup", "%pI4", &zevpn->mcast_grp);
+		json_object_string_addf(json, "vtepIp", "%pIA", &zevpn->pair.source);
+		json_object_string_addf(json, "mcastGroup", "%pI4", &zevpn->pair.group);
 		json_object_int_add(json, "numMacs", num_macs);
 		json_object_int_add(json, "numArpNd", num_neigh);
 	}
@@ -949,7 +949,7 @@ bool zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 	struct zserv *client;
 	struct stream *s;
 	ifindex_t svi_index;
-	struct ipaddr local_vtep_ip;
+	struct ipaddr source;
 
 	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
 	/* BGP may not be running. */
@@ -960,6 +960,13 @@ bool zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 	if (!zebra_evpn_on()) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("VNI %u: EVPN is off, not announced", zevpn->vni);
+		return false;
+	}
+
+	if (!zevpn->pair.held) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("VNI %u waits for the bridge of its device, not announced",
+				   zevpn->vni);
 		return false;
 	}
 
@@ -982,14 +989,14 @@ bool zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 
 	zclient_create_header(s, ZEBRA_VNI_ADD, zebra_vrf_get_evpn_id());
 	stream_putl(s, zevpn->vni);
-	local_vtep_ip = zevpn->local_vtep_ip;
-	if (IS_IPADDR_NONE(&local_vtep_ip)) {
-		SET_IPADDR_V4(&local_vtep_ip);
-		local_vtep_ip.ipaddr_v4.s_addr = INADDR_ANY;
+	source = zevpn->pair.source;
+	if (IS_IPADDR_NONE(&source)) {
+		SET_IPADDR_V4(&source);
+		source.ipaddr_v4.s_addr = INADDR_ANY;
 	}
-	stream_put_ipaddr(s, &local_vtep_ip);
+	stream_put_ipaddr(s, &source);
 	stream_put(s, &zevpn->vrf_id, sizeof(vrf_id_t)); /* tenant vrf */
-	stream_put_in_addr(s, &zevpn->mcast_grp);
+	stream_put_in_addr(s, &zevpn->pair.group);
 	stream_put(s, &svi_index, sizeof(ifindex_t));
 
 	/* Write packet size. */
@@ -997,7 +1004,7 @@ bool zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("Send EVPN_ADD %u %pIA tenant vrf %s(%u) SVI index %u to %s",
-			   zevpn->vni, &local_vtep_ip, vrf_id_to_name(zevpn->vrf_id), zevpn->vrf_id,
+			   zevpn->vni, &source, vrf_id_to_name(zevpn->vrf_id), zevpn->vrf_id,
 			   (zevpn->binding->svi_if ? zevpn->binding->svi_if->ifindex : 0),
 			   zebra_route_string(client->proto));
 

@@ -453,7 +453,7 @@ void zebra_l2if_update_bridge_slave(struct interface *ifp, ifindex_t bridge_ifin
 			zebra_vxlan_if_update(ifp, &ctx);
 		}
 		if (CHECK_FLAG(chgflags, ZEBRA_BRIDGE_MASTER_UP)) {
-			ctx.chgflags = ZEBRA_VXLIF_MASTER_CHANGE;
+			ctx.chgflags = ZEBRA_VXLIF_MASTER_CHANGE | ZEBRA_VXLIF_MASTER_UP;
 			zebra_vxlan_if_update(ifp, &ctx);
 		}
 	}

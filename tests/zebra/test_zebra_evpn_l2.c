@@ -1698,7 +1698,7 @@ static void order_segment_rows(void)
 	      zmh_info->es_base_evpn &&
 			      CHECK_FLAG(zmh_info->es_base_evpn->flags, ZEVPN_READY_FOR_BGP) &&
 			      ipaddr_is_same(&zmh_info->es_originator_ip,
-					     &zmh_info->es_base_evpn->local_vtep_ip)
+					     &zmh_info->es_base_evpn->pair.source)
 		      ? "yes"
 		      : "no",
 	      "yes");

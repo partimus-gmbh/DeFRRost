@@ -97,6 +97,11 @@ struct zebra_mac {
 #define ZEBRA_MAC_IRB_ANYCAST 0x2000
 /* The dataplane holds the remote MAC static (sticky), see rem_mac_install */
 #define ZEBRA_MAC_REMOTE_DP_STATIC 0x4000
+/*
+ * A remote router MAC read back from the kernel: r_vtep_ip is the
+ * destination of its row, no next hop. The first next hop clears it.
+ */
+#define ZEBRA_MAC_RMAC_RESTORED 0x8000
 
 #define ZEBRA_MAC_ALL_LOCAL_FLAGS (ZEBRA_MAC_LOCAL | ZEBRA_MAC_LOCAL_INACTIVE)
 #define ZEBRA_MAC_ALL_PEER_FLAGS                                               \
@@ -203,9 +208,12 @@ struct mac_walk_ctx {
 	uint32_t json_counter;
 };
 
+struct zebra_l3vni;
+
 struct rmac_walk_ctx {
 	struct vty *vty;
 	struct json_object *json;
+	const struct zebra_l3vni *zl3vni;
 };
 
 /**************************** SYNC MAC handling *****************************/
