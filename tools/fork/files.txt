@@ -613,6 +613,8 @@ zebra/zebra_evpn_l2.c
 zebra/zebra_evpn_l2.h
 zebra/zebra_evpn_l3.c
 zebra/zebra_evpn_l3.h
+zebra/zebra_evpn_mh_dp.c
+zebra/zebra_evpn_mh_dp.h
 zebra/zebra_evpn_mh_dp_fsm.c
 zebra/zebra_evpn_mh_dp_fsm.h
 zebra/zebra_evpn_pace.c
