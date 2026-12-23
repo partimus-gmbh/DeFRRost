@@ -3744,6 +3744,7 @@ static void bgp_evpn_es_vrf_show_entry(struct vty *vty,
 {
 	struct bgp_evpn_es *es = es_vrf->es;
 	struct bgp *bgp_vrf = es_vrf->bgp_vrf;
+	struct nhg_window numbers = bgp_nhg_window();
 
 	if (json) {
 		json_object *json_types;
@@ -3760,6 +3761,13 @@ static void bgp_evpn_es_vrf_show_entry(struct vty *vty,
 
 		json_object_int_add(json, "ipv4NHG", es_vrf->nhg_id);
 		json_object_int_add(json, "ipv6NHG", es_vrf->v6_nhg_id);
+		if (numbers.first) {
+			json_object *json_numbers = json_object_new_object();
+
+			json_object_int_add(json_numbers, "first", numbers.first);
+			json_object_int_add(json_numbers, "last", numbers.last);
+			json_object_object_add(json, "nhgNumbers", json_numbers);
+		}
 		json_object_int_add(json, "refCount", es_vrf->ref_cnt);
 	} else {
 		char flags_str[4];
@@ -3796,11 +3804,16 @@ static void bgp_evpn_es_vrf_show_es(struct vty *vty, json_object *json_array,
 void bgp_evpn_es_vrf_show(struct vty *vty, bool uj, struct bgp_evpn_es *es)
 {
 	json_object *json_array = NULL;
+	struct nhg_window numbers = bgp_nhg_window();
 
 	if (uj) {
 		/* create an array of ESs */
 		json_array = json_object_new_array();
 	} else {
+		if (numbers.first)
+			vty_out(vty, "NHG numbers: %u to %u\n", numbers.first, numbers.last);
+		else
+			vty_out(vty, "NHG numbers: none, zebra has not named them\n");
 		vty_out(vty, "ES-VRF Flags: A Active\n");
 		vty_out(vty, "%-30s %-15s %-5s %-8s %-8s %s\n", "ESI", "VRF",
 			"Flags", "IPv4-NHG", "IPv6-NHG", "Ref");

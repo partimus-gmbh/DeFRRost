@@ -2417,6 +2417,18 @@ been introduced for the express purpose of efficient ES failovers.
   On dataplanes that support layer3 nexthop groups the feature can be turned
   on.
 
+  bgpd numbers these groups. Zebra names a stretch of numbers of which it has
+  no group when bgpd connects, and bgpd takes its numbers from the first one
+  it was told for as long as it runs. After a graceful restart the groups of
+  the bgpd before therefore stay as they are under the routes that are kept on
+  them, and each goes when its last route has moved to a group of the new
+  bgpd, after the time zebra keeps an unused group (``nexthop-group
+  keep-time``). A kept group loses a VTEP that no host of the tenant is behind
+  any more, as long as another one is left in it. Until zebra has named the
+  numbers, and when all of them are in use, a segment has no group and its host
+  routes go by next hop. ``show bgp l2vpn evpn es-vrf`` shows the numbers
+  (``nhgNumbers`` in JSON) and those of each segment in a tenant.
+
 - Local ES (MAC/Neigh) failover via ES-redirect.
   On dataplanes that do not have support for ES-redirect the feature can be
   turned off via the following zebra config -
