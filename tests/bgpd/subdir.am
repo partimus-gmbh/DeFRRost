@@ -2337,6 +2337,26 @@ nodist_tests_bgpd_test_bgp_nht_question_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_nht_question.py
 
+# what a path asks of next-hop tracking, every combination of what is known of it
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_path_nht
+endif
+tests_bgpd_test_bgp_path_nht_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_path_nht_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_path_nht_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_path_nht_SOURCES = tests/bgpd/test_bgp_path_nht.c tests/bgpd/test_bgp_path_nht.h
+EXTRA_DIST += tests/bgpd/test_bgp_path_nht.py
+
+# what paths hold while everything around them changes
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_path_nht_model
+endif
+tests_bgpd_test_bgp_path_nht_model_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_path_nht_model_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_path_nht_model_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_path_nht_model_SOURCES = tests/bgpd/test_bgp_path_nht_model.c tests/bgpd/test_bgp_path_nht.h
+EXTRA_DIST += tests/bgpd/test_bgp_path_nht_model.py
+
 # where zebra sends router advertisements for bgpd, every state and event
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_ra
