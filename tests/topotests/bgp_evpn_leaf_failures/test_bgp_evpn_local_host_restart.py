@@ -14,7 +14,10 @@ The wait takes select-defer-time, since one neighbor of r1 is not there.
 - moved: hv was behind r2 and moves to r1, where it goes on to speak to its
   gateway, or speaks once. What r2 withdraws of it stays in the kernel of r1
   until the wait ends, the tenant's host route among it: its requests in the
-  wait are not judged.
+  wait are not judged. So does its neighbor entry, and the kernel of r1 learns
+  no address of hv from what hv says in the wait: r1 announces the MAC address
+  when the wait ends. A host that is silent by then has no route for its
+  addresses until it speaks or r1 asks for it, so they are not judged.
 - segment: a new address of hm, on the segment of r1 and r2. r2 has seen it
   first. r2 loses its link to hm afterwards.
 """
@@ -41,6 +44,7 @@ from leaf_lib import (
     Stream,
     VTEP,
     advertised,
+    announced,
     fabric_is_whole,
     host_vteps,
     neighbor_away,
@@ -201,4 +205,12 @@ def test_moved(tgen, waits, speaks):
         assert not late, "hv: what it loses of %d requests to its gateway" % (
             seconds * 10
         )
-    all_answer(tgen, addresses, [VTEP["r1"]], DEFER + 20)
+    poll(
+        lambda: announced(gears["r3"], "macip", "[48]:[%s]" % MAC["hv"]),
+        [VTEP["r1"]],
+        "r3: the leaves that announce the MAC address of hv",
+        count=DEFER + 20,
+    )
+    if waits and speaks == "once":
+        return
+    all_answer(tgen, addresses, [VTEP["r1"]], 60)
