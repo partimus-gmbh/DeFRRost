@@ -89,6 +89,43 @@ for device in ["own device", "svd"]:
             )
     TestZebraEvpnNextHop.okfail("%s: the cases of a sweep ran to their end" % device)
 
+for device in ["own device", "svd"]:
+    for family in ["IPv4", "IPv6", "mapped IPv4"]:
+        for order in ["the row first", "the row between", "the row last"]:
+            for case in [
+                "both are behind it",
+                "a route has the first",
+                "then it is withdrawn",
+                "the device was down, no route has the second",
+                "the device was down, a route has the second",
+                "then that is withdrawn too",
+                "the first has another router MAC",
+                "the first is named with another router MAC",
+                "the first leaves, no route had it",
+                "then the second",
+                "the row goes to one that a route has",
+                "the device was down, no route has any",
+                "the device was down, a route has the first",
+                "a second route has the first",
+            ]:
+                TestZebraEvpnNextHop.okfail(
+                    "%s: from the kernel, %s, %s: %s" % (device, family, order, case)
+                )
+    for family in ["IPv4", "IPv6", "mapped IPv4"]:
+        for case in [
+            "two next hops",
+            "a route has the first",
+            "then it is withdrawn",
+            "one ended and one moved before the row is read",
+            "a second route without a router MAC",
+            "then both are withdrawn",
+            "the router MAC comes with the second route",
+        ]:
+            TestZebraEvpnNextHop.okfail(
+                "%s: from the kernel, %s, no row: %s" % (device, family, case)
+            )
+    TestZebraEvpnNextHop.okfail("%s: the cases of a read ran to their end" % device)
+
 for case in [
     "a route of the first",
     "a route of the second too",
