@@ -105,9 +105,10 @@ def test_the_device_is_renamed_while_it_goes_down(leaves):
 
 
 def test_an_ordinary_message_after_a_graceful_start(tgen, leaves, device):
-    """zebra is killed and starts gracefully while bgpd is away. Then the MTU of
-    the VXLAN device changes. The rows of a segment's MAC and of a VTEP's stay
-    as the zebra before wrote them, bgpd has not named the MACs yet."""
+    """zebra and bgpd are killed and start again, zebra gracefully. leaf1 is cut
+    off from its peers meanwhile: bgpd names the EVPN instances and has no route.
+    Then the MTU of the VXLAN device changes. The rows of a segment's MAC and of
+    a VTEP's stay as the zebra before wrote them."""
     leaf1, leaf2, _ = leaves
     macs = {"00:00:5e:00:53:31": "group", "00:00:5e:00:53:32": LO["leaf2"]}
     speak(leaf2, "00:00:5e:00:53:31", port="es2")
@@ -117,8 +118,9 @@ def test_an_ordinary_message_after_a_graceful_start(tgen, leaves, device):
     options = leaf1.net.daemons_options.get("zebra", "")
     kill_router_daemons(tgen, "leaf1", ["zebra", "bgpd"], save_config=False)
     leaf1.net.daemons_options["zebra"] = (options + " -K60").strip()
+    run(leaf1, "ip link set leaf1-eth0 down")
     try:
-        start_router_daemons(tgen, "leaf1", ["zebra"])
+        start_router_daemons(tgen, "leaf1", ["zebra", "bgpd"])
         for mac in macs:
             expect(is_behind(leaf1, mac, 100), "zebra read the row of %s" % mac)
         run(leaf1, "ip link set %s mtu 1400" % device)
@@ -130,8 +132,7 @@ def test_an_ordinary_message_after_a_graceful_start(tgen, leaves, device):
             )
     finally:
         leaf1.net.daemons_options["zebra"] = options
-        start_router_daemons(tgen, "leaf1", ["bgpd"])
-        run(leaf1, "ip link set %s mtu 1450" % device)
+        run(leaf1, "ip link set leaf1-eth0 up", "ip link set %s mtu 1450" % device)
     segments_are_known(leaf1)
     behind_segment(leaf1, "00:00:5e:00:53:31", 100, device)
     behind(leaf1, "00:00:5e:00:53:32", 100, device, leaf2)
