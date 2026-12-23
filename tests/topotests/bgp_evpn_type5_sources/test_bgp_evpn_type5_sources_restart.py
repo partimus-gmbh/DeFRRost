@@ -9,6 +9,16 @@ waits.
 
 The routers are those of sources_lib.py. Zebra and the peers stay up.
 
+With graceful restart r1 defers the selection of a prefix until each neighbor
+of the instance has sent End-of-RIB. The tenant's neighbor c2 stays away, so
+the tenant waits. The link to r2 is down until r1 has the routes of c1. Then r1
+sends r2 the type 5 routes it has. Its End-of-RIB for L2VPN EVPN waits for the
+tenant, so r2 keeps what r1 has not sent again. A route of c1 in gateway mode
+does not hang on the selection of the tenant: r1 sends it at once, and it goes
+at once when c1 withdraws it. In best path mode there is no route before the
+selection: r2 keeps the one it has, also when c1 withdraws it, until the wait
+ends. Then r1 sends what is left, and after it the End-of-RIB.
+
 With update-delay in the EVPN instance the selection of the EVPN table stands
 still, so a type 5 route that was withdrawn stays in the table until r2 sends
 End-of-RIB. In that time the RD of the tenant changes twice, and a source goes.
@@ -24,6 +34,7 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib import topotest
 from lib.mgmt_edit import edit_ok, vrf_xpath
 from sources_lib import (
     BEST,
@@ -42,6 +53,8 @@ from sources_lib import (
     set_rd,
     show,
     source_is_gone,
+    tenant_paths,
+    type5,
     type5_prefixes,
     withdraw,
 )
@@ -50,8 +63,8 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 RD = "10.0.0.1:%d"
 BGP = "/frr-bgp:bgp"
-# the longest that r1 delays a selection: longer than a case
-DELAY = 600
+# the longest that r1 defers or delays a selection: longer than a case
+DEFER = 600
 
 
 @pytest.fixture(scope="module")
@@ -160,10 +173,165 @@ def r2_is_cut_off(tgen, cut_off):
     tgen.gears["r1"].cmd_raises("ip link set r1-eth2 %s" % state)
 
 
+def deferred(tgen, prefix):
+    "Whether r1 has one route of prefix in the tenant and defers its selection."
+    return [bool(path.get("selectDefered")) for path in tenant_paths(tgen, prefix)]
+
+
+def preserved(entry):
+    "The families that the neighbor preserves, of a session that is up."
+    families = entry.get("neighborCapabilities", {}).get("addressFamiliesByPeer")
+    if entry.get("bgpState") != "Established" or not isinstance(families, dict):
+        return []
+    return sorted(name for name, each in families.items() if each.get("preserved"))
+
+
+@pytest.fixture
+def graceful(tgen):
+    "r1 restarts gracefully, for one case. The sessions come up again with it."
+    r1 = tgen.gears["r1"]
+    for vrf in ("default", TENANT):
+        leaves = {
+            "mode": "restarter",
+            "select-defer-time": DEFER,
+            "preserve-forwarding-state": True,
+        }
+        bgp(r1, vrf, graceful_restart=leaves)
+    for vrf in ("default", TENANT):
+        r1.vtysh_cmd("clear bgp vrf %s *" % vrf)
+    families = {"r2": ["l2VpnEvpn"], "c1": ["ipv4Unicast", "ipv6Unicast"]}
+    for name, address in (("r2", "10.0.0.1"), ("c1", "10.0.1.1"), ("c2", "10.0.2.1")):
+        poll(
+            lambda: preserved(neighbor(tgen.gears[name], "default", address)),
+            families.get(name, families["c1"]),
+            "%s: the families whose routes it keeps over a restart of r1" % name,
+            count=120,
+        )
+    yield
+    c2_is_there(tgen, True)
+    r2_is_cut_off(tgen, False)
+    for vrf in ("default", TENANT):
+        edit_ok(r1, "remove", vrf_xpath(vrf, BGP + "/graceful-restart"))
+
+
+def c2_is_there(tgen, there):
+    state = "enable" if there else "disable"
+    peer = {"address": "10.0.2.1", "admin-state": state}
+    bgp(tgen.gears["c2"], "default", neighbor=[peer])
+
+
 def r2_ends_rib(tgen, ends):
     "r2 sends End-of-RIB, at once if it held it back, or holds it back."
     leaves = {"send-end-of-rib": ends}
     bgp(tgen.gears["r2"], "default", graceful_restart=leaves)
+
+
+def rib_ended(router):
+    "Whether router has the End-of-RIB of r1 for L2VPN EVPN."
+    entry = neighbor(router, "default", "10.0.0.1")
+    received = entry.get("gracefulRestartInfo", {}).get("endOfRibRecv", {})
+    return received.get("l2VpnEvpn", False)
+
+
+def stale(router):
+    "The type 5 routes that router keeps of a peer that restarts."
+    return [
+        key
+        for routes in type5_prefixes(router, stale=True).values()
+        for key, number in routes.items()
+        if number
+    ]
+
+
+def test_graceful_restart(tgen, mode, graceful):
+    "The tenant defers its selection for longer than L2VPN EVPN."
+    r1, r2, c1 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["c1"]
+    blocks = [block(family)[1:] for family in FAMILIES]
+    prefixes = [prefix for pair in blocks for prefix in pair]
+    for prefix in prefixes:
+        announce(c1, prefix)
+        exported(tgen, prefix)
+
+    def routes_of(router):
+        return {prefix: len(type5(router, prefix)) for prefix in prefixes}
+
+    def kept_of(router):
+        "The routes that the restarted r1 has not sent again."
+        kept = stale(router)
+        return {prefix: route_key(prefix) in kept for prefix in prefixes}
+
+    restart(tgen)
+    c2_is_there(tgen, False)
+    start(tgen)
+    for prefix in prefixes:
+        poll(
+            lambda: deferred(tgen, prefix),
+            [True],
+            "r1: whether the selection of %s waits" % prefix,
+        )
+    before = dict.fromkeys(prefixes, 1 if mode == GATEWAY else 0)
+    poll(lambda: routes_of(r1), before, "r1: the type 5 routes while the tenant waits")
+    kept = kept_of(r2)
+    assert kept == dict.fromkeys(prefixes, True), "r2: what it keeps: %s" % kept
+    r2_is_cut_off(tgen, False)
+    comes_up(r1, "default", "10.0.0.2")
+    poll(
+        lambda: kept_of(r2),
+        dict.fromkeys(prefixes, mode != GATEWAY),
+        "r2: what r1 has not sent again while its tenant waits",
+    )
+
+    left = dict(before)
+    for _, goes in blocks:
+        withdraw(c1, goes)
+        poll(
+            lambda: [path.get("removed") for path in tenant_paths(tgen, goes)],
+            [True],
+            "r1: whether %s, whose selection waits, is withdrawn" % goes,
+        )
+        left[goes] = 0
+    at_r2 = left if mode == GATEWAY else dict.fromkeys(prefixes, 1)
+    for router, routes in ((r1, left), (r2, at_r2)):
+        topotest.expect_within(
+            lambda: routes_of(router),
+            routes,
+            10,
+            "%s: the type 5 routes, two sources went" % router.name,
+        )
+    assert not rib_ended(r2), "r2: r1 sent End-of-RIB, its tenant waits"
+    for stays, _ in blocks:
+        assert deferred(tgen, stays) == [True], "r1: the tenant waits no more"
+
+    c2_is_there(tgen, True)
+    poll(
+        lambda: rib_ended(r2),
+        True,
+        "r2: whether it has the End-of-RIB of r1, c2 is back",
+        count=120,
+    )
+    found = {stays: len(type5(r2, stays)) for stays, _ in blocks}
+    assert found == {stays: 1 for stays, _ in blocks}, (
+        "r2: the type 5 routes after the End-of-RIB of r1: %s" % found
+    )
+    for family, (stays, goes) in zip(FAMILIES, blocks):
+        poll(
+            lambda: deferred(tgen, stays),
+            [False],
+            "r1: whether the selection of %s waits, c2 is back" % stays,
+            count=120,
+        )
+        exported(tgen, stays)
+        for router in (r1, r2):
+            poll(
+                lambda: len(type5(router, goes)),
+                0,
+                "%s: the type 5 routes of %s, withdrawn" % (router.name, goes),
+            )
+            poll(
+                lambda: len(type5(router, family.base)),
+                2 if mode == GATEWAY and router is r1 else 1,
+                "%s: the type 5 routes of %s" % (router.name, family.base),
+            )
 
 
 @pytest.fixture
@@ -171,7 +339,7 @@ def delay(tgen):
     "r1's EVPN instance has an update-delay, for one case."
     r1 = tgen.gears["r1"]
     leaves = {"restart-time": 5}
-    bgp(r1, "default", update_delay={"maximum-delay": DELAY}, graceful_restart=leaves)
+    bgp(r1, "default", update_delay={"maximum-delay": DEFER}, graceful_restart=leaves)
     yield
     r2_is_cut_off(tgen, False)
     r2_ends_rib(tgen, True)
