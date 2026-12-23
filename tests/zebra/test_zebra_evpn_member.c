@@ -2324,12 +2324,20 @@ static void graceful_start(void)
 	zrouter.rib_sweep_time = 0;
 }
 
+/* what zebra asked the kernel for has come, then the timer of the grace runs */
+static void grace_ends(void)
+{
+	kernel_reads_end();
+	host_reads_end(0);
+	rib_sweep_route(NULL);
+}
+
 static void restored_unsaid_rows(void)
 {
 	graceful_start();
 	restore_all();
 	check_restored("restored: every kind is taken in", ALL_RESTORED);
-	rib_sweep_route(NULL);
+	grace_ends();
 	check_restored("restored: nobody said it, the end of the grace removes it", "none");
 }
 
@@ -2338,7 +2346,7 @@ static void restored_flood_said_rows(void)
 	graceful_start();
 	restore_all();
 	say_flood();
-	rib_sweep_route(NULL);
+	grace_ends();
 	check_restored("restored: the flood entry alone is said, it alone stays", "flood");
 }
 
@@ -2348,7 +2356,7 @@ static void restored_macip_said_rows(void)
 	graceful_start();
 	restore_all();
 	say_macip();
-	rib_sweep_route(NULL);
+	grace_ends();
 	check_restored("restored: a MAC/IP route keeps what it is made of", "flood MAC neighbor");
 }
 
@@ -2357,7 +2365,7 @@ static void restored_prefix_said_rows(void)
 	graceful_start();
 	restore_all();
 	say_prefix();
-	rib_sweep_route(NULL);
+	grace_ends();
 	check_restored("restored: a prefix route keeps what it is made of", "router-MAC next-hop");
 }
 
@@ -2368,7 +2376,7 @@ static void restored_all_said_rows(void)
 	say_flood();
 	say_macip();
 	say_prefix();
-	rib_sweep_route(NULL);
+	grace_ends();
 	check_restored("restored: all of it said again, all of it stays", ALL_RESTORED);
 }
 
@@ -2379,7 +2387,7 @@ static void restored_flood_deleted_rows(void)
 	restore_flood();
 	zebra_vxlan_check_readd_vtep(bd_vx(), BD_VNI, &restored_vtep);
 	check_restored("restored: the kernel deletes the flood entry, zebra keeps it", "flood");
-	rib_sweep_route(NULL);
+	grace_ends();
 	check_restored("restored: and it goes with the grace all the same", "none");
 }
 
@@ -2387,8 +2395,7 @@ static void restored_flood_deleted_rows(void)
 static void restored_late_rows(void)
 {
 	graceful_start();
-	kernel_reads_end();
-	rib_sweep_route(NULL);
+	grace_ends();
 	bgpd_ask_all();
 	restore_all();
 	check_restored("restored late: the read takes every kind in", ALL_RESTORED);
@@ -2399,8 +2406,7 @@ static void restored_late_rows(void)
 static void restored_late_said_rows(void)
 {
 	graceful_start();
-	kernel_reads_end();
-	rib_sweep_route(NULL);
+	grace_ends();
 	bgpd_ask_all();
 	restore_all();
 	say_flood();
@@ -2414,8 +2420,7 @@ static void restored_late_said_rows(void)
 static void restored_read_failed_rows(void)
 {
 	graceful_start();
-	kernel_reads_end();
-	rib_sweep_route(NULL);
+	grace_ends();
 	bgpd_ask_all();
 	restore_fdb();
 	kernel_reads_end_failing(DPLANE_OP_NEIGH_READ);
@@ -2442,12 +2447,74 @@ static void restored_read_long_rows(void)
 	check_restored("restored, a read out for long: its end removes all of it", "none");
 }
 
+/* the rows of the bridge domain alone, as the read of it brings them */
+static void restore_bridge_domain(void)
+{
+	restore_flood();
+	zebra_vxlan_stale_remote_mac_add(bd_vx(), &restored_mac, restored_vtep, false, BD_VNI);
+	zebra_vxlan_handle_kernel_neigh_update(if_lookup_by_name("svi", RED_ID), bridge,
+					       &restored_host, &restored_mac, NUD_NOARP, true,
+					       false, false, false);
+}
+
+/* the device of the bridge domain comes up: a read of the bridge domain alone */
+static void bridge_domain_read(void)
+{
+	vxlan_up(bd_vx(), false);
+	vxlan_up(bd_vx(), true);
+}
+
+/* a device comes after the grace, no full read is asked for */
+static void restored_single_read_rows(void)
+{
+	graceful_start();
+	grace_ends();
+	bridge_domain_read();
+	restore_bridge_domain();
+	check_restored("restored, the read of a bridge domain: it takes its rows in",
+		       "flood MAC neighbor");
+	assert(host_reads_end(0));
+	check_restored("restored, the read of a bridge domain: its end removes them", "none");
+}
+
+/* a device comes, and bgpd asks for all before the kernel has answered for the device */
+static void restored_two_reads_rows(void)
+{
+	graceful_start();
+	grace_ends();
+	bridge_domain_read();
+	bgpd_ask_all();
+	assert(kernel_reads_out());
+	restore_fdb();
+	assert(host_reads_end(0));
+	check_restored("restored, two reads out: the end of the first one leaves all of it",
+		       "flood MAC router-MAC");
+	restore_neighbors();
+	kernel_reads_end();
+	check_restored("restored, two reads out: the end of the second one removes it", "none");
+}
+
+/* the other way round: the read of the bridge domain is the last one out */
+static void restored_single_read_last_rows(void)
+{
+	graceful_start();
+	grace_ends();
+	bgpd_ask_all();
+	bridge_domain_read();
+	restore_fdb();
+	kernel_reads_end();
+	check_restored("restored, a bridge domain's read ends last: all of it waits for it",
+		       "flood MAC router-MAC");
+	restore_neighbors();
+	assert(host_reads_end(0));
+	check_restored("restored, a bridge domain's read ends last: its end removes it", "none");
+}
+
 /* the kernel tells rows with zebra's marks after the grace, no read is out */
 static void restored_foreign_rows(void)
 {
 	graceful_start();
-	kernel_reads_end();
-	rib_sweep_route(NULL);
+	grace_ends();
 	restore_all();
 	zebra_settle();
 	check_restored("a foreign row after the grace: taken in, it stays until a sweep",
@@ -2576,6 +2643,11 @@ int main(int argc, char **argv)
 	in_child("restored, a read failed: the cases ran to their end", restored_read_failed_rows);
 	in_child("restored, a read out for long: the cases ran to their end",
 		 restored_read_long_rows);
+	in_child("restored, the read of a bridge domain: the cases ran to their end",
+		 restored_single_read_rows);
+	in_child("restored, two reads out: the cases ran to their end", restored_two_reads_rows);
+	in_child("restored, a bridge domain's read ends last: the cases ran to their end",
+		 restored_single_read_last_rows);
 	in_child("a foreign row: the cases ran to their end", restored_foreign_rows);
 
 	printf("end.\n");
