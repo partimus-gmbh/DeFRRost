@@ -440,19 +440,20 @@ bool zevpn_undeclared_read_has(vni_t vni)
 
 const char *zevpn_undeclared_read_device(vni_t vni, const char *device)
 {
+	const struct carrier *c;
 	size_t count;
-	const struct carrier *devices;
 
-	/* an entry whose VNI left the copy has none */
-	if (!zevpn_undeclared_read_has(vni))
+	if (!device) {
+		/* an entry whose VNI left the copy has none */
+		if (!zevpn_undeclared_read_has(vni))
+			return NULL;
+		return carriers_of(&tree_list, vni, &count)->device;
+	}
+	/* the name is the one in the copy, so it tells its place there */
+	c = container_of((const char(*)[IFNAMSIZ])device, struct carrier, device) + 1;
+	if (c == tree_list.carriers + darr_len(tree_list.carriers) || c->vni != vni)
 		return NULL;
-	devices = carriers_of(&tree_list, vni, &count);
-	if (!device)
-		return devices[0].device;
-	for (size_t i = 0; i + 1 < count; i++)
-		if (devices[i].device == device)
-			return devices[i + 1].device;
-	return NULL;
+	return c->device;
 }
 
 void zevpn_undeclared_terminate(void)

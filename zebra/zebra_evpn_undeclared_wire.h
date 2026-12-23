@@ -45,7 +45,9 @@ extern void zevpn_undeclared_show(struct vty *vty, struct json_object *json);
  * zevpn_undeclared_read_above(): its first VNI above vni, 0 for none.
  * zevpn_undeclared_read_has(): vni is in it.
  * zevpn_undeclared_read_device(): the name of the device behind the name
- * device of vni's entry, its first one for NULL, NULL for none.
+ * device of vni's entry, its first one for NULL, NULL for none. A name is part
+ * of the copy and good as long as that. device is such a name itself, not an
+ * equal string: it is the place to go on from.
  */
 extern void zevpn_undeclared_read(void);
 extern vni_t zevpn_undeclared_read_above(vni_t vni);
