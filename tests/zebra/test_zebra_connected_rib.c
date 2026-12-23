@@ -417,8 +417,33 @@ static void without_a_carrier(const struct family *f)
 	address(f, false, false);
 }
 
-/* Whether zebra goes through the tables for an address: the kernel's route shows that it did. */
-static bool walks_for(const struct family *f, const char *addr)
+/* The kernel tells of a route for the prefix that somebody made, on link or through a gateway. */
+static void made_route(struct prefix *p, struct nexthop *nh, bool comes)
+{
+	afi_t afi = family2afi(p->family);
+	struct nexthop_group *ng;
+
+	if (comes) {
+		ng = nexthop_group_new();
+		ng->nexthop = nh;
+		rib_add_multipath(afi, SAFI_UNICAST, p, NULL,
+				  zebra_rib_route_entry_new(VRF_DEFAULT, ZEBRA_ROUTE_KERNEL, 0, 0,
+							    0, RT_TABLE_MAIN, LOW, 0, 0, 0),
+				  ng, false, false);
+		nexthop_group_delete(&ng);
+		return;
+	}
+	connected_kernel_route_goes(VRF_DEFAULT, RT_TABLE_MAIN, afi, p, NULL, nh, LOW);
+	rib_delete(afi, SAFI_UNICAST, VRF_DEFAULT, ZEBRA_ROUTE_KERNEL, 0, 0, p, NULL, nh, 0,
+		   RT_TABLE_MAIN, LOW, 0, true);
+	nexthop_free(nh);
+}
+
+/*
+ * Whether zebra goes through the tables for an address, or for a route that
+ * somebody made: the kernel's route shows that it did.
+ */
+static bool walks_for(const struct family *f, const char *addr, struct nexthop *nh)
 {
 	struct prefix p;
 	bool walks;
@@ -426,8 +451,21 @@ static bool walks_for(const struct family *f, const char *addr)
 	assert(str2prefix(addr, &p));
 	UNSET_FLAG(ifp->flags, IFF_RUNNING);
 	kernel_route(f, LOW, true);
+	idle();
 	SET_FLAG(ifp->flags, IFF_RUNNING);
 	assert(!goes_by(f));
+
+	if (nh) {
+		struct nexthop *same = nexthop_dup(nh, NULL);
+
+		made_route(&p, nh, true);
+		idle();
+		walks = goes_by(f) == LOW;
+		made_route(&p, same, false);
+		settle();
+		kernel_route(f, LOW, false);
+		return walks;
+	}
 
 	if (p.family == AF_INET)
 		connected_add_ipv4(ifp, 0, &p.u.prefix4, p.prefixlen, NULL, NULL, ASKED);
@@ -451,11 +489,26 @@ static bool walks_for(const struct family *f, const char *addr)
  */
 static void walk_for_an_address(const struct family *f)
 {
+	const char *subnet = f->af == AF_INET ? "198.51.100.0/24" : "2001:db8:1::/64";
+	struct prefix gate = subnet_of(f);
+
 	address(f, false, true);
 	check(f->name, "an address with a subnet asks for a walk",
-	      walks_for(f, f->af == AF_INET ? "198.51.100.1/24" : "2001:db8:1::1/64"));
+	      walks_for(f, f->af == AF_INET ? "198.51.100.1/24" : "2001:db8:1::1/64", NULL));
 	if (f->af == AF_INET6)
-		check(f->name, "a link-local address asks for none", !walks_for(f, "fe80::1/64"));
+		check(f->name, "a link-local address asks for none",
+		      !walks_for(f, "fe80::1/64", NULL));
+
+	/* the same subnet, for an address without a prefix route */
+	check(f->name, "a subnet's route that somebody made asks for a walk",
+	      walks_for(f, subnet, nexthop_from_ifindex(IFINDEX, VRF_DEFAULT)));
+	assert(inet_pton(f->af, f->asks, &gate.u.prefix) == 1);
+	check(f->name, "a route through a gateway asks for none",
+	      !walks_for(f, subnet,
+			 f->af == AF_INET ? nexthop_from_ipv4_ifindex(&gate.u.prefix4, NULL,
+								      IFINDEX, VRF_DEFAULT)
+					  : nexthop_from_ipv6_ifindex(&gate.u.prefix6, IFINDEX,
+								      VRF_DEFAULT)));
 	address(f, false, false);
 }
 

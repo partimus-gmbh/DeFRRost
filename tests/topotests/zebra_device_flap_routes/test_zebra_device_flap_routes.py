@@ -363,6 +363,44 @@ def test_group_gets_its_nexthop_back(router):
 
 
 @each_router
+def test_subnet_route_comes_back_after_the_device(router):
+    """The address is there without a prefix route, somebody writes the route
+    of the subnet, and again when the device has long been up"""
+    peer = get_topogen().gears["peer"]
+    link = ROUTERS[router.name]
+    device = router.name + "-eth0"
+    subnet = "2001:db8:2%d::" % link
+    prefix, address = "2001:db8:100::5/128", "2001:db8:100::5"
+    write = "ip -6 route add %s/64 dev %s" % (subnet, device)
+
+    def has_route():
+        return {
+            "zebra": _zebra_has(router, prefix),
+            "kernel": _kernel_has(router, prefix),
+        }
+
+    peer.cmd_raises("ip addr replace %s dev lo" % prefix)
+    peer.cmd_raises("ip addr add %s2/64 dev peer-eth%d nodad" % (subnet, link - 1))
+    router.cmd_raises(
+        "ip addr add %s1/64 dev %s nodad noprefixroute" % (subnet, device)
+    )
+    router.cmd_raises(write)
+    router.vtysh_cmd("sharp install routes %s nexthop %s2 1" % (address, subnet))
+    there = {"zebra": True, "kernel": True}
+    _, got = topotest.run_and_expect(has_route, there, count=30, wait=1)
+    assert got == there, "the route to %s: %s" % (prefix, got)
+
+    router.cmd_raises("ip link set %s down && ip link set %s up" % (device, device))
+    topotest.expect_within(
+        lambda: _missing(router), {}, SOON, "missing routes, device up again"
+    )
+    assert has_route() == {"zebra": False, "kernel": False}, "without the subnet"
+    router.cmd_raises(write)
+    topotest.expect_within(has_route, there, SOON, "the subnet's route is back")
+    assert _reaches(router, address)
+
+
+@each_router
 def test_address_comes_back_after_the_device(router):
     """A route whose gateway is in the subnet of an address that zebra does
     not configure: somebody puts it back when the device has long been up"""
