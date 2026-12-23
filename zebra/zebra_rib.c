@@ -5024,7 +5024,9 @@ static void rib_update_route_node(struct route_node *rn, rib_update_types_t type
 			 rib_route_is_kernels(re) &&
 			 types == rib_update_types_of(ZEBRA_ROUTE_KERNEL))
 			rib_update_handle_kernel_route_down_possibility(rn, re);
-		else if (rib_update_types_has(types, re->type)) {
+		else if (rib_update_types_has(types, re->type) ||
+			 (rib_route_is_kernels(re) &&
+			  rib_update_types_has(types, ZEBRA_ROUTE_KERNEL))) {
 			SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
 			re_changed = true;
 		}
