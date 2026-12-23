@@ -66,6 +66,8 @@ static void check(const char *family, const char *name, bool ok)
 
 #define IFINDEX 7
 #define ANOTHER 8
+/* ids of the nexthop objects somebody gave the kernel */
+#define OBJECTS 5000
 
 static struct interface *ifp, *another;
 
@@ -92,6 +94,32 @@ static void settle(void)
 		if (event_fetch(zrouter.master, &ev))
 			event_call(&ev);
 	assert(!zrouter.mq->size);
+}
+
+static void turn_over(struct event *event)
+{
+	*(bool *)EVENT_ARG(event) = true;
+}
+
+/* What is asked for so far is done, as before zebra hears of the next thing. */
+static void idle(void)
+{
+	struct event ev;
+	bool over = false;
+
+	event_add_event(zrouter.master, turn_over, &over, 0, NULL);
+	while (!over && event_fetch(zrouter.master, &ev))
+		event_call(&ev);
+	settle();
+}
+
+/* An address of the interface came or went: with the last IPv4 address a walk is asked for. */
+static void address_done(struct interface *on, bool ipv4_goes)
+{
+	if (ipv4_goes && !if_has_connected_with_family(on, AF_INET))
+		idle();
+	else
+		settle();
 }
 
 static struct prefix subnet_of(const struct family *f)
@@ -156,7 +184,7 @@ static void address(const struct family *f, bool asks, bool comes)
 		else
 			connected_delete_ipv6(ifp, &p.u.prefix6, NULL, p.prefixlen);
 	}
-	settle();
+	address_done(ifp, !comes && f->af == AF_INET);
 }
 
 /*
@@ -389,17 +417,11 @@ static void without_a_carrier(const struct family *f)
 	address(f, false, false);
 }
 
-static void walked_so_far(struct event *event)
-{
-	*(bool *)EVENT_ARG(event) = true;
-}
-
 /* Whether zebra goes through the tables for an address: the kernel's route shows that it did. */
 static bool walks_for(const struct family *f, const char *addr)
 {
 	struct prefix p;
-	struct event ev;
-	bool over = false, walks;
+	bool walks;
 
 	assert(str2prefix(addr, &p));
 	UNSET_FLAG(ifp->flags, IFF_RUNNING);
@@ -411,11 +433,7 @@ static bool walks_for(const struct family *f, const char *addr)
 		connected_add_ipv4(ifp, 0, &p.u.prefix4, p.prefixlen, NULL, NULL, ASKED);
 	else
 		connected_add_ipv6(ifp, 0, &p.u.prefix6, NULL, p.prefixlen, NULL, ASKED);
-	/* a walk that was asked for is before this one in the line */
-	event_add_event(zrouter.master, walked_so_far, &over, 0, NULL);
-	while (!over && event_fetch(zrouter.master, &ev))
-		event_call(&ev);
-	settle();
+	idle();
 	walks = goes_by(f) == LOW;
 
 	if (p.family == AF_INET)
@@ -547,13 +565,17 @@ static void check_routes(const struct family *f, const char *name, const char *w
 }
 
 /* where a route of the kernel goes out */
-enum goes_out { ETH0, ETH1, BOTH, GATEWAY };
+enum goes_out { ETH0, ETH1, BOTH, GATEWAY, NOWHERE, OBJECT, OBJECT_NOWHERE };
 
 static struct nexthop_group *nexthops_of(const struct family *f, enum goes_out way)
 {
 	struct nexthop_group *ng = nexthop_group_new();
 	struct prefix gate = subnet_of(f);
 
+	if (way == NOWHERE || way == OBJECT_NOWHERE) {
+		ng->nexthop = nexthop_from_blackhole(BLACKHOLE_NULL, VRF_DEFAULT);
+		return ng;
+	}
 	if (way == GATEWAY) {
 		assert(inet_pton(f->af, f->asks, &gate.u.prefix) == 1);
 		ng->nexthop = f->af == AF_INET ? nexthop_from_ipv4_ifindex(&gate.u.prefix4, NULL,
@@ -570,16 +592,35 @@ static struct nexthop_group *nexthops_of(const struct family *f, enum goes_out w
 	return ng;
 }
 
+/* The id of the nexthop object of the kernel's that a route goes by, 0: of none. */
+static uint32_t object_of(const struct family *f, enum goes_out way)
+{
+	if (way != OBJECT && way != OBJECT_NOWHERE)
+		return 0;
+	return OBJECTS + way + (f->af == AF_INET6 ? 100 : 0);
+}
+
+static void object_told(const struct family *f, enum goes_out way)
+{
+	struct nexthop_group *ng = nexthops_of(f, way);
+
+	assert(!zebra_nhg_kernel_find(object_of(f, way), ng->nexthop, NULL, 0, VRF_DEFAULT,
+				      family2afi(f->af), ZEBRA_ROUTE_KERNEL, 1, NULL));
+	nexthop_group_delete(&ng);
+}
+
 /* The kernel tells of a route, zebra's queue has not come to it. */
 static void route_told(const struct family *f, enum goes_out way, bool replace)
 {
 	struct route_entry *re = zebra_rib_route_entry_new(VRF_DEFAULT, ZEBRA_ROUTE_KERNEL, 0, 0,
-							   0, RT_TABLE_MAIN, LOW, 0, 0, 0);
-	struct nexthop_group *ng = nexthops_of(f, way);
+							   object_of(f, way), RT_TABLE_MAIN, LOW,
+							   0, 0, 0);
+	struct nexthop_group *ng = object_of(f, way) ? NULL : nexthops_of(f, way);
 	struct prefix p = subnet_of(f);
 
 	rib_add_multipath(family2afi(f->af), SAFI_UNICAST, &p, NULL, re, ng, false, replace);
-	nexthop_group_delete(&ng);
+	if (ng)
+		nexthop_group_delete(&ng);
 }
 
 static void route_over(const struct family *f, enum goes_out way, bool replace)
@@ -641,7 +682,7 @@ static void another_address(const struct family *f, int flags, bool comes)
 		connected_add_ipv6(another, flags, &p.u.prefix6, NULL, p.prefixlen, NULL, ASKED);
 	else
 		connected_delete_ipv6(another, &p.u.prefix6, NULL, p.prefixlen);
-	settle();
+	address_done(another, !comes && f->af == AF_INET);
 }
 
 /* What another interface has of the subnet takes nothing from this one. */
@@ -711,7 +752,7 @@ static void dropped_while_it_waits(const struct family *f)
 	struct in_addr elsewhere = { .s_addr = htonl(0xcb007101) }; /* 203.0.113.1 */
 	bool ipv4 = f->af == AF_INET;
 
-	/* no IPv4 route goes over a device without an IPv4 address */
+	/* eth1 keeps an address of its own */
 	if (ipv4)
 		connected_add_ipv4(another, 0, &elsewhere, 24, NULL, NULL, ASKED);
 	address(f, false, true);
@@ -766,6 +807,169 @@ static void dropped_while_it_waits(const struct family *f)
 	if (ipv4)
 		connected_delete_ipv4(another, 0, &elsewhere, 24, NULL);
 	settle();
+}
+
+/* a route of the kernel's, and what eth0 has: the quiet address, an IPv4 address elsewhere */
+static const struct row {
+	const char *name;
+	enum goes_out way;
+	bool quiet, elsewhere;
+} rows[] = {
+	{ "on link, with its address", ETH0, true, true },
+	{ "on link, with another address", ETH0, false, true },
+	{ "on link, without an address", ETH0, false, false },
+	{ "through a gateway", GATEWAY, true, true },
+	{ "over two interfaces", BOTH, false, true },
+	{ "by an object, with an address", OBJECT, false, true },
+	{ "by an object, without an address", OBJECT, false, false },
+	{ "to nowhere", NOWHERE, false, true },
+	{ "to nowhere by an object", OBJECT_NOWHERE, false, true },
+};
+
+enum loss { DEVICE, CARRIER, LAST_IPV4, ANOTHER_DEVICE, ANOTHERS_LAST_IPV4, LOSSES };
+
+static const char *const losses[] = {
+	[DEVICE] = "eth0 goes down",
+	[CARRIER] = "eth0 loses the carrier",
+	[LAST_IPV4] = "eth0 loses the last IPv4 address",
+	[ANOTHER_DEVICE] = "eth1 goes down",
+	[ANOTHERS_LAST_IPV4] = "eth1 loses the last IPv4 address",
+};
+
+/*
+ * What Linux does. It keeps a route while one nexthop is left, an object goes
+ * with the carrier too, and only a route with nexthops of its own needs an
+ * IPv4 address on the device, from the moment on the last one goes.
+ */
+static bool linux_keeps(const struct family *f, const struct row *row, enum loss loss)
+{
+	if (row->way == BOTH || row->way == NOWHERE || row->way == OBJECT_NOWHERE)
+		return true;
+	switch (loss) {
+	case DEVICE:
+		return false;
+	case CARRIER:
+		return row->way != OBJECT;
+	case LAST_IPV4:
+		return f->af != AF_INET || row->way == OBJECT;
+	case ANOTHER_DEVICE:
+	case ANOTHERS_LAST_IPV4:
+	case LOSSES:
+		break;
+	}
+	return true;
+}
+
+static void elsewhere(struct interface *on, bool comes)
+{
+	/* 203.0.113.1 and 198.51.100.1 */
+	struct in_addr addr = { .s_addr = htonl(on == ifp ? 0xcb007101 : 0xc6336401) };
+
+	if (comes)
+		connected_add_ipv4(on, 0, &addr, 24, NULL, NULL, ASKED);
+	else
+		connected_delete_ipv4(on, 0, &addr, 24, NULL);
+}
+
+static void quiet_goes(const struct family *f)
+{
+	struct prefix p = subnet_of(f);
+
+	assert(inet_pton(f->af, f->quiet, &p.u.prefix) == 1);
+	connected_delete_ipv4(ifp, 0, &p.u.prefix4, p.prefixlen, NULL);
+}
+
+/* The loss reaches zebra, or is over. An address does not come back. */
+static void lose(const struct family *f, const struct row *row, enum loss loss, bool over)
+{
+	struct interface *of = loss == DEVICE || loss == CARRIER ? ifp : another;
+	uint64_t flags = loss == CARRIER ? IFF_RUNNING | IFF_LOWER_UP : IFF_UP;
+
+	if (loss == LAST_IPV4 || loss == ANOTHERS_LAST_IPV4) {
+		if (over)
+			return;
+		if (loss == LAST_IPV4 && row->quiet && f->af == AF_INET)
+			quiet_goes(f);
+		elsewhere(loss == LAST_IPV4 ? ifp : another, false);
+		rib_update_handle_vrf_all(RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED,
+					  ZEBRA_ROUTE_ALL);
+	} else if (over) {
+		SET_FLAG(of->flags, flags);
+		rib_update_handle_vrf_all(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
+	} else {
+		UNSET_FLAG(of->flags, flags);
+		rib_update_handle_vrf_all(RIB_UPDATE_INTERFACE_DOWN, ZEBRA_ROUTE_KERNEL);
+		rib_update(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_ALL);
+	}
+}
+
+static void one_loss(const struct family *f, const struct row *row, enum loss loss, bool waits)
+{
+	bool had_quiet = row->quiet, had_elsewhere = row->elsewhere && loss != LAST_IPV4, ok;
+	char before[64], name[160];
+	const char *want;
+
+	elsewhere(another, true);
+	if (row->elsewhere)
+		elsewhere(ifp, true);
+	if (row->quiet)
+		address(f, false, true);
+	idle();
+	if (object_of(f, row->way))
+		object_told(f, row->way);
+
+	/* what zebra makes of it when nothing is lost */
+	route_told(f, row->way, false);
+	idle();
+	strlcpy(before, routes(f), sizeof(before));
+	if (waits) {
+		route_gone(f, row->way);
+		assert(!routes(f)[0]);
+		route_told(f, row->way, false);
+	}
+
+	lose(f, row, loss, false);
+	idle();
+	want = linux_keeps(f, row, loss) ? before : "";
+	ok = before[0] && !strcmp(routes(f), want);
+	if (!ok)
+		printf("  \"%s\", not \"%s\"\n", routes(f), want);
+	lose(f, row, loss, true);
+	idle();
+	if (strcmp(routes(f), want)) {
+		printf("  after its return \"%s\", not \"%s\"\n", routes(f), want);
+		ok = false;
+	}
+	/* the gateway is of a subnet that nothing leads to */
+	if (want[0] && row->way != GATEWAY && goes_by(f) != LOW) {
+		printf("  after its return it is not gone by\n");
+		ok = false;
+	}
+	snprintfrr(name, sizeof(name), "a route %s%s, %s: it %s", row->name,
+		   waits ? ", that waits" : "", losses[loss], want[0] ? "stays" : "goes");
+	check(f->name, name, ok);
+
+	if (routes(f)[0])
+		route_gone(f, row->way);
+	if (had_quiet && !(loss == LAST_IPV4 && f->af == AF_INET))
+		address(f, false, false);
+	if (had_elsewhere)
+		elsewhere(ifp, false);
+	if (loss != ANOTHERS_LAST_IPV4)
+		elsewhere(another, false);
+	idle();
+}
+
+/* zebra has what the kernel has, whatever is lost, also when the route waited then */
+static void every_loss(const struct family *f)
+{
+	for (size_t i = 0; i < array_size(rows); i++)
+		for (enum loss loss = DEVICE; loss < LOSSES; loss++) {
+			if (loss == LAST_IPV4 && !rows[i].elsewhere)
+				continue;
+			one_loss(f, &rows[i], loss, false);
+			one_loss(f, &rows[i], loss, true);
+		}
 }
 
 static void main_tables(struct zebra_vrf *zvrf)
@@ -850,6 +1054,7 @@ int main(int argc, char **argv)
 		other_nexthops(&families[i]);
 		another_interface(&families[i]);
 		dropped_while_it_waits(&families[i]);
+		every_loss(&families[i]);
 	}
 
 	printf("end.\n");
