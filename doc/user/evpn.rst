@@ -726,17 +726,15 @@ default VRF's or a tenant's:
   zebra, only once the EVPN wait of the EVPN instance has ended: by the
   End-of-RIB of its EVPN neighbors, or by the selection deferral timer
   without it. bgpd declares its EVPN state (remote VTEPs, MACs, neighbors
-  and router MACs) complete at that end too. Until then zebra keeps the
-  routes and entries it held over the restart, and then removes those that
-  bgpd did not send again. The EVPN wait ends only after it opened: where
+  and router MACs) complete at that end too, and the tables of an instance
+  that lost its L3VNI meanwhile. Until then zebra keeps the routes and
+  entries it held over the restart, and then removes those that bgpd did not
+  send again. The EVPN wait ends only after it opened: where
   no wait is open when a neighbor that carries EVPN comes up, that neighbor
   opens one. The wait does not wait for zebra to resolve next hops: an IP
   prefix route whose next hop is not yet resolved when the wait ends is
   imported once it resolves, so zebra can remove its route and bgpd install
-  it again right after. With ``advertise-after-fib-install``, a multihop neighbor that never
-  sends its End-of-RIB starts the tier-two timer again at each expiry, so
-  the EVPN wait, and with it every table that holds imports, can last until
-  zebra's stale timer ends it.
+  it again right after.
 * An IP prefix route with a gateway IP has its own entry in the next hop
   cache, apart from an ordinary next hop of the same address: whether the
   gateway is resolved (it needs a MAC/IP route) does not change the validity
