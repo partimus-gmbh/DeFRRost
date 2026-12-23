@@ -198,8 +198,8 @@ struct wq_evpn_wrapper {
 	uint32_t rib_table_id;
 	/* zebra_evpn_selection_number() when it was queued */
 	uint64_t selection;
-	/* the session that sent remote state (REM_*), NULL for the others */
-	const struct zserv *client;
+	/* the number of the session that said it, RIB_SESSION_KERNEL for NEXT_HOP */
+	uint32_t session;
 };
 
 #define WQ_EVPN_WRAPPER_TYPE_VRFROUTE     0x01
@@ -2505,7 +2505,8 @@ static bool nexthop_evpn_named(const struct nexthop *nh, vrf_id_t *tenant, struc
 }
 
 unsigned int rib_evpn_next_hop_paths(vrf_id_t vrf_id, const struct ipaddr *vtep,
-				     const struct evpn_nh_holder *holder, struct ethaddr *rmac)
+				     const struct evpn_nh_holder *holder, struct ethaddr *rmac,
+				     uint32_t *session)
 {
 	struct route_table *table;
 	const struct route_entry *re;
@@ -2514,6 +2515,7 @@ unsigned int rib_evpn_next_hop_paths(vrf_id_t vrf_id, const struct ipaddr *vtep,
 	struct route_node *rn;
 	struct ipaddr vtep_ip;
 	unsigned int paths = 0;
+	uint32_t number, newest = 0;
 	vrf_id_t tenant;
 
 	if (holder->vrf_id == VRF_UNKNOWN)
@@ -2534,15 +2536,23 @@ unsigned int rib_evpn_next_hop_paths(vrf_id_t vrf_id, const struct ipaddr *vtep,
 		if (CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED) || !re->nhe ||
 		    re->vrf_id != holder->vrf_id)
 			continue;
+		/* another client's route through bgpd's is no word of bgpd about it */
+		number = zebra_evpn_owner(re->type, re->instance) ? re->session
+								  : RIB_SESSION_KERNEL;
 		for (ALL_NEXTHOPS(re->nhe->nhg, nh)) {
 			if (!nexthop_evpn_named(nh, &tenant, &vtep_ip) || tenant != vrf_id ||
 			    !ipaddr_is_same(&vtep_ip, vtep))
 				continue;
-			if (!paths++ && rmac)
-				*rmac = nh->rmac;
+			if (!paths++ || number > newest) {
+				newest = number;
+				if (rmac)
+					*rmac = nh->rmac;
+			}
 		}
 	}
 	route_unlock_node(rn);
+	if (session)
+		*session = newest;
 	return paths;
 }
 
@@ -2560,9 +2570,10 @@ static void rib_evpn_next_hop_settle(const struct wq_evpn_wrapper *w)
 		.table_id = w->rib_table_id,
 	};
 	struct ethaddr rmac;
+	uint32_t session = RIB_SESSION_KERNEL;
 
-	if (rib_evpn_next_hop_paths(w->vrf_id, &w->ip, &holder, &rmac))
-		zebra_vxlan_evpn_vrf_route_add(w->vrf_id, &rmac, &w->ip, &holder);
+	if (rib_evpn_next_hop_paths(w->vrf_id, &w->ip, &holder, &rmac, &session))
+		zebra_vxlan_evpn_vrf_route_add(w->vrf_id, &rmac, &w->ip, &holder, session);
 	else
 		zebra_vxlan_evpn_vrf_route_del(w->vrf_id, &w->ip, &holder);
 }
@@ -2597,13 +2608,14 @@ static void process_subq_evpn(struct listnode *lnode)
 		struct evpn_nh_holder holder = { .p = w->prefix, .vrf_id = VRF_UNKNOWN };
 
 		if (w->add_p)
-			zebra_vxlan_evpn_vrf_route_add(w->vrf_id, &w->macaddr, &w->ip, &holder);
+			zebra_vxlan_evpn_vrf_route_add(w->vrf_id, &w->macaddr, &w->ip, &holder,
+						       w->session);
 		else
 			zebra_vxlan_evpn_vrf_route_del(w->vrf_id, &w->ip, &holder);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_REM_ES) {
 		if (w->add_p)
 			zebra_evpn_remote_es_add(&w->esi, &w->ip, w->esr_rxed, w->df_alg,
-						 w->df_pref);
+						 w->df_pref, w->session);
 		else
 			zebra_evpn_remote_es_del(&w->esi, &w->ip);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_REM_MACIP) {
@@ -2617,12 +2629,13 @@ static void process_subq_evpn(struct listnode *lnode)
 		if (w->add_p)
 			zebra_evpn_rem_macip_add(w->vni, &w->macaddr, ipa_len, &w->ip, w->flags,
 						 w->arp_nd, w->seq, &w->vtep_ip, &w->esi,
-						 &w->peer_vtep);
+						 &w->peer_vtep, w->session);
 		else
 			zebra_evpn_rem_macip_del(w->vni, &w->macaddr, ipa_len, &w->ip, &w->vtep_ip);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_REM_VTEP) {
 		if (w->add_p)
-			zebra_vxlan_remote_vtep_add(w->vrf_id, w->vni, &w->vtep_ip, w->flags);
+			zebra_vxlan_remote_vtep_add(w->vrf_id, w->vni, &w->vtep_ip, w->flags,
+						    w->session);
 		else
 			zebra_vxlan_remote_vtep_del(w->vrf_id, w->vni, &w->vtep_ip);
 	}
@@ -3271,7 +3284,6 @@ struct meta_q_gr_run {
 	uint8_t proto;
 	uint16_t instance;
 	int64_t stale_up_to;
-	time_t update_pending_time;
 	/* the stale time that is over (client_gr_info), 0: a sweep of routes */
 	uint64_t stale_over;
 };
@@ -3281,8 +3293,7 @@ static void process_subq_gr_run(struct listnode *lnode)
 	struct meta_q_gr_run *gr_run = listgetdata(lnode);
 
 	zebra_gr_process_client(gr_run->afi, gr_run->vrf_id, gr_run->proto, gr_run->instance,
-				gr_run->stale_up_to, gr_run->update_pending_time,
-				gr_run->stale_over);
+				gr_run->stale_up_to, gr_run->stale_over);
 
 	XFREE(MTYPE_WQ_WRAPPER, gr_run);
 }
@@ -3754,8 +3765,8 @@ int rib_queue_nhe_del(struct nhg_hash_entry *nhe)
  * Enqueue evpn route for processing
  */
 int zebra_rib_queue_evpn_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
-				   const struct ipaddr *vtep_ip,
-				   const struct prefix *host_prefix)
+				   const struct ipaddr *vtep_ip, const struct prefix *host_prefix,
+				   const struct zserv *client)
 {
 	struct wq_evpn_wrapper *w;
 
@@ -3767,6 +3778,7 @@ int zebra_rib_queue_evpn_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
 	w->macaddr = *rmac;
 	w->ip = *vtep_ip;
 	w->prefix = *host_prefix;
+	w->session = zserv_client_number(client);
 
 	if (IS_ZEBRA_DEBUG_RIB_DETAILED) {
 		struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(vrf_id);
@@ -3778,9 +3790,8 @@ int zebra_rib_queue_evpn_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
 	return mq_add_handler(w, rib_meta_queue_evpn_add);
 }
 
-int zebra_rib_queue_evpn_route_del(vrf_id_t vrf_id,
-				   const struct ipaddr *vtep_ip,
-				   const struct prefix *host_prefix)
+int zebra_rib_queue_evpn_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_ip,
+				   const struct prefix *host_prefix, const struct zserv *client)
 {
 	struct wq_evpn_wrapper *w;
 
@@ -3791,6 +3802,7 @@ int zebra_rib_queue_evpn_route_del(vrf_id_t vrf_id,
 	w->vrf_id = vrf_id;
 	w->ip = *vtep_ip;
 	w->prefix = *host_prefix;
+	w->session = zserv_client_number(client);
 
 	if (IS_ZEBRA_DEBUG_RIB_DETAILED) {
 		struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(vrf_id);
@@ -3870,7 +3882,7 @@ int zebra_rib_queue_evpn_rem_es_add(const esi_t *esi, const struct ipaddr *vtep_
 	w->esr_rxed = esr_rxed;
 	w->df_alg = df_alg;
 	w->df_pref = df_pref;
-	w->client = client;
+	w->session = zserv_client_number(client);
 
 	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
 		zlog_debug("%s: vtep %pIA, esi %s df_alg %u df_pref %u enqueued", __func__, vtep_ip,
@@ -3891,7 +3903,7 @@ int zebra_rib_queue_evpn_rem_es_del(const esi_t *esi, const struct ipaddr *vtep_
 	w->add_p = false;
 	w->esi = *esi;
 	w->ip = *vtep_ip;
-	w->client = client;
+	w->session = zserv_client_number(client);
 
 	if (IS_ZEBRA_DEBUG_RIB_DETAILED) {
 		if (memcmp(esi, zero_esi, sizeof(esi_t)) != 0)
@@ -3929,7 +3941,7 @@ int zebra_rib_queue_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr,
 	w->vtep_ip = *vtep_ip;
 	w->esi = *esi;
 	w->peer_vtep = *peer_vtep;
-	w->client = client;
+	w->session = zserv_client_number(client);
 
 	if (IS_ZEBRA_DEBUG_RIB_DETAILED) {
 		if (memcmp(esi, zero_esi, sizeof(esi_t)) != 0)
@@ -3958,7 +3970,7 @@ int zebra_rib_queue_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr,
 	w->macaddr = *macaddr;
 	w->ip = *ip;
 	w->vtep_ip = *vtep_ip;
-	w->client = client;
+	w->session = zserv_client_number(client);
 
 	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
 		zlog_debug("%s: mac %pEA, vtep %pIA enqueued", __func__, macaddr, vtep_ip);
@@ -3982,7 +3994,7 @@ int zebra_rib_queue_evpn_rem_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr 
 	w->vni = vni;
 	w->vtep_ip = *vtep_ip;
 	w->flags = flood_control;
-	w->client = client;
+	w->session = zserv_client_number(client);
 
 	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
 		zlog_debug("%s: vrf %u, vtep %pIA enqueued", __func__, vrf_id, vtep_ip);
@@ -4002,7 +4014,7 @@ int zebra_rib_queue_evpn_rem_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr 
 	w->vrf_id = vrf_id;
 	w->vni = vni;
 	w->vtep_ip = *vtep_ip;
-	w->client = client;
+	w->session = zserv_client_number(client);
 
 	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
 		zlog_debug("%s: vrf %u, vtep %pIA enqueued", __func__, vrf_id, vtep_ip);
@@ -4025,7 +4037,7 @@ void zebra_rib_queue_evpn_client_gone(const struct zserv *client)
 		 * A delete is a withdrawal the session made: graceful restart
 		 * keeps the state it removes, and nobody sends it again.
 		 */
-		if (w->client != client || !w->add_p)
+		if (w->session != zserv_client_number(client) || !w->add_p)
 			continue;
 		XFREE(MTYPE_WQ_WRAPPER, w);
 		list_delete_node(l, node);
@@ -4660,7 +4672,7 @@ void rib_meta_queue_early_route_cleanup(const struct prefix *p, afi_t afi, safi_
 }
 
 int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
-		   int64_t stale_up_to, time_t update_pending_time, uint64_t stale_over)
+		   int64_t stale_up_to, uint64_t stale_over)
 {
 	struct meta_q_gr_run *gr_run;
 
@@ -4671,7 +4683,6 @@ int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
 	gr_run->vrf_id = vrf_id;
 	gr_run->instance = instance;
 	gr_run->stale_up_to = stale_up_to;
-	gr_run->update_pending_time = update_pending_time;
 	gr_run->stale_over = stale_over;
 
 	return mq_add_handler(gr_run, rib_meta_queue_gr_run_add);
@@ -5390,7 +5401,7 @@ void rib_sweep_route(struct event *t)
 
 	zebra_router_sweep_route();
 	zebra_router_sweep_nhgs();
-	zebra_evpn_stale_entries_cleanup(zrouter.startup_time);
+	zebra_evpn_stale_entries_cleanup(RIB_CUT_ZEBRA_START);
 
 	/* the owners had their grace to add their routes back */
 	zsend_redistribute_snapshot_ends_release();

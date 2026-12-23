@@ -379,7 +379,7 @@ static void segment_vtep(const esi_t *esi, uint8_t last, bool there)
 	struct ipaddr ip = vtep(last);
 
 	if (there)
-		zebra_evpn_remote_es_add(esi, &ip, false, 0, 0);
+		zebra_evpn_remote_es_add(esi, &ip, false, 0, 0, 1);
 	else
 		zebra_evpn_remote_es_del(esi, &ip);
 }
@@ -659,7 +659,7 @@ static void default_gateway(void)
 	check("the gateway goes", "del, dev none", "none", "none");
 
 	zebra_evpn_rcv_remote_add(evpn, &addr, NULL, ZEBRA_MACIP_TYPE_GW, 0, ++sequence, &ip,
-				  zero_esi, &ip);
+				  zero_esi, &ip, 1);
 	check("a default gateway with its route", "dev .7, put", ".7", "settled");
 	gateway_static = true;
 	zebra_evpn_rcv_settings_reconcile();

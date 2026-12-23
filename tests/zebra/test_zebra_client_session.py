@@ -13,6 +13,7 @@ class TestZebraClientSession(frrtest.TestMultiOut):
 CASES = [
     "another protocol's graceful restart keeps bgpd's remote MACs",
     "bgpd's own graceful restart sweeps its remote MACs it did not refresh",
+    "a late word of the old life leaves a MAC of the new one",
     "a restart handed over sweeps the remote MACs the old life left",
     "a restart handed over keeps the remote MACs the new life sent",
     "a restart handed over sweeps the remote VTEPs the old life left",

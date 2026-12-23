@@ -25,6 +25,8 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_mac.h"
+#include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
@@ -523,11 +525,10 @@ static void another_protocols_restart_keeps_evpn_state(void)
 	zevpn = zebra_evpn_add(4242);
 	mac = zebra_evpn_mac_add(zevpn, &addr);
 	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
-	mac->gr_refresh_time = 1;
 
 	ospf = session(ZEBRA_ROUTE_OSPF, 0, 0, false);
 	gr_capable(ospf);
-	zebra_gr_process_client(AFI_L2VPN, VRF_DEFAULT, ZEBRA_ROUTE_OSPF, 0, 100, 100, false);
+	zebra_gr_process_client(AFI_L2VPN, VRF_DEFAULT, ZEBRA_ROUTE_OSPF, 0, 100, false);
 	run_events_to("zebra_gr_delete_stale_route_table_afi");
 	check("another protocol's graceful restart keeps bgpd's remote MACs",
 	      zebra_evpn_mac_lookup(zevpn, &addr) == mac);
@@ -535,7 +536,7 @@ static void another_protocols_restart_keeps_evpn_state(void)
 
 	bgp = session(ZEBRA_ROUTE_BGP, 0, 0, false);
 	gr_capable(bgp);
-	zebra_gr_process_client(AFI_L2VPN, VRF_DEFAULT, ZEBRA_ROUTE_BGP, 0, 100, 100, false);
+	zebra_gr_process_client(AFI_L2VPN, VRF_DEFAULT, ZEBRA_ROUTE_BGP, 0, 100, false);
 	run_events_to("zebra_gr_delete_stale_route_table_afi");
 	check("bgpd's own graceful restart sweeps its remote MACs it did not refresh",
 	      !zebra_evpn_mac_lookup(zevpn, &addr));
@@ -556,12 +557,10 @@ static void evpn_update(struct zserv *client, uint32_t cap)
 }
 
 /*
- * bgpd with graceful restart restarted: its old session closed at 5, the
- * new one takes the restart over and completes its EVPN refresh. Another
- * client's update pending earlier in zebra's life does not move the
- * cutoff: a remote MAC or VTEP the old life installed and the new one did
- * not send again goes, one the new life refreshed after the close, or in
- * its second (refresh times count seconds), stays.
+ * bgpd with graceful restart restarted: the new session takes the restart
+ * over and completes its EVPN refresh. A remote MAC or VTEP the old life
+ * installed and the new one did not send again goes, one the new life sent
+ * stays, all of it within one second.
  */
 static void handed_over_restart_sweeps_evpn_state(void)
 {
@@ -576,25 +575,33 @@ static void handed_over_restart_sweeps_evpn_state(void)
 	zevpn = zebra_evpn_add(4343);
 	gone.ipaddr_v4.s_addr = htonl(0xc0000203);
 	kept.ipaddr_v4.s_addr = htonl(0xc0000205);
-	/* one VTEP the old life sent, one the new life sent in the second of the close */
-	zebra_evpn_vtep_add(zevpn, &gone, 0)->gr_refresh_time = 3;
-	zebra_evpn_vtep_add(zevpn, &kept, 0)->gr_refresh_time = 5;
-	mac = zebra_evpn_mac_add(zevpn, &stale);
-	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
-	mac->gr_refresh_time = 3;
-	mac = zebra_evpn_mac_add(zevpn, &fresh);
-	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
-	mac->gr_refresh_time = 6;
 
 	old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
 	gr_capable(old);
+	/* the old life sent all, there is no device to install a MAC on */
+	zebra_evpn_vtep_add(zevpn, &gone, 0, zserv_client_number(old));
+	zebra_evpn_rcv_remote_add(zevpn, &stale, NULL, 0, 0, 0, &gone, zero_esi, &gone,
+				  zserv_client_number(old));
+	zebra_evpn_rcv_remote_add(zevpn, &fresh, NULL, 0, 0, 0, &gone, zero_esi, &gone,
+				  zserv_client_number(old));
+	mac = zebra_evpn_mac_add(zevpn, &stale);
+	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
+	mac = zebra_evpn_mac_add(zevpn, &fresh);
+	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
 	unlist(old);
 	zebra_gr_client_disconnect(old);
-	old->restart_time = 5;
 
+	/* the new life one of each, in the second of the close */
 	new = session(ZEBRA_ROUTE_BGP, 0, 0, false);
 	zebra_gr_client_reconnect(new);
-	zrouter.gr_update_pending_time_recorded = true;
+	zebra_evpn_vtep_add(zevpn, &kept, 0, zserv_client_number(new));
+	zebra_evpn_rcv_remote_add(zevpn, &fresh, NULL, 0, 0, 0, &kept, zero_esi, &kept,
+				  zserv_client_number(new));
+	/* a word of the old life that is late changes nothing of it */
+	zebra_evpn_rcv_remote_add(zevpn, &fresh, NULL, 0, 0, 7, &gone, zero_esi, &gone,
+				  zserv_client_number(old));
+	check("a late word of the old life leaves a MAC of the new one",
+	      zebra_evpn_rcv_names(zevpn, &fresh, NULL, zserv_client_number(old)));
 	evpn_update(new, ZEBRA_CLIENT_ROUTE_UPDATE_PENDING);
 	evpn_update(new, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
 	run_events_to("zebra_gr_delete_stale_route_table_afi");

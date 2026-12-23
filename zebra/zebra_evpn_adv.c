@@ -258,7 +258,7 @@ static struct zebra_mac *zebra_evpn_adv_mac_set(struct zebra_evpn *zevpn,
 	if (!mac)
 		mac = zebra_evpn_mac_add(zevpn, &entry->macaddr);
 
-	mac->gr_refresh_time = monotime(NULL);
+	mac->restored = false;
 	was_irb = CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB) && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL);
 	/*
 	 * The MAC's owner until now lets go first, its neighbors included: a

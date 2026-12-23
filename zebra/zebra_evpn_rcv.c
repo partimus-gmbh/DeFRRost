@@ -21,6 +21,7 @@
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
+#include "zebra/rib.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_mh.h"
@@ -419,7 +420,7 @@ static void zebra_evpn_rcv_route_install(struct zebra_evpn *zevpn,
 					 const struct zebra_evpn_rcv_route *r)
 {
 	zebra_evpn_rem_macip_install(zevpn, &r->mac, zebra_evpn_rcv_ipa_len(&r->ip), &r->ip,
-				     r->flags, r->arp_nd, r->seq, &r->vtep, &r->esi);
+				     r->flags, r->arp_nd, r->seq, &r->vtep, &r->esi, r->session);
 }
 
 static void zebra_evpn_rcv_route_uninstall(struct zebra_evpn *zevpn,
@@ -494,7 +495,7 @@ static void zebra_evpn_rcv_immutable_conflict(struct zebra_evpn *zevpn, const st
 void zebra_evpn_rcv_remote_add(struct zebra_evpn *zevpn, const struct ethaddr *mac,
 			       const struct ipaddr *ip, uint8_t flags, uint8_t arp_nd,
 			       uint32_t seq, const struct ipaddr *vtep, const esi_t *esi,
-			       const struct ipaddr *peer)
+			       const struct ipaddr *peer, uint32_t session)
 {
 	enum zebra_evpn_rcv_reason reason;
 	struct zebra_evpn_rcv_route *r, old;
@@ -503,6 +504,8 @@ void zebra_evpn_rcv_remote_add(struct zebra_evpn *zevpn, const struct ethaddr *m
 
 	r = zebra_evpn_rcv_route_find(zevpn, mac, ip);
 	had = !!r;
+	if (r && session < r->session)
+		return;
 	if (r) {
 		old = *r;
 	} else {
@@ -523,6 +526,7 @@ void zebra_evpn_rcv_remote_add(struct zebra_evpn *zevpn, const struct ethaddr *m
 		zebra_evpn_rcv_immutable_conflict(zevpn, ip, &old, mac, peer);
 	r->vtep = *vtep;
 	r->peer = *peer;
+	r->session = session;
 	r->flags = flags;
 	r->arp_nd = arp_nd;
 	r->seq = seq;
@@ -593,6 +597,14 @@ static struct zebra_evpn_rcv_route **zebra_evpn_rcv_routes_of(struct zebra_evpn 
 		*darr_append(rs) = r;
 	}
 	return rs;
+}
+
+bool zebra_evpn_rcv_names(struct zebra_evpn *zevpn, const struct ethaddr *mac,
+			  const struct ipaddr *ip, int64_t cut)
+{
+	const struct zebra_evpn_rcv_route *r = zebra_evpn_rcv_route_find(zevpn, mac, ip);
+
+	return r && r->applied == ZEBRA_EVPN_RCV_REMOTE && !rib_session_is_stale(r->session, cut);
 }
 
 void zebra_evpn_rcv_owner_taking(struct zebra_evpn *zevpn, const struct ethaddr *mac,

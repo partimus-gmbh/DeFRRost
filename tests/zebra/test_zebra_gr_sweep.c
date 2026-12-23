@@ -15,7 +15,6 @@
 #include <sys/wait.h>
 
 #include "lib/frrevent.h"
-#include "lib/monotime.h"
 #include "lib/privs.h"
 #include "lib/srcdest_table.h"
 #include "lib/stream.h"
@@ -26,6 +25,8 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_mac.h"
+#include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_router.h"
@@ -442,7 +443,6 @@ static void zebra_restarted(void)
 {
 	struct zserv *bgp;
 
-	zrouter.gr_stale_cleanup_time_recorded = false;
 	kernel_names(ZEBRA_ROUTE_BGP, 12, true, NOW);
 	kernel_names(ZEBRA_ROUTE_BGP, 13, true, NOW);
 	bgp = session(ZEBRA_ROUTE_BGP, 0);
@@ -590,7 +590,6 @@ static void restored_mac(void)
 	struct zebra_evpn *zevpn;
 	const struct zevpn_binding *unbound;
 	struct zevpn_binding bound;
-	time_t before = monotime(NULL);
 	struct zebra_mac *mac;
 
 	/* EVPN on in the default VRF */
@@ -606,10 +605,11 @@ static void restored_mac(void)
 	zevpn->binding = unbound;
 	mac = zebra_evpn_mac_add(zevpn, &sent);
 	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
+	zebra_evpn_rcv_remote_add(zevpn, &sent, NULL, 0, 0, 0, &vtep, zero_esi, &vtep, 1);
 
 	check("a remote MAC read back from the kernel is there",
 	      zebra_evpn_mac_lookup(zevpn, &restored) != NULL);
-	zebra_evpn_stale_entries_cleanup(before);
+	zebra_evpn_stale_entries_cleanup(RIB_CUT_ZEBRA_START);
 	check("a remote MAC read back from the kernel and not sent goes",
 	      !zebra_evpn_mac_lookup(zevpn, &restored));
 	check("a remote MAC sent after the start stays",
@@ -942,7 +942,7 @@ static bool imported_route_goes(struct zebra_vrf *underlay, struct zebra_vrf *te
 	next = session(ZEBRA_ROUTE_BGP, 0);
 	gr_capable_in(next, vrf_id);
 	zebra_gr_process_client(AFI_L2VPN, vrf_id, ZEBRA_ROUTE_BGP, 0, zserv_client_number(old),
-				NOW + 1, false);
+				false);
 	run_events_to("zebra_gr_delete_stale_route_table_afi");
 	gone = CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED);
 	meta_queue_free(zrouter.mq, tenant);

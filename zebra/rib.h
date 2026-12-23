@@ -479,27 +479,27 @@ extern int rib_queue_nhe_del(struct nhg_hash_entry *nhe);
  * are no callers: their next hops follow the entries of the RIB by themselves.
  */
 int zebra_rib_queue_evpn_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
-				   const struct ipaddr *vtep_ip,
-				   const struct prefix *host_prefix);
-int zebra_rib_queue_evpn_route_del(vrf_id_t vrf_id,
-				   const struct ipaddr *vtep_ip,
-				   const struct prefix *host_prefix);
+				   const struct ipaddr *vtep_ip, const struct prefix *host_prefix,
+				   const struct zserv *client);
+int zebra_rib_queue_evpn_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_ip,
+				   const struct prefix *host_prefix, const struct zserv *client);
 
 /*
  * How many paths of holder's route go through vtep in the VRF vrf_id: read
  * from the live entries of the RIB when asked, bgpd's own hold is one. rmac,
- * unless it is NULL, gets the router MAC of the first one of the RIB.
+ * unless it is NULL, gets the router MAC of the first one of the RIB, of the
+ * newest session if several said one, and session that session.
  */
 struct evpn_nh_holder;
 extern unsigned int rib_evpn_next_hop_paths(vrf_id_t vrf_id, const struct ipaddr *vtep,
 					    const struct evpn_nh_holder *holder,
-					    struct ethaddr *rmac);
+					    struct ethaddr *rmac, uint32_t *session);
 /* The entry re of rn, one of the VRF old_vrf_id before, is one of another VRF now. */
 extern void rib_evpn_next_hops_moved(const struct route_node *rn, const struct route_entry *re,
 				     vrf_id_t old_vrf_id);
 /*
- * The remote EVPN state a client session sent (ESs, MAC/IP routes, VTEPs),
- * queued for processing. It belongs to that session: its close drops the
+ * The remote EVPN state a client session sent (ESs, MAC/IP routes, VTEPs, the
+ * next hops of ESs), queued for processing. It belongs to that session: its close drops the
  * adds still queued and keeps the deletes (zebra_rib_queue_evpn_client_gone()).
  */
 /* Enqueue EVPN remote ES for processing */
@@ -709,11 +709,10 @@ static inline uint32_t rib_session_in_place_of(uint32_t session, uint32_t replac
 }
 
 extern void zebra_gr_process_client(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
-				    int64_t stale_up_to, time_t update_pending_time,
-				    uint64_t stale_over);
+				    int64_t stale_up_to, uint64_t stale_over);
 
 extern int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
-			  int64_t stale_up_to, time_t update_pending_time, uint64_t stale_over);
+			  int64_t stale_up_to, uint64_t stale_over);
 extern void rib_add_finished_startup(void);
 
 extern void zebra_vty_init(void);

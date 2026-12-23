@@ -2040,13 +2040,15 @@ void zebra_evpn_es_ports_release(void)
 }
 
 static void zebra_evpn_es_vtep_add(struct zebra_evpn_es *es, struct ipaddr *vtep_ip, bool esr_rxed,
-				   uint8_t df_alg, uint16_t df_pref)
+				   uint8_t df_alg, uint16_t df_pref, uint32_t session)
 {
 	struct zebra_evpn_es_vtep *es_vtep;
 	bool added;
 
 	es_vtep = zebra_evpn_es_vtep_find(es, vtep_ip);
 	added = !es_vtep;
+	if (es_vtep && session < es_vtep->session)
+		return;
 
 	if (added) {
 		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
@@ -2054,6 +2056,7 @@ static void zebra_evpn_es_vtep_add(struct zebra_evpn_es *es, struct ipaddr *vtep
 		es_vtep = zebra_evpn_es_vtep_new(es, vtep_ip);
 	}
 
+	es_vtep->session = session;
 	if (esr_rxed)
 		es_vtep->flags |= ZEBRA_EVPNES_VTEP_RXED_ESR;
 	else
@@ -2822,7 +2825,7 @@ static void zebra_evpn_remote_es_flush(struct zebra_evpn_es **esp)
 }
 
 int zebra_evpn_remote_es_add(const esi_t *esi, struct ipaddr *vtep_ip, bool esr_rxed,
-			     uint8_t df_alg, uint16_t df_pref)
+			     uint8_t df_alg, uint16_t df_pref, uint32_t session)
 {
 	char buf[ESI_STR_LEN];
 	struct zebra_evpn_es *es;
@@ -2842,7 +2845,7 @@ int zebra_evpn_remote_es_add(const esi_t *esi, struct ipaddr *vtep_ip, bool esr_
 		}
 	}
 
-	zebra_evpn_es_vtep_add(es, vtep_ip, esr_rxed, df_alg, df_pref);
+	zebra_evpn_es_vtep_add(es, vtep_ip, esr_rxed, df_alg, df_pref, session);
 	zebra_evpn_es_remote_info_re_eval(&es);
 
 	return 0;
@@ -2859,6 +2862,8 @@ void zebra_evpn_proc_remote_es(ZAPI_HANDLER_ARGS)
 			zlog_debug("Recv remote ES VTEP zapi for non-EVPN VRF %u", zvrf_id(zvrf));
 		return;
 	}
+	if (!zevpn_client_owns(client))
+		return;
 
 	memset(&esi, 0, sizeof(esi_t));
 	s = msg;
@@ -4187,6 +4192,9 @@ void zebra_evpn_proc_remote_nh(ZAPI_HANDLER_ARGS)
 	struct prefix_evpn dummy_prefix;
 	size_t min_len = 4 + sizeof(nh);
 
+	if (!zevpn_client_owns(client))
+		return;
+
 	s = msg;
 
 	/*
@@ -4215,8 +4223,8 @@ void zebra_evpn_proc_remote_nh(ZAPI_HANDLER_ARGS)
 				   zvrf_name(nh_zvrf), vrf_id, nh_zvrf ? nh_zvrf->table_id : 0,
 				   &dummy_prefix);
 		}
-		zebra_rib_queue_evpn_route_add(vrf_id, &rmac, &nh,
-					       (struct prefix *)&dummy_prefix);
+		zebra_rib_queue_evpn_route_add(vrf_id, &rmac, &nh, (struct prefix *)&dummy_prefix,
+					       client);
 	} else {
 		if (IS_ZEBRA_DEBUG_EVPN_MH_ES) {
 			struct zebra_vrf *nh_zvrf = zebra_vrf_lookup_by_id(vrf_id);
@@ -4225,8 +4233,7 @@ void zebra_evpn_proc_remote_nh(ZAPI_HANDLER_ARGS)
 				   zvrf_name(nh_zvrf), vrf_id, nh_zvrf ? nh_zvrf->table_id : 0,
 				   &dummy_prefix);
 		}
-		zebra_rib_queue_evpn_route_del(vrf_id, &nh,
-					       (struct prefix *)&dummy_prefix);
+		zebra_rib_queue_evpn_route_del(vrf_id, &nh, (struct prefix *)&dummy_prefix, client);
 	}
 }
 

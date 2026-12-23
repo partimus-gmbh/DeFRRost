@@ -278,7 +278,6 @@ struct zserv {
 	 */
 	uint32_t gr_instance_count;
 	time_t restart_time;
-	time_t update_pending_time;
 	/*
 	 * The number of the client's last session that ended, this one or one
 	 * before it: a route sent by it or by an earlier one is stale

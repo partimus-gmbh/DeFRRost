@@ -92,13 +92,16 @@ void zebra_finalize(struct event *event)
 
 static int failed;
 
+/* bgpd's session, the only one that says next hops of segments here */
+static struct zserv bgp_session = { .number = 1 };
+
 /*
  * bgpd comes back, in the second in which it said the last: all that zebra has
- * is of before, what is told then is not
+ * is of the session returned or of one before, what is told then is not
  */
-static uint64_t bgpd_restarts(void)
+static uint32_t bgpd_restarts(void)
 {
-	return monotime(NULL);
+	return bgp_session.number++;
 }
 
 /* what a sweep may end in one turn */
@@ -741,9 +744,10 @@ static void segment_next_hop(bool add)
 	inet_pton(AF_INET, VTEP, &vtep.ipaddr_v4);
 	prefix_str2mac(RMAC_A, &mac);
 	if (add)
-		zebra_rib_queue_evpn_route_add(RED_ID, &mac, &vtep, (struct prefix *)&p);
+		zebra_rib_queue_evpn_route_add(RED_ID, &mac, &vtep, (struct prefix *)&p,
+					       &bgp_session);
 	else
-		zebra_rib_queue_evpn_route_del(RED_ID, &vtep, (struct prefix *)&p);
+		zebra_rib_queue_evpn_route_del(RED_ID, &vtep, (struct prefix *)&p, &bgp_session);
 	queue_settle();
 }
 
@@ -915,7 +919,7 @@ static void event_run(enum step event, struct interface **vx, bool svd, struct m
 		m->vxlan_down = false;
 		break;
 	case SWEEP:
-		zebra_evpn_stale_entries_cleanup(monotime(NULL) + 1);
+		zebra_evpn_stale_entries_cleanup(bgpd_restarts());
 		break;
 	case VXLAN_FLIPS:
 		m->vxlan_down = !m->vxlan_down;
@@ -975,7 +979,10 @@ static void rows(const char *device)
 	bool svd = is_svd(device);
 	struct interface *vx = vxlan_new("vx-l3", svd, RED_L3VNI, RED_VLAN);
 	struct interface *other = dev_new("svi-other", ZEBRA_IF_VLAN, RED_ID);
-	uint64_t restart;
+	struct evpn_nh_holder late = { .vrf_id = RED_ID, .table_id = RED_TABLE };
+	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
+	struct ethaddr mac;
+	uint32_t restart;
 
 	set_up(other, true);
 	downstream_vni = strmatch(device, SVD_DOWNSTREAM) ? OTHER_VNI : 0;
@@ -1072,7 +1079,7 @@ static void rows(const char *device)
 	route_del(P1);
 
 	route_add(P1, RMAC_A, 1);
-	zebra_evpn_stale_entries_cleanup(monotime(NULL) + 1);
+	zebra_evpn_stale_entries_cleanup(bgpd_restarts());
 	check_next_hop(device, "a sweep, the route is there", ONE(RMAC_A));
 	route_add(P1, RMAC_A, 1);
 	check_next_hop(device, "a sweep, the route is replaced", ONE(RMAC_A));
@@ -1109,7 +1116,7 @@ static void rows(const char *device)
 	segment_next_hop(false);
 	check_next_hop(device, "the segment is gone", NOTHING);
 	segment_next_hop(true);
-	zebra_evpn_stale_entries_cleanup(monotime(NULL) + 1);
+	zebra_evpn_stale_entries_cleanup(bgpd_restarts());
 	check_next_hop(device, "a sweep, only a segment had named it", NOTHING);
 
 	/* a segment that is not told again beside a route that is, and one that is */
@@ -1135,6 +1142,24 @@ static void rows(const char *device)
 	check_next_hop(device, "a sweep, a segment is told again", ONE(RMAC_A));
 	segment_next_hop(false);
 	check_next_hop(device, "a sweep, then the segment is gone", NOTHING);
+
+	/* a route of the session before leaves the queue behind the new one's segment */
+	prefix_str2mac(RMAC_B, &mac);
+	inet_pton(AF_INET, VTEP, &vtep.ipaddr_v4);
+	str2prefix(P1, &late.p);
+	restart = bgpd_restarts();
+	segment_next_hop(true);
+	zebra_vxlan_evpn_vrf_route_add(RED_ID, &mac, &vtep, &late, restart);
+	check_next_hop(device, "a late route of the life before, the router MAC stays",
+		       VTEP " " RMAC_A " for 2 prefixes, 1 router MACs");
+	zebra_vxlan_evpn_vrf_route_del(RED_ID, &vtep, &late);
+	check_next_hop(device, "the late route is gone, the segment is left", ONE(RMAC_A));
+	zebra_vxlan_evpn_vrf_route_add(RED_ID, &mac, &vtep, &late, bgp_session.number);
+	check_next_hop(device, "a route of the same life has another router MAC",
+		       VTEP " " RMAC_B " for 2 prefixes, 1 router MACs");
+	zebra_vxlan_evpn_vrf_route_del(RED_ID, &vtep, &late);
+	segment_next_hop(false);
+	check_next_hop(device, "both of them are gone", NOTHING);
 
 	/* a static route to P1, through bgpd's route to P2 */
 	route_add(P2, RMAC_A, 1);
@@ -1192,7 +1217,7 @@ static void rows(const char *device)
 	check_next_hop(device, "named without a router MAC, the route is gone", NOTHING);
 
 	kernel_has_next_hop(vx);
-	zebra_evpn_stale_entries_cleanup(monotime(NULL) + 1);
+	zebra_evpn_stale_entries_cleanup(bgpd_restarts());
 	check_next_hop(device, "a sweep, no route has named it", NOTHING);
 }
 
@@ -1218,7 +1243,7 @@ static void rmac_step(const char *device, const char *name, const char *next_hop
 	mac_writes[0] = '\0';
 	if (rmac) {
 		prefix_str2mac(rmac, &mac);
-		zebra_vxlan_evpn_vrf_route_add(RED_ID, &mac, &nh, &host);
+		zebra_vxlan_evpn_vrf_route_add(RED_ID, &mac, &nh, &host, bgp_session.number);
 	} else {
 		zebra_vxlan_evpn_vrf_route_del(RED_ID, &nh, &host);
 	}
@@ -1445,7 +1470,7 @@ static void segment_hold(const char *nh, bool add)
 	prefix_copy(&holder.p, &p);
 	prefix_str2mac(RMAC_A, &mac);
 	if (add)
-		zebra_vxlan_evpn_vrf_route_add(RED_ID, &mac, &vtep, &holder);
+		zebra_vxlan_evpn_vrf_route_add(RED_ID, &mac, &vtep, &holder, bgp_session.number);
 	else
 		zebra_vxlan_evpn_vrf_route_del(RED_ID, &vtep, &holder);
 }
@@ -1461,7 +1486,7 @@ static void route_hold(const char *nh, bool add)
 	str2prefix(P1, &holder.p);
 	prefix_str2mac(RMAC_A, &mac);
 	if (add)
-		zebra_vxlan_evpn_vrf_route_add(RED_ID, &mac, &vtep, &holder);
+		zebra_vxlan_evpn_vrf_route_add(RED_ID, &mac, &vtep, &holder, bgp_session.number);
 	else
 		zebra_vxlan_evpn_vrf_route_del(RED_ID, &vtep, &holder);
 }
@@ -1501,7 +1526,7 @@ static void rmac_sweeps(const char *device)
 	struct interface *vx;
 	struct ethaddr mac;
 	struct ipaddr row;
-	uint64_t restart;
+	uint32_t restart;
 
 	declare_red();
 	vx = vxlan_new("vx-sweep", is_svd(device), RED_L3VNI, RED_VLAN);
@@ -1672,7 +1697,7 @@ static void named(const char *prefix, const char *nh, const char *rmac)
 	str2prefix(prefix, &holder.p);
 	if (rmac) {
 		prefix_str2mac(rmac, &mac);
-		zebra_vxlan_evpn_vrf_route_add(RED_ID, &mac, &vtep, &holder);
+		zebra_vxlan_evpn_vrf_route_add(RED_ID, &mac, &vtep, &holder, bgp_session.number);
 	} else {
 		zebra_vxlan_evpn_vrf_route_del(RED_ID, &vtep, &holder);
 	}
