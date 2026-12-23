@@ -67,6 +67,7 @@ IGNORED = {
     "nhVrfId",
     "ipv4NHG",
     "ipv6NHG",
+    "nhgNumbers",
     "nexthopGroupIdV6",
     "nexthopGroupIdV4",
     "v4NexthopGroupId",
