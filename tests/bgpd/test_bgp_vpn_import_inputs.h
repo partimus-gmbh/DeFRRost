@@ -10,7 +10,7 @@
  *   vrf_import_plan() the questions to a target. The program's own walks go
  *   to the real one.
  * - if_get_vrf_loopback() answers for the VRFs of the tenants, which do not
- *   exist, with one device that is up.
+ *   exist: with one device that is up, for RED with one of its own.
  * - zclient_send_vrf_label() sends nothing: it counts the messages for the
  *   IPv4 label of the default VRF and keeps the last one.
  * - The others, and the whole import, do nothing or answer wrong while the
@@ -39,6 +39,7 @@ extern void __wrap_vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *before
 				       const struct prefix_rd *after);
 extern void __wrap_vpn_leak_map_input_changed(enum bgp_vpn_map_input input);
 extern bool __wrap_vpn_leak_import_reads(struct bgp *bgp, afi_t afi, enum bgp_vpn_map_input input);
+extern bool __wrap_vpn_leak_copy_forwards(struct bgp_path_info *copy);
 extern struct peer *__wrap_vpn_leak_policy_peer(const struct bgp_path_info *path_vpn);
 extern unsigned int __wrap_vrf_import_plan(enum vrf_import_gate gate, bool in_scope,
 					   enum vrf_import_answer answer,
@@ -58,6 +59,7 @@ extern void __real_vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *before
 				       const struct prefix_rd *after);
 extern void __real_vpn_leak_map_input_changed(enum bgp_vpn_map_input input);
 extern bool __real_vpn_leak_import_reads(struct bgp *bgp, afi_t afi, enum bgp_vpn_map_input input);
+extern bool __real_vpn_leak_copy_forwards(struct bgp_path_info *copy);
 extern struct peer *__real_vpn_leak_policy_peer(const struct bgp_path_info *path_vpn);
 extern unsigned int __real_vrf_import_plan(enum vrf_import_gate gate, bool in_scope,
 					   enum vrf_import_answer answer,

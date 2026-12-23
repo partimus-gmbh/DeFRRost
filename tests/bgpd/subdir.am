@@ -866,6 +866,7 @@ tests_bgpd_test_bgp_vpn_import_inputs_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=vpn_leak_rd_changed \
 	-Wl,--wrap=vpn_leak_map_input_changed \
 	-Wl,--wrap=vpn_leak_import_reads \
+	-Wl,--wrap=vpn_leak_copy_forwards \
 	-Wl,--wrap=vpn_leak_policy_peer \
 	-Wl,--wrap=vrf_import_plan \
 	-Wl,--wrap=if_get_vrf_loopback \

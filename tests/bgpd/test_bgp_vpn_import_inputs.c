@@ -22,11 +22,12 @@
  * the imports.
  *
  * The matrix: every event, and every ordered pair of them, for each state
- * of the import map of READS and of the export map of RED, one after the
- * other and both in one leak hold. After each event the exports of RED are
- * compared with what the program set, then the imports: at once, before
- * any queue, again after the queues, and after a rebuild. An event calls
- * the writer of its input, without a commit: the cases have the commits.
+ * of the import map of READS and of the export maps of RED and of vrf
+ * default, one after the other and both in one leak hold. After each event
+ * the exports are compared with what the program set and with the labels
+ * that zebra has, then the imports: at once, before any queue, again after
+ * the queues, and after a rebuild. An event calls the writer of its input,
+ * without a commit: the cases have the commits.
  * The faults run the same matrix with one call swallowed or one answer
  * wrong: it has to find each.
  */
@@ -53,6 +54,8 @@
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_membership.h"
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_nexthop.h"
+#include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_leak_hold.h"
 #include "bgpd/bgp_revalidate.h"
@@ -66,13 +69,14 @@
 #define PEER2	 "192.0.2.2"
 #define PEER3	 "192.0.2.3"
 #define RED_PEER "192.0.2.9"
+#define DEF_PEER "192.0.2.4"
 
 enum target { PLAIN, READS, TARGETS };
 
 static const char *const names[TARGETS] = { "PLAIN", "READS" };
 static struct bgp *def, *red, *target[TARGETS];
-static struct prefix_rd rd, rd2, red_rd;
-static struct prefix p, longer, outside, returned, network, red_route;
+static struct prefix_rd rd, rd2, red_rd, def_rd;
+static struct prefix p, longer, outside, returned, network, red_route, def_net, def_route;
 static struct peer *red_peer;
 static struct route_map *other;
 static int failed, bad;
@@ -81,10 +85,12 @@ static int failed, bad;
 static const char *group2 = "";
 static uint32_t local_pref;
 static bool def_exports, def_imports;
+/* the network that vrf default exports is there */
+static bool def_network = true;
 static unsigned int red_admin = 7;
 
 #define VRF_ID_FIRST 4242
-static struct interface vrf_device;
+static struct interface vrf_device, red_device;
 
 /* What a run counts: walks of a whole import, questions to a target. */
 static unsigned int walks, questions;
@@ -105,6 +111,9 @@ struct fault {
 		PATHS_OWN_PEER,
 		MARK_IMPORTS,
 		SOURCE_VRF,
+		/* a device that went or came, and what an answer of a next hop asks */
+		DEVICE,
+		ANSWER,
 		/* the whole question, its imports, its exports, before the write */
 		NOT_ASKED,
 		WHOLE_IMPORTS,
@@ -215,6 +224,11 @@ bool __wrap_vpn_leak_import_reads(struct bgp *bgp, afi_t afi, enum bgp_vpn_map_i
 	return __real_vpn_leak_import_reads(bgp, afi, input);
 }
 
+bool __wrap_vpn_leak_copy_forwards(struct bgp_path_info *copy)
+{
+	return planted(ANSWER) || __real_vpn_leak_copy_forwards(copy);
+}
+
 struct peer *__wrap_vpn_leak_policy_peer(const struct bgp_path_info *path_vpn)
 {
 	return planted(PATHS_OWN_PEER) ? path_vpn->peer : __real_vpn_leak_policy_peer(path_vpn);
@@ -231,7 +245,9 @@ unsigned int __wrap_vrf_import_plan(enum vrf_import_gate gate, bool in_scope,
 
 struct interface *__wrap_if_get_vrf_loopback(vrf_id_t vrf_id)
 {
-	if (vrf_id >= VRF_ID_FIRST && vrf_id <= VRF_ID_FIRST + TARGETS)
+	if (vrf_id == VRF_ID_FIRST + TARGETS)
+		return &red_device;
+	if (vrf_id >= VRF_ID_FIRST && vrf_id < VRF_ID_FIRST + TARGETS)
 		return &vrf_device;
 	return __real_if_get_vrf_loopback(vrf_id);
 }
@@ -297,11 +313,12 @@ static void add_red(struct fbuf *text)
 	bprintfrr(text, "\"global-admin\":65002,\"local-admin\":10}]}}}}}}");
 }
 
-/* The network of vrf default, exported with the route-target of the tenants. */
+/* The network of vrf default and its export, with the route-target of the tenants. */
 static void add_network(struct fbuf *text)
 {
 	bprintfrr(text, ",\"address-family\":{\"ipv4-unicast\":{");
-	bprintfrr(text, "\"network\":[{\"prefix\":\"10.5.0.0/24\"}],");
+	if (def_network)
+		bprintfrr(text, "\"network\":[{\"prefix\":\"10.5.0.0/24\"}],");
 	bprintfrr(text, "\"vpn-leaking\":{\"export-to-vpn\":true,\"export-label\":105,");
 	if (def_imports) {
 		bprintfrr(text, "\"import-from-vpn\":true,\"import-route-target\":");
@@ -330,7 +347,7 @@ static void tree_apply(void)
 	add_neighbor(&text, PEER2, group2);
 	bprintfrr(&text, ",");
 	add_neighbor(&text, PEER3, "");
-	bprintfrr(&text, "]");
+	bprintfrr(&text, ",{\"address\":\"%s\",\"remote-as\":65002}]", DEF_PEER);
 	if (def_exports)
 		add_network(&text);
 	bprintfrr(&text, "}}");
@@ -416,33 +433,39 @@ static void receive(struct peer *from, uint32_t med)
 	receive_as(from, &rd, &p, med, false);
 }
 
-/* RED's neighbor sends red_route, itself the next hop, without a local preference. */
-static void red_receive(void)
+/* from sends prefix, itself the next hop, without a local preference. */
+static void receive_unicast(struct peer *from, const struct prefix *prefix)
 {
 	struct bgp_path_info *pi;
 	struct bgp_dest *dest;
 	struct attr attr;
 	struct bgp_attr_section section;
 
-	bgp_attr_default_set(&attr, red, BGP_ORIGIN_IGP);
+	bgp_attr_default_set(&attr, from->bgp, BGP_ORIGIN_IGP);
 	attr.local_pref = 0;
 	aspath_unintern(&attr.aspath);
 	attr.aspath = aspath_intern(aspath_str2aspath("65002", ASNOTATION_PLAIN));
-	attr.nexthop = red_peer->connection->su.sin.sin_addr;
+	attr.nexthop = from->connection->su.sin.sin_addr;
 	bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
 	attr.mp_nexthop_len = 0;
 	bgp_attr_section_begin(&section, &attr);
-	bgp_update(red_peer, &red_route, 0, &attr, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP,
-		   BGP_ROUTE_NORMAL, NULL, NULL, 0, 0, NULL, NULL);
+	bgp_update(from, prefix, 0, &attr, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL,
+		   NULL, NULL, 0, 0, NULL, NULL);
 	bgp_attr_section_end(&section, &attr);
 	bgp_attr_unintern_sub(&attr);
 
 	/* nobody answers for its next hop: it is reachable */
-	dest = bgp_node_lookup(red->rib[AFI_IP][SAFI_UNICAST], &red_route);
+	dest = bgp_node_lookup(from->bgp->rib[AFI_IP][SAFI_UNICAST], prefix);
 	assert(dest);
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
 		bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
 	bgp_dest_unlock_node(dest);
+}
+
+static void withdraw_unicast(struct peer *from, const struct prefix *prefix)
+{
+	bgp_withdraw(from, prefix, 0, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL,
+		     NULL, NULL, 0);
 }
 
 static void withdraw_as(struct peer *from, struct prefix_rd *its, const struct prefix *prefix)
@@ -544,6 +567,7 @@ static void restart(void)
 	group2 = "";
 	local_pref = 0;
 	def_exports = def_imports = false;
+	def_network = true;
 	red_admin = 7;
 	tree_apply();
 	run_queues();
@@ -599,6 +623,8 @@ static struct {
 	bool stale;
 	/* RED has its VRF */
 	bool red_known;
+	/* the loopback, and the device of RED's VRF, is up */
+	bool device_up[VALIDATORS];
 } now;
 
 /*
@@ -619,13 +645,13 @@ static uint32_t preferred(enum map_state map, uint32_t from, uint32_t pref)
 }
 
 /*
- * The default that a relative preference starts from, for a route of RED
- * that its neighbor sent or not. A network carries the default of the time
- * it was made, without the attribute, and no change makes it again.
+ * The default that a relative preference starts from, for a route that a
+ * neighbor of the instance sent or not. A network carries the default of
+ * the time it was made, without the attribute, and no change makes it again.
  */
-static uint32_t default_of(bool sent)
+static uint32_t default_of(enum validator of, bool sent)
 {
-	return sent ? now.local_pref[OF_RED] : BGP_DEFAULT_LOCAL_PREF;
+	return sent ? now.local_pref[of] : BGP_DEFAULT_LOCAL_PREF;
 }
 
 /* As the comparison reads it: 0 for none. */
@@ -648,14 +674,34 @@ static const struct {
 	{ PEER2, &red_rd, &returned, true },
 };
 
-/* The routes of RED that it exports, and whether its neighbor sent them. */
+/* The routes that vrf default and RED export, and whether a neighbor sent them. */
 static const struct {
+	enum validator of;
 	struct prefix *prefix;
 	bool sent;
 } exported[] = {
-	{ &network, false },
-	{ &red_route, true },
+	{ OF_RED, &network, false },
+	{ OF_RED, &red_route, true },
+	{ OF_DEFAULT, &def_net, false },
+	{ OF_DEFAULT, &def_route, true },
 };
+
+static struct bgp *instance(enum validator of)
+{
+	return of == OF_RED ? red : def;
+}
+
+/* The group of the neighbor that sent the route e: vrf default's has none. */
+static const char *group_of(size_t e)
+{
+	return exported[e].of == OF_RED && exported[e].sent ? now.group[OF_RED] : NULL;
+}
+
+/* The label of bgp's IPv4 exports that zebra has, as far as bgpd told it. */
+static mpls_label_t zebra_label(const struct bgp *bgp)
+{
+	return bgp->vpn_policy[AFI_IP].tovpn_zebra_vrf_label_last_sent;
+}
 
 static struct bgp_path_info *vpn_path(struct prefix_rd *its, const struct prefix *prefix,
 				      const struct peer *from)
@@ -689,6 +735,12 @@ static struct bgp_path_info *export_of(const struct bgp *from, struct prefix_rd 
 			break;
 	bgp_dest_unlock_node(dest);
 	return pi;
+}
+
+static struct bgp_path_info *the_export(size_t e)
+{
+	return export_of(instance(exported[e].of), exported[e].of == OF_RED ? &red_rd : &def_rd,
+			 exported[e].prefix);
 }
 
 /* The import in bgp of the path source of the VPN table. */
@@ -752,21 +804,29 @@ static bool is_marked(const struct bgp_path_info *pi)
 	return com && community_include(com, COMMUNITY_LLGR_STALE);
 }
 
-/* The route e of RED is in the VPN table where its export map lets it, and as it says. */
+/*
+ * The route e is in the VPN table where its export map lets it, and as it
+ * says. It is valid while the device is up, and then alone: exactly while
+ * zebra has its label.
+ */
 static bool expect_export(size_t e, const char *when)
 {
-	struct bgp_path_info *pi = export_of(red, &red_rd, exported[e].prefix);
-	bool due = now.red_known &&
-		   !denies(export_map, OF_RED, exported[e].sent ? now.group[OF_RED] : NULL,
-			   exported[e].prefix);
+	const enum validator of = exported[e].of;
+	struct bgp_path_info *pi = the_export(e);
+	bool due = (of == OF_DEFAULT || now.red_known) &&
+		   !denies(export_map, of, group_of(e), exported[e].prefix);
 
 	expect(!!pi == due, when, pi ? "an export that is denied" : "an export is missing");
 	if (!pi)
 		return due;
-	expect(is_valid(pi), when, "the export is not valid");
-	expect(label_of(pi) == 107, when, "the export has another label");
-	expect(local_pref_of(pi) == preferred(export_map, default_of(exported[e].sent), 0), when,
-	       "the export has another local preference");
+	expect(is_valid(pi) == now.device_up[of], when,
+	       is_valid(pi) ? "the export is valid without its device" : "the export is not valid");
+	expect(is_valid(pi) == (zebra_label(instance(of)) == label_of(pi)), when,
+	       is_valid(pi) ? "zebra has not the label of a valid export"
+			    : "zebra has the label of an export that is not valid");
+	expect(label_of(pi) == (of == OF_RED ? 107 : 105), when, "the export has another label");
+	expect(local_pref_of(pi) == preferred(export_map, default_of(of, exported[e].sent), 0),
+	       when, "the export has another local preference");
 	expect(ecommunity_include(target[PLAIN]->vpn_policy[AFI_IP].rtlist[BGP_VPN_POLICY_DIR_FROMVPN],
 				  bgp_attr_get_ecommunity(pi->attr)),
 	       when, "the export has another route-target");
@@ -791,6 +851,8 @@ static void expect_exports(const char *when)
 /* What the import of a path of the VPN table is due to be. */
 struct due_import {
 	bool there;
+	/* what it forwards through is there */
+	bool valid;
 	bool weighed;
 	bool marked;
 	uint32_t local_pref;
@@ -804,7 +866,8 @@ static void expect_import(enum target to, const struct bgp_path_info *source,
 	expect(!!pi == due->there, when, pi ? "an import that is denied" : "an import is missing");
 	if (!pi)
 		return;
-	expect(is_valid(pi), when, "an import is not valid");
+	expect(is_valid(pi) == due->valid, when,
+	       due->valid ? "an import is not valid" : "an import is valid without its device");
 	expect(pi->attr->weight == (due->weighed ? 7 : BGP_ATTR_DEFAULT_WEIGHT), when,
 	       "an import has another weight");
 	expect(local_pref_of(pi) == due->local_pref, when,
@@ -821,6 +884,7 @@ static bool expect_received(enum target to, size_t r, const char *when)
 		.there = (now.red_known || !received[r].own) &&
 			 !denies(map, OF_DEFAULT, of_peer2 ? now.group[OF_DEFAULT] : NULL,
 				 received[r].prefix),
+		.valid = !received[r].own || now.device_up[OF_RED],
 		.weighed = map == READS_NOTHING,
 		.marked = of_peer2 && now.stale,
 		.local_pref = preferred(map, now.local_pref[OF_DEFAULT], 0),
@@ -837,14 +901,15 @@ static bool expect_received(enum target to, size_t r, const char *when)
 static bool expect_exported(enum target to, size_t e, const char *when)
 {
 	const enum map_state map = to == READS ? import_map : NO_MAP;
-	uint32_t from = default_of(exported[e].sent);
+	const enum validator of = exported[e].of;
+	uint32_t from = default_of(of, exported[e].sent);
 	struct due_import due = {
-		.there = !denies(map, OF_RED, exported[e].sent ? now.group[OF_RED] : NULL,
-				 exported[e].prefix),
+		.there = !denies(map, of, group_of(e), exported[e].prefix),
+		.valid = now.device_up[of],
 		.weighed = map == READS_NOTHING || export_map == READS_NOTHING,
 		.local_pref = preferred(map, from, preferred(export_map, from, 0)),
 	};
-	struct bgp_path_info *source = export_of(red, &red_rd, exported[e].prefix);
+	struct bgp_path_info *source = the_export(e);
 
 	if (source)
 		expect_import(to, source, &due, when);
@@ -883,24 +948,39 @@ static void import_all_again(void)
 
 /* An event: an input takes its other value, or a group the one that is named. */
 struct event_kind {
-	enum { RPKI_PREFIX, RPKI_ALL, MARK, GROUP, LOCAL_PREF, SOURCE_LOSES_VRF } what;
+	enum {
+		RPKI_PREFIX,
+		RPKI_ALL,
+		MARK,
+		GROUP,
+		LOCAL_PREF,
+		SOURCE_LOSES_VRF,
+		DEVICE_FLAPS,
+		/* zebra answers for every next hop, as it did before */
+		ANSWERS,
+	} what;
 	enum validator of;
 	const char *group;
 };
 static const struct event_kind events[] = {
-	{ RPKI_PREFIX, OF_DEFAULT, NULL }, { RPKI_ALL, OF_DEFAULT, NULL },
-	{ RPKI_PREFIX, OF_RED, NULL },	   { RPKI_ALL, OF_RED, NULL },
-	{ MARK, OF_DEFAULT, NULL },	   { GROUP, OF_DEFAULT, "GOLD" },
-	{ GROUP, OF_DEFAULT, "SILVER" },   { GROUP, OF_DEFAULT, NULL },
-	{ GROUP, OF_RED, "GOLD" },	   { GROUP, OF_RED, "SILVER" },
-	{ GROUP, OF_RED, NULL },	   { LOCAL_PREF, OF_DEFAULT, NULL },
-	{ LOCAL_PREF, OF_RED, NULL },	   { SOURCE_LOSES_VRF, OF_RED, NULL },
+	{ RPKI_PREFIX, OF_DEFAULT, NULL },
+	{ RPKI_ALL, OF_DEFAULT, NULL },
+	{ RPKI_PREFIX, OF_RED, NULL },
+	{ RPKI_ALL, OF_RED, NULL },
+	{ MARK, OF_DEFAULT, NULL },
+	{ GROUP, OF_DEFAULT, "GOLD" },
+	{ GROUP, OF_DEFAULT, "SILVER" },
+	{ GROUP, OF_DEFAULT, NULL },
+	{ GROUP, OF_RED, "GOLD" },
+	{ GROUP, OF_RED, "SILVER" },
+	{ GROUP, OF_RED, NULL },
+	{ LOCAL_PREF, OF_DEFAULT, NULL },
+	{ LOCAL_PREF, OF_RED, NULL },
+	{ SOURCE_LOSES_VRF, OF_RED, NULL },
+	{ DEVICE_FLAPS, OF_DEFAULT, NULL },
+	{ DEVICE_FLAPS, OF_RED, NULL },
+	{ ANSWERS, OF_DEFAULT, NULL },
 };
-
-static struct bgp *instance(enum validator of)
-{
-	return of == OF_RED ? red : def;
-}
 
 static void rpki_event(const struct event_kind *ev)
 {
@@ -969,11 +1049,37 @@ static void vrf_event(void)
 		vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
 		vpn_leak_postchange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, def, red);
 	} else {
+		bgp_vpn_label_zebra_withdraw(red, AFI_IP);
 		vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
 		vpn_leak_prechange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, def, red);
 		red->vrf_id = VRF_UNKNOWN;
 	}
 	vpn_leak_rd_changed(AFI_IP, NULL, vpn_policy_rd(red, AFI_IP));
+}
+
+/* The device goes down or comes up, as zebra tells it: a VRF that is away has none. */
+static void device_event(enum validator of)
+{
+	struct interface *device = of == OF_RED ? &red_device : if_get_vrf_loopback(VRF_DEFAULT);
+
+	if (of == OF_RED && !now.red_known)
+		return;
+	now.device_up[of] = !now.device_up[of];
+	if (now.device_up[of])
+		SET_FLAG(device->flags, IFF_UP | IFF_RUNNING);
+	else
+		UNSET_FLAG(device->flags, IFF_UP | IFF_RUNNING);
+	if (!planted(DEVICE))
+		vpn_leak_vrf_device_changed(instance(of));
+}
+
+/* zebra answers for every next hop of bgp, as it did before. */
+static void nexthops_answered(struct bgp *bgp)
+{
+	struct bgp_nexthop_cache *bnc;
+
+	frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[AFI_IP], bnc)
+		evaluate_paths(bnc);
 }
 
 static void event_run(const struct event_kind *ev)
@@ -995,16 +1101,26 @@ static void event_run(const struct event_kind *ev)
 	case SOURCE_LOSES_VRF:
 		vrf_event();
 		break;
+	case DEVICE_FLAPS:
+		device_event(ev->of);
+		break;
+	case ANSWERS:
+		nexthops_answered(def);
+		nexthops_answered(red);
+		break;
 	}
 }
 
 /* An event whose writer asks by the maps. */
 static bool asks_by_map(const struct event_kind *ev)
 {
-	return ev->what != MARK && ev->what != SOURCE_LOSES_VRF;
+	return ev->what != MARK && ev->what < SOURCE_LOSES_VRF;
 }
 
-/* Every input as a run starts with it: all as they are at first, or all changed but the VRF. */
+/*
+ * Every input as a run starts with it: all as they are at first, or all
+ * changed but the VRF and the devices.
+ */
 static void inputs_start(bool changed)
 {
 	int of;
@@ -1014,6 +1130,8 @@ static void inputs_start(bool changed)
 	if (now.stale != changed)
 		mark_event();
 	for (of = 0; of < VALIDATORS; of++) {
+		if (!now.device_up[of])
+			device_event(of);
 		invalid[of] = changed;
 		group_event(of, changed ? "GOLD" : NULL);
 		local_pref_event(of, changed ? 200 : 100);
@@ -1037,7 +1155,9 @@ static void matrix_run(const struct event_kind *first, const struct event_kind *
 	inputs_start(from);
 	policy(READS, map_of[import_map]);
 	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map_of[export_map];
+	def->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map_of[export_map];
 	vpn_leak_from_vrf_update_all(def, red, AFI_IP);
+	vpn_leak_from_vrf_update_all(def, def, AFI_IP);
 	import_all_again();
 	expect_all("before");
 	fault = of_run;
@@ -1088,6 +1208,30 @@ static void label_reserved(struct bgp *bgp)
 	SET_FLAG(bgp->vpn_policy[AFI_IP].flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
 }
 
+/* vrf default exports its network. zebra is not there to take its label. */
+static void export_default(void)
+{
+	def_exports = true;
+	tree_apply();
+	label_reserved(def);
+	vpn_leak_from_vrf_update_all(def, def, AFI_IP);
+	run_queues();
+}
+
+static void loopback(bool up)
+{
+	struct interface *lo = if_get_by_name("lo", VRF_DEFAULT, VRF_DEFAULT_NAME);
+
+	if (lo->ifindex == IFINDEX_INTERNAL)
+		if_set_index(lo, 1);
+	SET_FLAG(lo->flags, IFF_LOOPBACK);
+	if (up)
+		SET_FLAG(lo->flags, IFF_UP | IFF_RUNNING);
+	else
+		UNSET_FLAG(lo->flags, IFF_UP | IFF_RUNNING);
+	assert(if_get_vrf_loopback(VRF_DEFAULT) == lo);
+}
+
 static void matrix_cases(void)
 {
 	static const struct fault faults[] = {
@@ -1112,6 +1256,8 @@ static void matrix_cases(void)
 		  "a default local preference, asked before the change" },
 		{ MARK_IMPORTS, 0, "the stale mark, the imports not asked" },
 		{ SOURCE_VRF, 0, "the VRF of a source, its accept-own routes not asked" },
+		{ DEVICE, 0, "a device of the exports, nobody asked" },
+		{ ANSWER, 0, "an answer of a next hop, the device not asked" },
 		{ CALLED_MAP, 0, "a called map reads nothing" },
 		{ PATHS_OWN_PEER, 0, "the validator of the path's own peer" },
 	};
@@ -1135,14 +1281,19 @@ static void matrix_cases(void)
 	index->nextrm = XSTRDUP(MTYPE_ROUTE_MAP_NAME, "READS-ALL");
 
 	label_reserved(red);
+	loopback(true);
+	export_default();
+	receive_unicast(peer_of(DEF_PEER), &def_route);
 	red_peer = peer_in(red, RED_PEER);
 	for (r = 0; r < array_size(received); r++)
 		receive_as(peer_of(received[r].from), received[r].rd, received[r].prefix, 0,
 			   received[r].own);
-	red_receive();
+	receive_unicast(red_peer, &red_route);
 	run_queues();
 
-	now.red_known = true;
+	now.red_known = now.device_up[OF_DEFAULT] = now.device_up[OF_RED] = true;
+	vpn_leak_vrf_device_changed(def);
+	vpn_leak_vrf_device_changed(red);
 	runs = matrix();
 	printf("  %u runs of the matrix, %u comparisons wrong\n", runs, wrong);
 	check(wrong == 0, "the imports and exports are what the inputs say");
@@ -1163,10 +1314,11 @@ static void matrix_cases(void)
 
 	inputs_start(false);
 	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+	def->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
 	for (r = 0; r < array_size(received); r++)
 		withdraw_as(peer_of(received[r].from), received[r].rd, received[r].prefix);
-	bgp_withdraw(red_peer, &red_route, 0, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP,
-		     BGP_ROUTE_NORMAL, NULL, NULL, 0);
+	withdraw_unicast(red_peer, &red_route);
+	withdraw_unicast(peer_of(DEF_PEER), &def_route);
 	vpn_leak_from_vrf_withdraw_all(def, red, AFI_IP);
 	restart();
 }
@@ -1338,30 +1490,6 @@ static void selection_case(void)
 	route_map_delete(map);
 }
 
-/* vrf default exports its network. zebra is not there to take its label. */
-static void export_default(void)
-{
-	def_exports = true;
-	tree_apply();
-	label_reserved(def);
-	vpn_leak_from_vrf_update_all(def, def, AFI_IP);
-	run_queues();
-}
-
-static void loopback(bool up)
-{
-	struct interface *lo = if_get_by_name("lo", VRF_DEFAULT, VRF_DEFAULT_NAME);
-
-	if (lo->ifindex == IFINDEX_INTERNAL)
-		if_set_index(lo, 1);
-	SET_FLAG(lo->flags, IFF_LOOPBACK);
-	if (up)
-		SET_FLAG(lo->flags, IFF_UP | IFF_RUNNING);
-	else
-		UNSET_FLAG(lo->flags, IFF_UP | IFF_RUNNING);
-	assert(if_get_vrf_loopback(VRF_DEFAULT) == lo);
-}
-
 /* The loopback of the default VRF is down: which copies need it. */
 static void loopback_case(void)
 {
@@ -1458,6 +1586,90 @@ static void label_case(void)
 	restart();
 }
 
+/*
+ * vrf default exports, but has no route while its loopback is down. The
+ * loopback is up again and nobody told the exports. One route comes: the
+ * export of it is announced with a label that zebra has.
+ */
+static void single_route_case(void)
+{
+	struct bgp_path_info *pi;
+	struct prefix_rd own_rd;
+	struct prefix own;
+
+	assert(str2prefix("10.5.0.0/24", &own));
+	assert(str2prefix_rd("65001:5", &own_rd));
+	loopback(false);
+	def_network = false;
+	export_default();
+	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, def);
+	check(zebra_label(def) == MPLS_LABEL_NONE, "before: zebra has no label");
+
+	loopback(true);
+	def_network = true;
+	tree_apply();
+	pi = export_of(def, &own_rd, &own);
+	check(is_valid(pi) && label_of(pi) == 105, "the route is exported with the label");
+	check(zebra_label(def) == 105, "zebra has the label");
+	end_case("the label of a single route that is exported");
+	restart();
+}
+
+/*
+ * The device that the exports of from forward through goes down, the export
+ * is installed again and loses its label. The next hop of the route answers
+ * again: the export stays invalid, its label is not in zebra.
+ */
+static void answer_case(const char *name, struct bgp *from, struct peer *sender,
+			struct prefix_rd *its, const struct prefix *prefix,
+			struct interface *device)
+{
+	mpls_label_t label = from->vpn_policy[AFI_IP].tovpn_label;
+
+	label_reserved(from);
+	receive_unicast(sender, prefix);
+	from->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map_of[READS_IT];
+	vpn_leak_map_input_changed(BGP_VPN_MAP_RPKI);
+	run_queues();
+	check(is_valid(export_of(from, its, prefix)), "before: the export is valid");
+	check(is_valid(import_from(target[PLAIN], export_of(from, its, prefix))),
+	      "before: so is its import");
+	check(zebra_label(from) == label, "before: zebra has the label");
+
+	UNSET_FLAG(device->flags, IFF_UP | IFF_RUNNING);
+	vpn_leak_map_input_changed(BGP_VPN_MAP_RPKI);
+	run_queues();
+	check(export_of(from, its, prefix) && !is_valid(export_of(from, its, prefix)),
+	      "the export is not valid");
+	check(zebra_label(from) == MPLS_LABEL_NONE, "zebra has no label");
+
+	nexthops_answered(from);
+	run_queues();
+	check(!is_valid(export_of(from, its, prefix)), "the export stays invalid");
+	check(!is_valid(import_from(target[PLAIN], export_of(from, its, prefix))),
+	      "so does its import");
+	end_case(name);
+	SET_FLAG(device->flags, IFF_UP | IFF_RUNNING);
+	from->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+	withdraw_unicast(sender, prefix);
+	restart();
+}
+
+static void answer_cases(void)
+{
+	struct prefix_rd own_rd;
+	struct prefix learned;
+
+	assert(str2prefix("10.5.1.0/24", &learned));
+	assert(str2prefix_rd("65001:5", &own_rd));
+	loopback(true);
+	export_default();
+	answer_case("a next hop answers while the loopback is down", def, peer_of(DEF_PEER),
+		    &own_rd, &learned, if_get_vrf_loopback(VRF_DEFAULT));
+	answer_case("a next hop answers while the device of the VRF is down", red, red_peer,
+		    &red_rd, &red_route, &red_device);
+}
+
 int main(void)
 {
 	int i;
@@ -1475,6 +1687,7 @@ int main(void)
 	assert(red);
 	red->vrf_id = VRF_ID_FIRST + TARGETS;
 	SET_FLAG(vrf_device.flags, IFF_UP | IFF_RUNNING);
+	SET_FLAG(red_device.flags, IFF_UP | IFF_RUNNING);
 	assert(str2prefix_rd("65002:10", &rd));
 	assert(str2prefix_rd("65002:20", &rd2));
 	assert(str2prefix_rd("65001:7", &red_rd));
@@ -1484,6 +1697,9 @@ int main(void)
 	assert(str2prefix("10.1.6.0/24", &network));
 	assert(str2prefix("10.1.7.0/24", &red_route));
 	assert(str2prefix("10.3.0.0/24", &returned));
+	assert(str2prefix_rd("65001:5", &def_rd));
+	assert(str2prefix("10.5.0.0/24", &def_net));
+	assert(str2prefix("10.1.8.0/24", &def_route));
 	assert(str2prefix("10.2.0.0/24", &outside));
 	other = map_new("OTHER", NULL, NULL, "weight", "7");
 
@@ -1499,6 +1715,8 @@ int main(void)
 	selection_case();
 	loopback_case();
 	label_case();
+	single_route_case();
+	answer_cases();
 
 	for (i = 0; i < TARGETS; i++)
 		target[i]->vrf_id = VRF_UNKNOWN;

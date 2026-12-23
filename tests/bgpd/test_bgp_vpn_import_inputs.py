@@ -25,5 +25,8 @@ for case in [
     "a route of vrf default while the loopback is down",
     "the label of an export while only the import is asked",
     "the label of an export that is installed again",
+    "the label of a single route that is exported",
+    "a next hop answers while the loopback is down",
+    "a next hop answers while the device of the VRF is down",
 ]:
     TestBgpVpnImportInputs.okfail(case)
