@@ -2467,6 +2467,25 @@ static void zebra_evpn_mh_on_first_local_es(void)
 	zebra_evpn_mh_advertise_reach_neigh_only();
 }
 
+/* The configuration asks for bypass, or a member of the bond is in it: neither ends the other */
+static bool zebra_evpn_if_bypass(const struct zebra_if *zif)
+{
+	return CHECK_FLAG(zif->es_info.flags, ZIF_CFG_ES_FLAG_BYPASS) ||
+	       CHECK_FLAG(zif->flags, ZIF_FLAG_LACP_BYPASS);
+}
+
+/*
+ * A new local segment takes all that is configured for it on its interface:
+ * the configuration can be there long before the bond. A further setting has
+ * its place here. The segment's id is what made it.
+ */
+static void zebra_evpn_es_take_config(struct zebra_evpn_es *es, const struct zebra_if *zif)
+{
+	es->df_pref = zif->es_info.df_pref;
+	if (zebra_evpn_if_bypass(zif))
+		SET_FLAG(es->flags, ZEBRA_EVPNES_BYPASS);
+}
+
 static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es,
 		struct zebra_if *zif)
 {
@@ -2488,7 +2507,7 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es,
 
 	/* attach es to interface */
 	zif->es_info.es = es;
-	es->df_pref = zif->es_info.df_pref;
+	zebra_evpn_es_take_config(es, zif);
 
 	/* attach interface to es */
 	es->zif = zif;
@@ -2497,10 +2516,6 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es,
 
 	if (zif->brslave_info.bridge_ifindex != IFINDEX_INTERNAL)
 		es->flags |= ZEBRA_EVPNES_BR_PORT;
-
-	/* inherit the bypass flag from the interface */
-	if (zif->flags & ZIF_FLAG_LACP_BYPASS)
-		es->flags |= ZEBRA_EVPNES_BYPASS;
 
 	/* Start the DF delay timer on the local ES: what follows can elect */
 	if (!event_is_scheduled(es->df_delay_timer))
@@ -3025,11 +3040,13 @@ static void zebra_evpn_es_bypass_update_macs(struct zebra_evpn_es *es,
 	zebra_evpn_es_flush_local_macs(es, ifp, bypass ? "bypass" : "non-bypass");
 }
 
+/* One of the two that ask for bypass changed to bypass */
 void zebra_evpn_es_bypass_update(struct zebra_evpn_es *es,
 				 struct interface *ifp, bool bypass)
 {
 	bool old_bypass;
 
+	bypass = bypass || zebra_evpn_if_bypass(ifp->info);
 	old_bypass = !!(es->flags & ZEBRA_EVPNES_BYPASS);
 	if (old_bypass == bypass)
 		return;
