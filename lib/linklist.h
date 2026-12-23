@@ -122,7 +122,7 @@ extern void listnode_add_head(struct list *list, void *data);
  * insert the new element. If it is not set, this function is equivalent to
  * listnode_add.
  *
- * Runtime is O(N).
+ * Runtime is O(N), O(1) for an element no other is greater than.
  *
  * list
  *    list to operate on
