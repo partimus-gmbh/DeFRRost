@@ -24,6 +24,7 @@ SRC imports from DST too in the last restart: neither waits for ever.
 A bgpd that is not to send End-of-RIB sleeps when it has nothing to do.
 """
 
+import datetime
 import os
 import re
 import sys
@@ -242,6 +243,11 @@ def seen(options):
     return SEEN[options]
 
 
+def logged_at(line):
+    "The time of a line of a daemon's log."
+    return datetime.datetime.strptime(" ".join(line.split()[:2]), "%Y/%m/%d %H:%M:%S")
+
+
 def end_of_rib_is_behind(lines, family):
     """Asserts that r2 got r1's End-of-RIB of family once, behind the customer's
     route."""
@@ -324,6 +330,21 @@ def test_fabric_hears_the_end_behind_a_type5_route(options):
     "r2 gets End-of-RIB of L2VPN EVPN behind the type 5 route RED makes of it."
     _, lines = seen(options)
     end_of_rib_is_behind(lines, "L2VPN EVPN")
+
+
+@OPTIONS
+def test_neighbors_hear_the_end_at_once(options):
+    """r2 gets both with the end of DST, which waits for SRC as they do, and not
+    when a timer of r1 is over. With bgpd -K the updates wait too, and r2 is no
+    neighbor of SRC, whose end lets them go."""
+    heard, lines = seen(options)
+    end = re.compile(r"vrf DST\(\d+\) route update complete for AFI 1,")
+    ended = [line for line in heard.text().splitlines() if end.search(line)]
+    assert ended, "zebra heard of no end of DST"
+    for family in NET_AT_R2:
+        got = [line for line in lines if end_of_rib(family) in line]
+        late = (logged_at(got[-1]) - logged_at(ended[0])).total_seconds()
+        assert late <= 2, "%s: End-of-RIB %d s behind the end" % (family, late)
 
 
 @OPTIONS
