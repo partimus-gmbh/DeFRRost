@@ -769,6 +769,10 @@ static int rib_can_delete_dest(rib_dest_t *dest)
 		return 0;
 	}
 
+	/* The work queue has the node and comes to the dest. */
+	if (CHECK_FLAG(dest->flags, MQ_BIT_MASK))
+		return 0;
+
 	/*
 	 * Unresolved rnh's are stored on the default route's list
 	 *
@@ -1341,8 +1345,8 @@ static void rib_process(struct route_node *rn)
 	if (IS_ZEBRA_DEBUG_RIB_DETAILED) {
 		struct route_entry *rent = re_list_first(&dest->routes);
 
-		zlog_debug("(%s:%u:%u)%pRN safi %u: Processing rn %p",
-			   VRF_LOGNAME(vrf), vrf_id, rent->table, rn, safi, rn);
+		zlog_debug("(%s:%u:%u)%pRN safi %u: Processing rn %p", VRF_LOGNAME(vrf), vrf_id,
+			   rent ? rent->table : 0, rn, safi, rn);
 	}
 
 	old_fib = dest->selected_fib;
@@ -1573,8 +1577,10 @@ static void rib_process(struct route_node *rn)
 	}
 
 	/*
-	 * Check if the dest can be deleted now.
+	 * Check if the dest can be deleted now. The node was in one sub-queue,
+	 * and is out of it.
 	 */
+	UNSET_FLAG(dest->flags, MQ_BIT_MASK);
 	rib_gc_dest(rn);
 }
 
@@ -2715,10 +2721,6 @@ static void process_subq_route(struct listnode *lnode, uint8_t qindex)
 			   zvrf_name(zvrf), zvrf_id(zvrf), re ? re->table : 0,
 			   rnode, rnode, subqueue2str(qindex));
 	}
-
-	if (rnode->info)
-		UNSET_FLAG(rib_dest_from_rnode(rnode)->flags,
-			   RIB_ROUTE_QUEUED(qindex));
 
 	route_unlock_node(rnode);
 }
