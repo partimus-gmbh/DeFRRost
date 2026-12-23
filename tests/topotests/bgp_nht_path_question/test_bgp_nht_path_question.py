@@ -13,11 +13,13 @@ source. A path that left its table asks for nothing.
     r3 ---- r1-eth1 (blue)      unnumbered, 203.0.113.3/32, 2001:db8:113::3/128
     r4 ---- r1-eth2 (blue)      10.0.2.0/24, r4 sets the next hop 10.9.9.9
     r4 ---- r1-eth3             10.0.3.0/24, EVPN, the next hop 10.10.10.4
+                                10.0.5.0/24, a view, r4 sets the next hop 10.9.9.9
+    r5 ---- r1-eth4 (blue)      10.0.4.0/24, iBGP, r5 sets the next hop 10.7.7.7
 
 r1 is under test. Its VRF blue has the received routes, red imports them from
 blue. held does the same in the cases that need it, with its selection held
 back: a copy there stays after its source went. pink imports from the VPN
-table by route target.
+table by route target. mirror is a view, in the cases that need it.
 
 The settings, each with its states:
 - the import of blue's routes in red: by instance and by route target, there
@@ -26,6 +28,9 @@ The settings, each with its states:
 - network-requires-rib-route of the source's instance unset, true and false,
   beside true and false of the importing one, also switched under the copy
 - the link-local next hop capability of an unnumbered neighbor off and on
+- connected-check of a single-hop neighbor unset, true and false
+- route-reflector-client of r5 unset and true
+- dampening of blue off and on
 """
 
 import json
@@ -58,6 +63,10 @@ EVPN_NEXT_HOP = "10.10.10.4"
 EVPN_PREFIX = "203.0.113.44/32"
 NETWORK = "198.51.100.0/24"
 COVERING = "198.51.0.0/16"
+# r5's next hop, a route to it, and one behind it
+OWN = "10.7.7.7"
+OWN_PREFIX, BEHIND_PREFIX = OWN + "/32", "203.0.113.5/32"
+LABELED = "/address-family/ipv4-labeled-unicast"
 
 VRFS = {"blue": 11, "red": 12, "held": 13, "pink": 14}
 
@@ -71,6 +80,7 @@ def setup_module(mod):
             "s2": ("r1", "r3"),
             "s3": ("r1", "r4"),
             "s4": ("r1", "r4"),
+            "s5": ("r1", "r5"),
         },
         mod.__name__,
     )
@@ -79,7 +89,7 @@ def setup_module(mod):
     for vrf, table in VRFS.items():
         r1.cmd_raises("ip link add %s type vrf table %d" % (vrf, table))
         r1.cmd_raises("ip link set %s up" % vrf)
-    for number in range(3):
+    for number in (0, 1, 2, 4):
         r1.cmd_raises("ip link set r1-eth%d master blue" % number)
     for name, router in tgen.routers().items():
         router.load_frr_config(
@@ -94,7 +104,7 @@ def teardown_module(mod):
 
 @pytest.fixture(name="r1")
 def fixture_r1():
-    """r1 with blue's three sessions up. A failed case does not skip the next
+    """r1 with blue's four sessions up. A failed case does not skip the next
     one: each case sets up what it needs and takes it back."""
     tgen = get_topogen()
     for router in tgen.routers().values():
@@ -115,7 +125,8 @@ def expect(func, count=60):
 def sessions_up(r1):
     peers = show(r1, "show bgp vrf blue ipv4 unicast summary json")["peers"]
     states = {name: peer["state"] for name, peer in peers.items()}
-    wanted = dict.fromkeys(("r1-eth0", "r1-eth1", "10.0.2.4"), "Established")
+    names = ("r1-eth0", "r1-eth1", "10.0.2.4", "10.0.4.5")
+    wanted = dict.fromkeys(names, "Established")
     return None if states == wanted else "sessions of blue: {}".format(states)
 
 
@@ -196,12 +207,11 @@ def same(what, wanted):
 #
 
 
-def announce(router, prefix, present=True, bgp=DEFAULT):
-    network = bgp + UNICAST + "/network[prefix='%s']" % prefix
+def announce(router, prefix, present=True, bgp=DEFAULT, family_at=UNICAST):
+    network = bgp + family_at + "/network[prefix='%s']" % prefix
     if present:
-        content = {
-            "address-family": {"ipv4-unicast": {"network": [{"prefix": prefix}]}}
-        }
+        name = family_at.rsplit("/", maxsplit=1)[1]
+        content = {"address-family": {name: {"network": [{"prefix": prefix}]}}}
         edit_ok(router, "merge", bgp, {"frr-bgp:bgp": content})
     else:
         edit_ok(router, "remove", network)
@@ -220,6 +230,57 @@ def far_route(r1):
         announce(r4, FAR_PREFIX, False)
         r1.run("ip route del %s/32 vrf blue" % FAR)
         expect(partial(same, partial(paths, r1, "blue", FAR_PREFIX), []))
+
+
+@contextmanager
+def behind_route(r1, prefix=BEHIND_PREFIX, vrfs=("blue", "vpn", "red")):
+    """blue has r5's route of prefix, valid in vrfs. In a case about another
+    route: bgpd has the answer to a question it asked after the ones before."""
+    r5 = get_topogen().gears["r5"]
+    r1.cmd_raises("ip route replace %s/32 via 10.0.4.5 vrf blue" % OWN)
+    announce(r5, prefix)
+    try:
+        expect(partial(all_valid, r1, prefix, *vrfs))
+        yield
+    finally:
+        announce(r5, prefix, False)
+        r1.run("ip route del %s/32 vrf blue" % OWN)
+        expect(partial(same, partial(paths, r1, "blue", prefix), []))
+
+
+def set_neighbor(r1, address, content):
+    "Merge content into blue's neighbor address."
+    neighbor = {"address": address, **content}
+    edit_ok(r1, "merge", BLUE, {"frr-bgp:bgp": {"neighbor": [neighbor]}})
+
+
+def set_reflector_client(r1, value):
+    "route-reflector-client of r5 in blue, None to unset it."
+    leaf = "route-reflector-client"
+    if value is None:
+        path = "/neighbor[address='10.0.4.5']" + UNICAST + "/" + leaf
+        edit_ok(r1, "remove", BLUE + path)
+    else:
+        content = {"address-family": {"ipv4-unicast": {leaf: value}}}
+        set_neighbor(r1, "10.0.4.5", content)
+    expect(partial(sessions_up, r1), count=90)
+
+
+@contextmanager
+def single_hop(r1, check):
+    """r4 is a single-hop neighbor of blue with check as its connected-check,
+    None to leave it unset."""
+    neighbor = BLUE + "/neighbor[address='10.0.2.4']"
+    edit_ok(r1, "delete", neighbor + "/ebgp-multihop")
+    if check is not None:
+        set_neighbor(r1, "10.0.2.4", {"connected-check": check})
+    try:
+        expect(partial(sessions_up, r1), count=90)
+        yield
+    finally:
+        edit_ok(r1, "remove", neighbor + "/connected-check")
+        set_neighbor(r1, "10.0.2.4", {"ebgp-multihop": 2})
+        expect(partial(sessions_up, r1), count=90)
 
 
 def set_check(r1, bgp, value):
@@ -506,6 +567,57 @@ def test_instance_goes_before_the_copies(r1):
         expect(partial(all_valid, r1, FAR_PREFIX, "blue", "vpn", "red"))
 
 
+def set_dampening(r1, on):
+    """blue suppresses a route that comes back within 50 seconds of its first
+    withdrawal, and uses it again some 60 seconds after that."""
+    if not on:
+        edit_ok(r1, "remove", BLUE + UNICAST + "/dampening")
+        return
+    dampening = {
+        "enabled": True,
+        "half-life": 1,
+        "reuse-threshold": 500,
+        "suppress-threshold": 550,
+        "max-suppress-time": 4,
+    }
+    content = {"address-family": {"ipv4-unicast": {"dampening": dampening}}}
+    edit_ok(r1, "merge", BLUE, {"frr-bgp:bgp": content})
+
+
+def dampened(r1, prefix):
+    "What dampening says of the one path of prefix in blue."
+    table = show(r1, "show bgp vrf blue ipv4 unicast json")["routes"]
+    states = ("history", "damped")
+    return [s for path in table.get(prefix, []) for s in states if path.get(s)]
+
+
+def test_dampened_route_keeps_its_entry(r1):
+    """A route that dampening keeps as history is in its table and on its
+    entry, and so is a suppressed one, both without copies. Used again it has
+    its copies, on the same entry."""
+    source = [("blue", "unicast", FAR_PREFIX)]
+    with far_route(r1) as r4:
+        together = holders(r1, FAR)
+        set_dampening(r1, True)
+        try:
+            announce(r4, FAR_PREFIX, False)
+            for state in (["history", "damped"], ["damped"]):
+                expect(partial(same, partial(dampened, r1, FAR_PREFIX), state))
+                expect(partial(same, partial(paths, r1, "red", FAR_PREFIX), []))
+                expect(partial(same, partial(vpn_paths, r1, FAR_PREFIX), []))
+                assert holders(r1, FAR) == source
+                assert registered(r1, FAR)
+                if "history" in state:
+                    announce(r4, FAR_PREFIX)
+            expect(partial(same, partial(dampened, r1, FAR_PREFIX), []), count=120)
+            expect(partial(all_valid, r1, FAR_PREFIX, "blue", "vpn", "red"))
+            assert holders(r1, FAR) == together
+        finally:
+            set_dampening(r1, False)
+    expect(partial(same, partial(holders, r1, FAR), None))
+    expect(partial(same, partial(registered, r1, FAR), False))
+
+
 def test_network_replaced_in_one_change(r1):
     "A network removed and given again in one change is on its entry, once."
     path = BLUE + UNICAST + "/network[prefix='%s']" % NETWORK
@@ -563,6 +675,201 @@ def test_network_check_of_the_source(r1, source, importer):
         set_check(r1, BLUE, None)
         set_check(r1, RED, None)
     expect(partial(same, partial(paths, r1, "red", NETWORK), []))
+
+
+def networks(r1):
+    "Who is on the import check entry of NETWORK in the default instance."
+    table = show(r1, "show bgp vrf default import-check-table detail json")
+    on_it = table.get("ipv4", {}).get(NETWORK, {}).get("paths", [])
+    return sorted((p["vrf"], p["safi"]) for p in on_it)
+
+
+@pytest.mark.parametrize("checked", [True, False])
+@pytest.mark.parametrize(
+    "first, second",
+    [(UNICAST, LABELED), (LABELED, UNICAST)],
+    ids=["unicast-first", "labeled-first"],
+)
+def test_network_in_two_tables(r1, first, second, checked):
+    """A network of the unicast and of the labeled unicast table, in both
+    orders, imported by an instance with the other setting: both networks are
+    on one entry or on none, as the check of their instance says, and so is
+    the import valid or not. Only the default instance has labeled unicast,
+    and its show commands read the unicast table: of the labeled network only
+    its place on the entry is seen."""
+
+    def follow(valid):
+        for vrf in ("default", "red"):
+            expect(partial(usable, r1, NETWORK, vrf, valid))
+
+    both = [("default", "labeled-unicast"), ("default", "unicast")]
+    take = {"import-from-instance": [{"instance": "default"}]}
+    taken = RED + LEAKING + "/import-from-instance[instance='default']"
+    leaking = {"address-family": {"ipv4-unicast": {"vpn-leaking": take}}}
+    set_check(r1, DEFAULT, checked)
+    set_check(r1, RED, not checked)
+    r1.cmd_raises("ip route add %s dev r1-eth3" % COVERING)
+    try:
+        edit_ok(r1, "merge", RED, {"frr-bgp:bgp": leaking})
+        announce(r1, NETWORK, family_at=first)
+        announce(r1, NETWORK, family_at=second)
+        with behind_route(r1):
+            follow(not checked)
+            assert networks(r1) == (both if checked else [])
+        r1.cmd_raises("ip route add %s dev r1-eth3" % NETWORK)
+        follow(True)
+        r1.cmd_raises("ip route del %s" % NETWORK)
+        follow(not checked)
+        # both switched under them, the importer's says nothing
+        set_check(r1, RED, checked)
+        set_check(r1, DEFAULT, not checked)
+        follow(checked)
+        assert networks(r1) == ([] if checked else both)
+    finally:
+        for where in (UNICAST, LABELED):
+            announce(r1, NETWORK, False, family_at=where)
+        edit_ok(r1, "remove", taken)
+        r1.run("ip route del %s" % NETWORK)
+        r1.run("ip route del %s" % COVERING)
+        set_check(r1, DEFAULT, None)
+        set_check(r1, RED, None)
+    expect(partial(same, partial(paths, r1, "red", NETWORK), []))
+
+
+#
+# What a neighbor's settings say of its routes and of their copies
+#
+
+
+def nht_connected(r1, address):
+    "Whether bgpd asked zebra for a connected next hop, one answer per question."
+    nht = show(r1, "show ip nht vrf blue json")["blue"]["ipv4"][address]
+    return [
+        client["nhtConnected"]
+        for resolution in nht["resolutions"]
+        for client in resolution["clientList"]
+        if client["protocol"] == "bgp"
+    ]
+
+
+@pytest.mark.parametrize(
+    "check, connected, valid",
+    [
+        (None, True, True),
+        (True, True, True),
+        (None, False, False),
+        (True, False, False),
+        (False, False, True),
+    ],
+)
+def test_connected_check(r1, check, connected, valid):
+    """The next hop of a single-hop neighbor's route has to be on a connected
+    subnet, unless the check of the neighbor is off. The copies ask as the
+    route does, on its entry."""
+    r4 = get_topogen().gears["r4"]
+    copies = [("default", "vpn", FAR_PREFIX), ("red", "unicast", FAR_PREFIX)]
+    with single_hop(r1, check):
+        if connected:
+            r1.cmd_raises("ip addr add 10.9.9.1/24 dev r1-eth2")
+        else:
+            r1.cmd_raises("ip route add %s/32 via 10.0.2.4 vrf blue" % FAR)
+        announce(r4, FAR_PREFIX)
+        try:
+            expect(partial(source_on, r1, FAR))
+            with behind_route(r1):
+                found = validity(r1, FAR_PREFIX, "blue", "vpn", "red")
+                assert [bool(v) for v in found.values()] == [valid] * 3, found
+            assert nht_connected(r1, FAR) == [check is not False]
+            if valid:
+                source = [("blue", "unicast", FAR_PREFIX)]
+                assert holders(r1, FAR) == source + copies
+        finally:
+            announce(r4, FAR_PREFIX, False)
+            r1.run("ip addr del 10.9.9.1/24 dev r1-eth2")
+            r1.run("ip route del %s/32 vrf blue" % FAR)
+            expect(partial(same, partial(paths, r1, "blue", FAR_PREFIX), []))
+
+
+@pytest.mark.parametrize("checked", [True, False])
+@pytest.mark.parametrize("client", [None, True])
+def test_route_that_is_its_own_next_hop(r1, client, checked):
+    """With the import check a route that is its own next hop is not valid and
+    on no entry, but for a route of a reflector client. Its copies follow the
+    check of their own instances, whoever sent the route."""
+    route = [("blue", "unicast", OWN_PREFIX)]
+    copies = [("default", "vpn", OWN_PREFIX), ("red", "unicast", OWN_PREFIX)]
+    r5 = get_topogen().gears["r5"]
+    source_valid = bool(client) or not checked
+    instances = (DEFAULT, BLUE, RED)
+    try:
+        for bgp in instances:
+            set_check(r1, bgp, checked)
+        set_reflector_client(r1, client)
+        with behind_route(r1):
+            announce(r5, OWN_PREFIX)
+            expect(partial(usable, r1, OWN_PREFIX, "blue", source_valid))
+            if not checked:
+                expect(partial(all_valid, r1, OWN_PREFIX, "vpn", "red"))
+            with far_route(r1):
+                found = validity(r1, OWN_PREFIX, "blue", "vpn", "red")
+                wanted = [source_valid, not checked, not checked]
+                assert [bool(v) for v in found.values()] == wanted, found
+                on_it = [h for h in holders(r1, OWN) if h[2] == OWN_PREFIX]
+                wanted = (route if source_valid else []) + ([] if checked else copies)
+                assert on_it == sorted(wanted)
+    finally:
+        announce(r5, OWN_PREFIX, False)
+        set_reflector_client(r1, None)
+        for bgp in instances:
+            set_check(r1, bgp, None)
+        expect(partial(same, partial(paths, r1, "blue", OWN_PREFIX), []))
+
+
+#
+# A view
+#
+
+
+def view_paths(r1, prefix):
+    out = show(r1, "show bgp view mirror ipv4 unicast %s json" % prefix)
+    return out.get("paths", [])
+
+
+def test_view_asks_and_does_not_wait(r1):
+    """A route and a network of a view are valid whether zebra has a route to
+    them or not: here it has none. Nothing of the view is registered."""
+    view = {
+        "name": "mirror",
+        "autonomous-system": 65001,
+        "router-id": "10.0.0.15",
+        "ebgp-requires-policy": False,
+        "network-requires-rib-route": True,
+        "neighbor": [
+            {
+                "address": "10.0.5.4",
+                "remote-as": 65004,
+                "timers": {"connect-retry": 1},
+            }
+        ],
+        "address-family": {"ipv4-unicast": {"network": [{"prefix": NETWORK}]}},
+    }
+    r4 = get_topogen().gears["r4"]
+
+    def valid(prefix):
+        return [bool(path.get("valid")) for path in view_paths(r1, prefix)]
+
+    edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": {"view": [view]}})
+    try:
+        announce(r4, FAR_PREFIX)
+        expect(partial(same, partial(valid, FAR_PREFIX), [True]), count=90)
+        assert valid(NETWORK) == [True]
+        with behind_route(r1):
+            assert valid(FAR_PREFIX) == valid(NETWORK) == [True]
+        asked = show(r1, "show ip nht json").get("default", {}).get("ipv4", {})
+        assert FAR not in asked
+    finally:
+        announce(r4, FAR_PREFIX, False)
+        edit_ok(r1, "delete", BGP + "/view[name='mirror']")
 
 
 #
@@ -624,6 +931,54 @@ def test_export_next_hop(r1, next_hop, valid):
         if valid:
             wanted += [("default", "vpn", FAR_PREFIX), ("red", "unicast", FAR_PREFIX)]
         expect(partial(same, partial(holders, r1, FAR), wanted), count=10)
+
+
+@contextmanager
+def single_hop_route(r1):
+    "blue has r4's route, r4 is a single-hop neighbor and its next hop connected."
+    r4 = get_topogen().gears["r4"]
+    with single_hop(r1, None):
+        r1.cmd_raises("ip addr add 10.9.9.1/24 dev r1-eth2")
+        announce(r4, FAR_PREFIX)
+        try:
+            expect(partial(all_valid, r1, FAR_PREFIX, "blue", "vpn", "red"))
+            yield
+        finally:
+            announce(r4, FAR_PREFIX, False)
+            r1.run("ip addr del 10.9.9.1/24 dev r1-eth2")
+            expect(partial(same, partial(paths, r1, "blue", FAR_PREFIX), []))
+
+
+@contextmanager
+def client_route(r1):
+    "blue has r5's route, r5 is a reflector client."
+    set_reflector_client(r1, True)
+    try:
+        with behind_route(r1):
+            yield
+    finally:
+        set_reflector_client(r1, None)
+
+
+@pytest.mark.parametrize(
+    "next_hop, valid", [(None, True), ("10.0.3.1", True), ("2001:db8::1", False)]
+)
+@pytest.mark.parametrize(
+    "route, prefix, address",
+    [(single_hop_route, FAR_PREFIX, FAR), (client_route, BEHIND_PREFIX, OWN)],
+    ids=["single-hop", "client"],
+)
+def test_export_next_hop_of_other_neighbors(
+    r1, route, prefix, address, next_hop, valid
+):
+    "As above for a route of a single-hop neighbor and one of a reflector client."
+    with route(r1), by_route_target(r1, next_hop):
+        expect(partial(same, lambda: len(vpn_paths(r1, prefix)), 1))
+        expect(partial(usable, r1, prefix, "red", valid))
+        wanted = [("blue", "unicast", prefix)]
+        if valid:
+            wanted += [("default", "vpn", prefix), ("red", "unicast", prefix)]
+        expect(partial(same, partial(holders, r1, address), wanted))
 
 
 def test_copy_of_evpn_route_for_the_vpn(r1):
