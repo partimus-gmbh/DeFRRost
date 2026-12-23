@@ -51,6 +51,24 @@ for case in [
     "renamed, the transport enabled: both are new",
     "renamed, the transport enabled: both start",
     "renamed with more: ran to the end",
+]:
+    TestZebraEvpnL2.okfail(case)
+
+for device in ["a device per VNI", "a single device"]:
+    for case in [
+        "before: both have what bgpd told",
+        "renamed, a segment: before, it is told",
+        "renamed, a segment: before, the base",
+        "renamed, a segment: it goes once and comes once",
+        "renamed, a segment: the base again",
+        "renamed, a segment: its peer still forwards",
+        "renamed, a segment: both VNIs are new",
+        "renamed, a segment: the same commit again sends nothing",
+        "renamed, a segment, %s: ran to the end" % device,
+    ]:
+        TestZebraEvpnL2.okfail(case)
+
+for case in [
     "before: both have what bgpd told",
     "unchanged: the same tree again sends nothing",
     "unchanged: nor in another order",

@@ -2441,6 +2441,62 @@ static const char *ep_df(void)
 	return CHECK_FLAG(ep_es->flags, ZEBRA_EVPNES_NON_DF) ? "blocks" : "forwards";
 }
 
+/* The messages about a VNI, a segment and a segment's VNI ("evi") from first on, in order */
+static void check_segment_sent(const char *name, unsigned int first, const char *want)
+{
+	static const struct {
+		uint16_t command;
+		const char *text;
+	} said[] = {
+		{ ZEBRA_VNI_ADD, "start" },	   { ZEBRA_VNI_DEL, "end" },
+		{ ZEBRA_LOCAL_ES_ADD, "segment" }, { ZEBRA_LOCAL_ES_DEL, "no segment" },
+		{ ZEBRA_LOCAL_ES_EVI_ADD, "evi" }, { ZEBRA_LOCAL_ES_EVI_DEL, "no evi" },
+	};
+	char got[512] = "";
+	const struct sent *m;
+	unsigned int i;
+	size_t j;
+
+	zebra_settle();
+	for (i = first; i < sent_count(); i++) {
+		m = sent_at(i);
+		for (j = 0; j < array_size(said); j++) {
+			if (m->command != said[j].command)
+				continue;
+			snprintfrr(got + strlen(got), sizeof(got) - strlen(got), "%s%s",
+				   got[0] ? ", " : "", said[j].text);
+			if (m->vni)
+				snprintfrr(got + strlen(got), sizeof(got) - strlen(got), " %u",
+					   m->vni);
+		}
+	}
+	check(name, got, want);
+}
+
+/* The domain is renamed on a node with a segment, whose VLAN is that of VNI 101. */
+static bool renamed_svd;
+
+static void renamed_segment_rows(void)
+{
+	unsigned int first;
+
+	both_told(renamed_svd);
+	first = sent_count();
+	ep_segment();
+	check_segment_sent("renamed, a segment: before, it is told", first, "segment, evi");
+	check_base("renamed, a segment: before, the base", "101 192.0.2.1");
+	first = sent_count();
+	declare_as("dc2", "default", true, "", DC2_BDS);
+	check_segment_sent("renamed, a segment: it goes once and comes once", first,
+			   "no evi, end 101, no segment, end 102, start 101, segment, evi, start 102");
+	check_base("renamed, a segment: the base again", "101 192.0.2.1");
+	check("renamed, a segment: its peer still forwards", ep_df(), "blocks");
+	check_held("renamed, a segment: both VNIs are new", BOTH_NEW);
+	first = sent_count();
+	declare_as("dc2", "default", true, "", DC2_BDS);
+	check_segment_sent("renamed, a segment: the same commit again sends nothing", first, "");
+}
+
 /* A link message of a device in the bridge, its address is source */
 static void ep_source(const struct interface *vx, vni_t vni, bool single, const char *source)
 {
@@ -2758,6 +2814,11 @@ int main(int argc, char **argv)
 
 	changes_all();
 	in_child("renamed with more: ran to the end", renamed_with_rows);
+	printf("-- a device per VNI\n");
+	in_child("renamed, a segment, a device per VNI: ran to the end", renamed_segment_rows);
+	printf("-- a single device\n");
+	renamed_svd = true;
+	in_child("renamed, a segment, a single device: ran to the end", renamed_segment_rows);
 	in_child("unchanged: ran to the end", unchanged_rows);
 	in_child("order: ran to the end", order_rows);
 	in_child("order, moved: ran to the end", order_moved_rows);
