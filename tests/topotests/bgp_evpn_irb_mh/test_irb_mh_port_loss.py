@@ -19,7 +19,8 @@ which takes hm's carrier with it, and the bond itself goes down.
 A leaf without the port sees no frame of the segment's hosts. It claims
 none of them as active there, so a host that goes silent leaves EVPN while
 the port is down, and one that lives on behind the other leaf stays. These
-tests use hosts of a MAC address alone, whose frames hm sends.
+tests use hosts of a MAC address alone, whose frames hm sends. The same goes
+for the addresses of a host that the leaf has as active neighbors.
 
 The VXLAN device has a row of its own for a MAC on the network, beside the
 bridge's. It goes with the bridge's, when the port returns and when the
@@ -55,7 +56,9 @@ from irb_mh_common import (
     case_convergence,
     check_es,
     check_es_both,
+    check_zebra_host,
     config,
+    ecomm,
     es_config,
     expect,
     hm_announce,
@@ -220,6 +223,52 @@ def test_port_out_of_the_bridge(leaf):
     set_active(tgen, leaf)
     hm_announce(tgen)
     hosts_reach_hm(tgen, leaf)
+
+
+def check_claimed(tgen, leaf, ip, claimed):
+    "leaf's route of hm's address says that hm is active there, or it does not."
+    got = [ecomm(p) for p in host_paths(tgen, leaf, 100, HM_MAC, ip) or []]
+    if any("Proxy" not in e for e in got) != claimed:
+        return "%s: route of %s is %s, expected claimed %s" % (leaf, ip, got, claimed)
+    return None
+
+
+def test_addresses_are_not_claimed():
+    """hm goes silent as leaf1 loses its port, with its addresses as active
+    neighbors in leaf1's kernel: leaf1 no longer advertises them as active,
+    and does again when hm answers on the port that is back."""
+    tgen = _tgen()
+    leaf1 = tgen.gears["leaf1"]
+    ips = (HM_IP, HM_IP6)
+
+    def seen(ip):
+        "Traffic has leaf1's kernel ask hm, whose answer makes the neighbor active."
+        return ping(tgen.gears["h1"], ip) or check_zebra_host(
+            leaf1, 100, ip, active=True
+        )
+
+    # longer than the test: the neighbors do not turn stale by themselves
+    topotest.neigh_reachable_time(leaf1, ms=600000, devs=["vlan100"])
+    set_active(tgen, "leaf1")
+    hm_announce(tgen)
+    for ip in ips:
+        expect(seen, ip)
+        expect(check_claimed, tgen, "leaf1", ip, True)
+
+    leaf1.cmd_raises("ip link set %s down" % ES_IF)
+    try:
+        expect(check_es, leaf1, up=False)
+        for ip in ips:
+            expect(check_claimed, tgen, "leaf1", ip, False)
+    finally:
+        topotest.neigh_reachable_time(leaf1, devs=["vlan100"])
+        leaf1.cmd_raises("ip link set %s up" % ES_IF)
+
+    expect(check_es_both, tgen, count=60)
+    hm_announce(tgen)
+    for ip in ips:
+        expect(seen, ip)
+        expect(check_claimed, tgen, "leaf1", ip, True)
 
 
 @pytest.fixture(name="ageing", scope="module")
