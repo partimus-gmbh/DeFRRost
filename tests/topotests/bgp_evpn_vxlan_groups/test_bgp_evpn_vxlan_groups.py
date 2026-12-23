@@ -31,6 +31,7 @@ pytestmark = [
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 SOURCE = "10.0.0.1"
+OTHER_SOURCE = "10.0.0.2"
 TRANSPORT = "/frr-services:services/domain[name='dc']/transport/vxlan"
 
 
@@ -38,10 +39,10 @@ def group(vni):
     return "239.1.1.%d" % (vni // 10)
 
 
-def add_vxlan(router, vni):
+def add_vxlan(router, vni, grp=None):
     router.cmd_raises(
         "ip link add vxlan%d type vxlan id %d dstport 4789 local %s"
-        " group %s dev r1-eth1 nolearning" % (vni, vni, SOURCE, group(vni))
+        " group %s dev r1-eth1 nolearning" % (vni, vni, SOURCE, grp or group(vni))
     )
     router.cmd_raises("ip link set vxlan%d master br%d addrgenmode none" % (vni, vni))
     router.cmd_raises("ip link set vxlan%d up" % vni)
@@ -81,15 +82,20 @@ def expect(fn, *args, count=30, wait=1):
     assert result is None, result
 
 
-def check_groups(router, *vnis):
-    "pimd has the (S,G) of exactly these VNIs, beside the (*,G)."
+def check_pairs(router, *pairs):
+    "pimd has exactly these pairs of a group and a source, beside the (*,G)."
     try:
         out = json.loads(router.vtysh_cmd("show ip pim vxlan-groups json"))
     except ValueError:
         return "pimd gave no JSON answer"
     got = sorted((grp, src) for grp, srcs in out.items() for src in srcs if src != "*")
-    want = sorted((group(vni), SOURCE) for vni in vnis)
+    want = sorted(pairs)
     return None if got == want else "pimd has %s, not %s" % (got, want)
+
+
+def check_groups(router, *vnis):
+    "pimd has the (S,G) of exactly these VNIs, beside the (*,G)."
+    return check_pairs(router, *((group(vni), SOURCE) for vni in vnis))
 
 
 def check_pim_sessions(router, count):
@@ -135,6 +141,16 @@ def from_the_start(router, *daemons):
     expect(check_pim_sessions, router, 0)
     for count, daemon in enumerate(daemons, 1):
         start(router, daemon, count)
+
+
+@pytest.fixture
+def vxlan300(tgen):
+    "The device of bd300 is the test's to change, it is made again after it."
+    r1 = tgen.gears["r1"]
+    yield "vxlan300"
+    r1.cmd("ip link del vxlan300")
+    r1.cmd("ip link del vxlan400")
+    add_vxlan(r1, 300)
 
 
 def test_pimd_restarted(tgen):
@@ -192,3 +208,47 @@ def test_pim6d_ends_while_the_transport_is_off(tgen):
     transport(r1, "enable")
     expect(check_vni, r1, 300, True)
     expect(check_groups, r1, 300)
+
+
+def test_pimd_asks_while_the_transport_is_off(tgen):
+    """pimd asks for the groups before EVPN runs: it is told them when they
+    come, also beside a pim6d that connected after it."""
+    r1 = tgen.gears["r1"]
+    from_the_start(r1)
+    transport(r1, "disable")
+    expect(check_vni, r1, 300, False)
+    start(r1, "pimd", 1)
+    start(r1, "pim6d", 2)
+    expect(check_groups, r1)
+    transport(r1, "enable")
+    expect(check_vni, r1, 300, True)
+    expect(check_groups, r1, 300)
+
+
+def test_shared_group(tgen, vxlan300):
+    """Two bridge domains with one group: pimd has it until the last device
+    with it goes, and again when one comes."""
+    r1 = tgen.gears["r1"]
+    from_the_start(r1, "pimd", "pim6d")
+    r1.cmd_raises("ip link del %s" % vxlan300)
+    expect(check_vni, r1, 300, False)
+    expect(check_pairs, r1)
+    add_vxlan(r1, 300)
+    expect(check_vni, r1, 300, True)
+    expect(check_pairs, r1, (group(300), SOURCE))
+    add_vxlan(r1, 400, group(300))
+    expect(check_vni, r1, 400, True)
+    r1.cmd_raises("ip link del %s" % vxlan300)
+    expect(check_vni, r1, 300, False)
+    expect(check_pairs, r1, (group(300), SOURCE))
+    r1.cmd_raises("ip link del vxlan400")
+    expect(check_vni, r1, 400, False)
+    expect(check_pairs, r1)
+
+
+def test_source_of_a_group_changes(tgen, vxlan300):
+    "The device gets another address: pimd has the group with that one alone."
+    r1 = tgen.gears["r1"]
+    from_the_start(r1, "pimd", "pim6d")
+    r1.cmd_raises("ip link set %s type vxlan local %s" % (vxlan300, OTHER_SOURCE))
+    expect(check_pairs, r1, (group(300), OTHER_SOURCE))
