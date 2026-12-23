@@ -44,6 +44,35 @@ extern void __wrap_zebra_nhg_svd_changed(const struct interface *ifp);
 extern void __real_zebra_nhg_svd_changed(const struct interface *ifp);
 extern unsigned int svd_notices(void);
 
+/*
+ * The record of the VXLAN device vx, which a program makes by hand, says
+ * what the interface has now (in: in the bridge of this index instead, 0
+ * for none), as the link message in front of its handler gives it.
+ */
+extern void link_told(const struct interface *vx);
+extern void link_told_in(const struct interface *vx, ifindex_t in);
+/* the kernel has the device no more */
+extern void link_gone(const struct interface *vx);
+
+/* A link message of the kernel as zebra takes it, of a VXLAN device for one VNI or of a bridge */
+struct link_says {
+	const char *name;
+	ifindex_t ifindex;
+	/* 0: a bridge, else the VNI, the local address and the group, NULL for none */
+	vni_t vni;
+	/* a single VXLAN device, which has no VNI and no group of its own */
+	bool single;
+	const char *source;
+	const char *group;
+	/* the bridge it is a port of, or the VRF it is in */
+	ifindex_t in;
+	vrf_id_t vrf_id;
+	bool down;
+	/* the flags the message says are changed */
+	uint64_t change;
+};
+extern void link_message(const struct link_says *says);
+
 /* The reads zebra asked for end well, those it asks for then too. */
 extern void kernel_reads_end(void);
 /* zebra runs the events that are due */

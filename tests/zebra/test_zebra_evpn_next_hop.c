@@ -373,10 +373,12 @@ static struct interface *vxlan_new(const char *name, bool svd, vni_t vni, vlanid
 	if (!svd) {
 		zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
 		zif->l2info.vxl.vni_info.vni = carried;
+		link_told(vx);
 		zebra_vxlan_if_add(vx);
 		return vx;
 	}
 	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_SVD;
+	link_told(vx);
 	zebra_vxlan_if_add(vx);
 	vnis = zebra_vxlan_vni_table_create();
 	(void)hash_get(vnis, &carried, zebra_vxlan_vni_alloc);
@@ -1150,6 +1152,116 @@ static void rows(const char *device)
 	check_next_hop(device, "a sweep, no route has named it", NOTHING);
 }
 
+/* the next hops of one router MAC, the last one is the IPv4-mapped form of the one before */
+#define NH_1	    "198.51.100.1"
+#define NH_2	    "198.51.100.2"
+#define NH_2_MAPPED "::ffff:198.51.100.2"
+
+/* A route of its own goes to next_hop behind rmac (NULL: it goes). What zebra wrote. */
+static void rmac_step(const char *device, const char *name, const char *next_hop, const char *rmac,
+		      const char *want)
+{
+	struct evpn_nh_holder host = { .vrf_id = RED_ID, .table_id = RED_TABLE };
+	struct ethaddr mac;
+	struct ipaddr nh;
+	char text[128];
+
+	assert(str2ipaddr(next_hop, &nh) == 0);
+	str2prefix(strmatch(next_hop, NH_1)   ? "203.0.113.1/32"
+		   : strmatch(next_hop, NH_2) ? "203.0.113.2/32"
+					      : "203.0.113.3/32",
+		   &host.p);
+	mac_writes[0] = '\0';
+	if (rmac) {
+		prefix_str2mac(rmac, &mac);
+		zebra_vxlan_evpn_vrf_route_add(RED_ID, &mac, &nh, &host);
+	} else {
+		zebra_vxlan_evpn_vrf_route_del(RED_ID, &nh, &host);
+	}
+	snprintfrr(text, sizeof(text), "%s: router MAC: %s", device, name);
+	check(text, mac_writes, want);
+}
+
+/* The device has another local address, NULL for none. What zebra wrote, each address once. */
+static void rmac_source(const char *device, const char *name, struct interface *vx,
+			const char *source, const char *want)
+{
+	struct link_says says = { .name = vx->name,
+				  .ifindex = vx->ifindex,
+				  .vni = RED_L3VNI,
+				  .single = strmatch(device, "svd"),
+				  .source = source,
+				  .in = bridge->ifindex };
+	char text[128], *twice;
+
+	mac_writes[0] = '\0';
+	link_message(&says);
+	/* the L3VNI is announced again, which writes its table */
+	twice = strchr(mac_writes, ' ');
+	if (twice && strlen(twice + 1) == (size_t)(twice - mac_writes) &&
+	    !strncmp(mac_writes, twice + 1, strlen(twice + 1)))
+		*twice = '\0';
+	snprintfrr(text, sizeof(text), "%s: router MAC: %s", device, name);
+	check(text, mac_writes, want);
+}
+
+/*
+ * Which next hop a router MAC is behind and when its row is written: by
+ * the addresses as bgpd sent them, the row has the form for the source.
+ */
+static void rmac_rows(const char *device)
+{
+	struct interface *vx;
+	struct zebra_l3vni *zl3vni;
+	struct ethaddr mac;
+	struct ipaddr row;
+	char text[128];
+
+	declare_red();
+	vx = vxlan_new("vx-rmac", strmatch(device, "svd"), RED_L3VNI, RED_VLAN);
+	svi_up(red_svi, true);
+	vxlan_up(vx, true);
+	zl3vni = zl3vni_lookup(RED_L3VNI);
+	assert(is_l3vni_oper_up(zl3vni));
+
+	for (unsigned int moves = 0; moves < 2; moves++) {
+		rmac_step(device, "the first next hop", NH_1, RMAC_A, "=" NH_1);
+		rmac_step(device, "the last one that comes is chosen", NH_2, RMAC_A, "=" NH_2);
+		rmac_step(device, "its mapped form is chosen, the same row", NH_2_MAPPED, RMAC_A,
+			  "=" NH_2);
+		if (moves)
+			rmac_step(device, "the IPv4 form moves to another router MAC, no write",
+				  NH_2, RMAC_B, "=" NH_2);
+		else
+			rmac_step(device, "the IPv4 form leaves, no write", NH_2, NULL, "");
+		if (!moves) {
+			rmac_source(device, "an IPv6 source has the mapped form", vx,
+				    "2001:db8::1", "=" NH_2_MAPPED);
+			rmac_source(device, "an IPv4 source has it as IPv4", vx, "192.0.2.1",
+				    "=" NH_2);
+		}
+		rmac_step(device, "the chosen one leaves, the other one is left", NH_2_MAPPED,
+			  NULL, "=" NH_1);
+		if (moves)
+			rmac_step(device, "the other router MAC goes", NH_2, NULL, "-" NH_2);
+		rmac_step(device, "the last one leaves, the row goes", NH_1, NULL, "-" NH_1);
+	}
+
+	rmac_source(device, "no source and no router MAC, nothing is written", vx, NULL, "");
+	prefix_str2mac(RMAC_A, &mac);
+	assert(str2ipaddr(NH_2_MAPPED, &row) == 0);
+	zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &mac, row);
+	rmac_step(device, "one read from the kernel, its next hop comes: written as IPv4",
+		  NH_2_MAPPED, RMAC_A, "=" NH_2);
+	rmac_step(device, "it leaves, the row goes", NH_2_MAPPED, NULL, "-" NH_2);
+	zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &mac, row);
+	mac_writes[0] = '\0';
+	zl3vni_remote_flush(zl3vni);
+	snprintfrr(text, sizeof(text),
+		   "%s: router MAC: one read from the kernel goes in the form it had", device);
+	check(text, mac_writes, "-" NH_2_MAPPED);
+}
+
 /* the next hops of one router MAC in a sweep, for IPv4 and IPv6 VTEPs */
 static const char *const swept[][3] = {
 	{ "198.51.100.1", "198.51.100.2", "198.51.100.3" },
@@ -1921,6 +2033,8 @@ int main(int argc, char **argv)
 	in_child(OWN_DEVICE, rows, "");
 	in_child(SVD, rows, "");
 	in_child(SVD_DOWNSTREAM, rows, "");
+	in_child(OWN_DEVICE, rmac_rows, " of a router MAC");
+	in_child(SVD, rmac_rows, " of a router MAC");
 	in_child(OWN_DEVICE, rmac_sweeps, " of a sweep");
 	in_child(SVD, rmac_sweeps, " of a sweep");
 	in_child(OWN_DEVICE, rmac_reads, " of a read");
