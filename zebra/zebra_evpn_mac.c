@@ -449,6 +449,21 @@ void zebra_evpn_mac_remote_release(struct zebra_evpn *zevpn, struct zebra_mac *m
 }
 
 /*
+ * A remote MAC ends and its entry stays for the neighbors on it: an auto MAC,
+ * with nothing of the peer that had it. What stayed of the peer's flags would
+ * be asked of the next one that has the MAC, a host of this node too.
+ */
+static void zebra_evpn_mac_remote_ends(struct zebra_mac *mac)
+{
+	zebra_evpn_mac_clear_fwd_info(mac);
+	UNSET_FLAG(mac->flags, ZEBRA_MAC_REMOTE | ZEBRA_MAC_STICKY | ZEBRA_MAC_REMOTE_DEF_GW |
+				       ZEBRA_MAC_REMOTE_DP_STATIC);
+	SET_FLAG(mac->flags, ZEBRA_MAC_AUTO);
+	mac->rem_seq = 0;
+	zebra_evpn_mac_fwd_changed(mac);
+}
+
+/*
  * Decrement neighbor refcount of MAC; uninstall and free it if
  * appropriate.
  */
@@ -464,8 +479,7 @@ void zebra_evpn_deref_ip2mac(struct zebra_evpn *zevpn, struct zebra_mac *mac)
 	    remote_neigh_count(mac) == 0) {
 		zebra_evpn_rem_mac_uninstall(zevpn, mac, false);
 		zebra_evpn_es_mac_deref_entry(mac);
-		UNSET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
-		zebra_evpn_mac_fwd_changed(mac);
+		zebra_evpn_mac_remote_ends(mac);
 	}
 
 	/* If no references, delete the MAC. */
@@ -1324,8 +1338,7 @@ int zebra_evpn_mac_del(struct zebra_evpn *zevpn, struct zebra_mac *mac)
 				   &mac->macaddr, mac->flags, zevpn->vni,
 				   listcount(mac->neigh_list));
 
-		SET_FLAG(mac->flags, ZEBRA_MAC_AUTO);
-		mac->rem_seq = 0;
+		zebra_evpn_mac_remote_ends(mac);
 		return 0;
 	}
 
@@ -2147,8 +2160,7 @@ void zebra_evpn_rem_mac_del(struct zebra_evpn *zevpn, struct zebra_mac *mac)
 	if (remote_neigh_count(mac) == 0) {
 		zebra_evpn_rem_mac_uninstall(zevpn, mac, false);
 		zebra_evpn_es_mac_deref_entry(mac);
-		UNSET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
-		zebra_evpn_mac_fwd_changed(mac);
+		zebra_evpn_mac_remote_ends(mac);
 	}
 
 	if (list_isempty(mac->neigh_list))
