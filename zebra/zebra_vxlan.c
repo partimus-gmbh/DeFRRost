@@ -5990,7 +5990,7 @@ static void zevpn_full_abort(void)
 static void zevpn_segments_went_off(void)
 {
 	zebra_evpn_es_send_all_to_client(false /* add */);
-	zebra_evpn_remote_es_cleanup();
+	zebra_evpn_remote_es_cleanup(RIB_CUT_ALL, NULL);
 }
 
 static void zevpn_subnets_end_misplaced_one(struct zebra_evpn *zevpn, void *arg)
@@ -6779,6 +6779,9 @@ void zebra_evpn_stale_entries_cleanup(int64_t stale_up_to)
 			zebra_evpn_vrf_cfg_cleanup(zvrf, true, stale_up_to, &left);
 	}
 
+	/* last, as at the end of an EVPN VRF: the entries above can be on a segment */
+	zebra_evpn_remote_es_cleanup(stale_up_to, &left);
+
 	if (zebra_evpn_sweep_turn_over(&left)) {
 		event_add_event(zrouter.master, zebra_evpn_late_sweep, NULL, 0, &zevpn_sweep.turn);
 		return;
@@ -6844,13 +6847,19 @@ static int zebra_evpn_cfg_clean_up(struct zserv *client)
 				zlog_debug(
 					"EVPN-GR: client bgp has GR disabled. Cleaning up EVPN entries");
 
+			/* bgpd is there again: only what this session said goes */
+			if (zserv_find_client(client->proto, client->instance)) {
+				zebra_evpn_stale_entries_cleanup(zserv_client_number(client));
+				return 0;
+			}
+
 			/*
 			 * ES VTEPs are not L2VNI VTEPs, so the configuration cleanup
 			 * below does not remove them. bgpd's main ZAPI client owns
-			 * them. With GR enabled, leave the VTEPs installed. bgpd
-			 * does not replay them on reconnect.
+			 * them. With GR enabled, the VTEPs stay until the end of
+			 * the restart (zebra_evpn_stale_entries_cleanup()).
 			 */
-			zebra_evpn_remote_es_cleanup();
+			zebra_evpn_remote_es_cleanup(RIB_CUT_ALL, NULL);
 
 			zebra_evpn_bgp_cfg_clean_up(client);
 			/* the tree's settings are not the client's */

@@ -686,6 +686,8 @@ static inline struct nexthop_group *rib_get_fib_nhg(struct route_entry *re)
 #define RIB_CUT_NONE -1
 /* the cut of the start of zebra: what the kernel had */
 #define RIB_CUT_ZEBRA_START RIB_SESSION_KERNEL
+/* the cut behind every session: all goes */
+#define RIB_CUT_ALL RIB_SESSION_ZEBRA
 
 /* the cut of a client after its session ended too */
 static inline int64_t rib_cut_raise(int64_t cut, uint32_t session)

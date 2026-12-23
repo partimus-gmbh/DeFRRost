@@ -944,7 +944,8 @@ static bool zebra_evpn_rcv_path_in(const struct zebra_evpn_rcv_path *paths,
 
 /* Replace the peers' paths of a MAC, an empty list drops the MAC. */
 static void zebra_evpn_rcv_paths_set(struct zebra_evpn *zevpn, const struct ethaddr *mac,
-				     struct zebra_evpn_rcv_path *paths, bool incomplete)
+				     struct zebra_evpn_rcv_path *paths, bool incomplete,
+				     uint32_t session)
 {
 	struct zebra_evpn_rcv_mac ref = { .mac = *mac }, *m;
 	const struct zebra_evpn_rcv_path *path;
@@ -975,8 +976,34 @@ static void zebra_evpn_rcv_paths_set(struct zebra_evpn *zevpn, const struct etha
 	darr_free(m->paths);
 	m->paths = paths;
 	m->incomplete = incomplete;
+	m->session = session;
 	/* the anycast sets compare their peers after the pass */
 	zebra_evpn_adv_schedule(zevpn, false);
+}
+
+void zebra_evpn_rcv_sweep(struct zebra_evpn *zevpn, int64_t cut, unsigned int *left)
+{
+	struct zebra_evpn_rcv_route *r;
+	struct zebra_evpn_rcv_mac *m;
+
+	frr_each_safe (zebra_evpn_rcv_bymac, &zevpn->rcv.bymac, r) {
+		struct zebra_evpn_rcv_route gone = *r;
+
+		if (zebra_evpn_sweep_turn_over(left))
+			return;
+		if (!rib_session_is_stale(r->session, cut))
+			continue;
+		zebra_evpn_sweep_row_ends(left);
+		zebra_evpn_rcv_remote_del(zevpn, &gone.mac,
+					  IS_IPADDR_NONE(&gone.ip) ? NULL : &gone.ip, &gone.vtep);
+	}
+
+	frr_each_safe (zebra_evpn_rcv_macs, &zevpn->rcv.macs, m) {
+		struct ethaddr mac = m->mac;
+
+		if (rib_session_is_stale(m->session, cut))
+			zebra_evpn_rcv_paths_set(zevpn, &mac, NULL, false, 0);
+	}
 }
 
 /* A path's address as in MACIP ADD: length 0 (MAC-only), 4 or 16. */
@@ -1039,5 +1066,5 @@ void zebra_evpn_rcv_zapi_peers(ZAPI_HANDLER_ARGS)
 		darr_free(paths);
 		return;
 	}
-	zebra_evpn_rcv_paths_set(zevpn, &mac, paths, !complete);
+	zebra_evpn_rcv_paths_set(zevpn, &mac, paths, !complete, zserv_client_number(client));
 }

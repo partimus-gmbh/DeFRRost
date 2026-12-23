@@ -3027,13 +3027,14 @@ void zebra_evpn_es_cleanup(void)
 }
 
 /*
- * Remote ES VTEPs are programmed only by bgpd over ZAPI. Clear them when
- * that client disappears and GR is not holding them, and when the EVPN VRF
- * they were told to is not selected any more. Local ES and ES-EVI
- * state stays. bgpd does not replay these VTEPs across graceful restart,
- * so the caller leaves them installed in that case.
+ * Remote ES VTEPs are programmed only by bgpd over ZAPI. Clear those that no
+ * session behind the cut said (rib_session_is_stale()): when that client
+ * disappears and GR is not holding them, at the end of its restart, and all of
+ * them when the EVPN VRF they were told to is not selected any more. Local ES
+ * and ES-EVI state stays. left: the rows it may still end, as in struct
+ * l2vni_walk_ctx.
  */
-void zebra_evpn_remote_es_cleanup(void)
+void zebra_evpn_remote_es_cleanup(int64_t cut, unsigned int *left)
 {
 	struct zebra_evpn_es *es;
 	struct zebra_evpn_es *es_next;
@@ -3053,12 +3054,20 @@ void zebra_evpn_remote_es_cleanup(void)
 	 * flushes the remaining VTEPs without another DF election.
 	 */
 	RB_FOREACH_SAFE (es, zebra_es_rb_head, &zmh_info->es_rb_tree, es_next) {
-		if (!listcount(es->es_vtep_list))
-			continue;
+		bool went = false;
 
-		es_cnt++;
-		for (ALL_LIST_ELEMENTS(es->es_vtep_list, node, nnode, es_vtep))
+		for (ALL_LIST_ELEMENTS(es->es_vtep_list, node, nnode, es_vtep)) {
+			if (zebra_evpn_sweep_turn_over(left))
+				break;
+			if (!rib_session_is_stale(es_vtep->session, cut))
+				continue;
+			zebra_evpn_sweep_row_ends(left);
 			zebra_evpn_es_vtep_del(es, &es_vtep->vtep_ip);
+			went = true;
+		}
+		if (!went)
+			continue;
+		es_cnt++;
 		/*
 		 * zebra_evpn_es_vtep_del() does not touch ZEBRA_EVPNES_REMOTE.
 		 * After the last VTEP is gone the flag is still set; this

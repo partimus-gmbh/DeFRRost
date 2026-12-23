@@ -122,6 +122,7 @@ struct zebra_evpn_rcv_mac {
 	struct ethaddr mac;
 	struct zebra_evpn_rcv_path *paths; /* darr */
 	bool incomplete;		   /* bgpd had more paths than it sent */
+	uint32_t session;		   /* that said it, see rib_session_is_stale() */
 };
 
 /* A peer route BGP selected, see above. */
@@ -208,6 +209,13 @@ extern void zebra_evpn_rcv_remote_add(struct zebra_evpn *zevpn, const struct eth
  */
 extern bool zebra_evpn_rcv_names(struct zebra_evpn *zevpn, const struct ethaddr *mac,
 				 const struct ipaddr *ip, int64_t cut);
+
+/*
+ * What no session behind the cut said goes (rib_session_is_stale()): a route
+ * kept as at a withdrawal, the peers' paths for an IRB MAC. left: the rows it
+ * may still end, as in struct l2vni_walk_ctx.
+ */
+extern void zebra_evpn_rcv_sweep(struct zebra_evpn *zevpn, int64_t cut, unsigned int *left);
 
 /* BGP withdrew a peer route, see above. */
 extern void zebra_evpn_rcv_remote_del(struct zebra_evpn *zevpn, const struct ethaddr *mac,

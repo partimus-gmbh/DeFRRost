@@ -1590,6 +1590,10 @@ void zebra_evpn_cfg_cleanup(struct zebra_evpn *zevpn, void *ctxt)
 		zevpn->flood_ctrl = VXLAN_FLOOD_INHERIT_GLOBAL;
 	}
 
+	/* first the routes kept: the entries made of one go as at its withdrawal */
+	if (wctx->gr_stale_cleanup)
+		zebra_evpn_rcv_sweep(zevpn, wctx->stale_up_to, wctx->left);
+	/* then the entries without a route: from the kernel, or left while the device was down */
 	zebra_evpn_neigh_del_all(zevpn, 1, 0, DEL_REMOTE_NEIGH, wctx);
 	zebra_evpn_mac_del_all(zevpn, 1, 0, DEL_REMOTE_MAC | DEL_REMOTE_MAC_FROM_VTEP, wctx);
 	zebra_evpn_vtep_del_all(zevpn, 1, wctx);
