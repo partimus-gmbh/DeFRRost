@@ -4888,44 +4888,83 @@ static enum bgp_gr_table_hold bgp_gr_table_hold_get(struct bgp *bgp, afi_t afi, 
 }
 
 /*
- * The wait of a table opens, and nothing of an earlier end is left: zebra keeps
- * the routes of the table until it hears that it is complete. The caller sees to
- * what ends the wait.
+ * The one place where a wait opens: that of a table for its neighbors, or that
+ * of the second tier for the multihop ones. bgp_gr_wait_opens() says whether
+ * opener may. A table that opens has nothing left of an earlier end, and zebra
+ * keeps its routes until it hears that it is complete. End-of-RIBs or the timer
+ * end the wait, or nobody is waited for (no neighbors): the first tier is over
+ * at once and the caller selects. false: nothing opened.
  */
-void bgp_gr_table_open(struct bgp *bgp, afi_t afi, safi_t safi)
+bool bgp_gr_wait_open(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_opener opener,
+		      bool neighbors)
 {
 	struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
+	const struct bgp_gr_wait wait = {
+		.opened = gr_info->af_enabled,
+		.first_tier_over = gr_info->select_defer_over,
+		.first_timer_runs = event_is_scheduled(gr_info->t_select_deferral),
+		.second_tier_over = gr_info->select_defer_over_tier2,
+		.second_timer_runs = event_is_scheduled(gr_info->t_select_deferral_tier2),
+		.complete = gr_info->route_sync_tier2,
+		.own_wait_to_come = bgp_gr_own_wait_to_come(bgp, afi, safi),
+	};
+	const bool second = opener == BGP_GR_OPENER_SECOND_TIER;
 
-	bgp_gr_info_timers_cancel(gr_info);
-	gr_info->select_defer_over = false;
-	gr_info->select_defer_over_tier2 = false;
-	gr_info->select_defer_tier2_required = false;
-	gr_info->route_sync = false;
-	gr_info->route_sync_tier2 = false;
-	gr_info->af_enabled = true;
-	bgp->gr_route_sync_pending = true;
-	bgp_zebra_update(bgp, afi, safi, ZEBRA_CLIENT_ROUTE_UPDATE_PENDING);
+	/* no wait opens in an instance that ends, it would have no timer */
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) ||
+	    !bgp_gr_wait_opens(opener, &wait))
+		return false;
+
+	if (second) {
+		gr_info->select_defer_tier2_required = true;
+		(void)bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_select_deferral_tier2);
+	} else {
+		bgp_gr_info_timers_cancel(gr_info);
+		gr_info->select_defer_over = !neighbors;
+		gr_info->select_defer_over_tier2 = false;
+		gr_info->select_defer_tier2_required = false;
+		gr_info->route_sync = false;
+		gr_info->route_sync_tier2 = false;
+		gr_info->af_enabled = true;
+		bgp->gr_route_sync_pending = true;
+		bgp_zebra_update(bgp, afi, safi, ZEBRA_CLIENT_ROUTE_UPDATE_PENDING);
+		if (!neighbors)
+			return true;
+		(void)bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_select_deferral);
+	}
+
+	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
+		zlog_debug("%s: Started %spath-select deferral timer for %s, duration %ds",
+			   bgp->name_pretty, second ? "tier-2 " : "",
+			   get_afi_safi_str(afi, safi, false), bgp->select_defer_time);
+	frrtrace(5, frr_bgp, gr_deferral_timer_start, bgp->name_pretty, afi, safi,
+		 bgp->select_defer_time, second ? 2 : 1);
+	return true;
 }
 
 static void bgp_evpn_handle_deferred_bestpath_for_vrfs(void);
 
 /*
- * A graceful restarter without a peer to wait for: the wait of every table
- * opens and ends at once, and what the table deferred is selected. A table that
- * holds imports of EVPN routes stays pending until the EVPN wait has ended.
+ * The end of a load leaves a graceful restarter without a peer to wait for: the
+ * wait of every table that has not ended opens and ends at once, or ends if it
+ * is open, and what the table deferred is selected. A table that holds imports
+ * of EVPN routes stays pending until the EVPN wait has ended.
  */
 void bgp_gr_peerless_start(struct bgp *bgp)
 {
+	bool ends[AFI_MAX][SAFI_MAX] = {};
 	afi_t afi;
 	safi_t safi;
 
 	FOREACH_AFI_SAFI_GR (afi, safi) {
-		bgp_gr_table_open(bgp, afi, safi);
+		ends[afi][safi] = !bgp->gr_info[afi][safi].select_defer_over;
+		(void)bgp_gr_wait_open(bgp, afi, safi, BGP_GR_OPENER_LOAD, false);
 		bgp->gr_info[afi][safi].select_defer_over = true;
 	}
 
 	FOREACH_AFI_SAFI_GR (afi, safi)
-		bgp_do_deferred_path_selection(bgp, afi, safi);
+		if (ends[afi][safi])
+			bgp_do_deferred_path_selection(bgp, afi, safi);
 }
 
 static void bgp_gr_table_go_on(struct bgp *bgp, afi_t afi, safi_t safi, bool installation_wait_over)
@@ -5214,13 +5253,9 @@ static void bgp_evpn_handle_deferred_bestpath_for_vrfs(void)
 			}
 
 			/* the end of a wait still to come selects them */
-			if (bgp_gr_own_wait_to_come(bgp_vrf, afi, safi))
+			if (!bgp_gr_wait_open(bgp_vrf, afi, safi, BGP_GR_OPENER_EVPN_WAIT, false) &&
+			    !gr_info->af_enabled)
 				continue;
-
-			if (!gr_info->af_enabled) {
-				bgp_gr_table_open(bgp_vrf, afi, safi);
-				gr_info->select_defer_over = true;
-			}
 
 			if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
 				zlog_debug("%s: Starting GR route select timer for %s",

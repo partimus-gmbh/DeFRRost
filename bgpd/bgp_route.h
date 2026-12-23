@@ -17,6 +17,7 @@
 #include "bgp_rpki.h"
 #include "bgp_path.h"
 #include "bgp_copy.h"
+#include "bgp_gr_table.h"
 
 struct bgp_nexthop_cache;
 struct bgp_route_evpn;
@@ -1261,7 +1262,8 @@ extern int bgp_show_table_rd(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t
 			     enum bgp_show_type type, void *output_arg,
 			     uint16_t show_flags);
 
-extern void bgp_gr_table_open(struct bgp *bgp, afi_t afi, safi_t safi);
+extern bool bgp_gr_wait_open(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_opener opener,
+			     bool neighbors);
 extern void bgp_gr_installation_wait_over(struct bgp *bgp, afi_t afi, safi_t safi);
 extern void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi);
 extern bool bgp_gr_evpn_wait_ended(void);

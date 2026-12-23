@@ -1015,45 +1015,10 @@ void bgp_gr_info_timers_cancel(struct graceful_restart_info *gr_info)
 	bgp_gr_timer_cancel(&gr_info->t_route_select);
 }
 
-/*
- * Start the tier-2 selection deferral timer thread for the specified AFI, SAFI,
- * mark peers from whom we need an EOR
- */
+/* The wait for the End-of-RIBs of the multihop neighbors, bounded by a timer. */
 void bgp_start_tier2_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi)
 {
-	struct graceful_restart_info *gr_info = &(bgp->gr_info[afi][safi]);
-
-	/*
-	 * A tier that has ended does not open again in this wait, however often
-	 * the End-of-RIBs are looked at: a multihop peer that stays away would
-	 * hold the table back for as long as it is away.
-	 */
-	if (gr_info->select_defer_over_tier2 || gr_info->route_sync_tier2)
-		return;
-
-	/*
-	 * tier-2 deferral timer is already running
-	 */
-	if (event_is_scheduled(gr_info->t_select_deferral_tier2)) {
-		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-			zlog_debug("%s: tier-2 path-select deferral timer for %s, duration %d is running",
-				   bgp->name_pretty, get_afi_safi_str(afi, safi, false),
-				   bgp->select_defer_time);
-		return;
-	}
-
-	if (!bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_select_deferral_tier2))
-		return;
-
-	gr_info->select_defer_tier2_required = true;
-
-	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-		zlog_debug("%s: Started tier-2 path-select deferral timer for %s, duration %ds",
-			   bgp->name_pretty, get_afi_safi_str(afi, safi, false),
-			   bgp->select_defer_time);
-
-	frrtrace(5, frr_bgp, gr_deferral_timer_start, bgp->name_pretty, afi, safi,
-		 bgp->select_defer_time, 2);
+	(void)bgp_gr_wait_open(bgp, afi, safi, BGP_GR_OPENER_SECOND_TIER, true);
 }
 
 /* Selection deferral timer processing function */
@@ -1915,30 +1880,6 @@ static void bgp_gr_evaluate_mix_peer_type(struct bgp *bgp)
 }
 
 /*
- * Start the selection deferral timer thread for the specified AFI, SAFI,
- * mark peers from whom we need an EOR and inform zebra
- */
-static void bgp_start_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi,
-				     struct graceful_restart_info *gr_info)
-{
-	/* no wait opens in an instance that ends, it would have no timer */
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
-		return;
-
-	/* also one that ended while no neighbor with the family was up */
-	bgp_gr_table_open(bgp, afi, safi);
-	(void)bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_select_deferral);
-
-	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-		zlog_debug("%s: Started path-select deferral timer for %s, duration %ds",
-			   bgp->name_pretty, get_afi_safi_str(afi, safi, false),
-			   bgp->select_defer_time);
-
-	frrtrace(5, frr_bgp, gr_deferral_timer_start, bgp->name_pretty, afi, safi,
-		 bgp->select_defer_time, 1);
-}
-
-/*
  * A load of the configuration has ended: the tables that wait for End-of-RIB
  * begin to. A first tier that has ended stays so: its End-of-RIBs came before
  * the load's end, or in an earlier wait, and no neighbor sends another one
@@ -1946,15 +1887,11 @@ static void bgp_start_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi,
  */
 void bgp_gr_start_all_deferral_timers(struct bgp *bgp)
 {
-	struct graceful_restart_info *gr_info;
 	afi_t afi;
 	safi_t safi;
 
-	FOREACH_AFI_SAFI_GR (afi, safi) {
-		gr_info = &(bgp->gr_info[afi][safi]);
-		if (!gr_info->select_defer_over && !event_is_scheduled(gr_info->t_select_deferral))
-			bgp_start_deferral_timer(bgp, afi, safi, gr_info);
-	}
+	FOREACH_AFI_SAFI_GR (afi, safi)
+		(void)bgp_gr_wait_open(bgp, afi, safi, BGP_GR_OPENER_LOAD, true);
 }
 
 static void bgp_gr_process_peer_up_ignore(struct bgp *bgp, struct peer *peer)
@@ -1979,7 +1916,6 @@ static void bgp_gr_process_peer_up_include(struct bgp *bgp, struct peer *peer)
 {
 	afi_t afi;
 	safi_t safi;
-	struct graceful_restart_info *gr_info;
 
 	/*
 	 * If peer has not restarted and is potentially a valid Helper,
@@ -1997,14 +1933,11 @@ static void bgp_gr_process_peer_up_include(struct bgp *bgp, struct peer *peer)
 			UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
 		} else {
 			SET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
-			gr_info = &(bgp->gr_info[afi][safi]);
 			/*
 			 * A family that ended its wait before it opened one
 			 * (no peer that negotiated it was up) opens it now.
 			 */
-			if (!event_is_scheduled(gr_info->t_select_deferral) &&
-			    (!gr_info->select_defer_over || !gr_info->af_enabled))
-				bgp_start_deferral_timer(bgp, afi, safi, gr_info);
+			(void)bgp_gr_wait_open(bgp, afi, safi, BGP_GR_OPENER_NEIGHBOR, true);
 		}
 	}
 }
