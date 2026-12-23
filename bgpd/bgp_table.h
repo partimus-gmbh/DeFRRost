@@ -157,10 +157,14 @@ struct bgp_dest {
 
 	STAILQ_ENTRY(bgp_dest) pq;
 
+	/* the entry of the queue to zebra, while there is something to tell */
 	struct bgp_bp_install_node *za_inode;
-	struct bgp_path_info *za_bgp_pi;
-	struct evpn_bd *za_vpn;
-	bool za_is_sync;
+	/*
+	 * The table zebra was last told to install the route in, 0 for the
+	 * one of the VRF. Not for an EVPN route.
+	 */
+	uint32_t za_table;
+	bool za_told;
 
 	uint64_t version;
 
@@ -180,9 +184,7 @@ struct bgp_dest {
 #define BGP_NODE_FIB_INSTALLED          (1 << 6)
 #define BGP_NODE_LABEL_REQUESTED        (1 << 7)
 #define BGP_NODE_SOFT_RECONFIG (1 << 8)
-#define BGP_NODE_PROCESS_CLEAR (1 << 9)
-#define BGP_NODE_SCHEDULE_FOR_INSTALL	(1 << 10)
-#define BGP_NODE_SCHEDULE_FOR_DELETE	(1 << 11)
+#define BGP_NODE_PROCESS_CLEAR		(1 << 9)
 #define BGP_NODE_NHT_RESOLVED_NODE	(1 << 12)
 #define BGP_NODE_ZEBRA_ANNOUNCE_EARLY	(1 << 13)
 #define BGP_NODE_SELECT_PENDING		(1 << 14)
