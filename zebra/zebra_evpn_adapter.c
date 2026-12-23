@@ -921,7 +921,10 @@ struct zevpn_dev {
 	/* a VXLAN device in a bridge: its VLANs, and its place in port_parts */
 	struct zevpn_port_part *port;
 	unsigned int port_at;
-	/* the counter was at its end when the attachment changed */
+	/*
+	 * the counter was at its end when the attachment changed: the record
+	 * keeps an attachment that is over, so it has no port any more
+	 */
 	bool port_refused;
 };
 
@@ -1127,10 +1130,8 @@ static void port_follow(struct zevpn_dev *dev, enum zevpn_dev_class dev_class)
 	case ZEVPN_DEV_RENAMED:
 	case ZEVPN_DEV_UPDATED:
 	case ZEVPN_DEV_UNCHANGED:
-		dev->port_refused = false;
 		break;
 	case ZEVPN_DEV_EXHAUSTED:
-		/* the record has the attachment from before */
 		dev->port_refused = true;
 		break;
 	case ZEVPN_DEV_ENDED:
