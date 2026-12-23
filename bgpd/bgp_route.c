@@ -7959,11 +7959,8 @@ static wq_item_status bgp_clear_route_node(struct work_queue *wq, void *data)
 	/* It is possible that we have multiple paths for a prefix from a peer
 	 * if that peer is using AddPath.
 	 */
-	bgp_path_walk_start(&walk, dest);
+	bgp_path_walk_start_peer(&walk, dest, peer);
 	while ((pi = bgp_path_walk_next(&walk))) {
-		if (pi->peer != peer)
-			continue;
-
 		/* graceful restart STALE flag set.
 		 * Note: we intentionally do NOT check for BGP_PATH_STALE here.
 		 * A route may already be stale (e.g., from a prior enhanced
@@ -8151,29 +8148,31 @@ static void bgp_clear_route_table(struct peer *peer, afi_t afi, safi_t safi,
 			assert(dest);
 		}
 
-		bgp_path_walk_start(&walk, dest);
-		while ((pi = bgp_path_walk_next(&walk))) {
-			if (pi->peer != peer)
+		if (!force) {
+			struct bgp_clear_node_queue *cnq;
+
+			/* the queue walks the paths of peer, one of them is enough here */
+			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+				if (pi->peer == peer)
+					break;
+			if (!pi)
 				continue;
 
-			if (force) {
-				dest = bgp_path_info_reap(dest, pi);
-				assert(dest);
-			} else {
-				struct bgp_clear_node_queue *cnq;
+			/* both unlocked in bgp_clear_node_queue_del */
+			bgp_table_lock(bgp_dest_table(dest));
+			bgp_dest_lock_node(dest);
+			cnq = XCALLOC(MTYPE_BGP_CLEAR_NODE_QUEUE,
+				      sizeof(struct bgp_clear_node_queue));
+			cnq->dest = dest;
+			cnq->disposition = disposition;
+			work_queue_add(peer->clear_node_queue, cnq);
+			continue;
+		}
 
-				/* both unlocked in bgp_clear_node_queue_del */
-				bgp_table_lock(bgp_dest_table(dest));
-				bgp_dest_lock_node(dest);
-				cnq = XCALLOC(
-					MTYPE_BGP_CLEAR_NODE_QUEUE,
-					sizeof(struct bgp_clear_node_queue));
-				cnq->dest = dest;
-				cnq->disposition = disposition;
-				work_queue_add(peer->clear_node_queue, cnq);
-				bgp_path_walk_end(&walk);
-				break;
-			}
+		bgp_path_walk_start_peer(&walk, dest, peer);
+		while ((pi = bgp_path_walk_next(&walk))) {
+			dest = bgp_path_info_reap(dest, pi);
+			assert(dest);
 		}
 	}
 	return;
@@ -8565,10 +8564,8 @@ void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 
 			/* look for neighbor in tables */
 			for (rm = bgp_table_top(table); rm; rm = bgp_route_next(rm)) {
-				bgp_path_walk_start(&walk, rm);
+				bgp_path_walk_start_peer(&walk, rm, peer);
 				while ((pi = bgp_path_walk_next(&walk))) {
-					if (pi->peer != peer)
-						continue;
 					if (CHECK_FLAG(
 						    peer->af_sflags[afi][safi],
 						    PEER_STATUS_LLGR_WAIT) &&
@@ -8613,10 +8610,8 @@ void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 
 		for (dest = bgp_table_top(peer->bgp->rib[afi][rib_safi]); dest;
 		     dest = bgp_route_next(dest)) {
-			bgp_path_walk_start(&walk, dest);
+			bgp_path_walk_start_peer(&walk, dest, peer);
 			while ((pi = bgp_path_walk_next(&walk))) {
-				if (pi->peer != peer)
-					continue;
 				if (CHECK_FLAG(peer->af_sflags[afi][safi],
 					       PEER_STATUS_LLGR_WAIT) &&
 				    bgp_attr_get_community(pi->attr) &&
