@@ -1951,6 +1951,82 @@ static int netlink_request_vlan(const struct netlink_table *t, struct netlink_re
 }
 
 /*
+ * The VLANs of one port, the interface t->arg, without strict checking on
+ * the socket and without the attribute that asks for statistics.
+ */
+static int netlink_request_port_vlans(const struct netlink_table *t, struct netlink_read *rd)
+{
+	struct {
+		struct nlmsghdr n;
+		struct br_vlan_msg bvm;
+	} req = {};
+
+	req.n.nlmsg_type = t->type;
+	req.n.nlmsg_flags = NLM_F_ROOT | NLM_F_MATCH | NLM_F_REQUEST;
+	req.n.nlmsg_len = NLMSG_LENGTH(sizeof(req.bvm));
+	req.bvm.family = t->family;
+	req.bvm.ifindex = t->arg;
+
+	return netlink_request(t->nl, &req, rd);
+}
+
+/* Only copies: what the messages say is for the main pthread to judge. */
+static int netlink_port_vlans_keep(struct nlmsghdr *h, int startup, void *arg)
+{
+	dplane_port_vlan_dump_add(arg, h);
+	return 0;
+}
+
+/* No other port is started once the reads of a context took this long. */
+#define PORT_VLAN_READ_USEC 3000
+
+void kernel_read_port_vlans(struct zebra_dplane_ctx *ctx)
+{
+	const struct zebra_dplane_info *dp_info = dplane_ctx_get_ns(ctx);
+	struct netlink_table t = {
+		.what = "a port's VLANs",
+		.nl = kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx)),
+		.dp_info = dp_info,
+		.seq = dp_info->seq,
+		.request = netlink_request_port_vlans,
+		.family = AF_BRIDGE,
+		.type = RTM_GETVLAN,
+		.filter = netlink_port_vlans_keep,
+		.once = true,
+	};
+	struct dplane_port_vlan *ports;
+	struct timeval began, now;
+	unsigned int count;
+
+	/* no socket: no port is reached */
+	if (!t.nl)
+		return;
+
+	ports = dplane_ctx_get_port_vlans(ctx, &count);
+	monotime(&began);
+	for (unsigned int i = 0; i < count; i++) {
+		monotime(&now);
+		if (i && timeval_elapsed(now, began) >= PORT_VLAN_READ_USEC)
+			break;
+		ports[i].began = now;
+		t.arg = ports[i].ask.ifindex;
+		for (int n = 0; n < DPLANE_PORT_VLAN_READS; n++) {
+			struct dplane_port_vlan_dump *dump = &ports[i].reads[n];
+
+			t.seq = dp_info->seq + i * DPLANE_PORT_VLAN_READS + n;
+			t.filter_arg = dump;
+			t.answered = &dump->answered;
+			dump->asked = true;
+			dump->err = netlink_table_read(&t);
+			/* one failed read fails the pair */
+			if (dump->err)
+				break;
+		}
+	}
+	dplane_ctx_set_port_vlan_read_usec(ctx, monotime_since(&began, NULL));
+}
+
+/*
  * The VLANs of the bridge ports, read at startup only. A kernel without
  * the request (before 5.6) or without the bridge module has none.
  */
