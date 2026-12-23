@@ -1502,8 +1502,8 @@ void bgp_model_evpn_decl_walks(size_t *bds, size_t *ipvrfs)
 /*
  * The bridge domains new declares (darr), in the order of the tree. The
  * tenant is the vpls's vrf leaf, the VRF the one of the entry it is routed
- * in (bgp_model_bd_tenant(): vrf default for a pure layer 2 bridge
- * domain). A change of the tenant or of its VRF is a new declaration for
+ * in (bgp_model_bd_tenant()), the default one for a layer 2 only bridge
+ * domain, whose SVI if any belongs there. A change of the tenant or of its VRF is a new declaration for
  * the VNI: its object is retired and made again (bgp_model_evpn_release()).
  */
 static struct mevpn_decl *mevpn_decls(const struct lyd_node *new)
