@@ -1771,6 +1771,7 @@ struct seen_by {
 	struct zevpn_dp_dev devs[DEVS];
 	struct zevpn_dp_facts facts;
 	struct zebra_tc_look looks[DEVS];
+	int64_t records[DEVS];
 	struct zevpn_dp_pass pass;
 	struct zevpn_dp_evidence evidence;
 	struct zevpn_dp_loop loop;
@@ -1789,6 +1790,7 @@ static void view_make(struct seen_by *v, const struct scene *s)
 			v->devs[v->facts.dev_count++] = dev;
 		if (s->arrived == dev.ifindex)
 			continue;
+		v->records[v->pass.look_count] = s->devs[i].record;
 		v->looks[v->pass.look_count] = s->looks[i];
 		if (fault == FAULT_FAILED_LOOK_SHOWS_NONE)
 			v->looks[v->pass.look_count].error = 0;
@@ -1800,6 +1802,7 @@ static void view_make(struct seen_by *v, const struct scene *s)
 	v->pass.began = s->now - 1000;
 	v->pass.ended = s->now;
 	v->pass.looks = v->looks;
+	v->pass.records = v->records;
 	v->evidence.qdiscs = s->evidence.qdiscs;
 	for (unsigned int i = 0; i < darr_len(s->evidence.devs); i++) {
 		darr_push(v->evidence.devs, s->evidence.devs[i]);

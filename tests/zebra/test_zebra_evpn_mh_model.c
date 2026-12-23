@@ -883,6 +883,12 @@ void mdl_book_topo(struct mdl_book *book, const struct mdl_topo *t, const struct
 {
 	unsigned int e, i;
 
+	/* another device has the number: a put for the one before can hit it */
+	for (i = 1; i < MDL_DEVS; i++)
+		if (t->links[i].kind != MDL_NO_DEVICE && book->devs[i].count &&
+		    book->devs[i].looked != t->links[i].made)
+			book->devs[i].everything = true;
+
 	for (e = 0; e < MDL_ES; e++) {
 		ifindex_t port = node->es[e].port, bridge;
 

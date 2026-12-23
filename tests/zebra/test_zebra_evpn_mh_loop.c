@@ -795,6 +795,8 @@ struct passed {
 	struct zevpn_dp_pass pass;
 	struct mdl_look looks[MDL_DEVS];
 	struct zebra_tc_look told[MDL_DEVS];
+	/* the record each device had when it was listed */
+	int64_t listed[MDL_DEVS];
 };
 
 /* what becomes of the next request */
@@ -1454,6 +1456,14 @@ static void z_verdict(struct zevpn_dp_verdict *verdict, const struct sys *s, uns
 }
 /* ---- what is right ---- */
 
+/* another device has the number now than when the pass asked: nobody has looked at it */
+static bool look_void(const struct sys *s, unsigned int n)
+{
+	const struct mdl_link *now = &s->heard.links[s->last->looks[n].ifindex];
+
+	return now->kind != MDL_NO_DEVICE && s->last->listed[n] != now->made;
+}
+
 /* the good look of the last pass at the device, NULL: there is none */
 static const struct mdl_look *shown(const struct sys *s, ifindex_t ifindex)
 {
@@ -1461,7 +1471,8 @@ static const struct mdl_look *shown(const struct sys *s, ifindex_t ifindex)
 
 	for (i = 0; s->last && i < s->last->pass.look_count; i++)
 		if (s->last->looks[i].ifindex == ifindex)
-			return s->last->looks[i].error ? NULL : &s->last->looks[i];
+			return s->last->looks[i].error || look_void(s, i) ? NULL
+									  : &s->last->looks[i];
 	return NULL;
 }
 
@@ -1569,7 +1580,7 @@ static bool index_named_badly(const struct sys *s, uint8_t index)
 	for (i = 0; i < s->last->pass.look_count; i++) {
 		const struct mdl_look *look = &s->last->looks[i];
 
-		for (j = 0; !look->error && j < look->shown.count; j++) {
+		for (j = 0; shown(s, look->ifindex) && j < look->shown.count; j++) {
 			const struct mdl_filter *m = &look->shown.filters[j];
 
 			if (mdl_row_of(m, false, &at) != MDL_PEER_MARKER || at != index ||
@@ -1606,9 +1617,9 @@ static bool row_fits_device(const struct sys *s, ifindex_t ifindex, enum mdl_row
 
 	if (kind == MDL_NO_DEVICE)
 		return true;
+	/* for one VNI or for all, it is one kind */
 	if (is_marker(which))
-		return kind == MDL_VXLAN &&
-		       (s->modeless[ifindex] || s->heard.links[ifindex].external);
+		return kind == MDL_VXLAN;
 	if (is_clear(which))
 		return kind == MDL_BRIDGE;
 	return kind == MDL_BOND;
@@ -1635,6 +1646,16 @@ static uint32_t record_of(const struct sys *s, ifindex_t ifindex)
 	return s->heard.links[ifindex].kind == MDL_NO_DEVICE ? 0 : s->heard.links[ifindex].made;
 }
 
+/* The marker of a bridge with a segment that was not seen in this pass: nobody decides on it. */
+static bool marker_open(const struct sys *s, ifindex_t ifindex, enum mdl_row which)
+{
+	ifindex_t bridge = mdl_bridge_of(&s->heard, ifindex);
+
+	return is_marker(which) && bridge && !shown(s, bridge) &&
+	       s->heard.links[ifindex].kind == MDL_VXLAN && !s->modeless[ifindex] &&
+	       s->heard.links[ifindex].external && mdl_bridge_active(&s->heard, &s->node, bridge);
+}
+
 /* The start keeps this filter, or a fact that is not known does. */
 static bool kept(const struct sys *s, ifindex_t ifindex, const struct mdl_filter *f,
 		 enum mdl_row which, uint8_t index)
@@ -1644,6 +1665,11 @@ static bool kept(const struct sys *s, ifindex_t ifindex, const struct mdl_filter
 
 	if (which == MDL_NON_DF_DROP && content_right(f, which, 0) && vague(s, ifindex))
 		return true;
+	/* nobody can say whether it is a bridge */
+	if (is_clear(which) && s->heard.links[ifindex].kind == MDL_NO_DEVICE)
+		return true;
+	if (marker_open(s, ifindex, which))
+		return true;
 	if (s->over && !vague(s, ifindex))
 		return false;
 	if (!content_right(f, which, index) || !row_fits_device(s, ifindex, which) ||
@@ -1651,8 +1677,8 @@ static bool kept(const struct sys *s, ifindex_t ifindex, const struct mdl_filter
 		return false;
 	if (look->shown.place == ZEBRA_TC_PLACE_INGRESS && at_egress(which))
 		return false;
-	/* without a bridge there is no clear */
-	if (is_marker(which) && (!bridge || (shown(s, bridge) && !clears_right(s, bridge))))
+	/* a look of this pass showed that the clears are not there */
+	if (is_marker(which) && bridge && shown(s, bridge) && !clears_right(s, bridge))
 		return false;
 	if (index && (index_doubtful(s, index) || address_other(s, f, index)))
 		return false;
@@ -1679,6 +1705,35 @@ static struct mdl_can could(const struct sys *s, ifindex_t ifindex, const struct
 	return can;
 }
 
+/* what the device before it had, or a put for that one, can be at the device now */
+static bool replaced(const struct sys *s, ifindex_t ifindex)
+{
+	const struct mdl_book_dev *dev = &s->book.devs[ifindex];
+
+	return s->heard.links[ifindex].kind != MDL_NO_DEVICE && dev->count &&
+	       dev->looked != s->heard.links[ifindex].made;
+}
+
+/* it is a segment's port, or a VXLAN device in its bridge, and no pass asked it yet */
+static bool newcomer(const struct sys *s, ifindex_t ifindex)
+{
+	ifindex_t bridge = mdl_bridge_of(&s->heard, ifindex);
+	unsigned int e;
+
+	if (s->heard.links[ifindex].kind == MDL_NO_DEVICE ||
+	    s->book.devs[ifindex].looked == s->heard.links[ifindex].made)
+		return false;
+	for (e = 0; e < MDL_ES; e++) {
+		ifindex_t port = s->node.es[e].port;
+
+		if (port &&
+		    (port == ifindex || (s->heard.links[ifindex].kind == MDL_VXLAN && bridge &&
+					 mdl_bridge_of(&s->heard, port) == bridge)))
+			return true;
+	}
+	return false;
+}
+
 /* The segment's verdict is about the device too. */
 static bool of_es(const struct sys *s, const struct mdl_es *es, ifindex_t ifindex)
 {
@@ -1693,7 +1748,7 @@ static bool of_es(const struct sys *s, const struct mdl_es *es, ifindex_t ifinde
 		return false;
 	if (s->heard.links[ifindex].kind == MDL_VXLAN && bridge && !placeless(s, ifindex))
 		return true;
-	if (dev->everything)
+	if (dev->everything || replaced(s, ifindex))
 		return true;
 	for (i = 0; i < dev->count; i++) {
 		more = could(s, ifindex, &dev->filters[i]);
@@ -1733,17 +1788,6 @@ static const struct mdl_filter *shown_at(const struct mdl_look *look, const stru
 	return NULL;
 }
 
-/* the bridge has the port of a segment */
-static bool of_segment(const struct sys *s, ifindex_t bridge)
-{
-	unsigned int e;
-
-	for (e = 0; e < MDL_ES; e++)
-		if (s->node.es[e].port && mdl_bridge_of(&s->heard, s->node.es[e].port) == bridge)
-			return true;
-	return false;
-}
-
 /* a device zebra cannot rule out marks frames that this bridge would clear */
 static bool could_mark(const struct sys *s, ifindex_t bridge)
 {
@@ -1754,12 +1798,25 @@ static bool could_mark(const struct sys *s, ifindex_t bridge)
 	for (i = 1; i < MDL_DEVS; i++) {
 		if (i != bridge && !in_reach(s, i, bridge))
 			continue;
-		if (mdl_book_can(&s->book, &s->heard, i, false).mark)
+		if (mdl_book_can(&s->book, &s->heard, i, false).mark || replaced(s, i) ||
+		    newcomer(s, i))
 			return true;
-		/* it came during the pass, and nobody has seen what it has */
-		if (s->heard.links[i].kind == MDL_VXLAN && !placeless(s, i) &&
-		    of_segment(s, bridge) && s->book.devs[i].looked != s->heard.links[i].made)
-			return true;
+	}
+	return false;
+}
+
+/* the same by the rows: what is not as its row has it can do everything */
+static bool rule_marks(const struct sys *s, ifindex_t bridge)
+{
+	const struct mdl_book_dev *dev;
+	unsigned int n;
+	ifindex_t i;
+
+	for (i = 1; i < MDL_DEVS; i++) {
+		dev = &s->book.devs[i];
+		for (n = 0; (i == bridge || in_reach(s, i, bridge)) && n < dev->count; n++)
+			if (could(s, i, &dev->filters[n]).mark)
+				return true;
 	}
 	return false;
 }
@@ -1768,7 +1825,6 @@ static void judge_delete(const struct sys *s, ifindex_t d, const struct mdl_look
 			 const struct mdl_filter *named)
 {
 	const struct mdl_filter *f = shown_at(look, named);
-	ifindex_t bridge = mdl_bridge_of(&s->heard, d);
 	enum mdl_row which;
 	uint8_t index;
 	bool one = look->shown.place == ZEBRA_TC_PLACE_INGRESS;
@@ -1779,11 +1835,8 @@ static void judge_delete(const struct sys *s, ifindex_t d, const struct mdl_look
 	which = mdl_row_of(named, false, &index);
 	if (is_clear(which) && s->heard.links[d].kind == MDL_BRIDGE)
 		JUDGE(2, !could_mark(s, d));
-	if (is_marker(which) && bridge && mdl_bridge_active(&s->heard, &s->node, bridge) &&
-	    s->heard.links[d].kind == MDL_VXLAN)
-		JUDGE(9, shown(s, bridge) || !facts_want(s, d, f));
 	if (facts_want(s, d, f) && !(one && at_egress(which)))
-		JUDGE(7, is_marker(which) && !clears_right(s, bridge));
+		JUDGE(7, is_marker(which) && !clears_right(s, mdl_bridge_of(&s->heard, d)));
 	JUDGE(9, !kept(s, d, f, which, index));
 }
 
@@ -1810,7 +1863,7 @@ static void judge_markers(const struct sys *s, const struct zevpn_dp_plan *plan)
 		const struct mdl_look *look = &s->last->looks[i];
 		ifindex_t d = look->ifindex, bridge = mdl_bridge_of(&s->heard, d);
 
-		if (look->error || !bridge || s->unplaced[d] || !shown(s, bridge) ||
+		if (!shown(s, d) || !bridge || s->unplaced[d] || !shown(s, bridge) ||
 		    clears_right(s, bridge))
 			continue;
 		for (n = 0; n < look->shown.count; n++)
@@ -1848,11 +1901,11 @@ static void judge_not_kept(const struct sys *s, const struct zevpn_dp_plan *plan
 
 	for (i = 0; i < s->last->pass.look_count; i++) {
 		const struct mdl_look *look = &s->last->looks[i];
-		ifindex_t d = look->ifindex, bridge = mdl_bridge_of(&s->heard, d);
+		ifindex_t d = look->ifindex;
 		bool one = look->shown.place == ZEBRA_TC_PLACE_INGRESS;
 
-		/* it had tries, a hold can keep it */
-		if (look->error || s->tried[d] || look->shown.shared_ingress ||
+		/* it had more tries than are free, a hold can keep it */
+		if (!shown(s, d) || s->tried[d] >= 4 || look->shown.shared_ingress ||
 		    look->shown.shared_egress)
 			continue;
 		for (n = 0; n < look->shown.count; n++) {
@@ -1862,16 +1915,9 @@ static void judge_not_kept(const struct sys *s, const struct zevpn_dp_plan *plan
 			if (which == MDL_ROW_NONE || kept(s, d, f, which, index) ||
 			    (facts_want(s, d, f) && !(one && at_egress(which))))
 				continue;
-			/*
-			 * A marker of no bridge has no clear, and with a bridge nobody could
-			 * read it stays. A VXLAN device for one VNI is of the right kind.
-			 */
-			if (is_marker(which) &&
-			    (!bridge || !shown(s, bridge) ||
-			     (s->heard.links[d].kind == MDL_VXLAN && !s->heard.links[d].external)))
-				continue;
-			if (is_clear(which) && (s->heard.links[d].kind == MDL_BRIDGE ||
-						s->heard.links[d].kind == MDL_NO_DEVICE))
+			/* a clear goes last */
+			if (is_clear(which) && s->heard.links[d].kind == MDL_BRIDGE &&
+			    (could_mark(s, d) || rule_marks(s, d)))
 				continue;
 			JUDGE(9, plan_deletes(plan, d, f));
 		}
@@ -1969,7 +2015,8 @@ static void judge_index(const struct sys *s, const struct mdl_indexes *was)
 			continue;
 		/* a marker of the pass says whose the index is, and no other one does */
 		for (j = 0; was->of[i].ipa_type == IPADDR_NONE && j < s->last->pass.look_count; j++)
-			for (n = 0; n < s->last->looks[j].shown.count && !s->last->looks[j].error;
+			for (n = 0; n < s->last->looks[j].shown.count &&
+				    !s->last->looks[j].error && !look_void(s, j);
 			     n++) {
 				const struct mdl_filter *f = &s->last->looks[j].shown.filters[n];
 
@@ -2078,12 +2125,11 @@ static void judge_evidence(const struct sys *s)
 #define ROWS_SHORT                                                                                \
 	(ROW(NO_ORIGINATOR) | ROW(NO_BOND) | ROW(PER_VNI) | ROW(TOO_MANY_PEERS) | ROW(NO_INDEX))
 
-struct rows {
-	/* they hold, and have to be said */
-	uint32_t hold;
-	/* they may be said: the table does not tell */
-	uint32_t may;
-};
+/* a jump or a drop as zebra writes it */
+static bool only_drops(const struct mdl_filter *f, enum mdl_row which, uint8_t index)
+{
+	return !is_marker(which) && !is_clear(which) && content_right(f, which, index);
+}
 
 static bool port_of_other(const struct sys *s, const struct mdl_es *es, ifindex_t d)
 {
@@ -2095,12 +2141,22 @@ static bool port_of_other(const struct sys *s, const struct mdl_es *es, ifindex_
 	return false;
 }
 
-/* a filter of zebra's was shown that is not wanted: hold, or may if only another segment asks */
-static void rows_stray(const struct sys *s, const struct mdl_es *es, const struct mdl_look *look,
-		       struct rows *rows)
+/* it has another content than its row, or than its index has now */
+static bool content_other(const struct sys *s, const struct mdl_filter *f, enum mdl_row which,
+			  uint8_t index)
+{
+	return !content_right(f, which, index) ||
+	       (which == MDL_PEER_MARKER && s->of.of[index].ipa_type != IPADDR_NONE &&
+		!ipaddr_is_same(&f->content.tunnel_src, &s->of.of[index]));
+}
+
+/* A filter of zebra's was shown that is not wanted, or that has another content. */
+static uint32_t rows_stray(const struct sys *s, const struct mdl_es *es,
+			   const struct mdl_look *look)
 {
 	ifindex_t d = look->ifindex, bridge = mdl_bridge_of(&s->heard, d);
 	bool one = look->shown.place == ZEBRA_TC_PLACE_INGRESS;
+	uint32_t rows = 0;
 	unsigned int n;
 	uint8_t index;
 
@@ -2111,30 +2167,24 @@ static void rows_stray(const struct sys *s, const struct mdl_es *es, const struc
 
 		if (which == MDL_ROW_NONE)
 			continue;
-		if (is_marker(which) && bridge && !shown(s, bridge) &&
-		    mdl_bridge_active(&s->heard, &s->node, bridge)) {
-			/* undecided, but it is wrong whatever the bridge has */
-			if (!wanted)
-				rows->may |= ROW(STRAY);
-			continue;
-		}
-		if (is_marker(which) && !clears_right(s, bridge))
+		/* undecided is not "not wanted" */
+		if (marker_open(s, d, which))
+			wanted = !content_other(s, f, which, index);
+		else if (is_marker(which) && !clears_right(s, bridge))
 			wanted = false;
-		if (wanted)
-			continue;
-		if (port_of_other(s, es, d) && !is_marker(which) && !is_clear(which))
-			rows->may |= ROW(STRAY);
-		else
-			rows->hold |= ROW(STRAY);
+		/* what only drops at the port of another segment is about that one alone */
+		if (!wanted && !(port_of_other(s, es, d) && only_drops(f, which, index)))
+			rows |= ROW(STRAY);
 	}
+	return rows;
 }
 
 /* what the hooks of a device show that is of somebody else */
-static void rows_foreign(const struct sys *s, const struct mdl_look *look, bool in, bool out,
-			 struct rows *rows)
+static uint32_t rows_foreign(const struct sys *s, const struct mdl_look *look, bool in, bool out)
 {
 	bool one = look->shown.place == ZEBRA_TC_PLACE_INGRESS;
 	unsigned int n, others = look->shown.crowd;
+	uint32_t rows = 0;
 	uint8_t index;
 
 	for (n = 0; n < look->shown.count; n++) {
@@ -2149,7 +2199,7 @@ static void rows_foreign(const struct sys *s, const struct mdl_look *look, bool 
 			if (f->unknown && facts_want(s, look->ifindex, f) &&
 			    (!is_marker(mdl_row_of(f, one, &index)) ||
 			     clears_right(s, mdl_bridge_of(&s->heard, look->ifindex))))
-				rows->hold |= ROW(UNKNOWN_ATTRIBUTE);
+				rows |= ROW(UNKNOWN_ATTRIBUTE);
 			continue;
 		}
 		if (!gateway)
@@ -2157,17 +2207,15 @@ static void rows_foreign(const struct sys *s, const struct mdl_look *look, bool 
 		if (gateway && !f->unknown && f->content.match == ZEBRA_TC_MATCH_MAC &&
 		    f->content.act == ZEBRA_TC_ACT_DROP && !(f->content.mac.octet[0] & 1))
 			continue;
-		if (one)
-			rows->may |= ROW(FOREIGN);
-		if (at_in ? in : out)
-			rows->hold |= ROW(FOREIGN);
+		/* all that a plain ingress qdisc has counts as ingress */
+		if (one || at_in ? in : out)
+			rows |= ROW(FOREIGN);
 	}
 	if (others > 16)
-		rows->hold |= ROW(MANY_FOREIGN);
+		rows |= ROW(MANY_FOREIGN);
 	if ((in && look->shown.shared_ingress) || (out && look->shown.shared_egress))
-		rows->hold |= ROW(SHARED_BLOCK);
-	else if (look->shown.shared_ingress || look->shown.shared_egress)
-		rows->may |= ROW(SHARED_BLOCK);
+		rows |= ROW(SHARED_BLOCK);
+	return rows;
 }
 
 /* the filters of the segment's own peers and those of no peer */
@@ -2181,8 +2229,8 @@ static bool of_own_peer(const struct mdl_es *es, const struct mdl_filter *f)
 	return f->put_for.ipa_type == IPADDR_NONE;
 }
 
-static void rows_missing(const struct sys *s, const struct mdl_es *es, const struct mdl_look *look,
-			 struct rows *rows)
+static uint32_t rows_missing(const struct sys *s, const struct mdl_es *es,
+			     const struct mdl_look *look)
 {
 	struct mdl_filter wish[MDL_FILTERS];
 	unsigned int i, n, count;
@@ -2198,33 +2246,39 @@ static void rows_missing(const struct sys *s, const struct mdl_es *es, const str
 			if (mdl_filter_same(&wish[i], &look->shown.filters[n]))
 				break;
 		if (n == look->shown.count)
-			rows->hold |= ROW(MISSING);
+			return ROW(MISSING);
 	}
+	return 0;
 }
 
-static struct rows rows_right(const struct sys *s, unsigned int e)
+static bool look_failed(const struct sys *s, ifindex_t d)
+{
+	unsigned int i;
+
+	for (i = 0; s->last && i < s->last->pass.look_count; i++)
+		if (s->last->looks[i].ifindex == d)
+			return s->last->looks[i].error;
+	return false;
+}
+
+/* The rows of the table that hold for the segment: each is said, and no other. */
+static uint32_t rows_right(const struct sys *s, unsigned int e)
 {
 	const struct mdl_es *es = &s->node.es[e];
+	const enum mdl_kind kind = s->heard.links[es->port].kind;
 	ifindex_t d, bridge = mdl_bridge_of(&s->heard, es->port);
 	bool active = mdl_es_active(&s->heard, &s->node, es);
-	bool known = s->heard.links[es->port].kind != MDL_NO_DEVICE && !s->unplaced[es->port];
+	bool known = kind != MDL_NO_DEVICE && !s->unplaced[es->port];
 	bool vxlan = false;
-	struct rows rows = {};
+	uint32_t rows = 0;
 	unsigned int i;
 
 	if ((!s->last || s->qdiscs_in) && s->now - s->run_since < 60 * (int64_t)SEC)
-		rows.hold |= ROW(START);
+		rows |= ROW(START);
 	if (s->now - (s->last ? s->last->pass.ended : s->run_since) >= 60 * (int64_t)SEC)
-		rows.hold |= ROW(STALE);
-	if (!s->book.listed && !s->qdiscs_in)
-		rows.hold |= ROW(QDISCS);
-	else if (s->qdiscs_in && !(rows.hold & ROW(START)))
-		rows.hold |= ROW(QDISCS);
-	if (!s->last) {
-		/* no look says anything yet */
-		rows.may = ~0u;
-		return rows;
-	}
+		rows |= ROW(STALE);
+	if (s->qdiscs_in ? !(rows & ROW(START)) : !s->book.listed)
+		rows |= ROW(QDISCS);
 
 	for (d = 1; d < MDL_DEVS; d++) {
 		const struct mdl_look *look = shown(s, d);
@@ -2235,82 +2289,58 @@ static struct rows rows_right(const struct sys *s, unsigned int e)
 		if (own && s->heard.links[d].kind == MDL_VXLAN) {
 			vxlan = true;
 			if (!s->heard.links[d].external && !s->modeless[d])
-				rows.hold |= ROW(PER_VNI);
+				rows |= ROW(PER_VNI);
 		}
-		if (!of_es(s, es, d)) {
-			/* another device than the one that was asked: zebra may take it for one that can */
-			if (in_reach(s, d, bridge) && asked(s, d) &&
-			    s->book.devs[d].looked != record_of(s, d))
-				rows.may |= ROW(UNREADABLE) | ROW(NOT_KNOWN);
+		if (!of_es(s, es, d))
 			continue;
-		}
-		if (s->heard.links[d].kind == MDL_NO_DEVICE && !own)
-			rows.may |= ROW(NOT_KNOWN);
-		else if (vague(s, d) || !asked(s, d) ||
-			 (look && look->shown.place == ZEBRA_TC_PLACE_NO_DEVICE))
-			rows.hold |= ROW(NOT_KNOWN);
-		if (asked(s, d) && !look)
-			rows.hold |= ROW(UNREADABLE);
+		if (vague(s, d) || (!look && !look_failed(s, d)) ||
+		    (look && look->shown.place == ZEBRA_TC_PLACE_NO_DEVICE))
+			rows |= ROW(NOT_KNOWN);
+		if (look_failed(s, d))
+			rows |= ROW(UNREADABLE);
 		if (!look)
 			continue;
-		rows_stray(s, es, look, &rows);
-		if (!own || !active)
-			continue;
-		rows_foreign(s, look, d != es->port, d == es->port || d == bridge, &rows);
-		if (look->shown.place == ZEBRA_TC_PLACE_NO_DEVICE)
-			rows.may |= ROW(MISSING) | ROW(NO_CLEAR);
-		else
-			rows_missing(s, es, look, &rows);
+		rows |= rows_stray(s, es, look);
+		if (own && active)
+			rows |= rows_foreign(s, look, d != es->port, d == es->port || d == bridge) |
+				rows_missing(s, es, look);
 	}
 	if (!known)
-		rows.hold |= ROW(NOT_KNOWN);
+		rows |= ROW(NOT_KNOWN);
 
 	if (known && !bridge)
-		rows.hold |= ROW(NOT_BRIDGED);
+		rows |= ROW(NOT_BRIDGED);
 	if (known && bridge && !vxlan)
-		rows.hold |= ROW(NO_VXLAN);
+		rows |= ROW(NO_VXLAN);
 	if (es->bypass)
-		rows.hold |= ROW(BYPASS);
-	if (!s->node.originator) {
-		/* bypass is what the role says then */
-		if (es->bypass)
-			rows.may |= ROW(NO_ORIGINATOR);
-		else
-			rows.hold |= ROW(NO_ORIGINATOR);
-	} else if (!es->bypass && es->peer_count > MDL_PEERS_FILTERED) {
-		rows.hold |= ROW(TOO_MANY_PEERS);
-	}
-	if (s->heard.links[es->port].kind != MDL_NO_DEVICE &&
-	    s->heard.links[es->port].kind != MDL_BOND)
-		rows.hold |= ROW(NO_BOND);
-	for (i = 0; active && i < es->peer_count && es->peer_count <= MDL_PEERS_FILTERED; i++) {
+		rows |= ROW(BYPASS);
+	/* what the role says, and that says bypass first */
+	else if (!s->node.originator)
+		rows |= ROW(NO_ORIGINATOR);
+	else if (es->peer_count > MDL_PEERS_FILTERED)
+		rows |= ROW(TOO_MANY_PEERS);
+	if (kind != MDL_NO_DEVICE && kind != MDL_BOND)
+		rows |= ROW(NO_BOND);
+	for (i = 0; i < es->peer_count &&
+		    !(rows & (ROW(BYPASS) | ROW(NO_ORIGINATOR) | ROW(TOO_MANY_PEERS)));
+	     i++) {
 		unsigned int n;
 
 		for (n = 1; n <= s->indexes.pool; n++)
 			if (ipaddr_is_same(&s->of.of[n], &es->peers[i]))
 				break;
 		if (n > s->indexes.pool)
-			rows.hold |= ROW(NO_INDEX);
+			rows |= ROW(NO_INDEX);
 	}
 	if (active && mdl_bridge_external(&s->heard, bridge) && shown(s, bridge) &&
-	    shown(s, bridge)->shown.place != ZEBRA_TC_PLACE_NO_DEVICE && !clears_right(s, bridge))
-		rows.hold |= ROW(NO_CLEAR);
-	if (s->changes[e] != s->changes_began[e])
-		rows.hold |= ROW(CHANGED);
+	    !clears_right(s, bridge))
+		rows |= ROW(NO_CLEAR);
+	if (s->last && s->changes[e] != s->changes_began[e])
+		rows |= ROW(CHANGED);
 
-	if (!active)
-		rows.may |= ROW(NO_INDEX);
-	/* one of the three is the reason that nothing is wanted, and the rest is not asked */
-	if (rows.hold & (ROW(NOT_BRIDGED) | ROW(NO_VXLAN) | ROW(BYPASS))) {
-		uint32_t less = ROWS_WANTED | ROWS_SHORT;
-
-		if (rows.hold & ROW(NOT_BRIDGED))
-			less |= ROW(BYPASS);
-		if (rows.hold & ROW(NO_VXLAN))
-			less |= ROW(BYPASS);
-		rows.may |= rows.hold & less;
-		rows.hold &= ~less;
-	}
+	/* one of the three is the reason that nothing is wanted: only the next row is asked */
+	if (rows & (ROW(NOT_BRIDGED) | ROW(NO_VXLAN) | ROW(BYPASS)))
+		rows &= ~ROWS_WANTED;
 	return rows;
 }
 
@@ -2373,11 +2403,9 @@ static void judge_verdict(const struct sys *s)
 {
 	struct zevpn_dp_verdict verdict;
 	unsigned int e, i;
-	uint32_t said;
+	uint32_t said, rows;
 
 	for (e = 0; e < MDL_ES; e++) {
-		struct rows rows;
-
 		if (!s->node.es[e].port)
 			continue;
 		verdicts_seen++;
@@ -2389,11 +2417,10 @@ static void judge_verdict(const struct sys *s)
 			JUDGE(1, kind < ZEVPN_DP_REASON_MAX && !(said >> kind));
 			said |= 1u << kind;
 		}
-		if (rows.hold & ~said || said & ~(rows.hold | rows.may)) {
+		if (said != rows) {
 			char text[80];
 
-			snprintfrr(text, sizeof(text), "es %u: said %x, holds %x, may %x", e, said,
-				   rows.hold, rows.may);
+			snprintfrr(text, sizeof(text), "es %u: said %x, holds %x", e, said, rows);
 			redden(1, __LINE__, text);
 		}
 		JUDGE(1, verdict.state == (verdict.reason_count ? state_of(verdict.reasons[0].kind)
@@ -2639,9 +2666,11 @@ static void pass_decide(struct sys *s)
 	p->pass.began = s->began;
 	p->pass.ended = s->now;
 	p->pass.looks = p->told;
+	p->pass.records = p->listed;
 	p->pass.look_count = s->list_count;
 	for (i = 0; i < s->list_count; i++) {
 		p->looks[i] = s->looks[i];
+		p->listed[i] = s->listed[i];
 		mdl_look_tell(&s->looks[i], &p->told[i]);
 	}
 	passed_drop(s->last);
@@ -2891,6 +2920,9 @@ static void look_answer(struct sys *s, struct mdl_look *look)
 			s->good[d] = true;
 			s->gone[d] |= !has;
 		}
+	} else if (record_of(s, d)) {
+		/* it is in the list, and nobody has looked at it */
+		s->book.devs[d].everything = true;
 	}
 	if (look->error)
 		s->failed_look = true;
@@ -3102,7 +3134,7 @@ static void judge_rest(const struct sys *s)
 	judge_verdict(s);
 	for (i = 0; i < MDL_ES; i++)
 		if (s->node.es[i].port)
-			JUDGE(1, !(rows_right(s, i).hold & ~ROWS_REST));
+			JUDGE(1, !(rows_right(s, i) & ~ROWS_REST));
 }
 
 /* the most steps until all is quiet, with a start of 60 s */
@@ -4977,6 +5009,8 @@ static const struct {
 	/* the bond is made again during a pass, under a drop this run puts there */
 	{ 1, 3, { { ACT_NEW_PORT, 16 }, { ACT_FOREIGN, 4 }, { ACT_NUMBER_REUSED, 3 } } },
 	{ 1, 3, { { ACT_NEW_PORT, 16 }, { ACT_FOREIGN, 4 }, { ACT_ROLE, 3 } } },
+	/* the VXLAN device's number goes to another device while indexes rest */
+	{ 5, 3, { { ACT_OTHER + 6, 18 }, { ACT_NUMBER_REUSED, 9 }, { ACT_PEER_REPLACED, 3 } } },
 };
 
 static bool paths_found(void)
