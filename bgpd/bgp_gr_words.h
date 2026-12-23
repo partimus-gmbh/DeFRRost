@@ -63,6 +63,12 @@ struct bgp_gr_item {
 /* The turn of a mark and that of an entry. Both free the item. */
 extern void bgp_gr_mark_turn(struct bgp_dest *dest);
 extern enum zclient_send_status bgp_gr_entry_turn(struct bgp_gr_item *item);
+/*
+ * Whether the neighbors of bgp may get End-of-RIB of a family: a neighbor throws
+ * away then what it did not get again. No: they are asked again when the answer
+ * changes (bgp_send_delayed_eor()).
+ */
+extern bool bgp_gr_end_of_rib_may_go(struct bgp *bgp, afi_t afi, safi_t safi);
 /* An item goes with its queue. */
 extern void bgp_gr_item_free(struct bgp_gr_item *item);
 

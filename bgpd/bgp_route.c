@@ -4941,6 +4941,31 @@ void bgp_gr_peerless_start(struct bgp *bgp)
 			bgp_do_deferred_path_selection(bgp, afi, safi);
 }
 
+/*
+ * The restart of bgpd ends when no instance has a table left that waits. What it
+ * held back from the neighbors goes now, whatever instance was the last one.
+ */
+static void bgp_gr_restart_check(void)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	if (!bgp_in_graceful_restart())
+		return;
+
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
+		if (bgp->gr_route_sync_pending)
+			return;
+
+	SET_FLAG(bm->flags, BM_FLAG_GR_COMPLETE);
+	bm->gr_completion_time = monotime(NULL);
+
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
+		bgp_send_delayed_eor(bgp);
+	/* no wait opens by the restart any more */
+	bgp_gr_words_ask();
+}
+
 static void bgp_gr_table_go_on(struct bgp *bgp, afi_t afi, safi_t safi, bool installation_wait_over)
 {
 	struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
@@ -4966,15 +4991,15 @@ static void bgp_gr_table_go_on(struct bgp *bgp, afi_t afi, safi_t safi, bool ins
 	}
 	bgp_gr_timer_cancel(&gr_info->t_fib_install);
 
-	bgp_send_delayed_eor(bgp);
-
-	/* zebra hears of it */
+	/* zebra and the neighbors hear of it */
 	if (hold == BGP_GR_HOLD_NONE) {
 		bgp->gr_info[afi][safi].route_sync_tier2 = true;
 		bgp_gr_words_completed(bgp, afi, safi);
 	}
 
 	bgp->gr_info[afi][safi].route_sync = true;
+	/* the updates of the table may go */
+	bgp_send_delayed_eor(bgp);
 	/*
 	 * If this instance is all done,
 	 * check for GR completion overall
@@ -4991,7 +5016,7 @@ static void bgp_gr_table_go_on(struct bgp *bgp, afi_t afi, safi_t safi, bool ins
 		bgp->gr_route_sync_pending = false;
 		/* Set bgp master GR COMPLETE flag */
 		frrtrace(3, frr_bgp, gr_update_complete, bgp->name_pretty, afi, safi);
-		bgp_update_gr_completion();
+		bgp_gr_restart_check();
 	}
 
 	/* the end of a deferral of the EVPN instance can end the EVPN wait */

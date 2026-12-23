@@ -57,6 +57,7 @@ enum bgp_cfg_result bgp_instance_gr_disable_eor_set(struct bgp *bgp)
 enum bgp_cfg_result bgp_instance_gr_disable_eor_unset(struct bgp *bgp)
 {
 	UNSET_FLAG(bgp->flags, BGP_FLAG_GR_DISABLE_EOR);
+	bgp_send_delayed_eor(bgp);
 	return BGP_CFG_OK;
 }
 

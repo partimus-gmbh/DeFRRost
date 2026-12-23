@@ -477,7 +477,8 @@ enum bgp_instance_type {
  * 2. GR is enabled and complete
  */
 #define BGP_SEND_EOR(bgp, afi, safi)                                                              \
-	(!CHECK_FLAG(bgp->flags, BGP_FLAG_GR_DISABLE_EOR) && !bgp_in_graceful_restart())
+	(!CHECK_FLAG(bgp->flags, BGP_FLAG_GR_DISABLE_EOR) && !bgp_in_graceful_restart() &&        \
+	 bgp_gr_end_of_rib_may_go(bgp, afi, safi))
 
 /*
  * Checks is tier1 or tier2 GR select deferral timer is
@@ -524,6 +525,9 @@ struct graceful_restart_info {
 	struct bgp_gr_word zebra_word;
 	/* and where it is on its way, NULL: in no queue */
 	struct bgp_gr_item *zebra_item;
+	/* the same for End-of-RIB to the neighbors, also of the VPN families */
+	struct bgp_gr_word neighbor_word;
+	struct bgp_gr_item *neighbor_item;
 	/* the mark behind the last selection, and that it had its turn */
 	struct bgp_gr_item *own_item;
 	bool own_served;
@@ -3929,30 +3933,6 @@ static inline bool bgp_is_graceful_restart_complete(void)
 	 */
 	return (CHECK_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART) &&
 		CHECK_FLAG(bm->flags, BM_FLAG_GR_COMPLETE));
-}
-
-static inline void bgp_update_gr_completion(void)
-{
-	struct listnode *node, *nnode;
-	struct bgp *bgp;
-
-	/*
-	 * Check and mark GR complete. This is done when deferred
-	 * path selection has been completed for all instances and
-	 * route-advertisement/EOR and route-sync with zebra has
-	 * been invoked.
-	 */
-	if (!CHECK_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART) ||
-	    CHECK_FLAG(bm->flags, BM_FLAG_GR_COMPLETE))
-		return;
-
-	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
-		if (bgp->gr_route_sync_pending)
-			return;
-	}
-
-	SET_FLAG(bm->flags, BM_FLAG_GR_COMPLETE);
-	bm->gr_completion_time = monotime(NULL);
 }
 
 static inline bool bgp_gr_is_forwarding_preserved(struct bgp *bgp)

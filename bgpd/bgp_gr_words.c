@@ -15,6 +15,7 @@
 #include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_zebra.h"
 
@@ -44,6 +45,17 @@ static struct graceful_restart_info *info_of(struct bgp *bgp, afi_t afi, safi_t 
 static bool zebra_has_table(afi_t afi, safi_t safi)
 {
 	return bgp_gr_supported_for_afi_safi(afi, safi) && safi != SAFI_UNREACH;
+}
+
+/*
+ * A neighbor hears End-of-RIB of a table behind its wait, and of the VPN tables,
+ * which have none, behind the routes of other tables that go there. Every other
+ * family waits for nothing.
+ */
+static bool neighbors_have_word(afi_t afi, safi_t safi)
+{
+	return bgp_gr_supported_for_afi_safi(afi, safi) ||
+	       (safi == SAFI_MPLS_VPN && afi != AFI_L2VPN);
 }
 
 /* zebra knows one L2VPN EVPN table, that of the EVPN instance */
@@ -122,7 +134,8 @@ static bool own_ended(struct bgp *bgp, afi_t afi, safi_t safi)
 			      event_is_scheduled(gr_info->t_route_select),
 	};
 
-	return bgp_gr_own_ended(&own);
+	/* the VPN tables have no wait */
+	return !bgp_gr_supported_for_afi_safi(afi, safi) || bgp_gr_own_ended(&own);
 }
 
 /*
@@ -162,21 +175,99 @@ static bool evpn_leaks_to(const struct bgp *dst, afi_t afi)
 	       CHECK_FLAG(dst->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT);
 }
 
-/* A table whose own wait has not ended. */
+/* Whether src sends the routes of its unicast table as type 5 routes. */
+static bool sends_type5(const struct bgp *src, afi_t afi)
+{
+	return CHECK_FLAG(src->af_flags[AFI_L2VPN][SAFI_EVPN],
+			  afi == AFI_IP ? BGP_L2VPN_EVPN_ADV_IPV4_UNICAST |
+						  BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP
+					: BGP_L2VPN_EVPN_ADV_IPV6_UNICAST |
+						  BGP_L2VPN_EVPN_ADV_IPV6_UNICAST_GW_IP);
+}
+
+/* A table that others may have to wait for. */
 struct open_table {
 	struct bgp *bgp;
 	afi_t afi;
 	safi_t safi;
+	/* its own wait has not ended */
+	bool waits;
+	/* a unicast table whose word for the neighbors is not given */
+	bool owes;
 };
 
 /*
- * The tables that others may have to wait for, found once for a look at all
- * words: there are few of them, and mostly none, however many tables there are.
+ * All of them, found once for a look at all words: there are few of them, and
+ * mostly none, however many tables there are.
  */
 struct open_tables {
 	struct open_table *table;
 	size_t count, size;
 };
+
+static void open_table_add(struct open_tables *open, const struct open_table *table)
+{
+	if (open->count == open->size) {
+		open->size = open->size ? 2 * open->size : 16;
+		open->table = XREALLOC(MTYPE_TMP, open->table, open->size * sizeof(*open->table));
+	}
+	open->table[open->count++] = *table;
+}
+
+/*
+ * Whether the routes of feed go into the table (bgp, afi, safi), so that the
+ * hearer waits for feed. The type 5 routes that bgpd makes itself go to the
+ * neighbors only, zebra waits for no tenant before EVPN is complete.
+ */
+static bool feeds(const struct open_table *feed, const struct bgp *bgp, afi_t afi, safi_t safi,
+		  enum bgp_gr_hearer hearer)
+{
+	const bool evpn = feed->afi == AFI_L2VPN && feed->bgp == bgp_get_evpn();
+
+	if (afi == AFI_L2VPN)
+		return hearer == BGP_GR_NEIGHBORS && bgp == bgp_get_evpn() &&
+		       feed->afi != AFI_L2VPN && sends_type5(feed->bgp, feed->afi);
+	if (safi == SAFI_MPLS_VPN)
+		return bgp == bgp_get_default() &&
+		       (evpn ||
+			(feed->afi == afi && CHECK_FLAG(feed->bgp->af_flags[afi][SAFI_UNICAST],
+							BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT)));
+	if (safi != SAFI_UNICAST)
+		return false;
+	return evpn ? evpn_leaks_to(bgp, afi) : feed->afi == afi && leaks_to(feed->bgp, bgp, afi);
+}
+
+/*
+ * How many tables that feed a table are open. Their own wait is asked for, not
+ * their word: two instances that import from each other would wait for ever.
+ */
+static unsigned int feeds_open(const struct bgp *bgp, afi_t afi, safi_t safi,
+			       enum bgp_gr_hearer hearer, const struct open_tables *open)
+{
+	unsigned int count = 0;
+
+	for (size_t i = 0; i < open->count; i++)
+		count += open->table[i].waits && feeds(&open->table[i], bgp, afi, safi, hearer);
+	return count;
+}
+
+/*
+ * How many of them owe the neighbors their word. Only L2VPN EVPN and the VPN
+ * ask that: what goes there from a unicast table can have come from a third
+ * one, and nothing of those two comes back into the third.
+ */
+static unsigned int feeds_owing(const struct bgp *bgp, afi_t afi, safi_t safi,
+				const struct open_tables *open)
+{
+	unsigned int count = 0;
+
+	if (safi == SAFI_UNICAST)
+		return 0;
+	for (size_t i = 0; i < open->count; i++)
+		count += open->table[i].owes &&
+			 feeds(&open->table[i], bgp, afi, safi, BGP_GR_NEIGHBORS);
+	return count;
+}
 
 static void open_tables_find(struct open_tables *open)
 {
@@ -184,94 +275,109 @@ static void open_tables_find(struct open_tables *open)
 	struct bgp *bgp;
 	afi_t afi;
 	safi_t safi;
+	size_t waiting;
 
 	memset(open, 0, sizeof(*open));
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
 		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 			continue;
 		FOREACH_AFI_SAFI_GR (afi, safi) {
-			if (safi == SAFI_UNREACH || own_ended(bgp, afi, safi))
-				continue;
-			if (open->count == open->size) {
-				open->size = open->size ? 2 * open->size : 16;
-				open->table = XREALLOC(MTYPE_TMP, open->table,
-						       open->size * sizeof(*open->table));
-			}
-			open->table[open->count++] = (struct open_table){ bgp, afi, safi };
+			struct open_table table = { .bgp = bgp, .afi = afi, .safi = safi };
+
+			table.waits = safi != SAFI_UNREACH && !own_ended(bgp, afi, safi);
+			table.owes = safi == SAFI_UNICAST &&
+				     info_of(bgp, afi, safi)->neighbor_word.state !=
+					     BGP_GR_WORD_NONE;
+			if (table.waits || table.owes)
+				open_table_add(open, &table);
+		}
+	}
+
+	/* a word that nobody asked for yet is not given either while a feed waits */
+	waiting = open->count;
+	if (!waiting)
+		return;
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+			continue;
+		for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
+			const struct open_table table = {
+				.bgp = bgp, .afi = afi, .safi = SAFI_UNICAST, .owes = true
+			};
+			const struct open_tables first = { .table = open->table, .count = waiting };
+
+			if (info_of(bgp, afi, SAFI_UNICAST)->neighbor_word.state ==
+				    BGP_GR_WORD_NONE &&
+			    feeds_open(bgp, afi, SAFI_UNICAST, BGP_GR_NEIGHBORS, &first))
+				open_table_add(open, &table);
 		}
 	}
 }
 
-/*
- * How many tables that feed a table are open. Their own wait is asked for, not
- * their word: two instances that import from each other would wait for ever.
- */
-static unsigned int feeds_open(const struct bgp *bgp, afi_t afi, const struct open_tables *open)
+static bool word_due(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_hearer hearer,
+		     const struct open_tables *open)
 {
-	unsigned int count = 0;
-
-	if (afi == AFI_L2VPN)
-		return 0;
-	for (size_t i = 0; i < open->count; i++) {
-		const struct open_table *feed = &open->table[i];
-
-		if (feed->afi == AFI_L2VPN)
-			count += feed->bgp == bgp_get_evpn() && evpn_leaks_to(bgp, afi);
-		else
-			count += feed->afi == afi && leaks_to(feed->bgp, bgp, afi);
-	}
-	return count;
-}
-
-static bool word_due(struct bgp *bgp, afi_t afi, safi_t safi, const struct open_tables *open)
-{
-	const struct bgp_gr_due due = {
-		.hearer = BGP_GR_ZEBRA,
+	struct bgp_gr_due due = {
+		.hearer = hearer,
 		.own_ended = own_ended(bgp, afi, safi),
-		.feeds_open = feeds_open(bgp, afi, open),
-		/* bgp_zebra_route_install() passes no route on meanwhile, but EVPN's */
-		.held_back = bgp->main_zebra_update_hold && afi != AFI_L2VPN,
-		.told = info_of(bgp, afi, safi)->zebra_word.told,
-		.pending_can_go = pending_can_go(bgp, afi, safi),
-		.complete_can_go = complete_can_go(bgp, afi, safi),
+		.feeds_open = feeds_open(bgp, afi, safi, hearer, open),
 	};
+
+	if (hearer == BGP_GR_NEIGHBORS) {
+		due.feeds_owing = feeds_owing(bgp, afi, safi, open);
+	} else {
+		/* bgp_zebra_route_install() passes no route on meanwhile, but EVPN's */
+		due.held_back = bgp->main_zebra_update_hold && afi != AFI_L2VPN;
+		due.told = info_of(bgp, afi, safi)->zebra_word.told;
+		due.pending_can_go = pending_can_go(bgp, afi, safi);
+		due.complete_can_go = complete_can_go(bgp, afi, safi);
+	}
 
 	return bgp_gr_word_due(&due);
 }
 
-/* the same for the turn of one word */
-static bool word_due_now(struct bgp *bgp, afi_t afi, safi_t safi)
+/* the same for one word. Most tables have no feed: nobody else is looked at then. */
+static bool word_due_now(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_hearer hearer)
 {
 	struct open_tables open = {};
 	bool due;
 
-	if (afi != AFI_L2VPN &&
-	    (CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT) ||
-	     vrf_import_named(bgp, afi)))
+	if (safi == SAFI_UNICAST
+		    ? CHECK_FLAG(bgp->af_flags[afi][safi], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT) ||
+			      vrf_import_named(bgp, afi)
+		    : hearer == BGP_GR_NEIGHBORS && safi != SAFI_UNREACH)
 		open_tables_find(&open);
-	due = word_due(bgp, afi, safi, &open);
+	due = word_due(bgp, afi, safi, hearer, &open);
 	XFREE(MTYPE_TMP, open.table);
 	return due;
 }
 
 static enum zclient_send_status word_step(struct bgp *bgp, afi_t afi, safi_t safi,
-					  enum bgp_gr_word_event event, bool due)
+					  enum bgp_gr_hearer hearer, enum bgp_gr_word_event event,
+					  bool due)
 {
 	struct graceful_restart_info *gr_info = info_of(bgp, afi, safi);
+	const bool zebra = hearer == BGP_GR_ZEBRA;
+	struct bgp_gr_word *word = zebra ? &gr_info->zebra_word : &gr_info->neighbor_word;
+	struct bgp_gr_item **holder = zebra ? &gr_info->zebra_item : &gr_info->neighbor_item;
 	enum zclient_send_status sent = ZCLIENT_SEND_SUCCESS;
 
-	switch (bgp_gr_word_step(&gr_info->zebra_word, BGP_GR_ZEBRA, event, due)) {
+	switch (bgp_gr_word_step(word, hearer, event, due)) {
 	case BGP_GR_ACT_NONE:
+		break;
 	case BGP_GR_ACT_ASK_NEIGHBORS:
+		bgp_send_delayed_eor(bgp);
+		/* L2VPN EVPN and the VPN of another instance can wait for this word */
+		bgp_gr_words_ask();
 		break;
 	case BGP_GR_ACT_LET_GO:
-		item_let_go(&gr_info->zebra_item);
+		item_let_go(holder);
 		break;
 	case BGP_GR_ACT_PUT_MARK:
-		bgp_process_mark(bgp, &item_new(bgp, afi, safi, &gr_info->zebra_item)->dest);
+		bgp_process_mark(bgp, &item_new(bgp, afi, safi, holder)->dest);
 		break;
 	case BGP_GR_ACT_PUT_ENTRY:
-		bgp_zebra_announce_gr_word(item_new(bgp, afi, safi, &gr_info->zebra_item));
+		bgp_zebra_announce_gr_word(item_new(bgp, afi, safi, holder));
 		break;
 	case BGP_GR_ACT_SEND_PENDING:
 		sent = bgp_zebra_update(bgp, afi, safi, ZEBRA_CLIENT_ROUTE_UPDATE_PENDING);
@@ -281,7 +387,7 @@ static enum zclient_send_status word_step(struct bgp *bgp, afi_t afi, safi_t saf
 		break;
 	}
 	if (sent == ZCLIENT_SEND_FAILURE)
-		(void)word_step(bgp, afi, safi, BGP_GR_WORD_SEND_FAILED, false);
+		(void)word_step(bgp, afi, safi, hearer, BGP_GR_WORD_SEND_FAILED, false);
 
 	return sent;
 }
@@ -293,6 +399,7 @@ void bgp_gr_mark_turn(struct bgp_dest *dest)
 	struct bgp *bgp = item->bgp;
 	afi_t afi = item->afi;
 	safi_t safi = item->safi;
+	enum bgp_gr_hearer hearer;
 
 	bgp_gr_item_free(item);
 	if (!holder)
@@ -303,7 +410,9 @@ void bgp_gr_mark_turn(struct bgp_dest *dest)
 		bgp_gr_words_ask();
 		return;
 	}
-	(void)word_step(bgp, afi, safi, BGP_GR_WORD_MARK_TURN, word_due_now(bgp, afi, safi));
+	hearer = holder == &info_of(bgp, afi, safi)->zebra_item ? BGP_GR_ZEBRA : BGP_GR_NEIGHBORS;
+	(void)word_step(bgp, afi, safi, hearer, BGP_GR_WORD_MARK_TURN,
+			word_due_now(bgp, afi, safi, hearer));
 }
 
 enum zclient_send_status bgp_gr_entry_turn(struct bgp_gr_item *item)
@@ -317,22 +426,38 @@ enum zclient_send_status bgp_gr_entry_turn(struct bgp_gr_item *item)
 	if (!held)
 		return ZCLIENT_SEND_SUCCESS;
 
-	return word_step(bgp, afi, safi, BGP_GR_WORD_ENTRY_TURN, word_due_now(bgp, afi, safi));
+	return word_step(bgp, afi, safi, BGP_GR_ZEBRA, BGP_GR_WORD_ENTRY_TURN,
+			 word_due_now(bgp, afi, safi, BGP_GR_ZEBRA));
+}
+
+bool bgp_gr_end_of_rib_may_go(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	safi = bgp_rib_safi(safi);
+	if (!neighbors_have_word(afi, safi))
+		return true;
+	if (info_of(bgp, afi, safi)->neighbor_word.state != BGP_GR_WORD_NONE)
+		return false;
+	if (word_due_now(bgp, afi, safi, BGP_GR_NEIGHBORS))
+		return true;
+
+	(void)word_step(bgp, afi, safi, BGP_GR_NEIGHBORS, BGP_GR_WORD_NOT_YET, false);
+	return false;
 }
 
 static void word_tell_pending(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	if (info_of(bgp, afi, safi)->zebra_word.state == BGP_GR_WORD_OWED &&
 	    pending_can_go(bgp, afi, safi))
-		(void)word_step(bgp, afi, safi, BGP_GR_WORD_PENDING_CAN_GO, false);
+		(void)word_step(bgp, afi, safi, BGP_GR_ZEBRA, BGP_GR_WORD_PENDING_CAN_GO, false);
 }
 
 void bgp_gr_words_open(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	item_let_go(&info_of(bgp, afi, safi)->own_item);
 	info_of(bgp, afi, safi)->own_served = false;
+	(void)word_step(bgp, afi, safi, BGP_GR_NEIGHBORS, BGP_GR_WORD_OPENS, false);
 	if (zebra_has_table(afi, safi)) {
-		(void)word_step(bgp, afi, safi, BGP_GR_WORD_OPENS, false);
+		(void)word_step(bgp, afi, safi, BGP_GR_ZEBRA, BGP_GR_WORD_OPENS, false);
 		word_tell_pending(bgp, afi, safi);
 	}
 	bgp_gr_words_ask();
@@ -341,7 +466,8 @@ void bgp_gr_words_open(struct bgp *bgp, afi_t afi, safi_t safi)
 void bgp_gr_words_completed(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	if (zebra_has_table(afi, safi) && !info_of(bgp, afi, safi)->af_enabled)
-		(void)word_step(bgp, afi, safi, BGP_GR_WORD_COMPLETED_UNOPENED, false);
+		(void)word_step(bgp, afi, safi, BGP_GR_ZEBRA, BGP_GR_WORD_COMPLETED_UNOPENED,
+				false);
 	own_mark_put(bgp, afi, safi);
 }
 
@@ -359,7 +485,8 @@ static void relation_ends(struct bgp *bgp)
 
 	FOREACH_AFI_SAFI_GR (afi, safi)
 		if (zebra_has_table(afi, safi))
-			(void)word_step(bgp, afi, safi, BGP_GR_WORD_RELATION_ENDS, false);
+			(void)word_step(bgp, afi, safi, BGP_GR_ZEBRA, BGP_GR_WORD_RELATION_ENDS,
+					false);
 }
 
 void bgp_gr_relation_begins(struct bgp *bgp)
@@ -383,6 +510,15 @@ void bgp_gr_relation_ends(struct bgp *bgp)
 	bgp_gr_words_ask();
 }
 
+static void word_look(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_hearer hearer,
+		      const struct open_tables *open)
+{
+	(void)word_step(bgp, afi, safi, hearer,
+			word_due(bgp, afi, safi, hearer, open) ? BGP_GR_WORD_DUE
+							       : BGP_GR_WORD_NOT_YET,
+			false);
+}
+
 /* All words at once: what zebra can be told of a wait, and each word that is due. */
 static void words_look(struct event *e)
 {
@@ -396,14 +532,15 @@ static void words_look(struct event *e)
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
 		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 			continue;
-		FOREACH_AFI_SAFI_GR (afi, safi) {
-			if (info_of(bgp, afi, safi)->zebra_word.state == BGP_GR_WORD_NONE)
+		FOREACH_AFI_SAFI (afi, safi) {
+			if (!neighbors_have_word(afi, safi))
 				continue;
-			word_tell_pending(bgp, afi, safi);
-			(void)word_step(bgp, afi, safi,
-					word_due(bgp, afi, safi, &open) ? BGP_GR_WORD_DUE
-									: BGP_GR_WORD_NOT_YET,
-					false);
+
+			if (info_of(bgp, afi, safi)->zebra_word.state != BGP_GR_WORD_NONE) {
+				word_tell_pending(bgp, afi, safi);
+				word_look(bgp, afi, safi, BGP_GR_ZEBRA, &open);
+			}
+			word_look(bgp, afi, safi, BGP_GR_NEIGHBORS, &open);
 		}
 	}
 	XFREE(MTYPE_TMP, open.table);
@@ -422,10 +559,13 @@ void bgp_gr_words_instance_ends(struct bgp *bgp)
 	afi_t afi;
 	safi_t safi;
 
-	FOREACH_AFI_SAFI_GR (afi, safi) {
+	FOREACH_AFI_SAFI (afi, safi) {
+		if (!neighbors_have_word(afi, safi))
+			continue;
+
 		item_let_go(&info_of(bgp, afi, safi)->own_item);
-		if (zebra_has_table(afi, safi))
-			(void)word_step(bgp, afi, safi, BGP_GR_WORD_INSTANCE_ENDS, false);
+		(void)word_step(bgp, afi, safi, BGP_GR_ZEBRA, BGP_GR_WORD_INSTANCE_ENDS, false);
+		(void)word_step(bgp, afi, safi, BGP_GR_NEIGHBORS, BGP_GR_WORD_INSTANCE_ENDS, false);
 	}
 	bgp_gr_words_ask();
 }
