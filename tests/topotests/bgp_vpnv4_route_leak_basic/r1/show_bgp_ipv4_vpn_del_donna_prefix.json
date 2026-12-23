@@ -4,14 +4,14 @@
   "routes": {
     "routeDistinguishers": {
       "10.0.4.1:1": {
-        "10.0.0.0/24": [
+        "10.0.4.0/24": [
           {
             "valid": true,
             "pathFrom": "external",
             "path": "",
             "origin": "incomplete",
             "announceNexthopSelf": true,
-            "nhVrfName": "DONNA",
+            "nhVrfName": "default",
             "nexthops": [
               {
                 "ip": "0.0.0.0",
@@ -21,15 +21,17 @@
               }
             ]
           }
-        ],
-        "10.0.1.0/24": [
+        ]
+      },
+      "10.0.4.1:101": {
+        "10.0.0.0/24": [
           {
             "valid": true,
             "pathFrom": "external",
             "path": "",
             "origin": "incomplete",
             "announceNexthopSelf": true,
-            "nhVrfName": "EVA",
+            "nhVrfName": "DONNA",
             "nexthops": [
               {
                 "ip": "0.0.0.0",
@@ -58,7 +60,10 @@
             ]
           }
         ],
-        "10.0.3.0/24": [
+        "172.16.3.0/24": null
+      },
+      "10.0.4.1:102": {
+        "10.0.1.0/24": [
           {
             "valid": true,
             "pathFrom": "external",
@@ -76,14 +81,14 @@
             ]
           }
         ],
-        "10.0.4.0/24": [
+        "10.0.3.0/24": [
           {
             "valid": true,
             "pathFrom": "external",
             "path": "",
             "origin": "incomplete",
             "announceNexthopSelf": true,
-            "nhVrfName": "default",
+            "nhVrfName": "EVA",
             "nexthops": [
               {
                 "ip": "0.0.0.0",
@@ -93,11 +98,9 @@
               }
             ]
           }
-        ],
-        "172.16.3.0/24": null,
-        "172.16.101.0/24": null
-      }
+        ]
+      },
+      "10.0.4.1:103": null
     }
   }
 }
-
