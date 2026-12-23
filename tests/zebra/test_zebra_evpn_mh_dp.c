@@ -1192,9 +1192,11 @@ static bool evidence_side_by_side(void)
 {
 	static const ifindex_t order[] = { 5, 9, 7, 3, 8 };
 	const struct zebra_tc_look none = { .place = ZEBRA_TC_PLACE_NO_DEVICE };
+	const struct zevpn_dp_evidence_event over = { .kind = ZEVPN_DP_EVIDENCE_START_OVER };
 	struct zevpn_dp_evidence e = {};
 	bool ok = true;
 
+	evidence_step(&e, &over);
 	for (size_t i = 0; i < 2 * array_size(order); i++) {
 		struct zevpn_dp_evidence_event event = {
 			.kind = ZEVPN_DP_EVIDENCE_LOOK,
@@ -1216,6 +1218,23 @@ static bool evidence_side_by_side(void)
 		for (unsigned int j = 1; j < darr_len(e.devs); j++)
 			ok = ok && e.devs[j - 1].ifindex < e.devs[j].ifindex;
 	}
+	ok = ok && !darr_len(e.devs);
+	darr_free(e.devs);
+	return ok;
+}
+
+/* A number without a filter is kept in the start, and gone behind it. */
+static bool evidence_kept_in_start(void)
+{
+	const struct happening h[] = { LISTED(1), LOOK(1, ANSWER_NO_QDISC), ENDED };
+	const struct zevpn_dp_evidence_event over = { .kind = ZEVPN_DP_EVIDENCE_START_OVER };
+	struct zevpn_dp_evidence e = {};
+	bool ok;
+
+	for (size_t i = 0; i < array_size(h); i++)
+		happen(&e, &h[i]);
+	ok = darr_len(e.devs) == 1 && e.devs[0].looked && !e.devs[0].record;
+	evidence_step(&e, &over);
 	ok = ok && !darr_len(e.devs);
 	darr_free(e.devs);
 	return ok;
@@ -3535,6 +3554,7 @@ int main(void)
 	check("evidence: a look that failed keeps it", evidence_failed_look());
 	check("evidence: a mark at the key of a clear", evidence_mark_at_clear());
 	check("evidence: a drop of an earlier run", evidence_old_drop());
+	check("evidence: kept in the start", evidence_kept_in_start());
 	check("evidence: another device under the number", evidence_another_device());
 	check("evidence: devices beside each other", evidence_side_by_side());
 	check("list: segments and what could do something", list_devices());

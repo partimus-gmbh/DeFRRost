@@ -2773,6 +2773,9 @@ static void sys_event(struct sys *s, const struct zevpn_dp_loop_event *event)
 	facts_make(s, &f);
 	start.peers_here = zevpn_dp_start_peers(&f.facts, &s->evidence);
 	todo = z_loop(s, event, &start);
+	if (s->loop.start_over && !s->evidence.start_over)
+		z_evidence(s, &(struct zevpn_dp_evidence_event){
+				      .kind = ZEVPN_DP_EVIDENCE_START_OVER });
 	judge_start(s, &start);
 	if (red && fault == FAULT_NONE)
 		return;

@@ -359,6 +359,12 @@ static void evidence_look(struct zevpn_dp_evidence_dev *dev, const struct zebra_
 	dev->looked = true;
 }
 
+/* The device has ended, and nothing can be left of it. */
+static bool dev_left(const struct zevpn_dp_evidence_dev *dev)
+{
+	return !dev->record && could_nothing(dev);
+}
+
 static void evidence_dev_step(struct zevpn_dp_evidence *evidence,
 			      const struct zevpn_dp_evidence_event *event)
 {
@@ -372,12 +378,14 @@ static void evidence_dev_step(struct zevpn_dp_evidence *evidence,
 	bool good = look && look_good(event->look);
 	enum tc_filter_parent hook;
 
-	if (!dev) {
+	if (!dev || dev_left(dev)) {
 		if (ended || (look && !good))
 			return;
+		another = true;
+	}
+	if (!dev) {
 		dev = darr_insert(evidence->devs, at);
 		*dev = (struct zevpn_dp_evidence_dev){ .ifindex = event->ifindex };
-		can_everything(dev);
 	}
 	if (another) {
 		dev->seen = false;
@@ -389,8 +397,16 @@ static void evidence_dev_step(struct zevpn_dp_evidence *evidence,
 		can_row(dev, zebra_tc_row_of(&event->own->key, event->own->kind, false, &hook));
 	if (good)
 		evidence_look(dev, event->look, event->bridge && event->record);
-	if ((good || ended) && !dev->record && could_nothing(dev))
+	if (evidence->start_over && dev_left(dev))
 		darr_remove(evidence->devs, at);
+}
+
+static void evidence_start_over(struct zevpn_dp_evidence *evidence)
+{
+	evidence->start_over = true;
+	for (unsigned int i = darr_len(evidence->devs); i; i--)
+		if (dev_left(&evidence->devs[i - 1]))
+			darr_remove(evidence->devs, i - 1);
 }
 
 void zevpn_dp_evidence_step(struct zevpn_dp_evidence *evidence,
@@ -403,6 +419,9 @@ void zevpn_dp_evidence_step(struct zevpn_dp_evidence *evidence,
 	case ZEVPN_DP_EVIDENCE_QDISCS_FAILED:
 		if (evidence->qdiscs != ZEVPN_DP_QDISCS_READ)
 			evidence->qdiscs = ZEVPN_DP_QDISCS_FAILED;
+		break;
+	case ZEVPN_DP_EVIDENCE_START_OVER:
+		evidence_start_over(evidence);
 		break;
 	case ZEVPN_DP_EVIDENCE_LISTED:
 	case ZEVPN_DP_EVIDENCE_ENDED:

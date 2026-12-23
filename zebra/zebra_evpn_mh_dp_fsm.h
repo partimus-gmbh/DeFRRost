@@ -205,7 +205,7 @@ struct zevpn_dp_evidence_dev {
 	int64_t record;
 	/* a good look came since the record was made. Without one it can do all */
 	bool seen;
-	/* a good look came since the loop started, whatever the record is */
+	/* a good look came since the loop started, whichever device had the number */
 	bool looked;
 	/*
 	 * It has the drop of a node that is not DF, with the content zebra
@@ -240,6 +240,8 @@ enum zevpn_dp_qdiscs {
 struct zevpn_dp_evidence {
 	/* until it is read, one more device could be in every bridge and do all */
 	enum zevpn_dp_qdiscs qdiscs;
+	/* a device without a record and without a filter is forgotten */
+	bool start_over;
 	/* a darr */
 	struct zevpn_dp_evidence_dev *devs;
 };
@@ -256,11 +258,16 @@ enum zevpn_dp_evidence_event_kind {
 	/* the read of the qdiscs. READ comes behind the last LISTED of it */
 	ZEVPN_DP_EVIDENCE_QDISCS_FAILED,
 	ZEVPN_DP_EVIDENCE_QDISCS_READ,
+	/*
+	 * start_over of the loop was set. Until then each number that was looked
+	 * at is kept: a drop another device shows there is none of an earlier run.
+	 */
+	ZEVPN_DP_EVIDENCE_START_OVER,
 };
 
 struct zevpn_dp_evidence_event {
 	enum zevpn_dp_evidence_event_kind kind;
-	/* not for the QDISCS events */
+	/* not for the QDISCS events and START_OVER */
 	ifindex_t ifindex;
 	/* the record the device has now, 0: none */
 	int64_t record;
