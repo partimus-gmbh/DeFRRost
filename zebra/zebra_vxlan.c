@@ -1655,67 +1655,66 @@ static int zl3vni_remote_rmac_add(struct zebra_l3vni *zl3vni,
 	return 0;
 }
 
-
-/* handle rmac delete */
-static void zl3vni_remote_rmac_del(struct zebra_l3vni *zl3vni, struct zebra_mac *zrmac,
-				   const struct ipaddr *vtep_ip)
+/* a next hop of the L3VNI is behind the router MAC, bgpd's word or the kernel's */
+static bool zl3vni_rmac_has_nh(struct zebra_l3vni *zl3vni, const struct zebra_mac *zrmac)
 {
-	struct ipaddr ip_vtep;
-	struct ipaddr found_ip_vtep;
+	const struct zebra_neigh *n;
 
-	if (!zl3vni_nh_lookup(zl3vni, vtep_ip)) {
-		zl3vni_rmac_vtep_ip_get(zl3vni, vtep_ip, &ip_vtep);
+	frr_each (zebra_neigh_db, zl3vni->nh_table, n)
+		if (!memcmp(&n->emac, &zrmac->macaddr, ETH_ALEN))
+			return true;
+	return false;
+}
 
-		/*
-		 * remove nh from rmac's list
-		 *
-		 * use ipv6 still here if mapped
-		 */
-		l3vni_rmac_nh_list_nh_delete(zl3vni, zrmac, vtep_ip);
-		/* If there are remaining entries, use IP from one */
-		if (ipaddr_is_same(&zrmac->fwd_info.r_vtep_ip, &ip_vtep) &&
-		    listcount(zrmac->nh_list)) {
-			struct ipaddr *vtep;
+/*
+ * A next hop left the router MAC: it ended, or it is behind another router
+ * MAC now, nh_table says so already. If its row points to it the first of
+ * those left is chosen, the list has them in the order of ipaddr_cmp().
+ * Without any the router MAC goes, zrmac is freed. One that zebra read from
+ * the kernel can have next hops which no route has named yet, so nh_table is
+ * asked too.
+ */
+static void zl3vni_rmac_nh_left(struct zebra_l3vni *zl3vni, struct zebra_mac *zrmac,
+				const struct ipaddr *vtep_ip)
+{
+	const struct ipaddr *first = NULL;
+	struct ipaddr ip_vtep, first_row;
 
-			vtep = listgetdata(listhead(zrmac->nh_list));
-
-			/* Check if mapped */
-			zl3vni_rmac_vtep_ip_get(zl3vni, vtep, &found_ip_vtep);
-
-			/* If still same, do nothing */
-			if (ipaddr_is_same(&zrmac->fwd_info.r_vtep_ip, &found_ip_vtep))
-				return;
-
-			zrmac->fwd_info.r_vtep_ip = found_ip_vtep;
-			if (IS_ZEBRA_DEBUG_VXLAN)
-				zlog_debug("L3VNI %u Remote VTEP nh change(%pIA -> %pIA) for RMAC %pEA",
-					   zl3vni->vni, vtep_ip, &zrmac->fwd_info.r_vtep_ip,
-					   &zrmac->macaddr);
-
-			frrtrace(4, frr_zebra, l3vni_remote_vtep_nh_upd, zl3vni->vni,
-				 (struct ipaddr *)vtep_ip, &zrmac->fwd_info.r_vtep_ip,
-				 zrmac->macaddr);
-
-			/* install rmac in kernel */
-			zl3vni_rmac_install(zl3vni, zrmac);
-		}
-
-		if (!listcount(zrmac->nh_list)) {
-			/* uninstall from kernel */
-			zl3vni_rmac_uninstall(zl3vni, zrmac);
-
-			if (IS_ZEBRA_DEBUG_VXLAN)
-				zlog_debug(
-					"L3VNI %u RMAC %pEA vtep_ip %pIA delete",
-					zl3vni->vni, &zrmac->macaddr, vtep_ip);
-
-			frrtrace(4, frr_zebra, l3vni_remote_rmac, 2, zl3vni->vni, &ip_vtep,
-				 &zrmac->macaddr);
-
-			/* del the rmac entry */
-			zl3vni_rmac_del(zl3vni, zrmac);
-		}
+	zl3vni_rmac_vtep_ip_get(zl3vni, vtep_ip, &ip_vtep);
+	l3vni_rmac_nh_list_nh_delete(zl3vni, zrmac, vtep_ip);
+	if (listcount(zrmac->nh_list)) {
+		first = listgetdata(listhead(zrmac->nh_list));
+		zl3vni_rmac_vtep_ip_get(zl3vni, first, &first_row);
 	}
+
+	if (first && ipaddr_is_same(&zrmac->fwd_info.r_vtep_ip, &ip_vtep) &&
+	    !ipaddr_is_same(&zrmac->fwd_info.r_vtep_ip, &first_row)) {
+		zrmac->fwd_info.r_vtep_ip = first_row;
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("L3VNI %u Remote VTEP nh change(%pIA -> %pIA) for RMAC %pEA",
+				   zl3vni->vni, vtep_ip, &first_row, &zrmac->macaddr);
+
+		frrtrace(4, frr_zebra, l3vni_remote_vtep_nh_upd, zl3vni->vni,
+			 (struct ipaddr *)vtep_ip, &first_row, zrmac->macaddr);
+
+		zl3vni_rmac_install(zl3vni, zrmac);
+	}
+
+	if (first || zl3vni_rmac_has_nh(zl3vni, zrmac))
+		return;
+
+	/* uninstall from kernel */
+	zl3vni_rmac_uninstall(zl3vni, zrmac);
+
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("L3VNI %u RMAC %pEA vtep_ip %pIA delete", zl3vni->vni, &zrmac->macaddr,
+			   vtep_ip);
+
+	frrtrace(4, frr_zebra, l3vni_remote_rmac, 2, zl3vni->vni, (struct ipaddr *)vtep_ip,
+		 &zrmac->macaddr);
+
+	/* del the rmac entry */
+	zl3vni_rmac_del(zl3vni, zrmac);
 }
 
 /*
@@ -1799,10 +1798,13 @@ static struct zebra_neigh *zl3vni_nh_add(struct zebra_l3vni *zl3vni,
 }
 
 /*
- * Delete neighbor entry.
+ * The one end of a next hop, whatever ends it: it gives back its reference to
+ * the SVD neighbor and leaves its router MAC, whose row never points to it
+ * from here on.
  */
 static int zl3vni_nh_del(struct zebra_l3vni *zl3vni, struct zebra_neigh *n)
 {
+	struct zebra_mac *zrmac;
 	struct host_rb_entry *hle;
 
 	zl3vni_nh_svd_release(zl3vni, n);
@@ -1815,6 +1817,11 @@ static int zl3vni_nh_del(struct zebra_l3vni *zl3vni, struct zebra_neigh *n)
 	}
 
 	zebra_neigh_db_del(zl3vni->nh_table, n);
+
+	zrmac = zl3vni_rmac_lookup(zl3vni, &n->emac);
+	if (zrmac)
+		zl3vni_rmac_nh_left(zl3vni, zrmac, &n->ip);
+
 	XFREE(MTYPE_L3NEIGH, n);
 
 	return 0;
@@ -1931,7 +1938,6 @@ static void zl3vni_check_del_rmac(struct zebra_l3vni *zl3vni, const struct ethad
 				  const struct ipaddr *vtep_ip)
 {
 	struct zebra_mac *zrmac = NULL;
-	struct ipaddr ip_vtep;
 
 	zrmac = zl3vni_rmac_lookup(zl3vni, &old_rmac);
 	if (!zrmac) {
@@ -1940,82 +1946,7 @@ static void zl3vni_check_del_rmac(struct zebra_l3vni *zl3vni, const struct ethad
 				   &old_rmac);
 		return;
 	}
-
-	/* nh_list stores each VTEP in the form it was received, so one VTEP can
-	 * appear under both its IPv4 and v4-mapped IPv6 address. fwd_info is
-	 * always held converted, because the dplane consumes it as-is, so every
-	 * comparison below has to be made on converted values.
-	 */
-	zl3vni_rmac_vtep_ip_get(zl3vni, vtep_ip, &ip_vtep);
-
-	if (listcount(zrmac->nh_list)) {
-		struct ipaddr *curr_vtep = NULL;
-		struct listnode *node = NULL, *nnode = NULL;
-
-		for (ALL_LIST_ELEMENTS(zrmac->nh_list, node, nnode, curr_vtep)) {
-			if (ipaddr_cmp(curr_vtep, vtep_ip) == 0)
-				break;
-		}
-		if (node) {
-			bool was_programmed;
-
-			/* Only the VTEP we are actually forwarding to needs
-			 * re-pointing. Moving off any other one would change
-			 * forwarding for no reason.
-			 */
-			was_programmed = ipaddr_is_same(&zrmac->fwd_info.r_vtep_ip, &ip_vtep);
-
-			l3vni_rmac_nh_free(curr_vtep);
-			list_delete_node(zrmac->nh_list, node);
-			/* Get the first node in the list */
-			node = listhead(zrmac->nh_list);
-			/* Update the forward reference vtep IP to first node in list */
-			if (node && was_programmed) {
-				struct ipaddr new_vtep;
-
-				curr_vtep = listgetdata(node);
-
-				zl3vni_rmac_vtep_ip_get(zl3vni, curr_vtep, &new_vtep);
-
-
-				/* If the survivor is the same VTEP under its
-				 * other address form, the dplane already has it
-				 * and there is nothing to program.
-				 */
-				if (!ipaddr_is_same(&zrmac->fwd_info.r_vtep_ip, &new_vtep)) {
-					if (IS_ZEBRA_DEBUG_VXLAN)
-						zlog_debug("Updating VTEP IP %pIA", &new_vtep);
-
-					zrmac->fwd_info.r_vtep_ip = new_vtep;
-
-					frrtrace(4, frr_zebra, l3vni_remote_vtep_nh_upd,
-						 zl3vni->vni, vtep_ip, &zrmac->fwd_info.r_vtep_ip,
-						 zrmac->macaddr);
-
-					/* install rmac in kernel */
-					zl3vni_rmac_install(zl3vni, zrmac);
-				}
-			}
-		}
-		if (IS_ZEBRA_DEBUG_VXLAN) {
-			zlog_debug("Zrmac cache nexthop list");
-			for (ALL_LIST_ELEMENTS(zrmac->nh_list, node, nnode, curr_vtep))
-				zlog_debug("%pIA", curr_vtep);
-		}
-	}
-
-	if (!listcount(zrmac->nh_list)) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("L3VNI %u uninstalling old RMAC %pEA for nexthop %pIA",
-				   zl3vni->vni, &old_rmac, vtep_ip);
-		/* Uninstall from kernel and rmac table */
-		zl3vni_rmac_uninstall(zl3vni, zrmac);
-
-		frrtrace(4, frr_zebra, l3vni_remote_rmac, 2, zl3vni->vni, &ip_vtep,
-			 &zrmac->macaddr);
-
-		zl3vni_rmac_del(zl3vni, zrmac);
-	}
+	zl3vni_rmac_nh_left(zl3vni, zrmac, vtep_ip);
 }
 
 /* Add remote vtep as a neigh entry */
@@ -2023,6 +1954,7 @@ static int zl3vni_remote_nh_add(struct zebra_l3vni *zl3vni, const struct ipaddr 
 				const struct ethaddr *rmac, const struct evpn_nh_holder *holder)
 {
 	struct zebra_neigh *nh = NULL;
+	struct ethaddr old_rmac;
 
 	/* Create the next hop entry, or update its mac, if necessary. */
 	nh = zl3vni_nh_lookup(zl3vni, vtep_ip);
@@ -2078,8 +2010,9 @@ static int zl3vni_remote_nh_add(struct zebra_l3vni *zl3vni, const struct ipaddr 
 		frrtrace(5, frr_zebra, remote_nh_add_rmac_change, zl3vni->vni, &nh->emac, rmac,
 			 vtep_ip, nh->refcnt);
 
-		zl3vni_check_del_rmac(zl3vni, nh->emac, vtep_ip);
+		old_rmac = nh->emac;
 		memcpy(&nh->emac, rmac, ETH_ALEN);
+		zl3vni_check_del_rmac(zl3vni, old_rmac, vtep_ip);
 		/* install (update) the nh neigh in kernel */
 		zl3vni_nh_install(zl3vni, nh);
 	} else {
@@ -2880,16 +2813,6 @@ struct l3vni_walk_ctx {
 	uint64_t gr_cleanup_time;
 };
 
-static bool zl3vni_rmac_has_nh(struct zebra_l3vni *zl3vni, const struct zebra_mac *zrmac)
-{
-	const struct zebra_neigh *n;
-
-	frr_each (zebra_neigh_db, zl3vni->nh_table, n)
-		if (!memcmp(&n->emac, &zrmac->macaddr, ETH_ALEN))
-			return true;
-	return false;
-}
-
 /*
  * bgpd's own holds on a next hop end, those of the RIB's routes stay: the
  * RIB sweeps its stale routes itself, and the next hop leaves with the last.
@@ -2946,10 +2869,10 @@ static void zl3vni_del_nh_hash_entry(struct l3vni_walk_ctx *wctx, struct zebra_n
 	}
 
 	zl3vni_nh_uninstall(zl3vni, n);
-	/* with the reference to the SVD neighbor it holds */
 	zl3vni_nh_del(zl3vni, n);
 }
 
+/* All goes, the router MACs first: no row moves from one next hop to another on the way. */
 void zl3vni_remote_flush(struct zebra_l3vni *zl3vni)
 {
 	struct l3vni_walk_ctx wctx = { .zl3vni = zl3vni };
@@ -3107,27 +3030,20 @@ void zebra_vxlan_evpn_vrf_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_i
 {
 	struct zebra_l3vni *zl3vni = NULL;
 	struct zebra_neigh *nh = NULL;
-	struct zebra_mac *zrmac = NULL;
 
 	zl3vni = zl3vni_from_vrf(vrf_id);
 	if (!zl3vni)
 		return;
 
-	/* find the next hop entry and rmac entry */
 	nh = zl3vni_nh_lookup(zl3vni, vtep_ip);
 	if (!nh)
 		return;
-	zrmac = zl3vni_rmac_lookup(zl3vni, &nh->emac);
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("l3vni %u del nexthop: rmac %pEA%s vtep-ip %pIA", zl3vni->vni,
-			   &nh->emac, (zrmac ? "" : " (not-found)"), vtep_ip);
-	/* delete the next hop entry, with the last route its hold of the SVD's */
+		zlog_debug("l3vni %u del nexthop: rmac %pEA vtep-ip %pIA", zl3vni->vni, &nh->emac,
+			   vtep_ip);
+	/* with the last route it ends */
 	zl3vni_remote_nh_del(zl3vni, nh, holder);
-
-	/* delete the rmac entry */
-	if (zrmac)
-		zl3vni_remote_rmac_del(zl3vni, zrmac, vtep_ip);
 }
 
 void zebra_vxlan_print_specific_rmac_l3vni(struct vty *vty, vni_t l3vni,
@@ -7140,7 +7056,9 @@ static void zebra_evpn_vrf_cfg_cleanup(struct zebra_vrf *zvrf, bool stale_cleanu
 
 	if (zvrf->l3vni)
 		zl3vni = zl3vni_lookup(zvrf->l3vni);
-	if (zl3vni) {
+	if (zl3vni && !stale_cleanup) {
+		zl3vni_remote_flush(zl3vni);
+	} else if (zl3vni) {
 		struct l3vni_walk_ctx l3wctx;
 		struct zebra_neigh *n;
 
@@ -7148,10 +7066,10 @@ static void zebra_evpn_vrf_cfg_cleanup(struct zebra_vrf *zvrf, bool stale_cleanu
 		l3wctx.gr_stale_cleanup = stale_cleanup;
 		l3wctx.gr_cleanup_time = gr_cleanup_time;
 
-		/* delete and uninstall all next-hops */
+		/* the next hops that bgpd did not tell again */
 		frr_each_safe (zebra_neigh_db, zl3vni->nh_table, n)
 			zl3vni_del_nh_hash_entry(&l3wctx, n);
-		/* and all rmacs but those of a next hop that stays */
+		/* and the router MACs, but those of a next hop that stays */
 		hash_iterate(zl3vni->rmac_table, zl3vni_del_rmac_hash_entry, &l3wctx);
 	}
 }
