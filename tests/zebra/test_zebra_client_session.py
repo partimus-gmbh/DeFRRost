@@ -19,6 +19,12 @@ CASES = [
     "a restart handed over keeps a VTEP sent in the second of the close",
     "a second close under the inherited timer goes when the timer fires",
     "a lookup of a protocol and instance finds the newest session",
+    "a label manager session that connects first has the lower number",
+    "a lookup finds the highest number, the label manager first",
+    "each life has its two sessions, the label manager first",
+    "a label manager session that connects last has the higher number",
+    "a lookup finds the highest number, the label manager last",
+    "each life has its two sessions, the label manager last",
     "the synchronous session takes no graceful restart state",
     "the next asynchronous session takes the graceful restart state as its client",
     "the remote EVPN adds a session queued go with its close",
@@ -29,6 +35,10 @@ CASES = [
     "an old life's close leaves the sessions of the new life",
     "the new life's sessions share fate with each other",
     "a VRF label goes with its protocol's session, another protocol's stays",
+    "a session is heard until its successor says HELLO",
+    "an older session is not heard about routes, groups and EVPN",
+    "the newest session is heard",
+    "a session without a successor is heard",
 ]
 
 for case in CASES:

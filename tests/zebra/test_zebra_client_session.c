@@ -18,8 +18,10 @@
 #include "lib/frrevent.h"
 #include "lib/privs.h"
 #include "lib/stream.h"
+#include "lib/zclient.h"
 
 #include "zebra/rib.h"
+#include "zebra/zapi_msg.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_mac.h"
@@ -53,7 +55,7 @@ static void check(const char *name, bool ok)
 }
 
 /* the session objects of the test, never freed */
-static struct zserv sessions[64];
+static struct zserv sessions[512];
 static unsigned int nsessions;
 
 /*
@@ -273,6 +275,99 @@ static struct zserv *live_session(uint8_t proto, unsigned short instance, uint32
 	client->busy_count = 1;
 	zserv_client_identified(client);
 	return client;
+}
+
+/* a daemon connected and has not said HELLO */
+static struct zserv *connection(void)
+{
+	return session(0, 0, 0, false);
+}
+
+static void hello(struct zserv *client, uint8_t proto, unsigned short instance,
+		  uint32_t session_id, bool synchronous)
+{
+	client->proto = proto;
+	client->instance = instance;
+	client->session_id = session_id;
+	client->synchronous = synchronous;
+	zserv_client_identified(client);
+}
+
+/* the numbers of the listed sessions rise in the order of the connections */
+static bool numbers_follow_the_list(void)
+{
+	struct zserv *client;
+	uint32_t last = 0;
+
+	frr_each (zserv_client_list, &zrouter.client_list, client) {
+		if (zserv_client_number(client) <= last)
+			return false;
+		last = zserv_client_number(client);
+	}
+	return true;
+}
+
+/* a lookup of session_id finds the one of the highest number that said HELLO */
+static bool lookup_finds_the_highest(uint32_t session_id)
+{
+	struct zserv *client, *highest = NULL;
+
+	frr_each (zserv_client_list, &zrouter.client_list, client)
+		if (client->proto == ZEBRA_ROUTE_BGP && client->session_id == session_id &&
+		    (!highest || zserv_client_number(client) > zserv_client_number(highest)))
+			highest = client;
+	return zserv_find_client_session(ZEBRA_ROUTE_BGP, 0, session_id) == highest;
+}
+
+/*
+ * A daemon was killed while it started and is there again: the two sessions
+ * of its old life and the two of the new one are connected, and zebra, which
+ * has a backlog, handles their HELLOs in any order. A session's number is the
+ * order of its connection from the start on. The sessions of a life find each
+ * other, also when their HELLOs come in another order than their connections,
+ * unless the HELLOs of the two lives are mixed: a session cannot know then
+ * whether the other life still has one of its id.
+ */
+static void numbers_follow_the_connections(bool label_manager_first)
+{
+	/* in the order of the connections: old, old, new, new */
+	bool numbers = true, found = true, lives = true;
+
+	for (unsigned int order = 0; order < 4 * 4 * 4 * 4; order++) {
+		unsigned int nth[4] = { order & 3, order >> 2 & 3, order >> 4 & 3, order >> 6 };
+		struct zserv *s[4];
+		bool mixed;
+
+		if ((1 << nth[0] | 1 << nth[1] | 1 << nth[2] | 1 << nth[3]) != 0xf)
+			continue;
+
+		for (unsigned int i = 0; i < array_size(s); i++)
+			s[i] = connection();
+		numbers = numbers && numbers_follow_the_list();
+		for (unsigned int i = 0; i < array_size(s); i++) {
+			uint32_t id = (nth[i] & 1) == label_manager_first ? 0 : 1;
+
+			hello(s[nth[i]], ZEBRA_ROUTE_BGP, 0, id, id == 1);
+			numbers = numbers && numbers_follow_the_list();
+			found = found && lookup_finds_the_highest(0) && lookup_finds_the_highest(1);
+		}
+		mixed = nth[0] / 2 != nth[1] / 2;
+		lives = lives && (mixed || (s[0]->generation == s[1]->generation &&
+					    s[2]->generation == s[3]->generation &&
+					    s[0]->generation != s[2]->generation));
+		for (unsigned int i = 0; i < array_size(s); i++)
+			unlist(s[i]);
+	}
+	check(label_manager_first
+		      ? "a label manager session that connects first has the lower number"
+		      : "a label manager session that connects last has the higher number",
+	      numbers);
+	check(label_manager_first ? "a lookup finds the highest number, the label manager first"
+				  : "a lookup finds the highest number, the label manager last",
+	      found);
+	check(label_manager_first ? "each life has its two sessions, the label manager first"
+				  : "each life has its two sessions, the label manager last",
+	      lives);
 }
 
 /* the sessions whose close hooks ran, in the order they ran */
@@ -558,6 +653,122 @@ static void second_close_under_the_inherited_timer(void)
 	check("a second close under the inherited timer goes when the timer fires", ok);
 }
 
+/* a message of what a daemon has zebra hold */
+static struct stream *message(uint16_t command)
+{
+	/* a queued message about a group takes the place of one before it */
+	static uint32_t groups;
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
+	struct ethaddr mac = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x01 } };
+	struct zapi_route route = {};
+	esi_t esi = {};
+
+	vtep.ipaddr_v4.s_addr = htonl(0xc0000201);
+	if (command == ZEBRA_ROUTE_ADD || command == ZEBRA_ROUTE_DELETE) {
+		route.type = ZEBRA_ROUTE_BGP;
+		route.safi = SAFI_UNICAST;
+		str2prefix("192.0.2.0/24", &route.prefix);
+		SET_FLAG(route.message, ZAPI_MESSAGE_NEXTHOP);
+		route.nexthop_num = 1;
+		route.nexthops[0].type = NEXTHOP_TYPE_BLACKHOLE;
+		route.nexthops[0].bh_type = BLACKHOLE_NULL;
+		zapi_route_encode(command, s, &route);
+		return s;
+	}
+
+	zclient_create_header(s, command, VRF_DEFAULT);
+	switch (command) {
+	case ZEBRA_NHG_DEL:
+		stream_putw(s, ZEBRA_ROUTE_BGP);
+		stream_putl(s, zclient_get_nhg_start(ZEBRA_ROUTE_BGP) + groups++);
+		break;
+	case ZEBRA_REMOTE_VTEP_ADD:
+	case ZEBRA_REMOTE_VTEP_DEL:
+		stream_putl(s, 100);
+		stream_put_ipaddr(s, &vtep);
+		stream_putl(s, 0); /* the flood control, ignored in a delete */
+		break;
+	case ZEBRA_REMOTE_ES_VTEP_ADD:
+	case ZEBRA_REMOTE_ES_VTEP_DEL:
+		stream_put(s, &esi, sizeof(esi));
+		stream_put_ipaddr(s, &vtep);
+		if (command == ZEBRA_REMOTE_ES_VTEP_ADD) {
+			stream_putl(s, 0);
+			stream_putc(s, 0);
+			stream_putw(s, 0);
+		}
+		break;
+	case ZEBRA_EVPN_REMOTE_NH_ADD:
+	case ZEBRA_EVPN_REMOTE_NH_DEL:
+		stream_putl(s, VRF_DEFAULT);
+		stream_put(s, &vtep, sizeof(vtep));
+		if (command == ZEBRA_EVPN_REMOTE_NH_ADD)
+			stream_put(s, &mac, sizeof(mac));
+		break;
+	default:
+		assert(!"a word this test does not know");
+	}
+	stream_putw_at(s, 0, stream_get_endp(s));
+	return s;
+}
+
+/* client says command: whether zebra has work queued of it */
+static bool heard(struct zserv *client, uint16_t command)
+{
+	struct stream_fifo *fifo = stream_fifo_new();
+	uint32_t before = zebra_rib_meta_queue_size();
+
+	stream_fifo_push(fifo, message(command));
+	zserv_handle_commands(client, fifo);
+	stream_fifo_free(fifo);
+	return zebra_rib_meta_queue_size() > before;
+}
+
+/*
+ * Of the sessions of a daemon zebra hears the last one that connected and
+ * said HELLO about routes, next-hop groups and EVPN. The older one is at its
+ * end: its late words are about the life before, and would replace or take
+ * what the new one said.
+ */
+static void an_older_session_is_not_heard(void)
+{
+	static const uint16_t words[] = {
+		ZEBRA_ROUTE_ADD,	  ZEBRA_ROUTE_DELETE,	    ZEBRA_NHG_DEL,
+		ZEBRA_REMOTE_VTEP_ADD,	  ZEBRA_REMOTE_VTEP_DEL,    ZEBRA_REMOTE_ES_VTEP_ADD,
+		ZEBRA_REMOTE_ES_VTEP_DEL, ZEBRA_EVPN_REMOTE_NH_ADD, ZEBRA_EVPN_REMOTE_NH_DEL,
+	};
+	bool alone = true, late = true, newest = true, again = true;
+	struct zserv *old, *new;
+
+	default_vrf();
+	/* whichever of the two HELLOs is handled first */
+	for (unsigned int old_first = 0; old_first < 2; old_first++) {
+		for (unsigned int i = 0; i < array_size(words); i++) {
+			old = connection();
+			new = connection();
+			if (old_first) {
+				hello(old, ZEBRA_ROUTE_BGP, 0, 0, false);
+				/* a connection that did not say who it is changes nothing */
+				alone = alone && heard(old, words[i]);
+				hello(new, ZEBRA_ROUTE_BGP, 0, 0, false);
+			} else {
+				hello(new, ZEBRA_ROUTE_BGP, 0, 0, false);
+				hello(old, ZEBRA_ROUTE_BGP, 0, 0, false);
+			}
+			late = late && !heard(old, words[i]);
+			newest = newest && heard(new, words[i]);
+			unlist(new);
+			again = again && heard(old, words[i]);
+			unlist(old);
+		}
+	}
+	check("a session is heard until its successor says HELLO", alone);
+	check("an older session is not heard about routes, groups and EVPN", late);
+	check("the newest session is heard", newest);
+	check("a session without a successor is heard", again);
+}
+
 static void vrf_label_goes_with_its_session(void)
 {
 	struct vrf *red = vrf_get(10, "red");
@@ -597,6 +808,8 @@ int main(int argc, char **argv)
 	handed_over_restart_sweeps_evpn_state();
 	second_close_under_the_inherited_timer();
 	lookup_finds_the_newest();
+	numbers_follow_the_connections(true);
+	numbers_follow_the_connections(false);
 	gr_to_the_next_asynchronous_session();
 	queued_remote_work_of_a_closed_session();
 
@@ -605,6 +818,7 @@ int main(int argc, char **argv)
 	sibling_closes_with_a_session(false, 13);
 	old_life_closes_alone();
 	vrf_label_goes_with_its_session();
+	an_older_session_is_not_heard();
 
 	printf("end.\n");
 	return failed;
