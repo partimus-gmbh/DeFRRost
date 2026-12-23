@@ -193,6 +193,8 @@ struct zevpn_dp_pass {
 	int64_t ended;
 	const struct zebra_tc_look *looks;
 	unsigned int look_count;
+	/* the record each of these devices had at its last event LISTED, 0: none */
+	const int64_t *records;
 };
 
 /*
