@@ -90,15 +90,15 @@ static void receive_update(const struct sent *routes, size_t count)
 {
 	mpls_label_t label = MPLS_INVALID_LABEL;
 	struct attr attr;
+	struct bgp_attr_section section;
 
 	bgp_attr_default_set(&attr, base, BGP_ORIGIN_IGP);
 	inet_pton(AF_INET, "192.0.2.2", &attr.nexthop);
 	attr.mp_nexthop_global_in = attr.nexthop;
 	attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
 	vni2label(4000, &label);
-	/* as bgp_nlri_parse_evpn() marks the attributes of an UPDATE */
-	memset(&attr.attr_intern_reuse, 0, sizeof(attr.attr_intern_reuse));
-	attr.attr_intern_reuse.parsed_attr = &attr;
+	/* as bgp_nlri_parse() does around the parser of the family */
+	bgp_attr_section_begin(&section, &attr);
 	for (size_t i = 0; i < count; i++) {
 		struct bgp_route_evpn *evpn = NULL;
 
@@ -111,7 +111,7 @@ static void receive_update(const struct sent *routes, size_t count)
 			   SAFI_EVPN, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &rd, &label, 1, 0, evpn,
 			   NULL);
 	}
-	memset(&attr.attr_intern_reuse, 0, sizeof(attr.attr_intern_reuse));
+	bgp_attr_section_end(&section, &attr);
 	bgp_attr_unintern_sub(&attr);
 	drain();
 }

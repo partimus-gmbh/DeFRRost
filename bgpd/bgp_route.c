@@ -6402,12 +6402,6 @@ static void bgp_adj_in_set_overlay(struct bgp_dest *dest, struct peer *peer, str
 	bgp_attr_dup_into(&stored, attr);
 	bgp_attr_set_evpn_overlay(&stored, overlay);
 
-	/*
-	 * The attributes this route was stored with can be those attr
-	 * remembers as its interned ones, and this can be their end.
-	 */
-	bgp_attr_intern_reuse_clear(attr, attr->attr_intern_reuse.interned);
-
 	bgp_adj_in_set(dest, peer, &stored, addpath_id, labels);
 	/* what was not interned: the route is stored like this already */
 	bgp_attr_flush(&stored);
@@ -6450,6 +6444,18 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	const struct prefix *bgp_nht_param_prefix;
 
 	bgp_update_rx_note_prefix(peer, p);
+
+	/*
+	 * A maximum-prefix limit ended the session (never one that only
+	 * warns), and what was read before that is still handled: the neighbor
+	 * gets no route any more, in no family. Withdrawals are taken, and a
+	 * replay of stored routes is none of the neighbor's.
+	 */
+	if (!soft_reconfig && CHECK_FLAG(peer->sflags, PEER_STATUS_PREFIX_OVERFLOW)) {
+		if (p_evpn)
+			evpn_overlay_free(p_evpn);
+		return;
+	}
 
 	/*
 	 * The RIB of the wire family (bgp_rib_safi()): from here on safi is
@@ -6878,10 +6884,8 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		bgp_attr_set_ecommunity(&new_attr, new_ecomm);
 	}
 
-	/* Link the derived 'new_attr' with the NLRI-scoped parsed attr
-	 * so bgp_attr_intern() can reuse as required
-	 */
-	new_attr.attr_intern_reuse.parsed_attr = attr;
+	/* new_attr is of the NLRI field attr is taken for, none at a replay */
+	new_attr.section = attr->section;
 	attr_new = bgp_attr_intern(&new_attr);
 
 	/* Use new evpn overlay pointer */
@@ -6968,7 +6972,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 				if (bgp_maximum_prefix_overflow_recount(peer, afi, orig_safi,
 									recount)) {
 					reason = "maximum-prefix overflow";
-					bgp_attr_unintern_clear_reuse(attr, &attr_new);
+					bgp_attr_unintern(&attr_new);
 					goto filtered;
 				}
 				/* out of history, suppressed or not: what its export decides changed */
@@ -7006,7 +7010,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 			}
 
 			bgp_dest_unlock_node(dest);
-			bgp_attr_unintern_clear_reuse(attr, &attr_new);
+			bgp_attr_unintern(&attr_new);
 			if (p_evpn)
 				evpn_overlay_free(p_evpn);
 			return;
@@ -7136,7 +7140,6 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		}
 
 		/* Update to new attribute.  */
-		bgp_attr_intern_reuse_clear(attr, pi->attr);
 		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 
 		/* Update MPLS label */
@@ -8834,11 +8837,6 @@ int bgp_nlri_parse_ip(struct peer *peer, struct attr *attr,
 	addpath_id = 0;
 	addpath_capable = bgp_addpath_encode_rx(peer, afi, safi);
 
-	/* cache the incoming attr to avoid repeated intern */
-	if (attr) {
-		memset(&attr->attr_intern_reuse, 0, sizeof(attr->attr_intern_reuse));
-		attr->attr_intern_reuse.parsed_attr = attr;
-	}
 	/* RFC4271 6.3 The NLRI field in the UPDATE message is checked for
 	   syntactic validity.  If the field is syntactically incorrect,
 	   then the Error Subcode is set to Invalid Network Field. */
@@ -8943,19 +8941,9 @@ int bgp_nlri_parse_ip(struct peer *peer, struct attr *attr,
 				   ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, NULL,
 				   NULL, 0, 0, NULL, NULL);
 		else
-			bgp_withdraw(peer, &p, addpath_id, afi, safi,
-				     ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, NULL,
-				     NULL, 0);
-
-		/* Do not send BGP notification twice when maximum-prefix count
-		 * overflow. */
-		if (CHECK_FLAG(peer->sflags, PEER_STATUS_PREFIX_OVERFLOW))
-			return BGP_NLRI_PARSE_ERROR_PREFIX_OVERFLOW;
+			bgp_withdraw(peer, &p, addpath_id, afi, safi, ZEBRA_ROUTE_BGP,
+				     BGP_ROUTE_NORMAL, NULL, NULL, 0);
 	}
-
-	/* Reset the attr_intern_reuse cache */
-	if (attr)
-		memset(&attr->attr_intern_reuse, 0, sizeof(attr->attr_intern_reuse));
 
 	/* Packet length consistency check. */
 	if (pnt != lim) {

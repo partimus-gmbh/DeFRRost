@@ -338,6 +338,8 @@ tests/bgpd/test_bgp_session_hold.c
 tests/bgpd/test_bgp_session_hold.h
 tests/bgpd/test_bgp_static_networks.c
 tests/bgpd/test_bgp_static_networks.h
+tests/bgpd/test_bgp_update_attr.c
+tests/bgpd/test_bgp_update_attr.h
 tests/bgpd/test_bgp_vpn_export_plan.c
 tests/bgpd/test_bgp_vpn_label.c
 tests/bgpd/test_bgp_vpn_label.h

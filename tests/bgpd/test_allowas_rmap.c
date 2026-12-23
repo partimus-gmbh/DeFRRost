@@ -51,6 +51,7 @@ int main(void)
 {
 	struct peer *peer;
 	struct attr attr = {};
+	struct bgp_attr_section section;
 	struct bgp_nlri mp_update = {};
 	struct bgp_nlri mp_withdraw = {};
 	struct route_map *map;
@@ -110,14 +111,14 @@ int main(void)
 		return 1;
 	}
 
-	/* as bgp_nlri_parse_ip() does before handing the NLRI to bgp_update() */
-	memset(&attr.attr_intern_reuse, 0, sizeof(attr.attr_intern_reuse));
-	attr.attr_intern_reuse.parsed_attr = &attr;
+	/* as bgp_nlri_parse() does around the parser of the family */
+	bgp_attr_section_begin(&section, &attr);
 
 	str2prefix("192.0.2.0/24", &p);
 	bgp_update(peer, &p, 0, &attr, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL,
 		   NULL, NULL, 0, 0, NULL, NULL);
 
+	bgp_attr_section_end(&section, &attr);
 	bgp_attr_unintern_sub(&attr);
 
 	printf("%s: %s\nOK\n", "allowas-in-rmap-uaf",
