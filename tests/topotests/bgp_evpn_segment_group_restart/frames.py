@@ -8,14 +8,15 @@
 The frames of the hosts, from the sender to the leaves.
 
 frames.py send INTERFACE DESTINATION...
-    A UDP packet to each destination every 20 ms, each round from another
-    source port.
+    A UDP packet to each destination, an IPv4 or an IPv6 address, every 20 ms,
+    each round from another source port.
 frames.py receive FILE
     The VXLAN packets that come to any address of this node, one line each:
     the time, the VTEP, the VNI, the source and the destination of the packet
     in it.
 """
 
+import itertools
 import socket
 import struct
 import sys
@@ -26,21 +27,30 @@ VXLAN_PORT = 4789
 # linux/in.h: a struct in_pktinfo comes with each packet
 IP_PKTINFO = 8
 ETHERNET = 14
+# of each family: the EtherType, the header's length and where its addresses begin
+HEADERS = {
+    b"\x08\x00": (socket.AF_INET, 20, 12),
+    b"\x86\xdd": (socket.AF_INET6, 40, 8),
+}
 
 
 def send(interface, destinations):
     "Until the process ends."
-    socks = []
-    for port in range(PORT, PORT + 32):
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    socks = {socket.AF_INET: [], socket.AF_INET6: []}
+    for family, port in itertools.product(socks, range(PORT, PORT + 32)):
+        sock = socket.socket(family, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode())
+        if family == socket.AF_INET6:
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
         sock.bind(("", port))
-        socks.append(sock)
+        socks[family].append(sock)
     turn = 0
     while True:
         for destination in destinations:
+            family = socket.AF_INET6 if ":" in destination else socket.AF_INET
+            sock = socks[family][turn % len(socks[family])]
             try:
-                socks[turn % len(socks)].sendto(b"frame", (destination, PORT))
+                sock.sendto(b"frame", (destination, PORT))
             except OSError:
                 # no route or neighbor at the moment: the packet is lost
                 pass
@@ -57,8 +67,14 @@ def receive(path):
         while True:
             data, ancillary, _, _ = sock.recvmsg(2048, 128)
             inner = data[8 + ETHERNET :]
-            if len(inner) < 20 or data[8 + 12 : 8 + 14] != b"\x08\x00":
+            family, length, at = HEADERS.get(data[8 + 12 : 8 + 14], (None, 0, 0))
+            if family is None or len(inner) < length:
                 continue
+            size = 4 if family == socket.AF_INET else 16
+            source, destination = (
+                socket.inet_ntop(family, inner[begin : begin + size])
+                for begin in (at, at + size)
+            )
             vtep = next(
                 socket.inet_ntoa(value[8:12])
                 for level, kind, value in ancillary
@@ -70,8 +86,8 @@ def receive(path):
                     time.time(),
                     vtep,
                     struct.unpack("!I", data[4:8])[0] >> 8,
-                    socket.inet_ntoa(inner[12:16]),
-                    socket.inet_ntoa(inner[16:20]),
+                    source,
+                    destination,
                 )
             )
 

@@ -17,7 +17,8 @@ r1 has the tenants red and blue. The leaves are addresses of p1 and p2, which
 count the VXLAN packets that come to them. Their routes are routes of ExaBGP on
 the same node. Behind p1 is the segment "low", behind p2 the segment "high",
 by the order of their identifiers. A host of each tenant sends to the hosts of
-the segments all the time. Both tenants have the same addresses.
+the segments all the time, IPv4 and IPv6: a segment has a group for each. Both
+tenants have the same addresses.
 
 red has two BGP neighbors: c1, whose link one test brings up, and one that is
 never there. While none is up, red waits for none.
@@ -48,26 +49,28 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
 ASN = 65000
 SOURCE = "10.0.4.1"
 
-Tenant = collections.namedtuple("Tenant", "l2vni l3vni table sender")
+FAMILIES = ("ipv4", "ipv6")
+Tenant = collections.namedtuple("Tenant", "l2vni l3vni table senders")
 TENANTS = {
-    "red": Tenant(100, 1000, 1001, "10.3.0.3"),
-    "blue": Tenant(200, 2000, 1002, "10.3.0.4"),
+    "red": Tenant(100, 1000, 1001, ("10.3.0.3", "2001:db8:3::3")),
+    "blue": Tenant(200, 2000, 1002, ("10.3.0.4", "2001:db8:3::4")),
 }
-Segment = collections.namedtuple("Segment", "node esi vteps mac host")
+# senders and hosts: an address of each of FAMILIES
+Segment = collections.namedtuple("Segment", "node esi vteps mac hosts")
 SEGMENTS = {
     "low": Segment(
         "p1",
         "03:02:00:00:00:00:01:00:00:01",
         ("10.0.4.11", "10.0.4.12"),
         "02:aa:00:00:01:11",
-        "10.100.0.11",
+        ("10.100.0.11", "2001:db8:100::11"),
     ),
     "high": Segment(
         "p2",
         "03:02:00:00:00:00:01:00:00:02",
         ("10.0.4.21", "10.0.4.22"),
         "02:aa:00:00:01:21",
-        "10.100.0.21",
+        ("10.100.0.21", "2001:db8:100::21"),
     ),
 }
 SESSION = {"p1": "10.0.4.9", "p2": "10.0.4.10"}
@@ -80,6 +83,9 @@ LOW_FIRST = (Learned("red", "low"), Learned("red", "high"))
 HIGH_FIRST = (Learned("red", "high"), Learned("red", "low"))
 RED_FIRST = (Learned("red", "low"), Learned("blue", "low"))
 BLUE_FIRST = (Learned("blue", "low"), Learned("red", "low"))
+
+# the packets from the sender of a tenant to the host of a segment
+Flow = collections.namedtuple("Flow", "tenant segment family")
 
 injectors = {}
 processes = []
@@ -94,7 +100,7 @@ def build_topo(tgen):
         tgen.add_host(node, address + "/24", "via " + SOURCE)
         switch.add_link(tgen.gears[node], nodeif=node + "-eth0")
     for name, tenant in TENANTS.items():
-        tgen.add_host("h" + name, tenant.sender + "/24", "via 10.3.0.1")
+        tgen.add_host("h" + name, tenant.senders[0] + "/24", "via 10.3.0.1")
         tgen.add_link(
             tgen.gears["r1"], tgen.gears["h" + name], "r1-" + name, "h%s-eth0" % name
         )
@@ -147,8 +153,15 @@ def setup_module(mod):
             r1.cmd_raises(command)
     r1.cmd_raises("ip link set r1-c1 master red")
     r1.cmd_raises("sysctl -w net.ipv4.ip_forward=1")
-    # a leaf is chosen by the ports too
-    r1.cmd_raises("sysctl -w net.ipv4.fib_multipath_hash_policy=1")
+    for name, tenant in TENANTS.items():
+        for command in (
+            "ip addr add %s/64 dev h%s-eth0 nodad" % (tenant.senders[1], name),
+            "ip route add default via 2001:db8:3::1",
+        ):
+            tgen.gears["h" + name].cmd_raises(command)
+    for family in FAMILIES:
+        # a leaf is chosen by the ports too
+        r1.cmd_raises("sysctl -w net.%s.fib_multipath_hash_policy=1" % family)
     for router in tgen.routers().values():
         router.load_frr_config(
             os.path.join(CWD, router.name, "frr.conf"),
@@ -163,7 +176,7 @@ def setup_module(mod):
             node.cmd_raises("ip addr add %s/24 dev %s-eth0" % (vtep, segment.node))
         _popen(node, "receive", _record(segment.node))
     for name in TENANTS:
-        hosts = [segment.host for segment in SEGMENTS.values()]
+        hosts = [host for segment in SEGMENTS.values() for host in segment.hosts]
         _popen(tgen.gears["h" + name], "send", "h%s-eth0" % name, *hosts)
 
 
@@ -196,7 +209,7 @@ def _passes(seconds):
 
 def _routes(learned):
     """Of each leaf of a segment the A-D route of the segment, and for each
-    tenant the A-D route of its bridge domain and the MAC/IP route of the host."""
+    tenant the A-D route of its bridge domain and the MAC/IP routes of the host."""
     routes = []
     for name, segment in SEGMENTS.items():
         tenants = [TENANTS[row.tenant] for row in learned if row.segment == name]
@@ -215,17 +228,18 @@ def _routes(learned):
                 target = wire.rt_ec(ASN, tenant.l2vni)
                 nlri = wire.type1_nlri(rd, esi, 0, tenant.l2vni)
                 routes.append((rd, nlri, target, vtep))
-                nlri = wire.type2_nlri(
-                    rd,
-                    segment.mac,
-                    segment.host,
-                    label1=tenant.l2vni,
-                    label2=tenant.l3vni,
-                    esi=esi,
-                )
                 target += wire.rt_ec(ASN, tenant.l3vni)
                 target += wire.router_mac_ec("02:aa:00:00:00:%02d" % last)
-                routes.append((rd, nlri, target, vtep))
+                for host in segment.hosts:
+                    nlri = wire.type2_nlri(
+                        rd,
+                        segment.mac,
+                        host,
+                        label1=tenant.l2vni,
+                        label2=tenant.l3vni,
+                        esi=esi,
+                    )
+                    routes.append((rd, nlri, target, vtep))
     return [
         {
             "rd": rd,
@@ -269,13 +283,19 @@ def _has(node, learned, count=90):
 # where the packets go
 
 
+def _flows(learned):
+    "The flows to the hosts of learned."
+    return [Flow(*row, family) for row in learned for family in FAMILIES]
+
+
 def _packets(since):
-    """The packets from the time since on: for each tenant and segment the VTEP
-    and the VNI each came to, with the times."""
+    """The packets from the time since on: for each flow the VTEP and the VNI
+    each came to, with the times."""
     flows = {
-        (tenant.sender, segment.host): Learned(name, where)
+        (tenant.senders[i], segment.hosts[i]): Flow(name, where, family)
         for name, tenant in TENANTS.items()
         for where, segment in SEGMENTS.items()
+        for i, family in enumerate(FAMILIES)
     }
     found = collections.defaultdict(lambda: collections.defaultdict(list))
     for node in SESSION:
@@ -298,7 +318,7 @@ def _own(flow):
 def _forwards(learned):
     "None while the packets of the last second went to the own leaves, to each."
     packets = _packets(time.time() - 1)
-    for flow in learned:
+    for flow in _flows(learned):
         if set(packets[flow]) != _own(flow):
             return "%s: %s" % (flow, sorted(packets[flow]))
     return None
@@ -309,11 +329,12 @@ def _astray(learned, since):
     report = []
     for flow, places in _packets(since).items():
         for place, times in sorted(places.items()):
-            if flow in learned and place not in _own(flow):
+            if flow in _flows(learned) and place not in _own(flow):
                 report.append(
-                    "%d packets of %s to the host of %s at %s in VNI %d, from %.1f s to %.1f s"
+                    "%d packets of %s to the host of %s (%s) at %s in VNI %d, from %.1f s to %.1f s"
                     % (
-                        (len(times), flow.tenant, flow.segment)
+                        (len(times),)
+                        + flow
                         + place
                         + (min(times) - since, max(times) - since)
                     )
@@ -332,9 +353,11 @@ def _groups(when):
 
 def _selected(flow):
     "Whether bgpd selected the route of the host."
-    host = SEGMENTS[flow.segment].host
+    i = FAMILIES.index(flow.family)
+    prefix = "%s/%d" % (SEGMENTS[flow.segment].hosts[i], (32, 128)[i])
     out = _r1().vtysh_cmd(
-        "show bgp vrf %s ipv4 unicast %s/32 json" % (flow.tenant, host), isjson=True
+        "show bgp vrf %s %s unicast %s json" % (flow.tenant, flow.family, prefix),
+        isjson=True,
     )
     return any("bestpath" in path for path in out.get("paths", []))
 
@@ -378,8 +401,8 @@ def _start():
 
 def _finish(learned, since):
     "The routes are selected again. No packet since since went astray."
-    for row in learned:
-        _expect(lambda row=row: _selected(row), True, "%s is selected" % (row,))
+    for flow in _flows(learned):
+        _expect(lambda flow=flow: _selected(flow), True, "%s is selected" % (flow,))
     _groups("after the restart")
     _passes(2)
     _expect(lambda: _forwards(learned), None, "the packets in the end")
