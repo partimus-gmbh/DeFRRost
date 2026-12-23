@@ -9,6 +9,7 @@ What zebra makes of a segment's role and of its other nodes when its inputs
 come late or go, on the topology of irb_mh_common.py. leaf1 is the designated
 forwarder by its preference, leaf2 is not.
 
+- The show says why a leaf has its role, and that no filter is in force.
 - zebra starts again under a bgpd that stays, and its configuration comes
   after bgpd has connected.
 - The node has no VTEP address left, and has one again.
@@ -36,6 +37,7 @@ from lib.topolog import logger
 from irb_mh_common import (
     ESI,
     HM_IP,
+    LEAF_LO,
     case_config_loads,
     case_convergence,
     check_es,
@@ -105,6 +107,42 @@ def restart_zebra(leaf, late):
         mgmtd.close()
     assert continued, "mgmtd on %s exited while it was stopped" % leaf.name
     load_classic(leaf)
+
+
+def filters_shown(leaf, reason, vteps):
+    """The state of the segment's broadcast filters: no backend installs them
+    yet, and it says so beside the role's reason and the nodes to filter."""
+    es = evpn_zebra_es(leaf, ESI)
+    want = {
+        "state": "not enforced",
+        "reason": "no backend",
+        "dfReason": reason,
+        "splitHorizonVteps": vteps,
+    }
+    got = es.get("bumFilter")
+    if got != want:
+        return "%s: bumFilter %s, expected %s" % (leaf.name, got, want)
+    if es.get("redirect") != "not enforced":
+        return "%s: redirect %s" % (leaf.name, es.get("redirect"))
+    return None
+
+
+def test_filters_shown():
+    """The show says why a leaf has its role, and that nothing keeps the
+    overlay's broadcast off the port."""
+    tgen = get_topogen()
+    leaf1, leaf2 = (tgen.gears[n] for n in ("leaf1", "leaf2"))
+    lo1, lo2 = [LEAF_LO["leaf1"]], [LEAF_LO["leaf2"]]
+    expect(filters_shown, leaf1, "elected", lo2, count=60)
+    expect(filters_shown, leaf2, "elected", lo1, count=60)
+    leaf2.cmd_raises("ip link set hostbond1 down")
+    try:
+        expect(filters_shown, leaf2, "down", lo1, count=30)
+        expect(filters_shown, leaf1, "elected", [], count=30)
+    finally:
+        leaf2.cmd_raises("ip link set hostbond1 up")
+        expect(check_es, leaf1, True, True, True, count=60)
+        expect(check_es, leaf2, True, True, False, count=60)
 
 
 @pytest.mark.parametrize("restart", ["none", "none-again", "at-once", "late"])
@@ -188,6 +226,7 @@ def test_no_vtep_address():
             return "leaf2 is held back: %s" % flags if "nonDF" in flags else None
 
         expect(not_held, count=20)
+        expect(filters_shown, leaf, "not ready", [], count=20)
     finally:
         leaf.cmd_raises("ip link set vxlan0 up")
         expect(check_es, leaf, True, True, False, count=60)
